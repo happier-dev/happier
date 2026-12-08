@@ -1,14 +1,19 @@
+import { setupEmailNotificationDestination, sendEmailNotification } from './channelActions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProvidersContributionProtocolV1 as providers, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { EmailTransportsContributionPointV1 } from './transports.js';
-import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
+import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
 import { setupEmailChannels, testEmailConnection, resolveEmailEndpoint, resolveEmailPrincipal, pollEmailObservations, deliverEmailMessage, reconcileEmailDelivery, fetchEmailAttachment, EMAIL_SETUP_INPUT_SCHEMA } from './channelActions.js';
-import { EMAIL_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+
 import { EMAIL_SETUP_INPUT_HINTS } from './ui/setupHints.js';
 import { IMAP_SMTP_CONNECTED_ACCOUNT_ID, IMAP_SMTP_CREDENTIAL_PURPOSE,
   imapSmtpActions, imapSmtpConnectedAccountDescriptor, imapSmtpTransportContribution } from './transports/imapSmtp/index.js';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
+import { receiveResendEmail } from './resendWebhook.js';
+import { RESEND_API_ACCESS_ID, RESEND_API_ORIGIN, RESEND_RECEIPT_READ_INPUT, RESEND_RECEIPT_READ_RESULT,
+  verifyResendReceipt } from './transports/resend/client.js';
 
 function providerAction(
   title: string,
@@ -22,21 +27,61 @@ function providerAction(
 
 export const emailPlugin = definePlugin({
   id: EMAIL_CHANNEL_PLUGIN_ID, version: '0.0.0', displayName: 'Email Channels',
-  description: 'Connects authenticated mailbox conversations to Happier Channels.',
-  runtime: { apiVersion: 1 }, entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  description: 'Connects authenticated mailbox conversations to Happier Channels.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: IMAP_SMTP_CREDENTIAL_PURPOSE, capability: 'connectedAccounts',
-      reason: 'Authenticate the selected mailbox for IMAP and SMTP operations.',
+      reason: 'Authenticate the selected mailbox for IMAP, SMTP and Resend receiving operations.',
       scope: { serviceRefs: [IMAP_SMTP_CONNECTED_ACCOUNT_ID], operations: ['select', 'use'], materializationKinds: ['environment'] } },
     { id: 'microsoft-token', capability: 'network', reason: 'Authenticate Microsoft app-only mailbox access.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://login.microsoftonline.com' }], methods: ['POST'] } },
-  ], optional: [] },
+    { id: RESEND_API_ACCESS_ID, capability: 'network', reason: 'Verify Resend received email and sender authentication.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: RESEND_API_ORIGIN }], methods: ['GET'] } },
+  ] },
   brand: { iconResourceId: 'email-brand' },
-  resources: { 'email-brand': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
-  ui: { translations: EMAIL_UI_TRANSLATION_BUNDLES },
+  resources: { 'email-brand': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
+  },
+  ui: { translations: [
+    { locale: "en", resourceId: "i18n-en" },
+    { locale: "fr", resourceId: "i18n-fr" },
+    { locale: "de", resourceId: "i18n-de" },
+    { locale: "ru", resourceId: "i18n-ru" },
+    { locale: "pl", resourceId: "i18n-pl" },
+    { locale: "es", resourceId: "i18n-es" },
+    { locale: "it", resourceId: "i18n-it" },
+    { locale: "pt", resourceId: "i18n-pt" },
+    { locale: "ca", resourceId: "i18n-ca" },
+    { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+    { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+    { locale: "ja", resourceId: "i18n-ja" },
+  ] },
   contributionPoints: { transports: EmailTransportsContributionPointV1 },
   connectedAccountDescriptors: { [IMAP_SMTP_CONNECTED_ACCOUNT_ID]: imapSmtpConnectedAccountDescriptor },
+  notificationChannels: { alerts: { declaration: { title: 'Email', kind: 'plugin', metadata: { destinationSetup: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: ids.notificationSetup } } }, sender: sendEmailNotification } },
   actions: {
+    [ids.notificationSetup]: {
+      title: 'Choose Email notification destination',
+      surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
+      dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
+      inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
+      resultSchema: providers.operations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
+      // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
+      inputHints: { description: 'Find the mailbox Happier sends notifications to.', submitLabel: 'Search',
+        fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+          { path: 'query', title: 'Address', description: 'The email address to notify.', placeholder: 'team@example.com', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+      run: setupEmailNotificationDestination,
+    },
     ...imapSmtpActions,
     [ids.setup]: {
       ...providerAction('Set up Email Channels', providers.operations.setup.declaration, EMAIL_SETUP_INPUT_SCHEMA.jsonSchema, setupEmailChannels),
@@ -45,6 +90,17 @@ export const emailPlugin = definePlugin({
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
     },
     [ids.connectionTest]: providerAction('Test email connection', providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection),
+    [ids.resendWebhook]: {
+      title: 'Receive Resend email', inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe',
+      run: receiveResendEmail,
+    },
+    [ids.resendReceiptRead]: {
+      title: 'Verify Resend received email', inputSchema: RESEND_RECEIPT_READ_INPUT.jsonSchema, resultSchema: RESEND_RECEIPT_READ_RESULT.jsonSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe', hostAccess: [IMAP_SMTP_CREDENTIAL_PURPOSE, RESEND_API_ACCESS_ID],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
+      run: verifyResendReceipt,
+    },
     [ids.endpointResolve]: providerAction('Resolve mailbox destination', providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint),
     [ids.principalResolve]: providerAction('Resolve email principal', providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal),
     [ids.observationsPoll]: providerAction('Poll mailbox observations', providers.operations.observationsPoll.declaration, providers.operations.observationsPoll.declaration.input.schema.jsonSchema, pollEmailObservations),
@@ -52,12 +108,19 @@ export const emailPlugin = definePlugin({
     [ids.deliveryReconcile]: providerAction('Reconcile email delivery', providers.operations.deliveryReconcile.declaration, providers.operations.deliveryReconcile.declaration.input.schema.jsonSchema, reconcileEmailDelivery),
     [ids.attachmentFetch]: providerAction('Fetch email attachment', providers.operations.attachmentFetch.declaration, providers.operations.attachmentFetch.declaration.input.schema.jsonSchema, fetchEmailAttachment),
   },
+  webhooks: {
+    [EMAIL_RESEND_WEBHOOK_ID]: {
+      title: 'Resend inbound email', verifier: { kind: 'inbound_email_webhook_v1', routing: 'accountEndpoint' },
+      handlerAction: { localId: ids.resendWebhook },
+    },
+  },
   contributesTo: {
     [EMAIL_CHANNEL_PLUGIN_ID]: { transports: { 'imap-smtp': imapSmtpTransportContribution } },
     [CONVERSATION_CORE_PLUGIN_ID_V1]: {
       providers: { 'email-provider': providers.contribute({ descriptor: { v: 1, displayName: 'Email' }, operations: {
         setup: providers.operations.setup.bind(ids.setup),
-        connectionTest: providers.operations.connectionTest.bind(ids.connectionTest),
+        notificationDestinationSetup: providers.operations.notificationDestinationSetup.bind(ids.notificationSetup),
+      connectionTest: providers.operations.connectionTest.bind(ids.connectionTest),
         endpointResolve: providers.operations.endpointResolve.bind(ids.endpointResolve),
         principalResolve: providers.operations.principalResolve.bind(ids.principalResolve),
         observationsPoll: providers.operations.observationsPoll.bind(ids.observationsPoll),

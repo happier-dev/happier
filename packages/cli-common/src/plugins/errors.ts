@@ -1,4 +1,6 @@
-import { isPluginError as isCanonicalPluginError } from '@happier-dev/protocol/plugins/errors';
+import { isPluginError as isCanonicalPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginContributionRef } from './registration/contracts.js';
@@ -10,12 +12,8 @@ export type PluginRemediationData =
     | Readonly<{ kind: 'installDependency'; dependencyId: string }>
     | Readonly<{ kind: 'openUrl'; url: string }>;
 
-export type PluginDiagnosticData = Readonly<{
-    code: string;
-    severity: 'info' | 'warning' | 'error';
-    message?: string;
-    details?: JsonValue;
-    remediation?: PluginRemediationData;
+export type PluginDiagnosticData = Readonly<Omit<PluginDiagnosticDataV1, 'details'> & {
+    details?: JsonValue | undefined;
 }>;
 
 /**
@@ -33,10 +31,21 @@ export type PluginErrorData = Readonly<{
     details?: JsonValue;
     remediation?: PluginRemediationData;
     diagnostics?: readonly PluginDiagnosticData[];
+    failureCause?: ActionFailureCauseV1;
+    /** Producer evidence of whether the requested effect was attempted; omission stays unknown. */
+    effectAttempted?: boolean;
     actionHandlerInvocation?: PluginActionHandlerInvocation;
     /** Host Exec refused this launch before the requested process was started. */
     execLaunch?: 'notStarted';
 }>;
+
+/** Request identity carried by Action and Resource refusals across runtime realms. */
+export function readPluginErrorRequestIdV1(error: unknown): string | undefined {
+    const details = error !== null && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
+    const requestId = details !== null && typeof details === 'object' && !Array.isArray(details)
+        ? Reflect.get(details, 'requestId') : undefined;
+    return typeof requestId === 'string' ? requestId : undefined;
+}
 
 export interface PluginError {
     readonly actionHandlerInvocation?: PluginActionHandlerInvocation;
@@ -77,6 +86,8 @@ export class PluginError extends Error {
             ...(data.message === undefined ? {} : { message: data.message }),
             ...(data.retryable === undefined ? {} : { retryable: data.retryable }),
             ...(data.details === undefined ? {} : { details: data.details }),
+            ...(data.failureCause === undefined ? {} : { failureCause: data.failureCause }),
+            ...(data.effectAttempted === undefined ? {} : { effectAttempted: data.effectAttempted }),
             ...(data.remediation === undefined ? {} : { remediation: data.remediation }),
             ...(data.diagnostics === undefined ? {} : { diagnostics: data.diagnostics }),
         };

@@ -1,4 +1,6 @@
+import { acquirePluginUiExecutableConsumerDemand } from '../../reactNative/clientExecutableConsumerDemand';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import type { PluginDropTargetRuntime } from '@happier-dev/plugin-sdk';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 import { entityReorderOutcome } from '@/components/ui/treeDragDrop/entityReorderOutcome';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -20,16 +22,30 @@ export type PluginEntityDropTargetRegistration = Readonly<{
     descriptor: PluginDropTargetContributionV1;
     resolve: (context: Omit<EntityDropResolveContext, 'pointer'> & Readonly<{ targetInput: PluginUiJsonValueV1 | null }>) => EntityDropAdmissionV1;
     isCurrent: () => boolean;
+    settle?: PluginDropTargetRuntime['settle'];
 }>;
 export type PluginEntityDragSourceMount = Readonly<{ id: string; isCurrent: () => boolean; begin: (input?: 'pointer' | 'keyboard') => EntityDragCarry | null; dispose: () => void }>;
 export type PluginEntityDropTargetMount = Readonly<{ id: string; isCurrent: () => boolean; dispose: () => void }>;
+type PluginEntityDragSourceMountInput = Readonly<{ mountId: string; sourceId: string; reference: PluginUiJsonValueV1 }>;
+type PluginEntityDropTargetMountInput = Readonly<{ mountId: string; targetId: string; input?: PluginUiJsonValueV1; parentId?: string; getBounds: () => WindowBounds | null; refreshBounds?: () => Promise<void> }>;
 export type PluginEntityDragDropBinding = Readonly<{
     runtime: EntityDragDropRuntime;
     runtimeMountId: (mountId: string) => string;
+    demandSource: (localId: string) => () => void;
+    demandTarget: (localId: string) => () => void;
     waitForSourceRegistration: (localId: string, signal?: AbortSignal) => Promise<boolean>;
     waitForTargetRegistration: (localId: string, signal?: AbortSignal) => Promise<boolean>;
-    mountSource: (input: Readonly<{ mountId: string; sourceId: string; reference: PluginUiJsonValueV1 }>) => PluginEntityDragSourceMount | null;
-    mountTarget: (input: Readonly<{ mountId: string; targetId: string; input?: PluginUiJsonValueV1; parentId?: string; getBounds: () => WindowBounds | null; refreshBounds?: () => Promise<void> }>) => PluginEntityDropTargetMount | null;
+    prepareSource: (input: PluginEntityDragSourceMountInput) => Readonly<{
+        id: string;
+        describe: () => EntityDragSourceDescription | null;
+        register: () => PluginEntityDragSourceMount | null;
+    }> | null;
+    prepareTarget: (input: PluginEntityDropTargetMountInput) => Readonly<{
+        id: string;
+        register: () => PluginEntityDropTargetMount | null;
+    }> | null;
+    mountSource: (input: PluginEntityDragSourceMountInput) => PluginEntityDragSourceMount | null;
+    mountTarget: (input: PluginEntityDropTargetMountInput) => PluginEntityDropTargetMount | null;
     refreshMeasurements: () => Promise<void>;
     refresh: () => void;
     dispose: () => void;
@@ -47,11 +63,11 @@ export type CreatePluginEntityDragDropBindingInput = Readonly<{
     isSourceDeclared?: (id: string) => boolean;
     isTargetDeclared?: (id: string) => boolean;
     subscribeRegistrations?: (listener: () => void) => () => void;
-    executeAction: (action: string | Readonly<{ pluginId: string; localId: string }>, input: PluginUiJsonValueV1) => Promise<EntityDropOutcomeV1>;
+    executeAction: (action: string | Readonly<{ pluginId: string; localId: string }>, input: PluginUiJsonValueV1, settle?: PluginDropTargetRuntime['settle']) => Promise<EntityDropOutcomeV1>;
 }>;
 
 /** The Action front door's settlement, not callback-returned lookalike error bags. */
-export function settlePluginEntityDropActionResult(result: unknown, action: string | Readonly<{ pluginId: string; localId: string }>): EntityDropOutcomeV1 {
+export function settlePluginEntityDropActionResult(result: unknown, action: string | Readonly<{ pluginId: string; localId: string }>, settle?: PluginDropTargetRuntime['settle']): EntityDropOutcomeV1 {
     const failure = readPluginSurfaceHostApiErrorPayload(result);
     if (failure) return { status: failure.code === 'timeout' || failure.diagnostics.includes(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE) ? 'unknown' : 'refused',
         reason: { code: failure.diagnostics[0] ?? failure.code, message: failure.diagnostics[0] ?? failure.code } };
@@ -62,7 +78,7 @@ export function settlePluginEntityDropActionResult(result: unknown, action: stri
         const parsed = ListReorderOutputV1Schema.safeParse(result);
         return entityReorderOutcome(parsed.success ? parsed.data : { status: 'unknown', reason: 'invalid_reorder_outcome' });
     }
-    return { status: 'applied' };
+    return settle ? settle(result) : { status: 'applied' };
 }
 
 /** Each completed physical drop is a new intent; only replay retains an issued request identity. */
@@ -70,10 +86,11 @@ export async function executeMountedPluginEntityDropAction(
     mounted: Readonly<{ hostApi: Pick<PluginSurfaceHostApiV1, 'handleRequest'>; surfaceContext: PluginUiSurfaceContextV1 }>,
     action: string | Readonly<{ pluginId: string; localId: string }>,
     input: PluginUiJsonValueV1,
+    settle?: PluginDropTargetRuntime['settle'],
 ): Promise<EntityDropOutcomeV1> {
     const result = await mounted.hostApi.handleRequest({ version: 1, requestId: randomUUID(),
         surface: mounted.surfaceContext, method: 'executeAction', payload: { action, input } });
-    return settlePluginEntityDropActionResult(result, action);
+    return settlePluginEntityDropActionResult(result, action, settle);
 }
 
 /** Mount/authority adapter only; E01 remains the source, target and carry decision owner. */
@@ -125,55 +142,67 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
         if (refreshBounds) measurements.set(dispose, refreshBounds);
         return dispose;
     };
-    return Object.freeze({
-        runtime: input.runtime,
-        runtimeMountId: id,
-        waitForSourceRegistration: (localId, signal) => waitForRegistration(localId, input.readSource, input.isSourceDeclared, signal),
-        waitForTargetRegistration: (localId, signal) => waitForRegistration(localId, input.readTarget, input.isTargetDeclared, signal),
-        mountSource: mount => {
-            if (!current()) return null;
-            const registration = input.readSource(mount.sourceId);
-            if (!registration?.isCurrent()) return null;
-            const parsed = PluginUiJsonValueV1Schema.safeParse(mount.reference);
-            if (!parsed.success) return null;
-            try { if (!validatePluginDragSourceReferenceV1(registration.descriptor, parsed.data)) return null; }
-            catch { return null; }
-            const sourceId = id(mount.mountId);
-            let mounted = true;
-            const isCurrent = () => {
-                const latest = input.readSource(mount.sourceId);
-                return mounted && current() && registration.isCurrent() && latest?.describe === registration.describe
-                    && latest.descriptor === registration.descriptor;
-            };
-            const item = { kind: 'plugin' as const, scope: input.scope,
-                contribution: { pluginId: input.pluginId, localId: registration.descriptor.id }, reference: parsed.data };
-            const participantCurrent = () => isCurrent() && interactionEnabled();
-            const retire = input.runtime.registerSource({ id: sourceId, scope: input.scope,
-                isCurrent: participantCurrent, getItem: () => participantCurrent() ? item : null,
-                describe: () => {
-                    if (!isCurrent()) return null;
-                    const fallback = input.readSource(mount.sourceId)?.fallbackDescription;
-                    const description = registration.describe(parsed.data);
-                    return description ? { ...fallback, ...description } : fallback ?? null;
-                } });
-            return Object.freeze({ id: sourceId, isCurrent, begin: (activation?: 'pointer' | 'keyboard') => participantCurrent() ? input.runtime.begin(sourceId, activation) : null,
-                dispose: ownRetirement(() => { mounted = false; retire(); }) });
-        },
-        mountTarget: mount => {
-            if (!current()) return null;
-            const registration = input.readTarget(mount.targetId);
-            if (!registration?.isCurrent()) return null;
-            const targetInput = PluginUiJsonValueV1Schema.safeParse(mount.input ?? null);
-            if (!targetInput.success) return null;
+    const demand = (family: 'dragSources' | 'dropTargets', localId: string) => {
+        if (!current()) return () => {};
+        return ownRetirement(acquirePluginUiExecutableConsumerDemand(input.scope, family, `${input.pluginId}/${localId}`));
+    };
+    // Render may prepare and name a participant. Only register mutates the runtime.
+    const prepareSource: PluginEntityDragDropBinding['prepareSource'] = mount => {
+        if (!current()) return null;
+        const registration = input.readSource(mount.sourceId);
+        if (!registration?.isCurrent()) return null;
+        const parsed = PluginUiJsonValueV1Schema.safeParse(mount.reference);
+        if (!parsed.success) return null;
+        try { if (!validatePluginDragSourceReferenceV1(registration.descriptor, parsed.data)) return null; }
+        catch { return null; }
+        const sourceId = id(mount.mountId);
+        const readCurrentRegistration = () => {
+            const latest = input.readSource(mount.sourceId);
+            return current() && registration.isCurrent() && latest?.describe === registration.describe
+                && latest.descriptor === registration.descriptor ? latest : null;
+        };
+        const describe = () => {
+            const latest = readCurrentRegistration();
+            if (!latest) return null;
+            const description = registration.describe(parsed.data);
+            return description ? { ...latest.fallbackDescription, ...description } : latest.fallbackDescription ?? null;
+        };
+        const item = { kind: 'plugin' as const, scope: input.scope,
+            contribution: { pluginId: input.pluginId, localId: registration.descriptor.id }, reference: parsed.data };
+        return {
+            id: sourceId,
+            describe: () => interactionEnabled() ? describe() : null,
+            register: () => {
+                if (!current() || !registration.isCurrent()) return null;
+                let mounted = true;
+                const isCurrent = () => mounted && readCurrentRegistration() !== null;
+                const participantCurrent = () => isCurrent() && interactionEnabled();
+                const retire = input.runtime.registerSource({ id: sourceId, scope: input.scope,
+                    isCurrent: participantCurrent, getItem: () => participantCurrent() ? item : null,
+                    describe });
+                return Object.freeze({ id: sourceId, isCurrent, begin: (activation?: 'pointer' | 'keyboard') => participantCurrent() ? input.runtime.begin(sourceId, activation) : null,
+                    dispose: ownRetirement(() => { mounted = false; retire(); }) });
+            },
+        };
+    };
+    const prepareTarget: PluginEntityDragDropBinding['prepareTarget'] = mount => {
+        if (!current()) return null;
+        const registration = input.readTarget(mount.targetId);
+        if (!registration?.isCurrent()) return null;
+        const targetInput = PluginUiJsonValueV1Schema.safeParse(mount.input ?? null);
+        if (!targetInput.success) return null;
+        const targetId = id(mount.mountId);
+        const register = () => {
+            if (!current() || !registration.isCurrent()) return null;
             let mounted = true;
             const isCurrent = () => {
                 const latest = input.readTarget(mount.targetId);
                 return mounted && current() && registration.isCurrent() && latest?.resolve === registration.resolve
                     && latest.descriptor === registration.descriptor;
             };
-            const targetId = id(mount.mountId);
             const allowedAction = (actionId: string) => isPluginDropTargetActionAllowedV1(registration.descriptor, input.pluginId, actionId);
             const retire = input.runtime.registerTarget({ id: targetId, scope: input.scope,
+                input: targetInput.data,
                 acceptedKinds: registration.descriptor.acceptedKinds,
                 ...(mount.parentId === undefined ? {} : { parentId: mount.parentId }),
                 getBounds: mount.getBounds, isCurrent: () => isCurrent() && interactionEnabled(),
@@ -181,7 +210,8 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
                 resolve: context => {
                     if (!isCurrent() || !interactionEnabled()) return refusal('plugin-drag-occurrence-retired');
                     const parsed = EntityDropAdmissionV1Schema.safeParse(registration.resolve({ item: context.item,
-                        destination: context.destination, input: context.input, targetInput: targetInput.data }));
+                        destination: context.destination, input: context.input, targetInput: targetInput.data,
+                        parentTargetInput: context.parentTargetInput ?? null }));
                     if (!parsed.success) return refusal('plugin-drop-admission-invalid');
                     return parsed.data.status === 'allowed' && !allowedAction(parsed.data.effect.actionId)
                         ? refusal('plugin-drop-action-not-declared') : parsed.data;
@@ -193,11 +223,24 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
                     const action = effect.actionId.startsWith('plugin:')
                         ? parseQualifiedPluginContributionKey(effect.actionId.slice(7)) : effect.actionId;
                     if (!action) return { status: 'refused', reason: { code: 'plugin-drop-action-invalid', message: 'plugin-drop-action-invalid' } };
-                    return input.executeAction(action, effect.input);
+                    return input.executeAction(action, effect.input, registration.settle);
                 },
             });
             return Object.freeze({ id: targetId, isCurrent, dispose: ownRetirement(() => { mounted = false; retire(); }, mount.refreshBounds) });
-        },
+        };
+        return { id: targetId, register };
+    };
+    return Object.freeze({
+        runtime: input.runtime,
+        runtimeMountId: id,
+        demandSource: localId => demand('dragSources', localId),
+        demandTarget: localId => demand('dropTargets', localId),
+        waitForSourceRegistration: (localId, signal) => waitForRegistration(localId, input.readSource, input.isSourceDeclared, signal),
+        waitForTargetRegistration: (localId, signal) => waitForRegistration(localId, input.readTarget, input.isTargetDeclared, signal),
+        prepareSource,
+        prepareTarget,
+        mountSource: mount => prepareSource(mount)?.register() ?? null,
+        mountTarget: mount => prepareTarget(mount)?.register() ?? null,
         refreshMeasurements: async () => {
             await Promise.all([...measurements.values()].map(measure => measure()));
             if (current()) input.runtime.refresh();

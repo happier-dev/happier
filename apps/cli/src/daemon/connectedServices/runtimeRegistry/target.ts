@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
+import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { RequesterWorkAttributionV1 } from '../../lifecycle/requesterWorkAttribution';
 import type { ConnectedServiceChildSelection } from '../connectedServiceChildEnvironment';
 
@@ -31,9 +32,15 @@ export type ConnectedServicesRuntimeBindingsV1Like = Readonly<{
 }>;
 
 export type ConnectedServiceRuntimeTargetInput = Readonly<{
+  agentLaunchMaterials?: AgentLaunchMaterialization | null;
   pid: number;
   agentId?: CatalogAgentId | string | null;
   sessionId?: string | null;
+  /**
+   * The daemon's SessionTrackingKey of the spawn that registered this target before its runner
+   * reported a Session id; several fresh Sessions of one session host stay apart by it.
+   */
+  spawnTrackingKey?: string;
   connectedServicesBindingsRaw?: unknown;
   connectedServiceSelectionsEnv?: Pick<NodeJS.ProcessEnv, string> | null;
   connectedServiceSelectionsEnvRaw?: string | null;
@@ -49,9 +56,13 @@ export type ConnectedServiceRuntimeTargetInput = Readonly<{
 export type ConnectedServiceRuntimeTargetUpdate = ConnectedServiceRuntimeTargetInput;
 
 export type ConnectedServiceRuntimeTarget = Readonly<{
+  agentLaunchMaterials?: AgentLaunchMaterialization;
+  /** The incumbent lease's destination survives retiring its selected bytes. */
+  agentLaunchTarget?: AgentLaunchMaterializationTarget;
   pid: number;
   agentId: string | null;
   sessionId: string | null;
+  spawnTrackingKey?: string;
   connectedServicesBindingsRaw: ConnectedServicesRuntimeBindingsV1Like;
   connectedServiceSelectionsEnv: Readonly<Record<string, string>>;
   connectedServiceSelections: ReadonlyArray<ConnectedServiceChildSelection>;

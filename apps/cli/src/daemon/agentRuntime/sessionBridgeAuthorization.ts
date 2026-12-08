@@ -1,3 +1,4 @@
+import { projectRequesterLaunchCatalogs, type RequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
@@ -7,10 +8,13 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
+import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+export { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import {
   AgentRuntimeDaemonSessionDescriptorV1Schema,
   AgentRuntimeRunnerBootstrapV1Schema,
   type AgentRuntimeRunnerBootstrapLaunchV1,
+  type AgentRuntimeRunnerBootstrapV1,
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
   type AgentRuntimeDaemonSessionDescriptorV1,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -36,7 +40,7 @@ import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import {
   verifyProcessLiveness,
   type VerifiedProcessLiveness,
-} from '@/daemon/processLivenessVerifier';
+} from '@/daemon/processIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { processGenerationProvesReuse, processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -88,10 +92,9 @@ export type RunnerAgentSessionBootstrapAuthorization = Readonly<{
   descriptor: AgentRuntimeDaemonSessionDescriptorV1;
   bootstrapFilePath: string;
   authorityFilePath: string;
+  /** The exact content written to `bootstrapFilePath` (carried to a session host instead of re-read). */
+  bootstrap?: AgentRuntimeRunnerBootstrapV1;
 }>;
-
-export const HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY =
-  'HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE';
 
 type AgentRuntimeDaemonServiceAuthorityPathInput = Readonly<{
   happyHomeDir: string;
@@ -337,8 +340,7 @@ async function verifyAuthorityRunnerLiveness(
   return await verifyProcessLiveness({
     pid: runner.pid,
     processStartTimeMs: runner.processStartTimeMs,
-    verifyIdentity: async (pid) => {
-      const identity = await readProcessIdentityByPid(pid);
+    verifyIdentity: async (pid, identity) => {
       if (!identity || identity.pid !== pid) return 'unknown';
       if (processGenerationProvesReuse(runner.processStartTimeMs, identity.processStartTimeMs)) {
         return 'proven_reused';
@@ -504,45 +506,6 @@ export async function readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker(
   }
 }
 
-/** Revalidates retained Agent G and adopted managed Provider P hard-revocation facts. */
-export async function isAgentRuntimeDaemonServiceAuthorityHardRevocationCurrent(
-  input: Readonly<{
-    happyHomeDir: string;
-    authority: AgentRuntimeDaemonServiceAuthorityDocumentV2;
-    adoptedManagedProviderAuthority?: Readonly<{
-      pluginId: string;
-      hardRevocationRevisionAtAdmission: number;
-    }> | null;
-    readPluginHardRevocationRevision?: (pluginId: string) => Promise<number>;
-  }>,
-): Promise<boolean> {
-  const readRevision = input.readPluginHardRevocationRevision
-    ?? (async (pluginId: string) => await readCurrentPluginHardRevocationRevision({
-      paths: resolvePluginStorePaths({ happyHomeDir: input.happyHomeDir }),
-      pluginId,
-    }));
-  const expected = [
-    {
-      pluginId: input.authority.retainedAgent.pluginId,
-      revision: input.authority.pluginHardRevocationRevision,
-    },
-    ...(input.adoptedManagedProviderAuthority
-      ? [{
-        pluginId: input.adoptedManagedProviderAuthority.pluginId,
-        revision: input.adoptedManagedProviderAuthority.hardRevocationRevisionAtAdmission,
-      }]
-      : []),
-  ];
-  try {
-    for (const authority of expected) {
-      if (await readRevision(authority.pluginId) !== authority.revision) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function removeAgentRuntimeDaemonServiceAuthorityIfOwned(
   input: AgentRuntimeDaemonServiceAuthorityPathInput & Readonly<{
     path: string;
@@ -594,6 +557,9 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
     publicReleaseRing: PublicReleaseRing;
     descriptor: AgentRuntimeDaemonSessionDescriptorV1;
     launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+    requesterCatalogs?: RequesterLaunchCatalogDemand;
+    admittedPermission?: AgentRuntimeRunnerBootstrapV1['admittedPermission'];
+    transcriptSecretValues?: readonly string[];
   }>,
 ): Promise<Readonly<{
   authorization: RunnerAgentSessionBootstrapAuthorization;
@@ -625,15 +591,20 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
       happyHomeDir: params.happyHomeDir,
       publicReleaseRing: params.publicReleaseRing,
     });
+  const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
+    requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs),
+    ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}),
+    ...(params.transcriptSecretValues?.length ? { transcriptSecretValues: [...params.transcriptSecretValues] } : {}) });
   await writePrivateBearerFile({
     path: bootstrapFilePath,
-    contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}) }))}\n`,
+    contents: `${JSON.stringify(bootstrap)}\n`,
   });
   return Object.freeze({
     authorization: Object.freeze({
       descriptor,
       bootstrapFilePath,
       authorityFilePath,
+      bootstrap,
     }),
     childEnv: Object.freeze({
       [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]:
@@ -654,6 +625,7 @@ export async function createForegroundAgentRuntimeBootstrapAuthorization(params:
   capability: string;
   descriptor: AgentRuntimeDaemonSessionDescriptorV1;
   launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+  requesterCatalogs?: RequesterLaunchCatalogDemand;
 }>): Promise<Readonly<{
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
   childEnv: Readonly<Record<
@@ -699,7 +671,8 @@ export async function createForegroundAgentRuntimeBootstrapAuthorization(params:
   });
   await writePrivateBearerFile({
     path: bootstrapFilePath,
-    contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}) }))}\n`,
+    contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
+      requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs) }))}\n`,
   });
   return Object.freeze({
     authorization: Object.freeze({

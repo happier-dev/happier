@@ -66,10 +66,6 @@ export type AndroidScrcpyServerCaptureAdapterInput = Readonly<{
     maxBufferedBytes?: number;
 }>;
 
-function toUint8Array(chunk: Uint8Array): Uint8Array {
-    return chunk.slice();
-}
-
 function assertNegotiatedCodec(codecId: MachineLiveStreamCodecIdV1): void {
     if (codecId !== 'h264.avcc') {
         throw new AndroidScrcpyStreamError('android_scrcpy_raw_stream_codec_unsupported');
@@ -114,7 +110,7 @@ export function createAndroidScrcpyRawStreamFrameProducer(
             };
 
             const processChunk = (chunk: Uint8Array): number => {
-                const converted = converter.push(toUint8Array(chunk));
+                const converted = converter.push(chunk);
                 if (converted.reasonCode) {
                     throw new AndroidScrcpyStreamError(converted.reasonCode);
                 }

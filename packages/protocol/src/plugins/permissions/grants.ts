@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { canonicalBoundedRecordKeySchema } from '../../common/canonicalRecordKey.js';
 import { ConnectedAccountPurposeIdSchema } from '../../connect/connectedAccountPurposes.js';
@@ -60,6 +60,7 @@ export const PluginInstallReviewPrincipalPresentationV1Schema = lazyZodSchema(()
       development: z.boolean(),
     }),
     z.strictObject({ kind: z.literal('archive') }),
+    z.strictObject({ kind: z.literal('git') }),
     z.strictObject({
       kind: z.literal('npm'),
       packageName: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),

@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import type { RunnerArtifactIdentityV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import {
   createEphemeralRunnerController,
@@ -54,9 +55,9 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
       allowDangerousRemoteLogging: false,
       pruneCurrentProcessLogs: false,
     }));
-    const installation = await readOrCreateInstallationIdentity(
-      join(createdLocalState.homeDirectory, 'installation-identity.json'),
-    );
+    const installationIdentityPath = join(createdLocalState.homeDirectory, 'installation-identity.json');
+    const installation = await readOrCreateInstallationIdentity(installationIdentityPath);
+    const installationXWingPublicKey = await readInstallationXWingPublicKey(installation, installationIdentityPath);
     const controller = createEphemeralRunnerController({
       activation,
       home: activation.document.home,
@@ -69,6 +70,7 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
         },
       }),
       installation,
+      installationXWingPublicKey,
       dependencies: input.dependencies,
       ui: input.ui,
       ...(input.signal ? { signal: input.signal } : {}),

@@ -1,6 +1,6 @@
 import { appendFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { activate } from '../../activate.js';
@@ -12,7 +12,7 @@ import { kimiAnswer, kimiMetadata, kimiUser, kimiWire, writeKimiFixture } from '
 const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
 
 const dirs: string[] = [];
-afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 const unavailable = async (): Promise<never> => { throw new Error('Read-only history must not start a process or vendor server'); };
 const invocation = (): AgentExternalSessionsInvocation => ({ signal: new AbortController().signal,
   exec: { run: unavailable, spawn: unavailable, agentCli: { checkReadiness: unavailable },
@@ -36,9 +36,13 @@ describe('registered Kimi Code protocol 1.4 history reader', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession?.sources)
       .toContainEqual(expect.objectContaining({ sourceKind: 'kimiCodeHome', contentSearch: true }));
   });
-  it('finds full decoded assistant bodies, excludes injection and tool-input metadata, and pages exact locators', async () => {
-    const { reader, request, runtime } = await setup();
+  it.each([false, true])('finds full decoded assistant bodies and exact locators after launch-home relocation: %s', async relocated => {
+    const { reader, request, runtime, home, files } = await setup();
     try {
+      if (relocated) await writeFile(join(home, 'session_index.jsonl'), kimiWire([{
+        sessionId: 'session_fixture', workDir: '/fixture',
+        sessionDir: join(home, 'removed-launch-home', 'sessions', 'wd_fixture_123', basename(files.sessionDir)),
+      }]));
       for (const query of ['body-only phrase', '你好 café\n"quoted"']) {
         const result = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: query });
         expect(result).toMatchObject({ ok: true, value: { contentCoverage: 'complete', candidates: [
@@ -62,6 +66,18 @@ describe('registered Kimi Code protocol 1.4 history reader', () => {
       if (!latest.ok || !latest.value.nextCursor) throw new Error('Expected older cursor');
       const older = await reader.pageTranscript({ ...request, remoteSessionId: 'session_fixture', direction: 'older', cursor: latest.value.nextCursor });
       expect(older.ok && older.value.items.every(item => item.id !== latest.value.items[0]?.id)).toBe(true);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('lists valid retained history when another index entry is outside session storage', async () => {
+    const { reader, request, runtime, home } = await setup();
+    try {
+      await appendFile(join(home, 'session_index.jsonl'), kimiWire([{
+        sessionId: 'malformed', sessionDir: join(home, 'outside', 'malformed'), workDir: '/fixture',
+      }]));
+      expect(await reader.listCandidates(request)).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: 'session_fixture', cwd: '/fixture' }], searchIncomplete: true,
+      } });
     } finally { await runtime.dispose(); }
   });
 
@@ -113,12 +129,38 @@ describe('registered Kimi Code protocol 1.4 history reader', () => {
         { type: 'context.clear' }, kimiUser('clear boundary turn'), { type: 'context.undo', count: 2 }]));
       expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'ancient visible history' }))
         .toMatchObject({ ok: true, value: { candidates: [expect.anything()], contentCoverage: 'complete' } });
-      for (const searchTerm of ['abandoned turn', 'abandoned answer', 'clear boundary turn']) {
+      for (const searchTerm of ['abandoned turn', 'abandoned answer', 'clear boundary turn', 'compact summary']) {
         expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm })).toMatchObject({ ok: true, value: { candidates: [] } });
       }
+      const page = await reader.pageTranscript({ ...request, remoteSessionId: 'session_fixture', direction: 'older' });
+      expect(page).toMatchObject({ ok: true, value: { items: [
+        expect.objectContaining({ raw: { role: 'user', content: { type: 'text', text: 'ancient visible history' } } }),
+        expect.objectContaining({ raw: { role: 'agent', content: { type: 'acp', agentId: 'kimi',
+          data: { type: 'message', message: 'prefix answer' } } } }),
+      ] } });
       await appendFile(files.wirePath, kimiWire([{ type: 'context.future_splice', start: 0 }]));
       expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'ancient visible history' }))
         .toMatchObject({ ok: true, value: { contentCoverage: 'partial' } });
+    } finally { await runtime.dispose(); }
+  });
+
+  it('yields within one valid multi-record replay and retries it without publishing an undone hit', async () => {
+    const { reader, request, runtime, files } = await setup();
+    try {
+      await writeFile(files.wirePath, kimiWire([kimiMetadata,
+        ...Array.from({ length: 2000 }, (_, index) => kimiUser(`ordinary ${index}`)),
+        kimiUser('deadline needle abandoned'), { type: 'context.undo', count: 1 }, kimiUser('deadline needle retained')]));
+      // The clock is the system boundary. Parsing, replay, undo and matching
+      // remain real; a read deadline must interrupt inside this one Session.
+      let clock = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
+      const first = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'deadline needle', scanDeadlineAtMs: 20 });
+      expect(first).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial', nextCursor: expect.any(String) } });
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected interrupted native replay');
+      const next = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'deadline needle', cursor: first.value.nextCursor });
+      expect(next).toMatchObject({ ok: true, value: { contentCoverage: 'complete', nextCursor: null, candidates: [
+        { match: { snippet: 'deadline needle retained', messageIndex: 2000 } },
+      ] } });
     } finally { await runtime.dispose(); }
   });
 
@@ -129,7 +171,7 @@ describe('registered Kimi Code protocol 1.4 history reader', () => {
       if (!baseline.ok || !baseline.value.tailCursor) throw new Error('Expected initial native frontier');
       await appendFile(files.wirePath, kimiWire([{ type: 'context.future_splice' }]));
       expect(await reader.readAfterTranscript({ ...request, remoteSessionId: 'session_fixture', cursor: baseline.value.tailCursor }))
-        .toMatchObject({ ok: true, value: { outcome: 'read_failed' } });
+        .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics: [{ code: 'unsupported_record', severity: 'required' }] } });
       await writeFile(files.wirePath, kimiWire([kimiMetadata,
         { ...kimiUser('opal readable body'), future_semantics: true }]));
       expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'opal' }))

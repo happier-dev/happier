@@ -1,4 +1,5 @@
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
+import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, buildReviewUnits, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
@@ -12,6 +13,7 @@ import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTr
 import { scmReviewComparisonMatchesSource } from '@/sync/domains/scm/diffSummary/selection';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createUiAccountAction } from './accountActionDeps';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 /** Admission and schemas belong to Actions; repository policy belongs to SCM. */
 export function createUiScmAction(
@@ -46,10 +48,31 @@ export function createUiScmAction(
         if (!method) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
 
         // The canonical Action owner has already parsed this family's request schema.
-        const request = input as Readonly<{ cwd?: string; backendPreference?: unknown; destinationParentPath?: string }>;
+        const { workspace, ...request } = input as Readonly<{
+            cwd?: string; backendPreference?: unknown; destinationParentPath?: string; resultId?: string;
+            workspace?: ScmCommitCreateActionInput['workspace'];
+        }>;
+        // Saved records retain their captured repository. Session transport proves the record's
+        // Session scope; its current workspace is not the address of an earlier publication.
+        const addressesSavedResult = actionId.startsWith('scm.diffSummary.') && typeof request.resultId === 'string';
         const serverId = account?.serverId ?? context.serverId;
         const accountId = account?.accountId ?? context.runtimeAccountId;
         const target = context.externalActionTarget;
+        if (workspace && (target?.kind !== 'machine' || target.machineId !== workspace.controller.machineId || context.defaultSessionId)) {
+            return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+        }
+        const finish = (result: unknown) => {
+            const effectClass = getActionSpec(actionId).sideEffectClass;
+            account?.assertResultCurrent(effectClass);
+            // Transport/admission failures are Action failures, not members of Git's
+            // closed result vocabulary. Keep their code outside domain output parsing.
+            if (getScmRpcSideEffectClass(method) === 'read' && result && typeof result === 'object' && 'actionErrorCode' in result
+                && typeof result.actionErrorCode === 'string') {
+                return readActionFailureEnvelope({ ...result, ok: false, errorCode: result.actionErrorCode,
+                    error: 'error' in result && typeof result.error === 'string' ? result.error : result.actionErrorCode })!;
+            }
+            return result;
+        };
         if (actionId === 'scm.diffSummary.reviewed.mark' || actionId === 'scm.diffSummary.reviewed.unmark') {
             if (!account) return { success: false, errorCode: 'reviewed_marks_unavailable', error: 'Captured Account credentials are required for personal reviewed marks.' };
             const selection = (actionId === 'scm.diffSummary.reviewed.mark' ? ScmReviewedMarkInputSchema : ScmReviewedUnmarkInputSchema).parse(input);
@@ -60,7 +83,7 @@ export function createUiScmAction(
             }
             const read = <T extends Readonly<{ cwd: string }>>(readMethod: string, payload: T) => target?.kind === 'machine'
                 ? runMachineScmRpcWithFallback(target.machineId, readMethod, payload, { serverId, accountId, signal: context.signal })
-                : runSessionScmRpc(sessionId!, readMethod, { ...payload, cwd: undefined }, serverId, context.signal, accountId);
+                : runSessionScmRpc(sessionId!, readMethod, addressesSavedResult ? payload : { ...payload, cwd: undefined }, serverId, context.signal, accountId);
             const evidence = await (async () => {
                 if ('v' in selection && !selection.comparisonId) {
                     if (selection.source.kind !== 'workingTree') return null;
@@ -121,7 +144,7 @@ export function createUiScmAction(
             } else {
                 const sessionId = target?.kind === 'session' ? target.sessionId : context.defaultSessionId;
                 if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-                const resolved = resolveSessionScmRequestTarget(sessionId, method, { ...request, cwd: undefined }, serverId, accountId);
+                const resolved = resolveSessionScmRequestTarget(sessionId, method, addressesSavedResult ? request : { ...request, cwd: undefined }, serverId, accountId);
                 if (!resolved.ok) return { ok: false, errorCode: resolved.failure.errorCode, error: resolved.failure.error };
                 requesterContext = { ...context, defaultSessionId: sessionId, externalActionTarget: {
                     kind: 'machine', machineId: resolved.machineId, project: { machineId: resolved.machineId, directory: resolved.cwd },
@@ -153,21 +176,20 @@ export function createUiScmAction(
             options?.onDispatched?.();
             const result = await runMachineScmRpcWithFallback(target.machineId, method, request, {
                 serverId, accountId, signal: context.signal,
+                ...(workspace ? { workspace } : {}),
                 ...(context.defaultSessionId && resolveSocketRpcSessionAuthorization(method)?.optionalSessionScope
                     ? { authorization: { kind: 'session.write', sessionId: context.defaultSessionId } } : {}),
             });
-            account?.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
-            return result;
+            return finish(result);
         }
         const sessionId = target?.kind === 'session' ? target.sessionId : context.defaultSessionId;
         if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-        // Like the CLI Action adapter, Session Actions cannot substitute another
-        // repository. The general SCM facade still owns caller-relative paths.
-        const sessionRequest = actionId === 'scm.repository.clone' ? request : { ...request, cwd: undefined };
+        // Live repository operations stay bound to the Session workspace. Saved result
+        // operations address their record through the same Session-authorized transport.
+        const sessionRequest = actionId === 'scm.repository.clone' || addressesSavedResult ? request : { ...request, cwd: undefined };
         options?.onDispatched?.();
         const result = await runSessionScmRpc(sessionId, method, sessionRequest, serverId, context.signal, accountId,
             actionId === 'scm.pullRequest.prepareWorktree' ? (resolved) => ({ ...resolved, sourcePath: resolved.cwd }) : undefined);
-        account?.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
-        return result;
+        return finish(result);
     };
 }

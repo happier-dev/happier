@@ -1,8 +1,9 @@
-import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import type { ServerFetchOptions } from '@/sync/http/client';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { SessionListQueryResponseV1Schema, type SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { V2SessionListResponseSchema, V2SessionRecordSchema, V2SessionByIdNotFoundSchema, type V2SessionListResponse, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { buildSessionListServerQueryV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
-import { withSessionOwnerMetadataCiphertextValidationReuseV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import {
@@ -11,7 +12,7 @@ import {
 } from '@/sync/runtime/syncPerformanceTelemetry';
 import { HappyError } from '@/utils/errors/errors';
 
-type SessionRequest = (path: string, init: RequestInit) => Promise<Response>;
+type SessionRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
 export type SessionListPageSource =
     | Readonly<{ kind: 'ordinary'; path: string; allowV1Fallback: boolean }>
     | Readonly<{ kind: 'query'; body: SessionListQueryV1; allowV1Fallback: false }>;
@@ -137,6 +138,7 @@ function readRuntimeActivityProjectionFields(
     V2SessionRecord,
     'runtimeActivityState'
     | 'runtimeActivityActiveCount'
+    | 'runtimeActivityScheduledWake'
     | 'runtimeActivityObservedAt'
     | 'runtimeActivityRevision'
 > | null {
@@ -145,6 +147,7 @@ function readRuntimeActivityProjectionFields(
     return {
         runtimeActivityState: parsed.projection.state,
         runtimeActivityActiveCount: parsed.projection.activeCount,
+        runtimeActivityScheduledWake: parsed.projection.scheduledWake,
         runtimeActivityObservedAt: parsed.projection.observedAt,
         runtimeActivityRevision: parsed.projection.revision,
     };
@@ -285,6 +288,101 @@ function readMetadataUpgradeRequiredCount(value: unknown): number {
     return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
 }
 
+export type SessionListPageCompat = {
+    sessions: V2SessionListResponse['sessions'];
+    nextCursor: string | null;
+    hasNext: boolean;
+    attentionNextCursor: string | null;
+    attentionHasNext: boolean;
+    /** Rows the Home selected but withheld pending their owner's metadata upgrade. */
+    metadataUpgradeRequiredCount: number;
+    membershipUnavailableReason?: SessionListQueryResponseV1['membershipUnavailableReason'];
+    observationCursor?: number;
+    includedActive?: true;
+    source: 'v2' | 'v1';
+    /** The ordinary first page a query page carried (`ordinaryPage`), parsed exactly as `GET /v2/sessions`. */
+    ordinary?: SessionListPageCompat;
+};
+
+/** The `GET /v2/sessions` page reader, shared by the GET and by a query that carried that page. */
+function readOrdinarySessionListPageBody(v2Body: unknown, fields: SyncPerformanceTelemetryFields | undefined): SessionListPageCompat {
+    const parsed = parseCompatSessionListResponse(v2Body, fields);
+    if (parsed) {
+        return {
+            sessions: parsed.sessions,
+            ...(typeof parsed.observationCursor === 'number' ? { observationCursor: parsed.observationCursor } : {}),
+            ...(parsed.includedActive === true ? { includedActive: true } : {}),
+            nextCursor: typeof parsed.nextCursor === 'string' ? parsed.nextCursor : null,
+            hasNext: parsed.hasNext === true,
+            attentionNextCursor: typeof parsed.attentionNextCursor === 'string'
+                ? parsed.attentionNextCursor
+                : null,
+            attentionHasNext: parsed.attentionHasNext === true,
+            metadataUpgradeRequiredCount: readMetadataUpgradeRequiredCount(
+                parsed.metadataUpgradeRequiredCount ?? (isRecord(v2Body) ? v2Body.metadataUpgradeRequiredCount : undefined),
+            ),
+            source: 'v2',
+        };
+    }
+    if (hasUnsupportedExplicitSessionMetadataLayout(v2Body)) {
+        throw new HappyError('Unsupported Session metadata layout', false, { code: 'invalid_response' });
+    }
+    if (hasExplicitNonLegacySessionMetadataEnvelope(v2Body)) {
+        throw new HappyError('Invalid layout-1 Session metadata response', false, { code: 'invalid_response' });
+    }
+    if (hasExplicitCurrentOrResponsibilitySessionListProjection(v2Body)) {
+        throw new HappyError('Invalid current Session projection', false, { code: 'invalid_response' });
+    }
+    throw new HappyError('Invalid /v2/sessions response', false, { code: 'invalid_response' });
+}
+
+/**
+ * Rebuild the GET page body a query response carried: each id names the ordinary row
+ * when it differs from the query row, otherwise the identical query row. Raw rows, so
+ * the GET reader parses exactly what the GET would have returned.
+ */
+function readCarriedOrdinarySessionListBody(v2Body: unknown): unknown {
+    if (!isRecord(v2Body) || !isRecord(v2Body.ordinary) || !Array.isArray(v2Body.sessions)) return undefined;
+    const { sessionIds, sessions: differing, ...members } = v2Body.ordinary;
+    if (!Array.isArray(sessionIds) || !Array.isArray(differing)) return undefined;
+    const rowsById = new Map<unknown, unknown>();
+    for (const row of [...v2Body.sessions, ...differing]) if (isRecord(row)) rowsById.set(row.id, row);
+    const sessions = sessionIds.map(id => rowsById.get(id));
+    return sessions.every(row => row !== undefined) ? { ...members, sessions } : undefined;
+}
+
+/** The query transport body for one page; also the identity a shared page-one read is matched by. */
+export function buildSessionListQueryRequestBody(params: Readonly<{
+    body: SessionListQueryV1;
+    cursor?: string | null;
+    attentionCursor?: string | null;
+    limit: number;
+}>): SessionListQueryV1 {
+    const { cursor: _sourceCursor, attentionCursor: _sourceAttentionCursor, limit: _sourceLimit,
+        ordinaryPage: _ordinaryPage, ...queryBase } = buildSessionListServerQueryV1(params.body);
+    const cursor = params.cursor !== undefined ? params.cursor : _sourceCursor ?? null;
+    const attentionCursor = params.attentionCursor !== undefined
+        ? params.attentionCursor
+        : _sourceAttentionCursor ?? null;
+    if (cursor && attentionCursor) {
+        throw new HappyError('Session query cannot carry both cursor families', false, {
+            kind: 'config',
+            code: 'invalid_query',
+        });
+    }
+    return {
+        ...queryBase,
+        ...(cursor ? { cursor } : {}),
+        ...(attentionCursor ? { attentionCursor } : {}),
+        limit: params.limit,
+    };
+}
+
+const REQUEST_ORIGIN = {
+    owner: 'session-list', purpose: 'read-list-page',
+    callSite: 'sync/engine/sessions/sessionHttpCompat.ts#fetchSessionListPageCompat',
+} satisfies RequestOriginDeclaration;
+
 export async function fetchSessionListPageCompat(params: Readonly<{
     request: SessionRequest;
     token: string;
@@ -293,19 +391,11 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     cursor?: string | null;
     attentionCursor?: string | null;
     limit: number;
+    /** Query page one only: also read the ordinary first page in the same response. */
+    ordinaryPage?: SessionListQueryV1['ordinaryPage'];
     allowLegacyV1Fallback?: boolean;
     telemetryFields?: SyncPerformanceTelemetryFields;
-    getPreviousOwnerMetadataEnvelope?: (sessionId: string) => unknown;
-}>): Promise<{
-    sessions: V2SessionListResponse['sessions'];
-    nextCursor: string | null;
-    hasNext: boolean;
-    attentionNextCursor: string | null;
-    attentionHasNext: boolean;
-    /** Rows the Home selected but withheld pending their owner's metadata upgrade. */
-    metadataUpgradeRequiredCount: number;
-    source: 'v2' | 'v1';
-}> {
+}>): Promise<SessionListPageCompat> {
     const source = params.source;
     const isQuery = source?.kind === 'query';
     const sessionListPath = resolveSessionListRequestPath(params);
@@ -331,22 +421,10 @@ export async function fetchSessionListPageCompat(params: Readonly<{
                 cache: 'no-store',
             } satisfies RequestInit;
         }
-        const { cursor: _sourceCursor, attentionCursor: _sourceAttentionCursor, limit: _sourceLimit, ...queryBase } = buildSessionListServerQueryV1(source.body);
-        const cursor = params.cursor !== undefined ? params.cursor : _sourceCursor ?? null;
-        const attentionCursor = params.attentionCursor !== undefined
-            ? params.attentionCursor
-            : _sourceAttentionCursor ?? null;
-        if (cursor && attentionCursor) {
-            throw new HappyError('Session query cannot carry both cursor families', false, {
-                kind: 'config',
-                code: 'invalid_query',
-            });
-        }
         const body: SessionListQueryV1 = {
-            ...queryBase,
-            ...(cursor ? { cursor } : {}),
-            ...(attentionCursor ? { attentionCursor } : {}),
-            limit: params.limit,
+            ...buildSessionListQueryRequestBody({ body: source.body, cursor: params.cursor,
+                attentionCursor: params.attentionCursor, limit: params.limit }),
+            ...(params.ordinaryPage ? { ordinaryPage: params.ordinaryPage } : {}),
         };
         return {
             method: 'POST',
@@ -358,7 +436,7 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     const v2Response = await syncPerformanceTelemetry.measureAsync(
         'sync.sessions.snapshot.fetchPage.request',
         params.telemetryFields,
-        async () => params.request(requestPath, requestInit),
+        async () => params.request(requestPath, requestInit, { requestOrigin: REQUEST_ORIGIN }),
     );
     const v2TelemetryFields = {
         ...(params.telemetryFields ?? {}),
@@ -375,23 +453,25 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     const v2ParseFields = typeof v2ResponseChars === 'number'
         ? { ...v2TelemetryFields, responseChars: v2ResponseChars }
         : v2TelemetryFields;
-    const previousOwnerEnvelopes = isRecord(v2Body) && Array.isArray(v2Body.sessions)
-        ? v2Body.sessions.flatMap(row => isRecord(row) && typeof row.id === 'string'
-            ? [params.getPreviousOwnerMetadataEnvelope?.(row.id)] : [])
-        : [];
-
     if (v2Response.ok) {
         if (isQuery) {
             const parsedQuery = syncPerformanceTelemetry.measure(
                 'sync.sessions.snapshot.fetchPage.responseSchema',
                 v2ParseFields,
-                () => withSessionOwnerMetadataCiphertextValidationReuseV1(previousOwnerEnvelopes,
-                    () => SessionListQueryResponseV1Schema.safeParse(v2Body)),
+                () => SessionListQueryResponseV1Schema.safeParse(v2Body),
             );
             if (!parsedQuery.success) {
                 throw new HappyError('Invalid /v2/sessions/query response', false, {
                     code: 'invalid_response',
                 });
+            }
+            let ordinary: SessionListPageCompat | undefined;
+            if (params.ordinaryPage) {
+                const carried = readCarriedOrdinarySessionListBody(v2Body);
+                if (carried === undefined) {
+                    throw new HappyError('Invalid /v2/sessions/query ordinary page', false, { code: 'invalid_response' });
+                }
+                ordinary = readOrdinarySessionListPageBody(carried, v2ParseFields);
             }
             return {
                 sessions: parsedQuery.data.sessions,
@@ -400,36 +480,12 @@ export async function fetchSessionListPageCompat(params: Readonly<{
                 attentionNextCursor: parsedQuery.data.attentionNextCursor,
                 attentionHasNext: parsedQuery.data.attentionHasNext,
                 metadataUpgradeRequiredCount: parsedQuery.data.metadataUpgradeRequiredCount ?? 0,
+                membershipUnavailableReason: parsedQuery.data.membershipUnavailableReason,
                 source: 'v2',
+                ...(ordinary ? { ordinary } : {}),
             };
         }
-        const parsed = withSessionOwnerMetadataCiphertextValidationReuseV1(previousOwnerEnvelopes,
-            () => parseCompatSessionListResponse(v2Body, v2ParseFields));
-        if (parsed) {
-            return {
-                sessions: parsed.sessions,
-                nextCursor: typeof parsed.nextCursor === 'string' ? parsed.nextCursor : null,
-                hasNext: parsed.hasNext === true,
-                attentionNextCursor: typeof parsed.attentionNextCursor === 'string'
-                    ? parsed.attentionNextCursor
-                    : null,
-                attentionHasNext: parsed.attentionHasNext === true,
-                metadataUpgradeRequiredCount: readMetadataUpgradeRequiredCount(
-                    parsed.metadataUpgradeRequiredCount ?? (isRecord(v2Body) ? v2Body.metadataUpgradeRequiredCount : undefined),
-                ),
-                source: 'v2',
-            };
-        }
-        if (hasUnsupportedExplicitSessionMetadataLayout(v2Body)) {
-            throw new HappyError('Unsupported Session metadata layout', false, { code: 'invalid_response' });
-        }
-        if (hasExplicitNonLegacySessionMetadataEnvelope(v2Body)) {
-            throw new HappyError('Invalid layout-1 Session metadata response', false, { code: 'invalid_response' });
-        }
-        if (hasExplicitCurrentOrResponsibilitySessionListProjection(v2Body)) {
-            throw new HappyError('Invalid current Session projection', false, { code: 'invalid_response' });
-        }
-        throw new HappyError('Invalid /v2/sessions response', false, { code: 'invalid_response' });
+        return readOrdinarySessionListPageBody(v2Body, v2ParseFields);
     }
     throwSessionListHttpError(v2Response.status, requestPath, v2Body);
 }

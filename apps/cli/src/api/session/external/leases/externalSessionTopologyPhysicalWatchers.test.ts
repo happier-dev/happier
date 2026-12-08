@@ -288,7 +288,7 @@ describe('External Sessions topology physical watcher pooling', () => {
                 : [home.sessions, join(home.sessions, '2026'), join(home.sessions, '2026', '10'), day, home.archivedSessions, sibling]).sort()));
             const root = registrations.find(row => row.path === home.sessions && row.options.recursive !== undefined)!;
             root.listener('rename', join('2026', '10', '19', 'new.jsonl'));
-            await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ reason: 'topology_changed' }));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ reason: 'topology_changed', changedFile: join(day, 'new.jsonl') }));
             await ancestor.dispose();
             // Removing the covering demand must restore the still-demanded
             // nested watch, including its own deletion/recreation sentinel.
@@ -455,32 +455,29 @@ describe('External Sessions topology physical watcher pooling', () => {
         });
         const home = await createHome('persistent-emfile');
         const watchedLink = await addHome(reconciler, home, 1);
-        await Promise.resolve();
-        await Promise.resolve();
-        await new Promise<void>((resolve) => setImmediate(resolve));
 
-        expect(watchBoundary.watch).toHaveBeenCalledTimes(3);
-        expect(registrations).toHaveLength(1);
+        // The first terminal attachment failure can retire the batch while a
+        // sibling is still validating its directory. Observe the failed batch
+        // and its disposal without requiring that sibling to call fs.watch.
+        const attemptedPaths = watchBoundary.watch.mock.calls.map(([path]) => path);
+        expect(attemptedPaths.some(path => path === home.sessions || path === home.archivedSessions)).toBe(true);
+        expect(new Set(attemptedPaths).size).toBe(attemptedPaths.length);
+        const [failedSentinel] = registrations;
+        expect(registrations.map(registration => registration.path)).toEqual([home.home]);
+        expect(failedSentinel!.close).toHaveBeenCalledOnce();
         expect(vi.getTimerCount()).toBe(0);
         expect(reconcileResource).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(120_000);
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(watchBoundary.watch).toHaveBeenCalledTimes(3);
-        expect(registrations).toHaveLength(1);
+        expect(watchBoundary.watch.mock.calls.map(([path]) => path)).toEqual(attemptedPaths);
         expect(vi.getTimerCount()).toBe(0);
         expect(reconcileResource).not.toHaveBeenCalled();
 
         failRecursiveAttachments = false;
         await addHome(reconciler, home, 1);
-        await Promise.resolve();
-        await Promise.resolve();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await Promise.resolve();
 
-        expect(watchBoundary.watch).toHaveBeenCalledTimes(6);
-        expect(registrations).toHaveLength(4);
+        expect(registrations.slice(1).map(registration => registration.path).sort())
+            .toEqual([home.home, home.sessions, home.archivedSessions].sort());
         await vi.waitFor(() => expect(reconcileResource).toHaveBeenCalledOnce());
         expect(vi.getTimerCount()).toBe(0);
 

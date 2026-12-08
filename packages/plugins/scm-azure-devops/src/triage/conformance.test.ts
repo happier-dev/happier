@@ -1,4 +1,4 @@
-import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { ingestPluginManifestV2, PluginActionContributionV2Schema, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { checkTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import {
   TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
@@ -63,7 +63,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     expect(contribution?.operations?.prepareReviewWorkspace).toBe(PREPARE_REVIEW_WORKSPACE_ACTION_ID);
     expect(action).toMatchObject({
       id: PREPARE_REVIEW_WORKSPACE_ACTION_ID,
-      surfaces: ['plugin'],
+      surfaces: ['plugin', 'ui'],
       dangerLevel: 'writesLocal',
       hostAccess: [
         AZURE_DEVOPS_ACCOUNT_NETWORK_HOST_ACCESS_ID,
@@ -147,7 +147,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     // preparation and final-verification roles, but no detail plane becomes a provider operation.
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
-      .toEqual(['get', 'listInstances', 'prepareReviewWorkspace', 'scan', 'verifyReviewWorkspace']);
+      .toEqual(['get', 'listInstances', 'prepareReviewWorkspace', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
     // And the mounted-only list is exact: discovery, the authoritative read and
     // the five detail planes, and nothing else.
     expect(
@@ -159,6 +159,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     ).toEqual([
       AZURE_DEVOPS_TRIAGE_ACTION_IDS.get,
       AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances,
+      AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource,
       ...Object.values(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS),
     ].sort());
   });
@@ -213,6 +214,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
       .toEqual([...Object.values(AZURE_DEVOPS_TRIAGE_ACTION_IDS)].sort());
     const requiredSurfacesByActionId = new Map([
       [AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances, TriageSourcesContributionProtocolV1.operations.listInstances.declaration.surfaces],
+      [AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource, TriageSourcesContributionProtocolV1.operations.resolveResource.declaration.surfaces],
       [AZURE_DEVOPS_TRIAGE_ACTION_IDS.scan, TriageSourcesContributionProtocolV1.operations.scan.declaration.surfaces],
       [AZURE_DEVOPS_TRIAGE_ACTION_IDS.get, TriageSourcesContributionProtocolV1.operations.get.declaration.surfaces],
       [AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace, TriageSourcesContributionProtocolV1.operations.prepareReviewWorkspace.declaration.surfaces],
@@ -241,6 +243,8 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     }];
     expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.get)?.connectedAccountPurposeBindings)
       .toEqual(expectedAccountBindings);
+    expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource)?.connectedAccountPurposeBindings)
+      .toEqual(expectedAccountBindings);
     expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.scan)?.connectedAccountPurposeBindings)
       .toEqual(expectedAccountBindings);
     expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace)
@@ -251,6 +255,12 @@ describe('Azure DevOps Triage source contribution conformance', () => {
       .toEqual(expectedAccountBindings);
     expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances))
       .not.toHaveProperty('connectedAccountPurposeBindings');
+    // The person's own press is consent for the checkout they asked for; agents keep Ask.
+    expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace)?.confirmationWhen)
+      .toEqual({ presentUserUi: false });
+    // The one field is the bound account, so a draft that names it settles without a form.
+    expect(actions.get(AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace)?.inputHints?.fields).toEqual([
+      expect.objectContaining({ path: 'instance.binding.account', widget: 'select', connectedAccountOptions: true })]);
   });
 
   it('binds the scan account leaf under a declaration that can actually fail', () => {
@@ -317,4 +327,25 @@ describe('Azure DevOps Triage source contribution conformance', () => {
       }),
     ]));
   });
+});
+
+it.each([
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.abandon,
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.reactivate,
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadStatus,
+])('skips only the present person UI prompt for %s', id => {
+  const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === id));
+  for (const surface of ['agent', 'mcp', 'cli', 'ui']) {
+    expect(pluginActionRequiresPresentUserIntent(action, surface, undefined, 'account_automation')).toBe(true);
+  }
+  expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true }, 'ui', undefined, 'present_user')).toBe(true);
+  expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
+});
+
+it.each([
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.complete,
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview,
+])('retains the present person UI confirmation for %s', id => {
+  const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === id));
+  expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(true);
 });

@@ -38,7 +38,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginHorizontal: theme.space.s8,
         marginBottom: theme.space.s8,
         padding: theme.space.s12,
-        borderRadius: 12,
+        borderRadius: theme.borderRadius.lg,
         backgroundColor: theme.colors.surface.sectionTint,
     },
     header: {

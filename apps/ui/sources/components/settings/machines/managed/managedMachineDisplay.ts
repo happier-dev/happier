@@ -1,8 +1,9 @@
 import type * as React from 'react';
 import type { ProviderPriceFactV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
-import { t } from '@/text';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import type { ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
+import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { ManagedProvisionerReadiness } from './managedProvisionerReadiness';
 
 /**
  * The display facts the creation surfaces draw (plans 50/51): provisioner cards, the configurator's
@@ -18,22 +19,72 @@ export type ManagedStatusTone = 'ready' | 'attention' | 'none';
 export type ManagedProvisionerCard = Readonly<{
   id: string;
   title: string;
-  /** What it creates ("Server", "Droplet"); cloud cards only, where there is room. */
-  kind?: string;
   description: string;
+  /** What it creates, from its declaration ("server", "sandbox"): a cloud card names it beside the provider. */
+  kind?: string;
   /** The provisioner's mark at the size its slot draws it (a tile's, a row's). */
   mark: (size: number) => React.ReactNode;
   location: 'local' | 'cloud';
+  /** Who bills it, as the provider declares: only `cloud` is billed to the person's provider account. */
+  billing?: 'cloud' | 'local' | 'unknown';
+  /** The provisioner's declared machine kind distinguishes cloud sandboxes from servers. */
+  enrollmentRole?: MachineProvisionersListResultV1['provisioners'][number]['descriptor']['enrollmentRole'];
+  /** Where it runs, from the placement owner (`readMachineProvisionerHostAvailability`): the Account, or one of your computers. */
+  acquire: 'account' | 'daemon';
+  /** Native placement/readiness permits setup here, independently of a catalog refresh disabling admission. */
+  canSetUpHere: boolean;
+  /**
+   * The readiness owner says this kind is not ready yet (it needs setup, an account or an install), even when its
+   * configurator may already open: a flow with a Set up step shows that step for it, never ticks it as done.
+   */
+  needsSetup?: true;
+  /** What it needs is the Home's own address, not a tool: no install here can fix it (its repair sets the address). */
+  homeUnreachable?: true;
+  /** The state in a word or two ("Not installed"): a card's floor holds one line. */
   status: Readonly<{ tone: ManagedStatusTone; label: string }>;
-  /** `choose` opens the configurator; `repair` runs the provisioner's own prerequisite or account step. */
+  /** The provider's own reason or next step beyond that word ("Get it from cua.ai"), read with the description. */
+  hint?: string;
+  repairFailure?: ManagedProvisionerRepairFailure;
+  /** The card's existing repair Action is still awaiting confirmation or completion. */
+  repairPending?: true;
+  /** The native prerequisite's existing installer and review inputs, consumed by Machine Setup. */
+  repairAction?: NonNullable<ManagedProvisionerReadiness['repair']>['action'];
+  setupSources?: NonNullable<ManagedProvisionerReadiness['repair']>['setupSources'];
+  /**
+   * `choose` opens the configurator; `repair` runs the provisioner's own prerequisite or account step;
+   * `handoff` sends the person to the app that can reach the provider (web, Needs the app);
+   * `retry` re-reads an unavailable catalog or check without entering configuration.
+   */
   action: Readonly<{
-    kind: 'choose' | 'repair';
+    kind: 'choose' | 'repair' | 'handoff' | 'retry';
+    /** A `repair`'s step: connecting an account, installing a tool, or setting the provider up. */
+    repair?: 'connect' | 'install' | 'setUp';
     label: string;
     onPress: () => void;
-    /** The step cannot start (its check could not be read): the button stays, quiet and inert. */
+    /** No configuration step can start yet (for example, a missing tool without a repair Action). */
     disabled?: boolean;
   }>;
 }>;
+
+/** What a card says under its name: what the provider offers, then its own hint as the next sentence. */
+export function managedProvisionerCardBody(card: Pick<ManagedProvisionerCard, 'description' | 'hint'>): string {
+  if (!card.hint) return card.description;
+  const hint = card.hint.charAt(0).toLocaleUpperCase() + card.hint.slice(1);
+  const sentence = /[.!?…。]$/.test(hint) ? hint : `${hint}.`;
+  return card.description ? `${card.description} ${sentence}` : sentence;
+}
+
+/**
+ * A provider's own status ("Not installed · get it from cua.ai") split at its state: the card's floor already says
+ * the state in a word, so only what follows the separator stays as the hint, and nothing when it only repeats it.
+ */
+export function managedProvisionerStatusHint(status: string | undefined, label: string): string | undefined {
+  const text = status?.trim();
+  if (!text) return undefined;
+  const separator = text.indexOf(' · ');
+  const hint = (separator >= 0 ? text.slice(separator + 3) : text).trim();
+  return hint && hint.toLocaleLowerCase() !== label.toLocaleLowerCase() ? hint : undefined;
+}
 
 export type ManagedSizeOption = Readonly<{
   id: string;
@@ -49,6 +100,8 @@ export type ManagedSizeOption = Readonly<{
   /** The receipt's spec line for this size ("4 vCPU · 8 GB · 80 GB"). */
     spec: string;
     unavailableReason?: string;
+    /** Advice remains visible without changing whether the size can be selected. */
+    warning?: string;
     /** A dependent choice can be staged while its current combination is unavailable. */
     selectable?: boolean;
 }>;
@@ -73,6 +126,14 @@ export type ManagedLocationOption = Readonly<{
     selectable?: boolean;
 }>;
 
+/** One of the provider's public-networking variants, offered beside size, system and place. */
+export type ManagedNetworkOption = Readonly<{
+  id: string;
+  name: string;
+  unavailableReason?: string;
+  selectable?: boolean;
+}>;
+
 export type ManagedReceiptFact = Readonly<{
   id: string;
   label: string;
@@ -85,10 +146,12 @@ export type ManagedReceiptCost =
   | Readonly<{
       kind: 'price';
       prices: readonly [ProviderPrice, ...ProviderPrice[]];
+      /** The provider the prices come from, by name ("Hetzner"); `null` when it is not known. */
+      provider?: string | null;
       /** Who pays, when the receipt is about a shared account ("Billed to Acme’s DigitalOcean team"). */
       billedTo?: string;
     }>
-  | Readonly<{ kind: 'unpriced'; provider: string }>
+  | Readonly<{ kind: 'unpriced'; provider: string | null }>
   | Readonly<{
       kind: 'local';
       /** `null` while the computer's name is still being read. */
@@ -101,42 +164,6 @@ export type ManagedReceiptCost =
       }>[];
       note?: string;
     }>;
-
-/** "€0.0119", from the provider's own decimal string and currency; the digits are never rounded away. */
-export function formatProviderAmount(
-  price: Pick<ProviderPrice, 'amount' | 'currency'>,
-): string {
-  const decimals = price.amount.split('.')[1]?.length ?? 0;
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: 'currency',
-      currency: price.currency,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    }).format(Number(price.amount));
-  } catch {
-    return `${price.amount} ${price.currency}`;
-  }
-}
-
-/** "an hour" / "a month" for the units providers report; another unit is said as the provider named it. */
-export function formatPriceUnit(unit: string): string {
-  const normalized = unit.trim().toLowerCase();
-  if (normalized === 'hour' || normalized === 'h' || normalized === 'hourly')
-    return t('managedMachines.price.perHour');
-  if (normalized === 'month' || normalized === 'mo' || normalized === 'monthly')
-    return t('managedMachines.price.perMonth');
-  return t('managedMachines.price.perUnit', { unit });
-}
-
-export function formatPriceSource(
-  price: Pick<ProviderPrice, 'source' | 'observedAt'>,
-): string {
-  return t('managedMachines.price.checked', {
-    provider: price.source,
-    time: formatAsOfTime(price.observedAt),
-  });
-}
 
 /**
  * A country's name in the reader's language, from its ISO 3166-1 alpha-2 code. Nothing for an absent or
@@ -169,4 +196,10 @@ export function countryFlag(countryCode: string | undefined): string {
   return String.fromCodePoint(
     ...[...code].map((letter) => 0x1f1e6 + letter.charCodeAt(0) - 65),
   );
+}
+
+/** A retained resource's native identity as its provider names it, one `key: value` fact per line. */
+export function nativeIdentityLines(value: unknown): string[] {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return [JSON.stringify(value)];
+    return Object.entries(value).map(([key, entry]) => `${key}: ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`);
 }

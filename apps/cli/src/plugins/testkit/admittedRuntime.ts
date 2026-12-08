@@ -7,8 +7,9 @@ import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/develo
 import {
     createPluginReloadController,
     type PluginReloadController,
+    type PluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/controller';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { loadVerifiedPluginModule } from '@/plugins/runtime/loadPluginModule';
 import {
     createPreparedPluginActivationGraph,
@@ -20,7 +21,9 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { assertContainedRegularGenerationFile, readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
-import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import type { PluginDaemonDatabaseQuiescence } from '@/plugins/runtime/context/daemonDatabase';
 
 type RuntimeOptions = Omit<
     NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>,
@@ -31,6 +34,27 @@ type RuntimeOptions = Omit<
     | 'targetedContributions'
 >;
 
+type PublishedFixtureRegistry = ResolvedExecutablePluginRuntimeRegistry & Readonly<{
+    generation: number;
+    targetActivationFacts: NonNullable<ResolvedExecutablePluginRuntimeRegistry['targetActivationFacts']>;
+}>;
+
+export interface AdmittedPluginRuntimeFixture {
+    happyHomeDir: string;
+    controller: PluginReloadController;
+    lease: PluginRuntimeRegistryLease;
+    registry: PublishedFixtureRegistry;
+    dispose(): Promise<void>;
+}
+
+function assertPublishedFixtureFacts(
+    registry: ResolvedExecutablePluginRuntimeRegistry,
+): asserts registry is PublishedFixtureRegistry {
+    if (registry.generation === undefined || registry.targetActivationFacts === undefined) {
+        throw new Error('Admitted runtime fixture did not publish its generation and activation facts');
+    }
+}
+
 type AuthoredAdmittedPluginRuntimeFixture = Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> & Readonly<{
     committed: NonNullable<Awaited<ReturnType<typeof readCurrentCommittedPluginGenerations>>>;
     modulesByPluginId: Map<string, PluginDaemonModuleNamespace>;
@@ -38,10 +62,18 @@ type AuthoredAdmittedPluginRuntimeFixture = Awaited<ReturnType<typeof createAdmi
 }>;
 
 /** Retire a fixture's publication without ending the caller-owned daemon lifetime. */
+/** Authored fixtures that ship a daemon module name its declared entry file; a manifest without one is a fixture error. */
+export function requireDaemonEntrypoint(manifest: Readonly<{ entrypoints?: Readonly<{ daemon?: string }> }>): string {
+    const daemon = manifest.entrypoints?.daemon;
+    if (!daemon) throw new Error('Fixture manifest declares no daemon entrypoint');
+    return daemon;
+}
+
 export async function retireAdmittedPluginRuntimeRegistry(params: Readonly<{
     controller: PluginReloadController;
-    registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>>;
+    registry: ResolvedExecutablePluginRuntimeRegistry;
     happyHomeDir?: string;
+    generationAuthority?: RuntimeOptions['generationAuthority'];
 }>) {
     if (!params.controller.isRuntimeRegistryCurrent(params.registry)) return;
     await params.controller.adoptPreparedRuntimeRegistry({
@@ -49,6 +81,11 @@ export async function retireAdmittedPluginRuntimeRegistry(params: Readonly<{
             happyHomeDir: params.happyHomeDir,
             pluginIds: [],
             contributes: createResolvedContributionRegistry({}),
+            // The empty retirement view has no Account work of its own.
+            scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
+            // Keep the fixture's isolated declarations paired with their
+            // committed source authority, including its empty retirement view.
+            generationAuthority: params.generationAuthority,
             currentGlobalExternalSessionsRouter: params.controller.currentGlobalExternalSessions,
             targetedContributions: params.controller.getTargetedContributionsOwner(),
         }),
@@ -62,7 +99,7 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
     happyHomeDir?: string;
     controller?: PluginReloadController;
     runtimeOptions?: RuntimeOptions;
-}> = {}) {
+}> = {}): Promise<AdmittedPluginRuntimeFixture> {
     const ownsHome = params.happyHomeDir === undefined;
     const happyHomeDir = params.happyHomeDir
         ?? await mkdtemp(join(tmpdir(), 'happier-admitted-plugin-runtime-'));
@@ -76,15 +113,54 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
             throw new Error('Unexpected development source observation in admitted runtime fixture');
         },
     });
+    let incumbentDatabaseQuiescence: PluginDaemonDatabaseQuiescence | null = null;
+    const resumeIncumbentDatabases = async () => {
+        const quiescence = incumbentDatabaseQuiescence;
+        incumbentDatabaseQuiescence = null;
+        await quiescence?.resume();
+    };
     try {
-        const resolveRuntimeRegistry = async () => await resolveExecutablePluginRuntimeRegistry({
+        const resolveRuntimeRegistry = async () => {
+            const registry = await resolveExecutablePluginRuntimeRegistry({
                 ...params.runtimeOptions,
+                ...(params.runtimeOptions?.contributes === undefined && params.runtimeOptions?.pluginIds !== undefined ? {
+                    contributes: await resolveMergedContributionRegistry({
+                        happyHomeDir,
+                        pluginIds: params.runtimeOptions.pluginIds,
+                        accountStorageDependencies: params.runtimeOptions.accountStorageDependencies,
+                    }),
+                } : {}),
                 happyHomeDir,
                 generation: controller.getState().generation + 1,
                 resolveDevelopmentSourceAuthority: developmentRoots.resolveDevelopmentSourceAuthority,
                 currentGlobalExternalSessionsRouter: controller.currentGlobalExternalSessions,
+                runtimeRegistryController: controller,
                 targetedContributions: controller.getTargetedContributionsOwner(),
             });
+            // Authored modules carry the executable database callbacks. Prepare
+            // those declarations through the same owner used by daemon reload,
+            // before publication can start their continuous background work.
+            const pluginIds = registry.contributes.activationTargets.filter(target =>
+                target.manifest.contributes.daemonDatabases.length > 0
+                && params.runtimeOptions?.preparedActivationGraphsByPluginId?.has(target.pluginId))
+                .map(target => target.pluginId);
+            if (pluginIds.length === 0) return registry;
+            const incumbent = controller.getState().activeRegistry;
+            const incumbentContractsByPluginId = new Map(pluginIds.map(pluginId => [pluginId,
+                incumbent?.readPreparedDaemonDatabaseContracts?.(pluginId) ?? Object.freeze([])]));
+            const incumbentPluginIds = pluginIds.filter(pluginId => incumbentContractsByPluginId.get(pluginId)!.length > 0);
+            try {
+                if (incumbent && incumbentPluginIds.length > 0) {
+                    incumbentDatabaseQuiescence = await incumbent.quiesceDaemonDatabases(incumbentPluginIds);
+                }
+                await registry.prepareDaemonDatabases({ pluginIds, incumbentContractsByPluginId });
+                return registry;
+            } catch (error) {
+                try { await registry.dispose(); }
+                finally { await resumeIncumbentDatabases(); }
+                throw error;
+            }
+        };
         if (params.controller && controller.getState().activeRegistry) {
             // Acquiring an active controller only leases its incumbent. An
             // authored fixture must publish its requested physical candidate
@@ -102,12 +178,15 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
             await lease.release();
             throw new Error('Admitted runtime fixture did not publish a current registry');
         }
+        const registry = lease.registry;
+        assertPublishedFixtureFacts(registry);
+        incumbentDatabaseQuiescence = null;
         let disposed = false;
         return {
             happyHomeDir,
             controller,
             lease,
-            registry: lease.registry,
+            registry,
             async dispose() {
                 if (disposed) return;
                 disposed = true;
@@ -118,7 +197,10 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
                         if (ownsController) {
                             await controller.shutdown();
                         } else {
-                            await retireAdmittedPluginRuntimeRegistry({ controller, registry: lease.registry, happyHomeDir });
+                            await retireAdmittedPluginRuntimeRegistry({
+                                controller, registry: lease.registry, happyHomeDir,
+                                generationAuthority: params.runtimeOptions?.generationAuthority,
+                            });
                         }
                     }
                 } finally {
@@ -129,7 +211,8 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
         };
     } catch (error) {
         try {
-            if (ownsController) await controller.shutdown();
+            try { await resumeIncumbentDatabases(); }
+            finally { if (ownsController) await controller.shutdown(); }
         } finally {
             await developmentRoots.stop();
             if (ownsHome) await rm(happyHomeDir, { recursive: true, force: true });
@@ -149,6 +232,7 @@ export async function createAuthoredAdmittedPluginRuntimeFixture(params: Readonl
         manifest: unknown;
         files: Readonly<Record<string, string | Uint8Array>>;
         replaceExisting?: boolean;
+        includeAvailability?: boolean;
         instantiateCommittedModule?: (
             module: PluginDaemonModuleNamespace,
         ) => PluginDaemonModuleNamespace | Promise<PluginDaemonModuleNamespace>;
@@ -186,6 +270,7 @@ export async function createAuthoredAdmittedPluginRuntimeFixture(params: Readonl
             await seedCurrentLocalPathPluginFixture({
                 happyHomeDir, pluginRoot, pluginId: manifest.id, manifestVersion: manifest.version,
                 replaceExisting: plugin.replaceExisting,
+                includeAvailability: plugin.includeAvailability,
             });
         }
         const committed = await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({ happyHomeDir }));

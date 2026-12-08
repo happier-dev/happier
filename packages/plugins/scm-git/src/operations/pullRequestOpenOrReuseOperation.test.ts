@@ -203,7 +203,7 @@ describe('git pull request open-or-reuse operation', () => {
                     ok: !throttled, status: throttled ? 403 : 200, statusText: throttled ? 'Forbidden' : 'OK',
                     headers: new Headers(throttled ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1900000000' } : {}),
                     json: async () => throttled ? { message: 'API rate limit exceeded.' } : [],
-                    text: async () => '',
+                    text: async () => JSON.stringify(throttled ? { message: 'API rate limit exceeded.' } : []),
                 };
             },
         });
@@ -524,7 +524,9 @@ describe('git pull request open-or-reuse operation', () => {
             headRepositoryNameWithOwner: 'someone/happier-fork',
             isCrossRepository: true,
         });
-        const listPullRequests = vi.fn(async () => [forkPullRequest]);
+        const listPullRequests = vi.fn(async (input: Readonly<{ headRepositoryNameWithOwner?: string }>) =>
+            input.headRepositoryNameWithOwner === 'someone/happier-fork' ? [forkPullRequest] : [],
+        );
         const createPullRequestHook = vi.fn();
         const operation = createGitPullRequestOpenOrReuseOperation({
             cache: createPrStatusCache({ now: () => 1000 }),

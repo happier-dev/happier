@@ -1,7 +1,13 @@
-import { waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket as FakeWebSocket, XAI_VOICE_HISTORY_SESSION_ID as XAI_HISTORY_SESSION_ID, type XaiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/xaiVoiceRuntime';
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('react-native', async () => (
+  await import('@/dev/testkit/mocks/reactNative')
+).createReactNativeWebMock({ Platform: { OS: 'web' } }));
+vi.mock('expo-audio', async () => (
+  await import('@/dev/testkit/mocks/expoAudio')
+).expoAudioModuleMock());
 import { createSessionFixture } from "@/dev/testkit/fixtures/sessionFixtures";
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
@@ -15,6 +21,7 @@ import { voiceSessionBindingStore } from "@/voice/binding/voiceConversationBindi
 import { readVoiceProviderConversationMetadata, writeVoiceProviderConversationMetadata } from "@/voice/persistence/voiceProviderConversationMetadata";
 import { performVoiceAdapterRuntimeAction } from "@/voice/session/voiceAdapterRegistry";
 import { readCanonicalVoiceTranscriptSnapshot } from "@/voice/transcript/voiceConversationTranscript";
+import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 let environment: XaiVoiceRuntimeEnvironment;
 
@@ -56,11 +63,12 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
   });
 
   it.each(['first_message_after_open', 'after_reconnect_settles'] as const)(
-    'fails closed on a second xAI auth expiration in the same actual controller attempt (%s)', async timing => {
+    'paces repeated successful xAI auth refresh through visible cancellable backoff (%s)', async timing => {
       await environment.installSettings(true);
       const composed = await environment.createRuntime();
       const emitSecondExpiration = (socket: FakeWebSocket) => socket.emit('message', { data: JSON.stringify({
-        type: 'error', event_id: 'auth-expiration-second', error: { code: 'client_secret_expired' },
+        type: 'error', event_id: `auth-expiration-${FakeWebSocket.instances.indexOf(socket)}`,
+        error: { code: 'client_secret_expired' },
       }) });
       const emit = FakeWebSocket.prototype.emit;
       if (timing === 'first_message_after_open') {
@@ -72,36 +80,73 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       try {
         await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
         const first = FakeWebSocket.instances[0]!;
-        first.emitConversationId('conv-auth-budget');
+        const attemptId = composed.getController().getOwnedAttemptId();
+        first.emitConversationId('conv-auth-refresh-repeated');
         await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
           environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
-        )?.conversationId).toBe('conv-auth-budget'));
+        )?.conversationId).toBe('conv-auth-refresh-repeated'));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const backoffMs = VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs;
         first.emit('message', { data: JSON.stringify({
           type: 'error', event_id: 'auth-expiration-first', error: { code: 'client_secret_expired' },
         }) });
-        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(2));
+        await vi.advanceTimersByTimeAsync(backoffMs);
+        expect(FakeWebSocket.instances).toHaveLength(2);
         const second = FakeWebSocket.instances[1]!;
+        // The WebSocket boundary dispatches open/message in later tasks,
+        // after the reconnect slot constructs the replacement socket.
+        await vi.advanceTimersByTimeAsync(1);
         if (timing === 'after_reconnect_settles') {
           await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
           emitSecondExpiration(second);
         }
-        await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
-          status: 'error', errorCode: 'voice_auth_refresh_exhausted',
-        }));
-        expect(composed.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+          presentationState: 'reconnecting', reconnectRetryAvailable: true, canStop: true,
+        });
+        // A newly issued credential rejected again waits on the same visible
+        // scheduler; successful refresh must not create a hot reconnect loop.
+        await vi.advanceTimersByTimeAsync(backoffMs - 2);
         expect(FakeWebSocket.instances).toHaveLength(2);
-        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(second.readyState).toBe(3));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(FakeWebSocket.instances).toHaveLength(3);
+        const third = FakeWebSocket.instances[2]!;
+        expect(new URL(third.url).searchParams.get('conversation_id')).toBe('conv-auth-refresh-repeated');
+        await vi.advanceTimersByTimeAsync(1);
+        await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
+        expect(composed.getController().getOwnedAttemptId()).toBe(attemptId);
+        emitSecondExpiration(third);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(composed.runtime.adapter.getSnapshot().reconnectRetryAvailable).toBe(true);
+        // A deliberate Start replaces the retrying attempt without awaiting
+        // its backoff. Fresh admission uses the real Account/transport owners.
+        vi.useRealTimers();
+        await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+        expect(composed.getController().getOwnedAttemptId()).not.toBe(attemptId);
+        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+        const fresh = FakeWebSocket.instances.at(-1)!;
+        expect(fresh).not.toBe(third);
+        const openedAfterStart = FakeWebSocket.instances.length;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        emitSecondExpiration(fresh);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+          presentationState: 'reconnecting', reconnectRetryAvailable: true, canStop: true,
+        });
+        await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+        await vi.advanceTimersByTimeAsync(backoffMs);
+        expect(FakeWebSocket.instances).toHaveLength(openedAfterStart);
         expect(composed.getController().getOwnedAttemptId()).toBeNull();
       } finally {
+        vi.useRealTimers();
         await composed.runtime.dispose();
         composed.hostLease.revoke();
       }
     },
   );
 
-  it.each([
-    [true, 'buffer_full'], [false, 'buffer_full'], [true, 'closed_after_send'],
-  ] as const)('keeps settled xAI tool custody only when actual preparation retains the provider conversation (%s/%s)', async (resumed, transportLoss) => {
+  it.each(['buffer_full', 'closed_after_send'] as const)(
+    'offers Retry after xAI transport failure without replaying the tool result (%s)', async transportLoss => {
     await environment.installSettings(true);
     storage.setState(current => {
       const voice = voiceSettingsParse(readVoiceSettingsInput(current.settings));
@@ -115,18 +160,15 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       if (transportLoss === 'buffer_full') FakeWebSocket.instances[0]!.bufferedAmount = 512 * 1024 + 1;
       return Response.json([]);
     });
-    const deliveryAttempts: string[] = [];
-    const send = FakeWebSocket.prototype.send;
-    vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, value) {
-      const event = JSON.parse(value);
-      if (this === FakeWebSocket.instances[0] && event.item?.type === 'function_call_output') {
-        deliveryAttempts.push(event.item.call_id);
+    if (transportLoss === 'closed_after_send') {
+      const send = FakeWebSocket.prototype.send;
+      vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, value) {
         send.call(this, value);
-        if (transportLoss === 'closed_after_send') this.emit('close', { code: 1006, reason: '' });
-        return;
-      }
-      send.call(this, value);
-    });
+        if (this === FakeWebSocket.instances[0] && JSON.parse(value).item?.type === 'function_call_output') {
+          this.emit('close', { code: 1006, reason: '' });
+        }
+      });
+    }
     try {
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
@@ -135,19 +177,6 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
         environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
       )?.conversationId).toBe('conv-stable-tool'));
-      if (!resumed) {
-        // The declaration remains resumable, but the actual current saved
-        // settings tell the provider producer to create a fresh conversation.
-        storage.setState(current => {
-          const voice = voiceSettingsParse(readVoiceSettingsInput(current.settings));
-          const providerId = environment.xaiEntry().providerId;
-          const saved = voice.providers[providerId]!;
-          const next = { ...voice, providers: { ...voice.providers, [providerId]: { ...saved,
-            config: { ...saved.config as Readonly<Record<string, unknown>>, resumptionEnabled: false },
-          } } };
-          return { settings: { ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: next }, current.settings) } };
-        });
-      }
       environment.machineInventoryRequest = inventoryRequest;
       first.emit('message', { data: JSON.stringify({
         type: 'response.function_call_arguments.done', event_id: 'stable-tool-arguments', response_id: 'stable-tool-response',
@@ -156,38 +185,33 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       first.emit('message', { data: JSON.stringify({
         type: 'response.done', event_id: 'stable-tool-done', response: { id: 'stable-tool-response', status: 'completed' },
       }) });
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(2));
-      const second = FakeWebSocket.instances[1]!;
-      const delivered = () => second.sent.map(value => JSON.parse(value)).filter(event => (
-        event.item?.type === 'function_call_output'
-      ));
-      if (transportLoss === 'closed_after_send') {
-        // Browser send accepts synchronously. A later close task must not turn
-        // an already-submitted result into a detached delivery or repeat it.
-        expect(delivered()).toEqual([]);
-        expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-stable-tool');
-        await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
-      } else if (resumed) {
-        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(delivered()).toEqual([expect.objectContaining({ item: expect.objectContaining({
-          call_id: 'stable-tool-call', output: expect.stringContaining('items'),
-        }) })]));
-        expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-stable-tool');
-        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(second.sent.map(value => JSON.parse(value)).filter(event => event.type === 'response.create')).toHaveLength(1));
-        expect(second.sent.map(value => JSON.parse(value)).filter(event => event.type === 'response.create')).toHaveLength(1);
-        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      const failure = await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
+        snapshot => !snapshot.canStop && snapshot.errorCode !== undefined);
+      expect(failure.errorRecoveryAction).toBe('retry');
+      if (transportLoss === 'buffer_full') {
+        expect(failure).toMatchObject({ status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable' });
       } else {
-        await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
-          status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable',
-        }));
-        expect(new URL(second.url).searchParams.get('conversation_id')).toBeNull();
-        expect(delivered()).toEqual([]);
-        expect(second.sent.map(value => JSON.parse(value)).filter(event => event.type === 'response.create')).toEqual([]);
-        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(second.readyState).toBe(3));
+        expect(failure).toMatchObject({
+          status: 'disconnected',
+          errorCode: 'provider_error',
+          errorMessage: 'provider_response_invalid',
+          errorFailureCause: { phase: 'xai.websocket.close', nativeErrorCode: '1006' },
+        });
       }
-      expect(deliveryAttempts).toEqual(transportLoss === 'closed_after_send' ? ['stable-tool-call'] : []);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const second = FakeWebSocket.instances[1]!;
+      expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-stable-tool');
+      expect(second.sent.map(value => JSON.parse(value)).filter(event => (
+        event.item?.type === 'function_call_output' || event.type === 'response.create'
+      ))).toEqual([]);
       expect(first.sent.map(value => JSON.parse(value)).filter(event => (
         event.item?.type === 'function_call_output'
-      ))).toHaveLength(transportLoss === 'closed_after_send' ? 1 : 0);
+      ))).toEqual(transportLoss === 'closed_after_send' ? [expect.objectContaining({ item: expect.objectContaining({
+        call_id: 'stable-tool-call', output: expect.stringContaining('items'),
+      }) })] : []);
       expect(inventoryRequest).toHaveBeenCalledOnce();
     } finally {
       await composed.runtime.dispose();
@@ -195,16 +219,19 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
-  it('delivers the exact pending Home read result once on the surviving xAI carrier after reconnect', async () => {
+  it('settles a dropped pending Home read without replay and allows explicit Start recovery', async () => {
     await environment.installSettings(true);
     storage.setState(current => {
       const voice = voiceSettingsParse(readVoiceSettingsInput(current.settings));
       const next = { ...voice, privacy: { ...voice.privacy, shareDeviceInventory: true } };
       return { settings: { ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: next }, current.settings) } };
     });
-    let resolveInventory!: (response: Response) => void;
-    const pendingInventory = new Promise<Response>(resolve => { resolveInventory = resolve; });
-    const inventoryRequest = vi.fn(async () => await pendingInventory);
+    const inventoryRequested = createDeferred<void>();
+    const inventoryResponse = createDeferred<Response>();
+    const inventoryRequest = vi.fn(() => {
+      inventoryRequested.resolve();
+      return inventoryResponse.promise;
+    });
     const machineRow = createPlainMachineRowFixture({ id: 'pending-read-machine', accountId: 'xai-composed-account' });
     const composed = await environment.createRuntime();
     try {
@@ -222,36 +249,28 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       first.emit('message', { data: JSON.stringify({
         type: 'response.done', event_id: 'pending-read-done', response: { id: 'pending-read-response', status: 'completed' },
       }) });
-      await waitForTestEvent(environment.subscribeNetwork, () => expect(inventoryRequest).toHaveBeenCalledOnce());
-      first.emit('close', { code: 1006, reason: '' });
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(2));
-      const second = FakeWebSocket.instances[1]!;
-      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
-      expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-pending-read');
-      resolveInventory(Response.json([machineRow]));
-      const deliveredResults = () => FakeWebSocket.instances.flatMap(socket => socket.sent.map(value => ({
-        socket, event: JSON.parse(value),
-      }))).filter(({ event }) => event.item?.type === 'function_call_output');
-      await waitForTestEvent(FakeWebSocket.subscribe, () => {
-        expect(deliveredResults()).toHaveLength(1);
-        const delivery = deliveredResults()[0]!;
-        expect(delivery.event.item.call_id).toBe('pending-read-call');
-        expect(JSON.parse(delivery.event.item.output)).toMatchObject({ items: [expect.objectContaining({
-          machineId: machineRow.id, host: 'tester.local',
-        })] });
-        expect(delivery.socket.readyState).toBe(FakeWebSocket.OPEN);
-        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      await inventoryRequested.promise;
+      // The browser error event reports transport loss without a provider close cause.
+      first.emit('error');
+      const failure = await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
+        snapshot => !snapshot.canStop && snapshot.errorCode !== undefined);
+      expect(failure).toMatchObject({
+        status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable', errorRecoveryAction: 'retry',
       });
-      expect(inventoryRequest).toHaveBeenCalledOnce();
-      const surviving = deliveredResults()[0]!.socket;
-      expect(surviving).toBe(FakeWebSocket.instances.at(-1));
-      expect(new URL(surviving.url).searchParams.get('conversation_id')).toBe('conv-pending-read');
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(surviving.sent.map(value => JSON.parse(value)).filter(event => event.type === 'response.create')).toHaveLength(1));
-      expect(surviving.sent.map(value => JSON.parse(value)).filter(event => event.type === 'response.create')).toHaveLength(1);
-      expect(first.sent.map(value => JSON.parse(value)).filter(event => event.item?.type === 'function_call_output')).toEqual([]);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const second = FakeWebSocket.instances[1]!;
+      expect(new URL(second.url).searchParams.get('conversation_id')).toBe('conv-pending-read');
+      inventoryResponse.resolve(Response.json([machineRow]));
+      await waitForTestEvent(storage.subscribe, () => expect(storage.getState().machines[machineRow.id]).toBeDefined());
+      expect(FakeWebSocket.instances.flatMap(socket => socket.sent.map(value => JSON.parse(value))).filter(event => (
+        event.item?.type === 'function_call_output' || event.type === 'response.create'
+      ))).toEqual([]);
+      expect(inventoryRequest).toHaveBeenCalledOnce();
     } finally {
-      resolveInventory(Response.json([]));
+      inventoryResponse.resolve(Response.json([]));
       await composed.runtime.dispose();
       composed.hostLease.revoke();
     }
@@ -305,8 +324,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         providerId: 'happier.voice.xai/realtime-grok',
         requestedTargetSessionId: null,
       })).resolves.toEqual({
-        conversationSessionId: null,
-        conversationServerId: null,
+        conversationSessionId: XAI_HISTORY_SESSION_ID,
+        conversationServerId: binding!.conversationSessionAddress.serverId,
       });
 
       FakeWebSocket.instances[0]!.emitConversationId('conv-runtime-only');
@@ -655,7 +674,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     await environment.installSettings(true);
     environment.installProviderConversationMetadata(XAI_HISTORY_SESSION_ID, 'conv-mutation-fails');
     environment.mockHistoryCarrierDiscovery();
-    environment.sessionHttp.rejectNextPatch(XAI_HISTORY_SESSION_ID);
+    environment.sessionHttp.rejectNextPatch(XAI_HISTORY_SESSION_ID, patch => patch.mode === 'owner'
+      && patch.ownerMetadata.t === 'plain' && !patch.ownerMetadata.v.system?.voiceProviderConversationsV1);
     const composed = await environment.createRuntime();
     voiceSessionBindingStore.getState().unbind(XAI_HISTORY_SESSION_ID);
 

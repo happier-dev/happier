@@ -3,7 +3,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createKeyChallengeV2SigningInput, type KeyChallengeV2IssueResponse } from "@happier-dev/protocol";
+import { createKeyChallengeProofSigningInputV3, type KeyChallengeV2IssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
 
 import { auth } from "@/app/auth/auth";
 import { type Fastify as TypedFastify } from "@/app/api/types";
@@ -39,11 +39,12 @@ function createV2LoginPayload(
     challenge: KeyChallengeV2IssueResponse,
 ) {
     return {
+        proofSuite: "ed25519",
         challengeId: challenge.challengeId,
         publicKey: encodeOwned(signing.publicKey),
         signature: encodeOwned(
             tweetnacl.sign.detached(
-                createKeyChallengeV2SigningInput(challenge),
+                createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose: "account_directory", credentialKind: "account_directory", locator: signing.publicKey, challenge }),
                 signing.secretKey,
             ),
         ),

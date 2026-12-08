@@ -6,6 +6,16 @@ import type {
   PluginCollectionUiQueryResultV1,
 } from '@happier-dev/plugin-sdk/collections';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
+import type {
+  PluginHostedWebAccountDataBridgeChangeV1,
+  PluginHostedWebAccountDataBridgeOperationV1,
+} from '@happier-dev/plugin-sdk/ui';
+
+type PluginAccountDataObservationV1 = Extract<
+  PluginHostedWebAccountDataBridgeOperationV1,
+  { operation: 'accountData.watch' }
+>['arguments'][0];
+type PluginAccountDataChangeV1 = NonNullable<PluginHostedWebAccountDataBridgeChangeV1['accountDataChange']>;
 
 /**
  * The direct Account Collection operations that an executable plugin surface
@@ -28,7 +38,7 @@ export type PluginUiAccountCollectionForDefinition<
   TDefinition extends PluginAccountCollectionDefinition,
 > = Pick<
   PluginAccountCollectionForDefinition<TDefinition>,
-  'identityTag' | 'get' | 'put' | 'delete' | 'forget' | 'query' | 'batch' | 'limits' | 'measureBatch'
+  'sharing' | 'identityTag' | 'get' | 'put' | 'delete' | 'forget' | 'query' | 'batch' | 'limits' | 'measureBatch'
 >;
 
 export type PluginUiCollectionQueryInput = Readonly<{
@@ -74,12 +84,16 @@ export type PluginUiAccountKv = AccountKvService;
  * transport, Account scope, or persisted contract facts.
  */
 export type PluginUiDataClient = Readonly<{
+  /** Available in installed hosted Artifact surfaces through the host's mount. */
+  artifactBinary?: import('@happier-dev/plugin-sdk/ui').HostedWebArtifactBinaryClient;
   collection<TDefinition extends PluginAccountCollectionDefinition>(
     definition: TDefinition,
   ): PluginUiAccountCollectionForDefinition<TDefinition>;
   openCollectionQuery(
     input: PluginUiCollectionQueryInput,
   ): Promise<PluginUiCollectionQueryPager>;
+  /** Observe selected Account data through the existing AccountChange feed; no read is performed. */
+  watchAccountData(selection: PluginAccountDataObservationV1, listener: (change?: PluginAccountDataChangeV1) => void, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ dispose(): void }>>;
   /** The plugin's own Account KV scope for this mounted surface. */
   readonly accountKv: PluginUiAccountKv;
 }>;

@@ -5,6 +5,7 @@ import type { CliServerFeaturesSnapshot } from './serverFeaturesClient';
 import {
   createServerFeaturesSnapshotStore,
   createServerUrlServerFeaturesSnapshotStore,
+  readServerFeaturesSnapshot,
 } from './serverFeaturesSnapshotStore';
 
 function ready(features: Record<string, unknown>): Extract<CliServerFeaturesSnapshot, { status: 'ready' }> {
@@ -43,6 +44,27 @@ describe('createServerFeaturesSnapshotStore', () => {
     vi.unstubAllGlobals();
   });
 
+  it('initializes a cold Session-control read once and makes zero HTTP refreshes for warm reads', async () => {
+    // HTTP is the boundary; reads and refreshes use the real daemon snapshot store.
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      features: { localServices: { enabled: true } }, capabilities: {},
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+    const store = createServerUrlServerFeaturesSnapshotStore({
+      serverUrl: 'https://daemon-read.test', token: 'fixture-token',
+    });
+
+    const cold = await readServerFeaturesSnapshot(store, store.refresh);
+    expect(cold).toMatchObject({ status: 'ready', provenance: 'authenticated' });
+    expect(fetch).toHaveBeenCalledOnce();
+    fetch.mockClear();
+
+    for (let read = 0; read < 3; read += 1) {
+      expect(await readServerFeaturesSnapshot(store, store.refresh)).toEqual(cold);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('returns undefined before the first refresh (cold daemon)', () => {
     const store = createServerFeaturesSnapshotStore({
       fetchSnapshot: async () => READY_ENABLED,
@@ -59,6 +81,14 @@ describe('createServerFeaturesSnapshotStore', () => {
     await store.refresh();
     expect(store.getSnapshot()).toEqual(READY_ENABLED);
     expect(onAuthenticatedReady).toHaveBeenCalledWith(READY_ENABLED.features);
+  });
+
+  it('keeps the canonical projection identity during an equal authenticated refresh', async () => {
+    const fetchSnapshot = vi.fn(async () => ready({ localServices: { enabled: true } }));
+    const store = createServerFeaturesSnapshotStore({ fetchSnapshot });
+    const first = await store.refresh();
+    expect(await store.refresh()).toBe(first);
+    expect(store.getSnapshot()).toBe(first);
   });
 
   it('reflects a server-disabled ready snapshot (fail-closed source of truth)', async () => {

@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./happier-plugin-ui/account-runtime": {
+      "happier-source": "./src/accountRuntime.ts",
+      "default": "./dist/accountRuntime.js"
+    },
     ".": {
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -20,7 +24,7 @@
   "files": [
     "dist",
     "assets",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {

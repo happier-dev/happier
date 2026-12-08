@@ -3,6 +3,10 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
+import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { MEMORY_ARCHIVE_TOPIC_TITLE_V1, MemoryDocArtifactHeaderV1StoredSchema, renderMemoryDocV1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { createMemoryDocInLibrary, readMemoryDocInLibrary, readMemoryDocVersionInLibrary, rememberMemoryFactInLibrary, type PromptLibraryArtifactStore } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 as paths, DocEditAcceptTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -12,13 +16,15 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { createDiscussion } from '@/app/discussions/mutations';
+import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
+import { readDiscussionMessages } from '@/app/discussions/queries';
 import { createArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { eventRouter } from '@/app/events/eventRouter';
 import { enableAuthentication } from '../../utils/enableAuthentication';
 import { enableErrorHandlers } from '../../utils/enableErrorHandlers';
 import { artifactsRoutes } from './artifactsRoutes';
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const encoded = encodePlainArtifactStoredContent;
@@ -44,17 +50,27 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
             range: { start: 0, end: 7 }, quote: 'Passage' };
         const content = { kind: 'doc_edit_proposal' as const, proposal: {
             target, baseRevision: revision, before: target.quote, after: '**Passage**', reason: 'Emphasis' } };
+        const comment = { kind: 'doc_passage_comment' as const, passage: target, content: {
+            v: 1 as const, parts: [{ t: 'text' as const, text: 'Make the Payments runbook instruction stand out.' }],
+        } };
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: buildDiscussionMutationRequestBodyV1({
             kind: 'create', creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Proposal' } },
             firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
-                content: { t: 'plain', v: content }, authoredContent: content,
+                content: { t: 'plain', v: comment }, authoredContent: comment,
                 replyTarget: { kind: 'doc_passage', doc: { ref: target.ref, revision } } },
         }) });
         if (!created.ok) throw new Error(created.error);
-        const proposalRef = createDiscussionMessageRefV1({ serverId: 'home', discussionId: created.value.discussion.id }, created.value.firstMessage);
+        const discussionId = created.value.discussion.id;
+        const proposal = await postDiscussionMessage({ actorAccountId: owner.id, authentication, discussionId,
+            request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: crypto.randomUUID(), mentionedAccountIds: [],
+                content: { t: 'plain', v: content }, authoredContent: content,
+                replyTarget: { kind: 'doc_passage', doc: { ref: target.ref, revision } },
+            }) });
+        if (!proposal.ok) throw new Error(proposal.error);
+        const proposalRef = createDiscussionMessageRefV1({ serverId: 'home', discussionId }, proposal.value.message);
         const accept = DocEditAcceptTransportInputV1Schema.parse({ proposalRef, expectedRevision: revision,
             preparation: { doc: { ref: target.ref, revision }, body: encoded({ body: '**Passage** follows' }) } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -68,13 +84,19 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
         const current = () => db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
         const disposition = () => db.discussionMessage.findUniqueOrThrow({ where: { id: proposalRef.messageId },
             select: { docEditProposalDispositionV1: true } });
-        return { owner, artifactId, proposalRef, accept, token, app, post, current, disposition };
+        return { owner, artifactId, discussionId, firstMessageId: created.value.firstMessage.id, comment, proposalRef,
+            accept, token, app, post, current, disposition };
     }
 
-    it('accepts the exact stored proposal once through real HTTP and returns its settled result on retries', async () => {
+    it('opens a passage Discussion, rejoins one accepted proposal and replaces the saved decision through real HTTP', async () => {
         const f = await fixture();
         const events = vi.spyOn(eventRouter, 'emitUpdate');
         try {
+            expect(await readDiscussionMessages({ authentication, actorAccountId: f.owner.id, discussionId: f.discussionId }))
+                .toMatchObject({ ok: true, value: { messages: [
+                    { id: f.firstMessageId, content: { t: 'plain', v: f.comment } },
+                    { id: f.proposalRef.messageId, content: { t: 'plain', v: { kind: 'doc_edit_proposal' } } },
+                ] } });
             const accepted = await f.post('accept');
             expect(accepted.statusCode, accepted.body).toBe(200);
             const receipt = DocEditDecisionResultV1Schema.parse(accepted.json());
@@ -93,12 +115,74 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
             expect((await f.current()).bodyVersion).toBe(2);
             expect(await db.artifactRevision.count({ where: { artifactId: f.artifactId } })).toBe(1);
             expect(updateCount()).toBe(1);
+
+            const settlement = receipt.docEditProposalDispositionV1;
+            if (settlement.state !== 'accepted') throw new Error('Expected the accepted proposal');
+            const headers = { authorization: `Bearer ${f.token}`,
+                'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+            const decision = { reason: 'Highlight the Payments runbook instruction', sourceMessageRef: receipt.proposalRef,
+                approvedBy: settlement.decidedBy };
+            const expiresAtMs = Date.UTC(2030, 0, 1);
+            const store: PromptLibraryArtifactStore = {
+                read: async artifactId => {
+                    const response = await f.app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const { id, header, body, headerVersion, bodyVersion } = ArtifactHttpReadV1Schema.parse(response.json());
+                    const stored = decodePlainArtifactStoredContent(body);
+                    if (!stored || typeof stored !== 'object' || !('body' in stored) || typeof stored.body !== 'string') {
+                        throw new Error('Expected a plain Memory document');
+                    }
+                    return { id, revision: { headerVersion, bodyVersion },
+                        header: MemoryDocArtifactHeaderV1StoredSchema.parse(decodePlainArtifactStoredContent(header)), body: stored.body };
+                },
+                create: async ({ header, body, memoryDecisionSource }) => {
+                    const id = crypto.randomUUID();
+                    const response = await f.app.inject({ method: 'POST', url: '/v1/artifacts/memory-decision/create', headers,
+                        payload: { id, header: encoded(header), body: encoded({ body }),
+                            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, memoryDecisionSource } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return ArtifactCreateHttpResponseV1Schema.parse(response.json()).id;
+                },
+                update: async ({ artifactId, expectedRevision, body, memoryDecisionSource }) => {
+                    const response = await f.app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}/memory-decision`, headers,
+                        payload: { expectedBodyVersion: expectedRevision.bodyVersion, body: encoded({ body }), memoryDecisionSource } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ success: true, bodyVersion: expectedRevision.bodyVersion + 1 });
+                },
+            };
+            const text = 'Emphasize the runbook passage';
+            const topic = 'Rollout decisions';
+            const author = { store, sourceSessionRef: null, randomId: () => crypto.randomUUID() };
+            const saved = await createMemoryDocInLibrary({ ...author, decision, request: { title: 'Payments decisions', topic, text, expiresAtMs } });
+            const readMemory = { store, artifactId: saved.artifactId };
+            const before = await readMemoryDocInLibrary({ ...readMemory, topic });
+            expect(before).toMatchObject({ topic: { facts: [{ id: saved.factId, text, decision, expiresAtMs }] } });
+
+            const replacement = { ...decision, reason: 'Keep the warning prominent during the Payments rollout' };
+            const request = { ref: { kind: 'doc' as const, serverId: 'home', artifactId: saved.artifactId },
+                expectedRevision: before.revision, text: 'Always emphasize the runbook passage', expiresAtMs: Date.UTC(2031, 0, 1) };
+            expect(await rememberMemoryFactInLibrary({ ...author, decision: replacement, request })).toMatchObject({ ok: false,
+                errorCode: 'memory_duplicate_choice_required', revision: before.revision, candidates: [{ factId: saved.factId }] });
+            const replaced = await rememberMemoryFactInLibrary({ ...author, decision: replacement, request: { ...request,
+                duplicateChoice: { kind: 'replace', factId: saved.factId, expectedRevision: before.revision } } });
+            expect(replaced).toMatchObject({ ok: true });
+            if (!replaced.ok) throw new Error(replaced.errorCode);
+            const current = await readMemoryDocVersionInLibrary(readMemory);
+            const prompt = renderMemoryDocV1({ body: current.body, nowMs: Date.now() });
+            expect(prompt.loadedTopicTitles).toContain(topic);
+            expect(prompt.markdown).not.toContain(request.text);
+            expect(prompt.markdown).not.toContain(replacement.reason);
+            expect(await readMemoryDocInLibrary({ ...readMemory, topic })).toMatchObject({ topic: { facts: [{ id: replaced.factId,
+                supersedes: saved.factId, text: request.text, decision: replacement, expiresAtMs: request.expiresAtMs }] } });
+            expect(await readMemoryDocInLibrary({ ...readMemory, topic: MEMORY_ARCHIVE_TOPIC_TITLE_V1 })).toMatchObject({ topic: {
+                facts: [{ id: saved.factId, text, decision, expiresAtMs, archivedByMutation: true }],
+            } });
         } finally { events.mockRestore(); await f.app.close(); }
     });
 
     it('refuses automation and caller-supplied authority without any writes or update events', async () => {
         const f = await fixture();
-        const pat = await auth.createApiToken({ accountId: f.owner.id, tokenId: crypto.randomUUID(), label: 'Cannot decide' });
+        const pat = await auth.createApiToken({ accountId: f.owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(f.owner.id, 'Cannot decide') });
         const events = vi.spyOn(eventRouter, 'emitUpdate');
         const before = await db.accountChange.count({ where: { accountId: f.owner.id } });
         try {
@@ -117,13 +201,13 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
     it('refuses view-only or revoked source access and a stale revision without partial mutation', async () => {
         const f = await fixture();
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
-        await db.artifactAccountGrant.create({ data: { artifactId: f.artifactId, accountId: reader.id, accessLevel: 'view', createdByAccountId: f.owner.id } });
-        await db.discussionAccountGrant.create({ data: { discussionId: f.proposalRef.discussion.discussionId, accountId: reader.id,
+        const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.artifactId, accountId: reader.id, accessLevel: 'view', createdByAccountId: f.owner.id } });
+        await db.discussionGrant.create({ data: { principalKind: 'account', discussionId: f.proposalRef.discussion.discussionId, accountId: reader.id,
             accessLevel: 'view', createdByAccountId: f.owner.id } });
         try {
             expect((await f.post('accept', f.accept, token)).statusCode).toBe(403);
-            await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: f.artifactId, accountId: reader.id } } });
+            await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: f.artifactId, accountId: reader.id } } });
             const revoked = await f.post('decline', { proposalRef: f.proposalRef }, token);
             expect(revoked.statusCode, revoked.body).toBe(409);
             expect(revoked.json()).toEqual({ error: 'discussion_content_unavailable' });

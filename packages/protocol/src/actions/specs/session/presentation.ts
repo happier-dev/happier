@@ -1,9 +1,11 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionUpdatePostInputV1Schema, SessionUpdatePostOutputV1Schema } from '../../../sessions/relations/workerUpdateV1.js';
 import { CurrentSessionPresentationActionInputV1Schema, CurrentSessionPresentationActionResultV1Schema } from '../../../sessions/presentation/currentSessionPresentationV1.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
-export const SESSION_PRESENTATION_ACTION_SPECS = Object.freeze([
+function createSessionPresentationActionSpecs() {
+  return Object.freeze([
   {
     id: 'session.update.post', approval: {result: 'required'}, title: 'Post an update',
     safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'session',
@@ -17,7 +19,7 @@ export const SESSION_PRESENTATION_ACTION_SPECS = Object.freeze([
   // executor and Agents through the generic Action/tool projection; neither gets a
   // Board-specific dispatcher, parser, or approval rule.
   {
-    id: 'session.presentation.apply', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'session.presentation.apply', approval: {result: 'required'},
     cli: { commands: [{ path: ['session', 'presentation', 'apply'], visibility: 'canonical' }] },
     title: 'Present in the current Session',
     description: 'Apply one reversible Board, Companion, Chat, or Computer/Browser viewer presentation intent to the exact focused client bound to this Agent Session. This never mutates durable Board content or target execution.',
@@ -48,4 +50,7 @@ export const SESSION_PRESENTATION_ACTION_SPECS = Object.freeze([
     outputSchema: CurrentSessionPresentationActionResultV1Schema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_PRESENTATION_ACTION_SPECS: ReturnType<typeof createSessionPresentationActionSpecs> = lazyActionSpecArray(createSessionPresentationActionSpecs);
 

@@ -1,9 +1,12 @@
+import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { createExecutionRunNativeOperationOwner } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { randomUUID } from 'node:crypto';
 import type { PreparedFilesystemTransferScope } from '@/machines/transfer/preparedFilesystemTransferScope';
+import { createFilesystemEffectAdmission, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { FILESYSTEM_TRANSFER_ACTION_IDS, type FilesystemTransferActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { createProjectFiniteAction, readProjectFiniteIngressRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import { logger } from '@/ui/logger';
 import { registerManagedActivityRpcHandlers, type ManagedActivityRpcOwner } from './rpcHandlers.managedActivity';
@@ -16,7 +19,7 @@ import {
   type SpawnSessionOptions,
   type SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import { listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
@@ -36,18 +39,11 @@ import type {
   SpawnSessionNonceResolution,
 } from '@happier-dev/protocol';
 import { DaemonExecutionRunBrokerAuthorityRequestV1Schema, DaemonExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
-import { StructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
-import type { VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
-import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
-import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
-import {
-  registerMachineVoiceInferenceRpcHandlers,
-  type MachineVoiceInferenceRpcRegistration,
-} from './rpcHandlers.voiceInference';
 import {
   registerMachineVoiceSpeechRpcHandlers,
   type MachineVoiceSpeechRpcRegistration,
@@ -78,7 +74,6 @@ import {
 } from './rpcHandlers.externalSessions';
 import {
   registerMachineSessionHandoffRpcHandlers,
-  type SessionHandoffDirectPeerTransferHandle,
 } from './sessionHandoff/handlers';
 import { registerMachineSkillsRpcHandlers } from './rpcHandlers.skills';
 import {
@@ -97,15 +92,18 @@ import {
   registerMachineDirectTransferExportRpcHandlers,
   type DirectTransferExportPrepareRequest,
 } from './rpcHandlers.directTransferExports';
+import { registerMachineCliUpdateRpcHandler } from './rpcHandlers.cliUpdate';
 import { registerMachineDiagnosticsRpcHandlers } from './rpcHandlers.diagnostics';
+import { createMachineExecutionRunAgentStartContextResolver } from './resolveExecutionRunAgentStartContext';
 import {
   registerMachineWorkspaceSyncRpcHandlers,
   type MachineWorkspaceSyncRpcService,
 } from './rpcHandlers.workspaceSync';
-import { registerMachineSessionRpcHandlers } from './rpcHandlers.sessions';
+import type { MachineSessionRpcFamily } from './rpcHandlers.sessions';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 import { registerMachineSessionGoalRpcHandlers } from './rpcHandlers.sessionGoals';
+import { registerMachineSessionConfigOptionRpcHandlers, type WithSessionConfigOptionEnvironment } from './rpcHandlers.sessionConfigOptions';
 import { registerMachineConnectedServiceQuotaRpcHandlers } from './rpcHandlers.connectedServiceQuotas';
 import {
   registerMachineNpmRegistryProfileRpcHandlers,
@@ -146,6 +144,7 @@ import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
@@ -153,8 +152,6 @@ import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcReg
 import { registerSubagentRpcHandlers } from '@/rpc/handlers/subagents';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
 import type { SessionLifecycleMachineDeps } from '@/session/actions/lifecycle/sessionLifecycleTypes';
-import { registerTransferRelayV2DownloadSessionResponder } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
-import type { TransferRelayV2DownloadSessionOwner } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
 import type { runReplaySummaryForDialog } from '@/session/replay/summary/runReplaySummaryForDialog';
 import { configuration } from '@/configuration';
 import type { TransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
@@ -169,7 +166,6 @@ import type {
   MachineTransferReceiveEnvelope,
   MachineTransferSendEnvelope,
   TransferEndpointCandidate,
-  TransferRelayV2SendEnvelope,
   SessionConnectedServiceAuthSwitchRpcParams,
   SessionRunnerStatusGetRequestV1,
   SessionRunnerRuntimeStateV1,
@@ -178,18 +174,15 @@ import type {
 import { RestartAllSessionRunnersRequestV1Schema, RestartSessionRunnerRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackgroundRequestSchema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { SessionRunnerStatusGetRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
-import { SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import type { ReadSessionConnectedServiceAuthOptions } from '@/daemon/connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
+import { SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import {
   createExternalSessionOperationExclusion,
   type ExternalSessionOperationExclusionOwner,
 } from '@/session/external/operationExclusion';
-import {
-  resolveExternalSessionOperationProjectionBarrierAcquisitionTimeoutMs,
-} from '@/session/actions/externalSessions/operationProgressPublisher';
 import type { DirectTransferImportOpenRequest } from '@/machines/transfer/directTransferImportSession';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import {
@@ -209,7 +202,6 @@ import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { admitSessionHandoffExistingState, type createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import type { StoredCredentials } from '@/persistence';
-import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import {
   registerExternalActionRpcHandler,
   type ExternalActionRpcRegistrationOptions,
@@ -219,9 +211,10 @@ import { WORKFLOW_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds'
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
-import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
+import { createProjectFiniteActionExecutor, registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
-const transferRelayV2DownloadResponderCleanupByManager = new WeakMap<RpcHandlerManager, () => void>();
 const MACHINE_RPC_HANDLER_OWNER = 'machine-rpc-surface';
 
 function parseSessionConnectedServiceAuthSwitchRpcParams(
@@ -258,19 +251,14 @@ export type MachineRpcHandlers = {
   isSessionActive?: (sessionId: string) => Promise<boolean>;
   loadLocalSessionMetadata?: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   requestShutdown: () => void;
-  memory?: MemoryWorkerHandle;
+  /** The `memory` role's worker while that role runs; external Session observation feeds it. Its RPC family is the role's. */
+  memory?: Pick<MemoryWorkerHandle, 'attachExternalObservation'>;
   daemonServerWorkScheduler?: Pick<DaemonServerWorkScheduler, 'getSnapshot'>;
-  voiceInference?: VoiceInferenceWorkerHandle;
   machineTransferChannel?: Readonly<{
     onEnvelope: (listener: (payload: MachineTransferReceiveEnvelope) => void) => () => void;
     sendEnvelope: (payload: MachineTransferSendEnvelope) => void;
   }>;
-  transferRelayV2Channel?: Readonly<{
-    machineId: string;
-    onEnvelope: (listener: (payload: TransferRelayV2SendEnvelope) => void) => () => void;
-    sendEnvelope: (payload: TransferRelayV2SendEnvelope) => void;
-  }>;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
+  clearHandoffExport?: (transferId: string) => void;
   directTransferImport?: Readonly<{
     prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope) => Promise<Readonly<{
       uploadId: string;
@@ -286,7 +274,7 @@ export type MachineRpcHandlers = {
       filesystemScope?: PreparedFilesystemTransferScope | null,
     ) => Promise<void | Readonly<{ aborted: boolean }>>;
   }>;
-  preparedMachineTransfer?: Pick<Parameters<typeof registerMachinePreparedTransferRpcHandlers>[0], 'request'>;
+  preparedMachineTransfer?: Omit<Parameters<typeof registerMachinePreparedTransferRpcHandlers>[0], 'rpcHandlerManager'>;
   directTransferExport?: Readonly<{
     prepareExportSession: (input: DirectTransferExportPrepareRequest, filesystemScope?: PreparedFilesystemTransferScope, context?: RpcHandlerContext) => Promise<Readonly<{
       transferId: string;
@@ -298,17 +286,28 @@ export type MachineRpcHandlers = {
 };
 
 export type MachineRpcHandlerDeps = Readonly<{
+  filesystemEffectAdmission?: FilesystemEffectAdmission;
+  createFilesystemTransferScope?: (rootPath: string, context?: RpcHandlerContext) => PreparedFilesystemTransferScope;
   mcpServers?: Parameters<typeof registerMachineMcpServersRpcHandlers>[0]['deps'];
   readSpawnFailureLimits?: MachineTerminalRpcHandlerDeps['readSpawnFailureLimits'];
   ownerRemainder?: MachineTerminalRpcHandlerDeps['ownerRemainder'];
+  agentIsolation?: MachineTerminalRpcHandlerDeps['agentIsolation'];
+  nativeOperationRuntime?: MachineTerminalRpcHandlerDeps['nativeOperationRuntime'] & Partial<Pick<import('@/api/apiMachine').ApiMachineClient, 'readMemberFolderOwner'>>;
+  resolveHostHomeServerIdentityId?: MachineTerminalRpcHandlerDeps['resolveHostHomeServerIdentityId'];
+  readSignInConnectedDefaultSelection?: NonNullable<Parameters<typeof registerMachineAgentSignInRpcHandlers>[0]['deps']>['readSignInConnectedDefaultSelection'];
+  readSignInMachineAccess?: NonNullable<Parameters<typeof registerMachineAgentSignInRpcHandlers>[0]['deps']>['readSignInMachineAccess'];
   readMachineEffectiveCores?: () => number | undefined;
   requesterSessionRuntime?: NonNullable<Parameters<typeof import('@/rpc/handlers/sessionLifecycle').registerSessionLifecycleRpcHandlers>[0]['requesterSessionRuntime']>;
   requesterBootstrapBoundary?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['requesterBootstrapBoundary']>;
+  prepareManagedSessionHandoffDirectoryPlacement?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['prepareManagedDirectoryPlacement']>;
+  acquireSessionHandoffPayloadTransport?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['acquirePayloadTransport']>;
+  sessionHandoffLocalInstallationId?: string;
   accountReadRuntime?: MachineTerminalRpcHandlerDeps['accountReadRuntime'];
   managedActivity?: ManagedActivityRpcOwner;
   machineWorkSummary?: MachineWorkSummaryRpcOwner;
   nativeUsage?: Omit<NativeUsageDaemonRuntimeInput, 'observation' | 'budgetRegistry'>;
   executionBudgetRegistry?: ReturnType<typeof createExecutionBudgetRegistry>;
+  readRequesterNativeOfferedModel?: Parameters<typeof registerExecutionRunHandlers>[1]['readRequesterNativeOfferedModel'];
   /** Exact installed daemon owners plus current authenticated requester material. */
   createProjectFiniteRuntime?: (ports: Readonly<{
     operationRuntime: ProjectTerminalRuntime['operationRuntime'];
@@ -320,7 +319,8 @@ export type MachineRpcHandlerDeps = Readonly<{
     getV2: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStatusV2>;
   }>;
   actionOperations?: Readonly<{
-    store?: Pick<HostActionOperationRuntime['store'], 'get'>;
+    store?: Pick<HostActionOperationRuntime['store'], 'get'>
+      & Partial<Pick<HostActionOperationRuntime['store'], 'readActiveProjectCommands'>>;
     runner?: ProjectTerminalRuntime['operationRuntime']['runner'];
     attachOwner?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['attachOwner'];
     handlers: ActionOperationRpcHandlers;
@@ -348,6 +348,7 @@ export type MachineRpcHandlerDeps = Readonly<{
     MachineSessionServerStartRpcRegistrationOptions,
     'spawnLifecycleHandler' | 'resolveSpawnSessionByNonce'
   >;
+  sessionCreationInstallation?: MachineSessionServerStartRpcRegistrationOptions['sessionCreationInstallation'];
   /** Closed server-origin Action receiver bound to the shared daemon ingress. */
   externalAction?: ExternalActionRpcRegistrationOptions;
   externalSessionOperationExclusion?: ExternalSessionOperationExclusionOwner;
@@ -361,6 +362,8 @@ export type MachineRpcHandlerDeps = Readonly<{
     featureGate: Readonly<{ isEnabled(featureId: 'providers'): boolean }>;
   }>;
   agentCatalogObservation?: AgentProviderCatalogObservationService;
+  secretSources?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['secretSources'];
+  savedSecretOperationContext?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['savedSecretOperationContext'];
   createCapabilitiesApiClient?: NonNullable<
     Parameters<typeof registerCapabilitiesHandlers>[1]
   >['createApiClient'];
@@ -373,16 +376,18 @@ export type MachineRpcHandlerDeps = Readonly<{
   runReplaySummaryForDialog?: typeof runReplaySummaryForDialog;
   resolveExecutionSurfaces?: SessionLifecycleMachineDeps['resolveExecutionSurfaces'];
   awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
+  /** New Session intent on this Machine: prepare for the Session (session host) until `signal` aborts. */
+  prestartSessionHost?: (signal: AbortSignal) => Promise<void>;
   createRegistryHost?: (signal?:AbortSignal,context?:RpcHandlerContext)=>ReturnType<typeof createCliRegistryHostV1>;
   workingDirectory?: string;
   filesystemAccessPolicy?: FilesystemAccessPolicy;
   terminalRegistry?: TerminalProcessRegistry;
   getAdditionalAllowedWriteDirs?: () => ReadonlyArray<string>;
   transientMediaReadAllowance?: TransientSessionMediaReadAllowance;
-  extraTransferRelayV2DownloadOwners?: readonly TransferRelayV2DownloadSessionOwner[];
   emitExternalSessionTranscriptUpdate?: (payload: ExternalSessionTranscriptInvalidationV1) => void | Promise<void>;
   emitExternalSessionSourceUnavailableOccurrence?: (payload: import('@happier-dev/protocol').ExternalSessionSourceUnavailableOccurrenceV1) => void | Promise<void>;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
+  waitForExternalSessionIdentityBackfill?(): Promise<boolean>;
   executeExternalSessionHistoricalImportCommand?: (
     command: ExternalSessionOperationSocketCommandV1,
   ) => Promise<ExternalSessionOperationSocketResponseV1>;
@@ -404,11 +409,15 @@ export type MachineRpcHandlerDeps = Readonly<{
   cancelConnectedServiceRuntimeAuthRecovery?: CancelConnectedServiceRuntimeAuthRecovery;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
   currentMachineId?: string;
+  withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
+  readSessionConnectedServiceAuthOptions?: ReadSessionConnectedServiceAuthOptions;
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
   executionRunRuntimeAccountId?: string;
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   resolveManagedPurposeBindingIntent?: import('@/providers/managed/resolvePurposeBindingSnapshot').ResolveManagedProviderPurposeBindingIntent;
+  resolveManagedPurposeBindingIntentSelection?: Parameters<typeof registerExecutionRunHandlers>[1]['resolveManagedPurposeBindingIntentSelection'];
+  connectedAccountProviderLaunch?: Parameters<typeof registerExecutionRunHandlers>[1]['connectedAccountProviderLaunch'];
   /** Invocation-owned Settings from this daemon's captured Home and authenticated Account. */
   executionRunAccountSettings?: Readonly<{
     serverUrl: string;
@@ -427,6 +436,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   resolveExecutionRunLiveBrokerAuthority?: (
     input: Readonly<{
       sessionId: string;
+      requestingAccountId: string;
       executionRunId: string;
       expectedIntent?: import('@happier-dev/protocol').ExecutionRunIntent;
       expectedOccurrenceId: string | null;
@@ -458,28 +468,36 @@ export type MachineRpcHandlerDeps = Readonly<{
 }>;
 
 export type MachineRpcLifecycleRegistration = Readonly<{
+  isSessionActive?: MachineRpcHandlers['isSessionActive'];
+  probeInactiveUsageLimitRecovery: ReturnType<typeof registerMachineSessionGoalRpcHandlers>['probeInactiveUsageLimitRecovery'];
+  /** Closed custodian work consumes the same capability service without requester ingress. */
+  hostCapabilities: ReturnType<typeof registerCapabilitiesHandlers>;
+  captureExecutionRunWorkflowRequester?: ExecutionRunHostBridge['captureWorkflowRequester'];
+  captureExecutionRunResumeMaterialization?: ExecutionRunHostBridge['captureResumeMaterialization'];
   /** Close this ingress occurrence while retaining observation until actual finite settlement. */
   retireFiniteExecution(): Promise<void>;
   liveWorkProducers?: readonly LiveWorkProducerV1[];
   cleanupRequesterMachineTerminals: MachineTerminalRpcRegistration['cleanupRequesterMachineTerminals'];
   getFiniteTerminalSessions: MachineTerminalRpcRegistration['getSessionManager'];
+  readActiveProjectCommands?: import('@/daemon/actionOperations/actionOperationStore').ActionOperationStore['readActiveProjectCommands'];
   projectFiniteExecutionInstalled: boolean;
   /** The same installed PTY/operation factory consumed by finite and Service effects. */
   resolveProjectFiniteRuntime?: (ingress: RpcHandlerContext) => Promise<ProjectFiniteActionRuntime | null>;
   externalSessionPluginAdmissionOwner?: ExternalSessionPluginAdmissionOwner;
   /** The one fenced external-session executor retained for host Action ingress. */
   externalSessionHostActionExecutor?: RpcActionExecutor;
-  /** Exact-daemon Session spawn transport shared with host Action ingress. */
-  sessionSpawnDirectTargetTransport?: SessionSpawnDirectTargetTransport;
+  /**
+   * Inputs of the new-Session RPC family. The `sessions` Machine role registers it on activation
+   * (P03-SESSIONS-SPLIT); machine core registers none of its methods.
+   */
+  sessionsRoleFamily: MachineSessionRpcFamily;
   connectivityResources: readonly Readonly<{
     name: string;
     pause(): void | Promise<void>;
     resume(): void | Promise<void>;
   }>[];
-  transferRelayV2DownloadOwners: readonly TransferRelayV2DownloadSessionOwner[];
   promptAssetTransfers: MachinePromptAssetTransferRpcRegistration;
   registryTransfers: MachineRegistryTransferRpcRegistration;
-  voiceInference?: MachineVoiceInferenceRpcRegistration;
   voiceSpeech: MachineVoiceSpeechRpcRegistration;
   voiceClientCredentials: MachineVoiceClientCredentialRpcRegistration;
   voiceClientMediatedCredentials: MachineVoiceClientMediatedCredentialRpcRegistration;
@@ -506,25 +524,21 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   deps?: MachineRpcHandlerDeps;
 }>): MachineRpcLifecycleRegistration {
   const { rpcHandlerManager, handlers } = params;
+  const filesystemEffectAdmission = params.deps?.filesystemEffectAdmission
+    ?? createFilesystemEffectAdmission({ resolveHostIdentity: async () => null });
   if (handlers.preparedMachineTransfer) registerMachinePreparedTransferRpcHandlers({ rpcHandlerManager, ...handlers.preparedMachineTransfer });
-  transferRelayV2DownloadResponderCleanupByManager.get(rpcHandlerManager)?.();
-  transferRelayV2DownloadResponderCleanupByManager.delete(rpcHandlerManager);
   const { spawnSession, stopSession, requestShutdown } = handlers;
   if (params.deps?.machineWorkSummary) registerMachineWorkSummaryRpcHandlers({ rpcHandlerManager, ...params.deps.machineWorkSummary });
   if (params.deps?.managedActivity) registerManagedActivityRpcHandlers({
     rpcHandlerManager, ...params.deps.managedActivity,
   });
   const memoryWorker = handlers.memory ?? null;
-  const voiceInferenceWorker = handlers.voiceInference ?? null;
   const externalSessionOperationExclusion =
     params.deps?.externalSessionOperationExclusion
     ?? createExternalSessionOperationExclusion({
       activeServerDir: configuration.activeServerDir,
       ownerId: `cli-daemon:${process.pid}:session-operations:${randomUUID()}`,
-      claimMutationLockAcquisitionTimeoutMs:
-        resolveExternalSessionOperationProjectionBarrierAcquisitionTimeoutMs(),
     });
-  let transferRelayV2ResponderCleanup: (() => void) | null = null;
 
   if (params.deps?.actionOperations) {
     registerActionOperationRpcHandlers(rpcHandlerManager, params.deps.actionOperations.handlers);
@@ -546,20 +560,16 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     ...(params.deps?.requesterBootstrapBoundary ? { requesterBootstrapBoundary: params.deps.requesterBootstrapBoundary } : {}),
   });
 
-  const sessionRpcRegistration = registerMachineSessionRpcHandlers({
-    rpcHandlerManager,
-    handlers,
-    deps: params.deps,
-  });
+  const sessionsRoleFamily: MachineSessionRpcFamily = { handlers, deps: { ...params.deps, filesystemEffectAdmission } };
   const externalAction = params.deps?.externalAction;
   if (externalAction) {
     registerExternalActionRpcHandler(rpcHandlerManager, externalAction);
     registerActionSpecRpcHandlers({
       rpcHandlerManager,
-      actionIds: [...WORKFLOW_ACTION_IDS_V1, ...MANAGED_MACHINE_ACTION_IDS_V1, 'machines.environment.apply', 'notifications.notify_me', 'action.options.resolve', 'action.invoke',
+      actionIds: [...WORKFLOW_ACTION_IDS_V1, ...MANAGED_MACHINE_ACTION_IDS_V1, 'machines.setup.apply', 'notifications.notify_me', 'action.options.resolve', 'action.invoke',
         'projects.worker.status', 'projects.worker.copy.retire'],
       ...(params.deps?.currentMachineId
-        ? { targetMachineId: params.deps.currentMachineId }
+        ? { targetMachineId: params.deps.currentMachineId, defaultMachineTarget: true }
         : {}),
       ...(params.deps?.actionOperations ? { observeExecution: params.deps.actionOperations.observeExecution } : {}),
       actionExecutor: {
@@ -571,7 +581,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       },
     });
   }
-  registerMachineSessionGoalRpcHandlers({
+  const { probeInactiveUsageLimitRecovery } = registerMachineSessionGoalRpcHandlers({
     rpcHandlerManager,
     deps: {
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady,
@@ -604,11 +614,15 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   // Detached execution runs are owned by this exact authenticated daemon. Reuse
   // the incumbent execution-run bridge/action family with its nullable scope;
   // no Admin target picker, Session projection, or parallel daemon registry.
-  registerCapabilitiesHandlers(rpcHandlerManager, {
+  const hostCapabilities = registerCapabilitiesHandlers(rpcHandlerManager, {
+    warmOnRegister: true,
+    ...(params.deps?.secretSources ? { secretSources: params.deps.secretSources } : {}),
+    ...(params.deps?.savedSecretOperationContext ? { savedSecretOperationContext: params.deps.savedSecretOperationContext } : {}),
+    filesystemEffectAdmission,
     ...(params.deps?.observeCapabilitiesCliSnapshot
       ? { observeCliSnapshot: params.deps.observeCapabilitiesCliSnapshot }
       : {}),
-    hasSessionAgentTransition: () => rpcHandlerManager.hasHandler(RPC_METHODS.SESSION_AGENT_TRANSITION),
+    hasSessionAgentTransition: () => externalAction !== undefined,
     ...(params.deps?.createCapabilitiesApiClient
       ? { createApiClient: params.deps.createCapabilitiesApiClient }
       : {}),
@@ -616,13 +630,36 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       ? { activatePurposeBindings: params.deps.activateCapabilitiesPurposeBindings }
       : {}),
   });
-  registerMachineAgentInstallJobRpcHandlers({ rpcHandlerManager });
-  let detachedExecutionRunManager: ExecutionRunHostBridge | null = null;
+  registerMachineCliUpdateRpcHandler(rpcHandlerManager, hostCapabilities.invokeRpc);
+  registerMachineAgentInstallJobRpcHandlers({ rpcHandlerManager, deps: {
+    agentIsolation: params.deps?.agentIsolation,
+    nativeOperationRuntime: params.deps?.nativeOperationRuntime,
+    resolveHostHomeServerIdentityId: params.deps?.resolveHostHomeServerIdentityId,
+  } });
+  let detachedExecutionRunManager: ExecutionRunRequestBridgeContract<ExecutionRunHostBridge> | null = null;
   const executionBudgetRegistry = params.deps?.executionBudgetRegistry ?? createExecutionBudgetRegistry();
+  let sessionDelete: Parameters<typeof registerExecutionRunHandlers>[1]['sessionDelete'];
+  if (externalAction && params.deps?.currentMachineId) {
+    registerSessionLifecycleRpcHandlers({
+      rpcHandlerManager: { registerHandler: (_method, handler) => { sessionDelete = handler; } },
+      actionIds: SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1,
+      scopes: [{ id: 'session.delete', methods: [SESSION_RPC_METHODS.SESSION_DELETE] }],
+      targetMachineId: params.deps.currentMachineId, defaultMachineTarget: true,
+      actionExecutor: { execute: (actionId, input, context) => externalAction.executor.execute(
+        actionId as Parameters<typeof externalAction.executor.execute>[0], input, context) },
+      ...(params.deps.actionOperations ? { observeExecution: params.deps.actionOperations.observeExecution } : {}),
+      ...(params.deps.requesterSessionRuntime ? { requesterSessionRuntime: params.deps.requesterSessionRuntime } : {}),
+      ...(params.deps.requesterBootstrapBoundary ? { requesterBootstrapBoundary: params.deps.requesterBootstrapBoundary } : {}),
+    });
+  }
   const executionRunRegistration = registerExecutionRunHandlers(rpcHandlerManager, {
     sessionId: null,
+    ...(sessionDelete ? { sessionDelete } : {}),
     ...(params.deps?.actionOperations?.attachOwner ? { attachActionOperationOwner: params.deps.actionOperations.attachOwner } : {}),
     budgetRegistry: executionBudgetRegistry,
+    ...(params.deps?.readRequesterNativeOfferedModel
+      ? { readRequesterNativeOfferedModel: params.deps.readRequesterNativeOfferedModel }
+      : {}),
     serverId: params.deps?.currentServerId ?? configuration.activeServerId,
     ...(params.deps?.executionRunRuntimeAccountId
       ? { runtimeAccountId: params.deps.executionRunRuntimeAccountId }
@@ -639,7 +676,19 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         ...(context.operationCancellation ? { operationCancellation: context.operationCancellation } : {}),
         ...(context.operationReview ? { operationReview: context.operationReview } : {}),
       } : undefined;
-      return { ingress, ...(operation ? { operation } : {}),
+      const nativeRuntime = params.deps?.nativeOperationRuntime;
+      const agentIsolation = params.deps?.agentIsolation;
+      const nativeOwner = nativeRuntime?.readMemberFolderOwner && agentIsolation
+        ? createExecutionRunNativeOperationOwner({ machine: { prepareNativeOperation: nativeRuntime.prepareNativeOperation,
+          readMemberFolderOwner: nativeRuntime.readMemberFolderOwner }, agentIsolation, ingress,
+          resolveRequesterIdentity: async () => {
+            // Workflow and replay retain Action custody, not a fresh raw-RPC receipt.
+            const requester = await filesystemEffectAdmission.resolveActionRequester?.(context);
+            if (!requester) return { kind: 'unknown', reason: 'requester_authority_unavailable' };
+            try { return requester.identity; }
+            finally { await requester.dispose(); }
+          } }) : undefined;
+      return { ingress, ...(nativeOwner ?? {}), ...(operation ? { operation } : {}),
         ...(context.requesterSessionBootstrap ? { requester: { bootstrap: context.requesterSessionBootstrap,
           isCurrent: context.requesterSessionBootstrap.isCurrent } } : {}),
         isCurrent: async () => !context.signal!.aborted && (!context.verifyMachineAdmissionCurrent || await context.verifyMachineAdmissionCurrent()),
@@ -653,6 +702,13 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       ? { actionsSettingsProvider: params.deps.actionsSettingsProvider }
       : {}),
     ...(params.deps?.executionRunAccountSettings ?? {}),
+    connectedAccountProviderLaunch: params.deps?.connectedAccountProviderLaunch,
+    resolveAgentStartContext: createMachineExecutionRunAgentStartContextResolver({
+      machineId: params.deps?.currentMachineId, cwd: params.deps?.workingDirectory ?? process.cwd(),
+    }),
+    ...(params.deps?.resolveManagedPurposeBindingIntentSelection
+      ? { resolveManagedPurposeBindingIntentSelection: params.deps.resolveManagedPurposeBindingIntentSelection }
+      : {}),
     ...(params.deps?.prepareRunTeamCredentialProviderBinding
       ? { prepareRunTeamCredentialProviderBinding: params.deps.prepareRunTeamCredentialProviderBinding }
       : {}),
@@ -664,39 +720,21 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     },
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, async (raw: unknown, context) => {
-    if (context?.callerAuthority !== 'present_user') {
-      return { ok: false, errorCode: 'present_user_required', error: 'Present-user authority required' };
-    }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    const parsed = ExecutionRunPermissionRespondInputSchema.safeParse(raw);
+    if (!parsed.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid params' };
     }
-    const input = raw as Record<string, unknown>;
-    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-    const requestId = typeof input.requestId === 'string' ? input.requestId.trim() : '';
-    const booleanDecision = typeof input.approved === 'boolean' && input.answers === undefined;
-    const structuredAnswer = input.approved === undefined
-      ? StructuredQuestionAnswersV1Schema.safeParse(input.answers)
-      : null;
-    if (!runId || !requestId || (!booleanDecision && !structuredAnswer?.success)) {
-      return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid params' };
-    }
+    const { runId, ...response } = parsed.data;
     if (!detachedExecutionRunManager) {
       return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Execution-run target unavailable' };
     }
-    return await detachedExecutionRunManager.completePermissionRequest(runId, {
-      requestId,
-      ...(structuredAnswer?.success ? { answers: structuredAnswer.data } : { approved: input.approved as boolean }),
-    });
+    const run = await detachedExecutionRunManager.getForRequest(runId, null,
+      projectRpcRequesterWorkAttribution(context, params.deps?.currentServerId ?? configuration.activeServerId));
+    if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Execution run not found' };
+    return await detachedExecutionRunManager.completePermissionRequest(runId, response);
   });
   registerSessionPermissionRpcHandlers({ rpcHandlerManager });
   registerSubagentRpcHandlers({ rpcHandlerManager });
-
-  if (memoryWorker) {
-    registerMachineMemoryRpcHandlers({
-      rpcHandlerManager,
-      memoryWorker,
-    });
-  }
 
   if (handlers.daemonServerWorkScheduler) {
     registerMachineServerWorkRpcHandlers({
@@ -704,18 +742,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       daemonServerWorkScheduler: handlers.daemonServerWorkScheduler,
     });
   }
-
-  const voiceInferenceEnabled = resolveCliFeatureDecision({
-    featureId: 'voice.daemonInference',
-    env: process.env,
-    serverSnapshot: params.deps?.getServerFeaturesSnapshot?.(),
-  }).state === 'enabled';
-  const voiceInferenceRegistration = voiceInferenceWorker && voiceInferenceEnabled
-    ? registerMachineVoiceInferenceRpcHandlers({
-      rpcHandlerManager,
-      voiceInferenceWorker,
-    })
-    : null;
 
   const voiceSpeechRegistration = registerMachineVoiceSpeechRpcHandlers({
     rpcHandlerManager,
@@ -732,7 +758,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     machineId: params.deps?.currentMachineId ?? params.deps?.providerRpc?.machineId ?? null,
   });
 
-  registerMachineAgentSignInRpcHandlers({ rpcHandlerManager });
+  registerMachineAgentSignInRpcHandlers({ rpcHandlerManager, deps: params.deps });
   const operationRuntime = params.deps?.actionOperations;
   const operationStore = operationRuntime?.store;
   const operationRunner = operationRuntime?.runner;
@@ -763,31 +789,36 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         return null;
       }
       if (!runtime) return null;
-      return { ...runtime, isCurrent: async () => !projectFiniteIngressClosed
+      const resolveHome = params.deps?.resolveHostHomeServerIdentityId ?? runtime.resolveHostHomeServerIdentityId;
+      const hostHomeServerIdentityId = resolveHome
+        ? await resolveHome(ingress.signal) : await resolveServerProfileHomeIdentityId(runtime.serverId);
+      return { ...runtime,
+        requesterIdentity: runtime.requesterIdentity
+          ?? selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId }),
+        resolveHostHomeServerIdentityId: async () => hostHomeServerIdentityId,
+        ...(params.deps?.nativeOperationRuntime ? { nativeOperationRuntime: params.deps.nativeOperationRuntime } : {}),
+        isCurrent: async () => !projectFiniteIngressClosed
         && (!runtime.isCurrent || await runtime.isCurrent()) };
     }
     : undefined;
-  const createProjectActionExecutor = (runtime: ProjectFiniteActionRuntime, ingress: RpcHandlerContext): import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor => {
-    if (!runtime.credentials) return { execute: async () => readProjectFiniteIngressRefusal(ingress)
-      ?? { ok: false, errorCode: 'project_requester_credentials_unavailable', error: 'project_requester_credentials_unavailable' } };
-    return createCliActionExecutorFromCredentials({
-      credentials: runtime.credentials, serverId: runtime.serverId,
-      serverApiUrl: runtime.serverHttpBaseUrl, machineId: runtime.machineId,
-      pluginActionExecutionOwner: 'current_process',
-      ...(params.deps?.actionsSettingsProvider ? { actionsSettingsProvider: params.deps.actionsSettingsProvider } : {}),
-      projectAction: createProjectFiniteAction(runtime, ingress),
-    });
-  };
+  const createProjectActionExecutor = (runtime: ProjectFiniteActionRuntime, ingress: RpcHandlerContext) =>
+    createProjectFiniteActionExecutor(runtime, ingress, params.deps?.actionsSettingsProvider);
   const terminalRegistration = registerMachineTerminalRpcHandlers({
     rpcHandlerManager,
     deps: {
       readSpawnFailureLimits: params.deps?.readSpawnFailureLimits,
       ownerRemainder: params.deps?.ownerRemainder,
+      agentIsolation: params.deps?.agentIsolation,
+      nativeOperationRuntime: params.deps?.nativeOperationRuntime,
+      resolveHostHomeServerIdentityId: params.deps?.resolveHostHomeServerIdentityId,
       serverId: params.deps?.currentServerId,
+      ...(operationRuntime ? { operationRuntime } : {}),
       workingDirectory: params.deps?.workingDirectory,
       accessPolicy: params.deps?.filesystemAccessPolicy,
       ...(params.deps?.managedActivity ? { admissionDrain: params.deps.managedActivity.admissionDrain } : {}),
       ...(params.deps?.accountReadRuntime ? { accountReadRuntime: params.deps.accountReadRuntime } : {}),
+      ...(params.deps?.projectOpen?.openManagedProjectWorkspace
+        ? { openManagedProjectWorkspace: params.deps.projectOpen.openManagedProjectWorkspace } : {}),
       ...(params.deps?.terminalRegistry ? { terminalRegistry: params.deps.terminalRegistry } : {}),
       ...(resolveProjectFiniteRuntime ? {
         projectFiniteRuntime: resolveProjectFiniteRuntime,
@@ -813,7 +844,11 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     })();
     return finiteRetirement;
   };
-  registerMachineMcpServersRpcHandlers({ rpcHandlerManager, deps: params.deps?.mcpServers });
+  registerMachineMcpServersRpcHandlers({ rpcHandlerManager, deps: { ...params.deps?.mcpServers,
+    ...(params.deps?.agentIsolation ? { agentIsolation: params.deps.agentIsolation } : {}),
+    resolveHostHomeServerIdentityId: params.deps?.resolveHostHomeServerIdentityId
+      ?? params.deps?.mcpServers?.resolveHostHomeServerIdentityId,
+  } });
   if (params.deps?.providerRpc) {
     registerMachineProviderRpcHandlers({
       rpcHandlerManager,
@@ -839,43 +874,12 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   registerPetRpcHandlers({
     rpcHandlerManager,
     createAccountPet: params.deps?.createAccountPet,
+    readServerFeaturesSnapshot: params.deps?.resolveServerFeaturesSnapshot,
   });
   const registryTransfers = registerMachineRegistryTransferRpcHandlers({
     rpcHandlerManager,
     createHost: params.deps?.createRegistryHost,
   });
-  const transferRelayV2DownloadOwners: readonly TransferRelayV2DownloadSessionOwner[] = [
-    ...(params.deps?.extraTransferRelayV2DownloadOwners ?? []),
-    {
-      store: promptAssetTransfers.downloadStore,
-      lifecycle: createTransferSessionLifecycle({
-        store: promptAssetTransfers.downloadStore,
-        chunkSizeBytes: configuration.filesTransferChunkBytes,
-      }),
-    },
-    {
-      store: registryTransfers.downloadStore,
-      lifecycle: createTransferSessionLifecycle({
-        store: registryTransfers.downloadStore,
-        chunkSizeBytes: configuration.filesTransferChunkBytes,
-      }),
-    },
-  ];
-  if (handlers.transferRelayV2Channel) {
-    transferRelayV2ResponderCleanup = registerTransferRelayV2DownloadSessionResponder({
-      machineId: handlers.transferRelayV2Channel.machineId,
-      transferRelayChannel: handlers.transferRelayV2Channel,
-      resolveSessionOwner: (transferId) => {
-        for (const owner of transferRelayV2DownloadOwners) {
-          if (owner.store.getDownloadSession(transferId)) {
-            return owner;
-          }
-        }
-        return null;
-      },
-    });
-    transferRelayV2DownloadResponderCleanupByManager.set(rpcHandlerManager, transferRelayV2ResponderCleanup);
-  }
   const externalSessionsRegistration = registerMachineExternalSessionsRpcHandlers({
     ...(memoryWorker ? { memoryWorker } : {}),
     ...(params.deps?.nativeUsage && params.deps.executionBudgetRegistry
@@ -933,12 +937,25 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         }
       : {}),
   });
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH, async (raw: unknown) => {
+  // Children of a client Action this daemon admitted and is still awaiting.
+  rpcHandlerManager.registerHandler(RPC_METHODS.UI_ACTION_CHILD_EXECUTE, async (raw: unknown, context) => {
+    const { executeAdmittedClientActionChild } = await import('@/session/actions/admittedClientActionChildren');
+    return await executeAdmittedClientActionChild(raw, context);
+  });
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH, async (raw: unknown, context) => {
     const parsed = parseSessionConnectedServiceAuthSwitchRpcParams(raw);
     if (!parsed) {
       return { ok: false, errorCode: 'unsupported_service' };
     }
-    return await requestDaemonSessionConnectedServiceAuthSwitch(parsed);
+    return await requestDaemonSessionConnectedServiceAuthSwitch(parsed, { signal: context?.signal });
+  });
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS, async (raw: unknown, context) => {
+    const { sessionId, includeManualPinnedLegs } = SessionConnectedServiceAuthSwitchOptionsRpcParamsSchema.parse(raw);
+    return await params.deps?.readSessionConnectedServiceAuthOptions?.(sessionId, context, includeManualPinnedLegs)
+      ?? { ok: false, errorCode: 'unavailable' };
+  });
+  if (params.deps?.withSessionConfigOptionEnvironment) registerMachineSessionConfigOptionRpcHandlers({
+    rpcHandlerManager, withEnvironment: params.deps.withSessionConfigOptionEnvironment,
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, async (raw: unknown, context) => {
@@ -1005,9 +1022,19 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   if (handlers.directTransferImport) {
     registerMachineDirectTransferImportRpcHandlers({
       rpcHandlerManager,
+      effectAdmission: filesystemEffectAdmission,
       admissionDrain: params.deps?.managedActivity?.admissionDrain,
-      prepareImportSession: handlers.directTransferImport.prepareImportSession,
-      abortImportSession: handlers.directTransferImport.abortImportSession,
+      prepareImportSession: async (request, _scope, context) => {
+        const scope = params.deps?.createFilesystemTransferScope?.(request.workingDirectory, context);
+        if (!scope) throw Object.assign(new Error('Requester-bound filesystem IO is unavailable on this Machine'),
+          { errorCode: 'filesystem_identity_custody_unavailable' });
+        return await handlers.directTransferImport!.prepareImportSession(request, scope);
+      },
+      abortImportSession: async input => {
+        // A verified current physical owner administers the owning lifecycle;
+        // unadmitted raw callers never receive this trusted cleanup capability.
+        return await handlers.directTransferImport!.abortImportSession(input);
+      },
     });
   }
   if (externalAction && (handlers.directTransferImport || handlers.directTransferExport)) {
@@ -1020,9 +1047,19 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   if (handlers.directTransferExport) {
     registerMachineDirectTransferExportRpcHandlers({
       rpcHandlerManager,
+      effectAdmission: filesystemEffectAdmission,
       admissionDrain: params.deps?.managedActivity?.admissionDrain,
-      prepareExportSession: handlers.directTransferExport.prepareExportSession,
-      releaseExportSession: handlers.directTransferExport.releaseExportSession,
+      prepareExportSession: async (request, scope, context) => {
+        if (request.t === 'workspace_file_download_v1') {
+          scope = params.deps?.createFilesystemTransferScope?.(request.workingDirectory, context);
+          if (!scope) throw Object.assign(new Error('Requester-bound filesystem IO is unavailable on this Machine'),
+            { errorCode: 'filesystem_identity_custody_unavailable' });
+        }
+        return await handlers.directTransferExport!.prepareExportSession(request, scope, context);
+      },
+      ...(handlers.directTransferExport.releaseExportSession ? { releaseExportSession: async (transferId: string) => {
+        await handlers.directTransferExport!.releaseExportSession!(transferId);
+      } } : {}),
     });
   }
   const sessionHandoffPreflight = params.deps?.sessionHandoffPreflight;
@@ -1046,7 +1083,18 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     : undefined;
   registerMachineSessionHandoffRpcHandlers({
     rpcHandlerManager,
+    readHandoffTargetMachineMetadata: params.deps?.sessionServerStart?.readMachineMetadataSnapshot,
+    ...(params.deps?.prepareManagedSessionHandoffDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.deps.prepareManagedSessionHandoffDirectoryPlacement } : {}),
+    acquirePayloadTransport: params.deps?.acquireSessionHandoffPayloadTransport,
+    localInstallationId: params.deps?.sessionHandoffLocalInstallationId,
+    ...(params.deps?.currentMachineId ? { localMachineId: params.deps.currentMachineId } : {}),
     ...(admitExistingSessionState ? { admitExistingSessionState } : {}),
+    ...(params.deps?.workspaceSync?.captureHandoffWorkspace ? { captureWorkspace: params.deps.workspaceSync.captureHandoffWorkspace } : {}),
+    memberHandoffRuntime: {
+      agentIsolation: params.deps?.agentIsolation,
+      nativeOperationRuntime: params.deps?.nativeOperationRuntime,
+      resolveHostHomeServerIdentityId: params.deps?.resolveHostHomeServerIdentityId,
+    },
     ...(params.deps?.requesterSessionRuntime ? { requesterSessionRuntime: params.deps.requesterSessionRuntime } : {}),
     ...(params.deps?.requesterBootstrapBoundary ? { requesterBootstrapBoundary: params.deps.requesterBootstrapBoundary } : {}),
     sessionOperationExclusion: externalSessionOperationExclusion,
@@ -1065,7 +1113,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     },
     ...(handlers.loadLocalSessionMetadata ? { loadLocalSessionMetadata: handlers.loadLocalSessionMetadata } : {}),
     ...(handlers.machineTransferChannel ? { machineTransferChannel: handlers.machineTransferChannel } : {}),
-    ...(handlers.directPeerTransfer ? { directPeerTransfer: handlers.directPeerTransfer } : {}),
+    ...(handlers.clearHandoffExport ? { clearHandoffExport: handlers.clearHandoffExport } : {}),
     ...(params.deps?.resolveServerFeaturesSnapshot
       ? { resolveServerFeaturesSnapshot: params.deps.resolveServerFeaturesSnapshot }
       : {}),
@@ -1076,11 +1124,20 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       ? { coordinateSessionHandoff: params.deps.sessionHandoffCoordinator }
       : {}),
   });
-  registerMachineDiagnosticsRpcHandlers({ rpcHandlerManager });
+  registerMachineDiagnosticsRpcHandlers({ rpcHandlerManager, filesystemEffectAdmission });
 
   const executionRunCpu = createProcessCpuSampler();
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, async () => {
-    const markers = await listExecutionRunMarkers();
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, async (_raw, context) => {
+    const admission = context?.machineAdmission;
+    const serverId = params.deps?.currentServerId ?? configuration.activeServerId;
+    // The registry filters private attribution before publishing marker fields.
+    // Only the authenticated receiving admission establishes the requester.
+    const markers = await listExecutionRunMarkers(admission?.role === 'use' ? {
+      requester: { serverId, accountId: admission.actorAccountId, machineId: admission.machineId,
+        installationId: admission.installationId },
+      homeServerIdentityId: await (params.deps?.resolveHostHomeServerIdentityId?.()
+        ?? resolveServerProfileHomeIdentityId(serverId)),
+    } : undefined);
 
     let processIndex = new Map<number, DaemonExecutionRunProcessInfo>();
     try {
@@ -1120,7 +1177,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         currentIdentity: serverIdentityId && params.deps?.executionRunRuntimeAccountId && params.deps.currentMachineId
           ? {
               serverIdentityId,
-              accountId: params.deps.executionRunRuntimeAccountId,
               machineId: params.deps.currentMachineId,
             }
           : null,
@@ -1136,7 +1192,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
               ...(input.expectedDirectMaterialUse
                 ? { expectedDirectMaterialUse: input.expectedDirectMaterialUse }
                 : {}),
-            }) ?? { status: 'not_current', reason: 'runtime_unavailable' };
+            }, input.requestingAccountId) ?? { status: 'not_current', reason: 'runtime_unavailable' };
           }
           if (!params.deps?.resolveExecutionRunLiveBrokerAuthority) {
             return { status: 'not_current', reason: 'runtime_unavailable' };
@@ -1145,6 +1201,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
           // expectation exactly as a detached Run's does.
           return await params.deps.resolveExecutionRunLiveBrokerAuthority({
             sessionId: input.sessionId,
+            requestingAccountId: input.requestingAccountId,
             executionRunId: input.executionRunId,
             ...(input.expectedIntent !== undefined ? { expectedIntent: input.expectedIntent } : {}),
             expectedOccurrenceId: input.expectedOccurrenceId,
@@ -1181,18 +1238,23 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   });
 
   return {
+    hostCapabilities,
+    probeInactiveUsageLimitRecovery,
     retireFiniteExecution,
+    captureExecutionRunResumeMaterialization: (runId, occurrenceId) =>
+      detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,
+    captureExecutionRunWorkflowRequester: runId => detachedExecutionRunManager?.captureWorkflowRequester(runId) ?? null,
     getFiniteTerminalSessions: terminalRegistration.getSessionManager,
     liveWorkProducers: [
       executionBudgetRegistry.getLiveWorkProducer(),
       terminalRegistration.getSessionManager().getLiveWorkProducer(),
     ],
     cleanupRequesterMachineTerminals: terminalRegistration.cleanupRequesterMachineTerminals,
+    ...(operationStore?.readActiveProjectCommands ? { readActiveProjectCommands: operationStore.readActiveProjectCommands } : {}),
     projectFiniteExecutionInstalled: Boolean(resolveProjectFiniteRuntime && params.deps?.currentMachineId && params.deps.currentServerId),
+    ...(handlers.isSessionActive ? { isSessionActive: handlers.isSessionActive } : {}),
     ...(resolveProjectFiniteRuntime ? { resolveProjectFiniteRuntime } : {}),
-    ...(sessionRpcRegistration.sessionSpawnDirectTargetTransport
-      ? { sessionSpawnDirectTargetTransport: sessionRpcRegistration.sessionSpawnDirectTargetTransport }
-      : {}),
+    sessionsRoleFamily,
     externalSessionHostActionExecutor:
       externalSessionsRegistration.hostExternalSessionActionExecutor,
     ...(externalSessionsRegistration.pluginAdmissionOwner
@@ -1204,24 +1266,16 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     connectivityResources: externalSessionsRegistration.connectivityResource
       ? [externalSessionsRegistration.connectivityResource]
       : [],
-    transferRelayV2DownloadOwners,
     promptAssetTransfers,
     registryTransfers,
     voiceSpeech: voiceSpeechRegistration,
     voiceClientCredentials: voiceClientCredentialRegistration,
     voiceClientMediatedCredentials: voiceClientMediatedCredentialRegistration,
-    ...(voiceInferenceRegistration ? { voiceInference: voiceInferenceRegistration } : {}),
     dispose: async () => {
       try {
         await retireFiniteExecution();
-        const cleanup = transferRelayV2ResponderCleanup;
-        transferRelayV2ResponderCleanup = null;
         const executionRunManager = detachedExecutionRunManager;
         detachedExecutionRunManager = null;
-        cleanup?.();
-        if (cleanup && transferRelayV2DownloadResponderCleanupByManager.get(rpcHandlerManager) === cleanup) {
-          transferRelayV2DownloadResponderCleanupByManager.delete(rpcHandlerManager);
-        }
         await Promise.all([
           ...(executionRunManager ? [executionRunManager.dispose()] : []),
           Promise.resolve(terminalRegistration.dispose()),
@@ -1231,7 +1285,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
           voiceSpeechRegistration.dispose(),
           voiceClientCredentialRegistration.dispose(),
           voiceClientMediatedCredentialRegistration.dispose(),
-          ...(voiceInferenceRegistration ? [voiceInferenceRegistration.dispose()] : []),
         ]);
       } finally {
         executionRunRegistration.dispose();

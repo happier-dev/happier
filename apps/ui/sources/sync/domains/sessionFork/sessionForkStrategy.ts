@@ -1,5 +1,7 @@
-import type { SessionForkPoint, SessionForkRpcResult } from '@happier-dev/protocol';
+import type { SessionForkPoint, SessionForkRpcResult } from '@happier-dev/protocol/sessions/fork';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /**
  * The three routes the fork strategy modal offers. `native` and `replay` are
@@ -22,6 +24,7 @@ export type SessionForkRpcOutcomeV1 =
         kind: 'update_required' | 'error';
         errorCode: string;
         message: string | null;
+        errorDetail?: Extract<SessionForkRpcResult, { ok: false }>['errorDetail'];
     }>
     /**
      * The request was emitted and we cannot prove what happened to it. A blind
@@ -56,14 +59,17 @@ export function classifySessionForkRpcOutcome(result: SessionForkRpcResult): Ses
     }
 
     const errorCode = normalizeNonEmptyString(result.errorCode) ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED;
-    if (UNKNOWN_OUTCOME_ERROR_CODES.has(errorCode)) {
+    // Issued RPC and signed Action transports name an unknown outcome through the Action owner's predicate.
+    if (result.effectAttempted !== false
+        && (UNKNOWN_OUTCOME_ERROR_CODES.has(errorCode) || isActionOutcomeUnknownErrorCodeV1(errorCode))) {
         return { type: 'unknown', errorCode };
     }
     return {
         type: 'failed',
-        kind: errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE ? 'update_required' : 'error',
+        kind: errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE ? 'update_required' : 'error',
         errorCode,
         message: normalizeNonEmptyString(result.errorMessage),
+        ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
     };
 }
 

@@ -30,8 +30,8 @@ describe('presentAccountSubscription (lab csvc C1/D1: renews, not renewing, chec
     });
 
     it('marks the fact stale once it is older than the producer says it stays fresh', () => {
-        expect(presentAccountSubscription(subscription({ observedAtMs: NOW - 3 * DAY }), NOW)).toMatchObject({
-            state: 'renews', stale: true, checkedAtMs: NOW - 3 * DAY,
+        expect(presentAccountSubscription(subscription({ observedAtMs: NOW - DAY }), NOW)).toMatchObject({
+            state: 'renews', stale: true, checkedAtMs: NOW - DAY,
         });
     });
 

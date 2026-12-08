@@ -11,14 +11,31 @@
  * - Do NOT import `expo-crypto` from code that runs in node tests unless it’s behind a vitest alias.
  */
 
-import { getRandomBytes as expoGetRandomBytes, getRandomBytesAsync as expoGetRandomBytesAsync } from 'expo-crypto';
+import { getRandomValues } from 'expo-crypto';
+
+export class SecureRandomUnavailableError extends Error {
+    override readonly name = 'SecureRandomUnavailableError';
+    readonly code = 'secure_random_unavailable';
+
+    constructor(cause: unknown) {
+        super('The platform could not provide secure random bytes', { cause });
+    }
+}
 
 export function getRandomBytes(length: number): Uint8Array {
-    return expoGetRandomBytes(length);
+    // Preserve the Expo byte-count contract used by both existing entry points.
+    if (typeof length !== 'number' || !(length >= 0 && length < 1025)) {
+        throw new TypeError('Expected a byte count between 0 and 1024');
+    }
+    const bytes = new Uint8Array(length);
+    try {
+        return getRandomValues(bytes);
+    } catch (cause) {
+        throw new SecureRandomUnavailableError(cause);
+    }
 }
 
 export async function getRandomBytesAsync(length: number): Promise<Uint8Array> {
-    // Prefer Expo's async API (when available) to preserve call-site behavior.
-    return await expoGetRandomBytesAsync(length);
+    return getRandomBytes(length);
 }
 

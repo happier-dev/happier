@@ -1,15 +1,19 @@
+import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
-import { isAgentStartActionV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
-import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
+import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from '../profiles/read.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
+import { roleEngineModelFieldsV1 } from '../prompts/roles/roleArtifactV1.js';
+import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, WorkflowRoleOverridesV1Schema, WorkflowReplayAgentOverrideV1Schema, deriveWorkflowAcceptedPermissionCeilingV1,
@@ -17,24 +21,35 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowMaterializedLeafV1, type WorkflowResolvedInputsV1, type WorkflowRoleOverridesV1,
   type WorkflowReplayAgentOverrideV1,
   type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
-import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
-import { WorkflowStepExecutionSelectionSchema, type WorkflowBlock, type WorkflowDefinitionV1,
+import { WorkflowStepExecutionSelectionSchema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
+  walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
   type WorkflowIngressContextV1, type WorkflowLeafV1, type WorkflowStepSelectionV1,
-  type WorkflowActionValueReferenceV1,
+  type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
+import type { WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { collectWorkflowConditionValueReferences, readWorkflowValuePathV1, type WorkflowValueReference } from './workflowReferenceV1.js';
+import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
+  renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
 import type { WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
+import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
+import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
+import type { AutomationRunCause } from '../automations/automationRunCause.js';
+import { isKeepGoingTriggerTargetV1 } from './triggers/triggerTargetV1.js';
 
 export type WorkflowMaterializationContextV1 = Readonly<{
   /** Host-stamped admitting caller; private input, never authored Workflow content. */
   actionCaller?: ActionCaller;
   source: WorkflowAcceptedSnapshotV1['source']; inputs: WorkflowResolvedInputsV1;
+  subject?: WorkflowAcceptedSnapshotV1['subject'];
+  /** The saved trigger target used when previewing a Run before it has a source. */
+  triggerWorkflowRef?: string;
   machineId: string; executionTarget: WorkflowRunExecutionTargetV1; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1;
   metadata?: WorkflowDefinitionMetadataV1;
   origin?: WorkflowAcceptedSnapshotV1['origin'];
@@ -60,23 +75,28 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
-  /** Fresh source facts for an unfrozen Role actually consumed by this admission. */
-  readRoleSelection?: (roleId: string) => Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>>;
+  /** Fresh ambient or named Role facts actually consumed by this admission. */
+  readRoleSelection?: (roleId?: string) => Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>>;
   resolveTargetAvailability: (leaf: Readonly<{
     blockId: string; selection: WorkflowResolvedStepSelectionV1;
     executionTarget: WorkflowRunExecutionTargetV1; actionId?: string; kind?: WorkflowMaterializedLeafV1['kind'];
     participant?: WorkflowMaterializedLeafV1['participant'];
   }>, context: Readonly<{ sessionIds: readonly string[] }>) => Promise<boolean | WorkflowTargetUnavailableDetailsV1>;
-  readActionContract?: (actionId: string) => Promise<NonNullable<WorkflowMaterializedLeafV1['actionContract']> | null>;
+  readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
+type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
+  | Readonly<{ ok: false; refusal: WorkflowTargetUnavailableDetailsV1 }>;
+
 export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
-  | Readonly<{ kind: 'agent'; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1 }>) => Promise<AgentStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
-    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<AgentStartAdmissionV1> }>
-  | Readonly<{ kind: 'trigger'; workDepth: number; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
-    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<AgentStartAdmissionV1> }>;
+  | Readonly<{ kind: 'agent'; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>
+  | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>;
 export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   definition: unknown; context: WorkflowMaterializationContextV1; ingressContext?: WorkflowIngressContextV1;
+  /** Host validation of this unchanged root with the same ingress context; never authored Action input. */
+  definitionValidation?: ReturnType<typeof validateWorkflowDefinition>;
   roleOverrides?: WorkflowRoleOverridesV1;
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1 }>;
@@ -92,6 +112,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Result =
   | Readonly<{ ok: false; error: WorkflowMaterializationErrorV1 }>;
 export type MaterializeWorkflowDefinitionAuthorityV1Result =
   | Readonly<{ ok: true; agentStartLeaves: readonly MaterializedWorkflowLeafV1[];
+    permissionCeiling: AgentPermissionIntentV1;
     materializedLeaves: readonly WorkflowMaterializedLeafV1[] }>
   | Readonly<{ ok: false; error: WorkflowMaterializationErrorV1 }>;
 
@@ -100,26 +121,21 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
 }
 
 function usesWorkflowContext(definition: WorkflowDefinitionV1, origin: 'session' | 'discussion'): boolean {
-  const pending = [...definition.blocks];
   const isContext = (reference: WorkflowValueReference) => origin === 'discussion'
     ? reference.kind === 'discussion_context'
     : reference.kind === 'session_context' || reference.kind === 'session_context_field';
-  while (pending.length > 0) {
-    const block = pending.pop()!;
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if ('onlyWhen' in block && block.onlyWhen && collectWorkflowConditionValueReferences(block.onlyWhen).some(isContext)) return true;
-    if (block.kind === 'step' && block.input.some(isContext)) return true;
+    if ((block.kind === 'step' || block.kind === 'wait') && block.input?.some(isContext)) return true;
     if (block.kind === 'action' || block.kind === 'workflow') {
       for (const binding of Object.values(block.input)) {
-        if ((binding.kind === 'list' ? binding.items : [binding]).some((reference) => reference.kind !== 'origin_session_id' && isContext(reference))) return true;
+        if (listWorkflowActionFieldReferencesV1(binding)
+          .some((reference) => reference.kind !== 'origin_session_id' && isContext(reference))) return true;
       }
-    } else if (block.kind === 'parallel') pending.push(...block.branches.flatMap((branch) => branch.blocks));
-    else if (block.kind === 'if') {
+    } else if (block.kind === 'if') {
       if (collectWorkflowConditionValueReferences(block.when).some(isContext)) return true;
-      pending.push(...block.then, ...block.otherwise);
     } else if (block.kind === 'loop') {
-      pending.push(...block.body);
       if (block.repetition.kind === 'until' && collectWorkflowConditionValueReferences(block.repetition.stopWhen).some(isContext)) return true;
-      if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
     }
   }
   return false;
@@ -145,10 +161,9 @@ function profileSelection(profile: AiLaunchProfile, selection: WorkflowResolvedS
   target: WorkflowRunExecutionTargetV1): WorkflowResolvedStepSelectionV1 | null {
   if (target.kind === 'detached_run' && (isLaunchProfileV2(profile)
     ? profile.extraEnvironmentVariables.length > 0 || (profile.envVarRequirements?.length ?? 0) > 0
-      || profile.placement !== undefined || profile.checkout !== undefined || profile.codingPromptBehaviorOverrides !== undefined
+      || profile.placement !== undefined || profile.checkout !== undefined
     : profile.environmentVariables.length > 0 || profile.envVarRequirements.length > 0 || profile.authMode !== undefined
-      || profile.requiresMachineLogin !== undefined || profile.requiresMachineLoginTargetKey !== undefined
-      || profile.codingPromptBehaviorOverrides !== undefined)) return null;
+      || profile.requiresMachineLogin !== undefined || profile.requiresMachineLoginTargetKey !== undefined)) return null;
   let agentTarget = selection.agentTarget;
   if (agentTarget === undefined && isLaunchProfileV2(profile) && profile.preferredAgentTargetKey) {
     const preferred = parseBackendTargetKeyV2(profile.preferredAgentTargetKey);
@@ -162,9 +177,12 @@ function profileSelection(profile: AiLaunchProfile, selection: WorkflowResolvedS
   const defaults: WorkflowStepSelectionV1 = {
     ...(agentTarget === undefined ? {} : { agentTarget }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
-    ...(persistenceMode === undefined ? {} : { transcriptStorage: persistenceMode }),
+    // A background run keeps no transcript of its own to store.
+    ...(persistenceMode === undefined || target.kind === 'detached_run' ? {} : { transcriptStorage: persistenceMode }),
     ...(isLaunchProfileV2(profile) && profile.preferredModelSelection
-      && profile.preferredModelSelection.ref.agentTargetKey === key ? { modelSelection: profile.preferredModelSelection } : {}),
+      && profile.preferredModelSelection.ref.agentTargetKey === key
+      && readAuthoredSessionModelSelection({ ...selection, agentTarget }) === undefined
+      ? { modelSelection: profile.preferredModelSelection } : {}),
     ...(!isLaunchProfileV2(profile) && permissionMode === undefined && profile.defaultPermissionMode
       ? { permissionMode: profile.defaultPermissionMode } : {}),
   };
@@ -185,28 +203,30 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
     return { sourceKey: leaf.sourceKey, blockId: leaf.blockId, kind: 'session',
       ...(launch.roleId ? { roleId: launch.roleId } : {}),
       engine: { agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget),
-        ...(launch.modelSelection ? { modelId: launch.modelSelection.ref.modelId } : {}) },
-      runsAs: { kind: 'session' }, workspaceWrites: leaf.role?.workspaceWrites ?? 'allow',
+        ...roleEngineModelFieldsV1(readAuthoredSessionModelSelection(launch)?.ref) },
+      runsAs: { kind: 'session' },
+      workspaceWrites: launch.configuration?.workspaceWrites === 'deny' ? 'deny' : leaf.role?.workspaceWrites ?? 'allow',
       facts: start.facts };
   }
   const agentTargetKey = buildBackendTargetKeyV2(selection.agentTarget!);
   const effort = selection.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
+  const modelSelection = readAuthoredSessionModelSelection(selection);
   return {
     sourceKey: leaf.sourceKey, blockId: leaf.blockId, kind: leaf.executionTarget.kind,
     ...(leaf.role ? { roleId: leaf.role.roleId } : {}),
-    engine: { agentTargetKey, ...(selection.modelSelection ? { modelId: selection.modelSelection.ref.modelId } : {}),
+    engine: { agentTargetKey, ...roleEngineModelFieldsV1(modelSelection?.ref),
       ...(typeof effort === 'string' ? { effort } : {}) },
     runsAs: leaf.executionTarget.kind === 'session' ? { kind: 'session' }
       : { kind: 'background_run', intent: leaf.role?.runsAs.kind === 'background_run' ? leaf.role.runsAs.intent : 'delegate' },
     workspaceWrites: leaf.role?.workspaceWrites ?? 'allow',
     facts: {
       machineId: snapshot.machineId, directory: snapshot.workspaceTarget.project.directory,
-      agentTarget: selection.agentTarget!, ...(selection.modelSelection !== undefined ? { modelSelection: selection.modelSelection } : {}),
+      agentTarget: selection.agentTarget!, ...(modelSelection !== undefined ? { modelSelection } : {}),
       permissionMode: parseAgentPermissionIntentV1Alias(selection.permissionMode ?? 'default') ?? { kind: 'unresolved' },
       ...(selection.acpSessionModeId === undefined ? {} : { agentModeId: selection.acpSessionModeId }),
       ...(selection.profileId === undefined ? {} : { profileId: selection.profileId }),
-      ...(selection.launchEnvironment === undefined ? {} : { hasEnvironmentVariables:
-        Object.keys(selection.launchEnvironment.values).length > 0 || selection.launchEnvironment.unset.length > 0 }),
+      // Same fact Session spawn admission derives from the same `environmentVariables` field.
+      ...(selection.environmentVariables === undefined ? {} : { hasEnvironmentVariables: true }),
       ...(selection.connectedServices !== undefined ? { connectedServices: selection.connectedServices } : {}),
       ...(selection.capabilitySelection !== undefined ? { capabilitySelection: selection.capabilitySelection } : {}),
       ...(selection.transcriptStorage ? { transcriptStorage: selection.transcriptStorage } : {}),
@@ -217,10 +237,23 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
   };
 }
 
-/** Machine start admission is about execution, never trigger scope. */
-export function workflowRequiresMachineStartCapacityV1(leaves: readonly WorkflowMaterializedLeafV1[]): boolean {
-  return leaves.flatMap(listWorkflowAcceptedLeafSelectionsV1).some(leaf => {
-    if (leaf.kind === 'action') return leaf.actionId !== undefined && isAgentStartActionV1(leaf.actionId);
+function startsAgentInWorkflow(actionId: string, actionInput: WorkflowMaterializedLeafV1['actionInput']): boolean {
+  return isAgentStartActionV1(actionId)
+    && (actionId !== 'review.start' || !requiresReviewWorkflowCompositionV1(actionInput ?? {}));
+}
+
+/** A parent-turn Keep going Run continues its Session. Its detached checks have their own budget. */
+export function workflowRequiresMachineStartCapacityV1(
+  leaves: readonly WorkflowMaterializedLeafV1[],
+  run?: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'origin' | 'requiresMachineStartCapacity'>,
+  cause?: AutomationRunCause,
+): boolean {
+  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+    && cause.evidence.event === 'parentTurnCompleted'
+    && run?.origin?.originSessionId === cause.evidence.sourceSessionId && run.source.kind === 'catalog'
+    && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: run.source.ref })) return false;
+  return run?.requiresMachineStartCapacity ?? leaves.flatMap(listWorkflowAcceptedLeafSelectionsV1).some(leaf => {
+    if (leaf.kind === 'action') return leaf.actionId !== undefined && startsAgentInWorkflow(leaf.actionId, leaf.actionInput);
     if (leaf.kind !== 'step') return false;
     const conversation = leaf.selection.conversation?.kind;
     return conversation !== 'existing_session' && conversation !== 'origin_session' && conversation !== 'from_step';
@@ -258,7 +291,7 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
       machineId: snapshot.machineId, actionId: leaf.actionId, input: leaf.actionInput ?? {},
     }) };
   }
-  if (!leaf.actionId || !isAgentStartActionV1(leaf.actionId)) return { leaves: [] };
+  if (!leaf.actionId || !startsAgentInWorkflow(leaf.actionId, leaf.actionInput)) return { leaves: [] };
   const selection = leaf.selection;
   const baseline = { machineId: snapshot.machineId, directory: snapshot.workspaceTarget.project.directory };
   const actionInput = { ...leaf.actionInput };
@@ -277,7 +310,7 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
     const modelRef = model && !('kind' in model) ? ('ref' in model ? model.ref : model) : undefined;
     return [{ sourceKey: leaf.sourceKey, blockId: leaf.blockId, kind: 'action', actionId: leaf.actionId,
       ...(leaf.role ? { roleId: leaf.role.roleId } : request.roleId ? { roleId: request.roleId } : {}),
-      ...(target && target.kind !== 'unresolved' ? { engine: { agentTargetKey: buildBackendTargetKeyV2(target), ...(modelRef ? { modelId: modelRef.modelId } : {}) } } : {}),
+      ...(target && target.kind !== 'unresolved' ? { engine: { agentTargetKey: buildBackendTargetKeyV2(target), ...roleEngineModelFieldsV1(modelRef) } } : {}),
       runsAs: request.kind === 'spawn_new' ? { kind: 'session' } : { kind: 'background_run', intent: request.intent },
       workspaceWrites: leaf.role?.workspaceWrites ?? 'allow', facts,
     }];
@@ -306,15 +339,13 @@ type WorkflowBindingContext = Pick<WorkflowMaterializationContextV1, 'inputs' | 
 /** Enumerate only items already frozen in Run inputs, never future result choices. */
 function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, context: WorkflowBindingContext): readonly (WorkflowBoundItem | undefined)[] | null {
   const pending: { blocks: readonly WorkflowBlock[]; items: readonly (WorkflowBoundItem | undefined)[] | null }[] = [
-    { blocks: definition.blocks, items: [undefined] },
+    { blocks: workflowDefinitionInvocationBlocksV1(definition), items: [undefined] },
   ];
   while (pending.length > 0) {
     const { blocks, items } = pending.pop()!;
     for (const block of blocks) {
       if (block.id === blockId) return items;
-      if (block.kind === 'parallel') pending.push(...block.branches.map((branch) => ({ blocks: branch.blocks, items })));
-      else if (block.kind === 'if') pending.push({ blocks: block.then, items }, { blocks: block.otherwise, items });
-      else if (block.kind === 'loop') {
+      if (block.kind === 'loop') {
         let bodyItems = items;
         if (block.repetition.kind === 'items') {
           const expanded: WorkflowBoundItem[] = [];
@@ -331,7 +362,7 @@ function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, c
         }
         pending.push({ blocks: block.body, items: bodyItems });
         if (block.repetition.kind === 'evaluate') pending.push({ blocks: [block.repetition.evaluator], items });
-      }
+      } else for (const { blocks: children } of workflowChildLists(block)) pending.push({ blocks: children, items });
     }
   }
   return null;
@@ -357,16 +388,21 @@ export async function readWorkflowAcceptedAgentStartLeavesV1(snapshot: Pick<Work
     for (const item of items) {
       const actionInput = { ...leaf.actionInput };
       for (const [field, binding] of Object.entries(authored.input)) {
-        if (!hasUnresolvedValue(actionInput[field]) || !(binding.kind === 'list'
-          ? binding.items.some((reference) => reference.kind === 'item') : binding.kind === 'item')) continue;
-        actionInput[field] = binding.kind === 'list'
-          ? binding.items.map((reference) => boundValue(reference, context, leaf.blockId, 'run', item))
-          : boundValue(binding, context, leaf.blockId, 'run', item);
+        if (!hasUnresolvedValue(actionInput[field])
+          || !listWorkflowActionFieldReferencesV1(binding).some((reference) => reference.kind === 'item')) continue;
+        actionInput[field] = bindWorkflowActionFieldV1(binding, context, leaf.blockId, 'run', item);
       }
       result.push(...projectActionStart(snapshot, { ...leaf, actionInput }).leaves);
     }
   }
   return result;
+}
+
+/** Concrete Action selections already passed admission; deferred authority binds at invocation. */
+export function readWorkflowAcceptedActionStartDepthV1(snapshot: Pick<WorkflowAcceptedSnapshotV1,
+  'machineId' | 'workspaceTarget' | 'workDepth'>, leaf: WorkflowMaterializedLeafV1): number | undefined {
+  const starts = projectActionStart(snapshot, leaf).leaves;
+  return starts.length > 0 && starts.every(start => !hasUnresolvedValue(start.facts)) ? snapshot.workDepth : undefined;
 }
 
 function boundValue(reference: WorkflowActionValueReferenceV1, context: WorkflowBindingContext, blockId: string, purpose: 'run' | 'definition', item?: WorkflowBoundItem): JsonValue | Unresolved {
@@ -388,6 +424,49 @@ function boundValue(reference: WorkflowActionValueReferenceV1, context: Workflow
   return { kind: 'unresolved' };
 }
 
+/**
+ * Execution and read projections bind authored Action operands through the same value owner.
+ * Text with deferred references resolves at run time. The admitted Session scope can also
+ * bind text whose values and frozen field encoding are already known.
+ */
+export function bindWorkflowActionFieldV1(binding: WorkflowActionFieldBindingV1,
+  context: WorkflowBindingContext, blockId: string, purpose: 'run' | 'definition', item?: WorkflowBoundItem,
+  textEncoding?: WorkflowActionTextEncodingV1) {
+  if (binding.kind === 'text') {
+    const unresolved = { kind: 'unresolved' } satisfies Unresolved;
+    if (textEncoding === undefined) return unresolved;
+    const values = new Map<number, JsonValue>();
+    for (const index of listWorkflowActionTextInputIndexesV1(binding.document)) {
+      const reference = binding.input[index];
+      if (reference === undefined) return unresolved;
+      const value = boundValue(reference, context, blockId, purpose, item);
+      if (hasUnresolvedValue(value)) return unresolved;
+      values.set(index, value);
+    }
+    const rendered = renderWorkflowActionTextV1(binding.document, textEncoding, index => values.get(index));
+    return rendered.ok ? rendered.value : unresolved;
+  }
+  if (binding.kind === 'object') return Object.fromEntries(Object.entries(binding.fields)
+    .map(([field, reference]) => [field, boundValue(reference, context, blockId, purpose, item)]));
+  return binding.kind === 'list' ? binding.items.map(reference => boundValue(reference, context, blockId, purpose, item))
+    : boundValue(binding, context, blockId, purpose, item);
+}
+
+export function bindWorkflowActionInputV1(bindings: Readonly<Record<string, WorkflowActionFieldBindingV1>>,
+  context: WorkflowBindingContext, blockId: string, purpose: 'run' | 'definition', item?: WorkflowBoundItem, inputSchema?: unknown) {
+  return Object.fromEntries(Object.entries(bindings).map(([field, binding]) => [field,
+    bindWorkflowActionFieldV1(binding, context, blockId, purpose, item,
+      inputSchema !== undefined && binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(inputSchema, field) : undefined)]));
+}
+
+/** Read projections share execution's enumeration of already-bound loop items. */
+export function bindWorkflowLeafInputsV1(definition: WorkflowDefinitionV1,
+  leaf: Readonly<{ id: string; input: Readonly<Record<string, WorkflowActionFieldBindingV1>> }>,
+  context: WorkflowBindingContext, purpose: 'run' | 'definition', inputSchema?: unknown) {
+  return (actionItemContexts(definition, leaf.id, context) ?? [undefined])
+    .map(item => bindWorkflowActionInputV1(leaf.input, context, leaf.id, purpose, item, inputSchema));
+}
+
 function hasUnresolvedValue(value: unknown): boolean {
   const pending: unknown[] = [value];
   while (pending.length > 0) {
@@ -399,8 +478,9 @@ function hasUnresolvedValue(value: unknown): boolean {
   }
   return false;
 }
+export { hasUnresolvedValue as hasUnresolvedWorkflowValueV1 };
 
-/** Host-only Run admission; concrete Action children still require ordinary admission at the frozen Run depth. */
+/** Host-only Run admission; unresolved Action choices finish admission at invocation. */
 export function readWorkflowRunLeafStartRequestV1(leaf: MaterializedWorkflowLeafV1): Extract<AgentStartRequestV1, { kind: 'workflow_run_leaf' }> {
   if (leaf.kind === 'action' && Object.values(leaf.facts).some(value =>
     value !== null && typeof value === 'object' && 'kind' in value && value.kind === 'unresolved')) {
@@ -415,13 +495,8 @@ export function freezeWorkflowLoopLimitsV1(
   inputs: WorkflowResolvedInputsV1,
 ): WorkflowDefinitionV1 | null {
   const definition = structuredClone(authored);
-  const pending = [...definition.blocks];
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    if (block.kind === 'parallel') pending.push(...block.branches.flatMap((branch) => branch.blocks));
-    else if (block.kind === 'if') pending.push(...block.then, ...block.otherwise);
-    else if (block.kind === 'loop') {
-      pending.push(...block.body);
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind === 'loop') {
       const repetition = block.repetition;
       if ((repetition.kind === 'until' || repetition.kind === 'evaluate') && typeof repetition.maxIterations !== 'number') {
         const name = repetition.maxIterations.name;
@@ -457,7 +532,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (override && !override.success) return invalidInput();
     if (replay.agentOverride && !replay.snapshot.materializedLeaves.some(leaf => leaf.kind === 'step'
       && leaf.sourceKey === replay.agentOverride!.sourceKey && leaf.blockId === replay.agentOverride!.blockId)) return invalidInput();
-    input = { ...input, definition: replay.snapshot.authoredDefinition, roleOverrides: replay.snapshot.roleOverrides,
+    input = { ...input, definition: replay.snapshot.authoredDefinition, definitionValidation: undefined, roleOverrides: replay.snapshot.roleOverrides,
       context: { ...input.context, machineId: replay.snapshot.machineId,
         workspaceTarget: replay.snapshot.workspaceTarget, executionTarget: replay.snapshot.executionTarget,
         origin: replay.snapshot.origin } };
@@ -466,25 +541,38 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   if (!overrides.success) return invalidInput(undefined, overrides.error.issues.map((issue) => ({
     code: 'invalid_input', path: `/roleOverrides/${issue.path.map(String).join('/')}`, message: issue.message, severity: 'error',
   })));
-  const normalized = validateWorkflowDefinition(input.definition, { context: input.ingressContext });
+  const normalized = input.definitionValidation ?? validateWorkflowDefinition(input.definition, { context: input.ingressContext });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
   const root = normalized.normalizedDefinition;
   // One finite admission observes each consumed source once; a later operation
   // opens it afresh. Unchanged frozen replay never opens the mutable catalog.
-  const roleSelections = new Map<string, Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>>>();
-  const readRoleSelection = async (roleId: string) => {
+  const roleSelections = new Map<string | undefined, Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>>>();
+  const readRoleSelection = async (roleId?: string): Promise<NonNullable<MaterializeWorkflowAcceptedSnapshotV1Input['roleSelection']>> => {
     let selected = roleSelections.get(roleId);
     if (!selected) {
       selected = input.effects.readRoleSelection?.(roleId) ?? Promise.resolve({});
       roleSelections.set(roleId, selected);
     }
-    return { ...await selected, ...input.roleSelection };
+    return { ...await selected, ...(roleId === undefined ? {} : await readRoleSelection()), ...input.roleSelection };
   };
+  const resolveSessionTargetFn = input.effects.resolveSessionTarget;
+  const sessionTargetPromises = new Map<string, Promise<WorkflowResolvedSessionTargetV1 | null | undefined>>();
+  const resolveSessionTarget = resolveSessionTargetFn
+    ? async (value: JsonValue): Promise<WorkflowResolvedSessionTargetV1 | null> => {
+        const key = createCanonicalJsonSigningInput(value);
+        let pending = sessionTargetPromises.get(key);
+        if (!pending) {
+          pending = resolveSessionTargetFn(value);
+          sessionTargetPromises.set(key, pending);
+        }
+        return (await pending) ?? null;
+      }
+    : undefined;
   if (purpose === 'run') {
     try {
       input = { ...input, context: { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
         inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
-        resolveSessionTarget: input.effects.resolveSessionTarget }) } };
+        resolveSessionTarget }) } };
     } catch (error) {
       if (error instanceof WorkflowInputErrorV1) return invalidInput(undefined, error.issues);
       throw error;
@@ -495,6 +583,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const definitions = new Map<string, WorkflowDefinitionV1>([['$root', root]]);
   const sourceRef = input.context.source.kind === 'saved' ? input.context.source.definitionId
     : input.context.source.kind === 'catalog' ? input.context.source.ref
+      : input.context.source.kind === 'repo' ? input.context.source.workflow
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
   const visiting = new Set<string>(sourceRef === undefined ? [] : [sourceRef]);
   type ResolveTask = { kind: 'enter'; leaf: Extract<WorkflowLeafV1, { kind: 'workflow' }> }
@@ -560,7 +649,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
             Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { inputs: contextFields },
               inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
-              originSessionId: input.context.origin?.originSessionId, resolveSessionTarget: input.effects.resolveSessionTarget }));
+              originSessionId: input.context.origin?.originSessionId, resolveSessionTarget }));
           } catch (error) {
             if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
             throw error;
@@ -583,7 +672,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (purpose === 'run' && sourceKey !== '$root' && input.context.origin?.originSessionId
       && definition.inputs.some(field => field.defaultFrom === 'origin_session')) {
       const defaults = await resolveWorkflowContextInputsV1({ definition: { inputs: definition.inputs.filter(field => field.defaultFrom) }, inputs: {},
-        originSessionId: input.context.origin.originSessionId, resolveSessionTarget: input.effects.resolveSessionTarget });
+        originSessionId: input.context.origin.originSessionId, resolveSessionTarget });
       definition = { ...definition, inputs: definition.inputs.map(field => {
         if (!field.defaultFrom) return field;
         const { defaultFrom: _defaultFrom, ...declared } = field;
@@ -591,7 +680,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }) };
     }
     const leaves = leavesOf(definition);
-    const authorityBindings: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']> = [];
+    const authorityBindings: Array<{ inputName: string; targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] }> = [];
     if (purpose === 'run' || input.effects.admitSessionAuthority) {
       for (const field of authored.inputs.filter(field => field.valueType === 'json' && field.inputType
         && 'hostType' in field.inputType && field.inputType.hostType === 'session')) {
@@ -602,7 +691,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           // Session's context defaults and deferred values stay unresolved.
           if (purpose === 'definition' && (value === undefined || hasUnresolvedValue(value))) continue;
           if (value === undefined && !field.required) continue;
-          const target = value === undefined ? null : await input.effects.resolveSessionTarget?.(value);
+          const target = value === undefined ? null : await resolveSessionTarget?.(value);
           if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) {
             return invalidInput(leaves[0]?.id, workflowInputErrorV1(field.name, 'invalid_input').issues);
           }
@@ -623,6 +712,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     for (const leaf of leaves) {
       const frozen = replay?.snapshot.materializedLeaves.find(entry => entry.sourceKey === sourceKey && entry.blockId === leaf.id);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
+      if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
+        return invalidInput(leaf.id);
+      }
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
         ? replay.agentOverride : undefined;
       let resolved: ReturnType<typeof resolveWorkflowStepSelectionV1>;
@@ -630,11 +722,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       let boundSessions: WorkflowMaterializedLeafV1['sessionBindings'];
       let boundParticipants: WorkflowMaterializedLeafV1['participantBindings'];
       try {
+        const participantBinding = leaf.execution?.participant ?? definition.defaults.participant ?? frozen?.participantBindings?.reference;
+        const roleSelection = !participantBinding && leaf.kind === 'step' && (!frozen || agentOverride)
+          ? await readRoleSelection() : input.roleSelection;
         const conversation = leaf.execution?.conversation ?? definition.defaults.conversation;
-        const engine = leaf.execution?.engine ?? definition.defaults.engine;
+        const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
         const producer = conversation?.kind === 'from_step' ? materializedLeaves.find(candidate => candidate.sourceKey === sourceKey
           && candidate.blockId === conversation.producer.blockId) : undefined;
-        const participantBinding = leaf.execution?.participant ?? definition.defaults.participant ?? frozen?.participantBindings?.reference;
         const binding = participantBinding ? undefined : engine && 'kind' in engine ? engine : producer?.engineBindings?.reference;
         const frameInputs = sourceInputs.get(sourceKey) ?? [];
         if (participantBinding && purpose === 'run') {
@@ -644,10 +738,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             || frozen && (!frozen.participantBindings
               || !sameStrictJsonValue(frozen.participantBindings.reference, participantBinding))
             || !frozen && (leaf.execution?.permissionMode !== undefined && leaf.execution.permissionMode !== 'read-only'
-              || Object.keys(leaf.execution ?? {}).some(key => key !== 'participant' && key !== 'permissionMode'
-              && !(key === 'workspace' && leaf.execution?.workspace?.kind === 'inherit')
+              || Object.keys(leaf.execution ?? {}).some(key => key !== 'participant' && key !== 'permissionMode' && key !== 'approvalProfileId'
+              && key !== 'workspace'
               && !(key === 'executionTarget' && leaf.execution?.executionTarget?.kind === 'session')))) return invalidInput(leaf.id);
           boundParticipants = { reference: participantBinding, selections: [] };
+          const reviewSession = leaf.input?.some(binding =>
+            binding.kind === 'literal' && ReviewSessionInputV1Schema.safeParse(binding.value).success);
           for (const inputs of frameInputs) {
             const items = participantBinding.kind === 'item'
               ? participantBinding.roster !== undefined
@@ -667,7 +763,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               if (frozen && !accepted) return invalidInput(leaf.id);
               if (boundParticipants.selections.some(choice => sameStrictJsonValue(choice.value, value))) continue;
               if (value.kind === 'session') {
-                const target = await input.effects.resolveSessionTarget?.(value.session);
+                // Existing Sessions retain their authenticated cwd; fresh models
+                // can instead be placed in the step's explicitly chosen workspace.
+                if (leaf.execution?.workspace && leaf.execution.workspace.kind !== 'inherit') return invalidInput(leaf.id);
+                const target = await resolveSessionTarget?.(value.session);
                 if (!target || !sameStrictJsonValue(target.address, value.session) || !target.machineId.trim()) return invalidInput(leaf.id);
                 if (accepted && (accepted.participant.kind !== 'session' || accepted.participant.machineId !== target.machineId)) return invalidInput(leaf.id);
                 if (input.effects.admitSessionAuthority && !await input.effects.admitSessionAuthority(target)) {
@@ -683,6 +782,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 const chosenLaunch = value.launch;
                 if (chosenLaunch.executionTarget.machineId !== input.context.machineId || chosenLaunch.directory.kind !== 'path'
                   || chosenLaunch.checkoutCreationDraft != null) return unavailable(leaf.id);
+                const authoredModel = readAuthoredSessionModelSelection(chosenLaunch);
                 let role: ResolvedRoleV1 | undefined;
                 if (chosenLaunch.roleId) {
                   if (accepted) {
@@ -692,12 +792,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     const roleResult = resolveRoleSelectionV1({ ...await readRoleSelection(chosenLaunch.roleId), workflowRoles: definition.roles,
                       runOverrides: overrides.data, roleId: chosenLaunch.roleId,
                       defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(chosenLaunch.agentTarget),
-                        ...(chosenLaunch.modelSelection ? { modelId: chosenLaunch.modelSelection.ref.modelId } : {}) } });
+                        ...roleEngineModelFieldsV1(authoredModel?.ref) } });
                     if (!roleResult.ok) return { ok: false, error: { ...roleResult.refusal, blockId: leaf.id } };
                     role = roleResult.selection;
                   }
                   if (role.runsAs.kind !== 'session' || role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
-                    || chosenLaunch.modelSelection !== undefined && role.engine.modelId !== chosenLaunch.modelSelection.ref.modelId
+                    || authoredModel && role.engine.modelId !== authoredModel.ref.modelId
                     || chosenLaunch.profileId !== undefined && role.profileId !== chosenLaunch.profileId
                     || chosenLaunch.configuration?.model.value && role.engine.modelId !== chosenLaunch.configuration.model.value
                     || chosenLaunch.configuration?.options.reasoning_effort?.value
@@ -706,7 +806,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 let projected: unknown = role ? projectAgentStartSelectionV1(chosenLaunch,
                   { engine: role.engine!, ...(role.profileId ? { profileId: role.profileId } : {}) }, 'spawn_new',
                   { machineId: input.context.machineId, directory: input.context.workspaceTarget.project.directory },
-                  chosenLaunch.modelSelection?.ref) : chosenLaunch;
+                  authoredModel ?? undefined) : chosenLaunch;
                 if (accepted) {
                   if (accepted.participant.kind !== 'model') return invalidInput(leaf.id);
                   // A replay selects the host-opened effective launch, never a changed Profile catalog.
@@ -724,7 +824,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     if (isLaunchProfileV2(profile) && Object.keys(profile.compatibilityByTargetKey).length > 0
                       && profile.compatibilityByTargetKey[key] !== true) return unavailable(leaf.id);
                     const portable = profileSelection(profile, { agentTarget: current.agentTarget,
-                      ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
+                      modelSelection: current.modelSelection, teamCredentialBindings: current.teamCredentialBindings,
                       ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
                       ...(current.transcriptStorage ? { transcriptStorage: current.transcriptStorage } : {}) },
                     { kind: 'session' });
@@ -744,9 +844,24 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 if (!effectiveLaunch.success) return invalidInput(leaf.id);
                 const participant = { kind: 'model' as const, launch: effectiveLaunch.data };
                 if (accepted && !sameStrictJsonValue(accepted.participant, participant)) return invalidInput(leaf.id);
+                if (reviewSession) {
+                  // The Review contract sets a workspace ceiling on a fresh Session. Its permission
+                  // intent and any existing Session reviewer's runtime policy remain independent.
+                  const configuration = participant.launch.configuration;
+                  participant.launch = { ...participant.launch, configuration: {
+                    mode: { value: null, updatedAtMs: 0 },
+                    model: { value: null, updatedAtMs: 0 },
+                    permissionIntent: { value: 'read-only', updatedAtMs: 0 },
+                    options: {},
+                    ...configuration,
+                    workspaceWrites: 'deny',
+                  } };
+                }
                 boundParticipants.selections.push({ value, participant,
                   selection: { agentTarget: effectiveLaunch.data.agentTarget,
+                    ...(effectiveLaunch.data.approvalProfileId === undefined ? {} : { approvalProfileId: effectiveLaunch.data.approvalProfileId }),
                     ...(effectiveLaunch.data.modelSelection ? { modelSelection: effectiveLaunch.data.modelSelection } : {}),
+                    ...(effectiveLaunch.data.teamCredentialBindings ? { teamCredentialBindings: effectiveLaunch.data.teamCredentialBindings } : {}),
                     ...(effectiveLaunch.data.permissionMode ? { permissionMode: effectiveLaunch.data.permissionMode } : {}),
                     ...(effectiveLaunch.data.connectedServices ? { connectedServices: effectiveLaunch.data.connectedServices } : {}),
                     ...(effectiveLaunch.data.capabilitySelection ? { capabilitySelection: effectiveLaunch.data.capabilitySelection } : {}),
@@ -777,7 +892,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           const sessionTargets = boundSessions.targets;
           for (const inputs of frameInputs) {
             const value = inputs[conversation.name];
-            const target = value === undefined ? null : await input.effects.resolveSessionTarget?.(value);
+            const target = value === undefined ? null : await resolveSessionTarget?.(value);
             if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) throw workflowInputErrorV1(conversation.name, 'invalid_input');
             if (!sessionTargets.some(candidate => sameStrictJsonValue(candidate.address, target.address))) sessionTargets.push(structuredClone(target));
           }
@@ -796,7 +911,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             ...(conversation?.kind === 'from_step' ? { producerExecutionTarget: producer
               ? resolveWorkflowAcceptedStepSelectionV1(producer, itemValue, inputs).executionTarget
               : targetById.get(conversation.producer.blockId) } : {}),
-            roleSelection: { ...input.roleSelection, workflowRoles: definition.roles, runOverrides: overrides.data },
+            roleSelection: { ...roleSelection, workflowRoles: definition.roles, runOverrides: overrides.data },
           };
           const engine = resolveWorkflowEngineSelectionV1(selectionInput);
           return resolveWorkflowStepSelectionV1({ ...selectionInput,
@@ -823,8 +938,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         resolved = boundParticipants ? { selection: boundParticipants.selections[0]?.selection ?? {},
           executionTarget: { kind: 'session' }, role: boundParticipants.selections[0]?.role } : frozen ? { selection: agentOverride
-          ? resolveWorkflowStepSelectionV1({ defaults: frozen.selection, step: { engine: agentOverride.engine },
-            roleSelection: 'role' in agentOverride.engine ? await readRoleSelection(agentOverride.engine.role) : input.roleSelection,
+          ? resolveWorkflowStepSelectionV1({ defaults: frozen.selection, step: (({ sourceKey: _sourceKey, blockId: _blockId, ...choice }) => choice)(agentOverride),
+            roleSelection: agentOverride.roleId !== undefined ? await readRoleSelection(agentOverride.roleId) : roleSelection,
             ...(frozen.selection.conversation?.kind === 'from_step'
               ? { producerExecutionTarget: frozen.executionTarget } : {}) }).selection
           : structuredClone(frozen.selection), executionTarget: frozen.executionTarget, role: frozen.role }
@@ -833,7 +948,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       } catch (error) {
         if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
         if (error instanceof WorkflowStepSelectionErrorV1) {
-          const engine = leaf.execution?.engine ?? definition.defaults.engine;
+          const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
           return error.code === 'invalid_input' && engine && 'kind' in engine
             ? invalidInput(leaf.id, [{ code: 'invalid_input', blockId: leaf.id, path: `/blocks/${leaf.id}/execution/engine`,
               severity: 'error', message: 'The selection binding must resolve to a declared engine choice.' }])
@@ -841,14 +956,32 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         throw error;
       }
+      if (!frozen) {
+        const approvalProfileId = leaf.execution?.approvalProfileId !== undefined ? leaf.execution.approvalProfileId
+          : definition.defaults.approvalProfileId !== undefined ? definition.defaults.approvalProfileId
+          : input.context.origin?.actionPolicy?.approvalProfileId;
+        if (approvalProfileId !== undefined) {
+          resolved = { ...resolved, selection: { ...resolved.selection, approvalProfileId } };
+          for (const choice of boundEngines?.selections ?? []) choice.selection = { ...choice.selection, approvalProfileId };
+          for (const choice of boundParticipants?.selections ?? []) choice.selection = { ...choice.selection, approvalProfileId };
+        }
+      }
       const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
       let selection = resolved.selection;
       if (leaf.kind !== 'step') {
-        const { launchEnvironment: _launchEnvironment, providerSessionResume: _providerSessionResume, ...nonAgentSelection } = selection;
-        selection = nonAgentSelection;
+        selection = { ...selection };
+        for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) delete selection[field];
+        if (leaf.kind === 'action' && isAgentStartActionV1(leaf.actionId)) {
+          const model = readAuthoredSessionModelSelection(resolved.selection);
+          if (model?.v === 2 && model.ref.source === 'team_resource' && resolved.selection.modelSelection?.v !== 2) {
+            if (leaf.actionId === 'session.spawn_new') {
+              const binding = findAssignedProviderModelCredentialBinding(resolved.selection.teamCredentialBindings);
+              if (binding) selection.teamCredentialBindings = [binding];
+            } else selection.modelSelection = model;
+          }
+        }
       }
-      if (leaf.kind === 'step' && executionTarget.kind === 'detached_run'
-        && (selection.launchEnvironment !== undefined || selection.providerSessionResume !== undefined)) return unavailable(leaf.id);
+      if (leaf.kind === 'step' && findWorkflowUnsupportedSelectionFieldV1(selection, executionTarget) !== null) return unavailable(leaf.id);
       // Choosing a role's engine does not also choose that role's profile.
       if (frozen && agentOverride && frozen.selection.profileId === undefined) delete selection.profileId;
       if (purpose === 'run' && selection.conversation?.kind === 'origin_session' && !input.context.origin?.originSessionId) return invalidInput(leaf.id);
@@ -897,19 +1030,23 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           const parsed = WorkflowStepExecutionSelectionSchema.safeParse(bound.selection);
           if (!parsed.success) return invalidInput(leaf.id);
           bound.selection = parsed.data;
-          if (bound.executionTarget.kind === 'detached_run'
-            && (bound.selection.launchEnvironment !== undefined || bound.selection.providerSessionResume !== undefined)) return unavailable(leaf.id);
+          if (findWorkflowUnsupportedSelectionFieldV1(bound.selection, bound.executionTarget) !== null) return unavailable(leaf.id);
         }
         sidecar.engineBindings = boundEngines;
       }
       if (leaf.kind === 'action') {
-        const contract = frozen ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
-        if (!contract) return unavailable(leaf.id);
+        const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen
+          ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
+        if (!admissionContract) return unavailable(leaf.id);
+        const { retrySafe, ...contract } = admissionContract;
+        if (!replay && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects && !retrySafe) {
+          return invalidInput(leaf.id);
+        }
         sidecar.actionId = leaf.actionId;
         sidecar.actionContract = structuredClone(contract);
         const bindingContext = sourceKey === '$root' ? input.context : { ...input.context, inputs: {} };
-        const hasDeferredBinding = Object.values(leaf.input).some((binding) =>
-          (binding.kind === 'list' ? binding.items : [binding]).some((reference) =>
+        const hasDeferredBinding = Object.values(leaf.input).some((binding) => binding.kind === 'text'
+          || listWorkflowActionFieldReferencesV1(binding).some((reference) =>
             reference.kind === 'origin_session_id'
               ? purpose === 'definition' && !bindingContext.origin?.originSessionId
               : reference.kind !== 'literal'
@@ -918,16 +1055,24 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           // Child frame inputs bind at invocation. Keep its already-projected
           // Action engine rather than rebuilding it from the concrete carrier.
           sidecar.actionInput = frozen && sourceKey !== '$root' ? structuredClone(frozen.actionInput)
-            : Object.fromEntries(Object.entries(leaf.input).map(([field, binding]) => [field,
-            binding.kind === 'list' ? binding.items.map((reference) => boundValue(reference, bindingContext, leaf.id, purpose))
-              : boundValue(binding, bindingContext, leaf.id, purpose)]));
+            : bindWorkflowActionInputV1(leaf.input, bindingContext, leaf.id, purpose);
+          const workflow = input.context.source.kind === 'automation'
+            ? input.context.source.definitionId : input.context.triggerWorkflowRef;
+          if (sidecar.actionInput !== undefined && workflow !== undefined && sourceKey === '$root'
+            && leaf.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && !Object.hasOwn(leaf.input, 'workflow') && !Object.hasOwn(leaf.input, 'target')) {
+            sidecar.actionInput.workflow = workflow;
+          }
         } catch (error) {
           if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
           throw error;
         }
         try {
           const projected = projectActionStart(input.context, sidecar,
-            (sourceKey === '$root' ? root : authored).defaults.engine !== undefined || leaf.execution?.engine !== undefined || frozen?.role !== undefined,
+            // A Role, an engine binding or the step's own Agent replaces the Action's authored target;
+            // a workflow default Agent only fills a target the Action leaves open.
+            workflowActionSelectionOverridesEngineV1((sourceKey === '$root' ? root : authored).defaults,
+              leaf.execution, frozen?.role !== undefined),
             hasDeferredBinding);
           if (projected.effectiveInput) sidecar.actionInput = projected.effectiveInput;
         } catch (error) {
@@ -940,13 +1085,45 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           describePluginJsonSchemaValueIssues(validate).map((issue) => ({ code: 'invalid_input', blockId: leaf.id,
             path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
       }
+      if (leaf.kind === 'action' && leaf.actionId === 'review.start' && (purpose === 'run' || input.effects.admitSessionAuthority)) {
+        const targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] = [];
+        for (const inputs of sourceInputs.get(sourceKey) ?? []) {
+          for (const bound of bindWorkflowLeafInputsV1(authored, leaf, { ...input.context, inputs }, purpose, sidecar.actionContract?.inputSchema)) {
+            const fields = projectActionWorkflowSelectionInputV1(leaf.actionId, bound, undefined);
+            // An unselected optional branch or deferred roster confers no authority.
+            if (hasUnresolvedValue(fields.reviewers) || hasUnresolvedValue(fields.steps) || hasUnresolvedValue(fields.sourceSession)) continue;
+            const addresses = readReviewSessionScopeAddressesV1(fields);
+            if (!addresses) return invalidInput(leaf.id);
+            for (const address of addresses) {
+              const target = await resolveSessionTarget?.(address);
+              if (!target || !sameStrictJsonValue(target.address, address) || !target.machineId.trim()) return invalidInput(leaf.id);
+              const previous = frozen?.sessionAuthorityBindings?.find(binding => binding.inputName === undefined);
+              const admittedInput = authorityBindings.some(binding => binding.targets.some(accepted => sameStrictJsonValue(accepted, target)));
+              // Named witnesses already passed the unchanged frozen-input replay check above.
+              if (replay && !admittedInput && !previous?.targets.some(accepted => sameStrictJsonValue(accepted, target))) return invalidInput(leaf.id);
+              if (!admittedInput && !targets.some(accepted => sameStrictJsonValue(accepted, target))) {
+                if (input.effects.admitSessionAuthority) {
+                  if (!await input.effects.admitSessionAuthority(target)) return { ok: false, error: { code: 'subtree_denied', blockId: leaf.id } };
+                } else if (!mayAdmitSessionWithoutDedicatedAuthority(input)) {
+                  return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable', blockId: leaf.id } };
+                }
+              }
+              if (!targets.some(accepted => sameStrictJsonValue(accepted, target))) targets.push(structuredClone(target));
+            }
+          }
+        }
+        if (targets.length) sidecar.sessionAuthorityBindings = [...sidecar.sessionAuthorityBindings ?? [], { targets }];
+      }
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
-      leaf.execution = selection;
+      if (leaf.kind === 'action' && selection.teamCredentialBindings !== undefined) {
+        const { teamCredentialBindings: _bindings, ...actionSelection } = selection;
+        leaf.execution = actionSelection;
+      } else leaf.execution = selection;
       targetById.set(leaf.id, executionTarget);
       materializedLeaves.push(sidecar);
     }
-    const { engine: _engine, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
+    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
     concrete.set(sourceKey, { ...definition, defaults });
   }
   let agentStartLeaves: readonly MaterializedWorkflowLeafV1[];
@@ -956,6 +1133,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     authoredDefinition: root, frozenChildren, inputs: input.context.inputs, origin: input.context.origin,
   }); }
   catch (error) { if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error }; throw error; }
+  if (purpose === 'run' && input.context.workspaceTarget.sessionPlacement?.kind === 'in_place') {
+    const detached = agentStartLeaves.find(leaf => leaf.runsAs.kind === 'background_run');
+    if (detached) return unavailable(detached.blockId, {
+      code: 'target_unavailable', reason: 'detached_execution_unavailable', errorCode: 'workflow_in_place_not_available',
+    });
+  }
   const permissionCeiling = deriveWorkflowAcceptedPermissionCeilingV1(concrete.get('$root')!,
     [...concrete].filter(([key]) => key !== '$root').map(([, definition]) => definition),
     agentStartLeaves.flatMap((leaf) => {
@@ -974,18 +1157,28 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const owner = materializedLeaves.find(sidecar => sidecar.sourceKey === leaf.sourceKey && sidecar.blockId === leaf.blockId);
       const role = (owner ? listWorkflowAcceptedLeafSelectionsV1(owner) : []).find(selected => selected.role?.roleId === leaf.roleId)?.role;
       const admitted = await input.admission.admitLeaf(leaf, { permissionCeiling, ...(role ? { role } : {}) });
-      if (!admitted.ok) return { ok: false, error: leaf.kind === 'action' && hasUnresolvedValue(leaf.facts)
+      // Known forbidden selections reject the definition too, including when
+      // another leaf defers its engine choice. Keep the policy's cause intact.
+      if (!admitted.ok) return { ok: false, error: admitted.refusal.code !== 'target_unavailable'
+        && (input.admission.kind === 'agent'
+          && (admitted.refusal.code === 'policy_denied_field' || admitted.refusal.code === 'permission_exceeds_ceiling')
+          || leaf.kind === 'action' && hasUnresolvedValue(leaf.facts))
         ? { code: 'definition_exceeds_authority', blockId: leaf.blockId, cause: admitted.refusal }
         : { ...admitted.refusal, blockId: admitted.refusal.blockId ?? leaf.blockId } };
       if (input.admission.kind === 'agent') workDepth = admitted.stamped.workDepth;
     }
   }
-  // Action leaves also receive the supplied origin as defaultSessionId, even
-  // without an explicit origin reference in the authored definition.
-  const requiredOriginSessionId = purpose === 'run' ? input.context.origin?.originSessionId : undefined;
+  const originSessionId = purpose === 'run' ? input.context.origin?.originSessionId : undefined;
+  const caller = input.context.actionCaller;
+  const cause = input.admission.kind === 'trigger' && caller?.kind === 'automationRun' ? caller.cause : undefined;
+  // Trigger host preparation already authorized the lifecycle source. Only an
+  // explicit origin conversation makes that source a placement requirement.
+  const implicitOriginSessionId = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+    && cause.evidence.sourceSessionId === originSessionId ? undefined : originSessionId;
   for (const leaf of materializedLeaves) {
     for (const selected of listWorkflowAcceptedLeafSelectionsV1(leaf)) {
-      const sessionIds = readWorkflowLeafTargetSessionIdsV1(selected.selection, requiredOriginSessionId);
+      const sessionIds = readWorkflowLeafTargetSessionIdsV1(selected.selection,
+        selected.selection.conversation?.kind === 'origin_session' ? originSessionId : implicitOriginSessionId);
       if (leaf.kind === 'step' || leaf.kind === 'action' || sessionIds.length > 0) {
         const availability = await input.effects.resolveTargetAvailability(selected, { sessionIds });
         if (availability !== true) return unavailable(leaf.blockId, availability === false ? undefined : availability);
@@ -1003,13 +1196,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }, { sessionIds: [] });
     if (availability !== true) return unavailable(leaf.blockId, availability === false ? undefined : availability);
   }
-  if (purpose === 'definition') return { ok: true, agentStartLeaves, materializedLeaves };
-  const { origin, resultDelivery, actionCaller, ...sharedContext } = input.context;
+  if (purpose === 'definition') return { ok: true, agentStartLeaves, materializedLeaves, permissionCeiling };
+  // A new Run accepts the program again; a prior parent's person approval is
+  // not context metadata. Only freshly approved parent preparation can add it.
+  const { origin, resultDelivery, actionCaller, approvedOperation: _priorApproval, ...sharedContext } = {
+    ...input.context, approvedOperation: undefined,
+  };
   const snapshot = WorkflowAcceptedSnapshotV1Schema.safeParse({
     ...sharedContext, ...(origin ? { origin } : input.context.source.kind === 'automation' ? {} : { origin: { kind: 'direct' } }),
     ...(resultDelivery ? { resultDelivery } : {}),
+    triggerEventValues: sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.kind === 'trigger' ? input.admission.eventOccurrence : undefined),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
-    requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves),
+    requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves, input.context, cause),
     targetSessionIds: deriveWorkflowDestinationsV1({ definition: concrete.get('$root')!, materializedLeaves,
       originSessionId: input.context.origin?.originSessionId }).targetSessionIds,
     startedBy: actionCaller ? resolveWorkflowRunStartedByForActionCallerV1(actionCaller) : input.admission.kind,
@@ -1018,6 +1216,5 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     authorization: { ...input.context.authorization, admittedPermissionCeiling: permissionCeiling },
   });
   if (!snapshot.success) return invalidInput();
-  if (new TextEncoder().encode(JSON.stringify(snapshot.data)).byteLength > MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES) return invalidInput();
   return { ok: true, snapshot: snapshot.data, agentStartLeaves };
 }

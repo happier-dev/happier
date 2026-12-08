@@ -30,7 +30,7 @@ vi.mock("expo-server-sdk", () => {
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
-import { refreshTrackedSessionAccountBadgePushes } from "./refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "./refreshAccountActivityBadgePushes";
 
 describe("tracked Session badge-refresh push fanout (SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -66,9 +66,9 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
             encryptionMode: "plain",
             seq: 4,
         } });
-        await db.sessionTeamGrant.createMany({ data: [restrictedTeam, inheritTeam].map(team => ({
+        await db.sessionGrant.createMany({ data: ([restrictedTeam, inheritTeam].map(team => ({
             sessionId: session.id, teamId: team.id, accessLevel: "view" as const, effectiveAt: new Date(0),
-        })) });
+        }))).map(data => ({ ...data, principalKind: 'team' })) });
         await db.accountSessionFollow.createMany({ data: [restrictedFollower, inheritFollower].map(account => ({
             sessionId: session.id, accountId: account.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
         })) });
@@ -78,7 +78,7 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
             { accountId: inheritFollower.id, token: `ExponentPushToken[${inheritFollower.id}]` },
         ] });
 
-        await refreshTrackedSessionAccountBadgePushes({ badgeAttentionChanged: true, sessionId: session.id });
+        scheduleTrackedSessionBadgeRefresh({ badgeAttentionChanged: true, sessionId: session.id });
 
         await vi.waitFor(() => { expect(sendPushNotificationsAsync).toHaveBeenCalledTimes(1); }, { timeout: 10_000 });
         const [chunk] = sendPushNotificationsAsync.mock.calls[0]!;

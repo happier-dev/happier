@@ -1,0 +1,84 @@
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
+
+const roots: string[] = [];
+async function temp(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'deepsec-launcher-'));
+  roots.push(root);
+  return root;
+}
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+
+describe('DeepSec nested Claude launcher', () => {
+  it('layers the admitted route over every settings value the caller passed, as the last --settings', async () => {
+    const root = await temp();
+    // The Claude binary is the OS boundary: a script that reports the argv and settings it was started with.
+    const claude = join(root, 'claude.mjs');
+    await writeFile(claude, `import { readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const at = args.lastIndexOf('--settings');
+console.log(JSON.stringify({ args, count: args.filter(arg => arg === '--settings').length, settings: JSON.parse(readFileSync(args[at + 1], 'utf8')) }));
+`);
+    const launcher = join(root, 'launcher.mjs');
+    await writeFile(launcher, buildDeepSecClaudeLauncherSource({ executable: process.execPath }));
+    const callerSettings = JSON.stringify({ sandbox: { enabled: true }, env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18702', KEEP: 'yes' } });
+    const output = await new Promise<string>((resolve, reject) => {
+      // The environment is what DeepSec passed: the admitted route, plus a competing saved-looking key it did not set.
+      const child = spawn(process.execPath, [launcher, claude, '--model=probe', '--setting-sources', 'user,project,local', '--setting-sources=local', '--settings', callerSettings], { stdio: ['ignore', 'pipe', 'inherit'],
+        env: { ...process.env, ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key' } });
+      let text = '';
+      child.stdout.on('data', chunk => { text += String(chunk); });
+      child.on('error', reject);
+      child.on('exit', code => code === 0 ? resolve(text) : reject(new Error(`launcher exited ${code}`)));
+    });
+    const seen = JSON.parse(output) as { args: string[]; count: number; settings: { sandbox: unknown; env: Record<string, string> } };
+    expect(seen.count).toBe(1);
+    // A reviewed repository's project and local settings carry hooks that would run with the route in their environment.
+    expect(seen.args.filter(arg => arg.startsWith('--setting-sources'))).toEqual(['--setting-sources']);
+    expect(seen.args[seen.args.indexOf('--setting-sources') + 1]).toBe('user');
+    expect(seen.args).not.toContain('user,project,local');
+    expect(seen.args).toContain('--model=probe');
+    expect(seen.settings.sandbox).toEqual({ enabled: true });
+    expect(seen.settings.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key',
+      ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '', KEEP: 'yes' });
+    expect(seen.args.join(' ')).not.toContain('admitted-dummy-key');
+  });
+
+  it.each([
+    ['the Happier-managed layout', 'managed'],
+    ['a hoisted install resolved through the executable symlink', 'hoisted'],
+  ] as const)('finds the Claude binary DeepSec bundles in %s', async (_name, layout) => {
+    const root = await temp();
+    const binary = process.platform === 'win32' ? 'claude.exe' : 'claude';
+    const scope = layout === 'managed'
+      ? join(root, 'deepsec/current/workspace/node_modules/.pnpm/@anthropic-ai+claude-agent-sdk-linux-x64@1/node_modules/@anthropic-ai/claude-agent-sdk-' + `${process.platform}-${process.arch}`)
+      : join(root, 'lib/node_modules/deepsec/node_modules/@anthropic-ai/claude-agent-sdk-' + `${process.platform}-${process.arch}`);
+    await mkdir(scope, { recursive: true });
+    await writeFile(join(scope, binary), '');
+    let executable: string;
+    if (layout === 'managed') {
+      await mkdir(join(root, 'deepsec/current/bin'), { recursive: true });
+      executable = join(root, 'deepsec/current/bin/deepsec');
+      await writeFile(executable, '#!/bin/sh\n');
+    } else {
+      await mkdir(join(root, 'lib/node_modules/deepsec/dist'), { recursive: true });
+      await mkdir(join(root, 'bin'), { recursive: true });
+      await writeFile(join(root, 'lib/node_modules/deepsec/dist/cli.mjs'), '');
+      executable = join(root, 'bin/deepsec');
+      await symlink(join(root, 'lib/node_modules/deepsec/dist/cli.mjs'), executable);
+    }
+    expect(await findDeepSecBundledClaude(executable)).toBe(join(scope, binary));
+  });
+
+  it('reports no binary when the install bundles none', async () => {
+    const root = await temp();
+    await mkdir(join(root, 'bin'), { recursive: true });
+    await writeFile(join(root, 'bin/deepsec'), '');
+    expect(await findDeepSecBundledClaude(join(root, 'bin/deepsec'))).toBeNull();
+  });
+});

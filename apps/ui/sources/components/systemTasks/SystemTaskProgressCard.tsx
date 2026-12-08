@@ -5,8 +5,9 @@ import { Linking, View } from 'react-native';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { SetupSteps, setupStepTestID, type SetupStep, type SetupStepState } from '@/components/ui/setupBlocks/SetupSteps';
+import type { SetupStepState } from '@/components/ui/setupBlocks/SetupSteps';
+import { PlanChecklistCard } from './planChecklist/PlanChecklistCard';
+import { projectReportedSteps } from './planChecklist/projectReportedSteps';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { isDesktopHost, invokeDesktopHost } from '@/utils/platform/desktopHost';
@@ -14,6 +15,7 @@ import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalR
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createUiHomeRuntimeActionClient } from '@/sync/ops/actions/homeRuntimeActionClient';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { SystemTaskRunState } from './types';
 import { presentActiveCliAcquisition, presentCliAcquisitionEvent } from './cliAcquisitionPresentation';
@@ -227,7 +229,7 @@ export const SystemTaskProgressCard = React.memo(function SystemTaskProgressCard
         ? resolveSystemTaskFailureMessage(props.snapshot.result.error) ?? props.snapshot.latestMessage
         : acquisition?.status ?? props.snapshot.latestMessage;
     const checklistSteps = React.useMemo(() => buildChecklistSteps(props.snapshot), [props.snapshot]);
-    const presentedChecklistSteps = React.useMemo<readonly SetupStep[]>(() => (
+    const presentedChecklistSteps = React.useMemo(() => projectReportedSteps(
         checklistSteps.map((step) => {
             const message = showStepMessages ? step.message?.trim() : undefined;
             return {
@@ -235,7 +237,6 @@ export const SystemTaskProgressCard = React.memo(function SystemTaskProgressCard
                 state: step.state,
                 title: renderValue(resolveSystemTaskStepLabel(step.stepId)),
                 ...(message ? { detail: message } : {}),
-                testID: setupStepTestID('system-task-progress-checklist-step', step.stepId, step.state),
             };
         })
     ), [checklistSteps, showStepMessages]);
@@ -243,6 +244,10 @@ export const SystemTaskProgressCard = React.memo(function SystemTaskProgressCard
     const canOpenLogs = showOpenLogs && isDesktopHost();
     const handlePromptAction = React.useCallback(async () => {
         if (!promptAction) {
+            return;
+        }
+        if (/^https?:\/\//i.test(promptAction.url)) {
+            await requestOpenExternalUrl(promptAction.url);
             return;
         }
 
@@ -258,17 +263,86 @@ export const SystemTaskProgressCard = React.memo(function SystemTaskProgressCard
         ? undefined
         : (props.title ?? t('settings.machineSetupCurrentMachineTitle'));
 
+    const hasChecklist = presentedChecklistSteps.items.length > 0;
+    const failed = props.snapshot.status === 'failed';
+    // A failed run with steps says what failed, in words ("Install runtime didn't finish"), then why below it.
+    const failedStep = failed ? checklistSteps.find((step) => step.state === 'failed') ?? null : null;
+    const statusTitle = failedStep
+        ? t('settings.systemTaskStepDidNotFinish', { step: renderValue(resolveSystemTaskStepLabel(failedStep.stepId)) })
+        : translateStatus(props.snapshot);
+    const statusRow = (
+        <Item
+            testID={`system-task-progress-status-${props.snapshot.status}`}
+            title={statusTitle}
+            {...(hasChecklist ? { subtitle: renderValue(latestMessage), subtitleTestID: 'system-task-message' } : {})}
+            showChevron={false}
+            mode="info"
+        />
+    );
+    const acquisitionRow = acquisition && (variant === 'checklistOnly' || acquisition.downloadProgress) ? (
+        <Item
+            testID="system-task-acquisition-progress"
+            title={variant === 'checklistOnly' ? acquisition.status : acquisition.downloadProgress!}
+            subtitle={variant === 'checklistOnly' ? acquisition.downloadProgress : undefined}
+            showChevron={false}
+            mode="info"
+        />
+    ) : null;
+    const actionRows = (
+        <>
+            {canOpenLogs ? <DesktopSystemTaskLogsControl /> : null}
+            {promptAction ? (
+                <Item
+                    testID="system-task-progress-prompt-action"
+                    title={promptAction.title}
+                    onPress={handlePromptAction}
+                    showChevron={false}
+                />
+            ) : null}
+            {canCancel ? (
+                <Item
+                    testID="system-task-progress-cancel"
+                    title={t('common.cancel')}
+                    onPress={props.onCancel}
+                    destructive
+                />
+            ) : null}
+        </>
+    );
+    const hasActionRows = canOpenLogs || Boolean(promptAction) || canCancel;
+
+    // With observed steps the checklist is the card and its rows say the state ("Needs you", the running row);
+    // only a failure keeps a line, for why. Without steps the summary rows are all there is to say.
+    if (hasChecklist) {
+        const header = (variant === 'detailed' && failed) || acquisitionRow ? (
+            <>
+                {variant === 'detailed' && failed ? statusRow : null}
+                {acquisitionRow}
+            </>
+        ) : undefined;
+        return (
+            <View testID="system-task-progress-card">
+                <ItemGroup surface="none" {...(groupTitle ? { title: groupTitle } : {})}>
+                    <View testID="system-task-progress-checklist">
+                        <PlanChecklistCard
+                            testID="system-task-progress-checklist-step"
+                            phase="execute"
+                            {...presentedChecklistSteps}
+                            header={header}
+                            footer={hasActionRows ? actionRows : undefined}
+                        />
+                    </View>
+                </ItemGroup>
+            </View>
+        );
+    }
+
     return (
         <View testID="system-task-progress-card">
             <ItemGroup {...(groupTitle ? { title: groupTitle } : {})}>
                 {variant === 'detailed' ? (
                     <>
-                        <Item
-                            testID={`system-task-progress-status-${props.snapshot.status}`}
-                            title={translateStatus(props.snapshot)}
-                            showChevron={false}
-                            mode="info"
-                        />
+                        {statusRow}
                         <Item
                             title={t('settings.systemTaskCurrentStepLabel')}
                             subtitle={renderValue(stepLabel)}
@@ -285,37 +359,8 @@ export const SystemTaskProgressCard = React.memo(function SystemTaskProgressCard
                         />
                     </>
                 ) : null}
-                {acquisition && (variant === 'checklistOnly' || acquisition.downloadProgress) ? (
-                    <Item
-                        testID="system-task-acquisition-progress"
-                        title={variant === 'checklistOnly' ? acquisition.status : acquisition.downloadProgress!}
-                        subtitle={variant === 'checklistOnly' ? acquisition.downloadProgress : undefined}
-                        showChevron={false}
-                        mode="info"
-                    />
-                ) : null}
-                {presentedChecklistSteps.length > 0 ? (
-                    <SectionContentRow testID="system-task-progress-checklist">
-                        <SetupSteps variant="checklist" steps={presentedChecklistSteps} />
-                    </SectionContentRow>
-                ) : null}
-                {canOpenLogs ? <DesktopSystemTaskLogsControl /> : null}
-                {promptAction ? (
-                    <Item
-                        testID="system-task-progress-prompt-action"
-                        title={promptAction.title}
-                        onPress={handlePromptAction}
-                        showChevron={false}
-                    />
-                ) : null}
-                {canCancel ? (
-                    <Item
-                        testID="system-task-progress-cancel"
-                        title={t('common.cancel')}
-                        onPress={props.onCancel}
-                        destructive
-                    />
-                ) : null}
+                {acquisitionRow}
+                {actionRows}
             </ItemGroup>
         </View>
     );

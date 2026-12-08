@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { BackdropRenderRequest } from './backdropCanvas.types';
 import type { PictureRecord } from './pictureStore.types';
-import { WALLPAPER_HAZE_LAYERS } from './wallpaperHaze';
+import { WALLPAPER_HAZE_LAYERS } from './wallpaperHazeModel';
 import { WallpaperHaze } from './WallpaperHaze.native';
 
 const boundary = vi.hoisted(() => ({ backdrops: [] as BackdropRenderRequest[], hazes: [] as { width: number; height: number }[] }));
@@ -12,7 +12,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 // The secondary raster runtime and native image handles are unavailable in the host test.
 vi.mock('./renderBackdrop.native', () => ({
     NATIVE_TONE_SIDE: 16,
-    renderNativeBackdrop: async (request: BackdropRenderRequest) => { boundary.backdrops.push(request); return `native:${request.width}x${request.height}`; },
+    acquireNativeBackdrop: (request: BackdropRenderRequest) => { boundary.backdrops.push(request); return { promise: Promise.resolve(`native:${request.width}x${request.height}`), release() {} }; },
     renderNativeWallpaperHaze: async (_source: unknown, size: { width: number; height: number }) => { boundary.hazes.push(size); return { dispose() {} }; },
     readNativePicturePixels: vi.fn(),
 }));

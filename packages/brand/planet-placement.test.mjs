@@ -1,31 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { homePlanetGeometry, homePlanetSceneOptions } from './planet-placement.mjs';
+import { horizonPlanetGeometry, interpolateWelcomePlanetPose, welcomePlanetPose } from './planet-placement.mjs';
 
-// Independent pre-extraction inputs already stored with the scene capture; do not regenerate them.
-const fixture = JSON.parse(readFileSync(new URL('./fixtures/planet-scene-parity.json', import.meta.url), 'utf8'));
-test('canonical Home placement retains every independently captured placement and digit field input', () => {
-  for (const ref of fixture.scenes) {
-    const match = /^(light|dark)-(1440|390)-(corner|side|rise)-(airy|balanced|rich)$/.exec(ref.id);
-    if (!match) continue;
-    const [, theme, width, place, style] = match;
-    const pane = { width: Number(width), height: width === '390' ? 844 : 900 };
-    const geometry = homePlanetGeometry(place, pane, { phone: width === '390' });
-    const options = homePlanetSceneOptions(geometry, pane, { theme, style, digits: true });
-    for (const key of ['R', 'cx', 'cy', 'rotate', 'fullness', 'halo', 'tail', 'field']) {
-      assert.deepEqual(options[key], ref.options[key], `${ref.id}/${key}`);
-    }
-    assert.deepEqual(homePlanetSceneOptions(geometry, pane, { theme, style, digits: false }).field, { around: 0, over: 0 });
+test('Horizon follows the composer in a tall pane without enlarging the desktop planet', () => {
+  for (const height of [900, 1400, 2400]) {
+    const planet = horizonPlanetGeometry({ width: 2400, height }, { composerTop: 420 });
+    assert.equal(planet.R, 1300);
+    assert.equal(planet.cx, 1200);
+    assert.equal(planet.cy - planet.R, 430);
+    assert.equal(planet.halo.top, 0);
   }
 });
 
-test('a Rise band can keep its planet round: a given radius sits its limb where asked', () => {
-  const pane = { width: 1440, height: 420 };
-  const home = homePlanetGeometry('rise', pane, { limb: 120 });
-  const band = homePlanetGeometry('rise', pane, { limb: 120, radius: 600 });
-  assert.equal(band.R, 600);
-  assert.equal(band.cy - band.R, 120);
-  assert.equal(home.R, 0.8 * pane.width);
-  assert.equal(homePlanetGeometry('corner', pane, { radius: 600 }).R, homePlanetGeometry('corner', pane).R);
+test('a media band sets the Horizon limb and radius independently of its pane', () => {
+  const planet = horizonPlanetGeometry({ width: 1440, height: 420 }, { limb: 120, radius: 600 });
+  assert.equal(planet.R, 600);
+  assert.equal(planet.cy - planet.R, 120);
+});
+
+test('the Welcome pose samples continuously and lands on the exact step pose', () => {
+  const pane = { width: 1440, height: 900 };
+  const welcome = welcomePlanetPose('welcome', pane);
+  const night = welcomePlanetPose('night', pane);
+  assert.deepEqual(interpolateWelcomePlanetPose(welcome, night, 0), welcome);
+  assert.deepEqual(interpolateWelcomePlanetPose(welcome, night, 1), night);
+  const early = interpolateWelcomePlanetPose(welcome, night, 0.25);
+  assert.equal(early.limb, welcome.limb + (night.limb - welcome.limb) * 0.25);
+  assert.equal(early.cy - early.R, early.limb);
+  assert.ok(early.reveal > night.reveal && early.reveal < 1);
+  assert.ok(early.spin > welcome.spin && early.spin < night.spin);
+});
+
+test('the signed-out step limb clears the Approve ways at the first-launch desktop size', () => {
+  const firstLaunch = { width: 1224, height: 765 };
+  const short = welcomePlanetPose('deep', firstLaunch);
+  assert.ok(short.limb > 618, 'the rendered ways row ends at y=618');
+  assert.equal(short.limb, welcomePlanetPose('deeper', firstLaunch).limb);
+  assert.equal(welcomePlanetPose('deep', { width: 1440, height: 900 }).limb, 684);
+  assert.ok(welcomePlanetPose('deep', { width: 390, height: 844 }, { phone: true }).limb > 401);
 });

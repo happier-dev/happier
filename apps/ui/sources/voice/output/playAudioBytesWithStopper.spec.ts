@@ -29,6 +29,7 @@ vi.mock('react-native', async () => {
 });
 
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { resetWebAudioContextForTests } from '@/voice/output/webAudioContext';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
 import { voiceRuntimeLevelStore } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
@@ -92,6 +93,26 @@ afterEach(async () => {
 });
 
 describe('playAudioBytesWithStopper (web)', () => {
+  it('retains the HTML media error code through the published Voice cause', async () => {
+    (globalThis as unknown as { AudioContext?: unknown }).AudioContext = undefined;
+    const revokeObjectURL = vi.fn();
+    stubBlobUrlHelpers({ createObjectURL: vi.fn(() => 'blob:media-error'), revokeObjectURL });
+    (globalThis as unknown as { Audio?: unknown }).Audio = function AudioMock() {
+      return {
+        error: { code: 3, message: 'private media URL' },
+        onended: null,
+        onerror: null as (() => void) | null,
+        pause: vi.fn(),
+        play() { this.onerror?.(); return Promise.resolve(); },
+      };
+    };
+    const error = await playAudioBytesWithStopper({ bytes: new ArrayBuffer(4), format: 'wav',
+      registerPlaybackStopper: createVoicePlaybackController().registerStopper }).catch((cause: unknown) => cause);
+    expect(createVoiceMachineError({ kind: 'tts_failed', reason: 'tts_failed', cause: error }))
+      .toMatchObject({ failureCause: { phase: 'voice.playback', nativeErrorCode: '3' } });
+    expect(JSON.stringify(error)).not.toContain('private media URL');
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:media-error');
+  });
   it('does not start HTML audio when a stale attempt is rejected during registration', async () => {
     (globalThis as unknown as { AudioContext?: unknown }).AudioContext = undefined;
     stubBlobUrlHelpers({
@@ -144,11 +165,17 @@ describe('playAudioBytesWithStopper (web)', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:audio-construction-failure');
   });
 
-  it('meters the currently playing WebAudio window instead of repeating whole-buffer RMS', async () => {
+  it('scans the currently playing WebAudio window only while output levels have subscribers', async () => {
     vi.useFakeTimers();
+    const sourceActivity = vi.fn();
+    const unsubscribeActivity = voiceRuntimeLevelStore.subscribeSourceActivity(sourceActivity);
+    const unsubscribeInput = voiceRuntimeLevelStore.subscribe('input', () => {});
+    let unsubscribeOutput = () => {};
+    const playbackStopper: { current: (() => void) | null } = { current: null };
     try {
       const samples = new Float32Array(400);
       samples.fill(1, 0, 100);
+      const getChannelData = vi.fn(() => samples);
       let currentTime = 0;
       let endedHandler: (() => void) | null = null;
       class WindowedMeterAudioContext {
@@ -161,7 +188,7 @@ describe('playAudioBytesWithStopper (web)', () => {
             length: samples.length,
             numberOfChannels: 1,
             sampleRate: 1_000,
-            getChannelData: () => samples,
+            getChannelData,
           } as unknown as AudioBuffer;
         }
         createBufferSource() {
@@ -176,28 +203,136 @@ describe('playAudioBytesWithStopper (web)', () => {
           } as unknown as AudioBufferSourceNode;
         }
       }
-      (globalThis as any).AudioContext = WindowedMeterAudioContext;
-      let registeredStopper: (() => void) | null = null;
+      (globalThis as unknown as { AudioContext?: unknown }).AudioContext = WindowedMeterAudioContext;
+      const playback = playAudioBytesWithStopper({
+        bytes: new ArrayBuffer(4),
+        format: 'wav',
+        registerPlaybackStopper: (stopper) => {
+          playbackStopper.current = stopper;
+          return () => {};
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(getChannelData).not.toHaveBeenCalled();
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: true });
+      expect(sourceActivity).toHaveBeenCalledExactlyOnceWith({ inputSourceActive: false, outputSourceActive: true });
+
+      unsubscribeOutput = voiceRuntimeLevelStore.subscribe('output', () => {});
+      expect(getChannelData).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(1);
+      expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);
+
+      currentTime = 0.15;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+      expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBe(0);
+
+      unsubscribeOutput();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+      expect(sourceActivity).toHaveBeenCalledTimes(1);
+
+      if (!playbackStopper.current) throw new Error('Expected playback stopper');
+      playbackStopper.current();
+      await playback;
+      expect(sourceActivity).toHaveBeenLastCalledWith({ inputSourceActive: false, outputSourceActive: false });
+    } finally {
+      playbackStopper.current?.();
+      unsubscribeOutput();
+      unsubscribeInput();
+      unsubscribeActivity();
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts zero output meter intervals when unsubscribed and tears down the interval when the last subscriber detaches', async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    let unsubscribeA = () => {};
+    let unsubscribeB = () => {};
+    const playbackStopper: { current: (() => void) | null } = { current: null };
+    try {
+      const samples = new Float32Array(600);
+      samples.fill(0.8, 0, 300);
+      const getChannelData = vi.fn(() => samples);
+      let currentTime = 0;
+      class GatedTimerAudioContext {
+        destination = {};
+        get currentTime() { return currentTime; }
+        async resume() {}
+        async decodeAudioData() {
+          return {
+            duration: 0.6,
+            length: samples.length,
+            numberOfChannels: 1,
+            sampleRate: 1_000,
+            getChannelData,
+          } as unknown as AudioBuffer;
+        }
+        createBufferSource() {
+          return {
+            buffer: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+            onended: null,
+          } as unknown as AudioBufferSourceNode;
+        }
+      }
+      (globalThis as unknown as { AudioContext?: unknown }).AudioContext = GatedTimerAudioContext;
 
       const playback = playAudioBytesWithStopper({
         bytes: new ArrayBuffer(4),
         format: 'wav',
         registerPlaybackStopper: (stopper) => {
-          registeredStopper = stopper;
+          playbackStopper.current = stopper;
           return () => {};
         },
       });
       await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(getChannelData).not.toHaveBeenCalled();
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: true });
+
+      unsubscribeA = voiceRuntimeLevelStore.subscribe('output', () => {});
+      unsubscribeB = voiceRuntimeLevelStore.subscribe('output', () => {});
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(1);
       expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);
 
-      currentTime = 0.15;
+      // Detaching one of two subscribers keeps the active meter running.
+      unsubscribeA();
+      unsubscribeA = () => {};
+      expect(clearIntervalSpy).not.toHaveBeenCalled();
+      currentTime = 0.1;
       await vi.advanceTimersByTimeAsync(100);
-      expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBe(0);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
 
-      if (!registeredStopper) throw new Error('Expected playback stopper');
-      (registeredStopper as () => void)();
+      // Detaching the last subscriber immediately tears down the interval.
+      unsubscribeB();
+      unsubscribeB = () => {};
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      if (!playbackStopper.current) throw new Error('Expected playback stopper');
+      playbackStopper.current();
       await playback;
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: false });
     } finally {
+      playbackStopper.current?.();
+      unsubscribeA();
+      unsubscribeB();
       vi.useRealTimers();
     }
   });
@@ -275,7 +410,7 @@ describe('playAudioBytesWithStopper (web)', () => {
     expect(audioCtor).not.toHaveBeenCalled();
 
     await waitForTestEvent(notify => voiceRuntimeLevelStore.subscribe('output', notify), voiceRuntimeLevelStore.getSnapshot,
-      snapshot => snapshot.outputSourceActive);
+      snapshot => snapshot.outputLevel > 0);
     expect(onPlaybackStarted).toHaveBeenCalledTimes(1);
     expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputSourceActive: true });
     expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);

@@ -1,22 +1,22 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { isLocalServiceStateRunningV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SURFACE_CARD_PADDING_PX, SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/SurfaceCard';
+import { SURFACE_CARD_PADDING_PX, SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { HappierDivider, happierPageRowDividerWidth, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { formatMachineDuration } from '@/components/machines/durationWords';
@@ -24,19 +24,24 @@ import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/lau
 import type { ServicesOpenInBrowserResult } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import type { ServiceRow, ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
 import type { LocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/store';
+import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { formatLocalServiceDiagnostic, resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { TranslationKey } from '@/text/i18n';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
-import { useLocalServiceActionRunner } from './localServiceActionOutcome';
+import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
+import { describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
 import type { LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 import {
     copyLocalServiceAddress,
     formatLocalServiceRowAddress,
     hasUnsettledLocalServiceCustody,
     resolveLocalServiceEntryActions,
+    type LocalServiceEntryHandlers,
 } from './localServiceEntryActions';
 import {
     hasLocalServicePublicPreviewSurface,
@@ -68,10 +73,21 @@ const ROW_ACTION_GAP_PX = 8;
 const stylesheet = StyleSheet.create((theme) => ({
     titleRow: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s8,
+        rowGap: theme.space.s2,
+    },
+    /** The dot and its word stay together: in a narrow pane they move under the name rather than cutting the word. */
+    statusGroup: {
+        flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+        flexShrink: 1,
+        minWidth: 0,
+        maxWidth: '100%',
     },
-    // The name is what tells rows apart: it keeps its width and the status word beside it gives way first.
+    // The name is what tells rows apart: it keeps its width and its status moves to the next line when both can't fit.
     title: {
         flexShrink: 0,
         maxWidth: '100%',
@@ -90,7 +106,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     statusLabelAttention: {
-        color: theme.colors.state.attention.foreground,
+        color: theme.colors.state.attention.textForeground,
     },
     facts: {
         gap: theme.space.s2,
@@ -105,34 +121,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         maxWidth: '100%',
     },
     /**
-     * The lead (an address, a command) stays readable: when the pane is too narrow for the trailing
-     * facts beside it (the desktop rail), they wrap to their own line instead of cutting the address.
+     * The lead (an address, a command) stays readable: when the row is too narrow for the trailing
+     * facts beside it (the desktop rail, a phone), they wrap to their own line instead of being cut to a stub.
      */
     factsLead: {
         maxWidth: '100%',
     },
     factsTail: {
         flexShrink: 1,
-    },
-    /** Phone (lab PAGEp): the facts stay ONE line and ellipsize at its end, as the lab's rows do. */
-    factsRowOneLine: {
-        flexWrap: 'nowrap',
-    },
-    /** The address keeps its width while trailing facts follow it: they give way first. */
-    factsLeadOneLine: {
-        flexShrink: 0,
-    },
-    /** With nothing after it, a long command (the lead) is what ellipsizes. */
-    factsLeadAloneOneLine: {
-        flexShrink: 1,
-        minWidth: 0,
-    },
-    factsTailOneLine: {
-        minWidth: 0,
-    },
-    /** The source chip is the line's fixed mark: it never shrinks or breaks. */
-    factsBadgeOneLine: {
-        flexShrink: 0,
     },
     badgeLabel: {
         ...Typography.mono(),
@@ -157,6 +153,26 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     expansion: {
         paddingBottom: theme.space.s4,
+    },
+    /** Where a service this device can't open runs, at the title's edge above the action line (lab R). */
+    elsewhere: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        paddingRight: SURFACE_CARD_PADDING_PX.sm.horizontal,
+        paddingLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx + PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
+        paddingTop: theme.space.s8,
+    },
+    /** With no action line under it (a live link follows), the line closes the header block itself. */
+    elsewhereClosing: {
+        paddingBottom: SURFACE_CARD_PADDING_PX.sm.vertical,
+    },
+    /** The phone detail owns its scroll so its primary can sit in a pinned bar below it. */
+    detailPage: {
+        flex: 1,
+        minHeight: 0,
+    },
+    detailScroll: {
+        paddingBottom: theme.space.s24,
     },
     actions: {
         flexDirection: 'row',
@@ -183,24 +199,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: ROW_ACTION_GAP_PX,
-    },
-    /** A failed start's output sits under the row's facts, on the title's edge (lab `db`'s reason line). */
-    output: {
-        alignItems: 'flex-start',
-        gap: theme.space.s6,
-    },
-    outputBlock: {
-        alignSelf: 'stretch',
-        gap: theme.space.s2,
-        padding: theme.space.s8,
-        borderRadius: theme.borderRadius.md,
-        backgroundColor: theme.colors.surface.inset,
-    },
-    outputLine: {
-        ...Typography.mono(),
-        fontSize: 12,
-        lineHeight: 17,
-        color: theme.colors.text.secondary,
     },
 }));
 
@@ -254,15 +252,19 @@ function ServiceRowTitle(props: Readonly<{
     return (
         <View style={styles.titleRow}>
             <Text style={[styles.title, isInert(props.row) ? styles.titleInert : null]} numberOfLines={1}>{props.row.title}</Text>
-            {/* Unnamed: the status is the word beside it, so it is announced once. */}
-            {!ready ? <ServiceStatusDot
-                status={props.operationText || props.offline ? 'stale' : props.row.status}
-                animationEnabled={props.animationEnabled}
-                testID={`${props.testID}-dot`}
-            /> : null}
-            {!ready ? <Text testID={`${props.testID}-status-${props.operationText ? 'operation' : props.row.status}`} style={[styles.statusLabel, unsettled ? styles.statusLabelAttention : null]} numberOfLines={1}>
-                {statusLabel}
-            </Text> : null}
+            {!ready ? (
+                <View style={styles.statusGroup}>
+                    {/* Unnamed: the status is the word beside it, so it is announced once. */}
+                    <ServiceStatusDot
+                        status={props.operationText || props.offline ? 'stale' : props.row.status}
+                        animationEnabled={props.animationEnabled}
+                        testID={`${props.testID}-dot`}
+                    />
+                    <Text testID={`${props.testID}-status-${props.operationText ? 'operation' : props.row.status}`} style={[styles.statusLabel, unsettled ? styles.statusLabelAttention : null]} numberOfLines={1}>
+                        {statusLabel}
+                    </Text>
+                </View>
+            ) : null}
         </View>
     );
 }
@@ -273,7 +275,8 @@ function ServiceRowTitle(props: Readonly<{
  * The address is text here; copying it is the expansion's job, so a collapsed row carries no
  * controls of its own. Lab `s-services`: `localhost:3005 · [project.json] on devbox`.
  */
-function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByName: string | null, unavailableMachineName: string | null): Readonly<{
+function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByName: string | null, unavailableMachineName: string | null,
+    portsAssignedAtStart: boolean): Readonly<{
     lead: readonly string[];
     tail: readonly string[];
     /** The tail is the reason the row cannot act (lab `db`: "Docker isn't available on devbox"). */
@@ -292,7 +295,7 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
     // A row keeps its anatomy across idle, starting, running and failed: while it starts, the facts line is
     // the idle row's (command, then the source chip) and the status beside the name carries the Machine.
     if (row.status === 'starting' || row.status === 'loading') {
-        const lead = [row.processLabel].filter((part): part is string => Boolean(part));
+        const lead = [row.processLabel, row.distinguishingWorkspaceLabel].filter((part): part is string => Boolean(part));
         return { lead, tail: [], tailReason: null, reason };
     }
     if (row.addressNote === 'waiting') {
@@ -300,16 +303,18 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
     }
     // A failed start is said once, by the status beside the name; its output is one press away.
     if (row.status === 'failed' || isNotStarted(row) || isInert(row) || hasUnsettledLocalServiceCustody(row)) {
-        const lead = [row.processLabel].filter((part): part is string => Boolean(part));
+        const lead = [row.processLabel, row.distinguishingWorkspaceLabel].filter((part): part is string => Boolean(part));
         if (row.status === 'failed') return { lead, tail: [], tailReason: null, reason };
         if (reason) return { lead, tail: [reason.body], tailReason: reason, reason: null };
         // "Ready to start" already says it is not started: one quiet line, the command then the same
-        // source chip a running row draws (lab s-services).
+        // source chip a running row draws (lab s-services). In a checkout whose services take their ports
+        // at start, a row with no port yet says that instead (lab L8 "Gets its port when it starts").
+        if (portsAssignedAtStart && isNotStarted(row) && !row.portLabel) {
+            return { lead: [t('localServices.row.portWhenStarts')], tail: [], tailReason: null, reason: null };
+        }
         return { lead, tail: [], tailReason: null, reason: null };
     }
-    const address = row.addressLabel
-        ?? formatLocalServiceRowAddress(row)?.replace(/^https?:\/\//, '').replace(/^127\.0\.0\.1(?=:)/, 'localhost')
-        ?? row.portLabel
+    const address = formatServiceRowDisplayAddress(row)
         ?? (row.addressNote === 'none' ? t('localServices.row.noAddress') : null);
     // Where it runs names the machine on a machine-scoped host; elsewhere the source says what it is.
     const where = row.scope === 'thisSession'
@@ -319,44 +324,21 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
     const age = row.status === 'running' && typeof row.target.startedAtMs === 'number'
         ? formatMachineDuration(Date.now() - row.target.startedAtMs)
         : null;
+    // A detected process is titled by its name; the facts line does not say it again ("node · on devbox").
+    const what = row.serviceLabel ?? row.processLabel;
     return {
         lead: [address].filter((part): part is string => Boolean(part)),
-        tail: [row.serviceLabel ?? row.processLabel, where, age].filter((part): part is string => Boolean(part)),
+        tail: [what !== row.title ? what : null, row.distinguishingWorkspaceLabel, where, age].filter((part): part is string => Boolean(part)),
         tailReason: null,
         reason,
     };
 }
 
-/**
- * What the supervisor reported when a start failed, already sanitized by the launcher feed: its own
- * sentence where it has one, else the code. Empty once the service recovers (the feed omits it).
- */
-function resolveOutputLines(target: LocalServiceLaunchTarget): readonly string[] {
-    const lines = (target.diagnostics ?? []).map((diagnostic) => diagnostic.message?.trim() || diagnostic.code);
-    return [...new Set(lines)];
-}
-
-/** "Review output" opens the failure's output in place; closed, a failed row stays one quiet line. */
-function ServiceRowOutput(props: Readonly<{ lines: readonly string[]; testID: string }>): React.ReactElement {
-    const styles = stylesheet;
-    const [open, setOpen] = React.useState(false);
-    const toggle = React.useCallback(() => setOpen((value) => !value), []);
-    return (
-        <View testID={`${props.testID}-output`} style={styles.output}>
-            <TextLinkButton
-                testID={`${props.testID}-output-toggle`}
-                label={t('localServices.row.reviewOutput')}
-                size="meta"
-                expanded={open}
-                onPress={toggle}
-            />
-            {open ? (
-                <View testID={`${props.testID}-output-lines`} style={styles.outputBlock}>
-                    {props.lines.map((line) => <Text key={line} selectable style={styles.outputLine}>{line}</Text>)}
-                </View>
-            ) : null}
-        </View>
-    );
+/** Where a row answers, as people read it (`localhost:5173`): the facts line and the Address row say it the same way. */
+function formatServiceRowDisplayAddress(row: ServiceRow): string | null {
+    return row.addressLabel
+        ?? formatLocalServiceRowAddress(row)?.replace(/^https?:\/\//, '').replace(/^127\.0\.0\.1(?=:)/, 'localhost')
+        ?? row.portLabel;
 }
 
 function ServiceActionDivider(): React.ReactElement {
@@ -369,13 +351,13 @@ function ServiceRowFacts(props: Readonly<{
     machineName: string | null;
     startedByName: string | null;
     unavailableMachineName: string | null;
-    /** A phone row: the facts are one ellipsized line. */
-    oneLine: boolean;
+    portsAssignedAtStart: boolean;
     testID: string;
 }>): React.ReactElement {
     const styles = stylesheet;
-    const { row, oneLine } = props;
-    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName);
+    const { row } = props;
+    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName,
+        props.portsAssignedAtStart);
     const badge = row.sourceBadge ?? null;
     const lead = facts.lead.join(' · ');
     const tail = facts.tail.join(' · ');
@@ -383,15 +365,14 @@ function ServiceRowFacts(props: Readonly<{
     const leadText = lead && (badge || tail) ? `${lead} ·` : lead;
     return (
         <View style={styles.facts}>
-            <View testID={`${props.testID}-meta`} style={[styles.factsRow, oneLine ? styles.factsRowOneLine : null]}>
-                {leadText ? <Text style={[styles.factsLine, tail || badge ? styles.factsLead : null, oneLine ? (tail ? styles.factsLeadOneLine : styles.factsLeadAloneOneLine) : null]} numberOfLines={1}>{leadText}</Text> : null}
+            <View testID={`${props.testID}-meta`} style={styles.factsRow}>
+                {leadText ? <Text style={[styles.factsLine, tail || badge ? styles.factsLead : null]} numberOfLines={1}>{leadText}</Text> : null}
                 {badge ? (
                     <StatusPill
                         testID={`${props.testID}-source`}
                         variant="neutral"
                         label={badge}
                         hideDot
-                        style={oneLine ? styles.factsBadgeOneLine : undefined}
                         labelStyle={styles.badgeLabel}
                     />
                 ) : null}
@@ -399,7 +380,7 @@ function ServiceRowFacts(props: Readonly<{
                     <Text
                         testID={facts.tailReason ? `${props.testID}-reason` : undefined}
                         accessibilityHint={facts.tailReason?.diagnosticCode ?? undefined}
-                        style={[styles.factsLine, styles.factsTail, oneLine ? styles.factsTailOneLine : null]}
+                        style={[styles.factsLine, styles.factsTail]}
                         // Facts stay one line (a narrow pane truncates them rather than breaking a
                         // machine name across lines); a reason keeps room for its sentence.
                         numberOfLines={facts.tailReason ? 2 : 1}
@@ -418,6 +399,15 @@ function ServiceRowFacts(props: Readonly<{
                     {facts.reason.body}
                 </Text>
             ) : null}
+            {row.status === 'running' && row.target.diagnostics?.map((diagnostic, index) => {
+                if (diagnostic.severity !== 'warning') return null;
+                const message = formatLocalServiceDiagnostic(diagnostic);
+                return message ? (
+                    <Text key={`${diagnostic.code}:${index}`} style={styles.reasonText} numberOfLines={2}>
+                        {message}
+                    </Text>
+                ) : null;
+            })}
         </View>
     );
 }
@@ -433,15 +423,16 @@ function useCopyServiceAddress(
     addressValue: string | null,
     onCopyServiceUrl: ServiceRowCopyUrlHandler | undefined,
 ): Readonly<{ copy: () => void; copied: boolean }> {
+    const writeClipboard = useClipboardWrite(target.workspace?.serverId);
     const copyFeedback = useHappierCopyFeedback();
     const copy = React.useCallback(() => {
         if (!addressValue) return;
         void (async () => {
-            if (await copyLocalServiceAddress(target, addressValue, onCopyServiceUrl, setClipboardStringSafe)) {
+            if (await copyLocalServiceAddress(target, addressValue, onCopyServiceUrl, writeClipboard)) {
                 copyFeedback.markCopied('address');
             }
         })();
-    }, [addressValue, copyFeedback, onCopyServiceUrl, target]);
+    }, [addressValue, copyFeedback, onCopyServiceUrl, target, writeClipboard]);
     return { copy, copied: copyFeedback.isCopied('address') };
 }
 
@@ -478,6 +469,9 @@ export function ServiceRowView(props: Readonly<{
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
     onCopyServiceUrl?: ServiceRowCopyUrlHandler;
+    /** Attaches the service's retained output as a terminal tab (never starts it). */
+    onShowServiceTerminal?: (target: LocalServiceLaunchTarget) => Promise<unknown>;
+    onShowServiceLogs?: LocalServiceEntryHandlers['onShowServiceLogs'];
     /**
      * The openable instance already running on a port, other than this row. A start that collided
      * with this project's own listener offers it ("Open running web") instead of Retry.
@@ -494,10 +488,21 @@ export function ServiceRowView(props: Readonly<{
      */
     startedByName?: string | null;
     /**
+     * The checkout gives its services their ports when they start (the ports owner's ready worktree-ports
+     * result): a not-started row with no port yet says so instead of its command (lab L8).
+     */
+    portsAssignedAtStart?: boolean;
+    /**
      * Where the service runs next (plan 32 "Runs on" / "If it can't run there"), drawn by its
      * placement owner inside the expansion under the row's controls. The row only hosts it.
      */
     placement?: React.ReactNode;
+    /**
+     * The private-preview access owner's state for this row's Machine. When it says this device has no
+     * private route, the row offers no Open and leads with sharing a link (services lab R); until it
+     * answers, the row keeps Open.
+     */
+    previews?: LocalServicePreviewState | null;
     /** The row's live public link, shown only while it is expanded. */
     publicPreviewState?: LocalServicePublicPreviewState | null;
     publicPreviewActions?: LocalServicePublicPreviewActions;
@@ -512,6 +517,8 @@ export function ServiceRowView(props: Readonly<{
     onOpenDetail?: () => void;
     pressableRef?: ItemProps['pressableRef'];
     presentation?: 'row' | 'detail';
+    /** The phone detail's page lead (its back bar, a pending review), drawn at the top of its scroll. */
+    detailLead?: React.ReactNode;
     showDivider?: boolean;
     animationEnabled?: boolean;
     testID: string;
@@ -536,24 +543,29 @@ export function ServiceRowView(props: Readonly<{
             && isLocalServiceStateRunningV1(row.target.serviceState) && !hasUnsettledLocalServiceCustody(row) });
     const primary = row.primaryAction;
     // The one decision of what this entry offers, shared with the Processes port menu (plan 30 RU-3).
-    const offered = resolveLocalServiceEntryActions(row, props);
-    const canOpen = !operationActive && offered.open !== null;
+    const offered = resolveLocalServiceEntryActions(row, props, props.previews);
+    // This device has no private route to it: Open is not offered (a control that can't succeed is not shown).
+    const elsewhere = !operationActive && offered.open !== null && offered.openUnavailableReason !== null;
+    const canOpen = !operationActive && offered.open !== null && !elsewhere;
     const canStart = !operationActive && !runner.failure?.awaitingNativeStart && offered.start !== null;
     const startLabel = t('localServices.actions.startA11y');
     const canTerminate = !operationActive && offered.terminateDetected;
     const canForget = offered.forget;
     const canStop = !operationActive && offered.stopManaged;
     const canRestart = !operationActive && offered.restartManaged;
-    const addressValue = operationActive ? null : offered.address;
+    const showTerminalTarget = operationActive ? null : offered.showTerminal;
+    const showLogOccurrence = operationActive ? null : offered.showLogs;
     const detail = props.presentation === 'detail';
+    // A loopback address on another machine can't be used here: the row stops offering to copy it,
+    // except as the phone detail's Address row, which names it.
+    const addressValue = operationActive || (elsewhere && !detail) ? null : offered.address;
     const addressCopy = useCopyServiceAddress(row.target, addressValue, props.onCopyServiceUrl);
     const startPendingId = `${row.id}:start`;
-    // While its own Start is in flight the row reads as Starting (lab STATES 1), then returns to what the feed says.
+    // Local pending belongs to the pressed button; the daemon feed owns row lifecycle.
     const startInFlight = runner.pendingId === startPendingId && row.status !== 'running';
-    // A retry in flight supersedes the previous attempt: its output returns only if this one fails too.
-    const outputLines = operationActive || startInFlight || row.status === 'starting' ? [] : resolveOutputLines(row.target);
+    const outputData = operationActive || row.status === 'starting' ? null : resolveLocalServiceOutput(row.target);
     // Beside the Item, never inside its press: the link is its own button on every platform.
-    const output = outputLines.length > 0 ? <ServiceRowOutput lines={outputLines} testID={props.testID} /> : null;
+    const output = outputData ? <ServiceOutputDisclosure output={outputData} testID={props.testID} /> : null;
 
     /**
      * Two pending ids for one row, because feedback belongs where the user acted.
@@ -571,6 +583,8 @@ export function ServiceRowView(props: Readonly<{
         return await runner.run({
             id: inlinePendingId,
             failureTitle: t('localServices.actions.failureTitle.open', { service: row.title }),
+            serviceName: row.title,
+            serviceTarget: primary.openTarget,
             action: async () => props.onOpenServiceInBrowser?.(primary.openTarget),
         });
     }, [inlinePendingId, primary, props, row.title, runner]);
@@ -627,8 +641,16 @@ export function ServiceRowView(props: Readonly<{
         })();
     }, [menuPendingId, props, row.target, row.title, runner]);
 
+    // A Start accepted and then failed is retained as an operation: its typed cause reads in the same
+    // notice as a refused Start, and Retry starts it again from a cleared receipt.
+    const retainedStart = relocation.failedBeforeStop ? relocation.operation?.snapshot ?? null : null;
+    const retainedFailure = React.useMemo((): LocalServiceActionFailure | null => {
+        const presented = retainedStart ? describeRetainedLocalServiceStartFailure(retainedStart) : null;
+        return presented ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
+            retry: canStart ? () => { relocation.clear(); handleStart(); } : null } : null;
+    }, [canStart, handleStart, relocation.clear, retainedStart, row.title]);
     // A start that collided with this project's own running instance points at it instead of repeating itself.
-    const failure = runner.failure;
+    const failure = runner.failure ?? retainedFailure;
     const collision = failure?.establishmentFailure;
     const runningTarget = collision?.cause === 'port_in_use' && collision.sameProject && collision.port !== undefined
         ? props.findRunningOpenTarget?.(collision.port, row.target) ?? null : null;
@@ -646,7 +668,7 @@ export function ServiceRowView(props: Readonly<{
                     });
                 },
             } : null}
-            onDismiss={runner.dismissFailure}
+            onDismiss={runner.failure ? runner.dismissFailure : relocation.clear}
         />
     ) : null;
 
@@ -655,8 +677,39 @@ export function ServiceRowView(props: Readonly<{
      * consequence in a menu is safer and calmer than two red glyphs side by side, and
      * `ItemRowActions` already carries the destructive tone, the press frame and the popover.
      */
+    const shareOffer = !operationActive && props.publicPreviewActions
+        ? resolveLocalServicePublicLinkOffer({
+            state: props.publicPreviewState,
+            launchTarget: row.target,
+            capabilityDisabledReasons: props.publicPreviewCapabilityDisabledReasons,
+        })
+        : null;
+    // A collapsed desktop row offers the same link in its menu (RU2 J3), so sharing never hides behind
+    // an unmarked expansion; once expanded, the action line's Share a link is the one control for it.
+    const shareInMenu = !detail && props.expanded !== true && shareOffer?.kind === 'create' && Boolean(props.publicPreviewActions);
+    // Sharing this row can't do yet stays in the same place, dimmed, saying its one cause (lab siaAddr-e; ACCEPT Q9 b).
+    const shareUnavailable = !detail && props.expanded !== true && shareOffer?.kind === 'disabled' ? shareOffer.subtitle : null;
+    const handleMenuShare = useEventCallback(() => {
+        if (shareOffer?.kind === 'create' && props.publicPreviewActions) void shareOffer.request(props.publicPreviewActions, runner.run);
+    });
     const overflowActions = React.useMemo((): ItemAction[] => {
         const actions: ItemAction[] = [];
+        if (shareInMenu) {
+            actions.push({
+                id: 'share',
+                title: t('localServices.publicPreview.shareCta'),
+                icon: 'link',
+                onPress: handleMenuShare,
+            });
+        } else if (shareUnavailable) {
+            actions.push({
+                id: 'share',
+                title: t('localServices.publicPreview.shareCta'),
+                subtitle: shareUnavailable,
+                icon: 'link',
+                disabled: true,
+            });
+        }
         // The phone detail's Address row opens the service, so copying it is a menu action there.
         if (detail && canOpen && addressValue) {
             actions.push({
@@ -664,6 +717,25 @@ export function ServiceRowView(props: Readonly<{
                 title: t('localServices.pane.copyAddress'),
                 icon: 'copy',
                 onPress: addressCopy.copy,
+            });
+        }
+        if (showLogOccurrence && props.onShowServiceLogs) {
+            const onShowLogs = props.onShowServiceLogs;
+            actions.push({
+                id: 'show-logs',
+                title: t('machineServices.logs.title'),
+                icon: 'file-text',
+                onPress: () => { void onShowLogs(showLogOccurrence); },
+            });
+        }
+        // Show attaches the retained output as a terminal tab; it never starts or restarts the service.
+        if (showTerminalTarget && props.onShowServiceTerminal) {
+            const onShow = props.onShowServiceTerminal;
+            actions.push({
+                id: 'show-terminal',
+                title: t('localServices.worktreePorts.showTerminal'),
+                icon: 'terminal',
+                onPress: () => { void onShow(showTerminalTarget); },
             });
         }
         if (canRestart) {
@@ -706,9 +778,8 @@ export function ServiceRowView(props: Readonly<{
             });
         }
         return actions;
-    }, [addressCopy.copy, addressValue, canForget, canOpen, canRestart, canStop, canTerminate, detail, handleForget, handleRestart, handleStop, handleTerminate, row.terminateIdentityConfidence]);
+    }, [addressCopy.copy, addressValue, canForget, canOpen, canRestart, canStop, canTerminate, detail, handleForget, handleRestart, handleStop, handleMenuShare, handleTerminate, props.onShowServiceLogs, props.onShowServiceTerminal, row.terminateIdentityConfidence, shareInMenu, shareUnavailable, showLogOccurrence, showTerminalTarget]);
 
-    const minimumTargetSize = resolveMinimumInteractiveTargetSize(Platform.OS);
     const pending = runner.pendingId === menuPendingId;
     // A row still hydrating its binding shows the row spinner instead of a word; a pending menu action does too.
     const rowLoading = pending || row.status === 'loading';
@@ -720,15 +791,20 @@ export function ServiceRowView(props: Readonly<{
     // on is reachable on every service, stopped or address-less). A live service with no address — a
     // queue worker — keeps its overflow on the row itself (lab s-services `jobs`).
     const hasPlacement = props.placement !== undefined && props.placement !== null && props.placement !== false;
-    const expandable = canOpen || Boolean(addressValue) || hasPublicLink || hasPlacement;
+    const expandable = canOpen || elsewhere || Boolean(addressValue) || hasPublicLink || hasPlacement;
     const expanded = expandable && props.expanded === true;
     const onExpandedChange = props.onExpandedChange;
+    useCurrentUiContextLocalCommands(expandable && (props.onOpenDetail || onExpandedChange) ? [{
+        key: 'detail', title: row.title,
+        ...(row.distinguishingWorkspaceLabel ? { description: row.distinguishingWorkspaceLabel } : {}),
+        invoke: () => props.onOpenDetail ? props.onOpenDetail() : onExpandedChange?.(!expanded),
+    }] : [], { contextKey: row.id });
 
     const offline = props.offline === true;
     const machineName = props.machineName ?? null;
-    const shown = startInFlight ? { ...row, status: 'starting' as const } : row;
-    const title = <ServiceRowTitle row={shown} operationText={operationText} offline={offline} animationEnabled={props.animationEnabled} testID={props.testID} />;
-    const subtitle = operationActive ? undefined : <ServiceRowFacts row={shown} machineName={machineName} startedByName={props.startedByName ?? null}
+    const title = <ServiceRowTitle row={row} operationText={operationText} offline={offline} machineName={machineName} animationEnabled={props.animationEnabled} testID={props.testID} />;
+    const subtitle = <ServiceRowFacts row={row} machineName={machineName} startedByName={props.startedByName ?? null}
+        portsAssignedAtStart={props.portsAssignedAtStart === true}
         unavailableMachineName={props.unavailableMachineName ?? null} testID={props.testID} />;
     const identity = <ServiceMark row={row} testID={`${props.testID}-identity`} />;
     // One tap: a running row's signature action sits on the row itself, like ▶ on a row that can be
@@ -740,7 +816,6 @@ export function ServiceRowView(props: Readonly<{
             variant="plain"
             accessibilityLabel={t('localServices.actions.openA11y', { service: row.title })}
             tooltip={t('common.open')}
-            minimumInteractiveTargetSize={minimumTargetSize}
             animationEnabled={props.animationEnabled}
             onPress={handleOpen}
         />
@@ -752,7 +827,6 @@ export function ServiceRowView(props: Readonly<{
             variant="plain"
             accessibilityLabel={startLabel}
             tooltip={startLabel}
-            minimumInteractiveTargetSize={minimumTargetSize}
             animationEnabled={props.animationEnabled}
             onPress={handleStart}
         />
@@ -774,19 +848,28 @@ export function ServiceRowView(props: Readonly<{
     const primaryControl = openControl ?? startControl;
     // "Share a link" sits in the action line beside Copy address (services lab O); an issued link and
     // the reasons a link cannot be made are the public-preview block's below it.
-    const shareOffer = !operationActive && props.publicPreviewActions
-        ? resolveLocalServicePublicLinkOffer({
-            state: props.publicPreviewState,
-            launchTarget: row.target,
-            capabilityDisabledReasons: props.publicPreviewCapabilityDisabledReasons,
-        })
-        : null;
     const shareControl = shareOffer?.kind === 'create' && props.publicPreviewActions ? (
         <LocalServiceShareLinkButton
             testID={`${props.testID}-share`}
             offer={shareOffer}
             actions={props.publicPreviewActions}
+            presentation={elsewhere ? 'lead' : 'line'}
         />
+    ) : null;
+    // Where it runs and the way that works from here: one line, worded by what sharing can do now.
+    const elsewhereText = !elsewhere ? null
+        : shareControl ? t('browserShell.unavailable.previewElsewhereHere', { machine: machineName })
+            : props.publicPreviewState && props.publicPreviewActions ? t('browserShell.unavailable.previewElsewhereNoRoute')
+                : t('browserShell.unavailable.previewElsewhereSharingOff');
+    const pinnedShare = detail && elsewhere && shareOffer?.kind === 'create' && props.publicPreviewActions ? (
+        <PagePinnedBar testID={`${props.testID}-pinned`}>
+            <LocalServiceShareLinkButton
+                testID={`${props.testID}-share`}
+                offer={shareOffer}
+                actions={props.publicPreviewActions}
+                presentation="pinned"
+            />
+        </PagePinnedBar>
     ) : null;
     // A live service keeps its overflow (Restart, Stop) on the row beside its own control, collapsed or open, so
     // Stop is reachable without expanding it: the overflow sits before the row's control, which keeps its column.
@@ -797,12 +880,8 @@ export function ServiceRowView(props: Readonly<{
     const trailingControls = overflowOnRow && primaryControl
         ? <View style={styles.trailing}>{overflowControl}{primaryControl}</View>
         : overflowOnRow ? overflowControl : primaryControl;
-    // The phone detail's header keeps the menu and Start; Open is its Address row.
-    const rowControl = detail
-        ? (overflowControl || startControl ? <View style={styles.headerControls}>{overflowControl}{startControl}</View> : null)
-        : headerOverflow
-            ? <View style={styles.headerControls}>{headerOverflow}{primaryControl}</View>
-            : primaryControl;
+    // The phone detail's header keeps the menu; Open is its Address row and Start or Stop its own sheet below.
+    const rowControl = detail ? overflowControl : trailingControls;
     const actionBar = !detail && (addressValue || shareControl) ? (
         <View style={styles.actions}>
             {addressValue ? (
@@ -825,6 +904,7 @@ export function ServiceRowView(props: Readonly<{
     // One body for the desktop expansion and the phone's pushed detail; only the container differs.
     const body = (
         <View testID={`${props.testID}-expansion`} style={styles.expansion}>
+            {elsewhereText ? <Text testID={`${props.testID}-elsewhere`} style={[styles.elsewhere, actionBar ? null : styles.elsewhereClosing]}>{elsewhereText}</Text> : null}
             {actionBar}
             {/* The action line ends where the placement begins (lab RUNSON). */}
             {actionBar && hasPlacement ? <ServiceActionDivider /> : null}
@@ -842,69 +922,87 @@ export function ServiceRowView(props: Readonly<{
 
     if (detail) {
         // The pushed page is a page (lab RUNSONp): one grouped list on the shared sheet (Address, Runs on,
-        // If it can't run there, Share a link), then the Service's Stop as its own destructive row.
-        const hasListRows = Boolean(addressValue) || hasPlacement || shareOffer?.kind === 'create';
+        // If it can't run there, Share a link), then the Service's Stop as its own destructive row. Each sheet
+        // keeps the group's own untitled top gap, so the identity row, the list and Stop/Start read as blocks.
+        const hasListRows = Boolean(addressValue) || hasPlacement || (shareOffer !== null && !pinnedShare);
         return (
-            <View testID={props.testID}>
-                <Item
-                    testID={`${props.testID}-item`}
-                    title={title}
-                    icon={identity}
-                    subtitle={subtitle}
-                    subtitleLines={2}
-                    mode="info"
-                    showChevron={false}
-                    showDivider={false}
-                    loading={rowLoading}
-                    rightElement={rowControl}
-                    bottomElement={output}
-                    bottomElementInset="text"
-                />
-                {failureNotice}
-                {hasListRows ? (
-                    <ItemGroup>
-                        {addressValue ? (
+            <View testID={props.testID} style={styles.detailPage}>
+                <ScrollView style={styles.detailPage} contentContainerStyle={styles.detailScroll}>
+                    {props.detailLead}
+                    <Item
+                        testID={`${props.testID}-item`}
+                        title={title}
+                        icon={identity}
+                        subtitle={subtitle}
+                        subtitleLines={2}
+                        mode="info"
+                        showChevron={false}
+                        showDivider={false}
+                        loading={rowLoading}
+                        rightElement={rowControl}
+                        bottomElement={output}
+                        bottomElementInset="text"
+                    />
+                    {failureNotice}
+                    {hasListRows ? (
+                        <ItemGroup>
+                            {addressValue ? (
+                                <Item
+                                    testID={`${props.testID}-address`}
+                                    title={t('localServices.row.address')}
+                                    subtitle={elsewhereText ?? (canOpen ? t('localServices.row.addressOpensHere') : undefined)}
+                                    subtitleLines={2}
+                                    detail={formatServiceRowDisplayAddress(row) ?? addressValue}
+                                    showChevron={canOpen}
+                                    onPress={canOpen ? handleOpen : addressCopy.copy}
+                                    rightElement={addressCopy.copied ? <CopiedPill visible testID={`${props.testID}-copy-address-feedback`} /> : undefined}
+                                />
+                            ) : null}
+                            {props.placement}
+                            {shareOffer && props.publicPreviewActions && !pinnedShare ? (
+                                <LocalServiceShareLinkRow
+                                    testID={`${props.testID}-share`}
+                                    offer={shareOffer}
+                                    actions={props.publicPreviewActions}
+                                />
+                            ) : null}
+                        </ItemGroup>
+                    ) : null}
+                    <LocalServicePublicPreviewControls
+                        launchTargets={operationActive ? [] : [row.target]}
+                        state={operationActive ? null : props.publicPreviewState}
+                        actions={operationActive ? undefined : props.publicPreviewActions}
+                        capabilityDisabledReasons={props.publicPreviewCapabilityDisabledReasons}
+                        shareInActionLine
+                        reasonsInList
+                        testID={`${props.testID}-public-preview`}
+                    />
+                    {canStart ? (
+                        <ItemGroup>
                             <Item
-                                testID={`${props.testID}-address`}
-                                title={t('localServices.row.address')}
-                                subtitle={canOpen ? t('localServices.row.addressOpensHere') : undefined}
-                                subtitleLines={2}
-                                detail={row.portLabel ?? row.addressLabel ?? addressValue}
-                                showChevron={canOpen}
-                                onPress={canOpen ? handleOpen : addressCopy.copy}
-                                rightElement={addressCopy.copied ? <CopiedPill visible testID={`${props.testID}-copy-address-feedback`} /> : undefined}
+                                testID={`${props.testID}-start-row`}
+                                title={t('common.start')}
+                                accessibilityLabel={startLabel}
+                                showChevron={false}
+                                loading={pending || startInFlight || row.status === 'starting'}
+                                onPress={handleStart}
                             />
-                        ) : null}
-                        {props.placement}
-                        {shareOffer?.kind === 'create' && props.publicPreviewActions ? (
-                            <LocalServiceShareLinkRow
-                                testID={`${props.testID}-share`}
-                                offer={shareOffer}
-                                actions={props.publicPreviewActions}
+                        </ItemGroup>
+                    ) : null}
+                    {canStop ? (
+                        <ItemGroup>
+                            <Item
+                                testID={`${props.testID}-stop`}
+                                title={t('localServices.actions.stopConfirmCta')}
+                                destructive
+                                showChevron={false}
+                                loading={rowLoading}
+                                onPress={handleStop}
                             />
-                        ) : null}
-                    </ItemGroup>
-                ) : null}
-                <LocalServicePublicPreviewControls
-                    launchTargets={operationActive ? [] : [row.target]}
-                    state={operationActive ? null : props.publicPreviewState}
-                    actions={operationActive ? undefined : props.publicPreviewActions}
-                    capabilityDisabledReasons={props.publicPreviewCapabilityDisabledReasons}
-                    shareInActionLine
-                    testID={`${props.testID}-public-preview`}
-                />
-                {canStop ? (
-                    <ItemGroup>
-                        <Item
-                            testID={`${props.testID}-stop`}
-                            title={t('localServices.actions.stopConfirmCta')}
-                            destructive
-                            showChevron={false}
-                            loading={rowLoading}
-                            onPress={handleStop}
-                        />
-                    </ItemGroup>
-                ) : null}
+                        </ItemGroup>
+                    ) : null}
+                </ScrollView>
+                {pinnedShare}
             </View>
         );
     }

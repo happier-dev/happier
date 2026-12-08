@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList';
+import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
 import {
     normalizeDirectoryFavoritePaths,
@@ -45,6 +45,8 @@ export type NewSessionPathSelectionContentProps = Readonly<{
     maxHeight?: number;
     /** Offers "No folder" first (the composer's picker); see `PathSelectionList`. */
     noFolderOption?: React.ComponentProps<typeof PathSelectionList>['noFolderOption'];
+    /** Choices listed first (a seeded draft's saved projects); see `PathSelectionList`. */
+    leadingSections?: React.ComponentProps<typeof PathSelectionList>['leadingSections'];
 }>;
 
 export function NewSessionPathSelectionContent(props: NewSessionPathSelectionContentProps) {
@@ -119,6 +121,7 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
                 onToggleFavorite={handleToggleFavorite}
                 maxHeight={props.maxHeight}
                 noFolderOption={props.noFolderOption}
+                leadingSections={props.leadingSections}
                 heightBehavior={
                     props.maxHeight === undefined
                         ? undefined

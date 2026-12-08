@@ -1,22 +1,23 @@
 import * as React from 'react';
+import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const confirmDisclosure = vi.hoisted(() => vi.fn(async () => true));
+const confirmDisclosure = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: { confirm: confirmDisclosure } }).module;
+        return createModalModuleMock({ renderCustomModals: true, spies: { confirm: confirmDisclosure } }).module;
     },
 });
 
@@ -24,6 +25,9 @@ installSettingsViewCommonModuleMocks({
 vi.mock('expo-crypto', async importOriginal => ({ ...await importOriginal<typeof import('expo-crypto')>(),
     randomUUID: (await import('node:crypto')).randomUUID }));
 const { serveSavedSecretEditorHomes, savedSecretCreatePath } = await import('@/dev/testkit/harness/savedSecretEditorHttpHarness');
+const { ModalProvider } = await import('@/modal');
+// Collect the real executor before the per-test Home fixture's setup budget starts.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
 let home: Awaited<ReturnType<typeof serveSavedSecretEditorHomes>> | null = null;
 let scopeA = { serverId: '', accountId: 'owner-a' };
@@ -96,6 +100,24 @@ describe('SavedSecretCreateEditor', () => {
         expect(onCreated).toHaveBeenCalledWith(createdRef(), 'shared');
     });
 
+    it('keeps a create draft open and presents a typed Home refusal', async () => {
+        home!.respondToMutations(() => Response.json({ error: 'resource_changed' }, { status: 409 }));
+        const onCreated = vi.fn();
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor scope={scopeA} approvalPending={false}
+                requestApproval={vi.fn()} onCancel={vi.fn()} onCreated={onCreated} />,
+        );
+        screen.changeTextByTestId('saved-secret-create-name', 'Kept name');
+        screen.changeTextByTestId('saved-secret-create-value', 'synthetic-value');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+        await vi.waitFor(() => expect(createWrites()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.conflictFailure'));
+        expect(onCreated).not.toHaveBeenCalled();
+        expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Kept name');
+    });
+
     it('confirms disclosure and submits initial Account, Team, and Group grants', async () => {
         const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
         const screen = await renderScreen(
@@ -122,14 +144,16 @@ describe('SavedSecretCreateEditor', () => {
         await screen.pressByTestIdAsync('saved-secret-create-submit');
 
         expect(confirmDisclosure).toHaveBeenCalledOnce();
+        expect(confirmDisclosure).toHaveBeenCalledWith(expect.any(String), 'secretsSettings.sharingDescription', expect.any(Object));
         await vi.waitFor(() => expect(createWrites()).toHaveLength(1));
         expect(createdInput()).toMatchObject({
             accountGrants: ['account-b'], teamGrants: ['team-a'], groupGrants: ['group-a'],
         });
     });
 
-    it('keeps the draft mounted while approval is pending and presents the exact artifact', async () => {
+    it.each([true, false])('keeps the draft mounted through Account Ask review and writes only after acceptance (%s)', async accept => {
         const requestApproval = vi.fn();
+        const onCreated = vi.fn(async () => {});
         home!.replaceSettings('home-a', { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
             'secrets.shared.create': { approvalRequiredSurfaces: ['ui'] },
         } }) }, 2);
@@ -143,44 +167,47 @@ describe('SavedSecretCreateEditor', () => {
             .toEqual(home!.settings('home-a')!.actionsSettingsV1));
         const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
         const screen = await renderScreen(
-            <SavedSecretCreateEditor
+            <><ModalProvider /><SavedSecretCreateEditor
                 scope={scopeA}
                 approvalPending={false}
                 requestApproval={requestApproval}
                 onCancel={vi.fn()}
-                onCreated={vi.fn(async () => {})}
-            />,
+                onCreated={onCreated}
+            /></>,
         );
         screen.changeTextByTestId('saved-secret-create-name', 'Kept name');
         screen.changeTextByTestId('saved-secret-create-value', 'kept-value');
         // Both entries must be committed before the press: the rendered submit
         // handler is the one the last commit produced.
         await flushHookEffects();
-        await screen.pressByTestIdAsync('saved-secret-create-submit');
-        await vi.waitFor(() => expect(requestApproval).toHaveBeenCalledOnce());
-        const artifact = home!.artifacts.get('home-a')!.list()[0]!;
-        expect(artifact).toBeTruthy();
-        expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({ artifactId: artifact.id }));
-        const requestBody = home!.artifacts.get('home-a')!.readPlainBody(artifact.id);
-        expect(requestBody).not.toBeNull();
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(requestBody!))).toMatchObject({ actionId: 'secrets.shared.create',
-            actionArgs: { displayName: 'Kept name', storedContent: { t: 'plain', v: { value: 'kept-value' } } } });
-        expect(createWrites()).toHaveLength(0);
-
-        await screen.update(
-            <SavedSecretCreateEditor
-                scope={scopeA}
-                approvalPending
-                approvalId={artifact.id}
-                requestApproval={requestApproval}
-                onOpenApproval={vi.fn()}
-                onCancel={vi.fn()}
-                onCreated={vi.fn(async () => {})}
-            />,
-        );
+        screen.pressByTestId('saved-secret-create-submit');
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
         expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Kept name');
-        expect(screen.findByTestId('saved-secret-create-submit')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('saved-secret-create-approval')).toBeTruthy();
+        expect(screen.findByTestId('saved-secret-create-value')?.props.value).toBe('kept-value');
+        expect(screen.findByTestId('saved-secret-create-submit')?.props.accessibilityState)
+            .toMatchObject({ disabled: true, busy: true });
+        expect(screen.findByTestId('saved-secret-create-approval')).toBeNull();
+        expect(createWrites()).toHaveLength(0);
+        expect(onCreated).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(accept
+            ? 'actions.confirmation-review.decision-approve'
+            : 'actions.confirmation-review.decision-reject');
+        if (accept) {
+            await vi.waitFor(() => expect(onCreated).toHaveBeenCalledWith(createdRef(), 'shared'));
+            expect(createWrites()).toHaveLength(1);
+            expect(createdInput()).toMatchObject({ displayName: 'Kept name',
+                storedContent: { t: 'plain', v: { value: 'kept-value' } } });
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-submit')?.props.accessibilityState)
+                .toMatchObject({ disabled: false, busy: false }));
+            expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Kept name');
+            expect(screen.findByTestId('saved-secret-create-value')?.props.value).toBe('kept-value');
+            expect(createWrites()).toHaveLength(0);
+            expect(onCreated).not.toHaveBeenCalled();
+        }
+        expect(confirmDisclosure).not.toHaveBeenCalled();
+        expect(requestApproval).not.toHaveBeenCalled();
+        expect(home!.artifacts.get('home-a')!.list()).toHaveLength(0);
     });
 
     it('clears the draft across a Home switch and ignores the old Home result', async () => {
@@ -262,6 +289,21 @@ describe('SavedSecretCreateEditor', () => {
         expect(confirmDisclosure).not.toHaveBeenCalled();
     });
 
+    it('asks for the value before the name, and saves under the suggested name when none is typed', async () => {
+        const onCreatePersonal = vi.fn(async () => 'personal-new');
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor scope={scopeA} onCreatePersonal={onCreatePersonal} approvalPending={false}
+                requestApproval={vi.fn()} onCancel={vi.fn()} onCreated={vi.fn(async () => {})} initialName="ElevenLabs key" />,
+        );
+        const inputs = screen.tree.findAll((node) => node.type === ('TextInput' as never)).map((node) => node.props.testID);
+        expect(inputs.indexOf('saved-secret-create-value')).toBeLessThan(inputs.indexOf('saved-secret-create-name'));
+        screen.changeTextByTestId('saved-secret-create-value', 'sk-123');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+        expect(onCreatePersonal).toHaveBeenCalledWith({ name: 'ElevenLabs key', value: 'sk-123' }, expect.anything());
+    });
+
     it('adds a personal secret through the personal writer unless Shared is chosen', async () => {
         const onCreatePersonal = vi.fn(async () => 'personal-new');
         const onCreated = vi.fn(async () => {});
@@ -287,7 +329,7 @@ describe('SavedSecretCreateEditor', () => {
 
         expect(onCreatePersonal).toHaveBeenCalledWith(
             { name: 'Local key', value: 'local-value' },
-            { onApprovalPending: requestApproval },
+            expect.objectContaining({ onApprovalPending: requestApproval }),
         );
         expect(createWrites()).toHaveLength(0);
         expect(onCreated).toHaveBeenCalledWith('personal-new', 'personal');
@@ -336,6 +378,107 @@ describe('SavedSecretCreateEditor', () => {
 
         expect(screen.findByTestId('saved-secret-create-storage:shared')).toBeFalsy();
         expect(screen.findByTestId('saved-secret-create-kind:token')).toBeFalsy();
+    });
+
+    it.each(['personal', 'shared'] as const)('links a %s reference to an installed vault without copying its value', async storage => {
+        const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const contribution = { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' };
+        // Account availability is the declaration owner; a Machine materialization carries the admitted manifest.
+        replacePluginAccountAvailabilityProjection({ scope: scopeA, snapshot: {
+            availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [{
+                serverIdentityId: 'srv_fixture', machineId: 'machine-a', materializationId: 'bundled-onepassword',
+                pluginId: contribution.pluginId, version: '0.0.0', sourceClass: 'localPath', portableRelease: false,
+                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+                declaredManifest: PluginManifestV2Schema.parse({ schemaVersion: 2, id: contribution.pluginId, version: '0.0.0', displayName: '1Password',
+                    engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                    contributes: { secretSources: [{ id: contribution.localId, title: '1Password', capabilities: { list: true, store: true } }] } }),
+            }],
+        } });
+        const onCreatePersonal = vi.fn(async () => 'personal-linked');
+        const onLinkVault = vi.fn(async () => { throw new Error('A Team-shared reference must not use the private bulk-link port'); });
+        const onCreated = vi.fn(async () => {});
+        const requestApproval = vi.fn();
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor
+                scope={scopeA}
+                onCreatePersonal={onCreatePersonal}
+                onLinkVault={storage === 'shared' ? onLinkVault : undefined}
+                approvalPending={false}
+                requestApproval={requestApproval}
+                onCancel={vi.fn()}
+                onCreated={onCreated}
+            />,
+        );
+
+        const sourceTab = 'saved-secret-create-origin:happier.secret-source.onepassword/onepassword';
+        await vi.waitFor(() => expect(screen.findByTestId(sourceTab)).toBeTruthy());
+        if (storage === 'shared') await screen.pressByTestIdAsync('saved-secret-create-storage:shared');
+        await screen.pressByTestIdAsync(sourceTab);
+        // A linked reference has no value to type; the shared writer carries its chosen audience.
+        expect(screen.findByTestId('saved-secret-create-value')).toBeFalsy();
+        if (storage === 'shared') {
+            await startAdding(screen);
+            await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-team:team-a')).toBeTruthy());
+            await screen.pressByTestIdAsync('saved-secret-access-candidate-team:team-a');
+        }
+        screen.changeTextByTestId('saved-secret-create-name', 'Deploy token');
+        screen.changeTextByTestId('saved-secret-create-link-account', ' my-team.1password.com ');
+        screen.changeTextByTestId('saved-secret-create-link-reference', 'op://Deploy/Token/credential');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+
+        const source = { kind: 'external', contribution,
+            account: 'my-team.1password.com', reference: 'op://Deploy/Token/credential' };
+        if (storage === 'personal') {
+            expect(onCreatePersonal).toHaveBeenCalledWith({ name: 'Deploy token', source },
+                expect.objectContaining({ onApprovalPending: requestApproval }));
+            expect(createWrites()).toHaveLength(0);
+            expect(onCreated).toHaveBeenCalledWith('personal-linked', 'personal');
+        } else {
+            await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+            expect(onCreatePersonal).not.toHaveBeenCalled();
+            expect(onLinkVault).not.toHaveBeenCalled();
+            expect(confirmDisclosure).toHaveBeenCalledOnce();
+            expect(confirmDisclosure.mock.calls[0]?.[1]).toContain('my-team.1password.com');
+            expect(confirmDisclosure.mock.calls[0]?.[1]).toContain('op://Deploy/Token/credential');
+            expect(createdInput()).toMatchObject({ teamGrants: ['team-a'],
+                storedContent: { t: 'plain', v: { v: 2, name: 'Deploy token', source } } });
+            expect(Reflect.get(createdInput().storedContent, 'v')).not.toHaveProperty('value');
+            expect(onCreated).toHaveBeenCalledWith(createdRef(), 'shared');
+        }
+    });
+
+    it('offers no link choice when no secret source is installed', async () => {
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor
+                scope={scopeA}
+                onCreatePersonal={vi.fn(async () => 'personal-new')}
+                approvalPending={false}
+                requestApproval={vi.fn()}
+                onCancel={vi.fn()}
+                onCreated={vi.fn(async () => {})}
+            />,
+        );
+        await flushHookEffects();
+        expect(screen.findByTestId('saved-secret-create-origin:happier.secret-source.onepassword/onepassword')).toBeFalsy();
+        expect(screen.findByTestId('saved-secret-create-value')).toBeTruthy();
+    });
+
+    it.each(['account_mode_mismatch', 'recipient_mode_unsupported'])('presents the refused create mode (%s)', async code => {
+        home!.respondToMutations(() => Response.json({ error: code }, { status: 409 }));
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor scope={scopeA} approvalPending={false}
+                requestApproval={vi.fn()} onCancel={vi.fn()} onCreated={vi.fn(async () => {})} />,
+        );
+        screen.changeTextByTestId('saved-secret-create-name', 'New key');
+        screen.changeTextByTestId('saved-secret-create-value', 'synthetic-value');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+        expect(createWrites()).toHaveLength(1);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secrets.catalog.status.recipient_mode_unsupported'));
     });
 
     it('keeps entered material available for retry after a typed failure', async () => {

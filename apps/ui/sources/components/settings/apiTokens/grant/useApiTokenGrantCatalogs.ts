@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { getAgentStaticModels, type AgentId } from '@happier-dev/agents';
-import type { ActionIdFamilyV1, ProviderBoundModelRef } from '@happier-dev/protocol';
+import type { ActionIdFamilyV1} from '@happier-dev/protocol/actions/actionIds';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
@@ -8,7 +9,8 @@ import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSett
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
-import { useAutomations, useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useAutomations, useSetting } from '@/sync/domains/state/storage';
+import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 import { useMachineAgentModels } from '@/components/sessions/actions/useMachineAgentModels';
@@ -169,10 +171,10 @@ export type ApiTokenGrantNames = Readonly<{
 }>;
 
 /** Names for access summaries: Action families and titles, model names from the catalog, and Automation names. */
-export function useApiTokenGrantNames(): ApiTokenGrantNames {
+export function useApiTokenGrantNames(readAutomations = false): ApiTokenGrantNames {
     const actionGroups = useApiTokenGrantActionGroups();
     const modelGroups = useApiTokenGrantModelGroups(null);
-    const automations = useAutomations();
+    const automations = useAutomations({ read: readAutomations });
     return React.useMemo(() => {
         const modelNames = new Map(modelGroups.flatMap((group) => group.models.map((model) => [model.key, model.name] as const)));
         const automationNames = new Map(automations.map((automation) => [automation.id, automation.name] as const));
@@ -183,4 +185,9 @@ export function useApiTokenGrantNames(): ApiTokenGrantNames {
             automationName: (automationId) => automationNames.get(automationId) || null,
         };
     }, [actionGroups, automations, modelGroups]);
+}
+
+/** The name of an Environment a grant targets, on the active server (the deployment owner's one name read). */
+export function useApiTokenGrantEnvironmentName(environmentId: string | null): Readonly<{ name: string | null; settled: boolean }> {
+    return useEnvironmentName(useActiveServerAccountScope()?.serverId ?? null, environmentId);
 }

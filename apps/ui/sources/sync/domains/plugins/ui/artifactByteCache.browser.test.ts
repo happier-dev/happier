@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
+import * as platformDigest from '@/platform/digest';
 
 import { PLUGIN_UI_PERSISTENT_ARTIFACT_WEB_BYTE_BUDGET } from './artifactByteCache';
 import { createBrowserPluginUiPersistentArtifactStore } from './artifactByteCache.browser';
@@ -149,7 +150,7 @@ describe('browser Plugin UI persistent artifact store', () => {
         await expect(cache.keys()).resolves.toEqual([]);
     });
 
-    it('evicts a committed record when persisted bytes no longer match its declared digest', async () => {
+    it('reads committed internal bytes without hashing or evicting them', async () => {
         const cacheStorage = createMemoryCacheStorage();
         const store = createBrowserPluginUiPersistentArtifactStore(cacheStorage);
         const bytes = new TextEncoder().encode('// browser persistent bytes');
@@ -171,10 +172,16 @@ describe('browser Plugin UI persistent artifact store', () => {
         const cache = await cacheStorage.open(CACHE_NAME);
         const member = (await cache.keys()).find((request) => request.url.endsWith('/file/0'));
         if (!member) throw new Error('Fixture must contain the cached member.');
-        await cache.put(member, new Response(new Uint8Array(bytes.byteLength).fill(120)));
-
-        await expect(store.read(persistentIdentity)).resolves.toBeNull();
-        await expect(cache.keys()).resolves.toEqual([]);
+        const hashing = vi.spyOn(platformDigest, 'digest');
+        try {
+            await expect(store.read(persistentIdentity)).resolves.toMatchObject({ bytes });
+            await expect(store.read(persistentIdentity)).resolves.toMatchObject({ bytes });
+            const updatedBytes = new Uint8Array(bytes.byteLength).fill(120);
+            await cache.put(member, new Response(updatedBytes));
+            await expect(store.read(persistentIdentity)).resolves.toMatchObject({ bytes: updatedBytes });
+            expect(hashing).toHaveBeenCalledTimes(0);
+            expect(await cache.keys()).toHaveLength(2);
+        } finally { hashing.mockRestore(); }
     });
 });
 
@@ -404,5 +411,58 @@ describe('browser Plugin UI persistent artifact byte budget', () => {
         // A -> B -> A: only logout/forget deletes, so returning to Account A still reuses its bytes.
         await expect(store.read(accountA)).resolves.toMatchObject({ bytes: bytesA });
         await expect(store.read(accountB)).resolves.toMatchObject({ bytes: bytesB });
+    });
+
+    it('reads multi-file persistent artifact members concurrently in one wave', async () => {
+        const cacheStorage = createMemoryCacheStorage();
+        const store = createBrowserPluginUiPersistentArtifactStore(cacheStorage);
+        const files = ['entry.js', 'chunk-a.js', 'chunk-b.js'].map((relativePath, index) => {
+            const bytes = new TextEncoder().encode(`export const part = ${index};`);
+            return {
+                relativePath,
+                digest: computePluginUiArtifactSha256DigestV1(bytes),
+                byteSize: bytes.byteLength,
+                bytes,
+            };
+        });
+        const identity = identityFor({ accountId: 'account-a', pluginId: 'acme.multi', bytes: files[0]!.bytes });
+        await store.write({
+            persistentIdentity: identity,
+            bytes: files[0]!.bytes,
+            entryRelativePath: 'entry.js',
+            files,
+        });
+
+        const baseCache = await cacheStorage.open(CACHE_NAME);
+        const gates: Array<() => void> = [];
+        let fileReadsInFlight = 0;
+        let maxFileReadsInFlight = 0;
+        const gatedCache = {
+            ...baseCache,
+            async match(request: RequestInfo | URL) {
+                const url = typeof request === 'string' ? request : request instanceof URL ? request.href : request.url;
+                if (url.includes('/file/')) {
+                    fileReadsInFlight += 1;
+                    maxFileReadsInFlight = Math.max(maxFileReadsInFlight, fileReadsInFlight);
+                    await new Promise<void>((resolve) => { gates.push(resolve); });
+                    fileReadsInFlight -= 1;
+                }
+                return baseCache.match(request);
+            },
+        } as unknown as Cache;
+        const gatedStorage = {
+            ...cacheStorage,
+            open: async () => gatedCache,
+        } as unknown as CacheStorage;
+        const gatedStore = createBrowserPluginUiPersistentArtifactStore(gatedStorage);
+
+        const pending = gatedStore.read(identity);
+        await vi.waitFor(() => {
+            expect(gates).toHaveLength(3);
+        });
+        for (const release of gates) release();
+        const loaded = await pending;
+        expect(maxFileReadsInFlight).toBe(3);
+        expect(loaded?.files.map((file) => file.relativePath)).toEqual(['entry.js', 'chunk-a.js', 'chunk-b.js']);
     });
 });

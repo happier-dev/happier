@@ -1,16 +1,19 @@
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
 import { ConversationDeliveryContentV1Schema, ConversationDeliveryInputV1Schema } from '@happier-dev/channels-protocol/v1';
-import type { ConversationDeliveryInputV1, ConversationDeliveryResultV1 } from '@happier-dev/channels-protocol/v1';
+import type { ConversationDeliveryInputV1, ConversationDeliveryResultV1, ConversationEndpointIdentityV1 } from '@happier-dev/channels-protocol/v1';
 import type {
   PluginInvocationContext,
   PluginServices,
-  TargetedContributionPointRef,
   TargetedContributionSnapshot,
   TargetedContributionsService,
 } from '@happier-dev/plugin-sdk';
+import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import type { SessionEvent } from '@happier-dev/plugin-sdk/sessions';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import type { HostEventEnvelope, HostEvents } from '@happier-dev/plugin-sdk/events';
 import { getPluginMachineExecutionRouting, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,9 +22,12 @@ import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_DELIVERIES_INDEX_ID,
   CHANNEL_STATE_COLLECTION,
+  CHANNEL_STATE_INDEX_ID,
 } from './collections.js';
 import {
   createConversationOutwardDeliveryCollectionStore,
+  createConversationOutwardDeliveryCollectionScanner,
+  readConversationPermissionWaitMediationSource,
   settleConversationOutwardDeliveriesForBindingDeletion,
   settleConversationOutwardDeliveriesForConnectionDeletion,
   type ConversationOutwardDeliveryObligation,
@@ -30,7 +36,7 @@ import {
   createConversationOutwardDeliverySupervisor,
   runConversationOutwardDeliveryCycle,
 } from './outwardDeliverySupervisor.js';
-import { finalizeConversationConnectionDeletesForInvocation } from './management.js';
+import { deleteConversationBindingForInvocation, finalizeConversationConnectionDeletesForInvocation } from './management.js';
 import { startConversationForInvocation } from './conversationStart.js';
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { resolveConversationDeliveryForInvocation } from './management.js';
@@ -43,12 +49,16 @@ import {
   createConversationSessionProjectionFrontierRow,
   createConversationSessionProjectionFrontierRowId,
 } from './sessionProjection.js';
+import { createConversationDiscussionProjectionFrontierRow } from './discussionProjection.js';
 import { deriveConversationSessionRotationRowId } from './ingress.js';
 import {
   createCurrentConversationConnectionFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { withChannelStateDeleteFinalizationDueAt, withChannelStateSessionIdentity } from './collectionMigrations.js';
+import { activate } from './activate.js';
+import { PLUGIN_MANIFEST } from './manifest.js';
 
 const endpoint = {
   kind: 'direct' as const,
@@ -87,7 +97,7 @@ const providerDeliveryAction = admittedProviderOperation('messageDeliver');
 const providerDeliveryReconcileAction = admittedProviderOperation('deliveryReconcile');
 
 /** The generic host has already admitted this provider contribution. */
-function targetedProviderDeliveryContributions(): TargetedContributionsService {
+function targetedProviderDeliveryContributions(sessionStatus = false): TargetedContributionsService {
   return Object.freeze({
     observeForSelf<TContribution>(
       _point: TargetedContributionPointRef<TContribution>,
@@ -110,6 +120,7 @@ function targetedProviderDeliveryContributions(): TargetedContributionsService {
               operations: {
                 messageDeliver: providerDeliveryAction,
                 deliveryReconcile: providerDeliveryReconcileAction,
+                ...(sessionStatus ? { sessionStatus: admittedProviderOperation('sessionStatus') } : {}),
               },
             }] as unknown as readonly TContribution[],
           };
@@ -200,6 +211,7 @@ function bindingRow() {
     v: 1,
     'connection-id': 'connection-1',
     'binding-id': 'binding-1',
+    'session-id': 'session-1',
     'created-at': 0,
     'updated-at': 0,
     payload: {
@@ -313,7 +325,7 @@ function bindingDeleteConnectionRow() {
 
 function finalizingBindingDeleteRow() {
   const binding = finalizingBindingRow(BINDING_DELETE_BINDING_ID);
-  return {
+  const value = {
     ...binding,
     'connection-id': BINDING_DELETE_CONNECTION_ID,
     payload: {
@@ -322,9 +334,11 @@ function finalizingBindingDeleteRow() {
       deletionState: 'finalizingDelete',
     },
   };
+  return { ...withChannelStateDeleteFinalizationDueAt(value), ...value };
 }
 
 function bindingDeleteIngressObligationRow() {
+  const observationShell = ingressObservationShell('poll:binding-delete-ingress', 'message-binding-delete');
   return {
     id: 'binding-delete-ingress-obligation',
     'record-kind': 'ingress-obligation',
@@ -338,7 +352,10 @@ function bindingDeleteIngressObligationRow() {
     'updated-at': 0,
     payload: {
       occurrenceIds: ['poll:binding-delete-ingress'],
-      censusId: 'd'.repeat(43),
+      normalizedIngress: { kind: 'fullText', observation: {
+        ...observationShell, message: { ...observationShell.message, text: 'Pending ingress evidence.' },
+      } },
+      observationShell,
       target: null,
       sourceAuthority: {
         connectionAuthorityEpoch: 4,
@@ -369,7 +386,7 @@ function bindingDeleteOutwardObligation(bindingId: string, deliveryKey: string):
     endpoint,
     content: { text: 'unattempted direct-delete body' },
     deliveryKey,
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: 'suppress',
   };
 }
@@ -377,6 +394,15 @@ function bindingDeleteOutwardObligation(bindingId: string, deliveryKey: string):
 const FINALIZING_INGRESS_CENSUS_ID = 'a'.repeat(43);
 // 17 relation pairs plus connection/reservation/census forces a second 32-row page.
 const FINALIZING_INGRESS_RELATION_COUNT = 17;
+
+function ingressObservationShell(occurrenceId: string, messageId: string, replyEndpoint: ConversationEndpointIdentityV1 = endpoint) {
+  return {
+    v: 1 as const, occurrenceId, occurredAt: 0, transport: { kind: 'poll' as const }, endpoint: replyEndpoint,
+    actor: { principalId: 'principal-finalizing', kind: 'human' as const, isIntegrationSelf: false },
+    message: { id: messageId, revision: '1', addressingEvidence: 'none' as const,
+      contentProvenance: 'original' as const, providerTimestamp: 0 },
+  };
+}
 
 function finalizingIngressCensusRow(bindingIds: readonly string[]) {
   return {
@@ -412,7 +438,6 @@ function finalizingIngressCensusRow(bindingIds: readonly string[]) {
       },
       phase: 'prepared',
       connectionAuthorityEpoch: 5,
-      maximumObservationAgeMs: 60_000,
       matchedBindings: bindingIds.map((bindingId) => ({
         bindingId,
         bindingRevision: 1,
@@ -429,6 +454,7 @@ function finalizingIngressObligationRow(input: Readonly<{
 }>) {
   const terminal = input.phase === 'terminal';
   const dueAt = input.phase === 'attempting' ? 10 : null;
+  const observationShell = ingressObservationShell(`poll:finalizing:${input.ordinal}`, `message-finalizing:${input.ordinal}`);
   return {
     id: `z${String(input.ordinal).padStart(42, '0')}`,
     'record-kind': 'ingress-obligation',
@@ -442,7 +468,10 @@ function finalizingIngressObligationRow(input: Readonly<{
     'updated-at': 0,
     payload: {
       occurrenceIds: [`poll:finalizing:${input.ordinal}`],
-      censusId: FINALIZING_INGRESS_CENSUS_ID,
+      normalizedIngress: terminal ? null : { kind: 'fullText', observation: {
+        ...observationShell, message: { ...observationShell.message, text: 'Retained ingress evidence.' },
+      } },
+      observationShell,
       target: null,
       sourceAuthority: {
         connectionAuthorityEpoch: 5,
@@ -502,7 +531,7 @@ function finalizingOutwardObligation(): ConversationOutwardDeliveryObligation {
     endpoint,
     content: { text: 'unattempted retained body' },
     deliveryKey: 'channels:delivery:v1:finalizing-custody',
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: 'suppress',
   };
 }
@@ -515,9 +544,11 @@ function backgroundContext(input: Readonly<{
   logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'> & Partial<Pick<PluginInvocationContext['services']['logger'], 'info'>>;
   collection?: (definition: Readonly<{ id: string }>) => MemoryCollection | undefined;
   targetedContributions?: TargetedContributionsService;
-  watchSession?: (listener: () => void) => { dispose(): void };
+  reportAutomationReplyDelivered?: (input: Readonly<{ runId: string; handoffId: string }>) => Promise<void>;
+  watchSession?: (listener: (event?: SessionEvent) => void, sessionId: string) => { dispose(): void };
   executionRouting?: PluginMachineExecutionRoutingV1 | null;
 }>): BackgroundServiceContext {
+  input.deliveries.bindSiblingCollection(CHANNEL_STATE_COLLECTION.id, input.state);
   const collections = new Map<string, MemoryCollection>([
     [CHANNEL_STATE_COLLECTION.id, input.state],
     [CHANNEL_DELIVERIES_COLLECTION.id, input.deliveries],
@@ -532,7 +563,12 @@ function backgroundContext(input: Readonly<{
     invokedAtMs: 1_700_000_000_000,
     signal: new AbortController().signal,
     services: {
-      sessions: { get: async () => ({ watch: input.watchSession ?? (() => ({ dispose() {} })) }) },
+      sessions: { get: async (sessionId: string) => ({
+        watch: (listener: (event: SessionEvent) => void) => input.watchSession?.((event = {
+          kind: 'message', sequence: 1,
+          message: { version: 1, messageId: 'changed', sender: 'agent', parts: [{ kind: 'text', text: 'changed' }] },
+        }) => listener(event), sessionId) ?? { dispose() {} },
+      }) },
       storage: {
         account: {
           collection: input.collection ?? ((definition: Readonly<{ id: string }>) => collections.get(definition.id)),
@@ -546,6 +582,7 @@ function backgroundContext(input: Readonly<{
         executeAdmittedTargetedOperationWithExecutionOrigin: input.executeAdmittedTargetedOperationWithExecutionOrigin,
       },
       targetedContributions: input.targetedContributions ?? targetedProviderDeliveryContributions(),
+      reportAutomationReplyDelivered: input.reportAutomationReplyDelivered,
       logger: { info: vi.fn(), ...input.logger, warn: input.logger?.warn ?? vi.fn() },
     } as unknown as PluginInvocationContext['services'],
   };
@@ -562,6 +599,41 @@ async function seedProjectionState(state: MemoryCollection): Promise<void> {
     revision: 1,
     now: 0,
   }), { expectedRevision: 'absent' });
+}
+
+async function seedDiscussionProjectionState(state: MemoryCollection): Promise<void> {
+  await state.put(connectionRow(), { expectedRevision: 'absent' });
+  const binding = bindingRow();
+  const { 'session-id': _sessionId, ...row } = binding;
+  await state.put({ ...row, payload: { ...binding.payload, target: {
+    kind: 'discussion', discussionId: 'discussion-1', policy: { deliveryMode: 'repliesOnly' },
+  } } }, { expectedRevision: 'absent' });
+  await state.put(createConversationDiscussionProjectionFrontierRow({ bindingId: 'binding-1',
+    targetDiscussionId: 'discussion-1', lastScannedSeq: 1, now: 0 }), { expectedRevision: 'absent' });
+  const obligationId = 'a'.repeat(43);
+  await state.put({ id: obligationId, 'record-kind': 'ingress-obligation', v: 1,
+    'created-at': 0, 'updated-at': 0, attention: false,
+    'connection-id': 'connection-1', 'binding-id': 'binding-1', terminal: true,
+    payload: { occurrenceIds: ['discussion-origin'], normalizedIngress: null, eventCandidate: null,
+      observationShell: { v: 1, occurrenceId: 'discussion-origin', occurredAt: 0, transport: { kind: 'poll' }, endpoint,
+        actor: { principalId: 'principal-1', kind: 'human', isIntegrationSelf: false },
+        message: { id: 'external-message-1', providerTimestamp: 0, addressingEvidence: 'none', contentProvenance: 'original' } },
+      target: { kind: 'discussion', discussionId: 'discussion-1', localId: `channels:9:binding-1:${obligationId}`, providerPluginId: 'example.channel.provider' },
+      sourceAuthority: { connectionAuthorityEpoch: 4 }, lifecycle: { phase: 'terminal', attemptCount: 1, dueAt: null },
+      disposition: 'admitted', nonAdmission: null } }, { expectedRevision: 'absent' });
+
+}
+
+type DiscussionMessage = PluginActionResultById['discussion.read']['messages'][number];
+function discussionMessage(id: string, seq: number, text: string, options: Readonly<{
+  localId?: string; replyTo?: string;
+}> = {}): DiscussionMessage {
+  return { id, discussionId: 'discussion-1', seq, localId: options.localId ?? null,
+    authorAccountId: 'human-1', accountActor: null, producerV1: null, mentionedAccountIds: [], createdAt: seq,
+    messageRef: { kind: 'discussion', discussion: { serverId: 'srv_account_one', discussionId: 'discussion-1' }, messageId: id },
+    content: { v: 1, parts: [{ t: 'text', text }] },
+    ...(options.replyTo === undefined ? {} : { replyTarget: { kind: 'message', messageId: options.replyTo } }),
+  };
 }
 
 async function seedFinalizingIngressRelations(input: Readonly<{
@@ -621,7 +693,7 @@ function outwardObligation(): Extract<ConversationOutwardDeliveryObligation, Rea
     endpoint,
     content: { text: 'retained body' },
     deliveryKey: 'channels:delivery:v1:stale-custody',
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: 'suppress',
   };
 }
@@ -663,12 +735,187 @@ function permissionWaitOutwardObligation(): ConversationOutwardDeliveryObligatio
 }
 
 describe('Channels outward-delivery supervisor', () => {
+  it.each([false, true, undefined])('gates empty-turn continuation on exact tool evidence (%s)', async toolsRan => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const threadEndpoint = { kind: 'thread', audience: 'shared', id: 'thread-1', parentId: endpoint.id } as const;
+    const retained = finalizingIngressObligationRow({ bindingId: 'binding-1', ordinal: 1, phase: 'terminal' });
+    await state.put({ ...retained, 'connection-id': 'connection-1', payload: { ...retained.payload,
+      normalizedIngress: null, observationShell: ingressObservationShell('poll:finalizing:1', 'M1', threadEndpoint),
+      sourceAuthority: { ...retained.payload.sourceAuthority, connectionAuthorityEpoch: 4 },
+      disposition: 'admitted', sessionInput: { sessionId: 'session-1', localId: 'L1', projectedReplySeq: null },
+    } }, { expectedRevision: 'absent' });
+    const execute = vi.fn(async (action: string, args: { cursor?: string }) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (args.cursor === '1' && toolsRan === false) {
+        return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 2,
+          nextCursor: '2', hasMore: false, items: [{
+            kind: 'userText', sessionId: 'session-1', seq: 2, itemId: 'user-2', localId: 'retry-input', text: 'Continuation',
+            origin: { v: 1, producer: 'pluginSession', actor: 'collaborator', sourceAuthority: {
+              mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '4:7',
+            } }, completedWithoutReply: { turnId: 'retry-turn', toolsRan: false },
+          }] };
+      }
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 1,
+        nextCursor: '1', hasMore: false, items: args.cursor === '1' ? [] : [{
+          kind: 'userText', sessionId: 'session-1', seq: 1, itemId: 'user-1', localId: 'L1', text: 'Original question',
+          origin: { v: 1, producer: 'pluginSession', actor: 'collaborator',
+            sourceAuthority: { mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '4:7' } },
+          ...(toolsRan === undefined ? {} : { completedWithoutReply: { turnId: 'empty-turn', toolsRan } }),
+        }] };
+    });
+    const send = vi.fn(async (_request: unknown) => ({ status: 'accepted', localId: 'retry-input' }));
+    const base = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+    const context = { ...base, services: { ...base.services,
+      sessions: { get: async () => ({ send }) } as unknown as PluginServices['sessions'],
+    } };
+    await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
+    if (toolsRan === false) {
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        idempotencyKey: expect.any(String),
+        source: expect.objectContaining({ requestedPermissionCeiling: 'read-only', remoteApprovalMaxScope: 'off',
+          recovery: { kind: 'emptyReply', turnId: 'empty-turn', originalLocalId: 'L1' } }),
+      }), expect.anything());
+      const aliased = [...state.rows.values()].find(row => row.rowId === retained.id);
+      expect(aliased?.value.payload).toMatchObject({ sessionInput: { localId: 'L1', emptyReplyLocalId: 'retry-input' } });
+    } else {
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('composes accepted input, long work, approval wait, completion, failure-idle and stop into content-free native status', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    let changed: (event?: SessionEvent) => void = () => {};
+    let permission = false;
+    let fastReply = false;
+    let finishFastReply = () => {};
+    const fastReplyFinished = new Promise<void>(resolve => { finishFastReply = resolve; });
+    const inputOrigin = { v: 1, producer: 'pluginSession', actor: 'collaborator', sourceAuthority: {
+      mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1',
+    } } as const;
+    const statuses: Array<{ status: string; providerMessageId?: string }> = [];
+    const logger = { warn: vi.fn() };
+    const execute = vi.fn(async (action: string, request: { cursor?: string }) => {
+      if (action === 'session.permission.remote.pending.list') return {
+        requests: permission ? [pendingPermissionRequest({ requestId: 'request', turnId: 'turn', createdAtMs: 1, allowedScopes: ['request'] })] : [],
+        truncated: false, nextCursor: null,
+      };
+      if (fastReply) return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 3,
+        nextCursor: '3', hasMore: false, items: request.cursor === '3' ? [] : [
+          { kind: 'userText', sessionId: 'session-1', seq: 2, itemId: 'fast-input', localId: 'fast-input', text: 'PRIVATE /secret/path', origin: inputOrigin },
+          { kind: 'assistantText', sessionId: 'session-1', seq: 3, itemId: 'fast-reply', turnId: 'fast-turn',
+            final: 'completed', text: 'PRIVATE answer', consumedInputs: [{ localId: 'fast-input', origin: inputOrigin }] },
+        ] };
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 1,
+        nextCursor: '1', hasMore: false, items: request.cursor === '1' ? [] : [{
+          kind: 'userText', sessionId: 'session-1', seq: 1, itemId: 'accepted', localId: 'input', text: 'PRIVATE /secret/path',
+          origin: inputOrigin,
+        }] };
+    });
+    const native = vi.fn(async (operation: { identity: { role: string } }, request: { status?: string; providerMessageId?: string }) => {
+      if (operation.identity.role === 'sessionStatus' && request.status) statuses.push({ status: request.status,
+        ...(request.providerMessageId === undefined ? {} : { providerMessageId: request.providerMessageId }) });
+      if (fastReply && request.status === 'idle') finishFastReply();
+      return { result: { kind: 'delivered', providerMessageIds: ['status-message'] }, executionOrigin: providerTransportOrigin };
+    });
+    const context = { ...backgroundContext({ state, deliveries, execute, logger,
+      executeAdmittedTargetedOperationWithExecutionOrigin: native,
+      targetedContributions: targetedProviderDeliveryContributions(true),
+      watchSession: listener => { changed = listener; return { dispose() {} }; },
+    }), signal: generation.signal };
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    const activity = async (status: 'active' | 'idle' | 'stopped') => {
+      changed({ kind: 'activity', sequence: 1, activity: { state: status, observedAtMs: Date.now() } });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await activity('idle');
+      expect(statuses.map(item => item.status)).toEqual(['received']);
+      await activity('active');
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(statuses.map(item => item.status)).toEqual(['received', 'working']);
+      permission = true; changed(); await vi.advanceTimersByTimeAsync(0);
+      expect(statuses.at(-1)?.status).toBe('waitingForApproval');
+      permission = false; changed(); await vi.advanceTimersByTimeAsync(0);
+      await activity('idle');
+      await activity('active'); await activity('idle');
+      await activity('active'); await activity('stopped');
+      expect(statuses.map(item => item.status)).toEqual(['received', 'working', 'waitingForApproval',
+        'working', 'idle', 'working', 'idle', 'working', 'idle']);
+      fastReply = true; changed(); await vi.advanceTimersByTimeAsync(0);
+      await fastReplyFinished;
+      expect(statuses.slice(-2).map(item => item.status), JSON.stringify(logger.warn.mock.calls)).toEqual(['received', 'idle']);
+      expect(statuses.slice(1).every(item => item.providerMessageId === 'status-message')).toBe(true);
+      const statusRequests = native.mock.calls.filter(([operation]) => operation.identity.role === 'sessionStatus').map(([, request]) => request);
+      expect(JSON.stringify(statusRequests)).not.toContain('PRIVATE');
+      expect(JSON.stringify(statusRequests)).not.toContain('/secret/path');
+    } finally {
+      generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers();
+    }
+  });
+  it.each(['channel-state', 'channel-deliveries'] as const)(
+    'settles collection_update_required for %s without later reads, writes or warning loops', async collectionId => {
+      vi.useFakeTimers();
+      const generation = new AbortController();
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await seedProjectionState(state);
+      const blocked = collectionId === 'channel-state' ? state : deliveries;
+      const reads = vi.spyOn(blocked, 'query').mockRejectedValue(new PluginError({
+        code: 'collection_update_required', retryable: false, message: 'private transport detail',
+      }));
+      const otherReads = vi.spyOn(collectionId === 'channel-state' ? deliveries : state, 'query');
+      const writes = [vi.spyOn(state, 'put'), vi.spyOn(state, 'batch'),
+        vi.spyOn(deliveries, 'put'), vi.spyOn(deliveries, 'batch')];
+      const logger = { warn: vi.fn() };
+      const execute = vi.fn(async () => emptyPendingPermissionPage());
+      const supervisor = createConversationOutwardDeliverySupervisor();
+      const context = { ...backgroundContext({ state, deliveries, logger, execute,
+        executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
+      const running = supervisor.run(context);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reads).toHaveBeenCalledTimes(1);
+        const initialOtherReads = otherReads.mock.calls.length;
+        for (let pass = 0; pass < 100; pass += 1) {
+          state.resetObservation(); deliveries.resetObservation();
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(otherReads).toHaveBeenCalledTimes(initialOtherReads);
+        for (const write of writes) expect(write).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(logger.warn.mock.calls).toEqual([['[Channels] Account Collection requires an update', {
+          kind: 'updateRequired', code: 'collection_update_required', collectionId,
+          retryable: false, recovery: 'updateHappierOnThisMachine',
+        }]]);
+        await running;
+        await supervisor.run(context);
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+      } finally {
+        generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers();
+      }
+    },
+  );
+
   it('leaves a final unclaimed when the connection moves during the transcript read', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
+    const read = vi.spyOn(state, 'get');
+    let bindingReadsBeforeTranscript = 0;
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      bindingReadsBeforeTranscript = read.mock.calls.filter(([id]) => id === 'binding-1').length;
       const connection = connectionRow();
       await state.put({ ...connection, payload: { ...connection.payload, authorityEpoch: 5,
         transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId: 'replacement-machine' },
@@ -680,10 +927,58 @@ describe('Channels outward-delivery supervisor', () => {
     const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['wrong-runtime'] }, executionOrigin: providerTransportOrigin }));
     await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
+    // Full discovery passes the queried binding row to permission mediation and transcript admission without an extra state.get.
+    expect(bindingReadsBeforeTranscript).toBe(0);
     expect(deliveries.rows.size).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
     expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 0 });
   });
+  it.each(['relink', 'presentation edit'] as const)('admits a captured Session page only from its original frontier after %s during the transcript read', async change => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    let changed = false;
+    const execute = vi.fn(async (action: string, input: unknown) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (!changed) {
+        changed = true;
+        if (change === 'relink') {
+          await deleteConversationBindingForInvocation({ bindingId: 'binding-1', expectedRevision: 1 }, context as never);
+          await finalizeConversationConnectionDeletesForInvocation(context);
+          const binding = state.rows.get('binding-1');
+          const frontierId = createConversationSessionProjectionFrontierRowId('binding-1');
+          const frontier = state.rows.get(frontierId);
+          if (binding?.deleted !== true || frontier?.deleted !== true) throw new Error('Expected finalized binding artifacts.');
+          // Data retains both tombstone revisions when the same binding is reattached.
+          await state.batch([
+            { kind: 'put', expectedRevision: binding.revision, value: {
+              ...bindingRow(), payload: { ...bindingRow().payload, authorityEpoch: 1 },
+            } },
+            { kind: 'put', expectedRevision: frontier.revision, value: createConversationSessionProjectionFrontierRow({
+              bindingId: 'binding-1', targetSessionId: 'session-1', transcriptCursor: '1', lastScannedSeq: 1, revision: 1, now: 100,
+            }) },
+          ]);
+        } else {
+          await state.put({ ...bindingRow(), payload: { ...bindingRow().payload, linkPreviewPolicy: 'providerDefault' } }, { expectedRevision: 1 });
+        }
+      }
+      const caughtUp = isChannelStateJsonRecord(input) && input.cursor === '1';
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 1, nextCursor: '1', hasMore: false,
+        items: caughtUp ? [] : [{ kind: 'assistantText', sessionId: 'session-1', seq: 1, itemId: 'captured-before-change', turnId: 'turn-1',
+          final: 'completed', text: 'Captured before binding change', consumedInputs: [] }] };
+    });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['captured-page'] }, executionOrigin: providerTransportOrigin }));
+    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    expect(deliver).toHaveBeenCalledTimes(change === 'relink' ? 0 : 1);
+    expect(deliveries.rows.size).toBe(change === 'relink' ? 0 : 1);
+    // A harmless edit may lose the progress CAS; its next wake rejoins custody
+    // and advances the preserved frontier without another provider delivery.
+    await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
+    expect(deliver).toHaveBeenCalledTimes(change === 'relink' ? 0 : 1);
+    expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 1 });
+  });
+
   it('refuses foreign manual resolution and terminal retention without mutating custody', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
@@ -703,14 +998,23 @@ describe('Channels outward-delivery supervisor', () => {
     expect([...deliveries.rows]).toEqual(before);
     const placed = backgroundContext({ state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
     await expect(resolveConversationDeliveryForInvocation(request, placed)).resolves.toMatchObject({ kind: 'resolved' });
+    const sibling = await store.ensure(retireableControlOutwardObligation('same-connection-retention'));
+    if (sibling.kind !== 'created') throw new Error('Expected sibling custody');
+    await store.compareAndSwap({ custodyId: sibling.record.custodyId, expectedRevision: sibling.record.revision,
+      custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['sibling-receipt'] } });
     const settled = structuredClone([...deliveries.rows]);
     const expiry = Date.now() + 30 * 24 * 60 * 60 * 1_000;
+    const connectionReads = vi.spyOn(state, 'get');
     await runConversationOutwardDeliveryCycle({ context: foreign, now: () => expiry });
     expect([...deliveries.rows]).toEqual(settled);
+    expect(connectionReads.mock.calls.filter(([id]) => id === 'connection-1')).toHaveLength(1);
+    connectionReads.mockClear();
     await runConversationOutwardDeliveryCycle({ context: placed, now: () => expiry });
+    expect(connectionReads.mock.calls.filter(([id]) => id === 'connection-1')).toHaveLength(1);
     expect(await deliveries.get(created.record.custodyId)).toBeNull();
+    expect(await deliveries.get(sibling.record.custodyId)).toBeNull();
   });
-  it('routes an external plugin final through the public host stamp and real Channels journey exactly once', async () => {
+  it.each(['final', 'permission'] as const)('routes an external plugin %s through the public host stamp and real Channels journey exactly once', async output => {
     const pluginId = 'acme.installed.conversation';
     const origin = { serverIdentityId: 'srv_plugin_testkit', materializationRef: {
       pluginId, machineId: 'external-machine', materializationId: 'installed-external-provider',
@@ -732,19 +1036,27 @@ describe('Channels outward-delivery supervisor', () => {
     } }) } } } });
     const provider = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
       resolveCurrentPluginMaterializationRef: () => origin.materializationRef,
-      services: { http: { request: send, async openWebSocket() { throw new Error('No socket'); } } } });
+      services: { http: createPluginHttpFixture({ request: send, async openWebSocket() { throw new Error('No socket'); } }) } });
     const connection = createCurrentConversationConnectionFixture({ connectionId: 'connection-1', authority: {
       ...deliveryConnectionAuthority({ providerConnectionKey: 'external-connection', providerConfig: { account: 'external' },
         routingIdentityKey: 'a'.repeat(43), integrationPrincipal: { id: 'external-principal' }, authorityEpoch: 4 }),
       providerPluginId: pluginId, providerContributionSelection: { contributionId: 'external' }, transportOrigin: origin,
     } });
     const actions = { execute: async (action: string) => action === 'session.permission.remote.pending.list'
-      ? emptyPendingPermissionPage() : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+      ? output === 'permission'
+        ? { requests: [pendingPermissionRequest({ requestId: 'external-request', turnId: 'external-turn',
+          createdAtMs: 100, allowedScopes: ['request'] })], truncated: false, nextCursor: null }
+        : emptyPendingPermissionPage()
+      : output === 'permission'
+        ? { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+          scannedThroughSeq: 0, hasMore: true, items: [] }
+        : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
         scannedThroughSeq: 1, nextCursor: '1', hasMore: false, items: [{ kind: 'assistantText', sessionId: 'session-1', seq: 1,
           itemId: 'external-final', turnId: 'external-turn', final: 'completed', text: 'Final answer', consumedInputs: [] }] },
     } as unknown as PluginServices['actions'];
     const sessions = { get: async () => ({ watch: () => ({ dispose() {} }) }) } as unknown as PluginServices['sessions'];
-    const common = { provider, connection, binding: bindingRow(), actions, sessions, resolveCurrentProviderExecutionOrigin: () => origin };
+    const common = { provider, connection, binding: output === 'permission' ? approvalBindingRow() : bindingRow(),
+      actions, sessions, resolveCurrentProviderExecutionOrigin: () => origin };
     const placed = await createChannelsJourneyFixture(common);
     const foreign = await createChannelsJourneyFixture({ ...common, state: placed.state, deliveries: placed.deliveries,
       resolveCurrentPluginMaterializationRef: () => ({ pluginId: 'happier.channels', machineId: 'foreign-machine', materializationId: 'foreign-core' }) });
@@ -757,6 +1069,7 @@ describe('Channels outward-delivery supervisor', () => {
       expect(placed.deliveries.rows.size).toBe(0);
       expect(send).not.toHaveBeenCalled();
       await placed.outward();
+      expect(send).toHaveBeenCalledOnce();
       await foreign.outward();
       await placed.outward();
       expect(send).toHaveBeenCalledOnce();
@@ -775,7 +1088,7 @@ describe('Channels outward-delivery supervisor', () => {
     }, deliveryKey: 'stale-attempt' });
     if (ready.kind !== 'created' || attempting.kind !== 'created') throw new Error('Expected retained custody');
     const started = await store.compareAndSwap({ custodyId: attempting.record.custodyId, expectedRevision: attempting.record.revision,
-      custody: { ...attempting.record.custody, state: 'attempting', attemptCount: 1, attemptId: 'original-attempt', startedAt: 1 } });
+      custody: { ...attempting.record.custody, state: 'attempting', attemptCount: 1, attemptId: 'original-attempt' } });
     expect(started.kind).toBe('updated');
     const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
       ? emptyPendingPermissionPage() : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
@@ -844,7 +1157,7 @@ describe('Channels outward-delivery supervisor', () => {
     expect(paused.nextWakeAt).toBeUndefined();
     expect(deliver).not.toHaveBeenCalled();
     expect(deliveries.rows.size).toBe(1);
-    expect(deliveries.rows.get(queued.record.custodyId)?.value.payload).toMatchObject({ state: 'suppressed' });
+    expect(deliveries.rows.get(queued.record.custodyId)?.value.payload).toMatchObject({ state: 'notSent', reason: 'policySuppressed' });
     expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 0 });
     // Stop did not change the child or its frontier. A later enable uses the same normal path.
     await state.put(parent, { expectedRevision: 2 });
@@ -856,7 +1169,8 @@ describe('Channels outward-delivery supervisor', () => {
   it.each(['binding', 'connection'] as const)('clears only completed start routing intent during %s deletion', async (scope) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
-    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const connection = await state.put(connectionRow(), { expectedRevision: 'absent' });
+    deliveries.bindSiblingCollection(CHANNEL_STATE_COLLECTION.id, state);
     const signal = new AbortController().signal;
     const store = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never, deliveriesCollection: deliveries as never, signal, now: () => 1,
@@ -873,9 +1187,9 @@ describe('Channels outward-delivery supervisor', () => {
     if (updated.kind !== 'updated') throw new Error('Expected delivered custody');
     const settle = () => scope === 'binding'
       ? settleConversationOutwardDeliveriesForBindingDeletion({ stateCollection: state as never, deliveriesCollection: deliveries as never,
-        connectionId: 'connection-1', bindingId: 'binding-1', signal, now: () => 2 })
+        connectionId: 'connection-1', bindingId: 'binding-1', connectionRevision: connection.revision, signal, now: () => 2 })
       : settleConversationOutwardDeliveriesForConnectionDeletion({ stateCollection: state as never, deliveriesCollection: deliveries as never,
-        connectionId: 'connection-1', signal, now: () => 2 });
+        connectionId: 'connection-1', connectionRevision: connection.revision, signal, now: () => 2 });
     await settle();
     await expect(settle()).resolves.toEqual({ kind: 'settled' });
     expect(deliveries.rows.get(created.record.custodyId)?.value).toMatchObject({ terminal: true, payload: {
@@ -950,34 +1264,22 @@ describe('Channels outward-delivery supervisor', () => {
     expect(await startConversationForInvocation(request, context)).toEqual(accepted);
     expect(deliver).toHaveBeenCalledOnce();
   });
-  it('delivers M1 and M2 replies with their exact retained input relation across a retry and a new supervisor cycle', async () => {
+  it.each([false, true])('delivers M1 and M2 replies on their retained thread across retry (parent binding: %s)', async parentBound => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
-    const threadEndpoint = { kind: 'thread', audience: 'shared', id: 'thread-1' } as const;
+    const threadEndpoint = { kind: 'thread', audience: parentBound ? endpoint.audience : 'shared', id: 'thread-1', parentId: endpoint.id } as const;
     const retainedBinding = bindingRow();
-    await state.put({ ...retainedBinding, payload: { ...retainedBinding.payload, endpoint: threadEndpoint } }, { expectedRevision: 1 });
+    if (!parentBound) await state.put({ ...retainedBinding, payload: { ...retainedBinding.payload, endpoint: threadEndpoint } }, { expectedRevision: 1 });
     for (const ordinal of [1, 2]) {
-      const censusId = String(ordinal).repeat(43);
-      await state.put({
-        ...finalizingIngressCensusRow([]), id: censusId, 'connection-id': 'connection-1',
-        attention: false,
-        payload: {
-          ...finalizingIngressCensusRow([]).payload, conflict: null, compacted: null,
-          normalizedIngress: { kind: 'fullText', observation: {
-            ...finalizingIngressCensusRow([]).payload.normalizedIngress.observation,
-            endpoint: threadEndpoint, message: {
-              ...finalizingIngressCensusRow([]).payload.normalizedIngress.observation.message, id: `M${ordinal}`,
-            },
-          } },
-        },
-      }, { expectedRevision: 'absent' });
       await state.put({
         ...finalizingIngressObligationRow({ bindingId: 'binding-1', ordinal, phase: 'terminal' }),
         'connection-id': 'connection-1',
         payload: {
           ...finalizingIngressObligationRow({ bindingId: 'binding-1', ordinal, phase: 'terminal' }).payload,
-          censusId, disposition: 'admitted',
+          normalizedIngress: null,
+          observationShell: ingressObservationShell(`poll:finalizing:${ordinal}`, `M${ordinal}`, threadEndpoint),
+          disposition: 'admitted',
           sessionInput: { sessionId: 'session-1', localId: `L${ordinal}`, projectedReplySeq: null },
         },
       }, { expectedRevision: 'absent' });
@@ -1013,6 +1315,7 @@ describe('Channels outward-delivery supervisor', () => {
       ['Answer 2', { replyToMessageId: 'M2', threadId: 'thread-1' }],
       ['Answer 3', undefined],
     ]);
+    expect(deliver.mock.calls.slice(0, 3).map(([, input]) => input.endpoint)).toEqual([threadEndpoint, threadEndpoint, threadEndpoint]);
     const persisted = [...deliveries.rows.values()].map(row => row.value.payload);
     expect(persisted).toEqual(expect.arrayContaining([
       expect.objectContaining({ replyContext: { replyToMessageId: 'M1', threadId: 'thread-1' } }),
@@ -1071,7 +1374,7 @@ describe('Channels outward-delivery supervisor', () => {
       await supervisor.dispose();
       vi.useRealTimers();
     }
-    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(dispose).toHaveBeenCalledTimes(listeners.length);
   });
 
   it('wakes retained work at the next deadline without an intervening periodic cycle', async () => {
@@ -1128,36 +1431,31 @@ describe('Channels outward-delivery supervisor', () => {
     }
   });
 
-  it('parks non-retryable owner unavailability without dropping custody and resumes on Session or binding change', async () => {
+  it('retains an unreachable Session permission and delivers the same request on its ordinary Session change', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const generation = new AbortController();
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
+    await state.put(approvalBindingRow(), { expectedRevision: 1 });
     let sessionChanged: (() => void) | undefined;
-    let bindingChanged: (() => void) | undefined;
-    let deliveryChanged: (() => void) | undefined;
-    Object.assign(state, { watch: (_query: unknown, listener: () => void) => {
-      bindingChanged = listener; return { dispose() {} };
-    } });
-    Object.assign(deliveries, { watch: (_query: unknown, listener: () => void) => {
-      deliveryChanged = listener; return { dispose() {} };
-    } });
     let available = false;
-    let retryable = false;
     const permissionReads: number[] = [];
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') {
         permissionReads.push(Date.now());
-        if (!available) throw new PluginError({ code: 'ownerMachineUnavailable', message: 'Owner unavailable', retryable });
-        return emptyPendingPermissionPage();
+        if (!available) throw new PluginError({ code: 'ownerMachineUnavailable', message: 'Owner unavailable', retryable: false });
+        return { requests: [pendingPermissionRequest({ requestId: 'permission-request-1', turnId: 'turn-1',
+          createdAtMs: 1, allowedScopes: ['request'] })], truncated: false, nextCursor: null };
       }
       return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
         scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] };
     });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['notification-2'] },
+      executionOrigin: providerTransportOrigin }));
     const context = { ...backgroundContext({ state, deliveries, execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
       watchSession: listener => { sessionChanged = listener; return { dispose() {} }; },
     }), signal: generation.signal };
     const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
@@ -1168,29 +1466,255 @@ describe('Channels outward-delivery supervisor', () => {
     const running = supervisor.run(context);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(permissionReads).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(permissionReads).toHaveLength(1);
-      expect(deliveries.rows.get(retained.record.custodyId)?.value.payload).toMatchObject({ state: 'ready', attemptCount: 0 });
-      // Another delivery's activity cannot change this Session's owner.
-      deliveryChanged?.(); await vi.advanceTimersByTimeAsync(0);
-      expect(permissionReads).toHaveLength(1);
-      sessionChanged?.(); await vi.advanceTimersByTimeAsync(0);
-      expect(permissionReads).toHaveLength(2);
-      available = true;
-      bindingChanged?.(); await vi.advanceTimersByTimeAsync(0);
-      expect(permissionReads).toHaveLength(3);
-      // The successful complete negative read, not the prior failure, permits
-      // suppression of this never-attempted permission wait.
       await vi.waitFor(() => expect(deliveries.rows.get(retained.record.custodyId)?.value.payload)
-        .toMatchObject({ state: 'suppressed' }), { interval: 0 });
-      available = false;
-      retryable = true;
-      bindingChanged?.(); await vi.advanceTimersByTimeAsync(0);
-      expect(permissionReads).toHaveLength(4);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(permissionReads).toHaveLength(5);
+        .toMatchObject({ state: 'ready' }), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      const settledReads = permissionReads.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(permissionReads).toHaveLength(settledReads);
+      expect(deliver).not.toHaveBeenCalled();
+      available = true;
+      sessionChanged?.(); await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect([...deliveries.rows.values()].some(row => isChannelStateJsonRecord(row.value.payload)
+        && row.value.payload.state === 'delivered'
+        && isChannelStateJsonRecord(row.value.payload.source)
+        && row.value.payload.source.requestId === 'permission-request-1')).toBe(true), { interval: 0 });
+      expect(deliver).toHaveBeenCalledTimes(1);
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
+  });
+
+  it('leaves empty unavailable Sessions idle without per-binding availability watches', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    for (let index = 1; index <= 54; index += 1) {
+      const binding = bindingRow();
+      await state.put({ ...binding, id: `binding-${index}`, 'binding-id': `binding-${index}`, 'session-id': `session-${index}`,
+        payload: { ...binding.payload, target: { ...sessionTarget, sessionId: `session-${index}` } },
+      }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId: `binding-${index}`, targetSessionId: `session-${index}`,
+        transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0,
+      }), { expectedRevision: 'absent' });
+    }
+    const changed = new Map<string, () => void>();
+    const permissionReads: string[] = [];
+    const execute = vi.fn(async (action: string, input: { sessionId: string }) => {
+      if (action === 'session.permission.remote.pending.list') {
+        permissionReads.push(input.sessionId);
+        throw new PluginError({ code: 'ownerMachineUnavailable', message: 'Owner unavailable', retryable: false });
+      }
+      return { ok: true, projection: 'externalShareableV1', sessionId: input.sessionId,
+        scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] };
+    });
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      watchSession: (listener, sessionId) => {
+        changed.set(sessionId, listener);
+        return { dispose() { changed.delete(sessionId); } };
+      },
+    }), signal: generation.signal };
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(permissionReads).toHaveLength(54);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(permissionReads).toHaveLength(54);
+      await state.put({ id: 'checkpoint-1', 'record-kind': 'checkpoint', v: 1, 'connection-id': 'connection-1',
+        'created-at': 0, 'updated-at': 1, payload: { authorityEpoch: 1, opaqueToken: { offset: 1 },
+          lastOccurrenceId: null, revision: 1, nextPollNotBeforeMs: null } }, { expectedRevision: 'absent' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(permissionReads).toHaveLength(54);
+      changed.get('session-1')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(permissionReads.slice(54)).toEqual(['session-1']);
+      state.resetObservation();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(permissionReads).toHaveLength(109);
+    } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
+    expect(changed.size).toBe(0);
+  });
+
+  it('TRI02 scopes Session facts and delivery hints without re-traversing unaffected bindings', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    // Match the existing 54-Session unavailable-owner fixture above.
+    for (let index = 1; index <= 54; index += 1) {
+      const binding = approvalBindingRow();
+      await state.put({ ...binding, id: `binding-${index}`, 'binding-id': `binding-${index}`, 'session-id': `session-${index}`,
+        payload: { ...binding.payload, target: { ...binding.payload.target, sessionId: `session-${index}` } },
+      }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId: `binding-${index}`, targetSessionId: `session-${index}`,
+        transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0,
+      }), { expectedRevision: 'absent' });
+    }
+    const listeners = new Map<string, (event?: SessionEvent) => void>();
+    let answer = false;
+    let permission = false;
+    let publicationHeld = false;
+    const execute = vi.fn(async (action: string, input: { sessionId: string; cursor?: string | null }) => {
+      if (action === 'session.permission.remote.pending.list') return {
+        requests: permission && input.sessionId === 'session-2'
+          ? [pendingPermissionRequest({ requestId: 'scoped-permission', turnId: 'turn-2', createdAtMs: 1, allowedScopes: ['request'] })]
+          : [], truncated: false, nextCursor: null,
+      };
+      if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
+      const hasAnswer = answer && input.sessionId === 'session-1';
+      return { ok: true, projection: 'externalShareableV1', sessionId: input.sessionId,
+        scannedThroughSeq: hasAnswer ? 1 : 0, nextCursor: hasAnswer ? '1' : '0',
+        hasMore: publicationHeld && input.sessionId === 'session-3',
+        items: hasAnswer && input.cursor !== '1' ? [{ kind: 'assistantText', sessionId: input.sessionId,
+          seq: 1, itemId: 'scoped-answer', turnId: 'turn-1', final: 'completed', text: 'Scoped answer', consumedInputs: [] }] : [],
+      };
+    });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['scoped-receipt'] },
+      executionOrigin: providerTransportOrigin }));
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: (listener, sessionId) => {
+        listeners.set(sessionId, listener);
+        return { dispose() { listeners.delete(sessionId); } };
+      },
+    }), signal: generation.signal };
+    const reads = vi.spyOn(state, 'get');
+    const readPage = state.query.bind(state);
+    const queries = vi.spyOn(state, 'query');
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: context.services });
+    const runner = activation.registration('backgroundServices', 'outward-delivery-supervisor');
+    if (!runner) throw new Error('Expected registered outward supervisor');
+    const running = runner(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(54);
+      execute.mockClear(); reads.mockClear(); queries.mockClear();
+      for (const listener of listeners.values()) listener({
+        kind: 'activity', sequence: 1, activity: { state: 'active', observedAtMs: Date.now() },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(execute).not.toHaveBeenCalled();
+      expect.soft(reads).not.toHaveBeenCalled();
+      expect.soft(queries).not.toHaveBeenCalled();
+      execute.mockClear(); reads.mockClear(); queries.mockClear();
+
+      answer = true;
+      listeners.get('session-1')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(execute.mock.calls.map(([action, input]) => [action, input.sessionId])).toEqual([
+        ['session.permission.remote.pending.list', 'session-1'], ['session.transcript.get', 'session-1'],
+      ]);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect.soft(reads.mock.calls.filter(([id]) => /^binding-/.test(id)).every(([id]) => id === 'binding-1')).toBe(true);
+      expect(listeners.size).toBe(54);
+
+      execute.mockClear(); reads.mockClear();
+      permission = true;
+      listeners.get('session-2')?.({ kind: 'changed', sequence: 1, summary: {
+        id: 'session-2', state: 'active', runtimeAvailability: { status: 'available' },
+        storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: Date.now(),
+      } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(2), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(execute.mock.calls.map(([action, input]) => [action, input.sessionId])).toEqual([
+        ['session.permission.remote.pending.list', 'session-2'], ['session.transcript.get', 'session-2'],
+      ]);
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect.soft(reads.mock.calls.filter(([id]) => /^binding-/.test(id)).every(([id]) => id === 'binding-2')).toBe(true);
+
+      execute.mockClear(); reads.mockClear();
+      // A foreign producer adds real ready custody through the same Collection
+      // whose own settlement writes wake the supervisor. Neither may be dropped.
+      const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+        deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
+      const external = await store.ensure({ ...outwardObligation(), deliveryKey: 'external-scoped-delivery',
+        source: { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: 'external-scoped' } });
+      if (external.kind !== 'created') throw new Error('Expected external ready custody');
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(3), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliver).toHaveBeenCalledTimes(3);
+      expect(deliveries.rows.get(external.record.custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+      expect(execute).not.toHaveBeenCalled();
+      expect(reads.mock.calls.filter(([id]) => /^binding-/.test(id)).every(([id]) => id === 'binding-1')).toBe(true);
+      const settledReads = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toHaveBeenCalledTimes(settledReads);
+
+      // A publication deadline carries the same binding demand, even when an
+      // intervening delivery hint makes a separate durable-work pass.
+      execute.mockClear(); reads.mockClear();
+      publicationHeld = true;
+      listeners.get('session-3')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      deliveries.resetObservation();
+      await vi.advanceTimersByTimeAsync(0);
+      publicationHeld = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(execute.mock.calls.map(([action, input]) => [action, input.sessionId])).toEqual([
+        ['session.permission.remote.pending.list', 'session-3'], ['session.transcript.get', 'session-3'],
+        ['session.permission.remote.pending.list', 'session-3'], ['session.transcript.get', 'session-3'],
+      ]);
+      expect(reads.mock.calls.filter(([id]) => /^binding-/.test(id)).every(([id]) => id === 'binding-3')).toBe(true);
+
+      execute.mockClear(); reads.mockClear();
+      const input = finalizingIngressObligationRow({ bindingId: 'binding-4', ordinal: 4, phase: 'terminal' });
+      await state.put(withChannelStateSessionIdentity({ ...input, 'connection-id': 'connection-1',
+        payload: { ...input.payload, disposition: 'admitted',
+          sessionInput: { sessionId: 'session-4', localId: 'scoped-input', projectedReplySeq: null } },
+      }, { kind: 'session', sessionId: 'session-4' }), { expectedRevision: 'absent' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute.mock.calls.map(([action, input]) => [action, input.sessionId])).toEqual([
+        ['session.permission.remote.pending.list', 'session-4'], ['session.transcript.get', 'session-4'],
+      ]);
+      expect(reads.mock.calls.filter(([id]) => /^binding-/.test(id)).every(([id]) => id === 'binding-4')).toBe(true);
+
+      // A failed structural discovery must retain watches and retry discovery;
+      // retargeting then removes the old Session's subscription membership.
+      const oldListener = listeners.get('session-4');
+      let failDiscovery = true;
+      queries.mockImplementation(async request => {
+        if (failDiscovery && request.index === CHANNEL_STATE_INDEX_ID.byKind && request.prefix?.[0] === 'binding') {
+          failDiscovery = false;
+          throw new Error('Binding discovery temporarily unavailable');
+        }
+        return readPage(request);
+      });
+      const rebound = approvalBindingRow();
+      await state.put({ ...rebound, id: 'binding-4', 'binding-id': 'binding-4', 'session-id': 'session-55',
+        payload: { ...rebound.payload, target: { ...rebound.payload.target, sessionId: 'session-55' } },
+      }, { expectedRevision: 1 });
+      await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-4', targetSessionId: 'session-55',
+        transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: Date.now() },
+      ), { expectedRevision: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failDiscovery).toBe(false);
+      expect(listeners.has('session-4')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(listeners.has('session-4')).toBe(false), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.has('session-55')).toBe(true);
+      execute.mockClear();
+      oldListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute).not.toHaveBeenCalled();
+      listeners.get('session-55')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute.mock.calls.map(([action, input]) => [action, input.sessionId])).toEqual([
+        ['session.permission.remote.pending.list', 'session-55'], ['session.transcript.get', 'session-55'],
+      ]);
+    } finally { generation.abort(); await running; await activation.dispose(); vi.useRealTimers(); }
+    expect(listeners.size).toBe(0);
   });
 
   it('rechecks a held publication page and projects its finalized answer through custody exactly once', async () => {
@@ -1257,24 +1781,92 @@ describe('Channels outward-delivery supervisor', () => {
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
+  it('rereads only the changed outward binding and uses full discovery on reset', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const notices = new Set<(notice: Parameters<Parameters<typeof state.watch>[1]>[0]) => void>();
+    state.watch = (query, listener) => {
+      if ('index' in query && query.index === CHANNEL_STATE_INDEX_ID.byKind) notices.add(listener);
+      return { dispose() { notices.delete(listener); } };
+    };
+    await seedProjectionState(state);
+    await state.put({ ...connectionRow(), id: 'connection-2', 'connection-id': 'connection-2' }, { expectedRevision: 'absent' });
+    await state.put({
+      ...bindingRow(), id: 'binding-2', 'binding-id': 'binding-2', 'connection-id': 'connection-2',
+    }, { expectedRevision: 'absent' });
+    const reads = vi.spyOn(state, 'get');
+    const execute = vi.fn(async () => emptyPendingPermissionPage());
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
+    const running = supervisor.run(context);
+    const bindingReads = () => new Set(reads.mock.calls.map(([id]) => id).filter(id => id.startsWith('binding-')));
+    const mediatedBindings = () => new Set(
+      execute.mock.calls
+        .map(([, input]) => (input as { sourceRef?: string } | undefined)?.sourceRef)
+        .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('channels:binding:'))
+        .map(ref => ref.slice('channels:binding:'.length)),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mediatedBindings()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(bindingReads()).toEqual(new Set());
+      reads.mockClear();
+      execute.mockClear();
+      const changed = { kind: 'changed', changeCursor: 1, rowIds: ['binding-1'] } as const;
+      for (const notify of notices) notify(changed);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-1']));
+      reads.mockClear();
+      execute.mockClear();
+      for (const notify of notices) notify({ kind: 'changed', changeCursor: 2, rowIds: ['connection-2'] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bindingReads()).toEqual(new Set(['binding-2']));
+      reads.mockClear();
+      execute.mockClear();
+      for (const notify of notices) notify({ kind: 'reset', changeCursor: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mediatedBindings()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(bindingReads()).toEqual(new Set());
+    } finally {
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not fan foreign-placement invalidations into binding reads and parks without changes', async () => {
     vi.useFakeTimers();
     const generation = new AbortController();
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
-    await state.put(connectionRow(), { expectedRevision: 'absent' });
     for (let index = 0; index < 100; index += 1) {
       const id = `foreign-binding-${index}`;
-      await state.put({ ...bindingRow(), id, 'binding-id': id }, { expectedRevision: 'absent' });
+      const connectionId = `foreign-connection-${index}`;
+      await state.put({ ...connectionRow(), id: connectionId, 'connection-id': connectionId }, { expectedRevision: 'absent' });
+      await state.put({ ...bindingRow(), id, 'binding-id': id, 'connection-id': connectionId }, { expectedRevision: 'absent' });
+    }
+    for (let index = 0; index < PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1; index += 1) {
+      const connectionId = `earlier-unbound-connection-${index}`;
+      await state.put({ ...connectionRow(), id: connectionId, 'connection-id': connectionId }, { expectedRevision: 'absent' });
     }
     const changes = new Set<() => void>();
     // Collection observation and Machine placement are host boundaries. The
     // actual scanner, binding selection, mediation and projection stay real.
-    state.watch = (_query?: unknown, listener?: () => void) => {
-      if (listener) changes.add(listener);
-      return { dispose() { if (listener) changes.delete(listener); } };
+    state.watch = (_query, listener) => {
+      const notify = () => listener({ kind: 'changed', changeCursor: 1 });
+      changes.add(notify);
+      return { dispose() { changes.delete(notify); } };
     };
     const reads = vi.spyOn(state, 'get');
+    const queries = vi.spyOn(state, 'query');
+    const connectionPages = () => queries.mock.calls.filter(([query]) =>
+      query.index === CHANNEL_STATE_INDEX_ID.byKind
+      && (query.prefix?.[0] === 'connection' || query.prefixes?.some(prefix => prefix[0] === 'connection'))).length;
+    const connectionReads = () => reads.mock.calls.filter(([id]) => id.startsWith('foreign-connection-')).length;
     const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
       ? emptyPendingPermissionPage()
       : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 0,
@@ -1292,39 +1884,50 @@ describe('Channels outward-delivery supervisor', () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toBe(0);
-      expect(reads).toHaveBeenCalledTimes(1);
+      expect.soft(connectionReads()).toBe(0);
+      expect.soft(connectionPages()).toBe(1);
       expect(execute).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(reads).toHaveBeenCalledTimes(1);
+      expect.soft(connectionReads()).toBe(0);
+      expect.soft(connectionPages()).toBe(1);
 
       for (let index = 0; index < 50; index += 1) for (const changed of changes) changed();
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toBe(0);
-      expect(reads).toHaveBeenCalledTimes(2);
+      expect.soft(connectionReads()).toBe(0);
+      expect.soft(connectionPages()).toBe(2);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(reads).toHaveBeenCalledTimes(2);
+      expect.soft(connectionReads()).toBe(0);
+      expect.soft(connectionPages()).toBe(2);
 
-      // Real placement recovery still discovers all admitted local work.
+      // Real placement recovery still discovers all admitted local work without extra per-binding state.get rereads.
       placed = true;
       for (const changed of changes) changed();
       await vi.advanceTimersByTimeAsync(0);
-      expect(bindingReads()).toBeGreaterThan(0);
+      expect(bindingReads()).toBe(0);
       expect(execute).toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
     expect(changes.size).toBe(0);
   });
 
-  it('subscribes before the bound transcript read and wakes on Session changes without a timer', async () => {
+  it.each([1, 2])('subscribes once before the bound transcript read for %i bindings and wakes on Session changes without a timer', async bindingCount => {
     vi.useFakeTimers();
     const generation = new AbortController();
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
+    if (bindingCount === 2) {
+      const binding = bindingRow();
+      await state.put({ ...binding, id: 'binding-2', 'binding-id': 'binding-2' }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-2', targetSessionId: 'session-1',
+        transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0 }), { expectedRevision: 'absent' });
+    }
     const stateReads = vi.spyOn(state, 'get');
     const deliveryReads = vi.spyOn(deliveries, 'get');
     let changed: (() => void) | undefined;
     let answer = false;
     const dispose = vi.fn();
+    const watchSession = vi.fn((listener: () => void) => { changed = listener; return { dispose }; });
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
       expect(changed).toBeTypeOf('function');
@@ -1335,11 +1938,12 @@ describe('Channels outward-delivery supervisor', () => {
     const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['answer'] }, executionOrigin: providerTransportOrigin }));
     const supervisor = createConversationOutwardDeliverySupervisor();
     const running = supervisor.run({ ...backgroundContext({ state, deliveries, execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: deliver, watchSession: listener => { changed = listener; return { dispose }; } }),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver, watchSession }),
       signal: generation.signal });
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(changed).toBeTypeOf('function');
+      expect(watchSession).toHaveBeenCalledOnce();
       const initialReads = execute.mock.calls.length;
       const initialStateReads = stateReads.mock.calls.length;
       const initialDeliveryReads = deliveryReads.mock.calls.length;
@@ -1350,8 +1954,8 @@ describe('Channels outward-delivery supervisor', () => {
       expect(deliveryReads).toHaveBeenCalledTimes(initialDeliveryReads);
       answer = true; changed?.();
       await vi.advanceTimersByTimeAsync(0);
-      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1), { interval: 0 });
-      expect(deliver).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(bindingCount), { interval: 0 });
+      expect(deliver).toHaveBeenCalledTimes(bindingCount);
       expect(stateReads.mock.calls.length).toBeGreaterThan(initialStateReads);
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
     expect(dispose).toHaveBeenCalledTimes(1);
@@ -1381,7 +1985,7 @@ describe('Channels outward-delivery supervisor', () => {
     }
     created.sort((left, right) => left.custodyId.localeCompare(right.custodyId));
     for (const [index, record] of created.entries()) {
-      // The first page cannot age yet. Every later page is eligible now.
+      // Retained history is excluded by age; expired rows still span two pages.
       persistedAt = index < pageSize ? now - 1 : 100;
       const settled = await store.compareAndSwap({ custodyId: record.custodyId,
         expectedRevision: record.revision,
@@ -1395,10 +1999,10 @@ describe('Channels outward-delivery supervisor', () => {
     } });
     // Persistent Collection writes deliver the same level-triggered hint as
     // foreign writes. Keep the real retirement store and page scanner beneath it.
-    const batch = deliveries.batch.bind(deliveries);
-    vi.spyOn(deliveries, 'batch').mockImplementation(async operations => {
-      const result = await batch(operations);
-      if (result.status === 'updated') changed?.();
+    const forget = deliveries.forget.bind(deliveries);
+    vi.spyOn(deliveries, 'forget').mockImplementation(async (rowId, input) => {
+      const result = await forget(rowId, input);
+      changed?.();
       return result;
     });
     const readPage = deliveries.query.bind(deliveries);
@@ -1420,17 +2024,19 @@ describe('Channels outward-delivery supervisor', () => {
       await vi.advanceTimersByTimeAsync(0);
       if (failContinuation) {
         expect(continuationFailed).toBe(true);
-        expect([...deliveries.rows.values()].filter(row => row.deleted)).toHaveLength(0);
+        expect(deliveries.rows.size).toBe(pageSize * 2);
         await vi.advanceTimersByTimeAsync(999);
-        expect([...deliveries.rows.values()].filter(row => row.deleted)).toHaveLength(0);
+        expect(deliveries.rows.size).toBe(pageSize * 2);
         await vi.advanceTimersByTimeAsync(1);
       }
-      await vi.waitFor(() => expect([...deliveries.rows.values()].filter(row => row.deleted)).toHaveLength(pageSize * 2), { interval: 0 });
+      await vi.waitFor(() => expect(deliveries.rows.size).toBe(pageSize), { interval: 0 });
       await vi.advanceTimersByTimeAsync(0);
-      const retentionStarts = () => query.mock.calls.filter(([input]) => input.prefix?.[0] === true && input.cursor === undefined).length;
-      // One original sweep and one coalesced fresh sweep, not a restart after
-      // every retired page that repeatedly reads the retained first page.
-      expect(retentionStarts()).toBe(2);
+      const retentionQueries = query.mock.calls.map(([input]) => input)
+        .filter(input => input.prefix?.[0] === true && input.range?.upper !== undefined);
+      // FIN B9: retirement writes keep the original sweep and its deadline.
+      expect(retentionQueries.filter(input => input.cursor === undefined)).toHaveLength(1);
+      // Data binds cursor reuse to the original range, even after recovery.
+      expect(new Set(retentionQueries.map(input => input.range?.upper))).toEqual(new Set([now - 30 * 24 * 60 * 60 * 1_000]));
       const exhaustedReads = query.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(query).toHaveBeenCalledTimes(exhaustedReads);
@@ -1632,7 +2238,7 @@ describe('Channels outward-delivery supervisor', () => {
     const unsettled = [];
     for (const custody of [
       { state: 'ready', attemptCount: 0, providerMessageIds: [] },
-      { state: 'attempting', attemptId: 'stale-attempt', startedAt: terminalAt, attemptCount: 1, providerMessageIds: [] },
+      { state: 'attempting', attemptId: 'stale-attempt',  attemptCount: 1, providerMessageIds: [] },
       { state: 'outcomeUnknown', attemptCount: 1, providerMessageIds: [] },
     ] as const) {
       const admitted = await store.ensure(retireableControlOutwardObligation(`deleted-connection-${custody.state}`));
@@ -1668,23 +2274,16 @@ describe('Channels outward-delivery supervisor', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(providerOperation).not.toHaveBeenCalled();
     expect(await deliveries.get(terminal.record.custodyId)).toBeNull();
-    // Session projection remains replayable, so the existing retirement owner
-    // preserves its content-free dedupe tombstone rather than forgetting it.
-    expect(deliveries.rows.get(terminal.record.custodyId)).toMatchObject({
-      deleted: true,
-      revision: terminal.record.revision + 1,
-    });
+    expect(deliveries.rows.get(terminal.record.custodyId)).toBeUndefined();
   });
 
-  it('keeps a content-free control-response tombstone until its ingress source row is gone', async () => {
+  it('forgets expired control responses even while their ingress source remains retained', async () => {
     const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1_000;
     let persistedAt = 100;
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
-    // The control response's identity is the durable ingress row that produced
-    // it. While that row is still addressable the same provider occurrence can
-    // replay inside its horizon, so only a logical tombstone may remain.
+    // The approved outward window also bounds dedupe, independently of source retention.
     await state.put({
       id: 'ingress-census-1',
       'record-kind': 'ingress-census',
@@ -1726,7 +2325,7 @@ describe('Channels outward-delivery supervisor', () => {
     });
 
     expect(await deliveries.get(retained.custodyId)).toBeNull();
-    expect(deliveries.rows.get(retained.custodyId)?.deleted).toBe(true);
+    expect(deliveries.rows.get(retained.custodyId)).toBeUndefined();
     expect(await deliveries.get(unreachable.custodyId)).toBeNull();
     expect(deliveries.rows.get(unreachable.custodyId)).toBeUndefined();
   });
@@ -1783,7 +2382,7 @@ describe('Channels outward-delivery supervisor', () => {
     expect(records.every((record) => !deliveries.rows.has(record.custodyId))).toBe(true);
   });
 
-  it('does not physically forget a terminal permission wait while its exact request is still pending', async () => {
+  it('forgets an expired terminal permission wait while preserving the pending request owner', async () => {
     const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1_000;
     let persistedAt = 0;
     const state = new MemoryCollection();
@@ -1840,21 +2439,12 @@ describe('Channels outward-delivery supervisor', () => {
     persistedAt = THIRTY_DAYS_MS;
     await runConversationOutwardDeliveryCycle({ context, now: () => persistedAt });
 
-    // A complete positive pending projection means the next wake could ensure
-    // this deterministic custody again. The recovery window still removes the
-    // live row and its content, but the producer-proof guard keeps the exact
-    // logical tombstone as dedupe rather than physically forgetting it.
     expect(await deliveries.get(terminal.record.custodyId)).toBeNull();
-    expect(deliveries.rows.get(terminal.record.custodyId)?.deleted).toBe(true);
-
-    // A second/third wake distinguishes retained terminal custody from a
-    // delete→fresh-ensure recreation: the latter would reach provider I/O.
-    await runConversationOutwardDeliveryCycle({ context, now: () => persistedAt + 1 });
-    await runConversationOutwardDeliveryCycle({ context, now: () => persistedAt + 2 });
+    expect(deliveries.rows.get(terminal.record.custodyId)).toBeUndefined();
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
 
-  it('logically retires Session and Automation custody but preserves its tombstone until producer release', async () => {
+  it('forgets Session and Automation custody at the approved window and retains it before cutoff', async () => {
     const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1_000;
     let persistedAt = 0;
     const state = new MemoryCollection();
@@ -1889,14 +2479,16 @@ describe('Channels outward-delivery supervisor', () => {
       records.push(terminal.record);
     }
 
+    persistedAt = THIRTY_DAYS_MS - 1;
+    await runConversationOutwardDeliveryCycle({ context, now: () => persistedAt });
+    for (const record of records) expect(await deliveries.get(record.custodyId)).not.toBeNull();
+
     persistedAt = THIRTY_DAYS_MS;
     await runConversationOutwardDeliveryCycle({ context, now: () => persistedAt });
 
     for (const record of records) {
       expect(await deliveries.get(record.custodyId)).toBeNull();
-      const tombstone = deliveries.rows.get(record.custodyId);
-      expect(tombstone?.deleted).toBe(true);
-      expect((tombstone?.value.payload as Readonly<Record<string, unknown>>).content).toBeNull();
+      expect(deliveries.rows.get(record.custodyId)).toBeUndefined();
     }
   });
 
@@ -1942,6 +2534,136 @@ describe('Channels outward-delivery supervisor', () => {
     for (const record of records) expect(deliveries.rows.has(record.custodyId)).toBe(false);
   });
 
+  it.each([false, true])('keeps retention reads at the deadline while healthy delivery writes continue (empty start: %s)', async emptyStart => {
+    const window = 30 * 24 * 60 * 60 * 1_000;
+    const terminalAt = window + 100;
+    vi.useFakeTimers();
+    vi.setSystemTime(terminalAt);
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const generation = new AbortController();
+    const context = { ...backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
+    const settle = async (key: string) => {
+      const created = await store.ensure(retireableControlOutwardObligation(key));
+      if (created.kind !== 'created') throw new Error('Expected new healthy delivery.');
+      const settled = await store.compareAndSwap({ custodyId: created.record.custodyId,
+        expectedRevision: created.record.revision,
+        custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['receipt'] } });
+      if (settled.kind !== 'updated') throw new Error('Expected healthy terminal delivery.');
+      return settled.record;
+    };
+    let first = emptyStart ? undefined : await settle('first-retained-delivery');
+    const query = vi.spyOn(deliveries, 'query');
+    const retentionReads = () => query.mock.calls.filter(([input]) => input.prefix?.[0] === true).length;
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (emptyStart) {
+        first = await settle('first-retained-delivery');
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (first === undefined) throw new Error('Expected the first retained delivery.');
+      const initialReads = retentionReads();
+      expect(initialReads).toBeGreaterThan(0);
+      const recent = [];
+      for (let index = 0; index < 3; index += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        recent.push(await settle(`healthy-delivery-${index}`));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(retentionReads()).toBe(initialReads);
+      await vi.advanceTimersByTimeAsync(terminalAt + window - Date.now());
+      expect(await deliveries.get(first.custodyId)).toBeNull();
+      expect(retentionReads()).toBeGreaterThan(initialReads);
+      for (const record of recent) expect(await deliveries.get(record.custodyId)).not.toBeNull();
+    } finally {
+      generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers();
+    }
+  });
+
+  it('does no retention reads for live retry writes after terminal history is empty', async () => {
+    const window = 30 * 24 * 60 * 60 * 1_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(window + 100);
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const generation = new AbortController();
+    const context = { ...backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
+    const created = await store.ensure(retireableControlOutwardObligation('live-retry-before-terminal'));
+    if (created.kind !== 'created') throw new Error('Expected live delivery.');
+    const deferred = await store.compareAndSwap({ custodyId: created.record.custodyId,
+      expectedRevision: created.record.revision, custody: { state: 'retryDue', attemptCount: 1,
+        retryNotBefore: Date.now() + window, providerMessageIds: [] } });
+    if (deferred.kind !== 'updated') throw new Error('Expected future retry.');
+    let record = deferred.record;
+    const query = vi.spyOn(deliveries, 'query');
+    const retentionReads = () => query.mock.calls.filter(([input]) => input.prefix?.[0] === true).length;
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initialReads = retentionReads();
+      for (let index = 0; index < 3; index += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        const updated = await store.compareAndSwap({ custodyId: record.custodyId,
+          expectedRevision: record.revision, custody: { state: 'retryDue', attemptCount: index + 2,
+            retryNotBefore: Date.now() + window, providerMessageIds: [] } });
+        if (updated.kind !== 'updated') throw new Error('Expected live retry update.');
+        record = updated.record;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(retentionReads() - initialReads).toBe(0);
+      const settledAt = Date.now();
+      const settled = await store.compareAndSwap({ custodyId: record.custodyId,
+        expectedRevision: record.revision, custody: { state: 'delivered', attemptCount: 4,
+          providerMessageIds: ['receipt'] } });
+      expect(settled.kind).toBe('updated');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retentionReads()).toBeGreaterThan(initialReads);
+      await vi.advanceTimersByTimeAsync(settledAt + window - Date.now());
+      expect(await deliveries.get(record.custodyId)).toBeNull();
+    } finally {
+      generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers();
+    }
+  });
+
+  it('selects expired terminal rows before reading their bodies and reads one future deadline anchor', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const signal = new AbortController().signal;
+    let persistedAt = 0;
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal, now: () => persistedAt });
+    const count = PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 + 2;
+    for (let index = 0; index < count; index += 1) {
+      persistedAt = index < 2 ? 100 : 201;
+      const created = await store.ensure(retireableControlOutwardObligation(`age-selection-${index}`));
+      if (created.kind !== 'created') throw new Error('Expected retention fixture.');
+      await store.compareAndSwap({ custodyId: created.record.custodyId, expectedRevision: created.record.revision,
+        custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['receipt'] } });
+    }
+    const query = vi.spyOn(deliveries, 'query');
+    const scanner = createConversationOutwardDeliveryCollectionScanner({ deliveriesCollection: deliveries as never, signal });
+    const page = await scanner.scanRetention({ cutoff: 200, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 });
+    expect(page.kind).toBe('ready');
+    if (page.kind !== 'ready') throw new Error('Expected retained custody selection.');
+    expect(page.records).toHaveLength(2);
+    const returnedRows = (await Promise.all(query.mock.results.map(result => result.value))).reduce((count, page) => count + page.rows.length, 0);
+    expect(returnedRows).toBe(3);
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.earliestRetainedUpdatedAt).toBe(201);
+  });
+
   it('does not restart an exhausted retention sweep before the earliest retained row can age out', async () => {
     const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1_000;
     // A wall clock already past one whole window: the scanner answers a cutoff
@@ -1978,7 +2700,7 @@ describe('Channels outward-delivery supervisor', () => {
     const query = deliveries.query.bind(deliveries);
     let retentionScans = 0;
     deliveries.query = (async (request: Parameters<typeof query>[0]) => {
-      if (request.index === CHANNEL_DELIVERIES_INDEX_ID.byRetryDue && request.prefix?.[0] === true) {
+      if (request.index === CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt && request.range?.upper !== undefined) {
         retentionScans += 1;
       }
       return await query(request);
@@ -2107,11 +2829,13 @@ describe('Channels outward-delivery supervisor', () => {
     expect(await accountB.deliveries.get(accountB.custodyId)).not.toBeNull();
   });
 
-  it('renders the canonical bounded permission summary before writing custody or provider I/O', async () => {
+  it('delivers a pending permission in the same wake while its turn remains behind the publication barrier', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
     await state.put(approvalBindingRow(), { expectedRevision: 'absent' });
+    await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-1', targetSessionId: 'session-1',
+      transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0 }), { expectedRevision: 'absent' });
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') {
         return {
@@ -2138,13 +2862,16 @@ describe('Channels outward-delivery supervisor', () => {
           projection: 'externalShareableV1',
           sessionId: 'session-1',
           scannedThroughSeq: 0,
-          hasMore: false,
+          hasMore: true,
           items: [],
         };
       }
       throw new Error(`Unexpected Action ${action}`);
     });
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn();
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async (_operation: unknown, _input: unknown) => ({
+      result: { kind: 'delivered', providerMessageIds: ['permission-prompt-1'] },
+      executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
@@ -2163,13 +2890,17 @@ describe('Channels outward-delivery supervisor', () => {
       },
       { signal: context.signal },
     );
-    expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledOnce();
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin.mock.calls[0]?.[1]).toMatchObject({
+      content: { text: 'Run: git status --short\nCommand: git\n'
+        + 'Reply /allow permission-request-1 or /deny permission-request-1.' },
+    });
     expect([...deliveries.rows.values()]).toEqual([
       expect.objectContaining({
         value: expect.objectContaining({
           'connection-id': 'connection-1',
           'binding-id': 'binding-1',
-          terminal: false,
+          terminal: true,
           attention: false,
           payload: expect.objectContaining({
             source: {
@@ -2178,20 +2909,57 @@ describe('Channels outward-delivery supervisor', () => {
               turnId: 'turn-1',
               requestId: 'permission-request-1',
             },
-            routeAuthority: {
-              connectionAuthorityEpoch: 4,
-              bindingRevision: 1,
-              bindingAuthorityEpoch: 7,
-            },
-            // The summary came from the canonical Session owner; Channels
-            // renders it but does not parse raw tool input or decide scope.
-            content: { text: 'Run: git status --short\nCommand: git\n'
-              + 'Reply /allow permission-request-1 or /deny permission-request-1.' },
-            state: 'ready',
+            routeAuthority: {},
+            // Terminal custody compacts the already-delivered summary.
+            content: null,
+            state: 'delivered',
           }),
         }),
       }),
     ]);
+    await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledOnce();
+  });
+
+  it('delivers a pending permission without waiting for another binding\'s unavailable Session', async () => {
+    vi.useFakeTimers();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const binding = approvalBindingRow();
+    await state.put({ ...binding, id: 'binding-0', 'binding-id': 'binding-0', payload: {
+      ...binding.payload, target: { ...binding.payload.target, sessionId: 'unavailable-session' },
+    } }, { expectedRevision: 'absent' });
+    await state.put(binding, { expectedRevision: 'absent' });
+    let releaseUnavailable!: () => void;
+    const unavailable = new Promise<void>(resolve => { releaseUnavailable = resolve; });
+    const execute = vi.fn(async (action: string, input: { sessionId: string }) => {
+      if (action === 'session.permission.remote.pending.list') {
+        if (input.sessionId === 'unavailable-session') {
+          await unavailable;
+          return emptyPendingPermissionPage();
+        }
+        return { requests: [pendingPermissionRequest({ requestId: 'permission-request-1', turnId: 'turn-1',
+          createdAtMs: 100, allowedScopes: ['request'] })], truncated: false, nextCursor: null };
+      }
+      return { ok: true, projection: 'externalShareableV1', sessionId: input.sessionId,
+        scannedThroughSeq: 0, hasMore: true, items: [] };
+    });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['prompt-1'] },
+      executionOrigin: providerTransportOrigin }));
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    const running = runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    try {
+      await vi.waitFor(() => expect([...deliveries.rows.values()]).toEqual([expect.objectContaining({ value: expect.objectContaining({
+        terminal: true, payload: expect.objectContaining({ state: 'delivered' }),
+      }) })]), { interval: 0 });
+      expect(deliver).toHaveBeenCalledOnce();
+    } finally {
+      releaseUnavailable();
+      await running;
+      vi.useRealTimers();
+    }
   });
 
   it('renders an above-cap question request as a full-form link without inline answers', async () => {
@@ -2214,15 +2982,21 @@ describe('Channels outward-delivery supervisor', () => {
       };
       throw new Error(`Unexpected Action ${action}`);
     });
+    const deliver = vi.fn(async (_operation: unknown, _input: unknown) => ({
+      result: { kind: 'delivered', providerMessageIds: ['question-five'] }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state, deliveries, execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
     });
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    expect(deliver.mock.calls.map(([, input]) => input)).toEqual([expect.objectContaining({
+      content: { text: `Answer all 5 in Happier\n${url}` },
+    })]);
     expect([...deliveries.rows.values()]).toEqual([
       expect.objectContaining({ value: expect.objectContaining({ payload: expect.objectContaining({
         source: { kind: 'permissionWait', sessionId: 'session-1', requestId: 'question-five', turnId: 'turn-five' },
-        content: { text: `Answer all 5 in Happier\n${url}` },
+        content: null, state: 'delivered',
       }) }) }),
     ]);
   });
@@ -2287,11 +3061,14 @@ describe('Channels outward-delivery supervisor', () => {
       }
       throw new Error(`Unexpected Action ${action}`);
     });
+    const deliver = vi.fn(async (_operation: unknown, _input: unknown) => ({
+      result: { kind: 'delivered', providerMessageIds: ['question-1'] }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
       execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
     });
     const store = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
@@ -2306,6 +3083,15 @@ describe('Channels outward-delivery supervisor', () => {
 
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
 
+    expect(deliver.mock.calls.map(([, input]) => input)).toEqual([expect.objectContaining({
+      content: { text: 'This Session needs your input:\n'
+        + '1. Choose a release mode (required; select one; custom text allowed)\n'
+        + '  1. Safe\n'
+        + '  2. Other\n'
+        + '2. Any notes? (optional; write text)\n'
+        + 'Reply /answer user-action-request-1 [{"questionIndex":0,"values":["<answer>"]}] in one message. '
+        + 'Use displayed choice labels, or free text only where allowed; include every required question.' },
+    })]);
     expect([...deliveries.rows.values()]).toHaveLength(2);
     expect([...deliveries.rows.values()]).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -2317,13 +3103,7 @@ describe('Channels outward-delivery supervisor', () => {
               turnId: 'turn-user-action-1',
               requestId: 'user-action-request-1',
             },
-            content: { text: 'This Session needs your input:\n'
-              + '1. Choose a release mode (required; select one; custom text allowed)\n'
-              + '  1. Safe\n'
-              + '  2. Other\n'
-              + '2. Any notes? (optional; write text)\n'
-              + 'Reply /answer user-action-request-1 [{"questionIndex":0,"values":["<answer>"]}] in one message. '
-              + 'Use displayed choice labels, or free text only where allowed; include every required question.' },
+            content: null, state: 'delivered',
           }),
         }),
       }),
@@ -2336,7 +3116,8 @@ describe('Channels outward-delivery supervisor', () => {
               turnId: 'turn-1',
               requestId: 'permission-request-1',
             },
-            state: 'suppressed',
+            state: 'notSent',
+            reason: 'policySuppressed',
           }),
         }),
       }),
@@ -2412,7 +3193,8 @@ describe('Channels outward-delivery supervisor', () => {
         turnId: 'turn-1',
         requestId: 'permission-request-1',
       },
-      state: 'suppressed',
+      state: 'notSent',
+      reason: 'policySuppressed',
     });
   });
 
@@ -2565,7 +3347,9 @@ describe('Channels outward-delivery supervisor', () => {
       }
       throw new Error(`Unexpected Action ${action}`);
     });
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn();
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['paged-request'] }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
@@ -2587,9 +3371,9 @@ describe('Channels outward-delivery supervisor', () => {
     // The wait is still pending, so it is redriven rather than suppressed. A
     // first-page-only read would find no match, read the complete-looking
     // negative as absence, and retire the prompt without a provider attempt.
-    expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledTimes(1);
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledTimes(2);
     expect(deliveries.rows.get(admitted.record.custodyId)?.value).toMatchObject({
-      payload: { state: 'outcomeUnknown' },
+      payload: { state: 'delivered' },
     });
   });
 
@@ -2636,7 +3420,7 @@ describe('Channels outward-delivery supervisor', () => {
         state: 'attempting',
         attemptCount: 1,
         attemptId: 'permission-wait-attempt-1',
-        startedAt: 1,
+
         providerMessageIds: [],
       },
     });
@@ -2655,14 +3439,18 @@ describe('Channels outward-delivery supervisor', () => {
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
 
-  it('retains permission-wait custody when the generic pending list is unavailable', async () => {
+  it.each([
+    new Error('permission service unavailable'),
+    new PluginError({ code: 'forbidden', message: 'Different Account', retryable: false }),
+    new PluginError({ code: 'rpc_transport_error', message: 'Transient transport failure', retryable: true }),
+  ])('retains permission-wait custody for other pending-list failures (%s)', async failure => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
     await state.put(approvalBindingRow(), { expectedRevision: 'absent' });
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') {
-        throw new Error('permission service unavailable');
+        throw failure;
       }
       if (action === 'session.transcript.get') {
         return {
@@ -2701,7 +3489,7 @@ describe('Channels outward-delivery supervisor', () => {
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
 
-  it('retains permission-wait custody when the current binding source has advanced', async () => {
+  it('suppresses an absent permission wait after a binding policy edit without requiring its retired epoch', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
@@ -2748,8 +3536,8 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
 
     expect(deliveries.rows.get(admitted.record.custodyId)?.value).toMatchObject({
-      terminal: false,
-      payload: { state: 'ready', attemptCount: 0 },
+      terminal: true,
+      payload: { state: 'notSent', reason: 'policySuppressed' },
     });
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
@@ -2784,7 +3572,9 @@ describe('Channels outward-delivery supervisor', () => {
       }
       throw new Error(`Unexpected Action ${action}`);
     });
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn();
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['new-turn-request'] }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
@@ -2810,7 +3600,8 @@ describe('Channels outward-delivery supervisor', () => {
           turnId: 'turn-1',
           requestId: 'permission-request-1',
         },
-        state: 'suppressed',
+        state: 'notSent',
+        reason: 'policySuppressed',
       }),
       expect.objectContaining({
         source: {
@@ -2819,10 +3610,222 @@ describe('Channels outward-delivery supervisor', () => {
           turnId: 'turn-2',
           requestId: 'permission-request-1',
         },
-        state: 'ready',
+        state: 'delivered',
       }),
     ]));
-    expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledOnce();
+  });
+
+  it('opens no healthy bodies for delete finalization across a thousand connections and bindings', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    for (let index = 0; index < 1_000; index += 1) {
+      const connectionId = `connection-healthy-${index}`;
+      const bindingId = `binding-healthy-${index}`;
+      await state.put({ ...connectionRow(), id: connectionId, 'connection-id': connectionId }, { expectedRevision: 'absent' });
+      await state.put({ ...bindingRow(), id: bindingId, 'binding-id': bindingId, 'connection-id': connectionId }, { expectedRevision: 'absent' });
+    }
+    const query = vi.spyOn(state, 'query');
+    const get = vi.spyOn(state, 'get');
+    const batch = vi.spyOn(state, 'batch');
+    const context = backgroundContext({ state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+
+    for (let wake = 0; wake < 3; wake += 1) {
+      await finalizeConversationConnectionDeletesForInvocation(context);
+    }
+
+    const opened = (await Promise.all(query.mock.results.map(result => result.value))).flatMap(page => page.rows);
+    expect(opened).toHaveLength(0);
+    expect(get).not.toHaveBeenCalled();
+    expect(batch).not.toHaveBeenCalled();
+
+    // Enter through the real deletion writer: a missing selector on new writes
+    // would otherwise make the zero-work assertion pass by stranding cleanup.
+    await deleteConversationBindingForInvocation({ bindingId: 'binding-healthy-500', expectedRevision: 1 }, context as never);
+    query.mockClear();
+    batch.mockClear();
+    const unplaced = backgroundContext({ state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executionRouting: { ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId: 'foreign-machine' } });
+    await finalizeConversationConnectionDeletesForInvocation(unplaced);
+    expect(state.rows.get('binding-healthy-500')?.deleted).not.toBe(true);
+    expect(batch).not.toHaveBeenCalled();
+
+    query.mockClear();
+    await finalizeConversationConnectionDeletesForInvocation(context);
+    // Candidate discovery is distinct from the finalizer's authorized relation
+    // page and fresh exact rereads of the pending binding and its parent.
+    const candidates = (await Promise.all(query.mock.results.filter((_result, index) =>
+      query.mock.calls[index]?.[0].index === CHANNEL_STATE_INDEX_ID.byIngressDue).map(result => result.value))).flatMap(page => page.rows);
+    expect(candidates.map(row => row.rowId)).toEqual(['binding-healthy-500']);
+    expect(state.rows.get('binding-healthy-500')?.deleted).toBe(true);
+    expect(batch.mock.calls.flatMap(([mutations]) => mutations).filter(mutation => mutation.kind === 'delete')).toHaveLength(1);
+
+    query.mockClear();
+    batch.mockClear();
+    await finalizeConversationConnectionDeletesForInvocation(context);
+    expect((await Promise.all(query.mock.results.map(result => result.value))).flatMap(page => page.rows)).toHaveLength(0);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it('skips unplaced finalizing connection deletes without per-connection state.get reads', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    for (let index = 0; index < 3; index += 1) {
+      const connectionId = `connection-foreign-finalizing-${index}`;
+      await state.put({
+        ...connectionRow(),
+        id: connectionId,
+        'connection-id': connectionId,
+        'due-at': 1,
+        payload: {
+          ...(connectionRow().payload as Record<string, unknown>),
+          enabled: false,
+          deletionState: 'finalizingDelete',
+        },
+      }, { expectedRevision: 'absent' });
+    }
+    const query = vi.spyOn(state, 'query');
+    const get = vi.spyOn(state, 'get');
+    const batch = vi.spyOn(state, 'batch');
+    const unplaced = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executionRouting: {
+        ...getPluginMachineExecutionRouting(providerTransportOrigin),
+        pluginId: 'happier.channels',
+        machineId: 'foreign-machine',
+      },
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(unplaced);
+
+    const opened = (await Promise.all(query.mock.results.map(result => result.value))).flatMap(page => page.rows);
+    expect(opened).toHaveLength(3);
+    expect(get).toHaveBeenCalledTimes(0);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it('skips unplaced finalizing binding deletes without N sequential state.get reads across finalizing and non-finalizing connections', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    // 1) A finalizing connection (already read in Loop 1) with 3 finalizing bindings.
+    const finalizingConnId = 'connection-foreign-finalizing';
+    await state.put({
+      ...connectionRow(),
+      id: finalizingConnId,
+      'connection-id': finalizingConnId,
+      'due-at': 1,
+      payload: {
+        ...(connectionRow().payload as Record<string, unknown>),
+        enabled: false,
+        deletionState: 'finalizingDelete',
+      },
+    }, { expectedRevision: 'absent' });
+    for (let i = 0; i < 3; i += 1) {
+      const bindingId = `binding-foreign-finalizing-conn-${i}`;
+      await state.put({
+        ...finalizingBindingDeleteRow(),
+        id: bindingId,
+        'binding-id': bindingId,
+        'connection-id': finalizingConnId,
+        payload: {
+          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
+          connectionId: finalizingConnId,
+        },
+      }, { expectedRevision: 'absent' });
+    }
+    // 2) Two non-finalizing unplaced connections + one already-deleted connection with 4 finalizing bindings.
+    for (const connId of ['connection-foreign-active-a', 'connection-foreign-active-b']) {
+      await state.put({
+        ...connectionRow(),
+        id: connId,
+        'connection-id': connId,
+      }, { expectedRevision: 'absent' });
+    }
+    const extraBindings = [
+      { id: 'binding-foreign-active-a-1', connId: 'connection-foreign-active-a' },
+      { id: 'binding-foreign-active-a-2', connId: 'connection-foreign-active-a' },
+      { id: 'binding-foreign-active-b-1', connId: 'connection-foreign-active-b' },
+      { id: 'binding-foreign-deleted-conn-1', connId: 'connection-already-deleted' },
+    ];
+    for (const b of extraBindings) {
+      await state.put({
+        ...finalizingBindingDeleteRow(),
+        id: b.id,
+        'binding-id': b.id,
+        'connection-id': b.connId,
+        payload: {
+          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
+          connectionId: b.connId,
+        },
+      }, { expectedRevision: 'absent' });
+    }
+
+    const get = vi.spyOn(state, 'get');
+    const query = vi.spyOn(state, 'query');
+    const batch = vi.spyOn(state, 'batch');
+    const unplaced = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executionRouting: {
+        ...getPluginMachineExecutionRouting(providerTransportOrigin),
+        pluginId: 'happier.channels',
+        machineId: 'foreign-machine',
+      },
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(unplaced);
+
+    expect(query.mock.calls.map(([req]) => req?.index)).toContain(CHANNEL_STATE_INDEX_ID.byKind);
+    expect(get).toHaveBeenCalledTimes(0);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it('continues selected deletion past a deleted page anchor and resumes a conflicted row on the next wake', async () => {
+    const state = new MemoryCollection({ conflictNextBatch: true });
+    const deliveries = new MemoryCollection();
+    await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
+    const bindingIds = Array.from({ length: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 + 1 }, (_, index) => `binding-page-${String(index).padStart(6, '0')}`);
+    for (const id of bindingIds) {
+      await state.put({ ...finalizingBindingDeleteRow(), id, 'binding-id': id }, { expectedRevision: 'absent' });
+    }
+    const context = backgroundContext({ state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+
+    await finalizeConversationConnectionDeletesForInvocation(context);
+    expect(bindingIds.filter(id => state.rows.get(id)?.deleted === true)).toHaveLength(bindingIds.length - 1);
+    expect(state.rows.get(bindingIds[0]!)?.deleted).not.toBe(true);
+
+    await finalizeConversationConnectionDeletesForInvocation(context);
+    expect(bindingIds.every(id => state.rows.get(id)?.deleted === true)).toBe(true);
+    expect(state.rows.get(BINDING_DELETE_CONNECTION_ID)?.deleted).not.toBe(true);
+  });
+
+  it('lets only the current placement finalize a binding when discovery sees the previous owner', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const connection = bindingDeleteConnectionRow();
+    const previous = await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+    const currentMachineId = 'replacement-machine';
+    await state.put({ ...connection, payload: { ...connection.payload, authorityEpoch: 5,
+      transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId: currentMachineId },
+    } }, { expectedRevision: previous.revision });
+    const options = { state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() };
+
+    // The discovery read holds the previous revision. Exact reads see the current owner.
+    const get = vi.spyOn(state, 'get').mockResolvedValueOnce(previous);
+    await finalizeConversationConnectionDeletesForInvocation(backgroundContext(options));
+    get.mockRestore();
+    expect(await state.get(BINDING_DELETE_BINDING_ID)).not.toBeNull();
+
+    await finalizeConversationConnectionDeletesForInvocation(backgroundContext({ ...options, executionRouting: {
+      ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId: currentMachineId,
+    } }));
+    expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
   });
 
   it('settles only the finalizing binding’s ready custody before direct-delete cleanup', async () => {
@@ -2855,7 +3858,7 @@ describe('Channels outward-delivery supervisor', () => {
     await finalizeConversationConnectionDeletesForInvocation(context as never);
 
     expect(deliveries.rows.get(finalizingCustody.record.custodyId)?.value).toMatchObject({
-      payload: { state: 'suppressed', providerMessageIds: [] },
+      payload: { state: 'notSent', reason: 'policySuppressed', providerMessageIds: [] },
       terminal: true,
       attention: false,
     });
@@ -2864,6 +3867,66 @@ describe('Channels outward-delivery supervisor', () => {
       terminal: false,
     });
     expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).not.toBe(true);
+  });
+
+  it('leaves ready custody for the current placement when ownership changes before settlement commits', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const connection = bindingDeleteConnectionRow();
+    const incumbent = await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never,
+      deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal,
+      now: () => 1,
+    });
+    const ready = await store.ensure(bindingDeleteOutwardObligation(
+      BINDING_DELETE_BINDING_ID,
+      'channels:delivery:v1:binding-delete-placement-change',
+    ));
+    if (ready.kind !== 'created') throw new Error('Expected ready custody.');
+
+    const machineId = 'replacement-machine';
+    const replacePlacement = async () => {
+      await state.put({
+        ...connection,
+        payload: {
+          ...connection.payload,
+          authorityEpoch: 5,
+          transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId },
+        },
+      }, { expectedRevision: incumbent.revision });
+    };
+    const put = deliveries.put.bind(deliveries);
+    const batch = deliveries.batch.bind(deliveries);
+    const putAtBoundary = vi.spyOn(deliveries, 'put').mockImplementationOnce(async (...args) => {
+      await replacePlacement();
+      return await put(...args);
+    });
+    const batchAtBoundary = vi.spyOn(deliveries, 'batch').mockImplementationOnce(async (...args) => {
+      await replacePlacement();
+      return await batch(...args);
+    });
+    const options = { state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() };
+
+    await finalizeConversationConnectionDeletesForInvocation(backgroundContext(options));
+    putAtBoundary.mockRestore();
+    batchAtBoundary.mockRestore();
+    expect(await deliveries.get(ready.record.custodyId)).toMatchObject({
+      revision: ready.record.revision,
+      value: { payload: { state: 'ready' } },
+    });
+
+    const replacement = backgroundContext({ ...options, executionRouting: {
+      ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId,
+    } });
+    await finalizeConversationConnectionDeletesForInvocation(replacement);
+    expect(await deliveries.get(ready.record.custodyId)).toMatchObject({
+      value: { payload: { state: 'notSent', reason: 'policySuppressed' } },
+    });
+    await finalizeConversationConnectionDeletesForInvocation(replacement);
+    expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
   });
 
   it('retains a direct-delete binding while its outward custody may have reached the provider', async () => {
@@ -2890,7 +3953,7 @@ describe('Channels outward-delivery supervisor', () => {
         state: 'attempting',
         attemptCount: 1,
         attemptId: 'binding-delete-attempt-1',
-        startedAt: 1,
+
         providerMessageIds: [],
       },
     });
@@ -2911,7 +3974,52 @@ describe('Channels outward-delivery supervisor', () => {
     });
   });
 
-  it('terminalizes direct-delete ingress as stale authority before removing the finalizing binding', async () => {
+  it.each(['binding', 'connection'] as const)('settles held ingress and clears its custody before deleting the %s', async scope => {
+    const state = new MemoryCollection({ enforceUniqueBatchRows: true });
+    const deliveries = new MemoryCollection();
+    const template = bindingDeleteIngressObligationRow();
+    const connection = scope === 'connection' ? finalizingConnectionRow() : bindingDeleteConnectionRow();
+    const binding = scope === 'connection' ? finalizingBindingRow() : finalizingBindingDeleteRow();
+    const obligation = {
+      ...template,
+      'connection-id': connection.id,
+      'binding-id': binding.id,
+      'held-bot-id': 'session-1',
+      payload: {
+        ...template.payload,
+        target: { kind: 'session', sessionId: 'session-1', idempotencyKey: 'held-input',
+          requestedPermissionCeiling: 'read-only', remoteApprovalMaxScope: 'off',
+          newSession: null, approval: null, userActionAnswer: null },
+        lifecycle: { phase: 'heldForBotPause', attemptCount: 0, dueAt: 0, pausedAt: 0 },
+      },
+    };
+    await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(binding, { expectedRevision: 'absent' });
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(await finalizingReservationRow(), { expectedRevision: 'absent' });
+    }
+    await state.put(obligation, { expectedRevision: 'absent' });
+    const execute = vi.fn();
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+
+    await finalizeConversationConnectionDeletesForInvocation(context as never);
+
+    const settled = state.rows.get(obligation.id)?.value;
+    expect(settled).toMatchObject({ terminal: true, payload: {
+      normalizedIngress: null, lifecycle: { phase: 'terminal', attemptCount: 0, dueAt: null },
+      disposition: scope === 'connection' ? 'connectionDeleted' : 'rejected',
+      nonAdmission: scope === 'connection' ? null : { reason: 'targetUnavailable', senderFeedbackEligible: false },
+    } });
+    expect(settled).not.toHaveProperty('due-at');
+    expect(settled).not.toHaveProperty('held-bot-id');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('terminalizes direct-delete ingress as target unavailable before removing the finalizing binding', async () => {
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
     const deliveries = new MemoryCollection();
     const obligation = bindingDeleteIngressObligationRow();
@@ -2932,8 +4040,8 @@ describe('Channels outward-delivery supervisor', () => {
       attention: true,
       payload: {
         lifecycle: { phase: 'terminal', attemptCount: 0, dueAt: null },
-        disposition: 'staleAuthority',
-        nonAdmission: { reason: 'staleAuthority', senderFeedbackEligible: false },
+        disposition: 'rejected',
+        nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: false },
       },
     });
     expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).not.toBe(true);
@@ -2996,6 +4104,59 @@ describe('Channels outward-delivery supervisor', () => {
     expect(state.rows.get(rotationId)?.deleted).toBe(true);
     expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).toBe(true);
     expect(state.rows.get(BINDING_DELETE_CONNECTION_ID)?.deleted).not.toBe(true);
+  });
+
+  it('uses targeted connection prefixes instead of a whole-inventory connection scan when 2+ connections are missing in delete finalization', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const connA = { ...bindingDeleteConnectionRow(), id: 'conn-missing-a', 'connection-id': 'conn-missing-a' };
+    const connB = { ...bindingDeleteConnectionRow(), id: 'conn-missing-b', 'connection-id': 'conn-missing-b' };
+    await state.put(connA, { expectedRevision: 'absent' });
+    await state.put(connB, { expectedRevision: 'absent' });
+    for (let i = 0; i < 5; i++) {
+      await state.put({
+        ...bindingDeleteConnectionRow(),
+        id: `conn-unrelated-${i}`,
+        'connection-id': `conn-unrelated-${i}`,
+      }, { expectedRevision: 'absent' });
+    }
+    const baseBinding = finalizingBindingDeleteRow();
+    await state.put({
+      ...baseBinding,
+      id: 'binding-finalizing-a',
+      'binding-id': 'binding-finalizing-a',
+      'connection-id': 'conn-missing-a',
+      payload: { ...baseBinding.payload, connectionId: 'conn-missing-a' },
+    }, { expectedRevision: 'absent' });
+    await state.put({
+      ...baseBinding,
+      id: 'binding-finalizing-b',
+      'binding-id': 'binding-finalizing-b',
+      'connection-id': 'conn-missing-b',
+      payload: { ...baseBinding.payload, connectionId: 'conn-missing-b' },
+    }, { expectedRevision: 'absent' });
+
+    const queries: Array<{ index?: string; prefix?: unknown; prefixes?: unknown }> = [];
+    const origQuery = state.query.bind(state);
+    vi.spyOn(state, 'query').mockImplementation(async (params, options) => {
+      queries.push({ index: params.index, prefix: params.prefix, prefixes: params.prefixes });
+      return await origQuery(params, options);
+    });
+
+    const context = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(context as never);
+
+    expect(state.rows.get('binding-finalizing-a')?.deleted).toBe(true);
+    expect(state.rows.get('binding-finalizing-b')?.deleted).toBe(true);
+    // Must not issue a whole-inventory `by-kind` connection scan (`prefix: ['connection']`).
+    expect(queries.some(q => q.index === 'by-kind' && Array.isArray(q.prefix) && q.prefix.length === 1 && q.prefix[0] === 'connection')).toBe(false);
+    expect(queries.some(q => q.index === 'by-kind' && Array.isArray(q.prefixes) && q.prefixes.length === 2)).toBe(true);
   });
 
   it('settles safe custody before tombstoning finalizing connection state and its exact reservation', async () => {
@@ -3068,7 +4229,7 @@ describe('Channels outward-delivery supervisor', () => {
 
     await runConversationOutwardDeliveryCycle({ context, now: () => 10 });
     expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
-      payload: { state: 'connectionDeleted', providerMessageIds: [] },
+      payload: { state: 'notSent', reason: 'connectionDeleted', providerMessageIds: [] },
       terminal: true,
       attention: false,
     });
@@ -3089,6 +4250,123 @@ describe('Channels outward-delivery supervisor', () => {
       payload: { state: 'delivered', providerMessageIds: ['provider-message-finalizing'] },
     });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scope: 'connection', blocker: 'delivery', resume: 'live host' }, { scope: 'binding', blocker: 'delivery', resume: 'live host' },
+    { scope: 'connection', blocker: 'ingress', resume: 'live host' }, { scope: 'binding', blocker: 'ingress', resume: 'live host' },
+    { scope: 'connection', blocker: 'ingress', resume: 'next host start' }, { scope: 'binding', blocker: 'ingress', resume: 'next host start' },
+  ] as const)('finishes $scope deletion after $blocker custody settles on $resume without requiring another structural change', async ({ scope, blocker, resume }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100);
+    const state = new MemoryCollection({ enforceUniqueBatchRows: true });
+    const deliveries = new MemoryCollection();
+    const reservation = await finalizingReservationRow();
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(finalizingConnectionRow(), { expectedRevision: 'absent' });
+      await state.put(reservation, { expectedRevision: 'absent' });
+      await state.put(finalizingBindingRow(), { expectedRevision: 'absent' });
+      await state.put(finalizingIngressObligationRow({ bindingId: FINALIZING_BINDING_ID, ordinal: 1,
+        phase: blocker === 'ingress' ? 'attempting' : 'blocked' }),
+        { expectedRevision: 'absent' });
+    } else {
+      await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
+      await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+      const ingress = bindingDeleteIngressObligationRow();
+      await state.put(blocker === 'delivery' ? ingress : { ...ingress,
+        payload: { ...ingress.payload, lifecycle: { phase: 'attempting', attemptCount: 1, dueAt: 0 } },
+      }, { expectedRevision: 'absent' });
+    }
+    const connectionId = scope === 'connection' ? FINALIZING_CONNECTION_ID : BINDING_DELETE_CONNECTION_ID;
+    const bindingId = scope === 'connection' ? FINALIZING_BINDING_ID : BINDING_DELETE_BINDING_ID;
+    let generation = new AbortController();
+    const execute = vi.fn();
+    const deliver = vi.fn();
+    let context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), signal: generation.signal };
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
+    const custody = await store.ensure(scope === 'connection' ? finalizingOutwardObligation()
+      : bindingDeleteOutwardObligation(bindingId, 'channels:delivery:v1:binding-delete-continuation'));
+    if (custody.kind !== 'created') throw new Error('Expected deletion custody.');
+    const held = await store.compareAndSwap({ custodyId: custody.record.custodyId, expectedRevision: custody.record.revision,
+      custody: blocker === 'delivery'
+        ? { state: 'outcomeUnknown', attemptCount: 1, providerMessageIds: [] }
+        : { state: 'delivered', attemptCount: 1, providerMessageIds: ['settled-before-delete'] } });
+    if (held.kind !== 'updated') throw new Error('Expected unresolved delivery custody.');
+    const reads = vi.spyOn(state, 'query');
+    let completedCycles = 0;
+    const createSupervisor = () => createConversationOutwardDeliverySupervisor({ runCycle: async input => {
+      const result = await runConversationOutwardDeliveryCycle(input);
+      completedCycles += 1;
+      return result;
+    } });
+    let supervisor = createSupervisor();
+    let running = supervisor.run(context);
+    try {
+      await vi.waitFor(() => expect(completedCycles).toBeGreaterThan(0), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.rows.get(bindingId)?.deleted).not.toBe(true);
+      expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
+      const heldReads = reads.mock.calls.length;
+      const unrelatedIngress = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
+      if (unrelatedIngress === undefined) throw new Error('Expected retained ingress.');
+      await state.put({ ...unrelatedIngress.value, id: 'unrelated-ingress', 'connection-id': 'unrelated-connection' },
+        { expectedRevision: 'absent' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toHaveBeenCalledTimes(heldReads);
+      if (resume === 'next host start') {
+        generation.abort();
+        await running;
+        await supervisor.dispose();
+      }
+      const stoppedReads = reads.mock.calls.length;
+      if (blocker === 'delivery') {
+        await store.compareAndSwap({ custodyId: held.record.custodyId, expectedRevision: held.record.revision,
+          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['settled-before-delete'] } });
+      } else {
+        const row = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
+        if (row === undefined || !isChannelStateJsonRecord(row.value.payload)) throw new Error('Expected in-flight ingress.');
+        const { 'due-at': _dueAt, ...withoutDueAt } = row.value;
+        await state.put({ ...withoutDueAt, terminal: true, attention: false,
+          payload: { ...row.value.payload, normalizedIngress: null,
+            lifecycle: { phase: 'terminal', attemptCount: 1, dueAt: null }, disposition: 'admitted' },
+        }, { expectedRevision: row.revision });
+      }
+      if (resume === 'next host start') {
+        // No observer survives the old host. Startup must discover the retained
+        // finalizing rows even when the blocker settled while it was stopped.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(reads).toHaveBeenCalledTimes(stoppedReads);
+        expect(state.rows.get(bindingId)?.deleted).not.toBe(true);
+        generation = new AbortController();
+        context = { ...context, signal: generation.signal };
+        supervisor = createSupervisor();
+        running = supervisor.run(context);
+      }
+      // Native custody settlement or the next host start drives the runner;
+      // no structural connection/binding change is manufactured by the test.
+      await vi.waitFor(() => {
+        expect(state.rows.get(bindingId)?.deleted).toBe(true);
+        if (scope === 'connection') {
+          expect(state.rows.get(connectionId)?.deleted).toBe(true);
+          expect(state.rows.get(reservation.id)?.deleted).toBe(true);
+        }
+      }, { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      const settledReads = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toHaveBeenCalledTimes(settledReads);
+      expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
+        payload: { state: 'delivered', providerMessageIds: ['settled-before-delete'] },
+      });
+      if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+    } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
   it('retains finalizing state when custody may already have caused a provider effect', async () => {
@@ -3122,7 +4400,7 @@ describe('Channels outward-delivery supervisor', () => {
         state: 'attempting',
         attemptCount: 1,
         attemptId: 'attempt-finalizing',
-        startedAt: 1,
+
         providerMessageIds: [],
       },
     });
@@ -3141,24 +4419,28 @@ describe('Channels outward-delivery supervisor', () => {
     expect(state.rows.get(reservation.id)?.deleted).not.toBe(true);
     expect(state.rows.get(FINALIZING_BINDING_ID)?.deleted).not.toBe(true);
     expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
-      payload: { state: 'attempting', attemptId: 'attempt-finalizing' },
-      terminal: false,
+      payload: { state: 'outcomeUnknown', attemptId: null },
+      terminal: true,
     });
     expect(execute).not.toHaveBeenCalled();
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
 
-  it('surfaces a rejected transcript cursor instead of retrying it invisibly forever', async () => {
+  it('surfaces a rejected transcript cursor and automatically rejoins when transcript reads recover', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
     const logger = { warn: vi.fn() };
+    let rejected = true;
     const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
       if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
-      throw new PluginError({
+      if (rejected) throw new PluginError({
         code: 'invalid_cursor',
         message: 'secret transcript cursor detail',
       });
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: 8, nextCursor: '8', hasMore: false, items: [] };
     });
     const context = backgroundContext({
       state,
@@ -3170,8 +4452,7 @@ describe('Channels outward-delivery supervisor', () => {
 
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
 
-    // A typed history gap never throws, so the cycle looks healthy: this is the
-    // only signal that the binding can no longer advance.
+    // Failed automatic recovery retains visible, content-free evidence.
     expect(logger.warn).toHaveBeenCalledWith(
       '[Channels] outward delivery supervisor work failed',
       { boundary: 'transcript-projection', bindingId: 'binding-1', code: 'channels_projection_cursorRejected', retryable: false },
@@ -3186,14 +4467,16 @@ describe('Channels outward-delivery supervisor', () => {
     });
     execute.mockClear();
     logger.warn.mockClear();
+    rejected = false;
     await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
-    expect(execute).not.toHaveBeenCalledWith(
+    expect(execute).toHaveBeenCalledWith(
       'session.transcript.get',
-      expect.anything(),
+      { sessionId: 'session-1', projection: 'externalShareableV1', cursor: 'tail', limit: 100 },
       expect.anything(),
     );
-    expect(logger.warn).toHaveBeenCalledWith('[Channels] outward delivery supervisor work failed', {
-      boundary: 'transcript-projection', bindingId: 'binding-1', code: 'channels_projection_historyGap', retryable: false,
+    expect(state.rows.get('projection-frontier:binding-1')?.value).toMatchObject({
+      payload: { transcriptCursor: { kind: 'historyGap', reason: 'cursorRejected', reportedAt: 100, cursor: '8' },
+        lastScannedSeq: 8 },
     });
   });
 
@@ -3699,13 +4982,16 @@ describe('Channels outward-delivery supervisor', () => {
 
   it.each([
     { state: 'delivered', result: { kind: 'delivered', providerMessageIds: ['private-receipt'] } },
-    { state: 'notDelivered', result: { kind: 'notDelivered', retry: 'never', code: 'senderUntrusted' } },
+    { state: 'notSent', result: { kind: 'notDelivered', retry: 'never' } },
     { state: 'retryDue', result: { kind: 'notDelivered', retry: 'after', retryAfterMs: 5_000 } },
-    { state: 'outcomeUnknown', result: { kind: 'outcomeUnknown', providerMessageIds: ['private-receipt'], code: 'sentCopyUnconfirmed' } },
-    { state: 'partial', result: { kind: 'partial', providerMessageIds: ['private-receipt'], failedChunk: 1, retrySafe: false } },
+    { state: 'outcomeUnknown', result: { kind: 'outcomeUnknown', providerMessageIds: ['private-receipt'] } },
+    { state: 'outcomeUnknown', result: { kind: 'outcomeUnknown' }, throws: true },
+    { state: 'partial', result: { kind: 'partial', providerMessageIds: ['private-receipt'], failedChunk: 1 } },
     { state: 'retryDue', result: { kind: 'notReady', reason: 'network', diagnostic: 'private provider error and address' } },
-  ] satisfies readonly { state: string; result: ConversationDeliveryResultV1 }[])(
-    'records a $state attempt settlement once with content-free provider evidence', async ({ state: settledState, result }) => {
+  ] satisfies readonly { state: string; result: ConversationDeliveryResultV1; throws?: boolean }[])(
+    'records a $state attempt settlement once with content-free provider evidence', async (scenario) => {
+    const { state: settledState, result } = scenario;
+    const throws = 'throws' in scenario && scenario.throws;
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
@@ -3716,7 +5002,10 @@ describe('Channels outward-delivery supervisor', () => {
         items: [{ kind: 'assistantText', sessionId: 'session-1', seq: 5, itemId: 'final-5',
           turnId: 'turn-5', final: 'completed', text: 'private answer', consumedInputs: [] }],
         scannedThroughSeq: 5, nextCursor: '5', hasMore: false });
-    const deliver = vi.fn(async () => ({ result, executionOrigin: providerTransportOrigin }));
+    const deliver = vi.fn(async () => {
+      if (throws) throw new PluginError({ code: 'service_unavailable', retryable: true, message: 'private provider exception', details: { token: 'private credential' } });
+      return { result, executionOrigin: providerTransportOrigin };
+    });
     const context = backgroundContext({ state, deliveries, execute, logger,
       executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
@@ -3728,9 +5017,9 @@ describe('Channels outward-delivery supervisor', () => {
       code: `channels_projection_${settledState}`, retryable: settledState === 'retryDue',
       custodyId: row?.rowId, attemptCount: 1, settledState,
       settlementStatus: 'settled', providerOperation: 'deliver', providerResultKind: result.kind,
+      ...(throws ? { failureCause: { code: 'service_unavailable', retryable: true } } : {}),
       ...('retry' in result ? { providerRetry: result.retry } : {}),
       ...('reason' in result ? { providerResultCode: result.reason } : {}),
-      ...('code' in result ? { providerResultCode: result.code } : {}),
       ...(settledState === 'retryDue' ? { retryNotBefore: result.kind === 'notReady' ? 1_100 : 5_100 } : {}),
     }]);
     expect(row?.value.payload).toMatchObject({ state: settledState, attemptCount: 1 });
@@ -3745,13 +5034,23 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
     expect(records()).toHaveLength(1);
     expect(deliver).toHaveBeenCalledOnce();
+    if (settledState === 'retryDue') {
+      // Rejoining retained custody before its real deadline is expected work,
+      // not a second provider failure. Keep the original failed attempt visible.
+      expect(logger.warn.mock.calls.map(([, detail]) => detail.code))
+        .not.toContain('channels_projection_notDue');
+      expect(logger.info).toHaveBeenCalledWith('[Channels] outward delivery supervisor work completed', {
+        boundary: 'transcript-projection', bindingId: 'binding-1',
+        code: 'channels_projection_notDue', retryable: false,
+      });
+    }
     const serialized = JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls]);
     for (const secret of ['private answer', 'private-receipt', 'private provider error and address']) {
       expect(serialized).not.toContain(secret);
     }
   });
 
-  it('records provider acceptance even when cancellation prevents durable settlement', async () => {
+  it('settles known provider acceptance after local cancellation while keeping abort diagnostics silent', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
@@ -3768,13 +5067,11 @@ describe('Channels outward-delivery supervisor', () => {
     const admitted = await store.ensure(outwardObligation());
     if (admitted.kind !== 'created') throw new Error('Expected retained custody');
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
-    expect(logger.warn.mock.calls.map(call => call[1])).toEqual([{
-      boundary: 'delivery-operation', connectionId: 'connection-1', bindingId: 'binding-1',
-      code: 'channels_delivery_delivered', retryable: true,
-      custodyId: admitted.record.custodyId, attemptCount: 1, settledState: 'delivered',
-      settlementStatus: 'settlementPending', providerOperation: 'deliver', providerResultKind: 'delivered',
-    }]);
-    expect(deliveries.rows.get(admitted.record.custodyId)?.value.payload).toMatchObject({ state: 'attempting' });
+    expect(context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledOnce();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(deliveries.rows.get(admitted.record.custodyId)?.value.payload).toMatchObject({
+      state: 'delivered', providerMessageIds: ['private-receipt'],
+    });
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private-receipt');
   });
 
@@ -3798,13 +5095,82 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
     expect(logger.warn.mock.calls).toEqual([['[Channels] outward delivery supervisor work failed', {
       boundary: 'delivery-operation', connectionId: 'connection-1', bindingId: 'binding-1',
-      code: 'channels_delivery_notDelivered', retryable: false,
-      custodyId: admitted.record.custodyId, attemptCount: 1, settledState: 'notDelivered',
+      code: 'channels_delivery_notSent', retryable: false,
+      custodyId: admitted.record.custodyId, attemptCount: 1, settledState: 'notSent',
       settlementStatus: 'settled', providerOperation: 'deliver', providerResultKind: 'notDelivered', providerRetry: 'never',
     }]]);
     expect(deliveries.rows.get(admitted.record.custodyId)?.value).toMatchObject({
-      attention: true, payload: { state: 'notDelivered' },
+      attention: true, payload: { state: 'notSent', reason: 'providerRefused' },
     });
+  });
+
+  it.each(['unavailable', 'publicationBarrier', 'permanentRefusal'] as const)(
+    'uses the existing recovery deadline for a retained notice baseline: %s', async failure => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100);
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const rowId = createConversationSessionProjectionFrontierRowId('binding-1');
+    const row = state.rows.get(rowId);
+    if (row === undefined) throw new Error('Expected projection frontier');
+    const notice = { kind: 'historyGap', reason: 'cursorRejected', reportedAt: 50 };
+    await state.put(createConversationSessionProjectionFrontierRow({
+      bindingId: 'binding-1', targetSessionId: 'session-1', transcriptCursor: notice,
+      lastScannedSeq: 0, revision: 2, now: 50,
+    }), { expectedRevision: row.revision });
+    let baselineReads = 0;
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
+      baselineReads++;
+      if (failure === 'permanentRefusal') throw new PluginError({
+        code: 'unsupported_action', retryable: false, message: 'private baseline refusal',
+      });
+      if (baselineReads <= 2 && failure === 'unavailable') throw new PluginError({
+        code: 'service_unavailable', retryable: true, message: 'private baseline outage',
+      });
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: baselineReads <= 2 && failure === 'publicationBarrier' ? 0 : 5,
+        ...(baselineReads <= 2 && failure === 'publicationBarrier' ? {} : { nextCursor: '5' }),
+        hasMore: baselineReads <= 2 && failure === 'publicationBarrier', items: [] };
+    });
+    // The Account watch boundary delivers no external invalidation in this
+    // scenario. Recovery must use the incumbent deadline, not a later event.
+    const watch = () => ({ dispose() {} });
+    Object.assign(state, { watch });
+    Object.assign(deliveries, { watch });
+    const generation = new AbortController();
+    const logger = { warn: vi.fn() };
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(), logger }), signal: generation.signal };
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const run = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(baselineReads).toBe(1);
+      if (failure === 'permanentRefusal') {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(baselineReads).toBe(1);
+        expect(logger.warn).toHaveBeenCalledWith('[Channels] outward delivery supervisor work failed', {
+          boundary: 'transcript-projection', bindingId: 'binding-1', code: 'unsupported_action', retryable: false,
+        });
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(baselineReads).toBe(2);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(baselineReads).toBe(3);
+        expect(state.rows.get(rowId)?.value).toMatchObject({
+          payload: { transcriptCursor: { ...notice, cursor: '5' }, lastScannedSeq: 5 },
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(baselineReads).toBe(3);
+      }
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private');
+      expect(deliveries.rows.size).toBe(0);
+    } finally {
+      generation.abort(); await run; await supervisor.dispose(); vi.useRealTimers();
+    }
   });
 
   it.each(['transcript', 'custody'] as const)('recovers a failed %s read through projection and custody without a new invalidation or duplicate reply', async (boundary) => {
@@ -3839,7 +5205,7 @@ describe('Channels outward-delivery supervisor', () => {
       executionOrigin: providerTransportOrigin }));
     const getDelivery = deliveries.get.bind(deliveries);
     vi.spyOn(deliveries, 'get').mockImplementation(async (id) => {
-      if (!available && boundary === 'custody') throw new Error('secret custody read detail');
+      if (!available && boundary === 'custody') throw new PluginError({ code: 'service_unavailable', retryable: true, message: 'secret custody read detail' });
       return await getDelivery(id);
     });
     const context = backgroundContext({ state, deliveries, execute,
@@ -3850,6 +5216,7 @@ describe('Channels outward-delivery supervisor', () => {
     expect(logger.warn).toHaveBeenCalledWith('[Channels] outward delivery supervisor work failed', {
       boundary: 'transcript-projection', bindingId: 'binding-1',
       code: boundary === 'transcript' ? 'service_unavailable' : 'channels_projection_custodyUnavailable', retryable: true,
+      ...(boundary === 'custody' ? { failureCause: { code: 'service_unavailable', retryable: true } } : {}),
     });
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret');
     expect(deliveries.rows.size).toBe(0);
@@ -4035,6 +5402,444 @@ describe('Channels outward-delivery supervisor', () => {
     expect(state.rows.get(reservationId)?.deleted).toBe(true);
     expect(execute).not.toHaveBeenCalled();
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+  });
+
+  it('refuses a captured Discussion reply after its frontier advances during the content read', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const root = discussionMessage('inbound-1', 1, 'External input', { localId: `channels:9:binding-1:${'a'.repeat(43)}` });
+    const execute = vi.fn(async (_action: string, input: { messageId?: string }) => {
+      if (input.messageId === root.id) return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+        messages: [root], messageSeq: 2, incomplete: false, hasMoreOlder: false };
+      await state.put(createConversationDiscussionProjectionFrontierRow({ bindingId: 'binding-1',
+        targetDiscussionId: 'discussion-1', lastScannedSeq: 2, now: 100 }), { expectedRevision: 1 });
+      return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+        messages: [discussionMessage('captured-reply', 2, 'Captured reply', { replyTo: root.id })],
+        messageSeq: 2, incomplete: false, hasMoreOlder: false };
+    });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['stale-reply'] }, executionOrigin: providerTransportOrigin }));
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
+    expect(deliveries.rows.size).toBe(0);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 2 });
+  });
+
+  it('projects only own threaded Discussion replies through outward custody once across replay', async () => {
+    // A lost frontier CAS forces replay of already-delivered persisted custody.
+    const state = new MemoryCollection({ conflictNextBatch: true });
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const root = discussionMessage('inbound-1', 1, 'External input', {
+      localId: `channels:9:binding-1:${'a'.repeat(43)}`,
+    });
+    const messages = [
+      discussionMessage('answer-1', 2, 'Human answer', { replyTo: root.id }),
+      { ...discussionMessage('answer-2', 3, 'Nested Agent answer', { replyTo: 'answer-1' }),
+        producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'agent-session-1' } },
+      { ...discussionMessage('workflow-answer', 4, 'unused', { replyTo: root.id }),
+        content: { kind: 'workflow_result' as const, summary: 'Workflow answer', value: { result: true },
+          source: { runId: 'run-1', invocationRecordId: 'invocation-1', invocationAttempt: '1' } } },
+      { ...discussionMessage('doc-answer', 5, 'unused', { replyTo: root.id }),
+        content: { kind: 'doc_passage_comment' as const, content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Passage answer' }] },
+          passage: { ref: { artifactId: 'doc-1', kind: 'doc' as const, serverId: 'srv_account_one' },
+            revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 1 }, quote: 'Q' } } },
+      discussionMessage('other-inbound', 6, 'Other binding input', { localId: `channels:9:binding-2:${'b'.repeat(43)}` }),
+      discussionMessage('other-answer', 7, 'Other answer', { replyTo: 'other-inbound' }),
+      discussionMessage('own-inbound', 8, 'Do not echo', { localId: `channels:9:binding-1:${'c'.repeat(43)}` }),
+      discussionMessage('unthreaded', 9, 'No implicit mirror'),
+    ];
+    const execute = vi.fn(async (action: string, input: { afterSeq?: number; messageId?: string }) => {
+      if (action !== 'discussion.read') throw new Error(`Unexpected Action ${action}`);
+      return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+        messages: input.messageId === root.id ? [root] : messages.filter(message => message.seq > (input.afterSeq ?? 0)).slice(0, 4),
+        messageSeq: 9, incomplete: false, hasMoreOlder: false };
+    });
+    const deliver = vi.fn(async (_operation: unknown, _input: ConversationDeliveryInputV1) => ({
+      result: { kind: 'delivered', providerMessageIds: ['reply'] }, executionOrigin: providerTransportOrigin,
+    }));
+    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    expect(execute.mock.calls.filter(([, input]) => input.messageId === root.id)).toHaveLength(1);
+    for (let wake = 1; wake < 4; wake++) await runConversationOutwardDeliveryCycle({ context, now: () => 100 + wake });
+    expect(deliver.mock.calls.map(([, input]) => input.content.text)).toEqual(['Human answer', 'Nested Agent answer', 'Workflow answer', 'Passage answer']);
+    expect(execute.mock.calls.filter(([, input]) => input.messageId === root.id)).toHaveLength(2);
+    expect([...deliveries.rows.values()]).toMatchObject([
+      { value: { payload: { state: 'delivered', source: { kind: 'discussionProjection', discussionId: 'discussion-1', semanticItemId: 'answer-1' } } } },
+      { value: { payload: { state: 'delivered', source: { kind: 'discussionProjection', semanticItemId: 'answer-2' } } } },
+      { value: { payload: { state: 'delivered', source: { kind: 'discussionProjection', semanticItemId: 'workflow-answer' } } } },
+      { value: { payload: { state: 'delivered', source: { kind: 'discussionProjection', semanticItemId: 'doc-answer' } } } },
+    ]);
+    expect(state.rows.get('projection-frontier:binding-1')?.value.payload).toEqual({ targetDiscussionId: 'discussion-1', lastScannedSeq: 9 });
+  });
+
+  it('settles an unknown future binding target as unavailable without reading a Session or provider', async () => {
+    const state = new MemoryCollection();
+    const binding = bindingRow();
+    await state.put({ ...binding, payload: { ...binding.payload, target: { kind: 'future-target' } } }, { expectedRevision: 'absent' });
+    await expect(readConversationPermissionWaitMediationSource({ stateCollection: state as never,
+      bindingId: 'binding-1', signal: new AbortController().signal })).resolves.toEqual({ kind: 'unavailable', reason: 'bindingUnavailable' });
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const execute = vi.fn();
+    const deliver = vi.fn();
+    const result = await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state,
+      deliveries: new MemoryCollection(), execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
+    expect(result.nextWakeAt).toBeUndefined();
+    expect(result.nextBindingIds).toBeUndefined();
+    expect(execute).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('preserves the Discussion frontier and settles unreadable reply ancestry without a retry loop', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const execute = vi.fn(async (_action: string, input: { messageId?: string }) => ({
+      v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1', messageSeq: 2, incomplete: false, hasMoreOlder: false,
+      messages: input.messageId ? [] : [discussionMessage('answer', 2, 'Unreadable ancestor', { replyTo: 'missing-parent' })],
+    }));
+    const deliver = vi.fn();
+    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    const result = await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    expect(context.services.logger.warn).toHaveBeenCalledWith('[Channels] outward delivery supervisor work failed',
+      expect.objectContaining({ code: 'discussion_content_unavailable', retryable: false }));
+    expect(state.rows.get('projection-frontier:binding-1')?.value.payload).toEqual({ targetDiscussionId: 'discussion-1', lastScannedSeq: 1 });
+    expect(result.nextWakeAt).toBeUndefined();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('observes Discussion pushes lazily once and reads only affected bindings without polling', async () => {
+    vi.useFakeTimers();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const firstBinding = state.rows.get('binding-1');
+    if (firstBinding === undefined || !isChannelStateJsonRecord(firstBinding.value.payload)) throw new Error('Expected binding');
+    await state.put({ ...firstBinding.value, id: 'binding-2', 'binding-id': 'binding-2',
+      payload: { ...firstBinding.value.payload, target: { kind: 'discussion', discussionId: 'discussion-2', policy: { deliveryMode: 'repliesOnly' } } } },
+    { expectedRevision: 'absent' });
+    await state.put(createConversationDiscussionProjectionFrontierRow({ bindingId: 'binding-2',
+      targetDiscussionId: 'discussion-2', lastScannedSeq: 0, now: 0 }), { expectedRevision: 'absent' });
+    const generation = new AbortController();
+    const listeners = new Set<(event: HostEventEnvelope) => void>();
+    const dispose = vi.fn();
+    // The host event transport is the system boundary; the supervisor and its cycle remain real.
+    const subscribe: HostEvents['subscribe'] = vi.fn((target, listener) => {
+      expect(target).toEqual({ eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' } });
+      const relay = (event: HostEventEnvelope) => { void listener(event as never); };
+      listeners.add(relay);
+      return { dispose() { dispose(); listeners.delete(relay); } };
+    });
+    let answer = false;
+    const root = discussionMessage('inbound-1', 1, 'External input', { localId: `channels:9:binding-1:${'a'.repeat(43)}` });
+    const execute = vi.fn(async (action: string, input: { discussionId: string; afterSeq?: number; messageId?: string }) => {
+      if (action !== 'discussion.read') throw new Error(`Unexpected Action ${action}`);
+      expect(listeners.size).toBe(1);
+      if (input.discussionId === 'discussion-2') return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-2',
+        messageSeq: 0, incomplete: false, hasMoreOlder: false, messages: [] };
+      return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1', messageSeq: answer ? 2 : 1,
+        incomplete: false, hasMoreOlder: false,
+        messages: input.messageId ? [root] : answer && (input.afterSeq ?? 0) < 2
+          ? [discussionMessage('pushed-answer', 2, 'Pushed answer', { replyTo: root.id })] : [] };
+    });
+    const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['push'] }, executionOrigin: providerTransportOrigin }));
+    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    const stateReads = vi.spyOn(state, 'get');
+    const queries = vi.spyOn(state, 'query');
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run({ ...context, signal: generation.signal,
+      services: { ...context.services, events: { ...context.services.events, host: { subscribe } } } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledOnce();
+      const readsBefore = stateReads.mock.calls.length;
+      const queriesBefore = queries.mock.calls.length;
+      const actionsBefore = execute.mock.calls.length;
+      const otherBindingReadsBefore = stateReads.mock.calls.filter(([rowId]) => rowId === 'binding-2').length;
+      for (let ordinal = 0; ordinal < 100; ordinal++) {
+        for (const listener of listeners) listener({ eventId: '@happier/session/discussion-invalidated',
+          scope: { kind: 'account' }, payload: { discussionId: `unrelated-${ordinal}`, revision: ordinal } });
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(stateReads).toHaveBeenCalledTimes(readsBefore);
+      expect(queries).toHaveBeenCalledTimes(queriesBefore);
+      expect(execute).toHaveBeenCalledTimes(actionsBefore);
+      answer = true;
+      for (const listener of listeners) listener({ eventId: '@happier/session/discussion-invalidated',
+        scope: { kind: 'account' }, payload: { discussionId: 'discussion-1', revision: 101 } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(deliver).toHaveBeenCalledOnce(), { interval: 0 });
+      expect(execute.mock.calls.length).toBeGreaterThan(actionsBefore);
+      expect(stateReads.mock.calls.filter(([rowId]) => rowId === 'binding-2')).toHaveLength(otherBindingReadsBefore);
+      const binding = state.rows.get('binding-1');
+      if (binding === undefined || !isChannelStateJsonRecord(binding.value.payload)) throw new Error('Expected binding');
+      await state.put({ ...binding.value, payload: { ...binding.value.payload, enabled: false } }, { expectedRevision: binding.revision });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(1);
+      const remaining = state.rows.get('binding-2');
+      if (remaining === undefined || !isChannelStateJsonRecord(remaining.value.payload)) throw new Error('Expected binding');
+      await state.put({ ...remaining.value, payload: { ...remaining.value.payload, enabled: false } }, { expectedRevision: remaining.revision });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(0);
+    } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('parks an installed binding after a broad Collection hint and delivers one reply on the Session push', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const frontierId = createConversationSessionProjectionFrontierRowId('binding-1');
+    let publishCollectionHint: (() => void) | undefined;
+    const watch = state.watch.bind(state);
+    vi.spyOn(state, 'watch').mockImplementation((query, listener) => {
+      if ('index' in query && query.index === CHANNEL_STATE_INDEX_ID.byKind) {
+        publishCollectionHint = () => {
+          // A Collection change without index keys can name a row outside
+          // this watch's prefixes. Cut 68 surfaced a projection-frontier ID.
+          const notice = { kind: 'changed' as const, changeCursor: 10, rowIds: [frontierId] };
+          listener(notice);
+        };
+      }
+      return watch(query, listener);
+    });
+    const reads = [vi.spyOn(state, 'get'), vi.spyOn(state, 'query'),
+      vi.spyOn(deliveries, 'get'), vi.spyOn(deliveries, 'query')];
+    const readCount = () => reads.reduce((count, read) => count + read.mock.calls.length, 0);
+    let publishSessionMessage: (() => void) | undefined;
+    let hasReply = false;
+    const execute = vi.fn(async (action: string, request: { cursor?: string | null }) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: hasReply ? 1 : 0, nextCursor: hasReply ? '1' : '0', hasMore: false,
+        items: hasReply && request.cursor !== '1' ? [{
+          kind: 'assistantText', sessionId: 'session-1', seq: 1, itemId: 'idle-push-reply',
+          turnId: 'turn-1', final: 'completed', text: 'Reply after idle', consumedInputs: [],
+        }] : [] };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['idle-push-receipt'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: listener => { publishSessionMessage = listener; return { dispose() {} }; },
+    }), signal: generation.signal };
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: context.services });
+    const runner = activation.registration('backgroundServices', 'outward-delivery-supervisor');
+    if (!runner) throw new Error('Expected registered outward supervisor');
+    const running = runner(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveries.rows.size).toBe(0);
+      if (!publishCollectionHint || !publishSessionMessage) throw new Error('Expected active Collection and Session watches');
+      publishCollectionHint();
+      await vi.advanceTimersByTimeAsync(0);
+      const afterHint = readCount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readCount() - afterHint, 'Collection gets and queries per idle minute').toBe(0);
+      expect(deliver).not.toHaveBeenCalled();
+
+      hasReply = true;
+      publishSessionMessage();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect([...deliveries.rows.values()].map(row => row.value.payload)).toEqual([
+        expect.objectContaining({ state: 'delivered', providerMessageIds: ['idle-push-receipt'] }),
+      ]), { interval: 0 });
+      const afterDelivery = readCount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readCount() - afterDelivery).toBe(0);
+      expect(deliver).toHaveBeenCalledOnce();
+    } finally {
+      generation.abort();
+      await running;
+      await activation.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['completion', 'shutdown', 'late retry'] as const)('delivers a later collection wake through activation while a sibling binding remains pending until %s', async finish => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const binding = bindingRow();
+    await state.put({ ...binding, id: 'binding-2', 'binding-id': 'binding-2', 'session-id': 'session-2', payload: {
+      ...binding.payload, target: { ...binding.payload.target, sessionId: 'session-2' },
+    } }, { expectedRevision: 'absent' });
+    await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-2', targetSessionId: 'session-2',
+      transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0 }), { expectedRevision: 'absent' });
+    let releaseHeld = () => {};
+    const held = new Promise<void>(resolve => { releaseHeld = resolve; });
+    let answer = false;
+    let siblingAnswer = false;
+    let heldReads = 0;
+    const changed = new Map<string, (event?: SessionEvent) => void>();
+    const execute = vi.fn(async (action: string, request: { sessionId: string; cursor?: string }) => {
+      if (action === 'session.permission.remote.pending.list') {
+        return emptyPendingPermissionPage();
+      }
+      const hasAnswer = request.sessionId === 'session-2' ? answer : siblingAnswer;
+      if (request.sessionId === 'session-1') {
+        heldReads += 1;
+        await held;
+        if (finish === 'late retry' && heldReads === 1) throw new Error('Session transport unavailable');
+      }
+      return { ok: true, projection: 'externalShareableV1', sessionId: request.sessionId,
+        scannedThroughSeq: hasAnswer ? 1 : 0,
+        nextCursor: hasAnswer ? '1' : '0', hasMore: false,
+        items: hasAnswer && request.cursor !== '1' ? [{ kind: 'assistantText',
+          sessionId: request.sessionId, seq: 1, itemId: 'answer', turnId: 'turn', final: 'completed',
+          text: `Answer from ${request.sessionId}`, consumedInputs: [] }] : [] };
+    });
+    const deliveredTexts: string[] = [];
+    const deliver = vi.fn(async (_operation: unknown, request: unknown) => {
+      const delivery = ConversationDeliveryInputV1Schema.parse(request);
+      deliveredTexts.push(delivery.content.text);
+      return { result: { kind: 'delivered', providerMessageIds: [delivery.content.text] }, executionOrigin: providerTransportOrigin };
+    });
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: (listener, sessionId) => { changed.set(sessionId, listener); return { dispose() { changed.delete(sessionId); } }; },
+    }), signal: generation.signal };
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: context.services });
+    const runner = activation.registration('backgroundServices', 'outward-delivery-supervisor');
+    if (!runner) throw new Error('Expected registered outward supervisor');
+    const running = runner(context);
+    const storedReplies = (bindingId: string) => [...deliveries.rows.values()]
+      .filter(row => row.value['binding-id'] === bindingId).map(row => row.value.payload);
+    const expectDeliveredReply = (bindingId: string, sessionId: string) => {
+      expect(storedReplies(bindingId)).toEqual([expect.objectContaining({
+        state: 'delivered', source: { kind: 'sessionProjection', sessionId, semanticItemId: 'answer' },
+        providerMessageIds: [`Answer from ${sessionId}`],
+      })]);
+      expect(state.rows.get(`projection-frontier:${bindingId}`)?.value.payload).toMatchObject({
+        transcriptCursor: '1', lastScannedSeq: 1,
+      });
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changed.has('session-2')).toBe(true);
+      await vi.waitFor(() => expect(execute.mock.calls.some(([action, request]) => action === 'session.transcript.get' && request.sessionId === 'session-2')).toBe(true));
+      answer = true;
+      if (finish === 'late retry') changed.get('session-2')?.();
+      else {
+        const current = state.rows.get('binding-2')!;
+        await state.put({ ...current.value, 'updated-at': 1 }, { expectedRevision: current.revision });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expectDeliveredReply('binding-2', 'session-2'));
+      expect(heldReads).toBe(1);
+      expect(deliveredTexts).toEqual(['Answer from session-2']);
+      expect(storedReplies('binding-1')).toEqual([]);
+      expect(state.rows.get('projection-frontier:binding-1')?.value.payload).toMatchObject({
+        transcriptCursor: null, lastScannedSeq: 0,
+      });
+      siblingAnswer = true;
+      if (finish !== 'late retry') changed.get('session-1')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(heldReads).toBe(1);
+      if (finish === 'late retry') {
+        releaseHeld();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(heldReads).toBe(1);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(heldReads).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(heldReads).toBe(2);
+        await vi.waitFor(() => expectDeliveredReply('binding-1', 'session-1'));
+        expectDeliveredReply('binding-2', 'session-2');
+        expect(deliveredTexts).toEqual(['Answer from session-2', 'Answer from session-1']);
+        return;
+      }
+      if (finish === 'completion') {
+        releaseHeld();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(heldReads).toBe(2);
+        await vi.waitFor(() => expectDeliveredReply('binding-1', 'session-1'));
+        expectDeliveredReply('binding-2', 'session-2');
+        expect(deliveredTexts).toEqual(['Answer from session-2', 'Answer from session-1']);
+        return;
+      }
+      let stopped = false;
+      void running.then(() => { stopped = true; });
+      generation.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).toBe(false);
+    } finally {
+      releaseHeld(); generation.abort(); await running; await activation.dispose();
+      expect(changed.size).toBe(0);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['session.transcript.get', 'session.permission.remote.pending.list', 'retained delivery', 'unbound retained delivery'] as const)(
+    'delivers another binding\'s completed replies while %s remains pending', async heldAction => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const binding = bindingRow();
+    await state.put({ ...binding, id: 'binding-2', 'binding-id': 'binding-2', 'session-id': 'session-2', payload: {
+      ...binding.payload, target: { ...binding.payload.target, sessionId: 'session-2', policy: {
+        ...binding.payload.target.policy, deliveryMode: 'repliesOnly',
+      } },
+    } }, { expectedRevision: 'absent' });
+    await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-2',
+      targetSessionId: 'session-2', transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 0,
+    }), { expectedRevision: 'absent' });
+    let releaseHeld = () => {};
+    const held = new Promise<void>(resolve => { releaseHeld = resolve; });
+    const hasRetainedDelivery = heldAction === 'retained delivery' || heldAction === 'unbound retained delivery';
+    const origin = { v: 1, producer: 'pluginSession', actor: 'collaborator', sourceAuthority: {
+      mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-2',
+    } } as const;
+    const execute = vi.fn(async (action: string, input: { sessionId: string; cursor?: string | null }) => {
+      if (input.sessionId === 'session-1' && action === heldAction) await held;
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
+      return { ok: true, projection: 'externalShareableV1', sessionId: input.sessionId,
+        scannedThroughSeq: input.sessionId === 'session-2' ? 2 : 0,
+        nextCursor: input.sessionId === 'session-2' ? '2' : '0', hasMore: false,
+        items: input.sessionId !== 'session-2' || input.cursor === '2' ? [] : [1, 2].map(seq => ({
+          kind: 'assistantText', sessionId: 'session-2', seq, itemId: `reply-${seq}`, turnId: `turn-${seq}`,
+          final: 'completed', text: `Answer ${seq}`, consumedInputs: [{ localId: `input-${seq}`, origin }],
+        })),
+      };
+    });
+    const deliver = vi.fn(async (_operation: unknown, request: { deliveryKey: string }) => {
+      if (hasRetainedDelivery && request.deliveryKey === 'channels:delivery:v1:stale-custody') await held;
+      return { result: { kind: 'delivered', providerMessageIds: ['reply'] }, executionOrigin: providerTransportOrigin };
+    });
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    if (hasRetainedDelivery) {
+      const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+        deliveriesCollection: deliveries as never, signal: context.signal, now: () => 0 });
+      const obligation: ConversationOutwardDeliveryObligation = heldAction === 'unbound retained delivery'
+        ? { ...outwardObligation(), bindingId: undefined, routeAuthority: { connectionAuthorityEpoch: 4 },
+          source: { kind: 'controlResponse', controlId: 'retained-control', controlKind: 'recovery' } }
+        : outwardObligation();
+      expect((await store.ensure(obligation)).kind).toBe('created');
+    }
+    const expectedAttempts = hasRetainedDelivery ? 3 : 2;
+    const running = runConversationOutwardDeliveryCycle({ context, now: () => 100 });
+    try {
+      await vi.waitFor(() => expect(state.rows.get('projection-frontier:binding-2')?.value.payload).toMatchObject({
+        lastScannedSeq: 2, transcriptCursor: '2',
+      }));
+      expect([...deliveries.rows.values()].filter(row => row.value.terminal === true).map(row => row.value.payload)).toEqual([
+        expect.objectContaining({ state: 'delivered', source: expect.objectContaining({ semanticItemId: 'reply-1' }) }),
+        expect.objectContaining({ state: 'delivered', source: expect.objectContaining({ semanticItemId: 'reply-2' }) }),
+      ]);
+      expect(deliver).toHaveBeenCalledTimes(expectedAttempts);
+    } finally { releaseHeld(); await running; }
+    await runConversationOutwardDeliveryCycle({ context, now: () => 101 });
+    expect(deliver).toHaveBeenCalledTimes(expectedAttempts);
   });
 
   it('projects the public Session transcript through custody once and retains the advanced frontier across a later wake', async () => {
@@ -4336,7 +6141,52 @@ describe('Channels outward-delivery supervisor', () => {
     });
   });
 
-  it('reconciles a stale retained attempt through the optional provider Action instead of re-sending it after restart', async () => {
+  it.each(['delivered', 'partial', 'notDelivered'] as const)('keeps recovered delivery unknown after a retired %s completion without resending', async (outcome) => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    let releaseSend!: () => void;
+    let now = 0;
+    let sendStarted!: () => void;
+    const heldSend = new Promise<void>(resolve => { releaseSend = resolve; });
+    const started = new Promise<void>(resolve => { sendStarted = resolve; });
+    const execute = vi.fn(async () => ({ ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+      scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] }));
+    const provider = vi.fn(async (operation: typeof providerDeliveryAction) => {
+      if (operation === providerDeliveryAction) {
+        sendStarted();
+        await heldSend;
+        const result: ConversationDeliveryResultV1 = outcome === 'delivered'
+          ? { kind: 'delivered', providerMessageIds: ['late-receipt'] }
+          : outcome === 'partial'
+            ? { kind: 'partial', providerMessageIds: ['late-receipt'], failedChunk: 1 }
+            : { kind: 'notDelivered', retry: 'safe' };
+        return { result, executionOrigin: providerTransportOrigin };
+      }
+      return { result: { kind: 'outcomeUnknown' }, executionOrigin: providerTransportOrigin };
+    });
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: provider });
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: context.signal, now: () => now });
+    await store.ensure(outwardObligation());
+    const original = runConversationOutwardDeliveryCycle({ context, now: () => now,
+      createAttemptId: () => 'original-attempt' });
+    await started;
+    try {
+      now = 30_001;
+      await runConversationOutwardDeliveryCycle({ context, now: () => 30_001 });
+      expect([...deliveries.rows.values()][0]?.value.payload).toMatchObject({ state: 'outcomeUnknown',
+        attemptCount: 1 });
+    } finally { releaseSend(); await original; }
+    await runConversationOutwardDeliveryCycle({ context, now: () => 30_002 });
+    expect([...deliveries.rows.values()][0]?.value.payload).toMatchObject({
+      state: 'outcomeUnknown', providerMessageIds: [], attemptCount: 1, content: null });
+    expect(provider.mock.calls.filter(([operation]) => operation === providerDeliveryAction)).toHaveLength(1);
+    expect(provider.mock.calls.filter(([operation]) => operation === providerDeliveryReconcileAction)).toHaveLength(1);
+  });
+
+  it.each([false, true])('reconciles a stale retained attempt without re-sending and retains a thrown cause (%s)', async (throws) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
@@ -4349,10 +6199,10 @@ describe('Channels outward-delivery supervisor', () => {
       hasMore: false,
       items: [],
     }));
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => ({
-      result: { kind: 'notDelivered', retry: 'safe' },
-      executionOrigin: providerTransportOrigin,
-    }));
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => {
+      if (throws) throw new PluginError({ code: 'service_unavailable', retryable: true, message: 'private reconciliation exception' });
+      return { result: { kind: 'notDelivered', retry: 'safe' }, executionOrigin: providerTransportOrigin };
+    });
     const logger = { warn: vi.fn() };
     const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin, logger });
     const store = createConversationOutwardDeliveryCollectionStore({
@@ -4370,7 +6220,7 @@ describe('Channels outward-delivery supervisor', () => {
         state: 'attempting',
         attemptCount: 1,
         attemptId: 'lost-attempt-1',
-        startedAt: 0,
+
         providerMessageIds: [],
       },
     });
@@ -4378,7 +6228,6 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({
       context,
       now: () => 100,
-      staleAttemptAfterMs: 30,
       createAttemptId: () => 'recovery-attempt-1',
     });
 
@@ -4389,19 +6238,23 @@ describe('Channels outward-delivery supervisor', () => {
       expect.objectContaining({ expectedExecutionRouting: getPluginMachineExecutionRouting(providerTransportOrigin) }),
     );
     expect([...deliveries.rows.values()][0]?.value.payload).toMatchObject({
-      state: 'retryDue',
+      state: throws ? 'outcomeUnknown' : 'retryDue',
       attemptCount: 1,
     });
     expect(logger.warn.mock.calls.map(call => call[1]).filter(detail => detail.custodyId !== undefined)).toEqual([{
       boundary: 'delivery-operation', connectionId: 'connection-1', bindingId: 'binding-1',
-      code: 'channels_delivery_retryDue', retryable: true,
-      custodyId: admitted.record.custodyId, attemptCount: 1, settledState: 'retryDue',
-      settlementStatus: 'settled', providerOperation: 'reconcile', providerResultKind: 'notDelivered', providerRetry: 'safe',
-      retryNotBefore: 1_100,
+      code: throws ? 'channels_delivery_outcomeUnknown' : 'channels_delivery_retryDue', retryable: !throws,
+      custodyId: admitted.record.custodyId, attemptCount: 1, settledState: throws ? 'outcomeUnknown' : 'retryDue',
+      settlementStatus: 'settled', providerOperation: 'reconcile', providerResultKind: throws ? 'outcomeUnknown' : 'notDelivered',
+      ...(throws ? { failureCause: { code: 'service_unavailable', retryable: true } } : { providerRetry: 'safe', retryNotBefore: 1_100 }),
     }]);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private');
   });
 
-  it('redrives retained Automation result custody through the same generic provider path', async () => {
+  it.each([
+    { kind: 'delivered', providerMessageIds: ['provider-message-1'] },
+    { kind: 'outcomeUnknown', providerMessageIds: ['provider-message-1'] },
+  ])('reports only confirmed outward Automation replies ($kind)', async (result) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
@@ -4428,10 +6281,13 @@ describe('Channels outward-delivery supervisor', () => {
       items: [],
     }));
     const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => ({
-      result: { kind: 'delivered', providerMessageIds: ['provider-message-1'] },
+      result,
       executionOrigin: providerTransportOrigin,
     }));
-    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin });
+    const reportAutomationReplyDelivered = vi.fn(async () => {});
+    const context = backgroundContext({
+      state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin, reportAutomationReplyDelivered,
+    });
     const store = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,
@@ -4453,10 +6309,13 @@ describe('Channels outward-delivery supervisor', () => {
       expect.objectContaining({ expectedExecutionRouting: getPluginMachineExecutionRouting(providerTransportOrigin) }),
     );
     expect([...deliveries.rows.values()][0]?.value.payload).toMatchObject({
-      state: 'delivered',
+      state: result.kind,
       attemptCount: 1,
       providerMessageIds: ['provider-message-1'],
     });
+    expect(reportAutomationReplyDelivered.mock.calls).toEqual(result.kind === 'delivered'
+      ? [[{ runId: 'run-1', handoffId: 'handoff-1' }]]
+      : []);
   });
 
   it('permits exactly one generation runner and fully retires it before a later restart', async () => {
@@ -4543,5 +6402,187 @@ describe('Channels outward-delivery supervisor', () => {
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret');
     await supervisor.dispose();
+  });
+
+  it('delivers one outward reply on a transcript wake with bounded state reads, 0 delete-finalizer queries, and 0 self-wake cycles', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const stateGet = vi.spyOn(state, 'get');
+    const stateQuery = vi.spyOn(state, 'query');
+    const deliveriesQuery = vi.spyOn(deliveries, 'query');
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      return {
+        ok: true,
+        projection: 'externalShareableV1',
+        sessionId: 'session-1',
+        scannedThroughSeq: 1,
+        nextCursor: '1',
+        hasMore: false,
+        items: [{
+          kind: 'assistantText',
+          sessionId: 'session-1',
+          seq: 1,
+          itemId: 'reply-1',
+          turnId: 'turn-1',
+          final: 'completed',
+          text: 'Hello from assistant',
+          consumedInputs: [],
+        }],
+      };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['msg-1'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+
+    await runConversationOutwardDeliveryCycle({
+      context: backgroundContext({
+        state,
+        deliveries,
+        execute,
+        executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      }),
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+
+    expect(deliver).toHaveBeenCalledTimes(1);
+    const connectionGets = stateGet.mock.calls.filter(([id]) => id === 'connection-1').length;
+    const bindingGets = stateGet.mock.calls.filter(([id]) => id === 'binding-1').length;
+    expect(connectionGets).toBeLessThanOrEqual(3);
+    expect(bindingGets).toBeLessThanOrEqual(2);
+    expect(stateQuery.mock.calls.filter(([q]) => q?.index === 'by-ingress-due')).toHaveLength(0);
+    expect(deliveriesQuery.mock.calls.filter(([q]) => q?.index === 'by-retry-due')).toHaveLength(0);
+  });
+
+  it('reads each distinct connection once per deliverProjection batch across multiple projected items and re-reads fresh on the next cycle', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const root = discussionMessage('inbound-1', 1, 'External input', {
+      localId: `channels:9:binding-1:${'a'.repeat(43)}`,
+    });
+    const firstBatchMessages = [
+      discussionMessage('batch-reply-1', 2, 'Reply 1', { replyTo: root.id }),
+      discussionMessage('batch-reply-2', 3, 'Reply 2', { replyTo: root.id }),
+      discussionMessage('batch-reply-3', 4, 'Reply 3', { replyTo: root.id }),
+    ];
+    const secondBatchMessages = [
+      discussionMessage('batch-reply-4', 5, 'Reply 4', { replyTo: root.id }),
+    ];
+    let inDeliveryBatch = false;
+    let connectionGetsInDeliveryBatch = 0;
+    const originalGet = state.get.bind(state);
+    vi.spyOn(state, 'get').mockImplementation(async (id, options) => {
+      if (inDeliveryBatch && id === 'connection-1') {
+        connectionGetsInDeliveryBatch += 1;
+      }
+      return originalGet(id, options);
+    });
+    const execute = vi.fn(async (action: string, input: { afterSeq?: number; messageId?: string }) => {
+      if (action !== 'discussion.read') throw new Error(`Unexpected Action ${action}`);
+      if (input.messageId === root.id) {
+        return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+          messages: [root], messageSeq: 5, incomplete: false, hasMoreOlder: false };
+      }
+      inDeliveryBatch = true;
+      const batch = (input.afterSeq ?? 0) < 4 ? firstBatchMessages : secondBatchMessages;
+      return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+        messages: batch, messageSeq: batch === firstBatchMessages ? 4 : 5, incomplete: false, hasMoreOlder: false };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['reply'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const context = backgroundContext({
+      state,
+      deliveries,
+      execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+    });
+
+    await runConversationOutwardDeliveryCycle({
+      context,
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+    expect(deliver).toHaveBeenCalledTimes(3);
+    // 1 batch-scoped deliverProjection connection read (down from 3) + 3 inner checkCurrentness reads = 4 (down from 6).
+    expect(connectionGetsInDeliveryBatch).toBe(4);
+
+    // Next cycle must read the connection row fresh (strictly scoped per deliverProjection batch, no TTL cache).
+    inDeliveryBatch = false;
+    connectionGetsInDeliveryBatch = 0;
+    await runConversationOutwardDeliveryCycle({
+      context,
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 200,
+    });
+    expect(deliver).toHaveBeenCalledTimes(4);
+    expect(connectionGetsInDeliveryBatch).toBe(2);
+  });
+
+  it('reuses discovered binding and connection rows during a discovery wake without N+1 state.get rereads', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const bindingIds = ['binding-1', 'binding-2', 'binding-3'];
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    for (const [index, bindingId] of bindingIds.entries()) {
+      const sessionId = `session-${index + 1}`;
+      await state.put({
+        ...bindingRow(),
+        id: bindingId,
+        'binding-id': bindingId,
+        'session-id': sessionId,
+        payload: {
+          ...bindingRow().payload,
+          endpoint: { ...endpoint, id: `chat-${index + 1}` },
+          target: { ...sessionTarget, sessionId },
+        },
+      }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId,
+        targetSessionId: sessionId,
+        transcriptCursor: null,
+        lastScannedSeq: 0,
+        revision: 1,
+        now: 0,
+      }), { expectedRevision: 'absent' });
+    }
+
+    const stateGet = vi.spyOn(state, 'get');
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permissions.pending.list') return { requests: [], truncated: false };
+      if (action === 'session.transcript.page') {
+        return {
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+          lastSeq: 0,
+        };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    });
+    const context = backgroundContext({ state, deliveries, execute });
+
+    await runConversationOutwardDeliveryCycle({
+      context,
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+
+    const bindingAndConnectionGets = stateGet.mock.calls.filter(([id]) =>
+      id === 'connection-1' || bindingIds.includes(id),
+    );
+    expect(bindingAndConnectionGets).toHaveLength(0);
   });
 });

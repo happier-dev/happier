@@ -1,11 +1,12 @@
-import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildServerRuntime } from './buildRuntime';
+import { buildServerRuntime, bundleServerRuntimeEntrypoints } from './buildRuntime';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const tempDirs: string[] = [];
 
@@ -18,6 +19,26 @@ afterEach(async () => {
 });
 
 describe('buildServerRuntime', () => {
+  it('stamps public guest CLI selection into both published runtime entrypoints', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'happier-server-runtime-identity-'));
+    tempDirs.push(projectDir);
+    await mkdir(join(projectDir, 'sources'));
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    await writeFile(join(projectDir, 'tsconfig.json'), '{}');
+    await symlink(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(projectDir, 'node_modules'), 'junction');
+    for (const name of ['main.ts', 'main.light.ts']) {
+      await writeFile(join(projectDir, 'sources', name), 'export const source = typeof __HAPPIER_GUEST_CLI_SOURCE__ === "undefined" ? null : __HAPPIER_GUEST_CLI_SOURCE__; export const channel = typeof __HAPPIER_GUEST_CLI_CHANNEL__ === "undefined" ? null : __HAPPIER_GUEST_CLI_CHANNEL__; export const guestExportAvailable = typeof __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__ === "undefined" ? null : __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__; ');
+    }
+    for (const releaseChannel of ['stable', 'preview', 'publicdev'] as const) {
+      const outDir = join(projectDir, releaseChannel);
+      await bundleServerRuntimeEntrypoints({ projectDir, outDir, releaseChannel });
+      for (const name of ['main.js', 'main.light.js']) {
+        expect((await import(/* @vite-ignore */ pathToFileURL(join(outDir, name)).href)).source).toBe('public-release');
+        expect((await import(/* @vite-ignore */ pathToFileURL(join(outDir, name)).href)).channel).toBe(releaseChannel);
+        expect((await import(/* @vite-ignore */ pathToFileURL(join(outDir, name)).href)).guestExportAvailable).toBe(false);
+      }
+    }
+  });
   it('emits full and light runtime entrypoints', async () => {
     const outDir = await mkdtemp(join(tmpdir(), 'happier-server-runtime-build-'));
     tempDirs.push(outDir);
@@ -71,7 +92,7 @@ describe('buildServerRuntime', () => {
       await Promise.all(bundleFiles.map(async (entry) => await readFile(join(outDir, entry), 'utf-8')))
     ).join('\n');
 
-    expect(bundleText).not.toContain('../../node_modules/@prisma/client/runtime/library.js');
+    expect(bundleText).not.toContain('@prisma/client/runtime/client.js');
     expect(bundleText).not.toContain('from "@prisma/client"');
     expect(bundleText).not.toMatch(/import\s*\{[^}]+\}\s*from\s*"@prisma\/client"/);
   });

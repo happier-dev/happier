@@ -1,16 +1,16 @@
-import { MMKV } from 'react-native-mmkv';
+import { createElement, useRef, type ComponentType } from 'react';
 import { Platform } from 'react-native';
-import * as Sentry from '@sentry/react-native';
+import type * as SentrySdk from '@sentry/react-native';
 import Constants from 'expo-constants';
 import * as Application from 'expo-application';
-import type { ComponentType } from 'react';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { config } from '@/config';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import { redactSentryPublicShareTelemetry } from '@/utils/system/sentryPublicShareRedaction';
+import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
+import { redactSentryTelemetry } from '@/utils/system/sentryTelemetryRedaction';
 
 declare global {
     // eslint-disable-next-line no-var
@@ -19,10 +19,31 @@ declare global {
     var __HAPPIER_CRASH_REPORTS_OPTOUT__: boolean | undefined;
 }
 
+type SentryModule = typeof SentrySdk;
+
 const CRASH_REPORTS_FEATURE_ID = 'app.crashReports' as const satisfies FeatureId;
 const IOS_REPLAY_DEFAULT_DISABLED_MAJOR_VERSION = 26;
 let cachedReplayIntegration: any | null = null;
-const isWebRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
+let loadedSentryModule: SentryModule | null = null;
+let sentryLoadPromise: Promise<SentryModule | null> | null = null;
+let sentryInitPromise: Promise<SentryModule | null> | null = null;
+let sentrySessionEpoch = 0;
+
+function loadSentrySdk(): Promise<SentryModule | null> {
+    if (loadedSentryModule) return Promise.resolve(loadedSentryModule);
+    if (!sentryLoadPromise) {
+        sentryLoadPromise = import('@sentry/react-native')
+            .then((mod) => {
+                loadedSentryModule = mod;
+                return mod;
+            })
+            .catch(() => {
+                sentryLoadPromise = null;
+                return null;
+            });
+    }
+    return sentryLoadPromise;
+}
 
 function parseBooleanEnv(raw: string | undefined, defaultValue: boolean): boolean {
     const parsed = parseOptionalBooleanEnv(raw);
@@ -71,35 +92,21 @@ function resolveReplayEnabled(): boolean {
     return parseBooleanEnv(STATIC_SENTRY_ALLOW_REPLAY_ON_IOS_26, false);
 }
 
-function readPersistedCrashReportsOptOut(): boolean {
-    try {
-        const storageScope = isWebRuntime ? null : readStorageScopeFromEnv();
-        const storage = storageScope ? new MMKV({ id: scopedStorageId('default', storageScope) }) : new MMKV();
-        const rawSettings = storage.getString('settings');
-        if (!rawSettings) return false;
-
-        const parsed = JSON.parse(rawSettings) as {
-            settings?: {
-                crashReportsOptOut?: unknown;
-            };
-        };
-        return parsed.settings?.crashReportsOptOut === true;
-    } catch {
-        return false;
-    }
-}
-
-function resolveCrashReportsOptOut(): boolean {
+/** The Account's crash-report choice, or null while this device does not know its settings yet. */
+function resolveCrashReportsOptOut(): boolean | null {
     if (typeof globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__ === 'boolean') {
         return globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__;
     }
-    const optOut = readPersistedCrashReportsOptOut();
-    globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__ = optOut;
-    return optOut;
+    const startupChoices = loadStartupAccountPrivacyChoices();
+    // Unknown stays uncached: the settings owner decides through applyCrashReportsOptOut.
+    if (!startupChoices) return null;
+    globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__ = startupChoices.crashReportsOptOut;
+    return startupChoices.crashReportsOptOut;
 }
 
 function resolveSentryEnv() {
-    const baseDsn = (STATIC_SENTRY_DSN ?? '').trim();
+    // The generic web image reads its DSN at container start; build-time values remain the fallback.
+    const baseDsn = readWebRuntimeConfigString('sentryDsn') || (STATIC_SENTRY_DSN ?? '').trim();
     const tauriDsn = (STATIC_SENTRY_DSN_TAURI ?? '').trim();
     // Which desktop shell is hosting the app is decided by the canonical seam owner, never by
     // sniffing the bridge globals here: the Electron target installs a Tauri-shaped bridge, so a
@@ -118,7 +125,7 @@ function resolveSentryEnv() {
     const replaysSessionSampleRate = parseRateEnv(STATIC_SENTRY_REPLAYS_SESSION_SAMPLE_RATE, 0.1);
     const replaysOnErrorSampleRate = parseRateEnv(STATIC_SENTRY_REPLAYS_ON_ERROR_SAMPLE_RATE, 1);
 
-    const environment = (STATIC_SENTRY_ENVIRONMENT ?? '').trim() || inferredEnvironment;
+    const environment = readWebRuntimeConfigString('sentryEnvironment') || (STATIC_SENTRY_ENVIRONMENT ?? '').trim() || inferredEnvironment;
     const release = (STATIC_SENTRY_RELEASE ?? '').trim() || undefined;
 
     return {
@@ -175,49 +182,49 @@ function readRuntimeContext(): Record<string, string | boolean> {
     };
 }
 
-function setSentryTag(key: string, value: unknown): void {
+function setSentryTag(sdk: SentryModule, key: string, value: unknown): void {
     const tagValue = readStringValue(value);
     if (!tagValue) return;
     try {
-        Sentry.setTag(key, tagValue);
+        sdk.setTag(key, tagValue);
     } catch {
         // ignore reporting failures
     }
 }
 
-function applySentryRuntimeContext(): void {
+function applySentryRuntimeContext(sdk: SentryModule): void {
     const context = readRuntimeContext();
 
-    setSentryTag('happier.variant', context.variant);
-    setSentryTag('happier.identity_variant', context.identityVariant);
-    setSentryTag('happier.app_ownership', context.appOwnership);
-    setSentryTag('happier.execution_environment', context.executionEnvironment);
-    setSentryTag('happier.platform', context.platform);
-    setSentryTag('happier.native_build', context.nativeBuildVersion);
+    setSentryTag(sdk, 'happier.variant', context.variant);
+    setSentryTag(sdk, 'happier.identity_variant', context.identityVariant);
+    setSentryTag(sdk, 'happier.app_ownership', context.appOwnership);
+    setSentryTag(sdk, 'happier.execution_environment', context.executionEnvironment);
+    setSentryTag(sdk, 'happier.platform', context.platform);
+    setSentryTag(sdk, 'happier.native_build', context.nativeBuildVersion);
 
     try {
-        Sentry.setContext('happier.runtime', context);
+        sdk.setContext('happier.runtime', context);
     } catch {
         // ignore reporting failures
     }
 }
 
-export function initializeSentryOnce(): void {
-    if (globalThis.__HAPPIER_SENTRY_INIT__) return;
-    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
-    if (resolveCrashReportsOptOut()) return;
+function resolveEnabledSentryConfig() {
+    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return null;
+    if (resolveCrashReportsOptOut() !== false) return null;
+    return resolveSentryEnv();
+}
 
-    const resolved = resolveSentryEnv();
-    if (!resolved) return;
-
-    globalThis.__HAPPIER_SENTRY_INIT__ = true;
-
+function initializeSentryWithSdk(
+    sdk: SentryModule,
+    resolved: NonNullable<ReturnType<typeof resolveSentryEnv>>,
+): void {
     cachedReplayIntegration = null;
     const replayIntegration =
         resolved.enableReplay
             ? (() => {
                   try {
-                      const integration = Sentry.mobileReplayIntegration();
+                      const integration = sdk.mobileReplayIntegration();
                       cachedReplayIntegration = integration;
                       return integration;
                   } catch {
@@ -227,16 +234,16 @@ export function initializeSentryOnce(): void {
               })()
             : null;
 
-    Sentry.init({
+    sdk.init({
         dsn: resolved.dsn,
         ...(resolved.environment ? { environment: resolved.environment } : null),
         ...(resolved.release ? { release: resolved.release } : null),
         sendDefaultPii: resolved.sendDefaultPii,
         enableLogs: resolved.enableLogs,
-        beforeSend: redactSentryPublicShareTelemetry,
-        beforeSendTransaction: redactSentryPublicShareTelemetry,
-        beforeBreadcrumb: redactSentryPublicShareTelemetry,
-        ...(resolved.enableLogs ? { beforeSendLog: redactSentryPublicShareTelemetry } : null),
+        beforeSend: redactSentryTelemetry,
+        beforeSendTransaction: redactSentryTelemetry,
+        beforeBreadcrumb: redactSentryTelemetry,
+        ...(resolved.enableLogs ? { beforeSendLog: redactSentryTelemetry } : null),
         ...(resolved.enableReplay
             ? {
                   replaysSessionSampleRate: resolved.replaysSessionSampleRate,
@@ -246,7 +253,7 @@ export function initializeSentryOnce(): void {
             : null),
         spotlight: __DEV__ && resolved.spotlight,
     });
-    applySentryRuntimeContext();
+    applySentryRuntimeContext(sdk);
 
     if (cachedReplayIntegration && typeof cachedReplayIntegration.startBuffering === 'function') {
         // Prefer privacy-preserving buffered mode when sessions aren't sampled.
@@ -260,65 +267,106 @@ export function initializeSentryOnce(): void {
     }
 }
 
+function ensureSentryInitialized(): Promise<SentryModule | null> {
+    if (globalThis.__HAPPIER_SENTRY_INIT__) {
+        if (sentryInitPromise) return sentryInitPromise;
+        return loadSentrySdk();
+    }
+    const resolved = resolveEnabledSentryConfig();
+    if (!resolved) return Promise.resolve(null);
+
+    globalThis.__HAPPIER_SENTRY_INIT__ = true;
+    const epoch = sentrySessionEpoch;
+
+    if (loadedSentryModule) {
+        initializeSentryWithSdk(loadedSentryModule, resolved);
+        const ready = Promise.resolve(loadedSentryModule);
+        sentryInitPromise = ready;
+        return ready;
+    }
+
+    const initPromise = loadSentrySdk().then((sdk) => {
+        if (
+            !sdk
+            || epoch !== sentrySessionEpoch
+            || !globalThis.__HAPPIER_SENTRY_INIT__
+            || resolveCrashReportsOptOut() !== false
+        ) {
+            if (!sdk && epoch === sentrySessionEpoch) {
+                // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+                delete globalThis.__HAPPIER_SENTRY_INIT__;
+                if (sentryInitPromise === initPromise) sentryInitPromise = null;
+            }
+            return null;
+        }
+        initializeSentryWithSdk(sdk, resolved);
+        return sdk;
+    });
+    sentryInitPromise = initPromise;
+    return initPromise;
+}
+
+function closeLoadedSentryIfInitialized(): void {
+    sentrySessionEpoch += 1;
+    sentryInitPromise = null;
+    cachedReplayIntegration = null;
+    if (globalThis.__HAPPIER_SENTRY_INIT__) {
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+        delete globalThis.__HAPPIER_SENTRY_INIT__;
+        if (loadedSentryModule && typeof loadedSentryModule.close === 'function') {
+            void loadedSentryModule.close().catch(() => {});
+        }
+    }
+}
+
+export function initializeSentryOnce(): void {
+    void ensureSentryInitialized();
+}
+
 export function applyCrashReportsOptOut(optOut: boolean): void {
     globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__ = Boolean(optOut);
 
     if (optOut) {
-        if (globalThis.__HAPPIER_SENTRY_INIT__) {
-            void Sentry.close().catch(() => {});
-            cachedReplayIntegration = null;
-            // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-            delete globalThis.__HAPPIER_SENTRY_INIT__;
-        }
+        closeLoadedSentryIfInitialized();
         return;
     }
 
     initializeSentryOnce();
 }
 
-export function wrapWithSentryIfEnabled<T extends ComponentType<any>>(Component: T): T {
-    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return Component;
-    if (resolveCrashReportsOptOut()) return Component;
-    if (!resolveSentryEnv()) return Component;
-
-    // Ensure init happens before wrap to avoid Sentry "App Start Span" warnings.
-    initializeSentryOnce();
-    return Sentry.wrap(Component) as unknown as T;
+export function resetCrashReportsOnLogout(): void {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__;
+    closeLoadedSentryIfInitialized();
 }
 
-export type BugReportSentryEventInfo = {
-    eventId: string;
-    dsn: string;
-    environment?: string;
-    release?: string;
-    replayId?: string;
-};
+export function wrapWithSentryIfEnabled<T extends ComponentType<any>>(Component: T): T {
+    if (!resolveEnabledSentryConfig()) return Component;
 
-export async function captureBugReportSentryEvent(): Promise<BugReportSentryEventInfo | null> {
-    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return null;
-    if (resolveCrashReportsOptOut()) return null;
-    const resolved = resolveSentryEnv();
-    if (!resolved) return null;
-
-    try {
-        const eventId = Sentry.captureMessage('Bug report submitted', {
-            level: "info",
-        });
-        if (cachedReplayIntegration && typeof cachedReplayIntegration.flush === 'function') {
-            try {
-                await cachedReplayIntegration.flush();
-            } catch {
-                // ignore
-            }
-        }
-        const replayId =
-            cachedReplayIntegration && typeof cachedReplayIntegration.getReplayId === 'function'
-                ? cachedReplayIntegration.getReplayId()
-                : undefined;
-        return { eventId, dsn: resolved.dsn, environment: resolved.environment, release: resolved.release, replayId };
-    } catch {
-        return null;
+    // Ensure init happens before wrap to avoid Sentry "App Start Span" warnings.
+    const initPromise = ensureSentryInitialized();
+    if (loadedSentryModule && typeof loadedSentryModule.wrap === 'function') {
+        return loadedSentryModule.wrap(Component) as unknown as T;
     }
+
+    let wrappedComponent: ComponentType<any> | null = null;
+    void initPromise.then((sdk) => {
+        if (sdk && typeof sdk.wrap === 'function') {
+            wrappedComponent = sdk.wrap(Component);
+        }
+    });
+
+    const SentryDeferredWrapper = ((props: Record<string, unknown>) => {
+        // Lock the mounted component type on first render so an async SDK load
+        // never swaps component types and remounts the root subtree.
+        const mountedComponentRef = useRef<ComponentType<any> | null>(null);
+        if (mountedComponentRef.current === null) {
+            mountedComponentRef.current = wrappedComponent ?? Component;
+        }
+        return createElement(mountedComponentRef.current, props);
+    }) as unknown as T;
+
+    return SentryDeferredWrapper;
 }
 
 export function captureExceptionIfEnabled(
@@ -328,29 +376,49 @@ export function captureExceptionIfEnabled(
         extra?: Record<string, unknown>;
     }>,
 ): void {
-    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
-    if (resolveCrashReportsOptOut()) return;
-    if (!resolveSentryEnv()) return;
+    if (!resolveEnabledSentryConfig()) return;
 
-    initializeSentryOnce();
-
-    try {
-        Sentry.captureException(error, context);
-    } catch {
-        // ignore reporting failures
+    const epoch = sentrySessionEpoch;
+    const initPromise = ensureSentryInitialized();
+    if (loadedSentryModule && globalThis.__HAPPIER_SENTRY_INIT__) {
+        try {
+            loadedSentryModule.captureException(error, context);
+        } catch {
+            // ignore reporting failures
+        }
+        return;
     }
+
+    void initPromise.then((sdk) => {
+        if (!sdk || epoch !== sentrySessionEpoch || resolveCrashReportsOptOut() !== false) return;
+        try {
+            sdk.captureException(error, context);
+        } catch {
+            // ignore reporting failures
+        }
+    });
 }
 
-export function addBreadcrumbIfEnabled(breadcrumb: Parameters<typeof Sentry.addBreadcrumb>[0]): void {
-    if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
-    if (resolveCrashReportsOptOut()) return;
-    if (!resolveSentryEnv()) return;
+export function addBreadcrumbIfEnabled(breadcrumb: Parameters<typeof SentrySdk.addBreadcrumb>[0]): void {
+    if (!resolveEnabledSentryConfig()) return;
 
-    initializeSentryOnce();
-
-    try {
-        Sentry.addBreadcrumb(breadcrumb);
-    } catch {
-        // ignore reporting failures
+    const epoch = sentrySessionEpoch;
+    const initPromise = ensureSentryInitialized();
+    if (loadedSentryModule && globalThis.__HAPPIER_SENTRY_INIT__) {
+        try {
+            loadedSentryModule.addBreadcrumb(breadcrumb);
+        } catch {
+            // ignore reporting failures
+        }
+        return;
     }
+
+    void initPromise.then((sdk) => {
+        if (!sdk || epoch !== sentrySessionEpoch || resolveCrashReportsOptOut() !== false) return;
+        try {
+            sdk.addBreadcrumb(breadcrumb);
+        } catch {
+            // ignore reporting failures
+        }
+    });
 }

@@ -1,3 +1,4 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
@@ -6,16 +7,21 @@ import { z } from "zod/mini";
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { getSessionSystemRecordKindPolicy, getSessionSystemRecordPayloadSchema, SESSION_SYSTEM_RECORD_CATALOG, type SessionSystemRecordKindPolicy, type SessionSystemRecordCatalog } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordCatalog';
 import { SESSION_SYSTEM_RECORD_NAMESPACES, type SessionSystemRecordNamespace } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordNamespace';
+import { USAGE_SESSION_WORK_FACTS_SYSTEM_RECORD_ADDRESS } from '@happier-dev/protocol/usage/usageTimingV1';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionSystemRecordAddressSchema, type SessionSystemRecordAddress } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { SessionSystemRecordDeleteRequestSchema, SessionSystemRecordListQuerySchema, SessionSystemRecordReadRequestSchema, LegacyHostSessionSystemRecordLatestQuerySchema, LegacyHostSessionSystemRecordListQuerySchema, LegacyHostSessionSystemRecordLookupQuerySchema, LegacyHostSessionSystemRecordUpsertRequestSchema, type SessionSystemRecordListQuery, type SessionSystemRecordStored, SessionPermissionMediationRecordKindSchema, SessionPermissionMediationRecordListQuerySchema, SessionPermissionMediationRecordPruneRequestSchema, SessionPermissionMediationRecordWriteRequestSchema, type SessionPermissionMediationRecordListQuery, type SessionPermissionMediationRecordPruneRequest, type SessionPermissionMediationRecordStored, type SessionPermissionMediationRecordWriteRequest } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { SessionSystemRecordContentSchema, type SessionSystemRecordContent } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordContent';
-import { SessionSystemRecordCreatorV1Schema, type SessionSystemRecordCreatorV1 } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecord';
 import { SessionSystemRecordRevisionSchema, SESSION_SYSTEM_RECORD_VERSION_MAX, type SessionSystemRecordRevision } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRevision';
 import { type SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { type SessionSystemRecordKind } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordKind';
 import { SESSION_PERMISSION_SYSTEM_RECORD_KINDS, SESSION_PERMISSION_SYSTEM_RECORD_NAMESPACE, deriveSessionPermissionMediationRecordLocatorV1, SessionPermissionMediationRecordIdentityV1Schema, type SessionPermissionMediationRecordIdentityV1 } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { SessionBoardItemRecordContentV1Schema, SessionBoardLayoutRecordContentV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
+import { randomUUID } from 'node:crypto';
+import { buildSessionSystemRecordChangeV1, buildUsageFactsBatchChangeV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import type { SessionSystemRecordStoredBatchUpsertRequest } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { getUsageSessionFactRecordAddress, isUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { readCurrentUsageSessionFactRecordV1, UsageSessionFactRecordV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { getSessionSystemRecordStoredPayloadSchema } from "@happier-dev/protocol/sessions/system/records/sessionSystemRecordCatalog";
 import { isSessionSurfaceItemIdentityCorrespondingV1, type SessionSurfaceItemV1 } from "@happier-dev/protocol/sessions/board/item";
@@ -23,16 +29,34 @@ import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv"
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import {
+    buildSessionAccessProjectionSelect,
+    isSessionCollaborationEnabled,
+    parsePostgresSessionAccessRawRow,
+    POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+    readSessionAccessProjectionContextInTx,
+    resolveSessionAccessForOperation,
+    resolveSessionAccessForRowsInTx,
     resolveEffectiveSessionAccess,
+    SESSION_ACCESS_SESSION_BATCH_SIZE,
     type EffectiveSessionAccess,
+    type PostgresSessionAccessRawRow,
+    type SessionAccessProjectionContext,
+    type SessionAccessOperationDecision,
 } from "@/app/session/access/sessionAccess";
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { createSessionDataKeyEnvelopeViewerSelect } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { readCurrentSessionPublicationAudienceInTx } from '@/app/session/access/sessionRecipients';
+import { projectSessionTranscriptPublicationChangeHint } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
-import { readSnapshotWithCurrentAdmission } from "@/storage/readSnapshotWithCurrentAdmission";
+import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { decodeStoredContent, encodeStoredContent, toPrismaStoredContent } from "@/storage/storedContent";
 import { error as logError } from "@/utils/logging/log";
 import {
     deriveSessionSystemRecordAddressKeys,
@@ -49,6 +73,27 @@ const SESSION_SYSTEM_RECORD_CURSOR_PREFIX = "v1";
 const SESSION_SYSTEM_RECORD_MAX_LIMIT = 500;
 const SESSION_SYSTEM_RECORD_DEFAULT_LIMIT = 100;
 const PLUGIN_SESSION_SYSTEM_RECORD_CURSOR_PREFIX = "ssrp1";
+
+/** Publish actual host-row changes through the same catalog scope and current Session audience as reads. */
+async function publishHostRecordChangeInTx(tx: Tx, params: Readonly<{
+    sessionId: string;
+    accountId: string;
+    recordId: string;
+    address: SessionSystemRecordAddress;
+}>): Promise<void> {
+    if (params.address.owner !== 'host') return;
+    const policy = getSessionSystemRecordKindPolicy(params.address.namespace, params.address.kind);
+    if (!policy || policy.read === 'unavailable') return;
+    const change = buildSessionSystemRecordChangeV1(params.recordId, { sessionId: params.sessionId, address: params.address });
+    // Actor-scoped memory is the actor's own projection, not shared transcript state.
+    if (policy.accountScope === 'actor') {
+        await markAccountsChanged(tx, { accountIds: [params.accountId], ...change });
+        return;
+    }
+    const { publication, recipientAccountIds } = await readCurrentSessionPublicationAudienceInTx(tx, { sessionId: params.sessionId });
+    await markAccountsChanged(tx, { ...change, accountIds: recipientAccountIds.filter(accountId =>
+        projectSessionTranscriptPublicationChangeHint(change.hint, publication, accountId).kind === 'publish') });
+}
 
 function reportSystemRecordFailure(operation: string, error: unknown, reason: "exception" | "internal-result" = "exception"): void {
     // Exception messages, stacks and metadata may contain SQL, content or credentials.
@@ -128,6 +173,7 @@ export type PersistedSessionSystemRecordRow = Readonly<{
     permissionTurnId: string | null;
     permissionRequestId: string | null;
     content: unknown;
+    contentBytes?: Uint8Array<ArrayBuffer> | null;
     namespaceAddressKey: Uint8Array | null;
     recordAddressKey: Uint8Array | null;
     version: number;
@@ -220,6 +266,7 @@ const SESSION_SYSTEM_RECORD_SELECT = {
     permissionTurnId: true,
     permissionRequestId: true,
     content: true,
+    contentBytes: true,
     ownerKind: true,
     pluginId: true,
     namespaceAddressKey: true,
@@ -228,6 +275,15 @@ const SESSION_SYSTEM_RECORD_SELECT = {
     createdAt: true,
     updatedAt: true,
 } as const;
+
+function systemRecordContentForStorage(content: object) {
+    const stored = encodeStoredContent(content);
+    return {
+        ...stored,
+        // Prisma's JSON input cannot express the runtime JsonNull sentinel.
+        content: toPrismaStoredContent(stored.content) as Prisma.InputJsonValue,
+    };
+}
 
 function parseRecordPayload(value: unknown): {
     namespace: SessionSystemRecordNamespace;
@@ -246,6 +302,7 @@ function toSessionSystemRecordRow(row: {
     kind: unknown;
     localId: string;
     content: unknown;
+    contentBytes?: Uint8Array<ArrayBuffer> | null;
     createdAt: Date;
     updatedAt: Date;
 }): SessionSystemRecordRow | null {
@@ -253,7 +310,7 @@ function toSessionSystemRecordRow(row: {
         namespace: row.namespace,
         kind: row.kind,
         localId: row.localId,
-        content: row.content,
+        content: decodeStoredContent(row),
     });
     if (!parsed) return null;
     return {
@@ -343,6 +400,10 @@ type WriteExternalSessionHistoricalImportRecordInTxResult =
         code: "address_collision" | "kind_conflict" | "create_race";
     }>;
 
+export type ExactHostSessionSystemRecordLookup = Extract<
+    Awaited<ReturnType<typeof findExactHostSessionSystemRecordInTx>>, { ok: true }
+>;
+
 /**
  * Persist an External Sessions historical-import authority record after its
  * orchestrator has performed domain authorization and currentness checks.
@@ -357,13 +418,15 @@ export async function writeExternalSessionHistoricalImportRecordInTx(
         kind: "historical_import" | "takeover_admission";
         localId: string;
         content: object;
+        /** Exact host address already read by the import owner in this transaction. */
+        observed?: ExactHostSessionSystemRecordLookup;
     }>,
 ): Promise<WriteExternalSessionHistoricalImportRecordInTxResult> {
     const namespace = "external_sessions";
     // These two schema-owned records are JSON objects; Prisma's input type cannot
     // represent their readonly protocol fields and conditionally omitted members.
-    const content = params.content as Prisma.InputJsonValue;
-    const lookup = await findExactHostSessionSystemRecordInTx(tx, { ...params, namespace });
+    const content = systemRecordContentForStorage(params.content);
+    const lookup = params.observed ?? await findExactHostSessionSystemRecordInTx(tx, { ...params, namespace });
     if (!lookup.ok) return { ok: false, code: "address_collision" };
     if (lookup.row) {
         if (lookup.row.kind !== params.kind) return { ok: false, code: "kind_conflict" };
@@ -371,7 +434,7 @@ export async function writeExternalSessionHistoricalImportRecordInTx(
             where: { id: lookup.row.id },
             data: {
                 kind: params.kind,
-                content,
+                ...content,
                 ownerKind: "host",
                 pluginId: null,
                 namespaceAddressKey: lookup.keys.namespaceAddressKey,
@@ -389,7 +452,7 @@ export async function writeExternalSessionHistoricalImportRecordInTx(
                 namespace,
                 kind: params.kind,
                 localId: params.localId,
-                content,
+                ...content,
                 ownerKind: "host",
                 pluginId: null,
                 namespaceAddressKey: lookup.keys.namespaceAddressKey,
@@ -414,6 +477,7 @@ async function findHostRecordByAddress(
         authentication: SessionAccessAuthentication;
         namespace: SessionSystemRecordNamespace;
         localId: string;
+        alreadyAdmittedInSnapshot?: boolean;
     }>,
 ): Promise<
     | Readonly<{
@@ -430,12 +494,14 @@ async function findHostRecordByAddress(
             accountId: params.accountId,
             sessionId: params.sessionId,
             recordAddressKey: keys.recordAddressKey,
-            ...await currentSessionRecordWhere(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: params.requiredAccess,
-                authentication: params.authentication,
-            }),
+            ...(params.alreadyAdmittedInSnapshot
+                ? {}
+                : await currentSessionRecordWhere(tx, {
+                    actorUserId: params.actorUserId,
+                    sessionId: params.sessionId,
+                    requiredAccess: params.requiredAccess,
+                    authentication: params.authentication,
+                })),
         },
         select: SESSION_SYSTEM_RECORD_SELECT,
     }) as PersistedSessionSystemRecordRow | null;
@@ -682,23 +748,16 @@ function persistedV1Address(pluginId: string | undefined, address: SessionSystem
     };
 }
 
-// Only the typed visual writer persists this wrapper. Request content remains
-// the strict plain/encrypted envelope and can never supply creation metadata.
+// Read-only compatibility for attribution wrappers written by earlier 0.3
+// development code. New writes use the canonical plain/encrypted envelope.
 const StoredSessionSurfaceRecordV1Schema = createStoredReadSchema(z.strictObject({
     t: z.literal("session_surface_record_v1"),
     content: SessionSystemRecordContentSchema,
-    creator: SessionSystemRecordCreatorV1Schema,
 }));
 const StoredSessionSystemRecordContentSchema = createStoredReadSchema(SessionSystemRecordContentSchema);
 
 function isSurfaceItemAddress(address: Readonly<{ ownerKind: string; namespace: string }>, kind: string): boolean {
     return address.ownerKind === "host" && address.namespace === "surface" && kind === "item.v1";
-}
-
-function persistedV1Content(address: SessionSystemRecordAddress, content: SessionSystemRecordContent, creator: SessionSystemRecordCreatorV1) {
-    return address.owner === "host" && address.namespace === "surface" && address.kind === "item.v1"
-        ? { t: "session_surface_record_v1" as const, content, creator }
-        : content;
 }
 
 function storedV1Record(
@@ -717,8 +776,9 @@ function storedV1Record(
         return { ok: false, code: "plugin_session_record_address_collision" };
     }
     const isSurfaceItem = isSurfaceItemAddress(expected, row.kind);
-    const wrapper = isSurfaceItem ? StoredSessionSurfaceRecordV1Schema.safeParse(row.content) : null;
-    const parsedContent = StoredSessionSystemRecordContentSchema.safeParse(wrapper?.success ? wrapper.data.content : row.content);
+    const storedContent = decodeStoredContent(row);
+    const wrapper = isSurfaceItem ? StoredSessionSurfaceRecordV1Schema.safeParse(storedContent) : null;
+    const parsedContent = StoredSessionSystemRecordContentSchema.safeParse(wrapper?.success ? wrapper.data.content : storedContent);
     if (!parsedContent.success || !Number.isInteger(row.version) || row.version < 1 || row.version > SESSION_SYSTEM_RECORD_VERSION_MAX) {
         return { ok: false, code: "plugin_session_record_internal" };
     }
@@ -749,7 +809,6 @@ function storedV1Record(
             id: row.id,
             address: parsedAddress.data,
             content,
-            ...(isSurfaceItem ? { creator: wrapper?.success ? wrapper.data.creator : { kind: "unknown" as const } } : {}),
             revision: encodeSessionSystemRecordRevision({ id: row.id, version: row.version }),
             createdAt: row.createdAt.toISOString(),
             updatedAt: row.updatedAt.toISOString(),
@@ -885,28 +944,23 @@ function resolveV1HostPolicy(params: Readonly<{
     return { accountScope, requirement };
 }
 
-async function ensureV1RecordAccess(
-    params: SessionSystemRecordV1BaseParams,
-    target: Readonly<{
-        owner: SessionSystemRecordAddress["owner"];
-        namespace: string;
-        kind?: string;
-        operation: "read" | "write" | "delete";
-    }>,
+type SessionSystemRecordV1Target = Readonly<{
+    owner: SessionSystemRecordAddress['owner'];
+    namespace: string;
+    kind?: string;
+    operation: 'read' | 'write' | 'delete';
+}>;
+
+async function admitV1RecordTarget(
+    params: Pick<SessionSystemRecordV1BaseParams, 'actorUserId' | 'pluginId'>,
+    target: SessionSystemRecordV1Target,
     reader?: Tx,
-): Promise<
-    SessionSystemRecordV1Result<{
-        accountId: string;
-        sessionEncryptionMode: "e2ee" | "plain";
-        currentAccess: CurrentSessionRecordAccess;
-    }>
-> {
+): Promise<SessionSystemRecordV1Result<object>> {
     if (!isSessionSystemRecordsProtocolV1Active()) {
         return { ok: false, code: "plugin_session_records_unavailable" };
     }
     if (
         !params.actorUserId
-        || !params.sessionId
         || (target.owner === "plugin" && !PluginIdSchema.safeParse(params.pluginId).success)
     ) {
         return { ok: false, code: "plugin_session_record_invalid_query" };
@@ -924,6 +978,22 @@ async function ensureV1RecordAccess(
     ) {
         return { ok: false, code: "plugin_session_record_feature_disabled" };
     }
+    return { ok: true };
+}
+
+async function ensureV1RecordAccess(
+    params: SessionSystemRecordV1BaseParams,
+    target: SessionSystemRecordV1Target,
+    reader?: Tx,
+): Promise<SessionSystemRecordV1Result<{
+    accountId: string;
+    sessionId: string;
+    sessionEncryptionMode: 'e2ee' | 'plain';
+    currentAccess: CurrentSessionRecordAccess;
+}>> {
+    const targetAdmission = await admitV1RecordTarget(params, target, reader);
+    if (!targetAdmission.ok) return targetAdmission;
+    if (!params.sessionId) return { ok: false, code: 'plugin_session_record_invalid_query' };
     const access = await ensureSessionRecordAccess(params, reader);
     if (!access.ok) {
         return {
@@ -946,8 +1016,12 @@ async function ensureV1RecordAccess(
         if (hostPolicy && !satisfiesSystemRecordPolicy(access.access, hostPolicy.requirement)) {
             return { ok: false, code: "plugin_session_record_forbidden" as const };
         }
+        if (target.operation === "read" && !access.access.capabilities.readTranscript) {
+            return { ok: false, code: "plugin_session_record_forbidden" as const };
+        }
         return {
             ok: true as const,
+            sessionId: params.sessionId,
             accountId: hostPolicy?.accountScope === "session-owner"
                 ? session.accountId
                 : params.actorUserId,
@@ -957,7 +1031,7 @@ async function ensureV1RecordAccess(
                 : "visible" as const,
         };
     };
-    return reader ? await readAdmission(reader) : await inTx(readAdmission);
+    return reader ? await readAdmission(reader) : await inReadSnapshot(readAdmission);
 }
 
 async function ensureV1RecordWriteAccessInTx(tx: Tx, params: SessionSystemRecordV1BaseParams & Readonly<{
@@ -980,28 +1054,24 @@ type FoundV1Record = Readonly<{
     row: PersistedSessionSystemRecordRow | null;
 }>;
 
+/** Exact row scope established by admission in the consuming transaction. */
+type SessionSystemRecordScopeInTx = Readonly<{ accountId: string; sessionId: string }>;
+
 async function findV1RecordByAddress(
-    tx: Parameters<Parameters<typeof inTx>[0]>[0],
-    params: SessionSystemRecordV1BaseParams & Readonly<{
+    tx: Tx,
+    params: Pick<SessionSystemRecordV1BaseParams, "pluginId"> & Readonly<{
         address: SessionSystemRecordAddress;
-        accountId: string;
-        requiredAccess: CurrentSessionRecordAccess;
     }>,
+    scope: SessionSystemRecordScopeInTx,
 ): Promise<FoundV1Record | null> {
     const expected = persistedV1Address(params.pluginId, params.address);
     if (!expected) return null;
     const keys = deriveSessionSystemRecordAddressKeys(expected);
     const row = await tx.sessionSystemRecord.findFirst({
         where: {
-            accountId: params.accountId,
-            sessionId: params.sessionId,
+            accountId: scope.accountId,
+            sessionId: scope.sessionId,
             recordAddressKey: keys.recordAddressKey,
-            ...await currentSessionRecordWhere(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: params.requiredAccess,
-                authentication: params.authentication,
-            }),
         },
         select: SESSION_SYSTEM_RECORD_SELECT,
     }) as PersistedSessionSystemRecordRow | null;
@@ -1015,8 +1085,6 @@ async function refetchV1RecordAfterMutation(
 ): Promise<FoundV1Record | SessionSystemRecordV1Failure> {
     try {
         return reportSystemRecordResult("v1-refetch", await inReadSnapshot(async (tx) => {
-            const found = await findV1RecordByAddress(tx, { ...params, accountId, requiredAccess: currentAccess });
-            if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
             if (!await hasCurrentSessionRecordAccessInTx(tx, {
                 actorUserId: params.actorUserId,
                 sessionId: params.sessionId,
@@ -1025,6 +1093,8 @@ async function refetchV1RecordAfterMutation(
             })) {
                 return { ok: false, code: "plugin_session_record_forbidden" as const };
             }
+            const found = await findV1RecordByAddress(tx, params, { accountId, sessionId: params.sessionId });
+            if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
             return found;
         }));
     } catch (error) {
@@ -1055,7 +1125,7 @@ async function resolveV1ConditionalUpsertMiss(
     if (found.row.kind !== params.address.kind) {
         return { ok: false, code: "plugin_session_record_kind_conflict" };
     }
-    if (isDeepStrictEqual(found.row.content, params.content)) return current;
+    if (isDeepStrictEqual(current.record.content, params.content)) return current;
     return {
         ok: false,
         code: "plugin_session_record_revision_conflict",
@@ -1088,25 +1158,10 @@ async function readV1Snapshot<T>(
     target: Parameters<typeof ensureV1RecordAccess>[1],
     read: (tx: Tx, access: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }>) => Promise<SessionSystemRecordV1Result<T>>,
 ): Promise<SessionSystemRecordV1Result<T>> {
-    let capturedAdmission: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }> | undefined;
-    return await readSnapshotWithCurrentAdmission<SessionSystemRecordV1Result<T>>(async tx => {
+    return await captureReadSnapshot<SessionSystemRecordV1Result<T>>(async tx => {
         const access = await ensureV1RecordAccess(params, target, tx);
         if (!access.ok) return access;
-        capturedAdmission = access;
         return await read(tx, access);
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        // This repeats the catalog, Account scope, runtime-principal and
-        // effective-access decisions, not merely transcript visibility.
-        const current = await ensureV1RecordAccess(params, target, tx);
-        if (!current.ok) return current;
-        if (!capturedAdmission || current.accountId !== capturedAdmission.accountId) {
-            return { ok: false, code: "plugin_session_record_forbidden" };
-        }
-        if (current.sessionEncryptionMode !== capturedAdmission.sessionEncryptionMode) {
-            return { ok: false, code: "plugin_session_record_storage_mode_mismatch" };
-        }
-        return captured;
     });
 }
 
@@ -1118,21 +1173,9 @@ export async function readSessionSystemRecordV1(
     }
     try {
         return reportSystemRecordResult("v1-read", await readV1Snapshot(params, { ...params.address, operation: "read" }, async (tx, access): ReturnType<typeof readSessionSystemRecordV1> => {
-            const found = await findV1RecordByAddress(tx, {
-                ...params,
-                accountId: access.accountId,
-                requiredAccess: "visible",
-            });
+            const found = await findV1RecordByAddress(tx, params, access);
             if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
             if (!found.row) {
-                if (!await hasCurrentSessionRecordAccessInTx(tx, {
-                    actorUserId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    requiredAccess: "visible",
-                    authentication: params.authentication,
-                })) {
-                    return { ok: false, code: "plugin_session_record_forbidden" as const };
-                }
                 return { ok: true, record: null };
             }
             const projected = storedV1RecordForSessionMode(found.row, found.expected, access.sessionEncryptionMode);
@@ -1145,6 +1188,125 @@ export async function readSessionSystemRecordV1(
     } catch (error) {
         reportSystemRecordFailure("v1-read", error);
         return { ok: false, code: "plugin_session_record_internal" };
+    }
+}
+
+function actorRecordSessionSelect(actorUserId: string, context: SessionAccessProjectionContext) {
+    return {
+        ...buildSessionAccessProjectionSelect(actorUserId, context),
+        ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: actorUserId }),
+        createdAt: true,
+        updatedAt: true,
+        latestTurnId: true,
+        active: true,
+        metadataVersion: true,
+        agentStateVersion: true,
+        metadataLayoutVersion: true,
+    } as const satisfies Prisma.SessionSelect;
+}
+
+type ActorRecordSession = Omit<Prisma.SessionGetPayload<{ select: ReturnType<typeof actorRecordSessionSelect> }>, 'encryptionMode'>
+    & Readonly<{ encryptionMode: 'plain' | 'e2ee' }>;
+type ActorSessionSystemRecordRead = SessionSystemRecordV1Result<{
+    session: ActorRecordSession;
+    transcriptDecision: Extract<SessionAccessOperationDecision, { status: 'allowed' }>;
+    records: readonly Readonly<{ address: SessionSystemRecordAddress; record: SessionSystemRecordStored | null }>[];
+}> & Readonly<{ cause?: unknown }>;
+
+/** Actor records share address admission, batched Session access and mode parsing with scalar reads. */
+export async function readActorSessionSystemRecordsV1(
+    params: Omit<SessionSystemRecordV1BaseParams, 'sessionId'> & Readonly<{
+        sessionIds: readonly string[];
+        addresses: readonly SessionSystemRecordAddress[];
+    }>,
+): Promise<ReadonlyMap<string, ActorSessionSystemRecordRead>> {
+    const ids = [...new Set(params.sessionIds)];
+    const failed = (failure: SessionSystemRecordV1Failure & Readonly<{ cause?: unknown }>) => new Map<string, ActorSessionSystemRecordRead>(ids.map(id => [id, failure]));
+    if (!ids.length) return new Map();
+    if (params.addresses.some(address => !SessionSystemRecordReadRequestSchema.safeParse({ address }).success) || ids.some(id => !id)) {
+        return failed({ ok: false, code: 'plugin_session_record_invalid_query' });
+    }
+    try {
+        const targets: Array<Readonly<{
+            address: SessionSystemRecordAddress;
+            policy: ReturnType<typeof resolveV1HostPolicy>;
+            expected: PersistedSessionSystemRecordAddress;
+            keys: ReturnType<typeof deriveSessionSystemRecordAddressKeys>;
+            key: string;
+        }>> = [];
+        for (const address of params.addresses) {
+            const policy = address.owner === 'host' ? resolveV1HostPolicy({ ...address, operation: 'read' }) : null;
+            // This set read serves actor-owned projections; owner-scoped records retain their existing reader.
+            if (address.owner === 'host' && (!policy || policy.accountScope !== 'actor')) {
+                return failed({ ok: false, code: 'plugin_session_record_invalid_query' });
+            }
+            const admission = await admitV1RecordTarget(params, { ...address, operation: 'read' });
+            if (!admission.ok) return failed(admission);
+            const expected = persistedV1Address(params.pluginId, address);
+            if (!expected) return failed({ ok: false, code: 'plugin_session_record_invalid_query' });
+            const keys = deriveSessionSystemRecordAddressKeys(expected);
+            targets.push({ address, policy, expected, keys, key: Buffer.from(keys.recordAddressKey).toString('hex') });
+        }
+        const results = new Map<string, ActorSessionSystemRecordRead>();
+        for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+            const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+            try {
+                const { admitted, records } = await captureReadSnapshot(async tx => {
+                    const sessions = await tx.session.findMany({ where: { id: { in: batch } }, select: withSessionContentSelect(actorRecordSessionSelect(params.actorUserId,
+                        await readSessionAccessProjectionContextInTx(tx, [params.actorUserId]))) }).then(decodeSessionStoredContent);
+                    const decisions = await resolveSessionAccessForRowsInTx(tx, { accountId: params.actorUserId,
+                        authentication: params.authentication, capability: 'readTranscript' }, sessions);
+                    for (const id of batch) results.set(id, { ok: false, code: 'plugin_session_not_found' });
+                    const admitted = sessions.flatMap(session => {
+                        const decision = decisions.get(session.id);
+                        if (decision?.status !== 'allowed') return [];
+                        if (targets.some(({ policy }) => policy && !satisfiesSystemRecordPolicy(decision.access, policy.requirement))) {
+                            results.set(session.id, { ok: false, code: 'plugin_session_record_forbidden' });
+                            return [];
+                        }
+                        return [{ session, transcriptDecision: decision }];
+                    });
+                    const records = admitted.length && targets.length ? await tx.sessionSystemRecord.findMany({ where: {
+                        accountId: params.actorUserId, sessionId: { in: admitted.map(row => row.session.id) },
+                        recordAddressKey: { in: targets.map(target => target.keys.recordAddressKey) },
+                    }, select: SESSION_SYSTEM_RECORD_SELECT }) : [];
+                    return { admitted, records };
+                });
+                const bySession = new Map<string, Map<string, typeof records[number]>>();
+                for (const row of records) {
+                    const rows = bySession.get(row.sessionId) ?? new Map<string, typeof row>();
+                    rows.set(Buffer.from(row.recordAddressKey).toString('hex'), row);
+                    bySession.set(row.sessionId, rows);
+                }
+                for (const { session, transcriptDecision } of admitted) {
+                    if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') {
+                        results.set(session.id, { ok: false, code: 'plugin_session_record_storage_mode_mismatch' });
+                        continue;
+                    }
+                    const projectedRecords: Array<Readonly<{ address: SessionSystemRecordAddress; record: SessionSystemRecordStored | null }>> = [];
+                    let failure: SessionSystemRecordV1Failure | undefined;
+                    for (const target of targets) {
+                        const row = bySession.get(session.id)?.get(target.key);
+                        const projected = row ? storedV1RecordForSessionMode(row, target.expected, session.encryptionMode) : { ok: true as const, record: null };
+                        if (!projected.ok) { failure = projected; break; }
+                        if (row && row.kind !== target.address.kind) {
+                            failure = { ok: false, code: 'plugin_session_record_kind_conflict' };
+                            break;
+                        }
+                        projectedRecords.push({ address: target.address, record: projected.record });
+                    }
+                    results.set(session.id, failure ?? { ok: true,
+                        session: { ...session, encryptionMode: session.encryptionMode }, transcriptDecision, records: projectedRecords });
+                }
+            } catch (error) {
+                reportSystemRecordFailure('v1-batch-read', error);
+                for (const id of batch) results.set(id, { ok: false, code: 'plugin_session_record_internal', cause: error });
+            }
+        }
+        return results;
+    } catch (error) {
+        reportSystemRecordFailure('v1-batch-read', error);
+        return failed({ ok: false, code: 'plugin_session_record_internal', cause: error });
     }
 }
 
@@ -1213,12 +1375,6 @@ export async function listSessionSystemRecordsV1(
                 where: {
                     accountId: access.accountId,
                     sessionId: params.sessionId,
-                    ...await currentSessionRecordWhere(tx, {
-                        actorUserId: params.actorUserId,
-                        sessionId: params.sessionId,
-                        requiredAccess: "visible",
-                        authentication: params.authentication,
-                    }),
                     ...(exactLocalId !== undefined
                         ? { recordAddressKey: keys.recordAddressKey }
                         : { namespaceAddressKey: keys.namespaceAddressKey }),
@@ -1234,14 +1390,6 @@ export async function listSessionSystemRecordsV1(
                 take: parsed.data.limit + 1,
                 select: SESSION_SYSTEM_RECORD_SELECT,
             }) as PersistedSessionSystemRecordRow[];
-            if (rows.length === 0 && !await hasCurrentSessionRecordAccessInTx(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: "visible",
-                authentication: params.authentication,
-            })) {
-                return { ok: false, code: "plugin_session_record_forbidden" as const };
-            }
             const pageRows = rows.slice(0, parsed.data.limit);
             const projectedRows: SessionSystemRecordStored[] = [];
             // The extra row is only a continuation witness. Validating it as
@@ -1288,7 +1436,7 @@ async function settleV1CreateRace(
     if (raced.row.kind !== params.address.kind) {
         return { ok: false, code: "plugin_session_record_kind_conflict" };
     }
-    if (isDeepStrictEqual(raced.row.content, params.content)) return replay;
+    if (isDeepStrictEqual(replay.record.content, params.content)) return replay;
     return {
         ok: false,
         code: "plugin_session_record_revision_conflict",
@@ -1307,14 +1455,14 @@ async function settleV1UnconditionalCreateRace(
             const access = await ensureV1RecordWriteAccessInTx(tx, params);
             if (!access.ok) return access;
             const { accountId, currentAccess } = access;
-            const raced = await findV1RecordByAddress(tx, { ...params, accountId, requiredAccess: currentAccess });
+            const raced = await findV1RecordByAddress(tx, params, access);
             if (!raced) return { ok: false, code: "plugin_session_record_invalid_query" as const };
             const currentRow = raced.row;
             if (!currentRow) return { ok: false, code: "plugin_session_record_internal" as const };
             const current = storedV1Record(currentRow, raced.expected);
             if (!current.ok) return current;
             if (currentRow.kind !== params.address.kind) return { ok: false, code: "plugin_session_record_kind_conflict" as const };
-            if (isDeepStrictEqual(currentRow.content, params.content)) return current;
+            if (isDeepStrictEqual(current.record.content, params.content)) return current;
             if (currentRow.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) return { ok: false, code: "plugin_session_record_revision_exhausted" as const };
             const updated = await tx.sessionSystemRecord.updateMany({
                 where: {
@@ -1329,7 +1477,7 @@ async function settleV1UnconditionalCreateRace(
                         authentication: params.authentication,
                     }),
                 },
-                data: { content: params.content, version: { increment: 1 } },
+                data: { ...systemRecordContentForStorage(params.content), version: { increment: 1 } },
             });
             if (updated.count !== 1) {
                 if (!await hasCurrentSessionRecordAccessInTx(tx, {
@@ -1342,6 +1490,7 @@ async function settleV1UnconditionalCreateRace(
                 }
                 return { ok: false, code: "plugin_session_record_internal" as const };
             }
+            await publishHostRecordChangeInTx(tx, { ...params, accountId, recordId: currentRow.id });
             const next = await tx.sessionSystemRecord.findFirst({
                 where: {
                     accountId,
@@ -1387,125 +1536,200 @@ export async function upsertSessionSystemRecordV1(
     return await upsertSessionSystemRecordV1Attempt(params, true);
 }
 
+function planV1RecordUpsert(
+    params: Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
+    found: FoundV1Record,
+) {
+    const current = found.row;
+    if (!current) {
+        return params.expectedRevision == null ? { kind: "create" as const }
+            : { ok: false as const, code: "plugin_session_record_revision_conflict" as const };
+    }
+    const projected = storedV1Record(current, found.expected);
+    if (!projected.ok) return projected;
+    if (current.kind !== params.address.kind) {
+        return { ok: false, code: "plugin_session_record_kind_conflict" as const };
+    }
+    let sameEnvelope = isDeepStrictEqual(projected.record.content, params.content);
+    if (params.address.owner === "host" && projected.record.content.t === "plain" && params.content.t === "plain") {
+        // Stored payload projection may supply canonical defaults. Compare
+        // both sides through that same codec, without changing write bytes.
+        const codec = getSessionSystemRecordStoredPayloadSchema(params.address.namespace, params.address.kind);
+        const currentPayload = codec?.safeParse(projected.record.content.v);
+        const requestedPayload = codec?.safeParse(params.content.v);
+        sameEnvelope = currentPayload?.success === true && requestedPayload?.success === true
+            && isDeepStrictEqual(currentPayload.data, requestedPayload.data);
+    }
+    const expected = params.expectedRevision === undefined || params.expectedRevision === null
+        ? null
+        : parseSessionSystemRecordRevision(params.expectedRevision);
+    if (params.expectedRevision === null) {
+        if (sameEnvelope) return projected;
+        return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
+    }
+    if (expected && (expected.id !== current.id || expected.version !== current.version)) {
+        if (sameEnvelope) return projected;
+        return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
+    }
+    if (sameEnvelope) return projected;
+    if (current.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) {
+        return { ok: false, code: "plugin_session_record_revision_exhausted" as const };
+    }
+    return { kind: "update" as const, current };
+}
+
+function createV1RecordData(
+    params: Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent }>,
+    found: FoundV1Record,
+    scope: SessionSystemRecordScopeInTx,
+): Prisma.SessionSystemRecordCreateManyInput {
+    return {
+        accountId: scope.accountId,
+        sessionId: scope.sessionId,
+        ownerKind: found.expected.ownerKind,
+        pluginId: found.expected.pluginId,
+        namespace: params.address.namespace,
+        kind: params.address.kind,
+        localId: params.address.localId,
+        ...systemRecordContentForStorage(params.content),
+        namespaceAddressKey: found.keys.namespaceAddressKey,
+        recordAddressKey: found.keys.recordAddressKey,
+        version: 1,
+    };
+}
+
 async function upsertSessionSystemRecordV1InTx(
     tx: Tx,
-    params: SessionSystemRecordV1BaseParams & Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null; creator?: SessionSystemRecordCreatorV1 }>,
-    access: Readonly<{ accountId: string; currentAccess: CurrentSessionRecordAccess }>,
+    params: SessionSystemRecordV1BaseParams & Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
+    access: SessionSystemRecordScopeInTx,
 ): Promise<SessionSystemRecordV1Result<{ record: SessionSystemRecordStored }> | V1UpsertMutationRace> {
-    const found = await findV1RecordByAddress(tx, {
-        ...params,
-        accountId: access.accountId,
-        requiredAccess: access.currentAccess,
-    });
+    const found = await findV1RecordByAddress(tx, params, access);
     if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
-    const current = found.row;
-    if (current) {
-        const projected = storedV1Record(current, found.expected);
-        if (!projected.ok) return projected;
-        if (current.kind !== params.address.kind) {
-            return { ok: false, code: "plugin_session_record_kind_conflict" as const };
-        }
-        let sameEnvelope = isDeepStrictEqual(projected.record.content, params.content);
-        if (params.address.owner === "host" && projected.record.content.t === "plain" && params.content.t === "plain") {
-            // Stored payload projection may supply canonical defaults. Compare
-            // both sides through that same codec, without changing write bytes.
-            const codec = getSessionSystemRecordStoredPayloadSchema(params.address.namespace, params.address.kind);
-            const currentPayload = codec?.safeParse(projected.record.content.v);
-            const requestedPayload = codec?.safeParse(params.content.v);
-            sameEnvelope = currentPayload?.success === true && requestedPayload?.success === true
-                && isDeepStrictEqual(currentPayload.data, requestedPayload.data);
-        }
-        const expected = params.expectedRevision === undefined || params.expectedRevision === null
-            ? null
-            : parseSessionSystemRecordRevision(params.expectedRevision);
-        if (params.expectedRevision === null) {
-            if (sameEnvelope) return projected;
-            return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
-        }
-        if (expected && (expected.id !== current.id || expected.version !== current.version)) {
-            if (sameEnvelope) return projected;
-            return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
-        }
-        if (sameEnvelope) return projected;
-        if (current.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) {
-            return { ok: false, code: "plugin_session_record_revision_exhausted" as const };
-        }
-        const updated = await tx.sessionSystemRecord.updateMany({
-            where: {
-                accountId: access.accountId,
-                sessionId: params.sessionId,
-                recordAddressKey: found.keys.recordAddressKey,
-                id: current.id,
-                ...(params.expectedRevision === undefined ? {} : { version: current.version }),
-                ...await currentSessionRecordWhere(tx, {
-                    actorUserId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    requiredAccess: access.currentAccess,
-                    authentication: params.authentication,
-                }),
-            },
-            data: { content: persistedV1Content(params.address, params.content, projected.record.creator ?? { kind: "unknown" }), version: { increment: 1 } },
-        });
+    const plan = planV1RecordUpsert(params, found);
+    if ("ok" in plan) return plan;
+    if (plan.kind === "update") {
+        const { current } = plan;
+        const updated = await updateV1RecordInTx(tx, params, found, access, current);
         if (updated.count !== 1) {
-            if (!await hasCurrentSessionRecordAccessInTx(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: access.currentAccess,
-                authentication: params.authentication,
-            })) {
-                return { ok: false, code: "plugin_session_record_forbidden" as const };
-            }
             return {
                 kind: params.expectedRevision === undefined
                     ? "retry-unconditional-upsert" as const
                     : "refetch-conditional-upsert-conflict" as const,
             };
         }
+        await publishHostRecordChangeInTx(tx, { ...params, ...access, recordId: current.id });
         const next = await tx.sessionSystemRecord.findFirst({
             where: {
                 accountId: access.accountId,
-                sessionId: params.sessionId,
+                sessionId: access.sessionId,
                 recordAddressKey: found.keys.recordAddressKey,
-                ...await currentSessionRecordWhere(tx, {
-                    actorUserId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    requiredAccess: "visible",
-                    authentication: params.authentication,
-                }),
             },
             select: SESSION_SYSTEM_RECORD_SELECT,
         }) as PersistedSessionSystemRecordRow | null;
         return next ? storedV1Record(next, found.expected) : { ok: false, code: "plugin_session_record_internal" as const };
     }
 
-    if (params.expectedRevision !== undefined && params.expectedRevision !== null) {
-        return { ok: false, code: "plugin_session_record_revision_conflict" };
-    }
-    if (!await hasCurrentSessionRecordAccessInTx(tx, {
-        actorUserId: params.actorUserId,
-        sessionId: params.sessionId,
-        requiredAccess: access.currentAccess,
-        authentication: params.authentication,
-    })) {
-        return { ok: false, code: "plugin_session_record_forbidden" };
-    }
     const created = await tx.sessionSystemRecord.create({
-        data: {
-            accountId: access.accountId,
-            sessionId: params.sessionId,
-            ownerKind: found.expected.ownerKind,
-            pluginId: found.expected.pluginId,
-            namespace: params.address.namespace,
-            kind: params.address.kind,
-            localId: params.address.localId,
-            content: persistedV1Content(params.address, params.content, params.creator ?? { kind: "unknown" }),
-            namespaceAddressKey: found.keys.namespaceAddressKey,
-            recordAddressKey: found.keys.recordAddressKey,
-            version: 1,
-        },
+        data: createV1RecordData(params, found, access),
         select: SESSION_SYSTEM_RECORD_SELECT,
     }) as PersistedSessionSystemRecordRow;
+    await publishHostRecordChangeInTx(tx, { ...params, ...access, recordId: created.id });
     return storedV1Record(created, found.expected);
+}
+
+function updateV1RecordInTx(tx: Tx,
+    params: Readonly<{ content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
+    found: FoundV1Record, access: SessionSystemRecordScopeInTx, current: PersistedSessionSystemRecordRow,
+) {
+    return tx.sessionSystemRecord.updateMany({ where: {
+        accountId: access.accountId, sessionId: access.sessionId, recordAddressKey: found.keys.recordAddressKey,
+        id: current.id, ...(params.expectedRevision === undefined ? {} : { version: current.version }),
+    }, data: { ...systemRecordContentForStorage(params.content), version: { increment: 1 } } });
+}
+
+/** Batch settlement for the same actor-owned records the scalar History PUT writes. */
+export async function upsertUsageSessionFactsBatchV1(params: Omit<SessionSystemRecordV1BaseParams, 'sessionId' | 'pluginId'>
+    & SessionSystemRecordStoredBatchUpsertRequest): Promise<SessionSystemRecordV1Result<object>> {
+    const invalid = { ok: false, code: 'plugin_session_record_invalid_query' } as const;
+    if (params.authentication.authority !== 'present_user' || params.authentication.externalActionExecutionAuthorized) {
+        return { ok: false, code: 'plugin_session_record_forbidden' };
+    }
+    if (!isSessionSystemRecordsProtocolV1Active()) return { ok: false, code: 'plugin_session_records_unavailable' };
+    const ids = params.sessions.map(session => session.sessionId);
+    if (new Set(ids).size !== ids.length || !params.actorUserId) return invalid;
+    for (const session of params.sessions) {
+        if (!session.records.length || session.records.length > USAGE_SESSION_FACT_KINDS.length
+            || new Set(session.records.map(record => record.address.localId)).size !== session.records.length) return invalid;
+        for (const record of session.records) {
+            if (!isUsageSessionFactRecordAddress(record.address)) return invalid;
+            if (record.content.t === 'plain') {
+                const fact = UsageSessionFactRecordV1Schema.safeParse(record.content.v);
+                if (!fact.success || fact.data.kind !== record.address.localId || !readCurrentUsageSessionFactRecordV1(fact.data, session)) return invalid;
+            }
+        }
+    }
+    const accountId = params.actorUserId;
+    const storagePolicy = readEncryptionFeatureEnv(process.env).storagePolicy;
+    const policy = resolveV1HostPolicy({ ...getUsageSessionFactRecordAddress('work'), operation: 'write' });
+    if (policy?.accountScope !== 'actor') return invalid;
+    try {
+        return await inTx(async tx => {
+            await acquireSessionAccountCursorLocksInTx(tx, ids, [accountId]);
+            const projection = await readSessionAccessProjectionContextInTx(tx, [accountId]);
+            const creates: Prisma.SessionSystemRecordCreateManyInput[] = [];
+            const updates: Array<() => PromiseLike<{ count: number }>> = [];
+            const changed = new Set<string>();
+            for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                const batch = params.sessions.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                const batchIds = batch.map(session => session.sessionId);
+                const rows = await tx.session.findMany({ where: { id: { in: batchIds } }, select: {
+                    ...buildSessionAccessProjectionSelect(accountId, projection), seq: true, active: true,
+                    metadataVersion: true, agentStateVersion: true, encryptionMode: true,
+                } });
+                const access = await resolveSessionAccessForRowsInTx(tx, { accountId, authentication: params.authentication,
+                    capability: 'readTranscript' }, rows);
+                const byId = new Map(rows.map(row => [row.id, row]));
+                if (batchIds.some(id => access.get(id)?.status !== 'allowed')) return { ok: false, code: 'plugin_session_not_found' } as const;
+                const candidates = batch.filter(session => readCurrentUsageSessionFactRecordV1(byId.get(session.sessionId)!, session));
+                if (!candidates.length) continue;
+                const existing = await tx.sessionSystemRecord.findMany({ where: {
+                    accountId, sessionId: { in: candidates.map(session => session.sessionId) }, ownerKind: 'host', namespace: 'usage',
+                }, select: SESSION_SYSTEM_RECORD_SELECT });
+                const byAddress = new Map(existing.map(row => [JSON.stringify([row.sessionId, row.localId]), row]));
+                for (const { sessionId, records } of candidates) {
+                    const row = byId.get(sessionId)!;
+                    const scope = { accountId, sessionId };
+                    const decision = access.get(sessionId)!;
+                    if (decision.status !== 'allowed' || !satisfiesSystemRecordPolicy(decision.access, policy.requirement)) return invalid;
+                    const mode = row.encryptionMode;
+                    if (mode !== 'plain' && mode !== 'e2ee') return invalid;
+                    for (const record of records) {
+                        if (!buildStorageModeRejection({ storagePolicy, sessionEncryptionMode: mode, content: record.content }).ok) return invalid;
+                        const expected = persistedV1Address(undefined, record.address)!;
+                        const keys = deriveSessionSystemRecordAddressKeys(expected);
+                        const found = { expected, keys, row: byAddress.get(JSON.stringify([sessionId, record.address.localId])) ?? null };
+                        const plan = planV1RecordUpsert(record, found);
+                        if ('ok' in plan) {
+                            if (!plan.ok && plan.code !== 'plugin_session_record_revision_conflict') return plan;
+                            continue;
+                        }
+                        if (plan.kind === 'create') creates.push(createV1RecordData(record, found, scope));
+                        else updates.push(() => updateV1RecordInTx(tx, record, found, scope, plan.current));
+                        changed.add(sessionId);
+                    }
+                }
+            }
+            if (creates.length) await tx.sessionSystemRecord.createMany({ data: creates });
+            for (const update of updates) {
+                if ((await update()).count !== 1) throw new Error('Session System Record batch lost its admitted revision');
+            }
+            if (changed.size) await markAccountsChanged(tx, { accountIds: [accountId], ...buildUsageFactsBatchChangeV1(randomUUID(), [...changed]) });
+            return { ok: true } as const;
+        }, { isolationLevel: 'ReadCommitted' });
+    } catch (error) {
+        reportSystemRecordFailure('v1-batch-upsert', error);
+        return { ok: false, code: 'plugin_session_record_internal' };
+    }
 }
 
 async function upsertSessionSystemRecordV1Attempt(
@@ -1530,20 +1754,18 @@ async function upsertSessionSystemRecordV1Attempt(
     })) {
         return { ok: false, code: "plugin_session_record_invalid_query" };
     }
-    const access = await ensureV1RecordAccess(params, { ...params.address, operation: "write" });
-    if (!access.ok) return access;
-    const storageMode = buildStorageModeRejection({
-        storagePolicy: readEncryptionFeatureEnv(process.env).storagePolicy,
-        sessionEncryptionMode: access.sessionEncryptionMode,
-        content: params.content,
-    });
-    if (!storageMode.ok) return { ok: false, code: "plugin_session_record_invalid_query" };
+    const targetAdmission = await admitV1RecordTarget(params, { ...params.address, operation: "write" });
+    if (!targetAdmission.ok) return targetAdmission;
+    if (!params.sessionId) return { ok: false, code: "plugin_session_record_invalid_query" };
 
+    const admittedRef: { current: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }> | null } = { current: null };
     let outcome: SessionSystemRecordV1Result<{ record: SessionSystemRecordStored }> | V1UpsertMutationRace;
     try {
         outcome = await inSessionSystemRecordMutation(params, async tx => {
             const admitted = await ensureV1RecordWriteAccessInTx(tx, params);
-            return admitted.ok ? await upsertSessionSystemRecordV1InTx(tx, params, admitted) : admitted;
+            if (!admitted.ok) return admitted;
+            admittedRef.current = admitted;
+            return await upsertSessionSystemRecordV1InTx(tx, params, admitted);
         });
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) {
@@ -1555,7 +1777,12 @@ async function upsertSessionSystemRecordV1Attempt(
                 ? await upsertSessionSystemRecordV1Attempt(params, false)
                 : await settleV1UnconditionalCreateRace(params);
         }
-        return await settleV1CreateRace(params, access.accountId, access.currentAccess);
+        const admitted = admittedRef.current;
+        if (!admitted) {
+            reportSystemRecordFailure("v1-upsert", error);
+            return { ok: false, code: "plugin_session_record_internal" };
+        }
+        return await settleV1CreateRace(params, admitted.accountId, admitted.currentAccess);
     }
     if (!isV1UpsertMutationRace(outcome)) return reportSystemRecordResult("v1-upsert", outcome);
     if (outcome.kind === "retry-unconditional-upsert") {
@@ -1564,7 +1791,11 @@ async function upsertSessionSystemRecordV1Attempt(
         }
         return reportSystemRecordResult("v1-upsert-settlement", { ok: false, code: "plugin_session_record_internal" });
     }
-    return await resolveV1ConditionalUpsertMiss(params, access.accountId, access.currentAccess);
+    const admitted = admittedRef.current;
+    if (!admitted) {
+        return reportSystemRecordResult("v1-upsert-settlement", { ok: false, code: "plugin_session_record_internal" });
+    }
+    return await resolveV1ConditionalUpsertMiss(params, admitted.accountId, admitted.currentAccess);
 }
 
 async function settleV1UnconditionalDeleteMiss(
@@ -1577,7 +1808,7 @@ async function settleV1UnconditionalDeleteMiss(
             const access = await ensureV1RecordAccess(params, { ...params.address, operation: "delete" }, tx);
             if (!access.ok) return access;
             const { accountId, currentAccess } = access;
-            const found = await findV1RecordByAddress(tx, { ...params, accountId, requiredAccess: currentAccess });
+            const found = await findV1RecordByAddress(tx, params, access);
             if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
             if (!found.row) return { ok: true };
             const current = storedV1Record(found.row, found.expected);
@@ -1597,7 +1828,10 @@ async function settleV1UnconditionalDeleteMiss(
                     }),
                 },
             });
-            if (deleted.count === 1) return { ok: true };
+            if (deleted.count === 1) {
+                await publishHostRecordChangeInTx(tx, { ...params, accountId, recordId: found.row.id });
+                return { ok: true };
+            }
             if (!await hasCurrentSessionRecordAccessInTx(tx, {
                 actorUserId: params.actorUserId,
                 sessionId: params.sessionId,
@@ -1628,23 +1862,11 @@ function isV1DeleteMutationRace(
 async function deleteSessionSystemRecordV1InTx(
     tx: Tx,
     params: SessionSystemRecordV1BaseParams & Readonly<{ address: SessionSystemRecordAddress; expectedRevision?: SessionSystemRecordRevision; }>,
-    access: Readonly<{ accountId: string; currentAccess: CurrentSessionRecordAccess }>,
+    access: SessionSystemRecordScopeInTx,
 ): Promise<SessionSystemRecordV1Result<Record<never, never>> | V1DeleteMutationRace> {
-    const found = await findV1RecordByAddress(tx, {
-        ...params,
-        accountId: access.accountId,
-        requiredAccess: access.currentAccess,
-    });
+    const found = await findV1RecordByAddress(tx, params, access);
     if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
     if (!found.row) {
-        if (!await hasCurrentSessionRecordAccessInTx(tx, {
-            actorUserId: params.actorUserId,
-            sessionId: params.sessionId,
-            requiredAccess: access.currentAccess,
-            authentication: params.authentication,
-        })) {
-            return { ok: false, code: "plugin_session_record_forbidden" as const };
-        }
         return { ok: true };
     }
     const projected = storedV1Record(found.row, found.expected);
@@ -1659,26 +1881,15 @@ async function deleteSessionSystemRecordV1InTx(
     const deleted = await tx.sessionSystemRecord.deleteMany({
         where: {
             accountId: access.accountId,
-            sessionId: params.sessionId,
+            sessionId: access.sessionId,
             recordAddressKey: found.keys.recordAddressKey,
             id: found.row.id,
             ...(revision ? { version: revision.version } : {}),
-            ...await currentSessionRecordWhere(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: access.currentAccess,
-                authentication: params.authentication,
-            }),
         },
     });
-    if (deleted.count === 1) return { ok: true };
-    if (!await hasCurrentSessionRecordAccessInTx(tx, {
-        actorUserId: params.actorUserId,
-        sessionId: params.sessionId,
-        requiredAccess: access.currentAccess,
-        authentication: params.authentication,
-    })) {
-        return { ok: false, code: "plugin_session_record_forbidden" as const };
+    if (deleted.count === 1) {
+        await publishHostRecordChangeInTx(tx, { ...params, ...access, recordId: found.row.id });
+        return { ok: true };
     }
     return {
         kind: params.expectedRevision === undefined
@@ -1699,13 +1910,17 @@ export async function deleteSessionSystemRecordV1(
     }).success) {
         return { ok: false, code: "plugin_session_record_invalid_query" };
     }
-    const access = await ensureV1RecordAccess(params, { ...params.address, operation: "delete" });
-    if (!access.ok) return access;
+    const targetAdmission = await admitV1RecordTarget(params, { ...params.address, operation: "delete" });
+    if (!targetAdmission.ok) return targetAdmission;
+    if (!params.sessionId) return { ok: false, code: "plugin_session_record_invalid_query" };
+    const admittedRef: { current: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }> | null } = { current: null };
     let outcome: SessionSystemRecordV1Result<Record<never, never>> | V1DeleteMutationRace;
     try {
         outcome = await inSessionSystemRecordMutation(params, async tx => {
             const admitted = await ensureV1RecordAccess(params, { ...params.address, operation: "delete" }, tx);
-            return admitted.ok ? await deleteSessionSystemRecordV1InTx(tx, params, admitted) : admitted;
+            if (!admitted.ok) return admitted;
+            admittedRef.current = admitted;
+            return await deleteSessionSystemRecordV1InTx(tx, params, admitted);
         });
     } catch (error) {
         reportSystemRecordFailure("v1-delete", error);
@@ -1715,7 +1930,11 @@ export async function deleteSessionSystemRecordV1(
     if (outcome.kind === "settle-unconditional-delete") {
         return await settleV1UnconditionalDeleteMiss(params);
     }
-    return await resolveV1ConditionalDeleteMiss(params, access.accountId, access.currentAccess);
+    const admitted = admittedRef.current;
+    if (!admitted) {
+        return reportSystemRecordResult("v1-delete-settlement", { ok: false, code: "plugin_session_record_internal" });
+    }
+    return await resolveV1ConditionalDeleteMiss(params, admitted.accountId, admitted.currentAccess);
 }
 
 type SessionBoardRecordReadResult = SessionSystemRecordV1Result<{ record: SessionSystemRecordStored | null }>
@@ -1738,7 +1957,7 @@ type SessionBoardRecordScopeResult =
  * Generic CRUD never receives this scope: its catalog policy remains unavailable.
  * Both callers use the same conditional row operations above.
  */
-export async function resolveSessionBoardRecordsInTx(tx: Tx, params: Readonly<{ actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication; requiresLayout: boolean; creator?: SessionSystemRecordCreatorV1 }>): Promise<SessionBoardRecordScopeResult> {
+export async function resolveSessionBoardRecordsInTx(tx: Tx, params: Readonly<{ actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication; requiresLayout: boolean }>): Promise<SessionBoardRecordScopeResult> {
     if (!isSessionSystemRecordsProtocolV1Active() || (params.requiresLayout && !await isServerFeatureEnabledForHome("sessions.board", { tx }))) {
         return { ok: false, code: "plugin_session_record_feature_disabled" };
     }
@@ -1746,7 +1965,7 @@ export async function resolveSessionBoardRecordsInTx(tx: Tx, params: Readonly<{ 
     if (!authority?.capabilities.editSessionRecords) return { ok: false, code: "plugin_session_record_forbidden" };
     const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true, encryptionMode: true } });
     if (!session) return { ok: false, code: "plugin_session_record_forbidden" };
-    const access = { accountId: session.accountId, currentAccess: "edit" as const };
+    const access = { accountId: session.accountId, sessionId: params.sessionId };
     const matchesPersistedMode = (content: SessionSystemRecordContent) =>
         (session.encryptionMode === "plain") === (content.t === "plain");
     const address = (localId: string | null): SessionSystemRecordAddress => ({
@@ -1766,7 +1985,7 @@ export async function resolveSessionBoardRecordsInTx(tx: Tx, params: Readonly<{ 
             return hasValidRegisteredHostPlainContent({ address: address(localId), content }) ? null : "invalid";
         },
         async read(localId: string | null): Promise<SessionBoardRecordReadResult> {
-            const found = await findV1RecordByAddress(tx, { ...params, address: address(localId), accountId: access.accountId, requiredAccess: "edit" });
+            const found = await findV1RecordByAddress(tx, { ...params, address: address(localId) }, access);
             if (!found) return { ok: false, code: "plugin_session_record_invalid_query" };
             if (!found.row) return { ok: true, record: null };
             if (found.row.kind !== address(localId).kind) return { ok: false, code: "plugin_session_record_kind_conflict" };
@@ -1777,8 +1996,7 @@ export async function resolveSessionBoardRecordsInTx(tx: Tx, params: Readonly<{ 
             return projected;
         },
         async upsert(localId: string | null, content: SessionSystemRecordContent, expectedRevision: SessionSystemRecordRevision | null) {
-            const creator = params.creator ?? (params.authentication.authority === "present_user" ? { kind: "user" as const } : { kind: "unknown" as const });
-            return await upsertSessionSystemRecordV1InTx(tx, { ...params, creator, address: address(localId), content, expectedRevision }, access);
+            return await upsertSessionSystemRecordV1InTx(tx, { ...params, address: address(localId), content, expectedRevision }, access);
         },
         async remove(localId: string, expectedRevision: SessionSystemRecordRevision) {
             return await deleteSessionSystemRecordV1InTx(tx, { ...params, address: address(localId), expectedRevision }, access);
@@ -1911,7 +2129,7 @@ function storedPermissionMediationRecord(
         return { ok: false, code: "permission_mediation_record_internal" };
     }
     const kind = SessionPermissionMediationRecordKindSchema.safeParse(row.kind);
-    const content = SessionSystemRecordContentSchema.safeParse(row.content);
+    const content = SessionSystemRecordContentSchema.safeParse(decodeStoredContent(row));
     if (
         !kind.success
         || !content.success
@@ -1952,7 +2170,7 @@ function listedPermissionMediationRecord(
         return { ok: false, code: "permission_mediation_record_internal" };
     }
     const kind = SessionPermissionMediationRecordKindSchema.safeParse(row.kind);
-    const content = SessionSystemRecordContentSchema.safeParse(row.content);
+    const content = SessionSystemRecordContentSchema.safeParse(decodeStoredContent(row));
     if (
         !kind.success
         || !content.success
@@ -1978,7 +2196,22 @@ async function ensurePermissionMediationRecordAccess(
     reader?: Tx,
 ): Promise<PermissionMediationRecordResult<{
     accountId: string;
+}>>;
+async function ensurePermissionMediationRecordAccess(
+    params: PermissionMediationRecordAccessParams,
+    reader: Tx | undefined,
+    options: Readonly<{ includeEncryptionMode: true }>,
+): Promise<PermissionMediationRecordResult<{
+    accountId: string;
     sessionEncryptionMode: "e2ee" | "plain";
+}>>;
+async function ensurePermissionMediationRecordAccess(
+    params: PermissionMediationRecordAccessParams,
+    reader?: Tx,
+    options?: Readonly<{ includeEncryptionMode?: boolean }>,
+): Promise<PermissionMediationRecordResult<{
+    accountId: string;
+    sessionEncryptionMode?: "e2ee" | "plain";
 }>> {
     if (!isSessionSystemRecordsProtocolV1Active()) {
         return { ok: false, code: "permission_mediation_records_unavailable" };
@@ -2001,19 +2234,22 @@ async function ensurePermissionMediationRecordAccess(
     if (access.access.level !== "owner") {
         return { ok: false, code: "permission_mediation_record_forbidden" };
     }
-    const readAdmission = async (tx: Tx): ReturnType<typeof ensurePermissionMediationRecordAccess> => {
+    if (options?.includeEncryptionMode !== true) {
+        return { ok: true, accountId: access.access.accountId };
+    }
+    const readAdmission = async (tx: Tx) => {
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
             select: { accountId: true, encryptionMode: true },
         });
-        if (!session) return { ok: false, code: "permission_mediation_session_not_found" as const };
+        if (!session) return { ok: false as const, code: "permission_mediation_session_not_found" as const };
         return {
             ok: true as const,
             accountId: session.accountId,
             sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" as const : "e2ee" as const,
         };
     };
-    return reader ? await readAdmission(reader) : await inTx(readAdmission);
+    return reader ? await readAdmission(reader) : await inReadSnapshot(readAdmission);
 }
 
 async function findPermissionMediationRecord(
@@ -2045,7 +2281,7 @@ async function resolvePermissionMediationConflictAfterMutation(
     }>,
 ): Promise<PermissionMediationRecordFailure> {
     try {
-        return reportSystemRecordResult("permission-settlement", await inTx(async (tx) => {
+        return reportSystemRecordResult("permission-settlement", await inReadSnapshot(async (tx) => {
             const found = await findPermissionMediationRecord(tx, params);
             if (!found.row) {
                 return { ok: false, code: "permission_mediation_record_conflict" as const };
@@ -2078,21 +2314,10 @@ async function readPermissionSnapshot<T>(
     params: PermissionMediationRecordAccessParams,
     read: (tx: Tx, access: Extract<Awaited<ReturnType<typeof ensurePermissionMediationRecordAccess>>, { ok: true }>) => Promise<PermissionMediationRecordResult<T>>,
 ): Promise<PermissionMediationRecordResult<T>> {
-    let capturedAdmission: Extract<Awaited<ReturnType<typeof ensurePermissionMediationRecordAccess>>, { ok: true }> | undefined;
-    return await readSnapshotWithCurrentAdmission<PermissionMediationRecordResult<T>>(async tx => {
+    return await captureReadSnapshot<PermissionMediationRecordResult<T>>(async tx => {
         const access = await ensurePermissionMediationRecordAccess(params, tx);
         if (!access.ok) return access;
-        capturedAdmission = access;
         return await read(tx, access);
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const current = await ensurePermissionMediationRecordAccess(params, tx);
-        if (!current.ok) return current;
-        if (!capturedAdmission || current.accountId !== capturedAdmission.accountId
-            || current.sessionEncryptionMode !== capturedAdmission.sessionEncryptionMode) {
-            return { ok: false, code: "permission_mediation_record_forbidden" };
-        }
-        return captured;
     });
 }
 
@@ -2124,48 +2349,52 @@ export async function readPermissionMediationRecord(
 export async function writePermissionMediationRecord(
     params: WritePermissionMediationRecordParams,
 ): Promise<PermissionMediationRecordResult<{ record: SessionPermissionMediationRecordStored }>> {
+    const parsedIdentity = SessionPermissionMediationRecordIdentityV1Schema.safeParse(params.identity);
+    const parsedRequest = SessionPermissionMediationRecordWriteRequestSchema.safeParse(params.request);
     if (
-        !SessionPermissionMediationRecordIdentityV1Schema.safeParse(params.identity).success
-        || params.identity.sessionId !== params.sessionId
-        || !SessionPermissionMediationRecordWriteRequestSchema.safeParse(params.request).success
+        !parsedIdentity.success
+        || parsedIdentity.data.sessionId !== params.sessionId
+        || !parsedRequest.success
     ) {
         return { ok: false, code: "permission_mediation_record_invalid" };
     }
-    const access = await ensurePermissionMediationRecordAccess(params);
-    if (!access.ok) return access;
-    const storageMode = buildStorageModeRejection({
-        storagePolicy: readEncryptionFeatureEnv(process.env).storagePolicy,
-        sessionEncryptionMode: access.sessionEncryptionMode,
-        content: params.request.content,
-    });
-    if (!storageMode.ok) return { ok: false, code: "permission_mediation_record_invalid" };
-
+    const storagePolicy = readEncryptionFeatureEnv(process.env).storagePolicy;
+    let resolvedAccountId: string | null = null;
     let outcome: PermissionMediationRecordResult<{ record: SessionPermissionMediationRecordStored }>
         | PermissionMediationMutationMiss;
     try {
         outcome = await inTx(async (tx) => {
+            const access = await ensurePermissionMediationRecordAccess(params, tx, { includeEncryptionMode: true });
+            if (!access.ok) return access;
+            resolvedAccountId = access.accountId;
+            const storageMode = buildStorageModeRejection({
+                storagePolicy,
+                sessionEncryptionMode: access.sessionEncryptionMode,
+                content: parsedRequest.data.content,
+            });
+            if (!storageMode.ok) return { ok: false, code: "permission_mediation_record_invalid" as const };
             const found = await findPermissionMediationRecord(tx, {
                 accountId: access.accountId,
-                identity: params.identity,
+                identity: parsedIdentity.data,
             });
             if (found.row) {
-                const current = storedPermissionMediationRecord(found.row, params.identity);
+                const current = storedPermissionMediationRecord(found.row, parsedIdentity.data);
                 if (!current.ok) return current;
-                if (found.row.kind !== params.request.kind) {
+                if (found.row.kind !== parsedRequest.data.kind) {
                     return {
                         ok: false,
                         code: "permission_mediation_record_conflict" as const,
                         currentRevision: current.record.revision,
                     };
                 }
-                if (params.request.expectedRevision === null) {
+                if (parsedRequest.data.expectedRevision === null) {
                     return {
                         ok: false,
                         code: "permission_mediation_record_conflict" as const,
                         currentRevision: current.record.revision,
                     };
                 }
-                const expected = parseSessionSystemRecordRevision(params.request.expectedRevision);
+                const expected = parseSessionSystemRecordRevision(parsedRequest.data.expectedRevision);
                 if (!expected || expected.id !== found.row.id || expected.version !== found.row.version) {
                     return {
                         ok: false,
@@ -2173,12 +2402,13 @@ export async function writePermissionMediationRecord(
                         currentRevision: current.record.revision,
                     };
                 }
-                if (isDeepStrictEqual(found.row.content, params.request.content)) {
+                if (isDeepStrictEqual(current.record.content, parsedRequest.data.content)) {
                     return { ok: true, record: current.record };
                 }
                 if (found.row.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) {
                     return { ok: false, code: "permission_mediation_record_conflict" as const, currentRevision: current.record.revision };
                 }
+                const nextVersion = found.row.version + 1;
                 const updated = await tx.sessionSystemRecord.updateMany({
                     where: {
                         accountId: access.accountId,
@@ -2187,24 +2417,26 @@ export async function writePermissionMediationRecord(
                         id: found.row.id,
                         version: found.row.version,
                     },
-                    data: { content: params.request.content, version: { increment: 1 } },
+                    data: { ...systemRecordContentForStorage(parsedRequest.data.content), version: { increment: 1 } },
                 });
                 if (updated.count !== 1) {
                     return { kind: "refetch-permission-mediation-conflict" as const };
                 }
-                const next = await findPermissionMediationRecord(tx, {
-                    accountId: access.accountId,
-                    identity: params.identity,
-                });
-                return next.row
-                    ? storedPermissionMediationRecord(next.row, params.identity)
-                    : { ok: false, code: "permission_mediation_record_internal" as const };
+                return {
+                    ok: true as const,
+                    record: {
+                        ...parsedIdentity.data,
+                        kind: parsedRequest.data.kind,
+                        content: parsedRequest.data.content,
+                        revision: encodeSessionSystemRecordRevision({ id: found.row.id, version: nextVersion }),
+                    },
+                };
             }
 
-            if (params.request.expectedRevision !== null) {
+            if (parsedRequest.data.expectedRevision !== null) {
                 return { ok: false, code: "permission_mediation_record_conflict" as const };
             }
-            const address = permissionMediationAddress(params.identity);
+            const address = permissionMediationAddress(parsedIdentity.data);
             const created = await tx.sessionSystemRecord.create({
                 data: {
                     accountId: access.accountId,
@@ -2212,33 +2444,34 @@ export async function writePermissionMediationRecord(
                     ownerKind: address.ownerKind,
                     pluginId: null,
                     namespace: SESSION_PERMISSION_SYSTEM_RECORD_NAMESPACE,
-                    kind: params.request.kind,
+                    kind: parsedRequest.data.kind,
                     localId: address.localId,
-                    permissionTurnId: params.identity.turnId,
-                    permissionRequestId: params.identity.requestId,
-                    content: params.request.content,
+                    permissionTurnId: parsedIdentity.data.turnId,
+                    permissionRequestId: parsedIdentity.data.requestId,
+                    ...systemRecordContentForStorage(parsedRequest.data.content),
                     namespaceAddressKey: found.keys.namespaceAddressKey,
                     recordAddressKey: found.keys.recordAddressKey,
                     version: 1,
                 },
                 select: SESSION_SYSTEM_RECORD_SELECT,
             }) as PersistedSessionSystemRecordRow;
-            return storedPermissionMediationRecord(created, params.identity);
+            return storedPermissionMediationRecord(created, parsedIdentity.data);
         });
     } catch (error) {
-        if (isPrismaErrorCode(error, "P2002")) {
+        if (isPrismaErrorCode(error, "P2002") && resolvedAccountId) {
             return await resolvePermissionMediationConflictAfterMutation({
-                accountId: access.accountId,
-                identity: params.identity,
+                accountId: resolvedAccountId,
+                identity: parsedIdentity.data,
             });
         }
         reportSystemRecordFailure("permission-write", error);
         return { ok: false, code: "permission_mediation_record_internal" };
     }
     if (!isPermissionMediationMutationMiss(outcome)) return reportSystemRecordResult("permission-write", outcome);
+    if (!resolvedAccountId) return { ok: false, code: "permission_mediation_record_internal" };
     return await resolvePermissionMediationConflictAfterMutation({
-        accountId: access.accountId,
-        identity: params.identity,
+        accountId: resolvedAccountId,
+        identity: parsedIdentity.data,
     });
 }
 
@@ -2253,28 +2486,32 @@ export async function writePermissionMediationRecord(
 export async function prunePermissionMediationRecord(
     params: PrunePermissionMediationRecordParams,
 ): Promise<PermissionMediationRecordResult<{}>> {
+    const parsedIdentity = SessionPermissionMediationRecordIdentityV1Schema.safeParse(params.identity);
+    const parsedRequest = SessionPermissionMediationRecordPruneRequestSchema.safeParse(params.request);
     if (
-        !SessionPermissionMediationRecordIdentityV1Schema.safeParse(params.identity).success
-        || params.identity.sessionId !== params.sessionId
-        || !SessionPermissionMediationRecordPruneRequestSchema.safeParse(params.request).success
+        !parsedIdentity.success
+        || parsedIdentity.data.sessionId !== params.sessionId
+        || !parsedRequest.success
     ) {
         return { ok: false, code: "permission_mediation_record_invalid" };
     }
-    const access = await ensurePermissionMediationRecordAccess(params);
-    if (!access.ok) return access;
+    let resolvedAccountId: string | null = null;
     let outcome: PermissionMediationRecordResult<{}> | PermissionMediationMutationMiss;
     try {
         outcome = await inTx(async (tx) => {
+            const access = await ensurePermissionMediationRecordAccess(params, tx);
+            if (!access.ok) return access;
+            resolvedAccountId = access.accountId;
             const found = await findPermissionMediationRecord(tx, {
                 accountId: access.accountId,
-                identity: params.identity,
+                identity: parsedIdentity.data,
             });
             if (!found.row) {
                 return { ok: false, code: "permission_mediation_record_conflict" as const };
             }
-            const current = storedPermissionMediationRecord(found.row, params.identity);
+            const current = storedPermissionMediationRecord(found.row, parsedIdentity.data);
             if (!current.ok) return current;
-            const expected = parseSessionSystemRecordRevision(params.request.expectedRevision);
+            const expected = parseSessionSystemRecordRevision(parsedRequest.data.expectedRevision);
             if (!expected || expected.id !== found.row.id || expected.version !== found.row.version) {
                 return {
                     ok: false,
@@ -2300,9 +2537,10 @@ export async function prunePermissionMediationRecord(
         return { ok: false, code: "permission_mediation_record_internal" };
     }
     if (!isPermissionMediationMutationMiss(outcome)) return reportSystemRecordResult("permission-prune", outcome);
+    if (!resolvedAccountId) return { ok: false, code: "permission_mediation_record_internal" };
     return await resolvePermissionMediationConflictAfterMutation({
-        accountId: access.accountId,
-        identity: params.identity,
+        accountId: resolvedAccountId,
+        identity: parsedIdentity.data,
     });
 }
 
@@ -2460,7 +2698,7 @@ async function upsertSessionSystemRecordWithCreateRaceRetry(
                         }),
                     },
                     data: {
-                        content: params.content,
+                        ...systemRecordContentForStorage(params.content),
                         ownerKind: "host",
                         pluginId: null,
                         namespaceAddressKey: addressKeys.namespaceAddressKey,
@@ -2479,6 +2717,8 @@ async function upsertSessionSystemRecordWithCreateRaceRetry(
                     }
                     return { ok: false, error: "internal" };
                 }
+                await publishHostRecordChangeInTx(tx, { sessionId: params.sessionId, accountId: recordScope.accountId, recordId: existing.id,
+                    address: { owner: 'host', namespace: params.namespace, kind: params.kind, localId: params.localId } });
                 const updatedLookup = await findHostRecordByAddress(tx, {
                     actorUserId: params.actorUserId,
                     accountId: recordScope.accountId,
@@ -2510,7 +2750,7 @@ async function upsertSessionSystemRecordWithCreateRaceRetry(
                     namespace: params.namespace,
                     kind: params.kind,
                     localId: params.localId,
-                    content: params.content,
+                    ...systemRecordContentForStorage(params.content),
                     ownerKind: "host",
                     pluginId: null,
                     namespaceAddressKey: addressKeys.namespaceAddressKey,
@@ -2519,6 +2759,8 @@ async function upsertSessionSystemRecordWithCreateRaceRetry(
                 },
                 select: SESSION_SYSTEM_RECORD_SELECT,
             });
+            await publishHostRecordChangeInTx(tx, { sessionId: params.sessionId, accountId: recordScope.accountId, recordId: created.id,
+                address: { owner: 'host', namespace: params.namespace, kind: params.kind, localId: params.localId } });
             const createdRecord = toSessionSystemRecordRow(created);
             if (!createdRecord) return { ok: false, error: "internal" };
             return { ok: true, didCreate: true, didUpdate: false, record: createdRecord };
@@ -2532,28 +2774,493 @@ async function upsertSessionSystemRecordWithCreateRaceRetry(
     }
 }
 
+type PostgresSingleStatementSystemRecordRow = PostgresSessionAccessRawRow & Readonly<{
+    rec_id: string | null;
+    rec_accountId: string | null;
+    rec_sessionId: string | null;
+    rec_ownerKind: string | null;
+    rec_pluginId: string | null;
+    rec_namespace: string | null;
+    rec_kind: string | null;
+    rec_localId: string | null;
+    rec_permissionTurnId: string | null;
+    rec_permissionRequestId: string | null;
+    rec_content: unknown;
+    rec_contentBytes: Uint8Array | null;
+    rec_namespaceAddressKey: Uint8Array | null;
+    rec_recordAddressKey: Uint8Array | null;
+    rec_version: number | bigint | null;
+    rec_createdAtIso: string | null;
+    rec_updatedAtIso: string | null;
+}>;
+
+function toUint8ArrayBuffer(value: Uint8Array | null): Uint8Array<ArrayBuffer> | null {
+    if (value === null) return null;
+    return Uint8Array.from(value);
+}
+
+function hydratePostgresSystemRecordRow(
+    row: PostgresSingleStatementSystemRecordRow,
+): PersistedSessionSystemRecordRow | null {
+    if (row.rec_id === null || row.rec_createdAtIso === null || row.rec_updatedAtIso === null) {
+        return null;
+    }
+    return {
+        id: row.rec_id,
+        accountId: row.rec_accountId!,
+        sessionId: row.rec_sessionId!,
+        ownerKind: row.rec_ownerKind,
+        pluginId: row.rec_pluginId,
+        namespace: row.rec_namespace!,
+        kind: row.rec_kind!,
+        localId: row.rec_localId!,
+        permissionTurnId: row.rec_permissionTurnId,
+        permissionRequestId: row.rec_permissionRequestId,
+        content: row.rec_content,
+        contentBytes: toUint8ArrayBuffer(row.rec_contentBytes),
+        namespaceAddressKey: toUint8ArrayBuffer(row.rec_namespaceAddressKey),
+        recordAddressKey: toUint8ArrayBuffer(row.rec_recordAddressKey),
+        version: Number(row.rec_version),
+        createdAt: new Date(row.rec_createdAtIso),
+        updatedAt: new Date(row.rec_updatedAtIso),
+    };
+}
+
+function canUseSingleStatementPostgresSystemRecordRead(params: Readonly<{
+    sessionId: string;
+    authentication: SessionAccessAuthentication;
+}>): boolean {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && !params.authentication.sessionRuntimePrincipal
+        && (!params.authentication.contentDisclosureSessionId
+            || params.authentication.contentDisclosureSessionId === params.sessionId);
+}
+
+const POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL = `
+        r."id" AS "rec_id",
+        r."accountId" AS "rec_accountId",
+        r."sessionId" AS "rec_sessionId",
+        r."ownerKind" AS "rec_ownerKind",
+        r."pluginId" AS "rec_pluginId",
+        r."namespace" AS "rec_namespace",
+        r."kind" AS "rec_kind",
+        r."localId" AS "rec_localId",
+        r."permissionTurnId" AS "rec_permissionTurnId",
+        r."permissionRequestId" AS "rec_permissionRequestId",
+        r."content" AS "rec_content",
+        r."contentBytes" AS "rec_contentBytes",
+        r."namespaceAddressKey" AS "rec_namespaceAddressKey",
+        r."recordAddressKey" AS "rec_recordAddressKey",
+        r."version" AS "rec_version",
+        to_char(r."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "rec_createdAtIso",
+        to_char(r."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "rec_updatedAtIso"`;
+
+const POSTGRES_SYSTEM_RECORD_OUTER_SELECT_SQL = `SELECT
+    sa."id", sa."primaryTeamId", sa."accountId", sa."seq", sa."currentStorageState",
+    sa."acceptedThroughServerSeq", sa."materializationPublicationId",
+    sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
+    sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
+    sa."accountStatus",
+    CASE WHEN rr."__rn" IS NULL OR rr."__rn" = 1 THEN sa."grants" ELSE NULL END AS "grants",
+    rr."rec_id", rr."rec_accountId", rr."rec_sessionId", rr."rec_ownerKind", rr."rec_pluginId",
+    rr."rec_namespace", rr."rec_kind", rr."rec_localId", rr."rec_permissionTurnId",
+    rr."rec_permissionRequestId", rr."rec_content", rr."rec_contentBytes",
+    rr."rec_namespaceAddressKey", rr."rec_recordAddressKey", rr."rec_version",
+    rr."rec_createdAtIso", rr."rec_updatedAtIso"
+FROM session_access sa
+LEFT JOIN record_rows rr ON TRUE
+ORDER BY rr."__rn" ASC NULLS LAST`;
+
+type SingleStatementSystemRecordAccessOutcome =
+    | Readonly<{ status: "fallback" }>
+    | Readonly<{ status: "error"; error: "session-not-found" | "forbidden" }>
+    | Readonly<{
+        status: "allowed";
+        access: EffectiveSessionAccess;
+        sessionAccountId: string | undefined;
+        rows: readonly PersistedSessionSystemRecordRow[];
+    }>;
+
+async function runSingleStatementPostgresSystemRecordRead(params: Readonly<{
+    actorUserId: string;
+    sessionId: string;
+    authentication: SessionAccessAuthentication;
+    cteSql: string;
+    sqlParams: readonly unknown[];
+}>): Promise<SingleStatementSystemRecordAccessOutcome> {
+    const rawRows = await inReadSnapshot(async (tx) => {
+        if (typeof tx.$queryRawUnsafe !== "function") return null;
+        return await tx.$queryRawUnsafe<PostgresSingleStatementSystemRecordRow[]>(
+            params.cteSql,
+            ...params.sqlParams,
+        );
+    }, { singleStatementRead: true });
+    if (!Array.isArray(rawRows)) return { status: "fallback" };
+    const firstRow = rawRows[0];
+    if (!firstRow) return { status: "error", error: "session-not-found" };
+    if (typeof firstRow.id !== "string" || typeof firstRow.accountId !== "string") {
+        return { status: "fallback" };
+    }
+    const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
+    const needsTeamAuthQualification = sessionAccessRow.accountId !== params.actorUserId
+        && sessionAccessRow.grants.some(grant => grant.team !== null || grant.teamGroup !== null);
+    if (needsTeamAuthQualification) return { status: "fallback" };
+    const decision = await resolveSessionAccessForOperation(db, {
+        accountId: params.actorUserId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        row: sessionAccessRow,
+    });
+    if (decision.status !== "allowed") return { status: "error", error: "session-not-found" };
+    if (!decision.access.capabilities.readTranscript) return { status: "error", error: "forbidden" };
+    const rows: PersistedSessionSystemRecordRow[] = [];
+    for (const rawRow of rawRows) {
+        const hydrated = hydratePostgresSystemRecordRow(rawRow);
+        if (hydrated) rows.push(hydrated);
+    }
+    return {
+        status: "allowed",
+        access: decision.access,
+        sessionAccountId: typeof sessionAccessRow.accountId === "string" ? sessionAccessRow.accountId : undefined,
+        rows,
+    };
+}
+
+function buildPublicHostRecordScopes(params: Readonly<{
+    access: EffectiveSessionAccess;
+    actorUserId: string;
+    sessionAccountId: string | undefined;
+    namespace?: SessionSystemRecordNamespace;
+    kind?: SessionSystemRecordKind;
+    localId?: string;
+}>): HostRecordListScope[] {
+    return SESSION_SYSTEM_RECORD_NAMESPACES.flatMap((namespace) => {
+        if (namespace === "surface") return [];
+        // Released unscoped readers have closed namespace/kind enums.
+        if (params.namespace === undefined && namespace === USAGE_SESSION_WORK_FACTS_SYSTEM_RECORD_ADDRESS.namespace) return [];
+        if (params.namespace !== undefined && params.namespace !== namespace) return [];
+        const registeredKinds = Object.keys(
+            SESSION_SYSTEM_RECORD_CATALOG[namespace].kinds,
+        ) as SessionSystemRecordKind[];
+        const requestedKinds = params.kind === undefined
+            ? registeredKinds
+            : registeredKinds.includes(params.kind)
+                ? [params.kind]
+                : [];
+        const admittedKinds = requestedKinds.filter((kind) => {
+            const policy = resolveV1HostPolicy({ namespace, kind, operation: "read" });
+            return policy !== null && satisfiesSystemRecordPolicy(params.access, policy.requirement);
+        });
+        if (admittedKinds.length === 0) return [];
+        return [createHostRecordListScope({
+            accountId: resolveSystemRecordAccountScope({
+                namespace,
+                actorUserId: params.actorUserId,
+                sessionAccountId: params.sessionAccountId,
+            }).accountId,
+            namespace,
+            kinds: admittedKinds,
+            localId: params.localId,
+        })];
+    });
+}
+
+async function tryListSessionSystemRecordsPostgres(
+    params: ListSessionSystemRecordsParams,
+    limit: number,
+    cursor: { updatedAt: Date; id: string } | null,
+): Promise<ListSessionSystemRecordsResult | null> {
+    if (!canUseSingleStatementPostgresSystemRecordRead(params)) return null;
+
+    // Build candidate scopes assuming owner-level read access so we can fetch
+    // Session access + matching records in ONE MVCC CTE. If the actor turns out
+    // to be a non-owner whose admitted scopes are narrower than owner's, we fall
+    // back to captureReadSnapshot so pagination & canonical checks stay exact.
+    type CandidateScopeSpec = Readonly<{
+        namespace: SessionSystemRecordNamespace;
+        kinds: readonly SessionSystemRecordKind[];
+        ownerScoped: boolean;
+        namespaceAddressKey: Uint8Array;
+        recordAddressKey: Uint8Array | null;
+    }>;
+    const candidateSpecs: CandidateScopeSpec[] = SESSION_SYSTEM_RECORD_NAMESPACES.flatMap((namespace) => {
+        if (namespace === "surface") return [];
+        if (params.namespace === undefined && namespace === USAGE_SESSION_WORK_FACTS_SYSTEM_RECORD_ADDRESS.namespace) return [];
+        if (params.namespace !== undefined && params.namespace !== namespace) return [];
+        const registeredKinds = Object.keys(
+            SESSION_SYSTEM_RECORD_CATALOG[namespace].kinds,
+        ) as SessionSystemRecordKind[];
+        const requestedKinds = params.kind === undefined
+            ? registeredKinds
+            : registeredKinds.includes(params.kind)
+                ? [params.kind]
+                : [];
+        const readableKinds = requestedKinds.filter((kind) => {
+            const policy = resolveV1HostPolicy({ namespace, kind, operation: "read" });
+            return policy !== null && policy.requirement !== "unavailable";
+        });
+        if (readableKinds.length === 0) return [];
+        const nsPolicy = resolveV1HostPolicy({ namespace, operation: "read" });
+        const keys = deriveSessionSystemRecordAddressKeys(hostAddress(namespace, params.localId ?? ""));
+        return [{
+            namespace,
+            kinds: readableKinds,
+            ownerScoped: nsPolicy?.accountScope === "session-owner",
+            namespaceAddressKey: keys.namespaceAddressKey,
+            recordAddressKey: params.localId === undefined ? null : keys.recordAddressKey,
+        }];
+    });
+
+    const sqlParams: unknown[] = [
+        [params.sessionId],
+        [params.actorUserId],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+    ];
+    let scopePredicateSql = "FALSE";
+    if (candidateSpecs.length > 0) {
+        const clauses: string[] = [];
+        for (const spec of candidateSpecs) {
+            const accountExpr = spec.ownerScoped ? `sa."accountId"` : `$2[1]`;
+            const keyParamIdx = sqlParams.push(Buffer.from(
+                params.localId !== undefined && spec.recordAddressKey ? spec.recordAddressKey : spec.namespaceAddressKey,
+            ));
+            const kindsParamIdx = sqlParams.push([...spec.kinds]);
+            const keyCol = params.localId !== undefined && spec.recordAddressKey
+                ? `"recordAddressKey"`
+                : `"namespaceAddressKey"`;
+            clauses.push(`(r."accountId" = ${accountExpr} AND r.${keyCol} = $${keyParamIdx}::bytea AND r."kind" = ANY($${kindsParamIdx}::text[]))`);
+        }
+        scopePredicateSql = clauses.join(" OR ");
+    }
+    let cursorClauseSql = "";
+    if (cursor) {
+        const tsParamIdx = sqlParams.push(cursor.updatedAt.toISOString());
+        const idParamIdx = sqlParams.push(cursor.id);
+        cursorClauseSql = ` AND (r."updatedAt" < ($${tsParamIdx}::timestamptz AT TIME ZONE 'UTC') OR (r."updatedAt" = ($${tsParamIdx}::timestamptz AT TIME ZONE 'UTC') AND r."id" < $${idParamIdx}))`;
+    }
+    const limitParamIdx = sqlParams.push(limit + 1);
+    const cteSql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+record_rows AS (
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY r."updatedAt" DESC, r."id" DESC) AS "__rn",${POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL}
+    FROM session_access sa
+    INNER JOIN "SessionSystemRecord" r ON r."sessionId" = sa."id"
+    WHERE (${scopePredicateSql})${cursorClauseSql}
+    ORDER BY r."updatedAt" DESC, r."id" DESC
+    LIMIT $${limitParamIdx}
+)
+${POSTGRES_SYSTEM_RECORD_OUTER_SELECT_SQL}`;
+
+    const outcome = await runSingleStatementPostgresSystemRecordRead({
+        actorUserId: params.actorUserId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        cteSql,
+        sqlParams,
+    });
+    if (outcome.status === "fallback") return null;
+    if (outcome.status === "error") return { ok: false, error: outcome.error };
+
+    if (!canReadHostSystemRecords({
+        access: outcome.access,
+        ...(params.namespace ? { namespace: params.namespace } : {}),
+        ...(params.kind ? { kind: params.kind } : {}),
+    })) {
+        return { ok: false, error: "forbidden" };
+    }
+
+    const publicRecordScopes = buildPublicHostRecordScopes({
+        access: outcome.access,
+        actorUserId: params.actorUserId,
+        sessionAccountId: outcome.sessionAccountId,
+        namespace: params.namespace,
+        kind: params.kind,
+        localId: params.localId,
+    });
+    if (publicRecordScopes.length === 0) {
+        return { ok: true, records: [], nextCursor: null };
+    }
+
+    // Verify the SQL scope set matches the exact admitted scopes for this actor
+    // (always identical for owners and for direct-shared actors on shared scopes).
+    const scopesMatch = publicRecordScopes.length === candidateSpecs.length
+        && publicRecordScopes.every((scope, idx) => {
+            const spec = candidateSpecs[idx];
+            return spec !== undefined
+                && scope.namespace === spec.namespace
+                && scope.kinds.length === spec.kinds.length
+                && scope.kinds.every((k, kindIdx) => k === spec.kinds[kindIdx]);
+        });
+    if (!scopesMatch) {
+        return null;
+    }
+
+    const pageRows = outcome.rows.slice(0, limit);
+    if (pageRows.some((row) => !isHostRowInListScope({
+        row,
+        scopes: publicRecordScopes,
+        localId: params.localId,
+    }))) {
+        return { ok: false, error: "internal" };
+    }
+    const records = pageRows.map(toSessionSystemRecordRow);
+    if (records.some((record) => record === null)) return { ok: false, error: "internal" };
+    const last = pageRows.at(-1);
+    return {
+        ok: true,
+        records: records as SessionSystemRecordRow[],
+        nextCursor: outcome.rows.length > limit && last ? encodeCursor(last) : null,
+    };
+}
+
+async function tryGetSessionSystemRecordPostgres(
+    params: GetSessionSystemRecordParams,
+): Promise<GetSessionSystemRecordResult | null> {
+    if (!canUseSingleStatementPostgresSystemRecordRead(params)) return null;
+    const nsPolicy = resolveV1HostPolicy({ namespace: params.namespace, operation: "read" });
+    const accountExpr = nsPolicy?.accountScope === "session-owner" ? `sa."accountId"` : `$2[1]`;
+    const expected = hostAddress(params.namespace, params.localId);
+    const keys = deriveSessionSystemRecordAddressKeys(expected);
+    const sqlParams: unknown[] = [
+        [params.sessionId],
+        [params.actorUserId],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+        Buffer.from(keys.recordAddressKey),
+    ];
+    const cteSql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+record_rows AS (
+    SELECT
+        1::bigint AS "__rn",${POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL}
+    FROM session_access sa
+    INNER JOIN "SessionSystemRecord" r ON r."sessionId" = sa."id"
+    WHERE r."accountId" = ${accountExpr}
+      AND r."recordAddressKey" = $5::bytea
+    LIMIT 1
+)
+${POSTGRES_SYSTEM_RECORD_OUTER_SELECT_SQL}`;
+
+    const outcome = await runSingleStatementPostgresSystemRecordRead({
+        actorUserId: params.actorUserId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        cteSql,
+        sqlParams,
+    });
+    if (outcome.status === "fallback") return null;
+    if (outcome.status === "error") return { ok: false, error: outcome.error };
+    if (!canReadHostSystemRecords({ access: outcome.access, namespace: params.namespace })) {
+        return { ok: false, error: "forbidden" };
+    }
+    const row = outcome.rows[0] ?? null;
+    if (!row) return { ok: true, record: null };
+    if (!isCanonicalHostRowAtAddress(row, expected)) return { ok: false, error: "internal" };
+    const record = toSessionSystemRecordRow(row);
+    if (!record) return { ok: false, error: "internal" };
+    return { ok: true, record };
+}
+
+async function tryGetLatestSessionSystemRecordPostgres(
+    params: GetLatestSessionSystemRecordParams,
+): Promise<GetLatestSessionSystemRecordResult | null> {
+    if (!canUseSingleStatementPostgresSystemRecordRead(params)) return null;
+    const policy = resolveV1HostPolicy({
+        namespace: params.namespace,
+        kind: params.kind,
+        operation: "read",
+    });
+    const accountExpr = policy?.accountScope === "session-owner" ? `sa."accountId"` : `$2[1]`;
+    const expectedNamespace = hostAddress(params.namespace, "");
+    const addressKeys = deriveSessionSystemRecordAddressKeys(expectedNamespace);
+    const sqlParams: unknown[] = [
+        [params.sessionId],
+        [params.actorUserId],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+        Buffer.from(addressKeys.namespaceAddressKey),
+        params.kind,
+    ];
+    const cteSql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+record_rows AS (
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY r."updatedAt" DESC, r."id" DESC) AS "__rn",${POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL}
+    FROM session_access sa
+    INNER JOIN "SessionSystemRecord" r ON r."sessionId" = sa."id"
+    WHERE r."accountId" = ${accountExpr}
+      AND r."namespaceAddressKey" = $5::bytea
+      AND r."kind" = $6
+    ORDER BY r."updatedAt" DESC, r."id" DESC
+    LIMIT 1
+)
+${POSTGRES_SYSTEM_RECORD_OUTER_SELECT_SQL}`;
+
+    const outcome = await runSingleStatementPostgresSystemRecordRead({
+        actorUserId: params.actorUserId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        cteSql,
+        sqlParams,
+    });
+    if (outcome.status === "fallback") return null;
+    if (outcome.status === "error") return { ok: false, error: outcome.error };
+    if (!canReadHostSystemRecords({
+        access: outcome.access,
+        namespace: params.namespace,
+        kind: params.kind,
+    })) {
+        return { ok: false, error: "forbidden" };
+    }
+    const row = outcome.rows[0] ?? null;
+    if (!row) return { ok: true, record: null };
+    const expected = hostAddress(params.namespace, row.localId);
+    const isCanonical = bytesEqual(row.namespaceAddressKey, addressKeys.namespaceAddressKey)
+        && isCanonicalHostRowAtAddress(row, expected);
+    if (!isCanonical || row.kind !== params.kind) return { ok: false, error: "internal" };
+    const record = toSessionSystemRecordRow(row);
+    if (!record) return { ok: false, error: "internal" };
+    return { ok: true, record };
+}
+
 async function readLegacyHostSnapshot<T extends ListSessionSystemRecordsResult | GetSessionSystemRecordResult | GetLatestSessionSystemRecordResult>(
     params: Readonly<{ actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication;
         namespace?: SessionSystemRecordNamespace; kind?: SessionSystemRecordKind }>,
-    read: (tx: Tx, session: Readonly<{ accountId: string; encryptionMode: string }> | null) => Promise<T>,
+    read: (tx: Tx, admitted: Readonly<{ access: EffectiveSessionAccess; sessionAccountId: string | undefined }>) => Promise<T>,
 ): Promise<T | Readonly<{ ok: false; error: "session-not-found" | "invalid-params" | "forbidden" }>> {
-    let capturedSession: Readonly<{ accountId: string; encryptionMode: string }> | null = null;
-    return await readSnapshotWithCurrentAdmission<T | Readonly<{ ok: false; error: "session-not-found" | "invalid-params" | "forbidden" }>>(async tx => {
-        capturedSession = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true, encryptionMode: true } });
-        return await read(tx, capturedSession);
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const current = await ensureSessionRecordAccess(params, tx);
-        if (!current.ok) return current;
-        const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true, encryptionMode: true } });
-        if (!session || !capturedSession || session.accountId !== capturedSession.accountId
-            || session.encryptionMode !== capturedSession.encryptionMode) return { ok: false, error: "forbidden" };
-        const records = "records" in captured ? captured.records : "record" in captured && captured.record ? [captured.record] : [];
-        if (!canReadHostSystemRecords({ access: current.access, namespace: params.namespace, kind: params.kind })
-            || records.some(record => !canReadHostSystemRecords({ access: current.access, namespace: record.namespace, kind: record.kind }))) {
+    if (!params.actorUserId || !params.sessionId) {
+        return { ok: false, error: "invalid-params" };
+    }
+    return await captureReadSnapshot<T | Readonly<{ ok: false; error: "session-not-found" | "invalid-params" | "forbidden" }>>(async tx => {
+        // Admit the Session row and its effective access once inside the repeatable read
+        // snapshot; downstream record queries consume that admitted scope instead of
+        // re-evaluating buildSessionAccessWhere and re-reading Session.
+        const context = await readSessionAccessProjectionContextInTx(tx, [params.actorUserId]);
+        const row = await tx.session.findUnique({
+            where: { id: params.sessionId },
+            select: withSessionContentSelect(buildSessionAccessProjectionSelect(params.actorUserId, context)),
+        }).then(decodeSessionStoredContent);
+        if (!row) return { ok: false, error: "session-not-found" };
+        const decisions = await resolveSessionAccessForRowsInTx(tx, {
+            accountId: params.actorUserId,
+            authentication: params.authentication,
+        }, [row]);
+        const decision = decisions.get(row.id);
+        if (!decision || decision.status !== "allowed") {
+            return { ok: false, error: "session-not-found" };
+        }
+        if (!decision.access.capabilities.readTranscript) {
             return { ok: false, error: "forbidden" };
         }
-        return captured;
+        return await read(tx, {
+            access: decision.access,
+            sessionAccountId: typeof row.accountId === "string" ? row.accountId : undefined,
+        });
     });
 }
 
@@ -2566,44 +3273,23 @@ export async function listSessionSystemRecords(
     const cursor = decodeCursor(params.cursor);
 
     try {
-        return reportSystemRecordResult("list", await readLegacyHostSnapshot(params, async (tx, session): Promise<ListSessionSystemRecordsResult> => {
-            const access = await ensureSessionRecordAccess(params, tx);
-            if (!access.ok) return access;
+        const fastResult = await tryListSessionSystemRecordsPostgres(params, limit, cursor);
+        if (fastResult !== null) {
+            return reportSystemRecordResult("list", fastResult);
+        }
+        return reportSystemRecordResult("list", await readLegacyHostSnapshot(params, async (tx, { access, sessionAccountId }): Promise<ListSessionSystemRecordsResult> => {
             if (!canReadHostSystemRecords({
-                access: access.access,
+                access,
                 ...(params.namespace ? { namespace: params.namespace } : {}),
                 ...(params.kind ? { kind: params.kind } : {}),
             })) return { ok: false, error: "forbidden" };
-            if (!session) return { ok: false, error: "session-not-found" };
-            const sessionAccountId = typeof session.accountId === "string"
-                ? session.accountId
-                : undefined;
-            const publicRecordScopes = SESSION_SYSTEM_RECORD_NAMESPACES.flatMap((namespace) => {
-                if (namespace === "surface") return [];
-                if (params.namespace !== undefined && params.namespace !== namespace) return [];
-                const registeredKinds = Object.keys(
-                    SESSION_SYSTEM_RECORD_CATALOG[namespace].kinds,
-                ) as SessionSystemRecordKind[];
-                const requestedKinds = params.kind === undefined
-                    ? registeredKinds
-                    : registeredKinds.includes(params.kind)
-                        ? [params.kind]
-                        : [];
-                const admittedKinds = requestedKinds.filter((kind) => {
-                    const policy = resolveV1HostPolicy({ namespace, kind, operation: "read" });
-                    return policy !== null && satisfiesSystemRecordPolicy(access.access, policy.requirement);
-                });
-                if (admittedKinds.length === 0) return [];
-                return [createHostRecordListScope({
-                    accountId: resolveSystemRecordAccountScope({
-                        namespace,
-                        actorUserId: params.actorUserId,
-                        sessionAccountId,
-                    }).accountId,
-                    namespace,
-                    kinds: admittedKinds,
-                    localId: params.localId,
-                })];
+            const publicRecordScopes = buildPublicHostRecordScopes({
+                access,
+                actorUserId: params.actorUserId,
+                sessionAccountId,
+                namespace: params.namespace,
+                kind: params.kind,
+                localId: params.localId,
             });
             if (publicRecordScopes.length === 0) {
                 return { ok: true, records: [], nextCursor: null };
@@ -2612,12 +3298,6 @@ export async function listSessionSystemRecords(
             const rows = await tx.sessionSystemRecord.findMany({
                 where: {
                     sessionId: params.sessionId,
-                    ...await currentSessionRecordWhere(tx, {
-                        actorUserId: params.actorUserId,
-                        sessionId: params.sessionId,
-                        requiredAccess: "visible",
-                        authentication: params.authentication,
-                    }),
                     ...(cursor
                         ? {
                             AND: [
@@ -2645,14 +3325,6 @@ export async function listSessionSystemRecords(
                 select: SESSION_SYSTEM_RECORD_SELECT,
             });
             const persistedRows = rows as PersistedSessionSystemRecordRow[];
-            if (persistedRows.length === 0 && !await hasCurrentSessionRecordAccessInTx(tx, {
-                actorUserId: params.actorUserId,
-                sessionId: params.sessionId,
-                requiredAccess: "visible",
-                authentication: params.authentication,
-            })) {
-                return { ok: false, error: "forbidden" as const };
-            }
             const pageRows = persistedRows.slice(0, limit);
             if (pageRows.some((row) => !isHostRowInListScope({
                 row,
@@ -2682,17 +3354,18 @@ export async function getSessionSystemRecord(
     if (!validateLookupParams(params)) return { ok: false, error: "invalid-params" };
 
     try {
-        return reportSystemRecordResult("get", await readLegacyHostSnapshot(params, async (tx, session): Promise<GetSessionSystemRecordResult> => {
-            const access = await ensureSessionRecordAccess(params, tx);
-            if (!access.ok) return access;
-            if (!canReadHostSystemRecords({ access: access.access, namespace: params.namespace })) {
+        const fastResult = await tryGetSessionSystemRecordPostgres(params);
+        if (fastResult !== null) {
+            return reportSystemRecordResult("get", fastResult);
+        }
+        return reportSystemRecordResult("get", await readLegacyHostSnapshot(params, async (tx, { access, sessionAccountId }): Promise<GetSessionSystemRecordResult> => {
+            if (!canReadHostSystemRecords({ access, namespace: params.namespace })) {
                 return { ok: false, error: "forbidden" };
             }
-            if (!session) return { ok: false, error: "session-not-found" };
             const recordScope = resolveSystemRecordAccountScope({
                 namespace: params.namespace,
                 actorUserId: params.actorUserId,
-                sessionAccountId: typeof session.accountId === "string" ? session.accountId : undefined,
+                sessionAccountId,
             });
 
             const lookup = await findHostRecordByAddress(tx, {
@@ -2703,18 +3376,11 @@ export async function getSessionSystemRecord(
                 namespace: params.namespace,
                 localId: params.localId,
                 authentication: params.authentication,
+                alreadyAdmittedInSnapshot: true,
             });
             if (!lookup.ok) return { ok: false, error: "internal" };
             const row = lookup.row;
             if (!row) {
-                if (!await hasCurrentSessionRecordAccessInTx(tx, {
-                    actorUserId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    requiredAccess: "visible",
-                    authentication: params.authentication,
-                })) {
-                    return { ok: false, error: "forbidden" };
-                }
                 return { ok: true, record: null };
             }
             const record = toSessionSystemRecordRow(row);
@@ -2733,20 +3399,21 @@ export async function getLatestSessionSystemRecord(
     if (!validateLatestParams(params)) return { ok: false, error: "invalid-params" };
 
     try {
-        return reportSystemRecordResult("latest", await readLegacyHostSnapshot(params, async (tx, session): Promise<GetLatestSessionSystemRecordResult> => {
-            const access = await ensureSessionRecordAccess(params, tx);
-            if (!access.ok) return access;
+        const fastResult = await tryGetLatestSessionSystemRecordPostgres(params);
+        if (fastResult !== null) {
+            return reportSystemRecordResult("latest", fastResult);
+        }
+        return reportSystemRecordResult("latest", await readLegacyHostSnapshot(params, async (tx, { access, sessionAccountId }): Promise<GetLatestSessionSystemRecordResult> => {
             if (!canReadHostSystemRecords({
-                access: access.access,
+                access,
                 namespace: params.namespace,
                 kind: params.kind,
             })) return { ok: false, error: "forbidden" };
-            if (!session) return { ok: false, error: "session-not-found" };
             const recordScope = resolveSystemRecordAccountScope({
                 namespace: params.namespace,
                 kind: params.kind,
                 actorUserId: params.actorUserId,
-                sessionAccountId: typeof session.accountId === "string" ? session.accountId : undefined,
+                sessionAccountId,
             });
             const expectedNamespace = hostAddress(params.namespace, "");
             const addressKeys = deriveSessionSystemRecordAddressKeys(expectedNamespace);
@@ -2757,25 +3424,11 @@ export async function getLatestSessionSystemRecord(
                     sessionId: params.sessionId,
                     kind: params.kind,
                     namespaceAddressKey: addressKeys.namespaceAddressKey,
-                    ...await currentSessionRecordWhere(tx, {
-                        actorUserId: params.actorUserId,
-                        sessionId: params.sessionId,
-                        requiredAccess: "visible",
-                        authentication: params.authentication,
-                    }),
                 },
                 orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
                 select: SESSION_SYSTEM_RECORD_SELECT,
             });
             if (!row) {
-                if (!await hasCurrentSessionRecordAccessInTx(tx, {
-                    actorUserId: params.actorUserId,
-                    sessionId: params.sessionId,
-                    requiredAccess: "visible",
-                    authentication: params.authentication,
-                })) {
-                    return { ok: false, error: "forbidden" };
-                }
                 return { ok: true, record: null };
             }
             const persistedRow = row as PersistedSessionSystemRecordRow;

@@ -1,12 +1,122 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { getActionSpec } from './actionSpecs.js';
+import { DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
+import { databaseActionMetadata } from './databaseActionMetadata.js';
+import { projectTargetActionApprovalInput } from './actionApprovalPresentation.js';
 import type { ActionSpec } from './actionSpecs.js';
 import { ActionInputOptionSchema } from './actionInputHints.js';
-import { normalizeActionInputByFieldHints, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
+import { normalizeActionInputByFieldHints, readActionSecretInputAdmission, readActionSecretInputPaths, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { InputHintsSchema, normalizeInputByFieldHints, resolveEffectiveInputFields } from '../inputs/index.js';
+import { readInputPath, writeInputPath } from '../inputs/index.js';
+import { projectInputOptionsDependencies } from '../inputs/inputOptionsDependencies.js';
 
 describe('resolveEffectiveActionInputFields', () => {
+  it('requests only required missing secrets while retaining optional and hidden supplied secrets for private custody', () => {
+    const spec = { inputHints: { fields: [
+      { path: 'required', title: 'Required', widget: 'secret', required: true },
+      { path: 'optional', title: 'Optional', widget: 'secret' },
+      { path: 'hidden', title: 'Hidden', widget: 'secret', visibleWhen: { op: 'truthy', path: 'showHidden' } },
+    ] } } satisfies Parameters<typeof readActionSecretInputAdmission>[0];
+    expect(readActionSecretInputAdmission(spec, { hidden: 'private' })).toEqual({
+      paths: ['required', 'hidden'], missingPaths: ['required'],
+    });
+    expect(readActionSecretInputAdmission(spec, { required: 'private', optional: 'private' })).toEqual({
+      paths: ['required', 'optional'], missingPaths: [],
+    });
+    expect(readActionSecretInputPaths(spec, {}, { includeInactive: true })).toEqual(['required', 'optional', 'hidden']);
+  });
+
+  const sql = 'SELECT $1 /* private_sql */';
+  const statement = { sql, parameters: [{ type: 'text', value: 'private_parameter' }] };
+  it.each([
+    { action: DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: { mode: 'read', statement }, path: 'statement' },
+    { action: DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: { mode: 'write', statements: [statement] }, path: 'statements.0' },
+    { action: DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, input: { mode: 'analyze', statement }, path: 'statement' },
+  ])('keeps SQL visible and masks parameters in the pending $action $input.mode review', ({ action, input, path }) => {
+    const metadata = databaseActionMetadata[action];
+    expect(readActionSecretInputAdmission(metadata, input).missingPaths).toEqual([]);
+    const projection = projectTargetActionApprovalInput(input, metadata.secretInputPaths);
+    expect(projection?.confidentialPaths).toEqual([`${path}.parameters.0.value`]);
+    expect(projection?.input).toMatchObject({ mode: input.mode });
+    const review = JSON.stringify(projection?.input);
+    expect(review).toContain(sql);
+    expect(review).not.toContain('private_parameter');
+    expect(readActionSecretInputAdmission(metadata, {
+      mode: input.mode,
+      ...(path === 'statement' ? { statement: { sql } } : { statements: [{ sql }] }),
+    }).missingPaths).toEqual([]);
+  });
+
+  it('retains contributed Action partial inputs without a host-owned provider key shortlist', () => {
+    const draft = { credentialPrincipal: { kind: 'account', accountId: 'owner' },
+      credentialRef: { opaque: 'saved-ref' }, providerIdentity: { providerAccountId: 'team' }, product: 'pages',
+      arbitraryProviderChoice: { region: 'eu' } };
+    expect(projectInputOptionsDependencies(draft, undefined, 'com.acme.deploy/actions/inspect')).toEqual(draft);
+  });
+  it('keeps Software option dependencies on the first reviewed target identity only', () => {
+    const target = { homeId: 'target-home', machineId: 'first', setup: { scripts: [{ body: 'private script' }] } };
+    const draft = { homeId: 'host-home', machineId: 'host', targets: [target, { ...target, machineId: 'second' }] };
+    const expected = { homeId: draft.homeId, machineId: draft.machineId,
+      targets: [{ homeId: target.homeId, machineId: target.machineId }] };
+    expect(projectInputOptionsDependencies(draft)).toEqual(expected);
+    expect(projectInputOptionsDependencies({ ...draft, targets: [{ ...target, setup: {} },
+      { ...target, machineId: 'unrelated' }] })).toEqual(expected);
+    expect(projectInputOptionsDependencies({ ...draft, targets: [{ ...target, machineId: 'changed' }] }))
+      .toEqual({ ...expected, targets: [{ homeId: target.homeId, machineId: 'changed' }] });
+  });
+  it.each(['machines.setup.plan', 'machines.setup.apply'] as const)(
+    'offers Software only for a prepared software slot in %s', actionId => {
+      const spec = getActionSpec(actionId);
+      for (const setup of [{}, { items: [{ kind: 'app' }] }, { items: [{ kind: 'setupRecipe' }] }]) {
+        const sources = [{ kind: 'direct', setup }];
+        const target = { homeId: 'home', machineId: 'target', sources };
+        for (const input of [{}, actionId === 'machines.setup.plan' ? target : { targets: [target] }]) {
+          expect(resolveEffectiveActionInputFields(spec, input)
+            .some(field => field.optionsSourceId === 'machines.setup.software.available')).toBe(false);
+        }
+      }
+    },
+  );
+  it.each(['machines.setup.plan', 'machines.setup.apply'] as const)(
+    'preserves prepared setup arrays when choosing Software for %s', actionId => {
+      const ref = { pluginId: 'fixture.software', recipeId: 'fonts', revision: '1' };
+      const replacement = { ...ref, recipeId: 'ffmpeg' };
+      const item = { kind: 'softwareRecipe', selection: { ref, inputs: {} } };
+      const sources = [{ kind: 'direct', setup: { items: [item, item] } },
+        { kind: 'accountPresetOpaque', presetId: 'retained', presetRevision: 1, contentEncryptionMode: 'plain' }];
+      const first = { homeId: 'home', machineId: 'first', desiredRevision: 0, recipePlans: [], sources };
+      const second = { ...first, machineId: 'second' };
+      const input = actionId === 'machines.setup.plan' ? { homeId: 'home', machineId: 'first', sources }
+        : { homeId: 'home', machineId: 'host', targets: [first, second] };
+      const spec = getActionSpec(actionId);
+      const field = resolveEffectiveActionInputFields(spec, input)
+        .find(candidate => candidate.optionsSourceId === 'machines.setup.software.available');
+      if (!field) throw new Error('Expected the Software choice');
+      const changed = writeInputPath(input, field.path, replacement);
+      expect(spec.inputSchema.safeParse(changed).success).toBe(true);
+      expect(readInputPath(changed, field.path)).toEqual(replacement);
+      expect(readInputPath(input, actionId === 'machines.setup.plan'
+        ? 'sources.0.setup.items.0.selection.ref' : 'targets.0.sources.0.setup.items.0.selection.ref')).toBe(ref);
+      const changedSources = readInputPath(changed, actionId === 'machines.setup.plan' ? 'sources' : 'targets.0.sources');
+      expect(Array.isArray(changedSources)).toBe(true);
+      if (!Array.isArray(changedSources)) throw new Error('Expected source copies');
+      expect(changedSources[1]).toBe(sources[1]);
+      expect(readInputPath(changedSources, '0.setup.items.1')).toBe(item);
+      if (actionId === 'machines.setup.apply') expect(readInputPath(changed, 'targets.1')).toBe(second);
+      const other = writeInputPath({ targets: [first, second] }, 'targets.1.sources.0.setup.items.1.selection.ref', replacement);
+      expect(readInputPath(other, 'targets.0')).toBe(first);
+      expect(readInputPath(other, 'targets.1.sources.0.setup.items.0')).toBe(item);
+      expect(readInputPath(other, 'targets.1.sources.0.setup.items.1.selection.ref')).toEqual(replacement);
+      expect(Array.isArray(readInputPath(other, 'targets.1.sources.0.setup.items'))).toBe(true);
+      const targets = [first, second];
+      for (const index of ['-1', '01', '1e0', '[]', '4294967295']) {
+        const unchanged = writeInputPath({ targets }, `targets.${index}.machineId`, 'invalid-index');
+        expect(unchanged).toEqual({ targets });
+        expect(unchanged.targets).toBe(targets);
+      }
+    },
+  );
   it('lets every workflow-trigger list union arm be authored through the shared Action fields', () => {
     const spec = getActionSpec('workflow.trigger.list');
     const cases = [
@@ -29,8 +139,7 @@ describe('resolveEffectiveActionInputFields', () => {
       .toMatchObject({ required: true, optionsSourceId: 'workflows.references.available' });
     expect(resolveEffectiveActionInputFields(spec, { review: true }).find(field => field.path === 'automationId'))
       .toMatchObject({ required: true });
-    expect(resolveEffectiveActionInputFields(getActionSpec('session.trigger.list'), {}))
-      .toContainEqual(expect.objectContaining({ path: 'sessionId', required: true }));
+    expect(getActionSpec('workflow.trigger.list').inputSchema.safeParse({ lifetimeSession: { sessionId: 'session-one' } }).success).toBe(true);
   });
   it('uses the neutral field owner for structured selections and conditional fields', () => {
     const a = { service: { pluginId: 'com.acme.accounts', localId: 'service' }, accountId: 'a' };

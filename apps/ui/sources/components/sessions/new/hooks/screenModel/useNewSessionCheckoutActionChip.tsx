@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Pressable } from 'react-native';
 
 import type { AgentInputExtraActionChip, AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
@@ -17,7 +16,19 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 
 import type { WorktreeCreateSelection } from './buildWorktreeSelectionListSteps';
+import { ScmPullRequestPrepareWorktreeResponseSchema, type ScmPullRequestReference } from '@happier-dev/protocol/scm';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getScmUserFacingError } from '@/scm/scmUserFacingErrors';
+import type { SelectionListStep } from '@/components/ui/selectionList';
+import { SelectionListSectionFailure } from '@/components/ui/selectionList/selectionListSectionFailure';
 import { useCheckoutSelectionPicker } from './useCheckoutSelectionPicker';
+import { getNewSessionCheckoutActionChipPlacement } from '../../newSessionActionChipPlacements';
+import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
+import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
+import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
+import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 
 const CHIP_KEY = 'new-session-checkout';
 
@@ -47,7 +58,7 @@ function CheckoutChip(props: Readonly<{
     }, [toggleCollapsedPopover, checkoutPickerOpen, setCheckoutPickerOpen]);
 
     return (
-        <Pressable
+        <AgentInputRailChip
             ref={ctx.chipAnchorRef}
             testID="new-session-checkout-chip"
             onPress={() => {
@@ -57,8 +68,7 @@ function CheckoutChip(props: Readonly<{
                 }
                 setCheckoutPickerOpen((current) => !current);
             }}
-            hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-            style={({ pressed }) => ctx.chipStyle(pressed)}
+            style={ctx.chipStyle}
             accessibilityRole="button"
             accessibilityLabel={t('newSession.checkout.selectTitle')}
         >
@@ -68,8 +78,77 @@ function CheckoutChip(props: Readonly<{
                     {props.label}
                 </Text>
             ) : null}
-        </Pressable>
+        </AgentInputRailChip>
     );
+}
+
+export type NewSessionPullRequestReview = Readonly<{
+    scope: ServerAccountScope;
+    machineId: string;
+    path: string;
+    reference: ScmPullRequestReference;
+    label: string;
+}>;
+
+function buildPullRequestReviewStep(
+    target: NewSessionPullRequestReview,
+    onCheckout: (machineId: string, path: string) => void,
+): SelectionListStep {
+    const { scope, machineId, path, reference } = target;
+    const unavailable = t('projects.deployments.editors.prUnavailable');
+    return {
+        id: 'checkout:pull-request',
+        title: t('session.composerBanners.promptLink.reviewCheckout'),
+        sections: [{
+            id: 'checkout:pull-request:preview',
+            kind: 'dynamic',
+            resolverKey: JSON.stringify([scope.serverId, scope.accountId, machineId, path, reference]),
+            seedFromInput: () => '',
+            showSkeletonsOnFirstLoad: true,
+            errorHint: unavailable,
+            resolve: async (_query, signal) => {
+                const { machineScmPullRequestGet } = await import('@/sync/ops/scm/machineScm');
+                const result = await machineScmPullRequestGet(machineId, { cwd: path, prReference: reference },
+                    { serverId: scope.serverId, accountId: scope.accountId, signal });
+                if (!result.success) throw new SelectionListSectionFailure({
+                    hint: getScmUserFacingError({ ...result, fallback: unavailable, subject: 'pullRequest' }),
+                    causeKey: result.errorCode,
+                });
+                if (!result.pullRequest) return { options: [], emptyHint: unavailable };
+                const { number, title } = result.pullRequest;
+                return { options: [{
+                    id: 'checkout:pull-request:confirm',
+                    label: `#${number} · ${title}`,
+                    subtitle: t('newSession.checkout.newWorktree'),
+                    onSelect: async () => {
+                        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                        const outcome = await createFrontDoorActionExecute()('scm.pullRequest.prepareWorktree',
+                            { cwd: path, sourcePath: path, prReference: reference, mode: 'worktree' }, {
+                                surface: 'ui', authority: 'present_user',
+                                serverId: scope.serverId, expectedAccountId: scope.accountId,
+                                externalActionTarget: { kind: 'machine', machineId },
+                            });
+                        if (!outcome.ok || isDeferredApprovalResult(outcome)) {
+                            if (outcome.ok || !isActionApprovalDeclinedErrorCode(outcome.errorCode)) {
+                                const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                                presentActionExecutionResult(outcome);
+                            }
+                            return;
+                        }
+                        const response = ScmPullRequestPrepareWorktreeResponseSchema.safeParse(outcome.result);
+                        if (!response.success || !response.data.success) {
+                            const { Modal } = await import('@/modal');
+                            Modal.alert(t('common.error'), getScmUserFacingError({
+                                ...(response.success ? response.data : {}), fallback: unavailable, subject: 'pullRequest',
+                            }));
+                            return;
+                        }
+                        onCheckout(machineId, response.data.targetPath);
+                    },
+                }] };
+            },
+        }],
+    };
 }
 
 export function useNewSessionCheckoutActionChip(params: Readonly<{
@@ -78,11 +157,15 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    pullRequestReview?: NewSessionPullRequestReview | null;
+    onPullRequestCheckout?: (machineId: string, path: string) => void;
     serverId?: string | null;
     selectedMachineId: string | null;
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
+    sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
@@ -122,12 +205,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     // the one a branch already has — is one effect here: it retires any pending
     // creation and moves the Session's path.
     const selectCheckoutPath = React.useCallback((path: string | null) => {
+        if (path === null || pathsAreSameWorktree(path, params.selectedPath, params.machineHomeDir, params.machinePlatform)) {
+            params.sameFolderSelectedRef?.current?.();
+        }
         shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
         setCheckoutCreationDraft(null);
         clearPending();
         if (path !== null) setSelectedPath(path);
         closePopover();
-    }, [clearPending, closePopover, setCheckoutCreationDraft, setSelectedPath, shouldReconcileInitialHydratedCheckoutCreationDraftRef]);
+    }, [clearPending, closePopover, params.machineHomeDir, params.machinePlatform, params.sameFolderSelectedRef,
+        params.selectedPath, setCheckoutCreationDraft, setSelectedPath, shouldReconcileInitialHydratedCheckoutCreationDraftRef]);
 
     const createWorktree = React.useCallback((selection: WorktreeCreateSelection) => {
         shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
@@ -153,6 +240,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         setCheckoutCreationDraft,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef,
     ]);
+    const quickBaseRef = params.repoScmSnapshot?.repo.isRepo === true
+        && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)
+        ? params.repoScmSnapshot.branch.head : null;
+    React.useEffect(() => {
+        const quickCreate = quickBaseRef
+            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName() })
+            : null;
+        if (params.quickCreateWorktreeRef) params.quickCreateWorktreeRef.current = quickCreate;
+        return () => { if (params.quickCreateWorktreeRef?.current === quickCreate) params.quickCreateWorktreeRef.current = null; };
+    }, [createWorktree, params.quickCreateWorktreeRef, quickBaseRef]);
 
     // A pending git-worktree creation (chosen but not yet materialized) is
     // surfaced as a selected "New worktree: <name>" row so the choice is
@@ -183,18 +280,26 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         creation,
     });
 
+    const pullRequestReview = params.pullRequestReview;
+    const onPullRequestCheckout = params.onPullRequestCheckout;
+    const pullRequestStep = React.useMemo(() => pullRequestReview && onPullRequestCheckout
+        ? buildPullRequestReviewStep(pullRequestReview, onPullRequestCheckout) : null,
+    [pullRequestReview, onPullRequestCheckout]);
     return React.useMemo<AgentInputExtraActionChip | null>(() => {
-        if (picker === null) return null;
+        const rootStep = pullRequestStep ?? picker?.rootStep;
+        if (!rootStep) return null;
+        const label = pullRequestReview?.label ?? picker?.selectedLabel ?? t('newSession.checkout.selectTitle');
         return {
             key: CHIP_KEY,
             controlId: 'checkout',
+            placement: getNewSessionCheckoutActionChipPlacement(),
             collapsedOptionsPopover: {
                 presentation: 'list',
                 title: t('newSession.checkout.selectTitle'),
-                label: picker.selectedLabel,
+                label,
                 icon: (tint: string) => normalizeNodeForView(<Icon name="stack-simple" size={16} color={tint} />),
-                rootStep: picker.rootStep,
-                selectedOptionId: picker.selectedOptionId,
+                rootStep,
+                selectedOptionId: pullRequestStep ? undefined : picker?.selectedOptionId,
                 onSelect: () => {
                     // Selection actions live on each SelectionList option's `onSelect`; the wrapper
                     // forwards the selected id here only for parity with the chip-picker contract.
@@ -207,11 +312,11 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
             render: (ctx) => (
                 <CheckoutChip
                     ctx={ctx}
-                    label={picker.selectedLabel}
+                    label={label}
                     checkoutPickerOpen={checkoutPickerOpen}
                     setCheckoutPickerOpen={setCheckoutPickerOpen}
                 />
             ),
         };
-    }, [checkoutPickerOpen, picker, setCheckoutPickerOpen]);
+    }, [checkoutPickerOpen, picker, pullRequestReview?.label, pullRequestStep, setCheckoutPickerOpen]);
 }

@@ -22,16 +22,28 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '@happier-dev/plugin-sdk/testing';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
+import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
+import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
+import { FX_SESSION_UPDATES } from '../../../../../../../packages/plugins/fx/src/agent/acp/sessionUpdates';
 import { PLUGIN_MANIFEST as GEMINI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/gemini/src/manifest';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../../../../../../../packages/plugins/gemini/src/agent/connectedServices/runtimeAuthAdapter';
 import { handleGrokPromptComplete, GROK_PROMPT_COMPLETE_METHOD } from '../../../../../../../packages/plugins/grok/src/agent/acp/completion';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { handleConnectedServiceRuntimeAuthFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
+  type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { applyAcpBackendUpsertV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -43,25 +55,33 @@ import {
   readHappierStructuredInputV1FromMeta,
 } from '@happier-dev/protocol/runtime';
 import type {
-  HostCurrentSessionInteractionsService as PluginCurrentSessionInteractionsService,
   HostSessionApprovalRequest as PluginSessionApprovalRequest,
   HostSessionApprovalResult as PluginSessionApprovalResult,
-  HostSessionConfirmationRequest as PluginSessionConfirmationRequest,
-  HostSessionConfirmationResult as PluginSessionConfirmationResult,
-  HostSessionInteractionRequest as PluginSessionInteractionRequest,
-  HostSessionInteractionResult as PluginSessionInteractionResult,
-  HostSessionQuestionsRequest as PluginSessionQuestionsRequest,
-  HostSessionQuestionsResult as PluginSessionQuestionsResult,
 } from '@/agent/runtime/state/currentSessionUiTypes';
 
+import { TestInteractions } from '@/agent/acp/testkit/interactionsFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { createAcpExecutionRunRuntimeContextFixture, createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAcpRequestFailureLogRecord } from '@/agent/acp/withRetry';
 import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtensionMethods';
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
+import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import {
+  createExternalContributionFixtures,
+  createLease,
+  createNativeAgentRuntimeSessionPlanFixture,
+  createNativeSessionClientTestPort,
+  createSessionHostServiceOwners,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
 import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { TranscriptRawAgentContentV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -69,7 +89,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withCursorEmptyResponseFailure } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/emptyResponse';
 import { buildAcpModelSuffixOptionControls } from '../definition/modelSuffixOption';
-import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/definition/plugin';
+import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { configuredAcpRuntimeConfiguration } from '@/agent/acp/runtime/definition/configured';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
@@ -85,34 +105,31 @@ import {
 } from './createPublicAcpSession';
 
 const OPAQUE_HISTORY_FORK_PROVIDER_SESSION_ID = '  provider\nses/AB+cd==  ';
+const KIMI_PLAN_REVIEW_BODY = '# Plan\n\n1. Preserve the existing configuration.';
+const KIMI_PLAN_REVIEW_OPTIONS = [
+  { optionId: 'plan_approve', kind: 'allow_once', name: 'Approve' },
+  { optionId: 'plan_revise', kind: 'reject_once', name: 'Revise' },
+  { optionId: 'plan_reject_and_exit', kind: 'reject_once', name: 'Reject and Exit' },
+] as const;
 
 type ApprovalRequester = (
   request: PluginSessionApprovalRequest,
   options?: { signal?: AbortSignal },
 ) => Promise<PluginSessionApprovalResult>;
 
-class TestInteractions implements PluginCurrentSessionInteractionsService {
-  constructor(private readonly requestApproval: ApprovalRequester) {}
-
-  request(request: PluginSessionApprovalRequest, options?: { signal?: AbortSignal }): Promise<PluginSessionApprovalResult>;
-  request(request: PluginSessionQuestionsRequest, options?: { signal?: AbortSignal }): Promise<PluginSessionQuestionsResult>;
-  request(request: PluginSessionConfirmationRequest, options?: { signal?: AbortSignal }): Promise<PluginSessionConfirmationResult>;
-  async request(
-    request: PluginSessionInteractionRequest,
-    options?: { signal?: AbortSignal },
-  ): Promise<PluginSessionInteractionResult> {
-    if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
-    return await this.requestApproval(request, options);
-  }
-}
-
 function createApprovalRequestMock() {
   let nextRequestId = 1;
-  return vi.fn<ApprovalRequester>(async () => ({
-    requestId: `test-approval-${nextRequestId++}`,
-    kind: 'approval',
-    status: 'approved',
-  }));
+  return vi.fn<ApprovalRequester>(async request => {
+    const choice = request.nativeChoices?.choices.find(candidate => candidate.decision === 'approved');
+    return {
+      requestId: `test-approval-${nextRequestId++}`,
+      kind: 'approval',
+      status: 'approved',
+      ...(choice && request.nativeChoices ? { nativeChoice: {
+        requirementId: request.nativeChoices.requirementId, choiceId: choice.id,
+      } } : {}),
+    };
+  });
 }
 
 function writePublicComposerAgent(dir: string): string {
@@ -125,6 +142,7 @@ function writePublicComposerAgent(dir: string): string {
       const decoder = new TextDecoder();
       let buffer = '';
       const scenario = process.env.PUBLIC_ACP_SCENARIO || 'completed';
+      const capturedStandardToolUpdates = ${JSON.stringify(SHARED_RAW_ACP_TOOL_TRANSITIONS.filter(fixture => fixture.expected.toolName === 'write_file').flatMap(fixture => fixture.updates))};
       if (process.env.PUBLIC_ACP_ENV_CAPTURE) {
         writeFileSync(process.env.PUBLIC_ACP_ENV_CAPTURE, JSON.stringify({
           baseUrl: process.env.AGY_ACP_CCPA_BASE_URL ?? null,
@@ -164,6 +182,7 @@ function writePublicComposerAgent(dir: string): string {
       let extensionSession = null;
       let permissionPrompt = null;
       let permissionSession = null;
+      let planReviewCancelled = false;
       let modeClearRejected = false;
       let delayedPrompt = null;
       let cancelledPrompt = null;
@@ -187,15 +206,55 @@ function writePublicComposerAgent(dir: string): string {
       let historyLoadedOnThisConnection = false;
       const lifecycleMethods = [];
       const selectedOptions = {};
+      // FX 0.0.14 session/new capture, 2026-10-27; E-fx-live-probe.md §3.
+      let configCatalog = ${JSON.stringify(createFxConfigOptionsFixture())};
       const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+      // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
+      // Advertisement and setter admission share the producer's catalog.
+      const inputPolicyModes = ['bypass', 'plan', 'ask'];
       const modeState = () => ({ currentModeId: 'default', availableModes: [
         { id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
       ] });
       const ok = (id, result) => {
+        // A successful config setter returns the complete current catalog.
+        // An empty catalog would withdraw reviewDepth before the next update.
+        if (scenario === 'configuration-update' && result.configOptions) {
+          result.configOptions = [
+            { id: 'model', name: 'Model', type: 'select', currentValue: selectedModel,
+              options: [{ value: 'model-initial', name: 'Initial' }, { value: 'model-next', name: 'Next' }] },
+            { id: 'reviewDepth', name: 'Review depth', type: 'select', currentValue: selectedOptions.reviewDepth ?? 'brief',
+              options: [{ value: 'brief', name: 'Brief' }, { value: 'thorough', name: 'Thorough' }] },
+          ];
+        }
+        if (result.sessionId && scenario === 'config-catalog') {
+          result.configOptions = configCatalog;
+          send({ jsonrpc: '2.0', method: 'session/update', params: {
+            sessionId: result.sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+          } });
+        }
+        if (result.sessionId && scenario === 'configuration-update-input-policy') {
+          result.modes = { currentModeId: inputPolicyModes[0],
+            availableModes: inputPolicyModes.map(id => ({ id, name: id })) };
+        }
+        if (result.sessionId && scenario.startsWith('configuration-update-candidates-')) {
+          const ids = scenario.endsWith('legacy') ? ['legacy', 'ask']
+            : scenario.endsWith('both') ? ['legacy', 'ask', 'preferred', 'unrestricted']
+              : scenario.endsWith('unmatched') ? ['unrestricted']
+                : ['preferred', 'ask', 'unrestricted'];
+          result.modes = { currentModeId: ids[0], availableModes: ids.map(id => ({ id, name: id })) };
+        }
         if (scenario === 'mode-publication') {
           if (result.protocolVersion) result.agentCapabilities = { loadSession: true };
           if (result.sessionId) result.modes = modeState();
         }
+        if (scenario.startsWith('kimi-workflow-')) {
+          if (result.protocolVersion) result.agentInfo = { name: 'kimi', version: scenario.slice('kimi-workflow-'.length) };
+          if (result.sessionId) result.modes = { currentModeId: 'default', availableModes: [
+            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' },
+            ...(scenario.endsWith('unknown') ? [] : [{ id: 'yolo', name: 'YOLO' }, { id: 'auto', name: 'Auto' }]),
+          ] };
+        }
+        if (result.sessionId && scenario === 'kimi-plan-review') result.modes = modeState();
         if (result.sessionId && scenario.startsWith('model-observation-')) {
           if (scenario === 'model-observation-empty') result.models = { currentModelId: 'current', availableModels: [] };
           if (scenario === 'model-observation-config') result.configOptions = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'current', options: [] }];
@@ -272,9 +331,12 @@ function writePublicComposerAgent(dir: string): string {
             const promptRequestId = successorPrompt;
             successorPrompt = null;
             setTimeout(() => ok(promptRequestId, { stopReason: 'end_turn' }), 100);
+          } else if (request.method === 'session/cancel' && scenario === 'kimi-plan-review') {
+            planReviewCancelled = true;
           } else if (request.method === undefined && request.id === 'permission-1' && permissionPrompt !== null) {
-            update(permissionSession, JSON.stringify(request.result));
-            ok(permissionPrompt, { stopReason: 'end_turn' });
+            update(permissionSession, JSON.stringify(scenario === 'kimi-plan-review'
+              ? { ...request.result, planReviewCancelled } : request.result));
+            ok(permissionPrompt, { stopReason: planReviewCancelled ? 'cancelled' : 'end_turn' });
             permissionPrompt = null;
           } else if (request.method === 'initialize') {
             if (scenario === 'gemini-overlay-fail' || scenario === 'native-mcp-overlay-fail') {
@@ -285,7 +347,12 @@ function writePublicComposerAgent(dir: string): string {
             initializeMetadata = request.params.clientCapabilities?._meta ?? null;
             ok(request.id, {
               protocolVersion: 1,
-              agentCapabilities: scenario === 'media' || scenario === 'structured-steer'
+              ...(scenario.startsWith('agy-api-key-') ? {
+                agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.17' : '1.5.18' },
+              } : {}),
+              agentCapabilities: scenario.startsWith('declared-steer')
+                ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
+                : scenario === 'media' || scenario === 'structured-steer'
                 ? { promptCapabilities: { image: true } }
                 : scenario === 'capabilities'
                   ? {
@@ -298,6 +365,7 @@ function writePublicComposerAgent(dir: string): string {
                         sessionCapabilities: { fork: {} },
                       }
                     : scenario.startsWith('history-fork')
+                      || scenario.startsWith('agy-api-key-')
                       || scenario === 'resume-replay'
                       || scenario.startsWith('configuration-update')
                       || scenario.startsWith('sidechain-')
@@ -311,7 +379,9 @@ function writePublicComposerAgent(dir: string): string {
                 : scenario === 'auth-dynamic-large'
                   ? { payload: 'x'.repeat(17_000) }
                   : undefined,
-              authMethods: scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')
+              authMethods: scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')
+                ? [{ id: 'oauth-personal', name: 'Google OAuth' }, { id: 'gemini-api-key', name: 'Gemini key' }]
+                : scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }]
                 : scenario === 'grok-interject'
                 ? [{ id: 'cached_token', name: 'Grok cached token' }]
@@ -323,9 +393,12 @@ function writePublicComposerAgent(dir: string): string {
             });
           } else if (request.method === 'authenticate') {
             lifecycleMethods.push('authenticate');
-            authenticated = request.params.methodId === 'cursor_login'
+            authenticated = (scenario.startsWith('agy-select-') && scenario !== 'agy-select-missing'
+              && request.params.methodId === (scenario === 'agy-select-key' ? 'gemini-api-key' : 'oauth-personal'))
+              || request.params.methodId === 'cursor_login'
               || (scenario === 'grok-interject' && request.params.methodId === 'cached_token')
-              || ((scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')) && request.params.methodId === 'oauth-personal');
+              || ((scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')) && request.params.methodId === 'oauth-personal')
+              || (scenario.startsWith('agy-api-key-') && request.params.methodId === 'gemini-api-key');
             if (scenario === 'auth-dynamic') {
               initializeMetadata = {
                 client: initializeMetadata,
@@ -334,6 +407,12 @@ function writePublicComposerAgent(dir: string): string {
             }
             ok(request.id, {});
           } else if (request.method === 'session/new') {
+            if (scenario === 'codebuddy-startup-auth') {
+              send({ jsonrpc: '2.0', id: request.id, error: {
+                code: -32000, message: 'Authentication required', data: { category: 'auth' },
+              } });
+              continue;
+            }
             if (scenario === 'codex-skill-acp') {
               writeFileSync(process.env.PUBLIC_ACP_MEDIA_PATH, JSON.stringify({
                 argv: process.argv.slice(2), env: { HOME: process.env.HOME }, acpSessionNew: request.params,
@@ -351,11 +430,17 @@ function writePublicComposerAgent(dir: string): string {
 
             lifecycleMethods.push('session/new');
             newSessionMetadata = request.params._meta ?? null;
-            if ((scenario === 'auth' || scenario === 'grok-interject' || scenario.startsWith('agy-quota-')) && !authenticated) {
+            if ((scenario === 'auth' || scenario === 'grok-interject' || scenario.startsWith('agy-quota-') || scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')) && !authenticated) {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'auth required' } });
               continue;
             }
             openedMcpServers = request.params.mcpServers;
+            if (scenario === 'fx-session-updates') {
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'provider-created',
+                update: { sessionUpdate: 'session_info_update', _meta: { fx: { modelResponseRecovery: {
+                  state: 'active', attempt: 99, cause: 'rate_limit',
+                } } } } } });
+            }
             ok(request.id, scenario === 'provider-models' || scenario === 'provider-models-context'
               ? {
                   sessionId: 'provider-created',
@@ -447,6 +532,23 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, {});
             }
           } else if (request.method === 'session/set_config_option') {
+            if (scenario === 'config-catalog') {
+              if (request.params.configId === 'provider' && request.params.value === 'gateway') {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32600,
+                  message: 'fx needs access to Vercel AI Gateway. Run fx login to sign in, fx setup to use an API key, or set AI_GATEWAY_API_KEY.' } });
+                continue;
+              }
+              if (request.params.configId === 'provider' && request.params.value === 'codex') {
+                configCatalog = ${JSON.stringify(createFxConfigOptionsFixture())};
+              }
+              configCatalog = configCatalog.map(option => ({ ...option,
+                currentValue: option.id === request.params.configId ? request.params.value : option.currentValue,
+                ...(option.id === 'effort' && request.params.configId === 'model'
+                  ? { options: option.options.filter(choice => request.params.value !== 'gpt-6-luna' || choice.value !== 'ultra') } : {}),
+              }));
+              ok(request.id, { configOptions: configCatalog });
+              continue;
+            }
             selectedOptions[request.params.configId] = request.params.value;
             if (request.params.configId === 'model') selectedModel = request.params.value;
             ok(request.id, scenario === 'projected-config-models'
@@ -479,6 +581,10 @@ function writePublicComposerAgent(dir: string): string {
                   }
               : { configOptions: [] });
           } else if (request.method === 'session/set_mode') {
+            if (scenario === 'configuration-update-input-policy' && !inputPolicyModes.includes(request.params.modeId)) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'mode not advertised' } });
+              continue;
+            }
             if (scenario === 'configuration-update-clear-retry' && request.params.modeId === 'ask' && !modeClearRejected) {
               modeClearRejected = true;
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'mode clear rejected once' } });
@@ -642,7 +748,29 @@ function writePublicComposerAgent(dir: string): string {
             ok(request.id, { success: true });
           } else if (request.method === 'session/prompt') {
             const sessionId = request.params.sessionId;
-            if (scenario.startsWith('provider-limit-request-')) {
+            if (scenario === 'malformed-publication') {
+              update(sessionId, 'accepted output');
+              continue;
+            }
+            if (scenario === 'config-catalog') {
+              const withdraw = request.params.prompt.some(block => block.type === 'text' && block.text === 'withdraw catalog');
+              configCatalog = withdraw ? [] : configCatalog.map(option => option.id === 'fast' ? { ...option, currentValue: 'false' } : option);
+              updateRaw(sessionId, { sessionUpdate: 'config_option_update', configOptions: configCatalog });
+              updateRaw(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: withdraw ? [] : [{ name: 'review', description: 'Review changes' }] });
+              ok(request.id, { stopReason: 'end_turn' });
+              continue;
+            }
+            if (scenario === 'opencode-quota-error' || scenario === 'opencode-generation-error') {
+              // OpenCode v1.19.0 acp/service.ts:839-892 and acp/error.ts:86-93:
+              // completed generation failures become session/prompt internal errors, without output.
+              // The generic failure message was captured on agent-qa-providers r1103f.
+              send({ jsonrpc: '2.0', id: request.id, error: {
+                code: -32603,
+                message: 'Internal error: ' + (scenario === 'opencode-quota-error'
+                  ? 'Free usage limit reached' : 'Cannot connect to API: Unable to connect. Is the computer able to access the url?'),
+                data: { service: 'session', errorName: 'APIError' },
+              } });
+            } else if (scenario.startsWith('provider-limit-request-')) {
               send({ jsonrpc: '2.0', id: request.id, error: {
                 code: -32603, message: 'Fixture provider rejection',
                 data: { status: 429, token: 'private-provider-token',
@@ -672,6 +800,22 @@ function writePublicComposerAgent(dir: string): string {
               const text = request.params.prompt?.find((block) => block?.type === 'text')?.text;
               update(sessionId, typeof text === 'string' ? text : 'missing transformed prompt');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('agy-api-key-')) {
+              // Observed agy 1.5.18 output: provider refusal as assistant text plus end_turn.
+              const failure = '⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [map[reason:API_KEY_INVALID]]';
+              userUpdate(sessionId, failure);
+              if (scenario === 'agy-api-key-quoted') update(sessionId, 'The diagnostic says: ' + failure);
+              else if (scenario === 'agy-api-key-code') update(sessionId, '\u0060\u0060\u0060' + failure + '\u0060\u0060\u0060');
+              else if (scenario === 'agy-api-key-user-only') update(sessionId, 'Here is the requested example.');
+              else if (scenario === 'agy-api-key-whole') update(sessionId, failure);
+              else { update(sessionId, failure.slice(0, 17)); update(sessionId, failure.slice(17)); }
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'terminal-evidence-meta') {
+              update(sessionId, 'Quota exceeded');
+              ok(request.id, { stopReason: 'refusal', _meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } });
+            } else if (scenario === 'terminal-evidence-error') {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Internal error',
+                data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } } });
             } else if (scenario.startsWith('agy-quota-')) {
               const quota = 'Usage Limit Reached\\n\\nYou have reached your current quota for this period.';
               userUpdate(sessionId, quota);
@@ -720,6 +864,13 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'refused') {
               ok(request.id, { stopReason: 'refusal' });
+            } else if (scenario === 'max_tokens' || scenario === 'max_turn_requests') {
+              update(sessionId, 'incomplete ACP output');
+              ok(request.id, { stopReason: scenario });
+            } else if (scenario === 'unknown-stop-reason') {
+              ok(request.id, { stopReason: 'future_stop', usage: {
+                inputTokens: 17, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 3,
+              } });
             } else if (scenario === 'prompt-rejected-before-effect' || scenario === 'prompt-connection-rejected' || scenario === 'prompt-long-rejected') {
               send({
                 jsonrpc: '2.0',
@@ -738,7 +889,10 @@ function writePublicComposerAgent(dir: string): string {
                   ok(request.id, { stopReason: 'refusal' });
                 } else {
                   if (scenario === 'prompt-recovery-after-output') update(sessionId, 'output before provider failure');
-                  send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'provider unavailable' } });
+                  send({ jsonrpc: '2.0', id: request.id, error: {
+                    code: scenario === 'prompt-recovery-before-effect' ? -32602 : -32603,
+                    message: 'provider unavailable',
+                  } });
                 }
               } else {
                 // ACP does not require a user-message echo. Stream the entire reply
@@ -836,6 +990,30 @@ function writePublicComposerAgent(dir: string): string {
                   });
                 }
               }
+            } else if (scenario.startsWith('declared-steer')) {
+              if (!request.params._meta?.acme?.steer) {
+                if (delayedPrompt !== null) {
+                  update(sessionId, 'missing steer opt-in');
+                  ok(request.id, { stopReason: 'end_turn' });
+                  continue;
+                }
+                delayedPrompt = request.id;
+                update(sessionId, 'primary active');
+                continue;
+              }
+              if (scenario !== 'declared-steer-dropped') {
+                updateRaw(sessionId, {
+                  sessionUpdate: 'user_message_chunk', messageId: 'steer-echo',
+                  content: { type: 'text', text: request.params.prompt[0].text },
+                  _meta: { acme: { steering: { requestId: request.id } } },
+                });
+                update(sessionId, 'steered');
+              }
+              ok(delayedPrompt, { stopReason: 'end_turn' });
+              delayedPrompt = null;
+              ok(request.id, { stopReason: 'end_turn', _meta: { acme: {
+                steering: scenario === 'declared-steer-dropped' ? 'dropped' : 'absorbed',
+              } } });
             } else if (scenario === 'permission-after-steer') {
               permissionAfterSteerPromptCount += 1;
               if (permissionAfterSteerPromptCount === 1) {
@@ -891,6 +1069,21 @@ function writePublicComposerAgent(dir: string): string {
               }
               update(sessionId, 'wrong concurrent session prompt');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'kimi-plan-review') {
+              permissionPrompt = request.id;
+              permissionSession = sessionId;
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: {
+                sessionUpdate: 'tool_call', toolCallId: 'review', title: 'ExitPlanMode',
+                kind: 'other', status: 'in_progress', rawInput: {},
+              } } });
+              send({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: {
+                sessionId,
+                toolCall: { toolCallId: 'review', title: 'ExitPlanMode', content: [
+                  { type: 'content', content: { type: 'text', text: ${JSON.stringify(KIMI_PLAN_REVIEW_BODY)} } },
+                  { type: 'content', content: { type: 'text', text: 'Requesting approval to review the plan' } },
+                ] },
+                options: ${JSON.stringify(KIMI_PLAN_REVIEW_OPTIONS)},
+              } });
             } else if (scenario === 'permission') {
               permissionPrompt = request.id;
               permissionSession = sessionId;
@@ -932,7 +1125,7 @@ function writePublicComposerAgent(dir: string): string {
                     sessionUpdate: 'tool_call',
                     toolCallId: 'index-workspace-1',
                     title: 'Unknown tool',
-                    kind: 'investigation',
+                    kind: 'other',
                     rawInput: { locations: ['/workspace'] },
                   },
                 },
@@ -942,6 +1135,13 @@ function writePublicComposerAgent(dir: string): string {
               updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'yolo' });
               update(sessionId, JSON.stringify({ selectedMode }));
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('kimi-workflow-')) {
+              update(sessionId, JSON.stringify({ selectedMode }));
+              if (selectedMode === 'plan') {
+                selectedMode = 'default';
+                updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
+              }
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (
               scenario.startsWith('configuration-update')
               || scenario === 'projected-config-models'
@@ -950,6 +1150,30 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'auth' || scenario === 'auth-dynamic') {
               update(sessionId, JSON.stringify({ lifecycleMethods, initializeMetadata, newSessionMetadata }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'captured-standard-tool-name') {
+              for (const raw of capturedStandardToolUpdates) updateRaw(sessionId, raw);
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'plugin-session-updates' || scenario === 'fx-session-updates') {
+              // Generic plugin codec contract; native vectors and provenance
+              // belong to the plugin's own source tests.
+              for (const recovery of [
+                { state: 'active', kind: 'retry', attempt: 2, delaySeconds: 3, cause: 'rate_limit' },
+                { state: 'paused', kind: 'terminal_provider_error', requiredAction: 'retry' },
+                { state: 'recovered', kind: 'retry' },
+                { state: 'failed', kind: 'terminal_provider_error' },
+                null,
+              ]) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+                update: { sessionUpdate: 'session_info_update', _meta: scenario === 'fx-session-updates'
+                  ? { fx: { modelResponseRecovery: recovery } } : { example: { recovery } } } } });
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+                update: { sessionUpdate: 'tool_call', toolCallId: 'opaque-call',
+                  title: 'search', kind: 'other', status: 'pending', rawInput: {} } } });
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+                update: { sessionUpdate: 'tool_call_update', toolCallId: 'opaque-call', status: 'completed', rawOutput: 'found' } } });
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+                update: { sessionUpdate: 'tool_call_update', toolCallId: 'opaque-call', name: 'lookup',
+                  _meta: { example: { toolCall: { internal: false, mcp: { server: 'docs', tool: 'lookup' } } } } } } });
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'tool-hooks') {
               send({
@@ -1033,6 +1257,21 @@ function writePublicComposerAgent(dir: string): string {
             } else {
               ok(request.id, {});
             }
+          } else if (request.method === 'acme/malformed_publication') {
+            ok(request.id, {});
+            updateRaw(request.params.sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'x'.repeat(${AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.providerIdMaxCodeUnits + 1}),
+              title: 'Read', kind: 'read', status: 'in_progress', rawInput: { path: 'file.ts' },
+            });
+          } else if (request.method === 'acme/probe_permission') {
+            permissionPrompt = request.id;
+            permissionSession = request.params.sessionId;
+            send({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: {
+              sessionId: permissionSession,
+              toolCall: { toolCallId: 'ongoing-turn-tool', kind: 'execute', toolName: 'Bash', rawInput: { command: 'pwd' } },
+              options: [{ optionId: 'allow-once', kind: 'allow_once', name: 'Allow once' }],
+            } });
           } else if (request.method === 'x.ai/interject') {
             if (request.params.content) update(request.params.sessionId, JSON.stringify(request.params.content));
             update(
@@ -1126,7 +1365,10 @@ function createFixture(
       isCurrent: () => current,
       modes: publications.services.modes,
       systemTools: { resolve },
-      interactions: new TestInteractions(requestInteraction),
+      interactions: new TestInteractions((request, options) => {
+        if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
+        return requestInteraction(request, options);
+      }),
       media: Object.freeze({ registerSourceRoot: registerMediaSourceRoot }),
       models: Object.freeze({
         bind(source) {
@@ -1144,7 +1386,7 @@ function createFixture(
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'fixture-acp' },
-        timeouts: { initializeMs: 2_000, idleMs: 20, toolCallMs: 2_000 },
+        timeouts: { initializeMs: 2_000, idleMs: 20 },
       },
     },
   };
@@ -1242,6 +1484,148 @@ function createHistoryDefinition(): AgentAcpRuntimeDefinition {
 }
 
 describe('createPublicAcpSession', () => {
+  it.skipIf(process.platform !== 'linux').each(['create', 'resume', 'executionRun'] as const)(
+    'refuses a host-private Oh My Pi provider extension through the real %s ACP launch', async kind => {
+      await withTempDir('omp-member-provider-', async dir => {
+        const fixture = createFixture(dir, 'default');
+        const resolved = await fixture.resolve();
+        fixture.resolve.mockResolvedValue({ ...resolved, toolId: 'ohmypi-cli' });
+        const mcp = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!(), runtimeRoot: dir });
+        const controller = new AbortController();
+        const exec = createStablePluginExecService({ signal: controller.signal, isOccurrenceCurrent: () => true,
+          resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => dir,
+          requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
+            serverId: 'home', accountId: 'owner', machineId: 'team-machine', installationId: 'installation' } },
+          agentIsolation: { read: () => ({ enabled: true,
+            status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [dir],
+            localTransport: { agentUid: 2402, agentGid: 2402 },
+            launch: { managedHappierBinaryPath: '/nonexistent/happier', runtimeHome: path.join(dir, 'native-runtime'),
+              selectedEnvironmentKeys: [], selectedMaterials: [], sessionMcpContext: mcp.localContext } }) },
+        });
+        const dependencies = { ...fixture.dependencies, exec };
+        const connectedAccounts = { getBinding: async () => null, materialize: async () => { throw new Error('No selected account'); },
+          watch: (_purpose: unknown, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+            queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false })); return { dispose() {} };
+          } };
+        // Connected Account observation and the executable resolver are system boundaries.
+        // The actual OMP factory, ACP composer and native finalizer remain real.
+        const context = { signal: controller.signal, services: { connectedAccounts }, protocols: { acp: {
+          open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, dependencies),
+          openExecutionRunV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRun(request, options, dependencies),
+        } } } as unknown as AgentSessionRuntimeContext & AgentExecutionRunRuntimeContextV1;
+        const runtime = await createOhMyPiAgentRuntime({ plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' },
+          agent: { id: 'ohmypi' }, signal: controller.signal });
+        const providerBinding = { connectionId: 'gateway', upstream: { protocol: 'openai-responses',
+          normalizedUrl: 'http://127.0.0.1:7777/v1', credential: 'apiKey' as const },
+          model: { id: 'selected-model', name: 'Selected' }, materialization: { v: 1 as const, kind: 'configFile' as const,
+            rootPath: dir, relativePaths: ['provider.mjs'] } };
+        await writeFile(path.join(dir, 'provider.mjs'), 'export default function() {}', { mode: 0o600 });
+        try {
+          if (!runtime.sessions) throw new Error('ACP runtime has no Session surface');
+          const opening = kind === 'executionRun'
+            ? runtime.sessions.executionRunContextV1!.open({ kind: 'create', runId: 'member-run', cwd: dir,
+              profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run once' }, providerBinding }, context)
+            : runtime.sessions.open({ ...(kind === 'resume' ? { kind: 'resume', providerSessionId: 'native' } as const : { kind: 'create' } as const),
+              sessionId: 'member-session', cwd: dir, providerBinding }, context);
+          await expect(opening).rejects.toMatchObject({ code: 'agent_launch_required_file_unavailable' });
+        } finally { controller.abort(); await mcp.retire(); }
+      });
+    });
+
+  it('preserves the captured standard tool name across sparse updates in public events', async () => {
+    await withTempDir('happier-public-acp-standard-tool-', async dir => {
+      const fixture = createFixture(dir, 'captured-standard-tool-name');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'standard-tool', cwd: dir },
+        fixture.options, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['input'], input: { text: 'probe' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events.filter(event => event.kind === 'tool-call').at(-1)).toMatchObject({
+          toolName: 'write_file', input: { path: 'probe-ok.txt', content: 'ok', _acp: { name: 'write_file' } },
+        });
+        expect(events.filter(event => event.kind === 'tool-result')).toMatchObject([{ toolCallId: '<T1>' }]);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+  it('projects plugin ACP update diagnostics and MCP identity without changing turn lifecycle', async () => {
+    await withTempDir('happier-public-acp-plugin-updates-', async dir => {
+      const fixture = createFixture(dir, 'plugin-session-updates');
+      const diagnostics: unknown[] = [];
+      const definition = {
+        mcp: { policy: 'drop' as const },
+        sessionUpdates: {
+          project(update: JsonValue) {
+            if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+            const input = update as Readonly<Record<string, JsonValue>>;
+            const meta = input._meta;
+            if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+            const native = (meta as Readonly<Record<string, JsonValue>>).example;
+            if (!native || typeof native !== 'object' || Array.isArray(native)) return null;
+            const extension = native as Readonly<Record<string, JsonValue>>;
+            if (input.sessionUpdate === 'session_info_update') {
+              return { diagnostic: { code: 'provider_recovery', severity: 'info' as const,
+                message: 'Provider recovery', details: extension.recovery ?? null } };
+            }
+            return { toolMetadata: { internal: false, mcp: { server: 'docs', tool: 'lookup' } } };
+          },
+        },
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'plugin-updates', cwd: dir },
+        { ...fixture.options, definition }, { ...fixture.dependencies,
+          transcripts: { async publishSessionEvent(event: unknown) { diagnostics.push(event); return { status: 'custodied' as const }; } } });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['plugin-input'], input: { text: 'probe' }, delivery: { kind: 'newTurn', turnId: 'plugin-turn' } });
+        await collectUntil(events, 'turn-complete');
+        await session.drainPendingPublications();
+        expect(diagnostics).toHaveLength(5);
+        expect(diagnostics[0]).toMatchObject({ type: 'message', diagnostic: { details: { state: 'active', attempt: 2, delaySeconds: 3 } } });
+        expect(events.filter(event => event.kind === 'tool-call').at(-1)).toMatchObject({ toolName: 'mcp__docs__lookup', input: { _acp: { mcp: { server: 'docs', tool: 'lookup' }, internal: false } } });
+        const results = events.filter(event => event.kind === 'tool-result');
+        expect(results).toHaveLength(2);
+        expect(new Set(results.map(event => event.toolCallId)).size).toBe(1);
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+        expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+  it('projects FX native recovery through the real ACP transport after turn admission', async () => {
+    await withTempDir('happier-public-acp-fx-retry-', async dir => {
+      const fixture = createFixture(dir, 'fx-session-updates');
+      const diagnostics: unknown[] = [];
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'fx-retry', cwd: dir },
+        { ...fixture.options, definition: { mcp: { policy: 'drop' }, sessionUpdates: FX_SESSION_UPDATES } },
+        { ...fixture.dependencies, transcripts: { async publishSessionEvent(event: unknown) {
+          diagnostics.push(event); return { status: 'custodied' as const };
+        } } });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(AgentSessionRuntimeEventSchema.parse(event)); });
+      try {
+        await session.drainPendingPublications();
+        expect(diagnostics).toContainEqual(expect.objectContaining({
+          diagnostic: expect.objectContaining({ details: expect.objectContaining({ attempt: 99 }) }),
+        }));
+        expect(events.filter(event => event.kind === 'turn-progress')).toEqual([]);
+        await session.send({ inputIds: ['fx-input'], input: { text: 'probe' },
+          delivery: { kind: 'newTurn', turnId: 'fx-turn' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events.filter(event => event.kind === 'turn-progress')
+          .map(event => ({ turnId: event.turnId, retry: event.retry ?? null }))).toEqual([
+          { turnId: 'fx-turn', retry: { attempt: 2, reason: 'rate_limited' } },
+          { turnId: 'fx-turn', retry: null },
+          { turnId: 'fx-turn', retry: null },
+        ]);
+        expect(events.findIndex(event => event.kind === 'turn-start'))
+          .toBeLessThan(events.findIndex(event => event.kind === 'turn-progress'));
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+        expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toEqual([]);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
   it('rejects a valid unsupported MCP policy update without treating the SDK carrier as malformed', async () => {
     await withTempDir('happier-public-acp-mcp-update-', async dir => {
       const fixture = createFixture(dir, 'completed');
@@ -1268,9 +1652,9 @@ describe('createPublicAcpSession', () => {
   it.each(['agy-auth-setup', 'agy-auth-required', 'agy-auth-wrong-code'])('retains the declared authentication setup category through the real composer (%s)', async scenario => {
     await withTempDir('public-acp-auth-diagnostic-', async dir => {
       const fixture = createFixture(dir, scenario);
-      const declaration = PluginAgentContributionV2Schema.parse(ANTIGRAVITY_PLUGIN_MANIFEST.contributes.agents?.[0]);
-      if (!('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Expected declared ACP runtime');
-      const { definition } = normalizePluginDeclarativeAcpRuntime(declaration.runtime);
+      // Provider-declared setup-failure match (the shape the retired Antigravity server used).
+      const definition = { auth: { methodId: 'oauth-personal', setupFailure: { requestErrorCode: -32000, dataReason: 'onboarding_failed' } },
+        mcp: { policy: 'pass_through' as const } };
       const failure = await createPublicAcpSession({ kind: 'create', sessionId: 'auth-diagnostic', cwd: dir },
         { ...fixture.options, definition }, { ...fixture.dependencies, agentId: 'antigravity' })
         .catch((error: unknown) => error);
@@ -1288,15 +1672,75 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('refuses a selected Antigravity account before opening a session on an older peer', async () => {
+    await withTempDir('happier-antigravity-old-peer-', async dir => {
+      const fixture = createFixture(dir, 'agy-api-key-old-peer');
+      const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key', GEMINI_HOME: dir }, unset: [] } });
+      await expect(createPublicAcpSession({ kind: 'create', sessionId: 'old-antigravity-peer', cwd: dir }, {
+        ...fixture.options, definition: launch.options.definition,
+      }, fixture.dependencies)).rejects.toMatchObject({ code: 'antigravity_cli_update_required' });
+    });
+  });
+
+  it.each(['whole', 'create', 'resume', 'execution', 'quoted', 'code', 'user-only'] as const)(
+    'classifies Antigravity invalid-key native output without completing a failed turn (%s)', async kind => {
+      await withTempDir('happier-antigravity-invalid-key-', async dir => {
+        const fixture = createFixture(dir, `agy-api-key-${kind}`);
+        const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-invalid-key', GEMINI_HOME: dir }, unset: [] } });
+        const options = { ...fixture.options, definition: launch.options.definition };
+        const nativeRefusal = '⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [map[reason:API_KEY_INVALID]]';
+        const failureCause = { phase: 'turn', failureReason: 'authentication_required',
+          providerErrorMessage: 'API key not valid. Please pass a valid API key.' };
+        if (kind === 'execution') {
+          const run = await createPublicAcpExecutionRun({ kind: 'create', runId: 'invalid-key-run', cwd: dir,
+            profile: { pluginId: 'happier.agent.antigravity', localId: 'antigravity' },
+            localInputId: 'invalid-key-input', input: { text: 'hello' },
+          }, options, fixture.dependencies);
+          const events: AgentExecutionRunEvent[] = [];
+          const subscription = run.watch(event => events.push(event));
+          try {
+            await expect.poll(() => events.some(event => event.kind === 'run-failed' || event.kind === 'run-complete')).toBe(true);
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({
+              code: 'acp_turn_failed', details: expect.objectContaining({ failureCause }),
+            }) }));
+            expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+          } finally { subscription.dispose(); await run.dispose(); }
+          return;
+        }
+        const session = await createPublicAcpSession(kind === 'resume'
+          ? { kind: 'resume', sessionId: 'invalid-key-session', providerSessionId: 'native-session', cwd: dir }
+          : { kind: 'create', sessionId: 'invalid-key-session', cwd: dir }, options, fixture.dependencies);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        try {
+          await session.send({ inputIds: ['invalid-key-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'invalid-key-turn' } });
+          await expect.poll(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(true);
+          const failure = events.find(event => event.kind === 'turn-failed');
+          if (kind === 'quoted' || kind === 'code' || kind === 'user-only') {
+            expect(failure).toBeUndefined();
+            expect(events.some(event => event.kind === 'turn-complete')).toBe(true);
+          } else {
+            expect(failure).toMatchObject({ diagnostic: { code: 'acp_turn_failed', details: { failureCause } } });
+            expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+            expect(events.filter(event => event.kind === 'message-delta' && event.channel === 'assistant')
+              .map(event => event.kind === 'message-delta' ? event.text : '').join('')).toBe(nativeRefusal);
+            if (failure?.kind !== 'turn-failed') throw new Error('Missing native failure');
+            expect(classifyPrimarySessionRuntimeIssue({ provider: 'antigravity', cause: 'session_error', error: failure.diagnostic }))
+              .toMatchObject({ status: 'failed', failureCause });
+          }
+        } finally { subscription.dispose(); await session.dispose(); }
+      });
+    },
+  );
+
   it.each(['agy-quota-chunked', 'agy-quota-prior-text', 'agy-quota-quoted', 'agy-quota-refused'])('classifies declared provider quota diagnostics through actual ACP delivery (%s)', async scenario => {
     await withTempDir('happier-public-quota-diagnostic-', async dir => {
       const fixture = createFixture(dir, scenario);
       const diagnostic = 'Usage Limit Reached\n\nYou have reached your current quota for this period.';
       const serviceId = 'happier.agent.antigravity/antigravity-account';
-      const declaration = PluginAgentContributionV2Schema.parse(ANTIGRAVITY_PLUGIN_MANIFEST.contributes.agents?.[0]);
-      if (!('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Expected declared ACP runtime');
-      const { definition } = normalizePluginDeclarativeAcpRuntime(declaration.runtime);
-      if (!definition?.usageLimitDiagnostic) throw new Error('Expected the provider quota diagnostic declaration');
+      const definition = { mcp: { policy: 'pass_through' as const }, auth: { methodId: 'oauth-personal' },
+        usageLimitDiagnostic: { pattern: String.raw`^Usage Limit Reached\n\nYou have reached your current quota for this period\.$`,
+          connectedAccountService: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' } } };
       const session = await createPublicAcpSession({ kind: 'create', sessionId: 'selected-quota', cwd: dir,
         launchEnvironment: { unset: [], values: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'group', serviceId,
           groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 4,
@@ -1317,18 +1761,118 @@ describe('createPublicAcpSession', () => {
           expect(failure).toMatchObject({ diagnostic: { code: 'provider_usage_limit', details: { runtimeAuthClassification: {
             kind: 'usage_limit', serviceId, profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 4,
             expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv', source: 'stable_provider_message',
+            quotaScope: 'unknown', pendingQuotaScope: 'account',
           } } } });
           expect(events.map(event => event.kind)).not.toContain('turn-complete');
           const assistantText = events.filter(event => event.kind === 'message-delta' && event.channel === 'assistant')
             .map(event => event.kind === 'message-delta' ? event.text : '').join('');
           expect(assistantText).toContain(diagnostic);
           expect(assistantText).toContain('Earlier assistant output.');
+
+          const runtimeAuth = sanitizeConnectedServiceRuntimeFailureClassification(
+            failure?.kind === 'turn-failed' && failure.diagnostic.details && typeof failure.diagnostic.details === 'object'
+              && 'runtimeAuthClassification' in failure.diagnostic.details ? failure.diagnostic.details.runtimeAuthClassification : null,
+          );
+          expect(runtimeAuth).not.toBeNull();
+          const groupId = 'selected-pool';
+          const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'selected-profile' } as const;
+          const exhausted = scenario === 'agy-quota-chunked';
+          let state: ConnectedServiceAuthGroupSwitchState = {
+            serviceId, groupId, activeProfileId: selection.activeProfileId, generation: 4,
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true, cooldownMs: 0 },
+            members: [
+              { profileId: 'selected-profile', priority: 1, createdAtMs: 1, enabled: true },
+              { profileId: 'backup', priority: 2, createdAtMs: 2, enabled: true },
+            ],
+            memberStatesByProfileId: new Map(),
+          };
+          const reads: Array<{ groupId: string; profileIds: readonly string[] }> = [];
+          const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+            nowMs: () => 1_000,
+            loadState: async () => state,
+            commitSwitch: async ({ toProfileId }) => (state = { ...state, activeProfileId: toProfileId, generation: 5 }),
+            applyGeneration: async () => ({ ok: true as const }),
+            probeQuotaSnapshotsForGroup: async ({ groupId: probedGroup, profileIds }) => {
+              reads.push({ groupId: probedGroup, profileIds });
+              const members = new Map(state.memberStatesByProfileId);
+              for (const profileId of profileIds) {
+                const spent = exhausted && profileId === selection.activeProfileId;
+                members.set(profileId, { quotaSnapshot: { capturedAtMs: 1_000, staleAfterMs: 60_000,
+                  effectiveRemainingPercent: spent ? 0 : 50, exhausted: spent } });
+              }
+              state = { ...state, memberStatesByProfileId: members };
+              return { status: 'complete' as const, requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
+            },
+          });
+          await handleConnectedServiceRuntimeAuthFailure({ selection: { ...selection, groupId: 'unrelated-pool' },
+            classification: runtimeAuth, switchCoordinator: coordinator });
+          expect(reads).toEqual([]);
+          const result = await handleConnectedServiceRuntimeAuthFailure({ selection, classification: runtimeAuth,
+            switchCoordinator: coordinator });
+          expect(reads[0]).toEqual({ groupId, profileIds: [selection.activeProfileId] });
+          if (exhausted) {
+            expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } });
+          } else {
+            expect(result).toMatchObject({ status: 'temporary_retry_unavailable' });
+            expect(reads).toHaveLength(1);
+          }
+          expect(state.activeProfileId).toBe(exhausted ? 'backup' : selection.activeProfileId);
+
         }
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });
 
-  it.each(['completed', 'prompt-effect-unobserved'] as const)('projects witnessed ACP consumption through an Execution Run without creating a Session identity (%s)', async scenario => {
+  it('preserves the typed CodeBuddy startup authentication refusal', async () => {
+    await withTempDir('happier-public-codebuddy-auth-', async dir => {
+      const fixture = createFixture(dir, 'codebuddy-startup-auth');
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) =>
+          projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: false }),
+      } };
+      await expect(createPublicAcpSession({ kind: 'create', sessionId: 'codebuddy-auth', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies)).rejects.toMatchObject({
+        diagnostic: { code: 'provider_endpoint_auth_required', details: {
+          source: 'auth_error', failureCause: { phase: 'authentication', providerErrorCode: -32000 },
+        } },
+      });
+    });
+  });
+
+  it.each(['terminal-evidence-meta', 'terminal-evidence-error'] as const)('lets the Agent project native terminal evidence before the host discards it (%s)', async scenario => {
+    await withTempDir('happier-public-terminal-evidence-', async dir => {
+      const fixture = createFixture(dir, scenario);
+      const seen: unknown[] = [];
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) => {
+          seen.push(evidence);
+          return { code: 'provider_usage_limit', severity: 'error' as const, message: 'Vendor quota exhausted',
+            details: { v: 1, source: 'usage_limit', usageLimit: { v: 1, resetAtMs: null, retryAfterMs: 120_000,
+              quotaScope: 'account', recoverability: 'wait', limitCategory: 'usage_limit' } } };
+        },
+      } };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'terminal-evidence', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['evidence-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'evidence-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'terminal evidence outcome' });
+        expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({ diagnostic: { code: 'provider_usage_limit',
+          details: { usageLimit: { quotaScope: 'account', retryAfterMs: 120_000 } } } });
+        expect(seen).toContainEqual(scenario === 'terminal-evidence-meta'
+          ? { kind: 'prompt_response', stopReason: 'refusal', meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } }
+          : expect.objectContaining({ kind: 'request_error', code: -32603,
+            data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each(['completed', 'prompt-effect-unobserved', 'max_tokens', 'max_turn_requests'] as const)('projects witnessed ACP consumption through an Execution Run without creating a Session identity (%s)', async scenario => {
     await withTempDir('happier-public-acp-execution-run-', async (dir) => {
       const fixture = createFixture(dir, scenario);
       const run = await createPublicAcpExecutionRun({
@@ -1353,10 +1897,18 @@ describe('createPublicAcpSession', () => {
           expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: 'hello from ACP' }));
           expect(events.some(event => event.kind === 'run-failed')).toBe(false);
           await expect(run.send({ text: 'A finite Run cannot accept another turn' })).resolves.toMatchObject({ status: 'unavailable' });
-        } else {
+        } else if (scenario === 'prompt-effect-unobserved') {
           expect(events).toContainEqual(expect.objectContaining({
             kind: 'run-failed', diagnostic: expect.objectContaining({ code: 'acp_input_custody_unknown' }),
           }));
+        } else {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: 'incomplete ACP output' }));
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'run-failed', diagnostic: expect.objectContaining({
+              code: 'acp_turn_failed', details: expect.objectContaining({ stopReason: scenario }),
+            }),
+          }));
+          expect(events.some(event => event.kind === 'run-complete')).toBe(false);
         }
         expect(events.every((event) => event.runId === 'execution-run-1')).toBe(true);
         expect(events.every((event) => !('sessionId' in event))).toBe(true);
@@ -1459,12 +2011,12 @@ describe('createPublicAcpSession', () => {
 
   it.each(['mapped', 'unmapped'] as const)('enforces raw ACP input policy before native prompts despite an explicit wider mode (%s)', async (mapping) => {
     await withTempDir('happier-public-acp-input-policy-', async dir => {
-      const fixture = createFixture(dir, 'configuration-update');
+      const fixture = createFixture(dir, 'configuration-update-input-policy');
       const authored = applyAcpBackendUpsertV1({ settings: undefined, nowMs: 1, backend: {
         id: 'raw-policy', name: 'raw-policy', title: 'Raw policy',
         launch: { kind: 'command', command: 'fixture-agent', args: [] },
         runtime: { permissionModeMapping: {
-          default: null, yolo: 'bypass', plan: 'plan', 'safe-yolo': 'smart', 'read-only': mapping === 'mapped' ? 'ask' : null,
+          default: null, yolo: 'bypass', plan: 'plan', 'safe-yolo': 'smart', 'read-only': mapping === 'mapped' ? ['missing', 'ask'] : null,
         } },
       } });
       expect(authored).toMatchObject({ ok: true });
@@ -1563,7 +2115,7 @@ describe('createPublicAcpSession', () => {
           HOST_ONLY_VALUE: 'kept',
         },
         unsetEnv: ['REMOVED_VALUE'],
-        timeouts: { initializeMs: 2_000, idleMs: 20, toolCallMs: 2_000 },
+        timeouts: { initializeMs: 2_000, idleMs: 20 },
       }));
       const session = await createPublicAcpSession({
         kind: 'create',
@@ -1689,25 +2241,19 @@ describe('createPublicAcpSession', () => {
           channel: 'reasoning',
           text: 'reasoning trace',
         }));
-        expect(events).toContainEqual(expect.objectContaining({
+        const usage = events.find((event) => event.kind === 'usage-observed');
+        expect(usage).toMatchObject({
           kind: 'usage-observed',
           turnId: 'turn-runtime-observations',
           source: 'acp-usage-update',
           scope: 'session_cumulative',
-          tokens: {
-            input: 0,
-            output: 0,
-            reasoning: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            total: 21,
-          },
           context: expect.objectContaining({
             usedTokens: 21,
             windowTokens: 200_000,
             source: 'provider_turn',
           }),
-        }));
+        });
+        expect(usage).not.toHaveProperty('tokens');
       } finally {
         subscription.dispose();
         await session.dispose();
@@ -1876,10 +2422,11 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('projects one terminal provider output through the existing session media service exactly once', async () => {
+  it.each([1, 9])('projects all %i images from one terminal provider output through the existing session media service exactly once', async (imageCount) => {
     await withTempDir('happier-public-acp-generated-media-', async (dir) => {
       const fixture = createFixture(dir, 'generated-media');
       const mediaPath = path.join(dir, 'generated', 'generated.png');
+      const mediaPaths = Array.from({ length: imageCount }, (_, index) => path.join(dir, 'generated', `generated-${index}.png`));
       const session = await createPublicAcpSession({
         kind: 'create',
         sessionId: 'host-generated-media',
@@ -1899,7 +2446,7 @@ describe('createPublicAcpSession', () => {
               }
               const output = rawOutput as Readonly<Record<string, unknown>>;
               if (output.type !== 'ImageGen' || output.path !== mediaPath) return null;
-              return [{ rootPath: path.dirname(mediaPath), path: mediaPath }];
+              return mediaPaths.map(imagePath => ({ rootPath: path.dirname(mediaPath), path: imagePath }));
             },
           },
         },
@@ -1914,20 +2461,17 @@ describe('createPublicAcpSession', () => {
         });
         await collectUntil(events, 'turn-complete');
         await waitForCondition(
-          () => fixture.publishGeneratedMedia.mock.calls.length === 1,
+          () => fixture.publishGeneratedMedia.mock.calls.length === imageCount,
           { timeoutMs: 2_000, intervalMs: 10, label: 'generated media publication' },
         );
 
-        expect(fixture.registerMediaSourceRoot).toHaveBeenCalledOnce();
+        expect(fixture.registerMediaSourceRoot).toHaveBeenCalledTimes(imageCount);
         expect(fixture.registerMediaSourceRoot).toHaveBeenCalledWith({
           rootPath: path.dirname(mediaPath),
         });
-        expect(fixture.publishGeneratedMedia).toHaveBeenCalledOnce();
-        expect(fixture.publishGeneratedMedia).toHaveBeenCalledWith(expect.objectContaining({
-          path: mediaPath,
-          toolCallId: 'generated-image-1',
-        }));
-        expect(fixture.disposeMediaSourceRoot).toHaveBeenCalledOnce();
+        expect(fixture.publishGeneratedMedia.mock.calls.map(([input]) => input.path)).toEqual(mediaPaths);
+        expect(fixture.publishGeneratedMedia.mock.calls.every(([input]) => input.toolCallId === 'generated-image-1')).toBe(true);
+        expect(fixture.disposeMediaSourceRoot).toHaveBeenCalledTimes(imageCount);
       } finally {
         subscription.dispose();
         await session.dispose();
@@ -2071,7 +2615,194 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('publishes provider-authoritative models and model-scoped options instead of stale host selection', async () => {
+  it.each(['2.9.0', '2.8.1', 'unknown'])('applies the verified Kimi workflow and clears only completed intent (%s)', async (version) => {
+    await withTempDir('happier-public-kimi-workflow-', async dir => {
+      const fixture = createFixture(dir, `kimi-workflow-${version}`);
+      const { signal } = fixture.dependencies;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const sessionId = 'kimi-workflow';
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal });
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      let metadata = createTestMetadata({
+        sessionModesV2: { v: 2, agentId: 'kimi', currentModeId: 'plan', updatedAt: 9,
+          availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
+      });
+      const sessionMetadata = {
+        getMetadataSnapshot: () => metadata,
+        updateAgentState: vi.fn(),
+        updateMetadataAsCurrentPublisher: (updater: (value: typeof metadata) => typeof metadata) => { metadata = updater(metadata); },
+      };
+      const publications = createNativeAgentSessionPublications({
+        agentId: 'kimi', signal, isCurrent: () => true, supportsInFlightSteer: false,
+        session: sessionMetadata,
+      });
+      const publisher = createSessionRuntimeModesPublisher({ agentId: 'kimi', session: sessionMetadata, source: publications.modesSource });
+      const dependencies = { ...fixture.dependencies, agentId: 'kimi', pluginId, modes: publications.services.modes };
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        protocols: { acp: {
+          // The process fixture speaks ACP and has no Kimi journal on disk.
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, dependencies),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+        } },
+      });
+      const configuration = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'safe-yolo' as const, updatedAtMs: 1 }, options: {} };
+      try {
+        const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: dir, configuration }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        try {
+          const supported = version === '2.9.0';
+          const safeApprovalMode = version === 'unknown' ? 'default' : 'yolo';
+          const sendAndObserveMode = async (id: string, selectedMode: string) => {
+            events.length = 0;
+            await session.send({ inputIds: [id], input: { text: 'Observe native mode' },
+              delivery: { kind: 'newTurn', turnId: id } });
+            await collectUntil(events, 'turn-complete');
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+              text: JSON.stringify({ selectedMode }),
+            }));
+          };
+          await publisher.flush();
+          expect(metadata.sessionModesV2).toMatchObject(supported
+            ? { currentModeId: safeApprovalMode, availableModes: [{ id: 'default' }, { id: 'plan' }] }
+            : { currentModeId: safeApprovalMode, availableModes: [{ id: 'default' }] });
+          await sendAndObserveMode('safe-approval', safeApprovalMode);
+          await expect(session.updateConfiguration({ ...configuration, mode: { value: 'auto', updatedAtMs: 2 } }))
+            .resolves.toMatchObject({ status: 'rejected' });
+          await session.updateConfiguration({ ...configuration, options: { mode: { value: 'auto', updatedAtMs: 3 } } });
+          await sendAndObserveMode('raw-config-cannot-elevate', safeApprovalMode);
+          if (supported) {
+            metadata = { ...metadata, sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 10 } };
+            const plan = { ...configuration, mode: { value: 'plan', updatedAtMs: 10 } };
+            await expect(session.updateConfiguration(plan)).resolves.toMatchObject({ status: 'applied' });
+            const unattendedPlan = { ...plan, permissionIntent: { value: 'yolo' as const, updatedAtMs: 11 } };
+            await expect(session.updateConfiguration(unattendedPlan)).resolves.toMatchObject({ status: 'applied' });
+            await sendAndObserveMode('plan', 'plan');
+            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBeNull();
+            await sendAndObserveMode('restored-approval', 'auto');
+            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: 'plan', updatedAtMs: 20 } }))
+              .resolves.toMatchObject({ status: 'applied' });
+            expect(publications.modesSource.read().currentModeId).toBe('plan');
+            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: null, updatedAtMs: 21 } }))
+              .resolves.toMatchObject({ status: 'applied' });
+            await sendAndObserveMode('cleared-plan', 'auto');
+          }
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await publisher.stopAndDrain(); publications.dispose(); await context.dispose(); }
+    });
+  });
+
+  it('applies the same negotiated Kimi workflow inside an Execution Run', async () => {
+    await withTempDir('happier-public-kimi-run-workflow-', async dir => {
+      const fixture = createFixture(dir, 'kimi-workflow-2.9.0');
+      const { signal } = fixture.dependencies;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const runId = 'kimi-workflow-run';
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal });
+      const context = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: 'kimi', executionRunId: runId,
+        directory: dir, signal, protocols: { acp: {
+          open: async () => { throw new Error('An Execution Run has no Session'); },
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
+        } },
+      });
+      try {
+        const run = await factory.sessions!.executionRunContextV1!.open({ kind: 'create', runId, cwd: dir,
+          profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
+            mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+          },
+        }, context.context);
+        const events: AgentExecutionRunEvent[] = [];
+        const subscription = run.watch(event => events.push(event));
+        try {
+          await vi.waitFor(() => expect(events.some(event => event.kind === 'run-complete')).toBe(true));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: '{"selectedMode":"plan"}' }));
+        } finally { subscription.dispose(); await run.dispose(); }
+      } finally { await context.dispose(); }
+    });
+  });
+
+  it('applies standalone ACP configuration before the requested model and its scoped options on creation', async () => {
+    await withTempDir('happier-public-acp-config-order-', async (dir) => {
+      const fixture = createFixture(dir, 'config-catalog');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-config-order', cwd: dir,
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 }, model: { value: 'gpt-6-luna', updatedAtMs: 1 },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {
+            provider: { value: 'codex', updatedAtMs: 1 }, fast: { value: 'true', updatedAtMs: 1 },
+          },
+        },
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, modelConfigOptionId: 'model' } }, fixture.dependencies);
+      try {
+        expect(fixture.readModels()).toMatchObject({ currentModelId: 'gpt-6-luna', models: expect.arrayContaining([
+          expect.objectContaining({ id: 'gpt-6-luna', modelOptions: expect.arrayContaining([
+            expect.objectContaining({ id: 'fast', currentValue: 'true' }),
+          ]) }),
+        ]) });
+      } finally { await session.dispose(); }
+    });
+  });
+
+  it('publishes full ACP configuration catalogs, setter responses, notification refresh and live commands', async () => {
+    await withTempDir('happier-public-acp-config-catalog-', async (dir) => {
+      const fixture = createFixture(dir, 'config-catalog');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-config-catalog', cwd: dir }, {
+        ...fixture.options, definition: { mcp: { policy: 'drop' }, modelConfigOptionId: 'model' },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      const configEvents = () => events.filter(event => event.kind === 'config-options');
+      const update = (model: string | null, options: Record<string, { value: string; updatedAtMs: number }>, at: number) => session.updateConfiguration!({
+        mode: { value: null, updatedAtMs: 0 }, model: { value: model, updatedAtMs: at },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options,
+      });
+      try {
+        await vi.waitFor(() => expect(configEvents().at(-1)).toMatchObject({ modelConfigOptionId: 'model', configOptions: createFxConfigOptionsFixture() }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'available-commands', commands: [] }));
+        expect(fixture.readModels()).toMatchObject({ currentModelId: 'gpt-6.1-sol', models: expect.arrayContaining([
+          expect.objectContaining({ id: 'gpt-6.1-sol', modelOptions: expect.arrayContaining([
+            expect.objectContaining({ id: 'effort' }), expect.objectContaining({ id: 'fast', currentValue: 'false' }),
+          ]) }),
+        ]) });
+
+        await expect(update('gpt-6-luna', {}, 1)).resolves.toMatchObject({ status: 'applied' });
+        await vi.waitFor(() => expect(configEvents().at(-1)).toMatchObject({ configOptions: expect.arrayContaining([
+          expect.objectContaining({ id: 'model', currentValue: 'gpt-6-luna' }),
+          expect.objectContaining({ id: 'effort', options: createFxConfigOptionsFixture().find(option => option.id === 'effort')!.options.filter(choice => choice.value !== 'ultra') }),
+        ]) }));
+        await expect(update('gpt-6-luna', { fast: { value: 'true', updatedAtMs: 2 } }, 1)).resolves.toMatchObject({ status: 'applied' });
+        await vi.waitFor(() => expect(configEvents().at(-1)).toMatchObject({ configOptions: expect.arrayContaining([
+          expect.objectContaining({ id: 'fast', currentValue: 'true' }),
+        ]) }));
+        const lastGood = configEvents().at(-1);
+        await expect(update('gpt-6-luna', { provider: { value: 'gateway', updatedAtMs: 3 } }, 1)).resolves.toMatchObject({
+          status: 'rejected', diagnostic: { code: 'acp_configuration_update_failed', message: expect.stringContaining('Vercel AI Gateway') },
+        });
+        expect(configEvents().at(-1)).toBe(lastGood);
+        expect(fixture.readModels().currentModelId).toBe('gpt-6-luna');
+
+        await session.send({ inputIds: ['config-refresh'], input: { text: 'refresh' }, delivery: { kind: 'newTurn', turnId: 'config-refresh' } });
+        await collectUntil(events, 'turn-complete');
+        expect(configEvents().at(-1)).toMatchObject({ configOptions: expect.arrayContaining([
+          expect.objectContaining({ id: 'fast', currentValue: 'false' }),
+        ]) });
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'available-commands', commands: [{ name: 'review', description: 'Review changes' }] }));
+        await session.send({ inputIds: ['config-withdraw'], input: { text: 'withdraw catalog' }, delivery: { kind: 'newTurn', turnId: 'config-withdraw' } });
+        await vi.waitFor(() => expect(configEvents().at(-1)).toMatchObject({ configOptions: [] }));
+        expect(configEvents().at(-1)).not.toHaveProperty('modelConfigOptionId');
+        expect(fixture.readModels()).toMatchObject({ models: [], currentModelId: 'gpt-6-luna' });
+        await vi.waitFor(() => expect(events.filter(event => event.kind === 'available-commands').at(-1)).toMatchObject({ commands: [] }));
+        expect(events.every(event => AgentSessionRuntimeEventSchema.safeParse(event).success)).toBe(true);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('publishes provider-authoritative models and model-scoped options without a requested selection', async () => {
     await withTempDir('happier-public-acp-models-', async (dir) => {
       const fixture = createFixture(dir, 'provider-models');
       const session = await createPublicAcpSession({
@@ -2080,7 +2811,7 @@ describe('createPublicAcpSession', () => {
         cwd: dir,
         configuration: {
           mode: { value: null, updatedAtMs: 1 },
-          model: { value: 'stale-host', updatedAtMs: 1 },
+          model: { value: null, updatedAtMs: 1 },
           permissionIntent: { value: null, updatedAtMs: 1 },
           options: {},
         },
@@ -2409,7 +3140,7 @@ describe('createPublicAcpSession', () => {
         kind: 'create', sessionId: 'host-provider-model-update', cwd: dir,
         configuration: {
           mode: { value: null, updatedAtMs: 1 },
-          model: { value: 'stale-host', updatedAtMs: 1 },
+          model: { value: null, updatedAtMs: 1 },
           permissionIntent: { value: null, updatedAtMs: 1 },
           options: { reasoning_effort: { value: 'high', updatedAtMs: 1 } },
         },
@@ -2560,6 +3291,8 @@ describe('createPublicAcpSession', () => {
         expect(selections).toEqual([{
           advertisedMethodIds: ['cursor_login'],
           initializeMetadata: { defaultAuthMethodId: 'cursor_login', providerOnly: 'bounded' },
+          // The fixture peer omits agentInfo.version.
+          agentVersion: null,
         }]);
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'message-delta',
@@ -2827,7 +3560,7 @@ describe('createPublicAcpSession', () => {
       // This fixture supplies only capabilities the native factory consumes, with the real host composer.
       const context = {
         signal,
-        services: { exec: { run } },
+        services: { exec: { run, readEnvironment: () => ({}) } },
         protocols: { acp: { open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) =>
           createPublicAcpSession(request, options, fixture.dependencies) } },
       } as unknown as AgentSessionRuntimeContext;
@@ -2869,6 +3602,60 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('keeps the first Gemini turn on the opened runtime when the admitted permission matches launch', async () => {
+    await withTempDir('happier-gemini-first-turn-', async dir => {
+      const fixture = createFixture(dir, 'completed');
+      const { launch } = await fixture.resolve();
+      const pluginId = GEMINI_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(GEMINI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'gemini'));
+      const lease = { ...createLease(agent.id), pluginId };
+      const runtime = await createGeminiAgentRuntime({
+        plugin: { id: pluginId, version: GEMINI_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
+      });
+      const services = createUnavailablePluginServices();
+      const base = createExternalContributionFixtures(agent.id);
+      const bundledSource = { pluginId, provenance: 'first_party', source: { kind: 'bundled' } } as const;
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        backend: { ...base.backend, ...bundledSource },
+        agent: { ...base.agent, ...bundledSource, richDefinition: {
+          provenance: 'first_party', definition: { ...base.agent.richDefinition.definition, capabilities: agent.capabilities },
+        } },
+        runtime, lease,
+        createSessionHostServiceOwners: createSessionHostServiceOwners,
+        createInvocationServices: async ({ signal }) => ({ ...services, exec: createStablePluginExecService({
+          signal, isOccurrenceCurrent: () => true, inheritedEnvironment: {},
+          resolveExecutable: async () => ({ command: process.execPath, args: ['-e', 'process.stdout.write("--acp")', '--'] }),
+          resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined,
+        }) }),
+        resolveAcpHostLaunch: () => ({
+          command: launch.executablePath, args: launch.args, env: launch.env, unsetEnv: [], timeouts: {},
+        }),
+        sessionInput: buildPluginSessionBindingInput({
+          credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+          directory: dir, backendTarget: { kind: 'backend', backendId: agent.id }, permissionMode: 'read-only',
+          environmentVariables: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' },
+        }),
+      });
+      const { operations } = await plan.config.createSessionRuntime({
+        directory: dir, metadata: {}, machineId: 'machine-1', session: createNativeSessionClientTestPort('gemini-first-turn'),
+        transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+        getPermissionMode: () => 'read-only', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+      } as never);
+      const events: unknown[] = [];
+      const unsubscribe = operations.subscribeRuntimeEvents(event => events.push(event));
+      try {
+        await expect(operations.updateSessionRuntimeConfig({ permissionMode: 'read-only' }))
+          .resolves.toEqual({ status: 'applied', timing: 'current_window' });
+        await operations.sendTurnPrompt('first Gemini input', { localId: 'gemini-input', turnId: 'gemini-turn' });
+        await operations.waitForTurnCompletion();
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'gemini-turn' }));
+      } finally {
+        unsubscribe();
+        await operations.resetOrDisposeRuntime();
+      }
+    });
+  });
+
   it.each([
     { scope: 'session', requestErrorCode: 429 },
     { scope: 'run', requestErrorCode: 429 },
@@ -2894,7 +3681,7 @@ describe('createPublicAcpSession', () => {
           openExecutionRunV1: (request: Parameters<typeof createPublicAcpExecutionRun>[0], options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
       } };
       const unavailableServices = createUnavailablePluginServices();
-      const services = { ...unavailableServices, exec: { ...unavailableServices.exec, run: runHelp } };
+      const services = { ...unavailableServices, exec: { ...unavailableServices.exec, run: runHelp, readEnvironment: () => ({}) } };
       if (!factory.sessions?.executionRunContextV1) throw new Error('Expected Gemini native Session and Run');
       const sessions = factory.sessions;
       const runs = factory.sessions.executionRunContextV1;
@@ -2926,13 +3713,19 @@ describe('createPublicAcpSession', () => {
         if (opened.session) {
           await opened.session.send({ inputIds: ['gemini-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'gemini-turn' } });
         }
-        await waitForCondition(() => events.some(event => event.kind === 'input-rejected' || event.kind === 'run-failed'),
+        await waitForCondition(() => events.some(event => event.kind === 'input-rejected' || event.kind === 'turn-failed' || event.kind === 'run-failed'),
           { timeoutMs: 5000, intervalMs: 10, label: 'Gemini native numeric failure' });
-        const failure = events.find(event => event.kind === 'input-rejected' || event.kind === 'run-failed');
+        const failure = events.find(event => event.kind === 'input-rejected' || event.kind === 'turn-failed' || event.kind === 'run-failed');
         if (!failure || !('diagnostic' in failure) || !failure.diagnostic) throw new Error('Expected native failed diagnostic');
-        expect(failure.diagnostic).toMatchObject({ code: 'acp_input_rejected_before_effect', details: { requestErrorCode } });
+        expect(failure.diagnostic).toMatchObject({ code: 'acp_turn_failed', details: { requestErrorCode } });
+        expect(failure.diagnostic.details).toMatchObject({ failureCause: {
+          phase: 'turn', providerErrorCode: requestErrorCode,
+        } });
         expect(readFileSync(promptCountPath, 'utf8')).toBe('1');
-        expect(events.some(event => event.kind === 'input-accepted' || event.kind === 'run-complete')).toBe(false);
+        // Provider failures end a turn; only protocol validation rejects input before effect.
+        expect(events.some(event => event.kind === 'input-accepted')).toBe(scope === 'session');
+        expect(events.some(event => event.kind === 'run-failed')).toBe(scope === 'run');
+        expect(events.some(event => event.kind === 'run-complete')).toBe(false);
         expect(JSON.stringify(failure)).not.toContain('private-provider-token');
         const adapter = createGeminiConnectedServiceRuntimeAuthAdapter();
         const classification = adapter.classifyRuntimeAuthFailure({ target: { agentId: 'gemini' }, error: failure.diagnostic,
@@ -2974,8 +3767,6 @@ describe('createPublicAcpSession', () => {
           timeouts: {
             initMs: 2_000,
             idleMs: 20,
-            toolCallMs: 2_000,
-            investigationToolCallMs: 4_000,
           },
           toolNameInference: {
             patterns: [{ name: 'read', patterns: ['read'], inputFields: ['locations'] }],
@@ -3042,33 +3833,15 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('opens the Antigravity declarative ACP transport with its native MCP servers', async () => {
+  it('opens the Antigravity ACP transport with its native MCP servers', async () => {
     await withTempDir('happier-public-acp-antigravity-mcp-', async (dir) => {
       const fixture = createFixture(dir, 'vb4');
-      const parsedManifest = parsePluginManifest(ANTIGRAVITY_PLUGIN_MANIFEST);
-      if (!parsedManifest.ok) {
-        throw new Error(`Expected the Antigravity plugin manifest fixture to parse: ${JSON.stringify(parsedManifest)}`);
-      }
-      const agent = PluginAgentContributionV2Schema.parse(
-        parsedManifest.manifest.contributes.agents[0],
-      );
-      if (!('runtime' in agent) || agent.runtime.kind !== 'acp') {
-        throw new Error('Expected the Antigravity plugin to declare an ACP runtime');
-      }
-      if (!agent.runtime.definition?.mcp) {
-        throw new Error('Expected the Antigravity ACP runtime to declare an MCP policy');
-      }
-      const runtimeOptions: AgentAcpRuntimeOptions = Object.freeze({
-        transport: agent.runtime.transport,
-        definition: Object.freeze({ mcp: agent.runtime.definition.mcp }),
-      });
-      const release = vi.fn();
-      const resolveManagedDependency = vi.fn(async () => ({
-        command: process.execPath,
-        args: [writePublicComposerAgent(dir)],
-        env: { PUBLIC_ACP_SCENARIO: 'vb4' },
-        release,
-      }));
+      const agent = PluginAgentContributionV2Schema.parse(ANTIGRAVITY_PLUGIN_MANIFEST.contributes.agents?.[0]);
+      const runtimeOptions = resolveAntigravityLaunch({}).options;
+      const resolveSystemTool: PublicAcpComposerDependencies['systemTools']['resolve'] = async request => {
+        const fixtureGrant = await fixture.resolve();
+        return { ...fixtureGrant, toolId: request.toolId };
+      };
       const events: AgentSessionRuntimeEvent[] = [];
       const session = await createPublicAcpSession({
         kind: 'create',
@@ -3077,9 +3850,9 @@ describe('createPublicAcpSession', () => {
         mcpServers: { happier: { command: 'happier-mcp', args: ['serve'] } },
       }, runtimeOptions, {
         ...fixture.dependencies,
-        pluginId: parsedManifest.manifest.id,
-        agentId: agent.id,
-        managedDependencies: { resolve: resolveManagedDependency },
+        pluginId: ANTIGRAVITY_PLUGIN_MANIFEST.id,
+        agentId: 'antigravity',
+        systemTools: { resolve: resolveSystemTool },
       });
       const subscription = session.watch((event) => { events.push(event); });
 
@@ -3103,16 +3876,10 @@ describe('createPublicAcpSession', () => {
             selectedModel: null,
           }),
         }));
-        expect(resolveManagedDependency).toHaveBeenCalledWith({
-          pluginId: ANTIGRAVITY_PLUGIN_MANIFEST.id,
-          dependencyId: 'agy-acp-server',
-          signal: fixture.dependencies.signal,
-        });
       } finally {
         subscription.dispose();
         await session.dispose();
       }
-      expect(release).toHaveBeenCalledOnce();
     });
   });
 
@@ -3192,6 +3959,31 @@ describe('createPublicAcpSession', () => {
         subscription.dispose();
         await session.dispose();
       }
+    });
+  });
+
+  it.each(['absent', 'declined', 'codec'] as const)('rejects an unlisted model independently of native model mapping (resolver=%s)', async resolver => {
+    await withTempDir('happier-public-acp-declined-model-', async dir => {
+      const fixture = createFixture(dir, 'projected-config-models');
+      const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: null, updatedAtMs: 1 }, options: {} };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'declined-model', cwd: dir, configuration }, {
+        ...fixture.options, definition: { modelConfigOptionId: 'model', mcp: { policy: 'drop' },
+          ...(resolver === 'absent' ? {} : { models: { projectModel: (_raw, normalized) => normalized,
+            resolveModelUpdate: ({ modelId }) => resolver === 'codec' ? { modelId } : null } }) },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(event));
+      try {
+        expect(await session.updateConfiguration!({ ...configuration, model: { value: 'unlisted-model', updatedAtMs: 2 } }))
+          .toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_model_not_available' } });
+        await session.send({ inputIds: ['declined-model'], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId: 'declined-model' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: JSON.stringify({
+          selectedMode: null, selectedModel: null, selectedOptions: {},
+        }) }));
+      } finally { subscription.dispose(); await session.dispose(); }
     });
   });
 
@@ -3313,6 +4105,46 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+
+  it.each([
+    ['current', 'safe-yolo', 'preferred'],
+    ['legacy', 'safe-yolo', 'legacy'],
+    ['both', 'safe-yolo', 'preferred'],
+    ['current', 'read-only', 'ask'],
+    ['unmatched', 'safe-yolo', null],
+  ] as const)('applies advertised permission candidates for %s / %s', async (version, permissionIntent, expectedMode) => {
+    await withTempDir('happier-public-acp-permission-candidates-', async dir => {
+      const fixture = createFixture(dir, `configuration-update-candidates-${version}`);
+      const opening = createPublicAcpSession({
+        kind: 'create', sessionId: 'host-permission-candidates', cwd: dir,
+        configuration: {
+          mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+          permissionIntent: { value: permissionIntent, updatedAtMs: 1 }, options: {},
+        },
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, permissionModeMapping: {
+        default: null, 'read-only': 'ask', 'safe-yolo': ['preferred', 'legacy'],
+      } } }, fixture.dependencies);
+      if (expectedMode === null) {
+        const failure = await opening.then(async session => {
+          await session.dispose();
+          return null;
+        }, (error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'acp_permission_intent_unsupported' });
+        return;
+      }
+      const session = await opening;
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(event));
+      try {
+        await session.send({ inputIds: ['permission-candidates'], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId: 'permission-candidates' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+          text: JSON.stringify({ selectedMode: expectedMode, selectedModel: null, selectedOptions: {} }),
+        }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
 
   it.each(['create', 'resume'] as const)('preserves explicit native mode precedence through %s, permission changes, and clear', async (kind) => {
     await withTempDir('happier-public-acp-mode-precedence-', async (dir) => {
@@ -3564,7 +4396,19 @@ describe('createPublicAcpSession', () => {
             input: { command: 'pwd' },
           },
           allowSessionPersistence: true,
-        }, {
+          nativeChoices: {
+            requirementId: expect.any(String),
+            source: 'acp',
+            choices: [
+              { id: 'allow-once', label: 'Allow once', scope: 'once', decision: 'approved',
+                response: { approved: true, decision: 'approved' } },
+              { id: 'allow-session', label: 'Allow for session', scope: 'localPersistent', decision: 'approved',
+                response: { approved: true, decision: 'approved' } },
+              { id: 'reject-once', label: 'Deny', scope: 'once', decision: 'denied',
+                response: { approved: false, decision: 'denied' } },
+            ],
+          },
+        }, expect.objectContaining({
           signal: expect.any(AbortSignal),
           permissionContext: {
             turnId: 'turn-permission',
@@ -3573,18 +4417,95 @@ describe('createPublicAcpSession', () => {
               admittedPermissionCeiling: 'read-only',
             },
           },
-        });
+        }));
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'message-delta',
           turnId: 'turn-permission',
           text: JSON.stringify({ outcome: { outcome: 'selected', optionId: 'allow-once' } }),
         }));
-        expect(events.filter((event) => (
-          event.kind === 'tool-call' && event.toolCallId === 'tool-call-1'
-        ))).toHaveLength(1);
+        const toolCalls = events.filter((event) => event.kind === 'tool-call');
+        expect(new Set(toolCalls.map((event) => event.toolCallId))).toEqual(new Set(['tool-call-1']));
+        for (const event of toolCalls) {
+          expect(event).toMatchObject({
+            turnId: 'turn-permission',
+            toolName: 'execute',
+            input: expect.objectContaining({ command: 'pwd' }),
+          });
+          expect(event.sequence).toBeLessThan(events.find((candidate) => candidate.kind === 'turn-complete')!.sequence);
+        }
       } finally {
         subscription.dispose();
         await session.dispose();
+      }
+    });
+  });
+
+  it('answers each Kimi plan-review occurrence with its exact native choice', async () => {
+    await withTempDir('happier-public-acp-kimi-plan-review-', async (dir) => {
+      const fixture = createFixture(dir, 'kimi-plan-review');
+      const signal = fixture.dependencies.signal;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const factory = await createKimiAgentRuntime({
+        plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal,
+      });
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      const contextFixture = createAcpSessionRuntimeContextFixture({ agent, pluginId,
+        sessionId: 'host-kimi-plan-review', directory: dir, signal, protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+        } },
+      });
+      try {
+        const session = await factory.sessions!.open({ kind: 'create', sessionId: 'host-kimi-plan-review', cwd: dir }, contextFixture.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        const requirementIds = new Set<string>();
+        try {
+          for (const option of KIMI_PLAN_REVIEW_OPTIONS) {
+            const turnId = `turn-${option.optionId}`;
+            fixture.requestInteraction.mockImplementationOnce(async request => {
+              const requirementId = request.nativeChoices!.requirementId;
+              requirementIds.add(requirementId);
+              const nativeChoice = { requirementId, choiceId: option.optionId };
+              return option.kind === 'allow_once'
+                ? { requestId: turnId, kind: 'approval', status: 'approved', nativeChoice }
+                : { requestId: turnId, kind: 'approval', status: 'declined', nativeChoice };
+            });
+            await expect(session.send({
+              inputIds: [`input-${option.optionId}`],
+              input: { text: 'Review the plan' },
+              delivery: { kind: 'newTurn', turnId },
+              causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            })).resolves.toEqual({ status: 'admitted' });
+            await waitForCondition(() => events.some(event => event.kind === 'turn-complete' && event.turnId === turnId),
+              { timeoutMs: 5_000, intervalMs: 10, label: `Kimi plan choice ${option.optionId}` });
+            expect(fixture.requestInteraction).toHaveBeenLastCalledWith(expect.objectContaining({
+              subject: { kind: 'tool', name: 'ExitPlanMode', input: { plan: KIMI_PLAN_REVIEW_BODY } },
+              allowSessionPersistence: false,
+              nativeChoices: { source: 'acp', requirementId: expect.any(String), choices: KIMI_PLAN_REVIEW_OPTIONS.map(choice => ({
+                id: choice.optionId, label: choice.name, scope: 'once',
+                decision: choice.kind === 'allow_once' ? 'approved' : 'denied',
+                response: { approved: choice.kind === 'allow_once', decision: choice.kind === 'allow_once' ? 'approved' : 'denied' },
+              })) },
+            }), expect.objectContaining({ permissionContext: expect.objectContaining({ turnId }) }));
+            expect(events).toContainEqual(expect.objectContaining({
+              kind: 'tool-call', turnId, toolName: 'ExitPlanMode',
+              input: expect.objectContaining({ plan: KIMI_PLAN_REVIEW_BODY }),
+            }));
+            expect(events).toContainEqual(expect.objectContaining({
+              kind: 'message-delta', turnId,
+              text: JSON.stringify({ outcome: { outcome: 'selected', optionId: option.optionId }, planReviewCancelled: false }),
+            }));
+          }
+          expect(requirementIds.size).toBe(KIMI_PLAN_REVIEW_OPTIONS.length);
+        } finally {
+          subscription.dispose();
+          await session.dispose();
+        }
+      } finally {
+        await contextFixture.dispose();
       }
     });
   });
@@ -3658,7 +4579,7 @@ describe('createPublicAcpSession', () => {
         })).resolves.toEqual({ status: 'admitted' });
         await collectUntil(events, 'turn-complete');
 
-        expect(events.map((event) => event.kind)).toEqual([
+        expect(events.map(event => event.kind)).toEqual([
           'provider-session-id',
           'input-accepted',
           'turn-start',
@@ -3691,9 +4612,9 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it.each(['prompt-rejected-before-effect', 'prompt-connection-rejected', 'prompt-long-rejected'])('maps a request-scoped prompt rejection before provider effect to input-rejected (%s)', async scenario => {
+  it('maps protocol validation rejection before provider effect to input-rejected', async () => {
     await withTempDir('happier-public-acp-prompt-rejected-', async (dir) => {
-      const fixture = createFixture(dir, scenario);
+      const fixture = createFixture(dir, 'prompt-rejected-before-effect');
       const session = await createPublicAcpSession({
         kind: 'create',
         sessionId: 'host-prompt-rejected',
@@ -3715,8 +4636,7 @@ describe('createPublicAcpSession', () => {
           retryable: true,
           diagnostic: expect.objectContaining({
             code: 'acp_input_rejected_before_effect',
-            message: scenario !== 'prompt-rejected-before-effect'
-              ? expect.stringContaining('Cannot connect to API') : 'prompt rejected before effect',
+            message: 'prompt rejected before effect',
           }),
         }));
         expect(events.some((event) => event.kind === 'input-accepted')).toBe(false);
@@ -3731,9 +4651,8 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toMatchObject([{ body: { type: 'message', message: expect.stringContaining(
-          scenario !== 'prompt-rejected-before-effect' ? 'Cannot connect to API' : 'prompt rejected before effect') },
-          meta: { runtimeIssueCode: 'acp_input_rejected_before_effect', runtimeIssueRequestErrorCode: scenario !== 'prompt-rejected-before-effect' ? -32603 : -32602 } }]);
+        expect(history).toMatchObject([{ body: { type: 'message', message: expect.stringContaining('prompt rejected before effect') },
+          meta: { runtimeIssueCode: 'acp_input_rejected_before_effect', runtimeIssueRequestErrorCode: -32602 } }]);
         expect(history.some(row => row.body.type === 'turn_failed')).toBe(false);
       } finally {
         subscription.dispose();
@@ -3741,6 +4660,49 @@ describe('createPublicAcpSession', () => {
       }
     });
   });
+
+  it.each(['opencode-quota-error', 'opencode-generation-error', 'prompt-connection-rejected', 'prompt-long-rejected'])(
+    'settles a terminal prompt-processing error without output as a failed turn (%s)', async scenario => {
+      await withTempDir('happier-public-acp-provider-error-', async dir => {
+        const fixture = createFixture(dir, scenario);
+        const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-provider-error', cwd: dir },
+          fixture.options, fixture.dependencies);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => { events.push(event); });
+        try {
+          await session.send({ inputIds: ['provider-error-input'], input: { text: 'hello' },
+            delivery: { kind: 'newTurn', turnId: 'provider-error-turn' } });
+          await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'input-rejected'),
+            { timeoutMs: 5000, intervalMs: 10, label: 'terminal prompt error' });
+          expect(events.map(event => event.kind)).toEqual([
+            'provider-session-id', 'input-accepted', 'turn-start', 'turn-failed',
+          ]);
+          const failure = events.find(event => event.kind === 'turn-failed');
+          if (!failure || failure.kind !== 'turn-failed') throw new Error('Expected a failed provider turn');
+          expect(failure.diagnostic).toMatchObject({ code: 'acp_turn_failed', details: { requestErrorCode: -32603 } });
+          const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure.diagnostic });
+          if (scenario === 'opencode-quota-error') {
+            expect(issue).toMatchObject({ source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit' } });
+          } else if (scenario === 'opencode-generation-error') {
+            expect(failure.diagnostic.message).toContain('Cannot connect to API: Unable to connect. Is the computer able to access the url?');
+            expect(issue.source).not.toBe('usage_limit');
+          }
+          const invariant = createAgentSessionTurnInvariant({ sessionId: 'host-provider-error' });
+          expect(events.map(event => invariant.observe(event).status)).toEqual(events.map(() => 'accepted'));
+          const history: ACPMessageData[] = [];
+          const project = createRuntimeFailureTranscriptProjector({ provider: 'test-agent', providerName: 'Test Agent', session: {
+            sessionId: 'host-provider-error', enqueueAgentMessageCommitted: async (_provider, body) => {
+              history.push(body);
+              return { persisted: true, delivered: false };
+            },
+          } });
+          for (const event of events) await project(event);
+          expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'turn_failed' })]));
+          expect(JSON.stringify({ events, history })).not.toMatch(/private-api-token|private-error-data/u);
+        } finally { subscription.dispose(); await session.dispose(); }
+      });
+    },
+  );
 
   it('settles consumed input before publishing a failed turn after provider output', async () => {
     await withTempDir('happier-public-acp-prompt-ambiguous-', async (dir) => {
@@ -3760,7 +4722,7 @@ describe('createPublicAcpSession', () => {
         })).resolves.toEqual({ status: 'admitted' });
         await collectUntil(events, 'turn-failed');
 
-        expect(events.map((event) => event.kind)).toEqual([
+        expect(events.map(event => event.kind)).toEqual([
           'provider-session-id',
           'input-accepted',
           'turn-start',
@@ -3850,6 +4812,41 @@ describe('createPublicAcpSession', () => {
         expect(events.some((event) => event.kind === 'input-accepted' || event.kind.startsWith('turn-'))).toBe(false);
         const invariant = createAgentSessionTurnInvariant({ sessionId: 'host-effect-unobserved' });
         expect(events.map((event) => invariant.observe(event).status)).toEqual(events.map(() => 'accepted'));
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it('fails an admitted ACP turn before ending after a malformed publication', async () => {
+    await withTempDir('happier-public-acp-malformed-publication-', async dir => {
+      const fixture = createFixture(dir, 'malformed-publication');
+      const sessionId = 'host-malformed-publication';
+      const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd: dir }, fixture.options, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const invariant = createAgentSessionTurnInvariant({ sessionId });
+      const observations: string[] = [];
+      const subscription = session.watch(event => {
+        events.push(event);
+        observations.push(invariant.observe(event).status);
+      });
+      try {
+        await session.send({ inputIds: ['malformed-input'], input: { text: 'begin' },
+          delivery: { kind: 'newTurn', turnId: 'malformed-turn' } });
+        await collectUntil(events, 'message-delta');
+        await session.requestExtension('acme/malformed_publication', { sessionId: 'provider-created' });
+        await collectUntil(events, 'runtime-ended');
+        expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'runtime-ended')).toMatchObject([
+          { kind: 'turn-failed', turnId: 'malformed-turn', diagnostic: { code: 'agent_runtime_event_invalid' } },
+          { kind: 'runtime-ended', cause: 'protocolError', diagnostic: { code: 'agent_runtime_event_invalid' } },
+        ]);
+        expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'accepted output' }]);
+        expect(observations.every(status => status === 'accepted')).toBe(true);
+        await expect(session.send({ inputIds: ['after-failure'], input: { text: 'must not reach ACP' },
+          delivery: { kind: 'newTurn', turnId: 'after-failure' } })).resolves.toMatchObject({
+          status: 'unavailable', retryable: false, diagnostic: { code: 'agent_runtime_event_invalid' },
+        });
       } finally {
         subscription.dispose();
         await session.dispose();
@@ -4005,7 +5002,7 @@ describe('createPublicAcpSession', () => {
         expect(hangingFixture.requestInteraction).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'approval',
           allowSessionPersistence: true,
-        }), {
+        }), expect.objectContaining({
           signal: expect.any(AbortSignal),
           permissionContext: {
             turnId: 'turn-primary',
@@ -4014,7 +5011,7 @@ describe('createPublicAcpSession', () => {
               admittedPermissionCeiling: 'read-only',
             },
           },
-        });
+        }));
         await waitForCondition(
           () => hangingEvents.some((event) => event.kind === 'turn-start'),
           { timeoutMs: 5_000, intervalMs: 10, label: 'public ACP primary turn start after steer evidence' },
@@ -4080,6 +5077,78 @@ describe('createPublicAcpSession', () => {
         subscription.dispose();
         await session.dispose();
       }
+    });
+  });
+
+  it.each(['absorbed', 'dropped', 'unavailable'] as const)('honors declared steering capability and %s custody without echoing another user entry', async (outcome) => {
+    await withTempDir('happier-public-acp-declared-steer-', async (dir) => {
+      const fixture = createFixture(dir, `declared-steer-${outcome}`);
+      const steer = {
+        method: 'session/prompt',
+        buildParams: ({ providerSessionId, content }: { providerSessionId: string; content: readonly JsonValue[] }) => ({
+          sessionId: providerSessionId, prompt: [...content], _meta: { acme: { steer: true } },
+        }),
+        isSupported: (capabilities: JsonValue) => {
+          const caps = capabilities as { _meta?: { acme?: { steering?: boolean } } };
+          return caps._meta?.acme?.steering === true;
+        },
+        isAccepted: (response: JsonValue) => (response as { _meta?: { acme?: { steering?: string } } })._meta?.acme?.steering === 'absorbed',
+        isRejected: (response: JsonValue) => (response as { _meta?: { acme?: { steering?: string } } })._meta?.acme?.steering === 'dropped',
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-declared-steer', cwd: dir }, {
+        ...fixture.options, definition: { mcp: { policy: 'pass_through' }, delivery: { steer } },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
+        await waitForCondition(() => events.some(event => event.kind === 'message-delta' && event.text === 'primary active'),
+          { timeoutMs: 5_000, intervalMs: 10, label: 'declared steer primary turn active' });
+        const result = await session.send({ inputIds: ['steer'], input: { text: 'Instead reply steered.' }, delivery: { kind: 'steer', turnId: 'turn-primary' } });
+        if (outcome === 'unavailable') {
+          expect(result).toMatchObject({ status: 'unsupported', retryable: false });
+          expect(events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('steer'))).toBe(false);
+        } else {
+          expect(result.status).toBe('admitted');
+          await collectUntil(events, 'turn-complete');
+          if (outcome === 'absorbed') {
+            await waitForCondition(() => events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('steer')),
+              { timeoutMs: 5_000, intervalMs: 10, label: 'declared steer input accepted' });
+            expect(events.filter(event => event.kind === 'input-accepted' && event.inputIds.includes('steer'))).toHaveLength(1);
+            expect(events.filter(event => event.kind === 'message-delta' && event.text === 'steered')).toHaveLength(1);
+          } else {
+            await session.drainPendingPublications();
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['steer'], retryable: true }));
+            expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(false);
+          }
+          expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(1);
+          expect(events.filter(event => event.kind === 'message-delta' && event.text === 'Instead reply steered.')).toHaveLength(0);
+        }
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it('preserves active input permission authority when steer projection refuses before write', async () => {
+    await withTempDir('happier-public-acp-unrepresentable-steer-', async dir => {
+      const fixture = createFixture(dir, 'permission-after-steer');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-steer', cwd: dir }, {
+        ...fixture.options, definition: { mcp: { policy: 'drop' }, delivery: { steer: {
+          method: 'acme/unsupported-steer', buildParams: () => null, isAccepted: () => false,
+        } } },
+      }, fixture.dependencies);
+      try {
+        await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
+        await expect(session.send({ inputIds: ['unrepresentable'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } })).resolves.toMatchObject({ status: 'unsupported' });
+        await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
+        expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
+          turnId: 'turn-primary', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+        } }));
+      } finally { await session.dispose(); }
     });
   });
 
@@ -4313,12 +5382,19 @@ describe('createPublicAcpSession', () => {
       expect(requestExtension.mock.calls.map(([method]) => method)).toEqual(methods);
     });
 
+    it('uses the complete declared history-method list until a method succeeds', async () => {
+      const declaredMethods = Array.from({ length: 9 }, (_, index) => `x.test/fork-${index}`);
+      const requestExtension = vi.fn(async (method: string) => {
+        if (method !== declaredMethods.at(-1)) throw RequestError.methodNotFound(method);
+        return { newSessionId: 'provider-history-forked' };
+      });
+      await expect(requestAcpHistoryExtension({ methods: declaredMethods, params, requestExtension }))
+        .resolves.toEqual({ newSessionId: 'provider-history-forked' });
+      expect(requestExtension.mock.calls.map(([method]) => method)).toEqual(declaredMethods);
+    });
+
     it.each([
       { label: 'empty', methods: [] },
-      {
-        label: 'oversized',
-        methods: Array.from({ length: 9 }, (_, index) => `x.test/fork-${index}`),
-      },
       {
         label: 'malformed',
         methods: ['x.ai/session/fork', 'not-namespaced'],
@@ -4739,6 +5815,53 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it.each([false, true])('settles an unknown prompt stop reason through the declared projector when available (%s)', async (withProjector) => {
+    await withTempDir('happier-public-acp-unknown-stop-', async (dir) => {
+      const fixture = createFixture(dir, 'unknown-stop-reason');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'unknown-stop', cwd: dir },
+        {
+          ...fixture.options,
+          definition: {
+            mcp: { policy: 'drop' },
+            usage: {
+              projectPromptUsage({ usage }) {
+                if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+                return { ...usage, totalTokens: 24 };
+              },
+            },
+            ...(withProjector ? { sessionUpdates: {
+              project: () => null,
+              projectStopReason: (stopReason: string) => stopReason === 'future_stop' ? 'max_tokens' as const : null,
+            } } : {}),
+          },
+        }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['unknown-input'], input: { text: 'continue' },
+          delivery: { kind: 'newTurn', turnId: 'unknown-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-complete'
+          || event.kind === 'turn-failed' || event.kind === 'turn-cancelled'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'unknown stop terminal' });
+        expect(events.filter(event => event.kind === 'turn-complete'
+          || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toEqual([
+          expect.objectContaining(withProjector
+            ? { kind: 'turn-complete', turnId: 'unknown-turn' }
+            : { kind: 'turn-cancelled', turnId: 'unknown-turn', cause: 'unknown', diagnostic: {
+              code: 'acp_unknown_stop_reason', severity: 'warning', details: { stopReason: 'future_stop' },
+            } }),
+        ]);
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'usage-observed', source: 'acp-prompt-usage',
+          tokens: { total: 24, input: 17, output: 7, cacheRead: 5, cacheWrite: 2, reasoning: 3 },
+        }));
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
   it('maps official refusal to turn-failed and cancellation to one turn-cancelled terminal', async () => {
     await withTempDir('happier-public-acp-terminals-', async (dir) => {
       const refusedFixture = createFixture(dir, 'refused');
@@ -4901,12 +6024,12 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-pre-ack-cancel' },
         });
         await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(events.map((event) => event.kind)).toEqual(['provider-session-id']);
+        expect(events.map(event => event.kind)).toEqual(['provider-session-id']);
         await expect(session.cancel?.({ turnId: 'turn-pre-ack-cancel', reason: 'user' }))
           .resolves.toEqual({ status: 'requested', turnId: 'turn-pre-ack-cancel' });
         await expect(sending).resolves.toEqual({ status: 'admitted' });
         await collectUntil(events, 'turn-cancelled');
-        expect(events.map((event) => event.kind)).toEqual([
+        expect(events.map(event => event.kind)).toEqual([
           'provider-session-id',
           'input-accepted',
           'turn-start',
@@ -5252,7 +6375,26 @@ describe('createPublicAcpSession', () => {
         await collectUntil(events, 'turn-complete');
 
         expect(evidenceResults).toEqual([true]);
-        expect(events.map((event) => event.kind)).toEqual([
+        // Accumulator refinements retain the same durable tool identity.
+        const seenToolCalls = new Set<string>();
+        const lifecycleEvents = events.filter((event) => {
+          if (event.kind !== 'tool-call') return true;
+          const identity = `${event.turnId}:${event.toolCallId}`;
+          if (seenToolCalls.has(identity)) return false;
+          seenToolCalls.add(identity);
+          return true;
+        });
+        const toolCalls = events.filter((event) => event.kind === 'tool-call');
+        expect(new Set(toolCalls.map((event) => event.toolCallId))).toEqual(new Set(['pre-response-tool']));
+        for (const event of toolCalls) {
+          expect(event).toMatchObject({
+            turnId: 'turn-pre-response-turn',
+            toolName: 'read',
+            input: expect.objectContaining({ path: '/workspace/README.md' }),
+          });
+          expect(event.sequence).toBeLessThan(events.find((candidate) => candidate.kind === 'tool-result')!.sequence);
+        }
+        expect(lifecycleEvents.map(event => event.kind)).toEqual([
           'provider-session-id',
           'input-accepted',
           'turn-start',
@@ -5457,6 +6599,7 @@ describe('createPublicAcpSession', () => {
       const session = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-media', cwd: dir,
       }, fixture.options, fixture.dependencies);
+      expect(session.runtimeCapabilities).toMatchObject({ backend: { session: { media: { acceptsImageInput: { supported: true } } } } });
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
@@ -5526,6 +6669,7 @@ describe('createPublicAcpSession', () => {
       const unsupported = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-media-unsupported', cwd: dir,
       }, unsupportedFixture.options, unsupportedFixture.dependencies);
+      expect(unsupported.runtimeCapabilities).toMatchObject({ backend: { session: { media: { acceptsImageInput: { supported: false } } } } });
       try {
         await expect(unsupported.send({
           inputIds: ['input-media-unsupported'],
@@ -5773,7 +6917,7 @@ describe('createPublicAcpSession', () => {
           transport: {
             kind: 'webSocket',
             url: `ws://127.0.0.1:${address.port}/acp`,
-            timeouts: { initializeMs: 2_000, idleMs: 20, toolCallMs: 2_000 },
+            timeouts: { initializeMs: 2_000, idleMs: 20 },
           },
           definition: createHistoryDefinition(),
         }, fixture.dependencies);
@@ -5861,7 +7005,7 @@ describe('createPublicAcpSession', () => {
           transport: {
             kind: 'webSocket',
             url: `ws://127.0.0.1:${address.port}/acp`,
-            timeouts: { initializeMs: 2_000, idleMs: 20, toolCallMs: 2_000 },
+            timeouts: { initializeMs: 2_000, idleMs: 20 },
           },
         }, fixture.dependencies);
         const events: AgentSessionRuntimeEvent[] = [];
@@ -5938,7 +7082,7 @@ describe('createPublicAcpSession', () => {
             kind: 'tcp',
             host: '127.0.0.1',
             port: address.port,
-            timeouts: { initializeMs: 2_000, idleMs: 20, toolCallMs: 2_000 },
+            timeouts: { initializeMs: 2_000, idleMs: 20 },
           },
         }, fixture.dependencies);
         const events: AgentSessionRuntimeEvent[] = [];

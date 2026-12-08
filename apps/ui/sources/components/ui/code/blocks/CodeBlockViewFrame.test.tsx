@@ -1,8 +1,10 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createDeferred, findAllHostTestInstances, installBrowserClipboardBoundary, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { installCodeBlockCommonModuleMocks } from './codeBlockTestHelpers';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
+import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/protocol/account/settings/themeColor';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,8 +61,69 @@ function copyPlacementStyle(tree: renderer.ReactTestRenderer): Record<string, un
 }
 
 describe('CodeBlockViewFrame', () => {
+    it('keeps every built-in syntax color at WCAG AA contrast on the code block fill', async () => {
+        mockPlatform('ios');
+        const { lightTheme, darkTheme } = await import('@/theme');
+        const { resolveCodeBlockFramePaint } = await import('./codeBlockPaint');
+
+        for (const [mode, theme] of Object.entries({ light: lightTheme, dark: darkTheme })) {
+            const fill = parseThemeColorValue(resolveCodeBlockFramePaint(theme).background.color)!;
+            const base = parseThemeColorValue(theme.colors.surface.base)!;
+            const background = compositeThemeColor(fill, base.rgb);
+
+            for (const [token, color] of Object.entries(theme.colors.syntax)) {
+                const foreground = compositeThemeColor(parseThemeColorValue(color)!, background);
+                expect.soft(themeContrastRatio(foreground, background), `${mode} syntax.${token}`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
+    });
+
+    it('keeps frame provenance paired with the actual inner material calculation', async () => {
+        mockPlatform('web');
+        const { lightTheme } = await import('@/theme');
+        const { resolveCodeBlockFramePaint } = await import('./codeBlockPaint');
+        const { glassContentFill } = await import('../../glass/glassSurfacePaint');
+        const paint = resolveCodeBlockFramePaint(lightTheme);
+        expect(paint.background.color).toBe(glassContentFill(lightTheme.colors.surface.inset, lightTheme.colors));
+        expect(paint.background.source).toEqual({ kind: 'derived', from: ['surface.inset', 'surface.selected'] });
+        expect(paint.border.source).toEqual({ kind: 'token', ref: 'border.default' });
+    });
     beforeEach(() => {
         vi.resetModules();
+        vi.doMock('react-native-unistyles', async () => {
+            const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+            return createUnistylesMock();
+        });
+        installBrowserClipboardBoundary(async text => {
+            if (!await setStringAsyncSpy(text)) throw new DOMException('', 'NotAllowedError');
+        });
+    });
+
+    it.each([true, false])('emits code surface parts and applies prepared native styles with wrap=%s', async (wrap) => {
+        mockPlatform('ios');
+        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+        const { prepareThemeCss } = await import('@/theme/css/prepareThemeCss');
+        const surfaces = prepareThemeCss([
+                '[data-surface="code-block"] { border-radius: 31px; }',
+                '[data-surface="code-block"][data-part="header"] { padding-top: 17px; }',
+                '[data-surface="code-block"][data-part="body"] { padding-bottom: 23px; }',
+            ].join('\n')).light;
+        vi.doMock('react-native-unistyles', () => createUnistylesMock({ theme: { surfaces } }));
+        const { CodeBlockViewFrame } = await import('./CodeBlockViewFrame');
+        const screen = await renderScreen(<CodeBlockViewFrame code="const ready = true;" language="ts" wrap={wrap}>
+            <React.Fragment>code</React.Fragment>
+        </CodeBlockViewFrame>);
+        const parts = findAllHostTestInstances(screen.tree.root, node => node.props.dataSet?.surface === 'code-block');
+        expect(parts.map(node => node.props.dataSet.part).sort()).toEqual(['body', 'header', 'root']);
+        for (const node of parts) expect(node.props.dataSet.state).toBe('default');
+        const partStyle = (part: string) => flattenViewStyle(parts.find(node => node.props.dataSet.part === part)?.props.style);
+        expect(partStyle('root')).toMatchObject({
+            borderTopLeftRadius: 31, borderTopRightRadius: 31,
+            borderBottomLeftRadius: 31, borderBottomRightRadius: 31,
+        });
+        expect(partStyle('header').paddingTop).toBe(17);
+        expect(partStyle('body').paddingBottom).toBe(23);
+        await screen.unmount();
     });
 
     it('uses the platform ScrollView on Android so horizontal code drags share native nested scrolling with the transcript list', async () => {
@@ -291,7 +354,6 @@ describe('CodeBlockViewFrame', () => {
         mockPlatform(platform);
         const { CodeBlockViewFrame, CODE_BLOCK_OVERLAY_COPY_INSET } = await import('./CodeBlockViewFrame');
         const { COPY_ICON_BUTTON_SIZE } = await import('@/components/ui/copy/CopyIconButton');
-        const { resolveMinimumInteractiveTargetSize } = await import('@/components/ui/interactiveTargetSize');
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform, colorScheme: 'light' }}>
@@ -319,7 +381,7 @@ describe('CodeBlockViewFrame', () => {
         const placement = copyPlacementStyle(screen.tree);
         // The finger's target is reached by hit slop, bounded by the padding the block gives the button.
         const slop = button.props.hitSlop as Readonly<{ top: number; bottom: number; left: number; right: number }>;
-        const floor = resolveMinimumInteractiveTargetSize(platform);
+        const floor = resolveHappierMinimumInteractiveTargetSize(platform);
         expect(slop.top).toBeLessThanOrEqual(Number(placement.top));
         expect(slop.right).toBeLessThanOrEqual(Number(placement.right));
         expect(slop.left).toBe(0);

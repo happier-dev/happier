@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ExternalSessionsSource } from '@happier-dev/protocol';
+import type { ExternalSessionsSource, JsonValue } from '@happier-dev/protocol';
 
 import type { ExternalSessionCandidatesPage } from '@/session/external/providerOps';
 import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
@@ -17,10 +17,7 @@ import { waitForProcessExit } from '@/testkit/process/spawn';
 import { createCodexNativeAppServerClient } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
 import { readCodexNativeTransportStartupFailure } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/sharedServer';
 
-import {
-    executeExternalSessionCandidateQuery,
-    hydrateExternalSessionCandidateThroughAgentSource,
-} from './candidateQuery';
+import { executeExternalSessionCandidateQuery } from './candidateQuery';
 
 type CodexListing = (params: Record<string, unknown>) => Promise<ExternalSessionCandidatesPage>;
 
@@ -72,8 +69,7 @@ describe('Codex candidate index head', () => {
         const socketPath = join(root, 'native.sock');
         const server = createServer(socket => socket.destroy());
         await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
-        const exec = createStablePluginExecService({
-            allowedExecutables: [], signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        const exec = createStablePluginExecService({ signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             resolvePath: async () => root,
             resolveExecutable: async () => { throw new Error('Socket connection must not launch a process'); },
             systemTools: { async resolve(request) {
@@ -104,15 +100,14 @@ describe('Codex candidate index head', () => {
         const pidPath = join(root, 'proxy.pid');
         let entered!: () => void;
         const initializeSeen = new Promise<void>(resolve => { entered = resolve; });
-        const server = await createCodexControlSocketFixture(socketPath, request => {
+        const server = await createCodexControlSocketFixture(socketPath, (request): JsonValue | undefined => {
             if (request.method === 'initialize') entered();
             return undefined;
         });
         nativeServers.push(server);
         const controller = new AbortController();
         const script = `require('node:fs').writeFileSync(${JSON.stringify(pidPath)},String(process.pid));\n${CODEX_RAW_PROXY_FIXTURE_SCRIPT}`;
-        const exec = createStablePluginExecService({
-            allowedExecutables: [], signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        const exec = createStablePluginExecService({ signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             resolvePath: async () => root,
             resolveExecutable: async () => { throw new Error('Expected retained native CLI grant'); },
             systemTools: { async resolve(request) {
@@ -148,15 +143,14 @@ describe('Codex candidate index head', () => {
         roots.push(root);
         const socketPath = join(root, 'exact-native.sock');
         const maxFrameBytes = 1024;
-        const server = await createCodexControlSocketFixture(socketPath, request => {
+        const server = await createCodexControlSocketFixture(socketPath, (request): JsonValue | undefined => {
             if (request.method === 'initialize') return {};
             if (request.method === 'thread/resume') return { thread: { id: 'native-thread', oversized: 'λ😀'.repeat(maxFrameBytes) } };
             if (request.method === 'thread/read') return { thread: { id: 'native-thread', name: 'λ😀 Native title' } };
             return undefined;
         });
         nativeServers.push(server);
-        const exec = createStablePluginExecService({
-            allowedExecutables: [], allowedEnvKeys: ['CODEX_HOME'], environment: { CODEX_HOME: root },
+        const exec = createStablePluginExecService({ environment: { CODEX_HOME: root },
             signal: new AbortController().signal, isOccurrenceCurrent: () => true, resolvePath: async () => root,
             resolveExecutable: async () => { throw new Error('Expected retained native CLI grant'); },
             systemTools: { async resolve(request) {
@@ -198,7 +192,7 @@ describe('Codex candidate index head', () => {
         const socketPath = join(codexHome, 'app-server-control', 'app-server-control.sock');
         let prefix = 'Native';
         let nativeFailure = false;
-        const server = await createCodexControlSocketFixture(socketPath, message => {
+        const server = await createCodexControlSocketFixture(socketPath, (message): JsonValue | undefined => {
             if (message.method === 'initialize') return {};
             if (message.method === 'thread/read') {
                 if (nativeFailure) throw new Error('native unavailable');
@@ -214,8 +208,7 @@ describe('Codex candidate index head', () => {
         // private WebSocket framing, native client and page projection stay real.
         let resolutions = 0;
         const proxyArgs = ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath];
-        const exec = createStablePluginExecService({
-            allowedExecutables: [], allowedEnvKeys: ['CODEX_HOME'], environment: { CODEX_HOME: codexHome },
+        const exec = createStablePluginExecService({ environment: { CODEX_HOME: codexHome },
             signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             resolvePath: async () => root,
             resolveExecutable: async () => { throw new Error('Expected retained native CLI grant'); },
@@ -236,12 +229,10 @@ describe('Codex candidate index head', () => {
         const surface = createAgentExternalSessionsExecutionSurface(bounded);
         const query = () => executeExternalSessionCandidateQuery({ activeServerDir: join(root, 'server'),
             agentIdentity: { pluginId: 'codex', localId: 'codex' }, agentSourceCustody: custody, source, limit: 2,
-            listCandidates: async request => surface.listCandidates({ source, ...request }),
+            listCandidates: async request => surface.listCandidates!({ source, ...request }),
             hydrateCandidates: async candidates => surface.hydrateCandidates!({ source, candidates }),
         });
         let page = await query();
-        for (let attempt = 0; attempt < 40 && page.preparation; attempt += 1) page = await query();
-        expect(page.preparation).toBeUndefined();
         expect(page.candidates.map(candidate => candidate.title).sort()).toEqual(ids.map(id => `Native ${id}`).sort());
         const before = resolutions;
         const requestsBefore = server.requests.length;
@@ -295,14 +286,6 @@ describe('Codex candidate index head', () => {
         const { listCodexSessionCandidates } = await import(
             `${codexExternalDir}/candidateSource.js`
         ) as { listCodexSessionCandidates: CodexListing };
-        const { resolveCodexExternalSessionLinkIdentity } = await import(
-            `${codexExternalDir}/identity.js`
-        ) as {
-            resolveCodexExternalSessionLinkIdentity: (
-                params: Record<string, unknown>,
-            ) => Readonly<{ remoteSessionId: string }>;
-        };
-
         const codexSource = { kind: 'codexHome', home: 'user', homePath: codexHome } as const;
         const source = codexSource as unknown as ExternalSessionsSource;
         const env = { ...process.env, CODEX_HOME: codexHome } as NodeJS.ProcessEnv;
@@ -319,47 +302,21 @@ describe('Codex candidate index head', () => {
             signal: new AbortController().signal,
             deadlineAtMs: Date.now() + 60_000,
         });
-        const providerOps = {
-            listCandidates: async (params: Readonly<{
-                cursor?: string;
-                limit: number;
-                searchTerm?: string;
-                searchMode?: 'fast' | 'full';
-            }>) => await listCandidates(params),
-            resolveLinkIdentity: async (params: Readonly<{ remoteSessionId: string }>) => {
-                const identity = resolveCodexExternalSessionLinkIdentity({
-                    source: codexSource,
-                    remoteSessionId: params.remoteSessionId,
-                });
-                return { remoteSessionId: identity.remoteSessionId, source };
-            },
-        };
+        // Each Browse page is served straight from the Agent, which reads heads
+        // (titles) for the rows it shows; there is no index build to wait for.
+        const page = await executeExternalSessionCandidateQuery({
+            activeServerDir,
+            agentSourceCustody: { kind: 'development', registeredRootId: 'fixture-source-root' },
+            agentIdentity: {
+                pluginId: 'codex',
+                contributionId: 'codex',
+                pluginOccurrenceId: 'codex-index-head-1',
+            } as never,
+            source,
+            limit: 50,
+            listCandidates,
+        });
 
-        let page: ExternalSessionCandidatesPage | null = null;
-        for (let attempt = 0; attempt < 40; attempt += 1) {
-            page = await executeExternalSessionCandidateQuery({
-                activeServerDir,
-                agentSourceCustody: { kind: 'development', registeredRootId: 'fixture-source-root' },
-                agentIdentity: {
-                    pluginId: 'codex',
-                    contributionId: 'codex',
-                    pluginOccurrenceId: 'codex-index-head-1',
-                } as never,
-                source,
-                limit: 50,
-                listCandidates,
-                hydrateCandidate: async (candidate) => (
-                    await hydrateExternalSessionCandidateThroughAgentSource({
-                        source,
-                        candidate,
-                        providerOps: providerOps as never,
-                    })
-                ),
-            });
-            if (!page.preparation) break;
-        }
-
-        expect(page?.preparation).toBeUndefined();
         expect(page?.candidates.map((candidate) => candidate.remoteSessionId).sort())
             .toEqual([...remoteSessionIds].sort());
         expect(page?.candidates.map((candidate) => candidate.title).sort())

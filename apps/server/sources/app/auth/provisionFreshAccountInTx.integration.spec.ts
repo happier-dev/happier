@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// The GitHub endpoints and avatar host are faked through the global fetch stub below.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { normalizeVerifiedEmail } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -19,7 +22,6 @@ describe('fresh Account verified mailbox admission', () => {
     }, 120_000);
     afterEach(async () => {
         vi.unstubAllGlobals();
-        await db.releasedUsername.deleteMany();
         await db.uploadedFile.deleteMany();
         await db.account.deleteMany();
     });
@@ -74,21 +76,6 @@ describe('fresh Account verified mailbox admission', () => {
         await inTx(identityConnection.connectInTx, { isolationLevel: 'Serializable' });
         expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).username).toBeNull();
         expect(await db.accountIdentity.count({ where: { accountId: account.id } })).toBe(1);
-    });
-
-    it('does not claim a released hold from a fresh provider presentation', async () => {
-        await db.releasedUsername.create({ data: { username: 'held-name', expiresAt: new Date(Date.now() + 86_400_000) } });
-        const accountId = randomUUID();
-        const identityConnection = await prepareIdentityLink({
-            accountId, provider: 'github', providerUserId: 'held-fill', providerLogin: 'held-name',
-            profile: { login: 'held-name' }, presentation: { username: 'held-name' },
-        });
-        const account = await inTx(tx => provisionFreshAccountInTx(tx, {
-            insertSemantics: { kind: 'must_create', accountId }, publicKey: null, encryptionMode: 'plain',
-            usernameChange: { kind: 'identity_fill', suggestion: 'held-name' }, identityConnection,
-        }), { isolationLevel: 'Serializable' });
-        expect(account.username).toBeNull();
-        expect(await db.accountIdentity.count({ where: { accountId } })).toBe(1);
     });
 
     it('preserves a prepared provider avatar when its Account does not exist until admission', async () => {

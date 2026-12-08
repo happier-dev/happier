@@ -9,27 +9,36 @@ import { readSessionBotV1, type SessionBotV1 } from '@happier-dev/protocol/sessi
 import { announceBotMarkerAccepted } from '@/components/sessions/bots/botMarkerFeedback';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { nowServerMs } from '@/sync/runtime/time';
-import { createSessionActionTarget } from './sessionActionContext';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { readArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
+import { describeArtifactQuota } from '@/components/artifacts/ArtifactQuotaNotice';
+import { isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 
 import * as React from 'react';
-import { Avatar } from '@/components/ui/avatar/Avatar';
-import { getSessionAvatarId, getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils';
+import { SessionAvatar } from '@/components/sessions/bots/face/SessionAvatar';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveSessionToolCallsMenuState } from './sessionToolCallsMenuState';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { router } from 'expo-router';
+import { createFilteredBoardRoute } from '@/components/boards/boardsRoutes';
+import { resolveSessionCoordinatorMenuControls } from './sessionActionAvailability';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { SessionArchiveActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import type { CurrentUiContextCommandInvocation, CurrentUiContextMountedCommandExecution } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { archiveSessionReports } from './confirmSessionArchive';
 import {
     sessionSetManualReadStateWithServerScope,
@@ -52,6 +61,7 @@ import {
     SESSION_ACTION_TALK_ID,
     SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
     SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_ARCHIVE_ID,
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
     SESSION_ACTION_DELETE_ID,
@@ -64,6 +74,7 @@ import {
     SESSION_ACTION_PUT_UNDER_ID,
     SESSION_ACTION_COORDINATOR_MAKE_ID,
     SESSION_ACTION_COORDINATOR_EDIT_ID,
+    SESSION_ACTION_COORDINATOR_BOARD_ID,
     SESSION_ACTION_COORDINATOR_ANSWERS_ID,
     SESSION_ACTION_COORDINATOR_STOP_ID,
     SESSION_ACTION_RESUME_ID,
@@ -80,61 +91,67 @@ import type {
     SessionActionId,
     SessionActionOperationResult,
     SessionActionTarget,
-    SessionDeletePresentUserConfirmation,
 } from './sessionActionTypes';
 
 const executeVoiceAction = createFrontDoorActionExecute();
-
-function canDeleteCurrentSession(target: SessionActionTarget): boolean {
-    if (!target.canDelete || !target.serverId) return false;
-    const state = getStorage().getState();
-    const heldSession = state.sessions[target.sessionId];
-    const sameHomeSession = heldSession?.serverId
-        && areServerProfileIdentifiersEquivalent(heldSession.serverId, target.serverId)
-        ? heldSession : undefined;
-    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, target.serverId, target.sessionId);
-    // Row publication can precede full-Session hydration. The existing projection
-    // owner reconciles its current lifecycle, access and metadata with held detail.
-    const session = row ? buildSessionFromListRenderable(row, {
-        serverId: target.serverId, baseSession: sameHomeSession,
-    }) : sameHomeSession;
-    if (!session) return false;
-    return createSessionActionTarget({
-        session, serverId: target.serverId,
-        isConnected: getSessionStatus(session, nowServerMs()).isConnected,
-    }).canDelete;
-}
-
 
 export async function executeSessionLifecycleAction(
     actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.delete' | 'session.title.set',
     sessionId: string,
     options?: Readonly<{
         serverId?: string | null;
+        stopIntent?: SessionStopIntent;
         alsoArchiveReports?: boolean;
         archiveOperation?: SessionArchiveOperation;
-        presentUserConfirmation?: SessionDeletePresentUserConfirmation;
+        confirmed?: true;
+        signal?: AbortSignal;
+        expectedAccountId?: string;
+        mountedCommand?: Readonly<{
+            invocation: CurrentUiContextCommandInvocation;
+            engine: CurrentUiContextMountedCommandExecution;
+        }>;
     }>,
     title?: string,
 ): Promise<SessionActionOperationResult> {
-    const outcome = await executeVoiceAction(actionId, { sessionId, ...(title === undefined ? {} : { title }),
-        ...(actionId === 'session.archive' && options?.alsoArchiveReports !== undefined ? { alsoArchiveReports: options.alsoArchiveReports } : {}) }, {
-        surface: 'ui',
+    const input = { sessionId, ...(title === undefined ? {} : { title }),
+        ...(actionId === 'session.stop' && options?.stopIntent ? { stopIntent: options.stopIntent } : {}),
+        ...(actionId === 'session.archive' && options?.alsoArchiveReports !== undefined ? { alsoArchiveReports: options.alsoArchiveReports } : {}) };
+    // A bound command keeps its caller; legacy UI confirmation is not fresh child consent.
+    const outcome = await (options?.mountedCommand
+        ? options.mountedCommand.invocation.execute(options.mountedCommand.engine, actionId, input,
+            options.signal ? { signal: options.signal } : undefined)
+        : (options?.confirmed ? executeVoiceAction.confirmed : executeVoiceAction)(actionId, input,
+            createSessionLifecycleActionContext(sessionId, options)));
+    return readSessionLifecycleActionOutcome(actionId, outcome);
+}
+
+function createSessionLifecycleActionContext(sessionId: string, options: Parameters<typeof executeSessionLifecycleAction>[2]) {
+    return {
+        surface: 'ui' as const,
         defaultSessionId: sessionId,
         ...(options?.archiveOperation ? { archiveOperation: options.archiveOperation } : {}),
         ...(options?.serverId ? { serverId: options.serverId } : {}),
-        ...(options?.presentUserConfirmation ? {
-            authority: 'present_user' as const,
-            actionCaller: { kind: 'host' as const },
-            presentUserConfirmation: options.presentUserConfirmation,
-        } : {}),
-    });
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.expectedAccountId ? { expectedAccountId: options.expectedAccountId } : {}),
+    };
+}
+
+function readSessionLifecycleActionOutcome(
+    actionId: Parameters<typeof executeSessionLifecycleAction>[0],
+    outcome: Awaited<ReturnType<typeof executeVoiceAction>>,
+): SessionActionOperationResult {
     if (!outcome.ok) {
         const details = outcome.details;
-        const message = outcome.errorCode === 'session_archive_timeout' ? undefined
+        // Delete's existing capability is owner-only. Keep Account budget disclosure on this
+        // lifecycle result rather than exposing it through the general Action failure presenter.
+        const quota = isProjectCheckoutRemovalActionIdV1(actionId) ? readArtifactActionFailure(outcome).quota : undefined;
+        const description = quota ? describeArtifactQuota(quota, { editsPreserved: false }) : undefined;
+        const message = description ? `${description.title}\n\n${description.description}`
+            : outcome.errorCode === 'session_archive_timeout' ? undefined
             : details && typeof details === 'object' && 'error' in details && typeof details.error === 'string'
                 ? details.error : outcome.error;
         return { success: false, message, code: outcome.errorCode,
+            failureCause: outcome.failureCause, effectAttempted: outcome.effectAttempted, requestId: outcome.requestId,
             ...(details === undefined ? {} : { details }) };
     }
     const result = outcome.result;
@@ -146,6 +163,10 @@ export async function executeSessionLifecycleAction(
     if (actionId === 'session.archive') {
         const archived = SessionArchiveActionResultV1Schema.safeParse(result);
         return archived.success ? archived.data : { success: false, code: 'invalid_action_output', message: 'invalid_action_output' };
+    }
+    if (isProjectCheckoutRemovalActionIdV1(actionId)) {
+        const deleted = SessionDeleteResultSchema.safeParse(result);
+        return deleted.success ? deleted.data : { success: false, code: 'invalid_action_output', message: 'invalid_action_output' };
     }
     if (!result || typeof result !== 'object' || !('success' in result) || typeof result.success !== 'boolean') {
         return { success: false, code: 'invalid_action_output', message: 'invalid_action_output' };
@@ -179,8 +200,9 @@ function publishSessionBotChangeNotice(params: Readonly<{
         severity: 'info',
         message: params.accepted ? t('bots.promoted', { name }) : t('bots.demoted', { name }),
         // Lab `b-promote T`: the session's own picture, then its name in the stronger weight.
-        leading: React.createElement(Avatar, {
-            id: getSessionAvatarId(params.target.session, params.target.serverId),
+        leading: React.createElement(SessionAvatar, {
+            session: params.target.session,
+            serverId: params.target.serverId,
             size: BOT_CHANGE_NOTICE_AVATAR_SIZE_PX,
         }),
         emphasis: name,
@@ -273,7 +295,10 @@ function resolveSetAttentionStanding(context: SessionActionExecutionContext | un
 }
 
 function resolveSetPinned(context: SessionActionExecutionContext | undefined) {
-    return context?.operations?.setPinned;
+    return context?.operations?.setPinned ?? (async (sessionId: string, pinned: boolean, options?: Readonly<{ serverId?: string | null }>) => {
+        const result = await sessionOrganizationActions.setPin(sessionId, pinned, { ...options, surface: 'list' });
+        if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
+    });
 }
 
 function resolveSetTags(context: SessionActionExecutionContext | undefined) {
@@ -287,7 +312,8 @@ function resolveMoveToFolder(context: SessionActionExecutionContext | undefined)
 function throwIfFailed(result: SessionActionOperationResult | void, fallbackMessage: string): void {
     if (!result || result.success) return;
     const message = result.message && result.message !== result.code ? result.message : fallbackMessage;
-    throw new HappyError(message, false, { code: result.code, details: result.details });
+    throw new HappyError(message, false, { code: result.code, details: result.details,
+        failureCause: result.failureCause, effectAttempted: result.effectAttempted, requestId: result.requestId });
 }
 
 function throwUnsupportedSingleTargetAction(): never {
@@ -334,7 +360,7 @@ async function executeArchiveAction(
     if (!address) throwUnsupportedSingleTargetAction();
     if (isSessionArchivePending(address)) return false;
     const archiveSession = resolveArchiveSession(context);
-    if (target.isActive || target.hasRecoverableTerminalHost) {
+    if (target.hasRecoverableTerminalHost) {
         return await runStopArchiveFlow({ target, address, context, archiveAfterStop: 'always', alsoArchiveReports });
     }
     const result = await archiveSessionWithPendingState(address, (archiveOperation) => archiveSession(address.sessionId, {
@@ -382,7 +408,7 @@ export async function executeSessionAction(params: Readonly<{
             if (params.target.followEnabled !== true || !params.target.serverId?.trim()) return;
             const openEditor = params.context?.operations?.openFollowEditor;
             if (!openEditor) throwUnsupportedSingleTargetAction();
-            openEditor({
+            await openEditor({
                 address: { serverId: params.target.serverId, sessionId: params.target.sessionId },
                 archived: params.target.isArchived,
             });
@@ -437,6 +463,14 @@ export async function executeSessionAction(params: Readonly<{
             if (!result.ok) throw new HappyError(result.error, false);
             return;
         }
+        case SESSION_ACTION_CLEAR_STATUS_ID: {
+            const result = await sessionDisplayActions.clearStatus(params.target.sessionId, { serverId: params.target.serverId });
+            if (!result.ok) {
+                alertActionExecutionFailure(result);
+                return false;
+            }
+            return;
+        }
         case SESSION_ACTION_PUT_UNDER_ID: {
             const openPicker = params.context?.operations?.openPutUnderPicker ?? showPutUnderSessionModal;
             openPicker({ sessionId: params.target.sessionId, serverId: params.target.serverId });
@@ -453,6 +487,13 @@ export async function executeSessionAction(params: Readonly<{
                 query: { ...serializeSessionPaneUrlState({ rightTabId: 'collaboration' }), collaborationFocus: 'following' },
             }) as Parameters<typeof router.push>[0]);
             return;
+        case SESSION_ACTION_COORDINATOR_BOARD_ID: {
+            // The coordinator projection already owns this filter; the Boards route owns its view.
+            const controls = resolveSessionCoordinatorMenuControls(params.target);
+            if (!controls) throwUnsupportedSingleTargetAction();
+            router.push(createFilteredBoardRoute(controls.openAsBoard.filter) as Parameters<typeof router.push>[0]);
+            return;
+        }
         case SESSION_ACTION_COORDINATOR_ANSWERS_ID: {
             if (!targetAddress) throwUnsupportedSingleTargetAction();
             const setAnswers = params.context?.operations?.setSessionAnswersWorkerQuestions ?? roleActions.setSessionAnswersWorkerQuestions;
@@ -471,7 +512,7 @@ export async function executeSessionAction(params: Readonly<{
         case SESSION_ACTION_RESUME_ID: {
             const resumeSession = resolveResumeSession(params.context);
             if (!resumeSession) throwUnsupportedSingleTargetAction();
-            await resumeSession(params.target.sessionId);
+            if (await resumeSession(params.target.sessionId) === false) return false;
             return;
         }
         case SESSION_ACTION_STOP_ID:
@@ -492,24 +533,50 @@ export async function executeSessionAction(params: Readonly<{
                 t('sessionInfo.failedToUnarchiveSession'),
             );
             return;
-        case SESSION_ACTION_DELETE_ID:
-            if (!canDeleteCurrentSession(params.target)) {
+        case SESSION_ACTION_DELETE_ID: {
+            if (!params.target.serverId || (!params.target.canDelete && !params.target.canStopAndDelete)) {
                 throw new HappyError(t('sessionInfo.failedToDeleteSession'), false);
             }
-            throwIfFailed(
-                await resolveDeleteSession(params.context)(params.target.sessionId, {
-                    serverId: params.target.serverId,
-                    ...(params.context?.presentUserConfirmation
-                        ? { presentUserConfirmation: params.context.presentUserConfirmation }
-                        : {}),
-                }),
-                t('sessionInfo.failedToDeleteSession'),
-            );
+            const result = await resolveDeleteSession(params.context)(params.target.sessionId, {
+                serverId: params.target.serverId,
+                confirmed: params.context?.confirmed,
+            });
+            if (result && !result.success && result.code === 'target_unavailable') {
+                const reason = resolveMachineTargetUnavailableReasonCopy(result.details);
+                if (reason) {
+                    alertActionFailure({ reason, code: result.code, context: readSafeFailureDetails(result.details) });
+                    return false;
+                }
+            }
+            throwIfFailed(result, t('sessionInfo.failedToDeleteSession'));
+            if (result?.filesNotRemoved) {
+                const { machineId } = result.filesNotRemoved;
+                const serverId = params.target.serverId;
+                const state = getStorage().getState();
+                const heldMachine = state.machines[machineId];
+                const machine = resolveExactServerScopedMachine({
+                    machineId, serverId, activeServerId: getActiveServerSnapshot().serverId,
+                    activeMachines: heldMachine ? [heldMachine] : [],
+                    machineListByServerId: state.machineListByServerId,
+                    machineListStatusByServerId: state.machineListStatusByServerId,
+                });
+                publishPresentationNotice({
+                    key: `session-delete:${serverId}:${params.target.sessionId}`,
+                    severity: 'info',
+                    message: t('sessionDirectoryRecovery.filesNotRemoved', {
+                        machine: getMachineDisplayName(machine ?? { id: machineId, absence: 'unlisted' }),
+                    }),
+                    action: {
+                        label: t('machineStorage.tab'),
+                        run: () => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId }, tab: { id: 'storage' } }) as never),
+                    },
+                });
+            }
             return;
+        }
         case SESSION_ACTION_PIN_ID:
         case SESSION_ACTION_UNPIN_ID: {
             const setPinned = resolveSetPinned(params.context);
-            if (!setPinned) throwUnsupportedSingleTargetAction();
             throwIfFailed(
                 await setPinned(params.target.sessionId, params.actionId === SESSION_ACTION_PIN_ID, { serverId: params.target.serverId }),
                 t('errors.unknownError'),

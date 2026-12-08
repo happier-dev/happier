@@ -12,6 +12,14 @@ describe('glass material preferences', () => {
         expect(glassPresetMaterials('solid').card).toEqual({ blur: 'off', opacity: 1 });
     });
 
+    // Owner 2026-11-11 (desktop #25a): no sidebar plate. Under Auto the sidebar column stands on the chrome coat.
+    it('gives the Auto sidebar exactly the chrome coat at every blur step (no W3 lift)', () => {
+        for (const intensity of ['light', 'regular', 'strong'] as const) {
+            const auto = glassPresetMaterials('auto', intensity);
+            expect(auto.sidebar).toEqual(auto.chrome);
+        }
+    });
+
     it('keeps the selected preset when only Elements changes, and changes no other group', () => {
         const settings = { glassBlurEnabled: true, glassSurfaceMaterials: glassPresetMaterials('auto') };
         const delta = resolveGlassSurfaceModeSettingsDelta(settings, 'card', 'solid');
@@ -48,7 +56,7 @@ describe('glass material preferences', () => {
         const auto = { glassBlurEnabled: true, glassSurfaceMaterials: glassPresetMaterials('auto') };
         const coats = (tint: number, settings: Parameters<typeof readGlassTintedMaterials>[0] = auto) =>
             readGlassTintedMaterials({ ...settings, ...resolveGlassTintSettingsDelta(settings, tint) });
-        // Subtle is monocode's hair, as thin as the fixed point allows; Medium the earlier faint coat; Strong a frosted one.
+        // Subtle is a hair of paint, as thin as the fixed point allows; Medium the earlier faint coat; Strong a frosted one.
         for (const [tint, card, clearCard, floating] of [[0, 0.01, 0.01, 0.01], [12, 0.0676, 0.0436, 0.0124], [50, 0.25, 0.15, 0.02], [100, 0.45, 0.3, 0.25]] as const) {
             expect(coats(tint).card.opacity).toBeCloseTo(card);
             expect(coats(tint, { glassSurfaceMaterials: glassPresetMaterials('clear') }).card.opacity).toBeCloseTo(clearCard);

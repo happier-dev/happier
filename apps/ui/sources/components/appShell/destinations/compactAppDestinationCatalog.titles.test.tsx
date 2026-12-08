@@ -11,6 +11,7 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readApprovalActionTitle } from '@/components/approvals/approvalRequestTitle';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
 import { projectArtifactHeaderForDisplay } from '@/sync/encryption/artifactEncryption';
 import { storage } from '@/sync/domains/state/storage';
@@ -24,11 +25,15 @@ import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } fro
 import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import * as workspaceRoutes from '@/components/appShell/workspace/workspaceRoutes';
+import * as workspaceRefs from '@/sync/domains/workspaces/workspaceRefs';
 import {
     readDestinationInstanceTitle,
     resolveCompactAppDestinations,
     resolveDestinationRefFromHref,
     useDestinationInstanceTitles,
+    useDestinationInstanceTitleSources,
 } from './compactAppDestinationCatalog';
 
 vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary() }));
@@ -69,6 +74,104 @@ afterEach(() => {
 });
 
 describe('Project destination instance titles', () => {
+    it('does not notify tab title readers for Account preference changes', async () => {
+        const entries = [{ key: 'tab', ref: destination('/settings/appearance') }];
+        const hook = await renderHook(() => useDestinationInstanceTitleSources(catalog, entries));
+        const source = hook.getCurrent().get('tab');
+        expect(source).toBeDefined();
+        const notify = vi.fn();
+        const stop = source!.subscribe(notify);
+        try {
+            await act(async () => {
+                storage.getState().applySettingsLocal({ sessionTmuxSessionName: 'title-unrelated' });
+            });
+            expect(notify).toHaveBeenCalledTimes(0);
+            await act(async () => {
+                storage.getState().activateProfileScope({ serverId: 'home-b', accountId: 'account-b' });
+            });
+            expect(notify).toHaveBeenCalledTimes(1);
+        } finally {
+            stop();
+            await hook.unmount();
+        }
+    });
+
+    it('uses the template publisher page identity while ordinary plugin publishing keeps its route title', () => {
+        const template = destination('/settings/plugins/publish?templateArtifactId=garden&templateServerId=home-a');
+        const generic = destination('/settings/plugins/publish');
+        expect(readDestinationInstanceTitle(catalog, template, { publishedTitle: { source: 'page', ref: template, title: 'Publish Garden' } }))
+            .toBe('Publish Garden');
+        expect(readDestinationInstanceTitle(catalog, template, { fallbackTitle: 'Publish Garden' })).toBe('Publish Garden');
+        expect(readDestinationInstanceTitle(catalog, generic, { publishedTitle: { source: 'page', ref: generic, title: 'Checking package' } }))
+            .toBe(t('settingsPlugins.publish.title'));
+    });
+    it('masks live, published and saved Session chrome titles while sharing, then restores them', async () => {
+        const previous = storage.getState();
+        const entries = ['/session/private?serverId=home-a', '/session/private/info?serverId=home-a',
+            '/session/saved-private?serverId=home-a', '/session/public?serverId=home-a',
+            '/session/private/file?serverId=home-a&path=%2Fprivate%2Fsecret.ts'].map((href, index) => ({
+                key: String(index), ref: destination(href), fallbackTitle: 'Saved private identity',
+            }));
+        storage.getState().applySessions([createSessionFixture({ id: 'private', serverId: 'home-a', metadata: {
+            path: '/private', host: 'tester', summary: { text: 'Private identity', updatedAt: 1 },
+        } }), createSessionFixture({ id: 'public', serverId: 'home-a', metadata: {
+            path: '/public', host: 'tester', summary: { text: 'Public identity', updatedAt: 1 },
+        } })]);
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'home-a': ['private'] } });
+        for (const id of ['private', 'saved-private']) storage.getState().setSessionTagAssignmentsOptimistic('home-a', id, ['private']);
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        try {
+            expect(hook.getCurrent().get('0')).toBe('Private identity');
+            await act(async () => { setScreenSharingPrivacyActive(true); });
+            expect([...hook.getCurrent().values()]).toEqual([t('session.untitled'), t('session.untitled'), t('session.untitled'), 'Public identity', t('session.untitled')]);
+            expect(readDestinationInstanceTitle(catalog, entries[0]!.ref, {
+                publishedTitle: { source: 'page', ref: entries[0]!.ref, title: 'Published private identity' },
+            })).toBe(t('session.untitled'));
+            expect(readDestinationInstanceTitle(catalog, entries[2]!.ref, { fallbackTitle: 'Saved private identity' })).toBe(t('session.untitled'));
+            await act(async () => { setScreenSharingPrivacyActive(false); });
+            expect(hook.getCurrent().get('0')).toBe('Private identity');
+            expect(hook.getCurrent().get('2')).toBe('Saved private identity');
+        } finally { await hook.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous, true); }
+    });
+    it('resolves only an arriving tab and does no title/route work for an unrelated Machine at 153 tabs', async () => {
+        const resolutions: string[] = [];
+        const entry = (index: number) => ({
+            key: `tab-${index}`, ref: destination('/settings/appearance'),
+            get fallbackTitle() { resolutions.push(`tab-${index}`); return `Saved ${index}`; },
+        });
+        const entries = Array.from({ length: 153 }, (_, index) => entry(index));
+        entries[71] = { ...entries[71], ref: destination('/projects/checkout?serverId=home-a') };
+        const arriving = entry(153);
+        // Passthrough instrumentation: the production route resolver and store remain real.
+        const routes = vi.spyOn(workspaceRoutes, 'matchWorkspaceDestinationRoute');
+        const projects = vi.spyOn(workspaceRefs, 'resolveWorkspaceRefById');
+        const hook = await renderHook((rows: typeof entries) => useDestinationInstanceTitles(catalog, rows), { initialProps: entries });
+        try {
+            const before = hook.getCurrent();
+            const routesPerTab = Math.ceil(routes.mock.calls.length / entries.length);
+            expect(routesPerTab).toBeGreaterThan(0);
+            expect(projects).toHaveBeenCalled();
+            resolutions.length = 0;
+            routes.mockClear();
+            projects.mockClear();
+            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'strip-background' })]));
+            expect(resolutions).toEqual([]);
+            expect(routes).not.toHaveBeenCalled();
+            expect(projects).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(before);
+
+            await hook.rerender([...entries, arriving]);
+            expect(new Set(resolutions)).toEqual(new Set(['tab-153']));
+            expect(routes.mock.calls.length).toBeLessThanOrEqual(routesPerTab);
+            console.info('PERF-STRIP title cost', { existingTabs: 153, arrivingTitleInputs: resolutions.length, arrivingRouteMatches: routes.mock.calls.length, routesPerTab });
+            expect(hook.getCurrent().size).toBe(154);
+            expect(hook.getCurrent().get('tab-153')).toBe(readDestinationInstanceTitle(catalog, arriving.ref));
+        } finally {
+            await hook.unmount();
+            routes.mockRestore();
+            projects.mockRestore();
+        }
+    });
     it('keeps destination titles when collection content publishes a headline or an automatic detail selection', () => {
         for (const [href, headline] of [
             ['/machines', 'Calm'], ['/settings/machines', 'Calm'], ['/settings', 'Alice'],
@@ -77,11 +180,11 @@ describe('Project destination instance titles', () => {
             const ref = destination(href);
             const destinationTitle = readDestinationInstanceTitle(catalog, ref);
             expect(destinationTitle).toBeTruthy();
-            expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: headline } }), href)
+            expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { source: 'page', ref, title: headline } }), href)
                 .toBe(destinationTitle);
         }
         const detail = destination('/settings/agents/codex');
-        expect(readDestinationInstanceTitle(catalog, detail, { publishedTitle: { ref: detail, title: 'Codex detail' } }))
+        expect(readDestinationInstanceTitle(catalog, detail, { publishedTitle: { source: 'page', ref: detail, title: 'Codex detail' } }))
             .toBe('Codex detail');
     });
     it('settles deleted Session identities without treating an uncached or other-Home Session as deleted', async () => {
@@ -106,8 +209,10 @@ describe('Project destination instance titles', () => {
         }));
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
         const pending = entries.map(entry => readDestinationInstanceTitle(catalog, entry.ref));
-        expect([...hook.getCurrent().values()]).toEqual(pending);
-        expect(pending.every(title => typeof title === 'string' && title.length > 0)).toBe(true);
+        // A pending Project and Workflow keep a name; an Artifact route carries no kind, so it names nothing yet (G3b).
+        expect([pending[0], pending[2]].every(title => typeof title === 'string' && title.length > 0)).toBe(true);
+        expect(pending[1]).toBe('');
+        expect([...hook.getCurrent().values()]).toEqual([pending[0], pending[2]]);
         expect(pending[0]).not.toBe(t('projects.detail.notFoundTitle'));
         expect(pending[1]).not.toBe(t('artifacts.notFound'));
         await act(async () => {
@@ -119,12 +224,82 @@ describe('Project destination instance titles', () => {
         expect([...hook.getCurrent().values()]).toEqual(expected);
         await hook.unmount();
     });
+    it('names a loading Artifact nothing, never the parent "Artifacts", until its row lands with its own title (G3b)', async () => {
+        const entries = [{ key: 'review', ref: destination('/artifacts/loading-review') }];
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        expect(readDestinationInstanceTitle(catalog, entries[0]!.ref)).toBe('');
+        expect(hook.getCurrent().has('review')).toBe(false);
+        const stored = { id: 'loading-review', isDecrypted: true, title: 'Code review', header: { kind: 'review.v1', v: 1 },
+            createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1, seq: 1 } as unknown as DecryptedArtifact;
+        const before = storage.getState().artifacts;
+        try {
+            await act(async () => { storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [stored.id]: stored } })); });
+            expect(readDestinationInstanceTitle(catalog, entries[0]!.ref)).toBe('Code review');
+            expect(hook.getCurrent().get('review')).toBe('Code review');
+        } finally {
+            storage.setState((state) => ({ ...state, artifacts: before }));
+            await hook.unmount();
+        }
+    });
     it('names a restored built-in Profile from the same declaration its detail uses without an Account row', () => {
         const builtin = getBuiltInProfile('azure-openai');
         if (!builtin) throw new Error('Expected canonical built-in Profile');
         expect(readDestinationInstanceTitle(catalog, destination('/settings/profiles/azure-openai')))
             .toBe(getProfileDisplayName(builtin));
     });
+    it('settles a missing Workflow from its exact-kind census while an unknown Artifact still needs full membership', async () => {
+        const entries = ['/workflows/gone', '/artifacts/gone'].map((href, index) => ({ key: String(index), ref: destination(href), fallbackTitle: 'Retained title' }));
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        const pendingArtifact = hook.getCurrent().get('1');
+        await act(async () => storage.getState().applyArtifacts([], storage.getState().artifacts, ['workflow-definition.v1']));
+        expect(storage.getState().artifactsLoaded).toBe(false);
+        expect(hook.getCurrent().get('0')).toBe(t('common.unavailable'));
+        expect(hook.getCurrent().get('1')).toBe(pendingArtifact);
+        expect(hook.getCurrent().get('1')).not.toBe(t('artifacts.notFound'));
+        await hook.unmount();
+    });
+    it('restores a decided approval subject before and after its artifact arrives without a mounted page', async () => {
+        const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
+        const ref = destination('/inbox/approvals/restored-decision');
+        const entries = [{ key: 'restored', ref, fallbackTitle: 'Rename session · Release planning' }];
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        expect(hook.getCurrent().get('restored')).toBe(entries[0].fallbackTitle);
+        await act(async () => storage.setState({ artifacts: { 'restored-decision': {
+            id: 'restored-decision', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3,
+        } } }));
+        expect(hook.getCurrent().get('restored')).toBe(`${request.summary} · ${t('approvals.status.executed')}`);
+        expect(readDestinationInstanceTitle(catalog, ref, { fallbackTitle: entries[0].fallbackTitle }))
+            .toBe(`${request.summary} · ${t('approvals.status.executed')}`);
+        await hook.unmount();
+    });
+
+    it('derives cold approval tab labels from known headers over saved or null titles and follows status changes without saving them', async () => {
+        const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
+        const artifact: DecryptedArtifact = { id: 'cold-decision', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request),
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3 };
+        storage.getState().applyArtifacts([artifact], storage.getState().artifacts);
+        const ref = destination('/inbox/approvals/cold-decision');
+        const entries = [{ key: 'saved', ref, fallbackTitle: 'Previous subject' }, { key: 'synced', ref, fallbackTitle: null }];
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.executed')}`));
+        const unchanged = hook.getCurrent();
+        await act(async () => storage.setState({ isDataReady: true }));
+        expect(hook.getCurrent()).toBe(unchanged);
+        await act(async () => storage.getState().updateArtifact({ ...artifact,
+            header: buildApprovalRequestArtifactHeaderV1({ ...request, status: 'canceled' }), headerVersion: 2 }));
+        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.canceled')}`));
+        expect(entries.map(entry => entry.fallbackTitle)).toEqual(['Previous subject', null]);
+        expect(storage.getState().artifacts[artifact.id].title).toBe(request.summary);
+        await hook.unmount();
+    });
+
     it('reads an executed Approval whose Action refused its effect as Failed, like its detail page', async () => {
         const request = { v: 2 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const, sessionId: 'session-1' }, requestedSurface: 'ui' as const,
@@ -144,6 +319,10 @@ describe('Project destination instance titles', () => {
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [stored.id]: stored } }));
             const ref = destination(`/inbox/approvals/${stored.id}`);
             expect(readDestinationInstanceTitle(catalog, ref)).toMatch(new RegExp(`${t('approvals.status.failed')}$`));
+            expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'List Machine services · Build Machine', source: 'page' } }))
+                .toBe(`List Machine services · Build Machine · ${t('approvals.status.failed')}`);
+            expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'Approval', source: 'fallback' } }))
+                .toBe(readDestinationInstanceTitle(catalog, ref));
             // Without its body this device can only read the stored header's status.
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [stored.id]: { ...stored, body: undefined } } }));
             expect(readDestinationInstanceTitle(catalog, ref)).toMatch(new RegExp(`${t('approvals.status.executed')}$`));
@@ -177,6 +356,23 @@ describe('Project destination instance titles', () => {
         }
     });
 
+    it('titles a Deployment review tab by the decision its page leads with, never the Action name (ORCH-TOP #217 review)', async () => {
+        const { createDeploymentApprovalArtifact } = await import('@/dev/testkit/fixtures/deploymentApprovalArtifacts');
+        const create = createDeploymentApprovalArtifact({ id: 'deploy-create-approval', kind: 'create', scope });
+        const remove = createDeploymentApprovalArtifact({ id: 'deploy-delete-approval', kind: 'delete', scope });
+        const before = storage.getState().artifacts;
+        try {
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [create.id]: create, [remove.id]: remove } }));
+            const pending = formatApprovalStatusLabel('open');
+            expect(readDestinationInstanceTitle(catalog, destination(`/inbox/approvals/${create.id}`)))
+                .toBe(`${t('projects.deployments.review.decisionCreate', { name: 'orders-api', platform: 'Railway' })} · ${pending}`);
+            expect(readDestinationInstanceTitle(catalog, destination(`/inbox/approvals/${remove.id}`)))
+                .toBe(`${t('projects.deployments.review.decisionDeletePlatform', { name: 'orders-api', platform: 'Railway' })} · ${pending}`);
+        } finally {
+            storage.setState((state) => ({ ...state, artifacts: before }));
+        }
+    });
+
     it('names inactive settings entities from their scoped catalogs and Approvals from their route owner', async () => {
         const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_saved',
             source: { kind: 'contribution', contributionKey: 'acme/provider' }, role: 'named',
@@ -205,6 +401,14 @@ describe('Project destination instance titles', () => {
             params: { ...entries[0]!.ref.params, serverId: 'other-home' } })).not.toBe('Renamed');
         await hook.unmount();
     });
+    it('names a settings entity page by its route while its catalog read failed, never as Unavailable', async () => {
+        applyProfileCatalogSnapshot(scope, { status: 'unavailable', reason: 'unreachable' }, true);
+        const entries = [{ key: 'profile', ref: destination('/settings/profiles/saved-profile') }];
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+        expect(readDestinationInstanceTitle(catalog, entries[0]!.ref)).toBe(t('profiles.editProfile'));
+        expect(hook.getCurrent().get('profile')).toBe(t('profiles.editProfile'));
+        await hook.unmount();
+    });
     it('names restored Workflows and Runs from their stored projections and settles a removed Workflow', async () => {
         const definitionId = '00000000-0000-4000-8000-000000000011';
         const rawHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1', definitionId,
@@ -214,22 +418,29 @@ describe('Project destination instance titles', () => {
             header, rawHeader, isDecrypted: true,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         storage.getState().applyArtifacts([workflow], storage.getState().artifacts);
-        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
-            createWorkflowRunSummaryFixture({ id: 'saved-run', ownerAccountId: scope.accountId }),
-            { kind: 'available', value: { title: 'Check the release' } },
-        )], scope);
-        const entries = [`/workflows/${definitionId}`, '/workflows/runs/saved-run', '/workflows/removed-workflow'].map((href, index) => ({
+        storage.getState().upsertWorkflowRuns([
+            workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'saved-run', ownerAccountId: scope.accountId }),
+                { kind: 'available', value: { title: 'Check the release' } },
+            ),
+            workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'queued-run', ownerAccountId: scope.accountId, state: 'queued',
+                    sourceArtifactId: '00000000-0000-4000-8000-000000000012' }),
+                null,
+            ),
+        ], scope);
+        const entries = [`/workflows/${definitionId}`, '/workflows/runs/saved-run', '/workflows/removed-workflow', '/workflows/runs/queued-run'].map((href, index) => ({
             key: `inactive-${index}`, ref: destination(href),
         }));
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
-        const expected = ['Release checks', 'Check the release', t('common.unavailable')];
+        const expected = ['Release checks', 'Check the release', t('common.unavailable'), t('common.loading')];
         expect(entries.map(entry => readDestinationInstanceTitle(catalog, entry.ref))).toEqual(expected);
         expect([...hook.getCurrent().values()]).toEqual(expected);
         expect(readDestinationInstanceTitle(catalog, entries[0]!.ref, {
-            publishedTitle: { ref: entries[0]!.ref, title: 'Unsaved edit' },
+            publishedTitle: { source: 'page', ref: entries[0]!.ref, title: 'Unsaved edit' },
         })).toBe('Unsaved edit');
         expect(readDestinationInstanceTitle(catalog, entries[0]!.ref, {
-            publishedTitle: { ref: entries[0]!.ref, title: null },
+            publishedTitle: { source: 'page', ref: entries[0]!.ref, title: null },
         })).toBe(t('common.unavailable'));
         expect(readDestinationInstanceTitle(catalog, { ...entries[1]!.ref,
             params: { ...entries[1]!.ref.params, serverId: 'other-home' } })).toBe(t('common.unavailable'));

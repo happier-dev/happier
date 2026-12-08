@@ -1,4 +1,6 @@
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { Socket } from 'socket.io-client';
+import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 
 import {
     createManagedConnectionSupervisor,
@@ -9,7 +11,7 @@ import {
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
-import type { SessionClientTransport } from './sessionClientTransport';
+import type { AccountUpdatesSocket, SessionClientTransport } from './sessionClientTransport';
 import type { ClientToServerEvents, ServerToClientEvents, Update } from '../../../types';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '../../../client/serializeAxiosErrorForLog';
@@ -48,12 +50,12 @@ export function initializeSessionClientConnection(
         getMetadataSnapshot: () => unknown;
         setSessionSocket: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
         rpcHandlerManager: {
-            onSocketConnect: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
+            onSocketConnect: (socket: Socket<ServerToClientEvents, ClientToServerEvents>, options?: Readonly<{ offerRegistrationBatch: true }>) => void;
             onSocketDisconnect: () => void;
         };
         handleUserScopedUpdate: (
             data: Update,
-            socket: Socket<ServerToClientEvents, ClientToServerEvents>,
+            socket: AccountUpdatesSocket,
         ) => void;
         installSessionSocketEventHandlers: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
         classifyTransportErrorToProbeResult: Parameters<typeof createManagedConnectionSupervisor>[0]['classifyTransportErrorToProbeResult'];
@@ -63,7 +65,6 @@ export function initializeSessionClientConnection(
         syncChangesOnConnect: (opts: { reason: 'connect' | 'reconnect' }) => Promise<void>;
         shouldSyncSessionSnapshotOnConnect: () => boolean;
         syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<void>;
-        flushQueuedSessionMessagesOnReconnect: () => Promise<void>;
         flushDurableSessionMutationsOnReconnect: () => Promise<void>;
         replayLatestSessionPresenceOnReconnect?: () => void;
         reofferAcceptedProviderInputSettlementsAfterConnection?: () => void;
@@ -80,10 +81,10 @@ export function initializeSessionClientConnection(
         ) => Promise<boolean>;
         /** Content-free hint only; the destination reconciler re-observes durable authority. */
         onSessionFollowInvalidated?: () => void;
-        onAccountCatalogInvalidated?: () => Promise<void>;
+        onAccountCatalogInvalidated?: (wake: Update) => Promise<void>;
     }>,
 ): Readonly<{
-    userSocket: Socket<ServerToClientEvents, ClientToServerEvents> | null;
+    userSocket: AccountUpdatesSocket | null;
     sessionConnectionSupervisor: ManagedConnectionSupervisor;
     getServerFeaturesSnapshot: ReturnType<typeof createSessionSyncPendingInputServerContractController>['getServerFeaturesSnapshot'];
 }> {
@@ -91,16 +92,25 @@ export function initializeSessionClientConnection(
         ? params.transport.createAccountUpdatesSocket?.() ?? null
         : null;
     userSocket?.on('update', (data: Update) => {
+        applyCliActionAutomationUpdateV1({ token: params.token, serverHttpBaseUrl: params.transport.serverUrl, body: data.body });
         // AccountChange carries no Session identity. The existing changes-feed
         // owner determines whether this destination's context was invalidated.
         if (data.body?.t === 'account-change') {
-            void params.onAccountCatalogInvalidated?.().catch(() => {
+            void params.onAccountCatalogInvalidated?.(data).catch(() => {
                 logger.debug('[API] Captured Account catalog refresh unavailable');
             });
         }
         params.handleUserScopedUpdate(data, userSocket);
     });
     userSocket?.on('session', () => {});
+    userSocket?.on('reconnect', () => {
+        reconnectCliActionAutomationsV1({ token: params.token, serverHttpBaseUrl: params.transport.serverUrl });
+        void params.syncChangesOnConnect({ reason: 'reconnect' }).catch((error) => {
+            logger.debug('[API] Account changes sync on reconnect failed (non-fatal)', {
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
+    });
 
     let currentTransportSocket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
     let currentTransportMachineId: string | undefined;
@@ -108,7 +118,26 @@ export function initializeSessionClientConnection(
     const serverContractController = createSessionSyncPendingInputServerContractController({
         serverUrl: params.transport.serverUrl,
         token: params.token,
+        readHomeFeaturesSnapshot: () => readSessionHostHomeFeatures(params.transport.serverUrl),
     });
+    const invalidateSessionConnection = async (): Promise<void> => {
+        publisherReadinessAbortController?.abort();
+        publisherReadinessAbortController = null;
+        const invalidated = serverContractController.invalidate({
+            socket: currentTransportSocket ?? undefined,
+        });
+        // Retire this transport synchronously. Compatibility invalidation can
+        // yield while a new connection publishes and acknowledges its handlers.
+        params.rpcHandlerManager.onSocketDisconnect();
+        try {
+            userSocket?.disconnect();
+        } catch {
+            // ignore
+        }
+        await params.setSessionSyncPendingInputServerContractResult?.(
+            invalidated ? composeInvalidatedSessionClientConnectionContract(invalidated) : null,
+        );
+    };
     const sessionConnectionSupervisor = createManagedConnectionSupervisor({
         ...DEFAULT_MANAGED_CONNECTION_POLICY,
         createTransport: () => {
@@ -156,11 +185,13 @@ export function initializeSessionClientConnection(
             if (!currentTransportSocket) {
                 return;
             }
-            params.rpcHandlerManager.onSocketConnect(currentTransportSocket);
+            params.rpcHandlerManager.onSocketConnect(currentTransportSocket, { offerRegistrationBatch: true });
             const markedConnected = params.markConnected();
             const connected = typeof markedConnected === 'string'
                 ? { reason: markedConnected, epoch: 0 }
                 : markedConnected;
+            if (connected.reason === 'reconnect') reconnectCliActionAutomationsV1({ token: params.token,
+                serverHttpBaseUrl: params.transport.serverUrl });
             await params.recoverAppliedPermissionCompletions?.().catch(() => {
                 logger.infoFile('[API] session_permission_completion_recovery_failed', { operation: 'update-state' });
             });
@@ -256,11 +287,6 @@ export function initializeSessionClientConnection(
             if (params.shouldSyncSessionSnapshotOnConnect()) {
                 void params.syncSessionSnapshotFromServer({ reason: 'connect' });
             }
-            await params.flushQueuedSessionMessagesOnReconnect().catch((error) => {
-                logger.debug('[API] Failed to replay queued session messages on reconnect', {
-                    error: serializeAxiosErrorForLog(error),
-                });
-            });
             if (!flushedDurableMutations) {
                 await params.flushDurableSessionMutationsOnReconnect().catch((error) => {
                     logger.debug('[API] Failed to flush durable session mutations on reconnect', {
@@ -272,37 +298,9 @@ export function initializeSessionClientConnection(
         },
         onDisconnected: async ({ event }) => {
             logger.debug('[API] Socket disconnected:', event.reason ?? 'unknown');
-            publisherReadinessAbortController?.abort();
-            publisherReadinessAbortController = null;
-            const invalidated = serverContractController.invalidate({
-                socket: currentTransportSocket ?? undefined,
-            });
-            await params.setSessionSyncPendingInputServerContractResult?.(
-                invalidated ? composeInvalidatedSessionClientConnectionContract(invalidated) : null,
-            );
-            params.rpcHandlerManager.onSocketDisconnect();
-            try {
-                userSocket?.disconnect();
-            } catch {
-                // ignore
-            }
+            await invalidateSessionConnection();
         },
-        onAuthFailed: async () => {
-            publisherReadinessAbortController?.abort();
-            publisherReadinessAbortController = null;
-            const invalidated = serverContractController.invalidate({
-                socket: currentTransportSocket ?? undefined,
-            });
-            await params.setSessionSyncPendingInputServerContractResult?.(
-                invalidated ? composeInvalidatedSessionClientConnectionContract(invalidated) : null,
-            );
-            params.rpcHandlerManager.onSocketDisconnect();
-            try {
-                userSocket?.disconnect();
-            } catch {
-                // ignore
-            }
-        },
+        onAuthFailed: invalidateSessionConnection,
     });
 
     return {

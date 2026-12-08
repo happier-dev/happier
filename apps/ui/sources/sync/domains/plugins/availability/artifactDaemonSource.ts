@@ -1,13 +1,14 @@
+import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
 import {
     DaemonPluginUiArtifactBytesReadRequestSchema,
     DaemonPluginUiArtifactBytesReadResponseSchema,
     type DaemonPluginUiArtifactBytesReadResponse,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
-import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
-
 import { decodeBase64 } from '@/encryption/base64';
-import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
+import { downloadBulkPayloadViaDirectExportToDestination } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferExportDownload';
+import { resolveMachineCarrierRoute } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrierHttpLease';
+import { logPluginSurfaceDiagnostic, readPluginSurfaceTransferFailureCodes } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 
 import type {
     PluginArtifactDaemonTransport,
@@ -24,7 +25,7 @@ export type PluginArtifactDaemonByteFetcher = (input: Readonly<{
     family: PluginArtifactDaemonFamily;
     digest: PluginUiArtifactDigestV1;
     signal?: AbortSignal;
-}>) => Promise<DaemonPluginUiArtifactBytesReadResponse>;
+}>) => Promise<DaemonPluginUiArtifactBytesReadResponse & Readonly<{ failureReason?: string }>>;
 
 function unavailableArtifactBytes(diagnostic: string): DaemonPluginUiArtifactBytesReadResponse {
     return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
@@ -34,29 +35,55 @@ function unavailableArtifactBytes(diagnostic: string): DaemonPluginUiArtifactByt
     });
 }
 
-/** The daemon byte RPC: machine route plus the selected digest, nothing else. */
-export const fetchPluginArtifactBytesViaMachineRpc: PluginArtifactDaemonByteFetcher = async (input) => {
+/** The incumbent finite carrier owns route selection, encrypted chunks and cleanup. */
+export const fetchPluginArtifactBytesViaMachineTransfer: PluginArtifactDaemonByteFetcher = async (input) => {
+    const unavailableTransfer = (failure: unknown) => {
+        const transferFailure = readPluginSurfaceTransferFailureCodes(failure);
+        const failureReason = transferFailure.outcomeCode ?? transferFailure.osCode;
+        logPluginSurfaceDiagnostic({ pluginId: null, contributionId: null, surfaceId: null }, {
+            artifactFailure: 'artifact_bytes_fetch_failed',
+            artifactDigest: input.digest,
+            artifactFamily: input.family,
+            transferFailure,
+        });
+        return { ...unavailableArtifactBytes('artifact_bytes_fetch_failed'), ...(failureReason ? { failureReason } : {}) };
+    };
     try {
         const payload = DaemonPluginUiArtifactBytesReadRequestSchema.parse({
             artifactFamily: input.family,
             machineId: input.transport.machineId,
             cacheIdentity: { artifactDigest: input.digest },
         });
-        const raw = await callGuardedMachineRpcWithPolicy<unknown, typeof payload>({
+        const route = await resolveMachineCarrierRoute(input.transport.machineId, input.transport.serverId, { homeRpcFallback: 'required' });
+        if (route.kind === 'unavailable') return unavailableArtifactBytes('artifact_bytes_rpc_unavailable');
+        let bytes = new Uint8Array(0);
+        let offset = 0;
+        const downloaded = await downloadBulkPayloadViaDirectExportToDestination({
             machineId: input.transport.machineId,
-            serverId: input.transport.serverId,
-            method: RPC_METHODS.DAEMON_PLUGIN_UI_ARTIFACT_BYTES_READ,
-            payload,
-            // Artifact work follows the requesting surface's lifetime. A slow
-            // read is still pending; only connection/setup uses the RPC budget.
-            operationTimeoutMs: null,
+            serverId: route.serverId,
+            request: { t: 'plugin_ui_artifact_download_v1', request: payload },
+            // Artifact JSON is an exact byte set, not a file preview. The
+            // prepared transfer's declared size owns allocation and validation.
+            onInit: async ({ sizeBytes }) => { bytes = new Uint8Array(sizeBytes); offset = 0; },
+            destination: {
+                writeBytes: async chunk => { bytes.set(chunk, offset); offset += chunk.byteLength; },
+                close: async () => {},
+                cleanup: async () => { bytes = new Uint8Array(0); offset = 0; },
+            },
+            acquirePreparedCarrier: async ({ operationId }) => await route.acquire({
+                operationId, ...(input.signal ? { signal: input.signal } : {}),
+            }),
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        if (isRpcMethodNotFoundResult(raw)) return unavailableArtifactBytes('artifact_bytes_rpc_unavailable');
-        const parsed = DaemonPluginUiArtifactBytesReadResponseSchema.safeParse(raw);
-        return parsed.success ? parsed.data : unavailableArtifactBytes('artifact_bytes_response_invalid');
-    } catch {
-        return unavailableArtifactBytes('artifact_bytes_fetch_failed');
+        if (!downloaded.ok) return unavailableTransfer(downloaded);
+        try {
+            const parsed = DaemonPluginUiArtifactBytesReadResponseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+            return parsed.success ? parsed.data : unavailableArtifactBytes('artifact_bytes_response_invalid');
+        } catch {
+            return unavailableArtifactBytes('artifact_bytes_response_invalid');
+        }
+    } catch (error) {
+        return unavailableTransfer(error);
     }
 };
 
@@ -99,48 +126,67 @@ export function createPluginArtifactDaemonSource(input: Readonly<{
     | { transport: PluginArtifactDaemonTransport; transports?: never }
     | { transports: readonly PluginArtifactDaemonTransport[]; transport?: never }
 )>): PluginArtifactSourceCandidate {
-    const fetchArtifactBytes = input.fetchArtifactBytes ?? fetchPluginArtifactBytesViaMachineRpc;
+    const fetchArtifactBytes = input.fetchArtifactBytes ?? fetchPluginArtifactBytesViaMachineTransfer;
     return Object.freeze({
         kind: 'daemon' as const,
         fetch: async ({ artifact, signal }) => {
             const availability = input.availability;
             const inventory = availability?.reader.readMaterializations();
-            const advertised = availability && inventory?.kind === 'available' ? inventory.materializations.filter(materialization => (
-                materialization.pluginId === artifact.pluginId
-                && materialization.uiArtifacts.some(slot => slot.artifactId === artifact.artifactId
-                    && slot.tier === artifact.tier && slot.platform === artifact.platform && slot.artifactDigest === artifact.digest)
-            )).map(materialization => ({ machineId: materialization.machineId, serverId: availability.serverId })) : [];
+            const advertised = (rows: readonly PluginMachineMaterializationV1[], serverId: string) => rows
+                .filter(row => row.pluginId === artifact.pluginId && row.uiArtifacts.some(slot =>
+                    slot.artifactId === artifact.artifactId && slot.tier === artifact.tier
+                    && slot.platform === artifact.platform && slot.artifactDigest === artifact.digest))
+                .map(row => ({ machineId: row.machineId, serverId }));
             const seen = new Set<string>();
-            const transports = [...(input.transports ?? [input.transport]), ...advertised].filter(transport => {
-                const key = JSON.stringify([transport.serverId, transport.machineId]);
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-            });
             let failure: PluginArtifactSourceError | undefined;
-            for (const transport of transports) {
-                if (signal?.aborted) return null;
-                const response = await fetchArtifactBytes({
-                    transport,
-                    family: input.family,
-                    digest: artifact.digest,
-                    ...(signal ? { signal } : {}),
-                });
-                if (signal?.aborted) return null;
-                if (!response.ok) {
-                    for (const diagnostic of response.diagnostics) {
-                        switch (diagnostic) {
-                            case 'artifact_bytes_rpc_unavailable':
-                            case 'artifact_bytes_response_invalid':
-                            case 'artifact_bytes_fetch_failed':
-                            case 'plugin_host_access_disclosure_mismatch':
-                                failure ??= new PluginArtifactSourceError(diagnostic);
+            const tryTransports = async (transports: readonly PluginArtifactDaemonTransport[]) => {
+                for (const transport of transports) {
+                    if (signal?.aborted) return null;
+                    const key = JSON.stringify([transport.serverId, transport.machineId]);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    const response = await fetchArtifactBytes({
+                        transport,
+                        family: input.family,
+                        digest: artifact.digest,
+                        ...(signal ? { signal } : {}),
+                    });
+                    if (signal?.aborted) return null;
+                    if (!response.ok) {
+                        for (const diagnostic of response.diagnostics) {
+                            switch (diagnostic) {
+                                case 'artifact_bytes_rpc_unavailable':
+                                case 'artifact_bytes_response_invalid':
+                                case 'plugin_host_access_disclosure_mismatch':
+                                    failure ??= new PluginArtifactSourceError(diagnostic);
+                                    break;
+                                case 'artifact_bytes_fetch_failed':
+                                    failure ??= new PluginArtifactSourceError(diagnostic, response.failureReason);
+                                    break;
+                            }
                         }
+                        continue;
                     }
-                    continue;
+                    const files = decodeDaemonFileSet(response, input.family, artifact.digest);
+                    if (files) return files;
                 }
-                const files = decodeDaemonFileSet(response, input.family, artifact.digest);
-                if (files) return files;
+                return null;
+            };
+            const known = availability && inventory?.kind === 'available'
+                ? advertised(inventory.materializations, availability.serverId) : [];
+            const files = await tryTransports([...(input.transports ?? [input.transport]), ...known]);
+            if (files || signal?.aborted) return files;
+
+            if (availability && inventory?.kind === 'available' && inventory.materializations.some(row =>
+                row.pluginId === artifact.pluginId && row.uiArtifactSetDigest !== undefined)) {
+                try {
+                    const rows = await availability.reader.readExactMaterializations(artifact.pluginId, signal ?? new AbortController().signal);
+                    const replica = await tryTransports(advertised(rows, availability.serverId));
+                    if (replica || signal?.aborted) return replica;
+                } catch (error) {
+                    if (signal?.aborted) return null;
+                    throw failure ?? error;
+                }
             }
             if (failure) throw failure;
             return null;

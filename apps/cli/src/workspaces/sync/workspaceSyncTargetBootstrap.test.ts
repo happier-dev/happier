@@ -6,8 +6,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { readWorkspaceSyncFinalReadyFactAtPath, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
 
 import {
+  removeWorkspaceSyncCommittedCopy,
   prepareExistingGitWorkspaceSyncTarget,
   prepareWorkspaceSyncGitTarget,
   computeWorkspaceSyncRootFingerprint,
@@ -28,7 +31,6 @@ const fakeMaterializationReceipt = {
   previousTargetName: null,
   originalTargetIdentity: null,
   promotedTargetIdentity: null,
-  expectedBackupIdentity: null,
 };
 
 async function replacementApproval(rootPath: string): Promise<HandoffTargetReplacementApprovalV1> {
@@ -719,7 +721,15 @@ describe('workspaceSyncTargetBootstrap', () => {
       expect.stringMatching(/^[a-f0-9]{64}\.json$/u),
       expect.stringMatching(/\.ready\.json$/u),
     ]);
+    await writeFile(join(target, 'copy.txt'), 'copy');
+    const sibling = join(fixture, 'sibling');
+    await mkdir(sibling);
+    await writeFile(join(sibling, 'user.txt'), 'keep');
     await result.release();
+    await removeWorkspaceSyncCommittedCopy({ rootPath: target, relationshipId: 'relationship-1', endpointRole: 'beta',
+      rootFingerprint: result.rootFingerprint, materializationDirectory: join(fixture, 'staging'), rootOwnershipManager });
+    await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(sibling, 'user.txt'), 'utf8')).resolves.toBe('keep');
     await rm(fixture, { recursive: true, force: true });
   });
 
@@ -929,20 +939,41 @@ describe('workspaceSyncTargetBootstrap', () => {
     await rm(fixture, { recursive: true, force: true });
   });
 
-  it('rehydrates restart custody from settings intent and the canonical materialization receipt owner', async () => {
+  it.each([1, 2] as const)('rehydrates exact restart custody and preserves READY V%s on publication', async version => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-bootstrap-'));
     const targetA = join(fixture, 'target-a');
     const staging = join(fixture, 'staging');
-    const first = await workspaceSyncTargetBootstrap(input({ rootPath: targetA, materializationDirectory: staging, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace', materializeSeed: async () => {} }));
+    const content = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const policyDigest = computeWorkspaceSyncPolicyDigest(content);
+    const binding: WorkspaceSyncRequesterCopyCustody = {
+      accountServerId: 'server-1', actorAccountId: 'requester-a',
+      sourceWriter: { machineId: 'machine-a', installationId: 'source-installation' },
+      sourceWorkspace: { id: 'workspace-alpha', machineId: 'machine-a', rootPath: join(fixture, 'source') },
+      target: { machineId: 'machine-b', installationId: 'target-installation' },
+      relationship: { v: 1, relationshipId: 'relationship-1', controllerMachineId: 'machine-a',
+        alphaWorkspaceRefId: 'workspace-alpha', betaWorkspaceRefId: 'workspace-beta', mode: 'keep_synced',
+        contentPolicy: { ...content, policyDigest }, provenance: { kind: 'worker_clean_copy',
+          sourceWorkspaceRefId: 'workspace-alpha', targetWorkspaceRefId: 'workspace-beta' },
+        enabled: true, createdAtMs: 1, updatedAtMs: 1 },
+    };
+    const first = await workspaceSyncTargetBootstrap(input({ rootPath: targetA, materializationDirectory: staging,
+      createIfMissing: true, policyDigest, ...(version === 2 ? { requesterCopyCustody: binding } : {}),
+      targetBootstrap: 'materialize_from_source_workspace', materializeSeed: async () => {} }));
     await first.publishReady();
     await first.materializationCustody?.commit();
     await first.release();
     const exact = await rehydrateWorkspaceSyncTargetBootstrap({
       rootPath: targetA, relationshipId: 'relationship-1', endpointRole: 'beta',
-      targetWorkspaceRefId: 'workspace-beta', policyDigest: 'a'.repeat(64), contentSelection: 'all_files',
+      targetWorkspaceRefId: 'workspace-beta', policyDigest, contentSelection: 'all_files',
       materializationDirectory: staging, rootOwnershipManager,
+      ...(version === 2 ? { requesterCopyCustody: binding } : {}),
     });
     expect(exact).not.toBeNull();
+    await exact?.publishReady();
+    const readyName = (await readdir(staging)).find(name => name.endsWith('.ready.json'))!;
+    const ready = await readWorkspaceSyncFinalReadyFactAtPath(join(staging, readyName));
+    expect(ready?.v).toBe(version);
+    if (version === 2) expect(ready).toMatchObject({ requesterCopyCustody: binding });
     await exact?.release();
     await rm(fixture, { recursive: true, force: true });
   });
@@ -989,3 +1020,26 @@ function input(overrides: Partial<Parameters<typeof workspaceSyncTargetBootstrap
     ...overrides,
   };
 }
+
+
+it.each(['approval_absent', 'canonical_root', 'consequences'] as const)(
+  'classifies the stale approval operand without exposing target facts (%s)', async reason => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-approval-reason-'));
+    const target = join(fixture, 'target');
+    await mkdir(target);
+    await writeFile(join(target, 'existing.txt'), 'keep');
+    const approval = await replacementApproval(target);
+    try {
+      await expect(workspaceSyncTargetBootstrap(input({ rootPath: target,
+        materializationDirectory: join(fixture, 'staging'), targetBootstrap: 'materialize_from_source_workspace',
+        ...(reason === 'approval_absent' ? {} : { targetReplacementApproval: {
+          ...approval,
+          ...(reason === 'canonical_root' ? { canonicalRoot: join(fixture, 'another') } : { consequences: [] }),
+        } }),
+      }))).rejects.toMatchObject({ code: 'approval_stale', failureCause: {
+        phase: 'workspace_sync.target_bootstrap.approval', errorCode: 'approval_stale', nativeErrorReason: reason,
+      } });
+      await expect(readFile(join(target, 'existing.txt'), 'utf8')).resolves.toBe('keep');
+      await expect(access(join(fixture, 'staging'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });

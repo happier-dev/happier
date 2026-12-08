@@ -1,5 +1,5 @@
-import type { SessionManagedSessionsV1 } from '@happier-dev/protocol';
-import { readSessionAwarenessPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { readSessionAwarenessPresentationV1, SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveSessionInboxAttentionV1, resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -14,8 +14,12 @@ import { listSessionListPresentationPendingRequests, type SessionListPresentatio
 import { t } from '@/text';
 
 import type { WorkStatusInput } from './resolveWorkStatusTone';
+import { createCollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
 
-export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'];
+export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'] & Readonly<{
+    awareness: SessionStatus['awareness'];
+    statusLabelKey?: SessionStatus['statusLabelKey'];
+}>;
 
 type SessionReportCounts = Readonly<{ managedSessions?: SessionManagedSessionsV1 | null }>;
 
@@ -49,7 +53,7 @@ export function readSessionWorkStatusFacts(
     // These rows carry their own time, so a detached Session's word never says when it was last seen;
     // the shared presenter still owns whether explicit process-terminal evidence says Stopped.
     const status = getSessionStatus(session, nowMs, {
-        workingTextMode: 'static', includeTitle: false, disconnectedTextMode: 'offline', presentationSource,
+        includeTitle: false, disconnectedTextMode: 'offline', presentationSource,
     });
     return sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
 }
@@ -60,11 +64,11 @@ export function readSessionWorkStatusFacts(
  */
 export function sessionWorkStatusFactsFromStatus(
     session: Parameters<typeof getSessionStatus>[0] & SessionReportCounts,
-    status: Pick<SessionStatus, 'awareness' | 'statusText' | 'state'>,
+    status: Pick<SessionStatus, 'awareness' | 'statusText' | 'statusLabelKey' | 'state'>,
     options: Readonly<{ nowMs?: number; personalAttention?: SessionPersonalAttentionProjectionV1; presentationSource?: SessionListPresentationSource }> = {},
 ): SessionWorkStatusFacts {
     const personal = options.personalAttention
-        ?? resolveSessionPersonalAttentionForViewer(session, options.nowMs ?? Date.now(), [], undefined, options.presentationSource);
+        ?? resolveSessionPersonalAttentionForViewer(session, options.nowMs ?? Date.now(), [], undefined, undefined, options.presentationSource);
     const viewer = personal === session.viewer?.attention ? session.viewer : { attention: personal };
     const requestReason = personal.reasons.includes('permission_required') ? 'permission_required'
         : personal.reasons.includes('user_action_required') ? 'user_action_required' : null;
@@ -88,15 +92,25 @@ export function sessionWorkStatusFactsFromStatus(
         questionType: request?.questionV1?.type,
         onceDelivery, onceAttentionReason: resolvePersonalFollowOnceAttentionV1({ delivery: onceDelivery }),
     });
+    const unknown = status.state !== 'archiving' && readSessionAwarenessPresentationV1({ ...status.awareness, viewer }) === 'unknown';
+    // A question has its own word. Blocked delivery and blocked input keep the presenter's word.
+    const question = !unknown && status.state === 'action_required' && (requestReason === 'user_action_required'
+        || status.awareness.operational.reasons.includes('action_required'));
+    const statusLabelKey = question ? SESSION_STATUS_LABEL_KEYS_V1.question : unknown ? undefined : status.statusLabelKey;
     return withOutstandingReports({
         awareness: status.awareness,
         viewer,
         attentionType: attention.type,
         ...(request ? { currentRequest: request } : {}),
+        currentRequestRef: request ? createCollectionSessionRequestIdentity(request)
+            : requestReason && 'currentRequestRef' in session ? session.currentRequestRef ?? null : null,
         ...(requestFollowEvent ? { requestFollowEvent } : {}),
         archiving: status.state === 'archiving',
-        word: status.state === 'archiving' ? status.statusText
-            : readSessionAwarenessPresentationV1({ ...status.awareness, viewer }) === 'unknown' ? t('status.unknownState') : status.statusText,
+        ...(statusLabelKey && { statusLabelKey }),
+        // An unopened identity is still loading. Keep confirmed facts and omit an unhydrated Unknown word.
+        word: unknown ? (options.presentationSource ? options.presentationSource.metadata : session.metadata) == null
+            ? '' : t('status.unknownState')
+            : question ? t(SESSION_STATUS_LABEL_KEYS_V1.question) : status.statusText,
         // Settled is the Session's own statement — its latest turn completed and it reads Ready — not
         // merely "no turn in flight": a quiet Session with nothing to show is idle, not finished.
         settled: status.awareness.operational.primary === 'ready',

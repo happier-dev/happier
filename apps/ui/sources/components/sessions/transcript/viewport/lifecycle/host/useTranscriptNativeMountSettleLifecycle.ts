@@ -2,11 +2,17 @@ import * as React from 'react';
 import { sync } from '@/sync/sync';
 import type { TranscriptLifecycleHost } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHost';
 import type { SessionOpenLatch } from '@/components/sessions/transcript/viewport/sessionOpen/sessionOpenLatch';
+import type { EntryRestoreOwner } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreOwner';
+import { resolveTranscriptPaneFit } from '@/components/sessions/transcript/viewport/lifecycle/transcriptPaneFit';
+import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
 
 type MutableRef<T> = { current: T };
 
 export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
+    /** The content height render currently holds (the last committed value). */
+    committedListContentHeight: number;
     composerInsetHeightRef: MutableRef<number>;
+    entryRestoreOwner: Pick<EntryRestoreOwner, 'hasOpenTransaction'>;
     jumpToSeqActive: boolean;
     lastPinOffsetForIntentRef: MutableRef<number | null>;
     lifecycleHost: TranscriptLifecycleHost;
@@ -19,9 +25,12 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
     sessionOpenLatch: SessionOpenLatch;
     setNativeMountSettleDeadlineReached: (value: boolean) => void;
     setNativeMountSettleStable: (value: boolean) => void;
+    transcriptFindOpenRef: Readonly<MutableRef<boolean>>;
 }>) {
     const {
+        committedListContentHeight,
         composerInsetHeightRef,
+        entryRestoreOwner,
         jumpToSeqActive,
         lastPinOffsetForIntentRef,
         lifecycleHost,
@@ -34,6 +43,7 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
         sessionOpenLatch,
         setNativeMountSettleDeadlineReached,
         setNativeMountSettleStable,
+        transcriptFindOpenRef,
     } = params;
 
     const observeMountSettleMetrics = React.useCallback((options: Readonly<{
@@ -139,11 +149,34 @@ export function useTranscriptNativeMountSettleLifecycle(params: Readonly<{
         scheduleNativePaintReleaseForEntryRestore();
     }, [lifecycleHost, observeMountSettleMetrics, scheduleNativePaintReleaseForEntryRestore, sessionId]);
 
-    const shouldCommitContentHeightState = React.useCallback(() => {
-        if (platformOS === 'web') return true;
+    // The measured height always lands in `listContentHeightRef`; this decides whether it is also
+    // committed as render state, which re-renders the whole transcript host. Open placement and a
+    // route jump read every height. Afterwards native reads none, and web reads it only for an open
+    // entry-restore transaction, the open Find ruler, and whether the transcript fits the pane.
+    // The jump-to-bottom and visible-range effects of an uncommitted height are applied without a
+    // render by the caller (`observeUncommittedContentHeight`).
+    const committedListContentHeightRef = React.useRef(committedListContentHeight);
+    useCommittedTranscriptRef(committedListContentHeightRef, committedListContentHeight);
+    const shouldCommitContentHeightState = React.useCallback((height: number) => {
         if (sessionOpenLatch.initialFillStatus() !== 'done') return true;
-        return jumpToSeqActive;
-    }, [jumpToSeqActive, platformOS, sessionOpenLatch]);
+        if (jumpToSeqActive) return true;
+        if (platformOS !== 'web') return false;
+        const phase = sessionOpenLatch.phase();
+        if (phase !== 'done' && phase !== 'disarmed') return true;
+        if (entryRestoreOwner.hasOpenTransaction(sessionId)) return true;
+        if (transcriptFindOpenRef.current) return true;
+        const layoutHeight = listLayoutHeightRef.current;
+        return resolveTranscriptPaneFit(committedListContentHeightRef.current, layoutHeight)
+            !== resolveTranscriptPaneFit(height, layoutHeight);
+    }, [
+        entryRestoreOwner,
+        jumpToSeqActive,
+        listLayoutHeightRef,
+        platformOS,
+        sessionId,
+        sessionOpenLatch,
+        transcriptFindOpenRef,
+    ]);
 
     return {
         observeMountSettleMetrics,

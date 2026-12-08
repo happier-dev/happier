@@ -1,5 +1,6 @@
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError, type PromptStackScopeV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { migrateRetainedSessionWorkContextV1, readSessionMemoryEnabledV1, SessionDisabledInheritedEntryIdsV1Schema,
   SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -13,7 +14,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
   readAccountPromptStackSources,
   isActiveAccountSettingsSnapshotLifetimeCurrent,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveSessionProjectPromptStack, type SessionProjectPromptStackPreparation } from './sessionProjectPromptStack';
+import { readSessionProjectDesignPrompt, resolveSessionProjectPromptStack, type SessionProjectPromptStackPreparation } from './sessionProjectPromptStack';
 import { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { logger } from '@/ui/logger';
@@ -77,6 +78,10 @@ export type SessionPromptStackInput = Readonly<{
   projectPreparation?: SessionProjectPromptStackPreparation;
   /** Already-admitted context; explicit [] withholds private Project inference. */
   projectEntries?: readonly PromptStackEntryV1[];
+  admittedProjectKey?: string | null;
+  /** One Session uses the Design context it prepared at start. */
+  projectDesignPrompt?: string | null;
+  includeProjectDesign?: boolean;
   operationContext?: SavedSecretOperationContextV1;
 }>;
 
@@ -92,6 +97,8 @@ export type PreparedSessionPromptStackInputs = Readonly<{
   profileEntries?: readonly PromptStackEntryV1[];
   sessionEntries: readonly PromptStackEntryV1[];
   projectEntries: readonly PromptStackEntryV1[];
+  projectDesignPrompt?: string | null;
+  workspaceRef?: WorkspaceRefV1 | null;
   memoryEnabled: boolean;
   createdAsBot: boolean;
   disabledInheritedEntryIds: readonly string[];
@@ -200,19 +207,30 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     if (!input.credentials && (workspaceId !== undefined || projectId !== undefined)) return unavailable(undefined, 'project_association');
     const projectInput = {
       metadata, signal: input.signal, machineId: input.machineId, directory: input.directory, serverId,
-      operationContext: input.operationContext,
+      operationContext: input.operationContext, admittedProjectKey: input.admittedProjectKey,
     };
-    const projectEntries: readonly PromptStackEntryV1[] = input.projectEntries ?? (input.credentials ? await (input.projectPreparation
-      ? input.projectPreparation.resolve({ metadata, machineId: input.machineId, directory: input.directory })
-      : resolveSessionProjectPromptStack({
-        credentials: input.credentials, ...projectInput,
-      })).then(project => project.entries) : []);
+    const projectResolution = input.projectEntries === undefined && input.credentials
+      ? await (input.projectPreparation
+        ? input.projectPreparation.resolve({ metadata, machineId: input.machineId, directory: input.directory })
+        : resolveSessionProjectPromptStack({
+          credentials: input.credentials, ...projectInput,
+        }))
+      : null;
+    const projectEntries: readonly PromptStackEntryV1[] = input.projectEntries ?? projectResolution?.entries ?? [];
+    const workspaceRef = projectResolution?.workspaceRef ?? null;
+    const projectDesignPrompt = input.includeProjectDesign && input.projectDesignPrompt === undefined
+      ? input.credentials && projectResolution?.designSystem
+        ? await readSessionProjectDesignPrompt({ ...projectInput, credentials: input.credentials,
+          designSystem: projectResolution.designSystem, designBreakpoints: projectResolution.designBreakpoints })
+        : null
+      : input.projectDesignPrompt;
     await assertOperationCurrent();
     return {
       credentials: input.credentials, operationContext: input.operationContext, serverId, scope, settings, profileId,
       ...(currentAccount?.profileCatalog ? { profileCatalog: currentAccount.profileCatalog } : {}),
       ...(accountSources?.status === 'ready' ? { accountEntries: accountSources.accountEntries, profileEntries: accountSources.profileEntries } : {}),
-      sessionEntries, projectEntries, memoryEnabled: readSessionMemoryEnabledV1(metadata),
+      sessionEntries, projectEntries, ...(workspaceRef ? { workspaceRef } : {}),
+      ...(projectDesignPrompt === undefined ? {} : { projectDesignPrompt }), memoryEnabled: readSessionMemoryEnabledV1(metadata),
       createdAsBot: metadata?.createdAsBot === true, disabledInheritedEntryIds, accountSnapshot: currentAccount, assertCurrentAccount,
     };
   } catch (error) {

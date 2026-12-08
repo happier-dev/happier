@@ -4,8 +4,31 @@ import type { GuardStopWarningNotificationV1, GuardAttentionNotificationV1 } fro
 import type { MachineGuardActivityNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { SessionFollowUpdateNotificationV1, RunFollowUpdateNotificationV1, DiscussionFollowUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import type { AccountNoticeArtifactHeaderV1, ServiceHealthNoticeNotificationV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
+
+export type LiveActivityRequestFacts = Readonly<{
+  cleared?: false;
+  sinceMs: number;
+  turnStartedAtMs: number | null;
+  nativeChoices?: NativePermissionChoicesV1 | null;
+  toolInput?: unknown;
+}> | Readonly<{
+  cleared: true;
+  turnStartedAtMs: number;
+}>;
 
 export type ActivityNotificationEvent =
+  | ServiceHealthNoticeNotificationV1
+  | Readonly<{
+    topic: 'plugin_notification';
+    eventId: string;
+    type?: AccountNoticeArtifactHeaderV1['type'];
+    title: string;
+    body?: string;
+    data: Readonly<Record<string, unknown>>;
+  }>
   | SessionFollowUpdateNotificationV1
   | RunFollowUpdateNotificationV1
   | DiscussionFollowUpdateNotificationV1
@@ -19,6 +42,8 @@ export type ActivityNotificationEvent =
     topic: 'notify_me';
     message: string;
     title?: string;
+    html?: string;
+    attachments?: readonly NotificationAttachment[];
     open?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;
     actionRequestId?: string;
   }>
@@ -41,6 +66,7 @@ export type ActivityNotificationEvent =
     toolName: string;
     toolInput?: unknown;
     toolDetails?: string | null;
+    liveActivityRequest?: LiveActivityRequestFacts;
   }>
   | Readonly<{
     topic: 'connected_service_account_switch';

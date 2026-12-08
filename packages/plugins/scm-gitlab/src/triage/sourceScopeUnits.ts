@@ -1,7 +1,7 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  TriageSourceConnectedAccountInputsV1, TriageListScopeUnitsResultV1Schema, TriageSourceScopeUnitV1Schema,
+  TriageSourceConnectedAccountInputsV1, TriageSourceScopeUnitV1Schema,
   decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, type TriageListScopeUnitsResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { decodeGitlabConfiguration } from './configuration.js';
@@ -13,7 +13,7 @@ import { selectGitlabNextPageUrl } from './http/gitlabLink.js';
 import { projectGitlabSourceFailure } from './sourceFailure.js';
 import { boundGitlabText } from './mapping/bounded.js';
 
-export async function listGitlabScopeUnitsAction(input: unknown, context: PluginInvocationContext): Promise<TriageListScopeUnitsResultV1> {
+export async function listGitlabScopeUnitsAction(input: unknown, context: PluginAccountActionContext): Promise<TriageListScopeUnitsResultV1> {
   const parsed = TriageSourceConnectedAccountInputsV1.listScopeUnits.safeParse(input);
   const invalid = { kind: 'failed', failure: { class: 'unsupportedContract', code: 'gitlab_scope_directory_input_invalid' } } as const;
   if (!parsed.success) return invalid;
@@ -51,6 +51,7 @@ export async function listGitlabScopeUnitsAction(input: unknown, context: Plugin
     url = retained.url;
   }
   const authorized = await authorizeGitlabConfiguredInstance({ instance: draft,
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     connectedAccounts: readGitlabConnectedAccounts(context), signal: context.signal });
   if (authorized.kind === 'failed') return { kind: 'failed', failure: projectGitlabSourceFailure(authorized.failure) };
   const result = await requestGitlabJson({ invocation: authorized.resolved.invocation, url,
@@ -74,7 +75,7 @@ export async function listGitlabScopeUnitsAction(input: unknown, context: Plugin
     v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next.url,
   }) : null;
   const incomplete = listed.length !== result.response.body.length || next.kind !== 'end';
-  return TriageListScopeUnitsResultV1Schema.parse(incomplete
+  return incomplete
     ? { kind: 'page', status: 'partial', selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1, token: nextToken } }) }
-    : { kind: 'page', status: 'complete', selection, units: listed });
+    : { kind: 'page', status: 'complete', selection, units: listed };
 }

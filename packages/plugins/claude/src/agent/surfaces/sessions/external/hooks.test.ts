@@ -27,7 +27,7 @@ import {
     CLAUDE_EXTERNAL_SESSION_HOOK_SETTINGS_COLLECTION_ID,
     CLAUDE_EXTERNAL_SESSION_HOOK_SETTINGS_TARGET_ID,
     CLAUDE_EXTERNAL_SESSION_HOOK_STOP_EVENT_ID,
-    CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION,
+    CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION,
     CLAUDE_EXTERNAL_SESSION_HOOK_WINDOWS_VARIANT_ID,
     claudeExternalSessionHooksContribution,
 } from './hooks.js';
@@ -55,7 +55,7 @@ function invocation(
 }
 
 function resolveInstallationRequest(
-    installedVersion = CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION,
+    installedVersion = CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION,
     platform: 'darwin' | 'linux' | 'win32' = 'darwin',
 ): AgentExternalSessionHookResolveInstallationRequest {
     return {
@@ -145,8 +145,8 @@ describe('Claude External Session hooks', () => {
         );
     });
 
-    it('supports only the pinned installed version and resolves the current config-root target', async () => {
-        expect(CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION).toBe(
+    it('accepts supported Claude releases and resolves the current config-root target', async () => {
+        expect(CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION).toBe(
             CLAUDE_HOOK_SUPPORTED_VERSION_FIXTURE,
         );
         const overrideRoot = await mkdtemp(join(tmpdir(), 'claude-hook-root-'));
@@ -157,6 +157,9 @@ describe('Claude External Session hooks', () => {
         for (const installedVersion of [
             CLAUDE_HOOK_SUPPORTED_VERSION_FIXTURE,
             `${CLAUDE_HOOK_SUPPORTED_VERSION_FIXTURE} (Claude Code)`,
+            '2.1.337 (Claude Code)',
+            '2.1.218',
+            '2.10.0 (Claude Code)',
         ]) {
             await expect(Promise.resolve(
                 claudeExternalSessionHooksContribution.resolveInstallation(
@@ -175,7 +178,9 @@ describe('Claude External Session hooks', () => {
                 },
             });
         }
+    });
 
+    it('refuses pre-hooks, older unsupported and undetectable Claude versions with a typed reason', async () => {
         for (const installedVersion of CLAUDE_HOOK_UNSUPPORTED_VERSION_FIXTURES) {
             await expect(Promise.resolve(
                 claudeExternalSessionHooksContribution.resolveInstallation(
@@ -198,7 +203,7 @@ describe('Claude External Session hooks', () => {
         await expect(Promise.resolve(
             claudeExternalSessionHooksContribution.resolveInstallation(
                 resolveInstallationRequest(
-                    CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION,
+                    CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION,
                     'win32',
                 ),
             ),
@@ -215,7 +220,7 @@ describe('Claude External Session hooks', () => {
             await expect(Promise.resolve(
                 claudeExternalSessionHooksContribution.resolveInstallation(
                     resolveInstallationRequest(
-                        CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION,
+                        CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION,
                         platform,
                     ),
                 ),

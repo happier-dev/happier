@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -10,6 +11,10 @@ import {
 } from '@/components/appShell/panes/paneHeaderSlot';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { DetectedLocalServicesPane, type ServicesScope } from '@/components/sessions/localServices/DetectedLocalServicesPane';
+import { WorktreePortsLine } from '@/components/sessions/localServices/WorktreePortsLine';
+import type { LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
+import type { WorktreePortsResultV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import {
     applyLocalServiceInventorySnapshot,
@@ -26,6 +31,7 @@ import {
     createLocalServicePublicPreviewState,
 } from '@/sync/domains/local/services/publicPreview/store';
 import type { LocalServicePublicPreviewActions } from '@/components/sessions/localServices/publicPreviewActions';
+import { createLocalServicePreviewState, type LocalServicePreviewRow, type LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { t } from '@/text';
 
 /**
@@ -37,6 +43,7 @@ import { t } from '@/text';
  */
 const MACHINE = 'machine-specimen';
 const SESSION = 'session-specimen';
+const STORYBOOK_SESSION = 'session-specimen-storybook';
 const NOOP = async () => ({ status: 'succeeded' as const });
 
 function inventoryRow(id: string, port: number, command: string): LocalServiceInventoryRow {
@@ -91,6 +98,29 @@ const INVENTORY = applyLocalServiceInventorySnapshot(createLocalServiceInventory
     diagnostics: [],
 });
 
+/** `?ports=own|unavailable`: this checkout runs on its own ports, so its rows are on the ports the line names. */
+const INVENTORY_PORTS = applyLocalServiceInventorySnapshot(createLocalServiceInventoryState(), {
+    v: 1,
+    machineId: MACHINE,
+    generatedAt: 1_000,
+    refreshState: 'idle',
+    entries: [inventoryRow('web', 41873, 'vite'), inventoryRow('storybook', 44219, 'storybook dev')],
+    diagnostics: [],
+});
+
+/** `?scan=denied`: the daemon could not watch the Project's root (permission), so the rows stay under one warning line. */
+const INVENTORY_SCAN_DENIED = applyLocalServiceInventorySnapshot(createLocalServiceInventoryState(), {
+    v: 1,
+    machineId: MACHINE,
+    generatedAt: 1_000,
+    refreshState: 'error',
+    entries: [inventoryRow('web', 5173, 'vite'), inventoryRow('storybook', 6006, 'storybook dev')],
+    diagnostics: [{
+        code: 'local_services_declaration_observation_unavailable', severity: 'warning',
+        message: JSON.stringify({ root: '/Users/leeroy/projects/storefront', role: 'project_root', syscall: 'watch', code: 'EACCES' }),
+    }],
+});
+
 const LAUNCHER = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
     v: 1,
     machineId: MACHINE,
@@ -98,14 +128,25 @@ const LAUNCHER = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherSta
     updatedAt: 3_000,
     targets: [
         runningTarget('web', 'web', 5173, SESSION),
-        runningTarget('storybook', 'storybook', 6006, undefined),
+        runningTarget('storybook', 'storybook', 6006, STORYBOOK_SESSION),
         { id: 'package:docs:dev', source: 'package_script', sourceClass: { kind: 'package_script', runTargetId: 'docs:dev', packageName: 'docs', scriptName: 'dev' }, machineId: MACHINE, workspace: { serverId: 'home-specimen', machineId: MACHINE, workspaceId: 'checkout', rootPath: '/work/happier' }, declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'docs' } }, title: 'docs', confidence: 'medium', state: 'available', actions: [], commandPreview: 'yarn docs:dev' } as LocalServiceLaunchTarget,
     ],
 });
 
+/** `?ports=own|unavailable`: the checkout's own ports (lab L8 proposed), web's retained output shows as a terminal tab. */
+const WEB_TERMINAL = { kind: 'terminal_view' as const, machineId: MACHINE, terminalId: 'specimen-web-terminal',
+    terminalKey: 'service:web', cwd: '/work/happier', interactive: true as const };
+const LAUNCHER_PORTS = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
+    v: 1, machineId: MACHINE, sessionId: SESSION, updatedAt: 3_000,
+    targets: [{ ...runningTarget('web', 'web', 41873, SESSION), terminalView: WEB_TERMINAL },
+        runningTarget('storybook', 'storybook', 44219, STORYBOOK_SESSION)],
+});
+const PORTS_OWN: WorktreePortsResultV1 = { kind: 'ready', assignment: { ports: [41873, 44219], listenerPorts: {} } };
+const PORTS_UNAVAILABLE: WorktreePortsResultV1 = { kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason: 'state_read_failed' };
+
 /** The server allows both link types and up to a day; `web` already has a live link, `storybook` has none. */
 const PREVIEW_NOW_MS = Date.now();
-const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+const PUBLIC_PREVIEW_SNAPSHOT = {
     v: 1,
     machineId: MACHINE,
     generatedAt: PREVIEW_NOW_MS,
@@ -132,14 +173,89 @@ const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalService
         rateLimitProfileId: 'default',
     }],
     diagnostics: [],
-});
+} satisfies LocalServicePublicPreviewSnapshotV1;
+const PUBLIC_PREVIEW = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), PUBLIC_PREVIEW_SNAPSHOT);
+
+export type ServicesSpecimenTemporaryState = 'choose' | 'occupied' | 'stopped';
+
+function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
+    return applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+        ...PUBLIC_PREVIEW_SNAPSHOT,
+        policy: { ...PUBLIC_PREVIEW_SNAPSHOT.policy, enabled: false },
+        temporaryOffers: [
+            { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
+            { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false,
+                ...(variant === 'occupied'
+                    ? { availability: 'unavailable', reasonCode: 'tailscale_root_slot_conflict' }
+                    : { availability: 'available' }) },
+        ],
+        exposures: variant === 'stopped' ? [{
+            exposureId: 'exposure-web',
+            previewId: 'preview-web',
+            machineId: MACHINE,
+            mode: 'public',
+            sessionId: SESSION,
+            state: 'stopped',
+            stopReason: 'connector_exited',
+            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true },
+            publicUrl: 'https://quick-tunnel.example.test',
+            issuedAt: PREVIEW_NOW_MS,
+            expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
+            auditEventIds: [],
+        }, {
+            exposureId: 'exposure-storybook',
+            previewId: 'preview-storybook',
+            machineId: MACHINE,
+            mode: 'public',
+            sessionId: STORYBOOK_SESSION,
+            state: 'active',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+            publicUrl: 'https://storybook.tailnet.example.test',
+            issuedAt: PREVIEW_NOW_MS,
+            expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
+            auditEventIds: [],
+        }] : [],
+        diagnostics: [{
+            v: 1,
+            code: 'public_policy_denied',
+            scope: 'publicPreview',
+            severity: 'error',
+            emittedAtMs: PREVIEW_NOW_MS,
+            details: { reasonCode: 'public_origin_unavailable' },
+        }],
+    });
+}
+
+const TEMPORARY_PREVIEWS = {
+    choose: temporaryPreviewState('choose'),
+    occupied: temporaryPreviewState('occupied'),
+    stopped: temporaryPreviewState('stopped'),
+};
 const PUBLIC_PREVIEW_ACTIONS: LocalServicePublicPreviewActions = {
     create: async () => undefined,
     copyUrl: async () => true,
     revoke: async () => undefined,
 };
 
-const MACHINE_ONLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'reachable' as const };
+/**
+ * Services lab R: this device has no private route to the Machine's previews (the server's preview
+ * access owner said so), so the rows offer Share a link instead of Open.
+ */
+function unreachablePreviews(): LocalServicePreviewState {
+    const rows = ['web', 'storybook'].map((id): LocalServicePreviewRow => ({
+        previewId: `preview-${id}`,
+        resource: { previewId: `preview-${id}` } as LocalServicePreviewRow['resource'],
+        accessUrl: null,
+        expiresAt: null,
+        accessUnavailableReasonCode: 'preview_private_route_unavailable',
+        diagnostics: [],
+    }));
+    return { ...createLocalServicePreviewState(), generatedAt: 1_000, previewIds: rows.map((row) => row.previewId),
+        previewsById: new Map(rows.map((row) => [row.previewId, row])) };
+}
+const PREVIEWS_UNREACHABLE = unreachablePreviews();
+
+const MACHINE_ONLINE = { name: 'MacBook Pro', homeDir: '/Users/leeroy', reachability: 'reachable' as const };
 
 function PublishedHeader(): React.ReactElement {
     const published = usePublishedPaneHeaderContent('services');
@@ -153,8 +269,36 @@ function PublishedHeader(): React.ReactElement {
     );
 }
 
-export function ServicesSpecimen(props: Readonly<{ phone: boolean }>): React.ReactElement {
+/** A Start accepted and then failed: the retained operation's error, with its typed establishment cause. */
+const START_FAILURES = {
+    port_in_use: { cause: 'port_in_use', port: 5173, lastStderrLine: 'OSError: [Errno 98] Address already in use' },
+    process_exited: { cause: 'process_exited', exitCode: 1, lastStderrLine: 'Error: Cannot find module \'vite\'' },
+    runtime_unavailable: { cause: 'runtime_unavailable', reason: 'port_selection_failed' },
+} as const;
+export type ServicesSpecimenStartFailure = keyof typeof START_FAILURES;
+// The same checkout with docs startable, so its Start can be pressed and fail.
+const LAUNCHER_STARTABLE = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
+    v: 1, machineId: MACHINE, sessionId: SESSION, updatedAt: 3_000,
+    targets: [
+        runningTarget('web', 'web', 5173, SESSION),
+        runningTarget('storybook', 'storybook', 6006, STORYBOOK_SESSION),
+        { id: 'package:docs:dev', source: 'package_script', sourceClass: { kind: 'package_script', runTargetId: 'docs:dev', packageName: 'docs', scriptName: 'dev' },
+            machineId: MACHINE, title: 'docs', confidence: 'medium', state: 'available', actions: ['start'], commandPreview: 'yarn docs:dev' },
+    ],
+});
+
+export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denied'; remote?: boolean; ports?: 'own' | 'unavailable';
+    /** Start fails with this retained establishment cause (press a row's Start). */
+    startFailure?: ServicesSpecimenStartFailure;
+    temporary?: ServicesSpecimenTemporaryState;
+    /** A Home that does not offer Local services (`server_disabled`, `unsupported`, `unknown`). */
+    availability?: FeatureAvailabilityArm }>): React.ReactElement {
     const [scope, setScope] = React.useState<ServicesScope>('workspace');
+    const account = useActiveServerAccountScope();
+    // A real Home id lets the line offer "Choose new ports…" (pressing it asks first; this checkout doesn't exist, so the owner refuses).
+    const portsWorkspace = account ? { serverId: account.serverId, machineId: MACHINE, workspaceId: 'checkout', rootPath: '/work/happier' } : null;
+    const scopeNote = props.ports ? <WorktreePortsLine result={props.ports === 'own' ? PORTS_OWN : PORTS_UNAVAILABLE}
+        workspace={portsWorkspace} testID="services-specimen-ports" /> : null;
     const onForget = React.useCallback(async (target: LocalServiceLaunchTarget) => {
         publishPresentationNotice({
             key: `services-specimen-forget:${target.id}`,
@@ -172,20 +316,26 @@ export function ServicesSpecimen(props: Readonly<{ phone: boolean }>): React.Rea
                         <PublishedHeader />
                         <PaneHeaderSlotScope slotKey="services">
                             <DetectedLocalServicesPane
-                                inventoryState={INVENTORY}
-                                launcherState={LAUNCHER}
+                                inventoryState={props.scan === 'denied' ? INVENTORY_SCAN_DENIED : props.ports ? INVENTORY_PORTS : INVENTORY}
+                                launcherState={props.ports ? LAUNCHER_PORTS : props.startFailure ? LAUNCHER_STARTABLE : LAUNCHER}
+                                scopeNote={scopeNote}
+                                onShowServiceTerminal={async () => null}
                                 sessionId={SESSION}
                                 scope={scope}
                                 onChangeScope={setScope}
                                 machine={MACHINE_ONLINE}
                                 onOpenServiceInBrowser={NOOP}
-                                onStartLauncherTarget={NOOP}
+                                onStartLauncherTarget={props.startFailure ? async () => ({ ok: false,
+                                    errorCode: 'plugin_managed_service_establishment_failed', error: 'plugin_managed_service_establishment_failed',
+                                    details: { establishmentFailure: START_FAILURES[props.startFailure!] } }) : NOOP}
                                 onTerminateDetectedService={NOOP}
                                 onForgetDetectedService={onForget}
                                 onCopyServiceUrl={async () => true}
-                                publicPreviewState={PUBLIC_PREVIEW}
+                                publicPreviewState={props.temporary ? TEMPORARY_PREVIEWS[props.temporary] : PUBLIC_PREVIEW}
+                                {...(props.remote ? { previewState: PREVIEWS_UNREACHABLE } : {})}
                                 publicPreviewActions={PUBLIC_PREVIEW_ACTIONS}
                                 onRefresh={() => undefined}
+                                {...(props.availability ? { availability: props.availability } : {})}
                                 testID="services-specimen-pane"
                             />
                         </PaneHeaderSlotScope>

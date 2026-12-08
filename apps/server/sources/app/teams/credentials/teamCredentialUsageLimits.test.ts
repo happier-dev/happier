@@ -8,17 +8,51 @@ const limit = (overrides: Partial<TeamCredentialUsageLimitRow> = {}): TeamCreden
 });
 const event = (overrides: Partial<TeamCredentialUsageLimitEvent> = {}): TeamCredentialUsageLimitEvent => ({
     id: crypto.randomUUID(), observedAt: now, resourceId: 'resource-1', actorAccountId: 'member-1', requestCount: 1,
+    tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: 0 },
     totalTokens: 0, effectiveCostUsd: null, costMeasurementExpected: true, deliveryMode: 'brokered',
     groupAdmissions: [], turnStartedAtMs: null, ...overrides,
 });
 
 describe('Team credential usage limits', () => {
+    it('counts known token parts when the reported total is unknown', () => {
+        const result = evaluateTeamCredentialUsageLimits({
+            limits: [limit({ metric: 'total_tokens', maximum: '120' })],
+            events: [event({ totalTokens: null, tokens: { input: 100, output: 50, reasoning: null, cacheRead: null, cacheWrite: null, total: null } })],
+            actorAccountId: 'member-1',
+            now,
+        });
+
+        expect(result).toMatchObject({ ok: false, denied: { recorded: 150, maximum: 120 } });
+    });
+
+    it('allows known token parts just below the ceiling when the reported total is unknown', () => {
+        const result = evaluateTeamCredentialUsageLimits({
+            limits: [limit({ metric: 'total_tokens', maximum: '120' })],
+            events: [event({ totalTokens: null, tokens: { input: 100, output: 19, reasoning: null, cacheRead: null, cacheWrite: null, total: null } })],
+            actorAccountId: 'member-1',
+            now,
+        });
+
+        expect(result).toMatchObject({ ok: true, applied: [{ recorded: 119, maximum: 120 }] });
+    });
+
+    it('keeps a fully unmeasured token event out of the recorded total', () => {
+        const result = evaluateTeamCredentialUsageLimits({
+            limits: [limit({ metric: 'total_tokens', maximum: '120' })],
+            events: [event({ totalTokens: null, tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null } })],
+            actorAccountId: 'member-1',
+            now,
+        });
+
+        expect(result).toMatchObject({ ok: true, applied: [{ recorded: 0, maximum: 120 }] });
+    });
+
     it('uses Monday-start UTC windows and denies at the recorded ceiling', () => {
         const result = evaluateTeamCredentialUsageLimits({ limits: [limit()], events: [event(), event({ id: 'event-2' })], actorAccountId: 'member-1', now });
-        expect(result.ok).toBe(false);
-        if (!result.ok && 'denied' in result) {
-            expect(result.denied.resetsAt.toISOString()).toBe('2026-09-14T00:00:00.000Z');
-        }
+        expect(result).toMatchObject({
+            ok: false,
+            denied: { limitId: 'limit-1', recorded: 2, maximum: 2, resetsAt: new Date('2026-09-14T00:00:00.000Z') },
+        });
     });
 
     it('applies resource, member and Group ceilings together', () => {
@@ -34,11 +68,11 @@ describe('Team credential usage limits', () => {
             ],
             actorAccountId: 'member-1', currentGroupIds: ['group-1'], now,
         });
-        expect(result.ok).toBe(false);
-        if (!result.ok && 'denied' in result) {
-            expect(result.denied.limitId).toBe('group');
-            expect(result.applied.map((decision) => decision.limitId)).toEqual(['resource', 'member', 'group']);
-        }
+        expect(result).toMatchObject({
+            ok: false,
+            denied: { limitId: 'group' },
+            applied: [{ limitId: 'resource' }, { limitId: 'member' }, { limitId: 'group' }],
+        });
     });
 
     it('uses the latest reset among every exhausted applicable limit', () => {
@@ -51,12 +85,11 @@ describe('Team credential usage limits', () => {
             actorAccountId: 'member-1',
             now,
         });
-        expect(result.ok).toBe(false);
-        if (!result.ok && 'denied' in result) {
-            expect(result.denied.limitId).toBe('monthly');
-            expect(result.denied.resetsAt.toISOString()).toBe('2026-10-01T00:00:00.000Z');
-            expect(result.applied).toHaveLength(2);
-        }
+        expect(result).toMatchObject({
+            ok: false,
+            denied: { limitId: 'monthly', resetsAt: new Date('2026-10-01T00:00:00.000Z') },
+            applied: [{ limitId: 'daily' }, { limitId: 'monthly' }],
+        });
     });
 
     it('does not reinterpret the request-count admission fact as missing terminal cost', () => {

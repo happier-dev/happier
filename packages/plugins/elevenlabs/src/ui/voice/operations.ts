@@ -7,14 +7,20 @@ import {
   type VoiceAccountOperationService,
 } from '@happier-dev/plugin-sdk/voice';
 import type { VoiceProviderCatalogItem } from '@happier-dev/plugin-sdk/voice/speech';
+import { toElevenLabsToolParameters } from './toolParameters.js';
 
 import {
   ElevenLabsProvisionRequestSchema,
   ElevenLabsProvisionResponseSchema,
 } from '../../protocol/voice/index.js';
 
-const ELEVENLABS_AGENT_CONFIG_TAG = 'happier_voice_config_v1';
+const ELEVENLABS_AGENT_CONFIG_TAG = 'happier_voice_config_v2';
 const ELEVENLABS_AGENT_CONFIG_TAG_PREFIX = 'happier_voice_config_v';
+export const ELEVENLABS_AGENT_CLIENT_EVENTS = [
+  'audio', 'interruption', 'agent_response', 'agent_response_correction',
+  'agent_chat_response_part', 'user_transcript', 'conversation_initiation_metadata',
+  'client_tool_call', 'agent_tool_response', 'guardrail_triggered',
+] as const;
 const ELEVENLABS_AGENT_PLATFORM_SETTINGS = {
   auth: { enable_auth: true },
   overrides: { conversation_config_override: {
@@ -31,6 +37,7 @@ function providerError(
     | 'rate_limited'
     | 'provider_response_invalid'
     | 'voice_account_operation_cancelled'
+    | 'voice_account_operation_outcome_unknown'
     | 'voice_not_found',
   stage?: ElevenLabsProvisionStage,
 ): Error {
@@ -45,7 +52,7 @@ function isVoiceAccountOperationCancelled(error: unknown): boolean {
 
 function assertProviderHttpSuccess(status: number): void {
   const httpFailure = classifyVoiceProviderHttpFailure(status);
-  if (httpFailure) throw providerError(httpFailure);
+  if (httpFailure) throw Object.assign(providerError(httpFailure), { status });
 }
 
 function stringValue(value: unknown, max = 512): string | null {
@@ -85,7 +92,7 @@ function parseVoices(value: unknown): readonly VoiceProviderCatalogItem[] {
   const voices = readVoiceCatalogEntries(value);
   if (!voices) throw providerError('provider_response_invalid');
   const rows: VoiceProviderCatalogItem[] = [];
-  for (const raw of voices.slice(0, 500)) {
+  for (const raw of voices) {
     if (!raw || typeof raw !== 'object') continue;
     const record = raw as Record<string, unknown>;
     const id = stringValue(record.voice_id, 256);
@@ -152,24 +159,27 @@ export async function listElevenLabsVoicesWithAccountOperations(input: Readonly<
   accountOperations: VoiceAccountOperationService;
   signal: AbortSignal;
 }>): Promise<readonly VoiceProviderCatalogItem[]> {
-  const response = await input.accountOperations.request({
-    operationId: 'voices',
-    parameters: {},
-    signal: input.signal,
-  });
-  assertProviderHttpSuccess(response.status);
-  try {
-    return parseVoices(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)));
-  } catch (error) {
-    if ((error as Readonly<{ code?: unknown }>).code === 'provider_response_invalid') throw error;
-    throw providerError('provider_response_invalid');
-  }
-}
-
-function normalizeToolParameters(value: Record<string, unknown>): VoiceRealtimeJsonValue {
-  const result: Record<string, unknown> = { ...value, type: 'object' };
-  if (!result.properties || typeof result.properties !== 'object' || Array.isArray(result.properties)) result.properties = {};
-  return z.json().parse(result);
+  // ElevenLabs v2 uses has_more + next_page_token; v1 refuses workspaces
+  // above 500 voices. Each page retains the host operation's response budget.
+  const voices: unknown[] = [];
+  let nextPageToken: string | undefined;
+  do {
+    const response = await input.accountOperations.request({
+      operationId: 'voices', parameters: nextPageToken ? { nextPageToken } : {}, signal: input.signal,
+    });
+    assertProviderHttpSuccess(response.status);
+    let json: unknown;
+    try { json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+    catch { throw providerError('provider_response_invalid'); }
+    const entries = readVoiceCatalogEntries(json);
+    if (!entries) throw providerError('provider_response_invalid');
+    for (const entry of entries) voices.push(entry);
+    const page = json as Record<string, unknown>;
+    if (page.has_more !== true) break;
+    if (typeof page.next_page_token !== 'string' || !page.next_page_token.trim()) throw providerError('provider_response_invalid');
+    nextPageToken = page.next_page_token;
+  } while (true);
+  return parseVoices({ voices });
 }
 
 function desiredElevenLabsToolConfig(tool: Readonly<{
@@ -181,14 +191,19 @@ function desiredElevenLabsToolConfig(tool: Readonly<{
     type: 'client',
     name: tool.name,
     description: tool.description,
-    parameters: normalizeToolParameters(tool.parameters),
+    parameters: toElevenLabsToolParameters(tool.parameters),
     expects_response: true,
     execution_mode: 'immediate',
-    response_timeout_secs: tool.name === 'spawnSession' ? 120 : 60,
+    response_timeout_secs: 120,
     interruption_mode: 'allow',
+    disable_interruptions: false,
     pre_tool_speech: 'auto',
+    force_pre_tool_speech: false,
+    assignments: [],
+    tool_call_sound: null,
     tool_call_sound_behavior: 'auto',
     tool_error_handling_mode: 'passthrough',
+    dynamic_variables: { dynamic_variable_placeholders: {} },
   });
 }
 
@@ -275,7 +290,7 @@ async function assertProvisionVoiceOwnedByAccount(
   call: ElevenLabsProvisionCall,
   voiceId: string,
 ): Promise<void> {
-  const json = await callElevenLabsProvisionStage(call, 'validate_voice', 'voices', {});
+  const json = await callElevenLabsProvisionStage(call, 'validate_voice', 'voices', { voiceId });
   const entries = readVoiceCatalogEntries(json);
   if (!entries) throw providerError('provider_response_invalid', 'validate_voice');
   const owned = entries.some((entry) => entry
@@ -451,11 +466,12 @@ async function runElevenLabsProvision(
       ...existingTags.filter((tag: string) => !tag.startsWith(ELEVENLABS_AGENT_CONFIG_TAG_PREFIX)),
       ELEVENLABS_AGENT_CONFIG_TAG,
     ];
+    const selectedAgentToolIds = selectedAgent ? readElevenLabsSelectedAgentToolIds(selectedAgent) : new Set<string>();
     const existingTools = selectedAgent
       ? await listElevenLabsProvisionTools(
         call,
         new Set(request.tools.map((tool) => tool.name)),
-        readElevenLabsSelectedAgentToolIds(selectedAgent),
+        selectedAgentToolIds,
       )
       : [];
     const toolIds: string[] = [];
@@ -481,7 +497,7 @@ async function runElevenLabsProvision(
       }
     }
     const conversationConfig = {
-      conversation: { client_events: ['audio', 'interruption', 'agent_response', 'agent_response_correction', 'agent_chat_response_part', 'user_transcript', 'conversation_initiation_metadata', 'client_tool_call', 'agent_tool_response', 'guardrail_triggered'] },
+      conversation: { client_events: [...ELEVENLABS_AGENT_CLIENT_EVENTS] },
       tts: {
         voice_id: request.tts.voiceId,
         ...(request.tts.modelId ? { model_id: request.tts.modelId } : {}),
@@ -528,13 +544,36 @@ async function runElevenLabsProvision(
         },
       },
     );
-    if (!hasCurrentElevenLabsAgentConfiguration(await readElevenLabsSelectedAgent(call, request.agentId))) {
+    const updatedAgent = await readElevenLabsSelectedAgent(call, request.agentId);
+    if (!hasCurrentElevenLabsAgentConfiguration(updatedAgent)) {
       throw providerError('provider_response_invalid', 'read_agent');
+    }
+    if (existingTags.includes(ELEVENLABS_AGENT_CONFIG_TAG) || existingTags.includes('happier_voice_config_v1')) {
+      const retainedToolIds = readElevenLabsSelectedAgentToolIds(updatedAgent);
+      let cleanupFailure: unknown;
+      for (const id of selectedAgentToolIds) {
+        if (!retainedToolIds.has(id)) {
+          // The tagged agent owned this dependency before replacement. The
+          // declared DELETE uses force=false: shared/branch references survive.
+          try {
+            await callElevenLabsProvisionStage(call, 'delete_tool', 'delete-tool', { toolId: id });
+          } catch (error) {
+            if (isVoiceAccountOperationCancelled(error)) throw error;
+            cleanupFailure ??= error;
+          }
+        }
+      }
+      if (cleanupFailure !== undefined) throw cleanupFailure;
     }
     return { ok: true, updated: true };
   } catch (error) {
     const hasCreatedTools = createdToolIds.length > 0;
     const authorityCancelled = isVoiceAccountOperationCancelled(error);
+    const verificationCancelledAfterWrite = finalAgentWriteStarted && authorityCancelled
+      && error !== null && typeof error === 'object' && 'stage' in error && error.stage === 'read_agent';
+    const failure = verificationCancelledAfterWrite
+      ? Object.assign(providerError('voice_account_operation_outcome_unknown', 'read_agent'), { cause: error })
+      : error;
     let cleanupIncomplete = mayHaveCreatedToolWithoutId
       || (hasCreatedTools && finalAgentWriteStarted)
       || (hasCreatedTools && (authorityCancelled || !isCleanupAuthorityCurrent()));
@@ -557,14 +596,14 @@ async function runElevenLabsProvision(
         }
       }
     }
-    if (cleanupIncomplete && error && typeof error === 'object') {
+    if (cleanupIncomplete && failure && typeof failure === 'object') {
       try {
-        Object.assign(error, { cleanupIncomplete: true });
+        Object.assign(failure, { cleanupIncomplete: true });
       } catch {
         // Existing provisioning errors remain the primary failure when immutable.
       }
     }
-    throw error;
+    throw failure;
   }
 }
 
@@ -580,6 +619,8 @@ async function requestElevenLabsAccountOperationJson(input: Readonly<{
   });
   assertProviderHttpSuccess(response.status);
   if (input.signal.aborted) throw providerError('voice_account_operation_cancelled');
+  // The host admits bodyless success only for an operation declaring no body.
+  if (response.body.byteLength === 0) return {};
   try {
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body));
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -614,7 +655,10 @@ function hasCurrentElevenLabsAgentConfiguration(agent: Readonly<Record<string, u
   const platform = objectValue(agent.platform_settings);
   const overrides = objectValue(objectValue(platform.overrides).conversation_config_override);
   const agentOverrides = objectValue(overrides.agent);
+  const clientEvents = objectValue(objectValue(agent.conversation_config).conversation).client_events;
   return Array.isArray(agent.tags) && agent.tags.includes(ELEVENLABS_AGENT_CONFIG_TAG)
+    && Array.isArray(clientEvents)
+    && ELEVENLABS_AGENT_CLIENT_EVENTS.every(event => clientEvents.includes(event))
     && objectValue(platform.auth).enable_auth === true
     && agentOverrides.first_message === true
     && agentOverrides.language === true

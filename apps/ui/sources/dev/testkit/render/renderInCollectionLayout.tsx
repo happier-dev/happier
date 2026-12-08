@@ -3,9 +3,26 @@ import { act } from 'react-test-renderer';
 
 import { renderScreen, type RenderScreenResult } from './renderScreen';
 
+import type { RenderWithAppProvidersOptions } from './renderWithAppProviders';
+
 const HARNESS_TEST_ID = 'collection-layout-harness';
 
 export type CollectionLayoutHarnessMode = 'split' | 'stacked' | 'measuring' | null;
+
+/**
+ * Mount a screen under the same presentation scope as core Collection surfaces.
+ * Keep the scope on renderer updates and on separately mounted modal bodies.
+ */
+export async function renderScreenWithHappierUi(
+    element: React.ReactElement,
+    mode: CollectionLayoutHarnessMode = null,
+): Promise<RenderScreenResult> {
+    const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+    function PresentationScope({ children }: React.PropsWithChildren) {
+        return <CorePluginUiPresentationScope>{children}</CorePluginUiPresentationScope>;
+    }
+    return renderInCollectionLayout(element, mode, undefined, { wrapper: PresentationScope });
+}
 
 /**
  * Renders a page as the detail of a real Collection split geometry and measures it, so the page reads
@@ -18,8 +35,9 @@ export async function renderInCollectionLayout(
     mode: CollectionLayoutHarnessMode,
     /** The measured width of a `split` container (default: one where the detail pane clears a wide column). */
     splitWidthPx = 1200,
+    options?: RenderWithAppProvidersOptions,
 ): Promise<RenderScreenResult> {
-    if (mode === null) return renderScreen(element);
+    if (mode === null) return renderScreen(element, options);
     // The presentation barrel includes Action fields and their SDK/catalog.
     // Only suites actually mounting a Collection need to load that graph.
     const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
@@ -33,6 +51,7 @@ export async function renderInCollectionLayout(
             minDetailWidth={480}
             preferredListRatio={0}
         />,
+        options,
     );
     if (mode === 'measuring') return screen;
     const container = screen.root.findAll((node) => (

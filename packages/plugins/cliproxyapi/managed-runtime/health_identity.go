@@ -1,9 +1,7 @@
 package managedruntime
 
 import (
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -25,24 +23,6 @@ type ManagedHealthIdentity struct {
 	SourceClass         string             `json:"sourceClass"`
 }
 
-func (identity RuntimeIdentity) validate() error {
-	if err := validateBoundedIdentity(
-		identity.WrapperBuildVersion,
-		128,
-		"wrapper build version",
-	); err != nil {
-		return err
-	}
-	return nil
-}
-
-func validateBoundedIdentity(value string, limit int, label string) error {
-	if value == "" || value != strings.TrimSpace(value) || len(value) > limit {
-		return fmt.Errorf("%s is invalid", label)
-	}
-	return nil
-}
-
 func managedHealthIdentity(
 	config Config,
 	runtimeIdentity RuntimeIdentity,
@@ -59,12 +39,7 @@ func managedHealthIdentity(
 		Protocols:           append([]ProviderProtocol(nil), config.Protocols...),
 		Purposes:            purposes,
 		ModelListEnabled:    config.ModelListEnabled,
-		SourceClass: func() string {
-			if config.ProviderConnection != nil {
-				return "provider_connection"
-			}
-			return "connected_account"
-		}(),
+		SourceClass:         "connected_account",
 	}
 }
 

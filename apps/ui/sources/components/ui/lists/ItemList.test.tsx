@@ -53,6 +53,51 @@ describe('ItemList', () => {
         expect(Number(frameBottom ?? 0) + Number(scrollBottom ?? 0)).toBe(HAPPIER_PAGE_METRICS.pagePaddingBottomPx);
         expect(grouped.findAllByTestId('page-frame')).toHaveLength(0);
     });
+    it('stands a flow sheet list on the sheet gutter and any other card list on the sheet inset', async () => {
+        const { ItemList } = await import('./ItemList');
+        const { ContainedPageScopeProvider } = await import('./listPresentation');
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const gutter = async (gutterPx?: number) => {
+            const screen = await renderScreen(<ContainedPageScopeProvider gutterPx={gutterPx}>
+                <ItemList><React.Fragment /></ItemList>
+            </ContainedPageScopeProvider>);
+            return readSurfaceStyleProperty(screen.findByType('ScrollView').props.contentContainerStyle, 'paddingHorizontal');
+        };
+        // A flow sheet's body and footer share one edge (deploy-flow-final: 24 wide).
+        expect(await gutter(24)).toBe(24);
+        expect(await gutter()).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    });
+    // DEPLOY-R5-ACCEPT fix 5: a flow sheet is its content's height. The page's 80 px run-out under the last row made
+    // f-c1 768 tall (lab 689), so it capped at the window bound and scrolled; the footer's own 24 follows the body.
+    it('ends a flow sheet list at its last row and any other card list one sheet inset under it', async () => {
+        const { ItemList } = await import('./ItemList');
+        const { ContainedPageScopeProvider } = await import('./listPresentation');
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const bottom = async (gutterPx?: number) => {
+            const screen = await renderScreen(<ContainedPageScopeProvider gutterPx={gutterPx}>
+                <ItemList><React.Fragment /></ItemList>
+            </ContainedPageScopeProvider>);
+            const frame = readSurfaceStyleProperty(screen.findByTestId('page-frame')!.props.style, 'paddingBottom');
+            const scroll = readSurfaceStyleProperty(screen.findByType('ScrollView').props.contentContainerStyle, 'paddingBottom');
+            return Number(frame ?? 0) + Number(scroll ?? 0);
+        };
+        expect(await bottom(24)).toBe(0);
+        expect(await bottom()).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    });
+    it('keeps a side of its own beside a collection list, and only there', async () => {
+        const { ItemList } = await import('./ItemList');
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { renderInCollectionLayout } = await import('@/dev/testkit/render/renderInCollectionLayout');
+        const side = async (mode: 'split' | 'stacked' | null) => {
+            const screen = await renderInCollectionLayout(<ItemList pageColumn="wide"><React.Fragment /></ItemList>, mode);
+            return readSurfaceStyleProperty(screen.findByTestId('page-frame')!.props.style, 'paddingHorizontal');
+        };
+        // A wide page in a settings detail is wider than its pane: beside the rail it must not hug the divider.
+        expect(await side('split')).toBe(HAPPIER_PAGE_METRICS.detailSideInsetPx);
+        // A pushed detail (a phone) and a page alone keep their sheets on the sheet inset.
+        expect(await side('stacked')).toBeUndefined();
+        expect(await side(null)).toBeUndefined();
+    });
     it('keeps page, grouped and static list grounds clear inside their containing material', async () => {
         const { ItemList, ItemListStatic } = await import('./ItemList');
         const authoredStyle = Object.defineProperty({}, 'backgroundColor', { value: '#112233', enumerable: false });

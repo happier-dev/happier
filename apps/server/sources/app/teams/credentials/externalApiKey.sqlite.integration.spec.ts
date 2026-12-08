@@ -1,6 +1,14 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams";
 import { ProviderConnectionIdSchema } from "@happier-dev/protocol/providers";
+import {
+    PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+    ProviderBrokerModelCatalogAuthorizationResponseV1Schema,
+} from "@happier-dev/protocol/providers/brokerRouteGrantV1";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -12,6 +20,7 @@ import {
     revokeTeamCredentialExternalApiKeyInTx,
     verifyTeamCredentialExternalApiKeyInTx,
 } from "./externalApiKey";
+import { readTeamCredentialActivityInTx } from "./resourceActivity";
 import {
     admitTeamCredentialExternalProviderRequestInTx,
     authorizeTeamCredentialExternalProviderModelCatalogInTx,
@@ -20,6 +29,7 @@ import {
 import { removeTeamMemberForActorInTx } from "../memberships/memberAdministration";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { resolveTeamCredentialBrokerPlacementFingerprint } from "./brokerPlacementResolver";
+import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
 
 const TEST_AUTHENTICATION = {
     env: process.env,
@@ -34,6 +44,132 @@ describe("Team credential external API key owner", () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it("stores an E2EE external-key label and its audit snapshot without server-readable text", async () => {
+        const manager = await db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
+        } });
+        const team = await db.team.create({ data: { name: "Encrypted external key team" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "encrypted-external-key", connectionSecurityFingerprint: "connection-security:v1:encrypted-external-key", credentialSlotId: "apiKey" }),
+            memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
+        } });
+        const keyId = crypto.randomUUID();
+        const label = await prepareE2eePrivateLabelForAccount(manager.id, {
+            entity: "team_credential_external_api_key", field: "label", id: keyId,
+        }, "E2EE automation key");
+
+        const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+            authentication: TEST_AUTHENTICATION,
+            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
+            keyId, label, expiresAt: null,
+        }));
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) return;
+
+        const stored = await db.teamCredentialExternalApiKey.findUniqueOrThrow({
+            where: { id: keyId }, select: { label: true },
+        });
+        expect(stored.label).not.toContain("E2EE automation key");
+        expect(JSON.parse(stored.label)).toMatchObject({ content: { t: "encrypted" } });
+
+        const storedActivity = await db.teamCredentialActivityEvent.findFirstOrThrow({
+            where: { resourceId: resource.id, kind: "external_key_created" },
+            select: { subjectDisplayName: true },
+        });
+        expect(storedActivity.subjectDisplayName).not.toContain("E2EE automation key");
+        expect(JSON.parse(storedActivity.subjectDisplayName)).toMatchObject({
+            v: 1,
+            kind: "team_credential_external_api_key_label_snapshot",
+            externalApiKeyId: keyId,
+            label: { content: { t: "encrypted" } },
+        });
+
+        let parseCalls: Parameters<typeof JSON.parse>[] = [];
+        let stringifyCalls: unknown[][] = [];
+        const parse = vi.spyOn(JSON, "parse");
+        const stringify = vi.spyOn(JSON, "stringify");
+        const activity = await inTx(tx => readTeamCredentialActivityInTx(tx, {
+            actorAccountId: manager.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+        })).finally(() => {
+            parseCalls = [...parse.mock.calls];
+            stringifyCalls = [...stringify.mock.calls];
+            parse.mockRestore();
+            stringify.mockRestore();
+        });
+        // Prisma also serializes its own request and response. Match only the
+        // exact stored label and its surrounding activity snapshot.
+        expect(parseCalls.filter(([value]) =>
+            value === stored.label || value === storedActivity.subjectDisplayName)).toHaveLength(1);
+        expect(stringifyCalls.filter(([value]) =>
+            value && typeof value === "object" && "content" in value
+            && JSON.stringify(value) === stored.label)).toHaveLength(0);
+        expect(activity).toMatchObject({
+            ok: true,
+            page: { items: [{
+                kind: "external_key_created",
+                externalApiKeyId: keyId,
+                subjectDisplayName: { content: { t: "encrypted" } },
+            }] },
+        });
+        expect(JSON.stringify(activity)).not.toContain("E2EE automation key");
+    });
+
+    it("resolves entitlement once for several keys and only for the viewer's own keys", async () => {
+        const manager = await db.account.create({ data: { encryptionMode: "plain" } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "External-key entitlement cost" } });
+        const managerMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const memberMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "key-cost",
+                connectionSecurityFingerprint: "connection-security:v1:key-cost", credentialSlotId: "apiKey" }),
+            allMembersDeliveryMode: "brokered",
+        } });
+        const createKey = async (teamMembershipId: string) => {
+            const keyId = crypto.randomUUID();
+            const result = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+                actorAccountId: manager.id, resourceId: resource.id, teamMembershipId,
+                authentication: TEST_AUTHENTICATION, keyId, label: plainPrivateLabel("Key"), expiresAt: null,
+            }));
+            expect(result).toMatchObject({ ok: true });
+            return keyId;
+        };
+        const list = (actorAccountId: string) => inTx(async tx => {
+            const observed = observePrismaReads(tx, ["teamCredentialResource"]);
+            const result = await listTeamCredentialExternalApiKeysInTx(observed.tx, {
+                actorAccountId, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+            });
+            return { result, reads: observed.reads.filter(read => read === "teamCredentialResource.findUnique").length - 1 };
+        });
+        const memberKey = await createKey(memberMembership.id);
+        await createKey(memberMembership.id);
+        const withoutSelf = await list(manager.id);
+        expect(withoutSelf.result).toMatchObject({ ok: true, keys: [{ canAuthorize: false }, { canAuthorize: false }] });
+        expect(withoutSelf.reads).toBe(0);
+        await createKey(managerMembership.id);
+        await createKey(managerMembership.id);
+        const memberList = await list(member.id);
+        const managerList = await list(manager.id);
+        expect(memberList.result).toMatchObject({ ok: true, keys: [{ canAuthorize: true }, { canAuthorize: true }] });
+        expect(managerList.result.ok && managerList.result.keys.filter(key => key.canAuthorize)).toHaveLength(2);
+        const authorizationReads = await inTx(async tx => {
+            const observed = observePrismaReads(tx, ["teamCredentialResource"]);
+            expect(await authorizeTeamCredentialExternalApiKeyInTx(observed.tx, {
+                actorAccountId: member.id, resourceId: resource.id, keyId: memberKey, authentication: TEST_AUTHENTICATION,
+            })).toMatchObject({ ok: true, key: { canAuthorize: true } });
+            // The identity read acquires the mutation admission. The remaining
+            // reads load the resource and grant facts for entitlement.
+            return observed.reads.filter(read => read === "teamCredentialResource.findUnique").length - 1;
+        });
+        expect({ member: memberList.reads, manager: managerList.reads, authorize: authorizationReads })
+            .toEqual({ member: 1, manager: 1, authorize: 1 });
+    });
+
     it("creates one-time resource-scoped material, lists only safe metadata, and verifies by digest", async () => {
         const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
@@ -41,12 +177,12 @@ describe("Team credential external API key owner", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
         expect(membership.id).not.toBe(recipient.id);
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "API clients", nameKey: "api-clients" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("API clients") } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
         } });
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id, custodianAccountId: manager.id, displayName: "Shared provider",
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Shared provider"),
             disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "connection-1", connectionSecurityFingerprint: "connection-security:v1:1", credentialSlotId: "apiKey" }),
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
@@ -54,12 +190,18 @@ describe("Team credential external API key owner", () => {
         const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
             actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
-            label: "CI runner", expiresAt: null,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("CI runner"), expiresAt: null,
         }));
         expect(created.ok).toBe(true);
         if (!created.ok) return;
         expect(created.token).toMatch(/^hapek_v1_[0-9a-f-]{36}_[A-Za-z0-9_-]{43}$/u);
-        expect(created.key).toMatchObject({ resourceId: resource.id, teamMembershipId: membership.id, label: "CI runner", lastUsedAt: null, expiresAt: null });
+        expect(created.key).toMatchObject({
+            resourceId: resource.id,
+            teamMembershipId: membership.id,
+            label: { content: { t: "plain", v: "CI runner" }, recipientEnvelope: null },
+            lastUsedAt: null,
+            expiresAt: null,
+        });
         const stored = await db.teamCredentialExternalApiKey.findUnique({ where: { id: created.key.keyId } });
         expect(stored?.secretDigest).not.toContain(created.token);
         expect(stored?.secretDigest).not.toContain(created.token.slice(-43));
@@ -125,6 +267,50 @@ describe("Team credential external API key owner", () => {
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
         expect((await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: created.key.keyId } })).lastUsedAt)
             .toEqual(new Date("2026-09-07T12:30:00.000Z"));
+        await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async (app) => {
+            const authorize = () => app.inject({
+                method: "POST",
+                url: PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+                headers: { "x-test-user-id": manager.id },
+                payload: modelAuthorization,
+            });
+            const control = await authorize();
+            expect(control.statusCode).toBe(200);
+            expect(ProviderBrokerModelCatalogAuthorizationResponseV1Schema.parse(control.json())).toEqual({ ok: true });
+
+            await db.machine.update({ where: { id: broker.id }, data: { operationProtocolCapabilitiesRevision: 0 } });
+            const refusal = await authorize();
+            expect(refusal.statusCode).toBe(200);
+            expect(ProviderBrokerModelCatalogAuthorizationResponseV1Schema.parse(refusal.json()))
+                .toEqual({ ok: false, reasonCode: "update_required" });
+            await db.machine.update({ where: { id: broker.id }, data: { operationProtocolCapabilitiesRevision: 1 } });
+        });
+        // The HTTP control uses the wall clock. Restore the fixture's timeline for the dated checks below.
+        await db.teamCredentialExternalApiKey.update({
+            where: { id: created.key.keyId },
+            data: { lastUsedAt: new Date("2026-09-07T12:30:00.000Z") },
+        });
+        const qualifiedSource = await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", credentialIncarnation: "vercel-row",
+                target: { kind: "account", account: { service: { pluginId: "happier.machine.vercel", localId: "vercel-account" }, accountId: "vercel" } },
+                providerPurpose: { consumer: { pluginId: "happier.provider.vercel-ai-gateway", localId: "vercel-ai-gateway" }, purpose: "model-inference" } }),
+        } });
+        await expect(inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: created.token })))
+            .resolves.toEqual({ ok: false, reason: "invalid_token" });
+        await expect(inTx(tx => authorizeTeamCredentialExternalProviderModelCatalogInTx(tx, {
+            authenticatedBrokerAccountId: manager.id,
+            request: { ...modelAuthorization, binding: { ...modelAuthorization.binding,
+                brokerPlacementFingerprint: resolveTeamCredentialBrokerPlacementFingerprint(qualifiedSource) } },
+            observedAt: new Date("2026-09-07T12:33:00.000Z"),
+        }))).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
+        await expect(inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+            authentication: TEST_AUTHENTICATION,
+            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Qualified source key"), expiresAt: null,
+        }))).resolves.toEqual({ ok: false, error: "resource_forbidden" });
+        expect((await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: created.key.keyId } })).lastUsedAt)
+            .toEqual(new Date("2026-09-07T12:30:00.000Z"));
+        await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sourceBindingJson: resource.sourceBindingJson } });
         const admittedAt = new Date("2026-09-07T12:34:56.000Z");
         const expectedSourceMemberKey = computeTeamCredentialSourceMemberKeyV1({
             kind: "provider_credential_slot",
@@ -148,8 +334,6 @@ describe("Team credential external API key owner", () => {
         await expect(inTx(tx => authorizeTeamCredentialExternalProviderModelCatalogInTx(tx, {
             authenticatedBrokerAccountId: manager.id, request: modelAuthorization, observedAt: admittedAt,
         }))).resolves.toEqual({ ok: false, reasonCode: "operation_not_current" });
-        const verification = await inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: created.token }));
-        expect(verification).not.toHaveProperty("currentBrokerOperationJson");
         const listed = await inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
             actorAccountId: manager.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
         }));
@@ -260,11 +444,15 @@ describe("Team credential external API key owner", () => {
         await db.teamCredentialMemberGrant.delete({
             where: { resourceId_teamMembershipId: { resourceId: resource.id, teamMembershipId: membership.id } },
         });
+        await expect(inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: created.token })))
+            .resolves.toEqual({ ok: false, reason: "invalid_token" });
+        // The retained operation consumes its prior admission and still has to
+        // reserve usage. This fixture has already exhausted its request limit.
         await expect(inTx(tx => admitTeamCredentialExternalProviderRequestInTx(tx, {
             authenticatedBrokerAccountId: manager.id,
             request: admissionRequest("grant-revoked"),
             observedAt: new Date(admittedAt.getTime() + 200),
-        }))).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
+        }))).resolves.toMatchObject({ ok: false, reasonCode: "team_credential_usage_limit" });
         expect((await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: created.key.keyId } })).lastUsedAt).toEqual(admittedAt);
         await db.teamCredentialMemberGrant.create({
             data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: "brokered" },
@@ -274,6 +462,8 @@ describe("Team credential external API key owner", () => {
             mode: "restricted",
             accepted: [{ kind: "home_method", methodId: "key_challenge" }],
         } } });
+        await expect(inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: created.token })))
+            .resolves.toEqual({ ok: false, reason: "invalid_token" });
         await expect(inTx(tx => authorizeTeamCredentialExternalProviderModelCatalogInTx(tx, {
             authenticatedBrokerAccountId: manager.id,
             request: modelAuthorization,
@@ -283,7 +473,7 @@ describe("Team credential external API key owner", () => {
             authenticatedBrokerAccountId: manager.id,
             request: admissionRequest("request-restricted"),
             observedAt: new Date(admittedAt.getTime() + 500),
-        }))).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
+        }))).resolves.toMatchObject({ ok: false, reasonCode: "team_credential_usage_limit" });
         await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: null } });
         const deniedAt = new Date(admittedAt.getTime() + 1_000);
         await expect(inTx(tx => admitTeamCredentialExternalProviderRequestInTx(tx, {
@@ -307,7 +497,7 @@ describe("Team credential external API key owner", () => {
         });
         try {
             const account = await db.account.create({ data: {
-                publicKey: crypto.randomUUID(), encryptionMode: "e2ee",
+                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
             } });
             const team = await db.team.create({ data: {
                 name: "Qualified external key issuer",
@@ -323,7 +513,7 @@ describe("Team credential external API key owner", () => {
             const resource = await db.teamCredentialResource.create({ data: {
                 teamId: team.id,
                 custodianAccountId: account.id,
-                displayName: "Qualified provider",
+                displayName: storedPlainPrivateLabel("Qualified provider"),
                 disclosureCeiling: "brokered_only",
                 sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: JSON.stringify({
@@ -346,12 +536,16 @@ describe("Team credential external API key owner", () => {
                 verifiedCredentialEvidence: authentication.authenticationEvidence,
                 operationContext: { kind: "present_user" },
             }))).resolves.toMatchObject({ status: "satisfied" });
+            const keyId = crypto.randomUUID();
+            const label = await prepareE2eePrivateLabelForAccount(account.id, {
+                entity: "team_credential_external_api_key", field: "label", id: keyId,
+            }, "Qualified unattended client");
             const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
                 actorAccountId: account.id,
                 authentication,
                 resourceId: resource.id,
                 teamMembershipId: membership.id,
-                label: "Qualified unattended client",
+                keyId, label,
                 expiresAt: null,
             }));
             expect(created).toMatchObject({
@@ -397,15 +591,19 @@ describe("Team credential external API key owner", () => {
     it("requires the exact assigned member to authorize a manager-created key without redisclosing its bearer", async () => {
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true" });
         try {
-            const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
-            const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+            const manager = await db.account.create({ data: {
+                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
+            } });
+            const member = await db.account.create({ data: {
+                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
+            } });
             const team = await db.team.create({ data: { name: "Assigned qualification", authenticationPolicy: {
                 v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
             } } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
             const resource = await db.teamCredentialResource.create({ data: {
-                teamId: team.id, custodianAccountId: manager.id, displayName: "Assigned provider",
+                teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Assigned provider"),
                 disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "assigned-connection",
                     connectionSecurityFingerprint: "connection-security:v1:assigned", credentialSlotId: "apiKey" }),
@@ -413,9 +611,13 @@ describe("Team credential external API key owner", () => {
             } });
             const authentication = { ...TEST_AUTHENTICATION,
                 authenticationEvidence: [{ kind: "home_method" as const, methodId: "key_challenge" }] };
+            const keyId = crypto.randomUUID();
+            const label = await prepareE2eePrivateLabelForAccount(manager.id, {
+                entity: "team_credential_external_api_key", field: "label", id: keyId,
+            }, "Member tool", { teamIds: [team.id] });
             const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
                 actorAccountId: manager.id, authentication, resourceId: resource.id,
-                teamMembershipId: membership.id, label: "Member tool", expiresAt: null,
+                teamMembershipId: membership.id, keyId, label, expiresAt: null,
             }));
             expect(created).toMatchObject({ ok: true, key: { authenticationStatus: "authentication_required", canAuthorize: false } });
             if (!created.ok) throw new Error("expected pending assigned key");
@@ -433,6 +635,19 @@ describe("Team credential external API key owner", () => {
             await expect(inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
                 resourceId: resource.id, actorAccountId: member.id, authentication,
             }))).resolves.toMatchObject({ ok: true, keys: [{ keyId: created.key.keyId, canAuthorize: true }] });
+
+            await db.teamCredentialExternalApiKey.update({
+                where: { id: keyId }, data: { label: JSON.stringify({ content: { t: "encrypted" }, recipients: [] }) },
+            });
+            await expect(inTx(tx => authorizeTeamCredentialExternalApiKeyInTx(tx, {
+                ...input, actorAccountId: member.id, authentication,
+            }))).resolves.toEqual({ ok: false, error: "resource_corrupt" });
+            expect((await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: keyId } })).authenticationEvidence)
+                .toBeNull();
+            await db.teamCredentialExternalApiKey.update({
+                where: { id: keyId }, data: { label: storedBefore.label },
+            });
+
             const authorized = await inTx(tx => authorizeTeamCredentialExternalApiKeyInTx(tx, {
                 ...input, actorAccountId: member.id, authentication,
             }));
@@ -467,7 +682,7 @@ describe("Team credential external API key owner", () => {
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: manager.id,
-            displayName: "Restricted provider",
+            displayName: storedPlainPrivateLabel("Restricted provider"),
             disclosureCeiling: "brokered_only",
             sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({
@@ -485,7 +700,7 @@ describe("Team credential external API key owner", () => {
             authentication: TEST_AUTHENTICATION,
             resourceId: resource.id,
             teamMembershipId: membership.id,
-            label: "Unusable automation key",
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Unusable automation key"),
             expiresAt: null,
         }))).resolves.toEqual({ ok: false, error: "team_authentication_required" });
         expect(await db.teamCredentialExternalApiKey.count({ where: { resourceId: resource.id } })).toBe(0);
@@ -501,7 +716,7 @@ describe("Team credential external API key owner", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id, custodianAccountId: manager.id, displayName: "Removal provider",
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Removal provider"),
             disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "connection-removal", connectionSecurityFingerprint: "connection-security:v1:removal", credentialSlotId: "apiKey" }),
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
@@ -509,7 +724,7 @@ describe("Team credential external API key owner", () => {
         const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
             actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
-            label: "Removed runner", expiresAt: null,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Removed runner"), expiresAt: null,
         }));
         expect(created.ok).toBe(true);
         if (!created.ok) return;
@@ -555,13 +770,54 @@ describe("Team credential external API key owner", () => {
         expect(await db.teamCredentialActivityEvent.findMany({
             where: { resourceId: resource.id, kind: "external_key_revoked" },
             select: { actorAccountId: true, subjectDisplayName: true },
-        })).toEqual([{ actorAccountId: manager.id, subjectDisplayName: "Removed runner" }]);
+        })).toEqual([expect.objectContaining({ actorAccountId: manager.id })]);
+        const [externalKeyActivity] = await db.teamCredentialActivityEvent.findMany({
+            where: { resourceId: resource.id, kind: "external_key_revoked" },
+            select: { subjectDisplayName: true },
+        });
+        expect(externalKeyActivity && JSON.parse(externalKeyActivity.subjectDisplayName)).toMatchObject({
+            v: 1,
+            kind: "team_credential_external_api_key_label_snapshot",
+            externalApiKeyId: created.key.keyId,
+            label: { content: { t: "plain", v: "Removed runner" } },
+        });
         expect(await db.teamCredentialActivityEvent.findMany({
             where: { resourceId: resource.id, kind: "audience_changed" },
             select: { actorAccountId: true, subjectDisplayName: true },
         })).toEqual([{ actorAccountId: manager.id, subjectDisplayName: resource.displayName }]);
         await expect(inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: created.token })))
             .resolves.toEqual({ ok: false, reason: "invalid_token" });
+    });
+
+    it("lists only the requesting member's external keys on a shared resource", async () => {
+        const createAccount = () => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const [manager, member, otherMember] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const team = await db.team.create({ data: { name: "External key visibility team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const [membership, otherMembership] = await Promise.all([member, otherMember].map(account =>
+            db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } }),
+        ));
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Shared provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "external-key-visibility",
+                connectionSecurityFingerprint: "connection-security:v1:external-key-visibility", credentialSlotId: "apiKey" }),
+            memberGrants: { create: [membership, otherMembership].map(row => ({ teamMembershipId: row.id, deliveryMode: "brokered" })) },
+        } });
+        const createKey = (teamMembershipId: string, label: string) => inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+            authentication: TEST_AUTHENTICATION,
+            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel(label), expiresAt: null,
+        }));
+        const ownKey = await createKey(membership.id, "Member runner");
+        const otherKey = await createKey(otherMembership.id, "Other member runner");
+        expect(ownKey.ok).toBe(true);
+        expect(otherKey.ok).toBe(true);
+        if (!ownKey.ok || !otherKey.ok) return;
+
+        await expect(inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
+            actorAccountId: member.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+        }))).resolves.toMatchObject({ ok: true, keys: [{ keyId: ownKey.key.keyId, teamMembershipId: membership.id }] });
     });
 
     it("requires current resource access and external-compatible Session policy", async () => {
@@ -571,7 +827,7 @@ describe("Team credential external API key owner", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id, custodianAccountId: manager.id, displayName: "Session-only provider",
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Session-only provider"),
             disclosureCeiling: "brokered_only", sessionUsePolicy: "team_context_required",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "connection-2", connectionSecurityFingerprint: "connection-security:v1:2", credentialSlotId: "apiKey" }),
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
@@ -579,13 +835,13 @@ describe("Team credential external API key owner", () => {
         await expect(inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
             actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
-            label: "Should fail", expiresAt: null,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Should fail"), expiresAt: null,
         }))).resolves.toMatchObject({ ok: false, error: "session_policy_incompatible" });
         await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: "personal_allowed" } });
         await expect(inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
             actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
-            label: "Should fail", expiresAt: null,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Should fail"), expiresAt: null,
         }))).resolves.toMatchObject({ ok: true });
     });
 
@@ -594,14 +850,15 @@ describe("Team credential external API key owner", () => {
         const team = await db.team.create({ data: { name: "Revoke key team" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
         const resource = await db.teamCredentialResource.create({ data: {
-            teamId: team.id, custodianAccountId: manager.id, displayName: "Revocable provider",
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Revocable provider"),
             disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "connection-3", connectionSecurityFingerprint: "connection-security:v1:3", credentialSlotId: "apiKey" }),
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
         } });
         const create = (label: string) => inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
-            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id, label, expiresAt: null,
+            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel(label), expiresAt: null,
         }));
         const first = await create("first");
         const second = await create("second");

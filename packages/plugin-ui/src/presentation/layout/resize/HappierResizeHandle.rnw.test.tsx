@@ -42,6 +42,32 @@ describe('HappierResizeHandle', () => {
         expect(current).toHaveBeenCalledOnce();
     });
 
+    it('keeps the web edge target outside the scrolling pane', async () => {
+        const { HappierResizeHandle } = await import('./HappierResizeHandle.js');
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        const px = (value: string) => Number.parseFloat(value) || 0;
+        const reach = async (edge: 'start' | 'end', axis: 'x' | 'y') => {
+            const drawn = axis === 'x' ? 10 : 18;
+            const anchor = axis === 'x' ? (edge === 'end' ? 'right' : 'left') : (edge === 'end' ? 'bottom' : 'top');
+            const inner = axis === 'x' ? (edge === 'end' ? 'left' : 'right') : (edge === 'end' ? 'top' : 'bottom');
+            await act(async () => root!.render(
+                <HappierResizeHandle labels={{ label: 'Resize' }} axis={axis} edge={edge} testID="handle"
+                    style={{ position: 'absolute', [anchor]: 0, ...(axis === 'x' ? { width: drawn } : { height: drawn }) }} />,
+            ));
+            const style = container!.querySelector<HTMLElement>('[data-testid="handle"]')!.style;
+            const size = axis === 'x' ? Math.max(px(style.width), px(style.minWidth)) : Math.max(px(style.height), px(style.minHeight));
+            const margin = (side: string) => px(style.getPropertyValue(`margin-${side}`));
+            // Past the edge it resizes (outward), and into its own pane beyond the drawn divider (inward).
+            return { size, outward: -margin(anchor), coveredPane: drawn - margin(inner) };
+        };
+        for (const axis of ['x', 'y'] as const) for (const edge of ['start', 'end'] as const) {
+            const measured = await reach(edge, axis);
+            expect(measured).toEqual({ size: 8, outward: 8, coveredPane: 0 });
+        }
+    });
+
     it('announces the current pane size and updates the range and spoken value after resizing', async () => {
         const { HappierResizeHandle } = await import('./HappierResizeHandle.js');
         container = document.createElement('div');

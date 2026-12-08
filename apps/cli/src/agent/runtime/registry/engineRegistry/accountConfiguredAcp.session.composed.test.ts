@@ -1,3 +1,5 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import axios from 'axios';
@@ -7,7 +9,7 @@ import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, formatSha
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionConfigurationSnapshot, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
@@ -18,7 +20,7 @@ import type { EngineAdapterResolution } from '../engineRegistryTypes';
 import type { StoredCredentials } from '@/persistence';
 import { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, commitActiveAcpCatalog,
   getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -27,14 +29,26 @@ import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customA
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/custom-acp/src/manifest';
 import type { ResolveEngineRegistryParams } from './types';
 import { resolveBackendEngineAdapterResolution, resolveCliEngineRegistry } from './registry';
-import { resolveAccountConfiguredAcpLaunch } from './accountConfiguredAcp';
-import { createNativeAgentLaunchPreparationFixture } from './nativeAgentSession.testkit';
+import { resolveAccountConfiguredAcpLaunch, resolveAccountConfiguredAcpLaunchForAgent } from './accountConfiguredAcp';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createNativeAgentLaunchPreparationFixture } from './nativeAgentSession.composed.testkit';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '../../../../../../../apps/ui/sources/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { flushSessionDraft, resetSessionDraftRepositoryForTests } from '../../../../../../../apps/ui/sources/sync/ops/sessionDrafts/sessionDraftRepository';
 import { prepareSessionDraftPersistenceStorage } from '../../../../../../../apps/ui/sources/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { buildNewSessionAuthoringDraftFromPersistedDraft, buildSessionSpawnNewInputV2FromAuthoringDraft } from '../../../../../../../apps/ui/sources/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+
+// The draft adapters are real UI consumers. Substitute the native platform
+// modules at the CLI test boundary.
+vi.mock('react-native-unistyles', async () => {
+  const { createUnistylesMock } = await import('../../../../../../../apps/ui/sources/dev/testkit/mocks/unistyles');
+  return createUnistylesMock();
+});
+vi.mock('expo-updates', async () => {
+  const { createExpoUpdatesMock } = await import('../../../../../../../apps/ui/sources/dev/testkit/mocks/expoUpdates');
+  return createExpoUpdatesMock();
+});
 
 const mocks = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
@@ -43,7 +57,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/persistence', async importOriginal => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: mocks.readStoredCredentials,
-  readSettings: async () => ({ machineId: 'configured-machine' }),
+  readSettings: async () => ({}),
 }));
 
 const BACKEND_ID = 'review-bot';
@@ -52,6 +66,12 @@ const CUSTOM_ACP_ID = 'custom-acp';
 let observedMaterialStatus: 'ready' | 'access_removed' = 'ready';
 const runtimeCleanups: Array<() => Promise<void>> = [];
 let launchFixture: Awaited<ReturnType<typeof createNativeAgentLaunchPreparationFixture>>;
+let homeCatalog: AcpCatalogSnapshotV1 | undefined;
+
+function publishConfiguredCatalog(input: Parameters<typeof commitActiveAcpCatalog>[0]) {
+  homeCatalog = input.catalog;
+  return commitActiveAcpCatalog(input);
+}
 
 async function createContributedRuntimeFixture(definitionId = BACKEND_ID, savedSecretOperationContext?: ResolveEngineRegistryParams['savedSecretOperationContext']) {
   const fixture = await createCustomAcpAdmittedRuntimeFixture();
@@ -84,22 +104,29 @@ function createCredentials(): StoredCredentials {
   };
 }
 
-function writeConfiguredAcpAgentScript(dir: string, fileName = 'configured-acp-agent.mjs'): string {
+function writeConfiguredAcpAgentScript(dir: string, fileName = 'configured-acp-agent.mjs', recorded?: {
+  initialize: Record<string, unknown>; newSession: Record<string, unknown>;
+}): string {
   return writeAcpTestAgentScript({
     dir,
     fileName,
     source: `
-      import { writeFileSync } from 'node:fs';
+      import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
       import path from 'node:path';
       import { fileURLToPath } from 'node:url';
 
       const here = path.dirname(fileURLToPath(import.meta.url));
-      const observed = { pid: process.pid, scriptPath: fileURLToPath(import.meta.url), env: { ...process.env }, methods: [], loadedSessionIds: [] };
-      const persist = () => writeFileSync(
-        path.join(here, 'observed.json'),
-        JSON.stringify(observed),
-        'utf8',
-      );
+      const conversationPath = path.join(here, 'conversation.json');
+      const observedPath = path.join(here, 'observed.json');
+      const temporaryPath = observedPath + '.' + process.pid + '.tmp';
+      const { ACP_SESSION_BASE, CONFIGURED_ACP_EXPANDED, CONFIGURED_ACP_LITERAL, CONFIGURED_ACP_SECRET } = process.env;
+      const observed = { pid: process.pid, scriptPath: fileURLToPath(import.meta.url),
+        env: { ACP_SESSION_BASE, CONFIGURED_ACP_EXPANDED, CONFIGURED_ACP_LITERAL, CONFIGURED_ACP_SECRET },
+        methods: [], loadedSessionIds: [], configurationChanges: [] };
+      const persist = () => {
+        writeFileSync(temporaryPath, JSON.stringify(observed), 'utf8');
+        renameSync(temporaryPath, observedPath);
+      };
       persist();
 
       const decoder = new TextDecoder();
@@ -119,18 +146,37 @@ function writeConfiguredAcpAgentScript(dir: string, fileName = 'configured-acp-a
           observed.methods.push(request.method);
           persist();
           if (request.method === 'initialize') {
-            ok(request.id, {
+            ok(request.id, ${recorded ? JSON.stringify(recorded.initialize) : `{
               protocolVersion: 1,
               agentCapabilities: { loadSession: true },
               authMethods: [],
-            });
+            }`});
           } else if (request.method === 'session/new') {
-            ok(request.id, { sessionId: '${PROVIDER_SESSION_ID}' });
+            ok(request.id, ${recorded ? JSON.stringify(recorded.newSession) : `{ sessionId: '${PROVIDER_SESSION_ID}',
+              modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'review', name: 'Review' }, { id: 'explicit-mode', name: 'Explicit' }] },
+              models: { currentModelId: 'provider-default', availableModels: [{ modelId: 'provider-default', name: 'Default' }, { modelId: 'registry-model', name: 'Registry' }, { modelId: 'explicit-model', name: 'Explicit' }] },
+            }`});
+          } else if (request.method === 'session/set_mode' || request.method === 'session/set_model') {
+            observed.configurationChanges.push({ method: request.method, ...request.params });
+            persist();
+            ok(request.id, {});
           } else if (request.method === 'session/load') {
             observed.loadedSessionIds.push(request.params.sessionId);
             persist();
+            if (existsSync(conversationPath)) {
+              observed.retainedConversation = JSON.parse(readFileSync(conversationPath, 'utf8'));
+              persist();
+            }
             ok(request.id, {});
           } else if (request.method === 'session/prompt') {
+            const prompt = request.params.prompt.filter((block) => block.type === 'text').map((block) => block.text).join('');
+            if (prompt === 'hello configured backend') {
+              writeFileSync(conversationPath, JSON.stringify({ prompt, tool: { id: 'configured-read-1', result: 'project facts' } }));
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: request.params.sessionId,
+                update: { sessionUpdate: 'tool_call_update', toolCallId: 'configured-read-1', status: 'completed',
+                  kind: 'read', title: 'Read project', rawInput: { path: 'README.md' },
+                  content: [{ type: 'content', content: { type: 'text', text: 'project facts' } }] } } });
+            }
             send({
               jsonrpc: '2.0',
               method: 'session/update',
@@ -138,7 +184,9 @@ function writeConfiguredAcpAgentScript(dir: string, fileName = 'configured-acp-a
                 sessionId: request.params.sessionId,
                 update: {
                   sessionUpdate: 'agent_message_chunk',
-                  content: { type: 'text', text: 'configured reply' },
+                  content: { type: 'text', text: prompt === 'hello resumed backend' && observed.retainedConversation
+                    ? 'configured reply after ' + observed.retainedConversation.prompt + ' and ' + observed.retainedConversation.tool.result
+                    : 'configured reply' },
                 },
               },
             });
@@ -167,6 +215,8 @@ function readObserved(dir: string): Readonly<{
   env: Record<string, string>;
   methods: string[];
   loadedSessionIds: string[];
+  retainedConversation?: { prompt: string; tool: { id: string; result: string } };
+  configurationChanges: readonly Readonly<{ method: string; sessionId: string; modeId?: string; modelId?: string }>[];
 }> {
   return JSON.parse(readFileSync(path.join(dir, 'observed.json'), 'utf8'));
 }
@@ -230,14 +280,25 @@ function setConfiguredAcpAccountSettings(scriptPath: string): void {
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'acp-secret-resource', mode: 'plain',
         content: { v: 1, name: 'ACP token', kind: 'token', value: 'plain-runtime-secret' } }) }],
   });
+  homeCatalog = getActiveAccountSettingsSnapshot()?.acpCatalog;
 }
 
-function createComposedRuntime(resolution: EngineAdapterResolution | null, cwd: string) {
+function setConfiguredNativeDefaults(defaultMode = 'review', defaultModel = 'registry-model') {
+  const active = getActiveAccountSettingsSnapshot()!;
+  if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
+  publishConfiguredCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    catalog: { ...active.acpCatalog, revision: 5, record: { ...active.acpCatalog.record,
+      definitions: active.acpCatalog.record.definitions.map(definition => ({ ...definition, defaultMode, defaultModel })),
+    } } });
+}
+
+function createComposedRuntime(resolution: EngineAdapterResolution | null, cwd: string, configuration?: AgentSessionConfigurationSnapshot) {
   if (!resolution) throw new Error('Expected the configured engine adapter');
   const runtime = resolution.engineAdapter.runtimeCore.createExecutionRunBackend({
     cwd, backendId: resolution.backendId, runId: 'configured-host-run',
     controllerOccurrenceId: 'configured-controller', scope: 'session_owned', permissionMode: 'read_only',
     projectLaunchContext: launchFixture.projectLaunchContext,
+    ...(configuration ? { configuration } : {}),
     start: { runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' },
     sessionInteractionHost: {
       machineId: 'machine',
@@ -257,10 +318,12 @@ function createComposedRuntime(resolution: EngineAdapterResolution | null, cwd: 
 
 describe('Account-configured ACP composed Session journey', () => {
   beforeEach(async () => {
+    await updateMachineRegistration(() => ({ machineId: 'configured-machine' }));
     mocks.readStoredCredentials.mockReset();
     mocks.readStoredCredentials.mockResolvedValue(createCredentials());
     launchFixture = await createNativeAgentLaunchPreparationFixture();
     resetActiveAccountSettingsSnapshotForTests();
+    homeCatalog = undefined;
     observedMaterialStatus = 'ready';
     // Genuine Home transport boundaries; admission, hydration, and resource
     // materialization remain real throughout the composed launch.
@@ -272,6 +335,14 @@ describe('Account-configured ACP composed Session journey', () => {
       })), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }));
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (String(url).endsWith(ACP_CATALOG_ROWS_ROUTE_V1)) {
+        if (homeCatalog?.status !== 'ready') throw new Error('Missing Home catalog fixture');
+        return { status: 200, data: { status: 'present', revision: homeCatalog.revision,
+          content: { t: 'plain', v: homeCatalog.record } } };
+      }
       if (!String(url).endsWith('/v1/account/saved-secrets/resources/materials')) return launchFixture.homeGet(url, config);
       const ref = formatSharedSavedSecretRefV1('acp-secret-resource');
       return { status: 200, data: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
@@ -295,6 +366,57 @@ describe('Account-configured ACP composed Session journey', () => {
     vi.unstubAllEnvs();
   });
 
+  it('uses each hosted Session baseline for configured references and the native process', async () => {
+    await withTempDir('happier-configured-acp-scope-', async dir => {
+      setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
+      const active = getActiveAccountSettingsSnapshot()!;
+      if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
+      publishConfiguredCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+        catalog: { ...active.acpCatalog, revision: 5, record: { ...active.acpCatalog.record,
+          definitions: active.acpCatalog.record.definitions.map(definition => ({ ...definition, env: {
+            ...definition.env, CONFIGURED_ACP_EXPANDED: { t: 'literal' as const, v: '${ACP_SESSION_BASE}' },
+          } })),
+        } } });
+      const admittedSettings = getActiveAccountSettingsSnapshot()!;
+      vi.stubEnv('ACP_SESSION_BASE', 'physical-host');
+      for (const id of ['first-session', 'second-session']) {
+        await runAddedHostedSession({ environment: { ...process.env, ACP_SESSION_BASE: id }, workingDirectory: dir, end() {} }, async () => {
+          setActiveAccountSettingsSnapshot(admittedSettings);
+          const runtime = createComposedRuntime(await resolveContributedConfiguredRuntime(), dir);
+          try {
+            await runtime.provisionRuntime();
+            expect(readObserved(dir).env).toMatchObject({
+              ACP_SESSION_BASE: id, CONFIGURED_ACP_EXPANDED: id,
+              CONFIGURED_ACP_LITERAL: 'from-account-declaration', CONFIGURED_ACP_SECRET: 'plain-runtime-secret',
+            });
+          } finally { await runtime.dispose(); }
+          await expectAcpChildExited(readObserved(dir).pid);
+        });
+      }
+    });
+  });
+
+  it.each(['none', 'both', 'mode'] as const)('applies saved native defaults through the configured Agent Session composition (explicit override: %s)', async explicit => {
+    await withTempDir('happier-configured-acp-defaults-', async dir => {
+      setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
+      setConfiguredNativeDefaults();
+      const resolution = await resolveContributedConfiguredRuntime();
+      const runtime = createComposedRuntime(resolution, dir, explicit !== 'none' ? {
+        mode: { value: 'explicit-mode', updatedAtMs: 10 },
+        model: { value: explicit === 'both' ? 'explicit-model' : null, updatedAtMs: 10 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      } : undefined);
+      try {
+        await runtime.provisionRuntime();
+        expect(readObserved(dir).configurationChanges).toEqual([
+          { method: 'session/set_mode', sessionId: PROVIDER_SESSION_ID, modeId: explicit !== 'none' ? 'explicit-mode' : 'review' },
+          { method: 'session/set_model', sessionId: PROVIDER_SESSION_ID, modelId: explicit === 'both' ? 'explicit-model' : 'registry-model' },
+        ]);
+      } finally { await runtime.dispose(); }
+      await expectAcpChildExited(readObserved(dir).pid);
+    });
+  });
+
   it('refuses managed first-use without captured authenticated Machine admission', async () => {
     await withTempDir('happier-acp-foreign-managed-', async dir => {
       setConfiguredAcpAccountSettings('/tmp/unused.mjs');
@@ -307,6 +429,7 @@ describe('Account-configured ACP composed Session journey', () => {
         acpCatalog: { ...active.acpCatalog, record: { v: 1 as const, definitions: active.acpCatalog.record.definitions.map(definition => ({
           ...definition, env: {}, launch: { kind: 'npm' as const, package: '@fixture/agent', version: '1.2.3', args: [] },
         })) } } };
+      homeCatalog = snapshot.acpCatalog;
       const context = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true,
       });
@@ -362,12 +485,14 @@ describe('Account-configured ACP composed Session journey', () => {
     }
   });
 
-  it('binds a direct Session bridge definition from its existing runtime descriptor', async () => {
+  it.each([true, false])('publishes the configured owner descriptor through the direct Session bridge (descriptor supplied: %s)', async supplied => {
     setConfiguredAcpAccountSettings('/tmp/custom-acp.mjs');
     const { fixture, registryParams } = await createContributedRuntimeFixture();
-    const runtimeDescriptorV1 = { v: 1, agentId: registryParams.backendId, agent: { definitionId: BACKEND_ID } };
+    const runtimeDescriptorV1 = { v: 1, agentId: registryParams.backendId,
+      agent: { definitionId: BACKEND_ID, acpSessionId: PROVIDER_SESSION_ID } };
     const outcome = await new SessionHostBridge().createSessionRuntime(registryParams.backendId, {
-      credentials: createCredentials(), directory: process.cwd(), startedBy: 'terminal', runtimeDescriptorV1,
+      credentials: createCredentials(), directory: process.cwd(), startedBy: 'terminal',
+      ...(supplied ? { runtimeDescriptorV1 } : { agentTarget: registryParams.agentTarget }),
     }, { pluginRuntimeRegistryLease: fixture.lease }).then(async plan => {
       const descriptor = plan.opts.runtimeDescriptorV1;
       await plan.config.pluginRuntimeRegistryLease?.release();
@@ -375,7 +500,26 @@ describe('Account-configured ACP composed Session journey', () => {
     }, (error: unknown) => ({
       ok: false, code: error instanceof Error && 'code' in error ? error.code : undefined,
     }));
-    expect(outcome).toEqual({ ok: true, runtimeDescriptorV1 });
+    expect(outcome).toEqual({ ok: true, runtimeDescriptorV1: {
+      v: 1,
+      agentId: buildQualifiedPluginContributionKey(registryParams.agentTarget.identity),
+      agent: { definitionId: BACKEND_ID, ...(supplied ? { acpSessionId: PROVIDER_SESSION_ID } : {}) },
+    } });
+  });
+
+  it('preserves the selected qualified configured contribution in runtime and Session projections', async () => {
+    setConfiguredAcpAccountSettings('/tmp/custom-acp.mjs');
+    const identity = { pluginId: PLUGIN_MANIFEST.id, localId: CUSTOM_ACP_ID };
+    const agentId = buildQualifiedPluginContributionKey(identity);
+    const agentTarget = { kind: 'agent' as const, identity, definitionId: BACKEND_ID };
+    const runtimeDescriptorV1 = { v: 1 as const, agentId,
+      agent: { definitionId: BACKEND_ID, acpSessionId: PROVIDER_SESSION_ID } };
+    const launch = await resolveAccountConfiguredAcpLaunchForAgent({ identity, agentTarget,
+      startupRuntimeDescriptorV1: runtimeDescriptorV1 });
+    expect(launch?.sessionProjection.flavor).toBe(agentId);
+    expect(launch?.sessionProjection.augmentSessionMetadata({ path: process.cwd(), host: 'fixture', flavor: 'other' }))
+      .toMatchObject({ flavor: agentId });
+    expect(launch).toMatchObject({ agentTarget, runtimeDescriptorV1, runtimeAuthorityAgentId: agentId });
   });
 
   it('flushes and reopens two definitions before launching each through the same contributed Agent with its own command and environment', async () => {
@@ -386,7 +530,7 @@ describe('Account-configured ACP composed Session journey', () => {
       const active = getActiveAccountSettingsSnapshot()!;
       if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
       const firstDefinition = active.acpCatalog.record.definitions[0]!;
-      commitActiveAcpCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      publishConfiguredCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
         catalog: { ...active.acpCatalog, revision: 5, record: { v: 1, definitions: [firstDefinition,
           { ...firstDefinition, id: 'second-definition', name: 'second-definition', launch: { kind: 'command', command: process.execPath, args: [secondScript] },
             env: { CONFIGURED_ACP_LITERAL: { t: 'literal', v: 'second-environment' } } },
@@ -446,7 +590,7 @@ describe('Account-configured ACP composed Session journey', () => {
     const changedScript = writeConfiguredAcpAgentScript(dir, 'changed-acp.mjs');
     const active = getActiveAccountSettingsSnapshot()!;
     if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
-    commitActiveAcpCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    publishConfiguredCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
       catalog: { status: 'ready', revision: 5, record: { ...active.acpCatalog.record,
         definitions: active.acpCatalog.record.definitions.map(definition => ({ ...definition,
           launch: { kind: 'command', command: process.execPath, args: [changedScript] },
@@ -490,7 +634,7 @@ describe('Account-configured ACP composed Session journey', () => {
     expect(await readDetachedResumeSupport()).toBe(true);
     const active = getActiveAccountSettingsSnapshot()!;
     if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
-    commitActiveAcpCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    publishConfiguredCatalog({ scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
       catalog: { status: 'ready', revision: 5, record: { ...active.acpCatalog.record,
         definitions: active.acpCatalog.record.definitions.map(definition => ({
           ...definition, capabilities: { ...definition.capabilities, supportsLoadSession: false },
@@ -500,7 +644,7 @@ describe('Account-configured ACP composed Session journey', () => {
     expect(await readDetachedResumeSupport()).toBe(false);
   });
 
-  it('terminalizes a miswired configured ACP detached launch without native preparation', async () => {
+  it('terminalizes a configured ACP detached launch without requester execution protection', async () => {
     await withTempDir('happier-configured-acp-detached-', async dir => {
       setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
       const params = await createContributedRegistryParams();
@@ -517,11 +661,11 @@ describe('Account-configured ACP composed Session journey', () => {
       try {
         const { runtimeId } = await runtime.provisionRuntime();
         await expect(runtime.deliverInput(runtimeId, { text: 'hello configured backend' }, { localId: 'detached-input' }))
-          .rejects.toMatchObject({ code: 'plugin_exec_native_launch_unavailable' });
+          .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         completion = runtime.waitForTurnCompletion!().then(() => { completionCode = null; }, error => {
           completionCode = readExecutionRunErrorCode(error);
         });
-        await vi.waitFor(() => expect(completionCode).toBe('plugin_exec_native_launch_unavailable'));
+        await vi.waitFor(() => expect(completionCode).toBe('agent_isolation_unavailable'));
         expect(existsSync(path.join(dir, 'observed.json'))).toBe(false);
       } finally { await runtime.dispose(); await completion; }
     });
@@ -564,11 +708,11 @@ describe('Account-configured ACP composed Session journey', () => {
     if (active.acpCatalog?.status !== 'ready') throw new Error('Missing test catalog');
     const record = active.acpCatalog.record;
     const scope = { scopeKey: active.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
-    commitActiveAcpCatalog({ ...scope, catalog: { status: 'ready', revision: 5, record: { v: 1, definitions: [] } } });
+    publishConfiguredCatalog({ ...scope, catalog: { status: 'ready', revision: 5, record: { v: 1, definitions: [] } } });
     const params = await createContributedRegistryParams();
     const registry = await resolveCliEngineRegistry(params);
     await expect(registry.resolveForBackendId(params.backendId)).rejects.toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE', reason: 'definition-not-found' });
-    commitActiveAcpCatalog({ ...scope, catalog: { status: 'ready', revision: 6, record } });
+    publishConfiguredCatalog({ ...scope, catalog: { status: 'ready', revision: 6, record } });
     expect(await registry.resolveForBackendId(params.backendId)).toMatchObject({ backendId: params.backendId, provenance: 'first_party' });
   });
 
@@ -601,9 +745,14 @@ describe('Account-configured ACP composed Session journey', () => {
     });
   });
 
-  it('creates, streams, and terminates one configured ACP turn through the canonical composer and host launch custody', async () => {
+  it('creates, stops, and resumes the configured ACP boundary fixture with its recorded native advertisement', async () => {
     await withTempDir('happier-configured-acp-composed-create-', async (dir) => {
-      setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
+      // Actual OpenCode 1.19.0 ACP results from qa-a-acp-alpha on r1112u.
+      // Its real turn failed, so tool and load responses below remain constructed.
+      const recorded = JSON.parse(readFileSync(new URL(
+        '../../../acp/testkit/opencode119.producerFrames.json', import.meta.url,
+      ), 'utf8')) as { initialize: Record<string, unknown>; newSession: Record<string, unknown> };
+      setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir, 'configured-acp-agent.mjs', recorded));
 
       const resolution = await resolveContributedConfiguredRuntime(BACKEND_ID);
       expect(resolution?.agent.identity).toEqual({ pluginId: PLUGIN_MANIFEST.id, localId: CUSTOM_ACP_ID });
@@ -643,13 +792,55 @@ describe('Account-configured ACP composed Session journey', () => {
             .map((event) => event.text)
             .join(''),
         ).toContain('configured reply');
+        expect(events).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: 'tool-call', toolCallId: 'configured-read-1' }),
+          expect.objectContaining({ kind: 'tool-result', toolCallId: 'configured-read-1' }),
+        ]));
+        expect(JSON.parse(readFileSync(path.join(dir, 'conversation.json'), 'utf8'))).toEqual({
+          prompt: 'hello configured backend', tool: { id: 'configured-read-1', result: 'project facts' },
+        });
+        await runtime.deliverInput(runtimeId, { text: 'wait for cancellation' }, { localId: 'configured-stop-input' });
+        await waitForCondition(() => events.filter(event => event.kind === 'input-accepted').length === 2, {
+          timeoutMs: 15_000, intervalMs: 10, label: 'configured ACP Stop input accepted',
+        });
+        await runtime.cancel(runtimeId);
+        await waitForCondition(() => events.some(event => event.kind === 'turn-cancelled'), {
+          timeoutMs: 15_000, intervalMs: 10, label: 'configured ACP Stop settled',
+        });
       } finally {
         await runtime.dispose();
         unsubscribe?.();
       }
       expect(events.filter((event) => ['turn-complete', 'turn-failed', 'turn-cancelled'].includes(event.kind))).toEqual([
         expect.objectContaining({ kind: 'turn-complete' }),
+        expect.objectContaining({ kind: 'turn-cancelled', cause: 'user' }),
       ]);
+      await expectAcpChildExited(readObserved(dir).pid);
+      setConfiguredNativeDefaults('build', 'ollama/qwen2.5:3b');
+      const resumed = createComposedRuntime(await resolveContributedConfiguredRuntime(BACKEND_ID), dir);
+      const resumedEvents: AgentSessionRuntimeEvent[] = [];
+      const stopResumed = resumed.subscribeRuntimeEvents?.(event => { resumedEvents.push(event); });
+      try {
+        const { runtimeId } = await resumed.provisionRuntime({ resumeRuntimeId: PROVIDER_SESSION_ID });
+        await resumed.deliverInput(runtimeId, { text: 'hello resumed backend' }, { localId: 'configured-resume-input' });
+        await waitForCondition(() => resumedEvents.some(event => event.kind === 'turn-complete'), {
+          timeoutMs: 15_000, intervalMs: 10, label: 'configured ACP retained turn-complete',
+        });
+        expect(readObserved(dir)).toMatchObject({
+          loadedSessionIds: [PROVIDER_SESSION_ID],
+          retainedConversation: { prompt: 'hello configured backend', tool: { id: 'configured-read-1', result: 'project facts' } },
+          // Both requested defaults are already current in the recorded advertisement.
+          configurationChanges: [],
+        });
+        expect(readObserved(dir).methods).not.toContain('session/new');
+        expect(resumedEvents).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: 'message-delta', text: 'configured reply after hello configured backend and project facts' }),
+          expect.objectContaining({ kind: 'turn-complete' }),
+        ]));
+      } finally {
+        await resumed.dispose();
+        stopResumed?.();
+      }
       await expectAcpChildExited(readObserved(dir).pid);
     });
   }, 40_000);
@@ -683,6 +874,7 @@ describe('Account-configured ACP composed Session journey', () => {
   it('resumes a configured ACP Session natively through one provider load and no replay re-import', async () => {
     await withTempDir('happier-configured-acp-composed-resume-', async (dir) => {
       setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
+      setConfiguredNativeDefaults();
 
       const runtime = createComposedRuntime(await resolveContributedConfiguredRuntime(BACKEND_ID), dir);
       const events: AgentSessionRuntimeEvent[] = [];
@@ -696,6 +888,7 @@ describe('Account-configured ACP composed Session journey', () => {
         const observed = readObserved(dir);
         expect(observed.loadedSessionIds).toEqual([PROVIDER_SESSION_ID]);
         expect(observed.methods).not.toContain('session/new');
+        expect(observed.configurationChanges).toEqual([]);
       } finally {
         await runtime.dispose();
         unsubscribe?.();

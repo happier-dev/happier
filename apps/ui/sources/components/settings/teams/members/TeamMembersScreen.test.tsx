@@ -6,7 +6,6 @@ import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, sta
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,21 +22,21 @@ const navigationState = vi.hoisted(() => ({
     listeners: new Set<() => void>(),
 }));
 
-vi.mock('@/components/ui/lists/virtualized', () => ({
-    VirtualizedList: (props: Record<string, unknown>) => {
+// Native recycling is the boundary; keep the app's list normalization and adapters real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    const boundary = await createLegendListModuleMock({
+        get renderItemLimit() { return virtualizedBoundary.mountLimit; },
+        onCommit: props => { virtualizedBoundary.props = props; },
+    });
+    // A native viewport can unmount the initiating row while its confirmation is open.
+    const LegendList = React.forwardRef<unknown, React.ComponentProps<typeof boundary.LegendList>>((props, ref) => {
         const [, setViewport] = React.useState(0);
-        virtualizedBoundary.updateViewport = () => setViewport((value) => value + 1);
-        virtualizedBoundary.props = props;
-        const data = ((props.data as readonly unknown[] | undefined) ?? []).slice(0, virtualizedBoundary.mountLimit);
-        const renderItem = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
-        return React.createElement(
-            'VirtualizedList',
-            props,
-            props.ListHeaderComponent as React.ReactNode,
-            ...data.map((item, index) => renderItem({ item, index })),
-        );
-    },
-}));
+        virtualizedBoundary.updateViewport = () => setViewport(value => value + 1);
+        return React.createElement(boundary.LegendList, { ...props, ref });
+    });
+    return { ...boundary, LegendList };
+});
 
 vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -53,6 +52,11 @@ vi.mock('@react-navigation/native', async () => {
 });
 
 installSettingsViewCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+        return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
+    },
     storage: 'real',
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -68,14 +72,16 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { TeamMembersScreen } = await import('./TeamMembersScreen');
+const { TeamMembersCollectionRail } = await import('./TeamMembersCollectionRail');
+const { NavigationContext, useNavigation } = await import('@react-navigation/native');
+const { SessionCockpitChromeRegistryProvider, useSessionCockpitBottomChromeHeightSetter } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const MEMBERS_LIST_PATH = '/v1/teams/members/list';
 
 async function renderMembers(serverId: string, split = false, bottomChromeHeight = 0) {
-    const { TeamMembersScreen } = await import('./TeamMembersScreen');
-    const { NavigationContext, useNavigation } = await import('@react-navigation/native');
-    const { SessionCockpitChromeRegistryProvider, useSessionCockpitBottomChromeHeightSetter } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
     function FloatingTabBar() {
         const setHeight = useSessionCockpitBottomChromeHeightSetter();
         React.useEffect(() => setHeight(bottomChromeHeight), [setHeight]);
@@ -89,7 +95,6 @@ async function renderMembers(serverId: string, split = false, bottomChromeHeight
             </SessionCockpitChromeRegistryProvider>
         );
     }
-    const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
     const page = <TeamMembersScreen serverId={serverId} teamId="team-1" />;
     return renderScreen(split ? <HappierListDetailLayout testID="members-test-layout" list={null} detail={page} minListWidth={264} minDetailWidth={480} preferredListRatio={0.3} /> : page, { wrapper: NativeRoute });
 }
@@ -135,6 +140,91 @@ afterEach(() => {
 });
 
 describe('TeamMembersScreen', () => {
+    it.each(['page', 'rail'] as const)('selects removable people on the %s through the shared List and confirms the count before existing per-person Actions', async surface => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        const capabilities = { ...teamMembershipFixture().capabilities, remove: true };
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [
+            teamMembershipFixture({ id: 'first', accountId: 'first', capabilities }),
+            teamMembershipFixture({ id: 'last-owner', accountId: 'last-owner', capabilities }),
+            teamMembershipFixture({ id: 'self', accountId: 'account-ada' }),
+        ], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/remove', { select: input => (input as { membershipId: string }).membershipId === 'first'
+            ? { body: { status: 'removed', membershipId: 'first' } }
+            : { status: 409, body: { error: 'team_owner_transfer_required' } } });
+        const screen = surface === 'page' ? await renderMembers(serverId)
+            : await renderScreen(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-1' }} selectedMembershipId={null} />);
+        await waitForTestId(screen, surface === 'page' ? 'team-members-row:first' : 'team-members-rail-row:first');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const { HappierListItem } = await import('@happier-dev/plugin-ui/presentation');
+        const store = screen.findAllByType(List)[0]?.props.selection?.multiple?.store;
+        expect(store, 'the roster must opt into the shared selection owner').toBeDefined();
+        const prefix = surface === 'page' ? 'team-members-row:' : 'team-members-rail-row:';
+        const key = (id: string, key: string, modifiers = {}) => act(() => {
+            const row = screen.findAllByType(HappierListItem).find(row => row.props.testID === `${prefix}${id}`)!;
+            expect(row.props.rovingCollectionItem.onKeyDown(key, modifiers)).toBe(true);
+        });
+        key('first', 'x');
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first']);
+        key('first', 'ArrowDown', { shiftKey: true });
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        key('last-owner', ' ', {});
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first']);
+        key('first', 'a', { ctrlKey: true });
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        key('first', 'Escape');
+        expect([...store.getSnapshot().selectedKeys]).toEqual([]);
+        act(() => store.selectAllVisible());
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        expect(Modal.confirm).toHaveBeenCalledWith('teams.members.removal.bulkTitle(count=2,team=Platform)', 'teams.members.removal.bulkBody(count=2)', expect.anything());
+        expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(0);
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValue(true);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(2));
+        expect(harness.requestsFor('/v1/teams/members/remove').map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', membershipId: 'first' },
+            { v: 1, teamId: 'team-1', membershipId: 'last-owner' },
+        ]);
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('teams.members.lastOwnerBlocked');
+        expect(screen.findByTestId('team-members-bulk-result:first')).not.toBeNull();
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['last-owner']);
+        if (surface === 'rail') {
+            harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ id: 'team-2',
+                capabilities: teamCapabilitiesFixture({ manageMembers: true }) }) });
+            harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({
+                id: 'other-team-person', teamId: 'team-2', capabilities,
+            })], nextCursor: null } });
+            await screen.update(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-2' }} selectedMembershipId={null} />);
+            await waitForTestId(screen, 'team-members-rail-row:other-team-person');
+            expect(screen.findByTestId('team-members-bulk-result:first')).toBeNull();
+            expect(screen.findByTestId('team-members-bulk-result:last-owner')).toBeNull();
+        }
+    });
+
+    it('retains the Action owner’s typed refusal under explicit Ask after count confirmation', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        await harness.requireUiApproval(serverId, 'teams.members.remove');
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({
+            capabilities: { ...teamMembershipFixture().capabilities, remove: true },
+        })], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/remove', { status: 403, body: { error: 'team_forbidden' } });
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-row:membership-1');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const store = screen.findAllByType(List)[0].props.selection.multiple.store;
+        act(() => store.selectAllVisible());
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.errors.forbidden'));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(1);
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['membership-1']);
+    });
+
     it('lands on a person beside the Members rail instead of rendering the roster twice', async () => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
         harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null } });
@@ -142,6 +232,30 @@ describe('TeamMembersScreen', () => {
         await act(async () => screen.findByTestId('members-test-layout')?.props.onLayout({ nativeEvent: { layout: { width: 1200 } } }));
         await vi.waitFor(() => expect(screen.findAllByType('Redirect' as never)[0]?.props.href).toBe(`/settings/teams/${encodeURIComponent(serverId)}/team-1/members/membership-1`));
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-virtualized-list');
+    });
+    it('keeps the detail header and rows in place while the Members landing waits and redirects', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+        let answer!: () => void;
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null },
+            respondAfter: new Promise<void>((resolve) => { answer = resolve; }) });
+        const screen = await renderMembers(serverId, true);
+        await act(async () => screen.findByTestId('members-test-layout')?.props.onLayout({ nativeEvent: { layout: { width: 1200 } } }));
+        await vi.waitFor(() => expect(harness.requestsFor(MEMBERS_LIST_PATH).length).toBeGreaterThan(0));
+        const frame = () => {
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            return {
+                header: ids.includes('workspace-destination-body-loading-header'),
+                rows: ids.includes('workspace-destination-body-loading-rows'),
+            };
+        };
+        const firstFrame = frame();
+        // The index does not take the person's title while the roster is pending.
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-page-header');
+        expect(screen.findAllByType('Redirect' as never)).toEqual([]);
+        await act(async () => { answer(); });
+        await vi.waitFor(() => expect(screen.findAllByType('Redirect' as never)[0]?.props.href).toBe(`/settings/teams/${encodeURIComponent(serverId)}/team-1/members/membership-1`));
+        expect(firstFrame).toEqual({ header: true, rows: true });
+        expect(frame()).toEqual(firstFrame);
     });
     it('keeps the last roster row, and its Load more control, clear of the phone floating tab bar', async () => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
@@ -157,27 +271,28 @@ describe('TeamMembersScreen', () => {
         expect(contentContainerStyle.paddingBottom).toBeGreaterThanOrEqual(floatingTabBarHeight);
     });
 
-    it('finishes approved leave even when the own-entry row was virtualized away', async () => {
+    it('finishes a locally confirmed Ask leave even when the own-entry row was virtualized away', async () => {
         const serverId = await addHome(teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({ leave: true }) }));
         const { Modal } = await import('@/modal');
-        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        let settleConfirmation!: (confirmed: boolean) => void;
+        vi.spyOn(Modal, 'confirm').mockImplementationOnce(() => new Promise(resolve => { settleConfirmation = resolve; }));
         await harness.requireUiApproval(serverId, 'teams.members.leave');
         harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null } });
         harness.answer(serverId, '/v1/teams/members/leave', { body: { status: 'removed', membershipId: 'membership-1' } });
         harness.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
         const screen = await renderMembers(serverId);
         await waitForTestId(screen, 'team-members-leave:membership-1');
-        await screen.pressByTestIdAsync('team-members-leave:membership-1');
-        await waitForTestId(screen, 'team-approval');
+        act(() => screen.pressByTestId('team-members-leave:membership-1'));
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
         await act(async () => {
             virtualizedBoundary.mountLimit = 0;
             virtualizedBoundary.updateViewport?.();
         });
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-leave:membership-1');
         expect(routerReplace).not.toHaveBeenCalled();
-        const artifact = harness.artifacts(serverId).list()[0];
-        if (!artifact) throw new Error('leave_approval_artifact_missing');
-        await expect(decideApprovalAsInbox(serverId, artifact.id, 'approve')).resolves.toMatchObject({ ok: true });
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        expect(harness.requestsFor('/v1/teams/members/leave')).toHaveLength(0);
+        await act(async () => settleConfirmation(true));
         await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/settings/teams'));
         expect(harness.requestsFor('/v1/teams/members/leave')).toHaveLength(1);
     });
@@ -212,8 +327,8 @@ describe('TeamMembersScreen', () => {
         expect(screen.getTextContent())
             .toContain(new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(joinedAt));
     });
-    it('renders a large roster as stable chunks in the canonical virtualized list', async () => {
-        // Search box, filter group, then the member chunks.
+    it('keeps all logical members in the shared List while windowing their page rows', async () => {
+        // The shared List now owns membership windows and selection together (KBD-BULK-ADMIN-1129).
         virtualizedBoundary.mountLimit = 3;
         const serverId = await addHome(teamSummaryFixture({
             viewerRole: 'member',
@@ -221,7 +336,7 @@ describe('TeamMembersScreen', () => {
         }));
         harness.answer(serverId, MEMBERS_LIST_PATH, {
             body: {
-                items: Array.from({ length: 25 }, (_, index) => teamMembershipFixture({
+                items: Array.from({ length: 100 }, (_, index) => teamMembershipFixture({
                     id: `membership-${index}`,
                     accountId: `account-${index}`,
                 })),
@@ -232,17 +347,35 @@ describe('TeamMembersScreen', () => {
         const screen = await renderMembers(serverId);
         await waitForTestId(screen, 'team-members-row:membership-0');
 
-        expect(virtualizedBoundary.props?.testID).toBe('team-members-virtualized-list');
+        expect(virtualizedBoundary.props?.['data-testid']).toBe('team-members-virtualized-list');
         expect(virtualizedBoundary.props?.maintainVisibleContentPosition).toBe(true);
         const data = virtualizedBoundary.props?.data as readonly unknown[];
-        expect(data.length).toBeLessThan(25);
+        expect(data.length).toBeLessThan(100);
         const keyExtractor = virtualizedBoundary.props?.keyExtractor as (item: unknown) => string;
-        expect(data.map(keyExtractor)).toEqual(expect.arrayContaining([
-            'members:membership-0',
-            'members:membership-12',
-            'members:membership-24',
-        ]));
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-row:membership-24');
+        expect(data.map(keyExtractor)).toContain('members');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const memberList = screen.findAllByType(List)[0];
+        expect(memberList.props.items).toHaveLength(100);
+        expect(memberList.props.selection.multiple.store.getSnapshot().visibleOrderedKeys).toHaveLength(100);
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-row:membership-99');
+    });
+
+    it.each([
+        { members: 2, reserved: 2 },
+        { members: null, reserved: 0 },
+    ])('reserves as many people as the Team summary counts ($members) while the roster is read', async ({ members, reserved }) => {
+        const serverId = await addHome(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({}),
+            counts: members === null ? null : { members, suspendedMembers: 0, groups: 0, archivedGroups: 0, waitingInvitations: 0 },
+        }));
+        harness.answer(serverId, MEMBERS_LIST_PATH, {
+            body: { items: [], nextCursor: null },
+            respondAfter: new Promise<void>(() => {}),
+        });
+        const screen = await renderMembers(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(MEMBERS_LIST_PATH).length).toBeGreaterThan(0));
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.filter((id) => /^team-members-loading-skeleton:\d+$/.test(id))).toHaveLength(reserved);
     });
 
     it('reads the roster for a plain viewer and offers no add control', async () => {
@@ -262,6 +395,10 @@ describe('TeamMembersScreen', () => {
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).not.toContain('team-members-forbidden');
         expect(ids).not.toContain('team-members-add');
+        // No empty action either: an action slot that draws nothing still stacks beneath a narrow title (+8).
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const controls = screen.findAllByType(ItemGroup).find((node) => node.props.title === 'teams.tabs.members');
+        expect(controls?.props.action).toBeUndefined();
         expect(harness.requestsFor(MEMBERS_LIST_PATH).length).toBeGreaterThan(0);
     });
 
@@ -460,7 +597,49 @@ describe('TeamMembersScreen', () => {
         await waitForTestId(screen, 'team-members-unavailable');
 
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-retry');
-        expect(screen.getTextContent()).toContain('teams.errors.forbidden');
+        expect(screen.getTextContent()).toContain('errors.permissionDenied');
+    });
+
+    it('explains the invalid Members cursor and opens the roster again from its first page', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: 'cursor-2' } });
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-load-more');
+
+        harness.answer(serverId, MEMBERS_LIST_PATH, { status: 400, body: { error: 'invalid_team_cursor' } });
+        await screen.pressByTestIdAsync('team-members-load-more');
+        await waitForTestId(screen, 'team-members-unavailable');
+
+        expect(screen.getTextContent().split('teams.errors.listCursorExpired')).toHaveLength(2);
+        expect(screen.findByTestId('team-members-retry')).toBeNull();
+        expect(screen.findByTestId('team-members-load-more')).toBeNull();
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null } });
+        await screen.pressByTestIdAsync('team-members-reload');
+        await vi.waitFor(() => expect(screen.findByTestId('team-members-unavailable')).toBeNull());
+        expect(harness.requestsFor(MEMBERS_LIST_PATH).at(-1)?.input).not.toHaveProperty('cursor');
+    });
+
+    it.each([
+        { code: 'team_authentication_required', status: 403, label: 'session.access.authenticationRequired', signIn: true },
+        { code: 'team_authentication_unavailable', status: 503, label: 'teams.credentials.externalApi.authenticationUnavailable', signIn: false },
+    ])('announces $code only once beside the wide Members rail', async ({ code, status, label, signIn }) => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+        harness.answer(serverId, MEMBERS_LIST_PATH, { status, body: { error: code } });
+        const address = { serverId, teamId: 'team-1' };
+        const screen = await renderScreen(<HappierListDetailLayout testID="members-test-layout"
+            list={<TeamMembersCollectionRail address={address} selectedMembershipId={null} />}
+            detail={<TeamMembersScreen {...address} />} minListWidth={264} minDetailWidth={480} preferredListRatio={0.3} />);
+        await act(async () => screen.findByTestId('members-test-layout')?.props.onLayout({ nativeEvent: { layout: { width: 1200 } } }));
+        await waitForTestId(screen, 'team-members-rail-failed');
+
+        expect(screen.getTextContent().split(label)).toHaveLength(2);
+        expect(screen.findByTestId('team-members-rail-failed-retry')).toBeNull();
+        expect(screen.findByTestId('team-members-retry')).toBeNull();
+        expect(screen.findByTestId('team-members-rail-failed-sign-in') !== null).toBe(signIn);
+        if (signIn) {
+            await screen.pressByTestIdAsync('team-members-rail-failed-sign-in');
+            expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(`/teams/team-1/sign-in?serverId=${encodeURIComponent(serverId)}`));
+        }
     });
 
     it('shows the owner-required notice from the Team condition, not from a local owner count', async () => {
@@ -549,5 +728,27 @@ describe('TeamMembersScreen', () => {
         await waitForTestId(screen, 'team-members-row:membership-1');
 
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-owner-required');
+    });
+});
+
+describe('TeamMembersScreen return', () => {
+    it('paints the last-known roster and its Add member control in the first frame of a return', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null } });
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-row:membership-1');
+        await waitForTestId(screen, 'team-members-add');
+
+        // Away and back in the same document; the return's own reads are held, so only last-known data can paint.
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null }, respondAfter: new Promise<void>(() => {}) });
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }), respondAfter: new Promise<void>(() => {}) });
+        await screen.update(<></>);
+        const commits: string[][] = [];
+        const stop = screen.tree.subscribe(() => { commits.push(collectRenderedTestIds(screen.tree.toJSON())); });
+        try {
+            await screen.update(<TeamMembersScreen serverId={serverId} teamId="team-1" />);
+        } finally { stop(); }
+        expect(commits[0]).toEqual(expect.arrayContaining(['team-members-row:membership-1', 'team-members-add']));
+        expect(commits.filter((ids) => ids.includes('team-members-loading'))).toEqual([]);
     });
 });

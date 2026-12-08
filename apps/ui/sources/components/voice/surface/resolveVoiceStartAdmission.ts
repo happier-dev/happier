@@ -1,15 +1,25 @@
 import { VoiceRuntimePlatformSchema, type VoiceRuntimePlatform } from '@happier-dev/protocol/voice/realtime/capabilities';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { projectVoiceCredentialReadiness } from '@/voice/credentials/credentialReadiness';
+import { resolveAccountVoiceCredentialStatus } from '@/voice/credentials/accountVoiceCredential';
+import { projectVoiceProviderRequirements, projectVoiceReadinessRequirement, type VoiceRoleReadiness } from '@/voice/registry/readiness';
 import {
     isExternalVoiceProviderConnectedServicesBindingReady,
     type ExternalVoiceProviderSettingsDescriptor,
 } from '@/voice/settings/externalProviderSettings';
 import { resolveVoiceProviderIdForBindingScope } from '@/voice/settings/resolveVoiceProviderId';
 
+export type VoiceStartRefusal = Readonly<{
+    reasonKey: string;
+    recoveryAction: 'open_session' | 'open_setup' | VoiceRoleReadiness['recoveryAction'];
+}>;
+
 export type VoiceStartAdmission = Readonly<{
     /** Whether a Voice attempt may be started at all. */
     canStart: boolean;
+    /** The same decision supplies the explanation and remedy; consumers never infer a refusal. */
+    refusal: VoiceStartRefusal | null;
     /**
      * Whether the provider's connected-services reference is present (or the provider needs none).
      *
@@ -17,6 +27,7 @@ export type VoiceStartAdmission = Readonly<{
      * and a second derivation of it is a second answer waiting to diverge.
      */
     connectedServicesBindingReady: boolean;
+    credentialReady: boolean;
 }>;
 
 /**
@@ -45,6 +56,7 @@ export function resolveVoiceStartAdmission(input: Readonly<{
     /** The session a scoped start would bind to, when the caller has one. */
     startSessionId: string | null;
     voiceSettings: Pick<VoiceSettings, 'providerId' | 'providers'>;
+    credentialContext?: Omit<Parameters<typeof projectVoiceCredentialReadiness>[0], 'entry' | 'envelope'>;
 }>): VoiceStartAdmission {
     const providerReadyForBinding = resolveVoiceProviderIdForBindingScope(
         input.voiceSettings,
@@ -64,14 +76,51 @@ export function resolveVoiceStartAdmission(input: Readonly<{
             input.voiceSettings.providers?.[input.providerId] ?? null,
             input.providerSettings,
         );
+    const envelope = input.voiceSettings.providers?.[input.providerId] ?? null;
+    const projection = entry ? projectVoiceProviderSettings(entry, envelope) : null;
+    const requirements = entry ? projectVoiceProviderRequirements(entry, projection?.modeId, null, projection?.requirements) : null;
+    // Built-in Local's aggregate speech requirements have no provider credential
+    // slot; its speech engines own those facts. Compose the selected conversation
+    // declaration's credential through the same owner Settings uses.
+    const hasCredentialSlot = entry?.kind === 'voice.conversation-provider.v1' && Boolean(entry.declaration?.credentials);
+    const credential = hasCredentialSlot && entry && input.credentialContext
+        ? projectVoiceCredentialReadiness({ ...input.credentialContext, entry, envelope }).credential : 'unknown';
+    // Start supplies preparation demand. Its activation owner already joins the
+    // credential catalogs before use; opening Set up is not a prerequisite for
+    // resolving a saved selection. Known missing/withdrawn credentials still refuse.
+    const selectedCredential = credential === 'unknown' && entry?.kind === 'voice.conversation-provider.v1'
+        && entry.declaration?.credentials && input.credentialContext
+        ? resolveAccountVoiceCredentialStatus({ settings: input.credentialContext.settings,
+            contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+            credentialSlotId: entry.declaration.credentials.slot.id,
+            resolveSavedSecret: input.credentialContext.resolveSavedSecret }) : null;
+    const awaitingSelectedCredential = selectedCredential?.reference != null && selectedCredential.status !== 'missing';
+    const credentialRefusal = hasCredentialSlot && requirements?.includes('credential') && entry
+        && !awaitingSelectedCredential
+        ? projectVoiceReadinessRequirement(entry.roles[0] ?? 'realtime_conversation', input.providerId, 'credential',
+            credential)
+        : null;
+    const credentialReady = credentialRefusal === null;
+    const refusal: VoiceStartRefusal | null = !entry
+        ? { reasonKey: 'voice.readiness.provider_unselected', recoveryAction: 'open_setup' }
+        : input.daemonLocalVoiceUnavailable
+        ? { reasonKey: 'voice.readiness.server_feature_disabled', recoveryAction: 'switch_provider' }
+        : !platformSupported
+            ? { reasonKey: 'voice.readiness.platform_unsupported', recoveryAction: 'switch_provider' }
+            : !connectedServicesBindingReady
+                ? { reasonKey: 'voice.readiness.settings_missing_required_setting', recoveryAction: 'open_provider_settings' }
+                : credentialRefusal
+                    ? credentialRefusal
+                    : !providerReadyForBinding
+                        ? { reasonKey: 'voice.readiness.settings_unknown', recoveryAction: 'open_provider_settings' }
+                        : !input.globalStartAuthorized && !input.startSessionId
+                            ? { reasonKey: 'commandPalette.commands.sessionRequiredBody', recoveryAction: 'open_session' }
+                            : null;
     return {
-        canStart:
-            !input.daemonLocalVoiceUnavailable
-            && providerReadyForBinding
-            && platformSupported
-            && connectedServicesBindingReady
-            && (input.globalStartAuthorized || Boolean(input.startSessionId)),
+        canStart: refusal === null,
+        refusal,
         connectedServicesBindingReady,
+        credentialReady,
     };
 }
 

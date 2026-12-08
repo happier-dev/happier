@@ -1,3 +1,18 @@
+import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { ArtifactCoarseKindV1Schema, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+
+export const approvalStoredKinds = ArtifactCoarseKindV1Schema.options.flatMap(kind =>
+    Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kindHint => encodeArtifactKindV1({ kind, kindHint })));
+export const approvalStoredKindPrefixes = ArtifactCoarseKindV1Schema.options.map(kind =>
+    encodeArtifactKindV1({ kind, kindHint: `${APPROVAL_ARTIFACT_KINDS_V1.builtIn}#` }));
+
+export function isApprovalStoredKind(kind: string | null | undefined): boolean {
+    return kind != null && (approvalStoredKinds.includes(kind) || approvalStoredKindPrefixes.some(prefix =>
+        kind.length > prefix.length && kind.startsWith(prefix)));
+}
+
 type PluginArtifactOwner = Readonly<{
     accountId: string;
     pluginId: string;
@@ -24,6 +39,11 @@ export const artifactOrdinaryWhere = Object.freeze({
 
 /** Retiring rows keep physical-byte custody, but are unavailable to all live readers and writers. */
 export const artifactVisibleWhere = Object.freeze({ ...artifactOrdinaryWhere, deletedAt: null });
+
+/** Revision trimming is available for the owner of an admitted, ordinary browser Artifact. */
+export function viewerMayTrimArtifactRevisions(access: ArtifactCallerAccessV1, kindHint: string | null | undefined): boolean {
+    return access === 'owner' && getArtifactKindPolicyV1(kindHint).browserListed;
+}
 
 /** SQL projection of the same classification for byte aggregates that cannot hydrate content. */
 export function artifactOrdinarySqlPredicate(mysql: boolean): string {

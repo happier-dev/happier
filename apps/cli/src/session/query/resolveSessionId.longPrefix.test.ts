@@ -9,6 +9,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createCompactSessionListRowFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const { mockAxiosGet, mockAxiosPost } = vi.hoisted(() => ({
@@ -16,9 +17,12 @@ const { mockAxiosGet, mockAxiosPost } = vi.hoisted(() => ({
   mockAxiosPost: vi.fn(),
 }));
 
-vi.mock('axios', async () => {
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
   return {
+    ...actual,
     default: {
+      ...actual.default,
       get: mockAxiosGet,
       post: mockAxiosPost,
     },
@@ -26,6 +30,43 @@ vi.mock('axios', async () => {
 });
 
 describe('resolveSessionIdOrPrefix', () => {
+  it('uses each hosted Session page budget for both selector entry points', async () => {
+    const key = 'HAPPIER_SESSION_ID_PREFIX_SCAN_MAX_PAGES';
+    const previous = process.env[key];
+    process.env[key] = '1';
+    try {
+      const { resolveSessionIdOrPrefix, resolveSessionIdOrPrefixFromSessionList } = await import('./resolveSessionId');
+      const id = 'cprefix000000000000000000';
+      mockAxiosGet.mockImplementation(async (url: string) => ({ status: 200, data: {
+        sessions: String(url).includes('/archived') ? [] : new URL(url).searchParams.has('cursor')
+          ? [createCompactSessionListRowFixture(createCurrentSessionProjectionRecordFixture({ id }))] : [],
+        hasNext: !String(url).includes('/archived') && !new URL(url).searchParams.has('cursor'),
+        nextCursor: !String(url).includes('/archived') && !new URL(url).searchParams.has('cursor') ? 'page-2' : null,
+      } }));
+      const results = await Promise.all([1, 2].map(pages => runAddedHostedSession({
+        environment: { [key]: String(pages) }, workingDirectory: `/session-${pages}`, end: () => {},
+      }, async () => {
+        await Promise.resolve();
+        const list = await resolveSessionIdOrPrefixFromSessionList({ idOrPrefix: 'cprefix', listPage: async input => {
+          await Promise.resolve();
+          return { sessions: input.archivedOnly ? [] : input.cursor ? [{ id }] : [],
+            hasNext: !input.archivedOnly && !input.cursor,
+            nextCursor: !input.archivedOnly && !input.cursor ? 'page-2' : null };
+        } });
+        const http = await resolveSessionIdOrPrefix({ reason: 'session-query',
+          credentials: { token: 'scope-token', encryption: null }, idOrPrefix: 'cprefix' });
+        return { list, http };
+      })));
+      expect(results).toEqual([
+        { list: { ok: false, code: 'session_not_found' }, http: { ok: false, code: 'session_not_found' } },
+        { list: { ok: true, sessionId: id }, http: { ok: true, sessionId: id } },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  });
+
   beforeEach(() => {
     mockAxiosGet.mockReset();
     mockAxiosPost.mockReset();
@@ -115,15 +156,17 @@ describe('resolveSessionIdOrPrefix', () => {
 
       await runWithServerHttpBaseUrl('https://selected-home.example.test', async () => {
         await expect(resolveSessionIdOrPrefix({
+          reason: 'session-query',
           credentials, idOrPrefix: teamSessionId, serverFeaturesSnapshot, signal, resolveAuthorizationHeaders,
         })).resolves.toMatchObject({ ok: true, sessionId: teamSessionId, rawSession: row });
         await expect(resolveSessionIdOrPrefix({
+          reason: 'session-query',
           credentials, idOrPrefix: 'cteam', serverFeaturesSnapshot, signal, resolveAuthorizationHeaders,
         })).resolves.toEqual({ ok: true, sessionId: teamSessionId });
       });
       expect(mockAxiosPost).toHaveBeenCalledWith(
         'https://selected-home.example.test/v2/sessions/query',
-        { v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: [], tagIds: [], limit: 200 },
+        { v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 200 },
         expect.objectContaining({ signal, headers: expect.objectContaining({ Authorization: 'Bearer scoped-action-token' }) }),
       );
       expect(mockAxiosGet.mock.calls.every(([url]) => new URL(url).searchParams.get('accessProjectionVersion') === '1')).toBe(true);
@@ -139,6 +182,7 @@ describe('resolveSessionIdOrPrefix', () => {
       ]);
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       await expect(runWithServerHttpBaseUrl('https://selected-home.example.test', () => resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials, idOrPrefix: 'cteam', serverFeaturesSnapshot,
       }))).resolves.toEqual({
         ok: false, code: 'session_id_ambiguous', candidates: [teamSessionId, 'cteam-neighbor'],
@@ -152,6 +196,7 @@ describe('resolveSessionIdOrPrefix', () => {
         : { status: 403, data: { privateDiagnostic: 'secret-sentinel' } });
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       await expect(runWithServerHttpBaseUrl('https://selected-home.example.test', () => resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials, idOrPrefix: 'cteam', serverFeaturesSnapshot,
       }))).rejects.toMatchObject({ response: { status: 403 } });
       expect(mockAxiosGet).not.toHaveBeenCalled();
@@ -184,6 +229,7 @@ describe('resolveSessionIdOrPrefix', () => {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await Promise.race([
         resolveSessionIdOrPrefix({
+          reason: 'session-query',
           credentials: {
             token: 'token_test',
             encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -237,6 +283,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const resultPromise = resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -281,6 +328,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -344,12 +392,12 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret },
         },
         idOrPrefix: tag,
-        accountEncryptionMode: 'plain',
       });
 
       expect(res).toMatchObject({
@@ -428,12 +476,12 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret },
         },
         idOrPrefix: tag,
-        accountEncryptionMode: 'plain',
       });
 
       expect(res).toEqual({ ok: false, code: 'unsupported' });
@@ -490,6 +538,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -549,6 +598,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -608,6 +658,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -658,6 +709,7 @@ describe('resolveSessionIdOrPrefix', () => {
     try {
       const { resolveSessionIdOrPrefix } = await import('./resolveSessionId');
       const res = await resolveSessionIdOrPrefix({
+        reason: 'session-query',
         credentials: {
           token: 'token_test',
           encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },

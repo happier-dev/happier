@@ -1,17 +1,85 @@
+import { withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '../../actions/executor/actionFailureDiagnostic.js';
 import { describe, expect, it, vi } from 'vitest';
+import { createHostReviewedChildPortV1 } from '../../actions/executor/deploymentRoleChild.js';
+import type { PluginActionContributionV2 } from './v2.js';
 
 import {
-  PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE,
+  readPluginActionError,
   createPluginActionInvocation,
   createPluginActionPresentUserGate,
   fingerprintPluginActionCurrentIntent,
-  projectPluginActionUnavailableOutcomeCode,
+  readPluginActionFailureHandlerInvocation,
+  readPluginActionFailureAuthorPayload,
 } from './invocation.js';
 import {
   defineProtocolLiteral,
   defineProtocolObject,
   defineProtocolString,
 } from './protocolComposableSchema.js';
+
+it('keeps a declared deployment failure public instead of its diagnostic exception', async () => {
+  const nativeError = new TypeError('native deployment exception detail');
+  const failure = withActionFailureDiagnostic(withActionFailureCauseDiagnostic({ ok: false, errorCode: 'deployment_unavailable',
+    error: 'The deployment could not be prepared.' }, nativeError, 'deployment.plugin.restore.prepare'), {
+    phase: 'deployment.plugin.restore.prepare', causeKind: 'native_failure', error: nativeError,
+  });
+  const invocation = createPluginActionInvocation({ pluginId: 'test.deploy', localId: 'restore', declaration: {},
+    occurrenceSignal: new AbortController().signal, isCurrent: () => true });
+  const result = await invocation.invoke(null, { handler: () => { throw failure; } });
+  expect(result).toMatchObject({ status: 'failed', code: 'deployment_unavailable',
+    message: failure.error, data: { failureCause: { phase: 'deployment.plugin.restore.prepare', errorClass: 'TypeError' } } });
+  expect(JSON.stringify(result)).not.toContain(nativeError.message);
+});
+
+it('publishes the sanitized materialization exception from the existing diagnostic carrier', () => {
+  const error = new TypeError('Configured deployment unavailable Authorization: Bearer fixture-private-token');
+  withActionFailureCauseDiagnostic(error, error, 'connected_accounts.materialize');
+  withActionFailureDiagnostic(error, { phase: 'connected_accounts.materialize', causeKind: 'native_failure', error });
+  const result = readPluginActionError(error);
+  expect(result).toMatchObject({ code: 'plugin_action_execution_failed',
+    message: expect.stringContaining('Configured deployment unavailable'),
+    data: { failureCause: { phase: 'connected_accounts.materialize', errorClass: 'TypeError' } } });
+  expect(JSON.stringify(result)).not.toContain('fixture-private-token');
+  expect(readPluginActionError(new TypeError('raw private exception'))).toBeNull();
+});
+
+it('preserves an unavailable current-intent presentation cause', async () => {
+  const data = { details: { currentIntentPresentation: { status: 'unavailable', requestId: 'interaction-request' } } };
+  const gate = createPluginActionPresentUserGate({
+    resolve: () => ({ status: 'resolved', action: {}, policy: {
+      qualifiedId: 'acme.test/actions/write', occurrenceId: 'current', dangerLevel: 'safe', scopes: ['global'],
+      surfaces: ['ui'], approvalRequiredByActionSettings: true, authorization: currentIntentAuthorizationFacts(),
+    } }),
+    requestCurrentIntent: async () => ({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable', data }),
+  });
+  expect(await gate.admit({ input: {}, surface: 'ui', invocationSurface: 'ui' }))
+    .toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable', data });
+});
+
+it.each(['fingerprint', 'presenter'] as const)('retains a typed current-intent %s exception without disclosing content', async phase => {
+  const gate = createPluginActionPresentUserGate({
+    resolve: () => ({ status: 'resolved', action: {}, policy: {
+      qualifiedId: 'acme.test/actions/write', occurrenceId: 'current', dangerLevel: 'safe',
+      scopes: ['global'], surfaces: ['ui'], approvalRequiredByActionSettings: true,
+      authorization: currentIntentAuthorizationFacts(),
+    } }),
+    requestCurrentIntent: async () => { throw new TypeError('private presenter content'); },
+  });
+  const result = await gate.admit({ input: phase === 'fingerprint' ? { invalid: undefined } : {},
+    surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' });
+  expect(result).toMatchObject({ status: 'failed', code: 'plugin_action_execution_failed', data: {
+    failureCause: { phase: phase === 'fingerprint' ? 'action.current_intent.fingerprint' : 'action.current_intent',
+      errorClass: phase === 'fingerprint' ? 'Error' : 'TypeError', errorCode: null, httpStatus: null }, effectAttempted: false,
+  } });
+  expect(JSON.stringify(result)).not.toContain('private presenter content');
+});
+
+it('retains numeric native refusal status through the author payload reader', () => {
+  const failureCause = { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: '10000', httpStatus: 403 };
+  expect(readPluginActionFailureAuthorPayload({ failureCause })).toMatchObject({ failureCause: {
+    phase: failureCause.phase, errorClass: 'Error', errorCode: null, nativeErrorCode: '10000', httpStatus: 403,
+  } });
+});
 
 function currentIntentAuthorizationFacts(generation = '7') {
   return {
@@ -63,10 +131,12 @@ function createInvocation(params: Readonly<{
   inputParser?: TestProtocolParser;
   resultSchema?: object;
   resultParser?: TestProtocolParser;
+  declaration?: Pick<PluginActionContributionV2, 'readOnly'>;
 }> = {}) {
   return createPluginActionInvocation({
     pluginId: 'acme.action',
     localId: 'commit',
+    declaration: params.declaration ?? {},
     occurrenceSignal: params.occurrenceSignal ?? new AbortController().signal,
     isCurrent: params.isCurrent ?? (() => true),
     ...(params.inputSchema === undefined ? {} : { inputSchema: params.inputSchema }),
@@ -77,6 +147,63 @@ function createInvocation(params: Readonly<{
 }
 
 describe('createPluginActionInvocation', () => {
+  it.each([undefined, false, { op: 'eq', path: 'mode', value: 'read' }] as const)(
+    'retains a started mutation outcome after cancellation (readOnly=%j)', async (readOnly) => {
+      const caller = new AbortController();
+      let resolveHandler!: (value: { nativeId: string }) => void;
+      let handlerSignal!: AbortSignal;
+      const pending = createInvocation({ declaration: { readOnly } }).invoke({ mode: 'write' }, {
+        signal: caller.signal,
+        handler: ({ signal }) => {
+          handlerSignal = signal;
+          return new Promise<{ nativeId: string }>((resolve) => { resolveHandler = resolve; });
+        },
+      });
+      caller.abort();
+      expect(handlerSignal.aborted).toBe(true);
+      resolveHandler({ nativeId: 'native-1' });
+      await expect(pending).resolves.toEqual({ status: 'executed', value: { nativeId: 'native-1' } });
+    },
+  );
+
+  it('retains a started mutation native failure after cancellation', async () => {
+    const caller = new AbortController();
+    let rejectHandler!: (error: Error) => void;
+    const pending = createInvocation({ declaration: {} }).invoke(null, {
+      signal: caller.signal,
+      handler: () => new Promise<never>((_resolve, reject) => { rejectHandler = reject; }),
+    });
+    caller.abort();
+    const data = { name: 'PluginError', code: 'native_outcome_unknown', message: 'Native outcome is unknown', retryable: false };
+    rejectHandler(Object.assign(new Error(data.message), data, { data }));
+    await expect(pending).resolves.toEqual({ status: 'failed', code: data.code, message: data.message, retryable: false, data });
+  });
+
+  it('lets cancellation win for a matching input-sensitive read after input normalization', async () => {
+    const caller = new AbortController();
+    const prepared = createInvocation({
+      declaration: { readOnly: { op: 'eq', path: 'mode', value: 'read' } },
+      inputParser: () => ({ success: true, data: { mode: 'read' } }),
+    }).prepare({ mode: 'write' });
+    if (prepared.kind !== 'ready') throw new Error('Expected normalized read input');
+    expect(prepared.isReadOnly).toBe(true);
+    const pending = prepared.invoke({
+      signal: caller.signal,
+      handler: () => new Promise<never>(() => {}),
+    });
+    caller.abort();
+    await expect(pending).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_aborted' });
+  });
+
+  it('cancels an open observation independently of its Action mutation declaration', async () => {
+    const caller = new AbortController();
+    const prepared = createInvocation({ declaration: {} }).prepare(null);
+    if (prepared.kind !== 'ready') throw new Error('Expected admitted observation input');
+    const pending = prepared.observe({ signal: caller.signal, handler: () => new Promise<never>(() => {}) });
+    caller.abort();
+    await expect(pending).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_aborted' });
+  });
+
   it('retains content-free field repair facts for general JSON Schema input refusals', async () => {
     const invocation = createInvocation({ inputSchema: {
       type: 'object', definitions: { scope: { type: 'string', enum: ['diff', 'all'] } },
@@ -84,9 +211,10 @@ describe('createPluginActionInvocation', () => {
     } });
     const handler = vi.fn(() => null);
     for (const testCase of [
-      { input: { scope: 42 }, issue: { code: 'type', path: ['scope'], expected: 'string' } },
-      { input: { scope: 'private-rejected-value' }, issue: { code: 'enum', path: ['scope'], acceptedValues: ['diff', 'all'] } },
-      { input: { 'private-unknown-key': 'private-rejected-value' }, issue: { code: 'required', path: ['scope'], expected: 'nonoptional' } },
+      { input: { scope: 42 }, issue: { code: 'type', path: ['scope'], expected: 'string', message: expect.stringContaining('string') } },
+      { input: { scope: 'private-rejected-value' }, issue: { code: 'enum', path: ['scope'], acceptedValues: ['diff', 'all'], message: expect.stringContaining('diff') } },
+      { input: { 'private-unknown-key': 'private-rejected-value' }, issue: { code: 'required', path: ['scope'], expected: 'nonoptional', message: expect.stringMatching(/required/i) } },
+      { input: { scope: 'diff', 'private-unknown-key': 'private-rejected-value' }, issue: { code: 'additionalProperties', path: [], message: expect.stringMatching(/unrecognized/i) } },
     ]) {
       const result = await invocation.invoke(testCase.input, { handler });
       expect(result).toMatchObject({ status: 'invalid', code: 'plugin_action_input_schema_invalid',
@@ -103,6 +231,50 @@ describe('createPluginActionInvocation', () => {
     expect(await nested.invoke({ items: [{ 'a/b~c': 42 }] }, { handler })).toMatchObject({
       status: 'invalid', issues: [{ code: 'type', path: ['items', 0, 'a/b~c'], expected: 'string' }],
     });
+  });
+
+  it('reports the declared repair values for a nested optional Action operand', () => {
+    const invocation = createInvocation({ inputSchema: {
+      type: 'object', additionalProperties: false, properties: {
+        mode: { enum: ['unrelated'] },
+        version: { const: 99 },
+        recovery: {
+          type: 'object', additionalProperties: false, required: ['mode', 'version'], properties: {
+            mode: { enum: ['resume', 'restart'] },
+            version: { const: 1 },
+          },
+        },
+      },
+    } });
+    const result = invocation.prepare({ recovery: { mode: 'private-rejected-value', version: 2 } });
+    expect(result).toMatchObject({
+      kind: 'settled', result: {
+        status: 'invalid', code: 'plugin_action_input_schema_invalid', issues: [
+          { code: 'enum', path: ['recovery', 'mode'], acceptedValues: ['resume', 'restart'] },
+          { code: 'const', path: ['recovery', 'version'], acceptedValues: [1] },
+        ],
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('private-rejected-value');
+    expect(invocation.prepare({ recovery: { mode: 'restart', version: 1 } }).kind).toBe('ready');
+  });
+
+  it('returns the authored name constraint as a typed field issue before dispatch', () => {
+    const message = 'Use up to 63 letters, digits or dashes.';
+    const invocation = createInvocation({ inputSchema: {
+      type: 'object', additionalProperties: false, required: ['resourceName'],
+      properties: { resourceName: { type: 'string' } },
+      allOf: [{ anyOf: [
+        { properties: { resourceName: { type: 'string', pattern: '^[a-z-]+$', maxLength: 63, description: message } } },
+      ] }],
+    } });
+    expect(invocation.prepare({ resourceName: 'field-guide' }).kind).toBe('ready');
+    const result = invocation.prepare({ resourceName: 'Field Guide!' });
+    expect(result).toMatchObject({ kind: 'settled', result: {
+      status: 'invalid', code: 'plugin_action_input_schema_invalid', message,
+      issues: expect.arrayContaining([{ code: 'pattern', path: ['resourceName'], message }]),
+    } });
+    expect(JSON.stringify(result)).not.toContain('Field Guide!');
   });
 
   it('uses null as the canonical handler input only when an input-less Action omits input', async () => {
@@ -137,30 +309,54 @@ describe('createPluginActionInvocation', () => {
     }));
   });
 
-  it('projects only an unproved unavailable cancellation or retirement to outcome unknown', () => {
-    expect(projectPluginActionUnavailableOutcomeCode(
-      'plugin_action_aborted',
-      undefined,
-    )).toBe(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE);
-    expect(projectPluginActionUnavailableOutcomeCode(
-      'plugin_action_generation_retired',
-      undefined,
-    )).toBe(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE);
-    expect(projectPluginActionUnavailableOutcomeCode(
-      'plugin_action_aborted',
-      'notStarted',
-    )).toBe('plugin_action_aborted');
-    expect(projectPluginActionUnavailableOutcomeCode(
-      'plugin_action_generation_retired',
-      'notStarted',
-    )).toBe('plugin_action_generation_retired');
-    expect(projectPluginActionUnavailableOutcomeCode(
-      'plugin_action_current_intent_rejected',
-      undefined,
-    )).toBe('plugin_action_current_intent_rejected');
+  it.each([
+    { scopes: ['global', 'session', 'message'], sessionId: undefined, status: 'admitted' },
+    { scopes: ['session'], sessionId: undefined, status: 'unavailable' },
+    { scopes: ['session'], sessionId: 'selected-session', status: 'admitted' },
+  ] as const)('admits a global Action without Session context while preserving Session-only refusal: $scopes / $sessionId', async ({ scopes, sessionId, status }) => {
+    const resolution = currentIntentResolution();
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => ({ ...resolution, policy: { ...resolution.policy, scopes,
+        dangerLevel: 'safe' as const, confirmation: undefined } }),
+      requestCurrentIntent: async () => { throw new Error('Safe Action must not request confirmation'); },
+    });
+    const result = await gate.admit({ input: {}, surface: 'ui', invocationSurface: 'ui', sessionId });
+    expect(result).toMatchObject(status === 'admitted' ? { status } : { status, code: 'plugin_action_session_required' });
   });
 
-  it('prompts once for a non-safe client Action and admits only its freshly resolved policy', async () => {
+  it.each(['resolve', 'requestCurrentIntent', 'resolvedFailure'] as const)('retains typed provider causes at the present-user gate: %s', async phase => {
+    const data = { name: 'PluginError' as const, code: 'provider_request_rejected',
+      details: { nativeCause: { code: 'forbidden', httpStatusClass: '4xx' } } };
+    // Protocol models the SDK-published error contract without importing the SDK.
+    const error = Object.assign(new Error(data.code), { name: 'PluginError', code: data.code, retryable: false, data });
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => {
+        if (phase === 'resolve') throw error;
+        if (phase === 'resolvedFailure') return { status: 'failed' as const, code: data.code, message: data.code, retryable: false, data };
+        return currentIntentResolution();
+      },
+      requestCurrentIntent: async () => { throw error; },
+    });
+    await expect(gate.admit({ input: {}, surface: 'ui', invocationSurface: 'ui' }))
+      .resolves.toMatchObject({ status: 'failed', code: data.code, retryable: false, data });
+  });
+
+  it.each(['selection', 'currentness'] as const)('reports an unavailable Action %s check with its safe cause', async phase => {
+    const error = new TypeError('private Action selection detail');
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => {
+        if (phase === 'selection') throw error;
+        return { ...currentIntentResolution(), isCurrent: () => { throw error; } };
+      },
+    });
+    const result = await gate.admit({ input: {}, surface: 'ui', invocationSurface: 'ui' });
+    expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_action_selection_unavailable',
+      data: { details: { failureCause: { phase: `action.${phase}`, errorClass: 'TypeError' } } },
+    });
+    expect(JSON.stringify(result)).not.toContain(error.message);
+  });
+
+  it('resolves admission once and prompts once for a non-safe client Action', async () => {
     const present = vi.fn(async ({ fingerprint }: Readonly<{ fingerprint: string }>) => ({
       status: 'approved' as const,
       fingerprint,
@@ -178,13 +374,106 @@ describe('createPluginActionInvocation', () => {
     });
 
     expect(present).toHaveBeenCalledOnce();
-    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenCalledOnce();
     expect(present).toHaveBeenCalledWith(expect.objectContaining({
+      input: { title: 'ship it' },
       surface: 'ui',
       invocationSurface: 'ui',
       fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     }));
   });
+
+  it.each([true, false])('retains an admitted exact child without re-deciding policy (available=%s)', async available => {
+    const present = vi.fn(async ({ fingerprint }: Readonly<{ fingerprint: string }>) => ({
+      status: 'approved' as const, fingerprint,
+    }));
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => {
+        const resolved = currentIntentResolution();
+        return { ...resolved, policy: { ...resolved.policy,
+          ...(!available ? { availability: { status: 'unavailable' as const, code: 'plugin_account_execution_unavailable' } } : {}),
+        } };
+      },
+      requestCurrentIntent: present,
+    });
+    const action = { pluginId: 'acme.action', localId: 'commit' };
+    const input = { title: 'ship it' };
+    const port = createHostReviewedChildPortV1({
+      actionId: 'machines.managed.power.set', input: { homeId: 'home', managedId: 'managed' },
+      context: { surface: 'ui', interactivePresentation: 'unavailable' },
+      plan: { children: [{ action, role: 'power', input }] },
+      policies: [{ action, role: 'power', surface: 'ui' }],
+      reviewAdmitted: true,
+      execute: async (_envelope, context) => ({ ok: true, result: await gate.admit({
+        input, surface: 'ui', invocationSurface: 'ui', reviewedChildContext: context,
+      }) }),
+    });
+    await expect(port.invoke({ action, role: 'power', input })).resolves.toMatchObject({
+      ok: true, result: { status: 'admitted' },
+    });
+    expect(present).not.toHaveBeenCalled();
+  });
+
+  it.each(['approved', 'rejected'] as const)('runs the required current-intent round for an exact reviewed child: %s', async decision => {
+    const action = { pluginId: 'acme.action', localId: 'commit' };
+    const input = { title: 'ship it' };
+    const reviewed = createHostReviewedChildPortV1({ actionId: 'action.invoke', input: { action, input },
+      context: {}, reviewAdmitted: true });
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => currentIntentResolution(),
+      requestCurrentIntent: async ({ fingerprint }) => decision === 'approved'
+        ? { status: 'approved', fingerprint, artifactId: 'automatic-checks' }
+        : { status: 'rejected', code: 'plugin_action_current_intent_rejected' },
+    });
+    const result = await gate.admit({ input, surface: 'ui', invocationSurface: 'ui',
+      requireCurrentIntent: true, reviewedChildContext: { hostReviewedChild: reviewed } });
+    expect(result).toMatchObject(decision === 'approved'
+      ? { status: 'admitted', artifactId: 'automatic-checks', reviewedChild: true }
+      : { status: 'unavailable', code: 'plugin_action_current_intent_rejected' });
+  });
+
+  it('refuses consent for a different admitted Environment scope with identical operands', async () => {
+    const args = { input: { title: 'ship it' }, surface: 'cli', invocationSurface: 'cli', requireCurrentIntent: true } as const;
+    const resolve = (environmentId: string) => {
+      const resolved = currentIntentResolution();
+      return { ...resolved, policy: { ...resolved.policy, surfaces: ['cli'],
+        environmentApprovalScope: { kind: 'environment' as const, environmentId },
+      } };
+    };
+    let fingerprint = '';
+    const original = createPluginActionPresentUserGate({ resolve: () => resolve('environment-a'),
+      requestCurrentIntent: async request => {
+        fingerprint = request.fingerprint;
+        return { status: 'deferred', artifactId: 'approval' };
+      } });
+    await expect(original.admit(args)).resolves.toMatchObject({ status: 'deferred' });
+    const replay = createPluginActionPresentUserGate({ resolve: () => resolve('environment-b'),
+      requestCurrentIntent: async () => ({ status: 'approved', fingerprint, artifactId: 'approval' }) });
+    await expect(replay.admit(args)).resolves.toMatchObject({
+      status: 'unavailable', code: 'plugin_action_current_intent_mismatch',
+    });
+  });
+
+  it.each(['exact', 'changed input', 'changed Action', 'serialized port'] as const)(
+    'accepts only the existing private admitted Account operand: %s', async variant => {
+      const input = { title: 'ship it' };
+      const action = { pluginId: 'acme.action', localId: 'commit' };
+      const port = createHostReviewedChildPortV1({ actionId: 'action.invoke', input: { action, input },
+        context: {}, reviewAdmitted: true });
+      const present = vi.fn(async () => ({ status: 'unavailable' as const, code: 'plugin_action_current_intent_unavailable' }));
+      const gate = createPluginActionPresentUserGate({
+        resolve: () => {
+          const resolved = currentIntentResolution();
+          return variant === 'changed Action' ? { ...resolved, policy: { ...resolved.policy, qualifiedId: 'acme.action/actions/other' } } : resolved;
+        }, requestCurrentIntent: present,
+      });
+      const result = await gate.admit({ input: variant === 'changed input' ? { title: 'other' } : input,
+        surface: 'ui', invocationSurface: 'ui', reviewedChildContext: {
+          hostReviewedChild: variant === 'serialized port' ? { parent: port.parent, invoke: port.invoke } : port,
+        } });
+      expect(result.status).toBe(variant === 'exact' ? 'admitted' : 'unavailable');
+      expect(present).toHaveBeenCalledTimes(variant === 'exact' ? 0 : 1);
+    });
 
   it('admits a waived dangerous agent Action without current intent while retaining its danger metadata', async () => {
     const action = { committed: true };
@@ -332,7 +621,7 @@ describe('createPluginActionInvocation', () => {
     expect(present).toHaveBeenCalledOnce();
   });
 
-  it('does not admit a rejected or retired present-user Action', async () => {
+  it('refuses declined consent and retains admitted work after approval', async () => {
     const rejected = createPluginActionPresentUserGate({
       resolve: () => currentIntentResolution(),
       requestCurrentIntent: async () => ({
@@ -369,10 +658,58 @@ describe('createPluginActionInvocation', () => {
       input: null,
       surface: 'ui',
       invocationSurface: 'ui',
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      code: 'plugin_action_generation_retired',
+    })).resolves.toMatchObject({ status: 'admitted', action: { occurrenceId: 'acme-action-occurrence-7' } });
+  });
+
+  it.each(['returned fingerprint', 'changed policy'] as const)('identifies a current-intent mismatch without exposing values: %s', async phase => {
+    let approved = false;
+    const gate = createPluginActionPresentUserGate({
+      resolve: () => {
+        const resolution = currentIntentResolution();
+        return phase === 'changed policy' && approved
+          ? { ...resolution, policy: { ...resolution.policy, fingerprintContext: { accountId: 'private-other-account' } } }
+          : resolution;
+      },
+      requestCurrentIntent: async ({ fingerprint }) => {
+        approved = true;
+        return { status: 'approved', fingerprint: phase === 'returned fingerprint' ? 'private-other-fingerprint' : fingerprint };
+      },
     });
+    const result = await gate.admit({ input: { confidential: 'private-input' }, surface: 'ui', invocationSurface: 'ui' });
+    expect(result).toEqual(phase === 'changed policy' ? { status: 'admitted', action: { occurrenceId: 'acme-action-occurrence-7' } }
+      : { status: 'unavailable', code: 'plugin_action_current_intent_mismatch',
+        message: 'plugin_action_current_intent_mismatch', data: { details: { currentIntentMismatch: { field: 'fingerprint_source' } } } });
+  });
+
+  it('refuses operands mutated while the person approves the original input', async () => {
+    const input = { title: 'approved' };
+    const gate = createPluginActionPresentUserGate({ resolve: () => currentIntentResolution(),
+      requestCurrentIntent: async ({ fingerprint }) => {
+        input.title = 'retargeted';
+        return { status: 'approved', fingerprint };
+      } });
+    await expect(gate.admit({ input, surface: 'ui', invocationSurface: 'ui' }))
+      .resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_mismatch' });
+  });
+
+  it.each(['matching', 'other failure', 'bare marker'] as const)('reads the dispatch proof only from its matching public failure envelope: %s', kind => {
+    const data = kind === 'bare marker' ? { actionHandlerInvocation: 'notStarted' }
+      : { name: 'PluginError', code: kind === 'matching' ? 'source_refused' : 'other_failure',
+        message: 'Source refused', actionHandlerInvocation: 'notStarted' };
+    expect(readPluginActionFailureHandlerInvocation({ code: 'source_refused', message: 'Source refused', data }))
+      .toBe(kind === 'matching' ? 'notStarted' : undefined);
+  });
+
+  it('retains an admission mismatch detail before the handler can start', async () => {
+    const invocation = createInvocation();
+    const data = { details: { currentIntentMismatch: { field: 'fingerprint_source' } } };
+    const prepared = invocation.prepare({});
+    if (prepared.kind !== 'ready') throw new Error('Expected valid prepared input');
+    const result = await prepared.invoke({ preDispatch: () => ({ status: 'unavailable',
+      code: 'plugin_action_current_intent_mismatch', message: 'plugin_action_current_intent_mismatch', data }),
+      handler: () => { throw new Error('Refused admission must not start the handler'); } });
+    expect(result).toEqual({ status: 'unavailable', code: 'plugin_action_current_intent_mismatch',
+      message: 'plugin_action_current_intent_mismatch', actionHandlerInvocation: 'notStarted', data });
   });
 
   it('rejects SDK byte ceilings and unsafe integers before Action dispatch', async () => {
@@ -564,40 +901,96 @@ describe('createPluginActionInvocation', () => {
     }));
   });
 
-  it('prepares schema validation on first invoke, once, rather than when the Action is registered', async () => {
+  it('prepares only consumed schema documents once, keeping result schemas out of input refusal and observation', async () => {
     // A registry builds one invocation per registered Action; compiling and
     // rehydrating every schema up front blocked the daemon for minutes.
-    let schemaReads = 0;
-    const observed = <T extends object>(schema: T): T => new Proxy(schema, {
+    const schemaReads = { input: 0, result: 0 };
+    const observed = <T extends object>(kind: keyof typeof schemaReads, schema: T): T => new Proxy(schema, {
       get(target, key, receiver) {
-        schemaReads += 1;
+        schemaReads[kind] += 1;
         return Reflect.get(target, key, receiver);
       },
       ownKeys(target) {
-        schemaReads += 1;
+        schemaReads[kind] += 1;
         return Reflect.ownKeys(target);
       },
     });
-    const inputSchema = observed(defineProtocolObject({
+    const inputSchema = observed('input', defineProtocolObject({
       title: defineProtocolString({ minLength: 1 }),
     }, { policy: 'additive-open/drop' }).jsonSchema);
-    const resultSchema = observed(defineProtocolObject({
+    const resultSchema = observed('result', defineProtocolObject({
       accepted: defineProtocolLiteral(true),
     }, { policy: 'additive-open/drop' }).jsonSchema);
     const handler = vi.fn(() => ({ accepted: true }));
 
     const invocation = createInvocation({ inputSchema, resultSchema });
-    expect(schemaReads).toBe(0);
+    expect(schemaReads).toEqual({ input: 0, result: 0 });
 
     await expect(invocation.invoke({ title: '' }, { handler }))
       .resolves.toMatchObject({ status: 'invalid', code: 'plugin_action_input_schema_invalid' });
     expect(handler).not.toHaveBeenCalled();
-    const readsAfterFirstInvoke = schemaReads;
-    expect(readsAfterFirstInvoke).toBeGreaterThan(0);
+    expect(schemaReads.input).toBeGreaterThan(0);
+    expect(schemaReads.result).toBe(0);
+    const inputReads = schemaReads.input;
+    const prepared = invocation.prepare({ title: 'Release' });
+    if (prepared.kind !== 'ready') throw new Error('Expected admitted Action input');
+    await expect(prepared.observe({ handler: () => undefined })).resolves.toEqual({ status: 'executed', value: null });
+    expect(schemaReads).toEqual({ input: inputReads, result: 0 });
 
     await expect(invocation.invoke({ title: 'Release' }, { handler }))
       .resolves.toEqual({ status: 'executed', value: { accepted: true } });
-    expect(schemaReads).toBe(readsAfterFirstInvoke);
+    expect(schemaReads.input).toBe(inputReads);
+    expect(schemaReads.result).toBeGreaterThan(0);
+    const resultReads = schemaReads.result;
+    await expect(invocation.invoke({ title: 'Release' }, { handler: () => ({ accepted: false }) }))
+      .resolves.toMatchObject({ status: 'invalid', code: 'plugin_action_result_schema_invalid' });
+    expect(schemaReads).toEqual({ input: inputReads, result: resultReads });
+  });
+
+  it('admits a deep-frozen declaration schema once across per-dispatch invocations, while mutable schemas stay observed', () => {
+    // The UI builds one invocation per dispatch from an admitted, deep-frozen
+    // manifest declaration (wire JSON, not a constructed protocol schema).
+    const deepFreeze = <T>(value: T): T => {
+      if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) deepFreeze(child);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const declared = () => JSON.parse(JSON.stringify(defineProtocolObject({
+      title: defineProtocolString({ minLength: 1 }),
+      count: defineProtocolObject({ value: defineProtocolString() }, { policy: 'closed' }),
+    }, { policy: 'closed' }).jsonSchema)) as Record<string, unknown>;
+    let reads = 0;
+    const observed = <T extends object>(schema: T): T => new Proxy(schema, {
+      get(target, key, receiver) { reads += 1; return Reflect.get(target, key, receiver); },
+      ownKeys(target) { reads += 1; return Reflect.ownKeys(target); },
+    });
+    const dispatch = (inputSchema: object, input: unknown) => createInvocation({ inputSchema }).prepare(input).kind;
+
+    // Workload: 1 cold dispatch, then 10 dispatches of the same admitted declaration.
+    const frozen = observed(deepFreeze(declared()));
+    expect(dispatch(frozen, { title: 'Release', count: { value: '1' } })).toBe('ready');
+    reads = 0;
+    for (let index = 0; index < 10; index += 1) {
+      expect(dispatch(frozen, { title: 'Release', count: { value: '1' } })).toBe('ready');
+      expect(dispatch(frozen, { title: '' , count: { value: '1' } })).toBe('settled');
+    }
+    expect(reads).toBe(0);
+
+    // A mutable declaration (or one frozen only at its root) is still read on
+    // every dispatch, and an edit replaces the admitted schema.
+    for (const mutable of [declared(), Object.freeze(declared())]) {
+      const schema = observed(mutable);
+      expect(dispatch(schema, { title: 'Release', count: { value: '1' } })).toBe('ready');
+      reads = 0;
+      expect(dispatch(schema, { title: 'Release', count: { value: '1' } })).toBe('ready');
+      expect(reads).toBeGreaterThan(0);
+    }
+    const edited = declared();
+    expect(dispatch(edited, { title: 'Release', count: { value: '1' } })).toBe('ready');
+    (edited.properties as Record<string, Record<string, unknown>>).title!.minLength = 10;
+    expect(dispatch(edited, { title: 'Release', count: { value: '1' } })).toBe('settled');
   });
 
   it('runs host pre-dispatch only after input-schema admission and preserves its unavailable result', async () => {
@@ -641,13 +1034,28 @@ describe('createPluginActionInvocation', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('preserves canonical host pre-dispatch failures without accepting unknown errors (typed=%s)', async (typed) => {
+    const failureCause = { phase: 'deployment.target.admission.link.provider_identity', errorClass: 'Error', errorCode: null, httpStatus: null };
+    const error = typed ? Object.assign(new Error('deployment_access_denied'), {
+      name: 'PluginError', code: 'deployment_access_denied', retryable: false,
+      data: { name: 'PluginError', code: 'deployment_access_denied', failureCause },
+    }) : Object.assign(new Error('private admission detail'), { code: 'deployment_access_denied', data: { failureCause } });
+    const handler = vi.fn(() => ({ committed: true }));
+    const result = await createInvocation().invoke(null, { preDispatch: () => { throw error; }, handler });
+    expect(result).toMatchObject(typed ? {
+      status: 'failed', code: 'deployment_access_denied', data: { failureCause }, actionHandlerInvocation: 'notStarted',
+    } : { status: 'unavailable', code: 'plugin_action_pre_dispatch_unavailable', actionHandlerInvocation: 'notStarted',
+      data: { failureCause: { phase: 'action.pre_dispatch', errorClass: 'Error' } } });
+    expect(handler).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain('private admission detail');
+  });
+
   it('does not enter the handler when caller cancellation wins during host pre-dispatch', async () => {
     const caller = new AbortController();
     const preDispatch = vi.fn(() => new Promise<never>(() => {}));
     const handler = vi.fn(() => ({ committed: true }));
     const pending = createInvocation().invoke(null, {
       signal: caller.signal,
-      retainHandlerResultAfterCancellation: () => true,
       preDispatch,
       handler,
     });
@@ -664,13 +1072,38 @@ describe('createPluginActionInvocation', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it('retains the validated outcome of an issued host-managed allocation after cancellation', async () => {
+  it.each(['dom', 'node', 'reason'] as const)('projects a native %s abort from a started mutation as typed cancellation', async kind => {
+    const caller = new AbortController();
+    const pending = createInvocation().invoke(null, {
+      signal: caller.signal,
+      handler: async ({ signal }) => {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        if (kind !== 'node') signal.throwIfAborted();
+        throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
+      },
+    });
+    caller.abort(kind === 'reason' ? new Error('caller stopped') : undefined);
+    await expect(pending).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_aborted' });
+  });
+
+  it('preserves a native provider failure received after caller cancellation', async () => {
+    const caller = new AbortController();
+    let rejectHandler!: (error: Error) => void;
+    const pending = createInvocation().invoke(null, { signal: caller.signal,
+      handler: () => new Promise<never>((_resolve, reject) => { rejectHandler = reject; }),
+    });
+    caller.abort();
+    rejectHandler(new TypeError('Provider rejected the request'));
+    await expect(pending).resolves.toMatchObject({ status: 'failed', code: 'plugin_action_execution_failed',
+      data: { failureCause: { errorClass: 'TypeError' } } });
+  });
+
+  it('retains the validated outcome of a started mutation after cancellation', async () => {
     const caller = new AbortController();
     let resolveHandler!: (value: { nativeId: string }) => void;
     const resultSchema = defineProtocolObject({ nativeId: defineProtocolString() }, { policy: 'closed' });
-    const pending = createInvocation({ resultSchema: resultSchema.jsonSchema }).invoke(null, {
+    const pending = createInvocation({ declaration: {}, resultSchema: resultSchema.jsonSchema }).invoke(null, {
       signal: caller.signal,
-      retainHandlerResultAfterCancellation: () => true,
       handler: ({ signal }) => new Promise<{ nativeId: string }>((resolve) => {
         resolveHandler = resolve;
         expect(signal.aborted).toBe(false);
@@ -679,8 +1112,7 @@ describe('createPluginActionInvocation', () => {
     caller.abort(new Error('creation was canceled after native submission'));
     resolveHandler({ nativeId: 'paid-native-1' });
     await expect(pending).resolves.toEqual({ status: 'executed', value: { nativeId: 'paid-native-1' } });
-    await expect(createInvocation({ resultSchema: resultSchema.jsonSchema }).invoke(null, {
-      retainHandlerResultAfterCancellation: () => true,
+    await expect(createInvocation({ declaration: {}, resultSchema: resultSchema.jsonSchema }).invoke(null, {
       handler: () => ({ unrelated: true }),
     })).resolves.toMatchObject({ status: 'invalid' });
   });
@@ -804,7 +1236,7 @@ describe('createPluginActionInvocation', () => {
     const handler = vi.fn(() => new Promise<{ committed: true }>((resolve) => {
       resolveHandler = resolve;
     }));
-    const pending = createInvocation().invoke(null, { signal: caller.signal, handler });
+    const pending = createInvocation({ declaration: { readOnly: true } }).invoke(null, { signal: caller.signal, handler });
     expect(handler).toHaveBeenCalledOnce();
 
     caller.abort(new Error('caller stopped'));
@@ -823,7 +1255,7 @@ describe('createPluginActionInvocation', () => {
       caller.abort(new Error('caller stopped during handler entry'));
       return Promise.resolve({ committed: true });
     });
-    const pending = createInvocation().invoke(null, { signal: caller.signal, handler });
+    const pending = createInvocation({ declaration: { readOnly: true } }).invoke(null, { signal: caller.signal, handler });
 
     await expect(pending).resolves.toMatchObject({
       status: 'unavailable',
@@ -837,7 +1269,7 @@ describe('createPluginActionInvocation', () => {
     const handler = vi.fn(() => new Promise<never>((_resolve, reject) => {
       rejectHandler = reject;
     }));
-    const pending = createInvocation().invoke(null, { signal: caller.signal, handler });
+    const pending = createInvocation({ declaration: { readOnly: true } }).invoke(null, { signal: caller.signal, handler });
     expect(handler).toHaveBeenCalledOnce();
 
     caller.abort(new Error('caller stopped'));
@@ -855,7 +1287,7 @@ describe('createPluginActionInvocation', () => {
     const caller = new AbortController();
     const generation = new AbortController();
     const handler = vi.fn(() => new Promise<never>(() => {}));
-    const pending = createInvocation({ occurrenceSignal: generation.signal }).invoke(null, {
+    const pending = createInvocation({ declaration: { readOnly: true }, occurrenceSignal: generation.signal }).invoke(null, {
       signal: caller.signal,
       handler,
     });
@@ -874,7 +1306,7 @@ describe('createPluginActionInvocation', () => {
     const caller = new AbortController();
     const generation = new AbortController();
     const handler = vi.fn(() => new Promise<never>(() => {}));
-    const pending = createInvocation({ occurrenceSignal: generation.signal }).invoke(null, {
+    const pending = createInvocation({ declaration: { readOnly: true }, occurrenceSignal: generation.signal }).invoke(null, {
       signal: caller.signal,
       handler,
     });
@@ -947,15 +1379,32 @@ describe('createPluginActionInvocation', () => {
       },
     });
 
-    // An ordinary Error has no contract behind it, so nothing but the host
-    // taxonomy and its message crosses.
+    // Ordinary exceptions retain only the content-free canonical cause, never
+    // arbitrary details or the nested Error payload.
     expect(genericResult).toEqual({
       status: 'failed',
       code: 'plugin_action_execution_failed',
-      message: 'upstream credential is secret',
+      message: 'Plugin operation failed',
+      data: { failureCause: { phase: 'action.handler', errorClass: 'Error', errorCode: null, httpStatus: null } },
     });
     expect(genericResult).not.toHaveProperty('cause');
-    expect(genericResult).not.toHaveProperty('data');
+    expect(JSON.stringify(genericResult)).not.toContain('"credential"');
+  });
+
+  it('keeps the typed code of a public Action failure thrown by a host service inside the handler', async () => {
+    // A daemon service refusal reaches plugin code as an Error carrying the public failure fields.
+    class HostRefusal extends Error {
+      readonly ok = false;
+      readonly errorCode = 'effect_in_progress';
+      readonly error = 'effect_in_progress';
+      constructor() { super('effect_in_progress'); this.name = 'HostRefusal'; }
+    }
+    expect(await createInvocation().invoke(null, { handler: () => { throw new HostRefusal(); } })).toEqual({
+      status: 'failed',
+      code: 'effect_in_progress',
+      message: 'effect_in_progress',
+      data: { failureCause: { phase: 'action.handler', errorClass: 'Error', errorCode: 'effect_in_progress', httpStatus: null } },
+    });
   });
 
   it('projects canonical PluginError code and multibyte message text through the stable public boundary', async () => {
@@ -1034,7 +1483,8 @@ describe('createPluginActionInvocation', () => {
     })).resolves.toEqual({
       status: 'failed',
       code: 'plugin_action_execution_failed',
-      message: 'provider credential is secret',
+      message: 'Plugin operation failed',
+      data: { failureCause: { phase: 'action.handler', errorClass: 'Error', errorCode: null, httpStatus: null } },
     });
   });
 });

@@ -27,11 +27,12 @@ function disabledPolicy(): RetentionPolicy {
         domains: {
             sessions: keepForever,
             sessionSidechainMessages: keepForever,
+            toolOutputs: keepForever,
             accountChanges: keepForever,
             usageEvents: keepForever,
+            providerAccountUsageHistory: { mode: 'keep_forever' },
             voiceSessionLeases: keepForever,
             userFeedItems: keepForever,
-            sessionShareAccessLogs: keepForever,
             publicShareAccessLogs: keepForever,
             terminalAuthRequests: keepForever,
             accountAuthRequests: keepForever,
@@ -41,6 +42,7 @@ function disabledPolicy(): RetentionPolicy {
             automationRuns: keepForever,
             automationRunEvents: keepForever,
             homeAdministrationEvents: keepForever,
+            reviews: keepForever,
         },
     };
 }

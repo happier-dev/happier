@@ -1,11 +1,15 @@
 import { reconcileClaudeNativeAccountConfig } from '../agent/auth/services/native/accountIdentity.js';
-import { normalizeClaudeOauthProfileEntitlement, type ClaudeOauthCredentialMetadata } from '@happier-dev/plugin-sdk/first-party/claude';
-import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
+import type { ClaudeCodeNativeCredentialPayload } from '../agent/auth/services/native/credentials.js';
+import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../agent/auth/services/native/provenance.js';
+import { normalizeClaudeOauthProfileEntitlement, type ClaudeOauthCredentialMetadata } from '@happier-dev/protocol/providers/claude/oauth-profile';
+import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
+  parseConnectedAccountTokenEndpointFailure,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   type ConnectedAccountMaterialization,
   type ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
+  type ConnectedAccountAuthenticationModeRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { resolveClaudeCodeUsageUserAgent } from '../agent/auth/services/quota/userAgent.js';
@@ -19,10 +23,47 @@ import {
   CLAUDE_CODE_SETUP_TOKEN_SCOPES,
   findMissingClaudeCodeCredentialScopes,
 } from '../agent/auth/services/native/scopes.js';
-import { readClaudeCodeNativeCredential } from '../agent/auth/services/native/readCredential.js';
+import type { readClaudeCodeNativeCredential } from '../agent/auth/services/native/readCredential.js';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './claudeSubscriptionProfile.js';
 
 type QuotaContext = Parameters<NonNullable<PluginConnectedAccountRuntime['quota']>>[0];
+
+function materializeClaudeNativeFiles(
+  fileIds: readonly string[],
+  profileId: string,
+  payload: ClaudeCodeNativeCredentialPayload,
+  options: Parameters<PluginConnectedAccountRuntime['materialize']>[2],
+  identity: Pick<Parameters<typeof reconcileClaudeNativeAccountConfig>[0],
+    'providerAccountId' | 'providerEmail' | 'providerOrganizationId'>,
+): Readonly<Record<string, Uint8Array>> {
+  const encoder = new TextEncoder();
+  const files: Record<string, Uint8Array> = {
+    [CLAUDE_CREDENTIAL_FILE_ID]: encoder.encode(JSON.stringify(payload)),
+  };
+  if (fileIds.includes('.claude.json')) {
+    let rootConfig: unknown = null;
+    const existingConfig = options?.existingFiles?.['.claude.json'];
+    if (existingConfig !== undefined) {
+      try {
+        rootConfig = JSON.parse(new TextDecoder().decode(existingConfig));
+      } catch {
+        throw new PluginError({ code: 'claude_subscription_native_config_invalid',
+          message: 'Claude native account configuration is invalid.' });
+      }
+    }
+    files['.claude.json'] = encoder.encode(JSON.stringify(reconcileClaudeNativeAccountConfig({ rootConfig, ...identity })));
+  }
+  if (fileIds.includes(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME)) {
+    const credentialRevision = options?.credentialRevision;
+    files[CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME] = encoder.encode(JSON.stringify(buildClaudeCodeNativeAuthProvenance({
+      record: { profileId },
+      payload,
+      ...(credentialRevision ? { credentialRevision } : {}),
+    })));
+  }
+  return files;
+}
+
 async function createRuntimeQuotaClient(context: QuotaContext, signal: AbortSignal) {
   let installedVersion: string | undefined;
   try {
@@ -88,6 +129,13 @@ const RATE_LIMIT_TIER_KEY = 'rateLimitTier';
 const ORGANIZATION_UUID_KEY = 'organizationUuid';
 const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
 
+function unavailableCredentials(kind: 'OAuth' | 'setup-token'): PluginError {
+  return new PluginError({
+    code: 'plugin_connected_account_claude_subscription_credentials_unavailable',
+    message: `Claude ${kind} credentials are unavailable`,
+  });
+}
+
 type ClaudeTokens = Readonly<{
   accessToken: string;
   refreshToken: string;
@@ -101,8 +149,19 @@ type CredentialStore = PluginConnectedAccountAuthenticationContext['attemptCrede
 type ConnectedAccountCredentialReader =
   Parameters<PluginConnectedAccountRuntime['status']>[0]['credentials'];
 
-function diagnostic(code: string, message: string) {
-  return { code, severity: 'error' as const, message };
+function diagnostic(code: string, message: string,
+  credentialRefreshFailureKind?: ReturnType<typeof parseConnectedAccountTokenEndpointFailure>['kind'],
+  httpStatus?: number,
+  providerErrorCode?: ReturnType<typeof parseConnectedAccountTokenEndpointFailure>['providerErrorCode']) {
+  return { code, severity: 'error' as const, message,
+    ...(credentialRefreshFailureKind === undefined && httpStatus === undefined ? {} : {
+      details: {
+        ...(credentialRefreshFailureKind === undefined ? {} : { credentialRefreshFailureKind }),
+        ...(httpStatus === undefined ? {} : { httpStatus }),
+        ...(providerErrorCode === undefined ? {} : { providerErrorCode }),
+      },
+    }),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -197,10 +256,12 @@ async function writeTokens(
   }
 }
 
-function connectedResult(tokens: Pick<ClaudeTokens, 'providerAccountId' | 'providerEmail' | 'scopes' | 'metadata'>) {
+function connectedResult(tokens: Pick<ClaudeTokens, 'providerAccountId' | 'providerEmail' | 'scopes' | 'metadata' | 'expiresAtMs'>) {
   const displayName = tokens.providerEmail || tokens.providerAccountId || 'Claude';
   return {
     status: 'connected' as const,
+    credentialKind: 'oauth' as const,
+    ...(tokens.expiresAtMs === null ? {} : { expiresAt: tokens.expiresAtMs }),
     providerIdentity: {
       accountId: tokens.providerAccountId || null,
       ...(tokens.providerEmail ? { email: tokens.providerEmail } : tokens.providerAccountId ? {} : { email: null }),
@@ -224,6 +285,7 @@ async function exchangeTokens(
 ): Promise<
   | Readonly<{ status: 'success'; tokens: ClaudeTokens }>
   | Readonly<{ status: 'rejected'; diagnostic: ReturnType<typeof diagnostic> }>
+  | Readonly<{ status: 'unavailable'; diagnostic: ReturnType<typeof diagnostic> }>
   | Readonly<{ status: 'outcomeUnknown'; diagnostic: ReturnType<typeof diagnostic> }>
 > {
   const signal = options?.signal ?? context.signal;
@@ -247,20 +309,28 @@ async function exchangeTokens(
     };
   }
   if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+    const failure = parseConnectedAccountTokenEndpointFailure(response);
     return {
       status: 'rejected',
       diagnostic: diagnostic(
         'claude_subscription_oauth_rejected',
         'Claude rejected the OAuth request.',
+        failure.kind,
+        response.status,
+        failure.providerErrorCode,
       ),
     };
   }
   if (response.status < 200 || response.status >= 300) {
+    const failure = parseConnectedAccountTokenEndpointFailure(response);
     return {
-      status: 'outcomeUnknown',
+      status: 'unavailable',
       diagnostic: diagnostic(
-        'claude_subscription_oauth_outcome_unknown',
-        'Claude did not return a conclusive OAuth result.',
+        'claude_subscription_oauth_unavailable',
+        `Claude's sign-in service returned HTTP ${response.status}. Try again.`,
+        failure.kind,
+        response.status,
+        failure.providerErrorCode,
       ),
     };
   }
@@ -271,7 +341,7 @@ async function exchangeTokens(
   const responseProviderAccountId = readString(account?.uuid);
   if (params.fallbackProviderAccountId && responseProviderAccountId
     && responseProviderAccountId !== params.fallbackProviderAccountId) {
-    return { status: 'outcomeUnknown', diagnostic: diagnostic('claude_subscription_oauth_identity_mismatch',
+    return { status: 'rejected', diagnostic: diagnostic('claude_subscription_oauth_identity_mismatch',
       'Claude returned a different account for the existing credential.') };
   }
   const providerAccountId = responseProviderAccountId || params.fallbackProviderAccountId || '';
@@ -279,10 +349,10 @@ async function exchangeTokens(
   const scopes = parseScopes(body?.scope);
   if (!accessToken || !refreshToken) {
     return {
-      status: 'outcomeUnknown',
+      status: 'unavailable',
       diagnostic: diagnostic(
         'claude_subscription_oauth_response_invalid',
-        'Claude returned an incomplete OAuth result.',
+        'Claude returned an incomplete sign-in response. Try signing in again.',
       ),
     };
   }
@@ -295,7 +365,7 @@ async function exchangeTokens(
         accessToken, expectedProviderAccountId: providerAccountId || null, now: Date.now(), signal,
       });
       if (profile.status === 'identityMismatch') return {
-        status: 'outcomeUnknown', diagnostic: diagnostic('claude_subscription_profile_identity_mismatch',
+        status: 'rejected', diagnostic: diagnostic('claude_subscription_profile_identity_mismatch',
           'Claude profile did not match the credential account.'),
       };
       if (profile.status === 'accepted') {
@@ -355,7 +425,7 @@ async function readHealth(
     === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId
   ) {
     return await readCredential(credentials, SETUP_TOKEN_KEY, options)
-      ? { status: 'connected', displayName: 'Claude setup token', scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES }
+      ? { status: 'connected', credentialKind: 'token', displayName: 'Claude setup token', scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES }
       : {
           status: 'unavailable',
           diagnostic: diagnostic(
@@ -389,6 +459,8 @@ async function readHealth(
   if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now()) {
     return {
       status: 'expired',
+      credentialKind: 'oauth',
+      expiresAt,
       displayName: providerEmail || 'Claude',
       scopes,
       diagnostic: diagnostic(
@@ -399,15 +471,17 @@ async function readHealth(
   }
   return {
     status: 'connected',
+    credentialKind: 'oauth',
     displayName: providerEmail || 'Claude',
     scopes,
+    ...(Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {}),
   };
 }
 
-const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
-  authentication: {
-    modes: {
-      [CLAUDE_NATIVE_IMPORT_MODE_ID]: {
+export function createClaudeSubscriptionConnectedAccountRuntime(
+  readNativeCredential?: typeof readClaudeCodeNativeCredential,
+): PluginConnectedAccountRuntime {
+  const nativeImportMode: Extract<ConnectedAccountAuthenticationModeRuntime, { kind: 'manual' }> | undefined = readNativeCredential ? {
         kind: 'manual',
         async complete(input, context, options) {
           const signal = options?.signal ?? context.signal;
@@ -417,7 +491,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
               'claude_subscription_native_source_unsupported', 'This Claude native login source is not supported.',
             ) };
           }
-          const native = await readClaudeCodeNativeCredential({ signal });
+          const native = await readNativeCredential({ signal });
           signal.throwIfAborted();
           if (!native) {
             return { status: 'unavailable', diagnostic: diagnostic(
@@ -444,7 +518,11 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
           await writeOptionalCredential(context.attemptCredentials, RATE_LIMIT_TIER_KEY, credential.rateLimitTier ?? '', operationOptions);
           return connectedResult(tokens);
         },
-      },
+      } : undefined;
+  const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
+  authentication: {
+    modes: {
+      ...(nativeImportMode ? { [CLAUDE_NATIVE_IMPORT_MODE_ID]: nativeImportMode } : {}),
       [CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId]: {
         kind: 'manual',
         async complete(input, context, options) {
@@ -461,6 +539,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
           await context.attemptCredentials.set(SETUP_TOKEN_KEY, setupToken, options);
           return {
             status: 'connected',
+            credentialKind: 'token',
             ...(context.attempt.kind === 'reconnect'
               ? { accountId: context.attempt.account.accountId }
               : {}),
@@ -544,10 +623,13 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
     }, context, options);
     if (exchanged.status === 'rejected') {
       return {
-        status: 'reconnectRequired',
+        status: exchanged.diagnostic.details?.credentialRefreshFailureKind === 'invalid_grant'
+          || exchanged.diagnostic.code === 'claude_subscription_oauth_identity_mismatch'
+          ? 'reconnectRequired' : 'outcomeUnknown',
         diagnostic: exchanged.diagnostic,
       };
     }
+    if (exchanged.status === 'unavailable') return { status: 'outcomeUnknown', diagnostic: exchanged.diagnostic };
     if (exchanged.status !== 'success') return exchanged;
     await writeTokens(context.stagedCredentials, exchanged.tokens, options);
     return connectedResult(exchanged.tokens);
@@ -561,17 +643,22 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
       const profile = await createRuntimeHttpClient(context).readProfileContext({
         accessToken, expectedProviderAccountId: expected || null, now: Date.now(), signal,
       });
+      if (profile.status === 'identityMismatch') return {
+        status: 'reconnectRequired', diagnostic: diagnostic('claude_subscription_profile_identity_mismatch',
+          'Claude profile did not match the credential account.'),
+      };
       if (profile.status === 'accepted' && profile.providerAccountId && profile.metadata.organizationUuid) {
         await writeMetadata(context.stagedCredentials, profile.metadata, options);
         await writeOptionalCredential(context.stagedCredentials, PROVIDER_ACCOUNT_ID_KEY, profile.providerAccountId, options);
         await writeOptionalCredential(context.stagedCredentials, PROVIDER_EMAIL_KEY, profile.providerEmail, options);
         return connectedResult({ providerAccountId: profile.providerAccountId, providerEmail: profile.providerEmail,
-          scopes: await readScopes(context.credentials, options), metadata: profile.metadata });
+          scopes: await readScopes(context.credentials, options), metadata: profile.metadata,
+          expiresAtMs: Number(await readCredential(context.credentials, EXPIRES_AT_MS_KEY, options)) || null });
       }
     } catch (error) {
       signal.throwIfAborted();
     }
-    return { status: 'outcomeUnknown', diagnostic: diagnostic('claude_subscription_profile_context_unavailable',
+    return { status: 'unavailable', diagnostic: diagnostic('claude_subscription_profile_context_unavailable',
       'Claude credential context could not be attested.') };
   },
   async revoke() {
@@ -594,7 +681,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
     const signal = options?.signal ?? context.signal;
     const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
     if (!accessToken) {
-      throw new Error('Claude OAuth credentials are unavailable');
+      throw unavailableCredentials('OAuth');
     }
     const payload = await (await createRuntimeQuotaClient(context, signal)).readUsage({ accessToken, now: Date.now(), signal });
     const limits = parseClaudeSubscriptionConnectedAccountQuotaLimits(payload);
@@ -610,7 +697,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
         return { observedAtMs, availableCount: 0, credits: [] };
       }
       const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
-      if (!accessToken) throw new Error('Claude OAuth credentials are unavailable');
+      if (!accessToken) throw unavailableCredentials('OAuth');
       const { inventory } = await (await createRuntimeQuotaClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
         signal: options?.signal ?? context.signal });
       if (!inventory) {
@@ -629,7 +716,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
         return { status: 'not_available' };
       }
       const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
-      if (!accessToken) throw new Error('Claude OAuth credentials are unavailable');
+    if (!accessToken) throw unavailableCredentials('OAuth');
       const scopes = await readScopes(context.credentials, options);
       if (!scopes.includes('user:inference') || !scopes.includes('user:sessions:claude_code')) return { status: 'not_available' };
       const status = await (await createRuntimeQuotaClient(context, options?.signal ?? context.signal)).consume({ ...request, accessToken, now: Date.now(),
@@ -646,9 +733,11 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
       === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId
     ) {
       if (request.kind === 'environment') {
-        const environmentKey =
-          CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey;
-        if (request.keys.length !== 1 || request.keys[0] !== environmentKey) {
+        const environmentKey = request.keys[0];
+        if (request.keys.length !== 1 || (
+          environmentKey !== CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey
+          && environmentKey !== CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth.accessTokenEnvironmentKey
+        )) {
           throw new PluginError({
             code: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1
               .unsupportedEnvironmentRequestErrorCode,
@@ -656,28 +745,33 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
           });
         }
         const setupToken = await readCredential(context.credentials, SETUP_TOKEN_KEY, options);
-        if (!setupToken) throw new Error('Claude setup-token credentials are unavailable');
+        if (!setupToken) throw unavailableCredentials('setup-token');
         return { kind: 'environment', env: { [environmentKey]: setupToken } };
       }
       if (request.kind !== 'files') {
         throw new Error('Claude setup-token accounts do not support HTTP-header materialization');
       }
       const setupToken = await readCredential(context.credentials, SETUP_TOKEN_KEY, options);
-      if (!setupToken) throw new Error('Claude setup-token credentials are unavailable');
-      const files: Record<string, Uint8Array> = {};
-      if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files };
-      files[CLAUDE_CREDENTIAL_FILE_ID] = new TextEncoder().encode(JSON.stringify({
-        claudeAiOauth: {
-          accessToken: setupToken,
-          scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES,
-        },
-      }));
-      return { kind: 'files', files };
+      if (!setupToken) throw unavailableCredentials('setup-token');
+      if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files: {} };
+      return {
+        kind: 'files',
+        files: materializeClaudeNativeFiles(request.fileIds, context.account.accountId, {
+          claudeAiOauth: { accessToken: setupToken, scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES },
+        }, options, { providerAccountId: null, providerEmail: null, providerOrganizationId: null }),
+      };
     }
     if (!usesClaudeOAuthCredentials(authenticationModeId)) {
       throw new Error('Claude connected-account authentication mode is unavailable');
     }
     if (request.kind === 'environment') {
+      const accessEnvironmentKey =
+        CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth.accessTokenEnvironmentKey;
+      if (request.keys.length === 1 && request.keys[0] === accessEnvironmentKey) {
+        const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
+        if (!accessToken) throw unavailableCredentials('OAuth');
+        return { kind: 'environment', env: { [accessEnvironmentKey]: accessToken } };
+      }
       const environmentKey =
         CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey;
       if (request.keys.length === 1 && request.keys[0] === environmentKey) {
@@ -701,22 +795,24 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
       ) {
         throw new Error('Claude OAuth connected accounts cannot materialize credentials for this HTTP-header request');
       }
-      const [accessToken, subscriptionType] = await Promise.all([
+      const [accessToken, subscriptionType, expiresAtValue] = await Promise.all([
         readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
         readCredential(context.credentials, SUBSCRIPTION_TYPE_KEY, options),
+        readCredential(context.credentials, EXPIRES_AT_MS_KEY, options),
       ]);
-      if (!accessToken) throw new Error('Claude OAuth credentials are unavailable');
+      if (!accessToken) throw unavailableCredentials('OAuth');
+      const expiresAt = Number(expiresAtValue);
       return {
         kind: 'httpHeaders',
         usageAccountScope: classifyUsageAccountScope(subscriptionType),
         headers: { authorization: `Bearer ${accessToken}` },
+        ...(Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {}),
       };
     }
     if (request.kind !== 'files') {
       throw new Error('Claude OAuth accounts do not support HTTP-header materialization');
     }
-    const files: Record<string, Uint8Array> = {};
-    if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files };
+    if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files: {} };
     // These fields belong to the same admitted credential revision. Each read
     // keeps the host's currentness checks; none depends on another field.
     const [accessToken, expiresAtValue, planMetadata, scopes, providerAccountId, providerEmail, organizationUuid] = await Promise.all([
@@ -728,7 +824,7 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
       readCredential(context.credentials, PROVIDER_EMAIL_KEY, options),
       readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
     ]);
-    if (!accessToken) throw new Error('Claude OAuth credentials are unavailable');
+    if (!accessToken) throw unavailableCredentials('OAuth');
     const expiresAt = Number(expiresAtValue);
     const payload = {
       claudeAiOauth: {
@@ -738,28 +834,16 @@ const claudeSubscriptionRuntimeDefinition: PluginConnectedAccountRuntime = {
         scopes,
       },
     };
-    files[CLAUDE_CREDENTIAL_FILE_ID] = new TextEncoder().encode(JSON.stringify(payload));
-    if (request.fileIds.includes('.claude.json')) {
-      let rootConfig: unknown = null;
-      const existingConfig = options?.existingFiles?.['.claude.json'];
-      if (existingConfig !== undefined) {
-        try {
-          rootConfig = JSON.parse(new TextDecoder().decode(existingConfig));
-        } catch {
-          throw new PluginError({ code: 'claude_subscription_native_config_invalid',
-            message: 'Claude native account configuration is invalid.' });
-        }
-      }
-      files['.claude.json'] = new TextEncoder().encode(JSON.stringify(reconcileClaudeNativeAccountConfig({
-        rootConfig,
-        providerAccountId: providerAccountId || null, providerEmail: providerEmail || null,
-        providerOrganizationId: organizationUuid || null,
-      })));
-    }
+    const files = materializeClaudeNativeFiles(request.fileIds, context.account.accountId, payload, options, {
+      providerAccountId: providerAccountId || null,
+      providerEmail: providerEmail || null,
+      providerOrganizationId: organizationUuid || null,
+    });
     return { kind: 'files', files, usageAccountScope: classifyUsageAccountScope(planMetadata.subscriptionType) };
   },
 };
 
-export const claudeSubscriptionConnectedAccountRuntime: PluginConnectedAccountRuntime = Object.freeze(
-  claudeSubscriptionRuntimeDefinition,
-);
+  return Object.freeze(claudeSubscriptionRuntimeDefinition);
+}
+
+export const claudeSubscriptionConnectedAccountRuntime = createClaudeSubscriptionConnectedAccountRuntime();

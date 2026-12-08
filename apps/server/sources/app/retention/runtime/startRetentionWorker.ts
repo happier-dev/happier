@@ -4,6 +4,9 @@ import { maybeCaptureSentryMonitorCheckIn } from '@/app/monitoring/sentryMonitor
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
+import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
+import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { materializeDailyAccountCosts, refreshPriorDayVoiceCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
 import { logRetentionSweepCompleted, logRetentionSweepFailed } from './retentionRunLogging';
@@ -19,6 +22,11 @@ import { retentionSweepLockTtlMs } from './retentionSweepLockTtl';
 export function startRetentionWorker(params: Readonly<{
     /** The Home-effective configuration for one sweep (startup passes the Home overlay over `process.env`). */
     readEnv: () => Promise<ServerConfigEnv>;
+    /**
+     * Storage space reclamation after each sweep's deletions (the light server's SQLite
+     * incremental vacuum). It rides this hourly pass instead of owning a timer.
+     */
+    reclaimStorage?: () => Promise<void>;
 }>): { stop: () => void } {
     const readEnv = params.readEnv;
     let stopped = false;
@@ -29,18 +37,29 @@ export function startRetentionWorker(params: Readonly<{
     const run = async (reason: 'startup' | 'interval') => {
         let lock: Awaited<ReturnType<typeof acquireRetentionSweepLock>> = null;
         try {
-            const policy = readRetentionPolicyFromEnv(await readEnv());
+            const env = await readEnv();
+            const policy = readRetentionPolicyFromEnv(env);
             intervalMs = policy.intervalMs;
-            if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
-
             lock = await acquireRetentionSweepLock({ ttlMs: retentionSweepLockTtlMs(policy) });
             if (!lock) return;
+            try {
+                const today = new Date();
+                await materializeDailyAccountCosts(env, today.toISOString().slice(0, 10));
+                await refreshPriorDayVoiceCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));
+            } catch (error) {
+                logRetentionSweepFailed({ reason, error });
+            }
             await maybeCaptureSentryMonitorCheckIn({
                 env: process.env,
                 monitorSlug: 'server.retentionWorker',
                 intervalMs: policy.intervalMs,
                 run: async () => {
-                    const result = await runRetentionSweep({ policy });
+                    // A committed erasure request has its own deletion authority.
+                    await finishPendingAccountErasures();
+                    // Vault expiry follows its paid lapse window independently of the Home's retention policy.
+                    await eraseExpiredBackupVaults(env);
+                    if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
+                    const result = await runRetentionSweep({ policy, env });
                     logRetentionSweepCompleted({
                         reason,
                         deleted: result.deleted,
@@ -48,6 +67,7 @@ export function startRetentionWorker(params: Readonly<{
                         details: result.details,
                         dryRun: policy.dryRun,
                     });
+                    await params.reclaimStorage?.();
                 },
             });
         } catch (error) {

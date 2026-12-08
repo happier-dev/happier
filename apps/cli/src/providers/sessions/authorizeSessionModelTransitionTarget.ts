@@ -4,6 +4,7 @@ import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/prov
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderModelDescriptorV1, ProviderRuntimeBindingBasisV1, QualifiedConnectedAccountPurposeBindingsV1, SessionModelSelectionV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { SessionModelRefSchema, projectSessionModelRefToExecutionModelSelection, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
@@ -14,9 +15,10 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
-  subscribeActiveAccountSettingsSnapshot,
+  subscribeActiveAccountSettingsKeys,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 
 import {
@@ -71,7 +73,7 @@ export type SessionModelTransitionProviderTargetAuthorizer = (
 export function resolveDaemonSessionModelTransitionAuthority(params: Readonly<{
   trackedAgentId: string | null;
   authorizedAgentId?: string | null;
-  trackedSelection: ProviderBoundModelRef | null;
+  trackedSelection: SessionModelRef | null;
   trackedSessionBindingMetadata:
     SessionProviderBindingMetadataV1 | null;
   requestAgentId: string;
@@ -85,12 +87,18 @@ export function resolveDaemonSessionModelTransitionAuthority(params: Readonly<{
   const trackedAgentId = params.trackedAgentId
     ?? params.authorizedAgentId
     ?? null;
-  const trackedSelection = params.trackedSelection;
+  // Spawn intent can be V1 or V2; this same-binding operation is Account-only.
+  // The canonical projection keeps Team custody separate from its native tuple.
+  const trackedSelection = params.trackedSelection === null ? null
+    : projectSessionModelRefToExecutionModelSelection(
+      SessionModelRefSchema.parse(params.trackedSelection),
+    ).modelSelection ?? null;
   const trackedMetadata = params.trackedSessionBindingMetadata;
   if (
     trackedAgentId === null
     || trackedAgentId !== params.requestAgentId
     || trackedSelection === null
+    || !('providerConnectionId' in trackedSelection)
     || trackedSelection.providerConnectionId === null
     || params.requestedSelection.agentTargetKey
       !== trackedSelection.agentTargetKey
@@ -148,6 +156,8 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     agentTargetKey: string;
     lease: PluginRuntimeRegistryLease;
     signal?: AbortSignal;
+    savedSecretOperationContext?: SavedSecretOperationContextV1;
+    readModelProjection?: import('../spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
     input: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0];
   }>,
 ): Promise<SessionModelTransitionProviderTargetAuthorization> {
@@ -155,7 +165,9 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     happyHomeDir: configuration.happyHomeDir,
     machineId: params.machineId,
   });
-  const accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const requester = params.savedSecretOperationContext;
+  const readSnapshot = requester?.readSnapshot ?? getActiveAccountSettingsSnapshot;
+  const accountLifetime = requester ? undefined : getActiveAccountSettingsSnapshotLifetimeToken();
   const result = await createRuntimeProviderSpawnAuthorizationAttempt({
     signal: params.signal,
     selection: modelSelection(params.input.selection),
@@ -163,15 +175,17 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     agentTargetKey: params.agentTargetKey,
     agentId: params.agentId,
     lease: params.lease,
-    getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
-    subscribeAccountSettingsSnapshot: (listener) =>
-      subscribeActiveAccountSettingsSnapshot(() => listener()),
+    getAccountSettingsSnapshot: readSnapshot,
+    subscribeAccountSettingsSnapshot: requester?.subscribeAccountSettings ?? ((listener, keys) =>
+      subscribeActiveAccountSettingsKeys(keys, () => listener())),
+    ...(requester ? { savedSecretOperationContext: requester } : {}),
     runtimeStateStore,
-    readModelProjection: createAccountScopedProviderModelProjectionReader({
-      serverUrl: resolveServerHttpBaseUrl(),
-      readCredentials: readStoredCredentials,
-      readAccountSettingsSnapshot: async () => getActiveAccountSettingsSnapshot(),
-      isCurrent: () => getActiveAccountSettingsSnapshotLifetimeToken() === accountLifetime,
+    readModelProjection: params.readModelProjection ?? createAccountScopedProviderModelProjectionReader({
+      serverUrl: requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      readCredentials: requester ? async () => requester.credentials : readStoredCredentials,
+      readAccountSettingsSnapshot: async () => readSnapshot(),
+      isCurrent: requester ? () => requester.isCurrent(params.signal)
+        : () => getActiveAccountSettingsSnapshotLifetimeToken() === accountLifetime,
     }),
     materializationBaseDir: join(
       configuration.happyHomeDir,
@@ -291,6 +305,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
   const bindCurrentAuthorizationProof = (
     target: AuthorizedSessionModelTransitionTarget,
   ): AuthorizedSessionModelTransitionTarget => {
+    if (target.providerBinding?.source?.kind === 'connected_account') return target;
     if (target.selection.providerConnectionId === null) {
       return {
         ...target,
@@ -349,10 +364,19 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
       runtimeBindingBasis: null,
       revalidateBeforeEffect: async () => false,
     });
+    // A source-backed native ref keeps the custody admitted for this Session.
+    // A different model needs a fresh launch to acquire its managed endpoint.
+    if (active.providerBinding?.source?.kind === 'connected_account') {
+      return active.selection.agentTargetKey === selection.agentTargetKey
+        && active.selection.providerConnectionId === selection.providerConnectionId
+        && active.selection.modelId === selection.modelId
+        ? active : restartTarget();
+    }
     if (selection.providerConnectionId === null) {
+      const appliedTeamModel = active.readAppliedTeamCredentialModel ? active.readAppliedTeamCredentialModel() : null;
       return bindCurrentAuthorizationProof({
         selection,
-        policy: active.selection.providerConnectionId === null
+        policy: active.selection.providerConnectionId === null && appliedTeamModel === null
           ? params.nativeModelApplyPolicy
           : 'restart_session',
         providerBinding: null,

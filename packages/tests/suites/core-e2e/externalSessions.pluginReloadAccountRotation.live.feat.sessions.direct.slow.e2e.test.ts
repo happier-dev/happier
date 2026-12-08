@@ -151,6 +151,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
     },
   });
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: { type: 'dataKey', machineKey: params.machineKey },
     payload: record,

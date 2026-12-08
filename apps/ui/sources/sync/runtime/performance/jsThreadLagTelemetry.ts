@@ -1,4 +1,5 @@
 import type { SyncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 
 export type JsThreadLagTelemetrySummary = Readonly<{
     count: number;
@@ -59,8 +60,10 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
     let thresholdExceededCount = 0;
     let lastSampleAtMs = 0;
     let expectedAtMs = 0;
+    let started = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopRuntimeActiveSubscription: (() => void) | null = null;
 
     function clearTimer(): void {
         if (!timer) return;
@@ -72,6 +75,11 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
         if (!flushTimer) return;
         clearTimeout(flushTimer);
         flushTimer = null;
+    }
+
+    function pauseTimers(): void {
+        clearTimer();
+        clearFlushTimer();
     }
 
     function recordSample(lagMs: number, sampledAtMs = now()): void {
@@ -90,7 +98,16 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
     }
 
     function scheduleNext(): void {
+        if (!started || !isRuntimeActive()) {
+            pauseTimers();
+            return;
+        }
         timer = setTimeout(() => {
+            timer = null;
+            if (!started || !isRuntimeActive()) {
+                pauseTimers();
+                return;
+            }
             const sampledAtMs = now();
             recordSample(sampledAtMs - expectedAtMs, sampledAtMs);
             expectedAtMs = sampledAtMs + sampleIntervalMs;
@@ -113,10 +130,35 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
     }
 
     function scheduleFlush(): void {
+        if (!started || !isRuntimeActive()) {
+            pauseTimers();
+            return;
+        }
         flushTimer = setTimeout(() => {
+            flushTimer = null;
+            if (!started || !isRuntimeActive()) {
+                pauseTimers();
+                return;
+            }
             flushAndResetIfSamples();
             scheduleFlush();
         }, flushIntervalMs);
+    }
+
+    function armTimers(): void {
+        if (!started || timer !== null || !isRuntimeActive()) return;
+        expectedAtMs = now() + sampleIntervalMs;
+        scheduleNext();
+        scheduleFlush();
+    }
+
+    function syncRuntimeActive(): void {
+        if (!started) return;
+        if (isRuntimeActive()) {
+            armTimers();
+        } else {
+            pauseTimers();
+        }
     }
 
     function snapshot(): JsThreadLagTelemetrySummary {
@@ -133,19 +175,21 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
 
     return {
         start(): boolean {
-            if (timer) return false;
+            if (started) return false;
             // Counts captures keep store/fiber attribution, not this diagnostic
             // sampler's 50ms background work. Ordinary telemetry is unchanged.
             if ((globalThis as unknown as { __HAPPIER_PERF_CAPTURE_MODE__?: unknown }).__HAPPIER_PERF_CAPTURE_MODE__ === 'counts') return false;
             if (!options.telemetry.isEnabled()) return false;
-            expectedAtMs = now() + sampleIntervalMs;
-            scheduleNext();
-            scheduleFlush();
+            started = true;
+            stopRuntimeActiveSubscription = subscribeToRuntimeActiveChange(syncRuntimeActive);
+            armTimers();
             return true;
         },
         stop(): void {
-            clearTimer();
-            clearFlushTimer();
+            started = false;
+            stopRuntimeActiveSubscription?.();
+            stopRuntimeActiveSubscription = null;
+            pauseTimers();
         },
         reset(): void {
             samples.length = 0;
@@ -156,7 +200,7 @@ export function createJsThreadLagTelemetry(options: JsThreadLagTelemetryOptions)
             }
         },
         isRunning(): boolean {
-            return timer !== null;
+            return started;
         },
         recordSample,
         snapshot,

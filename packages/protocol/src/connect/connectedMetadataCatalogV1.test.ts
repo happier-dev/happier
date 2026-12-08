@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConnectedMetadataCatalogV1, type ConnectedMetadataLoadInputV1 } from './connectedMetadataCatalogV1.js';
+import { connectedMetadataSourceNeedsCleanupV1, loadConnectedMetadataCatalogV1, type ConnectedMetadataLoadInputV1 } from './connectedMetadataCatalogV1.js';
 import type { ConnectedPresentationRowReadResponseV1Schema } from './connectedAccountPresentationRowsV1.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -11,6 +11,97 @@ function input(): ConnectedMetadataLoadInputV1 {
 }
 
 describe('connected metadata catalog destination authority', () => {
+    it('keeps retained labels readable while deferring destination activation', async () => {
+        let activate!: () => void;
+        const usable = new Promise<void>(resolve => { activate = resolve; });
+        let published!: (catalog: Awaited<ReturnType<typeof loadConnectedMetadataCatalogV1>>) => void;
+        const projection = new Promise<Awaited<ReturnType<typeof loadConnectedMetadataCatalogV1>>>(resolve => { published = resolve; });
+        const writes: unknown[] = [];
+        const load = loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => ({ status: 'absent' }),
+            beforeMaintenance: async catalog => {
+                if (catalog) published(catalog);
+                await usable;
+                return true;
+            },
+            transfer: {
+                readSourceSnapshot: async () => ({ raw: { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Retained label' } }, version: 12 }),
+                readInventory: async () => ({ entities: [subject], agents: [] }),
+                initializePresentation: async packet => { writes.push(packet); return { status: 'updated', revision: 1, cursor: 1 }; },
+                initializeAcknowledgements: async () => { throw new Error('Deleted authority must not be reseeded'); },
+                replaceSource: async () => ({ status: 'applied', settingsVersion: 13 }),
+                normalizeHistory: async () => ({ status: 'complete' }),
+            },
+        });
+        try {
+            const first = await Promise.race([projection, load]);
+            expect(writes).toHaveLength(0);
+            expect(first).toMatchObject({
+                presentation: { status: 'partial', revision: 'absent', entries: [{ subject, label: 'Retained label' }] },
+                acknowledgements: { status: 'ready', revision: 8, entries: [] },
+            });
+        } finally { activate(); }
+        expect(await load).toMatchObject({ presentation: { status: 'ready', revision: 1 }, cleanup: { status: 'complete' } });
+        expect(writes).toMatchObject([{ expectedRevision: 'absent', sourceSettingsVersion: 12 }]);
+    });
+
+    it('skips the finished source pass for published rows only when the admitted raw Settings proves no retained root', async () => {
+        const counts = { sourceReads: 0, historyPasses: 0, initialized: 0 };
+        let raw: Record<string, unknown> = { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Retained 0.2 label' } };
+        let presentation: 'absent' | 'present' = 'present';
+        const load = (rawSettings: () => Record<string, unknown> | undefined) => loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => presentation === 'absent' ? { status: 'absent' } : existing,
+            transfer: {
+                needsSourceCleanup: () => connectedMetadataSourceNeedsCleanupV1({ rawSettings: rawSettings(), cleanupPending: false }),
+                readSourceSnapshot: async () => { counts.sourceReads++; return { raw, version: 12 }; },
+                readInventory: async () => ({ entities: [subject], agents: [] }),
+                initializePresentation: async () => { counts.initialized++; presentation = 'present'; return { status: 'updated', revision: 4, cursor: 1 }; },
+                initializeAcknowledgements: async () => { throw new Error('Deleted authority must not be reseeded'); },
+                replaceSource: async value => { raw = { ...value.raw }; return { status: 'applied', settingsVersion: 13 }; },
+                normalizeHistory: async () => { counts.historyPasses++; return { status: 'complete' }; },
+            } });
+        // Upgraded 0.2 data: the retained root is still in the admitted document.
+        expect((await load(() => raw)).cleanup).toEqual({ status: 'complete' });
+        expect(raw).toEqual({});
+        expect(counts).toEqual({ sourceReads: 1, historyPasses: 1, initialized: 0 });
+        // Already migrated: no source read or history pass.
+        expect((await load(() => raw)).presentation).toMatchObject({ status: 'ready', revision: 4 });
+        expect(counts).toEqual({ sourceReads: 1, historyPasses: 1, initialized: 0 });
+        // An unknown document fails toward the source pass.
+        await load(() => undefined);
+        expect(counts.sourceReads).toBe(2);
+        // An absent row still initializes from the source whatever the document says.
+        presentation = 'absent';
+        await load(() => raw);
+        expect(counts).toMatchObject({ sourceReads: 3, initialized: 1 });
+    });
+
+    it('skips history normalization when initialization removes no retained root', async () => {
+        const run = async (version: number, raw: Record<string, unknown>) => {
+            let historyCalls = 0;
+            const result = await loadConnectedMetadataCatalogV1({
+                mode: 'plain',
+                material: null,
+                readPresentationRow: async () => ({ status: 'absent' }),
+                readAcknowledgementsRow: async () => ({ status: 'absent' }),
+                transfer: {
+                    readSourceSnapshot: async () => ({ raw, version }),
+                    readInventory: async () => ({ entities: [], agents: [] }),
+                    initializePresentation: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+                    initializeAcknowledgements: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+                    replaceSource: async () => ({ status: 'applied', settingsVersion: version + 1 }),
+                    normalizeHistory: async () => { historyCalls++; return { status: 'complete' }; },
+                },
+            });
+            return { result, historyCalls };
+        };
+        const emptyFresh = await run(0, {});
+        expect(emptyFresh.result.cleanup).toEqual({ status: 'complete' });
+        expect(emptyFresh.historyCalls).toBe(0);
+        const existingHistory = await run(1, {});
+        expect(existingHistory.result.cleanup).toEqual({ status: 'complete' });
+        expect(existingHistory.historyCalls).toBe(0);
+    });
     it('does not enumerate transfer inventory when the current Settings source has no connected metadata roots', async () => {
         let inventoryReads = 0;
         let raw: Record<string, unknown> = { unrelatedPreference: true };
@@ -63,7 +154,10 @@ describe('connected metadata catalog destination authority', () => {
     it('keeps source when missing acknowledgement initialization loses Settings CAS', async () => {
         let sourceRemoved = false;
         let request: unknown;
-        const catalog = await loadConnectedMetadataCatalogV1({ ...input(), readAcknowledgementsRow: async () => ({ status: 'absent' }),
+        const reads = { presentation: 0, acknowledgements: 0 };
+        const catalog = await loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => { reads.presentation++; return existing; },
+            readAcknowledgementsRow: async () => { reads.acknowledgements++; return { status: 'absent' }; },
             transfer: {
                 readSourceSnapshot: async () => ({ version: 12, raw: { unknown: { preserve: true }, dismissedCLIWarnings: { global: { installation: false }, perMachine: {} } } }),
                 readInventory: async () => ({ entities: [subject], agents: [] }),
@@ -76,16 +170,19 @@ describe('connected metadata catalog destination authority', () => {
         expect(catalog.presentation.status).toBe('ready');
         expect(catalog.acknowledgements).toMatchObject({ status: 'partial', revision: 'absent', diagnostics: [{ reason: 'source-version-conflict' }] });
         expect(sourceRemoved).toBe(false);
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 2 });
     });
 
-    it('activates complete labels independently and retires only admitted roots while preserving malformed acknowledgement and unimported disclosure', async () => {
+    it('activates complete labels independently and retires only admitted roots while preserving malformed acknowledgement and unrelated source data', async () => {
         let row: ReturnType<typeof ConnectedPresentationRowReadResponseV1Schema.parse> = { status: 'absent' };
         let source: Readonly<Record<string, unknown>> = { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Work' },
             connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { unknown: true },
-            connectedServicesCollapsedItemKeysV1: { 'openai-codex:account:default': true }, unknown: { preserve: true } };
+            unknown: { preserve: true } };
         let retiredRoots: readonly string[] = [];
-        const catalog = await loadConnectedMetadataCatalogV1({ ...input(), readPresentationRow: async () => row,
-            readAcknowledgementsRow: async () => ({ status: 'absent' }), transfer: {
+        const reads = { presentation: 0, acknowledgements: 0 };
+        const catalog = await loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => { reads.presentation++; return row; },
+            readAcknowledgementsRow: async () => { reads.acknowledgements++; return { status: 'absent' }; }, transfer: {
                 readSourceSnapshot: async () => ({ raw: source, version: 12 }), readInventory: async () => ({ entities: [subject], agents: [] }),
                 initializePresentation: async value => { row = { status: 'present', revision: 0, content: { t: 'plain', v: value.record } }; return { status: 'updated', revision: 0, cursor: 1 }; },
                 initializeAcknowledgements: async () => { throw new Error('incomplete adoption may not activate'); },
@@ -95,8 +192,52 @@ describe('connected metadata catalog destination authority', () => {
         expect(catalog.presentation).toMatchObject({ status: 'ready', revision: 0, entries: [{ subject, label: 'Work' }] });
         expect(catalog.acknowledgements).toMatchObject({ status: 'partial', revision: 'absent' });
         expect(source).toEqual({ connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { unknown: true },
-            connectedServicesCollapsedItemKeysV1: { 'openai-codex:account:default': true }, unknown: { preserve: true } });
+            unknown: { preserve: true } });
         expect(retiredRoots).toEqual(['connectedServicesProfileLabelByKey']);
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 1 });
         expect(catalog.cleanup).toMatchObject({ status: 'cleanup-pending' });
+    });
+
+    it('initializes absent presentation and acknowledgements in parallel and publishes acknowledged updated receipts without re-reading', async () => {
+        const reads = { presentation: 0, acknowledgements: 0 };
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+        let started = 0;
+        const trackInit = async (revision: number) => {
+            inFlight++;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            started++;
+            if (started === 2) releaseFirst();
+            await firstGate;
+            inFlight--;
+            return { status: 'updated' as const, revision, cursor: revision };
+        };
+        const catalog = await loadConnectedMetadataCatalogV1({
+            mode: 'plain',
+            material: null,
+            readPresentationRow: async () => {
+                reads.presentation++;
+                if (reads.presentation > 1) throw new Error('must not re-read acknowledged presentation write');
+                return { status: 'absent' };
+            },
+            readAcknowledgementsRow: async () => {
+                reads.acknowledgements++;
+                if (reads.acknowledgements > 1) throw new Error('must not re-read acknowledged acknowledgements write');
+                return { status: 'absent' };
+            },
+            transfer: {
+                readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
+                readInventory: async () => ({ entities: [], agents: [] }),
+                initializePresentation: async () => trackInit(1),
+                initializeAcknowledgements: async () => trackInit(2),
+                normalizeHistory: async () => ({ status: 'complete' }),
+            },
+        });
+        expect(maxInFlight).toBe(2);
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 1 });
+        expect(catalog.presentation).toEqual({ status: 'ready', entries: [], revision: 1, diagnostics: [] });
+        expect(catalog.acknowledgements).toEqual({ status: 'ready', entries: [], revision: 2, diagnostics: [] });
     });
 });

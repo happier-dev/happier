@@ -96,7 +96,7 @@ async function buildOgImage() {
     );
 
     const subline = await text(
-        `<span foreground="${MUTED}" weight="500">Claude Code · Codex · OpenCode · Cursor · Gemini · Copilot · and 7 more</span>`,
+        `<span foreground="${MUTED}" weight="500">Claude Code · Codex · OpenCode · Cursor · Antigravity · Copilot</span>`,
         { font: 'Inter Tight 25', width: 1040 },
     );
 

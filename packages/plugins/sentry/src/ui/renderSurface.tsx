@@ -25,10 +25,13 @@
 
 import * as React from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
 import {
   Badge,
   Banner,
   Button,
+  Card,
+  CountedDisclosureItem,
   Divider,
   EmptyState,
   ErrorState,
@@ -58,7 +61,7 @@ import {
   type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { TriageActivityTimeline, TriageDetailInstance, TriageDetailPanel, TriageDetailStory, useTriageEvidenceDisclosure, useTriageSourcePanelIntentV1, triageEvidenceDisclosureActionResultV1, type TriageActivityEventV1, type TriageActivityKindV1, type TriageSourcePanelCommandV1 } from '@happier-dev/triage-sources/ui';
-import { TriageDetailSpread, useTriageDetailPanelOpener, type TriageDetailSpreadTileV1, type TriageDetailTrendV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailSpread, TriageSourceWrites, useTriageDetailPanelOpener, useTriageDetailRequest, type TriageDetailSpreadTileV1, type TriageDetailTrendV1, type TriageSourceWriteV1 } from '@happier-dev/triage-sources/ui';
 // The presentation rules used below are projections of the Triage contract's own
 // closed fact and failure vocabularies, so they are consumed from the one published
 // owner rather than re-spelled here: six copies is how one declared `compact` number
@@ -82,6 +85,8 @@ import type {
   SentryFrameV1,
 } from '../privacy/sentryEventProjection.js';
 import { sentryProjectionHasTrace } from '../privacy/sentryEventProjection.js';
+import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
+import { SentryIssueWriteInputV1Schema } from '../source/writeContracts.js';
 import {
   createSentryEvidenceCandidate,
   summarizeSentryEvidenceDisclosure,
@@ -92,6 +97,8 @@ import {
   type SentryDetailFieldV1,
   type SentryDetailOverviewV1,
 } from './detail/model.js';
+import { SentryIssueAssignment } from './detail/issueAssignment.js';
+import type { SentryAssigneeV1 } from '../detail/assignment.js';
 import {
   useSentryActivityHistory,
   useSentryIssueSummary,
@@ -197,17 +204,23 @@ function firstException(
  * here stays inside this region — the header, the facts and the Tags section below it
  * are unaffected, because a failed event read is not a failed detail.
  */
+/** The frame's line gives way before its Open control does. */
+const FRAME_LINE_STYLE = Object.freeze({ flex: 1, minWidth: 0 });
+
 function SelectedOccurrenceSummary({
   controller,
   locale,
   nowMs,
   onOpenStackTrace,
+  story = false,
 }: Readonly<{
   controller: SentrySelectedEventControllerV1;
   locale: string;
   nowMs: number;
   /** Absent when no tab or frame panel offers the stack trace. */
   onOpenStackTrace?: (() => void) | undefined;
+  /** In the story's first step a failure is one line, so the step's preview never clips a centred state (N7-S). */
+  story?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { demand, read } = controller;
@@ -220,18 +233,22 @@ function SelectedOccurrenceSummary({
     if (readKind === 'idle') demand();
   }, [demand, readKind]);
 
+  // A step's own read is one quiet line in its place (the Checks step's "Reading the checks from GitHub"), not a
+  // centred loading page inside the story: the step stays short, so it offers no "Read more" of nothing.
   if (read.kind === 'idle' || read.kind === 'loading') {
-    return <LoadingState title="Reading one occurrence of this issue" titleKey="plugins.sentry.ui.readingOccurrence" />;
+    return <Status tone="muted" pulsing label={text('plugins.sentry.ui.readingOccurrence', 'Reading one occurrence of this issue')} />;
   }
   if (read.kind === 'error') {
     return (
       <ErrorState
         title="This occurrence could not be read"
         titleKey="plugins.sentry.ui.occurrenceUnavailable"
+        {...(story ? { layout: 'line' as const } : {})}
         description={failureDescription(
           read.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
+        action={<TriageSourceReadFailureDetails failures={[read.failure]} />}
       />
     );
   }
@@ -245,6 +262,38 @@ function SelectedOccurrenceSummary({
 
   return (
     <Stack gap="small">
+      {/* The exception is the thing itself (lab c7 error): its words and innermost app frame in one card, the
+          way to the whole trace a quiet press on the frame's line. */}
+      <Card padding="small">
+        <Stack gap="small">
+          {/* The disclosure sits directly above the values it qualifies (`SENTRY.md` §8.2): a notice under them has
+              already let the reader take a scrubbed value at face value. Quiet text, so the exception still leads. */}
+          <RedactionNotice projection={projection} presentation="line" />
+          {exception === null
+            ? <Text variant="code">{projection.message === '' ? projection.title : projection.message}</Text>
+            : <Text variant="code">{`${exception.type}: ${exception.value}`}</Text>}
+          {(exception === null || frame === undefined) && (!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined)
+            ? null
+            : (
+              <Row gap="small" align="center">
+                {exception === null || frame === undefined ? null : (
+                  <Stack style={FRAME_LINE_STYLE}>
+                    <Text variant="code" tone="secondary" numberOfLines={1}>{frameLabel(frame)}</Text>
+                  </Stack>
+                )}
+                {!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined ? null : (
+                  <Button
+                    title="Open the stack trace"
+                    titleKey="plugins.sentry.ui.openStack"
+                    variant="plain"
+                    size="small"
+                    onPress={onOpenStackTrace}
+                  />
+                )}
+              </Row>
+            )}
+        </Stack>
+      </Card>
       <Text
         variant="micro"
         tone="neutral"
@@ -257,34 +306,6 @@ function SelectedOccurrenceSummary({
         values={{ selection: selectionLabel(controller), when: when ?? '' }}
       />
       <SelectedEventRefreshNotice read={read} />
-      {/*
-        * Overview is the default tab and renders the exception value and the
-        * innermost app frame below, so it owes its reader the same disclosure
-        * the other two Tier-B/C regions already carry (`SENTRY.md` §8.2). It
-        * sits ABOVE the values it qualifies: a notice under them has already
-        * let the reader take a scrubbed value at face value.
-        */}
-      <RedactionNotice projection={projection} />
-      {exception === null
-        ? <Text variant="meta">{projection.message === '' ? projection.title : projection.message}</Text>
-        : (
-          <Stack gap="small">
-            <Text variant="meta">{`${exception.type}: ${exception.value}`}</Text>
-            {frame === undefined
-              ? null
-              : <Text variant="micro" tone="neutral">{frameLabel(frame)}</Text>}
-          </Stack>
-        )}
-      {!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined
-        ? null
-        : (
-          <Button
-            title="Open the stack trace"
-            titleKey="plugins.sentry.ui.openStack"
-            variant="secondary"
-            onPress={onOpenStackTrace}
-          />
-        )}
       <Button
         title="Reread this occurrence"
         titleKey="plugins.sentry.ui.rereadOccurrence"
@@ -307,19 +328,19 @@ function SelectedEventRefreshNotice({
 }: Readonly<{ read: SentrySelectedEventReadV1 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (read.kind !== 'success' || read.refresh === null) return null;
+  // Rereading keeps the occurrence on screen with the same quiet line a first read uses; only a failure speaks.
+  if (read.refresh.kind === 'loading') {
+    return <Status tone="muted" pulsing label={text('plugins.sentry.ui.readingOccurrence', 'Reading one occurrence of this issue')} />;
+  }
   return (
-    <Banner
-      tone={read.refresh.kind === 'loading' ? 'neutral' : 'warning'}
-      title={read.refresh.kind === 'loading'
-        ? text('plugins.sentry.ui.readingOccurrence', 'Reading one occurrence of this issue')
-        : text('plugins.sentry.ui.lastObservation', 'Showing the last observation')}
-      description={read.refresh.kind === 'loading'
-        ? text('plugins.sentry.ui.lastObservation', 'Showing the last observation')
-        : failureDescription(
-            read.refresh.failure,
-            text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
-          )}
-    />
+    <><Banner
+      tone="warning"
+      title={text('plugins.sentry.ui.lastObservation', 'Showing the last observation')}
+      description={failureDescription(
+        read.refresh.failure,
+        text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
+      )}
+    /><TriageSourceReadFailureDetails failures={[read.refresh.failure]} /></>
   );
 }
 
@@ -337,7 +358,12 @@ function SelectedEventRefreshNotice({
  */
 function RedactionNotice({
   projection,
-}: Readonly<{ projection: SentryEventProjectionV1 }>): React.ReactElement | null {
+  presentation = 'banner',
+}: Readonly<{
+  projection: SentryEventProjectionV1;
+  /** `line`: quiet text inside the exception card, above its values; `banner` elsewhere. */
+  presentation?: 'banner' | 'line';
+}>): React.ReactElement | null {
   const text = usePluginTranslation();
   const disclosure = summarizeSentryEvidenceDisclosure(projection);
   const { providerScrubbed, pluginWithheld, sensitivePaths } = disclosure;
@@ -376,6 +402,14 @@ function RedactionNotice({
     ),
   ].filter((line): line is string => line !== null).join(' ');
 
+  if (presentation === 'line') {
+    return (
+      <Stack gap="xsmall">
+        <Text variant="micro" tone="secondary" value={title} />
+        {description === '' ? null : <Text variant="micro" tone="neutral" value={description} />}
+      </Stack>
+    );
+  }
   return <Banner tone="neutral" title={title} description={description} />;
 }
 
@@ -385,18 +419,22 @@ function LiveSummary({
   summary,
   locale,
   nowMs,
+  part,
 }: Readonly<{
   summary: SentryReadStateV1<SentryIssueSummaryV1>;
   locale: string;
   nowMs: number;
-}>): React.ReactElement {
+  /** The story shows the status in its chapter and the rest behind its Facts line; absent, both together. */
+  part?: 'status' | 'facts';
+}>): React.ReactElement | null {
   const text = usePluginTranslation();
+  if (part === 'facts' && summary.kind !== 'ready') return null;
   if (summary.kind === 'loading') {
     return <LoadingState title="Reading this issue from Sentry" titleKey="plugins.sentry.ui.readingIssue" />;
   }
   if (summary.kind === 'unavailable') {
     return (
-      <Banner
+      <><Banner
         tone="warning"
         title="Showing the last observation"
         titleKey="plugins.sentry.ui.lastObservation"
@@ -404,7 +442,7 @@ function LiveSummary({
           summary.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
-      />
+      /><TriageSourceReadFailureDetails failures={[summary.failure]} /></>
     );
   }
 
@@ -425,23 +463,33 @@ function LiveSummary({
       }]),
   ];
 
+  const status = (
+    <Row gap="small">
+      <Status
+        tone={STATE_TONES[value.statePresentation]}
+        label={value.nativeStateLabel ?? value.statePresentation}
+      />
+    </Row>
+  );
+  const caveat = (
+    <Text
+      variant="micro"
+      tone="neutral"
+      valueKey="plugins.sentry.ui.retainedCount.description"
+      fallback="Sentry counts what it retained for this project’s window, never every occurrence."
+    />
+  );
+  if (part === 'status') return status;
+  if (part === 'facts') {
+    return <Stack gap="small">{entries.length === 0 ? null : <Metadata entries={entries} />}{caveat}</Stack>;
+  }
   return (
     <Stack gap="small">
-      <Row gap="small">
-        <Status
-          tone={STATE_TONES[value.statePresentation]}
-          label={value.nativeStateLabel ?? value.statePresentation}
-        />
-      </Row>
+      {status}
       {entries.length === 0
         ? null
         : <Metadata title="Sentry now" titleKey="plugins.sentry.ui.sentryNow" entries={entries} />}
-      <Text
-        variant="micro"
-        tone="neutral"
-        valueKey="plugins.sentry.ui.retainedCount.description"
-        fallback="Sentry counts what it retained for this project’s window, never every occurrence."
-      />
+      {caveat}
     </Stack>
   );
 }
@@ -484,6 +532,7 @@ function TagValuesSection({
           state.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
+        action={<TriageSourceReadFailureDetails failures={[state.failure]} />}
       />
     );
   }
@@ -502,7 +551,7 @@ function TagValuesSection({
       {state.failure === null
         ? null
         : (
-          <Banner
+          <><Banner
             tone="warning"
             title="Showing the values read so far"
             titleKey="plugins.sentry.ui.partialTagValues"
@@ -510,7 +559,7 @@ function TagValuesSection({
               state.failure,
               text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
             )}
-          />
+          /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
         )}
       <ItemGroup accessibilityLabel={text(
         'plugins.sentry.ui.tagValuesLabel',
@@ -579,6 +628,7 @@ function TagsSection({
           distribution.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
+        action={<TriageSourceReadFailureDetails failures={[distribution.failure]} />}
       />
     );
   }
@@ -660,6 +710,8 @@ function TagsSection({
 
 /** The observation facts the spread states as tiles, so no other Overview row repeats them. */
 const SPREAD_FACT_IDS: ReadonlySet<string> = new Set(['events', 'users']);
+/** The fact a reader triages an error by stays in the story; the other facts wait behind its one Facts line. */
+const STORY_LEAD_FACT_IDS: ReadonlySet<string> = new Set(['level']);
 
 function observedCount(fields: readonly SentryDetailFieldV1[], id: string): number | null {
   const field = fields.find((candidate) => candidate.id === id);
@@ -667,9 +719,8 @@ function observedCount(fields: readonly SentryDetailFieldV1[], id: string): numb
 }
 
 /**
- * The spread from what Sentry stated: the live issue read when it answered, otherwise the
- * observation the detail opened with (the same facts, read earlier). A fact neither stated
- * is absent, never zero.
+ * The observation owns the issue totals, including the Occurrences tab count. The
+ * separate live summary supplies the release and the explicitly windowed trend.
  */
 function useSentrySpread(
   summary: SentryReadStateV1<SentryIssueSummaryV1>,
@@ -678,14 +729,9 @@ function useSentrySpread(
 ): Readonly<{ tiles: readonly TriageDetailSpreadTileV1[]; trend: TriageDetailTrendV1 | null }> {
   const text = usePluginTranslation();
   const live = summary.kind === 'ready' ? summary.value : null;
-  const liveEvents = live?.eventCount === undefined ? null : Number(live.eventCount);
-  const events = liveEvents !== null && Number.isSafeInteger(liveEvents)
-    ? formatNumber(locale, liveEvents, 'compact')
-    : live?.eventCount ?? (() => {
-      const observed = observedCount(fields, 'events');
-      return observed === null ? null : formatNumber(locale, observed, 'compact');
-    })();
-  const userCount = live?.userCount ?? observedCount(fields, 'users');
+  const eventCount = observedCount(fields, 'events');
+  const events = eventCount === null ? null : formatNumber(locale, eventCount, 'compact');
+  const userCount = observedCount(fields, 'users');
   const firstRelease = live?.firstRelease?.version ?? null;
   const tiles: TriageDetailSpreadTileV1[] = [
     ...(events === null ? [] : [{ id: 'events', label: text('plugins.sentry.ui.metadata.events', 'Events'), value: events }]),
@@ -754,13 +800,64 @@ function OverviewPanel({
   );
   // The story answers these in the panels beside it; only the standalone tabs list them.
   const pendingFields = story ? [] : overview.fields.filter((field) => field.kind === 'pending');
-  const entries: readonly MetadataEntry[] = overview.fields.flatMap((field) => {
+  const factEntries = overview.fields.flatMap((field) => {
     if (field.kind === 'pending' || field.kind === 'status' || SPREAD_FACT_IDS.has(field.id)) return [];
     const value = fieldValueText(field, locale, nowMs);
-    return value === null ? [] : [{ label: factLabel(field), value }];
+    return value === null ? [] : [{ id: field.id, entry: { label: factLabel(field), value } satisfies MetadataEntry }];
   });
+  const entries: readonly MetadataEntry[] = factEntries.map(({ entry }) => entry);
   const { tiles, trend } = useSentrySpread(summary, overview.fields, locale);
   const spread = <TriageDetailSpread tiles={tiles} trend={trend} locale={locale} nowMs={nowMs} />;
+
+  if (story) {
+    // The story (lab c7 error, as PostHog's): what happened leads as the exception itself, then the issue's
+    // status and the fact a reader triages by; Sentry's own times, its caveat and the reference facts wait behind
+    // one Facts line, so the chapter's preview never cuts a fact in half. Writes are the frame's `actions` panel.
+    const lead = factEntries.filter(({ id }) => STORY_LEAD_FACT_IDS.has(id)).map(({ entry }) => entry);
+    const reference = factEntries.filter(({ id }) => !STORY_LEAD_FACT_IDS.has(id)).map(({ entry }) => entry);
+    return (
+      <TriageDetailStory kind="error" changes={spread}>
+        <SelectedOccurrenceSummary
+          controller={selectedEvent}
+          locale={locale}
+          nowMs={nowMs}
+          onOpenStackTrace={onOpenStackTrace}
+          story
+        />
+        {overview.summary === null ? null : <Text variant="meta">{overview.summary}</Text>}
+        {/* One reading state at a time (N7-S): while the occurrence reads, its line speaks for the step; the issue's own
+            read then says itself as the same quiet line, never a centred loading page inside the story. */}
+        {summary.kind !== 'loading' ? <LiveSummary summary={summary} locale={locale} nowMs={nowMs} part="status" />
+          : selectedEvent.read.kind === 'idle' || selectedEvent.read.kind === 'loading' ? null
+            : <Status tone="muted" pulsing label={text('plugins.sentry.ui.readingIssue', 'Reading this issue from Sentry')} />}
+        {statusFields.length === 0 ? null : (
+          <Row gap="small">
+            {statusFields.map((field) => (
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${factLabel(field)}: ${field.value}`} />
+            ))}
+          </Row>
+        )}
+        {lead.length === 0 ? null : <Metadata entries={lead} />}
+        <CountedDisclosureItem testID="sentry-facts" title={text('plugins.sentry.ui.facts', 'Facts')}
+          {...(reference.length === 0 ? {} : { count: reference.length })}>
+          <Stack gap="small">
+            <LiveSummary summary={summary} locale={locale} nowMs={nowMs} part="facts" />
+            {reference.length === 0 ? null : <Metadata entries={reference} />}
+            {!overview.projectionTruncated ? null : (
+              <Banner
+                tone="neutral"
+                title="Some details were shortened"
+                titleKey="plugins.sentry.ui.shortened"
+                description="Open the issue in Sentry to read the complete text."
+                descriptionKey="plugins.sentry.ui.shortened.description"
+              />
+            )}
+          </Stack>
+        </CountedDisclosureItem>
+        <TagsSection input={input} distribution={distribution} locale={locale} nowMs={nowMs} />
+      </TriageDetailStory>
+    );
+  }
 
   return (
       <TriageDetailStory kind={story ? 'error' : undefined} changes={story ? spread : undefined}>
@@ -774,6 +871,8 @@ function OverviewPanel({
             ))}
           </Row>
         )}
+        {/* In a Triage panel the writes are the frame's `actions` panel, beside the header's own actions. */}
+        {story ? null : <SentryIssueWrites input={input} summary={summary.kind === 'ready' ? summary.value : undefined} />}
         {entries.length > 0
           ? <Metadata title="Facts" titleKey="plugins.sentry.ui.facts" entries={entries} />
           : story ? null : (
@@ -836,6 +935,36 @@ function OverviewPanel({
   );
 }
 
+/**
+ * The person's native issue writes. Resolve and Archive forever are the source's own Actions,
+ * mounted as host controls, offered only where they would change the issue's state. Assignment
+ * consumes the same group's hold and settlement, with project-owned named choices.
+ */
+function SentryIssueWrites({ input, summary }: Readonly<{ input: TriageDetailSurfaceInputV1; summary: SentryIssueSummaryV1 | undefined }>): React.ReactElement {
+  const request = useTriageDetailRequest(input);
+  const presentation = summary?.statePresentation ?? input.observation.snapshot.state.presentation;
+  const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+    const target = SentryIssueWriteInputV1Schema.safeParse({ v: 1, ...request });
+    const writeInput = target.success ? target.data : null;
+    const resolve: TriageSourceWriteV1 = {
+      id: 'resolve', action: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_ACTION_IDS.resolve }, input: writeInput,
+      title: 'Resolve', titleKey: 'plugins.sentry.ui.write.resolve', variant: 'secondary',
+      appliedTitle: 'Resolved in Sentry', appliedTitleKey: 'plugins.sentry.ui.write.resolved',
+    };
+    const archive: TriageSourceWriteV1 = {
+      id: 'archive', action: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_ACTION_IDS.archive }, input: writeInput,
+      title: 'Archive', titleKey: 'plugins.sentry.ui.write.archive', variant: 'secondary',
+      appliedTitle: 'Archived forever in Sentry', appliedTitleKey: 'plugins.sentry.ui.write.archived',
+    };
+    return presentation === 'active' ? [resolve, archive] : presentation === 'suppressed' ? [resolve] : [];
+  }, [presentation, request]);
+  const webUrl = input.observation.locator.webUrl;
+  return <TriageSourceWrites key={input.observation.observedAtMs} writes={writes} sourceName="Sentry"
+    {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}>
+      {({ held, settle }) => <SentryIssueAssignment input={input} current={summary?.assignee} held={held} settle={settle} />}
+    </TriageSourceWrites>;
+}
+
 /* ----------------------------------------------------------------- Occurrences */
 
 /**
@@ -890,9 +1019,9 @@ function OccurrencesFooter({
   const text = usePluginTranslation();
   const commands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() =>
     state.canLoadMore && !state.pending ? [{ title: text('plugins.sentry.ui.loadMoreEvents', 'Load more retained events'),
-      operation: { kind: 'loadMoreSourceOccurrences' } }] : [], [state.canLoadMore, state.pending, text]);
-  const loadMore = useTriageSourcePanelIntentV1('loadMoreSourceOccurrences', async (operation, signal) => {
-    if (operation.kind !== 'loadMoreSourceOccurrences' || signal.aborted || !state.canLoadMore || state.pending) return { status: 'unavailable' };
+      operation: { kind: 'loadMoreSourceItems', list: 'occurrences' } }] : [], [state.canLoadMore, state.pending, text]);
+  const loadMore = useTriageSourcePanelIntentV1({ kind: 'loadMoreSourceItems', list: 'occurrences' }, async (operation, signal) => {
+    if (operation.kind !== 'loadMoreSourceItems' || signal.aborted || !state.canLoadMore || state.pending) return { status: 'unavailable' };
     controller.loadMore();
     return { status: 'applied' };
   }, commands);
@@ -917,7 +1046,7 @@ function OccurrencesFooter({
             titleKey="plugins.sentry.ui.loadMoreEvents"
             variant="secondary"
             busy={state.pending}
-            onPress={() => { void loadMore({ kind: 'loadMoreSourceOccurrences' }); }}
+            onPress={() => { void loadMore({ kind: 'loadMoreSourceItems', list: 'occurrences' }); }}
           />
         )
         : null}
@@ -985,6 +1114,7 @@ function ActivatedOccurrenceDetail({
           read.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
+        action={<TriageSourceReadFailureDetails failures={[read.failure]} />}
       />
     );
   }
@@ -1222,6 +1352,7 @@ function OccurrencesPanel({
             state.failure,
             text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
           )}
+          action={<TriageSourceReadFailureDetails failures={[state.failure]} />}
         />
         {spreadControl}
       </Stack>
@@ -1246,7 +1377,7 @@ function OccurrencesPanel({
           {state.failure === null
             ? null
             : (
-              <Banner
+              <><Banner
                 tone="warning"
                 title="Showing the events read so far"
                 titleKey="plugins.sentry.ui.partialEvents"
@@ -1254,7 +1385,7 @@ function OccurrencesPanel({
                   state.failure,
                   text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
                 )}
-              />
+              /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
             )}
           <ActivatedOccurrenceDetail input={input} controller={selectedEvent} />
         </Stack>
@@ -1305,10 +1436,8 @@ type SentryTraceListRowV1 =
 /**
  * The full trace of the one selected occurrence.
  *
- * It performs no read: the projection it renders is the detail-root controller's, the
- * same one Overview summarized, so opening this tab costs nothing and leaving it takes
- * nothing away. The tab is present only while that projection carries a trace, so this
- * body never renders an "unavailable" state for a tab whose absence already said so.
+ * It shares the detail-root controller's selected projection with Overview. A direct
+ * frame entry demands that same projection; a settled read failure remains visible.
  */
 function StackTracePanel({
   controller,
@@ -1321,12 +1450,28 @@ function StackTracePanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [showSystemFrames, setShowSystemFrames] = React.useState(false);
-  const { read } = controller;
+  const { active } = useTabPanelActivity();
+  const { demand, read } = controller;
+  const readKind = read.kind;
+  React.useEffect(() => {
+    if (active && readKind === 'idle') demand();
+  }, [active, demand, readKind]);
 
-  if (read.kind !== 'success') {
-    // Reachable only in the instant between a refresh starting and settling: the
-    // tab's own condition is derived from a successful projection.
+  if (read.kind === 'idle' || read.kind === 'loading') {
     return <LoadingState title="Reading this occurrence" titleKey="plugins.sentry.ui.readingSelectedOccurrence" />;
+  }
+  if (read.kind === 'error') {
+    return (
+      <ErrorState
+        title="This occurrence could not be read"
+        titleKey="plugins.sentry.ui.occurrenceUnavailable"
+        description={failureDescription(
+          read.failure,
+          text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
+        )}
+        action={<TriageSourceReadFailureDetails failures={[read.failure]} />}
+      />
+    );
   }
 
   const { projection } = read;
@@ -1470,18 +1615,35 @@ function ReleasePanel({
   locale,
   nowMs,
 }: Readonly<{
-  summary: SentryIssueSummaryV1;
+  summary: SentryReadStateV1<SentryIssueSummaryV1>;
   locale: string;
   nowMs: number;
 }>): React.ReactElement {
   const text = usePluginTranslation();
+  if (summary.kind === 'loading') {
+    return <LoadingState title="Reading this issue from Sentry" titleKey="plugins.sentry.ui.readingIssue" />;
+  }
+  if (summary.kind === 'unavailable') {
+    return (
+      <ErrorState
+        title="Sentry could not complete this read."
+        titleKey="plugins.sentry.ui.readFailed"
+        action={<TriageSourceReadFailureDetails failures={[summary.failure]} />}
+      />
+    );
+  }
+  const { firstRelease, lastRelease } = summary.value;
+  if (firstRelease === undefined && lastRelease === undefined) {
+    return <EmptyState title="No projected facts" titleKey="plugins.sentry.ui.noFacts" />;
+  }
+
   const rows = [
-    ...(summary.firstRelease === undefined
+    ...(firstRelease === undefined
       ? []
-      : [{ label: text('plugins.sentry.ui.metadata.firstSeenIn', 'First seen in'), release: summary.firstRelease }]),
-    ...(summary.lastRelease === undefined
+      : [{ label: text('plugins.sentry.ui.metadata.firstSeenIn', 'First seen in'), release: firstRelease }]),
+    ...(lastRelease === undefined
       ? []
-      : [{ label: text('plugins.sentry.ui.metadata.lastSeenIn', 'Last seen in'), release: summary.lastRelease }]),
+      : [{ label: text('plugins.sentry.ui.metadata.lastSeenIn', 'Last seen in'), release: lastRelease }]),
   ];
 
   return (
@@ -1540,7 +1702,7 @@ const SENTRY_ACTIVITY_KIND: Readonly<Record<string, Readonly<{ kind: TriageActiv
     unassigned: { kind: 'assignment' },
   });
 
-function sentryActivityEvent(item: SentryActivityHistoryItemV1): TriageActivityEventV1 {
+function sentryActivityEvent(item: SentryActivityHistoryItemV1, text: ReturnType<typeof usePluginTranslation>): TriageActivityEventV1 {
   const known = SENTRY_ACTIVITY_KIND[item.type];
   return {
     id: item.id,
@@ -1548,8 +1710,16 @@ function sentryActivityEvent(item: SentryActivityHistoryItemV1): TriageActivityE
     kind: known?.kind ?? 'other',
     ...(known?.tone === undefined ? {} : { tone: known.tone }),
     ...(item.actor === undefined ? {} : { actor: item.actor }),
-    summary: item.type,
+    // Human words for what happened ("First seen", "Started escalating"); an unmet type is humanized, never raw.
+    summary: known === undefined ? humanizeSentryActivityType(item.type)
+      : text(`plugins.sentry.ui.activity.event.${item.type}`, humanizeSentryActivityType(item.type)),
   };
+}
+
+/** `set_resolved_in_release` → "Resolved in release": Sentry's own word, said as a sentence. */
+function humanizeSentryActivityType(type: string): string {
+  const words = type.replace(/^set_/u, '').replace(/_/gu, ' ').trim();
+  return words === '' ? type : `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
 function ActivityBody({
@@ -1561,6 +1731,7 @@ function ActivityBody({
   locale: string;
   nowMs: number;
 }>): React.ReactElement {
+  const text = usePluginTranslation();
   if (history.status === 'unavailable') {
     // A malformed `activity` field is not an issue with no history, and the two
     // must never render the same.
@@ -1578,7 +1749,7 @@ function ActivityBody({
     <TriageActivityTimeline
       accessibilityLabel="Recorded activity for this Sentry issue"
       accessibilityLabelKey="plugins.sentry.ui.activityLabel"
-      events={history.items.map(sentryActivityEvent)}
+      events={history.items.map((item) => sentryActivityEvent(item, text))}
       locale={locale}
       nowMs={nowMs}
       empty={(
@@ -1591,13 +1762,6 @@ function ActivityBody({
       )}
       footer={(
         <Stack gap="small">
-          <Text
-            variant="micro"
-            tone="neutral"
-            valueKey="plugins.sentry.ui.activityRecordsRead"
-            fallback="{count} activity record(s) read. Sentry states this history on the issue itself and does not paginate it."
-            values={{ count: history.items.length }}
-          />
           {history.malformedItemCount + history.omittedItemCount === 0
             ? null
             : (
@@ -1639,6 +1803,7 @@ function ActivityPanel({
           history.failure,
           text('plugins.sentry.ui.readFailed', 'Sentry could not complete this read.'), text,
         )}
+        action={<TriageSourceReadFailureDetails failures={[history.failure]} />}
       />
     );
   }
@@ -1659,8 +1824,7 @@ function SentryDetailBody({
   // One render-time read, passed down as data, so no child owns a hidden clock.
   const nowMs = Date.now();
 
-  // The one Tier-A read the detail root owns. The Release association tab's very presence
-  // depends on it, and a conditional tab cannot read its own condition from inside its panel.
+  // Overview and Release association share the detail root's issue summary read.
   const summary = useSentryIssueSummary(input, signal);
   // The one selected-event owner. It lives here, above the tabs, because Overview, an
   // activated occurrence and Stack Trace are three consumers of one projection — and
@@ -1669,14 +1833,6 @@ function SentryDetailBody({
   const selectedEvent = useSentrySelectedEvent(input, signal);
   const overview = React.useMemo(() => projectSentryDetailOverview(input), [input]);
   const openFrameStackTrace = useTriageDetailPanelOpener('stack-trace');
-
-  const releaseSummary = summary.kind === 'ready' ? summary.value : null;
-  const hasReleaseAssociation = releaseSummary !== null
-    && (releaseSummary.firstRelease !== undefined || releaseSummary.lastRelease !== undefined);
-  const hasTraceEvidence = selectedEvent.read.kind === 'success'
-    && sentryProjectionHasTrace(selectedEvent.read.projection);
-  const visible = sentryVisibleDetailTabs({ hasReleaseAssociation, hasTraceEvidence });
-  const tab = sentryResolveSelectedTab(selected, visible);
 
   const panels: Readonly<Record<SentryDetailTabIdV1, React.ReactNode>> = {
     overview: (
@@ -1703,19 +1859,16 @@ function SentryDetailBody({
     'stack-trace': (
       <StackTracePanel controller={selectedEvent} locale={locale} nowMs={nowMs} />
     ),
-    release: releaseSummary === null
-      ? null
-      : <ReleasePanel summary={releaseSummary} locale={locale} nowMs={nowMs} />,
+    release: <ReleasePanel summary={summary} locale={locale} nowMs={nowMs} />,
     activity: <ActivityPanel input={input} locale={locale} nowMs={nowMs} />,
   };
 
-  // The Triage detail asked for one panel (r0.42): its frame draws the tabs.
-  // Stack trace, occurrences and the release are this source's own tabs,
-  // declared after the shared ones.
+  // The Triage frame draws the manifest's tabs. Reads only affect panel contents.
   if (input.panel !== undefined) {
     return (
       <Screen safeArea>
         <TriageDetailPanel
+          scrollOwner={input.panelScrollOwner}
           panel={input.panel}
           retention={DETAIL_PANEL_RETENTION}
           ariaLabel={text('plugins.sentry.ui.tabsLabel', 'Sentry issue detail sections')}
@@ -1737,11 +1890,20 @@ function SentryDetailBody({
             'stack-trace': panels['stack-trace'],
             occurrences: panels.occurrences,
             release: panels.release,
+            actions: <SentryIssueWrites input={input} summary={summary.kind === 'ready' ? summary.value : undefined} />,
           }}
         />
       </Screen>
     );
   }
+
+  const releaseSummary = summary.kind === 'ready' ? summary.value : null;
+  const hasReleaseAssociation = releaseSummary !== null
+    && (releaseSummary.firstRelease !== undefined || releaseSummary.lastRelease !== undefined);
+  const hasTraceEvidence = selectedEvent.read.kind === 'success'
+    && sentryProjectionHasTrace(selectedEvent.read.projection);
+  const visible = sentryVisibleDetailTabs({ hasReleaseAssociation, hasTraceEvidence });
+  const tab = sentryResolveSelectedTab(selected, visible);
 
   return (
     <Screen safeArea>
@@ -1797,7 +1959,7 @@ function SentryDetailSurface(context: RenderContext): React.ReactElement {
     );
   }
 
-  return <TriageDetailInstance><SentryDetailBody input={admitted.input} signal={context.signal} /></TriageDetailInstance>;
+  return <TriageDetailInstance scrollOwner={admitted.input.panelScrollOwner}><SentryDetailBody input={admitted.input} signal={context.signal} /></TriageDetailInstance>;
 }
 
 /**

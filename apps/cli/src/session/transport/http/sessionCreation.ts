@@ -1,0 +1,340 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from '@/api/client/requestOrigin';
+import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import axios from '@/api/client/credentialAxios';
+import { type AxiosResponse } from 'axios';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import type { AccountEncryptionCurrentnessResponse, SessionInitialAccessDraftV1, SessionManagerV1, SessionOrganizationPlacementV1, SessionTeamCredentialBindingIntentListV1, V2SessionByIdResponse } from '@happier-dev/protocol';
+
+import type { StoredCredentials } from '@/persistence';
+import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
+import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
+import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
+import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
+import { encodeBase64 } from '@/api/encryption';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
+import type { SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+
+function readManagedSessionBirthHeader(machineId: string | undefined, token: string, body: unknown): string | undefined {
+  if (!machineId) return undefined;
+  const accountId = readAccountIdFromToken(token);
+  if (!accountId) return undefined;
+  try {
+    const installation = readInstallationIdentityIfExistsSync();
+    if (!installation) return undefined;
+    const proof = signMachineInstallationProof({
+      privateKey: installation.privateKey,
+      payload: buildManagedSessionBirthProofPayloadV1({ machineId, accountId, installationId: installation.installationId, body }),
+    });
+    return JSON.stringify({ machineId, proof });
+  } catch {
+    // Missing or unreadable local proof can leave usage unknown without blocking a valid Session.
+    return undefined;
+  }
+}
+
+
+const REQUEST_ORIGIN = {
+  owner: 'session-birth', purpose: 'commit-session-birth',
+  callSite: 'session/transport/http/sessionCreation.ts#postSessionCreationRequest',
+} satisfies RequestOriginDeclaration;
+
+/** One HTTP boundary for the API client's and seeded creator's Session birth. */
+export async function postSessionCreationRequest<T>(params: Readonly<{
+  serverUrl: string;
+  token: string;
+  body: Readonly<Record<string, unknown>>;
+  localBirthMachineId?: string;
+  launchMachineId?: string;
+  launchInstallationId?: string;
+  launchProfileId?: string;
+  requestLaunchWitness?: boolean;
+  initialProjectKey?: string | null;
+  creationAuthorizationToken?: string;
+  /** Binds the admitted Action's child-creation proof to the exact birth body posted here. */
+  prepareCreationAuthorizationProof?: SessionCreationAuthorizationV1['prepareRequestProof'];
+  /** Host-only signer for the exact birth request under the admitted Action. */
+  authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
+  signal?: AbortSignal;
+  validateStatus?: (status: number) => boolean;
+}>): Promise<AxiosResponse<T>> {
+  params.signal?.throwIfAborted();
+  const creationAuthorizationProof = await params.prepareCreationAuthorizationProof?.(params.body);
+  const body = creationAuthorizationProof ? { ...params.body, creationAuthorizationProof } : params.body;
+  const managedBirthHeader = readManagedSessionBirthHeader(params.localBirthMachineId, params.token, body);
+  const launch: SessionLaunchHeaderV1 = {
+    ...(params.launchMachineId ? { machineId: params.launchMachineId,
+      ...(params.launchInstallationId ? { installationId: params.launchInstallationId } : {}),
+    } : {}),
+    ...(params.launchProfileId ? { profileDigest: projectAutomationSessionLifecycleLaunchProfileId(params.launchProfileId) } : {}),
+  };
+  const bindings = params.body.teamCredentialBindings;
+  const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
+  const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (hasTeamCredentialBindings) {
+      const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
+      if (rejection) throw rejection;
+    }
+    if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+      throw createHttpStatusError(status, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+    }
+    if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
+      throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);
+    }
+    const rollback = readHomeDomainConfirmedRollbackV1(status, data);
+    if (rollback) throw createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
+  };
+  const response = await axios.post<T>(`${params.serverUrl}/v1/sessions`, body, {
+    headers: {
+      ...requestOriginHeaders(REQUEST_ORIGIN),
+      ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+      ...(params.requestLaunchWitness ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
+      ...(params.initialProjectKey !== undefined
+        ? { [SESSION_BIRTH_PROJECT_HEADER_V1]: encodeURIComponent(JSON.stringify(params.initialProjectKey)) } : {}),
+      ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),
+      ...(launch.machineId || launch.profileDigest ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
+      ...(params.creationAuthorizationToken ? { [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: params.creationAuthorizationToken } : {}),
+      ...(params.authorizeRequest ? params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
+        : { Authorization: `Bearer ${params.token}` }),
+      'Content-Type': 'application/json',
+    },
+    // An admitted creation operation owns its lifetime through native open.
+    // Standalone callers without that lifetime retain the existing timeout.
+    timeout: params.signal ? 0 : 60_000,
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.validateStatus ? { validateStatus: params.validateStatus } : {}),
+  }).catch((cause: unknown) => {
+    // A response is handled by the existing refusal/rollback readers. Losing
+    // the response after dispatch cannot prove that Session birth rolled back.
+    if (axios.isAxiosError(cause) && cause.response) {
+      refuseConfirmedCreationFailure(cause.response.status, cause.response.data);
+    }
+    if (readHttpStatus(cause) !== null || classifyHomeDomainHttpMutationFailureV1({
+      error: cause, issued: true, aborted: params.signal?.aborted === true,
+    }) !== 'outcome_unknown') throw cause;
+    throw Object.assign(new Error('Session creation outcome is unknown; reconcile the original creation key before retrying'), {
+      code: 'outcome_unknown' as const,
+      cause: { ...serializeAxiosErrorForLog(cause), code: readNormalizedConnectionErrorCode(cause) },
+    });
+  });
+  refuseConfirmedCreationFailure(response.status, response.data);
+  // Cancellation cannot undo a remote commit, but it cannot report success to
+  // an invocation that has already retired either.
+  params.signal?.throwIfAborted();
+  return response;
+}
+
+export async function getOrCreateSessionByTag(params: Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
+  credentials: StoredCredentials;
+  tag: string;
+  metadata: Record<string, unknown>;
+  agentState: Record<string, unknown> | null;
+  launchMachineId?: string;
+  launchProfileId?: string;
+  currentStorageState?: 'machine_only';
+  externalSourceDates?: ExternalSessionSourceDatesV1;
+  organizationPlacement?: SessionOrganizationPlacementV1;
+  shouldCommit?: () => boolean;
+  initialAccess?: SessionInitialAccessDraftV1;
+  initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
+  preparedFinalSessionId?: string;
+  manager?: SessionManagerV1;
+  primaryTeamId?: string | null;
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+  creationAuthorizationToken?: string;
+  authorizeRequest?: Parameters<typeof postSessionCreationRequest>[0]['authorizeRequest'];
+  prepareCreationAuthorizationProof?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1['prepareRequestProof'];
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  signal?: AbortSignal;
+}>): Promise<{
+  session: V2SessionByIdResponse['session'];
+  created: boolean;
+  creationConfirmed: boolean;
+  organizationPlacement?: SessionOrganizationPlacementV1;
+}> {
+  const serverUrl = resolveServerHttpBaseUrl();
+
+  const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
+    token: params.credentials.token,
+    serverBaseUrl: serverUrl,
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.accountEncryptionCurrentness
+      ? { accountEncryptionCurrentness: params.accountEncryptionCurrentness }
+      : {}),
+  });
+  if (encryptionModeResolution.status === 'currentness_unavailable') {
+    const { error } = encryptionModeResolution;
+    // Match ApiClient's stable auth refusal while preserving the currentness
+    // phase for every other failure before the Session request is issued.
+    if (isAuthenticationStatus(readHttpStatus(error.cause ?? error))) throw error.cause ?? error;
+    throw error;
+  }
+  const {
+    desiredSessionEncryptionMode,
+    accountEncryptionCurrentness,
+    serverSupportsFeatureSnapshot,
+    serverFeaturesSnapshot,
+  } = encryptionModeResolution;
+
+  const initialAccessFields = buildSessionInitialAccessCreateFields(params, serverFeaturesSnapshot);
+  const creationMetadata = addSessionInitialAccessTeamShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
+  const sessionEncryptionContext =
+    desiredSessionEncryptionMode === 'e2ee'
+      ? await resolveSessionEncryptionContext(params.credentials)
+      : null;
+  const metadataEnvelopeFields =
+    desiredSessionEncryptionMode === 'plain'
+      ? buildSessionMetadataEnvelopeCreateFields({
+          credentials: params.credentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+          metadata: creationMetadata,
+          agentState: params.agentState,
+          storedContentMode: 'plain',
+        })
+      : (() => {
+          if (!sessionEncryptionContext) {
+            throw new Error('Session encryption context is unavailable');
+          }
+          return buildSessionMetadataEnvelopeCreateFields({
+            credentials: params.credentials,
+            accountEncryptionMode: accountEncryptionCurrentness.mode,
+            accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+            metadata: creationMetadata,
+            agentState: params.agentState,
+            storedContentMode: 'e2ee',
+            encryptionKey: sessionEncryptionContext.encryptionKey,
+            encryptionVariant: sessionEncryptionContext.encryptionVariant,
+          });
+        })();
+  const dataEncryptionKeyPayload =
+    sessionEncryptionContext?.dataEncryptionKey
+      ? encodeBase64(sessionEncryptionContext.dataEncryptionKey)
+      : null;
+  const materializedInitialAccessFields = await materializeSessionInitialAccessCreateFields({
+    fields: initialAccessFields,
+    sessionEncryptionMode: desiredSessionEncryptionMode,
+    sessionDataKey: sessionEncryptionContext?.encryptionVariant === 'dataKey'
+      ? sessionEncryptionContext.encryptionKey
+      : null,
+    token: params.credentials.token,
+    serverHttpBaseUrl: serverUrl,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+
+  if (params.shouldCommit && !params.shouldCommit()) {
+    throw new Error('Session creation commit precondition failed');
+  }
+  const body = {
+    ...pickSessionCreateOriginFields(params),
+    ...(params.manager !== undefined ? { manager: params.manager } : {}),
+    tag: params.tag,
+    ...metadataEnvelopeFields,
+    dataEncryptionKey: dataEncryptionKeyPayload,
+    ...(params.currentStorageState ? {
+      currentStorageState: params.currentStorageState,
+      ...(params.externalSourceDates ? { externalSourceDates: params.externalSourceDates } : {}),
+    } : {}),
+      ...(params.organizationPlacement ? { organizationPlacement: params.organizationPlacement } : {}),
+      ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
+    ...materializedInitialAccessFields,
+    ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
+    ...(params.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: params.preparedFinalSessionId } : {}),
+    ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
+  };
+  const response = await postSessionCreationRequest<unknown>({
+    serverUrl,
+    token: params.credentials.token,
+    body,
+    ...('sharedMetadata' in body ? {
+      launchMachineId: params.launchMachineId,
+      launchProfileId: params.launchProfileId,
+    } : {}),
+    ...(params.creationAuthorizationToken ? { creationAuthorizationToken: params.creationAuthorizationToken } : {}),
+    ...(params.prepareCreationAuthorizationProof ? { prepareCreationAuthorizationProof: params.prepareCreationAuthorizationProof } : {}),
+    ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+    validateStatus: () => true,
+  });
+
+  const initialTriggerError = readSessionCreationInitialTriggerError(response.data, response.status);
+  if (initialTriggerError) throw initialTriggerError;
+  const initialAccessServerError = response.status === 200
+    ? null
+    : readSessionInitialAccessServerError(response.data, response.status);
+  if (initialAccessServerError) throw initialAccessServerError;
+  if (isAuthenticationStatus(response.status)) {
+    throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data);
+  }
+  if (response.status === 426) {
+    const upgradeRequired = readCliClientUpgradeRequired(response.data);
+    if (
+      upgradeRequired?.requirement
+      && 'kind' in upgradeRequired.requirement
+      && upgradeRequired.requirement.kind === 'account-stored-content'
+    ) {
+      throw Object.assign(
+        new Error('Session creation requires a stored-content-compatible server'),
+        {
+          code: 'client-upgrade-required' as const,
+          retryable: false as const,
+          requirement: upgradeRequired.requirement,
+        },
+      );
+    }
+  }
+  if (response.status !== 200) {
+    const teamCredentialUpdateRequired = readSessionTeamCredentialBindingUpdateRequiredError(response.data);
+    if (teamCredentialUpdateRequired) throw teamCredentialUpdateRequired;
+    throw new Error(`Unexpected status from /v1/sessions: ${response.status}`);
+  }
+
+  const admission = V2SessionByIdResponseSchema.safeParse(response.data);
+  if (!admission.success) throw new Error('Unexpected /v1/sessions response shape');
+  const parsed = admission.data;
+  if (!parsed || !parsed.session || typeof parsed.session !== 'object') {
+    throw new Error('Unexpected /v1/sessions response shape');
+  }
+  const returnedMode = resolveSessionStoredContentEncryptionMode(parsed.session);
+  assertSessionEncryptionModeAllowedByEffectiveClientRequirement(returnedMode);
+  await prepareSessionInitialAccessDataKeyEnvelopes({
+    fields: initialAccessFields,
+    sessionId: parsed.session.id,
+    sessionEncryptionMode: returnedMode,
+    credentials: params.credentials,
+    session: parsed.session,
+    token: params.credentials.token,
+    serverHttpBaseUrl: serverUrl,
+    ...(params.shouldCommit ? { isScopeCurrent: params.shouldCommit } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+  params.signal?.throwIfAborted();
+  // Released and predecessor servers omit `created`; preserve their historical
+  // create-or-load behavior while current servers report the exact race result.
+  return {
+    session: parsed.session,
+    created: parsed.created !== false,
+    creationConfirmed: parsed.created === true,
+    ...(parsed.organizationPlacement
+      ? { organizationPlacement: parsed.organizationPlacement }
+      : {}),
+  };
+}
+

@@ -36,6 +36,24 @@ afterEach(async () => {
 });
 
 describe('useWebOverlayFocusContainment', () => {
+    it('returns to the originating focus zone when an overlay removes its provided trigger', async () => {
+        const composer = document.createElement('textarea');
+        document.body.append(composer);
+        const origin = { current: null as FocusReturnTarget, fallback: composer };
+        const focusReturn = { kind: 'provided', ref: origin } as const;
+        try {
+            const harness = await mountHarness((props: OverlayHarnessProps) => <OverlayHarness {...props} />, {
+                active: false, includeTrigger: true, focusReturn,
+            });
+            origin.current = getElement<HTMLButtonElement>('overlay-trigger');
+            origin.current.focus?.();
+            await harness.render({ active: true, includeTrigger: true, focusReturn });
+            await harness.render({ active: true, includeTrigger: false, focusReturn });
+            await harness.render({ active: false, includeTrigger: false, focusReturn });
+            expect(document.activeElement).toBe(composer);
+        } finally { composer.remove(); }
+    });
+
     it('captures opening focus and moves it into the overlay shell', async () => {
         const harness = await mountHarness((props: OverlayHarnessProps) => <OverlayHarness {...props} />, {
             active: false,
@@ -76,6 +94,27 @@ describe('useWebOverlayFocusContainment', () => {
         expect(tab.defaultPrevented).toBe(true);
         expect(document.activeElement).toBe(editor);
         expect(getElement('overlay-editor').dataset.indents).toBe('1');
+    });
+
+    it('wraps Tab to an explicitly focusable SVG canvas while excluding hidden and disabled SVG controls', async () => {
+        function SvgOverlayHarness() {
+            const containerRef = React.useRef<HTMLDivElement>(null);
+            useWebOverlayFocusContainment({ active: true, containerRef, focusReturn: { kind: 'activation-time' } });
+            return <div ref={containerRef} tabIndex={-1}>
+                <svg tabIndex={0} aria-hidden="true" />
+                <svg tabIndex={0} data-testid="overlay-svg-canvas" />
+                <svg tabIndex={0} aria-disabled="true" />
+                <button data-testid="overlay-svg-last">Done</button>
+            </div>;
+        }
+        await mountHarness(() => <SvgOverlayHarness />, undefined);
+        const canvas = document.querySelector<SVGSVGElement>('[data-testid="overlay-svg-canvas"]')!;
+        const lastAction = getElement<HTMLButtonElement>('overlay-svg-last');
+        lastAction.focus();
+        dispatchTab();
+        expect(document.activeElement).toBe(canvas);
+        dispatchTab({ shiftKey: true });
+        expect(document.activeElement).toBe(lastAction);
     });
 
     it('returns focus to the exact connected trigger when the overlay closes', async () => {

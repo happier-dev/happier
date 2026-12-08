@@ -1,10 +1,14 @@
+import v8 from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
+import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
 
 import {
   assertStrictPluginJsonValue,
   cloneStrictPluginJsonValue,
   cloneStrictPluginJsonValueWithTraversalLimits,
   measureSerializedStrictPluginJsonUtf8Bytes,
+  measureSerializedValidatedStrictPluginJsonUtf8Bytes,
+  measurePluginJsonUtf8Bytes,
 } from './strictJsonValue.js';
 
 function nested(depth: number): unknown {
@@ -22,6 +26,29 @@ function serializedUtf8Bytes(value: unknown): number {
 }
 
 describe('cloneStrictPluginJsonValue', () => {
+
+  it('only enumerates the input record while composing an admitted record with a large member', () => {
+    const text = defineProtocolString({ minLength: 1 });
+    const schema = defineProtocolObject({ content: text }, { policy: 'additive-open/preserve' });
+    const input = { content: 'a'.repeat(256 * 1024), metadata: { origin: 'composer' } };
+    schema.safeParse(input);
+    const keys = vi.spyOn(Object, 'keys');
+    let enumerations: number;
+    let parsed: ReturnType<typeof schema.safeParse>;
+    try {
+      parsed = schema.safeParse(input);
+      enumerations = keys.mock.calls.filter(([record]) => Object.hasOwn(record, 'content')).length;
+    } finally { keys.mockRestore(); }
+    expect(parsed.success).toBe(true);
+    expect(enumerations).toBe(1);
+    if (!parsed.success) throw new Error('Expected the composed record');
+    expect(parsed.data).toEqual(input);
+    expect(Object.getPrototypeOf(parsed.data)).toBe(null);
+    expect(Object.isFrozen(parsed.data)).toBe(true);
+    expect(Object.isFrozen(parsed.data.metadata)).toBe(true);
+    expect(cloneStrictPluginJsonValue(parsed.data, 'composed')).toBe(parsed.data);
+  });
+
   it('walks external data once, then reuses its immutable proof through nested boundary checks', () => {
     const input = { identity: { pluginId: 'acme.count' }, values: [1, 2] };
     const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors');
@@ -82,6 +109,30 @@ describe('cloneStrictPluginJsonValue', () => {
     } finally { descriptors.mockRestore(); }
   });
 
+  it('stores equal-shape snapshots under one shared hidden class instead of one dictionary per object', () => {
+    // Daemons and runners retain tens of thousands of these snapshots (plugin manifests, JSON
+    // schemas). A frozen dictionary-mode object costs its own hash table plus its own map;
+    // a fast-mode object shares one map per shape (P03-MEM-DAEMON).
+    v8.setFlagsFromString('--allow-natives-syntax');
+    const sameMap = new Function('a', 'b', 'return %HaveSameMap(a, b)') as (a: unknown, b: unknown) => boolean;
+    const fast = new Function('o', 'return %HasFastProperties(o)') as (o: unknown) => boolean;
+    const clones = Array.from({ length: 200 }, (_, index) => cloneStrictPluginJsonValue(
+      { type: 'object', description: `field ${index}`, required: ['a'], additionalProperties: false },
+      'schema',
+    ) as Record<string, unknown>);
+    const maps: unknown[] = [];
+    for (const clone of clones) if (!maps.some(seen => sameMap(seen, clone))) maps.push(clone);
+
+    expect(maps.length).toBe(1);
+    expect(clones.filter(clone => !fast(clone)).length).toBe(0);
+    // The shape change keeps the security contract: no prototype, frozen, `__proto__` stays an own key.
+    const hostile = cloneStrictPluginJsonValue(JSON.parse('{"__proto__":{"polluted":true},"a":1}'), 'value') as Record<string, unknown>;
+    expect(Object.getPrototypeOf(hostile)).toBe(null);
+    expect(Object.isFrozen(hostile)).toBe(true);
+    expect(Object.keys(hostile)).toEqual(['__proto__', 'a']);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
   it('accepts valid deep JSON without imposing a traversal-depth quota', () => {
     const deep = nested(12_000);
 
@@ -99,6 +150,36 @@ describe('cloneStrictPluginJsonValue', () => {
 
       expect(measureSerializedStrictPluginJsonUtf8Bytes(cloned, 'value'))
         .toBe(serializedUtf8Bytes(value));
+    }
+  });
+
+  it('measures a Usage query without allocating an encoded buffer for each JSON token', () => {
+    const value = { results: [{ accounting: { contributions: Array.from({ length: 128 }, (_, index) => ({
+      id: `event-${index}`, observedAtMs: index, sessionId: 'session',
+      tokens: { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 3 },
+      cost: { reportedUsd: 0, estimatedUsd: 0.125, currency: 'USD' },
+      label: 'é 中 😀 \ud800',
+    })) } }] };
+    const expected = serializedUtf8Bytes(value);
+    const encoded = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      expect(measureSerializedValidatedStrictPluginJsonUtf8Bytes(value, 'usageQuery')).toBe(expected);
+      expect(encoded.mock.calls.length).toBe(0);
+    } finally { encoded.mockRestore(); }
+  });
+
+  it('preserves Unicode byte counts and exact serialized overflow boundaries', () => {
+    const text = Array.from({ length: 65_536 }, (_, index) => String.fromCharCode(index)).join('');
+    const value = { [text]: [text, '\ud800', '\udc00', '😀', -0, 1e30, null, true] };
+    const expected = serializedUtf8Bytes(value);
+    expect(measureSerializedValidatedStrictPluginJsonUtf8Bytes(value, 'value')).toBe(expected);
+    expect(measureSerializedValidatedStrictPluginJsonUtf8Bytes(value, 'value', expected)).toBe(expected);
+    expect(measureSerializedValidatedStrictPluginJsonUtf8Bytes(value, 'value', expected - 2)).toBe(expected - 1);
+    for (const raw of ['', 'ASCII', 'é', '中', '😀', '\u0000']) {
+      expect(measurePluginJsonUtf8Bytes(raw, 'raw')).toBe(new TextEncoder().encode(raw).byteLength);
+    }
+    for (const raw of ['\ud800', '\udc00', '\ud800x', 'x\udc00']) {
+      expect(() => measurePluginJsonUtf8Bytes(raw, 'raw')).toThrow('well-formed Unicode');
     }
   });
 

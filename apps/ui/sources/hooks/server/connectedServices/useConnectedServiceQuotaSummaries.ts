@@ -6,7 +6,8 @@ import {
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useProfile, useSettingsSelector } from '@/sync/store/hooks';
+import { useProfile } from '@/sync/store/hooks';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from './useConnectedMetadataCatalog';
 import {
     connectedServiceProfileKey,
@@ -24,6 +25,7 @@ import {
 } from '@/sync/domains/features/featureDecisionRuntime';
 import {
     buildSummaryMeters,
+    readConnectedServiceQuotaExhaustion,
     type ConnectedServiceQuotaSummaryMeter,
     type ConnectedServiceQuotaSummaryStrategy,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
@@ -32,6 +34,8 @@ import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 
 import {
     useConnectedServiceQuotaSnapshots,
@@ -50,6 +54,8 @@ import {
     type PluginLocalizedTextResolver,
 } from '@/sync/domains/plugins/ui/i18n';
 
+import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
+
 export { buildSummaryMeters, type ConnectedServiceQuotaSummaryMeter } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
 
 export type ConnectedServiceQuotaSummary = Readonly<{
@@ -65,10 +71,18 @@ export type ConnectedServiceQuotaSummary = Readonly<{
     planLabel: string | null;
     primaryMeter: ConnectedServiceQuotaSummaryMeter | null;
     meters: ReadonlyArray<ConnectedServiceQuotaSummaryMeter>;
+    /** The admitted observation already read for these windows. Kept only in memory. */
+    paceReading?: ProviderAccountUsagePaceReading;
+    /** The summary can prove exhaustion from the full observed set, including unshown credits. */
+    quotaExhausted?: boolean;
     /** When the server read this snapshot (epoch ms), for an honest "as of". */
     fetchedAt: number;
+    /** How long the producer says this read stays fresh; absent when it gives no window. */
+    staleAfterMs?: number;
     /** The account's usage resets (Codex), as this read reported them; null when it has none. */
     recoveryCredits: ConnectedServiceQuotaRecoveryCreditsV1 | null;
+    /** The subscription carried by the qualified quota observation. */
+    subscription?: ProviderAccountSubscriptionV1;
 } & ConnectedServiceQuotaAccountIdentity>;
 
 /**
@@ -79,7 +93,9 @@ export type ConnectedServiceQuotaSummary = Readonly<{
 export type ConnectedServiceQuotaAccountIdentity = Readonly<{
     /** Groups one provider's accounts (the service's `pluginId/localId`). */
     serviceGroupKey: string;
-    /** The name someone gave the account in Happier, else its display name; null when it has neither. */
+    /** The nickname someone chose in Happier, when present. */
+    profileLabel?: string | null;
+    /** The nickname if present, otherwise the name supplied by the provider. */
     accountLabel: string | null;
     /** The provider's email for the account, when it reports one. */
     accountEmail: string | null;
@@ -91,7 +107,7 @@ export type ConnectedServiceAccountWithoutUsage = Readonly<{
     key: string;
     serviceLabel: string;
     legacyServiceId: ConnectedServiceId | null;
-    state: 'loading' | 'unavailable';
+    state: 'loading' | 'unavailable' | 'no_usage_observed';
 } & ConnectedServiceQuotaAccountIdentity>;
 
 export type ConnectedServiceQuotaAccountPresentation = ConnectedServiceQuotaAccountIdentity & Pick<ConnectedServiceQuotaSummary,
@@ -169,7 +185,8 @@ function resolveAccountIdentity(input: Readonly<{
 }>): ConnectedServiceQuotaAccountIdentity {
     return {
         serviceGroupKey: input.serviceGroupKey,
-        accountLabel: input.profileLabel?.trim() || input.displayName?.trim() || null,
+        ...(input.profileLabel ? { profileLabel: input.profileLabel } : {}),
+        accountLabel: input.profileLabel ?? (input.displayName?.trim() || null),
         accountEmail: input.email?.trim() || null,
         accountId: input.accountId,
     };
@@ -180,50 +197,12 @@ export function resolveQuotaSummaryStrategy(raw: unknown): ConnectedServiceQuota
     return raw === 'min_remaining' ? 'min_remaining' : 'primary';
 }
 
-export function useConnectedServiceQuotaSummaries(options?: Readonly<{
-    /** `cache_only`: summarise what this launch already read; never start a read (a hub). */
-    fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
-}>): Readonly<{
-    summaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
-    /** Profile and last-known catalog identity, independent of whether any quota meters have arrived. */
-    accountIdentities: ReadonlyArray<ConnectedServiceQuotaAccountPresentation>;
-    /**
-     * Connected accounts with no usage to show, each with why. A `cache_only` read claims nothing
-     * about an account it has not read.
-     */
-    accountsWithoutUsage: ReadonlyArray<ConnectedServiceAccountWithoutUsage>;
-    /** Accounts that need a new sign-in (their usage is not read), for the fix beside usage. */
-    accountsNeedingSignIn: ReadonlyArray<ConnectedServiceAccountNeedingSignIn>;
-    /** Keys and tokens that answered without any limit: counted, never listed as "unavailable". */
-    keysWithoutLimits: number;
-    /** Accounts a pool is using right now (summary keys). */
-    inUseAccountKeys: ReadonlySet<string>;
-    /**
-     * Each read account's provider-account usage record (summary key → record id), the server-minted
-     * binding to its subscription and usage resets (`useProviderAccountUsageSnapshots`); null on the
-     * legacy transport.
-     */
-    usageRecordIdsByKey: Readonly<Record<string, ProviderAccountUsageRecordId | null>>;
-    /** Current read activity, separate from an explicit provider-refresh operation. */
-    loadingByKey: Readonly<Record<string, boolean>>;
-    isRefreshing: boolean;
-    hasConnectedProfiles: boolean;
-    refreshableKeys: readonly string[];
-    refreshingByKey: Readonly<Record<string, boolean>>;
-    errorsByKey: Readonly<Record<string, string | null>>;
-    refresh(keys?: readonly string[]): Promise<void>;
-}> {
+function useConnectedServiceQuotaAccountModel() {
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
     const profile = useProfile((profile) => ({
         connectedAccountsV4: profile.connectedAccountsV4,
         connectedServicesV2: profile.connectedServicesV2,
-        connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
-    }));
-    const quotaSettings = useSettingsSelector((settings) => ({
-        connectedServicesQuotaPinnedMeterIdsByKey: settings.connectedServicesQuotaPinnedMeterIdsByKey,
-        connectedServicesQuotaSummaryStrategyByKey: settings.connectedServicesQuotaSummaryStrategyByKey,
-    }));
-    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
+    }), ['connectedAccountsV4', 'connectedServicesV2']);
     const connectedServicesRegistrySnapshot = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const serverFeatures = useServerFeaturesRuntimeSnapshot({
@@ -275,31 +254,18 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         quotasEnabled,
     ]);
 
-    const {
-        profiles: connectedProfiles,
-        snapshotsByKey,
-        loadingByKey,
-        readByKey,
-        usageRecordIdsByKey,
-        refreshableKeys,
-        refreshingByKey,
-        errorsByKey,
-        refresh,
-    } = useConnectedServiceQuotaSnapshots(quotaProfileInputs, { fetchPolicy: options?.fetchPolicy });
-    const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
     // Identity is already Account data; feature/transport discovery only admits
     // quota reads. It cannot make a known account nameless before the first read.
     const identityProfiles = React.useMemo(() => normalizeConnectedServiceQuotaProfileRefs([
         ...profile.connectedAccountsV4.map(account => ({ ref: account.ref })),
-        ...connectedProfiles.filter(entry => entry.kind === 'legacy'),
-    ]), [profile.connectedAccountsV4, connectedProfiles]);
+        ...quotaProfileInputs.filter(entry => !('ref' in entry)),
+    ]), [profile.connectedAccountsV4, quotaProfileInputs]);
+    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
+        enabled: identityProfiles.length > 0,
+    });
 
-    const { summaries, accountIdentities, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
-        const next: ConnectedServiceQuotaSummary[] = [];
-        const accountIdentities: ConnectedServiceQuotaAccountPresentation[] = [];
-        const withoutUsage: ConnectedServiceAccountWithoutUsage[] = [];
-        let keysWithoutLimits = 0;
-        for (const entry of identityProfiles) {
+    const accountRows = React.useMemo(() => {
+        return identityProfiles.flatMap((entry) => {
             const summaryService = entry.kind === 'qualified'
                 ? resolveQualifiedSummaryService({
                     ref: entry.ref,
@@ -313,7 +279,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                     labelsByKey,
                     localizePluginText,
                 });
-            if (!summaryService) continue;
+            if (!summaryService) return [];
             const presentation = entry.kind === 'qualified'
                 ? profile.connectedAccountsV4.find((account) => (
                     account.ref.service.pluginId === entry.ref.service.pluginId
@@ -321,6 +287,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                     && account.ref.accountId === entry.ref.accountId
                 ))
                 : undefined;
+            const isApiKey = resolveConnectedAccountAccessMode(presentation)?.kind === 'apiKey';
             const legacyProfile = entry.kind === 'qualified'
                 ? undefined
                 : profile.connectedServicesV2
@@ -333,24 +300,102 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 email: presentation?.providerIdentity?.email ?? legacyProfile?.providerEmail ?? null,
                 accountId: summaryService.profileId,
             });
-            accountIdentities.push({ key: entry.key, ...summaryService, ...identity });
+            return [{ entry, summaryService, identity, isApiKey }];
+        });
+
+    }, [identityProfiles, labelsByKey, connectedServicesRegistrySnapshot.entries, localizePluginText,
+        profile.connectedAccountsV4, profile.connectedServicesV2]);
+    const accountIdentities = React.useMemo(() => accountRows.map(({ entry, summaryService, identity }) => ({
+        key: entry.key, ...summaryService, ...identity,
+    })), [accountRows]);
+    return { profile, quotasEnabled, accountTransport, quotaProfileInputs, accountRows, accountIdentities,
+        labelsByKey, connectedServicesRegistrySnapshot, localizePluginText };
+}
+
+/** Account labels subscribe to identity inputs only, independently of quota-cache publications. */
+export function useConnectedServiceAccountIdentities(): readonly ConnectedServiceQuotaAccountPresentation[] {
+    return useConnectedServiceQuotaAccountModel().accountIdentities;
+}
+
+export function useConnectedServiceQuotaSummaries(options?: Readonly<{
+    /** `cache_only`: summarise what this launch already read; never start a read (a hub). */
+    fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
+}>): Readonly<{
+    summaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
+    /** Profile and last-known catalog identity, independent of whether any quota meters have arrived. */
+    accountIdentities: ReadonlyArray<ConnectedServiceQuotaAccountPresentation>;
+    /**
+     * Connected accounts with no usage to show, each with why. A `cache_only` read claims nothing
+     * about an account it has not read.
+     */
+    accountsWithoutUsage: ReadonlyArray<ConnectedServiceAccountWithoutUsage>;
+    /** Accounts that need a new sign-in (their usage is not read), for the fix beside usage. */
+    accountsNeedingSignIn: ReadonlyArray<ConnectedServiceAccountNeedingSignIn>;
+    /** Keys and tokens that answered without any limit: counted, never listed as "unavailable". */
+    keysWithoutLimits: number;
+    /** Accounts a pool is using right now (summary keys). */
+    inUseAccountKeys: ReadonlySet<string>;
+    /**
+     * Each read account's provider-account usage record (summary key → record id), the server-minted
+     * binding to its subscription and usage resets (`useProviderAccountUsageSnapshots`); null on the
+     * legacy transport.
+     */
+    usageRecordIdsByKey: Readonly<Record<string, ProviderAccountUsageRecordId | null>>;
+    /** Current read activity, separate from an explicit provider-refresh operation. */
+    loadingByKey: Readonly<Record<string, boolean>>;
+    isRefreshing: boolean;
+    hasConnectedProfiles: boolean;
+    refreshableKeys: readonly string[];
+    refreshingByKey: Readonly<Record<string, boolean>>;
+    errorsByKey: Readonly<Record<string, string | null>>;
+    backoffRetryAtByKey: Readonly<Partial<Record<string, number>>>;
+    refresh(keys?: readonly string[]): Promise<void>;
+}> {
+    const { profile, quotasEnabled, accountTransport, quotaProfileInputs, accountRows, accountIdentities,
+        labelsByKey, connectedServicesRegistrySnapshot, localizePluginText } = useConnectedServiceQuotaAccountModel();
+    const groups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
+    const quotaSettings = useSettingsValues([
+        'connectedServicesQuotaPinnedMeterIdsByKey',
+        'connectedServicesQuotaSummaryStrategyByKey',
+    ]);
+    const {
+        profiles: connectedProfiles,
+        snapshotsByKey,
+        loadingByKey,
+        readByKey,
+        usageRecordIdsByKey,
+        refreshableKeys,
+        refreshingByKey,
+        errorsByKey,
+        backoffRetryAtByKey,
+        refresh,
+    } = useConnectedServiceQuotaSnapshots(quotaProfileInputs, { fetchPolicy: options?.fetchPolicy });
+    const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
+    const { summaries, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
+        const next: ConnectedServiceQuotaSummary[] = [];
+        const withoutUsage: ConnectedServiceAccountWithoutUsage[] = [];
+        let keysWithoutLimits = 0;
+        for (const { entry, summaryService, identity, isApiKey } of accountRows) {
             if (!quotasEnabled || !connectedProfiles.some(profile => profile.key === entry.key)) continue;
             const snapshot = snapshotsByKey[entry.key];
             if (!snapshot || snapshot.meters.length === 0) {
                 // In flight (or not started yet) reads as loading; a finished read without usage is
-                // unavailable. A cache-only reader says nothing about an account it did not read.
+                // unavailable unless the canonical snapshot says no observation exists yet. A
+                // cache-only reader says nothing about an account it did not read.
                 const read = readByKey[entry.key] === true && loadingByKey[entry.key] !== true;
+                const failed = errorsByKey[entry.key] != null;
+                const noUsageObserved = snapshot?.state === 'not_loaded';
                 // A key that answered without limits reports none by design: counted, not "unavailable".
-                if (read && presentation?.kind === 'token') {
+                if (read && isApiKey && !failed) {
                     keysWithoutLimits += 1;
                     continue;
                 }
-                if (readsAccounts || read) {
+                if (readsAccounts || read || failed) {
                     withoutUsage.push({
                         key: entry.key,
                         serviceLabel: summaryService.serviceLabel,
                         legacyServiceId: summaryService.legacyServiceId,
-                        state: read ? 'unavailable' : 'loading',
+                        state: failed ? 'unavailable' : noUsageObserved ? 'no_usage_observed' : read ? 'unavailable' : 'loading',
                         ...identity,
                     });
                 }
@@ -368,15 +413,27 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 continue;
             }
 
+            const recordId = usageRecordIdsByKey[entry.key];
+            const observedAtMs = snapshot.evidence?.observedAtMs;
+            const paceReading: ProviderAccountUsagePaceReading | undefined = recordId && observedAtMs !== undefined
+                && snapshot.state === 'loaded_data' && !errorsByKey[entry.key] ? {
+                    recordId, observedAtMs, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
+                    confidence: snapshot.confidence === 'exact' ? 'confirmed' : 'estimated',
+                    meters: snapshot.meters, planLabel: snapshot.planLabel, subscription: snapshot.subscription,
+                } : undefined;
             next.push({
                 key: entry.key,
                 ...summaryService,
                 ...identity,
-                planLabel: snapshot.planLabel,
+                planLabel: isApiKey ? null : snapshot.planLabel,
                 primaryMeter: meters[0] ?? null,
+                quotaExhausted: readConnectedServiceQuotaExhaustion(snapshot.meters),
                 meters,
+                ...(paceReading ? { paceReading } : {}),
                 fetchedAt: snapshot.fetchedAt,
+                ...(snapshot.staleAfterMs !== undefined ? { staleAfterMs: snapshot.staleAfterMs } : {}),
                 recoveryCredits: snapshot.recoveryCredits ?? null,
+                ...('ref' in snapshot && snapshot.subscription ? { subscription: snapshot.subscription } : {}),
             });
         }
 
@@ -393,24 +450,20 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                     : left.key.localeCompare(right.key);
             }),
             accountsWithoutUsage: withoutUsage,
-            accountIdentities,
             keysWithoutLimits,
         };
     }, [
-        connectedServicesRegistrySnapshot,
+        accountRows,
         connectedProfiles,
-        identityProfiles,
         quotasEnabled,
-        localizePluginText,
+        errorsByKey,
         loadingByKey,
-        profile.connectedAccountsV4,
-        profile.connectedServicesV2,
         readByKey,
         readsAccounts,
-        labelsByKey,
         quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey,
         quotaSettings.connectedServicesQuotaSummaryStrategyByKey,
         snapshotsByKey,
+        usageRecordIdsByKey,
     ]);
 
     const isRefreshing = React.useMemo(
@@ -449,7 +502,6 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         });
     }, [accountTransport, connectedServicesRegistrySnapshot.entries, localizePluginText, profile.connectedAccountsV4, labelsByKey]);
 
-    const groups = profile.connectedAccountGroupsV4;
     const inUseAccountKeys = React.useMemo(() => new Set((groups ?? []).flatMap((group) => (
         group.activeConnectedAccountId
             ? [connectedServiceProfileKey({
@@ -473,6 +525,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         refreshableKeys,
         refreshingByKey,
         errorsByKey,
+        backoffRetryAtByKey,
         refresh,
     };
 }

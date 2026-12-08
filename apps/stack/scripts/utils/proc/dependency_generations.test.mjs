@@ -1,0 +1,378 @@
+// @happier-test-preparation source-condition
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import * as dependencies from './dependency_refresh.mjs';
+import { moveInPlaceInstallationIntoGeneration, readCurrentDependencyGeneration } from './dependency_generations.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { writeRunningStackState } from '../../testkit/core/running_stack_owner.mjs';
+import { observePidLiveness } from './pids.mjs';
+
+// The package manager is the process boundary: this fake installs like pnpm
+// does in place (remove a package, then write its files one by one). Locking,
+// generations, switching and retention are the real owners.
+async function fakeInstall(dir, version, { pause } = {}) {
+  for (const [modules, name] of [['node_modules', 'dep'], [join('packages', 'a', 'node_modules'), 'dep2']]) {
+    const packageDir = join(dir, modules, name);
+    await rm(packageDir, { recursive: true, force: true });
+    await mkdir(packageDir, { recursive: true });
+    await pause?.();
+    await writeFile(join(packageDir, 'index.js'), `module.exports = ${JSON.stringify(version)};\n`);
+  }
+  // pnpm links workspace packages relative to the directory it installed in.
+  await rm(join(dir, 'node_modules', 'a'), { force: true });
+  await symlink(join('..', 'packages', 'a'), join(dir, 'node_modules', 'a'));
+}
+
+async function setup(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-dependency-generations-' });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
+  delete env.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+  const installDir = fixture.path('repo');
+  await mkdir(join(installDir, 'packages', 'a', 'src'), { recursive: true });
+  await writeFile(join(installDir, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(join(installDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v1\n');
+  await writeFile(join(installDir, 'packages', 'a', 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0' }));
+  await dependencies.withDependencyRefresh({ installDir, env }, () => fakeInstall(installDir, 'v1'));
+  return { fixture, env, installDir };
+}
+
+const readInstalled = installDir => [
+  readFileSync(join(installDir, 'node_modules', 'dep', 'index.js'), 'utf8'),
+  readFileSync(join(installDir, 'packages', 'a', 'node_modules', 'dep2', 'index.js'), 'utf8'),
+];
+
+test('readers keep resolving, without waiting, while a generation-managed tree installs and switches', async t => {
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  let installing = true;
+  const failures = [];
+  let custodyReads = 0;
+  let plainReads = 0;
+  // A long process that loads lazily holds no custody at all.
+  const plainReader = (async () => {
+    while (installing) {
+      try { readInstalled(installDir); plainReads += 1; } catch (error) { failures.push(`plain ${error.code}`); }
+      await delay(1);
+    }
+  })();
+  // Short readers take custody only while resolving.
+  const custodyReader = (async () => {
+    while (installing) {
+      try {
+        await dependencies.withDependencyConsumption({ installDir, env }, async () => { readInstalled(installDir); });
+        if (installing) custodyReads += 1;
+      } catch (error) { failures.push(`custody ${error.code ?? error.message}`); }
+      await delay(1);
+    }
+  })();
+  const result = await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => {
+      await fakeInstall(installCwd, 'v2', { pause: () => delay(200) });
+      await publishInstallation?.();
+    });
+  installing = false;
+  await Promise.all([plainReader, custodyReader]);
+  assert.equal(result.refreshed, true);
+  assert.deepEqual(failures, [], 'no read may miss an installed file');
+  assert.ok(plainReads > 0);
+  assert.ok(custodyReads > 0, 'a custody reader must not wait for the installer');
+  assert.deepEqual(readInstalled(installDir), ['module.exports = "v2";\n', 'module.exports = "v2";\n']);
+  assert.equal((await dependencies.inspectDependencyRefresh({ installDir, env })).required, false);
+  // Workspace links reach the real project, including files created after the install.
+  await mkdir(join(installDir, 'packages', 'a', 'dist'));
+  await writeFile(join(installDir, 'packages', 'a', 'dist', 'later.js'), '');
+  assert.equal(await realpath(join(installDir, 'node_modules', 'a', 'dist', 'later.js')),
+    await realpath(join(installDir, 'packages', 'a', 'dist', 'later.js')));
+});
+
+test('the replaced generation stays while a reader that entered before the switch holds it, then goes', async t => {
+  const { env, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  const container = join(installDir, '.happier', 'deps', 'node_modules');
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let entered;
+  const inside = new Promise(resolve => { entered = resolve; });
+  const reader = dependencies.withDependencyConsumption({ installDir, env }, async () => { entered(); await held; });
+  await inside;
+  await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => { await fakeInstall(installCwd, 'v2'); await publishInstallation?.(); });
+  const second = readCurrentDependencyGeneration(installDir);
+  assert.notEqual(second, first);
+  assert.deepEqual((await readdir(container)).sort(), [first, second].sort(), 'the reader still holds the first generation');
+  release();
+  await reader;
+  assert.deepEqual(await readdir(container), [second], 'its last reader removes the replaced generation');
+});
+
+test('a failed generation install leaves the live tree and its admission untouched', async t => {
+  const { env, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  await assert.rejects(dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir }) => {
+      await fakeInstall(installCwd, 'broken');
+      throw Object.assign(new Error('ERR_PNPM_OUTDATED_LOCKFILE'), { code: 'ERR_PNPM_OUTDATED_LOCKFILE' });
+    }), { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED' });
+  assert.equal(readCurrentDependencyGeneration(installDir), first);
+  assert.deepEqual(readInstalled(installDir), ['module.exports = "v1";\n', 'module.exports = "v1";\n']);
+  assert.deepEqual(await readdir(join(installDir, '.happier', 'deps', 'node_modules')), [first]);
+  // Readers still enter; consumers do not retry the same failed inputs.
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => { readInstalled(installDir); });
+  const readiness = await dependencies.inspectDependencyRefresh({ installDir, env });
+  assert.equal(readiness.failedInstallIdentity, readiness.installIdentity);
+  assert.equal(existsSync(join(installDir, 'node_modules')), true);
+});
+
+test('a reader leaving while a generation installs never removes the installing generation', async t => {
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  // 2026-11-18 14:49Z: a reader exiting mid-install pruned the generation being
+  // installed (neither current nor recorded), and the switch then published it empty.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let entered;
+  const inside = new Promise(resolve => { entered = resolve; });
+  const reader = dependencies.withDependencyConsumption({ installDir, env }, async () => { entered(); await held; });
+  await inside;
+  await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => {
+      await fakeInstall(installCwd, 'v2');
+      release();
+      await reader;
+      await publishInstallation?.();
+    });
+  assert.deepEqual(readInstalled(installDir), ['module.exports = "v2";\n', 'module.exports = "v2";\n']);
+});
+
+test('an installation whose generation lost its tree midway never switches, and the previous generation stays live', async t => {
+  const { env, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  // The installer reports success, but its tree is gone (ENOSPC, a removal):
+  // publishing must refuse before any live path changes.
+  await assert.rejects(dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => {
+      await fakeInstall(installCwd, 'v2');
+      await rm(installCwd, { recursive: true, force: true });
+      await publishInstallation?.();
+    }), { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED' });
+  assert.equal(readCurrentDependencyGeneration(installDir), first);
+  assert.deepEqual(readInstalled(installDir), ['module.exports = "v1";\n', 'module.exports = "v1";\n']);
+  assert.deepEqual(await readdir(join(installDir, '.happier', 'deps', 'node_modules')), [first]);
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => { readInstalled(installDir); });
+  assert.equal((await dependencies.inspectDependencyRefresh({ installDir, env })).failedInstallIdentity !== null, true);
+});
+
+test('a Stack running on the checkout keeps the replaced generation until it exits', async t => {
+  const { fixture, env: baseEnv, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  const container = join(installDir, '.happier', 'deps', 'node_modules');
+  // A running Stack on this checkout (a server or daemon that loads lazily) holds no
+  // dependency custody; its process is the boundary, so a real idle child launched
+  // with the Stack's identity stands in.
+  const stacks = fixture.path('stacks');
+  const { ownerPid } = await writeRunningStackState(t, join(stacks, 'dev'));
+  await writeFile(join(stacks, 'dev', 'env'), `HAPPIER_STACK_REPO_DIR=${installDir}\n`);
+  const env = { ...baseEnv, HAPPIER_STACK_STORAGE_DIR: stacks, HAPPIER_STACK_ENV_FILE: '', HAPPIER_STACK_STACK: '' };
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => { await fakeInstall(installCwd, 'v2'); await publishInstallation?.(); });
+  const second = readCurrentDependencyGeneration(installDir);
+  assert.deepEqual((await readdir(container)).sort(), [first, second].sort(), 'the running Stack still holds the first generation');
+  process.kill(ownerPid, 'SIGKILL');
+  while (observePidLiveness(ownerPid).status !== 'dead') await delay(10);
+  // The next reader to finish releases what nothing holds any more.
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => { readInstalled(installDir); });
+  assert.deepEqual(await readdir(container), [second]);
+});
+
+test('a long-running Stack pins only the generation it runs on, not every generation replaced while it runs', async t => {
+  // P03-INFRA-SWEEP-5 (2026-11-18): each switch retained the replaced generation for every
+  // running Stack, and pruning kept everything newer than the oldest record, so a 45 h
+  // Stack supervisor pinned all 18 dependency generations (22.6 GiB) on the controller.
+  const { fixture, env: baseEnv, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  const container = join(installDir, '.happier', 'deps', 'node_modules');
+  const stacks = fixture.path('stacks');
+  await writeRunningStackState(t, join(stacks, 'dev'));
+  await writeFile(join(stacks, 'dev', 'env'), `HAPPIER_STACK_REPO_DIR=${installDir}\n`);
+  const env = { ...baseEnv, HAPPIER_STACK_STORAGE_DIR: stacks, HAPPIER_STACK_ENV_FILE: '', HAPPIER_STACK_STACK: '' };
+  const switchTo = async version => {
+    await writeFile(join(installDir, 'pnpm-lock.yaml'), `# ${version}\n`);
+    await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+      async ({ installCwd = installDir, publishInstallation }) => { await fakeInstall(installCwd, version); await publishInstallation?.(); });
+    return readCurrentDependencyGeneration(installDir);
+  };
+  await switchTo('v2');
+  const third = await switchTo('v3');
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => { readInstalled(installDir); });
+  assert.deepEqual((await readdir(container)).sort(), [first, third].sort(),
+    'the Stack keeps the generation it runs on; the intermediate one nothing uses is collected');
+});
+
+test('a lock-only writer on a generation-managed tree runs beside a long-lived reader; new readers wait only from its mutation', async t => {
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let entered;
+  const inside = new Promise(resolve => { entered = resolve; });
+  const server = dependencies.withDependencyConsumption({ installDir, env }, async () => { entered(); await held; });
+  t.after(() => release());
+  await inside;
+  let mutate, marked, finish;
+  const mutation = new Promise(resolve => { mutate = resolve; });
+  const markedNow = new Promise(resolve => { marked = resolve; });
+  const finished = new Promise(resolve => { finish = resolve; });
+  // The UI output repair's shape: inspect under the writer lock, then mark and write outputs.
+  const writer = dependencies.withDependencyRefreshLock({ installDir, env }, async () => {
+    await mutation;
+    await dependencies.markDependencyMutation({ installDir, env, output: 'ui-dependency-outputs' });
+    marked();
+    await finished;
+  });
+  const before = await Promise.race([
+    dependencies.withDependencyConsumption({ installDir, env }, async () => 'entered'),
+    delay(5000).then(() => 'blocked'),
+  ]);
+  assert.equal(before, 'entered', 'consumers keep entering while the writer has not mutated anything');
+  mutate();
+  await markedNow;
+  const during = await dependencies.withDependencyConsumption({ installDir, env, wait: false }, async () => 'entered')
+    .catch(error => error.code);
+  assert.notEqual(during, 'entered', 'a new consumer does not enter during the mutation');
+  finish();
+  assert.equal(await Promise.race([writer.then(() => 'done'), delay(5000).then(() => 'waiting')]), 'done',
+    'the writer never waits for the long-lived reader');
+  assert.equal(await dependencies.withDependencyConsumption({ installDir, env }, async () => 'entered'), 'entered');
+  release();
+  await server;
+});
+
+test('ordinary readers enter the installed generation while publication waits for a checkout build', { timeout: 15_000 }, async t => {
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  let release, entered, waiting;
+  const held = new Promise(resolve => { release = resolve; });
+  const inside = new Promise(resolve => { entered = resolve; });
+  const waitingAtPublication = new Promise(resolve => { waiting = resolve; });
+  const options = { installDir, env, signal: t.signal };
+  const build = dependencies.withDependencyConsumption({ ...options, stableCheckout: true }, async () => {
+    entered();
+    await held;
+    assert.ok(readInstalled(installDir).every(content => content.includes('v1')));
+  });
+  await inside;
+
+  const writeStderr = process.stderr.write;
+  const notice = t.mock.method(process.stderr, 'write', function (chunk, ...args) {
+    if (String(chunk).includes('waiting for dependency consumers lock')) waiting();
+    return writeStderr.call(this, chunk, ...args);
+  });
+  const refresh = dependencies.withDependencyRefresh({ ...options, generationInstall: true,
+    env: { ...env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' } }, async ({ installCwd, publishInstallation }) => {
+    await fakeInstall(installCwd, 'v2');
+    await publishInstallation();
+  });
+  try {
+    await Promise.race([waitingAtPublication, refresh.then(() => assert.fail('published before the checkout build finished'))]);
+    const published = await dependencies.withDependencyConsumption({ ...options, wait: false }, () => readInstalled(installDir));
+    assert.ok(published.every(content => content.includes('v1')), 'ordinary readers use the complete old generation');
+    await assert.rejects(dependencies.withDependencyConsumption({ ...options, stableCheckout: true, wait: false },
+      () => assert.fail('a second checkout build extended the writer wait')), { code: 'EJSONOWNERFILELOCKBUSY' });
+  } finally {
+    notice.mock.restore();
+    release();
+    await Promise.all([build, refresh]);
+  }
+  assert.ok(readInstalled(installDir).every(content => content.includes('v2')));
+});
+
+test('a routed payload keeps the generation it started on through a switch, and it goes once the payload exits', async t => {
+  const { env, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  const container = join(installDir, '.happier', 'deps', 'node_modules');
+  // A long typecheck: a process with no dependency custody that keeps reading the tree it resolved.
+  const payload = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => payload.kill());
+  // The custody wrapper registers the payload's process before it runs (the CLI is the process boundary).
+  const cli = new URL('./retain_dependency_generation.mjs', import.meta.url).pathname;
+  const registered = spawnSync(process.execPath, [cli, installDir, String(payload.pid)], { env, encoding: 'utf8' });
+  assert.equal(registered.status, 0, registered.stderr);
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => { await fakeInstall(installCwd, 'v2'); await publishInstallation?.(); });
+  const second = readCurrentDependencyGeneration(installDir);
+  assert.deepEqual((await readdir(container)).sort(), [first, second].sort(), 'the running payload still holds its generation');
+  payload.kill();
+  await once(payload, 'exit');
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => {});
+  assert.deepEqual(await readdir(container), [second]);
+});
+
+test('a Stack process started on the checkout keeps the generation it started on, even when it starts after a switch inventory', async t => {
+  const { fixture, env, installDir } = await setup(t);
+  const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;
+  const container = join(installDir, '.happier', 'deps', 'node_modules');
+  // The Stack runtime owner records its processes; the process is the boundary.
+  const server = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => server.kill());
+  const stackDir = fixture.path('stacks', 'qa');
+  await mkdir(stackDir, { recursive: true });
+  await writeFile(join(stackDir, 'env'), `HAPPIER_STACK_REPO_DIR=${installDir}\n`);
+  const { writeStackRuntimeStateFile } = await import('../stack/runtime_state.mjs');
+  // The Stack owner runs with its own environment (here, the fixture's stack home).
+  const savedHome = process.env.HAPPIER_STACK_HOME_DIR;
+  process.env.HAPPIER_STACK_HOME_DIR = env.HAPPIER_STACK_HOME_DIR;
+  t.after(() => { if (savedHome === undefined) delete process.env.HAPPIER_STACK_HOME_DIR; else process.env.HAPPIER_STACK_HOME_DIR = savedHome; });
+  await writeStackRuntimeStateFile(join(stackDir, 'stack.runtime.json'), { version: 1, stackName: 'qa', ownerPid: server.pid });
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  // No Stack inventory at the switch (the storage root is elsewhere): only the start registration can retain it.
+  await dependencies.withDependencyRefresh({ installDir, env, generationInstall: true },
+    async ({ installCwd = installDir, publishInstallation }) => { await fakeInstall(installCwd, 'v2'); await publishInstallation?.(); });
+  assert.deepEqual((await readdir(container)).length, 2, 'the Stack process still holds its generation');
+  assert.ok((await readdir(container)).includes(first));
+  server.kill();
+  await once(server, 'exit');
+  await dependencies.withDependencyConsumption({ installDir, env }, async () => {});
+  assert.deepEqual((await readdir(container)).length, 1);
+});
+
+
+test('malformed readers do not retain all generations and dead holders release their generation', async t => {
+  const { fixture, installDir } = await setup(t);
+  const { pruneDependencyGenerations, retainDependencyGeneration, createDependencyGeneration } = await import('./dependency_generations.mjs');
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  const readersDir = fixture.path('readers');
+  await mkdir(readersDir);
+  const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  t.after(() => live.kill());
+  const pinned = await createDependencyGeneration(installDir);
+  retainDependencyGeneration(readersDir, pinned.name, [live.pid]);
+  await writeFile(join(readersDir, `reader-${process.pid}-empty.json`), '');
+  await writeFile(join(readersDir, `reader-${process.pid}-null.json`), 'null');
+  await writeFile(join(readersDir, `reader-${process.pid}-old.json`), JSON.stringify({ pid: process.pid }));
+  const stale = await createDependencyGeneration(installDir);
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir, dryRun: true }), [stale.name]);
+  assert.equal(existsSync(stale.genRoot), true, 'dry-run leaves the obsolete generation intact');
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir }), [stale.name]);
+  assert.equal(existsSync(pinned.genRoot), true);
+  const exited = once(live, 'exit');
+  live.kill();
+  await exited;
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir }), [pinned.name]);
+});

@@ -1,10 +1,14 @@
 import type {
-    SessionAttentionStanding,
-    SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState,
-    SessionOrganizationOrderEntry,
-    SessionOrganizationPin,
+    SessionAttentionStanding} from '@happier-dev/protocol/sessions/organization/standings';
+import type {
+    SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState} from '@happier-dev/protocol/sessions';
+import type {
+    SessionOrganizationOrderEntry} from '@happier-dev/protocol/sessions/organization/ordering';
+import type {
+    SessionOrganizationPin} from '@happier-dev/protocol/sessions/organization/pins';
+import type {
     SessionOrganizationSnapshot,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/organization/snapshot';
 
 import {
     buildSessionOrganizationLabelKey,
@@ -12,7 +16,7 @@ import {
     buildSessionOrganizationSessionKey,
     buildSessionOrganizationServerKey,
     sessionOrganizationTupleKeyBelongsToServer,
-} from '@/sync/domains/session/organization';
+} from '@/sync/domains/session/organization/keys';
 import type {
     SessionOrganizationSnapshotApplyOptions,
     SessionOrganizationDisplayState,
@@ -22,7 +26,8 @@ import type {
     UiSessionOrganizationLabel,
     UiSessionOrganizationSnapshot,
     UiSessionOrganizationTag,
-} from '@/sync/domains/session/organization';
+    UiSessionOrganizationSessionAppearance,
+} from '@/sync/domains/session/organization/types';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -40,6 +45,7 @@ export type SessionOrganizationOptimisticRecord = Readonly<{
         SessionOrganizationDomain,
         | 'sessionOrganizationPinsBySessionKey'
         | 'sessionOrganizationAttentionStandingsBySessionKey'
+        | 'sessionOrganizationAppearancesBySessionKey'
         | 'sessionOrganizationFoldersByFolderKey'
         | 'sessionOrganizationTagsByTagKey'
         | 'sessionOrganizationLabelsByLabelKey'
@@ -51,6 +57,7 @@ export type SessionOrganizationOptimisticRecord = Readonly<{
         SessionOrganizationDomain,
         | 'sessionOrganizationPinsBySessionKey'
         | 'sessionOrganizationAttentionStandingsBySessionKey'
+        | 'sessionOrganizationAppearancesBySessionKey'
         | 'sessionOrganizationFoldersByFolderKey'
         | 'sessionOrganizationTagsByTagKey'
         | 'sessionOrganizationLabelsByLabelKey'
@@ -67,32 +74,38 @@ export type SessionOrganizationOptimisticRecord = Readonly<{
 export type SessionOrganizationConfirmableMapName =
     | 'sessionOrganizationPinsBySessionKey'
     | 'sessionOrganizationAttentionStandingsBySessionKey'
+    | 'sessionOrganizationAppearancesBySessionKey'
     | 'sessionOrganizationFolderAssignmentsBySessionKey'
     | 'sessionOrganizationTagAssignmentsBySessionKey';
 
 export type SessionOrganizationDomain = {
     sessionOrganizationSchemaVersionByServerId: Record<string, number>;
     sessionOrganizationSnapshotVersionByServerId: Record<string, number>;
+    /** Admitted full-assignment coverage, reset with the owning Account. Not persisted. */
+    sessionOrganizationFolderAssignmentsCompleteByServerId: Record<string, boolean>;
+    /** Admitted full reminder-time coverage, reset with the owning Account. */
+    sessionOrganizationReminderInventoryCompleteByServerId: Record<string, boolean>;
     sessionOrganizationPinsBySessionKey: Record<string, SessionOrganizationPin>;
     sessionOrganizationAttentionStandingsBySessionKey: Record<string, SessionAttentionStanding>;
+    sessionOrganizationAppearancesBySessionKey: Record<string, UiSessionOrganizationSessionAppearance>;
+    sessionOrganizationSessionAppearancesSupportedByServerId: Record<string, boolean>;
     sessionOrganizationFoldersByFolderKey: Record<string, UiSessionOrganizationFolder>;
     sessionOrganizationFolderAssignmentsBySessionKey: Record<string, SessionOrganizationFolderAssignmentEntry>;
+    organizationWorkflowFolderAssignmentsByServerId: Record<string, Record<string, string>>;
+    acknowledgeWorkflowFolderAssignment: (serverId: string, entityId: string, folderId: string | null) => void;
     sessionOrganizationTagsByTagKey: Record<string, UiSessionOrganizationTag>;
     sessionOrganizationTagAssignmentsBySessionKey: Record<string, SessionOrganizationTagAssignmentEntry>;
     sessionOrganizationOrderEntriesByScopeKey: Record<string, readonly SessionOrganizationOrderEntry[]>;
     sessionOrganizationLabelsByLabelKey: Record<string, UiSessionOrganizationLabel>;
-    sessionOrganizationLoadingByServerId: Record<string, boolean>;
-    sessionOrganizationErrorByServerId: Record<string, string | null>;
     sessionOrganizationOptimisticRecords: Record<string, SessionOrganizationOptimisticRecord>;
     applySessionOrganizationSnapshot: (
         serverId: string,
         snapshot: SessionOrganizationSnapshot | UiSessionOrganizationSnapshot,
         options?: SessionOrganizationSnapshotApplyOptions,
     ) => void;
-    setSessionOrganizationLoading: (serverId: string, loading: boolean) => void;
-    setSessionOrganizationError: (serverId: string, error: string | null) => void;
     setSessionPinOptimistic: (serverId: string, sessionId: string, pin: SessionOrganizationPin | null) => string;
     setSessionAttentionStandingOptimistic: (serverId: string, sessionId: string, standing: SessionAttentionStanding | null) => string;
+    setSessionAppearanceOptimistic: (serverId: string, sessionId: string, appearance: UiSessionOrganizationSessionAppearance | null) => string;
     setSessionOrganizationFolderAssignmentOptimistic: (serverId: string, sessionId: string, folderId: string | null) => string;
     setSessionTagAssignmentsOptimistic: (serverId: string, sessionId: string, tagIds: readonly string[]) => string;
     upsertSessionOrganizationFolderOptimistic: (serverId: string, folder: UiSessionOrganizationFolder) => string;
@@ -102,7 +115,7 @@ export type SessionOrganizationDomain = {
     upsertSessionOrganizationLabelOptimistic: (serverId: string, label: UiSessionOrganizationLabel) => string;
     deleteSessionOrganizationLabelOptimistic: (serverId: string, labelKind: UiSessionOrganizationLabel['labelKind'], scopeKey: string) => string;
     applySessionOrganizationOrderEntriesOptimistic: (serverId: string, entries: readonly SessionOrganizationOrderEntry[]) => string;
-    reconcileSessionOrganizationFolderDelete: (serverId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null) => void;
+    reconcileSessionOrganizationFolderDelete: (serverId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null, assignmentTargetFolderKey?: string | null) => void;
     reconcileSessionOrganizationTagDelete: (serverId: string, tagId: string) => void;
     rollbackSessionOrganizationOptimistic: (recordId: string) => void;
     commitSessionOrganizationOptimistic: (recordId: string) => void;
@@ -114,7 +127,6 @@ export type SessionOrganizationDomain = {
     ) => void;
     clearSessionOrganizationForServer: (serverId: string) => void;
     applySessionFolderAssignments: (serverId: string, assignments: readonly SessionFolderAssignment[]) => void;
-    setSessionFolderAssignmentsLoading: (serverId: string, loading: boolean) => void;
     setSessionFolderAssignmentOptimistic: (serverId: string, sessionId: string, folderId: string | null) => string | null;
     rollbackSessionFolderAssignment: (serverId: string, sessionId: string, previousFolderId: string | null) => void;
     clearSessionFolderAssignmentsForServer: (serverId: string) => void;
@@ -157,8 +169,9 @@ function normalizeDisplayState(
 function normalizeUiSessionOrganizationSnapshot(
     snapshot: SessionOrganizationSnapshot | UiSessionOrganizationSnapshot,
 ): UiSessionOrganizationSnapshot {
+    const { sessionAppearances, ...rest } = snapshot;
     return {
-        ...snapshot,
+        ...rest,
         folders: snapshot.folders.map((folder) => ({
             ...folder,
             displayState: normalizeDisplayState(folder.display, folder.displayState),
@@ -171,6 +184,12 @@ function normalizeUiSessionOrganizationSnapshot(
             ...label,
             displayState: normalizeDisplayState(label.display, label.displayState),
         })),
+        ...(sessionAppearances === undefined ? {} : {
+            sessionAppearances: sessionAppearances.map((appearance) => ({
+                ...appearance,
+                displayState: normalizeDisplayState(appearance.display, appearance.displayState),
+            })),
+        }),
     };
 }
 
@@ -183,20 +202,20 @@ function entriesEqual<T>(a: readonly T[] | undefined, b: readonly T[]): boolean 
     return a.every((entry, index) => sameStrictJsonValue(entry, b[index]));
 }
 
-function replaceServerRecord<T>(
-    current: Record<string, T>,
+function replaceLabelsForServer(
+    current: Record<string, UiSessionOrganizationLabel>,
     serverId: string,
-    entries: Iterable<readonly [string, T]>,
-): Record<string, T> {
-    const next: Record<string, T> = {};
+    labels: readonly UiSessionOrganizationLabel[],
+): Record<string, UiSessionOrganizationLabel> {
+    const next: Record<string, UiSessionOrganizationLabel> = {};
     for (const [key, value] of Object.entries(current)) {
         if (!sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
             next[key] = value;
         }
     }
-    for (const [id, value] of entries) {
-        const key = buildSessionOrganizationServerKey(serverId, id);
-        next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
+    for (const label of labels) {
+        const key = buildSessionOrganizationLabelKey({ serverId, labelKind: label.labelKind, scopeKey: label.scopeKey });
+        next[key] = sameStrictJsonValue(current[key], label) ? current[key]! : label;
     }
     if (Object.keys(next).length !== Object.keys(current).length) return next;
     for (const [key, value] of Object.entries(next)) {
@@ -601,6 +620,11 @@ function rebaseRemainingOptimisticRecords<S extends SessionOrganizationDomain>(
         rolledBackRecord.before.sessionOrganizationAttentionStandingsBySessionKey,
         rolledBackRecord.after.sessionOrganizationAttentionStandingsBySessionKey,
     );
+    const appearances = undoRecordDelta(
+        state.sessionOrganizationAppearancesBySessionKey,
+        rolledBackRecord.before.sessionOrganizationAppearancesBySessionKey,
+        rolledBackRecord.after.sessionOrganizationAppearancesBySessionKey,
+    );
     const folders = undoRecordDelta(
         state.sessionOrganizationFoldersByFolderKey,
         rolledBackRecord.before.sessionOrganizationFoldersByFolderKey,
@@ -651,6 +675,7 @@ function rebaseRemainingOptimisticRecords<S extends SessionOrganizationDomain>(
         };
         rebaseMap('sessionOrganizationPinsBySessionKey');
         rebaseMap('sessionOrganizationAttentionStandingsBySessionKey');
+        rebaseMap('sessionOrganizationAppearancesBySessionKey');
         rebaseMap('sessionOrganizationFoldersByFolderKey');
         rebaseMap('sessionOrganizationTagsByTagKey');
         rebaseMap('sessionOrganizationLabelsByLabelKey');
@@ -663,6 +688,7 @@ function rebaseRemainingOptimisticRecords<S extends SessionOrganizationDomain>(
     return {
         sessionOrganizationPinsBySessionKey: pins,
         sessionOrganizationAttentionStandingsBySessionKey: attentionStandings,
+        sessionOrganizationAppearancesBySessionKey: appearances,
         sessionOrganizationFoldersByFolderKey: folders,
         sessionOrganizationTagsByTagKey: tags,
         sessionOrganizationLabelsByLabelKey: labels,
@@ -698,26 +724,57 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
 
     return {
         sessionOrganizationSnapshotVersionByServerId: {},
+        sessionOrganizationFolderAssignmentsCompleteByServerId: {},
+        sessionOrganizationReminderInventoryCompleteByServerId: {},
         sessionOrganizationSchemaVersionByServerId: {},
         sessionOrganizationPinsBySessionKey: {},
         sessionOrganizationAttentionStandingsBySessionKey: {},
+        sessionOrganizationAppearancesBySessionKey: {},
+        sessionOrganizationSessionAppearancesSupportedByServerId: {},
         sessionOrganizationFoldersByFolderKey: {},
         sessionOrganizationFolderAssignmentsBySessionKey: {},
+        organizationWorkflowFolderAssignmentsByServerId: {},
+        acknowledgeWorkflowFolderAssignment: (serverId, entityId, folderId) => {
+            set(state => {
+                const current = state.organizationWorkflowFolderAssignmentsByServerId[serverId];
+                if (current === undefined) return state;
+                const next = setRecordValue(current, entityId, folderId ?? undefined);
+                return next === current ? state : { organizationWorkflowFolderAssignmentsByServerId: {
+                    ...state.organizationWorkflowFolderAssignmentsByServerId, [serverId]: next,
+                } } as Partial<S>;
+            });
+        },
         sessionOrganizationTagsByTagKey: {},
         sessionOrganizationTagAssignmentsBySessionKey: {},
         sessionOrganizationOrderEntriesByScopeKey: {},
         sessionOrganizationLabelsByLabelKey: {},
-        sessionOrganizationLoadingByServerId: {},
-        sessionOrganizationErrorByServerId: {},
         sessionOrganizationOptimisticRecords: {},
         applySessionOrganizationSnapshot: (serverId, snapshot, options) => {
             const uiSnapshot =
                 normalizeUiSessionOrganizationSnapshot(snapshot);
             set((state) => {
                 const currentVersion = state.sessionOrganizationSnapshotVersionByServerId[serverId];
-                if (typeof currentVersion === 'number' && uiSnapshot.version < currentVersion) {
-                    return state;
+                const olderThanSessionSnapshot = typeof currentVersion === 'number' && uiSnapshot.version < currentVersion;
+                if (options?.entityKind === 'workflow') {
+                    if (uiSnapshot.entityFolderAssignments === undefined) return state;
+                    const incoming = Object.fromEntries(uiSnapshot.entityFolderAssignments.map(entry => [entry.entityId, entry.folderId]));
+                    const previous = state.organizationWorkflowFolderAssignmentsByServerId[serverId];
+                    const assignments = options.includeAllFolderAssignments
+                        ? setRecordValue(state.organizationWorkflowFolderAssignmentsByServerId, serverId, incoming)
+                        : previous !== undefined && options.assignmentEntityIds
+                            ? setRecordValue(state.organizationWorkflowFolderAssignmentsByServerId, serverId,
+                                { ...removeRecordKeys(previous, options.assignmentEntityIds), ...incoming })
+                            : state.organizationWorkflowFolderAssignmentsByServerId;
+                    const folders = options.includeFolders === false || olderThanSessionSnapshot ? state.sessionOrganizationFoldersByFolderKey
+                        : replaceRequestedServerRecord(state.sessionOrganizationFoldersByFolderKey, serverId,
+                            options.folderIds, uiSnapshot.folders.map(folder => [folder.folderId, folder] as const),
+                            folder => folder.folderId);
+                    if (assignments === state.organizationWorkflowFolderAssignmentsByServerId
+                        && folders === state.sessionOrganizationFoldersByFolderKey) return state;
+                    return { organizationWorkflowFolderAssignmentsByServerId: assignments,
+                        sessionOrganizationFoldersByFolderKey: folders } as Partial<S>;
                 }
+                if (olderThanSessionSnapshot) return state;
                 const pins = replaceSessionRecord(
                     state.sessionOrganizationPinsBySessionKey,
                     serverId,
@@ -734,6 +791,17 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                         uiSnapshot.attentionStandings.map((entry) => [entry.sessionId, entry] as const),
                         (entry) => entry.sessionId,
                     );
+                const appearances = uiSnapshot.sessionAppearances === undefined
+                    ? state.sessionOrganizationAppearancesBySessionKey
+                    : replaceSessionRecord(
+                        state.sessionOrganizationAppearancesBySessionKey,
+                        serverId,
+                        uiSnapshot.sessionAppearances.map((entry) => [entry.sessionId, entry] as const),
+                        (entry) => entry.sessionId,
+                    );
+                const appearanceSupport = options?.includeSessionAppearances === true
+                    ? setRecordValue(state.sessionOrganizationSessionAppearancesSupportedByServerId, serverId, uiSnapshot.sessionAppearances !== undefined)
+                    : state.sessionOrganizationSessionAppearancesSupportedByServerId;
                 const folders = options?.includeFolders === false
                     ? state.sessionOrganizationFoldersByFolderKey
                     : replaceRequestedServerRecord(
@@ -770,13 +838,10 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                 );
                 const labels = options?.includeLabels === false
                     ? state.sessionOrganizationLabelsByLabelKey
-                    : replaceServerRecord(
+                    : replaceLabelsForServer(
                         state.sessionOrganizationLabelsByLabelKey,
                         serverId,
-                        uiSnapshot.labels.map((label) => [
-                            `${label.labelKind}:${label.scopeKey}`,
-                            label,
-                        ] as const),
+                        uiSnapshot.labels,
                     );
                 const orderEntries = replaceOrderEntries(
                     state.sessionOrganizationOrderEntriesByScopeKey,
@@ -786,10 +851,21 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                 );
                 const schemaVersions = setRecordValue(state.sessionOrganizationSchemaVersionByServerId, serverId, uiSnapshot.schemaVersion);
                 const snapshotVersions = setRecordValue(state.sessionOrganizationSnapshotVersionByServerId, serverId, uiSnapshot.version);
+                const assignmentCoverage = options?.includeAllFolderAssignments === true
+                    ? setRecordValue(state.sessionOrganizationFolderAssignmentsCompleteByServerId, serverId, true)
+                    : state.sessionOrganizationFolderAssignmentsCompleteByServerId;
+                const reminderCoverage = uiSnapshot.attentionStandings === undefined
+                    ? state.sessionOrganizationReminderInventoryCompleteByServerId
+                    : setRecordValue(state.sessionOrganizationReminderInventoryCompleteByServerId, serverId,
+                        options?.includeAttentionReminderTimes === true);
                 if (schemaVersions === state.sessionOrganizationSchemaVersionByServerId
                     && snapshotVersions === state.sessionOrganizationSnapshotVersionByServerId
+                    && assignmentCoverage === state.sessionOrganizationFolderAssignmentsCompleteByServerId
+                    && reminderCoverage === state.sessionOrganizationReminderInventoryCompleteByServerId
                     && pins === state.sessionOrganizationPinsBySessionKey
                     && attentionStandings === state.sessionOrganizationAttentionStandingsBySessionKey
+                    && appearances === state.sessionOrganizationAppearancesBySessionKey
+                    && appearanceSupport === state.sessionOrganizationSessionAppearancesSupportedByServerId
                     && folders === state.sessionOrganizationFoldersByFolderKey
                     && folderAssignments === state.sessionOrganizationFolderAssignmentsBySessionKey
                     && tags === state.sessionOrganizationTagsByTagKey
@@ -799,8 +875,12 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                 return {
                     sessionOrganizationSchemaVersionByServerId: schemaVersions,
                     sessionOrganizationSnapshotVersionByServerId: snapshotVersions,
+                    sessionOrganizationFolderAssignmentsCompleteByServerId: assignmentCoverage,
+                    sessionOrganizationReminderInventoryCompleteByServerId: reminderCoverage,
                     sessionOrganizationPinsBySessionKey: pins,
                     sessionOrganizationAttentionStandingsBySessionKey: attentionStandings,
+                    sessionOrganizationAppearancesBySessionKey: appearances,
+                    sessionOrganizationSessionAppearancesSupportedByServerId: appearanceSupport,
                     sessionOrganizationFoldersByFolderKey: folders,
                     sessionOrganizationFolderAssignmentsBySessionKey: folderAssignments,
                     sessionOrganizationTagsByTagKey: tags,
@@ -808,20 +888,6 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     sessionOrganizationOrderEntriesByScopeKey: orderEntries,
                     sessionOrganizationLabelsByLabelKey: labels,
                 } as Partial<S>;
-            });
-        },
-        setSessionOrganizationLoading: (serverId, loading) => {
-            set((state) => {
-                const nextLoading = setRecordValue(state.sessionOrganizationLoadingByServerId, serverId, loading);
-                if (nextLoading === state.sessionOrganizationLoadingByServerId) return state;
-                return { sessionOrganizationLoadingByServerId: nextLoading } as Partial<S>;
-            });
-        },
-        setSessionOrganizationError: (serverId, error) => {
-            set((state) => {
-                const errors = setRecordValue(state.sessionOrganizationErrorByServerId, serverId, error);
-                if (errors === state.sessionOrganizationErrorByServerId) return state;
-                return { sessionOrganizationErrorByServerId: errors } as Partial<S>;
             });
         },
         setSessionPinOptimistic: (serverId, sessionId, pin) => {
@@ -851,6 +917,21 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
             set((current) => ({
                 ...addOptimisticRecord(current, record),
                 sessionOrganizationAttentionStandingsBySessionKey: afterStandings,
+            }) as Partial<S>);
+            return record.id;
+        },
+        setSessionAppearanceOptimistic: (serverId, sessionId, appearance) => {
+            const key = buildSessionOrganizationSessionKey(serverId, sessionId);
+            const state = get();
+            const appearances = setRecordValue(state.sessionOrganizationAppearancesBySessionKey, key, appearance ?? undefined);
+            const record = createOptimisticRecord({
+                serverId,
+                before: { sessionOrganizationAppearancesBySessionKey: state.sessionOrganizationAppearancesBySessionKey },
+                after: { sessionOrganizationAppearancesBySessionKey: appearances },
+            });
+            set((current) => ({
+                ...addOptimisticRecord(current, record),
+                sessionOrganizationAppearancesBySessionKey: appearances,
             }) as Partial<S>);
             return record.id;
         },
@@ -1009,23 +1090,38 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
             }) as Partial<S>);
             return record.id;
         },
-        reconcileSessionOrganizationFolderDelete: (serverId, deletedFolderIds, assignmentTargetFolderId) => {
+        reconcileSessionOrganizationFolderDelete: (serverId, deletedFolderIds, assignmentTargetFolderId, assignmentTargetFolderKey) => {
             const deletedFolders = new Set(
                 deletedFolderIds.map((folderId) => String(folderId ?? '').trim()).filter(Boolean),
             );
             if (deletedFolders.size === 0) return;
             set((state) => {
                 const updates: Array<readonly [string, SessionOrganizationFolderAssignmentEntry]> = [];
+                const parentKey = assignmentTargetFolderId === null ? null
+                    : state.sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, assignmentTargetFolderId)]?.folderKey
+                        ?? assignmentTargetFolderKey;
+                const folderUpdates: Array<readonly [string, UiSessionOrganizationFolder]> = [];
+                if (parentKey !== undefined) {
+                    for (const [key, folder] of Object.entries(state.sessionOrganizationFoldersByFolderKey)) {
+                        if (key !== buildSessionOrganizationServerKey(serverId, folder.folderId)
+                            || folder.parentFolderId === null || !deletedFolders.has(folder.parentFolderId)) continue;
+                        folderUpdates.push([key, { ...folder, parentFolderId: assignmentTargetFolderId, parentFolderKey: parentKey }]);
+                    }
+                }
                 for (const [key, assignment] of Object.entries(state.sessionOrganizationFolderAssignmentsBySessionKey)) {
                     if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId)
                         || !assignment.folderId
                         || !deletedFolders.has(assignment.folderId)) continue;
                     updates.push([key, { sessionId: assignment.sessionId, folderId: assignmentTargetFolderId }] as const);
                 }
-                if (updates.length === 0) return state;
-                const nextAssignments = mergeRecordEntries(state.sessionOrganizationFolderAssignmentsBySessionKey, updates);
+                if (updates.length === 0 && folderUpdates.length === 0) return state;
                 return {
-                    sessionOrganizationFolderAssignmentsBySessionKey: nextAssignments,
+                    sessionOrganizationFolderAssignmentsBySessionKey: updates.length
+                        ? mergeRecordEntries(state.sessionOrganizationFolderAssignmentsBySessionKey, updates)
+                        : state.sessionOrganizationFolderAssignmentsBySessionKey,
+                    sessionOrganizationFoldersByFolderKey: folderUpdates.length
+                        ? mergeRecordEntries(state.sessionOrganizationFoldersByFolderKey, folderUpdates)
+                        : state.sessionOrganizationFoldersByFolderKey,
                 } as Partial<S>;
             });
         },
@@ -1112,8 +1208,20 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     (assignment) => assignment.sessionId,
                 );
                 const update = {
+                    sessionOrganizationOptimisticRecords: removeRecordKeys(
+                        state.sessionOrganizationOptimisticRecords,
+                        Object.values(state.sessionOrganizationOptimisticRecords)
+                            .filter(record => record.serverId === serverId)
+                            .map(record => record.id),
+                    ),
                     sessionOrganizationSnapshotVersionByServerId: removeRecordKeys(state.sessionOrganizationSnapshotVersionByServerId, [serverId]),
+                    sessionOrganizationFolderAssignmentsCompleteByServerId: removeRecordKeys(state.sessionOrganizationFolderAssignmentsCompleteByServerId, [serverId]),
+                    sessionOrganizationReminderInventoryCompleteByServerId: removeRecordKeys(state.sessionOrganizationReminderInventoryCompleteByServerId, [serverId]),
                     sessionOrganizationSchemaVersionByServerId: removeRecordKeys(state.sessionOrganizationSchemaVersionByServerId, [serverId]),
+                    sessionOrganizationSessionAppearancesSupportedByServerId: removeRecordKeys(state.sessionOrganizationSessionAppearancesSupportedByServerId, [serverId]),
+                    sessionOrganizationAppearancesBySessionKey: removeSessionRecordEntries(
+                        state.sessionOrganizationAppearancesBySessionKey, serverId, appearance => appearance.sessionId,
+                    ),
                     sessionOrganizationPinsBySessionKey: removeSessionRecordEntries(
                         state.sessionOrganizationPinsBySessionKey,
                         serverId,
@@ -1140,19 +1248,15 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                         serverId,
                         (assignment) => assignment.sessionId,
                     ),
+                    organizationWorkflowFolderAssignmentsByServerId: removeRecordKeys(state.organizationWorkflowFolderAssignmentsByServerId, [serverId]),
                     sessionOrganizationOrderEntriesByScopeKey: removeServerRecordEntries(state.sessionOrganizationOrderEntriesByScopeKey, serverId),
                     sessionOrganizationLabelsByLabelKey: removeServerRecordEntries(state.sessionOrganizationLabelsByLabelKey, serverId),
-                    sessionOrganizationLoadingByServerId: removeRecordKeys(state.sessionOrganizationLoadingByServerId, [serverId]),
-                    sessionOrganizationErrorByServerId: removeRecordKeys(state.sessionOrganizationErrorByServerId, [serverId]),
                 };
                 const keys = Object.keys(update) as Array<keyof typeof update>;
                 return keys.every(key => update[key] === state[key]) ? state : update as Partial<S>;
             });
         },
         applySessionFolderAssignments: applyFolderAssignments,
-        setSessionFolderAssignmentsLoading: (serverId, loading) => {
-            get().setSessionOrganizationLoading(serverId, loading);
-        },
         setSessionFolderAssignmentOptimistic: (serverId, sessionId, folderId) => {
             const key = buildSessionOrganizationSessionKey(serverId, sessionId);
             const previous = get().sessionOrganizationFolderAssignmentsBySessionKey[key]?.folderId ?? null;

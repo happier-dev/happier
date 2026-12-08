@@ -1,16 +1,19 @@
 import type {
     DaemonPetImportLocalPackageRequestV1,
+    DaemonPetImportLocalPackageResponseV1,
     DiscoveredPetPackageV1,
     ImportedLocalPetPackageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/pets/daemonRpc';
 
+import {
+    PetEnabledOverrideSchema,
+} from '@/sync/domains/settings/registry/local/localSettingDefinitions.activitySurfaces';
 import type {
     LocalPetPreviewAsset,
     LocalPetSourceMetadata,
 } from '@/sync/domains/pets/localPetSourceTypes';
 
 import type {
-    DesktopPetOverlayVisibilityModeOverride,
     DetectedPet,
     LocalDevicePetRow,
     ManagedLocalPet,
@@ -18,13 +21,7 @@ import type {
     PetImportCandidate,
 } from './types';
 
-const PET_ENABLED_OVERRIDE_IDS = new Set(['inherit', 'enabled', 'disabled']);
-const DESKTOP_PET_OVERLAY_VISIBILITY_MODE_OVERRIDE_IDS = new Set([
-    'inherit',
-    'attentionOrActive',
-    'alwaysWhenEnabled',
-    'attentionOnly',
-]);
+const PET_ENABLED_OVERRIDE_IDS: ReadonlySet<string> = new Set(PetEnabledOverrideSchema.options);
 
 export const USE_ON_THIS_DEVICE_ACTION_ID = 'use-on-this-device';
 export const IMPORT_TO_ACCOUNT_ACTION_ID = 'import-to-account';
@@ -32,12 +29,6 @@ export const REMOVE_FROM_DEVICE_ACTION_ID = 'remove-from-device';
 
 export function isPetEnabledOverride(value: string): value is PetEnabledOverride {
     return PET_ENABLED_OVERRIDE_IDS.has(value);
-}
-
-export function isDesktopPetOverlayVisibilityModeOverride(
-    value: string,
-): value is DesktopPetOverlayVisibilityModeOverride {
-    return DESKTOP_PET_OVERLAY_VISIBILITY_MODE_OVERRIDE_IDS.has(value);
 }
 
 export function sanitizeTestIdPart(value: string): string {
@@ -51,6 +42,12 @@ export const useOnDeviceActionTestId = (petId: string) => `settings-pets-use-on-
 export const importToAccountActionTestId = (petId: string) => `settings-pets-import-to-account-${sanitizeTestIdPart(petId)}`;
 export const removeFromDeviceActionTestId = (petId: string) => `settings-pets-remove-from-device-${sanitizeTestIdPart(petId)}`;
 
+export function isLocalPetImportFailure(
+    response: DaemonPetImportLocalPackageResponseV1,
+): response is Extract<DaemonPetImportLocalPackageResponseV1, { ok: false }> {
+    return 'ok' in response && response.ok === false;
+}
+
 export function upsertByKey<T>(rows: readonly T[], next: T, readKey: (row: T) => string): T[] {
     const nextKey = readKey(next);
     const existingIndex = rows.findIndex((row) => readKey(row) === nextKey);
@@ -61,21 +58,22 @@ export function upsertByKey<T>(rows: readonly T[], next: T, readKey: (row: T) =>
 }
 
 export const isManagedLocalPet = (pet: ImportedLocalPetPackageV1 | DiscoveredPetPackageV1): pet is ManagedLocalPet =>
-    pet.source.kind === 'happierManagedLocal';
-export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet => pet.source.kind === 'detectedCodexHome';
+    pet.kind === 'happierManagedLocal';
+export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet => pet.kind === 'detectedCodexHome';
 
 export function metadataToLocalPetRow(source: LocalPetSourceMetadata): LocalDevicePetRow | null {
-    if (source.source.kind !== 'happierManagedLocal') return null;
+    if (source.kind !== 'happierManagedLocal') return null;
     return {
         sourceKey: source.sourceKey,
-        petId: source.manifest.id,
+        petId: source.petId,
         displayName: source.displayName,
-        source: source.source,
+        source: { kind: source.kind, sourceKey: source.sourceKey },
         previewAsset: {
             sourceKey: source.sourceKey,
             mediaType: source.mediaType,
-            digest: source.digest,
-            sizeBytes: source.sizeBytes,
+            spriteVersionNumber: source.spriteVersionNumber,
+            digest: source.digest ?? null,
+            sizeBytes: source.sizeBytes ?? null,
             target: source.daemonTarget,
         },
     };
@@ -89,10 +87,11 @@ export function managedPetToLocalPetRow(
         sourceKey: pet.sourceKey,
         petId: pet.petId,
         displayName: pet.displayName,
-        source: pet.source,
+        source: { kind: pet.kind, sourceKey: pet.sourceKey },
         previewAsset: {
             sourceKey: pet.sourceKey,
             mediaType: pet.mediaType,
+            spriteVersionNumber: pet.manifest.spriteVersionNumber,
             digest: pet.digest ?? null,
             sizeBytes: pet.sizeBytes ?? null,
             target,
@@ -102,12 +101,9 @@ export function managedPetToLocalPetRow(
 
 export function buildImportPayload(
     candidate: PetImportCandidate | null,
-): Pick<DaemonPetImportLocalPackageRequestV1, 'sourceKey' | 'packagePath'> | null {
+): Pick<DaemonPetImportLocalPackageRequestV1, 'sourceKey'> | null {
     if (!candidate) return null;
-    if (candidate.sourceKey) return { sourceKey: candidate.sourceKey };
-    const packagePath = 'packagePath' in candidate ? candidate.packagePath : null;
-    if (typeof packagePath === 'string' && packagePath.length > 0) return { packagePath };
-    return null;
+    return { sourceKey: candidate.sourceKey };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

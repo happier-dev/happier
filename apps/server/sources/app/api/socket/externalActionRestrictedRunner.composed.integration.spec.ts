@@ -42,6 +42,7 @@ import { registerSessionMessageRoutes } from "../routes/session/registerSessionM
 import { sessionPendingRoutes } from "../routes/session/pendingRoutes";
 import { machinesRoutes } from "../routes/machines/machinesRoutes";
 import { startSocket } from "../socket";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 type TestRpcHandler = (
     input: unknown,
@@ -191,7 +192,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
         const apiToken = await auth.createApiToken({
             accountId: account.id,
             tokenId,
-            label: "Restricted Runner composition",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Restricted Runner composition"),
             encryption: { access: encryptionAccess },
         });
         const credential = formatAccountApiTokenCredentialV1({
@@ -276,6 +277,8 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             randomBytes: (length) => new Uint8Array(length).fill(10),
         });
         const runnerDataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: runnerContentKey,
             recipientPublicKey: accountContent.publicKey,
             randomBytes: (length) => new Uint8Array(length).fill(11),
@@ -353,7 +356,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
                     creatorTokenEpoch: 0,
                 },
             },
-            { kind: "ephemeral_session_runner", authority: "session_runtime" },
+            { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
         );
 
         const home = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();

@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import Constants from 'expo-constants';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildVoiceTranscriptNoteMeta } from './voiceTranscriptNoteMeta';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 
-import { persistSessionTranscriptMessage, readStoredSessionMessages, type PersistedSessionTranscriptMessage } from "@happier-dev/session-core/messages";
+import { persistSessionTranscriptMessage, readStoredSessionMessages, type PersistedSessionTranscriptMessage, type PersistSessionTranscriptMessageInput } from "@happier-dev/session-core/messages";
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { createVoiceTranscriptProjector } from './VoiceTranscriptProjector';
 import { createVoiceContinuationProjection } from './voiceContinuationProjection';
@@ -37,6 +39,108 @@ function seedOrderedTranscript() {
 }
 
 describe('VoiceTranscriptProjector', () => {
+    it.each(['Alice’s phone', null])('retains only a known capture-device label (%s) on realtime turns', async (deviceName) => {
+        const previousName = Constants.deviceName;
+        Object.assign(Constants, { deviceName });
+        try {
+            const { buildRealtimeConversationRawRecord } = await import('./VoiceTranscriptProjector');
+            const rawRecord = buildRealtimeConversationRawRecord({ id: 'spoken-device', role: 'user', text: 'Hello' });
+            const normalized = normalizeRawMessage('spoken-device', 'spoken-device', 100, JSON.parse(JSON.stringify(rawRecord)));
+            const legacy = createVoiceTranscriptProjector({ getState: storage.getState }).projectUserText({
+                conversationSessionId: 'carrier-s1', text: 'Hello',
+                turn: { epoch: 1, role: 'user', voiceAgentId: 'voice', ts: 100 },
+            });
+            expect(legacy?.meta?.happier).toMatchObject({
+                kind: 'voice_agent_turn.v1', payload: deviceName ? { deviceDisplayName: deviceName } : { v: 1 },
+            });
+            if (!deviceName) expect(legacy?.meta?.happier).toEqual({
+                kind: 'voice_agent_turn.v1',
+                payload: { v: 1, epoch: 1, role: 'user', voiceAgentId: 'voice', ts: 100 },
+            });
+            expect(normalized?.meta?.happier).toMatchObject({
+                kind: 'conversation_turn.v1', payload: deviceName ? { v: 1, deviceDisplayName: deviceName } : { v: 1 },
+            });
+            if (!deviceName) expect(normalized?.meta?.happier).toEqual({
+                kind: 'conversation_turn.v1', payload: { v: 1 },
+                conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' },
+            });
+        } finally {
+            Object.assign(Constants, { deviceName: previousName });
+        }
+    });
+    it('persists continuation notes with the bound Run backend rather than a Claude envelope', async () => {
+        const sessionId = 'conversation';
+        let written: PersistSessionTranscriptMessageInput | undefined;
+        const projector = createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 100,
+            persistFinal: input => { written = input; } });
+        await projector.projectNoteText({ conversationSessionId: sessionId, text: 'Voice continued.',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            continuation: { v: 1, deviceId: 'device', conversation: { serverId: 'home', sessionId } } });
+        expect(written?.rawRecord.content).toEqual({ type: 'acp', agentId: 'codex',
+            data: { type: 'message', message: 'Voice continued.' } });
+        const normalized = written && normalizeRawMessage('ack', written.localId ?? null, written.createdAt ?? 100, written.rawRecord);
+        expect(normalized).toMatchObject({ role: 'agent', content: [expect.objectContaining({ type: 'text', text: 'Voice continued.' })] });
+        expect(normalized?.meta).toEqual(buildVoiceTranscriptNoteMeta({
+            continuation: { v: 1, deviceId: 'device', conversation: { serverId: 'home', sessionId } },
+        }));
+    });
+    it('replaces native snapshots by segment identity and retains a separate same-text utterance', () => {
+        // Native-session speech enters through the session writer, rather than
+        // the synthetic Voice projector. Keep normalization, reducer and selector real.
+        const applySnapshot = (serverId: string, localId: string, segmentLocalId: string,
+            text: string, seq: number, segmentState: 'streaming' | 'complete') => {
+            const message = normalizeRawMessage(serverId, localId, 1_000, {
+                role: 'agent',
+                content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
+                meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId,
+                    segmentState, startedAtMs: 1_000, updatedAtMs: 1_000 + seq } },
+            });
+            if (!message) throw new Error('Expected normalized native stream snapshot');
+            storage.getState().applyMessages('carrier-s1', [{ ...message, seq }]);
+        };
+        applySnapshot('partial-row', 'partial-commit', 'native-1', 'The', 1, 'streaming');
+        expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1').map(entry => entry.text))
+            .toEqual(['The']);
+        applySnapshot('final-row', 'final-commit', 'native-1', 'The capital of Japan is Tokyo.', 2, 'complete');
+        applySnapshot('final-replay-row', 'final-replay-commit', 'native-1', 'The capital of Japan is Tokyo.', 3, 'complete');
+        expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1').map(entry => [entry.id, entry.text]))
+            .toEqual([['native-1', 'The capital of Japan is Tokyo.']]);
+        applySnapshot('another-utterance', 'another-commit', 'native-2', 'The capital of Japan is Tokyo.', 4, 'complete');
+        expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1').map(entry => entry.id))
+            .toEqual(['native-1', 'native-2']);
+    });
+
+    it('keeps a late-arriving target note in event-time order beside newer acknowledged turns', () => {
+        const projector = createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 1794302029511 });
+        projector.projectNoteText({ conversationSessionId: 'carrier-s1', text: 'Target session set to the current session' });
+        const newer = normalizeRawMessage('newer-answer', 'newer-answer', 1794303184958, {
+            role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: 'newer-answer',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Created third.txt.' }] } } },
+        });
+        if (!newer) throw new Error('Expected normalized assistant answer');
+        storage.getState().applyMessages('carrier-s1', [{ ...newer, seq: 1 }]);
+        expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1').map(entry => entry.text))
+            .toEqual(['Target session set to the current session', 'Created third.txt.']);
+        expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1', { limit: 1 }).map(entry => entry.text))
+            .toEqual(['Created third.txt.']);
+    });
+
+    it.each(['user', 'assistant'] as const)('retains Voice origin and provider casing for a synthetic %s STT conversation turn', role => {
+        const projector = createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 100 });
+        const input = { conversationSessionId: 'carrier-s1', text: 'HULLO PLEASE keep API and iOS' };
+        const projected = role === 'user' ? projector.projectUserText(input) : projector.projectAssistantText(input);
+        expect(projected).not.toBeNull();
+        if (!projected) throw new Error('Voice turn must project');
+        expect(readConversationTurnOriginV1FromMessageMeta(projected.meta)).toMatchObject({
+            channel: 'realtime_conversation', modality: 'voice',
+        });
+        const received = reducer(createReducer(), [projected]).messages;
+        expect(received).toHaveLength(1);
+        const message = received[0]!;
+        if (message.kind !== 'user-text' && message.kind !== 'agent-text') throw new Error('Voice turn must remain text');
+        expect(resolveTranscriptMessageDisplayText(message)).toMatchObject({ text: input.text, isVoiceAgentTurn: true });
+    });
+
     it('delivers one acknowledged visible continuation through the real writer and two independent transcript consumers', async () => {
         const conversation = { serverId: 'home-a', sessionId: 'conversation' };
         const binding: VoiceSessionBinding = { adapterId: 'service', controlSessionId: 'control',
@@ -320,29 +424,6 @@ describe('VoiceTranscriptProjector', () => {
 
         expect(first?.createdAt).toBe(100);
         expect(second?.createdAt).toBe(101);
-    });
-
-    it('bounds the in-memory unreconciled projection ring and retires reconciled ephemerals', async () => {
-        const { createVoiceTranscriptProjector } = await import('./VoiceTranscriptProjector');
-        const { VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX } = await import('./voiceTranscriptBounds');
-
-        const projector = createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 100 });
-
-        // Push more distinct no-turn (unreconciled) projections than the ring cap.
-        const overflow = VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX + 25;
-        for (let index = 0; index < overflow; index += 1) {
-            projector.projectUserText({ conversationSessionId: 'carrier-s1', text: `pending-${index}` });
-        }
-        expect(projector.unreconciledProjectionCount()).toBe(VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX);
-
-        // Reconciling an ephemeral into its canonical turn retires it from the ring.
-        const before = projector.unreconciledProjectionCount();
-        projector.projectUserText({
-            conversationSessionId: 'carrier-s1',
-            text: `pending-${overflow - 1}`,
-            turn: { epoch: 1, role: 'user', ts: 1, voiceAgentId: 'va_1' },
-        });
-        expect(projector.unreconciledProjectionCount()).toBe(before - 1);
     });
 
     it('selects transcript entries from projected session messages in created order', async () => {

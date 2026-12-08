@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 
-import { getModelPackCatalogEntry } from '@happier-dev/protocol/voice/modelPacks/catalog';
-import { resolveVoiceModelPackArtifactsV1 } from '@happier-dev/protocol/voice/modelPacks/artifactRolesV1';
+import { hashModelPackManifest } from '@happier-dev/model-packs';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { resolveVoiceModelPackArtifactsV1 } from '@happier-dev/protocol/modelPacks/artifactRolesV1';
 import type { ModelPackManifest, ModelPackRuntimeFamily, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
 
 import { createVoiceInferenceError } from '../voiceInferenceWorker.shared';
@@ -40,17 +42,11 @@ export type DaemonVoiceRuntimeFamilyCapabilities = Readonly<Partial<
 >>;
 
 const SUPPORTED_RUNTIME_FAMILY_CAPABILITIES: DaemonVoiceRuntimeFamilyCapabilities = Object.freeze({
+  transformers_onnx: Object.freeze({ abiVersion: 1 }),
   sherpa_zipformer_streaming: Object.freeze({ abiVersion: 1 }),
   sherpa_kokoro_offline: Object.freeze({ abiVersion: 1 }),
+  sherpa_parakeet_offline: Object.freeze({ abiVersion: 1 }),
 });
-
-// An adapter can be implemented and exercised before it is safe to advertise
-// as installable. Parakeet remains staged until its published manifest,
-// cancellation semantics, and measured memory policy pass the W4.3 gates.
-const IMPLEMENTED_RUNTIME_FAMILIES: ReadonlySet<ModelPackRuntimeFamily> = new Set([
-  ...(Object.keys(SUPPORTED_RUNTIME_FAMILY_CAPABILITIES) as ModelPackRuntimeFamily[]),
-  'sherpa_parakeet_offline',
-]);
 
 export function isDaemonVoiceRuntimeFamilySupported(runtimeFamily: ModelPackRuntimeFamily): boolean {
   return Object.hasOwn(SUPPORTED_RUNTIME_FAMILY_CAPABILITIES, runtimeFamily);
@@ -87,6 +83,10 @@ export function assertDaemonVoiceRuntimeManifestCompatible(
   }
 
   try {
+    if (entry.runtimeFamily === 'transformers_onnx') {
+      if (hashModelPackManifest(manifest) !== hashModelPackManifest(parseModelPackManifest(entry.manifest))) throw new Error('inference_model_manifest_mismatch');
+      return;
+    }
     if (entry.runtimeFamily === 'sherpa_kokoro_offline') {
       resolveVoiceModelPackArtifactsV1({
         family: entry.runtimeFamily,
@@ -119,8 +119,9 @@ export function resolveDaemonVoiceRuntimePackAdapter(
   const runtime = runtimeDescriptor ?? (entry
     ? { family: entry.runtimeFamily, artifacts: entry.runtimeArtifacts }
     : null);
+  if (runtime?.family === 'transformers_onnx') return null;
   const declaredSupportArtifacts = runtimeDescriptor ? supportArtifacts : entry?.supportArtifacts;
-  if (!runtime || !IMPLEMENTED_RUNTIME_FAMILIES.has(runtime.family)) {
+  if (!runtime || !isDaemonVoiceRuntimeFamilySupported(runtime.family)) {
     return null;
   }
 

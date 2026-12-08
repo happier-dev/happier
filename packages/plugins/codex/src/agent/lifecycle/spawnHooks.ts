@@ -80,7 +80,10 @@ export async function resolveCodexDaemonSpawnPrerequisites(
   event: unknown,
   context?: CodexDaemonSpawnHookContext,
 ): Promise<CodexDaemonSpawnPrerequisiteResult> {
-  if (hasCodexExternalModelBinding(event)) {
+  // Both hook passes use the daemon tools. The final pass can still receive a
+  // different materialized environment and must resolve its ACP prerequisites.
+  if (hasCodexExternalModelBinding(event)
+    && readCodexRuntimeSelection(event).providerToolPrerequisitesAdmitted !== true) {
     const runSystemTool = context?.tools?.runSystemTool;
     if (!runSystemTool) {
       return {

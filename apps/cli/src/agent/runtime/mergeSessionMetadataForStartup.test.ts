@@ -8,8 +8,30 @@ import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@hap
 import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { readCapabilityLaunchRestartFromMetadataV1, resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 describe('mergeSessionMetadataForStartup', () => {
+    it.each(['native', 'account_provider_connection', 'team_resource'] as const)('starts with the exact typed %s model source', source => {
+        const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 100, ref: {
+            source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'selected-model',
+            ...(source === 'account_provider_connection' ? { providerConnectionId: 'pc_work' } : {}),
+            ...(source === 'team_resource' ? { resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 4,
+                deliveryMode: 'brokered' } : {}),
+        } });
+        const overrides = createStartupMetadataOverrides({ modelSelection });
+        const merged = mergeSessionMetadataForStartup({ current: createTestMetadata({ flavor: 'codex' }),
+            next: createTestMetadata({ flavor: 'codex' }), mode: 'start', nowMs: 110, ...overrides });
+        expect(merged.modelSelectionIntentV2).toEqual(modelSelection);
+        expect(merged.modelSelectionIntentV1).toBeUndefined();
+    });
+    it.each([undefined, { seed: 'saved-face' }] as const)('retains the existing face choice on attach (%j)', botFace => {
+        const current = createTestMetadata({ bot: { kind: 'bot' }, ...(botFace ? { botFace } : {}) });
+        const merged = mergeSessionMetadataForStartup({ current,
+            next: createTestMetadata({ botFace: { seed: 'fresh-process-default' } }),
+            mode: 'attach', nowMs: 2, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' });
+        expect(merged.botFace).toEqual(botFace);
+    });
     it('preserves born authoring provenance across startup metadata and title updates', () => {
         const authoringOriginV1 = { kind: 'project' as const, accountId: 'original-account',
             workspace: { serverId: 'original-home', workspaceId: 'original-workspace', machineId: 'original-machine', rootPath: '/original/repo' }, page: 'scripts' as const };
@@ -27,13 +49,38 @@ describe('mergeSessionMetadataForStartup', () => {
             expect(current.summary?.text).toBe(`Native title ${nowMs}`);
         }
     });
+    it('keeps the committed Copy once origin when the attaching runner has its earlier launch recipe', () => {
+        const launch = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'session-birth', creationKey: 'copy-once' },
+            recipe: { execution: { machineId: 'controller', directory: { kind: 'path', path: '/original/project' } },
+                organization: { folderId: null, tagIds: [] },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                projectFiles: { kind: 'copy_once' } },
+        });
+        const projectFilesOrigin = {
+            sourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'controller', rootPath: '/original/project' },
+            targetWorkspace: { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'target',
+                managedId: 'guest', controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/guest/project' },
+        };
+        const committed = { ...launch, recipe: { ...launch.recipe, projectFilesOrigin } };
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ sessionCreationCorrespondenceV1: committed }),
+            next: createTestMetadata({ sessionCreationCorrespondenceV1: launch }),
+            nowMs: 100, mode: 'attach', attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+        });
+        const owner = createSessionOwnerMetadataV1({ metadata: merged });
+        if (!owner.ok) throw new Error(owner.unsupportedFields.join(','));
+        expect(SessionOwnerMetadataV1Schema.parse(owner.ownerMetadata).system?.sessionCreationCorrespondenceV1?.recipe.projectFilesOrigin)
+            .toEqual(projectFilesOrigin);
+    });
     it('retires old plain-runner absence evidence when a new runner starts without a terminal', () => {
         const merged = mergeSessionMetadataForStartup({ mode: 'attach', nowMs: 2,
-            current: createTestMetadata({ hostPid: 1, terminal: { mode: 'plain', controlServiceabilityV1: {
+            current: createTestMetadata({ lifecycleStateReason: 'machine_access_withdrawn', hostPid: 1, terminal: { mode: 'plain', controlServiceabilityV1: {
                 v: 1, state: 'unknown', observedAt: 1, retired: true, reason: 'attachment_retired',
             } } }), next: createTestMetadata({ hostPid: 2 }),
         });
         expect(merged.terminal).toBeUndefined();
+        expect(merged.lifecycleStateReason).toBeUndefined();
     });
     it.each(['same-runner', 'hosted-attachment'] as const)('preserves %s terminal evidence during startup merge', kind => {
         const terminal = { mode: 'plain' as const, controlServiceabilityV1: { v: 1 as const, state: 'unknown' as const,
@@ -476,6 +523,16 @@ describe('mergeSessionMetadataForStartup', () => {
 
         expect((merged as any).modelSelectionIntentV1).toEqual({ v: 1, updatedAt: 200, selection: null });
         expect((merged as any).modelOverrideV1).toEqual({ v: 1, updatedAt: 200, modelId: 'default' });
+    });
+
+    it.each([99, 100])('does not turn a captured model choice at %s into a newer intent', updatedAt => {
+        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'retained' } as const;
+        const modelSelectionIntentV1 = { v: 1 as const, updatedAt: 100, selection };
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ modelSelectionIntentV1 }), next: createTestMetadata(), nowMs: 200, mode: 'attach',
+            modelOverride: { v: 1, updatedAt, selection },
+        });
+        expect(merged.modelSelectionIntentV1).toEqual(modelSelectionIntentV1);
     });
 
     it('merges ACP config option overrides per entry through the session-state timestamp policy', () => {

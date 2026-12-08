@@ -1,15 +1,12 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import {
-  isExternalActionResultWithinResponseEnvelopeLimitV1,
-  isPluginActionApprovalRequestCreated,
-} from '@happier-dev/plugin-sdk/actions';
+import type { GithubTriageInvocationContext } from './invocation.js';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { scanTriageSelectedScopeUnitsV1, parseForgeLinkHeader, readForgeLinkHeaderValue, admitForgeRequestUrl } from '@happier-dev/triage-sources/runtime';
+import { deriveTriageConfiguredSourceInstanceDigestV1, admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1 } from '@happier-dev/triage-sources/runtime';
 import {
   TriageSourceCredentialInputsV1,
   TriageSourceCredentialBindingV1Schema,
   TriageListInstancesInputV1Schema,
-  TriageListScopeUnitsResultV1Schema,
   TriageSourceScopeUnitV1Schema,
   encodeTriagePagingTokenV1,
   decodeTriagePagingTokenV1,
@@ -19,6 +16,7 @@ import {
   type TriageListInstancesResultV1,
   type TriagePrepareReviewWorkspaceResultV1,
   type TriageScanResultV1,
+  type TriageScanInputV1,
   type TriageSourceFailureV1,
   type TriageVerifyReviewWorkspaceInputV1,
   type TriageVerifyReviewWorkspaceResultV1,
@@ -27,13 +25,13 @@ import {
 import {
   createGithubListedAccountApiClient,
   createGithubNativeApiClient,
-  decodeGithubJsonResponse,
   type GithubApiClientV1,
 } from '../observations/githubApiClient.js';
 import { GITHUB_PLUGIN_ID, GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
 
 import {
   decodeGithubTriageConfiguration,
+  readGithubTriageSortFields,
   GITHUB_TRIAGE_DEPLOYMENT_BASE_URL_V1,
   type GithubTriageConfigurationV1,
 } from './configuration.js';
@@ -42,7 +40,7 @@ import {
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
 } from './contribution.js';
-import { classifyGithubTransportFailure, classifyGithubResponseFailure, isGithubSuccessStatus, GITHUB_MISSING_LOCATOR_FAILURE } from './errors.js';
+import { classifyGithubTransportFailure, GITHUB_MISSING_LOCATOR_FAILURE } from './errors.js';
 import {
   readGithubPullRequest,
   runGithubTriageGet,
@@ -57,9 +55,11 @@ import {
   toTriageScanEvidence,
   toTriageScanObservation,
 } from './mapping/protocol.js';
-import { createGithubRepositoryReader, decodeGithubRepositoryMetadata } from './repositories.js';
+import { createGithubRepositoryReader, readGithubRepositoryDirectoryPage } from './repositories.js';
 import { buildGithubCollisionScope } from './identity.js';
 import { runGithubTriageScan } from './scan/scan.js';
+import { withGithubSecurityAlertDispatchEvidence } from './securityAlerts/dispatchEvidence.js';
+import { scanGithubForgeWithAlerts } from './securityAlerts/scan.js';
 import { GITHUB_MAX_PAGE_SIZE_V1, type GithubTriageEntryLocalRefV1 } from './types.js';
 
 /**
@@ -99,13 +99,6 @@ function readScmWorkspaceVerification(value: unknown): Readonly<{
     ? Object.freeze({ targetPath: record.targetPath, sourceHeadSha: record.sourceHeadSha })
     : null;
 }
-
-/** Preserve cancellation across the SCM process boundary for both workspace roles. */
-function rethrowGithubReviewWorkspaceAbort(error: unknown, signal: AbortSignal): void {
-  signal.throwIfAborted();
-  if (error instanceof Error && error.name === 'AbortError') throw error;
-}
-
 
 export type GithubResolvedTriageInstanceV1 =
   | Readonly<{ ok: true; configuration: GithubTriageConfigurationV1 }>
@@ -148,7 +141,7 @@ function resolveInstance(instance: Pick<TriageConfiguredSourceInstanceV1, 'bindi
  */
 export async function openGithubTriageClient(
   instance: TriageConfiguredSourceInstanceV1,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<
   | Readonly<{ ok: true; client: GithubApiClientV1 }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
@@ -158,7 +151,7 @@ export async function openGithubTriageClient(
 
 async function openClient(
   instance: Pick<TriageConfiguredSourceInstanceV1, 'binding'>,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<
   | Readonly<{ ok: true; client: GithubApiClientV1 }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
@@ -175,7 +168,7 @@ async function openClient(
   } catch (error) {
     return Object.freeze({
       ok: false as const,
-      failure: toTriageFailure(classifyGithubTransportFailure(error)),
+      failure: toTriageFailure(classifyGithubTransportFailure(error, context.requestId)),
     });
   }
 }
@@ -188,7 +181,15 @@ async function openClient(
  * when the selected observation carries no usable route instead of guessing
  * from the configured scan scope.
  */
-export async function listGithubTriageScopeUnits(input: unknown, context: PluginInvocationContext): Promise<TriageListScopeUnitsResultV1> {
+export async function listGithubTriageScopeUnits(input: unknown, context: GithubTriageInvocationContext): Promise<TriageListScopeUnitsResultV1> {
+  const { repositories: _repositories, ...result } = await readGithubTriageScopeDirectory(input, context);
+  return result;
+}
+
+/** Retain decoded repository facts for creation places without another provider read. */
+export async function readGithubTriageScopeDirectory(input: unknown, context: GithubTriageInvocationContext): Promise<
+  TriageListScopeUnitsResultV1 & { repositories?: Extract<Awaited<ReturnType<typeof readGithubRepositoryDirectoryPage>>, { kind: 'page' }>['repositories'] }
+> {
   const parsed = TriageSourceCredentialInputsV1.listScopeUnits.safeParse(input);
   if (!parsed.success) return { kind: 'failed', failure: INVALID_INPUT_FAILURE };
   const { draft, mode, cursor } = parsed.data;
@@ -196,6 +197,7 @@ export async function listGithubTriageScopeUnits(input: unknown, context: Plugin
   if (!resolved.ok) return { kind: 'failed', failure: resolved.failure };
   const { selection, units = [] } = resolved.configuration;
   if (mode === 'configured') return { kind: 'page', status: 'complete', selection,
+    sortFields: readGithubTriageSortFields(resolved.configuration),
     units: selection.kind === 'all' ? [] : selection.unitIds.map((id) => units.find((unit) => unit.id === id)
       ?? { id, label: id }) };
   const query = parsed.data.query?.trim() ?? '';
@@ -220,29 +222,25 @@ export async function listGithubTriageScopeUnits(input: unknown, context: Plugin
   const opened = await openClient(draft, context);
   if (!opened.ok) return { kind: 'failed', failure: opened.failure };
   try {
-    const response = await opened.client.request({ url });
-    if (!isGithubSuccessStatus(response.status)) return { kind: 'failed', failure: toTriageFailure(classifyGithubResponseFailure(response, Date.now())) };
-    const body = decodeGithubJsonResponse(response);
-    const search = typeof body === 'object' && body !== null && !Array.isArray(body) ? body as Readonly<Record<string, unknown>> : null;
-    const rows = query === '' ? body : search?.items;
-    if (!Array.isArray(rows)) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_repository_directory_invalid' } };
-    const projected = rows.map((row) => {
-      const repository = decodeGithubRepositoryMetadata(row);
-      return repository === null || repository.repositoryKey === null ? null : TriageSourceScopeUnitV1Schema.safeParse({
+    const page = await readGithubRepositoryDirectoryPage({ client: opened.client, url, now: () => context.invokedAtMs });
+    if (page.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(page.failure) };
+    const projected = page.repositories.map(repository => {
+      return TriageSourceScopeUnitV1Schema.safeParse({
         id: repository.repositoryKey, label: repository.repositoryKey, collisionScope: buildGithubCollisionScope(repository.repositoryId),
       });
     });
     const listed = projected.flatMap((unit) => unit?.success ? [unit.data] : []);
-    const link = parseForgeLinkHeader(readForgeLinkHeaderValue(response.headers));
-    const next = link.kind === 'parsed' ? link.links.next : undefined;
-    const nextToken = next !== undefined && next !== url && admits(next) ? encodeTriagePagingTokenV1({
+    const next = page.nextUrl;
+    const nextToken = next !== null && admits(next) ? encodeTriagePagingTokenV1({
       v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next,
     }) : null;
-    const incomplete = listed.length !== rows.length || link.kind === 'malformed' || next !== undefined || search?.incomplete_results === true
-      || (typeof search?.total_count === 'number' && search.total_count > Number(new URL(url).searchParams.get('page') ?? '1') * GITHUB_MAX_PAGE_SIZE_V1);
-    return TriageListScopeUnitsResultV1Schema.parse(incomplete
-      ? { kind: 'page', status: 'partial', selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1, token: nextToken } }) }
-      : { kind: 'page', status: 'complete', selection, units: listed });
+    const incomplete = listed.length !== page.repositories.length || page.partial || next !== null;
+    return {
+      ...(incomplete
+        ? { kind: 'page' as const, status: 'partial' as const, selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1 as const, token: nextToken } }) }
+        : { kind: 'page' as const, status: 'complete' as const, selection, units: listed }),
+      repositories: page.repositories,
+    };
   } catch (error) {
     context.signal.throwIfAborted();
     return { kind: 'failed', failure: toTriageFailure(classifyGithubTransportFailure(error)) };
@@ -356,15 +354,15 @@ type GithubAuthorizedReviewWorkspaceV1 =
   | Readonly<{
     kind: 'authorized';
     sourceTip: NonNullable<ReturnType<typeof toGithubReviewWorkspaceSourceTip>>;
-    pullRequest: Readonly<{ number: number }>;
+    pullRequest: Readonly<{ number: number; title?: string }>;
   }>
-  | Readonly<{ kind: 'unavailable'; reason: 'account' }>
+  | Readonly<{ kind: 'unavailable'; reason: 'account'; failure: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'refused'; reason: 'instanceMoved' | 'pullRequestMoved' | 'observedHeadMoved' }>;
 
 /** One provider authority path shared by initial preparation and final verification. */
 async function authorizeGithubReviewWorkspace(
   request: GithubReviewWorkspaceRequestV1,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1,
 ): Promise<GithubAuthorizedReviewWorkspaceV1> {
   if (!isGithubPullRequestEntryRef(request.entryRef)) {
@@ -386,7 +384,7 @@ async function authorizeGithubReviewWorkspace(
   });
   const opened = await openClient(request.instance, context);
   context.signal.throwIfAborted();
-  if (!opened.ok) return Object.freeze({ kind: 'unavailable' as const, reason: 'account' as const });
+  if (!opened.ok) return Object.freeze({ kind: 'unavailable' as const, reason: 'account' as const, failure: opened.failure });
 
   const reread = await readGithubPullRequest(
     localRef,
@@ -426,13 +424,14 @@ async function authorizeGithubReviewWorkspace(
   return Object.freeze({
     kind: 'authorized' as const,
     sourceTip,
-    pullRequest: Object.freeze({ number: reread.facts.number }),
+    pullRequest: Object.freeze({ number: reread.facts.number,
+      ...(reread.facts.title === null ? {} : { title: reread.facts.title }) }),
   });
 }
 
 export async function listGithubTriageInstancesOperation(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1 = {},
 ): Promise<TriageListInstancesResultV1> {
   const parsed = TriageListInstancesInputV1Schema.safeParse(input);
@@ -467,6 +466,7 @@ export function settleGithubTriageScanPage(
     evidence: Object.freeze({
       kind: 'partial' as const,
       reason: 'continuation-unavailable' as const,
+      ...(evidence.kind === 'partial' && evidence.failure !== undefined ? { failure: evidence.failure } : {}),
       ...(evidence.kind === 'partial' && evidence.omittedItemCount !== undefined
         ? { omittedItemCount: evidence.omittedItemCount }
         : {}),
@@ -476,7 +476,7 @@ export function settleGithubTriageScanPage(
 
 export async function scanGithubTriageSource(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1 = {},
 ): Promise<TriageScanResultV1> {
   const parsed = TriageSourceCredentialInputsV1.scan.safeParse(input);
@@ -488,6 +488,9 @@ export async function scanGithubTriageSource(
   if (!resolved.ok) {
     return Object.freeze({ kind: 'failed' as const, failure: resolved.failure });
   }
+  if (scanInput.sort !== undefined && !readGithubTriageSortFields(resolved.configuration).includes(scanInput.sort.field)) {
+    return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'unsupported-sort' } };
+  }
   const opened = await openClient(scanInput.instance, context);
   if (!opened.ok) {
     return Object.freeze({ kind: 'failed' as const, failure: opened.failure });
@@ -495,28 +498,33 @@ export async function scanGithubTriageSource(
 
   const now = dependencies.now ?? (() => context.invokedAtMs);
   const repositories = createGithubRepositoryReader({ client: opened.client, now });
-  return await scanTriageSelectedScopeUnitsV1({
-    instance: scanInput.instance, selection: resolved.configuration.selection, page: scanInput.page,
-    scan: async (unitId, page) => {
-      const repositoryKey = unitId;
-      const result = await runGithubTriageScan({
-        page: page.kind === 'initial' ? { kind: 'initial', limit: page.limit }
-          : { kind: 'continuation', token: page.continuation.token },
-        repositoryKey,
-        ...(scanInput.completed?.kindIds.includes('issue') ? { completedSinceMs: scanInput.completed.sinceMs } : {}),
-      }, { client: opened.client, now, signal: context.signal, repositories });
-      if (result.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(result.failure) };
-      const observations = result.observations.map(toTriageScanObservation);
-      const evidence = toTriageScanEvidence(result.evidence);
-      return result.kind === 'complete' ? { kind: 'complete', observations, evidence }
-        : settleGithubTriageScanPage(observations, evidence, result.continuation);
-    },
-  });
+  const scanForge = async (page: TriageScanInputV1['page']): Promise<TriageScanResultV1> => {
+    const result = await runGithubTriageScan({
+      page: page.kind === 'initial' ? { kind: 'initial', limit: page.limit }
+        : { kind: 'continuation', token: page.continuation.token },
+      repositoryKeys: resolved.configuration.selection.kind === 'selected' ? resolved.configuration.selection.unitIds : null,
+      scopeKey: deriveTriageConfiguredSourceInstanceDigestV1(scanInput.instance),
+        ...(scanInput.query?.trim() ? { query: scanInput.query.trim() } : {}),
+      ...(scanInput.sort === undefined ? {} : { sort: scanInput.sort }),
+      ...(scanInput.completed?.kindIds.includes('issue') ? { completedSinceMs: scanInput.completed.sinceMs } : {}),
+    }, { client: opened.client, now, signal: context.signal });
+    if (result.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(result.failure) };
+    const observations = result.observations.map(toTriageScanObservation);
+    const evidence = toTriageScanEvidence(result.evidence);
+    return result.kind === 'complete' ? { kind: 'complete', observations, evidence }
+      : settleGithubTriageScanPage(observations, evidence, result.continuation);
+  };
+  const result = await scanGithubForgeWithAlerts({ instance: scanInput.instance, configuration: resolved.configuration,
+    page: scanInput.page, client: opened.client, repositories, now, signal: context.signal, scanForge,
+    ...(scanInput.sort === undefined ? {} : { sort: scanInput.sort }),
+    ...(scanInput.query?.trim() ? { query: scanInput.query.trim() } : {}),
+    ...(scanInput.completed?.kindIds.includes('issue') ? { completedSinceMs: scanInput.completed.sinceMs } : {}) });
+  return result.kind === 'page' ? settleGithubTriageScanPage(result.observations, result.evidence, result.continuation.token) : result;
 }
 
 export async function getGithubTriageEntry(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1 = {},
 ): Promise<TriageGetResultV1> {
   const parsed = TriageSourceCredentialInputsV1.get.safeParse(input);
@@ -526,6 +534,12 @@ export async function getGithubTriageEntry(
     throw new Error('github_triage_get_input_invalid');
   }
   const getInput = parsed.data;
+  const unresolved = (failure: TriageSourceFailureV1): TriageGetResultV1 => Object.freeze({
+    kind: 'unresolved' as const,
+    localRef: getInput.localRef,
+    failure: context.requestId === undefined || failure.requestId !== undefined
+      ? failure : Object.freeze({ ...failure, requestId: context.requestId }),
+  });
   const kindId = readGithubTriageKindId(getInput.localRef.kindId);
   const localRef: GithubTriageEntryLocalRefV1 | null = kindId === null ? null : Object.freeze({
     kindId,
@@ -533,54 +547,36 @@ export async function getGithubTriageEntry(
     entryId: getInput.localRef.entryId,
   });
   if (localRef === null) {
-    return Object.freeze({
-      kind: 'unresolved' as const,
-      localRef: toTriageLocalRef(getInput.localRef as GithubTriageEntryLocalRefV1),
-      failure: Object.freeze({
-        class: 'unsupportedContract' as const,
-        code: 'github_kind_undeclared',
-      }),
-    });
+    return unresolved({ class: 'unsupportedContract', code: 'github_kind_undeclared' });
   }
 
   const resolved = resolveInstance(getInput.instance);
   if (!resolved.ok) {
-    return Object.freeze({
-      kind: 'unresolved' as const,
-      localRef: toTriageLocalRef(localRef),
-      failure: resolved.failure,
-    });
+    return unresolved(resolved.failure);
   }
-  // `lastKnownLocator` is the newest locator the target observed for THIS entry, and
-  // it is the only evidence that can name the repository of an entry an account-wide
-  // scan discovered: the configured instance names no repository at all, and §6 forbids
-  // recovering one by parsing `collisionScope`. The same owner resolves this route for
-  // `get` and review-workspace preparation, so either path fails closed rather than
-  // guessing from identity or display text.
+  // Use the observed locator when supplied. A locator-free pin resolves the
+  // current repository at the source's exact-get owner, never from scan configuration.
   const routingToken = resolveGithubTriageRoutingToken(getInput.lastKnownLocator);
-  if (routingToken === null) {
-    return Object.freeze({
-      kind: 'unresolved' as const,
-      localRef: toTriageLocalRef(localRef),
-      failure: toTriageFailure(GITHUB_MISSING_LOCATOR_FAILURE),
-    });
+  if (routingToken === null && getInput.lastKnownLocator !== undefined) {
+    return unresolved(toTriageFailure(GITHUB_MISSING_LOCATOR_FAILURE));
   }
 
   const opened = await openClient(getInput.instance, context);
   if (!opened.ok) {
-    return Object.freeze({
-      kind: 'unresolved' as const,
-      localRef: toTriageLocalRef(localRef),
-      failure: opened.failure,
-    });
+    return unresolved(opened.failure);
   }
 
-  const observation = await runGithubTriageGet({ localRef, routingToken }, {
+  const read = await runGithubTriageGet({ localRef, routingToken,
+    ...(getInput.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}) }, {
     client: opened.client,
     now: dependencies.now ?? (() => context.invokedAtMs),
     signal: context.signal,
   });
-  return toTriageGetResult(observation, getInput.instance);
+  const result = toTriageGetResult(read.observation, getInput.instance);
+  if (result.kind === 'unresolved') return unresolved(result.failure);
+  return result.kind === 'present' && read.dispatchEvidence !== undefined
+    ? withGithubSecurityAlertDispatchEvidence(result, read.dispatchEvidence)
+    : result;
 }
 
 /**
@@ -591,7 +587,7 @@ export async function getGithubTriageEntry(
  */
 export async function prepareGithubTriageReviewWorkspace(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1 = {},
 ): Promise<TriagePrepareReviewWorkspaceResultV1> {
   const parsed = TriageSourceCredentialInputsV1.prepareReviewWorkspace.safeParse(input);
@@ -610,25 +606,16 @@ export async function prepareGithubTriageReviewWorkspace(
   const authorized = await authorizeGithubReviewWorkspace(preparation, context, dependencies);
   if (authorized.kind !== 'authorized') return authorized;
 
-  let materialized;
-  try {
-    materialized = await context.services.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      {
-        cwd: preparation.workspace.rootPath,
-        displayName: authorized.sourceTip.branch,
-        sourceTip: authorized.sourceTip,
-      },
-      { signal: context.signal },
-    );
-  } catch (error) {
-    rethrowGithubReviewWorkspaceAbort(error, context.signal);
-    return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
-  }
-  context.signal.throwIfAborted();
-  // A policy deferral means the canonical SCM owner never materialized a
-  // workspace, so this preparation is unavailable rather than prepared.
-  if (isPluginActionApprovalRequestCreated(materialized)) {
+  const materialized = await executeTriageReviewWorkspaceActionV1({
+    actions: context.services.actions,
+    signal: context.signal,
+    request: {
+      cwd: preparation.workspace.rootPath,
+      displayName: authorized.sourceTip.branch,
+      sourceTip: authorized.sourceTip,
+    },
+  });
+  if (materialized === null) {
     return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
   }
   if (!materialized.success) {
@@ -643,7 +630,7 @@ export async function prepareGithubTriageReviewWorkspace(
     branch: materialized.branchName,
     created: materialized.created,
     currentness: materialized.currentness,
-    // The source only transports the exact reread number. Generic SCM/Reviews
+    // The source transports the exact reread reference. Generic SCM/Reviews
     // remains the one parser and validity owner for the reference grammar.
     pullRequest: authorized.pullRequest,
   });
@@ -651,13 +638,13 @@ export async function prepareGithubTriageReviewWorkspace(
 
 /**
  * Reauthorizes the exact provider revision and then asks the canonical SCM
- * owner to resolve the already prepared checkout's local HEAD. Verification is
+ * owner to resolve the prepared or accepted checkout's local HEAD. Verification is
  * a read arm of the incumbent materialization Action: it never fetches, moves,
  * recreates, or substitutes a workspace.
  */
 export async function verifyGithubTriageReviewWorkspace(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
   dependencies: GithubTriageOperationDependenciesV1 = {},
 ): Promise<TriageVerifyReviewWorkspaceResultV1> {
   const parsed = TriageSourceCredentialInputsV1.verifyReviewWorkspace.safeParse(input);
@@ -669,30 +656,26 @@ export async function verifyGithubTriageReviewWorkspace(
 
   const authorized = await authorizeGithubReviewWorkspace(verification, context, dependencies);
   if (authorized.kind !== 'authorized') return authorized;
-  if (!pluginJsonValuesEqual(authorized.pullRequest, verification.prepared.pullRequest)) {
+  if (
+    !('kind' in verification.prepared)
+    // Display metadata can change without moving the selected pull request.
+    && authorized.pullRequest.number !== (isRecord(verification.prepared.pullRequest)
+      ? verification.prepared.pullRequest.number : undefined)
+  ) {
     return Object.freeze({ kind: 'refused' as const, reason: 'pullRequestMoved' as const });
   }
 
-  let localResult;
-  try {
-    localResult = await context.services.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      {
-        cwd: verification.workspace.rootPath,
-        displayName: authorized.sourceTip.branch,
-        sourceTip: authorized.sourceTip,
-        verification: { targetPath: verification.prepared.repositoryPath },
-      },
-      { signal: context.signal },
-    );
-  } catch (error) {
-    rethrowGithubReviewWorkspaceAbort(error, context.signal);
-    return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
-  }
-  context.signal.throwIfAborted();
-  // A policy deferral means the canonical SCM owner never reverified the
-  // prepared workspace; it stays unavailable rather than claiming a result.
-  if (isPluginActionApprovalRequestCreated(localResult)) {
+  const localResult = await executeTriageReviewWorkspaceActionV1({
+    actions: context.services.actions,
+    signal: context.signal,
+    request: {
+      cwd: verification.workspace.rootPath,
+      displayName: authorized.sourceTip.branch,
+      sourceTip: authorized.sourceTip,
+      verification: { targetPath: verification.prepared.repositoryPath },
+    },
+  });
+  if (localResult === null) {
     return Object.freeze({ kind: 'unavailable' as const, reason: 'scmResolver' as const });
   }
   if (!localResult.success) {

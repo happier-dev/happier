@@ -69,6 +69,7 @@ function createRoute() {
             },
             nowMs: () => 1_000,
             readMachineIrohEndpointAuthority: readCurrentMachineIrohEndpointAuthority,
+            readMachineIrohTransportEndpointAuthority: readCurrentMachineIrohEndpointAuthority,
         }),
     });
 }
@@ -121,18 +122,37 @@ function createRouteWithIrohEndpointAuthority(
 }
 
 describe("registerPeerMediationGrantRoutes", () => {
-    it.each(["present_user", "account_automation"] as const)("signs verified %s authority only for the private continuation", async (authority) => {
+    it('signs the requester and opaque Machine export commitment for destination-owned admission', async () => {
+        const route = createRoute();
+        const request = route.createAuthenticatedRequest({ userId: 'account_1' });
+        request.body = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
+            machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'b'.repeat(64), ttlMs: 60_000,
+            iroh: { operationKind: 'tcp_tunnel', initiator: { kind: 'machine', machineId: 'machine_source', endpointId: 'a'.repeat(64) },
+                target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) } },
+            scope: { kind: 'tcp_tunnel', tunnelId: 'service', allowedPorts: [5432], serviceExport: {
+                commitment: `sha256:${'a'.repeat(64)}`,
+            } } };
+        expect(await route.handler(request, route.createReply())).toMatchObject({ ok: true,
+            grant: { payload: { accountId: 'account_1', scope: { serviceExport: { commitment: `sha256:${'a'.repeat(64)}` } } } } });
+    });
+    it.each(["present_user", "account_automation"] as const)("signs verified %s authority for ordinary direct RPC", async (authority) => {
         const route = createRoute();
         const request = route.createAuthenticatedRequest({ userId: "account_1" });
         request.authAuthority = authority;
         request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
-                allowedMethods: ["daemon.approval.request.secretContinue.v1"], maxCalls: 1, maxIdleMs: 1_000 } };
+                allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 1_000 } };
         const response = await route.handler(request, route.createReply());
         expect(response).toMatchObject({ ok: true, grant: { payload: { callerAuthority: authority } } });
     });
     it.each([
+        { method: 'daemon.computer.personal.actions.execute', authority: 'present_user' },
+        { method: 'daemon.computer.personal.actions.execute', authority: 'account_automation' },
+        { method: RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT, authority: 'present_user' },
+        { method: RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT, authority: 'account_automation' },
+        { method: RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START, authority: 'present_user' },
+        { method: RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START, authority: 'account_automation' },
         { method: RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, authority: 'present_user' },
         { method: RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, authority: 'account_automation' },
         { method: RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START, authority: 'present_user' },
@@ -148,7 +168,7 @@ describe("registerPeerMediationGrantRoutes", () => {
         request.body = { v: 2, kind: "ephemeral_ed25519", ephemeralPublicKeyBase64Url: toBase64Url(new Uint8Array(32).fill(11)),
             machineId: "machine_1", flowKind: "machine_rpc", routeKind: "loopback_direct", endpointFingerprint: "loopback_endpoint_1",
             ttlMs: 60_000, scope: { kind: "machine_rpc", rpcScopeId: "rpc_scope_1",
-                allowedMethods: [method], maxCalls: 1, maxIdleMs: 1_000 } };
+                allowedMethods: [method], maxIdleMs: 1_000 } };
         const response = await route.handler(request, route.createReply());
         expect(response).toMatchObject({ ok: true, grant: { payload: { callerAuthority: authority } } });
     });
@@ -183,7 +203,6 @@ describe("registerPeerMediationGrantRoutes", () => {
                     kind: "machine_rpc",
                     rpcScopeId: "rpc_scope_1",
                     allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS],
-                    maxCalls: 1,
                     maxIdleMs: 1_000,
                 },
             },
@@ -199,7 +218,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                 },
             },
         });
-        expect(response).not.toHaveProperty('grant.payload.callerAuthority');
+        expect(response).toHaveProperty('grant.payload.callerAuthority', 'present_user');
 
         const malformed = await route.invoke({
             userId: "account_1",
@@ -280,7 +299,37 @@ describe("registerPeerMediationGrantRoutes", () => {
                     ephemeralPublicKeyBase64Url: toBase64Url(irohEphemeralKeyPair.publicKey),
                 },
             },
+            targetEndpoint: {
+                endpointId: "b".repeat(64),
+            },
         });
+    });
+
+    it("returns the validated non-secret targetEndpoint descriptor on iroh_peer V2 grants without revision", async () => {
+        const route = createRouteWithIrohEndpointAuthority(async ({ machineId }) =>
+            machineId === "machine_1"
+                ? {
+                    endpointId: "b".repeat(64),
+                    directAddresses: ["10.0.0.2:7777"],
+                    relayUrls: ["https://relay.example.test"],
+                    revision: 11,
+                }
+                : null);
+
+        const { response } = await route.invoke({
+            userId: "account_1",
+            body: { ...irohBodyV2 },
+        });
+
+        expect(response).toMatchObject({
+            ok: true,
+            targetEndpoint: {
+                endpointId: "b".repeat(64),
+                directAddresses: ["10.0.0.2:7777"],
+                relayUrls: ["https://relay.example.test"],
+            },
+        });
+        expect((response as { targetEndpoint?: Record<string, unknown> }).targetEndpoint).not.toHaveProperty("revision");
     });
 
     it("rejects arbitrary and stale target EndpointIds that are not the synchronized Machine authority", async () => {
@@ -457,7 +506,6 @@ describe("registerPeerMediationGrantRoutes", () => {
                     kind: "machine_rpc",
                     rpcScopeId: "rpc_scope_1",
                     allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS],
-                    maxCalls: 1,
                     maxIdleMs: 1_000,
                 },
                 iroh: { ...irohBody.iroh, operationKind: "finite_transfer" },
@@ -507,7 +555,6 @@ describe("registerPeerMediationGrantRoutes", () => {
                     kind: "machine_rpc",
                     rpcScopeId: "rpc_scope_1",
                     allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS],
-                    maxCalls: 1,
                     maxIdleMs: 1_000,
                 },
             },
@@ -656,7 +703,7 @@ describe("registerPeerMediationGrantRoutes", () => {
 
         const { response, reply } = await route.invoke({ userId: "account_1" });
 
-        expect(response).toBeUndefined();
+        expect(response).toEqual({ error: "not_found" });
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
     });
@@ -934,6 +981,17 @@ describe("registerPeerMediationGrantRoutes", () => {
             scope: { kind: "tcp_tunnel", tunnelId: "tcp-1", allowedPorts: [4444] },
         } });
         expect(tcp.response).toMatchObject({ ok: false, reasonCode: "destination_port_not_allowed" });
+        const forgedService = await route.invoke({ userId: 'account_1', body: {
+            v: 2, machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'server_relay', ttlMs: 30_000,
+            destination: { host: '127.0.0.1', port: 4444 }, relaySocketId: 'relay_socket_1',
+            scope: { kind: 'tcp_tunnel', tunnelId: 'forged-service', allowedPorts: [4444], preview: {
+                previewId: 'unverified-service', machineId: 'machine_1', owner: { kind: 'user', id: 'account_1' },
+                target: { scheme: 'http', host: '127.0.0.1', port: 4444 },
+                serviceTarget: { kind: 'managed_service', machineId: 'machine_1', managedServiceId: 'invented-instance', cwd: '/workspace/app',
+                    declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } },
+            } },
+        } });
+        expect(forgedService.response).toMatchObject({ ok: false, reasonCode: 'invalid_scope' });
         const foreignAccount = await route.invoke({ userId: "account_2" });
         expect(foreignAccount.response).toMatchObject({ ok: false, reasonCode: "access_denied" });
     });
@@ -950,7 +1008,6 @@ describe("registerPeerMediationGrantRoutes", () => {
                     kind: "machine_rpc",
                     rpcScopeId: "rpc_scope_1",
                     allowedMethods: [RPC_METHODS.SPAWN_HAPPY_SESSION],
-                    maxCalls: 1,
                     maxIdleMs: 1_000,
                 },
             },
@@ -976,7 +1033,6 @@ describe("registerPeerMediationGrantRoutes", () => {
                         kind: "machine_rpc",
                         rpcScopeId: "rpc_scope_1",
                         allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS],
-                        maxCalls: 1,
                         maxIdleMs: 1_000,
                     },
                 },
@@ -996,7 +1052,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             userId: "account_1",
         });
 
-        expect(response).toBeUndefined();
+        expect(response).toEqual({ error: "not_found" });
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
     });
@@ -1043,7 +1099,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             userId: "account_1",
         });
 
-        expect(response).toBeUndefined();
+        expect(response).toEqual({ error: "not_found" });
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
     });
@@ -1067,7 +1123,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             userId: "account_1",
         });
 
-        expect(response).toBeUndefined();
+        expect(response).toEqual({ error: "not_found" });
         expect(route.app.authenticate).not.toHaveBeenCalled();
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
@@ -1179,7 +1235,7 @@ describe("direct voice_media peer mediation grant gating", () => {
 
         const { response, reply } = await route.invoke({ userId: "account_1" });
 
-        expect(response).toBeUndefined();
+        expect(response).toEqual({ error: "not_found" });
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
     });

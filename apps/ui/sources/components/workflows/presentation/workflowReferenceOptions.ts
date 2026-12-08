@@ -1,14 +1,13 @@
 import * as React from 'react';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
-import type { BuiltinWorkflowPurposeV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import type { BuiltinWorkflowIconV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
+import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { useShallow } from 'zustand/react/shallow';
 
-import { useWorkflowDefinitionLibrary } from '@/components/workflows/library/workflowLibraryReads';
+import { isSharedWithYouWorkflowDefinition, useWorkflowDefinitionLibrary } from '@/components/workflows/library/workflowLibraryReads';
 import { captureDaemonMergedProjectionReader } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { getStorage, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -16,54 +15,140 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { t } from '@/text';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from './workflowProblemPresentation';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { workflowReferenceHeaderTitle, readWorkflowReferenceHeaderTitles } from './workflowReferenceHeaderTitles';
+import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { sync } from '@/sync/sync';
 
 /** A workflow a Run a workflow step can name, as the picker and the block both present it. */
 export type WorkflowReferenceOption = Readonly<{
     ref: string;
     title: string;
-    /** "Built-in" for catalog workflows; absent for the person's own. */
-    origin?: 'builtin';
-    purpose?: BuiltinWorkflowPurposeV1;
+    /** Where the workflow comes from. Omitted for the person's own workflows. */
+    origin?: 'builtin' | 'shared' | 'plugin';
+    /** The built-in's own mark. */
+    icon?: BuiltinWorkflowIconV1;
     unavailableReason?: string;
 }>;
 
 /** The built-in workflows, named by their catalog titles. */
 export function listBuiltinWorkflowReferenceOptions(): readonly WorkflowReferenceOption[] {
-    return getBuiltinWorkflowCatalogV1().map((entry) => ({ ref: entry.id, title: t(entry.titleKey as never), origin: 'builtin', purpose: entry.purpose }));
+    return getBuiltinWorkflowCatalogV1().map((entry) => ({ ref: entry.id, title: t(entry.titleKey as never), origin: 'builtin', icon: entry.icon }));
 }
 
 /**
  * Names for already-admitted references, not an options/catalog demand. The trigger reader has
- * resolved its targets before publishing rows; saved headers and plugin contributions are already
- * in their canonical stores. Missing/revoked/locked facts stay missing rather than starting reads.
+ * resolved its targets before publishing rows. Cached headers and plugin contributions use admitted
+ * stores; missing or addressed saved references read only their exact headers without listing options.
  */
-export function useWorkflowReferenceTitles(refs: readonly string[], enabled = true): (ref: string) => string | null {
-    const lifetime = useActiveServerAccountScopeLifetime();
+export function useWorkflowReferenceTitles(refs: readonly string[], enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): (ref: string) => string | null {
+    return useWorkflowReferenceTitleRead(refs, enabled, accountLifetime).title;
+}
+
+const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
+
+/**
+ * The same names, plus whether a saved reference's header is still being read: a row naming that
+ * workflow holds its title slot until the read settles instead of showing a generic "Run a workflow"
+ * that the name then replaces. A settled read with no name is not pending; the caller's fallback applies.
+ */
+export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{
+    title: (ref: string) => string | null;
+    isPending: (ref: string) => boolean;
+}> {
+    accountLifetime = useWorkflowAccountLifetime(accountLifetime);
+    const activeLifetime = useActiveServerAccountScopeLifetime(enabled && accountLifetime === undefined);
+    const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const language = useSetting('preferredLanguage');
     const requested = React.useMemo(() => refs.map(ref => ({ ref, parsed: parseWorkflowDefinitionRefV1(ref) })), [refs]);
-    const artifactIds = React.useMemo(() => requested.flatMap(({ parsed }) => parsed?.kind === 'artifact' ? [parsed.artifactId] : []), [requested]);
+    const artifactIds = React.useMemo(() => [...new Set(requested.flatMap(({ parsed }) => parsed?.kind === 'artifact' ? [parsed.artifactId] : []))], [requested]);
     const pluginsEnabled = enabled && requested.some(({ parsed }) => parsed?.kind === 'plugin');
     const useStore = getStorage();
-    const headers = useStore(useShallow(state => artifactIds.map(id => {
+    const headers = useStorage(useShallow(state => artifactIds.map(id => {
         const artifact = state.artifacts[id];
-        return enabled && lifetime?.isCurrent() && areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope)
-            && artifact?.isDecrypted && artifact.ownerAccountId && artifact.access ? artifact.rawHeader ?? null : null;
+        const current = enabled && lifetime?.isCurrent() && areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope);
+        // undefined: not in the store yet (its read may be in flight); null: read, with no readable header.
+        if (current && artifact === undefined) return undefined;
+        return current && artifact?.isDecrypted && artifact.ownerAccountId && artifact.access ? artifact.rawHeader ?? null : null;
     })));
-    const machineInputs = useStore(useShallow(state => pluginsEnabled && lifetime?.isCurrent()
-        && areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope)
-        ? [state.machines, state.machineListByServerId, state.machineListStatusByServerId] as const : null));
-    const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled);
+    const [activeSettledKey, setActiveSettledKey] = React.useState<string | null>(null);
+    const addressed = !areServerAccountScopesEqual(activeLifetime?.scope, lifetime?.scope);
+    const addressedReadEnabled = enabled && artifactIds.length > 0 && lifetime?.isCurrent() === true && addressed;
+    const artifactKey = JSON.stringify(artifactIds);
+    React.useEffect(() => {
+        if (!enabled || addressed || !activeLifetime?.isCurrent() || !lifetime?.isCurrent()) return;
+        const state = useStore.getState();
+        const sameScope = areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope);
+        const missing = (JSON.parse(artifactKey) as string[]).filter(id => !sameScope || state.artifacts[id] === undefined);
+        if (missing.length === 0) return;
+        const controller = new AbortController();
+        const retirement = activeLifetime.onRetire(() => controller.abort());
+        // Demand starts with the visible references. Later store deletions withdraw their names;
+        // they never turn into a second read that could resurrect an already removed row.
+        void sync.refreshArtifactsByIds(missing, { signal: controller.signal }).catch(() => {})
+            .finally(() => { if (!controller.signal.aborted) setActiveSettledKey(artifactKey); });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [activeLifetime, addressed, artifactKey, enabled, lifetime, useStore]);
+    const [addressedRead, setAddressedRead] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime; artifactKey: string; titles: readonly (string | null | undefined)[];
+    }> | null>(null);
+    const addressedReadRef = React.useRef(addressedRead);
+    addressedReadRef.current = addressedRead;
+    React.useEffect(() => {
+        if (!addressedReadEnabled || !lifetime) return;
+        const ids = JSON.parse(artifactKey) as string[];
+        const requestedIds = new Set(ids);
+        let controller: AbortController | null = null;
+        const refresh = () => {
+            controller?.abort();
+            const attempt = new AbortController();
+            controller = attempt;
+            void readWorkflowReferenceHeaderTitles(ids, lifetime, attempt.signal).then(titles => {
+                if (attempt.signal.aborted || !lifetime.isCurrent()) return;
+                setAddressedRead(previous => previous?.lifetime === lifetime && previous.artifactKey === artifactKey
+                    && previous.titles.length === titles.length && titles.every((title, index) => title === previous.titles[index])
+                    ? previous : { lifetime, artifactKey, titles });
+            }).catch(() => {});
+        };
+        const retirement = lifetime.onRetire(() => { controller?.abort(); setAddressedRead(null); });
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)
+                || event.workflowDefinitionsAffect === false) return;
+            if (isArtifactOnlyHomeAccountChange(event) && event.entityIds !== undefined
+                && !event.entityIds.some(id => requestedIds.has(id))) return;
+            refresh();
+        }, {
+            serverIds: [lifetime.scope.serverId],
+            reconnect: {
+                readNotCurrent: () => addressedReadRef.current?.lifetime !== lifetime
+                    || addressedReadRef.current?.artifactKey !== artifactKey,
+            },
+        });
+        refresh();
+        return () => { controller?.abort(); retirement.dispose(); unsubscribe(); };
+    }, [addressedReadEnabled, artifactKey, lifetime]);
+    const addressedTitles = addressedReadEnabled && addressedRead?.lifetime === lifetime
+        && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
+    const visibleMachineIds = useStorage(useShallow(state => {
+        if (!pluginsEnabled || !lifetime?.isCurrent()) return EMPTY_STRINGS;
+        return resolveVisibleMachinesForActiveServerFromState(state, lifetime.scope).map(machine => machine.id);
+    }));
+    const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled && lifetime != null, lifetime?.scope);
     const pluginRefs = React.useMemo(() => new Set(requested.flatMap(({ ref, parsed }) => parsed?.kind === 'plugin' ? [ref] : [])), [requested]);
     const readers = React.useMemo(() => {
-        if (!machineInputs || !lifetime?.isCurrent()) return [];
+        if (!pluginsEnabled || visibleMachineIds.length === 0 || !lifetime?.isCurrent()) return [];
         const relay = resolveUiAccountActionFallbackMachineId(lifetime.scope);
-        const machines = resolveVisibleMachinesForActiveServerFromState(useStore.getState(), lifetime.scope);
         // The current relay names its references first; a still-visible admitted source retains
         // inert labels while a replacement relay has not supplied those references yet.
-        const ordered = [...machines.filter(machine => machine.id === relay), ...machines.filter(machine => machine.id !== relay)];
-        return ordered.map(machine => ({ relay: machine.id === relay,
-            reader: captureDaemonMergedProjectionReader({ machineId: machine.id, serverId: lifetime.scope.serverId }) }));
-    }, [lifetime, machineInputs, reachabilityRevision, useStore]);
+        const ordered = [
+            ...visibleMachineIds.filter(machineId => machineId === relay),
+            ...visibleMachineIds.filter(machineId => machineId !== relay),
+        ];
+        return ordered.map(machineId => ({ relay: machineId === relay,
+            reader: captureDaemonMergedProjectionReader({ machineId, serverId: lifetime.scope.serverId,
+                sections: ['familiesById.workflows'] }) }));
+    }, [lifetime, pluginsEnabled, reachabilityRevision, visibleMachineIds]);
     const readAdmitted = React.useCallback((reader: ReturnType<typeof captureDaemonMergedProjectionReader>) => {
         const entry = reader.readCached();
         return lifetime?.isCurrent() && entry?.accountCurrentness?.isCurrent()
@@ -100,12 +185,8 @@ export function useWorkflowReferenceTitles(refs: readonly string[], enabled = tr
     const titles = React.useMemo(() => {
         const result = new Map(listBuiltinWorkflowReferenceOptions().map(option => [option.ref, option.title]));
         artifactIds.forEach((id, index) => {
-            const header = headers[index];
-            if (header?.kind !== 'workflow-definition.v1') return;
-            // Match the library's unavailable-content display contract: validated metadata remains
-            // useful even when the definition body or its revision cannot be opened.
-            const metadata = WorkflowDefinitionArtifactHeaderV1ReadSchema.shape.metadata.safeParse(header.metadata);
-            result.set(id, formatWorkflowDefinitionLibraryTitle({ metadata: metadata.success ? metadata.data : null }));
+            const title = addressedReadEnabled ? addressedTitles?.[index] : workflowReferenceHeaderTitle(headers[index]);
+            if (title !== undefined) result.set(id, title ?? t('common.unavailable'));
         });
         if (pluginsEnabled && lifetime?.isCurrent()) {
             [...pluginRefs].forEach((ref, index) => {
@@ -114,14 +195,24 @@ export function useWorkflowReferenceTitles(refs: readonly string[], enabled = tr
             });
         }
         return result;
-    }, [artifactIds, headers, language, lifetime, pluginTitles, pluginRefs, pluginsEnabled]);
-    return React.useCallback(ref => titles.get(ref) ?? null, [titles]);
+    }, [addressedReadEnabled, addressedTitles, artifactIds, headers, language, lifetime, pluginTitles, pluginRefs, pluginsEnabled]);
+    const title = React.useCallback((ref: string) => titles.get(ref) ?? null, [titles]);
+    const isPending = React.useCallback((ref: string) => {
+        if (titles.has(ref)) return false;
+        const parsed = parseWorkflowDefinitionRefV1(ref);
+        if (parsed?.kind !== 'artifact') return false;
+        const index = artifactIds.indexOf(parsed.artifactId);
+        if (index < 0) return false;
+        return addressedReadEnabled ? addressedTitles === null
+            : headers[index] === undefined && activeSettledKey !== artifactKey;
+    }, [titles, artifactIds, addressedReadEnabled, addressedTitles, headers, activeSettledKey, artifactKey]);
+    return React.useMemo(() => ({ title, isPending }), [title, isPending]);
 }
 
 /**
  * The person's own saved workflows as references, from the library owner's one
- * read. Mounted only where it is demanded (an open Run a workflow picker, or a
- * block that names a saved workflow), so an editor without either reads nothing.
+ * read. Mounted only for an open reference picker; an already-named block uses
+ * the exact reference readers instead of demanding collection pages.
  */
 export function useWorkflowLibraryReferenceOptions(options?: Readonly<{ enabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>): readonly WorkflowReferenceOption[] {
     return useWorkflowReferenceLibrary(options).options;
@@ -133,11 +224,12 @@ export function useWorkflowReferenceLibrary(options?: Readonly<{ enabled?: boole
     const references = React.useMemo(
         (): readonly WorkflowReferenceOption[] => [
             ...library.definitions.map((definition) => ({ ref: definition.definitionId, title: formatWorkflowDefinitionLibraryTitle(definition),
+                ...(isSharedWithYouWorkflowDefinition(definition) ? { origin: 'shared' as const } : {}),
                 ...(definition.contentStatus === 'unavailable'
                     ? { unavailableReason: formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) } : {}) })),
-            ...library.pluginWorkflows.map((source) => ({ ref: source.workflow, title: source.title })),
+            ...library.pluginWorkflows.map((source) => ({ ref: source.workflow, title: source.title, origin: 'plugin' as const })),
         ],
         [library.definitions, library.pluginWorkflows],
     );
-    return { ...library, options: references };
+    return React.useMemo(() => ({ ...library, options: references }), [library, references]);
 }

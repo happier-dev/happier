@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -13,10 +14,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
+import { createSessionLifecycleRpcActionExecutor } from './sessionLifecycleActionExecutor';
 import {
-    createSessionLifecycleRpcActionExecutor,
     registerPrivateSpawnSessionRpcHandlers,
     registerSessionLifecycleRpcHandlers,
+    registerSessionSpawnNewRpcHandlers,
 } from './sessionLifecycle';
 
 function createRpcHarness() {
@@ -86,6 +89,26 @@ const SESSION_LIFECYCLE_RPC_CASES = [
 ] as const;
 
 describe('session lifecycle RPC handlers', () => {
+    it.each(Object.values(PRIVATE_SPAWN_SESSION_RPC_METHODS))('keeps member %s resume without stored requester birth unavailable before the runner boundary', async method => {
+        const { handlers, rpcHandlerManager } = createRpcHarness();
+        const launched: string[] = [];
+        registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager,
+            spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ spawnSession: async () => {
+                // Physical trusted runner process is the system boundary.
+                launched.push('runner');
+                return { type: 'success', sessionId: 'session' };
+            } }) });
+        await expect(handlers.get(method)?.({ type: 'resume-session', sessionId: 'session', directory: '/workspace',
+            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } }, {
+            signal: new AbortController().signal, callerAuthority: 'account_automation', verifyMachineAdmissionCurrent: async () => true,
+            machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+        })).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+            runtimeFailureReason: 'runner_authority_unavailable', errorDetail: {
+                kind: 'launch_error', code: 'requester_session_runtime_owner_unavailable',
+            } });
+        expect(launched).toEqual([]);
+    });
     it('accepts an already-committed Session attach while still requiring birth settlement for fresh creation', async () => {
         const { handlers, rpcHandlerManager } = createRpcHarness();
         registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager, requireSessionCreationOutcome: true,
@@ -126,7 +149,10 @@ describe('session lifecycle RPC handlers', () => {
             const launches: string[] = [];
             const { handlers, rpcHandlerManager } = createRpcHarness();
             registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager, handoffTargetResume: { prepareJobStore, machineId: 'target' },
-                spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ spawnSession: async options => {
+                spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
+                    awaitAgentSessionOpen: async () => ({ status: 'opened' }),
+                    stopSession: async () => true,
+                    spawnSession: async options => {
                     if (stateTransfer === 'existing' && options.resume === 'native-original') expect(options.handoffStateTransfer).toBe('existing');
                     const before = Reflect.get(options, 'beforeSessionRunnerLaunch');
                     if (typeof before === 'function' && !await before()) return { type: 'error',
@@ -150,7 +176,8 @@ describe('session lifecycle RPC handlers', () => {
             ]) await expect(handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, ...replacement }, context))
                 .resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
             expect(launches).toEqual([]);
-            await expect(handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.(input, context)).resolves.toMatchObject({ type: 'success' });
+            const result = await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.(input, context);
+            expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
             expect(launches).toEqual(['native-original']);
             if (protectedResume) expect(await prepareJobStore.findByHandoffId(status.handoffId)).toMatchObject({ schemaVersion: 2,
                 recordKind: 'prepared_target', sessionId, resume: { status: 'attempted', attemptId: input.spawnNonce } });
@@ -247,6 +274,7 @@ describe('session lifecycle RPC handlers', () => {
         expect(handoff).toHaveBeenCalledWith(input, {
             signal: controller.signal,
             callerAuthority: 'present_user',
+            localActionContext: { surface: 'rpc' },
         });
     });
 
@@ -304,7 +332,7 @@ describe('session lifecycle RPC handlers', () => {
                     disposition: 'created' as const,
                     sessionId: 'session-1',
                     executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-                    organizationPlacement: { folderId: null, tagIds: [] },
+                    organizationPlacement: { sectionId: null, tagIds: [] },
                     initialInput: { status: 'notRequested' as const },
                 },
             }));
@@ -347,7 +375,7 @@ describe('session lifecycle RPC handlers', () => {
         });
         expect(actionExecutor.execute).toHaveBeenCalledWith(
             'session.spawn_new',
-            input,
+            { ...input, organizationPlacement: { sectionId: null, tagIds: [] } },
             { surface: 'rpc', authority: 'account_automation', signal: controller.signal },
         );
         expect(rawSpawnLifecycleHandler).not.toHaveBeenCalled();
@@ -359,6 +387,33 @@ describe('session lifecycle RPC handlers', () => {
         });
         expect(actionExecutor.execute).toHaveBeenCalledTimes(1);
         expect(rawSpawnLifecycleHandler).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['this Machine', 'machine-1', true],
+        ['another Machine', 'machine-2', false],
+    ] as const)('opens an admitted Session start root targeted at %s only on its own daemon', async (_label, machineId, accepted) => {
+        const { handlers, rpcHandlerManager } = createRpcHarness();
+        const execute = vi.fn<RpcActionExecutor['execute']>(async () => ({ ok: true, result: { type: 'success' as const,
+            disposition: 'created' as const, sessionId: 'session-1', executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+            organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } }));
+        // The exact local daemon transport names this receiver; Session creation itself is not reached.
+        registerSessionSpawnNewRpcHandlers({ rpcHandlerManager, actionExecutor: { execute },
+            machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('No local Machine RPC expected'); } } });
+        const input = { creationKey: 'agent-start', executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+            directory: { kind: 'path' as const, path: '/tmp/project' }, organizationPlacement: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        // A source daemon forwards a Session-origin root wrapped for its exact receiver Machine.
+        const response = await handlers.get(RPC_METHODS.SESSION_SPAWN_NEW)!(TargetedActionRpcRequestV1Schema.parse({
+            v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId }, input }), { signal: new AbortController().signal });
+        if (accepted) {
+            expect(response).toMatchObject({ type: 'success', sessionId: 'session-1' });
+            expect(execute).toHaveBeenCalledWith('session.spawn_new', { ...input, organizationPlacement: { sectionId: null, tagIds: [] } },
+                expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'machine-1' } }));
+        } else {
+            expect(response).toEqual({ ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input' });
+            expect(execute).not.toHaveBeenCalled();
+        }
     });
 
   it('maps action dispatch failures to the legacy RPC error envelope', async () => {

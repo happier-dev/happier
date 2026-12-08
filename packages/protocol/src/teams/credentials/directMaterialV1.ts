@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
@@ -25,9 +25,16 @@ import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES } from '../../account/settings/catalog/accountSettingBounds.js';
 import { TeamCredentialSourceBindingV1Schema } from './sourceBindingV1.js';
 import { TeamCredentialDirectMaterialIdentityV1Schema } from './directMaterialCensusV1.js';
-import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { TeamCredentialActionOperationConsumerV1Schema } from './actionOperationV1.js';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
+import { SessionTeamCredentialNativeDeliveryV1Schema } from './sessionBindingIntentV1.js';
+import { TeamCredentialProviderModelCatalogEntryV1Schema } from './resourceV1.js';
+import { DaemonProviderNativeSourceV1Schema } from '../../rpc/providers.js';
+import { TeamCredentialProviderModelDirectMaterialUseV1Schema,
+  TeamCredentialConnectedServiceDirectMaterialUseV1Schema,
+  TeamCredentialSourceVersionV1Schema as SourceVersionSchema } from './directMaterialUseV1.js';
+export { TeamCredentialDirectMaterialUseV1Schema, type TeamCredentialDirectMaterialUseV1 } from './directMaterialUseV1.js';
 export {
   TeamCredentialDirectMaterialReconcileInputV1Schema,
   TeamCredentialDirectMaterialReconcileOutputV1Schema,
@@ -46,7 +53,40 @@ export type {
 } from './directMaterialCensusV1.js';
 
 const BoundedIdentitySchema = TeamCredentialDirectMaterialIdentityV1Schema;
-const SourceVersionSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256)));
+
+/** Installed-guest-only arm of the existing private binding read transport.
+ * This carries a client placeholder, never the controller's source ticket. */
+export const TeamCredentialNativeBindingReadBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: z.literal('vendor_native_binding'),
+  homeId: BoundedIdentitySchema, teamId: BoundedIdentitySchema, resourceId: BoundedIdentitySchema,
+  sessionId: BoundedIdentitySchema, managedId: BoundedIdentitySchema, bindingKey: BoundedIdentitySchema,
+  expectedResourceRevision: z.int().check(z.gte(0)),
+  expectedSourceRevision: BoundedIdentitySchema, expectedProviderTicket: BoundedIdentitySchema,
+  machineId: BoundedIdentitySchema, installationId: BoundedIdentitySchema,
+}));
+export const TeamCredentialNativeBindingReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamCredentialNativeBindingReadBodyV1Schema.shape, proof: MachineInstallationProofV1Schema,
+}));
+export type TeamCredentialNativeBindingReadRequestV1 = z.infer<typeof TeamCredentialNativeBindingReadRequestV1Schema>;
+export function computeTeamCredentialNativeBindingReadDigestV1(input: z.infer<typeof TeamCredentialNativeBindingReadBodyV1Schema>): string {
+  const body = TeamCredentialNativeBindingReadBodyV1Schema.parse(input);
+  return computeCanonicalDomainSeparatedDigest('happier.team-credential.native-binding-read.v1', [
+    body.homeId, body.teamId, body.resourceId, body.sessionId, body.managedId, body.bindingKey,
+    String(body.expectedResourceRevision), body.expectedSourceRevision, body.expectedProviderTicket,
+    body.machineId, body.installationId,
+  ]);
+}
+export const TeamCredentialNativeBindingReadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('prepared'), binding: SessionTeamCredentialNativeDeliveryV1Schema }),
+  z.strictObject({ status: z.literal('ready'), binding: SessionTeamCredentialNativeDeliveryV1Schema,
+    model: TeamCredentialProviderModelCatalogEntryV1Schema,
+    endpoint: DaemonProviderNativeSourceV1Schema.shape.endpoint,
+    credentialTransport: DaemonProviderNativeSourceV1Schema.shape.credentialTransport,
+    placeholder: z.string().check(z.minLength(1)),
+  }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['binding_unavailable', 'installation_unknown']) }),
+]));
+export type TeamCredentialNativeBindingReadResponseV1 = z.infer<typeof TeamCredentialNativeBindingReadResponseV1Schema>;
 const MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES = 4_000_000;
 const RecipientContentPublicKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(512), z.refine((value) => {
   try {
@@ -56,11 +96,12 @@ const RecipientContentPublicKeySchema = lazyZodSchema(() => z.string().check(z.m
     return false;
   }
 }, 'Expected a canonical base64 X25519 public key')));
-const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([
+export const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([
   'preparing',
   'source_changed',
   'recipient_binding_changed',
   'access_removed',
+  'team_seat_required',
   'disabled',
   'temporarily_unavailable',
   'unsupported_direct_source',
@@ -121,10 +162,12 @@ const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
     }
   })),
   runtimeBinding: z.strictObject({
-    provider: z.strictObject({
+    // Custom connections have a configured HTTP endpoint and transport but
+    // no plugin definition for an Agent application to match.
+    provider: z.nullable(z.strictObject({
       identity: asProtocolZod(PluginContributionIdentityV1Schema),
       definitionRevision: z.number().check(z.int(), z.nonnegative()),
-    }),
+    })),
     endpoint: z.strictObject({
       endpointTemplateId: BoundedIdentitySchema,
       normalizedUrl: ProviderEndpointUrlSyntaxSchema,
@@ -189,6 +232,9 @@ export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() =>
 ]));
 
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  TeamCredentialActionOperationConsumerV1Schema,
+  z.strictObject({ kind: z.literal('platform_operation'), deploymentId: BoundedIdentitySchema,
+    environmentId: BoundedIdentitySchema, operationId: BoundedIdentitySchema }),
   z.strictObject({ kind: z.literal('session'), sessionId: BoundedIdentitySchema }),
   z.strictObject({
     kind: z.literal('execution_run'),
@@ -200,27 +246,6 @@ export type TeamCredentialDirectMaterialConsumerV1 = z.infer<
   typeof TeamCredentialDirectMaterialConsumerV1Schema
 >;
 
-const TeamCredentialProviderModelDirectMaterialUseV1Schema = lazyZodSchema(() => z.strictObject({
-    resourceId: BoundedIdentitySchema,
-    slot: z.strictObject({ kind: z.literal('provider_model') }),
-    sourceMemberKey: SourceVersionSchema,
-  }));
-const TeamCredentialConnectedServiceDirectMaterialUseV1Schema = lazyZodSchema(() => z.strictObject({
-    resourceId: BoundedIdentitySchema,
-    slot: z.strictObject({
-      kind: z.literal('connected_service_purpose'),
-      purpose: QualifiedConnectedAccountPurposeV1Schema,
-    }),
-    disclosedMember: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  }));
-export const TeamCredentialDirectMaterialUseV1Schema = lazyZodSchema(() => z.union([
-  TeamCredentialProviderModelDirectMaterialUseV1Schema,
-  TeamCredentialConnectedServiceDirectMaterialUseV1Schema,
-]));
-export type TeamCredentialDirectMaterialUseV1 = z.infer<
-  typeof TeamCredentialDirectMaterialUseV1Schema
->;
-
 export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialProviderModelDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
@@ -228,7 +253,12 @@ export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() 
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialConnectedServiceDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
   })),
-]));
+]).check(z.refine(value => value.consumer.kind !== 'action_operation'
+  || value.slot.kind === 'connected_service_purpose'
+    && value.slot.purpose.consumer.pluginId === value.consumer.purpose.consumer.pluginId
+    && value.slot.purpose.consumer.localId === value.consumer.purpose.consumer.localId
+    && value.slot.purpose.purpose === value.consumer.purpose.purpose,
+  { message: 'Finite Action material must name its exact Connected Account purpose' })));
 export type TeamCredentialDirectMaterialOpenRequestV1 = z.infer<
   typeof TeamCredentialDirectMaterialOpenRequestV1Schema
 >;
@@ -249,9 +279,8 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(()
     recipientMode: z.enum(['plain', 'e2ee']),
     stored: createStoredReadSchema(TeamCredentialDirectMaterialStoredV1Schema),
     expected: TeamCredentialDirectMaterialExpectedV1Schema,
-    /** Admission-owned presentation only; omission leaves the resource label unknown. */
+    /** Admission-owned structural identity only; private labels never enter direct-material delivery. */
     admittedResource: z.optional(z.strictObject({
-      displayName: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
       teamId: BoundedIdentitySchema,
     })),
   }),

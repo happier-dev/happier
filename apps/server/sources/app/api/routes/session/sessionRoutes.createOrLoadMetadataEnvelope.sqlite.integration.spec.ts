@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import tweetnacl from "tweetnacl";
@@ -6,6 +7,14 @@ import {
     sealEncryptedDataKeyEnvelopeV1,
     V2SessionByIdResponseSchema,
 } from "@happier-dev/protocol";
+
+import {
+    buildManagedSessionBirthProofPayloadV1,
+    MANAGED_SESSION_BIRTH_HEADER_V1,
+} from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { decodeBase64 } from "privacy-kit";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { buildAccountStoredContentUpgradeRequired } from "@/app/clientCompatibility/accountStoredContentCompatibility";
@@ -23,6 +32,8 @@ const ENCRYPTED_OWNER_METADATA = {
 
 function createSessionDataKeyEnvelope() {
     return Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: tweetnacl.randomBytes(32),
         recipientPublicKey: tweetnacl.box.keyPair().publicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -64,7 +75,7 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         vi.restoreAllMocks();
         harness.resetEnv();
         await harness.resetDbTables([
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
@@ -95,6 +106,89 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             select: { id: true },
         });
     }
+
+    it("commits an owned installation's machine-control binding with signed fresh birth only", async () => {
+        const owner = await createAccount("pk-machine-binding-birth");
+        const keys = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId,
+            installationPublicKey: Buffer.from(keys.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "birth", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        await withApp(async app => {
+            const body = { ...layoutOneBody, tag: "machine-binding-birth" };
+            const proof = signMachineInstallationProof({
+                privateKey: keys.secretKey,
+                payload: buildManagedSessionBirthProofPayloadV1({ accountId: owner.id, machineId: machine.id, installationId, body }),
+            });
+            const headers = {
+                "x-test-user-id": owner.id,
+                "x-happier-account-stored-content-protocol": "4",
+                [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: machine.id, proof }),
+            };
+            const birth = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+            expect(birth.statusCode, birth.body).toBe(200);
+            const sessionId: string = birth.json().session.id;
+            expect(birth.json()).toMatchObject({ created: true, machineAccessBindingCommittedFor: machine.id });
+            const where = { accountId: owner.id, machineId: machine.id, sessionId };
+            expect(await db.accessKey.count({ where })).toBe(1);
+            const rejoin = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+            expect(rejoin.statusCode, rejoin.body).toBe(200);
+            expect(rejoin.json()).toMatchObject({ created: false, session: { id: sessionId } });
+            expect(rejoin.json()).not.toHaveProperty("machineAccessBindingCommittedFor");
+            expect(await db.accessKey.count({ where })).toBe(1);
+            const forged = await app.inject({ method: "POST", url: "/v1/sessions", headers,
+                payload: { ...body, tag: "machine-binding-altered-body" } });
+            expect(forged.statusCode, forged.body).toBe(200);
+            expect(forged.json()).not.toHaveProperty("machineAccessBindingCommittedFor");
+            expect(await db.accessKey.count({ where: { accountId: owner.id, machineId: machine.id } })).toBe(1);
+        });
+    });
+
+    it("keeps external Session source dates on birth and replay, and records current activity on rejoin", async () => {
+        const owner = await createAccount("pk-external-source-dates");
+        await withApp(async (app) => {
+            const headers = {
+                "content-type": "application/json",
+                "x-test-user-id": owner.id,
+                "x-happier-account-stored-content-protocol": "2",
+            };
+            const tag = "external-dated-birth";
+            const createdAtMs = 1_600_000_000_000;
+            const updatedAtMs = 1_700_000_000_000;
+            const response = await app.inject({
+                method: "POST", url: "/v1/sessions", headers,
+                payload: { ...layoutOneBody, tag, currentStorageState: "machine_only", externalSourceDates: { createdAtMs, updatedAtMs } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const id = response.json().session.id;
+            const row = await db.session.findUniqueOrThrow({ where: { id } });
+            expect(row.createdAt.getTime()).toBe(createdAtMs);
+            expect(row.meaningfulActivityAt?.getTime()).toBe(updatedAtMs);
+
+            const loaded = await app.inject({
+                method: "POST", url: "/v1/sessions", headers,
+                payload: { ...layoutOneBody, tag, currentStorageState: "machine_only",
+                    externalSourceDates: { createdAtMs, updatedAtMs } },
+            });
+            expect(loaded.statusCode, loaded.body).toBe(200);
+            expect(loaded.json()).toMatchObject({ created: false, session: { id, createdAt: createdAtMs } });
+            const replayed = await db.session.findUniqueOrThrow({ where: { id } });
+            expect(replayed.meaningfulActivityAt?.getTime()).toBe(updatedAtMs);
+
+            const rejoined = await app.inject({
+                method: "POST", url: "/v1/sessions", headers,
+                payload: { ...layoutOneBody, tag, currentStorageState: "machine_only" },
+            });
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toMatchObject({ created: false, session: { id, createdAt: createdAtMs } });
+            const afterRejoin = await db.session.findUniqueOrThrow({ where: { id } });
+            expect(afterRejoin.meaningfulActivityAt?.getTime()).toBeGreaterThan(updatedAtMs);
+        });
+    });
 
     async function withApp(run: (app: FastifyInstance) => Promise<void>) {
         await withAuthenticatedTestApp(
@@ -143,6 +237,43 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
                 ownerMetadata: STORED_PLAIN_OWNER_METADATA,
                 dataKeyEnvelopes: [],
             });
+        });
+    });
+
+    it("returns the launch witness only for a requested fresh birth", async () => {
+        const owner = await createAccount("pk-fresh-launch-witness");
+        await withApp(async (app) => {
+            const create = (tag: string, requestWitness: boolean) => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "x-test-user-id": owner.id,
+                    "x-happier-account-stored-content-protocol": "2",
+                    ...(requestWitness ? { "x-happier-session-launch-witness": "1" } : {}),
+                },
+                payload: { ...layoutOneBody, tag },
+            });
+            const fresh = await create("witness", true);
+            expect(fresh.statusCode, fresh.body).toBe(200);
+            const birth = fresh.json();
+            expect(birth).toMatchObject({
+                created: true,
+                launchWitness: {
+                    v: 1,
+                    accountEncryptionMode: "plain",
+                    pendingExecutionRunIds: [],
+                    acceptedTeamCredentialBinding: null,
+                },
+            });
+
+            const replay = await create("witness", true);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ created: false, session: { id: birth.session.id } });
+            expect(replay.json()).not.toHaveProperty("launchWitness");
+
+            const legacy = await create("without-witness", false);
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(legacy.json()).not.toHaveProperty("launchWitness");
         });
     });
 

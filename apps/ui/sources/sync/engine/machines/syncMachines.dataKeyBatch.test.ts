@@ -4,14 +4,18 @@ import type { MachineDataKeyCacheEntry } from './syncMachines';
 import tweetnacl from 'tweetnacl';
 import { createDeferred, createMachineFixture } from '@/dev/testkit';
 import { Encryption } from '@/sync/encryption/encryption';
-import { storage } from '@/sync/domains/state/storage';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
+import { storage } from '@/sync/domains/state/storageStore';
 import {
     computeRunnerMachineContentKeyFingerprintV1,
-    encodePlainMachineStoredContent,
-    encodeBase64,
-    MACHINE_PLAIN_DATA_KEY_MARKER,
     signRunnerMachineContentKeyBindingV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import {
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
+import {
+    encodeBase64} from '@happier-dev/protocol/crypto/base64';
 
 const legacyCredentials = {
     token: `e30.${btoa(JSON.stringify({ sub: 'account-1' }))}.signature`,
@@ -395,17 +399,97 @@ describe('fetchAndApplyMachines machine data-key unwrapping', () => {
 
 
 describe('fetchAndApplyMachines real selected-envelope hydration', () => {
+    it('hydrates v0 and Machine SELF together from paired custody and leaves a wrong-purpose row locked', async () => {
+        const fetchAndApplyMachines = await loadFetchAndApplyMachines();
+        const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(82));
+        const contentRoot = new Uint8Array(32).fill(41);
+        const credentials = { token: legacyCredentials.token, encryption: {
+            publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.secretKey),
+            contentRoot: encodeBase64(contentRoot),
+        } };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        encryption.configureNativeCryptoWorker({ worker: createFakeCryptoWorker(), routing: { mode: 'require' } });
+        const dataKey = new Uint8Array(32).fill(39);
+        const metadata = createMachineFixture().metadata!;
+        const codec = await encryption.openEncryption(dataKey);
+        const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!);
+        const legacy = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }));
+        // Independent HMAC-SHA-512 and libsodium fixtures for the same DEK under distinct purposes.
+        const machineSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF4zUUSEOS/15v6vjCnyxJ4+h2dam0Zdwqr5hYjT7+xATNSoVoX0Ob5S/XpKs8jHJZQ==';
+        const sessionSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxsottnX67maaCGrndBsAmqW0RgZARd42nX/sBJlXBJ6nnmEtf1KukVi+cLWU/Kypg==';
+        const rows = [machineRow('legacy', legacy), machineRow('machine-self', machineSelf), machineRow('wrong-purpose', sessionSelf)]
+            .map(row => ({ ...row, storageMode: 'e2ee', metadata: ciphertext }));
+        const applied: import('@/sync/domains/state/storageTypes').Machine[] = [];
+        try {
+            await fetchAndApplyMachines({ credentials, sourceServerId: 'home-1', expectedAccountMode: 'e2ee',
+                encryption, machineDataKeys: new Map(), request: async () => jsonResponse(rows),
+                applyMachines: (machines) => { applied.push(...machines); },
+            });
+            expect(applied).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'legacy', metadata }),
+                expect.objectContaining({ id: 'machine-self', metadata }),
+                expect.objectContaining({ id: 'wrong-purpose', metadata: null, availability: expect.objectContaining({ kind: 'locked' }) }),
+            ]));
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each(['use', 'manage'] as const)('keeps a shared %s Machine visible in list/detail with readable or locked E2EE content', async role => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyMachines } = await import('./syncMachines');
+        const { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } =
+            await import('@/sync/store/domains/machines/resolveMachinesForActiveServerFromState');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(17));
+        encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const key = new Uint8Array(32).fill(29);
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const metadata = createMachineFixture().metadata!;
+        const codec = await encryption.openEncryption(key);
+        const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!, 'base64');
+        const access = { custodian: { accountId: 'another-account', displayName: 'Custodian' },
+            role, resourceMode: 'e2ee', accessState: 'ready' };
+        const rows = [
+            { ...machineRow('shared-readable', envelope), metadata: ciphertext, storageMode: 'e2ee', access },
+            { ...machineRow('shared-locked', null), metadata: ciphertext, storageMode: 'e2ee', access },
+        ];
+        const initialState = storage.getState();
+        storage.setState({ machines: {}, machineDisplayById: {}, machineListByServerId: {} });
+        try {
+            await fetchAndApplyMachines({ credentials: legacyCredentials, sourceServerId: 'home-1', expectedAccountMode: 'e2ee',
+                encryption, machineDataKeys: new Map(), getMachineSnapshot: () => storage.getState().machines,
+                getExistingMachine: id => storage.getState().machines[id], request: async () => jsonResponse(rows),
+                displayFirst: true,
+                applyMachines: (machines, replace, _publishedRows, warmDisplays) => storage.getState().applyMachines(machines, replace, { warmDisplays }),
+            });
+            await vi.waitFor(() => expect(storage.getState().machines['shared-readable']).toMatchObject({ metadata,
+                isShared: true, access, availability: { kind: 'available' } }));
+            const state = storage.getState();
+            expect(resolveVisibleMachinesForActiveServerFromState(state).map(machine => machine.id).sort())
+                .toEqual(['shared-locked', 'shared-readable']);
+            expect(resolveMachineForActiveServerFromState(state, 'shared-locked'))
+                .toMatchObject({ metadata: null, isShared: true, access, availability: { kind: 'locked' } });
+            expect(resolveMachineForActiveServerFromState(state, 'shared-readable'))
+                .toMatchObject({ metadata, isShared: true, access });
+        } finally { storage.setState(initialState, true); }
+    });
+
     it.each([
         { phase: 'request', initial: 'locked' }, { phase: 'hydration', initial: 'locked' },
         { phase: 'request', initial: 'absent' }, { phase: 'hydration', initial: 'absent' },
     ] as const)('hydrates a $initial Machine despite a presence update during $phase', async ({ phase, initial }) => {
-        const { fetchAndApplyMachines, buildMachineFromMachineActivityEphemeralUpdate } = await import('./syncMachines');
+        // This suite resets modules; the real ingress and fixture must use the
+        // same current store rather than a stale statically imported instance.
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+        const { fetchAndApplyMachines } = await import('./syncMachines');
         const { flushMachineActivityUpdates } = await import('@/sync/engine/socket/socket');
         const { Encryption } = await import('@/sync/encryption/encryption');
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(29);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const metadata = createMachineFixture().metadata!;
         const codec = await encryption.openEncryption(key);
         const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!, 'base64');
@@ -433,22 +517,21 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
                 if (phase === 'request') { entered.resolve(); await release.promise; }
                 return jsonResponse([row]);
             },
-            applyMachineDisplayEntries: (machines, options) => storage.getState().replaceMachineDisplays(machines, options),
-            applyMachines: (machines, replace) => storage.getState().applyMachines(machines, replace),
+            displayFirst: true,
+            applyMachines: (machines, replace, _publishedRows, warmDisplays) => storage.getState().applyMachines(machines, replace, { warmDisplays }),
         });
         try {
             await entered.promise;
             const current = storage.getState().machines[row.id];
-            if (current) storage.getState().applyMachines([buildMachineFromMachineActivityEphemeralUpdate({ machine: current,
-                updateData: { active: true, activeAt: current.activeAt + 100 } })]);
+            if (current) flushMachineActivityUpdates({ updates: new Map([[row.id,
+                { id: row.id, active: true, activeAt: current.activeAt + 100 }]]) });
             else {
-                flushMachineActivityUpdates({ updates: new Map([[row.id, { id: row.id, active: true, activeAt: 110 }]]),
-                    applyMachines: machines => storage.getState().applyMachines(machines) });
-                flushMachineActivityUpdates({ updates: new Map([[row.id, { id: row.id, active: false, activeAt: 115 }]]),
-                    applyMachines: machines => storage.getState().applyMachines(machines) });
+                flushMachineActivityUpdates({ updates: new Map([[row.id, { id: row.id, active: true, activeAt: 110 }]]) });
+                flushMachineActivityUpdates({ updates: new Map([[row.id, { id: row.id, active: false, activeAt: 115 }]]) });
             }
-            const latestActiveAt = storage.getState().machines[row.id]!.activeAt;
-            const latestActive = storage.getState().machines[row.id]!.active;
+            const activity = readMachineActivity(storage.getState().machines[row.id]!);
+            const latestActiveAt = activity.activeAt;
+            const latestActive = activity.active;
             release.resolve();
             await pending;
             await vi.waitFor(() => expect(storage.getState().machines[row.id]).toMatchObject({
@@ -464,8 +547,8 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
     it('does not let an older snapshot retire an already committed current cipher', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const currentKey = new Uint8Array(32).fill(30);
-        const currentEnvelope = encodeBase64(await encryption.encryptEncryptionKey(currentKey), 'base64');
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29)), 'base64');
+        const currentEnvelope = encodeBase64(await encryption.encryptEncryptionKey(currentKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29), { suite: 'legacy', purpose: 'machine' }), 'base64');
         encryption.captureMachineEncryptionContext('machine-1', { dataEncryptionKey: currentEnvelope, expectedDataEncryptionKey: currentEnvelope });
         await encryption.initializeMachines(new Map([['machine-1', currentKey]]));
         const currentCipher = encryption.getMachineEncryption('machine-1');
@@ -487,7 +570,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
         const rowFor = async (keyByte: number, name: string) => {
             const key = new Uint8Array(32).fill(keyByte);
             const cipher = await encryption.openEncryption(key);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             return { ...machineRow('scoped', envelope), metadata: encodeBase64((await cipher.encrypt([{ ...metadata, displayName: name }]))[0]!, 'base64') };
         };
         const oldRow = await rowFor(29, 'Old');
@@ -534,7 +617,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
             happyCliVersion: 'test', happyHomeDir: '/tmp/runner/.happier',
         };
         const scopedCipher = await encryption.openEncryption(scopedKey);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(scopedKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(scopedKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const scopedMetadata = encodeBase64((await scopedCipher.encrypt([metadata]))[0]!, 'base64');
         const row = { ...machineRow('scoped', envelope), metadata: scopedMetadata };
         const machineDataKeys = new Map<string, MachineDataKeyCacheEntry>();

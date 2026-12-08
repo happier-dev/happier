@@ -11,6 +11,7 @@ import { ComposerKeyboardProvider } from './ComposerKeyboardContext';
 import type { ComposerKeyboardScaffoldProps } from './ComposerKeyboardScaffoldTypes';
 import { useComposerKeyboardLayout } from './useComposerKeyboardLayout.web';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
+import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 
 function normalizeScaffoldHeight(height: number): number | undefined {
     if (!Number.isFinite(height) || height <= 0) return undefined;
@@ -42,6 +43,8 @@ function flattenStyleItems(style: StyleProp<ViewStyle>): Array<StyleProp<ViewSty
 }
 
 export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): React.ReactElement {
+    const rootPointer = resolveOverlayPointerEvents(props.pointerEvents ?? 'auto');
+    const composerPointer = resolveOverlayPointerEvents(props.composerPointerEvents ?? 'auto');
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const [availablePanelMaxHeight, setAvailablePanelMaxHeight] = React.useState<number | undefined>(undefined);
@@ -63,20 +66,21 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     // The composer floats above the bottom chrome, so it is an obstacle for app-shell overlays that
     // sit outside the session screen (the Voice orb). Publish it there; a modal-hosted composer is
     // already covered by its modal and stays out of the shell's obstacle set.
-    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary);
+    const reportPageComposerChrome = !isInsideModalBoundary && props.reportPageComposerChrome !== false;
+    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(reportPageComposerChrome);
     // Window-space overlays also need where the band starts: on desktop the workspace frame lifts
     // it off the window edge. Measured at rest — the keyboard lift is the keyboard owner's fact.
     const composerRef = React.useRef<View | null>(null);
     const composerHeightRef = React.useRef<number | null>(null);
     const publishComposerBand = React.useCallback(() => {
         const height = composerHeightRef.current;
-        if (height === null) return;
+        if (!reportPageComposerChrome || height === null) return;
         const node = composerRef.current;
         if (!node || typeof node.measureInWindow !== 'function') {
             reportComposerChromeHeight(height);
             return;
         }
-        node.measureInWindow((_x, y, width, measuredHeight) => {
+        node.measureInWindow((x, y, width, measuredHeight) => {
             if (composerHeightRef.current !== height) return;
             // A composer in a display:none screen measures 0×0 at the window origin: it is not on
             // screen, so it is no obstacle. Publishing its "top" (the whole window) would lift every
@@ -86,10 +90,13 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
                 return;
             }
             const lift = Math.max(0, layout.bottomInset.value - safeAreaBottom);
-            const top = Dimensions.get('window').height - y - lift;
-            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0);
+            const windowSize = Dimensions.get('window');
+            const top = windowSize.height - y - lift;
+            // Where the session column ends: a pane docked beside it (Info, Files) moves this edge in.
+            const rightInset = windowSize.width - (x + width);
+            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0);
         });
-    }, [layout, reportComposerChromeHeight, safeAreaBottom]);
+    }, [layout, reportComposerChromeHeight, reportPageComposerChrome, safeAreaBottom]);
     const { height: windowHeight } = useWindowDimensions();
     const scaffoldLayoutRef = React.useRef<Readonly<{ height: number; element: unknown }> | null>(null);
     const publishAvailablePanelMaxHeight = React.useCallback(() => {
@@ -132,10 +139,12 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
             <Animated.View
                 accessibilityLabel={props.accessibilityLabel}
                 accessibilityRole={props.accessibilityRole}
+                pointerEvents={rootPointer.nativePointerEvents}
                 testID={props.testID}
                 onLayout={handleScaffoldLayout}
                 style={[
                     { flexBasis: 0, flexGrow: 1, minHeight: 0, minWidth: 0, backgroundColor: surfaceBackgroundColor },
+                    rootPointer.webStyle,
                     liftPaddingStyle,
                     ...flattenStyleItems(props.style),
                 ]}
@@ -152,7 +161,8 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
                     ref={composerRef}
                     testID={props.composerTestID}
                     onLayout={handleComposerLayout}
-                    style={{ backgroundColor: surfaceBackgroundColor }}
+                    pointerEvents={composerPointer.nativePointerEvents}
+                    style={[{ backgroundColor: surfaceBackgroundColor }, composerPointer.webStyle]}
                 >
                     {props.composer}
                 </View>

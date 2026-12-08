@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ScmBackendIdSchema } from './backendIdentity.js';
 import { ScmDefaultBranchPushPolicySchema } from './defaultBranchPushPolicy.js';
+import { ScmDiffAreaSchema } from './diffArea.js';
 import { ScmOperationStateSchema } from './operationState.js';
 export * from './operationState.js';
 import {
@@ -17,8 +18,7 @@ import {
 export const ScmRepoModeSchema = lazyZodSchema(() => z.enum(['.git', '.sl']));
 export type ScmRepoMode = z.infer<typeof ScmRepoModeSchema>;
 
-export const ScmDiffAreaSchema = lazyZodSchema(() => z.enum(['included', 'pending', 'both']));
-export type ScmDiffArea = z.infer<typeof ScmDiffAreaSchema>;
+export { ScmDiffAreaProtocolSchema, ScmDiffAreaSchema, type ScmDiffArea } from './diffArea.js';
 
 export const ScmChangeSetModelSchema = lazyZodSchema(() => z.enum(['index', 'working-copy']));
 export type ScmChangeSetModel = z.infer<typeof ScmChangeSetModelSchema>;
@@ -164,6 +164,9 @@ export const ScmRemoteInfoSchema = lazyZodSchema(() => z.object({
 }));
 export type ScmRemoteInfo = z.infer<typeof ScmRemoteInfoSchema>;
 
+export const ScmSnapshotDetailSchema = lazyZodSchema(() => z.enum(['summary', 'facts']));
+export type ScmSnapshotDetail = z.infer<typeof ScmSnapshotDetailSchema>;
+
 export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
   projectKey: z.string(),
   fetchedAt: z.number().check(z.int()),
@@ -175,6 +178,7 @@ export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
     backendId: z.nullable(ScmBackendIdSchema),
     mode: z.nullable(ScmRepoModeSchema),
     defaultBranch: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    defaultRef: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     worktrees: z._default(z.array(ScmWorktreeSchema), []),
     remotes: z._default(z.array(ScmRemoteInfoSchema), []),
   }),
@@ -195,6 +199,25 @@ export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
   pullRequestStatus: z.optional(z.nullable(ScmPullRequestStatusProjectionSchema)),
   hasConflicts: z.boolean(),
   entries: z.array(ScmWorkingEntrySchema),
+  // Present only when a list page was requested; totals and summary still cover all entries.
+  entriesPage: z.optional(z.strictObject({
+    totalFiles: z.number().check(z.int(), z.nonnegative()),
+    nextCursor: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  })),
+  // Present only on a reply to a `detail` read: `entries` is empty because it was not sent, never
+  // because the working copy is clean. 'summary' carries `summary`; 'facts' measured no working
+  // copy, so its `totals`, `hasConflicts` and `entries` say nothing and must not be read.
+  detail: z.optional(ScmSnapshotDetailSchema),
+  // Content revision of a full changed-file list reply (no `detail`, no `entriesPage`). It changes
+  // with any delivered fact and ignores observation times; send it back as `knownListRevision`.
+  listRevision: z.optional(z.string().check(z.minLength(1))),
+  summary: z.optional(z.object({
+    changedFiles: z.number().check(z.int(), z.nonnegative()),
+    includedAdded: z.number().check(z.int()),
+    includedRemoved: z.number().check(z.int()),
+    pendingAdded: z.number().check(z.int()),
+    pendingRemoved: z.number().check(z.int()),
+  })),
   totals: z.object({
     includedFiles: z.number().check(z.int(), z.nonnegative()),
     pendingFiles: z.number().check(z.int(), z.nonnegative()),

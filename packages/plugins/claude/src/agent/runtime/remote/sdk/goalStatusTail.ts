@@ -36,6 +36,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const USER_TYPE_JSON_RE = /"type"\s*:\s*"user"/;
+
+/** Lossless prefilter to avoid JSON.parse on 99%+ of transcript lines (multi-MB assistant/tool rows). */
+function mayBeGoalStatusOrUserJsonLine(line: string): boolean {
+  if (line.includes('goal_status')) return true;
+  if (line.includes('"type":"user"')) return true;
+  if (line.includes('"user"') && USER_TYPE_JSON_RE.test(line)) return true;
+  return line.includes('\\u');
+}
+
 function isGoalStatusAttachmentRow(value: unknown): boolean {
   if (!isRecord(value) || value.type !== 'attachment') return false;
   const attachment = value.attachment;
@@ -64,6 +74,7 @@ export function createClaudeAgentSdkGoalStatusTail(params: Readonly<{
           if (disposed) return;
           const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
           if (!trimmed.trim()) return;
+          if (!mayBeGoalStatusOrUserJsonLine(trimmed)) return;
           let parsed: unknown;
           try {
             parsed = JSON.parse(trimmed);

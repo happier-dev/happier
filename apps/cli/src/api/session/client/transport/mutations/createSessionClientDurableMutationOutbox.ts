@@ -1,4 +1,5 @@
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import {
@@ -8,6 +9,7 @@ import {
     type CommittedTranscriptOriginal,
 } from '@/api/session/transcriptPort';
 import { isDeepStrictEqual } from 'node:util';
+import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { configuration } from '@/configuration';
 import { isAuthenticationError, readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -17,13 +19,12 @@ import {
     type SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import type { SessionClientConnectionContractResult } from '../sessionClientConnectionContract';
-import { SessionRuntimeActivityProjectionSchema, SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { sessionRuntimeScheduledWakesEqual, SessionRuntimeActivityProjectionSchema, SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { ExactSessionTurnEndMutationV1, SessionRuntimeActivityProjection, SessionRuntimeActivitySnapshot, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
 import {
     resolveSessionClientDurableMutationMaxAttempts,
     resolveSessionClientDurableMutationRetryDelayMs,
-    resolveSessionClientDurableMutationTranscriptFlushBatchLimit,
 } from './sessionClientDurableMutationBackoff';
 import {
     appendSessionClientDurableMutationDeadLetters,
@@ -44,8 +45,12 @@ import {
     type SessionClientDurableMutationPersistenceContext,
 } from './sessionClientDurableMutationPersistence';
 import { deliverSessionEndMutation, resetSessionEndDeliverySlotsForTests } from './deliverSessionEndMutation';
-import { deliverSessionTurnMutation, type UnsupportedSessionTurnMutationDiagnostic } from './deliverSessionTurnMutation';
-import { deliverTranscriptMessageMutation } from './deliverTranscriptMessageMutation';
+import { deliverSessionTurnMutation, SessionTurnPublicationRejectedError, type UnsupportedSessionTurnMutationDiagnostic } from './deliverSessionTurnMutation';
+import {
+    deliverTranscriptMessageMutation,
+    deliverTranscriptMessageMutationBatch,
+    type TranscriptMessageMutationDeliveryResult,
+} from './deliverTranscriptMessageMutation';
 import {
     findSessionClientDurableMutationDependencyCycles,
     readSessionClientDurableMutationDependencies,
@@ -94,7 +99,7 @@ type TranscriptMessageCommittedObserver = (
 
 type GenericSessionClientDurableMutationOutbox = Readonly<{
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
-    enqueueSessionTurnMutation(mutation: SessionTurnMutationV1): Promise<void>;
+    enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
     enqueueSessionEnd(mutation: SessionEndMutationV1): Promise<void>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
@@ -115,11 +120,15 @@ type GenericSessionClientDurableMutationOutbox = Readonly<{
         mutation: RegisteredSessionStateFieldMutationV1,
         opts?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<RegisteredSessionStateFieldWaitResult>;
-    setSessionSyncPendingInputServerContract(result: SessionClientConnectionContractResult): Promise<void>;
+    setSessionSyncPendingInputServerContract(
+        result: SessionClientConnectionContractResult,
+        opts?: Readonly<{ flush?: boolean }>,
+    ): Promise<void>;
     readRuntimeActivitySnapshotTail(): RuntimeActivitySnapshotTail;
     waitForRuntimeActivitySnapshotTailChange(sequence: number, signal?: AbortSignal): Promise<boolean>;
     awaitReady(): Promise<void>;
     flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    isDrained(): boolean;
     close(): Promise<void>;
 }>;
 
@@ -192,6 +201,7 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     getSessionTurnServerContractMode?: () => SessionSyncPendingInputServerContractResult['mode'] | null;
     getSocket: () => SessionClientDurableMutationSocket | null;
     requestReconnect: (reason: string) => void;
+    onDrained?: () => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
         localId: string;
         messageRole?: 'user' | 'agent' | 'event' | 'unknown';
@@ -200,6 +210,8 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     deliverTranscriptMessageMutation?: (
         mutation: TranscriptMessageAppendMutationV1,
     ) => Promise<boolean | undefined>;
+    /** Whether `deliverTranscriptMessageMutation` currently answers instead of the socket. */
+    hasTranscriptMessageMutationDelivery?: () => boolean;
     deliverAgentStateRequestSettlement?: (mutation: AgentStateRequestSettlementMutationV1) => Promise<DurableMutationDeliveryOutcome>;
     deliverRegisteredSessionStateFieldMutation?: (
         mutation: RegisteredSessionStateFieldMutationV1,
@@ -334,6 +346,12 @@ function isTranscriptDeliveryMutation(mutation: QueuedSessionClientDurableMutati
     return mutation.kind === 'transcript_message_append' || mutation.kind === 'voice_agent_transcript_turn';
 }
 
+function isRuntimeActivityMutation(
+    mutation: QueuedSessionClientDurableMutation,
+): mutation is Extract<QueuedSessionClientDurableMutation, { kind: 'registered_session_state_field' }> {
+    return mutation.kind === 'registered_session_state_field' && mutation.payload.fieldId === 'runtime.activity';
+}
+
 function assertVoiceAgentTranscriptTurnCompatible(
     mutation: QueuedSessionClientDurableMutation,
     queued: readonly QueuedSessionClientDurableMutation[],
@@ -456,7 +474,9 @@ function logUnsupportedSessionTurnMutationDiagnostic(diagnostic: UnsupportedSess
 
 type DurableMutationDeliveryOutcome = Readonly<{
     delivered: boolean;
+    beginApplied?: boolean;
     committedSequence?: number;
+    followRoutes?: SessionFollowTerminalAckFactsV1;
     ignoredLossy?: boolean;
     unsupportedCapability?: boolean;
     terminalFailureDiagnostic?: Record<string, unknown>;
@@ -475,6 +495,7 @@ function recordFailedSessionClientDurableMutationAttempt(
     mutation: QueuedSessionClientDurableMutation,
     reason: SessionClientDurableMutationAttemptReason,
     attemptedAt: number,
+    env: NodeJS.ProcessEnv,
 ): QueuedSessionClientDurableMutation {
     const attempts = mutation.attempts + 1;
     return {
@@ -482,7 +503,7 @@ function recordFailedSessionClientDurableMutationAttempt(
         attempts,
         firstFailedAt: mutation.firstFailedAt ?? attemptedAt,
         lastAttempt: { v: 1, reason, attemptedAt },
-        nextAttemptAt: Date.now() + resolveSessionClientDurableMutationRetryDelayMs(attempts),
+        nextAttemptAt: Date.now() + resolveSessionClientDurableMutationRetryDelayMs(attempts, env),
     } as QueuedSessionClientDurableMutation;
 }
 
@@ -656,13 +677,13 @@ function clearPausedMutation(
     return rest as QueuedSessionClientDurableMutation;
 }
 
-function createSessionAuthPause(error: unknown): SessionClientDurableMutationPause {
+function createSessionAuthPause(error: unknown, env: NodeJS.ProcessEnv): SessionClientDurableMutationPause {
     const now = Date.now();
     const status = readAuthenticationStatus(error);
     return {
         reason: 'session_auth_recovery',
         pausedAt: now,
-        resumeAtMs: now + resolveSessionClientDurableMutationRetryDelayMs(0),
+        resumeAtMs: now + resolveSessionClientDurableMutationRetryDelayMs(0, env),
         ...(status ? { diagnostic: { status } } : {}),
     };
 }
@@ -801,7 +822,11 @@ function createGenericSessionClientDurableMutationOutbox(
                 await (await resolveReopened())?.enqueueAgentStateRequestSettlement(mutation, onPersisted)
                 ?? { persisted: false, delivered: false }
             ),
-            enqueueSessionTurnMutation: async (mutation) => { await (await resolveReopened())?.enqueueSessionTurnMutation(mutation); },
+            enqueueSessionTurnMutation: async (mutation, options) => {
+                const reopenedOutbox = await resolveReopened();
+                if (!reopenedOutbox && options?.awaitDelivery) throw new Error('Accepted Turn publication is unavailable');
+                await reopenedOutbox?.enqueueSessionTurnMutation(mutation, options);
+            },
             enqueueSessionEnd: async (mutation) => { await (await resolveReopened())?.enqueueSessionEnd(mutation); },
             enqueueTranscriptMessage: async (mutation, opts) => (
                 await (await resolveReopened())?.enqueueTranscriptMessage(mutation, opts)
@@ -818,8 +843,8 @@ function createGenericSessionClientDurableMutationOutbox(
                 await (await resolveReopened())?.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(mutation, opts)
                 ?? { status: 'failed' }
             ),
-            setSessionSyncPendingInputServerContract: async (result) => {
-                await (await resolveReopened())?.setSessionSyncPendingInputServerContract(result);
+            setSessionSyncPendingInputServerContract: async (result, opts) => {
+                await (await resolveReopened())?.setSessionSyncPendingInputServerContract(result, opts);
             },
             readRuntimeActivitySnapshotTail: () => reopenedHandle?.readRuntimeActivitySnapshotTail() ?? ({
                 sequence: 0,
@@ -832,6 +857,7 @@ function createGenericSessionClientDurableMutationOutbox(
             ),
             awaitReady: async () => { await (await resolveReopened())?.awaitReady(); },
             flush: async (reason) => { await (await resolveReopened())?.flush(reason); },
+            isDrained: () => reopenedHandle?.isDrained() ?? false,
             close: async () => {
                 handleClosed = true;
                 const created = reopened ? await reopened : null;
@@ -889,6 +915,9 @@ function createGenericSessionClientDurableMutationOutbox(
                         }
                     }
                 },
+                onDrained: () => {
+                    for (const handle of handles.values()) handle.onDrained?.();
+                },
                 onTranscriptMessageDeliveryAttempt: (mutation) => {
                     // A daemon's admitted non-socket writer has no runtime echo
                     // observer. That optional notification cannot block delivery.
@@ -904,6 +933,8 @@ function createGenericSessionClientDurableMutationOutbox(
                         ?.deliverTranscriptMessageMutation;
                     return deliver ? await deliver(mutation) : undefined;
                 },
+                hasTranscriptMessageMutationDelivery: () => [...handles.values()].some((handle) =>
+                    handle.isDeliveryActive?.() !== false && handle.deliverTranscriptMessageMutation !== undefined),
                 isShuttingDown: () => [...handles.values()]
                     .some((handle) => handle.isShuttingDown?.() === true),
                 deliverAgentStateRequestSettlement: async (mutation) => {
@@ -962,9 +993,12 @@ function createGenericSessionClientDurableMutationOutbox(
             if (handleClosed) return { persisted: false, delivered: false };
             return await sharedEntry.outbox.enqueueAgentStateRequestSettlement(mutation, onPersisted);
         },
-        enqueueSessionTurnMutation: async (mutation) => {
-            if (handleClosed) return;
-            await sharedEntry.outbox.enqueueSessionTurnMutation(mutation);
+        enqueueSessionTurnMutation: async (mutation, options) => {
+            if (handleClosed) {
+                if (options?.awaitDelivery) throw new Error('Accepted Turn publication is unavailable');
+                return;
+            }
+            await sharedEntry.outbox.enqueueSessionTurnMutation(mutation, options);
         },
         enqueueSessionEnd: async (mutation) => {
             if (handleClosed) return;
@@ -995,9 +1029,9 @@ function createGenericSessionClientDurableMutationOutbox(
             if (handleClosed) return { status: 'failed' };
             return await sharedEntry.outbox.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(mutation, opts);
         },
-        setSessionSyncPendingInputServerContract: async (result) => {
+        setSessionSyncPendingInputServerContract: async (result, opts) => {
             if (handleClosed) return;
-            await sharedEntry.outbox.setSessionSyncPendingInputServerContract(result);
+            await sharedEntry.outbox.setSessionSyncPendingInputServerContract(result, opts);
         },
         readRuntimeActivitySnapshotTail: () => sharedEntry.outbox.readRuntimeActivitySnapshotTail(),
         waitForRuntimeActivitySnapshotTailChange: async (sequence, signal) => {
@@ -1012,6 +1046,7 @@ function createGenericSessionClientDurableMutationOutbox(
             if (handleClosed) return;
             await sharedEntry.outbox.flush(reason);
         },
+        isDrained: () => !handleClosed && sharedEntry.outbox.isDrained(),
         close: closeHandle,
     };
 }
@@ -1020,7 +1055,7 @@ export type RuntimeSessionTurnMutationV1 = Exclude<SessionTurnMutationV1, Readon
 
 export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
-    enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void>;
+    enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
     enqueueSessionEnd(mutation: SessionEndMutationV1): Promise<void>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
@@ -1052,6 +1087,7 @@ export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
 }>;
 
 export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly<{
+    env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     token: string;
     serverUrl?: string;
@@ -1088,6 +1124,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
     const persistenceContext = createSessionClientDurableMutationPersistenceContext({
         activeServerDir: configuration.activeServerDir,
         custody: 'runtime',
+        env: params.env,
         sessionId: params.sessionId,
         parseQueuedMutation: parseRuntimeSessionClientDurableMutation,
     });
@@ -1104,13 +1141,10 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
             assertRuntimeCustodyMutation(queued);
             return await journal.enqueueAgentStateRequestSettlement(mutation, onPersisted);
         },
-        async enqueueSessionTurnMutation(mutation) {
+        async enqueueSessionTurnMutation(mutation, options) {
             const queued = createQueuedSessionTurnMutation(mutation as SessionTurnMutationV1);
-            if (queued.payload.action === 'end_session') {
-                throw new Error('Runtime mutation custody accepts only a normal turn for the expected session');
-            }
             assertRuntimeCustodyMutation(queued);
-            await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1);
+            await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1, options);
         },
         async enqueueSessionEnd(mutation) {
             const queued = createQueuedSessionEndMutation(mutation);
@@ -1139,6 +1173,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
             if (retainedSessionSyncPendingInputServerContract) {
                 await journal.setSessionSyncPendingInputServerContract(
                     retainedSessionSyncPendingInputServerContract,
+                    { flush: false },
                 );
             }
             const contractCompletedAt = performance.now();
@@ -1185,16 +1220,19 @@ export type DaemonSessionClientDurableMutationOutbox = Readonly<{
     }>>;
     awaitReady(): Promise<void>;
     flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    isDrained(): boolean;
     close(): Promise<void>;
 }>;
 
 export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<{
+    env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     token: string;
     serverUrl?: string;
     sessionId: string;
     getSocket: () => SessionClientDurableMutationSocket | null;
     requestReconnect: (reason: string) => void;
+    onDrained?: () => void;
     deliverUsageLimitRecovery?: (
         mutation: DaemonUsageLimitRecoveryFieldMutation,
     ) => Promise<boolean | Readonly<{ delivered: boolean; settlement: 'applied' | 'superseded' }>>;
@@ -1210,6 +1248,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     const persistenceContext = createSessionClientDurableMutationPersistenceContext({
         activeServerDir: configuration.activeServerDir,
         custody: 'daemon',
+        env: params.env,
         sessionId: params.sessionId,
         parseQueuedMutation: parseDaemonSessionClientDurableMutation,
     });
@@ -1282,6 +1321,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
         },
         awaitReady: () => journal.awaitReady(),
         flush: (reason) => journal.flush(reason),
+        isDrained: () => journal.isDrained(),
         close: () => journal.close(),
     };
 }
@@ -1289,6 +1329,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
 function createGenericSessionClientDurableMutationOutboxInstance(
     params: CreateGenericSessionClientDurableMutationOutboxParams,
 ): GenericSessionClientDurableMutationOutboxInstance {
+    const env = params.persistenceContext?.env ?? sessionProcessEnvironment();
     const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
     let closed = false;
     /**
@@ -1302,6 +1343,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     let mutations: QueuedSessionClientDurableMutation[] = [];
     let inFlightMutations: QueuedSessionClientDurableMutation[] = [];
     let flushInFlight: Promise<void> | null = null;
+    let completedFlush = false;
     let persistInFlight: Promise<void> = Promise.resolve();
     const persistDiagnostics = createSerializedWorkQueueDiagnostics({
         queueName: 'session-durable-mutation-persist',
@@ -1331,7 +1373,10 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     let nextRegisteredFieldAdmissionOrder: number | null = 1;
     const registeredFieldSettlements = new Map<string, RegisteredFieldSettlementGroup>();
     const awaitedDeliveryMutationCounts = new Map<string, number>();
-    const acknowledgedAwaitedDeliveryMutations = new Map<string, number | undefined>();
+    const acknowledgedAwaitedDeliveryMutations = new Map<string, Readonly<{ committedSequence?: number; beginApplied?: boolean;
+        followRoutes?: SessionFollowTerminalAckFactsV1 }>>();
+    /** Rows with an in-process commit observer: their delivery asks Home for the terminal follow facts. */
+    const followFactsMutationIds = new Set<string>();
     const awaitedDeliveryListeners = new Map<string, Set<(error?: Error) => void>>();
 
     function releaseAwaitedDelivery(mutationId: string): void {
@@ -1405,7 +1450,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         // registered session-state fields such as `runtime.usageLimitRecovery`.
         if (shouldDeadLetterSessionClientDurableMutation(mutation)) return;
         if (blockedMutations.length === 0) return;
-        if (mutation.attempts < resolveSessionClientDurableMutationMaxAttempts()) return;
+        if (mutation.attempts < resolveSessionClientDurableMutationMaxAttempts(env)) return;
         if (reportedPersistentlyBlockingMutationIds.has(mutation.mutationId)) return;
         reportedPersistentlyBlockingMutationIds.add(mutation.mutationId);
 
@@ -1473,6 +1518,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             && current.identity.admissionOrder === custody.identity.admissionOrder
             && current.value.state === custody.value.state
             && current.value.activeCount === custody.value.activeCount
+            && sessionRuntimeScheduledWakesEqual(current.value.scheduledWake, custody.value.scheduledWake)
         ) return;
         publishRuntimeActivityTail({ custody, settlement: null });
     }
@@ -1640,7 +1686,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             pruneDurableFailedMutationReasonsForQueuedDependents('startup');
         })
         .catch((error) => {
-            logger.debug('[API] Failed to load durable session mutation outbox', {
+            logger.infoFile('[API] Failed to load durable session mutation outbox', {
                 sessionId: params.sessionId,
                 error: serializeAxiosErrorForLog(error),
             });
@@ -1665,7 +1711,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         const result = pruneDurableFailedMutationReasons({
             reasons: durableFailedMutationReasons,
             queued: mergeQueuedSessionClientDurableMutations(inFlightMutations, mutations),
-            maxRetainedPrerequisites: resolveSessionClientDurableMutationReferencedPrerequisiteMaxEntries(),
+            maxRetainedPrerequisites: resolveSessionClientDurableMutationReferencedPrerequisiteMaxEntries(env),
         });
         durableFailedMutationReasons = result.reasons;
         if (result.prunedFailedReasonCount === 0 && result.failedReasonOverflowCount === 0) return;
@@ -1849,35 +1895,128 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         retryTimer = null;
     }
 
-    function resolveNextRetryAt(now: number): number {
+    function resolveNextRetryAt(now: number): number | null {
         let transcriptNextAttemptAt = Number.POSITIVE_INFINITY;
+        let orderedHeadAttemptAt: number | null = null;
+        let activityNextAttemptAt = Number.POSITIVE_INFINITY;
         for (const mutation of mutations) {
+            if (isSessionTurnMutationParkedForReleasedServer(
+                mutation,
+                sessionSyncPendingInputServerContractResult?.mode
+                    ?? params.getSessionTurnServerContractMode?.()
+                    ?? null,
+            )) continue;
             const nextAttemptAt = mutation.nextAttemptAt || now;
+            if (isRuntimeActivityMutation(mutation)) {
+                if (params.runtimeActivitySupportControlled
+                    && !supportsRuntimeActivityV2(sessionSyncPendingInputServerContractResult)) continue;
+                activityNextAttemptAt = Math.min(activityNextAttemptAt, nextAttemptAt);
+                continue;
+            }
+            if (orderedHeadAttemptAt !== null) continue;
             if (isTranscriptDeliveryMutation(mutation)) {
                 transcriptNextAttemptAt = Math.min(transcriptNextAttemptAt, nextAttemptAt);
                 continue;
             }
-            return nextAttemptAt;
+            orderedHeadAttemptAt = nextAttemptAt;
         }
-        return Number.isFinite(transcriptNextAttemptAt) ? transcriptNextAttemptAt : now;
+        const nextAttemptAt = Math.min(orderedHeadAttemptAt ?? transcriptNextAttemptAt, activityNextAttemptAt);
+        return Number.isFinite(nextAttemptAt) ? nextAttemptAt : null;
     }
 
     function scheduleRetry(): void {
         if (closed || retryTimer || mutations.length === 0) return;
         const now = Date.now();
-        const nextAttemptAt = resolveNextRetryAt(now);
+        const nextAttemptAt = resolveNextRetryAt(now) ?? now;
         const delayMs = Math.max(0, nextAttemptAt - now);
         retryTimer = setTimeout(() => {
             retryTimer = null;
             if (params.isShuttingDown?.() === true) return;
             void flush('timer').catch((error) => {
-                logger.debug('[API] Durable session mutation retry flush failed', {
+                logger.infoFile('[API] Durable session mutation retry flush failed', {
                     sessionId: params.sessionId,
                     error: serializeAxiosErrorForLog(error),
                 });
             });
         }, delayMs);
         retryTimer.unref?.();
+    }
+
+    type TranscriptAppendMutation = Extract<QueuedSessionClientDurableMutation, { kind: 'transcript_message_append' }>;
+
+    // The append is a live-delivery hint that roughly doubles the frame: send it on the first
+    // attempt only, so a retry (a socket refusal of an oversized frame included) is the
+    // plain full-body write that worked before appends existed.
+    function readTranscriptAttemptPayload(mutation: TranscriptAppendMutation) {
+        const { append: _append, ...withoutAppend } = mutation.payload as TranscriptMessageAppendMutationV1;
+        const payload = mutation.attempts === 0 ? mutation.payload : withoutAppend;
+        return followFactsMutationIds.has(mutation.mutationId) ? { ...payload, followFacts: true as const } : payload;
+    }
+
+    function interpretTranscriptMessageDelivery(
+        mutation: TranscriptAppendMutation,
+        result: TranscriptMessageMutationDeliveryResult,
+    ): DurableMutationDeliveryOutcome {
+        if (!result.delivered && result.reason === 'transcript_message_transport_unavailable') {
+            return { delivered: false, unsupportedCapability: true };
+        }
+        if (!result.delivered && (
+            result.reason === 'transcript_message_provenance_missing_or_invalid'
+            || result.reason === 'transcript_message_invalid_observation'
+        )) {
+            return { delivered: false, terminalFailureReason: result.reason };
+        }
+        if (result.delivered && result.ack && params.onTranscriptMessageCommitted) {
+            // The acknowledged original, not an enqueue attempt, owns this
+            // notification. Observer failure cannot undo transcript custody
+            // or cause a successfully delivered append to be retried.
+            try {
+                void Promise.resolve(params.onTranscriptMessageCommitted(mutation.payload, result.ack.seq))
+                    .catch(error => logger.debug('[API] Committed transcript observer unavailable', {
+                        sessionId: params.sessionId, localId: mutation.payload.localId,
+                        error: serializeAxiosErrorForLog(error),
+                    }));
+            } catch (error) {
+                logger.debug('[API] Committed transcript observer unavailable', {
+                    sessionId: params.sessionId, localId: mutation.payload.localId,
+                    error: serializeAxiosErrorForLog(error),
+                });
+            }
+        }
+        return {
+            delivered: result.delivered,
+            ...(result.delivered && result.ack ? { committedSequence: result.ack.seq } : {}),
+            ...(result.delivered && result.ack?.followRoutes ? { followRoutes: result.ack.followRoutes } : {}),
+        };
+    }
+
+    /**
+     * Sends a contiguous run of ready transcript rows in one ordered frame. Home observes them in
+     * order and stops at its first refusal; outcomes for the observed members after the first are
+     * returned for the flush loop to settle in order, and unobserved members stay unattempted.
+     */
+    async function deliverTranscriptMessageRun(
+        members: readonly TranscriptAppendMutation[],
+    ): Promise<Readonly<{ first: DurableMutationDeliveryOutcome; later: ReadonlyMap<string, DurableMutationDeliveryOutcome> }> | null> {
+        if (members.length < 2) return null;
+        if (params.hasTranscriptMessageMutationDelivery
+            ? params.hasTranscriptMessageMutationDelivery()
+            : params.deliverTranscriptMessageMutation !== undefined) return null;
+        const delivered = await runWithServerHttpBaseUrl(serverUrl, async () => deliverTranscriptMessageMutationBatch({
+            signal: params.signal,
+            socket: params.getSocket(),
+            connectionContract: sessionSyncPendingInputServerContractResult,
+            mutations: members.map(readTranscriptAttemptPayload),
+            onSend: (count) => {
+                for (const member of members.slice(0, count)) params.onTranscriptMessageDeliveryAttempt?.(member.payload);
+            },
+        }));
+        if (!delivered) return null;
+        const later = new Map<string, DurableMutationDeliveryOutcome>();
+        delivered.results.forEach((result, index) => {
+            if (index > 0) later.set(members[index]!.mutationId, interpretTranscriptMessageDelivery(members[index]!, result));
+        });
+        return { first: interpretTranscriptMessageDelivery(members[0]!, delivered.results[0]!), later };
     }
 
     async function deliver(mutation: QueuedSessionClientDurableMutation): Promise<DurableMutationDeliveryOutcome> {
@@ -1901,7 +2040,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 return { delivered: false, ignoredLossy: true };
             }
             if (!result.delivered && result.reason === 'session_turn_mutation_rejected') {
-                return { delivered: false, terminalFailureReason: 'session_turn_mutation_rejected' };
+                return { delivered: false, terminalFailureReason: 'session_turn_mutation_rejected',
+                    ...('diagnostic' in result && result.diagnostic ? { terminalFailureDiagnostic: result.diagnostic } : {}) };
             }
             if (!result.delivered && result.reason === 'exact_session_turn_mutation_not_delivered'
                 && 'diagnostic' in result && 'classification' in result.diagnostic
@@ -1915,7 +2055,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     terminalFailureDiagnostic: result.diagnostic,
                 };
             }
-            return { delivered: result.delivered };
+            return { delivered: result.delivered, ...(result.delivered && result.beginApplied !== undefined ? { beginApplied: result.beginApplied } : {}) };
         }
         if (mutation.kind === 'transcript_message_append') {
             params.onTranscriptMessageDeliveryAttempt?.(mutation.payload);
@@ -1930,38 +2070,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 token: params.token,
                 socket: params.getSocket(),
                 connectionContract: sessionSyncPendingInputServerContractResult,
-                mutation: mutation.payload,
+                mutation: readTranscriptAttemptPayload(mutation),
             }));
-            if (!result.delivered && result.reason === 'transcript_message_transport_unavailable') {
-                return { delivered: false, unsupportedCapability: true };
-            }
-            if (!result.delivered && (
-                result.reason === 'transcript_message_provenance_missing_or_invalid'
-                || result.reason === 'transcript_message_invalid_observation'
-            )) {
-                return { delivered: false, terminalFailureReason: result.reason };
-            }
-            if (result.delivered && result.ack && params.onTranscriptMessageCommitted) {
-                // The acknowledged original, not an enqueue attempt, owns this
-                // notification. Observer failure cannot undo transcript custody
-                // or cause a successfully delivered append to be retried.
-                try {
-                    void Promise.resolve(params.onTranscriptMessageCommitted(mutation.payload, result.ack.seq))
-                        .catch(error => logger.debug('[API] Committed transcript observer unavailable', {
-                            sessionId: params.sessionId, localId: mutation.payload.localId,
-                            error: serializeAxiosErrorForLog(error),
-                        }));
-                } catch (error) {
-                    logger.debug('[API] Committed transcript observer unavailable', {
-                        sessionId: params.sessionId, localId: mutation.payload.localId,
-                        error: serializeAxiosErrorForLog(error),
-                    });
-                }
-            }
-            return {
-                delivered: result.delivered,
-                ...(result.delivered && result.ack ? { committedSequence: result.ack.seq } : {}),
-            };
+            return interpretTranscriptMessageDelivery(mutation, result);
         }
         if (mutation.kind === 'voice_agent_transcript_turn') {
             params.onTranscriptMessageDeliveryAttempt?.(mutation.payload.user);
@@ -2053,6 +2164,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         };
     }
 
+    function isDrained(): boolean {
+        return !closed && completedFlush && flushInFlight === null
+            && mutations.length === 0 && inFlightMutations.length === 0
+            && !loadedMutationsNeedPersist && !mutationsNeedPersistBeforeDelivery;
+    }
+
     async function flush(
         reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue' | 'connection_contract',
     ): Promise<void> {
@@ -2065,6 +2182,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             }
             return;
         }
+        completedFlush = false;
         const trackedFlush = flushDiagnostics.track({
             operation: 'flush',
             details: {
@@ -2112,10 +2230,35 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             const registeredFieldSettlementsPendingDurableCut: PendingRegisteredFieldSettlement[] = [];
             let runtimeActivitySettlementPendingDurableCut: RuntimeActivitySnapshotTail['settlement'] = null;
             let runtimeActivityRetirementPendingDurableCut: number | null = null;
-            const transcriptFlushBatchLimit = reason === 'flush'
-                ? Number.POSITIVE_INFINITY
-                : resolveSessionClientDurableMutationTranscriptFlushBatchLimit();
-            let transcriptDeliveriesThisFlush = 0;
+            let earlierOrderedMutationBlocked = false;
+            // Outcomes Home already returned for later members of a transcript run sent with an
+            // earlier row; each is settled when the loop reaches that row, in order.
+            // Per-flush delivery timing: each awaited socket/HTTP delivery is one round trip.
+            const deliveryTiming = { roundTrips: 0, delivered: 0, runFrames: 0, runRows: 0, ackMsTotal: 0, ackMsMax: 0,
+                oldestRowAgeMs: 0 };
+            const observedTranscriptRunOutcomes = new Map<string, Readonly<{
+                outcome: DurableMutationDeliveryOutcome;
+                attemptedAt: number;
+            }>>();
+            const isReadyTranscriptRunMember = (candidate: QueuedSessionClientDurableMutation): candidate is TranscriptAppendMutation => (
+                candidate.kind === 'transcript_message_append'
+                && readSessionClientDurableMutationDependencies(candidate).length === 0
+                && !candidate.paused
+                && !dependencyCyclesByMutationId.has(candidate.mutationId)
+                && (
+                    reason === 'flush' || reason === 'connection_contract' || candidate.nextAttemptAt <= now
+                    || ((reason === 'connect' || reason === 'startup') && !shouldDeadLetterSessionClientDurableMutation(candidate))
+                )
+            );
+            const readTranscriptRun = (startIndex: number): TranscriptAppendMutation[] => {
+                const run: TranscriptAppendMutation[] = [];
+                for (let next = startIndex; next < batch.length; next += 1) {
+                    const candidate = batch[next]!;
+                    if (!isReadyTranscriptRunMember(candidate)) break;
+                    run.push(candidate);
+                }
+                return run;
+            };
             const refreshInFlightMutations = (nextIndex: number): void => {
                 inFlightMutations = mergeLiveQueuedMutations(
                     remaining,
@@ -2144,6 +2287,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             };
             for (let index = 0; index < batch.length; index += 1) {
                 let mutation = batch[index];
+                // Activity is independent; every other successor retains the blocked head's ordering.
+                if (earlierOrderedMutationBlocked && !isRuntimeActivityMutation(mutation)) {
+                    remaining.push(mutation);
+                    continue;
+                }
                 const dependencyCycleMutationIds = dependencyCyclesByMutationId.get(mutation.mutationId);
                 if (dependencyCycleMutationIds) {
                     deadLetteredMutationsPendingDurableCut.push(mutation);
@@ -2169,7 +2317,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     refreshInFlightMutations(index + 1);
                     continue;
                 }
-                if (mutation.kind === 'registered_session_state_field' && mutation.payload.fieldId === 'runtime.activity') {
+                if (isRuntimeActivityMutation(mutation)) {
                     const contract = sessionSyncPendingInputServerContractResult;
                     if (
                         params.runtimeActivitySupportControlled
@@ -2229,7 +2377,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                         ...mutation,
                         nextAttemptAt: Math.max(
                             mutation.nextAttemptAt,
-                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0),
+                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
                         ),
                     } as QueuedSessionClientDurableMutation;
                     remaining.push(blockedMutation);
@@ -2242,7 +2390,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                         ...mutation,
                         nextAttemptAt: Math.max(
                             mutation.nextAttemptAt,
-                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0),
+                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
                         ),
                     } as QueuedSessionClientDurableMutation;
                     remaining.push(blockedMutation);
@@ -2270,50 +2418,62 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     && reason !== 'connection_contract'
                     && mutation.nextAttemptAt > now
                 ) {
-                    if (isTranscriptDeliveryMutation(mutation) || (
-                        mutation.kind === 'registered_session_state_field'
-                        && mutation.payload.fieldId === 'runtime.activity'
-                    )) {
+                    if (isTranscriptDeliveryMutation(mutation) || isRuntimeActivityMutation(mutation)) {
                         remaining.push(mutation);
                         refreshInFlightMutations(index + 1);
                         continue;
                     }
                     remaining.push(mutation);
-                    remaining.push(...batch.slice(index + 1));
-                    inFlightMutations = [];
-                    break;
-                }
-                if (
-                    reason !== 'flush'
-                    && isTranscriptDeliveryMutation(mutation)
-                    && transcriptDeliveriesThisFlush >= transcriptFlushBatchLimit
-                ) {
-                    remaining.push({
-                        ...mutation,
-                        nextAttemptAt: Math.max(
-                            mutation.nextAttemptAt,
-                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0),
-                        ),
-                    } as QueuedSessionClientDurableMutation);
+                    earlierOrderedMutationBlocked = true;
                     refreshInFlightMutations(index + 1);
-                    didChange = true;
                     continue;
-                }
-                if (isTranscriptDeliveryMutation(mutation)) {
-                    transcriptDeliveriesThisFlush += 1;
                 }
                 let outcome: DurableMutationDeliveryOutcome = { delivered: false };
                 let attemptFailureReason: SessionClientDurableMutationAttemptReason = 'delivery_not_confirmed';
                 let attemptedAt = 0;
                 try {
-                    outcome = await timeWebLatencyPhase('session.outbox.delivery', () =>
-                        withSessionClientDurableMutationDeliverySlot(() => {
-                            attemptedAt = Date.now();
-                            return timeWebLatencyPhase('session.outbox.deliver', () => deliver(mutation));
-                        }));
+                    const observedInRun = observedTranscriptRunOutcomes.get(mutation.mutationId);
+                    if (observedInRun) {
+                        observedTranscriptRunOutcomes.delete(mutation.mutationId);
+                        attemptedAt = observedInRun.attemptedAt;
+                        outcome = observedInRun.outcome;
+                    } else {
+                        const current = mutation;
+                        outcome = await timeWebLatencyPhase('session.outbox.delivery', () =>
+                            withSessionClientDurableMutationDeliverySlot(() => {
+                                attemptedAt = Date.now();
+                                return timeWebLatencyPhase('session.outbox.deliver', async () => {
+                                    deliveryTiming.roundTrips += 1;
+                                    const run = current.kind === 'transcript_message_append' ? readTranscriptRun(index) : [];
+                                    for (const row of run.length > 0 ? run : current.kind === 'transcript_message_append' ? [current] : []) {
+                                        deliveryTiming.oldestRowAgeMs = Math.max(deliveryTiming.oldestRowAgeMs,
+                                            attemptedAt - row.payload.createdAt);
+                                    }
+                                    try {
+                                        const delivered = run[0] === current ? await deliverTranscriptMessageRun(run) : null;
+                                        if (!delivered) return await deliver(current);
+                                        deliveryTiming.runFrames += 1;
+                                        deliveryTiming.runRows += 1 + delivered.later.size;
+                                        for (const [mutationId, laterOutcome] of delivered.later) {
+                                            observedTranscriptRunOutcomes.set(mutationId, { outcome: laterOutcome, attemptedAt });
+                                        }
+                                        return delivered.first;
+                                    } finally {
+                                        const ackMs = Date.now() - attemptedAt;
+                                        deliveryTiming.ackMsTotal += ackMs;
+                                        deliveryTiming.ackMsMax = Math.max(deliveryTiming.ackMsMax, ackMs);
+                                    }
+                                });
+                            }));
+                    }
                     if (outcome.delivered) {
+                        deliveryTiming.delivered += 1;
                         if (awaitedDeliveryMutationCounts.has(mutation.mutationId)) {
-                            acknowledgedAwaitedDeliveryMutations.set(mutation.mutationId, outcome.committedSequence);
+                            acknowledgedAwaitedDeliveryMutations.set(mutation.mutationId, {
+                                ...(outcome.committedSequence === undefined ? {} : { committedSequence: outcome.committedSequence }),
+                                ...(outcome.beginApplied === undefined ? {} : { beginApplied: outcome.beginApplied }),
+                                ...(outcome.followRoutes ? { followRoutes: outcome.followRoutes } : {}),
+                            });
                             notifyAwaitedDelivery(mutation.mutationId);
                         }
                         mutationsPendingDurableRemoval.push(mutation);
@@ -2332,7 +2492,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     if (isAuthenticationError(error)) {
                         outcome = {
                             delivered: false,
-                            paused: createSessionAuthPause(error),
+                            paused: createSessionAuthPause(error, env),
                         };
                     } else if (mutation.kind === 'registered_session_state_field'
                         && error !== null && typeof error === 'object'
@@ -2348,7 +2508,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     } else {
                         attemptFailureReason = 'delivery_error';
                     }
-                    (mutation.kind === 'agent_state_request_settlement' ? logger.infoFile.bind(logger) : logger.debug.bind(logger))('[API] Durable session mutation delivery failed', {
+                    // Session runners log at info: a debug-only failure is invisible where it happens.
+                    logger.infoFile('[API] Durable session mutation delivery failed', {
                         sessionId: params.sessionId,
                         mutationKind: mutation.kind,
                         mutationId: mutation.mutationId,
@@ -2376,7 +2537,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     capabilityBlockedKeys.add(readCapabilityBlockKey(mutation));
                     remaining.push({
                         ...mutation,
-                        nextAttemptAt: Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0),
+                        nextAttemptAt: Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
                     } as QueuedSessionClientDurableMutation);
                     refreshInFlightMutations(index + 1);
                     didChange = true;
@@ -2388,6 +2549,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                         mutation,
                         outcome.terminalFailureReason,
                         attemptedAt || Date.now(),
+                        env,
                     );
                     deadLetteredMutationsPendingDurableCut.push(failedMutation);
                     deadLetters.push(createSessionClientDurableMutationDeadLetterEntry({
@@ -2403,11 +2565,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     continue;
                 }
 
-                if (mutation.kind === 'registered_session_state_field' && mutation.payload.fieldId === 'runtime.activity') {
+                if (isRuntimeActivityMutation(mutation)) {
                     remaining.push(recordFailedSessionClientDurableMutationAttempt(
                         mutation,
                         attemptFailureReason,
                         attemptedAt || Date.now(),
+                        env,
                     ));
                     refreshInFlightMutations(index + 1);
                     didChange = true;
@@ -2418,9 +2581,10 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     mutation,
                     attemptFailureReason,
                     attemptedAt || Date.now(),
+                    env,
                 );
                 if (
-                    failedMutation.attempts >= resolveSessionClientDurableMutationMaxAttempts()
+                    failedMutation.attempts >= resolveSessionClientDurableMutationMaxAttempts(env)
                     && shouldDeadLetterSessionClientDurableMutation(failedMutation)
                 ) {
                     deadLetteredMutationsPendingDurableCut.push(failedMutation);
@@ -2437,16 +2601,28 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 }
                 reportPersistentlyBlockingMutation(failedMutation, batch.slice(index + 1));
                 remaining.push(failedMutation);
-                remaining.push(...batch.slice(index + 1));
-                inFlightMutations = [];
+                earlierOrderedMutationBlocked = true;
+                refreshInFlightMutations(index + 1);
                 didChange = true;
                 shouldRequestReconnect = true;
-                break;
+                continue;
+            }
+            if (deliveryTiming.roundTrips > 0) {
+                logger.infoFile('[API] Durable session mutation flush delivered', {
+                    sessionId: params.sessionId,
+                    reason,
+                    queued: batch.length,
+                    ...deliveryTiming,
+                    flushMs: Date.now() - now,
+                });
             }
             for (const failed of deadLetteredMutationsPendingDurableCut) {
-                notifyAwaitedDelivery(failed.mutationId, new Error(
-                    `Committed transcript delivery rejected: ${failedMutationReasons.get(failed.mutationId)}`,
-                ));
+                notifyAwaitedDelivery(failed.mutationId,
+                    failed.kind === 'session_turn_mutation' && failed.payload.action === 'begin'
+                        ? new SessionTurnPublicationRejectedError(deadLetters.find(entry => entry.mutationId === failed.mutationId)?.diagnostic)
+                        : new Error(
+                            'Committed transcript delivery rejected: ' + failedMutationReasons.get(failed.mutationId),
+                        ));
             }
             mutations = mergeLiveQueuedMutations(
                 remaining,
@@ -2488,6 +2664,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                                 ...mutation,
                                 nextAttemptAt: now + resolveSessionClientDurableMutationRetryDelayMs(
                                     Math.max(1, mutation.attempts),
+                                    env,
                                 ),
                             } as QueuedSessionClientDurableMutation;
                         }),
@@ -2541,35 +2718,21 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     });
                 }
             }
-            const hasDeliverableMutation = mutations.some((mutation) => (
-                !isSessionTurnMutationParkedForReleasedServer(
-                    mutation,
-                    sessionSyncPendingInputServerContractResult?.mode
-                        ?? params.getSessionTurnServerContractMode?.()
-                        ?? null,
-                )
-                && !(
-                    mutation.kind === 'registered_session_state_field'
-                    && mutation.payload.fieldId === 'runtime.activity'
-                    && params.runtimeActivitySupportControlled
-                    && (
-                        sessionSyncPendingInputServerContractResult === null
-                        || !supportsRuntimeActivityV2(
-                            sessionSyncPendingInputServerContractResult,
-                        )
-                    )
-                )
-            ));
+            const hasDeliverableMutation = resolveNextRetryAt(Date.now()) !== null;
             if (!closed && hasDeliverableMutation) {
                 if (shouldRequestReconnect) {
                     params.requestReconnect(reason);
                 }
                 scheduleRetry();
             }
-        }).finally(() => {
-            flushInFlight = null;
         });
-        await flushInFlight;
+        try {
+            await flushInFlight;
+            completedFlush = true;
+        } finally {
+            flushInFlight = null;
+        }
+        if (isDrained()) params.onDrained?.();
     }
 
     async function enqueue(
@@ -2582,8 +2745,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             registeredFieldSettlementGroup?: RegisteredFieldSettlementGroup;
             rejectRegisteredFieldAdmission?: (error: unknown) => void;
         }> = {},
-    ): Promise<Readonly<{ delivered: boolean; persisted: boolean; committedSequence?: number;
-        whenCommitted?: Promise<Readonly<{ committedSequence: number }> | null> }>> {
+    ): Promise<Readonly<{ delivered: boolean; persisted: boolean; committedSequence?: number; beginApplied?: boolean;
+        whenCommitted?: Promise<Readonly<{ committedSequence: number; followRoutes?: SessionFollowTerminalAckFactsV1 }> | null> }>> {
         await ready;
         assertCommittedTranscriptAdmission(opts.admission);
         if (closed) return { delivered: false, persisted: false };
@@ -2706,14 +2869,19 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         }
         // Reuse the exact ACK waiter; observation does not hold local publication
         // or change the canonical retained mutation's retry/cancellation custody.
+        if (opts.observeCommitSignal && admittedMutation.kind === 'transcript_message_append') followFactsMutationIds.add(deliveryMutationId);
         const whenCommitted = opts.observeCommitSignal
             ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: opts.observeCommitSignal })
                 .then(() => {
-                    const seq = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId);
-                    return typeof seq === 'number' ? { committedSequence: seq } : null;
+                    const ack = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId);
+                    return typeof ack?.committedSequence === 'number' ? { committedSequence: ack.committedSequence,
+                        ...(ack.followRoutes ? { followRoutes: ack.followRoutes } : {}) } : null;
                 })
                 .catch(() => null)
-                .finally(() => releaseAwaitedDelivery(deliveryMutationId))
+                .finally(() => {
+                    followFactsMutationIds.delete(deliveryMutationId);
+                    releaseAwaitedDelivery(deliveryMutationId);
+                })
             : undefined;
         const requiredDelivery = opts.admission?.requireDelivery === true
             ? waitForAcknowledgedDelivery(deliveryMutationId, opts.admission)
@@ -2721,13 +2889,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         // A publication owns its exact ACK, not the tail of a shared flush that
         // may still be delivering unrelated later mutations. The flush remains
         // the fallback when this attempt cannot confirm delivery.
-        const flushObservation = opts.awaitFlush === true && !requiredDelivery && isTranscriptDeliveryMutation(admittedMutation)
+        const flushObservation = opts.awaitFlush === true && !requiredDelivery && (isTranscriptDeliveryMutation(admittedMutation)
+            || (admittedMutation.kind === 'session_turn_mutation' && admittedMutation.payload.action === 'begin'))
             ? new AbortController() : null;
         const acknowledgedDelivery = flushObservation
             ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: flushObservation.signal })
             : null;
         const flushPromise = flush(reusedDurableCustody ? 'flush' : 'enqueue').catch((error) => {
-            logger.debug('[API] Durable session mutation enqueue flush failed', {
+            logger.infoFile('[API] Durable session mutation enqueue flush failed', {
                 sessionId: params.sessionId,
                 mutationKind: mutation.kind,
                 mutationId: admittedMutation.mutationId,
@@ -2741,14 +2910,19 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 await requiredDelivery;
             } else if (opts.awaitFlush === true) {
                 await (acknowledgedDelivery
-                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(() => flushPromise)])
+                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(error => {
+                        if (admittedMutation.kind === 'session_turn_mutation' && admittedMutation.payload.action === 'begin') throw error;
+                        return flushPromise;
+                    })])
                     : flushPromise);
             }
             const delivered = acknowledgedAwaitedDeliveryMutations.has(deliveryMutationId);
-            const committedSequence = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId);
+            const committedSequence = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId)?.committedSequence;
+            const beginApplied = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId)?.beginApplied;
             return {
                 delivered,
                 persisted: true,
+                ...(beginApplied === undefined ? {} : { beginApplied }),
                 ...(committedSequence === undefined ? {} : { committedSequence }),
                 ...(whenCommitted ? { whenCommitted } : {}),
             };
@@ -2766,7 +2940,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 return flush('startup');
             }
             return undefined;
-        }).catch(() => {});
+        }).catch((error) => {
+            logger.infoFile('[API] Durable session mutation startup flush failed', {
+                sessionId: params.sessionId,
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
     }
 
     return {
@@ -2775,8 +2954,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             return await enqueue({ kind: 'agent_state_request_settlement', mutationId: mutation.mutationId,
                 payload: mutation, createdAt: Date.now(), attempts: 0, nextAttemptAt: 0 }, { awaitFlush: true, onPersisted });
         },
-        async enqueueSessionTurnMutation(mutation) {
-            await enqueue(createQueuedSessionTurnMutation(mutation));
+        async enqueueSessionTurnMutation(mutation, options) {
+            const result = await enqueue(createQueuedSessionTurnMutation(mutation), {
+                awaitFlush: options?.awaitDelivery,
+                onPersisted: options?.onPersisted,
+            });
+            if (options?.awaitDelivery && (!result.delivered || (mutation.action === 'begin' && result.beginApplied !== true))) {
+                throw new Error('Accepted Turn has not been acknowledged by Home');
+            }
         },
         async enqueueSessionEnd(mutation) {
             await enqueue(createQueuedSessionEndMutation(mutation));
@@ -2816,13 +3001,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             const settlement = await waiter.promise;
             return typeof settlement === 'string' ? { status: settlement } : settlement;
         },
-        async setSessionSyncPendingInputServerContract(result) {
+        async setSessionSyncPendingInputServerContract(result, opts) {
             await ready;
             if (closed) return;
             const previousMode = sessionSyncPendingInputServerContractResult?.mode;
             sessionSyncPendingInputServerContractResult = result;
             if (
-                previousMode !== result.mode
+                opts?.flush !== false
+                && previousMode !== result.mode
                 && (
                     supportsRuntimeActivityV2(result)
                     || result.runtimeActivity === 'legacy'
@@ -2856,6 +3042,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             await ready;
         },
         flush,
+        isDrained,
         async close() {
             closed = true;
             for (const mutationId of [...awaitedDeliveryListeners.keys()]) notifyAwaitedDelivery(mutationId);

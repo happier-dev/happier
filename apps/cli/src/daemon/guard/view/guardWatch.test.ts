@@ -24,6 +24,7 @@ import { createGuardWatch } from './guardWatch';
 import { createIdleTerminalPolicyFixture } from '../idleTerminalPolicy.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -47,15 +48,28 @@ describe('Guard requester view and parked watch', () => {
     vi.useRealTimers(); await rm(directory, { recursive: true, force: true });
   });
 
-  async function setup(otherAccount = 'bob', workState: 'settled' | 'active' = 'settled', withProjectServices = false, withTerminals = false, failBrowser = false) {
+  async function setup(otherAccount = 'bob', workState: 'settled' | 'active' = 'settled', withProjectServices = false, withTerminals = false, failBrowser = false,
+    monitoringIntervalMs = 60_000) {
+    let metadata: Record<string, unknown> = { resourcesPolicyV1: { v: 1, monitoring: { mode: 'always', intervalMs: monitoringIntervalMs } } };
+    let metadataVersion = 2;
+    const policy = createMachineResourcesPolicyRuntime({ port: {
+      read: async () => ({ status: 'ready', metadata, metadataVersion }),
+      // Genuine Machine metadata transport boundary; policy normalization/CAS remain real.
+      compareAndSwap: async request => {
+        if (request.expectedMetadataVersion !== metadataVersion) return { status: 'conflict', metadata, metadataVersion };
+        metadata = request.metadata; metadataVersion++;
+        return { status: 'applied', metadata, metadataVersion };
+      },
+    } }); await policy.reload(); cleanup.push(() => policy.stop());
     const os = await createLinuxVitalsFixture(); cleanup.push(os.cleanup);
     const readers = createLinuxMachineVitalsReader({ root: os.root });
     const historyStore = await createMinuteHistoryStore({ directory: join(directory, 'history'), nowMs: Date.now });
-    const sampler = createMachineVitalsSampler({ readers, historyStore, nowMs: Date.now, monotonicMs: Date.now });
+    const sampler = createMachineVitalsSampler({ readers, historyStore, nowMs: Date.now, monotonicMs: Date.now,
+      readPolicy: () => { const current = policy.read(); return current.status === 'ready' ? current.policy : null; } });
     await sampler.start(); cleanup.push(() => sampler.stop());
     const summary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, nowMs: Date.now,
       onError: error => { throw error; } }); cleanup.push(() => summary.stop());
-    const tracked = [1001, 1002, 1003].map((pid, index): TrackedSession => ({ pid, startedBy: 'daemon', happySessionId: `s${index}` }));
+    const tracked = [1001, 1002, 1003].map((pid, index): TrackedSession => ({ trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: `s${index}` }));
     const browserOwner = {};
     const projects = [{ id: 'own-project', workspace: { rootPath: '/own-project' }, attribution },
       { id: 'other-project', workspace: { rootPath: '/other-project' }, attribution: { ...attribution, accountId: 'bob' } }];
@@ -79,6 +93,15 @@ describe('Guard requester view and parked watch', () => {
     let memoryPages = 1;
     const procfs = localServiceProcfsFixture([...tracked.map(item => ({ pid: item.pid })), { pid: 1004 }, { pid: 1005 },
       ...(withProjectServices ? [{ pid: 1006 }, { pid: 1007 }] : [])]);
+    const readProcFileSync = (path: string) => {
+      if (path === '/proc/self/auxv') {
+        const value = Buffer.alloc(32); value.writeBigUInt64LE(6n, 0); value.writeBigUInt64LE(4096n, 8); return value;
+      }
+      const result = procfs.readFileSync(path);
+      if (path === '/proc/1005/stat') return String(result).replace('(node)', `(${guardName})`);
+      if (/\/proc\/100[1-467]\/stat$/u.test(path)) return String(result).replace(/4096 1$/u, `4096 ${memoryPages}`);
+      return result;
+    };
     const ownership = createProcessOwnershipRuntime({ daemonScopeKey: '123456789abc', platform: 'linux',
       censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs,
         readdir: async path => {
@@ -86,15 +109,8 @@ describe('Guard requester view and parked watch', () => {
           if (held) { held.entered(); await held.waiting; }
           nativeReads++; return procfs.readdir(path);
         },
-        readFile: async path => {
-          if (path === '/proc/self/auxv') {
-            const value = Buffer.alloc(32); value.writeBigUInt64LE(6n, 0); value.writeBigUInt64LE(4096n, 8); return value;
-          }
-          const result = await procfs.readFile(path);
-          if (path === '/proc/1005/stat') return String(result).replace('(node)', `(${guardName})`);
-          if (/\/proc\/100[1-467]\/stat$/u.test(path)) return String(result).replace(/4096 1$/u, `4096 ${memoryPages}`);
-          return result;
-        },
+        readFile: async path => readProcFileSync(path),
+        readFileSync: path => readProcFileSync(path),
       } },
       listRoots: snapshot => { rootReads++; return snapshot.rows.filter(row => row.pid >= 1001 && row.pid <= 1004
         || withProjectServices && row.pid >= 1006 && row.pid <= 1007).map(row => ({
@@ -105,17 +121,6 @@ describe('Guard requester view and parked watch', () => {
           : { kind: 'session' as const, sessionId: `s${row.pid - 1001}` },
       })); },
     });
-    let metadata: Record<string, unknown> = {};
-    let metadataVersion = 2;
-    const policy = createMachineResourcesPolicyRuntime({ port: {
-      read: async () => ({ status: 'ready', metadata, metadataVersion }),
-      // Genuine Machine metadata transport boundary; policy normalization/CAS remain real.
-      compareAndSwap: async request => {
-        if (request.expectedMetadataVersion !== metadataVersion) return { status: 'conflict', metadata, metadataVersion };
-        metadata = request.metadata; metadataVersion++;
-        return { status: 'applied', metadata, metadataVersion };
-      },
-    } }); await policy.reload(); cleanup.push(() => policy.stop());
     const activityLog = await createActivityLog({ activeServerDir: directory, nowMs: Date.now,
       resourceSummary: summary });
     for (const [id, who] of [['own', attribution], ['other', { ...attribution, accountId: otherAccount }],
@@ -173,7 +178,7 @@ describe('Guard requester view and parked watch', () => {
     if (terminalFixture) for (const [terminalKey, requesterAccountId, installationId] of [
       ['own-private-terminal', 'alice', 'installation'], ['other-private-terminal', 'bob', 'installation'],
       ['old-private-terminal', 'alice', 'old-installation'],
-    ]) terminalFixture.terminals.ensure({ terminalKey: terminalKey!, cwd: '/project',
+    ]) await terminalFixture.terminals.ensure({ terminalKey: terminalKey!, cwd: '/project',
       custody: { ...target, requesterAccountId: requesterAccountId!, installationId: installationId!, kind: 'machine', rootPath: '/project' } });
     const view = createGuardWatch({ policy, sampler, ownership, readFacts, readState: publication.read, readTarget: () => target,
       ...(terminalFixture ? { terminalState: terminalFixture.owner.terminalState } : {}),
@@ -184,7 +189,7 @@ describe('Guard requester view and parked watch', () => {
         return () => { changes.delete(listener); };
       } });
     cleanup.push(() => view.dispose());
-    return { view, sampler, policy, ownership, readFacts, activityLog, inventory,
+    return { view, sampler, policy, ownership, readFacts, activityLog, inventory, sessionState, tracked,
       holdActivityReply: () => {
         let release!: () => void;
         let entered!: () => void;
@@ -203,6 +208,11 @@ describe('Guard requester view and parked watch', () => {
       },
       nativeReads: () => nativeReads, rootReads: () => rootReads, setGuardName: (name: string) => { guardName = name; },
       setMemory: (pages: number) => { memoryPages = pages; }, listeners: () => changes.size,
+      notifyWorkChange: () => { for (const listener of changes) listener(); },
+      refreshUnrelatedMetadata: async () => {
+        metadata = { ...metadata, idleWatchFixture: ++metadataVersion };
+        await policy.reload();
+      },
       onSubscribe: (callback: () => void) => { onSubscribe = callback; },
       parked: () => changes.size ? Promise.resolve() : new Promise<void>(resolve => { waitingForPark.add(resolve); }),
       enableMemory: async () => {
@@ -212,6 +222,8 @@ describe('Guard requester view and parked watch', () => {
         } } });
         await os.put('/proc/zoneinfo', 'Node 0, zone Normal\n pages free 0\n min 10\n low 20\n high 30\n');
         await os.put('/proc/pressure/memory', 'some avg10=1.00 avg60=1.00 avg300=1.00 total=1\nfull avg10=1.00 avg60=1.00 avg300=1.00 total=1\n');
+        // The memory rule acts on a stall only with real scarcity (≤ 10 % of total available).
+        await os.put('/proc/meminfo', 'MemTotal: 100000 kB\nMemAvailable: 5000 kB\nMemFree: 1000 kB\nCached: 10000 kB\nSReclaimable: 1000 kB\nShmem: 1000 kB\nSlab: 2000 kB\nKernelStack: 100 kB\nPageTables: 100 kB\nSwapTotal: 10000 kB\nSwapFree: 8000 kB\n');
       },
       runMemory: () => {
         const controller = new AbortController(); const running = sessionState.run(controller.signal);
@@ -290,6 +302,23 @@ describe('Guard requester view and parked watch', () => {
     await expect(h.view.readView(requester)).rejects.toMatchObject({ name: 'GuardViewUnavailableError', reason: 'policy_unavailable' });
   });
 
+  it('projects the declared Agent of an idle Session even with stale legacy flavor', async () => {
+    const h = await setup();
+    h.tracked[0]!.happySessionMetadataFromLocalWebhook = {
+      path: '/project',
+      host: 'fixture-machine',
+      homeDir: '/home/fixture',
+      happyHomeDir: '/home/fixture/.happier',
+      happyLibDir: '/fixture/happier',
+      happyToolsDir: '/fixture/happier/tools',
+      flavor: 'codex',
+      runtimeDescriptorV1: { v: 1, agentId: 'acme.agent/codex', agent: {} },
+    };
+
+    const own = await h.view.readView(requester);
+    expect(own.idle).toMatchObject([{ sessionRef: 's0', agentId: 'acme.agent/codex' }]);
+  });
+
   it('projects actual PTY private preview rows only for the exact requester, retaining aggregate others counts', async () => {
     const h = await setup('bob', 'settled', false, true);
     const full = await h.view.readView({ ...requester, isCustodian: true });
@@ -303,8 +332,121 @@ describe('Guard requester view and parked watch', () => {
     expect(own.idleTerminals?.[0]).not.toHaveProperty('attribution');
   });
 
-  it('refreshes parked previews on summary samples and releases demand on cancellation', async () => {
+  it('shares the subscribed read across requesters and releases it on abort and dispose', async () => {
     const h = await setup();
+    const reads = vi.spyOn(h.activityLog, 'list'); // Count real full view materializations.
+    const first = await h.view.watch({ machineId: 'machine' }, requester);
+    if (!first.changed) throw new Error('Expected baseline');
+    const controller = new AbortController();
+    const guest = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal);
+    await h.parked();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    const owner = h.view.watch({ machineId: 'machine', since: first.since }, { ...requester, isCustodian: true }, controller.signal);
+    // A finite read stays fresh even while observation is active.
+    const finite = await h.view.readView(requester);
+    expect(finite.idle.map(row => row.sessionRef)).toEqual(['s0']);
+    const active = await h.view.watch({ machineId: 'machine' }, { ...requester, isCustodian: true });
+    expect(active.changed && active.view.idle.length).toBe(3);
+    await expect(h.view.watch({ machineId: 'machine', since: first.since }, { ...requester, serverId: 'elsewhere' }))
+      .rejects.toMatchObject({ reason: 'wrong_target' });
+    await expect(h.view.watch({ machineId: 'elsewhere', since: first.since }, requester))
+      .rejects.toMatchObject({ reason: 'wrong_target' });
+    expect(reads).toHaveBeenCalledTimes(3);
+    await h.activityLog.append({ v: 1, id: 'owner-private', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done',
+      attribution: { ...attribution, accountId: 'bob' } });
+    const [guestResult, ownerResult] = await Promise.all([guest, owner]);
+    expect(guestResult).toMatchObject({ changed: true });
+    expect(ownerResult).toMatchObject({ changed: true });
+    if (!guestResult.changed || !ownerResult.changed) throw new Error('Expected publication');
+    expect(guestResult.view.recentActivity.map(row => row.id)).not.toContain('owner-private');
+    expect(guestResult.view.idle.map(row => row.sessionRef)).toEqual(['s0']);
+    expect(ownerResult.view.recentActivity.map(row => row.id)).toContain('owner-private');
+    expect(ownerResult.view.idle).toHaveLength(3);
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(h.listeners()).toBe(0);
+    const resumed = h.view.watch({ machineId: 'machine', since: guestResult.since }, requester, controller.signal);
+    await h.parked();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(5));
+    controller.abort();
+    expect(await resumed).toEqual({ changed: false });
+    expect(h.listeners()).toBe(0);
+    const disposed = h.view.watch({ machineId: 'machine', since: guestResult.since }, requester);
+    await h.parked();
+    h.view.dispose();
+    expect(await disposed).toEqual({ changed: false });
+    expect(h.listeners()).toBe(0);
+    const afterDispose = reads.mock.calls.length;
+    await h.activityLog.append({ v: 1, id: 'after-dispose', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done', attribution });
+    expect(reads).toHaveBeenCalledTimes(afterDispose);
+  });
+
+  it('keeps identical observations parked and wakes on a changed displayed policy', async () => {
+    const h = await setup();
+    const first = await h.view.watch({ machineId: 'machine' }, requester);
+    if (!first.changed) throw new Error('Expected initial view');
+    const controller = new AbortController();
+    let publications = 0;
+    const pending = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal)
+      .then(answer => { if (answer.changed) publications++; return answer; });
+    await h.parked();
+    for (let index = 0; index < 5; index++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      await h.sampler.start();
+    }
+    expect(publications).toBe(0);
+    await h.enableMemory();
+    const changed = await pending;
+    expect(publications).toBe(1);
+    expect(changed).toMatchObject({ changed: true, view: { policy: { memoryGuard: { enabled: true } } } });
+    controller.abort();
+  });
+
+  it('returns zero times in five visible idle minutes with interim RSS and metadata churn', async () => {
+    const h = await setup('bob', 'settled', false, false, false, 2_000);
+    const first = await h.view.watch({ machineId: 'machine' }, requester);
+    if (!first.changed) throw new Error('Expected initial view');
+    const controller = new AbortController();
+    const releaseOverview = h.sampler.demandOverview();
+    const replies: Array<typeof first> = [];
+    const watching = (async () => {
+      let since = first.since;
+      while (!controller.signal.aborted) {
+        const answer = await h.view.watch({ machineId: 'machine', since }, requester, controller.signal);
+        if (!answer.changed) return;
+        replies.push(answer);
+        since = answer.since;
+      }
+    })();
+    const drain = async () => {
+      await h.sampler.start();
+      for (let run = 0; run < 4; run++) await h.activityLog.list({ range: 'today' });
+    };
+    try {
+      await h.parked();
+      for (let sample = 1; sample <= 150; sample++) {
+        // The selected 2 s clock only supplies a summary every eighth sample.
+        // Keep that observation stable while exercising the other producer signals.
+        h.setMemory(sample % 8 === 0 ? 1 : 2 + sample % 2);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await h.refreshUnrelatedMetadata();
+        h.notifyWorkChange();
+        await drain();
+      }
+      expect(replies).toHaveLength(0);
+
+      await h.enableMemory();
+      await drain();
+      expect(replies).toHaveLength(1);
+      expect(replies[0]?.view.policy.memoryGuard.enabled).toBe(true);
+    } finally {
+      controller.abort();
+      releaseOverview();
+      await watching;
+    }
+  });
+
+  it('refreshes parked previews at the summary cadence and releases observations on cancellation', async () => {
+    const h = await setup('bob', 'settled', false, false, false, 15_000);
     const first = await h.view.watch({ machineId: 'machine' }, requester);
     expect(first.changed).toBe(true);
     if (!first.changed) throw new Error('Expected initial view');
@@ -315,6 +457,8 @@ describe('Guard requester view and parked watch', () => {
     // Only parked observations hold the sampler's canonical summary demand.
     await h.parked();
     expect(h.listeners()).toBe(1);
+    // Subscription now precedes capture; wait for its shared read before changing the OS fixture.
+    await h.view.watch({ machineId: 'machine' }, requester);
     h.setGuardName('systemd-oomd');
     h.setMemory(2);
     await vi.advanceTimersByTimeAsync(15_000); await h.sampler.start();
@@ -333,13 +477,13 @@ describe('Guard requester view and parked watch', () => {
     const reads = h.nativeReads();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(h.nativeReads()).toBe(reads);
-    expect(h.sampler.latest()?.intervalMs).toBe(15_000);
+    // The last visible read keeps its summary stamp; reads after the watch left are minute-cadence.
     await vi.advanceTimersByTimeAsync(30_000); await h.sampler.start();
     expect(h.sampler.latest()?.intervalMs).toBe(60_000);
   });
 
-  it('keeps a parked ladder on the summary cadence when Overview demands live samples', async () => {
-    const h = await setup();
+  it('keeps a parked ladder on summary observations while Overview consumes selected live samples', async () => {
+    const h = await setup('bob', 'settled', false, false, false, 2_000);
     const first = await h.view.watch({ machineId: 'machine' }, requester);
     if (!first.changed) throw new Error('Expected initial view');
     const release = h.sampler.demandOverview();
@@ -477,11 +621,11 @@ describe('Guard requester view and parked watch', () => {
     const h = await setup();
     const first = await h.view.watch({ machineId: 'machine' }, requester);
     if (!first.changed) throw new Error('Expected initial view');
-    h.onSubscribe(() => h.setMemory(3));
+    h.onSubscribe(() => { h.tracked[0]!.happySessionId = 'new-session'; });
     const gap = await h.view.watch({ machineId: 'machine', since: first.since }, requester);
     expect(gap.changed).toBe(true);
     if (!gap.changed) throw new Error('Expected gap-closing view');
-    expect(gap.view.ladder.summary.candidatesBytes).toBeGreaterThan(first.view.ladder.summary.candidatesBytes);
+    expect(gap.view.idle.map(row => row.sessionRef)).toEqual(['new-session']);
     const pending = h.view.watch({ machineId: 'machine', since: gap.since }, requester);
     await h.parked();
     await h.activityLog.append({ v: 1, id: 'new', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done', attribution });
@@ -534,6 +678,25 @@ describe('Guard requester view and parked watch', () => {
     expect(view.ladder.steps[0]?.status).toBe('run');
     expect(view.ladder.steps[0]?.candidates[0]?.label).toBe('private-browser');
     expect(view.ladder.steps.slice(1).some(step => step.status === 'done')).toBe(false);
+  });
+
+  it('projects memory warnings through the same recipient-visible Session rows while idle stopping is disabled', async () => {
+    const h = await setup('bob', 'settled', false, false, true);
+    await h.enableMemory();
+    const current = h.policy.read();
+    if (current.status !== 'ready') throw new Error('Policy unavailable');
+    await h.policy.set({ expectedRevision: current.revision, patch: { guard: { idleSessions: { warnBeforeMs: 30_000 } } } });
+    await vi.advanceTimersByTimeAsync(60_000); await h.sampler.start();
+    void h.runMemory();
+    await vi.waitFor(() => expect(h.sessionState.readSessionWarning('s0')).toBeDefined());
+    const warning = h.sessionState.readSessionWarning('s0');
+    const own = await h.view.readView(requester);
+    expect(own.policy.idleSessions.enabled).toBe(false);
+    expect(own.idle).toContainEqual(expect.objectContaining({ sessionRef: 's0', status: 'stops_at', stopAt: warning?.stopAt }));
+    expect((await h.view.readView({ ...requester, accountId: 'bob' })).idle.map(row => row.sessionRef)).toEqual(['s1']);
+    expect((await h.view.readView({ ...requester, isCustodian: true })).idle)
+      .toContainEqual(expect.objectContaining({ sessionRef: 's0', status: 'stops_at', stopAt: warning?.stopAt }));
+    expect(h.sessionState.readSessionWarning('s0')).toEqual(warning);
   });
 
   it('excludes a failed still-present browser from the executable preview and shows the next session', async () => {

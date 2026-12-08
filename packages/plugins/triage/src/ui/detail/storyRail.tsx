@@ -1,11 +1,11 @@
 import * as React from 'react';
 
 import {
+  Action,
   ApprovalPrompt,
   BrandMark,
   Button,
   CodeBlock,
-  HAPPIER_WORK_STATUS_SEMANTIC_TONE,
   Icon,
   ReviewSeverity,
   Row,
@@ -13,19 +13,26 @@ import {
   Status,
   Step,
   Text,
+  SessionCard,
   usePluginHostApi,
   usePluginTranslation,
   useReviewCommentProposalsForEntry,
   type ReviewCommentProposalQueryV1,
   type SessionStateReadV1,
 } from '@happier-dev/plugin-ui';
-import type { SessionPendingPermissionV1, SessionPermissionAnswerV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
+import type { PluginUiActionControlController, SessionPendingPermissionV1, SessionPermissionAnswerV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
+
+import { TriageStoryLoadingLines } from '@happier-dev/triage-sources/ui';
+import { useTriagePluralCount } from '../pluralCount.js';
 
 import { describeTriageAgentStatusV1, readTriageSessionWhereV1 } from './agentState.js';
 import { TriageLinkedSessions } from './linkedSessions.js';
-import { readTriageSessionTitle } from './sessionTitle.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
+
+/** The entry's agent entry points, published by its action row (one start controller) for the story to offer. */
+export type TriageAgentEntryV1 = Readonly<{ start(): void; sendControl: PluginUiActionControlController }>;
 
 type TriageFindingV1 = ReturnType<typeof useReviewCommentProposalsForEntry>['proposals'][number];
 
@@ -61,45 +68,86 @@ const SHOWN_FINDINGS = 3;
 export function TriageAgentStep(props: Readonly<{
   sessions: readonly TriageLinkedSessionProjectionV1[];
   hasMore: boolean;
+  attention?: boolean;
   pageState?: 'idle' | 'loading' | 'failed';
   onLoadMore?: () => void;
   onSelectSession?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
   /** The live read of `sessions[0]`, owned by the detail so the card and step share one watch. */
   live: SessionStateReadV1;
+  /** The detail's live reads of the linked Sessions. */
+  sessionStates?: ReadonlyMap<string, SessionStateReadV1>;
   /** This entry, as the Reviews read names it. */
   reviewEntry: ReviewCommentProposalQueryV1['entry'];
+  /** The admitted Review is the narrowest findings scope when present. */
+  reviewId?: string;
   /**
    * `step`: ③ on the Overview rail. `card`: the live agent card that ends
    * Activity, the same facts without the rail marker.
    */
   variant?: 'step' | 'card';
+  /**
+   * The step's count in a numbered source story (③ after an ask and its changes). Absent: the step is a calm section
+   * of an unordered story (a task's Overview) and draws no marker.
+   */
+  number?: number;
+  /**
+   * The entry's own Start and Send to a Session (the action row's primary press), offered here while no Session is
+   * linked, where the agent's work will appear (lab t1). Absent: the entry has no agent action to offer.
+   */
+  entry?: TriageAgentEntryV1 | null;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const pluralCount = useTriagePluralCount();
   const linkedSessionIds = React.useMemo(() => props.sessions.map((session) => session.sessionId), [props.sessions]);
-  const findings = useReviewCommentProposalsForEntry({ linkedSessionIds, entry: props.reviewEntry });
+  const marker = props.number === undefined ? {} : { marker: { kind: 'number' as const, value: props.number } };
+  const findings = useReviewCommentProposalsForEntry({
+    // Only a linked Session's work can display proposals in this step.
+    reviewId: linkedSessionIds.length === 0 ? undefined : props.reviewId,
+    linkedSessionIds,
+    entry: props.reviewEntry,
+  });
   const opener = useLinkedSessionOpen();
-  if (props.sessions.length === 0) return null;
+  if (props.sessions.length === 0) {
+    if (props.entry === undefined || props.entry === null || props.variant === 'card') return null;
+    const entry = props.entry;
+    return (
+      <Step
+        {...marker}
+        title={text('plugins.triage.surface.detail.agent.workUnnamed', 'The agent\u2019s work')}
+        testID="triage-story-agent"
+      >
+        {/* Two equal ways in, both quiet: the header's agent button stays the page's one primary. The host draws an
+            Action.Control at the plugin Button's default height, so Start takes that height too and the pair lines up. */}
+        <Row gap="small" align="center" wrap>
+          <Button title={text('plugins.triage.surface.detail.agent.start', 'Start a Session')} variant="secondary"
+            onPress={entry.start} />
+          <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
+            title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="secondary"
+            controller={entry.sendControl} />
+        </Row>
+      </Step>
+    );
+  }
   const status = props.live.state === null ? null : describeTriageAgentStatusV1(props.live.state);
   const whereLabel = readTriageSessionWhereV1(props.live.state);
   const shown = findings.proposals.slice(0, SHOWN_FINDINGS);
-  // Reviews are read in linked-Session scope. Scoped rows may omit that optional
+  // Reviews may be read in Review or linked-Session scope. Scoped rows may omit that optional
   // field; in that case use the story's current linked Session destination.
   const omittedFinding = findings.proposals[SHOWN_FINDINGS];
   const findingsSessionId = omittedFinding?.sessionId ?? props.sessions[0]?.sessionId;
-  // ③ uses the same public Session title and untitled fallback as the linked controls.
-  const title = readTriageSessionTitle(props.live.state, text);
+  // The step names whose work it is (lab: "Claude's work"); the Session cards under it name each Session.
+  const agentName = props.live.state?.agent?.displayName;
+  const stepTitle = agentName === undefined
+    ? text('plugins.triage.surface.detail.agent.workUnnamed', 'The agent\u2019s work')
+    : text('plugins.triage.surface.detail.agent.work', '{agent}\u2019s work', { agent: agentName });
   const content = (
     <>
-      {status === null ? null : (
-        <Status tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]} label={text(status.labelKey, status.label, status.labelParams)} pulsing={status.live} />
-      )}
       {shown.length === 0 ? null : (
         <Stack gap="xsmall">
           <Text
             variant="label"
-            value={text('plugins.triage.surface.detail.agent.findings', '{count} findings', {
-              count: String(findings.proposals.length),
-            })}
+            value={pluralCount('surface.detail.agent.findings', findings.proposals.length,
+              { one: '{count} finding', other: '{count} findings' })}
           />
           {shown.map((finding) => {
             const location = readTriageFindingLocationV1(finding.anchor);
@@ -141,22 +189,39 @@ export function TriageAgentStep(props: Readonly<{
     </>
   );
   if (props.variant === 'card') {
+    // The Activity's last word (lab c7 Activity): the shared Session card for the most recent linked Session.
+    const sessionId = props.sessions[0]?.sessionId;
+    if (sessionId === undefined) return null;
     return (
-      <Stack gap="small" testID="triage-activity-agent">
-        <Row gap="small" align="center">
-          <Stack grow>
-            <Text variant="label" value={title} />
-          </Stack>
-          {whereLabel === undefined ? null : <Text variant="micro" tone="secondary" value={whereLabel} />}
-        </Row>
-        {content}
-      </Stack>
+      <SessionCard
+        sessionId={sessionId}
+        read={props.live}
+        status={status === null ? null : {
+          label: text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live,
+        }}
+        onOpen={() => { void opener.open(sessionId); }}
+        openBusy={opener.busySessionId === sessionId}
+        testID="triage-activity-agent"
+      >
+        {shown.length === 0 ? null : content}
+      </SessionCard>
+    );
+  }
+  // Until the linked Sessions' live reads answer, the step holds its place with the story's own reading lines and
+  // offers nothing to press: a "Loading…" card with a live Open is a promise the row cannot keep yet.
+  const reading = props.live.status === 'loading'
+    || props.sessions.some((session) => props.sessionStates?.get(session.sessionId)?.status === 'loading');
+  if (reading) {
+    return (
+      <Step {...marker} title={stepTitle} testID="triage-story-agent">
+        <TriageStoryLoadingLines label={text('plugins.triage.surface.detail.agent.reading', 'Reading the agent\u2019s work')} />
+      </Step>
     );
   }
   return (
     <Step
-      marker={{ kind: 'number', value: 3 }}
-      title={title}
+      {...marker}
+      title={stepTitle}
       trailing={whereLabel === undefined ? undefined : <Text variant="micro" tone="secondary" value={whereLabel} />}
       testID="triage-story-agent"
     >
@@ -164,8 +229,10 @@ export function TriageAgentStep(props: Readonly<{
       <TriageLinkedSessions
         sessions={props.sessions}
         hasMore={props.hasMore}
+        attention={props.attention}
         labelled={false}
         onSelect={props.onSelectSession}
+        {...(props.sessionStates === undefined ? {} : { states: props.sessionStates })}
         {...(props.pageState === undefined ? {} : { pageState: props.pageState })}
         {...(props.onLoadMore === undefined ? {} : { onLoadMore: props.onLoadMore })}
       />

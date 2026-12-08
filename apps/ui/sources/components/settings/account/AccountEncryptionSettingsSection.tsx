@@ -13,10 +13,11 @@ import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { Switch } from '@/components/ui/forms/Switch';
 import { HappyError } from '@/utils/errors/errors';
-import { isLegacyAuthCredentials, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
+import { useAccountEncryptionModeRevision } from './useAccountEncryptionMode';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { retryPendingAccountEncryptionFirstKeyExternalAuth } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
@@ -26,17 +27,33 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { AccountEncryptionModeConversionFailureSchema, AccountEncryptionModeConversionResultSchema } from '@/sync/ops/account/convertAccountEncryptionMode';
 import { AccountHistoricalEncryptionKeyForgetResultV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { useUnistyles } from 'react-native-unistyles';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
+import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
 
 type AccountEncryptionModePresentation = Readonly<{
     scope: string | null;
     mode: 'e2ee' | 'plain' | null;
     recoveryRequired: boolean;
+    /** The Home reports plain while this device's keys are still active. */
+    downgradeUnverified: boolean;
 }>;
 
+
+/** A refused switch changed nothing, so it is named as a refusal rather than an error. */
+function encryptionRefusalTitle(error: unknown): string {
+    return error instanceof HappyError && error.code === 'plugin_collections_not_empty'
+        ? t('settingsAccount.encryptionPluginDataBlocksTitle') : t('common.error');
+}
 export const AccountEncryptionSettingsSection = React.memo(function AccountEncryptionSettingsSection() {
     const auth = useAuth();
+    const { theme } = useUnistyles();
     const executeAction = useMemo(() => createFrontDoorActionExecute(), []);
     const router = useRouter();
     const clientEncryptionRequirement = useSetting('clientEncryptionRequirementV1');
@@ -44,8 +61,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const { setSetting } = useSettingActionFeedback();
     const encryptionAccountOptOutEnabled = useFeatureEnabled('encryption.accountOptOut');
     const activeServer = useActiveServerSnapshot();
+    const accountEncryptionModeRevision = useAccountEncryptionModeRevision(activeServer.serverId);
+    // The presentation follows the Account, Home and key material. Reclassifying
+    // this device's custody re-reads the mode without blanking its last value.
     const accountEncryptionScope = auth.credentials
-        ? getAccountEncryptionModeScopeKey(auth.credentials, activeServer)
+        ? getAccountEncryptionModeScopeKey(isLegacyAuthCredentials(auth.credentials) || isDataKeyAuthCredentials(auth.credentials)
+            ? withAccountE2eeCustody(auth.credentials, 'active') : auth.credentials, activeServer)
         : null;
 
     const [accountEncryptionPresentation, setAccountEncryptionPresentation] =
@@ -53,9 +74,20 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             scope: null,
             mode: null,
             recoveryRequired: false,
+            downgradeUnverified: false,
         });
     const [accountEncryptionModeLoading, setAccountEncryptionModeLoading] = useState(false);
     const [accountEncryptionModeSaving, setAccountEncryptionModeSaving] = useState(false);
+    // Every withdrawal the mode owner publishes (a conversion, a push, a reconnect)
+    // re-runs the read below, so a retired read is always followed by its successor.
+    // This section's own operation owns the presentation while it runs: the
+    // withdrawals it causes are read once it settles, never against half-adopted custody.
+    const [accountEncryptionModeHeldRevision, setAccountEncryptionModeHeldRevision] = useState(accountEncryptionModeRevision);
+    if (!accountEncryptionModeSaving && accountEncryptionModeHeldRevision !== accountEncryptionModeRevision) {
+        setAccountEncryptionModeHeldRevision(accountEncryptionModeRevision);
+    }
+    const accountEncryptionModeReadRevision = accountEncryptionModeSaving
+        ? accountEncryptionModeHeldRevision : accountEncryptionModeRevision;
     const accountEncryptionPresentationIsCurrent =
         accountEncryptionScope !== null
         && accountEncryptionPresentation.scope === accountEncryptionScope;
@@ -65,6 +97,9 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const accountEncryptionRecoveryRequired =
         accountEncryptionPresentationIsCurrent
         && accountEncryptionPresentation.recoveryRequired;
+    const accountEncryptionDowngradeUnverified =
+        accountEncryptionPresentationIsCurrent
+        && accountEncryptionPresentation.downgradeUnverified;
     const effectiveClientEncryptionRequirement = resolveUiClientEncryptionRequirement({
         syncedSettings: { clientEncryptionRequirementV1: clientEncryptionRequirement },
         localSettings: { clientEncryptionRequirementLocalV1: clientEncryptionRequirementLocal },
@@ -74,12 +109,16 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             scope: string | null,
             mode: 'e2ee' | 'plain' | null,
             recoveryRequired = false,
+            downgradeUnverified = false,
         ) => {
-            setAccountEncryptionPresentation({
+            // A credential adoption may temporarily withdraw the active runtime;
+            // settled results still belong to this presentation's captured scope.
+            setAccountEncryptionPresentation(previous => previous.scope === scope ? {
                 scope,
                 mode,
                 recoveryRequired,
-            });
+                downgradeUnverified,
+            } : previous);
         },
         [],
     );
@@ -104,6 +143,13 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             error: unknown,
         ): Promise<void> => {
             if (cancelled) return;
+            // The mode owner withdrew this read. Keep its response refused;
+            // retirement does not represent a failed user operation.
+            if (error instanceof HappyError && error.code === 'account-encryption-mode-read-retired') return;
+            if (isAccountModeDowngradeUnverifiedError(error)) {
+                publishAccountEncryptionPresentation(presentationScope, null, false, true);
+                return;
+            }
             if (
                 error instanceof HappyError
                 && error.code === 'account-encryption-recovery-required'
@@ -116,7 +162,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                 return;
             }
             await Modal.alertAsync(
-                t('common.error'),
+                encryptionRefusalTitle(error),
                 error instanceof HappyError
                     ? error.message
                     : t(
@@ -125,11 +171,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             );
         };
         setAccountEncryptionModeLoading(true);
-        publishAccountEncryptionPresentation(
-            presentationScope,
-            null,
-            false,
-        );
+        // A same-scope re-read keeps its last settled rows until the read republishes them.
+        setAccountEncryptionPresentation(previous => previous.scope === presentationScope
+            ? previous
+            : { scope: presentationScope, mode: null, recoveryRequired: false, downgradeUnverified: false });
         fetchAccountEncryptionMode(credentials)
             .then(async (res) => {
                 if (cancelled) return;
@@ -184,6 +229,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     }, [
         auth.credentials,
         accountEncryptionScope,
+        accountEncryptionModeReadRevision,
         activeServer.runtimeOrigin,
         activeServer.serverId,
         activeServer.serverUrl,
@@ -201,7 +247,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             });
             if (!result.ok) {
                 if (result.errorCode === 'action_account_scope_changed') return;
-                throw new Error(result.error);
+                await Modal.alertAsync(t('common.error'), resolveActionExecutionErrorMessage(
+                    result, t('settingsAccount.encryptionUpdateFailed'),
+                ));
+                return;
             }
             const outcome = AccountEncryptionAutomationTemplatesRecoverResultV1Schema.parse(result.result);
             await Modal.alertAsync(t('common.success'), t(outcome.templates.every(template => template.status === 'recovered' || template.status === 'already_plain')
@@ -213,6 +262,42 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         }
     };
 
+    // A local human decision, deliberately not an Agent-invocable Action: a
+    // Home's report alone must never move this device's keys to history.
+    const keepEncryptionKeyAsHistory = async (): Promise<void> => {
+        const settingsScope = getActiveServerAccountScope();
+        const credentials = auth.credentials;
+        if (!settingsScope || !credentials || accountEncryptionModeSaving) return;
+        setAccountEncryptionModeSaving(true);
+        const captured = await captureAccountSettingsRequest({ credentials, settingsScope }).catch(() => null);
+        try {
+            if (!captured) return;
+            const kept = await persistAccountE2eeMaterialCustody({
+                credentials, custody: 'historical', captured, persistCredentials: auth.loginWithCredentials,
+            });
+            if (!kept) throw new Error('Account encryption key custody was not saved');
+        } catch {
+            if (captured?.isCurrent()) await Modal.alertAsync(t('common.error'), t('settingsAccount.keepEncryptionKeyFailed'));
+        } finally {
+            captured?.dispose();
+            setAccountEncryptionModeSaving(false);
+        }
+    };
+
+    const keepEncryptionKeyRow = accountEncryptionDowngradeUnverified ? (
+        <Item
+            testID="settings-account-encryption-downgrade"
+            title={t('settingsAccount.keepEncryptionKeyTitle')}
+            subtitle={t('settingsAccount.keepEncryptionKeyDescription')}
+            subtitleLeading={<StatusDot size={6} color={theme.colors.state.warning.foreground} />}
+            showChevron={false}
+            accessoryLayout="stacked"
+            rightElement={<RoundButton testID="settings-account-encryption-keep-key"
+                title={t('settingsAccount.keepEncryptionKeyAction')} size="small"
+                loading={accountEncryptionModeSaving} action={keepEncryptionKeyAsHistory} />}
+        />
+    ) : null;
+
     const forgetHistoricalEncryptionKey = async (): Promise<void> => {
         const settingsScope = getActiveServerAccountScope();
         if (!settingsScope || accountEncryptionModeSaving) return;
@@ -223,7 +308,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
             });
             if (!result.ok) {
                 if (result.errorCode === 'action_account_scope_changed') return;
-                throw new Error(result.error);
+                await Modal.alertAsync(t('common.error'), resolveActionExecutionErrorMessage(
+                    result, t('settingsAccount.forgetEncryptionKeyFailed'),
+                ));
+                return;
             }
             const outcome = AccountHistoricalEncryptionKeyForgetResultV1Schema.parse(result.result);
             if (outcome.status === 'forgotten') await Modal.alertAsync(t('common.success'), t('settingsAccount.forgetEncryptionKeyComplete'));
@@ -301,10 +389,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
                                                 input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
                                             }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId });
-                                            if (!isCurrent()) return;
                                             if (!invocation.ok) {
+                                                if (!isCurrent()) return;
                                                 if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
-                                                throw new HappyError(invocation.error, false, { code: invocation.errorCode });
+                                                requireActionSuccess(invocation);
                                             }
                                             const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
                                             if (outcome.status === 'cancelled' || outcome.status === 'interaction_opened') return;
@@ -327,6 +415,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             announceAccessibilityMessage(t('common.success'));
                                         } catch (e) {
                                             if (!isCurrent()) return;
+                                            if (isAccountModeDowngradeUnverifiedError(e)) {
+                                                publishAccountEncryptionPresentation(presentationScope, null, false, true);
+                                                return;
+                                            }
                                             if (e instanceof HappyError) {
                                                 if (nextMode === 'e2ee' && e.status === 400) {
                                                     if (
@@ -354,7 +446,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                         return;
                                                     }
                                                 }
-                                                await Modal.alertAsync(t('common.error'), e.message);
+                                                await Modal.alertAsync(encryptionRefusalTitle(e),
+                                                    resolveActionExecutionErrorMessage(e, e.message));
                                                 return;
                                             }
                                             await Modal.alertAsync(t('common.error'), t('settingsAccount.encryptionUpdateFailed'));
@@ -366,6 +459,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             }
                             showChevron={false}
                         />
+                        {keepEncryptionKeyRow}
                         {accountEncryptionMode === 'plain' && auth.credentials && !isTokenOnlyAuthCredentials(auth.credentials) && (
                             <>
                                 <Item
@@ -390,6 +484,9 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             </>
                         )}
                     </ItemGroup>
+                )}
+                {!encryptionAccountOptOutEnabled && keepEncryptionKeyRow && (
+                    <ItemGroup title={t('terminal.encryption')}>{keepEncryptionKeyRow}</ItemGroup>
                 )}
                 {accountEncryptionRecoveryRequired && (
                     <ItemGroup title={t('terminal.encryption')}>

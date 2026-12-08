@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import type { z } from 'zod/mini';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
@@ -21,6 +23,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -28,9 +31,7 @@ import type { requireAccountSettingsMutationSuccess, updateAccountSettingsV2Once
 import type { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import type { createCliProfileStore, createCliProfileStoreForOperation, CliProfileStore } from '@/settings/profiles/profileStore';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { clearAuthoringMemoryLastUsedProfileIfEqual, readAuthoringMemoryLastUsedProfile } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 import type { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
-import type { createAuthoringMemoryClient } from '@/settings/authoringMemory/createAuthoringMemoryClient';
 
 function mutationResult(id: string, result: ProfileRowMutationResponseV1): ProfileOperationResult {
   if (result.status === 'updated' || result.status === 'conflict') return { status: result.status, id, revision: result.revision };
@@ -51,7 +52,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
 }>): NonNullable<ActionExecutorDeps['profileActionExecute']> {
   const scopeKey = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   return async (request, context) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async (): Promise<ActionExecuteResult> => {
-    if (context.serverId && context.serverId !== params.serverId) {
+    if (context.serverId && !await isServerProfileHomeIdentity(params.serverId, context.serverId)) {
       return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
     }
     let store: CliProfileStore | undefined;
@@ -60,19 +61,25 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
     const assertCurrent = () => {
       context.signal?.throwIfAborted();
       const active = readSnapshot();
-      if (params.operationContext && !active || active && active.scopeKey !== scopeKey) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      if (params.operationContext && !active || active && active.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
       store?.assertCurrent();
     };
     const isCurrent = () => { try { assertCurrent(); return true; } catch { return false; } };
     const refreshCatalog = () => refreshActiveProfileCatalog({ credentials: params.credentials, signal: context.signal,
       ...(params.operationContext ? { operationContext: params.operationContext } : {}) });
     const refreshPrivateSettings = async () => {
-      if (!params.operationContext) return;
-      const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-      const snapshot = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
-        publication: 'invocation', honorAccountSettingsModeEnv: false });
-      if (snapshot.source !== 'network' || !await params.operationContext.replaceAccountSettings(snapshot)) {
-        throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      const operation = params.operationContext;
+      if (!operation) return;
+      try {
+        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+        const snapshot = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
+          publication: 'invocation', honorAccountSettingsModeEnv: false, signal: context.signal });
+        if (snapshot.source !== 'network' || !await operation.replaceAccountSettings(snapshot, context.signal)) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+        }
+      } catch (error) {
+        // Cancellation can retire the refresh after Home has acknowledged the write.
+        if (!context.signal?.aborted) throw error;
       }
     };
     const requestLegacyRpc = async <TSchema extends z.ZodMiniType>(schema: TSchema, operation: 'read' | 'mutation',
@@ -152,9 +159,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         },
         clearRememberedProfile: async ({ id }) => {
           assertCurrent();
-          const { readAuthoringMemoryLastUsedProfile, clearAuthoringMemoryLastUsedProfileIfEqual } = await import("@/settings/profiles/readAuthoringMemoryLastUsedProfile");
-          await readAuthoringMemoryLastUsedProfile(params.credentials, context.signal);
-          assertCurrent();
+          const { clearAuthoringMemoryLastUsedProfileIfEqual } = await import("@/settings/profiles/readAuthoringMemoryLastUsedProfile");
           await clearAuthoringMemoryLastUsedProfileIfEqual(params.credentials, id, context.signal);
         },
         setBuiltinEnabled: async input => {
@@ -223,12 +228,10 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
           const admitted = (await resolveOperations()).validateSelection({ id });
           if (admitted.status !== 'selected') return admitted;
         }
-        const [{ readAuthoringMemoryLastUsedProfile }, { createAuthoringMemoryClient }] = await Promise.all([import("@/settings/profiles/readAuthoringMemoryLastUsedProfile"), import("@/settings/authoringMemory/createAuthoringMemoryClient")]);
-        await readAuthoringMemoryLastUsedProfile(params.credentials, context.signal);
-        assertCurrent();
+        const { createAuthoringMemoryClient } = await import("@/settings/authoringMemory/createAuthoringMemoryClient");
         const memory = await createAuthoringMemoryClient({ credentials: params.credentials, signal: context.signal });
         const row = await memory.read('lastUsedProfile');
-        if (row.status === 'present') memory.open('lastUsedProfile', row.content);
+        if (row.status === 'present') LastUsedProfileSchema.parse(memory.open('lastUsedProfile', row.content));
         assertCurrent();
         const result = await memory.mutate('lastUsedProfile', row.status === 'absent' ? 'absent' : row.revision,
           memory.seal('lastUsedProfile', id));
@@ -246,7 +249,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         DaemonProviderProfileMigrationConflictConfirmRequestV1Schema.parse(input), RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM),
     });
     try {
-      if (params.operationContext && !await params.operationContext.isCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      if (params.operationContext && !await params.operationContext.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
       return await execute(request, context);
     }
     catch (error) {

@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import type { UsageAnalyticsContribution, UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
+import { describe, expect, it, vi } from 'vitest';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema,
+    type UsageAnalyticsContribution, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageAgentAccountingCalendar, projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
 import { projectUsageWorkIntervals } from './usageWorkIntervals.js';
+import * as workIntervals from './usageWorkIntervals.js';
 import { aggregateUsageContributionCosts, resolveUsageContributionCosts } from './usageAggregation.js';
-import { resolveUsageCostBasis } from './usageCostFacts.js';
+import { resolveUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
+import { projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse } from './usageCost.js';
+import { buildUsagePricingPopulation, priceUsagePricingPopulation, resolveUsagePricingPopulationStates } from './usagePricingPopulation.js';
 
 const ms = (value: string) => Date.parse(value);
 const period = { startMs: ms('2026-10-18T21:30Z'), endMs: ms('2026-10-20T23:00Z') };
@@ -22,6 +26,83 @@ function accounting(contributions: UsageAnalyticsContribution[]): UsageAnalytics
 }
 
 describe('projectUsageAgentCalendar', () => {
+    it('sweeps each witnessed hour once for Agent and total concurrency before reducing calendar partitions', () => {
+        const hour = 3_600_000;
+        const startMs = ms('2026-10-19T00:00Z');
+        const nextWeek = startMs + 7 * 24 * hour;
+        const range = { startMs: startMs + hour / 2, endMs: nextWeek + hour };
+        const spans: Array<[string, string, number, number]> = [
+            ['a-first', 'a', startMs, startMs + hour],
+            ['b-first', 'b', startMs, startMs + hour],
+            ['a-next', 'a', nextWeek, nextWeek + hour],
+            ['b-next', 'b', nextWeek, nextWeek + hour],
+            ['b-parallel', 'b', nextWeek, nextWeek + hour],
+        ];
+        const intervals = projectUsageWorkIntervals({ period: range, timeZoneOffsetMinutes: 120,
+            facts: spans.map(([workId, agentId, startMs, endMs]) => ({ workId, agentId, evidenceId: 'busy',
+                machineId: null, kind: 'busy', startMs, endMs })) });
+        // Observe the real sweep without replacing its implementation or any projected facts.
+        const sweep = vi.spyOn(workIntervals, 'summarizeUsageConcurrency');
+        let result: ReturnType<typeof projectUsageAgentCalendar>;
+        let sweptSpans: number;
+        try {
+            result = projectUsageAgentCalendar({ period: range, timeZoneOffsetMinutes: 120, intervals, detailStatus: 'available' });
+            sweptSpans = sweep.mock.calls.reduce((sum, [spans]) => sum + spans.length, 0);
+        } finally { sweep.mockRestore(); }
+        expect(result.periodSummary.totals).toMatchObject({ busyMs: 4 * hour, peakParallel: 3 });
+        expect(result.weeks.map(week => week.totals.peakParallel)).toEqual([2, 3]);
+        const mondayHour = result.weekdayHourBuckets.find(cell => cell.weekday === 1 && cell.hour === 2)!;
+        expect(mondayHour.totals).toMatchObject({ busyMs: 4 * hour, peakParallel: 3 });
+        expect(mondayHour.agents.map(agent => [agent.agentId, agent.metrics.peakParallel])).toEqual([['a', 1], ['b', 2]]);
+        expect(result.hourOfDayBuckets[0]!.totals.peakParallel).toBe(3);
+        expect(sweptSpans, 'the five dated hour spans need one Agent sweep and one shared total sweep').toBe(10);
+    });
+    it.each([
+        { scenario: 'a complete report', includeUnpriced: false },
+        { scenario: 'a report beside an unpriced event', includeUnpriced: true },
+    ])('keeps compact and rich calendar coverage in sync for $scenario', ({ includeUnpriced }) => {
+        const selectedPeriod = { startMs: 0, endMs: 3_600_000 };
+        const covered = { ...row('covered', 'a', 2), observedAtMs: 600_000,
+            cost: { reportedUsd: 0, estimatedUsd: 0.2, currency: 'USD', costSource: 'pricing_estimate' as const,
+                reportedTotalId: 'report' } };
+        const report = { ...row('report', 'a', 0), observedAtMs: 2_400_000,
+            cost: { reportedUsd: 1.25, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported' as const,
+                reportedTotalContributionIds: ['covered'] } };
+        const unknown = { ...row('unknown', 'a', 1), observedAtMs: 2_500_000,
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const } };
+        const catalog = { v: 1 as const, models: {}, provenance: { source: 'litellm' as const,
+            origin: 'bundled' as const, asOfMs: 1, revision: 'calendar-admitted', fetchStatus: 'ready' as const } };
+        const originals = includeUnpriced ? [covered, report, unknown] : [covered, report];
+        const states = resolveUsagePricingPopulationStates(originals);
+        const populations = new Map(originals.map(item => [item.id, buildUsagePricingPopulation([item], states)]));
+        const compact = originals.map(item => {
+            const { reportedTotalId: _id, reportedTotalContributionIds: _ids, ...cost } = item.cost;
+            return { ...item, cost };
+        });
+        const expected = projectUsageAgentAccountingCalendar({ period: selectedPeriod,
+            timeZoneOffsetMinutes: 30, accounting: accounting(originals) }).projection;
+        const actual = projectUsageAgentAccountingCalendar({ period: selectedPeriod,
+            timeZoneOffsetMinutes: 30, accounting: accounting(compact),
+            accountingSelectedCosts: (selected: readonly UsageAnalyticsContribution[], mode: UsageCostMode) =>
+                selected.map(item => priceUsagePricingPopulation(populations.get(item.id)!, catalog, {}, mode).selectedCost),
+        }).projection;
+        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+        const request = UsageAnalyticsQueryRequestSchema.parse({
+            dateRange: selectedPeriod, timeZoneOffsetMinutes: 30, includeActivity: true,
+        });
+        const compactResponse = projectUsageAnalyticsSummary(accounting(originals), request);
+        const decoded = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(compactResponse)));
+        const delivered = decoded.summary!.accountingCalendar!.value;
+        const repriced = repriceUsageAnalyticsResponse(decoded, catalog).summary!.accountingCalendar!.value;
+        for (const calendar of [actual, delivered, repriced]) {
+            expect(calendar.hours[0]?.totals.cost).toBeNull();
+            for (const cell of [calendar.hours[1], calendar.days[0], calendar.weeks[0], calendar.periodSummary]) {
+                const cost = cell?.totals.cost;
+                expect(cost).toMatchObject({ kind: 'reported', amountUsd: 1.25, currency: 'USD', source: 'provider_reported' });
+                expect(cost?.partial).toBe(includeUnpriced ? true : undefined);
+            }
+        }
+    });
     it('keeps carried and direct projections identical across source coverage, cost modes and refused private evidence', () => {
         const intervals = projectUsageWorkIntervals({ period, timeZoneOffsetMinutes: 120, facts: [
             { workId: 'shared', agentId: 'a', machineId: null, evidenceId: 'busy', kind: 'busy',
@@ -52,6 +133,20 @@ describe('projectUsageAgentCalendar', () => {
             }
         }
     });
+    it('includes period contributors and timed waits but excludes Agent identities with no measured activity', () => {
+        const intervals = projectUsageWorkIntervals({ period, timeZoneOffsetMinutes: 120, facts: [
+            { workId: 'timed-wait', agentId: 'reviewer', machineId: null, evidenceId: 'wait', kind: 'permission_wait',
+                startMs: period.startMs, endMs: period.startMs + 1_000 },
+            { workId: 'no-duration', agentId: 'idle', machineId: null, evidenceId: 'zero-length', kind: 'busy',
+                startMs: period.startMs + 1, endMs: period.startMs + 1 },
+            { workId: 'unknown-duration', agentId: 'unmeasured', machineId: null, evidenceId: 'unknown-end', kind: 'busy',
+                startMs: period.startMs, endMs: null },
+        ] });
+        const input = { period, timeZoneOffsetMinutes: 120, intervals,
+            accounting: accounting([row('tokens', 'writer', 5), row('context', 'context-only', 0)]) };
+        expect(projectUsageAgentCalendar(input).periodSummary.agents.map(agent => agent.agentId)).toEqual(['context-only', 'reviewer', 'writer']);
+    });
+
     it('reuses a carried accounting projection while composing distinct private lanes and configured night windows', () => {
         let costReads = 0;
         const value = row('one', 'a', 5);
@@ -136,7 +231,7 @@ describe('projectUsageAgentCalendar', () => {
             [null, 10, 10 / 30], ['a', 12, 12 / 30], ['b', 8, 8 / 30],
         ]);
         expect(result.periodSummary.agents.map(agent => agent.shares.cost)).toEqual([1 / 3, 1.2 / 3, 0.8 / 3]);
-        expect(UsageAgentCalendarSchema.parse(result)).toEqual(result);
+        expect(UsageAgentCalendarSchema.parse(result)).toEqual(JSON.parse(JSON.stringify(result)));
     });
     it('keeps period shares unavailable for zero populations, unpriced rows and incompatible monetary currencies', () => {
         const zero = projectUsageAgentCalendar({ period, timeZoneOffsetMinutes: 0, accounting: accounting([row('zero', 'a', 0)]) });
@@ -146,8 +241,8 @@ describe('projectUsageAgentCalendar', () => {
         unpriced.cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' };
         const data = accounting([row('priced', 'a', 2), unpriced]);
         const unknown = projectUsageAgentCalendar({ period, timeZoneOffsetMinutes: 0, accounting: data });
-        expect(unknown.periodSummary.totals.cost).toBeNull();
-        expect(unknown.periodSummary.agents.map(agent => agent.shares.cost)).toEqual([null, null]);
+        expect(unknown.periodSummary.totals.cost).toMatchObject({ amountUsd: 0.2 });
+        expect(unknown.periodSummary.agents.map(agent => agent.shares.cost)).toEqual([1, null]);
         unpriced.cost = { reportedUsd: 3, estimatedUsd: 0, currency: 'EUR', costSource: 'provider_reported' };
         const mixed = projectUsageAgentCalendar({ period, timeZoneOffsetMinutes: 0, accounting: accounting([row('usd', 'a', 2), unpriced]) });
         expect(mixed.periodSummary.totals.cost).toBeNull();
@@ -185,7 +280,7 @@ describe('projectUsageAgentCalendar', () => {
         expect(cell.totals.cost?.amountUsd).toBeCloseTo(1.7);
         expect(cell.agents.map(agent => [agent.agentId, agent.metrics.sessions, agent.metrics.peakParallel])).toEqual([['a', 1, 1], ['b', 1, 1]]);
         expect(cell.leaders.steeringCount.status).toBe('unavailable');
-        expect(UsageAgentCalendarSchema.parse(result)).toEqual(result);
+        expect(UsageAgentCalendarSchema.parse(result)).toEqual(JSON.parse(JSON.stringify(result)));
     });
     it('reduces typical weekday hours from actual Session identities and dated concurrency rather than adding their counts', () => {
         const range = { startMs: ms('2026-10-19T00:30Z'), endMs: ms('2026-10-26T01:00Z') };
@@ -213,7 +308,7 @@ describe('projectUsageAgentCalendar', () => {
         expect(cell.agents.map(agent => [agent.agentId, agent.metrics.sessions, agent.metrics.peakParallel])).toEqual([['a', 1, 1], ['b', 1, 2]]);
         expect(cell.leaders.sessions).toEqual({ status: 'tied', agentIds: ['a', 'b'], includesUnknown: false });
         expect(cell.leaders.peakParallel).toEqual({ status: 'leading', agentIds: ['b'], includesUnknown: false });
-        expect(UsageAgentCalendarSchema.parse(result)).toEqual(result);
+        expect(UsageAgentCalendarSchema.parse(result)).toEqual(JSON.parse(JSON.stringify(result)));
     });
     it('keeps epoch-start all-history projections sparse rather than materializing empty hours', () => {
         const data = accounting([row('only', 'a', 3, '1970-01-02T01:00Z')]);
@@ -227,7 +322,7 @@ describe('projectUsageAgentCalendar', () => {
         rows[0]!.backendMode = 'one';
         rows[1]!.backendMode = 'two';
         const result = projectUsageAgentCalendar({ period, timeZoneOffsetMinutes: 120, accounting: accounting(rows) });
-        expect(UsageAgentCalendarSchema.parse(result)).toEqual(result);
+        expect(UsageAgentCalendarSchema.parse(result)).toEqual(JSON.parse(JSON.stringify(result)));
         const day = result.days.find(value => value.date === '2026-10-19')!;
         expect(day.agents.map(value => [value.agentId, value.metrics.tokens])).toEqual([[null, 12], ['a', 12], ['b', 10]]);
         expect(day.leaders.tokens).toEqual({ status: 'tied', agentIds: ['a'], includesUnknown: true });

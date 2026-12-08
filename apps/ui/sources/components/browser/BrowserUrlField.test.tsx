@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, installBrowserClipboardBoundary, renderScreen } from '@/dev/testkit';
 
 import { BrowserUrlField } from './BrowserUrlField';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -15,11 +17,29 @@ const clipboardSpies = vi.hoisted(() => ({
     setClipboardStringSafe: vi.fn(async (_value: string) => true),
 }));
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: clipboardSpies.setClipboardStringSafe,
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: clipboardSpies.setClipboardStringSafe,
 }));
 
 const TEST_ID = 'browser-address';
+beforeEach(() => installBrowserClipboardBoundary(async text => { await clipboardSpies.setClipboardStringSafe(text); }));
+
+describe('BrowserUrlField on glass', () => {
+    // Owner 2026-11-11 (desktop #13): the Browser panel's Enter URL field was an opaque block on the glass panel.
+    it('fills its field with the containing material, so on glass it is the field-on-glass tint', async () => {
+        const { HappierMaterialRoleProvider } = await import('@happier-dev/plugin-ui/presentation');
+        const glass = 'rgba(235, 230, 225, 0.1)';
+        const screen = await renderScreen(
+            <HappierMaterialRoleProvider role="content" resolveMaterialColor={() => glass}>
+                <BrowserUrlField testID={TEST_ID} value="" onSubmitUrl={vi.fn()} />
+            </HappierMaterialRoleProvider>,
+        );
+        const style = screen.findHostByTestId(`${TEST_ID}-field-row`)?.props.style;
+        const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+        expect(flat.backgroundColor).toBe(glass);
+        await screen.unmount();
+    });
+});
 
 describe('BrowserUrlField — toolbar address density', () => {
     it('keeps Copy out of sight until the address is hovered or focused (lab browser Q)', async () => {
@@ -273,6 +293,57 @@ describe('BrowserUrlField — toolbar address density', () => {
 
         expect(clipboardSpies.setClipboardStringSafe).toHaveBeenCalledExactlyOnceWith('https://www.example.com/docs');
         expect(screen.findByTestId(`${TEST_ID}-copy-feedback`)).toBeTruthy();
+    });
+
+    it('copies the resolved private destination without using the displayed listener as a fallback', async () => {
+        clipboardSpies.setClipboardStringSafe.mockClear();
+        const destination = 'https://app.happier.test/preview-service/machine/project-service%3Aweb?serverId=home';
+        const resolveCopyUrl = vi.fn<() => Promise<string | undefined>>()
+            .mockResolvedValueOnce(destination)
+            .mockResolvedValueOnce(undefined);
+        const screen = await renderScreen(
+            <BrowserUrlField
+                testID={TEST_ID}
+                trailingAction="copy"
+                value="http://localhost:5173/"
+                onSubmitUrl={vi.fn()}
+                resolveCopyUrl={resolveCopyUrl}
+            />,
+        );
+
+        await screen.pressByTestIdAsync(`${TEST_ID}-copy`);
+        await screen.pressByTestIdAsync(`${TEST_ID}-copy`);
+
+        expect(clipboardSpies.setClipboardStringSafe).toHaveBeenCalledExactlyOnceWith(destination);
+    });
+
+    it('starts the web clipboard write in the gesture and supplies the admitted destination when it resolves', async ({ onTestFinished }) => {
+        const destination = createDeferred<string>();
+        const copy = createDeferred<string>();
+        class ClipboardItemPort {
+            constructor(readonly data: Record<string, Promise<Blob>>) {}
+        }
+        vi.stubGlobal('ClipboardItem', ClipboardItemPort);
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const write = vi.fn(async ([item]: [ClipboardItemPort]) => {
+            copy.resolve(await (await item.data['text/plain']!).text());
+        });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+        });
+        const screen = await renderScreen(<BrowserUrlField testID={TEST_ID} trailingAction="copy"
+            value="http://localhost:5173/" onSubmitUrl={vi.fn()} resolveCopyUrl={() => destination.promise} />);
+
+        const press = screen.pressByTestIdAsync(`${TEST_ID}-copy`);
+        try {
+            await vi.waitFor(() => expect(write).toHaveBeenCalledOnce(), { timeout: 500 });
+        } finally {
+            destination.resolve('https://app.happier.test/private-preview');
+            await press;
+        }
+        expect(await copy.promise).toBe('https://app.happier.test/private-preview');
     });
 
     it('surfaces an inline invalid message and does not navigate when the input is not an address', async () => {

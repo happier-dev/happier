@@ -1,25 +1,45 @@
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
+import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
+import { logger } from '@/ui/logger';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { prepareActionCompletionV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { withWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readWorkflowActionApprovalSettlement } from './actionApproval';
-import { readRetainedWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
-import { readWorkflowProjectSetupConsentHold } from './stepExecution';
+import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
+import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
+import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
+import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import { readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -28,22 +48,25 @@ import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-c
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowAnomalyCondition,
   bindAutomationWorkflowInputs,
   evaluateWorkflowStopCondition,
   selectWorkflowResultPath,
   materializeWorkflowStepInput,
   captureWorkflowDiscussionContext,
   resolveWorkflowValueReference,
+  resolveWorkflowActionFieldBinding,
   isWorkflowJsonObject,
   WorkflowInputResolutionError,
   type MaterializedWorkflowStepInput,
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
 } from './input';
-import { findWorkflowStepById } from './workflowDefinitionTraversal';
+import { findWorkflowStepById, walkWorkflowBlocks } from './workflowDefinitionTraversal';
 import type { WorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import {
   resolveWorkflowConversationBinding,
@@ -86,6 +109,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
+  alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
   lifecycle: WorkflowInvocationLifecycleV1;
   result?: WorkflowJsonValue;
   replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'];
@@ -93,8 +117,10 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   reason?: string;
   reasonMessage?: string;
   reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'];
+  failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
   runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1'];
   validationIssues?: WorkflowProgressEnvelopeV1['validationIssues'];
+  sessionPermissionPending?: boolean;
   execution?: WorkflowProgressEnvelopeV1['execution'];
   sharedConversationInvocationRecordId?: WorkflowProgressEnvelopeV1['sharedConversationInvocationRecordId'];
   observationDeadline?: WorkflowProgressEnvelopeV1['observationDeadline'];
@@ -103,6 +129,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   input?: WorkflowAuthoredInputV1;
   discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
   resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
+  wait?: WorkflowProgressEnvelopeV1['wait'];
   workspace?: WorkflowWorkspaceProgressV1;
   frame?: WorkflowInvocationFrameV1;
   container?: WorkflowContainerProgressV1;
@@ -116,8 +143,10 @@ export type WorkflowCoordinatorStore = Readonly<{
     control: 'running' | 'pause_requested' | 'cancel_requested';
     rows: readonly WorkflowCoordinatorInvocation[];
   }>>;
-  admitReviewReplacement: (params: Readonly<{ prior: WorkflowCoordinatorInvocation; recordId: string;
-    input: WorkflowAuthoredInputV1 }>) => Promise<WorkflowCoordinatorInvocation>;
+  admitReplacement: (params: Readonly<{ prior: WorkflowCoordinatorInvocation; recordId: string }> & (
+    | Readonly<{ kind: 'review'; input: WorkflowAuthoredInputV1 }>
+    | Readonly<{ kind: 'retry' }>
+  )) => Promise<WorkflowCoordinatorInvocation>;
   read: (key: string) => WorkflowCoordinatorInvocation | undefined | Promise<WorkflowCoordinatorInvocation | undefined>;
   readCurrent: (params: Readonly<{
     runId: string;
@@ -134,20 +163,29 @@ export type WorkflowCoordinatorStore = Readonly<{
     runId: string;
     lifecycles: readonly WorkflowInvocationLifecycleV1[];
   }>) => readonly WorkflowCoordinatorInvocation[] | Promise<readonly WorkflowCoordinatorInvocation[]>;
-  ensureIntent: (invocation: WorkflowCoordinatorInvocation & Readonly<{ blockKind: WorkflowProgressEnvelopeV1['blockKind'] }>) => Promise<WorkflowCoordinatorInvocation>;
+  ensureIntent: (invocation: WorkflowCoordinatorInvocation & Readonly<{
+    blockKind: WorkflowProgressEnvelopeV1['blockKind'];
+    /** The top-level sequence can finish with this exact skipped admission. */
+    advanceFrontierTo?: number;
+  }>) => Promise<WorkflowCoordinatorInvocation>;
   commitFact: (params: Readonly<{
     key: string;
     lifecycle: WorkflowInvocationLifecycleV1;
+    /** The top-level sequence can finish with this exact successful fact. */
+    advanceFrontierTo?: number;
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
+    alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
     result?: WorkflowJsonValue;
     replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'];
     usage?: WorkflowUsageV1;
     /** Private invocation-scoped request state; never a selected step result. */
     interaction?: WorkflowJsonValue;
+    sessionPermissionPending?: boolean;
     reason?: string;
     reasonMessage?: string;
     reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'];
+    failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1'];
     validationIssues?: WorkflowProgressEnvelopeV1['validationIssues'];
     execution?: WorkflowProgressEnvelopeV1['execution'];
@@ -156,6 +194,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     input?: WorkflowAuthoredInputV1;
     discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
     resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
+    wait?: WorkflowProgressEnvelopeV1['wait'];
     workspace?: WorkflowWorkspaceProgressV1;
     container?: WorkflowContainerProgressV1;
     containerResult?: WorkflowContainerResultSelectorV1;
@@ -163,7 +202,7 @@ export type WorkflowCoordinatorStore = Readonly<{
   readContainerResult: (record: WorkflowCoordinatorInvocation,
     resolveWorkflowOutput?: (record: WorkflowCoordinatorInvocation) => Promise<WorkflowJsonValue>,
   ) => WorkflowJsonValue | undefined | Promise<WorkflowJsonValue | undefined>;
-  commitContainerResult: (params: Readonly<{ key: string }>) => Promise<WorkflowCoordinatorInvocation>;
+  commitContainerResult: (params: Readonly<{ key: string; container?: WorkflowContainerProgressV1; advanceFrontierTo?: number }>) => Promise<WorkflowCoordinatorInvocation>;
   commitSharedConversation: (params: Readonly<{
     scopeOwnerKey: string;
     targetClass: WorkflowConversationTargetClass;
@@ -173,6 +212,8 @@ export type WorkflowCoordinatorStore = Readonly<{
   readFrontier: () => WorkflowCheckpointEnvelopeV1['frontier'] | Promise<WorkflowCheckpointEnvelopeV1['frontier']>;
   commitFrontier: (params: Readonly<{ nextBlockOrdinal: number }>) => Promise<void>;
   readControl: (runId: string) => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
+  /** Returns false when this store created the Run fresh and has observed zero failed invocations. */
+  hasRecordedFailure?: () => boolean | undefined | Promise<boolean | undefined>;
 }>;
 
 export type WorkflowStepExecutionResult = (
@@ -183,14 +224,15 @@ export type WorkflowStepExecutionResult = (
       /** Native Execution Run results are already decoded; Session results remain exact assistant text. */
       resultEncoding?: 'raw_text' | 'typed';
     }>
-  | Readonly<{ kind: 'failed'; code: string; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'needs_attention'; code: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
 export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
+  source?: WorkflowAcceptedSnapshotV1['source'];
   step: WorkflowStep;
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
@@ -227,18 +269,22 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** Origin observation reads the canonical Run control before waiting for host dispatch. */
   readOriginInputControl?: () => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
   /** Durable admission fence after preparation, immediately before releasing input. */
-  beforeInputAdmission: () => Promise<void>;
-  /** Exact pre-terminal Workflow fact emitted by a detached Execution Run. */
+  beforeInputAdmission: (renderedText?: string) => Promise<void>;
+  /** Exact pre-terminal Workflow fact emitted by its execution owner. */
   onExecutionObservation?: (observation: Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'detached_run' | 'action' }>;
     setupConsentOutput?: Readonly<{ operation: import('@happier-dev/protocol/actions/operations/v1').ActionOperationSnapshotV1 }>;
     usage?: WorkflowUsageV1;
+  }> | Readonly<{
+    execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
+    sessionInputAttention: SessionInputAttention;
   }>) => Promise<void>;
   signal?: AbortSignal;
 }>) => Promise<WorkflowStepExecutionResult>;
 
 export type WorkflowStepPreparer = (params: Readonly<{
   runId: string;
+  source?: WorkflowAcceptedSnapshotV1['source'];
   step: WorkflowStep;
   role?: WorkflowMaterializedLeafV1['role'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
@@ -277,21 +323,35 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   useConversationWorkspace?: boolean;
   conversationWorkspace?: WorkflowConversationWorkspace;
   projectWorkspace?: WorkflowWorkspaceSource;
-}>) => Promise<WorkflowWorkspaceResolutionV1>;
+  publishProjectWorkspaceWithAdmission?: true;
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
+}>) => Promise<WorkflowWorkspaceResolutionV1 & { publishWithAdmission?: true }>;
 
 export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>;
-  /** Existing Artifact execution observer; it never decides or replays an effect. */
-  observeApproval?: (params: Readonly<{ artifactId: string; actionRequestId: string;
-    authorization: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
-  buildContext: (params: Readonly<{ runId: string; authorization: WorkflowAcceptedAuthorizationV1;
+  /** Host-owned role projection, snapshotted before effects; never an authored result policy. */
+  prepareResultCapture?: (actionId: string) => Promise<((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined>;
+  /** Combined target spec + role-projection lookup for Workflow steps (eliminates action.spec.get round-trip). */
+  prepareTargetAction?: (actionId: string, context?: ActionExecutorContext) => Promise<Readonly<{
+    captureResult?: (output: WorkflowJsonValue) => WorkflowJsonValue | undefined;
+    definition?: ActionDefinitionV1 | null;
+  }>>;
+  /** Observes the exact approval or retires a reclaimed live-only hold whose waiter is gone. */
+  observeApproval?: (params: Readonly<{ artifactId: string; actionRequestId: string; actionId?: string;
+    workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
+    authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
+  buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
+    source?: WorkflowAcceptedSnapshotV1['source'];
     workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
+    automationCause?: AutomationRunCause;
+    approvalProfileId?: string | null;
     role?: WorkflowMaterializedLeafV1['role'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
     signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
   observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
+  observeWorkflow?: (workflow: ActionCompletionWorkflow, context: ActionExecutorContext) => Promise<unknown>;
 }>;
 
 export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
@@ -311,9 +371,11 @@ export type WorkflowCoordinatorResult = Readonly<{
 type Frame = WorkflowScopeFrame & {
   scopeRunId: string;
   conversationOwnerKey: string;
-  resultContext: Readonly<{ definition: WorkflowDefinitionV1; frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> }>;
+  resultContext: Readonly<{ definition: WorkflowDefinitionV1; frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+    triggerEventValues?: readonly WorkflowTriggerEventValueV1[]; seed?: ReturnType<typeof prepareWorkflowExecutionSeed> }>;
   parent?: Frame;
   collectedFailures: boolean;
+  readsPriorOutcomes?: boolean;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{ index: number; position: number; count: number; stopReason: WorkflowJsonValue | null }>;
 };
@@ -324,9 +386,7 @@ export class WorkflowControlBoundary extends Error {
   }
 }
 
-/** Exact abort reason shared with the incumbent claimed-Run heartbeat. */
-export const WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON = 'workflow_authorization_not_current';
-/** Exact abort reason the incumbent claimed-Run heartbeat uses for a persisted cancel request. */
+/** Exact abort reason used by the claimed Run's pushed Stop signal. */
 export const WORKFLOW_CANCEL_REQUESTED_ABORT_REASON = 'workflow_cancel_requested';
 
 class WorkflowLeafFailure extends Error {
@@ -344,10 +404,6 @@ class WorkflowFailStopClosure extends WorkflowLeafFailure {
   constructor(code: string, readonly original: unknown) {
     super('interrupted', code);
   }
-}
-
-class WorkflowGenerationRefusal extends Error {
-  constructor(readonly code: string) { super(code); }
 }
 
 function failStopCausalReason(signal: AbortSignal | undefined): string {
@@ -373,21 +429,19 @@ export type WorkflowAbortClassification =
   | 'none'
   | 'cancelled'
   | 'fail_stop'
-  | 'authorization_revoked'
   | 'waiting_for_review'
   | 'interrupted';
 
 /**
  * The one reading of a claim/coordinator abort. Only an authoritative or
- * persisted cancel request, a fail-stop sibling closure, or authority
- * revocation may stop owned work or close the frontier; every other abort is
+ * persisted cancel request or a fail-stop sibling closure may stop owned
+ * work or close the frontier; every other abort is
  * a runtime interruption of this attempt.
  */
 export function classifyWorkflowAbort(signal: AbortSignal | undefined): WorkflowAbortClassification {
   if (!signal?.aborted) return 'none';
   const reason: unknown = signal.reason;
   if (reason instanceof WorkflowControlBoundary && reason.state === 'waiting_for_review') return 'waiting_for_review';
-  if (reason === WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON) return 'authorization_revoked';
   if (reason === WORKFLOW_CANCEL_REQUESTED_ABORT_REASON || isAuthoritativeAutomationRunCancellation(signal)) {
     return 'cancelled';
   }
@@ -419,6 +473,7 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
     blocks: [],
     scope: parent.scope,
     collectedFailures: false,
+    ...(parent.readsPriorOutcomes ? { readsPriorOutcomes: true } : {}),
     ...(overrides.item !== undefined
       ? { item: overrides.item }
       : parent.item !== undefined
@@ -443,7 +498,7 @@ function effectiveLeaf(input: Readonly<{
   inputs?: Readonly<Record<string, WorkflowJsonValue>>;
 }>, step: WorkflowStep) {
   const authoredDefinition = input.authoredDefinition;
-  const authoredStep = findWorkflowStepById(authoredDefinition.blocks, step.id);
+  const authoredStep = findWorkflowStepById(workflowDefinitionInvocationBlocksV1(authoredDefinition), step.id);
   if (!authoredStep) return undefined;
   const leaf = input.materializedLeaves.find((candidate) => candidate.sourceKey === (input.sourceKey ?? '$root')
     && candidate.blockId === step.id && candidate.kind === 'step');
@@ -487,7 +542,7 @@ async function readInvocationResult(
   record: WorkflowCoordinatorInvocation | undefined,
   store: WorkflowCoordinatorStore,
   frame: Frame,
-  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'resolveDiscussionContext'>,
+  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
 ): Promise<WorkflowJsonValue> {
   if (record?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('missing_reference');
   const result = record.result !== undefined ? record.result : await store.readContainerResult(record, async (workflow) => {
@@ -502,7 +557,7 @@ async function readInvocationResult(
     if (!child) throw new WorkflowInputResolutionError('missing_reference');
     if (!child.finalOutput) return null;
     const childFrame: Frame = { scopeRunId: workflow.runId, structuralKey: workflow.key,
-      conversationOwnerKey: workflow.recordId, resultContext: frame.resultContext, blocks: child.blocks,
+      conversationOwnerKey: workflow.recordId, resultContext: frame.resultContext, blocks: workflowDefinitionInvocationBlocksV1(child),
       scope: [...workflow.path.scope, { kind: 'workflow', blockId: workflow.blockId }],
       collectedFailures: false };
     const childInputs = workflow.container?.kind === 'body' ? workflow.container.frameInputs ?? {} : {};
@@ -517,7 +572,7 @@ async function readInvocationResultPath(
   path: readonly (string | number)[],
   store: WorkflowCoordinatorStore,
   frame: Frame,
-  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'resolveDiscussionContext'>,
+  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
 ): Promise<WorkflowJsonValue> {
   if (record?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('missing_reference');
   if (record.container?.kind === 'loop' && path[0] === 'outcome') {
@@ -532,24 +587,36 @@ function createResolutionRuntime(
   inputs: Readonly<Record<string, WorkflowJsonValue>>,
   frame: Frame,
   store: WorkflowCoordinatorStore,
-  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'resolveDiscussionContext'>,
+  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
 ): WorkflowValueResolutionRuntime {
+  store = frame.resultContext.seed?.results ?? store;
   const runId = frame.scopeRunId;
   const binding = createWorkflowProducerBinding({ runId, frame, store });
+  const readResultProducer = async (producer: WorkflowAuthoredProducerRef) => {
+    const record = await binding.resolve(producer);
+    if (frame.readsPriorOutcomes && (!record || record.lifecycle === 'skipped')) {
+      throw new WorkflowInputResolutionError('referenced_step_did_not_run');
+    }
+    return record;
+  };
   const resultOf = async (record: WorkflowCoordinatorInvocation | undefined) => await readInvocationResult(record, store, frame, sessionContext);
+  const provenanceOf = (row: WorkflowCoordinatorInvocation): Record<string, WorkflowJsonValue> => frame.resultContext.seed?.isMock(row.recordId)
+    ? { kind: 'test_mock' as const }
+    : { runId: row.runId, invocation: { recordId: row.recordId }, readAction: 'workflow.run.invocations.get' };
   return captureWorkflowDiscussionContext({
     inputs,
+    triggerEventValues: frame.resultContext.triggerEventValues,
     ...sessionContext,
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
-    resolveResult: async (producer) => await resultOf(await binding.resolve(producer)),
+    resolveResult: async (producer) => await resultOf(await readResultProducer(producer)),
     resolveResultSource: async producer => {
-      const record = await binding.resolve(producer);
+      const record = await readResultProducer(producer);
       if (!record) throw new WorkflowInputResolutionError('missing_reference');
       const sourceOf = (row: WorkflowCoordinatorInvocation) => ({
         author: { kind: 'agent_session' as const,
           ...(row.execution?.kind === 'session' ? { sessionId: row.execution.sessionId } : {}), displayName: row.blockId },
-        source: { runId, invocation: { recordId: row.recordId }, readAction: 'workflow.run.invocations.get', status: row.lifecycle,
+        source: { ...provenanceOf(row), status: row.lifecycle,
           ...(row.reason ? { reason: row.reason } : {}), ...(row.replyOutcome ? { reply: StrictJsonValueSchema.parse(row.replyOutcome) } : {}) },
       });
       const entries: { author: ReturnType<typeof sourceOf>['author']; source: WorkflowJsonValue; value: WorkflowJsonValue }[] = [];
@@ -570,15 +637,16 @@ function createResolutionRuntime(
       return { author: { kind: 'agent_session',
         ...(record.execution?.kind === 'session' ? { sessionId: record.execution.sessionId } : {}),
         displayName: `Workflow result: ${producer.blockId}` },
-        source: { runId, invocation: { recordId: record.recordId }, readAction: 'workflow.run.invocations.get',
+        source: { ...provenanceOf(record),
           ...(record.replyOutcome ? { reply: StrictJsonValueSchema.parse(record.replyOutcome) } : {}) },
         ...(entries.length ? { entries } : {}) };
     },
-    resolveResultPath: async (producer, path) => await readInvocationResultPath(await binding.resolve(producer), path, store, frame, sessionContext),
+    resolveResultPath: async (producer, path) => await readInvocationResultPath(await readResultProducer(producer), path, store, frame, sessionContext),
     resolveWorkspace: async (producer) => {
       const record = await binding.resolve(producer);
       const workspace = record?.blockKind === 'workflow' && record.container?.kind === 'body'
         ? record.container.frameProjectWorkspace?.descriptor : record?.workspace?.descriptor;
+      if (record && frame.resultContext.seed?.isSeeded(record.recordId)) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
       if (!workspace) throw new WorkflowInputResolutionError('missing_reference');
       return workspace;
     },
@@ -620,8 +688,13 @@ async function resolveLoopSourceSelection(
     const value = await resolveWorkflowValueReference(reference, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext));
     return { kind: 'definition', reference: { kind: 'literal', value } };
   }
-  const record = await createWorkflowProducerBinding({ runId: context.runId, frame, store: context.deps.store }).resolve(reference.producer);
+  const record = await createWorkflowProducerBinding({ runId: context.runId, frame,
+    store: frame.resultContext.seed?.results ?? context.deps.store }).resolve(reference.producer);
   if (!record) throw new WorkflowInputResolutionError('missing_reference');
+  if (frame.resultContext.seed?.isSeeded(record.recordId)) {
+    const value = await resolveWorkflowValueReference(reference, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext));
+    return { kind: 'definition', reference: { kind: 'literal', value } };
+  }
   return { kind: 'result', recordId: record.recordId, path: reference.path };
 }
 
@@ -634,7 +707,8 @@ async function resolveSelectedLoopSource(
   if (selection.kind === 'definition') {
     return await resolveWorkflowValueReference(selection.reference, runtime);
   }
-  return await readInvocationResultPath(await context.deps.store.readByLogicalInvocation(selection.recordId), selection.path, context.deps.store, frame, context.deps.sessionContext);
+  const store = frame.resultContext.seed?.results ?? context.deps.store;
+  return await readInvocationResultPath(await store.readByLogicalInvocation(selection.recordId), selection.path, store, frame, context.deps.sessionContext);
 }
 
 class OptionalSemaphore {
@@ -702,25 +776,20 @@ class KeyedAdmissionGate {
 
 function withAbortSignal(context: ExecutionContext, signal: AbortSignal): ExecutionContext {
   if (!context.signal) return { ...context, signal };
-  const combined = new AbortController();
-  const relay = (source: AbortSignal) => {
-    if (!combined.signal.aborted) combined.abort(source.reason);
-  };
-  if (context.signal.aborted) relay(context.signal);
-  else context.signal.addEventListener('abort', () => relay(context.signal!), { once: true });
-  if (signal.aborted) relay(signal);
-  else signal.addEventListener('abort', () => relay(signal), { once: true });
-  return { ...context, signal: combined.signal };
+  return { ...context, signal: AbortSignal.any([context.signal, signal]) };
 }
 
-function hasFailedSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): boolean {
+function hasDefinitiveFailedSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): boolean {
   if (execution?.kind !== 'action' || execution.actionId !== 'session.spawn_new'
     || execution.awaitedOperations?.length !== 1 || !isWorkflowJsonObject(execution.output)) return false;
-  return readRetainedWorkflowSessionStartupFailure(execution.output.operation,
-    execution.awaitedOperations[0]!, execution.actionRequestId) !== undefined;
+  const failed = readRetainedWorkflowSessionStartupFailure(execution.output.operation,
+    execution.awaitedOperations[0]!, execution.actionRequestId);
+  // A typed Home read refusal settles this attempt, not the Workflow. Keep
+  // ordinary user-initiated recovery available without retrying native work.
+  return failed !== undefined && readWorkflowSessionStartupError(failed).code !== 'project_requester_home_unavailable';
 }
 
-function persistedFailure(record: WorkflowCoordinatorInvocation): WorkflowLeafFailure | undefined {
+function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause?: AutomationRunCause): WorkflowLeafFailure | undefined {
   const code = record.reason ?? record.lifecycle;
   switch (record.lifecycle) {
     case 'cancelled':
@@ -730,16 +799,36 @@ function persistedFailure(record: WorkflowCoordinatorInvocation): WorkflowLeafFa
       return new WorkflowLeafFailure('cancelled', code);
     case 'cancel_requested':
       return new WorkflowLeafFailure('interrupted', code);
-    case 'outcome_uncertain':
-      return new WorkflowLeafFailure(record.execution ? 'interrupted' : 'outcome_uncertain', code);
+    case 'outcome_uncertain': {
+      // Exact native operation correspondence remains observable. Scalar lost
+      // acknowledgements and partially unknown Run launches do not prove it.
+      const recoverable = record.blockKind === 'action'
+        ? record.execution?.kind === 'action' && Boolean(record.execution.awaitedOperations?.length)
+        : record.execution !== undefined;
+      return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
+    }
     case 'failed':
+      // Before-Action checks settle one admitted observation. Ordinary Workflows
+      // retain the failed invocation for a person's explicit recovery instead.
+      if (automationCause?.kind === 'trigger' && automationCause.triggerKind === 'action'
+        && automationCause.evidence.phase === 'before') {
+        return new WorkflowLeafFailure('failed', code, true);
+      }
+      if (code === 'referenced_step_did_not_run') return new WorkflowLeafFailure('failed', code, true);
       if (code === 'invalid_reference_scope' || code === 'missing_reference') {
         return new WorkflowLeafFailure('failed', code);
+      }
+      if (record.execution?.kind === 'action' && record.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) {
+        // The Review round is settled. A parent waiting on the child needs its terminal refusal.
+        return new WorkflowLeafFailure('failed', code, true);
+      }
+      if (code === WORKFLOW_STEP_PREPARATION_FAILED) {
+        return new WorkflowLeafFailure('failed', code, true);
       }
       // A persisted definitive leaf failure remains collectable after process
       // reconstruction. The authored parent policy decides whether that fact
       // is collected or fail-stops; the leaf row does not encode that policy.
-      return new WorkflowLeafFailure(record.blockKind === 'step' && hasFailedSessionStartup(record.execution)
+      return new WorkflowLeafFailure(record.blockKind === 'step' && hasDefinitiveFailedSessionStartup(record.execution)
         ? 'failed' : 'interrupted', code, true);
     default:
       return undefined;
@@ -749,41 +838,23 @@ function persistedFailure(record: WorkflowCoordinatorInvocation): WorkflowLeafFa
 function createWorkflowFinalResult(
   step: WorkflowStep | undefined,
   value: WorkflowJsonValue,
-  producerInvocationRecordId: string,
+  producer: Pick<WorkflowCoordinatorInvocation, 'runId' | 'recordId'>,
+  runId: string,
 ): WorkflowFinalResultV1 {
-  // Container and branch outputs are structural JSON values. Only a leaf Step
-  // carries an authored scalar result contract.
-  if (!step) {
-    return {
-      kind: 'happier.workflow-final-result.v1',
-      result: { kind: 'json', value },
-      producerInvocation: { recordId: producerInvocationRecordId },
-    };
+  const kind = step?.result.kind ?? 'json';
+  let result: WorkflowFinalResultV1['result'];
+  if (kind === 'json') {
+    result = { kind, value };
+  } else {
+    if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
+    result = { kind, value };
   }
-  switch (step.result.kind) {
-    case 'text':
-    case 'decision':
-      if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return {
-        kind: 'happier.workflow-final-result.v1',
-        result: { kind: step.result.kind, value },
-        producerInvocation: { recordId: producerInvocationRecordId },
-      };
-    case 'json':
-      return {
-        kind: 'happier.workflow-final-result.v1',
-        result: { kind: 'json', value },
-        producerInvocation: { recordId: producerInvocationRecordId },
-      };
-  }
-}
-
-async function assertAcceptedAuthorizationCurrent(context: ExecutionContext): Promise<void> {
-  const isCurrent = await context.deps.isAcceptedAuthorizationCurrent({
-    authorization: context.authorization,
-    ...(context.signal ? { signal: context.signal } : {}),
-  });
-  if (!isCurrent) throw new WorkflowLeafFailure('interrupted', 'workflow_authorization_not_current');
+  return {
+    kind: 'happier.workflow-final-result.v1',
+    result,
+    producerInvocation: { recordId: producer.recordId },
+    ...(producer.runId === runId ? {} : { producerRunId: producer.runId }),
+  };
 }
 
 function holdReadiness(row: WorkflowCoordinatorInvocation) {
@@ -797,7 +868,7 @@ class WorkflowReviewHolds {
   confirm?: () => ReturnType<WorkflowCoordinatorStore['confirmReviewHolds']>;
   parkRevision?: number;
   private inFlight = 0;
-  private scheduled?: NodeJS.Immediate;
+  private scheduled?: ReturnType<typeof setImmediate>;
   private refreshing?: Promise<void>;
   private closed = false;
   constructor(readonly runId: string, private readonly onActivityChanged: () => void) {}
@@ -886,22 +957,18 @@ type WorkflowCoordinatorDependencies = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   store: WorkflowCoordinatorStore;
   /** Origin-owned context readers. Their content is retained in the existing invocation input. */
-  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'resolveDiscussionContext'>;
+  sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>;
   executeStep: WorkflowStepExecutor;
   prepareStep?: WorkflowStepPreparer;
   action?: WorkflowActionExecutor;
   resolveWorkspace: WorkflowWorkspaceResolver;
-  /** Revalidates the accepted Account/authority binding before a new leaf effect. */
-  isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   /** Parks fresh effects without preventing observation of accepted native work. */
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
-  /** The production worker supplies the full live controller/current-authority gate for Generate. */
-  checkReviewGenerationAuthority?: (params: Readonly<{ signal?: AbortSignal }>) => Promise<string | undefined>;
   allocateInvocationRecordId?: () => string;
   rootInvocationRecordId?: string;
   onReviewEntered?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation }>) => Promise<void>;
   /** Publish committed leaf outcomes, including terminal failures; replay repairs the same publication. */
-  onInvocationSettled?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation }>) => Promise<void>;
+  onInvocationSettled?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation; signal?: AbortSignal }>) => Promise<void>;
   resolveDiscussionReplyParent?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation }>) =>
     Promise<NonNullable<WorkflowProgressEnvelopeV1['discussionReplyTo']>>;
 }>;
@@ -911,9 +978,12 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   refreshReviewHolds: () => Promise<void>;
   run: (params: Readonly<{
     runId: string;
+    source?: WorkflowAcceptedSnapshotV1['source'];
     definition: WorkflowDefinitionV1;
     authoredDefinition: WorkflowDefinitionV1;
     inputs: Readonly<Record<string, WorkflowJsonValue>>;
+    triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
+    executionSeed?: WorkflowRunExecutionSeedV1;
     executionTarget: WorkflowRunExecutionTargetV1;
     materializedLeaves: readonly WorkflowMaterializedLeafV1[];
     frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -922,6 +992,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     originSessionId?: string;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
+    hasApprovedOperation?: boolean;
+    cancelCleanup?: true;
     signal?: AbortSignal;
   }>) => Promise<WorkflowCoordinatorResult>;
 }> {
@@ -940,15 +1012,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, signal }) => {
-      const root: Frame = {
-        scopeRunId: runId,
-        conversationOwnerKey: deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 }),
-        resultContext: { definition, frozenChildren },
-        blocks: definition.blocks,
-        scope: [],
-        collectedFailures: false,
-      };
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, signal }) => {
+      const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
       publishActivity();
@@ -962,59 +1027,84 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       });
       holds.confirm = () => trackedStore.confirmReviewHolds({ runId, recordIds: [...holds.waiters.keys()] });
       try {
+        const seed = executionSeed ? prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
+          frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
+        const root: Frame = {
+          scopeRunId: runId,
+          conversationOwnerKey: rootOwnerKey,
+          resultContext: { definition, frozenChildren, triggerEventValues, seed },
+          blocks: workflowDefinitionInvocationBlocksV1(definition),
+          scope: [],
+          collectedFailures: false,
+        };
         const context = withAbortSignal({
-          runId, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren,
-          workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause, rootOwnerKey: root.conversationOwnerKey,
+          runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren,
+          seed,
+          workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause,
+          ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
+          rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
             ...(deps.sessionContext ? { sessionContext: {
               ...(deps.sessionContext.resolveSessionContext ? { resolveSessionContext: (recentTurns: number) =>
                 holds.track(() => deps.sessionContext!.resolveSessionContext!(recentTurns)) } : {}),
               ...(deps.sessionContext.resolveSessionContextField ? { resolveSessionContextField: (field: 'usage.tokensUsed' | 'goal.tokenBudget') =>
                 holds.track(() => deps.sessionContext!.resolveSessionContextField!(field)) } : {}),
+              ...(deps.sessionContext.createSessionContextFieldResolver ? { createSessionContextFieldResolver: () => {
+                const resolve = deps.sessionContext!.createSessionContextFieldResolver!();
+                return (field: 'usage.tokensUsed' | 'goal.tokenBudget') => holds.track(() => resolve(field));
+              } } : {}),
               ...(deps.sessionContext.resolveDiscussionContext ? { resolveDiscussionContext: (scope: 'addressing_message' | 'so_far') =>
                 holds.track(() => deps.sessionContext!.resolveDiscussionContext!(scope)) } : {}),
             } } : {}),
             executeStep: (input) => holds.track(() => deps.executeStep(input)),
             ...(deps.prepareStep ? { prepareStep: (input: Parameters<WorkflowStepPreparer>[0]) => holds.track(() => deps.prepareStep!(input)) } : {}),
             resolveWorkspace: (input) => holds.track(() => deps.resolveWorkspace(input)),
-            isAcceptedAuthorizationCurrent: (input) => holds.track(() => deps.isAcceptedAuthorizationCurrent(input)),
-            ...(deps.checkReviewGenerationAuthority ? { checkReviewGenerationAuthority: (input: Readonly<{ signal?: AbortSignal }>) =>
-              holds.track(() => deps.checkReviewGenerationAuthority!(input)) } : {}),
+            ...(deps.onInvocationSettled ? { onInvocationSettled: (input: Parameters<NonNullable<typeof deps.onInvocationSettled>>[0]) =>
+              holds.track(() => deps.onInvocationSettled!(input)) } : {}),
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
           admissionGate: new KeyedAdmissionGate(), signal, holds,
         } satisfies ExecutionContext, holds.controller.signal);
+        if (cancelCleanup) {
+          const reason = await unwindCancelledWorkflow(root, context);
+          return { state: 'cancelled', ...(reason === undefined ? {} : { reason }) };
+        }
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
         if (deps.onInvocationSettled) {
           const terminal = await trackedStore.listByLifecycle({ runId, lifecycles: ['failed', 'cancelled'] });
           for (const invocation of terminal) {
             if (invocation.blockKind === 'step' || invocation.blockKind === 'action') {
-              await deps.onInvocationSettled({ runId, invocation });
+              await deps.onInvocationSettled({ runId, invocation, ...(signal ? { signal } : {}) });
             }
           }
         }
         await reserveOwnedNativeInputs(context);
         const frontier = await context.deps.store.readFrontier();
-        for (let index = frontier.nextBlockOrdinal; index < definition.blocks.length; index += 1) {
-          await executeSequenceBlock(definition.blocks, index, [], root, context);
-          await context.deps.store.commitFrontier({ nextBlockOrdinal: index + 1 });
-        }
+        await executeWorkflowBody(root, context, async () => {
+          for (let index = frontier.nextBlockOrdinal; index < definition.blocks.length; index += 1) {
+            await executeSequenceBlock(definition.blocks, index, [], root, context);
+            await context.deps.store.commitFrontier({ nextBlockOrdinal: index + 1 });
+          }
+          assertWorkflowAbortSignal(context);
+        });
         // A reclaimed pause drains already-owned input, then hands off paused
         // even when that input was the last leaf in the definition.
-        await assertAdmissionOpen(context);
-        const finalOutput = definition.finalOutput
-          ? await resolveWorkflowValueReference(definition.finalOutput, createResolutionRuntime(inputs, root, deps.store, deps.sessionContext))
+        assertWorkflowAbortSignal(context);
+        if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
+        const finalOutputRef = seed?.kind === 'test_step' ? undefined : definition.finalOutput;
+        const finalOutput = finalOutputRef
+          ? await resolveWorkflowValueReference(finalOutputRef, createResolutionRuntime(inputs, root, deps.store, deps.sessionContext))
           : undefined;
-        const selectedStep = definition.finalOutput
-          ? findWorkflowStepById(definition.blocks, definition.finalOutput.producer.blockId)
+        const selectedStep = finalOutputRef
+          ? findWorkflowStepById(definition.blocks, finalOutputRef.producer.blockId)
           : undefined;
-        const finalOutputInvocationRecordId = definition.finalOutput
-          ? (await createWorkflowProducerBinding({ runId, frame: root, store: deps.store }).resolve(definition.finalOutput.producer))?.recordId
+        const finalProducer = finalOutputRef
+          ? await createWorkflowProducerBinding({ runId, frame: root, store: seed?.results ?? deps.store }).resolve(finalOutputRef.producer)
           : undefined;
-        const finalResult = finalOutput === undefined || !finalOutputInvocationRecordId
+        const finalResult = finalOutput === undefined || !finalProducer
           ? undefined
-          : createWorkflowFinalResult(selectedStep, finalOutput, finalOutputInvocationRecordId);
+          : createWorkflowFinalResult(selectedStep, finalOutput, finalProducer, runId);
         return {
           state: 'succeeded',
           ...(root.collectedFailures || await hasCurrentWorkflowFailure(context) ? { completedWithFailures: true } : {}),
@@ -1026,8 +1116,22 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(error.code ? { reason: error.code } : {}),
           ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
         if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code };
-        if (error instanceof WorkflowInputResolutionError) return { state: 'failed', reason: error.code };
+        if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };
+        if (error instanceof WorkflowInputResolutionError || error instanceof WorkflowExecutionSeedError) return { state: 'failed', reason: error.code };
         if (error instanceof WorkflowStepSelectionErrorV1) return { state: 'failed', reason: error.code };
+        if (!signal?.aborted) {
+          const failure = parseActionExecuteFailure(error);
+          if (failure) {
+            // Unavailable input reads retain their admitted intent for Resume.
+            // If recording attention also fails, lease reclaim still owns recovery.
+            const owner = await trackedStore.readByLogicalInvocation(rootOwnerKey);
+            if (!owner) throw error;
+            await trackedStore.commitFact({ key: owner.key, lifecycle: 'needs_attention',
+              reason: failure.errorCode, reasonMessage: failure.error,
+              failureCause: projectActionFailureCauseV1(error) });
+            return { state: 'interrupted', reason: failure.errorCode };
+          }
+        }
         throw error;
       } finally {
         holds.close();
@@ -1039,6 +1143,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
 
 type ExecutionContext = Readonly<{
   runId: string;
+  seed?: ReturnType<typeof prepareWorkflowExecutionSeed>;
+  source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
@@ -1053,6 +1159,7 @@ type ExecutionContext = Readonly<{
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
+  hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   admissionGate: KeyedAdmissionGate;
   holds: WorkflowReviewHolds;
@@ -1063,19 +1170,13 @@ type ExecutionContext = Readonly<{
 
 /**
  * Synchronous in-process abort classification shared by every admission
- * boundary. This performs no store I/O: fail-stop, heartbeat-cancel and
- * authorization-revocation aborts stay responsive even where the expensive
- * persisted control read below is coalesced away.
+ * boundary. This performs no store I/O: fail-stop and pushed Stop stay
+ * responsive without a full persisted control pre-read.
  */
 export function assertWorkflowAdmissionSignal(signal: AbortSignal | undefined): void {
   switch (classifyWorkflowAbort(signal)) {
     case 'waiting_for_review':
       throw new WorkflowControlBoundary('waiting_for_review');
-    case 'authorization_revoked':
-      throw new WorkflowLeafFailure(
-        'interrupted',
-        WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON,
-      );
     case 'interrupted':
       throw new WorkflowRuntimeInterruption();
     case 'cancelled':
@@ -1090,7 +1191,7 @@ function assertWorkflowAbortSignal(context: ExecutionContext): void {
   assertWorkflowAdmissionSignal(context.signal);
 }
 
-async function assertAdmissionOpen(context: ExecutionContext): Promise<void> {
+async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<void> {
   assertWorkflowAbortSignal(context);
   const control = await context.deps.store.readControl(context.runId);
   if (control === 'pause_requested') throw new WorkflowControlBoundary('paused');
@@ -1099,6 +1200,7 @@ async function assertAdmissionOpen(context: ExecutionContext): Promise<void> {
 
 /** The final outcome selects current failures, not every completed result. */
 async function hasCurrentWorkflowFailure(context: ExecutionContext): Promise<boolean> {
+  if (await context.deps.store.hasRecordedFailure?.() === false) return false;
   const failed = await context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['failed'] });
   for (const failure of failed) {
     let row: WorkflowCoordinatorInvocation | undefined = failure;
@@ -1144,14 +1246,57 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
     .map(({ pipeline }) => pipeline);
 }
 
-/** Both collection strategies advance admission, never a completion watermark. */
+/** Both collection strategies advance admission, never a completion watermark.
+ * Coalesces concurrent same-wave and in-flight-arriving advances to the highest
+ * actually admitted frontier, updating committed state only after CAS succeeds. */
 function createMemberFrontier(initial: number, commit: (next: number) => Promise<void>) {
-  let current = initial;
-  let tail = Promise.resolve();
-  return (next: number) => {
-    const advance = tail.then(async () => { if (next > current) { await commit(next); current = next; } });
-    tail = advance.catch(() => undefined);
-    return advance;
+  let committed = initial;
+  let flushScheduled = false;
+  let inFlight = false;
+  let waiters: Array<{ target: number; resolve: () => void; reject: (error: unknown) => void }> = [];
+
+  const flush = async (): Promise<void> => {
+    flushScheduled = false;
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      while (waiters.length > 0) {
+        const batch = waiters;
+        waiters = [];
+        let highest = committed;
+        for (const waiter of batch) {
+          if (waiter.target > highest) highest = waiter.target;
+        }
+        if (highest <= committed) {
+          for (const waiter of batch) waiter.resolve();
+          continue;
+        }
+        try {
+          await commit(highest);
+          committed = highest;
+          for (const waiter of batch) waiter.resolve();
+        } catch (error) {
+          for (const waiter of batch) waiter.reject(error);
+        }
+      }
+    } finally {
+      inFlight = false;
+      if (waiters.length > 0 && !flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(() => { void flush(); });
+      }
+    }
+  };
+
+  return (next: number): Promise<void> => {
+    if (next <= committed) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      waiters.push({ target: next, resolve, reject });
+      if (!inFlight && !flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(() => { void flush(); });
+      }
+    });
   };
 }
 
@@ -1163,6 +1308,7 @@ async function persistWaitingForCapacity(params: Readonly<{
   parentKey: string;
   memberOrdinal: string;
 }>): Promise<void> {
+  if (params.context.seed && !params.context.seed.shouldExecute({ blockId: params.owner.id, scope: params.scope })) return;
   const current = await params.context.deps.store.readCurrent({
     runId: params.context.runId,
     blockId: params.owner.id,
@@ -1172,10 +1318,8 @@ async function persistWaitingForCapacity(params: Readonly<{
   });
   if (current) return;
   assertWorkflowAbortSignal(params.context);
-  // Capacity visibility is not an executable input. Pause/Cancel can forbid
-  // this new marker without fencing observation of the pipeline occupying the
-  // slot; that pipeline and the normal admission owner settle the control.
-  if (await params.context.deps.store.readControl(params.context.runId) !== 'running') return;
+  // The server's ordinary allocation CAS fences a new visibility marker too;
+  // no full Run snapshot pre-read is needed before that transaction.
   const key = workflowInvocationKey({
     runId: params.context.runId,
     blockId: params.owner.id,
@@ -1237,6 +1381,10 @@ async function executeBodyFrame(params: Readonly<{
   onFrameStarted?: (frameKey: string) => Promise<void>;
   afterBlocks?: (frameKey: string) => Promise<void>;
 }>): Promise<void> {
+  if (params.context.seed && !params.context.seed.shouldExecute({ blockId: params.owner.id, scope: params.scope })) {
+    await params.onFrameStarted?.(workflowInvocationKey({ runId: params.context.runId, blockId: params.owner.id, scope: params.scope, attempt: 0 }));
+    return;
+  }
   const initialKey = workflowInvocationKey({
     runId: params.context.runId,
     blockId: params.owner.id,
@@ -1256,7 +1404,7 @@ async function executeBodyFrame(params: Readonly<{
     ? [...params.blocks, params.owner.repetition.evaluator] : params.blocks;
   params.frame.scope = params.scope;
   if (existing) {
-    const failure = persistedFailure(existing);
+    const failure = persistedFailure(existing, params.context.automationCause);
     if (failure) throw failure;
   }
   if (existing?.lifecycle === 'completed' && existing.containerResult !== undefined) return;
@@ -1264,7 +1412,6 @@ async function executeBodyFrame(params: Readonly<{
   // New frames and pending frames still pass the admission check below.
   assertWorkflowAbortSignal(params.context);
   if (!existing) {
-    await assertAdmissionOpen(params.context);
     try {
       await params.context.deps.store.ensureIntent({
         key,
@@ -1285,11 +1432,11 @@ async function executeBodyFrame(params: Readonly<{
       // A parent CAS can lose to an external pause/cancel after the
       // container-level admission check. Re-read only the canonical control
       // owner; do not retry a new row or reinterpret unrelated failures.
-      await assertAdmissionOpen(params.context);
+      await reconcileAdmissionRefusal(params.context);
       throw error;
     }
   } else if (existing.lifecycle === 'pending' || existing.lifecycle === 'waiting_for_capacity') {
-    await assertAdmissionOpen(params.context);
+    assertWorkflowAbortSignal(params.context);
     await params.context.deps.store.commitFact({ key, lifecycle: 'running' });
   }
   if (workflowBodyOwnsConversation(params.owner)) {
@@ -1298,19 +1445,25 @@ async function executeBodyFrame(params: Readonly<{
     params.frame.conversationOwnerKey = body.recordId;
   }
   await params.onFrameStarted?.(key);
+  let finalContainer: WorkflowContainerProgressV1 | undefined;
   try {
     const nextBlockOrdinal = existing?.container?.kind === 'body' ? Number(existing.container.nextBlockOrdinal) : 0;
     for (let index = nextBlockOrdinal; index < params.blocks.length; index += 1) {
       await executeSequenceBlock(params.blocks, index, params.scope, params.frame, params.context, key);
-      await params.context.deps.store.commitFact({
-        key,
-        lifecycle: 'running',
-        container: { kind: 'body', nextBlockOrdinal: String(index + 1) },
-      });
+      const container: WorkflowContainerProgressV1 = { kind: 'body', nextBlockOrdinal: String(index + 1) };
+      if (!params.afterBlocks && index + 1 === params.blocks.length) {
+        finalContainer = container;
+      } else {
+        await params.context.deps.store.commitFact({
+          key,
+          lifecycle: 'running',
+          container,
+        });
+      }
     }
     await params.afterBlocks?.(key);
   } catch (error) {
-    if (error instanceof WorkflowLeafFailure || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
+    if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInputResolutionError || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
       && classifyWorkflowAbort(params.context.signal) !== 'fail_stop')) {
       const failStopClosure = classifyWorkflowAbort(params.context.signal) === 'fail_stop';
       const cancellation = classifyWorkflowAbort(params.context.signal) === 'cancelled';
@@ -1322,12 +1475,12 @@ async function executeBodyFrame(params: Readonly<{
         key,
         lifecycle,
         ...(failStopClosure ? { reason: failStopCausalReason(params.context.signal) }
-          : error instanceof WorkflowLeafFailure ? { reason: error.code } : {}),
+          : error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure ? { reason: error.code } : {}),
       });
     }
     throw error;
   }
-  await params.context.deps.store.commitContainerResult({ key });
+  await params.context.deps.store.commitContainerResult({ key, ...(finalContainer ? { container: finalContainer } : {}) });
 }
 
 async function ensureAndCommitContainer(
@@ -1336,7 +1489,7 @@ async function ensureAndCommitContainer(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  body: (key: string) => Promise<void>,
+  body: (key: string) => Promise<WorkflowContainerProgressV1 | void>,
   initialContainer?: WorkflowContainerProgressV1,
 ): Promise<void> {
   const initialKey = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
@@ -1344,7 +1497,7 @@ async function ensureAndCommitContainer(
   const key = existing?.key ?? initialKey;
   if (existing?.lifecycle === 'completed' && existing.containerResult !== undefined) return;
   if (existing) {
-    const failure = persistedFailure(existing);
+    const failure = persistedFailure(existing, context.automationCause);
     if (failure) throw failure;
     if (existing.lifecycle === 'superseded') {
       throw new WorkflowLeafFailure('interrupted', existing.reason ?? 'retry_not_current');
@@ -1353,7 +1506,7 @@ async function ensureAndCommitContainer(
   // An existing structural frame can contain owned input which an expired
   // pause claim must reconcile. Controls fence only allocation/new admission.
   if (!existing || existing.lifecycle === 'pending' || existing.lifecycle === 'waiting_for_capacity') {
-    await assertAdmissionOpen(context);
+    assertWorkflowAbortSignal(context);
   }
   if (!existing) {
     await context.deps.store.ensureIntent({
@@ -1366,10 +1519,15 @@ async function ensureAndCommitContainer(
     await context.deps.store.commitFact({ key, lifecycle: 'running', container: initialContainer });
   }
   try {
-    await body(key);
-    await context.deps.store.commitContainerResult({ key });
+    const finalContainer = await body(key);
+    const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
+    await context.deps.store.commitContainerResult({
+      key,
+      ...(finalContainer ? { container: finalContainer } : {}),
+      ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+    });
   } catch (error) {
-    if (error instanceof WorkflowLeafFailure || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
+    if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
       && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
       const failStopClosure = classifyWorkflowAbort(context.signal) === 'fail_stop';
       const cancellation = classifyWorkflowAbort(context.signal) === 'cancelled';
@@ -1385,7 +1543,7 @@ async function ensureAndCommitContainer(
         key,
         lifecycle,
         ...(failStopClosure ? { reason: failStopCausalReason(context.signal) }
-          : error instanceof WorkflowLeafFailure ? { reason: error.code } : {}),
+          : error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure ? { reason: error.code } : {}),
       });
     }
     throw error;
@@ -1400,11 +1558,246 @@ async function skipWorkflowBlock(
   memberOrdinal: string,
   reason: string,
 ): Promise<void> {
-  await assertAdmissionOpen(context);
+  assertWorkflowAbortSignal(context);
   const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-  await context.deps.store.ensureIntent({ key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId,
-    blockId: block.id, blockKind: block.kind, memberOrdinal, ...(parentKey ? { parentKey } : {}), path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending' });
-  await context.deps.store.commitFact({ key, lifecycle: 'skipped', reason });
+  const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
+  const admitted = await context.deps.store.ensureIntent({
+    key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId,
+    blockId: block.id, blockKind: block.kind, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+    path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'skipped', reason,
+    ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+  });
+  if (admitted.lifecycle !== 'skipped') {
+    await context.deps.store.commitFact({
+      key, lifecycle: 'skipped', reason,
+      ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+    });
+  }
+}
+
+function needsWorkflowConditionEvaluation(current: WorkflowCoordinatorInvocation | undefined): boolean {
+  // A storage interruption can retain a skip's pending intent before its
+  // skipped fact. That slot has admitted no execution or container work yet.
+  return !current || (current.lifecycle === 'pending' && !current.execution && !current.container);
+}
+
+function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined {
+  if (error instanceof WorkflowLeafFailure && (error.state === 'failed' || error.collectable)) {
+    return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason);
+  }
+  if (error instanceof WorkflowInputResolutionError
+    || (error instanceof WorkflowInvocationSettlementFailure && error.terminal)) {
+    return new WorkflowLeafFailure('failed', error.code, true);
+  }
+  return undefined;
+}
+
+async function executeWorkflowHandlers(params: Readonly<{
+  body: () => Promise<void>;
+  context: ExecutionContext;
+  onFailure?: () => Promise<void>;
+  always?: () => Promise<void>;
+  recover?: boolean;
+}>): Promise<boolean> {
+  let failure: WorkflowLeafFailure | undefined;
+  try {
+    await params.body();
+  } catch (error) {
+    failure = workflowHandlerFailure(error);
+    if (!failure || (!params.onFailure && !params.always)) throw error;
+  }
+  let recovered = false;
+  const settleHandler = async (handler: () => Promise<void>) => {
+    assertWorkflowAbortSignal(params.context);
+    try {
+      await handler();
+      return true;
+    } catch (error) {
+      const handlerFailure = workflowHandlerFailure(error);
+      if (!handlerFailure) throw error;
+      if (params.recover || !failure) failure = handlerFailure;
+      return false;
+    }
+  };
+  if (params.onFailure && failure) {
+    recovered = await settleHandler(params.onFailure) && params.recover === true;
+    if (recovered) failure = undefined;
+  }
+  if (params.always) await settleHandler(params.always);
+  if (failure) throw failure;
+  return recovered;
+}
+
+async function executeWorkflowHandlerBlocks(
+  blocks: readonly WorkflowBlock[], start: number, end: number, frame: Frame, context: ExecutionContext, parentKey?: string,
+): Promise<void> {
+  const handlerFrame: Frame = { ...frame, readsPriorOutcomes: true };
+  for (let index = start; index < end; index++) {
+    await executeSequenceBlock(blocks, index, frame.scope, handlerFrame, context, parentKey);
+  }
+  if (handlerFrame.collectedFailures) frame.collectedFailures = true;
+}
+
+async function executeWorkflowBody(frame: Frame, context: ExecutionContext, body: () => Promise<void>) {
+  const { definition } = context;
+  const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
+  await executeWorkflowHandlers({
+    body, context,
+    ...(definition.onRunFailure?.length ? { onFailure: () =>
+      executeWorkflowHandlerBlocks(frame.blocks, definition.blocks.length, failureEnd, frame, context, frame.structuralKey) } : {}),
+    ...(definition.alwaysAtEnd?.length ? { always: () =>
+      executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, context, frame.structuralKey) } : {}),
+  });
+}
+
+/**
+ * Follow the admitted structure and enter only authored cleanup. The same
+ * handler executor supplies the occurrence identities and rejoins leaf facts.
+ */
+async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext): Promise<string | undefined> {
+  let originalFailure: string | undefined;
+  let cleanupFailure: string | undefined;
+  const runCleanup = async (execute: () => Promise<void>) => {
+    try {
+      await execute();
+    } catch (error) {
+      const failure = workflowHandlerFailure(error);
+      if (!failure) throw error;
+      cleanupFailure ??= failure.code;
+    }
+  };
+
+  const visit = async (blocks: readonly WorkflowBlock[], start: number, end: number, frame: Frame, context: ExecutionContext) => {
+    for (let index = start; index < end; index++) {
+      const block = blocks[index]!;
+      const row = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id,
+        scope: frame.scope, parentKey: frame.structuralKey, memberOrdinal: String(index) });
+      if (!row || row.lifecycle === 'skipped' || row.lifecycle === 'completed') continue;
+      if (row.lifecycle === 'failed') originalFailure ??= row.reason ?? 'failed';
+
+      const nested = { ...childFrame(frame), structuralKey: row.key };
+      if (block.kind === 'group') {
+        nested.blocks = workflowGroupInvocationBlocksV1(block);
+        await visit(nested.blocks, 0, block.body.length, nested, context);
+        await runCleanup(() => executeWorkflowHandlerBlocks(nested.blocks, block.body.length, nested.blocks.length, nested, context, row.key));
+      } else if (block.kind === 'if' && row.container?.kind === 'if') {
+        nested.blocks = row.container.selected === 'then' ? block.then : block.otherwise;
+        await visit(nested.blocks, 0, nested.blocks.length, nested, context);
+      } else if (block.kind === 'parallel' || block.kind === 'loop') {
+        const members = await context.deps.store.listCurrentMembers(row.key);
+        const loop = row.container?.kind === 'loop' ? row.container : undefined;
+        const items = loop?.mode === 'items' && members.length > 0
+          ? await resolveSelectedLoopSource(loop.source, frame, context) : undefined;
+        for (const member of members) {
+          if (member.lifecycle === 'completed' || member.lifecycle === 'skipped') continue;
+          const body = await context.deps.store.readByLogicalInvocation(member.id);
+          if (!body?.frame || body.container?.kind !== 'body') continue;
+          const ordinal = Number(member.memberOrdinal);
+          const bodyFrame = childFrame(frame);
+          bodyFrame.scope = body.path.scope;
+          bodyFrame.structuralKey = body.key;
+          if (workflowBodyOwnsConversation(block)) bodyFrame.conversationOwnerKey = body.recordId;
+          if (block.kind === 'parallel') {
+            bodyFrame.blocks = blocksOf(block.branches[ordinal]!);
+          } else {
+            const repetition = block.repetition;
+            const count = loop?.mode === 'items' ? Number(loop.itemCount) : loop?.mode === 'count' ? Number(loop.count)
+              : Number(repetition.kind === 'evaluate' ? repetition.maxIterations : 0);
+            bodyFrame.iteration = { index: ordinal, position: ordinal + 1, count, stopReason: null };
+            if (Array.isArray(items)) bodyFrame.item = { ...bodyFrame.iteration, value: items[ordinal]! };
+            bodyFrame.loop = repetition.kind === 'items'
+              ? { blockId: block.id, kind: 'items', execution: repetition.execution, ownerKey: row.key, index: ordinal }
+              : { blockId: block.id, kind: repetition.kind, ownerKey: row.key, index: ordinal };
+            bodyFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
+          }
+          await visit(bodyFrame.blocks, 0, bodyFrame.blocks.length, bodyFrame, context);
+        }
+      } else if (block.kind === 'workflow' && row.container?.kind === 'body') {
+        const childRef = context.materializedLeaves.find(leaf => leaf.kind === 'workflow'
+          && leaf.sourceKey === context.sourceKey && leaf.blockId === block.id)?.childRef;
+        const authoredChild = childRef ? context.frozenChildren[childRef] : undefined;
+        const { frameInputs, frameProjectWorkspace } = row.container;
+        if (childRef && authoredChild && frameInputs && frameProjectWorkspace?.descriptor) {
+          const child = freezeWorkflowLoopLimitsV1(authoredChild, frameInputs);
+          if (!child) throw new WorkflowInputResolutionError('invalid_input');
+          const childFrame: Frame = { scopeRunId: context.runId, structuralKey: row.key, conversationOwnerKey: row.recordId,
+            resultContext: frame.resultContext, blocks: workflowDefinitionInvocationBlocksV1(child),
+            scope: [...frame.scope, { kind: 'workflow', blockId: block.id }], collectedFailures: false };
+          const childContext: ExecutionContext = { ...context, definition: child, authoredDefinition: authoredChild, inputs: frameInputs,
+            sourceKey: childRef, rootOwnerKey: row.recordId, projectWorkspace: { descriptor: frameProjectWorkspace.descriptor,
+              ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
+          await visitWorkflow(childFrame, childContext);
+        }
+      }
+      if ('onFailure' in block && block.onFailure?.steps?.length) {
+        const handlers = block.onFailure.steps;
+        await visit(handlers, 0, handlers.length, { ...nested, blocks: handlers, readsPriorOutcomes: true }, context);
+      }
+    }
+  };
+
+  async function visitWorkflow(frame: Frame, context: ExecutionContext) {
+    const { definition } = context;
+    const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
+    await visit(frame.blocks, 0, failureEnd, frame, context);
+    await runCleanup(() => executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, context, frame.structuralKey));
+  }
+
+  await visitWorkflow(frame, context);
+  return originalFailure ?? cleanupFailure;
+}
+
+async function executeLeafWithFailureHandler(
+  block: WorkflowStep | WorkflowActionLeafV1 | WorkflowWaitLeafV1 | WorkflowNestedLeafV1,
+  scope: WorkflowInvocationPath['scope'], frame: Frame, context: ExecutionContext,
+  parentKey: string | undefined, memberOrdinal: string, body: () => Promise<void>,
+): Promise<boolean> {
+  const handler = block.onFailure;
+  const settleInput = async () => {
+    try {
+      await body();
+    } catch (error) {
+      if (!(error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run')) throw error;
+      throw await recordUnrunWorkflowReference(block, scope, context, parentKey, memberOrdinal, error);
+    }
+  };
+  if (!handler) {
+    await settleInput();
+    return false;
+  }
+  const recovered = await executeWorkflowHandlers({
+    body: settleInput, context, recover: handler.then === 'continue',
+    onFailure: async () => {
+      if (!handler.steps?.length) return;
+      const failed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope,
+        memberOrdinal, ...(parentKey ? { parentKey } : {}) });
+      if (!failed) throw new WorkflowRuntimeInterruption();
+      const handlerFrame: Frame = { ...childFrame(frame), scope, blocks: handler.steps, structuralKey: failed.key };
+      await executeWorkflowHandlerBlocks(handler.steps, 0, handler.steps.length, handlerFrame, context, failed.key);
+    },
+  });
+  if (recovered) frame.collectedFailures = true;
+  return recovered;
+}
+
+async function recordUnrunWorkflowReference(
+  block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
+  parentKey: string | undefined, memberOrdinal: string, error: WorkflowInputResolutionError,
+): Promise<WorkflowLeafFailure> {
+  const coordinates = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
+  let row = await context.deps.store.readCurrent(coordinates);
+  if (!row) {
+    assertWorkflowAbortSignal(context);
+    row = await context.deps.store.ensureIntent({ ...coordinates,
+      key: workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 }),
+      recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
+      blockKind: block.kind, path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending' });
+  }
+  if (row.lifecycle !== 'failed') {
+    await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed',
+      reason: error.code, reasonMessage: 'Referenced step did not run.' });
+  }
+  return new WorkflowLeafFailure('failed', error.code, true);
 }
 
 /** One status predicate and failure progression for every ordered Workflow list. */
@@ -1417,16 +1810,22 @@ async function executeSequenceBlock(
   parentKey?: string,
 ): Promise<void> {
   const block = blocks[index]!;
+  const path = { blockId: block.id, scope };
+  if (context.seed && !context.seed.shouldExecute(path)) {
+    assertWorkflowAbortSignal(context);
+    return;
+  }
+  const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
   const current = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
-  if (!current) {
+  if (!isSelectedTest && needsWorkflowConditionEvaluation(current)) {
     const runWhen = block.runWhen ?? 'success';
     // Sequence advancement already proves success/skipped for an ordinary
     // successor: the catch below propagates failure unless the next block is
     // failure-only or always. Only a failure condition needs predecessor content;
     // reopening it for default/always would defeat the persisted frontier.
     if (runWhen === 'failure') {
-      const previous = index === 0 ? undefined : await context.deps.store.readCurrent({
+      const previous = index === 0 ? undefined : await (context.seed?.results ?? context.deps.store).readCurrent({
         ...coordinate, blockId: blocks[index - 1]!.id, memberOrdinal: String(index - 1),
       });
       if (previous?.lifecycle !== 'failed') {
@@ -1435,17 +1834,34 @@ async function executeSequenceBlock(
       }
     }
   }
+  const nextRunWhen = blocks[index + 1]?.runWhen;
   try {
-    await executeBlock(block, scope, frame, context, parentKey, String(index));
+    await executeBlock(block, scope, frame, context, parentKey, String(index), nextRunWhen === 'always');
   } catch (error) {
-    const nextRunWhen = blocks[index + 1]?.runWhen;
+    if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
+      throw await recordUnrunWorkflowReference(block, scope, context, parentKey, String(index), error);
+    }
     if (!(error instanceof WorkflowLeafFailure && error.collectable) || context.signal?.aborted
       || (nextRunWhen !== 'failure' && nextRunWhen !== 'always')) throw error;
     const failed = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
     if (failed?.lifecycle !== 'failed') throw error;
-    // Retain the failed fact and use the incumbent aggregate outcome; a handler
-    // never rewrites a failed step into success or invents a second status owner.
+    // A failure handler can recover; an always block only runs cleanup.
     frame.collectedFailures = true;
+    return;
+  }
+
+  if (block.runWhen !== 'always' || nextRunWhen === 'always') return;
+  // Inspect the current facts for this cleanup sequence, including when reclaim
+  // starts at its last block. Earlier failure handlers have their own sequence.
+  let firstCleanup = index;
+  while (firstCleanup > 0 && blocks[firstCleanup - 1]!.runWhen === 'always') firstCleanup--;
+  for (let prior = Math.max(0, firstCleanup - 1); prior < index; prior++) {
+    const failed = await context.deps.store.readCurrent({
+      ...coordinate, blockId: blocks[prior]!.id, memberOrdinal: String(prior),
+    });
+    if (failed?.lifecycle === 'failed') {
+      throw new WorkflowLeafFailure('failed', failed.reason ?? 'failed', true);
+    }
   }
 }
 
@@ -1454,16 +1870,53 @@ async function executeBlock(
   scope: WorkflowInvocationPath['scope'],
   frame: Frame,
   context: ExecutionContext,
-  parentKey?: string,
-  memberOrdinal = '0',
+  parentKey: string | undefined,
+  memberOrdinal: string,
+  alwaysCleanupFollows: boolean,
 ): Promise<void> {
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
   if (current?.lifecycle === 'skipped' || (current?.lifecycle === 'completed' && current.containerResult)) return;
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
-  if (!current && 'onlyWhen' in block && block.onlyWhen) {
-    const matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
-    if (block.kind === 'action' && block.actionId === 'notifications.notify_me') {
+  let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
+  const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
+  if (!isSelectedTest && needsWorkflowConditionEvaluation(current) && 'onlyWhen' in block && block.onlyWhen) {
+    let matched: boolean;
+    if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+      && block.onlyWhen.kind === 'anomaly') {
+      const condition = block.onlyWhen;
+      const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
+      const durable = context.automationCause?.kind === 'trigger';
+      const root = durable ? await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+        blockId: '$root', scope: [], attempt: 0 })) : undefined;
+      if (durable && !root) throw new WorkflowInputResolutionError('invalid_condition');
+      const fingerprint = createHash('sha256').update(createCanonicalJsonSigningInput(condition)).digest('hex');
+      const prior = root?.alertConditionStates?.[block.id] ?? null;
+      const sameCondition = prior?.conditionFingerprint === fingerprint ? prior : null;
+      const periodTo = observation.periodTo;
+      const alreadyObserved = periodTo !== undefined && sameCondition !== null
+        && sameCondition.lastObservedPeriodTo >= periodTo;
+      if (observation.evaluation.kind === 'normal' && durable && periodTo !== undefined && !alreadyObserved) {
+        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle, alertConditionStates: { [block.id]: {
+          conditionFingerprint: fingerprint, signal: 'recovered',
+          lastDeliveredAt: sameCondition?.lastDeliveredAt ?? null, lastObservedPeriodTo: periodTo,
+        } } });
+      }
+      matched = observation.evaluation.kind === 'anomaly' && !alreadyObserved
+        && (!durable || sameCondition?.signal !== 'active'
+          || sameCondition.lastDeliveredAt === null
+          || Date.now() - sameCondition.lastDeliveredAt >= condition.cooldownMs);
+      if (durable && observation.evaluation.kind === 'anomaly' && !matched && !alreadyObserved
+        && sameCondition && periodTo !== undefined) {
+        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle,
+          alertConditionStates: { [block.id]: { ...sameCondition, lastObservedPeriodTo: periodTo } } });
+      }
+      if (matched && durable && periodTo !== undefined) deliveredAlertState = {
+        conditionFingerprint: fingerprint, signal: 'active', lastDeliveredAt: null,
+        lastObservedPeriodTo: periodTo,
+      };
+    } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
+    if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
       const message = block.input.message;
       if (message?.kind === 'result' && message.path.length === 0) {
         const source = await createWorkflowProducerBinding({ runId: context.runId, frame, store: context.deps.store }).resolve(message.producer);
@@ -1483,16 +1936,37 @@ async function executeBlock(
       return;
     }
   }
-  if (block.kind === 'step' || block.kind === 'action') {
-    await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal);
+  if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow') {
+    await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async () => {
+      if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
+      else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
+      else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal);
+    });
+    if (block.kind === 'action' && deliveredAlertState && current?.lifecycle !== 'completed') {
+      const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
+        ...(parentKey ? { parentKey } : {}) });
+      const receipt = NotificationsNotifyMeResultV1Schema.safeParse(completed?.result);
+      if (completed?.lifecycle === 'completed' && receipt.success && receipt.data.deliveredChannels > 0) {
+        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+          blockId: '$root', scope: [], attempt: 0 }));
+        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+        await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now() } } });
+      }
+    }
     return;
   }
-  if (block.kind === 'wait') {
-    await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    return;
-  }
-  if (block.kind === 'workflow') {
-    await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
+  if (block.kind === 'group') {
+    await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
+      const groupFrame: Frame = { ...childFrame(frame), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
+      await executeWorkflowHandlers({ context, body: async () => {
+        for (let index = 0; index < block.body.length; index++) {
+          await executeSequenceBlock(block.body, index, scope, groupFrame, context, key);
+        }
+      }, ...(block.always?.length ? { always: () =>
+        executeWorkflowHandlerBlocks(groupFrame.blocks, block.body.length, groupFrame.blocks.length, groupFrame, context, key) } : {}) });
+      if (groupFrame.collectedFailures) frame.collectedFailures = true;
+    });
     return;
   }
   if (block.kind === 'if') {
@@ -1500,17 +1974,12 @@ async function executeBlock(
     const existing = await context.deps.store.readCurrent({
       runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}),
     });
-    const selected = existing?.container?.kind === 'if'
-      ? existing.container.selected
+    const captured = existing?.container ?? context.seed?.readEnclosing({ blockId: block.id, scope });
+    const selected = captured?.kind === 'if'
+      ? captured.selected
       : await evaluateWorkflowCondition(block.when, runtime) ? 'then' : 'otherwise';
     if (selected === 'otherwise' && block.otherwise.length === 0) {
-      const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-      await context.deps.store.ensureIntent({
-        key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: block.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
-        blockKind: block.kind,
-        path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending',
-      });
-      await context.deps.store.commitFact({ key, lifecycle: 'skipped', reason: 'condition_false' });
+      await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
       return;
     }
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
@@ -1522,10 +1991,12 @@ async function executeBlock(
       const nextBlockOrdinal = row?.container?.kind === 'if' ? Number(row.container.nextBlockOrdinal) : 0;
       for (let index = nextBlockOrdinal; index < selectedBlocks.length; index += 1) {
         await executeSequenceBlock(selectedBlocks, index, scope, branchFrame, context, key);
+        const container: WorkflowContainerProgressV1 = { kind: 'if', selected, nextBlockOrdinal: String(index + 1) };
+        if (index + 1 === selectedBlocks.length) return container;
         await context.deps.store.commitFact({
           key,
           lifecycle: 'running',
-          container: { kind: 'if', selected, nextBlockOrdinal: String(index + 1) },
+          container,
         });
       }
     }, { kind: 'if', selected, nextBlockOrdinal: '0' });
@@ -1587,9 +2058,16 @@ async function executeBlock(
         (settlement): settlement is PromiseRejectedResult => settlement.status === 'rejected',
       );
       if (rejectedBranch) {
-        throw failStop.signal.reason instanceof WorkflowFailStopClosure
+        const failure: unknown = failStop.signal.reason instanceof WorkflowFailStopClosure
           ? failStop.signal.reason.original
           : failStop.signal.reason ?? rejectedBranch.reason;
+        // A definitive branch failure can leave the enclosing sequence to run
+        // cleanup. Commit the failed group before its frontier advances.
+        if (alwaysCleanupFollows && block.failurePolicy === 'fail_stop'
+          && failure instanceof WorkflowLeafFailure && failure.collectable) {
+          throw new WorkflowLeafFailure('failed', failure.code, true);
+        }
+        throw failure;
       }
     }, { kind: 'parallel', nextBranchOrdinal: '0' });
     return;
@@ -1718,18 +2196,48 @@ async function executeWaitBlock(
     if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
   if (!row) {
-    await assertAdmissionOpen(context);
-    row = await context.deps.store.ensureIntent({ key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
-      recordId: context.deps.allocateInvocationRecordId(), runId: context.runId, blockId: leaf.id, blockKind: 'wait',
-      path: { blockId: leaf.id, scope }, attempt: 0, memberOrdinal, ...(parentKey ? { parentKey } : {}), acceptedAtMs: Date.now(), lifecycle: 'pending' });
+    assertWorkflowAbortSignal(context);
+    try {
+      row = await context.deps.store.ensureIntent({ key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
+        recordId: context.deps.allocateInvocationRecordId(), runId: context.runId, blockId: leaf.id, blockKind: 'wait',
+        path: { blockId: leaf.id, scope }, attempt: 0, memberOrdinal, ...(parentKey ? { parentKey } : {}), acceptedAtMs: Date.now(), lifecycle: 'pending' });
+    } catch (error) {
+      // S29 refuses new slots after Pause/Stop; surface that control state.
+      await reconcileAdmissionRefusal(context);
+      throw error;
+    }
   }
-  if (row.lifecycle === 'pending') row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
-    ...(leaf.result ? { resultContract: leaf.result } : {}) }, context);
+  if (row.lifecycle === 'pending') {
+    const input = leaf.input === undefined ? undefined : await materializeWorkflowStepInput({
+      document: leaf.document, references: leaf.input,
+      runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+    });
+    const wait = projectWorkflowWaitMetadataV1(leaf);
+    row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
+      input: { document: leaf.document, input: input ? [...input.values] : [], ...(input ? { renderedText: input.text } : {}) },
+      ...(wait ? { wait } : {}),
+      ...(leaf.result ? { resultContract: leaf.result } : {}) }, context);
+  }
   if (row.lifecycle === 'waiting_for_review') row = await awaitReviewedInvocation(row, context);
   if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
-  const failure = persistedFailure(row);
+  const failure = persistedFailure(row, context.automationCause);
   if (failure) throw failure;
   if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
+}
+
+async function requireWorkflowWorkspace(
+  resolution: WorkflowWorkspaceResolutionV1,
+  row: WorkflowCoordinatorInvocation,
+  context: ExecutionContext,
+): Promise<WorkflowWorkspaceDescriptorV1> {
+  if (!resolution.ok) {
+    // Workflow frames publish through their container lifecycle owner.
+    if (row.blockKind !== 'workflow') {
+      await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: resolution.code });
+    }
+    throw new WorkflowLeafFailure('interrupted', resolution.code);
+  }
+  return resolution.workspace;
 }
 
 async function resolveLeafWorkspace(
@@ -1738,27 +2246,38 @@ async function resolveLeafWorkspace(
   scope: WorkflowInvocationPath['scope'],
   frame: Frame,
   context: ExecutionContext,
-): Promise<WorkflowWorkspaceDescriptorV1> {
+  publishProjectWorkspaceWithAdmission?: true,
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>,
+): Promise<{ workspace: WorkflowWorkspaceDescriptorV1; publishWithAdmission?: true }> {
   const frozen = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey && candidate.blockId === leaf.id);
   if (!frozen) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  if (context.seed && frozen.authoredWorkspace.kind === 'from_step') {
+    const seeded = await createWorkflowProducerBinding({ runId: context.runId, store: context.seed.results, frame })
+      .resolve(frozen.authoredWorkspace.producer);
+    if (seeded && context.seed.isSeeded(seeded.recordId)) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
+  }
   const selected = { ...leaf, execution: { ...leaf.execution, workspace: frozen.authoredWorkspace } };
   const resolution = await context.deps.resolveWorkspace({ runId: context.runId, definition: context.definition,
     step: selected, invocation: row, scope,
     producerBinding: createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame }),
+    ...(publishProjectWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission } : {}),
+    ...(ensurePersisted ? { ensurePersisted } : {}),
     defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
     ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}) });
-  if (!resolution.ok) throw new WorkflowLeafFailure('failed', resolution.code);
+  if (!resolution.ok && ensurePersisted) row = await ensurePersisted();
+  const workspace = await requireWorkflowWorkspace(resolution, row, context);
   if (row.blockKind === 'workflow') {
     const current = await context.deps.store.read(row.key);
     if (current?.container?.kind !== 'body') throw new WorkflowRuntimeInterruption();
     await context.deps.store.commitFact({ key: row.key, lifecycle: current.lifecycle,
       container: { ...current.container, frameProjectWorkspace: {
-        ...current.container.frameProjectWorkspace, descriptor: resolution.workspace,
+        ...current.container.frameProjectWorkspace, descriptor: workspace,
       } } });
-  } else {
-    await context.deps.store.commitFact({ key: row.key, lifecycle: row.lifecycle, workspace: { descriptor: resolution.workspace } });
+  } else if (!resolution.publishWithAdmission) {
+    if (ensurePersisted) row = await ensurePersisted();
+    await context.deps.store.commitFact({ key: row.key, lifecycle: row.lifecycle, workspace: { descriptor: workspace } });
   }
-  return resolution.workspace;
+  return { workspace, ...(resolution.publishWithAdmission ? { publishWithAdmission: true } : {}) };
 }
 
 async function executePublishedLeaf(
@@ -1766,20 +2285,48 @@ async function executePublishedLeaf(
   context: ExecutionContext, parentKey: string | undefined, memberOrdinal: string,
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
 ): Promise<void> {
+  if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   const prior = context.deps.onInvocationSettled ? await context.deps.store.readCurrent(address) : undefined;
+  const retry = block.retry;
   try {
-    if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
-    else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal);
+    for (;;) {
+      try {
+        if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal);
+        return;
+      } catch (error) {
+        if (!retry || retry.maxAttempts === 1 || !(error instanceof WorkflowLeafFailure)) throw error;
+        const failed = await context.deps.store.readCurrent(address);
+        if (!failed || failed.lifecycle !== 'failed' || failed.attempt >= retry.maxAttempts - 1
+          || !isTransientWorkflowFailure(failed)) throw error;
+        assertWorkflowAbortSignal(context);
+        await context.deps.store.admitReplacement({ kind: 'retry', prior: failed,
+          recordId: deriveWorkflowReplacementId(['workflow.retry', context.runId, failed.recordId]) });
+      }
+    }
   } finally {
     // Existing failed/stopped rows were repaired before frontier traversal.
-    if (context.deps.onInvocationSettled && prior?.lifecycle !== 'failed' && prior?.lifecycle !== 'cancelled') {
+    const alreadyPublished = prior?.lifecycle === 'failed' || prior?.lifecycle === 'cancelled';
+    if (context.deps.onInvocationSettled && (retry || !alreadyPublished)) {
       const settled = await context.deps.store.readCurrent(address);
-      if (settled && ['completed', 'failed', 'cancelled'].includes(settled.lifecycle)) {
-        await context.deps.onInvocationSettled({ runId: context.runId, invocation: settled });
+      if (settled && (!alreadyPublished || settled.recordId !== prior?.recordId)
+        && ['completed', 'failed', 'cancelled'].includes(settled.lifecycle)) {
+        await context.deps.onInvocationSettled({ runId: context.runId, invocation: settled, ...(context.signal ? { signal: context.signal } : {}) });
       }
     }
   }
+}
+
+function isTransientWorkflowFailure(row: WorkflowCoordinatorInvocation): boolean {
+  // An approval is settled by its own owner, including a refusal or a failed
+  // approved execution. It cannot authorize a replacement.
+  if (row.execution?.kind === 'action' && ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output).success) return false;
+  const { kind } = classifyServerEndpointError({
+    code: row.failureCause?.errorCode ?? row.reason,
+    status: row.failureCause?.httpStatus,
+  }, { allowMessageHeuristics: false });
+  return kind === 'network' || kind === 'timeout' || kind === 'server_error';
 }
 
 async function executeActionBlock(
@@ -1796,17 +2343,14 @@ async function executeActionBlock(
     const result = row.result ?? null;
     return result;
   }
-  if (row?.lifecycle === 'outcome_uncertain') throw new WorkflowLeafFailure('outcome_uncertain', row.reason ?? 'outcome_uncertain');
   const heldConsent = row?.lifecycle === 'needs_attention'
     && row.execution?.kind === 'action' && row.execution.actionId === leaf.actionId
     ? readWorkflowProjectSetupConsentHold(row.execution.actionId, row.execution.output) : null;
   const setupConsentHold = heldConsent !== null && row?.reason === heldConsent.code;
-  const pendingApproval = row?.execution?.kind === 'action'
+  let pendingApproval = row?.execution?.kind === 'action'
     ? ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output) : null;
-  const approvalHold = pendingApproval?.success === true
-    && row?.execution?.kind === 'action' && pendingApproval.data.actionId === 'action.invoke'
-    && (row.execution.actionId === 'action.invoke' || parseQualifiedPluginActionId(row.execution.actionId) !== null);
-  if (row && !setupConsentHold) { const failure = persistedFailure(row); if (failure) throw failure; }
+  let approvalHold = pendingApproval?.success === true;
+  if (row && !setupConsentHold) { const failure = persistedFailure(row, context.automationCause); if (failure) throw failure; }
   const frozen = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey
     && candidate.blockId === leaf.id && candidate.kind === 'action');
   const actionId = frozen?.actionId;
@@ -1816,79 +2360,249 @@ async function executeActionBlock(
     || (!builtinActionId.success && !contributedAction) || !context.deps.action) {
     throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
   }
+  let persisted = Boolean(row);
+  const actionIntent = row ?? {
+    key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
+    recordId: context.deps.allocateInvocationRecordId(),
+    acceptedAtMs: Date.now(),
+    runId: context.runId,
+    blockId: leaf.id,
+    blockKind: 'action' as const,
+    path: { blockId: leaf.id, scope },
+    attempt: 0,
+    lifecycle: 'pending' as const,
+    memberOrdinal,
+    ...(parentKey ? { parentKey } : {}),
+  };
   if (!row) {
-    await assertAdmissionOpen(context);
-    row = await context.deps.store.ensureIntent({ key: workflowInvocationKey({ runId: context.runId, blockId: leaf.id, scope, attempt: 0 }),
-      recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: leaf.id,
-      blockKind: 'action', path: { blockId: leaf.id, scope }, attempt: 0, lifecycle: 'pending', memberOrdinal,
-      ...(parentKey ? { parentKey } : {}) });
+    assertWorkflowAbortSignal(context);
+    row = actionIntent;
   }
-  const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false, result?: WorkflowJsonValue) => {
-    await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code, ...(result === undefined ? {} : { result }) });
-    throw new WorkflowLeafFailure(state, code, collectable);
+  const ensurePersisted = async (): Promise<WorkflowCoordinatorInvocation> => {
+    if (persisted) return row!;
+    assertWorkflowAbortSignal(context);
+    try {
+      row = await context.deps.store.ensureIntent({ ...actionIntent, blockKind: 'action', lifecycle: 'pending' });
+      persisted = true;
+      return row;
+    } catch (error) {
+      // S29 refuses new slots after Pause/Stop; surface that control state.
+      await reconcileAdmissionRefusal(context);
+      throw error;
+    }
+  };
+  let workspace = row.workspace?.descriptor;
+  let workspaceForAdmission: { descriptor: WorkflowWorkspaceDescriptorV1 } | undefined;
+  const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
+    result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string) => {
+    if (!persisted) await ensurePersisted();
+    row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
+      ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+      ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
+      ...(message === undefined ? {} : { reasonMessage: message }) });
+    // An admitted Action keeps its failed/uncertain leaf for exact invocation recovery,
+    // just like an admitted Session step; terminal Run failure forbids retry.
+    const parentState = row.execution?.kind === 'action'
+      ? persistedFailure(row, context.automationCause)!.state : state;
+    throw new WorkflowLeafFailure(parentState, code, collectable);
   };
   let completionState: ActionCompletionStateV1 | undefined = row.execution?.kind === 'action'
-    && (row.execution.awaitedRuns || row.execution.awaitedOperations) && row.execution.output !== undefined
+    && (row.execution.awaitedRuns || row.execution.awaitedOperations || row.execution.awaitedWorkflows) && row.execution.output !== undefined
     ? { output: row.execution.output, ...(row.execution.awaitedRuns ? { awaitedRuns: row.execution.awaitedRuns } : {}),
-      ...(row.execution.awaitedOperations ? { awaitedOperations: row.execution.awaitedOperations } : {}) } : undefined;
-  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold) return await fail('outcome_uncertain', 'outcome_uncertain');
-  let workspace = row.workspace?.descriptor;
+      ...(row.execution.awaitedOperations ? { awaitedOperations: row.execution.awaitedOperations } : {}),
+      ...(row.execution.awaitedWorkflows ? { awaitedWorkflows: row.execution.awaitedWorkflows } : {}) } : undefined;
+  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold) {
+    if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
+      && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
+      // Losing the read's result leaves a failed leaf. Resume may offer an
+      // explicit retry through the existing control, without replay on reclaim.
+      return await fail('action_failed', 'failed', true);
+    }
+    return await fail('outcome_uncertain', 'outcome_uncertain');
+  }
   let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
+  let captureResult: ((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined;
+  const readTarget = (input: Record<string, WorkflowJsonValue>) => {
+    const wrapped = actionId === 'action.invoke' ? PluginContributionIdentityV1Schema.safeParse(input.action) : null;
+    return contributedAction ?? (wrapped?.success ? wrapped.data : undefined);
+  };
+  const readCaptureResult = (id: string) => context.deps.action!.prepareTargetAction
+    ? context.holds.track(() => context.deps.action!.prepareTargetAction!(id)).then(prepared => prepared.captureResult)
+    : context.deps.action!.prepareResultCapture?.(id);
+  if (completionState && row.execution?.kind === 'action') {
+    const target = readTarget(row.execution.input);
+    captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
+  }
   let noRunsLaunched = false;
+  let readOnlyAction = builtinActionId.success && getActionSpec(builtinActionId.data).sideEffectClass === 'read';
+  const prepareCompletion = async (invoked: ActionExecuteResult, serverId?: string | null) => {
+    const spec = builtinActionId.success ? getActionSpec(builtinActionId.data) : undefined;
+    const declaration = frozen.actionContract!.completion ? spec?.completion : undefined;
+    if (frozen.actionContract!.completion && !declaration) return await fail('outcome_uncertain', 'outcome_uncertain');
+    // The admitted input selects the Home through the same Action declaration
+    // used by dispatch; Workflow host context need not repeat that selector.
+    const completionServerId = row!.execution?.kind === 'action'
+      ? spec?.invocationServerIdForInput?.(row!.execution.input) ?? serverId : serverId;
+    const phase = prepareActionCompletionV1(declaration, invoked, { serverId: completionServerId ?? undefined,
+      ...(row!.execution?.kind === 'action' ? { input: row!.execution.input } : {}) });
+    if (phase.kind === 'awaiting' && row!.execution?.kind === 'action') {
+      completionState = phase.state;
+      row = await context.deps.store.commitFact({ key: row!.key, lifecycle: 'running', execution: { ...row!.execution, ...completionState } });
+    } else if (phase.kind !== 'awaiting') {
+      completed = phase;
+      noRunsLaunched = phase.kind === 'failed' && 'noRunsLaunched' in phase && phase.noRunsLaunched === true;
+    }
+  };
   if (row.lifecycle === 'pending' || setupConsentHold) {
-    const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    const needsMetricSeriesRange = Object.values(leaf.input).some(binding =>
+      listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range'));
+    const metricSeriesAnchorMs = needsMetricSeriesRange
+      ? context.automationCause?.kind === 'trigger' && context.automationCause.triggerKind === 'schedule'
+        ? context.automationCause.evidence.scheduledFor
+        : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
+      : undefined;
+    const runtime = { ...createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+      ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs }) };
     // Only this producer's explicit no-effect consent hold permits re-admission.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.
     const heldInput = setupConsentHold && row.execution?.kind === 'action' ? row.execution.input : undefined;
     let input: Record<string, WorkflowJsonValue> = { ...(heldInput ?? frozen.actionInput) };
-    const resolve = async (reference: Exclude<WorkflowActionLeafV1['input'][string], { kind: 'list' }>) =>
-      reference.kind === 'origin_session_id' ? context.originSessionId ?? null : await resolveWorkflowValueReference(reference, runtime);
-    for (const [field, binding] of Object.entries(heldInput ? {} : leaf.input)) {
-      input[field] = binding.kind === 'list'
-        ? await Promise.all(binding.items.map(resolve)) : await resolve(binding);
-    }
     const schema = frozen.actionContract.inputSchema;
+    for (const [field, binding] of Object.entries(heldInput ? {} : leaf.input)) {
+      try {
+        input[field] = await resolveWorkflowActionFieldBinding(binding, runtime, context.originSessionId,
+          binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
+      } catch (error) {
+        if (binding.kind !== 'trigger_event' || !(error instanceof WorkflowInputResolutionError) || error.code !== 'missing_reference') throw error;
+        // An absent whole value is an omitted field; the frozen Action schema owns requiredness.
+        delete input[field];
+      }
+    }
+    const projectsAgentSelection = !heldInput && isAgentStartActionV1(actionId);
+    const selected = projectsAgentSelection
+      ? resolveWorkflowAcceptedStepSelectionV1(frozen, frame.item?.value, context.inputs) : frozen;
+    if (projectsAgentSelection) {
+      const resolvedBaseline = workspace
+        ? { workspace, publishWithAdmission: undefined }
+        : await resolveLeafWorkspace(leaf, row, scope, frame, context, !setupConsentHold ? true : undefined, ensurePersisted);
+      const baseline = resolvedBaseline.workspace;
+      workspace = baseline;
+      if (resolvedBaseline.publishWithAdmission) workspaceForAdmission = { descriptor: baseline };
+      let authored: WorkflowActionLeafV1 | undefined;
+      for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition))) {
+        if (block.kind === 'action' && block.id === leaf.id) { authored = block; break; }
+      }
+      if (!authored) return await fail('target_unavailable');
+      const projected = resolveActionAgentStartRequestsV1({ actionId, input,
+        context: { executionRunTargetMachineId: baseline.machineId }, baseline,
+        effectiveSelection: { selection: selected.selection,
+          overrideEngine: workflowActionSelectionOverridesEngineV1(context.authoredDefinition.defaults,
+            authored.execution, selected.role !== undefined) } });
+      if (!projected.ok) return await fail(projected.errorCode, 'failed', true);
+      const effective = StrictJsonValueSchema.safeParse(projected.effectiveInput);
+      if (!effective.success || !isWorkflowJsonObject(effective.data)) return await fail('invalid_input', 'failed', true);
+      input = effective.data;
+    }
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
     const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
+      await ensurePersisted();
       await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', reason: 'invalid_input',
-        ...('issues' in validation && validation.issues ? { validationIssues: [...validation.issues] } : {}) });
+        ...('issues' in validation && validation.issues
+          ? { validationIssues: validation.issues.map(({ pointer, message }) => ({ pointer, message })) } : {}) });
       throw new WorkflowLeafFailure('failed', 'invalid_input', true);
     }
-    const actionWorkspace = workspace ?? await resolveLeafWorkspace(leaf, row, scope, frame, context);
+    const resolvedWorkspace = workspace ? { workspace, publishWithAdmission: undefined }
+      : await resolveLeafWorkspace(leaf, row, scope, frame, context,
+        !setupConsentHold ? true : undefined, ensurePersisted);
+    const actionWorkspace = resolvedWorkspace.workspace;
     workspace = actionWorkspace;
+    if (resolvedWorkspace.publishWithAdmission) workspaceForAdmission = { descriptor: actionWorkspace };
     input = projectWorkflowFiniteActionInputV1({ machineId: actionWorkspace.machineId, actionId, input });
+    const target = readTarget(input);
     const localInputId = `workflow:${createHash('sha256').update(row.recordId).digest('hex')}:action`;
-    const actionRequestId = `${context.runId}/${row.logicalInvocationRecordId ?? row.recordId}/${row.attempt}`;
-    const actionContext: ActionExecutorContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, authorization: context.authorization,
+    const actionRequestId = createWorkflowActionRequestIdV1({ runId: context.runId,
+      logicalInvocationId: row.logicalInvocationRecordId ?? row.recordId, attempt: row.attempt });
+    const invocationRecordId = row.recordId;
+    const admittedStartDepth = readWorkflowAcceptedActionStartDepthV1({ machineId: actionWorkspace.machineId,
+      workspaceTarget: { project: actionWorkspace }, workDepth: context.workDepth }, selected);
+    const machineSetupAppBlockIds = actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+      ? projectMachineSetupAcceptedAppBlockIds(input, context.materializedLeaves) : undefined;
+    const conversation = leaf.execution?.conversation;
+    let actionSessionId: string | undefined;
+    if (conversation?.kind === 'from_step') {
+      const producer = await createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame })
+        .resolve(conversation.producer);
+      if (producer?.lifecycle !== 'completed' || producer.execution?.kind !== 'session') return await fail('target_unavailable');
+      actionSessionId = producer.execution.sessionId;
+    }
+    const recordApprovalHold = async (approval: ActionApprovalRequestCreatedResult) => {
+      if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
+      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'waiting_for_approval', reason: 'approval_required',
+        execution: { ...row.execution, output: approval } });
+      assertWorkflowAbortSignal(context);
+    };
+    const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
+      source: context.source,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
-      ...(frozen.role ? { role: frozen.role } : {}),
-      ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId };
+      ...(context.automationCause ? { automationCause: context.automationCause } : {}),
+      ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }),
+      ...(selected.role ? { role: selected.role } : {}),
+      ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
+      ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
+      ...(target ? { workflowActionApprovalHold: {
+        actionRequestId,
+        onRequested: (artifactId: string) => recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId }),
+      } } : {}),
+      ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
+      ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
+        ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
+    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
+      ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'absent_approved_operation', runId: context.runId })
+      : !persisted
+        ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'unpersisted_prepare', runId: context.runId })
+        : builtActionContext;
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const prepared = await context.holds.track(() => builtinActionId.success
       ? context.deps.action!.executor.prepare(builtinActionId.data, input, actionContext)
       : context.deps.action!.executor.prepare('action.invoke', { action: contributedAction, input }, actionContext));
-    if (prepared.kind === 'settled' && !prepared.result.ok) return await fail(prepared.result.errorCode, 'failed', true);
+    if (prepared.kind === 'settled' && !prepared.result.ok) {
+      const offline = prepared.result.errorCode === 'machine_unavailable'
+        || prepared.result.failureCause?.errorCode === 'machine_unavailable';
+      return await fail(offline ? 'machine_unavailable' : prepared.result.errorCode, 'failed', true,
+        undefined, prepared.result.failureCause,
+        offline ? "The target Machine was offline; Retry when it's back." : undefined);
+    }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
-    await assertAdmissionOpen(context);
-    await assertAcceptedAuthorizationCurrent(context);
+    assertWorkflowAbortSignal(context);
     // Read the same declaration used by public approval presentation. The live
     // prepared invocation retains its admitted operand; correspondence is display
     // data and must never become a secret-bearing replay input.
     let presentedInput = input;
-    const wrappedTarget = actionId === 'action.invoke' ? PluginContributionIdentityV1Schema.safeParse(input.action) : null;
-    const target = contributedAction ?? (wrappedTarget?.success ? wrappedTarget.data : undefined);
-    if (target) {
+    let targetDefinition: unknown;
+    const targetId = target ? formatQualifiedPluginActionId(target) : actionId;
+    if (context.deps.action.prepareTargetAction) {
+      const preparedTarget = await context.holds.track(() => context.deps.action!.prepareTargetAction!(targetId, actionContext));
+      captureResult = preparedTarget.captureResult;
+      targetDefinition = preparedTarget.definition;
+    } else {
+      captureResult = await context.deps.action.prepareResultCapture?.(targetId);
+    }
+    if (target && (targetDefinition === undefined || targetDefinition === null)) {
       const preparedDescription = await context.holds.track(() => context.deps.action!.executor.prepare('action.spec.get',
-        { id: formatQualifiedPluginActionId(target) }, actionContext));
+        { id: targetId }, actionContext));
       const described = preparedDescription.kind === 'ready'
         ? await context.holds.track(() => preparedDescription.invocation.run()) : preparedDescription.result;
-      const definition = ActionDefinitionV1Schema.safeParse(described.ok && isWorkflowJsonObject(described.result)
-        ? described.result.actionSpec : null);
+      if (!described.ok) return await fail(described.errorCode, 'failed', true, undefined, described.failureCause);
+      targetDefinition = isWorkflowJsonObject(described.result) ? described.result.actionSpec : null;
+    }
+    if (target) {
+      const definition = ActionDefinitionV1Schema.safeParse(targetDefinition);
       if (!definition.success) return await fail('target_unavailable', 'failed', true);
+      readOnlyAction = definition.data.sideEffectClass === 'read';
       const projection = projectTargetActionApprovalInput(contributedAction ? input : input.input,
         (definition.data.inputHints?.fields ?? []).filter(field => field.widget === 'secret').map(field => field.path));
       if (!projection || contributedAction && !isWorkflowJsonObject(projection.input)) return await fail('invalid_input', 'failed', true);
@@ -1898,74 +2612,144 @@ async function executeActionBlock(
     const execution = { kind: 'action' as const, actionId, actionRequestId, localInputId, input: presentedInput };
     // This CAS is the last asynchronous boundary before the one-shot effect.
     // Failure/lost acknowledgement never authorizes dispatch or replay.
-    try { row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution }); }
+    try {
+      if (!persisted) {
+        row = await context.deps.store.ensureIntent({
+          ...actionIntent,
+          blockKind: 'action',
+          lifecycle: 'admitting',
+          execution,
+          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+        });
+        persisted = true;
+      } else {
+        row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
+          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) });
+      }
+    }
     catch (error) {
       if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
         // The durable owner rejects this exact typed capacity error before the
         // fact transport. Attempted writes, including lost ACKs, stay uncertain.
         return await fail(error.code, 'failed', true);
       }
+      // S29 refuses `admitting` after Pause/Stop. Nothing was dispatched, so
+      // park on that control state; otherwise a lost ACK stays uncertain.
+      await reconcileAdmissionRefusal(context);
+      if (!persisted) {
+        const loaded = await context.deps.store.readCurrent({
+          runId: context.runId, blockId: leaf.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+        });
+        if (loaded) {
+          row = loaded;
+          persisted = true;
+          return await fail('outcome_uncertain', 'outcome_uncertain');
+        }
+        throw error;
+      }
       return await fail('outcome_uncertain', 'outcome_uncertain');
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
-    await assertAdmissionOpen(context);
     assertWorkflowAbortSignal(context);
     const invoked = await context.holds.track(async () => {
       try { return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result; }
-      catch { return undefined; }
+      catch (error) {
+        return parseActionExecuteFailure(error) ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed',
+          failureCause: projectActionFailureCauseV1(error, actionId) };
+      }
     });
-    if (!invoked || (!invoked.ok && invoked.errorCode === 'action_failed')) return await fail('outcome_uncertain', 'outcome_uncertain');
+    if (!invoked.ok && invoked.errorCode === 'action_failed') {
+      // A failed read cannot leave an unknown mutation. Keep it interrupted so
+      // the person can Retry, while writes retain their no-replay uncertainty.
+      const failure = prepareActionCompletionV1(undefined, invoked);
+      if (readOnlyAction) {
+        return await fail('action_failed', 'failed', true,
+          failure.kind === 'failed' && 'value' in failure ? failure.value : undefined, invoked.failureCause);
+      }
+      return await fail('outcome_uncertain', 'outcome_uncertain', false,
+        failure.kind === 'failed' && 'value' in failure ? failure.value : undefined, invoked.failureCause);
+    }
+    if (!invoked.ok && isActionOutcomeUnknownErrorCodeV1(invoked.errorCode)) {
+      // Retaining the native diagnosis does not establish whether its effect occurred.
+      const failure = prepareActionCompletionV1(undefined, invoked);
+      return await fail(invoked.errorCode, 'outcome_uncertain', false,
+        failure.kind === 'failed' && 'value' in failure ? failure.value : undefined, invoked.failureCause);
+    }
     const consent = readWorkflowProjectSetupConsentHold(actionId, invoked.ok ? invoked.result : invoked);
     if (consent) {
       row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: consent.code,
-        execution: { ...execution, output: consent } });
+        execution: { ...execution, output: consent },
+        ...(!invoked.ok && invoked.failureCause !== undefined ? { failureCause: invoked.failureCause } : {}) });
       throw new WorkflowLeafFailure('interrupted', consent.code);
     }
     const approval = invoked.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(invoked.result) : null;
-    if ((contributedAction || actionId === 'action.invoke') && approval?.success && approval.data.actionId === 'action.invoke') {
+    if (approval?.success) {
       // The approval owner owns execution. Retain its exact correspondence before
-      // surfacing the hold; reclaim observes settlement and never re-invokes.
-      await context.deps.store.commitFact({ key: row.key, lifecycle: 'waiting_for_approval', reason: 'approval_required',
-        execution: { ...execution, output: approval.data } });
-      assertWorkflowAbortSignal(context);
-      throw new WorkflowControlBoundary('paused', 'approval_required');
-    }
-    const declaration = frozen.actionContract.completion && builtinActionId.success ? getActionSpec(builtinActionId.data).completion : undefined;
-    if (frozen.actionContract.completion && !declaration) return await fail('outcome_uncertain', 'outcome_uncertain');
-    const phase = prepareActionCompletionV1(declaration, invoked, { serverId: actionContext.serverId });
-    if (phase.kind === 'awaiting') {
-      completionState = phase.state;
-      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'running', execution: { ...execution, ...completionState } });
+      // observing settlement; reclaim joins the same receipt and never re-invokes.
+      await recordApprovalHold(approval.data);
+      pendingApproval = approval;
+      approvalHold = true;
     } else {
-      completed = phase;
-      noRunsLaunched = phase.kind === 'failed' && 'noRunsLaunched' in phase && phase.noRunsLaunched === true;
+      await prepareCompletion(invoked, actionContext.serverId);
     }
   }
   if (approvalHold && pendingApproval?.success && row.execution?.kind === 'action') {
+    const target = readTarget(row.execution.input);
+    captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
     if (!workspace) return await fail('outcome_uncertain', 'outcome_uncertain');
-    const approvalWorkspace = workspace;
-    const actionContext = { ...await context.holds.track(() => context.deps.action!.buildContext({
-      runId: context.runId, authorization: context.authorization, workDepth: context.workDepth, workspace: approvalWorkspace,
-      ...(context.origin ? { origin: context.origin } : {}),
-      ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
-      ...(frozen.role ? { role: frozen.role } : {}), ...(context.signal ? { signal: context.signal } : {}),
-    })), actionRequestId: row.execution.actionRequestId };
     const approvalExecution = row.execution;
-    const settlement = await context.holds.track(() => readWorkflowActionApprovalSettlement({ execution: approvalExecution,
-      read: async artifactId => {
-        const prepared = await context.deps.action!.executor.prepare('approval.request.get', { artifactId }, actionContext);
-        const observed = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
-        return observed.ok ? observed.result : null;
-      } }));
+    const observeApproval = context.deps.action.observeApproval;
+    let settlement: Awaited<ReturnType<typeof readWorkflowActionApprovalSettlement>>;
+    if (observeApproval) {
+      // The exact receipt owner can observe the admitted child even when the
+      // public approval view is unavailable to the Run's host.
+      const observed = await context.holds.track(() => observeApproval({
+        artifactId: pendingApproval.data.artifactId, actionRequestId: approvalExecution.actionRequestId,
+        actionId: pendingApproval.data.actionId, authorization: context.authorization,
+        ...(target && row?.lifecycle === 'waiting_for_approval' ? { workflowTarget: {
+          runId: context.runId, qualifiedActionId: formatQualifiedPluginActionId(target),
+        } } : {}),
+        signal: context.signal ?? new AbortController().signal,
+      }));
+      assertWorkflowAbortSignal(context);
+      if (!observed.ok && isActionOutcomeUnknownErrorCodeV1(observed.errorCode)) return await fail(observed.errorCode, 'outcome_uncertain');
+      const phase = prepareActionCompletionV1(undefined, observed);
+      if (phase.kind === 'completed') settlement = { kind: 'completed', result: phase.value };
+      else if (phase.kind === 'failed') {
+        const failure: Extract<ActionCompletionResult, { kind: 'failed' }> = phase;
+        settlement = { kind: 'failed', code: failure.errorCode,
+          result: failure.value, failureCause: failure.failureCause, message: failure.error };
+      } else return await fail('outcome_uncertain', 'outcome_uncertain');
+    } else {
+      const actionContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+        actionCaller: { kind: 'host' }, ...(context.signal ? { signal: context.signal } : {}) };
+      settlement = await context.holds.track(() => readWorkflowActionApprovalSettlement({ runId: context.runId, execution: approvalExecution,
+        read: async artifactId => {
+          const prepared = await context.deps.action!.executor.prepare('approval.request.get', { artifactId }, actionContext);
+          const observed = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+          return observed.ok ? observed.result : null;
+        } }));
+    }
     if (!settlement || settlement.kind === 'unresolved') throw new WorkflowControlBoundary('paused', settlement?.code ?? 'approval_unavailable');
-    if (settlement.kind !== 'completed') return await fail(settlement.code ?? 'action_failed', 'failed', true);
-    completed = { kind: 'completed', value: settlement.result };
+    if (settlement.kind === 'outcome_uncertain') return await fail(settlement.code, 'outcome_uncertain');
+    if (settlement.kind !== 'completed') return await fail(settlement.code ?? 'action_failed', 'failed', true,
+      settlement.kind === 'failed' ? settlement.result : undefined, settlement.kind === 'failed' ? settlement.failureCause : undefined,
+      settlement.kind === 'failed' ? settlement.message : undefined);
+    const completionContext = frozen.actionContract.completion ? await context.deps.action.buildContext({
+      runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,
+      source: context.source,
+      workDepth: context.workDepth, workspace, ...(context.origin ? { origin: context.origin } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    }) : undefined;
+    await prepareCompletion({ ok: true, result: settlement.result }, completionContext?.serverId);
   }
   // The one-shot call may have returned exact launch ids after this claim was
   // interrupted. Preserve that correspondence before stopping observation.
   const abort = classifyWorkflowAbort(context.signal);
   if ((abort === 'cancelled' || abort === 'fail_stop') && completed?.kind === 'completed'
-    && row.execution?.kind === 'action') {
+    && row.execution?.kind === 'action'
+    && (getWorkflowActionOutputKindV1(actionId) !== 'command'
+      || WorkflowMachineCommandOutputV1Schema.safeParse(completed.value).success)) {
     // A successful immediate reply is definitive; failed native launches may
     // carry details without proving whether an execution was created.
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',
@@ -1976,28 +2760,41 @@ async function executeActionBlock(
     if (!workspace || !builtinActionId.success) return await fail('outcome_uncertain', 'outcome_uncertain');
     const observationWorkspace = workspace;
     const completionActionId = builtinActionId.data;
+    const completionExecution = row.execution;
+    const workflowObservationContext = completionState.awaitedWorkflows ? await context.deps.action!.buildContext({
+      runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,
+      source: context.source,
+      workDepth: context.workDepth, workspace: observationWorkspace, ...(context.origin ? { origin: context.origin } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    }) : undefined;
     completed = await context.holds.track(() => resumeActionCompletionV1({ actionId: completionActionId,
       completion: frozen.actionContract!.completion, state: completionState,
+      ...(completionExecution?.kind === 'action' ? { context: { input: completionExecution.input } } : {}),
       resolveDeclaration: () => getActionSpec(completionActionId).completion,
       ...(context.deps.action!.observeOperation ? { observeOperation: async (operation: ActionCompletionOperation) =>
         await context.deps.action!.observeOperation!(operation, context.signal ? { signal: context.signal } : {}) } : {}),
+      ...(context.deps.action!.observeWorkflow && workflowObservationContext ? { observeWorkflow: async (workflow: ActionCompletionWorkflow) =>
+        await context.deps.action!.observeWorkflow!(workflow, workflowObservationContext) } : {}),
       observeRun: async (run) => await context.deps.action!.observeRun(run, { workspace: observationWorkspace, ...(context.signal ? { signal: context.signal } : {}) }) }));
   }
   if (!completed) return await fail('outcome_uncertain', 'outcome_uncertain');
   // The command owner confirms cancellation with its exact terminal output.
   // Native launch failures can carry details while their execution remains unknown.
-  if (actionId === 'machines.command.run' && completed.kind === 'failed'
+  if (getWorkflowActionOutputKindV1(actionId) === 'command' && completed.kind === 'failed'
     && completed.errorCode === 'command_cancelled' && completed.value !== undefined
+    && WorkflowMachineCommandOutputV1Schema.safeParse(completed.value).success
     && classifyWorkflowAbort(context.signal) === 'cancelled' && row.execution?.kind === 'action') {
     await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',
-      reason: completed.errorCode, execution: { ...row.execution, output: completed.value }, result: completed.value });
+      reason: completed.errorCode, execution: { ...row.execution, output: completed.value }, result: completed.value,
+      ...(completed.failureCause === undefined ? {} : { failureCause: completed.failureCause }) });
   }
   assertWorkflowAbortSignal(context);
   const completionConsent = completed.kind === 'failed'
     ? readWorkflowProjectSetupConsentHold(actionId, completed.value) : null;
   if (completionConsent && row.execution?.kind === 'action') {
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: completionConsent.code,
-      execution: { ...row.execution, output: completed.kind === 'failed' ? completed.value : undefined } });
+      execution: { ...row.execution, output: completed.kind === 'failed' ? completed.value : undefined },
+      ...(completed.kind === 'failed' && completed.failureCause !== undefined ? { failureCause: completed.failureCause } : {}) });
     throw new WorkflowLeafFailure('interrupted', completionConsent.code);
   }
   if (completed.kind === 'cancelled') {
@@ -2011,19 +2808,35 @@ async function executeActionBlock(
     const declaration = builtinActionId.success ? getActionSpec(builtinActionId.data).completion : undefined;
     const collectable = completed.kind === 'failed'
       && (!frozen.actionContract.completion || noRunsLaunched || (completionState !== undefined
-        && (completionState.awaitedOperations !== undefined
-          || declaration?.awaits === 'execution_runs' && declaration.launched(completionState.output).failed.length === 0)));
+        && (completionState.awaitedOperations !== undefined || completionState.awaitedWorkflows !== undefined
+          || (declaration?.awaits === 'execution_runs' ? declaration : declaration?.awaits === 'workflow_runs' ? declaration.executionRuns : undefined)
+            ?.launched(completionState.output).failed.length === 0)));
     return await fail(completed.errorCode, collectable ? 'failed' : 'outcome_uncertain', collectable,
-      completed.kind === 'failed' ? completed.value : undefined);
+      completed.kind === 'failed' ? completed.value : undefined, completed.kind === 'failed' ? completed.failureCause : undefined,
+      completed.kind === 'failed' ? completed.error : undefined);
   }
-  const outputSchema = frozen.actionContract.outputSchema;
+  const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
   if (!isWorkflowJsonObject(outputSchema)) return await fail('schema_mismatch');
   const validated = validateExecutionRunProfileResult(completed.value, { kind: 'json', schema: outputSchema });
+  const capturedOutput = validated.ok ? captureResult?.(validated.value) : undefined;
+  const capturedExecution = capturedOutput !== undefined && row.execution?.kind === 'action'
+    ? { execution: { ...row.execution, output: capturedOutput } } : {};
+  const commandOutput = validated.ok && getWorkflowActionOutputKindV1(actionId) === 'command'
+    ? WorkflowMachineCommandOutputV1Schema.safeParse(validated.value) : undefined;
+  if (commandOutput && !commandOutput.success) {
+    // The declared closed command result admitted an unknown-dispatch receipt,
+    // not finite output. Retain uncertainty through the existing invocation owner.
+    return await fail('action_outcome_unknown', 'outcome_uncertain');
+  }
+  if (commandOutput?.success && commandOutput.data.exitCode !== 0) {
+    return await fail('command_failed', 'failed', true, commandOutput.data);
+  }
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
   if (reviewRequired) {
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
+      ...capturedExecution,
       ...(validated.ok ? { result: validated.value, review: { resultSource: { kind: 'execution_input' as const } } }
         : { reason: 'schema_mismatch', ...('issues' in validated && validated.issues ? { validationIssues: [...validated.issues] } : {}) }),
       resultContract: { kind: 'json', schema: outputSchema } }, context);
@@ -2032,10 +2845,22 @@ async function executeActionBlock(
     if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
   } else {
     if (!validated.ok) return await fail('schema_mismatch');
-    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: validated.value });
+    const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
+    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: validated.value, ...capturedExecution,
+      ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
   }
   const result = row.result ?? (validated.ok ? validated.value : null);
   return result;
+}
+
+function canAdvanceCompletedFrontier(
+  block: WorkflowBlock, scope: WorkflowInvocationPath['scope'], context: ExecutionContext,
+  parentKey: string | undefined, memberOrdinal: string,
+): boolean {
+  // Cleanup still inspects preceding failures, and Discussion results
+  // still need their publication before the frontier moves.
+  return !parentKey && scope.length === 0 && block.runWhen !== 'always' && !context.deps.onInvocationSettled
+    && Number(memberOrdinal) < context.definition.blocks.length;
 }
 
 async function executeWorkflowBlock(
@@ -2048,7 +2873,8 @@ async function executeWorkflowBlock(
   if (!authoredChild || !selected?.childRef) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
-  let childInputs = current?.container?.kind === 'body' ? current.container.frameInputs : undefined;
+  const captured = current?.container ?? context.seed?.readEnclosing({ blockId: leaf.id, scope });
+  let childInputs = captured?.kind === 'body' ? captured.frameInputs : undefined;
   if (childInputs === undefined) {
     const suppliedInputs: Record<string, WorkflowJsonValue> = {};
     const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
@@ -2066,27 +2892,37 @@ async function executeWorkflowBlock(
     if (row.container?.kind === 'body' && row.container.frameInputs === undefined) {
       await context.deps.store.commitFact({ key, lifecycle: 'running', container: { ...row.container, frameInputs: childInputs } });
     }
-    const workspace = await resolveLeafWorkspace(leaf, row, scope, frame, context);
+    const { workspace } = await resolveLeafWorkspace(leaf, row, scope, frame, context);
     const resolvedRow = await context.deps.store.read(key);
     const frameProjectWorkspace = resolvedRow?.container?.kind === 'body'
       ? resolvedRow.container.frameProjectWorkspace : undefined;
     if (!frameProjectWorkspace?.descriptor) throw new WorkflowRuntimeInterruption();
     // A Workflow is a new lexical and conversation root, not another Run.
     const childFrame: Frame = { scopeRunId: context.runId, structuralKey: key, conversationOwnerKey: row.recordId, resultContext: frame.resultContext,
-      blocks: child.blocks, scope: childScope, collectedFailures: false };
+      blocks: workflowDefinitionInvocationBlocksV1(child), scope: childScope, collectedFailures: false };
     const childContext: ExecutionContext = { ...context, definition: child, authoredDefinition: child,
       inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
       projectWorkspace: { descriptor: workspace,
         ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
     const nextBlockOrdinal = row.container?.kind === 'body' ? Number(row.container.nextBlockOrdinal) : 0;
-    for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
-      await executeSequenceBlock(child.blocks, index, childScope, childFrame, childContext, key);
-      await context.deps.store.commitFact({ key, lifecycle: 'running',
-        container: { kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace } });
-    }
+    let finalContainer: WorkflowContainerProgressV1 | undefined;
+    await executeWorkflowBody(childFrame, childContext, async () => {
+      for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
+        await executeSequenceBlock(child.blocks, index, childScope, childFrame, childContext, key);
+        const container: WorkflowContainerProgressV1 = {
+          kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace,
+        };
+        if (index + 1 === child.blocks.length) {
+          finalContainer = container;
+        } else {
+          await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+        }
+      }
+    });
     if (childFrame.collectedFailures) frame.collectedFailures = true;
-    if (child.finalOutput) await resolveWorkflowValueReference(child.finalOutput,
+    if (child.finalOutput && (context.seed?.kind !== 'test_step' || context.seed.classify({ blockId: leaf.id, scope }) !== 'enclosing')) await resolveWorkflowValueReference(child.finalOutput,
       createResolutionRuntime(childInputs, childFrame, context.deps.store, context.deps.sessionContext));
+    return finalContainer;
   }, current?.container?.kind === 'body'
     ? { ...current.container, frameInputs: childInputs }
     : { kind: 'body', nextBlockOrdinal: '0', frameInputs: childInputs });
@@ -2111,7 +2947,7 @@ async function executeStepBlock(
   if (existing?.lifecycle === 'waiting_for_review') {
     const resolved = await awaitReviewedInvocation(existing, context);
     if (holdReadiness(resolved) === 'generate') {
-      await assertAdmissionOpen(context);
+      assertWorkflowAbortSignal(context);
       if (!resolved.review?.decision) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
       const originalMaterialized = resolved.input ? undefined : await materializeWorkflowStepInput({ document: step.document,
         automationCause: context.automationCause,
@@ -2121,7 +2957,7 @@ async function executeStepBlock(
         input: resolved.input ? [...resolved.input.input] : [...originalMaterialized!.values] };
       const input: WorkflowAuthoredInputV1 = { ...original, document: { ...original.document,
         text: `${original.document.text}\n\nGenerate the required result for this step and return it as the exact terminal output. Do not publish a draft during this input. The workflow will continue automatically when the result is valid.` } };
-      await context.deps.store.admitReviewReplacement({ prior: resolved, input,
+      await context.deps.store.admitReplacement({ kind: 'review', prior: resolved, input,
         recordId: deriveWorkflowReplacementId(['workflow.review.generate', context.runId, resolved.recordId,
           resolved.review.decision.requestedFromContentRevision]) });
     }
@@ -2159,7 +2995,7 @@ async function executeStepBlock(
   }
   if (existing) {
     const failure = conversationBinding.kind === 'origin_session' && existing.lifecycle === 'cancel_requested'
-      ? undefined : persistedFailure(existing);
+      ? undefined : persistedFailure(existing, context.automationCause);
     if (failure) throw failure;
     if (existing.lifecycle === 'superseded') {
       throw new WorkflowLeafFailure('interrupted', existing.reason ?? 'retry_not_current');
@@ -2167,9 +3003,32 @@ async function executeStepBlock(
   }
   const path = { blockId: step.id, scope };
   const producerBinding = createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame });
+  if (context.seed && conversationBinding.kind === 'from_step') {
+    const seeded = await createWorkflowProducerBinding({ runId: context.runId, store: context.seed.results, frame })
+      .resolve(conversationBinding.producer);
+    if (seeded && context.seed.isSeeded(seeded.recordId)) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
+  }
+  const heldBeforeOriginInput = conversationBinding.kind === 'origin_session' && existing?.lifecycle === 'needs_attention'
+    && existing.reason === 'held_by_person' && !existing.execution;
   const rejoining = existing !== undefined
     && existing.lifecycle !== 'pending'
-    && existing.lifecycle !== 'waiting_for_capacity';
+    && existing.lifecycle !== 'waiting_for_capacity'
+    && !heldBeforeOriginInput;
+  const intent = existing ?? {
+    key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: step.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+    path, blockKind: 'step' as const, attempt: 0, lifecycle: 'pending' as const, resultContract: step.result,
+  };
+  const persistIntent = async (input?: WorkflowAuthoredInputV1) => {
+    assertWorkflowAbortSignal(context);
+    try {
+      return await context.deps.store.ensureIntent({ ...intent, blockKind: 'step', ...(input ? { input } : {}) });
+    } catch (error) {
+      // Allocation retains the exact parent CAS, including a Pause/Cancel
+      // that arrived while the input was being resolved.
+      await reconcileAdmissionRefusal(context);
+      throw error;
+    }
+  };
   let admitted: WorkflowCoordinatorInvocation;
   if (rejoining) {
     // `admitting` may represent a lost admission acknowledgement. Without
@@ -2183,20 +3042,7 @@ async function executeStepBlock(
     // Allocation is fenced separately from input release. Preparation stays
     // pending; the adapter's final callback validates the exact parent claim
     // and controls atomically with the admitting fact after all async work.
-    await assertAdmissionOpen(context);
-    try {
-      admitted = await context.deps.store.ensureIntent({
-        key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: step.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
-        path, blockKind: 'step', attempt: 0, lifecycle: 'pending', resultContract: step.result,
-      });
-    } catch (error) {
-      // A parent CAS can lose to an external pause/cancel after the
-      // container/claim-level admission check. Re-read only the canonical
-      // control owner; do not retry a new row or reinterpret unrelated
-      // storage failures.
-      await assertAdmissionOpen(context);
-      throw error;
-    }
+    admitted = intent;
   }
   const isOriginInput = conversationBinding.kind === 'origin_session';
   const previousAttempt = admitted.previousAttemptRecordId
@@ -2205,7 +3051,56 @@ async function executeStepBlock(
   const isReviewGeneration = previousAttempt?.review?.decision?.kind === 'generate';
   const recoveryPrevious = admitted.recovery?.conversation === 'same_conversation'
     ? await readRetainedConversationAttempt(admitted, context.deps.store) : previousAttempt;
-  const observationDeadline = admitted.observationDeadline;
+  const recoveryInput = admitted.recovery?.input;
+  const effectiveStep = recoveryInput?.kind === 'replacement'
+    ? { ...step, document: recoveryInput.value.document }
+    : step;
+  // Conversation custody may point to another invocation; original input
+  // belongs to this leaf's exact previous attempt, regardless of that choice.
+  const persistedInput = admitted.input
+    ?? (recoveryInput?.kind === 'original' ? previousAttempt?.input : undefined);
+  let replyParent = admitted.discussionReplyTo;
+  let input: MaterializedWorkflowStepInput;
+  try {
+    if (!replyParent && step.discussionReplyTo && context.deps.resolveDiscussionReplyParent) {
+      const producer = await createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame })
+        .resolve(step.discussionReplyTo);
+      if (!producer || producer.lifecycle !== 'completed') throw new WorkflowInputResolutionError('missing_reference');
+      replyParent = await context.deps.resolveDiscussionReplyParent({ runId: context.runId, invocation: producer });
+    }
+    const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
+      automationCause: context.automationCause,
+      document: persistedInput?.document ?? effectiveStep.document,
+      ...(persistedInput ? { retainedInput: persistedInput } : {}),
+      references: persistedInput
+        ? persistedInput.input.map((value) => ({ kind: 'literal' as const, value }))
+        : recoveryInput?.kind === 'replacement'
+          ? recoveryInput.value.input.map((value) => ({ kind: 'literal' as const, value }))
+          : [
+              ...step.input,
+              ...supplementalInputValues.map((value) => ({ kind: 'literal' as const, value })),
+            ],
+      // Accepted input already contains the captured Discussion frontier. A
+      // reconstructed literal is not an invitation to append today's history.
+      runtime: persistedInput ? { ...inputRuntime, resolveDiscussionContext: undefined } : inputRuntime,
+      ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
+        invocationRecordId: admitted.recordId, contentRevision: admitted.contentRevision ?? '0' } } : {}),
+    });
+  } catch (error) {
+    // Keep an unresolved intent visible on resolution failure, as before.
+    // No executor or workspace preparation has run at this point.
+    if (!rejoining) admitted = await persistIntent();
+    throw error;
+  }
+  const authoredInput: WorkflowAuthoredInputV1 = {
+    document: persistedInput?.document ?? effectiveStep.document,
+    input: [...input.values],
+    ...(input.renderedText === undefined ? {} : { renderedText: input.renderedText }),
+  };
+  // The input is already known before preparation. Seal it in the existing
+  // admission write instead of a second fact and root-projection round trip.
+  if (!rejoining) admitted = await persistIntent(step.inputMode === 'none' ? undefined : authoredInput);
   const invocation: WorkflowProgressEnvelopeV1 = {
     kind: 'happier.workflow-progress.v1',
     invocationPath: path,
@@ -2216,65 +3111,24 @@ async function executeStepBlock(
     ...(admitted.execution && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
     ...(admitted.recovery ? { recovery: admitted.recovery } : {}),
     ...(admitted.previousAttemptRecordId ? { previousAttemptRecordId: admitted.previousAttemptRecordId } : {}),
-    ...(observationDeadline ? { observationDeadline } : {}),
-  };
-  const recoveryInput = admitted.recovery?.input;
-  const effectiveStep = recoveryInput?.kind === 'replacement'
-    ? { ...step, document: recoveryInput.value.document }
-    : step;
-  const persistedInput = admitted.input;
-  let replyParent = admitted.discussionReplyTo;
-  if (!replyParent && step.discussionReplyTo && context.deps.resolveDiscussionReplyParent) {
-    const producer = await createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame })
-      .resolve(step.discussionReplyTo);
-    if (!producer || producer.lifecycle !== 'completed') throw new WorkflowInputResolutionError('missing_reference');
-    replyParent = await context.deps.resolveDiscussionReplyParent({ runId: context.runId, invocation: producer });
-  }
-  const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
-  const input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
-    automationCause: context.automationCause,
-    document: persistedInput?.document ?? effectiveStep.document,
-    references: persistedInput
-      ? persistedInput.input.map((value) => ({ kind: 'literal' as const, value }))
-      : recoveryInput?.kind === 'replacement'
-        ? recoveryInput.value.input.map((value) => ({ kind: 'literal' as const, value }))
-        : [
-            ...step.input,
-            ...supplementalInputValues.map((value) => ({ kind: 'literal' as const, value })),
-          ],
-    // Accepted input already contains the captured Discussion frontier. A
-    // reconstructed literal is not an invitation to append today's history.
-    runtime: persistedInput ? { ...inputRuntime, resolveDiscussionContext: undefined } : inputRuntime,
-    ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
-      invocationRecordId: admitted.recordId, contentRevision: admitted.contentRevision ?? '0' } } : {}),
-  });
-  const authoredInput: WorkflowAuthoredInputV1 = {
-    document: persistedInput?.document ?? effectiveStep.document,
-    input: [...input.values],
+    ...(admitted.observationDeadline ? { observationDeadline: admitted.observationDeadline } : {}),
   };
   const executionInput: MaterializedWorkflowStepInput = { ...input,
     ...(replyParent ? { discussionReplyTo: replyParent } : {}) };
   let durableExecution = admitted.execution;
-  const assertInputAuthorization = async () => {
-    if (isReviewGeneration && !rejoining && !durableExecution && context.deps.checkReviewGenerationAuthority) {
-      const refusal = await context.deps.checkReviewGenerationAuthority({ ...(context.signal ? { signal: context.signal } : {}) });
-      if (refusal !== undefined) throw new WorkflowGenerationRefusal(refusal);
-    } else await assertAcceptedAuthorizationCurrent(context);
-  };
   const onOriginInputOffered: Parameters<WorkflowStepExecutor>[0]['onOriginInputOffered'] = isOriginInput ? async (correspondence, renderedText) => {
       if (correspondence.sessionId !== context.originSessionId
         || (durableExecution && !sameStrictJsonValue(durableExecution, correspondence))) {
         throw new Error('workflow_invocation_fact_conflict');
       }
-      await assertAdmissionOpen(context);
-      await assertInputAuthorization();
+      assertWorkflowAbortSignal(context);
       try {
         admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting', execution: correspondence,
           input: { ...authoredInput, renderedText }, resultContract: step.result,
           ...(replyParent ? { discussionReplyTo: replyParent } : {}) });
         durableExecution = correspondence;
       } catch (error) {
-        await assertAdmissionOpen(context);
+        await reconcileAdmissionRefusal(context);
         throw error;
       }
     } : undefined;
@@ -2304,17 +3158,10 @@ async function executeStepBlock(
     let preparedStep: Awaited<ReturnType<WorkflowStepPreparer>> | undefined;
     if (!admitted.execution || (isOriginInput && !rejoining)) {
       if (!rejoining) await context.deps.waitForNewWorkAdmission?.(context.signal);
-      if (!rejoining) await assertAdmissionOpen(context);
-      try {
-        await assertInputAuthorization();
-      } catch (error) {
-        if (error instanceof WorkflowLeafFailure) {
-          await context.deps.store.commitFact({ key, lifecycle: 'needs_attention', reason: error.code });
-        }
-        throw error;
-      }
+      if (!rejoining) assertWorkflowAbortSignal(context);
       preparedStep = await context.deps.prepareStep?.({
         runId: context.runId,
+        source: context.source,
         step: effectiveStep,
         ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
         ...(stepOrdinal === null ? {} : { stepOrdinal }),
@@ -2336,8 +3183,22 @@ async function executeStepBlock(
         ...(frame.item ? { item: frame.item } : {}),
         ...(frame.iteration ? { iteration: frame.iteration } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
+      }).catch(async (error: unknown) => {
+        if (context.signal?.aborted || error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption
+          || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable
+          || parseActionExecuteFailure(error)) throw error;
+        // Preparation precedes native dispatch. An unexpected local failure has
+        // no effect to reconcile, and rejoining the same accepted input repeats it.
+        const failed = await context.deps.store.commitFact({
+          key,
+          lifecycle: 'failed',
+          reason: WORKFLOW_STEP_PREPARATION_FAILED,
+          failureCause: projectActionFailureCauseV1(error, 'workflow.step.prepare'),
+        });
+        nativeTerminalCommitted = true;
+        throw persistedFailure(failed, context.automationCause)!;
       });
-      if (!rejoining) await assertAdmissionOpen(context);
+      if (!rejoining) assertWorkflowAbortSignal(context);
       if (preparedStep?.failure) {
         if (classifyWorkflowReviewEntryV1({ mayEnterReview: !rejoining && !durableExecution,
           pauseForReview: step.pauseForReview === true, isGeneration: isReviewGeneration, inputCompleted: false,
@@ -2350,7 +3211,7 @@ async function executeStepBlock(
           await awaitReviewedInvocation(row, context);
           return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
         }
-        await context.deps.store.commitFact({
+        const failed = await context.deps.store.commitFact({
           key,
           lifecycle: preparedStep.failure.kind,
           reason: preparedStep.failure.code,
@@ -2358,13 +3219,16 @@ async function executeStepBlock(
         });
         nativeTerminalCommitted = preparedStep.failure.kind === 'failed';
         throw new WorkflowLeafFailure(
-          'interrupted',
+          persistedFailure(failed, context.automationCause)?.state ?? 'interrupted',
           preparedStep.failure.code,
           preparedStep.failure.kind === 'failed',
         );
       }
     }
     const defaultWorkspaceOwner = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
+    const canPublishWorkspaceWithAdmission = !rejoining && !isOriginInput && !admitted.workspace?.descriptor
+      && selectedLeaf.participant?.kind !== 'model'
+      && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting');
     const workspaceResolution = await context.deps.resolveWorkspace({
       runId: context.runId,
       definition: selectedLeaf.authoredDefinition,
@@ -2373,6 +3237,7 @@ async function executeStepBlock(
       scope,
       producerBinding,
       conversationBinding,
+      ...(canPublishWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission: true } : {}),
       ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
       ...(defaultWorkspaceOwner ? { defaultWorkspaceOwner } : {}),
       ...((selectedLeaf.participant?.kind === 'model'
@@ -2384,26 +3249,17 @@ async function executeStepBlock(
         ? { conversationWorkspace: preparedStep.conversationWorkspace }
         : {}),
     });
-    if (!rejoining) await assertAdmissionOpen(context);
-    if (!workspaceResolution.ok) {
-      await context.deps.store.commitFact({ key, lifecycle: 'needs_attention', reason: workspaceResolution.code });
-      throw new WorkflowLeafFailure('interrupted', workspaceResolution.code);
-    }
+    if (!rejoining) assertWorkflowAbortSignal(context);
+    const resolvedWorkspace = await requireWorkflowWorkspace(workspaceResolution, admitted, context);
+    const workspaceForAdmission = workspaceResolution.publishWithAdmission ? { descriptor: resolvedWorkspace } : undefined;
     let execution: WorkflowStepExecutionResult;
     if (!admitted.execution && !rejoining) {
-      await assertAdmissionOpen(context);
+      assertWorkflowAbortSignal(context);
       await context.deps.waitForNewWorkAdmission?.(context.signal);
-      try {
-        await assertInputAuthorization();
-      } catch (error) {
-        if (error instanceof WorkflowLeafFailure) {
-          await context.deps.store.commitFact({ key, lifecycle: 'needs_attention', reason: error.code });
-        }
-        throw error;
-      }
     }
     execution = await context.deps.executeStep({
       runId: context.runId,
+      source: context.source,
       step: effectiveStep,
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
@@ -2423,7 +3279,7 @@ async function executeStepBlock(
       execution: selectedExecution,
       ...(selectedLeaf.participant ? { participant: selectedLeaf.participant } : {}),
       executionTarget,
-      workspace: workspaceResolution.workspace,
+      workspace: resolvedWorkspace,
       ...(preparedStep?.preparedStep !== undefined
         ? { preparedStep: preparedStep.preparedStep }
         : {}),
@@ -2431,27 +3287,26 @@ async function executeStepBlock(
       ...(rejoining && !admitted.execution ? { observationOnly: true } : {}),
       ...(frame.item ? { item: frame.item } : {}),
       ...(frame.iteration ? { iteration: frame.iteration } : {}),
-      beforeInputAdmission: async () => {
+      beforeInputAdmission: async (renderedText) => {
         await context.deps.waitForNewWorkAdmission?.(context.signal);
-        await assertAdmissionOpen(context);
-        await assertInputAuthorization();
+        assertWorkflowAbortSignal(context);
         if (!isOriginInput && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting'
           || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
             && admitted.execution.actionId === 'discussion.invite'))) {
           try {
-            admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting' });
+            admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting',
+              ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+              ...(renderedText !== undefined && admitted.input?.renderedText === undefined
+                ? { input: { ...authoredInput, renderedText } } : {}),
+            });
           } catch (error) {
             // A lost transition response is ambiguous. Do not dispatch on the
             // strength of a subsequent read that merely says `admitting`.
-            await assertAdmissionOpen(context);
+            await reconcileAdmissionRefusal(context);
             throw error;
           }
         }
-        // The admitting write is asynchronous too; Generate's live gate is
-        // the final boundary before releasing input, not a prepared capability.
-        if (isReviewGeneration && context.deps.checkReviewGenerationAuthority) await assertInputAuthorization();
         await context.deps.waitForNewWorkAdmission?.(context.signal);
-        await assertAdmissionOpen(context);
         assertWorkflowAbortSignal(context);
       },
       onSessionReady: async (correspondence) => {
@@ -2477,16 +3332,31 @@ async function executeStepBlock(
           && durableExecution.providerResumeIdentity
           ? { ...correspondence, providerResumeIdentity: durableExecution.providerResumeIdentity }
           : correspondence;
-        if (durableExecution?.kind === 'action' && correspondence.kind === 'detached_run'
-          && (durableExecution.actionId !== 'execution.run.start' || durableExecution.input.runId !== correspondence.runId
-            || durableExecution.localInputId !== correspondence.localInputId)) throw new Error('workflow_invocation_fact_conflict');
+        if (durableExecution?.kind === 'action' && correspondence.kind === 'detached_run') {
+          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(durableExecution.output);
+          const approvedStart = durableExecution.actionId === 'execution.run.start'
+            && approval.success && approval.data.actionId === durableExecution.actionId;
+          if ((durableExecution.actionId !== 'execution.run.start' && durableExecution.actionId !== 'execution.run.send')
+            || !approvedStart && durableExecution.input.runId !== correspondence.runId
+            || durableExecution.localInputId !== correspondence.localInputId) throw new Error('workflow_invocation_fact_conflict');
+        }
         durableExecution = persistedCorrespondence;
         const current = await context.deps.store.read(key);
-        const lifecycle = isOriginInput && current?.lifecycle === 'cancel_requested' ? 'cancel_requested' : 'running';
+        const lifecycle = isOriginInput && current?.lifecycle === 'cancel_requested' ? 'cancel_requested'
+          : current?.lifecycle === 'waiting_for_approval' && current.execution?.kind === 'session'
+            && sameStrictJsonValue(current.execution, persistedCorrespondence) ? 'waiting_for_approval' : 'running';
         await context.deps.store.commitFact({ key, lifecycle, execution: persistedCorrespondence,
           ...(current?.observationDeadline ? { observationDeadline: current.observationDeadline } : step.timeoutMs !== undefined && acceptedAtMs !== undefined
             ? { observationDeadline: { kind: 'at', expiresAt: new Date(acceptedAtMs + step.timeoutMs).toISOString() } } : {}),
         });
+        if (persistedCorrespondence.kind === 'session'
+          && (current?.lifecycle === 'admitting' || !sameStrictJsonValue(current?.execution, persistedCorrespondence))) {
+          logger.infoFile('[WORKFLOW] Run phase', {
+            event: 'workflow_run_phase', phase: 'session_input_accepted', runId: context.runId,
+            sessionId: persistedCorrespondence.sessionId, localId: persistedCorrespondence.localInputId,
+            timestamp: new Date().toISOString(),
+          });
+        }
         if (conversationBinding.kind === 'shared') {
           await context.deps.store.commitSharedConversation({
             scopeOwnerKey: conversationBinding.scopeOwnerKey,
@@ -2500,17 +3370,37 @@ async function executeStepBlock(
       },
       onExecutionObservation: async (observation) => {
         const currentExecution = durableExecution;
+        if ('sessionInputAttention' in observation) {
+          if (currentExecution?.kind !== 'session'
+            || currentExecution.sessionId !== observation.execution.sessionId
+            || currentExecution.localInputId !== observation.execution.localInputId) {
+            throw new Error('workflow_invocation_fact_conflict');
+          }
+          const current = await context.deps.store.read(key);
+          if (!current || current.lifecycle !== 'running' && current.lifecycle !== 'waiting_for_approval'
+            || context.signal?.aborted) return;
+          const lifecycle = observation.sessionInputAttention === null ? 'running' : 'waiting_for_approval';
+          const sessionPermissionPending = observation.sessionInputAttention === 'permission';
+          const permissionChanged = (current.sessionPermissionPending === true) !== sessionPermissionPending;
+          if (current.lifecycle === lifecycle && !permissionChanged) return;
+          await context.deps.store.commitFact({ key, lifecycle, ...(permissionChanged ? { sessionPermissionPending } : {}) });
+          return;
+        }
         if (observation.execution.kind === 'action') {
           const incoming = observation.execution;
           const consent = observation.setupConsentOutput
             ? readWorkflowProjectSetupConsentHold(incoming.actionId, observation.setupConsentOutput) : null;
-          const invitation = incoming.actionId === 'discussion.invite'
-            ? ActionApprovalRequestCreatedResultSchema.safeParse(incoming.output) : null;
+          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(incoming.output);
           const creationKey = `workflow:${context.runId}:${admitted.recordId}`;
           const invitationHold = executionTarget.kind === 'session' && selectedLeaf.participant?.kind === 'model'
             && incoming.actionId === 'discussion.invite' && incoming.localInputId === creationKey
             && incoming.actionRequestId === `${creationKey}:discussion.invite`
-            && invitation?.success === true && invitation.data.actionId === 'discussion.invite';
+            && approval.success && approval.data.actionId === 'discussion.invite';
+          const detachedStartHold = executionTarget.kind === 'detached_run'
+            && (incoming.actionId === 'execution.run.start' || incoming.actionId === 'execution.run.send')
+            && incoming.actionRequestId === `${incoming.localInputId}:${incoming.actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`
+            && approval.success && approval.data.actionId === incoming.actionId;
+          const approvalHold = invitationHold || detachedStartHold;
           const invitationToStartup = currentExecution?.kind === 'action' && currentExecution.actionId === 'discussion.invite'
             && incoming.actionId === 'session.spawn_new' && incoming.actionRequestId === creationKey
             && currentExecution.localInputId === creationKey && incoming.input.creationKey === creationKey;
@@ -2520,23 +3410,23 @@ async function executeStepBlock(
             || !sameStrictJsonValue(currentExecution.awaitedOperations, incoming.awaitedOperations))) {
             throw new Error('workflow_invocation_fact_conflict');
           }
-          if (!invitationHold && incoming.actionId !== (executionTarget.kind === 'session' ? 'session.spawn_new' : 'execution.run.start')
-            || incoming.awaitedOperations?.some(operation => operation.machineId !== workspaceResolution.workspace.machineId)) {
+          if (!approvalHold && incoming.actionId !== (executionTarget.kind === 'session' ? 'session.spawn_new' : 'execution.run.start')
+            || incoming.awaitedOperations?.some(operation => operation.machineId !== resolvedWorkspace.machineId)) {
             throw new Error('workflow_invocation_fact_conflict');
           }
           const current = await context.deps.store.read(key);
           if (current?.lifecycle === 'cancel_requested' || current?.lifecycle === 'cancelled'
             || context.signal?.aborted) return;
           durableExecution = incoming;
-          await context.deps.store.commitFact({ key, lifecycle: invitationHold ? 'waiting_for_approval' : consent ? 'needs_attention' : 'running', execution: incoming,
-            ...(invitationHold ? { reason: 'approval_required' } : consent ? { reason: consent.code } : {}) });
+          await context.deps.store.commitFact({ key, lifecycle: approvalHold ? 'waiting_for_approval' : consent ? 'needs_attention' : 'running', execution: incoming,
+            ...(approvalHold ? { reason: 'approval_required' } : consent ? { reason: consent.code } : {}) });
           return;
         }
         if (currentExecution && (
           currentExecution.kind !== 'action' && (currentExecution.kind !== 'detached_run'
           || currentExecution.runId !== observation.execution.runId
           || currentExecution.localInputId !== observation.execution.localInputId)
-          || currentExecution.kind === 'action' && (currentExecution.actionId !== 'execution.run.start'
+          || currentExecution.kind === 'action' && ((currentExecution.actionId !== 'execution.run.start' && currentExecution.actionId !== 'execution.run.send')
             || currentExecution.localInputId !== observation.execution.localInputId)
         )) {
           throw new Error('workflow_invocation_fact_conflict');
@@ -2565,7 +3455,7 @@ async function executeStepBlock(
       ...(context.signal ? { signal: context.signal } : {}),
     });
     if (execution.kind === 'needs_attention' && (execution.code === 'approval_required' || execution.code === 'approval_unavailable')
-      && durableExecution?.kind === 'action' && durableExecution.actionId === 'discussion.invite') {
+      && durableExecution?.kind === 'action' && ActionApprovalRequestCreatedResultSchema.safeParse(durableExecution.output).success) {
       // A reclaimed or non-live observer retains the same existing Artifact.
       throw new WorkflowControlBoundary('paused', execution.code);
     }
@@ -2591,7 +3481,7 @@ async function executeStepBlock(
             await awaitReviewedInvocation(row, context);
             return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
           }
-          await context.deps.store.commitFact({
+          const failedInvocation = await context.deps.store.commitFact({
             key,
             lifecycle: 'failed',
             reason: error.code,
@@ -2600,6 +3490,10 @@ async function executeStepBlock(
             ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}),
           });
           nativeTerminalCommitted = true;
+          throw new WorkflowLeafFailure(
+            persistedFailure(failedInvocation, context.automationCause)!.state,
+            error.code, error.collectable, error.resultFailureReason,
+          );
         }
         throw error;
       }
@@ -2615,10 +3509,12 @@ async function executeStepBlock(
         await awaitReviewedInvocation(row, context);
         return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
       }
+      const advances = !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
       await context.deps.store.commitFact({
         key,
         lifecycle: 'completed',
         result,
+        ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
         ...(isReviewGeneration ? { review: { resultSource: { kind: 'execution_input' as const } } } : {}),
         ...(execution.usage ? { usage: execution.usage } : {}),
         ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}),
@@ -2632,7 +3528,9 @@ async function executeStepBlock(
       isGeneration: isReviewGeneration, inputCompleted: false, observation: execution,
       continuationRefusedBeforeAdmission: generationContinuationRefused }) === 'waiting_for_review') {
       const row = await enterReview({ key, lifecycle: 'waiting_for_review', reason: execution.code,
-        ...(execution.kind === 'failed' && execution.runtimeIssueV1 ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
+        ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.failureCause
+          ? { failureCause: execution.failureCause } : {}),
+        ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.runtimeIssueV1 ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
         ...(execution.kind === 'failed' && execution.reasonDetails ? { reasonDetails: execution.reasonDetails } : {}),
         ...(execution.kind === 'failed' && execution.message !== undefined ? { reasonMessage: execution.message } : {}),
         ...(execution.usage ? { usage: execution.usage } : {}),
@@ -2650,8 +3548,6 @@ async function executeStepBlock(
       // Session it creates before this leaf can release custody.
       throw new WorkflowRuntimeInterruption();
     }
-    const authorizationRevoked = context.signal?.aborted
-      && context.signal.reason === WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON;
     const failStopClosure = classifyWorkflowAbort(context.signal) === 'fail_stop';
     if (isOriginInput && execution.kind === 'cancelled' && execution.code === 'workflow_origin_input_withdrawn') {
       const control = await context.deps.store.readControl(context.runId);
@@ -2659,6 +3555,10 @@ async function executeStepBlock(
         await context.deps.store.commitFact({ key, lifecycle: 'pending' });
         throw new WorkflowControlBoundary('paused');
       }
+    }
+    if (!failStopClosure && isOriginInput && !durableExecution && execution.kind === 'needs_attention' && execution.code === 'held_by_person') {
+      await context.deps.store.commitFact({ key, lifecycle: 'needs_attention', reason: execution.code, reasonMessage: execution.message });
+      throw new WorkflowControlBoundary('paused', execution.code);
     }
     const unresolvedOrigin = isOriginInput && execution.kind === 'needs_attention'
       ? await context.deps.store.read(key) : undefined;
@@ -2672,60 +3572,34 @@ async function executeStepBlock(
           ? 'cancel_requested' : current?.lifecycle ?? 'admitting', reason: execution.code });
       throw new WorkflowLeafFailure('interrupted', execution.code);
     }
-    // A failed original startup owns no Workflow input to reattach. Preserve
-    // its definitive failure through reconstruction and settle parent custody;
-    // failures of an already-admitted native input retain ordinary recovery.
-    const state = execution.kind === 'failed' && hasFailedSessionStartup(durableExecution) ? 'failed'
-      : execution.kind === 'failed' || execution.kind === 'needs_attention'
-      || (execution.kind === 'outcome_uncertain' && durableExecution !== undefined)
-      ? 'interrupted'
-      : execution.kind;
     const reason = failStopClosure
       ? failStopCausalReason(context.signal)
-      : authorizationRevoked && execution.kind === 'cancelled'
-      ? WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON
       : execution.code;
-    await context.deps.store.commitFact({
+    const failed = await context.deps.store.commitFact({
       key,
       lifecycle: failStopClosure ? 'cancelled' : execution.kind,
       reason,
-      ...(execution.kind === 'failed' && execution.runtimeIssueV1 && reason === execution.code
+      ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.failureCause && reason === execution.code
+        ? { failureCause: execution.failureCause } : {}),
+      ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.runtimeIssueV1 && reason === execution.code
         ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
       ...(execution.kind === 'failed' && execution.reasonDetails && reason === execution.code
         ? { reasonDetails: execution.reasonDetails } : {}),
-      ...(execution.kind === 'failed' && execution.message !== undefined
+      ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.message !== undefined
         ? { reasonMessage: execution.message } : {}),
       ...(execution.usage ? { usage: execution.usage } : {}),
       ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}),
     });
     nativeTerminalCommitted = execution.kind === 'failed' || execution.kind === 'cancelled';
-    if (authorizationRevoked && execution.kind === 'cancelled') {
-      throw new WorkflowLeafFailure(
-        'interrupted',
-        WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON,
-      );
-    }
     if (context.signal?.aborted && context.signal.reason instanceof WorkflowLeafFailure) {
       throw context.signal.reason;
     }
     throw new WorkflowLeafFailure(
-      state,
+      persistedFailure(failed, context.automationCause)?.state ?? 'interrupted',
       execution.code ?? execution.kind,
       execution.kind === 'failed',
     );
   } catch (error) {
-    if (error instanceof WorkflowGenerationRefusal && !rejoining && !durableExecution
-      && classifyWorkflowReviewEntryV1({ mayEnterReview: !context.signal?.aborted,
-        pauseForReview: step.pauseForReview === true, isGeneration: isReviewGeneration, inputCompleted: false,
-        observation: { kind: 'failed', code: error.code }, continuationRefusedBeforeAdmission: true }) === 'waiting_for_review') {
-      const row = await enterReview({ key, lifecycle: 'waiting_for_review', reason: error.code,
-        reasonMessage: `Couldn't generate: ${error.code}` }, context, () => {
-        nativeTerminalCommitted = true;
-        releaseAdmission();
-      });
-      await awaitReviewedInvocation(row, context);
-      return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
-    }
     if (executionTarget.kind === 'detached_run' && !nativeTerminalCommitted) {
       admissionFailure = { error };
     }
@@ -2754,7 +3628,9 @@ function validateStepResult(
   if (!observation) throw new WorkflowLeafFailure('interrupted', 'invalid_result_contract', true);
   const decoded = decodeExecutionRunResultObservation(observation, step.result);
   if (!decoded.ok) {
-    throw new WorkflowLeafFailure('interrupted', 'invalid_result_contract', true, decoded.reason);
+    throw new WorkflowLeafFailure('interrupted', observation.encoding === 'raw_text'
+      ? readWorkflowSessionReplyFailureCode(observation.value, 'invalid_result_contract') : 'invalid_result_contract',
+    true, decoded.reason);
   }
   return decoded.value;
 }
@@ -2845,17 +3721,22 @@ async function executeLoop(
     const loopRecord = await context.deps.store.read(activeLoopKey);
     if (!loopRecord) throw new WorkflowRuntimeInterruption();
     const failStopReason = `container_fail_stop:${loopRecord.recordId}`;
+    const nextLoopProgress = (
+      nextMemberIndex: number,
+      nextBodyBlockOrdinal: number,
+      outcome?: WorkflowLoopOutcomeV1,
+    ) => ({
+      ...loopProgress,
+      nextMemberIndex: String(nextMemberIndex),
+      nextBodyBlockOrdinal: String(nextBodyBlockOrdinal),
+      ...(outcome ? { closing: { code: 'loop_completed' as const, outcome } } : {}),
+    });
     const commitLoopProgress = async (
       nextMemberIndex: number,
       nextBodyBlockOrdinal: number,
       outcome?: WorkflowLoopOutcomeV1,
     ): Promise<void> => {
-      loopProgress = {
-        ...loopProgress,
-        nextMemberIndex: String(nextMemberIndex),
-        nextBodyBlockOrdinal: String(nextBodyBlockOrdinal),
-        ...(outcome ? { closing: { code: 'loop_completed', outcome } } : {}),
-      };
+      loopProgress = nextLoopProgress(nextMemberIndex, nextBodyBlockOrdinal, outcome);
       await context.deps.store.commitFact({ key: loopKey, lifecycle: 'running', container: loopProgress });
     };
     if (repetition.kind === 'items') {
@@ -2929,12 +3810,13 @@ async function executeLoop(
           const waiting = scheduledPipelines[nextPipelineIndex];
           // Item input is lazy: only the immediately reached unstarted member
           // is durable while every authored worker slot is occupied.
+          if (!pipeline || !waiting || repetition.maxConcurrent === undefined || index + 1 < workerCount) {
+            return pipeline;
+          }
           const persist = scheduling.then(async () => {
-            if (pipeline && waiting && repetition.maxConcurrent !== undefined && index + 1 >= workerCount) {
-              assertWorkflowAbortSignal(itemContext);
-              await persistWaitingForCapacity({ owner: block, source: waiting.source,
-                scope: waiting.scope, context: itemContext, parentKey, memberOrdinal: waiting.memberOrdinal });
-            }
+            assertWorkflowAbortSignal(itemContext);
+            await persistWaitingForCapacity({ owner: block, source: waiting.source,
+              scope: waiting.scope, context: itemContext, parentKey, memberOrdinal: waiting.memberOrdinal });
           });
           scheduling = persist.catch(() => undefined);
           await persist;
@@ -2959,20 +3841,30 @@ async function executeLoop(
     const evaluatorOutcomes: WorkflowJsonValue[] = [];
 
     for (let index = persistedMemberIndex; index < count; index += 1) {
+      const iterationScope = [...scope, { kind: 'iteration' as const, blockId: block.id, index }];
+      const iterationPath = { blockId: block.id, scope: iterationScope };
+      const seedPosition = context.seed?.classify(iterationPath);
+      if (seedPosition === 'before') continue;
+      if (seedPosition === 'after' && context.seed?.kind === 'test_step') break;
+      const loopResults = context.seed?.results ?? context.deps.store;
       const iteration = { index, position: index + 1, count, stopReason: null };
       const iterationFrame = childFrame(frame, { iteration });
       iterationFrame.loop = { blockId: block.id, kind: repetition.kind, ownerKey: activeLoopKey, index };
       iterationFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
       if (repetition.kind === 'evaluate' && repetition.history !== 'none' && evaluatorOutcomes.length === 0 && index > 0) {
         const first = repetition.history === 'latest' ? index - 1 : 0;
-        for (let prior = first; prior < index; prior++) {
-          const historical = await readWorkflowLoopBodyFrame({ runId: context.runId, store: context.deps.store, frame: iterationFrame, index: prior });
-          const evaluator = historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: context.deps.store,
-            frame: historical, blockId: repetition.evaluator.id }) : undefined;
-          evaluatorOutcomes.push(await readInvocationResult(evaluator, context.deps.store, iterationFrame, context.deps.sessionContext));
-        }
+        const reconstructed = await Promise.all(
+          Array.from({ length: index - first }, async (_, offset) => {
+            const prior = first + offset;
+            const historical = await readWorkflowLoopBodyFrame({ runId: context.runId, store: loopResults, frame: iterationFrame, index: prior });
+            const evaluator = historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: loopResults,
+              frame: historical, blockId: repetition.evaluator.id }) : undefined;
+            if (evaluator?.lifecycle === 'failed' && repetition.evaluator.onFailure?.then === 'continue') return undefined;
+            return await readInvocationResult(evaluator, loopResults, iterationFrame, context.deps.sessionContext);
+          }),
+        );
+        evaluatorOutcomes.push(...reconstructed.filter(value => value !== undefined));
       }
-      const iterationScope = [...scope, { kind: 'iteration' as const, blockId: block.id, index }];
       const selectedEvaluatorHistory = repetition.kind !== 'evaluate' || repetition.history === 'none'
         ? []
         : repetition.history === 'latest'
@@ -2989,36 +3881,45 @@ async function executeLoop(
         memberOrdinal: String(index),
         afterBlocks: repetition.kind === 'evaluate'
           ? async (iterationFrameKey) => {
-              await executePublishedLeaf(
-                repetition.evaluator,
-                iterationScope,
-                iterationFrame,
-                context,
-                iterationFrameKey,
-                String(block.body.length),
-                selectedEvaluatorHistory.length === 0
-                  ? []
-                  : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }],
-              );
+              const ordinal = String(block.body.length);
+              await executeLeafWithFailureHandler(repetition.evaluator, iterationScope, iterationFrame, context,
+                iterationFrameKey, ordinal, async () => {
+                  await executePublishedLeaf(repetition.evaluator, iterationScope, iterationFrame, context, iterationFrameKey, ordinal,
+                    selectedEvaluatorHistory.length === 0 ? [] : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }]);
+                });
             }
           : undefined,
       });
       if (iterationFrame.collectedFailures) frame.collectedFailures = true;
+      if (seedPosition === 'enclosing' && context.seed?.kind === 'test_step') {
+        loopProgress = nextLoopProgress(index + 1, 0);
+        return loopProgress;
+      }
       let evaluationDecision: WorkflowJsonValue | undefined;
       if (repetition.kind === 'evaluate') {
-        evaluationDecision = await readInvocationResult(await resolveWorkflowProducerInFrame({ runId: context.runId,
-          store: context.deps.store, frame: iterationFrame, blockId: repetition.evaluator.id }), context.deps.store, iterationFrame, context.deps.sessionContext);
-        evaluatorOutcomes.push(evaluationDecision);
+        const evaluator = await resolveWorkflowProducerInFrame({ runId: context.runId,
+          store: loopResults, frame: iterationFrame, blockId: repetition.evaluator.id });
+        if (evaluator?.lifecycle === 'failed' && repetition.evaluator.onFailure?.then === 'continue') {
+          frame.collectedFailures = true;
+          evaluationDecision = 'continue';
+        } else {
+          evaluationDecision = await readInvocationResult(evaluator, loopResults, iterationFrame, context.deps.sessionContext);
+          evaluatorOutcomes.push(evaluationDecision);
+        }
       }
       if (repetition.kind === 'until') {
         const stop = await evaluateWorkflowStopCondition(
           repetition.stopWhen,
           createResolutionRuntime(context.inputs, iterationFrame, context.deps.store, context.deps.sessionContext),
         );
-        await commitLoopProgress(index + 1, 0, stop.matched
-          ? { kind: 'stop_condition', ...(stop.arm === undefined ? {} : { arm: stop.arm }) }
-          : index === count - 1 ? { kind: 'exhausted', rounds: count } : undefined);
-        if (stop.matched) break;
+        const outcome = stop.matched
+          ? { kind: 'stop_condition' as const, ...(stop.arm === undefined ? {} : { arm: stop.arm }) }
+          : index === count - 1 ? { kind: 'exhausted' as const, rounds: count } : undefined;
+        if (stop.matched || index === count - 1) {
+          loopProgress = nextLoopProgress(index + 1, 0, outcome);
+          return loopProgress;
+        }
+        await commitLoopProgress(index + 1, 0, outcome);
       }
       if (repetition.kind === 'evaluate') {
         const decision = evaluationDecision;
@@ -3028,13 +3929,21 @@ async function executeLoop(
           : decision;
         if (typeof normalized !== 'string') throw new WorkflowLeafFailure('failed', 'invalid_result_contract');
         // Declared membership is enforced by the shared result codec, not here.
-        await commitLoopProgress(index + 1, 0, normalized !== 'continue'
-          ? { kind: 'decision', value: normalized,
+        const outcome = normalized !== 'continue'
+          ? { kind: 'decision' as const, value: normalized,
             ...(isWorkflowJsonObject(decision) && typeof decision.reason === 'string' ? { reason: decision.reason } : {}) }
-          : index === count - 1 ? { kind: 'exhausted', rounds: count } : undefined);
-        if (normalized !== 'continue') break;
+          : index === count - 1 ? { kind: 'exhausted' as const, rounds: count } : undefined;
+        if (normalized !== 'continue' || index === count - 1) {
+          loopProgress = nextLoopProgress(index + 1, 0, outcome);
+          return loopProgress;
+        }
+        await commitLoopProgress(index + 1, 0, outcome);
       }
       if (repetition.kind === 'count') {
+        if (index + 1 === count) {
+          loopProgress = nextLoopProgress(index + 1, 0);
+          return loopProgress;
+        }
         await commitLoopProgress(index + 1, 0);
       }
     }

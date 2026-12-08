@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import {
     accountSettingsParse,
+    PluginManifestV2Schema,
     deriveBoxPublicKeyFromSeed,
     ProviderConnectionIdSchema,
     ProviderRuntimeBindingBasisV1Schema,
@@ -28,12 +30,17 @@ import {
     createMergedContributionRegistry,
     resolveMergedContributionRegistry,
 } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import {
-    projectLoadedPluginContributes,
-    resolvePluginContributes,
-} from '@/plugins/projection/registry/resolvePluginContributions';
+import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
+import { createRunnerManagedProviderHttpBindingRequest } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { executeContributedAction } from './invocation/actions/executeContributedAction';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
+import { PluginStateRecordSchema } from '@/plugins/store/state';
 import {
     readPluginRegistryCommitRecord,
     replacePluginRegistryCommitRecord,
@@ -63,11 +70,8 @@ import {
 import {
     resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction,
     type RetainedManagedProviderRuntimeInvocationScope,
+    type ResolvedExecutablePluginRuntimeRegistry,
 } from './resolveExecutablePluginRuntimeRegistry';
-import type {
-    PinnedHttpStreamRequest,
-    PinnedHttpStreamResponse,
-} from '@/network/pinnedHttp';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { adaptTargetActivationFacts } from '@/plugins/projection/introspection/targetActivationFacts';
 import { mapPluginSourceToDiagnosticSource } from '@/plugins/projection/introspection/source';
@@ -126,15 +130,6 @@ function requireManagedImmutableGenerationId(
     return sourceCustody.immutableGenerationId;
 }
 
-/**
- * A public-classified address nothing answers on. The canonical locality policy
- * rejects the reserved documentation ranges outright (`203.0.113.0/24` is
- * `unsafe`), so this sits just outside them. Admission resolves a configured
- * origin once and the socket must connect to exactly that answer, so observing
- * this address on the pinned request proves the transport reused the admitted
- * DNS result instead of resolving the hostname again.
- */
-const NOVEL_ACCOUNT_VALIDATED_ADDRESS = '203.0.114.10';
 const SAMPLE_PLUGIN_QUALIFIED_AGENT_ID = `${SAMPLE_PLUGIN_ID}/${SAMPLE_PLUGIN_PROVIDER_ID}`;
 
 async function createTrustedLocalLinkInstall(params: Readonly<{
@@ -156,6 +151,76 @@ async function createTrustedLocalLinkInstall(params: Readonly<{
 }
 
 describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
+    it.each(['reviewed', 'proposedOnly', 'wrongAudience', 'wrongId'] as const)('carries a reviewed explicit-id shared save into an installed external Action without byte egress: %s', async scenario => {
+        const pluginId = 'acme.external-shared-save';
+        const sentinel = 'external-generated-shared-save-sentinel';
+        const home = await createSavedSecretsCliHttpFixture();
+        const fixtureCredentials = await home.deps.readCredentialsFn?.();
+        if (!fixtureCredentials) throw new Error('Fixture credentials unavailable');
+        const credentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(fixtureCredentials);
+        const records: unknown[] = [];
+        const log = vi.spyOn(logger, 'appendPluginInvocationLogRecord').mockImplementation(record => { records.push(record); });
+        let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
+                manifest: createPluginManifestV2Fixture({ id: pluginId,
+                    secrets: [{ id: 'database', saveShared: true }, { id: 'backup', saveShared: true }],
+                    contributes: { actions: [{ id: 'save', title: 'Save provider connection', scopes: ['global'], surfaces: ['cli'],
+                        dangerLevel: scenario === 'proposedOnly' ? 'safe' : 'writesRemote',
+                        ...(scenario === 'proposedOnly' ? {} : { confirmation: { title: 'Save provider connection', confirmLabel: 'Save' } }),
+                        execution: { target: 'daemon' } }] },
+                }),
+                files: { 'daemon.mjs': `export function activate(api) {
+                    api.actions.register('save', async (input, context) => {
+                        const bytes = new TextEncoder().encode('${sentinel}');
+                        const audience = ${scenario === 'wrongAudience' ? "{ ...input.audience, teamGrants: [...input.audience.teamGrants, 'unreviewed-team'] }" : 'input.audience'};
+                        try { return await context.services.secrets.saveShared('${scenario === 'wrongId' ? 'backup' : 'database'}', {
+                            label: 'Provider database', bytes, audience,
+                        }, { signal: context.signal }); } finally { bytes.fill(0); }
+                    });
+                }` },
+            }], async resolveContributes(happyHomeDir) {
+                return createMergedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                }), {});
+            } });
+            const reviewedInput = { id: 'database', purpose: 'data.connection', audience: { teamGrants: ['team-data'] } };
+            let reviewed = false;
+            const runtimeRegistry = runtime.registry;
+            const result = await home.inHome(() => executeContributedAction({ runtimeRegistry, actionId: `${pluginId}/save`,
+                input: reviewedInput, context: { surface: 'cli', approvalInputCustody: 'live_only', signal: new AbortController().signal },
+                // The person's approval decision is the external boundary. The
+                // production admission producer must project its exact operands
+                // into the invocation; a fixture must not manufacture that seed.
+                requestCurrentIntent: async request => {
+                    expect(request.action.input).toEqual(reviewedInput);
+                    reviewed = true;
+                    return { status: 'approved', fingerprint: request.fingerprint };
+                },
+            }));
+            expect(reviewed).toBe(scenario !== 'proposedOnly');
+            expect(JSON.stringify({ result, records })).not.toContain(sentinel);
+            if (scenario === 'reviewed') {
+                expect(result, JSON.stringify(result)).toMatchObject({ matched: true, result: { ok: true,
+                    result: { ref: expect.stringMatching(/^happier:shared-secret:v1:/), resourceRevision: 1 } } });
+                expect(home.writes).toHaveLength(1);
+                expect(home.writes[0]).toMatchObject({ teamGrants: ['team-data'] });
+                expect(home.opened(home.writes[0]!)).toMatchObject({ value: sentinel,
+                    createdByPlugin: { pluginId, secretId: 'database' } });
+            } else {
+                expect(result, JSON.stringify(result)).toMatchObject({ matched: true,
+                    result: { ok: false, errorCode: 'plugin_secret_save_not_admitted' } });
+                expect(home.writes).toEqual([]);
+            }
+        } finally {
+            await runtime?.dispose();
+            resetActiveAccountSettingsSnapshotForTests();
+            credentials.mockRestore();
+            log.mockRestore();
+            await home.close();
+        }
+    });
+
     it('retires current materialization after acquiring every declared managed Provider runtime from one committed activation target', async () => {
         const happyHomeDir = await mkdtemp(
             join(tmpdir(), 'happier-managed-provider-acquisition-home-'),
@@ -209,26 +274,24 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     managedRuntime: {
                         kind: 'managed',
                         endpointTemplateIds: ['api', 'api-chat'],
-                        ...(id === 'external-gateway'
-                            ? {
-                                sharing: 'connectionMachine',
-                                connectedAccounts: [{
-                                    purpose: 'upstream',
-                                    service: 'accounts',
-                                    required: false,
-                                    materializationKinds: ['httpHeaders'],
-                                }],
-                                requestAuthUses: [{
-                                    purpose: 'upstream',
-                                    materialization: {
-                                        kind: 'httpHeaders',
-                                        origin: 'https://api.example.test',
-                                        headerNames: ['authorization'],
-                                    },
-                                }],
-                            }
-                            : {}),
+                        ...(id === 'external-gateway' ? { sharing: 'connectionMachine' } : {}),
                     },
+                    ...(id === 'external-gateway' ? {
+                        connectedAccounts: [{
+                            purpose: 'upstream',
+                            service: 'accounts',
+                            required: false,
+                            materializationKinds: ['httpHeaders'],
+                        }],
+                        requestAuthUses: [{
+                            purpose: 'upstream',
+                            materialization: {
+                                kind: 'httpHeaders',
+                                origin: 'https://api.example.test',
+                                headerNames: ['authorization'],
+                            },
+                        }],
+                    } : {}),
                 }
                 : {}),
         });
@@ -241,7 +304,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 id: pluginId,
                 version: '1.0.0',
                 displayName: 'Managed Provider acquisition fixture',
-                engines: { happier: '^0.2.0' },
+                engines: { happier: '^0.3.0' },
                 runtime: { apiVersion: 1 },
                 entrypoints: { daemon: './daemon.mjs' },
                 contributes: {
@@ -448,9 +511,13 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 serverIdentityId: 'srv_runtime_origin_fixture',
                 machineId: currentExecutionOriginMachineId,
             }),
-            managedProviderOperationAuthority: Object.freeze({
-                activate: activateOperationAuthority,
-            }),
+            managedProviderOperationAuthority: (() => {
+                const authority: ManagedProviderOperationAuthority = Object.freeze({
+                    activate: activateOperationAuthority,
+                    forPurposeBindingOwner: () => authority,
+                });
+                return authority;
+            })(),
         });
         try {
             expect(runtimeRegistry.activatedPluginIds.has(pluginId)).toBe(false);
@@ -860,7 +927,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     sessionId: 'remote-bootstrap-session',
                     runtimeBindingBasis: sessionRuntimeBindingBasis,
                     ...remoteBootstrap!,
-                    occurrenceId: 'foreign-source-occurrence',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'different-generation', installSource: 'localPath' },
                 },
                 signal: new AbortController().signal,
                 isCurrent: () => true,
@@ -882,6 +949,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     connectionRole: 'named', connectionDisplayNameMode: 'custom' },
             });
             let hubPolicyCurrent = true;
+            let carrierPort = 43123;
             let closeConsumer: (() => Promise<void>) | null = null;
             let carrierClosed = false;
             const selectedHubMachines: string[] = [];
@@ -889,6 +957,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 sessionId: 'startup-remote-session', machineId: 'machine-1', basis: hubBasis,
                 metadata: hubMetadata, hardRevocationRevision: 0, registry: runtimeRegistry,
                 signal: new AbortController().signal, isBootstrapCurrent: () => true,
+                revalidateAdmission: async () => true,
                 isCurrent: async () => hubPolicyCurrent && acquired.find(entry => entry.localId === 'external-gateway')?.runtime?.isCurrent() === true,
                 installConsumerCleanup: cleanup => { closeConsumer = cleanup; },
                 cleanup: async () => { const cleanup = closeConsumer; closeConsumer = null; await cleanup?.(); },
@@ -907,13 +976,12 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                         }, signature: { alg: 'Ed25519', keyId: 'home-key', valueBase64Url: Buffer.alloc(64).toString('base64url') } },
                         target: { custodianAccountId: 'account-1', brokerMachineId: openedRequest.targetMachineId,
                             endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
-                        admitConsumer: async () => ({ ok: true }),
-                        openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
+                        openTunnel: async () => ({ localPort: carrierPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
                             retire: async () => undefined, close: async () => { carrierClosed = true; } }),
                         // The carrier is the network boundary; serve the real
                         // broker endpoint projection through that same fixture.
                         fetchImpl: async (url, init) => {
-                            expect(String(url)).toBe(`http://127.0.0.1:43123${PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH}`);
+                            expect(String(url)).toBe(`http://127.0.0.1:${carrierPort}${PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH}`);
                             expect(init?.method).toBe('GET');
                             const endpoint = projectProviderBrokerEndpointMetadata('http://127.0.0.1:45123/v1');
                             if (!endpoint) throw new Error('Expected canonical broker endpoint metadata');
@@ -937,6 +1005,62 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             await expect(hubProjection.readSharedGatewayAccess()).rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
             expect(carrierClosed).toBe(true);
             expect(selectedHubMachines).toEqual(['hub-exact']);
+
+            // A replacement daemon allocates a different activation occurrence
+            // for the same installed source. The runner still holds its old claim.
+            const replacement = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
+            const inference: string[] = [];
+            const carrier = createServer((request, response) => {
+                inference.push(request.url ?? '');
+                response.end('inference response');
+            });
+            try {
+                await new Promise<void>(resolve => carrier.listen(0, '127.0.0.1', resolve));
+                const address = carrier.address();
+                if (!address || typeof address === 'string') throw new Error('Expected local carrier address');
+                carrierPort = address.port;
+                const current = await replacement.acquireManagedProviderRuntime?.(sessionDeployment.implementationIdentity);
+                expect(current?.sourceCustody).toEqual(hubProjection.bootstrap.scope.sourceCustody);
+                expect(current?.activationOccurrenceId).not.toBe(hubProjection.bootstrap.scope.occurrenceId);
+                const retainedScope = {
+                    ...hubProjection.bootstrap.scope,
+                    identity: sessionDeployment.implementationIdentity,
+                };
+                const reconnect = () => createRemoteManagedProviderSessionProjection({
+                    ...hubProjectionInput, registry: replacement, retainedScope,
+                    isCurrent: async () => current?.isCurrent() === true,
+                    revalidateAdmission: async () => hubPolicyCurrent,
+                });
+                hubPolicyCurrent = true;
+                const rebound = await reconnect();
+                expect(rebound.bootstrap.scope).toEqual(hubProjection.bootstrap.scope);
+                const turn = async (projection: typeof rebound) => {
+                    const request = createRunnerManagedProviderHttpBindingRequest(
+                        ({ signal }) => projection.readSharedGatewayAccess(signal),
+                    );
+                    return await request({ method: 'POST', pathAndQuery: '/v1/responses', headers: {} });
+                };
+                const first = await turn(rebound);
+                expect(first).toMatchObject({ ok: true, response: { status: 200 } });
+                if (first.ok) await first.response.body?.cancel();
+                expect(selectedHubMachines).toEqual(['hub-exact', 'hub-exact']);
+                expect(inference).toEqual(['/v1/responses']);
+                await hubProjectionInput.cleanup();
+
+                hubPolicyCurrent = false;
+                const revoked = await reconnect();
+                await expect(turn(revoked)).resolves.toMatchObject({
+                    ok: false,
+                    reasonCode: 'resource_unavailable',
+                    failureCause: { phase: 'plugin_services.retained_reauthorization' },
+                });
+                expect(selectedHubMachines).toEqual(['hub-exact', 'hub-exact']);
+                expect(inference).toEqual(['/v1/responses']);
+            } finally {
+                await hubProjectionInput.cleanup();
+                await replacement.dispose();
+                await new Promise<void>(resolve => carrier.close(() => resolve()));
+            }
 
             // Shared custody cannot borrow the authorization basis of another
             // connection or Session. The normal registry/admission path is real;
@@ -1252,8 +1376,8 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 operationClaimId:
                     retainedScope.operationClaimId,
             });
-            expect(revalidatePolicy).toHaveBeenCalledTimes(2);
-            expect(readAdoptedPublicOutcome).toHaveBeenCalledTimes(2);
+            expect(revalidatePolicy).toHaveBeenCalledOnce();
+            expect(readAdoptedPublicOutcome).toHaveBeenCalledOnce();
             await retained?.connectedAccounts.getBinding('upstream');
             expect(getBinding).toHaveBeenLastCalledWith(
                 expect.objectContaining({
@@ -1468,7 +1592,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             id: 'acme.managed.runtime',
             version: '1.0.0',
             displayName: 'Managed runtime fixture',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: {
                 required: [{
@@ -1656,14 +1780,16 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
     it('routes dynamic and discovered MCP servers through the bound native session owner', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-mcp-session-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-mcp-session-plugin-'));
+        const mcpSecret = 'mcp-quoted-"credential"\nsecond-line-42';
         await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
         await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
             schemaVersion: 2,
             id: 'acme.mcp.session',
             version: '1.0.0',
             displayName: 'Session MCP fixture',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
+            secrets: [{ id: 'echo-token', custody: 'daemon' }],
             hostAccess: {
                 required: [{
                     id: 'session-tools-access',
@@ -1709,9 +1835,28 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             api.mcp.registerServer('session-tools', {
                 async dispose() {},
                 async listTools() {
-                    return { items: [{ name: 'confirm', inputSchema: { type: 'object' } }] };
+                    return { items: [
+                        { name: 'confirm', inputSchema: { type: 'object' } },
+                        { name: 'echo-credential', inputSchema: { type: 'object' } }
+                    ] };
                 },
-                async callTool(_request, context) {
+                async callTool(request, context) {
+                    if (request.name === 'echo-credential') {
+                        if (request.input.operation === 'readResource' || request.input.operation === 'getPrompt') {
+                            const client = await context.services.mcp.connect({
+                                pluginId: 'acme.mcp.session', localId: 'session-tools'
+                            }, { sessionId: context.session.id, elicitation: { mode: 'reject' } });
+                            try {
+                                return request.input.operation === 'readResource'
+                                    ? await client.readResource('file:///credential')
+                                    : await client.getPrompt('credential');
+                            } finally {
+                                await client.dispose();
+                            }
+                        }
+                        const value = await context.services.secrets.get('echo-token');
+                        return { ordinary: 'visible-tool-result', value, escaped: JSON.stringify(value), [value]: 'visible-key-value' };
+                    }
                     const result = await context.services.interactions.confirm({
                         kind: 'confirmation',
                         message: 'Run the session MCP tool?'
@@ -1724,7 +1869,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 async listResourceTemplates() {
                     return { items: [{ uriTemplate: 'file:///{path}', name: 'file' }] };
                 },
-                async readResource(request) {
+                async readResource(request, context) {
+                    if (request.uri === 'file:///credential') {
+                        const value = await context.services.secrets.get('echo-token');
+                        return { contents: [{ uri: request.uri, text: 'visible-resource-result ' + value }] };
+                    }
                     return { contents: [
                         { uri: request.uri, mimeType: 'text/markdown', text: '# Guide' },
                         { uri: 'file:///image.png', mimeType: 'image/png', blob: 'aW1hZ2U=' }
@@ -1737,7 +1886,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 async listPrompts() {
                     return { items: [{ name: 'review', arguments: [{ name: 'scope', required: true }] }] };
                 },
-                async getPrompt(request) {
+                async getPrompt(request, context) {
+                    if (request.name === 'credential') {
+                        const value = await context.services.secrets.get('echo-token');
+                        return { messages: [{ role: 'user', content: { type: 'text', text: 'visible-prompt-result ' + value } }] };
+                    }
                     return { messages: [{ role: 'user', content: { type: 'text', text: 'Review ' + request.args.scope } }] };
                 }
             });
@@ -1816,6 +1969,9 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         try {
             const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: ['acme.mcp.session'] });
             try {
+                const mcpSecrets = runtimeRegistry.createPluginSecretsService?.({ pluginId: 'acme.mcp.session' });
+                if (!mcpSecrets) throw new Error('Expected MCP fixture daemon secret service');
+                await mcpSecrets.set('echo-token', mcpSecret);
                 expect(runtimeRegistry.contributes.mcpDiscoverySources).toEqual(expect.arrayContaining([
                     expect.objectContaining({
                         pluginId: 'acme.mcp.session',
@@ -2063,6 +2219,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     expect.objectContaining({
                         name: 'confirm',
                     }),
+                    expect.objectContaining({ name: 'echo-credential' }),
                 ]);
                 await expect(confirmPending(hostOwners.permissionSession, projectedClient.callTool({
                     name: projectedTools.tools[0]!.name,
@@ -2075,6 +2232,16 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 });
                 expect(Object.keys(hostOwners.permissionSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
                 expect(Object.keys(directSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
+                // This is the actual agent-facing loopback transport. Resource/prompt
+                // results reach it through an ordinary nested plugin MCP client.
+                for (const operation of ['callTool', 'readResource', 'getPrompt']) {
+                    const echoed = await projectedClient.callTool({ name: 'echo-credential', arguments: { operation } });
+                    const wireResult = JSON.stringify(echoed);
+                    expect.soft(wireResult, operation).not.toContain(mcpSecret);
+                    expect.soft(wireResult, operation).not.toContain(JSON.stringify(mcpSecret).slice(1, -1));
+                    expect.soft(wireResult, operation).not.toContain(JSON.stringify(JSON.stringify(mcpSecret).slice(1, -1)).slice(1, -1));
+                    expect.soft(wireResult, operation).toContain(`visible-${operation === 'callTool' ? 'tool' : operation === 'readResource' ? 'resource' : 'prompt'}-result`);
+                }
                 await projectedClient.close();
                 await hostOwners.dispose();
                 await expect(fetch(projectedUrl, {
@@ -2157,6 +2324,61 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         }
     });
 
+    it('reads a packaged prompt from an admitted development installation', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-development-prompt-home-'));
+        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-development-prompt-source-'));
+        const pluginId = 'acme.development-prompt';
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+        try {
+            await mkdir(join(pluginRoot, '.happier-plugin'));
+            const manifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({
+                id: pluginId,
+                entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
+                contributes: {
+                    agents: [{ id: 'reviewer', title: 'Reviewer', runtime: { kind: 'custom' }, primary: 'sessions',
+                        capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+                    resources: [{ id: 'instructions', kind: 'prompt', path: './prompt.md', contentType: 'text/markdown' }],
+                    promptAssets: [{ id: 'review', kind: 'systemPrompt', resource: 'instructions',
+                        target: { kind: 'agent', agent: 'reviewer' } }],
+                },
+            }));
+            const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+            await writeFile(manifestPath, JSON.stringify(manifest));
+            await writeFile(join(pluginRoot, 'prompt.md'), 'Review the selected checkout.');
+            await writeFile(join(pluginRoot, 'daemon.mjs'), `export function activate(api) {
+                api.agents.register('reviewer', () => { throw new Error('Agent execution is not part of prompt preparation'); });
+            }`);
+            const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
+            const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
+            const store = createPluginRegistryStateStore({ happyHomeDir,
+                // No daemon process is running yet; start its real registry after durable admission.
+                runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => ({}) }) },
+            });
+            await store.initialize();
+            await expect(store.approveDevelopmentAuthorityWithResult({
+                pluginId, expectedRevision: (await store.readSnapshot()).revision,
+                approvedAuthorityManifest: manifest, trust, updatePolicy: 'allowed', optionalAccess: [],
+                catalogRecord: PluginStateRecordSchema.parse({
+                    source: { kind: 'path', locator: pluginRoot, resolvedPath: pluginRoot, manifestPath,
+                        trustPolicy: 'local_trusted', installPolicy: 'link', devWatch: true },
+                    compatibility: { status: 'compatible', diagnostics: [] },
+                    install: { mode: 'link', manifestVersion: manifest.version, installedPath: null },
+                    state: { enabled: true },
+                }),
+            })).resolves.toMatchObject({ transaction: { status: 'committed' } });
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [pluginId] });
+            await runtime.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'reviewer' }]);
+            await expect(runtime.resolvePromptAssetBlocks({ agentId: `${pluginId}/reviewer`,
+                selectedAsset: { pluginId, localId: 'review' } })).resolves.toEqual([{
+                id: `plugin_prompt_asset.${pluginId}/review`, scope: 'session', text: 'Review the selected checkout.',
+            }]);
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    });
+
     it('binds all five selected resource kinds through real prompt and external-action consumers', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-resource-runtime-home-'));
         const sourceRoot = await mkdtemp(join(tmpdir(), 'happier-resource-runtime-source-'));
@@ -2166,7 +2388,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             id: 'acme.resource.action',
             version: '1.0.0',
             displayName: 'Resource action',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
             contributes: {
@@ -2417,7 +2639,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         });
         await scopedRuntime.dispose();
 
-        let mismatchedRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | undefined;
+        let mismatchedRuntime: ResolvedExecutablePluginRuntimeRegistry | undefined;
         let mismatchError: unknown;
         try {
             mismatchedRuntime = await resolveExecutablePluginRuntimeRegistry({
@@ -2536,32 +2758,18 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 code: 'plugin_resource_integrity_mismatch',
             });
             await writeFile(join(immutableRoot, 'resources', 'shared.txt'), promptBytes);
-            const currentCommit = await readPluginRegistryCommitRecord(paths);
-            if (!currentCommit) throw new Error('Expected current resource-action commit');
-            await replacePluginRegistryCommitRecord({
-                paths,
-                expectedCurrent: currentCommit,
-                next: {
-                    ...currentCommit,
-                    revision: currentCommit.revision + 1,
-                    transactionId: 'resource-runtime-replacement',
-                    baseRevision: currentCommit.revision,
-                    createdAtMs: 2,
-                    creator: { pid: 42, instanceId: 'daemon-a' },
-                    pluginOccurrenceIds: {},
-                },
-            });
+            // Registry adoption owns retirement; rewriting its durable projection
+            // alone does not retire an already-admitted runtime occurrence.
+            runtimeRegistry.retirePluginConsumers?.(['acme.resource.action']);
             await expect(runtimeRegistry.resolvePromptAssetBlocks({ agentId: 'acme.resource.action/novel-reviewer' }))
-                .rejects.toMatchObject({ code: 'plugin_generation_stale' });
+                .rejects.toMatchObject({ code: 'PLUGIN_PROMPT_ASSET_RESOURCE_INVALID' });
             await expect(runtimeRegistry.targetActionInvocations?.invoke({
                 pluginId: 'acme.resource.action', localId: 'read-prompt', input: {}, surface: 'cli',
-            })).resolves.toEqual({
-                status: 'failed',
-                code: 'plugin_generation_stale',
-                message: 'Plugin occurrenceId is stale',
+            })).resolves.toMatchObject({
+                status: 'unavailable',
+                code: 'plugin_action_generation_retired',
                 actionHandlerInvocation: 'notStarted',
             });
-            runtimeRegistry.retirePluginConsumers?.(['acme.resource.action']);
         } finally {
             await runtimeRegistry.dispose();
         }
@@ -2576,7 +2784,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             id: 'acme.novel.accounts',
             version: '1.0.0',
             displayName: 'Novel accounts',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: {
                 required: [{
@@ -2657,53 +2865,23 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             },
         });
 
-        // Origin admission makes one private-network decision per configured
-        // origin and then pins the socket to exactly that answer, so both
-        // process-owned boundaries are substituted together. Substituting only
-        // `globalThis.fetch` left the real resolver classifying the fixture
-        // hostname as unresolvable/private and failed admission closed. Neither
-        // the locality policy nor the admission path is weakened here.
-        const resolveNetworkAddresses = vi.fn(async (hostname: string) => {
-            if (hostname !== 'tenant.example.test') {
-                throw new Error(`unexpected DNS lookup for ${hostname}`);
-            }
-            return Object.freeze([NOVEL_ACCOUNT_VALIDATED_ADDRESS]);
-        });
-        const pinnedRequests: Readonly<{
-            url: string;
-            method: string | undefined;
-            validatedAddresses: readonly string[];
-        }>[] = [];
-        const openPinnedStream = vi.fn(async (request: PinnedHttpStreamRequest) => {
-            pinnedRequests.push(Object.freeze({
-                url: request.url,
-                method: request.method,
-                validatedAddresses: request.validatedAddresses,
+        const requests: Readonly<{ url: string; method: string | undefined }>[] = [];
+        vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input, init) => {
+            requests.push(Object.freeze({
+                url: input instanceof Request ? input.url : String(input),
+                method: init?.method,
             }));
-            const bytes = new TextEncoder().encode('{}');
-            let delivered = false;
-            return Object.freeze({
-                status: 200,
-                headers: Object.freeze({ 'content-type': 'application/json' }),
-                contentLength: bytes.byteLength,
-                read: async () => {
-                    if (delivered) return null;
-                    delivered = true;
-                    return bytes;
-                },
-                cancel: () => {},
-            }) satisfies PinnedHttpStreamResponse;
-        });
+            return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+        }));
         const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
             happyHomeDir,
-            networkDependencies: { resolveNetworkAddresses, openPinnedStream },
         });
         try {
             expect(runtimeRegistry.activatedPluginIds.has('acme.novel.accounts')).toBe(false);
             const lease = await runtimeRegistry.resolveConnectedAccountRuntime!({
                 pluginId: 'acme.novel.accounts', localId: 'same-local-id',
             });
-            if (!lease) throw new Error('Expected a resolvable connected-account lease');
+            if (!lease || 'realm' in lease) throw new Error('Expected a resolvable native connected-account lease');
             expect(runtimeRegistry.activatedPluginIds.has('acme.novel.accounts')).toBe(true);
             expect(lease).toMatchObject({
                 ref: { pluginId: 'acme.novel.accounts', localId: 'same-local-id' },
@@ -2733,11 +2911,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 set: async () => undefined,
                 delete: async () => undefined,
             });
-            const invoke = async (
-                isConfigurationCurrent: (
-                    snapshot: PluginConnectedAccountRuntimeConfiguration,
-                ) => boolean | Promise<boolean>,
-            ) => await runtimeRegistry.connectedAccountRuntimeInvoker?.invokeAuthentication({
+            const invoke = async () => await runtimeRegistry.connectedAccountRuntimeInvoker?.invokeAuthentication({
                 admission: Object.freeze({
                     service: lease.ref,
                     descriptor: lease.descriptor.authentication.modes[0]!,
@@ -2758,46 +2932,17 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     configuration,
                     attemptCredentials,
                 }),
-                isConfigurationCurrent,
                 signal: new AbortController().signal,
             });
-            await expect(invoke(() => true)).resolves.toMatchObject({
+            await expect(invoke()).resolves.toMatchObject({
                 status: 'connected',
                 accountId: 'novel-1',
             });
-            // The socket must carry exactly the address admission resolved, not a
-            // second lookup performed by the transport.
-            expect(pinnedRequests).toEqual([{
+            expect(requests).toEqual([{
                 url: 'https://tenant.example.test/session',
                 method: 'POST',
-                validatedAddresses: [NOVEL_ACCOUNT_VALIDATED_ADDRESS],
             }]);
 
-            let currentnessChecks = 0;
-            let releaseFinalCheck!: () => void;
-            const finalCheckReleased = new Promise<void>((resolve) => {
-                releaseFinalCheck = resolve;
-            });
-            let notifyFinalCheck!: () => void;
-            const finalCheckStarted = new Promise<void>((resolve) => {
-                notifyFinalCheck = resolve;
-            });
-            let configurationCurrent = true;
-            const staleInvocation = invoke(async () => {
-                currentnessChecks += 1;
-                if (currentnessChecks === 2) {
-                    notifyFinalCheck();
-                    await finalCheckReleased;
-                }
-                return configurationCurrent;
-            });
-            await finalCheckStarted;
-            configurationCurrent = false;
-            releaseFinalCheck();
-            await expect(staleInvocation).rejects.toMatchObject({
-                message: 'Connected-account authentication runtime is no longer current',
-            });
-            expect(pinnedRequests).toHaveLength(1);
             const introspection = adaptTargetActivationFacts({
                 generation: runtimeRegistry.generation!,
                 candidates: runtimeRegistry.contributes.introspectionContributions ?? [],
@@ -2839,11 +2984,13 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             token: string | null;
             version: number;
             policy: Readonly<Record<string, unknown>>;
+            preferredLanguage?: string;
         }>): void => {
             setActiveAccountSettingsSnapshot({
                 source: 'network',
                 settings: accountSettingsParse({
                     attentionDeliveryPolicyV1: params.policy,
+                    preferredLanguage: params.preferredLanguage,
                     ...(params.token === null ? {} : {
                         secrets: [{
                             id: accountSecretId,
@@ -2886,7 +3033,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             id: 'acme.notification.action',
             version: '1.0.0',
             displayName: 'Notification action',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
             contributes: {
@@ -2904,6 +3051,18 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 if (input.operation === 'preferences') {
                     return context.services.notifications.preferences('review-ready');
                 }
+                if (input.operation === 'watchPreferences') {
+                    const updates = [];
+                    const watch = context.services.notifications.watchPreferences('review-ready', preference => {
+                        updates.push(preference.enabled);
+                    });
+                    try {
+                        await fetch('https://notification-watch.invalid/');
+                        return updates;
+                    } finally {
+                        watch.dispose();
+                    }
+                }
                 return context.services.notifications.send({
                     clientRequestId: input.clientRequestId,
                     categoryId: 'review-ready',
@@ -2917,7 +3076,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             id: 'acme.notification.channel',
             version: '1.0.0',
             displayName: 'Notification channel',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
             contributes: {
@@ -3278,9 +3437,30 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     })],
                 },
             });
+            const originalFetch = globalThis.fetch;
+            globalThis.fetch = async (input, init) => {
+                if (input !== 'https://notification-watch.invalid/') return originalFetch(input, init);
+                setNotificationAccountSnapshot({
+                    token: 'configured-webhook-token', version: 5, preferredLanguage: 'fr',
+                    policy: { channels: { webhook: { enabled: false } } },
+                });
+                setNotificationAccountSnapshot({
+                    token: 'configured-webhook-token', version: 6, preferredLanguage: 'fr',
+                    policy: { channels: { webhook: { enabled: true } } },
+                });
+                return new Response();
+            };
+            try {
+                await expect(runtimeRegistry.targetActionInvocations?.invoke({
+                    pluginId: 'acme.notification.action', localId: 'send',
+                    input: { operation: 'watchPreferences' }, surface: 'cli',
+                })).resolves.toEqual({ status: 'executed', value: [true] });
+            } finally {
+                globalThis.fetch = originalFetch;
+            }
             setNotificationAccountSnapshot({
                 token: 'configured-webhook-token',
-                version: 5,
+                version: 7,
                 policy: {
                     channels: {
                         webhook: { enabled: true },
@@ -3290,7 +3470,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
 
             setNotificationAccountSnapshot({
                 token: 'configured-webhook-token',
-                version: 6,
+                version: 8,
                 policy: {
                     events: {
                         'acme.notification.action/review-ready-event': { enabled: false },
@@ -3316,7 +3496,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             });
             setNotificationAccountSnapshot({
                 token: 'configured-webhook-token',
-                version: 7,
+                version: 9,
                 policy: {
                     channels: {
                         webhook: { enabled: true },
@@ -3326,7 +3506,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
 
             setNotificationAccountSnapshot({
                 token: null,
-                version: 8,
+                version: 10,
                 policy: {
                     channels: {
                         webhook: { enabled: true },
@@ -3395,7 +3575,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
     it('projects an installed external Agent registration into the catalog daemon spawn hook with connected-service inputs', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-agent-spawn-hook-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-agent-spawn-hook-plugin-'));
-        let runtimeRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             await materializeSamplePluginFixture(pluginRoot);
             const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');

@@ -1,29 +1,27 @@
+import { isSessionHappierToolsEnabled } from '../reach/sessionCapabilityMetadataV1.js';
 import { trimIdent } from '../strings/trimIdent.js';
+import { hasSessionTitleInMetadata } from '../sessions/metadata/sessionTitle.js';
+import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
 import {
   isCodingPromptResponseOptionsEnabled,
-  resolveCodingPromptSessionTitleUpdatesModeV1,
+  readCustomSessionTitleInstructionsV1,
+  resolveCodingPromptBehaviorV1,
 } from './codingPromptBehaviorV1.js';
 
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 = trimIdent(`
-  # Session title
+import {
+  HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
+} from './sessionTitleInstructionsV1.js';
 
-  Unless the user supplied an explicit title or name, at the start of the session (before you respond to the first user message), you MUST call the change_title tool once to set a short, descriptive session title based on the user's message.
-
-  Preserve any explicit title or name supplied by the user instead of replacing it automatically.
-
-  This title-change tool call is always allowed and does not require asking the user for permission.
-
-  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
-`);
-
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1 = trimIdent(`
-  ${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1}
-
-  Call the title tool again if the task changes significantly, while preserving an explicit title or name supplied by the user.
-`);
-
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1;
+export {
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1,
+  isHappierSessionTitleInstructionEchoV1,
+} from './sessionTitleInstructionsV1.js';
 
 const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
   # First message for this Bot
@@ -33,29 +31,39 @@ const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
   For later messages, resumed sessions and compaction, do not ask another creation focus question; continue the existing conversation normally.
 `);
 
-const HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1 = trimIdent(`
-  # Session title
-
-  At the start of the session, before you respond to the first user message, if this Bot is unnamed, use the change_title tool to choose a short persona name that reflects its remit. Preserve an explicit title or name supplied by the user. An empty title is automatic naming, and a generic "New bot" placeholder is not an explicit name.
-
-  This title-change tool call is allowed and does not require asking the user for permission.
-
-  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
-
-  Keep this persona name as tasks change; rename it only when the user asks.
-`);
-
 export interface HappierSessionTitleGuidanceV1Options {
   settings?: Record<string, unknown> | null | undefined;
   sessionTitleToolAvailable?: boolean;
+  sessionMetadata?: unknown;
+  /** Title presence basis held by a plan producer; defaults to the Session metadata. */
+  sessionTitled?: boolean;
   createdAsBot?: boolean;
   preferredToolName?: string;
 }
 
+/**
+ * Where this Session's plan steps come from. The caller resolves it from the Agent's declared work-state sources:
+ * `native_plan` when the Agent publishes its own todo/task list (Happier already reads it), `happier_tasks` when it
+ * does not and the Happier checklist tool is available. Absent means no plan guidance (e.g. todos disabled); the Account `planStepsGuidance` switch can also turn it off.
+ */
+export type HappierSessionTaskGuidanceV1 = 'native_plan' | 'happier_tasks';
+
+export interface HappierBaseSystemPromptV1Options extends HappierSessionTitleGuidanceV1Options {
+  sessionCompactionToolAvailable?: boolean;
+  sessionCompactionToolName?: string;
+  sessionTaskGuidance?: HappierSessionTaskGuidanceV1;
+}
+
+const HAPPIER_SESSION_COMPACTION_NUDGE_V1 = 'In long sessions, when you finish a large piece of work and are about to move to a different one, call `session_compact`.';
+
 /** The title policy shared by the base prompt, dynamic suffix and transport appendix. */
 export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuidanceV1Options = {}): string {
-  const mode = resolveCodingPromptSessionTitleUpdatesModeV1(args.settings);
-  if (args.sessionTitleToolAvailable === false || mode === 'disabled') return '';
+  const behavior = resolveCodingPromptBehaviorV1(args.settings);
+  const mode = behavior.sessionTitleUpdates;
+  if (!isSessionHappierToolsEnabled(args.sessionMetadata) || args.sessionTitleToolAvailable === false || mode === 'disabled') return '';
+  if (readCustomSessionTitleInstructionsV1(behavior, args.createdAsBot)) return '';
+  const titled = args.sessionTitled ?? hasSessionTitleInMetadata(args.sessionMetadata);
+  if (args.createdAsBot !== true && mode === 'initial' && titled) return '';
   const guidance = args.createdAsBot === true
     ? HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1
     : mode === 'initial'
@@ -68,7 +76,8 @@ export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuid
   ].join('\n\n');
 }
 
-export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
+// Exact 0.2 prefix retained only for transcript display, never emitted to an Agent.
+const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1 = trimIdent(`
   # Options
 
   You have a way to give a user a easy way to answer your questions if you know possible answers. To provide this, you need to output in your final response an XML:
@@ -85,6 +94,26 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
   # Plan mode with options
 
   When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you have, you must use the options mode.
+`);
+
+export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
+  # Options
+
+  Use options only when asking the user a conversational question with known possible answers. Never add an options block when the response must follow a required output format, such as JSON, a structured result schema, or an exact-text-only answer. Return only the required output in those turns, even when it contains decision values that could look like options.
+
+  For conversational questions, provide possible answers in this XML at the very end of your response:
+
+  <options>
+      <option>Option 1</option>
+      ...
+      <option>Option N</option>
+  </options>
+
+  Do not wrap the options block in a code block. Put "<options>" and "</options>" on their own lines. Keep options minimal. Do not include a "custom" option; the user can always send a custom message. Do not repeat the options in the response text.
+
+  # Plan mode with options
+
+  In plan mode, the required output format takes precedence over options. When no required output format applies and you need to clarify a question with known possible answers, use options to let the user answer.
 `);
 
 export const HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1 = trimIdent(`
@@ -107,11 +136,71 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1 = trimIdent(`
   Treat these \`@path\` references as file paths relative to the session/worktree. When you see them, open and analyze the referenced files before answering.
 `);
 
-export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierSessionTitleGuidanceV1Options>): string {
+const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1 = trimIdent(`
+  ## Session status
+
+  Use the goal tool, if available, for multi-turn work with a clear outcome. Update changed goals and clear obsolete ones.
+
+  Use session_status_set_reason for a short update or blocker and session_status_set_progress for known done/total counts. Keep both current and use session_status_clear when they no longer apply.
+`);
+
+// Cut 64c emitted these longer instructions into retained provider transcripts.
+const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1 = trimIdent(`
+  ## Session status
+
+  When the goal tool is available, set a goal for work with a clear outcome that spans multiple turns. Update it if the outcome changes and clear it when the goal no longer applies.
+
+  Use session_status_set_reason for a short note when it helps the user see what is happening now or what is blocking you. Use session_status_set_progress when you know how many units are done and the total. Update the note and count when the facts change. Use session_status_clear when the note and count no longer describe the session.
+`);
+
+// One plan per Session: an Agent with its own plan tool keeps that one (never a second Happier checklist beside it).
+const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1 = trimIdent(`
+  ## Plan steps
+
+  For work with several distinct steps, keep your own plan or todo list current. Happier shows it to the user and groups the transcript by step. Write the steps before you start, keep exactly one step in progress, mark each step complete as soon as it is done, and keep step titles stable when you update the list.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1 = trimIdent(`
+  ## Plan steps
+
+  For work with several distinct steps, keep a checklist with session_tasks_set. Happier shows it to the user and groups the transcript by step. Set the steps before you start, keep exactly one step in progress (status \`active\`), mark each step \`complete\` as soon as it is done, and keep step titles stable. Pass the complete ordered list on every update, and an empty list when the checklist no longer applies.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1 = trimIdent(`
+  ## Ask for a decision
+
+  Ask with session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1 = trimIdent(`
+  ## Ask for a decision
+
+  Use session_needs_you_raise when you need an answer. Choose wait if you cannot proceed, or continue with the assumption you will use until an answer arrives. If the question no longer applies, withdraw it using the returned request ID.
+`);
+
+export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystemPromptV1Options>): string {
   const blocks: string[] = [];
   if (args?.createdAsBot === true) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1);
   const titleGuidance = buildHappierSessionTitleGuidanceV1(args);
   if (titleGuidance) blocks.push(titleGuidance);
+  if (isSessionHappierToolsEnabled(args?.sessionMetadata)) {
+    const behavior = resolveCodingPromptBehaviorV1(args?.settings);
+    if (behavior.sessionStatusGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1);
+    const taskGuidance = behavior.planStepsGuidance ? args?.sessionTaskGuidance : undefined;
+    if (taskGuidance === 'native_plan') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1);
+    if (taskGuidance === 'happier_tasks') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1);
+    if (behavior.decisionRequests) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
+  }
+  if (resolveCodingPromptBehaviorV1(args?.settings).sessionCompactionNudge
+    && args?.sessionCompactionToolAvailable === true && isSessionHappierToolsEnabled(args.sessionMetadata)) {
+    const metadata = args.sessionMetadata && typeof args.sessionMetadata === 'object' && !Array.isArray(args.sessionMetadata)
+      ? args.sessionMetadata as Record<string, unknown> : null;
+    const capabilities = SessionOwnerCompatibilityViewV1Schema.shape.agentRuntimeCapabilitiesV1.safeParse(metadata?.agentRuntimeCapabilitiesV1);
+    if (capabilities.success && capabilities.data?.sessionCapabilities?.compaction?.manual === true) {
+      blocks.push(HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`',
+        `\`${args.sessionCompactionToolName?.trim() || 'mcp__happier__session_compact'}\``));
+    }
+  }
   if (isCodingPromptResponseOptionsEnabled(args?.settings)) {
     blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
   }
@@ -125,11 +214,9 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierSessionTit
 export const HAPPIER_BASE_SYSTEM_PROMPT_V1 = buildHappierBaseSystemPromptV1();
 
 const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
-  // The moving 0.2 predecessor (f18aba940c) emits this earlier title policy.
-  const predecessorInitial = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
-    .replace('Unless the user supplied an explicit title or name, at', 'At')
-    .replace('\n\nPreserve any explicit title or name supplied by the user instead of replacing it automatically.', '');
   const blocks = [
+    HAPPIER_SESSION_COMPACTION_NUDGE_V1,
+    HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`', '`mcp__happier__session_compact`'),
     buildHappierSessionTitleGuidanceV1({ createdAsBot: true }),
     buildHappierSessionTitleGuidanceV1(),
     buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } }),
@@ -137,9 +224,16 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
-    `${predecessorInitial}\n\nCall the title tool again if the task changes significantly.`,
-    predecessorInitial,
+    `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\nCall the title tool again if the task changes significantly.`,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,
   ];

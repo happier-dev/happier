@@ -1,4 +1,5 @@
 import type { Metadata, PermissionMode } from '@/api/types';
+import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { randomUUID } from 'node:crypto';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './session/transcripts/projectRuntimeTranscriptEvent';
@@ -8,10 +9,12 @@ import {
   type RuntimeConfigUpdateOutcomeV1,
 } from '@happier-dev/agents';
 
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPrimarySessionRuntimeIssue';
 import { createSessionConfigOptionOverrideSynchronizer } from './sessionConfigOptionOverrideSync';
 import { createSessionModeOverrideSynchronizer } from './sessionModeOverrideSync';
 import { createModelTransitionMetadataObserver } from './modelTransitionMetadataObserver';
-import { resolvePermissionIntentFromMetadataSnapshot } from './permissions/modeFromMetadata';
+import { resolvePermissionIntentFromMetadataSnapshot, type AdmittedPermissionModeMetadata } from './permissions/modeFromMetadata';
 import type { RuntimeTurnOperations } from './turns/runtimeTurnOperations';
 import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchronizerInput } from './capabilitySelectionSynchronizer';
 
@@ -27,7 +30,7 @@ export type RuntimeOverrideTarget = Readonly<{
 
 export type RuntimeOverrideSynchronizers = Readonly<{
   dispose?: () => Promise<void>;
-  syncFromMetadata: () => void;
+  syncFromMetadata: (permissionModeIntent?: AdmittedPermissionModeMetadata | null) => void;
   flushPendingAfterStart: () => Promise<void>;
   flushAfterSettledTurn?: (turnId?: string) => Promise<void>;
 }>;
@@ -47,7 +50,8 @@ export function createRuntimeOverrideTarget(params: Readonly<{
     setSessionModelSelection: async (selection) => {
       const result = await params.transitionModelSelection(selection, 'metadata');
       if (!result.ok) {
-        throw new Error(result.reason ?? `Session model transition failed: ${result.status}`);
+        throw Object.assign(new Error(result.reason ?? `Session model transition failed: ${result.status}`),
+          result.failureCause ? { details: { failureCause: result.failureCause } } : {});
       }
     },
     setPermissionMode: async (permissionMode) => {
@@ -100,17 +104,13 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
     return applyingPromise;
   };
 
-  const syncFromMetadata = (): void => {
-    const next = resolvePermissionIntentFromMetadataSnapshot({
+  const syncFromMetadata = (next = resolvePermissionIntentFromMetadataSnapshot({
       metadata: params.session.getMetadataSnapshot(),
-    });
+    })): void => {
     if (!next) return;
     if (next.updatedAt <= lastAppliedUpdatedAt) return;
 
     pending = { permissionMode: next.intent, updatedAt: next.updatedAt };
-    if (params.isStarted()) {
-      void applyPendingIfPossible();
-    }
   };
 
   const flushPendingAfterStart = async (): Promise<void> => {
@@ -131,6 +131,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   runtime: RuntimeOverrideTarget;
   isStarted: () => boolean;
   capabilitySelection?: CapabilitySelectionSynchronizerInput;
+  models?: Pick<AgentSessionModelsSource, 'read'>;
   configOptionRejectionTranscript?: Readonly<{ session: RuntimeTranscriptProjectionSession; provider: ACPProvider }>;
 }>): RuntimeOverrideSynchronizers {
   const capabilitySync = params.capabilitySelection ? createCapabilitySelectionSynchronizer(params.capabilitySelection) : null;
@@ -147,12 +148,18 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   const rejectionTranscript = params.configOptionRejectionTranscript;
   const configOptionSync = createSessionConfigOptionOverrideSynchronizer({
     session: params.session,
+    models: params.models,
     runtime: params.runtime,
     isStarted: params.isStarted,
     onConfigOptionRejected: rejectionTranscript ? async ({ outcome }) => {
+      const issue = outcome.diagnostic ? projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error: outcome.diagnostic, occurredAt: Date.now(), provider: rejectionTranscript.provider,
+      })) : null;
       await commitRequiredRuntimeTranscriptMessage({
         ...rejectionTranscript,
-        body: { type: 'message', message: outcome.reason || 'The Agent could not apply this configuration change.' },
+        body: { type: 'message', message: issue?.sanitizedPreview ?? 'The Agent could not apply this configuration change.' },
+        ...(issue ? { meta: { source: 'runtime', runtimeIssueCode: issue.code,
+          runtimeIssueSource: issue.source, runtimeIssueV1: issue } } : {}),
         localId: randomUUID(),
         provenance: { kind: 'non_dependent', source: 'background' },
         eventKind: 'session-configuration-rejected',
@@ -179,7 +186,6 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   const runOrderedSyncPass = async (): Promise<void> => {
     modeSync.syncFromMetadata();
     await modeSync.flushPendingAfterStart();
-    permissionModeSync.syncFromMetadata();
     await permissionModeSync.flushPendingAfterStart();
     await modelSync.flushPendingAfterStart();
     configOptionSync.syncFromMetadata();
@@ -205,9 +211,10 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
 
   return {
     dispose: async () => { await capabilitySync?.dispose(); },
-    syncFromMetadata: () => {
+    syncFromMetadata: (permissionModeIntent) => {
       capabilitySync?.syncFromMetadata();
       modelSync.syncFromMetadata();
+      permissionModeSync.syncFromMetadata(permissionModeIntent);
       requestOrderedSync();
     },
     flushPendingAfterStart: async () => {

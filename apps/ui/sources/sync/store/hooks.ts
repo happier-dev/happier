@@ -1,19 +1,29 @@
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
+import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
+import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
+import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
+import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
+import { readMachineField, type MachineFieldContent } from './machineFieldRead';
+import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
+import { projectAtmospherePreviewKey, settingsPreviewScopeMatches, useSettingsPreviewStore } from './settingsPreview';
 export {
   useSettings,
   useSettingsSelector,
   useSettingsVersion,
+  useSettingsReady,
   useSetting,
   useLocalSettings,
   useLocalSetting,
 } from './settingsReadHooks';
-import { actionOperationStore, isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
-import { readTranscriptBrowserActionIdentity } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
-import { useAiLaunchProfiles } from './useAiLaunchProfiles';
+import { useHomeAiLaunchProfiles } from './useAiLaunchProfiles';
+export { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from './useThemeProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { sync } from '@/sync/sync';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { sync, retainArtifactBodies } from '@/sync/sync';
+import type { AccountInventory } from '@/sync/syncEngine';
+import type { PeripheralFeed } from '@/sync/engine/viewDemandSync';
 import { log } from '@/log';
 import type { AuthoringMemory } from './domains/authoringMemory';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
@@ -22,6 +32,11 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { useShallow } from 'zustand/react/shallow';
+import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
+import type { ReturnedAnswerEntry } from './sessionReturnedAnswers';
+import { EMPTY_SESSION_USER_MESSAGE_HISTORY, EMPTY_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from './sessionUserMessageHistory';
+import { hasExecutionRunSignals } from '../domains/session/participants/deriveExecutionRunPollingRefreshKey';
+import { shallow } from 'zustand/shallow';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { PrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -47,35 +62,43 @@ import type {
   DiscardedPendingMessage,
   ScmStatus,
   ScmWorkingSnapshot,
-  ScmCommitSelectionPatch,
   Machine,
   PendingMessage,
   Session,
 } from '../domains/state/storageTypes';
 import type { DecryptedArtifact } from '../domains/artifacts/artifactTypes';
+import { isArtifactInventoryReady, type ArtifactInventorySelection } from '../domains/artifacts/artifactInventory';
+import type { ArtifactInventoryView } from '../domains/artifacts/artifactInventory';
+import { listInboxArtifactBodyHydrationRequests } from '../domains/artifacts/inboxArtifacts';
+import type { DiscussionApprovalAttentionFact } from '@/activity/attention/buildDiscussionListAttention';
 import {
-  collectOpenApprovalSessionReferences,
+  collectOpenApprovalSessionReferenceFacts,
+  listComposerApprovalArtifactsForSession,
+  listOpenApprovalArtifactsForSession,
   listApprovalArtifactIdsNeedingHydrationForSession,
-  listDiscussionRequesterApprovals,
   listOpenApprovalInboxArtifactHydrationRequests,
+  listDiscussionRequesterApprovals,
   listTranscriptApprovalArtifactsForSession,
   type ApprovalSettledPresentation,
   type DiscussionRequesterApproval,
+  type OpenApprovalAttentionArtifactForSession,
   type OpenApprovalArtifactForSession,
   type OpenApprovalSessionReference,
 } from '../domains/artifacts/approvalArtifacts';
 import { countEnabledAutomationDefinitionsLinkedToSession } from '../domains/automations/automationSessionLink';
 import type { LocalSettings } from '../domains/settings/localSettings';
+import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
+import type { ProjectRememberedSelectionId } from '@/components/workspaceCockpit/project/projectCockpitState';
+import { sessionLastMobileSurfaceState, projectLastMobileSurfaceState } from '../domains/state/navigationUiState';
+import { usePersistentUiStateValue } from '../domains/state/persistentUiState';
 import {
-    readRealmQualifiedMobileSurface,
     readSessionMobileSurfaceWithPredecessor,
     resolveProjectMobileSurfaceStorageKey,
     resolveSessionMobileSurfacePersistenceKeys,
     type SessionMobileSurfacePersistenceKeys,
 } from '../domains/settings/mobileSurfacePersistence';
-import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
-import { resolveSessionLocalPreferenceRealm } from '../domains/settings/sessionLocalPreferenceKey';
 import type { AgentTextMessage, Message } from "@happier-dev/session-core/messages";
+import { findLatestUserTextMessage, isFollowedByUserTextMessage } from '../domains/messages/latestUserTextMessage';
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
 import { projectSidechainMessages } from "@happier-dev/session-core/reducer";
 import type {
@@ -85,6 +108,7 @@ import type {
 } from '../domains/settings/settings';
 import { projectCurrentSecretBindingsByProfileId, type CurrentSecretBindingsByProfileId } from '../domains/settings/secretBindings';
 import {
+  areSessionListRenderablesEqual,
   deriveSessionListRenderableHasUnreadMessagesFromSession,
   isSessionListRenderableWarmCacheProgressOnlyChange,
   resolveSessionListReadableSeq,
@@ -104,9 +128,8 @@ import { readExternalSessionLink } from '../domains/session/external/readExterna
 import { resolveSessionMachineId } from '../domains/session/external/resolveSessionMachineId';
 import type { SessionForkSupportSource } from '../domains/sessionFork/forkUiSupport';
 import { agentTextLooksLikeExecutionRunSignal, shouldIncludeSubagentSourceMessage } from '../domains/session/subagents/subagentSourceMessageDetection';
-import { readExecutionRunResultStatus } from '../domains/session/subagents/executionRuns/executionRunSubagentStatus';
+import { reconcileSubagentSourceMessageProjection, type SubagentSourceMessageProjection } from './subagentSourceMessageProjection';
 import type { ReviewCommentDraft } from '../domains/input/reviewComments/reviewCommentTypes';
-import type { SessionActionDraft } from '../domains/sessionActions/sessionActionDraftTypes';
 import type { UserProfile } from '../domains/social/friendTypes';
 import { buildSessionMessageRouteId, resolveSessionMessageRouteId } from "@happier-dev/session-core/messages";
 import {
@@ -114,6 +137,7 @@ import {
   buildMessageRefsSelectionKey,
   createMessagesByRefsSelector,
   type MessageStoreRef,
+  type MessagesByRefsSelectorOptions,
 } from './messageSelection';
 import {
   useApplyLocalSettings,
@@ -130,10 +154,13 @@ import { resolveWorkspaceTargetForSessionFromState } from '../domains/session/re
 import { createProjectForSessionResolver } from '../runtime/orchestration/projectForSessionResolver';
 import { normalizeSessionId } from '../domains/session/normalizeSessionId';
 import { selectHomeQualifiedSession } from '../domains/session/selectHomeQualifiedSession';
+import { readSessionAcceptedWorkspaceRef } from '../domains/session/sessionAcceptedWorkspace';
+import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 export { useProjectAccountRows } from '../domains/workspaces/projectAccountRows';
 import { buildSessionMetadataStabilitySignature } from '../domains/session/metadata/sessionMetadataStability';
 import { readSessionOwnerMetadataView } from '../domains/session/readSessionOwnerMetadataView';
-import { buildMachineDisplayRenderableFromMachine } from '../domains/machines/machineDisplayRenderable';
+import { areMachineDisplaySemanticsEqual, buildMachineDisplayRenderableFromMachine } from '../domains/machines/machineDisplayRenderable';
 import type { MachineDisplayRenderable } from '../domains/machines/machineDisplayRenderable';
 import { normalizeTrimmedString } from '../domains/session/listing/normalizeTrimmedString';
 import {
@@ -155,10 +182,12 @@ import {
   areServerProfileIdentifiersEquivalent,
   captureServerProfileScopeResolver,
   getServerProfileById,
+  getServerProfileLegacyServerIds,
   getServerProfilesGeneration,
   resolveServerProfileScopeIdForIdentifier,
   subscribeServerProfiles,
 } from '../domains/server/serverProfiles';
+import { subscribeStoragePaths } from '../domains/state/storageSubscriptions';
 import { resolveServerScopedMachineInventory, resolveServerScopedMachineInventoryKeys } from '../domains/machines/resolveServerScopedMachines';
 import {
   readSessionListRowForServerId,
@@ -171,8 +200,8 @@ import {
   buildSessionOrganizationProjections,
   type SessionOrganizationProjection,
 } from '../domains/session/organization';
-import type { MachinePresenceCounts } from '@/utils/sessions/machineUtils';
-import { useMachinePresenceSummary, useMachinePresenceSummaries, useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { getSettledMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { useMachinePresenceSummary, useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import {
   buildSessionRealtimeScmScopeFromSnapshot,
@@ -182,13 +211,14 @@ import {
 } from '@/sync/runtime/sessionRealtimeScmConsumers';
 import { registerSessionTranscriptDerivedCacheClear } from '@/sync/runtime/sessionTranscriptDerivedCaches';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
-import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '../domains/session/attention/runtimePresentation';
+import { isLiveSessionRuntime, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '../domains/session/attention/runtimePresentation';
 import {
-  compareTranscriptMessagesOldestFirst,
-  normalizeTranscriptSeq,
+  sortTranscriptMessagesOldestFirst,
 } from "@happier-dev/session-core/messages";
 
-import { getStorage } from '../domains/state/storageStore';
+import { getStorage, useStorage } from '../domains/state/storageStore';
+import { resolveSessionActionDefaultBackend } from '../domains/session/resolveSessionActionDefaultBackend';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
   emptySessionMessagesSnapshot,
   readSessionMessagesSnapshot,
@@ -196,7 +226,6 @@ import {
   SESSION_MESSAGES_ARRAY_CACHE_MAX,
 } from './sessionMessagesSnapshot';
 export { readSessionMessagesSnapshot } from './sessionMessagesSnapshot';
-import type { KnownEntitlements } from '../domains/state/storageStore';
 import type { ForkedTranscriptSnapshot } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import { getForkedTranscriptSnapshotCached } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import {
@@ -207,8 +236,12 @@ import {
 } from '../domains/session/listing/sessionListLookupState';
 import { resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import { areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
+import { readManagedControllerCandidateIds } from './domains/machines/machineInventory';
+import { machineInventoryPresentation, type MachineInventoryPresentationPurpose } from './machineInventoryPresentation';
+import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { SessionsDomainSlice, StorageState } from './types';
+import { retainDeep } from '../domains/state/structuralSharing';
 import { createFriendRequestCountSelector } from './friendRequestCount';
 import {
   readProjectWorkspaceRefs,
@@ -220,30 +253,46 @@ import {
 } from './domains/projectAccountRows';
 
 export function useWorkspaceRefs() {
-  return getStorage()(readProjectWorkspaceRefs);
+  return useStorage(readProjectWorkspaceRefs);
+}
+
+/** One fact over the current Account's checkouts; the reader renders only when that fact changes. */
+export function useWorkspaceRefsSelector<T>(select: (refs: readonly WorkspaceRefV1[]) => T): T {
+  // Shallow, so a selection of several existing refs keeps its identity while those refs do.
+  return useStorage(useShallow((state) => select(readProjectWorkspaceRefs(state))));
 }
 
 export function useProjectOrganizations() {
-  return getStorage()((state) => readCurrentProjectAccountRows(state)?.organizations ?? EMPTY_PROJECT_ORGANIZATIONS);
+  return useStorage((state) => readCurrentProjectAccountRows(state)?.organizations ?? EMPTY_PROJECT_ORGANIZATIONS);
 }
 
 export function useProjectAtmosphere(project?: Readonly<{ serverId: string; projectKey: string }>) {
-  return getStorage()(state => project ? readProjectAtmosphere(state, project) : undefined);
+  const scope = useStorage(state => state.settingsScope);
+  const key = project ? projectAtmospherePreviewKey(project) : null;
+  const preview = useSettingsPreviewStore(state => key && settingsPreviewScopeMatches(scope, state.scope) ? state.projects[key]?.value : undefined);
+  const value = useStorage(state => project ? readProjectAtmosphere(state, project) : undefined);
+  return preview ?? value;
 }
 
 export function useWorkspaceSyncRelationships() {
-  return getStorage()((state) => readCurrentProjectAccountRows(state)?.relationships ?? EMPTY_WORKSPACE_RELATIONSHIPS);
+  return useStorage((state) => readCurrentProjectAccountRows(state)?.relationships ?? EMPTY_WORKSPACE_RELATIONSHIPS);
 }
 
 export function usePinnedWorkspaceRefIds() {
-  return getStorage()((state) => readCurrentProjectAccountRows(state) ? state.pinnedWorkspaceRefIds : EMPTY_PINNED_WORKSPACE_REF_IDS);
+  return useStorage((state) => readCurrentProjectAccountRows(state) ? state.pinnedWorkspaceRefIds : EMPTY_PINNED_WORKSPACE_REF_IDS);
+}
+
+/** One workspace ref's pin bit: a boolean selection, so only the row whose pin state changed re-renders. */
+export function useIsWorkspaceRefPinned(workspaceRefId: string | undefined): boolean {
+  return useStorage((state) => workspaceRefId !== undefined && readCurrentProjectAccountRows(state) !== null
+    && state.pinnedWorkspaceRefIds.includes(workspaceRefId));
 }
 
 export { useAccountSettingsScope } from './settingsWriters';
 export type { MessageStoreRef } from './messageSelection';
 
 export function useSessions() {
-  const snapshot = getStorage()(
+  const snapshot = useStorage(
     useShallow((state) => ({
       isDataReady: state.isDataReady,
       sessions: state.sessions,
@@ -262,9 +311,21 @@ export function useSession(id: string, serverId?: string | null): Session | null
 
 /** One Home-qualified live carrier owner; projections retain their own subscription granularity. */
 export function useSessionSelector<T>(id: string, serverId: string | null | undefined, select: (session: Session | null) => T): T {
+  const normalizedSessionId = normalizeSessionId(id);
   const normalizedServerId = normalizeTrimmedString(serverId);
   const activeServerId = useActiveServerSnapshot(Boolean(normalizedServerId)).serverId;
-  return getStorage()((state) => select(selectHomeQualifiedSession(state, id, serverId, activeServerId)));
+  return useStorage((state) => select(selectHomeQualifiedSession(state, normalizedSessionId, serverId, activeServerId)),
+    { sessions: normalizedSessionId ? [normalizedSessionId] : [] });
+}
+
+/** Select the census owner's accepted checkout; transcript and unrelated Project edits retain identity. */
+export function useSessionAcceptedWorkspaceRef(id: string | null, scope: ServerAccountScope | null): WorkspaceRefV1 | null {
+  const sessionId = normalizeSessionId(id ?? '');
+  return useStorage((state) => {
+    if (!sessionId || !scope) return null;
+    const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, scope.serverId);
+    return session ? readSessionAcceptedWorkspaceRef(session, scope, state) : null;
+  }, { sessions: sessionId ? [sessionId] : [], projectAccountRows: true, profileScope: true, sessionLocalStateScope: true });
 }
 
 /**
@@ -281,7 +342,7 @@ export type SessionDisplayNameSource = Readonly<Pick<
 export function useSessionDisplayNameSource(sessionId: string, serverId?: string | null): SessionDisplayNameSource | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => selectSessionDisplayNameSource(state, normalizedSessionId, normalizedServerId)),
   );
 }
@@ -329,8 +390,9 @@ export function useSessionDisplayNameProjections<T>(
   addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId?: string | null }>>,
   project: (source: SessionDisplayNameSource | null) => T,
 ): readonly T[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => addresses.map((address) => project(selectSessionDisplayNameSource(state, address.sessionId, address.serverId)))),
+    { sessions: addresses.map(address => normalizeSessionId(address.sessionId)) },
   );
 }
 
@@ -377,30 +439,42 @@ export function useSessionReferenceTarget(
   sessionId: string,
   serverId?: string | null,
 ): SessionReferenceTarget {
+  const normalizedServerId = normalizeTrimmedString(serverId);
+  const activeServerId = useActiveServerSnapshot(!normalizedServerId).serverId;
+  return useStorage(
+    useShallow((state) => selectSessionReferenceTarget(state, sessionId, serverId, activeServerId)),
+  );
+}
+
+/**
+ * {@link useSessionReferenceTarget}'s projection, for a caller that holds several references in one
+ * subscription (a message's inline `@Session` chips). `activeServerId` qualifies an unqualified address.
+ */
+export function selectSessionReferenceTarget(
+  state: StorageState,
+  sessionId: string,
+  serverId: string | null | undefined,
+  activeServerId: string | null | undefined,
+): SessionReferenceTarget {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
-  const activeServerId = normalizeTrimmedString(useActiveServerSnapshot(!normalizedServerId).serverId);
-  const lookupServerId = normalizedServerId || activeServerId;
-  return getStorage()(
-    useShallow((state) => {
-      const exactRow = lookupServerId && normalizedSessionId
-        ? findSessionListLookupSession(state, {
-            serverId: lookupServerId,
-            sessionId: normalizedSessionId,
-          })?.session ?? null
-        : null;
-      return {
-        // A current exact row is positive evidence that this Home's target exists,
-        // even if the active-Home compatibility deletion map holds the same bare id.
-        deleted: exactRow
-          ? false
-          : isSessionRetiredForServer(state.deletedSessionIds, normalizedSessionId, lookupServerId),
-        metadata: exactRow?.metadata
-          ?? (!normalizedServerId ? state.sessions[normalizedSessionId]?.metadata : null)
-          ?? null,
-      };
-    }),
-  );
+  const lookupServerId = normalizedServerId || normalizeTrimmedString(activeServerId);
+  const exactRow = lookupServerId && normalizedSessionId
+    ? findSessionListLookupSession(state, {
+        serverId: lookupServerId,
+        sessionId: normalizedSessionId,
+      })?.session ?? null
+    : null;
+  return {
+    // A current exact row is positive evidence that this Home's target exists,
+    // even if the active-Home compatibility deletion map holds the same bare id.
+    deleted: exactRow
+      ? false
+      : isSessionRetiredForServer(state.deletedSessionIds, normalizedSessionId, lookupServerId),
+    metadata: exactRow?.metadata
+      ?? (!normalizedServerId ? state.sessions[normalizedSessionId]?.metadata : null)
+      ?? null,
+  };
 }
 
 type SessionForkSupportSourceCacheEntry = Readonly<{
@@ -416,7 +490,7 @@ export function useSessionForkSupportSource(
   // process cache outlived both deleted Sessions and retired Homes.
   const cache = React.useMemo(() => ({ current: null as SessionForkSupportSourceCacheEntry | null }),
     [sessionId, serverId]);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const normalizedSessionId = normalizeSessionId(sessionId);
       const normalizedServerId = normalizeTrimmedString(serverId);
@@ -494,7 +568,7 @@ function buildSessionChatFooterStateSignature(value: SessionChatFooterState): st
 }
 
 export function useSessionChatFooterState(sessionId: string | null): SessionChatFooterState | null {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const normalizedSessionId = normalizeSessionId(sessionId);
       const session = normalizedSessionId ? state.sessions[normalizedSessionId] ?? null : null;
@@ -529,12 +603,6 @@ export function useSessionMetadata(sessionId: string, serverId?: string | null):
  * reference-compared subscriber for every unrelated field it carries. A string compares by value, so
  * the subscription fires exactly when the answer changes.
  *
- * V-2 (2026-08-11): the transcript reached this through `useExecutionRunsBackendsForSession`, which
- * held `useSession(id)` purely to read `metadata` and hand it to `resolveSessionMachineId`. With an
- * `action-draft` row present that put a whole-session subscription in the transcript producer, so
- * every unrelated session-field write re-ran the option hook — MEASURED at 1 render per write, and 0
- * once it reads this instead.
- *
  * V-3 (2026-08-18): it resolves the OWNER view, not raw `metadata`. `machineId` is an owner key, so
  * a layout-v1 session's shared `metadata` cannot carry it and the raw read answered `null` for every
  * such session. `readSessionOwnerMetadataView` is the layout owner and returns `metadata` unchanged
@@ -544,9 +612,22 @@ export function useSessionMetadata(sessionId: string, serverId?: string | null):
  * consumer.
  */
 export function useSessionMachineId(sessionId: string): string | null {
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const session = state.sessions[sessionId];
     return session ? resolveSessionMachineId(readSessionOwnerMetadataView(session)) : null;
+  });
+}
+
+/**
+ * The Session's own Agent target key, as a primitive (see {@link useSessionMachineId}). Owned by
+ * `resolveSessionActionDefaultBackend`, the identity fork/replay/Run already use.
+ */
+export function useSessionAgentTargetKey(sessionId: string): string | null {
+  return useStorage((state) => {
+    const session = state.sessions[sessionId];
+    const resolved = session ? resolveSessionActionDefaultBackend({ session }) : null;
+    const target = resolved?.agentTarget ?? resolved?.backendTarget ?? null;
+    return target ? buildBackendTargetKeyV2(target) : null;
   });
 }
 
@@ -575,7 +656,7 @@ export function useSessionInteractionSource(
   sessionId: string,
   serverId?: string | null,
 ): SessionInteractionSource | null {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const normalizedServerId = normalizeTrimmedString(serverId);
       const session = normalizedServerId
@@ -596,13 +677,13 @@ export function useSessionListPreferredMetadata(
   const normalizedTarget = typeof target === 'object' && target !== null
     ? normalizeSessionAddress(target.serverId, target.sessionId)
     : normalizeSessionId(target);
-  return getStorage()(useShallow((state) =>
+  return useStorage(useShallow((state) =>
     resolveSessionListPreferredSessionMetadataFromState(state, normalizedTarget ?? '')));
 }
 
 export function useSessionListRenderable(id: string): SessionListRenderableSession | null {
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  return getStorage()(useShallow((state) => (
+  return useStorage(useShallow((state) => (
     readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, id)
   )));
 }
@@ -677,11 +758,17 @@ function hasSameRelativeProgressLabels(
 function shouldReusePreviousProgressProjection(input: Readonly<{
   previous: SessionListRenderableSession;
   next: SessionListRenderableSession;
+  /** The projections of `previous` and `next`: the row compares what it renders, not the dropped clocks. */
+  previousProjected: SessionListRenderableSession;
+  nextProjected: SessionListRenderableSession;
   nowMs: number;
 }>): boolean {
   const { previous, next, nowMs } = input;
   if (previous === next) return false;
-  if (!isSessionListRenderableWarmCacheProgressOnlyChange(previous, next)) return false;
+  // A turn re-versions the Session's documents without changing what the row shows; those versions and
+  // clocks are zeroed in the projection, so equal projections are not a change.
+  if (areSessionListRenderablesEqual(input.previousProjected, input.nextProjected)) return true;
+  if (!isSessionListRenderableWarmCacheProgressOnlyChange(input.previousProjected, input.nextProjected)) return false;
   if (!canReuseActiveHeartbeatAdvance({ previous, next, nowMs })) return false;
 
   const previousTimestamp = resolveProgressTimestamp(previous);
@@ -694,13 +781,10 @@ function shouldReusePreviousProgressProjection(input: Readonly<{
 }
 
 function buildProjectedSessionListRowRenderable(renderable: SessionListRenderableSession): SessionListRenderableSession {
-  const isActiveStreaming = renderable.active === true
-    && renderable.presence === 'online'
-    && renderable.thinking === true;
+  const isActiveStreaming = isLiveSessionRuntime(renderable) && renderable.thinking === true;
   return {
     ...renderable,
     updatedAt: isActiveStreaming ? 0 : renderable.updatedAt,
-    activeAt: renderable.presence === 'online' ? 0 : renderable.activeAt,
     thinkingAt: 0,
     pendingVersion: undefined,
     metadataVersion: 0,
@@ -723,16 +807,19 @@ function createSessionListRowRenderableProjector() {
       return cached;
     }
 
+    const projected = buildProjectedSessionListRowRenderable(renderable);
     if (previousProjection && shouldReusePreviousProgressProjection({
       previous: previousProjection.source,
       next: renderable,
+      previousProjected: previousProjection.projected,
+      nextProjected: projected,
       nowMs: Date.now(),
     })) {
       sessionListRowRenderableProjectionCache.set(renderable, previousProjection.projected);
+      // Keep the source this projection was taken from: progress timing compares against it.
       return previousProjection.projected;
     }
 
-    const projected = buildProjectedSessionListRowRenderable(renderable);
     sessionListRowRenderableProjectionCache.set(renderable, projected);
     previousProjection = { source: renderable, projected };
     return projected;
@@ -760,7 +847,7 @@ export function useSessionListRenderableWithServerScope(
   }, [effectiveServerId, normalizedSessionId]);
   const projectSessionListRowRenderable = React.useMemo(createSessionListRowRenderableProjector, [projectionScopeKey]);
 
-  const row = getStorage()(useShallow((state) => {
+  const row = useStorage(useShallow((state) => {
     if (!normalizedSessionId) {
       return projectSessionListRowRenderable(null);
     }
@@ -781,9 +868,22 @@ export function useSessionListRenderableWithServerScope(
     );
   }));
   const targetServerId = normalizedServerId ?? activeServerId;
-  const pending = getStorage()(state => Boolean(targetServerId && normalizedSessionId
+  const pending = useStorage(state => Boolean(targetServerId && normalizedSessionId
     && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)));
   return projectSessionArchiveRow(row, pending);
+}
+
+/** One fact of a Home-qualified list row; a reader subscribes to that fact, not to the whole row. */
+export function useSessionListRowSelector<T>(
+  serverId: string | null | undefined,
+  sessionId: string,
+  select: (row: SessionListRenderableSession | null) => T,
+): T {
+  useServerProfilesGeneration();
+  const resolveScopeId = captureServerProfileScopeResolver();
+  return useStorage((state) => select(
+    readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId, resolveScopeId),
+  ));
 }
 
 const EMPTY_SESSION_LIST_RENDERABLES_BY_ID: Record<string, SessionListRenderableSession> = {};
@@ -803,23 +903,32 @@ export type SessionListAttentionRow = Readonly<{
 const EMPTY_SESSION_LIST_ROWS_BY_SERVER_ID: SessionsDomainSlice['sessionListRowsByServerId'] = Object.freeze({});
 
 /**
+ * The Session ids whose rows can differ from `previousRows`, taken from the store's row delta.
+ * `null` means unknown (first read, a revision gap, an archive overlay change): read every row.
+ */
+export type SessionListRowChanges = Readonly<{
+  previousRows: SessionsDomainSlice['sessionListRowsByServerId'];
+  sessionIds: ReadonlySet<string>;
+}>;
+
+/**
  * Session rows, keyed by Home. Pass `serverIds` to subscribe to those Homes only: a row write on any
  * other Home then re-renders nothing, and an empty selection (a disabled consumer) never re-renders.
- * Without it the consumer follows every Home's rows.
+ * Without it the consumer follows every Home's rows. `select` also receives the row changes since its
+ * previous call, so a projection can re-read only those rows.
  */
 export function useSessionListRowsByServerId<T>(
   serverIds: ReadonlyArray<string> | undefined,
-  select: (rows: SessionsDomainSlice['sessionListRowsByServerId']) => T,
+  select: (rows: SessionsDomainSlice['sessionListRowsByServerId'], changes: SessionListRowChanges | null) => T,
 ): T;
 export function useSessionListRowsByServerId(
   serverIds?: ReadonlyArray<string>,
 ): SessionsDomainSlice['sessionListRowsByServerId'];
 export function useSessionListRowsByServerId<T>(
   serverIds?: ReadonlyArray<string>,
-  select?: (rows: SessionsDomainSlice['sessionListRowsByServerId']) => T,
+  select?: (rows: SessionsDomainSlice['sessionListRowsByServerId'], changes: SessionListRowChanges | null) => T,
 ) {
-  useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
+  const serverProfilesGeneration = useServerProfilesGeneration();
   const serverIdsKey = serverIds ? serverIds.join('\u0001') : null;
   const selectedServerIds = React.useMemo(
     () => (serverIds
@@ -828,35 +937,58 @@ export function useSessionListRowsByServerId<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the selection's identity
     [serverIdsKey],
   );
-  return getStorage()(useShallow((state) => {
-    if (selectedServerIds?.length === 0) {
-      return select ? select(EMPTY_SESSION_LIST_ROWS_BY_SERVER_ID) : EMPTY_SESSION_LIST_ROWS_BY_SERVER_ID;
-    }
-    let rows = state.sessionListRowsByServerId;
-    if (selectedServerIds) {
-      const selected: Record<string, SessionsDomainSlice['sessionListRowsByServerId'][string]> = {};
-      for (const serverId of selectedServerIds) {
-        const bucket = readSessionListRowsForServerId(rows, serverId, resolveScopeId);
-        if (bucket) selected[serverId] = bucket;
+  const selector = React.useMemo(() => {
+    const resolveScopeId = captureServerProfileScopeResolver();
+    let previous: Readonly<{ rows: SessionsDomainSlice['sessionListRowsByServerId']; value: T | SessionsDomainSlice['sessionListRowsByServerId'] }> | undefined;
+    // The row delta revision at which `previous.rows` was still current, and the archive overlay it saw.
+    let previousRevision: number | null = null;
+    let previousArchiveOperations: StorageState['sessionArchiveOperations'];
+    return (state: StorageState) => {
+      const revision = state.sessionListRenderableDelta?.revision ?? null;
+      let rows = selectedServerIds?.length === 0 ? EMPTY_SESSION_LIST_ROWS_BY_SERVER_ID : state.sessionListRowsByServerId;
+      if (selectedServerIds?.length) {
+        const selected: Record<string, SessionsDomainSlice['sessionListRowsByServerId'][string]> = {};
+        for (const serverId of selectedServerIds) {
+          const bucket = readSessionListRowsForServerId(rows, serverId, resolveScopeId);
+          if (bucket) selected[serverId] = bucket;
+        }
+        rows = selected;
       }
-      rows = selected;
-    }
-    const projected = projectSessionArchiveRowsByServerId(rows,
-      readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId));
-    return select ? select(projected) : projected;
-  }));
+      const projected = projectSessionArchiveRowsByServerId(rows,
+        readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId));
+      // A caller may allocate nested results. Produce that snapshot only when its admitted row buckets change.
+      const archiveOperations = state.sessionArchiveOperations;
+      if (previous && shallow(previous.rows, projected)) {
+        previousRevision = revision;
+        previousArchiveOperations = archiveOperations;
+        return previous.value;
+      }
+      // Exactly the next revision with the same archive overlay: its row lists name every changed row.
+      const delta = state.sessionListRenderableDelta;
+      const changes = previous && delta && previousRevision !== null && delta.revision === previousRevision + 1
+        && archiveOperations === previousArchiveOperations
+        ? { previousRows: previous.rows, sessionIds: new Set([...delta.changedSessionIds, ...delta.removedSessionIds]) }
+        : null;
+      const value = select ? select(projected, changes) : projected;
+      previous = { rows: projected, value };
+      previousRevision = revision;
+      previousArchiveOperations = archiveOperations;
+      return value;
+    };
+  }, [selectedServerIds, select, serverProfilesGeneration]);
+  return useStorage(useShallow(selector));
 }
 
 export function useOrdinarySessionListMembershipByServerId(): SessionsDomainSlice['ordinarySessionListMembershipByServerId'] {
-  return getStorage()(useShallow((state) => state.ordinarySessionListMembershipByServerId ?? {}));
+  return useStorage(useShallow((state) => state.ordinarySessionListMembershipByServerId ?? {}));
 }
 
 export function useSessionListQueryMembershipByKey(): SessionsDomainSlice['sessionListQueryMembershipByKey'] {
-  return getStorage()((state) => state.sessionListQueryMembershipByKey);
+  return useStorage((state) => state.sessionListQueryMembershipByKey);
 }
 
 export function useArchivedSessionListMembershipByServerId(): SessionsDomainSlice['archivedSessionListMembershipByServerId'] {
-  return getStorage()(useShallow((state) => state.archivedSessionListMembershipByServerId ?? {}));
+  return useStorage(useShallow((state) => state.archivedSessionListMembershipByServerId ?? {}));
 }
 
 const emptySessionListRuntimePriorityRowKeys = new Set<string>() as ReadonlySet<string>;
@@ -920,7 +1052,7 @@ function useSessionListRuntimePriorityNowMs(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
 ): number {
   const [runtimeNowMs, setRuntimeNowMs] = React.useState(() => Date.now());
-  const nextFreshnessAtMs = getStorage()(
+  const nextFreshnessAtMs = useStorage(
     React.useMemo(
       () => (state: StorageState) => resolveNextSessionListRuntimePriorityFreshnessAtMs(
         items,
@@ -953,7 +1085,7 @@ export function useSessionListRuntimePriorityRowKeysForItems(
     () => createSessionListRuntimePriorityRowKeysSelector(activeItems, runtimeNowMs),
     [activeItems, runtimeNowMs],
   );
-  return getStorage()(selector);
+  return useStorage(selector);
 }
 
 type SessionListReachabilityMetadata = Pick<NonNullable<SessionListRenderableSession['metadata']>,
@@ -975,7 +1107,6 @@ type SessionListReachabilityItemKey = Readonly<{
 
 const emptySessionListReachabilityRenderablesByKey =
   new Map<string, SessionListReachabilityRenderable>() as ReadonlyMap<string, SessionListReachabilityRenderable>;
-const sessionListReachabilityRenderableCache = new Map<string, SessionListReachabilityRenderable>();
 
 export function buildSessionListReachabilityRenderableKey(
   serverId: string | null | undefined,
@@ -986,10 +1117,9 @@ export function buildSessionListReachabilityRenderableKey(
 }
 
 function projectSessionListReachabilityRenderable(
-  cacheKey: string,
   renderable: SessionListRenderableSession,
+  cached: SessionListReachabilityRenderable | undefined,
 ): SessionListReachabilityRenderable {
-  const cached = sessionListReachabilityRenderableCache.get(cacheKey);
   if (cached?.id === renderable.id && (cached.metadata === renderable.metadata
     || (Boolean(cached.metadata) === Boolean(renderable.metadata)
       && SESSION_LIST_REACHABILITY_METADATA_FIELDS.every(field =>
@@ -1008,7 +1138,6 @@ function projectSessionListReachabilityRenderable(
       externalSessionV1: renderable.metadata.externalSessionV1,
     } : null,
   };
-  sessionListReachabilityRenderableCache.set(cacheKey, value);
   return value;
 }
 
@@ -1017,8 +1146,12 @@ export function useSessionListReachabilityRenderablesForItems(
 ): ReadonlyMap<string, SessionListReachabilityRenderable> {
   const profileGeneration = useServerProfilesGeneration();
   const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const previousItemKeys = React.useRef<SessionListReachabilityItemKey[]>(emptyArray as SessionListReachabilityItemKey[]);
   const itemKeys = React.useMemo(() => {
-    if (!items || items.length === 0) return emptyArray as SessionListReachabilityItemKey[];
+    if (!items || items.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
     const next: SessionListReachabilityItemKey[] = [];
     for (const item of items) {
       if (!item || item.type !== 'session') continue;
@@ -1030,13 +1163,27 @@ export function useSessionListReachabilityRenderablesForItems(
         sessionId: normalizeSessionId(item.sessionId)!,
       });
     }
-    return next.length === 0 ? (emptyArray as SessionListReachabilityItemKey[]) : next;
+    if (next.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
+    const prev = previousItemKeys.current;
+    if (prev.length === next.length && prev.every((entry, index) => (
+      entry.key === next[index]!.key
+      && entry.serverId === next[index]!.serverId
+      && entry.sessionId === next[index]!.sessionId
+    ))) {
+      return prev;
+    }
+    previousItemKeys.current = next;
+    return next;
   }, [items]);
 
+  const previousMap = React.useRef(emptySessionListReachabilityRenderablesByKey);
   const selector = React.useMemo(() => {
     let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
-    let previous = emptySessionListReachabilityRenderablesByKey;
     return (state: StorageState) => {
+      const previous = previousMap.current;
       // Machine/profile-independent notifications do not change this input owner.
       if (previousRows === state.sessionListRowsByServerId) return previous;
       previousRows = state.sessionListRowsByServerId;
@@ -1044,27 +1191,58 @@ export function useSessionListReachabilityRenderablesForItems(
       for (const itemKey of itemKeys) {
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId,
           itemKey.serverId, itemKey.sessionId, resolveScopeId);
-        if (row) next.set(itemKey.key, projectSessionListReachabilityRenderable(itemKey.key, row));
+        if (row) next.set(itemKey.key, projectSessionListReachabilityRenderable(row, previous.get(itemKey.key)));
       }
       if (next.size !== previous.size || [...next].some(([key, row]) => previous.get(key) !== row)) {
-        previous = next.size === 0 ? emptySessionListReachabilityRenderablesByKey : next;
+        previousMap.current = next.size === 0 ? emptySessionListReachabilityRenderablesByKey : next;
       }
-      return previous;
+      return previousMap.current;
     };
   }, [itemKeys, resolveScopeId]);
-  return getStorage()(selector);
+  return useStorage(selector);
 }
 
 const emptySessionListRowRenderablesByKey =
   new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 
+function buildSessionListRowLeafSubscriptionPaths(
+  itemKeys: readonly SessionListReachabilityItemKey[],
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): readonly (readonly PropertyKey[])[] {
+  if (itemKeys.length === 0) return emptyArray as readonly (readonly PropertyKey[])[];
+  const homeKeysByServerId = new Map<string, readonly string[]>();
+  const paths: (readonly PropertyKey[])[] = [];
+  for (const itemKey of itemKeys) {
+    let homeKeys = homeKeysByServerId.get(itemKey.serverId);
+    if (!homeKeys) {
+      homeKeys = [...new Set([
+        itemKey.serverId,
+        resolveScopeId(itemKey.serverId),
+        ...getServerProfileLegacyServerIds(itemKey.serverId),
+      ])];
+      homeKeysByServerId.set(itemKey.serverId, homeKeys);
+    }
+    for (const homeKey of homeKeys) {
+      paths.push(['state', 'sessionListRowsByServerId', homeKey, itemKey.sessionId]);
+      paths.push(['state', 'sessionArchiveOperations', homeKey, itemKey.sessionId]);
+    }
+  }
+  return paths;
+}
+
 export function useSessionListRowRenderablesForItems(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
+  /** A list surface's data demand: while off, the rows keep the renderables they last showed. */
+  gate: ActiveSignal = ALWAYS_ACTIVE,
 ): ReadonlyMap<string, SessionListRenderableSession> {
-  useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
+  const profileGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const previousItemKeys = React.useRef<SessionListReachabilityItemKey[]>(emptyArray as SessionListReachabilityItemKey[]);
   const itemKeys = React.useMemo(() => {
-    if (!items || items.length === 0) return emptyArray as SessionListReachabilityItemKey[];
+    if (!items || items.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
     const next: SessionListReachabilityItemKey[] = [];
     for (const item of items) {
       if (!item || item.type !== 'session') continue;
@@ -1076,7 +1254,20 @@ export function useSessionListRowRenderablesForItems(
         sessionId: normalizeSessionId(item.sessionId)!,
       });
     }
-    return next.length === 0 ? (emptyArray as SessionListReachabilityItemKey[]) : next;
+    if (next.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
+    const prev = previousItemKeys.current;
+    if (prev.length === next.length && prev.every((entry, index) => (
+      entry.key === next[index]!.key
+      && entry.serverId === next[index]!.serverId
+      && entry.sessionId === next[index]!.sessionId
+    ))) {
+      return prev;
+    }
+    previousItemKeys.current = next;
+    return next;
   }, [items]);
 
   const previousProjectors = React.useRef(new Map<string, ReturnType<typeof createSessionListRowRenderableProjector>>());
@@ -1091,24 +1282,57 @@ export function useSessionListRowRenderablesForItems(
     return next;
   }, [itemKeys]);
 
-  return getStorage()(useShallow((state) => {
-    if (itemKeys.length === 0) return emptySessionListRowRenderablesByKey;
-    const next = new Map<string, SessionListRenderableSession>();
-    for (const itemKey of itemKeys) {
-      const row = readSessionListRowForServerId(
-        state.sessionListRowsByServerId,
-        itemKey.serverId,
-        itemKey.sessionId,
-        resolveScopeId,
-      );
-      const projected = projectSessionArchiveRow(projectors.get(itemKey.key)!(row),
-        readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
-      if (!projected) continue;
-      next.set(itemKey.key, projected);
-    }
+  const subscriptionPaths = React.useMemo(
+    () => buildSessionListRowLeafSubscriptionPaths(itemKeys, resolveScopeId),
+    [itemKeys, resolveScopeId],
+  );
+  const store = getStorage();
+  const subscribeRows = React.useCallback((listener: () => void) => (
+    subscriptionPaths.length === 0
+      ? () => {}
+      : subscribeStoragePaths(subscriptionPaths, event => {
+        if (event.kind === 'state') listener();
+      })
+  ), [subscriptionPaths]);
+  const previousMap = React.useRef(emptySessionListRowRenderablesByKey);
+  const select = React.useMemo(() => {
+    let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
+    let previousArchiveOperations: StorageState['sessionArchiveOperations'] | undefined;
+    return (state: StorageState) => {
+      const previous = previousMap.current;
+      if (itemKeys.length === 0) {
+        previousRows = state.sessionListRowsByServerId;
+        previousArchiveOperations = state.sessionArchiveOperations;
+        previousMap.current = emptySessionListRowRenderablesByKey;
+        return emptySessionListRowRenderablesByKey;
+      }
+      if (previousRows === state.sessionListRowsByServerId
+        && previousArchiveOperations === state.sessionArchiveOperations) {
+        return previous;
+      }
+      previousRows = state.sessionListRowsByServerId;
+      previousArchiveOperations = state.sessionArchiveOperations;
+      const next = new Map<string, SessionListRenderableSession>();
+      for (const itemKey of itemKeys) {
+        const row = readSessionListRowForServerId(
+          state.sessionListRowsByServerId,
+          itemKey.serverId,
+          itemKey.sessionId,
+          resolveScopeId,
+        );
+        const projected = projectSessionArchiveRow(projectors.get(itemKey.key)!(row),
+          readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
+        if (!projected) continue;
+        next.set(itemKey.key, projected);
+      }
 
-    return next.size === 0 ? emptySessionListRowRenderablesByKey : next;
-  }));
+      if (next.size !== previous.size || [...next].some(([key, row]) => previous.get(key) !== row)) {
+        previousMap.current = next.size === 0 ? emptySessionListRowRenderablesByKey : next;
+      }
+      return previousMap.current;
+    };
+  }, [itemKeys, projectors, resolveScopeId]);
+  return useActiveGatedExternalStore(gate, subscribeRows, () => select(store.getState()));
 }
 
 const EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> = {};
@@ -1136,7 +1360,7 @@ export function useSessionListIndexByServerId(
     [hasExplicitServerSelection, serverIds, serverIdsKey],
   );
 
-  const source = getStorage()(useShallow((state) => {
+  const source = useStorage(useShallow((state) => {
     const indexByServerId = state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
     if (!hasExplicitServerSelection) return indexByServerId;
     if (selectedServerIds.length === 0) return EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
@@ -1149,7 +1373,7 @@ export function useSessionListIndexByServerId(
     }
     return Object.keys(selected).length > 0 ? selected : EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
   }));
-  const retained = getStorage()(useShallow(state => {
+  const retained = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return readSessionArchiveOperationsForServers(
       state, hasExplicitServerSelection ? selectedServerIds : null, resolveScopeId,
@@ -1158,21 +1382,19 @@ export function useSessionListIndexByServerId(
       return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
     });
   }));
-  const retainedRows = getStorage()(useShallow(state => {
+  const retainedRows = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return retained.map(operation => readSessionListRowForServerId(
       state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
   }));
-  const retainedMachines = getStorage()(useShallow(state => {
+  const retainedMachines = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return retained.map(operation => {
       const key = resolveSessionListHomeKey(state.machineListByServerId, operation.serverId, resolveScopeId) ?? operation.serverId;
       return state.machineListByServerId[key] ?? state.machineDisplayById;
     });
   }));
-  const activeGroupingV1 = useSetting('sessionListActiveGroupingV1');
-  const inactiveGroupingV1 = useSetting('sessionListInactiveGroupingV1');
-  const sectionModeV1 = useSetting('sessionListSectionModeV1');
+  const layoutV1 = useSetting('sessionListLayoutV1');
   return React.useMemo(() => {
     if (retained.length === 0) return source;
     const resolveScopeId = captureServerProfileScopeResolver();
@@ -1205,18 +1427,18 @@ export function useSessionListIndexByServerId(
       result[serverId] = buildSessionListIndexWithServerScope({
         sessions: candidates,
         machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
-        activeGroupingV1, inactiveGroupingV1, sectionModeV1, previousIndex,
+        layoutV1, previousIndex,
         serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
       });
     }
     return result;
     // Raw index changes own ordinary structural invalidation. Retained rows and
     // Home machine inputs add only the missing pending candidates above.
-  }, [source, retained, retainedRows, retainedMachines, activeGroupingV1, inactiveGroupingV1, sectionModeV1]);
+  }, [source, retained, retainedRows, retainedMachines, layoutV1]);
 }
 
 export function useSessionFolderAssignment(serverId: string | null | undefined, sessionId: string): string | null {
-  return getStorage()(useShallow((state) => (
+  return useStorage(useShallow((state) => (
     state.sessionOrganizationFolderAssignmentsBySessionKey[buildSessionFolderAssignmentKey(serverId, sessionId)]?.folderId ?? null
   )));
 }
@@ -1239,7 +1461,7 @@ function projectSessionFolderAssignmentValues(
 }
 
 export function useSessionFolderAssignmentsBySessionKey(): Record<string, string | null> {
-  return getStorage()(useShallow((state) => projectSessionFolderAssignmentValues(
+  return useStorage(useShallow((state) => projectSessionFolderAssignmentValues(
     state.sessionOrganizationFolderAssignmentsBySessionKey,
   )));
 }
@@ -1262,12 +1484,15 @@ export function readSessionOrganizationProjectionCached(
   for (const input of [
     state.sessionOrganizationSchemaVersionByServerId,
     state.sessionOrganizationSnapshotVersionByServerId,
+    state.sessionOrganizationFolderAssignmentsCompleteByServerId,
     state.sessionOrganizationPinsBySessionKey,
     state.sessionOrganizationFoldersByFolderKey,
     state.sessionOrganizationFolderAssignmentsBySessionKey,
     state.sessionOrganizationTagsByTagKey,
     state.sessionOrganizationTagAssignmentsBySessionKey,
     state.sessionOrganizationAttentionStandingsBySessionKey,
+    state.sessionOrganizationAppearancesBySessionKey,
+    state.sessionOrganizationSessionAppearancesSupportedByServerId,
     state.sessionOrganizationOrderEntriesByScopeKey,
     state.sessionOrganizationLabelsByLabelKey,
   ]) {
@@ -1284,12 +1509,15 @@ export function readSessionOrganizationProjectionCached(
   const value = buildSessionOrganizationProjection({
     schemaVersionByServerId: state.sessionOrganizationSchemaVersionByServerId,
     snapshotVersionByServerId: state.sessionOrganizationSnapshotVersionByServerId,
+    folderAssignmentsCompleteByServerId: state.sessionOrganizationFolderAssignmentsCompleteByServerId,
     pinsBySessionKey: state.sessionOrganizationPinsBySessionKey,
     foldersByFolderKey: state.sessionOrganizationFoldersByFolderKey,
     folderAssignmentsBySessionKey: state.sessionOrganizationFolderAssignmentsBySessionKey,
     tagsByTagKey: state.sessionOrganizationTagsByTagKey,
     tagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
     attentionStandingsBySessionKey: state.sessionOrganizationAttentionStandingsBySessionKey,
+    appearancesBySessionKey: state.sessionOrganizationAppearancesBySessionKey,
+    sessionAppearancesSupportedByServerId: state.sessionOrganizationSessionAppearancesSupportedByServerId,
     orderEntriesByScopeKey: state.sessionOrganizationOrderEntriesByScopeKey,
     labelsByLabelKey: state.sessionOrganizationLabelsByLabelKey,
   }, serverId);
@@ -1300,7 +1528,7 @@ export function readSessionOrganizationProjectionCached(
 
 export function useSessionOrganizationProjection(serverId: string | null | undefined): SessionOrganizationProjection | null {
   const normalizedServerId = String(serverId ?? '').trim();
-  return getStorage()(useShallow((state) => {
+  return useStorage(useShallow((state) => {
     if (!normalizedServerId) return null;
     return readSessionOrganizationProjectionCached(state, normalizedServerId);
   }));
@@ -1316,7 +1544,7 @@ const EMPTY_SESSION_ORGANIZATION_PROJECTIONS_BY_SERVER_ID: Readonly<Record<strin
 export function useSessionOrganizationProjections(
   serverIds: readonly string[],
 ): Readonly<Record<string, SessionOrganizationProjection>> {
-  return getStorage()(useShallow((state) => {
+  return useStorage(useShallow((state) => {
     const projections = buildSessionOrganizationProjections(
       serverIds,
       (serverId) => readSessionOrganizationProjectionCached(state, serverId),
@@ -1332,7 +1560,7 @@ export function useSessionOrganizationSnapshotVersions(serverId: string | null |
   version: number | null;
 }> {
   const normalizedServerId = String(serverId ?? '').trim();
-  return getStorage()(useShallow((state) => ({
+  return useStorage(useShallow((state) => ({
     schemaVersion: normalizedServerId ? state.sessionOrganizationSchemaVersionByServerId[normalizedServerId] ?? null : null,
     version: normalizedServerId ? state.sessionOrganizationSnapshotVersionByServerId[normalizedServerId] ?? null : null,
   })));
@@ -1343,27 +1571,90 @@ const EMPTY_MACHINE_DISPLAY_BY_ID: Record<string, MachineDisplayRenderable> = {}
 export function useMachineDisplayById<T>(select: (machines: Record<string, MachineDisplayRenderable>) => T): T;
 export function useMachineDisplayById(): Record<string, MachineDisplayRenderable>;
 export function useMachineDisplayById<T>(select?: (machines: Record<string, MachineDisplayRenderable>) => T) {
-  return getStorage()(useShallow((state) => {
+  return useStorage(useShallow((state) => {
     const machines = state.machineDisplayById ?? EMPTY_MACHINE_DISPLAY_BY_ID;
     return select ? select(machines) : machines;
   }));
 }
 
+/**
+ * Home-scoped display inventory: daemon content and heartbeat clocks have their own subscribers. `machineIds` keeps
+ * only those Machines (one Machine's page), so the rest of the fleet changing publishes nothing to it.
+ */
+export function useMachineDisplaysByServerId(serverIds: readonly string[], options?: Readonly<{ machineIds?: readonly string[] }>): Readonly<Record<string, Record<string, MachineDisplayRenderable>>> {
+  const onlyKey = options?.machineIds ? [...new Set(options.machineIds)].sort().join('\n') : null;
+  const select = React.useMemo(() => {
+    const only = onlyKey === null ? null : new Set(onlyKey ? onlyKey.split('\n') : []);
+    const heldByServer = new Map<string, Readonly<{
+      machines: Machine[] | null;
+      displays: Record<string, MachineDisplayRenderable>;
+    }>>();
+    return (state: StorageState) => {
+      const next: Record<string, Record<string, MachineDisplayRenderable>> = {};
+      for (const serverId of serverIds) {
+        const machines = readMachineListForServer(state, serverId);
+        const held = heldByServer.get(serverId);
+        if (held?.machines === machines) {
+          next[serverId] = held.displays;
+          continue;
+        }
+        const displays: Record<string, MachineDisplayRenderable> = {};
+        for (const machine of selectVisibleMachines(machines) ?? []) {
+          if (only && !only.has(machine.id)) continue;
+          const display = buildMachineDisplayRenderableFromMachine(machine);
+          const previous = held?.displays[machine.id];
+          if (previous && areMachineDisplaySemanticsEqual(previous, display)) {
+            linkMachineActivity(display, previous);
+            displays[machine.id] = previous;
+          } else displays[machine.id] = display;
+        }
+        const value = held && shallow(held.displays, displays) ? held.displays : displays;
+        heldByServer.set(serverId, { machines, displays: value });
+        next[serverId] = value;
+      }
+      return next;
+    };
+  }, [serverIds, onlyKey]);
+  return usePresentedMachineInventory(select, true);
+}
+
+/** The display names of an already-bounded machine set, read once from a store snapshot. */
+export function readMachineDisplayNamesById(
+  state: Readonly<{ machineDisplayById?: StorageState['machineDisplayById'] }> & Partial<Pick<StorageState,
+    'machines' | 'machineListByServerId' | 'machineRecordsByServerId' | 'machineListStatusByServerId'>>,
+  machineIds: readonly string[],
+  serverId?: string,
+): Record<string, string> {
+  const names: Record<string, string> = {};
+  const scopedState = serverId === undefined ? null : { machines: state.machines ?? {}, machineListByServerId: state.machineListByServerId,
+    machineRecordsByServerId: state.machineRecordsByServerId, machineListStatusByServerId: state.machineListStatusByServerId };
+  for (const machineId of machineIds) {
+    // The name the Machine list shows, same-named Machines told apart (R3-3); none while it has nothing to show.
+    const machine = scopedState ? resolveServerScopedMachine(scopedState, serverId, machineId)
+      : state.machineDisplayById?.[machineId];
+    const name = readDisplayedMachineName(machine);
+    if (name) names[machineId] = name;
+  }
+  return names;
+}
+
 /** Subscribe only to display-name changes for an already-bounded machine set. */
-export function useMachineDisplayNamesById(machineIds: readonly string[]): Readonly<Record<string, string>> {
+export function useMachineDisplayNamesById(machineIds: readonly (string | undefined)[],
+  options: Readonly<{ serverId?: string; presented?: boolean }> = {},
+): Readonly<Record<string, string>> {
   const normalizedIds = React.useMemo(
-    () => [...new Set(machineIds.map((id) => id.trim()).filter(Boolean))].sort(),
+    () => [...new Set(machineIds.map((id) => id?.trim() ?? '').filter(Boolean))].sort(),
     [machineIds],
   );
-  return getStorage()(useShallow((state) => {
-    const names: Record<string, string> = {};
-    for (const machineId of normalizedIds) {
-      const metadata = state.machineDisplayById?.[machineId]?.metadata;
-      const name = metadata?.displayName?.trim() || metadata?.host?.trim() || '';
-      if (name) names[machineId] = name;
-    }
-    return names;
-  }));
+  const select = React.useCallback((state: StorageState) => readMachineDisplayNamesById(state, normalizedIds, options.serverId),
+    [normalizedIds, options.serverId]);
+  const presented = options.presented !== false;
+  const selectHistoricalDemand = React.useCallback((state: StorageState) => presented
+    ? normalizedIds.filter(id => resolveServerScopedMachine(state, options.serverId, id)?.historicalContentOmitted)
+    : emptyArray as readonly string[], [normalizedIds, options.serverId, presented]);
+  const historicalDemand = usePresentedMachineInventory(selectHistoricalDemand, presented);
+  useHistoricalMachineContent(options.serverId, presented ? historicalDemand : undefined);
+  return usePresentedMachineInventory(select, presented);
 }
 
 const noopSessionServerIdSubscribe = () => () => {};
@@ -1382,8 +1673,12 @@ export function useSessionServerId(sessionId: string, enabled = true): string | 
         concurrentSessionListCacheByServerId: state.concurrentSessionListCacheByServerId,
       }, normalizedSessionId)?.serverId ?? null;
     }, [normalizedSessionId, store]);
+    const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, {
+      sessions: true, sessionListIndexByServerId: true, sessionListRowsByServerId: true,
+      ordinarySessionListMembershipByServerId: true, concurrentSessionListCacheByServerId: true,
+    }), [store]);
     return React.useSyncExternalStore(
-      enabled ? store.subscribe : noopSessionServerIdSubscribe,
+      enabled ? subscribe : noopSessionServerIdSubscribe,
       enabled ? getSnapshot : readNullSessionServerId,
       enabled ? getSnapshot : readNullSessionServerId,
     );
@@ -1414,42 +1709,6 @@ function resolveSessionLastMobileSurfacePersistenceKeysFromState(
   });
 }
 
-function readSessionLastMobileSurfaceFromMap(
-  persistedBySessionId: LocalSettings['sessionLastMobileSurfaceBySessionId'] | null | undefined,
-  persistenceKeys: SessionMobileSurfacePersistenceKeys | null,
-): Readonly<{
-  surface: LocalSettings['sessionLastMobileSurfaceBySessionId'][string] | null;
-  predecessorSurface: LocalSettings['sessionLastMobileSurfaceBySessionId'][string] | null;
-}> {
-  return readSessionMobileSurfaceWithPredecessor(persistedBySessionId, persistenceKeys);
-}
-
-function resolveSessionCompanionPreferenceStorageKeyFromState(
-  state: Pick<StorageState, 'profileScope' | 'sessions' | 'sessionListIndexByServerId' | 'sessionListRowsByServerId' | 'ordinarySessionListMembershipByServerId' | 'concurrentSessionListCacheByServerId'>,
-  sessionId: string,
-  activeServerId: string | null | undefined,
-  explicitServerId?: string | null,
-): string | null {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  if (!normalizedSessionId) return null;
-  const resolvedServerId = normalizeTrimmedString(explicitServerId)
-    || (resolveSessionListLookupSessionServerScopeFromState({
-      sessions: state.sessions as Record<string, { serverId?: unknown } | null>,
-      sessionListIndexByServerId: state.sessionListIndexByServerId,
-      sessionListRowsByServerId: state.sessionListRowsByServerId,
-      ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
-      concurrentSessionListCacheByServerId: state.concurrentSessionListCacheByServerId,
-    }, normalizedSessionId)?.serverId ?? null);
-  const scope = resolveSessionLocalPreferenceRealm({
-    activeScope: state.profileScope,
-    activeServerId,
-    targetServerId: resolvedServerId,
-  });
-  return scope
-    ? buildRealmQualifiedSessionCompanionPreferenceKey(scope, normalizedSessionId)
-    : null;
-}
-
 function resolveProjectLastMobileSurfaceStorageKeyFromState(
   state: Pick<StorageState, 'profileScope' | 'projectAccountRows'>,
   workspaceRefId: string,
@@ -1465,45 +1724,27 @@ function resolveProjectLastMobileSurfaceStorageKeyFromState(
   });
 }
 
-function selectProjectLastMobileSurfacesByWorkspaceRefId(
-  state: Pick<StorageState, 'localSettings' | 'profileScope' | 'projectAccountRows'>,
-  activeServerId: string | null | undefined,
-): Readonly<Record<string, LocalSettings['projectLastMobileSurfaceByWorkspaceRefId'][string]>> {
-  const persisted = state.localSettings.projectLastMobileSurfaceByWorkspaceRefId;
-  const result: Record<string, LocalSettings['projectLastMobileSurfaceByWorkspaceRefId'][string]> = {};
-  for (const workspaceRef of readProjectWorkspaceRefs(state)) {
-    const storageKey = resolveProjectLastMobileSurfaceStorageKeyFromState(
-      state,
-      workspaceRef.id,
-      activeServerId,
-    );
-    const surface = readRealmQualifiedMobileSurface(persisted, storageKey);
-    if (surface) {
-      result[workspaceRef.id] = surface;
-    }
-  }
-  return result;
-}
-
 const emptyArray: unknown[] = emptySessionMessagesSnapshot;
 const emptyRecord: Record<string, any> = {};
 const emptyReviewCommentDrafts: ReviewCommentDraft[] = [];
-const emptyActionDrafts: SessionActionDraft[] = [];
 const emptyOpenApprovalSessionReferences: ReadonlyArray<OpenApprovalSessionReference> = Object.freeze([]);
-const emptyOpenApprovalArtifactsForSession: ReadonlyArray<OpenApprovalArtifactForSession> = Object.freeze([]);
+const emptyOpenApprovalArtifactsForSession: ReadonlyArray<OpenApprovalAttentionArtifactForSession> = Object.freeze([]);
 
 type UseSessionMessagesOptions = Readonly<{
   enabled?: boolean;
+  /**
+   * False for readers that never present streamed agent text (tool/user/structure facts): they then
+   * follow `transcriptStructureVersion` and skip text-only deltas, exactly like `useSessionMessagesById`.
+   */
+  textUpdates?: boolean;
 }>;
 
 type SessionSubagentSourceMessagesCacheEntry = Readonly<{
   sourceVersion: number;
-  signature: string;
-  messages: readonly Message[];
+  projection: SubagentSourceMessageProjection;
 }>;
 
 const sessionSubagentSourceMessagesCache = new Map<string, SessionSubagentSourceMessagesCacheEntry>();
-const sessionSubagentSourceMessageSignatureCache = new WeakMap<Message, string>();
 
 export function clearSessionMessageDerivedCachesForServerScopeReset(): void {
   sessionMessagesArrayCache.clear();
@@ -1518,66 +1759,6 @@ registerSessionTranscriptDerivedCacheClear((sessionId) => {
   sessionSubagentSourceMessagesCache.delete(sessionId);
 });
 
-function stringifySignatureValue(value: unknown): string {
-  try {
-    return JSON.stringify(value ?? null) ?? 'null';
-  } catch {
-    return String(value);
-  }
-}
-
-function appendSubagentSourceMessageSignature(parts: string[], message: Message): void {
-  const cached = sessionSubagentSourceMessageSignatureCache.get(message);
-  if (cached !== undefined) {
-    parts.push(cached);
-    return;
-  }
-
-  const messageParts: string[] = [];
-  const seq = normalizeTranscriptSeq((message as any).seq);
-  messageParts.push(`${message.id}:${message.kind}:${seq ?? ''}:${message.createdAt ?? ''}`);
-  if (message.kind === 'agent-text') {
-    messageParts.push(typeof (message as any).text === 'string' ? String((message as any).text) : '');
-    const signature = messageParts.join('\u0001');
-    sessionSubagentSourceMessageSignatureCache.set(message, signature);
-    parts.push(signature);
-    return;
-  }
-  if (message.kind !== 'tool-call') {
-    const signature = messageParts.join('\u0001');
-    sessionSubagentSourceMessageSignatureCache.set(message, signature);
-    parts.push(signature);
-    return;
-  }
-  const tool = (message as any).tool;
-  messageParts.push(stringifySignatureValue({
-    id: tool?.id ?? null,
-    name: tool?.name ?? null,
-    state: tool?.state ?? null,
-    createdAt: tool?.createdAt ?? null,
-    startedAt: tool?.startedAt ?? null,
-    completedAt: tool?.completedAt ?? null,
-    description: tool?.description ?? null,
-    permissionStatus: tool?.permission?.status ?? null,
-    input: tool?.input ?? null,
-    // A still-running execution run streams prose into its result, so the signature carries only
-    // the field the roster derivation actually reads — the structured status the execution-run
-    // manager wrote — through that derivation's own owner. Otherwise every token would change the
-    // signature and hand every consumer a fresh array to re-derive.
-    //
-    // Narrowed to `SubAgentRun` on purpose: the Claude teammate derivation discovers a spawned
-    // member from a spawn tool's *result*, so dropping a running tool's result wholesale would
-    // delay that roster entry. Once the call leaves `running` the state itself changes the
-    // signature, so the full result is read again either way.
-    result: tool?.state === 'running' && tool?.name === 'SubAgentRun'
-      ? { status: readExecutionRunResultStatus(tool?.result) }
-      : tool?.result ?? null,
-  }));
-  const signature = messageParts.join('\u0001');
-  sessionSubagentSourceMessageSignatureCache.set(message, signature);
-  parts.push(signature);
-}
-
 function trimSessionSubagentSourceMessagesCache(): void {
   while (sessionSubagentSourceMessagesCache.size > SESSION_MESSAGES_ARRAY_CACHE_MAX) {
     const oldestKey = sessionSubagentSourceMessagesCache.keys().next().value;
@@ -1588,7 +1769,7 @@ function trimSessionSubagentSourceMessagesCache(): void {
 
 export function useSessionSubagentSourceMessages(sessionId: string): readonly Message[] {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const session = state.sessionMessages[normalizedSessionId];
     if (!session) return emptyArray as any as readonly Message[];
 
@@ -1599,40 +1780,27 @@ export function useSessionSubagentSourceMessages(sessionId: string): readonly Me
     if (cached && cached.sourceVersion === sourceVersion) {
       sessionSubagentSourceMessagesCache.delete(normalizedSessionId);
       sessionSubagentSourceMessagesCache.set(normalizedSessionId, cached);
-      return cached.messages;
+      return cached.projection.messages;
     }
 
     const sourceMessages: Message[] = [];
-    const signatureParts: string[] = [];
     const ids = session.messageIdsOldestFirst;
     const orderedMessages = Array.isArray(ids) && ids.length > 0
       ? ids.map((id) => session.messagesById[id]).filter((message): message is Message => message != null)
-      : Object.values(session.messagesById ?? {}).sort(compareTranscriptMessagesOldestFirst);
+      : sortTranscriptMessagesOldestFirst(Object.values(session.messagesById ?? {}));
 
     for (const message of orderedMessages) {
       if (!shouldIncludeSubagentSourceMessage(message)) continue;
       sourceMessages.push(message);
-      appendSubagentSourceMessageSignature(signatureParts, message);
     }
 
-    const signature = signatureParts.join('\u0000');
-    if (cached && cached.signature === signature) {
-      sessionSubagentSourceMessagesCache.delete(normalizedSessionId);
-      const nextCached = { ...cached, sourceVersion };
-      sessionSubagentSourceMessagesCache.set(normalizedSessionId, nextCached);
-      return cached.messages;
-    }
-
-    const next = {
-      sourceVersion,
-      signature,
-      messages: sourceMessages.length > 0 ? sourceMessages : (emptyArray as any as readonly Message[]),
-    } satisfies SessionSubagentSourceMessagesCacheEntry;
+    const projection = reconcileSubagentSourceMessageProjection(sourceMessages, cached?.projection);
+    const next = { sourceVersion, projection } satisfies SessionSubagentSourceMessagesCacheEntry;
     sessionSubagentSourceMessagesCache.delete(normalizedSessionId);
     sessionSubagentSourceMessagesCache.set(normalizedSessionId, next);
     trimSessionSubagentSourceMessagesCache();
-    return next.messages;
-  });
+    return next.projection.messages;
+  }, { sessionMessages: [normalizedSessionId] });
 }
 
 const sortedValuesByUpdatedAtDescendingCache = new WeakMap<object, readonly { updatedAt: number }[]>();
@@ -1658,9 +1826,10 @@ export function useSessionMessages(
   // - "Maximum update depth exceeded"
   //
   // Subscribe to stable primitives instead (ids + version), then derive via useMemo.
+  const textUpdates = options?.textUpdates !== false;
   const { ids, isLoaded } = useSessionTranscriptIds(normalizedSessionId, enabled);
-  const messagesById = useSessionMessagesById(normalizedSessionId, enabled);
-  const version = useSessionMessagesVersion(normalizedSessionId, enabled);
+  const messagesById = useSessionMessagesById(normalizedSessionId, enabled, { textUpdates });
+  const version = useSessionMessagesVersion(normalizedSessionId, enabled, { textUpdates });
 
   const messages = React.useMemo(() => enabled
     ? readSessionMessagesSnapshot(normalizedSessionId, ids, messagesById, version, isLoaded)
@@ -1669,57 +1838,15 @@ export function useSessionMessages(
   return React.useMemo(() => ({ messages, isLoaded }), [isLoaded, messages]);
 }
 
-type SessionCompletedBrowserActionOptions = UseSessionMessagesOptions & Readonly<{
-  operationScope?: Readonly<{ serverId: string | null; accountId: string | null; machineId: string | null }> | null;
-}>;
-
-/** Completion identity consumed by browser discovery, not transcript presentation. */
-export function useSessionCompletedBrowserActionKey(sessionId: string, options?: SessionCompletedBrowserActionOptions): string {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  const enabled = options?.enabled !== false;
-  const transcriptKey = getStorage()((state) => {
-    if (!enabled) return '';
-    const transcript = state.sessionMessages[normalizedSessionId];
-    const messages = readSessionMessagesSnapshot(normalizedSessionId,
-      transcript?.messageIdsOldestFirst ?? emptyArray as string[],
-      transcript?.messagesById ?? emptyRecord,
-      transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false);
-    return messages.filter(message => message.kind === 'tool-call'
-      && message.tool.state === 'completed' && readTranscriptBrowserActionIdentity({
-        toolName: message.tool.name, input: message.tool.input,
-      }) !== null).map(message => message.id).join('\n');
-  });
-  const serverId = options?.operationScope?.serverId;
-  const accountId = options?.operationScope?.accountId;
-  const machineId = options?.operationScope?.machineId;
-  const operationsEnabled = enabled && Boolean(normalizedSessionId && serverId && accountId && machineId);
-  const subscribe = React.useCallback((listener: () => void) => operationsEnabled
-    ? actionOperationStore.subscribe(listener) : () => {}, [operationsEnabled]);
-  const readOperationKey = React.useCallback(() => {
-    if (!operationsEnabled) return '';
-    const completed = [...actionOperationStore.getSnapshot().operationsByKey.values()]
-      .filter(operation => operation.serverId === serverId
-        && operation.snapshot.scope.accountId === accountId
-        && operation.snapshot.scope.machineId === machineId
-        && operation.snapshot.scope.sessionId === normalizedSessionId
-        && operation.snapshot.actionId === 'browser.view.open'
-        && isActionOperationTerminal(operation.snapshot.state))
-      .map(operation => operation.snapshot.operationId).sort();
-    return completed.length > 0 ? JSON.stringify(completed) : '';
-  }, [operationsEnabled, serverId, accountId, machineId, normalizedSessionId]);
-  const operationKey = React.useSyncExternalStore(subscribe, readOperationKey, readOperationKey);
-  return operationKey ? JSON.stringify([transcriptKey, operationKey]) : transcriptKey;
-}
-
 /** Whether the Session's transcript has been read at least once; a boolean subscription, no ids. */
 export function useSessionTranscriptLoaded(sessionId: string): boolean {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()((state) => state.sessionMessages[normalizedSessionId]?.isLoaded ?? false);
+  return useStorage((state) => state.sessionMessages[normalizedSessionId]?.isLoaded ?? false, { sessionMessages: [normalizedSessionId] });
 }
 
 export function useSessionTranscriptIds(sessionId: string, enabled: boolean = true): { ids: string[]; isLoaded: boolean } {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const snapshot = getStorage()(
+  const snapshot = useStorage(
     useShallow((state) => {
       if (!enabled) {
         return {
@@ -1732,7 +1859,7 @@ export function useSessionTranscriptIds(sessionId: string, enabled: boolean = tr
         committedIds: session?.messageIdsOldestFirst ?? (emptyArray as any as string[]),
         isLoaded: session?.isLoaded ?? false,
       };
-    })
+    }), { sessionMessages: enabled ? [normalizedSessionId] : [] }
   );
   return React.useMemo(
     () => ({ ids: snapshot.committedIds as string[], isLoaded: snapshot.isLoaded }),
@@ -1740,9 +1867,27 @@ export function useSessionTranscriptIds(sessionId: string, enabled: boolean = tr
   );
 }
 
+/**
+ * Whether the Session's transcript holds committed messages, and whether it has loaded. A reader that decides only
+ * on emptiness (show the timeline or a placeholder) subscribes here, so a message arriving in a non-empty transcript
+ * publishes nothing to it; `useSessionTranscriptIds` re-publishes on every arrival.
+ */
+export function useSessionTranscriptCommittedPresence(sessionId: string): Readonly<{ hasCommittedMessages: boolean; isLoaded: boolean }> {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage(
+    useShallow((state) => {
+      const session = state.sessionMessages[normalizedSessionId];
+      return {
+        hasCommittedMessages: (session?.messageIdsOldestFirst?.length ?? 0) > 0,
+        isLoaded: session?.isLoaded ?? false,
+      };
+    }), { sessionMessages: [normalizedSessionId] }
+  );
+}
+
 export function useForkedTranscriptSnapshot(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>): ForkedTranscriptSnapshot | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => getForkedTranscriptSnapshotCached(state, normalizedSessionId, options))
   );
 }
@@ -1755,7 +1900,7 @@ export function useForkedTranscriptSnapshot(sessionId: string, options?: Readonl
  * Fail-closed: unknown session reads false.
  */
 export function useSessionCatchingUpNewer(sessionId: string, enabled: boolean = true): boolean {
-  return getStorage()((state) => {
+  return useStorage((state) => {
     if (!enabled) return false;
     return (state.sessionCatchUpNewerInFlight[sessionId] ?? 0) > 0;
   });
@@ -1766,7 +1911,68 @@ export function useSessionCatchingUpNewer(sessionId: string, enabled: boolean = 
  * Null when the full loaded set is contiguous with the live tail.
  */
 export function useSessionTailContiguousBoundary(sessionId: string): SessionMessagesTailBoundary | null {
-  return getStorage()((state) => state.sessionTailContiguousBoundary[sessionId] ?? null);
+  return useStorage((state) => state.sessionTailContiguousBoundary[sessionId] ?? null);
+}
+
+/** Key-scoped presentation facts; unrelated transcript arrivals retain the selected array's identity. */
+export function useSessionReturnedAnswers(sessionId: string, requestKeys: readonly string[]): readonly ReturnedAnswerEntry[] {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage(useShallow((state) => {
+    const index = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
+    return requestKeys.flatMap(key => index?.[key] ?? []);
+  }), { sessionMessages: [normalizedSessionId] });
+}
+
+/** Shell support is one fact, not a subscription to the transcript's token-wide snapshot. */
+export function useSessionHasExecutionRunSignals(sessionId: string, enabled = true): boolean {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage((state) => {
+    const transcript = enabled ? state.sessionMessages[normalizedSessionId] : undefined;
+    if (!transcript) return false;
+    return transcript.executionRunSignalMessageIds !== undefined
+      ? transcript.executionRunSignalMessageIds.size > 0
+      // Retained development snapshots are admitted by the next message/load write.
+      : hasExecutionRunSignals(readSessionMessagesSnapshot(normalizedSessionId,
+        transcript.messageIdsOldestFirst, transcript.messagesById,
+        transcript.messagesVersion, transcript.isLoaded));
+  }, { sessionMessages: enabled ? [normalizedSessionId] : [] });
+}
+
+/** Only inventory membership/order facts enter history; message seq/runtime changes do not. */
+export function useUserMessageHistorySessionIds(serverId: string | null, enabled: boolean): readonly string[] {
+  return useStorage(useShallow((state) => {
+    if (!enabled || !serverId) return emptyArray as readonly string[];
+    const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {};
+    const sessions = new Map(Object.entries(rows));
+    for (const session of Object.values(state.sessions)) {
+      if (session.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) continue;
+      if (!sessions.has(session.id)) sessions.set(session.id, session);
+    }
+    const activityAt = (id: string) => {
+      const session = sessions.get(id);
+      return deriveSessionListMeaningfulActivityAt({ sessionMeaningfulActivityAt: session?.meaningfulActivityAt,
+        sessionCreatedAt: session?.createdAt, latestCommittedMessageCreatedAt: undefined,
+        latestPendingMessageCreatedAt: undefined }) ?? 0;
+    };
+    return [...sessions.keys()].sort((a, b) => activityAt(b) - activityAt(a) || a.localeCompare(b));
+  }));
+}
+
+export function useUserMessageHistorySessionServerIds(enabled: boolean): Readonly<Record<string, string | undefined>> {
+  return useStorage(useShallow((state) => enabled
+    ? Object.fromEntries(Object.values(state.sessions).map(session => [session.id, session.serverId])) : {}));
+}
+
+/** User-only producer facts; null selects the applied Account's loaded corpus. */
+export function useSessionUserMessageHistory(sessionId: string | null, enabled = true): SessionUserMessageHistory {
+  const normalizedSessionId = sessionId === null ? null : normalizeSessionId(sessionId);
+  const local = useStorage((state) => enabled && normalizedSessionId !== null
+    ? state.sessionUserMessageHistory?.[normalizedSessionId] ?? EMPTY_USER_MESSAGE_HISTORY : EMPTY_USER_MESSAGE_HISTORY);
+  const global = useStorage(useShallow((state) => enabled && normalizedSessionId === null
+    ? Object.fromEntries(Object.entries(state.sessionUserMessageHistory ?? EMPTY_SESSION_USER_MESSAGE_HISTORY)
+      .filter(([, rows]) => rows !== EMPTY_USER_MESSAGE_HISTORY)) : EMPTY_SESSION_USER_MESSAGE_HISTORY));
+  return React.useMemo(() => normalizedSessionId === null ? global
+    : { [normalizedSessionId]: local }, [global, local, normalizedSessionId]);
 }
 
 export function useSessionMessagesById(sessionId: string, enabled: boolean = true, options?: Readonly<{ textUpdates?: boolean }>): Record<string, Message> {
@@ -1791,17 +1997,19 @@ export function useSessionMessagesById(sessionId: string, enabled: boolean = tru
       return current;
     };
   }, [enabled, normalizedSessionId, textUpdates]);
-  return getStorage()(selector).messagesById;
+  return useStorage(selector, { sessionMessages: enabled ? [normalizedSessionId] : [] }).messagesById;
 }
 
-export function useSessionMessagesVersion(sessionId: string, enabled: boolean = true): number {
+export function useSessionMessagesVersion(sessionId: string, enabled: boolean = true, options?: Readonly<{ textUpdates?: boolean }>): number {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()(
+  const textUpdates = options?.textUpdates !== false;
+  return useStorage(
     useShallow((state) => {
       if (!enabled) return 0;
       const session = state.sessionMessages[normalizedSessionId];
-      return session?.messagesVersion ?? 0;
-    })
+      return textUpdates ? session?.messagesVersion ?? 0
+        : session?.transcriptStructureVersion ?? session?.messagesVersion ?? 0;
+    }), { sessionMessages: enabled ? [normalizedSessionId] : [] }
   );
 }
 
@@ -1812,29 +2020,37 @@ export function useSessionMessagesVersion(sessionId: string, enabled: boolean = 
  * A Run whose profile does not materialize a parent tool marker still commits
  * its transcript under the Run's sidechain id, so a surface that has the Run
  * but no marker reads the rows here instead of re-deriving a transcript of its
- * own. The reducer state mutates in place, so the projection is keyed by the
- * same version counter the other transcript readers subscribe to.
+ * own. Sidechains mutate in place. The reducer publishes their own revision
+ * so a main-turn update skips sidechain projection.
  */
 export function useSessionSidechainMessages(sessionId: string, sidechainId: string | null): readonly Message[] {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const reducerState = useSessionMessagesReducerState(normalizedSessionId);
-  const version = useSessionMessagesVersion(normalizedSessionId, true);
   const normalizedSidechainId = typeof sidechainId === 'string' && sidechainId.trim().length > 0
     ? sidechainId.trim()
     : null;
+  const { reducerState, sidechainsVersion } = useStorage(useShallow((state) => {
+    const reducerState = normalizedSidechainId
+      ? state.sessionMessages[normalizedSessionId]?.reducerState
+      : null;
+    return { reducerState, sidechainsVersion: reducerState?.sidechainsVersion ?? 0 };
+  }), { sessionMessages: normalizedSidechainId ? [normalizedSessionId] : [] });
 
   return React.useMemo(() => {
-    if (!reducerState || !normalizedSidechainId) return emptyArray as any as readonly Message[];
+    if (!reducerState || !normalizedSidechainId) return emptyArray as readonly Message[];
     const projected = projectSidechainMessages(reducerState, normalizedSidechainId);
-    return projected.length > 0 ? projected : (emptyArray as any as readonly Message[]);
-    // `version` participates because the reducer state object is mutated in place.
+    return projected.length > 0 ? projected : emptyArray as readonly Message[];
+    // The reducer state object is mutated in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [normalizedSidechainId, reducerState, version]);
+  }, [normalizedSidechainId, reducerState, sidechainsVersion]);
 }
 
 export function useSessionMessagesReducerState(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>) {
+  return useSessionMessagesReducerSnapshot(sessionId, options).reducerState;
+}
+
+function useSessionMessagesReducerSnapshot(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>) {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const snapshot = getStorage()(
+  return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
       return {
@@ -1843,36 +2059,64 @@ export function useSessionMessagesReducerState(sessionId: string, options?: Read
           ? session?.transcriptStructureVersion ?? session?.messagesVersion ?? 0
           : session?.reducerVersion ?? 0,
       };
-    })
+    }), { sessionMessages: [normalizedSessionId] }
   );
+}
 
-  return snapshot.reducerState;
+function selectSessionLatestUserTextMessage(state: StorageState, sessionId: string): Message | null {
+  const session = state.sessionMessages[sessionId];
+  return session ? findLatestUserTextMessage(session.messageIdsOldestFirst, session.messagesById) : null;
+}
+
+/** Id of the session's newest committed user message; `null` when disabled or none exists. */
+export function useSessionLatestUserTextMessageId(sessionId: string, enabled: boolean): string | null {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage(
+    (state) => (enabled ? selectSessionLatestUserTextMessage(state, normalizedSessionId)?.id ?? null : null),
+    { sessionMessages: [normalizedSessionId] },
+  );
+}
+
+/**
+ * Whether the user has sent a message after `message`. Selects a boolean so only the row whose answer
+ * flips re-renders when a new user message commits.
+ */
+export function useIsFollowedByUserTextMessage(sessionId: string, message: Message, enabled: boolean): boolean {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage(
+    (state) => enabled && isFollowedByUserTextMessage(message, selectSessionLatestUserTextMessage(state, normalizedSessionId)),
+    { sessionMessages: [normalizedSessionId] },
+  );
 }
 
 export function useSessionLatestThinkingMessageId(sessionId: string): string | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
       return session?.latestThinkingMessageId ?? null;
-    })
+    }), { sessionMessages: [normalizedSessionId] }
   );
 }
 
-export function useSessionLatestThinkingMessageActivityAtMs(sessionId: string): number | null {
+export function readSessionLatestThinkingMessageActivityAtMs(sessionId: string): number | null {
+  return getStorage().getState().sessionMessages[normalizeSessionId(sessionId)]?.latestThinkingMessageActivityAtMs ?? null;
+}
+
+/**
+ * A projection of the latest thinking activity stamp. Every thinking delta restamps it, so callers
+ * select the displayed fact (e.g. "inside the stale window") instead of subscribing to the stamp.
+ */
+export function useSessionLatestThinkingMessageActivity<T>(sessionId: string, select: (activityAtMs: number | null) => T): T {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()(
-    useShallow((state) => {
-      const session = state.sessionMessages[normalizedSessionId];
-      return session?.latestThinkingMessageActivityAtMs ?? null;
-    })
-  );
+  return useStorage((state) => select(state.sessionMessages[normalizedSessionId]?.latestThinkingMessageActivityAtMs ?? null),
+    { sessionMessages: [normalizedSessionId] });
 }
 
 export function useHasUnreadMessages(sessionId: string): boolean {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const renderable = readSessionListRowForServerId(
       state.sessionListRowsByServerId,
       activeServerId,
@@ -1895,7 +2139,7 @@ export function useHasUnreadMessages(sessionId: string): boolean {
     }
 
     return renderable?.hasUnreadMessages === true;
-  });
+  }, { sessionMessages: [normalizedSessionId] });
 }
 
 export function useSessionReadyActivity(sessionId: string): {
@@ -1904,7 +2148,7 @@ export function useSessionReadyActivity(sessionId: string): {
 } {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const session = state.sessions[normalizedSessionId];
       const sessionMessages = state.sessionMessages[normalizedSessionId];
@@ -1979,9 +2223,11 @@ export function useSessionVisibleReadSeq(
         ?? session?.latestReadyEventSeq
         ?? renderable?.latestReadyEventSeq
         ?? null;
+      const latestNonRenderableMessageSeq = sessionMessages.latestNonRenderableMessageSeq ?? null;
       if (
         readableActivity?.latestCommittedMessageSeq == null
         && latestReadyEventSeq == null
+        && latestNonRenderableMessageSeq == null
         && !(hasTerminalPrimaryTurnStatus(latestTurnStatus) && sessionSeq != null)
       ) {
         previousResult = null;
@@ -1992,11 +2238,14 @@ export function useSessionVisibleReadSeq(
         latestReadyEventSeq,
         latestTurnStatus,
       }, readableActivity);
+      if (latestNonRenderableMessageSeq !== null) {
+        previousResult = Math.max(previousResult ?? 0, latestNonRenderableMessageSeq);
+      }
       return previousResult;
     };
   }, [activeServerId, latestTurnStatus, normalizedSessionId, sessionSeq]);
 
-  return getStorage()(selector);
+  return useStorage(selector, { sessionMessages: [normalizedSessionId] });
 }
 
 function hasTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null | undefined): boolean {
@@ -2008,24 +2257,24 @@ export function useSessionPendingMessages(
   recipient?: PendingMessage['recipient'],
 ): { messages: PendingMessage[]; discarded: DiscardedPendingMessage[]; isLoaded: boolean; readState?: 'loading' | 'error' } {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const messages = getStorage()(useShallow((state) =>
+  const messages = useStorage(useShallow((state) =>
     (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray)
       .filter((message) => isPendingMessageForRecipient(message, recipient))
   ));
-  const discarded = getStorage()(useShallow((state) =>
+  const discarded = useStorage(useShallow((state) =>
     (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray)
       .filter((message) => isPendingMessageForRecipient(message, recipient))
   ));
-  const isLoaded = getStorage()((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false);
-  const readState = getStorage()((state) => state.sessionPending[normalizedSessionId]?.readState);
+  const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false);
+  const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState);
   return React.useMemo(() => ({ messages, discarded, isLoaded, readState }), [messages, discarded, isLoaded, readState]);
 }
 
 export function useSessionListMeaningfulActivityAt(sessionId: string): number | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  return getStorage()(
-    useShallow((state) => selectSessionListMeaningfulActivityAt(state, activeServerId, normalizedSessionId))
+  return useStorage(
+    useShallow((state) => selectSessionListMeaningfulActivityAt(state, activeServerId, normalizedSessionId)), { sessionMessages: [normalizedSessionId] }
   );
 }
 
@@ -2071,7 +2320,7 @@ function selectSessionListMeaningfulActivityAt(
 }
 
 export function useSessionReviewCommentsDrafts(sessionId: string): ReviewCommentDraft[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => state.reviewCommentsDraftsBySessionId[sessionId] ?? emptyReviewCommentDrafts)
   );
 }
@@ -2086,49 +2335,8 @@ export function useWorkspaceReviewCommentsDrafts(scope: WorkspaceScopeBase | nul
     }
   }, [scope]);
 
-  return getStorage()(
+  return useStorage(
     useShallow((state) => (cacheKey ? (state.reviewCommentsDraftsByWorkspaceCacheKey?.[cacheKey] ?? emptyReviewCommentDrafts) : emptyReviewCommentDrafts))
-  );
-}
-
-/**
- * Action-draft subscribers address a Session before its Home is always resolved
- * (`usePreferredServerIdForSession` returns `null` until it is). An unresolved
- * Home has no draft rows, so the key is simply absent rather than fabricated.
- */
-type SessionActionDraftAddressLike = Readonly<{ serverId: string | null | undefined; sessionId: string }>;
-
-function readSessionActionDraftAddressKey(address: SessionActionDraftAddressLike): string | null {
-  const normalized = normalizeSessionAddress(address.serverId, address.sessionId);
-  return normalized ? sessionAddressKey(normalized) : null;
-}
-
-export function useSessionActionDrafts(address: SessionActionDraftAddressLike): SessionActionDraft[] {
-  const addressKey = React.useMemo(
-    () => readSessionActionDraftAddressKey(address),
-    [address.serverId, address.sessionId],
-  );
-  return getStorage()(
-    useShallow((state) => (addressKey ? state.sessionActionDraftsByAddressKey?.[addressKey] ?? emptyActionDrafts : emptyActionDrafts))
-  );
-}
-
-/**
- * Whether this session has any action-draft row at all.
- *
- * A BOOLEAN selector, not `useSessionActionDrafts(...).length > 0`: the draft objects are rewritten
- * on every keystroke, so the shallow-compared array above re-renders its subscriber constantly. The
- * transcript root uses this to decide whether to pay for the draft-card option subscription
- * (`useSessionActionFieldOptionsForRowHeight`) at all, and it must not itself become a per-keystroke
- * re-render of the whole transcript.
- */
-export function useSessionHasActionDrafts(address: SessionActionDraftAddressLike): boolean {
-  const addressKey = React.useMemo(
-    () => readSessionActionDraftAddressKey(address),
-    [address.serverId, address.sessionId],
-  );
-  return getStorage()(
-    (state) => (addressKey ? state.sessionActionDraftsByAddressKey?.[addressKey]?.length ?? 0 : 0) > 0
   );
 }
 
@@ -2145,7 +2353,7 @@ function summarizeCommittedSessionMessagesForUnread(
 
 export function useMessage(sessionId: string, messageId: string): Message | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
       const message = session?.messagesById?.[messageId] ?? null;
@@ -2163,48 +2371,48 @@ export function useMessage(sessionId: string, messageId: string): Message | null
         revision,
         legacySignature: revision === null ? buildMessageLegacySignature(message, legacyMessagesVersion) : null,
       };
-    })
+    }), { sessionMessages: [normalizedSessionId] }
   ).message;
 }
 
-export function useMessagesByRefs(messageRefs: readonly MessageStoreRef[]): readonly (Message | null)[] {
+export function useMessagesByRefs(
+  messageRefs: readonly MessageStoreRef[],
+  options?: MessagesByRefsSelectorOptions,
+): readonly (Message | null)[] {
   const selectionKey = React.useMemo(
     () => buildMessageRefsSelectionKey(messageRefs),
     [messageRefs],
   );
+  const retain = options?.retain;
   const selector = React.useMemo(
-    () => createMessagesByRefsSelector(messageRefs.slice()),
-    [selectionKey],
+    () => createMessagesByRefsSelector(messageRefs.slice(), retain ? { retain } : undefined),
+    [selectionKey, retain],
   );
-  return getStorage()(selector).messages;
+  return useStorage(selector, { sessionMessages: messageRefs.map(ref => ref.sessionId) }).messages;
 }
 
 export function useResolvedSessionMessageRouteId(sessionId: string, routeMessageId: string): string | null {
-  const messagesById = useSessionMessagesById(sessionId);
-  const version = useSessionMessagesVersion(sessionId, true);
-  const reducerState = useSessionMessagesReducerState(sessionId);
-
-  return React.useMemo(() => {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage((state) => {
+    const session = state.sessionMessages[normalizedSessionId];
     return resolveSessionMessageRouteId({
       routeMessageId,
-      messagesById,
-      reducerState,
+      messagesById: session?.messagesById ?? emptyRecord,
+      reducerState: session?.reducerState,
     });
-  }, [messagesById, reducerState, routeMessageId, version]);
+  }, { sessionMessages: [normalizedSessionId] });
 }
 
 export function useSessionMessageRouteId(sessionId: string, messageId: string): string | null {
-  const messagesById = useSessionMessagesById(sessionId);
-  const version = useSessionMessagesVersion(sessionId, true);
-  const reducerState = useSessionMessagesReducerState(sessionId);
-
-  return React.useMemo(() => {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  return useStorage((state) => {
+    const session = state.sessionMessages[normalizedSessionId];
     return buildSessionMessageRouteId({
       messageId,
-      messagesById,
-      reducerState,
+      messagesById: session?.messagesById ?? emptyRecord,
+      reducerState: session?.reducerState,
     });
-  }, [messageId, messagesById, reducerState, version]);
+  }, { sessionMessages: [normalizedSessionId] });
 }
 
 export function useMessagesByIds(sessionId: string, messageIds: readonly string[]): Message[] {
@@ -2221,7 +2429,7 @@ export function useMessagesByIds(sessionId: string, messageIds: readonly string[
 
 export type ExactSessionUsageScope = Readonly<{
   serverId: string;
-  session: Pick<Session, 'id' | 'serverId' | 'latestUsage'>;
+  session?: Pick<Session, 'id' | 'serverId' | 'latestUsage'>;
 }>;
 
 /**
@@ -2229,7 +2437,8 @@ export type ExactSessionUsageScope = Readonly<{
  * Session surfaces. The transcript reducer is intentionally keyed by the
  * legacy bare Session id because it belongs to the active Home; an exact
  * caller may consume it only while that active Home is equivalent to its
- * target. Its supplied Session remains the fallback for an inactive Home.
+ * target. The Home-qualified Session carrier supplies persisted usage; an
+ * explicitly supplied Session remains its fallback for an inactive Home.
  */
 export function useSessionUsage(sessionId: string, exactScope?: ExactSessionUsageScope) {
   const normalizedSessionId = normalizeSessionId(sessionId);
@@ -2243,25 +2452,33 @@ export function useSessionUsage(sessionId: string, exactScope?: ExactSessionUsag
     exactScope
     && normalizedSessionId
     && targetServerId
-    && normalizeSessionId(suppliedSession?.id) === normalizedSessionId
     && (
-      suppliedSessionServerId
-        ? areServerProfileIdentifiersEquivalent(suppliedSessionServerId, targetServerId)
-        : areServerProfileIdentifiersEquivalent(activeServerId, targetServerId)
+      !suppliedSession || (
+        normalizeSessionId(suppliedSession.id) === normalizedSessionId
+        && (
+          suppliedSessionServerId
+            ? areServerProfileIdentifiersEquivalent(suppliedSessionServerId, targetServerId)
+            : areServerProfileIdentifiersEquivalent(activeServerId, targetServerId)
+        )
+      )
     )
   );
   const activeHomeMatches = exactSessionMatches
     && areServerProfileIdentifiersEquivalent(activeServerId, targetServerId);
 
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (exactScope && !exactSessionMatches) return null;
       const sessionMessages = activeHomeMatches || !exactScope
         ? state.sessionMessages?.[normalizedSessionId]
         : undefined;
+      // A mounted surface's supplied Session can be held across usage-only writes (the Session shell
+      // does not follow latestUsage), so the exact Home's live carrier wins over it when present.
       return sessionMessages?.reducerState?.latestUsage
         ?? (exactScope
-          ? suppliedSession?.latestUsage
+          ? (exactSessionMatches
+            ? selectHomeQualifiedSession(state, normalizedSessionId, targetServerId, activeServerId)?.latestUsage
+            : undefined) ?? suppliedSession?.latestUsage
           : state.sessions?.[normalizedSessionId]?.latestUsage)
         ?? null;
     })
@@ -2298,13 +2515,16 @@ export function useSettingMutable<K extends WritableSettingsKey>(
  * Profile bindings are the admitted entity/resource projection. Edits apply
  * only changed keys to the private row, never copy shared defaults or Settings.
  */
-export function useCurrentSecretBindingsByProfileIdMutable(): [
+export function useCurrentSecretBindingsByProfileIdMutable(
+  observedProfiles?: ReturnType<typeof useHomeAiLaunchProfiles>,
+): [
   CurrentSecretBindingsByProfileId,
   (value: CurrentSecretBindingsByProfileId) => Promise<void>,
 ] {
   const scope = useAccountSettingsScope();
   const execute = useProfileActionExecute();
-  const profiles = useAiLaunchProfiles();
+  const catalogProfiles = useHomeAiLaunchProfiles(observedProfiles === undefined ? scope : null);
+  const profiles = observedProfiles ?? catalogProfiles;
   const currentBindings = React.useMemo(() => projectCurrentSecretBindingsByProfileId(profiles), [profiles]);
   const setCurrentBindings = React.useCallback(
     async (nextBindings: CurrentSecretBindingsByProfileId) => {
@@ -2385,13 +2605,14 @@ export function useCurrentRememberedEngineSelectionsByScopeV1Mutable(): [
 }
 
 export function useAuthoringMemoryField<K extends keyof AuthoringMemory>(name: K): AuthoringMemory[K] {
-  return getStorage()((state) => state.authoringMemory[name]);
+  useAccountInventoryDemand(['authoringMemory']);
+  return useStorage((state) => state.authoringMemory[name], { authoringMemory: [name] });
 }
 
 export function useAllMachines<T>(select: (machines: Machine[]) => T): T;
 export function useAllMachines(): Machine[];
 export function useAllMachines(select?: (machines: Machine[]) => unknown) {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       const machines = resolveVisibleMachinesForActiveServerFromState(state);
       return select ? select(machines) : machines;
@@ -2399,29 +2620,17 @@ export function useAllMachines(select?: (machines: Machine[]) => unknown) {
   );
 }
 
-/**
- * This Home's observed and unknown presence, for always-mounted chrome (the rail's Machines tooltip,
- * the Settings Machines row). Shared presence membership owns recovery and grace expiry;
- * stable verdict counts keep heartbeat and metadata-only changes quiet.
- */
-export function useMachinePresenceCounts(): MachinePresenceCounts {
-  const scope = useActiveServerAccountScope();
-  const membership = useMachinePresenceMembership(scope?.serverId ?? null);
-  return membership.counts;
-}
-
 /** Whether this Home has any machine at all, online or offline; a boolean, so presence churn stays quiet. */
 export function useHomeHasMachines(): boolean {
   const scope = useActiveServerAccountScope();
-  return getStorage()((state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
+  return useStorage((state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
     .some(isMachineVisibleForLaunchSelection));
 }
 
 /** Park presentation-only inventory while retaining the draft's selection.
  * Account withdrawal/replacement still refreshes the snapshot while hidden.
  */
-function usePresentedMachineInventory<T>(select: (state: StorageState) => T, presented: boolean, reconcile?: (previous: T | undefined, next: T, state: StorageState) => T): T {
-  const selector = React.useMemo(() => {
+function createPresentedMachineInventorySelector<T>(select: (state: StorageState) => T, presented: boolean, reconcile?: (previous: T | undefined, next: T, state: StorageState) => T) {
     let held: { value: T; serverId: string | undefined; accountId: string | undefined } | null = null;
     return (state: StorageState): T => {
       const scope = state.profileScope;
@@ -2433,57 +2642,32 @@ function usePresentedMachineInventory<T>(select: (state: StorageState) => T, pre
       }
       return held!.value;
     };
-  }, [presented, select, reconcile]);
-  return getStorage()(useShallow(selector));
+}
+
+function usePresentedMachineInventory<T>(select: (state: StorageState) => T, presented: boolean, reconcile?: (previous: T | undefined, next: T, state: StorageState) => T): T {
+  const selector = React.useMemo(() => createPresentedMachineInventorySelector(select, presented, reconcile), [presented, select, reconcile]);
+  return useStorage(useShallow(selector));
 }
 
 export function useLaunchSelectionMachines(presented = true, enabled = true): Machine[] {
-  const reconcile = React.useMemo(createLaunchSelectionReconciler, []);
+  const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
-    ? resolveVisibleMachinesForActiveServerFromState(state) : emptyArray as Machine[], [enabled]);
-  return usePresentedMachineInventory(select, presented || !enabled, reconcile);
+    ? owner.active(state, 'launch') : emptyArray as Machine[], [enabled, owner]);
+  return usePresentedMachineInventory(select, presented || !enabled);
 }
 
 function createLaunchSelectionReconciler() {
-  const sources = new WeakMap<Machine, { current: Machine; presence: StorageState['machinePresenceById'][string] | undefined }>();
-  return (previous: Machine[] | undefined, next: Machine[], state: StorageState, serverId?: string): Machine[] => {
+  return (previous: Machine[] | undefined, next: Machine[]): Machine[] => {
     const reconciled = next.map((machine, index) => {
       const held = previous?.[index];
-      const source = held && sources.get(held);
-      // Presence owns recovery edges even when the raw row's timestamps mutate
-      // in place. Ordinary online heartbeats retain this same presence object.
-      const presence = serverId ? state.machinePresenceByServerId[serverId]?.[machine.id] : state.machinePresenceById[machine.id];
-      if (held && source && (!source.presence || source.presence === presence) && areMachineLaunchInputsEqual(held, machine)) {
-        source.current = machine;
-        source.presence = presence;
-        return held;
-      }
-      // Semantic launch inputs are retained, while presence follows the writer's
-      // current row, including heartbeat mutations after a resource replacement.
-      const current = { current: machine, presence };
-      const projected: Machine = { ...machine,
-        get activeAt() { return current.current.activeAt; },
-        get updatedAt() { return current.current.updatedAt; },
-      };
-      sources.set(projected, current);
-      return projected;
+      return held && areMachineLaunchInputsEqual(held, machine) ? held : machine;
     });
     return previous && previous.length === reconciled.length && reconciled.every((machine, index) => machine === previous[index]) ? previous : reconciled;
   };
 }
 
-function createLaunchMachineListsReconciler() {
-  const reconcileMachines = createLaunchSelectionReconciler();
-  return (previous: Record<string, Machine[] | null> | undefined, next: Record<string, Machine[] | null>, state: StorageState): Record<string, Machine[] | null> => {
-    const entries = Object.entries(next).map(([key, machines]) => [key, machines
-      ? reconcileMachines(previous?.[key] ?? undefined, machines, state, key) : machines] as const);
-    return previous && entries.length === Object.keys(previous).length && entries.every(([key, machines]) => Object.hasOwn(previous, key) && machines === previous[key])
-      ? previous : Object.fromEntries(entries);
-  };
-}
-
 export function useMachineRecordValues(enabled = true): Machine[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (!enabled) return emptyArray as Machine[];
       return Object.values(state.machines);
@@ -2505,7 +2689,7 @@ function selectVisibleMachines(machines: Machine[] | null): Machine[] | null {
  * instead, which intentionally removes revoked records.
  */
 export function useMachineRecordListsByServerId(enabled = true): Record<string, Machine[] | null> {
-  const machineListByServerId = getStorage()(useShallow((state) => (
+  const machineListByServerId = useStorage(useShallow((state) => (
     enabled ? state.machineListByServerId : EMPTY_MACHINE_LIST_BY_SERVER_ID
   )));
   return React.useMemo(() => {
@@ -2515,35 +2699,19 @@ export function useMachineRecordListsByServerId(enabled = true): Record<string, 
   }, [machineListByServerId]);
 }
 
-/** Launch projections retain identity across resource-only publications; live resources have their own hooks. */
-export function useMachineListByServerId(presented = true, purpose: 'full' | 'launch' = 'full', enabled = true): Record<string, Machine[] | null> {
-  const reconcile = React.useMemo(createLaunchMachineListsReconciler, []);
+/**
+ * Visible server-scoped Machine lists (tombstones removed). Rows have facts semantics: a row keeps its identity
+ * across publications that change only the daemon resource channel (`areMachineFactsEqual`), so a held row's
+ * `daemonStateVersion`, `seq` and `resources` can be older than the store's. `launch` keeps
+ * launch inputs instead (`areMachineLaunchInputsEqual`). Readers of the live daemon version or resources read the
+ * raw records (`useMachineRecordListsByServerId`, `useMachine`) or their own resource hooks.
+ * `presented: false` holds the last presented lists while a retained surface is hidden.
+ */
+export function useMachineListByServerId(presented = true, purpose: 'facts' | 'launch' = 'facts', enabled = true): Record<string, Machine[] | null> {
+  const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
-    ? state.machineListByServerId : EMPTY_MACHINE_LIST_BY_SERVER_ID, [enabled]);
-  const machineListByServerIdRaw = usePresentedMachineInventory(select, presented || !enabled,
-    purpose === 'launch' ? reconcile : undefined);
-  const machineListByServerId = machineListByServerIdRaw ?? EMPTY_MACHINE_LIST_BY_SERVER_ID;
-  return React.useMemo(() => {
-    const source: Record<string, Machine[] | null> =
-      machineListByServerId && typeof machineListByServerId === 'object'
-        ? (machineListByServerId as unknown as Record<string, Machine[] | null>)
-        : {};
-    let hasChanges = false;
-    const nextByServerId: Record<string, Machine[] | null> = {};
-
-    for (const [serverId, machines] of Object.entries(source)) {
-      const visibleMachines = selectVisibleMachines(machines);
-      if (visibleMachines !== machines) {
-        hasChanges = true;
-        nextByServerId[serverId] = visibleMachines;
-        continue;
-      }
-
-      nextByServerId[serverId] = machines;
-    }
-
-    return hasChanges ? nextByServerId : source;
-  }, [machineListByServerId]);
+    ? owner.lists(state, purpose) : EMPTY_MACHINE_LIST_BY_SERVER_ID, [enabled, owner, purpose]);
+  return usePresentedMachineInventory(select, presented || !enabled);
 }
 
 /**
@@ -2551,23 +2719,117 @@ export function useMachineListByServerId(presented = true, purpose: 'full' | 'la
  * off the whole multi-Home map while preserving the list hook's tombstone
  * filtering and source-array identity for unchanged inventory.
  */
-export function useMachineListForServer(serverId: string, enabled = true): Machine[] | null {
-  const machines = getStorage()((state) => {
-    if (!enabled) return null;
-    const inventory = state.machineListByServerId ?? EMPTY_MACHINE_LIST_BY_SERVER_ID;
-    for (const key of resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: inventory })) {
-      const list = inventory[key];
-      if (list) return list;
-    }
-    return null;
-  });
-  return React.useMemo(() => selectVisibleMachines(machines), [machines]);
+function readMachineListForServer(state: StorageState, serverId: string): Machine[] | null {
+  const inventory = state.machineListByServerId ?? EMPTY_MACHINE_LIST_BY_SERVER_ID;
+  for (const key of resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: inventory })) {
+    const list = inventory[key];
+    if (list) return list;
+  }
+  return null;
+}
+
+export function useManagedControllerCandidateIds(serverId: string): ReadonlySet<string> {
+  return useStorage(React.useCallback((state: StorageState) => readManagedControllerCandidateIds(
+    serverId ? readMachineListForServer(state, serverId) : null), [serverId]));
+}
+
+/** One Home's visible list, with the facts semantics and presentation hold of `useMachineListByServerId`. */
+export function useMachineListForServer(serverId: string, enabled = true, presented = true, purpose: MachineInventoryPresentationPurpose = 'facts'): Machine[] | null {
+  const owner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => enabled ? owner.home(state, serverId, purpose) : null, [enabled, owner, purpose, serverId]);
+  return usePresentedMachineInventory(select, presented || !enabled);
+}
+
+/** `presented: false` holds the last presented facts while a retained surface is hidden (see `usePresentedMachineInventory`). */
+export function useActiveMachineFacts(enabled = true, presented = true): Machine[] {
+  const owner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => enabled
+    ? owner.active(state, 'facts') : emptyArray as Machine[], [enabled, owner]);
+  return usePresentedMachineInventory(select, presented || !enabled);
+}
+
+/**
+ * One fact derived from one Home's visible inventory. A reader that needs only a name, a count or a boolean
+ * selects it here and redraws only when that value changes. Without field demand, `select` reads the inventory
+ * presentation owner's `launch` list: a row keeps its identity across a publication that changes only its daemon
+ * resource channel and record timestamps (socket ingress stamps `updatedAt` on every update), so another Machine's
+ * resource sample does no selection work. Held rows can carry an older `seq`, `daemonStateVersion`, resource
+ * sample, `activeAt` or `updatedAt`; presence is read through the linked activity, and a selector that needs those
+ * channels reads raw records instead.
+ * `select` must be stable and return a value comparable with `Object.is`; it reruns only when the list changes.
+ * Field demand uses caller-held membership and the exact Machine field owner, so unrelated publications do no selection work.
+ */
+export function useMachineListForServerSelection<T>(serverId: string, select: (machines: readonly Machine[]) => T,
+  demand?: Readonly<{ machineIds: readonly string[]; fields: readonly {
+    [Section in keyof MachineFieldContent]: Readonly<{ section: Section; field: keyof MachineFieldContent[Section] }>
+  }[keyof MachineFieldContent][] }>,
+): T {
+  const store = getStorage();
+  const owner = machineInventoryPresentation(store);
+  const selector = React.useMemo(() => {
+    let last: { list: Machine[] | null; value: T } | null = null;
+    return (state: StorageState, refresh = false): T => {
+      // Exact-field readers retain this selector's snapshot between owner notifications,
+      // including incidental renders caused by a sibling inventory subscription.
+      if (demand && last && !refresh) return last.value;
+      // Demanded fields can include the resource channel the launch list holds back, so they read the raw rows.
+      const list = demand ? readMachineListForServer(state, serverId) : owner.home(state, serverId, 'launch');
+      if (last?.list === list) return last.value;
+      last = { list, value: select((demand ? selectVisibleMachines(list) : list) ?? emptyArray as Machine[]) };
+      return last.value;
+    };
+  }, [demand, owner, select, serverId]);
+  const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
+  const subscribe = React.useCallback((listener: () => void) => {
+    if (!demand) return store.subscribe(listener, { machineListByServerId: true });
+    const refresh = () => { selector(store.getState(), true); listener(); };
+    const stop = subscribeMachineFields(store, { ...demand, serverId }, refresh);
+    // Observe any relevant change between the first render and installing the subscription.
+    refresh();
+    return stop;
+  }, [demand, selector, serverId, store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export type MachineLaunchInventoryInput = Readonly<{
+  activeMachines: Machine[];
+  machineListByServerId: Record<string, Machine[] | null>;
+  machineListStatusByServerId: StorageState['machineListStatusByServerId'];
+}>;
+
+/**
+ * A value derived from every Home's launch inventory. A row publication replaces these lists even when the derived
+ * answer is unchanged, so a reader that needs a summary selects it here and redraws only when the value changes.
+ * `select` must be stable; it reruns only when the inventories change, and an equal result keeps its identity.
+ */
+export function useMachineLaunchInventorySelection<T>(select: (inventory: MachineLaunchInventoryInput) => T): T {
+  const store = getStorage();
+  const owner = machineInventoryPresentation(store);
+  const retained = React.useRef<T | undefined>(undefined);
+  const getSnapshot = React.useMemo(() => {
+    let last: { activeMachines: Machine[]; lists: Record<string, Machine[] | null>; statuses: unknown; value: T } | undefined;
+    return (): T => {
+      const state = store.getState();
+      const activeMachines = owner.active(state, 'launch');
+      const lists = owner.lists(state, 'launch');
+      const statuses = state.machineListStatusByServerId;
+      if (last && last.activeMachines === activeMachines && last.lists === lists && last.statuses === statuses) return last.value;
+      const value = retainDeep(retained.current, select({ activeMachines, machineListByServerId: lists, machineListStatusByServerId: statuses }));
+      retained.current = value;
+      last = { activeMachines, lists, statuses, value };
+      return value;
+    };
+  }, [owner, select, store]);
+  const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, {
+    machines: true, machineListByServerId: true, machineListStatusByServerId: true,
+  }), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 const EMPTY_MACHINE_LIST_STATUS_BY_SERVER_ID: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> = {};
 
 export function useMachineListStatusByServerId(enabled = true): Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> {
-  const machineListStatusByServerId = getStorage()(useShallow((state) => (
+  const machineListStatusByServerId = useStorage(useShallow((state) => (
     enabled ? state.machineListStatusByServerId : EMPTY_MACHINE_LIST_STATUS_BY_SERVER_ID
   )));
   return React.useMemo(() => {
@@ -2582,7 +2844,7 @@ export function useMachineListStatusByServerId(enabled = true): Record<string, '
  * really left. App data readiness (sessions) can arrive before the machine list does.
  */
 export function useIsMachineListSettled(serverId: string | null | undefined): boolean {
-  return getStorage()((state) => {
+  return useStorage((state) => {
     if (!serverId) return false;
     const inventory = resolveServerScopedMachineInventory<Machine>({
       serverId,
@@ -2600,7 +2862,7 @@ export function useIsActiveMachineListSettled(): boolean {
 }
 
 export function useMachineListStatusForServer(serverId: string): 'idle' | 'loading' | 'signedOut' | 'error' {
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const inventory = state.machineListStatusByServerId ?? EMPTY_MACHINE_LIST_STATUS_BY_SERVER_ID;
     for (const key of resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: inventory })) {
       const status = inventory[key];
@@ -2613,23 +2875,106 @@ export function useMachineListStatusForServer(serverId: string): 'idle' | 'loadi
 const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = {};
 
 export function useMachinePoolListByServerId(): Record<string, MachinePoolViewV1[] | null> {
-  return getStorage()((state) => state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID);
+  return useStorage((state) => state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID);
 }
 
 export function useMachinePoolListForServer(serverId: string): MachinePoolViewV1[] | null {
-  return getStorage()((state) => state.machinePoolListByServerId[serverId] ?? null);
+  return useStorage((state) => state.machinePoolListByServerId[serverId] ?? null);
 }
 
 export function useMachinePoolListStatusByServerId(): Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> {
-  return getStorage()((state) => state.machinePoolListStatusByServerId ?? {});
+  return useStorage((state) => state.machinePoolListStatusByServerId ?? {});
 }
 
 export function useMachinePoolAccountIdByServerId(): Record<string, string> {
-  return getStorage()((state) => state.machinePoolAccountIdByServerId ?? {});
+  return useStorage((state) => state.machinePoolAccountIdByServerId ?? {});
 }
 
 const noopMachineSubscribe = () => () => {};
 const readNullMachine = () => null;
+
+/** Exact admitted content field; identity is retained by applyMachines, never by the reader. */
+export function useMachineField<Section extends keyof MachineFieldContent, Field extends keyof MachineFieldContent[Section]>(
+  machineId: string,
+  section: Section,
+  field: Field,
+  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
+): MachineFieldContent[Section][Field] | null {
+  const store = getStorage();
+  const enabled = options.enabled !== false;
+  const serverId = options.serverId?.trim() || null;
+  const normalizedMachineId = machineId.trim();
+  const getSnapshot = React.useCallback(() => {
+    const state = store.getState();
+    return readMachineField(state, normalizedMachineId, section, field, serverId);
+  }, [field, normalizedMachineId, section, serverId, store]);
+  const subscribe = React.useCallback((listener: () => void) => subscribeMachineField(store, {
+    machineId: normalizedMachineId, serverId, section, field,
+  }, listener), [store, normalizedMachineId, serverId, section, field]);
+  return React.useSyncExternalStore(
+    enabled ? subscribe : noopMachineSubscribe,
+    enabled ? getSnapshot : readNullMachine,
+    enabled ? getSnapshot : readNullMachine,
+  );
+}
+
+export type MachineFieldSpec<
+  Section extends keyof MachineFieldContent = keyof MachineFieldContent,
+  Field extends keyof MachineFieldContent[Section] = keyof MachineFieldContent[Section],
+> = Readonly<{ section: Section; field: Field }>;
+
+type MachineFieldsTuple<Specs extends readonly MachineFieldSpec[]> = {
+  readonly [K in keyof Specs]: Specs[K] extends Readonly<{ section: infer S; field: infer F }>
+    ? S extends keyof MachineFieldContent
+      ? F extends keyof MachineFieldContent[S]
+        ? MachineFieldContent[S][F] | null
+        : never
+      : never
+    : never;
+};
+
+/** Multiple admitted content fields on one Machine through a single store subscription. */
+export function useMachineFields<const Specs extends readonly MachineFieldSpec[]>(
+  machineId: string,
+  specs: Specs,
+  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
+): MachineFieldsTuple<Specs> {
+  const store = getStorage();
+  const enabled = options.enabled !== false;
+  const serverId = options.serverId?.trim() || null;
+  const normalizedMachineId = machineId.trim();
+  const specsKey = specs.map((spec) => `${String(spec.section)}.${String(spec.field)}`).join('\u0000');
+  const stableSpecs = React.useMemo(() => specs, [specsKey]);
+  const emptyValues = React.useMemo(
+    () => Object.freeze(stableSpecs.map(() => null)) as unknown as MachineFieldsTuple<Specs>,
+    [stableSpecs],
+  );
+  const getDisabledSnapshot = React.useCallback(() => emptyValues, [emptyValues]);
+  const getSnapshot = React.useMemo(() => {
+    let previous: MachineFieldsTuple<Specs> = emptyValues;
+    return (): MachineFieldsTuple<Specs> => {
+      const state = store.getState();
+      const next = stableSpecs.map((spec) =>
+        readMachineField(state, normalizedMachineId, spec.section, spec.field, serverId),
+      );
+      if (next.length === previous.length && next.every((value, index) => Object.is(value, previous[index]))) {
+        return previous;
+      }
+      previous = next as unknown as MachineFieldsTuple<Specs>;
+      return previous;
+    };
+  }, [emptyValues, normalizedMachineId, serverId, stableSpecs, store]);
+  const subscribe = React.useCallback((listener: () => void) => subscribeMachineFields(store, {
+    machineIds: [normalizedMachineId],
+    serverId,
+    fields: stableSpecs,
+  }, listener), [store, normalizedMachineId, serverId, stableSpecs]);
+  return React.useSyncExternalStore(
+    enabled ? subscribe : noopMachineSubscribe,
+    enabled ? getSnapshot : getDisabledSnapshot,
+    enabled ? getSnapshot : getDisabledSnapshot,
+  );
+}
 
 export function useMachine(machineId: string, enabled = true): Machine | null {
   const store = getStorage();
@@ -2637,11 +2982,14 @@ export function useMachine(machineId: string, enabled = true): Machine | null {
     () => store.getState().machines[machineId] ?? null,
     [machineId, store],
   );
-  return React.useSyncExternalStore(
-    enabled ? store.subscribe : noopMachineSubscribe,
+  const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, { machines: [machineId] }), [store, machineId]);
+  const machine = React.useSyncExternalStore(
+    enabled ? subscribe : noopMachineSubscribe,
     enabled ? getSnapshot : readNullMachine,
     enabled ? getSnapshot : readNullMachine,
   );
+  useHistoricalMachineContent(undefined, machine?.historicalContentOmitted ? machineId : undefined);
+  return machine;
 }
 
 export type MachineCliDetectionTarget = Readonly<{
@@ -2688,7 +3036,7 @@ export function useMachineCliDetectionTarget(
   // Presence includes this reader's credential binding. A newly mounting
   // reader must not replace a settled reader's external-store snapshot.
   const cache = React.useRef(new Map<string, MachineCliDetectionTargetCacheEntry>());
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const machine = !normalizedMachineId ? null
       : exactServerId ? resolveServerScopedMachine(state, exactServerId, normalizedMachineId)
         : state.machines[normalizedMachineId] ?? null;
@@ -2718,30 +3066,133 @@ export function useMachineCliDetectionTargets(machineIds: readonly string[]): Ma
     }
     return targets;
   }, [presence, stableMachineIds]);
-  return getStorage()(useShallow(selectTargets));
+  return useStorage(useShallow(selectTargets));
+}
+
+/** Launch choices observe semantic inputs; live reachability remains owned by the presence hooks. */
+export function useServerScopedLaunchMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null {
+  const store = getStorage();
+  const activeServerId = useActiveServerSnapshot().serverId;
+  const profilesGeneration = useServerProfilesGeneration();
+  const select = React.useCallback((state: StorageState): Machine[] => {
+    const machine = resolveServerScopedMachine(state, serverId, machineId ?? '');
+    return machine ? [machine] : emptyArray as Machine[];
+  }, [serverId, machineId, activeServerId, profilesGeneration]);
+  const reconcile = React.useMemo(createLaunchSelectionReconciler, []);
+  const selector = React.useMemo(() => createPresentedMachineInventorySelector(select, true, reconcile), [select, reconcile]);
+  const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
+  return useServerScopedMachineSnapshot(getSnapshot, Boolean(machineId?.trim()))[0] ?? null;
+}
+
+export function useServerScopedMachinePresentation(
+  serverId: string | null | undefined,
+  machineId: string | null | undefined,
+  view: 'facts' | 'full' = 'facts',
+): Machine | null {
+  const store = getStorage();
+  const id = machineId?.trim() ?? '';
+  const getSnapshot = React.useMemo(() => {
+    if (!id) return () => null;
+    const read = view === 'facts'
+      ? machineInventoryPresentation(store).createFactsSelection(serverId, id)
+      : (state: StorageState) => resolveServerScopedMachine(state, serverId, id);
+    return () => read(store.getState());
+  }, [store, serverId, id, view]);
+  const machine = useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+  useHistoricalMachineContent(serverId, machine?.historicalContentOmitted ? id : undefined);
+  return machine;
+}
+
+/** Read selected records without opening historical content. A primitive or shallow projection retains equal outputs. */
+export function useServerScopedMachineRecordSelection<T>(
+  targets: readonly ServerScopedMachineRecordTarget[],
+  select: (state: StorageState) => T,
+  observeInventoryNames = false,
+): T {
+  const store = getStorage();
+  const selectSnapshot = useShallow(select);
+  const getSnapshot = () => selectSnapshot(store.getState());
+  const subscribe = React.useCallback((listener: () => void) =>
+    subscribeServerScopedMachineRecords(store, targets, listener, observeInventoryNames), [store, targets, observeInventoryNames]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Ordered raw records for joined presentation, with no background content demand. */
+export function useServerScopedMachineRecords(targets: readonly ServerScopedMachineRecordTarget[]): readonly (Machine | null)[] {
+  return useServerScopedMachineRecordSelection(targets, state =>
+    targets.map(({ serverId, machineId }) => resolveServerScopedMachine(state, serverId, machineId)));
 }
 
 export function useServerScopedMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null;
 export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T): T;
 export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T): T | Machine | null {
-  const store = getStorage();
   const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
-  const enabled = normalizedMachineId.length > 0;
-  const getSnapshot = React.useCallback(
-    () => {
-      const machine = enabled ? resolveServerScopedMachine(store.getState(), serverId, normalizedMachineId) : null;
-      return select ? select(machine) : machine;
-    },
-    [store, serverId, normalizedMachineId, enabled, select],
-  );
+  const targets = React.useMemo(() => [{ serverId, machineId: normalizedMachineId }], [serverId, normalizedMachineId]);
+  const [value, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
+    const machine = normalizedMachineId ? resolveServerScopedMachine(state, serverId, normalizedMachineId) : null;
+    return [select ? select(machine) : machine, machine?.historicalContentOmitted ? normalizedMachineId : undefined] as const;
+  });
+  useHistoricalMachineContent(serverId, historicalDemand);
+  return value;
+}
+
+/**
+ * A Machine's name as rows show it, subscribed to that name rather than the record presence heartbeats replace.
+ * While sync re-reads the row (no content and no availability yet) the name it last settled stands, so a row
+ * goes from its locked or previous name straight to the opened one and never through an empty label.
+ */
+export function useServerScopedMachineLabel(serverId: string | null | undefined, machineId: string | null | undefined): string | null {
+  return useServerScopedMachineLabelState(serverId, machineId) ?? null;
+}
+
+/** Undefined means the name is still opening. Null means the owner has no name to show. */
+export function useServerScopedMachineLabelState(serverId: string | null | undefined, machineId: string | null | undefined): string | null | undefined {
+  const store = getStorage();
+  const id = machineId?.trim() ?? '';
+  usePreferredLanguage(Boolean(id));
+  const targets = React.useMemo(() => [{ serverId, machineId: id }], [serverId, id]);
+  const settled = React.useRef<Readonly<{ scopeId: string; accountId: string | undefined; id: string; label: string | null }> | null>(null);
+  const [label, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
+    if (!id) return [null, undefined] as const;
+    const machine = resolveServerScopedMachine(state, serverId, id);
+    const historicalDemand = machine?.historicalContentOmitted ? id : undefined;
+    const previous = settled.current;
+    const accountId = state.profileScope?.accountId;
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId || getActiveServerSnapshot().serverId);
+    if (machine ? isMachineDisplayHydrating(machine)
+      : state.machineListByServerId[scopeId] === undefined || state.machineListStatusByServerId[scopeId] === 'loading') {
+      const label = previous?.id === id && previous.scopeId === scopeId && previous.accountId === accountId ? previous.label : undefined;
+      return [label, historicalDemand] as const;
+    }
+    const inventory = machineInventoryPresentation(store).home(state, scopeId, 'name');
+    const label = getSettledMachineDisplayName(machine, inventory ?? undefined);
+    settled.current = { scopeId, accountId, id, label };
+    return [label, historicalDemand] as const;
+  }, true);
+  useHistoricalMachineContent(serverId, historicalDemand);
+  return label;
+}
+
+/** Visible exact readers reopen a compact row through the scoped inventory owner. */
+function useHistoricalMachineContent(
+  serverId: string | null | undefined,
+  demand: string | readonly string[] | undefined,
+): void {
+  React.useEffect(() => {
+    if (!demand?.length) return;
+    const home = serverId || getActiveServerSnapshot().serverId;
+    const machineIds = typeof demand === 'string' ? [demand] : demand;
+    void sync.refreshMachines({ serverId: home, machineIds }).catch(() => {
+      // A later open or Machine change can acquire the row again.
+    });
+  }, [serverId, demand]);
+}
+
+function useServerScopedMachineSnapshot<T>(getSnapshot: () => T, enabled: boolean): T {
+  const store = getStorage();
   const subscribe = React.useCallback((listener: () => void) => {
-    const unsubscribeStore = store.subscribe((state, previous) => {
-      // These are the exact resolver's inputs. Unrelated Session/Artifact
-      // publications must not search a Machine inventory for each mounted row.
-      if (state.machines === previous.machines
-        && state.machineListByServerId === previous.machineListByServerId
-        && state.machineListStatusByServerId === previous.machineListStatusByServerId) return;
-      listener();
+    const unsubscribeStore = store.subscribe(listener, {
+      machines: true, machineListByServerId: true, machineListStatusByServerId: true, profileScope: true,
     });
     // Home/profile changes are resolver inputs even without a store publication.
     const unsubscribeHome = subscribeActiveServer(listener);
@@ -2760,7 +3211,7 @@ export function useServerScopedMachine<T>(serverId: string | null | undefined, m
 }
 
 export function useAllSessions(): Session[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (!state.isDataReady) return emptyArray as Session[];
       return sortValuesByUpdatedAtDescending(state.sessions);
@@ -2768,15 +3219,76 @@ export function useAllSessions(): Session[] {
   );
 }
 
+export type SessionJoinFact = Readonly<{ id: string; serverId: string | undefined }>;
+const NO_SESSION_JOIN_TUPLES: unknown[] = [];
+
+/**
+ * The Session identity a consumer joins against (newest first), for owners that only match Sessions to
+ * other facts and read the rest from the store when they need it. A streaming Session replaces its record
+ * on every update but keeps `metadata`, so the flat (id, serverId, metadata) tuples stay shallow-equal and
+ * the consumer does not render for output it cannot show; a metadata change (the input of Machine-target
+ * resolution) still does.
+ */
+export function useSessionJoinFacts(): readonly SessionJoinFact[] {
+  const tuples = useStorage(
+    useShallow((state) => {
+      if (!state.isDataReady) return NO_SESSION_JOIN_TUPLES;
+      const flat: unknown[] = [];
+      for (const session of sortValuesByUpdatedAtDescending(state.sessions)) flat.push(session.id, session.serverId, session.metadata);
+      return flat;
+    })
+  );
+  return React.useMemo(() => {
+    const facts: SessionJoinFact[] = [];
+    for (let index = 0; index < tuples.length; index += 3) {
+      facts.push({ id: tuples[index] as string, serverId: tuples[index + 1] as string | undefined });
+    }
+    return facts;
+  }, [tuples]);
+}
+
+const NO_SESSION_ROW_FACTS: unknown[] = [];
+
+/**
+ * Every Session (newest first) projected to the few facts a list screen renders, for screens that list
+ * Sessions but are not transcript surfaces. `project` returns a fixed-shape tuple of primitives (or
+ * stored objects compared by identity, such as `metadata`), or null to omit the Session. A streaming
+ * Session replaces its record but none of those facts, so the result keeps its identity and the screen
+ * does not render; `enabled: false` subscribes to nothing that changes.
+ */
+export function useSessionRowFacts<Row extends readonly unknown[]>(
+  project: (session: Session) => Row | null,
+  enabled = true,
+): readonly Row[] {
+  const flat = useStorage(
+    useShallow((state) => {
+      if (!enabled || !state.isDataReady) return NO_SESSION_ROW_FACTS;
+      const out: unknown[] = [];
+      for (const session of sortValuesByUpdatedAtDescending(state.sessions)) {
+        const row = project(session);
+        if (row) out.push(row.length, ...row);
+      }
+      return out;
+    })
+  );
+  return React.useMemo(() => {
+    const rows: Row[] = [];
+    for (let index = 0; index < flat.length; index += 1 + (flat[index] as number)) {
+      rows.push(flat.slice(index + 1, index + 1 + (flat[index] as number)) as unknown as Row);
+    }
+    return rows;
+  }, [flat]);
+}
+
 export function useAllSessionsForAttention(): Session[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => sortValuesByUpdatedAtDescending(state.sessions))
   );
 }
 
 export function useAllSessionListRenderables(): SessionListRenderableSession[] {
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (!state.isDataReady) return emptyArray as SessionListRenderableSession[];
       return sortValuesByUpdatedAtDescending(
@@ -2827,7 +3339,7 @@ function appendSessionListAttentionRows(params: Readonly<{
 export function useSessionListHomeObservations(
   queryStatesByServerId?: Readonly<Record<string, SessionListQueryHomeState | undefined>>,
 ): SessionListHomeObservationByServerId {
-  const cacheByServerId = getStorage()((state) => state.concurrentSessionListCacheByServerId);
+  const cacheByServerId = useStorage((state) => state.concurrentSessionListCacheByServerId);
 
   return React.useMemo(() => buildSessionListHomeObservations({
     concurrentSessionListCacheByServerId: cacheByServerId,
@@ -2836,7 +3348,7 @@ export function useSessionListHomeObservations(
 }
 
 export function useAllSessionListAttentionRows(): SessionListAttentionRow[] {
-  const snapshot = getStorage()(
+  const snapshot = useStorage(
     useShallow((state) => ({
       isDataReady: state.isDataReady,
       sessionListRowsByServerId: state.sessionListRowsByServerId,
@@ -2896,11 +3408,11 @@ export function useLocalSettingMutable<K extends keyof LocalSettings>(
 
 // Project management hooks
 export function useProject(projectId: string | null) {
-  return getStorage()(useShallow((state) => (projectId ? state.getProject(projectId) : null)));
+  return useStorage(useShallow((state) => (projectId ? state.getProject(projectId) : null)));
 }
 
 export function useProjectForSession(sessionId: string | null, serverId?: string | null) {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => (sessionId ? state.getProjectForSession(sessionId, serverId) : null))
   );
 }
@@ -2923,7 +3435,7 @@ export function useProjectForSession(sessionId: string | null, serverId?: string
 export function useSessionWorkspacePath(sessionId: string | null, serverId?: string | null): string | null {
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
   const exactServerId = normalizeTrimmedString(serverId);
-  return getStorage()((state) => {
+  return useStorage((state) => {
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!normalizedSessionId) return null;
     return resolveWorkspaceTargetForSessionFromState({
@@ -2943,55 +3455,21 @@ export function useSessionRpcAvailabilityState(sessionId: string | null, serverI
   sessionExists: boolean;
   sessionRpcAvailable: boolean;
 }> {
-  return getStorage()(
-    useShallow((state) => {
-      const normalizedServerId = normalizeTrimmedString(serverId);
-      const session = sessionId
-        ? normalizedServerId
-          ? state.sessionListRowsByServerId[normalizedServerId]?.[sessionId] ?? null
-          : state.sessions[sessionId] ?? null
-        : null;
-      const sessionExists = Boolean(session);
-      return {
-        sessionExists,
-        sessionRpcAvailable: sessionExists && session?.active !== false,
-      };
-    })
+  return useStorage(
+    useShallow((state) => resolveSessionRpcAvailabilityState(state, sessionId, serverId))
   );
 }
 
 export { useProjectSessions } from '../domains/session/listing/useProjectSessions';
-
-export function useProjectScmStatus(projectId: string | null) {
-  return getStorage()(useShallow((state) => (projectId ? state.getProjectScmStatus(projectId) : null)));
-}
-
-export function useSessionProjectScmStatus(sessionId: string | null, serverId?: string | null) {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmStatus(sessionId, serverId) : null))
-  );
-}
-
-export function useProjectScmSnapshot(projectId: string | null): ScmWorkingSnapshot | null {
-  return getStorage()(
-    useShallow((state) => (projectId ? state.getProjectScmSnapshot(projectId) : null))
-  );
-}
-
-/** Whether the session's folder is a repository (null until known); re-renders only when that flips. */
-export function useSessionProjectScmIsRepo(sessionId: string | null, serverId?: string | null): boolean | null {
-  return getStorage()((state) => {
-    if (!sessionId) return null;
-    const snapshot = state.getSessionProjectScmSnapshot(sessionId, serverId);
-    return snapshot ? snapshot.repo.isRepo === true : null;
-  });
-}
-
-export function useSessionProjectScmSnapshot(sessionId: string | null, serverId?: string | null): ScmWorkingSnapshot | null {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmSnapshot(sessionId, serverId) : null))
-  );
-}
+export {
+  useProjectScmStatus, useSessionProjectScmStatus, useProjectScmSnapshot,
+  useSessionProjectScmIsRepo, useSessionProjectScmSnapshot, useSessionProjectScmSummarySnapshot, useSessionProjectScmSnapshotError,
+  useWorkspaceScmStatus, useWorkspaceScmSnapshot, useWorkspaceScmFileSnapshot, useWorkspaceScmSummarySnapshot, useWorkspaceScmSnapshotError,
+  useWorkspaceScmCommitSelectionPaths, useWorkspaceScmCommitSelectionPatches,
+  useWorkspaceScmOperationLog, useWorkspaceScmInFlightOperation,
+  useSessionProjectScmCommitSelectionPaths, useSessionProjectScmCommitSelectionPatches,
+  useSessionProjectScmOperationLog, useSessionProjectScmInFlightOperation,
+} from './scmHooks';
 
 /**
  * Registers the mounted SCM surface's exact Session address, so realtime routing and the
@@ -3019,80 +3497,8 @@ export function useSessionRealtimeScmTranscriptConsumer(
   }, [mountedScmConsumerResetVersion, serverId, sessionId, snapshot]);
 }
 
-export function useSessionProjectScmSnapshotError(
-  sessionId: string | null, serverId?: string | null
-): import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmSnapshotError(sessionId, serverId) : null))
-  );
-}
-
-export function useWorkspaceScmStatus(scope: WorkspaceScopeBase | null): ScmStatus | null {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmStatus(scope) : null)));
-}
-
-export function useWorkspaceScmSnapshot(scope: WorkspaceScopeBase | null): ScmWorkingSnapshot | null {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmSnapshot(scope) : null)));
-}
-
-export function useWorkspaceScmSnapshotError(
-  scope: WorkspaceScopeBase | null
-): import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmSnapshotError(scope) : null)));
-}
-
-export function useWorkspaceScmTouchedPaths(scope: WorkspaceScopeBase | null): string[] {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmTouchedPaths(scope) : [])));
-}
-
-export function useWorkspaceScmCommitSelectionPaths(scope: WorkspaceScopeBase | null): string[] {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmCommitSelectionPaths(scope) : [])));
-}
-
-export function useWorkspaceScmCommitSelectionPatches(scope: WorkspaceScopeBase | null): ScmCommitSelectionPatch[] {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmCommitSelectionPatches(scope) : [])));
-}
-
-export function useWorkspaceScmOperationLog(scope: WorkspaceScopeBase | null) {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmOperationLog(scope) : [])));
-}
-
-export function useWorkspaceScmInFlightOperation(scope: WorkspaceScopeBase | null) {
-  return getStorage()(useShallow((state) => (scope ? state.getWorkspaceScmInFlightOperation(scope) : null)));
-}
-
-export function useWorkspaceScmTouchedPathsForSession(sessionId: string | null, serverId?: string | null): string[] {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getWorkspaceScmTouchedPathsForSession(sessionId, serverId) : []))
-  );
-}
-
-export function useSessionProjectScmCommitSelectionPaths(sessionId: string | null, serverId?: string | null): string[] {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmCommitSelectionPaths(sessionId, serverId) : []))
-  );
-}
-
-export function useSessionProjectScmCommitSelectionPatches(sessionId: string | null, serverId?: string | null): ScmCommitSelectionPatch[] {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmCommitSelectionPatches(sessionId, serverId) : []))
-  );
-}
-
-export function useSessionProjectScmOperationLog(sessionId: string | null, serverId?: string | null) {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmOperationLog(sessionId, serverId) : []))
-  );
-}
-
-export function useSessionProjectScmInFlightOperation(sessionId: string | null, serverId?: string | null) {
-  return getStorage()(
-    useShallow((state) => (sessionId ? state.getSessionProjectScmInFlightOperation(sessionId, serverId) : null))
-  );
-}
-
 export function useSessionRepositoryTreeExpandedPaths(sessionId: string | null): string[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => (sessionId ? state.getSessionRepositoryTreeExpandedPaths(sessionId) : []))
   );
 }
@@ -3107,7 +3513,7 @@ export function useWorkspaceRepositoryTreeExpandedPaths(scope: WorkspaceScopeBas
     }
   }, [scope]);
 
-  return getStorage()(
+  return useStorage(
     useShallow((state) => (cacheKey ? state.getWorkspaceRepositoryTreeExpandedPaths(scope as WorkspaceScopeBase) : []))
   );
 }
@@ -3115,54 +3521,45 @@ export function useWorkspaceRepositoryTreeExpandedPaths(scope: WorkspaceScopeBas
 export function useSessionLastMobileSurface(
   sessionId: string | null,
   serverId?: string | null,
-): LocalSettings['sessionLastMobileSurfaceBySessionId'][string] | null {
+): SessionMobileSurface | null {
   const activeServer = useActiveServerSnapshot();
-  const selection = getStorage()(useShallow((state) => {
+  const persistenceKeys = useStorage(useShallow((state) => {
     if (!sessionId) return null;
     const normalizedSessionId = normalizeSessionId(sessionId);
     if (!normalizedSessionId) return null;
-    const persistenceKeys = resolveSessionLastMobileSurfacePersistenceKeysFromState(
+    return resolveSessionLastMobileSurfacePersistenceKeysFromState(
       state,
       normalizedSessionId,
       activeServer.serverId,
       serverId,
     );
-    const persistedSelection = readSessionLastMobileSurfaceFromMap(
-      state.localSettings.sessionLastMobileSurfaceBySessionId,
-      persistenceKeys,
-    );
-    return {
-      surface: persistedSelection.surface,
-      predecessorSurface: persistedSelection.predecessorSurface,
-      currentStorageKey: persistenceKeys?.realmQualifiedStorageKey ?? null,
-      predecessorStorageKey: persistenceKeys?.predecessorServerQualifiedStorageKey ?? null,
-    };
   }));
-  const currentStorageKey = selection?.currentStorageKey ?? null;
-  const predecessorStorageKey = selection?.predecessorStorageKey ?? null;
-  const predecessorSurface = selection?.predecessorSurface ?? null;
+  const currentStorageKey = persistenceKeys?.realmQualifiedStorageKey ?? null;
+  const predecessorStorageKey = persistenceKeys?.predecessorServerQualifiedStorageKey ?? null;
+  const current = usePersistentUiStateValue(sessionLastMobileSurfaceState, currentStorageKey);
+  const predecessor = usePersistentUiStateValue(sessionLastMobileSurfaceState, predecessorStorageKey);
+  const selection = readSessionMobileSurfaceWithPredecessor({
+    ...(currentStorageKey && current ? { [currentStorageKey]: current } : {}),
+    ...(predecessorStorageKey && predecessor ? { [predecessorStorageKey]: predecessor } : {}),
+  }, persistenceKeys);
+  const predecessorSurface = selection.predecessorSurface;
 
   React.useEffect(() => {
     if (!currentStorageKey || !predecessorStorageKey || !predecessorSurface) return;
-    const state = getStorage().getState();
-    const persisted = state.localSettings.sessionLastMobileSurfaceBySessionId ?? {};
-    const currentPredecessorSurface = persisted[predecessorStorageKey];
-    if (typeof currentPredecessorSurface !== 'string') return;
-
-    const next = { ...persisted };
-    if (typeof next[currentStorageKey] !== 'string') {
-      next[currentStorageKey] = currentPredecessorSurface;
+    const currentPredecessorSurface = sessionLastMobileSurfaceState.read(predecessorStorageKey);
+    if (!currentPredecessorSurface) return;
+    if (sessionLastMobileSurfaceState.read(currentStorageKey) === undefined) {
+      sessionLastMobileSurfaceState.set(currentStorageKey, currentPredecessorSurface);
     }
-    delete next[predecessorStorageKey];
-    state.applyLocalSettings({ sessionLastMobileSurfaceBySessionId: next }, { source: 'ui' });
+    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
   }, [currentStorageKey, predecessorStorageKey, predecessorSurface]);
 
-  return selection?.surface ?? null;
+  return selection.surface;
 }
 
 export function usePersistSessionLastMobileSurface(): (
   sessionId: string,
-  surface: LocalSettings['sessionLastMobileSurfaceBySessionId'][string],
+  surface: SessionMobileSurface,
   serverId?: string | null,
 ) => void {
   const activeServer = useActiveServerSnapshot();
@@ -3177,117 +3574,33 @@ export function usePersistSessionLastMobileSurface(): (
       serverId,
     );
     if (!persistenceKeys) return;
-    const current = state.localSettings.sessionLastMobileSurfaceBySessionId ?? {};
     const currentStorageKey = persistenceKeys.realmQualifiedStorageKey;
     const predecessorStorageKey = persistenceKeys.predecessorServerQualifiedStorageKey;
-    if (current[currentStorageKey] === surface && !(predecessorStorageKey in current)) return;
-    const next = {
-      ...current,
-      [currentStorageKey]: surface,
-    };
-    delete next[predecessorStorageKey];
-    state.applyLocalSettings({
-      sessionLastMobileSurfaceBySessionId: next,
-    }, { source: 'ui' });
+    sessionLastMobileSurfaceState.set(currentStorageKey, surface);
+    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
   }, [activeServer.serverId]);
 }
 
-export type SessionCompanionPreferenceEntry = LocalSettings['sessionCompanionPreferencesBySessionV1'][string];
+export { readSessionCompanionPreferenceSlotFromState, useSessionCompanionPreferenceSlot, useMutateSessionCompanionPreference } from './sessionCompanion';
+export type { SessionCompanionPreferenceEntry, SessionCompanionPreferenceSlot } from './sessionCompanion';
 
-export type SessionCompanionPreferenceSlot = Readonly<{
-  /** `null` when the current Account/Home cannot prove this Session's realm. */
-  storageKey: string | null;
-  /** The raw stored entry, left unparsed so a newer client's value is never rewritten on read. */
-  stored: SessionCompanionPreferenceEntry | undefined;
-}>;
-
-/** Hook and admitted Actions borrow the same exact realm-qualified read owner. */
-export function readSessionCompanionPreferenceSlotFromState(
-  state: Pick<StorageState, 'profileScope' | 'sessions' | 'sessionListIndexByServerId' | 'sessionListRowsByServerId' | 'ordinarySessionListMembershipByServerId' | 'concurrentSessionListCacheByServerId' | 'localSettings'>,
-  sessionId: string | null,
-  activeServerId: string | null | undefined,
-  serverId?: string | null,
-): SessionCompanionPreferenceSlot {
-  if (!sessionId) return { storageKey: null, stored: undefined };
-  const storageKey = resolveSessionCompanionPreferenceStorageKeyFromState(state, sessionId, activeServerId, serverId);
-  return { storageKey, stored: storageKey ? state.localSettings.sessionCompanionPreferencesBySessionV1?.[storageKey] : undefined };
-}
-
-/**
- * Reads one Session's Companion preference slot. The subscription is one map
- * lookup, so a Companion change in another Session does not rerender this one,
- * and reading never writes a default.
- */
-export function useSessionCompanionPreferenceSlot(
-  sessionId: string | null,
-  serverId?: string | null,
-): SessionCompanionPreferenceSlot {
+export function useProjectLastMobileSurface(workspaceRefId: string | null, explicitServerId?: string | null): ProjectRememberedSelectionId | null {
   const activeServer = useActiveServerSnapshot();
-  return getStorage()(useShallow((state) => readSessionCompanionPreferenceSlotFromState(state, sessionId, activeServer.serverId, serverId)));
-}
-
-/**
- * Applies one exact realm key. The updater receives the latest stored entry read
- * inside the mutation, so a stale hook closure can neither resurrect an old value
- * nor drop another Session's concurrent change. Returning `null` writes nothing.
- *
- * There is no CAS, revision or conflict state: this is one device-local preference.
- */
-export function useMutateSessionCompanionPreference(): (
-  sessionId: string,
-  updater: (stored: SessionCompanionPreferenceEntry | undefined) => SessionCompanionPreferenceEntry | null,
-  serverId?: string | null,
-) => boolean {
-  const activeServer = useActiveServerSnapshot();
-  return React.useCallback((sessionId, updater, serverId) => {
-    const state = getStorage().getState();
-    const storageKey = resolveSessionCompanionPreferenceStorageKeyFromState(
-      state,
-      sessionId,
-      activeServer.serverId,
-      serverId,
-    );
-    if (!storageKey) return false;
-    const current = state.localSettings.sessionCompanionPreferencesBySessionV1 ?? {};
-    const next = updater(current[storageKey]);
-    if (next === null) return false;
-    state.applyLocalSettings({
-      sessionCompanionPreferencesBySessionV1: {
-        ...current,
-        [storageKey]: next,
-      },
-    }, { source: 'ui' });
-    return true;
-  }, [activeServer.serverId]);
-}
-
-export function useProjectLastMobileSurface(workspaceRefId: string | null, explicitServerId?: string | null): LocalSettings['projectLastMobileSurfaceByWorkspaceRefId'][string] | null {
-  const activeServer = useActiveServerSnapshot();
-  return getStorage()(useShallow((state) => {
+  const storageKey = useStorage((state) => {
     if (!workspaceRefId) return null;
-    const storageKey = resolveProjectLastMobileSurfaceStorageKeyFromState(
+    return resolveProjectLastMobileSurfaceStorageKeyFromState(
       state,
       workspaceRefId,
       activeServer.serverId,
       explicitServerId,
     );
-    return readRealmQualifiedMobileSurface(
-      state.localSettings.projectLastMobileSurfaceByWorkspaceRefId,
-      storageKey,
-    );
-  }));
-}
-
-export function useProjectLastMobileSurfacesByWorkspaceRefId(): Readonly<Record<string, LocalSettings['projectLastMobileSurfaceByWorkspaceRefId'][string]>> {
-  const activeServer = useActiveServerSnapshot();
-  return getStorage()(useShallow((state) => (
-    selectProjectLastMobileSurfacesByWorkspaceRefId(state, activeServer.serverId)
-  )));
+  });
+  return usePersistentUiStateValue(projectLastMobileSurfaceState, storageKey) ?? null;
 }
 
 export function usePersistProjectLastMobileSurface(): (
   workspaceRefId: string,
-  surface: LocalSettings['projectLastMobileSurfaceByWorkspaceRefId'][string],
+  surface: ProjectRememberedSelectionId,
   serverId?: string | null,
 ) => void {
   const activeServer = useActiveServerSnapshot();
@@ -3300,62 +3613,107 @@ export function usePersistProjectLastMobileSurface(): (
       serverId,
     );
     if (!storageKey) return;
-    const current = state.localSettings.projectLastMobileSurfaceByWorkspaceRefId ?? {};
-    if (current[storageKey] === surface) return;
-    state.applyLocalSettings({
-      projectLastMobileSurfaceByWorkspaceRefId: {
-        ...current,
-        [storageKey]: surface,
-      },
-    }, { source: 'ui' });
+    projectLastMobileSurfaceState.set(storageKey, surface);
   }, [activeServer.serverId]);
 }
 
 // Artifact hooks
-export function useArtifacts(): DecryptedArtifact[] {
-  const artifacts = getStorage()((state) => state.artifacts);
+export function useArtifacts(view?: ArtifactInventoryView | 'none'): DecryptedArtifact[] {
+  const artifacts = useStorage((state) => view === 'browserListed' ? state.artifactBrowserArtifacts
+    : view === 'promptLibrary' ? state.artifactPromptLibraryArtifacts : view === 'none' ? EMPTY_ARTIFACT_ROWS : state.artifacts);
   return React.useMemo(() => sortValuesByUpdatedAtDescending(artifacts)
     .filter((artifact) => !artifact.draft), [artifacts]);
 }
 
-/** One demand owner shared by always-mounted summary chrome and the full Inbox model. */
-export function useInboxApprovalBodyHydration(
-  artifacts: readonly DecryptedArtifact[],
+/** Attention consumers share the Inbox owner's admitted open requests, never settled receipts. */
+/**
+ * The Discussion attention facts a list reads (Artifact id and its attention) for its own Discussions, newest
+ * first. Projected in the selector and retained: an Artifact write that moves none of these facts (a newer
+ * timestamp, a body read, another Discussion's request) renders nothing.
+ */
+export function useDiscussionApprovalAttentionEntries(discussionIds: readonly string[]): readonly DiscussionApprovalAttentionFact[] {
+  const idsKey = JSON.stringify(discussionIds);
+  const select = React.useMemo(() => {
+    const ids = new Set(JSON.parse(idsKey) as string[]);
+    let source: StorageState['artifactDiscussionAttentionEntries'] | undefined;
+    let facts: readonly DiscussionApprovalAttentionFact[] | undefined;
+    return (state: StorageState) => {
+      const entries = state.artifactDiscussionAttentionEntries;
+      if (facts && entries === source) return facts;
+      source = entries;
+      facts = retainDeep(facts, Object.values(entries)
+        .filter(entry => entry.discussionAttention !== null && ids.has(entry.discussionAttention.discussionId))
+        .sort((a, b) => b.artifact.updatedAt - a.artifact.updatedAt)
+        .map((entry): DiscussionApprovalAttentionFact => ({ artifact: { id: entry.artifact.id }, discussionAttention: entry.discussionAttention })));
+      return facts;
+    };
+  }, [idsKey]);
+  return useStorage(select);
+}
+
+const EMPTY_ARTIFACT_ROWS: Record<string, DecryptedArtifact> = Object.freeze({});
+
+/** Exact body demand for mounted Inbox presenters. */
+export function useInboxArtifactBodyHydration(
+  artifacts: readonly DecryptedArtifact[] | Readonly<Record<string, DecryptedArtifact>>,
   fallbackServerId: string | null | undefined,
-): void {
+  accountId: string | null | undefined,
+  /** Also hydrate approval bodies for a consumer that presents the request's content. */
+  approvalBodies = true,
+  options?: Readonly<{ retainedRows?: typeof artifacts; includeDismissedNotices?: boolean }>,
+): Readonly<{ pending: boolean; failed: boolean; retry: () => void }> {
+  const retainedRows = options?.retainedRows ?? artifacts;
+  const includeDismissedNotices = options?.includeDismissedNotices;
   const requests = React.useMemo(
-    () => listOpenApprovalInboxArtifactHydrationRequests(artifacts, fallbackServerId),
-    [artifacts, fallbackServerId],
+    () => listInboxArtifactBodyHydrationRequests(Array.isArray(artifacts) ? artifacts : Object.values(artifacts), fallbackServerId, accountId,
+      { approvalBodies, includeDismissedNotices }),
+    [artifacts, fallbackServerId, accountId, approvalBodies, includeDismissedNotices],
   );
+  const retainedIds = React.useMemo(() => listInboxArtifactBodyHydrationRequests(
+    (Array.isArray(retainedRows) ? retainedRows : Object.values(retainedRows)).filter(row => row.body !== undefined),
+    fallbackServerId, accountId, { approvalBodies, includeHydrated: true, includeDismissedNotices },
+  ).filter(request => fallbackServerId && areServerProfileIdentifiersEquivalent(request.serverId, fallbackServerId))
+    .map(request => request.artifactId), [retainedRows, fallbackServerId, accountId, approvalBodies, includeDismissedNotices]);
+  useRetainArtifactBodies(retainedIds, fallbackServerId, accountId);
+  const key = JSON.stringify(requests);
+  const requestsRef = React.useRef(requests);
+  requestsRef.current = requests;
+  const [retryVersion, retry] = React.useReducer((value: number) => value + 1, 0);
+  const [attempt, setAttempt] = React.useState<Readonly<{ key: string; pending: boolean; failed: boolean }> | null>(null);
   React.useEffect(() => {
+    // Nothing to hydrate settles nothing; `pending` is already false for an empty key.
+    if (requestsRef.current.length === 0) return;
+    // A new key is pending by derivation (`attempt.key !== key`); only a retry of the settled key resets it.
+    setAttempt(previous => previous?.key === key ? { key, pending: true, failed: false } : previous);
+    let current = true;
     const artifactIdsByServerId = new Map<string, string[]>();
-    for (const request of requests) {
+    for (const request of requestsRef.current) {
       const ids = artifactIdsByServerId.get(request.serverId) ?? [];
       ids.push(request.artifactId);
       artifactIdsByServerId.set(request.serverId, ids);
     }
-    for (const [serverId, artifactIds] of artifactIdsByServerId) {
-      void sync.hydrateSessionApprovalArtifacts(serverId, artifactIds).catch(error => {
-        log.log(`Inbox approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+    void Promise.all([...artifactIdsByServerId].map(([serverId, artifactIds]) =>
+      sync.hydrateSessionApprovalArtifacts(serverId, artifactIds))).then(() => {
+        if (current) setAttempt({ key, pending: false, failed: false });
+      }, error => {
+        log.log(`Inbox artifact hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+        if (current) setAttempt({ key, pending: false, failed: true });
       });
-    }
-  }, [requests]);
+    return () => { current = false; };
+  }, [key, retryVersion]);
+  return { pending: requests.length > 0 && (attempt?.key !== key || attempt.pending),
+    failed: requests.length > 0 && attempt?.key === key && attempt.failed, retry };
 }
 
-export function useArtifactsLoaded(): boolean {
-  return getStorage()((state) => state.isDataReady && state.artifactsLoaded);
+export function useArtifactsLoaded(selection?: ArtifactInventorySelection): boolean {
+  return useStorage((state) => state.isDataReady && isArtifactInventoryReady(state, selection));
 }
 
-function collectOpenApprovalSessionReferenceListFromArtifacts(
-  artifacts: Readonly<Record<string, DecryptedArtifact>>,
+function collectOpenApprovalSessionReferenceListFromEntries(
+  entries: StorageState['artifactOpenApprovalEntries'],
   previousReferences: ReadonlyArray<OpenApprovalSessionReference>,
 ): ReadonlyArray<OpenApprovalSessionReference> {
-  const visibleArtifacts: DecryptedArtifact[] = [];
-  for (const artifact of Object.values(artifacts)) {
-    if (artifact.draft === true) continue;
-    visibleArtifacts.push(artifact);
-  }
-  const references = collectOpenApprovalSessionReferences(visibleArtifacts, previousReferences);
+  const references = collectOpenApprovalSessionReferenceFacts(Object.values(entries).flatMap(entry => entry.references), previousReferences);
   return references.length === 0 ? emptyOpenApprovalSessionReferences : references;
 }
 
@@ -3363,64 +3721,101 @@ export function useOpenApprovalSessionReferences(): ReadonlyArray<OpenApprovalSe
   const selectorRef = React.useRef<((state: StorageState) => ReadonlyArray<OpenApprovalSessionReference>) | null>(null);
   if (!selectorRef.current) {
     let previousIsDataReady: boolean | null = null;
-    let previousArtifacts: StorageState['artifacts'] | null = null;
+    let previousEntries: StorageState['artifactOpenApprovalEntries'] | null = null;
     let previousReferences: ReadonlyArray<OpenApprovalSessionReference> = emptyOpenApprovalSessionReferences;
 
     selectorRef.current = (state) => {
-      if (state.isDataReady === previousIsDataReady && state.artifacts === previousArtifacts) {
+      if (state.isDataReady === previousIsDataReady && state.artifactOpenApprovalEntries === previousEntries) {
         return previousReferences;
       }
 
       previousIsDataReady = state.isDataReady;
-      previousArtifacts = state.artifacts;
+      previousEntries = state.artifactOpenApprovalEntries;
       previousReferences = state.isDataReady
-        ? collectOpenApprovalSessionReferenceListFromArtifacts(state.artifacts, previousReferences)
+        ? collectOpenApprovalSessionReferenceListFromEntries(state.artifactOpenApprovalEntries, previousReferences)
         : emptyOpenApprovalSessionReferences;
       return previousReferences;
     };
   }
 
-  return getStorage()(useShallow(selectorRef.current));
-}
-
-function buildOpenApprovalArtifactsForSessionSignature(
-  entries: ReadonlyArray<Readonly<{ artifact: DecryptedArtifact }>>,
-): string {
-  if (entries.length === 0) return '';
-  return entries.map((entry) => [
-    entry.artifact.id,
-    entry.artifact.headerVersion,
-    entry.artifact.bodyVersion ?? '',
-    entry.artifact.seq,
-    entry.artifact.updatedAt,
-  ].join(':')).join('\u0000');
-}
-
-function collectVisibleArtifacts(artifacts: Readonly<Record<string, DecryptedArtifact>>): DecryptedArtifact[] {
-  const visibleArtifacts: DecryptedArtifact[] = [];
-  for (const artifact of Object.values(artifacts)) {
-    if (artifact.draft === true) continue;
-    visibleArtifacts.push(artifact);
-  }
-  return visibleArtifacts;
+  return useStorage(useShallow(selectorRef.current));
 }
 
 export function useOpenApprovalArtifactsForSession(
   target: SessionAddress | null | undefined,
-): ReadonlyArray<OpenApprovalArtifactForSession> {
-  return useSessionApprovalArtifacts(target, null);
+): ReadonlyArray<OpenApprovalAttentionArtifactForSession> {
+  useSessionOpenApprovalBodyDemand(target);
+  return useSessionApprovalArtifacts(target, null, 'open');
+}
+
+/**
+ * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
+ * groups and counts from header facts, so only rows a person can see read bodies.
+ */
+export function useOpenApprovalArtifactBodyDemand(
+  artifact: DecryptedArtifact | null | undefined,
+  requestedServerId?: string,
+): void {
+  const serverId = useStorage(state => state.isDataReady ? state.profileScope?.serverId ?? null : null);
+  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId)) ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true)[0] ?? null : null;
+  const requestServerId = request?.serverId ?? null;
+  const artifactId = request?.artifactId ?? null;
+  const needsBody = artifact?.body === undefined;
+  useRetainArtifactBodies(artifactId ? [artifactId] : [], requestServerId);
+  React.useEffect(() => {
+    if (!requestServerId || !artifactId || !needsBody) return;
+    void sync.hydrateSessionApprovalArtifacts(requestServerId, [artifactId]).catch(error => {
+      log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+    });
+  }, [requestServerId, artifactId, needsBody]);
+}
+
+/** A mounted Session surface demands bodies only for its own open requests (the shell count reads headers). */
+function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined): void {
+  const sessionId = target?.sessionId;
+  const rows = useStorage(state => sessionId
+    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+  const ready = useStorage(state => state.isDataReady);
+  const serverId = target?.serverId;
+  const demandedIds = React.useMemo(() => serverId && ready
+    ? listOpenApprovalInboxArtifactHydrationRequests(Object.values(rows), serverId, true).map(request => request.artifactId)
+    : [], [rows, serverId, ready]);
+  useRetainArtifactBodies(demandedIds, serverId);
+  const missingKey = JSON.stringify(demandedIds.filter(id => rows[id]?.body === undefined).sort());
+  React.useEffect(() => {
+    const missingIds: string[] = JSON.parse(missingKey);
+    if (!serverId || missingIds.length === 0) return;
+    void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
+      log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+    });
+  }, [serverId, missingKey]);
 }
 
 /**
  * The composer's approvals: every open request under the same projection as the open hook, plus
- * settled requests whose body declares an attention presentation. Unlike the transcript hook this
- * does not demand body hydration, so bodyless open headers remain index-only until sync hydrates them.
+ * settled requests whose body declares an attention presentation. It demands bodies for this
+ * Session's open requests only; settled receipts stay index-only unless the transcript demands them.
  */
 export function useComposerApprovalArtifactsForSession(
   target: SessionAddress | null | undefined,
   settledPresentations: readonly ApprovalSettledPresentation[],
-): ReadonlyArray<OpenApprovalArtifactForSession> {
-  return useSessionApprovalArtifacts(target, settledPresentations);
+): ReadonlyArray<OpenApprovalAttentionArtifactForSession> {
+  useSessionApprovalArtifactDiscovery(target?.serverId, target?.sessionId ? [target.sessionId] : []);
+  useSessionOpenApprovalBodyDemand(target);
+  return useSessionApprovalArtifacts(target, settledPresentations, 'composer');
+}
+
+/** A visible Session discovers its receipts by relationship, independently of the open Inbox census. */
+function useSessionApprovalArtifactDiscovery(serverId: string | null | undefined, sessionIds: readonly string[]): void {
+  const scope = useAccountSettingsScope();
+  const profilesGeneration = useServerProfilesGeneration();
+  const key = JSON.stringify([...new Set(sessionIds)].sort());
+  React.useEffect(() => {
+    if (!scope || !serverId || !areServerProfileIdentifiersEquivalent(scope.serverId, serverId)) return;
+    const ids: string[] = JSON.parse(key);
+    if (ids.length === 0) return;
+    return sync.observeArtifactInventory(scope, { approvalSessionIds: ids }, { refreshOnAdmission: true });
+  }, [scope?.serverId, scope?.accountId, serverId, key, profilesGeneration]);
 }
 
 /**
@@ -3431,38 +3826,31 @@ export function useComposerApprovalArtifactsForSession(
 export function useTranscriptApprovalArtifactsForSession(
   target: SessionAddress | null | undefined,
   settledPresentations: readonly ApprovalSettledPresentation[],
+  /** A detail surface may demand one Action family without opening unrelated private receipts. */
+  actionIds?: readonly string[],
 ): ReadonlyArray<OpenApprovalArtifactForSession> {
   const serverId = target?.serverId;
   const sessionId = target?.sessionId;
+  useSessionApprovalArtifactDiscovery(serverId, sessionId ? [sessionId] : []);
   const profilesGeneration = useServerProfilesGeneration();
-  const selectMissingIds = React.useMemo(() => {
-    let previousArtifacts: StorageState['artifacts'] | null = null;
-    let previousMembership: StorageState['ordinarySessionListMembershipByServerId'] | null = null;
-    let previousSessionServerId: string | undefined;
-    let previousReady = false;
-    let previousIds: string[] = [];
-    return (state: StorageState): string[] => {
-      const sessionServerId = sessionId ? state.sessions[sessionId]?.serverId : undefined;
-      if (previousArtifacts === state.artifacts && previousReady === state.isDataReady
-        && previousMembership === state.ordinarySessionListMembershipByServerId && previousSessionServerId === sessionServerId) return previousIds;
-      previousArtifacts = state.artifacts;
-      previousMembership = state.ordinarySessionListMembershipByServerId;
-      previousSessionServerId = sessionServerId;
-      previousReady = state.isDataReady;
-      previousIds = serverId && sessionId && state.isDataReady
-        ? listApprovalArtifactIdsNeedingHydrationForSession(collectVisibleArtifacts(state.artifacts), { serverId, sessionId },
-          listSessionAddressesForSessionIdFromLocalState(state, sessionId)) : [];
-      return previousIds;
-    };
-  }, [serverId, sessionId, profilesGeneration]);
-  const missingIds = getStorage()(useShallow(selectMissingIds));
+  const artifacts = useStorage(state => sessionId
+    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+  const ready = useStorage(state => state.isDataReady);
+  const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
+  const sessionServerId = useStorage(state => sessionId ? state.sessions[sessionId]?.serverId : undefined);
+  const demandedIds = React.useMemo(() => serverId && sessionId && ready
+    ? listApprovalArtifactIdsNeedingHydrationForSession(Object.values(artifacts), { serverId, sessionId },
+      listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), sessionId), actionIds, true) : [],
+  [artifacts, serverId, sessionId, ready, membership, sessionServerId, profilesGeneration, actionIds]);
+  useRetainArtifactBodies(demandedIds, serverId);
+  const missingIds = React.useMemo(() => demandedIds.filter(id => artifacts[id]?.body === undefined), [demandedIds, artifacts]);
   React.useEffect(() => {
     if (!serverId || missingIds.length === 0) return;
     void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
       log.log(`Approval transcript hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
   }, [serverId, missingIds, profilesGeneration]);
-  return useSessionApprovalArtifacts(target, settledPresentations);
+  return useSessionApprovalArtifacts(target, settledPresentations, 'transcript', actionIds);
 }
 
 const emptyDiscussionRequesterApprovals: ReadonlyArray<DiscussionRequesterApproval> = Object.freeze([]);
@@ -3474,117 +3862,98 @@ const emptyDiscussionRequesterApprovals: ReadonlyArray<DiscussionRequesterApprov
  */
 export function useDiscussionRequesterApprovals(
   discussion: Readonly<{ serverId: string; discussionId: string }> | null,
-  /** Memoized by the caller: a new array re-derives the hydration demand. */
+  /** Exact linked Session demand; equal addresses do not restart hydration. */
   linkedSessions: ReadonlyArray<SessionAddress>,
 ): ReadonlyArray<DiscussionRequesterApproval> {
   const serverId = discussion?.serverId ?? null;
   const discussionId = discussion?.discussionId ?? null;
+  const linkedSessionKey = JSON.stringify(linkedSessions.map(({ serverId, sessionId }) => ({ serverId, sessionId })));
+  useSessionApprovalArtifactDiscovery(serverId, linkedSessions.filter(address => serverId
+    && areServerProfileIdentifiersEquivalent(address.serverId, serverId)).map(address => address.sessionId));
   const profilesGeneration = useServerProfilesGeneration();
-  const selectMissingIds = React.useMemo(() => {
-    let previousArtifacts: StorageState['artifacts'] | null = null;
-    let previousReady = false;
-    let previousIds: string[] = [];
-    return (state: StorageState): string[] => {
-      if (previousArtifacts === state.artifacts && previousReady === state.isDataReady) return previousIds;
-      previousArtifacts = state.artifacts;
-      previousReady = state.isDataReady;
-      if (!state.isDataReady || linkedSessions.length === 0) { previousIds = []; return previousIds; }
-      const visible = collectVisibleArtifacts(state.artifacts);
-      const ids = new Set<string>();
-      for (const address of linkedSessions) {
-        for (const id of listApprovalArtifactIdsNeedingHydrationForSession(visible, address,
-          listSessionAddressesForSessionIdFromLocalState(state, address.sessionId))) ids.add(id);
+  const ready = useStorage(state => state.isDataReady);
+  const linkedArtifacts = useStorage(useShallow(state => linkedSessions.map(address =>
+    state.artifactApprovalArtifactsBySessionId[address.sessionId] ?? EMPTY_ARTIFACT_ROWS)));
+  const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
+  const sessionHomes = useStorage(useShallow(state => linkedSessions.map(address => state.sessions[address.sessionId]?.serverId)));
+  const { demandedIds, missingIds } = React.useMemo(() => {
+    const demanded = new Set<string>();
+    const missing = new Set<string>();
+    if (ready) {
+      const state = getStorage().getState();
+      const addresses: SessionAddress[] = JSON.parse(linkedSessionKey);
+      for (const [index, address] of addresses.entries()) {
+        const rows = linkedArtifacts[index]!;
+        for (const id of listApprovalArtifactIdsNeedingHydrationForSession(Object.values(rows), address,
+          listSessionAddressesForSessionIdFromLocalState(state, address.sessionId), undefined, true)) {
+          demanded.add(id);
+          if (rows[id]?.body === undefined) missing.add(id);
+        }
       }
-      const next = [...ids].sort();
-      previousIds = next.join('\u0000') === previousIds.join('\u0000') ? previousIds : next;
-      return previousIds;
-    };
-  }, [linkedSessions, profilesGeneration]);
-  const missingIds = getStorage()(useShallow(selectMissingIds));
+    }
+    return { demandedIds: [...demanded], missingIds: [...missing].sort() };
+  }, [ready, linkedArtifacts, membership, sessionHomes, profilesGeneration, linkedSessionKey]);
+  useRetainArtifactBodies(demandedIds, serverId);
   React.useEffect(() => {
     if (!serverId || missingIds.length === 0) return;
     void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
       log.log(`Discussion approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
   }, [serverId, missingIds, profilesGeneration]);
-  const selector = React.useMemo(() => {
-    let previousArtifacts: StorageState['artifacts'] | null = null;
-    let previousReady: boolean | null = null;
-    let previousSignature = '';
-    let previous: ReadonlyArray<DiscussionRequesterApproval> = emptyDiscussionRequesterApprovals;
-    return (state: StorageState): ReadonlyArray<DiscussionRequesterApproval> => {
-      if (state.artifacts === previousArtifacts && state.isDataReady === previousReady) return previous;
-      previousArtifacts = state.artifacts;
-      previousReady = state.isDataReady;
-      const next = serverId && discussionId && state.isDataReady
-        ? listDiscussionRequesterApprovals(collectVisibleArtifacts(state.artifacts), { serverId, discussionId }) : [];
-      const signature = buildOpenApprovalArtifactsForSessionSignature(next);
-      if (signature === previousSignature) return previous;
-      previousSignature = signature;
-      previous = next.length === 0 ? emptyDiscussionRequesterApprovals : next;
-      return previous;
-    };
-  }, [discussionId, serverId, profilesGeneration]);
-  return getStorage()(useShallow(selector));
+  const artifacts = useStorage(state => discussionId
+    ? state.artifactApprovalArtifactsByDiscussionId[discussionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+  return React.useMemo(() => serverId && discussionId && ready
+    ? listDiscussionRequesterApprovals(Object.values(artifacts), { serverId, discussionId })
+    : emptyDiscussionRequesterApprovals, [artifacts, serverId, discussionId, ready, profilesGeneration]);
 }
 
 function useSessionApprovalArtifacts(
   target: SessionAddress | null | undefined,
   settledPresentations: readonly ApprovalSettledPresentation[] | null,
-): ReadonlyArray<OpenApprovalArtifactForSession> {
+  projection: 'open' | 'composer',
+): ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
+function useSessionApprovalArtifacts(
+  target: SessionAddress | null | undefined,
+  settledPresentations: readonly ApprovalSettledPresentation[] | null,
+  projection: 'transcript',
+  actionIds?: readonly string[],
+): ReadonlyArray<OpenApprovalArtifactForSession>;
+function useSessionApprovalArtifacts(
+  target: SessionAddress | null | undefined,
+  settledPresentations: readonly ApprovalSettledPresentation[] | null,
+  projection: 'open' | 'composer' | 'transcript',
+  actionIds?: readonly string[],
+): ReadonlyArray<OpenApprovalAttentionArtifactForSession> {
   const targetServerId = target?.serverId ?? null;
   const targetSessionId = target?.sessionId ?? null;
   const profilesGeneration = useServerProfilesGeneration();
-  const normalizedTarget = React.useMemo<SessionAddress | null>(() => {
-    return targetServerId && targetSessionId
-      ? { serverId: targetServerId, sessionId: targetSessionId }
-      : null;
-  }, [targetServerId, targetSessionId]);
-  const selector = React.useMemo(() => {
-    let previousIsDataReady: boolean | null = null;
-    let previousArtifacts: StorageState['artifacts'] | null = null;
-    let previousMembership: StorageState['ordinarySessionListMembershipByServerId'] | null = null;
-    let previousSessionServerId: string | undefined;
-    let previousApprovals: ReadonlyArray<OpenApprovalArtifactForSession> = emptyOpenApprovalArtifactsForSession;
-
-    return (state: StorageState): ReadonlyArray<OpenApprovalArtifactForSession> => {
-      if (!normalizedTarget || !state.isDataReady) {
-        previousIsDataReady = state.isDataReady;
-        previousArtifacts = state.artifacts;
-        previousApprovals = emptyOpenApprovalArtifactsForSession;
-        return previousApprovals;
-      }
-
-      const sessionServerId = state.sessions[normalizedTarget.sessionId]?.serverId;
-      if (state.isDataReady === previousIsDataReady && state.artifacts === previousArtifacts
-        && state.ordinarySessionListMembershipByServerId === previousMembership && sessionServerId === previousSessionServerId) {
-        return previousApprovals;
-      }
-
-      previousIsDataReady = state.isDataReady;
-      previousArtifacts = state.artifacts;
-      previousMembership = state.ordinarySessionListMembershipByServerId;
-      previousSessionServerId = sessionServerId;
-      const nextApprovals = listTranscriptApprovalArtifactsForSession(
-        collectVisibleArtifacts(state.artifacts),
-        normalizedTarget,
-        {
-          knownSessionAddresses: listSessionAddressesForSessionIdFromLocalState(state, normalizedTarget.sessionId),
-          ...(settledPresentations ? { settledPresentations } : {}),
-        },
-      );
-      previousApprovals = nextApprovals.length === 0
-        ? emptyOpenApprovalArtifactsForSession
-        : nextApprovals;
-      return previousApprovals;
+  const rows = useStorage(state => targetSessionId
+    ? state.artifactApprovalArtifactsBySessionId[targetSessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+  const ready = useStorage(state => state.isDataReady);
+  const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
+  const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined);
+  return React.useMemo(() => {
+    if (!targetServerId || !targetSessionId || !ready) return emptyOpenApprovalArtifactsForSession;
+    const normalizedTarget = { serverId: targetServerId, sessionId: targetSessionId };
+    const visible = Object.values(rows);
+    const artifacts = actionIds ? visible.filter(artifact => typeof artifact.header?.actionId === 'string'
+      && actionIds.includes(artifact.header.actionId)) : visible;
+    const options = {
+      knownSessionAddresses: listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), targetSessionId),
+      ...(settledPresentations ? { settledPresentations } : {}),
     };
-  }, [normalizedTarget, settledPresentations, profilesGeneration]);
-
-  return getStorage()(useShallow(selector));
+    const approvals = projection === 'open'
+      ? listOpenApprovalArtifactsForSession(artifacts, normalizedTarget, options)
+      : projection === 'composer'
+        ? listComposerApprovalArtifactsForSession(artifacts, normalizedTarget, options)
+        : listTranscriptApprovalArtifactsForSession(artifacts, normalizedTarget, options);
+    return approvals.length === 0 ? emptyOpenApprovalArtifactsForSession : approvals;
+  }, [rows, ready, membership, sessionServerId, targetServerId, targetSessionId, projection,
+    settledPresentations, profilesGeneration, actionIds]);
 }
 
 export function useAllArtifacts(): DecryptedArtifact[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (!state.isDataReady) return emptyArray as DecryptedArtifact[];
       // Return all artifacts including drafts
@@ -3593,15 +3962,27 @@ export function useAllArtifacts(): DecryptedArtifact[] {
   );
 }
 
-export function useAutomations(): AutomationDefinition[] {
+export function useAutomationCatalogRead(enabled: boolean, serverId?: string | null): void {
+  const lifetime = useActiveServerAccountScopeLifetime(enabled);
+  React.useEffect(() => {
+    if (!lifetime?.isCurrent() || (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId ?? '', lifetime.scope.serverId))) return;
+    const release = retainAutomationCatalogDemand(lifetime);
+    void sync.ensureAutomationsRead().catch(() => {});
+    return release;
+  }, [lifetime, serverId]);
+}
+
+export function useAutomations(options: Readonly<{ read?: boolean; enabled?: boolean }> = {}): AutomationDefinition[] {
+  const enabled = options.enabled !== false;
+  useAutomationCatalogRead(enabled && options.read === true);
   // An Account can hold a high-cardinality Automation catalog with no aggregate
   // definition ceiling, and a selector runs on every store mutation. Subscribe
   // to the stable record instead and order it once per actual Automation change
   // (see the note on useSessionMessages).
-  const isDataReady = getStorage()((state) => state.isDataReady);
-  const automations = getStorage()((state) => state.automations);
+  const isDataReady = useStorage((state) => enabled && state.isDataReady);
+  const automations = useStorage((state) => enabled ? state.automations : null);
   return React.useMemo(
-    () => (isDataReady
+    () => (isDataReady && automations
       ? sortValuesByUpdatedAtDescending(automations).sort((left, right) => (
           right.updatedAt - left.updatedAt || left.id.localeCompare(right.id)
         ))
@@ -3610,16 +3991,25 @@ export function useAutomations(): AutomationDefinition[] {
   );
 }
 
-export function useAutomationDefinitionNextCursor(): string | null {
-  return getStorage()((state) => state.automationDefinitionNextCursor);
+export function useAutomationDefinitionNextCursor(enabled = true): string | null {
+  return useStorage((state) => enabled ? state.automationDefinitionNextCursor : null);
+}
+
+/** Definitions named by the consuming window; other catalog rows do not invalidate that window. */
+export function useAutomationDefinitionsById(automationIds: readonly string[]): Readonly<Record<string, AutomationDefinition>> {
+  return useStorage(useShallow((state) => Object.fromEntries(automationIds.flatMap(id => {
+    const definition = state.automations[id];
+    return definition ? [[id, definition] as const] : [];
+  }))), { automations: automationIds });
 }
 
 export function useEnabledAutomationsCountForSession(
   sessionId: string | null | undefined,
-  options: Readonly<{ enabled?: boolean }> = {},
+  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
 ): number {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const enabled = options.enabled !== false;
+  useAutomationCatalogRead(enabled && !!normalizedSessionId, options.serverId);
   const selector = React.useMemo(() => {
     let previousIsDataReady: boolean | null = null;
     let previousAutomations: StorageState['automations'] | null = null;
@@ -3647,7 +4037,7 @@ export function useEnabledAutomationsCountForSession(
     };
   }, [enabled, normalizedSessionId]);
 
-  return getStorage()(selector);
+  return useStorage(selector);
 }
 
 export function useAutomation(
@@ -3655,7 +4045,8 @@ export function useAutomation(
   options: Readonly<{ serverId?: string | null }> = {},
 ): AutomationDefinition | null {
   const activeScope = useActiveServerAccountScope(options.serverId);
-  return getStorage()(useShallow((state) => (
+  useAutomationCatalogRead(Boolean(automationId), options.serverId);
+  return useStorage(useShallow((state) => (
     options.serverId === undefined || activeScope
       ? state.automations[automationId] ?? null
       : null
@@ -3668,13 +4059,30 @@ export function useAutomation(
  * a refresh that restates the same revisions does not rerender the history.
  */
 export function useAutomationRuns(automationId: string): AutomationDefinitionRun[] {
-  return getStorage()(
+  const lifetime = useActiveServerAccountScopeLifetime();
+  React.useEffect(() => retainAutomationRunHistoryDemand(lifetime, [automationId]), [automationId, lifetime]);
+  return useStorage(
     useShallow((state) => {
       const runIds = state.automationRunIdsByAutomationId[automationId];
       if (!runIds || runIds.length === 0) return emptyArray as AutomationDefinitionRun[];
       return resolveAutomationRunProjections(state.workflowRunsById, runIds, getActiveServerAccountScope());
     })
   ) as AutomationDefinitionRun[];
+}
+
+const inFlightDeferredWorkflowRuns = new WeakMap<ActiveServerAccountScopeLifetime, Set<string>>();
+
+function catchUpDeferredWorkflowRuns(lifetime: ActiveServerAccountScopeLifetime, runIds: readonly string[]): void {
+  const inFlight = inFlightDeferredWorkflowRuns.get(lifetime);
+  const stale = readDeferredWorkflowRunIds(lifetime, runIds).filter((id) => !inFlight?.has(id));
+  if (stale.length === 0) return;
+  const active = inFlight ?? new Set<string>();
+  inFlightDeferredWorkflowRuns.set(lifetime, active);
+  for (const id of stale) active.add(id);
+  void import('@/sync/engine/workflows/refreshWorkflowRun')
+    .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
+    .catch(() => undefined)
+    .finally(() => { for (const id of stale) active.delete(id); });
 }
 
 /**
@@ -3684,28 +4092,69 @@ export function useAutomationRuns(automationId: string): AutomationDefinitionRun
  */
 export function useWorkflowRun(runId: string | null | undefined, options: Readonly<{ enabled?: boolean; scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null }> = {}): WorkflowRunRow | null {
   const enabled = options.enabled !== false;
-  return getStorage()((state) => (enabled && runId ? state.workflowRunsById[workflowRunStoreKey(runId, options.scope)] ?? null : null));
+  const activeRunId = enabled && runId ? runId : null;
+  const scope = options.scope;
+  React.useEffect(() => {
+    if (!activeRunId) return;
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent()) return;
+    if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
+    const release = retainWorkflowRunReadDemand(lifetime);
+    catchUpDeferredWorkflowRuns(lifetime, [activeRunId]);
+    return release;
+  }, [activeRunId, scope?.serverId, scope?.accountId]);
+  return useStorage((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null),
+    { workflowRunsById: activeRunId ? [workflowRunStoreKey(activeRunId, scope)] : [] });
 }
 
 /**
  * An ordered window of Run ids, projected onto the shared bodies.
  *
- * Every Run this Account has read shares one map, so reading the map itself
- * subscribes a surface to every other Run's exact refresh — a Run screen
- * settling a control rerendered the whole collection and every mounted Session
- * section. The shallow comparison narrows that to the rows the window actually
- * names: an unrelated body changes nothing here, while a referenced row's new
- * revision still arrives immediately. Ids with no loaded body are skipped by the
- * same canonical projection the collection already uses.
+ * The storage subscription wakes only for the Run keys named by this window.
+ * The shared projection keeps window order and skips bodies that are still cold.
  */
-export function useWorkflowRunRows(runIds: readonly string[], scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null): WorkflowRunRow[] {
-  return getStorage()(
-    useShallow((state) => (
-      runIds.length === 0
-        ? (emptyArray as WorkflowRunRow[])
-        : resolveWorkflowRunRows(state.workflowRunsById, runIds, scope === undefined ? getActiveServerAccountScope() : scope)
-    ))
-  ) as WorkflowRunRow[];
+type UseWorkflowRunRowsOptions = Readonly<{
+  scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+  retainDemand?: boolean;
+}>;
+
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null,
+  options?: Readonly<{ retainDemand?: boolean }>,
+): WorkflowRunRow[];
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  options: UseWorkflowRunRowsOptions,
+): WorkflowRunRow[];
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  scopeOrOptions?:
+    | import('@/sync/domains/scope/serverAccountScope').ServerAccountScope
+    | null
+    | UseWorkflowRunRowsOptions,
+  options?: Readonly<{ retainDemand?: boolean }>,
+): WorkflowRunRow[] {
+  const isOptionsArg = scopeOrOptions !== null && typeof scopeOrOptions === 'object' && !('serverId' in scopeOrOptions);
+  const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
+  const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
+  const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
+  const activeLifetime = useActiveServerAccountScopeLifetime(scope === undefined && runIds.length > 0);
+  const rowScope = scope === undefined ? activeLifetime?.scope ?? null : scope;
+  const subscription = React.useMemo(() => ({ workflowRunsById: runIds.map(id => workflowRunStoreKey(id, rowScope)) }), [runIds, rowScope]);
+  React.useEffect(() => {
+    if (!runIdsKey) return;
+    const lifetime = scope === undefined ? activeLifetime : captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent()) return;
+    if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
+    const release = retainDemand ? retainWorkflowRunReadDemand(lifetime) : undefined;
+    catchUpDeferredWorkflowRuns(lifetime, runIdsKey.split('\u0000'));
+    return release;
+  }, [activeLifetime, retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
+  const selectRows = React.useCallback((state: StorageState) => runIds.length === 0
+    ? emptyArray as WorkflowRunRow[]
+    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope), [runIds, rowScope]);
+  return useStorage(selectRows, subscription, shallow);
 }
 
 /**
@@ -3714,15 +4163,15 @@ export function useWorkflowRunRows(runIds: readonly string[], scope?: import('@/
  * resolves, so the two cannot render divergent copies.
  */
 export function useAutomationRunById(runId: string | null | undefined): AutomationDefinitionRun | null {
-  return getStorage()((state) => (runId ? state.workflowRunsById[workflowRunStoreKey(runId)]?.automation ?? null : null));
+  return useStorage((state) => (runId ? state.workflowRunsById[workflowRunStoreKey(runId)]?.automation ?? null : null));
 }
 
 export function useAutomationRunNextCursor(automationId: string): string | null {
-  return getStorage()((state) => state.automationRunNextCursorByAutomationId[automationId] ?? null);
+  return useStorage((state) => state.automationRunNextCursorByAutomationId[automationId] ?? null);
 }
 
 export function useDraftArtifacts(): DecryptedArtifact[] {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       if (!state.isDataReady) return emptyArray as DecryptedArtifact[];
       // Return only draft artifacts
@@ -3731,12 +4180,23 @@ export function useDraftArtifacts(): DecryptedArtifact[] {
   );
 }
 
-export function useArtifact(artifactId: string): DecryptedArtifact | null {
-  return getStorage()(useShallow((state) => state.artifacts[artifactId] ?? null));
+export function useArtifact(artifactId: string | null): DecryptedArtifact | null {
+  const subscribe = React.useCallback((listener: () => void) => artifactId
+    ? getStorage().subscribe(listener, { artifacts: [artifactId] })
+    : () => {}, [artifactId]);
+  const read = React.useCallback(() => artifactId ? getStorage().getState().artifacts[artifactId] ?? null : null, [artifactId]);
+  const readInitial = React.useCallback(() => artifactId
+    ? getStorage().getInitialState().artifacts[artifactId] ?? null : null, [artifactId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
+}
+
+/** Exact admitted rows in caller order; unrelated publications never replace the selected input. */
+export function useArtifactRows(artifactIds: readonly string[]): readonly (DecryptedArtifact | null)[] {
+  return useStorage(useShallow((state) => artifactIds.map(id => state.artifacts[id] ?? null)));
 }
 
 export function useArtifactsCount(): number {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => {
       // Count only non-draft artifacts
       return Object.values(state.artifacts).filter((a) => !a.draft).length;
@@ -3744,12 +4204,9 @@ export function useArtifactsCount(): number {
   );
 }
 
-export function useEntitlement(id: KnownEntitlements): boolean {
-  return getStorage()(useShallow((state) => state.purchases.entitlements[id] ?? false));
-}
 
 export function useSocketStatus() {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => ({
       status: state.socketStatus,
       lastConnectedAt: state.socketLastConnectedAt,
@@ -3761,7 +4218,7 @@ export function useSocketStatus() {
 }
 
 export function useEndpointConnectivity() {
-  return getStorage()(
+  return useStorage(
     useShallow((state) => ({
       status: state.endpointStatus,
       reason: state.endpointReason,
@@ -3775,46 +4232,54 @@ export function useEndpointConnectivity() {
 }
 
 export function useEndpointStatus() {
-  return getStorage()((state) => state.endpointStatus);
+  return useStorage((state) => state.endpointStatus);
+}
+
+/** Admission over the endpoint verdict: our own supervision restart is not evidence against an online Home. */
+export function useEndpointOnlineVerdict(): boolean {
+  return useStorage((state) => state.endpointStatus === 'online' || state.endpointOnlineRetained);
+}
+
+export function useEndpointLastConnectedAt(): number | null {
+  return useStorage((state) => state.endpointLastConnectedAt);
 }
 
 export function useSyncError() {
-  return getStorage()(useShallow((state) => state.syncError));
+  return useStorage(useShallow((state) => state.syncError));
 }
 
 export function useAccountSettingsSyncStatus() {
-  return getStorage()(useShallow((state) => state.accountSettingsSyncStatus));
+  return useStorage(useShallow((state) => state.accountSettingsSyncStatus));
 }
 
 export function useLastSyncAt() {
-  return getStorage()(useShallow((state) => state.lastSyncAt));
+  return useStorage(useShallow((state) => state.lastSyncAt));
 }
 
 export function useSessionScmStatus(sessionId: string): ScmStatus | null {
-  return getStorage()(useShallow((state) => state.sessionScmStatus[sessionId] ?? null));
+  return useStorage(useShallow((state) => state.sessionScmStatus[sessionId] ?? null));
 }
 
 export function useIsDataReady(): boolean {
-  return getStorage()(useShallow((state) => state.isDataReady));
+  return useStorage(useShallow((state) => state.isDataReady));
 }
 
 export function useIsSessionDraftsReady(): boolean {
-  return getStorage()((state) => state.isSessionDraftsReady);
+  return useStorage((state) => state.isSessionDraftsReady);
 }
 
-export function useProfile<T>(select: (profile: StorageState['profile']) => T): T;
+export function useProfile<T>(select: (profile: StorageState['profile']) => T, keys?: readonly (keyof StorageState['profile'])[]): T;
 export function useProfile(): StorageState['profile'];
-export function useProfile(select?: (profile: StorageState['profile']) => unknown) {
-  return getStorage()(useShallow((state) => select ? select(state.profile) : state.profile));
+export function useProfile(select?: (profile: StorageState['profile']) => unknown, keys?: readonly (keyof StorageState['profile'])[]) {
+  return useStorage(useShallow((state) => select ? select(state.profile) : state.profile), keys === undefined ? undefined : { profile: keys });
 }
 
 /** Explicit Home readers follow the applied runtime; unscoped Settings retain their Profile scope. */
-export function useActiveServerAccountScope(serverId?: string | null) {
+export function useActiveServerAccountScope(serverId?: string | null, enabled = true) {
   const live = serverId !== undefined;
   const subscribe = React.useCallback((listener: () => void) => {
-    const unsubscribeProfile = getStorage().subscribe((state, previous) => {
-      if (state.profileScope !== previous.profileScope) listener();
-    });
+    if (!enabled) return () => {};
+    const unsubscribeProfile = getStorage().subscribe(listener, { profileScope: true });
     if (!live) return unsubscribeProfile;
     const unsubscribeApplied = subscribeAppliedActiveServer(listener);
     const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
@@ -3823,23 +4288,25 @@ export function useActiveServerAccountScope(serverId?: string | null) {
       unsubscribeApplied();
       unsubscribeAvailability();
     };
-  }, [live]);
+  }, [enabled, live]);
   const selectScope = useShallow(React.useCallback(() => serverId === undefined
     ? getStorage().getState().profileScope ?? null
     : selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), serverId), [serverId]));
-  const read = React.useCallback(() => selectScope(undefined), [selectScope]);
+  const read = React.useCallback(() => enabled ? selectScope(undefined) : null, [enabled, selectScope]);
   const readServerSnapshot = React.useCallback(() => {
+    if (!enabled) return null;
     const initialScope = getStorage().getInitialState().profileScope ?? null;
     return serverId === undefined
       ? initialScope
       : selectActiveServerAccountScopeForServer(initialScope, serverId);
-  }, [serverId]);
+  }, [enabled, serverId]);
   return React.useSyncExternalStore(subscribe, read, readServerSnapshot);
 }
 
 /** Live readers renew demand and subscriptions together when even the same Account is restored. */
-export function useActiveServerAccountScopeLifetime(): ActiveServerAccountScopeLifetime | null {
+export function useActiveServerAccountScopeLifetime(enabled = true): ActiveServerAccountScopeLifetime | null {
   const subscribe = React.useCallback((listener: () => void) => {
+    if (!enabled) return () => {};
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | undefined;
     const changed = () => {
@@ -3852,9 +4319,7 @@ export function useActiveServerAccountScopeLifetime(): ActiveServerAccountScopeL
       });
       listener();
     };
-    const unsubscribeProfile = getStorage().subscribe((state, previous) => {
-      if (state.profileScope !== previous.profileScope) changed();
-    });
+    const unsubscribeProfile = getStorage().subscribe(changed, { profileScope: true });
     const unsubscribeApplied = subscribeAppliedActiveServer(changed);
     const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(changed);
     changed();
@@ -3865,16 +4330,59 @@ export function useActiveServerAccountScopeLifetime(): ActiveServerAccountScopeL
       unsubscribeApplied();
       unsubscribeAvailability();
     };
-  }, []);
-  return React.useSyncExternalStore(subscribe, captureActiveServerAccountScopeLifetime, captureActiveServerAccountScopeLifetime);
+  }, [enabled]);
+  const read = React.useCallback(() => enabled ? captureActiveServerAccountScopeLifetime() : null, [enabled]);
+  return React.useSyncExternalStore(subscribe, read, read);
+}
+
+/** Retain the active Home's bodies for a mounted consumer independently of hydration. */
+export function useRetainArtifactBodies(
+  ids: readonly string[],
+  serverId: string | null | undefined,
+  accountId?: string | null,
+): void {
+  const lifetime = useActiveServerAccountScopeLifetime(Boolean(serverId) && ids.length > 0);
+  const key = JSON.stringify([...new Set(ids)].sort());
+  React.useEffect(() => {
+    if (!lifetime || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId)
+      || (accountId != null && accountId !== lifetime.scope.accountId)) return;
+    return retainArtifactBodies(JSON.parse(key) as string[], lifetime);
+  }, [key, serverId, accountId, lifetime]);
+}
+
+/**
+ * A surface that is waiting for the Session list, the Machines roster or the Project rows names the ones it
+ * draws and reads those at once; a launch otherwise reads them after its destination has painted
+ * (`sync.acquireAccountInventories`).
+ */
+export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true): void {
+  const lifetime = useActiveServerAccountScopeLifetime(active);
+  const named = React.useRef(inventories);
+  named.current = inventories;
+  const key = inventories.join();
+  React.useEffect(() => {
+    if (!lifetime?.isCurrent()) return;
+    return sync.acquireAccountInventories(named.current);
+  }, [lifetime, key]);
+}
+
+/** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */
+export function usePeripheralFeedDemand(feed: PeripheralFeed, enabled = true): void {
+  const lifetime = useActiveServerAccountScopeLifetime(enabled);
+  React.useEffect(() => {
+    if (!lifetime?.isCurrent()) return;
+    return sync.acquirePeripheralFeed(feed);
+  }, [feed, lifetime]);
 }
 
 export function useFriends() {
-  return getStorage()(useShallow((state) => state.friends));
+  usePeripheralFeedDemand('friends');
+  return useStorage(useShallow((state) => state.friends));
 }
 
-export function useFriendRequests() {
-  return getStorage()(
+export function useFriendRequests(enabled = true) {
+  usePeripheralFeedDemand('friends', enabled);
+  return useStorage(
     useShallow((state) => {
       // Filter friends to get pending requests (where status is 'pending')
       const requests = Object.values(state.friends).filter((friend) => friend.status === 'pending');
@@ -3885,12 +4393,14 @@ export function useFriendRequests() {
 
 const selectFriendRequestCount = createFriendRequestCountSelector();
 
-export function useFriendRequestCount(): number {
-  return getStorage()(selectFriendRequestCount);
+export function useFriendRequestCount(enabled = true): number {
+  usePeripheralFeedDemand('friends', enabled);
+  return useStorage(selectFriendRequestCount);
 }
 
 export function useAcceptedFriends() {
-  return getStorage()(
+  usePeripheralFeedDemand('friends');
+  return useStorage(
     useShallow((state) => {
       const friends = Object.values(state.friends).filter((friend) => friend.status === 'friend');
       return friends.length > 0 ? friends : emptyArray as UserProfile[];
@@ -3899,25 +4409,38 @@ export function useAcceptedFriends() {
 }
 
 export function useFeedItems() {
-  return getStorage()(useShallow((state) => state.feedItems));
+  usePeripheralFeedDemand('feed');
+  return useStorage(useShallow((state) => state.feedItems));
 }
 export function useFeedLoaded() {
-  return getStorage()((state) => state.feedLoaded);
+  return useStorage((state) => state.feedLoaded);
 }
 export function useFriendsLoaded() {
-  return getStorage()((state) => state.friendsLoaded);
+  return useStorage((state) => state.friendsLoaded);
 }
 
 export function useFriend(userId: string | undefined) {
-  return getStorage()(useShallow((state) => (userId ? state.friends[userId] : undefined)));
+  usePeripheralFeedDemand('friends', Boolean(userId));
+  const subscribe = React.useCallback((listener: () => void) => userId
+    ? getStorage().subscribe(listener, { friends: [userId] })
+    : () => {}, [userId]);
+  const read = React.useCallback(() => userId ? getStorage().getState().friends[userId] : undefined, [userId]);
+  const readInitial = React.useCallback(() => userId ? getStorage().getInitialState().friends[userId] : undefined, [userId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
 }
 
 export function useUser(userId: string | undefined) {
-  return getStorage()(useShallow((state) => (userId ? state.users[userId] : undefined)));
+  const subscribe = React.useCallback((listener: () => void) => userId
+    ? getStorage().subscribe(listener, { users: [userId] })
+    : () => {}, [userId]);
+  const read = React.useCallback(() => userId ? getStorage().getState().users[userId] : undefined, [userId]);
+  const readInitial = React.useCallback(() => userId ? getStorage().getInitialState().users[userId] : undefined, [userId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
 }
 
 export function useRequestedFriends() {
-  return getStorage()(
+  usePeripheralFeedDemand('friends');
+  return useStorage(
     useShallow((state) => {
       // Filter friends to get sent requests (where status is 'requested')
       const requests = Object.values(state.friends).filter((friend) => friend.status === 'requested');
@@ -3925,3 +4448,5 @@ export function useRequestedFriends() {
     })
   );
 }
+
+export { useScopedSessionHandoffRecency, type ScopedSessionHandoffRecency } from './sessionHandoffRecency';

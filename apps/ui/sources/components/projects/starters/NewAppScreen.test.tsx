@@ -1,0 +1,712 @@
+import * as React from 'react';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { act } from 'react-test-renderer';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
+
+// Wide by default; the phone footer case sets a phone's width.
+const viewport = vi.hoisted(() => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }));
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } =
+    await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock({ useWindowDimensions: () => viewport, Dimensions: { get: () => viewport } });
+});
+vi.mock('react-native-unistyles', async () => {
+  const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+  return createUnistylesMock();
+});
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(
+    importOriginal,
+  ),
+);
+// The Machine RPC transport is the boundary; nothing is reachable in this test.
+vi.mock('@/sync/ops/scm/machineScm', () => ({
+  machineScmHostingRepositoryDescribePublishTargets: vi.fn<typeof import('@/sync/ops/scm/machineScm').machineScmHostingRepositoryDescribePublishTargets>(async () => ({
+    success: false,
+    error: 'Machine unavailable',
+  })),
+}));
+
+afterEach(() => standardCleanup());
+
+const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { NewAppScreen } = await import('./NewAppScreen');
+
+describe('New app registry gallery', () => {
+  it('renders safely and cannot advance without an available starter selection', async () => {
+    // A fresh client without a registry supplier has no bundled synchronous fallback.
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    // Continue waits for a choice; the other ways in (Already built, the catalog) keep it on the dialog.
+    expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(true);
+    expect(screen.findByTestId('newApp.description')).toBeNull();
+    expect(screen.findByTestId('newApp.create')).toBeNull();
+  });
+});
+
+describe('the start subtitle and footer (lab f-b1)', () => {
+  it('shows the f-b1 subtitle and "Nothing is created yet" footer note at both wide and phone widths', async () => {
+    const wide = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    expect(wide.getTextContent()).toContain('Your code, something already built, or an app from the catalog.');
+    expect(wide.getTextContent()).toContain('Nothing is created yet');
+    expect(wide.getTextContent()).not.toContain('Pick one to continue');
+    await wide.unmount();
+
+    viewport.width = 390;
+    viewport.height = 844;
+    try {
+      const phone = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      expect(phone.findByTestId('newApp.continue')).toBeTruthy();
+      expect(phone.getTextContent()).toContain('Your code, something already built, or an app from the catalog.');
+      expect(phone.getTextContent()).toContain('Nothing is created yet');
+      expect(phone.getTextContent()).not.toContain('Pick one to continue');
+      await phone.unmount();
+
+      const setChrome = vi.fn();
+      const phoneDialog = await renderScreen(<NewAppScreen onClose={() => {}} setChrome={setChrome} />);
+      const lastChrome = setChrome.mock.calls.at(-1)?.[0];
+      expect(lastChrome?.subtitle).toBe('Your code, something already built, or an app from the catalog.');
+      expect(lastChrome?.footer?.props?.note).toBe('Nothing is created yet');
+      await phoneDialog.unmount();
+    } finally {
+      viewport.width = 1440;
+      viewport.height = 1000;
+    }
+  });
+});
+
+async function starterHome(serverUrl: string, catalogResponse?: Promise<Response>, onRead?: () => void) {
+  const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
+  return createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
+      id: 'starter-catalog', title: 'Project starters', format: 'happier-catalog', kinds: ['starter'],
+      url: serverUrl + '/starters.json', enabled: true, addedAt: 0,
+    }] },
+  }, 'updated', { handleRequest: async path => {
+    if (path !== '/starters.json') return null;
+    onRead?.();
+    return catalogResponse ?? Response.json(catalog);
+  } });
+}
+
+it('opens Deploy an app with one registry-sources read and no Prompt Library catalog activation', async () => {
+  const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+  const projectCatalog = vi.fn();
+  const fixture = await starterHome('https://new-app-registry-source-demand.test', undefined, projectCatalog);
+  const start = fixture.requests.length;
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starterId="static-website" />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
+    await flushHookEffects({ cycles: 8 });
+    const requests = fixture.requests.slice(start).filter(request => request.method === 'GET');
+    const promptLibraryReads = requests.filter(({ path }) => path === PROMPT_LIBRARY_ROWS_ROUTE_V1
+      || path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1 + '/')).map(({ path }) => path);
+    const settingsReads = requests.filter(({ path }) => path === '/v2/account/settings' || path.startsWith('/v2/account/settings/'));
+    expect({ promptLibraryReads, settingsReads, projectCatalogReads: projectCatalog.mock.calls.length }).toEqual({
+      promptLibraryReads: [PROMPT_LIBRARY_ROWS_ROUTE_V1 + '/registry-sources'],
+      settingsReads: [],
+      projectCatalogReads: 1,
+    });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('reads starters only when the gallery opens and keeps the deep-linked starter for configuration', async () => {
+  const reads = vi.fn();
+  const fixture = await starterHome('https://new-app-starter-demand.test', undefined, reads);
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} startOn="describe" starterId="static-website" />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
+    await flushHookEffects({ cycles: 8 });
+    expect(reads).not.toHaveBeenCalled();
+
+    await screen.pressByTestIdAsync('newApp.back');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
+    expect(reads).toHaveBeenCalledTimes(1);
+    await screen.pressByTestIdAsync('newApp.continue');
+    expect(screen.findByTestId('newApp.details')).toBeTruthy();
+    // Configure is titled with the chosen starter, not like Describe your app (PAGE-ACCEPT-176 R8-D8).
+    const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+    expect(screen.findAllByType(PageHeader).map(node => node.props.title)).toEqual(['Static website']);
+    await flushHookEffects({ cycles: 8 });
+    expect(reads).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('names the failed app catalog without saying visible catalog apps are hidden', async () => {
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const { t } = await import('@/text');
+  const serverUrl = 'https://new-app-app-catalog-failure.test';
+  const readyUrl = serverUrl + '/ready.json';
+  const failedUrl = serverUrl + '/failed.json';
+  const readySource = deriveMarketplaceSourceId(readyUrl);
+  const failedSource = deriveMarketplaceSourceId(failedUrl);
+  const failedTitle = 'Workshop catalog';
+  const failed = vi.fn(() => new Response(null, { status: 503 }));
+  const sourceReads = vi.fn(() => Response.json({ schemaVersion: 1, apps: [{ itemId: 'workshop-web', app: {
+    schemaVersion: 1, title: 'Workshop Web', compose: { document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] },
+    variables: [], generatedSecrets: [], domains: [], volumes: [],
+  } }] }));
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2,
+      disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      sources: [
+        { id: readySource, url: readyUrl, title: 'Public catalog', format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
+        { id: failedSource, url: failedUrl, title: failedTitle, format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
+      ],
+    },
+  }, 'updated', { handleRequest: async path => path === '/ready.json' ? sourceReads() : path === '/failed.json' ? failed() : null });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    try {
+      await waitForHomeGovernance(() => {
+        expect(failed).toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('Workshop Web');
+        expect(screen.findByTestId('newApp.appCatalogFailure:' + failedSource)).not.toBeNull();
+      });
+      const text = screen.getTextContent();
+      expect(text).not.toContain(t('capabilities.store.sourcesHidden', { count: 1 }));
+      expect(text).toContain(t('promptLibrary.registriesStatus.unreachableSource', { source: failedTitle }));
+      expect(sourceReads).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); }
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+/** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
+async function searchStarters(screen: Awaited<ReturnType<typeof renderScreen>>, term: string) {
+  await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });
+}
+
+async function describeApp(onClose: () => void) {
+  const screen = await renderScreen(<NewAppScreen onClose={onClose} />);
+  await searchStarters(screen, 'static');
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
+  await screen.pressByTestIdAsync('newApp.starter:static-website');
+  await screen.pressByTestIdAsync('newApp.continue');
+  await act(async () => {
+    screen.changeTextByTestId('newApp.description', 'An order page for my bakery.');
+    screen.changeTextByTestId('newApp.nameField', 'Rye orders');
+  });
+  return screen;
+}
+
+it('offers only app starters when the search names them: a starter that declares no app deploy shape is not one (journey-deploy src)', async () => {
+  const fixture = await starterHome('https://new-app-app-starters.test');
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    // At rest Something new or already built holds its four ways in; a search naming all three brings the app starters.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:static-website')).toBeNull();
+    await searchStarters(screen, 'e');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
+    expect(screen.findByTestId('newApp.starter:coder-docker'), 'a workspace template is not an app starter').toBeNull();
+    await screen.unmount();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('keeps the selected starter and writing while adding a Machine, including cancellation', async () => {
+  const fixture = await starterHome('https://new-app-starter-machine.test');
+  try {
+    const onClose = vi.fn();
+    const screen = await describeApp(onClose);
+    await screen.pressByTestIdAsync('newApp.addComputer');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
+    await screen.pressByTestIdAsync('newApp.back');
+    expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
+    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
+    await screen.pressByTestIdAsync('newApp.back');
+    expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('shows the catalog loading state until its first registry response arrives', async () => {
+  let releaseCatalog: (response: Response) => void = () => {};
+  const catalogResponse = new Promise<Response>(resolve => { releaseCatalog = resolve; });
+  const fixture = await starterHome('https://new-app-starter-loading.test', catalogResponse);
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'static');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.loading')).toBeTruthy());
+    const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
+    await act(async () => releaseCatalog(Response.json(catalog)));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
+    expect(screen.findByTestId('newApp.loading')).toBeNull();
+  } finally {
+    releaseCatalog(Response.json({}));
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('searches starters with the same field as Your code (lab f1src: one search)', async () => {
+  const fixture = await starterHome('https://new-app-starter-search.test');
+  const reads: Array<{ kind: unknown; query: unknown }> = [];
+  const create = actionFrontDoor.createFrontDoorActionExecute;
+  const observer = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+    const execute = create(...args);
+    return Object.assign((...invocation: Parameters<typeof execute>) => {
+      const [action, input] = invocation;
+      if (action === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && input && typeof input === 'object' && 'kind' in input && 'query' in input) {
+        reads.push({ kind: input.kind, query: input.query });
+      }
+      return execute(...invocation);
+    }, { prepare: execute.prepare, confirmed: execute.confirmed });
+  });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    // At rest the starters wait for the search (lab dt10-what-repo): only the step's ways in are tiles.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
+    // Starters to browse: All starters is offered beside the section title.
+    expect(screen.findByTestId('newApp.allStarters')).toBeTruthy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (const prefix of ['e', 'ex', 'exp', 'expo']) {
+        await act(async () => { screen.changeTextByTestId('newApp.code.address', prefix); });
+      }
+      expect(reads.filter(read => read.query)).toEqual([]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    } finally { vi.useRealTimers(); }
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeNull());
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
+    expect(reads.filter(read => read.query)).toEqual(expect.arrayContaining([
+      { kind: 'starter', query: 'expo' }, { kind: 'app', query: 'expo' },
+    ]));
+    expect(reads.filter(read => read.query)).toHaveLength(2);
+  } finally {
+    observer.mockRestore();
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+// COR4B (UI refinements 11-15 17:35Z): a pasted repository link is not a search term. The starters and the catalog
+// stay as they were instead of searching for the link and showing nothing.
+it('reads a pasted repository link as a link, never as a starter search', async () => {
+  const fixture = await starterHome('https://new-app-starter-pasted-link.test');
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'expo');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy());
+    await act(async () => { screen.changeTextByTestId('newApp.code.address', 'https://github.com/acme/ops-tools'); });
+    await flushHookEffects({ cycles: 8 });
+    // The link ends the search: the step is back at rest, its ways in standing, with no "no matches" for the link.
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
+    expect(screen.findByTestId('newApp.describeApp')).toBeTruthy();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('says starters come from an online Machine when none is online, and an empty Store only when one is (AUTO-LIVE F2)', async () => {
+  for (const online of [false, true]) {
+    // No starter source answers yet: nothing supplies the starters package on this fresh Home.
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://new-app-starters-${online ? 'online' : 'none'}.test`, {
+      key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated');
+    try {
+      if (online) {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const scope = storage.getState().settingsScope;
+        if (!scope) throw new Error('Expected admitted Home Account');
+        await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
+      }
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      const settled = online ? 'newApp.startersEmpty' : 'newApp.needsMachine';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(settled)).toBeTruthy());
+      expect(screen.findByTestId(online ? 'newApp.needsMachine' : 'newApp.startersEmpty')).toBeNull();
+      // All starters would leave the step for an empty Store page: with nothing to browse it is not offered, and the
+      // line above says why (DESIGN-ACCEPT-OWNED-1202 §1).
+      expect(screen.findByTestId('newApp.allStarters')).toBeNull();
+      await screen.unmount();
+    } finally {
+      await standardCleanup();
+      await fixture.dispose();
+    }
+  }
+});
+
+it('makes an unavailable starter supplier visible instead of an empty gallery', async () => {
+  const fixture = await starterHome('https://new-app-starter-failure.test', Promise.resolve(new Response('Unavailable', { status: 503 })));
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalogFailure:starter-catalog')).toBeTruthy());
+    expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(true);
+    expect(screen.findByTestId('newApp.loading')).toBeNull();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('shows a single starter state while a search replaces an unavailable Machine supplier', async () => {
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const serverUrl = 'https://new-app-starters-retry-state.test';
+  const url = serverUrl + '/starters.json';
+  let release: (response: Response) => void = () => {};
+  const response = new Promise<Response>(resolve => { release = resolve; });
+  let retrying = false;
+  const fetchStarters = vi.fn(async () => {
+    if (!retrying) throw new TypeError('Browser cannot read this source');
+    return response;
+  });
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2,
+      disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      sources: [{ id: deriveMarketplaceSourceId(url), title: 'Project starters', format: 'happier-catalog',
+        kinds: ['starter'], url, enabled: true, addedAt: 1 }],
+    },
+  }, 'updated', { handleRequest: async path => path === '/starters.json' ? fetchStarters() : null });
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.needsMachine')).not.toBeNull());
+    retrying = true;
+    await act(async () => screen.changeTextByTestId('newApp.code.address', 'Expo'));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.loading')).not.toBeNull());
+    expect(screen.findByTestId('newApp.needsMachine')).toBeNull();
+    const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
+    await act(async () => release(Response.json(catalog)));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).not.toBeNull());
+    expect(screen.findByTestId('newApp.loading')).toBeNull();
+  } finally {
+    release(Response.json({}));
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('leaves Back with the Machine owner once a managed creation draft exists', async () => {
+  const fixture = await starterHome('https://new-app-starter-managed-back.test');
+  try {
+    const { NewAppMachineSetup } = await import('./NewAppMachineSetup');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Expected admitted Home Account');
+    const screen = await describeApp(vi.fn());
+    await screen.pressByTestIdAsync('newApp.addComputer');
+    await waitForHomeGovernance(() => expect(screen.findAllByType(NewAppMachineSetup)).toHaveLength(1));
+    expect(screen.findByTestId('newApp.back')).toBeTruthy();
+    await act(async () => screen.findByType(NewAppMachineSetup).props.onDraftChange({
+      kind: 'created', serverId: scope.serverId, managedId: 'new-app-created-machine',
+    }));
+    expect(screen.findByTestId('newApp.back')).toBeNull();
+    expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('refuses a Machine arriving in another Home while preserving the New app draft', async () => {
+  const fixture = await starterHome('https://new-app-starter-foreign-arrival.test');
+  try {
+    const { MachineAddForm } = await import('@/components/machines/add/MachineAddForm');
+    const screen = await describeApp(vi.fn());
+    await screen.pressByTestIdAsync('newApp.addComputer');
+    await waitForHomeGovernance(() => expect(screen.findAllByType(MachineAddForm)).toHaveLength(1));
+    // The real connection owner reports its exact Home; it may be a retained task from another Home.
+    await act(async () => screen.findByType(MachineAddForm).props.onArrived({
+      serverId: 'another-home', machineId: 'another-home-machine',
+    }));
+    expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
+    expect(screen.findByTestId('newApp.machineHomeMismatch')).toBeTruthy();
+    await screen.pressByTestIdAsync('newApp.back');
+    expect(screen.findByTestId('newApp.description')?.props.value).toBe('An order page for my bakery.');
+    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('uses the question head, md flow width, flow step dots in headerTop, and no Cancel button on Start (deploy-flow-final-1203)', async () => {
+  const { newAppDialogPresentation } = await import('./newAppPresentation');
+  const presentation = newAppDialogPresentation();
+  expect(presentation.chrome.header).toBe('question');
+  expect(presentation.chrome.dimensions).toEqual({ size: 'md' });
+
+  const chromes: Array<Record<string, unknown>> = [];
+  const screen = await renderScreen(
+    <NewAppScreen
+      onClose={() => {}}
+      setChrome={(chrome) => {
+        if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+      }}
+    />,
+  );
+  try {
+    const latest = chromes[chromes.length - 1]!;
+    expect(latest.header).toBe('question');
+    expect(latest.actions).toBeUndefined();
+    const headerTop = latest.headerTop as React.ReactElement<{ kind?: string; stepCount?: number }> | null;
+    expect(headerTop?.props.kind).toBe('flow');
+    expect(headerTop?.props.stepCount).toBe(3);
+    expect(screen.findByTestId('newApp.cancel')).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('keeps the draft across a real close for the app session with Kept from before you closed · Start over (deploy-flow-final-1203 ac-reopen)', async () => {
+  const { resetNewAppSessionDraft } = await import('./newAppDraftSession');
+  resetNewAppSessionDraft();
+  const fixture = await starterHome('https://new-app-reopen-draft.test');
+  try {
+    const first = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(first.findByTestId('newApp.code.address')).not.toBeNull());
+    await act(async () => {
+      first.changeTextByTestId('newApp.code.address', 'storefront');
+    });
+    await first.unmount();
+
+    const chromes: Array<Record<string, unknown>> = [];
+    const second = await renderScreen(
+      <NewAppScreen
+        onClose={() => {}}
+        setChrome={(chrome) => {
+          if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+        }}
+      />,
+    );
+    try {
+      await waitForHomeGovernance(() => expect(second.findByTestId('newApp.code.address')?.props.value).toBe('storefront'));
+      const latest = chromes[chromes.length - 1]!;
+      const footer = latest.footer as React.ReactElement<{
+        note?: string | null;
+        noteAction?: { label: string; testID?: string; onPress: () => void } | null;
+      }>;
+      expect(footer.props.note).toBe('Kept from before you closed');
+      expect(footer.props.noteAction?.label).toBe('Start over');
+      await act(async () => {
+        footer.props.noteAction!.onPress();
+      });
+      expect(second.findByTestId('newApp.code.address')?.props.value).toBe('');
+    } finally {
+      await second.unmount();
+    }
+  } finally {
+    resetNewAppSessionDraft();
+    await fixture.dispose();
+  }
+});
+
+describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
+  const repositoryFor = (nameWithOwner: string) => ({
+    provider: {
+      id: 'happier.scm.forge.github/github',
+      kind: 'github',
+      displayName: 'GitHub',
+      baseUrl: 'https://github.com',
+    },
+    repository: {
+      nameWithOwner,
+      cloneUrl: `https://github.com/${nameWithOwner}.git`,
+      visibility: 'private',
+    },
+    protocol: 'https',
+  });
+
+  it('renders Your code and Already built in HappierRadioChoiceList rows (f-b1)', async () => {
+    const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-rows.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({
+                ok: true,
+                sources: [
+                  {
+                    id: 'source-storefront',
+                    revision: 1,
+                    name: 'storefront',
+                    repository: repositoryFor('fathom/storefront'),
+                    defaultRef: 'main',
+                    audience: [],
+                    createdByAccountId: 'alice',
+                  },
+                  {
+                    id: 'source-billing',
+                    revision: 1,
+                    name: 'billing-api',
+                    repository: repositoryFor('fathom/billing-api'),
+                    defaultRef: 'main',
+                    audience: [],
+                    createdByAccountId: 'alice',
+                  },
+                ],
+                coverage: { complete: true, nextCursor: null },
+              })
+            : null,
+      },
+    );
+    try {
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-storefront')).toBeTruthy());
+        const choiceLists = screen.findAllByType(HappierRadioChoiceList);
+        expect(choiceLists.length).toBeGreaterThanOrEqual(2);
+        expect(choiceLists.every((node) => node.props.presentation === 'rows')).toBe(true);
+        expect(screen.findByTestId('newApp.code.filters')).toBeNull();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeNull();
+        expect(screen.findByTestId('newApp.built.image')).toBeTruthy();
+        expect(screen.findByTestId('newApp.built.compose')).toBeTruthy();
+        await screen.pressByTestIdAsync('newApp.code:source-storefront');
+        expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('shows filter chips and a split pagination bar when more than 2 repository Projects exist (f-b2, f-b3)', async () => {
+    const names = ['storefront', 'billing-api', 'docs', 'admin', 'worker-jobs'];
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-window.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({
+                ok: true,
+                sources: names.map((name) => ({
+                  id: `source-${name}`,
+                  revision: 1,
+                  name,
+                  repository: repositoryFor(`fathom/${name}`),
+                  defaultRef: 'main',
+                  audience: [],
+                  createdByAccountId: 'alice',
+                })),
+                coverage: { complete: true, nextCursor: null },
+              })
+            : null,
+      },
+    );
+    try {
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-storefront')).toBeTruthy());
+        expect(screen.findByTestId('newApp.code.filters')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-docs')).toBeNull();
+        expect(screen.getTextContent()).toContain('2 / 5');
+        expect(screen.getTextContent()).toContain('Show 3 more');
+
+        await screen.pressByTestIdAsync('newApp.code:pagination:more-link');
+        expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-worker-jobs')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeNull();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('renders an inline list-placement state row when GitHub is not connected (f-b4)', async () => {
+    const { HappierInlineStateRow } = await import('@happier-dev/plugin-ui/presentation');
+    const { NewAppCodeSources } = await import('./NewAppCodeSources');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-gh-off.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({ ok: true, sources: [], coverage: { complete: true, nextCursor: null } })
+            : null,
+      },
+    );
+    try {
+      const scope = storage.getState().settingsScope;
+      if (!scope) throw new Error('Expected admitted Home Account');
+      const onConnectGithub = vi.fn();
+      const screen = await renderScreen(
+        <NewAppCodeSources
+          scope={scope}
+          value={null}
+          onChange={vi.fn()}
+          chosenRepository={null}
+          onChooseRepository={vi.fn()}
+          query=""
+          onQueryChange={vi.fn()}
+          columns={2}
+          showConnectGithub
+          onConnectGithub={onConnectGithub}
+        />,
+      );
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code.connectGithub')).toBeTruthy());
+        const stateRow = screen.findAllByType(HappierInlineStateRow).find((node) => node.props.testID === 'newApp.code.connectGithub');
+        expect(stateRow?.props.placement).toBe('list');
+        await screen.pressByTestIdAsync('newApp.code.connectGithub:action');
+        expect(onConnectGithub).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+});
+
+it('declares dialog Back on chrome.back rather than as a footer child (deploy-flow-final-1203 027cb67c15d)', async () => {
+  const fixture = await starterHome('https://new-app-chrome-back.test');
+  const chromes: Array<Record<string, unknown>> = [];
+  const screen = await renderScreen(
+    <NewAppScreen
+      onClose={() => {}}
+      startOn="describe"
+      setChrome={(chrome) => {
+        if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+      }}
+    />,
+  );
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
+    const latest = chromes[chromes.length - 1]!;
+    const back = latest.back as { testID?: string; title?: string; onPress?: () => void } | undefined;
+    expect(back?.testID).toBe('newApp.back');
+    expect(typeof back?.onPress).toBe('function');
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});

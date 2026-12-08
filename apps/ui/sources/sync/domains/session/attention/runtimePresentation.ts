@@ -1,8 +1,12 @@
-import { SESSION_AWARENESS_OPTIMISTIC_PENDING_INPUT_MS, SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS, hasProjectedActiveTurnV1, hasTerminalPrimaryTurnStatusV1, isFreshAwarenessTimestampV1, isLiveSessionRuntimeV1, projectSessionAwarenessRuntimeV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
+import { readSessionAwarenessWorkStatusV1, type SessionAwarenessPresentationFactsV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
+import type { ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { SESSION_AWARENESS_OPTIMISTIC_PENDING_INPUT_MS, SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS, hasProjectedActiveTurnV1, hasTerminalPrimaryTurnStatusV1, isFreshAwarenessTimestampV1, isLiveSessionRuntimeV1, isSessionRuntimeRunningV1, projectSessionAwarenessRuntimeV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { normalizeAwarenessTimestampV1 } from '@happier-dev/protocol/sessions/awareness/inputV1';
 import { projectSessionAwarenessOperationalV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { SessionRuntimeActivityState } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { SessionRuntimeActivityState, SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { readSessionRuntimeObservation } from '../sessionRuntimeObservation';
 
 /**
@@ -23,6 +27,44 @@ export const SESSION_OPTIMISTIC_PENDING_THINKING_MS = SESSION_AWARENESS_OPTIMIST
  */
 export const SESSION_RESUMING_PRESENTATION_TIMEOUT_MS = 30_000;
 
+/** UI-only acquired wake facts; the runtime's actual connectivity remains independent. */
+export type UiSessionManagedWakeFacts = Readonly<{
+    managedWakeProjection?: ManagedWakeProjection | null;
+    /** Cold rows consume published native facts without reading or claiming input custody. */
+    managedWakeMachine?: Readonly<Pick<ManagedMachineInputRuntimeV1, 'state' | 'nativeReady'> & {
+        activationStatus: PendingActivationAuthorizationV1['status'];
+    }> | null;
+}>;
+
+/** Reuse existing Session states for the managed owner's observed wake, without inventing runtime presence. */
+export function readUiSessionAwarenessWorkStatus(input: Readonly<{
+    awareness: SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
+    settled?: boolean;
+}>): ReturnType<typeof readSessionAwarenessWorkStatusV1> {
+    const status = readSessionAwarenessWorkStatusV1(input);
+    const wake = input.awareness.managedWakeProjection;
+    const machine = input.awareness.managedWakeMachine;
+    // Encryption, terminal outcomes, requests and actual running work keep their canonical precedence.
+    if ((!wake && !machine) || !(status.state === 'disconnected' || status.state === 'unknown' || status.state === 'stale'
+        || status.state === 'waiting' || status.state === 'pending_input' || status.state === 'resuming')) return status;
+    // An outstanding native Start remains visible after activation failure; a ready Machine alone
+    // does not turn a failed Session activation into a new attempt.
+    let kind = wake?.kind;
+    if (!kind && machine) {
+        if (machine.state === 'starting') kind = 'starting';
+        else if (machine.activationStatus === 'waiting') {
+            if (machine.nativeReady || machine.state === 'asleep') kind = 'waiting';
+        }
+    }
+    switch (kind) {
+        case 'starting':
+        case 'connecting':
+        case 'resuming': return { state: 'resuming', bucket: 'working', tone: 'neutral' };
+        case 'waiting': return status.state === 'resuming' ? status : { state: 'pending_input', bucket: 'idle', tone: 'neutral' };
+        default: return status;
+    }
+}
+
 export type SessionRuntimePresentationInput = Readonly<{
     id?: string | null;
     serverId?: string | null;
@@ -42,6 +84,7 @@ export type SessionRuntimePresentationInput = Readonly<{
     latestTurnStatusObservedAt?: number | null;
     runtimeActivityState?: SessionRuntimeActivityState | null;
     runtimeActivityActiveCount?: number | null;
+    runtimeActivityScheduledWake?: SessionRuntimeScheduledWake;
     runtimeActivityObservedAt?: number | null;
     runtimeActivityRevision?: number | null;
     meaningfulActivityAt?: number | null;
@@ -52,8 +95,8 @@ export type SessionRuntimePresentationInput = Readonly<{
     nowMs?: number;
 }>;
 
-export type SessionRuntimePresentationState = import('@happier-dev/protocol').SessionAwarenessRuntimeFactsV1 & Readonly<{
-    operational: import('@happier-dev/protocol').SessionAwarenessProjectionV1['operational'];
+export type SessionRuntimePresentationState = import('@happier-dev/protocol/sessions/awareness/runtime').SessionAwarenessRuntimeFactsV1 & Readonly<{
+    operational: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionAwarenessProjectionV1['operational'];
 }>;
 
 export type SessionRuntimePresenceFields = Readonly<{
@@ -105,6 +148,20 @@ export function isLiveSessionRuntime(
 }
 
 /**
+ * Whether the Session's runtime is running (durable `active`, no observed detach). Send, steer,
+ * wake, resume copy and handler availability read this; unobserved presence on a fresh client is
+ * not a stop. Use `isLiveSessionRuntime` only for "this device observes a live connection".
+ */
+export function isSessionRuntimeRunning(
+    input: Readonly<{ active?: boolean | null; presence?: unknown; archivedAt?: number | null }>,
+): boolean {
+    return isSessionRuntimeRunningV1(
+        { presence: readAwarenessPresence(input.presence), active: input.active },
+        normalizeAwarenessTimestampV1(input.archivedAt) !== null,
+    );
+}
+
+/**
  * Presence as the canonical owner models it. A UI row that has no presence evidence at all is
  * `unknown`, not offline — the awareness contract keeps those distinct so a surface never reports
  * "last seen" for a session it simply has not heard about yet.
@@ -129,12 +186,17 @@ export function toAwarenessRuntimeInput(input: SessionRuntimePresentationInput) 
             resumingAtMs: input.resumingAt,
             controlServiceability: input.controlServiceability,
             active: input.active,
-            lastObservedAtMs: input.activeAt,
+            // Session presence is transition-driven (2026-11-04 heartbeat ruling):
+            // the server publishes online and offline (with activeAt) and never
+            // active→active beats, so an online Session has no observation clock
+            // here. activeAt dates only the offline transition.
+            lastObservedAtMs: readAwarenessPresence(input.presence) === 'online' ? null : input.activeAt,
             thinking: input.thinking,
             thinkingAtMs: input.thinkingAt,
             optimisticThinkingAtMs: input.optimisticThinkingAt,
             activityState: input.runtimeActivityState,
             activityActiveCount: input.runtimeActivityActiveCount,
+            scheduledWake: input.runtimeActivityScheduledWake,
         },
         pending: {
             hasPendingPermissionRequests: input.hasPendingPermissionRequests,
@@ -170,15 +232,7 @@ export function readSessionRuntimeLostSinceMs(
     }).lostSinceMs;
 }
 
-/** Newer child evidence can outlive the owning session's last attachment observation. */
-export function isSessionOwnedActivityUnobserved(
-    runtimeLostSinceMs: number | null | undefined,
-    latestObservedAtMs: number | null | undefined,
-): boolean {
-    return runtimeLostSinceMs != null
-        && !(typeof latestObservedAtMs === 'number' && Number.isFinite(latestObservedAtMs)
-            && latestObservedAtMs > runtimeLostSinceMs);
-}
+export { isSessionOwnedActivityUnobserved } from '@happier-dev/session-core/transcript';
 
 export function projectUiSessionRuntimeAwareness(
     input: SessionRuntimePresentationInput,

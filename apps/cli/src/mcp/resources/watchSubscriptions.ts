@@ -1,6 +1,10 @@
 import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { ErrorCode, McpError, SubscribeRequestSchema, UnsubscribeRequestSchema, type CallToolResult, type ServerRequest, type ServerNotification } from '@modelcontextprotocol/sdk/types.js';
+import {
+  McpSubscriptionsListenRequestSchema,
+  McpSubscriptionsUnlistenRequestSchema,
+} from '@happier-dev/protocol/mcp/protocol2026V1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import type { WaitActionInputV1 } from '@happier-dev/protocol';
@@ -12,12 +16,45 @@ export type McpWatchOptions = Readonly<{
   execute: ReturnType<typeof createActionToolExecutorBridge>['executeActionByToolName'];
   defaultSessionId: string;
   isEnabled?: () => boolean;
+  /** HTTP notifications outlive an individual request server. */
+  session?: McpWatchSession;
 }>;
 
 export const MCP_WATCH_TOOL_NAME = 'watch';
 
 const PREFIX = 'happier://watch/';
 type Snapshot = Readonly<{ target: WaitActionInputV1['target']; condition: WaitActionInputV1['condition']; snapshot: unknown }>;
+type Observation = Readonly<{ controller: AbortController; baseline: Promise<Snapshot>; done: Promise<void> }>;
+
+export type McpWatchNotificationKind = 'resource' | 'subscription';
+
+export type McpWatchSession = {
+  signal: AbortSignal;
+  subscriptions: Map<string, Observation>;
+  attachNotificationStream(send: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>): void;
+  notify(uri: string, kind?: McpWatchNotificationKind): Promise<void>;
+  close(): Promise<void>;
+};
+
+/** One passive feed set per MCP notification session; never a second wait owner. */
+export function createMcpWatchSession(initialNotify?: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>): McpWatchSession {
+  const controller = new AbortController();
+  const subscriptions = new Map<string, Observation>();
+  let notify = initialNotify;
+  return {
+    signal: controller.signal,
+    subscriptions,
+    attachNotificationStream(send: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>) { notify = send; },
+    async notify(uri: string, kind: McpWatchNotificationKind = 'resource') { if (!controller.signal.aborted) await notify?.(uri, kind); },
+    async close() {
+      controller.abort();
+      const observations = [...subscriptions.values()];
+      subscriptions.clear();
+      for (const observation of observations) observation.controller.abort();
+      await Promise.all(observations.map(observation => observation.done.catch(() => undefined)));
+    },
+  };
+}
 
 function resourceUri(input: WaitActionInputV1): string {
   return PREFIX + Buffer.from(JSON.stringify(input)).toString('base64url');
@@ -37,19 +74,25 @@ function resourceInput(uri: string): WaitActionInputV1 {
 /** Connection-local MCP projection of the same passive Action sink as CLI watch. */
 export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   const { server, execute } = options;
-  const subscriptions = new Map<string, ReturnType<typeof observe>>();
+  const session = options.session ?? createMcpWatchSession(async (uri, kind = 'resource') => {
+    if (kind === 'subscription') {
+      await server.server.notification({ method: 'notifications/subscriptions/updated', params: { uri } });
+      return;
+    }
+    await server.server.sendResourceUpdated({ uri });
+  });
+  const { subscriptions } = session;
   const connection = new AbortController();
   const previousClose = server.server.onclose;
   server.server.onclose = () => {
     connection.abort();
-    for (const observation of subscriptions.values()) observation.controller.abort();
-    subscriptions.clear();
+    if (!options.session) void session.close();
     previousClose?.();
   };
 
   function observe(input: WaitActionInputV1, onChange?: () => Promise<void>) {
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, connection.signal]);
+    const signal = AbortSignal.any([controller.signal, onChange ? session.signal : connection.signal]);
     let resolve!: (value: Snapshot) => void;
     let reject!: (error: unknown) => void;
     let initial = true;
@@ -119,13 +162,16 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     text: JSON.stringify(await read(resourceInput(uri.href), extra.signal)),
   }] }));
 
-  server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) => {
-    const { uri } = request.params;
+  const subscribeWatchUri = async (
+    uri: string,
+    kind: McpWatchNotificationKind,
+    extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+  ) => {
     const input = resourceInput(uri);
     const existing = subscriptions.get(uri);
     if (existing) { await existing.baseline; return {}; }
     const observation = observe(input, async () => {
-      if (!observation.controller.signal.aborted) await server.server.sendResourceUpdated({ uri });
+      if (!observation.controller.signal.aborted) await session.notify(uri, kind);
     });
     subscriptions.set(uri, observation);
     const abort = () => observation.controller.abort();
@@ -137,14 +183,27 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     try { await observation.baseline; return {}; }
     catch (error) { abort(); throw error; }
     finally { extra.signal.removeEventListener('abort', abort); }
-  });
-  server.server.setRequestHandler(UnsubscribeRequestSchema, async (request) => {
-    const observation = subscriptions.get(request.params.uri);
+  };
+
+  const unsubscribeWatchUri = async (uri: string) => {
+    const observation = subscriptions.get(uri);
     if (observation) {
-      subscriptions.delete(request.params.uri);
+      subscriptions.delete(uri);
       observation.controller.abort();
       await observation.done.catch(() => undefined);
     }
     return {};
-  });
+  };
+
+  // 2025-11-25 resource subscriptions
+  server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) =>
+    subscribeWatchUri(request.params.uri, 'resource', extra));
+  server.server.setRequestHandler(UnsubscribeRequestSchema, async (request) =>
+    unsubscribeWatchUri(request.params.uri));
+
+  // 2026-07-28 subscriptions/listen & subscriptions/unlisten on the same McpWatchSession
+  server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) =>
+    subscribeWatchUri(request.params.uri, 'subscription', extra));
+  server.server.setRequestHandler(McpSubscriptionsUnlistenRequestSchema, async (request) =>
+    unsubscribeWatchUri(request.params.uri));
 }

@@ -5,7 +5,9 @@ import { Typography } from '@/constants/Typography';
 import { SelectableRow } from './SelectableRow';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
 import { SelectionListSectionHeader } from '@/components/ui/selectionList/SelectionListSectionHeader';
+import { SelectionListOptionPresentationContext } from '@/components/ui/selectionList/SelectionListOptionPresentationContext';
 import { Text } from '@/components/ui/text/Text';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 
 
 export type ActionListItemContent = Readonly<{
@@ -21,7 +23,18 @@ export type ActionListItemContent = Readonly<{
     /** Keeps an interactive `right` (an inline button) outside the row's own press target. */
     rightElementOutsidePressable?: boolean;
     selected?: boolean;
+    /**
+     * A choice that is on or off among its siblings (a shown column): on draws the menu's check at the row's end (as a
+     * checked `DropdownMenu` row does) and the row is announced as a checkbox. Leave it off for one-shot operations.
+     */
+    checked?: boolean;
+    /** A disclosure row exposes its current state and the ID of the region it controls. */
+    expanded?: boolean;
+    controls?: string;
     onPress?: () => void;
+    /** The pointer rests on the row (web): a menu that opens a submenu beside a row reads its intent here. */
+    onHover?: () => void;
+    onKeyDown?: (event: unknown) => void;
     disabled?: boolean;
     destructive?: boolean;
     /** The row's press target, for a menu that moves focus between its own steps. */
@@ -49,10 +62,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     separator: {
         height: StyleSheet.hairlineWidth,
-        // Aligned with the rows' text, inside the menu inset.
-        marginHorizontal: MENU_ROW_METRICS.insetPx + MENU_ROW_METRICS.paddingHorizontalPx,
+        // A group separator stands on the menu's text edge, inset like the words it parts, in the list-row rule's
+        // ink so it reads in dark too (cscomp C2plus, LABPARITY-ACCEPT-C fix 4). The rows' fills stay edge to edge.
+        marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
         marginTop: -MENU_ROW_METRICS.sectionPaddingVerticalPx,
-        backgroundColor: theme.colors.border.default,
+        backgroundColor: theme.colors.border.divider,
     },
     sectionAfterSeparator: {
         paddingTop: 0,
@@ -63,7 +77,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // A destructive row says so in its words as well as its glyph (as DropdownMenu's destructive rows do).
     labelDestructive: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
 }));
 
@@ -75,7 +89,7 @@ export function ActionListSection(props: {
     style?: StyleProp<ViewStyle>;
 }) {
     const styles = stylesheet;
-    useUnistyles();
+    const { theme } = useUnistyles();
 
     const actions = React.useMemo(() => {
         return (props.actions ?? []).filter(Boolean) as ActionListItem[];
@@ -97,8 +111,10 @@ export function ActionListSection(props: {
             destructive={action.destructive}
             disabled={action.disabled}
             onPress={action.onPress}
+            onHover={action.onHover}
+            onKeyDown={action.onKeyDown}
             left={action.icon ? <View>{renderActionIcon(action.icon)}</View> : null}
-            right={action.right ?? null}
+            right={action.right ?? (action.checked === true ? <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> : null)}
             rightElementOutsidePressable={action.rightElementOutsidePressable}
             title={action.label}
             accessibilityLabel={action.accessibilityLabel}
@@ -107,10 +123,13 @@ export function ActionListSection(props: {
             titleStyle={action.destructive ? [styles.label, styles.labelDestructive] : styles.label}
             selected={action.selected}
             accessibilityButtonSelected={action.selected}
+            expanded={action.expanded}
+            controls={action.controls}
+            {...(action.checked === undefined ? {} : { accessibilityRole: 'checkbox' as const, accessibilityChecked: action.checked })}
             variant="slim"
             presentation="menu"
         />
-    ), [renderActionIcon, styles.label, styles.labelDestructive]);
+    ), [renderActionIcon, styles.label, styles.labelDestructive, theme.colors.text.primary]);
 
     if (actions.length === 0) return null;
 
@@ -119,7 +138,12 @@ export function ActionListSection(props: {
         {props.separatorAbove ? <View style={styles.separator} /> : null}
         <View style={[styles.section, props.separatorAbove ? styles.sectionAfterSeparator : null, props.style]}>
             {/* One section label for popover menus: the list owner's, in the title's own case. */}
-            {props.title ? <SelectionListSectionHeader title={props.title} /> : null}
+            {/* A section title stands on the menu's one text edge, with its heading and rows. */}
+            {props.title ? (
+                <SelectionListOptionPresentationContext.Provider value="menu">
+                    <SelectionListSectionHeader title={props.title} />
+                </SelectionListOptionPresentationContext.Provider>
+            ) : null}
 
             {actions.map((action) => {
                 const { renderItem, ...item } = action;

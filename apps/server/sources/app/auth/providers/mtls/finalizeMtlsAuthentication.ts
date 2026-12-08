@@ -142,6 +142,7 @@ export async function finalizeMtlsAuthenticationInTx(
             insertSemantics: { kind: "must_create", accountId },
             publicKey: null,
             encryptionMode: eligibility.encryptionMode,
+            ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
             identityConnection: {
                 connectInTx: async (identityTx) => await linkIdentityInTx(identityTx, {
                     accountId,
@@ -167,6 +168,7 @@ export async function finalizeMtlsAuthenticationInTx(
     }
 
     const invitation = params.team?.invitation;
+    let pendingSeat = false;
     if (invitation) {
         if (!team || team.admissionMode !== "invite_only") abort("not-eligible");
         if (existingAccount) {
@@ -177,10 +179,11 @@ export async function finalizeMtlsAuthenticationInTx(
                 accountId,
             });
             if (admitted.teamId !== team.id) abort("not-eligible");
+            pendingSeat = admitted.outcome === "seat_pending";
         }
     }
 
-    const token = await auth.createTokenInTx(tx, accountId, undefined, {
+    const token = await auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "mtls",
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],
@@ -203,7 +206,7 @@ export async function finalizeMtlsAuthenticationInTx(
     return {
         token,
         accountId,
-        ...(team ? { teamId: team.id } : {}),
+        ...(team && !pendingSeat ? { teamId: team.id } : {}),
         ...(teamInvitationContinuation ? { teamInvitationContinuation } : {}),
     };
 }

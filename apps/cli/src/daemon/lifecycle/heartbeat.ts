@@ -1,25 +1,23 @@
-import { readFileSync } from 'fs';
-
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { DaemonLocallyPersistedState } from '@/persistence';
-import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { gcExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import { findHappyProcessByPid } from '@/daemon/doctor';
-import { processGenerationProvesReuse, readProcessIdentityByPid } from '@/daemon/processIdentity';
-import { resolveComparableCliVersion } from '@/daemon/resolveComparableCliVersion';
+import { processGenerationProvesReuse, readProcessIdentitiesByPid, readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { createInstalledCliVersionReader } from '@/daemon/resolveComparableCliVersion';
 import { readDaemonRestartVerifyPollMs, readDaemonRestartVerifyTimeoutMs } from '@/daemon/startupWaitDefaults';
 import { configuration } from '@/configuration';
 import { recoverSessionHandoffPrepareTargetJobsAfterRestart } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 
 import type { TrackedSession } from '../types';
-import { cleanupPidSessionResources } from '../sessions/cleanupPidSessionResources';
+import { cleanupSessionResources, type SessionAttachCleanupByKey, type SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { classifyTrackedSessionProcessPresence } from '../sessions/isSessionRunnerActive';
 import { readProcessRunState } from '../processRunState';
 import { requestDaemonSelfRestart } from './requestDaemonSelfRestart';
 import type { ManagedActivityInventory } from './managedActivity';
+import { isCurrentTrackedSession, trackedSessionsForProcess, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type RequestDaemonSelfRestart = typeof requestDaemonSelfRestart;
 
@@ -27,6 +25,9 @@ export {
   DEFAULT_DAEMON_RESTART_VERIFY_POLL_MS,
   DEFAULT_DAEMON_RESTART_VERIFY_TIMEOUT_MS,
 } from '@/daemon/startupWaitDefaults';
+
+/** Allocator release cadence: at most one trim, and one idle confirmation while not idle, per interval. */
+const ALLOCATOR_MAINTENANCE_INTERVAL_MS = 10 * 60_000;
 
 function parsePositiveInt(rawValue: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(rawValue ?? '', 10);
@@ -38,59 +39,87 @@ function parseNonNegativeInt(rawValue: string | undefined, fallback: number): nu
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+export type RetireRunnerOwnedState = (reason?: 'expired_ephemeral_runs') => Promise<void>;
+
+function readRunTerminalTtlMs(): number {
+  return parseNonNegativeInt(process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS, 6 * 60 * 60 * 1000);
+}
+
+/** Run visibility retirement at daemon startup, runner exit and terminal expiry. */
+export async function collectEndedExecutionRunMarkers(
+  trackedSessionsByKey: TrackedSessionMap,
+  reason?: Parameters<RetireRunnerOwnedState>[0],
+): Promise<void> {
+  await gcExecutionRunMarkers({
+    nowMs: Date.now(),
+    terminalTtlMs: readRunTerminalTtlMs(),
+    expiredEphemeralRunsOnly: reason === 'expired_ephemeral_runs',
+    isPidAlive: isPidPresent,
+    isPidSafeHappyProcess: async (pid) => {
+      if (trackedSessionsForProcess(trackedSessionsByKey, pid).length > 0) return true;
+      return Boolean(await findHappyProcessByPid(pid));
+    },
+  });
+}
+
 export function startDaemonHeartbeatLoop(params: Readonly<{
-  pidToTrackedSession: Map<number, TrackedSession>;
-  spawnResourceCleanupByPid: Map<number, () => void | Promise<void>>;
-  sessionAttachCleanupByPid: Map<number, () => Promise<void>>;
+  trackedSessionsByKey: TrackedSessionMap;
+  spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
+  sessionAttachCleanupByKey: SessionAttachCleanupByKey;
   getApiMachineForSessions: () => ApiMachineClient | null;
   onChildExited?: (
     pid: number,
     exit: Readonly<{ reason: string; code: number | null; signal: string | null }>,
   ) => void | Promise<void>;
   onTrackedSessionHealthy?: (tracked: TrackedSession) => Promise<void>;
+  /** Terminal-started foreground owners are not daemon children; their crash is observed here. */
+  releaseExitedForegroundOwners?: () => Promise<void>;
+  /** Refresh demanded mount and power facts that lack portable change events. */
+  observePlatformFacts?: () => Promise<void>;
+  /**
+   * Retires state owned by runners that ended (managed-service projections, execution-run markers).
+   * The daemon runs it on every runner exit edge; the heartbeat runs it once at startup for runners
+   * that ended while no daemon was watching. The visibility pass handles
+   * terminal ephemeral Runs while a reused runner stays alive.
+   */
+  retireEndedRunnerOwnedState?: RetireRunnerOwnedState;
   allocatorMaintenance?: Readonly<{
-    activity: Pick<ManagedActivityInventory, 'readDecision'>;
+    activity: Pick<ManagedActivityInventory, 'readDecision' | 'getCurrentDecision'>;
     trim: () => Promise<boolean>;
   }>;
   pidSafetyDependencies?: Readonly<{
     readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
     readProcessRunStateFn?: typeof readProcessRunState;
   }>;
-  controlPort: number;
   fileState: DaemonLocallyPersistedState;
   currentCliVersion: string;
-  requestShutdown: (source: 'happier-app' | 'happier-cli' | 'os-signal' | 'exception', errorMessage?: string) => void;
   isShuttingDown?: () => boolean;
   requestSelfRestart?: RequestDaemonSelfRestart;
-  writeDaemonStateForCurrentOwner: (state: DaemonLocallyPersistedState) => boolean;
 }>): NodeJS.Timeout {
   const {
-    pidToTrackedSession,
-    spawnResourceCleanupByPid,
-    sessionAttachCleanupByPid,
+    trackedSessionsByKey,
+    spawnResourceCleanupByKey,
+    sessionAttachCleanupByKey,
     getApiMachineForSessions,
     onChildExited,
     pidSafetyDependencies,
-    controlPort,
     fileState,
     currentCliVersion,
-    requestShutdown,
     isShuttingDown,
     requestSelfRestart = requestDaemonSelfRestart,
-    writeDaemonStateForCurrentOwner,
   } = params;
 
   const onChildExitedForPrune =
     onChildExited ??
     createOnChildExited({
-      pidToTrackedSession,
-      spawnResourceCleanupByPid,
-      sessionAttachCleanupByPid,
+      trackedSessionsByKey,
+      spawnResourceCleanupByKey,
+      sessionAttachCleanupByKey,
       getApiMachineForSessions,
     });
 
   const observeHealthySession = async (tracked: TrackedSession): Promise<void> => {
-    if (pidToTrackedSession.get(tracked.pid) === tracked
+    if (isCurrentTrackedSession(trackedSessionsByKey, tracked)
       && isShuttingDown?.() !== true
       && typeof tracked.stopRequestedAtMs !== 'number'
       && tracked.reportMarkerCustody?.retiring !== true) {
@@ -98,20 +127,17 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
     }
   };
 
-  // Periodically:
-  // 1. Prune stale sessions
-  // 2. Check if daemon needs update
-  // 3. If outdated, restart with latest version
-  // 4. Write heartbeat
+  // Periodically: observe runners whose exit the daemon cannot see, and restart onto a newer installed
+  // CLI. Daemon state is published on real changes by its owners, never re-written per tick.
   const heartbeatIntervalMs = parsePositiveInt(process.env.HAPPIER_DAEMON_HEARTBEAT_INTERVAL, 30_000);
+  const readInstalledCliVersion = createInstalledCliVersionReader({ fallbackVersion: currentCliVersion });
   const restartVerifyTimeoutMs = readDaemonRestartVerifyTimeoutMs();
   const restartVerifyPollMs = readDaemonRestartVerifyPollMs();
-  const executionRunTerminalTtlMs = parseNonNegativeInt(
-    process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS,
-    6 * 60 * 60 * 1000,
-  );
+  const runTerminalTtlMs = readRunTerminalTtlMs();
+  let nextRunExpirySweepAtMs = Date.now() + runTerminalTtlMs;
   let heartbeatRunning = false;
   let lastAllocatorTrimAt: number | null = null;
+  let lastAllocatorIdleConfirmationAt: number | null = null;
   let sessionHandoffPrepareTargetRecoveryPromise: Promise<void> | null = null;
 
   const ensureSessionHandoffPrepareTargetRecovery = (): Promise<void> => {
@@ -146,6 +172,10 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   // and fails its entry points closed with the typed legacy-state code.
   // Do not put this maintenance back into the generic heartbeat.
   void ensureSessionHandoffPrepareTargetRecovery();
+  // Startup edge: runners that ended while no daemon was watching. Later exits retire their own state.
+  void params.retireEndedRunnerOwnedState?.().catch(error => {
+    logger.warn('[DAEMON RUN] Ended-runner state retirement at startup failed; the next runner exit retries it', { error });
+  });
 
   const intervalHandle = setInterval(async () => {
     // During shutdown we must not mutate local daemon state (especially daemon.state.json),
@@ -153,6 +183,13 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
     if (isShuttingDown?.() === true) {
       return;
     }
+    // Independent of the tick's other steps, so none of them (or an overlapping tick) delays it.
+    void params.releaseExitedForegroundOwners?.().catch(error => {
+      logger.warn("[DAEMON RUN] Cleanup of an exited foreground owner's admission failed", { error });
+    });
+    void params.observePlatformFacts?.().catch(error => {
+      logger.warn('[DAEMON RUN] Platform fact observation failed', { error });
+    });
     if (heartbeatRunning) {
       return;
     }
@@ -167,18 +204,33 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         return;
       }
 
+      // One process-table sample serves this tick's tracked runner observations.
+      // Node child handles remain authoritative and require no census.
+      const observedPids = [...trackedSessionsByKey.values()].flatMap(tracked => {
+        const child = tracked.childProcess;
+        if (!tracked.windowsTerminalLaunchCustody && tracked.startedBy === 'daemon'
+          && child?.pid === tracked.pid && child.exitCode === null && child.signalCode === null) return [];
+        return [tracked.pid, ...(child?.pid ? [child.pid] : []),
+          ...(tracked.runnerProcessIdentity ? [tracked.runnerProcessIdentity.pid] : [])];
+      });
+      const observations = await readProcessIdentitiesByPid(observedPids);
+      const readIdentity: typeof readProcessIdentityByPid = pidSafetyDependencies?.readProcessIdentityByPidFn
+        ?? (async pid => observations.get(pid) ?? null);
+      const readRunState: typeof readProcessRunState = pidSafetyDependencies?.readProcessRunStateFn
+        ?? (async pid => readProcessRunState(pid, { observedProcess: observations.get(pid) ?? null }));
       // Prune stale sessions
-      for (const [pid, tracked] of pidToTrackedSession.entries()) {
+      for (const tracked of trackedSessionsByKey.values()) {
+        const pid = tracked.pid;
         // The child handle remains authoritative until Node reports its exit.
         // A process-table observation can race that notification.
         if (tracked.windowsTerminalLaunchCustody) {
           const presence = await classifyTrackedSessionProcessPresence({
             tracked,
-            readProcessRunState: pidSafetyDependencies?.readProcessRunStateFn ?? readProcessRunState,
-            readProcessIdentityByPid: pidSafetyDependencies?.readProcessIdentityByPidFn ?? readProcessIdentityByPid,
+            readProcessRunState: readRunState,
+            readProcessIdentityByPid: readIdentity,
           });
           if (isShuttingDown?.() === true) return;
-          if (pidToTrackedSession.get(pid) !== tracked) continue;
+          if (!isCurrentTrackedSession(trackedSessionsByKey, tracked)) continue;
           if (presence === 'absent') {
             await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
           } else if (presence === 'present') {
@@ -198,11 +250,9 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           await observeHealthySession(tracked);
           continue;
         }
-        const runState = await (
-          pidSafetyDependencies?.readProcessRunStateFn ?? readProcessRunState
-        )(pid).catch(() => null);
+        const runState = await readRunState(pid).catch(() => null);
         if (isShuttingDown?.() === true) return;
-        if (pidToTrackedSession.get(pid) !== tracked) continue;
+        if (!isCurrentTrackedSession(trackedSessionsByKey, tracked)) continue;
         if (runState === 'dead' || runState === 'zombie') {
           logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (run state: ${runState})`);
           await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
@@ -221,10 +271,8 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           await observeHealthySession(tracked);
           continue;
         }
-        const processIdentity = await (
-          pidSafetyDependencies?.readProcessIdentityByPidFn ?? readProcessIdentityByPid
-        )(pid).catch(() => null);
-        const currentTracked = pidToTrackedSession.get(pid);
+        const processIdentity = await readIdentity(pid).catch(() => null);
+        const currentTracked = trackedSessionsByKey.get(tracked.trackingKey);
         if (
           currentTracked !== tracked
           || currentTracked.processStartTimeMs !== expectedProcessStartTimeMs
@@ -248,46 +296,29 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         });
       }
 
-      try {
-        await gcExecutionRunMarkers({
-          nowMs: Date.now(),
-          terminalTtlMs: executionRunTerminalTtlMs,
-          isPidAlive: isPidPresent,
-          isPidSafeHappyProcess: async (pid) => {
-            if (pidToTrackedSession.has(pid)) return true;
-            const proc = await findHappyProcessByPid(pid);
-            return Boolean(proc);
-          },
-        });
-      } catch (error) {
-        logger.debug('[DAEMON RUN] Failed to gc execution run markers', error);
-      }
-
-      // Cleanup any spawn resources for sessions no longer tracked (e.g. stopSession removed them).
-      const cleanupPidMapIfUntracked = async (map: Map<number, unknown>) => {
-        for (const [pid] of map.entries()) {
-          if (pidToTrackedSession.has(pid)) continue;
-          if (!isPidPresent(pid)) {
-            await cleanupPidSessionResources({
-              pid,
-              spawnResourceCleanupByPid,
-              sessionAttachCleanupByPid,
-            });
-          }
+      // Cleanup any spawn resources for Sessions no longer tracked.
+      const cleanupKeyMapIfUntracked = async (map: ReadonlyMap<SessionTrackingKey, unknown>) => {
+        for (const trackingKey of [...map.keys()]) {
+          if (trackedSessionsByKey.has(trackingKey)) continue;
+          await cleanupSessionResources({
+            trackingKey,
+            spawnResourceCleanupByKey,
+            sessionAttachCleanupByKey,
+          });
         }
       };
 
-      await cleanupPidMapIfUntracked(spawnResourceCleanupByPid);
-      await cleanupPidMapIfUntracked(sessionAttachCleanupByPid);
+      await cleanupKeyMapIfUntracked(spawnResourceCleanupByKey);
+      await cleanupKeyMapIfUntracked(sessionAttachCleanupByKey);
 
-      // Check if daemon needs update
-      // If version on disk is different from the one in package.json - we need to restart
-      // BIG if - does this get updated from underneath us on npm upgrade?
-      const projectVersion = resolveComparableCliVersion({
-        fallbackVersion: currentCliVersion,
-        projectRootPath: projectPath(),
-        readFileSyncImpl: readFileSync,
-      });
+      if (params.retireEndedRunnerOwnedState && Date.now() >= nextRunExpirySweepAtMs) {
+        nextRunExpirySweepAtMs = Date.now() + runTerminalTtlMs;
+        await params.retireEndedRunnerOwnedState('expired_ephemeral_runs').catch(error => {
+          logger.warn('[DAEMON RUN] Expired ephemeral Run retirement failed', { error });
+        });
+      }
+
+      const projectVersion = readInstalledCliVersion();
 
       if (isShuttingDown?.() === true) {
         return;
@@ -305,54 +336,21 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         });
       }
 
-      // Heartbeat
-      try {
-        if (isShuttingDown?.() === true) {
-          return;
-        }
-        // Republish the record this daemon started from, changing only what a heartbeat owns.
-        // Enumerating the carried-over fields silently erased every field added to the state
-        // since the enumeration was written — the running-runtime identity `happier doctor`
-        // reports survived exactly one heartbeat before this was a spread.
-        //
-        // The heartbeat is the only writer of this record after startup, so the readiness fact
-        // it stamps and `lastHeartbeatAt` always describe the same instant. While no machine
-        // client exists yet the fact is genuinely unavailable, so the field is omitted and
-        // readers report unknown rather than inventing a negative.
-        const machineControlClient = getApiMachineForSessions();
-        const updatedState: DaemonLocallyPersistedState = {
-          ...fileState,
-          pid: process.pid,
-          httpPort: controlPort,
-          lastHeartbeatAt: Date.now(),
-          ...(machineControlClient
-            ? { machineControlReady: machineControlClient.isMachineControlRegistrationReady() }
-            : {}),
-        };
-        const published = writeDaemonStateForCurrentOwner(updatedState);
-        if (!published) {
-          requestShutdown(
-            'exception',
-            'daemon_state_publication_ownership_lost',
-          );
-          return;
-        }
-        if (process.env.DEBUG) {
-          logger.debug(
-            `[DAEMON RUN] Health check completed at ${new Date(updatedState.lastHeartbeatAt ?? Date.now()).toISOString()}`,
-          );
-        }
-      } catch (error) {
-        logger.debug('[DAEMON RUN] Failed to write heartbeat', error);
-      }
-
       // The idle glibc probe retained ~455 MB of its 513 MB release at +10m;
       // only another ~27 MB regrew by +20m. Reuse heartbeat instead of adding
       // a timer or paying for a trim on every 30-second maintenance tick.
       const allocatorMaintenance = params.allocatorMaintenance;
+      // An idle confirmation reads every live owner (one RPC per running Session). The inventory's
+      // pushed projection already follows every owner edge, so while it is not idle nothing can
+      // have become idle: confirm only when it says idle, or once per maintenance interval for an
+      // owner that stays unknown without a later edge.
       if (allocatorMaintenance && isShuttingDown?.() !== true
-        && (lastAllocatorTrimAt === null || Date.now() - lastAllocatorTrimAt >= 10 * 60_000)) {
+        && (lastAllocatorTrimAt === null || Date.now() - lastAllocatorTrimAt >= ALLOCATOR_MAINTENANCE_INTERVAL_MS)
+        && (allocatorMaintenance.activity.getCurrentDecision().kind === 'idle'
+          || lastAllocatorIdleConfirmationAt === null
+          || Date.now() - lastAllocatorIdleConfirmationAt >= ALLOCATOR_MAINTENANCE_INTERVAL_MS)) {
         try {
+          lastAllocatorIdleConfirmationAt = Date.now();
           if ((await allocatorMaintenance.activity.readDecision()).kind === 'idle'
             && isShuttingDown?.() !== true) {
             lastAllocatorTrimAt = Date.now();

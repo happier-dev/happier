@@ -153,12 +153,42 @@ test.describe('ui e2e: Updates surface screens (R13 e)', () => {
       await waitForInitialAppUi({ page, timeoutMs: 180_000 });
       for (const width of [1280, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-        for (const state of ['available', 'downloading', 'ready', 'failed'] as const) {
+        for (const state of ['available', 'downloading', 'ready', 'failed', 'checking'] as const) {
           const size = width === 390 ? 'phone' : 'desktop';
           for (const section of ['pills', 'popover', 'screen'] as const) {
             if (section === 'pills' && state !== 'available') continue;
             await navigateSpa(page, `/dev/updates-demo?state=${state}&only=${section}`);
             await expect(page.getByTestId(`updates-demo.${section}`)).toBeVisible({ timeout: 120_000 });
+            if (section === 'popover') {
+              const cachedCli = page.getByTestId('updates.machine.machine:windows');
+              await expect(cachedCli).toContainText('Cached');
+              await expect(cachedCli).not.toContainText('Up to date');
+              await expect(page.getByTestId('updates.machine.machine:windows.action')).toHaveCount(0);
+              if (state === 'ready') {
+                const remoteCli = page.getByTestId('updates.machine.machine:studio');
+                await expect(remoteCli).toContainText('0.2.14 is installed');
+                await expect(page.getByTestId('updates.machine.machine:studio.action')).toHaveCount(0);
+              }
+            } else if (section === 'screen') {
+              const cachedCli = page.getByTestId('updates.row.windows:happier-cli');
+              await expect(cachedCli).toContainText('hdev self update');
+              await expect(cachedCli).not.toContainText('Up to date');
+              await expect(page.getByTestId('updates.row.windows:happier-cli.action')).toHaveCount(0);
+              if (state === 'ready') {
+                const remoteCli = page.getByTestId('updates.row.studio:happier-cli');
+                await expect(remoteCli).toContainText('0.2.14 is installed');
+                await expect(remoteCli.getByTestId('updates.row.studio:happier-cli.action')).toHaveCount(0);
+              }
+            }
+            if (section === 'screen' && state === 'checking') {
+              await expect(page.getByTestId('updates.checkNow.spinner')).toBeVisible();
+              await expect(page.getByTestId('updates.checkNow')).toBeDisabled();
+            }
+            if (section !== 'pills') {
+              const updateAllSpinner = page.getByTestId('updates.updateAll.spinner');
+              if (state === 'ready') await expect(updateAllSpinner).toHaveCount(0);
+              else await expect(updateAllSpinner).toBeVisible();
+            }
             await page.waitForTimeout(300);
             const name = section === 'pills' ? `demo-${theme}-${size}-pills` : `demo-${theme}-${size}-${section}-${state}`;
             await page.getByTestId(`updates-demo.${section}`).screenshot({ path: join(screensDir, `${name}.png`) });

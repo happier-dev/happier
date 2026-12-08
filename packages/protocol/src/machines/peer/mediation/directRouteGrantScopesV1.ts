@@ -1,8 +1,12 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import { VoiceMediaApplicationKindV1Schema } from './voiceMediaV1.js';
 import { LocalServicePreviewDirectBindingV1Schema } from '../../../local/services/preview/v1.js';
+import { MachineDeploymentServiceIdentityV1Schema } from '../../../local/services/serviceIdentityV1.js';
+import { LocalServiceLoopbackHostV1Schema } from '../../../local/services/hosts.js';
+import { computeSha256HexDigest } from '../../../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
 
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
@@ -24,12 +28,44 @@ export const BoundedTransferScopedGrantScopeV1Schema = lazyZodSchema(() => z.str
   maxIdleMs: PositiveIntSchema,
 }));
 
+/** Exact export selected by the managed-service owner, verified by B at open. */
+export const TcpTunnelServiceExportBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  exportKey: z.string().check(z.minLength(1)),
+  service: MachineDeploymentServiceIdentityV1Schema,
+  installationId: z.string().check(z.minLength(1)),
+  deploymentId: z.string().check(z.minLength(1)),
+  generation: z.string().check(z.minLength(1)),
+  destination: z.strictObject({
+    host: LocalServiceLoopbackHostV1Schema,
+    port: z.number().check(z.int(), z.minimum(1), z.maximum(65_535)),
+  }),
+}));
+export type TcpTunnelServiceExportBindingV1 = z.infer<typeof TcpTunnelServiceExportBindingV1Schema>;
+
+/** A's 256-bit random nonce travels only inside the encrypted Iroh open. */
+export const TcpTunnelServiceExportOpeningV1Schema = lazyZodSchema(() => z.strictObject({
+  binding: TcpTunnelServiceExportBindingV1Schema,
+  nonce: z.string().check(z.regex(/^[0-9a-f]{64}$/u)),
+}));
+
+/** Commit to the exact occurrence without revealing guessable service names to Home. */
+export function createTcpTunnelServiceExportCommitmentV1(binding: TcpTunnelServiceExportBindingV1, nonce: string): string {
+  return `sha256:${computeSha256HexDigest(nonce + createCanonicalJsonSigningInput(binding))}`;
+}
+
 export const TcpTunnelGrantScopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('tcp_tunnel'),
   tunnelId: z.string().check(z.minLength(1)),
   allowedPorts: z.array(z.number().check(z.int(), z.minimum(1), z.maximum(65_535))).check(z.minLength(1)),
   preview: z.optional(LocalServicePreviewDirectBindingV1Schema),
-}));
+  serviceExport: z.optional(z.strictObject({
+    commitment: z.string().check(z.regex(/^sha256:[0-9a-f]{64}$/u)),
+  })),
+}).check(z.superRefine((scope, ctx) => {
+  if (scope.serviceExport && (scope.preview || scope.allowedPorts.length !== 1)) {
+    ctx.addIssue({ code: 'custom', path: ['serviceExport'], message: 'A service export grants only its exact destination and cannot carry preview authority.' });
+  }
+})));
 
 export const VoiceMediaGrantScopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('voice_media'),
@@ -57,7 +93,6 @@ export const MachineRpcGrantScopeV1Schema = lazyZodSchema(() => z.strictObject({
   rpcScopeId: z.string().check(z.minLength(1)),
   allowedMethods: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   sessionId: z.optional(z.string().check(z.minLength(1))),
-  maxCalls: PositiveIntSchema,
   maxIdleMs: PositiveIntSchema,
   highRiskSingleUseMethods: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));

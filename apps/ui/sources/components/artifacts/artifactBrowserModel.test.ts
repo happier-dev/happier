@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
 import { readInboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import {
     classifyArtifactBrowserKind,
+    classifyArtifactViewKind,
     countArtifactBrowserKinds,
     countArtifactBrowserSavedSince,
     projectArtifactBrowserRows,
@@ -24,6 +29,37 @@ function artifact(id: string, header: Record<string, unknown> | null, extra: Par
 }
 
 describe('artifactBrowserModel', () => {
+    it('sorts measured stored bytes largest first and keeps older unknown sizes last', () => {
+        const rows = [
+            { ...artifact('unknown', { title: 'First' }) },
+            { ...artifact('empty', { title: 'Empty' }), storedSizeBytes: 0 },
+            { ...artifact('large', { title: 'Large' }), storedSizeBytes: 512 },
+            { ...artifact('small', { title: 'Small' }), storedSizeBytes: 16 },
+        ];
+        expect(projectArtifactBrowserRows(rows, { query: '', kind: 'all', sort: 'size_desc' }).map(row => row.key))
+            .toEqual(['large', 'small', 'empty', 'unknown']);
+    });
+    it('names a Review as a Review, not a document (the Share sheet and the header say its kind)', () => {
+        const review = artifact('review-1', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Code review' });
+        expect(classifyArtifactViewKind(review)).toBe('review');
+    });
+    it('opens a shared approval profile in its settings owner and keeps it out of generic documents', () => {
+        const row = artifact('profile/id', { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: 'Deploy', title: 'Deploy' }, { access: 'view' });
+        expect(resolveArtifactOpenRoute(row)).toBe('/settings/actions/profiles/profile%2Fid');
+        expect(classifyArtifactBrowserKind(row)).toBeNull();
+        expect(readArtifactPreview(row)).toEqual({ kind: 'none' });
+    });
+    it('opens a shared released Bot template at its transport-qualified recipient page', () => {
+        const row = artifact('template/id', { v: 1, kind: 'bot_template.v1', state: 'released', title: 'Garden', description: '', version: '1.0.0', changelog: '' },
+            { access: 'view', sourceServerId: 'recipient-home' });
+        const route = new URL(resolveArtifactOpenRoute(row), 'https://app.test');
+        expect(route.pathname).toBe('/bot-template');
+        expect(readBotTemplateRecipientRoute(Object.fromEntries(route.searchParams))).toEqual({
+            source: { kind: 'artifact', serverId: 'recipient-home', artifactId: row.id }, serverId: 'recipient-home' });
+        expect(classifyArtifactBrowserKind(row)).toBeNull();
+        expect(resolveArtifactOpenRoute(artifact('draft', { v: 1, kind: 'bot_template.v1', state: 'draft', title: 'Garden', description: '' },
+            { sourceServerId: 'recipient-home' }))).toBe('/artifacts/draft');
+    });
     it('excludes proven private opaque hints while retaining unresolved and readable unknown documents', () => {
         const locked = (id: string, kindHint?: string): DecryptedArtifact => ({ id, title: null, header: null, rawHeader: null,
             isDecrypted: false, storageMode: 'plain', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -90,6 +126,25 @@ describe('artifactBrowserModel', () => {
         const collapsed = projectArtifactBrowserTree(artifacts, { query: '', kind: 'all', sort: 'title_asc' },
             { folders, collapsedFolderIds: new Set(['root']) });
         expect(collapsed.map(node => node.key)).toEqual(['folder:empty', 'folder:root', 'artifact:orphan']);
+    });
+
+    it('classifies each artifact once when building a filtered tree', () => {
+        let headerReads = 0;
+        const artifacts = Array.from({ length: 100 }, (_, index) => {
+            const value = artifact(`artifact-${index}`, { kind: 'prompt_doc.v2', title: `Prompt ${index}` });
+            const header = value.header;
+            Object.defineProperty(value, 'header', { configurable: true, enumerable: true, get: () => {
+                headerReads += 1;
+                return header;
+            } });
+            return value;
+        });
+        projectArtifactBrowserTree(artifacts, { query: '', kind: 'prompt', sort: 'title_asc' }, {
+            folders: { v: 1, folders: [{ id: 'empty', name: 'Empty', parentId: null }] },
+        });
+        // One measured projection reads two headers per prompt (kind and organization).
+        // A second inventory projection doubles this work to four per prompt.
+        expect(headerReads).toBeLessThanOrEqual(artifacts.length * 2);
     });
 
     it('keeps malformed retained folder topology visible without inventing a persistence repair', () => {
@@ -206,6 +261,23 @@ describe('artifactBrowserModel', () => {
         expect(readArtifactPreview(artifact('pdf', { title: 'Report.pdf', excerpt: 'stale text' }, { body: reference })))
             .toEqual({ kind: 'file', name: 'Report.pdf', mime: 'application/pdf', sizeBytes: 42 });
     });
+    it('classifies binary references with the existing file viewer kinds', () => {
+        const pdf = artifact('pdf-kind', { title: 'Report.pdf', mime: 'application/pdf' }, { body: {
+            blobId: '00000000-0000-4000-8000-000000000001', mime: 'application/pdf', sizeBytes: 42, sha256: 'a'.repeat(64),
+        } });
+        const image = artifact('image-kind', { title: 'Hero.png', mime: 'image/png' }, { body: {
+            blobId: '00000000-0000-4000-8000-000000000002', mime: 'image/png', sizeBytes: 42, sha256: 'b'.repeat(64),
+        } });
+        const file = artifact('file-kind', { title: 'Archive.zip', mime: 'application/zip' }, { body: {
+            blobId: '00000000-0000-4000-8000-000000000003', mime: 'application/zip', sizeBytes: 42, sha256: 'c'.repeat(64),
+        } });
+        expect([pdf, image, file].map(classifyArtifactBrowserKind)).toEqual(['pdf', 'image', 'file']);
+        expect([...countArtifactBrowserKinds([pdf, image, file])]).toEqual([['pdf', 1], ['image', 1], ['file', 1]]);
+        expect(classifyArtifactBrowserKind({ ...pdf, body: undefined })).toBe('pdf');
+        expect(classifyArtifactBrowserKind(artifact('json', { mime: 'application/json', excerpt: '{\"hello\":true}' }))).toBe('document');
+        expect(projectArtifactBrowserRows([pdf, image, file], { query: '', kind: 'pdf', sort: 'title_asc' }).map(row => row.key))
+            .toEqual(['pdf-kind']);
+    });
     it('lists ordinary kinds, opens each in its own owner, and leaves approvals and drafts out', () => {
         const note = artifact('n1', { title: 'Root cause' });
         const prompt = artifact('p1', { kind: 'prompt_doc.v2', title: 'Code review' });
@@ -244,6 +316,42 @@ describe('artifactBrowserModel', () => {
         expect([...countArtifactBrowserKinds(rows)]).toEqual([['document', 2], ['board', 1]]);
     });
 
+    it('lists by default only what lives in Artifacts; every other kind stays one filter or search away (owner 11-16)', () => {
+        const rows = [
+            artifact('doc', { title: 'Plan' }),
+            artifact('pdf', { title: 'Spec.pdf', mime: 'application/pdf' }),
+            artifact('received', { title: 'Their notes' }, { access: 'view' }),
+            artifact('workflow', { kind: 'workflow-definition.v1', title: 'Morning triage' }),
+            artifact('shared-workflow', { kind: 'workflow-definition.v1', title: 'Shared triage' }, { access: 'view' }),
+            artifact('prompt', { kind: 'prompt_doc.v2', title: 'Code review' }),
+            artifact('shared-prompt', { kind: 'prompt_doc.v2', title: 'Shared review' }, { access: 'view' }),
+            artifact('board', { kind: 'work-board.v1', title: 'Q4 launch' }),
+            artifact('role', { kind: 'role.v1', title: 'Reviewer' }),
+            artifact('profile', { kind: 'launch-profile.v1', title: 'Fast', profileId: 'profile-7' }),
+            // A launch profile without its profile opens in the Artifacts view, so Artifacts is where it lives.
+            artifact('orphan-profile', { kind: 'launch-profile.v1', title: 'Orphan' }),
+            // Nothing lists memories (each opens as its own page), so Artifacts stays where they are found.
+            artifact('memory', { kind: 'memory_doc.v1', title: 'Bot memory' }),
+            artifact('shared-memory', { kind: 'memory_doc.v1', title: 'Team memory' }, { access: 'view' }),
+            artifact('locked', null, { isDecrypted: false } as Partial<DecryptedArtifact>),
+        ];
+        const keys = (filter: Partial<Parameters<typeof projectArtifactBrowserRows>[1]>) => projectArtifactBrowserRows(rows,
+            { query: '', kind: 'home', sort: 'title_asc', ...filter }).map(row => row.key).sort();
+        expect(keys({})).toEqual(['doc', 'locked', 'memory', 'orphan-profile', 'pdf', 'received', 'shared-memory']);
+        // The kind filter still reaches each one, and All shows the whole library.
+        expect(keys({ kind: 'workflow' })).toEqual(['shared-workflow', 'workflow']);
+        expect(keys({ kind: 'prompt' })).toEqual(['prompt', 'shared-prompt']);
+        expect(keys({ kind: 'all' })).toHaveLength(rows.length);
+        // Search finds everything, whatever lives elsewhere.
+        expect(keys({ query: 'triage' })).toEqual(['shared-workflow', 'workflow']);
+        expect(keys({ query: 'review' })).toEqual(['prompt', 'role', 'shared-prompt']);
+        // A folder holding only kinds that live elsewhere is left out of the default tree; an empty one stays a place to file into.
+        const folders = { v: 1 as const, folders: [{ id: 'f-flows', name: 'Flows', parentId: null }, { id: 'f-empty', name: 'Empty', parentId: null }],
+            artifactHeadersById: { workflow: { folderId: 'f-flows' } } };
+        const tree = projectArtifactBrowserTree(rows, { query: '', kind: 'home', sort: 'title_asc' }, { folders });
+        expect(tree.filter(node => node.kind === 'branch').map(node => node.key)).toEqual(['folder:f-empty']);
+    });
+
     it('counts only listed artifacts as saved since a moment, so today never exceeds the total', () => {
         const rows = [
             artifact('old', { title: 'Old notes' }, { createdAt: 5 }),
@@ -278,7 +386,7 @@ describe('artifactBrowserModel', () => {
             savedBy: { kind: 'person', accountId: 'owner' }, source: { sessionId: 's', machineId: 'm', path: 'src/relayHandshake.ts', sha: 'a'.repeat(64) },
         } });
         expect(readArtifactPreview(code)).toEqual({ kind: 'code', text: 'export const x = 1;', language: 'TypeScript' });
-        expect(readArtifactPreview(artifact('b', { title: 'Notes' }, { body: '# Notes' }))).toEqual({ kind: 'markdown', text: '# Notes' });
+        expect(readArtifactPreview(artifact('b', { title: 'Notes' }, { body: '# Notes\nFirst lines' }))).toEqual({ kind: 'markdown', text: 'First lines' });
         expect(readArtifactPreview(artifact('c', { title: 'Notes', excerpt: 'First lines' }))).toEqual({ kind: 'markdown', text: 'First lines' });
         expect(readArtifactPreview(artifact('d', { title: 'hero.png', mime: 'image/png' }))).toEqual({ kind: 'image', name: 'hero.png' });
         expect(readArtifactPreview(artifact('e', { title: 'Empty' }))).toEqual({ kind: 'none' });
@@ -288,6 +396,61 @@ describe('artifactBrowserModel', () => {
             .toEqual({ kind: 'markdown', text: 'a'.repeat(599) });
         expect(readArtifactPreview(artifact('g', { title: 'Unicode', excerpt: atBoundary })))
             .toEqual({ kind: 'markdown', text: 'a'.repeat(599) });
+    });
+
+    it('never repeats the card title as the preview heading: a document opening on its own title previews what follows (owner 11-11 Artifacts 03)', () => {
+        expect(readArtifactPreview(artifact('guide', { title: 'Happier guide' }, { body: '\n#  happier Guide \nYou are Happier.\n## Work with the person' })))
+            .toEqual({ kind: 'markdown', text: 'You are Happier.\n## Work with the person' });
+        const prompt = deriveArtifactExcerptV1(JSON.stringify({ v: 1, markdown: '# Happier guide\nYou are Happier.', createdAtMs: 1, updatedAtMs: 2 }));
+        expect(readArtifactPreview(artifact('prompt', { kind: 'prompt_doc.v2', title: 'Happier guide', excerpt: prompt })))
+            .toEqual({ kind: 'markdown', text: 'You are Happier.' });
+        // Another heading, or the title said in prose, is the document's own content and stays.
+        expect(readArtifactPreview(artifact('other', { title: 'Notes' }, { body: '# Release notes\nNotes for 0.3' })))
+            .toEqual({ kind: 'markdown', text: '# Release notes\nNotes for 0.3' });
+        expect(readArtifactPreview(artifact('only-title', { title: 'Notes' }, { body: '# Notes' }))).toEqual({ kind: 'none' });
+    });
+
+    it('never prints a stored record as prose: an unknown kind previews nothing, a document of JSON previews as code', () => {
+        for (const text of ['{"sourceIntent":{"kind":"stored","contentRevision":1', '{ "name": "env" }', '[{"a":1}]', '["a"]']) {
+            expect(readArtifactPreview(artifact('future', { kind: 'future.document.v9', excerpt: text }))).toEqual({ kind: 'none' });
+            expect(readArtifactPreview(artifact('excerpt', { title: 'Environment', excerpt: text }))).toEqual({ kind: 'code', text, language: 'JSON' });
+            expect(readArtifactPreview(artifact('body', { title: 'Environment' }, { body: text }))).toEqual({ kind: 'code', text, language: 'JSON' });
+        }
+        // Nothing to read in an empty record, and a future kind's prose is still prose.
+        for (const text of ['{}', '[]', ' { } ']) expect(readArtifactPreview(artifact('empty', { title: 'Environment' }, { body: text }))).toEqual({ kind: 'none' });
+        expect(readArtifactPreview(artifact('future-prose', { kind: 'future.document.v9', excerpt: 'First lines' }))).toEqual({ kind: 'markdown', text: 'First lines' });
+        expect(readArtifactPreview(artifact('file', { title: 'package.json' }, { body: '{"name":"app"}' })))
+            .toEqual({ kind: 'code', text: '{"name":"app"}', language: 'JSON' });
+        for (const text of ['{placeholder} goes in the header', '[Link](https://example.test) to the plan'])
+            expect(readArtifactPreview(artifact('prose', { title: 'Notes' }, { body: text }))).toEqual({ kind: 'markdown', text });
+    });
+
+    it('recovers authored text from an excerpt the header clip cut inside its stored envelope', () => {
+        const markdown = `# Review\nCheck "the" contract.\n${'word '.repeat(300)}`;
+        const prompt = deriveArtifactExcerptV1(JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 }));
+        const preview = readArtifactPreview(artifact('prompt', { kind: 'prompt_doc.v2', excerpt: prompt }));
+        expect(preview.kind).toBe('markdown');
+        expect(preview.kind === 'markdown' && preview.text.startsWith('# Review\nCheck "the" contract.\nword')).toBe(true);
+        const instructions = `Find regressions.\n${'word '.repeat(300)}`;
+        const role = deriveArtifactExcerptV1(JSON.stringify({ name: 'Reviewer', instructions, runsAs: { kind: 'session' } }));
+        const rolePreview = readArtifactPreview(artifact('role', { kind: 'role.v1', excerpt: role }));
+        expect(rolePreview.kind === 'markdown' && rolePreview.text.startsWith('Find regressions.\nword')).toBe(true);
+        // A clip can land inside an escape: the partial escape is dropped, never printed or thrown on.
+        for (const tail of ['\\', '\\u00', '\\n'.slice(0, 1)])
+            expect(readArtifactPreview(artifact('escape', { kind: 'prompt_doc.v2', excerpt: `{"v":1,"markdown":"Plan${tail}` })))
+                .toEqual({ kind: 'markdown', text: 'Plan' });
+        const facts = deriveArtifactExcerptV1(JSON.stringify({ v: 1, index: [{ id: 'a', text: 'Prefers pnpm' }, { id: 'b', text: `Uses ${'x'.repeat(700)}` }] }));
+        const memory = readArtifactPreview(artifact('memory', { kind: 'memory_doc.v1', excerpt: facts }));
+        expect(memory.kind === 'markdown' && memory.text.startsWith('- Prefers pnpm\n- Uses x')).toBe(true);
+    });
+
+    it('previews a Widget or launch profile by what it says it is for, and by its mark when it says nothing', () => {
+        const widget = JSON.stringify({ v: 1, id: 'focus', name: 'Daily focus', description: 'What to do first today.', body: { kind: 'html' } });
+        expect(readArtifactPreview(artifact('w', { kind: 'widget-definition.v1', excerpt: widget }))).toEqual({ kind: 'markdown', text: 'What to do first today.' });
+        expect(readArtifactPreview(artifact('w2', { kind: 'widget-definition.v1' }, { body: widget }))).toEqual({ kind: 'markdown', text: 'What to do first today.' });
+        const profile = JSON.stringify({ kind: 'launch-profile.v1', profile: { id: 'fast', name: 'Fast', description: 'Quick edits on the cheap model.' }, secretBindings: {} });
+        expect(readArtifactPreview(artifact('p', { kind: 'launch-profile.v1', excerpt: profile }))).toEqual({ kind: 'markdown', text: 'Quick edits on the cheap model.' });
+        expect(readArtifactPreview(artifact('p2', { kind: 'launch-profile.v1', excerpt: '{"kind":"launch-profile.v1","profile":{"id":"fast"' }))).toEqual({ kind: 'none' });
     });
 
     it('previews authored Prompt and Role text rather than their stored JSON envelopes', () => {
@@ -300,7 +463,7 @@ describe('artifactBrowserModel', () => {
             expect(readArtifactPreview(artifact(kind, header, { body }))).toEqual({ kind: 'markdown', text });
             expect(readArtifactPreview(artifact(kind, { kind, excerpt: body }))).toEqual({ kind: 'markdown', text });
             expect(readArtifactPreview(artifact(kind, header, { body: '{}' }))).toEqual({ kind: 'none' });
-            expect(readArtifactPreview(artifact(kind, { kind, excerpt: body.slice(0, 20) }))).toEqual({ kind: 'none' });
+            expect(readArtifactPreview(artifact(kind, { kind, excerpt: body.slice(0, 5) }))).toEqual({ kind: 'none' });
             expect(readArtifactPreview(artifact(kind, { kind, excerpt: body }, { body: null }))).toEqual({ kind: 'none' });
             expect(readArtifactPreview(artifact(kind, header, { body: JSON.stringify({ ...JSON.parse(body), future: true }) })))
                 .toEqual({ kind: 'markdown', text });
@@ -308,8 +471,9 @@ describe('artifactBrowserModel', () => {
         expect(readArtifactPreview(artifact('empty', { kind: 'prompt_doc.v2' }, {
             body: JSON.stringify({ v: 1, markdown: '', createdAtMs: 1, updatedAtMs: 2 }),
         }))).toEqual({ kind: 'none' });
+        // An ordinary document holding the same bytes stays that document: it is never reinterpreted as a Prompt.
         expect(readArtifactPreview(artifact('document', { title: 'Stored example' }, { body: prompt })))
-            .toEqual({ kind: 'markdown', text: prompt });
+            .toEqual({ kind: 'code', text: prompt, language: 'JSON' });
     });
 
     it('previews what a memory remembers and a skill says, never their stored envelopes', () => {
@@ -325,8 +489,9 @@ describe('artifactBrowserModel', () => {
             { path: 'scripts/check.sh', contentBase64: btoa('echo ok'), contentKind: 'utf8' },
             { path: 'SKILL.md', contentBase64: btoa(skill), contentKind: 'utf8' },
         ] });
+        // The card's title already names the skill: its preview starts after a heading that repeats it.
         expect(readArtifactPreview(artifact('skill', { kind: 'prompt_bundle.v2', title: 'API style guide', bundleSchemaId: 'skills' }, { body: bundle })))
-            .toEqual({ kind: 'markdown', text: skill });
+            .toEqual({ kind: 'markdown', text: 'Prefer plain nouns.' });
         expect(readArtifactPreview(artifact('skill', { kind: 'prompt_bundle.v2', title: 'API style guide', excerpt: bundle.slice(0, 40) })))
             .toEqual({ kind: 'none' });
     });

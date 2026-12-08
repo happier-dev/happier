@@ -25,15 +25,8 @@ import {
     readIdentityConnectionAdministrationSnapshotInTx,
     type IdentityConnectionAdministrationSnapshot,
 } from "@/app/auth/providers/identityProviderCatalog";
-import {
-    checkAccountRetainsLoginRouteForDecisions,
-    readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
-    resolveEffectiveAccountLoginMethodsForDecisions,
-} from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
-import { findIdentityProviderBlockers } from "@/app/auth/providers/accountIdentityLifecycle";
 import {
     readIdentityProviderInstanceInTx,
     setIdentityProviderInstanceEnabledInTx,
@@ -51,7 +44,8 @@ import {
     readHomeGovernancePolicyInTx,
     resolveIdentityConnectionProviderKindPolicy,
 } from "@/app/home/governance/governancePolicy";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import {
     createTeamIdentityConnectionInTx,
     deleteTeamIdentityConnectionInTx,
@@ -81,6 +75,7 @@ import {
     type ScopedIdentityConnectionV1 as IdentityConnectionV1,
 } from "./teamIdentityConnectionProjection";
 import { resolveTeamIdentityConnectionReturnUrl } from "./teamIdentityConnectionUrls";
+import { readHomeIdentityMethodWithdrawalBlockerInTx, readIdentityProviderLoginImpactInTx } from "./homeIdentityMethodWithdrawal";
 
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./teamAdmissionModeApplicability";
 import type { WorkosAdministrationDependencies } from "./teamWorkosAdministration";
@@ -104,7 +99,7 @@ export async function preflightTeamIdentityConnectionRemovalForActor(
         env: NodeJS.ProcessEnv;
     }>,
 ): Promise<Result<IdentityConnectionRemovalPreflightV1>> {
-    return await inTx(async (tx) => await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, input));
 }
 
 async function resolveTeamIdentityConnectionRemovalPreflightInTx(
@@ -130,13 +125,12 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
         return { ok: false, error: "identity_connection_conflict" };
     }
 
-    const [team, identityRows, directorySources, externalGroupBindings, managedMemberships, effectiveHome] = await Promise.all([
+    const [team, loginImpact, directorySources, externalGroupBindings, managedMemberships] = await Promise.all([
         input.teamId === null ? Promise.resolve(null) : tx.team.findUnique({ where: { id: input.teamId }, select: { authenticationPolicy: true } }),
-        findIdentityProviderBlockers(tx, resolved.connection.providerInstanceId),
+        readIdentityProviderLoginImpactInTx(tx, { env: input.env, providerInstanceId: resolved.connection.providerInstanceId }),
         tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.connectionId } }),
         tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.connectionId } }),
         tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-        resolveEffectiveHomeAuthMethodsInTx(tx, { env: input.env }),
     ]);
     if (input.teamId !== null && !team) return { ok: false, error: "team_not_found" };
 
@@ -167,45 +161,8 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
         if (!blockers.includes("team_authentication_policy_in_use")) blockers.push("team_authentication_policy_in_use");
     }
 
-    const accountIds = [...new Set(identityRows.map((row) => row.accountId))];
-    let accountsRequiringAlternateLogin = 0;
-    if (accountIds.length > 0 && effectiveHome.status !== "ready") {
-        blockers.push("home_authentication_policy_unavailable");
-    } else if (effectiveHome.status === "ready") {
-        const [currentFactsByAccountId, remainingFactsByAccountId] = await Promise.all([
-            readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
-                accountIds,
-                env: input.env,
-                excludedProviderId: null,
-                identityEligibility: "current",
-            }),
-            readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
-                accountIds,
-                env: input.env,
-                excludedProviderId: resolved.connection.providerInstanceId,
-                identityEligibility: "current",
-            }),
-        ]);
-        for (const accountId of accountIds) {
-            const currentFacts = currentFactsByAccountId.get(accountId);
-            const remainingFacts = remainingFactsByAccountId.get(accountId);
-            if (!currentFacts || !remainingFacts) continue;
-            const currentlyViable = resolveEffectiveAccountLoginMethodsForDecisions(
-                effectiveHome.decisions,
-                currentFacts,
-            ).viable;
-            if (
-                currentlyViable
-                && !checkAccountRetainsLoginRouteForDecisions(
-                    effectiveHome.decisions,
-                    remainingFacts,
-                ).ok
-            ) accountsRequiringAlternateLogin += 1;
-        }
-        if (accountsRequiringAlternateLogin > 0) {
-            blockers.push("account_would_lose_login");
-        }
-    }
+    if (loginImpact.homeAuthenticationUnavailable) blockers.push("home_authentication_policy_unavailable");
+    if (loginImpact.accountsRequiringAlternateLogin > 0) blockers.push("account_would_lose_login");
     if (resolved.connection.providerKind !== "workos_sso") {
         if (directorySources > 0) blockers.push("directory_source_in_use");
         if (externalGroupBindings > 0) blockers.push("external_group_binding_in_use");
@@ -220,8 +177,8 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
                 v: 1 as const,
                 canRemove: blockers.length === 0,
                 impact: {
-                    linkedAccounts: accountIds.length,
-                    accountsRequiringAlternateLogin,
+                    linkedAccounts: loginImpact.linkedAccounts,
+                    accountsRequiringAlternateLogin: loginImpact.accountsRequiringAlternateLogin,
                     directorySources,
                     externalGroupBindings,
                     managedMemberships,
@@ -321,7 +278,7 @@ export function listTeamIdentityConnectionsForActor<TeamId extends string | null
 export async function listTeamIdentityConnectionsForActor(
     input: Partial<TeamOperationAuthenticationContext> & Readonly<{ teamId: string | null; actorAccountId: string; env: NodeJS.ProcessEnv }>,
 ): Promise<Result<TeamIdentityConnectionListProjectionV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authority = await authorizeTeamIdentityAdministrationInTx(tx, input, "view");
         if (!authority.ok) return authority;
         if (input.teamId === null) {
@@ -622,6 +579,19 @@ export async function setTeamIdentityConnectionEnabledForActor(
     return await inTx(async (tx) => {
         const authority = await authorizeTeamIdentityAdministrationInTx(tx, input);
         if (!authority.ok) return authority;
+        if (input.teamId === null) {
+            // A Home connection is a Home identity method; taking it out of
+            // service shares the provider's withdrawal decision.
+            const resolved = await readTeamIdentityConnectionInTx(tx, { id: input.connectionId, teamId: null });
+            if (resolved.status === "ready" && resolved.connection.enabled) {
+                const blocker = await readHomeIdentityMethodWithdrawalBlockerInTx(tx, {
+                    env: input.env,
+                    providerInstanceId: resolved.connection.providerInstanceId,
+                });
+                if (blocker === "team_authentication_policy_in_use") return { ok: false, error: "identity_connection_policy_in_use" };
+                if (blocker !== null) return { ok: false, error: "identity_provider_in_use" };
+            }
+        }
         const result = await setTeamIdentityConnectionEnabledInTx(tx, {
             id: input.connectionId,
             teamId: input.teamId,
@@ -745,35 +715,37 @@ export async function removeTeamIdentityConnectionForActor(
     if (!prepared.ok) return prepared;
     if (prepared.kind === "complete") return { ok: true, value: prepared.value };
 
+    // The first transaction confirmed disablement; a later refusal cannot
+    // describe this as a no-effect failure. Existing Remove resumes this binding.
+    const pending = (reason?: TeamIdentityErrorCodeV1): Result<TeamIdentityConnectionRemoveResultV1> => ({
+        ok: true, value: { outcome: "disabled_pending_completion", ...(reason ? { reason } : {}) },
+    });
     const externalReference = prepared.connection.externalReference;
     if (externalReference.kind !== "workos_sso") {
-        return { ok: false, error: "identity_connection_invalid" };
+        return pending("identity_connection_invalid");
     }
     if (externalReference.connectionId !== null) {
         if (externalReference.organizationId === null) {
-            return { ok: false, error: "identity_connection_invalid" };
+            return pending("identity_connection_invalid");
         }
         const requestPolicy = resolveWorkosPlatformRequestPolicy();
         const platform = dependencies.resolvePlatform
             ? dependencies.resolvePlatform(input.env, requestPolicy)
             : resolveWorkosPlatformConfig(input.env, {}, requestPolicy);
-        if (!platform.available) return { ok: false, error: "workos_platform_unavailable" };
+        if (!platform.available) return pending("workos_platform_unavailable");
         try {
             await createWorkosAdministrationAdapter(platform.client).deleteSsoConnection({
                 organizationId: externalReference.organizationId,
                 connectionId: externalReference.connectionId,
             });
         } catch (error) {
-            return {
-                ok: false,
-                error: error instanceof Error && error.message === "workos_organization_mismatch"
-                    ? "workos_organization_mismatch"
-                    : "identity_provider_unavailable",
-            };
+            return pending(error instanceof Error && error.message === "workos_organization_mismatch"
+                ? "workos_organization_mismatch"
+                : "identity_provider_unavailable");
         }
     }
 
-    return await inTx(async (tx) => {
+    const completion = await inTx<Result<TeamIdentityConnectionRemoveResultV1>>(async (tx) => {
         await acquireTeamIdentityConnectionMutationAdmissionInTx(tx, input);
         const preflight = await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, {
             ...input,
@@ -796,7 +768,11 @@ export async function removeTeamIdentityConnectionForActor(
         }
         if (removed.status === "not_found") return { ok: true, value: { outcome: "already_absent" } };
         return { ok: false, error: mapLifecycleError(removed.status) };
-    }, { isolationLevel: "Serializable" /* WorkOS removal rechecks alternate login routes and retained connection consumers. */ });
+    }, { isolationLevel: "Serializable" /* WorkOS removal rechecks alternate login routes and retained connection consumers. */ }).catch((error: unknown) => {
+        if (readDatabaseErrorCode(error) === null) throw error;
+        return pending();
+    });
+    return completion.ok ? completion : pending(completion.error);
 }
 
 export async function consumeTeamIdentityConnectionTestForActor(

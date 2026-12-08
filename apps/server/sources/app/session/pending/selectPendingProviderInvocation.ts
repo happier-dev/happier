@@ -3,15 +3,44 @@ import {
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
+import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
 export type PendingClaimForegroundState = 'ready' | 'active_steerable' | 'active_unsteerable';
 export type PendingClaimDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 export type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 
+/** A definitive pre-claim Run refusal stays visible without fencing fresh input after recovery. */
+export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: string | null, row: Readonly<{
+    deliveryState: string | null;
+    deliveryBlockedReason: string | null;
+    providerAction: string | null;
+}>): boolean {
+    return targetExecutionRunId !== null
+        && row.deliveryState === 'blocked'
+        && row.deliveryBlockedReason === 'session_input_target_unavailable'
+        && row.providerAction === null;
+}
+
+/** Unavailable originals with independent custody stay visible without fencing later input. */
+export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: string | null, row: Readonly<{
+    deliveryState: string | null;
+    deliveryBlockedReason: string | null;
+    providerAction: string | null;
+    inputAdmissionReceipt: unknown;
+}>): boolean {
+    if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row);
+    if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return false;
+    const follow = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1;
+    return follow?.delivery === 'wake' && 'sourceSessionId' in follow.original;
+}
+
 type PendingInvocationCandidate = Readonly<{
     localId: string;
     position: number;
     requestedAction: PendingRequestedActionV1 | unknown;
+    messageRole?: string | null;
+    inputAdmissionReceipt?: unknown;
     deliveryState?: string | null;
     deliveryBlockedReason?: string | null;
 }>;
@@ -32,6 +61,26 @@ function compareRows(left: PendingInvocationCandidate, right: PendingInvocationC
     return left.position - right.position || left.localId.localeCompare(right.localId);
 }
 
+function isAutonomousCheckInHold(row: PendingInvocationCandidate): boolean {
+    return row.deliveryState === 'blocked' && row.deliveryBlockedReason === 'autonomous_check_in';
+}
+
+function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): PendingInvocationCandidate {
+    const head = ordered[0]!;
+    if (!isAutonomousCheckInHold(head)) return head;
+
+    // Person intervention can start a fresh exchange while the previous
+    // autonomous original stays under its own check-in controls.
+    for (const row of ordered) {
+        if (isAutonomousCheckInHold(row)) continue;
+        if (row.deliveryState != null) break;
+        if (row.messageRole !== 'user') continue;
+        const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+        if (receipt?.issuer === 'authenticatedAccount' && isDirectAutonomousExchangeRootReceipt(receipt)) return row;
+    }
+    return head;
+}
+
 function selectExactAction(
     row: PendingInvocationCandidate,
     foregroundState: PendingClaimForegroundState,
@@ -42,6 +91,9 @@ function selectExactAction(
         action = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
     } catch {
         return null;
+    }
+    if (action.kind === 'recover_execution_run') {
+        return foregroundState === 'ready' ? { localId: row.localId, providerAction: 'send' } : null;
     }
     if (action.kind === 'send_now') {
         return {
@@ -67,7 +119,10 @@ export function selectPendingProviderInvocation(params: Readonly<{
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
 }>): PendingProviderInvocationSelection {
-    const ordered = [...params.rows].sort(compareRows);
+    // The final Team refusal remains visible for the original input but cannot
+    // fence independent fresh input after regrant. Never re-dispatch that row.
+    const ordered = params.rows.filter(row => row.deliveryState !== 'blocked'
+        || row.deliveryBlockedReason !== 'team_access_removed').sort(compareRows);
     if (ordered.length === 0) return { deferredReason: 'no_pending' };
     if (ordered[0]!.deliveryState === 'delivering') {
         return { deferredReason: 'waiting_for_predecessor' };
@@ -81,7 +136,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
         if (exactAction) return exactAction;
     }
 
-    const candidate = ordered[0]!;
+    const candidate = selectFifoCandidate(ordered);
     if (candidate.deliveryState !== null && candidate.deliveryState !== undefined) {
         return { deferredReason: 'waiting_for_predecessor' };
     }

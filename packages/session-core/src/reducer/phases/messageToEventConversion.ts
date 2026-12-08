@@ -52,9 +52,9 @@ export function runMessageToEventConversion({
       continue;
     }
 
-    // Composition is retained usage evidence, not a conversational event. Its
-    // dedicated usage reader opens the raw record independently of these rows.
-    if (msg.role === 'event' && msg.content.type === 'prompt-composition') {
+    // Usage evidence is retained for its dedicated raw-record reader, not
+    // converted into conversational rows (including on persisted history reads).
+    if (msg.role === 'event' && (msg.content.type === 'prompt-composition' || msg.content.type === 'mcp-binding-usage')) {
       state.messageIds.set(msg.id, msg.id);
       continue;
     }
@@ -82,11 +82,7 @@ export function runMessageToEventConversion({
       msg.content.type === 'message' &&
       msg.content.message === 'Context was reset'
     ) {
-      // Reset todos to empty array and reset usage to zero
-      state.latestTodos = {
-        todos: [],
-        timestamp: msg.createdAt, // Use message timestamp, not current time
-      };
+      // A context reset returns the usage snapshot to zero.
       state.latestUsage = {
         inputTokens: 0,
         outputTokens: 0,

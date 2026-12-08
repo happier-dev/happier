@@ -69,6 +69,66 @@ describe("enterprise identity sync worker", () => {
         });
     }
 
+    it("checks only for due work while idle and still runs a newly due source", async () => {
+        // Observe the real database boundary; selection, Home policy and leases remain real.
+        const findSource = db.teamDirectorySource.findFirst;
+        const transaction = db.$transaction;
+        const executeRaw = db.$executeRaw;
+        const releaseLock = db.globalLock.deleteMany;
+        let sourceReads = 0;
+        let transactions = 0;
+        let lockWrites = 0;
+        let lockReleases = 0;
+        db.teamDirectorySource.findFirst = new Proxy(findSource, { apply(target, receiver, args: unknown[]) {
+            sourceReads++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
+            transactions++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        db.$executeRaw = new Proxy(executeRaw, { apply(target, receiver, args: unknown[]) {
+            lockWrites++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        db.globalLock.deleteMany = new Proxy(releaseLock, { apply(target, receiver, args: unknown[]) {
+            lockReleases++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        try {
+            for (let pass = 0; pass < 3; pass++) {
+                await expect(runEnterpriseIdentitySyncWorkerPass()).resolves.toEqual({ status: "idle" });
+            }
+            expect(sourceReads).toBe(3);
+            expect(transactions).toBe(0);
+            expect(lockWrites).toBe(0);
+            expect(lockReleases).toBe(0);
+
+            const source = await createRunnableSource("after-idle");
+            await expect(runEnterpriseIdentitySyncWorkerPass({
+                scan: async () => ({ ok: true }),
+                catchUp: async () => ({ ok: true }),
+            })).resolves.toEqual({ status: "completed", sourceId: source.id });
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
+
+            const disabled = await createRunnableSource("disabled-due");
+            const writesBeforeDisabledPass = lockWrites;
+            await expect(runEnterpriseIdentitySyncWorkerPass({
+                env: { HAPPIER_FEATURE_TEAMS__ENABLED: "0" },
+            })).resolves.toEqual({ status: "disabled" });
+            expect(lockWrites).toBe(writesBeforeDisabledPass);
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: disabled.id } }))
+                .resolves.toMatchObject({ state: "needs_attention", activeReconcileRunId: null });
+            await db.teamDirectorySource.update({ where: { id: disabled.id }, data: { state: "paused" } });
+        } finally {
+            db.teamDirectorySource.findFirst = findSource;
+            db.$transaction = transaction;
+            db.$executeRaw = executeRaw;
+            db.globalLock.deleteMany = releaseLock;
+        }
+    });
+
     it("uses the one database lease so two worker instances cannot scan the same source", async () => {
         await createRunnableSource("exclusive");
         let releaseScan!: () => void;
@@ -150,6 +210,54 @@ describe("enterprise identity sync worker", () => {
         expect(catchUp).toHaveBeenCalledOnce();
         await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
             .resolves.toMatchObject({ state: "active", eventCursor: "event_1", lastFullReconcileAt: now });
+    });
+
+    it.each(["one-shot", "paginated"] as const)("records the second %s WorkOS event failure at the committed cursor", async (kind) => {
+        const source = await createRunnableSource(`incremental-invariant-${kind}`);
+        const now = new Date();
+        await db.teamDirectorySource.update({
+            where: { id: source.id },
+            data: {
+                state: "active",
+                activeReconcileRunId: null,
+                manualSyncRequestedAt: null,
+                eventCursor: "previous_event",
+                eventRangeStart: null,
+                lastAttemptAt: new Date(now.getTime() - 10 * 60_000),
+                lastSuccessAt: new Date(now.getTime() - 10 * 60_000),
+                lastFullReconcileAt: now,
+            },
+        });
+        const catchUp: DirectoryProjectionCatchUp = async ({ writeWorkosEvent, stageWorkosGroupMembersEventPage, source }) => {
+            if (source.eventCursor === "previous_event") {
+                expect(await writeWorkosEvent({ expectedPosition: { eventCursor: "previous_event" }, eventId: "event_1" })).toBe(true);
+                if (kind === "paginated") {
+                    expect(await stageWorkosGroupMembersEventPage?.({
+                        expectedPosition: { eventCursor: "event_1" },
+                        eventId: "event_2",
+                        attemptId: "event_2_attempt",
+                        externalGroupId: "group_1",
+                        people: [],
+                    })).toBe(true);
+                    await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                        .resolves.toMatchObject({ activeReconcileRunId: "event_2_attempt" });
+                }
+                throw new DirectoryProjectionInvariantError("bound identity lost its directory source");
+            }
+            // Stop the old worker from looping after it loses the failure.
+            return { ok: true };
+        };
+        const scan = vi.fn<DirectoryProjectionScan>(async () => ({ ok: true }));
+        await expect(runEnterpriseIdentitySyncWorkerPass({ catchUp, scan }))
+            .resolves.toEqual({ status: "failed", sourceId: source.id });
+        expect(scan).not.toHaveBeenCalled();
+        await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+            .resolves.toMatchObject({
+                state: "needs_attention",
+                eventCursor: "event_1",
+                activeReconcileRunId: null,
+                lastErrorCode: "directory_source_identity_mismatch",
+            });
     });
 
     it("repairs an abandoned incremental page attempt before draining later sources", async () => {
@@ -527,5 +635,75 @@ describe("enterprise identity sync worker", () => {
         expect(repairedRunIds[0]).not.toBe(abandoned.activeReconcileRunId);
         await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
             .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
+    });
+
+    it("schedules zero idle timers and zero idle DB queries when no directory sources are runnable, and wakes immediately on nudge", async () => {
+        // Pause all sources from prior tests in this shared harness DB so no source is runnable.
+        await db.teamDirectorySource.updateMany({
+            data: { state: "paused", activeReconcileRunId: null, activeReconcileStartedAt: null, manualSyncRequestedAt: null },
+        });
+        const findSource = db.teamDirectorySource.findFirst;
+        const findManySources = db.teamDirectorySource.findMany;
+        let sourceReads = 0;
+        db.teamDirectorySource.findFirst = new Proxy(findSource, { apply(target, receiver, args: unknown[]) {
+            sourceReads++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        db.teamDirectorySource.findMany = new Proxy(findManySources, { apply(target, receiver, args: unknown[]) {
+            sourceReads++;
+            return Reflect.apply(target, receiver, args);
+        } });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+        const worker = startEnterpriseIdentitySyncWorker({
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
+            scan: async () => ({ ok: true }),
+            catchUp: async () => ({ ok: true }),
+        });
+        try {
+            expect(worker).not.toBeNull();
+            // Let the startup pass settle.
+            await vi.advanceTimersByTimeAsync(0);
+            const readsAfterStartup = sourceReads;
+            expect(readsAfterStartup).toBeGreaterThan(0);
+
+            // Idle cost contract: 5 minutes with no runnable directory sources => 0 timers and 0 additional DB reads.
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            expect(sourceReads).toBe(readsAfterStartup);
+            expect(vi.getTimerCount()).toBe(0);
+
+            // Real change + nudge wakes the parked worker immediately and runs the newly runnable source.
+            const source = await createRunnableSource("wake-from-park");
+            const { requestEnterpriseIdentitySyncNudge } = await import("./directorySyncWake");
+            requestEnterpriseIdentitySyncNudge();
+            await vi.advanceTimersByTimeAsync(0);
+
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
+            // Active WorkOS source schedules one future deadline (~5 min), not a 60s poll.
+            const readsAfterSync = sourceReads;
+            await vi.advanceTimersByTimeAsync(2 * 60_000);
+            expect(sourceReads).toBe(readsAfterSync);
+
+            // A nudge while a future deadline timer is armed must NOT be dropped: it wakes immediately.
+            await db.teamDirectorySource.update({
+                where: { id: source.id },
+                data: { manualSyncRequestedAt: new Date(Date.now() + 1_000) },
+            });
+            requestEnterpriseIdentitySyncNudge();
+            await vi.advanceTimersByTimeAsync(0);
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ state: "active", manualSyncRequestedAt: null });
+
+            await db.teamDirectorySource.update({
+                where: { id: source.id },
+                data: { state: "paused", activeReconcileRunId: null, activeReconcileStartedAt: null, manualSyncRequestedAt: null },
+            });
+        } finally {
+            await worker?.stop();
+            vi.useRealTimers();
+            db.teamDirectorySource.findFirst = findSource;
+            db.teamDirectorySource.findMany = findManySources;
+        }
     });
 });

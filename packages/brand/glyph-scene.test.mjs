@@ -1,0 +1,578 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { glyphFrame, markOutlineDepth, glyphLatticeTile, glyphPlanetDigitFirstTile, glyphRampFirstTile, planetGlyphLayer, travellerGlyphLayer, frontGlyphLayer, markGlyphLayer } from './glyph-scene.mjs';
+import { horizonPlanetGeometry, welcomePlanetPose } from './planet-placement.mjs';
+
+const view = { w: 390, h: 844 };
+const render = (layers, time = 0) => glyphFrame({ view, dpr: 1.5, theme: 'dark', layers }, { time });
+
+test('Horizon follows the composer and stops at the visual foot', () => {
+    for (const height of [640, 844, 1100]) {
+        const composerTop = height / 3;
+        const geometry = horizonPlanetGeometry({ width: 390, height }, { phone: true, composerTop });
+        assert.equal(geometry.limb, composerTop + 10);
+        assert.ok(Math.abs(geometry.cy - geometry.R - geometry.limb) < 1e-9);
+        const layer = planetGlyphLayer({ geometry, intensity: 'quiet', digits: true, fade: { from: 525, to: 615 } });
+        const frame = render([layer]);
+        assert.deepEqual(frame, render([layer]));
+        assert.ok(frame.sprites.glyph.length > 0);
+        for (let i = 1; i < frame.sprites.at.length; i += 2) assert.ok(frame.sprites.at[i] < 615 * 1.5);
+        assert.deepEqual(frame.body.fade, { from: 525 * 1.5, to: 615 * 1.5 });
+    }
+});
+
+test('a settled planet is byte equal to the static frame at its selected intensity', () => {
+    const geometry = horizonPlanetGeometry({ width: 390, height: 844 }, { phone: true, composerTop: 290 });
+    const planet = { geometry, intensity: 'calm', digits: false };
+    assert.notDeepEqual(render([planetGlyphLayer(planet)]), render([planetGlyphLayer({ ...planet, settle: { durationS: 2 } })], 0));
+    assert.deepEqual(render([planetGlyphLayer(planet)]), render([planetGlyphLayer({ ...planet, settle: { durationS: 2 } })], 2));
+});
+
+test('the default planet ink is full-colour across signed-out poses', () => {
+    const pane = { width: view.w, height: view.h };
+    for (const pose of ['welcome', 'deep', 'night', 'sheet', 'welcomeDim']) {
+        const geometry = welcomePlanetPose(pose, pane, { phone: true });
+        const options = { geometry, digits: true, soft: true };
+        const full = render([planetGlyphLayer({ ...options, intensity: 'full' })]);
+        const quiet = render([planetGlyphLayer({ ...options, intensity: 'quiet' })]);
+        assert.notDeepEqual(full, quiet, `${pose} distinguishes Full from Quiet`);
+        const firstOpen = render([planetGlyphLayer(options)]);
+        assert.deepEqual(firstOpen, full, `${pose} keeps the lab pose in full-colour ink`);
+    }
+});
+
+test('the phone body texture carries surface ink through the circle clip', () => {
+    const geometry = welcomePlanetPose('welcome', { width: view.w, height: view.h }, { phone: true });
+    const layers = [planetGlyphLayer({ geometry, soft: true })];
+    for (const dpr of [2, 3]) {
+        for (const theme of ['light', 'dark']) {
+            const { body, grid } = glyphFrame({ view, dpr, theme, layers });
+            const column = Math.floor(body.disc.cx / grid.cell[0]);
+            const outerRow = Math.floor((body.disc.cy - body.disc.R) / grid.cell[1] - 0.5);
+            const inner = ((outerRow + 1) * grid.cols + column) * 4;
+            const outer = inner - grid.cols * 4;
+            assert.equal(body.rgba[outer + 3], body.rgba[inner + 3], 'only the circle clips the wash');
+            const channelJump = Math.max(...[0, 1, 2].map(channel => Math.abs(body.rgba[outer + channel] - body.rgba[inner + channel])));
+            assert.ok(channelJump < 45, `${theme} at ${dpr}×: the body must not interpolate into halo ink (${channelJump})`);
+        }
+    }
+});
+
+test('phone lattice dots just outside the limb retain the sparse halo density', () => {
+    const geometry = welcomePlanetPose('welcome', { width: view.w, height: view.h }, { phone: true });
+    const { sprites } = glyphFrame({
+        view, dpr: 2, theme: 'dark', layers: [planetGlyphLayer({ geometry, soft: true })],
+    });
+    let haloDots = 0;
+    let surfaceDots = 0;
+    for (let i = 0; i < sprites.glyph.length; i++) {
+        if (sprites.glyph[i] !== glyphLatticeTile) continue;
+        const radius = Math.hypot(sprites.at[i * 2] / 2 - geometry.cx, sprites.at[i * 2 + 1] / 2 - geometry.cy);
+        const depth = geometry.R - radius;
+        if (depth >= -4 && depth < 0) haloDots++;
+        if (depth >= 0 && depth < 4) surfaceDots++;
+    }
+    assert.ok(haloDots < surfaceDots / 2, `dense surface dots leaked outside the limb: ${haloDots} vs ${surfaceDots}`);
+});
+
+// The Loading mark's own grid, as the launch surface and the poster draw it.
+const loadingView = (size) => ({ w: size, h: size });
+const loadingDraw = (layers, size, time, theme = 'light') => glyphFrame({ view: loadingView(size), dpr: 1, theme, layers }, { time });
+const isRampInk = (tile) => tile >= glyphRampFirstTile && tile < glyphPlanetDigitFirstTile;
+/** The gathering digits are the planet's own digits, set at its glyph size (the body draws none at rest). */
+const isGatheringDigit = (tile) => tile >= glyphPlanetDigitFirstTile && tile < glyphPlanetDigitFirstTile + 10;
+const spritesOf = (frame, keep) => [...frame.sprites.glyph].flatMap((tile, index) => keep(tile)
+    ? [{ x: frame.sprites.at[index * 2], y: frame.sprites.at[index * 2 + 1], tile, alpha: frame.sprites.rgba[index * 4 + 3],
+        rgb: [...frame.sprites.rgba.subarray(index * 4, index * 4 + 3)] }] : []);
+/** How far inside the Loading mark's outline a point is, in radii (negative outside), for a mark of radius `origin.R`. */
+const markDepth = (origin, x, y) => markOutlineDepth((x - origin.cx) / origin.R, (y - origin.cy) / origin.R);
+/** Share of the grid cells well inside the mark that carry visible ramp ink. */
+function markCoverage(frame, origin) {
+    const [cw, ch] = frame.grid.cell;
+    const inked = new Set(spritesOf(frame, isRampInk).filter(({ alpha }) => alpha > 24)
+        .map(({ x, y }) => `${Math.floor(x / cw)}:${Math.floor(y / ch)}`));
+    let cells = 0, covered = 0;
+    for (let j = 0; j < frame.grid.rows; j++) for (let i = 0; i < frame.grid.cols; i++) {
+        if (markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch) < 0.12) continue;
+        cells++;
+        if (inked.has(`${i}:${j}`)) covered++;
+    }
+    return covered / cells;
+}
+
+test('the Loading mark rests whole: the Happier mark drawn as the glyph planet, with no disc and no loose digits', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    for (const theme of ['light', 'dark']) {
+        const still = loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme);
+        // The wash follows the mark, not a disc: it covers the cells inside the outline, reaching across it by at most
+        // a cell, and leaves the smile open.
+        const [cw, ch] = still.grid.cell;
+        const cellRadii = Math.hypot(cw, ch) / origin.R;
+        let washedOutside = 0, washedInside = 0, inside = 0;
+        for (let j = 0; j < still.body.rows; j++) for (let i = 0; i < still.body.cols; i++) {
+            const depth = markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch), alpha = still.body.rgba[(j * still.body.cols + i) * 4 + 3];
+            if (depth < -cellRadii && alpha > 0) washedOutside++;
+            if (depth > 0.1) { inside++; if (alpha > 0) washedInside++; }
+        }
+        assert.equal(washedOutside, 0, 'no wash outside the mark');
+        assert.equal(washedInside, inside, 'a wash under every cell of the mark');
+        // The painters clip that wash to the mark's own silhouette, as the disc's limb clips the planet's: a crisp
+        // body, filled to its outline and empty in its smile and between its ears.
+        const { clip } = still.body;
+        assert.ok(clip, 'the body is clipped to the mark');
+        const coverage = (x, y) => {
+            const u = (x - clip.rect.x) / clip.rect.width, v = (y - clip.rect.y) / clip.rect.height;
+            if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
+            return clip.mask.rgba[(Math.floor(v * clip.mask.height) * clip.mask.width + Math.floor(u * clip.mask.width)) * 4 + 3] / 255;
+        };
+        let misplaced = 0, edge = 0;
+        for (let y = 0.5; y < loadingMarkSize; y += 1) for (let x = 0.5; x < loadingMarkSize; x += 1) {
+            const depth = markDepth(origin, x, y), alpha = coverage(x, y);
+            if ((depth > 0.03 && alpha < 0.95) || (depth < -0.03 && alpha > 0.05)) misplaced++;
+            if (alpha > 0.05 && alpha < 0.95) edge++;
+        }
+        assert.equal(misplaced, 0, 'the clip is the mark');
+        // Anti-aliased, about a pixel wide around the outline: no soft band.
+        assert.ok(edge > 0 && edge < 1600, `edge pixels ${edge}`);
+        assert.ok(markCoverage(still, origin) > 0.9, `coverage ${markCoverage(still, origin)}`);
+        assert.equal(spritesOf(still, isGatheringDigit).length, 0);
+        const ramp = spritesOf(still, isRampInk);
+        // The smile and the gap between the ears stay open, and the outline stays the body's: every body glyph stands
+        // inside the mark.
+        assert.deepEqual(ramp.filter(({ x, y }) => markDepth(origin, x, y) <= 0), []);
+        // Shaded as the planet: several densities, sunrise on one side and blue on the other.
+        assert.ok(new Set(ramp.map(({ tile }) => tile)).size >= 6, 'the light ramp spans the mark');
+        const warmth = (cells) => cells.reduce((sum, { rgb }) => sum + rgb[0] - rgb[2], 0) / cells.length;
+        const left = ramp.filter(({ x }) => x < origin.cx - origin.R * 0.4), right = ramp.filter(({ x }) => x > origin.cx + origin.R * 0.4);
+        assert.ok(warmth(left) > warmth(right) + 40, `warm ${warmth(left)} → cool ${warmth(right)}`);
+        // The halo follows the mark: lattice dots outside it stay within the halo's reach of its outline (plus a cell).
+        const halo = spritesOf(still, (tile) => tile === glyphLatticeTile).filter(({ x, y }) => markDepth(origin, x, y) < 0);
+        assert.ok(halo.length > 0 && halo.every(({ x, y }) => markDepth(origin, x, y) > -1.05), 'halo dots near the outline');
+    }
+    assert.deepEqual(loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0), loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0), 'the Still frame has no history');
+});
+
+test('the Loading mark decodes in once, then stays whole while digits keep gathering into it', async () => {
+    const { createLoadingMarkScene, loadingMarkDecodeS } = await import('./glyph-scene.mjs');
+    const size = 900, origin = { cx: 450, cy: 405, R: 150 };
+    const scene = createLoadingMarkScene();
+    const at = (t) => loadingDraw(scene(t, origin, 1, 0), size, t);
+    const whole = markCoverage(loadingDraw(createLoadingMarkScene()(0, origin), size, 0), origin);
+    const early = at(loadingMarkDecodeS * 0.3);
+    assert.ok(markCoverage(early, origin) < whole * 0.5, 'the mark is still decoding behind its front');
+    assert.ok(spritesOf(early, (tile) => tile < 10).length > 0, 'the front scrambles digits');
+    let near = 0, far = 0;
+    for (let t = loadingMarkDecodeS; t < 60; t += 0.37) {
+        const frame = at(t);
+        assert.ok(markCoverage(frame, origin) >= whole * 0.98, `whole at ${t.toFixed(2)} s`);
+        const digits = spritesOf(frame, isGatheringDigit);
+        if (t > 1.5) assert.ok(digits.length > 0, `digits gathering at ${t.toFixed(2)} s`);
+        for (const { x, y } of digits) {
+            const distance = Math.hypot(x - origin.cx, y - origin.cy) / origin.R;
+            if (distance < 1.05) near++;
+            if (distance > 1.3) far++;
+        }
+    }
+    assert.ok(near > 20 && far > 20, `digits travel from outside into the mark (${far} far, ${near} near)`);
+});
+
+test('gathering digits land inside the mark, never in its smile or between its ears', async () => {
+    const { createLoadingMarkScene, loadingGatheringFlight, loadingGatheringDigits } = await import('./glyph-scene.mjs');
+    const origin = { cx: 160, cy: 160, R: 77 };
+    const scene = createLoadingMarkScene();
+    for (let index = 0; index < loadingGatheringDigits; index++) for (let cycle = 0; cycle < 12; cycle++) {
+        const { into, landS } = loadingGatheringFlight(index, cycle, origin);
+        // The mark as it is when the digit lands (it breathes).
+        assert.ok(markDepth({ ...origin, R: scene(landS, origin)[0].geometry.R }, into.x, into.y) > 0, `digit ${index} cycle ${cycle} lands at ${into.x.toFixed(1)}, ${into.y.toFixed(1)}`);
+    }
+});
+
+test('gathering digits are the mark\'s own characters: its glyph size, quieter in flight, landing on one of its cells', async () => {
+    const { createLoadingMarkScene, loadingGatheringFlight, loadingGatheringDigits, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const scene = createLoadingMarkScene();
+    const draw = (t) => loadingDraw(scene(t, origin), loadingMarkSize, t, 'dark');
+    const nearest = (frame, point) => spritesOf(frame, isGatheringDigit)
+        .map((sprite) => ({ ...sprite, distance: Math.hypot(sprite.x - point.x, sprite.y - point.y) }))
+        .sort((a, b) => a.distance - b.distance)[0];
+    let checked = 0;
+    for (let index = 0; index < loadingGatheringDigits; index++) for (let cycle = 1; cycle < 4; cycle++) {
+        const flight = loadingGatheringFlight(index, cycle, origin);
+        const [cw, ch] = draw(flight.landS).grid.cell;
+        // Landed: on the centre of the mark's cell holding its endpoint, inside the mark as it is at that moment, in the
+        // same tiles as the body's glyphs.
+        const cell = { x: (Math.floor(flight.into.x / cw) + 0.5) * cw, y: (Math.floor(flight.into.y / ch) + 0.5) * ch };
+        const landing = draw(flight.landS + 0.01);
+        const landed = nearest(landing, cell);
+        assert.ok(landed && landed.distance === 0, `digit ${index} cycle ${cycle} sits on its cell`);
+        // The body's glyph in that cell gives way: one character holds the cell.
+        const shared = spritesOf(landing, isRampInk).filter(({ x, y, alpha }) => x === cell.x && y === cell.y && alpha > 12);
+        assert.deepEqual(shared, [], `digit ${index} cycle ${cycle} shares its cell with a body glyph`);
+        // Landed, it holds its character while it settles (another digit may arrive in the same cell meanwhile).
+        const settling = spritesOf(draw((flight.landS + flight.emitS + flight.durationS) / 2), isGatheringDigit)
+            .filter(({ x, y }) => x === cell.x && y === cell.y);
+        assert.ok(settling.some(({ tile }) => tile === landed.tile), `digit ${index} cycle ${cycle} keeps its character`);
+        // In the body's glyph ink: dark lifts each colour to full value.
+        assert.ok(Math.max(...landed.rgb) > 240, `digit ${index} cycle ${cycle} ink ${landed.rgb}`);
+        const R = scene(flight.landS, origin)[0].geometry.R;
+        assert.ok(markOutlineDepth((landed.x - origin.cx) / R, (landed.y - origin.cy) / R) > 0, `digit ${index} cycle ${cycle} lands inside the mark`);
+        // In flight it is quieter than when it lands. Halfway in time it is halfway there (its easing is symmetric), within
+        // half a cell of the straight midpoint since it lands on a cell.
+        const midS = (flight.emitS + flight.landS) / 2;
+        const mid = nearest(draw(midS), { x: (flight.from.x + flight.into.x) / 2, y: (flight.from.y + flight.into.y) / 2 });
+        if (mid && mid.distance < 6) { assert.ok(mid.alpha < landed.alpha * 0.8, `quieter in flight (${mid.alpha} vs ${landed.alpha})`); checked++; }
+    }
+    assert.ok(checked > 30, `${checked} flights compared`);
+});
+
+test('the Loading mark breathes visibly within a short load, in step with the brand cycle', async () => {
+    const { createLoadingMarkScene, loadingMarkBreathS } = await import('./glyph-scene.mjs');
+    const { PLANET_BREATH_SECONDS } = await import('./planet.mjs');
+    const scene = createLoadingMarkScene();
+    const radius = (t) => scene(t)[0].geometry.R;
+    // Most loads last two or three seconds: the mark must already have grown noticeably by then.
+    assert.ok(radius(1.2) > radius(0) * 1.025, `grown ${(radius(1.2) / radius(0) - 1) * 100}% at 1.2 s`);
+    assert.ok(Math.abs(radius(loadingMarkBreathS) - radius(0)) < 1e-9);
+    assert.equal(PLANET_BREATH_SECONDS % loadingMarkBreathS, 0);
+});
+
+test('the Loading mark breathes by two glyph cells each way, at any size', async () => {
+    const { createLoadingMarkScene, loadingMarkBreathS, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const pitch = [8, 16];
+    for (const R of [loadingMarkRadius, 150]) {
+        const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R };
+        const scene = createLoadingMarkScene();
+        const radius = (t) => scene(t, origin)[0].geometry.R;
+        assert.equal(radius(0), R, 'the Still frame is the breath at rest');
+        // The mark spans 2R each way: between rest and the top of the breath it gains columns and rows on the pitch.
+        const gain = 2 * (radius(loadingMarkBreathS / 2) - radius(0));
+        const columns = gain / pitch[0], rows = gain / pitch[1];
+        assert.ok(Math.abs(Math.sqrt(columns * rows) - 2) < 0.01, `R ${R}: ${columns.toFixed(2)} columns, ${rows.toFixed(2)} rows`);
+        // Smooth: no step between nearby frames larger than a fraction of a pixel.
+        for (let t = 0; t < loadingMarkBreathS; t += 1 / 60) assert.ok(Math.abs(radius(t + 1 / 60) - radius(t)) < 0.25);
+    }
+});
+
+test('the Loading mark\'s own lattice reads above its halo: more present, and a touch whiter in dark', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+    for (const theme of ['light', 'dark']) {
+        const still = loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme);
+        const dots = spritesOf(still, (tile) => tile === glyphLatticeTile);
+        const body = dots.filter(({ x, y }) => markDepth(origin, x, y) > 0.08);
+        const halo = dots.filter(({ x, y }) => { const depth = markDepth(origin, x, y); return depth < -0.02 && depth > -0.4; });
+        assert.ok(body.length > 50 && halo.length > 50, `${theme}: ${body.length} body dots, ${halo.length} halo dots`);
+        const bodyAlpha = mean(body.map(({ alpha }) => alpha)), haloAlpha = mean(halo.map(({ alpha }) => alpha));
+        assert.ok(bodyAlpha > haloAlpha * 1.3, `${theme}: body dots ${bodyAlpha.toFixed(0)} vs halo ${haloAlpha.toFixed(0)}`);
+        if (theme === 'dark') {
+            // Whiter: the least channel of a body dot lifts toward white, the halo keeps its colour.
+            const floor = (list) => mean(list.map(({ rgb }) => Math.min(...rgb)));
+            assert.ok(floor(body) > floor(halo) + 25, `dark: body floor ${floor(body).toFixed(0)} vs halo ${floor(halo).toFixed(0)}`);
+        }
+    }
+});
+
+test('a body without a mark is the disc: `mark: 0` draws the default planet byte for byte', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const [layer] = createLoadingMarkScene()(1.3);
+    const disc = { ...layer, mark: undefined };
+    assert.deepEqual(loadingDraw([{ ...layer, mark: 0 }], loadingMarkSize, 1.3), loadingDraw([disc], loadingMarkSize, 1.3));
+    // Halfway, the outline is between the mark and the disc: it fills the smile partly.
+    const half = loadingDraw([{ ...layer, mark: 0.5 }], loadingMarkSize, 1.3);
+    assert.ok(spritesOf(half, isRampInk).length > spritesOf(loadingDraw([layer], loadingMarkSize, 1.3), isRampInk).length);
+});
+
+test('the Loading mark\'s body retypes calmly: a few cells at a time, each to a neighbouring density in its own ink', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, planetRetypeCycleS } = await import('./glyph-scene.mjs');
+    const scene = createLoadingMarkScene();
+    assert.equal(scene(3.7)[0].retypeTimeS, 3.7, 'the scene retypes on its own clock');
+    // Fixed geometry, so the breath does not change the cells under the comparison.
+    const { geometry, mark } = scene(0)[0];
+    const still = loadingDraw([planetGlyphLayer({ geometry, mark, digits: false })], loadingMarkSize, 0);
+    const cells = (frame) => {
+        const out = new Map();
+        for (let n = 0; n < frame.sprites.glyph.length; n++) {
+            const tile = frame.sprites.glyph[n];
+            if (!isRampInk(tile) || tile >= glyphRampFirstTile + 10) continue;
+            out.set(`${frame.sprites.at[n * 2]}:${frame.sprites.at[n * 2 + 1]}`, { tile, rgba: [...frame.sprites.rgba.subarray(n * 4, n * 4 + 4)] });
+        }
+        return out;
+    };
+    const base = cells(still);
+    const retyped = (t) => cells(loadingDraw([planetGlyphLayer({ geometry, mark, digits: false, retypeTimeS: t })], loadingMarkSize, t));
+    assert.deepEqual(retyped(0), base, 'the Still frame does not retype');
+    const loop = planetRetypeCycleS * 2;
+    const moved = new Set();
+    let quiet = 0, samples = 0;
+    for (let t = 0.05; t < loop * 2; t += 0.1) {
+        const frame = retyped(t);
+        assert.equal(frame.size, base.size, 'retyping never adds or drops a cell');
+        let changed = 0;
+        for (const [key, cell] of frame) {
+            const before = base.get(key);
+            assert.ok(before, `cell ${key} exists at rest`);
+            assert.deepEqual(cell.rgba, before.rgba, 'a retyped cell keeps its shading and ink');
+            if (cell.tile === before.tile) continue;
+            changed++;
+            moved.add(key);
+            assert.equal(Math.abs(cell.tile - before.tile), 1, 'a cell moves to a neighbouring density');
+        }
+        samples++;
+        if (changed === 0) quiet++;
+        assert.ok(changed <= base.size * 0.08, `${changed} of ${base.size} cells retyped at ${t.toFixed(2)} s`);
+        assert.deepEqual(frame, retyped(t + loop), 'the retyping repeats on its loop');
+    }
+    assert.ok(quiet / samples < 0.2, `the body is alive most of the time (${quiet} of ${samples} samples quiet)`);
+    assert.ok(moved.size >= 10, `many cells take turns (${moved.size})`);
+});
+
+test('travellers land at the specified endpoint and fronts sample deterministically', () => {
+    const particle = travellerGlyphLayer({ particles: new Float32Array([4, 8, 84, 120, 0.5, 1, 16, 0]), ink: [200, 100, 50, 255] });
+    const front = frontGlyphLayer({ shape: 'roundRect', rect: { x: 0, y: 0, width: 80, height: 90 }, front: 48, band: 16, ragged: 8, alpha: 1, ink: [200, 100, 50, 255], mode: 'eat' });
+    assert.deepEqual(Array.from(render([particle], 1.5).sprites.at), [126, 180]);
+    assert.deepEqual(render([front], 0.12), render([front], 0.12));
+});
+
+test('the two step fronts draw digits only in sampled ink cells', () => {
+    const rgba = new Uint8Array(5 * 5 * 4);
+    rgba[(1 * 5 + 2) * 4 + 3] = 255;
+    const inkMap = { cols: 5, rows: 5, rgba };
+    for (const mode of ['eat', 'decode']) {
+        const front = frontGlyphLayer({ mode, shape: 'horizontal', rect: { x: 0, y: 0, width: 40, height: 80 },
+            front: 28, band: 32, ragged: 0, alpha: 1, ink: [200, 100, 50, 255], inkMap });
+        const frame = glyphFrame({ view, dpr: 1, theme: 'dark', layers: [front] });
+        assert.deepEqual(Array.from(frame.sprites.at), [20, 24], mode);
+    }
+    rgba[(4 * 5 + 2) * 4 + 3] = 255;
+    const climb = frontGlyphLayer({ mode: 'eat', shape: 'horizontal', rect: { x: 0, y: 0, width: 40, height: 80 },
+        front: 70, band: 16, ragged: 0, alpha: 1, ink: [200, 100, 50, 255], inkMap, climbProgress: 0 });
+    const frame = glyphFrame({ view, dpr: 1, theme: 'dark', layers: [climb] });
+    assert.deepEqual(Array.from(frame.sprites.at), [20, 72]);
+});
+
+test('the opening band is a sparse row behind its front that thins away, across the same height', () => {
+    const rect = { x: 0, y: 0, width: 240, height: 480 };
+    const options = { mode: 'decode', shape: 'horizontal', rect, front: 240, band: 150, ragged: 0, alpha: 0.4, ink: [200, 100, 50, 255] };
+    const draw = (layer) => glyphFrame({ view: { w: 240, h: 480 }, dpr: 1, theme: 'dark', layers: [layer] }).sprites;
+    const solid = draw(frontGlyphLayer(options));
+    const sparse = draw(frontGlyphLayer({ ...options, sparse: true }));
+    const cells = Array.from(sparse.glyph, (_, n) => ({ y: sparse.at[2 * n + 1], alpha: sparse.rgba[4 * n + 3] }));
+    assert.ok(cells.length > 0);
+    assert.ok(cells.length < solid.glyph.length * 0.5, `${cells.length} of ${solid.glyph.length}`);
+    // The band keeps its height (front ± band); the leading rows sit above the front as it climbs.
+    assert.ok(cells.every(({ y }) => y > 240 - 150 && y < 240 + 150));
+    const meanAlpha = (from, to) => {
+        const share = cells.filter(({ y }) => y >= from && y < to);
+        return share.reduce((sum, { alpha }) => sum + alpha, 0) / share.length;
+    };
+    assert.ok(meanAlpha(290, 390) < meanAlpha(190, 290), 'it thins away behind the front');
+});
+
+test('opening mark cells lock and depart on the same times their travellers are authored against', () => {
+    const layer = markGlyphLayer({ centre: { x: 120, y: 120 }, size: 108, ink: 'sunrise',
+        cellTimeline: new Float32Array([120, 126, 0.5, 1.25, 144, 148, 0.75, 1.5]) });
+    const isDigit = (glyph) => glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10;
+    const digits = (frame) => Array.from(frame.sprites.glyph).flatMap((glyph, n) => isDigit(glyph) ? [frame.sprites.at[2 * n], frame.sprites.at[2 * n + 1]] : []);
+    assert.deepEqual(digits(render([layer], 0.49)), []);
+    assert.deepEqual(digits(render([layer], 0.5)), [180, 189]);
+    assert.deepEqual(digits(render([layer], 0.75)), [180, 189, 216, 222]);
+    assert.deepEqual(digits(render([layer], 1.25)), [216, 222]);
+    assert.deepEqual(digits(render([layer], 1.5)), []);
+    const turned = digits(render([{ ...layer, turn: 1 }], 1.25));
+    assert.ok(turned[0] < 216 && turned[0] > 180);
+    assert.equal(turned[1], 222);
+    // Each locked cell reads as a filled cell: a wash and lattice dots surround its digit (the lab's silhouette).
+    const held = render([layer], 0.5);
+    const dots = Array.from(held.sprites.glyph).filter((glyph) => glyph === glyphLatticeTile).length;
+    assert.ok(dots >= 4, `lattice dots under the mark cell: ${dots}`);
+});
+
+test('the dot field keeps its stipple as its mask calms, and keeps copy clear', async () => {
+    const { fieldDotLayer, glyphFieldDurationS } = await import('./glyph-scene.mjs');
+    const options = { mode: 'animated', quiet: [{ x: 0, y: 0, width: 390, height: 200, level: 0.1, feather: 30 }], seed: 23 };
+    const layer = fieldDotLayer(options);
+    const active = render([layer], 1).field;
+    const settled = render([layer], glyphFieldDurationS).field;
+    assert.deepEqual(active.sprites, settled.sprites);
+    assert.notDeepEqual(active.mask.rgba, settled.mask.rgba);
+    assert.deepEqual(settled, render([layer], 20).field);
+    assert.ok(settled.mask.rgba[3] < 26);
+    assert.equal(render([fieldDotLayer({ ...options, mode: 'off' })]).field, null);
+});
+
+test('expired pointer and click ink leave the settled mask and its texture alone', async () => {
+    const { createGlyphFrameSampler, fieldDotLayer } = await import('./glyph-scene.mjs');
+    const sample = createGlyphFrameSampler();
+    const stamps = { stirs: [{ x: 42, y: 42, at: 0 }], ripples: [{ x: 42, y: 42, at: 0 }] };
+    const fieldAt = (time, options) => sample({ view, dpr: 1, theme: 'dark',
+        layers: [fieldDotLayer({ mode: 'animated', ...options })] }, { time }).field;
+    const stirred = fieldAt(0.08, stamps).mask.rgba.slice();
+    assert.notDeepEqual(stirred, fieldAt(0.08, {}).mask.rgba);
+    const settled = fieldAt(5, stamps);
+    assert.strictEqual(settled, fieldAt(10, stamps));
+    assert.deepEqual(settled, fieldAt(10, {}));
+});
+
+test('the Home planet is the glyph planet: light-ramp cells over a faint wash, sparse ink digits, intensity as opacity', async () => {
+    const { glyphRampFirstTile, glyphRampChars, glyphPlanetDigitFirstTile } = await import('./glyph-scene.mjs');
+    const { PLANET_PALETTES } = await import('./planet.mjs');
+    const pane = { width: 1056, height: 852 };
+    const geometry = horizonPlanetGeometry(pane, { composerTop: 386 });
+    const frameAt = (intensity, digits = true) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'light',
+        layers: [planetGlyphLayer({ geometry, intensity, digits, fade: { from: 600, to: 720 } })] });
+    const isRamp = (g) => g >= glyphRampFirstTile && g < glyphRampFirstTile + glyphRampChars.length;
+    const full = frameAt('full');
+    const glyphs = [...full.sprites.glyph];
+    const isDigit = (g) => g >= glyphPlanetDigitFirstTile && g < glyphPlanetDigitFirstTile + 10;
+    const ramp = glyphs.filter(isRamp).length, digits = glyphs.filter(isDigit).length;
+    let disc = 0;
+    for (let y = 8; y < 600; y += 16) for (let x = 4; x < pane.width; x += 8) if (Math.hypot(x - geometry.cx, y - geometry.cy) < geometry.R) disc++;
+    assert.ok(ramp > 0.4 * disc, `ramp cells ${ramp} of ${disc} disc cells`);
+    assert.ok(digits > 0.2 * ramp && digits < 0.6 * ramp, `digits ${digits} for ${ramp} ramp cells`);
+    const background = PLANET_PALETTES.light.background;
+    for (let i = 0; i < full.sprites.glyph.length; i++) {
+        if (!isDigit(full.sprites.glyph[i])) continue;
+        const rgb = [...full.sprites.rgba.subarray(i * 4, i * 4 + 3)];
+        assert.notDeepEqual(rgb, [...background], 'Home digits are ink, not cut-outs');
+    }
+    let wash = 0;
+    for (let i = 3; i < full.body.rgba.length; i += 4) wash = Math.max(wash, full.body.rgba[i]);
+    assert.ok(wash > 0 && wash <= Math.round(255 * 0.16) + 1, `body wash ${wash}`);
+    // Quiet is the same planet at 0.42 opacity (its halo also glows less, so compare the cells both draw).
+    const quiet = frameAt('quiet');
+    const alphas = (frame) => new Map(Array.from(frame.sprites.glyph, (g, i) => [`${frame.sprites.at[i * 2]}/${frame.sprites.at[i * 2 + 1]}/${g}`, frame.sprites.rgba[i * 4 + 3]]));
+    const quietAlpha = alphas(quiet);
+    let q = 0, f = 0;
+    for (const [key, alpha] of alphas(full)) if (quietAlpha.has(key)) { q += quietAlpha.get(key); f += alpha; }
+    assert.ok(f > 0 && Math.abs(q / f - 0.42) < 0.03, `Quiet/Full opacity ${q / f}`);
+    assert.equal([...frameAt('full', false).sprites.glyph].filter(isDigit).length, 0);
+});
+
+test('a travelling field or ripple uses its own elapsed time while the planet digits hold their step', async () => {
+    const { glyphPlanetDigitFirstTile, fieldDotLayer } = await import('./glyph-scene.mjs');
+    const pane = { width: 880, height: 690 };
+    const geometry = horizonPlanetGeometry(pane, { composerTop: 350 });
+    const sample = (time, digitTimeS) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark', layers: [
+        fieldDotLayer({ mode: 'animated' }),
+        planetGlyphLayer({ geometry, intensity: 'quiet', digits: true, ring: { progress: 0.2 }, digitTimeS }),
+    ] }, { time });
+    const digits = ({ sprites }) => Array.from(sprites.glyph, (glyph, i) => [sprites.at[i * 2], sprites.at[i * 2 + 1], glyph])
+        .filter(([, , glyph]) => glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10);
+    const held = sample(0, 6);
+    const moved = sample(3, 6);
+    assert.notDeepEqual(held.field.mask.rgba, moved.field.mask.rgba);
+    assert.ok(digits(held).length > 0);
+    assert.deepEqual(digits(held), digits(moved));
+    assert.notDeepEqual(digits(moved), digits(sample(3, 8)));
+});
+
+test('Welcome and Approve keep body digits inside the limb and draw the halo only with dots', () => {
+    const pane = { width: 1224, height: 765 };
+    for (const state of ['welcome', 'deep']) {
+        const geometry = welcomePlanetPose(state, pane);
+        for (const time of [0, 2]) {
+            const { sprites } = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 2, theme: 'dark',
+                layers: [planetGlyphLayer({ geometry, intensity: 'quiet', digits: true })] }, { time });
+            const haloTiles = new Set();
+            let digits = 0;
+            for (const [index, glyph] of sprites.glyph.entries()) {
+                const x = sprites.at[index * 2] / 2;
+                const y = sprites.at[index * 2 + 1] / 2;
+                if (Math.hypot(x - geometry.cx, y - geometry.cy) >= geometry.R) haloTiles.add(glyph);
+                else if (glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10) digits++;
+            }
+            assert.ok(digits > 0, `${state} keeps digits in the planet body`);
+            assert.deepEqual([...haloTiles].sort((a, b) => a - b), [glyphLatticeTile], `${state} halo tiles at ${time}s`);
+        }
+    }
+});
+
+test('the Home field is patchy, gives way around the planet and follows the intensity strength', async () => {
+    const { fieldDotLayer, glyphFieldDurationS } = await import('./glyph-scene.mjs');
+    const pane = { width: 1056, height: 852 };
+    const geometry = horizonPlanetGeometry(pane, { composerTop: 386 });
+    const planet = { cx: geometry.cx, cy: geometry.cy, R: geometry.R };
+    const maskAt = (strength) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark',
+        layers: [fieldDotLayer({ mode: 'still', seed: 7, strength, planet })] }, { time: glyphFieldDurationS }).field.mask;
+    const mask = maskAt(1);
+    const cell = 12;
+    let empty = 0, near = 0, lit = 0;
+    for (let j = 0; j < mask.height; j++) for (let i = 0; i < mask.width; i++) {
+        const a = mask.rgba[(j * mask.width + i) * 4 + 3];
+        const r = Math.hypot((i + 0.5) * cell - planet.cx, (j + 0.5) * cell - planet.cy) / planet.R;
+        if (a < 0.05 * 255) empty++;
+        if (a > 0) lit++;
+        if (r < 1.02) near = Math.max(near, a);
+    }
+    assert.ok(empty > 0.3 * mask.width * mask.height, `patchy: ${empty} near-empty samples`);
+    assert.ok(lit > 0, 'the field still shows away from the planet');
+    assert.equal(near, 0, 'the field gives way to the planet');
+    const weak = maskAt(0.3);
+    let strong = 0, faint = 0;
+    for (let k = 3; k < mask.rgba.length; k += 4) { strong += mask.rgba[k]; faint += weak.rgba[k]; }
+    assert.ok(Math.abs(faint / strong - 0.3) < 0.03, `strength ratio ${faint / strong}`);
+});
+
+// The theme's ink roles as the app passes them in (primary, secondary and tertiary ink, the launch canvas).
+const loadingInk = {
+    dark: { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 19, 18] },
+    light: { primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] },
+};
+const chroma = (rgb) => Math.max(...rgb) - Math.min(...rgb);
+const meanOf = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+test('the Loading mark loads grey in the theme\'s ink, and colour 1 is the brand\'s colour mark byte for byte', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    for (const theme of ['light', 'dark']) {
+        const ink = loadingInk[theme];
+        for (const seconds of [0, 1.7]) {
+            const scene = createLoadingMarkScene();
+            const grey = loadingDraw(scene(seconds, undefined, 1, undefined, { ink, colour: 0 }), loadingMarkSize, seconds, theme);
+            const sprites = spritesOf(grey, () => true).filter(({ alpha }) => alpha > 0);
+            assert.ok(sprites.length > 200, `${theme}: ${sprites.length} sprites`);
+            // Ink, not colour: glyphs, lattice dots, halo and gathering digits carry no hue beyond the faint-glyph base.
+            assert.ok(meanOf(sprites.map(({ rgb }) => chroma(rgb))) < 6, `${theme} ${seconds}s: mean chroma ${meanOf(sprites.map(({ rgb }) => chroma(rgb)))}`);
+            const body = [];
+            for (let n = 0; n < grey.body.rgba.length; n += 4) if (grey.body.rgba[n + 3] > 0) body.push(chroma(grey.body.rgba.subarray(n, n + 3)));
+            assert.ok(Math.max(...body) <= 8, `${theme}: body wash chroma ${Math.max(...body)}`);
+            const colour = loadingDraw(createLoadingMarkScene()(seconds, undefined, 1, undefined, { ink, colour: 1 }), loadingMarkSize, seconds, theme);
+            assert.deepEqual(colour, loadingDraw(createLoadingMarkScene()(seconds), loadingMarkSize, seconds, theme), `${theme}: colour 1 is the colour mark`);
+        }
+        // On ready the colour flows in from the mark's lit side (warm first): partway, its warm side has more colour than its far side.
+        const partway = loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, { ink, colour: 0.3 }), loadingMarkSize, 0, theme);
+        const ramp = spritesOf(partway, isRampInk);
+        const lit = ramp.filter(({ x }) => x < origin.cx - origin.R * 0.4), far = ramp.filter(({ x }) => x > origin.cx + origin.R * 0.4);
+        const litChroma = meanOf(lit.map(({ rgb }) => chroma(rgb))), farChroma = meanOf(far.map(({ rgb }) => chroma(rgb)));
+        assert.ok(litChroma > farChroma + 15, `${theme}: lit side ${litChroma.toFixed(0)} vs far side ${farChroma.toFixed(0)}`);
+    }
+});
+
+test('in light the grey mark\'s body is the primary ink deepened toward black and washed a step more, easing back with colour', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const washInside = (frame) => {
+        const [cw, ch] = frame.grid.cell, cells = [];
+        for (let j = 0; j < frame.body.rows; j++) for (let i = 0; i < frame.body.cols; i++) {
+            if (markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch) < 0.2) continue;
+            const at = (j * frame.body.cols + i) * 4;
+            cells.push({ rgb: [...frame.body.rgba.subarray(at, at + 3)], alpha: frame.body.rgba[at + 3] });
+        }
+        return cells;
+    };
+    const draw = (theme, colour) => washInside(loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, colour === undefined ? undefined : { ink: loadingInk[theme], colour }), loadingMarkSize, 0, theme));
+    const light = draw('light', 0);
+    // The light depth the owner chose (+1): primary ink deepened 65% toward black, wash 0.24 (the colour mark's is 0.19).
+    assert.ok(light.every(({ alpha }) => alpha === Math.round(255 * 0.24)), `light grey wash ${[...new Set(light.map(({ alpha }) => alpha))]}`);
+    // Its body ink, at full strength on its lit cells, is the primary ink 65% of the way to black; the planet's shading
+    // carries the page into it toward its far side.
+    assert.equal(Math.min(...light.flatMap(({ rgb }) => rgb)), Math.round(34 * 0.35), 'the deepened primary ink');
+    assert.ok(light.every(({ rgb }) => chroma(rgb) <= 2), 'neutral');
+    assert.ok(draw('light', undefined).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'the colour mark keeps its wash');
+    assert.ok(draw('dark', 0).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'dark keeps its wash');
+    const half = meanOf(draw('light', 0.5).map(({ alpha }) => alpha));
+    assert.ok(half < Math.round(255 * 0.24) && half > Math.round(255 * 0.19), `the wash eases back as colour flows in: ${half}`);
+});

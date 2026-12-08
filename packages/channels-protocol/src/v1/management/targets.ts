@@ -31,6 +31,7 @@ import {
 } from '../json.js';
 import { ConversationResolvedEndpointV1ProtocolSchema } from '../provider/resolution.js';
 import { ConversationPullRequestV1Schema, ConversationScopedPullRequestTriggerV1Schema } from './sessionPullRequestBindings.js';
+import { SessionPullRequestWatchBindingV1Schema } from './sessionPullRequestWatch.js';
 
 const positiveSafeInteger = defineProtocolNumber({
     integer: true,
@@ -65,13 +66,13 @@ export const ConversationAllowedPrincipalIdsV1ProtocolSchema = defineProtocolUni
 /** The same allow-list contract is consumed by binding mutations and storage. */
 export const ConversationAllowedPrincipalIdsV1Schema = ConversationAllowedPrincipalIdsV1ProtocolSchema;
 export const ConversationAllowedPrincipalIdsV1JsonSchema: PluginJsonSchema =
-    ConversationAllowedPrincipalIdsV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationAllowedPrincipalIdsV1Schema.jsonSchema)();
 
 /** @internal Shared with policy mutations; safe-integer representation is the only ceiling. */
 export const ConversationInboundDebounceMsV1ProtocolSchema = nonnegativeSafeInteger;
 export const ConversationInboundDebounceMsV1Schema = ConversationInboundDebounceMsV1ProtocolSchema;
 export const ConversationInboundDebounceMsV1JsonSchema: PluginJsonSchema =
-    ConversationInboundDebounceMsV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationInboundDebounceMsV1Schema.jsonSchema)();
 
 const conversationSessionApprovalPolicyV1 = defineProtocolUnion([
     defineProtocolObject({
@@ -112,7 +113,15 @@ const conversationSessionBindingTargetV1 = defineProtocolObject({
     kind: defineProtocolLiteral('session'),
     sessionId: sessionIdV1,
     pullRequestLink: ConversationPullRequestV1Schema.optional(),
+    pullRequestWatch: SessionPullRequestWatchBindingV1Schema.optional(),
     policy: conversationSessionBindingPolicyV1,
+}, { policy: 'closed' });
+
+const conversationDiscussionBindingTargetV1 = defineProtocolObject({
+    kind: defineProtocolLiteral('discussion'),
+    // Discussion and Session ids use the same canonical indexed-resource grammar.
+    discussionId: SessionIdSchema,
+    policy: defineProtocolObject({ deliveryMode: defineProtocolLiteral('repliesOnly') }, { policy: 'closed' }),
 }, { policy: 'closed' });
 
 const conversationThreadRouterBindingTargetV1 = defineProtocolObject({
@@ -145,11 +154,18 @@ const conversationAutomationBindingTargetV1 = defineProtocolObject({
 }, { policy: 'closed' });
 
 /** @internal Relative-only binding target shared by persistence and present-user mutations. */
-export const ConversationBindingTargetV1ProtocolSchema = defineProtocolUnion([
+const conversationBindingTargetMembersV1 = [
     conversationSessionBindingTargetV1,
     conversationAutomationBindingTargetV1,
     conversationThreadRouterBindingTargetV1,
-]);
+    conversationDiscussionBindingTargetV1,
+] as const;
+export const ConversationBindingTargetV1ProtocolSchema = defineProtocolUnion(conversationBindingTargetMembersV1);
+
+/** Decode version skew separately from a malformed supported target. The union remains the only kind catalog. */
+export function isConversationBindingTargetKindKnownV1(kind: string): boolean {
+    return conversationBindingTargetMembersV1.some(member => member.jsonSchema.properties?.kind?.const === kind);
+}
 
 /** The persisted Channels target keeps stable Automation identity, never a mutable recipe generation. */
 export const ConversationBindingTargetV1Schema = ConversationBindingTargetV1ProtocolSchema;
@@ -175,7 +191,7 @@ export type ChannelSessionSpawnRecipeV1 = ConversationJsonObjectV1;
 export function isChannelSessionSpawnRecipeAuthorableV1(recipe: ChannelSessionSpawnRecipeV1): boolean {
     return !Object.prototype.hasOwnProperty.call(recipe, 'attestedContext');
 }
-export const ConversationBindingTargetV1JsonSchema: PluginJsonSchema = ConversationBindingTargetV1Schema.jsonSchema;
+export const ConversationBindingTargetV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingTargetV1Schema.jsonSchema)();
 
 const conversationBindingV1CommonFields = {
     v: defineProtocolLiteral(1),
@@ -221,4 +237,4 @@ export const ConversationBindingV1ProtocolSchema = defineProtocolUnion([
 
 export const ConversationBindingV1Schema = ConversationBindingV1ProtocolSchema;
 export type ConversationBindingV1 = ReturnType<typeof ConversationBindingV1Schema.parse>;
-export const ConversationBindingV1JsonSchema: PluginJsonSchema = ConversationBindingV1Schema.jsonSchema;
+export const ConversationBindingV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingV1Schema.jsonSchema)();

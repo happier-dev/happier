@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
 
@@ -20,13 +21,18 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
 
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 describe('ConnectedAccountOAuthForm', () => {
-    beforeEach(() => {
+    let restoreAuth: () => void;
+    beforeEach(async () => {
+        restoreAuth = installSignedOutAuthForTest();
         openExternalUrlMock.mockReset();
         openExternalUrlMock.mockResolvedValue(true);
     });
 
     afterEach(async () => {
+        restoreAuth();
         const { clearActiveUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
         clearActiveUnsavedChangesGuard();
     });
@@ -88,7 +94,7 @@ describe('ConnectedAccountOAuthForm', () => {
         { label: 'foreign callback', input: 'https://foreign.example.test/callback?code=synthetic-code&state=attempt-state', allowRawAuthorizationCode: true, authorizationState: 'attempt-state', accepted: false },
         { label: 'callback missing returned state', input: 'https://antigravity.google/oauth-callback?code=synthetic-code', allowRawAuthorizationCode: true, authorizationState: 'attempt-state', accepted: false },
         { label: 'code with another returned state', input: 'synthetic-code#another-attempt', allowRawAuthorizationCode: true, authorizationState: 'attempt-state', accepted: false },
-    ])('validates $label before completion effects', async ({ input, allowRawAuthorizationCode, authorizationState, accepted }) => {
+    ])('validates $label before completion effects', async ({ label, input, allowRawAuthorizationCode, authorizationState, accepted }) => {
         const onSubmit = vi.fn();
         const { ConnectedAccountOAuthForm } = await import('./ConnectedAccountOAuthForm');
         const authorizationUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -113,7 +119,37 @@ describe('ConnectedAccountOAuthForm', () => {
             });
         } else {
             expect(onSubmit).not.toHaveBeenCalled();
+            if (label === 'code with another returned state') {
+                expect(tree.find(node => node.type === ('TextInput' as never) && node.props.testID === 'connected-account-oauth:callback')
+                    .props.accessibilityLabel).toContain('connectedServices.errors.accountAuthenticationRestartRequired');
+            }
         }
+    });
+
+    it('says it waits on the sign-in page only once that page opened, as one status row rather than steps', async () => {
+        const { ConnectedAccountOAuthForm } = await import('./ConnectedAccountOAuthForm');
+        const tree = (await renderScreen(
+            <ConnectedAccountOAuthForm
+                authorizationUrl="https://claude.example/oauth/authorize"
+                callbackUrl="https://platform.claude.example/oauth/code/callback"
+                allowRawAuthorizationCode
+                submitting={false}
+                onSubmit={vi.fn()}
+            />,
+        )).tree;
+        const status = () => tree.find((node) => node.props.testID === 'connected-account-oauth:status');
+        const open = () => tree.find((node) => node.props.testID === 'connected-account-oauth:open');
+
+        expect(tree.findAll((node) => node.props.testID === 'connected-account-oauth:steps')).toHaveLength(0);
+        expect(status().props.accessibilityLabel).toContain('connectedServicesSettings.oauthOpenTitle');
+        expect(tree.findAll((node) => node.props.testID === 'connected-account-oauth:waiting-spinner')).toHaveLength(0);
+
+        await pressTestInstanceAsync(open());
+
+        expect(status().props.accessibilityLabel).toContain('connectedServicesSettings.oauthWaitingTitle');
+        expect(status().props.accessibilityLabel).toContain('connectedServicesSettings.oauthWaitingBodyCode');
+        expect(tree.findAll((node) => node.props.testID === 'connected-account-oauth:waiting-spinner').length).toBeGreaterThan(0);
+        expect(open().props.title).toBe('connectedServicesSettings.oauthOpenAgain');
     });
 
     it('keeps OAuth recovery visible when the external authorization page cannot open', async () => {
@@ -138,6 +174,9 @@ describe('ConnectedAccountOAuthForm', () => {
         );
         expect(failure.props.accessibilityRole).toBe('alert');
         expect(failure.props.accessibilityLiveRegion).toBe('assertive');
+        // Nothing opened, so nothing is waiting.
+        expect(tree.find((node) => node.props.testID === 'connected-account-oauth:status').props.accessibilityLabel)
+            .toContain('connectedServicesSettings.oauthOpenTitle');
     });
 
     it('associates an invalid callback with its exact recoverable field error', async () => {

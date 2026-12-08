@@ -6,6 +6,43 @@ import { join } from 'node:path';
 
 import { startOwnerDaemonLifecycleReconciler } from './daemonLifecycleReconciler.mjs';
 import { syncStackRuntimeDaemonPidFromDaemonState } from '../stack/runtime_daemon_state.mjs';
+import { recordStackRuntimeUpdate } from '../stack/runtime_state.mjs';
+
+test('owner stop suppresses recovery across cadence and reinstallation until explicit running desire', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-daemon-desire-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runtimeStatePath = join(root, 'stack.runtime.json');
+  await recordStackRuntimeUpdate(runtimeStatePath, {
+    daemon: { desiredStateByIdentity: { default: 'stopped', peer: 'running' } },
+  });
+  let recoveries = 0;
+  const install = (cliIdentity = 'default') => startOwnerDaemonLifecycleReconciler({
+    enabled: true, runtimeStatePath, cliIdentity,
+    observe: async () => ({ status: 'stopped' }),
+    recover: async () => { recoveries++; return { started: true }; },
+  }, { setIntervalImpl: () => ({ unref() {} }), clearIntervalImpl: () => {} });
+  for (let installation = 0; installation < 2; installation++) {
+    const reconciler = install();
+    try {
+      for (let tick = 0; tick < 5; tick++) await reconciler.reconcileNow();
+      assert.equal(recoveries, 0, 'stopped desire must prevent every recovery');
+    } finally { reconciler.close(); }
+  }
+  const peer = install('peer');
+  try {
+    await peer.reconcileNow();
+    await peer.reconcileNow();
+    assert.equal(recoveries, 1, 'one identity stop must not suppress another identity');
+  } finally { peer.close(); }
+  await recordStackRuntimeUpdate(runtimeStatePath, { daemon: { desiredStateByIdentity: { default: 'running' } } });
+  const reconciler = install();
+  try {
+    await reconciler.reconcileNow();
+    await reconciler.reconcileNow();
+    await reconciler.reconcileNow();
+    assert.equal(recoveries, 2, 'resumed desire retains one recovery per confirmed absence');
+  } finally { reconciler.close(); }
+});
 
 test('owner daemon observation persists state in service mode without enabling recovery', async () => {
   const persisted = [];
@@ -310,4 +347,50 @@ test('owner daemon reconciliation waits for recovery readiness before counting d
   assert.deepEqual(await reconciler.reconcileNow(), { started: true });
   assert.equal(recoveries, 1);
   reconciler.close();
+});
+
+test('owner recovery samples presence between authenticated membership observations', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-daemon-presence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runtimeStatePath = join(root, 'stack.runtime.json');
+  let now = 0;
+  let present = true;
+  let recoveryProbes = 0;
+  let authenticatedObservations = 0;
+  let recoveries = 0;
+  const readPresence = () => present ? { status: 'running', pid: 101 } : { status: 'stopped', pid: null };
+  const reconciler = startOwnerDaemonLifecycleReconciler({
+    enabled: true,
+    runtimeStatePath,
+    observe: async () => { authenticatedObservations++; return readPresence(); },
+    observePresence: () => { recoveryProbes++; return readPresence(); },
+    onObservationIntervalMs: 10_000,
+    onObservation: () => {},
+    recover: () => { recoveries++; return { started: true }; },
+  }, {
+    nowImpl: () => now,
+    setIntervalImpl: () => ({ unref() {} }),
+    clearIntervalImpl: () => {},
+  });
+  t.after(() => reconciler.close());
+
+  for (; now < 60_000; now += 1_000) await reconciler.reconcileNow();
+  assert.equal(authenticatedObservations, 6, 'authenticate only to project membership');
+  assert.equal(recoveryProbes, 54, 'keep presence coverage during the recovery interval');
+  assert.equal(recoveries, 0);
+
+  present = false;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-absence-unconfirmed');
+  now += 1_000;
+  assert.deepEqual(await reconciler.reconcileNow(), { started: true });
+  now += 1_000;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-recovery-already-attempted');
+
+  await recordStackRuntimeUpdate(runtimeStatePath, {
+    daemon: { desiredStateByIdentity: { default: 'stopped' } },
+  });
+  now += 1_000;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-stopped-by-owner');
+  assert.equal(recoveryProbes, 56, 'explicit Stop ends the inter-membership recovery probe');
+  assert.equal(recoveries, 1);
 });

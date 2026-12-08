@@ -1,11 +1,15 @@
 import * as React from 'react';
-import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useHomeWidgetCandidates } from '@/components/hub/layout/useHomeWidgetCandidates';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { useYourWidgetCandidatesState, type AccountInventoryStatus } from '@/components/widgets/definitions/useYourWidgetCandidates';
 import { useYourWidgetLayoutFragments } from '@/components/widgets/definitions/useYourWidgetLayoutFragments';
-import { runAddWidgetLayoutFragmentCommandV1 } from '@/components/widgets/definitions/widgetLayoutFragmentCommands';
+import { reviewAddWidgetLayoutFragmentCommandV1, runAddWidgetLayoutFragmentCommandV1 } from '@/components/widgets/definitions/widgetLayoutFragmentCommands';
 import { buildWidgetGroupFragmentEntry, WidgetGroupFragmentPreview } from '@/components/widgets/group/widgetGroupFragmentSetup';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -20,16 +24,18 @@ import {
     runWidgetSetupCommand,
     widgetDefinitionOfCandidate,
     widgetProvidedContext,
+    widgetSetupRefusal,
     type WidgetSurfaceContext,
     type WidgetSetupCommandResult,
 } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { WidgetSetupPreview } from '@/components/widgets/surface/WidgetSetupPreview';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { randomUUID } from '@/platform/randomUUID';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import type { WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
-import type { WidgetSetupDraft } from './widgetSetupModel';
+import type { WidgetSetupAdmissionResult, WidgetSetupDraft } from './widgetSetupModel';
 
 /**
  * Home and a WorkBoard have no Session or page of their own: a Session input is chosen, never
@@ -59,6 +65,7 @@ export type AccountWidgetAddInput = Readonly<{
     fragments?: readonly WidgetLayoutFragmentSummaryV1[];
     fragmentActions?: (fragment: WidgetLayoutFragmentSummaryV1) => ItemAction[];
     addGroup?: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft) => Promise<WidgetSetupCommandResult>;
+    reviewGroup?: (fragment: WidgetLayoutFragmentSummaryV1, signal: AbortSignal) => Promise<WidgetSetupAdmissionResult>;
     /** A saved group's live preview in its pane. */
     renderGroupPreview?: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, waiting?: string) => React.ReactNode;
 }>;
@@ -73,14 +80,14 @@ export type AccountWidgetAddInput = Readonly<{
 /**
  * Happier's built-in families that read as one group of their own (plan 60 AGW-14, lab `rw` AD; usage
  * lab `d2edit-G`): Machines, Usage, the Project widgets and the Session details widgets (Session summary,
- * Plan, Changes, Local services: each needs a chosen Session). On a family's own page its group leads, so Add on Usage opens
- * on the Usage widgets; elsewhere the families keep this order.
+ * Plan, Changes, Local services: each needs a chosen Session). The family matching the presenting
+ * surface leads (Project, Machines or Usage); other families keep this order, including on Account Home.
  */
 const BUILTIN_WIDGET_FAMILIES = [
-    { id: 'machines', ids: new Set<string>(MACHINE_BUILTIN_WIDGET_IDS_V1), pageId: null, title: () => t('machines.widgets.machine_fleet') },
-    { id: 'usage', ids: new Set<string>(USAGE_BUILTIN_WIDGET_IDS_V1), pageId: 'usage', title: () => t('usage.board.page.title') },
-    { id: 'projects', ids: new Set<string>(PROJECT_BUILTIN_WIDGET_IDS_V1), pageId: null, title: () => t('tabs.projects') },
-    { id: 'session', ids: new Set<string>(SESSION_COMPANION_BUILTIN_ITEM_IDS), pageId: null, title: () => t('widgetAdd.sessionDetails') },
+    { id: 'machines', ids: new Set<string>(MACHINE_BUILTIN_WIDGET_IDS_V1), ownerKind: 'corePage', pageId: 'machines', title: () => t('machines.widgets.machine_fleet') },
+    { id: 'usage', ids: new Set<string>(USAGE_BUILTIN_WIDGET_IDS_V1), ownerKind: 'corePage', pageId: 'usage', title: () => t('usage.board.page.title') },
+    { id: 'projects', ids: new Set<string>(PROJECT_BUILTIN_WIDGET_IDS_V1), ownerKind: 'project', pageId: null, title: () => t('tabs.projects') },
+    { id: 'session', ids: new Set<string>(SESSION_COMPANION_BUILTIN_ITEM_IDS), ownerKind: null, pageId: null, title: () => t('widgetAdd.sessionDetails') },
 ] as const;
 type BuiltinWidgetFamily = (typeof BUILTIN_WIDGET_FAMILIES)[number];
 function builtinWidgetFamilyOf(candidate: WidgetCandidate): BuiltinWidgetFamily | null {
@@ -131,18 +138,21 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
         };
     };
     const widgets = partitionWidgetCandidatesBySource(input.scope ? selectHostableWidgetCandidates(input.candidates, input.scope.owner.kind) : input.candidates);
-    const addGroup = input.addGroup;
-    const groups = addGroup ? (input.fragments ?? []).map(fragment => ({ ...buildWidgetGroupFragmentEntry({
+    const { addGroup, reviewGroup } = input;
+    const groupDraft = (saved: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft) => ({ ...saved, group: {
+        ...saved.group, context: draft.bindings, ...(draft.width ? { width: draft.width } : {}),
+    } });
+    const groups = addGroup && reviewGroup ? (input.fragments ?? []).map(fragment => ({ ...buildWidgetGroupFragmentEntry({
         fragment, candidates: input.candidates, scope: input.scope, context, submitLabel: input.labels.submit,
-        add: (saved, draft) => runWidgetSetupCommand(() => addGroup({ ...saved, group: {
-            ...saved.group, context: draft.bindings, ...(draft.width ? { width: draft.width } : {}),
-        } }, draft), t('widgetAdd.addFailed')),
+        add: (saved, draft) => runWidgetSetupCommand(() => addGroup(groupDraft(saved, draft), draft), t('widgetAdd.addFailed')),
+        review: (saved, draft, signal) => reviewGroup(groupDraft(saved, draft), signal),
         renderGroupPreview: input.renderGroupPreview ?? (() => null),
     }), ...(input.fragmentActions ? { actions: input.fragmentActions(fragment) } : {}) })) : [];
     const yours = [...widgets.yours.map(entry), ...groups];
-    const pageId = input.scope?.owner.kind === 'corePage' ? input.scope.owner.pageId : null;
-    const ownPage = (family: BuiltinWidgetFamily) => pageId !== null && family.pageId === pageId;
-    const families = [...BUILTIN_WIDGET_FAMILIES].sort((a, b) => Number(ownPage(b)) - Number(ownPage(a)))
+    const owner = input.scope?.owner;
+    const ownScope = (family: BuiltinWidgetFamily) => owner !== undefined && family.ownerKind === owner.kind
+        && (owner.kind !== 'corePage' || family.pageId === owner.pageId);
+    const families = [...BUILTIN_WIDGET_FAMILIES].sort((a, b) => Number(ownScope(b)) - Number(ownScope(a)))
         .map(family => ({ family, candidates: widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === family) }))
         .filter(({ candidates }) => candidates.length > 0);
     const otherBuiltIns = widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === null);
@@ -191,21 +201,46 @@ export function useAccountWidgetAddSections(input: Readonly<{
     /** Local sections are ready independently; only these remote sections are still unresolved. */
     pendingSections: readonly (Pick<WidgetAddSection, 'id' | 'title'> & Readonly<{ retry?: () => void }>)[];
 }> {
-    const installed = useHomeWidgetCandidates();
-    const appRuntime = useAppShellPluginUiProjection();
+    const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
+    const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
+    const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext);
     const { scope, instances, addInstance, labels, context, testID } = input;
-    const { candidates: yours, status: yoursStatus, retry: retryYours } = useYourWidgetCandidatesState(scope ? { serverId: scope.serverId, accountId: scope.accountId } : null, appRuntime.pluginUiProjection);
+    const presented = useLayoutPresentationActive();
+    const serverId = scope?.serverId;
+    const accountId = scope?.accountId;
+    const accountScope = React.useMemo(() => serverId && accountId ? { serverId, accountId } : null, [accountId, serverId]);
+    const availability = usePluginAccountAvailabilityReader(accountScope, undefined, { enabled: presented });
+    const installationInventory = presented ? availability?.readInstalledPlugins() : undefined;
+    const installations = installationInventory?.kind === 'available' ? installationInventory.plugins : null;
+    React.useEffect(() => {
+        if (!accountScope || !installations?.length) return;
+        const request = new AbortController();
+        fireAndForget(prepareCurrentAppShellWidgetDeclarations({ scope: accountScope, signal: request.signal }),
+            { tag: 'WidgetAdd.declarations' });
+        return () => request.abort();
+    }, [accountScope, installations]);
+    const { candidates: yours, status: yoursStatus, retry: retryYours } = useYourWidgetCandidatesState(scope ? { serverId: scope.serverId, accountId: scope.accountId } : null, pluginUiProjection);
     const candidates = React.useMemo(() => (yours.length > 0 ? [...installed, ...yours] : installed), [installed, yours]);
     const phone = useDeviceType() === 'phone';
     // Saved groups only where groups can be placed (Home, Project, plugin and core-page areas).
     const groupCapable = scope !== null && supportsWidgetGroupsV1(scope.owner.kind);
     const { fragments, status: fragmentsStatus, retry: retryFragments, actionsFor: fragmentActions } = useYourWidgetLayoutFragments(groupCapable ? { serverId: scope.serverId, accountId: scope.accountId } : null);
     const area = input.area;
+    const providedContext = React.useMemo(() => context ? widgetProvidedContext(context) : NO_PROVIDED_CONTEXT, [context]);
+    const widgetAreaContext = React.useMemo(() => scope ? { surface: scope, values: providedContext } : undefined, [providedContext, scope]);
     const addGroup = React.useCallback(async (fragment: WidgetLayoutFragmentSummaryV1) => {
         if (!scope) throw new Error('widget_area_unavailable');
         return runAcknowledgedWidgetSetupCommand(() => runAddWidgetLayoutFragmentCommandV1(fragment.group, scope,
-            { name: fragment.name, ...(area ? { area } : {}) }), t('widgetAdd.addFailed'));
-    }, [area, scope]);
+            { name: fragment.name, ...(area ? { area } : {}), widgetAreaContext }), t('widgetAdd.addFailed'));
+    }, [area, scope, widgetAreaContext]);
+    const reviewGroup = React.useCallback(async (fragment: WidgetLayoutFragmentSummaryV1, signal: AbortSignal): Promise<WidgetSetupAdmissionResult> => {
+        if (!scope) return null;
+        const review = await reviewAddWidgetLayoutFragmentCommandV1(fragment.group, scope,
+            { name: fragment.name, ...(area ? { area } : {}), widgetAreaContext, signal });
+        if (review.kind === 'ready') return { ok: true };
+        if (review.result.ok || WidgetAreaReadFailureDetailsV1Schema.safeParse(review.result.details).success) return null;
+        return widgetSetupRefusal(review.result, t('widgetAdd.addFailed'));
+    }, [area, scope, widgetAreaContext]);
     const sections = React.useMemo(() => buildAccountWidgetAddSections({
         candidates,
         instances,
@@ -213,22 +248,23 @@ export function useAccountWidgetAddSections(input: Readonly<{
         scope,
         labels,
         ...(context ? { context } : {}),
-        ...(groupCapable && scope ? { fragments, fragmentActions, addGroup, renderGroupPreview: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, waiting?: string) => (
+        ...(groupCapable && scope ? { fragments, fragmentActions, addGroup, reviewGroup, renderGroupPreview: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, waiting?: string) => (
             <WidgetGroupFragmentPreview fragment={fragment} draft={draft} candidates={candidates} scope={scope} phone={phone} waiting={waiting}
-                providedContext={context ? widgetProvidedContext(context) : NO_PROVIDED_CONTEXT} testID={`${testID}.groupPreview.${fragment.artifactId}`} />
+                providedContext={providedContext} projectContext={context?.projectContext} testID={`${testID}.groupPreview.${fragment.artifactId}`} />
         ) } : {}),
         ...(scope ? {
             renderSetupPreview: (candidate: WidgetCandidate, preview: Readonly<{ draft: WidgetSetupDraft }>) => (
                 <WidgetSetupPreview
                     scope={scope}
-                    providedContext={context ? widgetProvidedContext(context) : NO_PROVIDED_CONTEXT}
+                    providedContext={providedContext}
+                    projectContext={context?.projectContext}
                     candidate={candidate}
                     draft={preview.draft}
                     testID={`${testID}.setupPreview.${candidate.key}`}
                 />
             ),
         } : {}),
-    }), [addGroup, addInstance, appRuntime, candidates, context, fragmentActions, fragments, groupCapable, instances, labels, phone, scope, testID]);
+    }), [addGroup, addInstance, candidates, context, fragmentActions, fragments, groupCapable, instances, labels, phone, providedContext, reviewGroup, scope, testID]);
     const statuses = [yoursStatus, ...(groupCapable ? [fragmentsStatus] : [])];
     const loading = statuses.includes('loading');
     const failed = statuses.includes('failed');

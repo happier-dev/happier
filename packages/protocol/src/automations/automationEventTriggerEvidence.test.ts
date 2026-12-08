@@ -37,6 +37,7 @@ describe('Automation Event trigger evidence', () => {
     expect(isAutomationTriggerEvidenceCiphertextV1(triggerEvidence.c)).toBe(true);
 
     const wrongDomain = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_run_result',
       material,
       payload: evidence,

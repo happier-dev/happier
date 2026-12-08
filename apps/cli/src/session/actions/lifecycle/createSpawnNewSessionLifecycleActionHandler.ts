@@ -1,6 +1,7 @@
 import { isPermissionMode } from '@/api/types';
 import {
     SPAWN_SESSION_ERROR_CODES,
+    projectDaemonSpawnUnavailable,
     type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 import {
@@ -26,6 +27,7 @@ import type { SpawnConfigOptionValue } from '@happier-dev/protocol';
 import { canUseCustodianAccountForMachineRequest, RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isAdmittedRequesterSessionBootstrapCurrent } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 
 import type {
     SessionLifecycleActionHandler,
@@ -51,6 +53,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 || Object.hasOwn(rawParams, 'verifyRequesterMachineAdmissionCurrent')
                 || Object.hasOwn(rawParams, 'beforeSessionRunnerLaunch')
                 || Object.hasOwn(rawParams, 'resumeActionContext')
+                || Object.hasOwn(rawParams, 'spawnActionContext')
+                || Object.hasOwn(rawParams, 'hostReviewedChild')
                 || Object.hasOwn(rawParams, 'projectSetupOperation')
                 || Object.hasOwn(rawParams, 'requesterSessionCredentialFile')
                 || Object.hasOwn(rawParams, 'requesterSessionRuntimeContext')
@@ -60,11 +64,14 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         }
         const requesterAdmission = context?.machineAdmission;
         const requesterBootstrap = context?.requesterSessionBootstrap;
+        const launchPool = context?.multiProviderPoolLaunchAdmission;
+        if (launchPool && requesterBootstrap?.attribution.accountId !== launchPool.account.requesterAccountId) {
+            return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable');
+        }
         if ((requesterAdmission || requesterBootstrap) && !params.serverId) {
             // A Machine use grant is not a requester Account credential. No unsigned
             // shared launch may borrow the custodian's settings or subscriptions.
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Session credential unavailable' };
+            return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable');
         }
         const {
             directory,
@@ -306,8 +313,10 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 ? initialTranscriptAfterSeq
                 : undefined;
         const parsedExecutionAuthorization = SpawnSessionExecutionAuthorizationSchema.safeParse(executionAuthorization);
+        // Requester bootstrap can attach attribution without carrying local Action authority.
+        const callerAuthority = context?.callerAuthority ?? context?.localActionContext?.authority;
         const normalizedExecutionAuthorization = parsedExecutionAuthorization.success
-            && (!context?.localActionContext || context.localActionContext.authority === 'present_user')
+            && (!context?.localActionContext || callerAuthority === 'present_user')
             ? parsedExecutionAuthorization.data
             : undefined;
         const normalizedEnvironmentVariables = environmentVariables && typeof environmentVariables === 'object'
@@ -415,8 +424,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                     && await isAdmittedRequesterSessionBootstrapCurrent(context)
                 : await canUseCustodianAccountForMachineRequest(context);
             if (context?.signal?.aborted) return cancelled();
-            if (!current) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Machine admission unavailable' };
+            if (!current) return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Requester Machine admission unavailable');
         }
         const requesterWorkAttribution = requesterBootstrap
             ? RequesterWorkAttributionV1Schema.parse(requesterBootstrap.attribution)
@@ -427,9 +435,50 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         const spawnSession = createSessionStartupProjectSpawn({ context, spawnSession: params.spawnSession,
             ...(params.stopSession ? { stopSession: params.stopSession } : {}),
             ...(params.awaitAgentSessionOpen ? { awaitAgentSessionOpen: params.awaitAgentSessionOpen } : {}) });
+        const hasReviewedChildContext = Boolean(
+            context?.localActionContext?.reviewedChildActionContext
+            || (context && 'reviewedChildActionContext' in context && context.reviewedChildActionContext),
+        );
+        const hostReviewedChild = hasReviewedChildContext ? undefined : context?.localActionContext?.hostReviewedChild;
+        const hasRpcActionPair = Boolean(context?.callerInputAuthorization && context.originalActionEnvelope);
+        const hasLocalActionPair = Boolean(
+            context?.localActionContext?.externalActionExecutionAuthorization
+            && context?.localActionContext?.originalActionEnvelope,
+        );
+        const localActionContext = context?.localActionContext && !hasLocalActionPair
+            ? {
+                ...context.localActionContext,
+                externalActionExecutionAuthorization: undefined,
+                originalActionEnvelope: undefined,
+            }
+            : context?.localActionContext;
+        const spawnActionContext = hasRpcActionPair
+            ? {
+                ...buildActionExecutorContextForRpc({ ...context, serverId: params.serverId,
+                    actionId: 'session.spawn_new', externalActionExecutionAuthorization: context!.callerInputAuthorization }),
+                ...(hostReviewedChild ? { hostReviewedChild } : {}),
+            }
+            : hostReviewedChild
+                ? {
+                    ...buildActionExecutorContextForRpc({
+                        ...context,
+                        localActionContext,
+                        callerInputAuthorization: undefined,
+                        originalActionEnvelope: hasLocalActionPair
+                            ? context?.localActionContext?.originalActionEnvelope
+                            : undefined,
+                        serverId: params.serverId ?? context?.localActionContext?.serverId,
+                        actionId: 'session.spawn_new',
+                    }),
+                    hostReviewedChild,
+                }
+                : undefined;
         const buildBaseSpawnOptions = (resolvedDirectory: string): SpawnSessionOptions => ({
             ...admittedSpawnOptions,
+            ...(spawnActionContext ? { spawnActionContext } : {}),
             ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+            ...(context?.multiProviderPoolLaunchAdmission
+                ? { multiProviderPoolLaunchAdmission: context.multiProviderPoolLaunchAdmission } : {}),
             ...(context?.beforeSessionRunnerLaunch ? { beforeSessionRunnerLaunch: context.beforeSessionRunnerLaunch } : {}),
             ...(requesterWorkAttribution ? {
                 requesterWorkAttributionV1: requesterWorkAttribution,

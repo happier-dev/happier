@@ -1,4 +1,4 @@
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -26,16 +26,119 @@ const segmentedIn = (element: ReactNode) =>
   );
 
 describe('one typed field decides how a fixed choice is drawn, for every form', () => {
-  it('states a settled empty options read and withdraws that state while loading or when choices arrive', async () => {
+  it('keeps an authored short select segmented when it declares a placeholder', async () => {
+    const render = (value?: string) => <HappierInputField field={{ ...metric, placeholder: 'Choose a metric' }}
+      value={value} selection={value} options={two} frame="none" theme={theme}
+      onChange={() => {}} testID="metric" />;
+    const view = mountThroughReactNativeWeb(render());
+    const radios = () => [...view.container.querySelectorAll('[data-testid="metric.segmented"] [role="radio"]')];
+    try {
+      expect(radios().map(radio => radio.getAttribute('aria-checked'))).toEqual(['false', 'false']);
+      await view.render(render('cost'));
+      expect(radios().map(radio => radio.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+    } finally { view.unmount(); }
+  });
+
+  it('lets a suggested string choice be selected or replaced with a new name', async () => {
+    const changes = vi.fn();
+    function Profile() {
+      const [value, setValue] = useState('work');
+      return <HappierInputField field={{ path: 'profileId', title: 'Profile', widget: 'select', allowCustomValue: true }}
+        value={value} selection={value} options={[{ value: 'work', label: 'Work' }, { value: 'personal', label: 'Personal' }]}
+        onChange={next => { changes(next); setValue(String(next)); }} frame="none" theme={theme} testID="profile" />;
+    }
+    const view = mountThroughReactNativeWeb(<Profile />);
+    try {
+      const trigger = () => view.container.querySelector<HTMLElement>('[data-testid="profile.trigger"]')!;
+      expect(trigger()).not.toBeNull();
+      await act(async () => trigger().click());
+      const personal = [...view.container.querySelectorAll<HTMLElement>('[role="radio"]')].find(row => row.textContent === 'Personal')!;
+      await act(async () => personal.click());
+      expect(changes).toHaveBeenLastCalledWith('personal');
+      await act(async () => trigger().click());
+      const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
+      expect(input).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'new-profile');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(changes).toHaveBeenLastCalledWith('new-profile');
+      await act(async () => trigger().click());
+      expect(trigger().textContent).toContain('new-profile');
+    } finally { view.unmount(); }
+  });
+  it('offers an empty inventory action only when there is nothing to choose', async () => {
+    const connect = vi.fn();
+    const props = { field: metric, value: undefined, options: [], onChange: vi.fn(),
+      optionsEmptyAction: <button onClick={connect}>Connect a source</button>,
+      frame: 'none' as const, theme, testID: 'metric' };
+    const view = mountThroughReactNativeWeb(<HappierInputField {...props} optionsStatus="ready" />);
+    const button = () => [...view.container.querySelectorAll<HTMLElement>('[role="button"],button')]
+      .find(item => item.textContent === 'Connect a source');
+    const box = () => view.container.querySelector('[data-testid="metric.trigger"]');
+    try {
+      expect(button()).toBeDefined();
+      // Nothing to choose and a next step: the empty line and its action stand alone, with no dead field box above.
+      expect(box()).toBeNull();
+      expect(view.container.querySelector('[aria-live="polite"]')?.textContent?.trim()).toBeTruthy();
+      await act(async () => button()!.click());
+      expect(connect).toHaveBeenCalledOnce();
+      expect(props.onChange).not.toHaveBeenCalled();
+      await view.render(<HappierInputField {...props} optionsStatus="ready" disabled />);
+      expect(button()).toBeUndefined();
+      // Without an offered step the field box stays and reads the (empty) answer.
+      expect(box()?.getAttribute('aria-disabled')).toBe('true');
+      await view.render(<HappierInputField {...props} optionsStatus="loading" />);
+      expect(button()).toBeUndefined();
+      await view.render(<HappierInputField {...props} optionsStatus="failed" />);
+      expect(button()).toBeUndefined();
+      await view.render(<HappierInputField {...props} optionsStatus="ready" options={two} />);
+      expect(button()).toBeUndefined();
+    } finally { view.unmount(); }
+  });
+  it('keeps a field with a footer action openable while it has nothing to choose yet', async () => {
+    const create = vi.fn();
+    const view = mountThroughReactNativeWeb(<HappierInputField field={metric} value={undefined} options={[]}
+      optionsStatus="ready" choiceFooterAction={{ label: 'New folder…', onPress: create }}
+      onChange={vi.fn()} frame="none" theme={theme} testID="metric" />);
+    try {
+      const box = view.container.querySelector<HTMLElement>('[data-testid="metric.trigger"]')!;
+      expect(box.getAttribute('aria-disabled')).not.toBe('true');
+      await act(async () => box.click());
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="metric.footer"]')!.click());
+      expect(create).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+  it('explains pending and empty choices and withdraws the notice when choices arrive', async () => {
     const props = { field: { path: 'session', title: 'Session', widget: 'select' as const }, value: undefined,
       options: [], onChange: () => {}, frame: 'none' as const, theme, testID: 'session' };
     const view = mountThroughReactNativeWeb(<HappierInputField {...props} optionsStatus="ready" />);
     try {
-      expect(view.container.querySelector('[aria-live="polite"]')?.textContent?.trim()).toBeTruthy();
+      const empty = view.container.querySelector('[aria-live="polite"]')?.textContent?.trim();
+      expect(empty).toBeTruthy();
       await view.render(<HappierInputField {...props} optionsStatus="loading" />);
-      expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
+      const pending = view.container.querySelector('[aria-live="polite"]')?.textContent?.trim();
+      expect(pending).toBeTruthy();
+      expect(pending).not.toBe(empty);
+      expect(view.container.querySelector('[data-testid="session.trigger"]')?.getAttribute('aria-disabled')).toBe('true');
       await view.render(<HappierInputField {...props} optionsStatus="ready" options={[{ value: 'session', label: 'Project session' }]} />);
       expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
+    } finally { view.unmount(); }
+  });
+  it('keeps new-name entry available with empty, pending, or failed suggestions', async () => {
+    const props = { field: { path: 'profileId', title: 'Profile', widget: 'select' as const, allowCustomValue: true },
+      value: 'new-profile', selection: 'new-profile', options: [], onChange: vi.fn(), frame: 'none' as const,
+      theme, testID: 'profile', controlTestID: 'profile-name' };
+    const view = mountThroughReactNativeWeb(<HappierInputField {...props} optionsStatus="ready" />);
+    try {
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="profile.trigger"]')!.click());
+      for (const optionsStatus of ['ready', 'loading', 'failed'] as const) {
+        await view.render(<HappierInputField {...props} optionsStatus={optionsStatus} />);
+        const input = view.container.querySelector<HTMLInputElement>('[data-testid="profile-name"]')!;
+        expect(input.value).toBe('new-profile');
+        expect(input.disabled).toBe(false);
+        expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
+      }
     } finally { view.unmount(); }
   });
   it('does not offer a picker whose choices failed to load: Browse waits for Retry', async () => {
@@ -59,7 +162,7 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       expect(trigger(view)?.getAttribute('aria-disabled')).toBe('true');
     } finally { view.unmount(); }
   });
-  it('reads a declared "all" answer without an empty-options notice when nothing is there to narrow by', () => {
+  it('keeps the declared all answer and explains why its empty inventory cannot be opened', async () => {
     const view = mountThroughReactNativeWeb(
       <HappierInputField
         field={{ path: 'agents', title: 'Agents', widget: 'multiselect', placeholder: 'All agents', required: false }}
@@ -75,9 +178,15 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
     );
     try {
       expect(view.container.textContent).toContain('All agents');
-      expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
+      expect(view.container.querySelector('[aria-live="polite"]')?.textContent?.trim()).toBeTruthy();
       // An empty set has nothing to open: the field reads its answer and does not offer a blank list.
       expect(view.container.querySelector('[data-testid="agents.trigger"]')?.getAttribute('aria-disabled')).toBe('true');
+      await view.render(<HappierInputField
+        field={{ path: 'agents', title: 'Agents', widget: 'multiselect', placeholder: 'All agents', required: false }}
+        value={[]} selection={[]} options={[{ value: 'codex', label: 'Codex' }]} optionsStatus="ready"
+        onChange={() => {}} frame="none" theme={theme} testID="agents" />);
+      expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="agents.trigger"]')?.getAttribute('aria-disabled')).not.toBe('true');
     } finally { view.unmount(); }
   });
   it('draws two to four short choices as one segmented control and pins the pressed value', () => {

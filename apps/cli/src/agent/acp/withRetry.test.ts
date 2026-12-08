@@ -5,15 +5,34 @@ import { logger } from '@/ui/logger';
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
 
 describe('withRetry', () => {
+  it.each([-32700, -32600, -32601, -32602])('does not resend an identical deterministic JSON-RPC rejection (%s)', async code => {
+    const failure = Object.assign(new Error('Invalid request parameters'), { code });
+    const operation = vi.fn(async () => { throw failure; });
+    await expect(withRetry(operation, { operationName: 'Initialize', maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 1 }))
+      .rejects.toBe(failure);
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains retries for a transient provider rate limit', async () => {
+    let attempts = 0;
+    const result = await withRetry(async () => {
+      if (++attempts === 1) throw Object.assign(new Error('Rate limit'), { code: 429 });
+      return 'ready';
+    }, { operationName: 'Authenticate', maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 1 });
+    expect(result).toBe('ready');
+    expect(attempts).toBe(2);
+  });
+
   it('retains the numeric request error code without exposing provider error data', () => {
     const secret = 'Bearer must-not-appear-in-acp-request-log';
-    const error = Object.assign(new Error(secret), {
+    const error = Object.assign(new Error('PRIVATE_ACP_PROVIDER_RESPONSE ' + secret), {
       code: -32000,
       data: { reason: 'onboarding_failed', message: secret },
     });
     const record = createAcpRequestFailureLogRecord({ operation: 'NewSession', error });
 
     expect(record).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection', requestErrorCode: -32000 });
+    expect(JSON.stringify(record)).not.toContain('PRIVATE_ACP_PROVIDER_RESPONSE');
     expect(JSON.stringify(record)).not.toContain(secret);
     expect(JSON.stringify(record)).not.toContain('onboarding_failed');
     expect(createAcpRequestFailureLogRecord({
@@ -21,7 +40,7 @@ describe('withRetry', () => {
     })).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection' });
   });
 
-  it('wraps non-Error thrown values with useful details', async () => {
+  it('wraps non-Error thrown values without serializing arbitrary native data', async () => {
     const thrown = { code: 'E_FAIL', detail: { nested: 'boom' } };
 
     const outcome = await withRetry(
@@ -44,9 +63,10 @@ describe('withRetry', () => {
     expect(outcome.error).toBeInstanceOf(Error);
     const message = (outcome.error as Error).message;
     expect(message).not.toBe('[object Object]');
-    expect(message).toContain('E_FAIL');
-    expect(message).toContain('nested');
-    expect(message).toContain('boom');
+    expect(outcome.error).toMatchObject({ code: 'E_FAIL' });
+    expect(outcome.error).not.toHaveProperty('cause');
+    expect(message).not.toContain('nested');
+    expect(message).not.toContain('boom');
   });
 
   it('preserves Error instances as-is', async () => {
@@ -61,8 +81,8 @@ describe('withRetry', () => {
     ).rejects.toBe(err);
   });
 
-  it('does not retry errors explicitly classified as non-retryable', async () => {
-    const err = Object.assign(new Error('outcome unknown'), { retryable: false as const });
+  it.each([{ retryable: false }, { canTryAgain: false }])('does not retry errors explicitly classified as non-retryable (%o)', async flags => {
+    const err = Object.assign(new Error('outcome unknown'), flags);
     const operation = vi.fn(async () => {
       throw err;
     });

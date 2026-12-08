@@ -1,8 +1,16 @@
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
+import fastify from 'fastify';
+import { serializerCompiler } from 'fastify-type-provider-zod';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createSpawnHappyCliEnvScope, publishPinnedRunnerSnapshotFixture } from '@/testkit/process/spawnHappyCliHarness';
 import { routeSpawnModeAndWaitForWebhook } from './routeSpawnModeAndWaitForWebhook';
@@ -23,6 +31,7 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { resolveCodexCliSessionExtraOptions } from '../../../../../packages/plugins/codex/src/agent/cli/command';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const envScope = createSpawnHappyCliEnvScope();
 afterEach(() => { envScope.restore(); vi.unstubAllEnvs(); reloadConfiguration(); vi.unstubAllGlobals(); });
@@ -82,19 +91,19 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] },
         });
         vi.stubEnv('PATH', '');
-        const pidToTrackedSession = new Map<number, TrackedSession>();
-        const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
-        const pidToSpawnResultResolver = new Map<number, (result: SpawnSessionResult) => void>();
-        const pidToSpawnWebhookTimeout = new Map<number, NodeJS.Timeout>();
-        const spawnResourceCleanupByPid = new Map<number, () => void | Promise<void>>();
-        const sessionAttachCleanupByPid = new Map<number, () => Promise<void>>();
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
+        const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+        const spawnResultResolverByKey = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
+        const spawnWebhookTimeoutByKey = new Map<SessionTrackingKey, NodeJS.Timeout>();
+        const spawnResourceCleanupByKey = new Map();
+        const sessionAttachCleanupByKey = new Map();
         const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(root, 'device-key.json') });
         const lifecycle = createSpawnLifecycleCallbacks({
             connectedServicesBindingsRaw: null, catalogAgentId: null, materializationKey: 'fixture',
             hasConnectedServiceAuth: () => false,
             getSpawnResourceCleanupOnExit: () => null, onSpawnResourceCleanupArmed: () => {},
-            spawnResourceCleanupByPid, getSessionAttachCleanup: () => null, setSessionAttachCleanup: () => {},
-            sessionAttachCleanupByPid,
+            spawnResourceCleanupByKey, getSessionAttachCleanup: () => null, setSessionAttachCleanup: () => {},
+            sessionAttachCleanupByKey,
             persistAcceptedSpawnMarker: async (trackedSession, options) => {
                 try {
                     await persistAcceptedSpawnMarker({ trackedSession, deviceLocalSecretStorage, ...options });
@@ -107,7 +116,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
         const backendTarget = { kind: 'backend' as const, sourceKind: 'built_in' as const, backendId: agentId };
         const spawnOptions = { directory, backendTarget };
         const onChildExited = createOnChildExited({
-            pidToTrackedSession, spawnResourceCleanupByPid, sessionAttachCleanupByPid,
+            trackedSessionsByKey, spawnResourceCleanupByKey, sessionAttachCleanupByKey,
             getApiMachineForSessions: () => null,
         });
         const childExitObservations: Promise<void>[] = [];
@@ -117,10 +126,10 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
                 : { kind: 'runner' as const, startingMode: 'remote' as const },
             terminalRequest: { requested: 'plain' as const },
             directory, options: spawnOptions, trackedSpawnOptions: spawnOptions,
-            normalizedExistingSessionId: '', effectiveResume: '',
+            normalizedExistingSessionId: 'session-native-admission', effectiveResume: '',
             effectiveBackendTargetV2: backendTarget,
             directoryCreated: false, extraEnvForChildWithMessage: {}, processEnv: { ...process.env }, happyHomeDir: homeDir,
-            pidToTrackedSession, pidToAwaiter, pidToSpawnResultResolver, pidToSpawnWebhookTimeout,
+            trackedSessionsByKey, spawnAwaiterByKey, spawnResultResolverByKey, spawnWebhookTimeoutByKey,
             // Plain launch readiness comes from the canonical webhook owner, never a fixture Session resolver.
             resolveCanonicalTrackedSessionId: () => { throw new Error('Plain routing must not consult the terminal-host Session resolver'); },
             onChildExited: (...args: Parameters<typeof onChildExited>) => {
@@ -133,15 +142,94 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             logDebug: () => {}, warn: () => {},
         };
         const offline = new Error('Node release service unavailable');
-        vi.stubGlobal('fetch', async () => { throw offline; });
-        Object.defineProperty(process, 'execPath', { configurable: true, value: join(root, 'happier') });
+        let bootstrapFetches = 0;
+        vi.stubGlobal('fetch', async () => { bootstrapFetches += 1; throw offline; });
         let launching: Promise<SpawnSessionResult> | undefined;
         try {
+            phase = 'refuse stale source dependencies before runtime bootstrap or child launch';
+            const sourceRoot = join(root, 'source-bundle');
+            const sourceEntrypoint = join(sourceRoot, 'apps/cli/src/index.mjs');
+            const markerPath = join(root, 'installed-dependencies');
+            const generationPath = join(root, 'dependency-generation');
+            mkdirSync(dirname(sourceEntrypoint), { recursive: true });
+            writeFileSync(sourceEntrypoint, 'import "./removed-dependency.mjs";');
+            writeFileSync(markerPath, JSON.stringify({ identity: 'after-refresh' }));
+            writeFileSync(join(sourceRoot, 'source-bundle.json'), JSON.stringify({
+                identity: 'captured-source-fixture', entrypoint: sourceEntrypoint,
+                dependencyPublication: { identity: 'before-refresh', generation: null, writerActive: false, markerPath, generationPath },
+            }));
+            // Match Stack's source launch provenance in both the process and
+            // the request environment; a native snapshot flag cannot stand in
+            // for the actual source-runtime contract.
+            const sourceEnv = {
+                HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: sourceEntrypoint,
+                HAPPIER_STACK_CLI_ROOT_DIR: dirname(dirname(sourceEntrypoint)),
+                HAPPIER_CLI_ROOT_DIR: dirname(dirname(sourceEntrypoint)),
+                HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '0',
+                HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: undefined,
+                HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: undefined,
+                HAPPIER_MANAGED_NODE_BIN: originalExecPath,
+            };
+            let stale: SpawnSessionResult;
+            const sourceEnvScope = createEnvKeyScope(Object.keys(sourceEnv));
+            sourceEnvScope.patch(sourceEnv);
+            try {
+                stale = await routeSpawnModeAndWaitForWebhook({ ...params, processEnv: { ...process.env } });
+            } finally {
+                sourceEnvScope.restore();
+            }
+            expect(stale).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED',
+                errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', subtype: 'no_closure' } });
+
+            phase = 'preserve an unfinished writer refusal through the serialized operation result';
+            const installRoot = join(root, 'installation');
+            const installMarker = join(installRoot, 'node_modules', 'publication.json');
+            const ownerPath = join(installRoot, 'apps', 'stack');
+            mkdirSync(dirname(installMarker), { recursive: true });
+            mkdirSync(dirname(ownerPath), { recursive: true });
+            symlinkSync(fileURLToPath(new URL('../../../../stack', import.meta.url)), ownerPath,
+                process.platform === 'win32' ? 'junction' : 'dir');
+            writeFileSync(installMarker, JSON.stringify({ identity: 'before-refresh' }));
+            writeFileSync(generationPath, JSON.stringify({ generation: 2, completedGeneration: 1 }));
+            writeFileSync(join(sourceRoot, 'source-bundle.json'), JSON.stringify({
+                dependencyPublication: { identity: 'before-refresh', generation: 1, writerActive: false,
+                    markerPath: installMarker, generationPath },
+            }));
+            const writerRefusal = await routeSpawnModeAndWaitForWebhook({ ...params,
+                processEnv: { ...process.env, ...sourceEnv, HAPPIER_DEV_TARGET_EXECUTION: undefined,
+                    HAPPIER_STACK_HOME_DIR: join(root, 'dependency-home') } });
+            if (writerRefusal.type !== 'error') throw new Error('Expected writer refusal');
+            const app = fastify().setSerializerCompiler(serializerCompiler);
+            app.post('/spawn-session', { schema: { response: { 500: SpawnSessionControlErrorResponseSchema } } },
+                (_request, reply) => reply.code(500).send(projectSpawnSessionControlErrorResponse(writerRefusal)));
+            try {
+                const serialized = await app.inject({ method: 'POST', url: '/spawn-session' });
+                const response = SpawnSessionControlErrorResponseSchema.parse(serialized.json());
+                const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+                    errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
+                }));
+                const operations = createHostActionOperationRuntime({ machineId: 'source-worker',
+                    resolveAccountId: async () => 'source-owner', generateOperationId: () => 'source-refusal' });
+                await operations.observeExecution({ actionId: 'session.spawn_new',
+                    input: { creationKey: 'source-refusal', executionTarget: { serverId: 'fixture-home', machineId: 'source-worker' },
+                        directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                    execute: async () => ({ ok: true, result }),
+                });
+                expect(await operations.handlers.getV2({ operationId: 'source-refusal', waitForTerminal: true }))
+                    .toMatchObject({ kind: 'found', operation: { result: { type: 'error',
+                        launchError: { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', subtype: 'writer_active' } } } });
+            } finally { await app.close(); }
+            expect(bootstrapFetches).toBe(0);
+            expect(trackedSessionsByKey.size).toBe(0);
+            expect(spawnWebhookTimeoutByKey.size).toBe(0);
+            await expect(listSessionMarkers()).resolves.toEqual([]);
+
             phase = 'reject managed JavaScript runtime bootstrap while offline';
+            Object.defineProperty(process, 'execPath', { configurable: true, value: join(root, 'happier') });
             await expect(routeSpawnModeAndWaitForWebhook(params)).rejects.toMatchObject({
                 message: 'Managed JavaScript runtime is unavailable: bootstrap failed', cause: offline,
             });
-            expect(pidToTrackedSession.size).toBe(0);
+            expect(trackedSessionsByKey.size).toBe(0);
             await expect(listSessionMarkers()).resolves.toEqual([]);
 
             const managedRoot = join(homeDir, 'tools', 'js-runtime', 'current');
@@ -169,16 +257,18 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
                     throw new Error('Invalid native runner receipt');
                 }
                 native = { pid: parsed.pid, args: parsed.args };
-                expect(pidToTrackedSession.size).toBe(1);
+                expect(trackedSessionsByKey.size).toBe(1);
             });
             if (!native) throw new Error('Missing native runner receipt');
-            const tracked = [...pidToTrackedSession.values()][0]!;
+            const tracked = [...trackedSessionsByKey.values()][0]!;
             phase = 'persist accepted runner marker custody';
             await tracked.acceptedSpawnMarkerGate;
-            expect(native.args).toEqual([agentId, '--happy-starting-mode', 'remote', '--started-by', 'daemon']);
+            expect(native.args).toEqual([agentId, '--happy-starting-mode', 'remote', '--started-by', 'daemon',
+                '--existing-session', 'session-native-admission']);
             // Exercise the runner's actual argument parser and Session binding,
             // not a separately reconstructed Workflow/daemon starting mode.
             const parsed = partitionProviderSessionArgs({ args: native.args, providerSubcommand: agentId });
+            expect(parsed.existingSessionId).toBe('session-native-admission');
             const codexOptions = agentId === 'codex'
                 ? resolveCodexCliSessionExtraOptions({
                     startingMode: parsed.startingMode, directory: parsed.directory, agentArgs: parsed.providerArgs,
@@ -194,7 +284,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             expect(binding.runtimePreferences.startingMode).toBe('remote');
             const acceptedMarkers = await listSessionMarkers();
             expect(acceptedMarkers).toEqual(expect.arrayContaining([expect.objectContaining({
-                pid: tracked.pid, happySessionId: `PID-${tracked.pid}`, cwd: directory,
+                pid: tracked.pid, happySessionId: 'session-native-admission', cwd: directory,
                 processStartTimeMs: tracked.processStartTimeMs,
             })]));
             const marker = acceptedMarkers.find(candidate => candidate.pid === tracked.pid);
@@ -202,8 +292,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(marker.respawn, { deviceLocalSecretStorage }))
                 .toMatchObject({ directory, backendTarget });
             const onWebhook = createOnHappySessionWebhook({
-                pidToTrackedSession, pidToAwaiter, spawnResourceCleanupByPid, sessionAttachCleanupByPid,
-                deviceLocalSecretStorage,
+                trackedSessionsByKey, spawnAwaiterByKey, deviceLocalSecretStorage,
             });
             phase = 'admit the canonical Session webhook';
             await onWebhook('session-native-admission', {
@@ -220,10 +309,10 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             expect(await listSessionMarkers()).toEqual(expect.arrayContaining([expect.objectContaining({
                 pid: native.pid, happySessionId: 'session-native-admission',
             })]));
-            expect(pidToAwaiter.size).toBe(0);
-            expect(pidToSpawnWebhookTimeout.size).toBe(0);
+            expect(spawnAwaiterByKey.size).toBe(0);
+            expect(spawnWebhookTimeoutByKey.size).toBe(0);
         } finally {
-            for (const tracked of pidToTrackedSession.values()) {
+            for (const tracked of trackedSessionsByKey.values()) {
                 const child = tracked.childProcess;
                 if (child && child.exitCode === null && child.signalCode === null) {
                     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
@@ -231,7 +320,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
                     await exited;
                 }
             }
-            for (const timeout of pidToSpawnWebhookTimeout.values()) clearTimeout(timeout);
+            for (const timeout of spawnWebhookTimeoutByKey.values()) clearTimeout(timeout);
             // Exit retirement still owns files beneath this temporary home.
             await Promise.all(childExitObservations);
             await runtime.dispose();

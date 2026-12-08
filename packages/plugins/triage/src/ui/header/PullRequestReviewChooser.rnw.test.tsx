@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { fanoutStarts } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/plugin-sdk/reviews';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { SelectActionInputRequest, SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionFailureV1, SelectActionInputRequest, SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import {
   createPluginUiTestkit,
+  createPluginUiActionControlTestHost,
   createSurfaceContextFixture,
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
@@ -17,13 +21,14 @@ import {
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriageStartPullRequestReviewInputV1Schema } from '../../actions/entrySessionProtocol.js';
+import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriagePreparePullRequestReviewResultV1Schema, TriageStartPullRequestReviewInputV1Schema } from '../../actions/entrySessionProtocol.js';
 import { createTriageStartPullRequestReviewActionHandler } from '../../actions/entrySession.js';
 import type { TriagePendingPullRequestReviewV1 } from './useEntrySessionStart.js';
 import { TriagePullRequestReviewChooser } from './PullRequestReviewChooser.js';
 import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
+import { createTriagePullRequestReviewActionTestkit, testkitTriageActionId, TESTKIT_OBSERVED_REVISION, TESTKIT_REVIEW_WORKFLOW_RECEIPT } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -97,12 +102,24 @@ async function mountChooser(executeAction: (
   input: unknown,
 ) => Promise<unknown>, selectActionInput: (
   request: SelectActionInputRequest,
-) => Promise<SelectActionInputResult> = async () => ({ kind: 'executionRunLaunch', input: {} }),
-catalog = createReviewCatalog()): Promise<Readonly<{
+) => Promise<SelectActionInputResult> = async () => ({ kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT }),
+catalog = createReviewCatalog(), notifications: string[] = [],
+executeControl?: Parameters<typeof createPluginUiActionControlTestHost>[0],
+pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void): Promise<Readonly<{
   fixture: PluginUiTestkit;
   focusedLabels: readonly string[];
+  controls: ReturnType<typeof createPluginUiActionControlTestHost>;
 }>> {
   const focusedLabels: string[] = [];
+  const controls = createPluginUiActionControlTestHost(executeControl ?? (async ({ action, input }) => {
+    try { return { ok: true, result: await executeAction(typeof action === 'string' ? action : action.localId, input) as import('@happier-dev/plugin-sdk').JsonValue }; }
+    catch (error) {
+      return isPluginError(error)
+        ? { ok: false, errorCode: error.code, error: error.message,
+            ...(error.details === undefined ? {} : { details: error.details }) }
+        : { ok: false, errorCode: 'timeout', error: 'outcome unknown' };
+    }
+  }));
   const surface = defineUiSurface(function ReviewChooserProbe(): React.ReactElement {
     const invokingAction = usePluginUiFocusTarget();
     const [visible, setVisible] = React.useState(false);
@@ -115,7 +132,7 @@ catalog = createReviewCatalog()): Promise<Readonly<{
         />
         {visible ? (
           <TriagePullRequestReviewChooser
-            pending={PENDING}
+            pending={pending}
             onFinished={() => { setVisible(false); }}
           />
         ) : null}
@@ -136,7 +153,15 @@ catalog = createReviewCatalog()): Promise<Readonly<{
       },
     }),
     handlers: {
-      executeAction: async ({ action, input }) => action === 'actions/read-v1'
+      actionControl: controls.handler,
+      ...(onPresentFailure === undefined ? {} : {
+        presentActionFailure: async ({ failure }) => {
+          onPresentFailure(failure);
+          return { reason: 'Review start needs attention.', nextStep: null, technicalDetails: [] };
+        },
+      }),
+      notify: async ({ message }) => { notifications.push(message); },
+      executeAction: async ({ action, input }) => testkitTriageActionId(action) === 'actions/read-v1'
         ? await readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) })
         : await executeAction(String(action), input),
       selectActionInput: async ({ request }) => await selectActionInput(request),
@@ -145,14 +170,39 @@ catalog = createReviewCatalog()): Promise<Readonly<{
   mounted.push(fixture);
   await fixture.press(await fixture.getByRole('button', { name: 'Run code review' }));
   await settle();
-  return { fixture, focusedLabels };
+  return { fixture, focusedLabels, controls };
 }
 
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
+const DEFAULT_REVIEW_INPUT = ReviewStartInputSchema.parse({
+  reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: PENDING.instructions,
+});
+
 describe('the mounted selected-PR review chooser', () => {
+  it('uses the shared Review composition for a person without listing or requiring an engine', async () => {
+    const calls: Array<{ action: string; input: unknown }> = [];
+    const input = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'person',
+      principal: { kind: 'account', accountId: 'requested-person' }, required: true }], instructions: PENDING.instructions });
+    const { controls } = await mountChooser(async (action, request) => {
+      calls.push({ action, input: request });
+      if (action === 'review.engines.list') return { items: [] };
+      if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
+        expect(TriageStartPullRequestReviewInputV1Schema.parse(request)).toMatchObject({ reviewInput: input });
+        return { v: 1, status: 'accepted', reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT };
+      }
+      if (action === 'session.open') return null;
+      throw new Error('Unexpected Action');
+    }, async () => ({ kind: 'reviewComposition', input }));
+    expect(calls).toEqual([]);
+    await controls.press('Start review');
+    await settle();
+    expect(calls.map(call => call.action)).toEqual([TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, 'session.open']);
+    expect(calls[0]?.input).toMatchObject({ sessionId: PENDING.sessionId, review: PENDING.review, reviewInput: input });
+  });
+
   it.each([
     {
       name: 'Saved Secret',
@@ -199,13 +249,12 @@ describe('the mounted selected-PR review chooser', () => {
               inventory: { state: 'complete', files: [], reasons: [] }, attributionScope: 'unknown', freshness: 'current',
             } };
             reviewInputs.push(input);
-            return { results: [{ key: 'codex', ok: true, result: { runId: 'review-run' } }] };
+            return TESTKIT_REVIEW_WORKFLOW_RECEIPT;
           },
         },
       },
     } as unknown as PluginInvocationContext;
-    const { fixture } = await mountChooser(async (action, input) => {
-      if (action === 'review.engines.list') return { items: [{ engineId: 'codex', label: 'Codex', capabilities: { structuredNarration: true } }] };
+    const { controls } = await mountChooser(async (action, input) => {
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) return await handler(TriageStartPullRequestReviewInputV1Schema.parse(input), context);
       if (action === 'session.open') return null;
       throw new Error(`Unexpected action ${action}`);
@@ -213,30 +262,30 @@ describe('the mounted selected-PR review chooser', () => {
       selections.push(request);
       return await admission;
     });
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    const press = controls.press('Start review');
     await settle();
     expect(events).toEqual([]);
     expect(selections).toEqual([{
-      hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
+      hostAction: { action: 'review.start', projection: 'composition' },
       sessionId: PENDING.sessionId, serverId: PENDING.review.workspace.serverId,
-      draft: { engineIds: ['codex'], instructions: PENDING.instructions },
+      draft: { instructions: PENDING.instructions },
     }]);
-    await act(async () => { finishAdmission({ kind: 'executionRunLaunch', input: credentials }); });
+    await act(async () => { finishAdmission({ kind: 'reviewComposition', input: ReviewStartInputSchema.parse({
+      ...DEFAULT_REVIEW_INPUT, ...credentials, outputs: ['walkthrough'], narrator: { engineId: 'codex' },
+    }) }); await press; });
     await settle();
     expect(events).toEqual(['verify', 'scm.diffSummary.capture', 'review.start']);
     expect(reviewInputs).toEqual([expect.objectContaining({
-      sessionId: PENDING.sessionId, engineIds: ['codex'], instructions: PENDING.instructions,
+      sessionId: PENDING.sessionId, reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: PENDING.instructions,
       ...credentials, comparisonId: 'c'.repeat(64),
       base: { kind: 'commit', baseCommit: PENDING.review.observed.baseSha },
       scmPullRequestReviewScope: expect.objectContaining({ pullRequest: { number: 17 } }),
     })]);
   });
 
-  it.each(['cancelled', 'unavailable'])('does not invoke the PR handler when host launch admission is %s', async (failure) => {
+  it.each(['cancelled', 'unavailable'])('does not invoke the PR handler when shared composition is %s', async (failure) => {
     const starts: unknown[] = [];
-    const { fixture } = await mountChooser(async (action, input) => {
-      if (action === 'review.engines.list') return { items: [{ engineId: 'codex', label: 'Codex', capabilities: { structuredNarration: true } }] };
+    const { controls } = await mountChooser(async (action, input) => {
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
         starts.push(input);
         return { v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: [] };
@@ -247,27 +296,21 @@ describe('the mounted selected-PR review chooser', () => {
       if (failure === 'unavailable') throw new Error('Host admission unavailable');
       return { kind: 'cancelled' };
     });
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    await controls.press('Start review');
     await settle();
     expect(starts).toEqual([]);
-    expect(await fixture.getByRole('button', { name: failure === 'cancelled' ? 'Start review' : 'Try again' })).toBeDefined();
+    expect(controls.presentation(failure === 'cancelled' ? 'Start review' : 'Try again')).toBeDefined();
   });
 
-  it('lists exact current engines, requires an explicit choice, starts once, then opens the stable Session', async () => {
+  it.each(['native', 'workflow', 'workflowWithWarning'])('starts the selected composition once and opens the stable Session (%s)', async admission => {
     const calls: Array<Readonly<{ action: string; input: unknown }>> = [];
-    const { fixture, focusedLabels } = await mountChooser(async (action, input) => {
+    const notifications: string[] = [];
+    const { controls } = await mountChooser(async (action, input) => {
       calls.push({ action, input });
-      if (action === 'review.engines.list') {
-        return {
-          sessionId: 'session-review',
-          items: [
-            { engineId: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } },
-            { engineId: 'claude', label: 'Claude', enabled: true, capabilities: { structuredNarration: true } },
-          ],
-        };
-      }
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
+        if (admission !== 'native') return { v: 1, status: 'accepted',
+          reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT, review: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound,
+          ...(admission === 'workflowWithWarning' ? { failure: { codes: ['unavailable'], requestId: 'relation-write-17' } } : {}) };
         return {
           v: 1,
           status: 'started',
@@ -277,213 +320,260 @@ describe('the mounted selected-PR review chooser', () => {
       }
       if (action === 'session.open') return null;
       throw new Error(`Unexpected action ${action}`);
-    });
+    }, undefined, undefined, notifications);
 
-    expect(focusedLabels.at(-1)).toBe('Codex');
-    expect(calls.map((call) => call.action)).toEqual(['review.engines.list']);
-
-    const focusTransfers = focusedLabels.length;
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Claude' }));
-    expect(focusedLabels).toHaveLength(focusTransfers);
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    expect(calls).toEqual([]);
+    await controls.press('Start review');
     await settle();
 
     expect(calls.map((call) => call.action)).toEqual([
-      'review.engines.list',
       TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
       'session.open',
     ]);
-    expect(calls[1]?.input).toMatchObject({
-      v: 1,
-      sessionId: 'session-review',
-      engineIds: ['codex', 'claude'],
-      instructions: PENDING.instructions,
-      review: PENDING.review,
-      outputs: ['walkthrough'],
-      narrator: { engineId: 'codex' },
+    expect(calls[0]?.input).toMatchObject({
+      v: 1, sessionId: PENDING.sessionId, review: PENDING.review, reviewInput: DEFAULT_REVIEW_INPUT,
       comparisonSource: PENDING.comparisonSource,
     });
+    if (admission === 'workflowWithWarning') {
+      expect(notifications.join(' ')).toContain('relation-write-17');
+      expect(notifications.join(' ')).toContain('Review started. Relation not recorded.');
+    }
   });
 
-  it('requires a real narration capability and permits the reader to choose findings only', async () => {
-    const requests: unknown[] = [];
-    const { fixture } = await mountChooser(async (action, input) => {
-      if (action === 'review.engines.list') return { items: [{ engineId: 'cli', label: 'CLI', enabled: true }] };
-      if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
-        requests.push(input);
-        return { v: 1, status: 'started', startedEngineIds: ['cli'], failedEngineIds: [] };
-      }
-      if (action === 'session.open') return null;
-      throw new Error(`Unexpected action ${action}`);
-    });
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'CLI' }));
-    expect((await fixture.getByRole('button', { name: 'Start review' })).state?.disabled).toBe(true);
-    await fixture.press(await fixture.getByRole('switch', { name: 'Also write a walkthrough' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
-    await settle();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).not.toHaveProperty('outputs');
-    expect(requests[0]).not.toHaveProperty('narrator');
-  });
-
-  it('focuses Retry after a list failure, recovers only that read, and opens the stable Session on Cancel', async () => {
-    let reads = 0;
+  it('shows Details and Retry for a definitively refused native Review without opening the Session', async () => {
+    const code = 'execution_run_target_unavailable';
+    const review = { reviewId: 'review-refused', roundOrdinal: 1 };
+    const results = await fanoutStarts({ keys: reviewReviewerIdsForStartV1(DEFAULT_REVIEW_INPUT), startOne: async () => ({
+      ok: false, errorCode: code, error: 'execution_run_failed', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+    }) });
+    const kit = await createTriagePullRequestReviewActionTestkit({ executeReview: async () => ({
+      intent: 'review', sessionId: PENDING.sessionId, reviewRound: review, results,
+    }) });
+    const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(await kit.invoke('entries/prepare-pull-request-review-v1',
+      { ...kit.savedInput, expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha }));
+    if (prepared.status !== 'prepared') throw new Error('Expected prepared PR');
     const calls: string[] = [];
-    const { fixture, focusedLabels } = await mountChooser(async (action) => {
+    const { fixture, controls } = await mountChooser(async (action, input) => {
       calls.push(action);
       if (action === 'session.open') return null;
-      if (action !== 'review.engines.list') throw new Error(`Unexpected action ${action}`);
-      reads += 1;
-      if (reads === 1) throw new Error('temporarily unavailable');
-      return {
-        sessionId: 'session-review',
-        items: [{ engineId: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } }],
-      };
-    });
+      return await kit.invoke(action, input as import('@happier-dev/plugin-sdk').JsonValue);
+    }, undefined, undefined, undefined, undefined, { ...PENDING, review: prepared.review, comparisonSource: prepared.comparisonSource });
 
-    expect(focusedLabels.at(-1)).toBe('Try again');
-    await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+    await controls.press('Start review');
     await settle();
-    expect(reads).toBe(2);
-    expect(focusedLabels.at(-1)).toBe('Codex');
 
+    expect(calls).toEqual([TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]);
+    expect(controls.presentation('Try again')).toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain(code);
+  });
+
+  it('opens the already-linked Session when the optional review is cancelled', async () => {
+    const calls: string[] = [];
+    const { fixture } = await mountChooser(async action => {
+      calls.push(action);
+      if (action === 'session.open') return null;
+      throw new Error('Review must not start on Cancel');
+    });
     await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
     await settle();
-    expect(calls).toEqual(['review.engines.list', 'review.engines.list', 'session.open']);
-    await expect(fixture.queryByRole('checkbox', { name: 'Codex' })).resolves.toBeUndefined();
+    expect(calls).toEqual(['session.open']);
   });
 
-  /**
-   * The canonical fan-out reports each engine independently inside one
-   * successful Action, so "the review started" can be true of one engine and
-   * false of another. Opening the Session as an unqualified success hid the
-   * refused half; repeating the whole selection would start the successful half
-   * twice.
-   */
-  it.each([false, true])('keeps a partly started review visible and retries only offered engines (disabled: %s)', async (disabled) => {
-    const startRequests: unknown[] = [];
+  it.each([false, true])('retries an explicitly refused review through current configured admission (disabled=%s)', async disabled => {
+    const starts: unknown[] = [];
     const calls: string[] = [];
+    const selections: SelectActionInputRequest[] = [];
+    const reviewers = [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'requested-person' }, required: true }];
+    const composition = ReviewStartInputSchema.parse({ reviewers,
+      steps: [{ kind: 'review', reviewers, instructions: 'Keep this authored step' }],
+      instructions: 'Keep this person and these options', then: 'report' });
     const catalog = createReviewCatalog();
-    const { fixture } = await mountChooser(async (action, input) => {
+    const { controls } = await mountChooser(async (action, input) => {
       calls.push(action);
-      if (action === 'review.engines.list') {
-        return {
-          sessionId: 'session-review',
-          items: [
-            { engineId: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } },
-            { engineId: 'claude', label: 'Claude', enabled: true, capabilities: { structuredNarration: true } },
-          ],
-        };
-      }
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
-        startRequests.push(input);
-        return startRequests.length === 1
-          ? { v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: ['claude'] }
-          : { v: 1, status: 'started', startedEngineIds: ['claude'], failedEngineIds: [] };
+        starts.push(input);
+        return starts.length === 1 ? { v: 1, status: 'refused', reason: 'reviewRejected' }
+          : { v: 1, status: 'accepted', reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT };
       }
       if (action === 'session.open') return null;
       throw new Error(`Unexpected action ${action}`);
-    }, undefined, catalog);
-
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Claude' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    }, async request => {
+      selections.push(request);
+      return { kind: 'reviewComposition', input: composition };
+    }, catalog);
+    await controls.press('Start review');
     await settle();
-
-    // The Session is not opened as a clean success while an engine is missing.
     expect(calls).not.toContain('session.open');
-    await expect(fixture.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
-
+    expect(controls.presentation('Try again')).toBeDefined();
     if (disabled) {
       expect(await mutateTriageAction({ catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' }, {
         kind: 'delete', actionId: PENDING.actionId, expectedRevision: catalog.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
       })).toMatchObject({ status: 'applied' });
     }
-
-    await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+    await controls.press('Try again');
     await settle();
-
-    if (disabled) {
-      expect(startRequests).toHaveLength(1);
-      expect(calls).not.toContain('session.open');
-      return;
-    }
-
-    expect(startRequests).toHaveLength(2);
-    expect(startRequests[0]).toMatchObject({ engineIds: ['codex', 'claude'] });
-    // The engine that IS running is never started a second time.
-    expect(startRequests[1]).toMatchObject({ engineIds: ['claude'] });
-    expect(startRequests[1]).not.toHaveProperty('outputs');
-    expect(startRequests[1]).not.toHaveProperty('narrator');
-    expect(calls.at(-1)).toBe('session.open');
+    expect(selections).toEqual([
+      { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
+        serverId: PENDING.review.workspace.serverId, draft: { instructions: PENDING.instructions } },
+      { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
+        serverId: PENDING.review.workspace.serverId, draft: composition },
+    ]);
+    expect(starts).toHaveLength(disabled ? 1 : 2);
+    expect(calls.includes('session.open')).toBe(!disabled);
   });
 
-  it('never repeats an ambiguously settled review write and offers only the safe Session open', async () => {
+  it.each([false, true])('never repeats a canonical unknown review start and offers only Session open (partial=%s)', async partial => {
     const calls: string[] = [];
-    const { fixture, focusedLabels } = await mountChooser(async (action) => {
-      calls.push(action);
-      if (action === 'review.engines.list') {
-        return {
-          sessionId: 'session-review',
-          items: [{ engineId: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } }],
-        };
-      }
-      if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
-        throw new Error('outcome unknown');
-      }
-      if (action === 'session.open') return null;
-      throw new Error(`Unexpected action ${action}`);
+    const input = ReviewStartInputSchema.parse({
+      ...DEFAULT_REVIEW_INPUT, reviewers: ['codex', ...(partial ? ['claude'] : [])].map(engineId => ({ kind: 'engine', engineId })),
     });
-
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    const keys = reviewReviewerIdsForStartV1(input);
+    const results = await fanoutStarts({ keys, startOne: async key =>
+      partial && key === keys[0] ? { runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a' } : { runId: 'possibly-created' } });
+    const kit = await createTriagePullRequestReviewActionTestkit({ executeReview: async () => ({
+      intent: 'review', sessionId: PENDING.sessionId, results,
+    }) });
+    const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(await kit.invoke('entries/prepare-pull-request-review-v1',
+      { ...kit.savedInput, expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha }));
+    if (prepared.status !== 'prepared') throw new Error('Expected prepared PR');
+    const { fixture, focusedLabels, controls } = await mountChooser(async (action, actionInput) => {
+      calls.push(action);
+      if (action === 'session.open') return null;
+      return await kit.invoke(action, actionInput as import('@happier-dev/plugin-sdk').JsonValue);
+    }, async () => ({ kind: 'reviewComposition', input }), undefined, undefined, undefined,
+    { ...PENDING, review: prepared.review, comparisonSource: prepared.comparisonSource });
+    await controls.press('Start review');
     await settle();
     expect(focusedLabels.at(-1)).toBe('Open session');
+    await expect(fixture.queryByRole('button', { name: 'Try again' })).resolves.toBeUndefined();
     await expect(fixture.queryByRole('button', { name: 'Cancel' })).resolves.toBeUndefined();
 
     await fixture.press(await fixture.getByRole('button', { name: 'Open session' }));
     await settle();
     expect(calls).toEqual([
-      'review.engines.list',
       TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
       'session.open',
     ]);
   });
 
+  it.each([false, true])('shows the typed Home refusal on the PR (effect attempted=%s)', async effectAttempted => {
+    // The admitted PR Action returned this typed signed Home read refusal on READY271.
+    const requestId = 'f2dc8ac0-2e44-4b07-bd8d-854ce1ea3e78';
+    const phase = 'home.authorization.verification_purpose';
+    const { fixture, controls } = await mountChooser(async () => {
+      throw new Error('A refused Review must leave the Session available on the PR');
+    }, undefined, undefined, undefined, async () => ({
+      ok: false,
+      errorCode: 'action_forbidden',
+      error: 'action_forbidden (verification_purpose)',
+      requestId,
+      effectAttempted,
+      failureCause: { phase, errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: 401 },
+    }));
+
+    await controls.press('Start review');
+    await settle();
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain('action_forbidden');
+    expect(document.body.textContent).toContain(requestId);
+    expect(document.body.textContent).toContain(phase);
+    expect(controls.presentation('Try again') !== undefined).toBe(!effectAttempted);
+    expect(await fixture.queryByRole('button', { name: 'Open session' }) !== undefined).toBe(effectAttempted);
+  });
+
+  it('passes an authentication refusal and its correlation to the mounted Action presenter', async () => {
+    const failures: PluginUiActionFailureV1[] = [];
+    const failureCause = { phase: 'session.scm.status', errorClass: 'Error', errorCode: 'not_authenticated', httpStatus: null } as const;
+    const { controls } = await mountChooser(async () => { throw new Error('A refused Review must not open the Session'); },
+      undefined, undefined, undefined, async () => ({
+        ok: false, errorCode: 'not_authenticated', error: 'not_authenticated', requestId: 'review-auth-request',
+        failureCause, effectAttempted: false,
+      }), PENDING, failure => failures.push(failure));
+
+    await controls.press('Start review');
+    await settle();
+    expect(failures.at(-1)).toMatchObject({ errorCode: 'not_authenticated', requestId: 'review-auth-request', failureCause });
+  });
+
+  it('keeps Details on an uncorrelated Start settlement after the shared selector completes', async () => {
+    const calls: string[] = [];
+    const { fixture, controls } = await mountChooser(async action => {
+      calls.push(action);
+      throw new Error('Unknown Start must not open the Session');
+    }, undefined, undefined, undefined, async ({ action }) => {
+      calls.push(typeof action === 'string' ? action : action.localId);
+      return { ok: false, errorCode: 'RPC_OUTCOME_UNKNOWN', error: 'RPC_OUTCOME_UNKNOWN' };
+    });
+
+    await controls.press('Start review');
+    await settle();
+
+    expect(calls).toEqual([TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]);
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain('RPC_OUTCOME_UNKNOWN');
+    await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
+    await expect(fixture.queryByRole('button', { name: 'Try again' })).resolves.toBeUndefined();
+  });
+
+  it('keeps Details and Retry for a typed refusal returned in the Start result', async () => {
+    const code = 'source_workspace_unavailable';
+    const requestId = 'review-source-preflight';
+    const calls: string[] = [];
+    const { fixture, controls } = await mountChooser(async action => {
+      calls.push(action);
+      return { v: 1, status: 'refused', reason: 'sourceUnavailable', failure: { codes: [code], requestId } };
+    });
+
+    await controls.press('Start review');
+    await settle();
+
+    expect(calls).toEqual([TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]);
+    expect(controls.presentation('Try again')).toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain(code);
+    expect(document.body.textContent).toContain(requestId);
+  });
+
+  it('preserves a typed review input-selection failure in the existing notification', async () => {
+    const notifications: string[] = [];
+    const { controls } = await mountChooser(async () => {
+      throw new Error('Review must not start after selection fails');
+    }, async () => { throw new PluginError({ code: 'review_selection_refused', details: { requestId: 'review-selection-request' } }); }, undefined, notifications);
+    await controls.press('Start review');
+    await settle();
+    expect(notifications.join(' ')).toContain('review_selection_refused');
+    expect(notifications.join(' ')).toContain('review-selection-request');
+  });
+
   it('offers one Session-open control after opening fails', async () => {
     const calls: string[] = [];
+    const notifications: string[] = [];
     let opens = 0;
-    const { fixture } = await mountChooser(async (action) => {
+    const { fixture, controls } = await mountChooser(async (action) => {
       calls.push(action);
-      if (action === 'review.engines.list') {
-        return {
-          sessionId: 'session-review',
-          items: [{ engineId: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } }],
-        };
-      }
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
         return { v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: [] };
       }
       if (action === 'session.open') {
         opens += 1;
-        if (opens === 1) throw new Error('navigation unavailable');
+        if (opens === 1) throw new PluginError({ code: 'session_open_refused', details: { requestId: 'review-open-request' } });
         return null;
       }
       throw new Error(`Unexpected action ${action}`);
-    });
+    }, undefined, undefined, notifications);
 
-    await fixture.press(await fixture.getByRole('checkbox', { name: 'Codex' }));
-    await fixture.press(await fixture.getByRole('button', { name: 'Start review' }));
+    await controls.press('Start review');
     await settle();
 
+    expect(notifications.join(' ')).toContain('session_open_refused');
+    expect(notifications.join(' ')).toContain('review-open-request');
     await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
     await expect(fixture.queryByRole('button', { name: 'Cancel' })).resolves.toBeUndefined();
 
     await fixture.press(await fixture.getByRole('button', { name: 'Open session' }));
     await settle();
     expect(calls).toEqual([
-      'review.engines.list',
       TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
       'session.open',
       'session.open',

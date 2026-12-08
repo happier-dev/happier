@@ -1,4 +1,4 @@
-import { USAGE_QUERY_INPUT_FIELDS, UsageQuerySchema, usageAnalyticsRequestToQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { normalizeUsageQuery, resolveUsageScopeDefaultPeriod, USAGE_QUERY_INPUT_FIELDS, UsageQuerySchema, usageAnalyticsRequestToQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
@@ -10,7 +10,19 @@ import { UsageWidgetPageScopeSchema } from './usageRouteParams';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 
 export type UsageWidgetPageScope = Pick<UsageQuery, 'period' | 'agents' | 'machines' | 'projects' | 'sources' | 'session' | 'costBasis'>;
-export type UsageWidgetPageInitialFilters = UsageFilterState & Readonly<{ scope?: UsageWidgetPageScope; layoutId?: string; queryOverrides?: UsageWidgetQueryOverrides }>;
+/** Period and metric carry explicit visit choices. The page supplies defaults when they are absent. */
+export type UsageWidgetPageInitialFilters = Omit<UsageFilterState, 'period' | 'metric'> & Readonly<{
+    period?: UsagePeriod;
+    metric?: UsageFilterState['metric'];
+    scope?: Omit<UsageWidgetPageScope, 'period'> & Partial<Pick<UsageWidgetPageScope, 'period'>>;
+    layoutId?: string;
+    queryOverrides?: UsageWidgetQueryOverrides;
+}>;
+
+/** The one default period: the account page opens on the last 7 days, a Session's own page on the whole Session. */
+export function resolveUsagePageDefaultPeriod(sessionId?: string): UsagePeriod {
+    return resolveUsageScopeDefaultPeriod(sessionId);
+}
 export type UsageWidgetQueryOverrides = Omit<UsageQuery, keyof UsageWidgetPageScope | 'metric' | 'breakdown'>;
 
 export { parseUsageWidgetPageScope } from './usageRouteParams';
@@ -33,6 +45,15 @@ export function readUsageWidgetPageContext(scope: UsageWidgetPageScope): WidgetB
         sources: [scope.sources], session: [scope.session], costBasis: [scope.costBasis] };
 }
 
+/** Supply the admitted page operands to the shared inventory query owner. */
+export function buildUsageWidgetPageInventoryQuery(clauses: UsageWidgetQueryOverrides,
+    context: WidgetBindingResolutionInputV1['context']): UsageQuery {
+    return normalizeUsageQuery({
+        ...clauses,
+        ...Object.fromEntries(Object.entries(context).map(([path, values]) => [path, values[0]])),
+    });
+}
+
 const SCOPE_NOUN_KEYS = {
     agents: 'usage.board.page.filterAgents',
     machines: 'usage.board.page.filterMachines',
@@ -47,7 +68,7 @@ const COST_BASIS_KEYS = {
 } as const;
 
 /** What the page shows after a follow chip's source: its value, never a field noun or id. */
-export function describeUsageWidgetSlotValue(path: string, value: JsonValue | undefined, _period: UsagePeriod): string {
+export function describeUsageWidgetSlotValue(path: string, value: JsonValue | undefined): string {
     if (path === 'period' && value !== undefined) {
         const period = UsageQuerySchema.shape.period.safeParse(value);
         if (period.success) return formatUsageCalendarPeriod(period.data);
@@ -68,14 +89,14 @@ export function describeUsageWidgetSlotValue(path: string, value: JsonValue | un
 }
 
 /** The binder re-resolves page-follow values on every read; this only names their source and value. */
-export function usageWidgetSurfaceContext(providedContext: WidgetBindingResolutionInputV1['context'], period: UsagePeriod, sessionId?: string): WidgetSurfaceContext {
+export function usageWidgetSurfaceContext(providedContext: WidgetBindingResolutionInputV1['context'], sessionId?: string): WidgetSurfaceContext {
     return { slots: Object.fromEntries(
         USAGE_QUERY_INPUT_FIELDS.filter(field => field.contextMode === 'follow'
             && Object.hasOwn(providedContext, field.path)).map(field => {
             const values = providedContext[field.path];
             const value = values?.length === 1 ? values[0] : undefined;
             const label = field.path === 'session' && typeof value === 'string' ? t('usage.board.page.slotSession') : t('widgetAdd.thisPage');
-            return [field.path, { label, value: values?.length === 1 ? { value: values[0]!, label: describeUsageWidgetSlotValue(field.path, value, period) } : null,
+            return [field.path, { label, value: values?.length === 1 ? { value: values[0]!, label: describeUsageWidgetSlotValue(field.path, value) } : null,
                 // Saved page presets retain the admitted unfiltered Session scope for reads,
                 // while the Account page offers no Session picker.
                 ...(field.path === 'session' && sessionId === undefined ? { offered: false as const } : {}) }];
@@ -97,8 +118,10 @@ export function resolveUsageWidgetPageInitialQuery(input: Readonly<{
 }>): UsageQuery & Readonly<{ metric: UsageFilterState['metric'] }> {
     const filters = input.initialFilters;
     const metric = filters?.metric ?? 'tokens';
+    // A Session's own page reads its whole life until a period is explicitly selected.
+    const period = filters?.scope?.period?.relative ?? filters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId);
     const query = usageAnalyticsRequestToQuery({
-        granularity: getUsagePeriodDefinition(filters?.period ?? '7days').granularity,
+        granularity: getUsagePeriodDefinition(period).granularity,
         timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,
         costMode: filters?.costMode ?? 'auto',
         filters: buildUsageFocusFilters(filters?.focus),
@@ -110,7 +133,7 @@ export function resolveUsageWidgetPageInitialQuery(input: Readonly<{
         includeMessageStats: true,
         activityResolution: 'both',
     }, { metric });
-    return { ...UsageQuerySchema.parse({ ...query, ...resolveUsageWidgetPeriod(filters?.period ?? '7days', input.nowMs, input.timeZoneOffsetMinutes),
+    return { ...UsageQuerySchema.parse({ ...query, ...resolveUsageWidgetPeriod(period, input.nowMs, input.timeZoneOffsetMinutes),
         ...filters?.queryOverrides, ...filters?.scope,
         ...(input.sessionId === undefined ? {} : { session: input.sessionId }) }), metric };
 }

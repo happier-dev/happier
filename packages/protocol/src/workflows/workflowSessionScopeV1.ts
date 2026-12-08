@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
@@ -10,6 +10,13 @@ export const WorkflowSessionScopeV1Schema = lazyZodSchema(() => z.strictObject({
   sessions: z.array(ActionSessionAddressV1Schema),
 }));
 export type WorkflowSessionScopeV1 = z.infer<typeof WorkflowSessionScopeV1Schema>;
+
+/** Shared correspondence for host-authored Action and Session invocation proofs. */
+export function createWorkflowActionRequestIdV1(params: Readonly<{
+  runId: string; logicalInvocationId: string; attempt: string | number;
+}>): string {
+  return `${params.runId}/${params.logicalInvocationId}/${params.attempt}`;
+}
 
 /** The coordinator's existing run/logical-invocation/attempt correspondence. */
 export function readWorkflowActionInvocationV1(runId: string, actionRequestId: string | undefined):

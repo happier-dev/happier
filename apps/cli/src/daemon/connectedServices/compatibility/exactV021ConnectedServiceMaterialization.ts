@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import { isBuiltInLegacyConnectedAccountPeerOperationSupported } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -22,6 +23,7 @@ import type {
 } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
+import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/services/credentialRedactionValues';
 
 const EXACT_V021_UNFENCED_REVISION_BASIS = 'legacy_unfenced';
 
@@ -144,6 +146,8 @@ export async function materializeExactV021ConnectedServiceCredential(input: Read
   record: ConnectedServiceCredentialRecordV1;
   request: ConnectedAccountMaterializationRequest;
   existingFiles?: Readonly<Record<string, Uint8Array>>;
+  /** Host-private: the secret values this materialization could write, for Session transcript redaction. */
+  observeMaterializationSecretValues?: (values: readonly string[]) => void;
   signal?: AbortSignal;
 }>): Promise<ConnectedAccountMaterialization> {
   input.signal?.throwIfAborted();
@@ -152,9 +156,11 @@ export async function materializeExactV021ConnectedServiceCredential(input: Read
       input.serviceId
     ];
   if (
-    !compatibility.peerOperations.exactV0_2_1.some(
-      (operation) => operation === 'one_shot_materialization',
-    )
+    !isBuiltInLegacyConnectedAccountPeerOperationSupported({
+      serviceId: input.serviceId,
+      peerClass: 'exact_v0_2_1',
+      operation: 'one_shot_materialization',
+    })
     || !sameService(compatibility.service, input.account.service)
     || input.record.serviceId !== input.serviceId
     || input.record.profileId !== input.account.accountId
@@ -217,6 +223,13 @@ export async function materializeExactV021ConnectedServiceCredential(input: Read
       return credential.values[key] ?? null;
     },
   });
+  // Only the released record's token fields are secret; its other fields are metadata.
+  const recordSecrets = input.record.kind === 'oauth'
+    ? [input.record.oauth.accessToken, input.record.oauth.refreshToken, ...(input.record.oauth.idToken ? [input.record.oauth.idToken] : [])]
+    : [input.record.token.token];
+  input.observeMaterializationSecretValues?.([...new Set(recordSecrets
+    .filter((value) => value.length > 0)
+    .flatMap((value) => readCredentialRedactionValues({ rawCredential: value, authorizationValue: value })))]);
 
   return await invoker.invokeEstablished({
     target: Object.freeze({
@@ -253,6 +266,7 @@ export async function materializeExactV021ConnectedServiceCredential(input: Read
  * refresh, request-auth, watch, or runtime-registration capability.
  */
 export function createExactV021ConnectedServiceMaterializationOwner(input: Readonly<{
+  agentId: CatalogAgentId;
   registry: Pick<
     ResolvedExecutablePluginRuntimeRegistry,
     'connectedAccountRuntimeInvoker' | 'resolveConnectedAccountRuntime'
@@ -262,7 +276,9 @@ export function createExactV021ConnectedServiceMaterializationOwner(input: Reado
     ConnectedServiceId,
     ConnectedServiceCredentialRecordV1
   >;
-}>): Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'materialize'> {
+}>): Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'materialize'> & Readonly<{
+  projectionOnly: boolean;
+}> {
   const accountByPurposeKey = new Map(
     input.purposeBindings.flatMap((binding) => (
       binding.target.kind === 'account'
@@ -299,6 +315,8 @@ export function createExactV021ConnectedServiceMaterializationOwner(input: Reado
   };
 
   return Object.freeze({
+    projectionOnly: [...input.recordsByServiceId.values()].some((record) =>
+      isExactV021GeminiOauthLaunchProjection({ agentId: input.agentId, record })),
     async getBinding(params) {
       params.signal.throwIfAborted();
       const account = resolveAccount(params.purpose, params.serviceRefs);
@@ -344,6 +362,8 @@ export function createExactV021ConnectedServiceMaterializationOwner(input: Reado
         record,
         request: params.request,
         ...(params.existingFiles ? { existingFiles: params.existingFiles } : {}),
+        ...(params.observeMaterializationSecretValues
+          ? { observeMaterializationSecretValues: params.observeMaterializationSecretValues } : {}),
         signal: params.signal,
       });
     },
@@ -369,19 +389,30 @@ export async function materializeExactV021AgentLaunchProjection(input: Readonly<
     ConnectedServiceCredentialRecordV1
   >;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ env: Readonly<Record<string, string>> }> | null> {
+}>): Promise<Readonly<{ env: Readonly<Record<string, string>>; secretValues: readonly string[] }> | null> {
   input.signal?.throwIfAborted();
+  const projected = await projectExactV021AgentLaunch(input);
+  if (!projected) return null;
+  // The projection writes these released credential records into the Agent env and auth files.
+  const secretValues = [...input.recordsByServiceId.values()].flatMap((entry) => entry.kind === 'oauth'
+    ? [entry.oauth.accessToken, entry.oauth.refreshToken, ...(entry.oauth.idToken ? [entry.oauth.idToken] : [])]
+    : [entry.token.token]);
+  return Object.freeze({ env: projected.env, secretValues: Object.freeze([...new Set(secretValues)]) });
+}
+
+async function projectExactV021AgentLaunch(input: Parameters<typeof materializeExactV021AgentLaunchProjection>[0]):
+  Promise<Readonly<{ env: Readonly<Record<string, string>> }> | null> {
   const record = (serviceId: ConnectedServiceId) => {
     const candidate = input.recordsByServiceId.get(serviceId) ?? null;
-    const compatibility =
-      BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId];
     if (
       candidate
       && (
         candidate.serviceId !== serviceId
-        || !compatibility.peerOperations.exactV0_2_1.some(
-          (operation) => operation === 'one_shot_materialization',
-        )
+        || !isBuiltInLegacyConnectedAccountPeerOperationSupported({
+          serviceId,
+          peerClass: 'exact_v0_2_1',
+          operation: 'one_shot_materialization',
+        })
       )
     ) {
       throw new Error(

@@ -13,7 +13,8 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
-export type SessionTalkSelector = Exclude<SessionTargetSelectorV1['selector'], 'self'>;
+/** The selectors for which the composer offers a Talk preview. */
+export type SessionTalkSelector = (typeof SELECTORS)[number];
 export type SessionTalkTargetPreview = Readonly<{
     target: SessionTargetSelectorV1 | null;
     coverage: 'complete' | 'partial' | 'unavailable';
@@ -33,7 +34,7 @@ export type SessionTalkTargetOptions = Readonly<{
 type PreviewState = Omit<SessionTalkTargetPreview, 'target' | 'names'>;
 export type SessionTalkTargets = Readonly<Record<SessionTalkSelector, SessionTalkTargetPreview>> & Readonly<{ refresh: () => void }>;
 
-const SELECTORS = ['manager', 'workers', 'siblings', 'followers', 'following', 'matching', 'discussion'] as const;
+const SELECTORS = ['manager', 'workers', 'siblings', 'followers', 'following', 'matching', 'discussion'] as const satisfies readonly SessionTargetSelectorV1['selector'][];
 const EMPTY_ADDRESSES: readonly ActionSessionAddress[] = [];
 const UNAVAILABLE: PreviewState = { coverage: 'unavailable', addresses: EMPTY_ADDRESSES, loading: false, error: null };
 function mapSelectorPreviews<T>(read: (selector: SessionTalkSelector) => T): Readonly<Record<SessionTalkSelector, T>> {
@@ -150,7 +151,7 @@ export function useSessionTalkTargets(sessionId: string, serverId: string | null
             const configuration = isAccountFollowConfigurationChangeRelevant(event);
             if (!configuration && !event.changeKinds?.includes('discussion') && !isSessionFollowAccountChangeRelevant(event)) return;
             invalidate(configuration);
-        });
+        }, { reconnect: 'refresh', projectAccountRows: true });
     }, [enabled, binding]);
     const previewContext = (selector: SessionTalkSelector) => {
         const usesRules = selector === 'followers' || selector === 'following' || selector === 'matching';

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { reloadConfiguration, configuration } from '@/configuration';
@@ -16,6 +16,8 @@ const envKeys = [
   'HAPPIER_LOCAL_SERVER_URL',
   'HAPPIER_PUBLIC_SERVER_URL',
   'HAPPIER_WEBAPP_URL',
+  'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',
+  'HAPPIER_SESSION_REQUESTER_SESSION_ID',
 ] as const;
 
 let envScope = createEnvKeyScope(envKeys);
@@ -35,6 +37,34 @@ async function writeStoredToken(token: string): Promise<string> {
 }
 
 describe('readStoredCredentials API Token selection', () => {
+  it('parses one stored credential revision across invocation and custody readers', async () => {
+    await withTempDir('happier-cli-credential-read-revision-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+      reloadConfiguration();
+      const { readStoredCredentials, readStoredCredentialsForServerId, readStoredCredentialCustodyForServerId } = await import('./persistence');
+      const initial = await writeStoredToken('fixture-a');
+      const path = configuration.privateKeyFile;
+      const time = new Date('2026-01-01T00:00:00.000Z');
+      await utimes(path, time, time);
+      const parse = vi.spyOn(JSON, 'parse');
+      const serverId = configuration.activeServerId;
+      const credentials = await readStoredCredentials();
+      expect(credentials).toMatchObject({ token: 'fixture-a' });
+      if (credentials) credentials.token = 'caller-local mutation';
+      await expect(readStoredCredentialsForServerId(serverId)).resolves.toMatchObject({ token: 'fixture-a' });
+      await expect(readStoredCredentialCustodyForServerId(serverId)).resolves.toMatchObject({ token: 'fixture-a' });
+      expect(parse.mock.calls.filter(([text]) => text === initial)).toHaveLength(1);
+
+      const next = initial.replace('fixture-a', 'fixture-b');
+      await writeFile(`${path}.next`, next);
+      await utimes(`${path}.next`, time, time);
+      await rename(`${path}.next`, path);
+      await expect(readStoredCredentials()).resolves.toMatchObject({ token: 'fixture-b' });
+      await unlink(path);
+      await expect(readStoredCredentials()).resolves.toBeNull();
+    });
+  });
+
   it('invalidates the pre-provenance account shape but retains the legacy terminal session shape', async () => {
     await withTempDir('happier-cli-legacy-relogin-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -49,12 +79,30 @@ describe('readStoredCredentials API Token selection', () => {
       const bearer = (extras: object) => `hdr.${Buffer.from(JSON.stringify({ sub: 'account-a', extras })).toString('base64url')}.sig`;
       await writeStoredToken(bearer({ session: 'terminal-session' }));
       await expect(readStoredCredentials()).resolves.toMatchObject({ token: bearer({ session: 'terminal-session' }) });
-      await writeStoredToken(bearer({}));
+      const obsoleteBytes = await writeStoredToken(bearer({}));
       await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
-      expect(JSON.parse(await readFile(configuration.privateKeyFile, 'utf8'))).toEqual({});
+      // A read never rewrites the key file; the next deliberate login replaces it.
+      await expect(readFile(configuration.privateKeyFile, 'utf8')).resolves.toBe(obsoleteBytes);
     });
   });
-  it('invalidates an account bearer while preserving encryption material and other profile state', async () => {
+  it('reports an unreadable stored credential file instead of reading it silently as signed out', async () => {
+    await withTempDir('happier-cli-corrupt-credential-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const { logger } = await import('@/ui/logger');
+      const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      const { readStoredCredentials } = await import('./persistence');
+      await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
+      await writeFile(configuration.privateKeyFile, '{"token": "hdr.secret-bearer', 'utf8');
+      await expect(readStoredCredentials()).resolves.toBeNull();
+      expect(warn.mock.calls.length).toBe(1);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-bearer');
+      await writeFile(configuration.privateKeyFile, JSON.stringify({ secret: 7 }), 'utf8');
+      await expect(readStoredCredentials()).resolves.toBeNull();
+      expect(warn.mock.calls.length).toBe(2);
+    });
+  });
+  it('refuses an account bearer as re-login required without rewriting any profile key file', async () => {
     await withTempDir('happier-cli-relogin-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
       reloadConfiguration();
@@ -63,18 +111,20 @@ describe('readStoredCredentials API Token selection', () => {
       } })).toString('base64url');
       await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
       const material = { secret: Buffer.alloc(32, 7).toString('base64') };
-      await writeFile(configuration.privateKeyFile, JSON.stringify({ ...material, token: `hdr.${payload}.sig` }));
+      const activeCredential = JSON.stringify({ ...material, token: `hdr.${payload}.sig` });
+      await writeFile(configuration.privateKeyFile, activeCredential);
       const otherProfilePath = join(configuration.serversDir, 'other-profile', 'access.key');
       await mkdir(dirname(otherProfilePath), { recursive: true });
       const otherProfileCredential = JSON.stringify({ token: `hdr.${payload}.sig` });
       await writeFile(otherProfilePath, otherProfileCredential);
-      const { readStoredCredentials, readStoredCredentialsForServerId } = await import('./persistence');
-      // Doctor's inactive-profile inspection is read-only, not an invocation using that bearer.
-      await expect(readStoredCredentialsForServerId('other-profile')).resolves.toMatchObject({ token: `hdr.${payload}.sig` });
+      const { readStoredCredentialCustodyForServerId, readStoredCredentials, readStoredCredentialsForServerId } = await import('./persistence');
+      await expect(readStoredCredentialCustodyForServerId('other-profile')).resolves.toMatchObject({ token: `hdr.${payload}.sig` });
+      await expect(readStoredCredentialsForServerId('other-profile')).rejects.toMatchObject({ code: 'cli_relogin_required' });
       await expect(readFile(otherProfilePath, 'utf8')).resolves.toBe(otherProfileCredential);
       await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
-      expect(JSON.parse(await readFile(configuration.privateKeyFile, 'utf8'))).toEqual(material);
-      await expect(readStoredCredentials()).resolves.toBeNull();
+      await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
+      await expect(readStoredCredentialsForServerId(configuration.activeServerId)).rejects.toMatchObject({ code: 'cli_relogin_required' });
+      await expect(readFile(configuration.privateKeyFile, 'utf8')).resolves.toBe(activeCredential);
     });
   });
 
@@ -126,4 +176,39 @@ describe('readStoredCredentials API Token selection', () => {
       });
     });
   });
+
+  it('selects a finite invocation Home without changing global selection or weakening credential refusal', async () => {
+    await withTempDir('happier-cli-selected-credentials-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined,
+        HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: 'https://current.example.test',
+        HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined, HAPPIER_SESSION_REQUESTER_SESSION_ID: undefined });
+      reloadConfiguration();
+      const currentBytes = await writeStoredToken('current-fixture-bearer');
+      const selectedPath = join(configuration.serversDir, 'selected-home', 'access.key');
+      await mkdir(dirname(selectedPath), { recursive: true });
+      await writeFile(selectedPath, JSON.stringify({ token: 'selected-fixture-bearer' }));
+      const originalConfiguration = configuration;
+      const { readStoredCredentials, readStoredCredentialsForServerId } = await import('./persistence');
+      await expect(readStoredCredentials({ serverId: configuration.activeServerId })).resolves.toMatchObject({ token: 'current-fixture-bearer' });
+      await expect(readStoredCredentials({ serverId: '../outside-home' })).resolves.toBeNull();
+      await expect(readStoredCredentials({ serverId: 'selected-home' })).resolves.toMatchObject({ token: 'selected-fixture-bearer' });
+      await expect(readStoredCredentials({ serverId: 'missing-home' })).resolves.toBeNull();
+      envScope.patch({ HAPPIER_TOKEN: SYNTHETIC_API_TOKEN });
+      await expect(readStoredCredentials({ serverId: 'selected-home' })).resolves.toMatchObject({ token: SYNTHETIC_API_TOKEN, credentialProvenance: 'api_token' });
+      await expect(readStoredCredentialsForServerId('selected-home')).resolves.toMatchObject({ token: 'selected-fixture-bearer', credentialProvenance: 'stored_session' });
+      envScope.patch({ HAPPIER_TOKEN: undefined });
+      const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
+        v: 1, kind: 'account', authority: 'present_user',
+      } })).toString('base64url');
+      const material = { secret: Buffer.alloc(32, 7).toString('base64') };
+      const selectedCredential = JSON.stringify({ ...material, token: `hdr.${payload}.sig` });
+      await writeFile(selectedPath, selectedCredential);
+      await expect(readStoredCredentials({ serverId: 'selected-home' })).rejects.toMatchObject({ code: 'cli_relogin_required' });
+      await expect(readFile(selectedPath, 'utf8')).resolves.toBe(selectedCredential);
+      await expect(readFile(configuration.privateKeyFile, 'utf8')).resolves.toBe(currentBytes);
+      expect(configuration).toBe(originalConfiguration);
+    });
+  });
+
 });

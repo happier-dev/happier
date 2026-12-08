@@ -641,6 +641,30 @@ describe('pending acknowledgement boundaries', () => {
      * already held by `does not skip forever when the server stops listing a localId a PATCH
      * acknowledged` below: the accepted set dies with the in-flight chain.
      */
+    it.each(['exact', 'different-input', 'omitted'] as const)(
+        'keeps existing custody and projects only exact activation in a %s acknowledgement', async (variant) => {
+            const scope = await armSession();
+            const authorization = { requestId: variant === 'exact' ? ACKNOWLEDGED_LOCAL_ID : 'different-input',
+                requestedAt: 123, status: 'waiting' };
+            const result = await enqueuePendingMessageV2({
+                sessionId: SESSION_ID,
+                localId: ACKNOWLEDGED_LOCAL_ID,
+                text: 'accepted intent',
+                encryption: null,
+                outboxScope: scope,
+                serverWireMode: 'pending_input_v5',
+                requestedAction: { v: 1, kind: 'send_now' },
+                request: async (_path, init) => Response.json({
+                    ...await currentPendingEnqueueAck(init).json(),
+                    ...(variant === 'omitted' ? {} : { pendingActivationAuthorization: authorization }),
+                }),
+            });
+            expect(result).toMatchObject({ localId: ACKNOWLEDGED_LOCAL_ID, accepted: true });
+            if (variant === 'exact') expect(result.pendingActivationAuthorization).toEqual(authorization);
+            else expect(result).not.toHaveProperty('pendingActivationAuthorization');
+        },
+    );
+
     it('records the enqueue acknowledgement above the branches that retire local custody', async () => {
         const scope = await armSession();
         const encryption = await Encryption.create(new Uint8Array(32).fill(6));

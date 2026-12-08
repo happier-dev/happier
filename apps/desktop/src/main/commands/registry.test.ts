@@ -7,6 +7,13 @@ import { TAURI_DESKTOP_COMMANDS } from './inventory';
 import { describeNotImplemented, resolveWindowChromeStrategy, runCommand } from './registry';
 import { createHarness } from './registry.testkit';
 
+test('the shared app version command returns the installed Electron wrapper version', async () => {
+    const { registry, context } = createHarness({ appVersion: '0.3.wrapper-748' });
+    assert.deepEqual(await runCommand(registry, 'plugin:app|version', {}, context), {
+        kind: 'implemented', value: '0.3.wrapper-748',
+    });
+});
+
 test('secure storage commands share the Tauri schema and roundtrip through the injected OS boundary', async () => {
     const { registry, context, secureValues } = createHarness();
     const key = 'home:token';
@@ -31,13 +38,17 @@ test('secure storage commands share the Tauri schema and roundtrip through the i
 });
 
 test('the shared renderer can finish a desktop shutdown through the registered command', async () => {
-    const { registry, context, app, readQuitCalls } = createHarness();
+    const { registry, context, app, readQuitCalls, readExitCodes } = createHarness();
     app.emit('before-quit', { preventDefault: () => {} });
     assert.deepEqual(await runCommand(registry, 'desktop_finish_shutdown', {}, context), {
         kind: 'implemented',
         value: null,
     });
     assert.equal(readQuitCalls(), 1);
+    assert.deepEqual(readExitCodes(), []);
+    app.emit('will-quit', { preventDefault: () => {} });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(readExitCodes(), [0]);
 });
 
 test('late quit-listener registration receives the pending handoff once and cancellation keeps the window', async () => {
@@ -332,4 +343,10 @@ test('iroh commands share the exact Tauri names and route through the shared lif
         runCommand(registry, 'iroh_get_tunnel_status', {}, context),
         /requires a leaseId/u,
     );
+});
+
+test('the native title bar choice command is available through the renderer registry', async () => {
+    const { registry, context } = createHarness({ platform: 'win32' });
+    const outcome = await runCommand(registry, 'desktop_set_native_title_bar', { useNativeTitleBar: true }, context);
+    assert.equal(outcome.kind, 'implemented');
 });

@@ -2,13 +2,19 @@ import * as React from 'react';
 
 import type {
     ComposerAttachmentDisplayV1,
-    ComposerAttachmentPreviewV1,
-    ComposerAttachmentViewV1,
+    ComposerAttachmentPreviewV1} from '@happier-dev/protocol/plugins/contributions/composer-attachments';
+import type {
+    ComposerAttachmentViewV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type {
     ComposerDecorationSetV1,
-    ComposerInputLockSnapshotV1,
+    ComposerInputLockSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
+import type {
     PluginUiRendererChainBindingV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/ui/rendererChainBinding';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
+import type { StagePictureEdit } from '@/components/ui/media/stage/mediaStageItems';
+import type { ComposerEditorHistoryEffect } from '@/components/ui/forms/composerEditor/composerEditorTypes';
+import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import type { SelectionListHeightBehavior, SelectionListSelection, SelectionListStep } from '@/components/ui/selectionList';
@@ -16,6 +22,25 @@ import type { SelectionListHeightBehavior, SelectionListSelection, SelectionList
 import type { AgentInputChipPickerOption } from './components/AgentInputChipPickerTypes';
 import type { AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import type { AgentInputControlId } from './controls/agentInputControlTypes';
+
+/**
+ * An initiating press handed to the mounted composer's existing control owner. A chip whose
+ * popover only the mounted composer can anchor (`toggleCollapsedPopover`) is named by its key.
+ */
+export type AgentInputControlIntent =
+    | 'engine'
+    | 'actionMenu'
+    | 'promptLibrary'
+    | 'dictate'
+    /** Insert: the '@' value list at the caret, as typing '@' opens it. */
+    | 'insertMention'
+    | Readonly<{ chipPopover: string }>;
+
+/** Admitted plugin status presentation; nodes stay opaque while their declared emphasis reaches the strip. */
+export type AgentInputStatusRegion = Readonly<{
+    node: React.ReactNode;
+    emphasis?: 'quiet' | 'prominent';
+}>;
 
 export type AgentInputExtraActionChipRenderContext = Readonly<{
     chipStyle: (pressed: boolean) => any;
@@ -32,7 +57,11 @@ export type AgentInputExtraActionChipRenderContext = Readonly<{
     toggleCollapsedPopover?: (chipKey: string) => void;
 }>;
 
-export type AgentInputPopoverAnchor = 'chip' | 'actionMenu';
+/**
+ * Where a composer picker hangs: its chip, the + button (a picker opened from outside the + menu, such
+ * as a command), or `actionMenuRow`, the + menu row that opened it, as a submenu beside that menu.
+ */
+export type AgentInputPopoverAnchor = 'chip' | 'actionMenu' | 'actionMenuRow';
 
 /**
  * Private bridge from an admitted extra chip to the incumbent overlay owner.
@@ -74,9 +103,12 @@ export type AgentInputComposerInputLock = ComposerInputLockSnapshotV1;
  * contract and remain responsible for mutations, bytes, and persistence.
  */
 type AgentInputAttachmentRowItemBase = Readonly<{
+    stageEdit?: StagePictureEdit;
+    hasImageMarks?: boolean;
     key: string;
     /** Canonical tray identity, independent of the row's React presentation key. */
     attachmentId?: string;
+    pastedText?: AgentInputPastedTextAttachment;
     attachmentType?: 'file' | 'folder';
     label: string;
     testID?: string;
@@ -99,7 +131,10 @@ type AgentInputAttachmentRowItemBase = Readonly<{
     status?: AgentInputAttachmentRowStatus;
     uploadProgress?: AgentInputAttachmentUploadProgress;
     error?: string;
+    errorCode?: string;
     availability?: AgentInputAttachmentRowAvailability;
+    /** Why the item cannot be read or used right now; said in its accessible name and tooltip, never as an alarm. */
+    availabilityReason?: string;
 }>;
 
 /**
@@ -146,9 +181,14 @@ export type AgentInputAttachmentRowSurface = AgentInputAttachmentRowItemBase & R
 export type AgentInputStatusBadgeTone = 'neutral' | 'active' | 'paused' | 'warning' | 'complete';
 export type AgentInputStatusBadgeEmphasis = 'quiet' | 'prominent';
 
+/** One fact of a badge's line; the one that needs the person is drawn in the attention ink (lab S2 "2 need you"). */
+export type AgentInputStatusBadgeLabelSegment = string | Readonly<{ text: string; attention: true }>;
+
 export type AgentInputStatusBadge = Readonly<{
     key: string;
     label: string;
+    /** The label as its facts, joined with " · ", when one of them needs the person; `label` stays its spoken name. */
+    labelSegments?: readonly AgentInputStatusBadgeLabelSegment[];
     /** Required disclosure text remains fully visible instead of truncating on phones. */
     labelNumberOfLines?: number;
     testID?: string;
@@ -161,11 +201,20 @@ export type AgentInputStatusBadge = Readonly<{
     accessibilityState?: Readonly<{ expanded: boolean }>;
     tone?: AgentInputStatusBadgeTone;
     emphasis?: AgentInputStatusBadgeEmphasis;
+    /**
+     * `withStatus`: a work item (goal, workflow, todo) that stands on the left beside the Session's status, as in
+     * 0.2; the right cluster keeps the gauges and limits. Default: the right cluster.
+     */
+    placement?: 'withStatus';
     icon?: (tint: string) => React.ReactNode;
     onPress?: () => void;
+    /** A trailing × in the caret slot (the shared item's dismiss action): its name and tooltip, and what it does. */
+    dismiss?: Readonly<{ label: string; onPress: () => void }>;
     renderPopover?: (ctx: Readonly<{
         open: boolean;
         anchorRef: React.RefObject<any>;
+        /** The status row itself: a surface that rises from the row takes its width and edge from it. */
+        rowRef?: React.RefObject<any>;
         onRequestClose: () => void;
     }>) => React.ReactNode;
 }>;
@@ -202,18 +251,21 @@ export type AgentInputCollapsedOptionsPopover =
         presentation?: 'picker';
         options: ReadonlyArray<AgentInputChipPickerOption>;
         rootStep?: undefined;
+        buildRootStep?: never;
     }>)
     | (AgentInputCollapsedOptionsPopoverBase & Readonly<{
         presentation: 'list';
-        rootStep: SelectionListStep;
         options?: undefined;
-    }>);
+    }> & (
+        | Readonly<{ rootStep: SelectionListStep; buildRootStep?: never }>
+        | Readonly<{ rootStep?: never; buildRootStep: () => SelectionListStep }>
+    ));
 
 export function hasAgentInputCollapsedOptionsPopoverContent(
     popover: AgentInputCollapsedOptionsPopover,
 ): boolean {
     if (popover.presentation === 'list') {
-        return popover.rootStep !== undefined;
+        return popover.rootStep !== undefined || typeof popover.buildRootStep === 'function';
     }
 
     return Array.isArray(popover.options) && popover.options.length > 0;
@@ -221,8 +273,15 @@ export function hasAgentInputCollapsedOptionsPopoverContent(
 
 export type AgentInputExtraActionChip = Readonly<{
     key: string;
+    /** Commands reuse this control's operation while its composer is presented and editable. */
+    keyboardShortcutHandlers?: import('@/keyboard/runtime').KeyboardShortcutHandlers;
+    /** Publish this chip's existing popover through the mounted current-context command owner. */
+    currentUiContextCommandScope?: string;
     /** The owning form's missing requirement, presented at the control that can satisfy it. */
     requirement?: Readonly<{ code: string; fieldPath: string }> | null;
+    placement?: import('./controls/agentInputControlTypes').AgentInputControlPlacement;
+    /** What the customizer's preview cannot read from the row: the chip's own mark, or that `render` draws nothing now. */
+    composerPreview?: (tint: string) => Readonly<{ mark?: React.ReactNode; absent?: boolean }>;
     /**
      * Signals that the reader is reaching for this control, through either the
      * visible chip or the collapsed action menu.
@@ -253,6 +312,11 @@ export type AgentInputExtraActionChip = Readonly<{
     collapsedContentPopover?: Readonly<{
         title: string;
         label?: string | null;
+        /**
+         * The value alone ("ChatGPT · Work"), for a field select that names its field apart from it; `label` keeps the
+         * chip's whole phrase ("Runs through ChatGPT · Work"). Absent: the select shows `label`.
+         */
+        fieldValue?: string;
         /** Optional menu-row name when its visible fallback label is not descriptive enough. */
         accessibilityLabel?: string;
         icon?: (tint: string) => React.ReactNode;
@@ -262,7 +326,6 @@ export type AgentInputExtraActionChip = Readonly<{
         isEnabled?: () => boolean;
         renderContent: AgentInputContentPopoverConfig['renderContent'];
         header?: AgentInputContentPopoverConfig['header'];
-        phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
         boundaryRef?: React.RefObject<any> | null;
         maxHeightCap?: number;
         maxWidthCap?: number;
@@ -291,14 +354,29 @@ export type AgentInputAttachmentUploadProgress = Readonly<{
     totalBytes: number;
 }>;
 
+type PreparedPastedTextEdit = Readonly<{ replacementId?: string; history: ComposerEditorHistoryEffect }>;
+
+/** Device-local text stays with its attachment source and is read when an editor opens. */
+export type AgentInputPastedTextAttachment = Readonly<{
+    name: string;
+    number: number;
+    bytes: number;
+    readText: () => Promise<string>;
+    prepareEdit?: (replacement?: Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }>) => PreparedPastedTextEdit | null;
+}>;
+
 export type AgentInputAttachment = Readonly<{
+    stageEdit?: StagePictureEdit;
+    hasImageMarks?: boolean;
     key: string;
     label: string;
+    pastedText?: AgentInputPastedTextAttachment;
     attachmentType?: 'file' | 'folder';
     status?: 'pending' | 'uploading' | 'uploaded' | 'error';
     preview?: AgentInputAttachmentPreview;
     uploadProgress?: AgentInputAttachmentUploadProgress;
     error?: string;
+    errorCode?: string;
     onRemove?: () => void;
 }>;
 
@@ -316,9 +394,13 @@ function createAgentInputAttachmentRowItemBase(
         attachmentId: attachment.key,
         ...(attachment.attachmentType ? { attachmentType: attachment.attachmentType } : {}),
         label: attachment.label,
+        ...(attachment.pastedText === undefined ? {} : { pastedText: attachment.pastedText }),
+        ...(attachment.stageEdit ? { stageEdit: attachment.stageEdit } : {}),
+        ...(attachment.hasImageMarks ? { hasImageMarks: true } : {}),
         ...(attachment.status === undefined ? {} : { status: attachment.status }),
         ...(attachment.uploadProgress === undefined ? {} : { uploadProgress: attachment.uploadProgress }),
         ...(attachment.error === undefined ? {} : { error: attachment.error }),
+        ...(attachment.errorCode === undefined ? {} : { errorCode: attachment.errorCode }),
         ...(attachment.onRemove === undefined ? {} : { onRemove: attachment.onRemove }),
         ...(attachment.onRemove === undefined ? {} : { removeTestID: `agent-input-attachment-remove:${attachment.key}` }),
     };
@@ -426,6 +508,8 @@ function createComposerAttachmentFallbackBadge(input: Readonly<{
         attachmentId: input.attachment.instanceId,
         label: input.attachment.presentation.label,
         availability: input.attachment.availability.status,
+        ...(input.attachment.availability.status !== 'ready' && input.attachment.availability.reason
+            ? { availabilityReason: input.attachment.availability.reason } : {}),
         ...(input.onPress === undefined ? {} : { onPress: input.onPress }),
         ...(input.renderPreviewPopover === undefined ? {} : { renderPreviewPopover: input.renderPreviewPopover }),
         ...(input.onRemove === undefined ? {} : { onRemove: input.onRemove }),

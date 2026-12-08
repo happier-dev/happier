@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, type Deferred } from '@/dev/testkit';
 import { createHash } from 'node:crypto';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { createMemFs } from '@/voice/modelPacks/installerTestFs';
-import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol';
+import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 import type { SherpaNativeModule, SherpaNativeStreamingFinalResult } from '@happier-dev/sherpa-native';
 
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
@@ -256,7 +256,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     const stop = vi.mocked(harness.nativeModule.stop);
     const stopNative = stop.getMockImplementation();
     if (!stopNative) throw new Error('Native capture stop boundary missing');
-    stop.mockImplementationOnce(async () => { await stopNative(); captureStopped.resolve(); });
+    stop.mockImplementationOnce(async (...args) => { await stopNative(...args); captureStopped.resolve(); });
     let settlePush!: () => void;
     sherpaStreamingPushFrame.mockImplementation(async () => {
       pushEntered.resolve();
@@ -369,6 +369,17 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     expect(sherpaCancel).toHaveBeenCalledTimes(1);
     expect(micSession.teardown).toHaveBeenCalledTimes(1);
     expect(harness.capture.getSnapshot().subscriberCount).toBe(0);
+    // A failed acquisition has no lease; its cleanup must neither poison future
+    // discard nor stop another consumer which subsequently acquired the owner.
+    const peer = await harness.capture.acquire({
+      ownerId: 'current-peer',
+      format: { sampleRate: VOICE_RUNTIME_STT_PCM_FORMAT.sampleRateHz, channels: 1, frameMs: 20 },
+      onFrame: () => {},
+    });
+    await expect(controller.discardInput()).resolves.toBeUndefined();
+    expect(controller.hasUnretiredInput()).toBe(false);
+    expect(harness.capture.getSnapshot().subscriberCount).toBe(1);
+    await peer.release();
     await expect(controller.stop()).resolves.toEqual({ finalText: '' });
     await controller.start({ micSession: createMicSession(), sink: createSink() });
     harness.emit('AgM=');
@@ -376,6 +387,62 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     expect(sherpaStreamingPushFrame).toHaveBeenCalledWith(expect.objectContaining({ pcm16leBase64: 'AgM=' }));
     await controller.stop();
     await harness.capture.dispose();
+  });
+
+  it('retries the actual native rollback after failed capture admission before retiring input', async () => {
+    const harness = useCapture();
+    // The native stream starts, but fails to confirm the required conversation
+    // AEC capability. Its rollback then fails at the genuine native stop boundary.
+    harness.nativeModule.start.mockImplementationOnce(async () => ({ streamId: 'unretired-start' }));
+    let allowStop = false;
+    harness.nativeModule.stop.mockImplementation(async () => {
+      if (!allowStop) throw new Error('native_stop_failed');
+    });
+    const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
+    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
+    try {
+      await expect(controller.start({ capturePurpose: 'conversation', micSession: createMicSession(), sink: createSink() })).rejects.toThrow();
+      expect(harness.nativeModule.start).toHaveBeenCalledTimes(1);
+      expect(harness.nativeModule.stop).toHaveBeenCalledWith({ streamId: 'unretired-start' });
+      await expect(controller.discardInput()).rejects.toThrow('native_stop_failed');
+      expect(controller.hasUnretiredInput()).toBe(true);
+      allowStop = true;
+      await expect(controller.discardInput()).resolves.toBeUndefined();
+      expect(controller.hasUnretiredInput()).toBe(false);
+      // The shared owner is reusable; retiring a failed acquisition is not disposal.
+      await controller.start({ micSession: createMicSession(), sink: createSink() });
+      expect(harness.capture.getSnapshot().subscriberCount).toBe(1);
+    } finally {
+      allowStop = true;
+      await controller.discardInput().catch(() => {});
+    }
+  });
+
+  it.each(['manifest', 'directory'] as const)('reports a native %s read refusal as unavailable and recovers without claiming the pack is absent', async boundary => {
+    const filesystem = runtime.fs!;
+    const refusal = new Error('native_storage_refused');
+    const BaseDirectory = filesystem.fs.Directory;
+    const text = vi.spyOn(filesystem.fs.File.prototype, 'text');
+    if (boundary === 'manifest') text.mockRejectedValue(refusal);
+    else {
+      filesystem.fs.Directory = class extends BaseDirectory {
+        constructor(...args: unknown[]) { super(...args); throw refusal; }
+      };
+    }
+    const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
+    const sink = createSink();
+    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
+    try {
+      await controller.start({ micSession: createMicSession(), sink });
+      expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'provider_error', reason: 'local_neural_stt_unavailable' }));
+      expect(captureHarness.nativeModule.start).not.toHaveBeenCalled();
+    } finally { text.mockRestore(); filesystem.fs.Directory = BaseDirectory; }
+    const recoveredSink = createSink();
+    const recovered = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
+    await recovered.start({ micSession: createMicSession(), sink: recoveredSink });
+    expect(recoveredSink.onError).not.toHaveBeenCalled();
+    expect(sherpaStreamingCreate).toHaveBeenCalled();
+    await recovered.discardInput();
   });
 
   it('surfaces pack/runtime/backpressure failures without leaking capture', async () => {

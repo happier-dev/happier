@@ -4,7 +4,9 @@ import type {
   HostingProviderRepositoryDescribePublishTargetsInput as ScmHostingProviderRepositoryDescribePublishTargetsInput,
   HostingProviderRepositoryDescribePublishTargetsResult as ScmHostingProviderRepositoryDescribePublishTargetsResult,
   HostingProviderRepositoryGetInput as ScmHostingProviderRepositoryGetInput,
+  HostingProviderRepositoryCloneCapability,
 } from '@happier-dev/plugin-sdk/scm/hosting';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type {
   ScmHostingRepositoryAuthSummary,
   ScmHostingRepositorySummary,
@@ -31,6 +33,7 @@ import {
 } from './githubRepositoryRestAdapter.js';
 
 export type GithubRepositoryProvisioningAdapter = typeof githubHostingProviderAdapter & Readonly<{
+  resolveCloneAuthentication: NonNullable<HostingProviderRepositoryCloneCapability['resolveCloneAuthentication']>;
   describePublishTargets(
     input: ScmHostingProviderRepositoryDescribePublishTargetsInput
   ): Promise<ScmHostingProviderRepositoryDescribePublishTargetsResult>;
@@ -171,11 +174,9 @@ function describeRepositoryCloneTargets(input: Readonly<{
 }
 
 /**
- * The bound GitHub Connected Account is the sole authenticated authority for
- * repository reads and mutations. A host with no qualified Connected Account
- * path — every non-`github.com` host, including GitHub Enterprise — is refused
- * typed rather than executed with whatever credentials happen to be present on
- * the machine.
+ * The host purpose owner selects the exact Connected Account or declared native
+ * GitHub CLI login. This adapter never runs its own ambient credential fallback.
+ * Hosts without this adapter's qualified GitHub credential path remain refused.
  */
 function requireBoundAccountHost(provider: ScmHostingProviderRef): void {
   if (shouldTryRest(provider)) return;
@@ -192,6 +193,16 @@ export function createGithubRepositoryProvisioningAdapter(params?: Readonly<{
 
   return Object.freeze({
     ...githubHostingProviderAdapter,
+    async resolveCloneAuthentication({ provider, runtimeServices }: Parameters<NonNullable<HostingProviderRepositoryCloneCapability['resolveCloneAuthentication']>>[0]) {
+      requireBoundAccountHost(provider);
+      const material = await runtimeServices?.resolveScmHostingTokenMaterialization?.({
+        kind: 'scm_hosting_token', boundAccountOnly: true,
+        providerId: provider.id, host: new URL(provider.baseUrl).host, provider,
+      });
+      if (material?.kind !== 'available') return { kind: 'missing' as const };
+      return { kind: 'available' as const,
+        authorizationHeader: `Basic ${encodeBase64(new TextEncoder().encode(`x-access-token:${material.token}`))}` };
+    },
     async describePublishTargets(input: ScmHostingProviderRepositoryDescribePublishTargetsInput) {
       if (!shouldTryRest(input.provider) || !restAdapter.describePublishTargets) {
         return createNoAuthTargetDiscoveryResult(input.provider);
@@ -213,15 +224,16 @@ export function createGithubRepositoryProvisioningAdapter(params?: Readonly<{
       }
       const lookup = { provider: input.provider, owner: repositorySelector.owner,
         repositoryName: repositorySelector.repositoryName,
+        ...(input.revision ? { revision: input.revision } : {}),
         ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}) };
       const lookupResult = await restAdapter.getRepositoryForClone?.(lookup);
       if (!lookupResult) throw createGithubRepositoryAuthRequiredError();
       if (!lookupResult.repository) throw createGithubRepositoryNotFoundError();
-      return describeRepositoryCloneTargets({
+      return { ...describeRepositoryCloneTargets({
         provider: input.provider,
         repository: lookupResult.repository,
         auth: lookupResult.auth,
-      });
+      }), ...(lookupResult.initialCheckoutRef ? { initialCheckoutRef: lookupResult.initialCheckoutRef } : {}) };
     },
     async createRepository(input: ScmHostingProviderRepositoryCreateInput) {
       requireBoundAccountHost(input.provider);

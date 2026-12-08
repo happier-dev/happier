@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/daemon/sessionRegistry', () => ({
     listSessionMarkers: mocks.listSessionMarkers,
 }));
-vi.mock('@/daemon/processLivenessVerifier', () => ({
+vi.mock('@/daemon/processIdentity', () => ({
     verifySessionMarkerProcessLiveness: mocks.verifyProcessLiveness,
 }));
 vi.mock('@/api/session/external/security/validateExternalMachineSource', () => ({
@@ -323,6 +323,30 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
             resourceKey: 'endpoint-default',
             linkKey: 'remote-1',
         });
+    });
+
+    it('reads process liveness while the independent observation transport is pending', async () => {
+        const observation = snapshot('working');
+        const owner = actionContext(observation);
+        const releaseObservation = Promise.withResolvers<void>();
+        owner.reconcileStatusLink.mockImplementationOnce(async () => {
+            await releaseObservation.promise;
+            return {
+                reconciliation: { state: 'reconciled', requestedLinkKeys: 1 },
+                snapshot: observation,
+            };
+        });
+        const pending = executeExternalSessionStatusGetAction(request, owner.context as never);
+        try {
+            await vi.waitFor(() => {
+                expect(owner.reconcileStatusLink).toHaveBeenCalledTimes(1);
+                expect(mocks.listSessionMarkers).toHaveBeenCalledTimes(1);
+            });
+        } finally {
+            releaseObservation.resolve();
+            await pending;
+        }
+        await expect(pending).resolves.toMatchObject({ ok: true, externalAgent: observation });
     });
 
     it('admits the exact validated request identity before status or takeover effects', async () => {

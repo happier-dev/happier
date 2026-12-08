@@ -92,6 +92,31 @@ describe('SelectableMenuResults', () => {
         expect(leftOf(plain, 'B')).toBeNull();
     });
 
+    // Owner 17:48 (My work View popover): icon-less sections sat indented to the Organize section's icon column.
+    // The leading column is reserved per section, so a section with no icon starts at the menu's text edge.
+    it('reserves the leading icon column per section, not per menu', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const screen = await renderScreen(<SelectableMenuResults
+            categories={[
+                { id: 'view', title: 'View', items: [{ id: 'projects', title: 'Projects' }, { id: 'recent', title: 'Recent activity' }] },
+                { id: 'organize', title: 'Organize', items: [
+                    { id: 'new', title: 'New section', left: <React.Fragment>{'icon'}</React.Fragment> },
+                    { id: 'plain', title: 'Plain row' },
+                ] },
+            ]}
+            selectedIndex={-1}
+            onSelectionChange={() => {}}
+            onPressItem={() => {}}
+            rowVariant="slim"
+            emptyLabel="Empty"
+        />);
+        const leftOf = (title: string) => screen.findAllByType('SelectableRow' as never)
+            .find((row) => row.props.title === title)?.props.left ?? null;
+        expect(leftOf('Projects')).toBeNull();
+        expect(leftOf('Recent activity')).toBeNull();
+        expect(leftOf('Plain row')).not.toBeNull();
+    });
+
     it('omits the category title row when the category title is empty', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
 
@@ -108,6 +133,26 @@ describe('SelectableMenuResults', () => {
 
         expect(screen.tree).not.toBeNull();
         expect(screen.findAllByType('Text')).toHaveLength(0);
+    });
+
+    it('starts an untitled group after another with the group rule, so it never reads as the group above', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const separators = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            screen.findAll((node) => typeof node.type === 'string' && (node.props as any).dataSet?.part === 'separator');
+        const render = (secondTitle: string) => renderScreen(<SelectableMenuResults
+            categories={[
+                { id: 'density', title: '', items: [{ id: 'a', title: 'A' }] },
+                { id: 'open', title: secondTitle, items: [{ id: 'b', title: 'B' }] },
+            ]}
+            selectedIndex={0}
+            onSelectionChange={() => {}}
+            onPressItem={() => {}}
+            rowVariant="slim"
+            showCategoryTitles
+        />);
+        expect(separators(await render(''))).toHaveLength(1);
+        // A titled group is set apart by its heading.
+        expect(separators(await render('This session'))).toHaveLength(0);
     });
 
     it('renders nothing for empty results when emptyLabel is null', async () => {
@@ -223,13 +268,12 @@ describe('SelectableMenuResults', () => {
             && frame?.props.style?.flexDirection === 'column'
             && frame?.props.style?.alignItems === 'stretch'
         ))).toBe(true);
-        // Each row then spans the content width at the shared menu inset, concentric with the surface.
-        const { MENU_ROW_METRICS } = await import('@/components/ui/lists/itemDensityMetrics');
+        // Each row then spans the menu edge to edge (owner 2026-11-08): no side inset, no rounded pill.
         expect(screen.findAllByType('Item').every((item) => {
             const style = Object.assign({}, ...[item.props.pressableStyle].flat(Infinity).filter(Boolean));
             return style.alignSelf === 'stretch'
-                && style.marginHorizontal === MENU_ROW_METRICS.insetPx
-                && style.borderRadius === MENU_ROW_METRICS.radiusPx;
+                && (style.marginHorizontal ?? 0) === 0
+                && (style.borderRadius ?? 0) === 0;
         })).toBe(true);
     });
 
@@ -311,6 +355,68 @@ describe('SelectableMenuResults', () => {
                 />);
 
         const categoryTitle = screen.findByType('Text');
-        expect(StyleSheet.flatten(categoryTitle.props.style)).toMatchObject({ paddingHorizontal: 16 });
+        // Menu rows run edge to edge on the shared menu row inset; the title starts on that same edge.
+        const { MENU_ROW_METRICS } = await import('@/components/ui/lists/itemDensityMetrics');
+        expect(StyleSheet.flatten(categoryTitle.props.style)).toMatchObject({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
+    });
+
+    it('renders swatch items as one row of colour radios that report the chosen one', async () => {
+        const onPressItem = vi.fn();
+        const onSelectionChange = vi.fn();
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+
+        const screen = await renderScreen(<SelectableMenuResults
+            categories={[{
+                id: 'c1',
+                title: '',
+                items: [
+                    { id: 'color:blue', title: 'Blue', checked: true, swatch: { color: '#0000FF', group: 'presets' } },
+                    { id: 'color:red', title: 'Red', checked: false, swatch: { color: '#FF0000', group: 'presets' } },
+                    { id: 'color:orange', title: 'Orange', checked: false, subtitle: 'From the project', swatch: { color: '#FFAA00', group: 'presets', inherited: true } },
+                    { id: 'color:custom', title: 'Custom' },
+                ],
+            }]}
+            selectedIndex={-1}
+            onSelectionChange={onSelectionChange}
+            onPressItem={onPressItem}
+            rowVariant="slim"
+        />);
+
+        expect(screen.findAllByType('SelectableRow').map((row) => row.props.title)).toEqual(['Custom']);
+        const blue = screen.findByTestId('dropdown-option-color_blue') as any;
+        const red = screen.findByTestId('dropdown-option-color_red') as any;
+        const orange = screen.findByTestId('dropdown-option-color_orange') as any;
+        expect(blue.props.accessibilityRole).toBe('radio');
+        expect(blue.props.accessibilityLabel).toBe('Blue');
+        expect(blue.props.accessibilityState).toMatchObject({ checked: true });
+        expect(red.props.accessibilityState).toMatchObject({ checked: false });
+        expect(orange.props.accessibilityState).toMatchObject({ checked: false });
+        expect(orange.props.accessibilityHint).toBe('From the project');
+
+        await act(async () => {
+            red.props.onHoverIn?.();
+            red.props.onPress?.();
+        });
+        expect(onSelectionChange).toHaveBeenCalledWith(1);
+        expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'color:red' }));
+    });
+
+    it('draws the highlight of a swatch and of a row only when the menu says it is visible', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const render = (visible: boolean) => renderScreen(<SelectableMenuResults
+            categories={[
+                { id: 'c1', title: '', items: [{ id: 'color:blue', title: 'Blue', swatch: { color: '#0000FF' } }] },
+                { id: 'c2', title: '', items: [{ id: 'pin', title: 'Pin' }] },
+            ]}
+            selectedIndex={visible ? 0 : 1}
+            highlightVisible={visible}
+            onSelectionChange={() => {}}
+            onPressItem={() => {}}
+            rowVariant="slim"
+        />);
+        const hidden = await render(false);
+        expect(hidden.findByTestId('dropdown-option-color_blue:highlight')).toBeNull();
+        expect((hidden.findByTestId('dropdown-option-pin') as any).props.selected).toBe(false);
+        expect((await render(true)).findByTestId('dropdown-option-color_blue:highlight')).not.toBeNull();
     });
 });

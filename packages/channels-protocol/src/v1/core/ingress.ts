@@ -13,6 +13,7 @@ import {
     defineProtocolUtf8String,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginWebhookConversationOriginV1Schema } from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     CONVERSATION_MESSAGE_CONTENT_PROVENANCE_V1,
@@ -31,6 +32,7 @@ import {
     ConversationResolvedEndpointV1ProtocolSchema,
 } from '../provider/resolution.js';
 import { ConversationMessageAttachmentV1Schema } from '../provider/attachments.js';
+import { ConversationPullRequestUpdateObservationV1Schema } from '../management/sessionPullRequestUpdates.js';
 
 const conversationOccurrenceIdV1 = defineProtocolUtf8String({
     maxUtf8Bytes: MAX_CONVERSATION_OCCURRENCE_ID_UTF8_BYTES,
@@ -87,7 +89,7 @@ export type ConversationIngressAutomationEventCandidateV1 = ReturnType<
     typeof ConversationIngressAutomationEventCandidateV1Schema.parse
 >;
 export const ConversationIngressAutomationEventCandidateV1JsonSchema: PluginJsonSchema =
-    ConversationIngressAutomationEventCandidateV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationIngressAutomationEventCandidateV1Schema.jsonSchema)();
 
 const conversationObservationTransportV1 = defineProtocolObject({
     kind: defineProtocolUnion([
@@ -96,6 +98,7 @@ const conversationObservationTransportV1 = defineProtocolObject({
         defineProtocolLiteral(CONVERSATION_OBSERVATION_TRANSPORT_KINDS_V1[2]),
     ]),
     providerDeliveryId: conversationProviderMessageIdV1.optional(),
+    durableWebhook: PluginWebhookConversationOriginV1Schema.optional(),
 }, { policy: 'closed' });
 
 const conversationObservationActorV1 = defineProtocolObject({
@@ -228,13 +231,14 @@ const conversationAuthenticatedObservationEnvelopeFields = {
 /** @internal Relative-only input for composed Channels protocol schemas. */
 export const ConversationObservationV1ProtocolSchema = defineProtocolObject({
     ...conversationAuthenticatedObservationEnvelopeFields,
+    pullRequestUpdate: ConversationPullRequestUpdateObservationV1Schema.optional(),
     message: conversationFullTextMessageV1,
 }, { policy: 'closed' });
 
 /** Strict authenticated evidence supplied by a provider transport. */
 export const ConversationObservationV1Schema = ConversationObservationV1ProtocolSchema;
 export type ConversationObservationV1 = ReturnType<typeof ConversationObservationV1Schema.parse>;
-export const ConversationObservationV1JsonSchema: PluginJsonSchema = ConversationObservationV1Schema.jsonSchema;
+export const ConversationObservationV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationObservationV1Schema.jsonSchema)();
 
 /** @internal Relative-only input for composed Channels protocol schemas. */
 export const ConversationAuthenticatedObservationShellV1ProtocolSchema = defineProtocolObject({
@@ -248,7 +252,7 @@ export type ConversationAuthenticatedObservationShellV1 = ReturnType<
     typeof ConversationAuthenticatedObservationShellV1Schema.parse
 >;
 export const ConversationAuthenticatedObservationShellV1JsonSchema: PluginJsonSchema =
-    ConversationAuthenticatedObservationShellV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationAuthenticatedObservationShellV1Schema.jsonSchema)();
 
 const conversationUnsupportedEditShellV1 = defineProtocolObject({
     ...conversationAuthenticatedObservationEnvelopeFields,
@@ -281,7 +285,7 @@ export const ConversationNormalizedIngressV1Schema = ConversationNormalizedIngre
 export type ConversationNormalizedIngressV1 = ReturnType<
     typeof ConversationNormalizedIngressV1Schema.parse
 >;
-export const ConversationNormalizedIngressV1JsonSchema: PluginJsonSchema = ConversationNormalizedIngressV1Schema.jsonSchema;
+export const ConversationNormalizedIngressV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationNormalizedIngressV1Schema.jsonSchema)();
 
 /** @internal Relative-only one-occurrence envelope shared by direct and poll ingress. */
 export const ConversationIngressObservedEntryV1ProtocolSchema = defineProtocolObject({
@@ -299,18 +303,28 @@ export type ConversationIngressObservedEntryV1 = ReturnType<
     typeof ConversationIngressObservedEntryV1Schema.parse
 >;
 export const ConversationIngressObservedEntryV1JsonSchema: PluginJsonSchema =
-    ConversationIngressObservedEntryV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationIngressObservedEntryV1Schema.jsonSchema)();
+
+const conversationProviderObservationIngestInputV1Shape = {
+    connectionId: ConversationConnectionIdV1ProtocolSchema,
+    authorityEpoch: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }).optional(),
+    entry: ConversationIngressObservedEntryV1ProtocolSchema,
+} as const;
+
+/** Preserve the concrete schema identity through nested public declarations. */
+export interface ConversationProviderObservationIngestInputSchemaV1 extends ReturnType<
+    typeof defineProtocolObject<typeof conversationProviderObservationIngestInputV1Shape, { policy: 'closed' }>
+> {}
 
 /** @internal Relative-only input for composed Channels protocol schemas. */
-export const ConversationProviderObservationIngestInputV1ProtocolSchema = defineProtocolObject({
-    connectionId: ConversationConnectionIdV1ProtocolSchema,
-    entry: ConversationIngressObservedEntryV1ProtocolSchema,
-}, { policy: 'closed' });
+export const ConversationProviderObservationIngestInputV1ProtocolSchema: ConversationProviderObservationIngestInputSchemaV1 =
+    defineProtocolObject(conversationProviderObservationIngestInputV1Shape, { policy: 'closed' });
 
-/** Provider-to-core ingest input; host caller authority and checkpoints stay outside this value. */
-export const ConversationProviderObservationIngestInputV1Schema = ConversationProviderObservationIngestInputV1ProtocolSchema;
+/** Held socket workers carry their observed generation; request-scoped ingress may omit it. */
+export const ConversationProviderObservationIngestInputV1Schema: ConversationProviderObservationIngestInputSchemaV1 =
+    ConversationProviderObservationIngestInputV1ProtocolSchema;
 export type ConversationProviderObservationIngestInputV1 = ReturnType<
     typeof ConversationProviderObservationIngestInputV1Schema.parse
 >;
 export const ConversationProviderObservationIngestInputV1JsonSchema: PluginJsonSchema =
-    ConversationProviderObservationIngestInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderObservationIngestInputV1Schema.jsonSchema)();

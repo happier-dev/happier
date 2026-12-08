@@ -1,7 +1,7 @@
 import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountCredentialMetadataV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountDirectExportContractV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
@@ -48,10 +48,12 @@ export type QualifiedConnectedAccountStoredMetadataProjection =
     kind: "oauth" | "token" | null;
     health: ConnectedServiceCredentialHealthV1 | null;
     status: CredentialStatus;
-    directExportContract:
-        | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
-        | null;
+    directExportContract: ConnectedAccountDirectExportContractV1 | null;
     contributionContractVersion: string | null;
+    directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
+    /** Non-empty when the credential's secrets are held by Saved Secret resources. */
+    savedSecretResourceIds: readonly string[];
+    createdSavedSecretResourceIds?: readonly string[];
 }>;
 
 function resolveStoredCredentialRevisionSemantics(
@@ -110,11 +112,14 @@ export function resolveQualifiedConnectedAccountStoredMetadata(
             revisionSemantics: "revisioned",
             credentialRevision: stored.credentialRevision,
             presentation: stored.values,
-            kind: null,
+            kind: stored.values.kind ?? null,
             health: stored.health ?? null,
             status: deriveConnectedServiceCredentialStatus(stored),
             directExportContract: stored.directExportContract ?? null,
+            ...(stored.directExportFailure ? { directExportFailure: stored.directExportFailure } : {}),
             contributionContractVersion: stored.contributionContractVersion ?? null,
+            savedSecretResourceIds: stored.savedSecretResourceIds ?? [],
+            ...(stored.createdSavedSecretResourceIds ? { createdSavedSecretResourceIds: stored.createdSavedSecretResourceIds } : {}),
         };
     }
     if (isConnectedServiceCredentialMetadataV2(params.metadata)) {
@@ -131,6 +136,7 @@ export function resolveQualifiedConnectedAccountStoredMetadata(
                 ? CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
                 : null,
             contributionContractVersion: null,
+            savedSecretResourceIds: [],
         };
     }
     if (isConnectedServiceCredentialMetadataV3(params.metadata)) {
@@ -147,6 +153,7 @@ export function resolveQualifiedConnectedAccountStoredMetadata(
                 ? CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
                 : null,
             contributionContractVersion: null,
+            savedSecretResourceIds: [],
         };
     }
     return {
@@ -158,6 +165,7 @@ export function resolveQualifiedConnectedAccountStoredMetadata(
         status: "needs_reauth",
         directExportContract: null,
         contributionContractVersion: null,
+        savedSecretResourceIds: [],
     };
 }
 

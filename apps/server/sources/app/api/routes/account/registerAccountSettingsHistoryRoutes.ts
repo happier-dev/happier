@@ -2,19 +2,21 @@ import { z } from "zod/mini";
 
 import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema, AccountSettingsV2HistoryRestoreClientUpdateRequiredResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
-    ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES,
+    ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH,
+    ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+    AccountSettingsV2HistoryMutationBatchRequestSchema,
+    AccountSettingsV2HistoryMutationBatchResponseSchema,
+    type AccountSettingsV2HistoryMutationBatchRequest,
     AccountSettingsV2HistoryMutationRequestSchema,
     AccountSettingsV2HistoryMutationResponseSchema,
     type AccountSettingsV2HistoryMutationRequest,
 } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
-import { mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
-import { ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES } from "@/app/accountSettings/accountSettingsHistoryConfig";
+import { listAccountSettingsSnapshotMetadataInTx, mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 
 import {
     accountSettingsSnapshotToContent,
-    resolveAccountSettingsSnapshotContentKind,
 } from "@/app/accountSettings/accountSettingsHistoryContent";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
@@ -43,7 +45,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
     app.post("/v2/account/settings/history/:version/mutate", {
         preHandler: [app.authenticate, requirePresentUser],
         // One retained envelope plus one admitted replacement; reuse their owning budgets.
-        bodyLimit: ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES + ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES,
+        bodyLimit: ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
         schema: {
             params: AccountSettingsHistoryVersionParamsSchema,
@@ -70,6 +72,38 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             return reply.code(500).send({ error: "internal" });
         }
     });
+    app.post(ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        bodyLimit: ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
+        schema: {
+            body: AccountSettingsV2HistoryMutationBatchRequestSchema,
+            response: {
+                200: AccountSettingsV2HistoryMutationBatchResponseSchema,
+                403: PresentUserRequiredResponseSchema,
+                503: AccountSettingsStorageUnavailableResponseSchema,
+                500: AccountSettingsHistoryErrorResponseSchema,
+            },
+        },
+    }, async (request, reply) => {
+        try {
+            const { mutations } = request.body as AccountSettingsV2HistoryMutationBatchRequest;
+            const results = [];
+            for (const { version, mutation } of mutations) {
+                // Use the exact-version transaction and status, including conflict and retention.
+                const result = await inTx(tx => mutateAccountSettingsHistorySnapshotInTx({
+                    tx, accountId: request.userId, version, mutation,
+                }));
+                results.push({ version, ...result });
+            }
+            return reply.send({ results });
+        } catch (error) {
+            const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
+            if (unavailable) return reply.code(unavailable.statusCode).send(unavailable.body);
+            log({ module: "api", level: "error" }, "Failed to mutate account settings history snapshot batch");
+            return reply.code(500).send({ error: "internal" });
+        }
+    });
     app.get("/v2/account/settings/history", {
         preHandler: app.authenticate,
         config: {
@@ -84,7 +118,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         try {
-            return await inReadSnapshot(async tx => {
+            const result = await inReadSnapshot(async tx => {
                 const account = await tx.account.findUnique({
                     where: { id: request.userId },
                     select: {
@@ -100,33 +134,15 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                         account,
                     ).status === "inconsistent"
                 ) {
-                    return reply.code(503).send({
+                    return { statusCode: 503, body: {
                         error: "account_settings_storage_unavailable",
-                    });
+                    } } as const;
                 }
-                const snapshots = await tx.accountSettingsSnapshot.findMany({
-                    where: { accountId: request.userId },
-                    orderBy: [
-                        { version: "desc" },
-                        { createdAt: "desc" },
-                    ],
-                    select: {
-                        version: true,
-                        createdAt: true,
-                        encryptionMode: true,
-                        settingsDbValue: true,
-                    },
-                });
-
-                return reply.send({
-                    snapshots: snapshots.map((snapshot) => ({
-                        version: snapshot.version,
-                        createdAt: snapshot.createdAt.toISOString(),
-                        contentKind: resolveAccountSettingsSnapshotContentKind(snapshot),
-                        byteLength: Buffer.byteLength(snapshot.settingsDbValue ?? "", "utf8"),
-                    })),
-                });
+                const snapshots = await listAccountSettingsSnapshotMetadataInTx(tx, request.userId);
+                return { statusCode: 200, body: { snapshots } } as const;
             }, { transactionClass: "account-settings-history-list" });
+            // Sending inside the callback commits HTTP before the database settles.
+            return reply.code(result.statusCode).send(result.body);
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
@@ -155,7 +171,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
         const { version } = request.params as { version: number };
 
         try {
-            return await inReadSnapshot(async tx => {
+            const result = await inReadSnapshot(async tx => {
                 const account = await tx.account.findUnique({
                     where: { id: request.userId },
                     select: {
@@ -171,9 +187,9 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                         account,
                     ).status === "inconsistent"
                 ) {
-                    return reply.code(503).send({
+                    return { statusCode: 503, body: {
                         error: "account_settings_storage_unavailable",
-                    });
+                    } } as const;
                 }
                 const snapshot = await tx.accountSettingsSnapshot.findUnique({
                     where: {
@@ -186,23 +202,25 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                         accountId: true,
                         version: true,
                         settingsDbValue: true,
+                        settingsDbValueBytes: true,
                         encryptionMode: true,
                         createdAt: true,
                     },
                 });
-                if (!snapshot) return reply.code(404).send({ error: "not_found" });
+                if (!snapshot) return { statusCode: 404, body: { error: "not_found" } } as const;
 
                 const content = accountSettingsSnapshotToContent(snapshot);
                 if (snapshot.settingsDbValue && !content) {
-                    return reply.code(500).send({ error: "internal" });
+                    return { statusCode: 500, body: { error: "internal" } } as const;
                 }
 
-                return reply.send({
+                return { statusCode: 200, body: {
                     content,
                     version: snapshot.version,
                     createdAt: snapshot.createdAt.toISOString(),
-                });
+                } } as const;
             }, { transactionClass: "account-settings-history-read" });
+            return reply.code(result.statusCode).send(result.body);
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {

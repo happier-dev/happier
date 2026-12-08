@@ -1,6 +1,15 @@
+import type { PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol/plugins/backendDefinitionV1';
+
 import type { ChatFooterExternalControlState } from '@/components/sessions/transcript/ChatFooter';
+import {
+    chatFooterExternalControlOffersWayForward,
+    resolveChatFooterExternalControlActions,
+} from '@/components/sessions/transcript/chatFooterExternalControlActions';
 import type { ExternalSessionIdentityPresentation } from '@/components/sessions/presentation/externalSessionIdentityPresentation';
-import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
+import {
+    externalAgentStateNeedsAttention,
+    type ExternalSessionRuntimePresentation,
+} from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 
 export type SessionViewExternalControlFooter = ChatFooterExternalControlState;
 
@@ -21,6 +30,7 @@ type Input = Readonly<{
         'agentLabel' | 'machineLabel'
     >;
     materializeNeeded?: boolean;
+    materializeAvailable?: boolean;
     hasWriteAccess?: boolean;
     externalSessionRuntime: Readonly<{
         status?: Readonly<{
@@ -33,13 +43,19 @@ type Input = Readonly<{
         }> | null;
     }>;
     externalSessionTakeover: Readonly<{
+        writerSafety?: PluginAgentExternalLinkedTakeoverWriterSafetyV1;
         takeoverInFlight: 'direct' | 'persisted' | null;
         takeoverPreflightInFlight: boolean;
         requestTakeoverPreflight: () => void | Promise<void | boolean>;
     }>;
     externalSessionMaterialize?: Readonly<{
         materializeInFlight: boolean;
-        requestMaterialize: () => void | Promise<void | boolean>;
+        requestMaterialize: () => void | Promise<unknown>;
+    }>;
+    externalSessionContinueInNewSession?: Readonly<{
+        available: boolean;
+        inFlight: boolean;
+        requestContinue: () => void | Promise<void>;
     }>;
     isHiddenSystemSessionSession: boolean;
 }>;
@@ -67,6 +83,40 @@ function createMaterializeCallback(
     };
 }
 
+function createContinueInNewSessionCallback(
+    input: Input,
+): () => Promise<void> {
+    return async () => {
+        await input.externalSessionContinueInNewSession?.requestContinue();
+    };
+}
+
+/**
+ * Continue in a new session replaces the takeover dead end: the status is known, the outside Agent is
+ * not running (a running one keeps Re-check, since takeover may open once it stops) and neither
+ * takeover mode is available. Derived from the takeover facts alone, never from the Agent's id.
+ */
+function resolveContinueInNewSession(
+    input: Input,
+    status: Input['externalSessionRuntime']['status'],
+): ExternalControlFooterState['continueInNewSession'] {
+    const owner = input.externalSessionContinueInNewSession;
+    if (!owner || (!owner.available && !owner.inFlight)) return null;
+    if (input.externalSessionOperationBlocksNewOperation === true) return null;
+    if (status == null || status.runnerActive === true) return null;
+    if (status.canTakeOverDirect === true || status.canTakeOverPersist === true) return null;
+    return {
+        requestEnabled:
+            input.hasWriteAccess === true
+            && status.machineOnline === true
+            && (!input.materializeNeeded || input.materializeAvailable === true)
+            && !owner.inFlight
+            && input.externalSessionMaterialize?.materializeInFlight !== true,
+        inFlight: owner.inFlight,
+        onRequest: createContinueInNewSessionCallback(input),
+    };
+}
+
 export function resolveSessionViewExternalControlFooter(input: Input): SessionViewExternalControlFooter | null {
     if (input.isHiddenSystemSessionSession || input.externalSessionOperationRunning === true) {
         return null;
@@ -76,9 +126,11 @@ export function resolveSessionViewExternalControlFooter(input: Input): SessionVi
     }
 
     const status = input.externalSessionRuntime.status;
-    return {
+    const externalAgentState = input.externalSessionRuntimePresentation?.externalAgent.state ?? 'unknown';
+    const footer: ExternalControlFooterState = {
         externalAgentPresentation: {
-            state: input.externalSessionRuntimePresentation?.externalAgent.state ?? 'unknown',
+            state: externalAgentState,
+            needsAttention: externalAgentStateNeedsAttention(externalAgentState),
             labelKey:
                 input.externalSessionRuntimePresentation?.externalAgent.labelKey
                 ?? 'status.externalStatusUnknown',
@@ -100,20 +152,25 @@ export function resolveSessionViewExternalControlFooter(input: Input): SessionVi
         takeoverPreflightInFlight: input.externalSessionTakeover.takeoverPreflightInFlight,
         takeoverInFlight: input.externalSessionTakeover.takeoverInFlight,
         onRequestTakeoverPreflight:
-            input.externalSessionOperationBlocksNewOperation === true
-                ? undefined
-                : createTakeoverPreflightCallback(input),
+            (status?.canTakeOverPersist === true || input.externalSessionTakeover.writerSafety === 'native_prevention')
+            && input.externalSessionOperationBlocksNewOperation !== true
+                ? createTakeoverPreflightCallback(input)
+                : undefined,
         materialize:
             input.materializeNeeded === true && input.externalSessionMaterialize
                 && input.externalSessionOperationBlocksNewOperation !== true
                 ? {
                     requestEnabled:
                         input.hasWriteAccess === true
-                        && (status == null || status.machineOnline === true)
+                        && input.materializeAvailable === true
                         && !input.externalSessionMaterialize.materializeInFlight,
                     inFlight: input.externalSessionMaterialize.materializeInFlight,
                     onRequest: createMaterializeCallback(input),
                 }
                 : null,
+        continueInNewSession: resolveContinueInNewSession(input, status),
     };
+    // The row speaks only with a way forward (or the reader's request in flight): where the Session runs is
+    // already in the header, and the Session's notice then speaks alone (one message per state).
+    return chatFooterExternalControlOffersWayForward(resolveChatFooterExternalControlActions(footer)) ? footer : null;
 }

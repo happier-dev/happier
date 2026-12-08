@@ -8,10 +8,11 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/p
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliProfileStore, createCliProfileStoreForOperation } from './profileStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import * as savedSecretCatalogReads from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
   LaunchProfileArtifactV1Schema, buildLaunchProfileArtifactHeaderV1, FeaturesResponseSchema,
   SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
@@ -161,10 +162,14 @@ it('refuses a newer predecessor source baseline than the issued Settings capture
     snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
   }));
+  const currentnessReads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
-    if (path.endsWith('/currentness')) return { status: 200, data: {
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path.endsWith('/currentness')) {
+      currentnessReads.push(path);
+      return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    }
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
     if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
     if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed', rows: [], complete: true,
@@ -174,10 +179,15 @@ it('refuses a newer predecessor source baseline than the issued Settings capture
   });
   const store = createCliProfileStoreForOperation({ operationContext: context });
   await expect(store.readProfileCatalog()).resolves.toEqual({ status: 'unavailable', reason: 'reference-conflict' });
+  expect(currentnessReads).toHaveLength(2);
   const snapshot = context.readSnapshot();
   if (!snapshot) throw new Error('Missing issued Account capture');
   expect(await context.replaceAccountSettings({ ...snapshot, settingsVersion: 2 })).toBe(true);
   await expect(store.readProfileCatalog()).resolves.toMatchObject({ status: 'ready', source: 'legacy' });
+  expect(currentnessReads).toHaveLength(4);
+
+  await expect(store.readSourceSnapshot()).resolves.toMatchObject({ version: 2, mode: 'plain' });
+  expect(currentnessReads).toHaveLength(5);
 });
 
 it.each(['ready', 'access_removed', 'stale_selection', 'stale_artifact'] as const)('captures private and inherited Artifact binding proofs without caller proofs, refusing %s references before mutation', async state => {
@@ -318,12 +328,34 @@ it.each(['plain', 'e2ee'] as const)('preserves inherited inline bytes on %s edit
   expect(submitted).toEqual([expect.objectContaining({ id, operation: 'update' })]);
 });
 
-it('writes destination rows and removes only owned preferences in the same exact Settings CAS', async () => {
+it.each([false, true, 'after-catalog', 'after-catalog-resource-change', 'after-catalog-retirement'] as const)('writes destination rows and removes only owned preferences in the same exact Settings CAS (unrelated publication=%s)', async publishUnrelated => {
   const credentials = { token: 'profile-store-test', encryption: null };
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   const raw = { favoriteProfiles: ['focused', 'other'], profileEnabledById: { focused: true, other: false },
     untouchedFutureOwner: { opaque: ['keep'] } };
+  let publishedAfterCatalog = false;
+  if (typeof publishUnrelated === 'string') {
+    const readCatalog = savedSecretCatalogReads.readSavedSecretCatalogForOperation;
+    // Schedule a real same-Account publication after the real producer captures
+    // its result, before the Profile consumer resumes. No admission is stubbed.
+    vi.spyOn(savedSecretCatalogReads, 'readSavedSecretCatalogForOperation').mockImplementation(async input => {
+      const snapshot = await readCatalog(input);
+      if (!input.operationContext) throw new Error('Expected captured Profile Account custody');
+      if (publishUnrelated === 'after-catalog-retirement') {
+        clearActiveAccountSettingsSnapshot();
+        publishedAfterCatalog = !await input.operationContext.isCurrent();
+      } else if (publishUnrelated === 'after-catalog-resource-change') {
+        publishedAfterCatalog = input.operationContext.commitCatalog({ state: 'ready',
+          resources: snapshot.savedSecretResources!.map(resource => ({ ...resource, revision: resource.revision + 1 })) });
+      } else {
+        publishedAfterCatalog = await input.operationContext.replaceAccountSettings({ ...snapshot,
+          settingsVersion: snapshot.settingsVersion + 1, settings: { ...snapshot.settings, preferredLanguage: 'fr' },
+          rawSettings: { ...snapshot.rawSettings, preferredLanguage: 'fr' } });
+      }
+      return snapshot;
+    });
+  }
   const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: 'credential',
     encryptionMode: 'plain', recipientEnvelope: null,
     entry: { ref: 'happier:shared-secret:v1:credential', source: 'shared_resource', relationship: 'owner',
@@ -343,7 +375,14 @@ it('writes destination rows and removes only owned preferences in the same exact
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: raw }, version: 7 } };
-    if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: materials };
+    if (path === '/v1/account/saved-secrets/resources/materials') {
+      if (publishUnrelated === true) {
+        const snapshot = getActiveAccountSettingsSnapshot()!;
+        setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 8,
+          settings: accountSettingsParse({ preferredLanguage: 'fr' }), rawSettings: { preferredLanguage: 'fr' } });
+      }
+      return { status: 200, data: materials };
+    }
     throw new Error(`Unexpected Profile store request: ${path}`);
   });
   const mutations: unknown[] = [];
@@ -357,8 +396,16 @@ it('writes destination rows and removes only owned preferences in the same exact
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [],
     secretBindings: { TOKEN: 'happier:shared-secret:v1:credential', OPTIONAL_TOKEN: null },
     definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
-  await store.writeRecord({ record, expectedRevision: 4, operation: 'update',
+  const write = store.writeRecord({ record, expectedRevision: 4, operation: 'update',
     savedSecretRevisions: [{ resourceId: 'credential', expectedRevision: 2 }] });
+  if (publishUnrelated === 'after-catalog-resource-change' || publishUnrelated === 'after-catalog-retirement') {
+    await expect(write).rejects.toMatchObject({ code: 'invalid-reference' });
+    expect(publishedAfterCatalog).toBe(true);
+    expect(mutations).toEqual([]);
+    return;
+  }
+  await write;
+  if (publishUnrelated === 'after-catalog') expect(publishedAfterCatalog).toBe(true);
   await store.deleteRecord({ id: 'focused', expectedRevision: 5, previousDefinition: record.definition });
   expect(mutations).toMatchObject([
     { id: 'focused', operation: 'update', expectedRevision: 4, content: { t: 'plain', v: record },

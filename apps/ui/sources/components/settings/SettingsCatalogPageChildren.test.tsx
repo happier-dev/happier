@@ -20,11 +20,10 @@ vi.mock('react-native-unistyles', async () => {
 
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
-vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog', () => ({
-    useResolvedSettingsPageCatalog: () => ({
+vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => ({
+    useResolvedSettingsPageNavigation: () => ({
         tree: catalogState.tree,
         activePageId: null,
-        search: () => [],
     }),
 }));
 

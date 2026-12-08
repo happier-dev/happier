@@ -1,52 +1,52 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
+import { useWorkflowPageNavigationShown, WorkflowPageNavigation, WorkflowCompanionNavigation } from '../navigation/WorkflowNavigationViews';
+import { WorkflowLiveEventsPane, type WorkflowCompanionAddTrigger, type WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
+import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useDeviceType } from '@/utils/platform/responsive';
 import * as React from 'react';
 import { View, type TextInput } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PAGE_METRICS, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import { AppPaneScopeHost, type AppPaneDestinationDetails } from '@/components/appShell/panes/AppPaneScopeHost';
-import { DEFAULT_MAIN_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
-import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { DEFAULT_MAIN_MIN_PX, DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
 import { Popover } from '@/components/ui/popover/Popover';
-import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { PAGE_COLUMN_MAX_WIDTH_PX } from '@/components/ui/layout/contentWidthMode';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
-import { PAGE_HEADER_MARK_SLOT_SIZE_PX, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
-import { SessionAuthoringControls, useSessionAuthoringEngineSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import {
-    useWorkflowAuthoringComposerCustody,
     type AuthoringComposerSeed,
 } from '@/components/sessions/authoring/authoringComposerCustody';
 import { Typography } from '@/constants/Typography';
 import { useKeyboardShortcutHandlers } from '@/keyboard';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
-import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { t, tLoose } from '@/text';
 
 import {
     firstBlockingWorkflowIssue,
+    readWorkflowBlockShape,
     resolveWorkflowExportBlockedReason,
     resolveEffectiveWorkflowStepExecution,
     resolveWorkflowIssueBlockId,
@@ -57,21 +57,25 @@ import {
     type WorkflowDraftValidation,
     type WorkflowExistingSessionOption,
 } from '@/sync/domains/workflows/workflowAuthoring';
-import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
-import { withWorkflowAuthoringEngine, withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
-import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { WorkflowDefinitionV1, WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
+import { WorkflowSentenceView } from '../sentence/WorkflowSentenceView';
+import { WorkflowWhenItRunsCard } from '../editor/WorkflowWhenItRunsCard';
+import { NO_DISCLOSURE, resolveWorkflowInspectorGroupExpanded } from '../editor/workflowInspectorGroup';
+import { formatWorkflowSummaryLine } from '../presentation/workflowSummaryLine';
 import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
     findWorkflowBlock,
-    setWorkflowDefaultField,
-    setWorkflowStepExecutionField,
     walkWorkflowBlocks,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { insertWorkflowEditorBlock, insertWorkflowStarterExample, type WorkflowEditorDraft, type WorkflowStarterExampleInsertion } from '@/sync/domains/workflows/workflowEditorDraft';
+import { insertWorkflowStarterExample, type WorkflowEditorDraft, type WorkflowStarterExampleInsertion } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterExampleSelection } from '@happier-dev/protocol/workflows/builtins/examples';
-import type { WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
+import { useWorkflowEditorHistoryLabels, type WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
+import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import {
     resolveSessionAuthoringRuntimeDescriptorAvailability,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
@@ -79,18 +83,19 @@ import {
 import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE } from '../accessibility/workflowAnnouncementSelection';
 import { announceWorkflowCommandRefused, useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
 import { WorkflowBlockListEditor, type WorkflowDocumentPresentation } from '../editor/WorkflowBlockListEditor';
+import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
-import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
+import { WorkflowResultFoot } from '../editor/WorkflowResultFoot';
 import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
-import {
-    WorkflowProjectTargetControl,
-    formatWorkflowWhereSummary,
-    type WorkflowProjectTargetControlHandle,
-} from '../editor/WorkflowProjectTargetControl';
+import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowStepIoOverlay, type WorkflowStepIoCentreTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
+import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import {
     WorkflowSaveStatus,
     WorkflowStatusReadout,
@@ -98,36 +103,38 @@ import {
     type WorkflowSaveStatusState,
 } from '../editor/WorkflowSaveStatus';
 import { WorkflowFlowView } from '../flow/WorkflowFlowView';
+import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
+import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
+import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { projectWorkflowFlow, resolveWorkflowFlowEditTarget, type WorkflowFlowEditTarget } from '../flow/workflowFlowProjection';
 import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowRunAsTarget, WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
-import { WorkflowAuthoringSessionPane } from '../authoring/WorkflowAuthoringSessionPane';
-import { WorkflowAgentAuthoringDraft, type WorkflowAgentAuthoringDraftProps } from '../authoring/useWorkflowAgentAuthoring';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
-import { resolveWorkflowDocumentGutterPx } from '../editor/workflowEditorStyles';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TABS_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WORKFLOW_PHONE_NAME_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
 
 /**
- * The workflow editor page (04 §4, lab `editor-E1`).
+ * The workflow editor page (04 §4, lab `editor-E1`, round 1115 r16).
  *
- * Identity first: the glyph mark, the name and description edited in place,
- * one primary **Run now**, and under it the save status that is its own
- * receipt. The header chips (Where, Agent & model) and the Workflow settings
- * sections render one owner each. The document is the execution order.
+ * Identity first: the glyph mark, the name edited in place with the line the
+ * workflow generates under it, one primary **Run now**, and under it the save
+ * status that is its own receipt. The document opens with two cards — **When it
+ * runs** (triggers) and **How and where it runs** (Where, the workflow's Agent,
+ * what each step runs in, what a run asks for) — then the steps in execution order.
  *
- * Panes are the one pane primitive's slots (INT §3.1 #5): **Flow** is the
- * editor scope's right pane, rendered through `rightPaneBuiltinAdapter`;
- * **Workflow settings** is the destination-owned details pane. Where each docks
- * or overlays is `resolvePaneLayout`'s decision — this page passes no Details
- * opener and adds no placement rule of its own. On a phone there are no side
- * slots: Flow is the **Steps | Flow** switch and settings open in `@/modal`.
+ * A step opens as the Step I/O overlay over the dimmed editor (Plan D `UD4`): Input, Step | Settings and
+ * Output side by side, one level of tabs on a phone. There is no docked settings sidebar; workflow-level settings
+ * open as a transient side drawer, closed with Esc, and a sheet on phone. **Flow** is the editor scope's right
+ * pane (`rightPaneBuiltinAdapter`) and Edit with an agent its details companion;
+ * where each docks or overlays is `resolvePaneLayout`'s decision. On a phone
+ * Flow is the **Steps | Flow** switch.
  *
  * It owns no route, no persistence and no admission: the host supplies the
  * draft and the explicit Run now / Save effects.
@@ -140,12 +147,12 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 export const WORKFLOW_EDITOR_PANE_SCOPE_ID = 'workflow-editor';
 const WORKFLOW_FLOW_PANE_DESTINATION_ID = 'workflow-flow';
 
-/** The Agent & model chips the header shows; every field is in Workflow settings. */
-const HEADER_ENGINE_FIELDS = ['agentTarget', 'modelSelection'] as const;
-
-/** The page title's left edge from the column's (its text inset, the leading mark, the header's gap). */
-const WORKFLOW_PAGE_TITLE_EDGE_PX = HAPPIER_PAGE_METRICS.pageTextInsetPx
-    + PAGE_HEADER_MARK_SLOT_SIZE_PX.page + HAPPIER_PAGE_METRICS.pageHeaderColumnGapPx;
+/** Starting from an example replaces nothing only while there is nothing to replace. */
+function documentIsUntouched(draft: WorkflowEditorDraft): boolean {
+    const [only, ...rest] = draft.blocks;
+    if (only === undefined) return true;
+    return rest.length === 0 && only.kind === 'step' && (only.name?.trim() ?? '') === '' && only.document.text.trim().length === 0;
+}
 
 const styles = StyleSheet.create((theme) => ({
     /**
@@ -173,6 +180,7 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
     },
+    /** The save line leading the wide actions stands apart from them, as the lab's title row does (lab 1116b). */
     keyHint: {
         ...({ ...Typography.variant('micro', 'regular'), ...Typography.mono(), ...Typography.tabular() }),
         color: theme.colors.button.primary.tint,
@@ -183,42 +191,50 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         marginLeft: 'auto',
     },
-    chipsLine: {
+    /** The view switch belongs to neither the header above it nor the steps below it. */
+    pageTabs: {
+        paddingTop: HAPPIER_PAGE_METRICS.pageTabsGapPx,
+        paddingBottom: HAPPIER_PAGE_METRICS.pageTabsGapPx,
+        paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+    },
+    /** Steps | Flow with Undo and Redo at the row's end. */
+    pageTabsRow: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
         alignItems: 'center',
-        gap: theme.space.s8,
-        // On the title's edge (lab `editor-E1`): the chips, the title and every step name share one
-        // left edge, while the header's mark and the steps' ordinals hang in the gutter beside it.
-        paddingLeft: WORKFLOW_PAGE_TITLE_EDGE_PX,
-        paddingRight: HAPPIER_PAGE_METRICS.pageTextInsetPx,
-        paddingBottom: theme.space.s12,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border.default,
     },
-    whereChip: {
-        flexShrink: 0,
+    pageTabsNavigation: {
+        flexGrow: 1,
+        flexShrink: 1,
         minWidth: 0,
     },
-    engineChip: {
-        flexShrink: 0,
-        minWidth: 0,
+    /** The page's first cards above the steps, one block gap apart. */
+    firstCards: {
+        gap: theme.space.s16,
+    },
+    /** Wide: the first tab's glyph on the title's edge (lab 1116b/1116c, WF-ACCEPT-1119 item 3). */
+    pageTabsOnTitle: {
+        paddingLeft: WORKFLOW_PAGE_TABS_EDGE_PX,
     },
     /**
-     * The steps (lab `editor-E1`, `.uwe-doc`): the page's reading column, not the header's width.
-     * Steps hang from the page's text inset and stop at the reading measure, so a card never
-     * stretches across a wide window; the header and its chips keep the page column above it.
+     * The steps share the header's column (lab round 1105 P1), so a card ends where the header's actions
+     * do. The column itself is capped by the layout width, so a card never stretches across a wide window.
      */
     document: {
         width: '100%',
-        maxWidth: PAGE_COLUMN_MAX_WIDTH_PX.reading,
         paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
         paddingTop: theme.space.s16,
         gap: theme.space.s16,
     },
     /** Wide: the root list's name column on the title's edge, so its ordinals hang under the mark's gutter. */
     documentUnderTitle: {
-        paddingLeft: WORKFLOW_PAGE_TITLE_EDGE_PX - resolveWorkflowDocumentGutterPx(theme),
+        paddingLeft: WORKFLOW_DOCUMENT_INSET_PX,
+    },
+    /**
+     * Wide: the Flow map's cards (WF-ACCEPT-1118B item 8) and the Sentence view's clauses, step heading and card
+     * (lab 1116c, WF-ACCEPT-1119 item 3) start on the title's edge, where the Steps view's cards do.
+     */
+    onTitleEdge: {
+        paddingLeft: WORKFLOW_PAGE_TITLE_EDGE_PX,
     },
     undoRow: {
         flexDirection: 'row',
@@ -240,23 +256,6 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
     },
-    phoneViewSwitch: {
-        paddingHorizontal: theme.space.s16,
-        paddingTop: theme.space.s12,
-    },
-    phoneBar: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s8,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border.default,
-        backgroundColor: glassSurfaceBackgroundColor(theme.colors.surface.base, 'content', true),
-    },
-    phoneBarSpacer: {
-        flex: 1,
-    },
     paneBody: {
         flex: 1,
         minHeight: 0,
@@ -265,28 +264,7 @@ const styles = StyleSheet.create((theme) => ({
     flowBody: {
         padding: theme.space.s12,
     },
-    /** Settings | Agent, with the open-in-Sessions control beside it while a Session exists. */
-    detailsTabs: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s12,
-        paddingBottom: theme.space.s8,
-    },
-    settingsModalBody: {
-        paddingHorizontal: theme.space.s16,
-    },
     /** The seeded composer at the foot of the Agent tab, where the Session's own composer will sit. */
-    agentDraft: {
-        flex: 1,
-        justifyContent: 'flex-end',
-        padding: theme.space.s12,
-    },
-    statusLine: {
-        paddingHorizontal: theme.space.s16,
-        paddingBottom: theme.space.s8,
-        alignItems: 'flex-start',
-    },
 }));
 
 /**
@@ -305,20 +283,6 @@ export type WorkflowEditorCommands = Readonly<{
     focusPrompt: (blockId: string) => void;
 }>;
 
-type WorkflowSettingsModalProps = Readonly<{
-    inspector: React.ComponentProps<typeof WorkflowInspector>;
-}>;
-
-/** Workflow settings on a phone: the same inspector content, in `@/modal`. */
-function WorkflowSettingsModal(props: WorkflowSettingsModalProps & CustomModalInjectedProps): React.ReactElement {
-    return (
-        // The card body is a contained page: it owns the edge its sections sit on (the header's), as the docked pane's does.
-        <ItemList containerStyle={styles.settingsModalBody}>
-            <WorkflowInspector {...props.inspector} />
-        </ItemList>
-    );
-}
-
 /**
  * The document column's floor (07 §3 width contract): the composer's minimum.
  * The composer has no intrinsic width of its own (its chips wrap, its field
@@ -329,23 +293,26 @@ function WorkflowSettingsModal(props: WorkflowSettingsModalProps & CustomModalIn
  */
 const WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX = DEFAULT_MAIN_MIN_PX;
 
-/** Step options popover: the lab `E1o` card's width, capped by the space beside the anchor. */
-const STEP_OPTIONS_MAX_WIDTH_PX = 420;
-const STEP_OPTIONS_MAX_HEIGHT_PX = 640;
+const NO_WORKFLOW_IDS: readonly string[] = Object.freeze([]);
 
-export type WorkflowEditorView = 'steps' | 'flow';
+export type WorkflowEditorView = 'steps' | 'flow' | 'sentence';
+
+type WorkflowEditorCompanion = 'events' | 'settings';
+
+/** The page's first cards' disclosure ids, in the editor view state's disclosure map. */
+const WORKFLOW_WHEN_CARD_ID = 'card:when';
+const WORKFLOW_HOW_WHERE_CARD_ID = 'card:howWhere';
+type WorkflowFirstCardId = typeof WORKFLOW_WHEN_CARD_ID | typeof WORKFLOW_HOW_WHERE_CARD_ID;
 
 export type WorkflowEditorBodyProps = Readonly<{
+    triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
     accountLifetime?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScopeLifetime | null;
-    draft: WorkflowEditorDraft;
-    highlightedBlockIds?: readonly string[];
-    authoringSessionId?: string | null;
-    authoringServerId?: string | null;
     /**
-     * Edit with an agent before its Session exists (04 §4.7): the seeded ordinary composer the
-     * details pane's Agent tab shows until Send creates the Session.
+     * The draft, read by slice: each part of the page subscribes to what it shows, so a keystroke
+     * re-renders that field and its real dependants only. Edits go out through `onChange`.
      */
-    authoringDraft?: Omit<WorkflowAgentAuthoringDraftProps, 'onClose'>;
+    draftStore: WorkflowEditorDraftStore;
+    highlightedBlockIds?: readonly string[];
     /** The header's quiet **Edit with an agent** (07 §3); absent where the editor cannot offer it. */
     onEditWithAgent?: () => void;
     onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
@@ -381,9 +348,17 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** Runs the saved revision for real without replacing or saving this draft. */
     onTestRun?: () => void;
     testRunPending?: boolean;
+    /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
+    testRunId?: string | null;
+    testRunDefinition?: WorkflowDefinitionV1 | null;
+    /** The Step I/O overlay's Test step: the host's one test-run start, with this device's pins as mock outputs. */
+    onTestStep?: (request: WorkflowTestStepRequest) => void;
+    testStepPending?: boolean;
     /** A catalog's Session-scoped Run action uses the canonical Session chooser. */
     runNowAction?: React.ReactNode;
     runNowAnchorRef?: React.RefObject<View | null>;
+    /** The header's save line (leading the actions on wide pages): what Run review opens below, so it never covers it. */
+    runNowPlacementRef?: React.RefObject<View | null>;
     testRunAnchorRef?: React.RefObject<View | null>;
     onSave?: () => void;
     /** The host's guarded exit, shared with its menu and surrounding navigation. */
@@ -403,6 +378,13 @@ export type WorkflowEditorBodyProps = Readonly<{
     onBackToRun?: () => void;
     /** Review context and portability disclosures inside this page's one scroll. */
     reviewNotice?: React.ReactNode;
+    /**
+     * The Run this editor is debugging ("Debug in editor", Plan D `UD4`): the one Run whose status the canvas
+     * shows and whose outputs the step overlay reads, and the occurrence a re-run starts from. Absent, those
+     * readers use the workflow's most recent Run.
+     */
+    debugRun?: (Readonly<{ runId: string }> & WorkflowDebugOccurrence) | null;
+    onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
     /** Rare operations for the header `⋯`, in order (Delete workflow last). */
     menuActions?: readonly PageHeaderMenuAction[];
     /** True while the matching command is in flight, so it cannot be submitted twice. */
@@ -452,7 +434,19 @@ export type WorkflowEditorBodyProps = Readonly<{
      * automatically section Workflow settings opens with. The chip reveals that section.
      */
     triggersSummary?: string;
+    /** What a wait-mode "before an Action" trigger makes the Result decide (05 S4); absent when none is set. */
+    resultDecides?: string | null;
     triggersSection?: React.ReactNode;
+    /** How the trigger set's Runs queue (More settings' Priority and Concurrency limit); absent without triggers. */
+    triggerDispatch?: React.ComponentProps<typeof WorkflowHowAndWhereCard>['triggerDispatch'];
+    /** The same triggers as the Sentence view's When clause (round 1116c). */
+    triggersSentence?: React.ReactNode;
+    /** Live events' "Add to this workflow" (D11): adds that event's start to the triggers above; absent when they are not this person's to change. */
+    onAddTriggerWhen?: WorkflowCompanionAddTrigger;
+    /** Whether the row an add created is still one of the triggers (Undo takes it away), from the trigger editor. */
+    hasTriggerRow?: (clientId: string) => boolean;
+    canUndoAddedTrigger?: (clientId: string) => boolean;
+    onUndoAddedTrigger?: WorkflowCompanionUndoTrigger;
     /** The document's reading presentation (04 §4.11), for a read-only workflow. */
     documentPresentation?: WorkflowDocumentPresentation;
     /** Options for Action-step fields with an `optionsSourceId`, for the workflow's Where Machine. */
@@ -471,21 +465,398 @@ function joinReadOnlyDescription(parts: readonly (string | undefined)[]): string
     return parts.filter((part): part is string => part !== undefined && part.length > 0).join('\u00A0·\u00A0');
 }
 
+/**
+ * Steps | Flow with Undo and Redo at the row's end. With neither (a phone whose pages live in the bottom
+ * bar, before the first edit) the row is not drawn, so it leaves no empty band under the header (QA-WAVE-1115).
+ */
+function WorkflowEditorPageTabs(props: Readonly<{
+    navigation: React.ComponentProps<typeof WorkflowPageNavigation>['navigation'];
+    phone: boolean;
+    onSelect: (id: string) => void;
+    history: WorkflowEditorHistoryControls | undefined;
+    onTitleEdge: boolean;
+    testIDPrefix: string;
+}>): React.ReactElement | null {
+    const navigationShown = useWorkflowPageNavigationShown(props.navigation, props.phone);
+    const labels = useWorkflowEditorHistoryLabels(props.history);
+    // A phone's Undo and Redo ride its navigation bar (`navigationTrailing`), so they never stand alone here.
+    const historyShown = !props.phone && props.history !== undefined && (labels.undoLabel !== null || labels.redoLabel !== null);
+    if (!navigationShown && !historyShown) return null;
+    return (
+        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow, props.onTitleEdge ? styles.pageTabsOnTitle : null]}>
+            {/* The tab bar spans what it is given (its More needs the room), so it takes the row's remainder and the
+                pair keeps the row's end, on the cards' edge, instead of being pushed past it (WF-ACCEPT-1118B item 3). */}
+            <View style={styles.pageTabsNavigation}>
+                <WorkflowPageNavigation navigation={props.navigation} phone={props.phone} onSelect={props.onSelect} testIDPrefix={`${props.testIDPrefix}-view`} />
+            </View>
+            {props.phone ? null : <WorkflowEditorHistoryIcons testIDPrefix={props.testIDPrefix} history={props.history} />}
+        </View>
+    );
+}
+
+/** Undo and Redo as icon buttons. They subscribe to the history's labels, so an edit re-renders only them. */
+function WorkflowEditorHistoryIcons(props: Readonly<{ testIDPrefix: string; history: WorkflowEditorHistoryControls | undefined }>): React.ReactElement | null {
+    const labels = useWorkflowEditorHistoryLabels(props.history);
+    if (props.history === undefined || (labels.undoLabel === null && labels.redoLabel === null)) return null;
+    const undoLabel = labels.undoLabel === null ? t('workflows.editor.undo') : t('workflows.editor.undoAction', { change: labels.undoLabel });
+    const redoLabel = labels.redoLabel === null ? t('workflows.editor.redo') : t('workflows.editor.redoAction', { change: labels.redoLabel });
+    return (
+        <View style={styles.chipsHistory}>
+            <IconButton testID={`${props.testIDPrefix}-undo`} accessibilityLabel={undoLabel} tooltip={undoLabel}
+                iconName="arrow-arc-left" variant="plain" disabled={labels.undoLabel === null} onPress={props.history.undo} />
+            <IconButton testID={`${props.testIDPrefix}-redo`} accessibilityLabel={redoLabel} tooltip={redoLabel}
+                iconName="arrow-arc-right" variant="plain" disabled={labels.redoLabel === null} onPress={props.history.redo} />
+        </View>
+    );
+}
+
+/** The commandless composition's labelled Undo / Redo pair, subscribed like the icons. */
+function WorkflowEditorHistoryActions(props: Readonly<{ testIDPrefix: string; history: WorkflowEditorHistoryControls | undefined }>): React.ReactElement | null {
+    const labels = useWorkflowEditorHistoryLabels(props.history);
+    if (props.history === undefined || (labels.undoLabel === null && labels.redoLabel === null)) return null;
+    return (
+        <View style={styles.undoRow}>
+            <RoundButton testID={`${props.testIDPrefix}-undo`} size="small" display="inverted"
+                title={labels.undoLabel === null ? t('workflows.editor.undo') : t('workflows.editor.undoAction', { change: labels.undoLabel })}
+                disabled={labels.undoLabel === null} onPress={props.history.undo} />
+            <RoundButton testID={`${props.testIDPrefix}-redo`} size="small" display="inverted"
+                title={labels.redoLabel === null ? t('workflows.editor.redo') : t('workflows.editor.redoAction', { change: labels.redoLabel })}
+                disabled={labels.redoLabel === null} onPress={props.history.redo} />
+        </View>
+    );
+}
+
+const readDraftId = (draft: WorkflowEditorDraft) => draft.draftId;
+const readDraftName = (draft: WorkflowEditorDraft) => draft.name;
+const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
+/** While its fact is not shown, a reader keeps the value it last showed. */
+const keepShownValue = (): boolean => true;
+/** Equal content keeps the previous value (and identity). */
+const sameRetainedValue = <T,>(left: T, right: T): boolean => retainDeep(left, right) === left;
+
+/** One validation per draft, shared by every reader of that draft (commands, list, settings, Flow). */
+type ReadWorkflowEditorValidation = (draft: WorkflowEditorDraft) => WorkflowDraftValidation;
+
+/**
+ * The page's validation for one draft: the canonical owner, plus the facts only this page holds —
+ * staged composer bytes a stored definition cannot carry, and targets its catalogs cannot run.
+ */
+export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Readonly<{
+    stagedAttachments: ReturnType<ReturnType<typeof useWorkflowEditorComposerCustody>['readStagedAttachments']>;
+    authoringFacts: SessionAuthoringControlFacts | undefined;
+    triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
+}>): WorkflowDraftValidation {
+    const targetIssues: WorkflowValidationIssue[] = [];
+    // Device-local staged bytes cannot reach a stored definition, and the
+    // portable document cannot carry them either. Rather than letting Save
+    // drop them, the host reads the live composers it owns and raises the
+    // canonical issue the save owner already refuses on.
+    for (const staged of input.stagedAttachments) {
+        targetIssues.push({
+            code: 'unsupported_persisted_attachment' as const,
+            path: `/blocks/${staged.blockId}/document/attachments/${staged.index}/content`,
+            blockId: staged.blockId,
+            message: t('workflows.issue.unsupported_persisted_attachment'),
+            severity: 'error' as const,
+        });
+    }
+    if (resolveSessionAuthoringRuntimeDescriptorAvailability({
+        values: draft.defaults,
+        facts: input.authoringFacts,
+    }) === 'unavailable') {
+        targetIssues.push({
+            code: 'target_unavailable' as const,
+            path: '/defaults/runtimeDescriptorV1',
+            message: t('workflows.issue.target_unavailable'),
+            severity: 'error' as const,
+        });
+    }
+    for (const block of walkWorkflowBlocks(draft.blocks)) {
+        if (block.kind !== 'step') continue;
+        if (resolveSessionAuthoringRuntimeDescriptorAvailability({
+            values: resolveEffectiveWorkflowStepExecution(draft, block),
+            facts: input.authoringFacts,
+        }) !== 'unavailable') continue;
+        targetIssues.push({
+            code: 'target_unavailable' as const,
+            path: `/blocks/${block.id}/execution/runtimeDescriptorV1`,
+            blockId: block.id,
+            message: t('workflows.issue.target_unavailable'),
+            severity: 'error' as const,
+        });
+    }
+    return validateWorkflowEditorDraft(draft, {
+        triggerEvents: input.triggerEvents,
+        targetValidation: input.authoringFacts === undefined ? 'unavailable' : 'checked',
+        targetIssues,
+    });
+}
+
+/** The page commands' readiness, as the facts the header and its controls show. */
+function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: WorkflowDraftValidation, input: Readonly<{
+    documentEditable: boolean; targetResolved: boolean; runPending: boolean | undefined;
+}>) {
+    const blockingIssue = firstBlockingWorkflowIssue(validation);
+    const describe = (reason: WorkflowCommandBlockedReason | null) => describeWorkflowCommandBlockedReason({ reason, blockingIssue, draft });
+    const runBlockedReason = resolveWorkflowRunBlockedReason({
+        draft, validation, targetResolved: input.targetResolved,
+        ...(input.runPending === undefined ? {} : { pending: input.runPending }),
+    });
+    const saveBlockedReason = input.documentEditable ? resolveWorkflowSaveBlockedReason({ draft, validation }) : null;
+    const exportBlockedReason = resolveWorkflowExportBlockedReason({ validation });
+    return {
+        errorCount: validation.issues.filter((issue) => issue.severity === 'error').length,
+        blockingIssue,
+        blockingIssueBlockId: blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue),
+        // The announcer and Flow say the issue as the step says it (DESIGN-5 P3).
+        blockingIssueText: blockingIssue === null ? null : formatWorkflowIssueText(blockingIssue, draft),
+        runBlockedReason, saveBlockedReason, exportBlockedReason,
+        runReason: describe(runBlockedReason), saveReason: describe(saveBlockedReason), exportReason: describe(exportBlockedReason),
+    };
+}
+
+/** The document: the one region that reads the whole draft, so its rows resolve their own edits. */
+function WorkflowEditorBlockList(props: Omit<React.ComponentProps<typeof WorkflowBlockListEditor>, 'draft' | 'blocks' | 'validation' | 'onUseExample'> & Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    readValidation: ReadWorkflowEditorValidation;
+    onUseExample: React.ComponentProps<typeof WorkflowBlockListEditor>['onUseExample'];
+    /** The workflow's place, for a step card's Workspace chip. */
+    stepPlace: WorkflowStepPlace;
+}>) {
+    const { draftStore, readValidation, onUseExample, stepPlace, ...list } = props;
+    const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
+    return (
+        <WorkflowStepPlaceContext.Provider value={stepPlace}>
+            <WorkflowBlockListEditor {...list} draft={draft} readDraft={draftStore.get} blocks={draft.blocks} validation={readValidation(draft)}
+                {...(documentIsUntouched(draft) && onUseExample !== undefined ? { onUseExample } : {})} />
+        </WorkflowStepPlaceContext.Provider>
+    );
+}
+
+type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowInspector>, 'draft' | 'validation'> & Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    readValidation: ReadWorkflowEditorValidation;
+    /** Issues keep a group open only once the page reveals them. */
+    revealValidation: boolean;
+}>;
+
+/** Workflow settings and Step options read the whole draft only while they are shown. */
+function WorkflowEditorInspector(props: WorkflowEditorInspectorProps) {
+    const { draftStore, readValidation, revealValidation, ...inspector } = props;
+    const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
+    return <WorkflowInspector {...inspector} draft={draft} {...(revealValidation ? { validation: readValidation(draft) } : {})} />;
+}
+
+/** The page's identity: the editable name and the header around it. Only it reads the name. */
+function WorkflowEditorIdentity(props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    testIDPrefix: string;
+    hasPageCommands: boolean;
+    chromeOptions: Readonly<{ headerTitle: string }>;
+    backControl: React.ComponentProps<typeof NavigationBackChromeProvider>['control'];
+    entityItem: React.ComponentProps<typeof WorkspaceDestinationRow>['entityItem'];
+    header: Omit<React.ComponentProps<typeof PageHeader>, 'title' | 'titleEditor' | 'description' | 'descriptionEditor'>;
+    titleEditor: Omit<NonNullable<React.ComponentProps<typeof PageHeader>['titleEditor']>, 'value'> | null;
+    /** When it runs, as the summary line's first part; `null` when nothing starts it automatically. */
+    summaryTrigger: string | null;
+    /** A read-only page's facts ("Built-in"), after the summary line. */
+    readOnlyFacts: readonly string[] | null;
+}>) {
+    const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
+    // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
+    const trigger = props.summaryTrigger;
+    const summary = useWorkflowEditorSelector(props.draftStore, (draft) => formatWorkflowSummaryLine(draft, { trigger }));
+    const description = joinReadOnlyDescription([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
+    return (
+        <>
+        {props.hasPageCommands ? <Stack.Screen options={props.chromeOptions} /> : null}
+        <NavigationBackChromeProvider control={props.backControl}>
+        <WorkspaceDestinationRow href={null} existingMenu entityTitle={name} entityItem={props.entityItem}>
+        <PageHeader
+            {...props.header}
+            title={name.trim().length > 0 ? name : t('workflows.page.untitled')}
+            {...(description.length === 0 ? {} : { description })}
+            {...(props.titleEditor === null ? {} : { titleEditor: { ...props.titleEditor, value: name } })}
+        />
+        </WorkspaceDestinationRow>
+        </NavigationBackChromeProvider>
+        </>
+    );
+}
+
+/**
+ * Reads the pane host's fit for Flow beside a details companion. When Flow was just opened beside one
+ * and the host folds it to the rail (three columns do not fit), the details companion closes so Flow
+ * shows: the newer companion replaces the older and the document never yields its column.
+ */
+function WorkflowEditorCompanionFit(props: Readonly<{
+    flowOpen: boolean;
+    foldedRef: React.MutableRefObject<boolean>;
+    requestedRef: React.MutableRefObject<boolean>;
+    onFlowFolded: () => void;
+}>) {
+    const right = useOptionalAppPaneScopeLayout()?.layout.right ?? null;
+    const folded = props.flowOpen && right === 'hidden';
+    const { foldedRef, requestedRef, onFlowFolded } = props;
+    React.useEffect(() => {
+        foldedRef.current = folded;
+        if (!requestedRef.current || !props.flowOpen) return;
+        requestedRef.current = false;
+        if (folded) onFlowFolded();
+    }, [folded, foldedRef, onFlowFolded, props.flowOpen, requestedRef]);
+    return null;
+}
+
+/** The pane host names the workflow beside a hidden main column; only this shell reads the name for it. */
+function WorkflowEditorPaneScopeHost(props: Omit<React.ComponentProps<typeof AppPaneScopeHost>, 'mainColumn'> & Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+}>) {
+    const { draftStore, ...host } = props;
+    const { theme } = useUnistyles();
+    const name = useWorkflowEditorSelector(draftStore, readDraftName);
+    const workflowName = name.trim().length > 0 ? name : t('workflows.page.untitled');
+    const hideLabel = t('panes.mainColumn.hideWorkflow');
+    const showLabel = t('panes.mainColumn.showWorkflow');
+    const markColor = theme.colors.text.secondary;
+    // Pane identity is shared with every mounted composer. A prompt or selection
+    // change must not publish another identity for the unchanged workflow.
+    const mainColumn = React.useMemo(() => ({
+        hideLabel, showLabel,
+        identity: { mark: <Icon name="tree-structure" size={ICON_SIZE.sm} color={markColor} />, name: workflowName },
+    }), [hideLabel, markColor, showLabel, workflowName]);
+    return <AppPaneScopeHost {...host} mainColumn={mainColumn} />;
+}
+
+/** Flow: mounted only while shown, it reads the normalized definition and its nested children. */
+function WorkflowEditorFlowContent(props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    readValidation: ReadWorkflowEditorValidation;
+    testIDPrefix: string;
+    selectedBlockId: string | null;
+    documentEditable: boolean;
+    onSelectBlock: (blockId: string | null) => void;
+    onChangeView: (view: WorkflowEditorView) => void;
+    requestPromptFocus: (blockId: string) => void;
+    /** The editor's one step opener (the Step I/O overlay): the Canvas edits a step in place through it. */
+    onOpenStep: (target: WorkflowFlowEditTarget) => void;
+    /** The desktop Canvas: authoring on the map. Absent on a phone and for a read-only document. */
+    canvas?: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
+        | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'testIDPrefix'>;
+}>) {
+    const { testIDPrefix } = props;
+    const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
+        const validation = props.readValidation(draft);
+        const blockingIssue = firstBlockingWorkflowIssue(validation);
+        return { definition: validation.normalizedDefinition ?? null,
+            blockingIssueText: blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft) };
+    }, sameFlowFacts);
+    // The Canvas is where steps are added and moved, so a mid-edit draft (a step with no prompt yet)
+    // keeps the last map it drew, with what it needs said above it. Reading views draw only a valid draft.
+    const lastDrawn = React.useRef<WorkflowDefinitionV1 | null>(null);
+    if (facts.definition !== null) lastDrawn.current = facts.definition;
+    const drawn = facts.definition ?? (props.canvas === undefined ? null : lastDrawn.current);
+    const flowChildren = useWorkflowFlowChildren(drawn, true);
+    const flowProjection = React.useMemo(
+        () => (drawn === null ? null : projectWorkflowFlow(drawn, flowChildren.children)),
+        [drawn, flowChildren.children],
+    );
+    const blockingIssue = facts.definition !== null ? null : (
+        <Text testID={`${testIDPrefix}-flow-unavailable`} accessibilityRole="alert" style={styles.reason}>
+            {facts.blockingIssueText}
+        </Text>
+    );
+    if (flowProjection === null || drawn === null) return blockingIssue;
+    return (
+        <>
+            {props.canvas === undefined ? null : blockingIssue}
+            {flowChildren.problem === null ? null : (
+                <View>
+                    <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
+                        {flowChildren.problem.message}
+                    </Text>
+                    <RoundButton size="small" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
+                </View>
+            )}
+            {flowChildren.loading ? <Text accessibilityLiveRegion="polite" role="status" style={styles.reason}>{t('common.loading')}</Text> : null}
+            {props.canvas !== undefined ? (
+                <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}
+                    definition={drawn} selectedBlockId={props.selectedBlockId} onSelectBlock={props.onSelectBlock}
+                    onEditStep={(target) => {
+                        props.onSelectBlock(target.blockId);
+                        props.onOpenStep(target);
+                    }}
+                    testIDPrefix={`${testIDPrefix}-flow`} />
+            ) : <WorkflowFlowView
+                projection={flowProjection}
+                selectedNodeId={props.selectedBlockId}
+                // Selection is the editor's: a branch frame has no block of its
+                // own, so the projection resolves it to the group it belongs to.
+                onSelectNode={(nodeId) => props.onSelectBlock(
+                    resolveWorkflowFlowEditTarget(flowProjection, nodeId)?.blockId ?? nodeId,
+                )}
+                {...(props.documentEditable ? { onEditStep: (target: WorkflowFlowEditTarget) => {
+                    props.onSelectBlock(target.blockId);
+                    props.onChangeView('steps');
+                    if (target.kind === 'prompt') props.requestPromptFocus(target.blockId);
+                } } : {})}
+                testIDPrefix={`${testIDPrefix}-flow`}
+            />}
+        </>
+    );
+}
+const sameFlowFacts = (left: Readonly<{ definition: unknown; blockingIssueText: string }>, right: Readonly<{ definition: unknown; blockingIssueText: string }>) =>
+    left.blockingIssueText === right.blockingIssueText && retainDeep(left.definition, right.definition) === left.definition;
+
+/** The save line reads the local draft only to show it beside a conflicting save. */
+function WorkflowEditorSaveStatus(props: Omit<React.ComponentProps<typeof WorkflowSaveStatus>, 'localDraft'> & Readonly<{ draftStore: WorkflowEditorDraftStore }>) {
+    const { draftStore, ...status } = props;
+    const localDraft = useWorkflowEditorSelector(draftStore, readWholeDraft, status.state.kind === 'conflict' ? Object.is : keepShownValue);
+    return <WorkflowSaveStatus {...status} localDraft={localDraft} />;
+}
+
+/** The Step companion's header names the selected step, reading only that step's label. */
+function sameWorkflowValidation(left: WorkflowDraftValidation, right: WorkflowDraftValidation): boolean {
+    if (left === right) return true;
+    if (left.valid !== right.valid
+        || (left.normalizedDefinition !== undefined) !== (right.normalizedDefinition !== undefined)
+        || left.targetValidation !== right.targetValidation
+        || left.issues.length !== right.issues.length) return false;
+    for (let i = 0; i < left.issues.length; i += 1) {
+        const a = left.issues[i]!;
+        const b = right.issues[i]!;
+        if (a.code !== b.code || a.path !== b.path || a.blockId !== b.blockId
+            || a.severity !== b.severity || a.message !== b.message) return false;
+    }
+    return true;
+}
+
+/** A host that gates on validation hears each change before paint. */
+function WorkflowEditorValidationPublisher(props: Readonly<{
+    draftStore: WorkflowEditorDraftStore; readValidation: ReadWorkflowEditorValidation; onValidationChange: (validation: WorkflowDraftValidation) => void;
+}>) {
+    const validation = useWorkflowEditorSelector(props.draftStore, props.readValidation, sameWorkflowValidation);
+    const { onValidationChange } = props;
+    const lastPublishedRef = React.useRef<WorkflowDraftValidation | null>(null);
+    React.useLayoutEffect(() => {
+        if (lastPublishedRef.current !== null && sameWorkflowValidation(lastPublishedRef.current, validation)) return;
+        lastPublishedRef.current = validation;
+        onValidationChange(validation);
+    }, [onValidationChange, validation]);
+    return null;
+}
+
 export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactElement {
     const dragRuntime = useEntityDragDropRuntime();
     const refreshDropMeasurements = React.useCallback(() => { void dragRuntime.refreshMeasurements(); }, [dragRuntime]);
     const testIDPrefix = props.testIDPrefix ?? 'workflow-editor';
-    const { draft, onChange, onRunNow, onSave, onExportJson, runPending, savePending } = props;
+    const { draftStore, onChange, onRunNow, onSave, onExportJson, runPending, savePending } = props;
+    // The page itself reads only the facts it decides on; handlers read the draft when they run.
+    const readDraft = draftStore.get;
+    const draftId = useWorkflowEditorSelector(draftStore, readDraftId);
     const documentEditable = props.documentPresentation?.editable !== false;
-    const defaultAuthoringValues = React.useMemo(() => resolveWorkflowStepSelectionV1({ defaults: draft.defaults, purpose: 'authoring' }).selection, [draft.defaults]);
-    const canOpenSettings = true;
-    const engineSummary = useSessionAuthoringEngineSummary({
-        values: defaultAuthoringValues, engine: draft.defaults.engine, workflowRoles: draft.roles,
-        ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
-    });
     const sessionDrop = useWorkflowSessionBinding({
         draftActions: props.mountedDraftActions,
-        context: { scope: props.sessionBindingScope ?? null, draft, editable: documentEditable,
+        context: { scope: props.sessionBindingScope ?? null, get draft() { return readDraft(); }, editable: documentEditable,
             whereMachineId: props.projectTarget?.machineId ?? null, candidates: props.sessionDropCandidates ?? props.existingSessions ?? [] },
         onChange, whereName: props.machineName,
         machineName: machineId => {
@@ -529,38 +900,20 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ? onEditorBack()
         : safeRouterBack({ router, navigation: backNavigation, fallbackHref: '/workflows' }));
     const whereRef = React.useRef<WorkflowProjectTargetControlHandle | null>(null);
-    const [settingsOpen, setSettingsOpen] = React.useState(false);
-    const [detailsTab, setDetailsTab] = React.useState<'settings' | 'agent'>('settings');
-    const authoringDraftId = props.authoringDraft?.draftId ?? null;
-    const hasAgentTab = Boolean(props.authoringSessionId) || authoringDraftId !== null;
-    React.useEffect(() => {
-        if ((!props.authoringSessionId && authoringDraftId === null) || compactLayout) return;
-        setDetailsTab('agent');
-        setSettingsOpen(true);
-    }, [authoringDraftId, compactLayout, props.authoringSessionId]);
-    const editWithAgent = React.useCallback(() => {
-        // A live agent conversation is reopened, never replaced by a second one.
-        if (hasAgentTab) {
-            setDetailsTab('agent');
-            setSettingsOpen(true);
-            return;
-        }
-        props.onEditWithAgent?.();
-    }, [hasAgentTab, props.onEditWithAgent]);
-    const settingsModalRef = React.useRef<string | null>(null);
+    const drawerWhereRef = React.useRef<WorkflowProjectTargetControlHandle | null>(null);
+    const [detailsCompanion, setDetailsCompanion] = React.useState<WorkflowEditorCompanion | null>(null);
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
-    /** Step options: an anchored popover beside the step's control; a phone shows it as the shared sheet. */
-    const [stepOptionsPopover, setStepOptionsPopover] = React.useState<Readonly<{
+    /**
+     * The step open in the Step I/O overlay (Plan D `UD4`): one opener for every block control and the canvas,
+     * the centre tab it opens on, and the control focus returns to when it closes.
+     */
+    const [settingsPopover, setSettingsPopover] = React.useState<Readonly<{
         blockId: string;
         /** The control that opened it: focus returns here. */
         anchorRef: React.RefObject<View | null>;
-        /** What the panel sits beside: the step's card when it has one, else the control. */
-        placementRef: React.RefObject<View | null>;
+        tab: WorkflowStepIoCentreTab;
     }> | null>(null);
-    // The inspector survives the phone/wide document remount. Its placement refs
-    // must survive too, so the new list attaches its live cards to the same refs.
-    const stepCardRefs = React.useRef(new Map<string, React.RefObject<View | null>>());
     const promptFocusByBlockId = React.useRef(new Map<string, () => void>());
     /**
      * The one prompt being edited. Every other prompt is its static picture, so a long workflow
@@ -590,23 +943,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         pendingPromptFocusId.current = blockId;
     }, []);
 
-    // The header's Agent & model is the workflow default, so it shows while an Agent step uses that
-    // default (or one is set): steps that each choose their own agent leave nothing to choose here.
-    const { blockIds, showsWorkflowAgent } = React.useMemo(() => {
-        const blocks = walkWorkflowBlocks(draft.blocks);
-        const steps = blocks.filter((block) => block.kind === 'step');
-        const defaultSet = draft.defaults.agentTarget !== undefined || draft.defaults.engine !== undefined;
-        const inherits = steps.some((step) => step.execution?.agentTarget === undefined && step.execution?.engine === undefined);
-        return { blockIds: blocks.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits) };
-    }, [draft.blocks, draft.defaults.agentTarget, draft.defaults.engine]);
+    const { blockIds, showsWorkflowAgent, hasSteps } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
     /**
      * Custody of every step's live prompt document, held here rather than in the
      * recursive list that re-parents the rows. Moving a block between parents is
      * then pure presentation, and only deleting it ends its document.
      */
-    const composerCustody = useWorkflowAuthoringComposerCustody({
-        draftId: draft.draftId,
-        blockIds,
+    const composerCustody = useWorkflowEditorComposerCustody({
+        readDraft, draftId, blockIds, scope: props.composerScope,
+        editable: documentEditable, onChange: props.onChange, onSelect: props.onSelectBlock,
+        focusPrompt: requestPromptFocus,
         ...(props.composerSeeds === undefined ? {} : { seeds: props.composerSeeds }),
     });
     const stagedAttachmentKey = React.useSyncExternalStore(
@@ -614,66 +960,40 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         composerCustody.readStagedAttachmentKey,
         composerCustody.readStagedAttachmentKey,
     );
-
-    const validation = React.useMemo(() => {
-        const targetIssues: WorkflowValidationIssue[] = [];
-        // Device-local staged bytes cannot reach a stored definition, and the
-        // portable document cannot carry them either. Rather than letting Save
-        // drop them, the host reads the live composers it owns and raises the
-        // canonical issue the save owner already refuses on.
-        for (const staged of composerCustody.readStagedAttachments()) {
-            targetIssues.push({
-                code: 'unsupported_persisted_attachment' as const,
-                path: `/blocks/${staged.blockId}/document/attachments/${staged.index}/content`,
-                blockId: staged.blockId,
-                message: t('workflows.issue.unsupported_persisted_attachment'),
-                severity: 'error' as const,
+    // One validation per draft for every reader; a new staged attachment or catalog re-validates.
+    const readValidation = React.useMemo((): ReadWorkflowEditorValidation => {
+        let last: Readonly<{ draft: WorkflowEditorDraft; validation: WorkflowDraftValidation }> | null = null;
+        return (draft) => {
+            if (last?.draft === draft) return last.validation;
+            const validation = validateWorkflowEditorPage(draft, {
+                stagedAttachments: composerCustody.readStagedAttachments(), authoringFacts: props.authoringFacts,
+                triggerEvents: props.triggerEvents,
             });
-        }
-        if (resolveSessionAuthoringRuntimeDescriptorAvailability({
-            values: draft.defaults,
-            facts: props.authoringFacts,
-        }) === 'unavailable') {
-            targetIssues.push({
-                code: 'target_unavailable' as const,
-                path: '/defaults/runtimeDescriptorV1',
-                message: t('workflows.issue.target_unavailable'),
-                severity: 'error' as const,
-            });
-        }
-        for (const block of walkWorkflowBlocks(draft.blocks)) {
-            if (block.kind !== 'step') continue;
-            if (resolveSessionAuthoringRuntimeDescriptorAvailability({
-                values: resolveEffectiveWorkflowStepExecution(draft, block),
-                facts: props.authoringFacts,
-            }) !== 'unavailable') continue;
-            targetIssues.push({
-                code: 'target_unavailable' as const,
-                path: `/blocks/${block.id}/execution/runtimeDescriptorV1`,
-                blockId: block.id,
-                message: t('workflows.issue.target_unavailable'),
-                severity: 'error' as const,
-            });
-        }
-        return validateWorkflowEditorDraft(draft, {
-            targetValidation: props.authoringFacts === undefined ? 'unavailable' : 'checked',
-            targetIssues,
-        });
-    }, [composerCustody, draft, props.authoringFacts, stagedAttachmentKey]);
-    const { onValidationChange } = props;
-    // Published before paint, so a host gating on it never shows a stale answer.
-    React.useLayoutEffect(() => {
-        onValidationChange?.(validation);
-    }, [onValidationChange, validation]);
-    const blockingIssue = React.useMemo(() => firstBlockingWorkflowIssue(validation), [validation]);
-    const saveBlockedReason = React.useMemo(
-        () => documentEditable ? resolveWorkflowSaveBlockedReason({ draft, validation }) : null,
-        [documentEditable, draft, validation],
-    );
+            last = { draft, validation };
+            return validation;
+        };
+        // The staged key is the custody's change signal for `readStagedAttachments`.
+    }, [composerCustody, props.authoringFacts, props.triggerEvents, stagedAttachmentKey]);
     const resolveBlockLabel = React.useCallback((blockId: string): string => {
-        const block = findWorkflowBlock(draft, blockId);
+        const block = findWorkflowBlock(readDraft(), blockId);
         return block === null ? blockId : workflowBlockReferenceLabel(block);
-    }, [draft]);
+    }, [readDraft]);
+
+    const projectUnresolved = props.projectTarget === null
+        || (props.projectTarget !== undefined && typeof props.projectTarget.directory === 'string' && props.projectTarget.directory.trim().length === 0);
+    // Every page command answers the same owner, so a disabled control can name
+    // its cause instead of going silently inert. The page reads these facts, not the draft.
+    const targetResolved = !projectUnresolved || !documentEditable;
+    const commandFacts = useWorkflowEditorSelector(draftStore, (draft) => readWorkflowCommandFacts(draft, readValidation(draft), {
+        documentEditable, targetResolved, runPending,
+    }), sameRetainedValue);
+    const { blockingIssue, blockingIssueBlockId, runBlockedReason, errorCount, runReason, saveReason, exportReason } = commandFacts;
+    const runDisabled = runBlockedReason !== null;
+    // With no steps there is nothing to run, so Run now draws disabled (lab states-v-empty, UI refinements 11-18);
+    // every other reason keeps it pressable so the press can name the repair.
+    const runUnavailable = runPending === true || runBlockedReason === 'steps_required';
+    const saveDisabled = savePending === true || commandFacts.saveBlockedReason !== null;
+    const exportDisabled = commandFacts.exportBlockedReason !== null;
 
     useWorkflowAnnouncements({
         state: React.useMemo(() => ({
@@ -682,42 +1002,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             ...EMPTY_WORKFLOW_ANNOUNCEMENT_STATE,
             blockIds,
             selectedBlockId: props.selectedBlockId,
-            blockingIssue: blockingIssue === null
-                ? null
-                : (() => {
-                    const blockId = resolveWorkflowIssueBlockId(draft, blockingIssue);
-                    // The announcer says the issue as the step says it (DESIGN-5 P3).
-                    const reason = formatWorkflowIssueText(blockingIssue, draft);
-                    return blockId === null
-                        ? { code: blockingIssue.code, reason }
-                        : { code: blockingIssue.code, blockId, reason };
-                })(),
-        }), [blockIds, blockingIssue, draft, props.selectedBlockId]),
+            blockingIssue: blockingIssue === null ? null : blockingIssueBlockId === null
+                ? { code: blockingIssue.code, reason: commandFacts.blockingIssueText ?? '' }
+                : { code: blockingIssue.code, blockId: blockingIssueBlockId, reason: commandFacts.blockingIssueText ?? '' },
+        }), [blockIds, blockingIssue, blockingIssueBlockId, commandFacts.blockingIssueText, props.selectedBlockId]),
         resolveBlockLabel,
     });
-
-    const projectUnresolved = props.projectTarget === null
-        || (props.projectTarget !== undefined && typeof props.projectTarget.directory === 'string' && props.projectTarget.directory.trim().length === 0);
-    // Every page command answers the same owner, so a disabled control can name
-    // its cause instead of going silently inert.
-    const runBlockedReason = React.useMemo(() => resolveWorkflowRunBlockedReason({
-        validation,
-        targetResolved: !projectUnresolved || !documentEditable,
-        ...(runPending === undefined ? {} : { pending: runPending }),
-    }), [documentEditable, projectUnresolved, runPending, validation]);
-    const exportBlockedReason = React.useMemo(
-        () => resolveWorkflowExportBlockedReason({ validation }),
-        [validation],
-    );
-    const describeBlockedReason = React.useCallback((
-        reason: WorkflowCommandBlockedReason | null,
-    ): string | null => describeWorkflowCommandBlockedReason({ reason, blockingIssue, draft }), [blockingIssue, draft]);
-    const runDisabled = runBlockedReason !== null;
-    const saveDisabled = savePending === true || saveBlockedReason !== null;
-    const exportDisabled = exportBlockedReason !== null;
-    const runReason = describeBlockedReason(runBlockedReason);
-    const saveReason = describeBlockedReason(saveBlockedReason);
-    const exportReason = describeBlockedReason(exportBlockedReason);
 
     // Eligibility is enforced at the handler, not only on the pressable, so a
     // command that cannot make progress stays inert however it is reached —
@@ -730,32 +1020,60 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         announceWorkflowCommandRefused(reason);
         // When the cause lives in a step, focus lands on that step's prompt so
         // the repair is where the person already is, not somewhere to search for.
-        const blockId = blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue);
-        if (blockId !== null && findWorkflowBlock(draft, blockId)?.kind === 'step') {
+        const blockId = blockingIssueBlockId;
+        if (blockId !== null && findWorkflowBlock(readDraft(), blockId)?.kind === 'step') {
             props.onSelectBlock(blockId);
             requestPromptFocus(blockId);
         }
-    }, [blockingIssue, draft, props.onSelectBlock, requestPromptFocus]);
-    const openSettings = React.useCallback(() => {
-        if (canOpenSettings) setSettingsOpen(true);
-    }, [canOpenSettings]);
+    }, [blockingIssueBlockId, props.onSelectBlock, readDraft, requestPromptFocus]);
+    /**
+     * The page's first cards (owner 2026-11-15): open for a new workflow, closed once it is saved, and
+     * otherwise as the person left them (the editor view state's disclosure, like settings groups). A
+     * Where the workflow still needs keeps its card open.
+     */
+    const [localCardDisclosure, setLocalCardDisclosure] = React.useState<ReadonlyMap<string, boolean>>(NO_DISCLOSURE);
+    const cardDisclosure = props.onChangeInspectorGroup === undefined ? localCardDisclosure : props.inspectorGroupDisclosure ?? NO_DISCLOSURE;
+    const { onChangeInspectorGroup } = props;
+    const setCardExpanded = React.useCallback((cardId: WorkflowFirstCardId, expanded: boolean) => {
+        if (onChangeInspectorGroup !== undefined) onChangeInspectorGroup(cardId, expanded);
+        else setLocalCardDisclosure((current) => new Map(current).set(cardId, expanded));
+    }, [onChangeInspectorGroup]);
+    const newWorkflow = props.currentWorkflowRef === null || props.currentWorkflowRef === undefined;
+    const whenExpanded = resolveWorkflowInspectorGroupExpanded({
+        attention: false, recorded: cardDisclosure.get(WORKFLOW_WHEN_CARD_ID), initialValueSet: newWorkflow,
+    });
+    const howWhereExpanded = resolveWorkflowInspectorGroupExpanded({
+        attention: documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined,
+        recorded: cardDisclosure.get(WORKFLOW_HOW_WHERE_CARD_ID), initialValueSet: newWorkflow,
+    });
+    // Run now with no Machine opens the Where picker; a closed card opens first, then its picker.
+    const pendingWherePickerRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!howWhereExpanded || !pendingWherePickerRef.current || whereRef.current === null) return;
+        pendingWherePickerRef.current = false;
+        whereRef.current.openPicker();
+    }, [howWhereExpanded]);
     const submitRun = React.useCallback(() => {
+        if (runBlockedReason === 'steps_required') { refuse(runReason); return; }
         // Run now is never a dead end for a missing machine: it opens the Where
-        // owner's picker (the settings on a phone), and choosing continues here.
+        // owner's picker in How and where it runs, and choosing continues here.
         if (documentEditable && projectUnresolved && props.onChangeProjectTarget !== undefined && runPending !== true) {
-            if (compactLayout) openSettings();
-            else whereRef.current?.openPicker();
+            if (whereRef.current !== null) whereRef.current.openPicker();
+            else {
+                pendingWherePickerRef.current = true;
+                setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, true);
+            }
             return;
         }
         if (runDisabled) { refuse(runReason); return; }
         onRunNow?.();
-    }, [compactLayout, documentEditable, onRunNow, openSettings, projectUnresolved, props.onChangeProjectTarget, refuse, runDisabled, runPending, runReason]);
+    }, [documentEditable, onRunNow, projectUnresolved, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runPending, runReason, setCardExpanded]);
     const submitSave = React.useCallback(() => {
         if (saveDisabled) { refuse(saveReason); return; }
         onSave?.();
     }, [onSave, refuse, saveDisabled, saveReason]);
-    // Triggers are part of this page's draft (04 §5.4): "schedule" reveals them, never a handoff.
-    const submitSchedule = openSettings;
+    // Triggers are part of this page's draft (04 §5.4): "schedule" opens When it runs, never a handoff.
+    const submitSchedule = React.useCallback(() => setCardExpanded(WORKFLOW_WHEN_CARD_ID, true), [setCardExpanded]);
     const submitExport = React.useCallback(() => {
         if (exportDisabled) { refuse(exportReason); return; }
         onExportJson?.();
@@ -782,9 +1100,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const nameInputRef = React.useRef<TextInput | null>(null);
     React.useEffect(() => {
         if (props.focusNameOnMount === true) nameInputRef.current?.focus();
-    }, [props.focusNameOnMount, draft.draftId]);
+    }, [props.focusNameOnMount, draftId]);
     const useExample = React.useCallback((example: WorkflowStarterExampleSelection) => {
-        const insertion = insertWorkflowStarterExample(draft, example, tLoose(example.titleKey));
+        const insertion = insertWorkflowStarterExample(readDraft(), example, tLoose(example.titleKey));
         if (props.onUseExample) props.onUseExample(insertion);
         else {
             if (insertion.trigger !== undefined) throw new Error('workflow_starter_trigger_host_required');
@@ -792,62 +1110,92 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         }
         props.onSelectBlock(insertion.rootIds[0] ?? null);
         nameInputRef.current?.focus();
-    }, [draft, onChange, props.onSelectBlock, props.onUseExample]);
+    }, [onChange, props.onSelectBlock, props.onUseExample, readDraft]);
+    const renameWorkflow = React.useCallback((name: string) => {
+        onChange({ ...readDraft(), name }, t('workflows.editor.history.renameWorkflow'), false);
+    }, [onChange, readDraft]);
 
     const { theme } = useUnistyles();
+    // The page ends above the phone's floating tab bar instead of under it.
+    const chromeClearance = useFloatingChromeClearance();
     const runKeyHint = useKeyboardShortcutLabel('workflow.run');
-    const hideWorkflowLabel = t('panes.mainColumn.hideWorkflow');
-    const showWorkflowLabel = t('panes.mainColumn.showWorkflow');
-    const workflowName = draft.name.trim().length > 0 ? draft.name : t('workflows.page.untitled');
-    const workflowMarkColor = theme.colors.text.secondary;
-    // Pane identity is shared with every mounted composer. A prompt or selection
-    // change must not publish another identity for the unchanged workflow.
-    const workflowMainColumn = React.useMemo(() => ({
-        hideLabel: hideWorkflowLabel,
-        showLabel: showWorkflowLabel,
-        identity: {
-            mark: <Icon name="tree-structure" size={ICON_SIZE.sm} color={workflowMarkColor} />,
-            name: workflowName,
-        },
-    }), [hideWorkflowLabel, showWorkflowLabel, workflowMarkColor, workflowName]);
     const pane = useAppPaneScope(WORKFLOW_EDITOR_PANE_SCOPE_ID);
     const flowOpen = pane.scopeState?.right.isOpen === true;
     // A phone has no side slots: Flow is the Steps | Flow switch there, so a Flow pane left
     // open at a wide width closes when the page recomposes for a phone.
     const closeFlowPane = pane.closeRight;
     React.useEffect(() => { if (compactLayout && flowOpen) closeFlowPane(); }, [closeFlowPane, compactLayout, flowOpen]);
-    const flowChildren = useWorkflowFlowChildren(validation.normalizedDefinition ?? null, flowOpen || props.view === 'flow');
-    const flowProjection = React.useMemo(
-        () => (validation.normalizedDefinition === undefined
-            ? null
-            : projectWorkflowFlow(validation.normalizedDefinition, flowChildren.children)),
-        [flowChildren.children, validation.normalizedDefinition],
-    );
-    const closeSettings = React.useCallback(() => setSettingsOpen(false), []);
+    const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
+    const liveEventsAnchorRef = React.useRef<View | null>(null);
+    const shownCompanion = detailsCompanion;
+    const settingsOpen = shownCompanion !== null;
+    const phoneNavigation = useDeviceType() === 'phone';
+    const activeScope = useActiveServerAccountScope();
+    const navigationScope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
+    const selectPage = React.useCallback((id: string) => {
+        if (id === 'steps' || id === 'flow' || id === 'sentence') props.onChangeView(id);
+    }, [props.onChangeView]);
+    // Reads the step-options opener declared below at press time, never during render.
+    // Below three-column width the newer companion replaces the older (F3): a details companion folds an
+    // open Flow to the rail (the pane host's rule), and Flow chosen then closes the details companion.
+    // The pane host decides what fits; these refs carry its answer to the press that follows.
+    const flowFoldedRef = React.useRef(false);
+    const flowRequestedBesideRef = React.useRef(false);
+    const selectCompanion = useEventCallback((id: string) => {
+        if (id === 'flow') {
+            if (flowOpen && shownCompanion !== null && flowFoldedRef.current) { setDetailsCompanion(null); return; }
+            if (flowOpen) { pane.closeRight(); return; }
+            flowRequestedBesideRef.current = shownCompanion !== null;
+            pane.openRight();
+            return;
+        }
+        if (id === 'events') {
+            setDetailsCompanion((current) => (current === 'events' ? null : 'events'));
+            return;
+        }
+    });
+    const closeCompanion = React.useCallback(() => {
+        if (shownCompanion !== null) closeSettings();
+        else pane.closeRight();
+    }, [shownCompanion, closeSettings, pane.closeRight]);
+    const activeCompanions = React.useMemo(() => [...(shownCompanion !== null ? [shownCompanion] : []), ...(flowOpen ? ['flow'] : [])], [shownCompanion, flowOpen]);
+    const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
+        activeId: props.view,
+        phone: phoneNavigation, presented: hasPageCommands,
+        selectPage, companion: { activeId: activeCompanions[0] ?? null, activeIds: activeCompanions, select: selectCompanion, close: closeCompanion } });
+    const executeNavigation = useMountedScopeActionCommand(navigationScope);
+    const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),
+        [executeNavigation, navigation.model]);
 
-    const errorCount = React.useMemo(
-        () => validation.issues.filter((issue) => issue.severity === 'error').length,
-        [validation.issues],
-    );
     // Once every issue is repaired the readout goes quiet again.
     React.useEffect(() => {
         if (errorCount === 0) setIssuesRevealed(false);
     }, [errorCount]);
     const focusFirstIssue = React.useCallback(() => {
-        const blockId = blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue);
+        const blockId = blockingIssueBlockId;
         if (blockId === null) return;
         props.onSelectBlock(blockId);
         requestPromptFocus(blockId);
-    }, [blockingIssue, draft, props.onSelectBlock, requestPromptFocus]);
+    }, [blockingIssueBlockId, props.onSelectBlock, requestPromptFocus]);
+
+    // The workflow's place, read by a step's Workspace in its options and from its card's chip.
+    const stepPlace = React.useMemo<WorkflowStepPlace>(() => ({
+        target: props.projectTarget,
+        machineName: props.machineName,
+        ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
+        ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
+    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime]);
 
     // One inspector content for both subjects; only the subject and its
     // presentation differ (04 §5.2). Issues keep a group open only once the
     // page reveals them, so a pristine draft stays quiet.
     const inspectorBaseProps = React.useMemo(() => ({
-        draft,
+        draftStore,
+        workflowDefinitionId: props.currentWorkflowRef ?? undefined,
+        readValidation,
+        revealValidation: !hasPageCommands || issuesRevealed,
         onChange,
         documentEditable,
-        ...(hasPageCommands && !issuesRevealed ? {} : { validation }),
         ...(props.inspectorGroupDisclosure === undefined ? {} : { groupDisclosure: props.inspectorGroupDisclosure }),
         ...(props.onChangeInspectorGroup === undefined ? {} : { onChangeGroupDisclosure: props.onChangeInspectorGroup }),
         ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
@@ -856,18 +1204,20 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         sessionOptionsStatus: props.sessionOptionsStatus,
         onRetrySessionOptions: props.onRetrySessionOptions,
         ...(sessionDrop === undefined ? {} : { bindExistingSession: sessionDrop.bind }),
-        ...(props.projectTarget === undefined ? {} : { projectTarget: props.projectTarget }),
-        machineName: props.machineName,
-        ...(props.projectMachines === undefined ? {} : { projectMachines: props.projectMachines }),
-        ...(props.onChangeProjectTarget === undefined ? {} : { onChangeProjectTarget: props.onChangeProjectTarget }),
         ...(props.executionTarget === undefined ? {} : { executionTarget: props.executionTarget }),
         ...(props.runAsTargets === undefined ? {} : { runAsTargets: props.runAsTargets }),
-        ...(props.onChangeExecutionTarget === undefined ? {} : { onChangeExecutionTarget: props.onChangeExecutionTarget }),
-        ...(props.triggersSection === undefined ? {} : { runsAutomatically: props.triggersSection }),
+        // A step's Workspace picks a checkout of the workflow's place.
+        place: stepPlace,
+        ...(props.description === undefined ? {} : { description: props.description }),
+        ...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription }),
     }), [
-        props.triggersSection,
+        props.currentWorkflowRef,
+        stepPlace,
+        props.description,
+        props.onChangeDescription,
         documentEditable,
-        draft,
+        draftStore,
+        readValidation,
         hasPageCommands,
         issuesRevealed,
         onChange,
@@ -879,238 +1229,272 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         sessionDrop,
         props.executionTarget,
         props.inspectorGroupDisclosure,
-        props.machineName,
-        props.onChangeExecutionTarget,
         props.onChangeInspectorGroup,
-        props.onChangeProjectTarget,
-        props.projectMachines,
-        props.projectTarget,
         props.runAsTargets,
-        validation,
     ]);
-    const inspectorProps = React.useMemo((): React.ComponentProps<typeof WorkflowInspector> => ({
-        ...inspectorBaseProps,
-        subject: { kind: 'workflow' },
-        presentation: 'pane',
-        testIDPrefix,
-    }), [inspectorBaseProps, testIDPrefix]);
-    const buildStepOptionsProps = React.useCallback((blockId: string): React.ComponentProps<typeof WorkflowInspector> => ({
+    const buildSettingsProps = React.useCallback((blockId: string): WorkflowEditorInspectorProps => ({
         ...inspectorBaseProps,
         subject: { kind: 'block', blockId },
-        presentation: 'popover',
+        // The Step I/O overlay's Settings tab: label-left rows in a pane, the overlay's header naming the step.
+        presentation: 'pane',
         testIDPrefix: `${testIDPrefix}-inspector`,
     }), [inspectorBaseProps, testIDPrefix]);
 
-    const closeStepOptions = React.useCallback(() => setStepOptionsPopover(null), []);
-    // Step options: one presentation owner, the anchored popover beside the step's control.
-    // The popover itself presents as the shared bottom sheet on a phone.
+    const closeSettingsPopover = React.useCallback(() => setSettingsPopover(null), []);
+    // The one step opener (Plan D `UD4`): every block control and the canvas open the Step I/O overlay here. Step
+    // options controls open its Settings tab; a step opened to edit opens its Step tab.
     const openInspector = React.useCallback((
         blockId: string,
         anchorRef: React.RefObject<View | null>,
-        cardRef?: React.RefObject<View | null>,
+        tab: WorkflowStepIoCentreTab = 'settings',
     ) => {
         props.onCustomizeBlock(blockId);
         // Every block kind has Step options (04 §5.2): a step's, a leaf's or a container's.
-        if (findWorkflowBlock(draft, blockId) === null) return;
-        setStepOptionsPopover({ blockId, anchorRef, placementRef: cardRef ?? anchorRef });
-    }, [draft, props.onCustomizeBlock]);
-    const stepOptionsPopoverBlockId = stepOptionsPopover !== null
-        && findWorkflowBlock(draft, stepOptionsPopover.blockId) !== null
-        ? stepOptionsPopover.blockId
-        : null;
-
-    // Phone: Workflow settings is the same content in `@/modal`, kept current
-    // while open and closed with the page.
-    React.useEffect(() => {
-        if (!compactLayout || !canOpenSettings) {
-            if (settingsModalRef.current !== null) {
-                Modal.hide(settingsModalRef.current);
-                settingsModalRef.current = null;
-            }
-            return;
-        }
-        if (!settingsOpen) return;
-        if (settingsModalRef.current === null) {
-            settingsModalRef.current = Modal.show({
-                component: WorkflowSettingsModal,
-                props: { inspector: inspectorProps },
-                onRequestClose: () => {
-                    settingsModalRef.current = null;
-                    setSettingsOpen(false);
-                },
-                closeOnBackdrop: true,
-                chrome: {
-                    kind: 'card',
-                    title: t('workflows.page.settings'),
-                    testID: `${testIDPrefix}-settings-modal`,
-                    phonePresentation: 'sheet',
-                    material: 'solid',
-                    bodyScroll: 'auto',
-                    dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92, size: 'md' },
-                },
-            });
-            return;
-        }
-        Modal.update(settingsModalRef.current, { inspector: inspectorProps });
-    }, [compactLayout, canOpenSettings, inspectorProps, settingsOpen, testIDPrefix]);
-    React.useEffect(() => () => {
-        if (settingsModalRef.current !== null) Modal.hide(settingsModalRef.current);
-    }, []);
+        if (findWorkflowBlock(readDraft(), blockId) === null) return;
+        // The overlay's Step tab holds the step's one live composer while it is open; the card shows its picture.
+        setEditingBlockId((current) => current === blockId ? null : current);
+        setSettingsPopover({ blockId, anchorRef, tab });
+    }, [props.onCustomizeBlock, readDraft]);
+    // The Canvas edits in place through the same opener: a step opens on its Step tab, a container on Settings.
+    // Its Edit control is the map's own, so focus returns to the Canvas frame rather than to a List control.
+    const canvasStepAnchorRef = React.useRef<View | null>(null);
+    const openCanvasStep = React.useCallback((target: WorkflowFlowEditTarget) => {
+        openInspector(target.blockId, canvasStepAnchorRef, target.kind === 'prompt' ? 'step' : 'settings');
+    }, [openInspector]);
+    // The overlay stays open while its block exists; the page reads that block's kind only.
+    const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
+        : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
+    const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
 
     // Undo and Redo are icon buttons: at the end of the chip line when wide (04 §4.1), at the document
     // foot on a phone. Only the commandless composition keeps the labelled pair.
-    const historyIcons = props.history === undefined || (props.history.undoLabel === null && props.history.redoLabel === null) ? null : (
-        <View style={styles.chipsHistory}>
-            <IconButton
-                testID={`${testIDPrefix}-undo`}
-                accessibilityLabel={props.history.undoLabel === null ? t('workflows.editor.undo') : t('workflows.editor.undoAction', { change: props.history.undoLabel })}
-                tooltip={props.history.undoLabel === null ? t('workflows.editor.undo') : t('workflows.editor.undoAction', { change: props.history.undoLabel })}
-                iconName="arrow-arc-left"
-                variant="plain"
-                disabled={props.history.undoLabel === null}
-                onPress={props.history.undo}
-            />
-            <IconButton
-                testID={`${testIDPrefix}-redo`}
-                accessibilityLabel={props.history.redoLabel === null ? t('workflows.editor.redo') : t('workflows.editor.redoAction', { change: props.history.redoLabel })}
-                tooltip={props.history.redoLabel === null ? t('workflows.editor.redo') : t('workflows.editor.redoAction', { change: props.history.redoLabel })}
-                iconName="arrow-arc-right"
-                variant="plain"
-                disabled={props.history.redoLabel === null}
-                onPress={props.history.redo}
-            />
-        </View>
-    );
-    const historyActions = props.history === undefined || (props.history.undoLabel === null && props.history.redoLabel === null) ? null : (
-        <View style={styles.undoRow}>
-            <RoundButton testID={`${testIDPrefix}-undo`} size="small" display="inverted"
-                title={props.history.undoLabel === null ? t('workflows.editor.undo') : t('workflows.editor.undoAction', { change: props.history.undoLabel })}
-                disabled={props.history.undoLabel === null} onPress={props.history.undo} />
-            <RoundButton testID={`${testIDPrefix}-redo`} size="small" display="inverted"
-                title={props.history.redoLabel === null ? t('workflows.editor.redo') : t('workflows.editor.redoAction', { change: props.history.redoLabel })}
-                disabled={props.history.redoLabel === null} onPress={props.history.redo} />
-        </View>
-    );
+    const historyActions = <WorkflowEditorHistoryActions testIDPrefix={testIDPrefix} history={props.history} />;
 
-    const stepOptionsPopoverNode = stepOptionsPopover === null || stepOptionsPopoverBlockId === null ? null : (
-        <Popover
-            open
-            // Below (or, when there is no room, above) the step's card, so it never covers the card it edits.
-            anchorRef={stepOptionsPopover.placementRef}
-            focusReturnRef={stepOptionsPopover.anchorRef}
-            boundaryRef={null}
-            placement="auto-vertical"
-            placementMinSpace={POPOVER_PREFERRED_ROOM_PX}
-            phonePresentation="sheet"
-            sheetHeader="none"
-            sheetMaterial="solid"
-            accessibilityLabel={t('workflows.page.inspector.stepOptions')}
-            edgePadding={{ horizontal: 12, vertical: 12 }}
-            portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}
-            maxWidthCap={STEP_OPTIONS_MAX_WIDTH_PX}
-            maxHeightCap={STEP_OPTIONS_MAX_HEIGHT_PX}
-            onRequestClose={closeStepOptions}
-        >
-            {({ maxHeight, maxWidth }) => (
-                <FloatingOverlay
-                    maxHeight={Math.min(maxHeight, STEP_OPTIONS_MAX_HEIGHT_PX)}
-                    surfaceChrome="theme"
-                    // The options own their scroll below a pinned header (Back / title / Done).
-                    scrollEnabled={false}
-                    scrollViewStyle={{ flexShrink: 1, minHeight: 0 }}
-                    containerStyle={{ width: Math.min(maxWidth, STEP_OPTIONS_MAX_WIDTH_PX) }}
-                >
-                    <WorkflowInspector
-                        {...buildStepOptionsProps(stepOptionsPopoverBlockId)}
-                        onDone={closeStepOptions}
-                    />
-                </FloatingOverlay>
-            )}
-        </Popover>
+    // The mounted editor shares one inspected Run across Output, Canvas and in-place test results.
+    const canvasShown = documentEditable && !compactLayout && (props.view === 'flow' || flowOpen);
+    const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
+    const latestRunDemanded = explicitRunId === null && (settingsPopoverShown || canvasShown);
+    const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
+        [props.currentWorkflowRef, latestRunDemanded]);
+    const latestRunSummary = useWorkflowLibrarySummaries(latestRunIds,
+        { ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }), demanded: latestRunDemanded });
+    const sourceRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
+    const latestRunId = sourceRuns?.lastRun?.runId ?? null;
+    const runChoices = React.useMemo(() => {
+        if (explicitRunId !== null) return [
+            ...(props.testRunId == null ? [] : [{ id: props.testRunId, title: t('workflows.testRun.title') }]),
+            ...(props.debugRun == null || props.debugRun.runId === props.testRunId ? []
+                : [{ id: props.debugRun.runId, title: t('workflows.run.debugRun.title') }]),
+        ];
+        return (sourceRuns?.recent ?? []).map((run, index) => ({ id: run.runId,
+            title: run.runId === latestRunId ? t('workflows.run.stepIo.lastRun')
+                : t('workflows.run.stepIo.earlierRun', { number: index + 1 }),
+            subtitle: readWorkflowRunWorkStatusFacts(run).word,
+        }));
+    }, [explicitRunId, latestRunId, props.debugRun, props.testRunId, sourceRuns?.recent]);
+    const [pickedRunId, setPickedRunId] = React.useState<string | null>(null);
+    const stepIoRunId = runChoices.some(run => run.id === pickedRunId) ? pickedRunId : explicitRunId ?? latestRunId;
+    const inspectedRun = useWorkflowEditorRun(
+        settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
+        props.accountLifetime,
     );
-
-    const blockList = (
-        <WorkflowBlockListEditor
-            draft={draft}
-            cardRefs={stepCardRefs}
-            highlightedBlockIds={props.highlightedBlockIds}
-            list={{ kind: 'root' }}
-            blocks={draft.blocks}
-            depth={0}
-            selectedBlockId={props.selectedBlockId}
-            composerScope={props.composerScope}
-            composerCustody={composerCustody}
-            validation={validation}
+    const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
+    const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
+    const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected ? stepIoRunId : null,
+        definition: runDefinition, editable: documentEditable, history: inspectedRun.history, lifetime: inspectedRun.lifetime });
+    const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
+    const stepIoPinScope = React.useMemo(() => props.currentWorkflowRef && navigationScope
+        ? { scope: navigationScope, workflowId: props.currentWorkflowRef } : null, [navigationScope, props.currentWorkflowRef]);
+    const stepIoValueContext = React.useMemo(() => props.triggerEvents === undefined ? undefined : { triggerEvents: props.triggerEvents }, [props.triggerEvents]);
+    const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null : (
+        <WorkflowStepIoOverlay
+            // One overlay per step: opening another starts its tabs and pushed pages fresh.
+            key={settingsPopover.blockId}
+            draftStore={draftStore}
+            blockId={settingsPopover.blockId}
+            initialTab={settingsPopover.tab}
             onChange={onChange}
-            onSelect={props.onSelectBlock}
-            onCustomize={openInspector}
-            onCommitChange={props.onCommitChange}
-            onUseExample={useExample}
-            rootAddRow={!compactLayout}
-            registerPromptRef={registerPromptRef}
-            requestPromptFocus={requestPromptFocus}
-            editingBlockId={editingBlockId}
-            onRequestEditBlock={setEditingBlockId}
-            {...(props.documentPresentation === undefined ? {} : { presentation: props.documentPresentation })}
-            // The page's commands own when issues speak; a composition without
-            // them (the Automation wrapper) keeps its incumbent always-on text.
-            revealIssues={!hasPageCommands || issuesRevealed}
-            {...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions })}
-            {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
-            {...(sessionDrop === undefined ? {} : { sessionDrop })}
-            {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
+            {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
+            editable={documentEditable}
+            compact={compactLayout}
+            anchorRef={settingsPopover.anchorRef}
+            renderStepTab={settingsBlockKind !== 'step' ? null : ({ onShowResult }) => (
+                <WorkflowStepIoStepTab
+                    draftStore={draftStore}
+                    blockId={settingsPopover.blockId}
+                    onChange={onChange}
+                    {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
+                    readValidation={readValidation}
+                    revealIssues={!hasPageCommands || issuesRevealed}
+                    composerCustody={composerCustody}
+                    composerScope={props.composerScope}
+                    inspector={buildSettingsProps(settingsPopover.blockId)}
+                    editable={documentEditable}
+                    {...(onShowResult === undefined ? {} : { onShowResult })}
+                    testIDPrefix={`${testIDPrefix}-step-io`}
+                />
+            )}
+            settings={(
+                <WorkflowEditorInspector
+                    {...buildSettingsProps(settingsPopover.blockId)}
+                    onDone={closeSettingsPopover}
+                />
+            )}
+            {...(stepIoValueContext === undefined ? {} : { valueContext: stepIoValueContext })}
+            runId={stepIoRunId}
+            runChoices={runChoices}
+            onSelectRun={setPickedRunId}
+            runDefinition={runDefinition}
+            runLifetime={inspectedRun.lifetime}
+            runHistory={inspectedRun.history}
+            debugCut={props.debugRun?.runId === stepIoRunId ? props.debugRun ?? null : null}
+            {...(props.onSelectDebugOccurrence === undefined ? {} : { onSelectDebugOccurrence: props.onSelectDebugOccurrence })}
+            canSeedRun={props.currentWorkflowRef != null && (testRunSelected || props.debugRun?.runId === stepIoRunId
+                || inspectedRun.detail?.run.sourceArtifactId === props.currentWorkflowRef)}
+            pinScope={stepIoPinScope}
+            {...(props.onTestStep === undefined ? {} : { onTestStep: props.onTestStep })}
+            testStepPending={props.testStepPending === true}
+            onClose={closeSettingsPopover}
             testIDPrefix={testIDPrefix}
         />
     );
 
-    const flowContent = flowProjection === null ? (
-        <Text testID={`${testIDPrefix}-flow-unavailable`} style={styles.reason}>
-            {blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft)}
-        </Text>
-    ) : (
-        <>
-            {flowChildren.problem === null ? null : (
-                <View>
-                    <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
-                        {flowChildren.problem.message}
-                    </Text>
-                    <RoundButton size="small" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
-                </View>
-            )}
-            {flowChildren.loading ? <Text accessibilityLiveRegion="polite" role="status" style={styles.reason}>{t('common.loading')}</Text> : null}
-            <WorkflowFlowView
-                projection={flowProjection}
-                selectedNodeId={props.selectedBlockId}
-                // Selection is the editor's: a branch frame has no block of its
-                // own, so the projection resolves it to the group it belongs to.
-                onSelectNode={(nodeId) => props.onSelectBlock(
-                    resolveWorkflowFlowEditTarget(flowProjection, nodeId)?.blockId ?? nodeId,
+    // The workflow's Result: the spine's last node at the document's foot (round 1116).
+    const resultFoot = React.useMemo(() => (
+        <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
+            testIDPrefix={testIDPrefix} />
+    ), [documentEditable, draftStore, onChange, props.resultDecides, testIDPrefix]);
+    const revealIssues = !hasPageCommands || issuesRevealed;
+    const blockListProps = React.useMemo(() => ({
+            draftStore,
+            readValidation,
+            highlightedBlockIds: props.highlightedBlockIds,
+            list: { kind: 'root' as const },
+            depth: 0,
+            selectedBlockId: props.selectedBlockId,
+            composerScope: props.composerScope,
+            composerCustody,
+            onChange,
+            onSelect: props.onSelectBlock,
+            onCustomize: openInspector,
+            onCommitChange: props.onCommitChange,
+            onUseExample: useExample,
+            registerPromptRef,
+            requestPromptFocus,
+            editingBlockId,
+            onRequestEditBlock: setEditingBlockId,
+            ...(documentPresentation === undefined ? {} : { presentation: documentPresentation }),
+            // The page's commands own when issues speak; a composition without
+            // them (the Automation wrapper) keeps its incumbent always-on text.
+            revealIssues,
+            ...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions }),
+            ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
+            ...(sessionDrop === undefined ? {} : { sessionDrop }),
+            ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
+            stepPlace,
+            testIDPrefix,
+    }) satisfies React.ComponentProps<typeof WorkflowEditorBlockList>, [
+        composerCustody,
+        draftStore,
+        editingBlockId,
+        onChange,
+        openInspector,
+        props.authoringFacts,
+        props.composerScope,
+        props.currentWorkflowRef,
+        documentPresentation,
+        props.highlightedBlockIds,
+        props.onCommitChange,
+        props.onSelectBlock,
+        props.resolveActionFieldOptions,
+        props.selectedBlockId,
+        readValidation,
+        registerPromptRef,
+        requestPromptFocus,
+        revealIssues,
+        sessionDrop,
+        stepPlace,
+        testIDPrefix,
+        useExample,
+    ]);
+    const blockList = <WorkflowEditorBlockList {...blockListProps} rootFoot={resultFoot} rootAddRow />;
+
+    // The Sentence view (round 1116c): the same draft, triggers, Where, step cards and Result owners.
+    const sentenceContent = props.view !== 'sentence' ? null : (
+        <WorkflowDocumentGridContext.Provider value={compactLayout ? 'compact' : 'wide'}>
+            <WorkflowSentenceView
+                draftStore={draftStore}
+                onChange={onChange}
+                documentEditable={documentEditable}
+                selectedBlockId={props.selectedBlockId}
+                onSelectBlock={props.onSelectBlock}
+                requestPromptFocus={requestPromptFocus}
+                {...(props.triggersSentence === undefined ? {} : { whenClause: props.triggersSentence })}
+                place={{
+                    target: props.projectTarget,
+                    machineName: props.machineName,
+                    ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
+                    ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
+                    ...(documentEditable && props.onChangeProjectTarget !== undefined ? { onChange: props.onChangeProjectTarget } : {}),
+                }}
+                composerScope={props.composerScope}
+                {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
+                // The one card reads as the lab's sentence card at every width: its number on the heading line,
+                // the card the column's full width (the document's compact grid).
+                renderStepCard={(blockId) => (
+                    <WorkflowDocumentGridContext.Provider value="compact">
+                        <WorkflowEditorBlockList {...blockListProps} onlyBlockId={blockId} />
+                    </WorkflowDocumentGridContext.Provider>
                 )}
-                {...(documentEditable ? { onEditStep: (target: WorkflowFlowEditTarget) => {
-                    props.onSelectBlock(target.blockId);
-                    props.onChangeView('steps');
-                    if (target.kind === 'prompt') requestPromptFocus(target.blockId);
-                } } : {})}
-                testIDPrefix={`${testIDPrefix}-flow`}
+                renderOptionsCard={() => <WorkflowHowAndWhereCard {...howAndWhereCardProps} gutter={false} expanded onExpandedChange={() => {}} />}
+                testIDPrefix={testIDPrefix}
             />
-        </>
+        </WorkflowDocumentGridContext.Provider>
+    );
+
+    // The Canvas reads the same triggers, Result and inspected Run as the List and the step overlay.
+    const canvasResult = canvasShown ? (
+        <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
+            presentation="canvas" testIDPrefix={`${testIDPrefix}-canvas`} />
+    ) : null;
+    const flowContent = (
+        <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} testIDPrefix={testIDPrefix}
+            selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
+            onChangeView={props.onChangeView} requestPromptFocus={requestPromptFocus} onOpenStep={openCanvasStep}
+            {...(canvasShown ? { canvas: {
+                onChange,
+                ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
+                ...(props.composerScope === undefined ? {} : { composerScope: props.composerScope }),
+                ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
+                triggers: props.triggersSentence ?? null,
+                result: canvasResult,
+                runId: stepIoRunId,
+                runDefinition,
+                runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
+                runScope: inspectedRun.lifetime?.scope,
+                dragScope: props.sessionBindingScope ?? null,
+            } } : {})} />
     );
 
     const duplicateButton = props.onDuplicate === undefined ? null : (
-        <RoundButton testID={`${testIDPrefix}-duplicate`} size="small" display="secondary"
+        <RoundButton testID={`${testIDPrefix}-duplicate`} display="secondary"
             title={t('common.duplicate')} onPress={props.onDuplicate} />
     );
-    // 07 "One validity readout": "Ready", or — once a Run or Save has revealed issues — the count that
-    // leads to the first one. Untouched issues stay silent rather than reading as "Ready".
+    // 07 "One validity readout": the line names only what is not ready (§2.3 item 11, no "Ready") — once a
+    // Run or Save has revealed issues, the count that leads to the first one; untouched issues stay silent.
     const readinessNode = errorCount === 0 && runBlockedReason === null
-        ? <WorkflowStatusReadout testID={`${testIDPrefix}-ready`} text={t('workflows.page.readyToRun')} />
+        ? null
         : issuesRevealed ? validityNodeFor() : null;
+    // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
+    // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
-        <WorkflowSaveStatus
+        <WorkflowEditorSaveStatus
+            draftStore={draftStore}
             readout={readinessNode}
-            state={props.saveConflict ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}
-            localDraft={draft}
+            state={props.saveConflict && props.saveStatus?.kind !== 'checkingAutomations'
+                ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}
             {...(onSave === undefined ? {} : { onSave: submitSave })}
+            {...(props.history === undefined ? {} : { onUndo: props.history.undo })}
             onSaveAsCopy={props.onSaveAsCopy ?? (() => {})}
             testIDPrefix={testIDPrefix}
         />
@@ -1141,6 +1525,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.onTestRun !== undefined ? [{ id: 'test-run', title: t('workflows.testRun.title'),
             testID: `${testIDPrefix}-test-run`, disabled: props.testRunPending === true || runPending === true,
             onSelect: props.onTestRun }] : []),
+        // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
+        { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
+            onSelect: () => setDetailsCompanion((current) => current === 'settings' ? null : 'settings') },
         ...(props.menuActions ?? []),
     ];
     const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined ? (
@@ -1155,67 +1542,84 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <View ref={props.runNowAnchorRef} collapsable={false}>
         <RoundButton
             testID={`${testIDPrefix}-run-now`}
-            size="small"
             title={t('workflows.editor.runNow')}
             accessibilityLabel={t('workflows.editor.runNow')}
             {...(runReason === null ? {} : { accessibilityHint: runReason })}
-            disabled={runPending === true}
+            disabled={runUnavailable}
             leading={<Icon name="play" size={14} color={theme.colors.button.primary.tint} />}
             {...(runKeyHint === undefined ? {} : { trailing: <Text style={styles.keyHint}>{runKeyHint}</Text> })}
+            preserveFocusOnPress
             onPress={submitRun}
         />
         </View>
     ));
 
+    const phoneRunNowAction = compactLayout && hasPageCommands && onRunNow !== undefined && props.runNowAction === undefined ? {
+        title: t('workflows.editor.runNow'), onPress: submitRun, disabled: runUnavailable, testID: `${testIDPrefix}-run-now`,
+        preserveFocusOnPress: true,
+    } : undefined;
+    // A phone's Undo and Redo: frequent controls at the navigation bar's trailing edge (WAVE-ACCEPT-1117C), one stable
+    // element so the bar is not re-published per edit; the icons subscribe to the history themselves.
+    const phoneHistoryIcons = React.useMemo(() => !phoneNavigation || !hasPageCommands || props.history === undefined ? null
+        : <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />,
+    [hasPageCommands, phoneNavigation, props.history, testIDPrefix]);
+    const phonePageControls = compactLayout && (props.runNowAction !== undefined || duplicateButton !== null)
+        ? <>{duplicateButton}{props.runNowAction ?? null}</> : null;
+
+    const validationPublisher = props.onValidationChange === undefined ? null : (
+        <WorkflowEditorValidationPublisher draftStore={draftStore} readValidation={readValidation} onValidationChange={props.onValidationChange} />
+    );
+    const nameEditable = props.showNameField !== false && documentEditable;
+    // The save line (or, without one, what to fix). Run review opens below it, so it never covers it.
+    const headerStatus = (saveStatusNode ?? validityNode) === null ? null : (
+        <View ref={props.runNowPlacementRef} collapsable={false}>
+            {saveStatusNode ?? validityNode}
+        </View>
+    );
     const identity = (
-        <>
-        {hasPageCommands ? <Stack.Screen options={chromeOptions} /> : null}
-        <NavigationBackChromeProvider control={columnVisible ? null : hasPageCommands && (hostedDestination || appShellPresent) ? pageBackControl : inheritedBackControl}>
-        <WorkspaceDestinationRow href={null} existingMenu entityTitle={draft.name}
+        <WorkflowEditorIdentity
+            draftStore={draftStore}
+            testIDPrefix={testIDPrefix}
+            hasPageCommands={hasPageCommands}
+            chromeOptions={chromeOptions}
+            backControl={columnVisible ? null : hasPageCommands && (hostedDestination || appShellPresent) ? pageBackControl : inheritedBackControl}
             entityItem={props.currentWorkflowRef && props.accountLifetime?.scope ? {
                 kind: 'workflow', scope: props.accountLifetime.scope, workflowId: props.currentWorkflowRef,
-            } : null}>
-        <PageHeader
-            testID={`${testIDPrefix}-header`}
-            actionsLayout={compactLayout ? 'wrap' : 'inline'}
-            // The save line is the actions' own row, so its changing words never reflow the name
-            // (DESIGN-9 N52). A page without a save line (a built-in's Duplicate) still says what to fix.
-            {...(!hasPageCommands || compactLayout ? {} : { status: saveStatusNode ?? validityNode })}
-            title={draft.name.trim().length > 0 ? draft.name : t('workflows.page.untitled')}
-            alwaysShowTitle
-            meta={documentEditable ? props.headerMeta : undefined}
-            {...(compactLayout ? { details: saveStatusNode } : {})}
-            // A phone's page gives its width to the editable name (lab `editor-P1`: no mark); wide
-            // pages lead with the workflow's mark, its steps' ordinals hanging under it.
-            {...(compactLayout ? {} : { leading: (
-                <PageHeaderMarkSlot>
-                    <Icon name="tree-structure" size={22} color={theme.colors.text.secondary} />
-                </PageHeaderMarkSlot>
-            ) })}
-            {...(!documentEditable ? { description: joinReadOnlyDescription([props.description, ...(props.headerMeta?.map((fact) => fact.text) ?? [])]) } : {})}
-            {...(props.showNameField === false || !documentEditable ? {} : {
-                titleEditor: {
-                    controlRef: nameInputRef,
-                    value: draft.name,
-                    placeholder: t('workflows.page.untitled'),
-                    accessibilityLabel: t('workflows.page.nameLabel'),
-                    onChangeText: (name: string) => onChange({ ...draft, name }, t('workflows.editor.history.renameWorkflow'), false),
-                    onCommit: props.onCommitChange,
-                    testID: `${testIDPrefix}-name`,
-                },
-                ...(props.onChangeDescription === undefined && props.description === undefined ? {} : {
-                    descriptionEditor: {
-                        value: props.description ?? '',
-                        placeholder: t('workflows.page.descriptionPlaceholder'),
-                        accessibilityLabel: t('workflows.page.descriptionLabel'),
-                        onChangeText: (description: string) => props.onChangeDescription?.(description),
-                        onCommit: props.onCommitChange,
-                        editable: props.onChangeDescription !== undefined,
-                        testID: `${testIDPrefix}-description`,
-                    },
-                }),
-            })}
-            actions={!hasPageCommands || compactLayout ? menu : (
+            } : null}
+            header={{
+                testID: `${testIDPrefix}-header`,
+                // Wide, the controls hang from the title's line and the summary runs under both at the full width
+                // (lab 1116b/1116c), so the save line changing never re-wraps it (WF-ACCEPT-1119B fix 3). A phone
+                // recomposes (DESIGN.md "Phones recompose", owner 11-15 H2): the name and its summary keep the full
+                // width and the controls the page still draws (a built-in's Duplicate and session chooser) wrap
+                // beneath them, as the run page does.
+                ...(compactLayout ? {} : { actionsLayout: 'hang' as const }),
+                // A phone's Steps view hangs its numbers in a column on the page edge; the page's words start on
+                // the cards' edge after it (lab 1116b phone). Sentence and Flow keep the page edge, as their cards do.
+                ...(compactLayout && props.view === 'steps' ? { contentInsetPx: WORKFLOW_PHONE_NAME_EDGE_PX } : {}),
+                // The save line is the header's status slot: wide, it sits under the actions at their width, its
+                // two lines reserved, so "Saved" against "Unsaved changes · Save" or a conflict sentence never
+                // changes the title's wrap or drops the controls off the title's line (FIN-DESIGN-ACCEPT-2 F5).
+                // On a phone the actions live in the navigation bar (owner 25), so the line takes its own line
+                // under the summary, in one place whatever the name's width (FIN-DESIGN-ACCEPT-4 A). A page
+                // without a save line (a built-in's Duplicate) still says what to fix.
+                ...(!hasPageCommands ? {} : { status: headerStatus }),
+                alwaysShowTitle: true,
+                // Beside a companion the header is measured against the main column it shares (F5):
+                // the name keeps one line, as the chips keep one row.
+                ...(headerCompact ? { titleLines: 1 as const } : {}),
+                meta: documentEditable ? props.headerMeta : undefined,
+                // A phone's page gives its width to the editable name (lab `editor-P1`: no mark); wide
+                // pages lead with the workflow's mark, its steps' ordinals hanging under it.
+                ...(compactLayout ? {} : { leading: <PageHeaderMarkIcon name="tree-structure" /> }),
+                // A phone's navigation bar carries what it can describe (Run now, the menu); a host-drawn
+                // control (a built-in's session chooser) and Duplicate stay on the page's title row.
+                ...(phoneRunNowAction === undefined ? {} : { primaryAction: phoneRunNowAction }),
+                ...(phoneHistoryIcons === null ? {} : { navigationTrailing: phoneHistoryIcons }),
+                ...(phonePageControls === null ? {} : { actionsPlacement: 'page' as const }),
+                actions: !hasPageCommands ? menu : compactLayout ? (phonePageControls === null ? menu : (
+                    <View style={styles.headerActionRow}>{menu}{phonePageControls}</View>
+                )) : (
                     <View style={styles.headerActionRow}>
                         {/* Edit with an agent is the labelled secondary (lab editor-E1); beside an open pane it
                             keeps its place as its icon. */}
@@ -1226,190 +1630,128 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                                 tooltip={t('workflows.authoring.edit')}
                                 iconName="sparkle"
                                 variant="plain"
-                                onPress={editWithAgent}
+                                onPress={props.onEditWithAgent}
                             />
                         ) : (
                             <RoundButton
                                 testID={`${testIDPrefix}-edit-with-agent`}
-                                size="small"
                                 display="inverted"
                                 title={t('workflows.authoring.edit')}
                                 leading={<Icon name="sparkle" size={14} color={theme.colors.text.secondary} />}
-                                onPress={editWithAgent}
+                                onPress={props.onEditWithAgent}
                             />
                         )}
                         {menu}
-                        <IconButton
-                            testID={`${testIDPrefix}-flow-toggle`}
-                            accessibilityLabel={t('workflows.page.flow')}
-                            tooltip={t('workflows.page.flow')}
-                            iconName="graph"
-                            variant="plain"
-                            selected={flowOpen}
-                            onPress={() => (flowOpen ? pane.closeRight() : pane.openRight())}
-                        />
-                        {!canOpenSettings ? null : <IconButton
-                            testID={`${testIDPrefix}-settings-toggle`}
-                            accessibilityLabel={t('workflows.page.settings')}
-                            tooltip={t('workflows.page.settings')}
-                            iconName="sidebar-right-open"
-                            variant="plain"
-                            selected={settingsOpen}
-                            onPress={() => setSettingsOpen((open) => !open)}
-                        />}
                         {duplicateButton}
                         {runNowButton}
                     </View>
-            )}
+                ),
+            }}
+            // The line under the title says what the workflow does, generated from it (owner 2026-11-15);
+            // the description itself is edited in Workflow settings.
+            summaryTrigger={props.triggersSection === undefined || props.triggersSummary === undefined ? null : props.triggersSummary}
+            readOnlyFacts={documentEditable ? null : props.headerMeta?.map((fact) => fact.text) ?? null}
+            titleEditor={!nameEditable ? null : {
+                controlRef: nameInputRef,
+                placeholder: t('workflows.page.untitled'),
+                accessibilityLabel: t('workflows.page.nameLabel'),
+                onChangeText: renameWorkflow,
+                onCommit: props.onCommitChange,
+                testID: `${testIDPrefix}-name`,
+            }}
         />
-        </WorkspaceDestinationRow>
-        </NavigationBackChromeProvider>
-        </>
+    );
+
+    // How and where it runs: the Steps view's card, and the Sentence view's Workflow options card.
+    const howAndWhereCardProps = {
+        draftStore, onChange, documentEditable, showsWorkflowAgent, hasSteps,
+        accountLifetime: props.accountLifetime, whereRef, projectTarget: props.projectTarget, machineName: props.machineName,
+        projectMachines: props.projectMachines, onChangeProjectTarget: props.onChangeProjectTarget,
+        executionTarget: props.executionTarget, runAsTargets: props.runAsTargets, onChangeExecutionTarget: props.onChangeExecutionTarget,
+        authoringFacts: props.authoringFacts,
+        ...(props.existingSessions === undefined ? {} : { existingSessions: props.existingSessions }),
+        sessionOptionsStatus: props.sessionOptionsStatus,
+        onRetrySessionOptions: props.onRetrySessionOptions,
+        onSessionOptionsDemandChange: props.onSessionOptionsDemandChange,
+        ...(sessionDrop === undefined ? {} : { bindExistingSession: sessionDrop.bind }),
+        ...(props.currentWorkflowRef === null || props.currentWorkflowRef === undefined ? {} : { workflowDefinitionId: props.currentWorkflowRef }),
+        ...(props.triggerDispatch === undefined ? {} : { triggerDispatch: props.triggerDispatch }),
+        ...(props.description === undefined ? {} : { description: props.description }),
+        ...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription }),
+        testIDPrefix,
+    } satisfies Omit<React.ComponentProps<typeof WorkflowHowAndWhereCard>, 'expanded' | 'onExpandedChange'>;
+    // The Workflow settings drawer: the same How and where owner, open, with its own Where handle and ids.
+    const settingsDrawerBody = shownCompanion !== 'settings' ? null : (
+        <ItemList>
+            <View style={styles.flowBody}>
+                <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
+                    expanded onExpandedChange={noopExpanded} />
+            </View>
+        </ItemList>
+    );
+
+    // The page's first cards (owner 2026-11-15): When it runs (the trigger owner's section, where the
+    // host has one) and How and where it runs. Both read as one sentence while closed.
+    const firstCards = (
+        <View style={styles.firstCards}>
+            {props.triggersSection === undefined ? null : (
+                <WorkflowWhenItRunsCard
+                    summary={props.triggersSummary ?? ''}
+                    expanded={whenExpanded}
+                    onExpandedChange={(expanded) => setCardExpanded(WORKFLOW_WHEN_CARD_ID, expanded)}
+                    testIDPrefix={testIDPrefix}
+                >
+                    {props.triggersSection}
+                </WorkflowWhenItRunsCard>
+            )}
+            <WorkflowHowAndWhereCard
+                {...howAndWhereCardProps}
+                expanded={howWhereExpanded}
+                onExpandedChange={(expanded) => setCardExpanded(WORKFLOW_HOW_WHERE_CARD_ID, expanded)}
+            />
+        </View>
     );
 
     // A composition without page commands (the authored Automation wrapper,
     // retired with U-16) keeps its own single scroll owner and receives the
-    // identity, the settings and the document without a page or panes.
+    // identity, the first cards and the document without a page or panes.
     if (!hasPageCommands) {
         return (
             <View testID={testIDPrefix} style={{ gap: theme.space.s16 }}>
                 {props.showNameField === false && props.onBackToRun === undefined ? null : identity}
-                <ItemList scrollEnabled={false}>
-                    {!canOpenSettings ? null : <WorkflowInspector {...inspectorProps} />}
-                </ItemList>
-                {blockList}
+                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'phone' : 'wide'}>{firstCards}</WorkflowDocumentGridContext.Provider>
+                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'phone' : 'wide'}>{blockList}</WorkflowDocumentGridContext.Provider>
                 {historyActions}
-                {stepOptionsPopoverNode}
+                {settingsPopoverNode}
+                {validationPublisher}
             </View>
         );
     }
 
-    const whereSummary = formatWorkflowWhereSummary({
-        target: props.projectTarget,
-        machineName: props.machineName,
-        machineHomeDir: props.projectMachines?.find((machine) => machine.id === props.projectTarget?.machineId)
-            ?.metadata?.homeDir ?? null,
-    });
-
-    // One tree serves every width (R110C-F1): crossing the phone breakpoint recomposes the
-    // value line and the bottom bar around the same scroll owner and document, so every
-    // composer keeps its focus, caret, selection and the page its scroll. Only siblings that
-    // never shift the document's position differ between the forms.
-    const valueLine = compactLayout ? (
-        // Phone (lab `editor-P1`, corrected): the chips recompose as stacked value rows, the
-        // save status sits under them and Steps | Flow switches the document.
-        <>
-        <ItemGroup>
-            <Item
-                testID={`${testIDPrefix}-where-row`}
-                title={t('workflows.page.where.label')}
-                subtitle={whereSummary ?? t('workflows.page.where.choose')}
-                showChevron
-                onPress={documentEditable ? openSettings : submitRun}
-            />
-            {props.triggersSummary === undefined ? null : (
-                <Item
-                    testID={`${testIDPrefix}-triggers-row`}
-                    title={t('workflows.triggers.section.title')}
-                    subtitle={props.triggersSummary}
-                    showChevron
-                    onPress={openSettings}
-                />
-            )}
-            {/* A value row like Where and Triggers (04 §4.10): its value is the chip's own
-                summary, and it opens the settings where the Agent and model field is. */}
-            {showsWorkflowAgent ? <Item
-                testID={`${testIDPrefix}-agent-row`}
-                title={t('workflows.page.sections.agentTitle')}
-                subtitle={engineSummary}
-                showChevron={canOpenSettings}
-                {...(canOpenSettings ? { onPress: openSettings } : { mode: 'info' as const })}
-            /> : null}
-        </ItemGroup>
-        {saveStatusNode === null && validityNode !== null ? (
-            <View style={styles.statusLine}>
-                {validityNode}
-            </View>
-        ) : null}
-        <View style={styles.phoneViewSwitch}>
-            <SegmentedTabBar<WorkflowEditorView>
-                testIDPrefix={`${testIDPrefix}-view`}
-                accessibilityLabel={t('workflows.tabsAccessibility.stepsFlow')}
-                tabs={[
-                    { id: 'steps', label: t('workflows.tabs.steps') },
-                    { id: 'flow', label: t('workflows.tabs.flow') },
-                ]}
-                activeTabId={props.view}
-                onSelectTab={props.onChangeView}
-            />
-        </View>
-        </>
-    ) : (
-        <View testID={`${testIDPrefix}-chips`} style={styles.chipsLine}>
-            <View style={styles.whereChip}>
-            <WorkflowProjectTargetControl
-                accountLifetime={props.accountLifetime}
-                purpose="workflow"
-                ref={whereRef}
-                presentation="chip"
-                target={props.projectTarget}
-                machineName={props.machineName}
-                {...(props.projectMachines === undefined ? {} : { machines: props.projectMachines })}
-                {...(props.onChangeProjectTarget === undefined ? {} : { onChange: props.onChangeProjectTarget })}
-                testIDPrefix={testIDPrefix}
-            />
-            </View>
-            {showsWorkflowAgent ? <View style={styles.engineChip}>
-            <SessionAuthoringControls
-                disabled={!documentEditable}
-                fields={HEADER_ENGINE_FIELDS}
-                values={defaultAuthoringValues} engine={draft.defaults.engine} workflowRoles={draft.roles}
-                onChangeEngine={(engine) => { if (documentEditable) onChange({ ...draft, defaults: withWorkflowAuthoringEngine(draft.defaults, engine) }); }}
-                onChangeFields={(fields) => { if (documentEditable) onChange({ ...draft, defaults: withWorkflowAuthoringEngineFields(draft.defaults, fields) }); }}
-                overriddenFields="all"
-                onChangeField={(field, value) => onChange(setWorkflowDefaultField(draft, field, value))}
-                {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-                testIDPrefix={`${testIDPrefix}-header-engine`}
-            />
-            </View> : null}
-            {props.triggersSummary === undefined ? null : (
-                <SelectionListFilterChip
-                    filter={{
-                        id: 'triggers',
-                        testID: `${testIDPrefix}-triggers-chip`,
-                        label: t('workflows.triggers.section.title'),
-                        valueLabel: props.triggersSummary,
-                        icon: <Icon name="lightning" size={16} />,
-                        // The chip reveals Runs automatically in Workflow settings, never a popover of its own.
-                        open: false,
-                        onOpenChange: (next) => { if (next) openSettings(); },
-                        renderPopoverContent: () => null,
-                    }}
-                />
-            )}
-            {historyIcons}
-        </View>
-    );
     // Steps stays mounted across the phone's Steps | Flow switch so every composer keeps its
     // caret, selection and any live IME or dictation binding; Flow holds no editing state and
-    // mounts on demand. Wide layouts show Flow as a pane instead.
-    const stepsHidden = compactLayout && props.view !== 'steps';
+    // mounts on demand. The same Flow can also be opened beside Steps.
+    const stepsHidden = props.view !== 'steps';
     const page = (
         <KeyboardAwareScrollView
             testID={`${testIDPrefix}-scroll`}
             onScroll={refreshDropMeasurements}
             onLayout={refreshDropMeasurements}
             style={styles.pageScroll}
-            contentContainerStyle={styles.pageContent}
+            contentContainerStyle={[styles.pageContent, chromeClearance > 0 ? { paddingBottom: theme.space.s20 + chromeClearance } : null]}
             contentInsetAdjustmentBehavior="automatic"
             automaticallyAdjustKeyboardInsets
             keyboardShouldPersistTaps="handled"
         >
             {identity}
+            <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
+                onFlowFolded={closeSettings} />
             {/* The header measures the pane for Back's gutter; only the document is column-capped. */}
             <View style={[styles.bodyColumn, maxWidthStyle]}>
             {props.reviewNotice}
-            {valueLine}
+            {/* Steps | Flow, with Undo and Redo at the row's end (lab round 1115 r16). */}
+            <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
+                history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
             <View
                 testID={`${testIDPrefix}-steps-presentation`}
                 style={[styles.document, compactLayout ? null : styles.documentUnderTitle, stepsHidden ? { display: 'none' } : null]}
@@ -1419,55 +1761,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     pointerEvents: 'none' as const,
                 } : {})}
             >
-                {blockList}
-                {/* Icon controls on a phone too: the change's label is their accessible name (DESIGN-6 N20). */}
-                {compactLayout ? historyIcons : null}
+                {/* A phone's document has no header mark to hang under: its numbers and marks take the mark's place. */}
+                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'phone' : 'wide'}>
+                    {firstCards}
+                    {blockList}
+                </WorkflowDocumentGridContext.Provider>
             </View>
-            {stepOptionsPopoverNode}
-            {compactLayout && props.view === 'flow' ? <View style={styles.document}>{flowContent}</View> : null}
+            {props.view === 'flow' ? <View ref={canvasStepAnchorRef} style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{flowContent}</View> : null}
+            {sentenceContent === null ? null : <View style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
             </View>
         </KeyboardAwareScrollView>
-    );
-    const phoneBar = !compactLayout ? null : (
-        <View testID={`${testIDPrefix}-phone-bar`} style={styles.phoneBar}>
-            {!documentEditable ? null : <WorkflowAddBlockMenu
-                testID={`${testIDPrefix}-phone-add`}
-                composerScope={props.composerScope}
-                scopeLabel={t('workflows.a11y.blockList')}
-                {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
-                onAdd={(request) => {
-                    const lastBlock = draft.blocks.at(-1);
-                    const insertion = insertWorkflowEditorBlock(draft, {
-                        request, list: { kind: 'root' },
-                        ...(lastBlock === undefined ? {} : { afterBlockId: lastBlock.id }),
-                    });
-                    onChange(insertion.draft);
-                    props.onSelectBlock(insertion.block.id);
-                    if (insertion.block.kind === 'step' || insertion.block.kind === 'wait') requestPromptFocus(insertion.block.id);
-                }}
-            />}
-            {!canOpenSettings ? null : <HappierPressable
-                testID={`${testIDPrefix}-phone-settings`}
-                accessibilityRole="button"
-                accessibilityLabel={t('workflows.page.settings')}
-                onPress={openSettings}
-                style={(state) => [styles.action, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
-            >
-                <Icon name="sidebar-right-open" size={20} color={theme.colors.text.secondary} />
-            </HappierPressable>}
-            <View style={styles.phoneBarSpacer} />
-            {duplicateButton}
-            {onSave === undefined || !documentEditable || (props.saveStatus !== undefined && !['notSaved', 'unsaved', 'failed'].includes(props.saveStatus.kind)) ? null : (
-                <RoundButton
-                    testID={`${testIDPrefix}-phone-save`}
-                    size="small"
-                    display="secondary"
-                    title={t('workflows.page.save')}
-                    onPress={submitSave}
-                />
-            )}
-            {runNowButton}
-        </View>
     );
 
     const flowAdapter: PaneBuiltinAdapter = {
@@ -1482,61 +1785,65 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     onClose={pane.closeRight}
                 />
                 <ItemList>
-                    <View style={styles.flowBody}>{flowContent}</View>
+                    <View ref={props.view === 'flow' ? undefined : canvasStepAnchorRef} style={styles.flowBody}>{flowContent}</View>
                 </ItemList>
             </View>
         ),
     };
-    // A phone presents Workflow settings as the `@/modal` sheet instead of the details pane.
-    const settingsDetails: AppPaneDestinationDetails | null = compactLayout || !canOpenSettings || !settingsOpen ? null : {
+    const companionDetails: AppPaneDestinationDetails | null = compactLayout || shownCompanion === null ? null : {
         pane: (
-            <View testID={`${testIDPrefix}-settings-pane`} style={styles.paneBody}>
-                <PaneHeader
-                    testID={`${testIDPrefix}-settings-pane-header`}
-                    title={t('workflows.page.settings')}
-                    subtitle={t('workflows.page.settingsSubtitle')}
-                    onClose={closeSettings}
-                />
-                {hasAgentTab ? <>
-                    <View style={styles.detailsTabs}>
-                        <SegmentedTabBar tabs={[{ id: 'settings', label: t('workflows.page.settings') }, { id: 'agent', label: t('workflows.authoring.agent') }]}
-                            activeTabId={detailsTab} onSelectTab={setDetailsTab} testIDPrefix={`${testIDPrefix}-details-tabs`} />
-                        {detailsTab === 'agent' && props.authoringSessionId ? <IconButton
-                            testID={`${testIDPrefix}-agent-open-session`}
-                            accessibilityLabel={t('workflows.authoring.openSession')}
-                            tooltip={t('workflows.authoring.openSession')}
-                            iconName="arrows-out"
-                            variant="plain"
-                            onPress={() => router.push(buildScopedSessionRouteHref({ sessionId: props.authoringSessionId!, serverId: props.authoringServerId }) as never)} /> : null}
-                    </View>
-                    {props.authoringSessionId ? (
-                        <WorkflowAuthoringSessionPane sessionId={props.authoringSessionId} serverId={props.authoringServerId}
-                            active={detailsTab === 'agent'} composer />
-                    ) : props.authoringDraft !== undefined && detailsTab === 'agent' ? (
-                        <View testID={`${testIDPrefix}-agent-draft`} style={styles.agentDraft}>
-                            <WorkflowAgentAuthoringDraft {...props.authoringDraft} />
-                        </View>
-                    ) : null}
+            <View testID={`${testIDPrefix}-${shownCompanion}-pane`} style={styles.paneBody}>
+                {shownCompanion === 'events' ? <WorkflowLiveEventsPane testID={`${testIDPrefix}-live-events`} active
+                    onAddTrigger={props.onAddTriggerWhen ?? null} hasTriggerRow={props.hasTriggerRow ?? null} canUndoAddedTrigger={props.canUndoAddedTrigger}
+                    onUndoAddedTrigger={props.onUndoAddedTrigger} onClose={closeSettings} /> : null}
+                {shownCompanion === 'settings' ? <>
+                    <PaneHeader testID={`${testIDPrefix}-settings-drawer-header`} title={t('workflows.run.stepIo.workflowSettings')} onClose={closeSettings} />
+                    {settingsDrawerBody}
                 </> : null}
-                {detailsTab === 'settings' || !hasAgentTab ? <ItemList>
-                    <WorkflowInspector {...inspectorProps} />
-                </ItemList> : null}
             </View>
         ),
         onClose: closeSettings,
+        companion: true,
     };
 
     return (
-        <View testID={testIDPrefix} style={styles.root}>
-            <AppPaneScopeHost
+        <View testID={testIDPrefix} style={styles.root} ref={liveEventsAnchorRef} collapsable={false}>
+            <WorkflowEditorPaneScopeHost
+                draftStore={draftStore}
                 scopeId={WORKFLOW_EDITOR_PANE_SCOPE_ID}
-                mainColumn={workflowMainColumn}
+                onMainColumnControlsChange={navigation.onMainColumnControlsChange}
+                rightSidebarAdapter={{ available: true, render: () => null, renderActionRail: () => <WorkflowCompanionNavigation model={navigation.model} onSelect={id => selectWorkflowNavigationItem(executeNavigation, navigation.model, id, 'side')} /> }}
                 main={page}
                 rightPaneBuiltinAdapter={flowAdapter}
-                destinationDetails={settingsDetails}
+                destinationDetails={companionDetails}
+                // A companion beside the document, not the files drawer: the Run's narrower default.
+                detailsPreferredWidthPx={DEFAULT_SESSION_WIDTH_PX}
                 mainMinWidthPx={WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX}
             />
-            {phoneBar}
+            {validationPublisher}
+            {settingsPopoverNode}
+            {compactLayout && shownCompanion === 'settings' ? (
+                <Popover open anchorRef={liveEventsAnchorRef} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet"
+                    sheetMaterial="solid" accessibilityLabel={t('workflows.run.stepIo.workflowSettings')} onRequestClose={closeSettings}
+                    portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}>
+                    {({ maxHeight }) => <View testID={`${testIDPrefix}-settings-drawer`} style={{ maxHeight }}>{settingsDrawerBody}</View>}
+                </Popover>
+            ) : null}
+            {compactLayout && shownCompanion === 'events' ? (
+                // A phone opens Live events from More as the shared sheet, over the page it adds to.
+                // The pane draws its own head, as beside the editor, so its list and its bar of actions fit the sheet's height.
+                <Popover open anchorRef={liveEventsAnchorRef} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet"
+                    sheetHeader="none" sheetMaterial="solid" accessibilityLabel={t('workflows.events.liveEvents')} onRequestClose={closeSettings}
+                    portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}>
+                    {({ maxHeight }) => <View style={{ height: maxHeight }}>
+                        <WorkflowLiveEventsPane testID={`${testIDPrefix}-live-events`} active presentation="sheet"
+                            onAddTrigger={props.onAddTriggerWhen ?? null} hasTriggerRow={props.hasTriggerRow ?? null} canUndoAddedTrigger={props.canUndoAddedTrigger}
+                            onUndoAddedTrigger={props.onUndoAddedTrigger} onClose={closeSettings} />
+                    </View>}
+                </Popover>
+            ) : null}
         </View>
     );
 }
+
+function noopExpanded(): void {}

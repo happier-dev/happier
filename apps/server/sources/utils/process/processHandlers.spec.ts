@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from "@/testkit/env";
@@ -96,13 +97,20 @@ describe("registerProcessHandlers", () => {
         expect(ownedListeners("SIGINT")).toHaveLength(1);
         expect(ownedListeners("SIGTERM")).toHaveLength(1);
 
-        const error = new Error("boom");
+        const error = new Error("Provider rejected synthetic-fatal-credential", {
+            cause: Object.assign(new Error("Upstream refused the request"), {
+                botToken: "synthetic-fatal-credential",
+            }),
+        });
         try {
             invokeFatal("uncaughtException", error);
             await new Promise<void>((resolve) => setImmediate(resolve));
 
             expect(sentry.captureException).toHaveBeenCalledWith(error);
             expect(sentry.flush).toHaveBeenCalled();
+            const stderr = inspect(vi.mocked(console.error).mock.calls);
+            expect(stderr).toContain("Provider rejected");
+            expect(stderr).not.toContain("synthetic-fatal-credential");
             expect(shutdownSignal.aborted).toBe(true);
             expect(process.exitCode).toBe(1);
             expect(order).toEqual(["hook:start"]);

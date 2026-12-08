@@ -1,13 +1,17 @@
 import {
+    defineProtocolArray,
     defineProtocolLiteral,
+    defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from './bounds.js';
-import { TriageSourceInstanceIdV1Schema } from './identity.js';
+import { TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema, TriageTextV1ProtocolSchema } from './identity.js';
 import { TriageSourceInstanceDraftV1Schema } from './instances.js';
+import { TriageSourceFailureV1Schema } from './diagnostics.js';
+import type { TriageSourceDescriptorV1 } from './descriptor.js';
 
 /** The Action's target-local id. */
 export const TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1 = 'sources/administer-v1';
@@ -22,6 +26,27 @@ export const TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1 = Object.freeze({
     pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     localId: TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
 });
+
+/** The admitted source's own setup page; it collects a draft before invoking administration. */
+export const TriageConfigureSourceOfferV1Schema = defineProtocolObject({
+    destination: PluginContributionIdentityV1Schema,
+    displayName: TriageTextV1ProtocolSchema,
+    kindNames: defineProtocolArray(TriageTextV1ProtocolSchema),
+}, { policy: 'closed' });
+export type TriageConfigureSourceOfferV1 = ReturnType<typeof TriageConfigureSourceOfferV1Schema.parse>;
+
+/** The admitted contributor qualifies its own declared page. */
+export function createTriageConfigureSourceOfferV1(
+    contributorPluginId: string,
+    descriptor: TriageSourceDescriptorV1,
+): TriageConfigureSourceOfferV1 | undefined {
+    if (descriptor.settingsPageId === undefined) return undefined;
+    return Object.freeze({
+        destination: Object.freeze({ pluginId: contributorPluginId, localId: descriptor.settingsPageId }),
+        displayName: descriptor.displayName,
+        kindNames: Object.freeze(descriptor.kinds.map(kind => kind.pluralDisplayName ?? kind.displayName)),
+    });
+}
 
 /**
  * The one caller-bound source-administration ABI.
@@ -68,8 +93,7 @@ export type TriageSourceAdministrationActionInputV1 = ReturnType<
 /**
  * Every success arm exposes only the canonical `sourceInstanceId`: it never
  * echoes the binding, configuration, locator, credentials, or a provider DTO.
- * The closed failure arms are `invalidCaller`, `currentnessConflict`,
- * `conflict`, and `atMaximum`; ordinary Action cancellation aborts the
+ * The closed failure arms are `invalidCaller`, `conflict`, and `atMaximum`; ordinary Action cancellation aborts the
  * invocation rather than producing a result member (`CONTRACT.md` §3.0).
  *
  * `atMaximum` is separate from `conflict` because the two ask the caller for
@@ -101,9 +125,19 @@ export const TriageSourceAdministrationActionResultV1Schema = defineProtocolUnio
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('invalidCaller'),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('currentnessConflict'),
+        failure: TriageSourceFailureV1Schema.optional(),
+        /** Secret-free operands from the single caller/source resolution. */
+        admission: defineProtocolObject({
+            caller: defineProtocolUnion([
+                defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
+                defineProtocolObject({ kind: defineProtocolLiteral('host') }, { policy: 'closed' }),
+                defineProtocolObject({ kind: defineProtocolLiteral('automationRun') }, { policy: 'closed' }),
+                defineProtocolObject({ kind: defineProtocolLiteral('plugin'), pluginId: TriageIdentifierV1ProtocolSchema,
+                    contributionId: TriageIdentifierV1ProtocolSchema.optional() }, { policy: 'closed' }),
+            ]),
+            surface: TriageIdentifierV1ProtocolSchema,
+            candidateCount: defineProtocolNumber({ integer: true, minimum: 0 }),
+        }, { policy: 'closed' }).optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('conflict'),

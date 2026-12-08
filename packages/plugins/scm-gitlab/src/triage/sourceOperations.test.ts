@@ -1,4 +1,6 @@
 import {
+  decodeTriagePagingTokenV1,
+  encodeTriagePagingTokenV1,
   TriageGetResultV1Schema,
   TriageListScopeUnitsResultV1Schema,
   TriageScanResultV1Schema,
@@ -12,12 +14,13 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate } from '../activate.js';
+import { activate as activateAccount } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 import issueList from './__fixtures__/issueList.json' with { type: 'json' };
 import mergeRequestList from './__fixtures__/mergeRequestList.json' with { type: 'json' };
 import { GITLAB_CONFIGURATION_RECORD_V1, encodeGitlabConfiguration } from './configuration.js';
-import { GITLAB_CONNECTED_ACCOUNT_PURPOSE } from './contribution.js';
+import { GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_TRIAGE_ACTION_IDS } from './contribution.js';
 import type { GitlabConnectedAccounts, GitlabHttpResponse } from './http/gitlabClient.js';
 import { createGitlabResponseHeaders } from './http/gitlabHeaders.js';
 import { getGitlabTriageEntry } from './sourceGet.js';
@@ -123,11 +126,151 @@ function harness(
 }
 
 type ScanSeam = ReturnType<typeof harness>;
+it('refuses unsupported scan sorting before acquiring credentials', async () => {
+  const seam = harness({ '/api/v4/user': { body: VIEWER } });
+  const result = await scanGitlabTriageSource({ connectedAccounts: seam.connectedAccounts,
+    fetcher: seam.fetcher, signal: new AbortController().signal, nowMs: NOW_MS,
+    scan: { instance: configuredInstance(), sort: { field: 'due', direction: 'asc' }, page: { kind: 'initial', limit: 2 } } });
+  expect(result).toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract', code: 'unsupported-sort' } });
+  expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+});
 
-it('searches projects on the exact self-managed base and keeps pagination bound to that directory', async () => {
+
+it.each([{ field: 'updated', direction: 'asc' }, { field: 'updated', direction: 'desc' },
+  { field: 'created', direction: 'asc' }, { field: 'created', direction: 'desc' }] as const)('orders $field $direction across native involvement lanes before returning source pages', async ({ field, direction }) => {
+  const seam = harness({});
+  seam.fetcher.mockImplementation(async (rawUrl: string) => {
+    seam.requested.push(rawUrl);
+    const url = new URL(rawUrl);
+    if (url.pathname.endsWith('/user')) return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify(VIEWER) };
+    expect(url.searchParams.get('per_page')).toBe('2');
+    expect(url.searchParams.get('order_by')).toBe(field === 'updated' ? 'updated_at' : 'created_at');
+    expect(url.searchParams.get('sort')).toBe(direction);
+    const values = url.pathname.endsWith('/merge_requests')
+      ? url.searchParams.get('scope') === 'created_by_me' ? [1, 4, 5, 8]
+        : url.searchParams.get('scope') === 'assigned_to_me' ? [2, 3, 6, 7] : []
+      : [];
+    const sorted = direction === 'asc' ? values : values.slice().reverse();
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const next = new URL(url); next.searchParams.set('page', String(page + 1));
+    return { status: 200, statusText: '', headers: createGitlabResponseHeaders(page === 1 && values.length > 0 ? { Link: `<${next}>; rel="next"` } : {}),
+      text: async () => JSON.stringify(sorted.slice((page - 1) * 2, page * 2).map(value => ({
+        ...mergeRequestList[0], iid: 100 - value,
+        [field === 'updated' ? 'updated_at' : 'created_at']: new Date(value * 1000).toISOString(),
+      }))) };
+  });
+  const input = { connectedAccounts: seam.connectedAccounts, fetcher: seam.fetcher,
+    signal: new AbortController().signal, nowMs: NOW_MS };
+  const scan = { instance: configuredInstance(), sort: { field, direction } };
+  const first = await scanGitlabTriageSource({ ...input, scan: { ...scan, page: { kind: 'initial', limit: 12 } } });
+  expect(first.kind).toBe('page');
+  if (first.kind !== 'page') throw new Error('expected retained lane heads');
+  expect(first.observations.map(row => row.kind === 'present' && row.localRef.entryId))
+    .toEqual(direction === 'asc' ? ['99', '98', '97'] : ['92', '93', '94']);
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(6);
+  const second = await scanGitlabTriageSource({ ...input, scan: { ...scan,
+    page: { kind: 'continuation', continuation: first.continuation } } });
+  expect(second.kind).toBe('complete');
+  if (second.kind === 'failed') throw new Error(second.failure.code);
+  expect(second.observations.map(row => row.kind === 'present' && row.localRef.entryId))
+    .toEqual(direction === 'asc' ? ['96', '95', '94', '93', '92'] : ['95', '96', '97', '98', '99']);
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(8);
+});
+
+it('merges all selected project heads in the same sorted GitLab source frontier', async () => {
+  const seam = harness({});
+  seam.fetcher.mockImplementation(async (rawUrl: string) => {
+    seam.requested.push(rawUrl);
+    const url = new URL(rawUrl);
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const value = url.pathname.endsWith('/merge_requests') && url.searchParams.get('scope') === 'created_by_me'
+      ? (url.pathname.includes('/projects/3/') ? 3 : 0) + page : null;
+    const next = new URL(url); next.searchParams.set('page', String(page + 1));
+    return { status: 200, statusText: '', headers: createGitlabResponseHeaders(value !== null && page === 1 ? { Link: `<${next}>; rel="next"` } : {}),
+      text: async () => JSON.stringify(url.pathname.endsWith('/user') ? VIEWER : value === null ? [] : [{
+        ...mergeRequestList[0], project_id: url.pathname.includes('/projects/3/') ? 3 : 4,
+        iid: 100 - value, updated_at: new Date(value * 1000).toISOString(),
+      }]) };
+  });
+  const scan = { instance: configuredInstance({ configuration: encodeGitlabConfiguration({ v: 1,
+    selection: { kind: 'selected', unitIds: ['3', '4'] } })! }), sort: { field: 'updated' as const, direction: 'asc' as const } };
+  const input = { connectedAccounts: seam.connectedAccounts, fetcher: seam.fetcher,
+    signal: new AbortController().signal, nowMs: NOW_MS };
+  const first = await scanGitlabTriageSource({ ...input, scan: { ...scan, page: { kind: 'initial', limit: 12 } } });
+  expect(first.kind).toBe('page');
+  if (first.kind !== 'page') throw new Error('expected project frontier continuation');
+  expect(first.observations.map(row => row.kind === 'present' && row.localRef.entryId)).toEqual(['99']);
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(12);
+  const replay = await scanGitlabTriageSource({ ...input, scan: { ...scan, sort: { field: 'updated', direction: 'desc' },
+    page: { kind: 'continuation', continuation: first.continuation } } });
+  expect(replay).toMatchObject({ kind: 'failed', failure: { code: 'unknown-continuation' } });
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(12);
+  const record = decodeTriagePagingTokenV1(first.continuation.token);
+  if (!record || !Array.isArray(record.lanes)) throw new Error('expected native lane frontier');
+  const lane = record.lanes[0] as { nextUrl: string };
+  lane.nextUrl = lane.nextUrl.replace('sort=asc', 'sort=desc');
+  const tampered = encodeTriagePagingTokenV1(record);
+  if (tampered === null) throw new Error('expected fitting frontier');
+  const changedNativeOrder = await scanGitlabTriageSource({ ...input, scan: { ...scan,
+    page: { kind: 'continuation', continuation: { v: 1, token: tampered } } } });
+  expect(changedNativeOrder).toMatchObject({ kind: 'failed', failure: { code: 'unknown-continuation' } });
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(12);
+  const second = await scanGitlabTriageSource({ ...input, scan: { ...scan,
+    page: { kind: 'continuation', continuation: first.continuation } } });
+  expect(second.kind).toBe('complete');
+  if (second.kind === 'failed') throw new Error(second.failure.code);
+  expect(second.observations.map(row => row.kind === 'present' && row.localRef.entryId)).toEqual(['98', '96', '95']);
+  expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(14);
+});
+
+it('resolves the self-managed Review receipt to the same merge request as exact get', async () => {
+  const base = 'https://100.64.35.88:36331';
+  const url = `${base}/qa/fixture/-/merge_requests/7`;
+  const mergeRequest = {
+    ...mergeRequestList[0],
+    references: { full: 'qa/fixture!7' },
+    web_url: url,
+  };
+  const instance = configuredInstance({ localInstanceKey: base });
+  const itemPath = '/api/v4/projects/qa%2Ffixture/merge_requests/7';
+  const seam = harness({ [itemPath]: { body: mergeRequest }, '/api/v4/user': { body: VIEWER } }, {
+    publishedBases: [base],
+  });
+  const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+    connectedAccounts: seam.connectedAccounts,
+    http: { request: async ({ url: requestUrl }) => {
+      const response = await seam.fetcher(requestUrl);
+      return { status: response.status, headers: {}, body: new TextEncoder().encode(await response.text()) };
+    } },
+  } });
+  const localRef = { kindId: 'merge-request', entryId: '7',
+    collisionScope: `gitlab:${Buffer.from(base).toString('base64url')}:3` };
+  try {
+    const exact = await plugin.invokeAction(GITLAB_TRIAGE_ACTION_IDS.get, {
+      v: 1, instance, localRef, lastKnownLocator: { v: 1, routingToken: 'qa/fixture' },
+    }, { surface: 'plugin' });
+    expect(exact).toMatchObject({ kind: 'present', localRef, locator: { webUrl: url } });
+
+    const action = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0]?.operations?.resolveResource;
+    expect(action).toBeDefined();
+    if (typeof action !== 'string') throw new Error('Expected a bound URL resolver');
+    const resolved = await plugin.invokeAction(action, {
+      v: 1, instance, resource: { kind: 'pullRequest', url },
+    }, { surface: 'plugin' });
+    expect(resolved).toMatchObject({ kind: 'resolved', localRef, locator: { webUrl: url, routingToken: 'qa/fixture' } });
+
+    seam.materializeListedAccount.mockClear();
+    await expect(plugin.invokeAction(action, {
+      v: 1, instance, resource: { kind: 'pullRequest', url: url.replace(':36331', ':36332') },
+    }, { surface: 'plugin' })).resolves.toMatchObject({ kind: 'unavailable' });
+    expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+  } finally { await plugin.dispose(); }
+});
+
+it('searches the exact self-managed base through Account activation without a Machine and keeps pagination bound to that directory', async () => {
   const seam = harness({});
   const requested: string[] = [];
-  const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+  const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
     connectedAccounts: seam.connectedAccounts,
     http: { request: async ({ url }) => {
       requested.push(url);
@@ -155,6 +298,7 @@ it('searches projects on the exact self-managed base and keeps pagination bound 
       v: 1, draft, query: 'platform', cursor: first.nextCursor,
     }, { surface: 'agent', sessionId: 'directory-session' })).toMatchObject({ kind: 'page', status: 'complete', units: [{ id: '22' }] });
     const count = requested.length;
+    expect(count).toBe(2);
     expect(await plugin.invokeAction('triage/list-gitlab-scope-units', {
       v: 1, draft, query: 'different query', cursor: first.nextCursor,
     }, { surface: 'agent', sessionId: 'directory-session' })).toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract' } });
@@ -163,7 +307,7 @@ it('searches projects on the exact self-managed base and keeps pagination bound 
 });
 
 it('projects configured GitLab projects through its admitted Action without credential or provider reads', async () => {
-  const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+  const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
   const selection = { kind: 'selected', unitIds: ['11', '22'] };
   const units = [{ id: '11', label: 'group/app' }, { id: '22', label: 'group/api' }];
   try {
@@ -662,6 +806,8 @@ describe('GitLab scan', () => {
       failure: { code: 'unknown-continuation' },
     });
     expect(resumed.requested.some((url) => !url.endsWith('/api/v4/user'))).toBe(true);
+    // Continuation already carries the verified viewerUserId, so /api/v4/user is skipped.
+    expect(resumed.requested.some((url) => url.endsWith('/api/v4/user'))).toBe(false);
   });
 
   it('refuses a continuation replayed through another configured source instance', async () => {
@@ -767,6 +913,21 @@ describe('GitLab scan', () => {
 describe('GitLab get', () => {
   const localRef = { kindId: 'merge-request', collisionScope: PROJECT_SCOPE, entryId: '7' } as const;
 
+  it('retains the issued get identity after a registered malformed provider body', async () => {
+    const requestId = '8778a4ad-822b-4a1f-b2c7-12b2be8201db';
+    const seam = harness({});
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      connectedAccounts: seam.connectedAccounts,
+      http: { request: async () => ({ status: 200, headers: {}, body: new TextEncoder().encode('{}') }) },
+    } });
+    try {
+      const result = TriageGetResultV1Schema.parse(await kit.invokeAction(GITLAB_TRIAGE_ACTION_IDS.get, {
+        v: 1, instance: configuredInstance(), localRef, lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
+      }, { surface: 'ui', requestId }));
+      expect(result).toMatchObject({ kind: 'unresolved', failure: { code: 'undecodable-item', requestId } });
+    } finally { await kit.dispose(); }
+  });
+
   async function get(routes: Parameters<typeof harness>[0], overrides: Readonly<{
     instance?: TriageConfiguredSourceInstanceV1;
     localRef?: TriageSourceEntryLocalRefV1;
@@ -805,6 +966,56 @@ describe('GitLab get', () => {
     expect(result.viewer.involvement).toEqual(['author']);
   });
 
+  it.each([
+    { name: 'passing', body: [{ id: 91, status: 'success', sha: mergeRequestList[0]!.sha }], value: 'All passing', tone: 'success' },
+    { name: 'failing', body: [{ id: 91, status: 'failed', sha: mergeRequestList[0]!.sha }], value: 'Failing', tone: 'danger' },
+    { name: 'running', body: [{ id: 91, status: 'running', sha: mergeRequestList[0]!.sha }], value: 'Running', tone: 'info' },
+    { name: 'pending', body: [{ id: 91, status: 'pending', sha: mergeRequestList[0]!.sha }], value: 'Running', tone: 'info' },
+    { name: 'empty', body: [], value: 'No pipelines', tone: 'neutral' },
+    { name: 'unreadable', status: 403, body: null, value: 'Checks unavailable', tone: 'warning' },
+    { name: 'malformed', body: [{ id: 91, sha: mergeRequestList[0]!.sha }], value: 'Checks unavailable', tone: 'warning' },
+    { name: 'unknown', body: [{ id: 91, status: 'future-status', sha: mergeRequestList[0]!.sha }], value: 'Checks unavailable', tone: 'warning' },
+    { name: 'canceled', body: [{ id: 91, status: 'canceled', sha: mergeRequestList[0]!.sha }], value: 'Checks unavailable', tone: 'warning' },
+    { name: 'stale head', body: [{ id: 91, status: 'success', sha: '7777777777777777777777777777777777777777' }], value: 'Checks unavailable', tone: 'warning' },
+    { name: 'missing pipeline head', body: [{ id: 91, status: 'success' }], value: 'Checks unavailable', tone: 'warning' },
+    { name: 'missing merge request head', missingHead: true, body: [{ id: 91, status: 'success', sha: mergeRequestList[0]!.sha }], value: 'Checks unavailable', tone: 'warning' },
+  ])('projects opening pipeline summary: $name, without reading job pages', async ({ body, status, value, tone, missingHead }) => {
+    const pipelinesPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7/pipelines`;
+    const { result, seam } = await get({
+      [`/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`]: {
+        body: missingHead ? { ...mergeRequestList[0], sha: null, diff_refs: null } : mergeRequestList[0],
+      },
+      '/api/v4/user': { body: VIEWER },
+      [`${pipelinesPath}?per_page=1`]: { body, status },
+    });
+    const fact = { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value, tone } };
+    expect(result).toMatchObject({
+      kind: 'present',
+      snapshot: { facts: expect.arrayContaining([fact]) },
+      detailData: { overview: { observation: { snapshot: { facts: expect.arrayContaining([fact]) } } } },
+    });
+    expect(seam.requested.filter((url) => new URL(url).pathname === pipelinesPath)
+      .map((url) => new URL(url).search)).toEqual(['?per_page=1']);
+    expect(seam.requested.some((url) => url.includes('/jobs'))).toBe(false);
+  });
+
+  it('does not search older pipelines when the opening summary is stale or incomplete', async () => {
+    const pipelinesPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7/pipelines`;
+    for (const body of [[], [{ id: 91, status: 'success', sha: '7777777777777777777777777777777777777777' }]]) {
+      const { result, seam } = await get({
+        [`/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`]: { body: mergeRequestList[0] },
+        '/api/v4/user': { body: VIEWER },
+        [`${pipelinesPath}?per_page=1`]: {
+          body, headers: { Link: `<https://gitlab.com${pipelinesPath}?per_page=1&page=2>; rel="next"` },
+        },
+      });
+      expect(result).toMatchObject({ kind: 'present', snapshot: { facts: expect.arrayContaining([
+        { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value: 'Checks unavailable', tone: 'warning' } },
+      ]) } });
+      expect(seam.requested.filter((url) => url.includes('/pipelines'))).toHaveLength(1);
+    }
+  });
+
   it.each([false, true])('keeps a viewer rate limit unresolved for a review-requested item (subscribed=%s)', async (subscribed) => {
     const itemPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`;
     const item = { ...mergeRequestList[0], subscribed };
@@ -826,6 +1037,7 @@ describe('GitLab get', () => {
     expect(throttled.seam.requested.map((url) => new URL(url).pathname)).toEqual([
       itemPath,
       '/api/v4/user',
+      `${itemPath}/pipelines`,
     ]);
     expect(throttled.result).toEqual({
       kind: 'unresolved',
@@ -868,8 +1080,10 @@ describe('GitLab get', () => {
       .toBe(false);
   });
 
-  it('refuses a reference keyed against another deployment without calling the provider', async () => {
+  it.each([{ v: 1, routingToken: REPOSITORY_KEY } as const, null])(
+    'refuses a reference keyed against another deployment without calling the provider (locator %j)', async lastKnownLocator => {
     const { result, seam } = await get({}, {
+      lastKnownLocator,
       localRef: {
         kindId: 'merge-request',
         collisionScope: `gitlab:${Buffer.from('https://gitlab.example.test', 'utf8').toString('base64url')}:3`,
@@ -884,13 +1098,16 @@ describe('GitLab get', () => {
     expect(seam.fetcher).not.toHaveBeenCalled();
   });
 
-  it('treats a differently identified answer as invalid rather than as a redirect', async () => {
+  it.each([
+    { project: ENCODED_REPOSITORY_KEY, lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY } as const },
+    { project: '3', lastKnownLocator: null },
+  ])('rejects a different item returned on the $project route', async ({ project, lastKnownLocator }) => {
     const { result } = await get({
-      [`/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`]: {
+      [`/api/v4/projects/${project}/merge_requests/7`]: {
         body: { ...mergeRequestList[0], iid: 9 },
       },
       '/api/v4/user': { body: VIEWER },
-    });
+    }, { lastKnownLocator });
 
     expect(result).toMatchObject({
       kind: 'unresolved',
@@ -898,24 +1115,58 @@ describe('GitLab get', () => {
     });
   });
 
-  it('dispatches on kind before a route, so an issue never reads a merge-request path', async () => {
-    const { result, seam } = await get({
-      [`/api/v4/projects/${ENCODED_REPOSITORY_KEY}/issues/7`]: { body: issueList[0] },
+  it('reads an issue and merge request with the same project and IID through their own routes', async () => {
+    const issueRef = { kindId: 'issue', collisionScope: PROJECT_SCOPE, entryId: '7' } as const;
+    const issuePath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/issues/7`;
+    const mergeRequestPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`;
+    const routes: Record<string, RouteResponse> = {
+      [issuePath]: { body: issueList[0] },
+      [mergeRequestPath]: { body: mergeRequestList[0] },
       '/api/v4/user': { body: VIEWER },
-    }, {
-      localRef: { kindId: 'issue', collisionScope: PROJECT_SCOPE, entryId: '7' },
-    });
+    };
+    const seam = harness(routes);
+    const instance = configuredInstance();
+    const read = async (ref: TriageSourceEntryLocalRefV1) => TriageGetResultV1Schema.parse(await getGitlabTriageEntry({
+      get: { v: 1, instance, localRef: ref, lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY } },
+      connectedAccounts: seam.connectedAccounts,
+      fetcher: seam.fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    }));
 
-    if (result.kind !== 'present') throw new Error(`expected present, got ${result.kind}`);
-    expect(result.localRef.kindId).toBe('issue');
-    expect(seam.requested.some((url) => url.includes('/merge_requests/'))).toBe(false);
-    // Issues carry no merge-request-only content, whatever the two kinds share.
-    expect(JSON.stringify(result.snapshot)).not.toContain('detailed_merge_status');
-    expect(result.snapshot.facts.some((fact) => fact.id === 'gitlab/merge-status')).toBe(false);
+    const issue = await read(issueRef);
+    expect(issue).toMatchObject({ kind: 'present', localRef: issueRef, snapshot: { title: issueList[0]!.title } });
+    if (issue.kind !== 'present') throw new Error(`expected present, got ${issue.kind}`);
+    expect(issue.snapshot.facts.some((fact) => fact.id === 'gitlab/merge-status')).toBe(false);
+    expect(seam.requested.map((url) => new URL(url).pathname)).toEqual([issuePath, '/api/v4/user']);
+
+    expect(await read(localRef)).toMatchObject({
+      kind: 'present', localRef, snapshot: { title: mergeRequestList[0]!.title },
+    });
+    routes[issuePath] = { body: { message: '404 Not found' }, status: 404 };
+    expect(await read(issueRef)).toMatchObject({ kind: 'unresolved', localRef: issueRef, failure: { code: 'item-unreadable' } });
+    const itemRequests = seam.requested.map((url) => new URL(url).pathname)
+      .filter(path => path === issuePath || path === mergeRequestPath);
+    expect(itemRequests).toEqual([issuePath, mergeRequestPath, issuePath]);
   });
 
-  it('requires the newest locator and never reconstructs a route from collision scope', async () => {
-    const { result, seam } = await get({}, { lastKnownLocator: null });
+  it.each([
+    { ref: localRef, segment: 'merge_requests', item: mergeRequestList[0]! },
+    { ref: { ...localRef, kindId: 'issue' }, segment: 'issues', item: issueList[0]! },
+  ])('opens the exact $segment item from its immutable project id with no locator', async ({ ref, segment, item }) => {
+    const path = `/api/v4/projects/3/${segment}/7`;
+    const { result, seam } = await get({
+      [path]: { body: item },
+      '/api/v4/user': { body: VIEWER },
+    }, { localRef: ref, lastKnownLocator: null });
+
+    expect(result).toMatchObject({ kind: 'present', localRef: ref,
+      locator: { routingToken: REPOSITORY_KEY }, snapshot: { title: item.title } });
+    expect(new URL(seam.requested[0]!).pathname).toBe(path);
+  });
+
+  it('refuses a supplied invalid locator without changing the route', async () => {
+    const { result, seam } = await get({}, { lastKnownLocator: { v: 1, routingToken: 'invalid' } });
 
     expect(result).toMatchObject({
       kind: 'unresolved',
@@ -970,5 +1221,61 @@ describe('GitLab get', () => {
       failure: { class: 'unsupportedContract', code: 'unsupported-configuration' },
     });
     expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+  });
+
+  it('overlaps item, viewer, and pipeline status reads for a merge request with a known locator while preserving item refusal precedence', async () => {
+    const itemPath = `/api/v4/projects/${ENCODED_REPOSITORY_KEY}/merge_requests/7`;
+    const pipelinesPath = `${itemPath}/pipelines`;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const seam = harness({});
+    seam.fetcher.mockImplementation(async (url: string) => {
+      seam.requested.push(url);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      const pathname = new URL(url).pathname;
+      if (pathname === itemPath) {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify(mergeRequestList[0]) };
+      }
+      if (pathname === '/api/v4/user') {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify(VIEWER) };
+      }
+      if (pathname === pipelinesPath) {
+        return { status: 200, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => JSON.stringify([{ id: 91, status: 'success', sha: mergeRequestList[0]!.sha }]) };
+      }
+      return { status: 404, statusText: '', headers: createGitlabResponseHeaders({}), text: async () => '{"message":"404 Not found"}' };
+    });
+
+    const result = await getGitlabTriageEntry({
+      get: {
+        v: 1,
+        instance: configuredInstance(),
+        localRef,
+        lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
+      },
+      connectedAccounts: seam.connectedAccounts,
+      fetcher: seam.fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    });
+    expect(result).toMatchObject({
+      kind: 'present',
+      snapshot: { facts: expect.arrayContaining([
+        { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value: 'All passing', tone: 'success' } },
+      ]) },
+    });
+    expect(maxInFlight).toBe(3);
+
+    // Item failure must take precedence over viewer failure when both fail concurrently.
+    const failed = await get({
+      [itemPath]: { status: 404, body: { message: '404 Not found' } },
+      '/api/v4/user': { status: 429, headers: { 'Retry-After': '30' } },
+    });
+    expect(failed.result).toMatchObject({
+      kind: 'unresolved',
+      failure: { class: 'permission', code: 'item-unreadable' },
+    });
   });
 });

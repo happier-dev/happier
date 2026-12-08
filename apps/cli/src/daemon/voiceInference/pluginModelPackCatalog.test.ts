@@ -6,7 +6,7 @@ import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
   type InstalledVoiceModelPackMetadataV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import {
   createNpmPluginDistributionIdentity,
   createPluginTrustRecord,
@@ -135,7 +135,7 @@ function installedCatalogEntry(options?: Readonly<{
         required: options?.optionalNetwork ? [] : [access],
         optional: options?.optionalNetwork ? [access] : [],
       },
-      contributes: { voiceModelPacks: [licensedContribution] },
+      contributes: { modelPacks: [licensedContribution] },
     } as never,
     contributionIntrospection: {} as never,
     diagnostics: [],
@@ -175,7 +175,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: true,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [pack(packId)],
       }],
       host,
@@ -197,7 +196,6 @@ describe('daemon public voice model-pack catalog projection', () => {
           artifactBinding: sourceIntegrity(),
           enabled: true,
           authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-          grantedNetworkOrigins: ['https://models.example.test'],
           // Two authoring defects at once: a reserved built-in id and a
           // duplicate id inside the same manifest.
           contributions: [pack('kokoro-82m-v1.0-onnx-q8-wasm'), pack('dup'), pack('dup')],
@@ -208,7 +206,6 @@ describe('daemon public voice model-pack catalog projection', () => {
           artifactBinding: sourceIntegrity(),
           enabled: true,
           authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-          grantedNetworkOrigins: ['https://models.example.test'],
           contributions: [pack('good-en')],
         },
       ],
@@ -239,7 +236,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: true,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [pack('kokoro-tts-en-v1')],
       }],
       host,
@@ -278,7 +274,7 @@ describe('daemon public voice model-pack catalog projection', () => {
     })).resolves.toEqual([]);
   });
 
-  it('does not treat an optional network declaration as a selected runtime origin', async () => {
+  it('admits a trusted plugin model pack without a required network-origin declaration', async () => {
     const entry = installedCatalogEntry({ optionalNetwork: true });
     const projected = await projectInstalledDaemonPluginVoiceModelPackCatalogV1({
       installedPlugins: [entry],
@@ -286,9 +282,9 @@ describe('daemon public voice model-pack catalog projection', () => {
       host,
     });
     expect(projected[0]).toMatchObject({
-      status: 'blocked',
-      reason: 'network_origin_not_granted',
-      installable: false,
+      status: 'available',
+      reason: null,
+      installable: true,
     });
   });
 
@@ -310,7 +306,7 @@ describe('daemon public voice model-pack catalog projection', () => {
       requiresLicenseAcceptance: true,
       admittedIntegrity: oldIntegrity,
     });
-    const contribution = entry.manifest!.contributes.voiceModelPacks![0]!;
+    const contribution = entry.manifest!.contributes.modelPacks![0]!;
     const licenseScope = { accountId: 'account-a', executionHost: 'daemon' as const, hostId: 'machine-a' };
     const acceptedLicenses = [{
       ...licenseScope,
@@ -389,7 +385,7 @@ describe('daemon public voice model-pack catalog projection', () => {
       admittedIntegrity: null,
       requiresLicenseAcceptance: true,
     });
-    const contribution = entry.manifest!.contributes.voiceModelPacks![0]!;
+    const contribution = entry.manifest!.contributes.modelPacks![0]!;
     const oldBinding = materialization('development-root-7');
     const licenseScope = { accountId: 'account-a', executionHost: 'daemon' as const, hostId: 'machine-a' };
     const acceptedLicenses = [{
@@ -415,8 +411,7 @@ describe('daemon public voice model-pack catalog projection', () => {
 
     const current = await projectInstalledDaemonPluginVoiceModelPackCatalogV1({
       installedPlugins: [entry],
-      currentPluginRuntimes: new Map([[entry.pluginId, currentRuntime()]]),
-      resolvePluginSourceCustody: () => oldBinding.sourceCustody,
+      currentPluginRuntimes: new Map([[entry.pluginId, currentRuntime({ sourceCustody: oldBinding.sourceCustody })]]),
       host,
       licenseScope,
       acceptedLicenses,
@@ -436,9 +431,8 @@ describe('daemon public voice model-pack catalog projection', () => {
         appliedGeneration: 'generation-local-8',
       }],
       currentPluginRuntimes: new Map([[entry.pluginId, currentRuntime({
-        sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-local-8', installSource: 'localPath' },
+        sourceCustody: oldBinding.sourceCustody,
       })]]),
-      resolvePluginSourceCustody: () => oldBinding.sourceCustody,
       host,
       licenseScope,
       acceptedLicenses,
@@ -480,7 +474,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: exact.artifactBinding,
         enabled: true,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [licensed],
       }],
       host,
@@ -501,7 +494,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: true,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [pack('english')],
       }],
       host,
@@ -528,7 +520,6 @@ describe('daemon public voice model-pack catalog projection', () => {
       artifactBinding: artifactBinding as DaemonVoiceModelPackPluginRecordV1['artifactBinding'],
       enabled: true,
       authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-      grantedNetworkOrigins: ['https://models.example.test'],
       contributions: [pack(packId)],
     });
 
@@ -580,7 +571,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: false,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [pack('english')],
       }],
       host,
@@ -595,7 +585,6 @@ describe('daemon public voice model-pack catalog projection', () => {
       artifactBinding: sourceIntegrity(),
       enabled: true,
       authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-      grantedNetworkOrigins: ['https://models.example.test'],
       contributions: [pack('english')],
     } as const;
     // A repeated plugin record is a malformed host record set, not a plugin
@@ -623,7 +612,6 @@ describe('daemon public voice model-pack catalog projection', () => {
       artifactBinding: sourceIntegrity(),
       enabled: true,
       authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-      grantedNetworkOrigins: ['https://models.example.test'],
       contributions: [contribution],
     } as const;
 
@@ -674,7 +662,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: false,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: ['https://models.example.test'],
         contributions: [contribution],
       }],
     })[0]).toMatchObject({ state: 'orphaned', reason: 'plugin_disabled', loadable: false });
@@ -701,7 +688,6 @@ describe('daemon public voice model-pack catalog projection', () => {
         artifactBinding: sourceIntegrity(),
         enabled: true,
         authorization: { outcome: 'visible', code: 'plugin_final_available', requiresCurrentIntent: false },
-        grantedNetworkOrigins: [],
         contributions: [],
       }],
     })[0]).toMatchObject({ state: 'orphaned', reason: 'pack_absent', loadable: false });

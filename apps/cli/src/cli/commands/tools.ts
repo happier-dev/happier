@@ -3,84 +3,21 @@ import { TOOLS_USAGE } from './toolsHelp';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
-import type { StoredCredentials } from '@/persistence';
-import { readStoredCredentials } from '@/persistence';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { loadFreshMcpAccountSettingsContext } from './mcp/loadFreshMcpAccountSettingsContext';
-import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { initialMachineMetadata } from '@/daemon/machine/metadata';
-import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendApiContext';
-import {
-  listBuiltInHappierTools,
-  type BuiltInHappierToolsSurface,
-} from '@/agent/tools/happierTools/listBuiltInHappierTools';
-import { callBuiltInHappierTool } from '@/agent/tools/happierTools/callBuiltInHappierTool';
-import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
-import {
-  listResolvedCustomHappierTools,
-  type ResolvedCustomHappierToolWarning,
-} from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
-import { callResolvedCustomHappierTool } from '@/agent/tools/happierTools/customMcp/callResolvedCustomHappierTool';
-import { readDaemonPluginCatalog } from '@/daemon/controlClient';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import type { ActionId, ActionsSettingsV1, FeatureId } from '@happier-dev/protocol';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { ToolsCommandDeps, AccountToolCallResult, listAccountTools } from './toolsAccount';
 import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
+import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
+import { hasSessionMcpContext, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { logger } from '@/ui/logger';
+import { projectActionFailureForAgentV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+export type { ToolsCommandDeps } from './toolsAccount';
 
-type BuiltInToolEntry = Awaited<ReturnType<typeof listBuiltInHappierTools>>[number];
-type CustomToolEntry = Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['tools'][number];
-type ToolCallResult = Awaited<ReturnType<typeof callBuiltInHappierTool>>
-  | Awaited<ReturnType<typeof callResolvedCustomHappierTool>>;
-
-export type ToolsCommandDeps = Readonly<{
-  readCredentials: () => Promise<StoredCredentials | null>;
-  initializeBackendApiContext: typeof initializeBackendApiContext;
-  bootstrapAccountSettingsContext: typeof bootstrapAccountSettingsContext;
-  listBuiltInHappierTools: (
-    params: Readonly<{
-      surface: BuiltInHappierToolsSurface;
-      isActionEnabled: (id: ActionId) => boolean;
-      isServerFeatureEnabled?: (id: FeatureId) => boolean;
-      actionsSettings: ActionsSettingsV1;
-    }>,
-  ) => Promise<ReadonlyArray<BuiltInToolEntry>> | ReadonlyArray<BuiltInToolEntry>;
-  callBuiltInHappierTool: typeof callBuiltInHappierTool;
-  resolveCustomHappierToolsContext: typeof resolveCustomHappierToolsContext;
-  listResolvedCustomHappierTools: typeof listResolvedCustomHappierTools;
-  callResolvedCustomHappierTool: typeof callResolvedCustomHappierTool;
-}>;
-
-function resolveToolsCommandDeps(overrides?: Partial<ToolsCommandDeps>): ToolsCommandDeps {
-  return {
-    readCredentials: readStoredCredentials,
-    initializeBackendApiContext,
-    bootstrapAccountSettingsContext,
-    listBuiltInHappierTools: async ({ surface, isActionEnabled, isServerFeatureEnabled, actionsSettings }) => {
-      const catalog = await readDaemonPluginCatalog({ selection: 'tools' }).catch(() => ({
-        kind: 'unavailable' as const,
-        code: 'daemon_unavailable',
-      }));
-      return listBuiltInHappierTools({
-        surface,
-        isActionEnabled,
-        ...(isServerFeatureEnabled ? { isServerFeatureEnabled } : {}),
-        actionsSettings,
-        pluginToolCatalog: catalog.kind === 'available' ? catalog.tools : Object.freeze([]),
-      });
-    },
-    callBuiltInHappierTool,
-    resolveCustomHappierToolsContext,
-    listResolvedCustomHappierTools,
-    callResolvedCustomHappierTool,
-    ...overrides,
-  };
-}
+type AccountToolsListing = Awaited<ReturnType<typeof listAccountTools>>;
+type CustomToolEntry = AccountToolsListing['customTools'][number];
+type ToolCallResult = AccountToolCallResult | Awaited<ReturnType<typeof callSessionMcpToolByTarget>>;
 
 function getFlagValue(args: readonly string[], flag: string): string | null {
   const index = args.indexOf(flag);
@@ -101,7 +38,6 @@ function requireFlagValue(args: readonly string[], flag: string): string {
  * origins separate — reading stored credentials proves the process can reach the
  * account, not that a person asked for the call.
  */
-
 function resolveCommandKind(args: readonly string[]): string {
   const subcommand = String(args[0] ?? '').trim();
   if (subcommand === 'list') return 'tools_list';
@@ -109,119 +45,10 @@ function resolveCommandKind(args: readonly string[]): string {
   return subcommand ? `tools_${subcommand}` : 'tools_unknown';
 }
 
-async function resolveToolsBaseContext(args: readonly string[], deps: ToolsCommandDeps): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string | null;
-  directory: string;
-}>;
-
-async function resolveToolsBaseContext(
-  args: readonly string[],
-  deps: ToolsCommandDeps,
-  options: Readonly<{ requireSessionId: true }>,
-): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string;
-  directory: string;
-}>;
-
-async function resolveToolsBaseContext(
-  args: readonly string[],
-  deps: ToolsCommandDeps,
-  options?: Readonly<{ requireSessionId?: boolean }>,
-): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string | null;
-  directory: string;
-}> {
-  const credentials = await deps.readCredentials();
-  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
-
-  const sessionId = options?.requireSessionId === true
-    ? requireFlagValue(args, '--session-id')
-    : getFlagValue(args, '--session-id');
-  const directory = getFlagValue(args, '--directory') ?? process.cwd();
-
-  return { credentials, sessionId, directory };
-}
-
-async function resolveCustomToolsRuntimeContext(args: readonly string[], deps: ToolsCommandDeps): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string | null;
-  directory: string;
-  mcpServers: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['mcpServers'];
-  accountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'];
-  operationContext: SavedSecretOperationContextV1;
-  cleanup: () => void;
-  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-}>;
-
-async function resolveCustomToolsRuntimeContext(
-  args: readonly string[],
-  deps: ToolsCommandDeps,
-  options: Readonly<{ requireSessionId: true }>,
-): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string;
-  directory: string;
-  mcpServers: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['mcpServers'];
-  accountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'];
-  operationContext: SavedSecretOperationContextV1;
-  cleanup: () => void;
-  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-}>;
-
-async function resolveCustomToolsRuntimeContext(
-  args: readonly string[],
-  deps: ToolsCommandDeps,
-  options?: Readonly<{ requireSessionId?: boolean }>,
-): Promise<{
-  credentials: StoredCredentials;
-  sessionId: string | null;
-  directory: string;
-  mcpServers: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['mcpServers'];
-  accountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'];
-  operationContext: SavedSecretOperationContextV1;
-  cleanup: () => void;
-  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-}> {
-  const baseContext = options?.requireSessionId === true
-    ? await resolveToolsBaseContext(args, deps, { requireSessionId: true })
-    : await resolveToolsBaseContext(args, deps);
-  const { credentials, sessionId, directory } = baseContext;
-  const { api, machineId } = await deps.initializeBackendApiContext({
-    credentials,
-    machineMetadata: initialMachineMetadata,
-    ...(wantsJson(args) ? { suppressMachineRegistrationRecoveryLogs: true } : {}),
-  });
-  const accountSettingsContext = await loadFreshMcpAccountSettingsContext(credentials, deps);
-  const customContext = await deps.resolveCustomHappierToolsContext({
-    credentials,
-    accountSettingsSnapshot: accountSettingsContext,
-    operationContext: accountSettingsContext.operationContext,
-    machineId,
-    directory,
-  });
-  const serverFeaturesSnapshot = resolveToolsCommandSurface(args) === 'agent' && sessionId
-    ? await api.getServerFeaturesSnapshot({ refresh: true }).catch(() => undefined)
-    : undefined;
-
-  return {
-    credentials,
-    sessionId,
-    directory,
-    mcpServers: customContext.mcpServers,
-    accountSettings: accountSettingsContext.settings,
-    operationContext: accountSettingsContext.operationContext,
-    cleanup: customContext.cleanup,
-    ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-  };
-}
-
 function printHumanToolList(params: Readonly<{
-  builtInTools: ReadonlyArray<BuiltInToolEntry>;
+  builtInTools: ReadonlyArray<Readonly<{ name: string; description?: string }>>;
   customTools: ReadonlyArray<CustomToolEntry>;
-  warnings: ReadonlyArray<ResolvedCustomHappierToolWarning>;
+  warnings: ReadonlyArray<Readonly<{ source: string; error: string }>>;
 }>): void {
   console.log('happier');
   for (const tool of params.builtInTools) {
@@ -245,78 +72,135 @@ function printHumanToolList(params: Readonly<{
 }
 
 export async function handleToolsCommand(args: string[], overrides?: Partial<ToolsCommandDeps>, signal?: AbortSignal): Promise<void> {
-  const deps = resolveToolsCommandDeps(overrides);
   const json = wantsJson(args);
   const kind = resolveCommandKind(args);
   const subcommand = String(args[0] ?? '').trim();
+  const surface = resolveToolsCommandSurface(args);
+  const explicitSessionId = getFlagValue(args, '--session-id');
+  const ambientSessionMcp = !explicitSessionId && hasSessionMcpContext() && supportsSessionMcpLocalTransport();
+  const useSessionMcp = (surface === 'agent' && supportsSessionMcpLocalTransport()) || ambientSessionMcp;
 
   try {
-    if (subcommand === 'list') {
-      const context = await resolveCustomToolsRuntimeContext(args, deps);
-      try {
-        const surface = resolveToolsCommandSurface(args);
-        const actionsSettingsProvider = createActionSettingsProvider({
-          accountSettings: context.accountSettings,
-          scopeKey: resolveAccountSettingsScopeKeyForToken(context.credentials.token),
-        });
-        const actionsSettings = actionsSettingsProvider.getActionsSettings();
-        const isServerFeatureEnabled = surface === 'agent'
-          ? (featureId: FeatureId) => resolveCliFeatureDecision({
-              featureId,
-              env: process.env,
-              serverSnapshot: context.serverFeaturesSnapshot,
-            }).state === 'enabled'
-          : undefined;
-        const builtInTools = await deps.listBuiltInHappierTools({
-          surface,
-          actionsSettings,
-          isActionEnabled: (id) => isActionEnabledByActionsSettings(id, actionsSettings, { surface }),
-          ...(isServerFeatureEnabled ? { isServerFeatureEnabled } : {}),
-        });
-        const { tools: customTools, warnings } = await deps.listResolvedCustomHappierTools({ mcpServers: context.mcpServers });
-        if (!await context.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+    if (subcommand === 'run') {
+      if (surface === 'agent' && !useSessionMcp) {
+        process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
+        await writeJsonStdout({ ok: false, error: { code: 'session_requester_unavailable',
+          message: 'Session tool transport is unavailable.' }, calls: [] });
+        return;
+      }
+      const { runToolsScript, refuseToolsScript } = await import('./toolsRun');
+      await runToolsScript({ argv: args.slice(1), signal, connect: async scriptSignal => {
+        if (!useSessionMcp) {
+          const { connectAccountToolScript } = await import('./toolsAccount');
+          return connectAccountToolScript({ sessionId: explicitSessionId,
+            directory: getFlagValue(args, '--directory') ?? process.cwd(), json }, scriptSignal, overrides);
+        }
+        const { connectSessionToolScript } = await import('./toolsSessionMcp');
+        const connection = await connectSessionToolScript(scriptSignal);
+        if (!connection.ok) return refuseToolsScript(connection.errorCode, connection.error,
+          'failureCause' in connection ? connection.failureCause : undefined);
+        if (!connection.supported) {
+          await connection.close().catch(() => logger.debug('[tools] Session connection cleanup failed'));
+          return refuseToolsScript('feature_disabled', 'Script runner is disabled for this Session.');
+        }
+        return connection;
+      } });
+      return;
+    }
 
-        if (json) {
-          await printJsonEnvelope({
-            ok: true,
-            kind,
-            data: {
-              sources: {
-                happier: builtInTools.map((tool) => ({
-                  name: tool.name,
-                  title: tool.title,
-                  description: tool.description,
-                  inputSchema: tool.inputSchema,
-                })),
-                ...Object.fromEntries(
-                  Array.from(
-                    customTools.reduce((map, tool) => {
-                      const list = map.get(tool.source) ?? [];
-                      list.push(tool);
-                      map.set(tool.source, list);
-                      return map;
-                    }, new Map<string, CustomToolEntry[]>()),
-                  ).map(([source, tools]) => [
-                    source,
-                    tools.map((tool) => ({
-                      name: tool.name,
-                      description: tool.description ?? null,
-                      inputSchema: tool.inputSchema ?? null,
-                    })),
-                  ]),
-                ),
-              },
-              warnings,
-            },
-          });
+    if (subcommand === 'search' || subcommand === 'describe' || (subcommand === 'list' && args.includes('--query'))) {
+      const operation = subcommand === 'describe' ? 'describe' : 'search';
+      const query = getFlagValue(args, '--query') ?? (args[1] && !args[1].startsWith('-') ? args[1] : null);
+      const input = operation === 'search' ? (query ? { query } : {})
+        : { source: requireFlagValue(args, '--source'), tool: requireFlagValue(args, '--tool') };
+      const activeSignal = signal ?? new AbortController().signal;
+      const result = await (async () => {
+        if (useSessionMcp || (surface === 'agent' && hasSessionMcpContext())) {
+          const { callSessionToolOperation } = await import('./toolsSessionMcp');
+          return callSessionToolOperation(operation, input, signal);
+        }
+        if (surface === 'agent') return { ok: false, errorCode: 'session_requester_unavailable', error: 'Session tool transport is unavailable.' } as const;
+        const { connectAccountToolScript } = await import('./toolsAccount');
+        const connection = await connectAccountToolScript({ sessionId: getFlagValue(args, '--session-id'),
+          directory: getFlagValue(args, '--directory') ?? process.cwd(), json }, activeSignal, overrides);
+        try { return await connection.execute(operation, input, activeSignal); }
+        finally {
+          try { await connection.close(); }
+          catch { logger.debug('[tools] Account connection cleanup failed'); }
+        }
+      })();
+      if (result.ok) {
+        if (json) await printJsonEnvelope({ ok: true, kind, data: result.result });
+        else await writeJsonStdout(result.result, { pretty: true });
+      } else if (json) await printJsonEnvelope({ ok: false, kind, error: {
+        code: result.errorCode, message: result.error,
+        ...('failureCause' in result && result.failureCause ? { failureCause: result.failureCause } : {}),
+      } }, { exitCode: 1 });
+      else throw new Error(result.error);
+      return;
+    }
+
+    if (subcommand === 'list') {
+      if (useSessionMcp) {
+        const { listSessionMcpTools } = await import('./toolsSessionMcp');
+        const listed = await listSessionMcpTools(signal);
+        if (!listed.ok) {
+          if (!json) throw new Error(listed.error);
+          await printJsonEnvelope({ ok: false, kind, error: { code: listed.errorCode, message: listed.error,
+            ...(listed.failureCause ? { failureCause: listed.failureCause } : {}) } }, { exitCode: 1 });
           return;
         }
-
-        printHumanToolList({ builtInTools, customTools, warnings });
+        if (json) await printJsonEnvelope({ ok: true, kind, data: { sources: listed.sources, warnings: listed.warnings } });
+        else printHumanToolList({ builtInTools: listed.sources.happier ?? [],
+          customTools: Object.entries(listed.sources).flatMap(([source, tools]) => source === 'happier' ? [] : tools.map(tool => ({ ...tool, source }))),
+          warnings: listed.warnings });
         return;
-      } finally {
-        context.cleanup();
       }
+
+      const { listAccountTools } = await import('./toolsAccount');
+      const { builtInTools, customTools, warnings } = await listAccountTools({
+        sessionId: getFlagValue(args, '--session-id'),
+        directory: getFlagValue(args, '--directory') ?? process.cwd(),
+        surface,
+        json,
+      }, overrides);
+      if (json) {
+        await printJsonEnvelope({
+          ok: true,
+          kind,
+          data: {
+            sources: {
+              happier: builtInTools.map((tool) => ({
+                name: tool.name,
+                title: tool.title,
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+              })),
+              ...Object.fromEntries(
+                Array.from(
+                  customTools.reduce((map, tool) => {
+                    const list = map.get(tool.source) ?? [];
+                    list.push(tool);
+                    map.set(tool.source, list);
+                    return map;
+                  }, new Map<string, CustomToolEntry[]>()),
+                ).map(([source, tools]) => [
+                  source,
+                  tools.map((tool) => ({
+                    name: tool.name,
+                    description: tool.description ?? null,
+                    inputSchema: tool.inputSchema ?? null,
+                  })),
+                ]),
+              ),
+            },
+            warnings,
+          },
+        });
+        return;
+      }
+      printHumanToolList({ builtInTools, customTools, warnings });
+      return;
     }
 
     if (subcommand === 'call') {
@@ -324,35 +208,35 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       const toolName = requireFlagValue(args, '--tool');
       const argsJson = requireFlagValue(args, '--args-json');
       const parsedArgs = JSON.parse(argsJson);
+      const qualifiedAction = source === 'happier'
+        && (ActionIdSchema.safeParse(toolName).success || Boolean(parseQualifiedPluginActionId(toolName)));
 
       let result: ToolCallResult;
-      if (source === 'happier') {
-        const context = await resolveToolsBaseContext(args, deps, { requireSessionId: true });
-        const surface = resolveToolsCommandSurface(args);
-        const toolCallId = surface === 'agent' ? (getFlagValue(args, '--tool-call-id') ?? '') : '';
-        result = await deps.callBuiltInHappierTool({
-          credentials: context.credentials,
-          sessionId: context.sessionId,
-          toolName,
-          args: parsedArgs,
-          surface,
-          ...(toolCallId ? { toolCallId } : {}),
-          readCredentials: deps.readCredentials,
-          ...(signal ? { signal } : {}),
-        });
+      if (useSessionMcp) {
+        const { callSessionMcpToolByTarget } = await import('./toolsSessionMcp');
+        const toolCallId = getFlagValue(args, '--tool-call-id');
+        // Legacy exact shell commands use the stable named-tool binding.
+        // Qualified Action IDs and configured MCP sources use Session dispatch.
+        result = await callSessionMcpToolByTarget({ source, toolName, args: parsedArgs,
+          ...(toolCallId ? { toolCallId } : {}), signal,
+        }, source !== 'happier' || qualifiedAction);
       } else {
-        const context = await resolveCustomToolsRuntimeContext(args, deps, { requireSessionId: true });
-        try {
-          result = await deps.callResolvedCustomHappierTool({
-            source,
-            toolName,
-            args: parsedArgs,
-            mcpServers: context.mcpServers,
-            operationContext: context.operationContext,
-          });
-        } finally {
-          context.cleanup();
-        }
+        const { callAccountTool } = await import('./toolsAccount');
+        result = await callAccountTool({
+          sessionId: getFlagValue(args, '--session-id'),
+          directory: getFlagValue(args, '--directory') ?? process.cwd(),
+          surface,
+          json,
+          source,
+          toolName: surface === 'cli' && qualifiedAction ? 'action_execute' : toolName,
+          args: surface === 'cli' && qualifiedAction ? { actionId: toolName, input: parsedArgs } : parsedArgs,
+          toolCallId: getFlagValue(args, '--tool-call-id'),
+          ...(signal ? { signal } : {}),
+        }, overrides);
+      }
+
+      if (source === 'happier' && surface === 'agent' && !result.ok) {
+        result = { ...result, ...projectActionFailureForAgentV1(result) };
       }
 
       if (json) {
@@ -371,12 +255,19 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
           const candidates = 'candidates' in result && Array.isArray(result.candidates)
             ? result.candidates
             : undefined;
+          const presentation = source === 'happier'
+            ? readActionFailurePresentationV1(result.errorCode, 'details' in result ? result.details : undefined)
+            : null;
           await printJsonEnvelope({
             ok: false,
             kind,
             error: {
               code: result.errorCode,
               message: result.error,
+              ...(source === 'happier' && surface === 'agent' && 'requestId' in result && typeof result.requestId === 'string'
+                ? { requestId: result.requestId } : {}),
+              ...(useSessionMcp && 'failureCause' in result && result.failureCause ? { failureCause: result.failureCause } : {}),
+              ...(presentation ? { details: { message: presentation.message, messageTrust: presentation.messageTrust } } : {}),
               ...(candidates ? { candidates } : {}),
             },
           }, { exitCode: 1 });

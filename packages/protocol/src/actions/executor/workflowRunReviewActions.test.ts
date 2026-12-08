@@ -8,8 +8,7 @@ import { encodeBase64 } from '../../crypto/base64.js';
 import { createWorkflowAccountRunActionOwner, type WorkflowAccountRunActionDeps } from './workflowRunActions.js';
 import { createWorkflowActionExecutor } from './workflowAccountActions.js';
 import { createActionExecutor } from '../actionExecutor.js';
-import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
-import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '../actionSettings.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import {
   WorkflowDefinitionV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema,
@@ -62,11 +61,16 @@ function harness(options: Readonly<{
   const ownerWitness = ownerMaterial ? { mode: 'e2ee' as const, version: 8, contentKeyFingerprint: ownerMaterial.contentPublicKeyFingerprint }
     : { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
   const ownerKeyEnvelope = ownerMachineKey && runDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'workflow-run',
+    suite: 'legacy',
     dataKey: runDataKey, recipientPublicKey: x25519.getPublicKey(ownerMachineKey), randomBytes })) : null;
   const callerKeyEnvelope = callerMachineKey && runDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'workflow-run',
+    suite: 'legacy',
     dataKey: runDataKey, recipientPublicKey: x25519.getPublicKey(callerMachineKey), randomBytes })) : null;
   const definition = options.definition ?? program;
   const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'waiting_for_review', revision: 7,
+    attentionRequired: true, failureUnseen: false, invocationAttentionRequired: true, attentionSeenFailureAt: null, finishedAt: null,
     machineId: 'machine-a', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false,
        restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
@@ -154,7 +158,7 @@ function harness(options: Readonly<{
         if (row.index.contentRevision !== operation.expectedContentRevision) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
         row.contentEnvelope = String(operation.contentEnvelope);
         row.index = { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n),
-          ...(operation.mode === 'use_result' ? { lifecycle: 'completed' as const } : {}) };
+          ...(operation.mode === 'use_result' || operation.mode === 'withdraw' ? { lifecycle: 'completed' as const } : {}) };
         if (operation.operation === 'invocations.complete_review') {
           run.revision += 1;
           run.state = 'queued';
@@ -162,7 +166,7 @@ function harness(options: Readonly<{
         row.parentRevision = run.revision;
         if (options.loseResponse && !lost) { lost = true; throw new Error('response_lost'); }
         return operation.operation === 'invocations.publish_draft' ? { invocation: { index: row.index, contentEnvelope: row.contentEnvelope }, parentRevision: run.revision }
-          : { run, invocation: row, disposition: operation.mode === 'use_result' ? 'completed' : 'generation_requested' };
+          : { run, invocation: row, disposition: operation.mode === 'generate' ? 'generation_requested' : 'completed' };
       }
       throw new Error(`unexpected_storage_operation:${String(operation.operation)}`);
     } },
@@ -179,6 +183,48 @@ function harness(options: Readonly<{
 }
 
 describe('Account review Actions', () => {
+  const richWait = () => harness({
+    definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'release',
+      document: { text: 'Ready to deploy?', references: [], attachments: [] },
+      waitKind: 'Deployment approval',
+      choices: [{ id: 'hold', label: 'Hold', description: 'Leave the preview running', requireNote: true }],
+      links: [{ label: 'Preview', intent: { kind: 'external_url', url: 'https://preview.example.com/' } }],
+      result: { kind: 'decision', decisions: ['hold'] },
+    }] }),
+    callerAccountId: 'editor', e2ee: true,
+    progress: { timing: { startedAt: timestamp }, result: 'hold', review: { resultSource: { kind: 'published', by: 'agent' } } },
+  });
+
+  it('requires an authored reason and stamps the authenticated rich answer once', async () => {
+    const h = richWait();
+    const finish = (note?: string) => h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result', value: 'hold', ...(note === undefined ? {} : { note }) }, context: actor });
+    await expect(finish('   ')).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(0);
+    await expect(finish('  Ship on Monday  ')).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    const progress = h.progress();
+    expect(progress).toMatchObject({ result: 'hold', timing: { finishedAt: expect.any(String) },
+      review: { resultSource: { kind: 'human', accountId: 'editor' },
+        decision: { kind: 'use_result', requestedFromContentRevision: '4', note: 'Ship on Monday' } } });
+    await expect(finish('Ship on Monday')).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    await expect(finish('Different reason')).rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+    expect(h.progress()).toEqual(progress);
+  });
+
+  it('withdraws a wait without carrying a private draft forward, then rejoins the same revision', async () => {
+    const h = richWait();
+    const finish = () => h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'withdraw' }, context: actor });
+    await expect(finish()).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    expect(h.progress().result).toBeUndefined();
+    expect(h.progress()).toMatchObject({ timing: { finishedAt: expect.any(String) }, review: {
+      resultSource: { kind: 'human', accountId: 'editor' }, decision: { kind: 'withdraw', requestedFromContentRevision: '4' },
+    } });
+    await expect(finish()).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+  });
+
   it.each([
     ['use_result', 'storage_unavailable'], ['generate', 'storage_unavailable'],
     ['use_result', 'automation_api_request_failed'], ['generate', 'automation_api_request_failed'],
@@ -197,14 +243,16 @@ describe('Account review Actions', () => {
     expect(h.rows.get(heldId)!.index).toMatchObject({ contentRevision: '4', lifecycle: 'waiting_for_review' });
   });
 
-  it.each([false, true])('keeps agent-requested review custody until a present user decides (stale=%s)', async stale => {
+  it.each([false, true])('completes an auto-approved agent review with agent provenance and exact currentness (stale=%s)', async stale => {
     const h = harness({ callerAccountId: 'account-1' });
-    let stored: ApprovalRequest | null = null;
+    const actionsSettings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+      actionId: 'workflow.run.invocations.complete_review', surface: 'agent', approvalRequired: false });
     // These unreachable ports represent other transport boundaries. Review uses
     // the real Workflow owner above and only substitutes HTTP/Artifact storage.
     const unreachable = async (): Promise<never> => { throw new Error('unexpected_transport'); };
     const unavailable = async () => ({ ok: false as const, errorCode: 'source_unavailable' as const, error: 'unused' });
     const executor = createActionExecutor({
+      readActionsSettings: () => actionsSettings,
       executionRunStart: unreachable, executionRunList: unreachable, executionRunGet: unreachable,
       detachedExecutionRunSend: unreachable, executionRunStop: unreachable, executionRunAction: unreachable,
       executionRunWait: unreachable, sessionOpen: unreachable, sessionFork: unreachable, sessionRollback: unreachable,
@@ -216,40 +264,96 @@ describe('Account review Actions', () => {
       resetGlobalVoiceAgent: unreachable,
       workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: h.owner,
         definitions: { list: unavailable, get: unavailable, create: unavailable, update: unavailable, edit: unavailable, delete: unavailable } }),
-      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'review-request' }; },
-      approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
-        if (!stored) return { ok: false, errorCode: 'not_found', error: 'not_found' };
-        const transition = decideApprovalRequestTransition(stored, request);
-        if (!transition.ok) return transition;
-        stored = ApprovalRequestV2Schema.parse(request);
-        return { ok: true };
-      },
-      isApprovalExecutionOriginCurrent: async () => true,
+      approvalsCreate: unreachable,
     });
     const input = { ...target, mode: 'use_result', value: 'stop' };
     const context = { surface: 'agent', authority: 'account_automation', serverId: 'home',
       runtimeAccountId: 'account-1', actionRequestId: 'review-attempt', actionCaller: { kind: 'host' },
       callerPermissionMode: 'safe-yolo' } as const;
-    expect(await executor.execute('workflow.run.invocations.complete_review', input, { ...context, bypassApprovals: true }))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(await executor.execute('workflow.run.invocations.complete_review', input, context))
-      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'review-request' } });
-    expect(stored).toMatchObject({ status: 'open', actionArgs: input });
-    expect(h.operations.some(operation => operation.operation === 'invocations.complete_review')).toBe(false);
-    expect(await executor.execute('approval.request.decide', { artifactId: 'review-request', decision: 'approve' }, context))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     if (stale) h.rows.get(heldId)!.index = { ...h.rows.get(heldId)!.index, contentRevision: '5' };
-    const decision = await executor.execute('approval.request.decide', { artifactId: 'review-request', decision: 'approve' },
-      { ...actor, serverId: 'home', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
-    expect(decision).toMatchObject({ ok: true, result: { status: stale ? 'failed' : 'executed' } });
+    const decision = await executor.execute('workflow.run.invocations.complete_review', input, context);
     if (stale) {
-      expect(ApprovalRequestV2Schema.parse(stored).execution).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+      expect(decision).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
       expect(h.operations.some(operation => operation.operation === 'invocations.complete_review')).toBe(false);
       expect(h.progress().result).toBe('continue');
     } else {
-      expect(h.progress()).toMatchObject({ result: 'stop', review: { resultSource: { kind: 'human', accountId: 'account-1' },
+      expect(decision).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(h.progress()).toMatchObject({ result: 'stop', review: { resultSource: { kind: 'published', by: 'agent' },
         decision: { kind: 'use_result', requestedFromContentRevision: '4' } } });
+    }
+  });
+
+  it('routes Voice review completion through the shared Ask and waiver policy across authorities', async () => {
+    const unreachable = async (): Promise<never> => { throw new Error('unexpected_transport'); };
+    const unavailable = async () => ({ ok: false as const, errorCode: 'source_unavailable' as const, error: 'unused' });
+    const createExecutor = (
+      h: ReturnType<typeof harness>,
+      actionsSettings: ReturnType<typeof normalizeActionsSettingsV1>,
+      approvalsCreated: unknown[],
+    ) => createActionExecutor({
+      readActionsSettings: () => actionsSettings,
+      executionRunStart: unreachable, executionRunList: unreachable, executionRunGet: unreachable,
+      detachedExecutionRunSend: unreachable, executionRunStop: unreachable, executionRunAction: unreachable,
+      executionRunWait: unreachable, sessionOpen: unreachable, sessionFork: unreachable, sessionRollback: unreachable,
+      sessionSpawnNew: unreachable, pathsListRecent: unreachable, machinesList: unreachable, serversList: unreachable,
+      reviewEnginesList: unreachable, agentsBackendsList: unreachable, agentsModelsList: unreachable,
+      sessionSendMessage: unreachable, sessionModeSet: unreachable, sessionModesList: unreachable,
+      sessionList: unreachable, sessionActivityGet: unreachable, sessionRecentMessagesGet: unreachable,
+      daemonMemorySearch: unreachable, daemonMemoryGetWindow: unreachable, daemonMemoryEnsureUpToDate: unreachable,
+      resetGlobalVoiceAgent: unreachable,
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: h.owner,
+        definitions: { list: unavailable, get: unavailable, create: unavailable, update: unavailable, edit: unavailable, delete: unavailable } }),
+      approvalsCreate: async args => {
+        approvalsCreated.push(args);
+        return { ok: true, artifactId: 'voice-review-ask-1' };
+      },
+    });
+    const input = { ...target, mode: 'use_result', value: 'stop' };
+    const baseContext = { surface: 'voice', authority: 'account_automation', serverId: 'home',
+      runtimeAccountId: 'account-1', actionRequestId: 'voice-review-attempt', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'safe-yolo' } as const;
+
+    // Default Ask ON creates an approval request without mutating the held invocation.
+    const defaultHarness = harness({ callerAccountId: 'account-1' });
+    const defaultApprovals: unknown[] = [];
+    const defaultDecision = await createExecutor(defaultHarness, normalizeActionsSettingsV1({ v: 1 }), defaultApprovals)
+      .execute('workflow.run.invocations.complete_review', input, baseContext);
+    expect(defaultDecision).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'voice-review-ask-1' } });
+    expect(defaultApprovals).toHaveLength(1);
+    expect(defaultHarness.operations.some(operation => operation.operation === 'invocations.complete_review')).toBe(false);
+
+    // Disabled Voice refuses before creating an approval or touching storage.
+    const disabledHarness = harness({ callerAccountId: 'account-1' });
+    const disabledApprovals: unknown[] = [];
+    const disabledSettings = normalizeActionsSettingsV1({ v: 1, actions: {
+      'workflow.run.invocations.complete_review': { disabledSurfaces: ['voice'] },
+    } });
+    const disabledDecision = await createExecutor(disabledHarness, disabledSettings, disabledApprovals)
+      .execute('workflow.run.invocations.complete_review', input, baseContext);
+    expect(disabledDecision).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(disabledApprovals).toEqual([]);
+    expect(disabledHarness.operations).toEqual([]);
+
+    // Waived Voice completes review cleanly with authority-accurate provenance and rejects stale revisions.
+    for (const authority of ['account_automation', 'present_user'] as const) {
+      const h = harness({ callerAccountId: 'account-1' });
+      const approvalsCreated: unknown[] = [];
+      const waived = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+        actionId: 'workflow.run.invocations.complete_review', surface: 'voice', approvalRequired: false });
+      const executor = createExecutor(h, waived, approvalsCreated);
+      const decision = await executor.execute('workflow.run.invocations.complete_review', input, { ...baseContext, authority });
+      expect(decision).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(approvalsCreated).toEqual([]);
+      expect(h.progress()).toMatchObject({
+        result: 'stop',
+        review: {
+          resultSource: authority === 'present_user' ? { kind: 'human', accountId: 'account-1' } : { kind: 'published', by: 'agent' },
+          decision: { kind: 'use_result', requestedFromContentRevision: '4' },
+        },
+      });
+      await expect(executor.execute('workflow.run.invocations.complete_review',
+        { ...input, value: 'continue' }, { ...baseContext, authority }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
     }
   });
 
@@ -323,12 +427,12 @@ describe('Account review Actions', () => {
     expect(h.progress().execution).toBeUndefined();
     expect(h.progress(historicalId)).toMatchObject({ result: 'continue', execution: { localInputId: 'initial-input' } });
   });
-  it.each(['use_result', 'generate'] as const)('rejects %s without present-user authority before storage reads', async mode => {
+  it.each(['use_result', 'generate'] as const)('allows %s from an authorized automated caller without a present-user floor', async mode => {
     const h = harness();
     await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode },
       context: { ...actor, authority: 'account_automation', externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } }))
-      .rejects.toMatchObject({ code: 'present_user_required' });
-    expect(h.operations).toEqual([]);
+      .resolves.toMatchObject({ disposition: mode === 'use_result' ? 'completed' : 'generation_requested' });
+    expect(h.operations.filter(operation => operation.operation === 'invocations.current')).toHaveLength(0);
   });
 
   it('accepts supplied bytes with the answering Account while retaining exact owned input', async () => {
@@ -338,6 +442,28 @@ describe('Account review Actions', () => {
     expect(result).toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed', contentRevision: '5' } });
     expect(h.progress()).toMatchObject({ result: 'stop', execution: { localInputId: 'initial-input' }, review: {
       resultSource: { kind: 'human', accountId: 'editor' }, decision: { kind: 'use_result', requestedFromContentRevision: '4' } } });
+  });
+
+  it.each([false, true])('attributes agent-sourced complete_review without turning the Account into a human (e2ee=%s)', async e2ee => {
+    const contexts = [
+      { ...actor, actionCaller: { kind: 'session', sessionId: 'agent-session' } },
+      { ...actor, surface: 'cli', sessionInputSource: { sourceSessionId: 'agent-session', sourceTurnId: 'turn-1', via: 'action' } },
+      { ...actor, surface: 'mcp' },
+      { ...actor, authority: 'account_automation', surface: 'agent' },
+      { ...actor, approvedActionReplay: { artifactId: 'review-approval', origin: { surface: 'agent', accountId: 'editor',
+        caller: { kind: 'session', sessionId: 'agent-session' } } } },
+    ] satisfies WorkflowActionExecuteArgs['context'][];
+    for (const context of contexts) {
+      const h = harness({ callerAccountId: 'editor', e2ee, loseResponse: true });
+      const args = { actionId: 'workflow.run.invocations.complete_review',
+        input: { ...target, mode: 'use_result', value: 'stop' }, context } as const;
+      await expect(h.owner.execute(args)).resolves.toMatchObject({ disposition: 'completed' });
+      expect(h.progress()).toMatchObject({ result: 'stop', review: { resultSource: { kind: 'published', by: 'agent' } } });
+      await expect(h.owner.execute(args)).resolves.toMatchObject({ disposition: 'completed' });
+      expect(h.operations.filter(operation => operation.operation === 'invocations.complete_review')).toHaveLength(1);
+      // Matching bytes do not let a different caller source claim this acknowledgement.
+      await expect(h.owner.execute({ ...args, context: actor })).rejects.toMatchObject({ code: 'currentness_conflict' });
+    }
   });
 
   it.each([false, true])('finishes the accepted occurrence once with its exact stored value and source (e2ee=%s)', async e2ee => {
@@ -403,13 +529,14 @@ describe('Account review Actions', () => {
     expect(h.rows.size).toBe(2);
   });
 
-  it('records offline Generate for a revocable principal without a caller-side authority validator', async () => {
+  it('refuses offline Generate for a revocable principal without a caller-side authority validator', async () => {
+    // Generate admits new agent work: the decide step is its one authority check.
     const h = harness({ canContinue: false, authorization: { admittedPermissionCeiling: 'safe-yolo',
       principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
     await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'generate' },
-      context: { ...actor, callerPermissionMode: 'default' } })).resolves.toMatchObject({ disposition: 'generation_requested' });
-    expect(h.progress()).toMatchObject({ review: { decision: { kind: 'generate' } }, execution: { localInputId: 'initial-input' } });
-    expect(h.rows.size).toBe(2);
+      context: { ...actor, callerPermissionMode: 'default' } })).rejects.toMatchObject({ code: 'run_access_denied' });
+    expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
+    expect(h.run.state).not.toBe('queued');
     const use = harness({ authorization: { admittedPermissionCeiling: 'safe-yolo',
       principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
     await expect(use.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' },
@@ -423,6 +550,7 @@ describe('Account review Actions', () => {
     expect(published).toMatchObject({ invocation: { index: { lifecycle, contentRevision: '5' }, progress: {
       result: 'stop', review: { resultSource: { kind: 'published', by: 'agent' } }, execution: { localInputId: 'initial-input' } } } });
     expect(h.run.revision).toBe(7);
+    expect(h.operations.filter(operation => operation.operation === 'invocations.current')).toHaveLength(0);
   });
 
   it('records generation intent on the held row and rejoins a lost response once', async () => {
@@ -457,9 +585,9 @@ describe('Account review Actions', () => {
     }
   });
 
-  it('requires current controller dominance for Use', async () => {
+  it.each(['use_result', 'generate'] as const)('requires current controller dominance for %s', async mode => {
     const h = harness();
-    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' },
+    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode },
       context: { ...actor, callerPermissionMode: 'read-only' } })).rejects.toMatchObject({ code: 'run_access_denied' });
     expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
   });
@@ -515,10 +643,10 @@ describe('Account review Actions', () => {
       .resolves.toMatchObject({ disposition: 'completed' });
   });
 
-  it('checks live revocation even when the admitted ceiling still fits', async () => {
+  it.each(['use_result', 'generate'] as const)('checks live revocation for %s even when the admitted ceiling still fits', async mode => {
     const h = harness();
     const owner = createWorkflowAccountRunActionOwner({ ...h.deps, isAcceptedAuthorizationCurrent: async () => false });
-    await expect(owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' }, context: actor }))
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode }, context: actor }))
       .rejects.toMatchObject({ code: 'run_access_denied' });
     expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
   });

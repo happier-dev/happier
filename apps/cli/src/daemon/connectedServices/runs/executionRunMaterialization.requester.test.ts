@@ -22,7 +22,7 @@ import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resol
 import { ensurePrivateConnectedServiceMaterializedRoot } from '../materialize/privateMaterializedRoot';
 import { createAdoptedExecutionRunRootCleanup } from './createAdoptedExecutionRunRootCleanup';
 import { createExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 
 describe('requester execution-run materialization', () => {
@@ -43,6 +43,7 @@ describe('requester execution-run materialization', () => {
         store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
           subscribe: () => ({ dispose() {} }) },
         qualifiedApi: {
+          listAccountsForServices: (services, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal }),
           listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal }),
           listGroups: (service, signal) => listQualifiedConnectedAccountGroupsV4({ token: credentials.token, service, signal }),
           readGroup: (group, signal) => readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal }),
@@ -62,7 +63,7 @@ describe('requester execution-run materialization', () => {
       const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
       const groups = new Map(['alice', 'bob'].map(accountId => [accountId, QualifiedConnectedAccountGroupV4Schema.parse({
         v: 1, ref: { service, groupId: 'main' }, incarnation: `${accountId}-main`, displayName: 'Main',
-        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, autoSwitch: true },
+        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
         activeConnectedAccountId: 'work', generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
         members: ['work', 'backup'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId,
           priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
@@ -77,7 +78,7 @@ describe('requester execution-run materialization', () => {
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain' } };
         if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
         if (path === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
-          service, accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+          service, accounts: ['work', 'backup', ...(accountId === 'alice' ? ['custodian-only'] : [])].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
             revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] })),
         }) };
         if (path === '/v4/connect/qualified/group') return { status: 200, data: { group: groups.get(accountId) } };
@@ -151,7 +152,7 @@ describe('requester execution-run materialization', () => {
         },
         recoverRejectedStart: async ({ parentSessionId, selection, modelId, isCurrent }) => {
           const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
-            token: parentSessionId === 'bob-session' ? 'bob-token' : 'alice-token', quotaFreshnessMs: 60_000,
+            token: parentSessionId === 'bob-session' ? 'bob-token' : 'alice-token',
             nowMs: () => 1_000, applyGeneration: async () => ({ ok: true }),
           });
           return await coordinator.switchAfterClassifiedFailure({ serviceId: service, groupId: selection.groupId,
@@ -175,6 +176,15 @@ describe('requester execution-run materialization', () => {
         resolveRequestAuthHttpPort: () => 42427,
         createRedactionLease: () => ({ add() {}, close() {} }), clearTerminalCleanupReceipt: async () => undefined,
       });
+      // An explicit profile selector is not authority to borrow the Machine
+      // custodian's Account. The same spawn resolver must refuse it for Bob.
+      const denied = await bridge.materialize({ activationId: randomUUID(), runId: 'bob-denied', runnerPid: process.pid, agentId,
+        cwd: runtime.happyHomeDir, connectedServices: { v: 2, bindingsByServiceId: { [qualifiedServiceId]: {
+          source: 'connected', selection: 'profile', profileId: 'custodian-only',
+        } } } });
+      expect(denied).toMatchObject({ ok: false });
+      expect(authenticatedCredentialAccounts).toEqual([]);
+      expect(registry.getRunTargetByRunKey('bob-denied')).toBeNull();
       const result = await bridge.materialize({ activationId: randomUUID(), runId: 'bob-run', runnerPid: process.pid, agentId, cwd: runtime.happyHomeDir,
         connectedServices: { v: 2, bindingsByServiceId: { [qualifiedServiceId]: {
           source: 'connected', selection: 'profile', profileId: 'work',

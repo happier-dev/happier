@@ -1,0 +1,301 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { projectBotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateHeader } from './BotTemplateHeader';
+import { BotTemplateInstructions } from './BotTemplatePreview';
+import { BotTemplatePinnedFooter, BotTemplateWhatYouGet } from './BotTemplatePageLayout';
+import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
+import { BotTemplatePublishButton } from './BotTemplatePublishButton';
+import { useBotTemplateEditor, useBotTemplateEditorValue } from './useBotTemplateEditor';
+import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
+import { buildBotTemplateEditorRoute } from './botTemplateEditorDestination';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Item } from '@/components/ui/lists/Item';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { InlineTextField } from '@/components/ui/text/InlineTextField';
+import { Text } from '@/components/ui/text/Text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
+import { Typography } from '@/constants/Typography';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
+import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
+import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
+import { BotTemplateMemorySection, BotTemplateSkillsSection } from './BotTemplateCandidateSections';
+import { BotTemplateNeedsSection } from './BotTemplateNeedsSection';
+import { BotTemplateAgentSection } from './BotTemplateAgentSection';
+import { requestBotTemplateDraft } from './openBotTemplate';
+import { useDeleteBotTemplateDraft } from './useDeleteBotTemplate';
+import { useBotTemplateReleasedHeader, type BotTemplateReleasedHeader } from './useBotTemplateFollowOffer';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { storage } from '@/sync/domains/state/storageStore';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
+const styles = StyleSheet.create(theme => ({
+    root: { flex: 1, minHeight: 0 },
+    field: { ...Typography.variant('body'), color: theme.colors.text.primary },
+    footer: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12, gap: theme.space.s8 },
+    saveState: { flex: 1, minWidth: 0 },
+    saveText: { color: theme.colors.text.secondary },
+}));
+
+export function BotTemplateEditor(props: Readonly<{ artifactId: string; serverId: string; sourceSessionId?: string; presentation?: 'pane' | 'page' }>) {
+    const editor = useBotTemplateEditor(props.artifactId, props.serverId);
+    const createTemplate = props.sourceSessionId && editor.errorCode === 'artifact_not_found'
+        ? { label: t('botTemplates.createTemplate'), onPress: async () => {
+            // Read at the press: the editor holds only the source Session's id, never a live subscription to it.
+            const session = selectHomeQualifiedSession(storage.getState(), props.sourceSessionId!, props.serverId, getActiveServerSnapshot().serverId);
+            const result = session ? await requestBotTemplateDraft(editor.execute, session, props.serverId) : null;
+            if (!result?.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+        } } : null;
+    if (!editor.buffer || !editor.scope) return <SurfaceStateCard testID="bot-template-load" kind={editor.failed ? 'error' : 'loading'}
+        title={editor.errorCode === 'update_required' ? t('connect.updateRequiredTitle')
+            : editor.failed ? t('botTemplates.unavailable') : t('common.loading')}
+        action={createTemplate ?? (editor.failed ? { label: t('common.retry'), onPress: editor.retry } : undefined)} />;
+    return <BotTemplateEditorBody {...props} buffer={editor.buffer} scope={editor.scope} save={editor.save} execute={editor.execute} />;
+}
+
+export type BotTemplateEditorBodyProps = Readonly<{ artifactId: string; serverId: string; presentation?: 'pane' | 'page'; buffer: BotTemplateEditorBuffer;
+    scope: ServerAccountScope; save: BotTemplateSave; execute: ReturnType<typeof useBotTemplateEditor>['execute'] }>;
+
+type LoadedProps = BotTemplateEditorBodyProps;
+/** The loaded editor plus the version its draft last shared, read once for the header, footer and Give a copy. */
+type BodyProps = LoadedProps & Readonly<{ released: BotTemplateReleasedHeader | null }>;
+
+/** The loaded editor; the dev specimen renders it with seed data. */
+export function BotTemplateEditorBody(props: LoadedProps) {
+    const released = useReleasedTemplate(props);
+    return props.presentation === 'page' ? <EditorPageBack {...props}><EditorBody {...props} released={released} /></EditorPageBack>
+        : <EditorBody {...props} released={released} />;
+}
+
+/** A phone reaches the full page with no tab bar route back; its header carries Back, and a direct load returns to the Bot. */
+function EditorPageBack(props: LoadedProps & Readonly<{ children: React.ReactNode }>) {
+    const source = useBotTemplateEditorValue(props.buffer, state => state.draft.sourceSessionRef);
+    const inheritedBack = useNavigationBackControl();
+    const phoneBack = usePhoneDestinationBack('bot-template-editor:back',
+        buildScopedSessionRouteHref({ sessionId: source.sessionId, serverId: source.serverId }));
+    return <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>{props.children}</NavigationBackChromeProvider>;
+}
+
+function EditorBody(props: BodyProps) {
+    const compact = useDeviceType() === 'phone';
+    return <ReleaseControls {...props}>{(controls, action) => <View style={styles.root} testID="bot-template-editor">
+            <EditorLeaveGuard buffer={props.buffer} save={props.save} />
+            <ItemList keyboardAware {...(props.presentation === 'page' ? { pageColumn: 'wide' as const } : {})}>
+                <EditorIdentity {...props} />
+                {props.presentation === 'page'
+                    // The full page sets the sections beside what the recipient gets (lab r2 make-page); the pane stays one column.
+                    ? <PageAsideColumns compact={compact} aside={<AuthorAside buffer={props.buffer} />}>
+                        <EditorSections {...props} />
+                        {controls}
+                    </PageAsideColumns>
+                    : <><EditorSections {...props} />{controls}</>}
+            </ItemList>
+            {props.presentation === 'page'
+                // The full page's bar shares the page column, like the recipient pages' pinned step.
+                ? <BotTemplatePinnedFooter column="wide" note={<SaveState {...props} />}><BotTemplatePublishButton {...props} />{action}</BotTemplatePinnedFooter>
+                : <KeyboardStickyFooter style={styles.footer}><View style={styles.saveState}><SaveState {...props} /></View><BotTemplatePublishButton {...props} />{action}</KeyboardStickyFooter>}
+        </View>}</ReleaseControls>;
+}
+
+function EditorLeaveGuard({ buffer, save }: Pick<LoadedProps, 'buffer' | 'save'>) {
+    const status = useBotTemplateEditorValue(buffer, state => state.status);
+    const navigation = useNavigation();
+    const isDirty = status !== 'saved';
+    const isDirtyRef = React.useRef(isDirty);
+    isDirtyRef.current = isDirty;
+    const requestDecision = React.useCallback(() => promptUnsavedChangesAlert(
+        (title, message, buttons) => Modal.alert(title, message, buttons), {
+            title: t('botTemplates.unsaved'), message: t('botTemplates.leavePrompt'),
+            discardText: t('botTemplates.leaveKept'), saveText: t('common.save'), keepEditingText: t('common.keepEditing'),
+        }), []);
+    const onSave = React.useCallback(async () => {
+        await buffer.commit(save);
+        return buffer.getSnapshot().status === 'saved';
+    }, [buffer, save]);
+    const onContinue = React.useCallback((action: unknown) => {
+        const dispatch = (navigation as Readonly<{ dispatch?: (action: unknown) => void }>).dispatch;
+        if (action && dispatch) dispatch(action);
+    }, [navigation]);
+    useUnsavedChangesBeforeRemoveGuard({ isDirty, isDirtyRef, requestDecision, onSave, onContinue,
+        tag: 'BotTemplateEditor.beforeRemove' });
+    return null;
+}
+
+function EditorSections(props: LoadedProps) {
+    return <>
+        <TemplateField buffer={props.buffer} save={props.save} field="instructions" />
+        <BotTemplateMemorySection buffer={props.buffer} save={props.save} />
+        <BotTemplateSkillsSection buffer={props.buffer} save={props.save} />
+        <BotTemplateNeedsSection buffer={props.buffer} save={props.save} scope={props.scope} />
+        <BotTemplateAgentSection buffer={props.buffer} save={props.save} />
+        <TemplateField buffer={props.buffer} save={props.save} field="firstTask" />
+    </>;
+}
+
+/** The recipient's summary of this draft, said once beside the sections it summarises. */
+function AuthorAside({ buffer }: Readonly<{ buffer: BotTemplateEditorBuffer }>) {
+    const draft = useBotTemplateEditorValue(buffer, state => state.draft);
+    const content = React.useMemo(() => projectBotTemplateContentV1(draft), [draft]);
+    return <BotTemplateWhatYouGet content={content} />;
+}
+
+function EditorIdentity(props: BodyProps) {
+    const identity = useBotTemplateEditorValue(props.buffer, state => state.draft.content.identity);
+    const pet = useBotTemplateEditorValue(props.buffer, state => state.draft.content.pet);
+    const version = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions.version);
+    const released = props.released;
+    const source = useBotTemplateEditorValue(props.buffer, state => state.draft.sourceSessionRef);
+    const profile = useShareViewerProfile(props.scope);
+    const author = presentSharePrincipal({ ref: { kind: 'account', accountId: props.scope.accountId }, profile,
+        viewerAccountId: props.scope.accountId }).displayName;
+    const router = useRouter();
+    // This editor opens only the owner's draft (the author read refuses anyone else); the kind's policy decides
+    // whether an owner may delete it.
+    const remove = useDeleteBotTemplateDraft(getArtifactKindPolicyV1(BOT_TEMPLATE_ARTIFACT_KIND_V1).ownerDeleteAllowed
+        ? { serverId: props.serverId, artifactId: props.artifactId } : null, props.presentation === 'page' ? source : undefined);
+    const edit = (key: 'name' | 'description', value: string) => props.buffer.edit(draft => ({ ...draft,
+        content: { ...draft.content, identity: { ...draft.content.identity, [key]: value } } }));
+    // Once a version is shared, the header names that version and says so; until then it is the private draft.
+    return <BotTemplateHeader identity={identity} pet={pet} author={author} version={released?.version ?? version}
+        sharing={t(released ? 'botTemplates.shared' : 'botTemplates.privateDraft')}
+        titleEditor={{ value: identity.name, placeholder: t('common.name'), accessibilityLabel: t('common.name'),
+            onChangeText: value => edit('name', value), onCommit: () => { void props.buffer.commit(props.save); }, testID: 'bot-template-name' }}
+        descriptionEditor={{ value: identity.description, placeholder: t('botTemplates.descriptionPlaceholder'), accessibilityLabel: t('botTemplates.description'),
+            onChangeText: value => edit('description', value), onCommit: () => { void props.buffer.commit(props.save); }, testID: 'bot-template-description' }}
+        actions={<>
+            {props.presentation === 'pane' ? <IconButton testID="bot-template-expand" variant="plain" iconName="arrows-out"
+                accessibilityLabel={t('common.expand')} tooltip={t('common.expand')} tooltipPlacement="bottom"
+                onPress={() => router.pushRetainingCurrent(buildBotTemplateEditorRoute({ draftArtifactId: props.artifactId,
+                    sourceSessionRef: props.buffer.getSnapshot().draft.sourceSessionRef, presentation: 'page' }) as never)} /> : null}
+            {remove ? <ItemRowActions title={t('common.moreActions')} overflowOnly overflowTriggerTestID="bot-template-editor:more"
+                actions={[{ id: 'bot-template-editor:delete', title: t('botTemplates.deleteTemplateEllipsis'), icon: 'trash', destructive: true,
+                    onPress: () => { void remove(); } }]} /> : null}
+        </>} />;
+}
+
+function TemplateField(props: Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave; field: 'instructions' | 'firstTask' }>) {
+    const value = useBotTemplateEditorValue(props.buffer, state => props.field === 'instructions'
+        ? state.draft.content.instructions.markdown : state.draft.content.firstTask ?? '');
+    const label = t(props.field === 'instructions' ? 'botTemplates.instructions' : 'botTemplates.firstTask');
+    const field = <SectionContentRow><InlineTextField multiline style={styles.field} editor={{ value,
+        placeholder: label, accessibilityLabel: label, testID: `bot-template-${props.field}`,
+        onChangeText: text => props.buffer.edit(draft => ({ ...draft, content: { ...draft.content,
+            ...(props.field === 'instructions' ? { instructions: { markdown: text } } : { firstTask: text }) } })),
+        onCommit: () => { void props.buffer.commit(props.save); } }} /></SectionContentRow>;
+    return props.field === 'instructions'
+        ? <BotTemplateInstructions description={t('botTemplates.copiedInstructions')}>{field}</BotTemplateInstructions>
+        : <ItemGroup title={label}>{field}</ItemGroup>;
+}
+
+/** The version this draft last shared, from its release's header; null while nothing has been shared. */
+function useReleasedTemplate(props: Pick<LoadedProps, 'buffer' | 'serverId'>) {
+    const releaseArtifactId = useBotTemplateEditorValue(props.buffer, state => state.draft.releaseArtifactId);
+    const source = React.useMemo(() => ({ serverId: props.serverId, artifactId: releaseArtifactId }), [props.serverId, releaseArtifactId]);
+    return useBotTemplateReleasedHeader(source);
+}
+
+function SaveState(props: BodyProps) {
+    const status = useBotTemplateEditorValue(props.buffer, state => state.status);
+    const released = props.released;
+    const [reviewing, setReviewing] = React.useState(false);
+    const review = async () => {
+        setReviewing(true);
+        try {
+            const { draft: other, revision } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId,
+                artifactId: props.artifactId, expectedAccountId: props.scope.accountId });
+            const useBase = await Modal.confirm(t('botTemplates.reviewOther'),
+                `${other.content.identity.name}\n\n${other.content.instructions.markdown}\n\n${other.content.firstTask ?? ''}`,
+                { confirmText: t('botTemplates.useOtherBase') });
+            if (useBase) props.buffer.useRevision(revision);
+        } catch { await Modal.alert(t('common.error'), t('botTemplates.unavailable')); }
+        finally { setReviewing(false); }
+    };
+    return <>
+        {status === 'conflict' ? <AttentionBanner testID="bot-template-conflict" title={t('botTemplates.conflict')} tone="warning"
+            action={{ label: t('botTemplates.reviewOther'), onPress: () => { void review(); }, loading: reviewing }} />
+            : status === 'failed' ? <AttentionBanner testID="bot-template-save-failed" title={t('botTemplates.saveFailed')} tone="danger"
+                action={{ label: t('common.retry'), onPress: () => { void props.buffer.commit(props.save); } }} />
+                : <Text variant="meta" style={styles.saveText} numberOfLines={2} accessibilityLiveRegion="polite" testID="bot-template-save-state">
+                    {status === 'saving' ? t('botTemplates.saving') : status === 'unsaved' ? t('botTemplates.unsaved')
+                        : released ? t('botTemplates.sharedSavedAsYouEdit', { version: released.version }) : t('botTemplates.savedAsYouEdit')}</Text>}
+    </>;
+}
+
+function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: React.ReactNode, action: React.ReactNode) => React.ReactNode }>) {
+    const options = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions);
+    const { version, changelog } = options;
+    const setVersion = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, version: value });
+    const setChangelog = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, changelog: value });
+    const [releasing, setReleasing] = React.useState(false);
+    const [releasedHere, setReleasedHere] = React.useState(false);
+    // Who has a copy, and of which version, stays one row away once any version is shared, not only this session.
+    const shared = releasedHere || props.released !== null;
+    // The sheet hangs from the Share… (or Shared with) control that opened it, like every share sheet on a wide layout.
+    const release = (anchor?: ShareSheetAnchor) => {
+        if (releasing || !version.trim()) return;
+        const draft = props.buffer.getSnapshot().draft;
+        showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
+            ...(anchor ? { anchor } : {}),
+            name: draft.content.identity.name, kindLabel: t('botTemplates.templateSection'), subtitle: `v${version.trim()}`,
+            description: `${t('botTemplates.templateSectionDescription', { name: draft.content.identity.name })} ${t('botTemplates.notIncluded')}`,
+            reviewedSelection: { onSubmit: async selection => {
+                setReleasing(true);
+                const releaseOptions = props.buffer.getSnapshot().releaseOptions;
+                try {
+                    await props.buffer.commit(props.save);
+                    const state = props.buffer.getSnapshot();
+                    if (state.status !== 'saved') throw new Error('template_draft_not_saved');
+                    let shareUrl: string | undefined;
+                    const result = await props.execute('template.release', { draftArtifactId: props.artifactId,
+                        expectedRevision: state.revision, version: releaseOptions.version, changelog: releaseOptions.changelog,
+                        share: { recipients: [...selection.recipients], ...(selection.signedInLink ? { signedInLink: true } : {}) } },
+                        { confirmed: true, executorOptions: { onPublicLinkIssued: issued => { shareUrl = issued.url; } } });
+                    if (!result.ok || !BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result).success)
+                        throw new Error('template_release_failed');
+                    setReleasedHere(true);
+                    return { ...(shareUrl ? { shareUrl } : {}) };
+                } finally { setReleasing(false); }
+            } } });
+    };
+    return props.children(<ItemGroup title={t('botTemplates.giveCopy')}>
+        <Item title={t('botTemplates.version')} rightElement={<InlineTextField style={styles.field} editor={{ value: version,
+            placeholder: '1.0.0', accessibilityLabel: t('botTemplates.version'), onChangeText: setVersion, testID: 'bot-template-version' }} />} />
+        <Item title={t('botTemplates.notes')} accessoryLayout="stacked" rightElement={<InlineTextField multiline style={styles.field}
+            editor={{ value: changelog, placeholder: t('botTemplates.notes'), accessibilityLabel: t('botTemplates.notes'), onChangeText: setChangelog }} />} />
+        {shared ? <Item title={t('shareSheet.documents.title')} subtitle={t('botTemplates.shared')} onPress={event => {
+            const draft = props.buffer.getSnapshot().draft;
+            const anchor = resolvePressTriggerAnchor(event);
+            showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
+                ...(anchor ? { anchor } : {}),
+                name: draft.content.identity.name, kindLabel: t('botTemplates.templateSection'),
+                ...(props.released ? { subtitle: `v${props.released.version}` } : {}),
+                description: `${t('botTemplates.templateSectionDescription', { name: draft.content.identity.name })} ${t('botTemplates.notIncluded')}` });
+        }} /> : null}
+    </ItemGroup>, <RoundButton size="normal" title={t('botTemplates.shareEllipsis')} loading={releasing}
+            disabled={!version.trim() || releasing} onPress={event => release(resolvePressTriggerAnchor(event))} testID="bot-template-release" />
+    );
+}

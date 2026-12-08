@@ -1,0 +1,865 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
+import { constants } from 'node:os';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
+import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { brokerAddress } from './admission_socket.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+
+const execFileAsync = promisify(execFile);
+const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
+const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
+
+function connect(root) {
+  return new Promise((resolveConnection, reject) => {
+    const socket = createConnection(brokerAddress(root));
+    socket.once('error', reject);
+    socket.once('connect', () => {
+      socket.off('error', reject);
+      resolveConnection(socket);
+    });
+  });
+}
+
+async function startBroker(root) {
+  // A node:test runner's child context would keep the detached broker attached to
+  // that test run (it never exits, even when its root is removed).
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  await new Promise((ready, reject) => {
+    const child = spawn(process.execPath, [brokerPath, '--serve', root], {
+      detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+      // Admission's payload identity must not turn the persistent host producer
+      // into a descendant charged to that payload's resources.
+      env: { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '',
+        HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: '' },
+    });
+    const lines = createInterface({ input: child.stdout });
+    child.once('error', reject);
+    child.once('exit', status => { if (status !== 0) reject(new Error('host admission broker startup failed')); });
+    lines.once('line', line => {
+      if (line !== 'ready') { reject(new Error('host admission broker readiness unavailable')); return; }
+      lines.close();
+      child.stdout.destroy();
+      child.unref();
+      ready();
+    });
+  });
+}
+
+async function assertPrivateAdmissionRoot(root) {
+  const state = await lstat(root).catch(() => null);
+  if (!state?.isDirectory() || state.uid !== process.getuid?.() || (state.mode & 0o077) !== 0) {
+    throw Object.assign(new Error('host admission root is unavailable or not private to this account'), { code: 'EACCES' });
+  }
+}
+
+export async function connectAdmissionBroker(root) {
+  await assertPrivateAdmissionRoot(root);
+  while (true) {
+    try { return await connect(root); }
+    catch (error) {
+      if (!brokerDisconnected(error)) throw error;
+      // A refused/missing listener enters the existing startup-only lock.
+      // A reset connection simply reconnects; startup failures stay terminal.
+      if (['ECONNREFUSED', 'ENOENT'].includes(error.code)) await startBroker(root);
+    }
+  }
+}
+
+async function* brokerResponses(socket, request, signal) {
+  const lines = createInterface({ input: socket, signal });
+  try {
+    socket.write(JSON.stringify(request) + '\n');
+    for await (const line of lines) yield JSON.parse(line);
+  } catch (error) {
+    // A lost transport has the same meaning as EOF. Malformed replies and
+    // explicit broker refusals remain terminal at their existing consumers.
+    if (!brokerDisconnected(error)) throw error;
+  } finally { lines.close(); }
+}
+
+export async function requestAdmissionSample(root, request = { kind: 'sample' }) {
+  while (true) {
+    const socket = await connectAdmissionBroker(root);
+    try {
+      for await (const response of brokerResponses(socket, request)) return response;
+    } finally { socket.destroy(); }
+  }
+}
+
+/** The broker pushes admission/release and deadline crossings on the existing
+ * control transport. Reconnection uses the same succession owner as samples. */
+export async function* watchAdmissionSamples(root, { signal } = {}) {
+  while (!signal?.aborted) {
+    const socket = await connectAdmissionBroker(root);
+    const abort = () => socket.destroy();
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      for await (const response of brokerResponses(socket, { kind: 'watch' }, signal)) {
+        if (response.kind !== 'sample') {
+          throw Object.assign(new Error('Admission broker watch requires succession'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
+        }
+        yield response;
+      }
+    } finally { signal?.removeEventListener('abort', abort); socket.destroy(); }
+  }
+}
+
+function failure(reason, failureId, cause) {
+  const label = { HSTACK_MEMORY_BUSY: 'BUSY', HSTACK_CPU_BUSY: 'BUSY', HSTACK_WORKSPACE_RESOURCE_BUSY: 'BUSY',
+    HSTACK_HOST_MEMORY_FLOOR: 'BUSY',
+    HSTACK_MEMORY_CAPACITY: 'CAPACITY', HSTACK_CPU_CAPACITY: 'CAPACITY', HSTACK_DISK_UNAVAILABLE: 'DISK' }[reason] ?? 'UNAVAILABLE';
+  console.error(`[preferred-execution] heavyweight admission refused (${reason}${cause ? `: ${cause}` : ''})`);
+  if (failureId) console.error(`HSTACK_ADMISSION_${label}:${failureId}`);
+  return 75;
+}
+
+export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemoryKiB } = {}) {
+  const floor = Number(floorKiB ?? 0);
+  if (!(floor > 0)) return;
+  const available = availableMemoryKiB ?? readLinuxHostAvailableMemoryKiB();
+  if (available >= floor) return;
+  const host = machine ? ` on ${machine}` : '';
+  const observed = Number.isFinite(available) ? `${available} KiB available` : 'available memory unknown';
+  throw new AdmissionRefusal('HSTACK_HOST_MEMORY_FLOOR',
+    `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
+}
+
+async function limitWorkerCompilerScope(className, { env, machine, signal }) {
+  const scope = readOwnJobScopeMemoryMax();
+  if (!scope) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
+  }
+  // Use the measured cold envelope. Learned working-set history sizes broker
+  // reservations, but lowering memory.max to that history can kill a valid run.
+  const ceiling = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB * 1024;
+  const bytes = Math.min(scope.bytes, ceiling);
+  const hostFloorKiB = Math.max(Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB || 0),
+    Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB || 0));
+  assertPinnedHostMemoryFloor(hostFloorKiB + Math.ceil(bytes / 1024), { machine });
+  if (scope.bytes > bytes) {
+    try {
+      const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
+      await execFileAsync('systemctl', buildSystemdUserRuntimePropertiesArgs(scope.unit, [`MemoryMax=${bytes}`]),
+        { env, signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
+        `could not set compiler MemoryMax for ${scope.unit}: ${error.stderr?.trim() || error.message}`);
+    }
+  }
+  const applied = readOwnJobScopeMemoryMax();
+  if (!applied || applied.unit !== scope.unit || applied.bytes > bytes) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax was not applied to ${scope.unit}`);
+  }
+  return applied;
+}
+
+class StalledAdmission extends Error {
+  code = 'HSTACK_ADMISSION_STALLED';
+}
+
+async function runPayload({ command, args, env, signal, onProgress }) {
+  const { getForegroundCommandResult, spawnForegroundCommand } = await import('./proc.mjs');
+  return await new Promise((resolveResult, reject) => {
+    const stdio = onProgress ? ['inherit', 'pipe', 'pipe'] : 'inherit';
+    const child = spawnForegroundCommand(command, args, { env, signal, stdio, ownedProcessGroup: true });
+    if (onProgress) {
+      for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+        source.on('data', onProgress);
+        source.pipe(destination, { end: false });
+      }
+    }
+    child.once('error', reject);
+    child.once('close', (nativeStatus, nativeSignal) => {
+      const { status, signal: terminalSignal } = getForegroundCommandResult(child, nativeStatus, nativeSignal);
+      resolveResult(terminalSignal ? 128 + (constants.signals[terminalSignal] ?? 0) : status ?? 1);
+    });
+  });
+}
+
+/** The client retains canonical filesystem custody and its kernel slot until
+ * the payload finishes. Broker loss only reconnects control, never the payload.
+ */
+export async function runAdmittedTask({ root, className, floorKiB, machine,
+  locks = [], noWait = false, requireInherited = false, failureId, repoDir = process.cwd(),
+  cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
+  treeIds = [], selectedFiles = [], commandArgs = process.argv,
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
+  if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
+  // Acquire the selected host-global coherence slot jointly with memory. A queued
+  // checkout holds neither resource. A nested API must inherit the same lease.
+  const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+    || (className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_COMPILE === '1');
+  const coherenceSlot = Number(env.HAPPIER_COMMIT_COHERENCE_SLOT || 1);
+  if (coherence && (!Number.isSafeInteger(coherenceSlot) || coherenceSlot < 1
+    || coherenceSlot > COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS)) {
+    throw Object.assign(new Error('Coherence requires an exact worker pool slot'),
+      { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
+  }
+  // Slot one retains the incumbent lease path while older worker turns drain.
+  const coherenceLocks = coherence ? [{ path: resolve(root,
+    coherenceSlot === 1 ? 'commit-type-coherence.lock' : `commit-type-coherence-${coherenceSlot}.lock`) }] : [];
+  const resourceClass = coherence ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : className;
+  if (resourceClass !== className) {
+    floorKiB = Math.max(floorKiB ?? 0, HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
+    cpuCost = resolveAdmissionCpuCost(resourceClass);
+  }
+  locks = [...coherenceLocks, ...locks];
+  const cancellation = new AbortController();
+  const onExternalAbort = () => cancellation.abort(signal.reason);
+  if (signal?.aborted) onExternalAbort();
+  else signal?.addEventListener('abort', onExternalAbort, { once: true });
+  let resources, slotServer, control, priorityScope;
+  const slotConnections = new Set();
+  let payload, payloadSettled = false;
+  const reportProgress = settleStalledPayload ? () => {
+    for (const socket of slotConnections) socket.write('{"kind":"slot-progress"}\n');
+  } : undefined;
+  const interrupt = name => {
+    // A `timeout` around a queued command lands here; its output must not read as a run.
+    if (!payload && !cancellation.signal.aborted) {
+      process.stderr.write(`[admission] interrupted by ${name} while queued for admission; the command was not run\n`);
+    }
+    cancellation.abort();
+  };
+  for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(name, interrupt);
+  const closeSlot = async () => {
+    for (const socket of slotConnections) socket.destroy();
+    if (slotServer) {
+      await new Promise(done => slotServer.close(done));
+      slotServer = null;
+    }
+  };
+  const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal, onProgress));
+  const runInherited = async inheritedEnv => {
+    const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+    if (coherence || requireInherited) {
+      assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env: inheritedEnv });
+    }
+    return await withWorkspaceBuildResources({ locks, env: inheritedEnv, signal: cancellation.signal,
+      admittedResourceWait: !requireInherited }, acquiredEnv => run(acquiredEnv));
+  };
+  const modernInherited = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root
+    && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine
+    && env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
+  const legacyIdentity = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+  let inherited = modernInherited;
+  try {
+    // Pre-broker hstack-exec parents retain their admitted envelope. Remove
+    // this read-only adapter in D7 or when every host's pre-T cohort is zero,
+    // whichever comes first (Coordination 2026-10-30 15:45).
+    if (legacyIdentity) {
+      await assertPrivateAdmissionRoot(env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT);
+      inherited = await new Promise((resolveInherited, reject) => {
+        const helper = spawn('/bin/sh', ['-c', '. "$1" && . "$2" && has_legacy_inherited_admission',
+          'legacy-inherited-admission', fileURLToPath(new URL('./native_process_identity.sh', import.meta.url)),
+          fileURLToPath(new URL('./native_admission_client.sh', import.meta.url))],
+        { env, signal: cancellation.signal, stdio: 'ignore' });
+        helper.once('error', reject);
+        helper.once('close', status => resolveInherited(status === 0));
+      });
+      if (!inherited) {
+        throw Object.assign(new Error('producer requires authenticated inherited native admission'),
+          { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
+      }
+    }
+    if (inherited) {
+      // A compiler leaf is a phase of the admitted workload. Its standalone
+      // class does not replace the parent's reservation or require admission
+      // again (for example, a UI typecheck's declaration/compiler phases).
+      return await runInherited(env);
+    }
+    // Live nested reservations need a value-free discriminator here:
+    // args and cgroups cannot show which inherited field was lost.
+    process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
+    if (requireInherited) {
+      throw Object.assign(new Error('producer requires inherited native admission'),
+        { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
+    }
+    const checkPinnedHost = () => {
+      if (process.platform === 'linux') {
+        assertPinnedHostMemoryFloor(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB, { machine });
+      }
+    };
+    checkPinnedHost();
+    // A caller retaining publication custody must settle immediately, never
+    // retain its lease while joining the host capacity queue.
+    if (env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD || env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) {
+      const { hasInheritedPackageBuildCustody } = await import('./workspace_build_admission.mjs');
+      noWait ||= await hasInheritedPackageBuildCustody(env);
+    }
+    // Reuse the first arrival when this same waiter reconnects after broker loss.
+    // Resolve policy from the current catalog, rather than a retained broker's
+    // older module. The broker alone owns host capacity and reservations.
+    const durationClass = env.HAPPIER_ADMISSION_DURATION_CLASS;
+    const p99DurationMs = Number(env.HAPPIER_ADMISSION_DURATION_P99_MS);
+    let admittedDuration;
+    const judgment = await admissionJudgment({ repoDir, component, commandArgs, selectedFiles, treeIds, projects,
+      env, signal: cancellation.signal });
+    const now = Date.now();
+    // Gate writers provide the original arrival only after a passed packet replays.
+    const gateArrival = className?.startsWith('gate-') ? Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT) : NaN;
+    const arrivedAt = Number.isSafeInteger(gateArrival) && gateArrival > 0
+      ? Math.min(now, gateArrival) : now;
+    const autoHostMemoryFloorKiB = Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
+    const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+    const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass, floorKiB,
+      ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
+      cpuCost,
+      ...(className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_WRITER_PRIORITY === '1' ? { commitWriterPriority: true } : {}),
+      ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
+      ...(minimumFreeBytes !== 0 ? { minimumFreeBytes } : {}),
+      pid: process.pid, arrivedAt,
+      repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
+      ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry } : {}),
+      // The routed run this preparation step belongs to; the broker ranks a preparation class by it.
+      ...(env.HAPPIER_ADMISSION_PREPARES_CLASS ? { preparesClass: env.HAPPIER_ADMISSION_PREPARES_CLASS } : {}) };
+    if (locks.length) {
+      const { createWorkspaceBuildResourcePriorityScope } = await import('./workspace_build_admission.mjs');
+      priorityScope = createWorkspaceBuildResourcePriorityScope({ locks, env, signal: cancellation.signal });
+    }
+    let selectedFloorKiB = floorKiB;
+    let selectedWorkers;
+    let selectedCpuCores;
+    const address = brokerAddress(root);
+    const readSocketIdentity = () => {
+      const state = lstatSync(address, { bigint: true, throwIfNoEntry: false });
+      return state?.isSocket() ? `${state.dev}:${state.ino}:${state.ctimeNs}` : null;
+    };
+    let unansweredEndpoint;
+    while (!cancellation.signal.aborted) {
+      const socketIdentity = readSocketIdentity();
+      let answered = false;
+      control = await connectAdmissionBroker(root);
+      cancellation.signal.throwIfAborted();
+      const onAbort = () => control.destroy();
+      cancellation.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        for await (const response of brokerResponses(control, request, cancellation.signal)) {
+          answered = true;
+          if (response.kind === 'refused') throw new AdmissionRefusal(response.reason, response.cause);
+          if (response.kind === 'queued') {
+            const position = response.queuePosition === undefined ? ''
+              : `, position=${response.queuePosition}, ahead=${response.countAhead}`;
+            console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount})`);
+          }
+          if (response.kind === 'capacity-wait') priorityScope?.suspend();
+          // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
+          if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
+          if (response.kind === 'reserved') {
+            checkPinnedHost();
+            if (response.backfill) {
+              console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
+            }
+            selectedFloorKiB = response.floorKiB;
+            selectedWorkers = response.workers;
+            if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS
+              && (!Number.isSafeInteger(selectedWorkers) || selectedWorkers < 1 || selectedWorkers !== response.cpuCores)) {
+              throw new Error('Source web export admission requires matching worker and CPU grants');
+            }
+            // Retained pre-CPU brokers cannot enforce CPU capacity. Keep their
+            // payload defaults at the existing minimum worker unit rather than
+            // restoring unrestricted tool fan-out while succession is pending.
+            selectedCpuCores = response.cpuCores ?? 1;
+            if (locks.length === 0) resources = { acquired: true, env };
+            else {
+              const { tryWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+              resources = await tryWorkspaceBuildResources({ locks, env, signal: cancellation.signal, priorityScope });
+            }
+            if (!resources.acquired) {
+              control.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+              continue;
+            }
+            slotServer = createServer(socket => {
+              slotConnections.add(socket);
+              socket.once('close', () => slotConnections.delete(socket));
+              socket.on('error', () => socket.destroy());
+              if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
+              if (settleStalledPayload) {
+                const lines = createInterface({ input: socket });
+                lines.on('error', () => socket.destroy());
+                lines.on('line', line => {
+                  let decision;
+                  try { decision = JSON.parse(line); } catch { return; }
+                  if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId
+                    || !payload || payloadSettled || cancellation.signal.aborted
+                    || !Number.isSafeInteger(decision.idleForMs)
+                    || (decision.learnedMaxMs !== null && !Number.isSafeInteger(decision.learnedMaxMs))) return;
+                  const error = new StalledAdmission(
+                    `no Vitest progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
+                  console.error(`[preferred-execution] ${error.code}: ${error.message}`);
+                  cancellation.abort(error);
+                });
+              }
+              // A successor can use this identity's local duration and peak history.
+              if (request.entry !== undefined) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
+                resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
+                ...(settleStalledPayload ? { canSettleStall: true } : {}),
+                judgment: request.judgment, repoDir: request.repoDir }) + '\n');
+            });
+            await new Promise((ready, reject) => {
+              slotServer.once('error', reject);
+              slotServer.listen(response.slotAddress, ready);
+            });
+            control.write(JSON.stringify({ kind: 'ready' }) + '\n');
+          }
+          if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
+            priorityScope?.dispose();
+            priorityScope = null;
+            const inheritedEnv = { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
+              HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine,
+              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(response.inheritedSlot),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(response.floorKiB),
+              HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
+            delete inheritedEnv.HAPPIER_ADMISSION_DURATION_CLASS;
+            delete inheritedEnv.HAPPIER_ADMISSION_DURATION_P99_MS;
+            applyWorkerLimit(inheritedEnv, response.workers, className);
+            return await runInherited(inheritedEnv);
+          }
+          if (response.kind === 'admitted' && !payload) {
+            if (response.slotId && response.admittedAt !== undefined) {
+              admittedDuration = { kind: 'slot-duration', slotId: response.slotId, admittedAt: response.admittedAt,
+                className: request.className, durationClass: request.durationClass, p99DurationMs: request.p99DurationMs };
+            }
+            // The run's duration describes this request only; nested producers use their own history.
+            const payloadEnv = { ...resources.env };
+            delete payloadEnv.HAPPIER_ADMISSION_DURATION_CLASS;
+            delete payloadEnv.HAPPIER_ADMISSION_DURATION_P99_MS;
+            const acquiredEnv = { ...payloadEnv, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
+              HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine,
+              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(process.pid),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(selectedFloorKiB),
+              HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
+            const workers = selectedWorkers ?? selectedCpuCores;
+            if (workers !== undefined) applyWorkerLimit(acquiredEnv, workers, className);
+            // Include the terminal scope observation before the lifetime socket
+            // closes. The broker combines it with its in-flight observations.
+            const report = line => Promise.all([...slotConnections].map(socket =>
+              new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
+            const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+            const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
+            const compilerScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+              ? await limitWorkerCompilerScope(resourceClass, { env: acquiredEnv, machine, signal: cancellation.signal })
+              : null;
+            if (ownsWorkerScope) {
+              const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();
+              // Size the heap only under a real cgroup ceiling; a class envelope alone is a reservation.
+              const heapMiB = Number.isFinite(jobScope?.bytes) && resolveNodeOldSpaceMiB(resourceClass, jobScope.bytes);
+              if (heapMiB > 0) {
+                // The final singleton NODE_OPTIONS value wins, including over
+                // an inherited heap flag. Keep other caller options intact.
+                acquiredEnv.NODE_OPTIONS = [acquiredEnv.NODE_OPTIONS, `--max-old-space-size=${heapMiB}`].filter(Boolean).join(' ');
+              }
+            }
+            const initialOomCount = compilerScope ? readProcessJobScopeOomCount() : null;
+            const initialCpuUsec = ownsScope && request.entry !== undefined ? readProcessJobScopeCpuUsageUsec() : null;
+            const startedAt = performance.now();
+            payload = run(acquiredEnv, reportProgress).then(async result => {
+              payloadSettled = true;
+              if (cancellation.signal.reason instanceof StalledAdmission) throw cancellation.signal.reason;
+              if (initialOomCount !== null && readProcessJobScopeOomCount() > initialOomCount) {
+                console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} hit MemoryMax=${compilerScope.bytes}`);
+                result = 137;
+              }
+              if (result === 134 && isTypeScriptCompilationClass(className)) {
+                console.error('[preferred-execution] compiler not run to completion (exit 134); no typecheck verdict');
+              }
+              if (result === 0) {
+                // Time only the payload so queue waits and prior scope activity
+                // do not understate or inflate the successful run's usage.
+                const elapsedMs = performance.now() - startedAt;
+                const finalCpuUsec = initialCpuUsec === null ? null : readProcessJobScopeCpuUsageUsec();
+                const cpuMilliCores = finalCpuUsec > initialCpuUsec && elapsedMs > 0
+                  ? Math.ceil((finalCpuUsec - initialCpuUsec) / elapsedMs) : undefined;
+                await report({ kind: 'slot-completed', status: 0,
+                  ...(Number.isSafeInteger(cpuMilliCores) ? { cpuMilliCores } : {}) });
+              } else if (Number.isSafeInteger(result) && !cancellation.signal.aborted) {
+                await report({ kind: 'slot-completed', status: result });
+              }
+              return result;
+            }).finally(async () => {
+              payloadSettled = true;
+              // Only the outermost admission owns its jobs scope. A client nested in
+              // another admitted payload shares that scope with its parent.
+              if (!ownsScope) return;
+              const peakKiB = await (readJobPeakKiB ?? readProcessJobScopeWorkingSetKiB)();
+              if (!Number.isSafeInteger(peakKiB) || peakKiB <= 0) return;
+              await report({ kind: 'slot-working-set', peakKiB, className: request.className,
+                resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry });
+            });
+            payload.then(() => control?.destroy(), () => control?.destroy());
+          }
+          if (payload) return await payload;
+        }
+      } finally {
+        cancellation.signal.removeEventListener('abort', onAbort);
+        control.destroy();
+        if (!payload) {
+          await resources?.release?.();
+          resources = null;
+          await closeSlot();
+        }
+      }
+      // A single lost connection can replay on the same broker. An endpoint
+      // that repeatedly disconnects before it answers waits for replacement
+      // or the existing catch-up (a crashed broker can leave its inode behind).
+      if (!answered && socketIdentity && socketIdentity === unansweredEndpoint) {
+        const observer = createFileChangeObserver([root], {
+          isRelevant: (_directory, name) => name == null || String(name) === basename(address),
+        });
+        try {
+          await observer.wait({ snapshot: socketIdentity, readSnapshot: readSocketIdentity,
+            maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal: cancellation.signal });
+        } finally { observer.close(); }
+      }
+      unansweredEndpoint = answered ? undefined : socketIdentity;
+    }
+    cancellation.signal.throwIfAborted();
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    control?.destroy();
+    await closeSlot();
+    await resources?.release?.();
+    priorityScope?.dispose();
+    for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.off(name, interrupt);
+  }
+}
+
+class AdmissionRefusal extends Error {
+  constructor(reason, cause) {
+    super(cause ?? 'Host admission refused the task');
+    this.code = reason;
+    this.cause = cause;
+  }
+}
+
+/** Systemic 20:31Z: identity is the component plus the command's entry (program,
+ * package-manager script, or `--test`), never its argument list, so new file
+ * lists or flags reuse the recorded peak. */
+const SCRIPT_HOSTS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'node', 'tsx', 'bash', 'sh', 'corepack']);
+function commandArgv(command, args) {
+  const separator = args[0] === '--heavyweight-admitted-exec' ? args.indexOf('--') : -1;
+  return separator >= 0 ? args.slice(separator + 1) : [command, ...args];
+}
+
+function admissionExecutableName(token) {
+  return String(token ?? '').split(/[/\\]/u).at(-1).replace(/\.(?:cmd|exe)$/iu, '');
+}
+
+function admissionPayloadArgv(commandArgs) {
+  let tokens = commandArgs;
+  // Environment and package-manager launchers only start the admitted payload.
+  for (;;) {
+    const executable = admissionExecutableName(tokens[0]);
+    if (executable === 'env') {
+      tokens = tokens.slice(1);
+      while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[0] ?? '')) tokens = tokens.slice(1);
+    } else if (['corepack', 'npx', 'bunx'].includes(executable)) {
+      tokens = tokens.slice(1);
+    } else if (['pnpm', 'npm', 'yarn'].includes(executable)) {
+      let index = 1;
+      while (/^(?:--(?:dir|cwd|filter|prefix)|-[CF])(?:=|$)/u.test(tokens[index] ?? '')) {
+        index += tokens[index].includes('=') ? 1 : 2;
+      }
+      if (!['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
+      tokens = tokens.slice(index + 1);
+    } else {
+      return tokens;
+    }
+  }
+}
+
+function isFiniteDirectVitestCommand(commandArgs) {
+  const [executable, ...args] = admissionPayloadArgv(commandArgs);
+  const program = admissionExecutableName(executable);
+  let vitestArgs = args;
+  if (program !== 'vitest') {
+    // The executable path in a direct Node invocation precedes Vitest's argv.
+    if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
+    vitestArgs = args.slice(1);
+  }
+  const [subcommand] = vitestArgs;
+  if (subcommand === 'watch' || subcommand === 'dev') return false;
+  let finite = subcommand === 'run';
+  for (const arg of vitestArgs) {
+    if (['--run', '--run=true', '--watch=false', '--no-watch'].includes(arg)) finite = true;
+    else if (/^(?:--watch(?:=|$)|--no-run$|--run=)/u.test(arg)) return false;
+  }
+  return finite;
+}
+
+export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [] }) {
+  const tokens = admissionPayloadArgv(commandArgv(command, args));
+  const program = index => admissionExecutableName(tokens[index]);
+  const entry = [program(0)];
+  // A package manager names the script it runs (`pnpm run test`) and a script runner
+  // the file (`node x.mjs`); any other program is its own identity, so its arguments
+  // (`vitest run <files>`) never split it into a new identity per file list.
+  if (SCRIPT_HOSTS.has(program(0))) for (const token of tokens.slice(1)) {
+    if (token === '--test') { entry.push(token); break; }
+    if (token.startsWith('-')) continue;
+    entry.push(token);
+    if (!['run', 'exec', 'x', 'dlx'].includes(token)) break;
+  }
+  return { component: relative(repoDir, cwd) || '.', entry: entry.join(' ') };
+}
+
+export async function resolveAdmissionCheckoutTree(repoDir, { env, signal } = {}) {
+  try {
+    const { stdout } = await execFileAsync('git', ['--no-optional-locks', '-C', repoDir, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
+      { env, signal });
+    return stdout.trim();
+  } catch (error) {
+    // Validation can run in a Git-free checkout or before its first commit.
+    if (signal?.aborted) throw error;
+    return '';
+  }
+}
+
+async function admissionJudgment({ repoDir, component, commandArgs, selectedFiles, treeIds, projects, env, signal }) {
+  const [program, ...args] = commandArgs;
+  // A routed mirror may have no Git metadata. Its launcher can supply the
+  // source checkout's revision. Explicit exact-tree judgments take precedence.
+  const checkoutTree = treeIds.length === 0
+    ? (await resolveAdmissionCheckoutTree(repoDir, { env, signal })) || env.HAPPIER_ADMISSION_SOURCE_TREE
+    : '';
+  const repoArg = argument => {
+    if (!isAbsolute(argument)) return argument;
+    const path = relative(repoDir, argument);
+    return path === '..' || path.startsWith('../') ? argument : { repoPath: path || '.' };
+  };
+  const selection = selectedFiles.length ? selectedFiles : projects ?? [];
+  const commandDigest = createHash('sha256').update(JSON.stringify([
+    component ?? (relative(repoDir, process.cwd()) || '.'),
+    program === process.execPath ? 'node' : repoArg(program), args.map(repoArg), [...new Set(selection)].sort(),
+  ])).digest('hex');
+  return { treeIds: checkoutTree ? [checkoutTree] : treeIds, commandDigest };
+}
+
+function applyWorkerLimit(env, workers, className) {
+  const limit = String(workers);
+  env.HAPPIER_ADMISSION_WORKERS = limit;
+  env.GOMAXPROCS = limit; // Go, esbuild, Bun, and the destination TypeScript launcher
+  env.UV_THREADPOOL_SIZE = limit;
+  env.npm_config_child_concurrency = limit;
+  env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS = limit;
+  for (const name of ['HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS',
+    'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS']) {
+    if (env[name] !== undefined) env[name] = String(boundedWorkerOption(env[name], workers));
+  }
+  if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS) env.HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS = limit;
+}
+
+function boundedWorkerOption(value, workers) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? Math.min(parsed, workers) : workers;
+}
+
+function applyWorkerLimitToArgs(command, args, env) {
+  const workers = Number(env.HAPPIER_ADMISSION_WORKERS);
+  if (!Number.isSafeInteger(workers) || workers < 1) return args;
+  const payload = args[0] === '--heavyweight-admitted-exec' && args[1] === '--' ? 2 : -1;
+  const executable = basename(payload === -1 ? command : args[payload] ?? '').replace(/\.(?:cmd|exe)$/, '');
+  const firstArg = payload + 1;
+  const commandArgs = args.slice(firstArg);
+  const isNodeTest = ['node', 'nodejs'].includes(executable) && commandArgs.includes('--test');
+  const isVitest = executable === 'vitest'
+    || (['pnpm', 'yarn', 'npm'].includes(executable) && commandArgs.some(arg => arg === 'vitest' || /^test(?::|$)/.test(arg)))
+    || (['node', 'nodejs'].includes(executable) && commandArgs.some(arg => /(?:^|[/\\])vitest\.mjs$/.test(arg)));
+  if (!isNodeTest && !isVitest) return args;
+
+  const bounded = args.slice(0, firstArg);
+  let explicitNodeConcurrency = false;
+  for (let index = 0; index < commandArgs.length; index += 1) {
+    const arg = commandArgs[index];
+    const [flag, value] = arg.split('=', 2);
+    if (flag === '--test-concurrency' ? !isNodeTest : !isVitest || !ADMISSION_CPU_WORKER_FLAGS.includes(flag)) {
+      bounded.push(arg);
+      continue;
+    }
+    explicitNodeConcurrency ||= flag === '--test-concurrency';
+    if (value !== undefined) bounded.push(`${flag}=${boundedWorkerOption(value, workers)}`);
+    else if (commandArgs[index + 1] && !commandArgs[index + 1].startsWith('-')) {
+      bounded.push(flag, String(boundedWorkerOption(commandArgs[++index], workers)));
+    } else bounded.push(arg);
+  }
+  if (isNodeTest && !explicitNodeConcurrency) bounded.splice(firstArg, 0, `--test-concurrency=${workers}`);
+  return bounded;
+}
+
+export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, ...options } = {}) {
+  let payloadStarted = false;
+  let payloadStartedAt;
+  try {
+    const identity = options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
+    const commandArgs = authoredArgs ?? commandArgv(command, args);
+    const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
+      && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
+        || (options.className === 'validation' && isFiniteDirectVitestCommand(commandArgs)));
+    const admission = { ...identity, ...options, commandArgs, settleStalledPayload,
+      cpuCost: resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
+    };
+    const launch = (env, signal, onProgress) => {
+      payloadStarted = true;
+      payloadStartedAt = Date.now();
+      const boundedArgs = applyWorkerLimitToArgs(command, args, env);
+      // The launcher would only exec this known binary in the inherited jobs slice.
+      if (command === launcherPath && boundedArgs[0] === '--heavyweight-admitted-exec'
+        && boundedArgs[1] === '--' && boundedArgs[2] === process.execPath && isInAdmissionJobsSlice(process.pid)) {
+        return runPayload({ command: process.execPath, args: boundedArgs.slice(3), env, signal, onProgress });
+      }
+      return runPayload({ command, args: boundedArgs, env, signal, onProgress });
+    };
+    const nativeCustody = validationPreparation
+      ? await import('../dev_targets/native_custody_preparation.mjs')
+      : undefined;
+    const nativeOptions = nativeCustody?.resolveCliNativeCustodyOptions(validationPreparation);
+    const nativeRepoDir = validationPreparation?.repoDir ?? options.repoDir ?? process.cwd();
+    const stale = Symbol('stale native custody');
+    let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal, onProgress) => {
+      const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
+      return current ? await launch(env, signal, onProgress) : stale;
+    } : launch);
+    if (status === stale) {
+      // Release the first reservation before waiting for native-build capacity.
+      // On readmission the payload's existing setup check owns the verdict.
+      console.error('[native-custody] preparation became stale during validation admission; preparing current sources');
+      await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, {
+        ...(options.env ?? process.env),
+        HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
+      }, { ...nativeOptions, signal: options.signal });
+      console.error('[native-custody] readmitting validation after native preparation');
+      status = await runAdmittedTask(admission, launch);
+    }
+    // The dispatcher's wall clock includes queue wait. Report the admitted run
+    // time on this host's clock for its duration projection (overrun p99).
+    if (options.failureId) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
+    return status;
+  } catch (error) {
+    if (error instanceof StalledAdmission || error.cause instanceof StalledAdmission) return 124;
+    if (error.name === 'AbortError') return 130;
+    if (error instanceof AdmissionRefusal && error.code === 'HSTACK_ADMISSION_INHERITANCE_REQUIRED') {
+      console.error(`[preferred-execution] ${error.code}: nested command must inherit its parent’s admission grant`);
+      return 1;
+    }
+    const env = options.env ?? process.env;
+    if (options.requireInherited || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+      || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) {
+      console.error(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+    if (!(error instanceof AdmissionRefusal)) {
+      console.error(`[preferred-execution] admission client failed (${error.code ?? error.name})`);
+    }
+    return failure(error instanceof AdmissionRefusal ? error.code : 'unavailable',
+      payloadStarted ? undefined : options.failureId, error.cause);
+  }
+}
+
+async function resolveNativeHostAdmissionContext(env, signal) {
+  // The native owner defines host identity. This one-shot metadata query runs
+  // before cold mutation admission; a queued client never runs it again.
+  const owner = fileURLToPath(new URL('./native_host_admission_state.sh', import.meta.url));
+  return await new Promise((resolveContext, reject) => {
+    const child = spawn('/bin/sh', ['-c',
+      '. "$1" && resolve_native_host_admission_root && printf "\\n" && resolve_native_host_admission_machine',
+      'host-admission-identity', owner], { env, signal, stdio: ['ignore', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.on('data', value => { stdout += value; });
+    child.once('error', reject);
+    child.once('close', status => {
+      const [root, machine] = stdout.trim().split('\n');
+      if (status !== 0 || !root || !machine) {
+        reject(new Error('Native host admission identity is unavailable'));
+      } else resolveContext({ root, machine });
+    });
+  });
+}
+
+/** In-process mutation shares the native command's reservation and lifecycle. */
+export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
+  env = process.env, signal } = {}, action) {
+  if (process.platform !== 'linux') return await action(env, signal);
+  const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
+    && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
+  const context = hostIdentity ? { root: env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
+    machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
+  const { resolveHeavyweightMemoryFloorKiB } = await import('../dev_targets/remote_commands.mjs');
+  const floorKiB = resolveHeavyweightMemoryFloorKiB(className,
+    { machine: env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local' });
+  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, locks, env, signal }, action);
+}
+
+export async function runAdmissionClient(argv = process.argv.slice(2)) {
+  const delimiter = argv.indexOf('--');
+  const options = delimiter < 0 ? argv : argv.slice(0, delimiter);
+  const value = name => options.find(item => item.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const root = value('root');
+  if (!root) throw new Error('host admission root is required');
+  // A routed dispatch admits its \`bash -c\` wrapper; the dispatcher forwards the
+  // command's own argv and cwd so the identity is the command's, not the wrapper's.
+  const identityArgs = options.filter(item => item.startsWith('--identity-arg=')).map(item => item.slice('--identity-arg='.length));
+  const repoDir = value('repo') ?? process.cwd();
+  const identity = identityArgs.length ? admissionCommandIdentity({ repoDir,
+    cwd: resolve(repoDir, value('identity-cwd') ?? '.'), command: identityArgs[0], args: identityArgs.slice(1) }) : {};
+  const projects = value('projects')?.split('\n').filter(Boolean);
+  if (options.some(option => ['--sample', '--queue-snapshot', '--active-count', '--waiting-count', '--unreserved-memory', '--check'].includes(option))) {
+    const sample = await requestAdmissionSample(root, options.includes('--check')
+      ? { kind: 'check', className: value('class'), floorKiB: Number(value('floor-kib')),
+        cpuCost: resolveAdmissionCpuCost(value('class')) }
+      // Placement's sample for a routed command: the broker answers the floor it would reserve for this identity.
+      : { kind: 'sample', ...(options.includes('--queue-snapshot') ? { includeQueue: true } : {}),
+        ...(identity.entry !== undefined && value('class') ? { identity: { ...identity,
+        resourceClass: value('class'), floorKiB: Number(value('floor-kib')), projects: projects ?? [] } } : {}) });
+    if (options.includes('--check')) process.exitCode = sample.kind === 'admitted' ? 0 : 1;
+    else {
+      const selected = options.includes('--active-count') ? sample.activeCount
+        : options.includes('--waiting-count') ? sample.waitingCount
+          : options.includes('--unreserved-memory') ? sample.unreservedMemoryKiB
+            : JSON.stringify(options.includes('--sample') && !value('class')
+              ? { ...sample, hostAvailableMemoryKiB: readLinuxHostAvailableMemoryKiB() } : sample);
+      process.stdout.write(String(selected) + '\n');
+    }
+    return;
+  }
+  if (!options.includes('--run') || delimiter < 0 || !argv[delimiter + 1]) throw new Error('admission requires a command');
+  const validationKind = value('validation-kind');
+  const validationPreparation = validationKind && {
+    validationKind,
+    componentRelativeDir: value('component-relative-dir'),
+    requiredTools: value('required-tools'),
+    preparationScope: value('preparation-scope'),
+    repoDir: value('repo-dir'),
+  };
+  const judgmentSelectionFile = value('judged-files-file');
+  const selectedFiles = options.filter(item => item.startsWith('--judged-file=')).map(item => item.slice('--judged-file='.length));
+  if (judgmentSelectionFile) {
+    const files = JSON.parse(await readFile(judgmentSelectionFile, 'utf8'));
+    if (!Array.isArray(files) || !files.every(file => typeof file === 'string')) throw new Error('invalid admission file selection');
+    for (const file of files) selectedFiles.push(file);
+  }
+  process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
+    floorKiB: Number(value('floor-kib')), machine: value('machine'),
+    projects, treeIds: value('judged-trees')?.split(','),
+    selectedFiles,
+    repoDir, locks: JSON.parse(value('workspace-locks') ?? '[]'),
+    noWait: options.includes('--no-wait'), requireInherited: options.includes('--require-inherited'),
+    failureId: value('failure-id'), command: argv[delimiter + 1], args: argv.slice(delimiter + 2),
+    ...(identityArgs.length ? { authoredArgs: identityArgs } : {}) });
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  runAdmissionClient().catch(error => {
+    console.error(`[preferred-execution] admission client unavailable (${error.code ?? error.name})`);
+    process.exitCode = 1;
+  });
+}

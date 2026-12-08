@@ -1,8 +1,119 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createAgentSessionTurnInvariant } from './agentSessionTurnInvariant';
 
 describe('createAgentSessionTurnInvariant', () => {
+    it('maps an adopted Agent\'s provider-started turn onto the Session turn the crashed runner admitted, once', () => {
+        const pending = ['admitted-turn'];
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1', takeAdoptedTurnId: () => pending.shift() ?? null });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        });
+        // Every backend surfaces the adopted answer as its own provider turn.
+        expect(observe({ kind: 'turn-start', turnId: 'backend-turn', startedBy: 'provider' }))
+            .toMatchObject({ status: 'accepted', event: { kind: 'turn-start', turnId: 'admitted-turn' } });
+        expect(observe({ kind: 'message-delta', turnId: 'backend-turn', channel: 'assistant', text: 'rest of the answer' }))
+            .toMatchObject({ status: 'accepted', event: { turnId: 'admitted-turn' } });
+        expect(observe({ kind: 'turn-complete', turnId: 'backend-turn' }))
+            .toMatchObject({ status: 'accepted', event: { kind: 'turn-complete', turnId: 'admitted-turn' } });
+        // Single use: a later provider turn keeps its own id.
+        expect(observe({ kind: 'turn-start', turnId: 'later', startedBy: 'provider' }))
+            .toMatchObject({ status: 'accepted', event: { turnId: 'later' } });
+    });
+
+    it('admits a registered continuation from its original tool after a newer foreground turn', () => {
+        const original = Object.freeze({ permission: 'read-only' });
+        let current: Readonly<{ permission: string }> = original;
+        const captureToolContext = vi.fn(() => current);
+        const invariant = createAgentSessionTurnInvariant({
+            sessionId: 'session-1', providerContinuations: { captureToolContext },
+        });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        });
+        const tool = { kind: 'tool-call', toolCallId: 'background', toolName: 'Bash', input: {} };
+        expect(observe({ kind: 'turn-start', turnId: 'first', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({ ...tool, turnId: 'first' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'first' }).status).toBe('accepted');
+        current = Object.freeze({ permission: 'yolo' });
+        expect(observe({ kind: 'turn-start', turnId: 'second', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'second' }).status).toBe('accepted');
+        const registration = { kind: 'provider-continuation-registered', continuationId: 'task',
+            parentTurnId: 'first', parentToolCallId: 'background' };
+        expect(observe(registration).status).toBe('accepted');
+        expect(observe(registration).status).toBe('rejected');
+        expect(observe({ kind: 'provider-tool-contexts-released', parentTurnId: 'first', toolCallIds: ['background'] }).status).toBe('accepted');
+        const start = { kind: 'turn-start', startedBy: 'provider', turnId: 'continuation',
+            causedByTurnId: 'first', continuationId: 'task' };
+        expect(observe(start)).toMatchObject({ status: 'accepted', providerContinuationContext: original });
+        expect(observe({ kind: 'turn-complete', turnId: 'continuation' }).status).toBe('accepted');
+        expect(observe({ ...start, turnId: 'reused' }).status).toBe('rejected');
+        expect(observe({ ...registration, continuationId: 'released-tool' }).status).toBe('rejected');
+        expect(captureToolContext).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['missing', 'released', 'sidechain', 'unadvertised'] as const)(
+        'does not grant continuation ownership for a %s tool witness', (source) => {
+            const captureToolContext = vi.fn(() => ({ permission: 'default' }));
+            const invariant = createAgentSessionTurnInvariant({
+                sessionId: 'session-1',
+                ...(source === 'unadvertised' ? {} : { providerContinuations: { captureToolContext } }),
+            });
+            let sequence = 0;
+            const observe = (event: Record<string, unknown>) => invariant.observe({
+                sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+            });
+            observe({ kind: 'turn-start', turnId: 'first', startedBy: 'provider' });
+            if (source !== 'missing') {
+                observe({ kind: 'tool-call', turnId: 'first', toolCallId: 'background', toolName: 'Bash', input: {},
+                    ...(source === 'sidechain' ? { sidechainId: 'child' } : {}) });
+            }
+            observe({ kind: 'turn-complete', turnId: 'first' });
+            const registration = { kind: 'provider-continuation-registered', continuationId: 'task',
+                parentTurnId: 'first', parentToolCallId: 'background' };
+            if (source === 'released') {
+                expect(observe(registration).status).toBe('accepted');
+                expect(observe({ kind: 'provider-continuation-released', continuationId: 'task' }).status).toBe('accepted');
+            } else {
+                expect(observe(registration).status).toBe('rejected');
+            }
+            expect(observe({ kind: 'turn-start', startedBy: 'provider', turnId: 'continuation',
+                causedByTurnId: 'first', continuationId: 'task' }).status).toBe('rejected');
+            expect(invariant.read().activeTurnId).toBeNull();
+            if (source === 'unadvertised' || source === 'sidechain') expect(captureToolContext).not.toHaveBeenCalled();
+        },
+    );
+
+    it('accepts delayed usage without reopening a completed turn or changing its attribution', () => {
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        });
+        const usage = { kind: 'usage-observed', turnId: 'first', observationId: 'late-usage',
+            source: 'acp-prompt-usage', scope: 'turn_delta',
+            tokens: { input: 22040, output: 41, total: 22081, cacheRead: 640, cacheWrite: 0, reasoning: 35 } };
+        expect(observe({ kind: 'turn-start', turnId: 'first', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'first' }).status).toBe('accepted');
+        expect(observe(usage)).toMatchObject({ status: 'accepted', event: { turnId: 'first' } });
+        expect(invariant.read()).toMatchObject({ activeTurnId: null, knownTurnCount: 0 });
+        for (const turnId of ['second', 'third']) {
+            expect(observe({ kind: 'turn-start', turnId, startedBy: 'provider' }).status).toBe('accepted');
+            expect(observe(usage)).toMatchObject({ status: 'accepted', event: { turnId: 'first' } });
+            expect(invariant.read()).toMatchObject({ activeTurnId: turnId, knownTurnCount: 1 });
+            expect(observe({ kind: 'turn-complete', turnId }).status).toBe('accepted');
+        }
+        expect(observe({ ...usage, sessionId: 'other' })).toMatchObject({
+            status: 'rejected', diagnostic: { code: 'agent_runtime_event_session_mismatch' },
+        });
+        expect(observe({ kind: 'runtime-ended', cause: 'providerEnded', retryable: false }).status).toBe('accepted');
+        expect(observe(usage)).toMatchObject({
+            status: 'rejected', diagnostic: { code: 'agent_runtime_event_after_runtime_end' },
+        });
+    });
+
     it('admits skill evidence only for its current active turn', () => {
         const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
         let sequence = 0;
@@ -112,7 +223,7 @@ describe('createAgentSessionTurnInvariant', () => {
         });
     });
 
-    it('binds provider identity once and treats an identical replay as idempotent', () => {
+    it('checks the first explicit resume identity, then accepts provider rekeys and dedupes identical replays', () => {
         const invariant = createAgentSessionTurnInvariant({
             sessionId: 'session-1',
             expectedProviderSessionId: 'provider-1',
@@ -145,8 +256,8 @@ describe('createAgentSessionTurnInvariant', () => {
             emittedAtMs: 4,
             kind: 'provider-session-id',
             providerSessionId: 'provider-2',
-        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_provider_session_conflict' } });
-        expect(invariant.read().providerSessionId).toBe('provider-1');
+        })).toMatchObject({ status: 'accepted' });
+        expect(invariant.read().providerSessionId).toBe('provider-2');
     });
 
     it('dedupes the provider session id on the matched PAIR, so a later log-path republish is not swallowed', () => {
@@ -243,6 +354,60 @@ describe('createAgentSessionTurnInvariant', () => {
             text: 'late',
         })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
         expect(invariant.read()).toMatchObject({ activeTurnId: null, knownTurnCount: 0 });
+    });
+
+    it('admits only the unresolved tool result after its owning turn terminates', () => {
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        });
+
+        expect(observe({ kind: 'turn-start', turnId: 'turn-1', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({
+            kind: 'tool-call', turnId: 'turn-1', toolCallId: 'call-1', toolName: 'action_execute', input: {},
+        }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'turn-1' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-start', turnId: 'turn-2', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({
+            kind: 'tool-result', turnId: 'turn-1', toolCallId: 'unknown-call', output: {},
+        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
+        expect(observe({
+            kind: 'tool-result', turnId: 'turn-1', toolCallId: 'call-1', output: { ok: true },
+        }).status).toBe('accepted');
+        expect(observe({
+            kind: 'tool-result', turnId: 'turn-1', toolCallId: 'call-1', output: { ok: true },
+        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
+        expect(observe({
+            kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'late',
+        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
+    });
+
+    it('reserves a terminal turn id until its retained tool result arrives', () => {
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        });
+
+        expect(observe({ kind: 'turn-start', turnId: 'turn-1', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({
+            kind: 'tool-call', turnId: 'turn-1', toolCallId: 'call-1', toolName: 'action_execute', input: {},
+        }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'turn-1' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-start', turnId: 'turn-2', startedBy: 'provider' }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-complete', turnId: 'turn-2' }).status).toBe('accepted');
+
+        expect(observe({
+            kind: 'input-accepted', inputIds: ['replacement-input'],
+            delivery: { kind: 'newTurn', turnId: 'turn-1' },
+        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_reused' } });
+        expect(observe({
+            kind: 'turn-start', turnId: 'turn-1', startedBy: 'provider',
+        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_reused' } });
+        expect(observe({
+            kind: 'tool-result', turnId: 'turn-1', toolCallId: 'call-1', output: { ok: true },
+        }).status).toBe('accepted');
     });
 
     it.each(['turn-complete', 'turn-cancelled'] as const)('accepts one exact rollback boundary after %s', (terminalKind) => {
@@ -393,7 +558,7 @@ describe('createAgentSessionTurnInvariant', () => {
         expect(invariant.read().activeTurnId).toBe('turn-2');
     });
 
-    it('requires active and accepted-delivery resolution before runtime-ended and rejects every post-end event', () => {
+    it.each(['pending', 'active'] as const)('accepts runtime-ended with a %s turn and rejects every post-end event', (state) => {
         const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
         expect(invariant.observe({
             sequence: 1,
@@ -403,28 +568,16 @@ describe('createAgentSessionTurnInvariant', () => {
             inputIds: ['input-1'],
             delivery: { kind: 'newTurn', turnId: 'turn-1' },
         })).toMatchObject({ status: 'accepted' });
-        expect(invariant.observe({
-            sequence: 2,
-            sessionId: 'session-1',
-            emittedAtMs: 2,
-            kind: 'runtime-ended',
-            cause: 'connectionLost',
-            retryable: true,
-        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_ended_with_pending_delivery' } });
+        if (state === 'active') {
+            expect(invariant.observe({
+                sequence: 2, sessionId: 'session-1', emittedAtMs: 2,
+                kind: 'turn-start', turnId: 'turn-1', startedBy: 'host',
+            })).toMatchObject({ status: 'accepted' });
+        }
         expect(invariant.observe({
             sequence: 3,
             sessionId: 'session-1',
             emittedAtMs: 3,
-            kind: 'input-delivery-failed',
-            inputIds: ['input-1'],
-            delivery: { kind: 'newTurn', turnId: 'turn-1' },
-            issue: { code: 'delivery_failed', severity: 'error' },
-            duplicateRisk: 'unknown',
-        })).toMatchObject({ status: 'accepted' });
-        expect(invariant.observe({
-            sequence: 4,
-            sessionId: 'session-1',
-            emittedAtMs: 4,
             kind: 'runtime-ended',
             cause: 'connectionLost',
             retryable: true,
@@ -436,7 +589,10 @@ describe('createAgentSessionTurnInvariant', () => {
             kind: 'provider-session-id',
             providerSessionId: 'late-provider',
         })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_event_after_runtime_end' } });
-        expect(invariant.read()).toMatchObject({ runtimeEnded: true, providerSessionId: null });
+        expect(invariant.read()).toMatchObject({
+            runtimeEnded: true, providerSessionId: null, activeTurnId: null,
+            knownTurnCount: 0, pendingAcceptedTurnCount: 0,
+        });
 
         const failedBeforeCustody = createAgentSessionTurnInvariant({ sessionId: 'session-2' });
         expect(failedBeforeCustody.observe({

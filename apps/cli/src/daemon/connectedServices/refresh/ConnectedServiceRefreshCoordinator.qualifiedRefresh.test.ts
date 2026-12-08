@@ -1,3 +1,9 @@
+import { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import axios from 'axios';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { ConnectedServiceSpawnCredentialRefreshError } from '../resolveConnectedServiceAuthForSpawn';
+import { buildConnectedServiceCredentialRefreshSpawnErrorResult } from '../diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,9 +29,9 @@ import { logger } from '@/ui/logger';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type {
   ConnectedAccountConfigurationRecord,
-} from '@/plugins/runtime/connectedAccounts/configurationOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import {
   createLocalPathPluginDistributionIdentity,
@@ -43,6 +49,13 @@ import {
 } from './ConnectedServiceRefreshCoordinator';
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
+
+// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
+vi.mock('undici', async importOriginal => {
+  const runtime = await importOriginal<typeof import('undici')>();
+  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+});
 
 const service = Object.freeze({
   pluginId: 'happier.agent.codex',
@@ -74,6 +87,7 @@ async function createTrustedLocalLinkInstall(input: Readonly<{
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await Promise.all(createdRegistries.splice(0).map(async (registry) => {
     await registry.dispose();
@@ -84,6 +98,366 @@ afterEach(async () => {
 });
 
 describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () => {
+  it.each(['connected', 'refresh_failed_retryable'] as const)('admits a non-expiring GitHub token with %s health without an SCM identity probe', async status => {
+    const harness = await createBuiltInQualifiedRefreshHarness({ additionalPluginIds: ['happier.scm.forge.github'] });
+    createdRegistries.push(harness);
+    const ref = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
+      accountId: 'ca_0b16429d-6307-4700-b908-e56aee0e86f8' };
+    const profile: QualifiedConnectedAccountProfileV4 = {
+      ref, authenticationModeId: 'native-import', status, kind: 'token', expiresAt: null,
+      revisionSemantics: 'revisioned', credentialRevision: firstRevision,
+      configurationRevision: null, configurationReady: true, displayName: 'fixture', scopes: [],
+    };
+    const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref, authenticationModeId: profile.authenticationModeId, revisionSemantics: 'revisioned',
+      credentialRevision: firstRevision, configurationRevision: null, metadata: { scopes: [] },
+      content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+        payload: { v: 1, values: { token: 'github_pat_fixture' } }, randomBytes: length => new Uint8Array(length) }),
+    });
+    if (credential.revisionSemantics !== 'revisioned') throw new Error('Expected revisioned fixture');
+    harness.readCredential.mockImplementation(async () => credential);
+    // Captured r1115i /user response: SCM core rate limiting must not gate token delivery to Pi.
+    const transport = vi.fn(async () => new Response('{}', { status: 403,
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'core' } }));
+    vi.stubGlobal('fetch', transport);
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile }))
+      .resolves.toMatchObject({ status: 'ready', profile: { ...profile, status: 'connected' } });
+    expect(transport).not.toHaveBeenCalled();
+    expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+      profile: { ...profile, status: 'needs_reauth' },
+    })).resolves.toMatchObject({ status: 'reconnect_required' });
+  });
+
+  it('still refuses an expired OAuth credential when refresh is unavailable', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+      profile: { ref: harness.account, authenticationModeId: 'oauth', status: 'connected', kind: 'oauth',
+        expiresAt: now - 1, revisionSemantics: 'revisioned', credentialRevision: firstRevision,
+        configurationRevision: null, configurationReady: true, displayName: 'fixture', scopes: [] },
+    })).resolves.toMatchObject({ status: 'refresh_failed' });
+  });
+
+  it('retains the typed HTTP409 cause when authoritative health settlement fails', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const warn = vi.spyOn(logger, 'warn');
+    // This is the authoritative status-health settlement, distinct from the derived export projection.
+    harness.mutateCredentialHealth.mockImplementationOnce(async input => {
+      await mutateQualifiedConnectedAccountCredentialHealthV4(input);
+      return { success: true, credentialRevision: harness.firstRevision, configurationRevision: null };
+    });
+    vi.spyOn(axios, 'patch').mockResolvedValueOnce({ status: 409, data: {
+      error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
+      credentialRevision: null, configurationRevision: null,
+    } });
+    const result = await harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+      profile: { ref: harness.account, status: 'connected', authenticationModeId: 'oauth',
+        revisionSemantics: 'revisioned', credentialRevision: harness.firstRevision,
+        configurationRevision: null, configurationReady: true, kind: 'oauth',
+        expiresAt: null, displayName: 'work', scopes: ['openid'] },
+    });
+    const reason = 'connect_credential_mutation_superseded:credential_revision_mismatch';
+    expect(result).toMatchObject({ status: 'refresh_failed', reason });
+    if (result.status === 'ready') throw new Error('Expected status-health settlement refusal');
+    const refusal = buildConnectedServiceCredentialRefreshSpawnErrorResult({ agentId: 'opencode',
+      error: new ConnectedServiceSpawnCredentialRefreshError({ kind: 'transient_refresh_failed',
+        serviceId: 'happier.agent.codex/openai-codex', profileId: harness.account.accountId, reason: result.reason }),
+    });
+    expect(refusal).toMatchObject({ errorDetail: { uxDiagnostic: {
+      code: 'connected_service_credential_refresh_unavailable', retryable: true, diagnostics: { reason },
+    } } });
+    expect(JSON.stringify(warn.mock.calls)).toContain(reason);
+  });
+
+  it.each(['request_auth', 'spawn', 'configuration'] as const)(
+    'publishes committed refresh after registry retirement through %s', async entryPoint => {
+      const onCredentialUpdated = vi.fn();
+      const harness = await createBuiltInQualifiedRefreshHarness({
+        onQualifiedConnectedAccountCredentialUpdated: onCredentialUpdated,
+      });
+      createdRegistries.push(harness);
+      const status = await harness.establishedRuntimeOwner.invokeWithReceipt({
+        account: harness.account, operation: { kind: 'status' },
+      });
+      const persist = harness.mutateCredential.getMockImplementation()!;
+      harness.mutateCredential.mockImplementationOnce(async params => {
+        await retireAdmittedPluginRuntimeRegistry({
+          controller: harness.controller, registry: harness.registry, happyHomeDir: harness.happyHomeDir,
+        });
+        return persist(params);
+      });
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+      }), { status: 200, headers: { 'content-type': 'application/json' } })));
+      if (entryPoint === 'request_auth') {
+        await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+          account: harness.account, expectedCredentialRevision: harness.firstRevision,
+        })).resolves.toBe(true);
+      } else if (entryPoint === 'spawn') {
+        await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+          profile: { ref: harness.account, status: 'connected', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: harness.firstRevision,
+            configurationRevision: null, configurationReady: true, kind: 'oauth',
+            expiresAt: harness.now - 1, displayName: 'work', scopes: ['openid'] },
+        })).resolves.toMatchObject({ status: 'ready', profile: { credentialRevision: harness.secondRevision } });
+      } else {
+        await expect(harness.coordinator.applyQualifiedConnectedAccountConfigurationConsequence({
+          account: harness.account, authenticationModeId: 'oauth', configurationScope: 'service',
+          behavior: 'refresh', runtimeConfigurationRevision: status.basis.runtimeConfigurationRevision!,
+        })).resolves.toBeUndefined();
+      }
+      expect(harness.controller.isRuntimeRegistryCurrent(harness.registry)).toBe(false);
+      expect(await harness.readCredential()).toMatchObject({ credentialRevision: harness.secondRevision,
+        metadata: { kind: 'oauth' },
+        health: { status: 'connected', reconnectRequired: false } });
+      expect(harness.mutateCredential).toHaveBeenCalledOnce();
+      expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
+      expect(onCredentialUpdated).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('writes V4 credential bytes with the switched Account policy after refresh', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness({ accountMode: 'e2ee' });
+    createdRegistries.push(harness);
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: harness.credentials.encryption,
+    });
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint);
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));
+      return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 940,
+        signingKeyFingerprint: null, contentKeyFingerprint, accountScopedWriteV2At: 940 } };
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+      account: harness.account, expectedCredentialRevision: harness.firstRevision,
+    })).resolves.toBe(true);
+    expect(await harness.readCredential()).toMatchObject({
+      credentialRevision: harness.secondRevision,
+      content: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) },
+    });
+  });
+  it('publishes successful refresh health when the caller cancels at credential persistence', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const warn = vi.spyOn(logger, 'warn');
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    // The admitted Account mode is reused after exchange. Cancel at the Home
+    // write boundary, before the replacement is persisted, rather than relying
+    // on a second Account-mode read to trigger cancellation.
+    const persist = harness.mutateCredential.getMockImplementation()!;
+    harness.mutateCredential.mockImplementationOnce(async params => {
+      controller.abort();
+      if ('signal' in params && params.signal instanceof AbortSignal) params.signal.throwIfAborted();
+      return persist(params);
+    });
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+      account: harness.account, expectedCredentialRevision: harness.firstRevision, signal: controller.signal,
+    })).resolves.toBe(true);
+    expect(controller.signal.aborted).toBe(true);
+    const persisted = await harness.readCredential();
+    expect(persisted).toMatchObject({ credentialRevision: harness.secondRevision, health: {
+      status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: harness.now,
+    } });
+    if (persisted.authenticationModeId === null) throw new Error('Refreshed credential lost its authentication mode');
+    expect(parseQualifiedConnectedAccountCredentialPlaintextV1({
+      ref: persisted.ref, authenticationModeId: persisted.authenticationModeId,
+      metadata: persisted.metadata, plaintext: openQualifiedConnectedAccountContentEnvelope({
+        kind: 'credential', accountMode: 'plain', envelope: persisted.content,
+      }),
+    }).values).toMatchObject({ accessToken: 'access-new', refreshToken: 'refresh-new' });
+    expect(harness.mutateCredential).toHaveBeenCalledOnce();
+    expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.filter(([event]) => typeof event === 'string' && event.includes('did not settle'))).toEqual([]);
+  });
+
+  it.each(['write_failure', 'cancelled_write', 'quota_write_failure'] as const)('logs successful exchange with unconfirmed persistence without retrying the provider (%s)', async scenario => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const warn = vi.spyOn(logger, 'warn');
+    const controller = new AbortController();
+    harness.mutateCredential.mockImplementationOnce(async () => {
+      if (scenario === 'cancelled_write') controller.abort();
+      throw new Error('credential write response lost');
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const refresh = scenario === 'quota_write_failure'
+      ? harness.coordinator.refreshConnectedServiceCredentialForQuota({
+        serviceId: 'openai-codex', profileId: harness.account.accountId, force: true,
+        expectedCredentialRevision: harness.firstRevision,
+      })
+      : harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+        account: harness.account, expectedCredentialRevision: harness.firstRevision, signal: controller.signal,
+      });
+    if (scenario === 'cancelled_write') await expect(refresh).rejects.toMatchObject({ name: 'AbortError' });
+    else if (scenario === 'quota_write_failure') await expect(refresh).resolves.toBeNull();
+    else await expect(refresh).resolves.toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      '[DAEMON RUN] Qualified Connected Account refresh did not settle',
+      expect.objectContaining({
+        account: harness.account, credentialRevision: harness.firstRevision,
+        providerExchange: 'succeeded', persistenceOutcome: 'unknown',
+      }),
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(harness.mutateCredential).toHaveBeenCalledOnce();
+    // Quota retains its independent pre-refresh status observation; this lane
+    // does not change that health policy into a rotation-settlement receipt.
+    if (scenario !== 'quota_write_failure') expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider_401', 'provider_403', 'invalid_client'] as const)(
+    'does not latch materialization health from the broad %s category', async category => {
+      const harness = await createBuiltInQualifiedRefreshHarness();
+      createdRegistries.push(harness);
+      await persistConnectedServiceCredentialHealthForMaterializationFailure({
+        binding: { serviceId: 'openai-codex', profileId: 'work' }, now: harness.now,
+        diagnostic: { code: 'synthetic_resource_failure', providerId: 'codex', severity: 'blocking',
+          serviceId: 'openai-codex', reason: 'missing_access_token', credentialRefreshFailure: { category } },
+        qualifiedCredential: { token: harness.credentials.token, ref: harness.account,
+          expectedCredentialRevision: harness.firstRevision, expectedConfigurationRevision: null },
+        mutateCredentialHealth: harness.mutateCredentialHealth,
+      });
+      expect((await harness.readCredential()).health).toMatchObject({
+        status: 'refresh_failed_retryable', reconnectRequired: false, lastRefreshFailureKind: category,
+      });
+    });
+
+  it.each(['recovered', 'resource_still_unauthorized', 'refresh_reused', 'refresh_unknown', 'lease_contended', 'resource_forbidden'] as const)(
+    'recovers a resource 401 through one leased refresh before settling health (%s)', async (scenario) => {
+      const harness = await createBuiltInQualifiedRefreshHarness();
+      createdRegistries.push(harness);
+      const debug = vi.spyOn(logger, 'debug');
+      if (scenario === 'lease_contended') harness.acquireRefreshLease.mockResolvedValueOnce({
+        acquired: false, leaseUntil: harness.now + 60_000, ownerId: 'other-refresh-owner', credentialRevision: harness.firstRevision,
+      });
+      let resourceCalls = 0;
+      let tokenCalls = 0;
+      const order: string[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (request: string | URL | Request) => {
+        const url = String(request);
+        if (url.includes('/oauth/token')) {
+          tokenCalls += 1; order.push('token');
+          return new Response(JSON.stringify(scenario === 'refresh_reused'
+            ? { error: { code: 'refresh_token_reused' } }
+            : scenario === 'refresh_unknown' ? { error: 'other_error' }
+              : { access_token: 'synthetic-fresh-access', refresh_token: 'synthetic-fresh-refresh', expires_in: 3600 }),
+          { status: scenario.startsWith('refresh_') ? 401 : 200 });
+        }
+        if (url.includes('/usage')) {
+          resourceCalls += 1; order.push('resource');
+          return new Response('{}', { status: scenario === 'resource_forbidden' ? 403
+            : resourceCalls === 1 || scenario === 'resource_still_unauthorized' ? 401 : 200 });
+        }
+        throw new Error('Unexpected synthetic provider request');
+      }));
+      const profile: QualifiedConnectedAccountProfileV4 = {
+        ref: harness.account, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        credentialRevision: harness.firstRevision, configurationRevision: null, configurationReady: true,
+        kind: 'oauth', expiresAt: null, displayName: 'work', scopes: [],
+      };
+      const quotas = new ConnectedServiceQuotasCoordinator({
+        api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
+        credentials: harness.credentials, now: () => harness.now,
+        randomBytes: length => new Uint8Array(length),
+        qualifiedHealth: harness.coordinator,
+        qualifiedConnectedAccountRuntime: {
+          resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: harness.establishedRuntimeOwner,
+          listScheduledAccounts: async () => [profile], readQuota: async () => null,
+          writeProviderAccountUsage: async () => ({ success: true }),
+        },
+      });
+      try {
+        await quotas.tickOnce();
+        const noExchange = scenario === 'lease_contended' || scenario === 'resource_forbidden';
+        const refreshed = !noExchange && !scenario.startsWith('refresh_');
+        expect(order).toEqual(noExchange ? ['resource']
+          : refreshed ? ['resource', 'token', 'resource'] : ['resource', 'token']);
+        expect(tokenCalls).toBe(noExchange ? 0 : 1);
+        expect(resourceCalls).toBe(refreshed ? 2 : 1);
+        expect(harness.acquireRefreshLease).toHaveBeenCalledTimes(scenario === 'resource_forbidden' ? 0 : 1);
+        expect(harness.mutateCredential).toHaveBeenCalledTimes(refreshed ? 1 : 0);
+        expect((await harness.readCredential()).health).toMatchObject({
+          status: scenario === 'refresh_reused' ? 'needs_reauth'
+            : scenario === 'refresh_unknown' ? 'refresh_failed_retryable' : 'connected',
+          reconnectRequired: scenario === 'refresh_reused',
+        });
+        if (refreshed) {
+          expect((await harness.readCredential()).health).toMatchObject({
+            lastRefreshAttemptAt: harness.now, lastRefreshSuccessAt: harness.now,
+          });
+        } else if (scenario === 'refresh_reused' || scenario === 'refresh_unknown') {
+          expect((await harness.readCredential()).health).toMatchObject({
+            lastRefreshAttemptAt: harness.now, lastRefreshFailureAt: harness.now,
+            providerHttpStatus: 401,
+            providerErrorCode: scenario === 'refresh_reused' ? 'refresh_token_reused' : 'openai_codex_oauth_rejected',
+          });
+        }
+        if (scenario !== 'resource_forbidden') {
+          expect(debug).toHaveBeenCalledWith('[ConnectedServiceRefreshCoordinator] refresh lease', {
+            account: harness.account, credentialRevision: harness.firstRevision, configurationRevision: null,
+            machineId: 'machine-1', ownerId: 'machine-1:runtime-1', acquired: scenario !== 'lease_contended',
+            leaseOwnerId: scenario === 'lease_contended' ? 'other-refresh-owner' : 'machine-1:runtime-1',
+            leaseCredentialRevision: harness.firstRevision,
+          });
+        }
+        if (scenario === 'refresh_reused' || scenario === 'resource_forbidden') {
+          expect(debug).toHaveBeenCalledWith('[ConnectedServiceRefreshCoordinator] credential health write', expect.objectContaining({
+            account: harness.account, credentialRevision: harness.firstRevision, configurationRevision: null,
+            afterStatus: scenario === 'refresh_reused' ? 'needs_reauth' : 'connected',
+          }));
+        }
+      } finally {
+        await quotas.disposeInBandQuotaPersistence();
+      }
+    }, 30_000);
+
+  it.each([
+    ['an unclassified reconnect', 'unknown'],
+    ['a provider grant rejection', 'invalid_grant'],
+  ] as const)('keeps needs_reauth after %s across a scheduled status read, which checks local facts only', async (_case, statusReason) => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('A status read makes no provider request'); }));
+    const profile: QualifiedConnectedAccountProfileV4 = {
+      ref: harness.account, status: 'needs_reauth', statusReason, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+      credentialRevision: harness.firstRevision, configurationRevision: null, configurationReady: true,
+      kind: 'oauth', expiresAt: null, displayName: 'work', scopes: [],
+    };
+    const quotas = new ConnectedServiceQuotasCoordinator({
+      api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
+      credentials: harness.credentials, now: () => harness.now,
+      randomBytes: length => new Uint8Array(length),
+      qualifiedHealth: harness.coordinator,
+      qualifiedConnectedAccountRuntime: {
+        resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: harness.establishedRuntimeOwner,
+        listScheduledAccounts: async () => [profile], readQuota: async () => null,
+        writeProviderAccountUsage: async () => ({ success: true }),
+      },
+    });
+    try {
+      await quotas.tickOnce();
+      const healthWrites = harness.mutateCredentialHealth.mock.calls.map(([input]) => (input.patch as { health?: { status?: string } }).health?.status);
+      // A local read cannot prove a rejected grant works again; only a provider check or refresh clears it.
+      expect(healthWrites).toEqual([]);
+    } finally {
+      await quotas.disposeInBandQuotaPersistence();
+    }
+  }, 30_000);
+
   it('parks a healthy bound V4 OAuth account without expiry instead of polling its credential', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness();
     createdRegistries.push(harness);
@@ -234,9 +608,12 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     ['happier.agent.codex', 'openai-codex', 'scheduled_credential_read_failure', 200],
     ['happier.agent.codex', 'openai-codex', 'scheduled_revoked_lease_failure', 200],
     ['happier.agent.claude', 'claude-subscription', 'scheduled', 200],
+    ['happier.agent.claude', 'claude-subscription', 'scheduled_deadline', 200],
+    ['happier.agent.codex', 'openai-codex', 'scheduled_deadline', 200],
     ['happier.agent.claude', 'claude-subscription', 'enrich_known_private', 200],
     ['happier.agent.claude', 'claude-subscription', 'enrich_unknown_public', 200],
     ['happier.agent.claude', 'claude-subscription', 'scheduled', 400],
+    ['happier.agent.codex', 'openai-codex', 'scheduled', 400],
     ['happier.agent.claude', 'claude-subscription', 'overlap_quota', 200],
     ['happier.agent.claude', 'claude-subscription', 'overlap_request_auth', 200],
     ['happier.agent.claude', 'claude-subscription', 'overlap_spawn', 200],
@@ -267,9 +644,14 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     const foregroundRead = new Promise<void>((resolve) => { foregroundCredentialRead = resolve; });
     let foregroundStarted = false;
     let clock = now;
+    const deadlineScenario = entryPoint === 'scheduled_deadline';
+    const codexDeadline = deadlineScenario && serviceId === 'openai-codex';
+    const deadlineLifetimeMs = codexDeadline ? 900_000 : 360_000;
+    const accessJwt = (expiresAt: number) => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ exp: expiresAt / 1000 })).toString('base64url')}.signature`;
+    if (deadlineScenario) vi.spyOn(Date, 'now').mockImplementation(() => clock);
     let profileStatus: QualifiedConnectedAccountProfileV4['status'] = entryPoint.endsWith('metadata_retry')
       || entryPoint.startsWith('scheduled_') && entryPoint.endsWith('_failure')
-      ? 'connected' : 'refresh_failed_retryable';
+      || deadlineScenario ? 'connected' : 'refresh_failed_retryable';
     let accountRuntimeCurrent = true;
     const effectAdmissions: boolean[] = [];
     const tokenExchangeRequests = () => vi.mocked(fetch).mock.calls.filter(([request, init]) => {
@@ -286,11 +668,14 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       providerEntered();
       if (overlapping) await providerGate;
       if (entryPoint === 'revoked_refresh') accountRuntimeCurrent = false;
-      return new Response(JSON.stringify(providerStatus === 400 ? { error: 'invalid_grant' } : {
-        access_token: 'access-new',
+      return new Response(JSON.stringify(providerStatus === 400 ? {
+        error: 'invalid_grant', error_description: 'private-provider-detail',
+        access_token: 'private-response-access', refresh_token: 'private-response-refresh',
+      } : {
+        access_token: codexDeadline ? accessJwt(clock + 3_600_000) : 'access-new',
         refresh_token: 'refresh-new',
         id_token: 'id-new',
-        expires_in: 3600,
+        ...(codexDeadline ? {} : { expires_in: 3600 }),
         account: { uuid: 'work' },
       }), {
         status: providerStatus,
@@ -303,28 +688,6 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       happyHomeDir,
       runtimeOptions: {
         pluginIds: [service.pluginId],
-        networkDependencies: {
-          resolveNetworkAddresses: async () => ['8.8.8.8'],
-          openPinnedStream: async (request) => {
-            const response = await fetch(request.url, {
-              method: request.method,
-              headers: request.headers,
-              ...(request.body === undefined ? {} : { body: new Uint8Array(request.body).buffer }),
-              signal: request.signal,
-            });
-            const body = new Uint8Array(await response.arrayBuffer());
-            let delivered = false;
-            return {
-              status: response.status, headers: {}, contentLength: body.length,
-              read: async () => {
-                if (delivered) return null;
-                delivered = true;
-                return body;
-              },
-              cancel() {},
-            };
-          },
-        },
       },
     });
     const registry = admitted.registry;
@@ -343,11 +706,11 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       payload: {
         v: 1,
         values: {
-          accessToken: 'access-old',
+          accessToken: codexDeadline ? accessJwt(now + deadlineLifetimeMs) : 'access-old',
           refreshToken: 'refresh-old',
           idToken: 'id-old',
           providerAccountId: 'work',
-          expiresAtMs: contextEnrichment ? '4102444800000' : String(entryPoint === 'spawn_window_retryable' ? now + 1 : now - 1),
+          ...(codexDeadline ? {} : { expiresAtMs: contextEnrichment ? '4102444800000' : String(deadlineScenario ? now + deadlineLifetimeMs : entryPoint === 'spawn_window_retryable' ? now + 1 : now - 1) }),
           ...(contextEnrichment ? { organizationUuid: 'organization-known' } : {}),
         },
       },
@@ -358,7 +721,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       serviceId,
       profileId: 'work',
       kind: 'oauth',
-      expiresAt: entryPoint === 'spawn_window_retryable' ? now + 1 : now - 1,
+      expiresAt: deadlineScenario ? now + 360_000 : entryPoint === 'spawn_window_retryable' ? now + 1 : now - 1,
       oauth: {
         accessToken: 'access-old',
         refreshToken: 'refresh-old',
@@ -503,6 +866,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       };
     });
     const requestedInventoryServices: unknown[] = [];
+    const reauthEvents: unknown[] = [];
+    const attentionEvents: unknown[] = [];
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
       credentials,
@@ -510,7 +875,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       ownerIdProvider: () => 'machine-1:runtime-1',
       activeServerDir: join(happyHomeDir, 'active'),
       baseDir: join(happyHomeDir, 'materialized'),
-      refreshWindowMs: 60_000,
+      refreshWindowMs: codexDeadline ? 600_000 : 60_000,
       refreshLeaseMs: 30_000,
       now: () => clock,
       isAccountRuntimeCurrent: async () => accountRuntimeCurrent,
@@ -541,9 +906,20 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         acquireRefreshLease,
         mutateCredential,
         mutateCredentialHealth,
+        onReauthRequired: async (event: unknown) => { reauthEvents.push(event); },
+        onCredentialHealthChanged: (event: unknown) => { attentionEvents.push(event); },
       },
     });
 
+    if (deadlineScenario) {
+      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 300_000 });
+      expect(tokenExchangeRequests()).toHaveLength(0);
+      clock += 300_000;
+      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: codexDeadline ? 3_000_000 : 3_540_000 });
+      expect(tokenExchangeRequests()).toHaveLength(1);
+      expect(qualifiedRevision).toBe(secondRevision);
+      return;
+    }
     if (entryPoint.startsWith('scheduled_') && entryPoint.endsWith('_failure')) {
       if (entryPoint.startsWith('scheduled_bound_')) coordinator.registerSpawnTarget({
         pid: 123, agentId: 'codex', materializationKey: 'interrupted-refresh',
@@ -573,25 +949,29 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
           'openai-codex': { source: 'connected', profileId: 'work' },
         } },
       });
+      // Bound and unbound Accounts share the qualified health settlement and
+      // recovery deadline; an observed provider failure is settled health.
       const failedRefresh = async () => {
-        if (bound) await expect(coordinator.tickOnce()).rejects.toMatchObject({
-          errors: [expect.objectContaining({ message: expect.stringContaining('Connected services refresh failed') })],
-        });
-        else expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 60_000 });
+        expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 30_000 });
       };
       await failedRefresh();
       expect(profileStatus).toBe('refresh_failed_retryable');
+      expect(qualifiedHealth).toMatchObject({
+        lastRefreshAttemptAt: clock,
+        lastRefreshFailureAt: clock,
+        providerHttpStatus: providerStatus,
+      });
       expect(tokenExchangeRequests()).toHaveLength(1);
       expect(mutateCredentialHealth).toHaveBeenCalledOnce();
       clock += 1;
       // The failed refresh's own health write changes listing metadata, not
       // credential authority, and cannot shorten the existing recovery delay.
-      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 59_999 });
+      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 29_999 });
       expect(tokenExchangeRequests()).toHaveLength(1);
       profileStatus = 'connected';
-      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 59_999 });
+      expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 29_999 });
       expect(tokenExchangeRequests()).toHaveLength(1);
-      clock += 59_999;
+      clock += 29_999;
       await failedRefresh();
       expect(tokenExchangeRequests()).toHaveLength(2);
       expect(mutateCredentialHealth).toHaveBeenCalledTimes(2);
@@ -635,6 +1015,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     if (entryPoint === 'scheduled_rejected_retry' || entryPoint === 'quota_rejected_retry') {
       await coordinator.tickOnce();
       expect(profileStatus).toBe('needs_reauth');
+      expect(reauthEvents).toEqual([{ account, credentialRevision: firstRevision }]);
+      expect(attentionEvents).toEqual([{ kind: 'credential_health', account,
+        status: 'needs_reauth', reason: 'invalid_grant', occurredAt: clock }]);
       expect(tokenExchangeRequests()).toHaveLength(1);
       clock += 60_001;
       if (entryPoint === 'scheduled_rejected_retry') {
@@ -646,6 +1029,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       }
       expect(tokenExchangeRequests()).toHaveLength(1);
       expect(profileStatus).toBe('needs_reauth');
+      expect(reauthEvents).toHaveLength(1);
+      expect(attentionEvents).toHaveLength(1);
+      expect(JSON.stringify(attentionEvents)).not.toMatch(/access-old|refresh-old|id-old|providerErrorCode/);
       // A new admitted credential clears the persisted latch; no daemon-local
       // reconnect flag may prevent refreshing that replacement revision.
       qualifiedRevision = secondRevision;
@@ -664,8 +1050,10 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
           configurationReady: false, configurationRevision: null,
           kind: null, expiresAt: entryPoint === 'spawn_window_retryable' ? now + 1 : null, displayName: 'work', scopes: ['openid'],
         },
-      })).resolves.toEqual({ status: providerStatus === 400 ? 'reconnect_required'
-        : providerStatus === 503 ? 'refresh_failed' : 'ready' });
+      })).resolves.toMatchObject({ status: providerStatus === 400 ? 'reconnect_required'
+        : providerStatus === 503 ? 'refresh_failed' : 'ready',
+        ...(providerStatus === 200 ? { profile: { ref: account, credentialRevision: secondRevision } } : {}),
+      });
       expect(requestedInventoryServices).toHaveLength(0);
       expect(readCredential).toHaveBeenCalled();
       expect(tokenExchangeRequests()).toHaveLength(1);
@@ -720,7 +1108,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       } else if (entryPoint === 'overlap_configuration') {
         await expect(foreground).resolves.toBeUndefined();
       } else if (entryPoint === 'overlap_spawn') {
-        await expect(foreground).resolves.toEqual({ status: 'ready' });
+        await expect(foreground).resolves.toMatchObject({ status: 'ready', profile: { ref: account, credentialRevision: secondRevision } });
       } else {
         await expect(foreground).resolves.toBe(true);
       }
@@ -731,14 +1119,23 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     }
 
     if (entryPoint === 'owner_read_revoked') {
+      // Revocation during an admitted finite read does not discard its result.
+      await expect(establishedRuntimeOwner.readCredentialRevision({ account }))
+        .resolves.toBe(firstRevision);
+      expect(qualifiedRevision).toBe(firstRevision);
+      const admittedReads = readCredential.mock.calls.length;
       await expect(establishedRuntimeOwner.readCredentialRevision({ account }))
         .rejects.toThrow('connected_account_runtime_not_current');
-      expect(qualifiedRevision).toBe(firstRevision);
+      expect(readCredential).toHaveBeenCalledTimes(admittedReads);
       return;
     }
     if (entryPoint === 'owner_invoke_revoked') {
       await expect(establishedRuntimeOwner.invokeWithReceipt({ account, operation: { kind: 'status' } }))
+        .resolves.toMatchObject({ result: { status: 'expired' } });
+      const admittedReads = readCredential.mock.calls.length;
+      await expect(establishedRuntimeOwner.invokeWithReceipt({ account, operation: { kind: 'status' } }))
         .rejects.toThrow('connected_account_runtime_not_current');
+      expect(readCredential).toHaveBeenCalledTimes(admittedReads);
       expect(fetch).not.toHaveBeenCalled();
       return;
     }
@@ -785,8 +1182,11 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         expect(legacyRecord.oauth).toMatchObject({ accessToken: 'access-old', refreshToken: 'refresh-old' });
         expect(mutateCredential).not.toHaveBeenCalled();
         expect(mutateCredentialHealth.mock.calls.at(-1)?.[0].patch).toMatchObject({
-          health: { status: 'needs_reauth', reconnectRequired: true, providerErrorCode: 'claude_subscription_oauth_rejected' },
+          health: { status: 'needs_reauth', reconnectRequired: true,
+            lastRefreshFailureKind: 'invalid_grant',
+            providerErrorCode: 'invalid_grant' },
         });
+        expect(JSON.stringify(mutateCredentialHealth.mock.calls)).not.toMatch(/private-provider-detail|private-response-access|private-response-refresh/);
         return;
       }
       expect(legacyRecord.oauth).toMatchObject({ accessToken: 'access-new', refreshToken: 'refresh-new' });
@@ -838,7 +1238,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         id: 'acme.novel.refresh',
         version: '1.0.0',
         displayName: 'Novel refresh',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         contributes: {
@@ -913,6 +1313,10 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
             } };
           },
           async refresh(context) {
+            if (await context.credentials.get('token') === 'refresh-rejected') return {
+              status: 'reconnectRequired',
+              diagnostic: { code: 'novel_refresh_rejected', message: 'private-provider-message' },
+            };
             await context.stagedCredentials.set('token', 'novel-token-refreshed');
             return { status: 'connected', displayName: 'Novel account', scopes: [] };
           },
@@ -1000,7 +1404,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       randomBytes: (length) => new Uint8Array(length),
     });
     let metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'] = {
-      displayName: 'Novel account', scopes: [],
+      displayName: 'Novel account', scopes: [], kind: 'oauth',
     };
     const readCredential = vi.fn(async () => ({
       ref: novelAccount,
@@ -1058,6 +1462,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       };
     });
     const onCredentialUpdated = vi.fn();
+    const onReauthRequired = vi.fn(async () => undefined);
+    const onCredentialHealthNotification = vi.fn(async () => undefined);
     const acquireRefreshLease = vi.fn(async (input: Readonly<{
       token: string;
       lease: unknown;
@@ -1089,6 +1495,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       refreshWindowMs: 60_000,
       refreshLeaseMs: 30_000,
       now: () => now,
+      onCredentialHealthNotification,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4',
         establishedRuntimeOwner,
@@ -1112,6 +1519,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         mutateCredential,
         mutateCredentialHealth,
         onCredentialUpdated,
+        onReauthRequired,
       },
     });
 
@@ -1122,6 +1530,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         ref: novelAccount,
         expectedCredentialRevision: firstRevision,
         expectedConfigurationRevision: null,
+        metadata: expect.objectContaining({ kind: 'oauth' }),
       }),
     }));
     expect(onCredentialUpdated).toHaveBeenCalledWith(novelAccount);
@@ -1288,6 +1697,10 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     });
     expect(onCredentialUpdated).toHaveBeenCalledTimes(3);
 
+    expect(onReauthRequired).toHaveBeenCalledExactlyOnceWith({
+      account: novelAccount, credentialRevision: thirdRevision,
+    });
+
     acquireRefreshLease.mockResolvedValueOnce({
       acquired: false,
       leaseUntil: now + 60_000,
@@ -1322,10 +1735,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         typeof ConnectedServiceQuotasCoordinator
       >[0]['api'],
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length),
-      discoveryEnabled: false,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4',
         establishedRuntimeOwner,
@@ -1384,11 +1795,11 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     const revisionBeforeFreshReplacement = revision;
     await expect(coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
       profile: { ...currentProfile, status: 'connected', expiresAt: now + 1 }, allowEarlyRefresh: false,
-    })).resolves.toEqual({ status: 'ready' });
+    })).resolves.toMatchObject({ status: 'ready', profile: { ref: novelAccount, credentialRevision: revision } });
     expect(revision).toBe(revisionBeforeFreshReplacement);
     mutateCredentialHealth.mockClear();
     await expect(coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile: currentProfile }))
-      .resolves.toEqual({ status: 'ready' });
+      .resolves.toMatchObject({ status: 'ready', profile: { ref: novelAccount, credentialRevision: revision } });
     expect(mutateCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({
       health: { v: 1, status: 'connected', reconnectRequired: false },
     }) }));
@@ -1533,5 +1944,32 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     } finally {
       warn.mockRestore();
     }
+
+    content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+      payload: { v: 1, values: { token: 'refresh-rejected' } }, randomBytes: length => new Uint8Array(length) });
+    for (const pid of [901, 902]) coordinator.registerSpawnTarget({
+      pid, agentId: null, sessionId: `novel-health-${pid}`, materializationKey: `novel-materialization-${pid}`,
+      connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+        'acme.novel.refresh/novel-service': { source: 'connected', profileId: novelAccount.accountId },
+      } },
+    });
+    expect(onCredentialHealthNotification).not.toHaveBeenCalled();
+    await coordinator.applyQualifiedConnectedAccountConfigurationConsequence({
+      account: novelAccount,
+      authenticationModeId: 'manual',
+      configurationScope: 'service',
+      behavior: 'refresh',
+      runtimeConfigurationRevision: 'configuration-2',
+    });
+    expect(onCredentialHealthNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      diagnostic: expect.objectContaining({
+        serviceId: 'acme.novel.refresh/novel-service',
+        profileId: novelAccount.accountId,
+        providerErrorCode: 'novel_refresh_rejected',
+      }),
+      healthStatus: 'reconnect_required',
+      affectedTargets: [901, 902].map((pid) => ({ pid, agentId: null, sessionId: `novel-health-${pid}` })),
+    }));
+    expect(JSON.stringify(onCredentialHealthNotification.mock.calls)).not.toContain('private-provider-message');
   });
 });

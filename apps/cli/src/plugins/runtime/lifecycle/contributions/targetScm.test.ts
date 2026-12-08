@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
+import { createPluginRegistrationScope } from '@/plugins/runtime/api/registrationScope';
 
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
 
@@ -137,7 +137,7 @@ describe('target SCM runtime generation fencing', () => {
         expect(handler).not.toHaveBeenCalled();
     });
 
-    it('fails closed when the owning generation retires while an asynchronous handler is pending', async () => {
+    it('settles an admitted handler and refuses its successor after retirement', async () => {
         let active = true;
         const statusResult = Object.freeze({ success: false as const, error: 'settled' });
         let settle: ((value: typeof statusResult) => void) | undefined;
@@ -180,10 +180,11 @@ describe('target SCM runtime generation fencing', () => {
         active = false;
         settle?.(statusResult);
 
-        await expect(pending).rejects.toThrow(/no longer active/);
+        await expect(pending).resolves.toBe(statusResult);
+        expect(() => statusSnapshot({} as never)).toThrow(/no longer active/);
     });
 
-    it('preserves active rejections but fences rejections that settle after retirement', async () => {
+    it('preserves admitted handler rejections across retirement', async () => {
         let active = true;
         let rejectPending: ((reason?: unknown) => void) | undefined;
         const target = {
@@ -228,9 +229,10 @@ describe('target SCM runtime generation fencing', () => {
 
         const retiredRejection = Promise.resolve(statusSnapshot({} as never));
         active = false;
-        rejectPending?.(new Error('retired rejection'));
+        const retiredError = new Error('retired rejection');
+        rejectPending?.(retiredError);
 
-        await expect(retiredRejection).rejects.toThrow(/no longer active/);
+        await expect(retiredRejection).rejects.toBe(retiredError);
     });
 
     it('assimilates a runtime thenable through one stable then lookup', async () => {

@@ -1,31 +1,31 @@
+import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { join } from 'node:path';
 
 import type {
     BackendTargetRefV2,
     ArtifactSharingResourceV1,
-    SessionModelSelectionV1,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { configuration } from '@/configuration';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
+import type { ManagedPurposeLaunchContext, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveAgentNativeSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import {
     getActiveAccountSettingsSnapshot,
-    subscribeActiveAccountSettingsSnapshot,
     type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
@@ -36,16 +36,19 @@ import type {
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
-import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
+import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites } from './resolveSpawnChildEnvironment';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
+import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 
 type PreparedDaemonProviderLaunch = Readonly<{
     ok: true;
     options: SpawnSessionOptions;
     attempt: ProviderSpawnAuthorizationAttempt | null;
+    managedPurpose?: PreparedManagedPurposeLaunch;
     agentTargetKey: string | null;
     providerSessionId: string | null;
+    providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
 }>;
 
 type DaemonProviderLaunchRefusal = Readonly<{
@@ -54,11 +57,12 @@ type DaemonProviderLaunchRefusal = Readonly<{
 }>;
 
 export async function prepareDaemonProviderLaunch(input: Readonly<{
+    agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     signal?: AbortSignal;
     options: SpawnSessionOptions;
     effectiveBackendTarget: BackendTargetRefV2;
     catalogAgentId: CatalogAgentId | null;
-    modelSelection?: SessionModelSelectionV1;
+    modelSelection?: SessionModelSelection;
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
@@ -69,6 +73,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     launchResourceScope: ProviderLaunchResourceScope;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot;
@@ -76,20 +82,19 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     providerRuntimeHomeDir?: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
-}>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
+}> & Pick<ManagedPurposeLaunchContext, 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
     const sourceModel = input.teamModelRow;
     if (sourceModel && (sourceModel.availability !== 'available'
         || sourceModel.selection.agentTargetKey !== input.modelSelection?.ref.agentTargetKey
         || sourceModel.selection.modelId !== input.modelSelection?.ref.modelId)) {
-        return { ok: false, result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-            errorMessage: 'team_credential_provider_selection_not_current' } };
+        return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_selection_not_current') };
     }
     const nativePreflight = resolveAgentNativeSpawnDefinitiveRejection({
         agentId: input.catalogAgentId,
         ...(sourceModel ? { sourceModel: sourceModel.descriptor } : {}),
         selection: {
             modelId: input.modelSelection?.ref.modelId,
-            providerConnectionId: input.modelSelection?.ref.providerConnectionId,
+            providerConnectionId: input.modelSelection ? readSessionModelSelectionProviderConnectionId(input.modelSelection) : undefined,
             acpSessionModeId: input.options.agentModeId,
             sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
         },
@@ -100,7 +105,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             result: {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                errorMessage: 'Agent-native selection is invalid.',
+                errorMessage: nativePreflight.launchError.message,
+                errorDetail: nativePreflight.launchError,
             },
         };
     }
@@ -123,7 +129,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             profileCatalog: accountSnapshot?.profileCatalog,
             profileId: input.options.profileId,
             artifactsById: input.launchProfileArtifacts,
-            providedEnvironmentVariables: input.profileEnvironmentVariables,
             reservedEnvironmentVariableNames,
         });
         if (!profileValidation.ok) {
@@ -144,7 +149,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         backendTarget: input.effectiveBackendTarget,
     };
     const providerSessionId = input.normalizedExistingSessionId || null;
-    const prepared = await prepareProviderLaunch({
+    let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
+    const prepared = await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
         ...(input.modelSelection ? { selection: input.modelSelection } : {}),
@@ -158,11 +164,21 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices);
             return parsed.success ? parsed.data : null;
         })(),
-        featureEnabled: input.modelSelection?.ref.providerConnectionId != null
-            ? await input.resolveProvidersFeatureEnabled?.() === true
-            : false,
+        featureEnabled: input.resolveProvidersFeatureEnabled ?? (() => false),
+        managedPurposeContext: { lease: appliedPluginRuntimeLease, readModelProjection: input.readModelProjection,
+            readProviderSettings: () => prepareProviderSettingsForCli({
+                readSnapshot: input.readAccountSettingsSnapshot ?? (() => input.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot()),
+                operationContext: input.savedSecretOperationContext, signal: input.signal,
+            }),
+            happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
+            resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
+            purposeBindings: input.purposeBindings, connectedAccountRequestAuth: input.connectedAccountRequestAuth,
+            observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,
+            providerConnectionHttpTransport: input.providerConnectionHttpTransport, resolveProviderAddresses: input.resolveProviderAddresses,
+            accountAuthority: input.managedProviderAccountAuthority },
         resolvePrerequisites: async (providerBindingContext) => {
             const providerPrerequisites = await resolveSpawnChildEnvironment({
+                agentIsolation: input.agentIsolation,
                 happyHomeDir: configuration.happyHomeDir,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 options: optionsWithProviderIsolation,
@@ -184,14 +200,12 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                     onExit: providerPrerequisites.cleanupOnExit ?? (() => {}),
                 });
             }
+            if (providerPrerequisites.ok) providerToolPrerequisitesAdmitted = providerPrerequisites.providerToolPrerequisitesAdmitted;
             return providerPrerequisites.ok
                 ? { ok: true as const }
                 : {
                     ok: false as const,
-                    error: createProviderErrorV1('provider_agent_runtime_unsupported', {
-                        connectionId: providerBindingContext.connectionId,
-                        ...(input.options.machineId ? { machineId: input.options.machineId } : {}),
-                    }),
+                    result: projectChildEnvironmentFailure(providerPrerequisites),
                 };
         },
         createAuthorizationAttempt: async ({
@@ -207,12 +221,11 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 machineId,
                 agentTargetKey,
                 agentId,
+                sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
+                reobserveProviderCatalog: input.options.providerBindingSecurityChangeConfirmationV1 !== undefined,
                 lease: appliedPluginRuntimeLease,
                 getAccountSettingsSnapshot: input.readAccountSettingsSnapshot ?? (input.accountSettingsSnapshot
                     ? () => input.accountSettingsSnapshot ?? null : getActiveAccountSettingsSnapshot),
-                subscribeAccountSettingsSnapshot: input.accountSettingsSnapshot || input.readAccountSettingsSnapshot
-                    ? () => () => undefined
-                    : (listener) => subscribeActiveAccountSettingsSnapshot(() => listener()),
                 runtimeStateStore: createProviderRuntimeStateStore({
                     happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir,
                     machineId,
@@ -234,7 +247,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         },
     });
     if (!prepared.ok) {
-        return { ok: false, result: buildProviderSpawnErrorResult(prepared.error) };
+        return 'result' in prepared ? prepared : { ok: false, result: buildProviderSpawnErrorResult(prepared.error) };
     }
     if (prepared.kind === 'native') {
         return {
@@ -246,20 +259,22 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         };
     }
 
+    if (prepared.kind === 'managedPurpose') {
+        return { ok: true, options: optionsWithProviderIsolation, attempt: null, managedPurpose: prepared,
+            agentTargetKey: prepared.agentTargetKey, providerSessionId };
+    }
     input.launchResourceScope.register({
         onFailure: prepared.attempt.cleanupOnFailure,
         onExit: () => {},
     });
-    if (prepared.connectedServices) {
-        optionsWithProviderIsolation = {
-            ...optionsWithProviderIsolation,
-            connectedServices: prepared.connectedServices,
-        };
-        if (prepared.suppressedConnectedServiceIds.length > 0) {
-            logger.info(
-                `[DAEMON RUN] Provider binding suppressed conflicting connected services for this spawn: ${prepared.suppressedConnectedServiceIds.join(', ')}`,
-            );
-        }
+    optionsWithProviderIsolation = {
+        ...optionsWithProviderIsolation,
+        connectedServices: prepared.connectedServices ?? { v: 2, bindingsByServiceId: {} },
+    };
+    if (prepared.suppressedConnectedServiceIds.length > 0) {
+        logger.info(
+            `[DAEMON RUN] Provider binding suppressed conflicting connected services for this spawn: ${prepared.suppressedConnectedServiceIds.join(', ')}`,
+        );
     }
     return {
         ok: true,
@@ -267,5 +282,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         attempt: prepared.attempt,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,
+        providerToolPrerequisitesAdmitted,
     };
 }

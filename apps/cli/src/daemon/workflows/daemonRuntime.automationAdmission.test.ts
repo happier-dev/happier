@@ -1,8 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { logger } from '@/ui/logger';
 import { tmpdir } from 'node:os';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, type WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { bindApiSessionSocketMock, createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { configuration } from '@/configuration';
@@ -20,8 +24,9 @@ import { ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, PROFILE_ROWS_RO
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 
-const mocks = vi.hoisted(() => ({ fetchSessionById: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn() }));
-// HTTP is the boundary; Session authorization, catalogs and materialization remain real.
+const mocks = vi.hoisted(() => ({ io: vi.fn(), fetchSessionById: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn() }));
+// HTTP and Socket.IO are boundaries; authorization, catalogs and materialization remain real.
+vi.mock('socket.io-client', () => ({ io: mocks.io }));
 vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(), fetchSessionById: mocks.fetchSessionById,
 }));
@@ -49,9 +54,11 @@ describe('scoped Automation daemon admission', () => {
     { agentId: 'external.review/assistant', target: { kind: 'agent' as const, identity: { pluginId: 'external.review', localId: 'assistant' } } },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, differentMachine: true },
-  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine)', async ({ agentId, target, ...scenario }) => {
+    { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, stoppedGuest: true },
+  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, stoppedGuest=$stoppedGuest)', async ({ agentId, target, ...scenario }) => {
     const r41d = 'r41d' in scenario;
     const differentMachine = 'differentMachine' in scenario;
+    const stoppedGuest = 'stoppedGuest' in scenario;
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'origin-launch', enabled: true,
       definition: { kind: 'inline', profile: { v: 2, id: 'origin-launch', name: 'Origin launch', createdAt: 1, updatedAt: 1 } },
       promptStack: [], secretBindings: {},
@@ -67,17 +74,21 @@ describe('scoped Automation daemon admission', () => {
       definitionId: 'qa-c-exact-args' };
     const secondOpinionKey = buildBackendTargetKeyV2(secondOpinionTarget);
     const targetKey = buildBackendTargetKeyV2(target);
-    const accountId = 'account-1';
+    const machineOwnerAccountId = 'machine-owner';
+    const accountId = stoppedGuest ? 'guest-requester' : machineOwnerAccountId;
     const machineId = 'machine-1';
     const sessionId = 'c123456789012345678901234';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
-    const credentials = { token: 'token', encryption: null } as const;
+    const credentials = { token: stoppedGuest
+      ? `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`
+      : 'token', encryption: null } as const;
     const home = configuration.apiServerUrl;
     const captured = new Error('accepted_scoped_builtin_captured');
+    const debug = vi.spyOn(logger, 'debug');
     const snapshots: WorkflowAcceptedSnapshotV1[] = [];
     mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    mocks.fetchSessionById.mockResolvedValue({ id: sessionId, seq: 0, active: true, activeAt: 1,
+    mocks.fetchSessionById.mockResolvedValue({ id: sessionId, seq: 0, active: !stoppedGuest, activeAt: 1,
       createdAt: 1, updatedAt: 1, metadataVersion: 0, agentStateVersion: 0, agentState: null,
       dataEncryptionKey: null, encryptionMode: 'plain', metadataLayoutVersion: 0,
       metadata: JSON.stringify({ machineId: differentMachine ? 'other-machine' : machineId, path: tmpdir(),
@@ -94,6 +105,13 @@ describe('scoped Automation daemon admission', () => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === `/v1/machines/${machineId}`) return { status: 200, data: {
+        machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain',
+          accountId: machineOwnerAccountId, ...(stoppedGuest ? { access: {
+            role: 'use', custodian: { accountId: machineOwnerAccountId, displayName: 'Machine owner' },
+            resourceMode: 'plain', accessState: 'ready',
+          } } : {}) },
+      } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -133,6 +151,33 @@ describe('scoped Automation daemon admission', () => {
       snapshots.push(opened.content);
       throw captured;
     });
+    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub({ async emitWithAck(event, payload) {
+      if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
+        || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)
+        || !payload.method.startsWith(`${machineId}:`)) throw new Error('Unexpected scoped Machine RPC');
+      const method = payload.method.slice(`${machineId}:`.length);
+      const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+      // Answer only the Home network boundary. This fixture captures the
+      // accepted snapshot before any receiving admission or Session effect.
+      let result: unknown;
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) result = {
+        protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { [agentId]: {
+          id: agentId, identity: target.identity,
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        }, ...(r41d ? { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } : {}) } },
+      };
+      else if (method === RPC_METHODS.CAPABILITIES_DETECT) result = { protocolVersion: 1, results: {
+        [`cli.${agentId}`]: { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
+          backends: { ['definitionId' in target ? targetKey : agentId]: { available: true },
+            ...(r41d ? { [secondOpinionKey]: { available: true } } : {}) } } },
+      } };
+      else throw new Error(`Unexpected scoped Machine read ${method}`);
+      return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
+    } }));
     const settings = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
     if (!settings.scopeKey) throw new Error('Missing scoped Account settings');
     const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () =>
@@ -147,23 +192,8 @@ describe('scoped Automation daemon admission', () => {
     const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId });
     const coordinate = runtime.createCoordinatorForMachine({ machineId,
       machineAdmissionTransport: async () => { throw new Error('No Session effect before accepted snapshot'); },
-      machineActionDirectTargetTransport: { machineId, invoke: async method => {
-        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-          protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { [agentId]: {
-            id: agentId, identity: target.identity,
-            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-          }, ...(r41d ? { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
-            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } : {}) } },
-        };
-        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-          [`cli.${agentId}`]: { ok: true, data: { installed: true, version: '1', latestVersion: null,
-            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
-          'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
-            backends: { ['definitionId' in target ? targetKey : agentId]: { available: true },
-              ...(r41d ? { [secondOpinionKey]: { available: true } } : {}) } } },
-        } };
-        throw new Error(`Unexpected scoped Machine read ${method}`);
+      machineActionDirectTargetTransport: { machineId, invoke: async () => {
+        throw new Error('No local Machine shortcut before accepted snapshot');
       } },
     });
     const admission = coordinate({ runId, automationId: 'automation-1', attempt: 1, expectedRevision: 1,
@@ -181,12 +211,21 @@ describe('scoped Automation daemon admission', () => {
       } }),
     });
     if (differentMachine) {
-      await expect(admission).resolves.toEqual({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
+      await expect(admission).resolves.toEqual({
+        state: 'failed', reason: 'target_unavailable', targetUnavailableReason: 'session_unavailable',
+        blockId: 'continue', admission: 'refused',
+      });
       expect(snapshots).toEqual([]);
       expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId })).toBeNull();
       return;
     }
-    await expect(admission).rejects.toBe(captured);
+    await expect(admission.catch(error => { if (error !== captured) throw error; return 'captured'; }).then(result => {
+      if (result !== 'captured' && stoppedGuest) {
+        throw new Error(JSON.stringify(debug.mock.calls.filter(([message]) =>
+          message === '[WORKFLOW] Trigger admission refused before initialization').at(-1)?.[1] ?? result));
+      }
+      return result;
+    })).resolves.toBe('captured');
     expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId }))
       .toMatchObject({ agentTarget: target, runtimeSelection: { agentTarget: target } });
     expect(snapshots[0]).toMatchObject({ source: { kind: 'catalog', ref: 'builtin:keep-going' },

@@ -1,3 +1,4 @@
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { ConversationProviderSetupOutcomeV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -16,6 +17,8 @@ import {
   testGithubChannelConnection,
 } from './githubChannelActions.js';
 import { createGithubApiClient } from './observations/githubApiClient.js';
+import { GITHUB_WEBHOOK_ACTION_ID } from './observations/githubProviderContracts.js';
+import { inspectGithubWebhookCommentPermission } from './webhookAction.js';
 
 const GITHUB_ACCOUNT: ConnectedAccountRef = Object.freeze({
   service: Object.freeze({ pluginId: 'happier.scm.forge.github', localId: 'github-account' }),
@@ -35,6 +38,62 @@ const GITHUB_CHANNEL_PROVIDER_CONFIG = Object.freeze({
 });
 
 const ARBITRARY_PROVIDER_ACTION_ID = 'unrelated-targeted-role';
+
+describe('headerless GitHub Channel cadence', () => {
+  // Coordination's 2026-11-12 12:30 UTC ruling: no budget-derived interval or overview read.
+  it('uses the approved 60-second fallback through the real provider Action without acquiring an account budget', async () => {
+    const reads: string[] = [];
+    const http = createPluginHttpFixture({ request: async request => {
+      reads.push(new URL(request.url).pathname);
+      return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode('[]') };
+    } });
+    const result = await pollGithubChannelObservations({ ...githubChannelConnectionInput(), checkpoint: null, limit: 10, waitMs: 0 },
+      coreContext({ connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } }) }, http }));
+    expect(result).toMatchObject({ kind: 'checkpointOnly', retryHint: { retryAfterMs: 60_000 } });
+    expect(reads).toEqual(['/repos/acme/widgets/issues/comments']);
+  });
+});
+
+describe('explicit native GitHub Channel credential', () => {
+  it('refuses a Team resource before opening a Channels credential', async () => {
+    const connectedAccounts = { getBinding: vi.fn(), materialize: vi.fn() };
+    const http = { request: vi.fn() };
+    await expect(setupGithubChannels({ repository: 'acme/widgets', credentialRef: { teamId: 'fixture-team',
+      selection: { source: 'team_resource', resourceId: 'fixture-resource', deliveryMode: 'brokered' },
+    } }, coreContext({ connectedAccounts, http }))).rejects.toMatchObject({ code: 'github_setup_credential_invalid' });
+    expect(connectedAccounts.getBinding).not.toHaveBeenCalled();
+    expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['explicit', 'repository shortcut'] as const)('materializes only the declared machine-native service and performs read-only setup (%s)', async mode => {
+    const materialize = vi.fn(async (_purpose: string, _request: unknown, _options?: unknown) => ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-native' } }));
+    const reads: string[] = [];
+    const http = createPluginHttpFixture({ request: async request => {
+      expect(request.method).toBe('GET');
+      const path = new URL(request.url).pathname;
+      reads.push(path);
+      if (path === '/user') return jsonResponse({ id: 99, login: 'native-user' });
+      if (path === '/repos/acme/widgets') return jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } });
+      throw new Error(`Unexpected native setup read ${path}`);
+    } });
+    expect(await setupGithubChannels(mode === 'explicit' ? { repository: 'acme/widgets', credentialRef: null } : { repository: 'acme/widgets' }, coreContext({
+      connectedAccounts: { getBinding: async () => null, materialize }, http,
+    }))).toMatchObject({ credentialRef: null, providerConnectionKey: 'github:repository:77' });
+    expect(materialize.mock.calls[0]?.[2]).toMatchObject({ nativeService: GITHUB_ACCOUNT.service });
+    expect(reads.sort()).toEqual(['/repos/acme/widgets', '/user']);
+  });
+  it('never substitutes a default Connected Account for an explicit native service', async () => {
+    const materialize = vi.fn();
+    const http = { request: vi.fn() };
+    await expect(setupGithubChannels({ repository: 'acme/widgets', credentialRef: null }, coreContext({
+      connectedAccounts: { getBinding: async (purpose) => ({ purpose, account: GITHUB_ACCOUNT,
+        service: GITHUB_ACCOUNT.service, target: { kind: 'account', displayName: 'Selected GitHub' } }), materialize }, http,
+    }))).rejects.toMatchObject({ code: 'github_credential_mismatch' });
+    expect(materialize).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+});
 
 function githubChannelConnectionInput() {
   return {
@@ -60,7 +119,7 @@ function githubChannelDeliveryInput(deliveryKey: string) {
     },
     content: { text: 'A reply that must not bypass endpoint revalidation' },
     deliveryKey,
-    mentionPolicy: 'suppress' as const,
+
     linkPreviewPolicy: 'suppress' as const,
   };
 }
@@ -82,7 +141,8 @@ function jsonResponse(
   return Object.freeze({
     status,
     finalUrl: 'https://api.github.com/',
-    headers: Object.freeze({ 'content-type': 'application/json', ...extraHeaders }),
+    headers: Object.freeze({ 'content-type': 'application/json',
+      'x-ratelimit-remaining': '5000', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1_000) + 3_600), ...extraHeaders }),
     body: new TextEncoder().encode(JSON.stringify(value)),
   });
 }
@@ -118,11 +178,83 @@ function coreContext(
       },
     },
     signal,
-    services: services as PluginInvocationContext['services'],
+    // Boundary fixture supplies only the account, HTTP and logger services these Actions use.
+    services: {
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic: vi.fn() },
+      ...services,
+      http: services.http.request ? { ...services.http, ...createPluginHttpFixture({ request: services.http.request }) } : services.http,
+    } as unknown as PluginInvocationContext['services'],
   };
 }
 
 describe('GitHub Channel Actions', () => {
+  it('reads PR commenter permission using the webhook connection’s App credential', async () => {
+    const connection = {
+      ...githubChannelConnectionInput(),
+      enabled: true,
+      deletionState: 'none' as const,
+      authorityEpoch: 5,
+      requiresFullSharedMessageContent: true,
+      providerConfig: {
+        ...GITHUB_CHANNEL_PROVIDER_CONFIG,
+        githubAppInstallationId: '606',
+        integrationPrincipal: { id: '99', label: 'acme[bot]' },
+      },
+    };
+    const context = coreContext({
+      connectedAccounts: { materialize: async () => ({
+        kind: 'httpHeaders',
+        headers: { Authorization: 'Bearer fixture-installation-token' },
+        facts: { githubInstallationId: '606', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
+      }) },
+      http: { request: async request => {
+        expect(new URL(request.url).pathname).toBe('/repos/acme/widgets/collaborators/octocat/permission');
+        return jsonResponse({ permission: 'write', user: { id: 123, login: 'octocat' } });
+      } },
+    });
+    await expect(inspectGithubWebhookCommentPermission({ connection, actor: { id: '123', label: 'octocat' } }, {
+      ...context,
+      caller: {
+        kind: 'plugin', pluginId: context.plugin.id,
+        contribution: { id: GITHUB_WEBHOOK_ACTION_ID, qualifiedId: `${context.plugin.id}/actions/${GITHUB_WEBHOOK_ACTION_ID}` },
+        occurrenceId: 'github-pr-comment-delivery',
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'github-app-generation', installSource: 'npm' },
+      },
+    })).resolves.toEqual({ repositoryWriteAccess: true });
+  });
+
+  it('uses the materialized App bot for setup and refuses a different repository', async () => {
+    const materialize = async () => ({
+      kind: 'httpHeaders' as const,
+      headers: { Authorization: 'Bearer fixture-installation-token' },
+      facts: { githubInstallationId: '606', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
+    });
+    const paths: string[] = [];
+    const context = coreContext({ connectedAccounts: { materialize }, http: { request: async request => {
+      const path = new URL(request.url).pathname;
+      paths.push(path);
+      if (path === '/repos/acme/widgets') return jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } });
+      if (path === '/repos/acme/other') return jsonResponse({ id: 78, name: 'other', full_name: 'acme/other', owner: { login: 'acme' } });
+      if (path === '/users/acme%5Bbot%5D') return jsonResponse({ id: 230, login: 'acme[bot]', type: 'Bot' });
+      if (path === '/repos/acme/widgets/issues/comments') return jsonResponse([]);
+      return jsonResponse({ message: 'A GitHub installation token cannot authenticate as a user.' }, 403);
+    } } });
+    const setup = await setupGithubChannels({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context);
+    expect(setup).toMatchObject({
+      integrationPrincipal: { id: '230', label: 'acme[bot]' },
+      providerConfig: { githubAppInstallationId: '606' },
+      supportedTransports: ['checkpointedPull', 'durablePush'],
+    });
+    await expect(setupGithubChannels({ repository: 'acme/other', credentialRef: GITHUB_ACCOUNT }, context))
+      .rejects.toMatchObject({ code: 'github_repository_unavailable' });
+    await expect(testGithubChannelConnection({
+      v: 1, connectionId: 'fixture-connection', selectedTransport: 'durablePush',
+      credentialRef: setup.credentialRef, providerConnectionKey: setup.providerConnectionKey,
+      providerConfigVersion: setup.providerConfigVersion, providerConfig: setup.providerConfig,
+    }, context)).resolves.toMatchObject({ kind: 'ready', integrationPrincipal: { id: '230', label: 'acme[bot]' } });
+    expect(paths).toEqual(['/repos/acme/widgets', '/users/acme%5Bbot%5D', '/repos/acme/other', '/repos/acme/widgets/issues/comments']);
+  });
+
   it('refuses unsupported new threads before any GitHub request', async () => {
     const request = vi.fn(async () => { throw new Error('Unsupported starts must not call GitHub'); });
     await expect(deliverGithubChannelMessage({
@@ -185,13 +317,13 @@ describe('GitHub Channel Actions', () => {
       credentialRequests.push(request);
       const path = new URL(request.url).pathname;
       if (path.endsWith('/issues/comments')) return jsonResponse([]);
-      if (path.endsWith('/issues/1')) return jsonResponse({ id: 5, number: 1, pull_request: {} });
-      if (path.endsWith('/pulls/1')) return jsonResponse({ number: 1, head: { sha: 'abc123' } });
+      if (path === '/repositories/77/pulls/1') return jsonResponse({ number: 1, base: { repo: { id: 77 } }, head: { sha: 'abc123', ref: 'feature' } });
       if (path.endsWith('/permission')) return jsonResponse({ permission: 'write', user: { id: 99, login: 'happier-bot' } });
-      if (path === '/graphql') return jsonResponse({ data: { repository: { pullRequest: {
+      if (path === '/graphql') return jsonResponse({ data: { row0: { databaseId: 77, pullRequest: {
         headRefOid: 'abc123', commits: { nodes: [{ commit: { oid: 'abc123', statusCheckRollup: {
           contexts: { nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'Tests', status: 'COMPLETED',
             conclusion: 'FAILURE', detailsUrl: null, startedAt: null, completedAt: '2026-08-10T12:00:01Z',
+            checkSuite: { createdAt: '2026-08-10T11:59:59Z' },
             isRequired: false }], pageInfo: { hasNextPage: false } },
         } } }] },
       } } } });
@@ -208,6 +340,58 @@ describe('GitHub Channel Actions', () => {
       endpoint, scopedTriggerKind: 'ciFailed', actor: { principalId: '99', repositoryWriteAccess: true },
     } } });
     expect(credentialRequests.every((request) => request.headers?.Authorization === 'Bearer exact-account-token')).toBe(true);
+  });
+
+  it('routes active direct PR demand through the real feedback and check readers', async () => {
+    const requests: string[] = [];
+    let inline: unknown[] = [];
+    const endpoint = { ...githubChannelDeliveryInput('unused').endpoint, kind: 'githubPullRequest' as const };
+    const sha = 'a'.repeat(40);
+    const context = coreContext({ connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture' } }) },
+      http: { request: async (request: GithubHttpRequestInput) => {
+        requests.push(request.url);
+        const path = new URL(request.url).pathname;
+        if (path.endsWith('/issues/comments')) return jsonResponse([]);
+        if (path.endsWith('/pulls/comments')) return jsonResponse(inline);
+        if (path.endsWith('/pulls/1/reviews')) return jsonResponse([]);
+        if (path === '/repositories/77/pulls/1') return jsonResponse({ number: 1, base: { repo: { id: 77 } }, state: 'open', head: { sha, ref: 'feature', repo: { id: 77 } }, mergeable: true });
+        if (path.endsWith('/permission')) return jsonResponse({ permission: 'write', user: { id: 99, login: 'happier-bot' } });
+        if (path === '/graphql') return jsonResponse({
+          data: {
+            row0: {
+              databaseId: 77,
+              pullRequest: {
+                headRefOid: sha,
+                commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: null } }] },
+              },
+            },
+          },
+        });
+        throw new Error(`Unexpected request ${request.url}`);
+      } } });
+    const input = { ...githubChannelConnectionInput(), limit: 10, waitMs: 0, checkpoint: null as unknown, bindings: [{ endpoint, pullRequestUpdates: true }] };
+    const baseline = await pollGithubChannelObservations(input, context);
+    if (baseline.kind !== 'checkpointOnly') throw new Error('Expected the exact PR baseline');
+    input.checkpoint = baseline.checkpointAfterBatch;
+    inline = [{ id: 21, body: 'Please keep the full inline body', created_at: '2026-08-10T12:01:00Z', updated_at: '2026-08-10T12:01:00Z', pull_request_url: 'https://api.github.com/repos/acme/widgets/pulls/1', path: 'src/file.ts', line: 4, diff_hunk: '@@ -1 +1 @@', user: { id: 99, login: 'happier-bot', type: 'User' } }];
+    const updated = await pollGithubChannelObservations(input, context);
+    expect(updated).toMatchObject({ kind: 'batch', observations: [{ observation: { kind: 'fullText', observation: { scopedTriggerKind: 'prComment', pullRequestUpdate: { event: { kind: 'inlineComment', id: '21', body: 'Please keep the full inline body', line: 4 } } } } }] });
+    expect(requests.some(url => new URL(url).pathname === '/graphql')).toBe(true);
+  });
+
+  it('keeps a retained Off PR state read free of feedback and CI acquisition', async () => {
+    const requests: string[] = [];
+    const endpoint = { ...githubChannelDeliveryInput('unused').endpoint, kind: 'githubPullRequest' as const };
+    const context = coreContext({ connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture' } }) },
+      http: { request: async (request: GithubHttpRequestInput) => {
+        requests.push(request.url);
+        const path = new URL(request.url).pathname;
+        if (path === '/repositories/77/pulls/1') return jsonResponse({ number: 1, base: { repo: { id: 77 } }, state: 'closed', merged: true });
+        throw new Error(`Off state refresh requested feedback: ${request.url}`);
+      } } });
+    const result = await pollGithubChannelObservations({ ...githubChannelConnectionInput(), limit: 10, waitMs: 0, checkpoint: null, bindings: [{ endpoint }] }, context);
+    expect(result).toMatchObject({ kind: 'checkpointOnly', pullRequestEndpoints: [{ pullRequestState: { state: 'merged' } }] });
+    expect(requests).toHaveLength(1);
   });
 
   it('sets up a native SCM PR link with the selected credential when no Channel connection exists', async () => {
@@ -298,7 +482,7 @@ describe('GitHub Channel Actions', () => {
     expect(http.request).not.toHaveBeenCalled();
   });
 
-  it('keeps authorization tied to the host-stamped Channels caller, not a conventional provider Action ID', async () => {
+  it('requires a host-stamped plugin caller before credential access', async () => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({
         kind: 'httpHeaders' as const,
@@ -312,21 +496,7 @@ describe('GitHub Channel Actions', () => {
     };
     const context: PluginInvocationContext = {
       ...coreContext({ connectedAccounts, http }),
-      caller: {
-        kind: 'plugin',
-        pluginId: 'happier.other-plugin',
-        contribution: {
-          id: 'unrelated-caller-role',
-          qualifiedId: 'happier.other-plugin/actions/unrelated-caller-role',
-        },
-        occurrenceId: 'github-channel-actions-unrelated-fixture-generation',
-        sourceCustody: { kind: 'managed', immutableGenerationId: 'github-channel-actions-unrelated-fixture-generation', installSource: 'npm' },
-        materialization: {
-          machineId: 'github-channel-actions-fixture-machine',
-          materializationId: 'github-channel-actions-fixture-materialization',
-          pluginId: 'happier.other-plugin',
-        },
-      },
+      caller: undefined,
     };
 
     await expect(setupGithubChannels({
@@ -388,7 +558,6 @@ describe('GitHub Channel Actions', () => {
       recommendedTransport: 'checkpointedPull',
       overlapSafety: 'safe',
       replayContinuity: 'checkpointed',
-      recommendedMaximumObservationAgeMs: 30 * 86_400_000,
       outboundTextLimit: { maximum: 65_536, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
     });
 
@@ -927,6 +1096,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (_request: GithubHttpRequestInput) => jsonResponse([], 429, {
+        'x-ratelimit-remaining': '0',
         'x-ratelimit-reset': String(Math.ceil((Date.now() + 90_000_000) / 1_000)),
       })),
     };
@@ -1036,7 +1206,7 @@ describe('GitHub Channel Actions', () => {
     });
   });
 
-  it('resolves a GitHub pull request as a shared endpoint', async () => {
+  it.each(['#12', 'https://github.com/acme/widgets/pull/12'])('resolves a GitHub pull request reference %s as a shared endpoint', async (query) => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({
         kind: 'httpHeaders' as const,
@@ -1074,7 +1244,7 @@ describe('GitHub Channel Actions', () => {
       credentialRef: GITHUB_ACCOUNT,
     } as const;
 
-    await expect(resolveGithubChannelEndpoint({ ...connection, query: '#12' }, coreContext({ connectedAccounts, http })))
+    await expect(resolveGithubChannelEndpoint({ ...connection, query }, coreContext({ connectedAccounts, http })))
       .resolves.toEqual({
         kind: 'resolved',
         candidates: [{
@@ -1227,7 +1397,7 @@ describe('GitHub Channel Actions', () => {
       };
       const http = {
         request: vi.fn(async (_request: GithubHttpRequestInput) => {
-          controller.abort();
+          controller.abort(cancellation);
           throw cancellation;
         }),
       };
@@ -1312,7 +1482,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (_request: GithubHttpRequestInput) => {
-        controller.abort();
+        controller.abort(cancellation);
         throw cancellation;
       }),
     };
@@ -1399,7 +1569,7 @@ describe('GitHub Channel Actions', () => {
       },
       content: { text: 'Thanks @octocat and @acme/team' },
       deliveryKey: 'delivery-1',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext({ connectedAccounts, http }))).resolves.toEqual({
       kind: 'delivered',
@@ -1462,7 +1632,7 @@ describe('GitHub Channel Actions', () => {
       content: { text: 'The endpoint, not the comment ID, is GitHub’s reply target.' },
       deliveryKey: 'delivery-unrepresentable-reply-context',
       replyContext: { replyToMessageId: '123' },
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext({ connectedAccounts, http }))).resolves.toEqual({
       kind: 'delivered',
@@ -1517,7 +1687,7 @@ describe('GitHub Channel Actions', () => {
       },
       content: { text: 'A reply that must not bypass endpoint revalidation' },
       deliveryKey: 'delivery-secondary-rate-limit',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext({ connectedAccounts, http }))).resolves.toEqual({
       kind: 'notDelivered',
@@ -1654,14 +1824,16 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (_request: GithubHttpRequestInput) => {
-        throw new Error('GitHub endpoint revalidation network failure');
+        throw Object.assign(new Error('GitHub endpoint revalidation network failure'), { code: 'ECONNRESET' });
       }),
     };
 
+    const context = coreContext({ connectedAccounts, http });
     await expect(deliverGithubChannelMessage(
       githubChannelDeliveryInput('delivery-get-network-failure'),
-      coreContext({ connectedAccounts, http }),
+      context,
     )).resolves.toEqual({ kind: 'notDelivered', retry: 'safe' });
+    expect(context.services.logger.warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
     expect(http.request).toHaveBeenCalledOnce();
     expect(http.request.mock.calls[0]?.[0]).toMatchObject({
       url: 'https://api.github.com/repos/acme/widgets/issues/1',
@@ -1715,14 +1887,16 @@ describe('GitHub Channel Actions', () => {
       request: vi.fn(async (request: GithubHttpRequestInput) => (
         request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
           ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
-          : Promise.reject(new Error('GitHub comment POST transport ambiguity'))
+          : Promise.reject(Object.assign(new Error('GitHub comment POST transport ambiguity'), { code: 'ECONNRESET' }))
       )),
     };
 
+    const context = coreContext({ connectedAccounts, http });
     await expect(deliverGithubChannelMessage(
       githubChannelDeliveryInput('delivery-post-ambiguity'),
-      coreContext({ connectedAccounts, http }),
+      context,
     )).resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(context.services.logger.warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
     expect(http.request.mock.calls.map(([request]) => request.url)).toEqual([
       'https://api.github.com/repos/acme/widgets/issues/1',
       'https://api.github.com/repos/acme/widgets/issues/1/comments',
@@ -1774,7 +1948,7 @@ describe('GitHub Channel Actions', () => {
       },
       content: { text: 'A reply that GitHub rejects before creating a comment' },
       deliveryKey: 'delivery-secondary-rate-limit-after-revalidation',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext({ connectedAccounts, http }))).resolves.toEqual({
       kind: 'notDelivered',
@@ -1834,7 +2008,7 @@ describe('GitHub Channel Actions', () => {
       },
       content: { text: content },
       deliveryKey: 'delivery-chunk-after-formatting',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext({ connectedAccounts, http }))).resolves.toEqual({
       kind: 'delivered',

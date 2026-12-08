@@ -1,3 +1,5 @@
+import type { ApiMachineClient } from '@/api/apiMachine';
+
 import type { MemoryWorkerHandle } from './memoryWorker';
 
 type Unsubscribe = () => void;
@@ -17,8 +19,9 @@ type Subscribe<T> = (listener: (change: T) => void | Promise<void>) => Unsubscri
 export function subscribeMemorySessionRemoval(params: Readonly<{
   memoryWorker: Pick<
     MemoryWorkerHandle,
-    'removeSessions' | 'reconcileRetainedSessionAccess' | 'applySessionArchivedState' | 'noteSessionTranscriptRevised'
+    'removeSessions' | 'reconcileRetainedSessionAccess' | 'applySessionArchivedState' | 'noteSessionTranscriptRevised' | 'noteSessionChanges'
   >;
+  onSessionChangePage?: ApiMachineClient['onSessionChangePage'];
   onSessionTranscriptRevised?: Subscribe<Readonly<{ sessionId: string; seq: number; messageId?: string }>>;
   onSessionDeletedChange: Subscribe<Readonly<{ sessionId: string }>>;
   onSessionAccessRevoked: Subscribe<Readonly<{ sessionId: string }>>;
@@ -39,6 +42,12 @@ export function subscribeMemorySessionRemoval(params: Readonly<{
       async (change) => await params.memoryWorker.applySessionArchivedState(change),
     ),
   ];
+  if (params.onSessionChangePage && params.memoryWorker.noteSessionChanges) {
+    const noteChanges = params.memoryWorker.noteSessionChanges;
+    unsubscribes.push(params.onSessionChangePage(
+      async (page, signal) => await noteChanges(page.filter(change => !change.removed), signal),
+    ));
+  }
   if (params.onSessionTranscriptRevised && params.memoryWorker.noteSessionTranscriptRevised) {
     const noteRevision = params.memoryWorker.noteSessionTranscriptRevised;
     unsubscribes.push(params.onSessionTranscriptRevised(async change => await noteRevision(change)));

@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, normalizeActionsSettingsV1, MACHINE_POOL_ACTION_IDS_V1, type ApprovalRequest } from '@happier-dev/protocol';
 
 import { createCliActionExecutor } from './createCliActionExecutor';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { registerHappierSessionAgentToolRpc } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -49,19 +50,25 @@ afterEach(() => {
 });
 
 describe('runtime Actions policy binding', () => {
-  it('uses the injected Session confirmation for native Action callers without Account Artifact credentials', async () => {
+  it('uses the bound Session confirmation for its own Agent activity read', async () => {
+    const sessionActionConfirmation = vi.fn(async () => ({ decision: 'reject' as const, isCurrent: () => true }));
     const executor = createCliActionExecutor({
       token: 'restricted-runtime-token', sessionId: 'session-a', mode: 'plain', ctx: null,
       pluginActionExecutionOwner: 'current_process',
+      getCurrentSessionMetadata: () => ({}),
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({
         v: 1, actions: { 'session.activity.get': { approvalRequiredSurfaces: ['agent'] } },
       }) },
       // Human response is the real Session transport boundary.
-      sessionActionConfirmation: async () => ({ decision: 'reject' as const, isCurrent: () => true }),
+      sessionActionConfirmation,
     });
     await expect(executor.execute('session.activity.get', { sessionId: 'session-a' }, {
       surface: 'agent', authority: 'account_automation', defaultSessionId: 'session-a',
     })).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    expect(sessionActionConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: 'session.activity.get', sessionId: 'session-a',
+      input: { sessionId: 'session-a' },
+    }));
   });
 
   it('fails a scoped-runtime approval closed when the Session producer is unavailable', async () => {
@@ -83,8 +90,8 @@ describe('runtime Actions policy binding', () => {
       defaultSessionId: 'session-a',
     })).resolves.toEqual({
       ok: false,
-      errorCode: 'approvals_not_supported',
-      error: 'approvals_not_supported',
+      errorCode: 'approval_context_unavailable',
+      error: 'approval_context_unavailable',
     });
     expect(harness.deps.approvalsList).toBeUndefined();
     expect(harness.deps.approvalsCreate).toBeUndefined();
@@ -121,8 +128,8 @@ describe('runtime Actions policy binding', () => {
     const inputs = {
       'machines.pools.list': {},
       'machines.pools.get': { poolId },
-      'machines.pools.create': { poolId, name: 'Development', members: [] },
-      'machines.pools.update': { poolId, expectedRevision: 0, name: 'Development', members: [] },
+      'machines.pools.create': { poolId, name: { content: { t: 'plain', v: 'Development' }, recipients: [] }, members: [] },
+      'machines.pools.update': { poolId, expectedRevision: 0, name: { content: { t: 'plain', v: 'Development' }, recipients: [] }, members: [] },
       'machines.pools.delete': { poolId, expectedRevision: 0 },
       'machines.pools.resolve': { poolId, requestKey: 'selection-a' },
     } as const;
@@ -138,14 +145,17 @@ describe('runtime Actions policy binding', () => {
   });
 
   it.each(['execute', 'prepare'] as const)('rechecks runtime enablement after a blocking approval during %s', async (method) => {
+    const lifetime = new AbortController();
     let settings = normalizeActionsSettingsV1({ v: 1, actions: {
-      'action.spec.get': { approvalRequiredSurfaces: ['agent'] },
+      'action.spec.get': { approvalRequiredSurfaces: ['cli'] },
     } });
     let storedRequest: ApprovalRequest | null = null;
     const harness = createCliActionExecutorHarness({
       token: 'runtime-alice', sessionId: 'session-a', mode: 'plain', ctx: null,
+      getCurrentSessionMetadata: () => ({}),
       actionsSettingsProvider: { getActionsSettings: () => settings },
     }, {
+      hostActionApprovalLifetime: { actionId: 'action.spec.get', surface: 'cli', signal: lifetime.signal },
       // The Account-private Artifact store and human decision are external boundaries.
       approvalsCreate: async ({ request }) => {
         storedRequest = request;
@@ -166,9 +176,9 @@ describe('runtime Actions policy binding', () => {
     });
 
     const result = await harness.executor[method]('action.spec.get', { id: 'session.message.send' }, {
-      surface: 'agent', authority: 'account_automation', defaultSessionId: 'session-a',
+      surface: 'cli', authority: 'account_automation', defaultSessionId: 'session-a',
       serverId: 'runtime-policy-home', serverIdentityId: 'runtime-policy-home-identity',
-      actionRequestId: `runtime-policy-${method}`,
+      actionRequestId: `runtime-policy-${method}`, signal: lifetime.signal,
       defaultSessionMachineId: 'runtime-policy-machine',
     });
     if (method === 'prepare') {
@@ -276,5 +286,31 @@ describe('runtime Actions policy binding', () => {
       v: 1, actions: { 'session.message.send': { enabled: false } },
     } });
     expect(provider.getActionsSettings().actions['session.message.send']?.enabled).toBe(false);
+  });
+});
+
+describe('controller custody of another Account\'s Session Agent start', () => {
+  // Home-signed delegated preset Session spawn root; only the fields the
+  // controller reads are present (the signature is verified at ingress).
+  const presetRoot = (stamped: boolean) => retainVerifiedExternalActionRequester({ isCurrent: async () => true, authorization: ({ v: 1, token: 'home-signed-member-root', binding: {
+    serverIdentityId: 'home', accountId: 'member', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+    authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'session.spawn_new', requestId: 'member-spawn',
+    machineId: 'controller', installationId: 'installation', target: { kind: 'machine', machineId: 'controller' },
+    sessionActionSource: { machineId: 'source', installationId: 'source-installation' },
+    sessionPresetAcquisition: { admission: { delegated: true } },
+    sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'member-session', starterDepth: 0, turnDepth: 0 },
+      sourceTurnId: 'turn', requestId: 'member-spawn', callerPermissionMode: 'default',
+      ...(stamped ? { agentStartAdmission: { workDepth: 1 } } : {}) },
+  } }) as unknown as Parameters<typeof retainVerifiedExternalActionRequester>[0]['authorization'] });
+
+  it.each([false, true])('admits a delegated preset Session spawn only with the signed source admission (stamped=%s)', async stamped => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0 })).toString('base64url')}.signature`;
+    const executor = createCliActionExecutor({ token, sessionId: '', mode: 'plain', ctx: null,
+      pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: { getActionsSettings: () => allowed } });
+    const result = await executor.execute('session.spawn_new', { directory: '/repo' }, {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'member-session', starterDepth: 0, turnDepth: 0 },
+      externalActionExecutionAuthorization: presetRoot(stamped) });
+    if (stamped) expect(result).not.toMatchObject({ errorCode: 'approval_context_unavailable' });
+    else expect(result).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
   });
 });

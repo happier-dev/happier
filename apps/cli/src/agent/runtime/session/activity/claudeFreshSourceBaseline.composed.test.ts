@@ -6,6 +6,12 @@ import { expect, it, vi } from 'vitest';
 import { createPluginTranscriptFileFollowService } from '@/plugins/runtime/context/transcripts/fileFollow';
 import { createTranscriptFileFollowPathGrantRegistry } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createHostTerminalTranscriptFollowService } from '../terminal/transcriptFollow';
+import { projectRuntimeTranscriptEvent } from '../transcripts/projectRuntimeTranscriptEvent';
+import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
+import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
+import type { HostExternalTranscriptFollowEvent } from '@/session/external/privateContract';
+import { projectClaudeJsonlLineRecord } from '../../../../../../../packages/plugins/claude/src/agent/transcripts/projection';
+import { createClaudeNativePermissionEngine } from '../../../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
 import { createHostRuntimeActivityProjection } from './createHostRuntimeActivityProjection';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
@@ -116,7 +122,7 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
     undefined, undefined, undefined, undefined, undefined, {
       context, cwd: directory, connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
-      cancellation: { declared: false }, configuration: { declared: false }, manualCompaction: { declared: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
     });
   subscription = subscribeSessionRuntimePublicationToMetadata({ session: metadataSession, sessionState: state,
     runtime, providerSessionMetadataKey: 'claudeSessionId' });
@@ -161,11 +167,14 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
 });
 
 it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start',
-  'baseline_recovers', 'baseline_unavailable', 'baseline_recovers_after_native_loss'] as const)(
+  'baseline_recovers', 'baseline_unavailable', 'baseline_recovers_after_native_loss', 'Bash', 'AskUserQuestion'] as const)(
   'settles a fresh Claude host slot after exact SDK input proof (%s)', async order => {
   const delayedGrant = order === 'delayed_grant';
   const delayedFollow = order === 'delayed_follow';
   const failsBaseline = order.startsWith('baseline_');
+  const toolName = order === 'Bash' || order === 'AskUserQuestion' ? order : null;
+  const callId = 'toolu_native_approval';
+  const turnId = 'foreground-approval-turn';
   let sourceAvailable = !failsBaseline;
   const baselineFailed = deferred(), baselineAdmitted = deferred();
   const directory = await mkdtemp(join(tmpdir(), 'claude-fresh-source-proof-'));
@@ -179,6 +188,18 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
     fileFollowPathGrants: grants,
   });
   let sourceAdmissions = 0;
+  let deliverSource: ((event: HostExternalTranscriptFollowEvent) => void | Promise<void>) | undefined;
+  const approved = vi.fn(async () => ({ status: 'approved' as const }));
+  const answered = vi.fn(async () => ({ status: 'answered' as const,
+    answers: { color: { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'blue' } } },
+  }));
+  const enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: true }));
+  const transcript = { sessionId, enqueueAgentMessageCommitted };
+  const publish = createExternalSessionTerminalFollowProjector({ sessionId, agentId: 'claude',
+    projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
+      session: transcript, provider: 'claude', event, admission, sourceReplayLocalId,
+    }),
+  });
   const sourceFollow = createHostTerminalTranscriptFollowService({
     signal: lifetime.signal,
     // Home transcript storage and the external source channel are system boundaries.
@@ -186,10 +207,11 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
     followProviderSession: async (_request, listener) => {
       if (!sourceAvailable) return { status: 'unavailable', code: 'plugin_external_sources_reconfiguring' };
       sourceAdmissions += 1;
+      deliverSource = listener;
       await listener({ kind: 'data', phase: 'initial_replay', items: [], fromCursor: null, nextCursor: 'tail' });
       return { status: 'following', startingCursor: 'tail', subscription: { dispose: async () => {} } };
     },
-    publish: async () => {},
+    publish,
   });
   const exec = createSdkExecFixture();
   const hooks = createSessionHooksFixture();
@@ -206,7 +228,11 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
   const nativeServer: { current: Awaited<ReturnType<typeof nativeHooks.startServer>> | null } = { current: null };
   const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   const context = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
-    exec: exec.service, sessionHooks: delayedGrant || delayedFollow ? { ...nativeHooks,
+    exec: exec.service,
+    toolExecution: {
+      before: async ({ input }) => ({ status: 'continue', input }),
+    } satisfies AgentSessionRuntimeContext['session']['services']['toolExecution'],
+    sessionHooks: delayedGrant || delayedFollow ? { ...nativeHooks,
       startServer: async request => {
         nativeServer.current = await nativeHooks.startServer({ ...request, onSessionHook: async (id, payload) => {
           hookOrder.push(String(payload.hook_event_name));
@@ -245,11 +271,28 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
   const operations = createClaudeAgentSdkTurnOperations({
     ctx: context, directory, launchEnv: {}, permissionMode: 'default', happierSessionId: sessionId,
     enableSessionWorkState: true, enableSessionResumability: true,
+    ...(toolName ? {
+      publishTranscriptMessages: true,
+      // The response at the host interaction boundary represents the accepted signed decision.
+      permissionEngine: createClaudeNativePermissionEngine({
+        services: { interactions: { requestApproval: approved, askQuestions: answered } },
+      } as unknown as AgentSessionRuntimeContext),
+    } : {}),
+  });
+  const native = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: directory }, {
+    session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+  } as unknown as AgentSessionRuntimeContext);
+  const publications: Promise<unknown>[] = [];
+  const unwatch = native.watch(event => {
+    if (event.kind === 'tool-call' || event.kind === 'tool-result') {
+      publications.push(projectRuntimeTranscriptEvent({ session: transcript, provider: 'claude', event }));
+    }
   });
   const unsubscribe = operations.subscribeCanonicalAgentSessionEvents(event => { void binding.observeEvent(event); });
   try {
     // Deliberately use composed SDK input rather than the short UI fixture prompt.
     const prompt = 'Host-owned context\nReply exactly QA20D_CLAUDE_READY.';
+    if (toolName) operations.beginProviderTurn(turnId);
     await operations.sendProviderTurnPrompt(prompt);
     const submitted = exec.written.find((row): row is { type: 'user'; message: { content: string } } =>
       row !== null && typeof row === 'object' && 'type' in row && row.type === 'user');
@@ -321,6 +364,43 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
         await baselineAdmitted.promise;
       }
     }
+    if (toolName) {
+      await baselineAdmitted.promise;
+      const input = toolName === 'Bash' ? { command: 'pwd' } : { questions: [
+        { question: 'Choose a color', header: 'Color', options: [{ label: 'Blue', value: 'blue' }], multiSelect: false },
+      ] };
+      const row = { type: 'assistant', uuid: 'tool-message', session_id: providerSessionId, sessionId: providerSessionId,
+        timestamp: '2026-12-06T08:58:00.000Z', parent_tool_use_id: null,
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: callId, name: toolName, input }] },
+      };
+      await exec.emit(row);
+      await exec.emit({ type: 'control_request', request_id: 'signed-tool', request: {
+        subtype: 'can_use_tool', tool_use_id: callId, tool_name: toolName, input,
+      } });
+      await vi.waitFor(() => expect(exec.written).toContainEqual({ type: 'control_response',
+        response: { subtype: 'success', request_id: 'signed-tool', response: {
+          behavior: 'allow', updatedInput: toolName === 'Bash' ? input : { ...input, answers: { 'Choose a color': 'Blue' } },
+        } },
+      }));
+      expect(toolName === 'Bash' ? approved : answered).toHaveBeenCalledOnce();
+      const resultRow = { ...row, type: 'user', uuid: 'tool-result', message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: callId, content: toolName === 'Bash' ? '/workspace' : 'Blue' },
+      ] } };
+      await exec.emit(resultRow);
+      await vi.waitFor(() => expect(publications).toHaveLength(2));
+      await Promise.all(publications);
+      const items = [row, resultRow].flatMap((lineValue, index) => projectClaudeJsonlLineRecord({
+        lineValue, fileRelPath: 'session.jsonl', lineStartOffsetBytes: 100 + index * 100,
+      }).items);
+      expect(items).toHaveLength(2);
+      if (!deliverSource) throw new Error('Missing native transcript follower');
+      await deliverSource({ kind: 'data', providerSessionId, fromCursor: 'tail', nextCursor: 'tool', items: items.map(mapPluginExternalTerminalSourceItem) });
+      const foreground = expect.objectContaining({ meta: expect.objectContaining({ runtimeTurnId: turnId }) });
+      expect(enqueueAgentMessageCommitted.mock.calls).toEqual([
+        ['claude', expect.objectContaining({ type: 'tool-call', callId, name: toolName }), foreground],
+        ['claude', expect.objectContaining({ type: 'tool-result', callId }), foreground],
+      ]);
+    }
     await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'QA20D_CLAUDE_READY',
       session_id: providerSessionId, queued_turn_count: 0, num_turns: 1,
       total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
@@ -336,7 +416,8 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
     slowRealpath.wait = null;
     slowRealpath.entered = null;
     unsubscribe();
-    await operations.disposeProviderSession();
+    unwatch.dispose();
+    await native.dispose();
     await nativeServer.current?.dispose();
     await sourceFollow.releaseActiveBindings();
     projection.dispose();

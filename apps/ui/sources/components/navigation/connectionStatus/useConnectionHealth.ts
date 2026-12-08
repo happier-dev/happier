@@ -2,14 +2,20 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useActiveSelectionMachineGroups } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
-import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import {
+    captureServerProfileScopeResolver,
+    listServerProfiles,
+    resolveServerProfileScopeIdForIdentifier,
+} from '@/sync/domains/server/serverProfiles';
+import { getEffectiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
+import {
+    listServerProfileScopeIds,
+    normalizeServerSelectionSettingsForProfileScopeIds,
+} from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
+import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import {
-    useAllMachines,
-    useMachineListByServerId,
-    useMachineListForServer,
-    useMachineListStatusByServerId,
+    getStorage,
     useMachineListStatusForServer,
     useEndpointConnectivity,
     useSocketStatus,
@@ -22,12 +28,16 @@ import {
     subscribeAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/connectionManager';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
-import { resolveMachineReachability, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { createMachineFleetPresenceCounts, resolveMachineFleetPresence, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveServerScopedMachineInventory, resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import {
+    useServerCredentialAccountScopeBinding,
+    useServerCredentialAccountScopeBindings,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 import { resolveConnectionHealthPresentation } from './connectionHealthPresentation';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
@@ -44,15 +54,159 @@ function isMachineReadyForConnectionHealth(machine: Readonly<{ daemonState?: unk
     return status === 'running';
 }
 
-function resolveObservedMachinePresence(machines: readonly Machine[], scope: MachineReachabilityScope | null | undefined, nowMs: number) {
-    const onlineMachines: Machine[] = [];
-    let unknownCount = 0;
-    for (const machine of machines) {
-        const reachability = resolveMachineReachability(scope, machine, nowMs);
-        if (reachability === 'reachable') onlineMachines.push(machine);
-        else if (reachability === 'unknown') unknownCount += 1;
-    }
-    return { onlineMachines, unknownCount };
+type ConnectionHealthMachineGroupSummary = Readonly<{
+    machineCount: number | null;
+    onlineCount: number | null;
+    unknownCount?: number;
+    readyCount?: number;
+    status: 'idle' | 'loading' | 'signedOut' | 'error';
+}>;
+
+type SelectedHomesConnectionMachineFacts = Readonly<{
+    machineGroups: readonly ConnectionHealthMachineGroupSummary[];
+    primaryMachineLabel: string | null;
+}>;
+
+function areSelectedHomesConnectionMachineFactsEqual(
+    left: SelectedHomesConnectionMachineFacts,
+    right: SelectedHomesConnectionMachineFacts,
+): boolean {
+    if (left.primaryMachineLabel !== right.primaryMachineLabel) return false;
+    if (left.machineGroups.length !== right.machineGroups.length) return false;
+    return left.machineGroups.every((group, index) => {
+        const other = right.machineGroups[index]!;
+        return group.status === other.status
+            && group.machineCount === other.machineCount
+            && group.onlineCount === other.onlineCount
+            && group.unknownCount === other.unknownCount
+            && group.readyCount === other.readyCount;
+    });
+}
+
+const inventorySelection = { fromInventory: (machine: Machine) => machine };
+
+type ConnectionInventory = Readonly<{
+    accountScope: MachineReachabilityScope | null;
+    machines: readonly Machine[];
+    status: ConnectionHealthMachineGroupSummary['status'];
+}>;
+
+function createConnectionMachineFactsReader(readInventories: () => readonly ConnectionInventory[], includeUnavailable: boolean) {
+    const groups = new Map<number, {
+        scope: MachineReachabilityScope | null;
+        status: ConnectionHealthMachineGroupSummary['status'];
+        counted: boolean;
+        counts: ReturnType<typeof createMachineFleetPresenceCounts<string>>;
+        ready: Set<string>;
+    }>();
+    const rowGroups = new Map<Machine, Set<number>>();
+    const members = new Map<string, Map<number, Machine>>();
+    return (nowMs: number, changed?: ReadonlySet<Machine>, _inputs?: readonly unknown[],
+        replacement?: PresenceInventoryReplacement<Machine>): SelectedHomesConnectionMachineFacts => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const update = (machine: Machine, groupIndex: number) => {
+            const group = groups.get(groupIndex)!;
+            const presence = resolveMachineFleetPresence(group.scope, machine, nowMs, resolveScopeId);
+            group.counts.update(machine.id, presence);
+            if (presence.member && presence.online && isMachineReadyForConnectionHealth(machine)
+                && isMachineSelectableForFleet(group.scope, machine, nowMs, resolveScopeId, presence.reachability)) group.ready.add(machine.id);
+            else group.ready.delete(machine.id);
+
+            let locations = members.get(machine.id);
+            if (presence.member) {
+                if (!locations) members.set(machine.id, locations = new Map());
+                locations.set(groupIndex, machine);
+            } else if (locations?.delete(groupIndex) && locations.size === 0) members.delete(machine.id);
+        };
+        if (changed) {
+            for (const machine of changed) {
+                const previous = replacement?.previousByRow.get(machine) ?? machine;
+                const indices = rowGroups.get(previous);
+                if (!indices) continue;
+                if (previous !== machine) {
+                    rowGroups.delete(previous);
+                    rowGroups.set(machine, indices);
+                }
+                for (const index of indices) update(machine, index);
+            }
+        } else {
+            groups.clear();
+            rowGroups.clear();
+            members.clear();
+            for (const [index, inventory] of readInventories().entries()) {
+                const { accountScope, machines, status } = inventory;
+                const counted = includeUnavailable || (status !== 'loading' && status !== 'signedOut');
+                groups.set(index, { scope: accountScope, status, counted, counts: createMachineFleetPresenceCounts<string>(), ready: new Set() });
+                if (!counted) continue;
+                for (const machine of machines) {
+                    let indices = rowGroups.get(machine);
+                    if (!indices) rowGroups.set(machine, indices = new Set());
+                    indices.add(index);
+                    update(machine, index);
+                }
+            }
+        }
+        const machineGroups = [...groups.values()].map(({ status, counted, counts, ready }) => {
+            if (!counted) return { status, machineCount: null, onlineCount: null };
+            const { online, offline, unknown } = counts.read();
+            return { status, machineCount: online + offline + unknown, onlineCount: online, unknownCount: unknown, readyCount: ready.size };
+        });
+        let primary: Machine | undefined;
+        if (members.size === 1) {
+            const locations = members.values().next().value;
+            // Inventory order determines the representative when Homes hold the same id.
+            let last = -1;
+            for (const [index, machine] of locations ?? []) if (index > last) { last = index; primary = machine; }
+        }
+        return { machineGroups, primaryMachineLabel: readPrimaryMachineLabel(primary) };
+    };
+}
+
+function useSelectedHomesConnectionMachineFacts(
+    activeServerId: string,
+    visibleMachineServerIds: readonly string[],
+): SelectedHomesConnectionMachineFacts {
+    const bindings = useServerCredentialAccountScopeBindings(visibleMachineServerIds);
+    const readGroupInventories = React.useCallback(() => {
+        const state = getStorage().getState();
+        const resolveScopeId = captureServerProfileScopeResolver();
+        let activeMachinesCache: Machine[] | undefined;
+        return visibleMachineServerIds.map((serverId) => {
+            const binding = bindings.get(resolveServerProfileScopeIdForIdentifier(serverId, resolveScopeId));
+            const inventory = resolveServerScopedMachineInventory({
+                serverId,
+                activeServerId,
+                get activeMachines() {
+                    activeMachinesCache ??= Object.values(state.machines);
+                    return activeMachinesCache;
+                },
+                machineListByServerId: state.machineListByServerId,
+                machineListStatusByServerId: state.machineListStatusByServerId,
+            }, resolveScopeId);
+            const status = inventory.status ?? 'loading';
+            const machines = selectVisibleMachineInventory(inventory.machines ?? []);
+            return {
+                serverId,
+                accountScope: binding?.isCurrent() ? binding.scope : null,
+                machines,
+                status,
+            };
+        });
+    }, [activeServerId, bindings, visibleMachineServerIds]);
+    const readMachines = React.useCallback((): readonly Machine[] => (
+        readGroupInventories().flatMap((group) => group.machines)
+    ), [readGroupInventories]);
+    const readSnapshot = React.useMemo(() => createConnectionMachineFactsReader(readGroupInventories, false), [readGroupInventories]);
+    const targets = React.useMemo(
+        () => visibleMachineServerIds.map((serverId) => ({ serverId })),
+        [visibleMachineServerIds],
+    );
+    return useMachinePresenceSnapshot(
+        readMachines,
+        readSnapshot,
+        targets,
+        areSelectedHomesConnectionMachineFactsEqual, undefined, undefined, inventorySelection,
+    );
 }
 
 export function useConnectionHealth() {
@@ -60,9 +214,6 @@ export function useConnectionHealth() {
     const socketStatus = useSocketStatus();
     const endpointConnectivity = useEndpointConnectivity();
     const syncError = useSyncError();
-    const allMachines = useAllMachines();
-    const machineListByServerId = useMachineListByServerId();
-    const machineListStatusByServerId = useMachineListStatusByServerId();
     const {
         serverSelectionGroups,
         serverSelectionActiveTargetKind,
@@ -78,42 +229,31 @@ export function useConnectionHealth() {
         }
     }, [activeServerSnapshot.generation]);
 
-    const activeSelectionMachineGroups = useActiveSelectionMachineGroups({
-        activeServerSnapshot,
-        allMachines,
+    const visibleMachineServerIds = React.useMemo(() => {
+        const selection = getEffectiveServerSelectionFromRawSettings({
+            activeServerId: activeServerSnapshot.serverId,
+            availableServerIds: listServerProfileScopeIds(serverProfiles),
+            settings: normalizeServerSelectionSettingsForProfileScopeIds({
+                serverSelectionGroups,
+                serverSelectionActiveTargetKind,
+                serverSelectionActiveTargetId,
+            }, serverProfiles),
+        });
+        return selection.serverIds.length > 0
+            ? selection.serverIds
+            : (activeServerSnapshot.serverId ? [activeServerSnapshot.serverId] : []);
+    }, [
+        activeServerSnapshot.serverId,
         serverProfiles,
-        machineListByServerId,
-        machineListStatusByServerId,
-        settings: {
-            serverSelectionGroups,
-            serverSelectionActiveTargetKind,
-            serverSelectionActiveTargetId,
-        },
-    });
-    const reachabilityRevision = useMachineReachabilityRevision();
-    const presenceNowMs = useMachinePresenceNowMs(activeSelectionMachineGroups.visibleMachineGroups.flatMap(group => group.machines));
+        serverSelectionActiveTargetId,
+        serverSelectionActiveTargetKind,
+        serverSelectionGroups,
+    ]);
+
+    const machineFacts = useSelectedHomesConnectionMachineFacts(activeServerSnapshot.serverId, visibleMachineServerIds);
     const activeSyncError = React.useMemo(() => {
         return selectSyncErrorForServer(syncError, activeServerSnapshot.serverId);
     }, [activeServerSnapshot.serverId, syncError]);
-
-    const primaryMachineLabel = React.useMemo(() => {
-        const byId = new Map<string, (typeof activeSelectionMachineGroups.visibleMachineGroups)[number]['machines'][number]>();
-        for (const group of activeSelectionMachineGroups.visibleMachineGroups) {
-            if (group.status === 'loading' || group.status === 'signedOut') continue;
-            for (const machine of group.machines) {
-                if (machine.revokedAt) continue;
-                byId.set(machine.id, machine);
-            }
-        }
-        if (byId.size !== 1) return null;
-        const machine = [...byId.values()][0] ?? null;
-        const metadata = machine?.metadata && typeof machine.metadata === 'object' ? machine.metadata as { displayName?: unknown; host?: unknown } : null;
-        const displayName = typeof metadata?.displayName === 'string' ? metadata.displayName.trim() : '';
-        if (displayName) return displayName;
-        const host = typeof metadata?.host === 'string' ? metadata.host.trim() : '';
-        if (host) return host;
-        return machine?.id ?? null;
-    }, [activeSelectionMachineGroups.visibleMachineGroups]);
 
     const health = React.useMemo(() => {
         return resolveConnectionHealth({
@@ -122,31 +262,10 @@ export function useConnectionHealth() {
             endpointReason: endpointConnectivity.reason,
             hasSyncError: Boolean(activeSyncError),
             syncErrorKind: activeSyncError?.kind,
-            machineGroups: activeSelectionMachineGroups.visibleMachineGroups.map((group) => {
-                if (group.status === 'loading' || group.status === 'signedOut') {
-                    return {
-                        machineCount: null,
-                        onlineCount: null,
-                        status: group.status,
-                    };
-                }
-
-                const visibleMachines = group.machines.filter((machine) => !machine.revokedAt);
-                const scope = group.accountScope;
-                const { onlineMachines, unknownCount } = resolveObservedMachinePresence(visibleMachines, scope, presenceNowMs);
-                return {
-                    machineCount: visibleMachines.length,
-                    onlineCount: onlineMachines.length,
-                    unknownCount,
-                    readyCount: onlineMachines.filter((machine) => isMachineSelectableForFleet(scope, machine, presenceNowMs) && isMachineReadyForConnectionHealth(machine)).length,
-                    status: group.status,
-                };
-            }),
+            machineGroups: machineFacts.machineGroups,
         });
     }, [
-        activeSelectionMachineGroups.visibleMachineGroups,
-        reachabilityRevision,
-        presenceNowMs,
+        machineFacts.machineGroups,
         activeSyncError,
         endpointConnectivity.reason,
         endpointConnectivity.status,
@@ -167,9 +286,67 @@ export function useConnectionHealth() {
     return {
         ...health,
         ...presentation,
-        primaryMachineLabel,
+        primaryMachineLabel: machineFacts.primaryMachineLabel,
         endpointStatus: endpointConnectivity.status,
     };
+}
+
+type AppliedHomeMachineFacts = Readonly<{
+    machineCount: number;
+    onlineCount: number;
+    unknownCount: number;
+    readyCount: number;
+    primaryMachineLabel: string | null;
+}>;
+
+function areAppliedHomeMachineFactsEqual(left: AppliedHomeMachineFacts, right: AppliedHomeMachineFacts): boolean {
+    return left.machineCount === right.machineCount && left.onlineCount === right.onlineCount
+        && left.unknownCount === right.unknownCount && left.readyCount === right.readyCount
+        && left.primaryMachineLabel === right.primaryMachineLabel;
+}
+
+function readPrimaryMachineLabel(machine: Machine | undefined): string | null {
+    const metadata = machine?.metadata && typeof machine.metadata === 'object'
+        ? machine.metadata as { displayName?: unknown; host?: unknown }
+        : null;
+    const displayName = typeof metadata?.displayName === 'string' ? metadata.displayName.trim() : '';
+    if (displayName) return displayName;
+    const host = typeof metadata?.host === 'string' ? metadata.host.trim() : '';
+    return host || machine?.id || null;
+}
+
+/**
+ * What the always-mounted health chrome shows of the applied Home's Machines: counts and one name.
+ * A daemon heartbeat rewrites the Machine row (activity time, daemon state) without changing any of
+ * them, so the facts are projected once per source change and republished only when one differs.
+ */
+function useAppliedHomeMachineFacts(serverId: string, accountScope: ServerAccountScope | null): AppliedHomeMachineFacts {
+    const readMachines = React.useCallback((): readonly Machine[] => {
+        const state = getStorage().getState();
+        const machines = resolveServerScopedMachines<Machine>({
+            serverId,
+            activeServerId: serverId,
+            get activeMachines() { return Object.values(state.machines); },
+            machineListByServerId: state.machineListByServerId,
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        }, captureServerProfileScopeResolver());
+        return machines ?? [];
+    }, [serverId]);
+    const readSnapshot = React.useMemo(() => {
+        // The applied Home's list status is presented separately by its transport owner.
+        const read = createConnectionMachineFactsReader(() => [{ machines: readMachines(), accountScope, status: 'idle' }], true);
+        return (nowMs: number, changed?: ReadonlySet<Machine>, inputs?: readonly unknown[],
+            replacement?: PresenceInventoryReplacement<Machine>): AppliedHomeMachineFacts => {
+            const { machineGroups: [group], primaryMachineLabel } = read(nowMs, changed, inputs, replacement);
+            return {
+                machineCount: group?.machineCount ?? 0, onlineCount: group?.onlineCount ?? 0,
+                unknownCount: group?.unknownCount ?? 0, readyCount: group?.readyCount ?? 0, primaryMachineLabel,
+            };
+        };
+    }, [accountScope, readMachines]);
+    const targets = React.useMemo(() => [{ serverId }], [serverId]);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, areAppliedHomeMachineFactsEqual,
+        undefined, undefined, inventorySelection);
 }
 
 /**
@@ -192,11 +369,9 @@ export function useActiveHomeConnectionHealth() {
         getAppliedActiveServerSnapshot,
     );
     const appliedServerId = appliedServerSnapshot.serverId;
-    const appliedMachines = useMachineListForServer(appliedServerId) ?? [];
     const { binding } = useServerCredentialAccountScopeBinding(appliedServerId);
     const accountScope = binding?.isCurrent() ? binding.scope : null;
-    const reachabilityRevision = useMachineReachabilityRevision();
-    const presenceNowMs = useMachinePresenceNowMs(appliedMachines);
+    const machineFacts = useAppliedHomeMachineFacts(appliedServerId, accountScope);
     const machineListStatus = useMachineListStatusForServer(appliedServerId);
     const subscribeAppliedRuntime = React.useCallback(
         (listener: () => void) => subscribeAppliedActiveServerRuntimeAvailability(() => listener()),
@@ -211,26 +386,6 @@ export function useActiveHomeConnectionHealth() {
     const activeSyncError = React.useMemo(() => (
         selectSyncErrorForServer(syncError, appliedServerId)
     ), [appliedServerId, syncError]);
-
-    const visibleMachines = React.useMemo(
-        () => appliedMachines.filter((machine) => !machine.revokedAt),
-        [appliedMachines],
-    );
-    const { onlineMachines, unknownCount } = React.useMemo(
-        () => resolveObservedMachinePresence(visibleMachines, accountScope, presenceNowMs),
-        [visibleMachines, accountScope, presenceNowMs, reachabilityRevision],
-    );
-    const primaryMachineLabel = React.useMemo(() => {
-        if (visibleMachines.length !== 1) return null;
-        const machine = visibleMachines[0];
-        const metadata = machine?.metadata && typeof machine.metadata === 'object'
-            ? machine.metadata as { displayName?: unknown; host?: unknown }
-            : null;
-        const displayName = typeof metadata?.displayName === 'string' ? metadata.displayName.trim() : '';
-        if (displayName) return displayName;
-        const host = typeof metadata?.host === 'string' ? metadata.host.trim() : '';
-        return host || machine?.id || null;
-    }, [visibleMachines]);
 
     const health = React.useMemo(() => resolveConnectionHealth({
         // Socket and endpoint status are singleton transport projections. The
@@ -248,10 +403,10 @@ export function useActiveHomeConnectionHealth() {
                     onlineCount: null,
                 }
                 : {
-                    machineCount: visibleMachines.length,
-                    onlineCount: onlineMachines.length,
-                    unknownCount,
-                    readyCount: onlineMachines.filter(machine => isMachineSelectableForFleet(accountScope, machine, presenceNowMs) && isMachineReadyForConnectionHealth(machine)).length,
+                    machineCount: machineFacts.machineCount,
+                    onlineCount: machineFacts.onlineCount,
+                    unknownCount: machineFacts.unknownCount,
+                    readyCount: machineFacts.readyCount,
                 }),
             status: machineListStatus,
         }],
@@ -261,12 +416,8 @@ export function useActiveHomeConnectionHealth() {
         endpointConnectivity.status,
         isAppliedHomeTransitioning,
         machineListStatus,
-        onlineMachines,
-        unknownCount,
-        accountScope,
-        presenceNowMs,
+        machineFacts,
         socketStatus.status,
-        visibleMachines.length,
     ]);
     const presentation = React.useMemo(() => resolveConnectionHealthPresentation(health, {
         connected: theme.colors.status.connected,
@@ -280,7 +431,7 @@ export function useActiveHomeConnectionHealth() {
     return {
         ...health,
         ...presentation,
-        primaryMachineLabel,
+        primaryMachineLabel: machineFacts.primaryMachineLabel,
         endpointStatus: isAppliedHomeTransitioning ? 'connecting' : endpointConnectivity.status,
         nextRetryAt: isAppliedHomeTransitioning ? null : endpointConnectivity.nextRetryAt,
     };

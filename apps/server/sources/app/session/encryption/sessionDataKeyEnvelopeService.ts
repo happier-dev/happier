@@ -1,24 +1,27 @@
 import { decodeBase64 } from "privacy-kit";
-import { isDeepStrictEqual } from "node:util";
 import { classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesV1Schema, type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1, type SessionDataKeyEnvelopeStateV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
-import { writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { writePredecessorSessionDataKeyEnvelopePageInTx } from "./sessionDataKeyEnvelopePersistence";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectRecipientContentKey,
     RECIPIENT_READINESS_SELECT,
     type RecipientReadinessRow,
 } from "./sessionDataKeyRecipientProjection";
 import {
-    listCurrentSessionAudienceAccountsInTx,
+    captureSessionAudienceAccountReaderInTx,
     resolveSessionAccessForOperation,
     resolveStructuralSessionAccessForAccountsInTx,
+    resolveStructuralSessionAccessForSessionsInTx,
 } from "@/app/session/access/sessionAccess";
+import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
 import { inTx, type Tx } from "@/storage/inTx";
-import { readSnapshotWithCurrentAdmission } from "@/storage/readSnapshotWithCurrentAdmission";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 /**
  * The canonical per-Session recipient data-key envelope collection.
@@ -84,8 +87,40 @@ function projectEnvelopeState(stored: Uint8Array | null): SessionDataKeyEnvelope
     return parseEncryptedDataKeyEnvelopeV1(stored) === null ? "invalid" : "prepared";
 }
 
+/**
+ * Account key setup can make an existing Team or Group audience sealable.
+ * Run after the Account mutation commits so it never holds its key-admission
+ * locks while publishing to other Accounts. The daemon consumes the same
+ * content-free wake used for membership changes.
+ */
+export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
+    await inTx(async tx => {
+        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
+        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const candidates = await tx.session.findMany({
+                where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
+                    dataKeyEnvelopes: { some: {} } },
+                select: { id: true, accountId: true, dataKeyEnvelopes: {
+                    where: { recipientAccountId: accountId }, select: { encryptedDataKey: true },
+                } },
+            });
+            const owed = candidates.filter(row => projectEnvelopeState(row.dataKeyEnvelopes[0]?.encryptedDataKey ?? null) !== "prepared");
+            const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+                sessionIds: owed.map(row => row.id), accountIds: [accountId],
+            });
+            for (const row of owed) {
+                const recipient = access.get(row.id)?.get(accountId);
+                if (recipient?.capabilities.readTranscript
+                    && recipient.sources.some(source => source.kind === "team" || source.kind === "group")) {
+                    await markAccountChanged(tx, { accountId: row.accountId, kind: "share", entityId: row.id });
+                }
+            }
+        }
+    });
+}
+
 type CollectionAuthorization =
-    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain" }>
+    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain"; ownerAccountId: string }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_data_key_unavailable"> }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_not_found" | "forbidden" | "session_access_authentication_required" | "session_access_authentication_unavailable"> }>;
 
@@ -123,34 +158,24 @@ async function authorizeCollection(
 
     const session = await tx.session.findUnique({
         where: { id: input.sessionId },
-        select: { encryptionMode: true },
+        select: { encryptionMode: true, accountId: true },
     });
     if (!session) return { ok: false, error: "session_not_found" };
     if (session.encryptionMode !== "e2ee" && session.encryptionMode !== "plain") {
         return { ok: false, error: "session_data_key_unavailable" };
     }
-    return { ok: true, encryptionMode: session.encryptionMode };
+    return { ok: true, encryptionMode: session.encryptionMode, ownerAccountId: session.accountId };
 }
 
 async function readAudienceChunk(
     tx: Tx,
     sessionId: string,
     afterAccountId: string | null,
+    readPage: (afterAccountId: string | null) => Promise<readonly RecipientReadinessRow[]>,
 ): Promise<readonly { account: RecipientReadinessRow; stored: Uint8Array | null }[]> {
-    const audience = await listCurrentSessionAudienceAccountsInTx({
-        tx,
-        sessionId,
-        afterAccountId,
-        limit: AUDIENCE_SCAN_CHUNK,
-    });
-    if (audience.length === 0) return [];
-    const accountIds = audience.map(entry => entry.accountId);
-
-    const accounts = await tx.account.findMany({
-        where: { id: { in: accountIds } },
-        select: RECIPIENT_READINESS_SELECT,
-        orderBy: { id: "asc" },
-    });
+    const accounts = await readPage(afterAccountId);
+    if (accounts.length === 0) return [];
+    const accountIds = accounts.map(account => account.id);
     const envelopes = await tx.sessionDataKeyEnvelope.findMany({
         where: { sessionId, recipientAccountId: { in: accountIds } },
         select: { recipientAccountId: true, encryptedDataKey: true },
@@ -195,7 +220,7 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
         return { ok: false, error: "invalid_cursor" };
     }
 
-    return await readSnapshotWithCurrentAdmission<SessionDataKeyEnvelopePageResult>(async tx => {
+    return await captureReadSnapshot<SessionDataKeyEnvelopePageResult>(async tx => {
         const authorization = await authorizeCollection(tx, input);
         if (!authorization.ok) return { ok: false, error: authorization.error };
         // A plain Session settles before any recipient key material is read.
@@ -209,9 +234,12 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
         const items: SessionDataKeyEnvelopeItemV1[] = [];
         let nextCursor: string | null = null;
         let afterAccountId: string | null = cursorAccountId;
+        const readPage = await captureSessionAudienceAccountReaderInTx({
+            tx, sessionId: input.sessionId, select: RECIPIENT_READINESS_SELECT, limit: AUDIENCE_SCAN_CHUNK,
+        });
 
         for (;;) {
-            const chunk = await readAudienceChunk(tx, input.sessionId, afterAccountId);
+            const chunk = await readAudienceChunk(tx, input.sessionId, afterAccountId, readPage);
             if (chunk.length === 0) break;
 
             for (const { account, stored } of chunk) {
@@ -220,10 +248,11 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
                 if (summary !== null) summary[bucket] += 1;
 
                 if (nextCursor !== null) continue;
-                if (input.query.state === "action_required" && bucket === "prepared") continue;
+                if (input.query.state !== "all" && bucket === "prepared") continue;
+                if (input.query.state === "owed" && bucket === "recipientKeyUnavailable") continue;
 
                 if (items.length < input.query.limit) {
-                    items.push(item);
+                    items.push({ ...item, contentKey: { ...item.contentKey } });
                 } else {
                     // One further qualifying recipient exists, so the cursor is
                     // the last item actually delivered. Cursorless discovery
@@ -242,30 +271,10 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
         }
 
         return { ok: true, page: { status: "required", summary, items, nextCursor } };
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const current = await authorizeCollection(tx, input);
-        if (!current.ok) return current;
-        if ((current.encryptionMode === "plain") !== (captured.page.status === "not_required")) {
-            return { ok: false, error: "session_data_key_unavailable" };
-        }
-        if (captured.page.status === "not_required") return captured;
-        const accountIds = captured.page.items.map(item => item.recipientAccountId);
-        const access = await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: input.sessionId, accountIds });
-        const [accounts, envelopes] = await Promise.all([
-            tx.account.findMany({ where: { id: { in: accountIds } }, select: RECIPIENT_READINESS_SELECT }),
-            tx.sessionDataKeyEnvelope.findMany({ where: { sessionId: input.sessionId, recipientAccountId: { in: accountIds } },
-                select: { recipientAccountId: true, encryptedDataKey: true } }),
-        ]);
-        const stored = new Map(envelopes.map(row => [row.recipientAccountId, toBytes(row.encryptedDataKey)]));
-        const items = new Map(accounts.map(account => [account.id, projectAudienceItem(account, stored.get(account.id) ?? null)]));
-        if (captured.page.items.some(item => access.get(item.recipientAccountId)?.capabilities.readTranscript !== true
-            || !isDeepStrictEqual(items.get(item.recipientAccountId), item))) return { ok: false, error: "session_data_key_unavailable" };
-        return captured;
     });
 }
 
-type ValidatedEntry = Readonly<{ recipientAccountId: string; envelope: Uint8Array }>;
+type ValidatedEntry = Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>;
 
 function validateEntries(
     entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string }>[],
@@ -280,8 +289,10 @@ function validateEntries(
         } catch {
             return null;
         }
-        if (parseEncryptedDataKeyEnvelopeV1(envelope) === null) return null;
-        validated.push({ recipientAccountId: entry.recipientAccountId, envelope });
+        // The batch remains a predecessor writer until Account activation can fence every
+        // OTHER recipient against its current admission before any tuple is written.
+        if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return null;
+        validated.push({ recipientAccountId: entry.recipientAccountId, encryptedDataKey: envelope });
     }
     return validated;
 }
@@ -291,7 +302,7 @@ function validateEntries(
  *
  * Every check runs before the first write, so a single bad entry leaves the
  * collection exactly as it was rather than half prepared. Repeating or
- * replacing a structurally valid envelope is allowed: randomized ciphertext for
+ * replacing a structurally valid predecessor envelope is allowed: randomized ciphertext for
  * the same data key is semantically equivalent, and last-write-wins is what
  * makes `Prepare again` a real repair path without a revision or digest.
  */
@@ -343,7 +354,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
         }
 
         const accounts = await tx.account.findMany({
-            where: { id: { in: recipientIds } },
+            where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() },
             select: RECIPIENT_READINESS_SELECT,
         });
         if (accounts.length !== recipientIds.length) return { ok: false, error: "recipient_changed" };
@@ -353,19 +364,10 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        for (const entry of validated) {
-            // The tuple row and its recipient-private `session` invalidation have
-            // one writer, shared with Session creation and direct grants, so this
-            // resource cannot drift into a second persistence path.
-            const written = await writeSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: input.sessionId,
-                recipientAccountId: entry.recipientAccountId,
-                encryptedDataKey: entry.envelope,
-                markRecipientChanged: true,
-            });
-            if (!written.ok) return { ok: false, error: "invalid_request" };
-        }
-
-        return { ok: true, appliedCount: validated.length };
+        return await writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            sessionId: input.sessionId,
+            ownerAccountId: authorization.ownerAccountId,
+            entries: validated,
+        });
     }, { isolationLevel: "ReadCommitted" /* Account key/mode transitions and grant changes share the admitted Account/Session locks. */ });
 }

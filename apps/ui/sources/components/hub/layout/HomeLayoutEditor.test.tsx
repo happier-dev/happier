@@ -5,7 +5,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1, SessionCurrentProjectionRecordV1Schema, SessionListQueryResponseV1Schema, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol';
+import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -13,7 +14,9 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { widgetProjectionOf, widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 installDisconnectedServerSocketBoundary();
@@ -44,10 +47,10 @@ const initial = storage.getState();
 let restoreGlobals: (() => void) | undefined;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
-function AccountShell({ children }: React.PropsWithChildren) {
+function AccountShell({ children, phase = 'current', pluginUiProjection = EMPTY_PLUGIN_UI_PROJECTION }: React.PropsWithChildren<Partial<Pick<AppShellPluginUiProjectionValue, 'phase' | 'pluginUiProjection'>>>) {
     return <InjectedAuthProvider credentials={connection!.credentials}>
-        <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
-            phase: 'current', interactionEnabled: true, machineId: null, serverId: connection!.home.id, platform: 'web',
+        <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection, pluginBrowserProjection: null,
+            phase, interactionEnabled: phase === 'current', machineId: null, serverId: connection!.home.id, platform: 'web',
             accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
             {children}
         </AppShellPluginUiProjectionValueProvider>
@@ -70,6 +73,37 @@ function storedInstances(artifact: Readonly<{ layout(): { items?: HomeHubLayoutV
 }
 
 describe('Home Customize entity reorder binding', () => {
+    it.each(['available', 'unavailable', 'pending'] as const)('presents a saved installed widget from its descriptor lifecycle: %s', async state => {
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        const definition = { kind: 'installed' as const, surface: { pluginId: 'acme.checks', localId: 'checks' } };
+        artifact.seed({ v: 1, order: [], hidden: [], items: ['copy', 'named-copy'].map(id => ({ kind: 'widget' as const,
+            instance: { v: 1 as const, id, definition, bindings: {}, ...(id === 'named-copy' ? { displayName: 'My checks' } : {}) } })) });
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://home-descriptor-lifecycle.test', accountId: 'account-a', request: artifact.request });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+        const projection = state === 'available' ? widgetProjectionOf([
+            { pluginId: 'acme.checks', localId: 'checks', title: 'Checks', target: 'app' },
+        ], { 'acme.checks': widgetInstalledPackage('acme.checks', 'Acme checks') }) : null;
+        const screen = await renderScreen(<AccountShell phase={state === 'pending' ? 'establishing' : 'current'} pluginUiProjection={projection}>
+            <HomeLayoutEditor presentation="popover" />
+        </AccountShell>);
+        await flushHookEffects({ cycles: 3 });
+        const row = (id: string) => screen.root.findAll(node => node.props.testID === `home-layout.${id}` && 'subtitle' in node.props)[0]!;
+        const { t } = await import('@/text');
+        expect(row('named-copy').props.title).toBe('My checks');
+        if (state === 'available') {
+            expect(row('copy').props.title).toBe('Checks');
+            expect(row('copy').props.subtitle).toBe('Acme checks');
+        } else if (state === 'unavailable') {
+            expect(row('copy').props.title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
+            expect(row('copy').props.subtitle).toBe(t('sessionBoard.item.pluginUnavailable.title'));
+        } else {
+            expect(row('copy').props.title).not.toBe(t('sessionBoard.item.pluginUnavailable.title'));
+            expect(row('copy').props.subtitle).not.toBe(t('sessionBoard.item.pluginUnavailable.title'));
+            expect(row('named-copy').props.subtitle).not.toBe(t('sessionBoard.item.pluginUnavailable.title'));
+        }
+        expect(artifact.writes).toHaveLength(0);
+    });
     it.each([false, true])('round-trips every mixed Home section through the mounted Move chooser (concurrent add: %s)', async concurrentAdd => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
         const vitals = (id: string, machineId: string) => ({ kind: 'widget' as const, size: 'small' as const,
@@ -201,7 +235,7 @@ describe('Home Customize entity reorder binding', () => {
             expect(alert).not.toHaveBeenCalled();
             return;
         }
-        expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsPlugins.targetSelection.unreachableThisHome'));
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsPlugins.targetSelection.unreachableThisHome')));
         expect(artifact.writes).toHaveLength(0);
         expect(screen.findByTestId('frame-title-input')!.props.value).toBe('Unsaved checks');
         expect(screen.findByTestId('frame-title-input')!.props.editable).toBe(true);
@@ -404,13 +438,13 @@ describe('Home Customize entity reorder binding', () => {
         await flushHookEffects({ cycles: 3 });
         await act(async () => { screen.findByTestId('group-name')!.props.onChangeText('Release room'); });
         await act(async () => { screen.findByTestId('group-name')!.props.onSubmitEditing(); });
-        expect(artifact.layout().items).toMatchObject([{ kind: 'group', id: 'g', title: 'Release room' }]);
+        await vi.waitFor(() => expect(artifact.layout().items).toMatchObject([{ kind: 'group', id: 'g', title: 'Release room' }]));
         await act(async () => { await layout!.retry(); });
         expect(layout!.items).toMatchObject([{ kind: 'group', id: 'g', title: 'Release room' }]);
         failWrite = true;
         await act(async () => { screen.findByTestId('group-name')!.props.onChangeText('Unsaved room'); });
         await act(async () => { screen.findByTestId('group-name')!.props.onSubmitEditing(); });
-        expect(screen.findByTestId('home-layout.save-error')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('home-layout.save-error')).not.toBeNull());
         expect(layout!.status).toBe('error');
         expect(artifact.layout().items).toMatchObject([{ kind: 'group', id: 'g', title: 'Release room' }]);
         expect(screen.findByTestId('group-name')!.props.value).toBe('Unsaved room');
@@ -441,7 +475,7 @@ describe('Home Customize entity reorder binding', () => {
             requestedPaths.push(path);
             // The native Session input admits both exact-record access and membership
             // in the real Sessions options source before the Artifact write.
-            if (path === '/v2/sessions/query') return Response.json(SessionListQueryResponseV1Schema.parse({
+            if (path === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
                 sessions: [...wireSessions.values()].map(session => ({ ...session, viewer: {
                     latestFailureSeq: null,
                     readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
@@ -537,7 +571,7 @@ describe('Home Customize entity reorder binding', () => {
         expect(artifact.writes).toHaveLength(0);
         failWrite = false;
         await screen.pressByTestIdAsync(`home-layout.${recovery}`);
-        expect(projection).toMatchObject({ status: 'ready' });
+        await vi.waitFor(() => expect(projection).toMatchObject({ status: 'ready' }));
         expect(projection!.failedIntent).toBeUndefined();
         if (recovery === 'retry') {
             expect(list().props.binding.items[0].id).toBe('setup');
@@ -560,7 +594,7 @@ describe('Home Customize entity reorder binding', () => {
         const screen = await renderScreen(<AccountShell><HomeLayoutEditor /></AccountShell>);
         await flushHookEffects({ cycles: 3 });
         const list = () => screen.root.findByType(EntityFlatReorderList);
-        expect(list().props.initialOrganizing).toBe(true);
+        expect(list().props.alwaysOrganizing).toBe(true);
         const binding = list().props.binding;
         expect(binding.getItem('setup')).toEqual({ kind: 'home-section', scope, sectionId: 'setup' });
         expect(binding.resolve('setup', { anchorId: 'start', placement: 'before' })).toMatchObject({ status: 'allowed', effect: { actionId: 'home.hub.layout.update', input: { intent: { kind: 'move_to', sectionId: 'setup', position: { anchorId: 'start', placement: 'before' } } } } });

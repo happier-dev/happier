@@ -9,6 +9,7 @@ import { createManagedServiceEndpointProjectionV1 } from '@/plugins/runtime/invo
 
 import {
     ManagedServiceEndpointReadOpenRequestV1Schema,
+    ManagedServiceEndpointReadOpenResultV1Schema,
     ManagedServiceEndpointReadNextRequestV1Schema,
     ManagedServiceEndpointReadNextResultV1Schema,
 } from './managedServiceEndpointReadProtocol';
@@ -122,6 +123,16 @@ function endpointProjectionRoute() {
 }
 
 describe('managed-service endpoint read protocol', () => {
+    it('retains the same sanitized failure on unavailable open and body reads', () => {
+        const failureCause = { phase: 'managed_service.endpoint', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 };
+        const unavailable = { v: 1, requestId: '00000000-0000-4000-8000-000000000001', status: 'unavailable' };
+        for (const schema of [ManagedServiceEndpointReadOpenResultV1Schema, ManagedServiceEndpointReadNextResultV1Schema]) {
+            expect(schema.parse(JSON.parse(JSON.stringify({ ...unavailable, failureCause })))).toEqual({ ...unavailable, failureCause });
+            expect(schema.parse(unavailable)).toEqual(unavailable);
+            expect(schema.safeParse({ ...unavailable, failureCause: { ...failureCause, message: 'PRIVATE_ENDPOINT_OUTPUT' } }).success).toBe(false);
+        }
+    });
+
     it('discriminates exact-handle requests from current-global endpoint projections', () => {
         const common = {
             v: 1 as const,
@@ -132,6 +143,7 @@ describe('managed-service endpoint read protocol', () => {
         expect(ManagedServiceEndpointReadOpenRequestV1Schema.safeParse({
             ...common,
             route: exactHandleRoute(),
+            interactive: true,
             method: 'POST',
             bodyBase64: Buffer.from('{"hello":true}').toString('base64'),
             timeoutMs: 10_000,
@@ -139,7 +151,11 @@ describe('managed-service endpoint read protocol', () => {
         expect(ManagedServiceEndpointReadOpenRequestV1Schema.safeParse({
             ...common,
             route: endpointProjectionRoute(),
+            interactive: true,
         }).success).toBe(true);
+        expect(ManagedServiceEndpointReadOpenRequestV1Schema.safeParse({
+            ...common, route: exactHandleRoute(), interactive: false,
+        }).success).toBe(false);
 
         for (const mixedRoute of [
             {
@@ -163,6 +179,17 @@ describe('managed-service endpoint read protocol', () => {
             method: 'POST',
             bodyBase64: Buffer.from('not-a-projection-read').toString('base64'),
         }).success).toBe(false);
+    });
+
+    it('accepts large canonical bodies through the existing 16 MiB boundary', () => {
+        const request = (bodyBase64: string) => ManagedServiceEndpointReadOpenRequestV1Schema.safeParse({
+            v: 1, requestId: '00000000-0000-4000-8000-000000000001',
+            route: exactHandleRoute(), interactive: true, method: 'POST', pathAndQuery: '/', headers: {}, bodyBase64,
+        }).success;
+        for (const size of [4, 16]) expect(request(Buffer.alloc(size * 1024 * 1024, 97).toString('base64'))).toBe(true);
+        expect(request(Buffer.alloc(16 * 1024 * 1024 + 1).toString('base64'))).toBe(false);
+        expect(request('AB==')).toBe(false);
+        expect(request('AA==')).toBe(true);
     });
 
     it('requires continuation routes to retain the same ownership discriminator', () => {

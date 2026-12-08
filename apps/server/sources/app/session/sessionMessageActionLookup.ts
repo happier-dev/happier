@@ -35,6 +35,14 @@ function readUpdatedAtMs(value: unknown): number | null {
 }
 
 const sessionMessageRowRevisionActionReferencePattern = /^session-message-row-revision:v1:(0|[1-9][0-9]*)$/;
+const messageReferenceStringPattern = /^\S(?:[\s\S]*\S)?$(?![\s\S])/;
+
+function isValidMessageReferenceString(value: unknown): value is string {
+    return typeof value === "string"
+        && value.length >= 1
+        && value.length <= 512
+        && messageReferenceStringPattern.test(value);
+}
 
 /**
  * The active prepare-phase issuer retains its existing timestamp observation.
@@ -48,14 +56,15 @@ export function issueSessionMessageActionReference(params: Readonly<{
 }>): MessageActionReferenceV1 | null {
     const updatedAtMs = readUpdatedAtMs(params.updatedAt);
     if (updatedAtMs === null) return null;
-
-    const parsed = MessageActionReferenceV1Schema.safeParse({
+    if (!isValidMessageReferenceString(params.sessionId) || !isValidMessageReferenceString(params.messageId)) return null;
+    const observedRevision = `message-updated-at:${updatedAtMs}`;
+    if (observedRevision.length > 512) return null;
+    return {
         v: 1,
         sessionId: params.sessionId,
         messageId: params.messageId,
-        observedRevision: `message-updated-at:${updatedAtMs}`,
-    });
-    return parsed.success ? parsed.data : null;
+        observedRevision,
+    };
 }
 
 export function issueSessionMessageRowRevisionActionReference(params: Readonly<{
@@ -64,14 +73,15 @@ export function issueSessionMessageRowRevisionActionReference(params: Readonly<{
     rowRevision: unknown;
 }>): MessageActionReferenceV1 | null {
     if (typeof params.rowRevision !== "bigint" || params.rowRevision < BigInt(0)) return null;
-
-    const parsed = MessageActionReferenceV1Schema.safeParse({
+    if (!isValidMessageReferenceString(params.sessionId) || !isValidMessageReferenceString(params.messageId)) return null;
+    const observedRevision = `session-message-row-revision:v1:${params.rowRevision.toString(10)}`;
+    if (observedRevision.length > 512) return null;
+    return {
         v: 1,
         sessionId: params.sessionId,
         messageId: params.messageId,
-        observedRevision: `session-message-row-revision:v1:${params.rowRevision.toString(10)}`,
-    });
-    return parsed.success ? parsed.data : null;
+        observedRevision,
+    };
 }
 
 export function parseSessionMessageRowRevisionActionReference(observedRevision: unknown): bigint | null {

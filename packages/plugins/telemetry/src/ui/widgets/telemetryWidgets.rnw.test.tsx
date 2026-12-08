@@ -1,0 +1,482 @@
+// @vitest-environment jsdom
+import {
+  TELEMETRY_ANALYTICS_SCHEMAS_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  databaseActionLocalIdV1,
+} from '@happier-dev/database-protocol';
+import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { act } from 'react';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import {
+  createPluginUiTestkit,
+  createSurfaceContextFixture,
+  type PluginUiTestkit,
+  type PluginUiTestkitExecuteActionInput,
+} from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { TelemetryAppVitalsWidget, renderSurface as renderAppVitals } from './appVitalsWidget.js';
+import { renderSurface as renderMetric } from './metricWidget.js';
+import { renderSurface as renderSlowestRoutes } from './slowestRoutesWidget.js';
+
+/**
+ * The Telemetry widgets mounted the way Home mounts an installed widget: the bindings arrive as the
+ * launch input, and every read crosses the mounted Host API (the collector Actions and the
+ * Environment list). Only that boundary is answered here; the widgets' own logic runs for real.
+ */
+
+const ENVIRONMENT = { serverId: 'home-1', environmentId: 'env-production' };
+const HOUR = 3_600_000;
+const TREND_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1);
+const FUNNEL_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
+const EVENT_NAME = 'paywall_purchased';
+const SURFACE = 'app-ios';
+const SURFACE_FILTER = { kind: 'service', operator: 'is', value: SURFACE };
+
+type Call = Readonly<{
+  action: PluginUiTestkitExecuteActionInput['action'];
+  localId: string;
+  input: Record<string, unknown>;
+}>;
+type Answer = (localId: string, input: Record<string, unknown>) => JsonValue;
+
+const ENVIRONMENT_CAPTION = {
+  items: [{ environment: { id: 'env-production' }, title: 'Production', projectSourceName: 'billing-api' }],
+};
+const ENDPOINT = (
+  route: string,
+  requestCount: number,
+  totalDurationMs: number,
+  errorRate: number | null,
+) => ({
+  serviceName: 'billing-api/Production',
+  method: 'POST',
+  route,
+  requestCount,
+  errorCount: 0,
+  errorRate,
+  totalDurationMs,
+  databaseTimeMs: 0,
+});
+
+/** The collector's p95 answer: one hour intervals, request counts and error rates per interval. */
+function metricsAnswer(
+  input: Record<string, unknown>,
+  measured: Record<string, unknown>,
+  selectedServiceName: string | null = 'billing-api/Production',
+): JsonValue {
+  const since = input.since as number;
+  const until = input.until as number;
+  const trend = [];
+  for (let at = since; at < until; at += HOUR) {
+    trend.push({
+      since: at,
+      until: Math.min(at + HOUR, until),
+      unit: 'ms',
+      value: 400,
+      p95: 400,
+      count: 3600,
+      errorRate: 0.02,
+    });
+  }
+  return {
+    ...(selectedServiceName ? { selectedServiceName } : {}),
+    result: {
+      status: 'up',
+      observedAt: until,
+      measurements: {
+        measure: 'p95',
+        unit: 'ms',
+        basis: 'metric_points',
+        producers: [{ serviceName: 'billing-api/Production' }],
+        window: { since, until },
+        completeness: 'complete',
+        reasons: [],
+        ...measured,
+      },
+      evidence: { kind: 'none' },
+    },
+    routes: [],
+    trend,
+  };
+}
+
+const okAnswer =
+  (measured: Record<string, unknown>): Answer =>
+  (localId, input) => {
+    if (localId === 'capture/endpoints/list') {
+      return {
+        ok: true,
+        source: input.source as JsonValue,
+        items: [
+          ENDPOINT('/cart', 200, 20_000, 0),
+          ENDPOINT('/checkout', 100, 141_000, 0.05),
+          ENDPOINT('/health', 0, 0, null),
+        ],
+      };
+    }
+    if (localId === 'capture/metrics/read')
+      return metricsAnswer(input, measured);
+    throw new Error(`unexpected ${localId}`);
+  };
+
+const mounted: PluginUiTestkit[] = [];
+afterEach(async () => {
+  for (const fixture of mounted.splice(0)) await fixture.dispose();
+});
+
+async function mount(
+  surface: typeof renderAppVitals,
+  launchInput: JsonValue,
+  answer: Answer,
+) {
+  const calls: Call[] = [];
+  const resourceReads: unknown[] = [];
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'telemetry-widget', mountNonce: 'mount-1' },
+      authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
+      surface,
+      surfaceContext: createSurfaceContextFixture({
+        locale: 'en-GB',
+        accountScope: { serverId: 'home-1', accountId: 'account-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ paneHeader: true }),
+      launchInput,
+      handlers: {
+        readResource: async ({ resource }) => {
+          resourceReads.push(resource);
+          const bytes = new TextEncoder().encode(JSON.stringify(ENVIRONMENT_CAPTION));
+          return { contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes };
+        },
+        executeAction: async ({ action, input }) => {
+          const localId = typeof action === 'string' ? action : action.localId;
+          calls.push({ action, localId, input: input as Record<string, unknown> });
+          return answer(localId, input as Record<string, unknown>);
+        },
+      },
+    });
+  });
+  mounted.push(fixture);
+  return { page: fixture, calls, resourceReads };
+}
+
+describe('App vitals widget', () => {
+  it('reads its Environment once on mount and draws requests, p95 and errors over the last 24 hours', async () => {
+    const day = 24 * HOUR;
+    const { page, calls, resourceReads } = await mount(
+      renderAppVitals,
+      { environment: ENVIRONMENT },
+      okAnswer({
+        p95Ms: 412,
+        errorRate: 0.024,
+        requestCount: Math.round((3.3 * day) / 1000),
+      }),
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByText('412 ms')).resolves.toBeDefined();
+    });
+    await expect(page.getByText('3.3/s')).resolves.toBeDefined();
+    await expect(page.getByText('2.4%')).resolves.toBeDefined();
+    await expect(page.getByText('billing-api · Production')).resolves.toBeDefined();
+    expect(calls.map((call) => call.localId)).toEqual(['capture/metrics/read']);
+    expect(resourceReads).toEqual([{ hostRead: 'deployments.environments.list',
+      input: { serverId: ENVIRONMENT.serverId, environmentIds: [ENVIRONMENT.environmentId] } }]);
+    const metrics = calls.find(
+      (call) => call.localId === 'capture/metrics/read',
+    )!.input;
+    expect(metrics).toMatchObject({
+      ...ENVIRONMENT,
+      measure: { kind: 'http', statistic: 'p95' },
+    });
+    expect((metrics.until as number) - (metrics.since as number)).toBe(day);
+  });
+
+  it('reads one metrics Action per widget and shares the Environment caption demand', async () => {
+    const surfaces = defineUiSurface(({ launchInput }) => <>
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+      <TelemetryAppVitalsWidget launchInput={launchInput} />
+    </>);
+    const { calls, resourceReads } = await mount(surfaces, { environment: ENVIRONMENT },
+      okAnswer({ p95Ms: 412 }));
+    await vi.waitFor(() => {
+      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(3);
+      expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
+      expect(resourceReads).toHaveLength(1);
+    });
+  });
+
+  it('keeps a missing value a dash and a zero a zero', async () => {
+    const { page } = await mount(
+      renderAppVitals,
+      { environment: ENVIRONMENT },
+      okAnswer({ errorRate: 0, requestCount: 0 }),
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByText('0%')).resolves.toBeDefined();
+    });
+    await expect(page.getByText('0/s')).resolves.toBeDefined();
+    await expect(page.getByText('—')).resolves.toBeDefined();
+  });
+
+  it('says it is waiting for traffic when the one metrics read finds no endpoint', async () => {
+    const { page, calls } = await mount(
+      renderAppVitals,
+      { environment: ENVIRONMENT },
+      (localId, input) =>
+        localId === 'capture/metrics/read' ? metricsAnswer(input, {}, null) : okAnswer({})(localId, input),
+    );
+    await vi.waitFor(async () => {
+      await expect(
+        page.getByText('Waiting for traffic'),
+      ).resolves.toBeDefined();
+    });
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
+  });
+
+  it("shows the collector's typed refusal as the error block, with Retry", async () => {
+    let unavailable = true;
+    const { page, calls, resourceReads } = await mount(
+      renderAppVitals,
+      { environment: ENVIRONMENT },
+      (localId, input) =>
+        unavailable && localId === 'capture/metrics/read'
+          ? {
+              ok: false,
+              code: 'collector_unreachable',
+              message: 'The collector is offline.',
+            }
+          : okAnswer({})(localId, input),
+    );
+    await vi.waitFor(async () => {
+      await expect(
+        page.getByText('Telemetry is unavailable'),
+      ).resolves.toBeDefined();
+    });
+    unavailable = false;
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    await vi.waitFor(async () => {
+      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(2);
+      await expect(page.getByText('billing-api · Production')).resolves.toBeDefined();
+    });
+    expect(resourceReads).toHaveLength(1);
+  });
+});
+
+describe('Metric widget', () => {
+  it('reads the chosen metric over the chosen range', async () => {
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric: 'errorRate', range: '7d' },
+      okAnswer({ errorRate: 0.051 }),
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('group', { name: 'Error rate: 5.1%' })).resolves.toBeDefined();
+    });
+    const metrics = calls.find(
+      (call) => call.localId === 'capture/metrics/read',
+    )!.input;
+    expect(metrics.measure).toEqual({ kind: 'http', statistic: 'errorRate' });
+    expect((metrics.until as number) - (metrics.since as number)).toBe(
+      7 * 24 * HOUR,
+    );
+  });
+
+  it.each<{
+    metric: string;
+    label: string;
+    event?: string;
+    total: string;
+    selection?: { eventName?: string; surface?: string };
+    caption?: string;
+  }>([
+    { metric: 'visitors', label: 'Unique visitors', total: '12' },
+    { metric: 'pageviews', label: 'Pageviews', event: '$pageview', total: '29' },
+    { metric: 'events', label: 'Events', total: '29' },
+    { metric: 'visitors', label: 'Unique visitors', event: EVENT_NAME, total: '12',
+      selection: { eventName: EVENT_NAME }, caption: EVENT_NAME },
+    { metric: 'pageviews', label: 'Pageviews', event: '$pageview', total: '29',
+      selection: { eventName: EVENT_NAME, surface: SURFACE }, caption: SURFACE },
+    { metric: 'events', label: 'Events', event: EVENT_NAME, total: '29',
+      selection: { eventName: EVENT_NAME, surface: SURFACE }, caption: `${EVENT_NAME} · ${SURFACE}` },
+  ])('reads $metric from the Environment analytics trend (selection: $selection)', async ({
+    metric, label, event, total, selection, caption,
+  }) => {
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric, range: '7d', route: { method: 'GET', route: '/shop' }, ...selection },
+      (action, input) => {
+        if (action !== TREND_LOCAL_ID) {
+          return okAnswer({ p95Ms: 412 })(action, input);
+        }
+        const { since, bucketMs } = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.parse(input);
+        return TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({
+          totalEvents: 29,
+          uniqueActors: 12,
+          buckets: [
+            { at: since, events: 16, uniqueActors: 9 },
+            { at: since + bucketMs, events: 13, uniqueActors: 8 },
+          ],
+        });
+      },
+    );
+    expect(calls.map((call) => call.localId)).toEqual([TREND_LOCAL_ID]);
+    const trend = calls.find((call) => call.localId === TREND_LOCAL_ID)!;
+    expect(trend.action).toEqual({ pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID });
+    const operand = trend.input;
+    expect(operand).toStrictEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number), bucketMs: HOUR,
+      ...(event === undefined ? {} : { event }),
+      ...(selection?.surface ? { filters: [SURFACE_FILTER] } : {}),
+    });
+    expect(Number(operand.until) - Number(operand.since)).toBe(7 * 24 * HOUR);
+    await expect(page.getByText(caption ? `${caption} · billing-api · Production` : 'billing-api · Production')).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: `${label}: ${total}` })).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).not.toBeNull();
+  });
+
+  it.each([
+    { name: 'unfiltered', selection: {} },
+    { name: 'surface-filtered', selection: { eventName: EVENT_NAME, surface: SURFACE } },
+  ])('shows the last step conversion for the $name Environment funnel', async ({ selection }) => {
+    const steps = [{ event: '$pageview' }, { event: 'signup' }, { event: 'purchase' }];
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric: 'funnelConversion', range: '24h', ...selection },
+      (action, input) => {
+        if (action !== FUNNEL_LOCAL_ID) {
+          return okAnswer({ p95Ms: 412 })(action, input);
+        }
+        TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.input.parse(input);
+        return TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.parse({
+          definition: { revision: 1, steps },
+          steps: [
+            { index: 0, event: '$pageview', actors: 20, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+            { index: 1, event: 'signup', actors: 10, conversionFromStart: 0.5, dropoffFromPrevious: 0.5, medianSecondsFromPrevious: 30 },
+            { index: 2, event: 'purchase', actors: 4, conversionFromStart: 0.2, dropoffFromPrevious: 0.6, medianSecondsFromPrevious: 60 },
+          ],
+        });
+      },
+    );
+    expect(calls.map((call) => call.localId)).toEqual([FUNNEL_LOCAL_ID]);
+    const funnel = calls.find((call) => call.localId === FUNNEL_LOCAL_ID)!;
+    expect(funnel.action).toEqual({ pluginId: 'happier.telemetry', localId: FUNNEL_LOCAL_ID });
+    const operand = funnel.input;
+    expect(operand).toStrictEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number),
+      ...(selection.surface ? { filters: [SURFACE_FILTER] } : {}),
+    });
+    expect(Number(operand.until) - Number(operand.since)).toBe(24 * HOUR);
+    await expect(page.getByText(selection.surface ? `${SURFACE} · billing-api · Production` : 'billing-api · Production')).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: 'Funnel conversion: 20%' })).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).toBeNull();
+  });
+});
+
+describe('Metric widget: route, comparison and Show', () => {
+  const CHECKOUT = { method: 'POST', route: '/checkout' };
+  const comparing =
+    (compare: JsonValue): Answer =>
+    (localId, input) =>
+      localId === 'capture/regressions/compare'
+        ? compare
+        : okAnswer({ p95Ms: 412, value: 412 })(localId, input);
+
+  it('reads the chosen route, compares it with the version before the deploy and says the earlier value', async () => {
+    const { page, calls } = await mount(
+      renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', range: '24h', route: CHECKOUT },
+      comparing({
+        status: 'comparable', change: 224, changePercent: 119,
+        before: { status: 'up', observedAt: 1, measurements: { measure: 'p95', value: 188 } },
+      }),
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByRole('group', {
+        name: 'p95 request time: 412 ms, was 188 ms before the last deploy',
+      })).resolves.toBeDefined();
+    });
+    const routeMeasure = { kind: 'route', routes: [CHECKOUT], statistic: 'p95' };
+    const reads = calls.filter((call) => call.localId === 'capture/metrics/read');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.input).toMatchObject({ ...ENVIRONMENT, measure: routeMeasure });
+    expect(reads[0]!.input).not.toHaveProperty('serviceName');
+    expect(calls.find((call) => call.localId === 'capture/regressions/compare')!.input).toMatchObject({
+      ...ENVIRONMENT, serviceName: 'billing-api/Production', measure: routeMeasure, windowMs: 24 * HOUR,
+    });
+    expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
+  });
+
+  it('keeps the number alone when the comparison is inconclusive or fails', async () => {
+    for (const compare of [{ status: 'inconclusive', reasons: ['previous_deployment_required'] },
+      { ok: false, code: 'collector_unavailable', message: 'Offline.' }] as JsonValue[]) {
+      const { page } = await mount(renderMetric,
+        { environment: ENVIRONMENT, metric: 'p95', route: CHECKOUT }, comparing(compare));
+      await vi.waitFor(async () => {
+        await expect(page.getByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeDefined();
+      });
+    }
+  });
+
+  it('reads the whole service, with no comparison, when no route is chosen or the metric has none', async () => {
+    const { page, calls } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'requests', route: CHECKOUT }, comparing({ status: 'inconclusive', reasons: [] }));
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.localId === 'capture/metrics/read')).toBe(true);
+    });
+    expect(calls.find((call) => call.localId === 'capture/metrics/read')!.input.measure)
+      .toEqual({ kind: 'http', statistic: 'requests' });
+    expect(calls.some((call) => call.localId === 'capture/regressions/compare')).toBe(false);
+    await expect(page.queryByText('POST /checkout')).resolves.toBeUndefined();
+  });
+
+  it('draws only the line when Show is Chart', async () => {
+    const { page, calls } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', show: 'chart' }, comparing({ status: 'inconclusive', reasons: [] }));
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.localId === 'capture/metrics/read')).toBe(true);
+    });
+    await vi.waitFor(async () => {
+      await expect(page.queryByText('Waiting for traffic')).resolves.toBeUndefined();
+    });
+    await expect(page.queryByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeUndefined();
+  });
+});
+
+describe('Slowest routes widget', () => {
+  it('requests the ranked visible routes in one collector read', async () => {
+    const cursor = { serviceName: 'billing-api/Production', method: 'POST', route: '/cart' };
+    const { page, calls } = await mount(renderSlowestRoutes, { environment: ENVIRONMENT }, (localId, input): JsonValue => {
+      if (localId !== 'capture/endpoints/list') return okAnswer({})(localId, input);
+      if (input.orderBy === 'meanDurationDesc') {
+        return { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/checkout', 100, 141_000, 0.05)] };
+      }
+      const page = input.page as { before?: unknown };
+      return page.before === undefined
+        ? { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/cart', 200, 20_000, 0)], nextCursor: cursor }
+        : { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/checkout', 100, 141_000, 0.05)] };
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('POST /checkout')).resolves.toBeDefined();
+    });
+    expect(calls.filter(call => call.localId === 'capture/endpoints/list').map(call => call.input))
+      .toEqual([expect.objectContaining({ orderBy: 'meanDurationDesc', page: { limit: 5 } })]);
+    expect(calls.some(call => call.localId === 'capture/metrics/read')).toBe(false);
+  });
+
+  it('says a route\'s error share with its word, so the figure beside the mean time is never a bare percentage', async () => {
+    const { page } = await mount(renderSlowestRoutes, { environment: ENVIRONMENT }, (localId, input) => {
+      if (localId !== 'capture/endpoints/list') return okAnswer({})(localId, input);
+      return { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/checkout', 100, 141_000, 0.05)] };
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('5% errors')).resolves.toBeDefined();
+    });
+    // The mean time reads exactly as every other duration does (the one shared formatter, in the viewer's locale).
+    await expect(page.getByText(formatHappierDuration(1410, 'en-GB'))).resolves.toBeDefined();
+  });
+});

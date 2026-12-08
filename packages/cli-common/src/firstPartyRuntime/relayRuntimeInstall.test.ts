@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { resolveRelayRuntimeDefaults } from './relayRuntime.js';
 import { installOrUpdateRelayRuntimeLocal } from './relayRuntimeInstall.js';
+import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import { writePersonalHomeServerArtifactCapability } from './personalHome/artifactContract.js';
 
 describe('installOrUpdateRelayRuntimeLocal', () => {
@@ -115,6 +116,70 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
     } finally {
       if (previousApproval === undefined) delete process.env.HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED;
       else process.env.HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED = previousApproval;
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a CLI-installed Personal Home out of the instance heartbeat unless its server.env says otherwise', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-personal-home-instance-ping-'));
+    try {
+      const payloadRoot = join(homeDir, 'payload');
+      await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init'), { recursive: true });
+      await writeFile(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init', 'migration.sql'), '-- init\n', 'utf8');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+      await writePersonalHomeServerArtifactCapability(payloadRoot);
+      const install = async () => await installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath,
+        channel: 'preview',
+        mode: 'user',
+        platform: 'linux',
+        arch: 'arm64',
+        homeDir,
+        purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+        assertPersonalHomeStopped: async () => undefined,
+        env: { PORT: '43123' },
+        runServiceCommands: false,
+        skipHealthCheck: true,
+      });
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      const envPath = join(defaults.configDir, 'server.env');
+
+      await install();
+      expect((await readFileText(envPath)).match(/^HAPPIER_INSTANCE_PING=.*$/gmu)).toEqual(['HAPPIER_INSTANCE_PING=0']);
+
+      // A user who opts in by editing server.env keeps that choice across a managed update.
+      await writeFile(envPath, (await readFileText(envPath)).replace('HAPPIER_INSTANCE_PING=0', 'HAPPIER_INSTANCE_PING=1'), 'utf8');
+      await install();
+      expect((await readFileText(envPath)).match(/^HAPPIER_INSTANCE_PING=.*$/gmu)).toEqual(['HAPPIER_INSTANCE_PING=1']);
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the instance heartbeat to the server default for an operator-installed relay runtime', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-instance-ping-'));
+    try {
+      const payloadRoot = join(homeDir, 'payload');
+      await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init'), { recursive: true });
+      await writeFile(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init', 'migration.sql'), '-- init\n', 'utf8');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+
+      await installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath,
+        channel: 'preview',
+        mode: 'user',
+        platform: 'linux',
+        arch: 'arm64',
+        homeDir,
+        runServiceCommands: false,
+        skipHealthCheck: true,
+      });
+
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      expect(await readFileText(join(defaults.configDir, 'server.env'))).not.toContain('HAPPIER_INSTANCE_PING=');
+    } finally {
       await rm(homeDir, { recursive: true, force: true });
     }
   });
@@ -649,8 +714,8 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
       await mkdir(prismaClientDir, { recursive: true });
       await mkdir(generatedSqliteClientDir, { recursive: true });
       await writeFile(join(migrationsSourceDir, 'migration.sql'), '-- init\n', 'utf8');
-      await writeFile(join(prismaClientDir, 'libquery_engine-darwin-arm64.dylib.node'), 'engine\n', 'utf8');
-      await writeFile(join(generatedSqliteClientDir, 'libquery_engine-darwin-arm64.dylib.node'), 'generated-engine\n', 'utf8');
+      await writeFile(join(prismaClientDir, 'query_compiler_fast_bg.wasm-base64.js'), 'compiler\n', 'utf8');
+      await writeFile(join(generatedSqliteClientDir, 'query_compiler_fast_bg.wasm-base64.js'), 'generated-compiler\n', 'utf8');
 
       const serverBinaryPath = join(payloadRoot, 'happier-server');
       await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
@@ -674,19 +739,19 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
       });
       const installedBinaryPath = join(defaults.installRoot, 'bin', 'happier-server');
       const envPath = join(defaults.configDir, 'server.env');
-      const installedPrismaEnginePath = join(defaults.installRoot, 'bin', 'node_modules', '.prisma', 'client', 'libquery_engine-darwin-arm64.dylib.node');
-      const installedGeneratedEnginePath = join(defaults.installRoot, 'bin', 'generated', 'sqlite-client', 'libquery_engine-darwin-arm64.dylib.node');
+      const installedPrismaClientPath = join(defaults.installRoot, 'bin', 'node_modules', '.prisma', 'client', 'query_compiler_fast_bg.wasm-base64.js');
+      const installedGeneratedClientPath = join(defaults.installRoot, 'bin', 'generated', 'sqlite-client', 'query_compiler_fast_bg.wasm-base64.js');
 
       await rm(payloadRoot, { recursive: true, force: true });
 
       await expect(access(installedBinaryPath, constants.X_OK)).resolves.toBeUndefined();
-      await expect(readFileText(installedPrismaEnginePath)).resolves.toBe('engine\n');
-      await expect(readFileText(installedGeneratedEnginePath)).resolves.toBe('generated-engine\n');
+      await expect(readFileText(installedPrismaClientPath)).resolves.toBe('compiler\n');
+      await expect(readFileText(installedGeneratedClientPath)).resolves.toBe('generated-compiler\n');
       await expect(lstat(installedBinaryPath)).resolves.toSatisfy((stats) => stats.isSymbolicLink() === false);
       const envText = await readFileText(envPath);
       expect(envText).toContain('HAPPIER_SQLITE_AUTO_MIGRATE=1');
       expect(envText).toContain(`NODE_PATH=${join(defaults.installRoot, 'bin', 'node_modules')}`);
-      expect(envText).toContain(`PRISMA_QUERY_ENGINE_LIBRARY=${installedPrismaEnginePath}`);
+      expect(envText).not.toMatch(/^PRISMA_/m);
     } finally {
       await rm(payloadRoot, { recursive: true, force: true });
       await rm(homeDir, { recursive: true, force: true });
@@ -953,7 +1018,10 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
 
   it('installs sibling ui-web assets when the provided Windows server binary lives under bin/', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-'));
+    const priorExecPath = process.execPath;
     try {
+      process.execPath = join(homeDir, 'hstack.exe');
+      await writeFile(join(homeDir, 'happier-service-launcher.exe'), createWindowsServiceLauncherPeFixture());
       const payloadRoot = join(homeDir, 'payload');
       const binDir = join(payloadRoot, 'bin');
       const migrationsSourceDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
@@ -988,13 +1056,17 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
 
       await expect(readFileText(installedUiPath)).resolves.toContain('preview');
     } finally {
+      process.execPath = priorExecPath;
       await rm(homeDir, { recursive: true, force: true });
     }
   });
 
   it('normalizes root-level Windows server payloads into the installRoot bin layout without dropping sidecars', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-'));
+    const priorExecPath = process.execPath;
     try {
+      process.execPath = join(homeDir, 'hstack.exe');
+      await writeFile(join(homeDir, 'happier-service-launcher.exe'), createWindowsServiceLauncherPeFixture());
       const payloadRoot = join(homeDir, 'payload');
       const migrationsSourceDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
       const uiSourceDir = join(payloadRoot, 'ui-web', 'current');
@@ -1039,6 +1111,7 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
       await expect(readFileText(installedUiPath)).resolves.toContain('preview');
       await expect(readFileText(installedMigrationPath)).resolves.toContain('-- init');
     } finally {
+      process.execPath = priorExecPath;
       await rm(homeDir, { recursive: true, force: true });
     }
   });

@@ -1,4 +1,5 @@
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   AgentSessionRealtimeStartRequestV1Schema,
   AgentSessionRealtimeStartResultV1Schema,
@@ -26,6 +27,7 @@ import {
   waitForCodexOperationOrAbort,
   type CodexRealtimeFeatureInspection,
 } from './realtimeFeatureInspection.js';
+import { readCodexAppServerErrorPayload } from './turns/errorPayload.js';
 
 const NATIVE_APPROVAL_GUIDANCE =
   'When a pending request needs a decision, read it aloud within the current sharing policy. '
@@ -57,7 +59,7 @@ type Attempt = {
   requestAccepted: boolean;
   answerSdp: string | null;
   stopRequested: boolean;
-  stopIssued: boolean;
+  stopStatus: 'pending' | 'succeeded' | 'failed' | null;
   requestedCloseObserved: boolean;
   stopPromise: Promise<PluginDiagnosticData | null> | null;
   terminal: AgentSessionRealtimeLifecycleEvent | null;
@@ -65,28 +67,30 @@ type Attempt = {
   unregisters: Array<() => void>;
   timer: ReturnType<typeof setTimeout> | null;
   settleStart(result: AgentSessionRealtimeStartResult): void;
-  startSettled: boolean;
+  startStatus: AgentSessionRealtimeStartResult['status'] | null;
   handle: AgentSessionRealtimeHandle;
 };
 
-function diagnostic(code: string, message: string): PluginDiagnosticData {
-  return { code, severity: 'error', message };
+function diagnostic(code: string, message: string, failureCause?: ReturnType<typeof projectActionFailureCauseV1>): PluginDiagnosticData {
+  return { code, severity: 'error', message, ...(failureCause ? { details: { failureCause } } : {}) };
 }
 
 function unavailable(
   reason: Extract<AgentSessionRealtimeAvailability, { status: 'unavailable' }>['reason'],
   code: string,
   message: string,
+  failureCause?: ReturnType<typeof projectActionFailureCauseV1>,
 ): AgentSessionRealtimeAvailability {
   return {
     status: 'unavailable',
     reason,
-    diagnostic: diagnostic(code, message),
+    diagnostic: diagnostic(code, message, failureCause),
   };
 }
 
 function authenticationRequiredDiagnostic(
   error: unknown,
+  phase = 'codex.realtime.authentication',
 ): PluginDiagnosticData | null {
   const classification = classifyCodexConnectedServiceAuthFailure({
     providerErrorPath: true,
@@ -102,9 +106,14 @@ function authenticationRequiredDiagnostic(
   ) {
     return null;
   }
+  const failureCause = realtimeUpstreamFailureCause(error, phase);
+  const reason = realtimeUpstreamReason(failureCause);
   return diagnostic(
     'codex_realtime_authentication_required',
-    'The selected Codex session must be connected again.',
+    reason.length > 0
+      ? `The selected Codex session must be connected again (${reason}).`
+      : 'The selected Codex session must be connected again.',
+    failureCause,
   );
 }
 
@@ -158,6 +167,56 @@ function isGeneratedRealtimeErrorNotification(
   return typeof record.message === 'string';
 }
 
+function realtimeUpstreamFailureCause(
+  record: unknown,
+  phase: string,
+): ReturnType<typeof projectActionFailureCauseV1> {
+  const projected = projectActionFailureCauseV1(record, phase, { allowUnknownErrorCode: false });
+  const payload = readCodexAppServerErrorPayload(record);
+  if (!payload) return projected;
+  return projectActionFailureCauseV1({
+    failureCause: {
+      ...projected,
+      ...(payload.httpStatus === undefined ? {} : { httpStatus: payload.httpStatus }),
+      ...(payload.upstreamErrorCode === undefined ? {} : { nativeErrorCode: payload.upstreamErrorCode }),
+      ...(payload.upstreamErrorType === undefined ? {} : { nativeErrorReason: payload.upstreamErrorType }),
+    },
+  });
+}
+
+function realtimeUpstreamReason(failureCause: ReturnType<typeof projectActionFailureCauseV1>): string {
+  const nativeErrorCode = 'nativeErrorCode' in failureCause ? failureCause.nativeErrorCode : undefined;
+  const nativeErrorReason = 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
+  return [
+    failureCause.httpStatus === null ? null : `HTTP ${failureCause.httpStatus}`,
+    nativeErrorCode === undefined ? null : `provider code ${nativeErrorCode}`,
+    nativeErrorReason === undefined ? null : `provider type ${nativeErrorReason}`,
+  ].filter((part): part is string => part !== null).join('; ');
+}
+
+function withRealtimeUpstreamReason(message: string, failureCause: ReturnType<typeof projectActionFailureCauseV1>): string {
+  const reason = realtimeUpstreamReason(failureCause);
+  return reason.length > 0 ? `${message} (${reason}).` : message;
+}
+
+function realtimeUpstreamDiagnostic(
+  record: Readonly<Record<string, unknown>>,
+  phase: string,
+  startup: boolean,
+): PluginDiagnosticData {
+  const failureCause = realtimeUpstreamFailureCause(record, phase);
+  const reason = realtimeUpstreamReason(failureCause);
+  return diagnostic(
+    'codex_realtime_upstream_error',
+    reason.length > 0
+      ? `Codex Realtime Voice reported an upstream error (${reason}).`
+      : startup
+        ? 'Codex Realtime Voice reported an upstream error during startup.'
+        : 'Codex Realtime Voice reported an upstream error.',
+    failureCause,
+  );
+}
+
 function isGeneratedRealtimeClosedNotification(
   record: Readonly<Record<string, unknown>>,
 ): boolean {
@@ -176,9 +235,9 @@ function mapFeatureInspectionToAvailability(
     case 'currentness_lost':
       return unavailable('session_unavailable', 'codex_realtime_thread_changed', 'The selected Codex session changed during readiness inspection.');
     case 'authentication_required':
-      return unavailable('authentication_required', 'codex_realtime_authentication_required', 'The selected Codex session must be connected again.');
+      return unavailable('authentication_required', 'codex_realtime_authentication_required', 'The selected Codex session must be connected again.', inspection.failureCause);
     case 'feature_list_unavailable':
-      return unavailable('feature_unavailable', 'codex_realtime_feature_list_unavailable', 'The selected Codex runtime could not verify Codex Realtime Voice.');
+      return unavailable('feature_unavailable', 'codex_realtime_feature_list_unavailable', 'The selected Codex runtime could not verify Codex Realtime Voice.', inspection.failureCause);
     case 'feature_list_invalid':
       return unavailable('feature_unavailable', 'codex_realtime_feature_list_invalid', 'The selected Codex runtime returned an invalid feature list.');
     case 'feature_state_invalid':
@@ -220,8 +279,8 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
     target: Attempt,
     result: AgentSessionRealtimeStartResult,
   ): void => {
-    if (target.startSettled) return;
-    target.startSettled = true;
+    if (target.startStatus !== null) return;
+    target.startStatus = result.status;
     target.settleStart(result);
   };
 
@@ -246,10 +305,14 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       !target.requestedCloseObserved
       || params.getThreadId() !== target.threadId
       || target.terminal?.kind !== 'terminal'
-      || target.terminal.reason !== 'stopped'
+      || (target.terminal.reason !== 'stopped' && target.startStatus !== 'started')
+      || target.stopStatus !== 'succeeded'
     ) {
       return;
     }
+    // Native Stop acknowledges enqueueing. Its successful response and ordered
+    // requested close jointly retire an established attachment, including one
+    // that failed. A negotiation failure still retains ambiguous admission.
     cleanupAttempt(target);
   };
 
@@ -260,25 +323,31 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
     target.stopRequested = true;
     target.stopPromise = (async () => {
       try {
-        target.stopIssued = true;
+        target.stopStatus = 'pending';
         const response = await target.client.request('thread/realtime/stop', {
           threadId: target.threadId,
         });
         if (!isExactEmptyResponse(response)) {
+          target.stopStatus = 'failed';
           return diagnostic(
             'codex_realtime_stop_response_invalid',
             'Codex Realtime Voice returned an invalid stop response.',
           );
         }
+        target.stopStatus = 'succeeded';
         return null;
-      } catch {
+      } catch (error) {
+        target.stopStatus = 'failed';
         return diagnostic(
           'codex_realtime_stop_failed',
           'Codex Realtime Voice could not confirm upstream stop.',
+          projectActionFailureCauseV1(error, 'codex.realtime.stop', { allowUnknownErrorCode: false }),
         );
       }
     })();
-    return await target.stopPromise;
+    const stopDiagnostic = await target.stopPromise;
+    maybeReleaseOwnedStop(target);
+    return stopDiagnostic;
   };
 
   const failNegotiation = (
@@ -461,6 +530,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
             'feature_unavailable',
             'codex_realtime_launch_enablement_unavailable',
             'The selected Codex runtime could not launch with Codex Realtime Voice enabled.',
+            projectActionFailureCauseV1(error, 'codex.realtime.client', { allowUnknownErrorCode: false }),
           ),
         };
       }
@@ -469,6 +539,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           'unsupported_runtime',
           'codex_realtime_runtime_unavailable',
           'The selected Codex app-server runtime is unavailable.',
+          projectActionFailureCauseV1(error, 'codex.realtime.client', { allowUnknownErrorCode: false }),
         ),
       };
     }
@@ -587,10 +658,11 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         }, { ...(options?.signal ? { signal: options.signal } : {}), timeoutMs: null }), options?.signal);
         if (response === CODEX_OPERATION_ABORTED) return { status: 'aborted' };
         if (!isExactEmptyResponse(response)) throw new Error('Invalid Codex context response');
-      } catch {
+      } catch (error) {
         if (options?.signal?.aborted) return { status: 'aborted' };
         return { status: 'unavailable', diagnostic: diagnostic('codex_realtime_context_unavailable',
-          'Codex Realtime Voice could not admit current Session instructions.') };
+          'Codex Realtime Voice could not admit current Session instructions.',
+          projectActionFailureCauseV1(error, 'codex.realtime.context', { allowUnknownErrorCode: false })) };
       }
       if (options?.signal?.aborted) return { status: 'aborted' };
       if (params.isDisposed() || params.isRuntimeExited?.() === true || params.getThreadId() !== threadId) {
@@ -609,7 +681,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         requestAccepted: false,
         answerSdp: null,
         stopRequested: false,
-        stopIssued: false,
+        stopStatus: null,
         requestedCloseObserved: false,
         stopPromise: null,
         terminal: null,
@@ -617,7 +689,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         unregisters: [] as Array<() => void>,
         timer: null,
         settleStart: settleResult,
-        startSettled: false,
+        startStatus: null,
         handle: null as unknown as AgentSessionRealtimeHandle,
       };
 
@@ -633,6 +705,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
               if (joined === CODEX_OPERATION_ABORTED) return { status: 'aborted' };
               if (joined) return { status: 'unavailable', diagnostic: joined };
             }
+            maybeReleaseOwnedStop(target);
             return { status: 'already_stopped' };
           }
           const stopDiagnostic = await waitForCodexOperationOrAbort(
@@ -760,13 +833,8 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           failInvalidNotification(target);
           return;
         }
-        const eventDiagnostic = authenticationRequiredDiagnostic(record)
-          ?? diagnostic(
-            'codex_realtime_upstream_error',
-            target.phase === 'active'
-              ? 'Codex Realtime Voice reported an upstream error.'
-              : 'Codex Realtime Voice reported an upstream error during startup.',
-        );
+        const eventDiagnostic = authenticationRequiredDiagnostic(record, 'codex.realtime.upstream')
+          ?? realtimeUpstreamDiagnostic(record, 'codex.realtime.upstream', target.phase !== 'active');
         if (target.phase === 'active') {
           target.phase = 'terminal';
           const cleanup = requestStop(target);
@@ -783,13 +851,12 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       register('thread/realtime/closed', (record) => {
         // Closed notifications have no attempt identity. A locally owned Stop
         // can release this thread fence only while the facade remains bound to
-        // that thread, after both its exact response terminalizes this handle
-        // and the ordered same-thread requested close arrives. The JSON-RPC
-        // callback queue may deliver either fact first. Every other close
-        // remains fenced until process exit.
+        // that thread, after its successful response and the ordered same-thread
+        // requested close arrive. The JSON-RPC callback queue may deliver either
+        // fact first. Failed negotiations retain their admission fence.
         if (target.stopRequested) {
           if (
-            target.stopIssued
+            target.stopStatus !== null
             && params.getThreadId() === target.threadId
             && isGeneratedRealtimeClosedNotification(record)
             && record.reason === 'requested'
@@ -807,10 +874,12 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         if (!target.terminal) {
           if (target.phase === 'active') {
             target.phase = 'terminal';
+            const cleanup = requestStop(target);
             publishTerminal(target, {
               kind: 'terminal',
               reason: 'upstream_closed',
             });
+            void cleanup;
           } else {
             failNegotiation(
               target,
@@ -903,7 +972,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           maybeSettleStarted(target);
         },
         (error: unknown) => {
-          const authDiagnostic = authenticationRequiredDiagnostic(error);
+          const authDiagnostic = authenticationRequiredDiagnostic(error, 'codex.realtime.start');
           if (
             target.phase === 'negotiating'
             && isCodexAppServerApplicationRejectionForMethod(
@@ -913,7 +982,11 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           ) {
             const rejectionDiagnostic = authDiagnostic ?? diagnostic(
               'codex_realtime_start_rejected',
-              'The selected Codex runtime rejected Realtime Voice before admission.',
+              withRealtimeUpstreamReason(
+                'The selected Codex runtime rejected Realtime Voice before admission.',
+                realtimeUpstreamFailureCause(error, 'codex.realtime.start'),
+              ),
+              realtimeUpstreamFailureCause(error, 'codex.realtime.start'),
             );
             settleStart(target, {
               status: authDiagnostic ? 'unavailable' : 'failed',
@@ -925,7 +998,11 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
               target,
               authDiagnostic ?? diagnostic(
                 'codex_realtime_start_failed',
-                'Codex Realtime Voice failed after upstream admission became ambiguous.',
+                withRealtimeUpstreamReason(
+                  'Codex Realtime Voice failed after upstream admission became ambiguous.',
+                  realtimeUpstreamFailureCause(error, 'codex.realtime.start'),
+                ),
+                realtimeUpstreamFailureCause(error, 'codex.realtime.start'),
               ),
             );
           }

@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,7 +22,8 @@ const inputFocus = vi.hoisted(() => ({ calls: 0 }));
 
 // The app `TextInput` adds font scaling (a settings boundary); the host input's focus handle is what
 // the field's frame drives.
-vi.mock('@/components/ui/text/Text', () => ({
+vi.mock('@/components/ui/text/Text', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/text/Text')>()),
     TextInput: React.forwardRef((props: Record<string, unknown>, ref) => {
         React.useImperativeHandle(ref, () => ({ focus: () => { inputFocus.calls += 1; } }), []);
         return React.createElement('TextInput', props);
@@ -37,6 +39,47 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 await import('./CompactSearchField');
 
 describe('CompactSearchField', () => {
+    it('offers Find only while the shared collection field is unfolded', async () => {
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const { CollectionFoldedSearchContext } = await import('@happier-dev/plugin-ui/presentation');
+        const { KeyboardShortcutProvider, useKeyboardCommand, useKeyboardShortcutContextSnapshot } = await import('@/keyboard/KeyboardShortcutProvider');
+        let execute: ReturnType<typeof useKeyboardCommand> | undefined;
+        let snapshot: ReturnType<typeof useKeyboardShortcutContextSnapshot> | undefined;
+        function Commands() {
+            execute = useKeyboardCommand();
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        const foldedSearch = { listRef: { current: null } };
+        const renderField = (folded: boolean) => <KeyboardShortcutProvider handlers={{}}>
+            <CollectionFoldedSearchContext.Provider value={folded ? foldedSearch : null}>
+                <CompactSearchField value="" onChangeText={() => {}} placeholder="Search projects" />
+            </CollectionFoldedSearchContext.Provider>
+            <Commands />
+        </KeyboardShortcutProvider>;
+
+        const screen = await renderScreen(renderField(true));
+        const hasFallback = () => snapshot?.registration?.find.hasOpenFallback();
+        const before = inputFocus.calls;
+        try {
+            expect(hasFallback()).toBe(false);
+            expect(execute?.('find.open')).toBe(false);
+            expect(inputFocus.calls).toBe(before);
+
+            await screen.update(renderField(false));
+            expect(hasFallback()).toBe(true);
+            await act(async () => { expect(execute?.('find.open')).toBe(true); });
+            expect(inputFocus.calls).toBe(before + 1);
+
+            await screen.update(renderField(true));
+            expect(hasFallback()).toBe(false);
+            expect(execute?.('find.open')).toBe(false);
+            expect(inputFocus.calls).toBe(before + 1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('applies caller geometry through a native layout wrapper without restyling the shared field', async () => {
         const { CompactSearchField } = await import('./CompactSearchField');
         const { flattenTestStyle } = await import('@/dev/testkit');
@@ -50,6 +93,24 @@ describe('CompactSearchField', () => {
         const field = screen.findByTestId('search.field');
         expect(flattenTestStyle(field!.props.style)).not.toHaveProperty('marginLeft');
         expect(field!.props.onPress).toEqual(expect.any(Function));
+    });
+
+    it("sets its text on the shared field's text step and fills the drawn well, like every other field (L6)", async () => {
+        // Without a step of its own the input drew the platform default inside a 20 pt box, and iOS cut the
+        // placeholder at its baseline ("Go to file", PHONE-GEOMETRY-1110 L6).
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const { flattenTestStyle } = await import('@/dev/testkit');
+        const { resolveHappierFieldTextInputMetrics } = await import('@happier-dev/plugin-ui/presentation');
+        const screen = await renderScreen(
+            <CompactSearchField testID="search" value="" onChangeText={() => {}} placeholder="Go to file" />,
+        );
+        const input = screen.tree.root.findByType('TextInput' as never);
+        const field = resolveHappierFieldTextInputMetrics({});
+        expect(flattenTestStyle(input.props.style)).toMatchObject({
+            fontSize: field.fontSize,
+            lineHeight: field.lineHeight,
+            minHeight: field.minHeight,
+        });
     });
 
     it('runs an explicit search on submit and stays read-only while the list cannot be searched', async () => {
@@ -144,6 +205,31 @@ describe('CompactSearchField', () => {
     });
 });
 
+describe('CompactSearchField clearing', () => {
+    it('offers a clear control only while the field holds a query, and clearing empties it', async () => {
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const onChangeText = vi.fn();
+        const screen = await renderScreen(
+            <CompactSearchField testID="search" value="" onChangeText={onChangeText} placeholder="Search" />,
+        );
+        expect(screen.tree.root.findAll((node) => node.props.testID === 'search.clear')).toHaveLength(0);
+
+        await act(async () => {
+            screen.tree.update(<CompactSearchField testID="search" value="term" onChangeText={onChangeText} placeholder="Search" />);
+        });
+        await screen.pressByTestIdAsync('search.clear');
+        expect(onChangeText).toHaveBeenCalledWith('');
+    });
+
+    it('leaves the trailing place to the control the caller put there', async () => {
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const screen = await renderScreen(
+            <CompactSearchField testID="search" value="term" onChangeText={() => {}} placeholder="Search" trailing={<React.Fragment />} />,
+        );
+        expect(screen.tree.root.findAll((node) => node.props.testID === 'search.clear')).toHaveLength(0);
+    });
+});
+
 describe('CompactSearchField placement above a page list', () => {
     it('sits in the page content column, aligned with the sheets, instead of spanning the pane', async () => {
         const { CompactSearchField } = await import('./CompactSearchField');
@@ -170,21 +256,13 @@ describe('CompactSearchField placement above a page list', () => {
         expect(style.paddingHorizontal).toBe(resolveItemGroupContentHorizontalInsetPx());
     });
 
-    it('puts its accessory beside the field, or under it at full width where a phone has no room beside', async () => {
+    it('puts its accessory beside the field', async () => {
         const { CompactSearchField } = await import('./CompactSearchField');
         const { flattenTestStyle } = await import('@/dev/testkit');
-        const accessory = React.createElement('View', { testID: 'select' });
-        const place = async (accessoryPlacement?: 'beside' | 'below') => {
-            const screen = await renderScreen(
-                <CompactSearchField testID="search" value="" onChangeText={() => {}} placeholder="Search" accessory={accessory}
-                    {...(accessoryPlacement ? { accessoryPlacement } : {})} />,
-            );
-            const select = screen.findByTestId('select')!;
-            return flattenTestStyle(select.parent!.props.style);
-        };
-        expect(await place()).toMatchObject({ flexDirection: 'row' });
-        expect(await place('below')).toMatchObject({ alignItems: 'stretch' });
-        expect(await place('below')).not.toHaveProperty('flexDirection', 'row');
+        const screen = await renderScreen(
+            <CompactSearchField testID="search" value="" onChangeText={() => {}} placeholder="Search" accessory={React.createElement('View', { testID: 'select' })} />,
+        );
+        expect(flattenTestStyle(screen.findByTestId('select')!.parent!.props.style)).toMatchObject({ flexDirection: 'row' });
     });
 
     it('adds no column of its own where it is placed inline (a rail or a section row)', async () => {

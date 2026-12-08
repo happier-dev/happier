@@ -1,26 +1,52 @@
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import type { WorkStatusInput } from './resolveWorkStatusTone';
-import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { t } from '@/text';
+import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
-export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1,
-    'state' | 'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired'>;
+export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep'>>;
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
+
+export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
+    'machineReachable' | 'machineName' | 'machineStatus' | 'cancelRequested' | 'inAttentionWindow' | 'outcome' | 'workflowCustodyState' | 'viewerCanAct'>
+    & Readonly<{ word?: string; machineNamePending?: boolean }>;
+
+/** Render a worker-reported capacity wait or the queued Run's known offline Machine. */
+export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummary['state'],
+    machine: Readonly<{ reachable?: boolean; name?: string | null; namePending?: boolean }>,
+    startWaitReason?: WorkflowRunSummaryV1['startWaitReason']): string | null {
+    if (state === 'running' && startWaitReason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 && machine.name) {
+        return t('workflows.run.waitsForMachineStartSlot', { machine: machine.name });
+    }
+    if (state !== 'queued' || machine.reachable !== false) return null;
+    return machine.namePending ? t('workflows.run.waitsForMachineOnlineUnknown')
+        : machine.name ? t('workflows.run.waitsForMachineOnline', { machine: machine.name }) : null;
+}
 
 /** Normalize already-admitted Run facts; failure identity and attention stay with the Run owner. */
 export function readWorkflowRunWorkStatusFacts(
     summary: WorkflowRunWorkStatusSummary,
-    context: Pick<WorkflowRunWorkStatusFacts, 'machineReachable' | 'machineName' | 'cancelRequested'> & Readonly<{ word?: string }> = {},
+    context: WorkflowRunWorkStatusContext = {},
 ): WorkflowRunWorkStatusFacts {
+    const { state } = summary;
+    const inAttentionWindow = context.inAttentionWindow ?? summary.attentionRequired;
+    // Running work in the attention window names the hold. Terminal and explicitly
+    // interrupted Runs keep the outcome word, even when there is still a decision.
+    const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
+        && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
+    const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
+        : state === 'waiting_for_review' || summary.heldStep
+            ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
     return {
-        state: summary.state,
         workflowCustodyState: summary.workflowCustodyState,
-        inAttentionWindow: summary.attentionRequired,
+        ...context,
+        state,
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
-        ...context,
-        word: describeWorkflowRunState(summary.state, {
-            ...context, inAttentionWindow: summary.attentionRequired, workflowCustodyState: summary.workflowCustodyState,
-        }).label,
+        inAttentionWindow,
+        word: context.word ?? attentionWord
+            ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
+                namePending: context.machineNamePending }, summary.startWaitReason)
+            ?? t(`workflows.runState.${state}`),
     };
 }

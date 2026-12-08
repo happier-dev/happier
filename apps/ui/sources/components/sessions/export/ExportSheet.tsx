@@ -1,0 +1,495 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import {
+  StepProgressList,
+  type StepProgressItem,
+} from '@/components/ui/feedback/StepProgressList';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Icon } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { t } from '@/text';
+
+type ScopeKind = 'selection' | 'session' | 'everything';
+
+export type ExportSheetProps = CustomModalInjectedProps &
+  Readonly<{
+    /** Offers "This session" (and, with `selectedSeqs`, the selection). */
+    sessionId?: string | null;
+    serverId?: string | null;
+    /** The transcript messages picked in the session, by seq; offers "Selected". */
+    selectedSeqs?: readonly number[] | null;
+    initialScope: ScopeKind;
+    /** Sessions on the cloud, when the opener already knows it; turns "everything" progress into a bar. */
+    totalSessions?: number | null;
+  }>;
+
+/** What `session.export` returns (its spec's output). */
+type ExportResult = Readonly<{
+  saved: boolean;
+  fileName?: string;
+  byteCount?: number;
+  failedSessionIds?: readonly string[];
+  skippedExternalCount?: number;
+}>;
+
+type Running = Readonly<{
+  kind: 'running';
+  phase: 'reading' | 'saving';
+  done: number;
+  total: number | null;
+}>;
+type Phase =
+  | Readonly<{ kind: 'choose' }>
+  | Running
+  | Readonly<{ kind: 'done'; result: ExportResult; exported: number }>
+  | Readonly<{ kind: 'error'; message: string }>;
+
+const CHOOSE: Phase = { kind: 'choose' };
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
+function scopeTitle(kind: ScopeKind): string {
+  if (kind === 'selection') return t('transcriptExport.selection');
+  if (kind === 'session') return t('transcriptExport.session');
+  return t('transcriptExport.everything');
+}
+
+/**
+ * The running export as the job's own two phases: reading (and decrypting) the transcripts, then
+ * handing the file to the platform. Counts and the bar come only from what the Action reports.
+ */
+function exportSteps(
+  scope: ScopeKind,
+  run: Running,
+): readonly StepProgressItem[] {
+  const everything = scope === 'everything';
+  const determinate =
+    everything && run.total !== null && run.total > 0 && run.done <= run.total;
+  const reading = run.phase === 'reading';
+  return [
+    {
+      id: 'read',
+      testID: 'export-step-read',
+      label: everything
+        ? t('transcriptExport.stepReadEverything')
+        : t('transcriptExport.stepReadSession'),
+      state: reading ? 'current' : 'done',
+      detail:
+        everything && reading
+          ? determinate
+            ? t('transcriptExport.progressOf', {
+                done: run.done,
+                total: run.total!,
+              })
+            : t('transcriptExport.progressCount', { count: run.done })
+          : null,
+      progress:
+        determinate && reading
+          ? {
+              fraction: run.done / run.total!,
+              testID: 'export-sheet-progress-bar',
+            }
+          : null,
+    },
+    {
+      id: 'save',
+      testID: 'export-step-save',
+      label: everything
+        ? t('transcriptExport.stepSaveArchive')
+        : t('transcriptExport.stepSaveFile'),
+      state: reading ? 'pending' : 'current',
+    },
+  ];
+}
+
+/**
+ * The one export surface (plans program, lab round 3 "Export"): this session, the selected messages,
+ * or everything, as Markdown or JSON, with or without subagent transcripts. It runs the `session.export`
+ * Action, the same owner an agent reaches, so a file is read, named and saved one way. Everything shows
+ * live progress and ends with a retry of only the sessions that could not be read. Closing the sheet
+ * cancels a run in flight.
+ */
+export function ExportSheet(props: ExportSheetProps) {
+  const { theme } = useUnistyles();
+  const selectedSeqs = props.selectedSeqs ?? null;
+  const scopes = React.useMemo(() => {
+    const available: ScopeKind[] = [];
+    if (props.sessionId && selectedSeqs && selectedSeqs.length > 0)
+      available.push('selection');
+    if (props.sessionId) available.push('session');
+    available.push('everything');
+    return available;
+  }, [props.sessionId, selectedSeqs]);
+  const [scope, setScope] = React.useState<ScopeKind>(
+    scopes.includes(props.initialScope) ? props.initialScope : scopes[0]!,
+  );
+  const [format, setFormat] =
+    React.useState<TranscriptExportFormat>('markdown');
+  const [includeSubagents, setIncludeSubagents] = React.useState(true);
+  const [phase, setPhase] = React.useState<Phase>(CHOOSE);
+  const runRef = React.useRef<AbortController | null>(null);
+
+  // Closing the sheet mid-run cancels the run; nothing is saved.
+  React.useEffect(() => () => runRef.current?.abort(), []);
+
+  const start = React.useCallback(
+    (retrySessionIds?: readonly string[]) => {
+      runRef.current?.abort();
+      const controller = new AbortController();
+      runRef.current = controller;
+      // The bar needs a known end: the failed ids on a retry, the opener's count otherwise.
+      const total =
+        scope !== 'everything'
+          ? null
+          : retrySessionIds
+            ? retrySessionIds.length
+            : (props.totalSessions ?? null);
+      let done = 0;
+      setPhase({ kind: 'running', phase: 'reading', done, total });
+      const input =
+        scope === 'everything'
+          ? {
+              all: true as const,
+              format,
+              includeSubagents,
+              ...(retrySessionIds
+                ? { retrySessionIds: [...retrySessionIds] }
+                : {}),
+            }
+          : {
+              sessionId: props.sessionId!,
+              format,
+              includeSubagents,
+              ...(scope === 'selection' && selectedSeqs
+                ? { seqs: [...selectedSeqs] }
+                : {}),
+            };
+      createDefaultActionExecutor()
+        .execute('session.export', input, {
+          surface: 'ui',
+            serverId: props.serverId ?? getActiveServerSnapshot().serverId,
+          signal: controller.signal,
+          operationProgress: {
+            update: (progress) => {
+              if (controller.signal.aborted) return;
+              if (typeof progress.current === 'number') done = progress.current;
+              setPhase({
+                kind: 'running',
+                phase: progress.phase === 'saving' ? 'saving' : 'reading',
+                done,
+                total,
+              });
+            },
+          },
+        })
+        .then(
+          (outcome) => {
+            if (controller.signal.aborted) return;
+            if (!outcome.ok) {
+              setPhase({
+                kind: 'error',
+                message: outcome.error || t('errors.unknownError'),
+              });
+              return;
+            }
+            const result = outcome.result as ExportResult;
+            // The person closed the save dialog: nothing was written, so they are back where they started.
+            if (!result.saved && !result.fileName) {
+              setPhase(CHOOSE);
+              return;
+            }
+            setPhase({
+              kind: 'done',
+              result,
+              exported: done - (result.failedSessionIds?.length ?? 0),
+            });
+          },
+          (error: unknown) => {
+            if (controller.signal.aborted) return;
+            setPhase({
+              kind: 'error',
+              message:
+                error instanceof Error && error.message
+                  ? error.message
+                  : t('errors.unknownError'),
+            });
+          },
+        );
+    },
+    [
+      format,
+      includeSubagents,
+      props.sessionId,
+      props.serverId,
+      props.totalSessions,
+      scope,
+      selectedSeqs,
+    ],
+  );
+
+  const cancelRun = React.useCallback(() => {
+    runRef.current?.abort();
+    runRef.current = null;
+    setPhase(CHOOSE);
+  }, []);
+
+  const title =
+    phase.kind === 'done'
+      ? t('transcriptExport.readyTitle')
+      : scopeTitle(scope);
+  const subtitle =
+    phase.kind === 'done'
+      ? t('transcriptExport.readySubtitle')
+      : t('transcriptExport.privacyLine');
+  const chrome = React.useMemo(
+    () => ({
+      kind: 'card' as const,
+      title,
+      subtitle,
+      testID: 'export-sheet',
+      bodyScroll: 'auto' as const,
+      dimensions: { width: 540, maxHeightRatio: 0.9, size: 'dialog' as const },
+    }),
+    [subtitle, title],
+  );
+  useModalCardChrome(props.setChrome, chrome);
+
+  if (phase.kind === 'running') {
+    return (
+      <View style={styles.body} testID="export-sheet-running">
+        <StepProgressList
+          testID="export-sheet-steps"
+          steps={exportSteps(scope, phase)}
+        />
+        <View style={styles.actions}>
+          <RoundButton
+            size="normal"
+            display="secondary"
+            title={t('common.cancel')}
+            onPress={cancelRun}
+            testID="export-sheet-cancel-run"
+          />
+        </View>
+      </View>
+    );
+  }
+
+  if (phase.kind === 'done') {
+    const failedIds = phase.result.failedSessionIds ?? EMPTY_IDS;
+    return (
+      <View style={styles.body} testID="export-sheet-done">
+        {phase.result.fileName ? (
+          <View style={styles.file}>
+            <Icon name="file" size={18} color={theme.colors.text.secondary} />
+            <Text style={styles.fileName} numberOfLines={1}>
+              {phase.result.fileName}
+            </Text>
+            {phase.result.byteCount !== undefined ? (
+              <Text variant="meta" style={[styles.caption, styles.tabular]}>
+                {formatHappierDataBytes(phase.result.byteCount, {
+                  kind: 'storage',
+                })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        {scope === 'everything' ? (
+          <Text variant="meta" style={styles.caption}>
+            {t('transcriptExport.progressCount', { count: phase.exported })}
+          </Text>
+        ) : null}
+        {failedIds.length > 0 ? (
+          <View style={styles.failed} testID="export-sheet-failed">
+            <Text variant="body">
+              {t('transcriptExport.failedSummary', { count: failedIds.length })}
+            </Text>
+            <RoundButton
+              size="small"
+              display="secondary"
+              title={t('transcriptExport.retry')}
+              onPress={() => start(failedIds)}
+              testID="export-sheet-retry-failed"
+            />
+          </View>
+        ) : null}
+        <View style={styles.actions}>
+          <RoundButton
+            size="normal"
+
+            title={t('common.done')}
+            onPress={props.onClose}
+            testID="export-sheet-done-button"
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.body} testID="export-sheet-choose">
+      {scopes.length > 1 ? (
+        <View style={styles.field}>
+          <Text variant="meta" emphasis="semiBold" style={styles.caption}>
+            {t('transcriptExport.scopeLabel')}
+          </Text>
+          <SegmentedTabBar
+            testIDPrefix="export-scope"
+            tabs={scopes.map((kind) => ({
+              id: kind,
+              label:
+                kind === 'selection'
+                  ? t('transcriptExport.scopeSelection', {
+                      count: selectedSeqs?.length ?? 0,
+                    })
+                  : kind === 'session'
+                    ? t('transcriptExport.scopeSession')
+                    : t('transcriptExport.scopeEverything'),
+            }))}
+            activeTabId={scope}
+            onSelectTab={setScope}
+          />
+        </View>
+      ) : null}
+      <View style={styles.field}>
+        <Text variant="meta" emphasis="semiBold" style={styles.caption}>
+          {t('transcriptExport.formatLabel')}
+        </Text>
+        <SegmentedTabBar
+          testIDPrefix="export-format"
+          tabs={[
+            { id: 'markdown', label: t('transcriptExport.formatMarkdown') },
+            { id: 'json', label: t('transcriptExport.formatJson') },
+          ]}
+          activeTabId={format}
+          onSelectTab={setFormat}
+        />
+        <Text variant="meta" style={styles.caption}>
+          {format === 'json'
+            ? t('transcriptExport.formatJsonHint')
+            : t('transcriptExport.formatMarkdownHint')}
+          {scope === 'everything' ? ` ${t('transcriptExport.zippedHint')}` : ''}
+        </Text>
+      </View>
+      {/* A plain row on the sheet's own inset: an ItemGroup brings its own page margin. */}
+      <View style={styles.row} testID="export-subagents">
+        <View style={styles.rowText}>
+          <Text variant="reading">{t('transcriptExport.subagents')}</Text>
+          <Text variant="meta" style={styles.caption}>
+            {t('transcriptExport.subagentsHint')}
+          </Text>
+        </View>
+        <Switch
+          value={includeSubagents}
+          onValueChange={setIncludeSubagents}
+          accessibilityLabel={t('transcriptExport.subagents')}
+        />
+      </View>
+      {phase.kind === 'error' ? (
+        <Text variant="meta" style={styles.error} testID="export-sheet-error">
+          {t('transcriptExport.errorLine', { message: phase.message })}
+        </Text>
+      ) : null}
+      <View style={styles.actions}>
+        <RoundButton
+          size="normal"
+          display="inverted"
+          title={t('common.cancel')}
+          onPress={props.onClose}
+        />
+        <RoundButton
+          size="normal"
+
+          title={
+            phase.kind === 'error'
+              ? t('common.retry')
+              : t('transcriptExport.export')
+          }
+          onPress={() => start()}
+          testID="export-sheet-start"
+        />
+      </View>
+    </View>
+  );
+}
+
+export type ShowExportSheetParams = Omit<
+  ExportSheetProps,
+  keyof CustomModalInjectedProps
+>;
+
+export function showExportSheet(params: ShowExportSheetParams): void {
+  Modal.show({ component: ExportSheet, props: params });
+}
+
+const styles = StyleSheet.create((theme) => ({
+  body: {
+    gap: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s16,
+  },
+  field: {
+    gap: theme.space.s8,
+  },
+  caption: {
+    color: theme.colors.text.secondary,
+  },
+  // File sizes keep their width as they change.
+  tabular: {
+    fontVariant: ['tabular-nums'],
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border.default,
+  },
+  rowText: {
+    flex: 1,
+    gap: theme.space.s2,
+  },
+  file: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s10,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border.default,
+    backgroundColor: theme.colors.surface.inset,
+  },
+  fileName: {
+    ...Typography.mono('semiBold'),
+    ...Typography.variant('meta'),
+    fontFamily: Typography.mono('semiBold').fontFamily,
+    flex: 1,
+    color: theme.colors.text.primary,
+  },
+  failed: {
+    gap: theme.space.s10,
+    alignItems: 'flex-start',
+  },
+  error: {
+    color: theme.colors.state.danger.foreground,
+  },
+  actions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: theme.space.s10,
+  },
+}));

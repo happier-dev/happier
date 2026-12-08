@@ -1,7 +1,10 @@
+import { resolveAutomationEventFilterScalarLeafV1, resolveAutomationEventPayloadSchemaPathV1 } from '../automations/automationEventV1.js';
+import type { WorkflowTriggerEventDeclarationV1 } from './workflowTriggerEventReferenceV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { listActionSpecs } from '../actions/actionSpecs.js';
+import { findActionSpec, listActionSpecs } from '../actions/actionSpecs.js';
+import { resolveWorkflowActionInputV1 } from '../actions/actionCatalog.js';
 import { resolveEffectiveActionInputFields } from '../actions/actionInputHintsRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 
@@ -9,6 +12,11 @@ import {
   WorkflowBlockSchema,
   WorkflowInputDefinitionSchema,
   WorkflowStepSelectionV1Schema,
+  WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS,
+  workflowChildLists,
+  workflowDefinitionInvocationBlocksV1,
+  workflowGroupInvocationBlocksV1,
+  type WorkflowActionFieldBindingV1,
   type WorkflowBlock,
   type WorkflowInputDefinition,
   type WorkflowDefinitionV1,
@@ -33,12 +41,15 @@ import {
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import { createWorkflowResultFieldLocator, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
-import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
+import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
-import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
+import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
+import { readWorkflowStepInputIndexV1 } from './workflowComposerDocumentV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFieldV1 } from '../actions/executor/agentStartAdmission.js';
+import { reviewStartDeferredFieldsV1 } from '../reviews/reviewStart.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 
 /**
  * Normalization and semantic validation for the canonical workflow definition.
@@ -47,8 +58,6 @@ import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFie
  * the Action host's pre-effect check before save or start. There is no second
  * validator: a disagreement here would be a split-brain, not a convenience.
  */
-
-const BLOCK_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
 /**
  * Loose outer envelope for the ingress dialect. Its members are parsed against
@@ -61,8 +70,19 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   defaults: z.optional(z.unknown()),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(z.unknown()).check(z.minLength(1)),
+  onRunFailure: z.optional(z.array(z.unknown())),
+  alwaysAtEnd: z.optional(z.array(z.unknown())),
   finalOutput: z.optional(WorkflowAuthoredResultReferenceSchema),
 }));
+
+const WorkflowIngressBlocksSchema = lazyZodSchema(() => {
+  const blockList = z.array(WorkflowBlockSchema);
+  return z.strictObject({
+    blocks: blockList,
+    onRunFailure: z.optional(blockList),
+    alwaysAtEnd: z.optional(blockList),
+  });
+});
 
 function issue(
   code: WorkflowValidationIssueCode,
@@ -136,15 +156,22 @@ function collectAuthoredIngressIds(value: unknown, into: Set<string>): void {
  * position, assigning each a deterministic scoped id. Structured blocks are
  * returned untouched — an authored id is never rewritten.
  */
-function expandIngressStringBlocks(rootBlocks: readonly unknown[]): readonly unknown[] {
+function expandIngressStringBlocks(envelope: z.infer<typeof WorkflowIngressEnvelopeSchema>) {
   const takenIds = new Set<string>();
-  collectAuthoredIngressIds(rootBlocks, takenIds);
-  const expandedRoot: unknown[] = new Array(rootBlocks.length);
+  collectAuthoredIngressIds([envelope.blocks, envelope.onRunFailure, envelope.alwaysAtEnd], takenIds);
+  const expanded = { ...envelope };
   const pending: Array<Readonly<{
     source: readonly unknown[];
     target: unknown[];
     parentPath: string;
-  }>> = [{ source: rootBlocks, target: expandedRoot, parentPath: '' }];
+  }>> = [];
+  for (const key of ['blocks', 'onRunFailure', 'alwaysAtEnd'] as const) {
+    const source = envelope[key];
+    if (source === undefined) continue;
+    const target: unknown[] = new Array(source.length);
+    expanded[key] = target;
+    pending.push({ source, target, parentPath: key === 'blocks' ? '' : key });
+  }
 
   while (pending.length > 0) {
     const { source, target, parentPath } = pending.pop()!;
@@ -179,36 +206,25 @@ function expandIngressStringBlocks(rootBlocks: readonly unknown[]): readonly unk
         target[index] = { ...entry, branches };
         continue;
       }
-      if (entry['kind'] === 'loop' && Array.isArray(entry['body'])) {
-        const body: unknown[] = new Array(entry['body'].length);
-        target[index] = { ...entry, body };
-        pending.push({ source: entry['body'], target: body, parentPath: `${ownId}.body` });
-        continue;
-      }
-      if (entry['kind'] === 'if') {
-        const next: Record<string, unknown> = { ...entry };
-        if (Array.isArray(entry['then'])) {
-          const thenBlocks: unknown[] = new Array(entry['then'].length);
-          next['then'] = thenBlocks;
-          pending.push({ source: entry['then'], target: thenBlocks, parentPath: `${ownId}.then` });
+      const next = { ...entry };
+      for (const { blocks: source, path } of workflowChildLists(entry, true)) {
+        const children: unknown[] = new Array(source.length);
+        let targetOwner: Record<string, unknown> = next;
+        const [last, ...parents] = path.map(String).reverse();
+        for (const segment of parents.reverse()) {
+          const owner = targetOwner[segment];
+          const copy = isRecord(owner) ? { ...owner } : {};
+          targetOwner[segment] = copy;
+          targetOwner = copy;
         }
-        if (Array.isArray(entry['otherwise'])) {
-          const otherwiseBlocks: unknown[] = new Array(entry['otherwise'].length);
-          next['otherwise'] = otherwiseBlocks;
-          pending.push({
-            source: entry['otherwise'],
-            target: otherwiseBlocks,
-            parentPath: `${ownId}.otherwise`,
-          });
-        }
-        target[index] = next;
-        continue;
+        targetOwner[last!] = children;
+        pending.push({ source, target: children, parentPath: `${ownId}.${path.join('.')}` });
       }
-      target[index] = entry;
+      target[index] = next;
     }
   }
 
-  return expandedRoot;
+  return expanded;
 }
 
 type IngressNormalizationOutcome =
@@ -315,19 +331,21 @@ function normalizeIngressShape(
 
   // Strings are expanded everywhere a block may appear, before any strict parse,
   // so the canonical schema only ever sees structured blocks with real ids.
-  const expandedBlocks = expandIngressStringBlocks(envelope.blocks);
+  const expanded = expandIngressStringBlocks(envelope);
 
   // Canonical parsing and normalization share one stack-safe structural owner.
-  const parsedStructural = z.array(WorkflowBlockSchema).safeParse(expandedBlocks);
-  if (!parsedStructural.success) memberIssues.push(...issuesFromZodError(parsedStructural.error, '/blocks'));
+  const parsedStructural = WorkflowIngressBlocksSchema.safeParse({
+    blocks: expanded.blocks, onRunFailure: expanded.onRunFailure, alwaysAtEnd: expanded.alwaysAtEnd,
+  });
+  if (!parsedStructural.success) memberIssues.push(...issuesFromZodError(parsedStructural.error));
 
   if (memberIssues.length > 0) return { kind: 'issues', issues: memberIssues };
 
   if (!parsedStructural.success) return { kind: 'issues', issues: memberIssues };
-  const blocks: readonly WorkflowBlock[] = parsedStructural.data;
+  const { blocks, onRunFailure, alwaysAtEnd } = parsedStructural.data;
 
   const defaults = parsedDefaults.success ? parsedDefaults.data : {};
-  const effectiveDefaults = defaults.agentTarget === undefined && defaults.engine === undefined && context?.agentTarget !== undefined
+  const effectiveDefaults = defaults.agentTarget === undefined && readWorkflowEngineChoiceV1(defaults) === undefined && context?.agentTarget !== undefined
     ? { ...defaults, agentTarget: context.agentTarget }
     : defaults;
 
@@ -340,6 +358,8 @@ function normalizeIngressShape(
     defaults: effectiveDefaults,
     ...(envelope.roles === undefined ? {} : { roles: envelope.roles }),
     blocks,
+    ...(onRunFailure === undefined ? {} : { onRunFailure }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }),
     ...(envelope.finalOutput === undefined ? {} : { finalOutput: envelope.finalOutput }),
   };
 
@@ -373,6 +393,7 @@ type ScopeLevel = Readonly<{
 }>;
 
 type WalkState = {
+  readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   readonly issues: WorkflowValidationIssue[];
   readonly seenIds: Map<string, string>;
   readonly inputNames: ReadonlySet<string>;
@@ -382,16 +403,13 @@ type WalkState = {
   readonly levels: ScopeLevel[];
   /** Index currently being visited at each level; parallel to `levels`. */
   readonly positions: number[];
+  readonly handlerStarts: Map<ScopeLevel, number>;
   /** Producers whose closed named-field result declares exactly these first path segments. */
   readonly closedResultFields: ReadonlyMap<string, ReadonlySet<string>>;
   readonly locateResultField: ReturnType<typeof createWorkflowResultFieldLocator>;
 };
 
 function recordId(state: WalkState, id: string, path: string): void {
-  if (!BLOCK_ID_PATTERN.test(id)) {
-    state.issues.push(issue('invalid_id', path, `"${id}" is not a valid block id.`, id));
-    return;
-  }
   const existing = state.seenIds.get(id);
   if (existing !== undefined) {
     state.issues.push(issue('duplicate_id', path, `Block id "${id}" is already used at ${existing}.`, id));
@@ -400,14 +418,22 @@ function recordId(state: WalkState, id: string, path: string): void {
   state.seenIds.set(id, path);
 }
 
-function producerCandidatesAt(level: ScopeLevel, exclusivePosition: number): ReadonlySet<string> {
-  const candidates = new Set<string>();
-  const limit = Math.min(exclusivePosition, level.blocks.length);
-  for (let index = 0; index < limit; index += 1) {
-    candidates.add(level.blocks[index]!.id);
-    for (const branchId of level.branchIdsByIndex.get(index) ?? []) candidates.add(branchId);
+/** Earliest member position that exposes each id (a block's own, or a branch of a parallel block). */
+const producerPositionsByLevel = new WeakMap<ScopeLevel, ReadonlyMap<string, number>>();
+
+/** Whether `id` is produced by a member before `exclusivePosition`; one index per level, not a scan per reference. */
+function isProducerAvailableAt(level: ScopeLevel, exclusivePosition: number, id: string): boolean {
+  let positions = producerPositionsByLevel.get(level);
+  if (positions === undefined) {
+    const built = new Map<string, number>();
+    level.blocks.forEach((block, index) => {
+      if (!built.has(block.id)) built.set(block.id, index);
+      for (const branchId of level.branchIdsByIndex.get(index) ?? []) if (!built.has(branchId)) built.set(branchId, index);
+    });
+    producerPositionsByLevel.set(level, positions = built);
   }
-  return candidates;
+  const position = positions.get(id);
+  return position !== undefined && position < Math.min(exclusivePosition, level.blocks.length);
 }
 
 type ResolvedScope =
@@ -450,13 +476,17 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string,
-  options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean }>,
+  options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results are only allowed in step input lists.', blockId));
     return;
   }
   switch (reference.kind) {
+    case 'metric_series_range':
+      if (!options?.allowMetricSeriesRange) state.issues.push(issue('invalid_reference_scope', path,
+        'Metric series ranges are available only in Action input bindings.', blockId));
+      return;
     case 'discussion_context':
     case 'session_context':
       if (!options?.allowSessionContext) state.issues.push(issue('invalid_reference_scope', path,
@@ -466,6 +496,24 @@ function validateValueReference(
       if (!options?.conditionOperand) state.issues.push(issue('invalid_reference_scope', path,
         'Session context fields are only available in conditions.', blockId));
       return;
+    case 'trigger_event': {
+      // Stored reads are structural. Save passes the intended/current trigger set explicitly.
+      if (state.triggerEvents === undefined) return;
+      const declared = state.triggerEvents.find(candidate => sameStrictJsonValue(candidate.event, reference.event));
+      if (!declared || declared.payloadSchema === null) {
+        state.issues.push({ ...issue('missing_reference', path, 'The Event declaration is unavailable in this workflow trigger set.', blockId), severity: 'warning' });
+      } else {
+        const pointer = '/' + reference.path.map(segment => String(segment).replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
+        if (reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')
+          || (options?.allowStructuredTriggerEvent
+            ? resolveAutomationEventPayloadSchemaPathV1(declared.payloadSchema, pointer).length === 0
+            : resolveAutomationEventFilterScalarLeafV1(declared.payloadSchema, pointer).kind !== 'declared')) {
+          state.issues.push(issue('invalid_input', path, options?.allowStructuredTriggerEvent
+            ? 'The Event path must select a declared payload field.' : 'The Event path must select a declared scalar leaf.', blockId));
+        }
+      }
+      return;
+    }
     case 'literal':
       return;
     case 'input': {
@@ -508,7 +556,7 @@ function validateValueReference(
       while (levelIndex >= 0 && state.levels[levelIndex]!.loop === undefined) levelIndex -= 1;
       const level = state.levels[levelIndex];
       if (!level || reference.producer.scope.kind !== 'current'
-        || !producerCandidatesAt(level, state.positions[levelIndex]!).has(reference.producer.blockId)) {
+        || !isProducerAvailableAt(level, state.positions[levelIndex]!, reference.producer.blockId)) {
         state.issues.push(issue('invalid_reference_scope', path,
           'Trailing counts require a preceding producer in the nearest loop body.', blockId));
         return;
@@ -528,8 +576,7 @@ function validateValueReference(
         ));
         return;
       }
-      const candidates = producerCandidatesAt(resolved.level, resolved.exclusivePosition);
-      if (!candidates.has(reference.producer.blockId)) {
+      if (!isProducerAvailableAt(resolved.level, resolved.exclusivePosition, reference.producer.blockId)) {
         const known = state.seenIds.has(reference.producer.blockId);
         state.issues.push(known
           ? issue(
@@ -547,6 +594,12 @@ function validateValueReference(
         return;
       }
       if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
+      const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
+      const handlerStart = state.handlerStarts.get(resolved.level);
+      if (sourcePosition !== undefined && handlerStart !== undefined && sourcePosition < handlerStart) {
+        state.issues.push({ ...issue('referenced_step_did_not_run', path,
+          'This handler can run before the referenced step has run.', blockId), severity: 'warning' });
+      }
       return;
     }
   }
@@ -558,6 +611,7 @@ function validateCondition(
   path: string,
   blockId: string,
   allowSessionContextFields = false,
+  allowDirectNotificationAnomaly = false,
 ): void {
   for (const reference of collectWorkflowConditionValueReferences(condition)) {
     validateValueReference(state, reference, path, blockId, { conditionOperand: allowSessionContextFields });
@@ -565,7 +619,10 @@ function validateCondition(
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
+    if (current.kind === 'anomaly' && (!allowDirectNotificationAnomaly || current !== condition)) {
+      state.issues.push(issue('invalid_condition', path,
+        'An anomaly must directly guard a notification Action.', blockId));
+    } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;
       const operandType = (reference: WorkflowValueReference) => reference.kind === 'loop_trailing_count' || reference.kind === 'session_context_field'
@@ -594,9 +651,9 @@ function validateCondition(
 
 function validateStepExecution(state: WalkState, step: WorkflowLeafV1, path: string): void {
   const execution = step.execution;
-  // Roles are resolved at admission. Static validation recognizes the role arm
+  // Roles are resolved at admission. Static validation recognizes the chosen Role
   // without consulting mutable Account settings or choosing a target class.
-  const engine = execution?.engine ?? state.workflowDefaults.engine;
+  const engine = readWorkflowEngineChoiceV1(state.workflowDefaults, execution);
   const participant = execution?.participant ?? state.workflowDefaults.participant;
   if (participant) {
     if (participant.kind === 'item' && participant.roster) {
@@ -626,11 +683,13 @@ function validateStepExecution(state: WalkState, step: WorkflowLeafV1, path: str
       'Bind the Action inputs directly, or use an Agent step for an engine binding.', step.id));
   }
   const withoutEngine = (selection: WorkflowStepSelectionV1) => {
-    const { engine: _engine, participant: _participant, executionTarget: _target, ...fields } = selection;
+    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...fields } = selection;
     return fields;
   };
+  // Value-only: validation reads the merged selection fields, never the admission baseline, which
+  // would rebuild and re-parse the shared Agent target key once per step.
   const effective = resolveWorkflowStepSelectionV1({ defaults: withoutEngine(state.workflowDefaults),
-    step: execution === undefined ? undefined : withoutEngine(execution) }).selection;
+    step: execution === undefined ? undefined : withoutEngine(execution), purpose: 'authoring' }).selection;
   const boundConversation = effective.conversation?.kind === 'origin_session' || effective.conversation?.kind === 'existing_session'
     || effective.conversation?.kind === 'input';
   if (effective.conversation?.kind === 'input') {
@@ -661,7 +720,7 @@ function validateStepExecution(state: WalkState, step: WorkflowLeafV1, path: str
       'Inputless acquisition requires a fresh or existing Session and no input or structured result.', step.id));
   }
   if (step.kind === 'step' && effectiveConversation?.kind !== 'fresh' && effectiveConversation?.kind !== 'existing_session') {
-    for (const field of ['launchEnvironment', 'providerSessionResume'] as const) {
+    for (const field of ['environmentVariables', 'providerSessionResume'] as const) {
       if (effective[field] !== undefined) state.issues.push(issue('target_unavailable',
         joinPath(path, 'execution', field), 'Agent launch configuration requires a fresh or existing Session conversation.', step.id));
     }
@@ -708,25 +767,7 @@ function validateStep(
     validateValueReference(state, { kind: 'result', producer: step.discussionReplyTo, path: [] },
       joinPath(path, 'discussionReplyTo'), step.id);
   }
-  const invalidBindings = new Map<number, WorkflowValidationIssue>();
-  step.input.forEach((reference, index) => {
-    const issueCount = state.issues.length;
-    validateValueReference(state, reference, joinPath(path, 'input', index), step.id, { allowOptionalResult: true, allowSessionContext: true });
-    const bindingIssue = state.issues[issueCount];
-    if (bindingIssue) invalidBindings.set(index, bindingIssue);
-  });
-  step.document.references.forEach((mention, index) => {
-    if (mention.kind !== MENTION_KIND_V1.workflowInput) return;
-    const opaque = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.workflowInput, mention.ref);
-    const bindingIndex = opaque !== null && /^\d+$/.test(opaque) ? Number(opaque) : NaN;
-    const tokenPath = joinPath(path, 'document', 'references', index, 'ref');
-    if (!Number.isSafeInteger(bindingIndex) || bindingIndex >= step.input.length) {
-      state.issues.push(issue('invalid_input', tokenPath, 'This token has no Workflow input binding.', step.id));
-      return;
-    }
-    const bindingIssue = invalidBindings.get(bindingIndex);
-    if (bindingIssue) state.issues.push({ ...bindingIssue, path: tokenPath });
-  });
+  validateDocumentInputs(state, step, path);
   if (step.onlyWhen !== undefined) {
     validateCondition(state, step.onlyWhen, joinPath(path, 'onlyWhen'), step.id, options?.requireDecisionResult === true);
   }
@@ -749,6 +790,33 @@ function validateStep(
   }
 }
 
+function validateDocumentInputs(
+  state: WalkState,
+  leaf: Readonly<{ id: string; document: WorkflowStep['document']; input?: readonly WorkflowValueReference[] }>,
+  path: string,
+): void {
+  const bindings = leaf.input ?? [];
+  const invalidBindings = new Map<number, WorkflowValidationIssue>();
+  bindings.forEach((reference, index) => {
+    const issueCount = state.issues.length;
+    validateValueReference(state, reference, joinPath(path, 'input', index), leaf.id,
+      { allowOptionalResult: true, allowSessionContext: true });
+    const bindingIssue = state.issues[issueCount];
+    if (bindingIssue) invalidBindings.set(index, bindingIssue);
+  });
+  leaf.document.references.forEach((mention, index) => {
+    if (mention.kind !== MENTION_KIND_V1.workflowInput) return;
+    const bindingIndex = readWorkflowStepInputIndexV1(mention.ref);
+    const tokenPath = joinPath(path, 'document', 'references', index, 'ref');
+    if (bindingIndex === null || bindingIndex >= bindings.length) {
+      state.issues.push(issue('invalid_input', tokenPath, 'This token has no Workflow input binding.', leaf.id));
+      return;
+    }
+    const bindingIssue = invalidBindings.get(bindingIndex);
+    if (bindingIssue) state.issues.push({ ...bindingIssue, path: tokenPath });
+  });
+}
+
 function validateNonAgentLeaf(
   state: WalkState,
   leaf: Exclude<WorkflowLeafV1, WorkflowStep>,
@@ -756,25 +824,66 @@ function validateNonAgentLeaf(
   allowAggregateCondition = false,
 ): void {
   validateStepExecution(state, leaf, path);
-  for (const field of ['launchEnvironment', 'providerSessionResume'] as const) {
+  for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) {
     if (leaf.execution?.[field] !== undefined) state.issues.push(issue('invalid_input',
       joinPath(path, 'execution', field), 'Agent launch configuration belongs to an Agent step.', leaf.id));
   }
   if (leaf.onlyWhen !== undefined) {
-    validateCondition(state, leaf.onlyWhen, joinPath(path, 'onlyWhen'), leaf.id, allowAggregateCondition);
+    validateCondition(state, leaf.onlyWhen, joinPath(path, 'onlyWhen'), leaf.id, allowAggregateCondition,
+      leaf.kind === 'action' && leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID);
   }
-  if (leaf.kind === 'wait') return;
+  if (leaf.kind === 'wait') {
+    validateDocumentInputs(state, leaf, path);
+    return;
+  }
   validateLeafInputContract(state, leaf, path);
   for (const [field, binding] of Object.entries(leaf.input)) {
-    const references = binding.kind === 'list' ? binding.items : [binding];
-    references.forEach((reference, index) => {
+    if (binding.kind === 'text') {
+      validateActionTextBinding(state, binding, joinPath(path, 'input', field), leaf.id);
+      continue;
+    }
+    const references = binding.kind === 'object' ? Object.entries(binding.fields)
+      : binding.kind === 'list' ? binding.items.map((reference, index) => [index, reference] as const) : [[null, binding] as const];
+    references.forEach(([key, reference]) => {
       if (reference.kind !== 'origin_session_id') {
         validateValueReference(state, reference,
-          joinPath(path, 'input', field, ...(binding.kind === 'list' ? ['items', index] : [])), leaf.id,
-          { allowSessionContext: leaf.kind === 'action' });
+          joinPath(path, 'input', field, ...(key === null ? [] : [binding.kind === 'object' ? 'fields' : 'items', key])), leaf.id,
+          { allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
+            allowMetricSeriesRange: leaf.kind === 'action' });
       }
     });
   }
+}
+
+/** Values inside Action text use the prompt's token contract: each record binds an existing, valid value. */
+function validateActionTextBinding(
+  state: WalkState,
+  binding: Extract<WorkflowActionFieldBindingV1, { kind: 'text' }>,
+  path: string,
+  blockId: string,
+): void {
+  const invalidBindings = new Map<number, WorkflowValidationIssue>();
+  binding.input.forEach((reference, index) => {
+    if (reference.kind === 'origin_session_id') return;
+    const issueCount = state.issues.length;
+    validateValueReference(state, reference, joinPath(path, 'input', index), blockId, { allowSessionContext: true });
+    const bindingIssue = state.issues[issueCount];
+    if (bindingIssue) invalidBindings.set(index, bindingIssue);
+  });
+  binding.document.references.forEach((mention, index) => {
+    const tokenPath = joinPath(path, 'document', 'references', index, 'ref');
+    if (mention.kind !== MENTION_KIND_V1.workflowInput) {
+      state.issues.push(issue('invalid_input', tokenPath, 'Only workflow values can be inserted in an Action field.', blockId));
+      return;
+    }
+    const bindingIndex = readWorkflowStepInputIndexV1(mention.ref);
+    if (bindingIndex === null || bindingIndex >= binding.input.length) {
+      state.issues.push(issue('invalid_input', tokenPath, 'This token has no Workflow input binding.', blockId));
+      return;
+    }
+    const bindingIssue = invalidBindings.get(bindingIndex);
+    if (bindingIssue) state.issues.push({ ...bindingIssue, path: tokenPath });
+  });
 }
 
 function matchesWorkflowInputValue(input: WorkflowInputDefinition, value: unknown): boolean {
@@ -794,29 +903,35 @@ function validateLeafInputContract(
     if (binding.kind === 'literal') values[field] = binding.value;
     else if (binding.kind === 'list' && binding.items.every((item) => item.kind === 'literal')) {
       values[field] = binding.items.map((item) => item.kind === 'literal' ? item.value : undefined);
+    } else if (binding.kind === 'object' && Object.values(binding.fields).every((item) => item.kind === 'literal')) {
+      values[field] = Object.fromEntries(Object.entries(binding.fields).map(([key, item]) => [key, item.kind === 'literal' ? item.value : undefined]));
     } else deferredFields.add(field);
   }
   if (leaf.kind === 'action') {
-    const spec = listActionSpecs().find((candidate) => candidate.id === leaf.actionId);
+    const spec = findActionSpec(leaf.actionId);
     if (!spec) return; // Contributed contracts are resolved by the admission materializer.
+    if (leaf.actionId === 'review.start') {
+      for (const field of reviewStartDeferredFieldsV1(deferredFields)) deferredFields.add(field);
+    }
     for (const field of Object.keys(spec.contextualDefaults ?? {})) {
       if (!Object.hasOwn(leaf.input, field)) deferredFields.add(field);
     }
-    const engine = leaf.execution?.engine ?? state.workflowDefaults.engine;
+    const engine = readWorkflowEngineChoiceV1(state.workflowDefaults, leaf.execution);
     const targetField = readActionWorkflowTargetInputFieldV1(leaf.actionId);
     // Admission resolves the authored Role and supplies its native target.
     // Explicit target bindings and all other required inputs remain checked.
-    if (engine && 'role' in engine && targetField && !Object.hasOwn(leaf.input, targetField)) deferredFields.add(targetField);
+    if (engine && 'roleId' in engine && targetField && !Object.hasOwn(leaf.input, targetField)) deferredFields.add(targetField);
     const selection = resolveWorkflowStepSelectionV1({ defaults: state.workflowDefaults, step: leaf.execution, purpose: 'authoring' }).selection;
     const projected = projectActionWorkflowSelectionInputV1(leaf.actionId, values, selection);
     // A future authored value overrides selection; do not validate inherited
     // data as though it were that binding's final value.
     for (const field of deferredFields) delete projected[field];
-    const parsed = spec.inputSchema.safeParse(projected);
+    const authoring = resolveWorkflowActionInputV1(spec);
+    const parsed = authoring.inputSchema.safeParse(projected);
     // A required text field has not been supplied by an empty editor value.
     // Keep optional empty text and future references intact; this is the same
     // authoring contract consumed by Ready, Save and Run admission.
-    for (const field of resolveEffectiveActionInputFields(spec, projected)) {
+    for (const field of resolveEffectiveActionInputFields(authoring, projected)) {
       if (!field.required || deferredFields.has(field.path.split('.')[0]!)) continue;
       const value = readInputPath(projected, field.path);
       if (typeof value === 'string' && value.trim().length === 0
@@ -898,6 +1013,11 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
     }
     const { block, path: blockPath } = task;
     recordId(state, block.id, joinPath(blockPath, 'id'));
+    if ('onFailure' in block && block.onFailure?.steps) {
+      for (let index = block.onFailure.steps.length - 1; index >= 0; index -= 1) {
+        pending.push({ kind: 'block', block: block.onFailure.steps[index]!, path: joinPath(blockPath, 'onFailure', 'steps', index) });
+      }
+    }
     switch (block.kind) {
       case 'step':
       case 'action':
@@ -912,11 +1032,7 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
         break;
       case 'loop':
         if (block.repetition.kind === 'evaluate') {
-          recordId(
-            state,
-            block.repetition.evaluator.id,
-            joinPath(blockPath, 'repetition', 'evaluator', 'id'),
-          );
+          pending.push({ kind: 'block', block: block.repetition.evaluator, path: joinPath(blockPath, 'repetition', 'evaluator') });
         }
         for (let index = block.body.length - 1; index >= 0; index -= 1) {
           pending.push({ kind: 'block', block: block.body[index]!, path: joinPath(blockPath, 'body', index) });
@@ -930,13 +1046,20 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
           pending.push({ kind: 'block', block: block.then[index]!, path: joinPath(blockPath, 'then', index) });
         }
         break;
+      case 'group':
+        for (const { blocks, path } of workflowChildLists(block).reverse()) {
+          for (let index = blocks.length - 1; index >= 0; index -= 1) {
+            pending.push({ kind: 'block', block: blocks[index]!, path: joinPath(blockPath, ...path, index) });
+          }
+        }
+        break;
     }
   }
 }
 
 type ValidationWalkTask =
-  | Readonly<{ kind: 'enter'; level: ScopeLevel; path: string }>
-  | Readonly<{ kind: 'leave' }>
+  | Readonly<{ kind: 'enter'; level: ScopeLevel; path: string; first?: number; end?: number }>
+  | Readonly<{ kind: 'leave'; handlerLevel?: ScopeLevel }>
   | Readonly<{ kind: 'block'; block: WorkflowBlock; path: string; position: number }>
   | Readonly<{
     kind: 'loop_continuation';
@@ -945,24 +1068,27 @@ type ValidationWalkTask =
     repetitionPath: string;
   }>;
 
-function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string): void {
-  const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath }];
+function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string, range?: Readonly<{ first: number; end: number }>): void {
+  const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath, ...range }];
   while (pending.length > 0) {
     const task = pending.pop()!;
     if (task.kind === 'leave') {
       state.levels.pop();
       state.positions.pop();
+      if (task.handlerLevel !== undefined) state.handlerStarts.delete(task.handlerLevel);
       continue;
     }
     if (task.kind === 'enter') {
       state.levels.push(task.level);
       state.positions.push(0);
-      pending.push({ kind: 'leave' });
-      for (let index = task.level.blocks.length - 1; index >= 0; index -= 1) {
+      const first = task.first ?? 0;
+      if (first > 0) state.handlerStarts.set(task.level, first);
+      pending.push({ kind: 'leave', ...(first > 0 ? { handlerLevel: task.level } : {}) });
+      for (let index = (task.end ?? task.level.blocks.length) - 1; index >= first; index -= 1) {
         pending.push({
           kind: 'block',
           block: task.level.blocks[index]!,
-          path: joinPath(task.path, index),
+          path: joinPath(task.path, index - first),
           position: index,
         });
       }
@@ -971,33 +1097,31 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
     if (task.kind === 'loop_continuation') {
       state.levels.push(task.level);
       state.positions.push(task.level.blocks.length);
-      try {
-        const repetition = task.block.repetition;
-        if (repetition.kind === 'until') {
-          validateCondition(
-            state,
-            repetition.stopWhen,
-            joinPath(task.repetitionPath, 'stopWhen'),
-            task.block.id,
-            true,
-          );
-        } else if (repetition.kind === 'evaluate') {
-          if (repetition.evaluator.kind === 'step') {
-            validateStep(state, repetition.evaluator, joinPath(task.repetitionPath, 'evaluator'),
-              { requireDecisionResult: true });
-          } else {
-            validateNonAgentLeaf(state, repetition.evaluator, joinPath(task.repetitionPath, 'evaluator'), true);
-          }
+      pending.push({ kind: 'leave' });
+      const repetition = task.block.repetition;
+      if (repetition.kind === 'until') {
+        validateCondition(state, repetition.stopWhen, joinPath(task.repetitionPath, 'stopWhen'), task.block.id, true);
+      } else if (repetition.kind === 'evaluate') {
+        const path = joinPath(task.repetitionPath, 'evaluator');
+        if (repetition.evaluator.kind === 'step') {
+          validateStep(state, repetition.evaluator, path, { requireDecisionResult: true });
+        } else {
+          validateNonAgentLeaf(state, repetition.evaluator, path, true);
         }
-      } finally {
-        state.levels.pop();
-        state.positions.pop();
+        if (repetition.evaluator.onFailure?.steps?.length) {
+          pending.push({ kind: 'enter', level: buildScopeLevel(repetition.evaluator.onFailure.steps, null),
+            path: joinPath(path, 'onFailure', 'steps') });
+        }
       }
       continue;
     }
 
     state.positions[state.positions.length - 1] = task.position;
     const { block, path: blockPath } = task;
+    if ('onFailure' in block && block.onFailure?.steps?.length) {
+      pending.push({ kind: 'enter', level: buildScopeLevel(block.onFailure.steps, null),
+        path: joinPath(blockPath, 'onFailure', 'steps') });
+    }
     switch (block.kind) {
       case 'step':
         validateStep(state, block, blockPath);
@@ -1092,6 +1216,15 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
         });
         break;
       }
+      case 'group': {
+        if (block.onlyWhen) validateCondition(state, block.onlyWhen, joinPath(blockPath, 'onlyWhen'), block.id);
+        const members = workflowGroupInvocationBlocksV1(block);
+        const level = buildScopeLevel(members, null);
+        if (members.length > block.body.length) pending.push({ kind: 'enter', level,
+          path: joinPath(blockPath, 'always'), first: block.body.length });
+        pending.push({ kind: 'enter', level, path: joinPath(blockPath, 'body'), end: block.body.length });
+        break;
+      }
     }
   }
 }
@@ -1137,8 +1270,7 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
     return;
   }
   const rootLevel = buildScopeLevel(definition.blocks, null);
-  const candidates = producerCandidatesAt(rootLevel, rootLevel.blocks.length);
-  if (!candidates.has(finalOutput.producer.blockId)) {
+  if (!isProducerAvailableAt(rootLevel, rootLevel.blocks.length, finalOutput.producer.blockId)) {
     state.issues.push(state.seenIds.has(finalOutput.producer.blockId)
       ? issue(
         'invalid_reference_scope',
@@ -1156,6 +1288,7 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
 }
 
 export type ValidateWorkflowDefinitionOptions = Readonly<{
+  triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   /** Trusted host context; used only when the definition supplies no effective value. */
   context?: WorkflowIngressContextV1;
   /**
@@ -1207,19 +1340,21 @@ export function validateWorkflowDefinition(
       return { valid: false, issues: [...normalized.issues, ...targetIssues], targetValidation };
     }
     const structural = new Set(normalized.issues.map((entry) => entry.path));
-    const semantic = collectSemanticIssues(reparsed.definition).filter((entry) => !structural.has(entry.path));
+    const semantic = collectSemanticIssues(reparsed.definition, options.triggerEvents).filter((entry) => !structural.has(entry.path));
     return { valid: false, issues: [...normalized.issues, ...semantic, ...targetIssues], targetValidation };
   }
 
   const definition = normalized.definition;
-  const issues = [...collectSemanticIssues(definition), ...targetIssues];
+  const issues = [...collectSemanticIssues(definition, options.triggerEvents), ...targetIssues];
   const valid = issues.every((entry) => entry.severity !== 'error');
   return { valid, normalizedDefinition: definition, issues, targetValidation };
 }
 
 /** The canonical semantic walk over a parsed definition: inputs, ids, blocks, final output. */
-function collectSemanticIssues(definition: WorkflowDefinitionV1): WorkflowValidationIssue[] {
+function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[]): WorkflowValidationIssue[] {
+  const invocationBlocks = workflowDefinitionInvocationBlocksV1(definition);
   const state: WalkState = {
+    triggerEvents,
     issues: [],
     seenIds: new Map<string, string>(),
     inputNames: new Set(definition.inputs.map((declared) => declared.name)),
@@ -1228,15 +1363,25 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1): WorkflowValida
     workflowDefaults: definition.defaults,
     levels: [],
     positions: [],
-    locateResultField: createWorkflowResultFieldLocator(definition.blocks),
-    closedResultFields: new Map(walkWorkflowBlocks(definition.blocks).flatMap((block) => {
+    handlerStarts: new Map(),
+    locateResultField: createWorkflowResultFieldLocator(invocationBlocks),
+    closedResultFields: new Map(walkWorkflowBlocks(invocationBlocks).flatMap((block) => {
       const fields = block.kind === 'step' || block.kind === 'wait' ? readWorkflowClosedResultFieldNames(block.result) : null;
       return fields === null ? [] : [[block.id, fields] as const];
     })),
   };
   validateInputs(state, definition);
   collectDeclaredIds(state, definition.blocks, '/blocks');
-  validateBlockList(state, buildScopeLevel(definition.blocks, null), '/blocks');
+  const level = buildScopeLevel(invocationBlocks, null);
+  validateBlockList(state, level, '/blocks', { first: 0, end: definition.blocks.length });
+  let first = definition.blocks.length;
+  for (const key of ['onRunFailure', 'alwaysAtEnd'] as const) {
+    const handler = definition[key];
+    if (!handler?.length) continue;
+    collectDeclaredIds(state, handler, `/${key}`);
+    validateBlockList(state, level, `/${key}`, { first, end: first + handler.length });
+    first += handler.length;
+  }
   validateFinalOutput(state, definition);
   return state.issues;
 }

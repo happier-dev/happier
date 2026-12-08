@@ -1,14 +1,25 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { deriveRecoveryContentKey, type AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
     | Readonly<{ kind: 'requester'; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }> }>
     | Readonly<{ kind: 'refused'; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
+
+/** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */
+export async function readRequesterSessionSpawnDisposition(params: Readonly<{
+    accountId: string;
+    machineId: string;
+    publishedAccess: Machine['access'];
+    readAccess(): Promise<unknown>;
+}>): Promise<RequesterSessionSpawnDisposition> {
+    if (params.publishedAccess?.accessState === 'ready'
+        && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own' };
+    return resolveRequesterSessionSpawnDisposition({ ...params, access: await params.readAccess() });
+}
 
 /** Current Home access selects credential custody only; C41 remains the admission authority. */
 export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
@@ -33,12 +44,17 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     } };
 }
 
-/** The private credential codec follows Account mode, not stale local key presence. */
+/**
+ * The private credential codec follows Account mode, not stale local key presence.
+ * Another person's Machine receives the Account content key, never the recovery
+ * secret: the recovery secret signs in as the Account and survives sign-out.
+ */
 export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials) {
+    const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
     return SessionRequesterBootstrapCredentialsV1Schema.parse({
         token: credentials.token,
-        ...(accountMode === 'e2ee' && 'secret' in credentials ? { secret: encodeBase64(decodeBase64(credentials.secret, 'base64url'), 'base64') } : {}),
-        ...(accountMode === 'e2ee' && 'encryption' in credentials ? { encryption: credentials.encryption } : {}),
+        ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
+        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
     });
 }
 

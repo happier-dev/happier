@@ -1,75 +1,54 @@
 import { describe, expect, it } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
 
 import {
     findSessionServerStartCandidateForDirectory,
-    presentSessionServerStartCandidate,
-    resolveSessionServerStartCandidateSelection,
+    presentSessionPlacementCandidates,
 } from './serverStartDraftCandidateSelection';
 
 describe('Session server-start candidate selection', () => {
-    it('uses settled exact-machine absence for both candidate readiness and its machine caption', () => {
+    it('uses the two named Machines without visiting the other rows in a 128-Machine Home', () => {
+        const machines = Array.from({ length: 128 }, (_, index) => createMachineFixture({ id: `machine-${index}` }));
+        const selected = machines.slice(-2);
+        let unrelatedRowReads = 0;
+        const records = Object.fromEntries(machines.map(machine => [machine.id, machine]));
+        for (const machine of machines.slice(0, -2)) {
+            const id = machine.id;
+            Object.defineProperty(machine, 'id', { get: () => { unrelatedRowReads++; return id; } });
+        }
+        const serverId = 'server-a';
+        const candidates = selected.map((machine, index) => ({
+            projectKey: { id: `project-${index}` }, serverId, machineId: machine.id,
+            rootPath: `/repo-${index}`, reachable: true, worktrees: [],
+        }));
+        const context = { activeServerId: serverId, activeMachines: machines, activeMachineRecords: records,
+            machineListByServerId: { [serverId]: machines }, machineRecordsByServerId: { [serverId]: records },
+            machineListStatusByServerId: { [serverId]: 'idle' as const } };
+        expect(resolveExactServerScopedMachine({ ...context, ...candidates[0] })).toBe(selected[0]);
+        expect(presentSessionPlacementCandidates({ ...context, candidates }).map(row => row.title)).toEqual(['repo-0', 'repo-1']);
+        expect(unrelatedRowReads).toBe(0);
+    });
+
+    it('agrees with settled exact-machine absence when captioning a checkout', () => {
         const stale = createMachineFixture({ id: 'machine-gone', active: true, activeAt: Date.now() });
         const other = createMachineFixture({ id: 'machine-other' });
         const candidate = { projectKey: { id: 'project-gone' }, serverId: 'server-a', machineId: stale.id,
             rootPath: '/repo', reachable: true, worktrees: [] };
         const context = { activeServerId: 'server-a', activeMachines: [stale],
             machineListByServerId: { 'server-a': [other] }, machineListStatusByServerId: { 'server-a': 'idle' as const } };
-        expect(resolveSessionServerStartCandidateSelection({ mountedTarget: candidate, ...context })).toMatchObject({
-            machine: null, machineReady: false,
-        });
-        expect(presentSessionServerStartCandidate({ candidate, ...context })).toEqual({ title: '/repo', subtitle: undefined });
-    });
-
-    it('keeps the selected server, machine, path, and readiness on one candidate', () => {
-        const mountedMachine = createMachineFixture({
-            id: 'shared-machine-id',
-            active: false,
-            activeAt: 0,
-        });
-        const selectedMachine = createMachineFixture({
-            id: 'shared-machine-id',
-            active: true,
-            activeAt: Date.now(),
-            metadata: {
-                host: 'selected.example',
-                platform: 'darwin',
-                happyCliVersion: '1.0.0',
-                happyHomeDir: '/selected/.happier',
-                homeDir: '/selected',
-            },
-        });
-        const candidate = {
-            projectKey: { id: 'project-selected' },
-            serverId: 'server-selected',
-            machineId: 'shared-machine-id',
-            rootPath: '/selected/project',
-            reachable: true,
-            worktrees: [],
-        };
-
-        const selection = resolveSessionServerStartCandidateSelection({
-            accountScope: { serverId: 'server-selected', accountId: 'selected-account' },
-            mountedTarget: { serverId: 'server-mounted', machineId: 'shared-machine-id' },
-            selectedCandidate: candidate,
-            activeServerId: 'server-mounted',
-            activeMachines: [mountedMachine],
-            machineListByServerId: { 'server-selected': [selectedMachine] },
-        });
-
-        expect(selection).toEqual({
-            candidate,
-            target: { serverId: 'server-selected', machineId: 'shared-machine-id' },
-            machine: selectedMachine,
-            directory: '/selected/project',
-            machineReady: true,
+        expect(resolveExactServerScopedMachine({ ...context, ...candidate })).toBeNull();
+        expect(presentSessionPlacementCandidates({ candidates: [candidate], ...context })[0]).toMatchObject({
+            title: 'repo', subtitle: 'Removed machine · /repo', availability: 'unavailable',
         });
     });
 
     it('presents a placement candidate by its home-relative folder and machine name, never raw ids', () => {
         const machine = createMachineFixture({
             id: 'machine-id-1',
+            activeAt: Date.now(),
             metadata: {
                 host: 'studio.local',
                 platform: 'darwin',
@@ -89,16 +68,69 @@ describe('Session server-start candidate selection', () => {
         };
         const context = { activeServerId: 'server-1', activeMachines: [machine], machineListByServerId: {} };
 
-        expect(presentSessionServerStartCandidate({ candidate, ...context })).toEqual({
-            title: '~/code/app',
-            subtitle: 'Studio',
+        publishMachineActivityForTest([machine]);
+        const accountScope = { serverId: 'server-1', accountId: 'account-1' };
+        const present = (input: typeof candidate & { label?: string }) => presentSessionPlacementCandidates({ candidates: [input], accountScope, ...context })[0]!;
+        expect(present(candidate)).toMatchObject({ title: 'app', subtitle: 'Studio · ~/code/app', availability: 'available' });
+        expect(present({ ...candidate, label: 'App' }).title).toBe('App');
+        // A machine this device cannot see is said so, never named by its id.
+        const unseen = present({ ...candidate, machineId: 'unknown-machine' });
+        expect(unseen.subtitle).toBe('Removed machine · /Users/ada/code/app');
+        expect(unseen.subtitle).not.toContain('unknown-machine');
+    });
+
+    it('lists the people-readable rows of live projects first, offline and historic ones below with their reason', () => {
+        const live = createMachineFixture({ id: 'machine-live', active: true, activeAt: Date.now(),
+            metadata: { host: 'box', platform: 'linux', happyCliVersion: '1', happyHomeDir: '/home/a/.happier', homeDir: '/home/a', displayName: 'Build box' } });
+        const twin = createMachineFixture({ id: 'machine-twin', active: true, activeAt: Date.now(),
+            metadata: { host: 'box', platform: 'linux', happyCliVersion: '1', happyHomeDir: '/home/a/.happier', homeDir: '/home/a', displayName: 'Build box' } });
+        const asleep = createMachineFixture({ id: 'machine-asleep', active: false, activeAt: 0,
+            metadata: { host: 'lap', platform: 'darwin', happyCliVersion: '1', happyHomeDir: '/Users/a/.happier', homeDir: '/Users/a', displayName: 'Laptop' } });
+        const at = (machineId: string, rootPath: string) => ({ projectKey: { id: rootPath }, serverId: 'srv_raw_home_id', machineId, rootPath, reachable: true, worktrees: [] });
+        const removed = createMachineFixture({ id: 'machine-removed', active: true, activeAt: Date.now(), revokedAt: 1,
+            metadata: { host: 'old', platform: 'linux', happyCliVersion: '1', happyHomeDir: '/home/o/.happier', homeDir: '/home/o', displayName: 'Old box' } });
+        publishMachineActivityForTest([live, twin, asleep, removed]);
+        const candidates = [at('machine-gone-1234', '/old/retired'), at(asleep.id, '/Users/a/notes'), at(live.id, '/home/a/app'), at(twin.id, '/home/a/site'), at(removed.id, '/home/o/past')];
+        const rows = presentSessionPlacementCandidates({ candidates, accountScope: { serverId: 'srv_raw_home_id', accountId: 'account-1' }, activeServerId: 'srv_raw_home_id',
+            activeMachines: [live, twin, asleep, removed], machineListByServerId: { srv_raw_home_id: [live, twin, asleep, removed] },
+            machineListStatusByServerId: { srv_raw_home_id: 'idle' } });
+        // A removed Machine's checkout is no launch choice (owner ruling 11-08); offline stays, after the live ones.
+        expect(rows.map(row => row.title)).toEqual(['app', 'site', 'notes', 'retired']);
+        // Each row still answers for the candidate it stands for, whatever the order.
+        expect(rows.map(row => row.index)).toEqual([2, 3, 1, 0]);
+        expect(rows[2]).toMatchObject({ availability: 'unavailable', subtitle: 'Offline · Laptop · ~/notes' });
+        expect(rows[3]).toMatchObject({ availability: 'unavailable', subtitle: 'Removed machine · /old/retired' });
+        // Two machines with one name are told apart the way Sessions and Search do it.
+        expect(rows[0]!.subtitle).not.toBe(rows[1]!.subtitle?.replace('~/site', '~/app'));
+        for (const row of rows) {
+            expect(row.subtitle).not.toContain('srv_raw_home_id');
+            expect(row.subtitle).not.toContain(row.candidate.machineId);
+        }
+    });
+
+    it('never offers a removed or replaced Machine\'s checkout, yet keeps the one a draft already names as its unavailable value (owner ruling 11-08)', () => {
+        const live = createMachineFixture({ id: 'machine-live', active: true, activeAt: Date.now() });
+        const removed = createMachineFixture({ id: 'machine-removed', active: true, activeAt: Date.now(), revokedAt: 1,
+            metadata: { host: 'old', platform: 'linux', happyCliVersion: '1', happyHomeDir: '/home/o/.happier', homeDir: '/home/o', displayName: 'Old box' } });
+        const replaced = { ...createMachineFixture({ id: 'machine-replaced', active: true, activeAt: Date.now() }), replacedByMachineId: live.id };
+        const at = (machineId: string, rootPath: string) => ({ projectKey: { id: rootPath }, serverId: 'home', machineId, rootPath, reachable: true, worktrees: [] });
+        const candidates = [at(removed.id, '/home/o/past'), at(replaced.id, '/srv/before'), at(live.id, '/srv/app')];
+        const context = { candidates, accountScope: { serverId: 'home', accountId: 'account-1' }, activeServerId: 'home',
+            activeMachines: [live, removed, replaced], machineListByServerId: { home: [live, removed, replaced] },
+            machineListStatusByServerId: { home: 'idle' as const } };
+        expect(presentSessionPlacementCandidates(context).map(row => row.index)).toEqual([2]);
+        // The draft's own choice is not swapped silently: it stays, unavailable, with its reason.
+        const kept = presentSessionPlacementCandidates({ ...context, currentIndex: 0 });
+        expect(kept.map(row => row.index)).toEqual([2, 0]);
+        expect(kept[1]).toMatchObject({ availability: 'unavailable', subtitle: 'Removed machine · Old box · ~/past' });
+    });
+
+    it('claims nothing about a Machine whose Home has not answered yet', () => {
+        const candidate = { projectKey: { id: 'project-1' }, serverId: 'server-b', machineId: 'machine-1', rootPath: '/work/app', reachable: true, worktrees: [] };
+        expect(presentSessionPlacementCandidates({ candidates: [candidate], activeServerId: 'server-a', activeMachines: [],
+            machineListByServerId: {}, machineListStatusByServerId: { 'server-b': 'loading' } })[0]).toMatchObject({
+            title: 'app', subtitle: '/work/app', availability: 'unknown',
         });
-        expect(presentSessionServerStartCandidate({ candidate: { ...candidate, label: 'App' }, ...context }).title).toBe('App');
-        // A machine this device cannot see is not named by its id.
-        expect(presentSessionServerStartCandidate({
-            candidate: { ...candidate, machineId: 'unknown-machine' },
-            ...context,
-        })).toEqual({ title: '/Users/ada/code/app', subtitle: undefined });
     });
 
     it('marks as selected only the candidate on the chosen machine whose folder is the edited directory', () => {

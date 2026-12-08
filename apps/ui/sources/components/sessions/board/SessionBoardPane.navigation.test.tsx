@@ -124,7 +124,6 @@ describe('SessionBoardPane placement composition', () => {
                 sessionId="session-1"
                 serverId="home-1"
                 host="details"
-                resolvePrimaryHost={() => 'details'}
                 density="full"
                 layout="grid"
             />,
@@ -135,22 +134,6 @@ describe('SessionBoardPane placement composition', () => {
             sessionId: 'session-1',
             enabled: true,
         }));
-    });
-
-    it('does not re-derive recovery navigation the mounted controller already owns', async () => {
-        await renderScreen(
-            <SessionBoardPane
-                sessionId="session-1"
-                serverId="home-1"
-                host="details"
-                resolvePrimaryHost={() => 'details'}
-                density="full"
-                layout="grid"
-            />,
-        );
-
-        expect(harness.surfaceProps).not.toHaveProperty('onManagePlugin');
-        expect(harness.surfaceProps).not.toHaveProperty('onPrepareEncryption');
     });
 
     it.each([
@@ -164,7 +147,6 @@ describe('SessionBoardPane placement composition', () => {
                 sessionId="session-1"
                 serverId="home-1"
                 host={host}
-                resolvePrimaryHost={() => host}
                 density="full"
                 layout="grid"
                 {...(interaction ? { interaction } : {})}
@@ -194,7 +176,6 @@ describe('SessionBoardPane placement composition', () => {
                 sessionId="session-1"
                 serverId="home-1"
                 host="sidebar"
-                resolvePrimaryHost={() => null}
                 density="compact"
                 layout="single"
                 interaction="navigation"
@@ -211,7 +192,6 @@ describe('SessionBoardPane placement composition', () => {
                 sessionId="session-1"
                 serverId="home-1"
                 host="focusedDetails"
-                resolvePrimaryHost={() => 'focusedDetails'}
                 density="full"
                 layout="grid"
             />,

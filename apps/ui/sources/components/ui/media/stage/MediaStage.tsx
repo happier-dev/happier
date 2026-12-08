@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { FlatList, PixelRatio, Platform, Pressable, View, type ViewToken } from 'react-native';
+import { FlatList, PixelRatio, Platform, Pressable, ScrollView, View, type ViewToken } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  FadeIn,
+  FadeOut,
   useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
@@ -22,6 +24,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import {
   coverRectFlipOrigin,
+  ENTER_FROM_RECT_MS,
   useRectFlip,
   type WindowFlightRect,
 } from '@/components/ui/motion/rectFlight';
@@ -33,7 +36,7 @@ import { Text } from '@/components/ui/text/Text';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
+import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { t } from '@/text';
 import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
@@ -41,6 +44,8 @@ import { canOpenFileInDefaultApp, saveFileUri } from '@/sync/runtime/files/saveF
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
 import type { MediaPlayerBodyProps } from '@/components/workspaces/files/file/MediaPlayerBody';
+import type { MediaPlayerFrame, MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
+import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import type { PdfViewerProps } from '../pdf/PdfViewerStates';
 import type { PdfZoom } from '../pdf/pdfZoom';
 
@@ -48,6 +53,12 @@ import { HappierImageCheckerboard } from '@happier-dev/plugin-ui/presentation';
 import { useImageBacking } from '../imageBacking';
 import { MediaPicture, type MediaPictureSize } from '../MediaPicture';
 import { useFilePreviewSource, type FilePreviewSourceState } from '../useFilePreviewSource';
+import type { ImageAnnotator } from '../annotation/annotatorStore';
+import { AnnotatorCanvas } from '../annotation/AnnotatorCanvas';
+import { AnnotatorCaptionSlot, AnnotatorPalette } from '../annotation/AnnotatorPalette';
+import { AnnotatorPictureFrame } from '../annotation/AnnotatorPictureFrame';
+import { AnnotatorSteps, useAnnotatorShowsSteps } from '../annotation/AnnotatorSteps';
+import { useAnnotatorHoldsFinger } from '../annotation/useImageAnnotator';
 import { useWheelZoom } from '../zoom/useWheelZoom';
 import { useZoomableViewport } from '../zoom/useZoomableViewport';
 import { dismissPresentation, resolveZoomBounds } from '../zoom/zoomGeometry';
@@ -55,6 +66,18 @@ import type { MediaStageItem, MediaStageProps } from './mediaStageItems';
 import { hideStageOrigin } from './hideStageOrigin';
 import { useMediaStageGallery } from './useMediaStageGallery';
 import { useMediaStageKeyboard } from './useMediaStageKeyboard';
+import { useMediaStageAnnotation } from './useMediaStageAnnotation';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import {
+  StageAnnotateActions,
+  StageAnnotateCaption,
+  StageAnnotateEntry,
+  StageAnnotatorMount,
+  StageCopyChooser,
+  useStageCapsuleLayout,
+  type StageAnnotateCapsule,
+} from './MediaStageAnnotate';
 
 type Rect = WindowFlightRect;
 type Phase = 'opening' | 'open' | 'closing';
@@ -62,6 +85,8 @@ type Phase = 'opening' | 'open' | 'closing';
 /** Desktop chrome geometry, composed from the stage's own parts (lab files MS1 spec). */
 const TOP_BAR_HEIGHT = 44;
 const STRIP_THUMB_SIZE = 56;
+/** The numbered comments' side panel beside the picture (lab `comments` A). */
+const STEPS_PANEL_WIDTH = 320;
 const STRIP_RING_WIDTH = 2;
 
 const isPicture = (item: MediaStageItem) =>
@@ -138,6 +163,10 @@ type StageViewerProps = Readonly<{
   onPreviewChange: (index: number, preview: FilePreviewSourceState) => void;
   onDownload?: () => void;
   onOpenInDefaultApp?: () => void;
+  /** Annotate mode: the canvas lies on the picture and takes the pointer; zoom keeps working (MIS §8). */
+  annotator: ImageAnnotator | null;
+  /** The active video's transport, so a paused frame can be read and marked. */
+  onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
 }>;
 
 /** A fitted, non-interactive neighbour on either side of the current page. */
@@ -170,6 +199,7 @@ function NeighbourPicture(
 const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
   function StageViewer(props, ref) {
     const { theme } = useUnistyles();
+    const phone = useDeviceType() === 'phone';
     const item = props.items[props.index]!;
     const picture = isPicture(item);
     // Retry asks for fresh bytes; the first attempt keeps the caller's identity so the page's held bytes are reused.
@@ -228,6 +258,8 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
       [index, onSize],
     );
 
+    const annotating = props.annotator !== null;
+    const fingerTaken = useAnnotatorHoldsFinger(props.annotator);
     const hasPrevious = props.index > 0;
     const hasNext = props.index < props.items.length - 1;
     const zoom = useZoomableViewport({
@@ -237,11 +269,12 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
       hasPrevious,
       hasNext,
       pageGap: theme.space.s24,
-      onDismiss,
-      ...(props.items.length > 1
+      onDismiss: annotating ? () => {} : onDismiss,
+      ...(props.items.length > 1 && !annotating
         ? { onPage: (direction: -1 | 1) => onPage(direction) }
         : {}),
-      onTap,
+      onTap: annotating ? () => {} : onTap,
+      onePointerPan: !fingerTaken,
       onZoomSettled: (aboveFit: boolean) => {
         setFullResolution(aboveFit);
         // 100% is one image pixel per device pixel: what the "1" key and a desktop click choose.
@@ -315,6 +348,8 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     }));
 
     const neighboursEnabled = props.phase === 'open';
+    // Annotating holds one picture (paging is off), so its neighbours stay out of the room the steps panel frees.
+    const showNeighbours = !annotating;
     const pageOffset = props.viewport.width + theme.space.s24;
     const hidden = props.phase !== 'open' && picture && size !== null;
     const label = itemLabel(item, size);
@@ -356,7 +391,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                 style={[StyleSheet.absoluteFill, zoom.pageStyle]}
                 collapsable={false}
               >
-                {hasPrevious ? (
+                {hasPrevious && showNeighbours ? (
                   <View
                     style={[
                       StyleSheet.absoluteFill,
@@ -370,7 +405,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                     />
                   </View>
                 ) : null}
-                {hasNext ? (
+                {hasNext && showNeighbours ? (
                   <View
                     style={[
                       StyleSheet.absoluteFill,
@@ -395,8 +430,9 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                   {preview.status === 'loaded' && !failed ? (
                     <Animated.View
                       // The picture never takes the pointer (a web <img> would start a native image drag);
-                      // the viewport's recognizers own every press, pan and pinch.
-                      pointerEvents="none"
+                      // the viewport's recognizers own every press, pan and pinch. While annotating, only
+                      // the canvas laid over it takes the pointer.
+                      pointerEvents={annotating ? 'box-none' : 'none'}
                       style={zoom.contentStyle}
                       accessible
                       accessibilityRole="image"
@@ -412,14 +448,23 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                         else if (event.nativeEvent.actionName === 'fit') zoom.fit();
                       }}
                     >
-                      <View style={[pictureSize, backing.paper ? { backgroundColor: backing.paper } : null]}>
+                      <AnnotatorPictureFrame
+                        annotator={props.annotator}
+                        size={pictureSize ?? undefined}
+                        // A phone insets the picture in its gutter with the media radius and an ink hairline, so a
+                        // light picture keeps its edge on a light stage (lab `ia · I1p`).
+                        {...(phone ? { radius: theme.borderRadius.lg } : {})}
+                        style={[pictureSize, backing.paper ? { backgroundColor: backing.paper } : null,
+                          phone ? { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default } : null]}
+                      >
                         {backing.checkerboard && pictureSize ? (
                           <HappierImageCheckerboard color={theme.colors.text.primary} testID="media-stage-image-checkerboard" />
                         ) : null}
                         <MediaPicture
                           key={attempt}
                           kind={item.kind === 'svg' ? 'svg' : 'image'}
-                          uri={preview.uri}
+                          // Reopened marks stand on the original, not on the picture they were burned into.
+                          uri={props.annotator?.source.uri ?? preview.uri}
                           size={pictureSize}
                           onIntrinsicSize={handleIntrinsicSize}
                           onError={setFailed}
@@ -429,7 +474,8 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                             && resolveZoomBounds(size, viewportSize, PixelRatio.get()).min === 1}
                           testID="media-stage-image"
                         />
-                      </View>
+                        {props.annotator ? <AnnotatorCanvas annotator={props.annotator} /> : null}
+                      </AnnotatorPictureFrame>
                     </Animated.View>
                   ) : unavailable ? (
                     <SurfaceStateCard
@@ -461,6 +507,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
             <View style={StyleSheet.absoluteFill}>
               <StageDocumentItem item={item} isActive={props.phase === 'open'}
                 onPreviewChange={reportPreview}
+                onVideoControls={props.onVideoControls}
                 onDownload={props.onDownload}
                 onOpenInDefaultApp={props.onOpenInDefaultApp} />
             </View>
@@ -475,6 +522,50 @@ const loadStageMediaPlayer = () =>
   import('@/components/workspaces/files/file/MediaPlayerBody').then((module) => module.MediaPlayerBody);
 const loadStagePdfViewer = () => import('../pdf/PdfViewer').then((module) => module.PdfViewer);
 
+/**
+ * A phone's annotate dock by the thumb: the numbered steps above the palette rows (lab `comments` A, 390). It
+ * rides above the keyboard while a note is typed, and tells the stage how much room it takes from the bottom.
+ */
+function StagePhoneAnnotateDock(props: Readonly<{
+  annotator: ImageAnnotator;
+  steps: boolean;
+  stepsMaxHeight: number;
+  onRoom: (room: number) => void;
+}>) {
+  const { theme } = useUnistyles();
+  const insets = useChromeSafeAreaInsets();
+  const keyboardHeight = useKeyboardHeight();
+  const bottom = Math.max(insets.bottom, keyboardHeight) + theme.space.s16;
+  const { onRoom } = props;
+  // The room reported to the stage holds the steps panel at its full height from the first step on, so the
+  // picture stays still while rows arrive and taps land where they were aimed.
+  const sizes = React.useRef({ dock: 0, steps: 0 });
+  const report = () => {
+    const stepsReserve = props.steps ? props.stepsMaxHeight + theme.space.s12 * 2 : 0;
+    onRoom(sizes.current.dock + bottom + (props.steps ? Math.max(0, stepsReserve - sizes.current.steps) : 0));
+  };
+  return (
+    <Animated.View
+      entering={FadeIn.duration(motionTokens.guardMoment.wordCrossFadeMs)}
+      exiting={FadeOut.duration(motionTokens.durationMs.fast)}
+      style={[stageStyles.phonePaletteLayer, { bottom }]}
+      pointerEvents="box-none"
+      onLayout={(event) => { sizes.current.dock = event.nativeEvent.layout.height; report(); }}
+    >
+      {props.steps ? (
+        <View onLayout={(event) => { sizes.current.steps = event.nativeEvent.layout.height; report(); }}>
+          <GlassPanel radius={theme.space.s16} shadowLevel={2} innerShadow={false} style={stageStyles.phoneSteps}>
+            <ScrollView style={{ maxHeight: props.stepsMaxHeight }} keyboardShouldPersistTaps="handled">
+              <AnnotatorSteps annotator={props.annotator} presentation="list" />
+            </ScrollView>
+          </GlassPanel>
+        </View>
+      ) : null}
+      <AnnotatorPalette annotator={props.annotator} layout="phone" surface="glass" />
+    </Animated.View>
+  );
+}
+
 /** Video and PDF items render their own bodies in the stage (lab MS1f); pictures use the zoom viewport. */
 function StageDocumentItem(props: Readonly<{
   item: MediaStageItem;
@@ -482,15 +573,17 @@ function StageDocumentItem(props: Readonly<{
   onPreviewChange: (preview: FilePreviewSourceState) => void;
   onDownload?: () => void;
   onOpenInDefaultApp?: () => void;
+  onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
 }>) {
-  const [zoom, setZoom] = React.useState<PdfZoom>('fit-width');
+  // Full screen shows the whole page first (lab MS1f); the zoom menu and pinch take it closer.
+  const [zoom, setZoom] = React.useState<PdfZoom>('fit-page');
   if (props.item.kind === 'video') {
     return (
       <SessionPaneLazyLoader<MediaPlayerBodyProps>
         testID="media-stage-video"
         load={loadStageMediaPlayer}
         props={{ kind: 'video', title: props.item.title, source: props.item.source, isActive: props.isActive,
-          onPreviewChange: props.onPreviewChange,
+          onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls,
           onDownload: props.onDownload, onOpenInDefaultApp: props.onOpenInDefaultApp }}
       />
     );
@@ -522,6 +615,24 @@ function StageCapsule(props: Readonly<{ children: React.ReactNode }>) {
   );
 }
 
+/**
+ * A phone's strip (lab pr974 ST1): neighbours narrow, the current one wide and always centred, above the bottom bar
+ * in thumb reach. Its cells have two widths, so the list's layout reads them from here.
+ */
+const PHONE_STRIP = { narrow: 28, narrowHeight: 40, wide: 62, wideHeight: 44, gap: 2, wideMargin: 6 } as const;
+const PHONE_NARROW_STRIDE = PHONE_STRIP.narrow + PHONE_STRIP.gap;
+const PHONE_WIDE_STRIDE = PHONE_STRIP.wide + PHONE_STRIP.gap + PHONE_STRIP.wideMargin * 2;
+
+/** Where a strip cell stands: wide-stride squares on wide screens; on a phone the current cell is the wide one. */
+export function resolveStageStripCellLayout(index: number, current: number, phone: boolean, stride: number,
+  phoneInset = 0): Readonly<{ length: number; offset: number }> {
+  if (!phone) return { length: stride, offset: stride * index };
+  return {
+    length: index === current ? PHONE_WIDE_STRIDE : PHONE_NARROW_STRIDE,
+    offset: phoneInset + PHONE_NARROW_STRIDE * index + (index > current ? PHONE_WIDE_STRIDE - PHONE_NARROW_STRIDE : 0),
+  };
+}
+
 function StripThumb(
   props: Readonly<{
     item: MediaStageItem;
@@ -529,6 +640,7 @@ function StripThumb(
     enabled: boolean;
     onPress: () => void;
     label: string;
+    phone: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -546,15 +658,18 @@ function StripThumb(
       onPress={props.onPress}
       style={[
         stageStyles.thumb,
+        props.phone ? (props.selected ? stageStyles.phoneThumbWide : stageStyles.phoneThumb) : null,
         props.selected ? { borderColor: theme.colors.border.focus } : null,
       ]}
     >
-      <View style={stageStyles.thumbInner}>
+      <View style={[stageStyles.thumbInner, props.phone ? stageStyles.phoneThumbInner : null]}>
         {picture && preview.status === 'loaded' ? (
           <MediaPicture
             kind={props.item.kind === 'svg' ? 'svg' : 'image'}
             uri={preview.uri}
-            size={{ width: STRIP_THUMB_SIZE, height: STRIP_THUMB_SIZE }}
+            size={props.phone
+              ? { width: props.selected ? PHONE_STRIP.wide : PHONE_STRIP.narrow, height: props.selected ? PHONE_STRIP.wideHeight : PHONE_STRIP.narrowHeight }
+              : { width: STRIP_THUMB_SIZE, height: STRIP_THUMB_SIZE }}
                     fit="cover"
             style={stageStyles.thumbImage}
           />
@@ -567,7 +682,7 @@ function StripThumb(
                   ? 'file-text'
                   : 'image'
             }
-            size={20}
+            size={props.phone ? 14 : 20}
             color={theme.colors.text.secondary}
           />
         )}
@@ -582,6 +697,7 @@ function StageGalleryStrip(props: Readonly<{
   index: number;
   enabled: boolean;
   width: number;
+  phone: boolean;
   onSelect: (index: number) => void;
 }>) {
   const { theme } = useUnistyles();
@@ -594,6 +710,15 @@ function StageGalleryStrip(props: Readonly<{
   React.useEffect(() => { list.current?.scrollToIndex({ index: props.index, viewPosition: 0.5, animated: false }); }, [props.index]);
   const extraData = React.useMemo(() => ({ index: props.index, enabled: props.enabled, visible }), [props.index, props.enabled, visible]);
   const stride = STRIP_THUMB_SIZE + theme.space.s4;
+  const { phone, index: current } = props;
+  const phoneInset = phone ? Math.max(0, (props.width - PHONE_WIDE_STRIDE) / 2) : 0;
+  // The first open lands the current cell in the middle (lab ST1p): its centred offset once the strip has laid out.
+  const placed = React.useRef(false);
+  const placeCurrent = React.useCallback(() => {
+    if (!phone || placed.current) return;
+    placed.current = true;
+    list.current?.scrollToOffset({ offset: PHONE_NARROW_STRIDE * current, animated: false });
+  }, [current, phone]);
   return <FlatList
     ref={list}
     testID="media-stage-gallery"
@@ -601,16 +726,19 @@ function StageGalleryStrip(props: Readonly<{
     data={props.items}
     extraData={extraData}
     initialScrollIndex={props.index}
-    initialNumToRender={Math.max(1, Math.ceil(props.width / stride))}
-    getItemLayout={(_items, index) => ({ length: stride, offset: stride * index, index })}
+    initialNumToRender={Math.max(1, Math.ceil(props.width / (phone ? PHONE_NARROW_STRIDE : stride)))}
+    getItemLayout={(_items, index) => ({ ...resolveStageStripCellLayout(index, current, phone, stride, phoneInset), index })}
+    // A phone keeps the current cell centred at either end too (lab pr974 ST1p): half the strip of room before and after.
+    {...(phone ? { ListHeaderComponent: <View style={{ width: phoneInset }} />, ListFooterComponent: <View style={{ width: phoneInset }} /> } : {})}
     keyExtractor={(_item, index) => String(index)}
     onViewableItemsChanged={onViewableItemsChanged}
+    onContentSizeChange={placeCurrent}
     style={{ maxWidth: props.width }}
-    contentContainerStyle={stageStyles.stripRow}
+    contentContainerStyle={phone ? stageStyles.phoneStripRow : stageStyles.stripRow}
     accessibilityRole="tablist"
     accessibilityLabel={t('files.viewer.stageGallery', { count: props.items.length })}
     renderItem={({ item, index }) => <StripThumb item={item} selected={index === props.index}
-      enabled={props.enabled && visible.has(index)} label={item.title} onPress={() => props.onSelect(index)} />}
+      enabled={props.enabled && visible.has(index)} label={item.title} phone={phone} onPress={() => props.onSelect(index)} />}
   />;
 }
 
@@ -648,36 +776,134 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   const immersiveValue = useSharedValue(0);
   const chromeValue = useSharedValue(0);
   const opened = React.useRef(false);
-  const item = gallery.currentItem;
+  const closeRequested = React.useRef(false);
+  const cancelCloseMeasurement = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => () => cancelCloseMeasurement.current?.(), []);
+  // A paused video frame is marked as a picture in its video's place (platform lab `media`): the frame holds
+  // the slot until Done, Cancel or its copy lands in a Session, then the video returns at that moment.
+  const [heldFrame, setHeldFrame] = React.useState<Readonly<{ index: number; frame: MediaPlayerFrame; item: MediaStageItem }> | null>(null);
+  const [videoControls, setVideoControls] = React.useState<MediaPlayerVideoControls | null>(null);
+  const resumeAt = React.useRef<number | null>(null);
+  const handleVideoControls = React.useCallback((controls: MediaPlayerVideoControls | null) => {
+    setVideoControls(controls);
+    if (controls && resumeAt.current !== null) { controls.seekTo(resumeAt.current); resumeAt.current = null; }
+  }, []);
+  const activeFrame = heldFrame?.index === gallery.index ? heldFrame : null;
+  const item = activeFrame?.item ?? gallery.currentItem;
+  const stageItems = React.useMemo(() => heldFrame
+    ? gallery.items.map((entry, index) => (index === heldFrame.index ? heldFrame.item : entry)) : gallery.items, [gallery.items, heldFrame]);
   const multiple = gallery.items.length > 1;
-  const showStrip = !phone && multiple;
+  // Every multi-item gallery shows where you are in it, on phones too (lab pr974 ST1).
+  const showStrip = multiple;
+  // The active viewer holds these bytes for its lifetime; flight and Save follow that exact preview, including Retry.
+  const currentPreview = heldPreview?.index === gallery.index ? heldPreview : null;
+
+
+  // Annotate mode (P2 D6, MIS §8). `useMediaStageAnnotation` owns entering, Cancel's question and Done;
+  // the annotator itself mounts only while a session is open, so a stage that never annotates does no
+  // annotation work (S4).
+  const stageAnnotation = useMediaStageAnnotation(item);
+  const [annotator, setAnnotator] = React.useState<ImageAnnotator | null>(null);
+  const annotation = stageAnnotation.session && annotator ? { annotator } : null;
+  // Numbered steps open their list beside the picture (wide) or above the phone palette; the picture's
+  // viewport makes room for it so no step sits under its own list.
+  const stepsShown = useAnnotatorShowsSteps(annotation?.annotator ?? null) && !immersive;
+  // The phone dock (steps over the palette) reports the room it takes from the bottom, keyboard included.
+  const [phoneDockRoom, setPhoneDockRoom] = React.useState(0);
 
   const windowRect = React.useMemo<Rect>(
     () => ({ x: 0, y: 0, width: window.width, height: window.height }),
     [window.width, window.height],
   );
   const viewport = React.useMemo<Rect>(() => {
-    if (phone || immersive) return windowRect;
+    if (immersive) return windowRect;
+    // A phone keeps a side gutter, so a picture's edge is out of the screen edge's gesture (lab `ia · I1p`).
+    if (phone) {
+      const height = stepsShown && phoneDockRoom > 0 ? window.height - phoneDockRoom - theme.space.s8 : window.height;
+      return { ...windowRect, x: theme.space.s16, width: Math.max(1, window.width - theme.space.s16 * 2), height: Math.max(1, height) };
+    }
     const top = theme.space.s12 + TOP_BAR_HEIGHT + theme.space.s16;
     const bottom = showStrip
       ? theme.space.s16 * 2 + STRIP_THUMB_SIZE + theme.space.s4 * 2
       : top;
     const side = theme.space.s32;
+    const steps = stepsShown ? STEPS_PANEL_WIDTH + side : 0;
     return {
       x: side,
       y: top,
-      width: Math.max(1, window.width - side * 2),
+      width: Math.max(1, window.width - side * 2 - steps),
       height: Math.max(1, window.height - top - bottom),
     };
   }, [
     immersive,
     phone,
+    phoneDockRoom,
     showStrip,
+    stepsShown,
     theme.space,
     window.height,
     window.width,
     windowRect,
   ]);
+
+  const [reverted, setReverted] = React.useState(false);
+  const annotateCapsule: StageAnnotateCapsule = stageAnnotation.confirmDiscard ? 'confirmDiscard' : reverted ? 'reverted' : 'editing';
+  const setAnnotateCapsule = React.useCallback((next: StageAnnotateCapsule) => {
+    if (next === 'editing') stageAnnotation.keepEditing();
+    setReverted(next === 'reverted');
+  }, [stageAnnotation]);
+  const capsuleLayout = useStageCapsuleLayout();
+  // Every picture: Done lands in place where the picture is editable, as a copy in a draft elsewhere (P2 U4).
+  const pictureAnnotatable = isPicture(item) && currentPreview !== null && phase === 'open'
+    && (!activeFrame || currentPreview.uri === activeFrame.frame.uri);
+  const frameAnnotatable = item.kind === 'video' && videoControls !== null && phase === 'open';
+  const annotatable = pictureAnnotatable || frameAnnotatable;
+  // Reading a paused frame can take seconds on a long video: the entry shows progress and ignores a second press.
+  const [readingFrame, setReadingFrame] = React.useState(false);
+  const readingFrameRef = React.useRef(false);
+  const annotateFrame = React.useCallback(async () => {
+    if (!videoControls || item.kind !== 'video' || readingFrameRef.current) return;
+    readingFrameRef.current = true;
+    setReadingFrame(true);
+    videoControls.playback?.pause();
+    const frame = await videoControls.readFrame().catch(() => null);
+    readingFrameRef.current = false;
+    setReadingFrame(false);
+    if (!frame) return;
+    const frameTime = formatPlaybackTime(frame.timeSeconds);
+    setHeldFrame({ index: gallery.index, frame, item: {
+      kind: 'image', title: `${item.title} · ${frameTime}`, source: { enabled: true, source: { kind: 'uri', uri: frame.uri } },
+      annotate: true, frameTime, ...(item.targetSession ? { targetSession: item.targetSession } : {}) } });
+  }, [gallery.index, item, videoControls]);
+  const enterAnnotate = React.useCallback(() => {
+    if (frameAnnotatable) { void annotateFrame(); return; }
+    const size = activeFrame?.frame ?? sizes.current.get(gallery.index);
+    if (!pictureAnnotatable || !size || !currentPreview) return;
+    setImmersive(false);
+    setReverted(false);
+    void stageAnnotation.enter({ uri: currentPreview.uri, width: size.width, height: size.height });
+  }, [activeFrame, annotateFrame, currentPreview, frameAnnotatable, gallery.index, pictureAnnotatable, stageAnnotation]);
+  // Tray "Edit marks" (and a held video frame) opens straight into Annotate, once per item.
+  const autoAnnotated = React.useRef<MediaStageItem | null>(null);
+  React.useEffect(() => {
+    // A decoded frame already has its dimensions. The image's later onLoad updates only the size ref.
+    if (!item.annotate || autoAnnotated.current === item || !pictureAnnotatable || (!activeFrame && !sizes.current.get(gallery.index))) return;
+    autoAnnotated.current = item;
+    enterAnnotate();
+  }, [activeFrame, enterAnnotate, gallery.index, item, pictureAnnotatable]);
+  // The held frame gives its slot back once its annotate session has ended (Done, Cancel or the copy landed).
+  const frameAnnotated = React.useRef(false);
+  React.useEffect(() => {
+    if (!heldFrame) { frameAnnotated.current = false; return; }
+    if (stageAnnotation.session) { frameAnnotated.current = true; return; }
+    if (frameAnnotated.current && !stageAnnotation.choosingSession) {
+      resumeAt.current = heldFrame.frame.timeSeconds;
+      setHeldFrame(null);
+    }
+  }, [heldFrame, stageAnnotation.choosingSession, stageAnnotation.session]);
+  const cancelAnnotate = React.useCallback(() => {
+    if (annotator) stageAnnotation.cancel(annotator.store.getState().document);
+  }, [annotator, stageAnnotation]);
 
   React.useEffect(() => {
     immersiveValue.value = withTiming(immersive ? 1 : 0, {
@@ -716,7 +942,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   const handleSize = React.useCallback(
     (index: number, size: MediaPictureSize | null) => {
       sizes.current.set(index, size);
-      if (opened.current || index !== gallery.index) return;
+      if (closeRequested.current || opened.current || index !== gallery.index) return;
       opened.current = true;
       const target = size ? fitRect(size, viewport) : viewport;
       setFlightSize(size);
@@ -726,6 +952,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
         return;
       }
       void measureOrigin(item).then((origin) => {
+        if (closeRequested.current) return;
         flip.openFrom(
           origin ? coverRectFlipOrigin(origin, size) : null,
           target,
@@ -739,7 +966,8 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
 
   const close = React.useCallback(
     (velocityY?: number) => {
-      if (phase === 'closing') return;
+      if (closeRequested.current) return;
+      closeRequested.current = true;
       const size = sizes.current.get(gallery.index) ?? null;
       const frame =
         phase === 'open' ? (viewerRef.current?.visibleFrame() ?? null) : null;
@@ -758,17 +986,49 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
           },
         );
       if (!size || reducedMotion) run(null);
-      else void measureOrigin(item).then(run);
+      else {
+        let settled = false;
+        const finishMeasurement = (origin: Rect | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cancelCloseMeasurement.current = null;
+          run(origin);
+        };
+        // A missing native layout callback must not hold Close beyond the owner's flight duration.
+        // A timely reply keeps the existing geometry and motion; expiry uses its no-origin departure.
+        const timer = setTimeout(() => finishMeasurement(null), ENTER_FROM_RECT_MS);
+        cancelCloseMeasurement.current = () => { settled = true; clearTimeout(timer); };
+        void measureOrigin(item).then(finishMeasurement);
+      }
     },
     [flip, gallery.index, item, phase, props.onClose, reducedMotion],
   );
 
-  useEscapeLayer({
+  // Done lands in the composer (MIS §8.2): the stage flies home and the tray shows the marked picture.
+  const doneAnchorRef = React.useRef<View>(null);
+  const copyToChosenSession = React.useCallback((address: SessionAddress) => {
+    void stageAnnotation.copyToSession(address).then((landed) => {
+      if (landed) close();
+      else stageAnnotation.cancelCopy();
+    });
+  }, [close, stageAnnotation]);
+  const finishAnnotate = React.useCallback(() => {
+    if (!annotator) return;
+    void stageAnnotation.done(annotator.store.getState().document).then((landed) => {
+      if (landed) close();
+    });
+  }, [annotator, close, stageAnnotation]);
+
+  // The stage's popovers and the annotator's selection and crop sit in this scope, so they answer Esc first.
+  const escapeScope = useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.modal,
     allowEditableTarget: true,
     onEscape: () => {
-      // Esc first brings the controls back, then closes (the keyboard path out of immersive).
-      if (immersive) setImmersive(false);
+      // Esc first brings the controls back, then closes (the keyboard path out of immersive). While
+      // annotating it is Cancel (MIS §8.3/8.4).
+      if (annotation) cancelAnnotate();
+      else if (immersive) setImmersive(false);
       else close();
       return true;
     },
@@ -793,12 +1053,13 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   useMediaStageKeyboard(
     phase !== 'closing'
       ? {
-          previous: () => goTo(gallery.index - 1),
-          next: () => goTo(gallery.index + 1),
+          previous: () => { if (!annotation) goTo(gallery.index - 1); },
+          next: () => { if (!annotation) goTo(gallery.index + 1); },
           zoomIn: () => viewerRef.current?.zoomIn(),
           zoomOut: () => viewerRef.current?.zoomOut(),
           fit: () => viewerRef.current?.fit(),
           actualSize: () => viewerRef.current?.actual(),
+          ...(annotatable && !annotation ? { annotate: enterAnnotate } : {}),
         }
       : null,
   );
@@ -816,8 +1077,6 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
 
   const flightTarget = flightSize ? fitRect(flightSize, viewport) : null;
   const flightItem = item;
-  // The active viewer holds these bytes for its lifetime; flight and Save follow that exact preview, including Retry.
-  const currentPreview = heldPreview?.index === gallery.index ? heldPreview : null;
   const savable = currentPreview?.uri ?? null;
   const handoffMime = currentPreview?.mimeType;
   const handoff = React.useCallback((action?: 'open') => {
@@ -835,11 +1094,13 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
   // A pointer click zooms, so pointer people reach immersive through this control (lab MS1i).
   const immersiveControl = !phone && isPicture(item);
 
+
   const topInset = phone ? insets.top + theme.space.s6 : theme.space.s12;
 
   // The stage's capsules and strip float over the pictures and pages it shows (arbitrary pixels), so the glass
   // takes the live-picture coat there: a white page under dark ink stays readable at the default.
   return (
+    <EscapeLayerProvider layer={escapeScope}>
     <GlassLivePictureBackdropContext.Provider value>
     <View
       style={StyleSheet.absoluteFill}
@@ -850,7 +1111,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
       <StageViewer
         key={gallery.index}
         ref={viewerRef}
-        items={gallery.items}
+        items={stageItems}
         index={gallery.index}
         viewport={viewport}
         window={windowRect}
@@ -867,10 +1128,23 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
         {...(savable ? { onDownload: save } : {})}
         {...(savable && canOpenFileInDefaultApp() ? { onOpenInDefaultApp: openInDefaultApp } : {})}
         onZoomChange={setZoomPercent}
+        annotator={annotation?.annotator ?? null}
+        onVideoControls={handleVideoControls}
         clip={zoomPercent !== null && !phone && !immersive}
         {...(item.openFile ? { onOpenFile: item.openFile } : {})}
       />
 
+      {stageAnnotation.session ? (
+        <StageAnnotatorMount session={stageAnnotation.session} onAnnotator={setAnnotator} />
+      ) : null}
+      {stageAnnotation.choosingSession ? (
+        <StageCopyChooser
+          anchorRef={doneAnchorRef}
+          targetSession={stageAnnotation.targetSession}
+          onChoose={copyToChosenSession}
+          onClose={stageAnnotation.cancelCopy}
+        />
+      ) : null}
       {phase !== 'open' && flightTarget && isPicture(flightItem) && currentPreview ? (
         <Animated.View pointerEvents="none" style={flip.clipStyle}>
           <Animated.View
@@ -903,35 +1177,79 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
             <IconButton
               variant="plain"
               iconName="x"
-              accessibilityLabel={t('common.close')}
-              tooltip={t('common.close')}
-              onPress={() => close()}
+              accessibilityLabel={annotation ? t('common.cancel') : t('common.close')}
+              tooltip={annotation ? t('common.cancel') : t('common.close')}
+              onPress={() => (annotation ? cancelAnnotate() : close())}
               testID="media-stage-close"
             />
           </StageCapsule>
-          <View style={stageStyles.title} pointerEvents="none">
-            <Text
-              variant="body"
-              emphasis="semiBold"
-              numberOfLines={1}
-              style={{ color: theme.colors.text.primary, flexShrink: 1 }}
-            >
-              {item.title}
-            </Text>
-            {counter && !phone ? (
+          {annotation ? (
+            <View style={stageStyles.titleSpacer} pointerEvents="none" />
+          ) : (
+            <View style={stageStyles.title} pointerEvents="none">
+              <View style={{ minWidth: 0, flexShrink: 1 }}>
               <Text
                 variant="body"
-                style={[
-                  { color: theme.colors.text.secondary },
-                  Typography.tabular(),
-                ]}
+                emphasis="semiBold"
+                numberOfLines={1}
+                style={{ color: theme.colors.text.primary, flexShrink: 1 }}
               >
-                {counter}
+                {item.title}
               </Text>
-            ) : null}
-          </View>
-          {zoomPercent !== null || item.openFile || savable || immersiveControl ? (
+              {item.subtitle ? (
+                <Text variant="meta" style={{ color: theme.colors.text.secondary }} numberOfLines={2}>
+                  {item.subtitle}
+                </Text>
+              ) : null}
+              </View>
+              {counter && !phone ? (
+                <Text
+                  variant="body"
+                  style={[
+                    { color: theme.colors.text.secondary },
+                    Typography.tabular(),
+                  ]}
+                >
+                  {counter}
+                </Text>
+              ) : null}
+            </View>
+          )}
+          {annotation || zoomPercent !== null || item.openFile || item.showInChat || savable || immersiveControl || annotatable ? (
+            // One capsule that reshapes on the travel spring between viewing and annotating (MIS §8.1).
+            <Animated.View layout={capsuleLayout}>
             <StageCapsule>
+              {annotation ? (
+                <StageAnnotateActions
+                  annotator={annotation.annotator}
+                  capsule={annotateCapsule}
+                  onCapsule={setAnnotateCapsule}
+                  done={{ busy: stageAnnotation.pending, onPress: finishAnnotate, anchorRef: doneAnchorRef }}
+                  onDiscard={stageAnnotation.discard}
+                  phone={phone}
+                />
+              ) : (
+              <>
+              {item.showInChat && !phone ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={item.showInChat}
+                  style={stageStyles.capsuleLabelButton}
+                  testID="media-stage-show-in-chat"
+                >
+                  <Icon name="chat-circle" size={16} color={theme.colors.text.primary} />
+                  <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.primary }}>
+                    {t('files.pane.gallery.showInChat')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {annotatable && !phone ? (
+                <StageAnnotateEntry
+                  tooltip={t('files.annotate.annotate')}
+                  onPress={enterAnnotate}
+                  busy={readingFrame}
+                />
+              ) : null}
               {zoomPercent !== null && !phone ? (
                 <>
                   <IconButton
@@ -990,30 +1308,83 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
                   testID="media-stage-immersive"
                 />
               ) : null}
+              </>
+              )}
             </StageCapsule>
+            </Animated.View>
           ) : (
             <View style={stageStyles.capsulePlaceholder} />
           )}
         </View>
+        {annotation && phone ? (
+          <StagePhoneAnnotateDock annotator={annotation.annotator} steps={stepsShown}
+            stepsMaxHeight={window.height / 3} onRoom={setPhoneDockRoom} />
+        ) : null}
+        {annotation && !phone ? (
+          <Animated.View
+            entering={FadeIn.duration(motionTokens.guardMoment.wordCrossFadeMs)}
+            exiting={FadeOut.duration(motionTokens.durationMs.fast)}
+            style={[
+              stageStyles.paletteLayer,
+              { top: topInset, left: theme.space.s12, right: theme.space.s12 },
+            ]}
+          >
+            <AnnotatorPalette annotator={annotation.annotator} layout="bar" surface="glass" />
+          </Animated.View>
+        ) : null}
+        {annotation && !phone && stepsShown ? (
+          <Animated.View
+            entering={FadeIn.duration(motionTokens.guardMoment.wordCrossFadeMs)}
+            exiting={FadeOut.duration(motionTokens.durationMs.fast)}
+            style={[stageStyles.stepsLayer, { top: viewport.y, right: theme.space.s32, maxHeight: viewport.height }]}
+          >
+            <GlassPanel radius={theme.space.s16} shadowLevel={2} innerShadow={false}>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <AnnotatorSteps annotator={annotation.annotator} presentation="panel" />
+              </ScrollView>
+            </GlassPanel>
+          </Animated.View>
+        ) : null}
 
-        {showStrip ? (
-          <View
-            style={[stageStyles.stripDock, { bottom: theme.space.s16 }]}
+        {showStrip && !annotation && !(phone && immersive) ? (
+          <Animated.View
+            entering={FadeIn.duration(motionTokens.overlay.panel.enterMs)}
+            exiting={FadeOut.duration(reducedMotion ? motionTokens.overlay.panel.reducedMotionFadeMs : motionTokens.overlay.panel.exitMs)}
+            style={[stageStyles.stripDock, { bottom: phone ? insets.bottom + theme.space.s24 + TOP_BAR_HEIGHT + theme.space.s12 : theme.space.s16 }]}
             pointerEvents="box-none"
           >
-            <GlassPanel
-              radius={theme.space.s16}
-              shadowLevel={2}
-              innerShadow={false}
-              style={stageStyles.strip}
-            >
-              <StageGalleryStrip items={gallery.items} index={gallery.index} enabled={phase === 'open'}
-                width={Math.max(STRIP_THUMB_SIZE, window.width - theme.space.s16 * 2)} onSelect={goTo} />
-            </GlassPanel>
+            {phone ? (
+              <StageGalleryStrip items={gallery.items} index={gallery.index} enabled={phase === 'open'} phone
+                width={window.width} onSelect={goTo} />
+            ) : (
+              <GlassPanel
+                radius={theme.space.s16}
+                shadowLevel={2}
+                innerShadow={false}
+                style={stageStyles.strip}
+              >
+                <StageGalleryStrip items={gallery.items} index={gallery.index} enabled={phase === 'open'} phone={false}
+                  width={Math.max(STRIP_THUMB_SIZE, window.width - theme.space.s16 * 2)} onSelect={goTo} />
+              </GlassPanel>
+            )}
+          </Animated.View>
+        ) : null}
+        {annotation && !phone ? (
+          <View style={[stageStyles.stripDock, { bottom: theme.space.s16 }]} pointerEvents="box-none">
+            <AnnotatorCaptionSlot annotator={annotation.annotator} surface="glass">
+              <StageAnnotateCaption
+                title={item.title}
+                width={annotation.annotator.source.width}
+                height={annotation.annotator.source.height}
+                editableUntilSend={item.edit !== undefined}
+                failure={stageAnnotation.failure !== null}
+                bottom={theme.space.s8}
+              />
+            </AnnotatorCaptionSlot>
           </View>
         ) : null}
 
-        {phone && (multiple || item.openFile) ? (
+        {phone && !annotation && (multiple || item.openFile || item.showInChat || annotatable) ? (
           <View
             style={[
               stageStyles.stripDock,
@@ -1055,7 +1426,31 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
                   testID="media-stage-next"
                 />
               ) : null}
-              {item.openFile ? (
+              {annotatable ? (
+                <StageAnnotateEntry tooltip={t('files.annotate.annotate')} onPress={enterAnnotate} phone busy={readingFrame} />
+              ) : null}
+              {item.showInChat ? (
+                // The one labelled action (lab pr974 SM1sp); Open file steps down to its glyph beside it.
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={item.showInChat}
+                  style={stageStyles.phoneLink}
+                  testID="media-stage-show-in-chat"
+                >
+                  <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.link }}>
+                    {t('files.pane.gallery.showInChat')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {item.openFile && item.showInChat ? (
+                <IconButton
+                  variant="plain"
+                  iconName="arrow-square-out"
+                  accessibilityLabel={t('files.viewer.openFile')}
+                  onPress={item.openFile}
+                  testID="media-stage-open-file"
+                />
+              ) : item.openFile ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={item.openFile}
@@ -1081,6 +1476,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
       ) : null}
     </View>
     </GlassLivePictureBackdropContext.Provider>
+    </EscapeLayerProvider>
   );
 }
 
@@ -1154,6 +1550,37 @@ const stageStyles = StyleSheet.create((theme) => ({
   capsulePlaceholder: {
     width: TOP_BAR_HEIGHT,
   },
+  capsuleLabelButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    height: 36,
+    paddingHorizontal: theme.space.s12,
+    borderRadius: 18,
+  },
+  titleSpacer: {
+    flex: 1,
+  },
+  phonePaletteLayer: {
+    position: 'absolute',
+    left: theme.space.s12,
+    right: theme.space.s12,
+    gap: theme.space.s8,
+  },
+  phoneSteps: {
+    padding: theme.space.s12,
+  },
+  stepsLayer: {
+    position: 'absolute',
+    width: STEPS_PANEL_WIDTH,
+  },
+  paletteLayer: {
+    position: 'absolute',
+    height: TOP_BAR_HEIGHT,
+    alignItems: 'center',
+    justifyContent: 'center',
+    pointerEvents: 'box-none',
+  },
   zoomLabel: {
     paddingHorizontal: theme.space.s6,
     minWidth: theme.space.s48,
@@ -1171,6 +1598,27 @@ const stageStyles = StyleSheet.create((theme) => ({
   stripRow: {
     flexDirection: 'row',
     gap: theme.space.s4,
+  },
+  phoneStripRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: PHONE_STRIP.gap,
+  },
+  phoneThumb: {
+    width: PHONE_STRIP.narrow,
+    height: PHONE_STRIP.narrowHeight,
+    borderRadius: theme.space.s4,
+    borderWidth: 0,
+    opacity: 0.8,
+  },
+  phoneThumbWide: {
+    width: PHONE_STRIP.wide,
+    height: PHONE_STRIP.wideHeight,
+    marginHorizontal: PHONE_STRIP.wideMargin,
+    borderRadius: theme.space.s6,
+  },
+  phoneThumbInner: {
+    borderRadius: theme.space.s4,
   },
   thumb: {
     width: STRIP_THUMB_SIZE,

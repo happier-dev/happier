@@ -9,26 +9,29 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveExecutionRunAgentMarkId, resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
-import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
-import { useRunSessionModels } from '@/components/sessions/runs/useRunSessionModels';
+import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { selectScmDiffSummaryProducerModel } from '@/sync/domains/scm/diffSummary/state';
 import { getPreferredLanguage, t } from '@/text';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { resolveScmDiffSummaryDiscussionTarget } from '@/sync/domains/scm/diffSummary/discussion';
+import { resolveScmDiffSummaryDiscussionTarget, selectScmDiffSummaryDiscussionReply } from '@/sync/domains/scm/diffSummary/discussion';
+import { useAskSessionReveal } from '@/components/ui/code/selection/useAskSessionReveal';
 import { getSessionComposerDraftSnapshot, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { ScmDiffSummaryModelPicker } from '@/components/settings/sourceControl/ScmDiffSummaryModelPicker';
+import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ScmDiffSummaryStartOptions, scmDiffSummaryPrerequisiteOf, scmDiffSummaryStartOptionsOf, useOpenExplainChangesSetting, useSummaryModelChoice } from '@/components/sessions/files/comparison/ScmDiffSummaryStartOptions';
 import { applySavedScmDiffSummaryResult } from '@/sync/ops/scmDiffSummary/generate';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { useScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useScmDiffSummaryBinding';
 import { WalkthroughView, type WalkthroughViewLayout } from './WalkthroughView';
-import { buildWalkthroughReading, EMPTY_WALKTHROUGH_READING, type WalkthroughPhase, type WalkthroughStop } from './walkthroughReading';
+import { WalkthroughStopExchangesProvider, type WalkthroughStopExchangesSource } from './WalkthroughStopExchanges';
+import { EMPTY_WALKTHROUGH_READING, type WalkthroughPhase, type WalkthroughStop } from './walkthroughReading';
+import { useWalkthroughReading } from './useWalkthroughReading';
+import { useCapturedComparisonEvidence } from '../comparison/useCapturedComparisonEvidence';
 import { useScmReviewedMarks } from '../comparison/useScmReviewedMarks';
 import { useWalkthroughSavedActions } from './WalkthroughSavedActions';
 import type { ScmComparisonMenuSection } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
@@ -38,6 +41,11 @@ import { ReviewWalkthroughSteps } from '@/components/sessions/reviews/walkthroug
 import { requestExplainReviewFindings } from '@/sync/ops/reviews/reviewWalkthrough';
 import { ChangedFilesReviewFindButton } from '@/components/workspaces/scm/review/ChangedFilesReviewFind';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 
 export type ScmWalkthroughViewProps = Readonly<{
     sessionId?: string;
@@ -49,6 +57,7 @@ export type ScmWalkthroughViewProps = Readonly<{
     scopeLabel: string;
     scopeDetail?: string | null;
     layout: WalkthroughViewLayout;
+    initialStopId?: string;
     active?: boolean;
     /** The comparison bar, drawn by the review destination above every view, with this view's own actions and menu rows. */
     renderBar: (actions: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], review?: React.ReactNode) => React.ReactNode;
@@ -60,6 +69,8 @@ export type ScmWalkthroughViewProps = Readonly<{
     startedReviewRunIds?: readonly string[] | null;
     /** Start review again with these engines selected (a partial review's failed reviewer). */
     onRetryReviewEngines?: (engineIds: readonly string[]) => void;
+    /** Hosted by a page that heads the comparison and states its review (a Review): no header of its own. */
+    hosted?: boolean;
 }>;
 
 /**
@@ -70,12 +81,12 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     // The comparison's saved result, restore/reread and START: the one binding Walkthrough and Commits share.
     const bound = props.bound;
     const { scope, machine, machineReachability, canControl, canSend, launch, viewModel, capturedComparison, cwd, operations,
-        error, setError, model, setModel, modelChoices, modelAvailable, starting } = bound;
-    const modelChoice = useSummaryModelChoice(modelChoices);
+        error, setError, model, setModel, starting } = bound;
+    const modelChoice = useSummaryModelChoice();
     const displayHomeId = scope?.serverId ?? props.serverId;
     // Subscribe to attribution, not heartbeat objects. Exact Home lookup and
     // machine naming stay at their existing owners while the machine is offline.
-    const machineName = getStorage()(state => getMachineSentenceName(
+    const machineName = useStorage(state => getMachineSentenceName(
         resolveServerScopedMachine(state, displayHomeId, props.displayMachineId ?? '') ?? { absence: 'unlisted' },
     ));
     const observedAtMs = viewModel?.observedAtMs ?? null;
@@ -89,16 +100,22 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const openExplainSetting = useOpenExplainChangesSetting();
     const key = viewModel?.requestKey;
     const runId = viewModel?.executionRunId ?? null;
-    const marks = useScmReviewedMarks({ comparison: capturedComparison, serverId: props.serverId ?? null, host: bound.host });
-    const reading = React.useMemo(() => (capturedComparison
-        ? buildWalkthroughReading({
-            comparison: capturedComparison,
+    const marks = useScmReviewedMarks({ comparison: capturedComparison, serverId: props.serverId ?? null, host: bound.host,
+        observation: 'keyed',
+        writeUnavailableReason: bound.machineReachable ? null : t('walkthrough.notice.offlineA11y') });
+    const layoutPresented = useLayoutPresentationActive();
+    const presented = layoutPresented && props.active !== false;
+    const evidence = useCapturedComparisonEvidence(capturedComparison, { host: bound.host, serverId: props.serverId, presented });
+    const reading = useWalkthroughReading(evidence.comparison
+        ? {
+            comparison: evidence.comparison,
             walkthrough: viewModel?.outputs?.walkthrough ?? null,
             analysis: viewModel?.analysis ?? null,
             reviewed: marks.record,
+            reviewedRecordSource: marks.recordSource,
             provenance: viewModel?.savedResult?.walkthroughProvenance,
-        })
-        : null), [capturedComparison, marks.record, viewModel?.analysis, viewModel?.outputs?.walkthrough, viewModel?.savedResult?.walkthroughProvenance]);
+        }
+        : null, 'keyed');
 
     const discussion = React.useMemo(() => (props.sessionId
         ? resolveScmDiffSummaryDiscussionTarget({
@@ -111,6 +128,8 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
         })
         : null), [canSend, props.serverId, props.sessionId, runId, viewModel?.latestRun]);
     const onOpenComposer = props.onOpenComposer;
+    // An Ask about a stop shows the composer the way every Ask does: over the reading on a phone (lab WT3-D1p).
+    const revealAsk = useAskSessionReveal(onOpenComposer);
     const sessionId = props.sessionId;
     const onAsk = React.useMemo(() => {
         if (!sessionId || !onOpenComposer || discussion?.kind !== 'continue' || !scope || !cwd || !viewModel?.savedResult) return props.onAskStop;
@@ -122,15 +141,12 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
             writeExistingSessionDraft({ scope, sessionId, patch: { ...(question ? { text: currentText ? `${currentText}\n\n${question}` : question } : {}),
                 routing: { recipient: StrictJsonValueSchema.parse({ mode: 'scm_diff_summary', recipient,
                 target: { cwd, resultId: saved.resultId, expectedRevision: saved.revision, stopIds: [stop.id] } }) } } });
-            onOpenComposer();
+            revealAsk();
         };
-    }, [bound.isCurrent, cwd, discussion, onOpenComposer, props.sessionId, props.onAskStop, scope?.serverId, scope?.accountId, viewModel?.savedResult]);
+    }, [bound.isCurrent, cwd, discussion, onOpenComposer, revealAsk, props.sessionId, props.onAskStop, scope?.serverId, scope?.accountId, viewModel?.savedResult]);
     const saved = viewModel?.savedResult;
     const updateWitnessed = useWitnessedUpdateNotice(saved, reading?.phase ?? 'none');
-    const nativeTurns = !sessionId ? viewModel?.latestRun?.inputTurns : null;
-    const nativeTerminalTurn = nativeTurns?.current?.state === 'completed' ? nativeTurns.current
-        : nativeTurns?.last?.state === 'completed' ? nativeTurns.last : null;
-    const nativeDiscussionReply = nativeTerminalTurn?.result?.kind === 'text' ? nativeTerminalTurn.result.value : null;
+    const nativeDiscussionReply = !sessionId ? selectScmDiffSummaryDiscussionReply(viewModel) : null;
     const [undoing, setUndoing] = React.useState(false);
     const undoPending = React.useRef(false);
     const onUndo = React.useMemo(() => saved?.canUndo && operations && cwd && key && canControl
@@ -159,6 +175,13 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     // The generator's own transcript is the existing run destination, never the human discussion thread.
     const router = useRouter();
     const conversationHref = discussion?.kind === 'continue' ? discussion.href : null;
+    // Questions asked about a stop, with their answers, read from the generator's transcript under that stop (lab WT3-D1).
+    const latestRun = viewModel?.latestRun;
+    const exchangeStopIds = React.useMemo(() => reading?.stops.map((stop) => stop.id) ?? [], [reading?.stops]);
+    const exchangeSource = React.useMemo<WalkthroughStopExchangesSource | null>(() => (sessionId && runId && saved && latestRun?.runId === runId
+        ? { sessionId, runId, sidechainId: latestRun.sidechainId, resultId: saved.resultId, stopIds: exchangeStopIds }
+        : null), [exchangeStopIds, latestRun?.runId, latestRun?.sidechainId, runId, saved?.resultId, sessionId]);
+    const openConversation = React.useMemo(() => (conversationHref ? () => router.push(conversationHref as never) : null), [conversationHref, router]);
     const phone = props.layout === 'phone';
     // A phone lists it as a named row of the comparison menu; the wide bar keeps the quiet icon.
     const conversationAction = conversationHref && !phone ? (
@@ -207,10 +230,15 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                 runId: viewModel?.producer?.runId ?? review.reviewRunIds[0]!, reviewRunIds: review.reviewRunIds,
                 resultId: savedForExplain.resultId, expectedRevision: savedForExplain.revision,
                 findingIds: explainTargets.map((view) => ({ runId: view.runId, findingId: view.findingId })),
-            }).catch((cause: unknown) => ({ ok: false as const, error: cause instanceof Error ? cause.message : t('common.requestFailed') }));
+            }).catch((cause: unknown) => ({ ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.explain_findings') }));
             if (!bound.isCurrent()) return;
             setExplaining(false);
-            if (!done.ok) setError(done.error);
+            if (!done.ok) {
+                const failure = readActionFailureEnvelope(done);
+                alertActionFailure({ reason: failure ? presentActionExecutionFailure(failure).reason : done.error,
+                    code: failure?.errorCode ?? null, requestId: failure?.requestId, failureCause: failure?.failureCause,
+                    context: readSafeFailureDetails(failure?.details) });
+            }
         }
         : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain, setError, viewModel?.producer?.runId]);
     // A walkthrough the review wrote already reads with its findings (lab WT5-R6): Explain is offered only over a
@@ -225,21 +253,24 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const markAgentId = resolveExecutionRunAgentMarkId(producerTarget, theme);
     // Who wrote the reading, by name ("Opus 5.5 read all 14"): the model when the result records it, else the
     // Agent beside its mark ("Codex read all 2"), and only then the generic "The model".
-    // The Session's own model list names the model on a cold load, before the picker catalog arrives.
-    const sessionModels = useRunSessionModels(props.sessionId, props.serverId);
+    const { engine: producerEngine } = useRunAnsweringEngine({ backendTarget: producerTarget, modelId: producerModelId,
+        selection: producerSelection, sessionId: props.sessionId, serverId: props.serverId,
+        machineId: bound.host.machineId, cwd });
     const producerLabel = React.useMemo(() => {
-        if (producerModelId) return resolveRunNativeModelLabel(producerTarget, modelChoices.catalogProfiles, producerSelection, sessionModels)(producerModelId) ?? producerModelId;
+        if (producerEngine) return producerEngine.label;
         try { return resolveExecutionRunBackendLabel(producerTarget); } catch { return null; }
-    }, [producerModelId, producerTarget, producerSelection, modelChoices.catalogProfiles, sessionModels]);
-    const marksAvailable = capturedComparison !== null && marks.record !== null && marks.unavailableReason === null;
+    }, [producerEngine, producerTarget]);
+    const marksReadable = capturedComparison !== null && marks.record !== null;
     const setReviewed = marks.setReviewed;
-    const onToggleReviewed = React.useMemo(() => (marksAvailable
+    const onToggleReviewed = React.useMemo(() => (marksReadable
         ? (stop: WalkthroughStop) => setReviewed(stop.changeRefs, !stop.reviewed)
-        : undefined), [marksAvailable, setReviewed]);
+        : undefined), [marksReadable, setReviewed]);
 
     // The saved result's operations are rows of the comparison menu; what they open renders under the header.
     const savedActions = useWalkthroughSavedActions(saved && cwd && key && operations ? {
         result: saved, cwd, operations,
+        editorKey: JSON.stringify([scope?.serverId, scope?.accountId, bound.host.sessionId, bound.host.machineId, cwd, saved.resultId]),
+        paneScopeId: bound.paneScopeId,
         nativeDiscussion: !sessionId,
         nativeDiscussionReply,
         onUndo, undoing,
@@ -272,13 +303,20 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
         const sections = [findSection, conversationSection, savedActions.section].filter((section): section is ScmComparisonMenuSection => Boolean(section));
         return sections.length > 0 ? sections : undefined;
     }, [findSection, conversationSection, savedActions.section]);
+    const notifySource = runId ? sessionId ? { kind: 'execution_run' as const, sessionId, runId }
+        : machine?.machineId ? { kind: 'execution_run' as const, machineId: machine.machineId, runId } : null : null;
 
     return (
         <View style={{ flex: 1, minHeight: 0 }}>
             {props.renderBar(<>{explainAction}{findAction}{conversationAction}</>, savedSections, reviewStatus)}
-            {modelChoice.choosing ? <ScmDiffSummaryModelPicker value={model} onChange={setModel} modelChoices={modelChoices} machineId={machine?.machineId} serverId={props.serverId} /> : null}
+            {modelChoice.choosing ? <LlmTaskRunnerPicker task="scm_diff_summary" presentation="chips" engineFieldTitle={null} value={model} onChange={setModel}
+                machineId={machine?.machineId ?? null} serverId={props.serverId ?? null} sessionAgentTargetKey={bound.sessionAgentTargetKey}
+                testIDPrefix="walkthrough-model-choice" /> : null}
+            <WalkthroughStopExchangesProvider source={exchangeSource} modelLabel={producerLabel} onOpenConversation={openConversation}>
             <WalkthroughView
                 reading={reading ?? EMPTY_WALKTHROUGH_READING}
+                initialStopId={props.initialStopId}
+                presentFileEvidence={evidence.present}
                 restoreState={bound.restoreState}
                 onRetryRestore={bound.retryRestore}
                 admission={bound.admission}
@@ -290,38 +328,40 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                 generatedLabel={reviewView?.generatedLabel ?? null}
                 review={reviewView?.slots ?? null}
                 layout={props.layout}
-                active={props.active}
+                active={presented}
                 offline={offline}
                 onToggleReviewed={onToggleReviewed}
-                reviewedProgressAvailable={marksAvailable}
+                marksDisabledReason={marks.unavailableReason}
+                reviewedProgressAvailable={marksReadable}
+                reviewedProgressPending={marks.pending}
                 onAsk={onAsk}
+                askPending={Boolean(sessionId && onOpenComposer && runId && discussion?.kind === 'unknown')}
                 onOpenFile={props.onOpenFile}
                 onShowFiles={props.onShowFiles}
                 // The band is the way back from the last change; without Undo the reading's own provenance marks carry it.
                 update={updateWitnessed && onUndo ? { title: t('walkthrough.saved.updated'), onUndo } : null}
                 stale={capturedComparison?.freshness === 'stale' ? { ...(canSend && launch.canLaunchExecutionRuns ? { onRefresh: () => {
                     if (!bound.isCurrent()) return;
-                    if (!modelAvailable) modelChoice.choose();
-                    else void onStart();
+                    void onStart();
                 } } : {}) } : null}
                 start={{ options: <ScmDiffSummaryStartOptions {...scmDiffSummaryStartOptionsOf(bound, { testID: 'walkthrough-start-options', modelTestID: 'walkthrough-model-choice',
                         prerequisite: scmDiffSummaryPrerequisiteOf(bound),
                         onEnableExplain: openExplainSetting })} />,
-                    onStart, busy: starting, disabled: Boolean(bound.startBlocker) || !modelAvailable || !canSend || !launch.canLaunchExecutionRuns }}
+                    onStart, busy: starting, disabled: Boolean(bound.startBlocker) || !canSend || !launch.canLaunchExecutionRuns }}
                 failure={bound.generationFailure}
                 onEnableExplain={openExplainSetting}
                 onRetry={bound.admission ? undefined : onStart}
                 onChooseModel={modelChoice.choose}
                 endedConversation={saved && sessionId && discussion?.kind === 'unavailable' ? { onStartNew, onAskSession } : null}
-                notify={machine?.machineId && cwd && runId && capturedComparison && viewModel?.resultId
+                notify={notifySource && capturedComparison && viewModel?.resultId
                     ? <RunWorkNotifications serverId={props.serverId}
-                        source={{ kind: 'execution_run', machineId: machine.machineId, runId, ...(sessionId ? { sessionId } : {}) }}
-                        project={{ machineId: machine.machineId, directory: cwd }}
-                        selectedOutput={{ output: 'walkthrough', comparisonId: capturedComparison.id, resultId: viewModel.resultId,
-                            message: t('sessionWork.notify.walkthroughUpdate') }} /> : null}
+                        source={notifySource}
+                        selectedOutput={{ output: 'walkthrough', comparisonId: capturedComparison.id, resultId: viewModel.resultId }} /> : null}
                 savedActions={savedActions.panel}
                 findSurfaceId={findSurfaceId}
+                hosted={props.hosted}
             />
+            </WalkthroughStopExchangesProvider>
         </View>
     );
 });

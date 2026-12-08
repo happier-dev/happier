@@ -1,7 +1,10 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
+import { decodeBase64 } from 'privacy-kit';
+import type { Prisma } from '@prisma/client';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 
 import {
@@ -18,7 +21,7 @@ import { eventRouter } from '@/app/events/connectionEventRouter';
 
 // Observe the canonical socket boundary without cloning the router singleton
 // while its barrel and production consumers are still being initialized.
-const emitEphemeral = vi.spyOn(eventRouter, 'emitEphemeral').mockImplementation(() => {});
+const emitEphemeral = vi.spyOn(eventRouter, 'emitEphemeral');
 
 import { inTx } from '@/storage/inTx';
 import { AccountScopedKvReservedKeyError } from '@/app/kv/accountScopedKv';
@@ -27,13 +30,26 @@ import { registerSessionDraftRoutes } from './registerSessionDraftRoutes';
 import {
     listSessionDrafts as listSessionDraftsWithAuthentication,
     decodeSessionDraftContentFromKv,
+    encodeSessionDraftContentForKv,
     matchNewSessionDraftsAccountMigrationPostStateInTx,
     migrateNewSessionDraftsForAccountModeInTx,
     mutateSessionDraft as mutateSessionDraftWithAuthentication,
     readSessionDraft as readSessionDraftWithAuthentication,
     tombstoneSessionDraftForLifecycleInTx,
 } from './sessionDraftService';
-import { ACCOUNT_SESSION_DRAFT_KV_PREFIX } from './sessionDraftPhysicalKey';
+import { ACCOUNT_SESSION_DRAFT_KV_PREFIX, sessionDraftPhysicalKey } from './sessionDraftPhysicalKey';
+
+const draftSql = vi.hoisted(() => ({ queries: [] as string[] }));
+// Count genuine reads on SQLite's separate snapshot connection.
+vi.mock('../../../../generated/sqlite-client/index.js', async importOriginal => {
+    const original = await importOriginal<typeof import('@prisma/client')>();
+    return { ...original, PrismaClient: class extends original.PrismaClient<Prisma.PrismaClientOptions, 'query'> {
+        constructor(options: Prisma.PrismaClientOptions) {
+            super({ ...options, log: [{ emit: 'event', level: 'query' }] });
+            this.$on('query', ({ query }) => { draftSql.queries.push(query); });
+        }
+    } };
+});
 
 const mutationId = '00000000-0000-4000-8000-000000000001';
 const defaultAuthentication = {
@@ -84,6 +100,11 @@ function plainContent(address: { kind: 'newSession'; draftId: string } | { kind:
             },
         },
     };
+}
+
+function draftKvBytes(content: Parameters<typeof encodeSessionDraftContentForKv>[0]) {
+    const encoded = encodeSessionDraftContentForKv(content);
+    return encoded === null ? null : decodeBase64(encoded);
 }
 
 function plainContentV2(address: Exclude<SessionDraftAddressV2, { kind: 'projectOpen' }>) {
@@ -148,13 +169,92 @@ describe('sessionDraftService (SQLite integration)', () => {
     afterEach(async () => {
         emitEphemeral.mockClear();
         harness.resetEnv();
-        await db.sessionShare.deleteMany();
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account' } });
         await db.session.deleteMany();
         await db.team.deleteMany();
         await db.account.deleteMany();
     });
 
     afterAll(async () => { emitEphemeral.mockRestore(); await harness.close(); });
+
+    it('pages only New Session draft rows when Home asks for that collection', async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const addresses = [
+            { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000001' },
+            { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000002' },
+            { kind: 'session' as const, sessionId: session.id },
+        ];
+        for (const address of addresses) {
+            expect(await mutateSessionDraft({ accountId: account.id, address, expectedRevision: 'absent',
+                content: plainContent(address), epoch: 'v2' })).toMatchObject({ status: 'updated' });
+        }
+        const seededSessions = Array.from({ length: 100 }, () => ({ id: randomUUID(), accountId: account.id,
+            tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' }));
+        await db.session.createMany({ data: seededSessions });
+        await db.userKVStore.createMany({ data: seededSessions.map(({ id }) => {
+            const address = { kind: 'session' as const, sessionId: id };
+            return { accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 0,
+                value: draftKvBytes(plainContent(address)) };
+        }) });
+        const filter = { accountId: account.id, epoch: 'v2' as const, addressKinds: ['newSession'] as const, limit: 1 };
+        draftSql.queries.length = 0;
+        const first = await listSessionDrafts(filter);
+        expect(first).toMatchObject({ items: [{ address: addresses[0] }], nextAfter: expect.any(String) });
+        const second = await listSessionDrafts({ ...filter, after: first.nextAfter });
+        expect(second).toMatchObject({ items: [{ address: addresses[1] }] });
+        expect(second.nextAfter).toBeUndefined();
+        const draftReads = draftSql.queries.filter(query => /^SELECT\s/i.test(query) && /\bUserKVStore\b/i.test(query));
+        expect(draftReads, JSON.stringify(draftSql.queries)).toHaveLength(2);
+    });
+
+    it('reads the requested Session drafts with one exact KV query and the existing Session access check', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const owners = [account, account, account, other, account];
+        const sessionRows = owners.map(owner => ({
+            id: randomUUID(), accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        }));
+        await db.session.createMany({ data: sessionRows });
+        const [present, deleted, offscreen, inaccessible, absent] = sessionRows.map(({ id }) =>
+            ({ kind: 'session' as const, sessionId: id }));
+        await db.userKVStore.createMany({
+            data: [present!, deleted!, offscreen!, inaccessible!].map(address => ({
+                accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 3,
+                value: draftKvBytes(address === deleted ? null : plainContent(address)),
+            })),
+        });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof registerSessionDraftRoutes>[0];
+        typed.decorate('authenticate', async (request: { userId: string; authAuthority: 'present_user' }) => {
+            request.userId = account.id;
+            request.authAuthority = 'present_user';
+        });
+        registerSessionDraftRoutes(typed);
+        try {
+            draftSql.queries.length = 0;
+            const response = await app.inject({
+                method: 'POST',
+                url: '/v2/account/session-drafts/list',
+                payload: { sessionIds: [present!.sessionId, deleted!.sessionId, inaccessible!.sessionId, absent!.sessionId, present!.sessionId] },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({
+                items: [
+                    { address: present, revision: 3, content: { t: 'plain' } },
+                    { address: deleted, revision: 3, content: null },
+                ],
+            });
+            expect(response.json().items).toHaveLength(2);
+            const reads = draftSql.queries.filter(query => /^SELECT\s/i.test(query) && /\bUserKVStore\b/i.test(query));
+            expect(reads).toHaveLength(1);
+            expect(reads[0]).toMatch(/\bIN\s*\(/i);
+        } finally {
+            await app.close();
+        }
+    });
 
     it('converts both Discussion draft families with complete coverage and exact replay in both directions', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -416,7 +516,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: `s-${randomUUID()}`, metadata: '{}', encryptionMode: 'plain' } });
-        const share = await db.sessionShare.create({ data: { sessionId: session.id, sharedWithUserId: recipient.id, sharedByUserId: owner.id, accessLevel: 'view' } });
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, accountId: recipient.id, createdByAccountId: owner.id, accessLevel: 'view' } });
         const address = { kind: 'session' as const, sessionId: session.id };
         expect(await mutateSessionDraft({ accountId: recipient.id, address, expectedRevision: 'absent', content: plainContent(address) })).toMatchObject({ status: 'updated' });
         await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'legacy_external_unknown' } });
@@ -424,7 +524,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         expect(await readSessionDraft({ accountId: recipient.id, address })).toEqual({ status: 'absent' });
         expect(await mutateSessionDraft({ accountId: recipient.id, address, expectedRevision: 0, content: null })).toEqual({ status: 'sessionUnavailable' });
         await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'hosted' } });
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         expect((await listSessionDrafts({ accountId: recipient.id, limit: 10 })).items).toEqual([]);
         expect(await readSessionDraft({ accountId: recipient.id, address })).toEqual({ status: 'absent' });
     });
@@ -699,13 +799,13 @@ describe('sessionDraftService (SQLite integration)', () => {
             teamId: team.id, accountId: actor.id, role: grantKind === 'group' ? 'guest' : 'member',
         } });
         if (grantKind === 'team') {
-            await db.sessionTeamGrant.create({ data: { teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
+            await db.sessionGrant.create({ data: { principalKind: 'team', teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
         } else {
-            const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Authors', nameKey: 'authors' } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Authors') } });
             await db.teamGroupMembership.create({ data: {
                 teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
             } });
-            await db.sessionGroupGrant.create({ data: { teamGroupId: group.id, sessionId: session.id, effectiveAt: new Date() } });
+            await db.sessionGrant.create({ data: { principalKind: 'group', teamGroupId: group.id, sessionId: session.id, effectiveAt: new Date() } });
         }
         const address = { kind: 'run' as const, sessionId: session.id, runId: 'run-a' };
         expect(await mutateSessionDraft({
@@ -738,7 +838,7 @@ describe('sessionDraftService (SQLite integration)', () => {
             authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member' } });
-        await db.sessionTeamGrant.create({ data: { teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
         const address = { kind: 'run' as const, sessionId: session.id, runId: 'qualified-run' };
         const authentication = {
             env: process.env,
@@ -784,7 +884,7 @@ describe('sessionDraftService (SQLite integration)', () => {
                 accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
             } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member' } });
-            await db.sessionTeamGrant.create({ data: { teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
+            await db.sessionGrant.create({ data: { principalKind: 'team', teamId: team.id, sessionId: session.id, effectiveAt: new Date() } });
             return session;
         };
         const openTeam = await db.team.create({ data: { name: 'Open drafts' } });
@@ -904,27 +1004,6 @@ describe('sessionDraftService (SQLite integration)', () => {
             expect(await readSessionDraft({ accountId: owner.id, address }))
                 .toMatchObject({ status: 'present', record: { address, revision: 0 } });
         }
-    });
-
-    it('excludes V2 Session-bound rows from the Account encryption-mode transition', async () => {
-        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
-        const session = await db.session.create({
-            data: { accountId: account.id, tag: `s-${randomUUID()}`, metadata: '{}', encryptionMode: 'plain' },
-        });
-        const newAddress = { kind: 'newSession' as const, draftId: randomUUID() };
-        const runAddress = { kind: 'run' as const, sessionId: session.id, runId: 'r1' };
-        await mutateSessionDraft({ accountId: account.id, address: newAddress, expectedRevision: 'absent', content: plainContent(newAddress) });
-        await mutateSessionDraft({ accountId: account.id, address: runAddress, expectedRevision: 'absent', content: plainContentV2(runAddress) });
-
-        expect(await inTx((tx) => migrateNewSessionDraftsForAccountModeInTx(tx, {
-            accountId: account.id,
-            toMode: 'e2ee',
-            directive: {
-                items: [{ address: newAddress, expectedRevision: 0, content: { t: 'encrypted', c: 'migrated' } }],
-            },
-        }))).toMatchObject({ status: 'applied', records: [{ address: newAddress, revision: 1 }] });
-        expect(await readSessionDraft({ accountId: account.id, address: runAddress }))
-            .toMatchObject({ record: { revision: 0, content: { t: 'plain' } } });
     });
 
     it('registers the V2 route epoch and keeps V2 addresses unrepresentable on V1 routes', async () => {

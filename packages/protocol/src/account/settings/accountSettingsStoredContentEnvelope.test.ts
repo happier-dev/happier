@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getAccountScopedBlobCiphertextBase64LengthV1 } from '../../crypto/accountScopedCipher.js';
+import { getAccountScopedBlobCiphertextLengthV2, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES } from './catalog/accountSettingBounds.js';
 import {
   ACCOUNT_SETTINGS_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES,
@@ -36,7 +36,7 @@ describe('AccountSettingsStoredContentEnvelopeSchema', () => {
 
   it('keeps oversized encrypted snapshots readable while bounding V2 writes from the canonical cipher length', () => {
     expect(ACCOUNT_SETTINGS_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES).toBe(
-      getAccountScopedBlobCiphertextBase64LengthV1(ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
+      getAccountScopedBlobCiphertextLengthV2(ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
     );
     expect(AccountSettingsV2UpdateRequestSchema.safeParse({
       expectedVersion: 0,
@@ -58,6 +58,21 @@ describe('AccountSettingsStoredContentEnvelopeSchema', () => {
       expectedVersion: 0,
       content: { t: 'encrypted', c: oversizedCiphertext },
     }).success).toBe(false);
+  });
+
+  it('admits a v2 ciphertext for a full-size Settings document', () => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(9) };
+    const seal = (bytes: number) => sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, writeRule: 'current',
+      payload: plainEnvelopeWithDocumentUtf8Bytes(bytes).v,
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    const parsesWrite = (c: string) => AccountSettingsV2UpdateRequestSchema.safeParse({
+      expectedVersion: 0, content: { t: 'encrypted', c },
+    }).success;
+    expect(parsesWrite(seal(ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES))).toBe(true);
+    expect(parsesWrite(seal(ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES + 3))).toBe(false);
   });
 
   it('bounds canonical plain document writes while retaining oversized plain snapshots for migration reads', () => {

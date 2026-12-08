@@ -1,8 +1,7 @@
-export const OPEN_CODE_RESUME_REACHABILITY_UNSUPPORTED = Object.freeze({
-  ok: false,
-  reason: 'opencode_state_not_shared',
-} as const);
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
+import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../systemTool.js';
 
-export function resolveOpenCodeResumeReachabilityUnsupported(): typeof OPEN_CODE_RESUME_REACHABILITY_UNSUPPORTED {
-  return OPEN_CODE_RESUME_REACHABILITY_UNSUPPORTED;
-}
+export const verifyOpenCodeResumeReachable = createAcpSessionLoadResumeReachabilityProbe(
+  { toolId: OPEN_CODE_SYSTEM_TOOL_ID, args: ['acp'] },
+  { inspectionUnavailable: 'opencode_resume_inspection_unavailable', unreachable: 'opencode_resume_unreachable' },
+);

@@ -1,8 +1,11 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
+import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
+  type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { WorkflowHttpErrorDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
-import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionDetailSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDeleteResponseSchema, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse, type AutomationDeleteResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionDetailSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDeleteResponseSchema, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse, type AutomationDeleteResponse, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationDefinitionListResponse, AutomationDefinitionListRequest, AutomationDefinitionDetail, AutomationDefinitionCreateRequest, AutomationDefinitionPatchRequest, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
 
 import {
@@ -14,7 +17,7 @@ import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBas
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 
 // The incumbent Automation HTTP owner budget applies to every definition operation.
-const AUTOMATION_HTTP_TIMEOUT_MS = 15_000;
+export const AUTOMATION_HTTP_TIMEOUT_MS = 15_000;
 
 function unresolvedMutationReceipt(cause: unknown): never {
   throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
@@ -39,33 +42,59 @@ function automationHttpError(status: number, body: unknown) {
   if (code === 'automation_disabled' || code === 'automation_not_found') return createHttpStatusError(status, message, code);
   const semanticFailure = code ? normalizeWorkflowActionThrownError(Object.assign(new Error(message), { code })) : null;
   if (semanticFailure && (semanticFailure.errorCode !== 'storage_unavailable' || code === 'storage_unavailable')) {
-    return createHttpStatusError(status, message, semanticFailure.errorCode);
+    // Keep the validated refusal for the Action diagnostic alongside the HTTP status.
+    return Object.assign(createHttpStatusError(status, message, semanticFailure.errorCode), {
+      cause: semanticFailure,
+      ...('details' in semanticFailure ? { details: semanticFailure.details } : {}),
+    });
   }
   return Object.assign(createHttpStatusError(status, message, 'workflow_http_error'), {
     details: WorkflowHttpErrorDetailsV1Schema.parse({ status, ...(code ? { code } : {}) }),
   });
 }
 
+function throwAutomationMutationHttpError(status: number, body: unknown): never {
+  const rollback = readHomeDomainConfirmedRollbackV1(status, body);
+  if (rollback) throw Object.assign(new Error(rollback.code), rollback);
+  const error = automationHttpError(status, body);
+  if (status >= 500) return unresolvedMutationReceipt(error);
+  throw error;
+}
+
+export async function listAutomationAttentionRuns({ token, cursor, signal }: Readonly<{
+  token: string; cursor?: string; signal?: AbortSignal;
+}>) {
+  const search = new URLSearchParams({ attention: 'required' });
+  if (cursor !== undefined) search.set('cursor', cursor);
+  const response = await axios.get(`${resolveServerHttpBaseUrl()}/v3/automations/runs?${search.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` }, signal,
+    timeout: AUTOMATION_HTTP_TIMEOUT_MS,
+    validateStatus: () => true,
+  });
+  if (response.status < 200 || response.status >= 300) throw automationHttpError(response.status, response.data);
+  return AutomationV3RunListResponseSchema.parse(response.data);
+}
+
 export async function listAutomationDefinitions(params: Readonly<Partial<AutomationDefinitionListRequest> & {
   token: string;
   signal?: AbortSignal;
 }>): Promise<AutomationDefinitionListResponse> {
-  const query = AutomationDefinitionListRequestSchema.parse({
-    ...(params.limit === undefined ? {} : { limit: params.limit }),
-    ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
-    ...(params.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: params.workflowDefinitionId }),
-    ...(params.scopeSessionId === undefined ? {} : { scopeSessionId: params.scopeSessionId }),
-    ...(params.scope === undefined ? {} : { scope: params.scope }),
-    ...(params.managedTarget === undefined ? {} : { managedTarget: params.managedTarget }),
-    ...(params.includeUnindexedManagedTargets === undefined ? {} : { includeUnindexedManagedTargets: params.includeUnindexedManagedTargets }),
-    ...(params.managedTargetUnindexed === undefined ? {} : { managedTargetUnindexed: params.managedTargetUnindexed }),
-  });
+  const { token, signal, ...input } = params;
+  const query = AutomationDefinitionListRequestSchema.parse(input);
   const search = new URLSearchParams({ limit: String(query.limit) });
   if (query.cursor) search.set('cursor', query.cursor);
   if (query.workflowDefinitionId) search.set('workflowDefinitionId', query.workflowDefinitionId);
   if (query.scopeSessionId) search.set('scopeSessionId', query.scopeSessionId);
   if (query.scope) search.set('scope', query.scope);
-  const response = await axios.get(
+  const options = {
+    headers: { Authorization: `Bearer ${token}` },
+    ...(signal === undefined ? {} : { signal }),
+    timeout: AUTOMATION_HTTP_TIMEOUT_MS,
+    validateStatus: () => true,
+  };
+  const response = query.healthCheckSources !== undefined || query.subject !== undefined || query.actionId !== undefined || query.workflowDefinitionIds !== undefined || query.workflowSummaries === true || query.managedTarget !== undefined || query.managedTargetUnindexed !== undefined
+    ? await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query`, query, options)
+    : await axios.get(
     `${resolveServerHttpBaseUrl()}/v3/automations?${search.toString()}`,
     options,
   );
@@ -74,6 +103,38 @@ export async function listAutomationDefinitions(params: Readonly<Partial<Automat
     throw automationHttpError(response.status, response.data);
   }
   return AutomationDefinitionListResponseSchema.parse(response.data);
+}
+
+/** Trigger-set readers consume admitted detail pages instead of hydrating summaries one by one. */
+export async function readAutomationTriggerEventDeclarations(params: Readonly<{
+  token: string; input: AutomationTriggerEventDeclarationsRequest; signal?: AbortSignal;
+}>) {
+  const response = await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query`,
+    AutomationTriggerEventDeclarationsRequestSchema.parse(params.input), {
+      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
+      ...(params.signal === undefined ? {} : { signal: params.signal }),
+      timeout: AUTOMATION_HTTP_TIMEOUT_MS, validateStatus: () => true,
+    });
+  if (response.status < 200 || response.status >= 300) throw automationHttpError(response.status, response.data);
+  return AutomationTriggerEventDeclarationsResponseSchema.parse(response.data);
+}
+
+export async function listAutomationDefinitionDetails(params: Readonly<Partial<AutomationDefinitionListRequest> & {
+  token: string;
+  signal?: AbortSignal;
+}>): Promise<AutomationDefinitionDetailsResponse> {
+  const { token, signal, ...input } = params;
+  const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+  const response = await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query`, query, {
+    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${token}` },
+    ...(signal === undefined ? {} : { signal }),
+    timeout: AUTOMATION_HTTP_TIMEOUT_MS,
+    validateStatus: () => true,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw automationHttpError(response.status, response.data);
+  }
+  return AutomationDefinitionDetailsResponseSchema.parse(response.data);
 }
 
 /** Admission preserves the explicit Workflow correspondence supplied by the saved Automation owner. */
@@ -114,8 +175,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   });
 
   if (response.status < 200 || response.status >= 300) {
-    if (response.status >= 500) return unresolvedMutationReceipt(automationHttpError(response.status, response.data));
-    throw automationHttpError(response.status, response.data);
+    return throwAutomationMutationHttpError(response.status, response.data);
   }
   try {
     return AutomationV3RunMutationResponseSchema.parse(response.data);
@@ -141,7 +201,7 @@ async function requestAutomationDefinition(params: Readonly<{
   });
   if (response.status === 404 && params.method === 'GET') return null;
   if (response.status < 200 || response.status >= 300) {
-    if (params.method !== 'GET' && response.status >= 500) return unresolvedMutationReceipt(automationHttpError(response.status, response.data));
+    if (params.method !== 'GET') return throwAutomationMutationHttpError(response.status, response.data);
     throw automationHttpError(response.status, response.data);
   }
   return response.data;

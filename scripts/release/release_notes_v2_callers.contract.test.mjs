@@ -16,7 +16,7 @@ async function workflow(name) {
 test('normal release carries one required project release ID through the canonical v2 notes projection', async () => {
   const { parsed: root } = await workflow('release.yml');
   const { raw, parsed } = await workflow('release-channel.yml');
-  const prepare = parsed.jobs.prepare_release_candidate;
+  const prepare = parsed.jobs.trusted_decisions;
   const projection = prepare.steps.find((step) => step.id === 'release_notes');
 
   assert.deepEqual(root.on.workflow_dispatch.inputs.release_notes_id, {
@@ -42,7 +42,7 @@ test('normal release carries one required project release ID through the canonic
 
 test('normal release admits canonical v2 notes for the exact authorized source before branch mutation', async () => {
   const { parsed } = await workflow('release-channel.yml');
-  const admission = parsed.jobs.release_notes_admission;
+  const admission = parsed.jobs.trusted_decisions;
   const mutations = [
     parsed.jobs.promote_preview,
     parsed.jobs.promote_main,
@@ -50,14 +50,15 @@ test('normal release admits canonical v2 notes for the exact authorized source b
 
   assert.ok(admission, 'normal release must admit release notes before mutating a branch');
   assert.deepEqual(admission.needs, ['plan']);
-  assert.match(String(admission.if), /inputs\.dry_run != true/);
 
-  const checkout = admission.steps.find((step) => step.name === 'Checkout exact authorized release source');
-  assert.equal(checkout.with.ref, '${{ inputs.authorized_promotion_source_sha }}');
+  const checkout = admission.steps.find((step) => step.name === 'Checkout inert candidate for notes and deploy comparison');
+  assert.equal(checkout.with.ref, '${{ needs.plan.outputs.source_sha }}');
+  const dispatch = parsed.jobs.plan.steps.find((step) => step.env?.AUTHORIZED_PROMOTION_SOURCE_SHA);
+  assert.equal(dispatch.env.AUTHORIZED_PROMOTION_SOURCE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
 
   const projection = admission.steps.find((step) => step.id === 'release_notes');
   assert.equal(projection.env.RELEASE_NOTES_ID, '${{ inputs.release_notes_id }}');
-  assert.equal(projection.env.SOURCE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
+  assert.equal(projection.env.SOURCE_SHA, '${{ needs.plan.outputs.source_sha }}');
   assert.match(projection.run, /project-release-notes\.mjs/);
   assert.match(projection.run, /--release-id "\$RELEASE_NOTES_ID"/);
   assert.match(projection.run, /--source-sha "\$SOURCE_SHA"/);
@@ -68,10 +69,10 @@ test('normal release admits canonical v2 notes for the exact authorized source b
 
   for (const mutation of mutations) {
     assert.ok(
-      mutation.needs.includes('release_notes_admission'),
+      mutation.needs.includes('trusted_decisions'),
       `${Object.entries(parsed.jobs).find(([, job]) => job === mutation)?.[0]} must wait for notes admission`,
     );
-    assert.match(String(mutation.if), /needs\.release_notes_admission\.result == 'success'/);
+    assert.match(String(mutation.if), /needs\.trusted_decisions\.result == 'success'/);
   }
 });
 

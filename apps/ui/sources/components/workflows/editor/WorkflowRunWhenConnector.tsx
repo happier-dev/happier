@@ -1,18 +1,17 @@
 import * as React from 'react';
-import { WorkflowRunWhenV1Schema, type WorkflowRunWhenV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowRunWhenV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 /**
- * A block's run-when edge (D9): which outcome of the previous step lets it run. The coordinator, not
- * this presentation, owns the outcome predicate.
+ * The reader for an older definition's positional run-when edge (D9), kept so a draft that still carries one says so
+ * in the gap above the block. Authoring no longer writes it: a block's own failure handling and retries are edited in
+ * Step options (`WorkflowStepFailureOptions`), and an older edge updates through the canonical ordered-sequence
+ * migration. The coordinator, not this presentation, owns the outcome predicate.
  *
- * The default ("if it succeeds") is the document's reading order and says nothing (lab `editor-E1`);
- * only a block that runs after a failure, or either way, names its edge in the gap above it. The
- * choice itself is a step option, edited in Step options like every other step-level setting.
+ * The default ("if it succeeds") is the document's reading order and says nothing (lab `editor-E1`).
  */
 function formatRunWhen(value: WorkflowRunWhenV1): string {
     return value === 'failure' ? t('workflows.runWhen.ifFailure')
@@ -23,23 +22,4 @@ function formatRunWhen(value: WorkflowRunWhenV1): string {
 export function WorkflowRunWhenCaption(props: Readonly<{ value: WorkflowRunWhenV1 | undefined; testID: string }>): React.ReactElement | null {
     if (props.value === undefined || props.value === 'success') return null;
     return <Text testID={props.testID} numberOfLines={1} style={workflowEditorStyles.blockGapCaption}>{formatRunWhen(props.value)}</Text>;
-}
-
-/** Step options' Run when row: Success · Failure · Always, relative to the previous step. */
-export function WorkflowRunWhenOption(props: Readonly<{
-    value: WorkflowRunWhenV1 | undefined;
-    onChange: (value: WorkflowRunWhenV1) => void;
-    testIDPrefix: string;
-}>): React.ReactElement {
-    return (
-        <SegmentedChoiceItem<WorkflowRunWhenV1>
-            title={t('workflows.runWhen.title')}
-            subtitle={t('workflows.runWhen.previousStep')}
-            value={props.value ?? 'success'}
-            testIDPrefix={props.testIDPrefix}
-            options={WorkflowRunWhenV1Schema.options.map(id => ({ id, label: id === 'failure' ? t('workflows.runWhen.failure')
-                : id === 'always' ? t('workflows.runWhen.always') : t('workflows.runWhen.success') }))}
-            onChange={props.onChange}
-        />
-    );
 }

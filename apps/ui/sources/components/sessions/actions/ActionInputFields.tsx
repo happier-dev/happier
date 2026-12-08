@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -6,13 +7,19 @@ import {
     isSameActionInputOptionValue,
     readActionInputOptionValue,
     type ActionInputFieldHint,
+    type ActionInputOption,
     type ActionInputOptionValue,
     type EffectiveActionInputField,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import {
+    HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+    HappierField,
     HappierForm,
+    HappierPressable,
+    happierFormMarksOptionalFields,
     HappierInputField,
     patchHappierActionInputPath,
+    planHappierSelectOptions,
     readHappierActionInputPath,
     resolveHappierActionFieldPresentation,
     type HappierActionFieldPresentation,
@@ -20,21 +27,30 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { SurfaceStateCard } from '@/components/ui/surfaces';
+import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
+import { DropdownMenu, type DropdownMenuFooterNote } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Modal } from '@/modal';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { InputFieldOptionsState } from './inputFieldOptionsStore';
+import { ActionInputOptionsNotice } from './ActionInputOptionsNotice';
 import { t } from '@/text';
 import type { ResolveSessionActionFieldOptions } from './sessionActionFieldOptions';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { InputTypePickerHostProvider } from './InputTypePickerHostProvider';
 
-export type ActionFieldOption = Readonly<{
-    value: ActionInputOptionValue;
-    label: string;
-    /** Host-resolved account labels can include a bounded, safe subtitle. */
-    description?: string;
-    disabled?: boolean;
-}>;
+export type ActionFieldOption = ActionInputOption;
 
 const FIELD_STYLE = { marginTop: 10 } as const;
+/** A framed marked choice's press spans its field; the drawn box inside carries the focus ring. */
+const FIELD_TRIGGER_STYLE = { alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } as const;
+const CHOICE_ACTION_VALUE = { kind: 'choice-action' } as const;
 
 /** Compatibility names for existing core callers; algorithms live in plugin-ui presentation. */
 export const getValueAtPath = readHappierActionInputPath;
@@ -53,14 +69,7 @@ function readActionInputSelectionForPresentation(
     });
 }
 
-/**
- * The presentation this file renders a field from, for a given input record.
- *
- * Exported so the transcript row's height-bearing descriptor
- * (`resolveSessionActionDraftHeightBearingPaint`) reads the SAME resolution — including the exact
- * `text` value a `HappierTextField` displays — instead of restating the widget/display rule in a
- * second place where it can drift from the paint.
- */
+/** The presentation this file renders a field from, for a given input record. */
 export function resolveActionFieldPresentationForInput(
     field: ActionInputFieldHint,
     input: Record<string, unknown>,
@@ -76,6 +85,40 @@ export function resolveActionFieldPresentationForInput(
     );
 }
 
+/** A declared choice reads by the same options as its picker; unavailable choices never become raw identifiers. */
+export function formatActionInputFieldChoice(
+    field: ActionInputFieldHint,
+    value: unknown,
+    resolveOptions: ResolveSessionActionFieldOptions,
+): string | null {
+    if (field.widget !== 'select' && field.widget !== 'multiselect') return null;
+    const selection = readActionInputSelectionForPresentation(field, value);
+    const values = field.widget === 'multiselect' && Array.isArray(selection) ? selection
+        : selection === undefined ? [] : [selection];
+    if (values.length === 0) return null;
+    const options = resolveOptions(field);
+    const labels = values.map(selected => options.find(option => isSameActionInputOptionValue(selected, option.value))?.label);
+    if (labels.every(label => label !== undefined)) return labels.join(', ');
+    if (selection === null || selection === '') return null;
+    if (field.allowCustomValue === true) return null;
+    return resolveOptions.state?.(field).status === 'loading' ? t('common.loading') : t('common.unavailable');
+}
+
+function OptionsEmptyAction(props: Readonly<{
+    action: NonNullable<InputFieldOptionsState['emptyAction']>;
+    pluginId: string;
+    pickerContext: ResolveSessionActionFieldOptions['pickerContext'];
+}>) {
+    const navigation = usePluginSurfaceDestinationNavigationBinding();
+    const localize = usePluginLocalizedTextResolver({ projection: props.pickerContext?.pluginUiProjection ?? navigation?.projection });
+    if (!navigation) return null;
+    const label = localize(props.pluginId, props.action.label);
+    return <RoundButton size="small" display="secondary" title={label} accessibilityLabel={label} action={async () => {
+        const result = await navigation.openSurface({ destination: props.action.destination }, props.pickerContext?.accountLifetime?.scope);
+        if (!result.ok) Modal.alert(t('common.unavailable'));
+    }} />;
+}
+
 export function ActionInputFields(props: Readonly<{
     /**
      * Forms resolve visibility, requiredness, and disabled state at the Protocol
@@ -87,9 +130,40 @@ export function ActionInputFields(props: Readonly<{
     /** Submission state projected by the form lifecycle owner. */
     busy?: boolean;
     resolveFieldOptions: ResolveSessionActionFieldOptions;
+    presentMarkedOptions?: boolean;
+    /**
+     * A host's identity mark for a field's choices (Setup's resource field wears its platform's mark, as its New name
+     * does): it stands for every option's declared glyph, in the menu and on the field, so the marks agree (R3 D10).
+     */
+    resolveOptionMark?: (field: EffectiveActionInputField) => React.ReactNode | undefined;
+    /**
+     * A marked choice's state at its row's end ("Connected", or "Signed out" in the warning ink): an account picker's
+     * rows say which accounts work now (lab machine-pick-1204 o-2acc).
+     */
+    resolveOptionStatus?: (field: EffectiveActionInputField, option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
+    /** One quiet line under a marked choice's rows (where an account's key stays), set on the menu's row columns. */
+    resolveChoiceFooter?: (field: EffectiveActionInputField) => DropdownMenuFooterNote | undefined;
+    resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{
+        label: string;
+        run: () => void;
+        presentation?: 'dropdown';
+    }> | undefined;
+    /** The host's next step beside a settled empty choice list, when the plugin declares none of its own. */
+    resolveOptionsEmptyAction?: (field: EffectiveActionInputField) => Readonly<{ label: string; onPress: () => void; testID?: string }> | undefined;
     onPatch: (patch: Record<string, unknown>) => void;
     resolveFieldTestID?: (field: EffectiveActionInputField) => string | undefined;
-    /** `none`: an enclosing row already names the field, so the control draws no label of its own. */
+    /** The form owner's validation for one field, said under that field. */
+    resolveFieldIssue?: (field: EffectiveActionInputField) => string | undefined;
+    /**
+     * The choice above that this field waits on, by its drawn label, when the form owner holds the field back until it
+     * is made (Setup's Project before an account is chosen): the field stays closed and says what to choose first.
+     */
+    resolveFieldWaitsOn?: (field: EffectiveActionInputField) => string | undefined;
+    /**
+     * `none`: an enclosing row already names the field, so the control draws no label of its own. `field`: each field
+     * stands on its host's flow grid (a machine flow step's pairs): its label over its box, with no row around it and
+     * no space of its own above it.
+     */
     frame?: 'field' | 'none';
     getChipAccessibilityLabel?: (args: Readonly<{
         field: EffectiveActionInputField;
@@ -102,10 +176,11 @@ export function ActionInputFields(props: Readonly<{
 
     return (
         <InputTypePickerHostProvider enabled={props.fields.some((field) => field.inputType !== undefined)}
+            requiresPluginTypes={props.fields.some(field => field.inputType !== undefined && 'pluginId' in field.inputType)}
             {...props.resolveFieldOptions.pickerContext}>
         <CoreCollectionScope>
-        <HappierForm busy={props.busy}>
-            {props.fields.map((field) => {
+        <HappierForm busy={props.busy} marksOptionalFields={happierFormMarksOptionalFields(props.fields)}>
+            {props.fields.map((field, index) => {
                 const path = typeof field?.path === 'string' ? field.path : '';
                 const widget = typeof field?.widget === 'string' ? field.widget : '';
                 if (!path || !widget) return null;
@@ -114,9 +189,20 @@ export function ActionInputFields(props: Readonly<{
                 const selection = readActionInputSelectionForPresentation(field, value);
                 const choices = widget === 'select' || widget === 'multiselect';
                 const optionState = choices ? props.resolveFieldOptions.state?.(field) : undefined;
+                const inputTypePluginId = field.inputType && 'pluginId' in field.inputType ? field.inputType.pluginId : undefined;
+                // Choices that read another field's answer wait for it: the field stays closed and says what to choose
+                // first, rather than reporting the owner's dependency refusal as a failed read.
+                const waitsOn = optionState?.status === 'failed' && optionState.errorCode === 'missing_option_dependency'
+                    ? props.fields.find(candidate => candidate.path === optionState.requiredDraftPath) : undefined;
+                const waitsOnLabel = props.resolveFieldWaitsOn?.(field)
+                    ?? (waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined);
+                const waitingReading = waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
-                const options: readonly HappierSelectOption<ActionInputOptionValue>[] = choices
+                const choiceAction = widget === 'select' && !field.allowCustomValue
+                    && (optionState === undefined || optionState.status === 'ready')
+                    ? props.resolveChoiceAction?.(field) : undefined;
+                const options: Array<HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>> = choices
                     ? props.resolveFieldOptions(field).map((option) => ({
                         ...option,
                         accessibilityLabel: props.getChipAccessibilityLabel?.({
@@ -126,6 +212,26 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
+                // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
+                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: 'add' });
+                const onChange = (next: unknown) => {
+                    if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
+                    else props.onPatch(patchHappierActionInputPath(props.input, path, next));
+                };
+                const mark = props.presentMarkedOptions ? props.resolveOptionMark?.(field) : undefined;
+                const markedChoiceLoading = mark !== undefined && optionState?.status === 'loading';
+                if (widget === 'select' && !field.allowCustomValue
+                    && (markedChoiceLoading || ((optionState === undefined || optionState.status === 'ready')
+                        && (choiceAction?.presentation === 'dropdown' || mark !== undefined
+                            || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
+                    return <MarkedActionChoice key={path} label={label} frame={props.frame} theme={presentationTheme} value={selection}
+                        status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
+                        footer={props.resolveChoiceFooter?.(field)}
+                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
+                        options={options} disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
+                        testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
+                }
+                const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
                 const toggleLabel = widget === 'boolean'
                     ? props.getChipAccessibilityLabel?.({
                         field,
@@ -139,20 +245,31 @@ export function ActionInputFields(props: Readonly<{
                         field={{ ...field, title: label }}
                         value={value}
                         selection={selection}
-                        options={options}
-                        {...(optionState === undefined ? {} : { optionsStatus: optionState.status })}
-                        optionsNotice={optionState?.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('workflows.start.choicesFailed')}
-                            diagnosticCode={optionState.errorCode}
-                            action={props.resolveFieldOptions.retry ? { label: t('common.retry'), onPress: props.resolveFieldOptions.retry } : undefined} /> : null}
-                        disabled={!props.editable}
+                        // A field that waits on another has nothing to read yet: it says what to choose first, with no list
+                        // and no "Loading" under it (nothing is loading until that choice is made).
+                        {...(waitingReading === undefined ? { options } : {})}
+                        {...(optionState === undefined || waitingReading !== undefined ? {} : { optionsStatus: optionState.status })}
+                        {...(waitingReading === undefined ? {} : { valueLabel: waitingReading })}
+                        optionsNotice={optionState?.status === 'failed' && waitingReading === undefined
+                            ? <ActionInputOptionsNotice state={optionState} retry={props.resolveFieldOptions.retry} /> : null}
+                        optionsEmptyAction={optionState?.emptyAction && inputTypePluginId && !props.busy
+                            ? <OptionsEmptyAction action={optionState.emptyAction} pluginId={inputTypePluginId}
+                                pickerContext={props.resolveFieldOptions.pickerContext} />
+                            : hostEmptyAction && !props.busy ? <RoundButton size="small" display="secondary" title={hostEmptyAction.label}
+                                accessibilityLabel={hostEmptyAction.label} onPress={hostEmptyAction.onPress} testID={hostEmptyAction.testID} />
+                            : undefined}
+                        disabled={!props.editable || waitingReading !== undefined}
+                        issue={props.resolveFieldIssue?.(field)}
                         isEqual={isSameActionInputOptionValue}
                         keyForOption={(option) => actionInputOptionValueKey(option.value)}
                         {...(toggleLabel === undefined ? {} : { toggleLabel })}
                         {...(widget === 'boolean' ? {} : { controlTestID: props.resolveFieldTestID?.(field) })}
                         {...(props.frame === undefined ? {} : { frame: props.frame })}
-                        style={FIELD_STYLE}
+                        // An unframed field stands on its host's line (a Workflow binding), and a flow field on its host's grid:
+                        // the first field keeps that line's top edge.
+                        {...(props.frame !== undefined && index === 0 ? {} : { style: FIELD_STYLE })}
                         theme={presentationTheme}
-                        onChange={(next) => props.onPatch(patchHappierActionInputPath(props.input, path, next))}
+                        onChange={onChange}
                     />
                 );
             })}
@@ -160,4 +277,82 @@ export function ActionInputFields(props: Readonly<{
         </CoreCollectionScope>
         </InputTypePickerHostProvider>
     );
+}
+
+/**
+ * A fixed choice with a declared mark, or an explicit trailing mode switch. The shared option plan owns the value.
+ * `field` (a flow step): a field like its siblings, its label over the drawn box on the grid's own edge, the menu
+ * hanging from that box (lab machine-pick-1204 o-2 / o-2acc). Otherwise a page field row; `none` inside its host's row.
+ */
+function MarkedActionChoice(props: Readonly<{
+    label: string;
+    frame: 'field' | 'none' | undefined;
+    theme: React.ComponentProps<typeof HappierField>['theme'];
+    value: ActionInputOptionValue | readonly ActionInputOptionValue[] | undefined;
+    options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
+    /** One mark for every choice in place of its declared glyph; the choice that makes a new one keeps its add mark. */
+    mark?: React.ReactNode;
+    status?: (option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
+    footer?: DropdownMenuFooterNote;
+    placeholder?: string;
+    disabled: boolean;
+    testID: string | undefined;
+    onChange: (value: unknown) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const [open, setOpen] = React.useState(false);
+    const boxRef = React.useRef<View>(null);
+    const choices = planHappierSelectOptions({
+        options: props.options, value: props.value, isEqual: isSameActionInputOptionValue,
+        keyForOption: option => actionInputOptionValueKey(option.value), disabled: props.disabled,
+    }).options;
+    const items = choices.map(({ key, option, selected, disabled }) => {
+        const status = option.value === CHOICE_ACTION_VALUE ? undefined : props.status?.(option);
+        return {
+        id: key, title: option.label, subtitle: option.description,
+        accessibilityLabel: status ? `${option.accessibilityLabel ?? option.label} · ${status.label}` : option.accessibilityLabel,
+        checked: selected, disabled,
+        ...(status ? { rightElement: <Text variant="meta" numberOfLines={1} style={{ color: status.tone === 'warning'
+            ? theme.colors.state.warning.textForeground : theme.colors.text.secondary }}>{status.label}</Text> } : {}),
+        icon: props.mark !== undefined && option.value !== CHOICE_ACTION_VALUE ? props.mark
+            : option.icon === undefined ? undefined : <Icon name={resolvePluginUiIconName(option.icon)}
+                size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+    };
+    });
+    const selected = items.find(item => item.checked);
+    const onSelect = (id: string) => {
+        const entry = choices.find(option => option.key === id);
+        if (entry && !entry.disabled) props.onChange(entry.nextValue());
+    };
+    const accessibilityLabel = selected ? `${props.label}: ${selected.title}` : props.label;
+    if (props.frame === 'field') {
+        return <HappierField label={props.label} theme={props.theme}>
+            <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
+                footerNote={props.footer} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.label}
+                trigger={({ open: menuOpen, toggle }) => <HappierPressable testID={props.testID} accessibilityRole="button"
+                    accessibilityLabel={accessibilityLabel} expanded={menuOpen} disabled={props.disabled} onPress={toggle}
+                    style={FIELD_TRIGGER_STYLE}>
+                    {state => renderDropdownItemTriggerRightElement({
+                        detail: selected?.title ?? null, open: menuOpen,
+                        detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary,
+                        field: resolveFieldBoxColors(theme, state.focused ? 'focused' : 'idle'), fieldSpan: 'row', boxRef,
+                        leading: selected?.icon ?? props.mark,
+                        placeholder: props.placeholder ?? t('common.choose'), placeholderColor: theme.colors.input.placeholder,
+                    })}
+                </HappierPressable>}
+                onSelect={onSelect} />
+        </HappierField>;
+    }
+    return <ListPresentationProvider value="page">
+        <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
+            testID={props.testID} footerNote={props.footer}
+            itemTrigger={{
+                title: props.frame === 'none' ? '' : props.label,
+                showSelectedSubtitle: false,
+                placeholder: props.placeholder,
+                field: { leading: selected?.icon ?? props.mark },
+                itemProps: { disabled: props.disabled, webRole: 'combobox', accessibilityLabel },
+            }}
+            onSelect={onSelect} />
+    </ListPresentationProvider>;
 }

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, createSessionFixture } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -8,12 +8,13 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { writeVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
+import { createRetainedVoiceAgentRpcBoundary, createRetainedVoiceAgentActionHttpBoundaries } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamStartV2RequestSchema,
@@ -84,6 +85,7 @@ function readBundledSpeech() { return speechSynthesizeRpc.mock.calls.map(([input
 const streamDeltas: { current: string[] } = { current: [] };
 const onInterruptDuringStream: { current: (() => void) | null } = { current: null };
 let retainedAgent: Awaited<ReturnType<typeof createRetainedVoiceAgentRpcBoundary>>;
+let actionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
 let turnIndex = 0;
 let streamMode: 'speech' | 'tool' | 'status' | 'cancelled' = 'speech';
 let playbackStarted: Promise<void> | undefined;
@@ -228,6 +230,7 @@ function registerStreamingPlaybackHooks(platform: 'ios' | 'web' = 'ios', ttsProv
     if (platform === 'web') webStorage = installLocalStorageMock();
     resetWebAudioContextForTests();
     retainedAgent = await createRetainedVoiceAgentRpcBoundary({ handleOtherRpc: answerVoiceAgentRpc });
+    actionBoundaries = [];
     const nativeSdkRpc = speechBoundary.machineRpc.getMockImplementation();
     speechBoundary.machineRpc.mockImplementation(async request => {
       if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
@@ -245,8 +248,13 @@ function registerStreamingPlaybackHooks(platform: 'ios' | 'web' = 'ios', ttsProv
     playbackStarted = undefined;
     observedStatuses.length = 0;
     streamEvents.clear();
-    account = await serveAccountHomes({ homes: [{ key: 'voice', serverUrl: 'https://streaming-voice.test',
+    account = await serveAccountHomes({ homes: [{ key: 'voice', serverUrl: 'https://streaming-voice.test', serverIdentityId: 'srv_streaming-voice',
       accountId: 'account-a', currentAccount: true, settings: buildAccountSettings(ttsProvider) }], route: createSessionReadBatchHttpBoundary(async request => {
+        for (const boundary of actionBoundaries) {
+          const response = await boundary.handle(request.url, { method: request.method, headers: request.headers, signal: request.signal,
+            ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+          if (response) return response;
+        }
         const machineReply = speechBoundary.answerMachineHttpRequest(request.url, 'machine-1', 'account-a', request);
         if (machineReply) return machineReply;
         const metadataReply = await sessionMetadata.handle(request.url.toString(), {
@@ -287,13 +295,22 @@ function registerStreamingPlaybackHooks(platform: 'ios' | 'web' = 'ios', ttsProv
             pending: { localId: body.localId, deliveryStatus: { status: 'external_handoff' } } });
         }
         if (request.method === 'POST' && /\/delivery\/handled$/.test(request.path)) return Response.json({});
-        return undefined;
+        return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method, headers: request.headers }) ?? undefined;
       }).handle });
     disconnect = await account.restoreActiveConnection();
     const { sync } = await import('@/sync/sync');
     await sync.resumeSync('manual');
     const serverId = account.homes.voice.id;
-    const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const actionAccount = await captureLazyActionAccountContext(serverId);
+    try {
+      if (!actionAccount.serverIdentityId) throw new Error('Expected the restored streaming Voice Action Home');
+      actionBoundaries = await createRetainedVoiceAgentActionHttpBoundaries({ serverUrl: actionAccount.endpointUrl,
+        serverIdentityId: actionAccount.serverIdentityId, accountId: actionAccount.accountId,
+        machineId: 'machine-1', dispatch: retainedAgent.dispatch });
+    } finally { actionAccount.dispose(); }
+    await vi.waitFor(() => expect(storage.getState().machines['machine-1']?.access?.resourceMode).toBe('plain'));
+    const machine = storage.getState().machines['machine-1']!;
     const target = createSessionFixture({ id: 's1', serverId, active: true, presence: 'online',
       metadata: { machineId: machine.id, path: '/workspace/s1', host: 'voice.test', flavor: 'claude',
         agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } });
@@ -378,6 +395,32 @@ describe('sendVoiceTextTurn streaming playback convergence', () => {
 
     const spoken = readBundledSpeech();
     expect(spoken.join(' ').replace(/\s+/g, ' ').trim()).toBe('Bundled first. Bundled second.');
+  });
+
+  it.each(['finish', 'interrupt', 'abort'] as const)('prefetches exactly one successor while playback is held: %s', async terminal => {
+    await establishProductionBinding();
+    streamDeltas.current = ['First sentence. ', 'Second sentence. ', 'Third sentence.'];
+    const first = speechBoundary.holdNextPlayback('encoded');
+    const playback = makePlaybackController();
+    const abort = new AbortController();
+    const send = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: buildAccountSettings('happier.voice.google/google-cloud-tts'),
+      userText: 'go', playbackController: playback, voiceAgentSessions, signal: abort.signal,
+    });
+    try {
+      await first.started;
+      await vi.waitFor(() => expect(readBundledSpeech()).toEqual(['First sentence.', 'Second sentence.']));
+      expect(encodedAudio.start).toHaveBeenCalledTimes(1);
+      if (terminal === 'interrupt') playback.interrupt();
+      if (terminal === 'abort') abort.abort();
+      first();
+      await send;
+      expect(encodedAudio.start).toHaveBeenCalledTimes(terminal === 'finish' ? 3 : 1);
+      expect(readBundledSpeech()).toEqual(terminal === 'finish'
+        ? ['First sentence.', 'Second sentence.', 'Third sentence.']
+        : ['First sentence.', 'Second sentence.']);
+    } finally { playback.interrupt(); first(); await send.catch(() => {}); }
   });
 
   it.each(['device', 'happier.voice.google/google-cloud-tts'])('preserves normalized inline code and link labels through %s streamed playback', async provider => {
@@ -505,7 +548,7 @@ describe.each([
     );
 
     expect(provider === 'local_neural' ? speechBoundary.daemonStreamStartRpc : speechSynthesizeRpc,
-      outcome.error instanceof Error ? outcome.error.message : undefined).toHaveBeenCalledTimes(1);
+      outcome.error instanceof Error ? outcome.error.message : undefined).toHaveBeenCalledTimes(failure === 'playback_start' ? 2 : 1);
     expect(provider === 'local_neural' ? outputStart : encodedAudio.start).toHaveBeenCalledTimes(failure === 'synthesis' ? 0 : 1);
     expect(outcome).toMatchObject({
       ok: false,
@@ -571,7 +614,7 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
     expect(encodedAudio.stop).toHaveBeenCalledTimes(1);
     expect(encodedAudio.start).toHaveBeenCalledTimes(1);
-    expect(speechSynthesizeRpc).toHaveBeenCalledTimes(1);
+    expect(speechSynthesizeRpc).toHaveBeenCalledTimes(2);
     expect(events.indexOf('stop')).toBeLessThan(events.indexOf('turn:settled'));
     expect(voiceConversationRuntimeMachine.getSnapshot()).toMatchObject({
       state: 'connected',

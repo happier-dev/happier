@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 
-import type { AgentExecutionTargetV1 } from '@happier-dev/protocol';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { stripBackendTargetSourceKind } from '@/agents/backendCatalog/backendTargetRouteParams';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
-import { resolvePreferredBackendTargetFromProjection } from '@/agents/backendCatalog/resolvePreferredBackendTargetFromProjection';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
@@ -18,9 +19,13 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { CAPABILITIES_REQUEST_NEW_SESSION } from '@/capabilities/requests';
 import { useAiLaunchProfilesWithReadState } from '@/sync/store/useAiLaunchProfiles';
-import { useSetting, useSettings, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
+import { useSetting, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
+import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { findMachineAgentInventoryItemForTargetV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
-import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { getPreferredLanguage } from '@/text';
 import { resolveWindowsTerminalAvailable } from '@/capabilities/windowsTerminalAvailability';
 
@@ -54,18 +59,19 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     serverId?: string | null;
     /** The project folder on that Machine; with the Machine it scopes the MCP preview. */
     directory?: string | null;
+    requireWorkspaceWriteDenial?: boolean;
+    catalogDemanded?: boolean;
+    profilesDemanded?: boolean;
 }>): SessionAuthoringControlFacts {
-    const { machineId } = params;
+    const { machineId, requireWorkspaceWriteDenial, catalogDemanded = true, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
-    const settings = useSettings();
     const preferredLanguage = getPreferredLanguage();
-    const { snapshot: acpCatalog } = useAcpCatalogForServer(params.serverId);
+    const { snapshot: acpCatalog, refresh: refreshAcpCatalog } = useAcpCatalogForServer(params.serverId, undefined, { enabled: catalogDemanded });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
-    const lastUsedAgent = useSetting('lastUsedAgent');
-    const lastUsedBackendTarget = useSetting('lastUsedBackendTarget');
-    const useProfiles = useSetting('useProfiles') === true;
+    const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
+    const useProfiles = useSetting('useProfiles') === true && profilesDemanded;
     // The same scoped feature decisions New Session consults for this spawn target.
     const spawnFeatureScope = React.useMemo(
         () => (serverId === null ? undefined : { scopeKind: 'spawn' as const, serverId }),
@@ -73,28 +79,62 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     );
     const directTranscriptsEnabled = useFeatureEnabled('sessions.direct', spawnFeatureScope);
 
+    const [projectionRefreshKey, setProjectionRefreshKey] = React.useState(0);
     const daemonProjection = useDaemonMergedProjectionInputs({
+        sections: ['agentsById', 'settingsById', 'familiesById.pluginUi', 'resourcesById'],
         machineId,
         serverId,
-        enabled: machineId !== null,
+        enabled: catalogDemanded && machineId !== null,
+        refreshKey: projectionRefreshKey,
     });
     const projectionInputs = daemonProjection.phase === 'ready' ? daemonProjection.inputs : null;
+    const projectionFailed = daemonProjection.phase === 'error';
+    const acpReadFailed = acpCatalog?.catalog.status === 'unavailable' && acpCatalog.catalog.reason === 'unreachable';
+    const retryAgentCatalog = React.useCallback(() => {
+        if (acpReadFailed) void refreshAcpCatalog();
+        if (projectionFailed) setProjectionRefreshKey(key => key + 1);
+    }, [acpReadFailed, projectionFailed, refreshAcpCatalog]);
+    // Retained declarations name stale picker rows. Capability and launch facts still come from the fresh projection.
+    const catalogInputs = projectionInputs ?? (
+        daemonProjection.phase === 'loading' || (projectionFailed && (
+            daemonProjection.failureReason === 'transport-unavailable'
+            || daemonProjection.failureReason === 'transport-error'
+            || daemonProjection.failureReason === 'timeout'
+        )) ? daemonProjection.inputs : null
+    );
     const pluginUiProjection = projectionInputs?.pluginUiProjection ?? null;
+    const localizePluginText = usePluginLocalizedTextResolver({ projection: pluginUiProjection, locale: preferredLanguage });
 
-    const agentTargets = React.useMemo<readonly SessionAuthoringAgentTargetOption[]>(() => {
-        const entries = getResolvedBackendCatalogEntries({
+    const backendEntries = React.useMemo(() => {
+        const catalogOptions = {
             enabledAgentIds: getEnabledAgentIds({ backendEnabledByTargetKey }),
             acpCatalogSnapshot: acpCatalog?.catalog,
             backendEnabledByTargetKey,
             collapseConfiguredBackendProviderSentinels: true,
-            mergedProviderProjectionById: projectionInputs?.mergedProviderProjectionById ?? null,
-            mergedBackendProjectionById: projectionInputs?.mergedBackendProjectionById ?? null,
-            ...(projectionInputs?.discoveredBackendIds === undefined
-                ? {}
-                : { discoveredBackendIds: projectionInputs.discoveredBackendIds }),
+        };
+        const readEntries = (inputs: typeof projectionInputs, retained: boolean) => getResolvedBackendCatalogEntries({
+            ...catalogOptions,
+            ...(retained ? { retainedAcpCatalogRecord: acpCatalog?.data } : {}),
+            mergedProviderProjectionById: inputs?.mergedProviderProjectionById ?? null,
+            mergedBackendProjectionById: inputs?.mergedBackendProjectionById ?? null,
+            ...(inputs?.discoveredBackendIds === undefined ? {} : { discoveredBackendIds: inputs.discoveredBackendIds }),
         });
-        const options: SessionAuthoringAgentTargetOption[] = [];
-        for (const entry of entries) {
+        const current = readEntries(projectionInputs, false);
+        const acpRetained = acpCatalog?.data && acpCatalog.catalog.status !== 'ready' && acpCatalog.catalog.status !== 'partial';
+        if (catalogInputs === projectionInputs && !acpRetained) return { current, retained: [] };
+        const currentKeys = new Set(current.map(entry => entry.backendTargetKey));
+        const retained = readEntries(catalogInputs, true).filter(entry => !currentKeys.has(entry.backendTargetKey));
+        return { current, retained };
+    }, [acpCatalog, backendEnabledByTargetKey, catalogInputs, projectionInputs]);
+    const settings = useAgentUiSettings({ agentIds: backendEntries.current.map(entry => entry.agentId), machineId, domain: 'transcriptStorage' });
+    // Readiness already produced for this Machine (installed, signed in or a
+    // connected default): observed only, so an unopened control never probes.
+    const machineAgents = useObservedMachineAgents({ serverId, machineId }).agents;
+    const { agentTargets, retainedAgentTargets } = React.useMemo(() => {
+        const agentTargets: SessionAuthoringAgentTargetOption[] = [];
+        for (const entry of backendEntries.current) {
+            const capabilities = projectionInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
+            if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
             // A configured backend with no machine projection has no resolvable
             // Agent contribution. Offering it would author a target the ingress
             // normalizer rejects, so it is left out rather than guessed.
@@ -112,12 +152,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
                     agentId: entry.agentId,
                     setting: runtimeBackendModeDescriptor.settingKey,
                     projectionInputs,
-                    localize: (pluginId, value) => resolvePluginLocalizedText({
-                        projection: pluginUiProjection,
-                        pluginId,
-                        value,
-                        locale: preferredLanguage,
-                    }),
+                    localize: localizePluginText,
                 })
                 : null;
             const allowedRuntimeBackendModes = runtimeBackendModeDescriptor
@@ -132,8 +167,18 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
                     ...(option.description === undefined ? {} : { subtitle: option.description }),
                 }];
             }) ?? [];
-            options.push({
+            const machineAgent = findMachineAgentInventoryItemForTargetV1(machineAgents, target);
+            // Retained facts of a Machine not answering now decide nothing.
+            const readiness = machineAgent && !machineAgent.stale
+                ? resolveMachineAgentExecutionStateV1({ inventoryState: machineAgent.state }) : undefined;
+            const noTools = capabilities?.tools?.noTools;
+            agentTargets.push({
                 pickerEntry: entry,
+                ...(noTools === undefined ? {} : { noTools }),
+                ...(capabilities?.connectedToNativeSwitchUnsupported
+                    ? { connectedToNativeSwitchUnsupported: true } : {}),
+                ...(readiness === undefined ? {} : { readiness }),
+                ...(machineAgent ? { machineAgent } : {}),
                 id: entry.backendTargetKey,
                 label: entry.title,
                 ...(entry.subtitle === null ? {} : { subtitle: entry.subtitle }),
@@ -167,8 +212,22 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
                     }),
             });
         }
-        return options;
-    }, [acpCatalog, backendEnabledByTargetKey, directTranscriptsEnabled, machineId, pluginUiProjection, preferredLanguage, projectionInputs, settings]);
+        const retainedAgentTargets: SessionAuthoringAgentTargetOption[] = [];
+        for (const entry of backendEntries.retained) {
+            const capabilities = catalogInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
+            if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
+            const target = resolveAgentExecutionTargetForBackendTarget({
+                backendTarget: stripBackendTargetSourceKind(entry.backendTarget),
+                daemonMergedProjectionInputs: catalogInputs,
+            });
+            if (!target) continue;
+            retainedAgentTargets.push({
+                id: entry.backendTargetKey, label: entry.title, target, agentId: entry.agentId,
+                pickerEntry: entry,
+            });
+        }
+        return { agentTargets, retainedAgentTargets };
+    }, [backendEntries, catalogInputs, directTranscriptsEnabled, localizePluginText, machineAgents, machineId, projectionInputs, requireWorkspaceWriteDenial, settings]);
 
     /**
      * Which Agent New Session would preselect here, resolved by that same owner
@@ -180,13 +239,15 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
      */
     const contextualDefaultAgentTarget = React.useMemo<AgentExecutionTargetV1 | null>(() => {
         if (projectionInputs === null || agentTargets.length === 0 || !acpCatalog || acpCatalog.stale || acpCatalog.catalog.status !== 'ready') return null;
-        const preferred = resolvePreferredBackendTargetFromProjection({
+        const preferred = resolvePreferredBackendTarget({
             lastUsedAgent,
             lastUsedBackendTarget,
+            machineAgents,
             acpCatalogSnapshot: acpCatalog.catalog,
             backendEnabledByTargetKey,
             daemonMergedProjectionInputs: projectionInputs,
         });
+        if (!preferred) return null;
         const preferredKey = resolveBackendTargetKeyV2(preferred);
         return agentTargets.find((option) => option.id === preferredKey)?.target ?? null;
     }, [
@@ -195,10 +256,11 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         backendEnabledByTargetKey,
         lastUsedAgent,
         lastUsedBackendTarget,
+        machineAgents,
         projectionInputs,
     ]);
 
-    const { profiles: launchProfiles, loading: profilesLoading } = useAiLaunchProfilesWithReadState();
+    const { profiles: launchProfiles, loading: profilesLoading, unavailableReason: profilesUnavailableReason } = useAiLaunchProfilesWithReadState(useProfiles);
     const profiles = React.useMemo(() => {
         if (!useProfiles) return [];
         return launchProfiles.map((profile) => ({
@@ -211,9 +273,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const targetIsWindows = selectedMachine?.metadata?.platform === 'win32';
     const machineName = selectedMachine === null ? null : getMachineDisplayName(selectedMachine);
     const { state: machineCapabilities } = useDaemonScopedMachineCapabilitiesCache({
-        machineId,
+        machineId: targetIsWindows ? machineId : null,
         serverId,
-        enabled: machineId !== null,
+        enabled: targetIsWindows && machineId !== null,
         request: CAPABILITIES_REQUEST_NEW_SESSION,
     });
     const machineCapabilitiesSnapshot = machineCapabilities.status === 'loaded'
@@ -236,27 +298,30 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     ), [directory, machineId, machineName, serverId]);
 
     /**
-     * The Home a Connected Service binding is authored against. Only the Home
-     * is a fact of the surface; the Team credential resources it offers are
+     * The Home and execution Machine a Connected Service binding is authored against.
+     * The Team credential resources it offers are
      * observed by the control that actually mounts, so a host that never shows
      * the field opens no Team subscriptions.
      */
     const connectedServices = React.useMemo<SessionAuthoringConnectedServicesContext>(
-        () => ({ serverId }),
-        [serverId],
+        () => ({ serverId, machineId }),
+        [serverId, machineId],
     );
 
     return React.useMemo<SessionAuthoringControlFacts>(() => ({
         agentTargets,
+        ...(retainedAgentTargets.length > 0 ? { retainedAgentTargets } : {}),
+        ...(projectionFailed || acpReadFailed ? { retryAgentCatalog } : {}),
         agentPickerContext: { machineId, serverId, directory },
         contextualDefaultAgentTarget,
         profiles,
         profilesEnabled: useProfiles,
         profilesLoading,
+        profilesUnavailableReason,
         machineName,
         targetIsWindows,
         windowsTerminalAvailable,
         connectedServices,
         ...(mcp === undefined ? {} : { mcp }),
-    }), [agentTargets, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, profiles, profilesLoading, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
+    }), [acpReadFailed, agentTargets, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
 }

@@ -9,7 +9,18 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import {
+    captureActiveServerAccountScopeLifetime,
+    retireActiveServerAccountScopeLifetime,
+} from '@/sync/domains/scope/activeServerAccountScope';
+import { readWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
+import {
+    getAppliedActiveServerSnapshot,
+    isAppliedActiveServerRuntimeAvailable,
+    publishAppliedActiveServerSnapshot,
+} from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
+import * as workflowRuns from '@/sync/store/domains/workflowRuns';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRun, useWorkflowRunRows } from '@/sync/store/hooks';
 
@@ -43,6 +54,26 @@ function seedRuns(): void {
 }
 
 describe('useWorkflowRunRows', () => {
+    it('does zero exact Run reads for an unrelated Run and updates its own Run', async () => {
+        const previous = storage.getState();
+        try {
+            seedRuns();
+            const reads = vi.spyOn(workflowRuns, 'workflowRunStoreKey');
+            let renders = 0;
+            const hook = await renderHook(() => { renders++; return useWorkflowRun('run-a'); });
+            const before = renders;
+            reads.mockClear();
+            await act(async () => storage.setState(state => ({ workflowRunsById: { ...state.workflowRunsById, unrelated: Object.values(state.workflowRunsById)[0]! } })));
+            expect(reads).toHaveBeenCalledTimes(0);
+            expect(renders).toBe(before);
+            await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'run-a', state: 'succeeded', revision: 2 }),
+            )]));
+            expect(hook.getCurrent()?.summary?.state).toBe('succeeded');
+            expect(renders).toBe(before + 1);
+            await hook.unmount();
+        } finally { vi.restoreAllMocks(); storage.setState(previous); }
+    });
     it('detaches an inactive exact Run reader and resumes with current facts when demanded', async () => {
         const previousState = storage.getState();
         try {
@@ -72,26 +103,37 @@ describe('useWorkflowRunRows', () => {
         }
     });
 
-    it('keeps an unrelated Run refresh out of a mounted window while a referenced row still updates', async () => {
+    it('does no window projection on unrelated writes and renders once for one changed row', async () => {
         const previousState = storage.getState();
+        const projectRuns = vi.spyOn(workflowRuns, 'resolveWorkflowRunRows');
         try {
             seedRuns();
             let renders = 0;
+            const runIds = ['run-a', 'run-b'];
             const hook = await renderHook(() => {
                 renders += 1;
-                return useWorkflowRunRows(['run-a']);
+                return useWorkflowRunRows(runIds);
             });
-            expect(hook.getCurrent().map((row) => row.id)).toEqual(['run-a']);
+            expect(hook.getCurrent().map((row) => row.id)).toEqual(runIds);
+            const unchangedRow = hook.getCurrent()[1];
             const rendersAfterMount = renders;
+            expect(projectRuns).toHaveBeenCalled();
+            projectRuns.mockClear();
+
+            act(() => {
+                storage.setState({ socketLastError: 'unrelated socket change' });
+            });
+            expect(projectRuns).not.toHaveBeenCalled();
 
             act(() => {
                 storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
-                    createWorkflowRunSummaryFixture({ id: 'run-b', state: 'succeeded', revision: 2 }),
+                    createWorkflowRunSummaryFixture({ id: 'run-c', state: 'succeeded', revision: 2 }),
                 )]);
             });
 
+            expect(projectRuns).not.toHaveBeenCalled();
             expect(renders).toBe(rendersAfterMount);
-            expect(hook.getCurrent().map((row) => row.id)).toEqual(['run-a']);
+            expect(hook.getCurrent().map((row) => row.id)).toEqual(runIds);
 
             act(() => {
                 storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
@@ -101,6 +143,7 @@ describe('useWorkflowRunRows', () => {
             });
 
             expect(renders).toBe(rendersAfterMount + 1);
+            expect(hook.getCurrent()[1]).toBe(unchangedRow);
             const [row] = hook.getCurrent();
             expect(row?.summary?.state).toBe('succeeded');
             expect(row?.metadata).toEqual({
@@ -110,6 +153,7 @@ describe('useWorkflowRunRows', () => {
 
             await hook.unmount();
         } finally {
+            projectRuns.mockRestore();
             storage.setState(previousState);
         }
     });
@@ -125,6 +169,42 @@ describe('useWorkflowRunRows', () => {
             await hook.unmount();
         } finally {
             storage.setState(previousState);
+        }
+    });
+
+    it('keeps workflow-run read demand false by default and retains it only when retainDemand is opted in', async () => {
+        const previousState = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const scope = { serverId: 'server-demand', accountId: 'account-demand' };
+        try {
+            publishAppliedActiveServerSnapshot({
+                serverId: scope.serverId,
+                serverUrl: 'https://demand.test',
+                generation: previousApplied.generation + 1,
+            });
+            storage.setState({ profileScope: scope });
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            expect(lifetime?.scope).toEqual(scope);
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+
+            const defaultHook = await renderHook(() => useWorkflowRunRows(['run-a']));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+            await defaultHook.unmount();
+
+            const optInHook = await renderHook(() => useWorkflowRunRows(['run-a'], { retainDemand: true }));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await optInHook.unmount();
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+
+            const scopedOptInHook = await renderHook(() => useWorkflowRunRows(['run-a'], scope, { retainDemand: true }));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await scopedOptInHook.unmount();
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+        } finally {
+            retireActiveServerAccountScopeLifetime();
+            storage.setState(previousState);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });
 });

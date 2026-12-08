@@ -47,6 +47,7 @@ import { hashPrivateBearer } from '@/daemon/privateBearerFile';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const processIdentity = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn<(event: string, args: unknown[]) => unknown>());
@@ -257,7 +258,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     callerPermissionMode: 'default' as const,
     causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
     agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 1, turnDepth: 2 } };
-  const tracked: TrackedSession = { startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
     happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: authority.retainedAgent.sourceCustody,
     runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
@@ -279,7 +280,6 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId }),
     requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'A'.repeat(43),
     externalActionApi: { currentServerId: serverId, currentAccountId: 'alert-account',
-      terminalPolicyScope: { token: credentials.token, serverHttpBaseUrl: serverUrl },
       verifyPat: async () => { throw new Error('Private CLI ingress must not use PAT verification'); },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverUrl }),
       executor: { execute: async (...args) => {
@@ -426,7 +426,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     if (!completedTitleText || completedTitleText.type !== 'text') throw new Error('Missing title result');
     expect(JSON.parse(completedTitleText.text)).toMatchObject({ success: true });
     expect(completedTitle.isError).not.toBe(true);
-    const titleReadback = await fetchSessionById({ token: credentials.token, serverUrl, sessionId });
+    const titleReadback = await fetchSessionById({ reason: 'session-control', token: credentials.token, serverUrl, sessionId });
     expect(titleReadback?.metadataLayoutVersion).toBe(1);
     expect(JSON.parse(String(titleReadback?.metadata))).toMatchObject({ summary: { text: 'Delayed title' } });
     // A fresh invocation with the ended witness still refuses at admission.
@@ -438,7 +438,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
 
     const secondTitle = CallToolResultSchema.parse(await client.callTool({ name: 'change_title', arguments: { title: 'Current tuple title' } }));
     expect(secondTitle.isError).not.toBe(true);
-    expect(JSON.parse(String((await fetchSessionById({ token: credentials.token, serverUrl, sessionId }))?.metadata)))
+    expect(JSON.parse(String((await fetchSessionById({ reason: 'session-control', token: credentials.token, serverUrl, sessionId }))?.metadata)))
       .toMatchObject({ summary: { text: 'Current tuple title' } });
     metadataPrivacyRefused = true;
     const privacyTitle = CallToolResultSchema.parse(await client.callTool({ name: 'change_title', arguments: { title: 'Refused title' } }));

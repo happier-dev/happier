@@ -4,6 +4,7 @@ import {
   installAgentCliForRuntime as installAgentCliForRuntimeDefault,
   resolvePlatformFromNodePlatform,
   type AgentCliRuntimeDescriptor,
+  type AgentCliSourcePolicy,
   type AgentCliUpdateTarget,
   type InstallAgentCliResult,
   type AgentInstallProgressCallback,
@@ -44,6 +45,7 @@ export type AgentCliInstallInvocationResult =
         | 'termination-failed'
         | 'install-failed';
       errorMessage: string;
+      failureCause?: Extract<InstallAgentCliResult, { ok: false }>['failureCause'];
       logPath: string | null;
     }>;
 
@@ -61,6 +63,7 @@ export async function invokeAgentCliInstall(params: Readonly<{
   runtimeSpec?: AgentCliRuntimeDescriptor;
   params?: AgentCliInstallInvocationParams;
   env?: NodeJS.ProcessEnv;
+  sourcePolicy?: AgentCliSourcePolicy;
   nodePlatform?: string;
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
@@ -98,6 +101,7 @@ export async function invokeAgentCliInstall(params: Readonly<{
     ...(params.params?.intent === 'update' && params.params.updateTarget ? { updateTarget: params.params.updateTarget } : {}),
     allowVendorRecipeExecution,
     env: params.env ?? process.env,
+    sourcePolicy: params.sourcePolicy,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.onProgress ? { onProgress: params.onProgress } : {}),
     deps: { fetchGitHubLatestRelease, fetchGitHubReleaseByTag, ...params.installerDeps },
@@ -127,6 +131,7 @@ export async function invokeAgentCliInstall(params: Readonly<{
               ? errorCode
             : 'install-failed',
       errorMessage: result.errorMessage,
+      ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       logPath: result.logPath ?? null,
     };
   }

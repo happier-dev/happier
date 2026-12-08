@@ -1,14 +1,17 @@
+import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { evaluateUsageCoach } from './evaluateUsageCoach.js';
 import { UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
 import { USAGE_COACH_DETECTOR_IDS } from './coachDetectorIds.js';
 import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
 import { UsageModelPriceCatalogSchema } from '../usageModelPriceCatalog.js';
+import { repriceUsageAnalyticsResponse } from '../usageCostProjection.js';
 import { resolveUsageHowYouWork } from '../resolveUsageHowYouWork.js';
 
 const base = { queryKey: 'evidence', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' as const };
 const read = (input: Partial<UsageCoachEvaluationInput>, id: string) =>
-    evaluateUsageCoach({ ...base, ...input }).evaluations.find(row => row.detectorId === id);
+    evaluateUsageCoach({ ...base, ...input }, bundledUsageModelPriceCatalog).evaluations.find(row => row.detectorId === id);
 const loop = { evidenceId: 'l1', observedAtMs: 10, turnId: 't', operationKey: 'op', errorDigest: 'error',
     outcome: 'failed' as const, progress: 'none' as const };
 const cache = { evidenceId: 'cache', observedAtMs: 30, inputId: 'i', boundary: 'agent_native_request' as const,
@@ -31,6 +34,37 @@ const accounting = (reads: number[]) => {
 };
 
 describe('research-grounded Coach rules', () => {
+    it('does not price accounting when no observed cache cause or request growth consumes money', () => {
+        const value = accounting(Array.from({ length: 128 }, () => 100));
+        let lookups = 0;
+        value.priceCatalog = { ...prices, models: new Proxy(prices.models, {
+            get(target, key, receiver) { lookups++; return Reflect.get(target, key, receiver); },
+        }) };
+        const result = evaluateUsageCoach({ ...base, period: { startMs: 0, endMs: 10_000 }, asOfMs: 10_000, accounting: value }, bundledUsageModelPriceCatalog);
+        expect(result.evaluations.find(row => row.detectorId === 'context_bloat')?.status).toBe('insufficient_evidence');
+        expect(result.findings.find(row => row.detectorId === 'cache_economics')?.classification).toBe('informational');
+        expect(lookups).toBe(0);
+    });
+    it('joins cache requests once and resolves prices by distinct model rather than by request', () => {
+        for (const count of [1, 128]) {
+            const value = accounting(Array.from({ length: count }, () => 100));
+            let modelLookups = 0;
+            let sessionReads = 0;
+            value.priceCatalog = { ...prices, models: new Proxy(prices.models, {
+                get(target, key, receiver) { modelLookups++; return Reflect.get(target, key, receiver); },
+            }) };
+            value.contributions = value.contributions!.map(row => ({ ...row, get sessionId() { sessionReads++; return 's'; } }));
+            const nativeCache = value.contributions.map((row, index) => ({ ...cache, evidenceId: `cache-${index}`,
+                observedAtMs: row.observedAtMs, inputId: `input-${index}`, sessionId: 's', turnId: row.turnId!, modelId: 'model',
+                ttlMs: 300_000, idleMs: 300_000, rebuildCause: 'unexpected' as const }));
+            const result = evaluateUsageCoach({ ...base, period: { startMs: 0, endMs: 10_000 }, asOfMs: 10_000,
+                accounting: value, detail: { coverage: 'complete', nativeCache } }, bundledUsageModelPriceCatalog);
+            expect(result.findings.find(row => row.detectorId === 'cache_economics')?.measurements)
+                .toEqual(expect.arrayContaining([expect.objectContaining({ metric: 'cache_replacement_premium' })]));
+            expect(sessionReads).toBeLessThanOrEqual(12 * count);
+            expect(modelLookups).toBe(1);
+        }
+    });
     it('counts the same answered approvals as Human loop, including earlier requests and immediate decisions', () => {
         const permission = { workId: 'w', requestId: 'within', requestedAtMs: 110, decidedAtMs: 140,
             toolId: 'shell', answeringClientCategory: null };
@@ -42,7 +76,7 @@ describe('research-grounded Coach rules', () => {
             { ...permission, requestId: 'invalid', requestedAtMs: 160 }];
         const period = { startMs: 100, endMs: 200 };
         const human = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, detail: { status: 'partial', permissions } });
-        const coach = evaluateUsageCoach({ ...base, period, detail: { coverage: 'partial', permissions } });
+        const coach = evaluateUsageCoach({ ...base, period, detail: { coverage: 'partial', permissions } }, bundledUsageModelPriceCatalog);
         const finding = coach.findings.find(row => row.detectorId === 'approval_friction')!;
         expect(human.permissions).toMatchObject({ pairedDecisionCount: 3, decisionLatencyMs: 80 });
         expect(finding.measurements).toEqual(expect.arrayContaining([
@@ -101,10 +135,14 @@ describe('research-grounded Coach rules', () => {
             bindings: [{ ...usage.bindings[0]!, definitionsLoading: 'upfront' }] }] } }, 'mcp_overhead')).toMatchObject({ status: 'finding',
             finding: { classification: 'cost_linked' } });
     });
-    it('adopts effort audit and fan-out as information without numerical waste thresholds', () => {
+    it('preserves informational effort audit and fan-out evidence with either digest provider', async () => {
         const effort = { evidenceId: 'effort', observedAtMs: 10, effort: 'xhigh', outputTokens: 100, thinkingTokens: 80 };
         const fanout = { evidenceId: 'tree', observedAtMs: 20, parentTokens: 100, subagentTokens: 200 };
-        const evaluation = evaluateUsageCoach({ ...base, detail: { coverage: 'partial', effortAudits: [effort], subagentUsage: [fanout] } });
+        const input = { ...base, detail: { coverage: 'partial' as const, effortAudits: [effort], subagentUsage: [fanout] } };
+        const evaluation = evaluateUsageCoach(input, bundledUsageModelPriceCatalog);
+        const native = await evaluateUsageCoach(input, bundledUsageModelPriceCatalog, undefined,
+            async bytes => createHash('sha256').update(bytes).digest());
+        expect(native).toEqual(evaluation);
         for (const id of ['effort_audit', 'subagent_fanout']) {
             expect(evaluation.evaluations.find(row => row.detectorId === id)).toMatchObject({ status: 'finding',
                 finding: { classification: 'informational', severity: 'info' } });
@@ -133,7 +171,7 @@ describe('research-grounded Coach rules', () => {
         expect(read({ composition: [composition] }, 'context_bloat')?.status).toBe('insufficient_evidence');
     });
     it('exposes unavailable conditional candidates rather than manufacturing telemetry', () => {
-        const evaluation = evaluateUsageCoach(base);
+        const evaluation = evaluateUsageCoach(base, bundledUsageModelPriceCatalog);
         expect(evaluation).toMatchObject({ unavailableChecks: [
             { check: 'fast_mode', reason: 'not_available' }, { check: 'scheduled_interval_vs_ttl', reason: 'not_available' },
         ] });
@@ -144,6 +182,26 @@ describe('research-grounded Coach rules', () => {
         const row = read({ detail: { coverage: 'partial', permissions: [permission] } }, 'approval_friction');
         expect(row).toMatchObject({ status: 'finding', finding: { basis: { method: expect.any(String),
             citations: [expect.objectContaining({ url: expect.stringMatching(/^https:\/\//), sourceKind: 'vendor_docs', asOf: '2026-10-10' })] } } });
+    });
+    it('uses the admitted period prices and prices only the request with a measured cache miss', () => {
+        let unrelatedLookups = 0;
+        const catalog = { ...prices, models: { ...prices.models, get unrelated() {
+            unrelatedLookups++;
+            return prices.models.model!;
+        } } };
+        const raw = accounting([0, ...Array.from({ length: 128 }, (_, index) => index)]);
+        raw.contributions = raw.contributions!.map((row, index) => index === 0 ? row : { ...row, modelId: 'unrelated' });
+        const priced = repriceUsageAnalyticsResponse(raw, catalog);
+        const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
+            rebuildCause: 'unexpected' as const };
+        const detail = { coverage: 'complete' as const, nativeCache: [fact] };
+        const preferences = { v: 1 as const, modelSuggestion: 'off' as const,
+            disabledChecks: USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'cache_economics') };
+        const expected = read({ accounting: { ...raw, priceCatalog: catalog }, detail, preferences }, 'cache_economics');
+        expect(expected).toMatchObject({ status: 'finding', finding: { measurements: expect.arrayContaining([expect.objectContaining({ metric: 'cache_replacement_premium' })]) } });
+        unrelatedLookups = 0;
+        expect(read({ accounting: priced, detail, preferences }, 'cache_economics')).toEqual(expected);
+        expect(unrelatedLookups).toBe(0);
     });
     it('owns priced unexpected cache misses once with a cause breakdown, excludes rebuild costs and has no hit target', () => {
         const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
@@ -156,6 +214,10 @@ describe('research-grounded Coach rules', () => {
             .toMatchObject({ status: 'finding', finding: { classification: 'informational', cacheCauses: [] } });
         expect(read({ accounting: accounting([0]) }, 'cache_economics')).toMatchObject({ status: 'finding',
             finding: { classification: 'informational' } });
+        const ambiguous = accounting([0]);
+        ambiguous.contributions!.push({ ...ambiguous.contributions![0]!, id: 'second-observation-same-request' });
+        expect(read({ ...input, accounting: ambiguous }, 'cache_economics')).toMatchObject({ status: 'finding',
+            finding: { classification: 'informational', cacheCauses: [{ cause: 'ttl_expired', premiumUsd: null }] } });
     });
     it('reports observed request context growth and catalog cache-read costs, never aggregate buckets as requests', () => {
         const source = accounting([100, 200]);
@@ -191,7 +253,10 @@ describe('research-grounded Coach rules', () => {
         const row = read({ detail: { coverage: 'partial', permissions: [later, permission, permission,
             { ...permission, requestId: 'unanswered', decidedAtMs: null },
             { ...permission, requestId: 'outside', requestedAtMs: 900, decidedAtMs: 1100 }] } }, 'approval_friction');
-        expect(row).toMatchObject({ status: 'finding', finding: { evidenceSeries: [{ metric: 'permission_wait',
+        expect(row).toMatchObject({ status: 'finding', finding: { evidence: [
+            { kind: 'permission', id: '["w","p"]', observedAtMs: 40 },
+            { kind: 'permission', id: '["w","later"]', observedAtMs: 150 },
+        ], evidenceSeries: [{ metric: 'permission_wait',
             unit: 'milliseconds', points: [
                 { evidenceId: '["w","p"]', observedAtMs: 40, value: 30 },
                 { evidenceId: '["w","later"]', observedAtMs: 150, value: 70 },
@@ -234,7 +299,7 @@ describe('research-grounded Coach rules', () => {
     it('does not inspect accounting when every check is disabled or Account preferences are unavailable', () => {
         for (const preferences of [null, { v: 1 as const, disabledChecks: [...USAGE_COACH_DETECTOR_IDS] }]) {
             const result = evaluateUsageCoach({ ...base, preferences,
-                get accounting(): never { throw new Error('Disabled accounting was inspected'); } });
+                get accounting(): never { throw new Error('Disabled accounting was inspected'); } }, bundledUsageModelPriceCatalog);
             expect(result.findings).toEqual([]);
             expect(result.evaluations.every(row => row.status === (preferences === null ? 'insufficient_evidence' : 'disabled'))).toBe(true);
         }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { StyleProp, ViewStyle } from 'react-native';
 
 import { TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
@@ -15,6 +16,9 @@ export const TranscriptLiveMessagesRowShell = React.memo(function TranscriptLive
         messageRefs: readonly MessageStoreRef[];
         initialMessages: readonly Message[];
         buildRowShellSignature: (item: ChatTranscriptListItem) => TranscriptItemHeightValiditySignature;
+        contentStyle?: StyleProp<ViewStyle>;
+        foldBody?: boolean;
+        selectionLeadMessageId?: string;
         measurementReconciler: TranscriptMeasurementReconciler;
         onRowLayoutMutation: (params: Readonly<{
             itemId: string;
@@ -41,6 +45,9 @@ export const TranscriptLiveMessagesRowShell = React.memo(function TranscriptLive
             onRowLayoutMutation={props.onRowLayoutMutation}
             onRowMeasured={props.onRowMeasured}
             signature={props.buildRowShellSignature(props.item)}
+            contentStyle={props.contentStyle}
+            foldBody={props.foldBody}
+            selectionLeadMessageId={props.selectionLeadMessageId}
         >
             {props.children(messages)}
         </TranscriptRowShell>

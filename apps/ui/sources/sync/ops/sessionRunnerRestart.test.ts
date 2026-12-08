@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { RestartSessionRunnerRequestV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import type { SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
@@ -98,6 +98,9 @@ const launchBinding = {
     displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
 } as const;
 const replacedState = { ...runtimeState, versionState: 'current', runner: { ...runtimeState.runner, pid: 456 } } as const;
+const bindingConfirmation = { v: 1, sessionId: 's1', connectionId: launchBinding.connectionId,
+    previousBindingSecurityFingerprint: launchBinding.bindingSecurityFingerprint,
+    nextBindingSecurityFingerprint: 'binding-security:v1:b' } as const;
 function statusResponse(state: SessionRunnerRuntimeStateV1 = replacedState) {
     return { v: 2, state, runnerProcessIdentity: { ...processIdentity, pid: state.runner.pid } };
 }
@@ -105,10 +108,52 @@ function statusResponse(state: SessionRunnerRuntimeStateV1 = replacedState) {
 const restartCases = [
     ['stale', () => ops.restartSessionRunnerOnCurrentRuntime({ runtimeState, serverId: home.id }), RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART],
     ['provider binding', () => ops.restartSessionRunnerForProviderBindingChange({ runtimeState, serverId: home.id,
-        runnerProcessIdentity: processIdentity, launchBinding, nextBindingSecurityFingerprint: 'binding-security:v1:b' }), RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2],
+        runnerProcessIdentity: processIdentity, providerBindingSecurityChangeConfirmationV1: bindingConfirmation }), RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2],
 ] as const;
 
 describe('session runner restart op', () => {
+    it.each(['binding', 'same-session-model'])('executes the reviewed binding restart through the public runtime Action (%s)', async kind => {
+        const confirmation = { v: 1, sessionId: 's1', connectionId: launchBinding.connectionId,
+            previousBindingSecurityFingerprint: launchBinding.bindingSecurityFingerprint,
+            nextBindingSecurityFingerprint: 'binding-security:v1:b' };
+        response = method => method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET
+            ? statusResponse(runtimeState) : { ok: true, status: 'restarted', sessionId: 's1' };
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const result = await createDefaultActionExecutor().execute('session.runtime.refresh', {
+            sessionId: 's1', machineId: 'm1', serverId: home.id, mode: 'force_current_cli',
+            ...(kind === 'binding' ? { providerBindingSecurityChangeConfirmationV1: confirmation } : {}),
+        }, { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
+        expect(result).toEqual({ ok: true, result: { ok: true, status: 'restarted', sessionId: 's1' } });
+        expect(decodedRequests).toEqual([
+            { method: RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET, payload: { sessionId: 's1' } },
+            { method: RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2, payload: {
+                v: 2, sessionId: 's1', mode: 'force_current_cli', reason: 'provider_binding_change_recovery',
+                expectedRunnerPid: 123, expectedProcessCommandHash: 'hash-old',
+                expectedRunnerEntrypointIdentity: 'runner-runtime-old', expectedRunnerProcessIdentity: processIdentity,
+                ...(kind === 'binding' ? { providerBindingSecurityChangeConfirmationV1: confirmation } : {}),
+            } },
+        ]);
+    });
+    it.each([
+        ['no runner yet', () => ({ v: 2, state: { ...runtimeState, machineId: null, runner: { ...runtimeState.runner, pid: null } }, runnerProcessIdentity: null }), 'runner_not_active', undefined],
+        ['wrong machine', () => statusResponse({ ...runtimeState, machineId: 'other-machine' }), 'partial_failure', 'invalid_response'],
+        ['transport failure', () => ({ ok: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, error: 'unreachable' }), 'partial_failure', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE],
+        ['method unavailable', () => ({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: 'unavailable' }), 'partial_failure', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE],
+        ['old daemon', () => ({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Method not found' }), 'unsupported_daemon', undefined],
+    ] as const)('keeps the refresh refusal honest for %s without dispatching a restart', async (_label, status, expectedStatus, errorCode) => {
+        response = status;
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
+        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.runtime.refresh'),
+            { sessionId: 's1', machineId: 'm1', serverId: home.id },
+            { surface: 'ui', authority: 'present_user', serverId: home.id, actionCaller: { kind: 'host' } });
+        expect(result).toMatchObject({ ok: true, result: { ok: false, status: expectedStatus,
+            ...(errorCode ? { diagnostics: { errorCode } } : {}) } });
+        expect(decodedRequests.map(request => request.method)).toEqual(expectedStatus === 'unsupported_daemon'
+            ? [RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET, RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET]
+            : [RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET]);
+    });
+
     it('refreshes from the public Action through the banner primitive and exact Home RPC', async () => {
         response = method => method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
             ? { ok: true, status: 'restarted', sessionId: 's1' } : statusResponse(runtimeState);
@@ -351,8 +396,7 @@ describe('session runner restart op', () => {
             runtimeState: replacedState,
             runnerProcessIdentity: processIdentity,
             serverId: home.id,
-            launchBinding,
-            nextBindingSecurityFingerprint: 'binding-security:v1:b',
+            providerBindingSecurityChangeConfirmationV1: bindingConfirmation,
         })).resolves.toEqual({ ok: false, status: 'runner_identity_changed', sessionId: 's1' });
         expect(boundary.requests).toEqual([]);
         expect(Modal.confirm).not.toHaveBeenCalled();
@@ -413,10 +457,17 @@ describe('session runner restart op', () => {
         expect(decodedRequests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]);
     });
 
+    it.each([RPC_ERROR_CODES.FORBIDDEN, RPC_ERROR_CODES.METHOD_NOT_AVAILABLE])('retains %s from restart without observing or falling back', async errorCode => {
+        response = () => ({ ok: false, errorCode, error: 'request refused' });
+        await expect(restartCases[0][1]()).resolves.toMatchObject({ ok: false, status: 'partial_failure', diagnostics: { errorCode } });
+        expect(decodedRequests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]);
+    });
+
     it('fails closed without effects when machine, aggregate identity, or V2 process witness is absent', async () => {
-        await expect(ops.restartSessionRunnerOnCurrentRuntime({ runtimeState: { ...runtimeState, machineId: null } })).resolves.toMatchObject({ status: 'unsupported_daemon' });
+        await expect(ops.restartSessionRunnerOnCurrentRuntime({ runtimeState: { ...runtimeState, machineId: null } })).resolves.toMatchObject({ status: 'partial_failure', diagnostics: { errorCode: 'invalid_response' } });
         await expect(ops.restartSessionRunnerOnCurrentRuntime({ runtimeState: { ...runtimeState, runner: { ...runtimeState.runner, runtimeId: null } } })).resolves.toMatchObject({ status: 'version_unknown' });
-        await expect(ops.restartSessionRunnerForProviderBindingChange({ runtimeState, runnerProcessIdentity: null })).resolves.toMatchObject({ status: 'unsupported_daemon' });
+        await expect(ops.restartSessionRunnerForProviderBindingChange({ runtimeState, runnerProcessIdentity: null })).resolves.toMatchObject({ status: 'version_unknown', reasonCode: 'runner_generation_unattested' });
+        await expect(ops.restartSessionRunnerForProviderBindingChange({ runtimeState: { ...runtimeState, runner: { ...runtimeState.runner, pid: null } }, runnerProcessIdentity: null })).resolves.toMatchObject({ status: 'runner_not_active', reasonCode: 'no_tracked_process' });
         expect(boundary.requests).toEqual([]);
     });
 

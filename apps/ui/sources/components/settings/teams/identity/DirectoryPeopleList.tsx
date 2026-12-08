@@ -1,18 +1,22 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
+import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useTeamPagedList } from '@/hooks/teams/useTeamPagedList';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useTeamObservedPagedList } from '@/hooks/teams/useTeamObservedPagedList';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { TeamDirectoryPeoplePageV1 } from '@happier-dev/protocol/teams';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { serverAccountScopedTeamResourceKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
+import { teamDirectoryPeoplePages } from '@/sync/store/teams/teamsSnapshots';
 import { t } from '@/text';
 
 import { teamMemberDetailPath } from '../teamsRoutes';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
 
@@ -42,8 +46,10 @@ export function useDirectoryPeopleList(props: Readonly<{
                 failure: result.failure.domainFailure ?? { kind: 'unknown' as const, retryable: result.failure.retryable, code: null },
             };
     }, [client, props.address.teamId, props.sourceId]);
-    return useTeamPagedList({
-        key: `${props.scope.serverId} ${props.scope.accountId} ${props.address.teamId} ${props.sourceId}`,
+    return useTeamObservedPagedList({
+        scope: props.scope,
+        observations: teamDirectoryPeoplePages,
+        key: serverAccountScopedTeamResourceKey(props.scope, props.address, 'directory-people', props.sourceId),
         enabled: props.enabled ?? true,
         loadPage,
         // Directory projection changes are published as the Team change.
@@ -54,12 +60,25 @@ export function useDirectoryPeopleList(props: Readonly<{
 export function DirectoryListFailure(props: Readonly<{
     testID: string;
     failure: HomeDomainFailure;
+    address: TeamAddress;
     retry: () => Promise<void>;
 }>) {
-    return <>
-        <Item testID={`${props.testID}-error`} title={teamReadFailureLabel(props.failure)} accessibilityLiveRegion="polite" showChevron={false} />
-        {props.failure.retryable ? <Item testID={`${props.testID}-retry`} title={t('common.retry')} onPress={() => void props.retry()} showChevron={false} /> : null}
-    </>;
+    const recovery = useTeamReadFailureAction(props.address);
+    const message = props.failure.code === 'directory_source_not_found'
+        ? identityAdministrationFailureMessage(props.failure.code)
+        : teamReadFailureLabel(props.failure);
+    return (
+        <SurfaceStateCard
+            testID={`${props.testID}-error`}
+            size="line"
+            kind="error"
+            title={message}
+            accessibilitySemantics="alert"
+            action={recovery(props.failure, {
+                onPress: props.retry, testIDPrefix: props.testID, reloadsFirstPage: true,
+            })}
+        />
+    );
 }
 
 export const DirectoryPeopleList = React.memo(function DirectoryPeopleList(props: Readonly<{
@@ -105,7 +124,7 @@ export const DirectoryPeopleList = React.memo(function DirectoryPeopleList(props
             </ItemGroup>
             {people.error ? (
                 <ItemGroup>
-                    <DirectoryListFailure testID="directory-people" failure={people.error} retry={people.reload} />
+                    <DirectoryListFailure testID="directory-people" failure={people.error} address={props.address} retry={people.reload} />
                 </ItemGroup>
             ) : null}
             {people.hasMore && people.status !== 'loading' && !people.error ? (

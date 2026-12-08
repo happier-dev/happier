@@ -1,3 +1,4 @@
+import { useThemeProfileDocument } from '@/sync/store/useThemeProfiles';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -10,15 +11,15 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
-import { BUILT_IN_THEME_PROFILES, getBuiltInThemeProfileDefinition, isBuiltInThemeProfilePresetId } from '@/theme/profiles/builtInThemeProfiles';
+import { getBuiltInThemeProfileDefinition, isBuiltInThemeProfilePresetId } from '@/theme/profiles/builtInThemeProfiles';
 import type { ThemeProfileMode, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
-import { resolveThemePresetSourcePreferredMode } from './themeProfilePresetOptions';
+import { readThemePresetSourceReferenceId, resolveThemePresetSourcePreferredMode } from './themeProfilePresetOptions';
 import { exportThemeProfileFile } from './themeProfileFileExport';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const getProfileIdParam = (value: string | string[] | undefined): string | null => {
     if (Array.isArray(value)) return value[0] ?? null;
@@ -37,26 +38,28 @@ const resolveExportMode = (profile: ThemeProfileV1): ThemeProfileMode => {
 
 
 export const ThemeProfileExportScreen = React.memo(function ThemeProfileExportScreen() {
+    const presented = useLayoutPresentationActive();
+    const writeClipboard = useClipboardWrite();
     const styles = stylesheet;
     const copyFeedback = useHappierCopyFeedback();
     const params = useLocalSearchParams();
-    const [themeProfiles] = useLocalSettingMutable('themeProfiles');
     const profileId = getProfileIdParam(params.profileId);
-    const builtInDefinition = BUILT_IN_THEME_PROFILES.find((definition) => definition.profile.id === profileId);
-    const customProfile = themeProfiles.profiles.find((entry) => entry.id === profileId) ?? null;
-    const profile = customProfile ?? builtInDefinition?.profile ?? null;
+    const reference = React.useMemo(() => readThemePresetSourceReferenceId(profileId), [profileId]);
+    const read = useThemeProfileDocument(reference, presented);
+    const profile = read.document?.profile ?? null;
+    const builtInDefinition = reference?.kind === 'built-in' ? getBuiltInThemeProfileDefinition(reference.presetId) : undefined;
     // Built-in themes are named by their translated title, not their stored profile name.
-    const displayName = customProfile?.name ?? (builtInDefinition ? t(builtInDefinition.translationKey) : null);
-    const json = React.useMemo(() => (profile ? exportThemeProfileToJson(profile, { mode: resolveExportMode(profile), includeResolvedValues: true }) : ''), [profile]);
+    const displayName = builtInDefinition ? t(builtInDefinition.translationKey) : profile?.name;
+    const json = React.useMemo(() => (read.document ? exportThemeProfileToJson(read.document, { mode: resolveExportMode(read.document.profile), includeResolvedValues: true }) : ''), [read.document]);
     const fileName = React.useMemo(() => (profile ? `happier-theme-${sanitizeDownloadName(profile.name)}.json` : 'happier-theme.json'), [profile]);
 
     const copy = React.useCallback(async () => {
         if (!json) return;
-        const copied = await setClipboardStringSafe(json);
+        const copied = await writeClipboard(json);
         if (copied) {
             copyFeedback.markCopied('theme-profile');
         }
-    }, [copyFeedback, json]);
+    }, [copyFeedback, json, writeClipboard]);
 
     const download = React.useCallback(async () => {
         if (!json) return;
@@ -68,7 +71,16 @@ export const ThemeProfileExportScreen = React.memo(function ThemeProfileExportSc
             <SettingsPageHeader
                 description={profile
                     ? t('settingsAppearance.themeProfiles.exportPageDescription')
+                    : read.state === 'loading' ? t('common.loading')
+                    : read.state === 'failed' ? t('common.error')
                     : t('settingsAppearance.themeProfiles.exportMissingDescription')}
+                // One header order: the page's controls, then its primary (Copy).
+                primaryAction={profile ? {
+                    testID: 'settings-theme-profile-export-copy',
+                    title: t('settingsAppearance.themeProfiles.copyExportJson'),
+                    disabled: !json,
+                    onPress: () => { void copy(); },
+                } : undefined}
                 actions={profile ? (
                     <View style={styles.headerActions}>
                         <CopiedPill
@@ -77,19 +89,13 @@ export const ThemeProfileExportScreen = React.memo(function ThemeProfileExportSc
                         />
                         <RoundButton
                             testID="settings-theme-profile-export-download"
-                            size="small"
                             display="inverted"
                             title={t('settingsAppearance.themeProfiles.downloadExportJson')}
                             onPress={() => { void download(); }}
                         />
-                        <RoundButton
-                            testID="settings-theme-profile-export-copy"
-                            size="small"
-                            title={t('settingsAppearance.themeProfiles.copyExportJson')}
-                            disabled={!json}
-                            onPress={() => { void copy(); }}
-                        />
                     </View>
+                ) : read.state === 'failed' ? (
+                    <RoundButton title={t('common.retry')} onPress={read.retry} />
                 ) : undefined}
             />
             {profile ? (

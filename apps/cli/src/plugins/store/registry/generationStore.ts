@@ -1,25 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod/mini';
 
-import { PluginAvailabilityPortableReleaseSourceClassV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { PluginReleaseFactsV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginReleaseFactsV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PluginInstallReviewPrincipalDigestSchema, PluginInstallReviewPrincipalPresentationV1Schema } from '@happier-dev/protocol/plugins/permissions/grants';
-import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { ManagedPluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import type { PluginId, ParsedPluginManifestV2, PluginUpdatePolicyV1 } from '@happier-dev/protocol';
+import type { PluginId, PluginUpdatePolicyV1 } from '@happier-dev/protocol';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
 
 import { writeFileAtomically, writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { pluginInstallReviewPrincipalPresentationMatchesDigest } from '@/plugins/daemon/installReviewPrincipal';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
+import { classifyPluginModuleFailure, type PluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import {
   PluginStateFileV1Schema,
   PluginStateRecordSchema,
@@ -42,8 +41,10 @@ import {
   type PluginDistributionIdentity,
 } from '../install/trustIdentity';
 import type { PluginStorePaths } from '../paths';
-import { readInstallationStateRevisionValue, stateRevisionPath } from './installationStateRevisionFile';
+import { ensurePluginGenerationDirectories } from '../generationDirectories';
+import { parseInstallationStateRevisionJson, readInstallationStateRevisionText, stateRevisionPath } from './installationStateRevisionFile';
 import { installationStateRevisionEnvelopeShape } from './installationStateRevisionSchema';
+import { isRegistryObject } from './commitRecordSchema';
 export { readAdmittedPluginRegistryState } from './admittedState';
 import {
   pluginRegistryCommitRecordsEqual,
@@ -237,6 +238,7 @@ function createOwnedPreparedImmutablePluginGenerationHandle(input: Readonly<{
 }
 
 const PluginInstallationAvailabilitySourceClassSchema = z.union([
+  z.literal('gitRepository'),
   asHostProtocolZod(PluginAvailabilityPortableReleaseSourceClassV1Schema),
   z.literal('localPath'),
 ]);
@@ -246,34 +248,19 @@ const PluginInstallationAvailabilitySourceClassSchema = z.union([
  * revision so a full inventory can be reconstructed after restart; it is not
  * an Availability snapshot, authority, or currentness decision.
  */
-export type PluginInstallationAvailabilityProjection = {
-  sourceClass: z.infer<typeof PluginInstallationAvailabilitySourceClassSchema>;
-  portableRelease: boolean;
-  release?: z.infer<typeof PluginReleaseFactsV1Schema>;
-};
-
-export const PluginInstallationAvailabilityProjectionSchema: z.ZodMiniType<
-  PluginInstallationAvailabilityProjection
-> = z.strictObject({
-  sourceClass: PluginInstallationAvailabilitySourceClassSchema,
-  portableRelease: z.boolean(),
-  release: z.optional(asHostProtocolZod(PluginReleaseFactsV1Schema)),
-}).check(z.superRefine((value, context) => {
-  if (value.sourceClass === 'localPath' && value.portableRelease) {
-    context.addIssue({
-      code: 'custom',
-      path: ['portableRelease'],
-      message: 'Local-path installations cannot claim a portable release',
-    });
-  }
-  if (value.portableRelease !== Boolean(value.release)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['release'],
-      message: 'Portable installation availability must carry exactly one release fact set',
-    });
-  }
-}));
+export const PluginInstallationAvailabilityProjectionSchema = z.discriminatedUnion('portableRelease', [
+  z.strictObject({
+    sourceClass: PluginInstallationAvailabilitySourceClassSchema,
+    portableRelease: z.literal(false),
+    release: z.optional(z.never()),
+  }),
+  z.strictObject({
+    sourceClass: asHostProtocolZod(PluginAvailabilityPortableReleaseSourceClassV1Schema),
+    portableRelease: z.literal(true),
+    release: asHostProtocolZod(PluginReleaseFactsV1Schema),
+  }),
+]);
+export type PluginInstallationAvailabilityProjection = z.infer<typeof PluginInstallationAvailabilityProjectionSchema>;
 
 export function createDefaultPluginInstallationAvailabilityProjection(
   distribution: PluginDistributionIdentity,
@@ -283,38 +270,48 @@ export function createDefaultPluginInstallationAvailabilityProjection(
       ? 'registryPackage'
       : distribution.kind === 'archive'
         ? 'versionedArchive'
-        : 'localPath',
+        : distribution.kind === 'git' ? 'gitRepository' : 'localPath',
     portableRelease: false,
   });
 }
+
+// Strict candidate admission owns these bytes. Historical consent is preserved
+// losslessly; the Protocol load ingester owns its current usable projection.
+export type StoredApprovedPluginManifest = Readonly<{ id: PluginId; [key: string]: unknown }>;
+const StoredApprovedPluginManifestSchema = z.custom<StoredApprovedPluginManifest>(value => (
+  isRegistryObject(value) && PluginIdSchema.safeParse(value.id).success
+));
 
 export type PluginRollbackRetentionRecord = {
   pluginId: PluginId;
   immutableGenerationId: z.infer<typeof PortableStorageIdSchema>;
   retainedAtMs: number;
-  byteAvailability: 'available' | 'missing' | 'corrupt' | 'evicted' | 'sourceIneligible';
+  byteAvailability: 'available' | 'missing' | 'corrupt' | 'evicted';
   pluginVersion: string;
   distribution: PluginDistributionIdentity;
   admittedIntegrity?: z.infer<typeof AlgorithmQualifiedIntegritySchema>;
   availability?: PluginInstallationAvailabilityProjection;
   installReviewPrincipalDigest?: z.infer<typeof PluginInstallReviewPrincipalDigestSchema>;
   installReviewPrincipalPresentation?: z.infer<typeof PluginInstallReviewPrincipalPresentationV1Schema>;
-  approvedAuthorityManifest?: ParsedPluginManifestV2;
+  approvedAuthorityManifest?: StoredApprovedPluginManifest;
 };
 
 export const PluginRollbackRetentionRecordSchema: z.ZodMiniType<PluginRollbackRetentionRecord> = z.strictObject({
   pluginId: asHostProtocolZod(PluginIdSchema),
   immutableGenerationId: PortableStorageIdSchema,
   retainedAtMs: z.number().check(z.int(), z.nonnegative()),
-  byteAvailability: z.enum(['available', 'missing', 'corrupt', 'evicted', 'sourceIneligible']),
+  byteAvailability: z.enum(['available', 'missing', 'corrupt', 'evicted']),
   pluginVersion: z.string().check(z.minLength(1), z.maxLength(256)),
   distribution: PluginDistributionIdentitySchema,
   admittedIntegrity: z.optional(AlgorithmQualifiedIntegritySchema),
   availability: z.optional(PluginInstallationAvailabilityProjectionSchema),
   installReviewPrincipalDigest: z.optional(asHostProtocolZod(PluginInstallReviewPrincipalDigestSchema)),
   installReviewPrincipalPresentation: z.optional(asHostProtocolZod(PluginInstallReviewPrincipalPresentationV1Schema)),
-  approvedAuthorityManifest: z.optional(asHostProtocolZod(PluginManifestV2Schema)),
+  approvedAuthorityManifest: z.optional(StoredApprovedPluginManifestSchema),
 }).check(z.superRefine((record, context) => {
+  if (record.approvedAuthorityManifest && record.approvedAuthorityManifest.id !== record.pluginId) {
+    context.addIssue({ code: 'custom', path: ['approvedAuthorityManifest', 'id'], message: 'Approved manifest identity must match its installation' });
+  }
   if (record.distribution.kind === 'localPath' && record.admittedIntegrity) {
     context.addIssue({ code: 'custom', path: ['admittedIntegrity'], message: 'Local path rollback retention cannot declare acquisition integrity' });
   }
@@ -341,7 +338,7 @@ export type PluginInstallationStateRecord = {
   availability?: PluginInstallationAvailabilityProjection;
   installReviewPrincipalDigest?: z.infer<typeof PluginInstallReviewPrincipalDigestSchema>;
   installReviewPrincipalPresentation?: z.infer<typeof PluginInstallReviewPrincipalPresentationV1Schema>;
-  approvedAuthorityManifest?: ParsedPluginManifestV2;
+  approvedAuthorityManifest?: StoredApprovedPluginManifest;
 };
 
 const PluginInstallationStateRecordSchema: z.ZodMiniType<PluginInstallationStateRecord> = z.strictObject({
@@ -358,7 +355,7 @@ const PluginInstallationStateRecordSchema: z.ZodMiniType<PluginInstallationState
   availability: z.optional(PluginInstallationAvailabilityProjectionSchema),
   installReviewPrincipalDigest: z.optional(asHostProtocolZod(PluginInstallReviewPrincipalDigestSchema)),
   installReviewPrincipalPresentation: z.optional(asHostProtocolZod(PluginInstallReviewPrincipalPresentationV1Schema)),
-  approvedAuthorityManifest: z.optional(asHostProtocolZod(PluginManifestV2Schema)),
+  approvedAuthorityManifest: z.optional(StoredApprovedPluginManifestSchema),
 }).check(z.superRefine((record, context) => {
   if (record.source.distribution.kind === 'localPath' && record.source.admittedIntegrity) {
     context.addIssue({ code: 'custom', path: ['source', 'admittedIntegrity'], message: 'Local path installation cannot declare acquisition integrity' });
@@ -379,6 +376,8 @@ export type PluginInstallationStateRevision = {
   revisionId: z.infer<typeof PortableStorageIdSchema>;
   createdAtMs: number;
   plugins: Record<PluginId, PluginInstallationStateRecord>;
+  /** Machine desired enablement for host-bundled declarations; absent means enabled. */
+  bundledPluginEnabledById?: Record<PluginId, boolean>;
   rollbackRetention: PluginRollbackRetentionRecord[];
   hardRevocationRevisions?: Record<PluginId, number>;
   runtimeCatalog?: z.infer<typeof PluginStateFileV1Schema>;
@@ -403,6 +402,9 @@ const CanonicalPluginInstallationStateRevisionSchema: z.ZodMiniType<PluginInstal
   const retainedGenerationIds = new Set<string>();
   const materializationIds = new Set<string>();
   for (const [pluginId, plugin] of Object.entries(state.plugins)) {
+    if (plugin.approvedAuthorityManifest && plugin.approvedAuthorityManifest.id !== pluginId) {
+      context.addIssue({ code: 'custom', path: ['plugins', pluginId, 'approvedAuthorityManifest', 'id'], message: 'Approved manifest identity must match its installation' });
+    }
     if (
       plugin.trust
       && (
@@ -727,6 +729,7 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
   immutableGenerationId?: string;
   singleFileRelativePath?: string;
   generatedManifestContents?: string;
+  generatedFiles?: ReadonlyMap<string, string>;
 }>): Promise<ImmutablePluginGenerationRecord> {
   const rootPath = await realpath(input.sourceRootPath);
   const manifestRelativePath = PortableRelativePathSchema.parse(input.manifestRelativePath.split(sep).join('/'));
@@ -774,15 +777,17 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
       files.push({ relativePath, byteLength: metadata.size });
     }
   }
-  if (input.generatedManifestContents !== undefined) {
-    if (files.some((file) => file.relativePath === manifestRelativePath)) {
-      throw new Error('Host-generated plugin manifest collides with an author source file');
+  if (input.generatedFiles || input.generatedManifestContents !== undefined) {
+    const generated = new Map(input.generatedFiles);
+    if (input.generatedManifestContents !== undefined) generated.set(manifestRelativePath, input.generatedManifestContents);
+    const sourcePaths = new Set(files.map(file => file.relativePath));
+    for (const [path, contents] of generated) {
+      const relativePath = PortableRelativePathSchema.parse(path);
+      if (sourcePaths.has(relativePath)) {
+        throw new Error(`Host-generated plugin file collides with an author source file: ${relativePath}`);
+      }
+      files.push({ relativePath, byteLength: Buffer.byteLength(contents) });
     }
-    const bytes = Buffer.from(input.generatedManifestContents, 'utf8');
-    files.push({
-      relativePath: manifestRelativePath,
-      byteLength: bytes.byteLength,
-    });
   }
   return createImmutablePluginGenerationRecord({
     pluginId: input.pluginId,
@@ -1029,6 +1034,7 @@ export type RejectedCommittedPluginGeneration = Readonly<{
   pluginId: string;
   immutableGenerationId: string;
   message: string;
+  cause?: PluginModuleFailureCause;
 }>;
 
 export async function readCurrentCommittedPluginGenerations(
@@ -1055,48 +1061,54 @@ export async function readCurrentCommittedPluginGenerations(
 
   const generations = new Map<string, CurrentCommittedPluginGeneration>();
   const rejectedGenerations = new Map<string, RejectedCommittedPluginGeneration>();
-  const installationState = commit
-    ? await readPluginRegistryCommitInstallationAuthority(paths, commit)
-    : null;
-  const executionAuthority = commit && installationState
+  const installationState = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+  const executionAuthority = installationState
     ? pluginExecutionAuthority(commit, installationState)
     : null;
-  for (const [pluginId, reference] of Object.entries(commit?.pluginOccurrenceIds ?? {})) {
-    try {
-      await assertGenerationNotRetired(paths, reference.immutableGenerationId);
-      const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
-      const record = await readGenerationRecord(
-        join(generationRootPath, 'plugin-generation.v1.json'),
-      );
-      if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
-        throw new Error(`Committed plugin generation identity mismatch for '${pluginId}'`);
-      }
-      const installation = installationState?.plugins[pluginId];
-      if (!installation) throw new Error(`Committed plugin generation is missing installation authority for '${pluginId}'`);
-      await verifyPersistedGeneration(generationRootPath, record);
-      const rootPath = await realpath(generationRootPath);
-      const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
-      const catalogTrust = catalogRecord?.install.trust;
-      if (!installation.trust || (catalogRecord && !catalogTrust)) {
-        continue;
-      }
-      if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
-        throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
-      }
-      const admitted = Object.freeze({
-        pluginId,
-        immutableGenerationId: record.immutableGenerationId,
-        rootPath,
-        record,
-        installation,
-      });
-      generations.set(pluginId, admitted);
-    } catch (error) {
+  const references = Object.entries(commit.pluginOccurrenceIds);
+  // Each generation has its own custody and structural checks. Start them
+  // together, then consume the results in commit order before checking currentness.
+  const verified = await Promise.allSettled(references.map(async ([pluginId, reference]) => {
+    await assertGenerationNotRetired(paths, reference.immutableGenerationId);
+    const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
+    const record = await readGenerationRecord(
+      join(generationRootPath, 'plugin-generation.v1.json'),
+    );
+    if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
+      throw new Error(`Committed plugin generation identity mismatch for '${pluginId}'`);
+    }
+    const installation = installationState?.plugins[pluginId];
+    if (!installation) throw new Error(`Committed plugin generation is missing installation authority for '${pluginId}'`);
+    await verifyPersistedGeneration(generationRootPath, record);
+    const rootPath = await realpath(generationRootPath);
+    const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
+    const catalogTrust = catalogRecord?.install.trust;
+    if (!installation.trust || (catalogRecord && !catalogTrust)) {
+      return null;
+    }
+    if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
+      throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
+    }
+    return Object.freeze({
+      pluginId,
+      immutableGenerationId: record.immutableGenerationId,
+      rootPath,
+      record,
+      installation,
+    });
+  }));
+  for (const [index, [pluginId, reference]] of references.entries()) {
+    const result = verified[index]!;
+    if (result.status === 'fulfilled') {
+      if (result.value) generations.set(pluginId, result.value);
+    } else {
+      const error: unknown = result.reason;
       if (!options?.isolateInvalidInstalledGenerations) throw error;
       rejectedGenerations.set(pluginId, Object.freeze({
         pluginId,
         immutableGenerationId: reference.immutableGenerationId,
         message: error instanceof Error ? error.message : String(error),
+        cause: classifyPluginModuleFailure(error, 'resolve'),
       }));
     }
   }
@@ -1262,6 +1274,7 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
   sourceRootPath: string;
   record: ImmutablePluginGenerationRecord;
   generatedManifestContents?: string;
+  generatedFiles?: ReadonlyMap<string, string>;
   flushDirectory?: (path: string) => Promise<void>;
   reuseUnchangedFilesFrom?: Readonly<{
     rootPath: string;
@@ -1275,6 +1288,7 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
   const targetRoot = join(input.paths.generationsDir, record.immutableGenerationId);
   try {
     await verifyPersistedGeneration(targetRoot, record);
+    await makePluginGenerationCodeReadable(targetRoot, record);
     return {
       rootPath: targetRoot,
       reference: PluginRegistryGenerationReferenceSchema.parse({
@@ -1291,7 +1305,7 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
   }
 
   const sourceRootPath = await realpath(input.sourceRootPath);
-  await mkdir(input.paths.generationsDir, { recursive: true });
+  await ensurePluginGenerationDirectories(input.paths);
   const stagingRoot = join(input.paths.generationsDir, `.staging-${record.immutableGenerationId}-${process.pid}-${randomUUID()}`);
   let copiedFileCount = 0;
   let copiedByteCount = 0;
@@ -1321,13 +1335,13 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
       if (canReuse) {
         reusedFileCount += 1;
       }
-      if (
-        input.generatedManifestContents !== undefined
-        && file.relativePath === record.manifestRelativePath
-      ) {
-        const bytes = Buffer.from(input.generatedManifestContents, 'utf8');
+      const generatedContents = file.relativePath === record.manifestRelativePath && input.generatedManifestContents !== undefined
+        ? input.generatedManifestContents
+        : input.generatedFiles?.get(file.relativePath);
+      if (generatedContents !== undefined) {
+        const bytes = Buffer.from(generatedContents, 'utf8');
         if (bytes.byteLength !== file.byteLength) {
-          throw new Error('Host-generated plugin manifest differs from its structural materialization record');
+          throw new Error('Host-generated plugin file differs from its structural materialization record');
         }
         await writeFile(destination, bytes);
       } else {
@@ -1358,6 +1372,7 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
     }
     const generationRecordPath = join(stagingRoot, 'plugin-generation.v1.json');
     await writeJsonAtomic(generationRecordPath, record);
+    await makePluginGenerationCodeReadable(stagingRoot, record);
     await flushFileDurably(generationRecordPath);
     for (const directory of [...stagedDirectories].sort((left, right) => right.length - left.length)) {
       await flushDirectoryDurably(directory);
@@ -1386,11 +1401,27 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
   }
 }
 
+/** Installation owns code modes; runtime readers retain the admitted source. */
+async function makePluginGenerationCodeReadable(root: string, record: ImmutablePluginGenerationRecord): Promise<void> {
+  if (process.platform === 'win32') return;
+  const directories = new Set<string>([root]);
+  for (const file of record.files) {
+    const path = join(root, ...file.relativePath.split('/'));
+    const stats = await lstat(path);
+    await chmod(path, stats.mode & 0o111 ? 0o755 : 0o644);
+    for (const directory of collectPluginGenerationStagingAncestorDirectories(root, dirname(path))) {
+      directories.add(directory);
+    }
+  }
+  for (const directory of directories) await chmod(directory, 0o755);
+}
+
 export async function prepareImmutablePluginGeneration(input: Readonly<{
   paths: PluginStorePaths;
   sourceRootPath: string;
   record: ImmutablePluginGenerationRecord;
   generatedManifestContents?: string;
+  generatedFiles?: ReadonlyMap<string, string>;
   flushDirectory?: (path: string) => Promise<void>;
 }>): Promise<PreparedImmutablePluginGeneration> {
   return await prepareImmutablePluginGenerationWithReuse(input);
@@ -1407,6 +1438,7 @@ export async function prepareOwnedImmutablePluginGeneration(input: Readonly<{
   immutableGenerationId?: string;
   singleFileRelativePath?: string;
   generatedManifestContents?: string;
+  generatedFiles?: ReadonlyMap<string, string>;
   flushDirectory?: (path: string) => Promise<void>;
 }>): Promise<OwnedPreparedImmutablePluginGeneration> {
   const record = await createImmutablePluginGenerationRecordFromSource({
@@ -1423,6 +1455,7 @@ export async function prepareOwnedImmutablePluginGeneration(input: Readonly<{
     ...(input.generatedManifestContents !== undefined
       ? { generatedManifestContents: input.generatedManifestContents }
       : {}),
+    generatedFiles: input.generatedFiles,
   });
   const rootPath = join(input.paths.generationsDir, record.immutableGenerationId);
   try {
@@ -1446,6 +1479,7 @@ export async function prepareOwnedImmutablePluginGeneration(input: Readonly<{
       ...(input.generatedManifestContents !== undefined
         ? { generatedManifestContents: input.generatedManifestContents }
         : {}),
+      generatedFiles: input.generatedFiles,
       ...(input.flushDirectory ? { flushDirectory: input.flushDirectory } : {}),
     });
     if (!prepared.materialization || prepared.materialization.copiedFileCount === 0) {
@@ -1539,16 +1573,33 @@ export async function persistInstallationStateRevision(input: Readonly<{
   return reference;
 }
 
+const StoredInstallationStateRevisionSchema = createStoredReadSchema(PluginInstallationStateRevisionSchema);
+let lastReadInstallationState: Readonly<{ raw: string; state: PluginInstallationStateRevision }> | undefined;
+
+function freezeInstallationStateValue(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) freezeInstallationStateValue(child);
+  Object.freeze(value);
+}
+
+/** Repeated reads of exactly the same on-disk revision share the immutable parsed value. */
 export async function readInstallationStateRevision(input: Readonly<{
   paths: PluginStorePaths;
   reference: InstallationStateRevisionReference;
   commit?: PluginRegistryCommitRecord;
 }>): Promise<PluginInstallationStateRevision> {
-  const value = await readInstallationStateRevisionValue(input);
-  const parsed = createStoredReadSchema(PluginInstallationStateRevisionSchema).safeParse(value);
+  // Reopen the authoritative path each time, so a replacement or corrupt
+  // file cannot inherit a previously admitted revision by name.
+  const raw = await readInstallationStateRevisionText(input);
+  if (lastReadInstallationState?.raw === raw && lastReadInstallationState.state.revisionId === input.reference.revisionId) {
+    return lastReadInstallationState.state;
+  }
+  const parsed = StoredInstallationStateRevisionSchema.safeParse(parseInstallationStateRevisionJson(raw));
   if (!parsed.success || parsed.data.revisionId !== input.reference.revisionId) {
     throw new Error('Invalid installation state revision');
   }
+  freezeInstallationStateValue(parsed.data);
+  lastReadInstallationState = { raw, state: parsed.data };
   return parsed.data;
 }
 
@@ -1560,23 +1611,33 @@ export function resolvePluginHardRevocationRevision(
   return state.hardRevocationRevisions?.[canonicalPluginId] ?? 0;
 }
 
-export async function readCurrentPluginHardRevocationRevision(input: Readonly<{
+export async function readCurrentPluginRevocationAuthority(input: Readonly<{
   paths: PluginStorePaths;
   pluginId: string;
-}>): Promise<number> {
+}>): Promise<Readonly<{ revision: number; installed: boolean }>> {
   const pluginId = PluginIdSchema.parse(input.pluginId);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const before = await readPluginRegistryCommitRecord(input.paths);
-    if (!before) return 0;
+    if (!before) return { revision: 0, installed: false };
     const state = await readPluginRegistryCommitInstallationAuthority(input.paths, before);
     const after = await readPluginRegistryCommitRecord(input.paths);
     if (pluginRegistryCommitRecordsEqual(after, before)) {
-      return state ? resolvePluginHardRevocationRevision(state, pluginId) : 0;
+      return {
+        revision: state ? resolvePluginHardRevocationRevision(state, pluginId) : 0,
+        installed: state?.plugins[pluginId] !== undefined,
+      };
     }
   }
   throw new Error(
     `Plugin '${pluginId}' hard-revocation currentness changed during read`,
   );
+}
+
+export async function readCurrentPluginHardRevocationRevision(input: Readonly<{
+  paths: PluginStorePaths;
+  pluginId: string;
+}>): Promise<number> {
+  return (await readCurrentPluginRevocationAuthority(input)).revision;
 }
 
 export async function readCurrentPluginImmutableGenerationIntegrityCurrentness(

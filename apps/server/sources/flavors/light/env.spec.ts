@@ -7,6 +7,8 @@ import {
   applyLightDefaultEnv,
   applyPackagedLightRuntimeSqliteDefaults,
   ensureHandyMasterSecret,
+  ensureAuthSigningKeyring,
+  ensureStorageSealingKeyring,
   loadExistingHandyMasterSecret,
   resolveLightDataDir,
   resolveLightDatabaseDir,
@@ -16,6 +18,40 @@ import {
 import { resolveLocalPrivateFilesDir } from "../../storage/privateFiles/privateFilesLocal";
 
 describe("light env helpers", () => {
+  it('persists an independent signing keyring for a light Home', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-auth-keyring-'));
+    try {
+      const first: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'master-secret' };
+      await ensureStorageSealingKeyring(first, { dataDir: dir });
+      await ensureAuthSigningKeyring(first, { dataDir: dir });
+      const signing = JSON.parse(first.HAPPIER_SERVER_AUTH_KEYRING!) as { active: { secret: string } };
+      const storage = JSON.parse(first.HAPPIER_SERVER_STORAGE_KEYRING!) as { active: { secret: string } };
+      expect(signing.active.secret).not.toBe(first.HANDY_MASTER_SECRET);
+      expect(signing.active.secret).not.toBe(storage.active.secret);
+      const second: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'master-secret' };
+      await ensureAuthSigningKeyring(second, { dataDir: dir });
+      expect(second.HAPPIER_SERVER_AUTH_KEYRING).toBe(first.HAPPIER_SERVER_AUTH_KEYRING);
+      expect((await stat(join(dir, 'server-auth-keyring.json'))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('persists a distinct storage sealing keyring for an existing light Home', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-storage-keyring-'));
+    try {
+      const first: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'signing-secret' };
+      await ensureStorageSealingKeyring(first, { dataDir: dir });
+      const keyring = JSON.parse(first.HAPPIER_SERVER_STORAGE_KEYRING!) as { active: { id: string; secret: string } };
+      expect(keyring.active.id).toBeTruthy();
+      expect(keyring.active.secret).not.toBe(first.HANDY_MASTER_SECRET);
+      const second: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'signing-secret' };
+      await ensureStorageSealingKeyring(second, { dataDir: dir });
+      expect(second.HAPPIER_SERVER_STORAGE_KEYRING).toBe(first.HAPPIER_SERVER_STORAGE_KEYRING);
+      expect((await stat(join(dir, 'server-storage-keyring.json'))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("applyLightDefaultEnv fills defaults without overriding explicit values", () => {
     const env: NodeJS.ProcessEnv = {
       PORT: "4000",
@@ -124,7 +160,7 @@ describe("light env helpers", () => {
 
   it("resolveLightSqliteDatabaseUrl includes canonical sqlite URL params", () => {
     expect(resolveLightSqliteDatabaseUrl("/tmp/happier-data", "linux", {})).toBe(
-      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=4",
+      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=1",
     );
   });
 
@@ -135,8 +171,8 @@ describe("light env helpers", () => {
       env?: NodeJS.ProcessEnv,
     ) => string;
 
-    expect(render("/tmp/happier-data", "linux", { HAPPIER_SQLITE_CONNECTION_LIMIT: "1" })).toBe(
-      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=1",
+    expect(render("/tmp/happier-data", "linux", { HAPPIER_SQLITE_CONNECTION_LIMIT: "2" })).toBe(
+      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=2",
     );
   });
 
@@ -148,7 +184,7 @@ describe("light env helpers", () => {
     ) => string;
 
     expect(render("/tmp/happier-data", "linux", { HAPPIER_DB_CONNECTION_LIMIT: "1" })).toBe(
-      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=4",
+      "file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=1",
     );
   });
 
@@ -192,7 +228,7 @@ describe("light env helpers", () => {
 
       applyPackagedLightRuntimeSqliteDefaults(env, { executablePath });
 
-      expect(env.DATABASE_URL).toBe("file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=4");
+      expect(env.DATABASE_URL).toBe("file:/tmp/happier-data/happier-server-light.sqlite?socket_timeout=30&connection_limit=1");
       expect(env.HAPPIER_SQLITE_AUTO_MIGRATE).toBe("1");
       expect(env.HAPPIER_SQLITE_MIGRATIONS_DIR).toBe(migrationsDir);
     } finally {

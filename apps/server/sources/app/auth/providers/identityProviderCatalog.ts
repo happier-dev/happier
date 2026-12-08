@@ -1,6 +1,7 @@
 import type { AuthProviderId } from '@happier-dev/protocol/auth/providers';
 import { normalizeOidcAllowRules } from "@/app/auth/providers/oidc/oidcProviderConfig";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "@/app/integrations/github/githubManagedAppManifest";
+import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import type {
     TeamIdentityEligibleProviderV1,
     IdentityEligibleProviderV1,
@@ -13,6 +14,7 @@ import type { AuthProviderResolver } from "@/app/auth/providers/types";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import {
     resolveDeploymentProviderSnapshot,
+    type DeploymentProviderSnapshot,
     type ProviderModule,
 } from "@/app/auth/providers/providerModules";
 import {
@@ -22,7 +24,7 @@ import {
     type ProviderReference,
     type ProviderRuntimePurpose,
 } from "@/app/auth/providers/providerReference";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import {
@@ -76,6 +78,7 @@ import {
     resolveManagedGitHubIdentityProviderPresentationInTx,
 } from "@/app/integrations/github/githubManagedIdentityProvider";
 import type { GitHubAppRegistrationSecretHealthFact } from "@/app/integrations/github/githubManagedApp";
+import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 /**
  * The one asynchronous identity-provider catalog.
@@ -157,10 +160,12 @@ async function captureIdentityProviderRuntimeFactsInTx<TeamId extends string | n
         teamId: TeamId;
         providerIds?: readonly string[];
         home?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
+        readCapture?: TeamAuthenticationReadCapture;
     }>,
 ): Promise<IdentityProviderCatalogRuntimeCapture<TeamId>> {
     const ids = input.providerIds && [...new Set(input.providerIds.map(normalizeProviderId))];
-    const connectionRows = ids === undefined ? await tx.teamIdentityConnection.findMany({
+    const connectionRows = input.readCapture ? input.readCapture.connections.filter(row => row.teamId === input.teamId
+        && (ids === undefined || ids.includes(row.providerInstanceId))) : ids === undefined ? await tx.teamIdentityConnection.findMany({
         where: { teamId: input.teamId },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true, providerInstanceId: true },
@@ -170,8 +175,8 @@ async function captureIdentityProviderRuntimeFactsInTx<TeamId extends string | n
         select: { id: true, providerInstanceId: true },
     })))).flat();
     const [providers, home] = await Promise.all([
-        readIdentityProviderRuntimeFactsByIdsInTx(tx, { ids: ids ?? connectionRows.map(row => row.providerInstanceId) }),
-        input.home ?? readHomeGovernancePolicyInTx(tx),
+        readIdentityProviderRuntimeFactsByIdsInTx(tx, { ids: ids ?? connectionRows.map(row => row.providerInstanceId) }, input.readCapture),
+        input.home ?? readHomeGovernancePolicyInTx(tx, input.readCapture),
     ]);
     const presentations = new Map<string, IdentityProviderInstanceReadResult>([...providers].map(([id, facts]) => [id,
         facts.instance ? { status: "ready", instance: facts.instance } : { status: "unreadable" },
@@ -179,7 +184,7 @@ async function captureIdentityProviderRuntimeFactsInTx<TeamId extends string | n
     const connectionReads = await readTeamIdentityConnectionsByIdInTx(tx, {
         references: connectionRows.map(row => ({ id: row.id, teamId: input.teamId })),
         providers: presentations,
-    });
+    }, input.readCapture);
     const connections = connectionRows.flatMap(row => {
         const read = connectionReads.get(teamIdentityConnectionReferenceKey({ id: row.id, teamId: input.teamId }));
         return read?.status === "ready" ? [read.connection] : [];
@@ -211,7 +216,7 @@ async function captureIdentityProviderRuntimeFactsInTx<TeamId extends string | n
             return [{ key: id, env: input.env, context, provider: resolved.instance,
                 connectionId: connection?.id ?? null, connectionRevision: connection?.revision ?? null, publicServerUrl }];
         }),
-    }) : { modules: base.githubModules, registrationSecretHealthByKey: base.githubRegistrationSecretHealth };
+    }, input.readCapture) : { modules: base.githubModules, registrationSecretHealthByKey: base.githubRegistrationSecretHealth };
     return { ...base, githubModules: github.modules, githubRegistrationSecretHealth: github.registrationSecretHealthByKey };
 }
 
@@ -452,7 +457,40 @@ export async function listProviderDescriptors(
     env: NodeJS.ProcessEnv,
     context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
 ): Promise<readonly ProviderDescriptorResolution[]> {
-    return await inTx(async (tx) => await listProviderDescriptorsInTx(tx, env, context));
+    // The deployment config may come from a file. Capture it before opening a transaction.
+    const snapshot = resolveDeploymentProviderSnapshot(env);
+    return await inReadSnapshot(tx => listProviderDescriptorsInTx(tx, env, context, undefined, undefined, snapshot));
+}
+
+/**
+ * Returns the complete Home provider descriptors without database access when
+ * neither deployment-managed collision checks nor managed Home providers apply.
+ */
+export function listStaticHomeProviderDescriptorsIfComplete(
+    env: NodeJS.ProcessEnv,
+    snapshot: DeploymentProviderSnapshot = resolveDeploymentProviderSnapshot(env),
+): readonly ProviderDescriptorResolution[] | null {
+    if (resolveConfiguredPublicServerUrl(env)) return null;
+    for (const module of snapshot.modules) {
+        const id = normalizeProviderId(module.id);
+        if (snapshot.references.get(id)?.source === "deployment") return null;
+    }
+    const policy = resolveAuthPolicyFromEnv(env);
+    return Object.freeze(snapshot.modules.flatMap((module) => {
+        const id = normalizeProviderId(module.id);
+        const runtime = snapshot.references.get(id);
+        if (!id || !runtime || !module.auth) return [];
+        return [{
+            descriptor: module.auth.resolveFeatures({ env, policy }),
+            reference: {
+                id,
+                source: runtime.source,
+                runtimeFingerprint: runtime.runtimeFingerprint,
+                context: HOME_PROVIDER_CONTEXT,
+            },
+            ...(module.auth.providerKind ? { providerKind: module.auth.providerKind } : {}),
+        }];
+    }));
 }
 
 export async function listProviderDescriptorsInTx(
@@ -460,14 +498,15 @@ export async function listProviderDescriptorsInTx(
     env: NodeJS.ProcessEnv,
     context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
     admittedHome?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>,
+    readCapture?: TeamAuthenticationReadCapture,
+    snapshot: DeploymentProviderSnapshot = resolveDeploymentProviderSnapshot(env),
 ): Promise<readonly ProviderDescriptorResolution[]> {
-    const snapshot = resolveDeploymentProviderSnapshot(env);
     const policy = resolveAuthPolicyFromEnv(env);
     const deploymentIds = snapshot.modules.flatMap((module) => {
         const id = normalizeProviderId(module.id);
         return snapshot.references.get(id)?.source === "deployment" ? [id] : [];
     });
-    const managedDeploymentCollisions = new Set((deploymentIds.length === 0
+    const managedDeploymentCollisions = new Set((readCapture ? readCapture.providers.filter(row => deploymentIds.includes(row.id)) : deploymentIds.length === 0
         ? []
         : await tx.identityProviderInstance.findMany({
             where: { id: { in: deploymentIds } },
@@ -491,9 +530,9 @@ export async function listProviderDescriptorsInTx(
     });
 
     if (!resolveConfiguredPublicServerUrl(env)) return Object.freeze(deployment);
-    const home = admittedHome ?? await readHomeGovernancePolicyInTx(tx);
+    const home = admittedHome ?? await readHomeGovernancePolicyInTx(tx, readCapture);
     const homeInstances = context.kind === "home"
-        ? await listIdentityProviderInstancesInTx(tx, { owner: context, enabled: true }) : [];
+        ? await listIdentityProviderInstancesInTx(tx, { owner: context, enabled: true }, readCapture) : [];
     const githubMetadata = await resolveManagedGitHubIdentityProviderRuntimeMetadataBatchInTx(tx, {
         home,
         inputs: homeInstances.flatMap((resolved) => resolved.status === "ready"
@@ -501,17 +540,18 @@ export async function listProviderDescriptorsInTx(
             && !snapshot.references.has(normalizeProviderId(resolved.instance.id))
             ? [{ key: resolved.instance.id, env, context, provider: resolved.instance,
                 connectionId: null, connectionRevision: null }] : []),
-    });
+    }, readCapture);
     const homeWorkosIds = homeInstances.flatMap(resolved => resolved.status === "ready" && resolved.instance.kind === "workos_sso"
         ? [resolved.instance.id] : []);
-    const workosRows = (await Promise.all(portableQueryChunks({ values: homeWorkosIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamIdentityConnection.findMany({
+    const workosRows = readCapture ? readCapture.connections.filter(row => row.teamId === null && homeWorkosIds.includes(row.providerInstanceId))
+        : (await Promise.all(portableQueryChunks({ values: homeWorkosIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamIdentityConnection.findMany({
         where: { teamId: null, providerInstanceId: { in: [...ids] } }, select: { id: true, providerInstanceId: true },
     })))).flat();
     const homeWorkosReads = await readTeamIdentityConnectionsByIdInTx(tx, {
         references: workosRows.map(row => ({ id: row.id, teamId: null })),
         providers: new Map(homeInstances.flatMap(resolved => resolved.status === "ready" ? [[resolved.instance.id, resolved] as const] : [])),
-    });
-    const workosRowsByProvider = new Map<string, typeof workosRows>();
+    }, readCapture);
+    const workosRowsByProvider = new Map<string, (typeof workosRows)[number][]>();
     for (const row of workosRows) {
         const rows = workosRowsByProvider.get(row.providerInstanceId) ?? [];
         rows.push(row);
@@ -755,20 +795,21 @@ export async function readTeamAuthenticationConnectionDescriptorsInTx(
         env: NodeJS.ProcessEnv;
         references: readonly Readonly<{ teamId: string; id: string }>[];
     }>,
+    readCapture?: TeamAuthenticationReadCapture,
 ): Promise<ReadonlyMap<string, TeamAuthenticationConnectionDescriptorRead>> {
     const references = [...new Map(input.references.map((reference) => [
         teamIdentityConnectionReferenceKey(reference),
         reference,
     ])).values()];
     if (references.length === 0) return new Map();
-    const connectionReads = await readTeamIdentityConnectionsByIdInTx(tx, { references });
+    const connectionReads = await readTeamIdentityConnectionsByIdInTx(tx, { references }, readCapture);
     const connections = [...connectionReads.values()].flatMap((read) =>
         read.status === "ready" ? [read.connection] : []);
     const [home, providerReads] = await Promise.all([
-        readHomeGovernancePolicyInTx(tx),
+        readHomeGovernancePolicyInTx(tx, readCapture),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, {
             ids: connections.map((connection) => connection.providerInstanceId),
-        }),
+        }, readCapture),
     ]);
     const snapshot = resolveDeploymentProviderSnapshot(input.env);
     const policy = resolveAuthPolicyFromEnv(input.env);
@@ -786,7 +827,7 @@ export async function readTeamAuthenticationConnectionDescriptorsInTx(
                 connectionRevision: connection.revision,
             }];
         }),
-    });
+    }, readCapture);
     const results = new Map<string, TeamAuthenticationConnectionDescriptorRead>();
     for (const connection of connections) {
         const key = teamIdentityConnectionReferenceKey(connection);
@@ -826,7 +867,8 @@ export type ProviderPresentation = Readonly<{
 }>;
 
 const MANAGED_WORKOS_PRESENTATION: Omit<ProviderPresentation, "id"> = Object.freeze({
-    extractLinkedProvider: extractWorkosLinkedProvider,
+    // Call-time read: the WorkOS module imports this catalog back through account identity lifecycle.
+    extractLinkedProvider: (profile) => extractWorkosLinkedProvider(profile),
     extractProfileBadge: undefined,
     extractSocialProfile: undefined,
 });
@@ -853,7 +895,7 @@ function managedIdentityProviderCallbackUrl(
 ): string {
     return provider.kind === "github_app_identity"
         ? managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl)
-        : `${publicServerUrl}/v1/oauth/${provider.id}/callback`;
+        : oauthCallbackUrl(publicServerUrl, provider.id);
 }
 
 /**
@@ -1119,7 +1161,7 @@ async function resolveModuleWithReference(
     context: ProviderCatalogContext,
     purpose: ProviderRuntimePurpose = "oauth_start",
 ): Promise<Readonly<{ module: ProviderModule; reference: ProviderReference }> | null> {
-    return await inTx(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
+    return await inReadSnapshot(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
 }
 
 /** Resolves the whole provider module plus its current reference in the Home context. */
@@ -1194,20 +1236,25 @@ export async function resolveRuntime(input: {
     reference: ProviderReference;
     purpose: ProviderRuntimePurpose;
 }): Promise<ProviderRuntimeResult> {
-    return await inTx(async (tx) => await resolveRuntimeInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveRuntimeInTx(tx, input));
 }
 
 export async function resolveRuntimeInTx(tx: Tx, input: {
     env: NodeJS.ProcessEnv;
     reference: ProviderReference;
     purpose: ProviderRuntimePurpose;
-}): Promise<ProviderRuntimeResult> {
+}, readCapture?: TeamAuthenticationReadCapture): Promise<ProviderRuntimeResult> {
+    const capture = readCapture ? await captureIdentityProviderRuntimeFactsInTx(tx, {
+        env: input.env, teamId: input.reference.context.kind === 'team' ? input.reference.context.teamId : null,
+        providerIds: [input.reference.id], readCapture,
+    }) : undefined;
     const resolved = await resolveModuleWithReferenceInTx(
         tx,
         input.env,
         input.reference.id,
         input.reference.context,
         input.purpose,
+        capture,
     );
     if (!resolved) return { ok: false, code: "auth_provider_unavailable" };
     if (!isSameProviderReference(resolved.reference, input.reference)) {
@@ -1226,22 +1273,25 @@ export async function describeLinkedIds(input: {
     env: NodeJS.ProcessEnv;
     providerIds: readonly string[];
 }): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
-    return await inTx((tx) => describeLinkedIdsInTx(tx, input));
+    if (input.providerIds.length === 0) return new Map();
+    const snapshot = resolveDeploymentProviderSnapshot(input.env);
+    return await inReadSnapshot(tx => describeLinkedIdsInTx(tx, input, snapshot));
 }
 
 export async function describeLinkedIdsInTx(tx: Tx, input: {
     env: NodeJS.ProcessEnv;
     providerIds: readonly string[];
-}): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
+    homeGovernancePolicy?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
+}, deploymentSnapshot?: DeploymentProviderSnapshot): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
     const wanted = new Set(input.providerIds.map(normalizeProviderId).filter(Boolean));
     const presentation = new Map<AuthProviderId, ProviderPresentation>();
     if (wanted.size === 0) return presentation;
 
+    const snapshot = deploymentSnapshot ?? resolveDeploymentProviderSnapshot(input.env);
     const [descriptors, managed] = await Promise.all([
-        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT),
+        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, undefined, snapshot),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] }),
     ]);
-    const snapshot = resolveDeploymentProviderSnapshot(input.env);
     for (const { reference } of descriptors) {
         const id = normalizeProviderId(reference.id);
         if (!wanted.has(id) || reference.source === "managed") continue;

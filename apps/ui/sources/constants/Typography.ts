@@ -1,5 +1,6 @@
 import { Platform, type TextStyle } from 'react-native';
 import { HAPPIER_TYPE_WEIGHT, resolveHappierTypeScale, type HappierTypeRole, type HappierTypeEmphasis } from '@happier-dev/plugin-ui/presentation/typeScale';
+import { BUNDLED_FONTS, resolveBundledTypefaceFace } from './bundledFonts';
 
 /**
  * Typography system for Happier app
@@ -34,31 +35,37 @@ import { HAPPIER_TYPE_WEIGHT, resolveHappierTypeScale, type HappierTypeRole, typ
 export const FontFamilies = {
     // Inter (default typography)
     default: {
-        regular: 'Inter-Regular',
-        italic: 'Inter-Italic',
-        medium: 'Inter-Medium',
-        semiBold: 'Inter-SemiBold',
-        bold: 'Inter-SemiBold',
+        regular: BUNDLED_FONTS.inter.faces.regular.family,
+        italic: BUNDLED_FONTS.inter.faces.italic.family,
+        medium: BUNDLED_FONTS.inter.faces.medium.family,
+        semiBold: BUNDLED_FONTS.inter.faces.semiBold.family,
+        bold: BUNDLED_FONTS.inter.faces.semiBold.family,
     },
 
     // IBM Plex Mono (default monospace)
     mono: {
-        regular: 'IBMPlexMono-Regular',
-        italic: 'IBMPlexMono-Italic',
-        semiBold: 'IBMPlexMono-SemiBold',
+        regular: BUNDLED_FONTS.plexMono.faces.regular.family,
+        italic: BUNDLED_FONTS.plexMono.faces.italic.family,
+        semiBold: BUNDLED_FONTS.plexMono.faces.semiBold.family,
     },
 
     // Bricolage Grotesque (logo/special use only)
     logo: {
-        bold: 'BricolageGrotesque-Bold',
+        bold: BUNDLED_FONTS.bricolage.faces.bold.family,
     },
 
     // Legacy fonts (keep for backward compatibility)
     legacy: {
-        spaceMono: 'SpaceMono',
+        spaceMono: BUNDLED_FONTS.spaceMono.faces.regular.family,
         systemMono: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     },
 };
+
+/** Resolve authored family identifiers through the existing platform font catalog. */
+export function resolveKnownFontFamily(value: string): string | null {
+    const family = value.trim();
+    return Object.values(FontFamilies).some(group => Object.values(group).includes(family)) ? family : null;
+}
 
 // Helper functions for easy access to font families
 /**
@@ -97,9 +104,17 @@ function readThroughThemeFamily(kind: ThemeFontKind, weight: DefaultFontWeight |
     return `var(${themeFontFamilyVariableName(kind, weight)}, ${family})`;
 }
 
-export const getDefaultFont = (weight: DefaultFontWeight = 'regular') => {
-    return readThroughThemeFamily('default', weight, getHappierFontFamily('default', weight));
+export const getDefaultFont = (weight: DefaultFontWeight = 'regular', themeFamily: string | null = null) => {
+    const family = themeFamily ? resolveBundledTypefaceFace(themeFamily, weight) ?? themeFamily : getHappierFontFamily('default', weight);
+    return readThroughThemeFamily('default', weight, family);
 };
+
+/** Static default styles take the selected family; deliberate mono, logo and custom faces keep theirs. */
+export function resolveThemeDefaultFontFamily(authoredFamily: string | undefined, themeFamily: string | null): string | undefined {
+    if (!authoredFamily || !themeFamily) return authoredFamily;
+    const weight = DEFAULT_FONT_WEIGHTS.find(candidate => getHappierFontFamily('default', candidate) === authoredFamily);
+    return weight ? resolveBundledTypefaceFace(themeFamily, weight) ?? themeFamily : authoredFamily;
+}
 
 export const getMonoFont = (weight: MonoFontWeight = 'regular') => {
     return readThroughThemeFamily('mono', weight, getHappierFontFamily('mono', weight));
@@ -120,17 +135,18 @@ export const FontWeights = {
 // Style utilities for easy inline usage
 function defaultTypography(
     weight: DefaultFontWeight = 'regular',
+    themeFamily: string | null = null,
 ): Pick<TextStyle, 'fontFamily'> {
-    return { fontFamily: getDefaultFont(weight) };
+    return { fontFamily: getDefaultFont(weight, themeFamily) };
 }
 
 function tabularTypography(): Pick<TextStyle, 'fontVariant'> {
     return { fontVariant: ['tabular-nums'] };
 }
 
-function variantTypography(role: HappierTypeRole, emphasis?: HappierTypeEmphasis) {
+function variantTypography(role: HappierTypeRole, emphasis?: HappierTypeEmphasis, themeFamily: string | null = null) {
     const { weight, ...metrics } = resolveHappierTypeScale(role, Platform.OS, emphasis);
-    return { ...metrics, ...defaultTypography(weight) };
+    return { ...metrics, ...defaultTypography(weight, themeFamily) };
 }
 
 /** Uppercase chrome is the micro role plus the Eyebrow component's two modifiers. */

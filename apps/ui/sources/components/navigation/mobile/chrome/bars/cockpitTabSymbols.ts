@@ -13,6 +13,9 @@ const COCKPIT_TAB_SYMBOLS: Readonly<Partial<Record<IconName, string>>> = {
     info: 'info.circle',
     users: 'person.2',
     robot: 'cpu',
+    cpu: 'cpu',
+    desktop: 'desktopcomputer',
+    shield: 'shield',
     'sliders-horizontal': 'slider.horizontal.3',
     'warning-circle': 'exclamationmark.circle',
     'squares-four': 'square.grid.2x2',
@@ -22,6 +25,7 @@ const COCKPIT_TAB_SYMBOLS: Readonly<Partial<Record<IconName, string>>> = {
     code: 'chevron.left.forwardslash.chevron.right',
     play: 'play',
     'book-bookmark': 'book.closed',
+    gear: 'gearshape',
 };
 
 /** Native presentation of the same semantic icon declared by a cockpit catalog. */

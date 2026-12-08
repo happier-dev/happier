@@ -1,0 +1,14 @@
+{
+  "id": "sessionForkFromHeader",
+  "intent": "Fork an owned populated Session on a disposable online Machine. Seed replay-fork eligibility and bind the parent Session and a committed parent transcript row in a per-run copy. Require the actual new child route and its parent-to-child transcript divider.",
+  "prepare": [
+    { "op": "open", "path": "/session/REPLACE_WITH_PARENT_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"transcript-item-REPLACE_WITH_PARENT_ROW_ID\"]"] },
+    { "op": "browser", "args": ["wait", "[aria-label=\"Open session actions\"]"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["click", "[aria-label=\"Open session actions\"]"] },
+    { "op": "browser", "args": ["find", "role", "button", "click", "--name", "Fork session"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const parts = location.pathname.split('/').filter(Boolean); if (parts.length !== 2 || parts[0] !== 'session') return false; const parent = 'REPLACE_WITH_PARENT_ID'; const child = decodeURIComponent(parts[1]); if (child === parent) return false; const id = 'transcript-fork-divider:' + parent + ':' + child; return Boolean(document.querySelector('[data-testid=' + JSON.stringify(id) + ']')?.getClientRects().length); })()"] }
+  ]
+}

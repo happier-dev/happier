@@ -7,13 +7,10 @@ import {
 } from '@/desktop/window/desktopMainWindowPresence';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { isRuntimeActive } from './isRuntimeActive';
+import { isRuntimeActive, subscribeAppStateChange } from './isRuntimeActive';
+import { subscribeToHostWindowFocus } from './readHostWindowFocus';
 
 type DocumentLike = Readonly<{
-    addEventListener?: (event: string, listener: () => void) => void;
-}>;
-
-type ViewLike = Readonly<{
     addEventListener?: (event: string, listener: () => void) => void;
 }>;
 
@@ -21,12 +18,9 @@ type ViewLike = Readonly<{
  * Whether the app is genuinely being looked at right now.
  *
  * This is a stricter question than `isRuntimeActive()`, which asks "may a
- * background probe run?" and answers `true` for every desktop host so polling
- * survives a webview that never reports visibility. Motion and disclosure
- * cannot use that answer: a 60 Hz loop behind a hidden window is pure cost, and
- * context described for a window nobody can see is disclosure nobody asked for.
- * The desktop branch therefore composes the canonical window-presence fact
- * instead of restating it.
+ * background probe run?" from document visibility and native AppState. The
+ * desktop branch here additionally consumes the canonical window-presence fact
+ * for motion and disclosure, rather than restating native window visibility.
  *
  * Visibility remains the ordinary gate, not focus. A visible unfocused window
  * still supplies current UI context — that is the hands-free posture, and the
@@ -49,6 +43,7 @@ type ViewLike = Readonly<{
 let hostActivelyViewed = true;
 let hostActivelyFocused = true;
 let watchStarted = false;
+let documentDiscarded = false;
 const listeners = new Set<() => void>();
 
 function readHostActivelyViewedNow(): boolean {
@@ -60,6 +55,7 @@ function readHostActivelyFocusedNow(): boolean {
 }
 
 function publishHostActivelyViewed(): void {
+    if (documentDiscarded) return;
     const nextViewed = readHostActivelyViewedNow();
     const nextFocused = readHostActivelyFocusedNow();
     if (hostActivelyViewed === nextViewed && hostActivelyFocused === nextFocused) return;
@@ -76,19 +72,21 @@ function startHostActivelyViewedWatch(): void {
     hostActivelyViewed = readHostActivelyViewedNow();
     hostActivelyFocused = readHostActivelyFocusedNow();
 
-    try {
-        // react-native-web returns undefined when `AppState.isAvailable` is false.
-        AppState.addEventListener?.('change', publishHostActivelyViewed);
-    } catch {
-        // Hosts without an app-state bridge keep the sampled value.
-    }
+    subscribeAppStateChange(publishHostActivelyViewed);
 
     const doc = (globalThis as { document?: DocumentLike }).document;
     doc?.addEventListener?.('visibilitychange', publishHostActivelyViewed);
 
-    const view = globalThis as ViewLike;
+    const view = globalThis as Partial<Window>;
+    // The browser sends hidden visibility after terminal pagehide. There is no
+    // next frame to present, so keep the last published visibility for this document.
+    view.addEventListener?.('pagehide', (event) => {
+        if (!event.persisted) documentDiscarded = true;
+    });
     view.addEventListener?.('focus', publishHostActivelyViewed);
     view.addEventListener?.('blur', publishHostActivelyViewed);
+    // A desktop shell's native window focus can change without a document focus event.
+    if (isDesktopHost()) subscribeToHostWindowFocus(publishHostActivelyViewed);
 }
 
 export function readHostActivelyViewed(): boolean {
@@ -108,6 +106,54 @@ export function useHostActivelyViewed(): boolean {
     return React.useSyncExternalStore(subscribeToHostActivelyViewed, readHostActivelyViewed, () => true);
 }
 
+type HostGatedEffect = (hostFact: boolean) => void | (() => void);
+
+/**
+ * Re-runs `effect` (cleanup first) whenever the host fact changes, and whenever `deps` change, without
+ * rendering the caller. A component whose host fact only starts or stops work (a timer, a poll, a clock,
+ * a frame loop) uses this instead of reading the fact into render: hiding the app then costs no render
+ * anywhere, and the work still stops in the same tick. A host transition runs the effect as of the
+ * latest committed render, exactly what a render on that transition would have run.
+ */
+function useHostGatedEffect(
+    useEffectHook: typeof React.useEffect,
+    read: () => boolean,
+    effect: HostGatedEffect,
+    deps: React.DependencyList,
+): void {
+    const latest = React.useRef(effect);
+    React.useLayoutEffect(() => {
+        latest.current = effect;
+    });
+    useEffectHook(() => {
+        let current = read();
+        let cleanup = latest.current(current);
+        const unsubscribe = subscribeToHostActivelyViewed(() => {
+            const next = read();
+            if (next === current) return;
+            current = next;
+            cleanup?.();
+            cleanup = latest.current(next);
+        });
+        return () => {
+            unsubscribe();
+            cleanup?.();
+        };
+        // The caller's deps are the effect's deps; the host fact arrives through the subscription.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, deps);
+}
+
+/** `useEffect` that also re-runs on host visibility changes, receiving the current fact, without a render. */
+export function useHostActivelyViewedEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
+    useHostGatedEffect(React.useEffect, readHostActivelyViewed, effect, deps);
+}
+
+/** The layout-phase form of {@link useHostActivelyViewedEffect}, for effects that must settle before paint. */
+export function useHostActivelyViewedLayoutEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
+    useHostGatedEffect(React.useLayoutEffect, readHostActivelyViewed, effect, deps);
+}
+
 /**
  * Whether host motion may run right now.
  *
@@ -125,4 +171,9 @@ export function readHostActivelyFocused(): boolean {
 
 export function useHostActivelyFocused(): boolean {
     return React.useSyncExternalStore(subscribeToHostActivelyViewed, readHostActivelyFocused, () => true);
+}
+
+/** {@link useHostActivelyViewedEffect} for the focused projection. */
+export function useHostActivelyFocusedEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
+    useHostGatedEffect(React.useEffect, readHostActivelyFocused, effect, deps);
 }

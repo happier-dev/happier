@@ -1,17 +1,30 @@
 import { describe, expect, it } from 'vitest';
+import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 
 import {
     SESSION_COMPOSER_BANNER_KINDS,
     isSessionComposerBannerKind,
 } from './composerBannerKinds';
 import {
-    buildComposerBannerBadgeAccessibility,
+    buildCollapsedComposerBannerBadge,
+    buildComposerBannerHideAction,
     isComposerBannerCollapsedInRecord,
     normalizeComposerBannerCollapseRecord,
-    planComposerBannerCollapseToggle,
     resolveComposerBannerCollapseState,
     toggleComposerBannerCollapsedInRecord,
 } from './composerBannerCollapse';
+
+describe('composer banner per-kind default', () => {
+    it('opens a default-closed kind only after its chip is pressed, and closes it again (owner 11-16 F4)', () => {
+        expect(isComposerBannerCollapsedInRecord({}, 'cliVersionOutdated')).toBe(true);
+        const opened = toggleComposerBannerCollapsedInRecord({}, 'cliVersionOutdated');
+        expect(isComposerBannerCollapsedInRecord(opened, 'cliVersionOutdated')).toBe(false);
+        expect(isComposerBannerCollapsedInRecord(toggleComposerBannerCollapsedInRecord(opened, 'cliVersionOutdated'), 'cliVersionOutdated')).toBe(true);
+        // Default-open kinds keep their stored meaning: a present key is collapsed.
+        expect(isComposerBannerCollapsedInRecord({}, 'staleSessionRunner')).toBe(false);
+        expect(isComposerBannerCollapsedInRecord({ staleSessionRunner: true }, 'staleSessionRunner')).toBe(true);
+    });
+});
 
 describe('composer banner kinds', () => {
     it('recognizes registered kinds and rejects everything else', () => {
@@ -114,80 +127,55 @@ describe('resolveComposerBannerCollapseState', () => {
     });
 });
 
-describe('planComposerBannerCollapseToggle', () => {
-    it('never writes device storage while the remember setting is off', () => {
-        const plan = planComposerBannerCollapseToggle({
-            remember: false,
-            persisted: {},
-            ephemeral: {},
-            kind: 'usageLimitRecovery',
-        });
+describe('collapsible banner: banner or chip, one at a time', () => {
+    const badge = { key: 'stale-session-runner', label: 'Runner update', tone: 'warning' as const };
 
-        expect(plan.persisted).toBeNull();
-        expect(plan.ephemeral).toEqual({ usageLimitRecovery: true });
+    it('withholds the chip while the banner is expanded', () => {
+        expect(buildCollapsedComposerBannerBadge({
+            collapsed: false,
+            badge,
+            statusLabel: 'Runner outdated',
+            expandHint: 'Show banner',
+        })).toBeNull();
     });
 
-    it('never touches ephemeral state while the remember setting is on', () => {
-        const plan = planComposerBannerCollapseToggle({
-            remember: true,
-            persisted: {},
-            ephemeral: {},
-            kind: 'usageLimitRecovery',
+    it('stands the chip in for a collapsed banner without dropping the status text', () => {
+        expect(buildCollapsedComposerBannerBadge({
+            collapsed: true,
+            badge,
+            statusLabel: 'Runner outdated',
+            expandHint: 'Show banner',
+        })).toEqual({
+            ...badge,
+            accessibilityLabel: 'Runner outdated',
+            accessibilityHint: 'Show banner',
+            accessibilityState: { expanded: false },
         });
-
-        expect(plan.ephemeral).toBeNull();
-        expect(plan.persisted).toEqual({ usageLimitRecovery: true });
     });
 
-    it('re-expands from the persisted record without clearing sibling kinds', () => {
-        const plan = planComposerBannerCollapseToggle({
-            remember: true,
-            persisted: { usageLimitRecovery: true, staleSessionRunner: true },
-            ephemeral: {},
-            kind: 'staleSessionRunner',
-        });
-
-        expect(plan.persisted).toEqual({ usageLimitRecovery: true });
-    });
-
-    it('leaves the persisted record intact when toggling with the setting off', () => {
-        const persisted = { usageLimitRecovery: true };
-        const plan = planComposerBannerCollapseToggle({
-            remember: false,
-            persisted,
-            ephemeral: {},
-            kind: 'usageLimitRecovery',
-        });
-
-        expect(plan.persisted).toBeNull();
-        expect(persisted).toEqual({ usageLimitRecovery: true });
+    it('gives the expanded banner a quiet Hide that runs the same toggle', () => {
+        const toggle = () => {};
+        expect(buildComposerBannerHideAction({
+            bannerTestID: 'session-staleRunner-version',
+            accessibilityLabel: 'Hide stale runner banner',
+            onPress: toggle,
+        })).toEqual(expect.objectContaining({
+            testID: 'session-staleRunner-version-hide',
+            accessibilityLabel: 'Hide stale runner banner',
+            variant: 'quiet',
+            onPress: toggle,
+        }));
     });
 });
 
-describe('buildComposerBannerBadgeAccessibility', () => {
-    it('announces the live status as the label and keeps the toggle verb in the hint', () => {
-        const accessibility = buildComposerBannerBadgeAccessibility({
-            statusLabel: 'Limit resets 14:20',
-            collapsed: false,
-            expandHint: 'Show banner',
-            collapseHint: 'Hide banner',
-        });
-
-        expect(accessibility.accessibilityLabel).toBe('Limit resets 14:20');
-        expect(accessibility.accessibilityHint).toBe('Hide banner');
-        expect(accessibility.accessibilityState).toEqual({ expanded: true });
-    });
-
-    it('reports collapsed state without dropping the status text', () => {
-        const accessibility = buildComposerBannerBadgeAccessibility({
-            statusLabel: 'Runner outdated',
-            collapsed: true,
-            expandHint: 'Show banner',
-            collapseHint: 'Hide banner',
-        });
-
-        expect(accessibility.accessibilityLabel).toBe('Runner outdated');
-        expect(accessibility.accessibilityHint).toBe('Show banner');
-        expect(accessibility.accessibilityState).toEqual({ expanded: false });
+describe('the banner Hide action', () => {
+    it('reads a translated word in every language, never its key', async () => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await preloadTranslations(language as never);
+            setPreferredLanguageFromSettings(language);
+            const label = buildComposerBannerHideAction({ bannerTestID: 'b', accessibilityLabel: 'a', onPress: () => {} }).label;
+            expect(label, language).not.toBe('common.hide');
+            expect(label.length, language).toBeGreaterThan(0);
+        }
     });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { listDiscussionRequesterApprovals } from '@/sync/domains/artifacts/approvalArtifacts';
-import { buildDiscussionRequesterApprovalArtifact } from '@/sync/domains/artifacts/approvalArtifacts.discussionRequester.testkit';
+import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 import type { ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalRequesterThreadState } from './approvalRequesterThreadState';
@@ -36,6 +36,11 @@ const teamCredentialUse: ActionOperationCredentialUseV1 = {
 };
 
 describe('resolveApprovalRequesterThreadState', () => {
+    it('projects a terminal unknown outcome as uncertain rather than pending or failed', () => {
+        expect(stateOf(request => ({ ...approved(request), status: 'outcome_unknown', updatedAtMs: 30,
+            execution: { executedAtMs: 30, ok: false, effectAttempted: true, errorCode: 'outcome_unknown', error: 'outcome_unknown' } })))
+            .toEqual({ kind: 'uncertain', decidingAccountId: 'bob' });
+    });
     it('asks while open, and says the answer this device recorded until the request catches up', () => {
         expect(stateOf()).toEqual({ kind: 'open' });
         expect(stateOf(undefined, 'reject')).toEqual({ kind: 'declined', decidingAccountId: null });
@@ -68,7 +73,7 @@ describe('resolveApprovalRequesterThreadState', () => {
         expect(resolveApprovalRequesterThreadState(entry.parsed, null)).toEqual({
             kind: 'done', decidingAccountId: 'bob', operationCredentialUses: [personalCredentialUse],
         });
-        expect(entry.subject.executionAccountId).toBe('alice');
+        expect(entry.subject?.executionAccountId).toBe('alice');
         if (entry.parsed.family !== 'built_in' || entry.parsed.request.v !== 2) throw new Error('Expected the current built-in request');
         expect(entry.parsed.request.executionOriginV1.actionRequestAttributionV1).toEqual({
             requestRef: 'bob-input', requester: { serverId: 'server-1', accountId: 'bob' },
@@ -95,6 +100,6 @@ describe('resolveApprovalRequesterThreadState', () => {
             .toEqual({ kind: 'done', decidingAccountId: 'bob' });
         expect(stateOf((request) => ({ ...approved(request), status: 'failed', updatedAtMs: 30,
             execution: { executedAtMs: 30, ok: false, effectAttempted: false, errorCode: 'approval_stale', error: 'approval_stale' } })))
-            .toEqual({ kind: 'failed', decidingAccountId: 'bob', errorCode: 'approval_stale' });
+            .toEqual({ kind: 'stale', decidingAccountId: 'bob' });
     });
 });

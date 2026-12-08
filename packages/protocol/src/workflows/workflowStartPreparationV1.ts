@@ -1,14 +1,15 @@
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowRunAcceptedContextV1, WorkflowRunStartRequestV1 } from './actionsV1.js';
-import type { WorkflowDefinitionV1 } from './workflowV1.js';
+import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafExecutionTargetV1, WorkflowParallelBranch, WorkflowStep } from './workflowV1.js';
 import type { WorkflowAcceptedSnapshotV1 } from './workflowDefinitionV1.js';
-import { setWorkflowStepExecutionTarget } from './workflowDefinitionEditV1.js';
 import type { ActionSessionAddressV1 } from '../actions/sessionTargetV1.js';
 import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
 import { workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
+import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
@@ -64,7 +65,7 @@ export async function resolveWorkflowContextInputsV1(params: Readonly<{
     inputs[field.name] = validation.value;
     if (field.multiple && Array.isArray(validation.value)) {
       if (field.minItems !== undefined && validation.value.length < field.minItems
-        || field.uniqueItems && validation.value.some((value, index, values) => values.slice(0, index).some(other => sameStrictJsonValue(value, other)))) {
+        || field.uniqueItems && hasDuplicateStrictJsonValues(validation.value)) {
         throw workflowInputErrorV1(field.name, 'invalid_input');
       }
     }
@@ -77,10 +78,12 @@ export class WorkflowInputErrorV1 extends Error {
   readonly issues: readonly WorkflowValidationIssue[];
   readonly details: Readonly<{ issues: readonly WorkflowValidationIssue[] }>;
   constructor(name: string, issueCode: 'invalid_input' | 'missing_reference') {
-    super('invalid_input');
+    const missingInput = issueCode === 'missing_reference'
+      ? `Choose a value for the required Workflow input "${name}".` : undefined;
+    super(missingInput ?? 'invalid_input');
     this.issues = [{ code: issueCode,
       path: `/inputs/${name.replace(/~/g, '~0').replace(/\//g, '~1')}`, severity: 'error',
-      message: issueCode === 'missing_reference' ? 'Choose a value for this required input.' : 'The selected input is unavailable or invalid.' }];
+      message: missingInput ?? 'The selected input is unavailable or invalid.' }];
     this.details = { issues: this.issues };
   }
 }
@@ -100,7 +103,49 @@ export type WorkflowRunStartPreparationV1 = Readonly<{
   originSessionId?: string;
   origin?: WorkflowRunStartRequestV1['origin'];
   onComplete?: WorkflowRunStartRequestV1['onComplete'];
+  /** Exact accepted Review roster; absent when retained participant facts are unavailable. */
+  reviewReviewers?: readonly WorkflowReviewNewRoundReviewerV1[];
 }>;
+
+export type WorkflowReviewNewRoundReviewerV1 = Readonly<{
+  id: string;
+  reviewer: ReviewReviewerSelectionV1;
+  continuity: 'continues' | 'fresh' | 'asked_again';
+}>;
+
+/** Another Run replays the frozen program, not its prior leaf executions. */
+function projectWorkflowReviewNewRoundReviewersV1(
+  accepted: WorkflowRunAcceptedContextV1 | WorkflowAcceptedSnapshotV1,
+): readonly WorkflowReviewNewRoundReviewerV1[] | undefined {
+  const parsed = ReviewStartInputSchema.safeParse(accepted.inputs.reviewInput);
+  if (!parsed.success) return undefined;
+  const leaves = new Map(accepted.materializedLeaves.filter(leaf => leaf.sourceKey === '$root')
+    .map(leaf => [leaf.blockId, leaf]));
+  const rows: WorkflowReviewNewRoundReviewerV1[] = [];
+  const stages = parsed.data.steps ?? [{ reviewers: parsed.data.reviewers }];
+  for (const [stepIndex, stage] of stages.entries()) {
+    for (const [reviewerIndex, reviewer] of stage.reviewers.entries()) {
+      const id = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);
+      if (reviewer.kind === 'person') {
+        rows.push({ id, reviewer, continuity: 'asked_again' });
+        continue;
+      }
+      const leaf = leaves.get(id);
+      if (!leaf) return undefined;
+      if (reviewer.kind === 'engine') {
+        rows.push({ id, reviewer: Object.assign({}, reviewer,
+          reviewer.profileId ?? parsed.data.profileId ? { profileId: reviewer.profileId ?? parsed.data.profileId } : {},
+          reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody
+            ? { profileSourceCustody: reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody } : {}), continuity: 'fresh' });
+        continue;
+      }
+      const { participant } = resolveWorkflowAcceptedStepSelectionV1(leaf, undefined, accepted.inputs);
+      if (!participant) return undefined;
+      rows.push({ id, reviewer, continuity: participant.kind === 'session' ? 'continues' : 'fresh' });
+    }
+  }
+  return rows;
+}
 
 /** Existing, accessible Machines in the invocation's Home; callers own fresh access/reachability reads. */
 export type WorkflowCombinedActionHostMachineV1 = Readonly<{ machineId: string; online: boolean }>;
@@ -117,7 +162,7 @@ export type WorkflowCombinedActionHostAdmissionV1 =
   | Readonly<{ kind: 'unavailable'; code: 'machine_unavailable'; machineId: string; role: 'controller' }>;
 export type WorkflowCombinedActionHostResolutionV1 =
   | (WorkflowCombinedActionHostAdmissionV1 & Readonly<{ review: WorkflowCombinedActionHostReviewV1 }>)
-  | Readonly<{ kind: 'selection_required' | 'platform_only'; review: WorkflowCombinedActionHostReviewV1 }>;
+  | Readonly<{ kind: 'selection_required'; review: WorkflowCombinedActionHostReviewV1 }>;
 
 /** Re-admit the reviewed/accepted host at dispatch; never resolve defaults again after review. */
 export function admitCombinedActionWorkflowHostV1(params: Readonly<{
@@ -133,7 +178,7 @@ export function admitCombinedActionWorkflowHostV1(params: Readonly<{
 }
 
 /**
- * Combined Action preparation shared by setup and Publish. Feed ready.machineId
+ * Combined Setup Action preparation. Feed ready.machineId
  * into the existing Workflow materializer's context and host-resolved project;
  * review is display data only, never authority or an Account preference.
  */
@@ -142,24 +187,115 @@ export function resolveCombinedActionWorkflowHostV1(params: Readonly<{
   createdMachineIds?: readonly string[];
   agentMachineId?: string;
   selectedMachineId?: string;
-}> & (
-  | Readonly<{ actionId: 'machines.setup.apply'; targetMachineIds: readonly string[] }>
-  | Readonly<{ actionId: 'deployments.publish'; projectEnvironmentControllerMachineIds?: readonly string[] }>
-)): WorkflowCombinedActionHostResolutionV1 {
+  actionId: 'machines.setup.apply'; targetMachineIds: readonly string[];
+}>): WorkflowCombinedActionHostResolutionV1 {
   const created = new Set(params.createdMachineIds ?? []);
   const machines = params.machines.filter(machine => !created.has(machine.machineId));
   let machineId = params.selectedMachineId ?? params.agentMachineId;
   if (machineId === undefined) {
     const byId = new Map(machines.map(machine => [machine.machineId, machine]));
-    machineId = params.actionId === 'machines.setup.apply'
-      ? params.targetMachineIds.find(id => byId.get(id)?.online)
-      : params.projectEnvironmentControllerMachineIds?.find(id => byId.has(id));
+    machineId = params.targetMachineIds.find(id => byId.get(id)?.online);
   }
   if (machineId === undefined) {
-    return { kind: params.actionId === 'deployments.publish' && machines.length === 0 ? 'platform_only' : 'selection_required',
+    return { kind: 'selection_required',
       review: { machineId: null, machines } };
   }
   return { ...admitCombinedActionWorkflowHostV1({ machineId, machines }), review: { machineId, machines } };
+}
+
+function hasDuplicateStrictJsonValues(values: readonly JsonValue[]): boolean {
+  if (values.length <= 1) return false;
+  const seen = new Set<string>();
+  for (const value of values) {
+    const key = createCanonicalJsonSigningInput(value);
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+function applyStepExecutionTarget(
+  block: WorkflowStep,
+  target: WorkflowLeafExecutionTargetV1['kind'],
+): WorkflowStep {
+  const execution = block.execution ?? {};
+  if (execution.executionTarget?.kind === target) return block;
+  return { ...block, execution: { ...execution, executionTarget: { kind: target } } };
+}
+
+function applyWorkflowStepExecutionTargets(
+  blocks: readonly WorkflowBlock[],
+  targetsByBlockId: ReadonlyMap<string, WorkflowLeafExecutionTargetV1['kind']>,
+): readonly WorkflowBlock[] {
+  const rewriteList = (list: readonly WorkflowBlock[]): readonly WorkflowBlock[] => {
+    let listChanged = false;
+    const next = list.map((block): WorkflowBlock => {
+      const target = targetsByBlockId.get(block.id);
+      if (target !== undefined) {
+        if (block.kind !== 'step') return block;
+        const replacement = applyStepExecutionTarget(block, target);
+        if (replacement !== block) listChanged = true;
+        return replacement;
+      }
+      switch (block.kind) {
+        case 'step':
+        case 'action':
+        case 'workflow':
+        case 'wait': {
+          if (!block.onFailure?.steps) return block;
+          const steps = rewriteList(block.onFailure.steps);
+          if (steps === block.onFailure.steps) return block;
+          listChanged = true;
+          return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
+        }
+        case 'parallel': {
+          let branchChanged = false;
+          const branches = block.branches.map((branch): WorkflowParallelBranch => {
+            const inner = rewriteList(branch.blocks);
+            if (inner === branch.blocks) return branch;
+            branchChanged = true;
+            return { ...branch, blocks: inner };
+          });
+          if (!branchChanged) return block;
+          listChanged = true;
+          return { ...block, branches };
+        }
+        case 'loop': {
+          const body = rewriteList(block.body);
+          let repetition = block.repetition;
+          if (block.repetition.kind === 'evaluate') {
+            const evaluator = block.repetition.evaluator;
+            const evalTarget = targetsByBlockId.get(evaluator.id);
+            const replacement = evalTarget !== undefined
+              ? (evaluator.kind === 'step' ? applyStepExecutionTarget(evaluator, evalTarget) : evaluator)
+              : rewriteList([evaluator])[0]!;
+            if (replacement !== evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
+              repetition = { ...block.repetition, evaluator: replacement };
+            }
+          }
+          if (body === block.body && repetition === block.repetition) return block;
+          listChanged = true;
+          return { ...block, body, repetition };
+        }
+        case 'if': {
+          const thenBlocks = rewriteList(block.then);
+          const otherwiseBlocks = rewriteList(block.otherwise);
+          if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
+          listChanged = true;
+          return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
+        }
+        case 'group': {
+          const body = rewriteList(block.body);
+          const always = block.always && rewriteList(block.always);
+          if (body === block.body && always === block.always) return block;
+          listChanged = true;
+          return { ...block, body, ...(always === undefined ? {} : { always }) };
+        }
+      }
+    });
+    return listChanged ? next : list;
+  };
+  return rewriteList(blocks);
 }
 
 /** One preparation owner for new starts and reviewed accepted-run repeats. Admission reopens replay authority. */
@@ -170,21 +306,38 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   replay?: NonNullable<Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>['replay']>;
 }>): WorkflowRunStartPreparationV1 {
   const accepted = params.acceptedContext;
-  let draft = { ...params.definition, name: '' };
+  let targetByBlockId: Map<string, WorkflowLeafExecutionTargetV1['kind']> | undefined;
   for (const leaf of accepted?.materializedLeaves ?? []) {
     if (leaf.sourceKey === '$root' && leaf.kind === 'step') {
-      draft = setWorkflowStepExecutionTarget(draft, leaf.blockId, leaf.executionTarget.kind);
+      targetByBlockId ??= new Map();
+      targetByBlockId.set(leaf.blockId, leaf.executionTarget.kind);
     }
   }
-  const definition = { ...params.definition, blocks: draft.blocks };
+  const blocks = targetByBlockId !== undefined
+    ? applyWorkflowStepExecutionTargets(params.definition.blocks, targetByBlockId)
+    : params.definition.blocks;
+  const definition = blocks === params.definition.blocks ? params.definition : { ...params.definition, blocks };
   const originSessionId = accepted && 'origin' in accepted && accepted.origin && 'originSessionId' in accepted.origin
     ? accepted.origin.originSessionId : undefined;
   const discussion = accepted && 'origin' in accepted ? accepted.origin?.discussion : undefined;
+  const reviewReviewers = accepted && params.replay?.intent === 'another_round'
+    ? projectWorkflowReviewNewRoundReviewersV1(accepted) : undefined;
+  const { onRunFailure, alwaysAtEnd, ...inlineDefinitionRest } = definition;
   return {
     definition,
     inputs: params.inputs ?? accepted?.inputs,
-    source: { kind: 'inline', definition: { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks] },
-      ...(params.replay === undefined ? {} : { replay: params.replay }) },
+    source: {
+      kind: 'inline',
+      definition: {
+        ...inlineDefinitionRest,
+        inputs: [...definition.inputs],
+        blocks: [...definition.blocks],
+        ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
+        ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
+      },
+      ...(params.replay === undefined ? {} : { replay: params.replay }),
+    },
+    ...(reviewReviewers === undefined ? {} : { reviewReviewers }),
     ...(accepted === undefined ? {} : {
       project: accepted.workspaceTarget.project,
       executionTarget: accepted.executionTarget,

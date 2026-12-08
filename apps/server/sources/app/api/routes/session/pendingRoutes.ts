@@ -1,17 +1,23 @@
+import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from "zod/mini";
+import { sendTransactionUnavailable } from '@/app/api/utils/sendTransactionUnavailable';
 import { AutonomousExchangeControlRequestV1Schema, AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SessionMessageReplyAdmissionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import type { FastifyReply } from "fastify";
 import { type Fastify } from "../../types";
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { serializePendingMaterializedMessage } from "@/app/session/pending/serializePendingMaterializedMessage";
 import {
     deletePendingMessage,
     dismissPendingDelivery,
     discardPendingMessage,
     enqueuePendingMessage,
+    enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    listOwnedPendingResetStartReceivers,
+    listPendingResetStarts,
     listPendingResetStartsForSource,
     blockPendingDelivery,
     markPendingActivationFailed,
@@ -24,9 +30,22 @@ import {
     type PendingMessageRow,
 } from "@/app/session/pending/pendingMessageService";
 import {
+    projectSessionMessageAccountActors,
     resolveSessionMessageAccountActor,
     type SessionMessageAccountActorSourceRow,
 } from "@/app/session/messages/projectSessionMessageAccountActors";
+import type { AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
+import {
+    isSessionCollaborationEnabled,
+    parsePostgresSessionAccessRawRow,
+    POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+    resolveSessionAccessForOperation,
+    type PostgresSessionAccessRawRow,
+} from "@/app/session/access/sessionAccess";
+import { readStoredSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
+import { mapPendingMessageRow, type PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { inTx } from "@/storage/inTx";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
 import { db } from "@/storage/db";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
@@ -43,15 +62,18 @@ import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnv
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
     emitPendingChanged,
 } from "@/app/session/pending/publishPendingMutation";
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
+const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
 
 function toPendingJson(row: PendingMessageRow) {
     return {
@@ -66,6 +88,7 @@ function toPendingJson(row: PendingMessageRow) {
         ...(row.autonomousExchangeRoot ? { autonomousExchangeRoot: row.autonomousExchangeRoot } : {}),
         status: row.status,
         deliveryStatus: row.deliveryStatus,
+        ...(row.failure ? { failure: row.failure } : {}),
         recovery: row.recovery,
         ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
         ...(row.deliveryBlockedReason ? { deliveryBlockedReason: row.deliveryBlockedReason } : {}),
@@ -85,22 +108,304 @@ function getOptionalErrorCode(value: unknown): string | undefined {
     return typeof code === "string" && code.length > 0 ? code : undefined;
 }
 
-function sendTransactionUnavailable(
-    reply: FastifyReply,
-    result: Readonly<{ error: "transaction-unavailable"; retryAfterMs: number; correlationId?: string }>,
-) {
-    reply.header("Retry-After", String(Math.max(1, Math.ceil(result.retryAfterMs / 1_000))));
-    return reply.code(503).send({
-        error: result.error,
-        retryAfterMs: result.retryAfterMs,
-        ...(result.correlationId ? { correlationId: result.correlationId } : {}),
-    });
-}
-
 function pendingAuthenticationStatus(error: string): 403 | 503 | null {
-    if (error === "session_access_authentication_required") return 403;
+    if (error === "session_access_authentication_required" || error === "team_seat_required") return 403;
     if (error === "session_access_authentication_unavailable") return 503;
     return null;
+}
+
+type PostgresSingleStatementPendingRow = PostgresSessionAccessRawRow & Readonly<{
+    session_pendingVersion: number | bigint;
+    authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
+    pm_localId: string | null;
+    pm_autonomousExchangeRootSessionId: string | null;
+    pm_autonomousExchangeRootLocalId: string | null;
+    pm_targetExecutionRunId: string | null;
+    pm_messageRole: string | null;
+    pm_providerAction: unknown;
+    pm_replyProgress: unknown;
+    pm_deliveryFailure: unknown;
+    pm_content: PrismaJson.SessionPendingMessageContent | null;
+    pm_requestedAction: unknown;
+    pm_status: "queued" | "discarded" | null;
+    pm_deliveryState: string | null;
+    pm_deliveryBlockedReason: string | null;
+    pm_position: number | bigint | null;
+    pm_createdAtIso: string | null;
+    pm_updatedAtIso: string | null;
+    pm_discardedAtIso: string | null;
+    pm_discardedReason: string | null;
+    pm_authorAccountId: string | null;
+    pm_inputAdmissionReceipt: unknown;
+}>;
+
+/**
+ * Single-statement PostgreSQL MVCC CTE for main-route `GET /v2/sessions/:sessionId/pending`
+ * (0 interactive TXs, 1 SQL statement, 0 predicate locks), collapsing Session access,
+ * `Session.pendingVersion`, queued + optional visible discarded `SessionPendingMessage` rows,
+ * and author display profiles into one atomic snapshot.
+ *
+ * Falls back cleanly to `listPendingMessages` for team/group qualification, managed wake
+ * activation hold candidates, `autonomous_check_in` roots, runtime/cross-session-disclosure
+ * auth, non-Postgres providers, and mocked unit tests.
+ */
+async function tryListMainPendingMessagesPostgres(params: Readonly<{
+    actorUserId: string;
+    sessionId: string;
+    includeDiscarded: boolean;
+    authentication: ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
+}>): Promise<Awaited<ReturnType<typeof listPendingMessages>> | null> {
+    if (
+        !params.actorUserId
+        || !params.sessionId
+        || resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || typeof (db as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
+        || Boolean(params.authentication.sessionRuntimePrincipal)
+        || (Boolean(params.authentication.contentDisclosureSessionId)
+            && params.authentication.contentDisclosureSessionId !== params.sessionId)
+    ) {
+        return null;
+    }
+
+    const sqlParams: unknown[] = [
+        [params.sessionId],
+        [params.actorUserId],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+        params.includeDiscarded,
+        [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1],
+    ];
+    const cteSql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+queued_rows AS (
+    SELECT
+        0 AS "__bucket",
+        ROW_NUMBER() OVER (ORDER BY pm."position" ASC, pm."createdAt" ASC, pm."localId" ASC) AS "__rn",
+        pm."localId" AS "pm_localId",
+        pm."autonomousExchangeRootSessionId" AS "pm_autonomousExchangeRootSessionId",
+        pm."autonomousExchangeRootLocalId" AS "pm_autonomousExchangeRootLocalId",
+        pm."targetExecutionRunId" AS "pm_targetExecutionRunId",
+        pm."messageRole" AS "pm_messageRole",
+        pm."providerAction" AS "pm_providerAction",
+        pm."replyProgress" AS "pm_replyProgress",
+        pm."deliveryFailure" AS "pm_deliveryFailure",
+        pm."content" AS "pm_content",
+        pm."requestedAction" AS "pm_requestedAction",
+        CAST(pm."status" AS TEXT) AS "pm_status",
+        pm."deliveryState" AS "pm_deliveryState",
+        pm."deliveryBlockedReason" AS "pm_deliveryBlockedReason",
+        pm."position" AS "pm_position",
+        to_char(pm."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_createdAtIso",
+        to_char(pm."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_updatedAtIso",
+        CASE WHEN pm."discardedAt" IS NULL THEN NULL ELSE to_char(pm."discardedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "pm_discardedAtIso",
+        pm."discardedReason" AS "pm_discardedReason",
+        pm."authorAccountId" AS "pm_authorAccountId",
+        pm."inputAdmissionReceipt" AS "pm_inputAdmissionReceipt"
+    FROM session_access sa
+    INNER JOIN "SessionPendingMessage" pm
+        ON pm."sessionId" = sa."id"
+       AND pm."targetExecutionRunId" IS NULL
+       AND pm."status" = 'queued'
+),
+discarded_rows AS (
+    SELECT
+        1 AS "__bucket",
+        ROW_NUMBER() OVER (ORDER BY pm."updatedAt" DESC, pm."createdAt" DESC) AS "__rn",
+        pm."localId" AS "pm_localId",
+        pm."autonomousExchangeRootSessionId" AS "pm_autonomousExchangeRootSessionId",
+        pm."autonomousExchangeRootLocalId" AS "pm_autonomousExchangeRootLocalId",
+        pm."targetExecutionRunId" AS "pm_targetExecutionRunId",
+        pm."messageRole" AS "pm_messageRole",
+        pm."providerAction" AS "pm_providerAction",
+        pm."replyProgress" AS "pm_replyProgress",
+        pm."deliveryFailure" AS "pm_deliveryFailure",
+        pm."content" AS "pm_content",
+        pm."requestedAction" AS "pm_requestedAction",
+        CAST(pm."status" AS TEXT) AS "pm_status",
+        pm."deliveryState" AS "pm_deliveryState",
+        pm."deliveryBlockedReason" AS "pm_deliveryBlockedReason",
+        pm."position" AS "pm_position",
+        to_char(pm."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_createdAtIso",
+        to_char(pm."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_updatedAtIso",
+        CASE WHEN pm."discardedAt" IS NULL THEN NULL ELSE to_char(pm."discardedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "pm_discardedAtIso",
+        pm."discardedReason" AS "pm_discardedReason",
+        pm."authorAccountId" AS "pm_authorAccountId",
+        pm."inputAdmissionReceipt" AS "pm_inputAdmissionReceipt"
+    FROM session_access sa
+    INNER JOIN "SessionPendingMessage" pm
+        ON pm."sessionId" = sa."id"
+       AND pm."targetExecutionRunId" IS NULL
+       AND pm."status" = 'discarded'
+       AND (pm."discardedReason" IS NULL OR pm."discardedReason" <> ALL($6::text[]))
+    WHERE $5::boolean
+),
+pending_rows AS (
+    SELECT * FROM queued_rows
+    UNION ALL
+    SELECT * FROM discarded_rows
+),
+ordered_pending AS (
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY "__bucket" ASC, "__rn" ASC) AS "__ord",
+        *
+    FROM pending_rows
+),
+author_profiles AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'id', a."id",
+        'name', a."name",
+        'firstName', a."firstName",
+        'lastName', a."lastName",
+        'username', a."username",
+        'avatar', a."avatar"
+    )), '[]'::jsonb) AS "profiles"
+    FROM "Account" a
+    WHERE a."id" IN (
+        SELECT DISTINCT op."pm_authorAccountId" FROM ordered_pending op WHERE op."pm_authorAccountId" IS NOT NULL
+        UNION
+        SELECT DISTINCT op."pm_inputAdmissionReceipt"->>'actorAccountId'
+        FROM ordered_pending op
+        WHERE op."pm_inputAdmissionReceipt" IS NOT NULL
+          AND op."pm_inputAdmissionReceipt"->>'actorAccountId' IS NOT NULL
+    )
+)
+SELECT
+    sa."id", sa."primaryTeamId", sa."accountId", sa."seq", sa."currentStorageState",
+    sa."acceptedThroughServerSeq", sa."materializationPublicationId",
+    sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
+    sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
+    sa."accountStatus",
+    s_ver."pendingVersion" AS "session_pendingVersion",
+    CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN sa."grants" ELSE NULL END AS "grants",
+    CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
+    op."pm_localId", op."pm_autonomousExchangeRootSessionId", op."pm_autonomousExchangeRootLocalId",
+    op."pm_targetExecutionRunId", op."pm_messageRole", op."pm_providerAction",
+    op."pm_replyProgress", op."pm_deliveryFailure", op."pm_content", op."pm_requestedAction",
+    op."pm_status", op."pm_deliveryState", op."pm_deliveryBlockedReason", op."pm_position",
+    op."pm_createdAtIso", op."pm_updatedAtIso", op."pm_discardedAtIso", op."pm_discardedReason",
+    op."pm_authorAccountId", op."pm_inputAdmissionReceipt"
+FROM session_access sa
+INNER JOIN "Session" s_ver ON s_ver."id" = sa."id"
+CROSS JOIN author_profiles ap
+LEFT JOIN ordered_pending op ON TRUE
+ORDER BY op."__ord" ASC NULLS LAST`;
+
+    const rawRows = await inTx(async (tx) => {
+        if (typeof tx.$queryRawUnsafe !== "function") return null;
+        return await tx.$queryRawUnsafe<PostgresSingleStatementPendingRow[]>(cteSql, ...sqlParams);
+    }, {
+        readOnly: true,
+        singleStatementRead: true,
+        isolationLevel: "RepeatableRead",
+    });
+
+    if (!Array.isArray(rawRows)) return null;
+    const firstRow = rawRows[0];
+    if (!firstRow) return { ok: false, error: "session-not-found" };
+    if (typeof firstRow.id !== "string" || typeof firstRow.accountId !== "string") return null;
+
+    const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
+    const needsTeamAuthQualification = sessionAccessRow.accountId !== params.actorUserId
+        && sessionAccessRow.grants.some(grant => grant.team !== null || grant.teamGroup !== null);
+    if (needsTeamAuthQualification) return null;
+
+    const decision = await resolveSessionAccessForOperation(db, {
+        accountId: params.actorUserId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        row: sessionAccessRow,
+    });
+    if (decision.status === "authentication_required") {
+        return { ok: false, error: "session_access_authentication_required" };
+    }
+    if (decision.status === "authentication_unavailable") {
+        return { ok: false, error: "session_access_authentication_unavailable" };
+    }
+    if (decision.status !== "allowed") {
+        return { ok: false, error: "session-not-found" };
+    }
+
+    const pendingRows: PendingMessageRowRaw[] = [];
+    for (const row of rawRows) {
+        if (row.pm_localId === null || row.pm_status === null || row.pm_createdAtIso === null || row.pm_updatedAtIso === null) {
+            continue;
+        }
+        pendingRows.push({
+            localId: row.pm_localId,
+            autonomousExchangeRootSessionId: row.pm_autonomousExchangeRootSessionId,
+            autonomousExchangeRootLocalId: row.pm_autonomousExchangeRootLocalId,
+            targetExecutionRunId: row.pm_targetExecutionRunId,
+            messageRole: row.pm_messageRole,
+            providerAction: row.pm_providerAction,
+            replyProgress: row.pm_replyProgress,
+            deliveryFailure: row.pm_deliveryFailure,
+            content: row.pm_content!,
+            requestedAction: row.pm_requestedAction,
+            status: row.pm_status,
+            deliveryState: row.pm_deliveryState,
+            deliveryBlockedReason: row.pm_deliveryBlockedReason,
+            position: Number(row.pm_position ?? 0),
+            createdAt: new Date(row.pm_createdAtIso),
+            updatedAt: new Date(row.pm_updatedAtIso),
+            discardedAt: row.pm_discardedAtIso ? new Date(row.pm_discardedAtIso) : null,
+            discardedReason: row.pm_discardedReason,
+            authorAccountId: row.pm_authorAccountId,
+            inputAdmissionReceipt: row.pm_inputAdmissionReceipt,
+        });
+    }
+
+    // Fall back to listPendingMessages only when owner-scoped managed-wake hold
+    // or autonomous_check_in root hydration needs additional table reads.
+    if (sessionAccessRow.accountId === params.actorUserId && pendingRows.length > 0) {
+        const needsExtraHydration = pendingRows.some(row => {
+            if (row.status !== "queued") return false;
+            if (row.deliveryState === null && row.providerAction === null
+                && readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.admittedTarget != null) {
+                return true;
+            }
+            if (row.deliveryState === "blocked"
+                && row.deliveryBlockedReason === "autonomous_check_in"
+                && row.autonomousExchangeRootSessionId
+                && row.autonomousExchangeRootLocalId) {
+                return true;
+            }
+            return false;
+        });
+        if (needsExtraHydration) return null;
+    }
+
+    const rawProfiles = firstRow.authorProfiles;
+    const parsedProfiles: readonly AccountDisplayProfileRow[] = rawProfiles === null
+        ? []
+        : typeof rawProfiles === "string"
+            ? (JSON.parse(rawProfiles) as AccountDisplayProfileRow[])
+            : rawProfiles;
+    const profilesById = new Map(parsedProfiles.map(profile => [profile.id, profile] as const));
+    const actors = pendingRows.length === 0
+        ? []
+        : await projectSessionMessageAccountActors({
+            account: {
+                findMany: async (args) => args.where.id.in.flatMap(id => {
+                    const profile = profilesById.get(id);
+                    return profile ? [profile] : [];
+                }),
+            },
+        }, pendingRows.map(row => ({
+            messageRole: row.messageRole,
+            inputAdmissionReceipt: row.inputAdmissionReceipt,
+            authorAccountId: row.authorAccountId,
+        })));
+
+    const pending = pendingRows.map((row, index) => mapPendingMessageRow(row, actors[index] ?? null));
+    if (!params.includeDiscarded) {
+        return { ok: true, pending };
+    }
+    return {
+        ok: true,
+        pending,
+        pendingVersion: Number(firstRow.session_pendingVersion),
+    };
 }
 
 function toPendingStateJson(value: { pendingCount: number; pendingBlockedCount?: number; pendingVersion: number }, runId?: string) {
@@ -158,6 +463,26 @@ async function emitCommittedPendingDeliveryMessage(params: {
 }
 
 export function sessionPendingRoutes(app: Fastify) {
+    app.post('/v2/sessions/:sessionId/pending/template-onboarding', {
+        preHandler: app.authenticate,
+        schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
+            body: SessionPendingTemplateOnboardingRequestV1Schema,
+            response: { 200: SessionPendingEnqueueByMachineResponseV1Schema,
+                403: z.union([z.strictObject({ error: z.string() }), AccountRouteAuthenticationForbiddenResponseSchema]) } },
+        config: { allowApiToken: true,
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
+    }, async (request, reply) => {
+        if (request.params.sessionId !== request.body.request.sessionId) {
+            return reply.code(403).send({ error: 'forbidden' });
+        }
+        const result = await enqueuePendingTemplateOnboarding({ accountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            request: request.body.request });
+        if (result.status === 'rejected' && result.code === 'session_input_unauthorized') {
+            return reply.code(403).send({ error: 'forbidden' });
+        }
+        return reply.send({ v: 1 as const, result });
+    });
     const exchangePath = '/v2/sessions/:sessionId/exchanges/:originInputLocalId';
     const exchangeParams = z.strictObject({ sessionId: z.string().check(z.minLength(1)),
         originInputLocalId: PendingLocalIdSchema });
@@ -189,6 +514,11 @@ export function sessionPendingRoutes(app: Fastify) {
         return result.ok ? reply.send({ state: result.state, observedRevision: result.observedRevision })
             : reply.code(result.error === 'not-found' ? 404 : result.error === 'forbidden' ? 403 : 409).send({ error: result.error });
     });
+    app.get(PENDING_RESET_START_RECEIVERS_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { response: { 200: PendingResetStartReceiversV1Schema } },
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
+    }, async request => listOwnedPendingResetStartReceivers(request.userId));
     app.post('/v2/pending/reset-starts/read', {
         preHandler: app.authenticate,
         schema: { body: PendingResetStartsReadInputV1Schema, response: { 200: PendingResetStartsReadResultV1Schema } },
@@ -196,6 +526,13 @@ export function sessionPendingRoutes(app: Fastify) {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async request => listPendingResetStartsForSource({ actorUserId: request.userId,
         authentication: readSessionAccessAuthenticationFromRequest(request), source: request.body.source }));
+    app.post(PENDING_RESET_STARTS_READ_BATCH_PATH, {
+        preHandler: app.authenticate,
+        schema: { body: PendingResetStartsReadBatchInputV1Schema, response: { 200: PendingResetStartsReadResultV1Schema } },
+        config: { restrictedCredentialBinding: { scope: 'account' },
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
+    }, async request => listPendingResetStarts({ actorUserId: request.userId,
+        authentication: readSessionAccessAuthenticationFromRequest(request), sources: request.body.sources }));
     registerSessionPendingResource(app, false);
     registerSessionPendingResource(app, true);
 }
@@ -221,7 +558,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             config: {
                 restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
-                ...(!executionRunTarget ? { apiTokenSessionAction: "session.transcript.get" as const } : {}),
+                apiTokenSessionAction: "session.transcript.get",
             },
         },
         async (request, reply) => {
@@ -229,9 +566,18 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const includeDiscardedRaw = request.query?.includeDiscarded;
             const includeDiscarded = includeDiscardedRaw === "true" || includeDiscardedRaw === "1";
 
-            const res = await listPendingMessages({
+            const authentication = readSessionAccessAuthenticationFromRequest(request);
+            const fastRes = !request.params.runId
+                ? await tryListMainPendingMessagesPostgres({
+                    actorUserId: request.userId,
+                    sessionId,
+                    includeDiscarded,
+                    authentication,
+                })
+                : null;
+            const res = fastRes ?? await listPendingMessages({
                 actorUserId: request.userId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
+                authentication,
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 includeDiscarded,
@@ -255,7 +601,9 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (request.params.runId && !targetPendingState) {
                 return reply.code(500).send({ error: "internal" });
             }
-            return reply.send({ pending: res.pending.map(toPendingJson), ...(request.params.runId ? {
+            return reply.send({ pending: res.pending.map(toPendingJson),
+                ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
+                ...(request.params.runId ? {
                 recipient: { kind: "execution_run", runId: request.params.runId },
                 ...targetPendingState,
             } : {}) });
@@ -271,6 +619,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: executionRunTarget ? SessionExecutionRunPendingEnqueueRequestV1Schema : z.union([
                     z.strictObject({
                         ciphertext: z.string().check(z.minLength(1)),
+                        usageTimingV1: pendingUsageTimingSchema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
@@ -286,6 +635,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     }),
                     z.strictObject({
                         content: SessionStoredMessageContentSchema,
+                        usageTimingV1: pendingUsageTimingSchema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
@@ -364,6 +714,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const replyIntent = body && typeof body === 'object' && 'reply' in body ? SessionMessageReplyAdmissionV1Schema.parse(body.reply) : undefined;
             const followAdmission = body && typeof body === 'object' ? {
                 followSourceApp: app,
+                ...('usageTimingV1' in body ? { usageTimingV1: pendingUsageTimingSchema.parse(body.usageTimingV1) } : {}),
                 ...('followSources' in body ? { followSources: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followSources.parse(body.followSources) } : {}),
                 ...('followRelations' in body ? { followRelations: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followRelations.parse(body.followRelations) } : {}),
                 ...('followDeliveryV1' in body ? { followDeliveryV1: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followDeliveryV1.parse(body.followDeliveryV1) } : {}),
@@ -408,9 +759,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });
-                const payload: { error: string; code?: string } = { error: res.error };
                 const code = getOptionalErrorCode(res);
-                if (code) payload.code = code;
+                const payload = { error: res.error, ...(code ? { code } : {}),
+                    ...('failureCause' in res && res.failureCause ? { failureCause: res.failureCause } : {}),
+                    ...('requestId' in res && res.requestId ? { requestId: res.requestId } : {}) };
                 if (res.error === "invalid-params") {
                     return reply.code(400).send(payload);
                 }
@@ -441,7 +793,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ? { activationTarget: res.activationTarget }
                     : {}),
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -453,7 +805,12 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         terminal: true as const,
                         message: serializePendingMaterializedMessage(res.message),
                     }
-                    : { pending: toPendingJson(res.pending) }),
+                    : {
+                        pending: toPendingJson(res.pending),
+                        ...(res.managedActivationLocalId ? { managedActivationLocalId: res.managedActivationLocalId } : {}),
+                        ...(request.authTokenKind === 'account' && res.pendingActivationAuthorization
+                            ? { pendingActivationAuthorization: res.pendingActivationAuthorization } : {}),
+                    }),
                 ...(res.terminal === true
                     ? { requestedAction: res.message.requestedAction }
                     : res.pending.requestedAction
@@ -506,6 +863,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 if (res.error === "session-not-found" || res.error === "not-found") return reply.code(404).send({ error: res.error });
                 if (res.error === "action-conflict" || res.error === "already-sent") return reply.code(409).send({ error: res.error });
                 if (res.error === "reset-start-unsupported") return reply.code(409).send({ error: res.error });
+                if (res.error === "transaction-unavailable") return sendTransactionUnavailable(reply, res);
                 return reply.code(500).send({ error: res.error });
             }
 
@@ -579,12 +937,14 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: z.union([
                     mutationBody({
                         ciphertext: z.string().check(z.minLength(1)),
+                        usageTimingV1: pendingUsageTimingSchema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
                     }),
                     mutationBody({
                         content: executionRunTarget ? StrictSessionStoredMessageContentEnvelopeSchema : SessionStoredMessageContentSchema,
+                        usageTimingV1: pendingUsageTimingSchema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
@@ -624,10 +984,12 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     && typeof (body as { replacementMutationFingerprint?: unknown }).replacementMutationFingerprint === "string"
                     ? (body as { replacementMutationFingerprint: string }).replacementMutationFingerprint
                     : undefined;
+            const usageTimingV1 = body && typeof body === 'object' && 'usageTimingV1' in body
+                ? pendingUsageTimingSchema.parse(body.usageTimingV1) : undefined;
 
             const res = await (content
-                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, replacementLocalId, replacementMutationFingerprint, messageRole })
-                : updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, ciphertext: ciphertext ?? "", replacementLocalId, replacementMutationFingerprint, messageRole }));
+                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole })
+                : updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, ciphertext: ciphertext ?? "", usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole }));
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });
@@ -637,7 +999,9 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     if (code) payload.code = code;
                     return reply.code(400).send(payload);
                 }
-                if (res.error === "forbidden") return reply.code(403).send({ error: res.error });
+                if (res.error === "forbidden") {
+                    return reply.code(403).send({ error: res.error, ...(res.code ? { code: res.code } : {}) });
+                }
                 if (res.error === "session-not-found") return reply.code(404).send({ error: res.error });
                 if (res.error === "not-found") return reply.code(404).send({ error: res.error });
                 if (res.error === "local-id-conflict") return reply.code(409).send({ error: res.error });
@@ -656,7 +1020,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -706,7 +1070,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -720,7 +1084,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                body: z.optional(mutationBody({ reason: z.optional(z.string()) })),
+                body: z.optional(mutationBody({ reason: z.optional(z.string()), errorDetail: z.optional(PendingDeliveryFailureCauseV1Schema) })),
             },
             config: {
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
@@ -732,7 +1096,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const { sessionId, localId } = request.params;
             const reason = request.body?.reason;
 
-            const res = await discardPendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, reason });
+            const res = await discardPendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, reason, ...(request.body?.errorDetail ? { errorDetail: request.body.errorDetail } : {}) });
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });
@@ -753,7 +1117,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -794,7 +1158,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -826,19 +1190,21 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
-            await emitPendingChanged({
-                sessionId,
-                changedByAccountId: request.userId,
-                pendingCount: res.pendingCount,
-                pendingBlockedCount: res.pendingBlockedCount,
-                pendingVersion: res.pendingVersion,
-                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                recipientCursors: res.recipientCursors,
-            });
-            await refreshTrackedSessionAccountBadgePushes({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
+            if (res.didWrite) {
+                await emitPendingChanged({
+                    sessionId,
+                    changedByAccountId: request.userId,
+                    pendingCount: res.pendingCount,
+                    pendingBlockedCount: res.pendingBlockedCount,
+                    pendingVersion: res.pendingVersion,
+                    ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
+                    recipientCursors: res.recipientCursors,
+                });
+                scheduleTrackedSessionBadgeRefresh({
+                    badgeAttentionChanged: res.badgeAttentionChanged,
+                    sessionId,
+                });
+            }
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -849,7 +1215,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                body: z.object({ reason: PendingDeliveryBlockedReasonSchema }),
+                body: z.object({ reason: PendingDeliveryBlockedReasonSchema, runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
             },
             config: {
                 restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -865,6 +1231,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
                 reason: request.body.reason,
+                runtimeIssueV1: request.body.runtimeIssueV1,
             });
             if (!res.ok) {
                 if (res.error === "invalid-params") return reply.code(400).send({ error: res.error });
@@ -883,7 +1250,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -925,7 +1292,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -975,7 +1342,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -1014,7 +1381,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                             recipientCursors,
                         });
-                        await refreshTrackedSessionAccountBadgePushes({
+                        scheduleTrackedSessionBadgeRefresh({
                             badgeAttentionChanged: res.badgeAttentionChanged ?? false,
                             sessionId,
                         });
@@ -1040,7 +1407,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursorsPending ?? res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });

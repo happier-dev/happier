@@ -1,8 +1,37 @@
 import type { build, BuildOptions, Metafile, Plugin, TransformOptions, TransformResult } from 'esbuild';
 
+export class SourceRuntimeReloadRequiredError extends Error {
+  readonly code: 'SOURCE_RUNTIME_RELOAD_REQUIRED';
+  readonly subtype: NonNullable<import('@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1').SessionSpawnLaunchErrorV1['subtype']>;
+  readonly phase: 'dependencies';
+  readonly retryable: false;
+  readonly component: string;
+  readonly entryGraph: string;
+  constructor(component?: string, subtype?: SourceRuntimeReloadRequiredError['subtype']);
+}
+export type SourceRuntimeDependencyStatus = Readonly<Pick<SourceRuntimeReloadRequiredError, 'code' | 'subtype'>>;
+export function observeSourceRuntimeDependencies(entrypoint: string, listener: (status: SourceRuntimeDependencyStatus | null) => void): () => void;
+export function assertSourceRuntimeDependenciesCurrent(options: Readonly<{
+  entrypoint?: string;
+  record?: unknown;
+  component?: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}>): Promise<void>;
+
 export const SOURCE_CONDITION: 'happier-source';
 export const SOURCE_RUNTIME_OUTPUT_OPTIONS: Readonly<Pick<BuildOptions,
   'charset' | 'minifyWhitespace' | 'legalComments' | 'supported'>>;
+/** Gives split ESM chunks `require`, `__filename` and `__dirname`; strip it where unused. */
+export const SOURCE_RUNTIME_COMMONJS_BANNER: string;
+export const SOURCE_RUNTIME_COMMONJS_DEFINE: Readonly<{ __dirname: string; __filename: string }>;
+export function stripUnusedSourceRuntimeBanner(code: string): string;
+export function stripUnusedSourceRuntimeBanners(files: Iterable<string>): Promise<number>;
+/** Blanks bare chunk imports an earlier import of the same chunk already reaches; returns how many. */
+export function dropRedundantSourceRuntimeChunkImports(files: Iterable<string>): Promise<number>;
+/** Rejects emitted executable code (.js/.mjs/.cjs) that contains any non-ASCII byte. */
+export function describeNonAsciiCode(bytes: Uint8Array): string | null;
+export function assertSourceRuntimeCode(files: Iterable<string>): Promise<void>;
 export function initialize(repoDir: string): Promise<void>;
 export const resolve: import('node:module').ResolveHook;
 export function sourceExport(value: unknown, label: string): string;
@@ -27,6 +56,11 @@ export type CliSourcePluginMetadata = Readonly<{
   manifest: Record<string, unknown>;
   package: Record<string, unknown>;
 }>;
+export function readCliPrivateSourceEntries(options: Readonly<{
+  projectDir: string;
+  manifest: { imports?: Record<string, unknown> };
+  publicPrefix: string;
+}>): Record<string, string>;
 export function readCliSourceEntries(options: Readonly<{
   repoDir: string;
   projectionRoot?: string;
@@ -36,7 +70,7 @@ export function readCliSourceEntries(options: Readonly<{
   mainOutput?: string;
   publicPrefix?: string;
   pluginPrefix?: (name: string) => string;
-}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[] }>;
+}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[]; privatePluginEntryResolver: Plugin }>;
 export function createCliSourceProjectionResolver(options: Readonly<{ projectionRoot: string }>): Plugin;
 export function createWorkspaceSourceResolver(options: Readonly<{
   workspacePackages: Map<string, WorkspaceSourcePackage>;

@@ -5,12 +5,14 @@ import {
   resolveExternalSessionCandidateIdentityKey,
   isAgentExternalSessionsFailureCode,
 } from '@happier-dev/plugin-sdk/sessions/external';
+import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { ExternalSessionAgentIdSchema, ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
-import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { SessionIdSchema, SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from '@happier-dev/protocol/plugins/contributionLimits';
 import { resolveTranscriptBodySemanticEvent } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { ExternalSessionToolResultMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import type { ExternalSessionAgentId, ExternalSessionSourceId, ExternalSessionsSource, PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { randomUUID } from 'node:crypto';
@@ -41,6 +43,7 @@ import { ExternalSessionProviderFailureError } from './providerOps';
 import { resolveExternalSessionLinkIdentityFromSurface } from './resolveExternalSessionLinkIdentity';
 import { preservesExternalSessionSourceIdentity } from './sourceIdentity';
 import { logger } from '@/ui/logger';
+import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 
 type SourceEntry = Readonly<{
   agentId: ExternalSessionAgentId;
@@ -61,6 +64,8 @@ export type PluginExternalSessionsProviderOps = Pick<
   | 'externalLinkedTakeoverWriterSafety'
   | 'externalSessionTakeoverAdmitted'
   | 'readAfterTranscript'
+  | 'hydrateCandidates'
+  | 'materializeTranscriptMedia'
   | 'resolveLinkIdentity'
 >>;
 type PluginExternalSessionCandidateQuery = (params: Readonly<{
@@ -104,10 +109,6 @@ type ListDemand = {
 const CURSOR_PREFIX = 'plugin_external_sessions_v1_';
 const MAX_CONCURRENT_LIST_HEAD_ACQUISITIONS = 8;
 const DEFAULT_LIST_MAX_BYTES = 512 * 1024;
-const MAX_LINKED_SESSION_ID_CODE_UNITS = 191;
-const MAX_READ_AFTER_DIAGNOSTICS = 32;
-const MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS = 128;
-const MAX_READ_AFTER_DIAGNOSTIC_POSITIONS = 200;
 const PUBLIC_REF_COLLISION_DIAGNOSTIC = 'plugin_external_public_ref_collision';
 
 function comparePublicCandidates(
@@ -149,9 +150,6 @@ function serviceFailure(error: unknown, fallbackCode: string): PluginError {
     error instanceof Error ? { cause: error } : undefined,
   );
 }
-function assertAvailable(value: PluginOperationAvailability): void {
-  if (value.status !== 'available') fail(value.code);
-}
 function positiveInteger(value: number | undefined, fallback: number, code: string): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value <= 0) fail(code);
@@ -188,57 +186,30 @@ function projectExternalSessionAttachResult(value: unknown): Readonly<{ sessionI
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     fail('plugin_external_attach_failed');
   }
-  const sessionId = Reflect.get(value, 'sessionId');
-  if (
-    typeof sessionId !== 'string'
-    || sessionId.length === 0
-    || sessionId.length > MAX_LINKED_SESSION_ID_CODE_UNITS
-    || sessionId !== sessionId.trim()
-  ) {
-    fail('plugin_external_attach_failed');
-  }
-  return Object.freeze({ sessionId });
+  const sessionId = SessionIdSchema.safeParse(Reflect.get(value, 'sessionId'));
+  if (!sessionId.success) fail('plugin_external_attach_failed');
+  return Object.freeze({ sessionId: sessionId.data });
 }
 
-function projectReadAfterDiagnostics(value: unknown): readonly Readonly<{
-  code: string;
-  severity: 'benign' | 'required';
-  count: number;
-  positions: readonly number[];
-}>[] {
-  if (!Array.isArray(value) || value.length > MAX_READ_AFTER_DIAGNOSTICS) {
-    fail('plugin_external_transcript_invalid');
-  }
-  return Object.freeze(value.map((candidate) => {
+function projectTranscriptDiagnostics(value: unknown) {
+  if (!Array.isArray(value)) fail('plugin_external_transcript_invalid');
+  // The author-facing reply carries only public diagnostic fields.
+  const projected = value.map((candidate: unknown) => {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
       fail('plugin_external_transcript_invalid');
     }
-    const code = Reflect.get(candidate, 'code');
-    const severity = Reflect.get(candidate, 'severity');
-    const count = Reflect.get(candidate, 'count');
-    const positions = Reflect.get(candidate, 'positions');
-    if (
-      typeof code !== 'string'
-      || code.length === 0
-      || code.length > MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS
-      || code !== code.trim()
-      || (severity !== 'benign' && severity !== 'required')
-      || !Number.isSafeInteger(count)
-      || (count as number) <= 0
-      || !Array.isArray(positions)
-      || positions.length > MAX_READ_AFTER_DIAGNOSTIC_POSITIONS
-      || positions.some((position) => !Number.isSafeInteger(position) || position < 0)
-      || (count as number) < positions.length
-    ) {
-      fail('plugin_external_transcript_invalid');
-    }
-    return Object.freeze({
-      code,
-      severity,
-      count: count as number,
-      positions: Object.freeze([...(positions as number[])]),
-    });
-  }));
+    return {
+      code: Reflect.get(candidate, 'code'),
+      severity: Reflect.get(candidate, 'severity'),
+      count: Reflect.get(candidate, 'count'),
+      positions: Reflect.get(candidate, 'positions'),
+    };
+  });
+  const result = ExternalSessionProducerReadDiagnosticsSchema.safeParse(projected);
+  if (!result.success || result.data?.some(({ code }) => code !== code.trim())) {
+    fail('plugin_external_transcript_invalid');
+  }
+  return Object.freeze(result.data ?? []);
 }
 
 class MalformedExternalSessionCandidatePageError extends Error {}
@@ -286,8 +257,10 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
       return false;
     }
   };
-  const signal = params.signal ?? new AbortController().signal;
   const retirementSignal = params.retirementSignal ?? new AbortController().signal;
+  const signal = params.purpose === 'follow'
+    ? AbortSignal.any([retirementSignal, ...(params.signal ? [params.signal] : [])])
+    : params.signal ?? new AbortController().signal;
   let operationFailure: HostExternalSessionFollowDiagnostic = { reason: 'operation_failed' };
   const outcome = await invokeBoundedExternalSessionsOperation({
     signal,
@@ -299,7 +272,7 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
     operation: async (operationSignal) => {
       try {
         const checkCurrent = (): void => {
-          if (!isCurrent() || retirementSignal.aborted) {
+          if (params.purpose === 'follow' && (!isCurrent() || retirementSignal.aborted)) {
             fail('plugin_generation_retired');
           }
           if (signal.aborted) fail('plugin_operation_aborted');
@@ -387,12 +360,12 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
         const outcomes = await Promise.all(entries.map(async (entry) => {
           try {
             checkCurrent();
-            if (!sourceEntryIsCurrent(entry)) {
+            if (params.purpose === 'follow' && !sourceEntryIsCurrent(entry)) {
               return Object.freeze({ kind: 'unavailable' as const, diagnostic: { reason: 'source_retired' as const } });
             }
             const ops = boundOps ?? await params.resolveProviderOps(entry.agentId);
             checkCurrent();
-            if (!sourceEntryIsCurrent(entry)) {
+            if (params.purpose === 'follow' && !sourceEntryIsCurrent(entry)) {
               return Object.freeze({ kind: 'unavailable' as const, diagnostic: { reason: 'source_retired' as const } });
             }
             if (!ops?.resolveLinkIdentity) {
@@ -406,7 +379,7 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
                     signal: operationSignal,
                   });
                   checkCurrent();
-                  if (!sourceEntryIsCurrent(entry)) return null;
+                  if (params.purpose === 'follow' && !sourceEntryIsCurrent(entry)) return null;
                   return configured.ok
                     && preservesExternalSessionSourceIdentity(entry.source, configured.source)
                     ? configured.source
@@ -421,7 +394,7 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
               signal: operationSignal,
             });
             checkCurrent();
-            if (!sourceEntryIsCurrent(entry)) {
+            if (params.purpose === 'follow' && !sourceEntryIsCurrent(entry)) {
               return Object.freeze({ kind: 'unavailable' as const, diagnostic: { reason: 'source_retired' as const } });
             }
             if (
@@ -445,6 +418,9 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
               // Accounting identity belongs to the admitted source root, not a
               // Session selector the native lookup adds for transcript following.
               source: params.purpose === 'accounting' ? configuredSource : identity.source,
+              ...(identity.externalSessionMetadata?.linkData === undefined ? {} : {
+                linkData: PluginAgentExternalSessionLinkDataSchema.parse(identity.externalSessionMetadata.linkData),
+              }),
             });
           } catch (error) {
             checkCurrent();
@@ -480,6 +456,7 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
           status: 'resolved',
           ref: resolved[0]!.ref,
           source: resolved[0]!.source,
+          ...(resolved[0]!.linkData === undefined ? {} : { linkData: resolved[0]!.linkData }),
         });
       } catch (error) {
         operationFailure = providerFailureDiagnostic(error);
@@ -492,7 +469,9 @@ async function resolvePluginExternalSessionSourceIdentity(params: Readonly<{
     return unavailableFollowTarget('plugin_generation_retired');
   }
   if (outcome.status === 'cancelled') {
-    return unavailableFollowTarget('plugin_operation_aborted');
+    return unavailableFollowTarget(params.purpose === 'follow' && retirementSignal.aborted
+      ? 'plugin_generation_retired'
+      : 'plugin_operation_aborted');
   }
   if (outcome.status === 'timeout') {
     return unavailableFollowTarget('plugin_operation_deadline_exceeded');
@@ -619,8 +598,12 @@ export function mapPluginExternalTranscriptItem(
     : parsedSidechainId.success
       ? parsedSidechainId.data
       : fail('plugin_external_transcript_invalid');
+  const toolResultMedia = record.toolResultMedia === undefined ? undefined
+    : ExternalSessionToolResultMediaReferenceV1Schema.safeParse(record.toolResultMedia);
+  if (toolResultMedia && !toolResultMedia.success) fail('plugin_external_transcript_invalid');
   return Object.freeze({
     id: itemId,
+    ...(toolResultMedia?.success ? { toolResultMedia: toolResultMedia.data } : {}),
     ...(localId ? { localId } : {}),
     ...(sidechainId ? { sidechainId } : {}),
     ...(userProjection ? { userProjection } : {}),
@@ -718,7 +701,13 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     demand.controller.abort();
   };
   const clearDemands = (): void => {
-    for (const id of demands.keys()) releaseDemand(id);
+    // Withdrawal releases retained cursor demand, not the finite page already
+    // admitted through it. Explicit close/caller Stop still aborts its controller.
+    for (const [id, demand] of demands) {
+      // A consumed cursor has a finite page in flight. Keep its close handle
+      // until settlement so explicit Stop can still cancel that admitted page.
+      if (demand.cursor) releaseDemand(id);
+    }
   };
   const isCurrent = () => {
     let current = false;
@@ -728,6 +717,9 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
   };
   params.retirementSignal?.addEventListener('abort', clearDemands, { once: true });
   if (params.retirementSignal?.aborted) clearDemands();
+  const assertCurrent = (): void => {
+    if (!isCurrent() || params.retirementSignal?.aborted) fail('plugin_generation_retired');
+  };
   const runBoundedOperation = async <T>(
     callerSignal: AbortSignal | undefined,
     failureCode: string,
@@ -737,7 +729,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       deadlineAtMs?: number;
     }> = {},
   ): Promise<T> => {
-    if (!isCurrent() || params.retirementSignal?.aborted) fail('plugin_generation_retired');
     assertNotAborted(callerSignal);
     const nowMs = Date.now();
     const deadlineAtMs = options.deadlineAtMs;
@@ -751,17 +742,12 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     );
     const operationSignal = AbortSignal.any([
       deadline.signal,
-      ...(params.retirementSignal ? [params.retirementSignal] : []),
       ...(callerSignal ? [callerSignal] : []),
     ]);
     const settlementSignal = options.settleAfterCallerAbort
-      ? AbortSignal.any([
-          deadline.signal,
-          ...(params.retirementSignal ? [params.retirementSignal] : []),
-        ])
+      ? deadline.signal
       : operationSignal;
     const abortFailure = (): PluginError => {
-      if (!isCurrent() || params.retirementSignal?.aborted) return failure('plugin_generation_retired');
       if (callerSignal?.aborted) return failure('plugin_operation_aborted');
       return failure('plugin_operation_deadline_exceeded');
     };
@@ -774,15 +760,12 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
             return;
           }
           settlementSignal.addEventListener('abort', onAbort, { once: true });
-          Promise.resolve().then(() => operation(operationSignal)).then(resolve, reject).finally(() => {
+          operation(operationSignal).then(resolve, reject).finally(() => {
             settlementSignal.removeEventListener('abort', onAbort);
           });
         });
       } catch (error) {
         if (options.settleAfterCallerAbort) {
-          if (!isCurrent() || params.retirementSignal?.aborted) {
-            throw failure('plugin_generation_retired');
-          }
           if (callerSignal?.aborted) throw failure('plugin_operation_aborted');
           if (deadline.signal.aborted) {
             throw failure('plugin_operation_deadline_exceeded');
@@ -795,7 +778,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     }
   };
   const sourceFor = (ref: HostExternalSessionRef): SourceEntry => {
-    if (!isCurrent()) fail('plugin_generation_retired');
     const parsedRef = ExternalSessionRefSchema.safeParse(ref);
     if (!parsedRef.success) {
       fail('plugin_external_source_unavailable');
@@ -813,15 +795,12 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     sourceValidationUnavailableIsLocal = false,
   ): Promise<Readonly<{ ops: PluginExternalSessionsProviderOps; source: ExternalSessionsSource }>> => {
     assertNotAborted(signal);
-    if (!isCurrent() || !sourceEntryIsCurrent(entry)) fail('plugin_generation_retired');
     const ops = await params.resolveProviderOps(entry.agentId);
     assertNotAborted(signal);
-    if (!isCurrent() || !sourceEntryIsCurrent(entry)) fail('plugin_generation_retired');
     if (!ops) fail('plugin_external_agent_unavailable');
     if (!entry.validatedAtAdmission) {
       const validation = await ops.validateSource({ source: entry.source, ...(signal ? { signal } : {}) });
       assertNotAborted(signal);
-      if (!isCurrent() || !sourceEntryIsCurrent(entry)) fail('plugin_generation_retired');
       if (!validation.ok) {
         if (sourceValidationUnavailableIsLocal) {
           throw new ExternalSessionSourceValidationUnavailableError();
@@ -849,9 +828,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       signal: paramsForRef.signal,
     }, paramsForRef.ops);
     assertNotAborted(paramsForRef.signal);
-    if (!isCurrent() || params.retirementSignal?.aborted) {
-      fail('plugin_generation_retired');
-    }
     return identity.source;
   };
   /**
@@ -891,7 +867,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     & ExternalSessionsCompositionPort = {
     capabilities: caps,
     async list(query: NonNullable<Parameters<PluginExternalSessionsDomainAuthorService['list']>[0]> = {}) {
-      if (!isCurrent() || params.retirementSignal?.aborted) fail('plugin_generation_retired');
+      assertCurrent();
       assertNotAborted(query.signal);
       const demandId = query.cursor
         ? demandIdForCursor(query.cursor) ?? fail('plugin_external_cursor_invalid')
@@ -918,7 +894,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
         demand.controller.signal,
         ...(query.signal ? [query.signal] : []),
       ]), 'plugin_external_list_failed', async (operationSignal) => {
-        assertAvailable(caps().list);
         const queryKey = JSON.stringify([query.agentId ?? null, query.sourceId ?? null]);
         const listPolicy = EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates;
         const limit = positiveInteger(
@@ -935,12 +910,19 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
         if (query.cursor) {
           snapshot = snapshotForContinuation ?? fail('plugin_external_cursor_invalid');
           if (snapshot.queryKey !== queryKey) fail('plugin_external_cursor_invalid');
+          if (snapshot.sources.some(({ entry }) => !sourceEntryIsCurrent(entry))) {
+            fail('plugin_external_source_unavailable');
+          }
         } else {
-          const entries = params.sources
-            .filter(sourceEntryIsCurrent)
+          const currentSources = params.sources.filter(sourceEntryIsCurrent);
+          const entries = currentSources
             .filter((entry) => !query.agentId || entry.agentId === query.agentId)
             .filter((entry) => !query.sourceId || entry.sourceId === query.sourceId);
-          if (entries.length === 0) fail('plugin_external_source_unavailable');
+          if (entries.length === 0) {
+            fail(currentSources.length === 0
+              ? 'plugin_external_list_unavailable'
+              : 'plugin_external_source_unavailable');
+          }
           if (entries.length > MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION) {
             fail('plugin_external_inventory_capacity_exceeded');
           }
@@ -1040,24 +1022,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           throw new MalformedExternalSessionCandidatePageError();
         }
         assertNotAborted(sourceSignal);
-        if (!isCurrent()) fail('plugin_generation_retired');
-        if (page.preparation && !params.queryCandidates) {
-          fail('plugin_external_candidate_index_owner_unavailable');
-        }
-        /**
-         * Preparation is an incomplete source head, not a publishable page: its
-         * candidate order may still change. It nevertheless consumed this public
-         * list call's one leaf attempt, so preserve any continuation it supplies
-         * (or the requested one when it supplies none) and let the next public
-         * cursor attempt the source again.
-         */
-        if (page.preparation) {
-          const nextCursor = page.nextCursor ?? undefined;
-          if (nextCursor) {
-            retainProviderContinuation(sourceState, requestedCursor, nextCursor);
-          }
-          return;
-        }
         if (page.candidates.length > limit) {
           throw new MalformedExternalSessionCandidatePageError();
         }
@@ -1132,9 +1096,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       };
 
       const throwOperationAbort = (): never => {
-        if (!isCurrent() || params.retirementSignal?.aborted) {
-          fail('plugin_generation_retired');
-        }
         if (query.signal?.aborted) fail('plugin_operation_aborted');
         fail('plugin_operation_deadline_exceeded');
       };
@@ -1282,14 +1243,13 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       });
       assertSerializedBytes(result, maxBytes);
       assertNotAborted(operationSignal);
-      if (!isCurrent()) fail('plugin_generation_retired');
       if (nextCursor) {
         demand.cursor = nextCursor;
         demand.snapshot = snapshot;
       }
       return result;
       }).finally(() => {
-        if (!demand.cursor) releaseDemand(demandId);
+        if (!demand.cursor || params.retirementSignal?.aborted) releaseDemand(demandId);
       });
     },
     async closeList(cursor: string) {
@@ -1297,8 +1257,9 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       if (id) releaseDemand(id);
     },
     async attach(ref: HostExternalSessionRef, options?: Parameters<PluginExternalSessionsDomainAuthorService['attach']>[1]) {
+      assertCurrent();
       return await runBoundedOperation(options?.signal, 'plugin_external_attach_failed', async (operationSignal) => {
-        assertAvailable(caps().attach);
+        if (!params.attach) fail('plugin_external_attach_unavailable');
         const entry = sourceFor(ref);
         const { ops, source } = await providerFor(entry, operationSignal);
         const resolvedSource = await publicRefSourceFor({
@@ -1310,7 +1271,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
         });
         assertNotAborted(operationSignal);
         const result = await params.attach!(ref, resolvedSource, { signal: operationSignal });
-        if (!isCurrent()) fail('plugin_generation_retired');
         return projectExternalSessionAttachResult(result);
       }, { settleAfterCallerAbort: true });
     },
@@ -1345,8 +1305,8 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       });
     },
     async readTranscript(ref: HostExternalSessionRef, query: NonNullable<Parameters<PluginExternalSessionsDomainAuthorService['readTranscript']>[1]> = {}) {
+      assertCurrent();
       return await runBoundedOperation(query.signal, 'plugin_external_transcript_read_failed', async (operationSignal) => {
-        assertAvailable(caps().transcript);
         const entry = sourceFor(ref);
         const { ops, source } = await providerFor(entry, operationSignal);
         const resolvedSource = await publicRefSourceFor({
@@ -1386,11 +1346,13 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
             signal: operationSignal,
           });
           assertNotAborted(operationSignal);
-          if (!isCurrent()) fail('plugin_generation_retired');
           if (readAfter.outcome !== 'advanced') {
             const result = Object.freeze({
               mode: 'readAfter' as const,
               outcome: readAfter.outcome,
+              ...(readAfter.outcome === 'read_failed' && readAfter.diagnostics
+                ? { diagnostics: projectTranscriptDiagnostics(readAfter.diagnostics) }
+                : {}),
             });
             assertSerializedBytes(result, maxBytes);
             return result;
@@ -1407,7 +1369,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
             boundary: readAfter.boundary,
             hasMore: readAfter.hasMore,
             ...(readAfter.diagnostics
-              ? { diagnostics: projectReadAfterDiagnostics(readAfter.diagnostics) }
+              ? { diagnostics: projectTranscriptDiagnostics(readAfter.diagnostics) }
               : {}),
           });
           assertSerializedBytes(result, maxBytes);
@@ -1423,7 +1385,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           signal: operationSignal,
         });
         assertNotAborted(operationSignal);
-        if (!isCurrent()) fail('plugin_generation_retired');
         if (page.items.length > maxItems) {
           fail('plugin_external_inventory_capacity_exceeded');
         }
@@ -1435,6 +1396,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
           ...(page.hasMore !== undefined ? { hasMore: page.hasMore } : {}),
           ...(page.truncated !== undefined ? { truncated: page.truncated } : {}),
+          ...(page.diagnostics ? { diagnostics: projectTranscriptDiagnostics(page.diagnostics) } : {}),
         });
         assertSerializedBytes(result, maxBytes);
         return result;
@@ -1456,6 +1418,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       }
       let entry: SourceEntry;
       try {
+        assertCurrent();
         entry = sourceFor(target.ref);
       } catch (error) {
         return unavailableResult(
@@ -1467,7 +1430,10 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
       }
       try {
         return await runBoundedOperation(
-          options.signal,
+          AbortSignal.any([
+            ...(options.signal ? [options.signal] : []),
+            ...(params.retirementSignal ? [params.retirementSignal] : []),
+          ]),
           'plugin_external_follow_acquisition_failed',
           async (operationSignal) => {
             if (target.source.kind !== entry.source.kind) {
@@ -1547,13 +1513,13 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           },
         );
       } catch (error) {
-        const code = isPluginError(error)
-          ? error.code
-          : options.signal?.aborted
+        const code = params.retirementSignal?.aborted || !isCurrent()
+          ? 'plugin_generation_retired'
+          : isPluginError(error)
+            ? error.code
+            : options.signal?.aborted
             ? 'plugin_operation_aborted'
-            : params.retirementSignal?.aborted || !isCurrent()
-              ? 'plugin_generation_retired'
-              : 'plugin_external_follow_acquisition_failed';
+            : 'plugin_external_follow_acquisition_failed';
         return unavailableResult(code);
       }
     },
@@ -1592,9 +1558,6 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     const id = demandIdForCursor(cursor);
     if (!id) {
       return null;
-    }
-    if (!isCurrent() || params.retirementSignal?.aborted) {
-      fail('plugin_generation_retired');
     }
     return cursor;
   };

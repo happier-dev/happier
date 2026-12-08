@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PROVIDER_BROKER_ROUTE_AUDIENCE_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -7,11 +7,13 @@ import { PROVIDER_BROKER_ROUTE_AUDIENCE_V1 } from '@happier-dev/protocol/provide
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
-import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { signProviderBrokerRouteGrantV1, verifyProviderBrokerRouteGrantSignatureV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { authorizeTeamCredentialProviderModelCatalog, openTeamCredentialProviderBroker } from './providerBrokerAdmission';
 import { writeSessionTeamCredentialBindingsInTx } from './sessionBinding';
-import { resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
+import { createPlannedSessionTeamCredentialFixture, TEST_AUTHENTICATION } from './sessionBinding.testkit';
+import { resolveTeamCredentialBrokerJobFingerprint, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
 import { openAccountConnectionProviderBroker, admitAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
 import { verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
@@ -29,7 +31,38 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
     });
     afterAll(async () => { await shutdownDbClient(); });
 
-    it('authorizes the foreign endpoint through current Use admission, then refuses its retained grant after revocation', async () => {
+    it('replaces only the cutover Session witness set and validates before deleting on PostgreSQL', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
+        const fixture = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+        const session = await db.session.create({ data: { accountId: fixture.creator.id, tag: randomUUID(), metadata: '{}' } });
+        const other = await db.session.create({ data: { accountId: fixture.creator.id, tag: randomUUID(), metadata: '{}' } });
+        const intent = { v: 1, slot: { kind: 'provider_model' }, resourceId: fixture.resource.id,
+            expectedResourceRevision: fixture.resource.revision, deliveryMode: 'brokered' } as const;
+        try {
+            for (const sessionId of [session.id, other.id]) {
+                await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                    sessionId, accountId: fixture.creator.id, authentication: TEST_AUTHENTICATION, intents: [intent],
+                }))).resolves.toEqual({ ok: true });
+            }
+            const replace = (intents: unknown) => inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                sessionId: session.id, accountId: fixture.creator.id, authentication: TEST_AUTHENTICATION,
+                replaceExisting: true, intents,
+            }));
+            expect(await replace([{ ...intent, expectedResourceRevision: fixture.resource.revision + 1 }])).toMatchObject({ ok: false });
+            await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(1);
+            await expect(replace([])).resolves.toEqual({ ok: true });
+            await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+            await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: other.id } })).resolves.toBe(1);
+        } finally {
+            await db.session.deleteMany({ where: { id: { in: [session.id, other.id] } } });
+            await db.team.delete({ where: { id: fixture.team.id } });
+            await db.machine.delete({ where: { id: fixture.broker.id } });
+            await db.account.deleteMany({ where: { id: { in: [fixture.creator.id, fixture.custodian.id] } } });
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('authorizes the foreign endpoint through current Use admission and preserves admitted work after grant revocation', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceCustodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -76,7 +109,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             const authority = signProviderBrokerRouteGrantV1({ signingKey: { keyId: 'pg-home', secretKey: signing.secretKey }, payload: {
                 v: 1, grantId: randomUUID(), aud: PROVIDER_BROKER_ROUTE_AUDIENCE_V1, issuedAt: 1, expiresAt: 10_000,
                 teamId: team.id, resourceId: resource.id, sourceRevision: 'source-revision-1',
-                brokerPlacementFingerprint: resolveTeamCredentialBrokerPlacementFingerprint(resource), initiatorTokenEpoch: requester.tokenEpoch,
+                brokerPlacementFingerprint: resolveTeamCredentialBrokerJobFingerprint(
+                    resolveTeamCredentialBrokerPlacementFingerprint(resource), resource.revision), initiatorTokenEpoch: requester.tokenEpoch,
                 initiator: { accountId: requester.id, machineId: worker.id, endpointId: '1'.repeat(64) },
                 target: { custodianAccountId: resourceCustodian.id, machineId: broker.id, endpointId: '2'.repeat(64) },
                 consumer: { kind: 'session', sessionId: session.id },
@@ -86,7 +120,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             } });
             const read = () => authorizeTeamCredentialProviderModelCatalog({
                 authenticatedBrokerAccountId: resourceCustodian.id, authority, expectedResourceRevision: resource.revision,
-                readCurrentBrokerPresence: async () => ({ state: 'partial', machineIds: new Set([broker.id]) }),
                 verifyAuthority: candidate => verifyProviderBrokerRouteGrantSignatureV1({ authority: candidate, nowMs: 1,
                     signingCapability: { keyId: 'pg-home', publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } }),
             });
@@ -161,31 +194,22 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                             if (!final) return Reflect.get(client, property, client);
                             if (property === '$queryRawUnsafe') return async (...queryArgs: unknown[]) => {
                                 const [query, ...values] = queryArgs;
+                                const rows: unknown = await Reflect.apply(client.$queryRawUnsafe, client, queryArgs);
                                 if (typeof query === 'string' && query.includes('FROM "Account"') && query.includes(' FOR ')) {
                                     expect(query).toContain('ORDER BY "id" FOR NO KEY UPDATE');
                                     cohortQueries.push(values);
-                                }
-                                return Reflect.apply(client.$queryRawUnsafe, client, queryArgs);
-                            };
-                            if (property !== 'machine') return Reflect.get(client, property, client);
-                            return new Proxy(client.machine, { get(model, method) {
-                                const query = Reflect.get(model, method, model);
-                                if (method !== 'findMany') return query;
-                                return async (...queryArgs: unknown[]) => {
-                                    const rows: unknown = await Reflect.apply(query, model, queryArgs);
-                                    const input = queryArgs[0];
-                                    if (!checked && input && typeof input === 'object' && 'select' in input
-                                        && input.select && typeof input.select === 'object' && 'accountGrants' in input.select) {
+                                    if (!checked) {
                                         for (const intent of ['NO KEY UPDATE', 'UPDATE']) {
                                             await expect(db.$queryRawUnsafe(
                                                 `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${intent} NOWAIT`, custodian.id,
-                                            )).rejects.toMatchObject({ code: 'P2010', meta: { code: '55P03' } });
+                                            )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
                                         }
                                         checked = true;
                                     }
-                                    return rows;
-                                };
-                            } });
+                                }
+                                return rows;
+                            };
+                            return Reflect.get(client, property, client);
                         } });
                         return Reflect.apply(fn, context, [scheduled, ...callbackArgs.slice(1)]);
                     } });
@@ -212,8 +236,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                 accountId: requester.id, machineId: ownWorker.id, sessionId: session.id, data: '{}',
             }))).resolves.toMatchObject({ ok: true });
             // One Account cohort statement, two rows for foreign custody and
-            // one for same-Account custody. Final admission must reuse the
-            // preparation's read set rather than add a custody discovery read.
+            // one for same-Account custody. Identity preparation must not run
+            // the complete authorization traversal before final admission.
             for (const initiator of [worker, ownWorker]) {
                 let transactions = 0;
                 const readCounts = [0, 0];
@@ -229,7 +253,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                             if (property === '$queryRawUnsafe') return async (...queryArgs: unknown[]) => {
                                 const [query, ...values] = queryArgs;
                                 if (typeof query === 'string' && query.includes('FROM "Account"') && query.includes(' FOR ')) {
-                                    if (phase === 1) {
+                                    if (phase === 0) {
                                         expect(query).toContain('FOR NO KEY UPDATE');
                                         if (initiator === worker) expect(query).toContain('ORDER BY "id"');
                                         cohorts.push(values);
@@ -267,9 +291,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                                 expectedConnectionSecurityFingerprint: 'connection-security:v1:pg-personal',
                                 expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:pg-personal' } },
                     })).toMatchObject({ ok: true });
-                    expect(transactions).toBe(2);
+                    expect(transactions).toBe(1);
                     expect(readCounts[0]).toBeGreaterThan(0);
-                    expect(readCounts[1]).toBe(readCounts[0]);
+                    expect(readCounts[1]).toBe(0);
                     expect(cohorts).toEqual(initiator === worker
                         ? [[[requester.id, custodian.id].sort()]] : [[requester.id]]);
                 } finally {
@@ -334,7 +358,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     }));
                 }
             }
-            let successfulAdmissions = 0;
             let fencedFinalAdmissions = 0;
             // Observe the real callback/commit boundary. The contender probes
             // the same Account publication lock required to complete withdrawal;
@@ -346,11 +369,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     const result: unknown = await Reflect.apply(fn, context, callbackArgs);
                     if (result && typeof result === 'object' && 'result' in result) {
                         const admission = result.result;
-                        if (admission && typeof admission === 'object' && 'ok' in admission && admission.ok === true
-                            && ++successfulAdmissions % 2 === 0) {
+                        if (admission && typeof admission === 'object' && 'ok' in admission && admission.ok === true) {
                             await expect(db.$queryRawUnsafe(
                                 'SELECT "id" FROM "Account" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', requester.id,
-                            )).rejects.toMatchObject({ code: 'P2010', meta: { code: '55P03' } });
+                            )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
                             fencedFinalAdmissions += 1;
                         }
                     }
@@ -375,15 +397,19 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     } } });
                     if (!opened.ok) throw new Error(opened.reasonCode);
                     expect(verifyAuthority(opened.authority)).toBe(true);
-                    expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                        request: { v: 2, authority: opened.authority } })).toEqual({ ok: true });
                     expect(await openAccountConnectionProviderBroker({ ...openInput,
                         request: { ...openInput.request, refreshAuthority: opened.authority } })).toMatchObject({ ok: true });
                     personalAuthorities.push(opened.authority);
                 }
-                expect(fencedFinalAdmissions).toBe(6);
+                expect(fencedFinalAdmissions).toBe(4);
             } finally {
                 db.$transaction = originalTransaction;
+            }
+            // Request admission reads current Session and Machine access in a
+            // snapshot without holding another Machine fence.
+            for (const personalAuthority of personalAuthorities) {
+                expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
+                    request: { v: 2, authority: personalAuthority } })).toEqual({ ok: true });
             }
             // Schedule at the reviewer's real final Machine SELECT boundary.
             // A conflicting writer must wait; never await it inside the signer.
@@ -392,7 +418,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             let custodianFences = 0;
             for (const consumer of [{ kind: 'session', sessionId: session.id },
                 { kind: 'execution_run', executionRunId: 'pg-run' }] as const) {
-                for (const operation of ['open', 'refresh', 'admit'] as const) {
+                for (const operation of ['open', 'refresh'] as const) {
                     for (const withdrawal of ['revoke', 'replace'] as const) {
                         const openInput = { ...common, tokenEpoch: requester.tokenEpoch,
                             nowMs: 1, grantId: randomUUID(), signingKey: { keyId: 'pg-home', secretKey: signing.secretKey },
@@ -413,25 +439,25 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                         db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
                             const callback: unknown = args[0];
                             if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                            const final = ++transactions === 2;
+                            const final = ++transactions === 1;
                             const observed = new Proxy(callback, { async apply(fn, context, callbackArgs) {
                                 const native = callbackArgs[0];
                                 const scheduled = new Proxy(native, { get(client, property) {
                                     if (property !== 'machine' || !final) return Reflect.get(client, property, client);
                                     return new Proxy(client.machine, { get(model, method) {
                                         const query = Reflect.get(model, method, model);
-                                        if (method !== 'findMany') return query;
+                                        if (method !== 'findUnique') return query;
                                         return async (...queryArgs: unknown[]) => {
                                             const rows: unknown = await Reflect.apply(query, model, queryArgs);
                                             const input = queryArgs[0];
                                             if (!checked && input && typeof input === 'object' && 'select' in input
-                                                && input.select && typeof input.select === 'object' && 'accountGrants' in input.select) {
+                                                && input.select && typeof input.select === 'object' && 'operationProtocolCapabilities' in input.select) {
                                                 // Content revoke/replacement must take NO KEY UPDATE at
                                                 // publication; physical erasure takes UPDATE at entry.
                                                 for (const intent of ['NO KEY UPDATE', 'UPDATE']) {
                                                     await expect(db.$queryRawUnsafe(
                                                         `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${intent} NOWAIT`, custodian.id,
-                                                    )).rejects.toMatchObject({ code: 'P2010', meta: { code: '55P03' } });
+                                                    )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
                                                 }
                                                 checked = true;
                                                 custodianFences += 1;
@@ -474,8 +500,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                             const reads = presenceReads;
                             expect(await openAccountConnectionProviderBroker(openInput)).toMatchObject({ ok: false });
                             expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                                request: { v: 2, authority: retained.authority } })).toMatchObject({ ok: false });
-                            expect(presenceReads).toBe(reads);
+                                request: { v: 2, authority: retained.authority } })).toEqual(consumer.kind === 'session'
+                                ? { ok: false, reasonCode: 'resource_forbidden' }
+                                : { ok: true });
+                            expect(presenceReads).toBe(reads + 1);
                         } finally {
                             db.$transaction = originalTransaction;
                             if (replacement) {
@@ -491,16 +519,19 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     }
                 }
             }
-            expect(custodianFences).toBe(12);
+            expect(custodianFences).toBe(8);
             await inTx(tx => removeMachineAccessGrantInTx(tx, {
                 actorAccountId: custodian.id, machineId: worker.id,
                 principal: { kind: 'account', accountId: requester.id },
             }));
-            expect(await read()).toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            expect(await read()).toEqual({ ok: true });
+            expect(await openTeamCredentialProviderBroker(teamOpenInput)).toMatchObject({ ok: false });
             const readsBeforeRevocation = presenceReads;
             for (const personalAuthority of personalAuthorities) {
                 expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                    request: { v: 2, authority: personalAuthority } })).toMatchObject({ ok: false });
+                    request: { v: 2, authority: personalAuthority } })).toEqual(personalAuthority.payload.consumer.kind === 'session'
+                    ? { ok: false, reasonCode: 'resource_forbidden' }
+                    : { ok: true });
             }
             expect(presenceReads).toBe(readsBeforeRevocation);
         } finally {

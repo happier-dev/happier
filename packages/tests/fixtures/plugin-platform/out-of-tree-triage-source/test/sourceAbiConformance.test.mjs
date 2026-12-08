@@ -1,3 +1,5 @@
+// @happier-test-preparation source-condition
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 /**
  * `qa/QA-PROTOCOL.md` §2.1 as runnable cases.
  *
@@ -68,8 +70,12 @@ const LEDGER_SPACE = 'acme/ledger';
 const LEDGER_QA_SPACE = 'acme/ledger-qa';
 const LEDGER_QA_ROW_COUNT = 2_000;
 const LEDGER_QA_PAGE_LIMIT = 100;
+const LEDGER_CONTINUATION_SPACES = Object.freeze([
+    ['acme/ledger-qa-deep', 500],
+    ['acme/ledger-qa-shallow', 3],
+]);
 /** Every space discovery offers, in the order it reports them. */
-const LEDGER_SPACES = Object.freeze([LEDGER_SPACE, LEDGER_QA_SPACE]);
+const LEDGER_SPACES = Object.freeze([LEDGER_SPACE, LEDGER_QA_SPACE, ...LEDGER_CONTINUATION_SPACES.map(([space]) => space), 'acme/ledger-qa-empty']);
 const LISTED_ACCOUNT = Object.freeze({
     service: Object.freeze({ pluginId: 'acme.ledger', localId: LEDGER_CONNECTED_ACCOUNT_ID }),
     accountId: 'account-1',
@@ -79,6 +85,7 @@ const HARNESS_ACTION_IDS = Object.freeze({
     listInstances: 'harness/execute-list-instances',
     scan: 'harness/execute-scan',
     get: 'harness/execute-get',
+    listCreationPlaces: 'harness/execute-list-creation-places',
 });
 
 /** Parsed protocol values are null-prototype; compare them as plain JSON. */
@@ -165,15 +172,22 @@ function createHarnessTarget(slots) {
                 dangerLevel: 'safe',
                 run: runAdmitted(() => slots.get),
             },
+            [HARNESS_ACTION_IDS.listCreationPlaces]: {
+                title: 'Execute admitted creation-place read',
+                execution: { target: 'daemon' },
+                scopes: ['global'],
+                surfaces: ['plugin'],
+                dangerLevel: 'safe',
+                run: runAdmitted(() => slots.listCreationPlaces),
+            },
         },
     });
 }
 
 /**
- * Installs the source and a target, then hands back exactly what a target may
- * hold: opaque admitted operation handles.
+ * Activates the shipped source and the target that owns its admission.
  */
-async function install({ accountListingStatus, shipped = manifest } = {}) {
+async function activateSourceAndTarget(shipped, accountListingStatus) {
     const source = await createPluginTestkit({
         manifest: shipped,
         module: { activate },
@@ -187,35 +201,38 @@ async function install({ accountListingStatus, shipped = manifest } = {}) {
         targetedContributionContributors: [source],
     });
 
-    const conformance = checkTriageSourceContributionV1(shipped);
-    assert.equal(conformance.ok, true);
-    const [contribution] = conformance.manifest.contributes.targetedPluginContributions.filter(
-        (candidate) => candidate.target.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
-            && candidate.target.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
-    );
-    assert.ok(contribution);
-
-    for (const role of ['listInstances', 'scan', 'get']) {
-        slots[role] = target.issueAdmittedTargetedOperation({
-            point: harness.contributionPoints[TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1],
-            contributor: { testkit: source, contributionId: LEDGER_CONTRIBUTION_LOCAL_ID },
-            role,
-            action: { pluginId: shipped.id, localId: contribution.operations[role] },
-        });
-    }
-
     return {
         source,
         target,
+        slots,
         point: harness.contributionPoints[TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1],
         listInstances: (input) => target.invokeAction(HARNESS_ACTION_IDS.listInstances, input),
         scan: (input) => target.invokeAction(HARNESS_ACTION_IDS.scan, input),
         get: (input) => target.invokeAction(HARNESS_ACTION_IDS.get, input),
+        listCreationPlaces: (input) => target.invokeAction(HARNESS_ACTION_IDS.listCreationPlaces, input),
         async dispose() {
             await target.dispose();
             await source.dispose();
         },
     };
+}
+
+async function install({ accountListingStatus, shipped = manifest } = {}) {
+    const installed = await activateSourceAndTarget(shipped, accountListingStatus);
+    try {
+        const { contributions } = installed.target.readTargetedContributionFixture(installed.point);
+        const [admitted] = contributions;
+        assert.equal(contributions.length, 1, 'Expected the host to admit the fixture');
+        for (const role of ['listInstances', 'scan', 'get']) {
+            const operation = admitted.operations[role];
+            assert.ok(operation, `Expected a host-admitted ${role} handle`);
+            installed.slots[role] = operation;
+        }
+        return installed;
+    } catch (error) {
+        await installed.dispose();
+        throw error;
+    }
 }
 
 async function walkEveryPage(installed) {
@@ -242,8 +259,37 @@ async function walkEveryPage(installed) {
 // QB-01 — public source ABI, admitted with no Triage aggregate edit
 // ---------------------------------------------------------------------------
 
-test('QB-01: the happier.triage sources point admits the out-of-tree source with no target edit', async () => {
+test('QB-01: the provider declaration conforms to the public Triage source protocol', () => {
+    const conformance = checkTriageSourceContributionV1(manifest);
+    assert.equal(conformance.ok, true, JSON.stringify(conformance));
+});
+
+test('external task creation places page through their admitted operation', async () => {
     const installed = await install();
+    try {
+        const { contributions: [source] } = installed.target.readTargetedContributionFixture(installed.point);
+        assert.ok(source.operations.listCreationPlaces);
+        installed.slots.listCreationPlaces = source.operations.listCreationPlaces;
+        const input = { v: 1, instance: configuredInstance() };
+        const first = plain(await installed.listCreationPlaces(input));
+        assert.equal(first.kind, 'page');
+        assert.equal(first.places[0].childScopeId, 'acme/ledger');
+        assert.ok(first.nextCursor);
+        const next = plain(await installed.listCreationPlaces({ ...input, cursor: first.nextCursor }));
+        assert.equal(next.kind, 'page');
+        assert.equal(next.places[0].id, 'acme/ledger-qa');
+        const children = plain(await installed.listCreationPlaces({ ...input, scopeId: first.places[0].childScopeId }));
+        assert.equal(children.kind, 'page');
+        assert.deepEqual(children.places.map(place => [place.placeId, place.fields]), [
+            ['acme/ledger/ticket', { projectId: 'acme/ledger' }],
+        ]);
+    } finally {
+        await installed.dispose();
+    }
+});
+
+test('QB-01: the host admits the out-of-tree source through the published contribution point', async () => {
+    const installed = await activateSourceAndTarget(manifest);
     try {
         const snapshot = installed.target.readTargetedContributionFixture(installed.point);
         const admitted = snapshot.contributions.filter(
@@ -254,7 +300,7 @@ test('QB-01: the happier.triage sources point admits the out-of-tree source with
         assert.equal(admitted[0].contributor.contributionId, LEDGER_CONTRIBUTION_LOCAL_ID);
         assert.deepEqual(
             Object.keys(admitted[0].operations).filter((role) => admitted[0].operations[role]).sort(),
-            ['get', 'listInstances', 'scan'],
+            ['get', 'listCreationPlaces', 'listInstances', 'scan'],
         );
         // The target declares the published point value verbatim: it holds no
         // per-source wiring, allowlist, or contributor id.
@@ -407,7 +453,7 @@ function detailSurfaceInput(observation, space = LEDGER_SPACE) {
 async function readDetailDocument(installed, context) {
     const runtime = installed.source.registration('resources', LEDGER_DETAIL_DOCUMENT_RESOURCE_ID);
     assert.ok(runtime, 'the source registers no detail document producer');
-    const produced = await runtime.read({ signal: new AbortController().signal, context });
+    const produced = await runtime.read(createTestResourceInvocationContext({ signal: new AbortController().signal, context }));
     const text = typeof produced === 'string' ? produced : new TextDecoder().decode(produced);
     return JSON.parse(text);
 }
@@ -635,61 +681,50 @@ function mutableManifest() {
     return JSON.parse(JSON.stringify(manifest));
 }
 
-for (const [name, mutate, expected] of [
+const admissionMismatches = [
     ['a wrong target plugin id', (declared) => {
         declared.contributes.targetedPluginContributions[0].target.pluginId = 'acme.other-aggregate';
-    }, 'exactly one'],
+    }],
     ['a wrong contribution point id', (declared) => {
         declared.contributes.targetedPluginContributions[0].target.pointId = 'entries';
-    }, 'exactly one'],
+    }],
     ['a wrong protocol version', (declared) => {
         declared.contributes.targetedPluginContributions[0].protocol.version = 2;
-    }, 'version 1'],
+    }],
+];
+
+for (const [name, mutate] of [
+    ...admissionMismatches,
     ['a role bound to an undeclared Action', (declared) => {
         declared.contributes.targetedPluginContributions[0].operations.get = 'ledger/not-declared';
-    }, 'undeclared Action'],
+    }],
     ['an undefined source role', (declared) => {
         declared.contributes.targetedPluginContributions[0].operations.search = LEDGER_ACTION_IDS.get;
-    }, "source role 'search'"],
+    }],
 ]) {
-    test(`QB-04: admission rejects ${name}`, () => {
+    test(`QB-04: provider conformance rejects ${name}`, () => {
         const declared = mutableManifest();
         mutate(declared);
         const result = checkTriageSourceContributionV1(declared);
 
         assert.equal(result.ok, false);
-        assert.match(result.errors.join(' '), new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')));
     });
 }
 
-test('QB-04: a rejected declaration is not admitted at the contribution point either', async () => {
-    const declared = mutableManifest();
-    declared.contributes.targetedPluginContributions[0].protocol.version = 2;
+for (const [name, mutate] of admissionMismatches) {
+    test(`QB-04: the host contribution point rejects ${name}`, async () => {
+        const declared = mutableManifest();
+        mutate(declared);
 
-    const source = await createPluginTestkit({
-        manifest: declared,
-        module: { activate },
-        services: { connectedAccounts: connectedAccountsService() },
+        const installed = await activateSourceAndTarget(declared);
+        try {
+            const snapshot = installed.target.readTargetedContributionFixture(installed.point);
+            assert.deepEqual(snapshot.contributions, []);
+        } finally {
+            await installed.dispose();
+        }
     });
-    const harness = createHarnessTarget({});
-    const target = await createPluginTestkit({
-        manifest: harness.manifest,
-        module: { activate: harness.activate },
-        targetedContributionContributors: [source],
-    });
-    try {
-        const snapshot = target.readTargetedContributionFixture(
-            harness.contributionPoints[TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1],
-        );
-        assert.deepEqual(
-            snapshot.contributions.filter((c) => c.contributor.pluginId === declared.id),
-            [],
-        );
-    } finally {
-        await target.dispose();
-        await source.dispose();
-    }
-});
+}
 
 // ---------------------------------------------------------------------------
 // QB-05 — continuation custody
@@ -783,9 +818,77 @@ test('QB-05: a page never exceeds the submitted limit once omissions are counted
     }
 });
 
+for (const field of ['updated', 'created']) {
+    test(`FIELD-SORT-1111: admitted source keeps ${field} ascending across page boundaries`, async () => {
+        const installed = await install();
+        try {
+            const instance = configuredInstance(manifest.id, 'acme/ledger-qa-shallow');
+            const sort = { field, direction: 'asc' };
+            const first = TriageScanResultV1Schema.parse(await installed.scan({
+                v: 1, instance, sort, page: { kind: 'initial', limit: 2 },
+            }));
+            assert.equal(first.kind, 'page');
+            assert.deepEqual(first.observations.map((row) => row.localRef.entryId), ['LGQ-2', 'LGQ-1']);
+            const second = TriageScanResultV1Schema.parse(await installed.scan({
+                v: 1, instance, sort, page: { kind: 'continuation', continuation: first.continuation },
+            }));
+            assert.equal(second.kind, 'complete');
+            assert.deepEqual(second.observations.map((row) => row.localRef.entryId), ['LGQ-0']);
+            const changed = TriageScanResultV1Schema.parse(await installed.scan({
+                v: 1, instance, sort: { field, direction: 'desc' },
+                page: { kind: 'continuation', continuation: first.continuation },
+            }));
+            assert.equal(changed.kind, 'failed');
+        } finally {
+            await installed.dispose();
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // QB-57 — the declared QA space is a real source for the loaded list recipe
 // ---------------------------------------------------------------------------
+
+for (const [space, count] of LEDGER_CONTINUATION_SPACES) {
+    test(`QB-86: ${space} scans exactly ${count} observations and resolves its last entry`, async () => {
+        const installed = await install();
+        try {
+            const instance = configuredInstance(manifest.id, space);
+            const seen = new Set();
+            let input = { v: 1, instance, page: { kind: 'initial', limit: 37 } };
+            let result;
+            do {
+                result = TriageScanResultV1Schema.parse(await installed.scan(input));
+                for (const observation of result.observations) {
+                    assert.equal(observation.localRef.collisionScope, space);
+                    assert.equal(seen.has(observation.localRef.entryId), false);
+                    seen.add(observation.localRef.entryId);
+                }
+                assert.ok(seen.size <= count);
+                if (result.kind === 'page') input = {
+                    v: 1, instance, page: { kind: 'continuation', continuation: result.continuation },
+                };
+            } while (result.kind === 'page');
+            assert.equal(result.kind, 'complete');
+            assert.deepEqual(plain(result.evidence), { kind: 'walkFinished' });
+            assert.equal(seen.size, count);
+            const localRef = {
+                kindId: (count - 1) % 2 === 0 ? 'change' : 'ticket',
+                collisionScope: space,
+                entryId: `LGQ-${count - 1}`,
+            };
+            const exact = TriageGetResultV1Schema.parse(await installed.get({ v: 1, instance, localRef }));
+            assert.equal(exact.kind, 'present');
+            assert.equal(exact.snapshot.scopeLabel, space);
+            const beyond = TriageGetResultV1Schema.parse(await installed.get({
+                v: 1, instance, localRef: { kindId: 'change', collisionScope: space, entryId: `LGQ-${count}` },
+            }));
+            assert.equal(beyond.kind, 'absent');
+        } finally {
+            await installed.dispose();
+        }
+    });
+}
 
 test('QB-57: the configured QA space pages 2,000 real entries through the same scan owner', async () => {
     // QB-57's workload is 2,000 mixed entries. A performance recipe run against

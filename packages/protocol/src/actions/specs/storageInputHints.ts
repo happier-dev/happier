@@ -1,7 +1,7 @@
 import type { ActionInputFieldHint } from '../actionInputHintsRuntime.js';
-import type { MACHINE_STORAGE_ACTION_IDS } from './storageActionIdsV1.js';
+import type { MACHINE_STORAGE_OPERATION_ACTION_IDS } from './storageActionIdsV1.js';
 
-type ActionId = typeof MACHINE_STORAGE_ACTION_IDS[number];
+type ActionId = typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number];
 const scanId = { path: 'scanId', title: 'Scan id', widget: 'text', required: true } as const;
 const path = { path: 'path', title: 'Folder path', widget: 'text', required: true } as const;
 const entryIds = { path: 'entryIds', title: 'Trash entry ids', widget: 'json' } as const;
@@ -11,6 +11,7 @@ const volume = { path: 'volume', title: 'Volume', widget: 'text' } as const;
 
 export const STORAGE_OPERATION_INPUT_FIELDS = {
   'machines.storage.summary.get': [],
+  'machines.storage.path.capacity.get': [path],
   'machines.storage.category.list': [],
   'machines.storage.size.refresh': [],
   'machines.storage.pile.get': [],
@@ -55,4 +56,8 @@ export const STORAGE_OPERATION_INPUT_FIELDS = {
   'machines.storage.scan.skip': [scanId, path],
   'machines.storage.protected.add': [path],
   'machines.storage.protected.remove': [path],
+  'machines.storage.docker.prune': [
+    { path: 'expectedEngineId', title: 'Reviewed Docker engine', widget: 'text' },
+    { path: 'selection', title: 'Reviewed image selection or safe unused selection', widget: 'json', required: true },
+  ],
 } satisfies Record<ActionId, ActionInputFieldHint[]>;

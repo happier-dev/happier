@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createPermissionRequestCoordinator } from '@/agent/permissions/permissionRequestCoordinator';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -16,8 +19,10 @@ import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, creat
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import type { Session } from '@/api/types';
+import { decodeBase64, decrypt } from '@/api/encryption';
 import { createSessionClientDurableMutationPersistenceContext, parseRuntimeSessionClientDurableMutation } from './client/transport/mutations/sessionClientDurableMutationPersistence';
 import { ApiSessionClient, type ApiSessionClientOptions } from './sessionClient';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from './client/transport/transcriptSecretRedaction';
 import { createSessionScopedSocketConnection } from './sockets';
 
 // Substitute only the Home HTTP/Socket.IO boundaries. Request ownership, the
@@ -66,6 +71,73 @@ describe('ApiSessionClient exact request settlement recovery', () => {
   const clients: ApiSessionClient[] = [];
   const connectGates: ReturnType<typeof createDeferred>[] = [];
 
+  it.each(['direct', 'deferred', 'deferred-attach-retry'] as const)('republishes an offline request through the %s Session tuple owner after reconnect', async adapter => {
+    const session = createOwnerSession({ id: 'offline-request-publication' });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const commit = vi.mocked(axios.patch).getMockImplementation()!;
+    const socket = createSocket({ disconnectReason: 'transport close' });
+    const connect = createDeferred();
+    const client = createClient(session, [socket], {}, connect);
+    const deferred = new DeferredApiSessionClient({ placeholderSessionId: session.id, limits: { maxEntries: 10, maxBytes: 10_000 } });
+    const store = new AgentStateRequestStore({ session: adapter === 'direct' ? client : deferred, logPrefix: '[OfflinePublication]' });
+    if (adapter === 'deferred') await deferred.attach(client);
+    client.bindAgentStateRequestStore(store);
+    const publication = { requestId: 'offline', toolName: 'Bash', toolInput: { command: 'pwd' }, createdAt: 10, turnId: 'turn-offline' };
+    const failed = vi.spyOn(logger, 'infoFile');
+    try {
+      expect(socket.connected).toBe(false);
+      vi.mocked(axios.patch).mockRejectedValue(new Error('Home unavailable'));
+      store.publishRequest(publication);
+      if (adapter === 'deferred-attach-retry') {
+        await expect(deferred.attach(client, {
+          beforeBufferedDrain: async () => { throw new Error('authority preparation rejected'); },
+        })).rejects.toThrow('authority preparation rejected');
+        expect(JSON.parse(row.agentState ?? '{}').requests?.offline).toBeUndefined();
+        await deferred.attach(client);
+      }
+      await vi.waitFor(() => expect(axios.patch).toHaveBeenCalled());
+      await client.updateAgentState(state => state).catch(() => undefined);
+      expect(JSON.parse(row.agentState ?? '{}').requests?.offline).toBeUndefined();
+      vi.mocked(axios.patch).mockImplementation(commit);
+      connect.resolve();
+      await vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').requests?.offline).toMatchObject({
+        tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 10, turnId: 'turn-offline',
+      }));
+      expect(failed).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ operation: 'publish_request' }));
+    } finally { store.dispose(); failed.mockRestore(); }
+  });
+
+  it.each(['retained', 'unsubscribe', 'cancel'] as const)('preserves the %s connection listener lifetime after attach rollback', async retirement => {
+    const session = createOwnerSession({ id: 'retired-deferred-listener' });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const socket = createSocket({ disconnectReason: 'transport close' });
+    const connect = createDeferred();
+    const client = createClient(session, [socket], {}, connect);
+    const deferred = new DeferredApiSessionClient({ placeholderSessionId: session.id, limits: { maxEntries: 10, maxBytes: 10_000 } });
+    const listener = vi.fn<(state: Readonly<{ phase: string }>) => void>();
+    const connectionState = vi.fn();
+    const unsubscribeControl = client.subscribeToSessionConnectionState(connectionState);
+    const unsubscribe = deferred.subscribeToSessionConnectionState(listener);
+    await expect(deferred.attach(client, {
+      beforeBufferedDrain: async () => { throw new Error('authority preparation rejected'); },
+    })).rejects.toThrow('authority preparation rejected');
+    if (retirement === 'unsubscribe') unsubscribe();
+    else if (retirement === 'cancel') deferred.cancel();
+    await deferred.attach(client);
+    listener.mockClear();
+    connect.resolve();
+    await vi.waitFor(() => expect(connectionState).toHaveBeenCalledWith(expect.objectContaining({ phase: 'online' })));
+    unsubscribeControl();
+    if (retirement === 'retained') {
+      expect(listener.mock.calls.filter(([state]) => state.phase === 'online')).toHaveLength(1);
+    } else {
+      expect(listener).not.toHaveBeenCalled();
+    }
+    unsubscribe();
+  });
+
   it.each(['AgentState', 'metadata'] as const)('overlaps %s currentness and Session reads without committing before both are admitted', async operation => {
     const session = createOwnerSession({ id: 'withdrawal-read-overlap' });
     const row = createOwnerRow(session);
@@ -103,6 +175,42 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       await mutation;
     }
     expect(readValue()).toBe(true);
+  });
+
+  it('retires an unacknowledged publication through the existing cancellation journal when its ACK was lost', async () => {
+    vi.stubEnv('HAPPIER_HOME_DIR', await mkdtemp(join(tmpdir(), 'happier-unacknowledged-request-')));
+    reloadConfiguration();
+    const session = createOwnerSession({ id: 'lost-request-publication-ack' });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const commit = vi.mocked(axios.patch).getMockImplementation()!;
+    let saved = false;
+    vi.mocked(axios.patch).mockImplementation(async (url, body, options) => {
+      const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+      if (!saved && patch.mode === 'owner' && patch.agentState && patch.agentState.ciphertext !== null
+        && JSON.parse(patch.agentState.ciphertext).requests?.lost) {
+        saved = true;
+        await commit(url, body, options);
+      }
+      throw new Error('Home response lost');
+    });
+    const connect = createDeferred();
+    const client = createClient(session, [createSocket()], {}, connect);
+    const store = new AgentStateRequestStore({ session: client, logPrefix: '[LostPublicationAck]' });
+    const owner = { kind: 'plugin' as const, pluginId: 'lost-ack-owner' };
+    client.bindAgentStateRequestStore(store);
+    const failed = vi.spyOn(logger, 'infoFile');
+    try {
+      store.publishRequest({ requestId: 'lost', toolName: 'Bash', toolInput: { command: 'pwd' }, createdAt: 10, owner });
+      await vi.waitFor(() => expect(failed).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ operation: 'publish_request' })));
+      expect(JSON.parse(row.agentState ?? '{}').requests?.lost).toBeDefined();
+      expect(client.getAgentStateSnapshot()?.requests?.lost).toBeUndefined();
+      await store.cancelRequestsByOwner({ owner, observedRetirement: true, reason: 'Plugin retired', requestIds: [] }).catch(() => undefined);
+      vi.mocked(axios.patch).mockImplementation(commit);
+      connect.resolve();
+      await vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').completedRequests?.lost).toMatchObject({ status: 'canceled' }));
+      expect(JSON.parse(row.agentState ?? '{}').requests?.lost).toBeUndefined();
+    } finally { vi.mocked(axios.patch).mockImplementation(commit); connect.resolve(); store.dispose(); failed.mockRestore(); }
   });
 
   function createSocket(options: Parameters<typeof createApiSessionSocketStub>[0] = {}) {
@@ -177,6 +285,46 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     for (const gate of connectGates.splice(0)) gate.resolve();
     await Promise.all(clients.splice(0).map(client => client.close()));
     vi.unstubAllGlobals();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('cleans a hostless archived question after owner %s runner attach following Unarchive', async mode => {
+    const question = { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [{ question: 'Continue?' }] },
+      createdAt: 1, turnId: 'archived-turn' };
+    const active = { ...question, turnId: 'active-turn' };
+    const source = createPlainSessionFixture({ id: `hostless-question-${mode}`,
+      agentState: { requests: { question, active }, completedRequests: {} } });
+    const credentials = mode === 'e2ee' ? ownerCredentials : { token: 'tok', encryption: null };
+    const contentMode = mode === 'e2ee'
+      ? { storedContentMode: 'e2ee' as const, encryptionKey: ownerCredentials.encryption.secret, encryptionVariant: 'legacy' as const }
+      : { storedContentMode: 'plain' as const };
+    const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+      metadata: source.metadata, agentState: source.agentState, ...contentMode });
+    const storedSession: Session = mode === 'e2ee'
+      ? { ...source, encryptionMode: mode, encryptionKey: ownerCredentials.encryption.secret, encryptionVariant: 'legacy' }
+      : source;
+    const session: Session = { ...storedSession, metadataLayoutVersion: 1,
+      ownerMetadata: tuple.ownerMetadataValue, ownerMetadataEnvelope: tuple.ownerMetadata };
+    const row = createSessionRecordFixture({ id: session.id, encryptionMode: mode, archivedAt: null,
+      metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, ownerMetadata: tuple.ownerMetadata,
+      agentState: tuple.agentState, agentStateVersion: session.agentStateVersion, share: null });
+    serveSession(row, createAccountEncryptionCurrentnessFixture({ mode }));
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname.endsWith('/turns')
+      ? { status: 200, data: { v: 1, sessionId: session.id, updatedAt: 3, turns: [
+        { turnId: 'archived-turn', status: 'cancelled', startedAt: 1, updatedAt: 3, terminalAt: 3 },
+        { turnId: 'active-turn', status: 'waiting', startedAt: 1, updatedAt: 2 },
+      ] } } : get(url, config));
+    const client = createClient(session, [createSocket()], { metadataAuthority: { kind: 'owner', credentials } });
+    const store = new AgentStateRequestStore({ session: client, logPrefix: '[Hostless Archive owner attach]' });
+    client.bindAgentStateRequestStore(store);
+    const readState = () => mode === 'plain' ? JSON.parse(row.agentState ?? '{}')
+      : decrypt(ownerCredentials.encryption.secret, 'legacy', decodeBase64(row.agentState ?? ''));
+    try {
+      await vi.waitFor(() => expect(readState()).toMatchObject({ requests: { active }, completedRequests: {
+        question: { ...question, status: 'canceled', decision: 'abort' },
+      } }));
+      expect(readState().requests.question).toBeUndefined();
+    } finally { store.dispose(); }
   });
 
   it.each(['reconnect', 'close'] as const)('settles an already-applied native choice through the bound Session store on %s', async (edge) => {
@@ -398,6 +546,151 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       reloadConfiguration();
     }
   }, 60_000);
+
+  it('commits a permission request carrying a live registered secret to Agent state only in redacted form', async () => {
+    // Fake host-minted secret: an Agent that read it may echo it into a tool call it asks to approve.
+    const secret = 'fake-live-hook-secret-0123456789abcdef';
+    const unregister = registerTranscriptSecret(secret);
+    const session = createOwnerSession({ id: 'redacted-permission-request', agentState: {} });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const client = createClient(session, [createSocket()]);
+    const store = new AgentStateRequestStore({ session: client, logPrefix: '[RedactedPermission]' });
+    client.bindAgentStateRequestStore(store);
+    const coordinator = createPermissionRequestCoordinator<{ decision: string }>({ store });
+    try {
+      const toolInput = { command: `curl -H 'x-happier-hook-secret: ${secret}' http://127.0.0.1/hook` };
+      const pending = coordinator.requestDecision({ requestId: 'leaky', toolName: 'Bash', toolInput });
+      void pending.catch(() => undefined);
+      await vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').requests?.leaky).toBeDefined());
+      expect(row.agentState).not.toContain(secret);
+      expect(JSON.parse(row.agentState ?? '{}').requests.leaky.arguments).toEqual({
+        command: `curl -H 'x-happier-hook-secret: ${TRANSCRIPT_SECRET_REDACTED}' http://127.0.0.1/hook`,
+      });
+      const context = coordinator.getResponseContext('leaky');
+      expect(context).not.toBeNull();
+      await expect(coordinator.completeResponse({ context: context!, acknowledgeDecisionApplication: async () => undefined,
+        completion: { result: { decision: 'approved' }, completedRequest: { status: 'approved', decision: 'approved' } },
+      })).resolves.toBe(true);
+      await expect(pending).resolves.toEqual({ decision: 'approved' });
+      const saved = JSON.parse(row.agentState ?? '{}');
+      expect(saved.requests).not.toHaveProperty('leaky');
+      expect(saved.completedRequests.leaky).toMatchObject({ status: 'approved' });
+      expect(row.agentState).not.toContain(secret);
+    } finally { store.dispose(); unregister(); }
+  });
+
+  it('stores an MCP approval with only its content redacted when a registered value names its server', async () => {
+    // A stock docker-compose password that is also the MCP server name: identifiers stay exact.
+    const unregister = registerTranscriptSecret('postgres');
+    const session = createOwnerSession({ id: 'mcp-approval-redaction', agentState: {} });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const client = createClient(session, [createSocket()]);
+    const permissions = new ProviderEnforcedPermissionHandler(client, {
+      logPrefix: '[McpApprovalRedaction]', getWorkspaceWrites: () => 'allow',
+    });
+    const requestId = 'mcp-postgres-approval';
+    const turnId = 'mcp-turn-1';
+    const tool = 'mcp__postgres__query';
+    const nativeChoices = { requirementId: 'postgres-requirement', source: 'postgres', choices: [
+      { id: 'allow_once', label: 'Allow postgres once', decision: 'approved', scope: 'once', response: { approved: true } },
+      { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+    ] } as const;
+    try {
+      const pending = permissions.handleToolCall(requestId, tool, { sql: 'select 1', password: 'postgres' }, {
+        turnId, nativeChoices, source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      });
+      void pending.catch(() => undefined);
+      await Promise.race([
+        vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toBeDefined()),
+        pending.then(result => { throw new Error(`MCP approval settled before publication: ${result.decision}`); }),
+      ]);
+      expect(JSON.parse(row.agentState ?? '{}').requests[requestId]).toMatchObject({
+        tool, turnId, source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        arguments: { sql: 'select 1', password: TRANSCRIPT_SECRET_REDACTED },
+        nativeChoices: { requirementId: 'postgres-requirement', source: 'postgres', choices: [
+          { ...nativeChoices.choices[0], label: `Allow ${TRANSCRIPT_SECRET_REDACTED} once` },
+          nativeChoices.choices[1],
+        ] },
+      });
+      await expect(client.rpcHandlerManager.handleRequest({
+        method: `${session.id}:session.permission.respond`,
+        params: { id: requestId, turnId, nativeChoice: { requirementId: 'postgres-requirement', choiceId: 'allow_once' } },
+        callerAuthority: 'present_user',
+        authorization: { kind: 'session.permission.respond', sessionId: session.id,
+          actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } },
+      }, undefined, 'authenticated_home_socket')).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approved' });
+      const saved = JSON.parse(row.agentState ?? '{}');
+      expect(saved.requests[requestId]).toBeUndefined();
+      expect(saved.completedRequests[requestId]).toMatchObject({ status: 'approved', tool, turnId });
+    } finally {
+      await permissions.abortPendingRequestsAndFlush('test cleanup');
+      unregister();
+    }
+  });
+
+  it.each(['approved', 'denied'] as const)('settles a native approval as %s when a registered value overlaps its control data', async decision => {
+    const unregister = registerTranscriptSecret('native');
+    const session = createOwnerSession({ id: 'native-approval-redaction', agentState: {} });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const client = createClient(session, [createSocket()]);
+    const permissions = new ProviderEnforcedPermissionHandler(client, {
+      logPrefix: '[NativeApprovalRedaction]', getWorkspaceWrites: () => 'allow',
+    });
+    const requestId = 'execution-run:child:occurrence:muse-approval';
+    const turnId = 'native-turn-child-1';
+    const nativeChoices = { requirementId: 'muse-requirement', source: 'muse', choices: [
+      { id: 'allow_once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true },
+        rulePreview: 'printf native' },
+      { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+    ] } as const;
+    const applied: string[] = [];
+    try {
+      const pending = permissions.handleToolCall(requestId, 'bash', { command: 'printf native' }, {
+        turnId, nativeChoices, source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        async acknowledgeDecisionApplication(result) { applied.push(result.decision); },
+      });
+      void pending.catch(() => undefined);
+      await Promise.race([
+        vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toBeDefined()),
+        pending.then(result => { throw new Error(`Native approval settled before publication: ${result.decision}`); }),
+      ]);
+      const stored = JSON.parse(row.agentState ?? '{}').requests[requestId];
+      expect(stored).toMatchObject({
+        turnId, source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        nativeChoices: { ...nativeChoices, choices: [
+          { ...nativeChoices.choices[0], rulePreview: `printf ${TRANSCRIPT_SECRET_REDACTED}` },
+          nativeChoices.choices[1],
+        ] },
+        arguments: { command: `printf ${TRANSCRIPT_SECRET_REDACTED}` },
+      });
+      const params = decision === 'approved'
+        ? { id: requestId, turnId, nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'allow_once' } }
+        : { id: requestId, turnId, approved: false, decision: 'denied' };
+      const answer = () => client.rpcHandlerManager.handleRequest({
+        method: `${session.id}:session.permission.respond`, params, callerAuthority: 'present_user',
+        authorization: { kind: 'session.permission.respond', sessionId: session.id,
+          actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } },
+      }, undefined, 'authenticated_home_socket');
+      await expect(answer()).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision });
+      if (decision === 'approved') await expect(answer()).resolves.toBeUndefined();
+      expect(applied).toEqual([decision]);
+      const saved = JSON.parse(row.agentState ?? '{}');
+      expect(saved.requests[requestId]).toBeUndefined();
+      expect(saved.completedRequests[requestId]).toMatchObject({
+        status: decision, turnId, arguments: { command: `printf ${TRANSCRIPT_SECRET_REDACTED}` },
+      });
+    } finally {
+      await permissions.abortPendingRequestsAndFlush('test cleanup');
+      unregister();
+    }
+  });
 
   it.each(['observed-abort', 'native-decision'] as const)('settles actual deferred permission composition after queued publication (%s)', async mode => {
     const session = createOwnerSession({ id: `deferred-permission-${mode}`, agentState: {} });

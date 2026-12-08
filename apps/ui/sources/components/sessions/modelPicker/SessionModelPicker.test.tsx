@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { renderScreen, withPopoverWebGlobals } from '@/dev/testkit';
@@ -14,6 +15,8 @@ import {
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { SessionModelApplyTimingContext } from './SessionModelSourceBrowseHandoff';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
+import { Text } from '@/components/ui/text/Text';
+import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 import { router as expoRouter } from 'expo-router';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -23,6 +26,8 @@ import { MetadataSchema } from '@happier-dev/session-core/state';
 import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
+import { projectFavoriteModelEntries } from './favoriteModelEntries';
+import { toggleFavoriteModelSelection, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 
 /**
@@ -84,45 +89,180 @@ function experimentalProviderGroup(id: string) {
     return { connectionId, selected, providerGroups };
 }
 
+function brokeredTeamModelFixture() {
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.6-luna' };
+    const active = createSessionActiveModelSelection({ selection, source: 'runtime_apply', runner: { pid: 42, processStartTimeMs: 10 },
+        teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
+            expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } });
+    if (active?.v !== 2) throw new Error('Expected canonical Team runtime fact');
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'QA43 Leeroy brokered' }, recipientEnvelope: null, legacyPlaintext: true }, resourceRevision: 0,
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [{
+            selection: active.teamCredentialModel, descriptor: { id: selection.modelId, name: 'Luna' },
+            application: { agentTargetKey: selection.agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+                endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+            compatibility: { result: { status: 'experimental', selectedProtocol: 'openai-responses',
+                reasons: ['compatibility_evidence_missing'], confirmationScope: { kind: 'model', modelId: selection.modelId } },
+                compatibilityFingerprint: 'compatibility:v1:experimental', confirmed: false },
+            confidence: 'account_unverified', sources: { manual: false, static: true, probe: false },
+            sourceRevision: 'source-v1', availability: 'available',
+        }], sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 } } });
+    return { selection, active, resource };
+}
+
 describe('SessionModelPicker', () => {
+    it('stars the running connected-account row with its qualified reference', async () => {
+        const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_favorite');
+        const connected = { source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,
+            modelId: selected.modelId, endpointTemplateId: 'connected-responses',
+            purpose: { consumer: { pluginId: 'happier.provider.test', localId: 'test' }, purpose: 'model-inference' } };
+        const onToggleFavorite = vi.fn();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={connected.agentTargetKey}
+            nativeModels={[{ value: connected.modelId, label: 'Native model' }]}
+            providerGroups={[{ ...providerGroups[0]!, rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected }] }]}
+            providerProjectionAuthoritative selected={connected} onSelect={() => {}}
+            experimentalConfirmation={{ confirm: async () => true, pending: false, error: null, retry: null, clear: () => {} }}
+            favoriteKeys={new Set()} onToggleFavorite={onToggleFavorite} />);
+        await screen.pressByTestIdAsync('model-picker-overlay-option-favorite:' + sessionModelSelectionKey(connected));
+        expect(onToggleFavorite).toHaveBeenCalledWith(connected);
+    });
+
+    it('keeps omitted Session model selection on Automatic without a clear preference row', async () => {
+        const onSelect = vi.fn();
+        const onToggleFavorite = vi.fn();
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const automatic = { agentTargetKey, providerConnectionId: null, modelId: 'default' };
+        const key = sessionModelSelectionKey(automatic);
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey} declarationContext={{ kind: 'account' }}
+            nativeModels={[{ value: 'default', label: 'Automatic' }]} providerGroups={[]} providerProjectionAuthoritative
+            selected={null} onSelect={onSelect} favoriteKeys={new Set()} onToggleFavorite={onToggleFavorite} />);
+        expect(screen.findByTestId('model-picker-overlay-option-selected-indicator:' + key)).toBeTruthy();
+        expect(screen.findByTestId('model-picker-overlay-option-favorite:' + key)).toBeNull();
+        await screen.pressByTestIdAsync('model-picker-overlay-option:' + key);
+        expect(onSelect).toHaveBeenCalledWith(null);
+        expect(onToggleFavorite).not.toHaveBeenCalled();
+    });
+
+    it('names an inherited default\'s source on the selected model row only', async () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const selected = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.6-luna' };
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey} declarationContext={{ kind: 'account' }}
+            nativeModels={[{ value: 'gpt-5.6-luna', label: 'Luna' }, { value: 'gpt-5.6-sol', label: 'Sol' }]}
+            providerGroups={[]} providerProjectionAuthoritative selected={selected} selectedAttribution="Team default"
+            onSelect={vi.fn()} />);
+        const attributed = new Set(screen.root.findAll((node) => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('model-picker-overlay-option-attribution:')).map((node) => node.props.testID));
+        expect([...attributed]).toEqual([
+            `model-picker-overlay-option-attribution:${sessionModelSelectionKey(selected)}`]);
+        expect(findTestInstanceByTypeContainingText(screen.root, Text, 'Team default')).toBeTruthy();
+    });
+    it('selects an experimental preference directly while execution still requests confirmation', async () => {
+        const { providerGroups, selected } = experimentalProviderGroup('pc_preference');
+        const onSelect = vi.fn();
+        const confirm = vi.fn(async () => true);
+        const screen = await renderScreen(<SessionModelPicker purpose="preference"
+            agentTargetKey={selected.agentTargetKey} declarationContext={{ kind: 'account' }}
+            nativeModels={[]} providerGroups={providerGroups} providerProjectionAuthoritative
+            selected={null} onSelect={onSelect}
+            experimentalConfirmation={{ confirm, pending: false, error: null, retry: null, clear: vi.fn() }} />);
+        await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`);
+        expect(onSelect).toHaveBeenCalledWith(selected);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(resolveSessionModelPickerSelection({ groups: providerGroups, ref: selected }).kind).toBe('confirm-experimental');
+    });
+    it('stars and selects a brokered Team model and retains its withdrawal reason', async () => {
+        const { selection, active, resource } = brokeredTeamModelFixture();
+        const backend = { backendTargetKey: selection.agentTargetKey };
+        const onSelectFavorite = vi.fn();
+        const teamModel = active.teamCredentialModel;
+        let favorites: FavoriteModelSelectionV1[] = [];
+        const favoritePicker = (resources: readonly typeof resource[], selected: typeof teamModel | typeof selection = selection) => (
+            <SessionModelPicker agentTargetKey={selection.agentTargetKey} declarationContext={{ kind: 'account' }}
+                nativeModels={[{ value: selection.modelId, label: 'Native Luna' }]} providerGroups={[]}
+                teamCredentialResources={resources} selected={selected}
+                favoriteEntries={projectFavoriteModelEntries(favorites, backend)}
+                onToggleFavorite={(modelRef) => {
+                    favorites = toggleFavoriteModelSelection({ favorites, backend, modelRef, modelLabel: 'Luna' });
+                }}
+                onSelectTeamCredentialModel={onSelectFavorite} onSelect={() => {}} />
+        );
+        const favoriteScreen = await renderScreen(favoritePicker([resource], teamModel));
+        const teamKey = sessionModelSelectionKey(teamModel);
+        await favoriteScreen.pressByTestIdAsync(`model-picker-overlay-option-favorite:${teamKey}`);
+        expect(favorites).toHaveLength(1);
+        expect(favorites[0]?.selection.ref).toMatchObject({ source: 'team_resource', teamId: 'team', resourceId: 'resource', modelId: selection.modelId });
+        const revisedTeamModel = { ...teamModel, expectedResourceRevision: 1 };
+        const revisedResource = {
+            ...resource, resourceRevision: 1,
+            providerModels: resource.providerModels.map(row => ({ ...row, selection: revisedTeamModel })),
+        };
+        await favoriteScreen.update(favoritePicker([revisedResource]));
+        const revisedKey = sessionModelSelectionKey(revisedTeamModel);
+        expect(favoriteScreen.findByTestId(`model-picker-overlay-option-selected-indicator:${revisedKey}`)).toBeNull();
+        await favoriteScreen.pressByTestIdAsync(`model-picker-overlay-option:${revisedKey}`);
+        expect(onSelectFavorite).toHaveBeenCalledWith(revisedTeamModel);
+        onSelectFavorite.mockClear();
+        await favoriteScreen.update(favoritePicker([resource]));
+        expect(favoriteScreen.findByTestId(`model-picker-overlay-option-selected-indicator:${teamKey}`)).toBeNull();
+        await favoriteScreen.pressByTestIdAsync(`model-picker-overlay-option:${teamKey}`);
+        expect(onSelectFavorite).toHaveBeenCalledWith(teamModel);
+        await favoriteScreen.update(favoritePicker([]));
+        const withdrawn = favoriteScreen.findByTestId(`model-picker-overlay-option:${teamKey}`);
+        expect(withdrawn?.props.disabled).toBe(true);
+        expect(withdrawn?.props.accessibilityLabel).toContain(t('teams.credentials.detail.notFound'));
+        await favoriteScreen.unmount();
+    });
     it('selects the runtime-applied Team row rather than a same-model Built-in row after a V1 launch', async () => {
-        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.6-luna' };
-        const active = createSessionActiveModelSelection({ selection, source: 'runtime_apply', runner: { pid: 42, processStartTimeMs: 10 },
-            teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
-                expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } });
-        if (active?.v !== 2) throw new Error('Expected canonical Team runtime fact');
+        const { selection, active, resource } = brokeredTeamModelFixture();
         const metadata = MetadataSchema.parse({ path: '/workspace', host: 'test',
             modelSelectionIntentV1: { v: 1, updatedAt: 11, selection },
             sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 0, currentModelId: selection.modelId,
                 availableModels: [{ id: selection.modelId, name: 'Luna' }], activeSelectionV1: active } });
-        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: 'QA43 Leeroy brokered', resourceRevision: 0,
-            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [{
-                selection: active.teamCredentialModel, descriptor: { id: selection.modelId, name: 'Luna' },
-                application: { agentTargetKey: selection.agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-                    endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
-                sourceRevision: 'source-v1', availability: 'available',
-            }], sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 } } });
         for (const sessionActive of [true, false]) {
+            const onSelectTeamCredentialModel = vi.fn();
             const disposition = resolveSessionModelSelectionDisposition({ metadata, agentId: 'codex', agentTargetKey: selection.agentTargetKey,
                 sessionActive, currentRunnerProcessIdentity: sessionActive ? active.runner : null });
             const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey} declarationContext={{ kind: 'account' }}
                 nativeModels={[{ value: selection.modelId, label: 'Luna' }]} providerGroups={[]} providerProjectionAuthoritative
-                teamCredentialResources={[resource]} currentTeamCredentialResourceKeys={new Set(['team:resource'])}
+                teamCredentialResources={[resource]} teamCredentialDisplayNames={{ [resource.id]: 'QA43 Leeroy brokered' }} teamCredentialResourceStatusByKey={new Map([['team:resource', { kind: 'current' as const }]])}
                 selected={selection} selectedTeamCredentialModel={disposition.selectedTeamCredentialModel}
                 reportedModel={{ ref: disposition.reportedTeamCredentialModel ?? selection, status: 'last_used' }}
-                effectiveLabel="Luna" onSelect={() => {}} />);
+                multiColumn onSelectTeamCredentialModel={onSelectTeamCredentialModel}
+                onSelect={() => {}} />);
             const list = screen.findByType(SelectionList);
+            expect(list.props.optionPresentation).toBe('card');
             expect(list.props.selectedOptionId).toBe(sessionModelSelectionKey(active.teamCredentialModel));
             expect(list.props.selectedOptionId).not.toBe(sessionModelSelectionKey(selection));
             expect(screen.findByTestId(`model-picker-overlay-option-selected-indicator:${sessionModelSelectionKey(active.teamCredentialModel)}`)).toBeTruthy();
             expect(screen.findByTestId(`model-picker-overlay-option-selected-indicator:${sessionModelSelectionKey(selection)}`)).toBeNull();
-            expect(screen.findByTestId(`model-picker-overlay-option-status-icon:${sessionModelSelectionKey(active.teamCredentialModel)}`)).toBeTruthy();
+            // One mark per state (lab A2): the running/last-used state is the header line's, never a row icon.
+            expect(screen.findByTestId(`model-picker-overlay-option-status-icon:${sessionModelSelectionKey(active.teamCredentialModel)}`)).toBeNull();
+            expect(screen.findByTestId(`team-provider-model-experimental:${sessionModelSelectionKey(active.teamCredentialModel)}`)).toBeTruthy();
+            expect(findTestInstanceByTypeContainingText(screen, Text, t('settingsProviders.models.experimental'))).toBeTruthy();
+            expect(findTestInstanceByTypeContainingText(screen, Text, t('settingsProviders.status.notChecked'))).toBeTruthy();
             expect(screen.findByTestId(`model-picker-overlay-option-status-icon:${sessionModelSelectionKey(selection)}`)).toBeNull();
+            await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(active.teamCredentialModel)}`);
+            expect(onSelectTeamCredentialModel).toHaveBeenCalledWith(active.teamCredentialModel);
+            expect(screen.findByTestId('model-picker-experimental-approval')).toBeNull();
+            for (const [status, expected] of [
+                [{ kind: 'pending' }, t('common.loading')],
+                [{ kind: 'failed', code: 'provider_rpc_response_invalid' }, t('settingsProviders.errors.rpcResponseInvalidDescription')],
+                [{ kind: 'failed', code: 'team_authentication_policy_unavailable', reason: 'unknown' }, t('teams.credentials.errors.teamAuthenticationPolicyUnavailable')],
+                [{ kind: 'homeUnreachable' }, t('teams.unavailable.offline')],
+            ] as const) {
+                await screen.update(<SessionModelPicker agentTargetKey={selection.agentTargetKey} declarationContext={{ kind: 'account' }}
+                    nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+                    teamCredentialResources={[resource]} teamCredentialDisplayNames={{ [resource.id]: 'QA43 Leeroy brokered' }} teamCredentialResourceStatusByKey={new Map([['team:resource', status]])}
+                    selected={null} onSelect={() => {}} />);
+                const row = screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(active.teamCredentialModel)}`);
+                expect(row?.props.accessibilityLabel).toContain(expected);
+                expect(row?.props.disabled).toBe(true);
+                if (status.kind !== 'homeUnreachable') expect(row?.props.accessibilityLabel).not.toContain(t('teams.unavailable.offline'));
+            }
             await screen.unmount();
         }
     });
-    it('keeps independent Account model rows inert until the addressed Machine answers, and after withdrawal', async () => {
+    it('keeps producer-confirmed model rows selectable across absent, ready and withdrawn Machine declarations', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_independent_account');
         const group = createProviderModelProjectionGroupFixture({ ...providerGroups[0]!,
             rows: providerGroups[0]!.rows.map(row => ({ ...row, compatibility: { ...row.compatibility, confirmed: true } })),
@@ -139,7 +279,6 @@ describe('SessionModelPicker', () => {
             providerGroups={[group]}
             providerProjectionAuthoritative
             selected={selected}
-            effectiveLabel={selected.modelId}
             onSelect={onSelect}
         />;
         const screen = await renderScreen(picker({ kind: 'machine', projection: null }));
@@ -153,8 +292,7 @@ describe('SessionModelPicker', () => {
             await screen.update(picker(context));
             onSelect.mockClear();
             await screen.pressByTestIdAsync(optionId);
-            if (context.kind === 'account' || context.projection) expect(onSelect).toHaveBeenCalledWith(selected);
-            else expect(onSelect).not.toHaveBeenCalled();
+            expect(onSelect).toHaveBeenCalledWith(selected);
         }
     });
     it.each(['model', 'connection'] as const)('passes the exact source and worker scope to the existing experimental confirmation (%s)', scope => {
@@ -165,7 +303,7 @@ describe('SessionModelPicker', () => {
             rows: providerGroups[0]!.rows.map(row => ({ ...row,
                 confirmationSource: { connectionId: selected.providerConnectionId, catalogSourceKey: 's'.repeat(43) },
                 compatibility: { ...row.compatibility, result: { ...row.compatibility.result,
-                    confirmationScope: scope === 'connection' ? { kind: 'connection' } : { kind: 'model', modelId: selected.modelId },
+                    confirmationScope: scope === 'connection' ? { kind: 'connection' } : { kind: 'model', modelId: 'catalog-source-model' },
                 } },
             })),
         });
@@ -173,7 +311,7 @@ describe('SessionModelPicker', () => {
             groups: [group], ref: selected,
         })).toMatchObject({ kind: 'confirm-experimental', connectedAccountTarget,
             connectionId: selected.providerConnectionId, expectedConnectionRevision: 0,
-            catalogSourceKey: 's'.repeat(43), modelId: scope === 'model' ? selected.modelId : null });
+            catalogSourceKey: 's'.repeat(43), modelId: scope === 'model' ? 'catalog-source-model' : null });
     });
     it.each([false, true])('finds authoritative native models by exact id and label despite an unavailable Provider projection (favorite %s)', async (favorite) => {
         const agentTargetKey = 'agent:acme.agent/reviewer';
@@ -194,7 +332,6 @@ describe('SessionModelPicker', () => {
             favoriteEntries={favorite ? [{ ref: selected }] : undefined}
             probe={{ phase: 'idle', failed: false }}
             selected={null}
-            effectiveLabel="Automatic"
             onSelect={onSelect}
         />);
         const optionId = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, null, modelId])}`;
@@ -208,11 +345,10 @@ describe('SessionModelPicker', () => {
         expect(onSelect).toHaveBeenCalledWith(selected);
         expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeNull();
     });
-    it('retains an unavailable Provider catalog diagnostic for a named connection, Provider selection or no discovered native catalog', async () => {
+    it('retains an unavailable Provider catalog diagnostic for a Provider selection or no discovered native catalog', async () => {
         const agentTargetKey = 'agent:acme.agent/reviewer';
-        for (const scenario of ['connection', 'selection', 'no-native']) {
-            const error = createProviderErrorV1('provider_catalog_unavailable', scenario === 'connection'
-                ? { connectionId: 'pc_work' } : undefined);
+        for (const scenario of ['selection', 'no-native']) {
+            const error = createProviderErrorV1('provider_catalog_unavailable');
             const screen = await renderScreen(<SessionModelPicker
                 agentTargetKey={agentTargetKey}
                 nativeModels={scenario === 'no-native'
@@ -223,7 +359,6 @@ describe('SessionModelPicker', () => {
                 projectionError={error}
                 selected={scenario === 'selection' ? { agentTargetKey,
                     providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'work/model' } : null}
-                effectiveLabel="Automatic"
                 onSelect={vi.fn()}
             />);
             expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeTruthy();
@@ -262,7 +397,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={selected}
-                effectiveLabel="5.6 Sol"
                 favoriteEntries={favoriteEntries}
                 onSelect={() => {}}
             />,
@@ -304,7 +438,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={requested}
-                effectiveLabel="5.6 Sol"
                 reportedModel={{ ref: reported, status: 'last_used' }}
                 onSelect={() => {}}
             />,
@@ -334,8 +467,8 @@ describe('SessionModelPicker', () => {
                 reported.modelId,
             ])}`,
         );
-        expect(reportedIcon).toBeTruthy();
-        expect(reportedIcon?.findByProps({ name: 'clock' })).toBeTruthy();
+        // The header says what ran last (lab A2: one mark per state), so the reported row carries no icon.
+        expect(reportedIcon).toBeNull();
         expect(screen.findByTestId(
             `model-picker-overlay-option-icon:${JSON.stringify([
                 reported.agentTargetKey,
@@ -367,7 +500,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={providerGroups}
                 providerProjectionAuthoritative
                 selected={null}
-                effectiveLabel="Automatic"
                 experimentalConfirmation={{
                     confirm,
                     pending: false,
@@ -407,7 +539,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={providerGroups}
                 providerProjectionAuthoritative
                 selected={null}
-                effectiveLabel="Automatic"
                 experimentalConfirmation={{
                     confirm,
                     pending: true,
@@ -434,6 +565,28 @@ describe('SessionModelPicker', () => {
         expect(confirm).not.toHaveBeenCalled();
     });
 
+    it('keeps a model-list request waiting for approval reviewable in place beside its loading state', async () => {
+        const href = buildApprovalHref('refresh-approval-1', 'srv_picker');
+        const screen = await renderScreen(
+            <SessionModelPicker
+                agentTargetKey="agent:happier.agent.codex/codex"
+                nativeModels={[]}
+                providerGroups={[]}
+                providerProjectionAuthoritative={false}
+                selected={null}
+                probe={{ phase: 'loading' }}
+                projectionApproval={{ artifactId: 'refresh-approval-1', href }}
+                onSelect={vi.fn()}
+            />,
+        );
+
+        expect(screen.findByTestId('model-picker-projection-approval')).toBeTruthy();
+        // Waiting is not empty: the settled-empty verdict stays out while the request is in flight.
+        expect(screen.getTextContent()).not.toContain('settingsProviders.models.empty');
+        await screen.pressByTestIdAsync('model-picker-projection-approval.open');
+        expect(expoRouter.push).toHaveBeenCalledWith(href);
+    });
+
     it('shows a discovery failure as one compact line, without a second "discovery unavailable" note', async () => {
         const retryProjection = vi.fn();
         const screen = await renderScreen(
@@ -447,7 +600,6 @@ describe('SessionModelPicker', () => {
                 probe={{ phase: 'idle', failed: true }}
                 notes={[t('agentInput.model.unavailable')]}
                 selected={null}
-                effectiveLabel="Automatic"
                 onSelect={vi.fn()}
             />,
         );
@@ -467,7 +619,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={null}
-                effectiveLabel="Automatic"
                 canEnterCustomNativeValue
                 experimentalConfirmation={{
                     confirm: vi.fn(async () => false),
@@ -525,7 +676,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={null}
-                effectiveLabel="Automatic"
                 canEnterCustomNativeValue
                 nativeSourceLabel={nativeSourceLabel}
                 onSelect={() => {}}
@@ -558,7 +708,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[group]}
                 providerProjectionAuthoritative
                 selected={selected}
-                effectiveLabel="Listed"
                 onSelect={onSelect}
             />,
         );
@@ -585,7 +734,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[group]}
                 providerProjectionAuthoritative
                 selected={selected}
-                effectiveLabel="Listed"
                 onSelect={() => {}}
             />,
         );
@@ -609,7 +757,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[group]}
                 providerProjectionAuthoritative
                 selected={selected}
-                effectiveLabel="Listed"
                 onSelect={() => {}}
             />,
         );
@@ -633,12 +780,49 @@ describe('SessionModelPicker', () => {
                 providerGroups={[makeGroup('pc_work'), makeGroup('pc_personal')]}
                 providerProjectionAuthoritative
                 selected={null}
-                effectiveLabel="Automatic"
                 onSelect={() => {}}
             />,
         );
 
         expect(screen.findAllByProps({ testID: 'model-picker-overlay-custom' })).toHaveLength(0);
+    });
+
+    it.each(['error', 'refresh'] as const)('keeps a discovered native catalog independent of an unrelated Provider %s failure', async (failureKind) => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_unrelated');
+        const error = createProviderErrorV1('provider_endpoint_unreachable', { machineId: 'machine-a', connectionId });
+        const nativeSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'terra' };
+        const content = (selected: typeof nativeSelection | { agentTargetKey: string; providerConnectionId: typeof connectionId; modelId: string }) => (
+            <SessionModelPicker agentTargetKey={nativeSelection.agentTargetKey} declarationContext={{ kind: 'account' }}
+                nativeModels={[{ value: 'terra', label: 'Terra' }]} providerGroups={[]}
+                providerProjectionAuthoritative={failureKind === 'refresh'}
+                projectionError={failureKind === 'error' ? error : null}
+                projectionFailures={failureKind === 'refresh' ? [{ connectionId, error }] : []}
+                selected={selected} onSelect={() => {}} />
+        );
+        const screen = await renderScreen(content(nativeSelection));
+        expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(nativeSelection)}`)).not.toBeNull();
+        expect(screen.findAllByType(ProviderErrorItems.type)).toHaveLength(0);
+        // Selecting the failed Provider restores its own status; native rows do not conceal it.
+        await screen.update(content({ ...nativeSelection, providerConnectionId: connectionId, modelId: 'provider-only-model' }));
+        expect(screen.findAllByType(ProviderErrorItems.type).some(item => item.props.error === error)).toBe(true);
+    });
+
+    it.each(['loading', 'failed'] as const)('keeps an unrelated unreachable Provider out of the native catalog while its probe is %s', async (phase) => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_unrelated');
+        const error = createProviderErrorV1('provider_endpoint_unreachable', { machineId: 'machine-a', connectionId });
+        const selected = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'terra' };
+        const onSelect = vi.fn();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selected.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[{ value: 'default', label: 'Automatic' }]}
+            providerGroups={[]} providerProjectionAuthoritative={false}
+            projectionError={error} projectionFailures={[{ connectionId, error }]}
+            probe={phase === 'loading' ? { phase: 'loading' } : { phase: 'idle', failed: true }}
+            selected={selected} onSelect={onSelect} />);
+
+        expect(screen.findAllByType(ProviderErrorItems.type)).toHaveLength(0);
+        expect(screen.findByType(SelectionList).props.selectedOptionId).toBe(sessionModelSelectionKey(selected));
+        expect(screen.getTextContent()).toContain('Automatic');
+        expect(onSelect).not.toHaveBeenCalled();
     });
 
     it('presents a first-load Provider projection error through the canonical retry owner', async () => {
@@ -660,7 +844,6 @@ describe('SessionModelPicker', () => {
                 projectionError={error}
                 retryProjection={retryProjection}
                 selected={selected}
-                effectiveLabel="provider-only-model"
                 onSelect={() => {}}
             />,
         );
@@ -697,7 +880,6 @@ describe('SessionModelPicker', () => {
                 projectionFailures={failures}
                 retryProjection={retryProjection}
                 selected={null}
-                effectiveLabel="Automatic"
                 onSelect={() => {}}
             />,
         );
@@ -706,6 +888,29 @@ describe('SessionModelPicker', () => {
         expect(errorItems.map((item) => item.props.error)).toEqual(failures.map((failure) => failure.error));
         await act(async () => { await errorItems[1]!.props.retry(); });
         expect(retryProjection).toHaveBeenCalledOnce();
+    });
+
+    it('closes the pane with unreachable sources, said once, instead of stacking them above the search', async () => {
+        const failure = (id: string) => {
+            const connectionId = ProviderConnectionIdSchema.parse(id);
+            return { connectionId, error: createProviderErrorV1('provider_endpoint_unreachable', { machineId: 'machine-a', connectionId }) };
+        };
+        const screen = await renderScreen(
+            <SessionModelPicker
+                agentTargetKey="agent:happier.agent.codex/codex"
+                nativeModels={[{ value: 'default', label: 'Automatic' }]}
+                providerGroups={[]}
+                providerProjectionAuthoritative
+                projectionFailures={[failure('pc_edge'), failure('pc_staging')]}
+                retryProjection={vi.fn(async () => {})}
+                selected={null}
+                onSelect={() => {}}
+            />,
+        );
+
+        expect(screen.findByTestId('model-picker-overlay-summary')).toBeNull();
+        const footer = screen.findByTestId('model-picker-overlay-notes');
+        expect(footer?.findAllByType(ProviderErrorItems.type)).toHaveLength(1);
     });
 
     it('names the failing source on its failure line, never a bare "Provider is unreachable"', async () => {
@@ -722,7 +927,6 @@ describe('SessionModelPicker', () => {
                 }]}
                 retryProjection={vi.fn(async () => {})}
                 selected={null}
-                effectiveLabel="Automatic"
                 onSelect={() => {}}
             />,
         );
@@ -742,7 +946,6 @@ describe('SessionModelPicker', () => {
                 retryProjection={vi.fn(async () => {})}
                 probe={{ phase: 'idle', onRefresh: headerRefresh }}
                 selected={null}
-                effectiveLabel="Automatic"
                 onSelect={() => {}}
             />,
         );
@@ -751,6 +954,37 @@ describe('SessionModelPicker', () => {
         // would put two identical controls a few pixels apart.
         const errorItems = screen.findByType(ProviderErrorItems.type);
         expect(errorItems.props.retry).toBeUndefined();
+    });
+
+    it('keeps a favorite in the canonical unavailable group until its source recovers', async () => {
+        const { selected, providerGroups } = experimentalProviderGroup('pc_favorite_recovery');
+        const ready = createProviderModelProjectionGroupFixture({ ...providerGroups[0]!,
+            rows: providerGroups[0]!.rows.map(row => ({ ...row, compatibility: { ...row.compatibility, confirmed: true } })),
+        });
+        const refused = createProviderModelProjectionGroupFixture({ ...ready,
+            authorization: { authorized: false, error: createProviderErrorV1('provider_endpoint_unreachable') },
+        });
+        const onSelect = vi.fn();
+        const picker = (group: typeof ready) => <SessionModelPicker
+            agentTargetKey={selected.agentTargetKey} declarationContext={{ kind: 'account' }}
+            nativeModels={[{ value: 'ready-native', label: 'Ready native' }]}
+            providerGroups={[group]} providerProjectionAuthoritative selected={selected}
+            favoriteEntries={[{ ref: selected }]} onSelect={onSelect} />;
+        const screen = await renderScreen(picker(ready));
+        const optionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+        await screen.pressByTestIdAsync(optionId);
+        expect(onSelect).toHaveBeenCalledWith(selected);
+
+        await screen.update(picker(refused));
+        const sections = screen.findByType(SelectionList).props.rootStep.sections;
+        expect(sections.map((section: { id: string }) => section.id)).toEqual(['native', 'unavailable']);
+        expect(sections[1]).toMatchObject({ collapsible: true, options: [{ disabled: true }] });
+
+        await screen.update(picker(ready));
+        expect(screen.findByType(SelectionList).props.rootStep.sections[0].id).toBe('favorites');
+        onSelect.mockClear();
+        await screen.pressByTestIdAsync(optionId);
+        expect(onSelect).toHaveBeenCalledWith(selected);
     });
 
     it('projects exact favorites as the first canonical section and keeps unavailable favorites removable', async () => {
@@ -772,7 +1006,6 @@ describe('SessionModelPicker', () => {
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={available}
-                effectiveLabel="Available model"
                 favoriteEntries={[
                     { ref: available, label: 'Stored available' },
                     { ref: unavailable, label: 'Stored unavailable' },
@@ -781,6 +1014,11 @@ describe('SessionModelPicker', () => {
                     JSON.stringify([available.agentTargetKey, available.providerConnectionId, available.modelId]),
                     JSON.stringify([unavailable.agentTargetKey, unavailable.providerConnectionId, unavailable.modelId]),
                 ])}
+                selectedOptionControls={[{
+                    option: { id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high' },
+                    effectiveValue: 'high',
+                    isPending: false,
+                }]}
                 onToggleFavorite={onToggleFavorite}
                 favoriteActionVisibility="all"
                 onSelect={() => {}}
@@ -804,6 +1042,14 @@ describe('SessionModelPicker', () => {
             ])}`,
         );
         expect(onToggleFavorite).toHaveBeenCalledWith(unavailable);
+        await screen.pressByTestIdAsync(
+            `model-picker-overlay-option-favorite:${JSON.stringify([
+                available.agentTargetKey,
+                available.providerConnectionId,
+                available.modelId,
+            ])}`,
+        );
+        expect(onToggleFavorite).toHaveBeenLastCalledWith(available, 'high');
     });
 
     it('preserves the list scope when only experimental-confirmation state changes', async () => {
@@ -822,7 +1068,6 @@ describe('SessionModelPicker', () => {
                     providerGroups={providerGroups}
                     providerProjectionAuthoritative
                     selected={null}
-                    effectiveLabel={pending ? 'Checking confirmation' : 'Automatic'}
                     experimentalConfirmation={{
                         confirm,
                         pending,
@@ -855,7 +1100,6 @@ describe('SessionModelPicker', () => {
                     providerGroups={[]}
                     providerProjectionAuthoritative
                     selected={reported}
-                    effectiveLabel="5.6 Sol"
                     reportedModel={{ ref: reported, status: 'running' }}
                     onSelect={() => {}}
                 />

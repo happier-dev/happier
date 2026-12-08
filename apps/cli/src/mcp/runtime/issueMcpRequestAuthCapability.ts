@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isMcpPluginItemIdV1, type McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { SessionExecutionRunBrokerAuthorityRequestV1Schema, SessionExecutionRunBrokerAuthorityResponseV1Schema, type SessionExecutionRunBrokerAuthorityRequestV1 } from '@happier-dev/protocol/daemon/executionRuns';
@@ -8,10 +9,14 @@ import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/
 import { scopeConnectedAccountPurposeBindingLease, type ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { ConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { ensurePrivateConnectedServiceMaterializedRoot } from '@/daemon/connectedServices/materialize/privateMaterializedRoot';
-import { readMcpServersSettingsFromAccountSettings } from '../servers/readMcpServersSettingsFromAccountSettings';
+import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '../servers/readMcpServersSettingsFromAccountSettings';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
+import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
+import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { runWithRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
+
 import { logger } from '@/ui/logger';
 import { readWebLatencyTracePoint, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { MCP_REQUEST_AUTH_PURPOSE, readMcpRequestAuthFailureCode, type McpRequestAuthCapability, type McpRequestAuthPort } from './mcpRequestAuth';
@@ -22,6 +27,10 @@ export type McpRequestAuthIssuanceContext = Readonly<{
   materializationBaseDir: string;
   readAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot | null;
   operationContext?: SavedSecretOperationContextV1;
+  /** Ordinary daemon Account admission uses the active catalog's existing owner. */
+  catalogCredentials?: StoredCredentials;
+  /** From this Session's retained preparation or the finite Machine Test admission. */
+  admittedPluginRemote?: McpPluginItemMetadataV1['remote'];
   establishedOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMaterialSnapshot'>;
   activatePurposeBindings: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
   registry: ConnectedAccountRequestAuthSubjectRegistry;
@@ -38,6 +47,8 @@ export async function issueMcpRequestAuthCapability(
   context: McpRequestAuthIssuanceContext,
   signal: AbortSignal,
 ): Promise<McpRequestAuthCapability> {
+  const catalogLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const catalogScope = context.catalogCredentials ? resolveAccountSettingsScopeKey(context.catalogCredentials) : undefined;
   const startedAt = performance.now();
   const observe = async <T>(phase: 'catalog_admission' | 'initial_admission' | 'capability_staging' | 'authority_commit', work: () => Promise<T>): Promise<T> => {
     const phaseStartedAt = performance.now();
@@ -63,14 +74,17 @@ export async function issueMcpRequestAuthCapability(
     }
   };
   const resource = canonicalMcpOAuthResourceUrlV1(input.resource);
+  const isPlugin = isMcpPluginItemIdV1(input.serverId);
   const account = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: input.serverId };
   const assertAdmitted = async (requestSignal: AbortSignal): Promise<void> => {
     if (!context.isCurrent() || requestSignal.aborted) throw new Error('mcp_request_auth_not_active');
     await context.assertCurrent(requestSignal);
-    const server = readMcpServersSettingsFromAccountSettings(context.readAccountSettingsSnapshot()).servers.find(row => row.id === input.serverId);
-    const remote = server?.remote;
-    if (!server || server.transport === 'stdio' || !remote || remote.auth?.kind !== 'oauth') throw new Error('mcp_request_auth_not_active');
-    if (canonicalMcpOAuthResourceUrlV1(remote.url) !== resource) throw new Error('mcp_resource_mismatch');
+    if (!isPlugin) {
+      const server = readMcpServersSettingsFromAccountSettings(context.readAccountSettingsSnapshot()).servers.find(row => row.id === input.serverId);
+      const remote = server?.remote;
+      if (!server || server.transport === 'stdio' || !remote || remote.auth?.kind !== 'oauth') throw new Error('mcp_request_auth_not_active');
+      if (canonicalMcpOAuthResourceUrlV1(remote.url) !== resource) throw new Error('mcp_resource_mismatch');
+    }
     const grant = await context.establishedOwner.readMaterialSnapshot({ account, signal: requestSignal });
     const storedResource = grant.configuration?.values.resource;
     if (typeof storedResource !== 'string' || canonicalMcpOAuthResourceUrlV1(storedResource) !== resource) throw new Error('mcp_resource_mismatch');
@@ -85,25 +99,34 @@ export async function issueMcpRequestAuthCapability(
     }
     // Nested catalog/credential readers share the opening proof. Re-measure
     // requester authority after those reads, before it can authorize an effect.
-    await runWithRequesterSessionCurrentnessCheckpoint(() => context.assertCurrent(requestSignal));
+    await (() => context.assertCurrent(requestSignal))();
     if (!context.isCurrent() || requestSignal.aborted) throw new Error('mcp_request_auth_not_active');
   };
   const validateCurrent = async (requestSignal: AbortSignal): Promise<boolean> => {
     try {
-      await runWithRequesterSessionCurrentnessCheckpoint(() => assertAdmitted(requestSignal));
+      await (() => assertAdmitted(requestSignal))();
       return true;
     } catch { return false; }
   };
   try {
-    await observe('initial_admission', () => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+    await observe('initial_admission', () => (async () => {
       await context.assertCurrent(signal);
       // Demand the requester's catalog through its incumbent owner. Its nested
       // readers prove this checkpoint's same requester, not separate authority.
       const operationContext = context.operationContext;
-      if (operationContext) await observe('catalog_admission', () =>
+      if (isPlugin) {
+        if (!context.admittedPluginRemote) throw new Error('mcp_request_auth_not_active');
+        if (canonicalMcpOAuthResourceUrlV1(context.admittedPluginRemote.url) !== resource) throw new Error('mcp_resource_mismatch');
+      } else if (operationContext) await observe('catalog_admission', () =>
         createCliMcpServerStoreForOperation({ operationContext, signal }).readCatalogForOperation());
+      else if (context.catalogCredentials && catalogScope) {
+        const credentials = context.catalogCredentials;
+        const catalog = await observe('catalog_admission', () => prepareActiveMcpServerCatalog({ credentials, scopeKey: catalogScope,
+          lifetimeToken: catalogLifetime, signal, maintainSource: false }));
+        if (catalog.status === 'unavailable') throw new McpServerCatalogUnavailableError(catalog.reason);
+      }
       await assertAdmitted(signal);
-    }, { readOnly: true }));
+    })());
   } catch (error) {
     throw new Error(readMcpRequestAuthFailureCode(error));
   }

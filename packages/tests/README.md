@@ -51,6 +51,8 @@ Out of scope for this package:
 
 ### Current managed-Stack Plugin UI QA
 
+On Linux development hosts the Playwright heartbeat runner uses `hstack-exec` to place ordinary headless suites with validation admission. A run with an admission slot uses it. Current-stack, packed-artifact and interactive runs use validation admission on the host that holds their inputs. CI keeps its existing runner.
+
 `test:ui:e2e:plugin-current-stack` attaches to the named already-running Stack. It never starts or stops a server, Expo, daemon, publisher, or Stack lifecycle. The default scenario performs no plugin build. It fails unless the canonical publication and web/server/daemon phases are current, loaded and published snapshot IDs agree, exact server-profile credentials match the Stack, live daemon `/ping` matches the state-file runtime ID and closure fingerprint, and the Inspector identity agrees before and after the browser journey. Snapshot mode binds to the consumer's published web snapshot; Expo mode binds to the canonical running `expo.state.json` process and exact current-checkout project, including an explicitly attributed borrowed producer Stack.
 
 The default scenario exercises the actual Settings placement and `PluginSurfaceHost` using the loaded Inspector RNW artifact, an observably settled declared Action, a successfully decoded Resource-backed RNW image, remount, offline retirement/reconnect, keyboard focus, and bounded 200% zoom layout. The mounted boundary must stamp the exact admitted artifact digest, projection generation, machine, and server after the module loads. Pre/post JSON attachments record safe Account/server attribution plus exact runtime, plugin, projection, and artifact identities. Secrets and daemon control tokens are never attached.
@@ -149,7 +151,7 @@ Core E2E split convention:
 
 ## Artifacts & debugging
 
-By default, every test case gets its own directory under `.project/logs/e2e/...` (see `src/testkit/runDir.ts`).
+By default, every test case gets its own directory under `.project/logs/e2e/...` (see `src/testkit/runDir.ts`). The heartbeat runner removes its default per-run directory after success and prints the path on failure. Set `HAPPIER_E2E_LOGS_DIR` for evidence runs whose logs should survive a pass.
 
 For isolated scratch runs, set `HAPPIER_E2E_LOGS_DIR`, `HAPPIER_E2E_PROCESS_LEASES_DIR`, and `HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR` to directories beneath your own temporary root; explicit `createRunDirs({ logsDir })` still takes precedence, and lease kinds remain separate beneath the configured lease directory.
 
@@ -282,6 +284,12 @@ Local convenience (auto-provision Docker DB):
 - `pnpm run test:e2e:core:mysql:docker`
 - `pnpm run test:extended-db:docker` (Postgres + MySQL, includes db contract suite)
 
+For selected browser flows with the same disposable PostgreSQL lifecycle, run
+`./apps/stack/bin/hstack-exec -- env HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1 node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode ui --ui-file suites/ui-e2e/automations.authoring.feat.automations.spec.ts --ui-grep P04`.
+The runner passes its database to the existing Playwright owner and removes only
+the container it created. Source mode uses the existing workspace source loader;
+this command never uses the retained development database.
+
 Core e2e across *all* supported DBs (embedded + docker):
 
 - `pnpm run test:e2e:core:all-db`
@@ -328,7 +336,6 @@ These are intentionally slower and are meant for nightly/on-demand runs.
 - `suites/stress/reconnect.crossReplicaFailover.test.ts`: kills the connected API replica and verifies reconnect, re-auth, room rejoin, and resumed session-scoped RPC behavior on another replica.
 - `suites/stress/redis.interruption.test.ts`: interrupts Redis and validates RPC, reconnect, and transcript recovery after the backplane returns.
 - `suites/stress/proxy.longIdleTimeout.test.ts`: verifies an unsafe proxy idle timeout drops realtime connections while a safe timeout preserves them.
-- `suites/stress/presence.workerCrashReclaim.test.ts`: crashes the worker, injects dead-consumer pending presence entries, and verifies Redis `XAUTOCLAIM` reclaim plus backlog drain after restart.
 - `suites/stress/rollingRestart.test.ts`: restarts the configured service in the active topology and verifies reconnect/RPC convergence afterward.
 
 Focused full-compose entrypoints:
@@ -337,7 +344,6 @@ Focused full-compose entrypoints:
 - `pnpm --filter @happier-dev/tests run test:stress:redis-interruption`
 - `pnpm --filter @happier-dev/tests run test:stress:long-idle-proxy`
 - `pnpm --filter @happier-dev/tests run test:stress:duplicate-listener-policy`
-- `pnpm --filter @happier-dev/tests run test:stress:presence-worker-crash`
 - `pnpm --filter @happier-dev/tests run test:stress:mixed-realistic`
 
 Built-in capacity profiles:
@@ -531,3 +537,16 @@ Practical tips:
 - start with `tier: smoke` scenarios only (fastest feedback)
 - include `maxTraceEvents` caps in scenarios that require “exactly one tool call”
 - keep prompts extremely explicit to reduce LLM/tool choice variance
+
+
+### Warm resume through a network fault
+
+Start the existing `startInterruptibleTcpProxy` with `{ latencyMs: 10 }` to
+delay byte delivery by 10 ms in each direction while preserving TCP ordering.
+Route the client through the proxy and keep a direct publisher on the upstream.
+After the client reaches live sync and enters the background, call
+`proxy.blackhole()` and assert that it affected at least one connection.
+Publish an update upstream, foreground the same app runtime, then verify the
+replacement connection and that the update materializes. The incumbent stays
+open on the client side and silently loses traffic. New connections remain
+reachable. Close the proxy in the scenario teardown.

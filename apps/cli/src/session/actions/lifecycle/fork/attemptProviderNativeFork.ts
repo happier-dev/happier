@@ -133,6 +133,7 @@ export async function attemptProviderNativeFork(params: Readonly<{
                 ok: false,
                 errorCode: (result as { errorCode?: string })?.errorCode ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
                 errorMessage: (result as { errorMessage?: string })?.errorMessage ?? 'Failed to spawn provider-native fork session',
+                ...(result.type === 'error' && result.errorDetail ? { errorDetail: result.errorDetail } : {}),
             };
         }
 
@@ -149,6 +150,7 @@ export async function attemptProviderNativeFork(params: Readonly<{
             await updateSessionMetadataWithRetry({
                 token: params.credentials.token,
                 credentials: params.credentials,
+                currentness: { signal: params.signal },
                 sessionId: childSessionId,
                 rawSession: childRaw,
                 updater: (metadata) => ({
@@ -174,7 +176,6 @@ export async function attemptProviderNativeFork(params: Readonly<{
                         agentHint,
                     },
                 }),
-                maxAttempts: 6,
             });
         } catch (error) {
             await cleanupForkChildBestEffort({

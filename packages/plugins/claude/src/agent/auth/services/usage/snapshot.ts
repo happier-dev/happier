@@ -40,6 +40,7 @@ export type MapClaudeProviderHttpUsageSnapshotInput = Readonly<{
 export type MapClaudeUsageLimitDetailsToProviderAccountUsageSnapshotInput = Readonly<{
     subject: ClaudeUsageSubjectRef;
     details: NormalizedClaudeUsageLimitDetails;
+    quotaWindows?: readonly NormalizedClaudeRuntimeRateLimitMeter[];
     observedAtMs: number;
     fetchedAtMs: number;
     staleAfterMs?: number;
@@ -78,7 +79,25 @@ function readRuntimeMeterScope(meterId: string): ClaudeRuntimeMeterScope {
     return 'unknown';
 }
 
-function runtimeMeterToQuotaMeter(meter: NormalizedClaudeRuntimeRateLimitMeter): AgentAccountUsageMeter {
+export function runtimeMeterToQuotaMeter(meter: NormalizedClaudeRuntimeRateLimitMeter): AgentAccountUsageMeter {
+    if (meter.credits) {
+        return {
+            meterId: meter.meterId,
+            label: meter.label,
+            used: null,
+            limit: null,
+            providerLimitId: meter.meterId,
+            unit: 'credits',
+            utilizationPct: null,
+            resetsAt: meter.resetsAtMs,
+            resetAtMs: meter.resetsAtMs,
+            isExhausted: meter.credits.exhausted,
+            status: 'ok',
+            source: 'in_band_provider_snapshot',
+            limitScope: 'account',
+            details: {},
+        };
+    }
     const remainingPct = meter.utilizationPct === null
         ? null
         : Math.max(0, Math.min(100, 100 - meter.utilizationPct));
@@ -223,7 +242,9 @@ export function mapClaudeProviderHttpUsageSnapshot(
 
 export function mapClaudeUsageLimitDetailsToProviderAccountUsageSnapshot(
     params: MapClaudeUsageLimitDetailsToProviderAccountUsageSnapshotInput,
-): AgentAccountUsageSnapshot {
+): AgentAccountUsageSnapshot | null {
+    // A request rejection without an allowance witness cannot replace measured account quota.
+    if (params.details.limitCategory === 'rate_limit' && !params.details.providerLimitId) return null;
     return buildSnapshot({
         subject: params.subject,
         quotaScope: normalizeQuotaScope(params.details.quotaScope),
@@ -232,7 +253,11 @@ export function mapClaudeUsageLimitDetailsToProviderAccountUsageSnapshot(
         observedAtMs: params.observedAtMs,
         fetchedAtMs: params.fetchedAtMs,
         staleAfterMs: params.staleAfterMs ?? CLAUDE_RUNTIME_RATE_LIMITS_STALE_AFTER_MS,
-        meters: [usageLimitDetailsToQuotaMeter(params.details)],
+        meters: params.quotaWindows
+            ? params.quotaWindows.map(meter => meter.meterId === readUsageLimitMeterId(params.details)
+                ? usageLimitDetailsToQuotaMeter({ ...params.details, utilization: meter.utilizationPct, resetAtMs: meter.resetsAtMs })
+                : runtimeMeterToQuotaMeter(meter))
+            : [usageLimitDetailsToQuotaMeter(params.details)],
         accountLabel: params.accountLabel,
         planLabel: params.planLabel,
     });

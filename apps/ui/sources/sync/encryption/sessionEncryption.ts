@@ -1,3 +1,9 @@
+import {
+    createSessionToolOutputBindingV1,
+    readSessionToolOutputBindingV1,
+    SessionToolOutputBodyV1Schema,
+    type SessionToolOutputBodyV1,
+} from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { deriveSessionMutationEqualityTagV1, SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
@@ -14,6 +20,12 @@ import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { decryptBase64Payloads } from './decryptBase64Payloads';
 
 type EncryptedApiMessage = SessionMessageV1 & { content: { t: 'encrypted'; c: string } };
+
+export type SessionToolOutputOpenResult =
+    | Readonly<{ status: 'available'; body: SessionToolOutputBodyV1 }>
+    | Readonly<{ status: 'expired'; days: number }>
+    | Readonly<{ status: 'inline' | 'unavailable' | 'corrupt' }>;
+
 
 export type AgentStateOpenResult =
     | Readonly<{ status: 'available'; value: AgentState | null }>
@@ -54,6 +66,7 @@ export class SessionEncryption {
         cache: EncryptionCache,
         equalityKeyMaterial: Uint8Array | null = null,
         private readonly isCurrent: () => boolean = () => true,
+        readonly historicalReadOnly: boolean = false,
     ) {
         this.sessionId = sessionId;
         this.encryptor = encryptor;
@@ -211,6 +224,7 @@ export class SessionEncryption {
             const acceptedFacts = acceptedIndices.length > 0 ? await decryptBase64Payloads(
                 this.encryptor, acceptedIndices.map((index) => acceptedContent[index]!),
                 { decryptName: 'sync.encryption.decryptMessages.acceptedDelivery', decryptFields: { messages: acceptedIndices.length } },
+                { signal: options.signal, historicalSessionDemand: options.historicalSessionDemand },
             ) : [];
             const acceptedDeliveryByIndex = new Map(acceptedIndices.map((index, position) => {
                 const parsed = SessionMessageAcceptedDeliveryFactsV1StoredSchema.safeParse(acceptedFacts[position]);
@@ -234,7 +248,12 @@ export class SessionEncryption {
                     };
                     // Failed protected detail is retryable even when the message itself opened.
                     if (acceptedContent[i] === null || result.acceptedDelivery !== undefined) {
-                        this.cache.setCachedMessage(message.id, result, toDecrypt[i].fingerprint, this.sessionId);
+                        const estimatedBytes = Math.max(
+                            64,
+                            Math.ceil((message.content.c.length * 3) / 4)
+                                + (acceptedContent[i] ? Math.ceil((acceptedContent[i]!.length * 3) / 4) : 0),
+                        );
+                        this.cache.setCachedMessage(message.id, result, toDecrypt[i].fingerprint, this.sessionId, estimatedBytes);
                     }
                     results[index] = result;
                 } else {
@@ -260,12 +279,69 @@ export class SessionEncryption {
     /**
      * Single message convenience method
      */
-    async decryptMessage(message: SessionMessageV1 | null | undefined): Promise<DecryptedMessage | null> {
-        if (!message) {
-            return null;
+    decryptMessage(message: SessionMessageV1 | null | undefined): Promise<DecryptedMessage | null>;
+    decryptMessage(
+        message: SessionMessageV1 | null | undefined,
+        options: Readonly<{ toolOutput: true; signal?: AbortSignal }>,
+    ): Promise<(DecryptedMessage & { toolOutput: SessionToolOutputOpenResult }) | null>;
+    async decryptMessage(
+        message: SessionMessageV1 | null | undefined,
+        options?: Readonly<{ toolOutput: true; signal?: AbortSignal }>,
+    ): Promise<(DecryptedMessage & { toolOutput?: SessionToolOutputOpenResult }) | null> {
+        if (!message) return null;
+        if (!options) {
+            const results = await this.decryptMessages([message]);
+            return results[0];
         }
-        const results = await this.decryptMessages([message]);
-        return results[0];
+
+        const result: DecryptedMessage = {
+            id: message.id,
+            seq: message.seq,
+            localId: message.localId ?? null,
+            messageRole: message.messageRole ?? null,
+            content: null,
+            createdAt: message.createdAt,
+        };
+        if (!this.isCurrent() || options.signal?.aborted) {
+            return { ...result, toolOutput: { status: 'unavailable' } };
+        }
+        if (!isEncryptedApiMessage(message)) return { ...result, toolOutput: { status: 'corrupt' } };
+
+        // The ordinary shell cache uses a short fingerprint. An exact part
+        // open must authenticate the exact shell received in this read.
+        const open = async (ciphertext: string): Promise<unknown> => {
+            const [value] = await decryptBase64Payloads(this.encryptor, [ciphertext], {
+                decryptName: 'sync.encryption.decryptMessage.toolOutput',
+                decryptFields: { items: 1 },
+            }, { signal: options.signal });
+            return value;
+        };
+        try {
+            const shell = await open(message.content.c);
+            if (!this.isCurrent() || options.signal?.aborted) return { ...result, toolOutput: { status: 'unavailable' } };
+            if (shell == null) return { ...result, toolOutput: { status: 'corrupt' } };
+            const availability = message.toolOutputAvailability;
+            const binding = readSessionToolOutputBindingV1(shell);
+            const withShell = { ...result, content: shell };
+            if (availability?.status === 'expired') {
+                return { ...withShell, toolOutput: binding.status === 'bound' && message.toolOutputPart === undefined
+                    ? availability : { status: 'corrupt' } };
+            }
+            if (!availability && binding.status === 'absent' && message.toolOutputPart === undefined) {
+                return { ...withShell, toolOutput: { status: 'inline' } };
+            }
+            const part = message.toolOutputPart;
+            if (availability?.status !== 'available' || binding.status !== 'bound' ||
+                part?.t !== 'encrypted' || !message.localId ||
+                createSessionToolOutputBindingV1(this.sessionId, message.localId, part).digest !== binding.binding.digest) {
+                return { ...withShell, toolOutput: { status: 'corrupt' } };
+            }
+            const body = SessionToolOutputBodyV1Schema.safeParse(await open(part.c));
+            if (!this.isCurrent() || options.signal?.aborted) return { ...result, toolOutput: { status: 'unavailable' } };
+            return { ...withShell, toolOutput: body.success ? { status: 'available', body: body.data } : { status: 'corrupt' } };
+        } catch {
+            return { ...result, toolOutput: { status: !this.isCurrent() || options.signal?.aborted ? 'unavailable' : 'corrupt' } };
+        }
     }
 
     /**
@@ -276,7 +352,7 @@ export class SessionEncryption {
             'sync.encryption.session.encryptRawRecord',
             { items: 1 },
             async () => {
-                const encrypted = await this.encryptor.encrypt([record]);
+                const encrypted = await this.encryptor.encrypt([record], { contentCodec: 'session-message' });
                 return encodeBase64(encrypted[0], 'base64');
             },
         );
@@ -335,6 +411,9 @@ export class SessionEncryption {
      */
     async decryptMetadataPayload(version: number, encrypted: string, options: DecryptOptions = {}): Promise<unknown | null> {
         if (!this.isCurrent()) return null;
+        // The shared cache owner answers only for this exact version and ciphertext (Lane 12 F25).
+        const cached = this.cache.getCachedMetadataPayload(this.sessionId, version, encrypted);
+        if (cached) return cached.payload;
         const key = this.buildDedupeKey('metadata-payload', version, encrypted);
         const result = await runWithInFlightDedupe(
             {
@@ -358,6 +437,10 @@ export class SessionEncryption {
         );
         if (!this.isCurrent()) return null;
         if (result.authenticationFailed) options.onAuthenticationFailure?.(0);
+        // A failed open is retried later (the key may arrive), so only an opened payload is kept.
+        else if (result.payload !== null && result.payload !== undefined) {
+            this.cache.setCachedMetadataPayload(this.sessionId, version, encrypted, result.payload);
+        }
         return result.payload;
     }
 
@@ -494,11 +577,12 @@ export class SessionEncryption {
             encryptedMetadata,
             agentStateVersion,
             encryptedAgentState,
-        );
+        ) + (options.historicalSessionDemand ? ':history' : '');
         const result = await runWithInFlightDedupe(
             {
-                get: () => this.snapshotStateDecryptInFlight.get(key) ?? null,
+                get: () => options.signal ? null : this.snapshotStateDecryptInFlight.get(key) ?? null,
                 set: (value) => {
+                    if (options.signal) return;
                     if (value) {
                         this.snapshotStateDecryptInFlight.set(key, value);
                     } else {
@@ -511,9 +595,10 @@ export class SessionEncryption {
                 encryptedMetadata,
                 agentStateVersion,
                 encryptedAgentState,
+                options,
             ),
         );
-        if (!this.isCurrent()) return { metadata: null, agentState: { status: 'unavailable' } };
+        if (!this.isCurrent() || options.signal?.aborted) return { metadata: null, agentState: { status: 'unavailable' } };
         if (result.metadataAuthenticationFailed) options.onAuthenticationFailure?.(0);
         return { metadata: result.metadata, agentState: result.agentState };
     }
@@ -523,6 +608,7 @@ export class SessionEncryption {
         encryptedMetadata: string,
         agentStateVersion: number,
         encryptedAgentState: string | null | undefined,
+        options: DecryptOptions,
     ): Promise<{ metadata: Metadata | null; agentState: AgentStateOpenResult; metadataAuthenticationFailed: boolean }> {
         const cachedMetadata = this.cache.getCachedMetadata(this.sessionId, metadataVersion);
         const cachedAgentState = typeof encryptedAgentState === 'string'
@@ -567,11 +653,11 @@ export class SessionEncryption {
                         },
                     },
                 },
-                { onAuthenticationFailure: (index) => {
+                { ...options, onAuthenticationFailure: (index) => {
                     if (tasks[index].kind === 'metadata') metadataAuthenticationFailed = true;
                 } },
             );
-            if (!this.isCurrent()) {
+            if (!this.isCurrent() || options.signal?.aborted) {
                 return { metadata: null, agentState: { status: 'unavailable' }, metadataAuthenticationFailed: false };
             }
 

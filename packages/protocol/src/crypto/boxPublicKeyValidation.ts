@@ -1,39 +1,35 @@
-import { x25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils';
+import { hexToBytes, isBytes } from '@noble/hashes/utils';
 
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from './boxBundleFormat.js';
 
-/**
- * Fixed nonzero X25519 scalar used only as a low-order probe. X25519 clamps
- * scalars, so the probe rejects the all-zero shared secrets produced by
- * low-order public keys without pulling the box encryption implementation
- * into schema-only/browser-safe consumers.
- */
-const BOX_BUNDLE_LOW_ORDER_PROBE_SECRET_SCALAR = new Uint8Array([
-  0x68, 0x61, 0x70, 0x70, 0x69, 0x65, 0x72, 0x2e,
-  0x62, 0x6f, 0x78, 0x2e, 0x70, 0x72, 0x6f, 0x62,
-  0x65, 0x2e, 0x76, 0x31, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-]);
-
-// Public bytes only. Seal, open and schema readers share the same cryptographic
-// admission result, including when a decoder creates another Uint8Array. Key
-// objects are mutable, so object identity cannot establish prior validation.
-const validatedPublicKeys = new Map<string, boolean>();
+// Low-order X25519 u-coordinates, including the non-canonical encodings p and
+// p+1. The input's high bit is ignored as required by RFC 7748 §5.
+// https://github.com/jedisct1/libsodium/blob/1.0.20-RELEASE/src/libsodium/crypto_scalarmult/curve25519/ref10/x25519_ref10.c
+const LOW_ORDER_ENCODINGS = [
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  'e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800',
+  '5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+].map(hexToBytes);
 
 /** Rejects malformed X25519 encodings and low-order public keys. */
 export function isValidBoxBundlePublicKey(publicKey: Uint8Array): boolean {
-  if (publicKey.length !== BOX_BUNDLE_PUBLIC_KEY_BYTES) return false;
-  const identity = bytesToHex(publicKey);
-  const previous = validatedPublicKeys.get(identity);
-  if (previous !== undefined) return previous;
-  let valid = false;
-  try {
-    const probe = x25519.getSharedSecret(BOX_BUNDLE_LOW_ORDER_PROBE_SECRET_SCALAR, publicKey);
-    valid = probe.some((byte) => byte !== 0);
-  } catch {
-    valid = false;
+  if (!isBytes(publicKey) || publicKey.length !== BOX_BUNDLE_PUBLIC_KEY_BYTES) return false;
+
+  const lastByteIndex = BOX_BUNDLE_PUBLIC_KEY_BYTES - 1;
+  const lastByte = publicKey[lastByteIndex] & 0x7f;
+  let matches = 0;
+  // Compare all bytes of all encodings. Each difference is in [0, 255],
+  // so subtracting one produces a negative value only for an exact match.
+  for (const encoding of LOW_ORDER_ENCODINGS) {
+    let difference = lastByte ^ encoding[lastByteIndex];
+    for (let index = 0; index < lastByteIndex; index++) {
+      difference |= publicKey[index] ^ encoding[index];
+    }
+    matches |= (difference - 1) >>> 31;
   }
-  validatedPublicKeys.set(identity, valid);
-  return valid;
+  return matches === 0;
 }

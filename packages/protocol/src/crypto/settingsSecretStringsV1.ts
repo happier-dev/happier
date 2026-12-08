@@ -1,21 +1,33 @@
 import tweetnacl from 'tweetnacl';
 
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
-  deriveAccountMachineKeyFromRecoverySecret,
+  assertAccountScopedLegacyWriteMaterial,
+  resolveAccountContentSecretKey,
+  resolveAccountScopedCipherKeyV2,
+  usesAccountScopedV2Writes,
+  type AccountScopedWritePolicy,
   type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
 } from './accountScopedCipher.js';
-import { deriveKey } from './keyDerivation.js';
+import { deriveAccountScopedCipherKeyV2, deriveKey } from './keyDerivation.js';
 import {
   EncryptedStringV1Schema,
+  EncryptedStringV2Schema,
   type EncryptedStringV1,
+  type SealedSettingsSecretString,
   type SecretStringV1,
 } from './settingsSecretStringSchemasV1.js';
 
 export {
   EncryptedStringV1Schema,
+  EncryptedStringV2Schema,
   SecretStringV1Schema,
   type EncryptedStringV1,
+  type EncryptedStringV2,
+  type SealedSettingsSecretString,
   type SecretStringV1,
 } from './settingsSecretStringSchemasV1.js';
 export type SettingsSecretsKeySetV1 = Readonly<{
@@ -43,9 +55,7 @@ function byteArraysEqual(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 export function deriveSettingsSecretsKeySetV1(material: AccountScopedCryptoMaterial): SettingsSecretsKeySetV1 {
-  const canonicalSeed = material.type === 'dataKey'
-    ? material.machineKey
-    : deriveAccountMachineKeyFromRecoverySecret(material.secret);
+  const canonicalSeed = resolveAccountContentSecretKey(material);
   const writeKey = deriveSettingsSecretsKeyV1(canonicalSeed);
   const readKeys: Uint8Array[] = [writeKey];
 
@@ -64,6 +74,10 @@ export function encryptSecretStringV1(
   key: Uint8Array,
   randomBytes: (length: number) => Uint8Array,
 ): EncryptedStringV1 {
+  return { t: 'enc-v1', c: sealSecretString(value, key, randomBytes) };
+}
+
+function sealSecretString(value: string, key: Uint8Array, randomBytes: (length: number) => Uint8Array): string {
   if (key.length !== tweetnacl.secretbox.keyLength) {
     throw new Error(`Invalid secretbox key length: ${key.length}`);
   }
@@ -77,12 +91,16 @@ export function encryptSecretStringV1(
   const combined = new Uint8Array(nonce.length + boxed.length);
   combined.set(nonce, 0);
   combined.set(boxed, nonce.length);
-  return { t: 'enc-v1', c: encodeBase64(combined, 'base64') };
+  return encodeBase64(combined, 'base64');
 }
 
-export function decryptSecretStringV1(enc: EncryptedStringV1, key: Uint8Array): string | null {
+export function decryptSecretStringV1(enc: SealedSettingsSecretString, key: Uint8Array): string | null {
+  return enc.t === 'enc-v1' ? openSecretString(enc.c, key) : null;
+}
+
+function openSecretString(ciphertext: string, key: Uint8Array): string | null {
   try {
-    const combined = decodeBase64(enc.c, 'base64');
+    const combined = decodeBase64(ciphertext, 'base64');
     if (combined.length < tweetnacl.secretbox.nonceLength + 16) return null;
     const nonce = combined.slice(0, tweetnacl.secretbox.nonceLength);
     const boxed = combined.slice(tweetnacl.secretbox.nonceLength);
@@ -95,7 +113,7 @@ export function decryptSecretStringV1(enc: EncryptedStringV1, key: Uint8Array): 
 }
 
 export function decryptSecretStringWithKeysV1(
-  enc: EncryptedStringV1,
+  enc: SealedSettingsSecretString,
   keys: ReadonlyArray<Uint8Array | null | undefined>,
 ): string | null {
   for (const key of keys) {
@@ -116,7 +134,7 @@ export function decryptSecretValueWithKeysV1(
   input: SecretStringV1 | null | undefined,
   keys: ReadonlyArray<Uint8Array | null | undefined>,
 ): string | null {
-  if (!input) return null;
+  if (!input || input.encryptedValue?.t === 'enc-v2') return null;
   const plaintext = typeof input.value === 'string' ? input.value : null;
   if (plaintext !== null && plaintext.length > 0) return plaintext;
   if (!input.encryptedValue) return null;
@@ -158,6 +176,8 @@ export function sealSecretsDeepV1<T>(
   if (!isPlainObject(input)) return input;
 
   if ((input as any)._isSecretValue === true) {
+    const encryptedValue = input.encryptedValue;
+    if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') return input;
     const rawValue = typeof (input as any).value === 'string' ? String((input as any).value) : null;
     if (rawValue !== null && rawValue.length > 0) {
       const encryptedValue = encryptSecretStringV1(rawValue, key, randomBytes);
@@ -213,6 +233,7 @@ export function unsealSecretsDeepWithKeysV1<T>(
   if (!isPlainObject(input)) return input;
 
   if ((input as any)._isSecretValue === true) {
+    if (isPlainObject(input.encryptedValue) && input.encryptedValue.t === 'enc-v2') return input;
     const hasPlain = typeof (input as any).value === 'string' && String((input as any).value).length > 0;
     if (hasPlain) {
       if ((input as any).encryptedValue === undefined) return input as any;
@@ -240,6 +261,36 @@ export function unsealSecretsDeepWithKeysV1<T>(
   return out;
 }
 
+function replaceSettingsSecretStrings<T>(
+  input: T,
+  replace: (entry: Record<string, unknown>) => Record<string, unknown>,
+): T {
+  if (Array.isArray(input)) {
+    let output: unknown[] | undefined;
+    for (let index = 0; index < input.length; index += 1) {
+      const current: unknown = input[index];
+      const next = replaceSettingsSecretStrings(current, replace);
+      if (next !== current) {
+        output ??= input.slice();
+        output[index] = next;
+      }
+    }
+    return output ? output as T : input;
+  }
+  if (!isPlainObject(input)) return input;
+  if (input._isSecretValue === true) return replace(input) as T;
+
+  let output: Record<string, unknown> | undefined;
+  for (const [key, current] of Object.entries(input)) {
+    const next = replaceSettingsSecretStrings(current, replace);
+    if (next !== current) {
+      output ??= { ...input };
+      Object.defineProperty(output, key, { value: next, enumerable: true, configurable: true, writable: true });
+    }
+  }
+  return output ? output as T : input;
+}
+
 export function resealSecretsDeepV1<T>(
   input: T,
   params: Readonly<{
@@ -248,82 +299,124 @@ export function resealSecretsDeepV1<T>(
     randomBytes: (length: number) => Uint8Array;
   }>,
 ): ResealSecretsDeepV1Result<T> {
-  if (Array.isArray(input)) {
-    let out: any[] | null = null;
-    let changed = false;
-    for (let index = 0; index < input.length; index += 1) {
-      const child = (input as any)[index];
-      const resealed = resealSecretsDeepV1(child, params);
-      if (resealed.changed) {
-        changed = true;
-      }
-      if (out) {
-        out[index] = resealed.value;
-        continue;
-      }
-      if (resealed.value !== child) {
-        out = new Array(input.length);
-        for (let copyIndex = 0; copyIndex < index; copyIndex += 1) {
-          out[copyIndex] = (input as any)[copyIndex];
-        }
-        out[index] = resealed.value;
-      }
+  const value = replaceSettingsSecretStrings(input, entry => {
+    const { value: plaintext, encryptedValue, ...rest } = entry;
+    if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') {
+      return plaintext === undefined ? entry : { ...rest, encryptedValue };
     }
-    return { value: (out ? out : input) as any, changed };
-  }
-
-  if (!isPlainObject(input)) {
-    return { value: input, changed: false };
-  }
-
-  if ((input as any)._isSecretValue === true) {
-    const plaintext = typeof (input as any).value === 'string' ? String((input as any).value) : '';
-    if (plaintext.length > 0) {
-      const { value: _dropped, ...rest } = input as any;
-      return {
-        value: {
-          ...rest,
-          encryptedValue: encryptSecretStringV1(plaintext, params.writeKey, params.randomBytes),
-        } as any,
-        changed: true,
-      };
+    if (typeof plaintext === 'string' && plaintext.length > 0) {
+      return { ...rest, encryptedValue: encryptSecretStringV1(plaintext, params.writeKey, params.randomBytes) };
     }
-
-    const parsed = EncryptedStringV1Schema.safeParse((input as any).encryptedValue);
-    if (!parsed.success) {
-      return { value: input, changed: false };
-    }
-
-    if (decryptSecretStringV1(parsed.data, params.writeKey) !== null) {
-      return { value: input, changed: false };
-    }
-
+    const parsed = EncryptedStringV1Schema.safeParse(encryptedValue);
+    if (!parsed.success || decryptSecretStringV1(parsed.data, params.writeKey) !== null) return entry;
     const opened = decryptSecretStringWithKeysV1(parsed.data, params.readKeys);
-    if (opened === null) {
-      return { value: input, changed: false };
-    }
-
-    return {
-      value: {
-        ...(input as any),
-        encryptedValue: encryptSecretStringV1(opened, params.writeKey, params.randomBytes),
-      } as any,
-      changed: true,
+    return opened === null ? entry : {
+      ...entry, encryptedValue: encryptSecretStringV1(opened, params.writeKey, params.randomBytes),
     };
-  }
+  });
+  return { value, changed: value !== input };
+}
 
-  let out: any = input;
-  let changed = false;
-  for (const [key, child] of Object.entries(input)) {
-    const resealed = resealSecretsDeepV1(child, params);
-    if (resealed.changed) {
-      changed = true;
-    }
-    if (resealed.value !== child) {
-      if (out === input) out = { ...(input as any) };
-      out[key] = resealed.value;
-    }
-  }
+type AccountSettingsSecretStringWrite = Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  randomBytes: (length: number) => Uint8Array;
+}> & AccountScopedWritePolicy;
 
-  return { value: out, changed };
+/** Writes one new secret through the same Account policy as the outer Settings record. */
+export function encryptSecretStringForAccount(
+  value: string,
+  params: AccountSettingsSecretStringWrite,
+): SealedSettingsSecretString {
+  if (!usesAccountScopedV2Writes(params)) {
+    assertAccountScopedLegacyWriteMaterial(params.material);
+    return encryptSecretStringV1(value, deriveSettingsSecretsKeySetV1(params.material).writeKey, params.randomBytes);
+  }
+  const key = resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
+  return { t: 'enc-v2', c: sealSecretString(value, key, params.randomBytes) };
+}
+
+function openCurrentAccountSettingsSecret(input: SecretStringV1, readKey: () => Uint8Array): string | null {
+  const parsed = EncryptedStringV2Schema.safeParse(input.encryptedValue);
+  return parsed.success ? openSecretString(parsed.data.c, readKey()) : null;
+}
+
+/** Retain only the current nested Settings read authority. */
+export function createCurrentAccountSettingsSecretReader(
+  material: AccountScopedContentCryptoMaterial,
+): (input: SecretStringV1) => string | null {
+  const key = resolveAccountScopedCipherKeyV2(material, 'settings_secret_string');
+  const readKey = () => key;
+  return input => openCurrentAccountSettingsSecret(input, readKey);
+}
+
+/** A sealed slot stays sealed on any framing or authentication failure. */
+export function decryptSecretValueForAccount(
+  input: SecretStringV1,
+  material: AccountScopedContentCryptoMaterial,
+): string | null {
+  if (input.encryptedValue === undefined) return input.value ?? null;
+  if (input.encryptedValue.t === 'enc-v2') {
+    return openCurrentAccountSettingsSecret(input, () => resolveAccountScopedCipherKeyV2(material, 'settings_secret_string'));
+  }
+  const parsed = EncryptedStringV1Schema.safeParse(input.encryptedValue);
+  if (!parsed.success || material.type === 'contentRoot') return null;
+  return decryptSecretStringWithKeysV1(parsed.data, deriveSettingsSecretsKeySetV1(material).readKeys);
+}
+
+/** Prepares a selected Settings document for its owner's CAS, retaining unreadable rows intact. */
+export function resealAccountSettingsSecrets<T>(
+  input: T,
+  params: AccountSettingsSecretStringWrite & Readonly<{
+    localReadKeys?: readonly (Uint8Array | null | undefined)[];
+    history?: RecoverySelectedResealHistory;
+  }>,
+): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
+  if (!usesAccountScopedV2Writes(params)) return { value: input, changed: false, complete: false };
+
+  let currentKey: Uint8Array | undefined;
+  let previousKeys: readonly (Uint8Array | null | undefined)[] | undefined;
+  let previousV2Keys: readonly Uint8Array[] | undefined;
+  let complete = true;
+  const readCurrentKey = () => currentKey ??= resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
+  const value = replaceSettingsSecretStrings(input, entry => {
+    const { value: plaintext, encryptedValue, ...rest } = entry;
+    if (encryptedValue === undefined) {
+      if (typeof plaintext !== 'string' || plaintext.length === 0) return entry;
+      return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(plaintext, readCurrentKey(), params.randomBytes) } };
+    }
+    if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') {
+      const parsed = EncryptedStringV2Schema.safeParse(encryptedValue);
+      if (!parsed.success) {
+        complete = false;
+        return entry;
+      }
+      if (openSecretString(parsed.data.c, readCurrentKey()) !== null) return entry;
+      previousV2Keys ??= params.history?.predecessorContentRoots
+        .map(root => deriveAccountScopedCipherKeyV2(root, 'settings_secret_string')) ?? [];
+      for (const key of previousV2Keys) {
+        const opened = openSecretString(parsed.data.c, key);
+        if (opened !== null) {
+          return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(opened, readCurrentKey(), params.randomBytes) } };
+        }
+      }
+      complete = false;
+      return entry;
+    }
+    const parsed = EncryptedStringV1Schema.safeParse(encryptedValue);
+    if (parsed.success) {
+      previousKeys ??= [
+        ...(params.localReadKeys ?? []),
+        params.history && deriveSettingsSecretsKeyV1(params.history.legacyContentKey),
+        params.history?.legacySecretboxKey && deriveSettingsSecretsKeyV1(params.history.legacySecretboxKey),
+        ...(params.material.type === 'contentRoot' ? [] : deriveSettingsSecretsKeySetV1(params.material).readKeys),
+      ];
+    }
+    const opened = parsed.success && previousKeys ? decryptSecretStringWithKeysV1(parsed.data, previousKeys) : null;
+    if (opened === null) {
+      complete = false;
+      return entry;
+    }
+    return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(opened, readCurrentKey(), params.randomBytes) } };
+  });
+  return complete ? { value, changed: value !== input, complete } : { value: input, changed: false, complete };
 }

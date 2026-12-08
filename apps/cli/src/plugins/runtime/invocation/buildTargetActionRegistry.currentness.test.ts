@@ -14,13 +14,17 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import {
+    defineProtocolArray,
     defineProtocolJsonValue,
+    defineProtocolString,
     defineProtocolLiteral,
     defineProtocolObject,
 } from '@happier-dev/plugin-sdk/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
+import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
+import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
 import type {
     ResolvedActionContribution,
     ResolvedContributionRegistry,
@@ -58,6 +62,7 @@ function actionManifest(
     pluginId: string,
     localId: string,
     surfaces: readonly ('cli' | 'plugin')[],
+    sessionReadSet = false,
 ) {
     const manifest = readCanonicalPluginManifest(createPluginManifestV2Fixture({
         id: pluginId,
@@ -73,6 +78,13 @@ function actionManifest(
                 execution: { target: 'daemon' },
                 placementBindings: ['commandPalette'],
                 dangerLevel: 'safe',
+                ...(sessionReadSet ? {
+                    readOnly: true,
+                    sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
+                    inputSchema: defineProtocolObject({
+                        sessionIds: defineProtocolArray(defineProtocolString()),
+                    }, { policy: 'closed' }).jsonSchema,
+                } : {}),
             }],
         },
     }));
@@ -84,47 +96,25 @@ function resolvedAction(params: Readonly<{
     pluginId: string;
     localId: string;
     surfaces: readonly ('cli' | 'plugin')[];
+    manifest?: ReturnType<typeof actionManifest>;
 }>): ResolvedActionContribution {
+    const target = activationTarget({ pluginId: params.pluginId,
+        manifest: params.manifest ?? actionManifest(params.pluginId, params.localId, params.surfaces) });
+    const loadedPlugin = {
+        pluginId: target.pluginId,
+        pluginRootPath: target.sourceSpec.locator,
+        manifestPath: target.manifestPath,
+        daemonEntryPath: target.daemonEntryPath,
+        devDaemonEntryPath: null,
+        sourceSpec: target.sourceSpec,
+        manifest: target.manifest,
+    } satisfies LoadedPlugin;
+    const action = buildPluginContributionRegistry({ loadedPlugins: [loadedPlugin] }).actions[0];
+    if (!action) throw new Error(`Expected admitted Action fixture for '${params.pluginId}'`);
     return {
         provenance: 'external',
         source: { kind: 'path' },
-        pluginId: params.pluginId,
-        manifestPath: `/fixtures/${params.pluginId}/plugin.json`,
-        daemonEntryPath: `/fixtures/${params.pluginId}/daemon.mjs`,
-        sourceSpec: {
-            kind: 'path',
-            locator: `/fixtures/${params.pluginId}`,
-            trustPolicy: 'local_trusted',
-            installPolicy: 'link',
-        },
-        definition: {
-            kindVersion: 1,
-            id: params.localId,
-            title: `${params.pluginId} ${params.localId}`,
-            description: null,
-            safety: 'safe',
-            placements: [],
-            slash: null,
-            bindings: null,
-            examples: null,
-            surfaces: {
-                ui: false,
-                voice: false,
-                agent: false,
-                mcp: false,
-                cli: params.surfaces.includes('cli'),
-                rpc: false,
-                api: true,
-                plugin: params.surfaces.includes('plugin'),
-            },
-            inputHints: null,
-            inputSchema: {},
-            scopes: ['global'],
-            contributionSurfaces: [...params.surfaces],
-            placementBindings: ['commandPalette'],
-            dangerLevel: 'safe',
-            execution: { target: 'daemon' },
-        },
+        ...action,
     };
 }
 
@@ -154,8 +144,6 @@ function registry(params: Readonly<{
 }>): ResolvedContributionRegistry {
     return createResolvedContributionRegistry({
         actions: params.actions,
-        commands: [],
-        tools: [],
         resources: [],
         activationTargets: params.activationTargets,
     });
@@ -242,7 +230,7 @@ function registration(
 }
 
 describe('buildTargetActionInvocationRegistry caller currentness', () => {
-    it('uses the immediate host-stamped caller through demand activation and withholds a stale caller result', async () => {
+    it('uses the immediate host-stamped caller through demand activation and lets admitted work finish', async () => {
         const alphaManifest = actionManifest('acme.alpha', 'start', ['cli']);
         const betaManifest = actionManifest('acme.beta', 'continue', ['plugin']);
         const gammaManifest = actionManifest('acme.gamma', 'finish', ['plugin']);
@@ -414,7 +402,7 @@ describe('buildTargetActionInvocationRegistry caller currentness', () => {
             'start',
             occurrenceIds.get('acme.alpha')!,
         ));
-        targetActionInvocations = buildTargetActionInvocationRegistry({
+        targetActionInvocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             contributes,
             readCurrentPluginOccurrenceId: (pluginId) => (
                 occurrenceIds.get(pluginId) ?? null
@@ -501,7 +489,7 @@ describe('buildTargetActionInvocationRegistry caller currentness', () => {
             pluginId: 'acme.gamma', family: 'actions', localId: 'finish',
         }]);
 
-        const staleCallerAttempt = executeContributedAction({
+        const admittedCallerAttempt = executeContributedAction({
             runtimeRegistry: committedRuntimeRegistry,
             actionId: 'acme.alpha/start',
             input: 'hold',
@@ -511,19 +499,11 @@ describe('buildTargetActionInvocationRegistry caller currentness', () => {
         materializations.set('acme.alpha', materialization('acme.alpha', 'alpha-after'));
         releaseHeldBeta();
 
-        // The withheld outcome is itself a canonical PluginError, so it carries
-        // the same projected `retryable` and payload as any other failure.
-        await expect(staleCallerAttempt).resolves.toMatchObject({
+        // Admission owns caller currentness. Replacing the caller while its
+        // finite work is running does not revoke that already admitted work.
+        await expect(admittedCallerAttempt).resolves.toEqual({
             matched: true,
-            result: {
-                ok: false,
-                errorCode: 'plugin_action_caller_unavailable',
-                retryable: false,
-                data: {
-                    name: 'PluginError',
-                    code: 'plugin_action_caller_unavailable',
-                },
-            },
+            result: { ok: true, result: { started: true } },
         });
         expect(betaCaller).toEqual(expect.objectContaining({
             pluginId: 'acme.alpha',
@@ -537,9 +517,11 @@ type AdmittedOperation = ReturnType<
     typeof createAdmittedTargetedOperationExecutionHandle
 >;
 
-async function createComposedAdmittedOperationFixture() {
+async function createComposedAdmittedOperationFixture(sessionReadSet?: Readonly<{ resolveSessionReference: NonNullable<
+    Parameters<typeof createActionExecutor>[0]['resolveSessionReference']
+> }>) {
     const callerManifest = actionManifest('acme.caller', 'request', ['cli']);
-    const contributorManifest = actionManifest('acme.contributor', 'publish', ['plugin']);
+    const contributorManifest = actionManifest('acme.contributor', 'publish', ['plugin'], sessionReadSet !== undefined);
     const callerAction = resolvedAction({
         pluginId: 'acme.caller',
         localId: 'request',
@@ -549,6 +531,7 @@ async function createComposedAdmittedOperationFixture() {
         pluginId: 'acme.contributor',
         localId: 'publish',
         surfaces: ['plugin'],
+        manifest: contributorManifest,
     });
     const currentOccurrenceIds = new Map<string, PluginRuntimeOccurrenceId>([
         ['acme.caller', 'immutable-caller' as PluginRuntimeOccurrenceId],
@@ -672,7 +655,11 @@ async function createComposedAdmittedOperationFixture() {
                 };
         },
     });
-    targetActionInvocations = buildTargetActionInvocationRegistry({
+    targetActionInvocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
+        ...(sessionReadSet ? { admitContributedSessionReadSet: createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            resolveSessionReference: sessionReadSet.resolveSessionReference,
+        }).admitContributedSessionReadSet } : {}),
         contributes,
         readCurrentPluginOccurrenceId: (pluginId: string) => (
             currentOccurrenceIds.get(pluginId) ?? null
@@ -790,6 +777,7 @@ async function createComposedAdmittedOperationFixture() {
                 runtimeRegistry: runtimeRegistry!,
                 actionId: 'acme.contributor/publish',
                 input: params.input,
+                ...(sessionReadSet ? { approvalContext: { serverId: 'home' } } : {}),
                 admittedTargetedOperation: {
                     action: { pluginId: 'acme.contributor', localId: 'publish' },
                     target: {
@@ -841,6 +829,46 @@ async function createComposedAdmittedOperationFixture() {
 }
 
 describe('admitted targeted-operation currentness through production Actions', () => {
+    it('validates the authored Session slice and returns both mixed and wholly refused read sets', async () => {
+        const lookups: string[] = [];
+        const fixture = await createComposedAdmittedOperationFixture({
+            async resolveSessionReference({ sessionId }) {
+                if (!sessionId) throw new Error('Expected the exact Session operand');
+                lookups.push(sessionId);
+                if (sessionId === 'missing') return { kind: 'none' };
+                return { kind: 'unique', address: { sessionId, serverId: sessionId === 'foreign' ? 'away' : 'home' } };
+            },
+        });
+        const handler = vi.fn<TargetActionHandler>(async (input) => input);
+        fixture.publishContributor(handler);
+        const execute = (sessionIds: string[]) => fixture.dispatchAdmittedTargetedOperation({
+            targetOccurrenceId: 'immutable-caller',
+            contributorOccurrenceId: 'immutable-contributor-g',
+            targetProtocol: {
+                role: 'publish', input: { kind: 'contributorDefined' },
+                resultSchema: defineProtocolObject({ sessionIds: defineProtocolArray(defineProtocolString()) }, { policy: 'closed' }),
+            },
+            input: { sessionIds },
+        });
+        const failures = ['foreign', 'missing'].map(sessionId => ({ sessionId,
+            result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }));
+        try {
+            await expect(execute(['healthy', 'foreign', 'missing', 'healthy'])).resolves.toEqual({
+                matched: true, result: { ok: true, result: { kind: 'sessionReadSet', result: { sessionIds: ['healthy'] }, failures } },
+            });
+            expect(lookups.splice(0)).toEqual(['healthy', 'foreign', 'missing']);
+            await expect(execute(['foreign', 'missing'])).resolves.toEqual({
+                matched: true, result: { ok: true, result: { kind: 'sessionReadSet', result: null, failures } },
+            });
+            expect(lookups.splice(0)).toEqual(['foreign', 'missing']);
+            expect(handler).toHaveBeenCalledOnce();
+
+            handler.mockResolvedValueOnce(null);
+            await expect(execute(['healthy', 'foreign'])).resolves.toMatchObject({
+                matched: true, result: { ok: false, errorCode: 'plugin_targeted_operation_result_invalid' },
+            });
+        } finally { await fixture.dispose(); }
+    });
     it.each(['settled', 'thrown'] as const)('reports retirement when demand activation is %s without publishing H', async (settlement) => {
         const fixture = await createComposedAdmittedOperationFixture();
         fixture.setDemandContributorActivation(() => {

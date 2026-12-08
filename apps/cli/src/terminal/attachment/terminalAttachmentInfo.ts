@@ -1,4 +1,5 @@
-import { chmod, mkdir, readFile, unlink } from 'node:fs/promises';
+import { watch, type FSWatcher } from 'node:fs';
+import { chmod, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -129,7 +130,9 @@ export async function writeTerminalAttachmentInfo(params: {
 function parseTerminalHostHandle(value: unknown): TerminalHostHandle | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (record.kind !== 'tmux' && record.kind !== 'zellij' && record.kind !== 'herdr' && record.kind !== 'windows_console') return null;
+  // Released 0.2 wrote the in-runner console host as `windows_console`; it is the `pty` host's kind now.
+  if (record.kind === 'windows_console') return parseTerminalHostHandle({ ...record, kind: 'pty' });
+  if (record.kind !== 'tmux' && record.kind !== 'zellij' && record.kind !== 'herdr' && record.kind !== 'pty') return null;
   if (typeof record.sessionName !== 'string' || !record.sessionName.trim()) return null;
   if (record.kind === 'herdr' && (
     typeof record.socketPath !== 'string' || !record.socketPath.trim()
@@ -226,10 +229,11 @@ export function terminalMetadataMatchesHostHandle(
       && terminal.herdr?.socketPath === handle.socketPath?.trim()
       && terminal.herdr?.terminalId === handle.terminalId?.trim();
   }
-  if (handle.kind === 'windows_console') {
+  if (handle.kind === 'pty') {
     // PTY metadata has no reconstructible host geometry; its committed ID is the binding.
     const attachmentId = knownAttachmentId?.trim();
-    return terminal.mode === 'windows_console' && terminal.windows?.host === 'console'
+    return (terminal.mode === 'pty' ? terminal.pty?.host === 'holder'
+      : terminal.mode === 'windows_console' && terminal.windows?.host === 'console')
       && Boolean(attachmentId) && attachmentId === handle.attachmentId;
   }
   return false;
@@ -262,17 +266,24 @@ function parseRemoteDevExactTerminalAttachmentInfo(
     : { version: 2, ...exactBase };
 }
 
-async function readRemoteDevBoundTerminalAttachmentState(params: Readonly<{
+function remoteDevTerminalAttachmentPaths(params: Readonly<{
   happyHomeDir: string;
   sessionId: string;
-}>): Promise<TerminalHostAttachmentReadState> {
+}>): string[] {
   const encodedPath = sessionFilePath(params.happyHomeDir, params.sessionId);
   const paths = [encodedPath];
   if (!params.sessionId.includes('/') && !params.sessionId.includes('\\')) {
     const legacyPath = legacySessionFilePath(params.happyHomeDir, params.sessionId);
     if (legacyPath !== encodedPath) paths.push(legacyPath);
   }
-  for (const path of paths) {
+  return paths;
+}
+
+async function readRemoteDevBoundTerminalAttachmentState(params: Readonly<{
+  happyHomeDir: string;
+  sessionId: string;
+}>): Promise<TerminalHostAttachmentReadState> {
+  for (const path of remoteDevTerminalAttachmentPaths(params)) {
     let raw: string;
     try {
       raw = await readFile(path, 'utf8');
@@ -400,19 +411,87 @@ export async function readTerminalHostAttachmentInfo(params: Readonly<{
   return state.status === 'present' ? state.info : null;
 }
 
+/** The final descriptor rename publishes membership to every process using this Home.
+ * Subscribe before the retained census so a runner can attach during daemon recovery.
+ */
+export function observePublishedTerminalHostAttachments(params: Readonly<{
+  happyHomeDir: string;
+  signal: AbortSignal;
+  onUnavailable?: (error: unknown) => void;
+}>): (sessionId: string) => Promise<TerminalHostAttachmentInfo | null> {
+  const { happyHomeDir, signal } = params;
+  const directory = sessionsDir(happyHomeDir);
+  let members = new Map<string, string>();
+  let watcher: FSWatcher | undefined;
+  let unavailable = false;
+
+  const onError = (error: unknown) => {
+    watcher?.close();
+    unavailable = true;
+    if (!signal.aborted) params.onUnavailable?.(error);
+  };
+  const observeFile = async (target: Map<string, string>, filename: string) => {
+    const path = join(directory, filename);
+    let raw: string;
+    try {
+      raw = await readFile(path, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      target.delete(path);
+      return;
+    }
+    let record: { sessionId?: unknown; version?: unknown } | null;
+    try { record = JSON.parse(raw); } catch { record = null; }
+    const sessionId = record?.sessionId;
+    if (typeof sessionId === 'string' && (record?.version === 2 || record?.version === 3)
+      && (path === terminalHostFilePath(happyHomeDir, sessionId)
+        || remoteDevTerminalAttachmentPaths({ happyHomeDir, sessionId }).includes(path))) {
+      // Membership carries no host custody. Liveness still uses the exact reader.
+      target.set(path, sessionId);
+    } else {
+      target.delete(path);
+    }
+  };
+  const reconcile = async () => {
+    const snapshot = new Map<string, string>();
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (signal.aborted) return;
+      if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.json')) await observeFile(snapshot, entry.name);
+    }
+    members = snapshot;
+  };
+  let pending = (async () => {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (signal.aborted) return;
+    watcher = watch(directory, { persistent: false, signal }, (_event, filename) => {
+      if (filename !== null && !filename.endsWith('.json')) return;
+      pending = pending.then(async () => {
+        if (unavailable || signal.aborted) return;
+        if (filename === null) await reconcile();
+        else await observeFile(members, filename);
+      }).catch(onError);
+    });
+    watcher.on('error', onError);
+    await reconcile();
+  })().catch(onError);
+
+  return async (sessionId) => {
+    await pending;
+    if (signal.aborted) return null;
+    const location = { happyHomeDir, sessionId };
+    if (!unavailable && members.get(terminalHostFilePath(happyHomeDir, sessionId)) !== sessionId
+      && !remoteDevTerminalAttachmentPaths(location).some(path => members.get(path) === sessionId)) return null;
+    return await readTerminalHostAttachmentInfo(location);
+  };
+}
+
 async function removeRemoteDevBoundTerminalAttachmentInfo(params: Readonly<{
   happyHomeDir: string;
   sessionId: string;
   expectedHandle?: TerminalHostHandle;
   expectedAttachmentId?: TerminalAttachmentId | string;
 }>): Promise<boolean> {
-  const encodedPath = sessionFilePath(params.happyHomeDir, params.sessionId);
-  const paths = [encodedPath];
-  if (!params.sessionId.includes('/') && !params.sessionId.includes('\\')) {
-    const legacyPath = legacySessionFilePath(params.happyHomeDir, params.sessionId);
-    if (legacyPath !== encodedPath) paths.push(legacyPath);
-  }
-  for (const path of paths) {
+  for (const path of remoteDevTerminalAttachmentPaths(params)) {
     const removed = await withTerminalAttachmentMetadataLock(path, async () => {
       let raw: string;
       try {
@@ -482,6 +561,7 @@ function parseTerminalAttachmentInfo(
       && terminal.mode !== 'herdr'
       && terminal.mode !== 'windows_terminal'
       && terminal.mode !== 'windows_console'
+      && terminal.mode !== 'pty'
     ) {
       return null;
     }

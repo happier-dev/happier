@@ -1,7 +1,8 @@
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { readCapabilitySelectionCarrierV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { SessionMcpSelectionAuthoringV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SpawnConfigOptionValue } from '@happier-dev/protocol';
 
 import { readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
@@ -11,6 +12,7 @@ import {
   parseConnectedServicesLaunchAuth,
   type ConnectedServicesLaunchAuthIntent,
 } from '@/cli/connectedServicesLaunchAuth';
+import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag';
 import { assertSessionCommandArguments } from '../shared/assertSessionCommandArguments';
 
 /**
@@ -23,7 +25,7 @@ export type SessionCreateSpawnRequest = Readonly<{
   title?: string;
   initialInput?: Readonly<{ text: string }>;
   modelId?: string;
-  providerConnectionId?: string;
+  providerConnectionId?: string | null;
   permissionMode?: string;
   agentModeId?: string;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
@@ -41,6 +43,7 @@ export type SessionCreateSpawnRequest = Readonly<{
   terminal?: Readonly<Record<string, unknown>>;
   machineId?: string;
   serverId?: string;
+  connectedServicesAuthIntent?: ConnectedServicesLaunchAuthIntent;
 }>;
 
 export type ParsedSessionCreateSpawnOptions = Readonly<{
@@ -49,7 +52,6 @@ export type ParsedSessionCreateSpawnOptions = Readonly<{
   backendTargetKey: string | null;
   spawnAttemptId: string | null;
   resumeSpawnAttempt: boolean;
-  connectedServicesAuthIntent?: ConnectedServicesLaunchAuthIntent;
   spawnRequest: SessionCreateSpawnRequest;
 }>;
 
@@ -237,8 +239,8 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const backendTargetKeys = normalizeBackendTargetKeysFromCsv(backendRaw);
   const backendTargetKey = backendTargetKeys.length === 1 ? backendTargetKeys[0] : null;
   const modelId = (readFlagValue(argv, '--model') ?? '').trim();
-  const providerConnectionId = (readFlagValue(argv, '--provider-connection') ?? '').trim();
-  if (providerConnectionId && !modelId) {
+  const providerConnectionId = readProviderConnectionFlag(argv);
+  if (providerConnectionId !== undefined && !modelId) {
     throw new Error('--provider-connection requires --model.');
   }
   const permissionMode = (readFlagValue(argv, '--permission-mode') ?? '').trim();
@@ -297,11 +299,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   const capabilitySelection = readParsedJsonFlag(
     argv,
     '--mcp-selection-json',
-    (value) => {
-      const selection = readCapabilitySelectionCarrierV1({ mcpSelection: value });
-      if (!selection) throw new Error('Invalid MCP selection');
-      return selection;
-    },
+    (value) => ({ mcp: SessionMcpSelectionAuthoringV1Schema.parse(value) }),
   );
   const capabilitySelectionNames = {
     skills: { include: readRepeatedFlagValues(argv, '--skill'), exclude: readRepeatedFlagValues(argv, '--no-skill') },
@@ -318,14 +316,13 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     backendTargetKey,
     spawnAttemptId,
     resumeSpawnAttempt,
-    ...(connectedServicesAuthIntent ? { connectedServicesAuthIntent } : {}),
     spawnRequest: {
       directory: path,
       backendTargetKey,
       ...(title ? { title } : {}),
       ...(initialPrompt ? { initialInput: { text: initialPrompt } } : {}),
       ...(modelId ? { modelId } : {}),
-      ...(providerConnectionId ? { providerConnectionId } : {}),
+      ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(agentModeId ? { agentModeId } : {}),
       ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
@@ -339,6 +336,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       ...(terminal ? { terminal } : {}),
       ...(machineId ? { machineId } : {}),
       ...(serverId ? { serverId } : {}),
+      ...(connectedServicesAuthIntent ? { connectedServicesAuthIntent } : {}),
     },
   };
 }

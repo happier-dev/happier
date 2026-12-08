@@ -1,11 +1,12 @@
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
 import { SessionIdSchema } from '../idsV1.js';
 import { SpawnSessionTerminalSchema } from '../spawnSession.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
-import { LinkedExternalSessionQualifiedIdentityV1Schema } from './linkedSessionMetadata.js';
+import { LinkedExternalSessionQualifiedIdentityV1Schema, type LinkedExternalSessionV1 } from './linkedSessionMetadata.js';
 import {
   ExternalSessionOperationProgressV1Schema,
   ExternalSessionOperationSharedPresentationV1Schema,
@@ -83,6 +84,36 @@ export type ExternalSessionTakeoverStartInputV1 = z.infer<
   typeof ExternalSessionTakeoverStartInputV1Schema
 >;
 
+/** A person or agent chooses the destination; the host captures the linked source. */
+export const ExternalSessionTakeoverActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  request: z.strictObject({
+    v: z.literal(1),
+    idempotencyKey: PublicOperationIdSchema,
+    sessionId: PublicOperationSessionIdSchema,
+    plan: z.literal('takeover'),
+    targetStorageMode: z.enum(['external-linked', 'persisted']),
+    targetDirectory: ExternalSessionTakeoverTargetDirectoryV1Schema,
+    targetRuntimeMode: z.literal('terminal'),
+    terminal: z.optional(SpawnSessionTerminalSchema),
+  }),
+}));
+export type ExternalSessionTakeoverActionInputV1 = z.infer<typeof ExternalSessionTakeoverActionInputV1Schema>;
+
+/** Shared host adapter for the linked source used by UI and automated takeover. */
+export function captureExternalSessionTakeoverStartInputV1(
+  input: ExternalSessionTakeoverActionInputV1,
+  link: LinkedExternalSessionV1 | null | undefined,
+): ExternalSessionTakeoverStartInputV1 | null {
+  if (!link?.qualifiedIdentity || typeof link.linkedAtMs !== 'number'
+    || !Number.isFinite(link.linkedAtMs) || link.linkedAtMs < 0) return null;
+  return {
+    request: { ...input.request, source: {
+      machineId: link.machineId, remoteSessionId: link.remoteSessionId,
+      qualifiedIdentity: link.qualifiedIdentity, linkGeneration: String(link.linkedAtMs),
+    } },
+  };
+}
+
 /**
  * Public-safe descriptive reference. The owner machine resolves the private
  * claim from its canonical operation row and revalidates the exact revision.
@@ -146,6 +177,10 @@ export const ExternalSessionOperationActionErrorCodeV1Schema = lazyZodSchema(() 
   'not_allowed',
   'reconciliation_required',
   'source_unavailable',
+  'source_changed',
+  'read_failed',
+  'JSONL_RECORD_TOO_LARGE',
+  'required_items_failed',
   'internal_error',
 ]));
 export type ExternalSessionOperationActionErrorCodeV1 = z.infer<
@@ -206,6 +241,7 @@ export const ExternalSessionOperationActionResultV1Schema =
       ok: z.literal(true),
       operation: ExternalSessionOperationReferenceV1Schema,
       presentation: ExternalSessionOperationSharedPresentationV1Schema,
+      failureCause: z.optional(ActionFailureCauseV1Schema),
     }),
     z.strictObject({
       ok: z.literal(false),
@@ -230,10 +266,27 @@ export type ExternalSessionOperationActionResultV1 = z.infer<
   typeof ExternalSessionOperationActionResultV1Schema
 >;
 
+/** Full progress while retained, or the existing public result after compaction. */
+export const ExternalSessionOperationStatusResponseV1Schema = lazyZodSchema(() => z.union([
+  ExternalSessionOperationActionResponseV1Schema,
+  ExternalSessionOperationActionResultV1Schema,
+]));
+export type ExternalSessionOperationStatusResponseV1 = z.infer<
+  typeof ExternalSessionOperationStatusResponseV1Schema
+>;
+
 export function projectExternalSessionOperationActionResultV1(
   value: unknown,
   sessionId: string,
 ): ExternalSessionOperationActionResultV1 {
+  const semantic = ExternalSessionOperationActionResultV1Schema.safeParse(value);
+  if (semantic.success) {
+    if (semantic.data.ok && semantic.data.operation.sessionId !== sessionId) {
+      throw new Error('external_session_operation_session_mismatch');
+    }
+    return semantic.data;
+  }
+
   const response = ExternalSessionOperationActionResponseV1Schema.parse(value);
   if (!response.ok) return response;
   return ExternalSessionOperationActionResultV1Schema.parse({
@@ -246,6 +299,7 @@ export function projectExternalSessionOperationActionResultV1(
     presentation: projectExternalSessionOperationSharedPresentationV1(
       response.progress,
     ),
+    ...(response.progress.error?.failureCause ? { failureCause: response.progress.error.failureCause } : {}),
   });
 }
 

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -20,7 +20,9 @@ import {
     useSessionCockpitComposerBottomChromeHeight,
     useReportSessionCockpitComposerChromeHeight,
     useReportSessionCockpitActionRailRect,
+    useSessionCockpitTranscriptBottomClearance,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { reportVoiceCompanionSectionOnScreen } from './voiceCompanionSectionReveal';
 import { VoicePresenceAppShellMount } from './VoicePresenceAppShellMount';
 import { VOICE_ORB_BODY_SIZE } from './voicePresenceAnatomy';
 import { VoiceTopBarPresenceMount } from './VoiceTopBarPresence';
@@ -28,6 +30,7 @@ import { VoiceTopBarPresence } from './VoiceTopBarPresence';
 import { SessionCompanionContent } from '@/components/sessions/companion/SessionCompanionContent';
 import { useSessionCompanionController } from '@/components/sessions/companion/state/useSessionCompanionController';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '../attempt/useVoiceAttemptControl';
+import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 
 const keyboard = vi.hoisted(() => ({ height: 0 }));
 const viewport = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
@@ -92,6 +95,20 @@ function FramedDesktopComposer() {
     return null;
 }
 
+/** The same band with the Info pane docked at the right: the session column (and its composer) ends 360 px short of the window edge. */
+function FramedDesktopComposerBesideInfoPane(props: Readonly<{ rightInset: number }>) {
+    const report = useReportSessionCockpitComposerChromeHeight(true);
+    React.useEffect(() => { report(208, 900 - 651, props.rightInset); }, [props.rightInset, report]);
+    return null;
+}
+
+/** What the transcript and the composer each reserve, as the shell publishes them. */
+function Reservations() {
+    const transcript = useSessionCockpitTranscriptBottomClearance();
+    const composer = useSessionCockpitComposerBottomChromeHeight();
+    return <View testID="reservations" accessibilityValue={{ now: transcript, min: composer }} />;
+}
+
 function ActionRailObstacle(props: Readonly<{ rect: FrameRect | null }>) {
     const report = useReportSessionCockpitActionRailRect(props.rect !== null);
     React.useEffect(() => { report(props.rect); }, [props.rect, report]);
@@ -104,6 +121,23 @@ function orbX(screen: Awaited<ReturnType<typeof renderScreen>>): number {
 }
 
 describe('phone Island shell clearance', () => {
+    it.each(['island', 'orb'] as const)('does not subscribe to desktop pet preferences for a phone %s', async container => {
+        getStorage().setState(state => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const delivery = observeStorageSubscriptionDeliveries(paths => paths.some(path => (
+            (path[1] === 'settings' || path[1] === 'localSettings')
+            && (path.length === 2 || String(path[2]).startsWith('pets'))
+        )));
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+        try {
+            expect(screen.findByTestId('voice-presence-float-host')).toBeTruthy();
+            delivery.reset();
+            for (let index = 0; index < 5; index += 1) {
+                await act(async () => { getStorage().setState(state => ({ localSettings: { ...state.localSettings,
+                    petsCompanionSizeScale: index % 2 === 0 ? 1.2 : 1 } })); });
+            }
+            expect(delivery.count).toBe(0);
+        } finally { await screen.unmount(); delivery.restore(); }
+    });
     beforeEach(() => {
         keyboard.height = 0;
         installViewportBoundary();
@@ -186,6 +220,66 @@ describe('phone Island shell clearance', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['island', 'orb'] as const)('anchors the desktop %s to the session column where the composer ends, moving with the Info pane', async (container) => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        getStorage().setState((state) => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const scene = (rightInset: number) => <SessionCockpitChromeRegistryProvider>
+            <FramedDesktopComposerBesideInfoPane rightInset={rightInset} /><VoicePresenceAppShellMount />
+        </SessionCockpitChromeRegistryProvider>;
+        const rightEdge = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            await act(async () => { screen.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1440, height: 900 } } }); });
+            const frame = screen.findByTestId('voice-presence-float-body')!.props.style[0];
+            await act(async () => { screen.findByTestId('voice-presence-float-body')!.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } }); });
+            const float = screen.findByTestId('voice-presence-float-body')!.props.style;
+            const x = float[float.length - 1].transform.find((entry: { translateX?: number }) => entry.translateX !== undefined).translateX;
+            return x + float[0].width;
+        };
+        const screen = await renderScreen(scene(360));
+        try {
+            // The Info pane starts at x 1080: the float ends where the composer ends, one gutter in, never over the pane.
+            const besidePane = await rightEdge(screen);
+            expect(besidePane).toBeLessThanOrEqual(1080);
+            expect(besidePane).toBeGreaterThanOrEqual(1080 - 16);
+            // The pane closes: the column (and the float with it) reaches the window edge again.
+            await screen.update(scene(0));
+            const alone = await rightEdge(screen);
+            expect(alone).toBeGreaterThanOrEqual(1440 - 16);
+            expect(alone - besidePane).toBe(360);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['island', 'orb'] as const)('keeps the transcript clear of the docked desktop %s without lifting the composer', async (container) => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        getStorage().setState((state) => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><FramedDesktopComposer /><Reservations /><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+        try {
+            await act(async () => { screen.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1440, height: 900 } } }); });
+            const frame = screen.findByTestId('voice-presence-float-body')!.props.style[0];
+            await act(async () => { screen.findByTestId('voice-presence-float-body')!.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } }); });
+            const float = screen.findByTestId('voice-presence-float-body')!.props.style;
+            const y = float[float.length - 1].transform.find((entry: { translateY?: number }) => entry.translateY !== undefined).translateY;
+            // The transcript ends at the composer band's top (651): it keeps exactly what the float covers above it.
+            const reservations = screen.findByTestId('reservations')!.props.accessibilityValue;
+            expect(reservations.now).toBe(651 - y);
+            expect(reservations.min).toBe(0);
+        } finally { await screen.unmount(); }
+    });
+    it.each(['island', 'orb'] as const)('steps the desktop %s back while the Companion shows the call', async (container) => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        getStorage().setState((state) => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><FramedDesktopComposer /><Reservations /><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+        let withdraw: (() => void) | null = null;
+        try {
+            expect(screen.findHostByTestId('voice-presence-app-shell-root')).not.toBeNull();
+            await act(async () => { withdraw = reportVoiceCompanionSectionOnScreen(); });
+            expect(screen.findHostByTestId('voice-presence-app-shell-root')).toBeNull();
+            expect(screen.findByTestId('reservations')!.props.accessibilityValue.now).toBe(0);
+        } finally { (withdraw as (() => void) | null)?.(); await screen.unmount(); }
+    });
+
     afterEach(() => {
         focusedInput?.remove();
         focusedInput = null;
@@ -215,7 +309,7 @@ describe('phone Island shell clearance', () => {
         function Scene() {
             const controller = useSessionCompanionController({ sessionId: session.id, serverId: 'server-a', openFullSurface });
             return <><VoiceTopBarPresenceMount /><SessionCompanionContent session={session} controller={controller}
-                boardBinding={null} resolvePrimaryHost={() => null} testID="companion-scroll" /></>;
+                boardBinding={null} testID="companion-scroll" /></>;
         }
         // Render the actual pill independently of phone placement for this scroll-contract slice.
         function Pill() { return <VoiceTopBarPresence voice={useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL)} />; }
@@ -235,7 +329,7 @@ describe('phone Island shell clearance', () => {
             expect(scrollY).toBe(0);
             expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
             expect(screen.findByTestId('voice-top-bar-label')?.props['aria-expanded']).toBe(false);
-            expect(screen.findByTestId('companion-scroll-voice-glance-mute')).not.toBeNull();
+            expect(screen.findByTestId('companion-scroll-voice-glance-transport-mute')).not.toBeNull();
         } finally { await screen.unmount(); }
     });
 

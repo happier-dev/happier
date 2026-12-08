@@ -20,11 +20,12 @@ type AuthorityMarker = Readonly<{
 export async function resolveDaemonExecutionRunBrokerAuthority(
   request: DaemonExecutionRunBrokerAuthorityRequestV1,
   deps: Readonly<{
-    currentIdentity: Readonly<{ serverIdentityId: string; accountId: string; machineId: string }> | null;
+    currentIdentity: Readonly<{ serverIdentityId: string; machineId: string }> | null;
     listMarkers: () => Promise<readonly AuthorityMarker[]>;
     isPidAlive: (pid: number) => boolean | Promise<boolean>;
     resolveLiveAuthority: (input: Readonly<{
       sessionId: string | null;
+      requestingAccountId: string;
       executionRunId: string;
       expectedIntent?: ExecutionRunIntent;
       expectedOccurrenceId: string | null;
@@ -39,19 +40,20 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
   });
   if (!deps.currentIdentity
     || deps.currentIdentity.serverIdentityId !== request.serverIdentityId
-    || deps.currentIdentity.accountId !== request.requestingAccountId
     || deps.currentIdentity.machineId !== request.workerMachineId) {
     return deny('identity_mismatch');
   }
   const marker = (await deps.listMarkers()).find(candidate => candidate.runId === request.executionRunId);
   if (!marker) return deny('not_found');
-  if (marker.status !== 'running') return deny('terminal');
+  // Markers route to the owner; the live owner checks requester scope and occurrence.
+  // A resume provisions credentials before publishing its updated marker.
   if (!await deps.isPidAlive(marker.pid)) return deny('runtime_unavailable');
 
   let live: SessionExecutionRunBrokerAuthorityResponseV1;
   try {
     live = await deps.resolveLiveAuthority({
       sessionId: marker.happySessionId,
+      requestingAccountId: request.requestingAccountId,
       executionRunId: request.executionRunId,
       ...(request.expectedIntent !== undefined ? { expectedIntent: request.expectedIntent } : {}),
       expectedOccurrenceId: request.expectedOccurrenceId,
@@ -81,6 +83,8 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
     executionRunId: request.executionRunId,
     occurrenceId: live.occurrenceId,
     parentSessionId: live.parentSessionId,
+    ...(live.parentSessionId === null && live.workflowRunId ? { workflowRunId: live.workflowRunId } : {}),
+    ...(live.projectSourceRef ? { projectSourceRef: live.projectSourceRef } : {}),
     intent: live.intent,
     runtimeState: live.runtimeState,
     activeTurnId: live.activeTurnId ?? null,

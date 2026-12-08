@@ -4,6 +4,9 @@ import { decodeBase64 } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AccountSettings, AccountEncryptionCurrentnessResponse, SessionFollowPendingObservationV1,
     SessionFollowUpdateEnvelopeV1, V2SessionRecord, WorkerUpdateV1 } from '@happier-dev/protocol';
+import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { deriveSessionFollowWakeEventLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { createDiscussion } from '@/app/discussions/mutations';
 import type { SessionFollowObservePendingRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -23,7 +26,7 @@ import { readSessionManagerInTx, setSessionManager } from '@/app/session/follow/
 import { parseStoredSessionLatestTurnStatus } from '@/app/session/listing/rows';
 import { readCurrentSourceSessionFollowFrontier, writeSessionFollowFrontierColumns } from '@/app/session/relations/sessionEdgeFrontier';
 import { acknowledgeSessionFollowFrontierInTx, authorizeSessionFollowSourceKeyPreparer, observePendingSessionFollowForDestinationInTx,
-    projectSessionFollowSourceForRunnerInTx, setSessionFollowSource } from './sessionFollowEdgeService';
+    projectSessionFollowSourceForRunnerInTx, removeSessionFollowSource, setSessionFollowSource } from './sessionFollowEdgeService';
 import { acknowledgeAccountVoiceFollowInTx, observePendingAccountVoiceFollowInTx, setAccountSessionFollow } from './accountFollowService';
 import { acknowledgeAdmittedSessionFollowInputInTx } from './sessionFollowEdgeService';
 import { readAdmittedSessionFollowInputInTx, sessionFollowInputFrontiers } from './sessionFollowRuleProgress';
@@ -51,12 +54,21 @@ import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/
 import { clearSessionExplicitStopV1FromMetadata, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionFollowReceiverAvailabilityChangedV1 } from '@happier-dev/protocol/changes';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+
+async function publishAcceptedTurnFixture(sessionId: string, turnId: string): Promise<void> {
+    await db.sessionTurn.upsert({
+        where: { sessionId_turnId: { sessionId, turnId } },
+        create: { sessionId, turnId, status: 'in_progress', startedAt: 1n, updatedAt: 1n },
+        update: {},
+    });
+}
 
 describe('session → Follow WorkerUpdate acceptance', () => {
     let harness: LightSqliteHarness;
     const cleanups: (() => void | Promise<void>)[] = [];
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-stalled-', initAuth: true,
-        env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } }); }, 180_000);
+        env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: 'true' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => {
         for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -169,9 +181,11 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 },
             },
         };
+        type SourceMaterialController = import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver').SessionFollowSourceMaterialController;
+        type RunnerHydratorDeps = import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator').SessionFollowHydratorDeps;
         type HydratedUpdate = SessionFollowUpdateEnvelopeV1 & { workerUpdate?: WorkerUpdateV1 };
         const { createSessionFollowSourceHydrator } = await vi.importActual<{
-            createSessionFollowSourceHydrator: (options: Omit<typeof hydrateOptions, 'deps'> & { deps?: typeof hydrateOptions.deps }) => (input: {
+            createSessionFollowSourceHydrator: (options: Omit<typeof hydrateOptions, 'deps'> & { deps?: RunnerHydratorDeps; sourceMaterialResolver?: SourceMaterialController }) => (input: {
                 observation: SessionFollowPendingObservationV1; signal: AbortSignal;
             }) => Promise<HydratedUpdate | null>;
         }>('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator');
@@ -189,11 +203,12 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const { createSessionFollowContextReconciler } = await vi.importActual<{
             createSessionFollowContextReconciler: (options: {
                 session: typeof session; hydrateObservation: typeof hydrateObservation; maxFollowContextUtf8Bytes: number;
+                sourceMaterialController?: SourceMaterialController;
             }) => (input: { signal: AbortSignal; deliveryIntent: 'wake' | 'natural'; maxFollowContextUtf8Bytes?: number;
                 followDeliveries?: readonly { delivery: SessionFollowInputV1; localInputId: string; userMessageSeq: number | null }[] }) => Promise<PreparedContext | null>;
         }>('../../../../../cli/src/agent/runtime/session/follow/sessionFollowContextReconciler');
-        const makeReconciler = () => createSessionFollowContextReconciler({
-            session, hydrateObservation, maxFollowContextUtf8Bytes: 8192,
+        const makeReconciler = (sourceMaterialController?: SourceMaterialController) => createSessionFollowContextReconciler({
+            session, hydrateObservation, maxFollowContextUtf8Bytes: 8192, sourceMaterialController,
         });
         const reconcile = makeReconciler();
         const wake = (owner = reconcile) => owner({ signal: new AbortController().signal, deliveryIntent: 'wake' });
@@ -233,7 +248,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 managerSessionId: null, expectedManagerSessionId: destination.id, authentication })).toMatchObject({ ok: true });
         };
         const acceptedPrompts: string[] = [];
-        const originals = async (usePublisherSocket = false, entry: 'receiver' | 'source' = 'receiver') => {
+        const placeDestination = async () => {
             const homeId = await getOrCreateServerIdentityId();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(),
                 active: true, metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -243,6 +258,11 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 metadata: JSON.stringify({ machineId: machine.id, path: '/receiver', host: 'host' }),
                 runtimeMachineTarget: { homeId, accountId: account.id, sessionId: destination.id,
                     machineId: machine.id, installationId: machine.installationId! } } });
+            return { homeId, machine };
+        };
+        const originals = async (usePublisherSocket = false, entry: 'receiver' | 'source' = 'receiver',
+            runnerSourceDataKey?: Uint8Array) => {
+            const { homeId, machine } = await placeDestination();
             if (entry === 'source') {
                 await db.accessKey.create({ data: { accountId: account.id, sessionId: source.id, machineId: machine.id, data: 'opaque' } });
                 await db.session.update({ where: { id: source.id }, data: {
@@ -371,33 +391,53 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 }
                 return response;
             };
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const { runWithServerHttpBaseUrl } = await vi.importActual<{
                 runWithServerHttpBaseUrl: <T>(origin: string, run: () => Promise<T>) => Promise<T>;
             }>('../../../../../cli/src/api/client/serverHttpBaseUrl');
             session.runSessionFollowSourceRequest = ({ request }) => runWithServerHttpBaseUrl('http://original-follow.test', request);
             // Original hydration uses the same real authenticated source reads
             // as the dispatcher. Only the HTTP carrier is adapted to Fastify.
-            hydrateObservation = createSessionFollowSourceHydrator({ session, credentials: { token, encryption: null } });
-            const { createSessionFollowOccurrenceDispatcher } = await vi.importActual<{
-                createSessionFollowOccurrenceDispatcher(input: { accountId: string; credentials: { token: string; encryption: null };
-                    serverId: string; serverHttpBaseUrl: string; machineId: string; installationId: string; signal: AbortSignal;
-                    isCurrent: () => Promise<boolean>; subscribeInvalidation: () => () => void;
-                    isPersonalCurrent: () => boolean;
-                    rulesCache?: unknown;
-                    resolveSourceKeyContext: () => Promise<null>; dispatchPersonal: () => Promise<void> }): {
-                        dispatch(occurrence: SessionFollowRuleSourceOccurrenceV1): Promise<unknown>;
-                        dispatchReceiverRange(input: { observations: SessionFollowPendingObservationV1[]; destinationSessionId: string }): Promise<unknown>;
-                        dispose(): void;
-                    };
-            }>('../../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher');
-            const { createAccountSessionFollowRuleCache } = await vi.importActual<{
-                createAccountSessionFollowRuleCache(input: { accountId: string; credentials: { token: string; encryption: null };
-                    serverHttpBaseUrl: string; signal: AbortSignal; isCurrent: () => Promise<boolean>;
-                    subscribeInvalidation: () => () => void }): { dispose(): void; hasEnabledSessionReceiver(sessionId: string): Promise<boolean>;
-                      originalWork: { state(receiver: string, original: Extract<SessionFollowInputV1['original'], { sourceSessionId: string }>): unknown };
-                      observeSourceChange(sessionId: string | null, receiver?: true): void };
-            }>('../../../../../cli/src/agent/runtime/session/follow/accountSessionFollowRuleCache');
+            let sourceMaterialController: SourceMaterialController | undefined;
+            if (runnerSourceDataKey) {
+                const { createSessionFollowSourceMaterialResolver } = await vi.importActual<
+                    typeof import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver')
+                >('../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver');
+                const { encryptSessionPayload } = await vi.importActual<
+                    typeof import('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec')
+                >('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+                const { fetchSessionFollowSourceProjection } = await vi.importActual<
+                    typeof import('../../../../../cli/src/session/transport/http/sessionFollowSourceProjectionHttp')
+                >('../../../../../cli/src/session/transport/http/sessionFollowSourceProjectionHttp');
+                sourceMaterialController = createSessionFollowSourceMaterialResolver();
+                sourceMaterialController.installPreparedDataKey({ sourceSessionId: source.id, dataKey: runnerSourceDataKey });
+                cleanups.push(sourceMaterialController.dispose);
+                const ctx = { encryptionKey: runnerSourceDataKey, encryptionVariant: 'dataKey' as const };
+                const encrypt = (payload: unknown) => encryptSessionPayload({ ctx, payload });
+                hydrateObservation = createSessionFollowSourceHydrator({ session, credentials: { token, encryption: null },
+                    sourceMaterialResolver: sourceMaterialController, deps: {
+                        fetchRunnerSourceProjection: async request => {
+                            // Keep the real Home's grant, route and transcript selection. The
+                            // external Runner read returns those bytes as E2EE source content.
+                            const projection = await fetchSessionFollowSourceProjection(request);
+                            if (!projection) return null;
+                            return { ...projection,
+                                source: { ...projection.source, encryptionMode: 'e2ee',
+                                    metadata: projection.source.metadata === null ? null : encrypt(JSON.parse(projection.source.metadata)) },
+                                messages: projection.messages.map(row => ({ ...row, content: row.content.t === 'plain'
+                                    ? { t: 'encrypted', c: encrypt(row.content.v) } : row.content })),
+                            };
+                        },
+                    } });
+            } else {
+                hydrateObservation = createSessionFollowSourceHydrator({ session, credentials: { token, encryption: null } });
+            }
+            const { createSessionFollowOccurrenceDispatcher } = await vi.importActual<
+                typeof import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher')
+            >('../../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher');
+            const { createAccountSessionFollowRuleCache } = await vi.importActual<
+                typeof import('../../../../../cli/src/agent/runtime/session/follow/accountSessionFollowRuleCache')
+            >('../../../../../cli/src/agent/runtime/session/follow/accountSessionFollowRuleCache');
             const { createRequesterCurrentnessSocketHarness } = await vi.importActual<{
                 createRequesterCurrentnessSocketHarness(): Promise<{ close(): Promise<void> }>;
             }>('../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness');
@@ -410,21 +450,24 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 serverHttpBaseUrl: 'http://original-follow.test', signal: lifetime.signal,
                 isCurrent: async () => true, subscribeInvalidation: () => () => {} });
             cleanups.push(() => { lifetime.abort(); rulesCache.dispose(); });
-            const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: account.id, credentials: { token, encryption: null },
+            const dispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> = createSessionFollowOccurrenceDispatcher({
+                accountId: account.id, credentials: { token, encryption: null },
                 serverId: homeId, serverHttpBaseUrl: 'http://original-follow.test', machineId: machine.id,
                 installationId: machine.installationId!, signal: new AbortController().signal, isCurrent: async () => true,
                 isPersonalCurrent: () => false,
                 rulesCache,
+                dispatchReceiverRange: async (request, publisher) => { await dispatcher.dispatchReceiverRange(request, publisher); },
                 subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null, dispatchPersonal: async () => {} });
             cleanups.push(() => dispatcher.dispose());
             const deliveries: { delivery: SessionFollowInputV1; localInputId: string; userMessageSeq: number | null }[] = [];
             // Match the real host's request-lifetime owner. Tests which replace
             // that host must explicitly restart it instead of dropping custody
             // at every preparation boundary.
-            let originalReconcile = makeReconciler();
-            const restart = () => { originalReconcile = makeReconciler(); };
+            let originalReconcile = makeReconciler(sourceMaterialController);
+            const restart = () => { originalReconcile = makeReconciler(sourceMaterialController); };
             const dispatchReceiverPending = async (observations?: SessionFollowPendingObservationV1[]) => dispatcher.dispatchReceiverRange({
-                observations: observations ?? (await observe()).observations, destinationSessionId: destination.id,
+                observations: (observations ?? (await observe()).observations).filter(row => 'sourceSessionId' in row),
+                destinationSessionId: destination.id,
             });
             const sourceListeners = new Set<(sessionId: string | null, receiver?: true, availabilityChanged?: boolean) => void>();
             let requesterCurrent = true;
@@ -482,15 +525,13 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 }
             };
             const prepare = async (intent: 'natural' | 'wake', maxFollowContextUtf8Bytes?: number, collectRetainedContext = false,
-                recovery: 'configured' | 'receiver' | 'admitted' = 'configured') => {
+                recovery: 'configured' | 'receiver' | 'admitted' = 'configured', retainWake = false) => {
                 if (recovery === 'receiver') await dispatchReceiverPending();
                 else if (recovery === 'configured') await dispatchPending();
                 for (;;) {
                     const retained = collectRetainedContext ? await db.sessionPendingMessage.findMany({
-                        // Wake input remains the primary claim; only quiet
-                        // originals may authorize retained-context traversal.
                         where: { sessionId: destination.id, localId: { in: deliveries
-                            .filter(row => row.delivery.delivery === 'next_turn').map(row => row.localInputId) } },
+                            .filter(row => retainWake || row.delivery.delivery === 'next_turn').map(row => row.localInputId) } },
                         select: { localId: true },
                     }) : [];
                     const materialized = await materializeNextPendingMessage({ actorUserId: account.id, sessionId: destination.id,
@@ -520,12 +561,13 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 return prepared;
             };
             const settleAcceptance = async (localId: string) => {
-                expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: destination.id,
+                await publishAcceptedTurnFixture(destination.id, 'receiver-turn');
+                const settlement = await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: destination.id,
                     publisherAuthority: { accountId: account.id, sessionId: destination.id, machineId: machine.id,
                         committedFence: (await db.session.findUniqueOrThrow({ where: { id: destination.id } })).lastActiveAt },
                     localId, acceptedTurn: { kind: 'followUp', turnId: 'receiver-turn' },
-                    acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: 1, delivery: { kind: 'followUp', turnId: 'receiver-turn' } } } }))
-                    .toMatchObject({ ok: true, didResolve: true });
+                    acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: 1, delivery: { kind: 'followUp', turnId: 'receiver-turn' } } } });
+                expect(settlement, JSON.stringify(settlement)).toMatchObject({ ok: true, didResolve: true });
             };
             const { createSessionProviderInputOutcomeNormalizer } = await vi.importActual<{
                 createSessionProviderInputOutcomeNormalizer(input: {
@@ -569,6 +611,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             };
             return { prepare, accept, acceptNative, settleAcceptance, replacePublisher, stopPublisher, deliveries, restart, dispatchPending, machine,
                 dispatchReceiverPending, admissionFault, admissionOutcomes, routeReadBarrier, heartbeatSourcePublisher,
+                sourceMaterialController,
                 requests, rulesCache, sourceChanged, recoveries, dispatchOccurrence: dispatcher.dispatch,
                 dispatchReceiverRange: dispatcher.dispatchReceiverRange, credentials: { token, encryption: null } };
         };
@@ -604,7 +647,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             await db.session.update({ where: { id: source.id }, data: { seq } });
             return seq;
         };
-        return { account, authentication, hydrateOptions, hydrationReads, source, destination, observe, wake, makeReconciler, offline, acknowledgements, advanceTranscript,
+        return { account, authentication, hydrateOptions, hydrationReads, source, destination, observe, wake, makeReconciler, offline, acknowledgements, advanceTranscript, placeDestination,
             commitWorkerWake, ackTransport, follow, detachManager, originals, appendReply, appendReport, appendTurnInput, recordTerminalTurn, acceptedPrompts };
     }
 
@@ -819,6 +862,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             { prompt: 'Choose the deployment region?', choices: [{ label: 'Europe', description: 'Keep the existing European deployment' }] },
             { prompt: 'Which revision?' },
         ]);
+        await publishAcceptedTurnFixture(manager.id, 'manager-turn');
         expect((await resolveAcceptedPendingDelivery({ actorUserId: f.account.id, sessionId: manager.id,
             publisherAuthority: managerFence, localId: managerInput.message.localId,
             acceptedTurn: { kind: 'followUp', turnId: 'manager-turn' },
@@ -966,6 +1010,83 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         }
     });
 
+    it.each(['source mute', 'relation policy', 'manager replacement'] as const)(
+        'ACKs native acceptance after %s without replaying or updating a successor route', async change => {
+        const f = await fixture();
+        await f.follow();
+        const intake = await f.originals();
+        const seq = await f.appendReport('Accepted before the Follow configuration changed');
+        const prepared = await intake.prepare('natural');
+        expect(prepared?.representedFollowLocalInputIds).toHaveLength(1);
+        const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: f.source.id } });
+        f.ackTransport.beforeAcknowledge = async () => {
+            if (change === 'source mute') expect(await changeDeliveryMute({ accountId: f.account.id, authentication: f.authentication,
+                receiver: { kind: 'session', sessionId: f.destination.id },
+                scope: { kind: 'source', source: { kind: 'session', sessionId: f.source.id } }, operation: 'set',
+            })).toMatchObject({ ok: true });
+            else if (change === 'relation policy') await db.sessionFollowEdge.updateMany({ where: { destinationSessionId: f.destination.id },
+                data: { policyJson: serializeFollowPolicyV1({ preset: 'custom', events: {} }) } });
+            else await db.sessionFollowEdge.update({ where: { managerSourceSessionId: f.source.id },
+                data: { attachedAt: new Date(manager.attachedAt.getTime() + 1), deliveredTranscriptSeq: 0 } });
+        };
+        await intake.accept(prepared!);
+        expect(await Promise.all(f.acknowledgements)).toEqual([expect.objectContaining({ ok: true,
+            delivered: expect.objectContaining({ transcriptSeq: seq }) })]);
+        expect(await db.sessionFollowEdge.findUniqueOrThrow({ where: { destinationSessionId_sourceSessionId_relation: {
+            destinationSessionId: f.destination.id, sourceSessionId: f.source.id, relation: 'follower',
+        } } })).toMatchObject({ deliveredTranscriptSeq: seq });
+        expect(await inTx(tx => readSessionManagerInTx(tx, f.source.id)))
+            .toMatchObject({ deliveredTranscriptSeq: change === 'manager replacement' ? 0 : seq });
+        expect(f.acceptedPrompts).toHaveLength(1);
+        expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(1);
+        if (change !== 'manager replacement') {
+            await f.appendReport('A fresh original must obey the changed configuration');
+            // Ordinary observation retains route headers for suppression;
+            // fresh content admission, not header absence, is the boundary.
+            await intake.dispatchPending();
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: f.destination.id, status: 'queued' } })).toBe(0);
+            expect(f.acceptedPrompts).toHaveLength(1);
+            if (change === 'source mute') expect(await inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+                principal: { kind: 'destination_runtime', destinationRuntimeAccountId: f.account.id, authentication: f.authentication },
+                destinationSessionId: f.destination.id,
+                request: { v: 1, sourceSessionId: f.source.id, relation: 'follower',
+                    afterTranscriptSeq: seq, observedTranscriptSeq: seq + 1, limit: 1 },
+            }))).toBeNull();
+        }
+    });
+
+    it.each(['current source Turn', 'historical transcript coverage', 'unknown historical coverage'] as const)(
+        'does not let an accepted terminal ACK overwrite a detached and re-added follower frontier (%s)', async chronology => {
+        const f = await fixture();
+        await f.follow({ preset: 'everything' });
+        await f.recordTerminalTurn('worker-turn', 'completed', { startSeqInclusive: 1, endSeqInclusive: 1 });
+        const intake = await f.originals();
+        const prepared = await intake.prepare('natural');
+        expect(prepared?.representedFollowLocalInputIds).toHaveLength(1);
+        expect(intake.deliveries[0]?.delivery.original).toMatchObject({ sourceTurn: { id: 'worker-turn', status: 'completed' } });
+        const edgeKey = { destinationSessionId: f.destination.id, sourceSessionId: f.source.id, relation: 'follower' };
+        let successor: Awaited<ReturnType<typeof db.sessionFollowEdge.findUniqueOrThrow>> | undefined;
+        f.ackTransport.beforeAcknowledge = async () => {
+            expect(await removeSessionFollowSource({ accountId: f.account.id, authentication: f.authentication,
+                sourceSessionId: f.source.id, destinationSessionId: f.destination.id })).toMatchObject({ ok: true });
+            if (chronology === 'historical transcript coverage') await f.appendTurnInput('later-source-turn');
+            await f.recordTerminalTurn('later-source-turn', 'failed', chronology === 'historical transcript coverage'
+                ? { startSeqInclusive: 2, endSeqInclusive: 2 } : undefined);
+            await f.follow({ preset: 'everything' });
+            successor = await db.sessionFollowEdge.findUniqueOrThrow({ where: { destinationSessionId_sourceSessionId_relation: edgeKey } });
+            expect(successor).toMatchObject({ deliveredTurnId: 'later-source-turn', deliveredTurnStatus: 'failed' });
+            if (chronology !== 'current source Turn') {
+                await f.appendTurnInput('third-source-turn');
+                await f.recordTerminalTurn('third-source-turn', 'completed', { startSeqInclusive: 3, endSeqInclusive: 3 });
+            }
+        };
+        await intake.accept(prepared!);
+        expect(await Promise.all(f.acknowledgements)).toEqual([expect.objectContaining({ ok: true })]);
+        expect(await db.sessionFollowEdge.findUniqueOrThrow({ where: { destinationSessionId_sourceSessionId_relation: edgeKey } })).toEqual(successor);
+        expect(f.acceptedPrompts).toHaveLength(1);
+        expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(1);
+    });
+
     it('keeps a late ready original on the already accepted terminal Turn occurrence', async () => {
         const f = await fixture();
         await f.follow({ preset: 'everything' });
@@ -1101,7 +1222,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(receipt.followSources ?? []).toHaveLength(route === 'ordinary-only' ? 0 : 1);
     });
 
-    it('accepts one failed Turn without native ready through manager, ordinary and rule routes, then accepts a distinct later Turn', async () => {
+    it('accepts an observed host loss as one failed Turn through manager, ordinary and rule routes, then accepts a distinct later Turn', async () => {
         const f = await fixture('in_progress', { preset: 'important' });
         await f.follow({ preset: 'quiet' });
         const ruleId = randomUUID();
@@ -1124,12 +1245,32 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         await db.sessionMessage.create({ data: { sessionId: f.source.id, seq: 2, localId: randomUUID(), messageRole: 'agent',
             content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: partialText } } } },
             transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
-        await db.sessionTurn.create({ data: { sessionId: f.source.id, turnId: 'worker-turn', status: 'failed',
-            startedAt: terminalAt - 1n, updatedAt: terminalAt, terminalAt,
+        await db.sessionTurn.create({ data: { sessionId: f.source.id, turnId: 'worker-turn', status: 'in_progress',
+            startedAt: terminalAt - 1n, updatedAt: terminalAt - 1n,
             transcriptAnchorsJson: JSON.stringify({ startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 }) } });
-        await db.session.update({ where: { id: f.source.id }, data: { seq: 2, active: false, latestTurnStatus: 'failed' } });
+        await db.session.update({ where: { id: f.source.id }, data: { seq: 2, active: false } });
+        const { stageObservedExit } = await vi.importActual<{
+            stageObservedExit: (input: {
+                trackedSession: { pid: number; happySessionId: string; activeTurnId: string };
+                hostLost: boolean;
+                observedAt: number;
+                enqueueExactTurnEnd: (mutation: unknown) => Promise<void>;
+                releaseMarkerEvidence: () => Promise<void>;
+            }) => Promise<unknown>;
+        }>('../../../../../cli/src/daemon/sessions/stageObservedExit');
+        await stageObservedExit({
+            trackedSession: { pid: 2835242, happySessionId: f.source.id, activeTurnId: 'worker-turn' },
+            hostLost: true,
+            observedAt: Number(terminalAt),
+            enqueueExactTurnEnd: async (mutation) => {
+                await expect(applySessionTurnMutation({ actorUserId: f.account.id, authentication: f.authentication, mutation }))
+                    .resolves.toMatchObject({ ok: true, didApply: true });
+            },
+            releaseMarkerEvidence: async () => {},
+        });
         const failed = await intake.prepare('wake');
         expect(failed?.workerUpdates).toMatchObject([{ ownerState: 'failed', result: partialText,
+            runtimeIssueV1: { code: 'session_host_lost', status: 'failed' },
             transcriptPointer: { kind: 'session', sessionId: f.source.id, seq: 2 } }]);
         expect(failed?.representedFollowLocalInputIds).toHaveLength(1);
         const localId = failed!.representedFollowLocalInputIds![0]!;
@@ -1385,17 +1526,51 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(1);
     });
 
-    it('rejoins accepted original custody after a pre-commit ACK failure, new occurrence, publisher restart and route change', async () => {
+    it.each([false, true])('rejoins accepted original custody after a pre-commit ACK failure and leaves the unrepresented suffix in order (B5 active: %s)', async b5 => {
         const f = await fixture();
         await f.follow();
         const original = await f.originals();
         await f.appendReport('Occurrence A');
+        const addressed = b5 ? await (async () => {
+            const content = { v: 1 as const, parts: [
+                { t: 'mention' as const, participant: { kind: 'session' as const, sessionId: f.destination.id } },
+                { t: 'text' as const, text: 'A separate addressed question' },
+            ] };
+            const request = buildDiscussionMutationRequestBodyV1({
+                kind: 'create', creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'B5 addressing' } },
+                participants: [{ kind: 'session', sessionId: f.destination.id }],
+                firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content,
+                    mentionedAccountIds: [], mentionedSessionIds: [f.destination.id] },
+            });
+            const created = await createDiscussion({ actorAccountId: f.account.id, authentication: f.authentication, request });
+            if (!created.ok) throw new Error(created.error);
+            const message = created.value.firstMessage;
+            if (!message) throw new Error('The addressed Discussion had no committed message');
+            const { observations } = await f.observe();
+            const discussion = observations.find(row => !('sourceSessionId' in row) && 'addressing' in row);
+            expect(discussion).toMatchObject({ addressing: { messageId: message.id, participantSessionId: f.destination.id } });
+            const observation = observations.find(row => 'sourceSessionId' in row && row.relation === 'manager');
+            if (!observation || !('sourceSessionId' in observation) || observation.relation !== 'manager' || 'kind' in observation)
+                throw new Error('Expected the current manager observation');
+            const wakeObservations = [{ policy: observation.policy, sourceSessionId: f.source.id,
+                relation: 'manager' as const, attachedAt: observation.attachedAt, expected: observation.delivered, consumed: observation.observed }];
+            const wakeAdmission = { observations: wakeObservations, eventLocalId: deriveSessionFollowWakeEventLocalIdV1({
+                destinationSessionId: f.destination.id, publisherGeneration: '1', observations: wakeObservations,
+            }) };
+            const input = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: f.source.id, seq: 1 } });
+            await db.sessionMessage.update({ where: { id: input.id }, data: {
+                autonomousExchangeState: { v: 1, observedStarts: 5, pauseAtStarts: null, stopped: false, afterTurns: 5 },
+            } });
+            expect((await f.observe({ wakeAdmission })).wakeAdmission).toMatchObject({ status: 'held', code: 'autonomous_check_in' });
+            return discussion;
+        })() : null;
         const first = await original.prepare('natural');
         f.ackTransport.beforeAcknowledge = async () => { throw new Error('ACK transport failed before progress transaction'); };
         await original.accept(first!);
         await Promise.allSettled(f.acknowledgements);
         expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(1);
         const secondSeq = await f.appendReport('Occurrence B');
+        const suffix = [await f.appendReport('Occurrence C'), await f.appendReport('Occurrence D')];
         await db.session.update({ where: { id: f.destination.id }, data: { publisherGeneration: 2n } });
         await f.detachManager();
         await f.follow({ preset: 'everything' });
@@ -1409,9 +1584,23 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(await Promise.all(f.acknowledgements.slice(1))).toEqual([
             expect.objectContaining({ ok: true, delivered: expect.objectContaining({ transcriptSeq: secondSeq }) }),
         ]);
-        expect((await f.observe()).observations).toEqual([]);
-        expect(await original.prepare('natural')).toBeNull();
+        const pending = await db.sessionPendingMessage.findMany({
+            where: { sessionId: f.destination.id, status: 'queued' },
+            orderBy: [{ position: 'asc' }, { createdAt: 'asc' }, { localId: 'asc' }],
+        });
+        expect(pending.map(row => {
+            const occurrence = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1?.original;
+            return occurrence && 'sourceMessage' in occurrence ? occurrence.sourceMessage.seq : null;
+        })).toEqual(suffix);
         expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(2);
+        for (const row of pending) {
+            const next = await original.prepare('natural');
+            expect(next?.representedFollowLocalInputIds).toEqual([row.localId]);
+            await original.accept(next!);
+        }
+        expect((await f.observe()).observations).toEqual(addressed ? [addressed] : []);
+        expect(await original.prepare('natural')).toBeNull();
+        expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(4);
     });
 
     it.each([
@@ -1461,6 +1650,32 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(f.acceptedPrompts.map(prompt => [prompt.includes('Held reverseA'), prompt.includes('Held reverseB')]))
             .toEqual([[true, false], [false, true]]);
         expect((await f.observe()).observations).toEqual([]);
+    });
+
+    it('represents two worker reports queued behind a busy receiver in one Follow intake', async () => {
+        const f = await fixture();
+        await f.detachManager();
+        await f.follow({ preset: 'everything' });
+        const original = await f.originals();
+        const firstSeq = await f.appendReport('First busy report');
+        const secondSeq = await f.appendReport('Second busy report');
+        await original.dispatchPending();
+        const actor = { actorUserId: f.account.id, sessionId: f.destination.id };
+        const receiver = await db.session.findUniqueOrThrow({ where: { id: f.destination.id } });
+        expect(await materializeNextPendingMessage({ ...actor,
+            publisherAuthority: { accountId: f.account.id, sessionId: f.destination.id,
+                machineId: original.machine.id, committedFence: receiver.lastActiveAt },
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'active_unsteerable',
+        })).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn' });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: f.destination.id, status: 'queued' } })).toBe(2);
+
+        const prepared = await original.prepare('wake', undefined, true, 'admitted', true);
+        expect(prepared?.workerUpdates).toMatchObject([
+            { transcriptPointer: { seq: firstSeq } }, { transcriptPointer: { seq: secondSeq } },
+        ]);
+        await original.accept(prepared!);
+        expect(f.acceptedPrompts).toHaveLength(1);
+        expect(await db.sessionMessage.count({ where: { sessionId: f.destination.id, acceptedTurnId: 'receiver-turn' } })).toBe(2);
     });
 
     it('releases a stopped receiver original once from Resume publisher registration without a metadata cue', async () => {
@@ -1579,27 +1794,31 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const prefix = await original.prepare('natural', 4096, true);
         expect(original.deliveries).toHaveLength(5);
         expect(prefix?.workerUpdates?.map(update => update.transcriptPointer?.kind === 'session' ? update.transcriptPointer.seq : null))
-            .toEqual([7, 8]);
+            .toEqual([7, 8, 9]);
+        expect(prefix?.workerUpdates?.[2]).toMatchObject({
+            truncated: true, transcriptPointer: { kind: 'session', sessionId: f.source.id, seq: 9 },
+        });
         await original.accept(prefix!);
         expect(f.acceptedPrompts[0]).not.toContain('Report B');
         expect(f.acceptedPrompts[0]).not.toContain(artifactId);
         // Each ACK reobserves publisher custody independently. Its request order
         // need not match representation order; durable progress must not regress.
         const prefixAcknowledgements = await Promise.all(f.acknowledgements);
-        expect(prefixAcknowledgements).toHaveLength(2);
+        expect(prefixAcknowledgements).toHaveLength(3);
         expect(prefixAcknowledgements).toEqual(expect.arrayContaining([
             expect.objectContaining({ ok: true, delivered: expect.objectContaining({ transcriptSeq: 7 }) }),
             expect.objectContaining({ ok: true, delivered: expect.objectContaining({ transcriptSeq: 8 }) }),
+            expect.objectContaining({ ok: true, delivered: expect.objectContaining({ transcriptSeq: 9 }) }),
         ]));
         expect(await inTx(tx => readSessionManagerInTx(tx, f.source.id)))
-            .toMatchObject({ deliveredTranscriptSeq: 8 });
-        const suffixIds = original.deliveries.slice(2).map(row => row.localInputId);
-        expect(await db.sessionPendingMessage.count({ where: { sessionId: f.destination.id, localId: { in: suffixIds } } })).toBe(3);
+            .toMatchObject({ deliveredTranscriptSeq: 9 });
+        const suffixIds = original.deliveries.slice(3).map(row => row.localInputId);
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: f.destination.id, localId: { in: suffixIds } } })).toBe(2);
         const suffix = await original.prepare('natural', 8192, true);
         expect(suffix?.representedFollowLocalInputIds).toEqual(suffixIds);
         expect(suffix?.workerUpdates?.map(update => update.transcriptPointer?.kind === 'session' ? update.transcriptPointer.seq : null))
-            .toEqual([9, 10, 11]);
-        expect(suffix?.workerUpdates?.[1]?.deliverables).toEqual([{ kind: 'artifact', artifactId }]);
+            .toEqual([10, 11]);
+        expect(suffix?.workerUpdates?.[0]?.deliverables).toEqual([{ kind: 'artifact', artifactId }]);
         await original.accept(suffix!);
         expect(f.acceptedPrompts[1]!.indexOf('Report A')).toBeLessThan(f.acceptedPrompts[1]!.indexOf('Report B'));
         expect(f.acceptedPrompts[1]).toContain(artifactId);
@@ -1992,6 +2211,60 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(await original.prepare('natural')).toBeNull();
     });
 
+    it('retains the same encrypted original when its grant and manager attachment change before retry', async () => {
+        const f = await fixture();
+        await f.follow({ preset: 'important' });
+        const dataKey = new Uint8Array(32).fill(107);
+        const original = await f.originals(true, 'receiver', dataKey);
+        await f.appendReport('Prepared encrypted report');
+        const prepared = await original.prepare('natural');
+        const localId = original.deliveries[0]!.localInputId;
+        expect(prepared?.representedFollowLocalInputIds).toEqual([localId]);
+        expect(await prepared!.recheckAdmission(new AbortController().signal)).toBe(true);
+        const pendingRow = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+            sessionId: f.destination.id, localId,
+        } }, select: { localId: true, status: true } });
+        expect(pendingRow.status).toBe('queued');
+
+        const previousManager = await inTx(tx => readSessionManagerInTx(tx, f.source.id));
+        await db.sessionFollowEdge.delete({ where: { destinationSessionId_sourceSessionId_relation: {
+            destinationSessionId: f.destination.id, sourceSessionId: f.source.id, relation: 'follower',
+        } } });
+        await f.detachManager();
+        expect(await prepared!.recheckAdmission(new AbortController().signal)).toBe(false);
+        expect((await f.observe({ inputLocalIds: [localId] })).currentSourceSessionIds).not.toContain(f.source.id);
+        expect(await setSessionManager({ accountId: f.account.id, sessionId: f.source.id,
+            managerSessionId: f.destination.id, expectedManagerSessionId: null, authentication: f.authentication }))
+            .toMatchObject({ ok: true });
+        const replacementAttachment = new Date(previousManager!.attachedAt.getTime() + 1);
+        const replacement = await db.sessionFollowEdge.update({ where: { managerSourceSessionId: f.source.id },
+            data: { attachedAt: replacementAttachment } });
+        await f.follow({ preset: 'important' });
+        expect((await f.observe({ inputLocalIds: [localId] })).observations)
+            .toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'admitted_input', localInputId: localId })]));
+        await original.replacePublisher();
+        original.restart();
+
+        const waiting = await original.prepare('natural', undefined, false, 'admitted');
+        expect(waiting?.updates).toMatchObject([{ reason: 'source_unavailable', recentMessages: [] }]);
+        expect(waiting?.representedFollowLocalInputIds ?? []).toEqual([]);
+        expect(await db.sessionPendingMessage.findMany({ where: { sessionId: f.destination.id, localId },
+            select: { localId: true, status: true } })).toEqual([pendingRow]);
+        expect(f.acceptedPrompts).toEqual([]);
+
+        original.sourceMaterialController!.installPreparedDataKey({ sourceSessionId: f.source.id, dataKey });
+        const recovered = await original.prepare('natural', undefined, false, 'admitted');
+        expect(recovered?.representedFollowLocalInputIds).toEqual([localId]);
+        await original.accept(recovered!);
+        expect(f.acceptedPrompts).toHaveLength(1);
+        expect(await db.sessionMessage.findMany({ where: { sessionId: f.destination.id, localId },
+            select: { localId: true, acceptedTurnId: true } }))
+            .toEqual([{ localId, acceptedTurnId: 'receiver-turn' }]);
+        expect(await inTx(tx => readSessionManagerInTx(tx, f.source.id))).toMatchObject({
+            attachedAt: replacementAttachment, deliveredTranscriptSeq: replacement.deliveredTranscriptSeq,
+        });
+    });
+
     it('retains an overlapping preparation while a route survives and withdraws it after the last route is removed', async () => {
         const f = await fixture();
         await f.follow();
@@ -2290,6 +2563,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
 
     it.each(['important', 'quiet'] as const)('delivers an ordinary %s follower stall through presence and accepted context only', async preset => {
         const f = await fixture();
+        await f.placeDestination();
         await f.follow({ preset });
         await f.detachManager();
         await f.offline();
@@ -2377,6 +2651,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
 
     it('delivers exactly one stalled update after offline mid-turn, ACKs it, and recovers without duplicate or completion', async () => {
         const f = await fixture();
+        await f.placeDestination();
         expect(await f.wake()).toBeNull();
         const leadChangeBefore = await db.accountChange.findFirstOrThrow({
             where: { kind: 'session', entityId: f.destination.id }, select: { cursor: true },
@@ -2416,9 +2691,11 @@ describe('session → Follow WorkerUpdate acceptance', () => {
 
     it.each(['presence recovers', 'turn completes'] as const)('withdraws a prepared stalled wake if %s before dispatch', async (recovery) => {
         const f = await fixture();
+        await f.placeDestination();
         await f.offline();
         const prepared = await f.wake();
         expect(prepared?.workerUpdates?.[0]?.ownerState).toBe('stalled');
+        expect(await prepared?.recheckAdmission(new AbortController().signal)).toBe(true);
         await f.advanceTranscript(); // Recovery still has a pending ordinary frontier.
         await db.session.update({ where: { id: f.source.id }, data: recovery === 'presence recovers'
             ? { active: true } : { latestTurnStatus: 'completed' } });

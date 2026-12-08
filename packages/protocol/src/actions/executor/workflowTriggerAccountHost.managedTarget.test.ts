@@ -26,16 +26,17 @@ function fixture(encryption: AvailableAutomationAccountEncryptionV1 = plain) {
   const lists: unknown[] = [];
   let fail: 'conflict' | 'lost-receipt' | null = null;
   let editMetadataBeforeWrite = false;
-  const seed = (id: string, managed = false, known = false) => {
+  const seed = (id: string, managed = false, known = false, visibleTeamId: string | null = null) => {
     const payload = { workspace: { directory: '/private/repo' }, executionTarget: { kind: 'detached_run' },
+      visibleTeamId,
       ...(managed ? { inlineDefinition: managedDefinition } : {}) };
     const workflow = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
         material: encryption.material.material, payload, randomBytes }) }
       : { t: 'plain', v: payload };
     const metadata = known ? { managedTarget: managed ? target : null } : {};
     const row = AutomationDefinitionDetailSchema.parse({ id, name: 'Private name', description: null, enabled: false,
-      workflowDefinitionId: managed ? null : 'builtin:unrelated', scopeSessionId: null, targetType: null, existingSessionId: null,
+      workflowDefinitionId: managed ? null : visibleTeamId ? '13a629b8-d285-40eb-acfe-91451d9cc6cb' : 'builtin:unrelated', scopeSessionId: null, targetType: null, existingSessionId: null,
       templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [], ...metadata,
       executionRecipe: { v: 2, templateVersion: 1, workflow, triggerEvidence: null, ...metadata } });
     rows.set(id, row);
@@ -44,6 +45,11 @@ function fixture(encryption: AvailableAutomationAccountEncryptionV1 = plain) {
   const automations: WorkflowTriggerAutomationOperations & Readonly<{
     patch: (id: string, input: AutomationDefinitionPatchRequest, beforeWrite?: () => Promise<void>) => Promise<AutomationDefinitionDetail>;
   }> = {
+    listDetails: async input => {
+      lists.push(input);
+      if (input.legacySessionLifecycleSelections) return { automations: [], legacySessionLifecycleSelections: [], nextCursor: null };
+      return { automations: [...rows.values()].filter(row => !input.managedTargetUnindexed || row.managedTarget === undefined), nextCursor: null };
+    },
     list: async input => {
       lists.push(input);
       return { automations: [...rows.values()].filter(row => !input.managedTargetUnindexed || row.managedTarget === undefined)
@@ -94,24 +100,32 @@ describe('Automation managed-target migration', () => {
     const f = fixture(mode);
     for (let index = 0; index < 1000; index++) f.seed(`unrelated-${index}`, false, true);
     f.seed('old-managed', true);
-    f.seed('old-unrelated');
+    f.seed('old-unrelated', false, false, 'team-one');
+    const unrelatedRecipe = f.rows.get('old-unrelated')!.executionRecipe;
+    if (unrelatedRecipe?.v !== 2) throw new Error('Expected the workflow recipe');
+    const deploymentEnvironment = { serverId: 'home-one', projectSourceId: 'source-one', environmentId: 'environment-one' };
+    unrelatedRecipe.deploymentEnvironment = deploymentEnvironment;
     expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 2, unresolved: 0 });
     expect(f.writes).toEqual(['old-managed', 'old-unrelated']);
-    expect(f.reads).toEqual(['old-managed', 'old-unrelated']);
+    expect(f.reads).toHaveLength(0);
     expect(f.rows.get('old-managed')?.managedTarget).toEqual(target);
     expect(f.rows.get('old-unrelated')?.managedTarget).toBeNull();
     f.reads.length = 0;
     expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 0 });
     expect(f.writes).toHaveLength(2);
     expect(f.reads).toHaveLength(0);
-    expect(f.lists).toEqual([{ managedTargetUnindexed: true }, { managedTargetUnindexed: true }]);
+    expect(f.lists).toEqual([{ legacySessionLifecycleSelections: true }, { managedTargetUnindexed: true },
+      { legacySessionLifecycleSelections: true }, { managedTargetUnindexed: true }]);
     const recipe = f.rows.get('old-managed')!.executionRecipe!;
     if (recipe.v !== 2) throw new Error('Current recipe required');
     expect(recipe.managedTarget).toEqual(target);
-    expect(Object.keys(recipe).sort()).toEqual(['managedTarget', 'templateVersion', 'triggerEvidence', 'v', 'workflow']);
+    expect(Object.keys(recipe).sort()).toEqual(['managedTarget', 'templateVersion', 'triggerEvidence', 'v', 'visibleTeamId', 'workflow']);
+    expect(recipe.visibleTeamId).toBeNull();
+    expect(f.rows.get('old-unrelated')!.executionRecipe).toMatchObject({ v: 2, visibleTeamId: 'team-one' });
+    expect(f.rows.get('old-unrelated')!.executionRecipe).toMatchObject({ deploymentEnvironment });
     const opened = recipe.workflow.t === 'plain' ? recipe.workflow.v : isAvailableE2eeAutomationAccountEncryptionV1(mode)
       ? openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material: mode.material.material, ciphertext: recipe.workflow.c })?.value : null;
-    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(opened).workspace.directory).toBe('/private/repo');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(opened).workspace?.directory).toBe('/private/repo');
   });
 
   it('resumes after a committed write loses its acknowledgement without writing the row again', async () => {
@@ -125,7 +139,7 @@ describe('Automation managed-target migration', () => {
   it('does not hot-retry a conflicting definition or treat it as indexed', async () => {
     const f = fixture(); f.seed('old-managed', true); f.fail('conflict');
     expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 1 });
-    expect(f.reads).toEqual(['old-managed']);
+    expect(f.reads).toHaveLength(0);
     expect(f.writes).toHaveLength(0);
     expect(f.rows.get('old-managed')?.managedTarget).toBeUndefined();
   });

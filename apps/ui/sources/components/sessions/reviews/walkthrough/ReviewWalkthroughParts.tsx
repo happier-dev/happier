@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import type { ReviewFinding } from '@happier-dev/protocol';
+import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
@@ -40,7 +40,7 @@ export function ReviewFindingReference(props: Readonly<{ view: WalkthroughFindin
             style={(state) => [styles.ref, { backgroundColor: colors.tint }, state.pressed ? styles.pressed : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
         >
             <View style={[styles.dot, { backgroundColor: colors.foreground }]} />
-            <Text style={[styles.refText, { color: colors.foreground }]}>{label}</Text>
+            <Text style={[styles.refText, { color: colors.textForeground }]}>{label}</Text>
         </HappierPressable>
     );
 }

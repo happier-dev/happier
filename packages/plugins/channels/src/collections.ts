@@ -1,6 +1,9 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { ConversationConnectionTransportOriginV1JsonSchema, ConversationPendingEndpointRetargetIntentV1JsonSchema } from './connectionLifecycle.js';
+import { embedProtocolJsonSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
+import { shareRepeatedCollectionSchemas } from './collectionSchemaDefinitions.js';
+export { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
+import { ConversationConnectionTransportOriginV1JsonSchema } from './connectionLifecycle.js';
 import {
   defineAccountCollection,
   PLUGIN_COLLECTION_REVISION_MAX,
@@ -11,7 +14,7 @@ import {
   PluginIdJsonSchema,
 } from '@happier-dev/plugin-sdk/manifest';
 import { PluginWebhookEndpointIdV1JsonSchema } from '@happier-dev/plugin-sdk/webhooks';
-import { AutomationResultDeliverySourceV1JsonSchema } from '@happier-dev/plugin-sdk/automations';
+import { AutomationConversationEventActorsV1Schema, AutomationResultDeliverySourceV1JsonSchema } from '@happier-dev/plugin-sdk/automations';
 import {
   CONVERSATION_BINDING_INPUT_MODES_V1,
   CONVERSATION_CONNECTION_HISTORY_GAP_REASONS_V1,
@@ -20,8 +23,9 @@ import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1,
   CONVERSATION_DELIVERY_LINK_PREVIEW_POLICIES_V1,
-  CONVERSATION_DELIVERY_MENTION_POLICIES_V1,
-  CONVERSATION_TRANSPORT_KINDS_V1,
+  CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1,
+  CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1,
+
   ConversationBindingIdV1Schema,
   ConversationDeliveryContentV1JsonSchema,
   ConversationOutboundTextLimitV1JsonSchema,
@@ -32,17 +36,16 @@ import {
   ConversationBindingIdV1JsonSchema,
   ConversationConnectionIdV1Schema,
   ConversationConnectionIdV1JsonSchema,
-  ConversationProviderConnectionStopInputV1JsonSchema,
   ConversationResolvedEndpointV1JsonSchema,
   ConversationBindingTargetV1JsonSchema,
   ConversationScopedPullRequestTriggerV1Schema,
+  SessionPullRequestUpdateV1Schema,
+  SessionPullRequestUpdateContinuationV1Schema,
   ConversationAuthenticatedObservationShellV1JsonSchema,
   ConversationIngressAutomationEventCandidateV1JsonSchema,
   ConversationNormalizedIngressV1JsonSchema,
   MAX_CONVERSATION_APPROVAL_REQUEST_ID_UTF8_BYTES,
   MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES,
-  MIN_CONVERSATION_OBSERVATION_AGE_MS,
-  MAX_CONVERSATION_OBSERVATION_AGE_MS,
   MAX_CONVERSATION_OCCURRENCE_ID_UTF8_BYTES,
   MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES,
   MAX_CONVERSATION_PROVIDER_CONNECTION_KEY_UTF8_BYTES,
@@ -80,8 +83,12 @@ export {
 export const CHANNEL_STATE_INDEX_ID = {
   byKind: 'by-kind',
   byConnectionBindingV2: 'by-connection-binding-v2',
+  byConnectionKindV1: 'by-connection-kind-v1',
+  bySessionKindBindingUpdateV1: 'by-session-kind-binding-update-v1',
+  byPullRequestSessionBindingV1: 'by-pr-session-binding-v1',
   byAttention: 'by-attention',
   byIngressDue: 'by-ingress-due',
+  byHeldBot: 'by-held-bot',
 } as const;
 
 export const CHANNEL_DELIVERIES_FIELD = {
@@ -99,8 +106,10 @@ export const CHANNEL_DELIVERIES_FIELD = {
 
 export const CHANNEL_DELIVERIES_INDEX_ID = {
   byOwnerAttention: 'by-owner-attention',
+  byOwnerUpdatedAt: 'by-owner-updated-at',
   byConnectionAttention: 'by-connection-attention',
   byRetryDue: 'by-retry-due',
+  byTerminalUpdatedAt: 'by-terminal-updated-at',
 } as const;
 
 export const CHANNEL_DELIVERIES_RECORD_KIND = {
@@ -259,166 +268,22 @@ const CONNECTION_TRANSPORT_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   ],
 };
 
-const OLD_TRANSPORT_STOP_REQUEST_TRANSFER_OR_DELETE_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', enum: ['transfer', 'delete'] } },
-      required: ['reason'],
-    },
-  ],
-};
-
-const OLD_TRANSPORT_STOP_REQUEST_TRANSFER_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', const: 'transfer' } },
-      required: ['reason'],
-    },
-  ],
-};
-
-const OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA: PluginJsonSchema = {
-  allOf: [
-    ConversationProviderConnectionStopInputV1JsonSchema,
-    {
-      type: 'object',
-      properties: { reason: { type: 'string', const: 'delete' } },
-      required: ['reason'],
-    },
-  ],
-};
-
 // Connections follow the current admitted provider at one Home/Machine.
 const CONNECTION_TRANSPORT_ORIGIN_SCHEMA = ConversationConnectionTransportOriginV1JsonSchema;
-
-const CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA: PluginJsonSchema = {
-  type: 'object',
-  properties: {
-    connectionRevision: COLLECTION_ROW_REVISION_SCHEMA,
-    authorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-    transportOrigin: CONNECTION_TRANSPORT_ORIGIN_SCHEMA,
-  },
-  required: ['connectionRevision', 'authorityEpoch', 'transportOrigin'],
-  additionalProperties: false,
-};
-
-function pendingOldTransportStopSchema(input: Readonly<{
-  predecessorCheckpointedPollInvocation: PluginJsonSchema;
-  stopRequest: PluginJsonSchema;
-  endpointRetarget: PluginJsonSchema;
-  acceptedPossibleLoss: PluginJsonSchema;
-}>): PluginJsonSchema {
-  return {
-    type: 'object',
-    properties: {
-      predecessorCheckpointedPollInvocation: input.predecessorCheckpointedPollInvocation,
-      transportOrigin: CONNECTION_TRANSPORT_ORIGIN_SCHEMA,
-      providerContributionSelection: ConversationProviderContributionSelectionJsonSchema,
-      stopRequest: input.stopRequest,
-      // The retired transport, frozen with the slot. The row's own transport
-      // already names the replacement once a transfer commits, so this is the
-      // only durable predecessor authority a settlement may read.
-      predecessorTransportKind: {
-        type: 'string',
-        enum: [...CONVERSATION_TRANSPORT_KINDS_V1],
-      },
-      endpointRetarget: input.endpointRetarget,
-      overlapSafety: {
-        type: 'string',
-        enum: ['safe', 'providerExclusive', 'destructive'],
-      },
-      acceptedPossibleLoss: input.acceptedPossibleLoss,
-    },
-    required: [
-      'predecessorCheckpointedPollInvocation',
-      'transportOrigin',
-      'providerContributionSelection',
-      'stopRequest',
-      'predecessorTransportKind',
-      'endpointRetarget',
-      'overlapSafety',
-      'acceptedPossibleLoss',
-    ],
-    additionalProperties: false,
-  };
-}
-
-/**
- * Provider-stop custody never also carries an endpoint move. The separate
- * closed endpoint-intent arm owns those exact convergence facts.
- */
-const PENDING_ENDPOINT_RETARGET_SCHEMA: PluginJsonSchema = {
-  type: 'string',
-  const: 'notRequired',
-};
-
-const PENDING_OLD_TRANSPORT_STOP_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_TRANSFER_OR_DELETE_SCHEMA,
-  endpointRetarget: PENDING_ENDPOINT_RETARGET_SCHEMA,
-  acceptedPossibleLoss: BOOLEAN_SCHEMA,
-});
-
-const PENDING_OLD_TRANSPORT_STOP_TRANSFER_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_TRANSFER_SCHEMA,
-  endpointRetarget: PENDING_ENDPOINT_RETARGET_SCHEMA,
-  acceptedPossibleLoss: BOOLEAN_SCHEMA,
-});
-
-const PENDING_OLD_TRANSPORT_STOP_DELETE_UNACCEPTED_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA,
-  endpointRetarget: { type: 'string', const: 'notRequired' },
-  acceptedPossibleLoss: { type: 'boolean', const: false },
-});
-
-const PENDING_OLD_TRANSPORT_STOP_DELETE_ACCEPTED_SCHEMA = pendingOldTransportStopSchema({
-  predecessorCheckpointedPollInvocation: CHECKPOINTED_POLL_INVOCATION_BASIS_SCHEMA,
-  stopRequest: OLD_TRANSPORT_STOP_REQUEST_DELETE_SCHEMA,
-  endpointRetarget: { type: 'string', const: 'notRequired' },
-  acceptedPossibleLoss: { type: 'boolean', const: true },
-});
-
-const NULLABLE_PENDING_OLD_TRANSPORT_STOP_SCHEMA = nullable({ anyOf: [PENDING_OLD_TRANSPORT_STOP_SCHEMA, ConversationPendingEndpointRetargetIntentV1JsonSchema] });
 
 const CONNECTION_DELETION_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   oneOf: [
     {
-      type: 'object',
-      properties: {
-        deletionState: { type: 'string', const: 'none' },
-        pendingOldTransportStop: {
-          anyOf: [NULL_SCHEMA, PENDING_OLD_TRANSPORT_STOP_TRANSFER_SCHEMA, ConversationPendingEndpointRetargetIntentV1JsonSchema],
-        },
-      },
-      required: ['deletionState', 'pendingOldTransportStop'],
+      properties: { deletionState: { const: 'none' } },
+      required: ['deletionState'],
     },
     {
-      type: 'object',
       properties: {
-        deletionState: { type: 'string', const: 'pendingStopReconciliation' },
-        enabled: { type: 'boolean', const: false },
+        deletionState: { enum: ['pendingStopReconciliation', 'finalizingDelete'] },
+        enabled: { const: false },
         providerReadiness: NULL_SCHEMA,
-        pendingOldTransportStop: PENDING_OLD_TRANSPORT_STOP_DELETE_UNACCEPTED_SCHEMA,
       },
-      required: ['deletionState', 'enabled', 'pendingOldTransportStop'],
-    },
-    {
-      type: 'object',
-      properties: {
-        deletionState: { type: 'string', const: 'finalizingDelete' },
-        enabled: { type: 'boolean', const: false },
-        providerReadiness: NULL_SCHEMA,
-        pendingOldTransportStop: {
-          anyOf: [NULL_SCHEMA, PENDING_OLD_TRANSPORT_STOP_DELETE_ACCEPTED_SCHEMA],
-        },
-      },
-      required: ['deletionState', 'enabled', 'pendingOldTransportStop'],
+      required: ['deletionState', 'enabled'],
     },
   ],
 };
@@ -533,17 +398,13 @@ const CONNECTION_PAYLOAD_SCHEMA = {
     credentialRef: nullable(QualifiedConnectedAccountRefJsonSchema),
     transportOrigin: CONNECTION_TRANSPORT_ORIGIN_SCHEMA,
     transport: CONNECTION_TRANSPORT_SCHEMA,
-    overlapSafety: { type: 'string', enum: ['safe', 'providerExclusive', 'destructive'] },
+    overlapSafety: { type: 'string', enum: ['safe', 'providerExclusive'] },
     replayContinuity: { type: 'string', enum: ['checkpointed', 'sessionBound', 'none'] },
     // Provider setup validates the exact unit and bounded template before this
     // private connection snapshot is written. These facts are re-read by the
     // single custody/pairing paths; list/read never project either one.
     outboundTextLimit: ConversationOutboundTextLimitV1JsonSchema,
-    recommendedMaximumObservationAgeMs: {
-      type: 'integer',
-      minimum: MIN_CONVERSATION_OBSERVATION_AGE_MS,
-      maximum: MAX_CONVERSATION_OBSERVATION_AGE_MS,
-    },
+    recommendedMaximumObservationAgeMs: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
     // The provider-authenticated shared-endpoint delivery truth. Optional
     // because a provider that declares no restriction asserts every mode is
     // deliverable; the binding policy owner reads that absence the same way.
@@ -586,18 +447,12 @@ const CONNECTION_PAYLOAD_SCHEMA = {
       type: 'string',
       enum: ['none', 'pendingStopReconciliation', 'finalizingDelete'],
     },
-    pendingOldTransportStop: NULLABLE_PENDING_OLD_TRANSPORT_STOP_SCHEMA,
+    pendingOldTransportStop: NULL_SCHEMA,
     historyGap: HISTORY_GAP_SCHEMA,
     providerReadiness: PROVIDER_READINESS_SCHEMA,
     pollFailure: ConversationConnectionPollFailureJsonSchema,
-    maximumObservationAgeMs: {
-      type: 'integer',
-      minimum: MIN_CONVERSATION_OBSERVATION_AGE_MS,
-      maximum: MAX_CONVERSATION_OBSERVATION_AGE_MS,
-    },
-    // Optional for predecessor rows. A widened observation-age policy writes
-    // this one connection-local replay floor; it never stores ingress bodies
-    // or per-occurrence tombstones.
+    maximumObservationAgeMs: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+    // Historical connection-age fields remain readable, but have no runtime consumer.
     observationAgeExpansionFloorOccurredAt: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
   },
   required: [
@@ -621,7 +476,6 @@ const CONNECTION_PAYLOAD_SCHEMA = {
     'pendingOldTransportStop',
     'historyGap',
     'pollFailure',
-    'maximumObservationAgeMs',
   ],
   additionalProperties: false,
   allOf: [
@@ -665,6 +519,7 @@ const BINDING_PAYLOAD_SCHEMA = {
   type: 'object',
   properties: {
     parentBindingId: ConversationBindingIdV1JsonSchema,
+    automaticTriggerId: { type: 'string', minLength: 1 },
     inboundBirthMessageId: boundedString(MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES),
     endpoint: RESOLVED_ENDPOINT_SCHEMA,
     target: ConversationBindingTargetV1JsonSchema,
@@ -759,9 +614,8 @@ const FROZEN_SESSION_INGRESS_TARGET_SCHEMA: PluginJsonSchema = {
         },
       ],
     },
-    // `/answer` freezes only the admitted indexed transport tuple. The
-    // canonical Session Action remains the owner of live-question membership,
-    // choice labels, requiredness, and answer semantics.
+    // Retained `/answer` targets remain readable. Fresh associations keep
+    // only userActionAnswerRequestId; the occurrence owns pending values.
     userActionAnswer: {
       oneOf: [
         { type: 'null' },
@@ -793,9 +647,9 @@ const FROZEN_SESSION_INGRESS_TARGET_SCHEMA: PluginJsonSchema = {
       ],
     },
     // Old obligations predate `/new`; absence deliberately means no frozen
-    // rotation request. New obligations freeze the binding-owned recipe and
-    // prompt before any Session effect so a later edit cannot redirect a
-    // replay. The recipe remains Session-authoring-owned JSON.
+    // rotation request. New obligations retain the binding-owned recipe;
+    // the original occurrence supplies its prompt without another policy
+    // decision. Historical full targets remain readable.
     newSession: {
       oneOf: [
         { type: 'null' },
@@ -811,6 +665,7 @@ const FROZEN_SESSION_INGRESS_TARGET_SCHEMA: PluginJsonSchema = {
       ],
     },
     stop: { type: 'boolean', const: true },
+    resume: { type: 'boolean', const: true },
   },
   required: [
     'kind',
@@ -905,6 +760,13 @@ const FROZEN_INGRESS_TARGET_SCHEMA: PluginJsonSchema = {
     FROZEN_SESSION_INGRESS_TARGET_SCHEMA,
     FROZEN_AUTOMATION_INGRESS_TARGET_SCHEMA,
     FROZEN_EVENT_INGRESS_TARGET_SCHEMA,
+    {
+      type: 'object',
+      properties: { kind: { type: 'string', const: 'discussion' },
+        discussionId: boundedString(MAX_PLUGIN_ID_LENGTH), localId: boundedString(MAX_PLUGIN_ID_LENGTH),
+        providerPluginId: PluginIdJsonSchema },
+      required: ['kind', 'discussionId', 'localId', 'providerPluginId'], additionalProperties: false,
+    },
   ],
 };
 
@@ -914,7 +776,6 @@ const INGRESS_TERMINAL_DISPOSITION_SCHEMA = {
     'admitted',
     'rejected',
     'suppressed',
-    'pairingConsumed',
     'approvalConsumed',
     'userActionConsumed',
     'rotationBusy',
@@ -944,12 +805,23 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
       maxItems: MAX_CONVERSATION_RECEIVE_BATCH_ENTRIES,
       items: OCCURRENCE_ID_SCHEMA,
     },
-    censusId: OPAQUE_ROUTING_ROW_ID_SCHEMA,
+    normalizedIngress: nullable(ConversationNormalizedIngressV1JsonSchema),
+    observationShell: ConversationAuthenticatedObservationShellV1JsonSchema,
+    eventCandidate: nullable(ConversationIngressAutomationEventCandidateV1JsonSchema),
+    prUpdate: SessionPullRequestUpdateV1Schema.jsonSchema,
+    prSplitContinuation: SessionPullRequestUpdateContinuationV1Schema.jsonSchema,
+    prBatchMemberIds: { type: 'array', items: OPAQUE_ROUTING_ROW_ID_SCHEMA, uniqueItems: true },
+    prBatchLeaderId: OPAQUE_ROUTING_ROW_ID_SCHEMA,
+    prRoundPrepared: { const: true },
+    prSequenceEndObserved: { const: true },
+    prFixExhausted: { const: true },
     sessionInput: {
       type: 'object',
       properties: {
         sessionId: boundedString(MAX_PLUGIN_ID_LENGTH),
         localId: { type: 'string', minLength: 1 },
+        emptyReplyLocalId: { type: 'string', minLength: 1 },
+        carriedAskerPrincipalIds: ConversationAllowedPrincipalIdsV1JsonSchema,
         projectedReplySeq: nullable(POSITIVE_SAFE_INTEGER_SCHEMA),
       },
       required: ['sessionId', 'localId', 'projectedReplySeq'],
@@ -965,12 +837,12 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
         bindingRevision: nullable(COLLECTION_ROW_REVISION_SCHEMA),
         bindingAuthorityEpoch: nullable(POSITIVE_SAFE_INTEGER_SCHEMA),
       },
-      required: ['connectionAuthorityEpoch', 'bindingRevision', 'bindingAuthorityEpoch'],
+      required: ['connectionAuthorityEpoch'],
       additionalProperties: false,
     },
     lifecycle: {
       oneOf: [
-        ...(['debounceDue', 'ready', 'attempting', 'retryDue', 'blocked', 'terminal'] as const)
+        ...(['batchCollecting', 'debounceDue', 'ready', 'attempting', 'retryDue', 'blocked', 'terminal'] as const)
           .map((phase) => ({
             type: 'object' as const,
             properties: {
@@ -981,6 +853,17 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
             required: ['phase', 'attemptCount', 'dueAt'],
             additionalProperties: false,
           })),
+        {
+          type: 'object',
+          properties: {
+            phase: { const: 'heldForBotPause' },
+            attemptCount: { const: 0 },
+            dueAt: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
+            pausedAt: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+          },
+          required: ['phase', 'attemptCount', 'dueAt', 'pausedAt'],
+          additionalProperties: false,
+        },
       ],
     },
     // The host-stamped turn resolved for a frozen chat approval, written
@@ -992,13 +875,18 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
     // user-action Action. It is not an answer-result cache; absence means the
     // pending projection has not yet supplied the live turn.
     userActionAnswerTurnId: nullable(boundedString(MAX_PLUGIN_ID_LENGTH)),
+    resumeWitness: { type: 'object', properties: {
+      turnId: { type: 'string', minLength: 1 }, originalLocalId: { type: 'string', minLength: 1 },
+    }, required: ['turnId', 'originalLocalId'], additionalProperties: false },
+    carryForward: { type: 'array', minItems: 1, items: ConversationNormalizedIngressV1JsonSchema },
     stopOutcome: { type: 'string', enum: ['cancelled', 'refused', 'unconfirmed'] },
     disposition: nullable(INGRESS_TERMINAL_DISPOSITION_SCHEMA),
     nonAdmission: INGRESS_NON_ADMISSION_SCHEMA,
   },
   required: [
     'occurrenceIds',
-    'censusId',
+    'normalizedIngress',
+    'observationShell',
     'target',
     'sourceAuthority',
     'lifecycle',
@@ -1012,7 +900,7 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
         properties: {
           lifecycle: {
             type: 'object',
-            properties: { phase: { type: 'string', enum: ['debounceDue', 'ready', 'attempting', 'retryDue', 'blocked'] } },
+            properties: { phase: { type: 'string', enum: ['batchCollecting', 'debounceDue', 'ready', 'attempting', 'retryDue', 'blocked', 'heldForBotPause'] } },
             required: ['phase'],
           },
           disposition: NULL_SCHEMA,
@@ -1036,6 +924,27 @@ const INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
   }],
 } satisfies PluginJsonSchema;
 
+const {
+  normalizedIngress: _normalizedIngress,
+  observationShell: _observationShell,
+  eventCandidate: _eventCandidate,
+  ...historicalIngressObligationProperties
+} = INGRESS_OBLIGATION_PAYLOAD_SCHEMA.properties;
+
+// Inert pre-release development transition; remove at 0.3 migration consolidation (OWNER-RULINGS 2026-10-31).
+const HISTORICAL_INGRESS_OBLIGATION_PAYLOAD_SCHEMA = {
+  ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA,
+  properties: {
+    ...historicalIngressObligationProperties,
+    censusId: OPAQUE_ROUTING_ROW_ID_SCHEMA,
+    prEventActors: AutomationConversationEventActorsV1Schema.jsonSchema,
+    userActionAnswerRequestId: boundedString(MAX_CONVERSATION_APPROVAL_REQUEST_ID_UTF8_BYTES),
+  },
+  required: ['censusId', ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA.required.filter(
+    field => field !== 'normalizedIngress' && field !== 'observationShell',
+  )],
+} satisfies PluginJsonSchema;
+
 /**
  * The ingress owner sorts this exact set by printable-ASCII binding ID before
  * its one immutable write. JSON Schema cannot express that ordering relation,
@@ -1048,7 +957,7 @@ const INGRESS_CENSUS_MATCHED_BINDING_SCHEMA = {
     bindingRevision: COLLECTION_ROW_REVISION_SCHEMA,
     bindingAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
   },
-  required: ['bindingId', 'bindingRevision', 'bindingAuthorityEpoch'],
+  required: ['bindingId'],
   additionalProperties: false,
 } satisfies PluginJsonSchema;
 
@@ -1061,28 +970,21 @@ const INGRESS_CENSUS_NORMALIZED_INGRESS_SCHEMA = ConversationNormalizedIngressV1
 
 /**
  * The body-free replay identity a settled census keeps: the authenticated
- * envelope the protocol already publishes without a body, plus one full
- * base64url HMAC-SHA256 digest of the replay-relevant admission.
- *
- * `replayDigest` is the sole digest domain and covers the canonical
- * `{text, eventCandidate}` pair together, so a redelivered occurrence whose
- * provider Event candidate changed conflicts instead of silently rejoining.
+ * envelope the protocol already publishes without a body. Retired digest
+ * fields remain readable without rewriting retained records.
  */
 const INGRESS_CENSUS_COMPACTED_SCHEMA = {
   type: 'object',
   properties: {
     shell: ConversationAuthenticatedObservationShellV1JsonSchema,
     replayDigest: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
-    // The field name is retained from the existing private shape. It now names
-    // every terminal member kept for the separate physical-forgetting step;
-    // predecessor rows contain only attention ids because their other members
-    // were already retired before compaction.
+    // Historical member bookkeeping remains readable, never newly produced.
     retainedAttentionObligationRowIds: {
       type: 'array',
       items: OPAQUE_ROUTING_ROW_ID_SCHEMA,
     },
   },
-  required: ['shell', 'replayDigest', 'retainedAttentionObligationRowIds'],
+  required: ['shell', 'retainedAttentionObligationRowIds'],
   additionalProperties: false,
 } satisfies PluginJsonSchema;
 
@@ -1101,23 +1003,18 @@ const INGRESS_CENSUS_CONFLICT_FACT_SCHEMA = {
  * content/attribution nor a completion state; per-binding obligations retain
  * all dispatch and checkpoint authority.
  */
-const INGRESS_CENSUS_PAYLOAD_SCHEMA = {
+const RETAINED_INGRESS_CENSUS_PAYLOAD_SCHEMA = {
   type: 'object',
   properties: {
     // Exactly one of the two carries the occurrence. The full ingress is
-    // retained while any obligation can still consume its body; a settled unit
-    // keeps only the body-free replay identity for the rest of its window.
+    // retained while any destination still needs its body; native handoff
+    // leaves only the body-free replay identity.
     normalizedIngress: nullable(INGRESS_CENSUS_NORMALIZED_INGRESS_SCHEMA),
     compacted: nullable(INGRESS_CENSUS_COMPACTED_SCHEMA),
     phase: { type: 'string', enum: ['preparing', 'prepared'] },
     connectionAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-    maximumObservationAgeMs: {
-      type: 'integer',
-      minimum: MIN_CONVERSATION_OBSERVATION_AGE_MS,
-      maximum: MAX_CONVERSATION_OBSERVATION_AGE_MS,
-    },
-    // Existing retained censuses predate checkpoint coverage. Omission remains
-    // readable as uncovered; new census rows write an explicit null.
+    maximumObservationAgeMs: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+    // Historical checkpoint coverage is readable but no longer produced.
     checkpointCoveredAt: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
     conflict: nullable(INGRESS_CENSUS_CONFLICT_FACT_SCHEMA),
     // Existing retained censuses predate Event candidates. Omission reads as
@@ -1143,6 +1040,20 @@ const INGRESS_CENSUS_PAYLOAD_SCHEMA = {
   additionalProperties: false,
 } satisfies PluginJsonSchema;
 
+// Retained closed payloads remain readable without rewriting their rows. New
+// pending content has no all-destination preparation state.
+const { phase: _retainedPreparationPhase, ...INGRESS_OCCURRENCE_PROPERTIES } = RETAINED_INGRESS_CENSUS_PAYLOAD_SCHEMA.properties;
+const INGRESS_CENSUS_PAYLOAD_SCHEMA = {
+  oneOf: [RETAINED_INGRESS_CENSUS_PAYLOAD_SCHEMA, {
+    ...RETAINED_INGRESS_CENSUS_PAYLOAD_SCHEMA,
+    properties: {
+      ...INGRESS_OCCURRENCE_PROPERTIES,
+      compacted: nullable({ ...INGRESS_CENSUS_COMPACTED_SCHEMA, required: ['shell'] }),
+    },
+    required: ['normalizedIngress', 'compacted', 'conflict', 'matchedBindings'],
+  }],
+} satisfies PluginJsonSchema;
+
 const CHECKPOINT_PAYLOAD_SCHEMA = {
   type: 'object',
   properties: {
@@ -1152,11 +1063,13 @@ const CHECKPOINT_PAYLOAD_SCHEMA = {
     revision: POSITIVE_SAFE_INTEGER_SCHEMA,
     nextPollNotBeforeMs: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
   },
-  required: ['authorityEpoch', 'opaqueToken', 'lastOccurrenceId', 'revision', 'nextPollNotBeforeMs'],
+  // Retained counters remain accepted; current writers use the Collection CAS
+  // revision and provider token rather than a second checkpoint counter.
+  required: ['authorityEpoch', 'opaqueToken', 'nextPollNotBeforeMs'],
   additionalProperties: false,
 } satisfies PluginJsonSchema;
 
-const PROJECTION_FRONTIER_PAYLOAD_SCHEMA = {
+const SESSION_PROJECTION_FRONTIER_PAYLOAD_SCHEMA = {
   type: 'object',
   properties: {
     targetSessionId: boundedString(MAX_PLUGIN_ID_LENGTH),
@@ -1167,6 +1080,14 @@ const PROJECTION_FRONTIER_PAYLOAD_SCHEMA = {
   required: ['targetSessionId', 'transcriptCursor', 'lastScannedSeq', 'revision'],
   additionalProperties: false,
 } satisfies PluginJsonSchema;
+
+const PROJECTION_FRONTIER_PAYLOAD_SCHEMA: PluginJsonSchema = { oneOf: [
+  SESSION_PROJECTION_FRONTIER_PAYLOAD_SCHEMA,
+  { type: 'object', properties: {
+    targetDiscussionId: boundedString(MAX_PLUGIN_ID_LENGTH),
+    lastScannedSeq: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+  }, required: ['targetDiscussionId', 'lastScannedSeq'], additionalProperties: false },
+] };
 
 const SESSION_ROTATION_PAYLOAD_SCHEMA = {
   type: 'object',
@@ -1194,8 +1115,41 @@ const SESSION_ROTATION_PAYLOAD_SCHEMA = {
   additionalProperties: false,
 } satisfies PluginJsonSchema;
 
-const INGRESS_OBLIGATION_ROW_CONSISTENCY_SCHEMA = {
+const INGRESS_OBLIGATION_ROW_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   oneOf: [
+    {
+      properties: {
+        [CHANNEL_STATE_FIELD.terminal]: { const: false },
+        [CHANNEL_STATE_FIELD.attention]: { const: false },
+        [CHANNEL_STATE_FIELD.dueAt]: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
+        payload: { type: 'object', properties: {
+          lifecycle: { type: 'object', properties: { phase: { const: 'heldForBotPause' } }, required: ['phase'] },
+          disposition: NULL_SCHEMA, nonAdmission: NULL_SCHEMA,
+        }, required: ['lifecycle', 'disposition', 'nonAdmission'] },
+      },
+      required: [CHANNEL_STATE_FIELD.terminal, CHANNEL_STATE_FIELD.attention, CHANNEL_STATE_FIELD.heldBotId, 'payload'],
+    },
+    {
+      properties: {
+        [CHANNEL_STATE_FIELD.terminal]: BOOLEAN_SCHEMA,
+        [CHANNEL_STATE_FIELD.attention]: { const: false },
+        payload: { type: 'object', properties: { kind: { const: 'configuredFix' } }, required: ['kind'] },
+      },
+      required: [CHANNEL_STATE_FIELD.terminal, CHANNEL_STATE_FIELD.attention, CHANNEL_STATE_FIELD.bindingId,
+        CHANNEL_STATE_FIELD.sessionId, 'payload'],
+    },
+    {
+      properties: {
+        [CHANNEL_STATE_FIELD.terminal]: { type: 'boolean', const: false },
+        [CHANNEL_STATE_FIELD.attention]: { type: 'boolean', const: false },
+        [CHANNEL_STATE_FIELD.dueAt]: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
+        payload: { type: 'object', properties: {
+          lifecycle: { type: 'object', properties: { phase: { type: 'string', const: 'batchCollecting' } }, required: ['phase'] },
+          disposition: NULL_SCHEMA, nonAdmission: NULL_SCHEMA,
+        }, required: ['lifecycle', 'disposition', 'nonAdmission'] },
+      },
+      required: [CHANNEL_STATE_FIELD.terminal, CHANNEL_STATE_FIELD.attention, 'payload'],
+    },
     {
       properties: {
         [CHANNEL_STATE_FIELD.terminal]: { type: 'boolean', const: false },
@@ -1263,9 +1217,8 @@ const INGRESS_OBLIGATION_ROW_CONSISTENCY_SCHEMA = {
 } satisfies PluginJsonSchema;
 
 /**
- * A census is its own conflict authority. The strict pair means ordinary
- * census rows are false/null and the one monotonic mismatch fact is true/fact;
- * neither preparing nor prepared state can carry an ambiguous projection.
+ * Retained mismatch rows keep their historical strict projection. Current
+ * occurrence writes use the ordinary false/null arm and carry no conflict proof.
  */
 const INGRESS_CENSUS_ROW_CONSISTENCY_SCHEMA = {
   oneOf: [
@@ -1308,6 +1261,26 @@ const NON_INGRESS_ATTENTION_ROW_CONSISTENCY_SCHEMA = {
   },
 } satisfies PluginJsonSchema;
 
+/** Finalizing configuration is immediately eligible through the existing due-work index. */
+const DELETE_FINALIZATION_ROW_CONSISTENCY_SCHEMA = {
+  properties: { [CHANNEL_STATE_FIELD.attention]: NULL_SCHEMA },
+  oneOf: [
+    {
+      properties: {
+        [CHANNEL_STATE_FIELD.dueAt]: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+        payload: { properties: { deletionState: { const: 'finalizingDelete' } } },
+      },
+      required: [CHANNEL_STATE_FIELD.dueAt],
+    },
+    {
+      properties: {
+        [CHANNEL_STATE_FIELD.dueAt]: NULL_SCHEMA,
+        payload: { properties: { deletionState: { enum: ['none', 'pendingStopReconciliation'] } } },
+      },
+    },
+  ],
+} satisfies PluginJsonSchema;
+
 type StateRecordDefinition = Readonly<{
   kind: (typeof CHANNEL_STATE_RECORD_KINDS)[number];
   payload: PluginJsonSchema;
@@ -1329,7 +1302,7 @@ export function isCanonicalChannelStateRecordIdentity(input: Readonly<{
   bindingId?: string;
   commandOccurrenceId?: string;
   creationKey?: string;
-  ingressTargetKind?: 'session' | 'automation' | 'event';
+  ingressTargetKind?: 'session' | 'automation' | 'event' | 'discussion';
   sessionIdempotencyKey?: string;
 }>): boolean {
   if (input.recordKind === CHANNEL_STATE_RECORD_KIND.connection) {
@@ -1355,7 +1328,7 @@ export function isCanonicalChannelStateRecordIdentity(input: Readonly<{
     if (input.ingressTargetKind === 'session') {
       return input.sessionIdempotencyKey === `channels:input:v1:${input.rowId}`;
     }
-    return input.ingressTargetKind === 'automation' || input.ingressTargetKind === 'event';
+    return input.ingressTargetKind === 'automation' || input.ingressTargetKind === 'event' || input.ingressTargetKind === 'discussion';
   }
   return true;
 }
@@ -1366,7 +1339,7 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
     payload: CONNECTION_PAYLOAD_SCHEMA,
     rowIdSchema: CONNECTION_ID_SCHEMA,
     requiredProjectionFields: [CHANNEL_STATE_FIELD.connectionId],
-    rowConsistency: NON_INGRESS_ATTENTION_ROW_CONSISTENCY_SCHEMA,
+    rowConsistency: DELETE_FINALIZATION_ROW_CONSISTENCY_SCHEMA,
   },
   {
     kind: CHANNEL_STATE_RECORD_KIND.binding,
@@ -1376,7 +1349,7 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
       CHANNEL_STATE_FIELD.connectionId,
       CHANNEL_STATE_FIELD.bindingId,
     ],
-    rowConsistency: NON_INGRESS_ATTENTION_ROW_CONSISTENCY_SCHEMA,
+    rowConsistency: DELETE_FINALIZATION_ROW_CONSISTENCY_SCHEMA,
   },
   {
     kind: CHANNEL_STATE_RECORD_KIND.connectionIdentityKey,
@@ -1435,15 +1408,25 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
 
 
 /**
- * One strict V10 Account Collection contract for all Channels configuration,
+ * One strict Account Collection contract for all Channels configuration,
  * ingress, checkpoint, projection-frontier, and rotation state. Every row
  * family remains explicit; no later core phase gets an opaque escape hatch.
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 10,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-  schema: {
+  schemaVersion: 33,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
+  // V21 publishes the V20 document with its reused subschemas under `$defs`
+  // (same validation, a fraction of the size every reader compiles).
+  // V22 admits due unclassified PR captures so interrupted batching can resume.
+  // V23 adopts changed embedded Action result schemas through Data migration.
+  // V25 admits native Workflow refusal codes in existing terminal attention.
+  // V26 publishes the additive configured-Fix failure-cause field at a new version.
+  // V27 records the trigger that automatically created a PR binding.
+  // V28 admits Workflow target diagnostics in held configured-Fix results.
+  // V29 admits thread recovery receipts and carry-forward custody.
+  // V30 retains the Bot pause refusal in terminal ingress.
+  schema: shareRepeatedCollectionSchemas({
     type: 'object',
     properties: {
       [CHANNEL_STATE_FIELD.id]: boundedString(256),
@@ -1457,6 +1440,10 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
       // a null projection is omitted from the reconstructed logical row.
       [CHANNEL_STATE_FIELD.connectionId]: CONNECTION_ID_SCHEMA,
       [CHANNEL_STATE_FIELD.bindingId]: BINDING_ID_SCHEMA,
+      [CHANNEL_STATE_FIELD.sessionId]: boundedString(MAX_PLUGIN_ID_LENGTH),
+      [CHANNEL_STATE_FIELD.heldBotId]: boundedString(MAX_PLUGIN_ID_LENGTH),
+      [CHANNEL_STATE_FIELD.prBinding]: BOOLEAN_SCHEMA,
+      [CHANNEL_STATE_FIELD.prUpdateAt]: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
       [CHANNEL_STATE_FIELD.terminal]: BOOLEAN_SCHEMA,
       [CHANNEL_STATE_FIELD.attention]: BOOLEAN_SCHEMA,
       [CHANNEL_STATE_FIELD.dueAt]: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
@@ -1483,11 +1470,27 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
         rowIdSchema,
         requiredProjectionFields,
         rowConsistency,
-      }) => ({
+      }, index) => ({
         properties: {
           [CHANNEL_STATE_FIELD.id]: rowIdSchema,
           [CHANNEL_STATE_FIELD.recordKind]: { type: 'string', const: kind },
-          payload,
+          payload: kind === CHANNEL_STATE_RECORD_KIND.ingressObligation ? { oneOf: [payload,
+            embedProtocolJsonSchema(SessionPullRequestConfiguredFixCustodySchema.jsonSchema,
+              ['allOf', 0, 'oneOf', index, 'properties', 'payload', 'oneOf', 1]),
+            // Keep both retained strict arms byte-identical. Presence of the
+            // actual native input evidence distinguishes this additive arm.
+            { ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA,
+              properties: { ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA.properties,
+                prEventActors: AutomationConversationEventActorsV1Schema.jsonSchema },
+              required: [...INGRESS_OBLIGATION_PAYLOAD_SCHEMA.required, 'prEventActors'],
+            },
+            // Native request identity, not another answer-content owner. The
+            // retained closed payloads cannot accept this required property.
+            { ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA,
+              properties: { ...INGRESS_OBLIGATION_PAYLOAD_SCHEMA.properties,
+                userActionAnswerRequestId: boundedString(MAX_CONVERSATION_APPROVAL_REQUEST_ID_UTF8_BYTES) },
+              required: [...INGRESS_OBLIGATION_PAYLOAD_SCHEMA.required, 'userActionAnswerRequestId'],
+            }, HISTORICAL_INGRESS_OBLIGATION_PAYLOAD_SCHEMA] } : payload,
         },
         required: [
           CHANNEL_STATE_FIELD.id,
@@ -1498,7 +1501,7 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
         ...(rowConsistency === undefined ? {} : { allOf: [rowConsistency] }),
       })),
     }],
-  },
+  }),
   rowIdField: CHANNEL_STATE_FIELD.id,
   identityFields: [],
   serverReadable: [
@@ -1506,6 +1509,10 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
     CHANNEL_STATE_FIELD.version,
     CHANNEL_STATE_FIELD.connectionId,
     CHANNEL_STATE_FIELD.bindingId,
+    CHANNEL_STATE_FIELD.sessionId,
+    CHANNEL_STATE_FIELD.heldBotId,
+    CHANNEL_STATE_FIELD.prBinding,
+    CHANNEL_STATE_FIELD.prUpdateAt,
     CHANNEL_STATE_FIELD.terminal,
     CHANNEL_STATE_FIELD.attention,
     CHANNEL_STATE_FIELD.dueAt,
@@ -1537,6 +1544,34 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
       ],
     },
     {
+      // Polling and exact provider reads select configuration without opening
+      // this connection's retained census/obligation history.
+      id: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+      fields: [
+        { field: CHANNEL_STATE_FIELD.connectionId, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+      ],
+    },
+    {
+      // Omitted selector scalars project to null; Data appends its canonical row-ID tie break.
+      id: CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1,
+      fields: [
+        { field: CHANNEL_STATE_FIELD.sessionId, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.bindingId, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.prUpdateAt, direction: 'desc' },
+      ],
+    },
+    {
+      id: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
+      fields: [
+        { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.prBinding, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.sessionId, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.bindingId, direction: 'asc' },
+      ],
+    },
+    {
       id: CHANNEL_STATE_INDEX_ID.byAttention,
       fields: [
         { field: CHANNEL_STATE_FIELD.attention, direction: 'asc' },
@@ -1549,6 +1584,14 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
       fields: [
         { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
         { field: CHANNEL_STATE_FIELD.dueAt, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.id, direction: 'asc' },
+      ],
+    },
+    {
+      id: CHANNEL_STATE_INDEX_ID.byHeldBot,
+      fields: [
+        { field: CHANNEL_STATE_FIELD.heldBotId, direction: 'asc' },
+        { field: CHANNEL_STATE_FIELD.createdAt, direction: 'asc' },
         { field: CHANNEL_STATE_FIELD.id, direction: 'asc' },
       ],
     },
@@ -1594,49 +1637,41 @@ const DELIVERY_SOURCE_SCHEMA: PluginJsonSchema = {
         controlId: boundedString(MAX_PLUGIN_ID_LENGTH),
         controlKind: {
           type: 'string',
-          enum: ['pairing', 'newSession', 'approval', 'userAction', 'stop', 'refusal', 'recovery'],
+          enum: ['pairing', 'newSession', 'approval', 'userAction', 'stop', 'refusal', 'recovery', 'botPaused'],
         },
       },
       required: ['kind', 'controlId', 'controlKind'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', const: 'discussionProjection' },
+        discussionId: boundedString(MAX_PLUGIN_ID_LENGTH),
+        semanticItemId: boundedString(MAX_PLUGIN_ID_LENGTH),
+      },
+      required: ['kind', 'discussionId', 'semanticItemId'],
       additionalProperties: false,
     },
   ],
 };
 
 /**
- * The one strict persisted route-authority union. The owning runtime correlates
- * its exact arm with the existing optional `binding-id`: connection-only rows
- * carry only their connection epoch; binding rows add binding revision/epoch.
+ * Retained stamps stay readable without a data rewrite. Current Session
+ * projection rows keep the binding epoch for redrive eligibility; other
+ * dispatch policy is decided from current owner records, not these fields.
  */
 const DELIVERY_ROUTE_AUTHORITY_SCHEMA: PluginJsonSchema = {
-  oneOf: [
-    {
-      type: 'object',
-      properties: {
-        connectionAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-      },
-      required: ['connectionAuthorityEpoch'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        connectionAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-        bindingRevision: COLLECTION_ROW_REVISION_SCHEMA,
-        bindingAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
-      },
-      required: [
-        'connectionAuthorityEpoch',
-        'bindingRevision',
-        'bindingAuthorityEpoch',
-      ],
-      additionalProperties: false,
-    },
-  ],
+  type: 'object',
+  properties: {
+    connectionAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
+    bindingRevision: COLLECTION_ROW_REVISION_SCHEMA,
+    bindingAuthorityEpoch: POSITIVE_SAFE_INTEGER_SCHEMA,
+  },
+  additionalProperties: false,
 };
 
 const DELIVERY_ATTEMPT_ID_SCHEMA = nullable(boundedString(MAX_PLUGIN_ID_LENGTH));
-const DELIVERY_STARTED_AT_SCHEMA = nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA);
 const DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA: PluginJsonSchema = {
   type: 'array',
   items: boundedString(MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES),
@@ -1674,128 +1709,165 @@ function deliveryCustodyStateSchema(
 function deliveryPayloadStateSchema(input: Readonly<{
   state: ConversationDeliveryCustodyStateSelection;
   attemptId: PluginJsonSchema;
-  startedAt: PluginJsonSchema;
+
   providerMessageIds: PluginJsonSchema;
   failedChunk: PluginJsonSchema;
   archiveRecovery: PluginJsonSchema;
+  reason?: PluginJsonSchema;
+  outcome?: PluginJsonSchema;
 }>): PluginJsonSchema {
   return {
     type: 'object',
     properties: {
       state: deliveryCustodyStateSchema(input.state),
       attemptId: input.attemptId,
-      startedAt: input.startedAt,
+
       providerMessageIds: input.providerMessageIds,
       failedChunk: input.failedChunk,
       archiveRecovery: input.archiveRecovery,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(input.outcome === undefined ? {} : { outcome: input.outcome }),
     },
     required: [
       'state',
       'attemptId',
-      'startedAt',
+
       'providerMessageIds',
       'failedChunk',
       'archiveRecovery',
+      ...(input.reason === undefined ? [] : ['reason']),
+      ...(input.outcome === undefined ? [] : ['outcome']),
     ],
   };
 }
 
-const DELIVERY_PAYLOAD_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
-  oneOf: [
-    deliveryPayloadStateSchema({
+/** One strict stored-state table supplies payload and row schema projections. */
+const DELIVERY_CUSTODY_STATE_SCHEMAS = [
+    { state: 'notSent', terminal: true, attention: true, attemptId: NULL_SCHEMA,
+      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA, failedChunk: NULL_SCHEMA,
+      archiveRecovery: NULL_SCHEMA, reason: { type: 'string', enum: ['providerRefused', 'ownerMustUnarchiveOrRebind'] } },
+    { state: 'notSent', terminal: true, attention: false, attemptId: NULL_SCHEMA,
+      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA, failedChunk: NULL_SCHEMA,
+      archiveRecovery: NULL_SCHEMA, reason: { type: 'string', enum: ['policySuppressed', 'connectionDeleted'] } },
+    { state: 'resolved', terminal: true, attention: false, attemptId: NULL_SCHEMA,
+      providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA, failedChunk: DELIVERY_FAILED_CHUNK_SCHEMA,
+      archiveRecovery: NULL_SCHEMA, outcome: { type: 'string', enum: [...CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1] } },
+    {
       state: 'ready',
+      terminal: false,
+      attention: false,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'retryDue',
+      terminal: false,
+      // Retained rows may carry either value; current retries need no owner attention.
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+      hasRetryNotBefore: true,
+    },
+    {
       state: 'attempting',
+      terminal: false,
+      attention: false,
       attemptId: boundedString(MAX_PLUGIN_ID_LENGTH),
-      startedAt: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'delivered',
+      terminal: true,
+      attention: false,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'notDelivered',
+      terminal: true,
+      attention: true,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: DELIVERY_ARCHIVE_RECOVERY_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
-      // A currentness/policy suppression is a known no-effect terminal result,
-      // so it neither invents provider evidence nor creates owner attention.
+    },
+    {
       state: 'suppressed',
+      terminal: true,
+      attention: false,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'partial',
+      terminal: true,
+      attention: true,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: DELIVERY_CHUNK_INDEX_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'outcomeUnknown',
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+      terminal: true,
+      attention: true,
+      attemptId: DELIVERY_ATTEMPT_ID_SCHEMA,
+
       providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: ['resolvedAccepted', 'resolvedDiscarded'],
+      terminal: true,
+      attention: false,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: DELIVERY_FAILED_CHUNK_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryPayloadStateSchema({
+    },
+    {
       state: 'connectionDeleted',
+      terminal: true,
+      attention: false,
       attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
+
       providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
       failedChunk: NULL_SCHEMA,
       archiveRecovery: NULL_SCHEMA,
-    }),
-  ],
+    },
+] as const satisfies readonly Parameters<typeof deliveryRowStateSchema>[0][];
+
+const DELIVERY_PAYLOAD_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
+  // Attention splits the row's notSent cases, not the retained payload grammar.
+  oneOf: DELIVERY_CUSTODY_STATE_SCHEMAS
+    .filter((entry, index) => entry.state !== 'notSent' || index === 0)
+    .map(entry => deliveryPayloadStateSchema(entry.state === 'notSent'
+      ? { ...entry, reason: { type: 'string', enum: [...CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1] } }
+      : entry)),
 };
 
 /**
- * Full delivery bytes may disappear only where the canonical
- * {@link isConversationDeliveryContentFree} predicate says the body is no
- * longer required: a content-free state that no owner-led archive retry can
- * still consume. The opaque HMAC proof lets a later source replay rejoin the
- * same structural custody row without restoring or exposing message content.
- * The body-free arm's `archiveRecovery` constraint is the schema-image of that
- * predicate's archive-retry exception, so schema admission and runtime
- * compaction share one body-required/body-free decision.
+ * Terminal states retain source identity and effect evidence without content.
+ * Historical fingerprints and archive fields stay readable, but do not
+ * authorize another provider submission or restore a delivery body.
  */
 const DELIVERY_PAYLOAD_CONTENT_RETENTION_SCHEMA: PluginJsonSchema = {
   oneOf: [
@@ -1809,19 +1881,11 @@ const DELIVERY_PAYLOAD_CONTENT_RETENTION_SCHEMA: PluginJsonSchema = {
     {
       properties: {
         content: NULL_SCHEMA,
-        contentFingerprint: OPAQUE_ROUTING_ROW_ID_SCHEMA,
+        contentFingerprint: nullable(OPAQUE_ROUTING_ROW_ID_SCHEMA),
         state: { type: 'string', enum: [...CONVERSATION_DELIVERY_CONTENT_FREE_STATES] },
-        // Everything except the one recovery arm an owner can still unarchive
-        // and resend; non-`notDelivered` states always carry null here. The
-        // literal is tied to the protocol vocabulary rather than a positional
-        // index, so reordering that const cannot silently flip this
-        // schema-image of the canonical content-free predicate.
-        archiveRecovery: nullable({
-          type: 'string',
-          const: 'ownerMustUnarchiveOrRebind' satisfies (typeof CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1)[number],
-        }),
+        archiveRecovery: DELIVERY_ARCHIVE_RECOVERY_SCHEMA,
       },
-      required: ['content', 'contentFingerprint', 'state', 'archiveRecovery'],
+      required: ['content', 'state', 'archiveRecovery'],
     },
   ],
 };
@@ -1837,6 +1901,11 @@ const DELIVERY_PAYLOAD_SCHEMA: PluginJsonSchema = {
     deliveryEndpoint: RESOLVED_ENDPOINT_SCHEMA,
     threadBindingPending: BOOLEAN_SCHEMA,
     contentFingerprint: nullable(OPAQUE_ROUTING_ROW_ID_SCHEMA),
+    // Retained pre-simplification records stay readable without a data rewrite.
+    mentionPolicy: { type: 'string', const: 'suppress' },
+    startedAt: nullable(NON_NEGATIVE_SAFE_INTEGER_SCHEMA),
+    reason: { type: 'string', enum: [...CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1] },
+    outcome: { type: 'string', enum: [...CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1] },
     deliveryKey: boundedString(MAX_CONVERSATION_SESSION_IDEMPOTENCY_KEY_UTF8_BYTES),
     replyContext: nullable({
       type: 'object',
@@ -1850,7 +1919,7 @@ const DELIVERY_PAYLOAD_SCHEMA: PluginJsonSchema = {
         { required: ['threadId'] },
       ],
     }),
-    mentionPolicy: { type: 'string', enum: [...CONVERSATION_DELIVERY_MENTION_POLICIES_V1] },
+
     linkPreviewPolicy: { type: 'string', enum: [...CONVERSATION_DELIVERY_LINK_PREVIEW_POLICIES_V1] },
     state: {
       type: 'string',
@@ -1862,7 +1931,7 @@ const DELIVERY_PAYLOAD_SCHEMA: PluginJsonSchema = {
       maximum: Number.MAX_SAFE_INTEGER,
     },
     attemptId: DELIVERY_ATTEMPT_ID_SCHEMA,
-    startedAt: DELIVERY_STARTED_AT_SCHEMA,
+
     providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
     failedChunk: DELIVERY_FAILED_CHUNK_SCHEMA,
     archiveRecovery: DELIVERY_ARCHIVE_RECOVERY_SCHEMA,
@@ -1874,12 +1943,12 @@ const DELIVERY_PAYLOAD_SCHEMA: PluginJsonSchema = {
     'content',
     'deliveryKey',
     'replyContext',
-    'mentionPolicy',
+
     'linkPreviewPolicy',
     'state',
     'attemptCount',
     'attemptId',
-    'startedAt',
+
     'providerMessageIds',
     'failedChunk',
     'archiveRecovery',
@@ -1920,10 +1989,12 @@ function deliveryRowStateSchema(input: Readonly<{
   terminal: boolean;
   attention?: boolean;
   attemptId: PluginJsonSchema;
-  startedAt: PluginJsonSchema;
+
   providerMessageIds: PluginJsonSchema;
   failedChunk: PluginJsonSchema;
   archiveRecovery: PluginJsonSchema;
+  reason?: PluginJsonSchema;
+  outcome?: PluginJsonSchema;
   hasRetryNotBefore?: boolean;
 }>): PluginJsonSchema {
   return {
@@ -1933,14 +2004,14 @@ function deliveryRowStateSchema(input: Readonly<{
       ...(input.hasRetryNotBefore === true
         ? { [CHANNEL_DELIVERIES_FIELD.retryNotBefore]: NON_NEGATIVE_SAFE_INTEGER_SCHEMA }
         : {}),
-      [CHANNEL_DELIVERIES_FIELD.terminal]: input.state === 'delivered' || input.state === 'resolvedAccepted'
+      [CHANNEL_DELIVERIES_FIELD.terminal]: input.terminal && (input.state === 'delivered' || input.state === 'resolvedAccepted' || input.state === 'resolved')
         ? BOOLEAN_SCHEMA : { type: 'boolean', const: input.terminal },
       [CHANNEL_DELIVERIES_FIELD.attention]: input.attention === undefined
         ? BOOLEAN_SCHEMA
         : { type: 'boolean', const: input.attention },
       payload: deliveryPayloadStateSchema(input),
     },
-    ...(input.state === 'delivered' || input.state === 'resolvedAccepted' ? {
+    ...(input.state === 'delivered' || input.state === 'resolvedAccepted' || input.state === 'resolved' ? {
       oneOf: [
         { properties: { terminal: { const: false }, payload: {
           properties: { threadBindingPending: { const: true } }, required: ['threadBindingPending'],
@@ -1960,106 +2031,13 @@ function deliveryRowStateSchema(input: Readonly<{
 
 const DELIVERY_ROW_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
   oneOf: [
+    ...DELIVERY_CUSTODY_STATE_SCHEMAS.map(deliveryRowStateSchema),
+    // Before the resolved outcome union, accepted starts could still owe their
+    // child binding. Keep that disjoint retained shape, never a discarded one.
     deliveryRowStateSchema({
-      state: 'ready',
-      terminal: false,
-      attention: false,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'retryDue',
-      terminal: false,
-      // Existing dev rows may carry false; new writes derive true from custody.
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-      hasRetryNotBefore: true,
-    }),
-    deliveryRowStateSchema({
-      state: 'attempting',
-      terminal: false,
-      attention: false,
-      attemptId: boundedString(MAX_PLUGIN_ID_LENGTH),
-      startedAt: NON_NEGATIVE_SAFE_INTEGER_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'delivered',
-      terminal: true,
-      attention: false,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'notDelivered',
-      terminal: true,
-      attention: true,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: DELIVERY_ARCHIVE_RECOVERY_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'suppressed',
-      terminal: true,
-      attention: false,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'partial',
-      terminal: true,
-      attention: true,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: DELIVERY_CHUNK_INDEX_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'outcomeUnknown',
-      terminal: true,
-      attention: true,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: ['resolvedAccepted', 'resolvedDiscarded'],
-      terminal: true,
-      attention: false,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: DELIVERY_FAILED_CHUNK_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
-    }),
-    deliveryRowStateSchema({
-      state: 'connectionDeleted',
-      terminal: true,
-      attention: false,
-      attemptId: NULL_SCHEMA,
-      startedAt: NULL_SCHEMA,
-      providerMessageIds: EMPTY_DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
-      failedChunk: NULL_SCHEMA,
-      archiveRecovery: NULL_SCHEMA,
+      state: 'resolvedAccepted', terminal: false, attention: false,
+      attemptId: NULL_SCHEMA, providerMessageIds: DELIVERY_PROVIDER_MESSAGE_IDS_SCHEMA,
+      failedChunk: DELIVERY_FAILED_CHUNK_SCHEMA, archiveRecovery: NULL_SCHEMA,
     }),
   ],
 };
@@ -2071,8 +2049,8 @@ const DELIVERY_ROW_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
  */
 export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
   id: CHANNEL_DELIVERIES_COLLECTION_ID,
-  schemaVersion: 3,
-  readableSchemaVersions: [1, 2],
+  schemaVersion: 8,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
   schema: {
     type: 'object',
     properties: {
@@ -2129,6 +2107,15 @@ export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
       ],
     },
     {
+      id: CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+      fields: [
+        { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+      ],
+    },
+    {
       id: CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention,
       fields: [
         { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
@@ -2145,11 +2132,19 @@ export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
         { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
       ],
     },
+    {
+      id: CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt,
+      fields: [
+        { field: CHANNEL_DELIVERIES_FIELD.terminal, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
+        { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+      ],
+    },
   ],
   uiQueries: [],
   relations: [],
-  // The canonical migration wraps retained text content without changing
-  // custody; the shared candidate executor validates every target row.
+  // Canonical adjacent migrations preserve custody; the shared candidate
+  // executor validates every target row before adopting the new contract.
   migrations: CHANNEL_COLLECTION_MIGRATIONS[CHANNEL_DELIVERIES_COLLECTION_ID],
   migrationArtifact: {
     artifactId: CHANNEL_STATE_MIGRATIONS_ARTIFACT_ID,

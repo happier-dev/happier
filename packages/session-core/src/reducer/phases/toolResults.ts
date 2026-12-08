@@ -3,18 +3,23 @@ import type { ReducerState } from '../reducer.js';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage.js';
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults.js';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes.js';
+import { readTranscriptIndex } from '../helpers/transcriptIndex.js';
 
-function toToolResultUpdate(c: Readonly<{
+export function toToolResultUpdate(c: Readonly<{
     tool_use_id: string;
     content: unknown;
     is_error: boolean;
     permissions?: ToolResultUpdate['permissions'];
-}>): ToolResultUpdate {
+}>, source: Pick<TracedMessage, 'id' | 'seq' | 'rowUpdatedAt' | 'toolOutputAvailability'>): ToolResultUpdate {
     return {
         tool_use_id: c.tool_use_id,
         content: c.content,
         is_error: c.is_error,
         ...(c.permissions ? { permissions: c.permissions } : {}),
+        ...(source.seq !== undefined && source.seq > 0 ? { seq: source.seq } : {}),
+        ...(source.toolOutputAvailability ? { toolOutputAvailability: source.toolOutputAvailability } : {}),
+        sourceMessageId: source.id,
+        ...(source.rowUpdatedAt !== undefined ? { rowUpdatedAt: source.rowUpdatedAt } : {}),
     };
 }
 
@@ -29,18 +34,32 @@ export function resolveSidechainPermissionMirror(state: ReducerState, toolUseId:
 export function resolveSidechainToolMessage(state: ReducerState, toolUseId: string, explicitSidechainId?: string): Readonly<{ messageId: string; sidechainId: string }> | null {
     const candidate = state.sidechainToolIdToMessageId.get(toolUseId);
     if (!candidate && !explicitSidechainId) return null;
-    let owner: string | null = null;
-    let ownerSidechainId: string | null = null;
-    for (const [sidechainId, sidechain] of state.sidechains) {
-        if (explicitSidechainId && sidechainId !== explicitSidechainId) continue;
-        for (const message of sidechain) {
-            if (message.tool?.id !== toolUseId) continue;
-            if (owner && owner !== message.id) return null;
-            owner = message.id;
-            ownerSidechainId = sidechainId;
+    const owners = readTranscriptIndex(state).sidechainToolsByToolId.get(toolUseId);
+    if (!owners || owners.size === 0) return null;
+    if (explicitSidechainId) {
+        let owner: string | null = null;
+        for (const [messageId, sidechainId] of owners) {
+            if (sidechainId !== explicitSidechainId) continue;
+            if (owner && owner !== messageId) return null;
+            owner = messageId;
         }
+        return owner ? { messageId: owner, sidechainId: explicitSidechainId } : null;
     }
-    return owner && ownerSidechainId ? { messageId: owner, sidechainId: ownerSidechainId } : null;
+    if (owners.size !== 1) return null;
+    const entry = owners.entries().next().value;
+    return entry ? { messageId: entry[0], sidechainId: entry[1] } : null;
+}
+
+/** Root rows take precedence over an unscoped sidechain call with the same ID. */
+export function resolveUnscopedToolMessageId(state: ReducerState, toolUseId: string): string | undefined {
+    return state.toolIdToMessageId.get(toolUseId) ?? resolveSidechainToolMessage(state, toolUseId)?.messageId;
+}
+
+/** Actual sidechain calls own descendants; permission-only root mirrors do not. */
+export function resolveSidechainParentMessageId(state: ReducerState, sidechainId: string): string | null {
+    return state.sidechainToolIdToMessageId.get(sidechainId)
+        ?? state.toolIdToMessageId.get(sidechainId)
+        ?? null;
 }
 
 export function runToolResultsPhase(params: Readonly<{
@@ -60,11 +79,9 @@ export function runToolResultsPhase(params: Readonly<{
                 const c = content;
                 if (c.type === 'tool-result') {
                     // Find the message containing this tool
-                    const mainMessageId = state.toolIdToMessageId.get(c.tool_use_id);
-                    const sidechain = mainMessageId ? null : resolveSidechainToolMessage(state, c.tool_use_id);
-                    const messageId = mainMessageId ?? sidechain?.messageId;
+                    const messageId = resolveUnscopedToolMessageId(state, c.tool_use_id);
                     if (!messageId) {
-                        const toolResult = toToolResultUpdate(c);
+                        const toolResult = toToolResultUpdate(c, msg);
                         bufferOrphanToolResult({
                             state,
                             toolUseId: c.tool_use_id,
@@ -82,7 +99,7 @@ export function runToolResultsPhase(params: Readonly<{
                     if (!message || !message.tool) {
                         continue;
                     }
-                    const toolResult = toToolResultUpdate(c);
+                    const toolResult = toToolResultUpdate(c, msg);
                     applyToolResultUpdateToReducerMessage({
                         message,
                         messageId,
@@ -91,10 +108,6 @@ export function runToolResultsPhase(params: Readonly<{
                         meta: msg.meta,
                         changed,
                     });
-                    if (sidechain) {
-                        const parentId = state.toolIdToMessageId.get(sidechain.sidechainId);
-                        if (parentId) changed.add(parentId);
-                    }
                 }
             }
         }

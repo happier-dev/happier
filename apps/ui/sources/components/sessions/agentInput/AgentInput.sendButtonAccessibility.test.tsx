@@ -1,12 +1,15 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { collectUnexpectedRawTextNodes, renderScreen } from '@/dev/testkit';
-import { VoiceCaptureBusyError } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { collectUnexpectedRawTextNodes, createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
 import type { AgentInputAttachmentsRowItem } from './agentInputContracts';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
 // Exercise the installed color codec used by the real composer surface.
 vi.unmock('color');
@@ -21,16 +24,12 @@ const multiTextInputHandleMocks = vi.hoisted(() => ({
     setTextAndSelection: vi.fn(),
 }));
 const multiTextInputRenderCount = vi.hoisted(() => ({ value: 0 }));
-const dictationState = vi.hoisted(() => ({
-    status: 'idle' as 'idle' | 'starting' | 'listening' | 'transcribing',
-    failure: null as null | Readonly<{
-        id: number;
-        sessionId: string;
-        kind: 'provider_error';
-        reason: 'capture_duration_exceeded';
-    }>,
-    toggle: vi.fn(),
-    dismissFailure: vi.fn(),
+const recognition = vi.hoisted(() => ({
+    listeners: new Map<string, (event: unknown) => void>(),
+    text: 'dictated',
+    permission: 'granted' as 'granted' | 'denied',
+    start: vi.fn(),
+    stop: vi.fn(),
 }));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 /**
@@ -95,33 +94,6 @@ installAgentInputCommonModuleMocks({
             },
         }).module;
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useSetting: (key: string) => {
-                if (key === 'profiles') return [];
-                if (key === 'agentInputEnterToSend') return true;
-                if (key === 'agentInputActionBarLayout') return 'wrap';
-                if (key === 'agentInputChipDensity') return 'labels';
-                if (key === 'sessionPermissionModeApplyTiming') return 'immediate';
-                return null;
-            },
-            useSessionMessages: () => ({ messages: [], isLoaded: true }),
-            useSessionTranscriptIds: () => ({ ids: [], isLoaded: true }),
-            useSessionMessagesById: () => ({}),
-            useSessionMessagesVersion: () => 0,
-            useSessionMessagesReducerState: () => null,
-        });
-    },
-    storageStore: async () => {
-        const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
-        const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
-        const store = createStorageStoreMock({
-            sessionMessages: {},
-            localSettings: { ...localSettingsDefaults, uiFontScale: 1 },
-        });
-        return { getStorage: () => store };
-    },
 });
 
 vi.mock('expo-image', () => ({
@@ -139,14 +111,25 @@ vi.mock('@/components/tools/shell/permissions/PermissionFooter', () => ({
     PermissionFooter: () => null,
 }));
 
-vi.mock('@/voice/dictation/useVoiceDictation', () => ({
-    useVoiceDictation: () => ({
-        status: dictationState.status,
-        failure: dictationState.failure,
-        toggle: dictationState.toggle,
-        dismissFailure: dictationState.dismissFailure,
-    }),
-}));
+// Expo's recognizer is the speech SDK boundary. Capture admission, Dictation,
+// mounted field Actions and selection insertion remain real.
+vi.mock('expo-speech-recognition', () => ({ ExpoSpeechRecognitionModule: {
+    isRecognitionAvailable: () => true,
+    requestPermissionsAsync: async () => ({ granted: recognition.permission === 'granted' }),
+    addListener: (name: string, listener: (event: unknown) => void) => {
+        recognition.listeners.set(name, listener);
+        return { remove: () => recognition.listeners.delete(name) };
+    },
+    start: () => {
+        recognition.start();
+        recognition.listeners.get('audiostart')?.({});
+    },
+    stop: () => {
+        recognition.stop();
+        recognition.listeners.get('result')?.({ isFinal: true, results: [{ transcript: recognition.text }] });
+        recognition.listeners.get('end')?.({});
+    },
+} }));
 
 const featureEnabledState: Record<string, boolean> = { voice: true };
 
@@ -170,6 +153,7 @@ vi.mock('@/components/ui/forms/MultiTextInput', () => ({
             },
             focus: multiTextInputHandleMocks.focus,
             blur: multiTextInputHandleMocks.blur,
+            setDropCaret: () => {},
         }));
         return React.createElement('MultiTextInput', props, null);
     }),
@@ -234,8 +218,9 @@ vi.mock('@/components/sessions/sourceControl/status', () => ({
     useHasMeaningfulScmStatus: () => false,
 }));
 
+const softKeyboard = vi.hoisted(() => ({ height: 0 }));
 vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
-    useKeyboardHeight: () => 0,
+    useKeyboardHeight: () => softKeyboard.height,
 }));
 
 vi.mock('@/sync/domains/sessionControl/sessionModeControl', () => ({
@@ -251,7 +236,80 @@ function HostFieldAccessory() {
     return React.createElement('View', { testID: 'host-field-accessory' });
 }
 
+const network = await installSessionOpsNetworkBoundary();
+await loadSyncSingletonForTests();
+const deviceModule = await loadVitestModuleForNodeRequire(
+    new URL('../../../voice/input/DeviceSttController.ts', import.meta.url),
+    () => import('@/voice/input/DeviceSttController'),
+);
+let accountScope: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
+afterAll(async () => { deviceModule.dispose(); await network.dispose(); });
+
+async function renderDictationComposer(element: React.ReactElement) {
+    network.resetRequests();
+    const home = await network.addHome('https://composer-dictation.test', 'composer-account', {
+        serverIdentityId: 'composer-dictation-home',
+    });
+    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    await setActiveServerId(home.id);
+    accountScope = await activateStorageAccountScope({ serverId: home.id, accountId: home.accountId });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+    storage.setState({ settingsScope: { serverId: home.id, accountId: home.accountId }, settings: {
+        ...storage.getState().settings,
+        experiments: true,
+        featureToggles: { ...storage.getState().settings.featureToggles, voice: true },
+        voice: voiceSettingsParse({ dictation: { sttBinding: 'explicit', stt: { provider: 'device' } } }),
+    } });
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: { serverIdentity: { serverIdentityId: 'composer-dictation-home' } },
+        features: { voice: { enabled: true } },
+    });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId: home.id, snapshot: { status: 'ready', features } });
+    network.setHttpResponder(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+        if (path === '/v2/account/settings') return Response.json({
+            content: { t: 'plain', v: storage.getState().settings }, version: 1,
+        });
+        return null;
+    });
+    vi.stubGlobal('navigator', {
+        permissions: { query: async () => ({ state: recognition.permission }) },
+        mediaDevices: { getUserMedia: async () => {
+            if (recognition.permission === 'denied') throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+            return { getTracks: () => [{ stop() {} }] };
+        } },
+    });
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const screen = await renderMountedCurrentUiContext(element);
+    // Focus publishes the field's real commands before the subsequent press,
+    // as the browser does before clicking its Dictation control.
+    await act(async () => { screen.root.findByType('MultiTextInput' as never).props.onFocus?.(); });
+    return screen;
+}
+
 describe('AgentInput (send button accessibility)', () => {
+    it('queues a draft from the armed model submit control', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const onSend = vi.fn();
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1" value="Deliver after this turn" placeholder="Type"
+            onChangeText={() => {}} onSend={onSend}
+            armedRouteContinuation={{ modelLabel: 'Next model' }}
+            sendMenuModes={['server_pending']} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+        try {
+            const send = screen.findByTestId('session-composer-send');
+            expect(send?.props.onLongPress).toBeTypeOf('function');
+            await act(async () => { send?.props.onLongPress(); });
+            await act(async () => { screen.pressByTestId('agent-input-send-option-server_pending'); });
+            expect(onSend).toHaveBeenCalledExactlyOnceWith({ deliveryIntent: 'server_pending' });
+        } finally { await screen.unmount(); }
+    });
+
     it('exposes available send choices to assistive technology and dismisses without changing the draft', async () => {
         const { AgentInput } = await import('./AgentInput');
         const { Popover } = await import('@/components/ui/popover');
@@ -300,7 +358,10 @@ describe('AgentInput (send button accessibility)', () => {
             autocompleteKinds={[]}
             autocompleteSuggestions={async () => []}
         />);
-        expect(screen.findByTestId('session-composer-send')?.props.onLongPress).toBeUndefined();
+        // A running turn's empty composer turns this control into the Stop, which keeps the Stop's id.
+        const control = screen.findByTestId('session-composer-send') ?? screen.findByTestId('agent-input-abort');
+        expect(control).toBeTruthy();
+        expect(control?.props.onLongPress).toBeUndefined();
         expect(screen.findByTestId('agent-input-send-option-server_pending')).toBeNull();
         await screen.unmount();
     });
@@ -338,11 +399,18 @@ describe('AgentInput (send button accessibility)', () => {
     );
 
 
-    afterEach(() => {
+    afterEach(async () => {
+        const { voiceDictationController } = await import('@/voice/dictation/voiceDictationRuntime');
+        await voiceDictationController.cancel();
+        accountScope?.dispose(); accountScope = undefined;
+        vi.unstubAllGlobals();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ localSettings: { ...storage.getState().localSettings, composerKeepFocusAfterSend: false } });
+        softKeyboard.height = 0;
         translateOverride.fn = null;
         featureEnabledState.voice = true;
-        dictationState.status = 'idle';
-        dictationState.failure = null;
+        recognition.text = 'dictated';
+        recognition.permission = 'granted';
         vi.clearAllMocks();
     });
 
@@ -414,18 +482,19 @@ describe('AgentInput (send button accessibility)', () => {
             : <WorkflowWaitBlockEditor {...common} block={wait} onChangeBlock={onWrite} />);
 
         // These are real rendered content nodes, not a mocked AgentInput prop inspection.
-        const textNodes = screen.root.findAll((node) => String(node.type) === 'Text');
-        expect(textNodes.some((node) => node.props.selectable === true && node.children.includes(document.text))).toBe(true);
+        const prompt = screen.findHostByTestId('agent-input-read-only-text');
+        expect(prompt?.props.selectable).toBe(true);
+        // Placed references render inline as chips; the complete authored paragraph still reads through.
+        expect(screen.getTextContent()).toContain(document.text.slice(document.text.indexOf('\n') + 1));
         const card = screen.findByTestId('agent-input-material-surface');
         expect(flattenTestStyle(card?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch' });
         expect(flattenTestStyle(card?.props.style).borderWidth).toBeGreaterThan(0);
-        const prompt = textNodes.find((node) => node.children.includes(document.text));
         expect(flattenTestStyle(prompt?.props.style)).toMatchObject({ textAlign: 'left' });
         if (kind === 'agent') {
             expect(screen.findByTestId('agent-input-agent-chip')).not.toBeNull();
         }
-        expect(textNodes.some((node) => node.children.includes('Frozen issue #42'))).toBe(true);
-        expect(textNodes.some((node) => node.children.includes('Attached issue #42'))).toBe(true);
+        expect(screen.getTextContent()).toContain('Frozen issue #42');
+        expect(screen.getTextContent()).toContain('Attached issue #42');
         expect(screen.root.findAll((node) => String(node.type) === 'MultiTextInput')).toHaveLength(0);
         expect(screen.root.findAll((node) => typeof node.props.testID === 'string' && /(?:composer-send|dictation|voice-composer|attachment-remove)/u.test(node.props.testID))).toHaveLength(0);
         const ref = composerCustody.entryFor(step.id).ref;
@@ -461,7 +530,9 @@ describe('AgentInput (send button accessibility)', () => {
             placeholder="Read"
             onSubmit={onSubmit}
             agentInputContext={{ agentType: 'claude', engineLabel: 'Frozen engine', onAgentClick }}
-            extraActionChips={[{ key: 'contribution', render: () => <Text>Contributed context</Text> }]}
+            extraActionChips={[{ key: 'contribution', controlId: 'shortcuts',
+                placement: { id: 'shortcuts:contribution', title: 'Contributed context', defaultPlacement: 'pinned' },
+                render: () => <Text>Contributed context</Text> }]}
         />);
         expect(screen.root.findAll((node) => String(node.type) === 'Text' && node.children.includes('Contributed context'))).not.toHaveLength(0);
         expect(screen.root.findAll((node) => String(node.type) === 'MultiTextInput')).toHaveLength(0);
@@ -470,7 +541,6 @@ describe('AgentInput (send button accessibility)', () => {
         expect(flattenTestStyle(screen.findByTestId('agent-input-material-surface')?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch' });
         const engine = screen.findByTestId('agent-input-agent-chip');
         expect(engine?.props.disabled).toBe(true);
-        expect(engine?.props.onPress).toBeUndefined();
         expect(onAgentClick).not.toHaveBeenCalled();
         await screen.unmount();
     });
@@ -545,6 +615,26 @@ describe('AgentInput (send button accessibility)', () => {
 
         const input = screen.root.findByType('MultiTextInput' as any);
         expect(input.props.accessibilityLabel).toBe('Analyze, step 1 of 2');
+
+        await screen.unmount();
+    });
+
+    // F-U5-UI live: the Session composer and the Run form's composer pass no host label, so the web
+    // editor was an unnamed combobox; its visible prompt is the name a reader hears.
+    it('names the text input by its prompt when the host supplies no label', async () => {
+        const { AgentInput } = await import('./AgentInput');
+
+        const screen = await renderScreen(<AgentInput
+            value=""
+            placeholder="What should they focus on?"
+            onChangeText={() => {}}
+            onSend={() => {}}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+
+        const input = screen.root.findByType('MultiTextInput' as any);
+        expect(input.props.accessibilityLabel).toBe('What should they focus on?');
 
         await screen.unmount();
     });
@@ -791,12 +881,7 @@ describe('AgentInput (send button accessibility)', () => {
         await screen.unmount();
     });
 
-    it('names the armed switch on an untouched composer, and leaves the press inert', async () => {
-        // Arming IS the confirmation. The control the reader is about to press
-        // reports which Agent it would continue with from the moment the rail is
-        // used — requiring a keystroke first reinstates a confirm step made of
-        // typing. What an empty composer withholds is the PRESS, not the name: the
-        // same inert send it has always been, now saying what pressing it does.
+    it('submits the armed switch on an untouched composer', async () => {
         const { AgentInput } = await import('./AgentInput');
         const onSend = vi.fn();
 
@@ -815,22 +900,17 @@ describe('AgentInput (send button accessibility)', () => {
         if (!send) throw new Error('session-composer-send not found');
         expect(send.props.accessibilityLabel).toBe('session.agentContinuation.sendLabel');
         expect(send.findAllByType('AgentIcon' as any).map((node) => node.props?.agentId)).toEqual(['codex']);
-        // Inert, exactly as the empty composer's send has always been — and it
-        // still explains why, the way the circular send does.
-        expect(send.props.disabled).toBe(true);
-        expect(send.props.accessibilityState?.disabled).toBe(true);
-        expect(send.props.accessibilityHint).toBe('session.inputPlaceholder');
+        expect(send.props.disabled).toBe(false);
+        expect(send.props.accessibilityState?.disabled).toBe(false);
+        expect(send.props.accessibilityHint).toBeUndefined();
 
         await screen.pressByTestIdAsync('session-composer-send');
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalled();
 
         await screen.unmount();
     });
 
-    it('leaves the empty-composer Stop saying Stop, and stopping when pressed', async () => {
-        // The name follows the arm, but only onto the control the arm would use. A
-        // running turn takes this button for Stop, and "Continue with Codex" on it
-        // would name a switch that press aborts instead of taking.
+    it('submits an armed switch instead of stopping from an empty composer', async () => {
         featureEnabledState.voice = false;
         const { AgentInput } = await import('./AgentInput');
         const onAbort = vi.fn();
@@ -851,13 +931,30 @@ describe('AgentInput (send button accessibility)', () => {
 
         const send = screen.findByTestId('session-composer-send');
         if (!send) throw new Error('session-composer-send not found');
-        expect(send.props.accessibilityLabel).toBe('agentInput.stopCodingTurn');
-        expect(send.findAllByType('AgentIcon' as any).length).toBe(0);
+        expect(send.props.accessibilityLabel).toBe('session.agentContinuation.sendLabel');
+        expect(send.findAllByType('AgentIcon' as any).length).toBe(1);
+        // The disc sends the switch, so the turn's one Stop is the rail chip.
+        expect(screen.findAllHostsByTestId('agent-input-abort')).toHaveLength(1);
 
         await screen.pressByTestIdAsync('session-composer-send');
-        expect(onAbort).toHaveBeenCalledTimes(1);
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalled();
 
+        await screen.unmount();
+    });
+
+    it('submits an armed model change without requiring text', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const onSend = vi.fn();
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1" value="" placeholder="Type"
+            onChangeText={() => {}} onSend={onSend}
+            armedRouteContinuation={{ modelLabel: 'Other model' }}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+        />);
+        expect(screen.findByTestId('session-composer-send')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('session-composer-send');
+        expect(onSend).toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -1113,9 +1210,9 @@ describe('AgentInput (send button accessibility)', () => {
                     autocompleteSuggestions={async () => []}
                 />);
 
-        const send = screen.findByTestId('session-composer-send');
+        const send = screen.findByTestId('agent-input-abort');
         expect(send).toBeTruthy();
-        if (!send) throw new Error('session-composer-send not found');
+        if (!send) throw new Error('agent-input-abort not found');
 
         // Both icon families now render as a single `Icon` type, so the original
         // pair of family-scoped queries collapsed into one. Asserting the same
@@ -1148,17 +1245,63 @@ describe('AgentInput (send button accessibility)', () => {
                     autocompleteSuggestions={async () => []}
                 />);
 
-        const send = screen.findByTestId('session-composer-send');
+        const send = screen.findByTestId('agent-input-abort');
         expect(send).toBeTruthy();
-        if (!send) throw new Error('session-composer-send not found');
+        if (!send) throw new Error('agent-input-abort not found');
         expect(send.props.accessibilityState?.disabled).toBe(false);
 
-        await screen.pressByTestIdAsync('session-composer-send');
+        await screen.pressByTestIdAsync('agent-input-abort');
 
         expect(onAbort).toHaveBeenCalledTimes(1);
         expect(onSend).not.toHaveBeenCalled();
 
         await screen.unmount();
+    });
+
+    it('offers exactly one Stop while a turn runs: the trailing button when empty, the rail chip once there is text', async () => {
+        // P3 §3.3: empty input keeps the trailing Stop; nonempty input keeps Send (queue) plus the separate
+        // stop chip; never two equivalent Stops at once. The Stop keeps its one test id wherever it sits.
+        featureEnabledState.voice = false;
+        const { AgentInput } = await import('./AgentInput');
+        const render = (value: string, isSendDisabled = false) => renderScreen(<AgentInput
+                    sessionId="session-1"
+                    value={value}
+                    isSendDisabled={isSendDisabled}
+                    placeholder="Type"
+                    onChangeText={() => {}}
+                    onSend={() => {}}
+                    onAbort={() => {}}
+                    showAbortButton={true}
+                    autocompleteKinds={[]}
+                    autocompleteSuggestions={async () => []}
+                />);
+        const stopControls = (screen: Awaited<ReturnType<typeof render>>) => screen.tree.root.findAll((node) =>
+            typeof node.type === 'string' && node.props?.accessibilityLabel === 'agentInput.stopCodingTurn');
+        const iconNames = (screen: Awaited<ReturnType<typeof render>>) =>
+            screen.tree.root.findAllByType('Icon' as any).map((node) => node.props?.name);
+
+        const empty = await render('');
+        expect(stopControls(empty)).toHaveLength(1);
+        expect(empty.findAllHostsByTestId('agent-input-abort')).toHaveLength(1);
+        expect(iconNames(empty)).toContain('stop');
+        expect(iconNames(empty)).not.toContain('octagon-x');
+        await empty.unmount();
+
+        const typed = await render('Queue this next');
+        expect(stopControls(typed)).toHaveLength(1);
+        expect(typed.findAllHostsByTestId('agent-input-abort')).toHaveLength(1);
+        expect(iconNames(typed)).toContain('octagon-x');
+        expect(iconNames(typed)).toContain('arrow-up');
+        expect(typed.findByTestId('session-composer-send')?.props.accessibilityLabel).not.toBe('agentInput.stopCodingTurn');
+        await typed.unmount();
+
+        // A disabled disc (uploading, resuming) cannot stop: the rail keeps the one Stop, still pressable.
+        const locked = await render('', true);
+        expect(stopControls(locked)).toHaveLength(1);
+        expect(iconNames(locked)).toContain('octagon-x');
+        expect(iconNames(locked)).not.toContain('stop');
+        expect(locked.findByTestId('agent-input-abort')?.props.disabled).not.toBe(true);
+        await locked.unmount();
     });
 
     it('sets an accessible label for session creation context (no sessionId)', async () => {
@@ -1245,6 +1388,29 @@ describe('AgentInput (send button accessibility)', () => {
         expect(onSend).toHaveBeenCalledTimes(1);
 
         await screen.unmount();
+    });
+
+    it('submits staged changes without text and keeps an ordinary empty composer disabled', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const onSend = vi.fn();
+        const render = (hasSendableChanges?: boolean) => renderScreen(<AgentInput
+            sessionId="session-1"
+            value=""
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={onSend}
+            hasSendableChanges={hasSendableChanges}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+        const empty = await render();
+        expect(empty.findByTestId('session-composer-send')?.props.accessibilityState?.disabled).toBe(true);
+        await empty.unmount();
+
+        const staged = await render(true);
+        expect(staged.findByTestId('session-composer-send')?.props.accessibilityState?.disabled).toBe(false);
+        await staged.pressByTestIdAsync('session-composer-send');
+        expect(onSend).toHaveBeenCalledTimes(1);
     });
 
     it('uses the latest onSend callback after rerendering', async () => {
@@ -1357,9 +1523,8 @@ describe('AgentInput (send button accessibility)', () => {
 
     it('shows a stop control while mic is enabled and active (no text)', async () => {
         const { AgentInput } = await import('./AgentInput');
-        dictationState.status = 'listening';
 
-        const screen = await renderScreen(<AgentInput
+        const screen = await renderDictationComposer(<AgentInput
                     sessionId="session-1"
                     value=""
                     placeholder="Type"
@@ -1373,6 +1538,8 @@ describe('AgentInput (send button accessibility)', () => {
                     autocompleteSuggestions={async () => []}
                 />);
 
+        await screen.pressByTestIdAsync('session-composer-send');
+        await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
         const send = screen.findByTestId('session-composer-send');
         expect(send).toBeTruthy();
         if (!send) throw new Error('session-composer-send not found');
@@ -1392,11 +1559,8 @@ describe('AgentInput (send button accessibility)', () => {
         const { AgentInput } = await import('./AgentInput');
         const onChangeText = vi.fn();
         const onSend = vi.fn();
-        dictationState.toggle
-            .mockResolvedValueOnce({ kind: 'started' })
-            .mockResolvedValueOnce({ kind: 'completed', text: 'dictated' });
 
-        const screen = await renderScreen(<AgentInput
+        const screen = await renderDictationComposer(<AgentInput
             sessionId="session-1"
             voiceAffordance="dictation"
             value=""
@@ -1411,7 +1575,7 @@ describe('AgentInput (send button accessibility)', () => {
         expect(screen.root.findAll((node) => node.type === voiceMountType)).toHaveLength(0);
         expect(screen.findByTestId('agent-input-dictation')).not.toBeNull();
         await screen.pressByTestIdAsync('agent-input-dictation');
-        dictationState.status = 'listening';
+        await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
         await screen.update(<AgentInput
             sessionId="session-1"
             voiceAffordance="dictation"
@@ -1432,7 +1596,7 @@ describe('AgentInput (send button accessibility)', () => {
         });
         await screen.pressByTestIdAsync('agent-input-dictation');
 
-        expect(dictationState.toggle).toHaveBeenCalledTimes(2);
+        expect(recognition.stop).toHaveBeenCalledOnce();
         expect(multiTextInputHandleMocks.setTextAndSelection).toHaveBeenLastCalledWith(
             'before dictated after',
             { start: 15, end: 15 },
@@ -1446,10 +1610,9 @@ describe('AgentInput (send button accessibility)', () => {
 
     it('reports a completed Dictation attempt when no speech was detected', async () => {
         const { AgentInput } = await import('./AgentInput');
-        dictationState.status = 'listening';
-        dictationState.toggle.mockResolvedValueOnce({ kind: 'completed', text: null });
+        recognition.text = '';
 
-        const screen = await renderScreen(<AgentInput
+        const screen = await renderDictationComposer(<AgentInput
             sessionId="session-1"
             value="existing"
             placeholder="Type"
@@ -1459,8 +1622,12 @@ describe('AgentInput (send button accessibility)', () => {
             autocompleteSuggestions={async () => []}
         />);
         await screen.pressByTestIdAsync('agent-input-dictation');
+        await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
+        await screen.pressByTestIdAsync('agent-input-dictation');
 
-        expect(modalAlertMock).toHaveBeenCalledWith('voiceAssistant.dictationNoSpeech');
+        expect(screen.getTextContent()).toContain('voiceAssistant.dictationNoSpeech');
+        expect(screen.findByTestId('agent-input-dictation-recovery')).not.toBeNull();
+        expect(modalAlertMock).not.toHaveBeenCalled();
         expect(multiTextInputHandleMocks.setTextAndSelection).not.toHaveBeenCalled();
 
         await screen.unmount();
@@ -1468,9 +1635,9 @@ describe('AgentInput (send button accessibility)', () => {
 
     it('does not stack a generic Dictation alert over the microphone permission prompt', async () => {
         const { AgentInput } = await import('./AgentInput');
-        dictationState.toggle.mockRejectedValueOnce(new Error('mic_permission_denied'));
+        recognition.permission = 'denied';
 
-        const screen = await renderScreen(<AgentInput
+        const screen = await renderDictationComposer(<AgentInput
             sessionId="session-1"
             value=""
             placeholder="Type"
@@ -1481,6 +1648,7 @@ describe('AgentInput (send button accessibility)', () => {
         />);
         await screen.pressByTestIdAsync('agent-input-dictation');
 
+        expect(recognition.start).not.toHaveBeenCalled();
         expect(modalAlertMock).not.toHaveBeenCalled();
 
         await screen.unmount();
@@ -1488,11 +1656,31 @@ describe('AgentInput (send button accessibility)', () => {
 
     it('explains that conversational Voice must end before Dictation can start', async () => {
         const { AgentInput } = await import('./AgentInput');
-        dictationState.toggle.mockRejectedValueOnce(
-            new VoiceCaptureBusyError('conversation'),
-        );
+        const { voiceCaptureAdmissionController } = await import('@/voice/runtime/input/VoiceCaptureAdmissionController');
+        const conversation = voiceCaptureAdmissionController.acquire('conversation');
+        if (conversation.status !== 'acquired') throw new Error('Expected the conversation to acquire its microphone');
 
-        const screen = await renderScreen(<AgentInput
+        const screen = await renderDictationComposer(<AgentInput
+            sessionId="session-1"
+            value=""
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={() => {}}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+        try {
+            await screen.pressByTestIdAsync('agent-input-dictation');
+            expect(screen.getTextContent()).toContain('voiceAssistant.dictationErrors.microphoneOwnedByVoice');
+            expect(recognition.start).not.toHaveBeenCalled();
+            expect(modalAlertMock).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); conversation.lease.release(); }
+    });
+
+    it('presents and consumes an asynchronous Dictation capture failure', async () => {
+        const { AgentInput } = await import('./AgentInput');
+
+        const screen = await renderDictationComposer(<AgentInput
             sessionId="session-1"
             value=""
             placeholder="Type"
@@ -1502,39 +1690,15 @@ describe('AgentInput (send button accessibility)', () => {
             autocompleteSuggestions={async () => []}
         />);
         await screen.pressByTestIdAsync('agent-input-dictation');
-
-        expect(modalAlertMock).toHaveBeenCalledWith(
-            'common.error',
-            'voiceAssistant.dictationErrors.microphoneOwnedByVoice',
-        );
-
-        await screen.unmount();
-    });
-
-    it('presents and consumes an asynchronous Dictation capture failure', async () => {
-        const { AgentInput } = await import('./AgentInput');
-        dictationState.failure = {
-            id: 7,
-            sessionId: 'session-1',
-            kind: 'provider_error',
-            reason: 'capture_duration_exceeded',
-        };
-
-        const screen = await renderScreen(<AgentInput
-            sessionId="session-1"
-            value=""
-            placeholder="Type"
-            onChangeText={() => {}}
-            onSend={() => {}}
-            autocompleteKinds={[]}
-            autocompleteSuggestions={async () => []}
-        />);
-
-        expect(modalAlertMock).toHaveBeenCalledWith(
-            'common.error',
-            'voiceAssistant.dictationErrors.captureDurationExceeded',
-        );
-        expect(dictationState.dismissFailure).toHaveBeenCalledWith(7);
+        await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
+        await act(async () => { recognition.listeners.get('error')?.({ error: 'audio-capture' }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('voiceAssistant.dictationErrors.captureFailed'));
+        const { voiceDictationController } = await import('@/voice/dictation/voiceDictationRuntime');
+        expect(voiceDictationController.getSnapshot().failure).toBeUndefined();
+        expect(modalAlertMock).not.toHaveBeenCalled();
+        expect(multiTextInputHandleMocks.setTextAndSelection).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-dictation-recovery-close');
+        expect(screen.findByTestId('agent-input-dictation-recovery')).toBeNull();
 
         await screen.unmount();
     });
@@ -1627,6 +1791,74 @@ describe('AgentInput (send button accessibility)', () => {
         await screen.unmount();
     });
 
+    it('keeps the session composer focused after sending when the person asked for that', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ localSettings: { ...storage.getState().localSettings, composerKeepFocusAfterSend: true } });
+        const { AgentInput } = await import('./AgentInput');
+
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1"
+            value="Hello world"
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={() => {}}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+
+        screen.pressByTestId('session-composer-send');
+
+        expect(multiTextInputHandleMocks.blur).not.toHaveBeenCalled();
+        expect(multiTextInputHandleMocks.focus).toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    // Owner 2026-11-11 (phone 05–07): 0.2's accessory above the composer, a chevron that lowers the keyboard and a pin
+    // that keeps it across sends, was missing; the new-session composer had neither.
+    it('shows the keyboard accessory above a new-session composer only while the soft keyboard is open', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const render = () => <AgentInput
+            value="Hello world"
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={() => {}}
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />;
+        const closed = await renderScreen(render());
+        expect(closed.findByTestId('agent-input-keep-keyboard')).toBeNull();
+        expect(closed.findByTestId('agent-input-dismiss-keyboard')).toBeNull();
+        await closed.unmount();
+
+        softKeyboard.height = 291;
+        const screen = await renderScreen(render());
+        expect(screen.findByTestId('agent-input-dismiss-keyboard')).not.toBeNull();
+        expect(screen.findByTestId('agent-input-keep-keyboard')?.props.accessibilityState).toEqual({ checked: false });
+        await screen.unmount();
+    });
+
+    it('offers Send and start another from the new-session send menu, and sends with that choice', async () => {
+        const onSend = vi.fn();
+        const { AgentInput } = await import('./AgentInput');
+
+        const screen = await renderScreen(<AgentInput
+            value="Hello world"
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={onSend}
+            newSessionAfterSendMode="open"
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+
+        const send = screen.findByTestId('new-session-composer-send');
+        await act(async () => { send?.props.onAccessibilityAction({ nativeEvent: { actionName: 'longpress' } }); });
+        await screen.pressByTestIdAsync('agent-input-send-option-startAnother');
+
+        expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ afterSend: 'startAnother' }));
+        await screen.unmount();
+    });
+
     it('does not leave raw string children under non-Text host views on web', async () => {
         const { AgentInput } = await import('./AgentInput');
 
@@ -1658,7 +1890,7 @@ describe('AgentInput human typing presence', () => {
 
     async function openComposer() {
         const { AgentInput } = await import('./AgentInput');
-        const { SessionHumanPresenceVisibleReplaceV1Schema } = await import('@happier-dev/protocol');
+        const { SessionHumanPresenceVisibleReplaceV1Schema} = await import('@happier-dev/protocol/sessions');
         const { attachSessionHumanPresenceSocket } = await import('@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime');
         const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
         const sent: unknown[] = [];
@@ -1730,7 +1962,7 @@ describe('AgentInput human typing presence', () => {
             if (reason === 'access loss') await screen.update(<AgentInput {...initialProps}
                 sessionTypingPresence={{ serverId: 'typing-home', canSubmitAgentInput: false }} />);
             if (reason === 'disabled') await screen.update(<AgentInput {...initialProps} disabled />);
-            if (reason === 'hidden') await screen.update(<AgentInput {...initialProps} surfacePresented={false} />);
+            if (reason === 'hidden') await screen.update(<AgentInput {...initialProps} surfacePresentation={{ get: () => false, subscribe: () => () => {} }} />);
             if (reason === 'session change') await screen.update(<AgentInput {...initialProps} sessionId="another-session" />);
             if (reason === 'unmount') await screen.unmount();
             expect(sent.at(-1)).toEqual({ v: 1, sessionId: 'typing-session', typing: false });

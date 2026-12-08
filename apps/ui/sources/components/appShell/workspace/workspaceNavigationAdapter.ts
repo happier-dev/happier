@@ -1,13 +1,15 @@
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationHistory, recordWorkspaceNavigation, stepWorkspaceNavigation, workspaceNavigationRestorationActions, type WorkspaceNavigationEntry } from './workspaceNavigationHistory';
-import { createWorkspaceEmptyTab, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
-import { isWorkspaceSingletonDestination, resolveWorkspaceDestinationScope, shouldRetainWorkspaceDestinationPreview, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
-import { createWorkspaceDestinationSplit } from './workspaceSplit';
+import { createWorkspaceEmptyTab, sameDestinationRef, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
+export { sameDestinationRef } from './workspaceState';
+import { isWorkflowDraftDestination, isWorkspaceSingletonDestination, resolveWorkspaceDestinationScope, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
+import { createWorkspaceDestinationSplit, createWorkspaceSplit } from './workspaceSplit';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { isSessionDetailsWorkspacePath, resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
 export type WorkspaceOpenOptions = Readonly<{
     mode?: 'preview' | 'newTab' | 'splitLeft' | 'splitRight' | 'splitUp' | 'splitDown';
@@ -16,6 +18,14 @@ export type WorkspaceOpenOptions = Readonly<{
     beforeTabId?: string | null;
     reuseExisting?: boolean;
     replace?: boolean;
+    /** Exact return already selected by an authenticated public flow. */
+    admittedEntry?: true;
+    /** A phone Details page opens or focuses its own rail tab; the source tab keeps its route. */
+    retainSourceTab?: boolean;
+    /** A retained editor can return from this visit through its preceding history entry. */
+    retainedFromTabId?: string;
+    /** Explicit app-section activation. Ordinary item opens retain the selected section. */
+    section?: boolean;
     availableSizePx?: number;
     minimumFirstSizePx?: number;
     minimumSecondSizePx?: number;
@@ -34,11 +44,6 @@ export type WorkspaceUrlTransport = Readonly<{
     canTraverse?: (direction: -1 | 1) => boolean | undefined;
 }>;
 
-export function sameDestinationRef(a: DestinationRef, b: DestinationRef): boolean {
-    return a.kind === b.kind && Object.keys(a.params).length === Object.keys(b.params).length
-        && Object.entries(a.params).every(([key, value]) => b.params[key] === value);
-}
-
 /** The Projects list's open: the Project at its overview with only its checkout selection. */
 const PROJECT_DEFAULT_OPEN_PARAMS = new Set(['workspaceRefId', 'serverId', 'accountId', 'pageId', 'activeRootPath', 'worktreeId']);
 function isProjectDefaultOpen(target: DestinationRef): boolean {
@@ -46,10 +51,60 @@ function isProjectDefaultOpen(target: DestinationRef): boolean {
         && Object.keys(target.params).every(key => PROJECT_DEFAULT_OPEN_PARAMS.has(key));
 }
 
+// A stored tab's canonical destination is a pure function of the catalog and its (readonly) target.
+// The workspace reducer keeps an unchanged tab's target object, so each tab normalizes once per
+// catalog instead of on every lookup: a carry asks "is this already open?" on every pointer frame.
+const normalizedTabTargets = new WeakMap<readonly CompactAppDestination[], WeakMap<DestinationRef, DestinationRef | null>>();
+function normalizedTabTarget(catalog: readonly CompactAppDestination[], target: DestinationRef): DestinationRef | null {
+    // Blank tabs share Home's browser URL but have their own destination identity.
+    if (target.kind === 'newTab') return target;
+    let byTarget = normalizedTabTargets.get(catalog);
+    if (!byTarget) { byTarget = new WeakMap(); normalizedTabTargets.set(catalog, byTarget); }
+    if (byTarget.has(target)) return byTarget.get(target)!;
+    const href = hrefForDestinationRef(catalog, target);
+    const normalized = href ? resolveDestinationRefFromHref(catalog, href) : null;
+    byTarget.set(target, normalized);
+    return normalized;
+}
+
+function readSessionIdentity(ref: DestinationRef, scope?: ServerAccountScope | null) {
+    const routedSession = ref.params.workspacePathname
+        ? resolveSessionCockpitRouteFromPathname(ref.params.workspacePathname) : null;
+    if (ref.kind !== 'session' && ref.kind !== 'sessionDetails'
+        && (!routedSession || routedSession.sessionId !== ref.params.id)) return null;
+    const serverId = ref.params.serverId ?? scope?.serverId;
+    // Missing qualifiers denote the current persisted workspace realm.
+    return { id: ref.params.id, serverId, accountId: ref.params.accountId
+        ?? (areServerProfileIdentifiersEquivalent(serverId, scope?.serverId) ? scope?.accountId : undefined) };
+}
+
+export function workspaceRestoredSessionKey(ref: DestinationRef, scope?: ServerAccountScope | null): string | null {
+    const address = ref.kind === 'session' && ref.params.id ? readSessionIdentity(ref, scope) : null;
+    return address && JSON.stringify([address.id, resolveServerProfileScopeIdForIdentifier(address.serverId), address.accountId]);
+}
+
+export function readWorkspaceColdSessionPreview(
+    state: WorkspaceState, address: DestinationRef, initialTabId: string | undefined, scope?: ServerAccountScope | null,
+): WorkspaceTab | undefined {
+    const id = state.groups[state.focusedGroupId].activeTabId;
+    if (id !== initialTabId) return undefined;
+    const tab = state.tabs[id];
+    const key = workspaceRestoredSessionKey(address, scope);
+    return tab.preview && key !== null && workspaceRestoredSessionKey(tab.target, scope) === key ? tab : undefined;
+}
+
+export function findWorkspaceRestoredSessionTab<T extends Pick<WorkspaceTab, 'target'>>(
+    target: DestinationRef, candidates: readonly T[], scope?: ServerAccountScope | null,
+): T | undefined {
+    const key = workspaceRestoredSessionKey(target, scope);
+    return key === null ? undefined : candidates.find(tab => workspaceRestoredSessionKey(tab.target, scope) === key);
+}
+
 export function createWorkspaceNavigationAdapter(input: Readonly<{
     getState: () => WorkspaceState;
     getCatalog: () => readonly CompactAppDestination[];
     getScope?: () => ServerAccountScope | null;
+    getRecentSessionPreviewKeepCount?: () => number;
     dispatch: (action: WorkspaceAction) => void;
     transport: WorkspaceUrlTransport;
     createId: () => string;
@@ -60,6 +115,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         options: WorkspaceOpenOptions) => ((opened: WorkspaceNavigationEntry) => void) | undefined;
 }>) {
     let history = createWorkspaceNavigationHistory();
+    let sectionPathname: string | null = null;
     const resolveOpenTarget = (href: string): DestinationRef | null => {
         const admitted = input.resolveOpenHref ? input.resolveOpenHref(href) : href;
         const catalog = input.getCatalog();
@@ -74,15 +130,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         return pane?.rightTabId === 'terminal'
             || (!pane?.details && !pane?.rightTabId && pane?.bottomTabId === 'terminal');
     };
-    const sessionIdentity = (ref: DestinationRef) => {
-        if (ref.kind !== 'session' && !isSessionTerminal(ref)) return null;
-        const scope = input.getScope?.();
-        const serverId = ref.params.serverId ?? scope?.serverId;
-        // Missing qualifiers denote the current persisted workspace realm,
-        // never an Account on an explicitly different Home.
-        return { id: ref.params.id, serverId, accountId: ref.params.accountId
-            ?? (areServerProfileIdentifiersEquivalent(serverId, scope?.serverId) ? scope?.accountId : undefined) };
-    };
+    const sessionIdentity = (ref: DestinationRef) => readSessionIdentity(ref, input.getScope?.());
     const sameSessionIdentity = (a: DestinationRef, b: DestinationRef) => {
         const identity = sessionIdentity(a);
         const candidate = sessionIdentity(b);
@@ -90,6 +138,10 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             && (candidate.serverId === identity.serverId || areServerProfileIdentifiersEquivalent(candidate.serverId, identity.serverId))
             && candidate.accountId === identity.accountId;
     };
+    const isSessionPhoneSelection = (current: DestinationRef, target: DestinationRef) =>
+        sameSessionIdentity(current, target) && current.kind !== 'sessionDetails' && target.kind !== 'sessionDetails'
+        && (current.params.workspacePathname !== undefined || target.params.workspacePathname !== undefined
+            || current.params.mobileSurface !== undefined || target.params.mobileSurface !== undefined);
     // A Project is one resource per Home: opening it again goes to its tab, like a Session.
     const projectIdentity = (ref: DestinationRef) => ref.kind === 'project' && ref.params.workspaceRefId
         ? { id: ref.params.workspaceRefId, serverId: ref.params.serverId ?? input.getScope?.()?.serverId } : null;
@@ -128,12 +180,14 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             if (groupId && !state.groups[groupId]?.tabIds.includes(tab.id)) return false;
             if (singleton) return tab.target.kind === target.kind && isWorkspaceSingletonDestination(catalog, tab.target);
             if (navigationIdentity !== null) return workspaceDestinationNavigationIdentity(tab.target, catalog, scope) === navigationIdentity;
-            const href = hrefForDestinationRef(catalog, tab.target);
-            const normalized = href ? resolveDestinationRefFromHref(catalog, href) : null;
+            const normalized = normalizedTabTarget(catalog, tab.target);
             if (!normalized) return false;
-            // SessionAddress owns resource identity; pane URL state and anchors belong
-            // to the retained view, and must not turn Go to it into a duplicate tab.
-            if (identity) return sameSessionIdentity(normalized, target);
+            // Go to a Session retains its pane state. An addressed Details page is
+            // its own destination: sharing the Session address cannot select Chat
+            // or a different file when an Action asks to reuse an existing tab.
+            if (identity && target.kind !== 'sessionDetails') {
+                return sameSessionIdentity(normalized, target);
+            }
             if (projectIdentity(target)) return sameProjectIdentity(normalized, target);
             return sameDestinationRef(normalized, target);
         });
@@ -144,21 +198,29 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         const state = input.getState();
         const group = state.groups[state.focusedGroupId];
         const tab = state.tabs[group.activeTabId];
-        return { tabId: tab.id, groupId: group.id, target: tab.target };
+        return { tabId: tab.id, groupId: group.id, target: tab.target, sectionPathname };
     };
-    const visit = (replace = false, projectUrl = true, forceProjection = false) => {
-        const entry = focusedEntry();
+    const visit = (replace = false, projectUrl = true, forceProjection = false, section?: 'select' | 'clear', retainedFromTabId?: string) => {
+        const target = focusedEntry().target;
+        const catalog = input.getCatalog();
+        const pathname = hrefForDestinationRef(catalog, target)?.split(/[?#]/, 1)[0] ?? null;
+        const nextSection = section === 'clear' ? null : section === 'select' || sectionPathname === null ? pathname : sectionPathname;
+        const sectionChanged = nextSection !== sectionPathname;
+        sectionPathname = nextSection;
+        const focused = focusedEntry();
+        const entry = retainedFromTabId && focused.tabId !== retainedFromTabId
+            ? { ...focused, retainedFromTabId } : focused;
         const next = replace && history.index >= 0
             ? { entries: history.entries.map((item, index) => index === history.index ? entry : item), index: history.index }
             : recordWorkspaceNavigation(history, entry);
         const unchanged = next === history;
-        if (unchanged && !(projectUrl && forceProjection)) return;
+        if (unchanged && !sectionChanged && !(projectUrl && forceProjection)) return;
         history = next;
         if (projectUrl) {
             const href = hrefForDestinationRef(input.getCatalog(), entry.target);
             if (href) input.transport.commit(href, entry, replace || unchanged, history.index);
         } else input.transport.adoptCurrent?.(entry, history.index);
-        if (!unchanged) input.onChange();
+        if (!unchanged || sectionChanged) input.onChange();
     };
     const singletonActions = (state: WorkspaceState, target: DestinationRef): readonly WorkspaceAction[] | null => {
         // The catalog owns admission: subpaths never change an app page's mount identity.
@@ -170,21 +232,68 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         ] : null;
     };
     const restore = (entry: WorkspaceNavigationEntry) => {
+        sectionPathname = entry.sectionPathname === undefined
+            ? hrefForDestinationRef(input.getCatalog(), entry.target)?.split(/[?#]/, 1)[0] ?? null
+            : entry.sectionPathname;
         const state = input.getState();
         for (const action of singletonActions(state, entry.target) ?? workspaceNavigationRestorationActions(state, entry)) input.dispatch(action);
-        return focusedEntry();
+        const focused = focusedEntry();
+        return focused.tabId === entry.tabId && entry.retainedFromTabId
+            ? { ...focused, retainedFromTabId: entry.retainedFromTabId } : focused;
     };
     return {
         resolveOpenTarget,
+        get sectionPathname() { return sectionPathname; },
+        /**
+         * The person went back to the main tabs' shared root (`/`), which no workspace section owns: the section they
+         * left stops answering for section-scoped readers (the phone bar), and the next open selects a section again.
+         */
+        clearSection(): void {
+            if (sectionPathname === null) return;
+            sectionPathname = null;
+            input.onChange();
+        },
         get history() { return history; },
         get canGoBack() { return input.transport.canTraverse?.(-1) ?? history.index > 0; },
         get canGoForward() { return input.transport.canTraverse?.(1) ?? history.index < history.entries.length - 1; },
+        canReturnToRetained(tabId: string): boolean {
+            const current = history.entries[history.index];
+            const preceding = history.entries[history.index - 1];
+            return current?.tabId === tabId && focusedEntry().tabId === tabId
+                && preceding !== undefined && current.retainedFromTabId === preceding.tabId
+                && input.getState().tabs[preceding.tabId] !== undefined;
+        },
         findOpenHref(href: string): WorkspaceOpenDestination | null {
             const target = resolveOpenTarget(href);
             return target ? findOpenDestination(target) : null;
         },
-        initialize(href: string) {
+        initialize(href: string, options?: Readonly<{ unresolvedTabId?: string; presentedTabId?: string }>) {
             const target = resolveOpenTarget(href);
+            const focused = focusedEntry();
+            // A blank preview seeded from an unowned route has no address to retain.
+            const focusedHref = focused.tabId === options?.unresolvedTabId && focused.target.kind === 'newTab'
+                ? null : hrefForDestinationRef(input.getCatalog(), focused.target);
+            const focusedTarget = focusedHref ? resolveOpenTarget(focusedHref) : null;
+            const state = input.getState();
+            const scope = input.getScope?.();
+            const provisional = target && readWorkspaceColdSessionPreview(state, target, options?.presentedTabId, scope);
+            if (provisional && target) {
+                const saved = findWorkspaceRestoredSessionTab(target,
+                    Object.values(state.tabs).filter(tab => !tab.preview && !tab.presentation), scope);
+                if (saved) {
+                    // Restoration takes over the saved slot without replacing the mounted Session.
+                    input.dispatch({ type: 'adoptRestoredTab', tabId: provisional.id, restoredTabId: saved.id,
+                        target: adoptSessionTarget(provisional.target, target) });
+                    visit(true, false, true);
+                    return;
+                }
+            }
+            if (target && focusedTarget && sameDestinationRef(focusedTarget, target)) {
+                // Several retained panes can have the same URL (notably New Tab).
+                // An unchanged address adopts the restored selection, not the first match.
+                visit(true, false, true);
+                return;
+            }
             const reusable = target && sessionIdentity(target) ? findOpenDestination(target) : null;
             if (target && reusable) {
                 // Cold admission addresses the Session, not a new pane. Keep its
@@ -213,44 +322,71 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const sourceTab = state.tabs[options.tabId ?? state.groups[openingGroupId].activeTabId];
             const sourceEntry: WorkspaceNavigationEntry | undefined = sourceTab
                 ? { tabId: sourceTab.id, groupId: openingGroupId, target: sourceTab.target } : undefined;
-            let finishOpen: ((opened: WorkspaceNavigationEntry) => void) | undefined = undefined;
-            const keepSourcePreview = !options.replace && sourceTab?.preview
-                && shouldRetainWorkspaceDestinationPreview(sourceTab.target, target, input.getCatalog(), input.getScope?.());
-            const retainSourcePreview = () => {
-                if (keepSourcePreview) input.dispatch({ type: 'promoteTab', tabId: sourceTab.id });
+            if (options.replace && mode === 'preview' && sourceTab && isSessionPhoneSelection(sourceTab.target, target)) {
+                options = { ...options, tabId: sourceTab.id, reuseExisting: false };
+            }
+            const scope = input.getScope?.();
+            const isPlainCurrentHomeSession = (ref: DestinationRef) => {
+                const identity = readSessionIdentity(ref, scope);
+                return ref.kind === 'session' && scope && identity !== null && identity.accountId === scope.accountId
+                    && areServerProfileIdentifiersEquivalent(identity.serverId, scope.serverId)
+                    && Object.keys(ref.params).every(key => key === 'id' || key === 'serverId' || key === 'accountId');
             };
+            const recentSessionPreviewKeepCount = mode === 'preview' && options.tabId === undefined
+                && !options.replace && !options.retainSourceTab && !options.section && options.reuseExisting !== false
+                && sourceTab?.preview && isPlainCurrentHomeSession(sourceTab.target) && isPlainCurrentHomeSession(target)
+                    ? input.getRecentSessionPreviewKeepCount?.() ?? 0 : 0;
+            let finishOpen: ((opened: WorkspaceNavigationEntry) => void) | undefined = undefined;
             const admittedSingleton = singletonActions(state, target);
-            const resourcePreview = mode === 'preview' && options.reuseExisting !== false
-                && workspaceDestinationNavigationIdentity(target, input.getCatalog()) !== null;
-            // A bare Session address is Go to it, including Expo URL adoption.
-            // Terminal and unaddressed Details presentations keep the Session's pane scope;
-            // resource-addressed Details and explicit new-tab/split intents remain independent.
-            const sessionPreview = mode === 'preview' && target.kind === 'session' && options.reuseExisting !== false
-                && Object.keys(target.params).every(key => key === 'id' || key === 'serverId' || key === 'accountId');
+            // A default Project open retains the current page. An addressed open selects its requested resource.
+            const addressedProject = target.kind === 'project' && !isProjectDefaultOpen(target);
             const presentationPreview = mode === 'preview' && options.reuseExisting !== false
-                && (isSessionTerminal(target) || (target.kind === 'session' && target.params.mobileSurface === 'tabs'));
-            // A mounted destination router supplies its SOURCE tabId. A bare
-            // Session address still focuses the retained resource across panes.
-            const reusable = (options.reuseExisting || sessionPreview || presentationPreview || resourcePreview) && (!options.tabId || sessionPreview || presentationPreview || resourcePreview)
-                ? (presentationPreview ? findOpenDestination(target, state, options.groupId,
+                && (isSessionTerminal(target) || (target.kind === 'session' && (
+                    target.params.mobileSurface === 'tabs'
+                    || isSessionDetailsWorkspacePath(target.params.workspacePathname)
+                )));
+            // An ordinary open focuses a known destination, including when its
+            // router names the source tab. Only explicit new-tab/split intent
+            // creates another tab; a phone view replacement can opt out of reuse.
+            const reusable = !isWorkflowDraftDestination(target)
+                && (options.reuseExisting || (mode === 'preview' && options.reuseExisting !== false))
+                // A Project can have several retained instances. An in-Project preview
+                // belongs to its source pane, including that pane's mounted File editor.
+                ? (mode === 'preview' && sourceTab && sameProjectIdentity(sourceTab.target, target)
+                    ? findOpenDestination(target, state, openingGroupId, sourceTab.id) : null)
+                    ?? (presentationPreview ? findOpenDestination(target, state, options.groupId,
                     options.tabId ?? state.groups[openingGroupId].activeTabId) : null)
                     ?? findOpenDestination(target, state, options.reuseExisting ? undefined : options.groupId) : null;
-            if (reusable && !admittedSingleton) {
-                retainSourcePreview();
+            const direction = mode === 'splitLeft' ? 'left' : mode === 'splitRight' ? 'right'
+                : mode === 'splitUp' ? 'up' : mode === 'splitDown' ? 'down' : null;
+            if (direction) {
+                if (options.availableSizePx === undefined || options.minimumFirstSizePx === undefined) return false;
+                const existing = admittedSingleton ? findOpenDestination(target, state) : reusable;
+                const split = {
+                    groupId: openingGroupId, direction, createId: input.createId,
+                    availableSizePx: options.availableSizePx, minimumExistingSizePx: options.minimumFirstSizePx,
+                } satisfies Parameters<typeof createWorkspaceSplit>[1];
+                const action = existing
+                    ? createWorkspaceSplit(state, { ...split, tabId: existing.tabId })
+                    : createWorkspaceDestinationSplit(state, { ...split,
+                        tab: { id: input.createId(), target, pinned: false, preview: false } });
+                if (!action) return false;
+                input.dispatch(action);
+                if (existing && (admittedSingleton || (addressedProject && !sameDestinationRef(state.tabs[existing.tabId].target, target)))) {
+                    input.dispatch({ type: 'setTarget', tabId: existing.tabId, target });
+                }
+            } else if (reusable && !admittedSingleton) {
                 const retained = state.tabs[reusable.tabId].target;
                 // Reuse retains pane state, but an explicitly selected Session
                 // address must qualify a legacy tab before it is projected again.
                 if (workspaceDestinationNavigationIdentity(target, input.getCatalog()) !== null) {
                     if (!sameDestinationRef(retained, target)) input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target });
-                } else if (presentationPreview || (target.kind === 'session' && parseSessionPaneUrlState(target.params)?.details)) {
+                } else if (target.kind === 'session'
+                    && Object.keys(target.params).some(key => key !== 'id' && key !== 'serverId' && key !== 'accountId')) {
                     const adopted = adoptSessionTarget(retained, target);
                     if (!sameDestinationRef(retained, adopted)) input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target: adopted });
-                } else if (target.kind === 'project') {
-                    // Opening the Project at its default page brings its tab forward as it was left;
-                    // an addressed resource (a file, a commit, another page's state) retargets it.
-                    if (!isProjectDefaultOpen(target) && !sameDestinationRef(retained, target)) {
-                        input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target });
-                    }
+                } else if (addressedProject && !sameDestinationRef(retained, target)) {
+                    input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target });
                 } else if (target.kind === 'session') {
                     const params = { ...retained.params,
                         ...(target.params.serverId ? { serverId: retained.params.serverId ?? target.params.serverId } : {}),
@@ -263,17 +399,13 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                 input.dispatch({ type: 'activateTab', groupId: reusable.groupId, tabId: reusable.tabId });
             } else if (admittedSingleton) {
                 if (admittedSingleton.length === 0) return false;
-                retainSourcePreview();
                 for (const action of admittedSingleton) input.dispatch(action);
                 if (mode === 'newTab') input.dispatch({ type: 'promoteTab', tabId: focusedEntry().tabId });
-            } else if (options.tabId && state.tabs[options.tabId] && !keepSourcePreview) {
-                const group = Object.values(state.groups).find((item) => item.tabIds.includes(options.tabId!));
-                if (!group) return false;
+            } else if (mode === 'preview' && sourceTab && !options.retainSourceTab && recentSessionPreviewKeepCount < 2) {
                 finishOpen = sourceEntry
-                    ? input.prepareOpen?.(sourceEntry, { tabId: options.tabId, groupId: group.id, target }, options) : undefined;
-                input.dispatch({ type: 'setTarget', tabId: options.tabId, target });
-                if (mode === 'newTab') input.dispatch({ type: 'promoteTab', tabId: options.tabId });
-                input.dispatch({ type: 'activateTab', groupId: group.id, tabId: options.tabId });
+                    ? input.prepareOpen?.(sourceEntry, { tabId: sourceTab.id, groupId: openingGroupId, target }, options) : undefined;
+                input.dispatch({ type: 'setTarget', tabId: sourceTab.id, target });
+                input.dispatch({ type: 'activateTab', groupId: openingGroupId, tabId: sourceTab.id });
             } else {
                 const existing = mode === 'preview' || mode === 'newTab'
                     ? Object.values(state.tabs).find((tab) => sameDestinationRef(tab.target, target)
@@ -282,33 +414,22 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                 if (existing) {
                     const group = Object.values(state.groups).find((item) => item.tabIds.includes(existing.id));
                     if (!group) return false;
-                    retainSourcePreview();
                     if (mode === 'newTab') input.dispatch({ type: 'promoteTab', tabId: existing.id });
                     input.dispatch({ type: 'activateTab', groupId: group.id, tabId: existing.id });
                 } else {
-                    const direction = mode === 'splitLeft' ? 'left' : mode === 'splitRight' ? 'right'
-                        : mode === 'splitUp' ? 'up' : mode === 'splitDown' ? 'down' : null;
-                    if (direction && (options.availableSizePx === undefined || options.minimumFirstSizePx === undefined)) return false;
                     const tab: WorkspaceTab = { id: input.createId(), target, pinned: false, preview: mode === 'preview' };
-                    const openAction: WorkspaceAction = { type: 'openTab', groupId: openingGroupId, tab, beforeTabId: options.beforeTabId };
-                    if (direction) {
-                        const action = createWorkspaceDestinationSplit(state, {
-                            groupId: openingGroupId, tab, direction, createId: input.createId,
-                            availableSizePx: options.availableSizePx!, minimumExistingSizePx: options.minimumFirstSizePx!,
-                        });
-                        if (!action) return false;
-                        retainSourcePreview();
-                        input.dispatch(action);
-                    } else {
-                        finishOpen = sourceEntry
-                            ? input.prepareOpen?.(sourceEntry, { tabId: tab.id, groupId: openingGroupId, target }, options) : undefined;
-                        retainSourcePreview();
-                        input.dispatch(openAction);
-                    }
+                    const openAction: WorkspaceAction = { type: 'openTab', groupId: openingGroupId, tab,
+                        beforeTabId: options.beforeTabId, recentSessionPreviewKeepCount };
+                    finishOpen = sourceEntry
+                        ? input.prepareOpen?.(sourceEntry, { tabId: tab.id, groupId: openingGroupId, target }, options) : undefined;
+                    // A new preview retires the group's previews; the retained source tab must survive it.
+                    if (options.retainSourceTab && sourceTab?.preview) input.dispatch({ type: 'promoteTab', tabId: sourceTab.id });
+                    input.dispatch(openAction);
                 }
             }
             finishOpen?.(focusedEntry());
-            visit(options.replace, projectUrl, true);
+            visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
+                history.entries[history.index]?.tabId === options.retainedFromTabId ? options.retainedFromTabId : undefined);
             options.onOpened?.();
             return true;
         },
@@ -318,8 +439,13 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         },
         dispatch(action: WorkspaceAction) {
             if (action.type === 'reopenTab') { this.reopenTab(action.tabId); return; }
+            const closing = action.type === 'closeTab' || action.type === 'closeTabs';
+            const beforeClose = closing ? input.getState() : null;
             input.dispatch(action);
-            visit();
+            if (closing && input.getState() === beforeClose) return;
+            // Only the freshly inserted Home fallback leaves the selected section.
+            const closedToHome = closing && !beforeClose?.tabs[action.newTab.id] && focusedEntry().tabId === action.newTab.id;
+            visit(false, true, false, closedToHome ? 'clear' : undefined);
         },
         reopenTab(tabId?: string): boolean {
             const state = input.getState();
@@ -333,13 +459,10 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             return true;
         },
         closeTab(groupId: string, tabId: string) {
-            input.dispatch({ type: 'closeTab', groupId, tabId, newTab: createWorkspaceEmptyTab(input.createId()) });
-            visit();
+            this.dispatch({ type: 'closeTab', groupId, tabId, newTab: createWorkspaceEmptyTab(input.createId()) });
         },
         closeTabs(groupId: string, tabIds: readonly string[]) {
-            const state = input.getState();
-            input.dispatch({ type: 'closeTabs', groupId, tabIds, newTab: createWorkspaceEmptyTab(input.createId()) });
-            if (input.getState() !== state) visit();
+            this.dispatch({ type: 'closeTabs', groupId, tabIds, newTab: createWorkspaceEmptyTab(input.createId()) });
         },
         setParams(tabId: string, values: Readonly<Record<string, unknown>>) {
             const state = input.getState();
@@ -354,7 +477,10 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const target = { ...tab.target, params };
             if (sameDestinationRef(target, tab.target)) return;
             input.dispatch({ type: 'setTarget', tabId, target });
-            if (focusedEntry().tabId === tabId) visit(true);
+            if (focusedEntry().tabId === tabId) {
+                const current = history.entries[history.index];
+                visit(true, true, false, undefined, current?.tabId === tabId ? current.retainedFromTabId : undefined);
+            }
         },
         acceptUrl(href: string, entry?: WorkspaceNavigationEntry, position?: number) {
             if (entry) {
@@ -374,9 +500,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             // Phone chrome mirrors an already selected pane into its fullscreen route.
             // That handoff (and its return) keeps the destination, Account lifetime and retained
             // source slot. An independently addressed Details resource still opens separately.
-            const sameSession = (current.target.kind === 'session' || current.target.kind === 'sessionDetails')
-                && (target.kind === 'session' || target.kind === 'sessionDetails')
-                && sameSessionIdentity({ ...current.target, kind: 'session' }, { ...target, kind: 'session' });
+            const sameSession = sameSessionIdentity(current.target, target);
             const currentDetails = parseSessionPaneUrlState(current.target.params)?.details;
             const nextDetails = parseSessionPaneUrlState(target.params)?.details;
             const detailsProjection = sameSession && (
@@ -396,13 +520,20 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                 key !== 'id' && key !== 'serverId' && key !== 'accountId' && current.target.params[key] !== value) : null;
             // Readiness may re-admit the cold URL after initialization. Its Home
             // alias and omitted view state must not replace the same current pane.
-            if (sameDestinationRef(current.target, target) || changedSessionParams?.length === 0) {
+            if (sameDestinationRef(current.target, target)
+                || (current.target.kind === target.kind && changedSessionParams?.length === 0
+                    && current.target.params.workspacePathname === target.params.workspacePathname)) {
                 input.transport.adoptCurrent?.(current, history.index);
                 return true;
             }
             // Phone cockpit selection changes the current view, not its retained pane.
-            const phoneSelection = changedSessionParams?.length === 1 && changedSessionParams[0][0] === 'mobileSurface';
-            return this.openHref(href, phoneSelection || detailsProjection ? { tabId: current.tabId } : {}, false);
+            // Fullscreen tool routes and root mobileSurface URLs are views of the
+            // same Session. Adopting one must replace the current view, including
+            // when the departing route is /git rather than the Session root.
+            const phoneSelection = isSessionPhoneSelection(current.target, target);
+            return this.openHref(href, phoneSelection
+                ? { tabId: current.tabId, reuseExisting: false }
+                : detailsProjection ? { tabId: current.tabId } : {}, false);
         },
         step(direction: -1 | 1) {
             if (direction === -1 ? !this.canGoBack : !this.canGoForward) return;

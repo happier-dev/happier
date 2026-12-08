@@ -1,11 +1,13 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '../../approvals/approvalRequestPublicRead.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { PluginInvocableActionIdSchema } from '../pluginActionSurface.js';
 import { ApprovalRequestCreatedBySchema, ApprovalRequestOriginV1Schema, ApprovalRequestV2StatusSchema } from '../../approvals/approvalRequestV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { ActionAutomationConsentV1Schema } from '../../approvals/approvalAutomaticChecks.js';
 
 
 export const ApprovalRequestCreateInputSchema = lazyZodSchema(() => z.looseObject({
@@ -29,6 +31,7 @@ export const PluginSurfaceApprovalRequestCreateInputSchema = lazyZodSchema(() =>
 
 export const ApprovalRequestListInputSchema = lazyZodSchema(() => z.looseObject({
   status: z.optional(ApprovalRequestV2StatusSchema),
+  includeRequests: z.optional(z.boolean()),
   actionId: z.optional(ActionIdSchema),
   workflowRunId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   cursor: z.optional(z.string().check(z.minLength(1))),
@@ -46,17 +49,32 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
   decision: z.enum(['approve', 'reject', 'cancel']),
   /** Reduced input admitted by the requested Action's narrowing declaration. */
   narrowedInput: z.optional(StrictJsonValueSchema),
+  /** Explicit answer for one selected trigger; approving the Action does not grant consent. */
+  triggerConsent: z.optional(z.strictObject({
+    ...z.pick(ActionAutomationConsentV1Schema, { automationId: true, triggerId: true }).shape,
+    decision: z.enum(['allow', 'skip']),
+  })),
   /** Immutable creator-local id from the persisted V2 origin; never a route selector. */
   originServerId: z.optional(z.string().check(z.minLength(1))),
   /** Stable Home identity selected by the current device before exact-daemon routing. */
   serverIdentityId: z.optional(z.string().check(z.minLength(1))),
-}));
+}).check(z.refine(value => value.triggerConsent === undefined
+  || value.decision === 'approve' && value.narrowedInput === undefined, {
+  message: 'Trigger consent requires an approve decision without narrowed input', path: ['triggerConsent'],
+})));
 
-export const APPROVAL_REQUEST_ACTION_SPECS = Object.freeze([
+function createApprovalRequestActionSpecs(): readonly [
+  PreNormalizedActionSpec & { readonly id: 'approval.request.list'; readonly inputSchema: typeof ApprovalRequestListInputSchema; readonly outputSchema: typeof ApprovalQueueListResultV1Schema },
+  PreNormalizedActionSpec & { readonly id: 'approval.request.get'; readonly inputSchema: typeof ApprovalRequestGetInputSchema; readonly outputSchema: typeof ApprovalRequestGetResultV1Schema },
+  PreNormalizedActionSpec & { readonly id: 'approval.request.create'; readonly inputSchema: typeof ApprovalRequestCreateInputSchema; readonly outputSchema: typeof StrictJsonValueSchema; readonly surfaceBindings: { readonly plugin: { readonly inputSchema: typeof PluginSurfaceApprovalRequestCreateInputSchema } } },
+  PreNormalizedActionSpec & { readonly id: 'approval.request.decide'; readonly inputSchema: typeof ApprovalRequestDecideInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
+] {
+  return Object.freeze([
   {
-    id: 'approval.request.list', executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    id: 'approval.request.list', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    prompting: { voiceHotPath: true },
     title: 'List approval requests',
-    description: 'List approval queue entries from targeted approval artifact headers.',
+    description: 'List approval queue entries from targeted approval artifact headers, with the Automation and Discussion each request belongs to.',
     safety: 'safe',
     placements: [],
     bindings: { voiceClientToolName: 'approval_request_list', mcpToolName: 'approval_request_list', rpcMethod: 'approval.request.list' },
@@ -153,7 +171,7 @@ export const APPROVAL_REQUEST_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'approval.request.decide', executionPlacement: 'account', originalExecution: { accountRoot: 'allowed' }, approvalPolicy: { control: true }, approval: {result: 'none'},
+    id: 'approval.request.decide', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'none'},
     prompting: { voiceHotPath: true },
     projectObservationOutput: (value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -195,4 +213,7 @@ export const APPROVAL_REQUEST_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const APPROVAL_REQUEST_ACTION_SPECS: ReturnType<typeof createApprovalRequestActionSpecs> = lazyActionSpecArray(createApprovalRequestActionSpecs);
 

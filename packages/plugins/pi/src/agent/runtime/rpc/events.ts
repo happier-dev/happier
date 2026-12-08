@@ -342,6 +342,7 @@ function projectCompactionEvent(
 type ActivePiCompaction = {
   compactionId: string;
   trigger: ContextCompactionTrigger;
+  nativeTrigger: ContextCompactionTrigger;
   terminal: boolean;
 };
 
@@ -484,13 +485,14 @@ export function createPiRuntimeEventProjector(): Readonly<{
           compactionId: expectedHostCompaction?.compactionId
             ?? `pi:${context.agentSessionId ?? 'session'}:${context.turnId ?? 'turn'}:compaction:${compactionOrdinal}`,
           trigger: expectedHostCompaction?.trigger ?? trigger,
+          nativeTrigger: trigger,
           terminal: false,
         };
         expectedHostCompaction = null;
         return projectCompactionEvent(raw, context, activeCompaction);
       }
 
-      if (!activeCompaction || activeCompaction.terminal || activeCompaction.trigger !== trigger) return [];
+      if (!activeCompaction || activeCompaction.terminal || activeCompaction.nativeTrigger !== trigger) return [];
       const events = projectCompactionEvent(raw, context, activeCompaction);
       activeCompaction.terminal = true;
       return events;
@@ -530,6 +532,12 @@ export function projectPiRuntimeEvents(
   const raw = isRecord(record) ? record : null;
   if (!raw) return [];
   const type = readString(raw.type);
+  if (type === 'auto_retry_start') {
+    const base = turnEventBase(context);
+    const attempt = raw.attempt;
+    if (!base || typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt <= 0) return [];
+    return [{ ...base, kind: 'turn-progress', retry: { attempt, reason: 'unknown' } }];
+  }
   if (type === 'message_update') return projectMessageEvent(raw, context);
   if (type === 'tool_execution_start') return projectToolStartEvent(raw, context);
   if (type === 'tool_execution_end') return projectToolEndEvent(raw, context);

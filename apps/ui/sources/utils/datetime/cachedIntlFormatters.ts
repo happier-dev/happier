@@ -1,15 +1,17 @@
 import { LruMap } from '@/utils/cache/lruMap';
 
-const dateTimeFormatterCache = new LruMap<string, Intl.DateTimeFormat>({ maxEntries: 64 });
+const INTL_FORMATTER_CACHE_ENTRIES = 64;
+const dateTimeFormatterCache = new LruMap<string, Intl.DateTimeFormat>({ maxEntries: INTL_FORMATTER_CACHE_ENTRIES });
+const numberFormatterCache = new LruMap<string, Intl.NumberFormat>({ maxEntries: INTL_FORMATTER_CACHE_ENTRIES });
 
 function normalizeLocales(locales: Intl.LocalesArgument): string {
     if (Array.isArray(locales)) return locales.join('\u0001');
     return typeof locales === 'string' ? locales : '';
 }
 
-function buildDateTimeFormatterCacheKey(
+function buildFormatterCacheKey(
     locales: Intl.LocalesArgument,
-    options: Intl.DateTimeFormatOptions | undefined,
+    options: Intl.DateTimeFormatOptions | Intl.NumberFormatOptions | undefined,
 ): string {
     const entries = Object.entries(options ?? {})
         .filter(([, value]) => value !== undefined)
@@ -21,7 +23,7 @@ export function getCachedDateTimeFormatter(
     locales?: Intl.LocalesArgument,
     options?: Intl.DateTimeFormatOptions,
 ): Intl.DateTimeFormat {
-    const key = buildDateTimeFormatterCacheKey(locales, options);
+    const key = buildFormatterCacheKey(locales, options);
     const cached = dateTimeFormatterCache.get(key);
     if (cached) return cached;
     const formatter = new Intl.DateTimeFormat(locales, options);
@@ -35,6 +37,20 @@ export function formatWithCachedDateTimeFormatter(
     options?: Intl.DateTimeFormatOptions,
 ): string {
     return getCachedDateTimeFormatter(locales, options).format(date);
+}
+
+export function formatWithCachedNumberFormatter(
+    value: number,
+    locales?: string,
+    options?: Intl.NumberFormatOptions,
+): string {
+    const key = buildFormatterCacheKey(locales, options);
+    let formatter = numberFormatterCache.get(key);
+    if (!formatter) {
+        formatter = new Intl.NumberFormat(locales, options);
+        numberFormatterCache.set(key, formatter);
+    }
+    return formatter.format(value);
 }
 
 /** A calendar day as "Oct 18"; the year appears only when it is not the current one ("Jan 3, 2027"). */

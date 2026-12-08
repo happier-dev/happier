@@ -17,6 +17,7 @@ const GithubRepositoryEventsCursorV1Schema = defineProtocolObject({
   observedAtMs: defineProtocolNumber({ integer: true, minimum: 0 }),
   seenEventIds: defineProtocolArray(defineProtocolString()),
   etag: defineProtocolString().nullable(),
+  seenPreviewSyncIds: defineProtocolArray(defineProtocolString()).optional(),
 }, { policy: 'closed' });
 
 export type GithubRepositoryEventsCursorV1 = ReturnType<typeof GithubRepositoryEventsCursorV1Schema.parse>;
@@ -37,7 +38,7 @@ export type GithubRepositoryEventsClassificationV1<TObservation> =
     checkpoint: GithubRepositoryEventsCursorV1;
   }>;
 
-const GITHUB_REPOSITORY_EVENT_TIMELINE_LIMIT = 300;
+export const GITHUB_REPOSITORY_EVENTS_TIMELINE_LIMIT = 300;
 const GITHUB_REPOSITORY_EVENTS_RETENTION_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 
 function validateTimestamp(value: number): number {
@@ -60,6 +61,16 @@ function validateCursor(cursor: GithubRepositoryEventsCursorV1): void {
   if (cursor.observedAtMs < cursor.observationStartsAtMs) {
     throw new RangeError('GitHub repository event observation cannot precede its activation cutoff');
   }
+  if (cursor.seenPreviewSyncIds !== undefined) {
+    const seen = new Set<string>();
+    for (const id of cursor.seenPreviewSyncIds) {
+      validateEventId(id);
+      if (seen.has(id)) {
+        throw new RangeError('GitHub repository event checkpoint has duplicate preview-sync IDs');
+      }
+      seen.add(id);
+    }
+  }
 }
 
 /** Parses the provider-owned cursor before a background observer lends it any cursor semantics. */
@@ -70,24 +81,28 @@ export function parseGithubRepositoryEventsCursor(value: unknown): GithubReposit
   }
   const current = parsed.data;
   const seenEventIds = current.seenEventIds.map((eventId) => validateEventId(eventId));
-  if (seenEventIds.length > GITHUB_REPOSITORY_EVENT_TIMELINE_LIMIT
+  if (seenEventIds.length > GITHUB_REPOSITORY_EVENTS_TIMELINE_LIMIT
     || new Set(seenEventIds).size !== seenEventIds.length) {
     throw new RangeError('GitHub repository event checkpoint has an invalid seen-event set');
   }
+  const seenPreviewSyncIds = current.seenPreviewSyncIds !== undefined && current.seenPreviewSyncIds.length > 0
+    ? Object.freeze(current.seenPreviewSyncIds.map((id) => validateEventId(id)))
+    : undefined;
   const cursor = Object.freeze({
     v: 1 as const,
     observationStartsAtMs: validateTimestamp(current.observationStartsAtMs),
     observedAtMs: validateTimestamp(current.observedAtMs),
     seenEventIds: Object.freeze(seenEventIds),
     etag: current.etag,
+    ...(seenPreviewSyncIds === undefined ? {} : { seenPreviewSyncIds }),
   });
   validateCursor(cursor);
   return cursor;
 }
 
 function validateTimeline<TObservation>(events: readonly GithubRepositoryTimelineEntryV1<TObservation>[]): void {
-  if (events.length > GITHUB_REPOSITORY_EVENT_TIMELINE_LIMIT) {
-    throw new RangeError('GitHub repository event timelines cannot exceed 300 entries');
+  if (events.length > GITHUB_REPOSITORY_EVENTS_TIMELINE_LIMIT) {
+    throw new RangeError(`GitHub repository event timelines cannot exceed ${GITHUB_REPOSITORY_EVENTS_TIMELINE_LIMIT} entries`);
   }
   const eventIds = new Set<string>();
   for (const event of events) {
@@ -166,6 +181,20 @@ export function createGithubRepositoryEventsBaseline<TObservation>(input: Readon
   });
 }
 
+export function withGithubRepositoryEventsPreviewSyncIds(
+  cursor: GithubRepositoryEventsCursorV1,
+  ids: readonly string[],
+): GithubRepositoryEventsCursorV1 {
+  validateCursor(cursor);
+  const uniqueIds = [...new Set(ids.map((id) => validateEventId(id)))];
+  const { seenPreviewSyncIds: _prior, ...rest } = cursor;
+  return Object.freeze({
+    ...rest,
+    seenEventIds: Object.freeze([...cursor.seenEventIds]),
+    ...(uniqueIds.length > 0 ? { seenPreviewSyncIds: Object.freeze(uniqueIds) } : {}),
+  });
+}
+
 export function reuseGithubRepositoryEventsCheckpointOnNotModified(
   cursor: GithubRepositoryEventsCursorV1,
   observedAtMs: number,
@@ -175,10 +204,14 @@ export function reuseGithubRepositoryEventsCheckpointOnNotModified(
   if (observedAtMs < cursor.observedAtMs) {
     throw new RangeError('GitHub repository event observation watermark cannot move backwards');
   }
+  const { seenPreviewSyncIds, ...rest } = cursor;
   return Object.freeze({
-    ...cursor,
+    ...rest,
     observedAtMs,
     seenEventIds: Object.freeze([...cursor.seenEventIds]),
+    ...(seenPreviewSyncIds !== undefined && seenPreviewSyncIds.length > 0
+      ? { seenPreviewSyncIds: Object.freeze([...seenPreviewSyncIds]) }
+      : {}),
   });
 }
 
@@ -190,13 +223,27 @@ export function reuseGithubRepositoryEventsCheckpointOnNotModified(
  * unseen for the next request. A completely displaced prior timeline is an
  * explicit gap, never a fabricated cursor.
  */
-export function classifyGithubRepositoryEvents<TObservation>(input: Readonly<{
+type GithubRepositoryEventsClassificationInputV1<TObservation> = Readonly<{
   cursor: GithubRepositoryEventsCursorV1;
   observedAtMs: number;
   etag: string | null;
   maxEntries: number;
   events: readonly GithubRepositoryTimelineEntryV1<TObservation>[];
-}>): GithubRepositoryEventsClassificationV1<TObservation> {
+}>;
+
+export function classifyGithubRepositoryEvents<TEvent, TObservation>(
+  input: GithubRepositoryEventsClassificationInputV1<TEvent> & Readonly<{
+    projectObservation: (event: TEvent) => TObservation | null;
+  }>,
+): GithubRepositoryEventsClassificationV1<TObservation>;
+export function classifyGithubRepositoryEvents<TObservation>(
+  input: GithubRepositoryEventsClassificationInputV1<TObservation>,
+): GithubRepositoryEventsClassificationV1<TObservation>;
+export function classifyGithubRepositoryEvents<TEvent, TObservation>(
+  input: GithubRepositoryEventsClassificationInputV1<TEvent> & Readonly<{
+    projectObservation?: (event: TEvent) => TObservation | null;
+  }>,
+): GithubRepositoryEventsClassificationV1<TEvent | TObservation> {
   validateTimeline(input.events);
   validateCursor(input.cursor);
   validateTimestamp(input.observedAtMs);
@@ -211,7 +258,7 @@ export function classifyGithubRepositoryEvents<TObservation>(input: Readonly<{
   const priorSeen = new Set(input.cursor.seenEventIds.map(validateEventId));
   const currentIds = new Set(orderedEvents.map(({ eventId }) => eventId));
   const hasPriorOverlap = [...priorSeen].some((eventId) => currentIds.has(eventId));
-  const currentTimelineIsNewerThanBaseline = orderedEvents.length === GITHUB_REPOSITORY_EVENT_TIMELINE_LIMIT
+  const currentTimelineIsNewerThanBaseline = orderedEvents.length === GITHUB_REPOSITORY_EVENTS_TIMELINE_LIMIT
     && orderedEvents.every(({ createdAtMs }) => createdAtMs > input.cursor.observedAtMs);
   const continuityHorizonOutlastedRetention = input.observedAtMs - input.cursor.observedAtMs
     > GITHUB_REPOSITORY_EVENTS_RETENTION_WINDOW_MS;
@@ -222,7 +269,7 @@ export function classifyGithubRepositoryEvents<TObservation>(input: Readonly<{
   }
 
   const classified = new Set(priorSeen);
-  const observations: TObservation[] = [];
+  const observations: (TEvent | TObservation)[] = [];
   let complete = true;
   let blockedByUncommittedObservation = false;
   for (const event of orderedEvents) {
@@ -238,7 +285,12 @@ export function classifyGithubRepositoryEvents<TObservation>(input: Readonly<{
       classified.add(event.eventId);
       continue;
     }
-    if (event.observation === null) {
+    // Baseline and already committed occurrences need only timeline identity.
+    // Parse semantic payloads after this owner selects a new occurrence, so a
+    // compact historical payload cannot defeat an explicit from-now reset.
+    const observation = event.observation === null ? null : input.projectObservation
+      ? input.projectObservation(event.observation) : event.observation;
+    if (observation === null) {
       classified.add(event.eventId);
       continue;
     }
@@ -247,7 +299,7 @@ export function classifyGithubRepositoryEvents<TObservation>(input: Readonly<{
       blockedByUncommittedObservation = true;
       continue;
     }
-    observations.push(event.observation);
+    observations.push(observation);
     classified.add(event.eventId);
   }
 

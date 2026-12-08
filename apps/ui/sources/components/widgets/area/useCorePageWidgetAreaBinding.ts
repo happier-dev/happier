@@ -1,5 +1,7 @@
 import * as React from 'react';
-import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaResultV1Schema, pluginUiWidgetAreaOperationHasOutwardEffectV1 } from '@happier-dev/protocol/plugins/ui';
 import { WidgetSurfaceRefV1Schema, WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1, type WidgetAreaPresetV1, type WidgetAreaPresetUndoV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
@@ -7,25 +9,26 @@ import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSu
 import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import type { WidgetAreaPort } from './useWidgetAreaLayout';
-import { registerWidgetAreaLayoutSelectionOwner, widgetAreaLayoutBaseSurface, type WidgetAreaLayoutSelectionOwner } from './widgetAreaLayoutSelection';
+import { readAdmittedWidgetAreaLayout, type WidgetAreaPort } from './useWidgetAreaLayout';
+import { createWidgetAreaSelectionReadHandoff, useWidgetAreaLayoutSelectionOwner } from './widgetAreaLayoutSelection';
+import { widgetAreaLayoutBaseSurface, type WidgetAreaLayoutSelectionOwner } from '@/sync/domains/widgets/widgetAreaLayoutSelection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /** A core page supplies defaults and context, while the existing Account area owner keeps its edits. */
-export function useCorePageWidgetAreaBinding(input: Readonly<{
-    serverId: string; pageId: string; area: string; preset?: WidgetAreaPresetV1; presets?: readonly WidgetAreaPresetV1[]; context: WidgetSurfaceContext;
+export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(input: Readonly<{
+    serverId: string; pageId: string; area: string; preset?: WidgetAreaPresetV1; presets?: readonly WidgetAreaPresetV1[]; context: C;
     /** Route intent is admitted before the first read, never applied as a later visual selection. */
     initialLayoutId?: string | null;
     /** A route may record the acknowledged selection; it is not another selected-layout owner. */
     onSelectLayout?: (layoutId: string) => void;
 }>): Readonly<{
-    surface: WidgetSurfaceRefV1 | null; port: WidgetAreaPort | null; context: WidgetSurfaceContext;
+    surface: WidgetSurfaceRefV1 | null; port: WidgetAreaPort | null; context: C;
     resetPreset(target?: WidgetSurfaceRefV1): Promise<ActionExecuteResult>;
     undoReset(capture: WidgetAreaPresetUndoV1): Promise<ActionExecuteResult>;
     listLayouts(): Promise<ActionExecuteResult>;
     createLayout(layoutId: string, name: string): Promise<ActionExecuteResult>;
-    selectLayout(layoutId: string): Promise<ActionExecuteResult>;
-    executeLayoutAction(actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown): Promise<ActionExecuteResult>;
+    selectLayout(layoutId: string, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
+    executeLayoutAction(actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
 }> {
     const lifetime = useActiveServerAccountScopeLifetime();
     const viewer = lifetime?.scope ?? null;
@@ -41,39 +44,66 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
     const bindingIdentity = React.useMemo(() => ({}), [input.context, input.onSelectLayout, input.preset, input.presets, surface]);
     const liveBinding = React.useRef(bindingIdentity);
     liveBinding.current = bindingIdentity;
+    // Changing layouts retires its data binding, never the mounted page's layout inventory or next selection.
+    const selectionIdentity = React.useMemo(() => ({}), [input.serverId, input.pageId, input.area, lifetime]);
+    const liveSelection = React.useRef(selectionIdentity);
+    liveSelection.current = selectionIdentity;
+    const [readHandoff] = React.useState(() => createWidgetAreaSelectionReadHandoff<ActionExecuteResult>());
+    const handoffBinding = React.useMemo(() => ({}), [input.context, input.preset, input.presets, lifetime]);
     const mounted = React.useRef(true);
-    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; readHandoff.cancel(); }; }, [readHandoff]);
     const binding = React.useMemo(() => {
         const isCurrent = () => mounted.current && liveBinding.current === bindingIdentity && lifetime?.isCurrent() === true;
+        const isSelectionCurrent = () => mounted.current && liveSelection.current === selectionIdentity && lifetime?.isCurrent() === true;
         const failed = () => ({ ok: false as const, errorCode: 'widget_area_scope_retired', error: 'widget_area_scope_retired' });
+        const presets = input.presets ?? (input.preset ? [input.preset] : undefined);
         const resolvePresets = (target: WidgetSurfaceRefV1) => surface && areServerProfileIdentifiersEquivalent(target.serverId, surface.serverId) && target.accountId === surface.accountId
             && target.owner.kind === 'corePage' && target.owner.pageId === input.pageId && target.owner.area === input.area
-            ? input.presets ?? (input.preset ? [input.preset] : []) : undefined;
-        const execute = async (actionId: ActionId, args: unknown, signal?: AbortSignal, context = input.context) => {
-            if (!surface || !lifetime || !isCurrent() || signal?.aborted) return failed();
+            ? presets ?? [] : undefined;
+        const execute = async (actionId: ActionId, args: unknown, signal?: AbortSignal, context: WidgetSurfaceContext = input.context, current = isCurrent, callerContext?: ActionExecutorContext) => {
+            if (!surface || !lifetime || !current() || signal?.aborted) return failed();
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-            if (!isCurrent() || signal?.aborted) return failed();
+            if (!current() || signal?.aborted) return failed();
             const target = readWidgetActionSurfaceV1(args) ?? surface;
-            return createDefaultActionExecutor({ resolveWidgetAreaPresets: resolvePresets, widgetAreaIsCurrent: isCurrent }).execute(actionId, args, {
-                surface: 'ui', actionCaller: { kind: 'host' }, serverId: lifetime.scope.serverId,
+            return createDefaultActionExecutor({ resolveWidgetAreaPresets: resolvePresets, widgetAreaIsCurrent: current }).execute(actionId, args, {
+                ...(callerContext ?? { surface: 'ui', actionCaller: { kind: 'host' } }), serverId: lifetime.scope.serverId,
                 expectedAccountId: lifetime.scope.accountId, signal, widgetAreaContext: { surface: target, values: widgetProvidedContext(context) },
             });
         };
-        const port: WidgetAreaPort | null = surface ? { execute: async (operation, signal, admitted) => {
+        const executeLayoutAction = (actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext) =>
+            execute(actionId, args, callerContext?.signal, input.context, isSelectionCurrent, callerContext);
+        const port: WidgetAreaPort | null = surface ? { surface, presets, execute: async (operation, signal, admitted) => {
             const target = admitted?.surface ?? surface;
             if (!sameStrictJsonValue(widgetAreaLayoutBaseSurface(target), widgetAreaLayoutBaseSurface(surface)))
                 return { ok: false, errorCode: 'widget_area_owner_mismatch', error: 'widget_area_owner_mismatch' };
-            const result = await execute(operation.actionId, buildWidgetAreaActionInputV1(operation, target), signal, admitted?.context);
-            if ((!isCurrent() || signal?.aborted) && !(result.ok && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation))) return failed();
+            // An admitted edit keeps its captured target through page-context changes;
+            // reads still belong to the exact binding that requested them.
+            const current = admitted && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation) ? isSelectionCurrent : isCurrent;
+            const offered = operation.actionId === 'widgets.item.list' && (admitted?.context ?? input.context) === input.context
+                ? readHandoff.take(target, handoffBinding, signal) : null;
+            const args = buildWidgetAreaActionInputV1(operation, target);
+            const caller = admitted?.callerContext;
+            const result = await offered ?? (caller?.executeOrdinaryChildAction
+                ? await caller.executeOrdinaryChildAction(operation.actionId, args, {
+                    serverId: target.serverId, expectedAccountId: target.accountId, signal,
+                    execute: (actionId, input, context) => execute(actionId, input, signal, admitted?.context, current, context),
+                })
+                : await execute(operation.actionId, args, signal, admitted?.context, current, caller));
+            if ((!current() || signal?.aborted) && !(result.ok && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation))) return failed();
             const parsed = PluginUiWidgetAreaResultV1Schema.safeParse(result);
             return parsed.success ? parsed.data : { ok: false, errorCode: 'invalid_widget_area_result', error: 'invalid_widget_area_result' };
         } } : null;
-        const selectionOwner: WidgetAreaLayoutSelectionOwner | null = surface ? { surface, isCurrent, providedContext: widgetProvidedContext(input.context),
+        const selectionOwner: WidgetAreaLayoutSelectionOwner | null = surface ? { surface, isCurrent: isSelectionCurrent, providedContext: widgetProvidedContext(input.context),
             read: (target, signal) => {
                 const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
                 const destination = target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
                     ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
-                return execute('widgets.item.list', { surface: destination }, signal);
+                if (readAdmittedWidgetAreaLayout(destination, input.context, lifetime, presets)) {
+                    readHandoff.cancel();
+                    return Promise.resolve({ ok: true, result: { surface: destination } });
+                }
+                return readHandoff.offer(destination, handoffBinding, signal, readSignal =>
+                    execute('widgets.item.list', { surface: destination }, readSignal, input.context, isSelectionCurrent));
             },
             select: target => {
                 if (target.owner.kind === 'corePage') setSelected({ serverId: target.serverId, accountId: target.accountId,
@@ -86,18 +116,24 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
             const parsed = read.ok ? WidgetSurfaceReadV1Schema.safeParse(read.result) : null;
             return parsed?.success ? execute('widgets.area.layout.reset', { surface: target, expectedRevision: parsed.data.revision ?? null }) : read;
         },
-            listLayouts: () => execute('widgets.area.layout.list', { surface }),
-            createLayout: (layoutId: string, name: string) => execute('widgets.area.layout.create', { surface, layoutId, name, fromSurface: surface }),
-            selectLayout: async (layoutId: string) => {
+            listLayouts: () => executeLayoutAction('widgets.area.layout.list', { surface }),
+            createLayout: (layoutId: string, name: string) => executeLayoutAction('widgets.area.layout.create', { surface, layoutId, name, fromSurface: surface }),
+            selectLayout: async (layoutId: string, callerContext?: ActionExecutorContext) => {
                 if (!surface || surface.owner.kind !== 'corePage') return failed();
-                return execute('widgets.area.layout.select', { surface: { ...surface, owner: { ...surface.owner, layoutId } } });
+                return executeLayoutAction('widgets.area.layout.select', { surface: { ...surface, owner: { ...surface.owner, layoutId } } }, callerContext);
             },
-            executeLayoutAction: execute,
+            executeLayoutAction,
             undoReset: (capture: WidgetAreaPresetUndoV1) => execute('widgets.area.layout.undo', { capture }) };
-    }, [bindingIdentity, input.area, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, lifetime, surface]);
-    React.useEffect(() => binding.selectionOwner ? registerWidgetAreaLayoutSelectionOwner(binding.selectionOwner) : undefined, [binding.selectionOwner]);
+    }, [bindingIdentity, handoffBinding, readHandoff, selectionIdentity, input.area, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, lifetime, surface]);
+    const currentLayoutAction = React.useRef(binding.executeLayoutAction);
+    currentLayoutAction.current = binding.executeLayoutAction;
+    // The inventory addresses the base area across selected views. Keep its executor
+    // stable while each invocation still uses the latest admitted binding and scope.
+    const executeLayoutAction = React.useCallback<typeof binding.executeLayoutAction>(
+        (actionId, args, callerContext) => currentLayoutAction.current(actionId, args, callerContext), [input.preset, input.presets]);
+    useWidgetAreaLayoutSelectionOwner(binding.selectionOwner);
     return React.useMemo(() => {
         const { selectionOwner: _selectionOwner, ...operations } = binding;
-        return { ...operations, surface, context: input.context };
-    }, [binding, input.context, surface]);
+        return { ...operations, executeLayoutAction, surface, context: input.context };
+    }, [binding, executeLayoutAction, input.context, surface]);
 }

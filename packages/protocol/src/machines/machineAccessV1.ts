@@ -1,10 +1,16 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
+export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
+  type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
+import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
 import { MachineInstallationPublicIdentityV1Schema } from './identity/installationKeySchemas.js';
-import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV1Schema, SessionDataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
 
 /** Machine access wire epoch V1: every authority/mutation object is closed. */
 export const MachineAccessRoleV1Schema = lazyZodSchema(() => z.enum(['use', 'manage']));
@@ -16,8 +22,20 @@ export const MachineAccessRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'access_denied', 'machine_unavailable', 'recipient_encryption_incompatible', 'recipient_key_pending',
   'encryption_material_unavailable', 'recipient_binding_changed', 'machine_key_changed',
   'invalid_recipient_envelope', 'principal_not_found', 'principal_ineligible', 'custodian_protected',
-  'data_key_not_required', 'unsupported_operation',
+  'data_key_not_required', 'unsupported_operation', 'content_unpublished', 'custodian_only', 'daemon_upgrade_required',
 ]));
+/** Explicit purpose acknowledgement is required before a Machine profile lends credentials. */
+export const MachineNpmProfileAdmissionRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false), nativePurpose: z.literal('machine_npm_profile_acquisition'),
+  code: MachineAccessRefusalCodeV1Schema, requiredRole: z.literal('manage'),
+}));
+export type MachineNpmProfileAdmissionRefusalV1 = z.infer<typeof MachineNpmProfileAdmissionRefusalV1Schema>;
+export const MachineNpmProfileAdmissionResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), nativePurpose: z.literal('machine_npm_profile_acquisition') }),
+  MachineNpmProfileAdmissionRefusalV1Schema,
+]));
+export type MachineNpmProfileAdmissionResponseV1 = z.infer<typeof MachineNpmProfileAdmissionResponseV1Schema>;
+
 export type MachineAccessRoleV1 = z.infer<typeof MachineAccessRoleV1Schema>;
 export type MachineAccessLevelV1 = z.infer<typeof MachineAccessLevelV1Schema>;
 export type MachineTargetV1 = z.infer<typeof MachineTargetV1Schema>;
@@ -28,6 +46,8 @@ export const MachineCustodianV1Schema = lazyZodSchema(() => z.strictObject({ acc
 export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.strictObject({
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
+  /** Safe presentation cause; accessState remains the readiness authority. */
+  reason: z.optional(MachineAccessRefusalCodeV1Schema),
 }));
 export const AccessibleMachineAccessStoredReadV1Schema = createStoredReadSchema(AccessibleMachineAccessV1Schema);
 export type AccessibleMachineAccessV1 = z.infer<typeof AccessibleMachineAccessV1Schema>;
@@ -41,7 +61,7 @@ export const MachineAccessGrantRemoveInputV1Schema = lazyZodSchema(() => (<T ext
 export const MachineAccessLeaveInputV1Schema = MachineTargetV1Schema;
 export const MachineAccessPrepareKeysInputV1Schema = MachineTargetV1Schema;
 /** Same encoded-envelope page resource boundary; never a total Machine audience cap. */
-export const MachineRecipientKeyEnvelopePageQueryV1Schema = SessionDataKeyEnvelopePageQueryV1Schema;
+export const MachineRecipientKeyEnvelopePageQueryV1Schema = DataKeyEnvelopePageQueryV1Schema;
 export type MachineRecipientKeyEnvelopePageQueryV1 = z.infer<typeof MachineRecipientKeyEnvelopePageQueryV1Schema>;
 export type MachineAccessGrantsListInputV1 = z.infer<typeof MachineAccessGrantsListInputV1Schema>;
 export type MachineAccessGrantSetInputV1 = z.infer<typeof MachineAccessGrantSetInputV1Schema>;
@@ -51,8 +71,14 @@ export type MachineAccessPrepareKeysInputV1 = MachineTargetV1;
 
 export const MachineAccessRefusalV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema }));
 export type MachineAccessRefusalV1 = z.infer<typeof MachineAccessRefusalV1Schema>;
+export const MachinePresenceReadResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.literal('present'), machineId: z.string().check(z.minLength(1)),
+    transitions: z.nullable(MachinePresenceTransitionsV1Schema),
+    occurrences: z.optional(z.array(MachinePresenceAutomationOccurrenceV1Schema)) }),
+  MachineAccessRefusalV1Schema,
+]));
 export const MachineAccessGrantRowV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineAccessGrantV1Schema, {
-  display: z.strictObject({ name: z.nullable(z.string()) }),
+  display: z.strictObject({ name: z.nullable(z.string()), groupName: z.optional(TeamGroupNameProjectionV1Schema) }),
   readiness: MachineAccessReadinessV1Schema,
   /** Current member facts; a Team's aggregate refusal does not refuse its eligible members. */
   audience: z.array(z.strictObject({ accountId: z.string().check(z.minLength(1)), displayName: z.string(),
@@ -65,7 +91,8 @@ export type MachineAccessGrantRowV1 = z.infer<typeof MachineAccessGrantRowV1Sche
 export const MachineAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)), custodian: MachineCustodianV1Schema, access: AccessibleMachineAccessV1Schema,
   canManage: z.boolean(), grants: z.array(MachineAccessGrantRowV1Schema), ownDirectGrant: z.boolean(),
-  ownAccessSources: z.array(z.strictObject({ principal: PrincipalRefV1Schema, displayName: z.nullable(z.string()) })),
+  ownAccessSources: z.array(z.strictObject({ principal: PrincipalRefV1Schema, displayName: z.nullable(z.string()),
+    groupName: z.optional(TeamGroupNameProjectionV1Schema) })),
   /** Safe display only; absent for Use recipients and pre-extension responses. */
   currentRequesterDisplayIdentities: z.optional(z.array(MachineCustodianV1Schema)),
 }));
@@ -90,10 +117,26 @@ export const MachineKeyPreparationResultV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type MachineKeyPreparationResultV1 = z.infer<typeof MachineKeyPreparationResultV1Schema>;
 
+/** Content-free availability facts decided by Machine admission, with matching recovery. */
+export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ reason: z.literal('machine_setup_requires_manage'), requiredFact: z.literal('machine_manage_role'), remedy: z.literal('request_machine_manage_access') }),
+  z.strictObject({ reason: z.literal('machine_offline'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
+  z.strictObject({ reason: z.literal('machine_stopped'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
+  z.strictObject({ reason: z.literal('machine_suspended'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
+  z.strictObject({ reason: z.literal('machine_installation_missing'), requiredFact: z.literal('machine_installation'), remedy: z.literal('register_machine') }),
+  z.strictObject({ reason: z.literal('machine_revoked'), requiredFact: z.literal('machine_registration'), remedy: z.literal('register_machine') }),
+  z.strictObject({ reason: z.literal('machine_replaced'), requiredFact: z.literal('current_machine'), remedy: z.literal('select_current_machine') }),
+]));
+export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
+
 /** Internal result only; no public parser can mint an admission. */
 export type MachineAdmission =
-  | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee' }>
-  | Readonly<{ kind: 'denied'; code: MachineAccessRefusalCode }>;
+  | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee';
+      /** Request-local observation for relay refusal. Do not send in the installation admission context. */
+      disconnectedDiagnostic?: MachineAvailabilityDiagnosticV1 }>
+  | Readonly<{ kind: 'denied'; code: MachineAccessRefusalCode; diagnostic?: MachineAvailabilityDiagnosticV1;
+      /** Internal admission evidence; public transports project it into their existing refusal envelope. */
+      requiredRole?: 'manage' }>;
 
 export const MachineRecipientKeyEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
@@ -113,7 +156,7 @@ export const MachineAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => 
   machineId: z.string().check(z.minLength(1)), custodianAccountId: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']),
   machineOwnerEnvelopeFingerprint: z.nullable(MachineOwnerEnvelopeFingerprintV1Schema),
   callerDataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
-  nextCursor: z.nullable(SessionDataKeyEnvelopePageQueryV1Schema.shape.cursor._zod.def.innerType),
+  nextCursor: z.nullable(DataKeyEnvelopePageQueryV1Schema.shape.cursor._zod.def.innerType),
   content: z.strictObject({ metadata: z.string(), metadataVersion: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()), daemonStateVersion: z.number().check(z.int(), z.nonnegative()) }),
   recipients: z.array(z.strictObject({ recipientAccountId: z.string().check(z.minLength(1)), contentKey: SessionDataKeyRecipientContentKeyV1Schema,
     contentPublicKeyFingerprint: z.nullable(ContentPublicKeyFingerprintSchema), encryptedDataKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
@@ -121,6 +164,16 @@ export const MachineAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => 
   })),
 }));
 export type MachineAccessRecipientCensusResponseV1 = z.infer<typeof MachineAccessRecipientCensusResponseV1Schema>;
+
+/** Content-free selectors authorized once by Home, then bound to opened input by the receiver. */
+export const StructuredMessageActionRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  machineId: z.string().check(z.minLength(1)),
+  invocationKind: z.enum(Object.values(DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1)),
+  sessionIds: z.array(z.string().check(z.minLength(1))).check(z.refine(ids =>
+    ids.every((id, index) => index === 0 || ids[index - 1]! < id), 'Session ids must be distinct and sorted')),
+}));
+export type StructuredMessageActionRoutingV1 = z.infer<typeof StructuredMessageActionRoutingV1Schema>;
 
 /** Home-stamped transport facts; the receiving installation still verifies current access with the Home. */
 export const SocketRpcMachineAdmissionContextV1Schema = lazyZodSchema(() => z.strictObject({
@@ -130,17 +183,21 @@ export const SocketRpcMachineAdmissionContextV1Schema = lazyZodSchema(() => z.st
   installationId: z.string().check(z.minLength(1)),
   role: MachineAccessRoleV1Schema,
   encryptionMode: z.enum(['plain', 'e2ee']),
+  structuredMessageRouting: z.optional(StructuredMessageActionRoutingV1Schema),
 }));
 export type SocketRpcMachineAdmissionContextV1 = Readonly<z.infer<typeof SocketRpcMachineAdmissionContextV1Schema>>;
 
 export const MachineAdmissionVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), ok: z.literal(true),
   destinationInstallation: z.optional(MachineInstallationPublicIdentityV1Schema),
+  receivingMachineAdmission: z.optional(SocketRpcMachineAdmissionContextV1Schema),
 }));
 
 /** Internal Home-to-installation custody request; routing identities are transport-owned. */
 export const MachineAccessLossCustodyRequestV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ v: z.literal(1), subjectAccountId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ v: z.literal(1), subjectAccountId: z.string().check(z.minLength(1)),
+    /** Home's remaining Use authority withdraws only Machine-custody interactive access. */
+    remainingRole: z.optional(z.literal('use')) }),
   z.strictObject({ v: z.literal(1), kind: z.literal('requesters') }),
 ]));
 export type MachineAccessLossCustodyRequestV1 = Readonly<z.infer<typeof MachineAccessLossCustodyRequestV1Schema>>;

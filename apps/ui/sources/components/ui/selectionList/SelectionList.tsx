@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveSelectionListPaint } from './selectionListPaint';
+import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
 import {
     Platform,
     type LayoutChangeEvent,
@@ -7,12 +11,13 @@ import {
     type StyleProp,
     type ViewStyle,
 } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { resolveItemGroupColumnCountForWidth } from '@/components/ui/lists/itemGroupColumnLayout';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import { SelectionListAnimatedHeight } from './SelectionListAnimatedHeight';
@@ -20,10 +25,13 @@ import { SelectionListBody } from './SelectionListBody';
 import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
+import { SelectionListExplicitRowFocusContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
+import { SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
 import { SelectionListMeasureHost } from './SelectionListMeasureHost';
 import { synthesizeSelectionListRenderPlan, type SectionRenderPlan } from './SelectionListRenderPlan';
+import { useSelectionListSectionDisclosures } from './selectionListSectionDisclosure';
 import { activateSelectionListRow } from './SelectionListRowActivation';
 import { SelectionListSearchHeader } from './SelectionListSearchHeader';
 import { resolveSelectionListA11yPattern } from './buildSelectionListOptionA11yProps';
@@ -39,6 +47,7 @@ import {
 import { selectionListTestId } from './_shared';
 import type {
     SelectionListDynamicSection,
+    SelectionListFilter,
     SelectionListKeyboardHint,
     SelectionListOption,
     SelectionListProps,
@@ -51,6 +60,7 @@ import {
     type DynamicSectionState,
 } from './useSelectionListDynamicSections';
 import {
+    isCmdOrCtrl,
     useSelectionListKeyboardNav,
     useSelectionListRovingFocus,
     type SelectionListArrowKey,
@@ -60,10 +70,17 @@ import { useSelectionListStepStack } from './useSelectionListStepStack';
 import { useHardwareKeyboard } from './useHardwareKeyboard';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
+import { usePageContentBackgroundColor } from '@/components/ui/lists/usePageContentBackgroundColor';
 import { SelectionListFilterChips } from './SelectionListFilterChips';
 import { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CurrentUiContextCommandInvocation, CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SelectionListActivationCommandContext, SelectionListCommandHost, type SelectionListCommandInvoke } from './SelectionListCommandHost';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+
+const EMPTY_FILTERS: ReadonlyArray<SelectionListFilter> = Object.freeze([]);
 
 const stylesheet = StyleSheet.create((theme) => ({
     // Filter chips, then the consumer's own trailing controls, inside the search field's suffix slot.
@@ -75,6 +92,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         // minimum the chips move to their own row instead of clipping the controls.
         flexShrink: 0,
     },
+    // On a narrow field only the search's scope chip stays beside it, and gives way (ellipsizing) before the field does.
+    inputSuffixWithScopeFilter: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    // The band's line closes the whole search region (field, its chips, its scope bar) off from the results;
+    // it never runs under the field itself, between the field and its own controls.
+    searchFieldWithoutDivider: { borderBottomWidth: 0 },
+    searchRegionDivider: {
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.border.default,
+    },
     container: {
         backgroundColor: theme.colors.surface.base,
         flexDirection: 'column',
@@ -84,6 +113,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     bareSurface: { backgroundColor: 'transparent' },
+    /** The search as a bordered field among a pane's scrolling content, rather than a band across its top. */
+    bodySearchField: {
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+        borderRadius: 12,
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s6,
+        marginBottom: theme.space.s8,
+        backgroundColor: 'transparent',
+    },
     contentWithDetail: { flexDirection: 'row', flex: 1, minHeight: 0 },
     contentBesideDetail: { flex: 1, minWidth: 0, minHeight: 0 },
     // The detail column reads as part of the same surface: a hairline, never a second card.
@@ -131,7 +170,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  */
 type MeasuredStepBodyHeight = Readonly<{ stepId: string; height: number }>;
 type SelectionListStatusAnnouncement = Readonly<{
-    eventId: number;
+    transitionKey: string;
     message: string;
 }>;
 
@@ -139,6 +178,8 @@ const IS_WEB = Platform.OS === 'web';
 const STABILIZED_HEIGHT_SHRINK_DELAY_MS = 180;
 /** Section id for the synthetic, filter-bypassing `buildInputRow` row. */
 const SELECTION_LIST_INPUT_ROW_SECTION_ID = 'selection-list:input-row';
+/** The "No machines match" line a search shows above the sections it keeps whole (`whileSearching: 'keep'`). */
+const SELECTION_LIST_NO_MATCH_SECTION_ID = 'selection-list:no-match';
 
 function stepContainsExpandedContent(
     step: SelectionListStep,
@@ -156,81 +197,68 @@ function stepContainsExpandedContent(
     return false;
 }
 
-function useSelectionListStatusAnnouncement(
+function buildSelectionListStatusAnnouncement(
     sections: ReadonlyArray<SelectionListSectionDescriptor>,
     states: ReadonlyMap<string, DynamicSectionState>,
     renderPlan: ReadonlyArray<SectionRenderPlan>,
 ): SelectionListStatusAnnouncement | null {
-    const previousSignaturesRef = React.useRef<ReadonlyMap<string, string>>(new Map());
-    const [announcement, setAnnouncement] = React.useState<SelectionListStatusAnnouncement | null>(null);
+    const signatures: string[] = [];
+    const displayedSectionById = new Map(renderPlan.map((section) => [section.id, section]));
+    let nextAnnouncement: string | null = null;
+    let loadingAnnouncement: string | null = null;
+    let statusHintAnnouncement: string | null = null;
+    // A search that matched nothing is said first; a browse-only section the search left out says nothing.
+    const noMatch = displayedSectionById.get(SELECTION_LIST_NO_MATCH_SECTION_ID)?.resultHint;
+    if (noMatch) {
+        signatures.push(`${SELECTION_LIST_NO_MATCH_SECTION_ID}\u0000static\u0000\u0000${noMatch}`);
+        statusHintAnnouncement = noMatch;
+    }
 
-    React.useEffect(() => {
-        const previousSignatures = previousSignaturesRef.current;
-        const nextSignatures = new Map<string, string>();
-        const displayedSectionById = new Map(renderPlan.map((section) => [section.id, section]));
-        let nextAnnouncement: string | null = null;
-        let changed = false;
-
-        for (const section of sections) {
-            const displayedSection = displayedSectionById.get(section.id);
-            if (section.kind === 'static') {
-                const resultHint = displayedSection?.resultHint ?? section.resultHint;
-                if (!resultHint) continue;
-                const signature = `static\u0000${resultHint}`;
-                nextSignatures.set(section.id, signature);
-                if (previousSignatures.get(section.id) === signature) continue;
-                changed = true;
-                const title = section.title?.trim() ?? '';
-                nextAnnouncement = title.length > 0 ? `${title} · ${resultHint}` : resultHint;
-                continue;
-            }
-            const state = states.get(section.id);
-            if (!state) continue;
-            const displayedResultCount = displayedSection?.options.length ?? 0;
-            const signature = `${state.seed ?? ''}\u0000${state.status}\u0000${displayedResultCount}\u0000${state.emptyHint ?? ''}\u0000${state.notFoundHint ?? ''}\u0000${state.resultHint ?? ''}`;
-            nextSignatures.set(section.id, signature);
-            if (previousSignatures.get(section.id) === signature) continue;
-            changed = true;
-
+    for (const section of sections) {
+        const displayedSection = displayedSectionById.get(section.id);
+        if (section.kind === 'static') {
+            if (!displayedSection && section.whileSearching === 'hide') continue;
+            const resultHint = displayedSection?.resultHint ?? section.resultHint;
+            if (!resultHint) continue;
             const title = section.title?.trim() ?? '';
-            if (state.status === 'loading') {
-                nextAnnouncement = title.length > 0
-                    ? `${title} · ${t('common.loading')}`
-                    : t('common.loading');
-            } else if (state.status === 'success') {
-                const resultStatus = displayedResultCount === 0
-                    ? title.length > 0
-                        ? `${title} · ${t('selectionList.emptyMatch')}`
-                        : t('selectionList.emptyMatch')
-                    : title.length > 0
-                        ? `${displayedResultCount} · ${title}`
-                        : String(displayedResultCount);
-                const emptyHint = displayedResultCount === 0
-                    ? state.emptyHint ?? state.notFoundHint
-                    : undefined;
-                nextAnnouncement = emptyHint !== undefined
-                    ? title.length > 0 ? `${title} · ${emptyHint}` : emptyHint
-                    : state.resultHint
-                        ? `${resultStatus} · ${state.resultHint}`
-                        : resultStatus;
-            }
-            // Errors remain section-local. Their existing calm inline alert is
-            // the one announcement source for that failure.
+            signatures.push(`${section.id}\u0000static\u0000${title}\u0000${resultHint}`);
+            statusHintAnnouncement ??= title.length > 0 ? `${title} · ${resultHint}` : resultHint;
+            continue;
         }
-
-        if (previousSignatures.size !== nextSignatures.size) changed = true;
-        previousSignaturesRef.current = nextSignatures;
-        if (changed) {
-            setAnnouncement((previous) => nextAnnouncement === null
-                ? null
-                : {
-                    eventId: (previous?.eventId ?? 0) + 1,
-                    message: nextAnnouncement,
-                });
+        const state = states.get(section.id);
+        if (!state) continue;
+        const displayedResultCount = displayedSection?.options.length ?? 0;
+        const title = section.title?.trim() ?? '';
+        signatures.push(`${section.id}\u0000${title}\u0000${state.seed ?? ''}\u0000${state.status}\u0000${displayedResultCount}\u0000${state.emptyHint ?? ''}\u0000${state.notFoundHint ?? ''}\u0000${state.resultHint ?? ''}`);
+        if (displayedSection?.dynamicState === 'loading' || state.status === 'loading') {
+            const hint = displayedSection?.hint ?? t('common.loading');
+            loadingAnnouncement ??= title.length > 0 ? `${title} · ${hint}` : hint;
+        } else if (state.status === 'success') {
+            const resultStatus = displayedResultCount === 0
+                ? title.length > 0
+                    ? `${title} · ${t('selectionList.emptyMatch')}`
+                    : t('selectionList.emptyMatch')
+                : title.length > 0
+                    ? `${displayedResultCount} · ${title}`
+                    : String(displayedResultCount);
+            const emptyHint = displayedResultCount === 0
+                ? state.emptyHint ?? state.notFoundHint
+                : undefined;
+            nextAnnouncement = emptyHint !== undefined
+                ? title.length > 0 ? `${title} · ${emptyHint}` : emptyHint
+                : state.resultHint
+                    ? `${resultStatus} · ${state.resultHint}`
+                    : resultStatus;
         }
-    }, [renderPlan, sections, states]);
+        // Errors remain section-local. Their existing calm inline alert is
+        // the one announcement source for that failure.
+    }
 
-    return announcement;
+    // Directory snapshots carry pending work as a static resultHint. Both
+    // that hint and dynamic loading outrank a sibling's empty answer. Derive
+    // the text and transition together so no committed frame retains old text.
+    const message = loadingAnnouncement ?? statusHintAnnouncement ?? nextAnnouncement;
+    return message === null ? null : { transitionKey: JSON.stringify(signatures), message };
 }
 
 /**
@@ -296,6 +324,7 @@ function sectionPlanRendersOptions(sectionPlan: SectionRenderPlan): boolean {
  * own unit tests.
  */
 export function SelectionList(props: SelectionListProps): React.ReactElement {
+    const onSelect = useEventCallback(props.onSelect);
     const selection = props.selection ?? {
         kind: 'single' as const,
         selectedId: props.selectedOptionId ?? null,
@@ -310,8 +339,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     ) {
         throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
     }
+    const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const containingSurface = useContainingGlassSurfaceGroup();
     const surface = props.surface ?? (containingSurface === 'floating' ? 'none' : 'base');
+    // A list on a page takes the page's material (glass when glass is on), from the same owner as `ItemList`.
+    const { theme } = useUnistyles();
+    const pageBackground = usePageContentBackgroundColor(theme.colors.surface.base);
+    const surfaceBackground = surface === 'none' ? null : { backgroundColor: resolveSelectionListPaint(theme, 'root', 'default', pageBackground).background.color };
     const selectedOptionId = selection.kind === 'single' ? selection.selectedId : null;
     const multipleSelectedIds = selection.kind === 'multiple' ? selection.selectedIds : null;
     const selectedOptionIds = React.useMemo<ReadonlySet<string>>(
@@ -326,8 +360,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // from the FIRST `rootStep` and never re-reads the prop, so a parent that
     // swaps `rootStep` after mount would see the orchestrator stuck on the old
     // root. Hand every new root to the stack, which decides whether it is a
-    // refresh of the root the user is on (same step id — keep whatever they
-    // pushed on top of it) or a different destination (drain the stack).
+    // refresh of the open step tree (same root id) or a different destination
+    // (drain the stack).
     //
     // Dispatched DURING RENDER, not from an effect. React discards this render
     // pass and re-runs the component with the new stack before committing, so
@@ -350,9 +384,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // pushed destination step) republishes that step's latest content here:
     // a mounted same-id entry is refreshed in place exactly like an adopted
     // root, `null` pops back to the root, and an unmounted id pushes. This is
-    // how hydration and pagination keep flowing into a MOUNTED pushed step —
-    // pushed steps are snapshots, so without this mirror a destination list
-    // could never grow while the user is on it. Dispatched during render for
+    // how hydration and pagination keep flowing into an imperatively pushed
+    // step. Declarative children refresh with their root. Dispatched during render for
     // the same reason as `adoptRootStep` above. `undefined` means the prop is
     // absent and the list stays fully uncontrolled.
     const lastSyncedActiveStepRef = React.useRef<SelectionListStep | null | undefined>(undefined);
@@ -370,6 +403,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const rowSelectionMark = props.selectionMark === 'enter' && !keyboardHintsEnabled ? 'none' : props.selectionMark;
 
     const isInputControlled = props.inputValue !== undefined;
+    const commandScope = props.currentUiContextCommandScope;
+    const commandInvokeRef = React.useRef<SelectionListCommandInvoke | null>(null);
     const [uncontrolledInputValue, setUncontrolledInputValue] = React.useState<string>('');
     const inputValue = isInputControlled ? (props.inputValue ?? '') : uncontrolledInputValue;
     const setInputValue = React.useCallback(
@@ -379,8 +414,34 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         },
         [isInputControlled, props.onChangeInputValue],
     );
+    // A person's own press, keystroke, Back or close goes through the list's mounted command so agents and UI
+    // share one path, but never waits on whether that command is reachable: with no composition, or another
+    // overlay in front (a picker pushed inside an open + menu), the list handles it itself.
+    const runUiCommand = React.useCallback((key: string, input: Parameters<SelectionListCommandInvoke>[1], local: () => void) => {
+        const invoke = commandInvokeRef.current;
+        if (!invoke) { local(); return; }
+        void invoke(key, input).then(carried => { if (!carried) local(); });
+    }, []);
+    const setUiInputValue = React.useCallback((next: string) => {
+        if (commandScope) { runUiCommand('search', { value: next }, () => setInputValue(next)); return; }
+        setInputValue(next);
+    }, [commandScope, runUiCommand, setInputValue]);
+    const popUiStep = React.useCallback(() => {
+        if (commandScope) { runUiCommand('back', undefined, stack.popStep); return; }
+        stack.popStep();
+    }, [commandScope, runUiCommand, stack.popStep]);
+    const closeUiList = React.useCallback(() => {
+        if (commandScope) { runUiCommand('close', undefined, () => props.onRequestClose()); return; }
+        props.onRequestClose();
+    }, [commandScope, props.onRequestClose, runUiCommand]);
 
     const currentStep = stack.currentStep;
+    // A consumer that mirrors its active step passes pagination for that step. Its mirror (and the
+    // pagination with it) follows an internal pop one commit later, through `onActiveStepChange`, so
+    // until then the list must not hand that step's cursor to the root: the body latches the
+    // virtualized renderer for its step's whole lifetime and would keep a fixed viewport (R88).
+    const paginationStepId = props.syncActiveStep === undefined ? undefined : (props.syncActiveStep ?? props.rootStep).id;
+    const pagination = paginationStepId === undefined || paginationStepId === currentStep.id ? props.pagination : undefined;
     // Consumer awareness of which step is active. Fired when the mounted step
     // ID changes (mount, push, pop, drain, root adoption to a new id) — never
     // for same-id content refreshes, which are not navigation. The step object
@@ -452,19 +513,34 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     });
     // Resolve sections to render via the pure synthesizer (R14 extraction).
     const buildInputRow = currentStep.buildInputRow;
+    // Which collapsible sections are open (`SelectionListSection.collapsible`): owned here, per list.
+    const sectionDisclosures = useSelectionListSectionDisclosures();
     const renderPlan = React.useMemo(
         () => {
-            const base = synthesizeSelectionListRenderPlan({
+            const stepQuery = currentStep.disableInputFilter === true ? '' : filterQuery;
+            const synthesized = synthesizeSelectionListRenderPlan({
                 sections: currentStep.sections,
                 inputValue,
                 // A value step can opt out of input filtering (`disableInputFilter`)
                 // so its fixed rows (e.g. the "Use suggested name" row) stay
                 // visible while the user types a custom value rather than being
                 // narrowed away as a search query.
-                filterQuery: currentStep.disableInputFilter === true ? '' : filterQuery,
+                filterQuery: stepQuery,
                 dynamicSectionStates,
                 searchAcrossSections: currentStep.searchAcrossSections,
+                sectionDisclosures,
             });
+            // A search that matched nothing still says so above the sections it keeps whole (an actions group), never
+            // a list of actions alone that reads as if they were the results.
+            const query = stepQuery.trim();
+            const keptIds = query ? new Set(currentStep.sections.flatMap(section =>
+                section.kind === 'static' && section.whileSearching === 'keep' ? [section.id] : [])) : null;
+            const base = keptIds && keptIds.size > 0 && synthesized.some(entry => keptIds.has(entry.id))
+                && synthesized.every(entry => keptIds.has(entry.id) || (entry.options.length === 0 && entry.dynamicState === undefined))
+                ? [{ id: SELECTION_LIST_NO_MATCH_SECTION_ID, options: [],
+                    resultHint: currentStep.emptyStateForQuery?.(query).label ?? currentStep.emptyStateLabel ?? t('selectionList.emptyMatch') },
+                ...synthesized] satisfies SectionRenderPlan[]
+                : synthesized;
             // Combobox-create: a step can synthesize an "act on current input"
             // row (e.g. "Create worktree '<typed>'"). Prepend it as a
             // filter-bypassing section so it always reflects the live input and
@@ -477,7 +553,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             };
             return [inputRowSection, ...base];
         },
-        [currentStep.sections, currentStep.disableInputFilter, currentStep.searchAcrossSections, buildInputRow, dynamicSectionStates, inputValue, filterQuery],
+        [currentStep.sections, currentStep.disableInputFilter, currentStep.searchAcrossSections, currentStep.emptyStateForQuery, currentStep.emptyStateLabel, buildInputRow, dynamicSectionStates, inputValue, filterQuery, sectionDisclosures],
     );
     if (
         selection.kind === 'multiple'
@@ -485,7 +561,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     ) {
         throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
     }
-    const statusAnnouncement = useSelectionListStatusAnnouncement(
+    const statusAnnouncement = buildSelectionListStatusAnnouncement(
         currentStep.sections,
         dynamicSectionStates,
         renderPlan,
@@ -527,18 +603,24 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     );
 
     const handleActivate = React.useCallback(
-        (optionId: string) => {
+        (optionId: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
             const option = findOptionById(optionId);
-            if (!option) return;
-            activateSelectionListRow({
+            if (!option) return false;
+            return activateSelectionListRow({
+                context,
+                invocation,
                 option,
-                onSelect: props.onSelect,
+                onSelect,
                 onPushStep: stack.pushStep,
                 onRequiresInput: requestInputAttention,
             });
         },
-        [findOptionById, stack.pushStep, props.onSelect, requestInputAttention],
+        [findOptionById, stack.pushStep, onSelect, requestInputAttention],
     );
+    const handleUiActivate = React.useCallback((optionId: string) => {
+        if (commandScope) { runUiCommand('activate', { id: optionId }, () => { handleActivate(optionId); }); return; }
+        handleActivate(optionId);
+    }, [commandScope, handleActivate, runUiCommand]);
 
     const onCommandSelect = props.onCommandSelect;
     const handleCommandActivate = React.useMemo(() => (onCommandSelect ? (optionId: string) => {
@@ -552,19 +634,33 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         });
     } : undefined), [findOptionById, onCommandSelect, requestInputAttention, stack.pushStep]);
 
+    const onAlternateSelect = props.onAlternateSelect;
+    const handleAlternateActivate = React.useMemo(() => (onAlternateSelect ? (optionId: string) => {
+        const option = findOptionById(optionId);
+        if (!option) return;
+        activateSelectionListRow({
+            option,
+            onSelect: onAlternateSelect,
+            onPushStep: stack.pushStep,
+            onRequiresInput: requestInputAttention,
+        });
+    } : undefined), [findOptionById, onAlternateSelect, requestInputAttention, stack.pushStep]);
+
     const handleClearInput = React.useCallback(() => {
-        setInputValue('');
-    }, [setInputValue]);
+        setUiInputValue('');
+    }, [setUiInputValue]);
 
     // Default keyboard focus. A step can compute it from the live input
     // (`resolveDefaultFocusedOptionId`) — e.g. the worktree name step focuses the
     // "Use suggested name" row while empty, then the live "Create …" row once the
-    // user types — falling back to the selected option, then the first row.
+    // user types — falling back to the selected option (the first selected row of a multiple selection),
+    // then the first row. Starting anywhere else would tint a second row beside the selected one.
     const preferredFocusedOptionId = React.useMemo(() => {
         const fromStep = currentStep.resolveDefaultFocusedOptionId?.(inputValue);
         if (fromStep !== undefined && fromStep !== null) return fromStep;
-        return selectedOptionId;
-    }, [currentStep, inputValue, selectedOptionId]);
+        if (multipleSelectedIds === null) return selectedOptionId;
+        return flatVisibleOptionIds.find((optionId) => multipleSelectedIds.has(optionId)) ?? null;
+    }, [currentStep, flatVisibleOptionIds, inputValue, multipleSelectedIds, selectedOptionId]);
 
     // Roving row focus, owned ONCE (see `useSelectionListRovingFocus`). It is
     // resolved HERE — before autocomplete — because the ghost suffix is a
@@ -596,7 +692,20 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const scrollFollowOptionIdRef = React.useRef<string | null>(null);
     const pointerMovedRef = React.useRef(false);
     const pointerHoveredOptionIdRef = React.useRef<string | null>(null);
+    // Typing aims the visible cursor at the search result without granting the separate
+    // Arrow-only row intent that lets Tab activate it.
+    const [searchCursorStepId, setSearchCursorStepId] = React.useState<string | null>(null);
+    const handleSearchInputChange = React.useCallback((next: string) => {
+        pointerFocusedOptionIdRef.current = null;
+        pointerMovedRef.current = false;
+        if (inputMode === 'search') setSearchCursorStepId(currentStep.id);
+        setUiInputValue(next);
+    }, [currentStep.id, inputMode, setUiInputValue]);
+    // Pointer events consume the current list; they do not publish a new context value per key/focus.
+    const pointerFocusInputsRef = React.useRef({ focus, flatVisibleOptionIds, virtualizedOptionSource });
+    pointerFocusInputsRef.current = { focus, flatVisibleOptionIds, virtualizedOptionSource };
     const applyPointerFocus = React.useCallback((optionId: string) => {
+        const { focus, flatVisibleOptionIds, virtualizedOptionSource } = pointerFocusInputsRef.current;
         if (optionId === focus.focusedOptionId) return;
         const index = virtualizedOptionSource
             ? virtualizedOptionSource.findOptionIndexById(optionId)
@@ -604,10 +713,16 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         if (index < 0) return;
         pointerFocusedOptionIdRef.current = optionId;
         focus.setFocusedIndex(index);
-    }, [focus, flatVisibleOptionIds, virtualizedOptionSource]);
+    }, []);
     const focusOptionFromPointer = React.useCallback((optionId: string | null) => {
         pointerHoveredOptionIdRef.current = optionId;
         if (optionId !== null && pointerMovedRef.current) applyPointerFocus(optionId);
+        // A cursor the pointer put there leaves with the pointer, like a hover; the keyboard resumes from its row.
+        if (optionId === null) {
+            setSearchCursorStepId(null);
+            const { focus } = pointerFocusInputsRef.current;
+            if (focus.hasExplicitRowFocus && focus.focusedOptionId === pointerFocusedOptionIdRef.current) focus.clearExplicitRowFocus();
+        }
     }, [applyPointerFocus]);
     const handlePointerMove = React.useCallback(() => {
         pointerMovedRef.current = true;
@@ -617,6 +732,18 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     if (focusedOptionId === null || focusedOptionId !== pointerFocusedOptionIdRef.current) {
         scrollFollowOptionIdRef.current = focusedOptionId;
     }
+    // A disabled selected row cannot take the roving focus, which then seeds on the first enabled row
+    // (in the Machine picker with every Machine offline, the trailing "New machine" actions). Until the
+    // user moves the focus or types, the list opens on the selection, not on that seeded row.
+    const selectedOptionRendersDisabled = React.useMemo(() => (
+        virtualizedOptionSource === undefined && selectedOptionId !== null && renderPlan.some((sectionPlan) => (
+            sectionPlan.options.some((option: SelectionListOption) => option.id === selectedOptionId && option.disabled === true)
+        ))
+    ), [renderPlan, selectedOptionId, virtualizedOptionSource]);
+    const bodyScrollTargetOptionId = props.activeScrollOptionId
+        ?? (selectedOptionRendersDisabled && !focus.hasExplicitRowFocus && inputValue === '' ? selectedOptionId : null)
+        ?? scrollFollowOptionIdRef.current
+        ?? selectedOptionId;
 
     // Phase 2.3 autocomplete + Phase 2.5 advanced keyboard nav.
     const dynamicSectionIds = React.useMemo(() => new Set(dynamicSections.map((s) => s.id)), [dynamicSections]);
@@ -683,16 +810,16 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
 
     const handleAcceptAutocomplete = React.useCallback(() => {
         if (autocomplete.ghostSuffix.length > 0) {
-            setInputValue(autocomplete.nextInputValue);
+            setUiInputValue(autocomplete.nextInputValue);
         }
-    }, [autocomplete.ghostSuffix, autocomplete.nextInputValue, setInputValue]);
+    }, [autocomplete.ghostSuffix, autocomplete.nextInputValue, setUiInputValue]);
 
     const handleAcceptFocusedAutocomplete = React.useCallback((optionId: string): boolean => {
         const nextValue = autocompleteValueByOptionId.get(optionId);
         if (nextValue === undefined) return false;
-        setInputValue(nextValue);
+        setUiInputValue(nextValue);
         return true;
-    }, [autocompleteValueByOptionId, setInputValue]);
+    }, [autocompleteValueByOptionId, setUiInputValue]);
 
     // Prefer the active step's commit handler (a pushed value step carries its
     // own closure — e.g. the base ref it was opened for); fall back to the
@@ -831,10 +958,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         flatVisibleOptionIds,
         ...(virtualizedOptionSource === undefined ? {} : { virtualizedOptionSource }),
         focus,
-        onActivate: handleActivate,
+        onActivate: handleUiActivate,
         ...(handleCommandActivate ? { onCommandActivate: handleCommandActivate } : {}),
+        ...(handleAlternateActivate ? { onAlternateActivate: handleAlternateActivate } : {}),
         canPopStep: stack.canPop,
-        onPopStep: stack.popStep,
+        onPopStep: popUiStep,
         inputValue,
         onClearInput: handleClearInput,
         // R14: thread the prop-level quick-action shortcuts through to the
@@ -860,24 +988,21 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             keyboard,
             isComposing,
             focusedOptionId,
-            onActivate: handleActivate,
+            onActivate: handleUiActivate,
+            onCommandActivate: handleCommandActivate,
+            onAlternateActivate: handleAlternateActivate,
             canPopStep: stack.canPop,
             inputValue,
-            onRequestClose: props.onRequestClose,
+            onRequestClose: closeUiList,
         });
         return (event: Parameters<typeof onKeyPress>[0]) => {
             pointerFocusedOptionIdRef.current = null;
             pointerMovedRef.current = false;
             onKeyPress(event);
         };
-    }, [keyboard, isComposing, focusedOptionId, handleActivate, stack.canPop, inputValue, props.onRequestClose]);
+    }, [keyboard, isComposing, focusedOptionId, handleUiActivate, handleCommandActivate, handleAlternateActivate, stack.canPop, inputValue, closeUiList]);
 
-    const handlePushStep = React.useCallback(
-        (step: SelectionListStep) => {
-            stack.pushStep(step);
-        },
-        [stack],
-    );
+    const handlePushStep = stack.pushStep;
 
     // RUX-13: synthesize the "⇧⇥ back" footer hint when there's a real back
     // action available. The hint is shown when EITHER:
@@ -928,8 +1053,41 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         props.rootStep.inputPlaceholder !== undefined
         || inputBehavior !== undefined
         || inputMode === 'value';
+    const localCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
+        if (!commandScope) return [];
+        const visibleOptions = renderPlan.filter(isFocusableSectionPlan).flatMap(section => section.options);
+        const presentationOptionIds = props.currentUiContextPresentationOptionIds;
+        const activationCommands: readonly CurrentUiContextLocalCommand[] = presentationOptionIds
+            ? visibleOptions.filter(option => !option.disabled && presentationOptionIds.has(option.id)).map(option => ({
+                key: `option:${option.id}`, title: option.label,
+                description: `${commandScope}.option:${option.id}`,
+                invoke: (_input, context, invocation) => handleActivate(option.id, context, invocation),
+            }))
+            : [{ key: 'activate', title: currentStep.title ?? props.listAccessibilityLabel ?? t('common.choose'),
+                description: `${commandScope}.activate ${JSON.stringify(visibleOptions.map(option => ({
+                    id: option.id, label: option.label, ...(option.subtitle ? { subtitle: option.subtitle } : {}),
+                    ...(option.disabled ? { disabled: true } : {}),
+                })))}; input: {id}`, invoke: (input, context, invocation) => {
+                    if (!isJsonObject(input) || typeof input.id !== 'string') return false;
+                    return handleActivate(input.id, context, invocation);
+                } }];
+        return [
+            ...activationCommands,
+            ...(showSearchHeader && !currentStep.inputReadOnly ? [{ key: 'search', title: currentStep.inputPlaceholder ?? props.rootStep.inputPlaceholder ?? t('common.search'),
+                description: `${commandScope}.search; input: {value}`, invoke: (input: Parameters<CurrentUiContextLocalCommand['invoke']>[0]) => {
+                    if (!isJsonObject(input) || typeof input.value !== 'string') return false;
+                    setInputValue(input.value);
+                } }] : []),
+            ...(stack.canPop ? [{ key: 'back', title: currentStep.backLabel ?? props.rootStep.title ?? t('common.back'),
+                description: `${commandScope}.back`, invoke: stack.popStep }] : []),
+            { key: 'close', title: t('common.close'), description: `${commandScope}.close`, invoke: (_input, context) => { props.onRequestClose(context); } },
+        ];
+    }, [commandScope, currentStep, handleActivate, props.currentUiContextPresentationOptionIds, props.listAccessibilityLabel, props.onRequestClose, props.rootStep.title, props.rootStep.inputPlaceholder, renderPlan, setInputValue, showSearchHeader, stack.canPop, stack.popStep]);
 
-    const stabilizeHeight = props.heightBehavior === 'stabilizedContentHeight';
+    // `heldContentHeight` holds the tallest frame for the whole step (a narrowing search or filter changes the content,
+    // not the frame); `stabilizedContentHeight` lets it shrink once the content settles.
+    const holdHeight = props.heightBehavior === 'heldContentHeight';
+    const stabilizeHeight = props.heightBehavior === 'stabilizedContentHeight' || holdHeight;
     const stabilizedHeightReleaseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastStabilizedHeightRef = React.useRef<number>(0);
     const [stabilizedMinHeight, setStabilizedMinHeight] = React.useState<number | undefined>(undefined);
@@ -961,6 +1119,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // sit beneath, so a wider list brings them back without oscillating.
     const hasFilters = (props.filters?.length ?? 0) > 0;
     const [filtersNarrow, setFiltersNarrow] = React.useState(false);
+    // A filter that scopes the search (Machine, Home) stays beside the field when the others move beneath it.
+    const filtersBesideNarrowField = React.useMemo(
+        () => props.filters?.filter((filter) => filter.pairsWithSearch === true) ?? EMPTY_FILTERS,
+        [props.filters],
+    );
+    const filtersBeneathNarrowField = React.useMemo(
+        () => props.filters?.filter((filter) => filter.pairsWithSearch !== true) ?? EMPTY_FILTERS,
+        [props.filters],
+    );
     const [detailPaneFits, setDetailPaneFits] = React.useState(false);
     const detailPaneMinWidth = props.detailPane?.minListWidthPx;
     const containerWidthRef = React.useRef<number | null>(null);
@@ -1008,10 +1175,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             setStabilizedMinHeight(capped);
             return;
         }
-        if (capped < previous) {
+        if (capped < previous && !holdHeight) {
             scheduleStabilizedHeightRelease();
         }
     }, [
+        holdHeight,
         clearStabilizedHeightTimer,
         columns,
         detailPaneMinWidth,
@@ -1038,10 +1206,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             releaseStabilizedHeight();
             return;
         }
-        if (lastStabilizedHeightRef.current > 0) {
+        if (lastStabilizedHeightRef.current > 0 && !holdHeight) {
             scheduleStabilizedHeightRelease();
         }
     }, [
+        holdHeight,
         heightStabilityKey,
         inputValue,
         clearStabilizedHeightTimer,
@@ -1049,6 +1218,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         scheduleStabilizedHeightRelease,
         stabilizeHeight,
     ]);
+    // A held frame fits each new step's content.
+    const heldStepId = holdHeight ? currentStep.id : null;
+    React.useEffect(() => {
+        if (heldStepId === null) return;
+        return () => {
+            clearStabilizedHeightTimer();
+            releaseStabilizedHeight();
+        };
+    }, [heldStepId, clearStabilizedHeightTimer, releaseStabilizedHeight]);
     React.useEffect(() => () => {
         clearStabilizedHeightTimer();
     }, [clearStabilizedHeightTimer]);
@@ -1068,7 +1246,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         maxHeight: props.maxHeight,
         bodyExtraHeight: bodySlotsHeight,
         headerExpected: showSearchHeader,
-        footerExpected: keyboardHintsEnabled || props.footerAction != null,
+        footerExpected: keyboardHintsEnabled || props.footerAction != null || props.pinnedRow != null,
         shrinkDelayMs: STABILIZED_HEIGHT_SHRINK_DELAY_MS,
     });
     /**
@@ -1133,14 +1311,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         : undefined;
     const containerStyle: StyleProp<ViewStyle> = [
         styles.container,
-        surface === 'none' ? styles.bareSurface : null,
+        surface === 'none' ? styles.bareSurface : surfaceBackground,
         props.fillAvailableSpace === true ? styles.containerFill : null,
         props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : null,
         fixedHeight !== undefined ? { height: fixedHeight } : null,
         measuredPopoverHeight.hidden ? { opacity: 0 } : null,
         measureNativeHeight && !measuredPopoverHeight.hidden ? { opacity: 1 } : null,
+        // A held height never outgrows the cap: when the room shrinks (a phone keyboard), the cap wins.
         fixedHeight === undefined && stabilizedMinHeight !== undefined
-            ? { minHeight: stabilizedMinHeight }
+            ? { minHeight: typeof props.maxHeight === 'number' ? Math.min(stabilizedMinHeight, props.maxHeight) : stabilizedMinHeight }
             : null,
     ];
 
@@ -1175,6 +1354,17 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         })
         : undefined;
 
+    React.useLayoutEffect(() => {
+        if (!IS_WEB || typeof document === 'undefined' || showSearchHeader || !activeDescendantId || pointerFocusedOptionIdRef.current !== null) return;
+        const listbox = document.getElementById(listboxId);
+        // Input-owned lists announce their active descendant from the combobox. A
+        // headerless list instead moves its existing DOM focus with the roving row.
+        if (!listbox?.contains(document.activeElement)) return;
+        const row = document.getElementById(activeDescendantId);
+        const target = row && (row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('[tabindex="0"]'));
+        target?.focus({ preventScroll: true });
+    }, [activeDescendantId, listboxId, showSearchHeader]);
+
 
     // FR3-1 / FR3-8 — identity-free measure mirror. An explicit
     // `mode='measure'` SelectionListBody, so the hidden measure subtree never
@@ -1195,10 +1385,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             focusedOptionIndex={virtualizedOptionSource === undefined ? undefined : focus.focusedIndex}
             listboxId={listboxId}
             accessibilityLabel={props.listAccessibilityLabel}
-            onSelect={props.onSelect}
+            onSelect={onSelect}
             onPushStep={handlePushStep}
             showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-            pagination={props.pagination}
+            pagination={pagination}
             virtualizedViewportHeight={virtualizedViewportHeight}
             columnCount={columnCount}
             columnGapPx={columns?.columnGapPx}
@@ -1222,10 +1412,37 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const autoFocusInput = IS_WEB
         ? props.autoFocusInputOnWeb === true
         : props.autoFocusInputOnNative === true;
+    const hasQuickActions = Boolean(props.quickActionShortcuts?.length);
     React.useEffect(() => {
-        if (!autoFocusInput || !showSearchHeader) return;
-        searchInputRef.current?.focus?.();
-    }, [autoFocusInput, currentStep.id, showSearchHeader]);
+        if (!autoFocusInput) return;
+        if (showSearchHeader) {
+            searchInputRef.current?.focus?.();
+        } else if (IS_WEB && hasQuickActions && typeof document !== 'undefined') {
+            document.getElementById(listboxId)?.querySelector<HTMLElement>('[tabindex="0"]')?.focus({ preventScroll: true });
+        }
+    }, [autoFocusInput, currentStep.id, hasQuickActions, listboxId, showSearchHeader]);
+
+    const onQuickActionModifierHeldChange = props.onQuickActionModifierHeldChange;
+    React.useEffect(() => {
+        if (!IS_WEB || !hasQuickActions || !onQuickActionModifierHeldChange || typeof window === 'undefined') return;
+        let held = false;
+        const publish = (next: boolean) => {
+            if (next === held) return;
+            held = next;
+            onQuickActionModifierHeldChange(held);
+        };
+        const onKey = (event: KeyboardEvent) => publish(isCmdOrCtrl(event));
+        const onBlur = () => publish(false);
+        window.addEventListener('keydown', onKey, true);
+        window.addEventListener('keyup', onKey, true);
+        window.addEventListener('blur', onBlur);
+        return () => {
+            window.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('keyup', onKey, true);
+            window.removeEventListener('blur', onBlur);
+            onBlur();
+        };
+    }, [hasQuickActions, onQuickActionModifierHeldChange]);
 
     // FR3-4: headerless keyboard host. When the search header is omitted
     // (inputless list chips: session-mode, transcript-storage, recipient,
@@ -1238,32 +1455,46 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // Native (iOS/Android) does not need this — there is no hardware keyboard
     // hierarchy to bind to and the visual surface relies on row taps. The
     // prop is silently ignored by the native View renderer.
-    const headerlessKeyHandler: Record<string, unknown> = showSearchHeader
-        ? {}
-        : { onKeyDown: handleKeyPress };
+    const listKeyHandler: Record<string, unknown> = !showSearchHeader
+        ? { onKeyDown: handleKeyPress }
+        : IS_WEB && hasQuickActions ? {
+            // The input consumes its handled events. An event bubbling from a focused row
+            // can activate a list shortcut without taking over that control's navigation.
+            onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+                if (event.defaultPrevented || event.nativeEvent?.isComposing) return;
+                keyboard.handleQuickAction(event);
+            },
+        } : {};
 
-    // One canonical input node, positioned by `inputPlacement`. Both placements
-    // render the SAME element — same query state, ref, key handler, listbox id
+    const seatInputInBody = props.inputPlacement === 'body';
+    // One canonical input node, positioned by `inputPlacement`. Every placement
+    // renders the SAME element — same query state, ref, key handler, listbox id
     // and active-descendant wiring — so a keyboard-seated surface cannot drift
     // into a second input or a second query owner.
+    // Docked at the bottom or seated in the body, nothing results-side follows the region: no line.
+    const searchRegionDivided = !seatInputInBody && props.inputPlacement !== 'bottom';
     const searchHeaderZone = showSearchHeader ? (
         <View
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onHeaderLayout : undefined}
+            style={searchRegionDivided ? styles.searchRegionDivider : undefined}
         >
             <SelectionListSearchHeader
-                style={surface === 'none' ? styles.bareSurface : undefined}
+                style={[
+                    surface === 'none' ? styles.bareSurface : surfaceBackground,
+                    seatInputInBody ? styles.bodySearchField : styles.searchFieldWithoutDivider,
+                ]}
                 testID={selectionListTestId(resolvedTestId, 'header')}
                 inputTestID={props.inputTestID}
                 value={inputValue}
-                onChangeText={setInputValue}
+                onChangeText={handleSearchInputChange}
                 placeholder={currentStep.inputPlaceholder ?? ''}
                 inputReadOnly={currentStep.inputReadOnly}
                 inputAccessibilityLabel={currentStep.inputReadOnly ? currentStep.title ?? t('tools.names.search') : undefined}
                 canPop={stack.canPop}
                 backLabel={currentStep.backLabel ?? props.rootStep.title}
-                onPopStep={stack.popStep}
+                onPopStep={popUiStep}
                 onKeyPress={handleKeyPress}
                 // Native soft-keyboard return commits the value when this
                 // step is in value mode (web commits via the keydown
@@ -1282,6 +1513,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                         <SelectionListFilterChips filters={props.filters!} placement="inline" />
                         {props.inputSuffix ?? null}
                     </View>
+                ) : filtersBesideNarrowField.length > 0 ? (
+                    // Not measured: the width that moved the other chips beneath is kept until the list widens.
+                    <View
+                        style={[styles.inputSuffixWithFilters, styles.inputSuffixWithScopeFilter]}
+                        testID={selectionListTestId(resolvedTestId, 'inline-controls')}
+                    >
+                        <SelectionListFilterChips filters={filtersBesideNarrowField} placement="inline" />
+                        {props.inputSuffix ?? null}
+                    </View>
                 ) : props.inputSuffix}
                 inputRef={searchInputRef}
                 onCaretAtEndChange={setCaretAtEnd}
@@ -1291,9 +1531,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 activeDescendantId={activeDescendantId}
                 attentionNonce={inputAttentionNonce}
             />
-            {hasFilters && filtersNarrow ? (
+            {filtersNarrow && filtersBeneathNarrowField.length > 0 ? (
                 <SelectionListFilterChips
-                    filters={props.filters!}
+                    filters={filtersBeneathNarrowField}
                     placement="row"
                     testID={selectionListTestId(resolvedTestId, 'filters-row')}
                 />
@@ -1304,6 +1544,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
 
     const listBody = (
         <SelectionListBody
+            key={currentStep.id}
             surface={surface}
             step={currentStep}
             emptyQuery={filterQuery}
@@ -1315,13 +1556,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             virtualizedOptionSource={virtualizedOptionSource}
             focusedOptionId={focusedOptionId}
             focusedOptionIndex={virtualizedOptionSource === undefined ? undefined : focus.focusedIndex}
-            scrollTargetOptionId={props.activeScrollOptionId ?? scrollFollowOptionIdRef.current ?? selectedOptionId}
+            scrollTargetOptionId={bodyScrollTargetOptionId}
             listboxId={listboxId}
             accessibilityLabel={props.listAccessibilityLabel}
-            onSelect={props.onSelect}
+            onSelect={onSelect}
             onPushStep={handlePushStep}
             showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-            pagination={props.pagination}
+            pagination={pagination}
             virtualizedViewportHeight={virtualizedViewportHeight}
             columnCount={columnCount}
             columnGapPx={columns?.columnGapPx}
@@ -1329,7 +1570,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
-            bodyHeader={props.bodyHeader}
+            bodyHeader={seatInputInBody ? <>{props.bodyHeader}{searchHeaderZone}</> : props.bodyHeader}
             bodyFooter={props.bodyFooter}
             onBodySlotLayout={handleBodySlotLayout}
         />
@@ -1379,12 +1620,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             </View>
     );
 
-    const footerZone = keyboardHintsEnabled || props.footerAction != null ? (
+    const footerZone = keyboardHintsEnabled || props.footerAction != null || props.pinnedRow != null ? (
         <View
             testID={selectionListTestId(resolvedTestId, 'footerFrame')}
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onFooterLayout : undefined}
         >
+            {props.pinnedRow}
             <SelectionListFooter
                 testID={selectionListTestId(resolvedTestId, 'footer')}
                 hints={footerHints}
@@ -1405,16 +1647,29 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         // A picker keeps its own look wherever it is placed: inline under a page list it resets to the
         // grouped anatomy exactly as `FloatingOverlay` does for popovers (I1).
         <SelectionListDetailPaneContext.Provider value={detailPaneActive}>
+        <SelectionListThemeSurfaceContext.Provider value={props.themeSurface}>
+        <SelectionListActivationCommandContext.Provider value={commandScope ? handleUiActivate : null}>
+        {commandScope ? <SelectionListCommandHost commands={localCommands} contextKey={`${commandScope}:${currentStep.id}`}
+            foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
+        <SelectionListRosterContext.Provider value={props.roster === true}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
+        <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id}>
+        <SelectionListLabelHighlightQueryContext.Provider value={
+            props.highlightLabelQueryMatches === true && currentStep.disableInputFilter !== true
+                ? (filterQuery.trim() || undefined)
+                : undefined
+        }>
         <SelectionListOptionTabBehaviorContext.Provider value={showSearchHeader ? 'input-owned' : 'roving'}>
         <View
+            ref={props.rootRef}
             testID={resolvedTestId}
-            style={containerStyle}
+            {...(props.themeSurface ? { dataSet: { ...props.themeSurface.root, state: props.themeSurface.root.state ?? 'default' } } : {})}
+            style={[containerStyle, themeSurfaceStyles.surface(themeSurfaceEnabled ? props.themeSurface?.root : undefined)]}
             pointerEvents={measuredPopoverHeight.hidden ? 'none' : undefined}
             onLayout={handleContainerLayout}
-            {...headerlessKeyHandler}
+            {...listKeyHandler}
             {...(IS_WEB ? ({ onMouseMove: handlePointerMove } as Record<string, unknown>) : {})}
         >
             {renderMeasureHost ? (
@@ -1428,10 +1683,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             ) : null}
             <PoliteAccessibilityStatus
                 announcement={statusAnnouncement?.message ?? ''}
-                transitionKey={String(statusAnnouncement?.eventId ?? 'idle')}
+                transitionKey={statusAnnouncement?.transitionKey ?? 'idle'}
                 statusTestID={selectionListTestId(resolvedTestId, 'status')}
             />
-            {seatInputAtBottom ? null : searchHeaderZone}
+            {seatInputAtBottom || seatInputInBody ? null : searchHeaderZone}
             {detailPaneActive ? (
                 <View style={styles.contentWithDetail}>
                     <View style={styles.contentBesideDetail}>{contentZone}</View>
@@ -1447,9 +1702,14 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             {seatInputAtBottom ? searchHeaderZone : null}
         </View>
         </SelectionListOptionTabBehaviorContext.Provider>
+        </SelectionListLabelHighlightQueryContext.Provider>
+        </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
+        </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
+        </SelectionListActivationCommandContext.Provider>
+        </SelectionListThemeSurfaceContext.Provider>
         </SelectionListDetailPaneContext.Provider>
     );
 }

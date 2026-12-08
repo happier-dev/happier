@@ -1,48 +1,152 @@
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createAccountScopedCryptoMaterialSnapshotV1, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import type { StoredCredentials } from '@/persistence';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
-import { readRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
+import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
+import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 
 export type AccountKvAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
 export type CliAccountKvJsonTransportParams = Readonly<{
   credentials: StoredCredentials; key: string; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
-  resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) => Readonly<Record<string, string>> | null;
+  /** Storage already admitted with this Account's bearer for the same invocation's read. */
+  readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+  resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
+    Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
 class AccountKvJsonTransportError extends Error {
-  constructor(readonly code: string, message: string) { super(message); }
+  constructor(readonly code: string, message: string) {
+    super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
+  }
 }
+function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
+  return isAuthenticationStatus(response.status)
+    ? createAuthenticationHttpStatusError(response.status, message, response.data)
+    : new AccountKvJsonTransportError('account_kv_unavailable', message);
+}
+
+/** Codecs that still need predecessor custody use the same Account admission. */
+export async function resolveCliAccountStorageContext(params: Parameters<typeof resolveCliAccountContentStorageContext>[0]) {
+  const admitted = await resolveCliAccountContentStorageContext(params);
+  if (admitted.mode === 'plain') return admitted;
+  const { material, encryption } = admitted;
+  if (material.type === 'contentRoot' || encryption.type === 'rotatedContent') {
+    throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'This Account operation requires predecessor material');
+  }
+  return { ...admitted, material, encryption };
+}
+
 /** Identity reads may borrow; sealing and final authority use fresh admission by default. */
-export async function resolveCliAccountStorageContext(params: Readonly<{
+export async function resolveCliAccountContentStorageContext(params: Readonly<{
   credentials: StoredCredentials; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   authorizationHeaders?: Readonly<Record<string, string>>;
   usage?: 'identity' | 'fresh-authority';
 }>) {
-  const readCurrentness = params.usage === 'identity' ? readRequesterAccountEncryptionCurrentness : fetchAccountEncryptionCurrentness;
-  const currentness = await readCurrentness({ token: params.credentials.token,
+  const readCurrentness = params.usage === 'identity' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness;
+  const currentness = await readCurrentness({ token: params.credentials.token, credentials: params.credentials,
     ...(params.serverBaseUrl ? { serverBaseUrl: params.serverBaseUrl } : {}),
     ...(params.authorizationHeaders ? { authorizationHeaders: params.authorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}) });
-  if (params.signal?.aborted || params.shouldContinue?.() === false) throw new AccountKvJsonTransportError('account_kv_scope_retired', 'The captured Account storage scope retired');
-  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null };
+  const admitted = await resolveCliAccountContentStorageForIdentity({ ...params, currentness });
+  return { ...admitted, settingsVersion: currentness.settingsVersion };
+}
+
+/** Prove key custody against the Account identity already admitted by the operation. */
+export async function resolveCliAccountContentStorageForIdentity(params: Readonly<{
+  currentness: AccountEncryptionIdentity; credentials: StoredCredentials; signal?: AbortSignal; shouldContinue?: () => boolean;
+  predecessor?: 'read' | 'exclude';
+}>) {
+  const { currentness } = params;
+  const requireCurrent = () => {
+    if (params.signal?.aborted || params.shouldContinue?.() === false) {
+      throw new AccountKvJsonTransportError('account_kv_scope_retired', 'The captured Account storage scope retired');
+    }
+  };
+  requireCurrent();
+  const recipientReadiness = currentness.recipientEnvelopeReadiness === undefined
+    ? {} : { recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness };
+  if (currentness.mode === 'plain') return { mode: 'plain' as const, material: null, ...recipientReadiness };
   const encryption = params.credentials.encryption;
-  if (!encryption) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is unavailable');
-  const material = encryption.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-    : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-  const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-    ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) });
+  const crypto = (() => {
+    try {
+      return resolveCliAccountScopedCryptoMaterial(params.credentials, params.predecessor ?? 'exclude');
+    } catch {
+      throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
+    }
+  })();
+  if (!encryption || !crypto) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is unavailable');
+  const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null };
+  const { contentRoot: candidateRoot, ...material } = crypto;
+  const contentRoot = usesAccountScopedV2Writes(writePolicy) && readAccountE2eeCustody(params.credentials) === 'active'
+    ? candidateRoot : undefined;
+  if (currentness.rotatedContentKeyFingerprint) {
+    const matches = contentRoot && await matchesRotatedContentRoot(contentRoot, currentness.rotatedContentKeyFingerprint);
+    requireCurrent();
+    if (!contentRoot || !matches) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Current Account content root is unavailable');
+    const admittedMaterial = material.type === 'dataKey' && material.predecessorReadOnly
+      ? { ...material, contentRoot } : { type: 'contentRoot' as const, contentRoot };
+    return { mode: 'e2ee' as const, encryption, material: admittedMaterial, writePolicy, ...recipientReadiness };
+  }
+  if (material.type === 'contentRoot' || encryption.type === 'rotatedContent') {
+    throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Rotated Account identity is unavailable');
+  }
+  const snapshot = (() => {
+    try {
+      return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
+        ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) });
+    } catch {
+      throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
+    }
+  })();
   if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) !== currentness.contentKeyFingerprint) {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
-  return { mode: 'e2ee' as const, encryption, material };
+  return { mode: 'e2ee' as const, encryption,
+    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, ...recipientReadiness };
 }
+
+async function matchesRotatedContentRoot(
+  contentRoot: Uint8Array,
+  rotatedContentKeyFingerprint: string,
+): Promise<boolean> {
+  const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  const seed = deriveAccountXWingSeedV1(contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(seed);
+    try {
+      return computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) === rotatedContentKeyFingerprint;
+    } finally {
+      recipient.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
+}
+export function createCliAccountKvCipher(admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>) {
+  return createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
+    ...(admitted.mode === 'e2ee' ? admitted.writePolicy : {}),
+    dataKeyCipher: key => ({
+      seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+      open: async encoded => {
+        try { return decryptResult(key, 'dataKey', decodeBase64(encoded)); }
+        catch { return { status: 'authentication_failed' }; }
+      },
+    }),
+  });
+}
+
 const storedItem = z.strictObject({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
 const mutationResponse = z.discriminatedUnion('success', [
   z.strictObject({ success: z.literal(true), results: z.array(z.strictObject({ key: z.string(), version: z.number().check(z.int(), z.nonnegative()) })) }),
@@ -70,71 +174,56 @@ export function createCliAccountKvJsonTransport(params: CliAccountKvJsonTranspor
 }
 
 /** The same raw Account namespace and mode admission, including atomic multi-key intents. */
-export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccountKvJsonTransportParams, 'key'>): AccountJsonKvCollectionPort {
+export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccountKvJsonTransportParams, 'key'>): AccountJsonKvCollectionPort & Readonly<{
+  openRow: (row: Readonly<{ key: string; value: string | null; version: number }>) => ReturnType<typeof openAccountKvJsonRow>;
+}> {
   const base = (params.serverBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const check = () => {
     if (params.signal?.aborted || params.shouldContinue?.() === false) throw new AccountKvJsonTransportError('account_kv_scope_retired', 'The captured Account KV scope retired');
   };
-  const headers = (request: AccountKvAuthorizationRequest) => {
-    check(); const value = params.resolveAuthorizationHeaders(request);
+  const headers = async (request: AccountKvAuthorizationRequest) => {
+    check();
+    const value = await params.resolveAuthorizationHeaders(request);
+    check();
     if (!value) throw new AccountKvJsonTransportError('not_authenticated', 'Account authorization is unavailable');
-    return value;
+    return { ...value, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
   };
   const context = async (usage: 'identity' | 'fresh-authority') => {
-    return resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
-      authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
+    return resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+      authorizationHeaders: await headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
       signal: params.signal, shouldContinue: params.shouldContinue, usage });
   };
   type Context = Awaited<ReturnType<typeof context>>;
-  const cipher = (admitted: Context) => createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
-    dataKeyCipher: key => ({
-      seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
-      open: async encoded => {
-        try { return decryptResult(key, 'dataKey', decodeBase64(encoded)); }
-        catch { return { status: 'authentication_failed' }; }
-      },
-    }),
-  });
   const mutateEncoded = async (mutations: readonly { key: string; value: string; version: number }[]) => {
     const body = { mutations };
     const response = await axios.post(`${base}/v1/kv`, body,
-      { headers: headers({ method: 'POST', path: '/v1/kv', body }), validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
+      { headers: await headers({ method: 'POST', path: '/v1/kv', body }), validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
     check();
-    if (response.status !== 200 && response.status !== 409) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV mutation failed');
+    if (response.status !== 200 && response.status !== 409) throw accountKvHttpFailure(response, 'Account KV mutation failed');
     return mutationResponse.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
-    row, cipher: {
-      open: cipher(admitted).open,
-      seal: async value => {
-        // Legacy reads become writes here. A socket identity cannot authorize a
-        // re-seal after a committed change whose publication is still pending.
-        const current = await context('fresh-authority');
-        if (current.mode !== admitted.mode) {
-          throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption mode changed before re-sealing');
-        }
-        return await cipher(current).seal(value);
-      },
-    }, requireCurrent: check,
-    compareAndSet: async (value, version) => {
-      const result = await mutateEncoded([{ key: row.key, value, version }]);
-      if (result.success) {
-        const stored = result.results.find(item => item.key === row.key);
-        if (!stored) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV re-seal omitted its result');
-        return { success: true, version: stored.version };
-      }
-      const conflict = result.errors.find(item => item.key === row.key);
-      if (!conflict) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV re-seal omitted its conflict');
-      return { success: false, value: conflict.value, version: conflict.version };
-    },
+    row, cipher: createCliAccountKvCipher(admitted), requireCurrent: check,
   });
+  let rowAdmission: Promise<Context> | undefined;
   return {
+    openRow: async row => { check(); return openRow(row, await (rowAdmission ??= context('identity'))); },
     read: async key => {
-      check(); const admitted = await context('identity'); const path = `/v1/kv/${encodeURIComponent(key)}`;
-      const response = await axios.get(`${base}${path}`, { headers: headers({ method: 'GET', path }), validateStatus: () => true,
-        ...(params.signal ? { signal: params.signal } : {}) });
-      check(); if (response.status === 404) return { value: null, version: -1 };
-      if (response.status !== 200) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV read failed');
+      check();
+      const admitted = params.readStorage ?? await context('identity');
+      const path = `/v1/kv/${encodeURIComponent(key)}`;
+      const authorizationHeaders = await headers({ method: 'GET', path });
+      const response = await axios.get(`${base}${path}`, { headers: authorizationHeaders, validateStatus: () => true,
+        ...(params.signal ? { signal: params.signal } : {}) }).catch((error: unknown) => {
+        if (readHttpStatus(error) === null && isNetworkConnectionErrorCode(readNormalizedConnectionErrorCode(error))) {
+          throw new AccountKvReadUnavailableError();
+        }
+        throw error;
+      });
+      check();
+      if (response.status === 404) return { value: null, version: -1 };
+      if (response.status >= 500 && response.status < 600) throw new AccountKvReadUnavailableError();
+      if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV read failed');
       const item = storedItem.parse(response.data);
       if (item.key !== key) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV read returned another key');
       return await openRow(item, admitted);
@@ -148,10 +237,10 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
         // The HTTP KV owner admits at most 1,000 records per page, not per Account.
         const query = new URLSearchParams({ prefix, limit: '1000', ...(afterKey ? { afterKey } : {}) });
         const path = `/v1/kv?${query}`;
-        const response = await axios.get(`${base}${path}`, { headers: headers({ method: 'GET', path }), validateStatus: () => true,
+        const response = await axios.get(`${base}${path}`, { headers: await headers({ method: 'GET', path }), validateStatus: () => true,
           ...(params.signal ? { signal: params.signal } : {}) });
         check();
-        if (response.status !== 200) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list failed');
+        if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV list failed');
         const page = z.strictObject({ items: z.array(storedItem) }).parse(response.data).items;
         for (const row of page) {
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list returned invalid membership');
@@ -165,7 +254,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     },
     mutate: async mutations => {
       check(); const admitted = await context('fresh-authority');
-      const codec = cipher(admitted);
+      const codec = createCliAccountKvCipher(admitted);
       const result = await mutateEncoded(await Promise.all(mutations.map(async row => ({ key: row.key, value: await codec.seal(row.value), version: row.version }))));
       if (result.success) {
         return result;

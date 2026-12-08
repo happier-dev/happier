@@ -172,3 +172,48 @@ export function parseCustomDiskThreshold(
   if (largestVolumeBytes !== null && bytes > largestVolumeBytes) return null;
   return { freeBytes: bytes };
 }
+
+/**
+ * The Alerts setting card's line (machine Settings, lab b5): the rule that is on, in one short line, while the card's
+ * own state says On or Off. Off says what alerts are for; one rule says what it waits for; several name what is watched.
+ */
+export function describeMachineAlertsCard(
+  input: Readonly<{
+    machineName: string;
+    alerts: MachineVitalsAlertsPolicyV1 | null;
+    readOnlyReason: MachineResourcesPolicyReadOnlyReason;
+  }>,
+): string {
+  if (input.readOnlyReason === 'not_custodian' || !input.alerts) return describeMachineAlertsRow(input);
+  const alerts = input.alerts;
+  const on = (['memory', 'disk', 'cpu'] as const).filter((rule) => alerts[rule].enabled);
+  if (on.length === 0) return t('machineVitals.alerts.card.off');
+  if (on.length === 1) return `${describeAlertRule(on[0]!, alerts)}.`;
+  const names = on.map((rule) => t(RULE_NAME_KEYS[rule]));
+  return on.length === 2
+    ? t('machineVitals.alerts.card.onTwo', { first: names[0]!, second: names[1]! })
+    : t('machineVitals.alerts.card.onThree', { first: names[0]!, second: names[1]!, third: names[2]! });
+}
+
+/**
+ * The vitals sheet's foot line (machine Overview, lab b1 `vitfoot`): on or off first, then what is watched, lower case after
+ * the dot. The same states as the Settings card; a recipient's or an unreadable policy says the row's line, as the card does.
+ */
+export function describeMachineAlertsFoot(
+  input: Readonly<{
+    machineName: string;
+    alerts: MachineVitalsAlertsPolicyV1 | null;
+    readOnlyReason: MachineResourcesPolicyReadOnlyReason;
+  }>,
+): string {
+  if (input.readOnlyReason === 'not_custodian' || !input.alerts) return describeMachineAlertsRow(input);
+  const alerts = input.alerts;
+  const on = (['memory', 'disk', 'cpu'] as const).filter((rule) => alerts[rule].enabled);
+  if (on.length === 0) return t('machineVitals.alerts.foot.off');
+  const names = on.map((rule) => t(RULE_NAME_KEYS[rule]));
+  if (on.length === 1)
+    return t('machineVitals.alerts.foot.onOne', { name: names[0]!, rule: describeAlertRuleSentence(on[0]!, alerts) });
+  return on.length === 2
+    ? t('machineVitals.alerts.foot.onTwo', { first: names[0]!, second: names[1]! })
+    : t('machineVitals.alerts.foot.onThree', { first: names[0]!, second: names[1]!, third: names[2]! });
+}

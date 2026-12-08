@@ -74,10 +74,15 @@ export function resolveAgentScopedPluginSettingPresentation(params: Readonly<{
     });
 }
 
+/** The projection sections `resolveAgentScopedPluginSettingsDeclarations` reads. */
+export const AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS = ['agentsById', 'settingsById'] as const;
+
 /** Select the exact Settings declarations owned by one qualified Agent entry. */
 export function resolveAgentScopedPluginSettingsDeclarations(params: Readonly<{
     agentId: string | null | undefined;
     projectionInputs: DaemonMergedProjectionInputs | null | undefined;
+    /** When supplied, select only these Account fields. */
+    accountFieldIds?: readonly string[];
 }>): AgentScopedPluginSettingsDeclarations {
     const runtimeAgentId = String(params.agentId ?? '').trim();
     const projectionInputs = params.projectionInputs;
@@ -99,11 +104,13 @@ export function resolveAgentScopedPluginSettingsDeclarations(params: Readonly<{
     const buildDeclaration = (
         scope: 'account' | 'daemon',
     ): AgentScopedPluginSettingsDeclaration | null => {
+        if (scope === 'daemon' && params.accountFieldIds !== undefined) return null;
         const fieldsByKey = new Map<string, PluginProjectionEditableSettingField>();
         for (const group of agentGroups) {
             if (group.scope.kind !== scope) continue;
             for (const field of group.fields) {
                 if (field.secretCustody !== null || fieldsByKey.has(field.key)) continue;
+                if (params.accountFieldIds && !params.accountFieldIds.includes(field.key)) continue;
                 fieldsByKey.set(field.key, field);
             }
         }

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol';
 
 describe('registerPetRpcHandlers', () => {
-  it('applies the async companion feature resolver through every registered daemon RPC handler', async () => {
+  it('fails closed with an unavailable Home feature snapshot through every registered daemon RPC handler', async () => {
     const { createRpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
     const { registerPetRpcHandlers } = await import('./registerPetRpcHandlers');
     const rpcHandlerManager = createRpcHandlerManager({
@@ -15,7 +15,7 @@ describe('registerPetRpcHandlers', () => {
 
     registerPetRpcHandlers({
       rpcHandlerManager,
-      resolveCompanionFeatureEnabled: async () => false,
+      readServerFeaturesSnapshot: async () => undefined,
     });
 
     for (const method of Object.values(PET_DAEMON_RPC_METHODS)) {

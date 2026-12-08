@@ -40,17 +40,23 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   const retryError = buildOpenCodeRetryStatusError(params.status);
   if (!retryError || !params.state.activeTurnId) return false;
 
+  const endpointUnreachable = retryError.code === 'provider_endpoint_unreachable';
+  const isUsageLimitRetry = isOpenCodeUsageLimitRetryStatusError(retryError);
   const genericRetryWaitMs = retryError.retryAfterMs ?? 0;
-  if (!isOpenCodeUsageLimitRetryStatusError(retryError) && genericRetryWaitMs < 120_000) {
+  if (!endpointUnreachable && !isUsageLimitRetry && genericRetryWaitMs < 120_000) {
     return false;
   }
 
-  const isUsageLimitRetry = isOpenCodeUsageLimitRetryStatusError(retryError);
   const issue = buildOpenCodeRuntimeIssue({
     code: retryError.code,
     source: isUsageLimitRetry ? 'usage_limit' : 'agent_status_error',
     message: retryError.message,
     occurredAt: Date.now(),
+    ...(endpointUnreachable ? { failureCause: {
+      phase: 'turn',
+      code: retryError.code,
+      failureReason: 'unclassified_provider_error',
+    } } : {}),
     ...(isUsageLimitRetry ? { usageLimit: buildOpenCodeRetryUsageLimitDetails(retryError) } : {}),
   });
   const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);

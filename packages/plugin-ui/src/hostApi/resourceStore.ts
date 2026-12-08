@@ -1,9 +1,12 @@
-import { createCanonicalJsonSigningInput, type Disposable } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, isPluginError, readPluginErrorRequestIdV1, type PluginErrorData, type Disposable } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   PluginUiHostApi,
   ResourceContent,
   ResourceSubscriptionEvent,
 } from '@happier-dev/plugin-sdk/ui';
+
+import { settleResourceWatchTermination } from './watchTermination.js';
 
 type PluginDiagnosticData = Parameters<PluginUiHostApi['diagnostic']>[0];
 
@@ -14,7 +17,11 @@ import {
 
 export type PluginUiResourceReference = Parameters<PluginUiHostApi['readResource']>[0];
 /** Same-process producers invalidate without acquiring bytes to manufacture a digest hint. */
-type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{ kind: 'invalidated'; digest?: undefined }>;
+type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{
+  kind: 'invalidated'; digest?: undefined; contentIdentity?: object;
+  /** Transport recovery replaces an interrupted read; ordinary pushes coalesce. */
+  supersede?: true;
+}> | Readonly<{ kind: 'watch-refused'; code: string }>;
 
 /**
  * The smallest client boundary the mounted Resource store needs. Surface host
@@ -22,21 +29,31 @@ type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{ kind: 
  * contract directly without manufacturing a Surface identity.
  */
 export type PluginUiResourceClient = Readonly<{
+  /** Finite continuation pages arrive on the demanded watch; reads supply only the initial window. */
+  delivery?: 'pages';
+  /** Live watch establishment settles the initial baseline without firing an eager initial readResource. */
+  skipInitialReadOnLiveWatch?: true;
   readResource: (resource: PluginUiResourceReference,
     options?: Parameters<PluginUiHostApi['readResource']>[1] & Readonly<{
       /** Host-private progress is admitted by this read's existing entry and lifetime. */
       onProgress?: (value: ResourceContent) => void;
+      /** Host-private, retained presentation of this read's terminal failure. */
+      onFailureContent?: (value: ResourceContent) => void;
     }>) => ReturnType<PluginUiHostApi['readResource']>;
   /** A host client may normalize Action-specific semantic input through its canonical owner. */
   resourceKey?: (resource: PluginUiResourceReference) => string;
+  /** Same-process immutable facts already reconciled by their producer. Wire clients use the byte digest. */
+  contentIdentity?: (content: ResourceContent) => object | undefined;
   /**
-   * Contextual app clients may attach the daemon's admitted digest to the
-   * disposable. The public Host API deliberately need not synthesize it.
+   * Contextual app clients may attach the admitted byte digest or same-process
+   * identity to the disposable. The public Host API need not synthesize it.
    */
   watchResource?: (resource: PluginUiResourceReference, listener: (event: PluginUiResourceClientEvent) => void,
     options?: Parameters<PluginUiHostApi['watchResource']>[2]) => Promise<
-    Disposable & Readonly<{ admittedDigest?: string }>
+    Disposable & Readonly<{ admittedDigest?: string; admittedIdentity?: object; initialSnapshot?: ResourceContent }>
   >;
+  /** Host-private Machine push/reconnect signal for a refused transient watch admission. */
+  onWatchRecovery?: (listener: () => void) => Disposable;
   /**
    * The author-facing diagnostic channel for this mount. A refused renderable
    * image is invisible on every user-facing surface by design, so without this
@@ -74,10 +91,13 @@ export function createPluginUiHostApiResourceClient(
   });
 }
 
-export type PluginUiResourceError = Readonly<{
+export type PluginUiResourceError = Readonly<Pick<PluginErrorData, 'details' | 'failureCause' | 'effectAttempted'> & {
   code?: string;
+  requestId?: string;
   /** Preserve the producer's retry decision when a host joins this read. */
   retryable?: boolean;
+  /** A settled mount prerequisite prevented the Resource from being dispatched. */
+  readinessCause?: 'machine_not_ready' | 'requester_not_ready';
   /**
    * Host-provided machine-readable detail for a generic public error code.
    * For example, the mounted `unavailable` envelope distinguishes an
@@ -94,6 +114,7 @@ export type PluginUiResourceError = Readonly<{
  */
 export type PluginUiResourceSnapshot = Readonly<{
   value?: ResourceContent;
+  /** Wire content digest; same-process typed content need not materialize its transport. */
   digest?: string;
   freshness: 'unknown' | 'fresh' | 'stale';
   pending: 'idle' | 'initial' | 'refresh';
@@ -103,7 +124,7 @@ export type PluginUiResourceSnapshot = Readonly<{
 
 /** Keep one descriptor identity for consumers sharing the same admitted model. */
 export type PluginUiResourceProjection<T> = Readonly<{
-  decode(content: ResourceContent, previous: T | undefined): T;
+  decode(content: ResourceContent, previous: T | undefined, source: 'read' | 'pages'): T;
 }>;
 
 export type PluginUiResourceProjectionSnapshot<T> = Readonly<Omit<PluginUiResourceSnapshot, 'value'> & {
@@ -113,7 +134,14 @@ export type PluginUiResourceProjectionSnapshot<T> = Readonly<Omit<PluginUiResour
 export type PluginUiResourceSelection<T> = Readonly<{
   getSnapshot(): T;
   subscribe(listener: () => void, live: boolean): () => void;
-  refresh(): Promise<void>;
+  refresh(options?: PluginUiResourceRefreshOptions): Promise<void>;
+}>;
+
+/** Explicit recovery may retire an unresolved read; ordinary invalidations coalesce. */
+export type PluginUiResourceRefreshOptions = Readonly<{
+  supersede?: boolean;
+  /** Continue a finite host-owned window on explicit demand. */
+  continuation?: boolean;
 }>;
 
 /** The artifact-local currentness facade consumed by this mounted Resource store. */
@@ -125,8 +153,8 @@ export type PluginUiResourceAccountLifetime = Readonly<{
 export type PluginUiResourceEntry = Readonly<{
   getSnapshot(): PluginUiResourceSnapshot;
   subscribe(listener: () => void, live: boolean): () => void;
-  /** Settles after this requested canonical reread, including failure or retirement. */
-  refresh(): Promise<PluginUiResourceSnapshot>;
+  /** Settles after this refresh and its queued convergence reads, including failure or retirement. */
+  refresh(options?: PluginUiResourceRefreshOptions): Promise<PluginUiResourceSnapshot>;
   select<T, Selected>(projection: PluginUiResourceProjection<T>,
     selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected): PluginUiResourceSelection<Selected>;
 }>;
@@ -144,6 +172,7 @@ type MutableEntry = {
   readonly listeners: Set<() => void>;
   readonly projections: Map<object, Readonly<{ update(snapshot: PluginUiResourceSnapshot): void; getSnapshot(): unknown }>>;
   snapshot: PluginUiResourceSnapshot;
+  contentSource: 'read' | 'pages';
   subscriberCount: number;
   liveSubscriberCount: number;
   disposed: boolean;
@@ -151,8 +180,6 @@ type MutableEntry = {
   readQueued: boolean;
   /** Whether a queued invalidation read must converge after a transient failure. */
   readQueuedRetryOnFailure: boolean;
-  /** Whether every queued wakeup can retain an already-fresh LKG snapshot. */
-  readQueuedRetainsFreshSnapshot: boolean;
   /**
    * An establishment digest can satisfy a queued resync when the in-flight
    * baseline read lands on those exact bytes. `null` means a normal refresh
@@ -169,14 +196,11 @@ type MutableEntry = {
   watchUnsupported: boolean;
   /** A terminal protocol/failure arm is not retried for this mount scope. */
   watchFailureTerminal: boolean;
-  watchRetryTimer: ReturnType<typeof setTimeout> | null;
-  watchRetryAttempts: number;
+  watchRecovery: Disposable | null;
   rereadRetryTimer: ReturnType<typeof setTimeout> | null;
   rereadRetryAttempts: number;
 };
 
-/** Retry only a failed initial open; established-watch recovery stays owner-local in the host adapter. */
-const WATCH_OPEN_RETRY_BACKOFF_MS = [250, 1_000, 2_500, 5_000] as const;
 const RESOURCE_REREAD_RETRY_BACKOFF_MS = [250, 1_000, 2_500, 5_000] as const;
 
 /**
@@ -206,7 +230,9 @@ export function pluginUiResourceReferenceKey(
   return typeof normalized === 'string'
     ? `bare:${normalized}`
     : 'hostRead' in normalized
-      ? `host:${normalized.hostRead}\u0000${createCanonicalJsonSigningInput(normalized.input)}`
+      ? `host:${normalized.hostRead}\u0000${createCanonicalJsonSigningInput(
+        normalized.hostRead === 'machines.services.logs' || normalized.hostRead === 'deployments.logs'
+          || normalized.hostRead === 'telemetry.capture' ? normalized : normalized.input)}`
       : `qualified:${normalized.pluginId}\u0000${normalized.localId}`;
 }
 
@@ -219,8 +245,16 @@ export function pluginUiResourceReferenceLabel(reference: PluginUiResourceRefere
 
 function readError(error: unknown): PluginUiResourceError {
   const candidate = error && typeof error === 'object'
-    ? error as Readonly<{ code?: unknown; diagnostics?: unknown; message?: unknown; retryable?: unknown }>
+    ? error as Readonly<{ code?: unknown; diagnostics?: unknown; message?: unknown; retryable?: unknown;
+      failureCause?: unknown; requestId?: unknown; effectAttempted?: unknown }>
     : null;
+  const pluginError = isPluginError(error) ? error : undefined;
+  const failureCause = candidate?.failureCause ?? pluginError?.data.failureCause;
+  const requestId = typeof candidate?.requestId === 'string' ? candidate.requestId : readPluginErrorRequestIdV1(error);
+  const effectAttempted = candidate?.effectAttempted ?? pluginError?.data.effectAttempted
+    ?? (pluginError?.details && typeof pluginError.details === 'object' && !Array.isArray(pluginError.details)
+      && 'effectAttempted' in pluginError.details
+      ? pluginError.details.effectAttempted : undefined);
   // React Native adapters carry the bounded codes directly, while the
   // hosted-web SDK client preserves them in typed `PluginDiagnosticData`
   // objects. Normalize only that stable code in the Resource state so callers
@@ -237,6 +271,10 @@ function readError(error: unknown): PluginUiResourceError {
   return Object.freeze({
     ...(typeof candidate?.code === 'string' ? { code: candidate.code } : {}),
     ...(typeof candidate?.retryable === 'boolean' ? { retryable: candidate.retryable } : {}),
+    ...(pluginError?.details === undefined ? {} : { details: pluginError.details }),
+    ...(failureCause === undefined ? {} : { failureCause: projectActionFailureCauseV1({ failureCause }) }),
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(typeof effectAttempted === 'boolean' ? { effectAttempted } : {}),
     ...(diagnostics.length > 0 ? { diagnostics: Object.freeze(diagnostics) } : {}),
     message: typeof candidate?.message === 'string'
       ? candidate.message
@@ -269,13 +307,17 @@ function isRetryableResourceReadFailure(error: unknown): boolean {
   return candidate?.retryable !== false;
 }
 
-function hasLostResourceReadAuthority(error: PluginUiResourceError): boolean {
+function readLostResourceReadAuthorityCode(error: PluginUiResourceError): string | undefined {
   // Public subscription refusals and the daemon's exact contextual admission
   // failures invalidate disclosed bytes. Retryability alone is not authority:
   // a sleeping transport may be nonretryable for this invocation.
-  return [error.code, ...(error.diagnostics ?? [])].some(code =>
+  return [error.code, ...(error.diagnostics ?? [])].find(code =>
     code === 'denied'
     || code === 'permission_denied'
+    || code === 'credential_scope_denied'
+    || code === 'action_disabled'
+    || code === 'action_forbidden'
+    || code === 'action_home_signed_out'
     || code === 'stale_surface'
     || code === 'expired_resource'
     || code === 'plugin_resource_session_access_unavailable'
@@ -284,6 +326,10 @@ function hasLostResourceReadAuthority(error: PluginUiResourceError): boolean {
     || code === 'plugin_generation_stale'
     || code === 'plugin_surface_retired'
     || code === 'plugin_resource_not_found');
+}
+
+function hasLostResourceReadAuthority(error: PluginUiResourceError): boolean {
+  return readLostResourceReadAuthorityCode(error) !== undefined;
 }
 
 /** Whether the Resource owner has withdrawn authority to disclose retained output. */
@@ -298,6 +344,12 @@ function sameError(
   return left === right || (
     left?.code === right?.code
     && left?.retryable === right?.retryable
+    && left?.requestId === right?.requestId
+    && left?.effectAttempted === right?.effectAttempted
+    && (left?.failureCause === right?.failureCause || (left?.failureCause !== undefined && right?.failureCause !== undefined
+      && createCanonicalJsonSigningInput(left.failureCause) === createCanonicalJsonSigningInput(right.failureCause)))
+    && (left?.details === right?.details || (left?.details !== undefined && right?.details !== undefined
+      && createCanonicalJsonSigningInput(left.details) === createCanonicalJsonSigningInput(right.details)))
     && left?.message === right?.message
     && left?.diagnostics?.length === right?.diagnostics?.length
     && left?.diagnostics?.every((diagnostic, index) => diagnostic === right?.diagnostics?.[index]) !== false
@@ -332,7 +384,10 @@ export function createPluginUiResourceStore(input: Readonly<{
   pluginId?: string;
   /** Host-private dependency release at this entry's existing demand/retirement boundary. */
   onDemandEnd?: (resource: PluginUiResourceReference) => void;
-}>): PluginUiResourceStore {
+}>): PluginUiResourceStore & Readonly<{
+  /** Withdraw or replace retained content on a host-owned authority change. */
+  replaceRetainedValues(replace: (value: ResourceContent, refreshIfDemanded: () => void, key: string) => ResourceContent): void;
+}> {
   const accountLifetime = input.accountLifetime ?? null;
   const pluginId = input.pluginId ?? null;
   const entries = new Map<string, MutableEntry>();
@@ -341,6 +396,15 @@ export function createPluginUiResourceStore(input: Readonly<{
 
   const isStoreCurrent = (): boolean => !disposed && (accountLifetime?.isCurrent() ?? true);
   const isEntryCurrent = (entry: MutableEntry): boolean => !entry.disposed && isStoreCurrent();
+  const contentIdentity = (value: ResourceContent | undefined) => value && input.client.contentIdentity?.(value);
+  const sameContent = (left: ResourceContent | undefined, right: ResourceContent | undefined): boolean => {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    const leftIdentity = contentIdentity(left);
+    const rightIdentity = contentIdentity(right);
+    return leftIdentity || rightIdentity ? leftIdentity !== undefined && leftIdentity === rightIdentity
+      : left.digest === right.digest;
+  };
 
   /** Fire-and-forget: a diagnostic sink must never fail a Resource read. */
   function reportDiagnostic(data: PluginDiagnosticData): void {
@@ -352,7 +416,19 @@ export function createPluginUiResourceStore(input: Readonly<{
     }
   }
 
-  function publish(entry: MutableEntry, next: PluginUiResourceSnapshot): void {
+  function publish(entry: MutableEntry, next: PluginUiResourceSnapshot, deferredListeners?: Set<() => void>): void {
+    const previousError = entry.snapshot.error;
+    const previousLoss = previousError && readLostResourceReadAuthorityCode(previousError);
+    // Pending work, control events and transport failures do not re-admit
+    // withdrawn bytes. Only admitValue introduces a freshly admitted value,
+    // including progress and a successful empty read.
+    if (!entry.disposed && previousError && previousLoss !== undefined
+      && !(next.value !== undefined && next.freshness === 'fresh')
+      && !(next.error && hasLostResourceReadAuthority(next.error))) {
+      next = { ...next, error: next.error ? Object.freeze({ ...next.error,
+        diagnostics: Object.freeze([...(next.error.diagnostics ?? []), previousLoss]),
+      }) : previousError };
+    }
     if (sameSnapshot(entry.snapshot, next)) return;
     entry.snapshot = Object.freeze(next);
     // Reset withdrawn baselines even if no consumer reads the refusal. Author
@@ -360,7 +436,10 @@ export function createPluginUiResourceStore(input: Readonly<{
     if (entry.snapshot.value === undefined) {
       for (const projection of entry.projections.values()) projection.update(entry.snapshot);
     }
-    for (const listener of [...entry.listeners]) listener();
+    for (const listener of [...entry.listeners]) {
+      if (deferredListeners) deferredListeners.add(listener);
+      else listener();
+    }
   }
 
   function getProjection<T>(entry: MutableEntry, projection: PluginUiResourceProjection<T>) {
@@ -389,7 +468,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         } else if (next.value !== attemptedContent) {
           attemptedContent = next.value;
           try {
-            value = projection.decode(next.value, value);
+            value = projection.decode(next.value, value, entry.contentSource);
             decodeError = undefined;
           } catch (error) {
             decodeError = readError(error);
@@ -428,12 +507,9 @@ export function createPluginUiResourceStore(input: Readonly<{
     };
   }
 
-  function clearWatchRetry(entry: MutableEntry): void {
-    if (entry.watchRetryTimer !== null) {
-      clearTimeout(entry.watchRetryTimer);
-      entry.watchRetryTimer = null;
-    }
-    entry.watchRetryAttempts = 0;
+  function clearWatchRecovery(entry: MutableEntry): void {
+    entry.watchRecovery?.dispose();
+    entry.watchRecovery = null;
   }
 
   function clearRereadRetry(entry: MutableEntry): void {
@@ -445,10 +521,18 @@ export function createPluginUiResourceStore(input: Readonly<{
   }
 
   function stopWatch(entry: MutableEntry, terminal: boolean): void {
+    // A watch wake waiting behind a finite read has not admitted its next
+    // read yet. Static retention keeps that finite read, not withdrawn live
+    // demand. Explicit refresh Actions retain their queued waiters.
+    if (entry.liveSubscriberCount === 0 && entry.queuedRefreshWaiters.size === 0) {
+      entry.readQueued = false;
+      entry.readQueuedRetryOnFailure = false;
+      entry.readQueuedExpectedDigest = null;
+    }
     const hadWatchLifecycle = entry.watch !== null
       || entry.watchEstablishing
-      || entry.watchRetryTimer !== null;
-    clearWatchRetry(entry);
+      || entry.watchRecovery !== null;
+    clearWatchRecovery(entry);
     // A reread retry is meaningful only while this exact watch remains live.
     // Terminal watch events, zero subscribers, disposal, and Account retirement
     // all pass through this owner and therefore cancel it here.
@@ -498,7 +582,6 @@ export function createPluginUiResourceStore(input: Readonly<{
     entry.reading = false;
     entry.readQueued = false;
     entry.readQueuedRetryOnFailure = false;
-    entry.readQueuedRetainsFreshSnapshot = false;
     entry.readQueuedExpectedDigest = null;
     clearRereadRetry(entry);
     stopWatch(entry, true);
@@ -512,6 +595,8 @@ export function createPluginUiResourceStore(input: Readonly<{
     error: PluginUiResourceError,
     subscription: PluginUiResourceSnapshot['subscription'],
     pending: PluginUiResourceSnapshot['pending'] = 'idle',
+    replace?: () => void,
+    failureContent?: ResourceContent,
   ): void {
     const authorityLost = hasLostResourceReadAuthority(error);
     const previous = entry.snapshot;
@@ -523,22 +608,72 @@ export function createPluginUiResourceStore(input: Readonly<{
       entry.reading = false;
       entry.readQueued = false;
       entry.readQueuedRetryOnFailure = false;
-      entry.readQueuedRetainsFreshSnapshot = false;
       entry.readQueuedExpectedDigest = null;
       stopWatch(entry, false);
     }
-    const hasValue = !authorityLost && previous.value !== undefined;
+    const value = authorityLost ? undefined : failureContent ?? previous.value;
     publish(entry, {
-      ...(hasValue ? { value: previous.value, digest: previous.digest } : {}),
-      freshness: hasValue ? 'stale' : 'unknown',
-      pending: authorityLost ? 'idle' : pending,
+      ...(value === undefined ? {} : { value, digest: value === previous.value ? previous.digest
+        : contentIdentity(value) === undefined ? value.digest : undefined }),
+      freshness: value === undefined ? 'unknown' : 'stale',
+      pending: replace ? 'initial' : authorityLost ? 'idle' : pending,
       error,
-      subscription: authorityLost ? 'ended' : subscription,
+      subscription: authorityLost && !replace ? 'ended' : subscription,
     });
-    if (authorityLost) {
+    if (authorityLost && !replace) {
       settleRefreshWaiters(entry);
       settleRefreshWaiters(entry, true);
     }
+    replace?.();
+  }
+
+  function admitContent(entry: MutableEntry, value: ResourceContent, pending: PluginUiResourceSnapshot['pending'],
+    source: 'read' | 'pages'): void {
+    const previous = entry.snapshot;
+    // Reuse the producer's reconciled identity or the wire byte digest.
+    // An unchanged Resource keeps its reference and avoids a rerender.
+    const unchanged = source === 'read' && sameContent(previous.value, value);
+    entry.contentSource = source;
+    // Admission, not render, is where a renderable image becomes a platform
+    // source. Encoding is linear in the byte length and the Resource
+    // ceiling is 16 MiB, so a render that derived it would block the UI for
+    // seconds. This resolution is already off the render path, and the
+    // image owner alone decides the renderable type and the product size
+    // and decode ceilings.
+    if (!unchanged && value.contentType === HAPPIER_RENDERABLE_IMAGE_CONTENT_TYPE) {
+      const admission = materializeHappierRenderableImage(value.bytes);
+      if (!admission.admitted) {
+        // A refused image is indistinguishable from an absent one on every
+        // user-facing surface, so the only place an author can learn about
+        // it is their own diagnostic channel. The owner decided the code,
+        // severity and numbers; this adds the Resource identity, which is
+        // the one fact only this entry knows.
+        reportDiagnostic({
+        ...admission.refusal,
+        details: { ...admission.refusal.details, resource: pluginUiResourceReferenceLabel(entry.resource) },
+        });
+      }
+    }
+    publish(entry, {
+      value: unchanged ? previous.value : value,
+      ...(contentIdentity(value) === undefined ? { digest: value.digest } : {}),
+      freshness: 'fresh',
+      pending,
+      subscription: previous.subscription,
+    });
+  }
+
+  function supersedeRead(entry: MutableEntry): void {
+    if (!entry.reading) return;
+    // Keep the live watch and admitted value while retiring only this read.
+    entry.readController?.abort();
+    entry.readController = null;
+    entry.reading = false;
+    entry.readQueued = false;
+    entry.readQueuedRetryOnFailure = false;
+    entry.readQueuedExpectedDigest = null;
+    settleRefreshWaiters(entry, false, 'plugin_resource_aborted');
+    settleRefreshWaiters(entry, true, 'plugin_resource_aborted');
   }
 
   function requestRead(
@@ -555,14 +690,12 @@ export function createPluginUiResourceStore(input: Readonly<{
     if (!isEntryCurrent(entry)) return;
     const retainsFreshSnapshot = options?.retainFreshSnapshot === true
       && entry.snapshot.value !== undefined
-      && entry.snapshot.freshness === 'fresh'
-      && entry.snapshot.pending === 'idle';
+      && entry.snapshot.freshness === 'fresh';
     if (entry.reading) {
       const expectedDigest = options?.expectedDigest ?? null;
       if (entry.readQueued) {
         // A normal refresh and every invalidation must win over an
         // establishment-only digest optimization.
-        entry.readQueuedRetainsFreshSnapshot = entry.readQueuedRetainsFreshSnapshot && retainsFreshSnapshot;
         entry.readQueuedRetryOnFailure = entry.readQueuedRetryOnFailure || options?.retryOnFailure === true;
         // Only an establishment digest proves a baseline read crossed the
         // watch-open boundary. A caller refresh and every invalidation remain
@@ -571,7 +704,6 @@ export function createPluginUiResourceStore(input: Readonly<{
           entry.readQueuedExpectedDigest = expectedDigest;
         }
       } else {
-        entry.readQueuedRetainsFreshSnapshot = retainsFreshSnapshot;
         entry.readQueuedRetryOnFailure = options?.retryOnFailure === true;
         entry.readQueuedExpectedDigest = expectedDigest;
       }
@@ -590,59 +722,38 @@ export function createPluginUiResourceStore(input: Readonly<{
     entry.readController = controller;
     const admitValue = (value: ResourceContent, pending: PluginUiResourceSnapshot['pending']): void => {
       if (!isEntryCurrent(entry) || controller.signal.aborted || entry.readController !== controller) return;
-      const previous = entry.snapshot;
-      // A new Uint8Array with the same canonical digest is not a semantic
-      // Resource update. Preserve the LKG reference and avoid a rerender.
-      const unchanged = previous.digest === value.digest && previous.value !== undefined;
-      // Admission, not render, is where a renderable image becomes a platform
-      // source. Encoding is linear in the byte length and the Resource
-      // ceiling is 16 MiB, so a render that derived it would block the UI for
-      // seconds. This resolution is already off the render path, and the
-      // image owner alone decides the renderable type and the product size
-      // and decode ceilings.
-      if (!unchanged && value.contentType === HAPPIER_RENDERABLE_IMAGE_CONTENT_TYPE) {
-        const admission = materializeHappierRenderableImage(value.bytes);
-        if (!admission.admitted) {
-          // A refused image is indistinguishable from an absent one on every
-          // user-facing surface, so the only place an author can learn about
-          // it is their own diagnostic channel. The owner decided the code,
-          // severity and numbers; this adds the Resource identity, which is
-          // the one fact only this entry knows.
-          reportDiagnostic({
-            ...admission.refusal,
-            details: { ...admission.refusal.details, resource: pluginUiResourceReferenceLabel(entry.resource) },
-          });
-        }
-      }
-      publish(entry, {
-        value: unchanged ? previous.value : value,
-        digest: value.digest,
-        freshness: 'fresh',
-        pending,
-        subscription: previous.subscription,
-      });
+      admitContent(entry, value, pending, 'read');
     };
+    let failureContent: ResourceContent | undefined;
     void input.client.readResource(entry.resource, { signal: controller.signal,
       onProgress: value => admitValue(value, requestedPending),
+      onFailureContent: value => { failureContent = value; },
     }).then(
       (value) => {
         if (!isEntryCurrent(entry) || controller.signal.aborted || entry.readController !== controller) return;
-        admitValue(value, 'idle');
+        // A queued canonical read is still part of this refresh. Publishing
+        // idle here would immediately publish refresh again, even when that
+        // read returns the same bytes. Only watch-establishment admission can
+        // prove the queued read is already satisfied; invalidations still read.
+        const hasQueuedRead = entry.readQueued
+          && (entry.readQueuedExpectedDigest === null || entry.readQueuedExpectedDigest !== value.digest);
+        if (!hasQueuedRead || !sameContent(entry.snapshot.value, value)) {
+          admitValue(value, hasQueuedRead ? requestedPending : 'idle');
+        }
         clearRereadRetry(entry);
-        settleRefreshWaiters(entry);
+        if (!hasQueuedRead) settleRefreshWaiters(entry);
       },
       (error) => {
         if (!isEntryCurrent(entry) || controller.signal.aborted) return;
         const previous = entry.snapshot;
         const retryable = isRetryableResourceReadFailure(error);
-        publishResourceFailure(entry, readError(error), previous.subscription);
+        publishResourceFailure(entry, readError(error), previous.subscription, 'idle', undefined, failureContent);
         settleRefreshWaiters(entry);
         if (!retryable) {
           // A terminal read failure cannot be made current by replaying a
           // queued invalidation. Drop that wakeup and its retry intent.
           entry.readQueued = false;
           entry.readQueuedRetryOnFailure = false;
-          entry.readQueuedRetainsFreshSnapshot = false;
           entry.readQueuedExpectedDigest = null;
           settleRefreshWaiters(entry, true);
         }
@@ -660,11 +771,9 @@ export function createPluginUiResourceStore(input: Readonly<{
       entry.readController = null;
       entry.reading = false;
       if (!isEntryCurrent(entry) || !entry.readQueued) return;
-      const queuedRetainsFreshSnapshot = entry.readQueuedRetainsFreshSnapshot;
       const queuedRetryOnFailure = entry.readQueuedRetryOnFailure;
       const queuedExpectedDigest = entry.readQueuedExpectedDigest;
       entry.readQueued = false;
-      entry.readQueuedRetainsFreshSnapshot = false;
       entry.readQueuedRetryOnFailure = false;
       entry.readQueuedExpectedDigest = null;
       // A contextual watch establishment gives us a real admission digest. If
@@ -685,7 +794,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry,
         entry.snapshot.value === undefined ? 'initial' : 'refresh',
         {
-          ...(queuedRetainsFreshSnapshot ? { retainFreshSnapshot: true } : {}),
+          retainFreshSnapshot: true,
           ...(queuedRetryOnFailure ? { retryOnFailure: true } : {}),
         },
       );
@@ -710,16 +819,41 @@ export function createPluginUiResourceStore(input: Readonly<{
     }, delayMs);
   }
 
-  function receiveWatchEvent(entry: MutableEntry, event: PluginUiResourceClientEvent): void {
+  function receiveWatchEvent(entry: MutableEntry, event: PluginUiResourceClientEvent, replacing: boolean): void {
     if (!isEntryCurrent(entry)) return;
+    if (event.kind === 'watch-refused') {
+      stopWatch(entry, false);
+      publishResourceFailure(entry, { code: event.code, message: event.code, retryable: true }, 'reconnecting');
+      waitForWatchRecovery(entry, event.code);
+      return;
+    }
+    if (event.kind === 'pages') {
+      if (event.pages.length === 0) return;
+      // Once the watch delivers admitted continuation bytes, its independent
+      // initial read cannot replace them with a later-settling snapshot.
+      entry.readController?.abort();
+      entry.readController = null;
+      entry.reading = false;
+      entry.readQueued = false;
+      entry.readQueuedRetryOnFailure = false;
+      entry.readQueuedExpectedDigest = null;
+      clearRereadRetry(entry);
+      for (const page of event.pages) admitContent(entry, page, 'idle', 'pages');
+      settleRefreshWaiters(entry);
+      settleRefreshWaiters(entry, true);
+      return;
+    }
     if (event.kind === 'invalidated') {
+      if ('supersede' in event && event.supersede === true) supersedeRead(entry);
       const retainsFreshSnapshot = (
-        entry.snapshot.digest === event.digest
+        (event.digest !== undefined ? entry.snapshot.digest === event.digest
+          : 'contentIdentity' in event && event.contentIdentity !== undefined
+            && contentIdentity(entry.snapshot.value) === event.contentIdentity)
         && entry.snapshot.freshness === 'fresh'
         && entry.snapshot.pending === 'idle'
       );
-      // An invalidation digest is only a convergence hint: it can be stale
-      // relative to the canonical Resource bytes. Always reread. When the
+      // An invalidation identity is only a convergence hint: it can be stale
+      // relative to the canonical Resource value. Always reread. When the
       // hint matches an already-fresh snapshot, retain that presentation until
       // the read proves a semantic change, avoiding a stale/pending flash for
       // a genuinely duplicate wakeup.
@@ -733,42 +867,31 @@ export function createPluginUiResourceStore(input: Readonly<{
       );
       return;
     }
-    const previous = entry.snapshot;
-    const hasValue = previous.value !== undefined;
     // These events retire the current subscription id, not the Resource's
     // watch capability for the rest of the mounted provider lifetime. A later
     // live consumer may establish a fresh subscription; only a terminal
     // watch-open refusal latches against reopening this exact mount.
-    stopWatch(entry, false);
-    if (event.kind === 'complete') {
-      // `complete` is a graceful protocol arm, not a Resource failure. Keep
-      // the already-admitted snapshot truthful and let the mount lifetime own
-      // its eventual retirement.
-      publish(entry, {
-        ...(hasValue ? { value: previous.value, digest: previous.digest } : {}),
-        freshness: previous.freshness,
-        pending: 'idle',
-        subscription: 'ended',
-      });
-      return;
-    }
-    publishResourceFailure(entry, Object.freeze({
-        ...(event.kind === 'error' ? { code: event.code } : {}),
-        ...(event.kind === 'error' && event.diagnostics.length > 0
-          ? { diagnostics: Object.freeze([...event.diagnostics]) }
-          : {}),
-        message: event.diagnostics.join(', ') || 'Plugin UI resource watch ended.',
-      }), 'ended');
-    if (event.kind === 'error' && event.code === 'expired_resource' && entry.liveSubscriberCount > 0) {
-      // The producer withdrew this read authority while the Resource remains
-      // demanded. Its old bytes are already cleared; acquire the replacement
-      // through the ordinary watch/read admission, whose refusals settle here.
-      startWatch(entry);
-      requestRead(entry, 'initial');
-    }
+    settleResourceWatchTermination({
+      event,
+      snapshot: entry.snapshot,
+      established: entry.watch !== null,
+      // An unadmitted replacement cannot restart the same recovery. A
+      // replacement that delivered a baseline and went live can retire later.
+      canReplace: entry.liveSubscriberCount > 0
+        && (!replacing || (entry.watch !== null && entry.snapshot.value !== undefined)),
+      stop: () => stopWatch(entry, false),
+      publish: snapshot => publish(entry, snapshot),
+      fail: error => publishResourceFailure(entry, error, 'ended'),
+      recover: (error, reopenWatch) => publishResourceFailure(entry, error, reopenWatch ? 'ended' : 'reconnecting', 'initial', () => {
+        for (const resolve of entry.queuedRefreshWaiters) entry.refreshWaiters.add(resolve);
+        entry.queuedRefreshWaiters.clear();
+        if (reopenWatch) startWatch(entry, { replacing: true });
+        requestRead(entry, 'initial');
+      }),
+    });
   }
 
-  function scheduleWatchOpenRetry(entry: MutableEntry): void {
+  function waitForWatchRecovery(entry: MutableEntry, code: string | undefined): void {
     if (
       !isEntryCurrent(entry)
       || entry.liveSubscriberCount === 0
@@ -776,36 +899,31 @@ export function createPluginUiResourceStore(input: Readonly<{
       || entry.watchEstablishing
       || entry.watchUnsupported
       || entry.watchFailureTerminal
-      || entry.watchRetryTimer !== null
+      || entry.watchRecovery !== null
     ) {
       return;
     }
-    const delayMs = WATCH_OPEN_RETRY_BACKOFF_MS[
-      Math.min(entry.watchRetryAttempts, WATCH_OPEN_RETRY_BACKOFF_MS.length - 1)
-    ]!;
-    entry.watchRetryAttempts += 1;
-    entry.watchRetryTimer = setTimeout(() => {
-      entry.watchRetryTimer = null;
-      if (!isEntryCurrent(entry) || entry.liveSubscriberCount === 0) return;
-      startWatch(entry);
-    }, delayMs);
+    entry.watchRecovery = input.client.onWatchRecovery?.(() => {
+      startWatch(entry, { recoveredCode: code });
+    }) ?? null;
   }
 
-  function startWatch(entry: MutableEntry): void {
+  function startWatch(entry: MutableEntry, recovery?: Readonly<{ recoveredCode?: string; replacing?: boolean }>): void {
     if (
       !isEntryCurrent(entry)
       || entry.liveSubscriberCount === 0
       || entry.watch
       || entry.watchEstablishing
-      || entry.watchRetryTimer !== null
     ) return;
     if (entry.watchUnsupported || entry.watchFailureTerminal) return;
+    clearWatchRecovery(entry);
     const watchResource = input.client.watchResource;
     if (!watchResource) {
       entry.watchUnsupported = true;
       publish(entry, { ...entry.snapshot, subscription: 'unsupported' });
       return;
     }
+    const retainedBaseline = entry.snapshot.value !== undefined && entry.snapshot.freshness === 'fresh';
     entry.watchEstablishing = true;
     publish(entry, { ...entry.snapshot, subscription: 'establishing' });
     const controller = new AbortController();
@@ -814,7 +932,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       entry.resource,
       (event) => {
         if (controller.signal.aborted || entry.watchController !== controller) return;
-        receiveWatchEvent(entry, event);
+        receiveWatchEvent(entry, event, recovery?.replacing === true);
       },
       { signal: controller.signal },
     ).then(
@@ -827,7 +945,6 @@ export function createPluginUiResourceStore(input: Readonly<{
           }
           return;
         }
-        clearWatchRetry(entry);
         entry.watch = watch;
         entry.watchEstablishing = false;
         publish(entry, { ...entry.snapshot, subscription: 'live' });
@@ -839,10 +956,24 @@ export function createPluginUiResourceStore(input: Readonly<{
         // A settled nonretryable baseline instead waits for a producer signal;
         // successful watch admission cannot make that refused read current.
         const snapshotAlreadyMatchesAdmission = !entry.reading
-          && watch.admittedDigest !== undefined
           && entry.snapshot.freshness === 'fresh'
-          && entry.snapshot.digest === watch.admittedDigest;
-        if (!snapshotAlreadyMatchesAdmission && entry.snapshot.error?.retryable !== false) {
+          && (watch.admittedIdentity !== undefined
+            ? contentIdentity(entry.snapshot.value) === watch.admittedIdentity
+            : watch.admittedDigest !== undefined && entry.snapshot.digest === watch.admittedDigest);
+        if (watch.initialSnapshot !== undefined) {
+          admitContent(entry, watch.initialSnapshot, 'idle', 'read');
+          settleRefreshWaiters(entry);
+        } else if (input.client.skipInitialReadOnLiveWatch === true
+          && entry.snapshot.value === undefined
+          && watch.admittedDigest !== undefined
+          && !entry.reading) {
+          publish(entry, { ...entry.snapshot, digest: watch.admittedDigest, pending: 'idle', subscription: 'live' });
+          settleRefreshWaiters(entry);
+        } else if (input.client.delivery === 'pages') {
+          if (entry.snapshot.pending === 'refresh') publish(entry, { ...entry.snapshot, pending: 'idle' });
+          settleRefreshWaiters(entry);
+        } else if (!snapshotAlreadyMatchesAdmission
+          && (entry.snapshot.error?.retryable !== false || entry.snapshot.error.code === recovery?.recoveredCode)) {
           requestRead(
             entry,
             entry.snapshot.value === undefined ? 'initial' : 'refresh',
@@ -860,13 +991,15 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry.watchFailureTerminal = !failure.unsupported && !failure.retryable;
         const previous = entry.snapshot;
         const hasValue = previous.value !== undefined;
+        const deferredInitialRead = input.client.skipInitialReadOnLiveWatch === true && !hasValue && !entry.reading;
+        const pending = (input.client.delivery === 'pages' || deferredInitialRead) && !entry.reading ? 'idle' : previous.pending;
         if (!failure.unsupported) {
-          publishResourceFailure(entry, resourceError, failure.retryable ? 'reconnecting' : 'ended', previous.pending);
+          publishResourceFailure(entry, resourceError, failure.retryable ? 'reconnecting' : 'ended', pending);
         } else {
           publish(entry, {
             ...(hasValue ? { value: previous.value, digest: previous.digest } : {}),
             freshness: hasValue ? 'stale' : 'unknown',
-            pending: previous.pending,
+            pending,
             subscription: 'unsupported',
           });
         }
@@ -874,11 +1007,20 @@ export function createPluginUiResourceStore(input: Readonly<{
         // admission. Do not queue a second read merely because opening the
         // invalidation channel failed: if that baseline is still pending it
         // remains current, and if it has settled it is already authoritative.
+        if (input.client.delivery !== 'pages' && !entry.reading
+          && (retainedBaseline && (failure.unsupported || failure.retryable) || deferredInitialRead)
+          && !hasLostResourceReadAuthority(resourceError)) {
+          if (deferredInitialRead) settleRefreshWaiters(entry);
+          requestRead(entry, entry.snapshot.value === undefined ? 'initial' : 'refresh');
+        } else if (deferredInitialRead) {
+          settleRefreshWaiters(entry);
+        }
+        if (input.client.delivery === 'pages' && !entry.reading) settleRefreshWaiters(entry);
         if (failure.unsupported || !failure.retryable || hasLostResourceReadAuthority(resourceError)) return;
         // A transient live transport failure never makes Resource bytes
-        // unavailable. Keep one LKG owner, refresh it canonically, and retry
-        // only the failed initial open at a bounded rate.
-        scheduleWatchOpenRetry(entry);
+        // unavailable. Keep one LKG owner and wait for the host's existing
+        // Machine push/reconnect or an explicit Refresh, never an idle timer.
+        waitForWatchRecovery(entry, resourceError.code);
       },
     );
   }
@@ -891,13 +1033,13 @@ export function createPluginUiResourceStore(input: Readonly<{
       listeners: new Set(),
       projections: new Map(),
       snapshot: initialSnapshot(),
+      contentSource: 'read',
       subscriberCount: 0,
       liveSubscriberCount: 0,
       disposed: false,
       reading: false,
       readQueued: false,
       readQueuedRetryOnFailure: false,
-      readQueuedRetainsFreshSnapshot: false,
       readQueuedExpectedDigest: null,
       readController: null,
       refreshWaiters: new Set(),
@@ -907,8 +1049,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       watchEstablishing: false,
       watchUnsupported: false,
       watchFailureTerminal: false,
-      watchRetryTimer: null,
-      watchRetryAttempts: 0,
+      watchRecovery: null,
       rereadRetryTimer: null,
       rereadRetryAttempts: 0,
     };
@@ -941,12 +1082,17 @@ export function createPluginUiResourceStore(input: Readonly<{
               if (!entry!.watchUnsupported && !entry!.watchFailureTerminal) {
                 startWatch(entry!);
               }
-              // A paused exact store retains its capability/terminal fact,
-              // but a remount is still a new read-through observation. The
-              // snapshot owner starts this read; watch admission never becomes
-              // a competing route to Resource bytes.
-              requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
-            } else if (!entry!.reading) {
+              // An admitted snapshot can wait for the watch's current digest.
+              // Matching admission reuses its bytes; changed or generic watch
+              // admission refreshes through startWatch's canonical read path.
+              // Cold reads and unavailable watches still start independently.
+              if ((input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)
+                && !(input.client.skipInitialReadOnLiveWatch === true && entry!.snapshot.value === undefined && entry!.watchEstablishing)
+                && (entry!.snapshot.value === undefined || entry!.snapshot.freshness !== 'fresh'
+                  || !entry!.watchEstablishing)) {
+                requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+              }
+            } else if (!entry!.reading && (input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)) {
               // A static subscriber may retain a read already requested by an
               // Action. That current read supplies its baseline; joining it
               // must not queue a second read or shorten the Action's lifetime.
@@ -957,7 +1103,8 @@ export function createPluginUiResourceStore(input: Readonly<{
             // A static subscriber can keep the entry alive indefinitely. Its
             // old snapshot is not a live-admission baseline, so promote the
             // first live subscriber through the same canonical read path.
-            requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+            if (input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)
+              requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
           }
           let unsubscribed = false;
           return () => {
@@ -978,14 +1125,27 @@ export function createPluginUiResourceStore(input: Readonly<{
             }
           };
         },
-        refresh(): Promise<PluginUiResourceSnapshot> {
+        refresh(options?: PluginUiResourceRefreshOptions): Promise<PluginUiResourceSnapshot> {
           return new Promise(resolve => {
             if (!isEntryCurrent(entry!)) {
               resolve(Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended',
                 error: Object.freeze({ code: 'plugin_surface_retired', message: 'Resource surface is retired.' }) }));
               return;
             }
+            if (input.client.delivery === 'pages') {
+              entry!.refreshWaiters.add(resolve);
+              stopWatch(entry!, true);
+              publish(entry!, snapshotForPending(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh'));
+              startWatch(entry!);
+              if (entry!.snapshot.value === undefined && !entry!.reading) requestRead(entry!, 'initial');
+              return;
+            }
+            if (options?.supersede) supersedeRead(entry!);
+            const { subscription, error } = entry!.snapshot;
             (entry!.reading ? entry!.queuedRefreshWaiters : entry!.refreshWaiters).add(resolve);
+            if (subscription === 'reconnecting' || (subscription === 'ended' && error?.code === 'expired_resource')) {
+              startWatch(entry!);
+            }
             requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
           });
         },
@@ -1003,11 +1163,29 @@ export function createPluginUiResourceStore(input: Readonly<{
                 listener();
               }, live);
             },
-            refresh: async () => { await facade.refresh(); },
+            refresh: async (options?: PluginUiResourceRefreshOptions) => { await facade.refresh(options); },
           });
         },
       });
       return facade;
+    },
+    replaceRetainedValues(replace: Parameters<ReturnType<typeof createPluginUiResourceStore>['replaceRetainedValues']>[0]): void {
+      if (!isStoreCurrent()) return;
+      const listeners = new Set<() => void>();
+      const replacements: MutableEntry[] = [];
+      for (const entry of entries.values()) {
+        const current = entry.snapshot.value;
+        if (!isEntryCurrent(entry) || current === undefined) continue;
+        const value = replace(current, () => {
+          if (entry.subscriberCount > 0 || entry.refreshWaiters.size > 0 || entry.queuedRefreshWaiters.size > 0) {
+            replacements.push(entry);
+          }
+        }, entry.key);
+        if (value !== current) publish(entry, { ...entry.snapshot, value,
+          digest: input.client.delivery === 'pages' ? value.digest : undefined, freshness: 'stale' }, listeners);
+      }
+      for (const listener of listeners) listener();
+      for (const entry of replacements) void store.getEntry(entry.resource).refresh({ supersede: false });
     },
     dispose(): void {
       if (disposed) return;
@@ -1015,7 +1193,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       for (const entry of [...entries.values()]) disposeEntry(entry, true);
       accountRetirement?.dispose();
     },
-  } satisfies PluginUiResourceStore);
+  });
 
   accountRetirement = accountLifetime?.onRetire(() => { store.dispose(); });
   return store;

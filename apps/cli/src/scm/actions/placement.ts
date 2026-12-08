@@ -1,12 +1,13 @@
-/** Machine-retained review evidence survives its generator Session, including marks-only recovery.
- * This is placement classification, never authority: the caller must still prove current
- * custodian custody and the native owner must load the exact saved result/capture.
- */
-export function isStoredScmReviewEvidenceAction(actionId: string, input: Readonly<Record<string, unknown>>): boolean {
-    return actionId.startsWith('scm.diffSummary.result.') || typeof input.resultId === 'string'
-        || typeof input.comparisonId === 'string' && input.comparisonId.length > 0
-            && (actionId === 'scm.diffSummary.capture'
-                || actionId === 'scm.diffSummary.reviewed.unmark' && input.v === 2 && input.reset === true);
+import { isScmLocalRepositoryReadRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isStoredScmReviewEvidenceAction } from '@happier-dev/protocol/actions/scmActionIdsV1';
+export { isStoredScmReviewEvidenceAction } from '@happier-dev/protocol/actions/scmActionIdsV1';
+
+/** Comparison capture stores evidence and can use custody from the authenticated local Machine owner. */
+export function canUseAuthenticatedLocalRequesterForScmRpc(method: string): boolean {
+    return isScmLocalRepositoryReadRpcMethod(method) || method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE;
 }
 
 /** Retained evidence/revisions keep their existing local access/currentness owner. */
@@ -18,10 +19,18 @@ export function isRetainedScmReviewAction(actionId: string, input: Readonly<Reco
             && !('changeKeys' in input));
 }
 
-/** Session placement replaces authored cwd with the admitted host workspace. */
-export function bindScmActionToSessionWorkspace(actionId: string, input: Readonly<Record<string, unknown>>,
+/** Live reads can select a child worktree within the admitted host workspace.
+ * Writes and retained evidence keep their existing Session placement.
+ * The filesystem owner resolves symlinks; authored paths never expand scope.
+ */
+export function bindScmActionToSessionWorkspace(actionId: ActionId, input: Readonly<Record<string, unknown>>,
     workingDirectory: string, sessionId: string): Readonly<Record<string, unknown>> {
+    const cwd = getActionSpec(actionId).sideEffectClass === 'read'
+        && !isRetainedScmReviewAction(actionId, input) && typeof input.cwd === 'string'
+        ? input.cwd : workingDirectory;
     return actionId === 'scm.repository.clone' ? input
         : actionId === 'scm.pullRequest.prepareWorktree' ? { ...input, cwd: workingDirectory, sourcePath: workingDirectory }
-            : { ...input, cwd: workingDirectory, ...(actionId === 'scm.diffSummary.capture' ? { sessionId } : {}) };
+            : { ...input, cwd, ...(actionId === 'scm.diffSummary.capture' ? { sessionId } : {}),
+                ...(actionId === 'scm.diff.file' && typeof input.captured === 'object' && input.captured !== null
+                    ? { captured: { ...input.captured, sessionId } } : {}) };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AGENT_IDS } from './types.js';
+import { writeAcpSessionModeIntentToMetadata } from './session/state/bindings/intent.js';
 import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from './generated/bundledAgentDefinitions.js';
 import * as legacyCustomAcpCompat from './compat/customAcp.js';
 import {
@@ -10,27 +11,56 @@ import {
   CANONICAL_AGENT_SESSION_MODES,
   getAgentSessionModeDescriptor,
   getAgentSessionModesKind,
+  resolveSessionAgentModeId,
+  resolveSessionModeKind,
 } from './sessionModes.js';
 import { getAgentAdvancedModeCapabilities } from './advancedModes.js';
 
 describe('sessionModes', () => {
+  it('classifies only the selected mode declared by the Session Agent', () => {
+    const metadata = { flavor: 'claude' };
+    const plan = writeAcpSessionModeIntentToMetadata(metadata, { modeId: 'plan', updatedAt: 1 });
+    expect(resolveSessionModeKind(plan)).toBe('plan');
+    const cleared = writeAcpSessionModeIntentToMetadata(plan, { modeId: null, updatedAt: 2 });
+    expect(resolveSessionModeKind(cleared)).toBeNull();
+
+    const sameIdOnMuse = writeAcpSessionModeIntentToMetadata({ flavor: 'muse' }, { modeId: 'plan', updatedAt: 1 });
+    expect(resolveSessionModeKind(sameIdOnMuse)).toBeNull();
+    const unknownMode = writeAcpSessionModeIntentToMetadata(metadata, { modeId: 'planning', updatedAt: 1 });
+    expect(resolveSessionModeKind(unknownMode)).toBeNull();
+  });
+
+  it('separates Antigravity agent modes from its native approval levels', () => {
+    const descriptor = getAgentSessionModeDescriptor('antigravity');
+    expect(descriptor).toMatchObject({ agentModeIds: ['plan'] });
+    expect(resolveSessionAgentModeId(descriptor, 'plan')).toBe('plan');
+    for (const approvalOrClear of ['default', 'accept-edits', 'auto', '', null]) {
+      expect(resolveSessionAgentModeId(descriptor, approvalOrClear)).toBeNull();
+    }
+    // Agents without the declaration keep raw native mode ids.
+    expect(resolveSessionAgentModeId(getAgentSessionModeDescriptor('codebuddy'), 'acceptEdits')).toBe('acceptEdits');
+  });
+
   it('exposes structured session mode descriptors for representative agents', () => {
     expect(getAgentSessionModeDescriptor('claude')).toEqual({
       source: 'provider-native',
       semantics: 'agent-modes',
       runtimeSwitch: 'provider-native',
+      planModeId: 'plan',
     });
 
     expect(getAgentSessionModeDescriptor('opencode')).toEqual({
       source: 'acp',
       semantics: 'agent-modes',
       runtimeSwitch: 'acp-setSessionMode',
+      planModeId: 'plan',
     });
 
     expect(getAgentSessionModeDescriptor('codex')).toEqual({
       source: 'acp',
       semantics: 'policy-presets',
       runtimeSwitch: 'metadata-gating',
+      planModeId: 'plan',
     });
 
     expect(getAgentSessionModeDescriptor('gemini')).toEqual({

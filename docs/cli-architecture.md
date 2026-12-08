@@ -1,12 +1,683 @@
 # CLI Architecture
 
+## Agent Git identity at native launch (0.3 development)
+
+Retained Agent Sessions and Execution Runs use the requesting Account's
+`scmGitIdentity` and the verified Machine custodian decision. At native launch,
+the host uses the admitted workspace runner to resolve Git identity once and
+applies the result to the final process environment. The same resolver owns the
+precedence for SCM commands.
+
+A guest's Git author and committer variables use the launch repository's valid
+local or worktree identity, followed by the requester's personal identity if the
+repository identity is absent or invalid. With neither identity, the variables
+are empty and Git refuses to commit. The guest's overlay stays in effect when
+the Agent runs Git in a different repository, where it can override that
+repository's configuration. For the Machine custodian, Git handles repository
+identity and native fallback directly. The custodian's personal identity supplies
+the overlay when configured and there is no valid repository identity.
+
+## Project launch environment composition (0.3 development)
+
+`workspaces/projectSetup/projectLaunchEnvironment.ts` owns Project launch inputs.
+Project setup preparation passes its captured private input to the existing native
+setup launcher. Deliberate Project, Profile and invocation selections override
+private declared-name dotenv values and assigned runtime defaults, with invocation
+selections winning. The requester secret-reference owner still supplies selected
+secrets; private dotenv values never enter review, consent or Action output.
+
+`projectDotenv.ts` reads the selected checkout's `.env`, `.env.development`,
+`.env.local` and `.env.development.local` in that order, only on demand. A
+preparation retains one private snapshot for declared-name projections; a later
+preparation reads fresh bytes. Same-family references never expand the daemon's
+ambient environment. These values stay out of review, consent, Action output and
+logs. Explicit `.env.example` import exposes optional variable names only.
+Declared secrets still require the requester's selected references.
+
+The admitted service launcher calls the SDK `serviceLaunchEnvironments`
+contributions once before final native authorization. Already-active contributions
+can read their declared names from the same original snapshot. After opt-in and
+eligibility, `requestListenerPorts(keys)` assigns contributor-scoped listener
+names through the same worktree-port owner and returns its typed result. It
+retains ordinary port slots; listener demand alone does not enable `PORT`
+defaults. Contributions bind those local listeners inside that call. Their defaults fill absent values; eligible
+replacements transform the original value, and conflicting replacement claims
+retain that original value. Secret-bound names are excluded. No contribution sees
+another's rewritten input. The service supervisor retains contribution cleanup
+until its owned process settles. Missing activation or failed preparation leaves
+the service usable and reports capture unavailability; launch does not wait for
+plugin activation or upstream connectivity.
+
+This development-source implementation has composed PostgreSQL,
+daemon and native-launch validation pending; it does not establish release
+availability.
+
+The effective Project definition declares the ordinary slot count in
+`worktreePorts.slots`. `readProjectWorktreePortSlotsV1` is the shared read owner;
+disabled or absent configuration supplies no count. Discovery retains that count
+with each opted-in root and the selected launcher snapshot exposes `declaredSlots`.
+L8's live feed and Project-file editor expose `worktreePortSlots`; they never infer
+it from the retained assignment or named listener ports, and supply no default.
+
+## Unconfirmed SSH transitions (0.3 development)
+
+An unconfirmed SSH transition retains its native failure kind, reason, step and
+phase through the approval result and public read, together with any captured
+recovery or verified restoration. The CLI result says that SSH access is
+unconfirmed and the firewall change may remain installed. The approval UI keeps
+its unknown-outcome status; native diagnostics remain in the structured result.
+A null saved posture is not proof of an absent firewall or closed SSH. Inspect
+and reconcile the owned rules, effective table and boot service through the
+Machine's administrator recovery path before a fresh review; an unknown result
+does not authorize replay. A failure before the staged callback may have no
+returned recovery snapshot. Existing approvals whose details were discarded
+cannot recover those details from storage.
+
+Wildcard SSH rules select the address family through their source expression;
+the renderer omits redundant `meta nfproto` selectors that nft removes from
+its effective listing. The native owner's exact foreign-table refusal remains
+in place.
+
+Network review can widen a saved SSH source range. The first native stage
+keeps the observed SSH rules. The final stage replaces the source range on
+the reviewed external listeners for the selected port. Other listeners keep
+their observed rules.
+
+Setup and Network read the Firewall footprint through the same protected
+check. Setup records first absence when the check confirms all owned state
+is absent. An item with that origin can remove the exact rules it installed,
+including the effective table and boot service. A conflicting footprint or
+unknown first origin leaves removal unavailable.
+
+Domain setup requires a saved Network posture before it starts a firewall
+transition. A clean Machine with no posture also needs its first reviewed
+posture; a previous failed SSH close is not required to produce this refusal.
+The Domain result names the serving Machine and the missing
+`reachabilityPosture` review. Use `reviewCurrentPosture: true` in the
+`machines reachability inspect` Action input to review that Machine's protected
+firewall facts. Submit the returned `initialPostureReview.configureInput` for an unchanged first save when
+available. If native rules and the effective table disagree,
+review itself refuses: administrator or provider-console reconciliation of
+the inspected rules, table and service must precede a fresh review. Updating
+the renderer prevents recurrence but does not repair an already inconsistent
+table, and an unknown approval must not be replayed.
+
+Inspect's unavailable native facts carry that administrator remedy even when
+there is no plan to configure. It identifies `/etc/happier/firewall/rules.nft`,
+the effective `inet happier` table, and
+`/etc/systemd/system/happier-firewall.service` with its enabled/running state.
+The administrator reconciles them against the intended policy and available
+prechange evidence while preserving management access, then runs
+`machines.reachability.inspect` with the intended posture again. Configure
+requires the resulting fresh reviewed plan; it is not a repair for missing facts.
+
+## Clean image setup (0.3 development)
+
+The existing `machine effect-internal` entry accepts a closed preparation Apply
+operand before Account or daemon initialization. This path requires UID0,
+the invocation's exact operation id, no installation id, and end-of-input before
+observing or changing the image. It compiles the supplied recipe declarations
+through the existing native backend and interpreter against the image's actual
+filesystem and OS facts. Online Check and Apply requests reject preparation
+bases; this operand grants no Machine, Account, enrollment or credential access.
+
+`prepareMachineSetupPreparationV1` selects only a whole, credential-independent
+recipe prefix from the supplied catalog. The exact completed prefix can be
+recorded as baked setup; the remaining recipes, toolchain and scripts stay on
+the ordinary acquire path. Its current source integration still requires a real
+catalog caller and a successful provider build before that baked claim is valid.
+
+## Managed bootstrap settlement (0.3 development)
+
+Dedicated daemon account preparation reports `dedicated_identity_unsupported`
+when the guest lacks systemd, loginctl, runuser or the running systemd environment.
+This local prerequisite refusal happens before payload installation and Home
+enrollment. Account preparation failures retain `dedicated_identity_unconfirmed`;
+only observed Home transport failures become `home_not_guest_reachable`.
+
+Agent37 native shell failures retain their exit status and output through the
+shared bootstrap transport. Agent37, E2B and Maritime use the SDK guest-command
+success check before decoding successful prerequisite output, preserving failed
+mktemp/bootstrap exits as command failures. Failed prerequisites retain the
+existing closed native cause, with exit status and a redacted stderr tail bounded
+by the native diagnostic envelope; incomplete output retains its truncation flag.
+The managed controller preserves that cause in the operation failure. Truncated
+binary envelopes that cannot be recovered remain command failures; malformed
+responses retain their provider's `invalid_response`. In 0.3 development,
+Agent37 retains each binary envelope in a private guest temporary file. If the
+native text response is truncated, it reads the complete envelope in pages of
+512 KB, matching the per-stream cap documented in
+[Agent37 exec](https://www.agent37.com/docs/agents-api/exec.md) (observed
+2026-11-14). It never re-executes the guest command to recover output. Full stderr
+therefore reaches the existing redaction owner before diagnostic tail bounding.
+The file is removed on completion, with best effort cleanup after failure or
+cancellation. E2B returns native byte streams directly. In 0.3 development,
+Maritime's agent-box, computer and sandbox text APIs use the SDK shell envelope
+to preserve binary output and exit status.
+Payload promotion reports
+`remote_command_failed` with the exit status and a redacted stderr tail using the
+existing command capture budget. Storage exhaustion keeps `remote_storage_full`.
+
+Controllerless Account provisioning checks, options and acquisition from a
+stored-session CLI use the matching Account/Home daemon's native runtime through
+signed-root ingress. They retain Account placement without inventing a controller
+Machine. A named CLI identity does not itself start a daemon. If its matching
+daemon is unavailable, the CLI returns `daemon_unavailable`,
+`effectAttempted: false`, and `managed_machine_daemon_ingress` details with
+guidance to start that identity's daemon and retry. Account row and intent
+operations retain their Home HTTP transport.
+
+Session spawn starts the Happier controller in the custodian's accessible cwd.
+The admitted Session directory travels through the existing requested-directory
+carrier; native Exec passes that directory and the member's home through the
+existing UID delegate. The custodian controller never needs to enter a member's
+0700 home before that switch. Shared-agent placement uses the same handoff.
+Fresh and resumed path Sessions retain `~` home intent until native directory
+preparation resolves it under the selected execution identity. Ordinary daemon
+placement resolves that intent locally through the same canonical path helper.
+Inactive resume compares persisted carriers only when both are absolute; home
+intent retains the metadata workspace precedence and the same native resolution.
+The folder picker sends typed and saved home intent unchanged, including browse
+requests. Native filesystem browsing expands it through the canonical CLI path
+helper in the selected filesystem process; Machine home metadata is display data.
+Foreign inactive resume recovers the retained requester's Session credential
+custody before native launch. A refusal preserves its source-specific launch
+detail and closed runtime cause through resume and pending activation; this
+credential gate does not decide isolation readiness or conversation availability.
+A regular start with no PID retains `SPAWN_NO_PID` and its structured spawn cause,
+including the OS code, numeric errno when observed, and final physical spawn cwd.
+These diagnostics do not grant launch or retry authority.
+
+Isolation Apply compares the reviewed policy and target native plan. The native
+digest binds desired effects, native principal identity (including retained
+account UID/GID and home) and whether workspace Git configuration is required,
+while the field CAS owns policy comparison. Publishing the
+requested enable, a changed user-manager PID or a new workspace tree snapshot
+does not change that target. Native owners still check prerequisites, provenance
+and each effect before mutation. CHECK/APPLY differences are retained in the
+daemon log as field names and hashes; a later re-review also names its stage.
+After Apply, one finite native CHECK observes the applied effects. Satisfied
+effects proceed through native launch qualification to effective readiness.
+An unchanged target that remains pending settles unavailable with its native
+required fact and observed cause (such as a starting user manager or stale
+manager groups), plus the registered `machines.agentIsolation.preview` repair
+that reviews the remaining setup. It does not remain `applying.workspace` or
+request a new review merely because a fact is pending. An unavailable CHECK
+retains its typed cause. Changed target effects still require review.
+For pending traversal, that result names the reviewed ancestor path and whether
+its ACL entry or mask denies access. Recovery Preview and status retain the
+current native cause; the reviewed plan grants traversal before Apply checks it
+again. Internal CHECK and RunAs entry, including successful child termination,
+do not initialize Account configuration or reset that grant's ACL mask.
+A member setup refusal retains closed native failure, readiness and operation
+causes through the Session result. Its remedy consumes the already admitted
+Machine role: Use requesters see informational guidance to ask the Machine
+manager for separate-user setup; Manage requesters can open the existing
+Machine Security page. This presentation neither grants setup authority nor
+creates a member repair Action.
+A successful member setup followed by failed native launch qualification keeps
+the readiness owner's reason instead of claiming member setup is missing. The
+existing unavailable status and Session refusal retain the fixed probe's check,
+exit code or transport classification, and selected username, UID/GID, home and
+cwd. Raw native output and environment values never enter this diagnostic.
+These closed diagnostic fields require matching development Protocol, daemon
+and UI readers; the inspected 0.2 frontier has neither isolation contract.
+Unrelated Machine
+metadata publications rebase through field-semantic CAS and do not invalidate
+the review. Action admission does not repeat Preview, and Set retains its own
+signed effect identity. Security and Sharing keep Review available after a
+successor publishes unavailable isolation; Preview supplies the actual native
+prerequisite and remedy.
+The shared authority presenter exposes separate-user availability as available,
+can-turn-on, repairable, or unavailable with a reason. Configured member placement
+whose reported readiness is neither effective nor applying is repairable through
+the existing Preview → Set flow. Security and Sharing consume that decision;
+an unavailable native setup observation does not make a supported platform
+unsupported.
+
+Creation-time Agent isolation initializes only an absent policy field. Check now,
+an enrolled acquire replay and Retry install preserve any stored isolation policy,
+including a later disable or a change to member provisioning. The guest Set owner
+settles that completion without native APPLY or requesting Session replacement.
+
+An isolation conflict during first completion does not undo the installed CLI or
+stop the enrolled daemon. The bootstrap operation remains failed and retains
+the isolation Set refusal in `managedAgentIsolation` details: the reviewed and
+current metadata versions and policies. A changed native plan retains those
+same facts without copying native paths or setup plans. The person reviews the
+Machine's current Agent isolation settings before applying; bootstrap never
+retries the effect automatically. Matching, effective isolation already settles
+without a Set request.
+
+The portable driver saves `bootstrap.incomplete` through the existing Home
+report before guest IO. Typed installation, daemon-start, pairing and enrollment
+expiry failures replace it with `bootstrap.<producer code>` and any existing
+privacy-projected native cause; raw exception text is never stored. These facts
+live in the managed row's durable `observation`, independently of the host's
+in-memory operation. Successful enrollment retains its `enrolledMachineId` and
+clears the diagnostic. Check now refreshes native facts without replaying guest
+setup: an unenrolled guest retains its bootstrap cause; a running guest reports
+incomplete when no prior cause exists. A native absence or newer native failure
+still takes precedence. This is 0.3 development behavior.
+
+In 0.3 development, the Machine client's acknowledged core RPC registration
+publishes daemon-local readiness immediately through the existing lifecycle
+lock owner. `daemon status` and `doctor` read that current fact; they need not
+wait for the next heartbeat after registration or disconnect. Cached Machine Setup
+receivers attach before connection, and this same readiness fact waits for their
+registration acknowledgments before managed enrollment dispatches Setup children.
+This also applies when the Machine's Sessions role is inactive; optional native
+observations still settle independently of readiness. On reconnect, a transient
+Machine snapshot failure lets the authenticated socket restore registration.
+The daemon waits for a fresh snapshot before unlocking RPC content and
+publishing readiness on that connection.
+
+In 0.3 development, optional Account catalog or plugin initialization failures
+settle as unavailable diagnostics while the daemon continues to register and
+serve its control listener. Reattached connected-service credential reconciliation
+runs after registration completes and does not hold daemon readiness. Personal Home
+readiness receipts likewise retain authenticated readiness with
+`teamsBootstrapStatus: 'teams_unavailable'` when Teams is disabled; authentication,
+identity and governance integrity failures still prevent readiness.
+
+Bootstrap retry keeps the retained allocation and reuses the acquisition
+driver's shared bootstrap recipe. A durable retry approval with a captured
+Machine target returns to that controller, including from a public approval
+projection. The controller performs ordinary replay admission and owns the
+new operation; choosing its location grants no authority. Retry failures use
+the same durable bootstrap observations described above. An admitted retained
+native retry waits for daemon registration within its operation's cancellation
+lifecycle, without the standalone setup cutoff. Initial enrollment continues to
+supply its remaining pairing lifetime; callers without a containing operation
+keep the standalone readiness timeout. A retained native payload update installs
+the promoted CLI and explicitly restarts its existing daemon through the process
+or service lifecycle owner before waiting for registration. A healthy daemon,
+unchanged service definition or matching CLI version does not prove that its
+running process adopted the promoted payload. Native boot recovery continues to
+reuse its retained installation without another install or pairing. In 0.3
+development, initial remote enrollment and retained native updates share the
+remote daemon lifecycle selector. If service installation's existing preflight
+reports `service_manager_unavailable` with `preflight`/`unavailable`, setup uses
+the daemon process lifecycle instead. Other install/start failures remain fatal;
+bootstrap progress identifies service installation before readiness verification.
+For initial dedicated-user enrollment, service installation activates the unit
+and the controller then waits for Home to acknowledge machine control. This
+avoids restarting a daemon that is still completing its first registration.
+
+Approval replay in 0.3 development retains the credentialed executor's captured
+Account and Home. A mutable default profile cannot replace that identity: the
+installed daemon supplies its existing credential holder to replay and nested
+effects, including registry plugin-source projection. The replay selector accepts
+refreshed credentials only for the same Account. Unavailable custody or a mismatch with authenticated ingress returns
+`account_mismatch` before reading the approval or attempting an effect, with a
+remedy to sign in to the recorded origin profile and retry the same approval.
+This uses the existing in-memory holder and credential files, without another
+credential store or automatic Account switch.
+
+Admitted deployment roots retain their exact signed request envelope through
+daemon ingress and private approval-origin capture. Mint decides child-dispatch
+eligibility once from the root and preparation admission and seals
+`deploymentChildRoot: true` on the execution binding. Ingress, approval origins
+and dispatch consume that fact; preview and apply without deploy intent do not
+acquire it. Mint also seals the root's reviewed child plan from the declared
+table, and a reviewed child is admitted only on an exact entry of it. Native child transport still verifies the requester, reviewed child
+input and the root's Environment and exact request path. Once a receipt accepts
+the root, signed controller calls use its captured custody rather than repeating
+requester eligibility and Machine admission. Daemon work retains its local abort
+signal across credential-file changes and uses the receipt's admitted placement;
+activation retains the approved-basis comparison for encrypted content.
+Native deployment children receive installed Account material from the owning
+`ApiClient`'s captured credential holder and are unavailable when that holder is
+absent. Operation snapshot publication separately checks current Account custody
+before publishing private state.
+Accepted Environment and receipt reads carry the verifier's exact read scope to
+the Source owner instead of repeating Team membership checks. Artifact recipients
+and current content heads retain their existing disclosure checks; acceptance
+does not grant access to newly changed content.
+
+Agent isolation is an optional enrollment capability. An unavailable isolation
+preview does not fail acquisition or retained bootstrap retry. The guest publishes
+its typed unavailable status and prerequisite reason through the existing Machine
+daemon-state owner; the controller preserves that same closed cause when reporting
+an isolation failure. Native recovery payloads are excluded. Authentication,
+admission and unknown failures still fail the operation.
+
+During managed enrollment, isolation Set's admission preview retains the signed
+Set effect on its exact Machine installation. It is a read within that admission,
+not another independently authorized Action. Home admits the retained creation's
+exact guest and controller scope; the receiver verifies the signed child input
+and consumes that admission without reading private enrollment policy from Home.
+In current 0.3 development, a managed creation child restores its declared parent
+review from the installation-sealed invocation. The controller custodian may differ
+from the requester; the receiver consumes their admitted bindings without another
+published Machine custody lookup. For a Session-originated Acquire, the guest
+uses its installed Account credentials to apply reviewed enrollment policy only
+when Home resolves their profile to the signed requester Account. Undeclared
+child policy still uses ordinary guest approval, with the requester's existing
+replay credential custody.
+Enrollment copies the ready preview's metadata version into Set, including a new Machine's
+version zero. Stale versions settle as a conflict before approval.
+
+Preparation refusals before native CHECK carry `status.prerequisite` with a
+closed `reason` and `requiredFact`, plus a concrete `remedy`. The intent owner
+distinguishes an unavailable workspace census from a valid empty one and reports
+filesystem inspection failures without publishing paths or OS error text.
+
+## Typed Machine firewall effects (0.3 development)
+
+The Machine setup interpreter in `packages/cli-common/src/machineSetup` owns
+protected file publication and the native firewall. Connector-token grants are
+root-only files: literal root owner/group, mode 0600, and root-owned ancestors
+without group/world write or symlinks. Metadata checks precede target-content
+reads and grant materialization. Portable non-secret recipe files retain their
+declared ownership contract. The originating daemon identity comes from P10;
+a root daemon cannot satisfy isolation from root-owned files.
+
+The firewall persists only `/etc/happier/firewall/rules.nft` and the independent
+`happier-firewall.service`. Its boot command is the trusted system executable
+`/usr/sbin/nft -f /etc/happier/firewall/rules.nft`, not an updateable Happier
+helper. The native owner confines the candidate to `table inet happier`, rejects
+includes before native validation, validates and activates the same candidate,
+and checks persistence, effective owned-table state and boot enablement. Native
+syntax remains nft's responsibility. Unsupported or failed observations never
+establish a closed posture.
+
+Native SSH observation includes systemd socket activation before `sshd` starts.
+For PID 1 listeners, it joins the actual socket address to its activated service
+and verifies that service's protected `sshd` executable. It does not infer SSH
+from port 22 or a unit name. Unreadable activation facts remain unavailable.
+
+Domain Caddy reconciliation uses `preserveSsh`: both firewall stages preserve
+the observed SSH addresses, ports, interfaces and accepted source ranges.
+A first Domain can reconcile its firewall before any reachability posture has
+been saved. Reconciliation leaves the stored posture alone. Only an explicitly reviewed
+`retainSsh` posture-transition intent may remove those allows or ensure a declared new endpoint.
+The broad host/Docker closure from Plan 21 remains in effect for undeclared
+ingress; foreign tables are preserved. Domain setup does not authorize closing
+an existing management path.
+
+The Network public-SSH switch and `machines.reachability.configure` posture
+input retain their explicit close choice. Inspect binds the actual SSH facts,
+setup revision, Docker impact identities and all configured owned Caddy
+publications (including a stopped container) into the review. Configure rebuilds
+that basis before its one native admission, then executes the existing
+`retainSsh` transaction: retain SSH in A, verify Home-routed daemon ACK and native
+enforcement in both stages, and write posture only after FINAL verification.
+Existing Domain permits survive; unavailable private scope refuses the change.
+Without confirmed independent recovery, the review warns that Happier may be
+the only management path and offers Keep SSH open. It consumes the reviewed
+native close intent even when saved metadata already declares SSH closed.
+Posture saves that need no native transition remain metadata writes. Opening a
+changed saved SSH posture remains unsupported rather than reporting a native
+effect it did not apply.
+
+`runElevatedMachineFirewallPlans` uses P10's existing installed root entry and
+the original reviewed `plans[]`. Stage A and FINAL share one elevated invocation;
+indexed private control frames cannot substitute later plans. The interpreter
+keeps the original undo through caller verification and posture CAS. Failure,
+cancellation or closed input unwinds FINAL then A; only final commit releases
+the complete undo stack. Ordinary typed firewall Apply verifies and commits
+without leaving a retained stage. P21 owns the actual posture transition and
+reachability verification, not this native port.
+
+The staged caller can verify the current native firewall through the same
+installed root invocation before committing its posture transition. P21 owns
+reviewed rules, interface/source-range/posture facts and reachability; the native
+interpreter applies the exact reviewed steps and retains their undo until
+settlement. Recipe declarations do not include the unused `portRequirement`
+vocabulary or a separate port-to-firewall renderer. The P21 caller and live
+Linux reboot/Docker qualification remain separate integration boundaries.
+
+In 0.3 development source, interactive turn silence produces a file-only notice
+through the host-owned [turn lifecycle observer](runtime-core.md#session-and-turn-lifecycle).
+The linked contract owns its native-ingress classification, default interval,
+disable setting and resource lifetime; it authorizes no automatic recovery.
+
 This document describes the Happier CLI (`apps/cli`) and its daemon. The CLI is both an interactive tool and a background session manager that keeps machine state in sync with the server.
+
+## Managed Linux Computer desktop (0.3 development)
+
+The existing Computer route owner starts one desktop on demand when Linux has no
+resolved X11 or Wayland display. The `virtual-display` Machine recipe supplies
+Xvfb, Openbox, AT-SPI, D-Bus and GLib tools; discovery resolves these installed
+executables without installing software. Missing prerequisites settle as
+`computer_display_unavailable` with the recipe name.
+
+Xvfb chooses a free display through `-displayfd` with TCP disabled. A private
+session D-Bus and runtime/config directory enable accessibility; a small window
+manager is required and starts in that session. List and select use this display as an ordinary Computer target,
+including its explicit display id. Apps must target that display deliberately:
+Agent shells do not inherit `DISPLAY` or the private bus environment. The desktop
+survives Session closure and ends with daemon disposal, including its D-Bus
+activation children. Restarting the daemon loses its windows. Existing displays,
+Windows and macOS retain their current paths.
+
+Computer selection belongs to a typed Session or Machine-person source in the same capture
+registry. A person can open Computer on a Machine without starting an agent Session; the
+existing owner/Manage route or guest personal-desktop route derives the person from verified
+RPC admission. Capture, stream and native input use the same source. Session closure retires
+only Session-owned selections. A Machine-person selection lasts until Stop sharing or daemon
+disposal, and a still capture returns an ephemeral inline PNG without a Session media record.
+
+Use guests get a separate Linux bot desktop per person, Home and Machine
+installation, even when placement uses a shared OS user. The Computer route
+consumes the existing requester identity and execution placement owners; its
+private `computer-effect` child runs the same desktop and driver owners through
+authorized Exec/native preparation. Member placement runs as that person's
+`hpm-` user, with the X cookie under their private runtime folder. Other Linux
+placements still create separate Xvfb, D-Bus, WM and cookie instances. Guest
+requests through Happier's Computer controls cannot select the custodian's real
+display or another person's desktop. These controls do not restrict OS display
+access: in fallback mode, a guest's Agent runs as you and can do anything you can
+do on this Machine, including seeing your screen.
+The raw person-facing Computer RPC remains Manage-only; the scoped personal RPC
+admits Use and delegates target scope to this same route owner. macOS and Windows
+guest requests return `computer_display_unavailable`. Desktop lifetime remains
+daemon-owned; closing a Session retires its drivers without stopping the desktop.
+The existing live-stream mint consumes an installation-signed admission for the
+guest's exact personal capture-source occurrence. The actor can view that admitted
+source through the existing relay and shared-Machine cipher; owner displays and
+other people's sources cannot supply that admission. Capture retirement still
+ends the stream through the existing source lifecycle.
+
+Linux X11 input checks OS grants once per native driver connection; native input
+still enforces the OS boundary, capture-bound geometry stays checked, and explicit
+permission/status reads stay fresh. Reselection opens a new connection.
 
 Standing Session/turn ownership is documented in [runtime core](runtime-core.md); declaration, activation and projection ownership is in [plugin platform and SDK](plugin-platform.md). Those pages describe the current 0.3 development source rather than release readiness.
 
 In 0.3 development, automatic Guard stops re-admit the selected target and current policy before
 the native stop; an unrelated inventory edge wakes the loop without vetoing an
 otherwise eligible due stop.
+
+## Claude pool launch settings (0.3 development)
+
+Claude's existing plugin launch-settings overlay merges `autoContinueAtUsageLimit: false`
+for connected-account pool launches. The pool's optional
+`claudeCodeAutoContinueAtUsageLimit: true` preference instead lets Claude wait and
+continue when its native limit resets. Absence keeps Happier-managed recovery.
+The plugin reads the existing admitted selection environment before subprocess
+isolation strips its metadata, and merges the preference with permission, hook,
+and ultracode settings through `resolveClaudeLaunchSettingsOverlayArgs`.
+
+Native terminal, unified terminal, SDK queries and resumed local terminal launches
+consume that same owner. The setting applies to newly launched Claude processes;
+individual connected accounts and native login keep their normal behavior. It
+does not rewrite shared Claude settings. The data-only Claude UI declaration
+renders the optional pool control through the qualified pool's existing policy
+mutation owner. Qualified pool readers use the stored-read policy projection,
+which drops unknown additive policy fields for predecessor readers.
+
+## Usage-limit recovery (0.3 development)
+
+Claude's plugin-owned usage mapper reads structured reset timing from
+`apiErrorParams.rate_limit_info` and `quotaLimits`, converts epoch seconds to
+milliseconds, and carries the allowance identity into failure classification.
+An explicit usage-limit rejection remains a usage limit even when utilization
+is below 100 percent. Claude's request owner captures native account and credential
+provenance before issuing a request. Its transcript owner separately reads
+`credential_org` attachments; a failure uses the latest organization observation
+at or before its timestamp. Intake resolves that organization through pool-member
+credential identity. Unknown, ambiguous or contradictory evidence remains
+unattributed and produces a default local warning; recovery cannot exhaust a
+guessed member. Organization evidence alone establishes neither a credential
+revision nor a pool generation.
+
+Fresh group-bound observations use the strict public SDK
+`connected-account-identity-observed` event and the existing admitted runtime
+daemon service channel. The daemon checks the current runner, qualified service,
+native session and requester context before resolving the account. Historical
+replay and profile-only observations do not publish live account changes. Failed
+delivery produces a default warning; it does not alter failed-request identity.
+Observation delivery preserves observation order independently of transcript
+durability and checkpoints. Retiring the loop cancels its pending observations.
+
+The failed request's classification stays separate from the recovery intent's
+pending or adopted target. Report replay and scheduled retries retain that source;
+current registration can authorize recovery without replacing an issued tuple.
+Session group metadata carries optional `appliedProfileId` for the observed
+account. Session labels retain the pool name and show that account when available;
+`profileId` keeps its fallback meaning and the pool's active member remains desired
+state. Auth-choice writes omit the observation.
+
+Accepted live qualified quota polls reconcile persisted member blockers through
+the existing positive-evidence owner. Evidence must be fresh, identify the failed
+allowance and follow the group's policy cooldown. Passive hydration and pre-turn
+quota reads do not perform this persisted clear.
+
+On this Machine, a fresh live observation that restores headroom can wake a local
+usage-limit wait before its scheduled reset. Native and directly selected account
+waits use a provider check with the Session's own launch credentials. Group waits
+use the existing group recovery policy for the failed account, organization,
+allowance and generation. Passive hydration leaves the recovery schedule alone.
+
+The installed Codex app-server 0.162.1 protocol has no account or organization
+identity on turn/error events. Its current-account and quota reads cannot attest
+an earlier turn. The 0.3 request owner captures accepted auth after asynchronous
+request preparation; an in-turn auth change invalidates attribution until the next
+request rather than restoring a previous account's proof.
+
+Standard account-switch continuations use neutral resume
+text; only continuations after a reset claim that limits are lifted. Custom
+resume text and disabled continuation retain their existing behavior.
+
+The host Session lifecycle is the accepted-failure reporting owner for user and
+provider-started turns. The runner sends sanitized evidence directly to the
+local daemon. If delivery fails, the runner reports again on the next failure.
+Daemon source authorization decides whether a tracked Connected Account binding
+permits recovery. An unattributed provider-started failure may
+select its registered pool, but it cannot identify a failed member. The switch
+pipeline preserves that null attribution and never persists a limiter for an
+unproven member. Pool wait projections likewise permit a null profile.
+
+With no Connected Account binding, intake returns `not_applicable` before
+allocating a runtime-auth recovery attempt. Ordinary native-login waits stay
+with the Session controller.
+Ordinary Session waits schedule only a reported reset or retry-after deadline.
+Unknown timing and unavailable readiness remain held for an actual recovery
+edge or an explicit Check now, without polling feature configuration. Check now
+has no additional host throttle, and cancellation stays attached to the exact
+intent until supersession or explicit rearming. Runtime-auth recovery retains
+its separately owned quota backoff. A newer accepted failure replaces an older
+wait through the canonical usage-limit metadata merge; the presence of an older
+daemon attempt alone cannot suppress it.
+
+Registered Session `check_now` controls route a current daemon-owned intent to
+the Machine's existing recovery endpoint, including for active Sessions. The
+current failure fingerprint qualifies that route; a superseded attempt cannot
+capture a new failure's check. An unavailable daemon check retains its custody
+instead of starting another provider-local scheduler.
+
+After local daemon-state publication, runtime-auth recovery re-arms persisted
+deadlines and initial in-band attempts restored from a previous process. Initial
+attempts created in the current process stay with their live in-band owner.
+Replacement keeps the same durable attempt and continuation identity. Startup
+also drains failure reports in process through the HTTP route's same
+authorization, intake and report-ID custody. Machine bootstrap likewise re-arms
+inactive usage-limit waits after installing their runners. Hydration only arms
+the existing durable timers; recovery never runs synchronously during it.
+The inactive recovery owner spaces automatic probe admissions on each daemon by
+native service, connected profile, or connected group. A saved native wait
+without a service id uses the agent id from its issue fingerprint. The durable
+scheduler carries the delay on its existing retry timer. Explicit Check now and
+Resume controls use their direct paths.
+
+A scheduler retry for an inactive failed pool member observes the current
+member's quota through the existing probe owner without selecting another
+account or attributing the old failure to it. Unavailable quota proof retains
+the wait through the existing unknown-quota backoff, extended to a later retry
+boundary supplied by the qualified quota owner. Per-profile probes and scheduled
+polling honor that owner's provider-directed backoff. The quota owner makes the
+final admission decision synchronously at the provider quota callback, after
+awaited source initialization and credential/currentness work; a concurrent
+Retry-After suppresses a prepared provider call. An explicit quota-refresh request
+still passes current credential/source admission and publishes an
+`error_last_known_good` deferred outcome with the existing retry boundary, without
+provider HTTP or extending backoff. Ordinary scheduled work remains deferred.
+The outcome retains the last provider observation and meters; a failed attempt's
+diagnostic time settles the request independently of provider freshness.
+Confirmed resets retain the existing transient-backoff bypass and still honor
+provider-directed backoff. Observing another member
+does not inherit the probed member's boundary. Fresh exhaustion waits on
+the current member's own evidence. A different current member never inherits
+the failed member's reset or prior wait. Continuation requires
+exact runtime adoption through the generation consumer and carries its actual
+settled target, including a redirected newer generation. Both settlement paths
+enter the provider-proof wait; provider activity still owns recovery success.
+Initial intake and replacement replay use one durable continuation origin.
+Quota-reset receipts and fresh quota snapshots establish eligibility only; they
+do not change the target-based continuation identity. A late in-band report
+against an already-adopted successor returns superseded without authoring,
+including when the report omits its generation. Only an admitted scheduler
+recovery can continue that interrupted work on the current group.
+Quota observations retain their source's `staleAfterMs` through Pool selection
+and lifecycle projection. The daemon polls a qualified account every freshness
+interval (`DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS`) and publishes each polled
+reading with twice that window, starting the replacement one interval before the
+deadline: a reading reads as old only after a refresh was missed, never while its
+on-time replacement is in flight. Spawn and daemon startup do not impose a second
+freshness ceiling. A Pool's deliberate pre-turn probe preference may request
+an earlier observation without shortening the retained observation's validity.
+In 0.3 development, the read-only qualified Pool selector reads shared windows
+through the same recipient quota grant and freshness as Team Services. The
+existing `usage.query` Action and Plans can request those windows for the
+admitted members. Each row has the share's remaining percentage, window and
+provider reset when available. Team shares disclose percentages without
+absolute caps. Plans shows a member count when any member lacks a comparable
+measured cap, and computes a pooled percentage only from a complete cohort.
+The Plans view uses the selector's pick for its next-account line.
+A same-account credential refresh retains the authorized group generation in
+the continuation identity, including on replacement replay.
+Same-account quota fan-out reads effective Pool bindings from the runtime
+registry for both the reporting Session and its siblings. Exact application
+adoption updates those bindings even when launch selections were absent or
+older. A provider-observed account change alone leaves its applied generation
+unknown; launch selections cannot restore that proof. Shared-surface candidate
+proof excludes unknown or mismatched generations and retains the live
+credential-surface probe. A captured failed generation remains the comparison
+basis when the reporting Session has since advanced. Committed Pool convergence
+remains with the existing generation consumer, independent of candidate count.
+Pending admission protects newer consumed user work, while a delayed projection
+of the same failed turn remains retryable until its failure is visible.
+
+The revision recovery awaits comes from exact recipient application proof when
+available, otherwise from the credential actually materialized and handed to
+that recipient. A handed target does not establish provider adoption: restart
+and weaker account verification still require later provider activity. Pool
+observations and commit revisions cannot substitute for either fact. If neither
+fact is available, the target stays unproven until the existing retry and
+recipient-settlement path reconstructs it; a null revision never matches any
+activity as a wildcard. Restart completion currently carries process identity,
+not the replacement's credential selection. Its pre-restart staged revision is
+therefore not returned as a handed target: replacement launch resolves credentials
+again, and recovery reconstructs its target through retry and registration.
+
+After successful Codex work, the native runtime re-reads a previously
+`usageLimited` goal and reactivates it through the same status-only setter used
+by Goal controls. The native objective, budget and accumulated counters remain
+intact. A fresh Pause, Complete or Clear is authoritative; failed or interrupted
+work cannot reactivate the goal. This is development-source behavior, not a
+release-availability claim.
 
 ## System overview
 
@@ -44,10 +715,84 @@ graph TB
     Agents --> API
 ```
 
+In 0.3 development, local daemon state/listener publication and Machine-control
+RPC readiness are separate milestones. `ApiMachineClient` registers handlers
+after any required reconnect content refresh, without waiting for connection-owned
+Account identity warming. Registration does not grant execution authority:
+existing request admission and currentness checks remain in place. The running
+publication still requires core registration acknowledgements, current operation
+capabilities and successful daemon-state publication. The server's existing
+packet-admission owner holds early packets until its handlers and admission are
+ready; the client does not add another handshake or readiness owner.
+
+Memory initialization is a separate readiness boundary in current 0.3 development.
+Daemon composition obtains the Memory worker handle, binds deletion/revocation/
+reset consumers, and connects without joining Memory's settings read or indexer
+process and policy initialization. The Memory owner retains that work in its
+existing serialized settings operation. Memory RPCs, including status and
+settings reads, wait for that operation; they do not report disabled or ready state
+before admission. Pre-ready purges join the same queue immediately, ahead of waiting
+readers; admission failure remains visible until an explicit settings recovery
+succeeds. A failed authoritative withdrawal stays blocking until its replay
+succeeds; unrelated changes or settings reload cannot clear it. Searchable indexes
+still require retained-access and archive-policy qualification. Shutdown cancels
+and joins the worker's work before releasing its process and observations.
+
+When the daemon admits an exact Session for indexing, it forwards the Session's
+wrapping inputs with that observation on its existing local Memory process
+channel. The indexer opens them with its scoped credentials and can skip a
+duplicate Session detail read. When inputs are missing or cannot be opened,
+the existing indexer read path resolves current material. V1 metadata tuple
+commits also publish a Memory locality proof when the owner envelope is
+unchanged, allowing the existing cursor consumer to reuse its prior admission.
+The daemon requests unresolved eligibility in batches from the Account change
+page. It uses the runtime snapshot projection for the Session inputs the
+Memory worker consumes. The worker's existing idle scheduler runs these
+observations when the daemon has no admitted launch in flight. A launch cancels
+an active eligibility read and its settlement wakes the scheduler. A deferral
+that lasts a full Session birth Action budget logs a warning once. Memory records
+the affected Session IDs in its existing durable unapplied record before
+acknowledging the page. The shared Account cursor can advance while Memory
+waits. Later deletion and revocation pages continue to purge retained rows, and
+an interrupted Memory observation resumes by rechecking exact Session authority.
+
+In 0.3 development, `persistence.ts` also owns device-local Home usage in
+`server-profile-observations.json` beneath the CLI home, keyed by profile id.
+Profile APIs, server/relay commands, Doctor and bug-report diagnostics project
+`lastUsedAt` from this file. Selecting an already-selected Home updates usage
+without publishing settings or changing the profile's `updatedAt`. Deliberate
+profile edits and active selection remain in settings. Before settings can
+retire a predecessor timestamp, the persistence owner imports 0.2 profile
+`lastUsedAt` values once; the observations file's presence completes that import,
+including when empty. Removing a profile removes its usage observation.
+
+In 0.3 development, the CLI Machine identity owner stores the local registration
+in `servers/<profile-id>/machine-registration.json`, beside that Home's credential
+file. The record holds the allocated ID, Account bindings, last observed Account,
+Home confirmation, and any pending replacement candidate. Commands, daemon
+startup, and Workflow Run publishing read the same Account-scoped registration.
+On upgrade, the CLI transfers the released 0.2 fields from settings before any
+settings write can retire them. An existing registration file, including an
+explicitly cleared record, takes precedence.
+
 In 0.3 development, `persistence.ts` owns the local Account changes-feed
 checkpoint in `changes-cursors.json` beneath the CLI home, keyed by server and
 Account. Cursor acknowledgements atomically replace that file only when progress
-changes; they do not rewrite `settings.json`. Logout clears the selected server's
+changes; they do not rewrite `settings.json`. Machine catch-up advances its
+in-memory cursor per fully materialized page and checkpoints once at operation
+exit, including the last complete page on failure or cancellation. A crash before
+publication resumes from the previous checkpoint and replays those invalidations.
+Follower and requester recovery cursors stay in memory and do not advance the
+Machine checkpoint. Machine catch-up requests only its consumed change kinds
+through the shared server query owner, retaining Session/share transcript hints,
+access witnesses and durable removals. Older servers may ignore the optional
+selector and return the ordinary feed; the client still consumes that response.
+Equal acknowledged live wakes retain their zero-read path; a physical reconnect
+re-establishes currentness. Connect/reconnect recovery (the connected-services
+reconcile and the reconnect Machine snapshot fallback) runs once per transport:
+when the feed read then fails, the retry owner retries only the feed, with the
+cursor unadvanced and reconnect page semantics retained; the next transport
+recovers again. Logout clears the selected server's
 checkpoint, profile adoption copies it through the same owner, and diagnostics
 read the checkpoint directly. The first access imports 0.2 cursor fields from
 settings when the checkpoint file is absent. Settings publications preserve that
@@ -93,6 +838,12 @@ For native delivery, the handler returns the hook and passes the correlated
 occurrence into the unified dialog owner. Sidechains and calls requiring host
 permission enforcement retain that authority rather than using native passthrough.
 
+For a unified terminal launched under a Machine ceiling below Accept Edits,
+the existing permission bridge handles native editor tools and Bash before they
+run. Its `PreToolUse` response asks for consent when Claude reports Accept Edits
+and includes the ceiling reason on the first affected tool call of the turn.
+Claude’s ensuing `PermissionRequest` follows the configured response location.
+
 The existing `createClaudeUnifiedResumeChoiceStartupHandler` in the plugin's
 `terminal/unified/resumeChoice/startup.ts` also owns the native question and
 permission dialogs. Authenticated hooks and live transcript rows reach its
@@ -114,6 +865,11 @@ preserve multiple questions, checkboxes, freeform answers, exact permission scop
 and plan-revision feedback. Unknown forms and conflicting terminal drafts require
 terminal interaction.
 
+Failed native answers log their specific conflict or verification reason and the
+existing capture's structural state: page, focus, answered tabs, notes state,
+text lengths and line counts, and last input action. Question, choice, answer
+and terminal text are excluded; no additional capture is taken.
+
 After native `ExitPlanMode` acceptance, the Claude plugin calls the optional typed
 host operation `modes.complete({ modeId: 'plan' })`. The existing
 `createNativeAgentSessionPublications` owner uses the current Session metadata
@@ -134,12 +890,21 @@ wake the participant, offline scheduling pauses it, and Account retirement or
 shutdown aborts and drains its work. Requester Session bootstrap does not attach
 this Account maintenance participant.
 
-Refresh requires the canonical refresh Action to be Allowed for the **CLI**
-surface; UI or Agent approval waivers do not transfer. It refreshes permitted
-facts only and cannot apply private drafts, publish or resume. The development
-data-preparation and public rendering integration is incomplete, so this wiring
-does not establish a working automatic-publication workflow. Unavailable
-preparation returns a typed refusal rather than uploading invented totals.
+Publishing covers daily refresh, and the canonical refresh Action defaults to
+Allowed on CLI as on other surfaces. Explicit CLI Off or Ask overrides still
+prevent unattended execution; the existing Action executor refuses interactive
+review without opening a background prompt. The participant consumes that
+admission rather than evaluating policy a second time. It refreshes permitted
+facts only and cannot apply private drafts, widen consent, publish or resume.
+The captured Account's retirement signal cancels work without repeated credential
+reads at each preparation step. The shared preparation owner now builds eligible
+facts through `UsageQuery.population: 'public_eligible_personal'`, and the server
+serves the applied edition through its anonymous renderer. This source wiring
+does not establish loaded daily-daemon execution or supported mixed-version
+behavior; those integration checks remain open. Unavailable preparation returns
+a typed refusal rather than uploading invented totals. See the
+[development user flow](../apps/docs/content/docs/accounts/public-profiles.mdx)
+and [compatibility boundary](compatibility.md#public-profile-integration-boundary-03-development).
 
 ## On-demand language intelligence (0.3 development source)
 
@@ -188,12 +953,54 @@ existing guarded writer. Project checks use workspace pull when advertised,
 otherwise the definition's declared checker through managed execution. They
 settle as completed (including completed with problems), failed or cancelled;
 the controller derives checking only while the explicit request is in flight.
-The checker parses all output without a diagnostic-count cap. If a projected
-diagnostic reply exceeds the existing Machine tunnel byte budget, the host
-returns a fitting prefix with explicit `hasMore: true`; Problems must present
-that answer as incomplete rather than an empty or complete project check.
+The checker parses all output without a diagnostic-count cap. The host returns
+complete normalized references and diagnostics through the server-routed RPC;
+Socket.IO's transport owner enforces its own payload limits. The host does not
+slice results against another transport's budget. References and Problems retain
+the response's completeness fact, including genuinely partial answers.
+
+## Root command dispatch and the implicit Agent launch (0.3 development)
+
+`apps/cli/src/cli/dispatch.ts` decides what an argument vector means. `--json`,
+`--server-id`, `--machine-id` and `--request-id` written before a known command
+move behind it, so `happier --json auth status` runs `auth status --json`. When
+the first argument names no command, the root falls through to the default Agent
+launch, which starts a long-lived Session runner. That fall-through runs only for
+an interactive terminal, an explicit `--started-by`, or a hosted Session start. A
+`--json` request or a script naming no command gets `cli_dispatch`
+`unknown_command` and exit 1. On 2026-11-18 one-shot calls such as
+`--json auth status` and `info --json` started Session runners and stayed alive
+for hours on a QA host.
 
 ## Explicit session creation targets (0.3 development)
+
+Foreground daemon handoff carries the original native Agent arguments in
+`session.spawn_new.agentArgs`. The array is launch-only and preserves order,
+spaces and empty values. The daemon's shared Session-control argument builder
+encodes it as `--agent-args-v1` JSON; the ordinary CLI argument partitioner
+restores the array directly to Agent passthrough without interpreting its
+contents as Happier controls. Browser-safe server-start drafts and persisted
+runner respawn descriptors omit this raw launch input.
+
+A person's standalone Machine terminal keeps its shell working directory. When
+the terminal launches Happier without a selected folder and the foreground start
+hands off to the daemon, it carries the home intent used by a fresh app start.
+Session directory preparation expands that intent under the selected Agent's
+execution identity. Explicit folder and Workspace selections carry their paths.
+
+A native fork keeps its source workspace. Its private foreground admission
+marks continuation locality without copying the source into public spawn input.
+Directly policy preserves the existing local fork path; a sandbox policy
+returns `target_unavailable` before allocation or local Agent authority rather
+than converting the continuation into a fresh Session.
+
+Fresh Workflow Session birth requires the installed startup Action context and
+prepares `session.spawn_new` once before creating the Session. Discussion model
+birth reuses its reservation's Workflow context. Missing admission context is
+refused as `approval_context_unavailable`; it cannot fall through to direct
+creation. Recovery observes an already admitted startup operation without
+admitting or launching another birth. Resuming an existing inactive Session
+continues through its existing Session-resume owner.
 
 Session creation and spawn-nonce recovery use the exact-machine RPC transport.
 An unavailable explicit target cannot redirect a new launch or its recovery to a
@@ -206,10 +1013,32 @@ nonce and returns `pending`; callers retry with the same creation key to recover
 that launch. A proven refusal remains a definite error, and cancellation of a
 proven unsent request remains cancelled.
 
+The development Action-operation owner also supports per-observer committed
+Session receipts when Machine spawn protocol epoch 3 is negotiated. An opted-in
+observer can receive accepted `pending` with the committed, attached `sessionId`
+before native startup finishes, then observe its exact operation address once
+through the existing terminal-waiting get. This never re-executes a spawn; a
+same-key creation call remains an explicit user Retry. CLI, MCP, Workflow, Voice
+and current live manual-creation callers remain unopted and terminal. Ordinary
+CLI authoring rejects the observer preference through its declared whole-input
+schema, including raw Session Action execution. MCP discovery and standalone
+named/generic admission use the same Action-owned terminal projection; the
+standalone factory checks it before either Account or API-token dispatch.
+Bound Session callers keep their existing Agent authoring rules. A receipt never admits the initial input or
+converts a later startup refusal into success. See [the wire contract](compatibility.md#action-operation-observation-epochs-development).
+
 Seeded creation commits the Session before launching its runner. The private
 spawn transport accepts that existing-row attach without requiring another
 fresh-create outcome; ordinary fresh creation still requires its authoritative
 create-or-rejoin settlement. This is unreleased 0.3 source behavior.
+
+Admission refusals that need no persisted Session, such as an unavailable target,
+permission denial or an unknown Agent, return before either creator commits.
+Credential materialization that consumes a Session binding follows commit. A known
+failure before its runner starts retains that row and records the typed terminal
+cause through the shared turn lifecycle before archiving this launch's new row.
+Host-seeded managed-target acquisition failures follow that post-binding rule.
+An uncertain launch outcome retains its existing pending/recovery semantics.
 
 Fresh daemon admission resolves an omitted connected-account choice through
 `resolveSessionSpawnConnectedServicesDefaultsPayload`, the same fresh Account
@@ -227,6 +1056,13 @@ admission: the default and its slot intents are resolved together before Session
 creation, and explicit slot choices win. These are 0.3 development semantics;
 the wire retains its existing distinction between omitted and explicit bindings.
 
+New Voice carriers commit their hidden marker, scope, initial binding and
+startup-instructions marker with their Session row. The Voice UI verifies the
+committed owner metadata before opening media. This keeps first-start carrier
+initialization out of the Session tuple used by runner metadata publications.
+The initial selection is tied to the existing creation key and protected by
+the Session owner envelope in both Account modes.
+
 ## Requester native home retention (0.3 development)
 
 Foreign requester Sessions keep their materialized Agent homes beneath
@@ -237,6 +1073,38 @@ the `requester-accounts` namespace: its own Session inventory cannot prove that
 another Account's homes are unreferenced. Restarting before requester recovery
 therefore does not authorize deleting that namespace. Ordinary custodian identity
 and staging-attempt cleanup retain their existing retention rules.
+
+When a fresh spawn receives its canonical Session ID, the runtime registry carries
+that spawn's selected Agent launch material into the Session target. Adoption
+changes the address of the prepared target; credential identity changes still
+retire its selected material through the registry's existing lifecycle.
+
+Isolated native launches share `XDG_CACHE_HOME` at the executing Agent identity's
+private home `.cache`; separate member identities never share that cache. Finite
+operations keep their own `runtime/operations/<materialization-key>` home until
+the native-operation preparation releases, after its child processes settle.
+Release uses the same managed RunAs shim to retire that exact operation home as
+the executing UID through pinned, no-follow directory access. Retained Session
+homes keep their existing retention policy. This unreleased development contract
+requires matching daemon and installed shim bytes; it adds no background reaper
+and does not sweep historical operation directories.
+
+Native launch preparation keeps isolation admission strict. Missing Session
+launch material, the managed Happier binary, or the Session MCP context is
+reported with a content-free cause token (`session_launch_material_missing`,
+`managed_binary_missing`, or `session_mcp_context_missing`) through the existing
+launch failure projection. These diagnostics describe 0.3 development source;
+guest daemons need updated code before they can report the specific operand.
+
+Piped isolated Agent launches retain a redacted native stderr tail within the
+existing Session runtime-issue preview budget. The shim reports the first
+observed failure stage (frame read, exec, child exit, or stream) and preserves
+native exit code or signal separately from caller cancellation. It emits the
+bounded failure diagnostic through stderr so outer exec capture and the existing
+`failureCause.providerErrorMessage` projection retain the same reason. Successful
+piped children emit their retained stderr tail when they settle; protocol stdout
+remains binary and streams normally. Interactive terminals retain inherited
+stdio. This is unreleased 0.3 behavior and requires updated guest shim bytes.
 
 ## Compose service prerequisites (0.3 development)
 
@@ -279,22 +1147,35 @@ active coordinator's existing abort owner; after that coordinator retires with
 an unknown outcome, its snapshot advertises cancellation as unsupported. The
 SOURCE and destination daemons need reload to consume these corrections.
 
-Move checks destination setup consent before saving placement or stopping the
-current Service. Its passive `projects.inspect` request asks for
-`reviewSetupConsent`; the ordinary setup admission owner supplies the result
-without executing setup or writing trust. Missing consent returns
-`project_setup_consent_required` (or `project_setup_effect_changed`). Review and
-run `projects.prepare` on the exact destination, then request a fresh Move. If
-the destination does not yet contain SOURCE's setup declaration, Move returns
-`project_setup_review_unavailable`; first bring that checkout current through
-its existing Sync relationship and review its setup. These refusals leave the
-current Service and saved placement untouched. The same preflight compares the
-setup reviewer's file digests on SOURCE and the destination: consent for retained
-bytes cannot authorize different setup inputs or native definitions arriving in
-the upcoming copy. Sync and review changed inputs before requesting a fresh Move.
-Clean copying and any admitted
-setup remain after confirmed Stop; the native starter rechecks the current
-effect before launch.
+In 0.3 development, Move includes incoming setup in its existing confirmation.
+The canonical SOURCE setup inspector supplies the reviewed commands, native file
+facts, toolchain and environment effect. The Move input retains that exact review;
+its compound Action review includes `projects.prepare` policy without launching a
+separate preparation. The Services confirmation and agent/Action approval show
+those setup facts together with the Move destination. Cancel performs neither
+Move nor setup and writes no remembered Project trust.
+
+Before saving placement or stopping the old Service, a passive `projects.inspect`
+checks consent through the ordinary setup admission owner. That owner consumes
+only the private admitted Move root and its exact effect digest; a public parent
+projection grants no consent. An empty or stale destination manifest therefore
+does not require a separate prepare flow. Normal Action Move reads the Account
+graph once for pre-review selection and once for the retained route used at
+execution; it does not reselect the destination after Stop.
+
+The existing signed Start child carries that prepared `setupReview` to WORKER.
+The receiver reconstructs the prepared Move root and SOURCE's existing live Start
+claim checks the exact admitted input, including the review, before native Start
+can consume consent. The original signed request envelope remains unchanged;
+the public Start field alone grants no consent.
+
+Clean copying and setup remain after confirmed Stop. The destination's setup
+owner remeasures the copied effect before execution. A changed platform, native
+resolution, toolchain or environment returns `project_setup_effect_changed`
+instead of approving different effects. The current seam reviews incoming setup
+on SOURCE, so a destination whose resolved effect differs may need a new review
+after Sync; that refusal can occur after the old Service has stopped. The native
+starter retains its ordinary current-effect and service-launch checks.
 
 Current Move snapshots retain their original qualified Source and selected
 destination separately from native custody. Services projects those received
@@ -329,6 +1210,16 @@ mode approves reads and edits; other tools may still require approval. `--yolo`
 requests full access. The managed Session's permission policy takes precedence over
 the native Agent's defaults.
 
+
+The Codex plugin's `runtime/appServer/permissionProfile.ts` keeps explicit
+approval policy when selecting a native profile. Read-only requests send
+`permissions: ":read-only"` with `approvalPolicy: "never"`, preserving restricted
+network access for sandboxed commands without inheriting approval escalation from
+native configuration. The existing legacy adapter retains the same approval
+policy; omitted legacy read-only network access defaults to disabled in Codex.
+Workspace policies continue through the existing adapter when their explicit
+approval or sandbox settings cannot be represented by a named profile.
+
 ## High-level layout
 
 In 0.3 development, Linux daemons release glibc-retained free pages from the
@@ -341,6 +1232,15 @@ Failures are logged and do not stop heartbeat publication. Musl builds return a
 no-op result; macOS and Windows do not schedule this maintenance. This changes
 allocator residency, without forcing V8 garbage collection or changing live
 Session state.
+
+The Linux daemon process also starts with glibc allocator settings (two arenas,
+64 KiB trim and mmap thresholds; `daemon/runtime/daemonAllocatorEnvironment.ts`).
+The launch owners add `GLIBC_TUNABLES` (the systemd service definition and the
+detached `daemon start-sync` launch) unless the person already set it, and the
+daemon removes its own value from its environment at start, so Session hosts,
+workers and Agents never inherit it. glibc reads it once at exec; musl ignores it;
+macOS and Windows launches do not carry it. An existing service definition keeps
+starting the daemon without it until the definition is next written.
 
 - **Entry point:** `src/index.ts` parses subcommands and routes execution.
 - **API client:** `src/api` handles HTTP + Socket.IO, encryption, and RPC.
@@ -360,6 +1260,13 @@ updates do not consume stdin. Name/id selection resolves metadata through the
 canonical catalog and supplies the observed private-resource revision, exposed by
 the Action as `expectedUpdatedAt`, not a timestamp.
 
+Personal Saved Secret Action delivery uses the existing CLI HTTP budget,
+`HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS` (60 seconds by default), for the complete
+response wait. The shared `api/deliverExternalActionRequest.ts` owner returns
+`outcome_unknown` with `details.category: transport_timeout` when that deadline
+expires, without retrying the write. The Secret may already exist: reconcile its
+metadata with `secrets.list` before retrying a create.
+
 Registry token options select an existing Saved Secret's canonical ref rather
 than accepting a token value. The authenticated Action executor retains the
 originating Account context through private-resource reads and registry mutation.
@@ -369,8 +1276,29 @@ No Settings secret writer or separate CLI secret store is introduced. See
 ### Connected Agent homes (0.3 development)
 
 Codex native startup admission is owned by the plugin's `nativeStartupLock.ts`.
-For an explicit, resolvable SQLite root it pins launch `sqlite_home` to that
-canonical root. A fresh database or a different Codex version takes the existing
+Executable resolution, feature discovery and host launch preparation finish
+before taking admission in both stdio and shared-socket starts. The required
+`exec.withSpawnAdmission` operation acquires it immediately before OS spawn,
+after Project setup review, trust/consent, secret acquisition, native toolchain
+preparation and final input checks. A pending person-facing card or feature
+probe cannot hold another app-server's initialization behind the OS-user lock.
+The containing Exec cancellation signal also cancels pending acquisition.
+Admission ends at
+successful initialization while the native process stays alive; failed startup
+retains exclusion through native shutdown, then releases it.
+The completion boundary is the `initialize` response followed by the
+`initialized` notification, not the first turn. Config, auth-file and model
+catalog verification runs after admission is released and still fails closed
+before a restricted client is returned. Shared-process exit cancels a pending
+first connection/initialize handshake even when a descendant keeps its socket
+open; Exec also settles pending notification writes on transport exit/disposal.
+Caller or host cancellation also ends the wait for pre-spawn Exec preparation;
+late preparation releases its resources and cannot spawn a native process.
+For an explicit, resolvable SQLite root in a direct launch it pins
+`sqlite_home` to that canonical root. For a held launch under another OS user,
+the native launch shim supplies that user's selected SQLite environment.
+Both stdio probes and shared-socket servers defer to the shim in that case.
+A fresh database or a different Codex version takes the existing
 OS-user startup lock through native readiness; a successful start records the
 version at the SQLite root. Warm resolved starts with the same version bypass the lock. Failed
 starts never publish a successful version. The pinned native contract has no
@@ -401,7 +1329,11 @@ Codex's descriptor declares `CODEX_SQLITE_HOME` as its state-root environment
 key for materialized homes. The canonical descriptor application selects
 the native source's configured SQLite root in shared mode, falling back
 to its native `CODEX_HOME`. Isolated, probe and degraded launches select their
-own materialized home. Complete `sessions`
+own materialized home. When launching under a selected native UID, the daemon's
+materialization owner binds the descriptor-declared state-root environment key
+to that UID's selected native home, alongside its credential-home environment
+key. Controller-owned shared SQLite paths cannot carry into that projection.
+Complete `sessions`
 and `archived_sessions` trees remain linked in shared mode; live SQLite files
 and their WAL/SHM companions are never copied or linked. This matches 0.2's
 native shared-home contract and avoids rebuilding the same history index for
@@ -431,6 +1363,11 @@ fresh requester authority before and after it. Cancellation remains checked
 between its substeps. Credential release, credential writes and final promotion
 keep their separate authority checks; preparation does not retain an admission
 result for later effects.
+
+In 0.3 development, transformed config copies create their destination parent
+with POSIX mode `0700`. The config-copy owner also repairs that direct parent
+on an unchanged replay, without changing the native source directory. Windows
+retains its existing ACL semantics.
 
 Execution Runs keep the native home separate from their disposable request-auth
 root. Fresh admission consumes the materializer's `requestAuthMaterializedRoot`;
@@ -504,6 +1441,12 @@ passes that decision to the authentication-selection materializer; absent
 authority remains isolated. Reapplying credentials must not force a primary
 Account's shared home into isolation and detach the transcript needed to resume.
 
+In 0.3 development, the refresh coordinator compares each target's recorded
+credential revision before applying an external credential projection. Unchanged
+targets cause no credential acquisition, home rematerialization or authentication
+application. A target with a changed or unknown revision follows the existing
+application owner; other Sessions sharing the same profile keep their applied state.
+
 Codex app-server authentication is process-local after token application. Its
 runtime records the account actually accepted at startup or hot application,
 and reset-credit requests use that accepted access material rather than the
@@ -515,11 +1458,18 @@ development-source contracts do not establish successful provider token rotation
 
 In 0.3 development, the Codex plugin's shared Unix app-server waits for native
 socket readiness until Session cancellation or native process termination.
+The plugin prepares a missing default Codex home before launching the shared
+server for the current OS user. Codex 0.162.1 needs that directory for its native
+control lock. The launcher reports a typed local failure if the path is occupied
+by a file or directory creation is denied.
 The initialize RPC budget does not bound this phase: a new connected home can
 backfill its linked history before publishing the socket. Stopping that work at
 the RPC deadline can leave Codex's native backfill lease running and make a
-subsequent native start fail. Native exit diagnostics remain sanitized; this
-wait does not repair native databases or change Codex's own backfill policy.
+subsequent native start fail. Startup diagnostics carry typed refusal codes,
+closed native termination facts, and fixed previews for known refusals. Native
+paths, stderr, and JSON-RPC response prose stay out of Session, Run, and Action
+diagnostics. This wait does not repair native databases or change Codex's own
+backfill policy.
 
 The Unix JSON-RPC client has one npm `ws` transport and lifecycle on Node and
 the pinned Bun 1.4.4 runtime. Its custom `createConnection` connects to the owned
@@ -538,7 +1488,14 @@ socket-readiness retries.
 
 CLI Action Machine discovery reads the authenticated Account inventory through
 `listCurrentAccountMachines`; saved local server profiles remain the inventory
-for `servers.list`. Fresh Session creation, directory preparation and spawn-nonce
+for `servers.list`. Both outputs publish the portable Home identity as the server
+id that callers copy into inputs such as `executionTarget.serverId`:
+`machines.list` items carry the executor's `serverIdentityId`, and a
+`servers.list` item's `value` is the exact descriptor's `homeServerIdentityId`
+(its `id` stays the local profile id). A profile id (`env_<hash>`,
+`stack_<name>__id_default`, a chosen name) is local to one CLI home, so another
+Machine of the same Home cannot resolve it. Inputs keep accepting the local
+profile id, so saved 0.2 values still work. Fresh Session creation, directory preparation and spawn-nonce
 observation address the selected Machine through `callExactMachineRpc`. A missing
 or unreachable target returns an error rather than spawning on its replacement
 or the caller's Machine. Historical Session control retains replacement-following
@@ -553,6 +1510,66 @@ The common CLI argument partitioner consumes `--auto` as `--permission-mode auto
 The canonical permission policy allows reads and edits; other tools can still
 require approval. `--yolo` requests full access. This is current development
 behavior, not a claim of released or live OpenCode validation.
+
+### Machine sandbox placement (0.3 development)
+
+Machine metadata `isolationPolicyV1` holds configured provisioner/preset references
+and independent choices for Sessions, bots/channels, and automations/workflows.
+The receiving `session.spawn_new` owner resolves the choice from admitted execution
+context. Public origin labels, environment variables and transport surface do not
+select a work kind. A Directly override requires the existing signed present-user
+confirmation and Machine Manage authority; it belongs only to the current New
+Session draft and is excluded from templates and synced defaults.
+
+New Session describes a stored Machine policy through the same pure
+`selectMachineIsolationWorkChoiceV1` owner. Its `sessionIsolation.proposedOutcome`
+is a proposal, including a draft Directly choice pending confirmation; it grants
+no authority and does not assert preset or native availability. An absent or
+unopened policy has no proposal. Explicit cloud placement and Account/Team/Home
+defaults remain with their existing authoring owners. The receiver alone derives
+trusted work kind and validates overrides and admitted Workflow references.
+
+An accepted Workflow run can retain a saved Session placement in its host context,
+separate from the portable Workflow definition. A saved Machine selects the target
+and keeps that Machine's workflow policy; a saved configured sandbox selects its
+qualified preset reference and lifecycle through the same receiving resolver.
+Missing or changed configured references fail unavailable. Cloud presets use the
+existing remote Machine acquisition. The continuation keeps the captured Project
+files source separate from the guest workspace. The guest materializes the
+selected files before validating the workspace for a new Run.
+
+The canonical creation owner checks existing creation correspondence before
+allocating a policy-selected target. Local placement uses the incumbent managed
+acquire/reconcile owner in resource-bound mode, without enrolling another daemon.
+An inherited remote preset uses the same enrolled acquisition continuation as
+Workflow placement. Home binds the reviewed Session child to the selected preset
+revision. The enrolled daemon re-enters `session.spawn_new` with the original
+requester and Session creation tag, and prepares the workspace on that Machine.
+For a Can-use member, the installed controller opens its Account-owned configured
+preset. Home binds acquisition to the signed Session child and its exact
+controller, and the member remains the Session requester.
+Retry retains that mode and resource identity. The reviewed shared-kept Machine
+policy uses Keep until Delete for its Session guest. Shared-kept selection uses
+the existing managed row and Session association, scoped to the same custody,
+preset revision and controller. A nonarchived Session keeps its association occupied.
+For a Fresh resource-bound guest, Archive and direct Delete end the exact
+admitted Session scope so Home can admit the retained cleanup policy.
+Archiving or deleting the final Session on a Can-use member's guest releases the
+member's birth binding. A new acquisition may rebind the held guest after
+admission. Retrying the original acquisition cannot restore the binding.
+The atomic Session birth owns the exclusive association before target
+installation or execution.
+
+Provisioner `sessionPlacement` supplies locality and native-sandbox support;
+billing and transport do not. Providers' `resolveManagedAgentSandbox` consumes
+the admitted target facts and the policy's native preference. Missing preference
+means OFF for an isolated target, and an incapable explicit ON reports its typed
+unavailable reason before Agent launch. For controller-held sandboxes, the
+qualified preset callback resolves native intent before managed admission;
+Session birth consumes that result. Setup, connected-account materialization,
+host-key trust and Session target lifetime keep their existing owners. These are
+development-source contracts; focused and loaded-runtime evidence are reported
+at the Machine-sandbox integration boundary.
 
 ### Checkout directory mapping (0.3 development)
 
@@ -575,6 +1592,25 @@ These internal development-source contracts do not establish that agent-free
 Project Open is available; its accepted-ref, setup and client integration are
 separate required parts of that flow.
 
+For Session Code on a managed cloud target, the authored Git choice carries an
+explicit hosting repository and branch. Project Open prepares the checkout on
+the admitted target, without requiring the requester's original Machine to be
+online. The native Machine owner supplies a retained repository root only for a
+requester-owned resource whose identity is safe to reuse; older opaque resource
+reports use a fresh Session clone until rebound. The SCM Git owner fetches a
+verified retained clone and creates a separate worktree for each Session by
+default. A finite repository-presence result can prefer a machine within a pool
+tier, but does not authorize checkout or credentials. A selected Home or Team
+GitHub App repository stays bound to its exact installation and repository IDs;
+the server grants a repository-restricted token through the credential-free
+target Git transport, never through the guest environment.
+
+Archiving a managed sandbox Session wakes its daemon to reopen the exact guest
+target. The SCM owner removes only that Session's clean worktree after current
+Session and Project use is excluded, and retains its branch. Dirty, occupied or
+uncertain checkouts stay in place. Ordinary Machine checkouts without managed
+sandbox identity keep their existing SCM retention behavior.
+
 In 0.3 development, Project Open target admission uses
 `server/serverProfiles.ts#isServerProfileHomeIdentity` to relate a daemon's local
 profile id to the caller's qualified Home identity. An alternate identity requires
@@ -582,7 +1618,20 @@ the profile's exact Home connection descriptor and an unambiguous profile bindin
 names, URL equality and advisory descriptors cannot authorize it. Open and its
 private Sync source route retain the local profile for credentials and requester
 custody, while Workspace and Source addressing uses the admitted Home id. Current
-Machine admission and requester authorization remain required.
+Machine admission and requester authorization remain required. If the installed
+target refuses those checks before calling the Project handler, it returns
+`project_open_unavailable` with `effectAttempted: false`. Its failure cause
+identifies whether admission, admission currentness, Home identity, saved profile
+binding, or target currentness failed. An uncertain result after dispatch still
+uses `outcomeUnknown`.
+
+The Session Action owner stamps its authenticated requester Account into approval
+context. Project Open retains the approved Agent's exact Session requester bootstrap
+when selecting execution identity. In 0.3 development, an Agent acting for the Machine
+custodian's own Account may attach the approved raw folder directly. Agents for
+other Accounts, including Team members with Machine access, still require a
+Workspace ref or clone and the existing private-root isolation; the deciding
+person's approval does not replace the original requester's identity.
 
 Finite Project script/preparation, declared Service admission, passive definitions
 and readiness, and local saved-review Actions use the same exact Home admission
@@ -649,7 +1698,8 @@ Completed setup remains the exact target-local success owner's fact, and Agent
 launch still performs the independent setup admission/recheck.
 
 Saved-Source Open uses `projects/sources/projectSourceV1.ts#admitProjectSourceSelectionV1`
-at both the retained UI draft and the admitted daemon boundary. The existing
+at the admitted daemon boundary. The UI submits its captured Source selection
+through `projects.open` without a separate Source-read preflight. The existing
 authenticated Source read route rechecks current visibility on the exact Home.
 Admission compares effective hosting/repository/clone-protocol selection, ref
 and contained subdirectory, applying explicit overrides to captured and current
@@ -662,6 +1712,25 @@ copy also reauthorizes at the existing source-host Sync route. Foreign or
 restricted requester Open still requires the original requester carriers and
 cannot borrow the daemon's full Account credential.
 
+In 0.3 development source, the Open chooser offers accepted checkouts on the
+selected Home by Source provenance or resolved hosting repository identity,
+using `findWorkspaceProjectCandidatesV1`. Remote strings and folder names are
+not identity evidence. Multiple candidates require an exact choice. Confirming
+an existing checkout uses the same `projects.open` attach and private-row writer
+to record Source provenance without changing its accepted Project anchor.
+Attached dashboards open directly within an accepted Source-bound checkout.
+Without one, clicking an attachment on a repository Source opens that same retained
+Source Open chooser, carrying the dashboard selection. Only explicit Open confirms
+the checkout through `projects.open`; after acceptance the client opens the selected
+dashboard. Changing to another Source drops the original dashboard intent. Choosing
+a repository candidate alone does not bind it or grant Artifact access.
+
+Open keeps request and pre-effect admission. Once Account-row acceptance is
+acknowledged, later revocation does not turn the completed Open into an unknown
+outcome; a new Open is admitted afresh. Cancellation and lost row acknowledgements
+retain the existing unknown-outcome recovery. Account-switch display isolation
+remains the UI lifetime owner's responsibility.
+
 In 0.3 development source, Source clone uses the contributed Git materializer
 and GitHub's existing REST metadata owner. Public GitHub repositories can be
 discovered anonymously for HTTPS cloning only when the credential owner reports
@@ -671,13 +1740,42 @@ rejected bound credentials do not fall back to anonymous or ambient machine
 credentials. The forge's observed public visibility, not the saved locator,
 authorizes no-auth cloning.
 Known failures before checkout publication refuse with their typed code.
-Unconfirmed publication, ref selection after clone, and Account row submission
+For a fresh clone, the optional `initialCheckout: { branch, commit }`
+operand establishes local `main` when `branch` is `'main'`, or a detached HEAD
+when `branch` is `null`, at the reviewed full commit before the private clone
+is published. It never repoints an existing destination. The SCM clone
+route verifies the returned snapshot without another Git read. A mismatched
+branch/head returns `SCM_SOURCE_CHANGED`; missing head evidence returns
+`COMMAND_OUTCOME_UNKNOWN`. Both preserve the created `destinationPath` for
+reconciliation. The internal Project materializer forwards this operand and
+skips its later branch checkout. A full commit in Open's `ref` uses this same
+operand with a detached HEAD; branch names retain ordinary branch selection.
+The branch-only `initialCheckout: { branch }` instead checks out that remote
+branch with its upstream before publishing. `authentication: 'connected_account'`
+requires the GitHub provider's bound-account HTTP materialization. The controller
+keeps the header and forwards smart HTTP for the admitted repository over the
+holder's binary streams. Target Git uses an operation-local, credential-free
+loopback URL rewrite; no account token enters target arguments, environment,
+files or output. The native endpoint ends with the Git operation. Target push
+and branch publication use this same transport and connected-account owner;
+ordinary local Git credential behavior is unchanged. Authenticated clone output
+is omitted from its result.
+Managed Session preparation runs this same controller-side clone owner through
+the native holder's workspace-only stdio channel, before starting an Agent.
+Reservation, Git, publication and readback share the target workspace source.
+A terminal branch-selection failure after cloning returns `refused` with its
+SCM code and a content-free `failureCause` naming `project_open.checkout_ref`.
+The retained operation carries the same cause and original Open receipt.
+Unconfirmed publication, uncertain worktree effects, and Account row submission
 retain `outcomeUnknown` rather than authorizing replay. Open's existing redacting
 file logger records failed and uncertain settlements, including the underlying
 materialization error. Forge throttling stays `REMOTE_RATE_LIMITED` through SCM,
-Open and its retained draft, with `retryNotBeforeMs` only when supplied by the
-forge and a connect-account hint for anonymous requests. The person retries with
-a new explicit Open; there is no automatic retry. Compact Open pages expose the
+Open and its retained draft. GitHub repository discovery retains the HTTP status
+and provider cause for permission refusals and throttles. A forbidden response
+with `Retry-After` alone stays `REMOTE_REJECTED`. An anonymous quota refusal can
+suggest connecting GitHub. An identified secondary throttle gives a retry time
+without that prompt.
+The person retries with a new explicit Open. Compact Open pages expose the
 same cancellation path as desktop Cancel through the canonical page header,
 returning to the origin while retaining draft choices. These source contracts
 do not certify the loaded daemon.
@@ -687,6 +1785,12 @@ snapshot owner, including entry history and commit capture/settlement handlers.
 The host still rejects advertised capabilities without their handlers; Open
 does not bypass that registry or fabricate repository visibility for saved
 locators. The canonical clone parser supplies the provider URL-safety defaults.
+
+In unreleased 0.3, failed hosting-repository reads retain the canonical Action
+failure cause through `scm.hostingRepository.get`. Public Profile metadata
+preparation returns that cause instead of replacing an authentication refusal
+with an unavailable-visibility result. Private and unknown visibility keep
+their existing handling; no provider exception prose is added to public metadata.
 
 Where the daemon's incumbent Action Operations observer is available, the
 receiving Open route observes the original attempt once and `outcomeUnknown`
@@ -712,6 +1816,56 @@ Open reports that exact initial prerequisite refusal as not started; later,
 replayed or uncertain failures retain their existing effect/outcome classification.
 No background requester controller or custodian-credential fallback is implied.
 
+### Reading and stopping an admitted operation (unreleased 0.3)
+
+The requester can call `action.operations.list` with the retained Home and
+Machine to discover their operations and terminal outcomes, including those
+admitted through a Team grant. Get and Cancel also take the operation id.
+Home routes the signed request from either an Account bearer or a paired-terminal
+credential to the current installation. Terminal credentials retain their
+automation authority. The daemon's operation owner lists and looks up operations
+under the requester's Account and signals cancellation to a supported active
+operation. List omits another Account's operations. Get and Cancel return
+`not_found` for those addresses.
+The requester operation uses a per-invocation sealed codec. It needs no grant on
+the executor Machine or access to its content keys. The carrier is scoped to
+the addressed Machine and requires the current 0.3 Home and daemon.
+On the receiver, the exact local call uses the verified requester proof
+retained on the current authorization. The installation may also sign the
+exact Machine lookup under the signed operation purpose. The lookup applies the
+requester's own Machine access when selecting its response.
+For a pending Deploy, the daemon can sign the existing pending-cancel request
+for that same opened Cancel address. Home's pending owner matches the stored
+requester, operation and installation before applying its Source and revision
+checks.
+0.2 Homes retain the ordinary Machine RPC.
+
+### Presented workspace observation (0.3 development)
+
+Presented Session composers, Git panes and Reviews, and Project Changes/Git
+retain the same workspace observation through `ScmStatusSync`'s existing
+`ScmAutoRefresh` demand owner. The authenticated Machine's
+`scm.workspace.watch.v1` request holds native observation until its last
+presented consumer releases it. Changes enter the existing
+`invalidateCoalesced` workspace queue; Session and Project refreshes consume
+that queue. File details consume the resulting snapshot revision, including
+edits whose Git status and line counts stay equal. Unchanged fallback reads
+retain snapshot identity.
+
+The selected SCM backend supplies ignored paths and observation inputs. Git
+owns its administrative/configuration paths and ignore rules. Linux enrolls
+one directory watch per visible directory, including new directories, and
+re-filters after ignore-rule changes. macOS and Windows use native recursive
+observation without a traversal filter. Named metadata inputs reuse the shared
+file-watcher owner. Hidden workspaces release this observation; existing
+agent-mutation refreshes keep their own lifecycle.
+
+An OS watch-limit failure (`ENOSPC` or `EMFILE`), unsupported backend or older
+Machine settles as typed unavailable with the existing SCM error presentation.
+The incumbent external-editor fallback remains available. Observation adds no
+retry timer, watch cap, setting or persistent state. These development-source
+contracts do not certify a loaded daemon or a platform not exercised by QA.
+
 ### Accepted Session checkouts and the private Project library (0.3 development)
 
 The daemon's `sessions/onHappySessionWebhook.ts` enrolls a checkout only after
@@ -724,18 +1878,183 @@ SCM's inspected repository root is enrolled while the Session keeps its selected
 nested directory. Proven hosting facts come from the selected SCM contribution,
 not a second remote parser. Non-repositories are not enrolled automatically.
 
+For a new native linked checkout, Git's ordered worktree registration proves the
+main checkout (or bare repository) root. The shared WorkspaceRef materializer
+accepts that main root first and uses its existing parent inheritance for the
+linked checkout. Open applies the same proof before the first daemon report;
+creating a worktree from an accepted checkout inherits that exact source's
+Project. Explicit managed-child parents take precedence. Existing accepted refs
+keep their anchors without recreating an absent main ref. An administrative
+directory alone, including an unproven separate-git-dir main, supplies no parent.
+
 Protocol's `projects/projectListProjectionV1.ts` is the shared UI/CLI projection
 of accepted refs and Home-qualified organization rows. It groups by retained
 Project anchors, never by guessed repository identity. Hide/Show changes only
 `hidden` on the anchored organization row through `projects.visibility.set`
-and caller-revision CAS, retaining pins and context. New accepted checkouts can
-join a uniquely proven anchor without clearing Hide; identity enrichment does
-not move an existing anchor. Unknown or ambiguous associations do not merge.
-`projects.list` is an Account Action: hidden Projects are omitted unless
-`includeHidden:true`, exact checkout addresses stay separate from presentation
+and caller-revision CAS, retaining pins and context.
+
+Grouping (owner 2026-11-08) is decided at two moments, both by
+`resolveWorkspaceProjectKeyV1`: when a checkout is accepted, and when an
+accepted checkout that is still its own Project first learns its repository
+identity (`enrichWorkspaceRefV1` with the accepted census). It joins the anchor
+of the earliest-added checkout with the same Source or upstream repository
+(`repositoryIdentity`, resolved by the SCM owner from the branch's tracking
+remote). Checkouts without a remote stay separate, and forks separate by their
+own repository. A known identity never regroups a checkout again. The person's
+grouping is the checkout's explicit key: `projects.workspace.update {projectKey}`
+joins an existing Project of the Home, and `projectKey: "self"` separates the
+checkout (`resolveWorkspaceGroupingV1`). Existing duplicates are joined this way,
+never merged automatically. Nothing else is rewritten: Sessions keep the key they
+were stamped with, and a Project's Sessions, memory and usage are selected by
+`projectScopeKeysV1(group)`, the anchor plus each member's own id. The other
+direction has one owner too: `resolveSessionProjectKeyV1` maps a stamped key (or a
+stale `metadata.projectId`) to the Project it belongs to now through
+`createProjectAnchorOfKeyV1`, so context, prompt stacks, reach and saved
+`projects` facets follow the group. Home queries (`projectSessionListFilterHomeQueriesV1`
+with `workspaceRefs`, `usageQueryToAnalyticsRequest` with `projectScopeKeys`) send
+the whole scope, and Usage options and the work ledger roll member keys into the
+Project.
+
+`projects.list` is an Account Action that lists the Projects the person added.
+A Project is listed when its organization row exists and is not hidden, or, with
+no row, when it was opened or set up from a Source. Opening adds it: the host
+`projects.open` owner sets `hidden:false` on the requester's organization row
+(keeping its other fields) when it accepts an Open invoked directly by any
+caller (UI, CLI or an agent), but not when Open runs as a reviewed child of
+another Action, such as a Session's project files. A folder only a Session
+brought is unlisted ("From your sessions" in the + menu, newest first) until
+`projects.visibility.set {hidden:false}` adds it. `includeUnlisted:true` returns
+those too (each item carries `listed`), and hidden Projects are omitted unless
+`includeHidden:true`. Exact checkout addresses stay separate from presentation
 keys, and incomplete or explicitly limited results report their coverage.
 The Projects renderer opens full checkout addresses and does not enroll folders;
 folder selection goes through the admitted Open workflow.
+
+### Workspace source (0.3 development)
+
+Readers and writers of Project and Session workspaces reach files, metadata,
+commands, tools and change events through one port, `WorkspaceSource`
+(`apps/cli/src/workspaces/source/`). The source is chosen once per admitted
+request by `selectWorkspaceSource`: this Machine's disk (`localWorkspaceSource`,
+today's native leaves) or, when the Session placement owner supplies
+`resolveWorkspaceTarget` to `createFilesystemEffectAdmission`, the Session's
+execution target or an attached managed Project. The filesystem RPC registrar, the daemon filesystem Action
+executor, the SCM registrar and the native-transfer registrar bind that decision;
+Session runtime work reads the hosted Session scope's `workspaceSource`
+(`bindHostedSessionWorkspaceSource`). Consumers read `currentWorkspaceSource()`.
+
+For an existing remote workspace, the selected controller invokes the
+`machineProvisioners` contribution through `machines.managed.acquire`.
+Coder lists workspaces for the selected Connected Account and binds the selected
+`existingWorkspaceId`. The SSH contribution binds a saved `remoteHostId`.
+`prepareManagedWorkspaceAttachment` establishes the native transport and probes
+the guest for holder support before Home admits the prepared attachment.
+Home records an existing resource with manual lifecycle responsibility and
+`until-delete` retention; policy admission (`admitManagedPolicy` and
+`prepareManagedPolicy`) refuses retention sweeps on `until-delete` rows with
+`permission_denied`. The bootstrap path uses the guest's existing user.
+See [SSH credential custody](encryption.md#private-remote-host-catalog-03-development).
+
+After the folder picker returns a path, `projects.open` uses
+`materialization.targetManaged` to write the managed V2 Project workspace row.
+The runtime address includes the Home, Project workspace ID, managed resource
+ID, controller Machine and installation IDs, and guest root path.
+Clients route the effect to the controller. `readWorkspaceSourcePlacement` and
+`selectWorkspaceSource` use the exact managed address at admission.
+An unavailable attachment settles as `workspace_target_unavailable` when there
+is no target to bind. A matching directory on the controller cannot satisfy
+that address. A warm target is bound to that exact managed address (including
+the controller `installationId`) and requester Account; a different requester
+Account or a replaced controller installation settles as
+`workspace_target_unavailable` rather than reusing the channel or falling back
+to local disk.
+
+`sessionTargetWorkspaces.ts` owns the attached workspace source by exact
+address and requester Account. Its Agent-less holder runs in `workspace` stdio
+mode over the provisioner's stream. In-flight work, watches and Project PTYs
+hold the channel while they use it. The last release closes the channel and
+the holder exits. A later demand opens a fresh channel, including after a drop.
+The retained attachment by itself opens no channel, and stopped or idle
+managed Projects perform zero background provider polls or retry timers; a
+stopped provider refusal (`managed_power_required`) settles after that single
+demand attempt until an explicit user action or active-surface reconnect. An in-place Session
+uses its own Agent holder in the guest, independently of the Project's
+panel channel.
+
+Applying a saved Session workspace Return to a managed Project reads the
+requester's accepted workspace row, then uses that Account's registered
+Project holder. If the attachment lifetime ended, the Project target owner
+restores it on demand. The controller streams the reviewed entry to the
+holder's native confined writer, which stages it in the guest's private
+workspace-sync directory and uses the same preimage and recovery rules as
+local Apply. Staging uses the native helper's filesystem operations and
+requires the helper provisioned by the controller.
+
+The binding uses AsyncLocalStorage because the canonical Action dispatcher
+rebuilds the admitted context into the protocol-owned `ActionExecutorContext`,
+which must not carry host-private objects; other host-private request facts
+(server URL, requester credentials, SCM command runner) ride the same mechanism.
+Work outside a request or Session is Machine-level and reads this Machine's
+disk. Deferred work captures its source: upload finalize uses the source chosen
+at init, a workspace watch keeps its source for its lifetime, and watch
+subscriptions and the SCM status-snapshot cache are keyed by source id plus path.
+Tests replace the unbound default with a failing source
+(`replaceUnboundWorkspaceSource`), so a consumer that escapes its captured source
+fails instead of reading this Machine. The default resolves at call time; a
+chunk-split bundle test (`workspaceSource.bundle.test.ts`, the shipped CLI
+bundler settings) proves it whichever module enters the graph first.
+
+The local source returns bytes from regular files only. `open` and `readFile`
+open non-blocking and check the opened handle, so a FIFO, socket or device
+(including one reached through a link) settles as `workspace_file_not_regular`
+instead of parking a daemon filesystem thread or streaming `/dev/zero` into
+memory; directories keep their `EISDIR` reads. `open(path, { noFollow: true })`
+also refuses a final link, which export hashing uses because its scan already
+classified the entry as a regular file. This matters where the daemon reads a
+folder another person can write, such as a Manage viewer browsing a Can use
+member's folder.
+
+A managed Project's presented Files and Git demand survives a controller disconnect.
+The authenticated Home reconnect signal reattaches the current watch and revalidates
+both sources through their existing admission paths. The first ready reply from a
+managed watch also refreshes Files. A retained Project can therefore recover a
+listing refused during controller startup even when Git is already current. A
+Project without a usable Git watch still revalidates on the reconnect signal.
+Git keeps the last successful snapshot while the replacement watch attaches and
+the recovery read settles. Closed surfaces release demand.
+
+See [managed Project recovery states](surface-states.md#managed-project-recovery-03-development)
+for the presentation of these observations.
+
+Path policy stays in `filesystemPathAuthorization.ts`: it uses this Machine's link
+facts only for the local source; a target confines each operation to its root
+with its own facts (`confineWorkspaceTargetPath`) and never falls back to this
+Machine's disk. The target implementation is `createHolderWorkspaceSource`
+(`holderWorkspaceSource.ts`): commands run as holder streams in the target
+(`resolveExecutable` = holder `which`, tools = the target's own `rg`/`difft`),
+and file operations run the process-custody helper in the target through a holder
+stream: the confined read exchange (the helper's 1 MiB preview budget),
+`workspace-confined-meta` (lstat, stat and realpath following links only inside the
+root, list, readlink), `workspace-confined-write` (put with an `absent`/`any`/sha256
+expectation published by no-replace rename, mkdir, rename) and observe+delete for
+removal. Watches are holder `watch` streams. Creating symbolic links has no operation
+and rejects with `workspace_source_operation_unavailable`; none falls back to this
+Machine.
+
+A managed Project's provider refusal keeps its typed code through target preparation
+and the workspace holder channel. Files and Git can use `managed_power_required`
+from the provider to offer the existing Start action for the admitted workspace.
+If the Coder channel closes during an external Stop, the replacement stream
+admission can receive the settled power state through Coder's workspace watch.
+That observation ends when the Stop settles or the admission is cancelled.
+
+Streaming producers (checkpoint materialization from `git cat-file`) write through the port's `openWrite` stream; workspace-export readers (manifest scan, file hashing, transfer resolution) read the exported workspace through the source, while export import/promotion into a sync or handoff destination stays this Machine's directory owner. Copy installs through `installWorkspaceTree` (stage beside the
+destination, swap, restore on failure); folder ZIP download, prepared entry
+exports and prepared entry imports stage through host temp space and reuse the
+existing ZIP and confined capture/apply owners. Language servers of a target Session start inside the target through the source's long-lived `spawn` (`apps/cli/src/lsp/sourceProtocol.ts`); LSP sessions and roots are keyed by source. Machine members working in a target Session are served by the target's source: no per-member OS identity exists inside the container, so the container boundary, the source's workspace-root confinement and the member's Session access admitted at ingress gate the request (owner ruling 2026-11-12); without admitted Session access a member is refused, and this Machine's disk keeps the requester-isolated native channel.
+
+In 0.3 development, Copy once supports unborn Git repositories, copying the
+named branch and working files without requiring a first commit.
 
 ### Project definitions and guarded files (0.3 development)
 
@@ -749,7 +2068,7 @@ the original text rather than serializing the stripped projection, preserving
 untouched known and unknown values. Raw saves submit the intended text unchanged.
 
 CLI `workspaces/projectSetup/projectDefinitionInspection.ts` owns passive native
-detection. It returns tool/file/target references and separate environment and
+detection. It returns tool/file/target references and separate toolchain and
 Devcontainer selections, never copied command bodies. Unreadable, invalid or
 dynamically unresolved sources produce per-file partial diagnostics while keeping
 successfully detected entries. Inspection does not evaluate project code, launch
@@ -758,25 +2077,81 @@ package-manager selection live in `nativePackageScripts.ts`, shared with Local
 Services rather than reconstructed by each consumer. Detection is not proof of
 installed-tool availability or completed setup.
 
-The strict `projects.inspect` Action takes the qualified checkout address
-`{serverId, workspaceId, machineId, rootPath}` under `workspace` and returns
-`{definition, detection, importCandidates, commands, tools}` and the development
-`setupReadiness` projection. The definition includes exact file
-text and its absent/present basis. CLI
+In unreleased 0.3 source, the strict `projects.inspect` Action takes the qualified
+checkout address `{serverId, workspaceId, machineId, rootPath}` under `workspace`.
+The `applications` read also returns the native owner's observation time. At the
+existing UI Action acceptance boundary, the requesting Account records a compact
+`repositoryObservation` on its exact private WorkspaceRef through the existing
+mode-aware Account-row writer. The daemon's read Action receives no new write
+authority. The observation contains
+the observation time, coverage, checkout-relative application framework/runtime
+declarations, and presence of the conventional Dockerfile/Compose files at the
+checkout root. `absent` requires an observed absence; refused or uninspected files
+remain `unknown`. The Source binding is captured at publication, and later row
+reassociation cannot relabel the saved observation. A partial inspection retains
+an existing same-Source observation and its original timestamp; the first partial
+observation may be recorded when none exists. These are last observed facts, not
+current repository state or deployability. Your code opts into the Source read
+owner's join over the existing opened private checkout census: it selects the
+latest observation whose saved and current Source id/revision both match. Missing
+or unavailable Account data stays unknown. Other Source pickers demand no such
+facts, and no row starts an inspection, scan or timer.
+Its optional `read` selects demand at the same query owner: Overview and rail pass
+their displayed `detectedRows`; Scripts (the default) reads every undeclared finite
+Script reference (name and file, no per-row native resolution) and named Script
+availability. Package discovery inside a repository skips paths its SCM ignores
+(Git's standard exclude sources; tracked force-added files stay); a folder without a
+repository is walked completely. A repository that cannot answer (for example Git's
+`safe.directory` refusal) also keeps the complete walk, and
+`scm/readRepositoryIgnoredPaths.ts` logs one warn per root to the local log file.
+The ignore read does not wait behind the Git worktree mutation queue. Every result carries a `revision` hash of its
+projection; a caller that passes the `revision` it holds as `ifRevision` gets
+`{unchanged: true, revision}` with no body when the current projection is equal.
+The UI keeps the last-good Scripts read per checkout and credential (a credential
+mutation evicts it) and revalidates it that way on revisit.
+`imports` reads complete compact offers across usages; `guidance` reads known
+Script/Service declarations and exact native counts, files, coverage and diagnostics.
+The editor reads only the lossless author document. Explicit `create` reads the
+lossless document and complete qualified offers for available, unambiguous
+preselection. Opened native rows request `detail` with exact `{source, usage}`
+selections, while `tools` reads toolchain alternatives and every observed tool
+requirement, including package managers, without native invocation rows.
+Services selects service invocations; setup reads requester-bound review/readiness;
+placement reads the manifest projection; execution reads an exact named command's
+execution-input hashes and selected toolchain hashes. An execution read without a
+command needs only the toolchain basis. Editor, Create, import/detail/tool/guidance,
+placement and execution reads do not request setup readiness; their execution
+owners retain fresh admission checks.
+Overview and rail return only displayed detected rows when the project file is
+absent or invalid, with aggregate counts, displayed file-group counts and distinct
+source filenames in `detectionSummary`. Valid compact Scripts views keep script,
+toolchain and setup facts but omit unrelated Service declarations; the Services,
+editor and execution readers retain their own complete manifest. A valid declared
+widget needs only named script invocations and fresh readiness. Full discovery still owns coverage and
+diagnostics; selecting fewer rows does not hide a partial read or change import
+ambiguity. Every read retains the exact absent/present file basis. Import, detail
+and tools reads explicitly mark their declaration projection
+`definitionScope: 'statusOnly'`; consumers cannot treat that status as a complete declaration list.
+Only editor and Create reads include lossless raw text/original fields; Add requests
+the editor read on click before its guarded write. Compact Scripts/import reads
+omit invocation previews, and presentation reads omit execution hashes. The shared
+UI reader keys demand by
+checkout, credential scope and read selection so a preview cannot satisfy editor
+demand. CLI
 `projectNativeResolution.ts#inspectProjectImportCandidates` owns the import
 selection projection: offers are available, unavailable, unresolved or ambiguous,
 and only verified available, unambiguous offers are preselected. Passive PATH
 resolution proves tool presence, not a pinned version; an unproved requested
 version stays unresolved. Plugin detection offers also stay unresolved until
 admitted effect resolution. Inspection runs neither version commands nor plugin
-command/environment effects. Native import offers and named manifest native
+command/toolchain effects. Native import offers and named manifest native
 commands carry optional `invocation` facts (`tool`, native `args`, `cwd`, requested
 version), supplied by the same static intent owner as launch, even when the
 installed tool is unavailable. They never copy a package script body into argv.
 Tool rows derive from those references, detected toolchains and static Mise
 tool declarations, not a fixed prerequisite inventory. `requestedVersion` is
 the declaration; optional `version` is an observed installed fact, and
-availability reports host presence, not satisfaction inside a native environment.
+availability reports host presence, not satisfaction inside a native toolchain.
 The managed JS-runtime owner resolves installed npm/yarn/pnpm metadata to the
 actual JS entrypoint and an absolute runtime tuple, preserving its PATH overlay;
 arbitrary PATH/Corepack shims do not establish installed manager/version facts.
@@ -813,11 +2188,22 @@ revision-qualified environment binding references, not secret values. Configured
 Action invocation approval and actual human setup consent remain independent.
 The approving-Account client in `projectSetupTrust.ts` consumes the reserved-row
 and persisted Account-mode contract in [encryption](encryption.md#project-setup-trust-03-development-source).
+Finite setup admits consent once at entry and carries it through the run; withdrawing
+a remembered grant affects the next invocation that needs setup effects. Exact
+reviewed-byte comparisons, adapter leases and local Stop/cancellation still apply
+before each command. If every command succeeds but the final review finds changed
+bytes, the run returns success without recording completion, so the next invocation
+reviews and runs the new setup. Environment-only preparation still refuses changed
+configuration.
 
 The safe `reviewedEffect.presentation` carries authenticated saved-secret display
-names and read-only provenance from the incumbent SCM backend: the project-file
-path, repository HEAD, branch and observed modified/untracked state. Missing
-labels stay null and unavailable SCM stays explicit. Repository HEAD is context,
+names and explicit provenance availability. In current 0.3 development, the
+preparation owner consumes the host-selected execution identity: only an
+unrestricted host owner reads repository HEAD, branch and modified/untracked
+state through the incumbent SCM backend. Member or unknown identities receive
+unavailable provenance without daemon SCM execution. Open, passive inspection,
+Services and Agent preparation share that owner; later execution reviews reuse
+the admitted presentation. Missing labels stay null. Repository HEAD is context,
 not proof that the reviewed file bytes were committed; clean or ignored files
 without that proof remain unknown. These labels and repository context are
 excluded from the semantic effect and execution-environment digests. Renaming a
@@ -831,8 +2217,10 @@ installed tool identity/version; execution still consumes the complete resolved
 launch tuple. Equal installed versions in different directories do not invalidate
 cross-Machine setup consent. Selected config overlays and contained executable
 bytes remain reviewed inputs. The ordinary setup-authoring prompt and read-only
-GUIDE disclosure forward `projects.inspect`'s same commands/tools facts without
-guessing installed versions or treating advisory availability as admission.
+GUIDE disclosure consume `projects.inspect`'s `guidance` selection: known
+declarations, exact native counts/files and partial-read diagnostics, alongside
+current worker preferences. They do not qualify native invocations or guess
+installed versions, and advisory facts never supply admission.
 
 The strict `projects.prepare` input can retain a review preference as
 `consentScope:'thisTime'|'untilChanged'`, only beside the existing
@@ -864,21 +2252,71 @@ waiver. Scripts, Services setup and Session cards share this decision owner and
 the same This time (default), Until it changes and Skip control. A skipped Service
 setup declines the waiting Service intent; it does not report setup success.
 
-`projectSetupSuccess.ts` stores completion under the target's Happier home,
+`projectSetupSuccess.ts` stores confirmed setup progress under the target's Happier home,
 outside the checkout and Workspace Sync. Reuse requires the same qualified
 target, platform, reviewed effect, setup inputs and environment references.
-Execution invalidates that fact before a new attempt; only observed success of
-every applicable setup step can write it again. Consent is not completion.
+In development source, each observed zero exit checkpoints the confirmed command
+prefix; an explicit retry skips that prefix only after matching its reviewed basis
+at admission. Setup is complete after every declared command and required native
+environment finishes successfully. A new explicit Setup request reviews and
+runs the setup again when it was already complete. An exact completion produced
+while the request was waiting can satisfy it. Dependent Script, Agent and
+Service launches can reuse an already completed setup. Changed bases and
+explicit teardown invalidate prior progress. A checkpoint write failure leaves
+the outcome uncertain and does not emit setup settlement. Consent is not completion.
+
+Development-source SCM removal, PR temporary-worktree disposal, Storage checkout deletion/retirement and committed
+Sync-copy retirement consume
+`projectCheckoutRemoval.ts` at their existing filesystem effect boundary. The
+owner captures the accepted Account workspace and Project association before
+bytes or references move, and runs `projects.prepare` with `phase:'teardown'`
+under the containing removal operation's review, Stop and output lifetime.
+Cleanup failure preserves the checkout; the removal's explicit `skipCleanup` choice
+removes it without executing cleanup. Storage's final Trash collection and
+restoration do not repeat teardown. Member-owned managed allocations reuse the Session
+native member preparation and read bridge for cleanup; the original Account and
+operation remain in the host, and Storage retains its existing native Trash move. Successful removal publishes the existing
+Machine Service observation after filesystem and reference effects settle,
+using the captured original root and identity; an unassociated folder has null
+workspace and Project fields. Private managed Session deletion carries its original
+requester and removal operation to the directory owner while the Session exists;
+cleanup and the exact native removal closure are prepared before Home deletion.
+After Home confirms deletion, that retained closure removes the directory and
+settles the fact. A Home refusal preserves the directory. The post-deletion listener
+supplies no executable authority. Remote Sync retirement carries the same live
+operation through its admitted target request, so target cleanup review, output
+and Stop remain part of the source retirement operation.
 
 Development `projects.inspect` readiness uses `projectSetupPreparation.ts#inspectProjectSetupReadiness`
 to compare target completion with the current passive `successBasis`, using the
 captured requester's private review context, never custodian settings. Retained
 operation success is history, not current readiness. Inspection captures contained
-files, native references, adapter versions and provenance without acquiring native
+files, native references and adapter versions, with SCM provenance only for an
+unrestricted host owner, without acquiring native
 production or invoking a plugin's effect-capable command resolver. When those facts
 cannot establish readiness, including unresolved plugin-native setup, it returns
 typed `unknown`. Native evaluation belongs to the admitted execution lifetime after
 setup consent; inspection neither evaluates setup nor grants consent.
+
+Development-source SCM removal, PR temporary-worktree disposal, Storage checkout deletion/retirement and committed
+Sync-copy retirement consume
+`projectCheckoutRemoval.ts` at their existing filesystem effect boundary. The
+owner captures the accepted Account workspace and Project association before
+bytes or references move, and runs `projects.prepare` with `phase:'teardown'`
+under the containing removal operation's review, Stop and output lifetime.
+Cleanup failure preserves the checkout; the removal's explicit `skipCleanup` choice
+removes it without executing cleanup. Storage's final Trash collection and
+restoration do not repeat teardown. Successful removal publishes the existing
+Machine Service observation after filesystem and reference effects settle,
+using the captured original root and identity; an unassociated folder has null
+workspace and Project fields. Private managed Session deletion carries its original
+requester and removal operation to the directory owner while the Session exists;
+cleanup and the exact native removal closure are prepared before Home deletion.
+After Home confirms deletion, that retained closure removes the directory and
+settles the fact. A Home refusal preserves the directory. The post-deletion listener
+supplies no executable authority. Remote Sync retirement carries the same live
+operation through its admitted target request, so target cleanup review, output
+and Stop remain part of the source retirement operation.
 
 `projectFiniteAction.ts` owns `projects.prepare`, `projects.script.run` and
 `projects.compute.exec` intake through the shared Action policy and authenticated
@@ -901,9 +2339,49 @@ the requested command settle only on actual exit. Unconfirmed Stop or native
 cleanup retains custody rather than settling cancellation. These finite commands
 do not manufacture Sessions or enter Agent-start admission. The incumbent mounted
 `session.terminals.run_script` path consumes this same finite owner instead of a
-private shell `initialCommand`; literal interactive terminals remain unchanged.
+private shell startup command. Current terminal writers use typed launch intents.
+The shared request parser accepts the 0.2 `initialCommand` field only as a reader
+seam and normalizes it to `shell_command` before admission. The same platform
+shell resolver and PTY owner consume that intent; it does not grant Agent
+interactive authority. An older daemon's rejection of a typed `package_script`
+request surfaces the existing daemon-update result for that operation, without
+retrying as shell text or disabling ordinary shell and attach operations.
 These are development-source contracts, not a claim of released availability or
 completed package and loaded-runtime certification.
+
+Development `machines.services.exec` enters the same Action-operation lifecycle
+for finite service commands. Its default is Ask with `danger` safety. The target
+daemon selects the current mounted service and exact generation, checks the
+requester's current Environment permission, and repeats that check at the native
+spawn boundary. Literal argv reaches the existing Compose/Exec owner without a
+PTY or caller-selected host context. Finite results retain the existing bounded,
+redacted stdout/stderr and exit code; Workflow completion classifies a nonzero
+exit as a command failure while preserving that output.
+
+Cancellation or a lost native exit acknowledgement is `outcome_unknown`, not a
+successful cancellation or permission to replay. The existing native admission
+retains uncertain custody. Withdrawal of requester/read authority withholds
+finite output even when the native effect has settled. The closed wire target
+also names a Deployment candidate, but candidate execution and current-service
+`run` remain typed unavailable until P41 admission and P42's application-versus-host
+environment carrier are consumed by this same executor. This is an unverified
+development-source slice, not a claim of released or loaded-runtime support.
+
+A watched, not-yet-deployed Machine service (an adopted Machine watch) takes
+finite `exec` commands and `service_shell` terminals too (Plan 30 §3.2c). The
+Machine-scope approval that selects the watch, the same admission used for its
+control and logs, is the only caller check; there is no Environment to check.
+An optional `service` on the `current` exec target and on the `service_shell`
+launch selects one Compose member of a project-level watch. The watched plugin's
+optional `ManagedServiceNativeLifecycleV1.serviceExec` role validates it against
+that resource's own members and requires it when there are several. It also
+returns the literal launch, which the plugin's own invocation Exec authorizes
+and the existing `admitNativeServiceCommandForHost` /
+`withAdmittedServiceShellForHost` owners run. A watch receives no Happier
+secrets, so the launch carries an empty masking lease. One-off `run` stays
+unavailable, and an Environment service refuses a `service` selector because it
+is already a single member. An adapter without the role keeps exec and shell
+unsupported.
 
 Fresh Project-custody interactive terminals and Restart use that same current
 preparation owner before opening a shell. The PTY consumes B4's complete
@@ -912,6 +2390,635 @@ a login shell or restoring variables removed by native resolution. Restart revie
 before Stop and revalidates after retirement; refusal leaves the incumbent intact.
 Warm exact-custody reuse does not reactivate setup. Literal non-Project terminals
 retain their existing launch behavior.
+
+Interactive Machine terminal RPC requires host-stamped `present_user` authority;
+a current Machine grant does not turn Agent automation into a person, and a
+Session-origin call cannot borrow interactive custody. This applies
+to discovery, reconnect/output, input, resize, restart and close at the same PTY
+owner. A typed `package_script` launch still delegates to `projects.script.run`
+and its finite approval/output lifecycle rather than granting interactive custody.
+Its installed runtime passes the same held isolation context through setup,
+native environment evaluation, Script and explicit-argv final launch; unavailable
+isolation refuses the effect rather than falling back to the custodian identity.
+After person, requester and root admission, Project shells pass the daemon's same
+held isolation context to the shared Exec finalizer. The host-private
+`person_break_glass` kind is reserved for the present Machine custodian under the
+shared-Machine contract below; SDK requests and terminal DTOs cannot supply it.
+Installed native plugin and built-in environment helpers retain the admitted
+request's local cancellation and physical custody. They do not re-read Home
+authorization at each helper effect; the next request observes revocation.
+The raw Machine Bash RPC likewise refuses automation, including Action-bound
+requests; finite Agent commands must use their owning Workspace execution path.
+
+### Shared-Machine execution and filesystem custody (unreleased 0.3)
+
+The Workflow Run composer identifies the selected Machine's custodian before
+Start through `WorkflowRequesterDisclosure`; this is presentation of admitted
+Machine facts, not a second admission check. `Can manage` includes Machine use
+and administration, but neither Use nor Manage adds a private Run reader.
+Revocation is enforced at the next Start or fresh Machine read. Already-admitted
+finite work is not cancelled by withdrawing the grant.
+
+Machine `use` admission also permits requester-owned Workflows and schedules.
+Each direct Run and scheduled occurrence consumes the existing Machine-grant
+owner; revocation refuses the next admission while admitted Runs finish. The
+review discloses full Account sign-in custody for the Run or trigger lifetime.
+The daemon selects the guest's retained context and own Connected Account
+credentials, never the custodian's profile or native login. Lost custody returns
+`requester_custody_unavailable` with re-save-on-this-Machine recovery (start again
+for a direct Run). Machine access grants neither Account server access to the
+other's private Runs. See [requester custody](encryption.md#access-keys) for
+delivery, lifetime and terminal cleanup.
+
+MI-1 extends that existing launch boundary to admitted non-owner execution,
+including person PTYs, raw argv/shell execution and third-party stdio MCP Test,
+probe and ordinary Session launches. Ownership comes from the verified Machine
+admission's requester and custodian on the same Home/installation; a Team role,
+Manage grant, caller-selected username or Session editor does not establish it.
+Only an authenticated present custodian may receive the host-private
+`person_break_glass` path. Non-owner execution selects the canonical requester
+identity before policy-off, neutral-cwd and trusted-system-tool exemptions.
+The 2026-11-02 owner ruling amends MI-1's mandatory member placement: sharing
+is for trusted people, not a sandbox against malicious guests. Localhost reach
+is accepted, including other people's development servers.
+
+`resolveHostRequesterAgentPlacementForHost` consumes the shared
+`resolveMachineAgentExecutionPlacementV1` policy projection. Linux with enabled
+`memberProvisioning: 'linuxUsersV1'` selects `member`; otherwise every requester
+uses the owner's Agent placement (`sharedAgent` when isolation is enabled,
+`daemon` when disabled). macOS and Windows do not provision member users.
+Native readiness is still required for an enabled isolation transport; a broken
+member setup never silently falls back. Unknown requester custody still refuses.
+When Machine policy selects `daemon` (the owner turned isolation off), Machine
+RPC uses that placement for every Home-admitted grantee's own work, Use as well
+as Manage, person or Agent (owner ruling 2026-11-23): open, files, Project
+scripts, Services and source control, including Git push and forge actions such
+as opening a pull request. `isRequesterOwnWorkPlacedOnDaemonForHost` is the one
+decision; `machineRpcAuthorization`, Project Open and the MCP stdio admission
+(`assertMcpStdioExecutionSupported`, which starts a guest Session's own MCP
+servers) consume it. An unread
+policy, an enabled policy and an enabled-but-unavailable policy never select it,
+so Use keeps working inside isolation or keeps its typed refusal
+(`agent_isolation_unavailable`, `machine_manage_required` for source control).
+The policy is unread until the daemon's Machine registration settles. A Session
+start that arrives then (`createSessionAgentIsolationMemberPreparation`) waits
+once for that registration through the launch context's `awaitReadable`, bounded
+only by the request's own cancellation, and then decides on the real policy;
+a settled daemon pays no wait or extra read. A start cancelled first, or a policy
+still unread, refuses `agent_isolation_unavailable` with reason
+`metadata_unavailable`, which the spawn result reports as retryable ("this
+Machine is still starting").
+Placement binds nothing by path: on such a Machine the guest's Agent already
+runs as the owner's operating-system user. Other people's Sessions stay behind
+Home's Session proof, their terminals behind terminal custody, their Services
+behind Services requester custody, and their Projects in their own Account rows.
+Machine administration (host commands, installs, setup, desktop control) stays
+Manage at Home and at its own owners. Route-specific admission, approval and
+credential checks still apply.
+Placement changes neither requester credentials nor Session ownership or the
+Session's role at the Computer gate. Happier's Computer controls require Manage
+to access the owner's real display. In fallback mode, a guest's Agent runs as you
+and can do anything you can do on this Machine, including seeing your screen.
+The grant controller exposes this same policy projection and the existing
+preview/set Actions for the disclosure and Linux separate-user setup; visual
+composition is a separate UI pass. Older daemons keep returning their typed
+isolation refusal, which newer clients present without a private-RPC retry.
+
+Public `session.spawn_new` preserves the original receiving Machine ingress through
+the existing Session lifecycle owner, including its requester attribution and
+launch currentness verifier. An ordinary custodian Session without private requester
+birth still uses the same independent Account, held Home, physical Machine and
+installation, and exact Session-owner qualification for native invocation. Any
+retained attribution must match those qualified facts; its presence alone neither
+grants authority nor makes that ordinary owner unknown. Scoped credentials and
+foreign, malformed or incomplete private birth cannot take this ordinary Account
+path. Qualification does not rewrite historical birth or create a second stamp.
+Owner Agents retain isolated Agent custody with `separationRequired: false`;
+direct or Team-brokered model selection does not confer person break-glass.
+
+The installed Session Account Action preparer projects captured Account readers
+from either admitted private birth or that independently qualified ordinary owner
+custody. The latter still requires literal absence of the private capsule and
+retains the exact Home, Session, installation and credential-currentness checks.
+Home's wire authorization alone carries no private Account reader; Projects and
+other Account consumers do not recover one from ambient daemon credentials.
+
+Cold resume acquires any original retained requester runtime before Account or
+Provider preparation and before constructing the child environment. The same
+runtime/bootstrap publishes the exact existing Session's private credential
+path, and automatic resume's final eligibility read uses those original
+credentials too. Failed recovery never selects ordinary sign-in merely because
+its Account matches: ordinary fallback requires independently qualified exact
+owner custody and literal absence of the private capsule. Retained, foreign,
+incomplete or withdrawn custody refuses without a child; historical Home facts
+are not reconstructed from today's profile. Final launch rechecks that same
+runtime before and after the private automatic eligibility read and after the
+captured caller hook, so withdrawal there cannot reach child birth.
+
+Home capability admission does not block ordinary verified Machine-custodian
+person or non-Session Account automation solely because the new daemon
+enforcement leaf is absent. This applies across the guarded families, not only
+typed Session minting. Genuine Session-origin raw/file deputies still require
+enforcement; an owner Account stamp cannot lend copied Session custody an old
+daemon's file authority. Finalized typed Project/Session payloads consume the
+existing canonical family/root proof and retain their native baseline, with
+independent approval, scope/currentness and native-effect checks. Protected
+non-owner Session admission still requires the leaf.
+
+In current 0.3 development, guarded routed SOURCE and seed raw deputies consume
+Home's admitted `receivingMachineAdmission`, not the role on the retained SOURCE
+child. The receiver matches the original requester and its actual physical
+Machine and installation before consuming receiving `manage` as full Machine
+control, including for a non-custodian; Home already owns the carrier's
+custodian fact. The fact comes only from the
+authenticated Home socket or the existing peer-admission verification result;
+there is no second grant lookup. Use, foreign and mismatched receiving claims do
+not grant raw execution. Typed native children keep their existing member
+isolation. The identity owner reconciles retained roots through one receiving
+child projection from the WorkspaceSync witness, reviewed-child issuer proof or
+admitted deployment child's existing private facet; that projection alone never
+promotes a Session/Agent or a non-custodian to unrestricted owner custody.
+
+Detached approval replay reacquires private requester custody through the
+shared `daemon/externalActions/approvalExecutionAuthorization.ts` preparer and
+the incumbent ingress owner. The Action executor decides Service Start approval
+once, consuming the host-issued exact operation for a reviewed Move child.
+The admitted Start consumes that decision without routing Ask again; explicit
+reviewed-effect digest mismatch refusals remain in force.
+
+A Workflow-origin Ask replays with its Run's retained requester custody,
+whatever the Run principal: approval-origin currentness admits the exact
+recorded invocation, and `acquireWorkflowApprovalRequester` reopens the Run's
+Machine admission and requester bootstrap, the same custody the live Run
+transport spends. Only a host-principal Run also carries the host Workflow
+requester marker; the receiving authorizer still selects and separates the
+requester from the installed Account.
+
+Prepared review workspace materialization consumes the serving Machine's
+Agent isolation policy at filesystem admission. A replayed Session-principal
+Action can materialize a worktree on the host filesystem when its requester
+has host workspace custody and the policy places the work on the daemon.
+A guest Session requiring separate custody receives
+`filesystem_identity_custody_unavailable` before Git touches the workspace.
+
+When a replayed Machine Action invokes an Account-targeted Action through the
+SDK, the runtime dispatcher uses that admitted requester's Account custody.
+The parent replay keeps the Machine and Session recorded on the approval.
+
+The existing Machine capability publication owner advertises enforcement/refusal
+only after its existing resolved Home snapshot accepts protocol v1. Older, malformed or
+unavailable Home facts omit only this leaf; native readiness is a separate fact.
+This projection reuses the incumbent feature-refresh owner and adds no direct
+feature request, timer or independent publication owner.
+
+The metadata-only `capabilities.describe` response supplies protocol descriptors
+for Run support preflight; it grants no execution authority. In current 0.3
+development, capability definitions classify their detect and invoke effects at
+the existing capability-service owner. The service resolves the selected method
+or effective checklist/overrides before shared discovery, then consumes the
+requester effect executor once for the complete operation. Private reads, file
+writes and native probes consume the canonical Machine placement or the existing
+requester-native filesystem-effect child. The disabled-policy fallback uses the
+daemon's operating-system user while retaining the admitted requester. The child
+receives the selected Account id and launch PATH, not daemon credentials or
+settings; Account-backed probes without requester material remain unavailable. Machine installation consumes the admitted Manage role at its
+existing owner. Unclassified effects remain
+protected. Memory-only facts do not require filesystem custody; a model-list
+probe is not assumed public merely because its result is a list. Finite work
+observes local cancellation without a second effect-admission decision.
+
+First-use requester-native operations prepare the member identity through the
+existing reviewed `linuxUsersV1` policy and setup owner before probing that
+identity with the native member-readiness owner. Their operation snapshot carries
+that observed member readiness; an unavailable shared-user readiness projection
+does not prevent member preparation. This does not publish global effectiveness,
+infer member consent from legacy enablement, or admit a failed native probe.
+Retained Session launches use the same member readiness projection when their
+prepared native lease matches the requester and the guest's shared-user startup
+proof is still unqualified. Exec keeps the member's RunAs and Session material
+checks.
+
+In current 0.3 development, a Session's native attachment channel retains its
+exact admitted requester alongside its workspace, upload state and issued
+handles. RPC authorization consumes that custody for upload continuations and
+issued-handle downloads after the Session runtime binding is released; another
+requester cannot consume it. A fresh native upload still requires a bound
+runtime. Ordinary owner uploads without a native channel retain their existing
+Home admission path. This describes source behavior, not loaded guest validation.
+
+The direct Machine Action transport retains the accepted Action context's
+authority when no separate authority argument is supplied, together with its
+Session/Workflow caller provenance and original Machine receipt/currentness.
+Local execution alone establishes neither owner nor person authority. This
+preserves owner inventory probes without lending copied Session or member
+contexts the daemon's filesystem/process authority. These source contracts are
+not proof of complete registered-ingress enforcement or native readiness.
+
+The shared `selectHostRequesterExecutionIdentity` selector qualifies the custodian
+and admitted Manage grantees on the physical Machine for unrestricted execution. A present person consumes
+the existing `owner_person` classification; no native isolation provisioning is
+required for their other Machine execution. The 2026-11-27 owner ruling amends
+this for interactive terminals only: `resolveHostRequesterTerminalPlacementForHost`
+places a present Manage grantee who is not the custodian (`machineManager`) as
+their own member user wherever the Machine policy selects `member` placement,
+and `resolveHostRequesterTerminalIdentityForHost` runs that terminal, its Machine
+shell root and its native sign-in scope as the same separated member identity a
+Use guest has. An unread policy refuses with `agent_isolation_unavailable`. The
+custodian, isolation-off or shared-Agent placement, service shells, package
+scripts and Manage's other host operations keep the person placement. Use retains its
+requester custody and consumes the Machine placement policy; unknown requesters
+still refuse. Non-Session Account
+automation retains its existing filesystem, SCM and Machine MCP operations; it does
+not become `owner_person` or receive interactive break-glass. Existing local
+caller/attribution, requester bootstrap and signed Session origin survive the
+manager-to-authorizer projection and disqualify Agent/Session execution from
+that owner-automation path. Filesystem and MCP effect owners consume this one
+qualification, rather than deciding ownership independently. Existing Agent
+Bash and person-only interactive-terminal restrictions remain unchanged.
+
+The installed Machine filesystem admission consumes the receiving connection's
+authenticated Home together with its physical custodian/installation and the
+original verified requester custody. Raw Machine RPC carries Home's derived
+requester receipt outside encrypted operands. The HTTP Action relay retains the
+same Action-aware receipt under its exact installed-daemon guard; its reserved
+transport is not reinterpreted as a new raw grant. The canonical external-Action
+owner verifies the original principal, Home, installation, envelope, effect and
+target before producing its host-private requester facet and currentness closure.
+Supported older-Home and direct authenticated Action HTTP callers without a raw
+receipt use that same verified root, reconciled with the actual physical receiver;
+no Machine role or custodian requester is invented. Mere authorization-object
+presence, unsigned local control, or a mismatching supplied receipt cannot take
+that path. Currentness rechecks the original effect/target and local installation,
+and Session/Agent provenance still goes through the one requester selector.
+Approval replay retains that original requester proof on its host-private
+authorization carrier, including the existing private Account execution ports;
+it does not adopt the approving person's identity. Physical filesystem effects
+check both the receiving context's currentness and the original requester proof,
+including when the original Action context is nested in a Machine RPC context.
+The proof establishes requester custody, not permission for a different effect:
+the existing signed approval-origin and Home effect verifier still authorize the
+actual requested operation. Serialized authorization alone carries no private
+proof and must pass canonical preparation again.
+A missing advisory saved-profile Home
+descriptor does not discard that held identity. This single admission covers
+legacy and semantic file IO, browser/search, diagnostic log bytes and mounted transfer
+preparation; a caller-selected root does not supply custody. Missing or foreign
+Home, non-owner or genuine Session-origin custody, and withdrawn admission still
+refuse before private bytes or mutations. Refusals retain a typed error and a
+closed file-only phase/reason diagnostic without paths, contents or credentials.
+
+Protected owner calls targeting a Session retain the existing Home-stamped
+Machine receipt, checked against the physical Machine custodian and current
+Session binding, rather than assuming that the target's Session owner is the
+caller or the Machine owner. The receiving Session uses the held Home and local
+installation for the existing currentness verification. Genuine Agent sources
+remain restricted, and absent receipt/identity facts are not adopted as owner
+authority.
+
+The immutable requester attribution's `serverId` identifies a saved CLI server
+profile, not the canonical Home. The existing private requester custody,
+bootstrap and credential scope therefore carry a separate optional
+`homeServerIdentityId`, captured from the held or verified Home at birth.
+Recovery preserves and compares that retained Home; a historical record without
+it cannot acquire a Home identity from the currently selected profile. This is
+host-private custody, not a new public Session birth field or SDK serialization.
+
+Requester Session custody survives a daemon restart when the retained Session,
+Account, Machine, installation, server profile and Home still match current
+admission. In 0.3 development, spawn refusal diagnostics name the mismatching
+field or unavailable Home through the existing launch failure cause. They carry
+no identity values or credential material.
+
+Ordinary native owner Sessions can lack requester-child custody, including on
+resume, but absence of in-memory scope does not bypass an existing protected
+custody file. MCP and native Exec/SCM share the exact-file discriminator: only
+genuine `ENOENT` or the exact retained original tuple/Home with the same original
+credentials can constrain an independently proved current Account/Machine/exact-
+Session source. Malformed custody, missing or foreign birth Home/Account, and a
+different unrecovered bearer refuse before MCP effects. Successful canonical
+scoped recovery, including a different bearer, retains its existing path.
+The Session-open context supplies its original held profile id and Home, not
+the ambient profile, to that exact read. Nothing adopts old credentials, a
+different catalog or today's Home. This produces owner-Agent identity, never
+present-person authority.
+
+That same qualified ordinary owner custody enters the existing Project native
+launch preparer for accepted associated Projects as well as unassociated
+directories. Project trust, setup review, selected-secret resolution and native
+environment preparation still run; missing historical birth is not manufactured
+to satisfy them. The preparer captures settings from that qualified runtime's
+Account and held Home, never an ambient Account snapshot.
+
+Native invocation resolves identity lazily after requester recovery, before
+native preparation hooks or execution, and reuses that qualification within the
+invocation. This identity requirement is independent of the optional native
+isolation-policy port: an absent port supplies no policy snapshot, not a claim
+of disabled or effective isolation. Qualified owners remain usable; members
+without the required transport and unknown requester custody refuse.
+It rechecks the tracked Session, held Home, local credentials and
+installation at use; their withdrawal cannot retain the qualified identity.
+Existing requester attribution or private scope, including malformed or
+incomplete historical custody, cannot fall back to the ordinary-owner path.
+Enabled or applying isolation still requires observed readiness and its supported
+launch transport. Loaded replay and usable member isolation remain unverified.
+
+Grant-based PluginExec and resolved-Agent native launches carry that same
+host-private invocation identity into the existing Exec owner. A plugin's process
+grant is not requester identity. The Machine policy alone selects the shared-user
+or daemon fallback when separate users are not enabled/available; a plugin grant
+cannot turn unknown custody into an owner identity. Cold requester recovery and a subsequent
+invocation preserve the original custody rather than creating an owner fallback.
+Project launch refusals retain the outer error code and their closed causal leaf
+through the existing private `{code, stage}` carrier. Runner startup file logs
+project only the closed reason at `agent_runtime_open`; callback qualification
+logs identify the refused phase and Session without credential or path values.
+These diagnostics do not establish the cause of a loaded failure until that
+Session's actual launch is replayed.
+
+The canonical Machine reader also recognizes the complete validated response
+generation of the supported `.17` owner-only exact GET. That private legacy
+proof preserves ordinary Account-Session startup against an older Home without
+inventing an access grant. Missing access on a modern/mixed row is not proof;
+the same exact installation, held Home, Account currentness and revocation
+checks remain. API automation does not use this legacy Session seam.
+
+Closed local API-token custom-tool commands qualify their own Account through
+the existing authenticated Self reader and the same exact Machine-row/local
+installation boundary before catalog access. Opaque API tokens are not decoded
+as Session JWTs. This path carries owner Account automation through the existing
+MCP source reader; it cannot replace retained Session custody or grant person
+break-glass.
+
+Filesystem admission is the corresponding no-spawn boundary. The existing
+filesystem path/effect owners must consume requester identity and host-granted
+extents through actual read/write/search/copy and transfer byte custody. Explicit
+roots, additional directories and accepted Workspace references do not grant
+host rights. Session MCP and legacy aliases retain their transport shapes but
+delegate to these same owners; copied Agent context cannot acquire unrestricted
+present-owner filesystem authority. Until identity-bound effects are supported,
+a typed no-effect refusal is the safe result, not effective usable isolation.
+
+The daemon and trusted Session runner retain credential, transport and lifecycle
+custody. The Machine owner can inspect keys and selected material actually
+delivered there, including after per-member identities are introduced. MI-1's
+isolated payloads still share `happier-agent`, including the owner's isolated
+Agent: selected Provider material, Direct-delivered keys and readable Session
+MCP context can be copied by peers. This is not full Account confidentiality.
+MI-2 owns separate requester users and private checkouts. Native readiness and
+the composed Linux execution/file/MCP journey remain required evidence; desired
+enablement, a registered adapter or a typed refusal does not close that gate.
+
+MI-2's unreleased development wiring carries the admitted requester and separate
+canonical Home through the existing setup, selected-material and Exec owners.
+The explicit reviewed `memberProvisioning: 'linuxUsersV1'` template authorizes
+provision-on-use; historical `{ enabled: true }` alone does not. The existing
+P10 member provisioner owns the deterministic `hpm-` user, private home and
+checkout root, exact fixed-binary RunAs rule, and host-private pinned UID
+binding. Session birth remains authoritative on resume. Owner-person and
+supported owner legacy execution do not adopt another member's identity.
+Under the explicit reviewed template, the owner's Agent also receives its own
+derived identity. Historical enabled-only execution uses the shared Agent user
+for owners and use guests alike; disabled isolation uses the daemon user. An ordinary owner Session without private birth uses
+its exact admitted Session and physical Account custody; failed requester
+recovery never supplies permission to borrow the current viewer's credentials.
+
+An admitted Manage grantee can open or restart their own unqualified Machine
+shell without an accepted Project checkout or provisioned isolation. Machine
+custody retains the requester; Manage does not permit attaching to another
+person's live terminal.
+An unqualified shell remains Machine intent even when its working directory is
+inside an accepted Project.
+Explicit Project and Session targets keep their requester Account owners.
+Use retains its admitted Project/Workspace Sessions, requester terminals and
+finite Project operations. In development source, Project Open Sync uses only the
+requester's prepared private checkout; its target bootstrap and Sync agents run
+through the native member process, and the requester-owned relationship retains
+that captured identity for later transfers and reconnects. Its credentials use a
+Sync relationship scope in the existing private requester-custody store;
+automatic conflict recovery
+requires that exact retained relationship capture at daemon ingress.
+Project Open worktree creation also runs in that captured native member process
+in 0.3 development. Its source must be the exact accepted checkout in the
+requester's private root, and its reviewed destination is another direct child
+of that root. SCM owns Git worktree creation and metadata inspection. A linked
+worktree can be reopened when its shared repository metadata remains inside the
+same member root; a host or another member's repository is refused.
+Add Machine uses this same path for a Can use destination (owner ruling
+2026-11-14). `resolveWorkspaceSyncDestinationPlacement` in
+`apps/ui/sources/sync/ops/workspaceSyncRelationshipCreate.ts` reads the
+published Machine access fact (`canManageMachine`) once. For a Can use Machine
+other than the source, it runs `projects.open` on that Machine with a `sync`
+materialization that creates the relationship. The source-run
+`workspace.sync.relationship.create` is not used. Home admits Project Open with
+Use, the native member owner admits only a direct child of the person's own
+member folder, and a cold member is provisioned on this deliberate Open. Later
+writes run as that member. Arbitrary Machine paths, replacing a non-empty
+folder, relationship replacement and worker clean copies still need Manage.
+Add Machine shows `machine_manage_required` for the last two instead of
+offering them.
+The remote Session handoff payload uses the prepared finite-transfer listener
+over Iroh `happier/machine/1`. The target installation signs its Home carrier
+request and opens the tunnel with its locally generated proof key. The source
+binds its retained Agent bundle and managed seed to the grant. Same-Account
+handoff can use V1 Machine relay when Iroh acquisition is unavailable and Home
+allows the relay. Cross-Account handoff requires Iroh.
+
+Session handoff with a workspace copy or new Sync link uses the same capture
+owner (owner ruling 2026-11-15). Before any workspace effect, the SOURCE
+coordinator calls `daemon.sessionHandoff.workspaceCapture.v3` on the TARGET.
+That is the one TARGET-only phase of the Home-admitted `handoffPreflight`
+family, and it carries the sealed requester bootstrap. The TARGET decides once
+with `requiresRequesterWorkspaceCapture` from its admission. The custodian and
+Manage grantees get `not_required` and keep native placement. Anyone else gets a
+member capture in their own folder, created by the Project Open capture owner
+(`preparePrivateProjectOpenCheckout` and `retainPrivateSyncCapture`). That
+capture writes both endpoint WorkspaceRefs with the requester's own credentials
+and returns their ids, which the SOURCE uses for its Sync phases. Any other path
+gets the checkout owner's one refusal, `workspace_private_checkout_review_required`
+(the same code Project Open uses), before anything is written. Ingress and the
+same-Machine in-process entry refuse a SOURCE-writer preflight or prepare that
+does not reach a matched capture with `machine_manage_required`, using the same
+predicate. The SOURCE's terminal call (`release: true`) releases the capture
+unless a link it created now owns it. A newer capture of the same Session by the same person replaces an
+abandoned capture, and a daemon restart drops it.
+For the same requester on a separate-users Machine, the handoff's Session import
+and its working-directory creation run as the member. When the TARGET admits
+PREPARE_TARGET_V3, it prepares `prepareMemberSessionHandoffImport`
+(`apps/cli/src/session/handoff/agentBundle/memberImport.ts`). That decision uses
+the same capture predicate. The job runs a `session_import` effect in the one
+member Workspace effect child (`happier workspace-effect`, the child Project
+Open, Sync and Can use SCM reads use), with the member folder as its working
+directory and the member's HOME. All of these effects launch and talk to that
+child through `workspaces/activation/workspaceEffectProcess.ts`. The child loads
+only the admitted Agent plugin, creates the contained cwd, runs the Agent's
+`importBundle` and returns its native result, which the host projects once. A
+target outside the member's folder gets the checkout owner's
+`workspace_private_checkout_review_required` before any job starts. Host plugin
+services are not bridged into the child, so an Agent whose import needs them
+fails with a typed error.
+
+In 0.3 development, target preparation fetches the Session bundle before it
+starts the member child. The Machine socket relay resolves both Machines
+within the socket's Account. If that lookup refuses a transfer open, the
+requesting socket receives a transfer abort for that exact request. Handoff
+publishes `transport_unavailable` through its prepare result and retains
+the source recovery path.
+
+Machine-level shell, setup scripts, package installs,
+service execution/control, reboot, elevation and firewall configuration require
+Manage. Home decides the role once; the terminal intent/custody owner consumes
+that admitted role to distinguish Machine shells from Project terminals.
+For managed Project shells, a signed List, Open or Restart reads the exact
+workspace row from the requester's Account on the bound Home. The daemon
+requires the full accepted address on its current controller installation
+before discovering or opening a shell in that checkout.
+Raw command Actions retain the same Home admission and requester classification
+while preserving captured stdout and stderr. Manage permits host execution;
+requesters without Manage retain their native execution protection. Project package-script terminals
+consume the requester's accepted Project and finite Action owner.
+Machine Manage is full Machine administration, not ownership of another
+Account's Saved Secrets or Sessions on other Machines. Default member separation
+does not restrict a privileged Machine administrator.
+
+In development source, routed Project SOURCE and seed transports keep their
+original root context and carry a separate receiving Machine admission. Only an
+admission matching the requester and actual receiving Machine/installation
+supplies that authority; a role for another Machine or actor cannot substitute.
+Typed-native bind phases retain their existing admission without a second
+receiving-role lookup.
+
+Single-actor Machine admission, opening and role queries project only that
+actor's direct grants and Team/Group memberships. Grant editing, recipient-envelope
+preparation and publication still read their complete audiences through the same
+role evaluator.
+
+The own-requester isolation-status read uses the existing Home admission even
+when invoked from the owner's local CLI or daemon root-control path. The
+receiver accepts the selected profile label or its held canonical Home identity;
+the read neither provisions an identity nor infers native readiness from access.
+
+The member workspace is mode `2770`, owned by the member and the daemon's
+primary group. Operators should use a daemon-only primary group: unrelated
+local accounts in that group retain workspace read/write access. Root and the
+Machine owner remain trusted; member identities do not restrict ordinary
+world-readable host files.
+
+Set and own-status qualify native readiness through the real noninteractive
+launch shim. Native operations consume the admitted member binding, and Agent
+CLI resolution consumes the selected managed runtime, without a readiness probe
+per operation or tool resolution. Missing member bindings retain the existing
+owner setup flow. A shared-agent successor whose only missing fact is its
+withdrawn runtime publication demands one observation from that same native
+readiness owner at explicit launch admission. The owner publishes the result;
+later launches consume the held fact. Classified native failures remain
+terminal, and background folder reads do not trigger this observation.
+An actual failed launch can invoke the same readiness/repair
+owner; Ask may prompt and None may refuse. A repaired launch remains a visible
+failure for retry, with no automatic payload replay. RunAs authorization is
+enforced by the actual shim launch, without a separate `sudo -l` query or
+privileged sudoers-file comparison.
+
+In 0.3 development, Agent exec requests declare transient launch dependencies in
+`requiredFiles`. The Pi argv owner pairs every extension and tools config with
+that declaration. Before a Unix native identity switch, the exec finalizer
+selects declared generated files for publication by the existing native shim.
+Direct file arguments are rebased into transient `files/` material; dependencies
+under a materializer-projected native config root retain that root and relative
+layout. Arguments and JSON environment config consume the same path projection.
+Already selected native bytes are reused without reading the member home back
+through the daemon. An unreadable source fails with
+`agent_launch_required_file_unavailable` (`materialization` / `unreadable` and
+the filesystem cause code). The native adapter still requires every declared
+file in the selected material, refusing `not_materialized` before RunAs or Agent
+spawn when its producer or native root is missing. The shim owns publication
+and native cleanup; the plugin retains its host-file lifecycle. Ordinary host
+launches keep their existing file lifecycle.
+
+Managed Session targets consume the same required-file selector. Exec carries
+the declaration through the supervisor and holder to awaitable target launch
+preparation, including workspace PTYs. The target publisher rebases generated
+files into launch-specific directories under the Session's existing private
+guest directory, with POSIX destination paths independent of the runner OS.
+It uses the existing managed channel file transport and verifies delivered
+bytes before starting the Agent; carrier closure alone is not publication.
+Files remain mode 0600 and existing Session cleanup owns their removal. Only
+the target launch environment reaches the Agent; host environment values are
+used for path projection and never forwarded. Source and publication failures
+retain `agent_launch_required_file_unavailable` with their materialization reason.
+
+In 0.3 development source, managed-target acquisition also publishes the Agent's
+`IS_SANDBOX=1` environment assertion only when the creating provider recorded
+`resource.origin: 'created'`. Placement merges that admitted Agent environment
+after credential-path projection. Happier-created isolated containers and VMs
+therefore retain root/bypass support; personal Machines, adopted SSH hosts and
+targets without creation provenance receive no generated sandbox assertion. The
+Claude launcher does not decide target ownership or add its own root check.
+
+Claude declares its generated MCP configuration and startup-instruction files
+through that same `requiredFiles` contract for SDK queries, unified terminal
+hosts and SDK-to-terminal presentation. Terminal plans carry the declaration
+as data; the Session's captured native Exec authority owns finalization and
+file selection before the terminal process owner starts the finalized launch.
+PTY hosts pass its private stdin preamble to the existing
+`createTerminalNativeLaunch` framing owner, which keeps startup markers and
+selected material out of visible output. At the Exec-to-terminal boundary,
+transports without frame support refuse a nonempty preamble with
+`terminal_preamble_transport_unsupported` before launching. This includes
+tmux, zellij, private launch-spec runners and same-pane inherited stdio;
+launches without a preamble retain their existing behavior.
+The matching unreleased 0.3 SDK and host readers reload together; older strict
+development readers reject the terminal-plan field rather than ignoring it.
+
+Requester identity and placement are admitted once per operation and carried
+through preparation. Member preparation checks local custody once without
+rereading Machine policy. Prepared native material and workspace roots feed the
+same admission. For member-separated Happier CLI terminals in 0.3 development,
+the prepared native operation supplies the admitted Home's application address.
+Open and Restart pass it as a CLI argument for typed commands, Session attach,
+and ACP sign-in. The member signs in with their own Account, and daemon control
+and credential variables are excluded from the native launch. If the Home
+address is unavailable, the terminal returns `requester_home_unavailable`
+before PTY spawn.
+
+For a fresh Agent command in a member terminal, Open and Restart also carry
+the admitted portable Home identity and Machine ID into the CLI launch. The CLI
+consumes that execution target once and requests `session.spawn_new` through the
+signed Action owner with the member's Account. Session creation has its own
+admission and preserves its refusal. The member's CLI and local control daemon
+use the URL-selected profile for local settings and state.
+
+The separated member's CLI and its autostarted daemon use the member's
+Happier home for writable install, tools and plugin state. The published
+CLI payload under `/opt` supplies the executable and bundled code. The
+Machine can register and serve its control API if its plugin runtime is
+unavailable. Foreground Agent admission needs the daemon-applied Agent
+registration and returns `PLUGIN_DAEMON_RUNTIME_UNAVAILABLE` when that
+runtime is unavailable.
+
+Withdrawal applies at the next admission and cancellation stays
+local. The ACL owner writes the complete access ACL, closing normal group/other
+grants and replacing directory defaults in the same `setfacl` invocation. Its
+nonzero exit detects unavailable ACL support; no `getfacl` read-back is required.
+Access loss closes open-ended interactive access; already-admitted
+finite work finishes before native retirement. An idle terminal viewer's byte
+read may stay one held RPC for up to half its RPC budget, so it never outlives
+its next Home admission by more than that. A Manage→Use downgrade closes the
+requester's Machine-custody interactive terminals through the existing Home
+access-change cleanup, with the existing typed stop cause; Project/Session Use
+terminals and member identity remain available. Reconnect cleanup consumes the
+same current-role projection. Full Machine access loss ends every held
+read of that requester's terminals at once, including a finite PTY that keeps
+running, and only a Machine-admitted read with an RPC budget is held. An idle hosted Session is not
+an exited process. PID-map absence alone does not prove forced-death material
+cleanup. These source-level boundaries do not themselves prove kernel
+confidentiality; the composed Linux and loaded-runtime checks own that evidence.
+
+Machine-native lifecycle captures use a separate host-private `machine_native`
+execution kind at the existing Exec finalizer. Only their declared system tools
+with no requested cwd or Agent/Project launch intent retain daemon identity
+without a Workspace proof. Plugins cannot supply this classification in an SDK
+request. Explicit cwd, Agent launches and package/managed binaries retain their
+normal isolation admission; this is not the person's terminal break-glass path.
 
 The existing operation attachment separates original admitted
 `sourceWorkspace` and actual Script `{name?,source}` from the current output
@@ -927,7 +3034,450 @@ Ordinary Action Wait returns an already-recorded uncertain observation even whil
 the operation retains process custody. Retirement still waits for actual physical
 settlement; observing uncertainty neither claims an exit nor releases that custody.
 
+### Managed resize (0.3 development)
+
+Managed resize uses the finite `machines.managed.resize` Action and the existing
+Manage admission, approval and operation owners. Its approved input captures the
+desired size once; execution does not re-evaluate policy, declarations or a
+current-intent fingerprint. The portable managed driver sequences any required
+stop, native resize and restart, then settles from the provisioner's observed
+size. A successful native command alone does not establish the requested size.
+The provisioner declares support and restart requirements per CPU, memory and
+disk dimension. Missing support returns a typed unsupported dimension instead
+of replacing the managed resource. Resize adds no retained desired-state loop.
+
+### Managed guest display names (0.3 development)
+
+The portable managed driver in `packages/cli-common/src/machines/managed/`
+owns paid submission, retained-identity recovery, native bootstrap readiness and
+enrollment sequencing. The CLI supplies its Home transport, selected credentials,
+native role invocation and private system-task adapters rather than a second
+driver. `runManagedMachineEnrollment` in the shared system-task owner is the one
+SSH/native install and ordinary pairing recipe; CLI source-payload upload remains
+an installation IO strategy, not another recipe. These source contracts do not
+by themselves establish a complete app-host creation journey.
+
+`reconcileManagedMachine` accepts a `ManagedReconciliationTransport` from the host.
+Enrollment receives resource-bound native exec and file I/O or the selected SSH
+carrier. A hosted caller can supply a worker-issued `bootstrapRegistration`
+scoped to the managed machine and guest installation. The transport receives it
+as a separate private argument for guest delivery. The worker and authenticated
+socket path own issuance, consumption and readiness.
+
+The same portable owner validates submitted and recovered native identity facts
+against their captured Home row and provisioner schemas before factual reporting.
+It also joins each host's selected role-purpose declarations to the admitted
+launch's exact Account selections, retaining configuration revisions; host adapters
+do not resolve another default or duplicate either decision. Transport authority
+and operation lifetime remain with the invoking host.
+The shared `prepareManagedMachineSetupApplyInput` constructs the reviewed preset
+setup operand for both hosts, and `applyManagedMachineEnrollmentIsolation` derives
+the enrollment isolation change from its preview. Their existing checks remain
+one owner rather than separate app-side planners.
+
+In 0.3 development source, `machines.managed.inspect` accepts an explicit
+`includeGuestDiagnostics: true` read from the managed receipt. CLI, browser Account
+and daemon adapters use the same portable disclosure owner. It admits only the
+custodian, invokes the installed `doctor --json --include-daemon-log` collector
+through native exec with `allowWake: false`, and returns selected redacted daemon
+tails only after the reported daemon Machine id matches `enrolledMachineId`.
+Ordinary inspect performs no diagnostic read. This path never bootstraps, installs
+or wakes the guest. A missing installed CLI, absent identity, unsupported offline
+SSH transport or an unavailable ambient guest namespace yields typed unavailable.
+Unavailable diagnostics retain the failing phase and inspect request correlation;
+an absent `enrolledMachineId` is reported as `guest_not_enrolled` in `guest_identity`.
+Installer operation phase/failure facts remain separate from installed daemon logs.
+
+Managed enrollment supplies the retained launch name as the guest Machine's
+initial `displayName`. Both streaming SSH and buffered native request/wait
+enrollment use the existing Account-mode-aware Machine registration writer;
+the label does not change the guest's OS hostname. Retried registration keeps
+incumbent metadata, and daemon refreshes preserve the person's later rename.
+
+Managed sandbox enrollment uses the admitted `guestProcess` identity to start
+the daemon as a process, on both SSH and native carriers. It does not require a
+user-service manager. Dedicated server and deploy-target identities retain their
+user-service lifecycle. Retained native installation retries reuse the existing
+Machine identity and readiness owner rather than requesting new pairing.
+
+Enrollment preparation and installation have no fixed initial time budget;
+the person can still cancel them. Once the pairing request exists, its actual
+expiry bounds enrollment. A slow installation does not consume pairing time
+before that request is created.
+
+Once native Delete confirms that a managed Machine is absent, the controller's
+existing Account-scoped operation runner requests cancellation of that Machine's
+in-flight acquisition or bootstrap retry, including work started in another
+Session. The operation's existing signal ends its isolation-approval wait.
+An uncertain Delete does not establish absence or trigger this cancellation.
+
+### Desktop SSH tunnel task dispatch (0.3 development)
+
+Desktop `hsetup` forwards the protocol-owned SSH tunnel task kinds to the installed
+CLI's `daemon system-task --json` process adapter, passing the specification on
+stdin. The adapter and the live Machine system-task runner consume one tunnel task map,
+whose handlers call the local daemon control client and supervisor. hsetup preserves
+the task's data and typed failures; it does not implement tunnel lifecycle or
+maintain another list of kind strings. Electron and Tauri share this hsetup path.
+
+The delegated `daemon system-task` process follows the task's operation lifetime
+and explicit cancellation, including CLI startup. The generic local-command
+capture deadline does not terminate it while the daemon may still apply its effect.
+Unexpected local-control failures retain the shared diagnostic owner's safe error
+class, allowlisted code and source locations in the correlated request log. Request
+content and exception messages are not included in that diagnostic.
+
+OpenSSH masters stay alive until the existing tunnel lease lifecycle or scoped
+operation closes them; a separate SSH idle expiry cannot end an active lease.
+Closing an already-exited master settles successfully when its control socket is
+absent. Spawn errors and failed closes with a remaining socket still surface.
+
+All hsetup tasks execute through the shared system-task registry runner. A prompt
+event leaves the task pending while hsetup reads its JSON answer from stdin,
+including first-use SSH host trust. Hosts without an answer transport retain the
+typed `prompt_required` refusal. Task cancellation interrupts the stdin wait.
+
+Bootstrap host trust, CLI host trust and daemon SSH tunnels resolve their default
+app-managed trust store through `cli-common/ssh`'s `resolveDefaultKnownHostsPath`:
+`ssh/known_hosts` beneath the configured Happier home. Thus a remembered key is
+available to Connect even when its request omits `knownHostsPath`. An explicit
+store path remains authoritative; system trust remains an explicit mode for the
+SSH operations that support it. Host-key checking stays strict.
+
+### Standalone SSH identity (0.3 development)
+
+`machine enroll --ssh` accepts an explicit personal, adopted, sandbox, server or
+deploy-target role. Dedicated server/deploy-target enrollment uses the same
+installer, bootstrap recipe and elevated interpreter as managed creation, with
+the standalone task's admitted identity as its basis; it never manufactures a
+managed resource. The captured role and administrator choice cannot change
+after task admission.
+
+`cli-common/systemTasks/ssh/installRemoteCli.ts` owns the installation placement
+and bootstrap sequence. Managed and standalone SSH bootstrap both pass the selected
+Home application URL (or the legacy enrollment relay URL) to the shared Home CLI
+source supplier; a public release from another Home line is never a fallback.
+Only managed admission carries a pinned Home export into installation. Generic
+host CLI installation without a selected Home retains its release-channel selection.
+Its shared `dedicatedDaemonBootstrap.ts` composes the
+same setup steps and transient IPC codec for the CLI, desktop `hsetup` and mobile
+SSH adapters. The adapters provide command execution, payload transfer and prompt
+identifiers; they do not choose another identity or implement another installer.
+An enrollment that installs a user service as the enrolling account (not the
+dedicated `happier` user) also has that account enable its own systemd-logind
+linger over the same SSH session, so the service survives the end of that
+session. Hosts without a running systemd skip it. When logind refuses, enrollment
+fails with `daemon_service_not_ready` and the remedy (an administrator enables
+linger, or the Machine enrolls with a dedicated daemon user); it never reports an
+enrolled Machine that goes offline when the session closes.
+`machineSetup/userLinger.ts` owns the linger command and marker check for this
+step, the dedicated bootstrap and rootless Docker.
+Node-only SSH/file operations stay in `openSshRemoteCliTransport.ts`. The general
+SSH JSON executor owns ordinary enrollment commands' dedicated-user invocation;
+both streamed and labelled commands consume the captured identity.
+The shared `sshCommandFailure.ts` owns closed SSH failure codes and process
+facts, not reflected native output. CLI service adapters contribute only their
+daemon-owned service reason; payload probes and transfers use the same classifier.
+
+Server SSH drafts Ask with a named non-root administrator. An attended root
+bootstrap asks for that name; headless Ask refuses before starting the task.
+Preauthorized and None are explicit alternatives. Human CLI output explains that
+None requires an administrator terminal or console recovery for later
+administrator work, before starting the task. Ask uses the chosen existing
+administrator's sudo password when privileged work runs; setup does not replace
+that account's password. Only an administrator account created by setup receives
+a named new-account password prompt. That establishment uses the existing
+transient secret prompt, never a password flag, generated
+command or retained draft. Dedicated enrollment fixes its user-service
+lifecycle rather than accepting a service-mode override. An omitted identity
+keeps the existing personal enrollment path and generated-command arguments.
+App Ask uses the existing Action attendance boundary: unavailable interactive
+presentation refuses before execution, while a present person answers through
+the secure prompt. A cancelled answer sends no password, and a later response
+to the same still-pending question obtains a fresh answer. The password crosses
+the finite CHECK/prompt/APPLY flow only in APPLY's transient stdin, not its plan,
+arguments or events. Native SSH can carry that initial stdin without a new
+interactive-stdin channel. Loaded native-platform validation remains separate
+from these development source contracts.
+
+### Preset controller labels (0.3 development)
+
+On Plain Accounts, an explicit author Save of a delegated Team Preset records
+the locally known controller display name in the Preset's existing content.
+E2EE Accounts and Account-owned Presets never publish this label. Delegated clients
+consume the saved label only
+for the same controller and installation; they do not read the controller's
+private Machine metadata or substitute an Account name. The label follows the
+same visibility and content protection as the rest of the Preset and remains
+author-asserted, not a verified Machine identity. A missing label uses the neutral
+Team-shared Machine presentation; it never triggers a metadata grant or decryption path.
+Readers accept older Presets without the optional field. A controller change
+without a replacement label clears the previous controller's saved name.
+
+### Agent isolation review and recovery (0.3 development)
+
+The target-daemon handler in `rpc/handlers/daemonMachineAgentIsolation.ts` owns
+`machines.agentIsolation.preview` and `machines.agentIsolation.set`. Preview
+returns the exact workspace/ancestor effects, replacement count and administrator
+requirement without applying them. Set consumes the reviewed policy, metadata
+version and plan digest, then uses the common Machine-field CAS and existing
+elevated-effect owner. CLI and UI use the shared isolation Action deadline policy:
+Preview awaits its native review without a short RPC acknowledgement deadline,
+and retains the existing cancellation signal. A policy conflict or changed plan requires its returned
+current review; an unavailable or uncertain outcome is not permission to replay
+host effects. Desired enablement and accepted work do not establish effective
+isolation while replacement or native observation remains incomplete.
+Apply finishes before a daemon group refresh. If the running daemon still has
+stale groups, Agent isolation reports the host refresh prerequisite and the
+operator can review it again after reconnecting.
+For member provisioning, preview and Repair consume the requester's retained
+binding qualification used by launch. A missing native user returns the typed
+`agent_user_missing` status, even when shared-user setup is already satisfied;
+an unchanged policy does not establish member readiness. The UI presents that
+unavailable status as the repair result.
+
+When a new Session is started from a person terminal and Agent isolation selects
+a separate member user, the CLI hands the start to the daemon and attaches after
+creation. The daemon uses the member user's Agent runtime. If that runtime is
+missing, install the Agent for the member on that Machine and try again.
+
+Before the requester has a retained member binding, the read-only
+`machines.agentIsolation.status` reports `setup_pending` with
+`member_not_prepared`. The first Agent installation or Session launch prepares
+the member user and workspace. Once a binding exists, the own read checks its
+native identity and launch readiness before reporting `member_separated`.
+
+An Off review inventories the shared bootstrap and member RunAs rules derived
+from the existing private bindings, even when desired policy is already disabled.
+An unresolved binding scope or incomplete inventory adds one retained
+`native_check_unavailable` item; Off remains ready and does not claim the member
+rules were fully inspected.
+Its optional `plan.retirement` lists native presence, exact
+managed RunAs removal, and typed remedies for retained resources. The legacy
+bootstrap recorded neither exclusive user/group ownership nor prior permissions
+or Git values. Those identities, shared tools and authored home/workspace data
+are retained with explicit administrator guidance. A changed or foreign sudoers
+file is retained too; removal requires the producer's exact content digest,
+root:root ownership, mode 0440 and no symlinks through the native file owner.
+Member revoke withdraws that exact rule after the natural lifecycle boundary
+even if account or binding state has drifted; retained identities and data remain.
+Accepted/unchanged results report removed
+step ids and retained remedies. Off inventory uses the same read-only elevated
+CHECK owner as enabling. If identity or elevation is unavailable, Off stays ready
+with uninspected resources retained and no native removal; the policy can still
+be disabled. This is an unreleased 0.3 development contract.
+
+A failed or partial Apply keeps the desired policy and publishes the typed
+unavailable status with its setup failure; it does not roll back or replay host
+effects. Under Linux member provisioning the owner's Sessions also run as the
+owner's member, so they refuse with `agent_isolation_unavailable` rather than
+running unisolated. The refusal carries its closed reason, native cause and
+`open_machine_security` remedy through Session spawn and through the creation
+directory preflight: the preflight's filesystem admission prepares the member
+before the read, so its registration settles that refusal as the
+`agent_isolation_unavailable` preparation result with the same launch
+diagnostic, instead of a PluginError reply that carries only its code. New
+Session then offers Security, where the person reviews and reapplies Separate
+users or turns it off. Older strict 0.3 readers report that result as
+`target_preparation_invalid_result`.
+
+An unavailable preview may include `setup`, the existing elevation owner's typed
+`not_applied` result and recovery. Preparation preserves that result instead of
+collapsing it to a missing plan. The sharing offer names its prerequisite and
+remedy; native unavailability does not hide the read-only review entry. Older
+preview results without `setup` retain their typed isolation-status explanation.
+Preview never prompts for an administrator password or applies setup effects.
+When administrator access is None, the read-only elevation CHECK returns
+`setup.recovery: { kind: 'configure_admin_access', mode: 'preauthorized' }`.
+The person can open the Machine's Security settings, choose Preauthorized under
+Administrator access, review/save that change, then retry the preview. This
+mode permits administrator commands without asking; the preview does not change
+it. Ask remains supported for attended effects, but cannot satisfy this
+password-free CHECK.
+
+`machines.agentIsolation.status` reads only the admitted requester's protection.
+Its member-separated result is distinct from the aggregate shared-user Machine
+observation. Under Linux member provisioning, the Machine owner and admitted
+Manage requesters also receive their own member projection: administrator
+filesystem authority does not select the Agent's execution identity. Other
+placements retain the trusted-administrator result for administrators. It neither
+provisions members nor supplies a new launch authority. Windows reports
+unsupported isolation and macOS has no supported provisioning path here; these
+results do not remove ordinary personal-Machine functionality or imply root
+power. The common observed-power presenter, not desired admin mode or isolation
+availability, owns that separate disclosure. Admin attention, approved SCM
+Actions and person terminals keep their existing owners and approval policies;
+an Agent cannot gain the person's terminal authority through copied context.
+
+Session-less Project SCM (the Machine-scoped `scm.*` RPCs) runs where the
+admitted viewer may run. The SCM handler resolves the requester through the
+filesystem-effect requester owner. In 0.3 development, native comparison
+capture can carry the authenticated local root's requester to the same
+Machine receiver. The receiver matches the private custody against its Home,
+custodian Account, Machine and installation before placing the capture. A
+fresh hosted comparison can use the originating Action's source reader for
+the exact selected pull request. This lets a detached Review capture the
+forge's head and title under the originating requester's admission.
+
+An admitted Manage requester or the custodian
+runs Git as the daemon user, unisolated, like its file effects and shell,
+except in a member folder: there every local repository read and write runs as
+the member who owns the folder (named by the committed member binding), in that
+member's `workspace-effect` child, so daemon Git never runs a member repository's
+config or hooks. Writes there (stage, commit, branch, stash, conflicts,
+worktrees, remotes, fetch/pull/push) use the member's own Git identity and
+credentials; Happier adds no `safe.directory` exception. A clone into a member
+folder (its `destinationParentPath`, spec mark `hostingCredentials`) is refused
+as `credential_scope_denied` before any Git. This is a consistency guard: clone
+writes a new directory with this Machine's hosting credentials, and Git cannot
+check ownership of a directory that does not yet exist. The refusal protects no
+other person and is not a credential or security boundary.
+A native Run started by an admitted Manage requester or the custodian in a member
+folder runs as that member only when the folder is the requester's own. In
+another person's member folder `executionRunNativeOperation.ts` refuses it as
+`credential_scope_denied` before any preparation, because the launch carries the
+requester's own secrets and that person's OS account could read them.
+Development-source member checkout removal calls the same host
+`projectCheckoutRemoval.ts` owner through the existing private child bridge.
+The original requester's Account projection and containing operation stay in
+the host; definition reads use member-side WorkspaceSource services, and native
+cleanup runs with the folder member's execution identity. The child performs
+the destructive Git effect only after cleanup allows it. The host publishes
+removal settlement once after the child reports success. No Account credentials
+or encryption material cross into the child.
+Browser and Computer recording saves follow the same placement. Record START
+(`daemon/recording/sessionMediaHost.ts`) asks the filesystem-effect owner where
+the requester's effects run (`resolveActionEffectPlacement`). For a native
+placement, the recording file and a later draft discard are written by the
+requester's own `filesystem-effect` child, confined to the Session workspace.
+The daemon reads its captured bytes, stages them through the child's private
+`upload.*` custody, and the child's `session.media.persist` runs the usual
+Session media owner. The file is then owned by, and readable to, that person's
+OS user. Authorization and the `recording_session_not_owned` refusal are unchanged.
+Other hosting work runs as it does elsewhere:
+methods on an existing repository are refused by the daemon Git's ownership
+check before any hosting call, and address resolution reads no folder.
+A person with Can use (or their own Account automation) gets local repository
+reads and the own-folder local writes, in their own member folder, as their
+member user (owner rulings 2026-11-23 and 2026-11-26). The SCM Action specs mark
+each Git-only repository method `localRepository: 'read'` (status, log, history,
+branches, stashes, commit and file diffs, file content, blame, worktree
+enrichment, backend describe) or `'write'`, and mark `memberFolderWrite` on a
+write whose whole effect stays in that repository with no network and no
+credential: stage, unstage, discard, commit, undo and back out a commit, branch
+create and switch, merge, rebase and their continue/skip/abort, conflict
+resolution, stash, worktree prune, remote add/set-URL/remove (local
+configuration; a URL with embedded credentials is refused as clone refuses it),
+repository init, stale index-lock removal and applying review suggestions (whose
+Machine RPC has no route row, so Home still keeps it to the custodian). Hooks those operations run are
+the member's own and run as the member. `isScmMemberFolderRpcMethod` (every read
+plus those writes) is the one projection ingress and the handler's member
+routing consume, and `isScmLocalRepositoryRpcMethod` both kinds for the
+member-folder placement. In the child, Action-spec repository methods (blame, commit outcome)
+run directly, because the daemon already admitted them and the child holds no
+Account credentials. The handler runs the whole read (Git and every
+repository metadata read, such as rebase/merge state files and `shallow`) in
+the member's `workspace-effect` child, the Project Open/Sync member owner,
+launched as the member through `prepareNativeOperation`. The daemon never
+opens a path in the member folder, so a symlinked or FIFO state file only
+reaches what the member itself can read (SEC-FORKC-1115F F1). When the daemon
+user runs Git in a repository the member owns (a Manage viewer's forge or other
+non-repository method there, or registering a member Session's Project), Git itself refuses with
+`detected dubious ownership` before the backend opens any state file, so those
+reads fail closed rather than reaching member-planted files (MEMBER-PATH-READS-1115).
+A `safe.directory` exception in the daemon user's Git config removes that refusal. The child
+resolves `cwd` against the selected Project root and confines it to the intersection
+of that Project and the member folder, so a path outside either is `INVALID_PATH`.
+On a Separate-users Machine, Session Actions with Manage admission use their
+own member user for these local repository methods. The repository can also
+be in that user's private home. An exact-Machine Account read selects its own
+private home from the committed member binding. The existing member child
+resolves the repository and Project paths as that user. Can use stays confined
+to its member folder.
+Member placement uses the operation's effective `cwd` (or clone destination parent),
+even when the Project root is an ancestor of the member folder. The child has no
+daemon credentials. Captured comparisons and commit-plan repository effects use
+the same member worker through a host-bound comparison port; the host retains
+the requester's saved-result authority and supplies only the selected comparison
+or result operation. In 0.3 development, a retained Can use requester can
+capture a comparison for a Session they own on the shared Machine. The
+receiver consumes the Home-resolved Session ownership and binds capture to that
+Session. With Separate users, capture runs as the member user. With isolation
+off, it runs in the Session workspace as the daemon user. In both placements
+the capture uses the requester's Account.
+
+Every other `scm.*` method (fetch, pull, push, publish,
+forge, hosting, clone, saved results and comparisons, Agent runs, worktree
+create and remove, which run through the host Project lifecycle) is refused at
+ingress with `machine_manage_required` for a requester without Manage, until the
+guest's own hosting and model credentials reach those owners; Agent and Session sources keep
+`agent_isolation_unavailable`. The daemon-level isolation port carries no
+launch material. Without a selected requester, a Project read inside a
+Workspace root on an isolation-enabled Machine is refused before Git starts.
+Machine SCM keeps that typed refusal as the response's `actionErrorCode` beside
+`BACKEND_UNAVAILABLE`, instead of a Git probe message.
+
+In 0.3 development, automatic folder selection consumes the canonical execution
+placement policy. With isolation disabled, shared-Machine Sessions run as the
+daemon user: the most recent folder, or that user's Machine home, is the default.
+An unavailable isolation observation does not leave this non-isolated folder
+loading. Member-separated placement instead consumes the requester's projected
+workspace and home; it never substitutes the custodian's history or home.
+The separated filesystem worker also projects its home and native working
+directory as browser starting roots. The picker waits for those roots before
+expanding preview paths, so traverse-only parents need not be listed. These
+navigation roots do not change the existing filesystem access policy.
+Before Send, the composer checks an explicit separated-user folder through the
+existing directory preflight RPC under that Agent identity. An inaccessible path
+returns `invalid_directory` and a visible blocked reason; missing accessible
+folders retain the existing creation-approval flow. If the folder disappears
+between that preflight and launch, the daemon still refuses to create it without
+consent, and creation reports `spawn_failed` with launch cause
+`SESSION_DIRECTORY_MISSING`, which the UI names ("This folder no longer exists").
+
+Deliberate Session launch sets `prepareAgentIsolationMember: true` on that
+preflight request. The host validates the request before effects and lets the
+existing native preparation owner establish the requesting person's member
+binding, including the Machine owner, before the folder worker starts.
+Background folder and isolation-status reads omit this intent and consume only
+an existing binding; they never provision a member.
+
+In unreleased 0.3, Agent inventory also remains read-only. A requester without a
+member binding receives `preparation: member_not_prepared`, with the declared
+install options still available; this is not a failed probe. Deliberate Agent
+install admission uses the same native preparation owner as Session launch to
+prepare that requester's member once, then runs the installer under that held
+identity. Subsequent inventory probes that member's installed executables.
+
+Machine Shell and Workspace Sync directory availability also remain read-only.
+For an absent member binding, the native identity owner projects its deterministic
+home/workspace directories with `preparation: member_not_prepared`; the existing
+UI presents these as available to start. Open Shell, Restart and Add Machine use
+the existing native-operation preparation owner at deliberate admission, retaining
+the selected root and requester custody. Corrupt or foreign bindings remain
+unavailable; availability reads never repair or provision them.
+
+The daemon's Session spawn path also prepares the requesting person's native
+identity before creating a checkout or checking the Session folder. It passes
+that held identity into the existing native filesystem worker, which runs the
+directory and admitted SCM owners under the selected identity. Connected-service
+preparation consumes the same held identity rather than selecting another one.
+Ordinary daemon placement and managed-directory allocation retain their existing
+owners.
+
 ### Sessionless Project Services (0.3 development)
+
+The canonical CLI commands `services copy-url`, `services open` and
+`services launcher open` continue the admitted Machine Action on the present
+user's CLI. Copy prints its destination to stdout and preserves
+`data.destinationUrl` in JSON output. The daemon returns that same typed
+destination for direct CLI execution and for its recorded approval continuation.
+Declared-service destinations use the
+configured web app's stable Home/Machine/declaration landing URL. Open uses the
+existing OS browser opener and returns `browser_unavailable` when it cannot open
+the browser; a daemon eligibility receipt alone is not a completed client effect.
+Agent and MCP callers still require an answering client for these presentation
+effects. Public-preview clipboard presentation remains client-owned.
 
 `daemon/local/services/launch/projectDeclarations.ts` owns reviewed declaration
 Start and fresh-review Restart. It consumes the accepted WorkspaceRef and exact
@@ -937,10 +3487,20 @@ effect is not a setup-trust grant. Restart reviews the current declaration befor
 Stop and then uses the independent full Start Action; it never replays captured
 argv after a changed declaration or treats failed replacement as rollback.
 
-Each declaration review freshly admits authority before its private reads and
-before returning its result. Awaited passive reads retain requester custody,
-cancellation and service eligibility checks; effect-capable preparation and native
-command resolution retain their fresh authority fences. Worker Start reviews
+Launcher Start completes omitted Workspace address and declaration operands from
+the target already published by the launcher snapshot, through the same request
+completion owner for agent approval and direct execution. Caller-supplied operands
+are preserved. Approval binds the completed request and its reviewed effect. Start
+does not rediscover unrelated Machine packages; the declaration owner still reads
+the selected accepted workspace and current declaration. After daemon observation
+is lost, clients refresh the launcher snapshot before selecting a target again.
+
+Approval preparation and Start each admit the receiving requester once. The
+selected declaration carries that request's runtime through its finite preparation;
+passive reads and effect reviews keep local cancellation without repeating Machine
+entitlement or undefined-demand eligibility reads. Each Home call authorizes its
+own request, and actual Service admission retains memory and drain checks. Later
+revocation refuses the next request; accepted finite work may finish. Worker Start reviews
 SOURCE at approval, launcher admission and executor entry. After that invocation's
 clean copy, destination reviews compare current manifest and execution inputs with
 the approved SOURCE basis, while rereading placement, linked roots, setup and native
@@ -962,6 +3522,36 @@ The host binds the reviewed root and environment, retains the invocation until
 native settlement, and reacquires only the lifecycle role for recovery: it never
 replays command resolution or Start to obtain inspection/Stop services.
 
+For owned Project processes, the daemon retains private instance and requester
+identity, the reported endpoint, and a PID with its native process birth witness.
+After daemon restart, the same Services owner reconciles each retained instance
+once through the process/platform owner. A matching live process is re-adopted as
+Running with Open and Stop available; a gone or replaced process settles Stopped,
+with its exit cause unknown. Stop on a settled-stopped instance succeeds without
+an effect; a truly unknown instance retains the visible `unknown_managed_service`
+refusal. The UI consumes this reported state without deriving process liveness.
+This development-only recovery stores no launch command, environment, credential,
+or permission to replay Start, and does not apply to plugin-scoped services or
+replace native-resource lifecycle recovery.
+
+Owned Project processes launch through the native support helper's `service-io`
+command. It owns the child's stdout/stderr pipes, forwards output to the daemon's
+existing redaction and log owner while connected, and drains output after that
+daemon disconnects. It stores no output and exits when the child exits. This
+prevents a surviving Service from exiting on a broken output pipe at its next
+request after daemon replacement; recovery still uses the same process witness.
+
+Development-source Service controls resolve a published managed-instance selection
+through the retained service owner. Omitted `cwd` and declaration operands use that
+instance's authoritative Project binding; explicit qualifiers must match it. Agent
+and UI Stop therefore share the same resolution path without rediscovering or
+re-admitting the Start declaration.
+Foreign Machine Use actors resolve controls through the requester's visible
+managed Services; detected inventory entries, including Forget Undo, stay with
+the custodian. Minimal Start approval and Start result snapshots use the same
+requester projection as launcher reads, so another person's declaration path
+cannot appear in the requester's Ask or refusal snapshot.
+
 Builtin Compose uses detached `up` under a stable requester-scoped project name,
 then the same native supervisor observes immutable Docker container IDs. Successful
 starter exit is not container death. Recovery inspects surviving containers before
@@ -974,6 +3564,18 @@ invent an address or prevent a portless service from running. Normal Stop preser
 Compose containers, networks and volumes; fixture cleanup removes its own resources.
 This is development-source Linux qualification for Docker 29.9.0 / Compose 5.6.0,
 not stable/preview availability or macOS/Windows certification.
+
+Environment deployments use the same Compose codec with an explicit admitted
+Compose-service selection. Their Docker listing, inspection and diagnostic logs
+retain that service's container identities, so another service's failure does not
+become its health or log output. P41 owns one project activation; observation
+captures accept its Compose prefix without issuing `up`. Existing-generation
+controls use [Compose start](https://docs.docker.com/reference/cli/docker/compose/start/),
+[stop](https://docs.docker.com/reference/cli/docker/compose/stop/) and
+[restart --no-deps](https://docs.docker.com/reference/cli/docker/compose/restart/)
+for the selected service. A replaced or absent generation refuses Start/Restart and
+requires deployment recovery. Workspace declaration restart retains the separate
+fresh-review path described above.
 
 Builtin Flox 1.18.1 uses the owned-process mode: Happier owns a foreground
 `flox activate --no-start-services -c ...` which starts only the selected service,
@@ -1041,10 +3643,10 @@ in [peer mediation](peer-mediation.md#sessionless-managed-service-admission-03-d
 These source-tested contracts are not completed package, loaded-runtime or native
 device qualification, and the later Services visual composition remains separate.
 
-### Project native environment production (0.3 development)
+### Project native toolchain preparation (0.3 development)
 
-`workspaces/environment/produceProjectNativeEnvironment.ts` owns admitted native
-environment effects, separately from passive definition inspection. Its ready
+`workspaces/toolchain/prepareProjectNativeToolchain.ts` owns admitted native
+toolchain effects, separately from passive definition inspection. Its ready
 result is the complete environment, not an additive patch: launch integration
 must replace the inherited environment so native removals survive, then apply
 exact Saved Secret bindings. Development-qualified Linux x64 contracts are Mise
@@ -1056,14 +3658,14 @@ missing or escaping files refuse. Config paths are resolved against the reviewed
 Project root, separately from a command's nested working directory. Native process IO retains the incumbent
 process-tree custody owner, not parent-only cancellation. Unverified native
 cleanup remains `outcome_uncertain`; a structured termination error is preserved
-as the host-private `ProjectNativeEnvironmentUncertainError`, never a settled
+as the host-private `ProjectNativeToolchainUncertainError`, never a settled
 cancellation refusal. Operation-local IO retains the actual supervised resources,
 publishes uncertainty and keeps production pending until physical settlement;
 repeated Stop reaches that same capture. Consumers retain accepted reservations.
 
 Plugin toolchains consume a real retained production from the canonical admitted
-occurrence lease. Command and environment productions retain their own selected
-invocations, including when they belong to different plugins. Environment-only
+occurrence lease. Command and toolchain preparations retain their own selected
+invocations, including when they belong to different plugins. Toolchain-only
 preparation omits launch intent; supporting adapters return a complete environment
 without a wrapper. Wrapper-only adapters explicitly refuse that intent, and a
 wrapper returned without an admitted command is never silently discarded or run
@@ -1078,9 +3680,9 @@ actual versions through each descriptor's installed version-only CLI command
 (`version` for Devbox, `--version` for the others) using the same operation-scoped supervised IO as environment production;
 the retained invocation covers the version probe too. It does not probe during inspect, infer
 a version from a declaration or download a missing tool. Only the qualified
-versions are activated by the environment owner above. Passive inspection never
+versions are activated by the toolchain owner above. Passive inspection never
 runs version probes or activation. Machine-global installation remains Mise-only;
-Project environment qualification does not imply a native global-setup contract.
+Project toolchain qualification does not imply a native global-setup contract.
 
 Devbox `shellenv` emits shell export statements, while devenv/Nix
 `print-dev-env --json` emits typed variables and shell functions. These plans do
@@ -1111,6 +3713,9 @@ through native open; setup review reuses that occurrence and its worker
 reservation. One-time consent and Skip do not persist Trust, while Until it changes
 uses the approving Account's existing Trust writer and remeasures that same
 producer. Cancellation cannot revive the original startup through a late decision.
+If the startup occurrence has already settled or retires during Setup review,
+native launch returns the current typed Setup consent refusal. The review owner
+releases the worker reservation when it can no longer publish and receive a decision.
 Detached Runs carry admitted requester/bootstrap context through their backend
 parameters, not daemon-global credentials; the existing Run controller owns setup
 review and Action Operations projects it. These are development-source contracts,
@@ -1141,8 +3746,15 @@ interrupted for input reattachment. A host-proven unavailable native mode record
 refusal through the existing runner-open attestation and fails that same startup
 operation while the runner can still serve late-input refusals. The Workflow
 does not offer an original input or start another Session for that failed leaf.
-Existing authored collection policies and
-recovery of already-admitted inputs keep their own semantics. Operation discovery,
+A rejected native Session construction before its factory returns uses the same
+attestation to settle its original startup as failed, retaining its typed code
+and safe failure cause while the controller remains available. Native fork cleanup
+uses that same observed runner witness to preserve a replacement generation. No original input
+is offered for that failed startup. Missing diagnostic acknowledgement and
+unknown effect outcomes continue to retain uncertain custody.
+After a required parallel branch fails definitively, the Workflow sequence runs
+its `runWhen: always` cleanup and retains the failed outcome. Authored failure
+handlers and `collect_outcomes` policies can recover or collect failures. Operation discovery,
 Get, Wait and Cancel on the executing daemon use its installed exact-Machine
 transport. An operation retained on another Machine still routes to that original
 Machine through Home. Home storage remains required for durable Workflow writes;
@@ -1151,6 +3763,35 @@ Read-only Session directory admission precedes spawn. Recognized transport
 deadlines retain their redacted `launchError` cause in the existing creation
 result; a spawn already issued with a lost acknowledgement remains pending
 under its original creation key.
+
+Before native Session startup completes, the runner's failure report also carries
+the existing content-free runtime cause through child stderr capture into optional
+`launchError.failureCause`. Its code, phase and classified reason use
+`SessionRuntimeFailureCauseV1`; native messages, paths and credentials are excluded.
+The same spawn-result owner serves separated members and the shared isolated Agent.
+The Session start Action exposes the launch refusal's diagnostic code and phase
+through its existing `failureCause`. When the launch already carries an Action
+cause, settlement passes it through. For native isolation, the cause includes
+the Machine isolation phase and its closed reason. The existing launch detail
+supplies recovery copy and the existing spawn outcome supplies retryability.
+
+In 0.3 development, `CHILD_EXITED_BEFORE_WEBHOOK` retains optional closed
+`launchError.childExit` presentation evidence: observed code/signal, a redacted
+stderr head within the existing 2,048-byte child-diagnostic budget, and a
+`module_not_found` cause containing only the missing specifier's basename when
+recognized. The process observer and startup custody share the same projection;
+the existing stderr listener owns capture. CLI JSON, CLI errors and the Session
+creation failure presenter retain this reason. Missing evidence remains absent;
+it does not authorize a new launch or automatic retry. The existing failure code
+and message remain available to older readers. This is an optional extension of
+the unreleased closed V1 launch-error object, with no wire epoch, SDK ABI,
+persistence or released-client update-floor change.
+
+In 0.3 development source, source-runtime reload refusals retain their existing
+code and optional `launchError.subtype` through source preflight, Session spawn
+serialization and the Action operation result. The subtype distinguishes an
+unfinished writer, missing closure evidence, a changed closure and a failed
+check. It adds diagnostic context without changing admission or retry behavior.
 
 In 0.3 development source, saving startup correspondence may outlast the
 Workflow claim. The original Action operation's cancellation signal owns its
@@ -1169,6 +3810,12 @@ alone cannot complete the step. Interrupted uncertainty remains in the recovery
 index until exact terminal evidence resolves the child. This observation leaves
 the interrupted parent and its explicit recovery controls unchanged.
 
+In unreleased 0.3 development source, an offered `fresh_agent` invocation retry
+with `input: { kind: 'original' }` consumes the frozen authored input, including
+its retained `renderedText` when present. It does not re-render the input from
+current Workflow content or append newer Discussion context. Completed effects
+remain recorded rather than being replayed by recovery.
+
 Cancellation recovery keeps an exact-Machine parent with pending custody in its
 index after the root becomes cancelled, even when every child has already
 settled. Invocation facts and parent settlement are separate writes; a later
@@ -1176,6 +3823,21 @@ startup or reconnect pass can finish the parent after a failed settlement write.
 A cancelled child alone does not establish whole-Run cancellation. The existing
 recovery reader verifies the root and current child custody before committing
 the terminal parent state, after which ordinary history deletion is available.
+For a terminal parent, this same recovery pass also retires remaining structural
+frames, including a running loop under a cancelled Run. Startup recovery does
+not restart the interpreter; unresolved native custody and owed publication
+still retain custody. A terminal uncertain Action with no stored execution
+correspondence can retire custody: the coordinator records correspondence
+before dispatch, and a failed write never releases the Action. Recovery keeps
+the uncertain outcome and the invocation's stored content unchanged.
+
+In unreleased 0.3 development source, retrying Delete on a terminal Run with
+pending custody wakes its originally admitted Machine through the existing
+Run update transport. The worker rejoins the same custody recovery owner for
+same-Account and requester-scoped Runs. Delete still returns `custody_pending`
+until observation and publication settle custody; it neither replays authored
+work nor changes an uncertain outcome into cancellation. A later confirmed
+Delete uses the settled Run's current revision. No polling is added.
 
 In 0.3 development source, the same recovery owner publishes accepted Discussion
 results before retiring custody. Its publisher projects the accepted tagged
@@ -1199,13 +3861,13 @@ A publication failure affects its own Run; recovery
 continues through independent candidates and pages. These source contracts
 still require the integrated loaded-runtime replay.
 
-Environment-only setup uses the same environment body without inventing a
+Toolchain-only setup uses the same preparation body without inventing a
 command. The plugin request's launch is optional; an adapter that returns a
 wrapper without a real command explicitly refuses
-`native_environment_launch_required`. When finite Script/Exec preparation has no
-setup commands, it retains consent/current-effect checks and defers environment
-production to the actual final launch. That prerequisite does not record setup
-completion. Explicit `projects.prepare` retains environment-only production;
+`native_toolchain_launch_required`. When finite Script/Exec preparation has no
+setup commands, it retains consent/current-effect checks and defers toolchain
+preparation to the actual final launch. That prerequisite does not record setup
+completion. Explicit `projects.prepare` retains toolchain-only preparation;
 nonempty setup still prepares each actual setup command. Finite PTY launches preserve the complete final environment under
 the existing token-filtering policy, without interactive prompt defaults. On
 Windows, an already-rendered verbatim argv passes unchanged as a command-line
@@ -1216,6 +3878,13 @@ the canonical Windows renderer or establish native Windows tool qualification.
 for Profile, Execution Run and Project launches, delegating value admission to
 the existing Saved Secret catalog. The historical Profile module re-exports
 the generic API and retains only Profile-specific defaults and recovery policy.
+In 0.3 development, daemon Session launch and inactive Session control await
+`resolveLaunchProfileSavedSecretEnvironment` before launch effects. It refreshes
+shared bindings through the admitted Account's Saved Secret catalog and uses that
+snapshot for materialization. A required unresolved binding refuses with the
+existing typed Provider secret error; an unresolvable optional default may be
+omitted after a successful catalog read. Persisted defaults follow the current resource revision, while explicit
+one-launch overlays retain their selected revision checks.
 Stored binding readers discard additive unknown fields; ingress remains strict
 and malformed known references refuse rather than acquiring launch authority.
 
@@ -1224,12 +3893,594 @@ Cold-launch integration, plugin adapter qualification and composed process
 validation remain separate obligations; this internal source contract does not
 establish an available end-to-end Project execution flow.
 
-### Preset Machine environments (0.3 development)
+### Preset Machine setup (0.3 development)
 
-`workspaces/environment/applyMachineEnvironment.ts` owns Machine-wide preset
-setup. It consumes the revisioned preset environment, writes the selected native
-tool's global configuration as the Happier OS user, then runs native installation
-and the setup script through the existing finite terminal/process owner. It does
+The existing `ManagedMachinePresetV1` record carries its name, creation launch,
+setup and optional controller display label inside tagged private `content`.
+Plain Accounts write `{t:'plain',v}` without Account encryption material; E2EE
+Accounts write `{t:'encrypted',c}` with a fresh per-revision data key wrapped for
+the author and eligible Team Accounts. The controller daemon opens the envelope
+with its custodian Account key; there is no Machine recipient. The server keeps
+ownership, controller routing, admission and revision/CAS outside the content.
+
+Opened content can contain creation, setup, or both; at least one part is
+required. Creation requires `launch`; a personal Account-owned portable launch
+may omit `controller`. Installed local providers and delegated Team creation
+still require the actual Machine/installation pair. The controller validates
+the local declaration, launch choices, credential availability and Team fixed
+shape at acquire. The server does not construct a plaintext launch review.
+Setup-only Presets use the same Account/Team CRUD, revisions
+and list/get results without inventing a provider or controller. Saving them
+requires Preset-owner authority, not creation-provider validation. Removing
+creation explicitly clears both fields and withdraws delegated acquisition;
+the existing controller-authority checks still protect that withdrawal. A
+setup-only Preset cannot acquire a Machine. Existing JSON columns retain the
+tagged content and recipient envelopes. Legacy raw rows remain readable through
+a transient Plain projection, including rows authored by E2EE Accounts. The next
+normal save seals them according to the author’s persisted Account mode; reads
+do not rewrite stored rows.
+Presets owned by an archived Team inherit that Team's archive timestamp in
+get/list results and cannot be selected for a new Create or Apply. Active lists
+omit them; archived-inclusive lists retain them. An explicit archive by a retained
+Team administrator is an unchanged success: it neither rewrites the Preset nor
+increments its revision. Restoring the Team restores only Presets not independently
+archived. Already admitted creation keeps its exact captured setup snapshot.
+Preset mutations authorize once after locking the mutation Accounts; an admitted
+save may finish when access is withdrawn, and the next mutation re-reads access.
+Audience locking and revision comparison still protect publication.
+For an explicit Machine preset Review, Plan and Apply project the Home's
+candidate-copy refusal through the same Machine setup boundary. A superseded
+revision returns `plan_changed`. An archived or inaccessible candidate returns
+`required_fact_unavailable` and leaves the existing attachment in place.
+These are development schema/CRUD contracts, not a claim that the setup-only
+editor or the complete live journey has been verified.
+
+#### Machine setup and bootstrap ownership
+
+On Linux, an admitted native Tailscale membership change can preserve its current
+request through one transport disconnect when the direct Home IPv4 endpoint is in
+`100.64.0.0/10` and the kernel routes it outside `tailscale0` at dispatch. The
+daemon's connection supervisor supplies the reconnect result. The Machine content
+key must match before the owner can publish confirmed native results through the
+refreshed metadata port and its existing revision check. Caller Stop and the
+operation deadline still apply. If the admitted result remains unconfirmed,
+the operation settles with a typed unknown and a warning. Network displays
+the native membership it can observe, and a further change requires review.
+The retained operation never reruns the native command. Network offers reviewed
+Leave even for membership established outside Happier. Leave runs
+`tailscale logout` and confirms the machine needs to authenticate again before
+joining. A reviewed switch still disconnects the previous login with
+`tailscale down`.
+
+Bound-target Setup reports use the existing managed resource identity and controller
+installation, without an enrolled guest Machine. The existing Setup report owner
+retains lifecycle state and operation identity. Retry source facts belong to the
+admitted preset's private content and use its existing Account-mode envelope and
+recipient keys. `prepareBoundSetupReport` seals those facts before reporting;
+the preset hydrator restores them only into the local target view. Home rejects
+plaintext facts for opaque targets and mode-mismatched content; no fallback or
+separate completion ledger is used.
+
+After Session birth, `target.sessionId` is the actual committed Session ID,
+separate from the holder key. The original spawn authorization reports only to
+that active Session's existing managed-resource association. The exact-daemon
+launch transport retains this authorization in its host-private local Action
+context; startup carries that same requester and signed purpose into target
+hydration and Setup. Installation-only
+completion reports retain the existing `bootstrapInstalled` admission fact even
+when the preset has no Setup; they do not create Setup progress or change the
+private preset snapshot.
+
+In 0.3 development, controller-held, unenrolled targets use
+`apps/cli/src/machines/setup/boundMachineSetup.ts#applyBoundMachineSetup`.
+It runs the existing Setup interpreter with the controller's admitted operation,
+target environment and tool resolver. The bound transport supplies
+commands and configuration writes; no target daemon or terminal is required.
+The controller selects the target principal and administrator permission before
+this stage. Nested recipe and script steps inherit that decision. Existing
+Setup progress and typed failures remain available to the containing operation
+for Retry; the caller publishes Ready only after Setup succeeds. Happier CLI
+installation remains with the managed guest CLI supplier, separate from Setup.
+
+Bound recipe planning uses `prepareBoundMachineSetupRecipePlans`: the controller
+resolves the admitted recipe selections, and native Check observes and compiles
+them on the target through `machine effect-internal`. The resulting multi-recipe
+plans carry the existing managed resource, committed Session and operation IDs
+as a `boundSetup` basis. `prepareMachineSetupStages` and `applyMachineSetup`
+consume that association under the original controller admission. The installed
+CLI path and bound transport suffice; no enrolled guest identity or admission
+digest is manufactured. Missing Machine-only facts remain typed unavailable.
+
+Enrollment is a bootstrap flow owned by
+`packages/cli-common/src/systemTasks/flows/enrollMachineFlow.ts#runEnrollMachineFlow`
+and its executor adapters. It configures the Home connection, authenticates and
+establishes the daemon service through existing system-task custody. Its private
+historical “setup recipe” names do not define the public Machine recipe contract.
+Bootstrap task ids, events, prompts and transport mechanics retain their owners.
+
+#### Preset image preparation (0.3 development)
+
+The installed `machines.presets.prepare` host port calls the preset owner's
+`settleManagedMachinePresetPreparationOperationV1`. Native build, inspect and
+destroy run as qualified children of that original Action through the existing
+reviewed-child issuer. They do not require a managed Machine row or mint another
+Account root. The same Connected Account purpose owner materializes the selected
+provider credentials outside the credential-free image input.
+
+The shared preparation installer gives the CLI supplier a temporary Happier home
+and discards its startup state when the installer exits. The supplier still
+installs to the provisioner's selected image path. In Lima, the bootstrap user
+can create its own `.happier` directory after cloning and run the shared CLI
+from `/opt/happier`. The privileged Setup interpreter also uses disposable
+Happier runtime state during image preparation, dedicated daemon bootstrap and
+bound guest Setup. A directly elevated interpreter without an explicit Happier
+home allocates its own temporary directory before loading CLI configuration.
+Enrollment runs the daemon with its own account and home.
+[Shared installer](../packages/plugin-sdk/src/machine-provisioners/guestShell.ts)
+
+The shared preset owner compares authored launch, setup and source-review content,
+and the required captured Connected Account configuration revisions. Names and
+operational preset revisions do not invalidate an image. Reconnecting the same
+Account with a changed endpoint therefore makes the preparation stale. Stale
+preparation, an unsupported variant, or a native observation that confirms
+absence or failure takes the ordinary cold launch path. The preset's Rebuild
+action remains available. Pending or unknown inspections and typed refusals
+stop acquisition with the existing error. A supplier CLI identity change alone
+keeps the physical launch warm and selects CLI replacement through the existing
+installer. Fresh Session and standalone Create machine consume the same prepared
+execution decision. Standalone enrollment reuses the matching executable when
+present and still prepares the daemon account, pairs and verifies the service.
+The retained build identity is provenance, not image freshness. The encrypted
+preset's `preparation.whenHappierUpdates` defaults to `update-at-start`. With
+`rebuild-automatically`, first use after a CLI identity change runs the existing
+finite Prepare only when the Session starter can Manage the preset, under their
+own admission and the normal cost review. A Team Use member keeps the warm image
+and CLI replacement. There is no background timer or poller. Running Prepare
+requires retained requester Account custody. A foreign controller with only its
+existing codec keeps the warm image and CLI replacement even for a starter who
+can Manage; the controller never borrows author or daemon sign-in for this action.
+A new Prepare replaces the old owned artifact within its new admission. Archive removes the preset’s
+prepared image through the same operation owner and native destroy, while the
+preset rows, revisions and capacity retain their reversible behavior. Restore
+returns it cold; only an explicit Prepare rebuilds the image. When native
+cleanup observes that the exact artifact is absent and the Build identity
+remains uncertain, Archive completes and keeps the private cleanup reference.
+A later Prepare reconciles that reference before building a replacement.
+
+Preparation reports may retain native `artifactSizeBytes` beside the artifact in
+the existing private preset envelope. The preparation hook exposes this measured
+storage size; an omitted native value stays unknown. Prepared-artifact cost uses
+the managed-cost owner, separately from Machine compute pricing. An unpriced
+result can be presented as “Provider charges apply”. Startup savings require
+paired measured cold and warm starts; unknown durations supply no estimate.
+
+In development source, the same admitted Prepare run reports named input,
+image-build and private-save steps through Action phase progress. Step states
+and observed times come from that run; opaque native build internals are not
+invented. The prepared-preset hook exposes these steps and a ready summary from
+the private artifact's optional `builtAt`, `builtFromRevision` and native size.
+The revision is historical provenance, never an image-freshness input. Older
+artifacts without these fields remain usable and report unknown values; there
+is no new store, timer or background rebuild.
+
+Home checks Machine and preset authority at admission. The original signed binding
+retains `presetPreparationAdmission` with Home, preset and initial revision;
+Prepare also binds its selected Machine. Archive spends the same finite admission
+through exact-preset reads, cleanup content CAS writes, and the final Archive at
+the last successful cleanup revision. An encrypted request exposes only this routing scope; the existing
+envelope digest and opener bind it to the private operand. Later signed preset
+reads and content writes spend that admission. The initial revision guards the
+building write; subsequent status writes use the current preset CAS revision.
+They preserve encryption mode and recipient identities. Stop uses the existing
+operation cancellation owner: it ends new build work while retaining that same
+admission through private cancellation status and owned native cleanup.
+A Retry after interruption uses a new admission to inspect the retained native
+operation with its original launch. It adopts a current artifact or deletes the
+leftover before building the newly admitted target.
+
+Native image Prepare requires the target Machine's custodian. At Archive cleanup
+admission, the native preparation bridge requires the signed requester Account to
+match that custodian before invoking any native preparation role. Client-authored
+preset content cannot transfer another Account's artifact. A Can-use carrier
+therefore cannot destroy the custodian's image; the custodian must perform that
+cleanup. Account-target cloud preparation retains requester credential scope.
+The refusal keeps `credential_scope_denied` and carries
+`prepared_image_custodian_required` through the existing Action cause. Recovery
+text identifies the host and its requester-visible custodian name, falling back
+to their IDs; private host metadata and credentials are excluded.
+
+The private prepared binding retains the original Prepare host for Machine-native
+image cleanup. UI and CLI Archive share the Common preparation owner's target
+selection and place the whole root on that host before admission, so its reviewed native
+children keep their in-process custody. The Archive Action declares requester Account
+content demand only for that explicitly admitted Machine target; its existing private
+carrier supplies the Account's material without fabricating E2EE keys for plain Accounts.
+Deferred approval replay retains that admitted
+Machine target through the canonical approval executor, including public reads
+that omit private replay authorization. Metadata-only Archive and Account-target
+cloud image cleanup remain Account-placed. Missing legacy placement or a different executing host returns
+`controller_unavailable` while retaining the image and preset for recovery.
+CLI, agent, Account and UI Archive entry points consume the Common preparation
+owner's cleanup-only settlement. A settled cold preparation needs no provider
+acquisition when the restored preset is archived again.
+If canonical Machine availability reports the original Prepare Machine revoked or replaced,
+Archive proceeds without retrying native cleanup, retains the private image
+references, and warns that the image must be deleted manually. Restore returns
+the preset cold; only an explicit Prepare rebuilds the image.
+
+In current 0.3 development, the terminal-auth verifier identifies a
+`HOME_AUTHORITY_MISMATCH` with a closed comparison label, verification phase,
+carrier kind and observed-descriptor-present boolean. The shared SSH failure
+projection preserves those same facts through controller approval tasks and
+streaming or buffered guest commands into current Action operation details.
+Unknown diagnostic values are omitted; URLs, identities, tokens and native
+output are never part of these facts. Released V1 operation projections omit
+the details. These diagnostics explain the existing refusal without changing
+endpoint authority or authorizing an enrollment retry.
+
+Managed enrollment verifies the service's existing `daemon.healthy` observation
+before completing bootstrap: a running local process and valid credentials do
+not prove that Home has admitted its socket and acknowledged machine-control
+RPC registrations. This finite native-process observation uses the remaining
+enrollment/pairing lifetime, not the standalone setup's shorter local-service
+deadline. Missing readiness remains unproved; cancellation ends observation.
+Only then may the controller dispatch the enrolled guest's creation-policy
+Actions. A later bootstrap retry of an already-enrolled guest does not regrant
+its creation administrator policy; recovering that policy uses the ordinary
+reviewed `machines.setup.adminAccess.set` Action on that same Machine.
+The enrolled service-managed update path likewise waits for acknowledged
+machine-control readiness after replacing its service, and confirms the same
+retained Machine ID before dispatching policy children. It repeats only the
+existing native status observation, never the installation or sign-in effect.
+
+Dedicated Linux bootstrap and online isolation provisioning share
+`daemon/service/userManagerGroups.ts` for the final user-manager credential
+check. The cli-common native `userManagerGroups` check compares current account
+membership with the active manager's actual `/proc` credentials. An active but
+stale manager is drifted, not ready; the existing system service owner refreshes
+`user@<uid>.service` after group effects. A cold or activating manager is also
+drifted: the same synchronous refresh starts it and waits for startup before
+the interpreter verifies its actual credentials. This replaces the old active-unit-only
+bootstrap check. The setup interpreter reobserves subsequent steps after an
+effect, so an initially satisfied credential check cannot survive a preceding
+membership change. Unknown process identity fails closed. Online manager
+replacement may interrupt the requesting daemon; lost confirmation retains the
+existing unknown outcome, never automatic replay or synthesized effective
+isolation. This source contract still requires loaded-runtime qualification.
+
+In 0.3 development, dedicated Debian/Ubuntu bootstrap also makes
+`multi-user.target` want that account's `user@<uid>.service`, while retaining
+lingering and the daemon's enabled user unit. This explicit system boot
+dependency covers images where a retained linger marker does not activate the
+manager after Resume. The existing systemd manager template requires and orders
+its runtime-directory service; bootstrap does not create a second daemon
+service or a reconnect timer. See the upstream [manager template](https://github.com/systemd/systemd/blob/v255/units/user%40.service.in)
+and [add-wants contract](https://github.com/systemd/systemd/blob/v255/man/systemctl.xml).
+
+
+Managed admission retains one server-derived `enrollmentAccountId` from the admitted
+requester; historical rows without it retain custodian enrollment. This is separate
+from the guest OS role in `enrollmentIdentity`. Registration, replacement and linking
+check that exact Account before creating the ordinary Machine. The CLI registers
+managed enrollment before persisting its credential. Custodian-created Machines
+keep controller-local `auth/terminalAuthApproval.ts` approval.
+
+Opaque preset enrollment keeps two views of the same admitted correlation: the
+full local resource for native bootstrap and the structural Home correlation for
+enrollment-context, installer responses, guest pairing and registration. The
+Protocol projection uses the original Home row; CLI hydration and UI Account
+enrollment consume it before sending those requests. Home applies one retained-row
+resource matcher to enrollment and installer admission: opaque rows omit the
+resource, while ordinary rows retain the existing resource match.
+Once a readable resource is bound, enrollment and progress reports prove its
+identity by matching the retained resource. First binding applies the
+provisioner's strict resource schema when recording the new identity.
+
+In current 0.3 development, the strict acquire schema requires the reviewed
+`enrollmentIdentity`; downstream enrollment does not repeat its presence check.
+The controller reads the retained acquisition at entry and once before releasing
+requester pairing context or approving pairing locally. SSH/native installation
+steps use the linked abort signal. Registration and managed linking still share
+the server transaction that refuses retired acquisitions before Machine writes
+or guest credential persistence.
+
+For a non-custodian creation, the existing managed installation approval Action
+delivers the guest's terminal-pairing v3 context only to the admitted requester's
+authenticated client. To read a pending question, call `action.operations.get`
+with the controller Machine ID, operation ID, and the guest's
+`managed: { homeId, managedId }` scope. The nonsecret question and task ID are in
+`operation.domainRef.bootstrapTask`. Set `waitForTerminal: true` together with
+`includeManagedPrompt: true` to wait for the question or settlement. Copy the
+current question and task ID into `machines.managed.bootstrap.respond` and
+confirm the answer.
+The CLI refreshes its approval route over the authenticated Home connection
+that admitted the Action. Pairing verifies the selected carrier against that
+Home’s current descriptor before sending the response.
+
+An acquire that the requester's own daemon admits needs no second confirmation
+(owner ruling 2026-11-26). The person's approval of that acquire, or their
+"allow" setting for it, covers signing the guest into their Account. After the
+effect returns the accepted operation, the daemon follows that one operation
+and answers its `auth.approveRemoteProvisioning` question. It answers through
+`answerAdmittedManagedAcquireSignIn` in
+`apps/cli/src/machines/managed/installationResponse.ts`, using its own sign-in and
+data key. `respondToManagedInstallation` takes the admitted
+`{ homeId, managedId, operationId }` as `admittedAcquire` and refuses any other
+operation, row, question or Account. It also refuses the custodian's own row,
+because that controller signs its own guest in. The owner's controller receives
+only the answer. Every other installation question stays with the person. If the
+daemon restarts while following, the question expires visibly and Retry setup
+asks again.
+
+The same `CAPABILITIES_INVOKE` / `tool.systemTasks/respond`
+transport carries a transient result, not an Action operation or task observation.
+Home checks the current creation, authenticated requester, controller installation
+and retained resource correlation once, then relays the purpose only over the
+custodian controller's authenticated Home socket. The requester's paired CLI
+credential can answer the terminal-pairing question. Other installation questions
+require the requester's present-user Account token. The
+controller accepts that stamp from no other ingress and makes no callback to Home;
+the live task closure
+additionally binds the managed row and operation/task/question. Both delivery and the final
+answer are checked. No controller Machine grant, key copy or new pairing issuer is
+created. Home necessarily sees this transient context over its authenticated
+transport; it must not be logged or retained.
+
+The client calls `auth/terminal/approveTerminalPairing.ts` inside the existing Create
+confirmation with its own captured Account credentials and authenticated encryption
+currentness. Plain Accounts provision token-only credentials; E2EE Accounts provision
+their own current machine key. The existing guest claim/registration flow resumes.
+Missing/rejected/expired/cancelled or mismatched approval fails closed, including
+unsupported older components; it never falls back to custodian sealing. Pairing
+context is absent from retained prompts, task events/snapshots, settings and Action
+results. A person with guest shell access can read the guest's own persisted
+credential, never the company controller's bearer or Account key through this flow.
+
+The requester owns and can use the resulting ordinary Machine. The company retains
+the managed resource/controller and its cloud credential, resource status and native
+stop/resume/delete for cost control. Resource custody grants no automatic access to
+requester Sessions, keys or guest shell. Scoped creation progress/cancel/recovery
+belongs to delegated acquisition, not a controller Machine grant. This is unreleased
+0.3 development work; integrated requester UI and package/live validation remain
+tracked in the VD-GUEST/VD-DELEG lane reports, not a claim of shipped availability.
+
+Machine-wide setup uses the existing strict `MachineSetupV1` value at
+`packages/protocol/src/machines/managed/machineSetupV1.ts` and the online owner
+below. The [unreleased recipe/Presets extension](plugin-platform.md#machine-setup-declarations-unreleased-development-contract)
+adds typed effects through that setup owner. It does not add a generic serialized
+system-task runner or make raw task starts an online setup entry point.
+
+#### Existing toolchain and script path
+
+`machines/setup/applyMachineSetup.ts` owns Machine-wide setup. The development
+`machines.setup.plan` Action reads the Machine's current desired setup field.
+Without an explicit `mode`, unchanged attached-copy reads require no catalog or
+native observation. Explicit `check`/`effects` modes prepare the exact retained
+recipe selections as well as new ones, returning their unchanged effect plans
+and desired revision. An explicit empty plan is returned as `recipePlans: []`.
+The development API also accepts a combined `targets` list and returns each
+target's plan plus the existing Workflow host review. Exact reviewed app children
+travel in that target's existing Plan request. The receiving target prepares new
+catalog apps through its local P45 template owner, using its real installation
+and admitted requester. It returns the unchanged executable children and actual
+typed app reviews; the parent only aggregates them into one review and approval.
+Apply materializes one literal template-instantiation child on that app's target.
+
+In 0.3 development, APT prerequisite checks, repository changes and package
+effects share `cli-common/machineSetup/nativePackageBackend.ts`'s lock observer.
+When `lslocks` cannot resolve another process's file path, the observer compares
+the kernel lock table with the APT lock files' device/inode identities. An
+unrelated unresolved path does not make APT unavailable. Unreadable evidence
+retains `needs_admin_to_check`; an observed APT lock retains
+`package_manager_busy`. Inspection never acquires or removes a lock, and APT
+still owns locking at the actual effect.
+
+OS updates use the same development setup owner. A Plan request with
+`updates: { scope: 'security' | 'all' }` checks the target's native package
+metadata; `mode: 'effects'` also returns exact candidate versions for review.
+`machines.setup.updates.apply` consumes that reviewed plan through the existing
+finite setup task and administrator interpreter. It never rewrites desired
+Software and never reboots. Package updates may restart services; review reports
+possible downtime when packages will change.
+
+To hold or release one package, an agent first calls `machines.setup.plan` with
+`mode: 'effects'` and `updates: { scope: 'all', hold: { name, operation } }`.
+`operation` is `hold` or `release`. The agent submits the returned exact plan
+to `machines.setup.updates.apply` using the same Machine and scope. The
+administrator interpreter changes the native APT selection or DNF version lock.
+DNF must have versionlock available, and a release preserves overlapping rules
+created outside Happier. Rollout accepts upgrade plans and uses the same native
+selection that excludes held packages on an individual Machine.
+
+The 0.3 development Action `machines.setup.updates.rollout` composes exact native
+plans into ordered batches on one selected controller. Callers resolve all,
+manual, or active approved-role selections through `machines.list` and
+`machines.roles.list`/`machines.roles.get`, then review the resulting exact plans
+once. The existing setup admission checks Manage for the entire target set
+before starting the Run. Workflow parallel blocks own each batch's failure
+policy and join accepted update operations through terminal settlement before
+advancing. An optional reboot uses `machines.reboot` only after the receiving
+Machine's check positively reports `rebootNeeded`; an unavailable observation
+keeps its reason in the retained check result. The Workflow builder
+`createScheduledMachineUpdatesRolloutWorkflowV1` supplies one rollout Action to
+the existing Workflow Trigger schedule, so each occurrence admits its exact
+fleet together. Saved automatic consent preserves ordinary root approval
+policy, including Require. Targets and plans stay frozen; the native owner
+refuses a stale plan rather than choosing unreviewed updates. If the controller itself reboots, ordinary Run persistence,
+interrupted/uncertain status and Workflow inspection/recovery apply; acceptance
+of a reboot is not proof of successful Run completion.
+
+The native owner publishes counts, the reboot-needed fact, optional `heldPackages` and optional `checkedAt`
+at `daemonState.setup.updates`, through the normal Machine publication owner.
+`checkedAt` is Unix epoch milliseconds when a successful native update inspection
+completed, never when its observation was read. Each completed check therefore
+updates its reported time even when package counts are unchanged. Republishing
+the same observation produces no publication. Reads occur on explicit Security demand
+(open, reconnect or refresh), before an updates Apply, and after native
+setup/Software/updates settlement, without a polling timer. A missing count or
+reboot fact stays unknown. Native unavailable/unverifiable observations retain
+last-known counts, holds, reboot state and successful check time at the publication owner; the Security hook
+labels those facts stale, as it does during refresh or while offline. The data port also exposes explicit refresh for the separately composed P30
+reboot consumer to call after reboot settlement.
+Linux APT uses python-apt's native security classification and the
+`/var/run/reboot-required` marker. DNF4 uses its security advisory query and
+`needs-restarting -r`. Missing native inspection support is typed unavailable;
+unrepresentable package candidates are not silently omitted. macOS, Windows and
+unsupported native managers return typed unsupported. These are 0.3 development
+contracts; the Security page composition is owned separately from the data hook.
+
+An admitted finite Apply captures its installed runtime and desired snapshot
+once. Its native stages and accepted-app association read consume those admitted
+facts plus the local cancellation signal, without rereading desired policy or
+Account currentness between stages. The root helper still admits its policy and
+validates the reviewed native plan at the privilege boundary. Final desired
+publication retains the revision-aware CAS and fresh incumbent observation merge;
+a competing desired edit is a publication conflict, not a mid-operation veto.
+Actual secret acquisition and Home requests retain their owning custody and
+signed-request boundaries.
+
+Target observations live in the optional `MachineSetupDesiredV1.sourceFacts`
+sibling map, not inside Home-certified source copies. The owning Machine is the
+target; map entries use the canonical source-origin key. Each entry can carry
+`firstPresence` keyed by the canonical setup/software item and `acceptedAppRuns`
+for exact app intent/accepted Run-child correspondence. After a confirmed partial
+script Apply, `pendingScripts` retains unfinished original script indices through
+the same desired-field CAS, outside the full certified copies. Plan and receiving
+Apply use the source-change execution projection to skip confirmed completion;
+changed script operands/positions, secret references and toolchain changes
+invalidate the corresponding completion. Execution retains the original coordinates used
+by finite-command failure details, and successful completion clears the pending
+facts. An explicit full Reapply after success still runs the scripts. Unconfirmed
+native outcomes retain their existing recovery refusal. Literal scripts have no
+live per-step progress producer; recipe progress remains on its existing owner. Setup Workflow leaves
+carrying app children use the existing sealed requester Account path, also used
+by deployment leaves, so the native correspondence reader retains the
+requester's custody rather than borrowing the installation custodian's Account.
+The receiving Plan RPC opens and reviews its target child once; catalog
+preparation consumes that target's admitted Manage role rather than reviewing
+the transport ciphertext again. A catalog composite Workflow leaf uses the
+normal template authorization mint before dispatch, retaining its template
+preparation admission through the same sealed requester path.
+Home admits cross-Machine Workflow placement from the existing accepted Run,
+its assigned publisher and the active receiving installation. This is the same
+placement owner for Setup and Deployment in plain and E2EE Accounts; Home does
+not open the accepted snapshot to decide child approval. The receiving daemon
+opens that Run through its existing key owner, matches the exact invocation and
+uses the existing reviewed-child issuer before native effects.
+Source copies contain
+only certified content, so no observation stripping or reinitialization is
+needed when certifying or replacing them. Only receiving native settlement
+writes facts through the existing desired-field CAS, preserving fresh incumbent
+facts while disregarding caller provenance. First-presence values are `present`
+or `absent`; a missing entry is unknown and later observations never promote an
+incumbent unknown item. There is no legacy-Boolean reader or row migration.
+Native uninstall requires first-`absent` evidence; first-`present` and unknown
+are never uninstall authority. Removing an explicitly added direct recipe clears
+its desired entry even when native software stays installed. Detaching a preset
+defaults to keeping its native items in the implicit direct source, carrying their
+facts at the same canonical owner. Both decisions belong to source-change review;
+Remove publishes its reviewed sources through the desired-field CAS.
+The existing UI setup preparation accepts per-target `removeItemKeys`, asks the
+same effects Plan, and carries its exact selection and `removalPlans` into
+Apply. Preset updates use the canonical source-change projection before that
+Plan, so default-kept detached items do not look like substituted source copies.
+Optional Plan `recipeTitles` contains only exact referenced declarations from
+the catalog that Plan already admitted; it creates no extra catalog demand and
+missing titles remain unknown. These localized labels are review data, never
+persisted eligibility or executable Apply operands.
+Catalog app continuity uses its existing catalog source/item identity, not its
+version or content pin. The sibling-map writer retains the native correspondence
+when only that pin changes; it preserves ambiguous candidates rather than
+selecting the first one. A newly authored non-catalog app receives an
+`authoredKey` when it joins the editor draft; Save persists it with that item,
+and copying or editing the item preserves it. Opening, Cancel and retained
+reads do not assign keys to legacy items. Those keyless items remain unknown.
+The target Plan derives compact `appOrigins` from its current admitted copies:
+only a genuinely new identity can use a new reviewed app child; a retained app
+with missing or ambiguous correspondence is unknown, not permission to replay.
+App references are addresses, not deployment completion. The CLI setup
+`acceptedAppRuns.ts` reader matches the requested app through
+`readMachineSetupAppIdentityV1` within its Home and Machine, then authenticates
+the retained intent and optional authored key against the accepted native leaf.
+It opens that Run and follows its current invocation ancestry and deployment
+completion contract. An optional Environment id comes from the authenticated
+accepted Action input. It shares reads for apps in the same Run within one
+operation; a missing reference or legacy Compose key causes no private Run
+read. Missing or unreadable evidence stays unknown, and template preparation
+does not prove a completed deployment. This remains an unreleased development
+contract.
+
+The target Setup Plan consumes those native facts, batching outcome
+reads once per target through the admitted requester's Account executor (or the
+local credentialed Workflow owner). Explicit review projects the authenticated
+outcome and optional Environment destination in `review.apps`. Only native
+`appOrigins.new` entries can dispatch explicitly reviewed new app children;
+retained, ambiguous and legacy-unknown apps stay attached without a new deploy.
+Their unfinished work remains under the existing Run's recovery owner. Plan
+returns the executable child subset while preserving every authored source
+copy. Apply preparation re-reads the native facts and refuses a changed reviewed
+subset instead of silently rewriting the approved input. Omitted-mode reads do
+not open private Runs, and no completion cache or Environment scan is involved.
+
+Explicit Plan modes also return optional per-target `review` facts: the exact
+Home/Machine operand, the existing native execution requirement for administrator
+access, and downtime as `none`, `possible` or `unknown`. Support remains the
+indexed native `support` observations, not a second readiness decision. Declared
+Docker-engine or Service impacts mean downtime is possible; arbitrary scripts,
+toolchain work and uninspected effects are not claimed safe. These facts do not
+grant execution authority. The public scalar review can include the same
+Workflow host choices used by the combined review; an unavailable Account roster
+does not invalidate an otherwise valid native Plan. Omitted-mode current-copy
+reads do not fetch host choices or add native observations. This remains an
+unreleased development contract, not a shipped installer or availability claim.
+
+`machines.setup.apply` uses `{ homeId, machineId, targets }` for both one and
+several targets. Root `machineId` is the reviewed existing Workflow host; each
+target carries its own Home/Machine, exact sources, desired revision and ordered
+`recipePlans`. Each source list includes one implicit direct source. New Account
+Preset copies with personal Saved Secret references retain the existing Home
+resolver's source-Account custody check. Other ordinary approved copies need no
+live Preset certification; retained copies do not require the original Preset
+revision to remain current or a revision-history store. Managed creation still
+resolves its exact admitted snapshot through that same Home owner.
+The parent uses the existing Workflow materialization, exact approved snapshot,
+storage and coordinator. Its native children use the identical public shape
+with a singleton target list. They re-plan before effects, preserve completed
+target outcomes on recovery, and keep current target policy and Manage checks.
+An explicit terminal native failure settles as failed even after earlier steps
+applied, retaining its typed step, exit cause and restoration result. Missing or
+unconfirmed native outcomes remain uncertain.
+Prepared app children retain their canonical deployment input and receipt
+owners, run after setup children release native admission, and do not create a
+second setup consent store or app writer. Catalog preparation runs inside each
+existing target Plan child, using that target daemon's ordinary P45 dependencies;
+the routing host only aggregates the prepared results. The parent review retains
+each target-prepared catalog child's actual preparation facts, indexed by target, source and item,
+including resolved creation defaults and finite capacity observations. It reuses
+the existing preparation read without creating resources. Each catalog app is one
+P45 `deployments.templates.instantiate` composite with `deploy`; Setup refuses
+definition-only children before catalog preparation reads, without restricting P45's
+standalone definition-only use. P45 owns its Environment creation and accepted
+deployment child, rather than Setup appending another deployment block. The signed
+setup preparation projection carries only the selected catalog Source references
+and existing stored-deployment references.
+Its finite read purpose admits those exact Sources, their deployment defaults
+and the defaults' named private Artifact, never a Source or Environment inventory.
+These are unreleased development contracts.
+
+The native owner preflights the whole source list, merges equal toolchain and
+Saved Secret declarations, and refuses conflicts before effects. It writes the
+selected native tool's global configuration as the Happier OS user, then runs
+native installation once and each `setup.scripts` item in attachment order
+through the existing finite terminal/process owner. Each item carries its exact
+`body` and optional `affects`/`check`; bodies are not concatenated or trimmed.
+The canonical stored reader translates a retained singular `setupScript` and
+its metadata into one list item without rewriting the row. Current writes use
+only the list. Each script/check receives only its own source's Saved Secret
+overlay. Capturing several sources into one new Preset copies every script in
+order and combines compatible declarations into that Preset's one reviewed
+overlay; it does not retain separate source overlays inside the new Preset.
+This toolchain/script stage does
 not create a Project or Session, escalate privileges, or install a missing native
 adapter binary. The native install may download the runtimes requested by its
 configuration.
@@ -1237,19 +4488,103 @@ Global installation is characterized only for the same Linux Mise version as
 native environment production above. A script without a toolchain uses the
 ordinary platform shell. Exact Saved Secret bindings are added only to the setup
 process after native environment production, never to tool installation.
+Omitted script impact stays unknown; explicit Docker-engine, `none` and exact
+managed-service impacts use the same single full-key native admission. Service
+keys are read again under that admission before execution. A satisfied script
+check skips that body; an explicitly unsatisfied check runs and verifies the
+unchanged body.
 
-Managed acquisition retains the admitted environment on its existing creation
+Recipe plans also accept literal `script` steps with `shell: 'sh' | 'bash'`,
+exact `body`, optional `check: { body, unsatisfiedExitCodes }` and optional
+`affects`. Their bodies and checks remain verbatim in Plan and its digest; they
+are not templates. The Machine review and agent/MCP approval card share one
+renderer for those literal Plan bodies and checks without resolving Saved Secret
+bindings. The existing elevated recipe interpreter passes those bytes
+to the selected shell on stdin. Native Apply compares each reviewed recipe's
+source/item coordinates and digest with the installed recipe plan before app
+preparation, secret acquisition or native effects; changes return `plan_changed`.
+A zero check skips the effect; a declared
+unsatisfied exit runs and verifies it; other check exits are unavailable.
+Script and check output is drained without retention or an output buffering limit.
+Without a check, successful process exit completes that step, and a later Apply
+executes it again. Windows reports these POSIX shell steps unsupported.
+Ordinary `setup.scripts` remain daemon-user processes. Script checks do not
+invent installation presence: removal uses the existing native footprint's
+proven initial absence; script-only presence stays unknown. Explicit
+recipe-script Docker impact uses the existing native engine impact owner,
+including a positively missing Docker executable on a fresh host. These
+additions are unreleased 0.3 development contracts.
+The bundled Coolify and Dokploy recipes keep the official installer bodies
+literal and check Linux eligibility before the interpreter makes any change.
+Their removals name only vendor resources and retain Docker and shared networks.
+
+Recipe plans use the one setup interpreter and one operation's
+elevated process: all reviewed digests are checked before its first mutation,
+then validated programs execute in order without rejecting their own preceding
+changes. After an effect completes, remaining steps are observed again, including
+steps that were initially satisfied: changing account groups can invalidate a
+running user manager's credentials within the same program. Unsupported native facts refuse execution; schema admission is not
+native support. App intents remain in the saved source copies but execute only
+through the separately admitted app children.
+
+Managed acquisition retains the admitted setup on its existing creation
 row. Set up follows Join; the original first-message continuation waits for
 observed success or an explicit skip. Retry addresses the enrolled guest rather
 than acquiring another resource. Failed-setup Delete reviews the actual Machine
 reference census and uses the ordinary Delete Action on that same retained row.
 Declining review preserves recovery; an acknowledged Delete retires the local
 composer continuation without creating a Session or discarding its prompt.
+The controller reads one signed current row at each setup or Agent-start phase
+boundary. That row supplies enrollment/setup facts and detects changed intent;
+unavailable Home reads retain their transport or status failure. Finite setup
+uses local cancellation, while child Actions, secret acquisition and Session
+start retain their own admission boundaries.
 Apply uses the ordinary Ask-first
-`machines.environment.apply` Action and exact-Machine authorization; managed
+`machines.setup.apply` Action and exact-Machine authorization; managed
 creation delegates through its existing signed creation proof, without granting
-Session admission. Installation and setup output remain associated with that
+Session admission. Its current-only Plan read supplies the actual desired
+revision; an exact retained-source effects Plan prepares the child without
+granting report or unrelated-source authority. The singleton child Apply is
+restricted to the admitted creation snapshot and
+an empty direct source. Installation and setup output remain associated with that
 same Action operation and actual guest, not a fabricated Workspace.
+The current toolchain/script path runs as the host-admitted internal task
+`machine.setup.apply.v1`. Its id is retained in `machineSetup.setupTask` alongside
+the existing installation/setup terminal associations; raw system-task start
+does not expose or accept setup task kinds. Task cancellation reaches the same
+native process owner, which stops the interpreter's owned subprocess tree before
+confirming cancellation. Unverified process termination retains native admission
+and a nonterminal uncertain operation observation. Cancellation leaves already
+created vendor Docker resources in place. The task does not add another native admission or
+replay interrupted work.
+
+Correlated `machines.setup.adminAccess.set` reconciliation uses that same task
+owner. Ask adds the existing nonsecret `sudo.password` descriptor to
+`machineSetup.setupTask`, keeping the original operation running until its answer,
+cancellation or currentness loss. The shared reboot/setup response validator
+consumes Home-admitted person authority and exact original admission; Account
+automation is not person attendance. The password travels only through the
+existing private capabilities response to local sudo. Legacy operation pushes
+remain projected: the existing qualified V2 read supplies the current descriptor
+to the semantic response hook. In current 0.3 development source, that hook sends
+`action.operations.task.respond` through the captured Account's ordinary Action
+executor. Its live-only approval custody keeps the answer in the current
+invocation; approval review and retained observations contain only the qualified
+operation, task id and displayed prompt. The shared operation question owner
+also supplies finite SSH trust questions. Before sending to the incumbent private
+`tool.systemTasks/respond` transport, the executor reads the current qualified
+operation and matches its Account, Machine, task and exact prompt. A settled or
+replaced question is unavailable; a transport refusal exposes its typed code and
+allows the person to retry. This source contract does not establish loaded-runtime
+qualification.
+
+Before native effects, Apply rechecks the captured desired field; unrelated
+outer metadata writes remain compatible with the existing field CAS. Equal
+desired sources do not republish metadata. An optional operation Preset reference
+identifies only a real managed creation origin, not an arbitrary attachment.
+After a failed completion report, reviewed retry can read that exact pending or
+failed snapshot's origin through the existing signed Home Resolve purpose. This
+read neither certifies supplied attachment copies nor reloads a live Preset.
 Retained snapshot reads require access to the managed row's controller; setup
 stage reports require controller Manage as well as guest Manage. A guest-only
 grant does not disclose a private controller preset or mutate its creation row.
@@ -1258,21 +4593,373 @@ These are development-source contracts. Shared-development migration deployment,
 integrated package validation and composed loaded-runtime qualification are
 owned by the corridor integration boundary, not evidence of released availability.
 
+### Privileged Machine effects (0.3 development)
+
+Administrator access is the desired Machine policy. Preauthorized permits
+unattended elevation when Linux recognizes the daemon as root or the daemon's
+passwordless sudo probe succeeds. Set records the reviewed preference before
+attempting native reconciliation. Inspect and Set report the native
+`observation` separately. The optional `preauthorizationIssue` describes why the
+Machine could not establish passwordless access. When the daemon observes a
+denial for a known sudoers principal, its console remedy provides the command
+and exact rule for the target Machine's administrator. A manually added rule
+stays under that administrator's control. The native effect refusal carries the
+same issue. `mode_none` identifies the distinct policy refusal.
+
+Administrator-access sudoers files are scoped to the daemon's native username
+by cli-common's `managedSudoers` owner. The standard `happier` user retains
+`/etc/sudoers.d/90-happier-daemon`; other users receive that prefix followed by
+their hex-encoded username, so sudo does not skip a filename containing a dot.
+Setup, policy changes, removal and native observation use the same path owner.
+Each user's effect retains exact-content, root:root, mode 0440 and symlink
+checks; a grant belonging to another daemon user is neither replaced nor removed.
+This is an unreleased 0.3 correction, with no change to the native frame grammar.
+
+The fixed `machine effect-internal` entry consumes one closed CHECK or APPLY
+request on stdin and delegates to cli-common's Machine setup interpreter and
+digest owner. Already admitted administrator transitions and reboot send their
+closed native intent in one APPLY frame. The same interpreter observes current
+native state and executes it, without a host CHECK→APPLY round trip or fabricated
+plan observations. Isolation retains its reviewed native-identity dialogue.
+Bootstrap binds retained enrollment admission; online requests
+also correlate Machine, installation and operation. Isolation uses its reviewed
+Machine field intent (`enabled` and `expectedPolicy`), not a fabricated
+desired-setup revision. Its own subsequent metadata CAS does not change that
+accepted basis. For setup, bootstrap, administrator transitions and reboot, the
+digest binds the operation's basis, steps and selected checks; native
+observations do not change it. An edited operation refuses before native reads.
+Each elevated batch entry carries its plan and that plan's single digest.
+Accepted Workflow and approval inputs with the earlier full-plan digest remain
+readable through the same integrity owner, without rewriting their recorded
+input. New plans use the operation digest.
+Apply observes the current native state once before its first effect, and native
+ownership, identity and support refusals still apply. Isolation retains its
+existing observed-facts digest until its retained UID/home and retirement-lock
+proof moves into the root-side admitted intent.
+This development wire does not establish isolation runtime readiness or native
+material-lifetime correctness.
+
+In 0.3 development, connector-token retirement uses the existing file step with
+`state: 'absent'` and `content: { kind: 'secretGrant', grantRef }`. The same
+invocation-private grant session and installed materializer open the expected
+bytes once per Apply invocation, reusing that opening for comparison, mutation
+and verification until the invocation disposes it. A separate Check has its own
+opening. The native file owner requires the existing root:root `0600` protected
+path and removes only an exact byte match; a foreign file stays a typed conflict
+and a missing file is already satisfied. Current and expected private buffers
+are zeroed and the materializer disposed on success or refusal. No secret-derived
+digest, plaintext, new grant kind or retirement store enters the plan or events.
+Ordinary nonsecret file retirement retains its prior reviewed-digest contract.
+This is the existing closed V1 development grammar, not a released compatibility
+or loaded Domain-consumer claim; earlier strict readers refuse the new pairing.
+
+An ordered reviewed package-source change may establish availability for later
+packages using that manager. Preflight retains the admitted operation and
+defers that specific package-availability refusal until after the
+source effect, when the interpreter rechecks the package before installation.
+An already satisfied source does not excuse missing packages, and packages still
+unavailable after the source update remain refused. Manager, pin, architecture,
+authority and native-lock refusals retain their existing checks.
+
+If effects change after the desired-field CAS, the existing Action operation
+retains the committed intent and fresh exact-Machine review. Resubmission uses
+the same Action request identity: its declaration admits only the newly reviewed
+policy, version, requested value and digest, then resumes that operation rather
+than creating another receipt. Unknown elevated outcomes are not replayed.
+Isolation's unconfirmed native result uses the shared `outcome_unknown` failure
+contract, retaining the original operation's uncertainty. A successor daemon
+observes current native facts through a fresh CHECK; a newly reviewed request
+does not repeat already-satisfied native effects. No restart receipt or
+successor reconciliation store is introduced.
+The existing V1 operation projection omits these development-only observations.
+
+The isolation review also binds canonical Workspace references, exact ancestor
+traversal additions and the current runtime-replacement count. The target daemon
+rechecks that review before the field CAS and the same elevated interpreter
+checks native facts before APPLY. The typed workspace effect preserves owners
+and executable bits while configuring shared group access. Exact Git trust and
+shared-repository configuration apply only when Git metadata exists at that
+reviewed Workspace root. Plain folder Workspaces need no Git configuration;
+initializing a repository changes the native review basis. Setup never configures
+an enclosing repository outside that root and does not enroll another path.
+Provisioning publishes `applying`, not
+`effective`: native launch, custody, socket/bearer and admin-denial observations
+remain necessary. In the current 0.3 development source, the daemon's ordinary
+isolation Apply path then invokes `observeAgentIsolationNativeReadiness` only
+after a fresh satisfied setup CHECK and zero unreplaced Sessions. It uses the
+same managed RunAs shim/frame and local socket ACL/bearer owner for a finite
+native capability probe: separate UID/groups, HOME and umask, binary access,
+private-state/root-sudo/host-Docker denial, binary output, authenticated socket
+access and shared Workspace create/edit. The probe endpoint has no Session
+tools or Account authority, retires before publication, and creates no Session
+record. Missing native tools or a failed boundary stay typed unavailable; no
+timer retries the probe. The handler rechecks current admission, policy and
+Workspace census before publishing through the existing daemon-state field.
+Already-effective/satisfied Apply does not probe or republish. A daemon reload
+still needs fresh qualification; retained prior-runtime facts never admit a
+launch. Connection-ready publication claims the current daemon runtime and
+withdraws predecessor isolation proof; reconnecting that same runtime retains
+its qualification. Once that running publication and isolation route attachment
+are both ready, the incumbent daemon automatically performs the same finite
+native qualification for configured shared-user or separate-user isolation.
+It does not reapply setup, provision member users, change consent, or probe an
+Off policy. Native failure remains typed unavailable; no readiness polling or
+timer retries it. The replacement census counts every retained Session until
+the existing actual-exit observer completes retirement, including stop-requested
+and paused runners. Equal satisfied Applies waiting on those Sessions publish
+no artificial phases. Probe cleanup failures are logged separately while
+preserving the native refusal or cancellation, and cannot establish effectiveness.
+This source contract is not a completed loaded-native certification.
+Native Session launch consumes the incumbent materialization
+lease and live Session MCP context through the host-issued native qualifier and
+private runner transport; the public Exec request cannot supply either authority.
+
+In 0.3 development, Separate users publishes the current installed CLI payload,
+including companion files, to a root-owned, read-only runtime on Linux. The
+reviewed Apply and existing member setup use the same publisher. Readiness,
+RunAs, Session launch, and finite operations use that runtime while the owner's
+home keeps its existing permissions. Terminal open and restart also use the
+published runtime for Happier CLI commands placed under a member account. The shared Agent also uses the protected
+runtime when its installed CLI lives under a private daemon or user home. A
+reviewed Apply can replace its exact legacy RunAs rule in place. A reviewed Off
+can remove either known version of that rule after checking its bytes, ownership
+and mode. Packaged custody uses the executing
+generation of that protected member store for bundled Account settings and
+plugin loads. Retained loads can reopen a generation in the same store by ID.
+After the managed installer switches
+releases, the existing member setup refreshes the runtime before a new member
+launch. Member retirement removes either exact managed RunAs rule during the
+path migration. Agent install replies and failed jobs carry the same closed
+isolation refusal used for Session launch.
+
+Turning isolation off reviews the current replacement count and retires only the
+verified managed bootstrap and member RunAs sudoers drop-ins through the reviewed
+elevated plan. Member inventory comes from the existing private bindings. Revoke
+withdraws the exact producer-derived member rule at its natural lifecycle boundary;
+damaged account or binding state does not prevent exact-file withdrawal. Every
+removal requires matching Happier content, root:root ownership, mode 0440 and no
+symlinks through the existing native file owner. An
+unavailable checkout census, daemon identity or elevated CHECK does not block this
+explicit policy recovery; unavailable native inspection leaves every resource
+retained with `native_check_unavailable` and removes nothing. Other residue is
+reported with retention reasons and administrator remedies; existing permissions
+are not rolled back or reported as such.
+
+Dedicated enrollment uses the same entry for Ask's reviewed administrator
+account. APPLY carries a nonsecret step/user selector, followed by one transient
+`administrator.establish` stdin frame bound to the operation, plan digest, step
+and username, then EOF, only when setup creates that account. Existing accounts
+keep their OS password verifier; the ordinary sudo-password prompt uses their
+existing credential. Plans, argv, environment and retained events contain no password.
+After Join, the creation driver records the reviewed mode through the ordinary
+`machines.setup.adminAccess.set` Action on that exact guest. It extends the
+existing managed-creation continuation, keeps its request correlation, and uses
+field comparison against the absent field, whose effective mode is None. A
+stored policy takes precedence, including an explicit None. Home checks
+plaintext policy against the retained review. The receiving daemon opens E2EE
+input under the signed admission for the exact guest before metadata CAS. Desired publication
+does not prove a host grant or native launch readiness. If requester Home becomes
+unavailable during this handoff, Check now preserves the failure after the guest
+comes online. Retry install resumes the reviewed policy on the same enrollment.
+The signed recovery request uses the initial-only comparison. Older receivers
+reject that comparison before updating the policy.
+
+Administrator and isolation children can require ordinary Action approval.
+Creation observes the exact child's recorded execution through the existing
+requester-private approval observer and Account change push path. An approval
+Artifact or dispatch ACK is neither a mutation receipt nor an unknown native
+effect; acquisition waits for the actual decision and execution result. Missing
+requester observation context refuses rather than bypassing consent.
+
+Dedicated server and deployment-Target creation also initializes desired Agent
+isolation through the guest's ordinary preview/set Actions, after administrator
+policy recording and before the first Agent. New dedicated managed Machines
+(cloud, Lima and Lume) request `{ enabled: true, memberProvisioning: 'linuxUsersV1' }`
+from the canonical enrollment policy producer, following the 2026-11-07 owner
+ruling. The creation children consume that same reviewed policy; existing Machines
+retain their saved policy without migration or a changed enrollment-record parser.
+The Machine's separate-users policy remains adjustable per Machine: omitting
+member provisioning while retaining `enabled: true` selects the shared Agent user
+through the existing placement owner. A preview matching the effective policy, with no administrator effects
+or Sessions to replace, completes this bootstrap step without set or approval.
+The isolation set Action refuses an outdated reviewed metadata version as a typed
+conflict at admission, before requesting approval. A daemon restart retains the
+policy and native setup but invalidates readiness proof from the old runtime.
+When preview finds the unchanged shared-Agent setup needs no administrator
+effects or Session replacement, it runs the existing finite native qualification
+and publishes its actual result; it never resets native setup to make status fit.
+Cancelling the containing bootstrap withdraws an open child approval through the
+approval owner's conditional transition, without overwriting a completed decision.
+Retry recovers the retained original
+creation identity and uses that same isolation initialization. When recovery
+first enrolls the guest, it records the reviewed administrator policy first;
+an already-enrolled retry never replays that writer or regrants a deliberately
+changed policy. The new retry request id and retained original creation id stay
+distinct. Home and the receiving guest check the retained
+dedicated role, controller installation, intent revision and enrolled target.
+Both signed and local Account creation carry the existing managed-continuation
+marker. At the field owner, this restricts automatic initialization to an absent
+policy or resuming its own enabled policy: an explicitly stored off policy returns
+conflict, including during field-CAS rebasing. Personal/adopted enrollment keeps
+the ordinary missing-field off default. Initialization can remain `applying`;
+native readiness and runtime replacement still own effective status and first-Agent
+admission. A previously enrolled guest whose administrator policy was never
+established still needs that existing administrator setup prerequisite.
+
+Daemon startup or reload does not upgrade an enabled-only isolation policy into
+member-provisioning consent. An explicit bootstrap Retry can apply that reviewed
+policy to an already-enrolled dedicated guest through the same preview/set
+Actions; a fresh Create is not required.
+
+The native apt observer treats dpkg's known `not-installed` rows as installable
+drift even when their version and architecture columns are empty. Installed
+rows still require both fields; malformed observations remain unavailable.
+The shared setup interpreter, not enrollment, owns the resulting installation.
+
+### Machine reboot admission and recovery (0.3 development)
+
+`machines.reboot` is the sole reboot effect, bound to the reviewed Home,
+Machine and `expectedInstallationId`. It uses the existing dangerous-Action
+default Ask policy and P10 `runElevatedEffect`, never a raw reboot command or
+carrier power operation. Linux/systemd is the implemented native path; other
+platforms explicitly refuse unsupported effects rather than using a fallback.
+
+The existing confirmation preparation reads the initiating Account's exact
+deployment references and ordinary Machine service observations. Its
+`machineRebootReview` includes the reviewed installation, paged deployment
+Environment names and roles (including edge), and the service-list result.
+Missing or partial reference coverage remains visible; it is not proof of no
+roles and does not create another approval floor or maintenance veto. This read
+does not require managed-allocation, Artifact, Profile or pool access. The current
+service observation does not supply a restart-policy fact; presenters must not
+infer one from a running service or a native unit name.
+
+Before reading fresh maintenance eligibility, the target acquires its own
+temporary contribution at the existing `DaemonAdmissionDrain` and closes the
+same native-effect admission owner. Incumbent asynchronous Session/Execution
+Run startup remains visible to the all-owner inventory. Only the requesting
+reboot operation is excluded; other finite work, transitions and unknown
+maintenance coverage block. Settled long-running services do not. Ask's final
+dispatch boundary rechecks maintenance and the exact installation. Pre-dispatch
+refusal or cancellation releases only this operation's contribution; possible
+dispatch retains closure until OS handoff. It is never automatically retried.
+
+Acceptance identifies the existing Action operation and the captured pre-boot
+`host.bootedAt`; it does not mean the Machine or its services have recovered.
+Before the irreversible dispatch frame, the existing encrypted/plain operation
+push carries that boot fact and the expected running service identities to an
+admitted holder outside the rebooting host. The target daemon's in-memory
+operation store is expected to disappear. A surviving initiating client
+(`useActionOperation`) or controller re-observes ordinary admitted Machine boot
+and service facts after reconnect: changed boot, the same installation and
+positively restored expected services settle success. Healthless running is
+reported as running-unverified, not invented health. Missing before-facts,
+unavailable or failed restoration, or loss without a surviving holder remains
+explicit `outcome_unknown`. Service and Domain recovery stay independently
+observable. There is no reboot ledger, persisted token, timer, replay or new
+server-visible operation fact.
+
+An administrator password question is the existing parent-operation
+`sudo.password` continuation, answered through the live-only operation task Action. Its task
+reference and nonsecret administrator username are operation presentation data;
+the password is transient through the existing admitted system-task response
+path, never saved in operation metadata, argv, environment or logs.
+
+Development Software Apply retains the elevation owner's closed failure kind and
+optional native reason in `error.details` with `kind: 'machineSetup'`. Combined
+Workflow setup preserves that diagnostic through the public operation owner.
+An `outcome_unknown` settlement stays unknown even when a native failure is known;
+the diagnostic does not establish which mutations completed. Native output,
+submitted plans and recovery payloads remain private. Historical failures that
+discarded these details cannot recover them from the retained operation.
+
+Development Software Apply uses the same lifecycle owner to expose group refresh
+in review. A daemon group grant (including a user
+declaration's supplementary groups) adds `review.requiresSessionRefresh` and
+possible downtime to Plan. When automatic refresh is unavailable, Apply returns
+`requires_session_refresh` with a typed `requiredStep` instead of running later
+scripts or reporting readiness. A no-op retry still requires recovery when the
+account membership is correct but the daemon's kernel groups are stale.
+Pending setup scripts need fresh groups before they run. Setup with scripts, a
+bound managed creation report, a system-service or manual installation, or an
+invocation without a retained observer uses the typed recovery instruction.
+Review and reapply Software after refreshing the session.
+
+For recipe-only Docker access on Linux, a daemon inside `user@<uid>.service`
+can finish Setup through the existing administrator user-manager restart. Once
+the caller observes the admitted Setup receipt, the target retains that exact
+operation and its native result in the encrypted device-local receipt store
+before dispatching the restart. The operation stays running. The replacement
+daemon verifies the active user manager and its own refreshed kernel groups
+and waits for Home to acknowledge its Action receiver registration. It then
+settles the same operation. The held Workflow observation can follow the same
+receipt across reconnect and allows the next App child only after success.
+Unknown outcomes retain their existing Workflow recovery rules. The refresh
+interrupts all of that account's user services, and restarting only the daemon
+leaves the manager's groups stale.
+
+The Docker Software recipe and dedicated bootstrap consume one shared Docker
+setup declaration. On Ubuntu and Debian, a missing Docker executable selects
+the distro packages and service startup; an existing engine keeps its package
+source and only needs the target daemon user's Docker membership. Its review
+discloses root-equivalent administrator power.
+Installed lists recorded Software copies only; there is no native Software census.
+Successful explicit Apply publishes its recipe outcome once through Machine daemon
+state. Current-copy Plan reads use that last-known observation for the same desired
+revision; opening Setup or checking again does not poll packages or repeat native
+execution. New effect reviews still observe their selected declarations. A failed
+publication retains the previous last-known or unobserved facts; it does not turn
+completed native effects into a failed installation. Reboot dispatch alone
+does not establish recipe readiness.
+Shared Docker state has no automatic Remove.
+
 ### Devcontainer native roles (0.3 development)
 
 `packages/plugins/devcontainer` contributes through the existing
 `machineProvisioners` family. Its acquire role runs Devcontainer `up`; native
 Docker inspection and child execution then establish the actual container id,
-OS user, workspace root, bind source and named volumes. Discovery never runs
-initialization or lifecycle hooks. Running namespace inspection uses Devcontainer
-exec, which may execute configured environment-probe shell startup; the same
-reviewed-effect guard therefore runs before inspection IO. Stopped/paused
-inspection remains passive. Private bootstrap exec/file roles address the
-retained container id and recheck its namespace before delivering bytes. Binary
+OS user, workspace root and named volumes. Placed containers use their own
+filesystem; Project files delivers Copy once, Git clone or explicit sync.
+For a local source and a managed target, the guest admits the target root
+before requesting the private SCM snapshot over the worker channel. The snapshot
+has a manifest and one transfer per unique file digest. The guest receives up to
+two blobs at a time and verifies each size and SHA-256 digest before
+materializing the workspace. A failed transfer cancels the other receive and
+waits for its writes to settle before discarding the staging files. Populated
+kept workspaces retain their own working copy.
+In current 0.3 development, Git clone can omit the repository and branch to use
+“From the folder” and “The folder’s current branch”. Session preparation resolves
+those facts through the captured original Source’s admitted `projects.open`
+attachment (`cloneSource: true`), using SCM’s `detail: facts` hosting/upstream
+selection and named branch. Only a credential-free repository selector and branch
+cross that seam; raw remote URLs and credentials do not. Missing repository facts,
+a detached branch when inherited, or an unsupported managed Source refuse before
+destination cloning. An explicit repository or branch keeps its selected value.
+Enrolled and native destinations consume the same concrete resolution before
+materialization and Git Account credential selection. For a managed clone, the
+controller uses the existing finite operation binding from the requester Session
+runtime or its own Account when it is the requester. Missing custody returns
+`project_files_connected_account_selection_unavailable` before cloning. SCM’s
+host-side `repositoryTransport` remains the credential owner. Private Source facts are read
+in the captured requester checkout child; its finite result never causes a
+controller traversal. An unchanged creation-key retry reuses its authenticated
+retained repository and branch without reopening Source or cloning again. Explicit
+operands remain part of the immutable creation comparison. The image path creates a per-Machine workspace volume. Advanced configurations use
+a generated native override beside the authored configuration, retaining its
+relative build paths while replacing the default workspace bind with a volume.
+Native effect review refuses resolved host binds and returns typed unavailable
+for opaque additional mount declarations or mount-bearing run arguments. Discovery never runs
+initialization or lifecycle hooks. Retained-resource inspection uses Docker
+facts and remains passive for running, stopped and paused children. Private
+bootstrap exec/file roles address the retained container id and recheck its
+namespace before delivering bytes. That namespace check uses Devcontainer exec,
+which may evaluate configured environment-probe shell startup, so its reviewed
+effects are checked before the native command. Binary
 installation, credentials and registration remain with the ordinary managed
 enrollment owner in `machines/managed/enrollment.ts`.
 
-Native Stop retains the container, bind source and named volumes. Exact container
+Native Stop retains the container and named volumes. Legacy bind resources
+remain inspectable and deletable, but cannot restart or execute Agent commands. Exact container
 deletion uses no volume-removal option. The reviewed rebuild role rechecks the
 retained id and selected config's container inventory, removes only that exact
 container without deleting volumes, then realizes and observes its replacement.
@@ -1306,13 +4993,21 @@ triggers placed on the admitted controller, not fields on the managed row. Their
 single managed Action selects the row's current revision when it fires. The
 installed controller operation owns after-idle waiting even after FIN accepts
 the leaf. Its signed Action root retains the assigned FIN Run and exact request;
-Home rechecks the canonical trigger revision, exact admitted workflow recipe
-receipt and source occurrence. Replacing or resealing that stored recipe retires
-the old unused effect; Home does not decrypt it or infer content equivalence.
-Clearing or changing that trigger, unarchiving its source Session, or revoking the admitted
-authority closes the pending effect. A later archive cannot revive the earlier
-occurrence. Native custody rechecks currentness after credential and idle awaits,
-before Stop/Delete IO. A definite pre-IO refusal retires its submitted tuple and
+Home admits the canonical trigger revision, exact workflow recipe receipt and
+source occurrence once for the finite operation. Native roles consume that
+admitted custody and local cancellation, without another managed-row read.
+Replacing or resealing that stored recipe before admission retires the old
+unused effect; Home does
+not decrypt it or infer content equivalence. Clearing or changing the trigger,
+unarchiving its source Session, or withdrawing authority refuses the next
+admission. A later archive cannot revive the earlier occurrence.
+Home admission precedes the final guest idle confirmation; FIN source retirement
+is checked through the requester source projection after that confirmation,
+without another managed-row read. A controller change during an admitted drain
+does not reopen it: the drain completes under its captured controller, and the
+next request refuses. Fresh and recovered accepted Delete share one observer
+with one authoritative row read per deadline wake. Explicit cancellation still
+stops local work. A definite pre-IO refusal retires its submitted tuple and
 reopens the drain; an uncertain issued effect retains recovery custody. Reporting
 the exact already-submitted native fact is permitted without renewing effect
 authority. Existing FIN lifecycle, Action operations and Account socket changes
@@ -1420,6 +5115,17 @@ for provider correlation; assistant transcripts remain native. Session titles,
 summaries and excerpts are presented as quoted reference data, separate from the
 current Voice request and Profile instructions.
 
+In 0.3 development, host-spoken permission questions, acknowledgments and
+result announcements enter the same ordinary Session transcript before playback.
+The write acknowledgment supplies their sequence alongside native Agent turns;
+they remain in that chronology after reload. A failed write follows the existing
+Voice failure path before speech starts. The first accepted human utterance also
+publishes an initial title through the Session display-title writer when the
+conversation is untitled. Dictated all-capital text is formatted for that title
+without changing transcript content, and an authored title retains precedence.
+History and Actions consume the resulting Session title without reading message
+bodies to derive another name.
+
 For a session-sourced Local Voice Agent, the bound coding root owns the Agent,
 currently applied model, connected-account selection and Launch Profile. Its
 hidden Voice conversation owns transcript and RPC custody. Carrier creation
@@ -1478,18 +5184,44 @@ explicit install, and native runtime loading/worker spawning waits for a model
 operation. The Account's Machine speech preference remains separate and defaults
 on in 0.3 development, independently of Experiments; explicit off choices remain
 respected. Effective availability still follows the canonical feature dependencies.
-The 0.3 development STT default is the published
+In 0.3 development, daemon STT admission resolves an explicit recognition
+language through the model catalog's language declarations. A matching selected
+pack is retained; otherwise a published matching pack is selected. Missing model
+files return `model_not_installed`; a language with no matching pack for the
+requested batch or streaming mode returns `runtime_unavailable`. An English
+pack is never substituted for an explicitly requested French language.
+The 0.3 development streaming and native-device STT default is the published
 `sherpa-onnx-streaming-zipformer-en-2023-06-26` pack (chunk-16/left-128 int8,
 72,703,581 bytes including notices), using the existing
-`sherpa_zipformer_streaming` runtime family for streaming conversations and batch
-dictation. `voice/modelPacks/catalog.ts` owns the default; the Local STT settings
-schema and Dictation's shared STT schema resolve through it. Explicit persisted
-pack choices are preserved, including the still-published February 2023 20M pack.
+`sherpa_zipformer_streaming` runtime family. New daemon Dictation neural-engine
+selections default to `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` for batch
+recognition. `voice/modelPacks/catalog.ts` owns both defaults; Dictation's engine
+selection materializes the appropriate model using the host execution policy.
+Existing selections, including June rows with an implicit/missing model, retain
+June; explicit persisted pack choices, including February 2023 20M, are preserved.
 No model is installed automatically; the Settings installer fetches the canonical
-integrity-declared manifest. The catalog retains Parakeet as optional, unavailable
-until its publication and runtime prerequisites are met.
+integrity-declared manifest. In 0.3 development, Parakeet TDT 0.6B v3 int8 is
+the multilingual **batch** STT default through the same installer and daemon
+runtime. It does not provide streaming partials or replace the conversation
+default. Its archive is 487,170,055 bytes and its normalized files total
+670,498,712 bytes. June remains selectable as the smaller option. Parakeet's
+normalized files, CC-BY-4.0 license and attribution notice are
+published in the existing model-packs release. Parakeet v2 remains unavailable.
+Catalog language codes and compressed upstream archive bytes are distinct from
+the normalized install transfer size, loaded model-file bytes and process memory.
+Unknown catalog facts stay unknown. The daemon model-status snapshot's optional
+`inUse` fact comes from its existing active/queued inference and stream leases;
+selection and loaded readiness do not imply use, and older omission is unknown.
+The model picker and model-inspection Action consume the same catalog projection;
+Download and Retry share the existing install operation, and Delete shares remove.
 Binary speech grants authorize the speech application, not a TCP destination port;
 see [peer mediation](peer-mediation.md).
+In 0.3 development, local conversation STT keeps one speech admission and binary
+tunnel across utterances while the selected Machine stays the same. A deliberate
+Machine change retires that tunnel and admits the next utterance on the new
+Machine. Each utterance still owns its stream, cancellation, content key and
+finish cleanup, and reads its current model, language and diagnostics settings.
+Ending the call or retiring its Account closes the retained tunnel.
 Streaming PCM capture shares the sender's existing packet coalescer on binary
 and JSON/RPC transports. Each transport supplies its admitted PCM packet capacity;
 the JSON/RPC capacity derives from the consumer's existing Base64 schema bound.
@@ -1523,6 +5255,22 @@ serialized diagnostics remain redacted.
 Semantic output segmentation and character/UTF-8 budgets are owned by the shared
 Protocol speech policy and the selected provider's declaration, described in
 [plugin platform](plugin-platform.md#batch-speech-output-03-development).
+
+In 0.3 development, the file-transfer owner enforces the STT upload byte limit
+when admitting an upload. Live PCM streams, including the batch-inference upload
+bridge, use outstanding frame/byte credit rather than a cumulative upload limit;
+the worker validates the resulting audio file without reapplying upload admission.
+Provider settings catalogs preserve valid results without host-invented item,
+serialized-byte or preview-URL length ceilings. Preview URLs still require HTTPS
+and cannot contain username/password credentials.
+
+Model-pack downloads accept HTTPS mirrors, including private-network destinations,
+without DNS pinning, origin fences or a custom elapsed-time deadline. Cancellation,
+streamed SHA-256 and declared-size verification remain at the installer. Installed
+packs are read without repeated file hashing or fingerprint caches; explicit
+adoption from another directory retains its integrity admission. A pending public
+pack promotion from another Account/Machine scope remains untouched until that
+scope returns to recover it, and does not block unrelated Voice worker startup.
 
 Public daemon model-pack metadata retains optional `lastUsedAt` (epoch
 milliseconds), exposed by `DaemonPublicVoiceModelPackRuntime.list()`. The voice
@@ -1562,6 +5310,79 @@ whose Account custody is proven by the incumbent requester owner. Inventory and
 scan paths remain in Machine RPC payloads, not Machine metadata or broadcast Sync;
 the user's protected-folder policy is the exception described below.
 
+In 0.3 development, `machines.storage.path.capacity.get` reads an exact existing
+folder through `daemon.storage.path.capacity.get` on the selected Home/Machine.
+Manage admission protects arbitrary filesystem paths. The Storage service
+`capacityForPath` owner resolves the folder and reads that filesystem once; it
+does not scan, substitute root-volume capacity or create a capacity policy. Its
+`StoragePathCapacityV1` result preserves known zero bytes and reports native
+unavailability as unknown with its reason. Backup capacity review consumes this
+read before save; configure still rereads at its own admission boundary. Unknown
+capacity alone does not refuse an otherwise valid Keep everything choice.
+
+Explicit Manage summary and refresh Actions also return optional `docker` facts
+from `storage/dockerStorage.ts`; constructing the owner, Use reads and parked
+watches perform no Docker work. Watches retain the last explicit observation.
+The finite Engine `/system/df` read uses the existing `system dial-stdio`
+transport, including Docker contexts, TLS and Windows named pipes. Image totals
+use native layer occupancy; volume and build-cache usage remain separate from
+filesystem totals because their storage can overlap. Unknown native sizes stay
+unreported. Candidate reclaim bytes include only measured exclusive layers.
+
+Deployment retention supplies expired owned aliases and retained previous-release
+counts per Environment. `dockerImageCustody.ts` is the shared read/prune decision:
+running, retained, foreign-aliased and unproven identities cannot be candidates.
+The inventory binds an exact receipt through its config id or single-manifest
+descriptor without saving image archives. Prune still verifies native custody at
+effect time. Volumes are always kept; unproven build cache reports zero reclaim.
+Unavailable native inventory or deployment custody is typed and an explicit retry
+can recover it; native sizes remain visible when only custody is unavailable.
+
+Storage summary and category discovery skip paths denied by native `EACCES` or
+`EPERM` while retaining readable items and totals. Their optional `incomplete`
+issues identify only the affected category, `permission_denied`, and the remedy
+`grant_admin_access_or_run_as_machine_owner`; they never disclose the denied path.
+Each summary volume also reports optional `cleanup`: `available`, or `unavailable`
+with `system_partition`, `permission_denied`, or `read_only`. The protection owner
+supplies boot/EFI paths to both scan admission and Trash; these partitions remain
+visible for capacity but are never scanned or offered a Trash root. Cleanup reads
+observe writability without creating Trash directories. A denied or read-only
+volume does not prevent healthy volumes from loading; Size again retries the
+observation after access changes. Absent `cleanup` means unreported, not available.
+Affected category sizes are lower bounds, not known-empty storage. The UI keeps
+readable data visible with the permission explanation and access remedy; retry
+replaces the incomplete result once access is restored. Effect failures still
+settle at the Storage RPC owner as `storage_permission_denied`, retaining the
+native code and `storage.owner` phase in the existing Action failure-cause carrier.
+The shared Action result projector carries legacy typed
+`details.kind: actionException` into `failureCause` before an RPC wrapper can
+replace it; an explicit current `failureCause` takes precedence. The UI translates
+typed `EACCES`/`EPERM` causes into the same permission explanation and retry remedy.
+An old daemon may instead return only an untyped error string. Storage displays
+that Machine's error reason without inferring a native code, and adds the existing
+CLI update guidance when the published version is below the supported minimum.
+
+Scan reads apply the same partial-read contract to the selected volume's Trash.
+Each platform's native filesystem classifier also applies to the selected scan
+root, including resumed scans. On Linux, read-only and pseudo/cloud filesystem
+boundaries are skipped before directory enumeration. Darwin's sealed root remains
+scannable; this change adds no Windows read-only volume policy. A refused root
+retains its native reason and incomplete coverage,
+instead of a completed empty scan. The UI explains that reason and offers a
+writable folder or disk. Trash discovery never creates per-mount Trash directories;
+mutating Trash operations retain their existing eligibility and permission checks.
+Storage parses incoming RPC inputs at the request boundary and returns the
+service's typed replies without re-validating its own results. Recipient filtering
+and the canonical public-item projection still remove private owner bindings
+before disclosure; removing redundant reply parsing does not remove that projection.
+
+The pile store retains dropped-item reasons until explicitly acknowledged; summary
+and detail reads never consume them. The existing dock's Done action sends the
+displayed item ids through `machines.storage.pile.set` (`acknowledgeDropped`),
+clearing those reasons in the Account's machine-local pile for every projection.
+A prune detected by a read advances Storage once; reading retained reasons again
+does not advance the revision or wake parked watches.
+
 Storage keeps the dispatcher's initial Home admission, then verifies current
 Machine authority at two boundaries: the service's effect callback, after local
 owner initialization, policy and Session-custody awaits, and the RPC handler
@@ -1577,6 +5398,12 @@ recording, process-use and temporary-custody facts. Worktree retention goes thro
 the canonical SCM registry and repository queue. Main checkouts, live use, changed
 files, unpushed commits, unsaved drafts and open pull requests produce Keep reasons;
 unknown change facts remain unavailable rather than an invented stable fingerprint.
+Deployment roots and their release/shared bytes remain Forbidden to generic
+Storage, including aliases into active or retained server-profile deployments.
+The deployment path owner supplies their placement; Storage may resolve a symlink
+leaf only to recognize this exception. Cleanup still retains the original leaf
+identity, and ordinary symlink leaves keep their existing no-follow behavior.
+Deployment retention, not the generic pile or Trash, owns removal of these bytes.
 An unavailable or partially resolved Project snapshot marks affected category
 sizes `atLeast`; it is not reported as a known-empty catalog. Resident model packs
 borrow the actual inference worker's ready/warming state, including paths passed
@@ -1593,12 +5420,22 @@ The common temporary-directory owner resolves the trusted OS temp parent to its
 physical path (including macOS `/var` aliases), while still rejecting a symlink
 for the private current-user leaf. The native helper's no-follow rule is unchanged.
 
-Snapshots retain their last successful sizes until owner invalidation or explicit
-Size again. Vitals alone publishes capacity changes. Mounted Storage consumers
+Snapshots retain their last successful sizes across owner invalidation. Summary
+reads return those figures immediately with `measurement: {status: 'measuring',
+hasMeasured: true}` while the single demand-started measurement runs. Before the
+first measurement, the same fact has `hasMeasured: false` and no measured rows;
+consumers keep showing Sizing rather than a measured zero. Settlement publishes
+one new watch revision with `status: 'ready'`, or `status: 'failed'` with an error
+and the last figures retained. Failed background work does not retry on every read;
+an owner change or explicit Size again retries it. Size again and category-detail
+reads still await sizing. No measurement timer or timeout is added.
+Vitals alone publishes capacity changes. Mounted Storage consumers
 join its existing shared Vitals subscription with the measured Storage snapshot;
 capacity changes neither advance Storage's revision nor project actors, enumerate
 processes or walk the pile. One-shot Storage reads join current Vitals capacity
 without publishing it again. Mount/reportability edges still invalidate Storage.
+Storage reads current mounts for scans, Trash, and Put back even with monitoring
+Off. AC-only scheduled scans remain pending while AC or mount facts are unavailable.
 Every explicit actor summary and new watch disclosure observes fresh protection;
 there is no retained cross-request protection snapshot. Between Storage events,
 capacity updates retain the displayed suggestions and pile figures, so a newly
@@ -1608,23 +5445,49 @@ Apply checks current facts again at admission and immediately before each effect
 The existing Keep confirmation/approval rules still apply, and Forbidden is
 never removed.
 The daemon projects the ownership runtime's existing census through
-`daemon/resources/projectStorageProcessUse.ts`: Happier-owned work holds its
-workspace, cwd, executable and absolute arguments, with live Session bindings;
-other processes hold their cwd. The census exposes cwd only for same-principal
-processes on Linux/macOS; Windows has no per-folder cwd protection for other
-programs. Standalone cwd facts protect the held folder and its ancestors, rather
-than every child folder below a program's working directory. The private
-`StoragePathUse.cwdPaths` observation flows through category, physical-protection
-and scan projections; Happier's existing subtree holds remain `paths`.
+`daemon/resources/projectStorageProcessUse.ts`: cwd and registered workspace
+holds protect the folder, its ancestors and ordinary descendants. Only an exact
+SCM-resolved child worktree root may bypass an ancestor cwd/workspace hold;
+ordinary folders, worktree descendants and sibling paths receive no exemption.
+A cwd or explicit dependency inside that child still keeps the worktree in use.
+The census exposes cwd only for same-principal processes on Linux/macOS; Windows
+has no per-folder cwd protection for other programs. The private
+`StoragePathUse.cwdPaths` observation carries cwd/workspace holds separately from
+executable and absolute-argument dependency `paths`, retaining live Session
+attribution. The physical-protection owner decides the exact worktree exemption
+for Review, Apply and scan projections.
 This projection performs no second census.
+Summary RPCs and watches publish two previews of at most eight rows each: the
+largest verified suggestions and the largest Safe suggestions. Eight matches the
+largest bounded Suggestion widget presentation; the Storage tab shows three.
+Safe-only widget readers use `suggestionsSafeTop` (falling back to the mixed
+preview on older replies), so larger Caution items cannot imply no Safe items exist.
+The Safe preview's total count and summed frees bytes retain the Suggestion
+widget's full-inventory headline while its rows and collect operand stay bounded.
+`suggestionsTotalCount` reports the full eligible count after Account visibility,
+fresh protection and declined-item filtering. The existing `suggestions.list`
+Action serves the full inventory. The service retains its verified inventory with
+the sizing observation so filtering precedes preview selection and does not
+truncate category or per-volume Safe-union measurements.
 Resource proposal cards, pile group/range sweeps, low-disk preparation and Review
 share `storageVerdictSelection.ts`: only Safe starts selected. Caution, Keep and
 Check start unticked; Forbidden is listed as staying, without a checkbox.
 An unchanged verdict preserves an explicit Review choice across a re-check;
 a changed verdict takes its new default. Category and protection loss facts
 are merged at `storageOperations.ts`, retaining detailed holder facts once.
-`parkWatch` parks on revision edges without a storage sizing timer. The UI storage
-data store shares demand/subscriptions through `createSharedSubscriptionStore`.
+While Review is open, the pile dock uses Review's selected-plan frees preview,
+including its native full-selection union rather than summing exclusive root sizes.
+Outside Review, the pile remains the daemon's collected-inventory forecast.
+Folder shortcuts come from the daemon's verified existing directories: known OS
+folders, project roots and tracked session folders. Historical client session paths
+are not a second shortcut source. These checks run with measured Storage summaries,
+not on a client timer or once per rendered row.
+`parkWatch` parks on revision edges without a storage sizing timer. Scan progress
+advances that watch cursor, while the producer retains independent content revisions
+for each category, item lists and the Account-scoped pile projection. The UI storage
+data store shares demand/subscriptions through `createSharedSubscriptionStore` and
+uses those producer revisions to refresh only changed details. Scan pages still
+follow scan progress; unchanged Logs, Trash and pile facts require no detail reads.
 Storage forwards `availableIncludingPurgeableBytes` only when that sampler reports it.
 The capacity bar distinguishes this reclaimable space from free-now space and from
 Happier's cleanup candidates; an absent fact remains unknown. Review's disk-attention
@@ -1659,6 +5522,13 @@ effects can continue without accepting a new or changed descendant. Only exact r
 loss contributions of successfully retired children are normalized; a fresh Safe empty-folder
 proof can account for the generic unknown-content fallback becoming empty, but cannot
 hide changed holder or protection facts.
+The catalog owns descendant verdicts and nested worktree fingerprints; category readers
+produce intrinsic facts. Pile selection, Review and Apply share the Pile owner's minimal
+physical union. Each cleanup operation acquires one initial catalog inventory, then uses
+page-scoped current target/descendant facts and lifecycle binding at subsequent effect
+boundaries. It does not reuse an old file identity, SCM fingerprint or protection verdict
+as effect authority. Suggestion reads observe Account declines once per candidate batch;
+person-facing suggestions do not read decline history.
 Batch Undo restores the container before its nested owners. Main-checkout removal
 remains unavailable at the current SCM owner: moving its common Git directory would
 invalidate retained registrations. Review exposes that specific lifecycle limitation;
@@ -1674,6 +5544,9 @@ Category adapters preserve managed-session/model-pack/SCM ownership rather
 than bypassing it with generic filesystem mutation. Restore uses the existing native
 helper's atomic no-overwrite operation; an occupied destination is refused. Move,
 empty and Undo receipts consume the shared Activity log, not a storage-local journal.
+Manifest receipt flags suppress ordinary retries. A crash between Activity append
+and manifest/cleanup settlement may replay a deterministic receipt ID; the Activity
+reader folds that ID once, so receipt writes do not reread the retained journal.
 Generic temporary-directory retirement moves the validated sibling owner marker
 beside the payload inside that entry. Put back moves the same marker to the restored
 path without replacing an existing file, preserving the creator's process witness
@@ -1710,6 +5583,25 @@ weekday/local-time scan schedule (off, only on power), and the unused-item sugge
 age (30 days). Day values are positive whole numbers, not preset enums; `null` means
 Forever for logs, Never for Trash, or no schedule. The admitted custodian edits them
 through `machines.resources.policy.set` and the existing metadata-field CAS owner.
+
+In 0.3 development, Machines › Storage › Agent sessions uses the External
+Sessions contribution to list native logs and hydrate the displayed page. Local
+History Actions require Machine Manage. Codex archives are also available through
+External Sessions. Native history is protected from Storage pile collection,
+Trash and Delete now while the machine cannot establish custody of standalone
+sessions. Existing Agent session Trash entries stay available for explicit
+restore or emptying. They have no automatic expiry. If an older empty operation
+was interrupted, remaining history stays in the payload for machine-local recovery.
+
+Previously saved per-Agent automatic cleanup periods have no effect. The daemon
+refuses cleanup and native-retention writes, and the page hides their controls.
+Claude retention stays visible and Claude Keep moves the selected log's timestamp
+forward. Happier persists a private reminder and publishes its next due date.
+The Claude settings document offers no shared conditional write. Claude can also
+sweep application data beyond the histories visible to Happier.
+OpenCode history remains browsable. Happier declines native deletion because
+OpenCode activity is instance-local and native deletion can cascade through the
+shared database.
 
 The service's readiness-aware reader is the sole Storage policy source. Unavailable
 or locked policy never becomes default retention or an empty protected-folder list.
@@ -1786,6 +5678,17 @@ baseline stays inside the current database; it does not advance the previous
 complete scan. Prior-size hints are streamed into a transient NDJSON projection
 for the helper and disposed after the invocation, not retained as a third index or
 loaded as a daemon-side tree.
+Completed child scans retain their parent's complete comparison snapshot while
+the replacement baseline and completed target both belong below that parent.
+Returning to the parent
+uses that snapshot for both `previousScanAt` and node deltas; repeated child
+scans do not silently advance the parent's baseline. This reuses the current
+database's baseline tables and the existing previous database. A retained
+snapshot of another target does not supply that target's comparison date;
+existing row-level comparisons still admit independently readable subtrees.
+While a scan runs, its progress is at least the committed target-root size and item
+count already visible in the index; a late native heartbeat cannot reset that
+visible work to zero. Interrupted and completed scans report the retained target.
 
 Replacement admission still copies the retained baseline, so its total work is
 proportional to that baseline. It yields by a row count derived from the actual
@@ -1915,6 +5818,25 @@ carrier, not permission to bypass current Pile admission or physical classificat
 
 ### Local-service Machine summary (0.3 development)
 
+Adopted native-service intent lives in Machine metadata's `serviceWatchesV1`
+field. Its closed declarations contain a watch id, name, plugin-qualified native
+identity and deliberate lifecycle purpose, not observed health, generations,
+logs or Environment ownership. Writes use the existing metadata-field CAS owner;
+the UI reads the retained field through `useMachineField`. The managed-services
+owner places adopted observations in its existing semantic entries. Unwatch and
+daemon observation disposal detach without stopping the native resource; an
+unsettled admitted control retains custody until it settles.
+
+In development source, native Compose observations share an event connection
+per resolved Docker endpoint and reconcile changed container ids in batches.
+Disconnect makes observations unknown; recovery uses the existing health
+cadence only while disconnected. Native accounting is a finite, demand-only
+sample of admitted full container ids, distinct from host process attribution.
+Concurrent readers share only the pending sample, not a metrics cache; list and
+snapshot reads do not sample. Missing native metrics remain null. This source
+contract does not establish built-in Machine adapter availability, P41 readiness
+window integration, Processes-tab attribution or loaded-runtime certification.
+
 Plugin managed-service lifetime remains at
 `plugins/runtime/invocation/services/managedServicesOwner.ts` and the incumbent
 `managedProcessSupervisor.ts`. An owned endpoint-free process is Running without
@@ -1926,6 +5848,14 @@ stop retains custody. Runner transport is not a second native-lifetime owner.
 These contracts do not establish that the Project declaration starter, accepted
 root discovery, requester attribution or shared sessionless previews are complete.
 
+Retained Session-runner managed-service cleanup also retries on the daemon's
+existing serialized heartbeat. The durability owner requires fresh native
+ownership proving the exact server generation belongs to an ended owner; live
+Session replacements, unknown ownership and independently live descendants
+prevent retirement. It rechecks that authority before signalling and retains
+the projection until process/containment absence is verified. This does not stop
+idle Sessions or enable Guard's separate Left-behind policy.
+
 The daemon pushes `daemonState.localServices` through the existing Machine-state
 transport. `LocalServiceMachineSummaryV1` is a small strict presentation union:
 `ready` carries a nonnegative `runningCount`; `unknown`, `error`, and `disabled`
@@ -1933,8 +5863,9 @@ carry no count. Missing or malformed projections remain unknown to readers.
 This is a retained presentation observation, not an independently refreshed live count.
 
 The local-service inventory runtime owns the projection and its stable reference.
-It counts current listening user services with the shared listener grouping rule,
-combining loopback/wildcard bindings and excluding proven Happier internal services.
+It counts recognized development-server listeners through the same Protocol-owned
+candidate rule as the Services launcher, combining loopback/wildcard bindings with
+the shared listener grouping rule. Unclassified and low-signal sockets are not Services.
 Preview registration alone does not establish a listener. The Machine publisher
 subscribes passively to that runtime; publishing a Machine row does not demand
 inventory polling. Parked inventory readers demand the existing scan loop, and
@@ -1944,6 +5875,40 @@ reconnect and Machine-client replacement republish the current projection. Defer
 transport/CAS handlers read the current runtime summary when they execute.
 
 ### Agent installation commands (0.3 development)
+
+Installed plugin generations remain at the plugin store's admitted code root.
+The install owner makes code directories readable/traversable and code files
+readable by member UIDs, preserving executable files; members cannot write them.
+State, credentials, settings, logs and caches remain custodian-private siblings.
+The existing isolation provisioning owner grants named member UIDs execute-only
+ACLs on the code root's ancestors, including private Happier-home containers.
+These grants permit known-path traversal without directory listing or reading
+other entries. Later store initialization, CLI configuration reload and settings
+publication preserve that execute ACL mask. Protected-file operations also retain
+it on the file's immediate parent, so the daemon can reopen its private device
+key after restart. Files remain owner-only; directory-listing admission and
+private child directories retain their strict protection.
+The admitted SCM loader uses the original code root and entry; it does not copy
+or project code into member homes. Store initialization retains the daemon's
+existing optional-plugin failure handling.
+
+Managed Agent binaries, runtime dependencies, archive/wheel installs and the
+configured ACP install inventory share
+`packages/cli-common/src/agents/managedToolsRoot.ts#resolveManagedToolsRoot`.
+It appends `tools` to the first-party install-home owner's result. Dedicated
+installations therefore use `HAPPIER_FIRST_PARTY_INSTALL_HOME` for both CLI and
+tools payloads while `HAPPIER_HOME_DIR` continues to locate private daemon state.
+Without the install-home override, personal installations retain their existing
+`<Happier home>/tools` layout. Installation, validation, detection and launch
+consume this resolver; consumers do not construct a private-home fallback.
+
+This layout agreement is a development-source contract, not proof of native
+payload permissions or update continuity. The daemon must be able to replace its
+managed payload while the Agent can read/execute it without writing tools, CLI
+versions, activation links or shims. The existing person-triggered Updates task
+`cli.update.v1` remains the updater; there is no automatic-update path implied
+by this layout. The composed managed-update check must observe the replacement
+daemon and a new isolated Agent while the same deployed app continues serving.
 
 The dedicated `happier agents install <agentId>`, `happier agents update <agentId>`,
 and `happier agents setup` commands submit software mutations to the local daemon's
@@ -1965,11 +5930,84 @@ outcome; a completed success that wins the race remains success.
 
 ### Review verdict ownership (0.3 development)
 
+The canonical review start input distinguishes default `scope: 'changes'` from
+`scope: 'repository'`. Repository scope resolves the repository root without a
+changed-path selection, and the generic review prompt includes unchanged files.
+It cannot be combined with a captured comparison or selected pull-request scope.
+The development built-in `builtin:repository-review` binds this scope to one
+`review.start` Action with the saved reviewer roster, instructions and optional
+steps. A Hunt uses ordinary workflow placement, schedules and run controls;
+the engine owns scan progress, usage and partial-result evidence. Matching
+development Protocol and CLI readers reload together; older readers cannot
+establish this scope. No Hunt entity, scheduler or host-side per-file fan-out
+is added.
+
+For change reviews in 0.3 development, `changeType: 'committed'` selects
+commits since the merge base of the selected base and head, rather than staged
+changes. Optional `headRef` names the branch or commit under review and defaults
+to `HEAD`; reviewing another branch never switches the checkout. The base is
+explicit `baseBranch`/`baseCommit`, otherwise the repository's branch upstream
+or remote default branch. If neither exists, the caller must select a base.
+The canonical Review selector captures that branch comparison, and subsequent
+rounds recapture the retained base/head selectors. Generic reviewers consume
+its pinned evidence; native reviewers retain their explicit supported-scope
+checks. `uncommitted` still selects pending working-tree changes and `all`
+selects both index and pending changes. An explicit captured comparison keeps
+its own source selector. Matching development Protocol and CLI readers must
+reload together because older readers can ignore `headRef`; this adds no
+migration, compatibility adapter or new SCM comparison kind.
+
+`review.start` uses the Protocol-owned ordered `reviewers` union. The CLI's engine
+shorthand emits engine selections, while `--input-json` accepts the complete mixed
+roster. Per-selection launch settings stay with that entry, including two entries
+for the same engine. Session and model entries retain the executable-participant
+owner's exact identity and launch contracts. Person requests create no Run.
+Historical retained inputs carrying `engineIds` are translated by
+`decodeLegacyReviewStartInput` before canonical validation; current callers emit
+`reviewers`. Accepted historical Workflow definitions retain their authored graph.
+Mixed and staged requests compose ordinary Workflow blocks for one authored pass.
+Coverage settlement uses the admitted reviewer receipts, and the final
+`review.get` reads the canonical finding counts and requested-person verdicts.
+Failed, partial or missing reviewer output cannot become complete-empty coverage.
+An explicit `then: fix` sends one fix request without starting another review;
+New round is a separate admission.
+New round and follow-up child Runs retain the original requester and authored Role id. Detached UI and CLI callers use the existing signed Account Action transport so the Machine resolves current Role content from the admitted requester, including on the person's own Machine. Role content comes from the admitted Action's start context; an unavailable authored Role returns `target_unavailable` before implicit Role resolution (0.3 development).
+
 The start composer's “Report to this session” choice uses the existing optional boolean `notifyParentOnCompletion`. Review/Plan/Delegate Action starts and the rowless first-Send start preserve explicit `true` and `false`; malformed values are refused rather than silently dropped. When omitted, `resolveExecutionRunNotifyParentDefaultV1` defaults bounded work to On and long-lived conversations to the existing Account preference (Off unless enabled). The runtime uses that one resolved value for state and the daemon marker. `review.start` requests `retentionPolicy: 'resumable'`, but continuation still depends on the Agent's retained resume support.
 
 `review.follow_up` admits a successful review only when the runtime lifecycle owner proves that its exact retained provider session can resume. It never substitutes a fresh reviewer. Running or retiring reviews return `execution_run_busy`; cancelled, failed or timed-out reviews return `review_follow_up_ended`; ephemeral reviews return `review_follow_up_not_resumable`; missing or mismatched resume handles return `review_follow_up_resume_unavailable`. The card's retention pre-check is advisory; runtime admission remains authoritative. `execution.run.cancel_turn` uses the existing `execution.run.cancelTurn.v1` RPC and cancellation owner, addressing an exact Run occurrence and turn without stopping the Run.
 
-The execution-run host bridge materializes successful review findings through the existing signed ReviewComment transport before publishing terminal evidence. ReviewComment, not a transient review overlay or a Judge response, owns persisted dispositions. Findings retain the returned comment reference so triage can read and CAS-update the same comment after the execution run leaves memory. A finding decision (Implement fix · Ignore · Decide later) is one `reviews.comments.transition` built by `buildReviewTriageTransitionRequestV1`, whether the review card writes it (user principal) or `review.triage` does (agent principal); `review.triage` no longer rewrites or republishes the run's `review_findings` result, so the result carries no decision copy (0.3 development). Review scopes may use a Project or a machine/path workspace; semantic identity is separate from the reviewed worktree fingerprint and line range.
+The execution-run host bridge materializes successful review findings through the existing signed ReviewComment transport before publishing terminal evidence. A detached native reviewer records an `executionRun` author with its Agent and actual Run id; it does not fabricate a Session or Workflow identity. Home binds that author's Run and Agent to the existing signed materialization intent and the signing Machine's workspace, using ordinary Review access. Session and Workflow reviewers retain their existing actor shapes. This additive actor arm is unreleased 0.3 source and requires matching Protocol readers. ReviewComment, not a transient review overlay or a Judge response, owns persisted dispositions. Findings retain the returned comment reference so triage can read and CAS-update the same comment after the execution run leaves memory. A finding decision (Implement fix · Ignore · Decide later) is one `reviews.comments.transition` built by `buildReviewTriageTransitionRequestV1`, whether the review card writes it (user principal) or `review.triage` does (agent principal); `review.triage` no longer rewrites or republishes the run's `review_findings` result, so the result carries no decision copy (0.3 development). Review scopes may use a Project or a machine/path workspace; semantic identity is separate from the reviewed worktree fingerprint and line range.
+
+In 0.3 development, an attached Review Run admitted through a signed Account
+action by its Session owner uses the Session runner's Account for findings and
+round settlement, including cancellation when the Session exits. On a shared
+Machine, Home verifies the finding signature against the installation in that
+Account's committed Session placement before applying ordinary Review access.
+
+In 0.3 development, a detached Workflow verifier can read durable findings and
+write verdicts through the installed Account's Review ports when Home admitted
+that Account as the Workflow requester. Its child Action carries that admission.
+A guest Workflow needs its own requester-scoped Review access on a shared Machine.
+
+In unreleased 0.3, `readReviewFindingDecisionV1` projects a dismissed comment as Ignore even when a transition retained an older acceptance. UI decisions and Apply selection consume this projection without rewriting the saved status or hiding the finding. Choosing Implement again uses the existing transition to reopen the comment; a pending choice keeps its optimistic presentation. Resolved comments retain their existing status mapping. This correction changes no wire or persisted format; matching development Protocol and UI readers consume the shared projection.
+
+Review human Actions use `createReviewHumanActionExecutorV1` in both CLI and UI. Home HTTP responses retain stored verdict envelopes; the transport opens every historical verdict through the admitted Review Artifact codec before the strict Action output schema accepts opened prose. CLI prose submission uses that same resource codec and identity binding. Prose-free submissions need no Artifact material unless the response contains retained prose. This unreleased 0.3 adapter correction changes no server or persisted schema, permission, or plain/E2EE mode rule.
+
+In unreleased 0.3, `review.start` captures the admitted requesting actor in the
+sealed Review header's optional `requestedBy`, using the Action attribution
+owner independently of effect approval. Both native and composed starts write
+through the same Review record port. Later rounds and settlement retain the
+initial requester; historical records without this fact remain unknown. Machine
+custody and mutable Artifact provenance are not requester evidence. The linked
+Review and its Inbox notice resolve that recorded person's name through the
+existing authorized principal resolver. Triage reads the requester with the title
+in its existing Review header batch and carries it as optional
+`reviewAttention.requestedBy` in the recipient's private Account notice.
+The linked Review and the Inbox show the requester as unknown when the header
+lacks it. Load matching 0.3 Protocol, SDK, CLI and UI sources for the closed
+Review and notice contracts. The existing Home database schema, encryption
+envelope and access grant apply.
 
 At review launch, the bridge reads the worktree fingerprint through the SCM owner and stores it in the run's intent input. Terminal outputs retain that launch value on success, failure, cancellation, timeout and invalid findings; they never replace it with model-supplied values or a later SCM read. An unavailable fingerprint is recorded as null and does not suppress review.
 
@@ -1979,13 +6017,14 @@ The run pane shows a panel as one result. It lists the Runs that share the opene
 
 Apply and delegated file comments use the Protocol-owned verification input builder. Its data is untrusted review evidence: dismissal uses `reviews.comments.transition` with a reason, and uphold uses `reviews.comments.setDisposition` with `blocking`. Writes carry scope, current revision, mutation identity and (for transitions) current state; a conflict requires a fresh read and reconsideration. No `review_publish_request.v1` marker authorizes a write. Agent/MCP callers require host-bound session identity; workflow moderation uses the server-owned origin session and cannot invent origin authority.
 
-Agent reads and verdict writes may target their own Session or a currently readable led Session, as proved by the Session relation owner. Verdict writes also require existing `submitAgentInput` access; relation membership adds no grant. Default listing stays on the principal Session, with an explicit `sessionId` selecting an admitted led scope. Workflow verdict authority remains limited to its server-owned origin Session. ReviewComment storage remains Account-scoped.
+Agent reads and verdict writes may target their own Session or a currently readable led Session, as proved by the Session relation owner. Verdict writes also require existing `submitAgentInput` access; relation membership adds no grant. Default listing stays on the principal Session, with an explicit `sessionId` selecting an admitted led scope. Workflow verdict authority remains limited to its server-owned origin Session. Unbound manual comments remain private Account records. In current 0.3 source, comments attached to a retained Review instead consume that Artifact's admitted capability and resource envelope; sharing a Review does not grant access to its source Session.
 
-This is the current development contract, not a released availability claim. Automatic E2EE materialization is not verified: the current mutation transport seals the event but does not seal raw finding body/snapshot request fields, which the server rejects only after receipt. The canonical encrypted create/read transport must be completed before this path is usable for E2EE Accounts. Package and loaded-runtime validation of the integrated review path is still pending.
+This is the current development contract, not a released availability claim. The canonical comment transport selects the explicit plain or encrypted envelope through the Account-mode owner. In E2EE mode, the existing codec seals finding bodies, snapshots, edit history and typed finding evidence; Review-bound content uses the Artifact resource key, while private unbound content keeps its Account binding. Plain paths require no client Account encryption material. The retained typed finding omits its mutable comment reference and is removed with body redaction. Package and loaded-runtime validation of the integrated review path is still pending.
 
 ### Execution result ownership (0.3 development)
 
-SCM explanations have one saved machine result, separate from the disposable
+SCM explanations have one saved result under the starting Account on the Machine,
+separate from the disposable
 analysis cache and personal Account-KV reviewed marks. Capture/generate Actions
 resolve authenticated source evidence before admitting a retained analysis Run;
 read/edit/refine/Undo and accepted commit progress use that result's revision
@@ -1995,6 +6034,13 @@ stacked and accepted-plan publication; CLI checkpoints share only temporary-inde
 mechanics. [SCM comparisons and walkthroughs](scm-diff-summary.md) owns the detailed
 source, coverage, persistence, Git-version and truthful recovery contracts and
 names the unfinished UI/live integration.
+
+On a Machine with separate users, the native-operation owner selects the folder
+member's OS identity for repository evidence, commit-plan effects and the analysis
+Agent. Manage permits another member's folder without transferring that member's
+Account data. The requester retains Run attribution and result visibility;
+comparison shelves and Git retention namespaces use the same Account scope.
+The existing Action and Session admission ceilings still apply.
 
 `workflow.run.wait` parks in the shared Account Run Action owner. The CLI uses
 the existing user-scoped Account socket; the UI uses its captured Home Account
@@ -2100,15 +6146,20 @@ correspondence retains the Action request id and original input; an Action that
 declares Execution Run completion additionally retains its immediate output and
 every launched Run id before native observation. Live completion and recovery
 consume Protocol's Action completion owner, not get/wait Actions. Lost invoke
-responses remain uncertain and replay never invokes the Action again. Typed
+responses remain uncertain and replay never invokes the Action again. An approval
+receipt retains its exact Artifact correspondence, then joins the existing pushed
+recorded-execution observer for core and plugin Actions. Approval alone is not
+terminal execution. The recorded result enters the same completion owner, including
+retaining native launch ids before observation; no manual Resume is needed while
+the coordinator holds the invocation. Typed
 terminal output is checked against the frozen schema. The exact-machine
 materialization host reads host catalog contracts through its host adapter and
-qualified contributed Action schemas through `daemon.plugins.actions.schemas.read`,
-bound to the merged catalog's current `occurrenceId`. Missing, unavailable, stale
-or output-schema-less contributions fail preparation. This schema path is
-implemented; it is not proof that every qualified Action is executable as a
-Workflow leaf or has an Execution Run completion declaration. The one-shot
-executor and completion owner still decide invocation and terminal settlement.
+Machine-placed plugin Action schemas through `daemon.plugins.actions.schemas.read`,
+bound to the merged catalog's current `occurrenceId`. For Account-placed
+plugin Actions the host adapter reads the Run starter's Account contract.
+Missing, unavailable, stale or output-schema-less contributions fail
+preparation. The one-shot executor and completion owner still decide
+invocation and terminal settlement.
 Proven pre-invoke validation failures, prepared refusals and finished typed Action
 failures are ordinary failed leaves that `collect_outcomes` can collect. For a
 declaring Action, a typed terminal failure is collectable only after native
@@ -2184,6 +6235,13 @@ contract does not certify cancellation in an already-loaded daemon.
 Recovery uses the installed exact Machine Action transport for detached reads,
 stops and waits, as normal Workflow execution does; raw remote execution-run
 RPC methods need not be exposed by the daemon.
+In current 0.3 development, shared Machine Use also admits detached Run get,
+list, wait, send and stop through the authenticated Machine RPC route. The
+daemon's request-scoped Run store restricts these operations to the starting
+Account; another Account's Run has the same not-found result as a missing Run,
+including when the caller is the Machine custodian. Attached Runs retain their
+Session authorization. Machine admission refusals preserve the typed permission
+reason in the existing RPC `failureCause` envelope.
 The direct transport preserves the admitted Workflow caller and original Action
 request identity through the host-private RPC context. Native start uses that
 identity for its existing deterministic Run id, so observation after a lost
@@ -2203,27 +6261,30 @@ this is not an automatic orphan sweep or evidence that their children stopped.
 
 The successful claim grants the Automation executor its existing lease duration;
 renewals use the existing heartbeat endpoint and retain its server-returned expiry.
+Current development claim and renewal requests honor the requested positive
+integer duration, without a separate local minimum or maximum lease policy.
 Transient transport/server failures keep observation alive only within that
-confirmed lease; a successful renewal replaces the expiry. Definitive refusal,
-revocation, worker cancellation or expiry ends observation. The heartbeat's one
+confirmed lease; a successful renewal replaces the expiry. Definitive lease refusal,
+worker cancellation or expiry ends observation. The heartbeat's one
 timer also observes expiry while a renewal request is pending, so a lost
 or late response cannot extend the lease or resurrect an expired claim.
 In 0.3 development, healthy renewals retain the configured cadence (15 seconds
 for the default 30-second lease). A claim delivered with less than one cadence
-remaining renews immediately. Each attempt gets half the remaining confirmed
-lease. Only transient retries shorten their spacing, using one third of the
-remaining lease at attempt start, bounded by the configured cadence and the
-existing one-second floor. The same timer cancels publisher-proof waiting and
-HTTP at that deadline; proof preparation consumes the HTTP budget,
-which also retains its existing request ceiling. A transient failure resumes a
-missed retry tick serially; requests never overlap.
+remaining renews immediately. Publisher-proof waiting and HTTP share the
+confirmed lease expiry, without a shorter attempt or HTTP ceiling. Proof
+preparation consumes that same remaining budget. After a transient failure,
+the next serialized attempt uses the configured cadence or half the remaining
+lease, whichever is sooner; there is no separate minimum retry interval.
+Requests never overlap.
 Neither an unavailable server nor a late proof extends the confirmed lease.
-Authorization and control reads remain serialized independently of renewal;
-a slow read cannot withhold the next heartbeat, and its eventual refusal still
-aborts the claimed execution.
+New Run and Action admissions authorize their caller at the owning ingress.
+Already-admitted Workflow leaves and lease renewals do not re-list API tokens
+or re-evaluate accepted authority. Input release retains the server's active-Run
+admission check; pushed Stop closes the executor's local abort signal, including
+during preparation. Revocation is enforced at the next new admission.
 Local-file observations carry the Run, Machine and claim attempt with each
 failure, expiry, stop and late response; healthy starts and successes stay quiet.
-Timer due time, last confirmed expiry and pending renewal/currentness state distinguish a late
+Timer due time, last confirmed expiry and pending renewal state distinguish a late
 timer from a pending request. The existing transport separately records
 publisher-proof preparation, HTTP dispatch, response or decode failure, using
 only timings, status and structural error classification. No proof, token,
@@ -2288,10 +6349,31 @@ Run's canonical lifecycle word once; individual step outcomes remain in Run deta
 The existing root `stepProgress.destinations` projection carries each accepted leaf's last observed
 invocation lifecycle, physical record identity and revision. Unopened observations
 survive reload; missing observations remain unknown. An observed completed loop
-iteration does not claim that the whole loop is complete. This uses the existing
-lean root envelope, not a per-row history/detail read. Active rows reuse R22 and
+iteration does not claim that the whole loop is complete. The Home stores each
+destination as its own Run-key-sealed row. A root fact commits the changed rows
+and the root's aggregate counts and snapshot digest together. Run list and
+detail return the authorized root and ordered destinations from one read
+snapshot so clients can open and verify the projection without reading invocation history. Active rows reuse R22 and
 the existing viewport-demanded live map. Neither scheduled
 occurrences nor transcript event order manufacture a Run or step identity.
+In 0.3 development, the executing store also projects `stepProgress.skipped`:
+within settled authored stages, only observed completed leaves count as finished;
+untaken alternatives and unexecuted empty-loop bodies count as skipped. Run detail
+and lean rows consume that projection without inferring skips from a count gap.
+Older retained projections without the field leave the skipped count unknown.
+The durable coordinator indexes authored stages once and applies invocation
+facts to their affected stage and destination entries. Recovery reconstructs
+from admitted top-level rows; progress never probes future authored slots.
+Workflow Session context requests the needed committed turns through
+`fetchSessionTurnsProjection({ recentCommittedTurns })`. The existing turns HTTP
+owner selects visible committed rows by `startedAt`, then returns them oldest
+first with their transcript anchors. Unselected history is not transferred to
+the daemon. Requests without the selector retain the complete projection.
+The reader admits Session transport and Account encryption currentness once per
+context read, then reuses that transport and crypto context for transcript pages.
+Each HTTP request retains its server authorization and cancellation signal.
+This selector is an unreleased 0.3 contract; an older Home that rejects the query
+leaves context preparation unavailable until Home is updated.
 Upcoming occurrences open the existing trigger or workflow detail; admitted
 occurrences open their Run. Transcript first display batches exact Run ids and
 invocation references through the same lean `workflow.run.list` owner, including
@@ -2322,22 +6404,84 @@ not notification-delivery success. New writes remain strict and retained
 progress reads tolerate extra fields. Transcript rendering can consume this fact;
 it must not infer suppression from empty text, a sentinel or the last step.
 
-Workflow machine start capacity is independent of trigger scope. The incumbent Automation
-worker's active-execution map reserves the existing server-configured budget
-only for accepted graphs that can start an Agent. Existing-Session writes from
-Account recipes and Session-scoped triggers reserve no slot. At a full budget,
-the worker still claims Workflow recipes so it can classify their private graph;
-new Agent starts wait on that same budget with claim cancellation and heartbeat
-still active. `scopeSessionId` retains Session-trigger identity and serialization,
-not capacity authority. Old accepted snapshots derive these projections from
-their frozen leaves when the added fields are absent.
+The Automation worker reserves Machine start capacity for accepted Workflows
+that start an Agent within the Run, including Session-triggered Workflows that
+start a new Session or detached Run. A Keep going occurrence from the origin
+Session's completed turn can continue that Session at the outer Run cap. Its
+Judge and Second opinion use the detached execution budget when dispatched.
+A composed Review dispatcher delegates capacity to its child Workflow. At a
+full budget, the worker still claims Workflow recipes to classify the private
+graph. New starts that need a slot wait with claim cancellation and heartbeat
+active. Older snapshots without a capacity projection use their frozen leaves.
+
+At a full start budget, the coordinator records a typed wait on the same sealed
+Run root and clears it when it acquires a slot. Authorized Run detail and list
+reads project the reason from the root they already open.
+
+In 0.3 development source, initial direct Workflow Run admission freezes its
+per-Run Machine assignment and publishes the queued hint to that exact Machine
+after commit through the existing Automation Run publisher. It needs neither an
+Automation definition nor a managed-controller target. The separate managed
+controller wake retains its power-activation purpose; it does not deliver work
+to an ordinary Machine's claim loop.
+
+Machine startup, reconnect and publication resume request authoritative work
+catch-up through that same worker claim loop. Machine endpoint, metadata and
+transfer capability publication and orphan settlement can proceed while the
+worker catches up. Changes-feed recovery delivers one work invalidation per consumed
+Automation or Workflow Run batch, including cursor resync and an accepted prefix
+before a later-page failure, before acknowledging its cursor. Broad settings,
+provider and webhook invalidations do not request claims. A later real work batch
+can request another catch-up; these hints carry no per-Machine queued-state proof.
+Successful assignment reads arm no periodic reconciliation. Push carries assignment
+changes; reconnect and changes-feed recovery request authoritative catch-up. The
+worker's single claim timer serves scheduled assignment deadlines, retained direct
+Run lease deadlines, and error-triggered recovery through the incumbent retry policy.
+
+An Automation-origin Run with an accepted Workflow snapshot can reclaim its
+expired lease after its causal Session or turn disappears. Claim admission reads
+cause depth only before the first accepted snapshot exists; recovery uses the
+depth already frozen there. Current Account, Machine, envelope and accepted
+authorization checks apply at admission. Session steps and approval replay consume
+that admission and retain their exact identity and receipt bindings. Deleting a
+definition does not revoke its accepted Runs, and a failed authorization read
+remains unknown rather than revocation. Recovery and settlement stay with the
+existing Workflow coordinator.
+
+The V3 assignment response optionally carries `directRunClaimDeadlines`, a list of
+closed `{ runId, nextClaimAt }` facts projected by the server claim service for
+retained direct Runs this Machine may reclaim. `nextClaimAt` is the retained lease
+expiry plus one millisecond, or the Run's later due time: equality at lease expiry
+remains ineligible. The executor owns its lease while active. The worker retains
+the authoritative deadline snapshot so a failed dispatch that leaves a lease
+reclaimable can wake after execution releases local work. Catch-up replaces the
+snapshot; another Machine's lease or a released claim leaves no wake armed. Each
+deadline requests a fresh signed claim, never execution authority or replay of an
+earlier empty claim receipt.
+
+The field is optional on read. Omission means no known direct-lease deadline on an
+older development server; it does not install a fallback poll. Such development
+skew cannot guarantee retained direct-lease recovery after an empty catch-up.
+Released 0.2.17 CLIs use V2 assignments, whose response is unchanged. This is a
+0.3 development contract, not a new released availability claim.
+
+Failed assignment reads and lifecycle-source wait, parse or report failures use
+the same error-triggered assignment recovery. The incumbent retry policy honors
+Retry-After, and a later observer failure cannot shorten an existing read deadline.
+A successful refresh rearms the failed observer, preserves unrelated source
+subscriptions and disarms recovery without clearing an independent claim retry.
+An aborted observer requests no recovery. Null-claim cooldown runs only while an
+assignment or retained direct-lease deadline is due; a future or empty refreshed
+snapshot clears it. Drain, cancellation, capacity and claim currentness retain
+their existing owners.
 
 Automation warnings use the single daemon telemetry owner. Error messages,
 causes and transport payloads remain redacted; diagnostics retain a typed error
 name/code, the failing operation and recognized repository, packaged-runtime or
 Node code locations. Absolute user paths and function labels are not logged.
-Assignment-refresh failures leave the worker's last successful assignment
-cache intact; the existing reconciliation loop owns retries.
+Assignment-refresh failures preserve the last successful assignment cache. The
+single claim timer owns error-triggered recovery and stops it after the first
+successful read; a settled worker with no deadlines makes no reads or claims.
 
 In 0.3 development, Workflow Action failures keep their typed public result. The shared failure
 normalizer emits `workflow_action_failure` through the CLI file logger when
@@ -2384,14 +6528,26 @@ foreign Run/owner binding or changed Account currentness. Ordinary Automation
 results and conversation reply context retain their distinct Account envelopes;
 they are not Workflow content-key fallbacks.
 
-After opening a claimed Workflow, the coordinator and heartbeat share one
-currentness check: Account mode/key identity must remain unchanged and the
-accepted credential/source authority must remain current. The Account-wide
-change cursor is not revocation evidence: Workflow initialization and ordinary
-fact writes advance it. Ordinary Automation work admission retains its
-exact-witness contract. Terminal failure and pre-start refusal compare Account
-mode/key identity under the exact Run claim/attempt/lease CAS, so unrelated
-publications cannot leave a deterministic refusal available for reclaim.
+Workflow authority is checked at the new Run or Action admission, not again
+by the coordinator, plugin leaf, Session Role mutation or lease heartbeat.
+The server's input admission checks that the admitted Run is still active;
+pushed Stop reaches the executor's local abort signal. Revoking the original
+principal takes effect at the next new admission, not while observing an
+already-recorded result. Recorded approval observation always binds the
+Account, origin, target and Artifact access; managed requesters additionally
+retain their host-local custody predicate. Session Role transport signs the
+captured Run/start baseline, and the receiver verifies the exact Home-bound
+Account, Session, request, Run and accepted authorization proof.
+The Account-wide change cursor is not revocation evidence: Workflow initialization
+and ordinary fact writes advance it. Ordinary Automation work admission retains its
+own permission owner, while Account content uses the same mode/key identity
+comparison at claim, start, Session dispatch, Event admission and reply custody.
+The witness's transported change version is informational, not revocation;
+claim/start/reply responses do not capture a post-publication successor, and
+transport-bounded Event requests do not chain successor versions. Exact Run
+claim/attempt/revision/state/lease correspondence and actual mode/key changes
+still refuse stale work. Unrelated publications cannot prevent unchanged starts
+or leave a deterministic refusal available for reclaim.
 
 In 0.3 development, a successful Run claim starts the existing lease-duration
 budget, and successful renewals supply the server's next expiry. The shared
@@ -2414,8 +6570,9 @@ After a pre-input refusal, the next explicit Generate resolves the last retained
 correspondence through the same slot's same-conversation attempt lineage; it
 does not fabricate correspondence on the refused attempt or cross a fresh-agent
 boundary. The worker checks live continuation/material, without a cached
-capability fallback, and repeats the full controller/current-authority check
-immediately before generation input admission, after asynchronous preparation.
+capability fallback. The answering caller is authorized at the new Generate
+Action boundary; preparation and input release do not repeat that permission
+evaluation. Server active-Run admission and the local Stop signal still apply.
 A typed pre-input refusal re-holds the replacement without fabricating execution
 correspondence. A Wait-for-you
 leaf holds without an agent input and cannot Generate. Row writers carry exact
@@ -2430,19 +6587,62 @@ quiescence by reading the parent revision and then exact held rows, and the
 worker parks using that confirmed revision rather than a later refreshed one.
 The parked parent releases the worker slot; durable Run custody stays pending
 and retention protection remains. Human decisions wake through the existing
-claim owner; boundary Resume requeues a paused Run without opening its private
-snapshot. Explicit Machine restrictions use the public Run row; project-scoped
-boundary Resume fails closed because project identity is private. The server
+claim owner. Person boundary Resume requeues a paused Run without opening its
+private snapshot when unrestricted or restricted only to a Machine. A project
+restriction opens the accepted snapshot through the existing requester-content
+Action path and checks the retained Machine and project before requeueing.
+Automation boundary Resume uses the existing requester-content Action
+path to open the accepted snapshot and compare the actual admitted controller
+through `assertControllerDominates` before requeueing. The server
 records `workflowResumeRequestedRevision` in the same CAS that requeues Resume.
 The successful claim clears it atomically and carries the consumed revision to
-the worker through the existing V3 claim/receipt. Only that claim runs Resume's
-controller-dominance check; denial settles paused with "Couldn't resume: …".
+the worker through the existing V3 claim/receipt. Only that claim checks the
+original source's currentness; denial settles paused with "Couldn't resume: …".
+The worker never reconstructs a controller from the Run's accepted authority.
 Initial claims, review wakes and subsequent reclaims do not acquire Resume
 semantics. Generate retains its own live authority and continuation checks and
 "Couldn't generate: …" disposition. The composed real-database and loaded-runtime review checks remain
 pending; this describes current development ownership, not release readiness.
 
 ### Workflow loop decisions and context (0.3 development)
+
+Goal controls use `sessionGoalExecutionCapabilities` to choose the opened
+runtime's goal RPCs or the Machine goal route. Without native controls, including
+a retained Session absent from the UI's current Session map, the daemon's
+`sessionGoalControlRouter` can use `happierSessionGoalControlAdapter`; Happier
+owns the goal and Keep going supplies continuation. This requires a reachable
+Machine advertising daemon goal controls. Native goal ownership still excludes
+a second Keep going attachment.
+
+Workflow Session reuse treats omitted retained `profileId` as the authored
+no-profile choice; it still rejects a different named profile. Run detail uses
+the canonical final result for its producing invocation, rather than that
+invocation's intermediate progress result. Start failures pass through
+`resolveWorkflowProblemPresentation`, whose technical details retain the typed
+Workflow code and a supplied reason; unrecognized transport failures remain
+generic rather than acquiring an invented code.
+
+Collaboration patterns use this same Workflow coordinator, catalog and accepted
+snapshot materializer. Input-bound participants resolve through the canonical
+selection owner and preserve exact target Machine and Session identity. A
+Discussion start carries its qualified address and addressing message; context
+reads and publication recheck their existing source authority. A bounded
+Discussion context read does not erase retained native conversation history.
+
+`workflowDiscussionPublication.ts` is the leaf-result publication owner for
+execution and recovery. Session results consume C2's original-input return;
+Action/detached outcomes carry typed result values and actual Workflow execution
+provenance through the existing installed-Machine C3 append. Authored
+`discussionReplyTo` resolves an exact accepted producer into host progress before
+reviewer admission; caller-editable retry input does not supply that authority.
+Private held drafts are not published merely because an Agent turn ended.
+Recovery repairs publication without executing a completed native effect again.
+
+Public start/control/capture calls use the same Action front door. Capture
+reconstructs only explicitly selected authorized messages at the Workflow
+definition owner, then the normal editor/create identity owns saving. Another
+round is an explicit new `workflow.run.start` with retained participants and
+authorized previous-round context, not a second scheduler or continuation mode.
 
 Agent-step engines may bind a declared input or the current item value, with an
 optional field path. `resolveWorkflowStepSelectionV1` resolves those choices at
@@ -2459,6 +6659,13 @@ inline Workflow cursor. It does not rebuild completed siblings to recover a
 result map. Completed container selectors expand only when a declared dependency
 or final output selects them; nested Workflow exports select the frozen child's
 final producer through the same lexical binding owner.
+
+An eligible top-level Action publishes its terminal fact and next checkpoint
+in one Home transaction while the current claim and Run revision still admit
+work. Home can keep the terminal fact alone when the checkpoint loses
+currentness. The coordinator then uses the regular Pause, Stop or recovery
+path, with the terminal row available to rejoin completed work. The signed
+storage acknowledgement carries the committed revision for Follow delivery.
 
 Parallel cursors record started members, not a completion watermark. Opaque
 current-member indices retain unfinished earlier pipelines, including held
@@ -2502,13 +6709,15 @@ Item references may project a path from `item.value`; missing fields are absent
 for `exists` and fail a required binding. Item index/position/count remain scalar.
 These forms share the existing reference schema and input resolver.
 
-The Protocol built-in catalog owns four portable definitions and the six
-unsaved starter seeds. Keep going and Review & converge require an origin
-Session. Their final output is the loop's recorded outcome; stopping for budget,
-strikes or exhaustion does not complete a goal. Review uses ORC's shared verify
-instructions and ReviewComment Actions under CAS, then checks persisted
-comments. Plan with a panel and Open a pull request remain origin-neutral;
-their synthesis review and disagreement Wait are genuine effect-gating holds.
+Protocol owns the built-in Workflow catalog and the separate editable example
+seeds. Keep going requires an origin Session and returns its recorded loop
+outcome. Stopping for budget, strikes or exhaustion leaves the goal incomplete.
+Review & converge takes a Session to review, which defaults to the origin
+Session when available. The current starter runs one round and settles coverage
+through the Review owner. Review steps use the
+shared verification instructions and ReviewComment Actions under CAS. The Plan
+with a panel synthesis review and the Open a pull request disagreement Wait
+are effect-gating holds. Both Workflows can start without an origin Session.
 This is current-development source, not released or loaded-runtime certification.
 
 Session-scoped Habits keep scope, lifecycle source, execution placement and
@@ -2579,6 +6788,14 @@ than rendering it again. Definition authoring does not require a future Run orig
 
 ## Streamed transcript recovery (development)
 
+Raw Session transcript and history reads preserve complete stored tool results by
+default. `session.transcript.get` also accepts `maxRawPayloadChars: null` for a
+complete raw read; an explicit numeric preview limit retains `rawTruncated` and
+payload-truncation diagnostics. Complete reads use the existing Action response
+transport limit rather than a second per-message or raw-page cutoff. A caller
+can select one message by `messageId` or page history to narrow a response that
+exceeds the transport limit.
+
 `api/session/streamedTranscriptWriter` retains a closed segment until the existing
 session outbox accepts its full snapshot into durable local custody. Its original
 completion or interruption intent and local id survive a failed admission; later
@@ -2587,6 +6804,33 @@ including when output arrives during a flush. Unresolved terminal admission is
 recorded in the default file log and can be retried by a subsequent flush.
 Before local admission succeeds, that retained text is process-local. Once admitted,
 the existing session outbox owns reconnect delivery and restart recovery.
+
+The writer batches live appends on a 100 ms default interval. Set
+`HAPPIER_STREAM_LIVE_INTERVAL_MS` to tune it. Opening snapshots and terminal
+publications bypass the batching window.
+
+A transcript snapshot can carry optional top-level `happierHolderReplayV1` metadata.
+Each range names the holder instance and the first included and first excluded
+positions, measured in bytes within the holder's existing stdout frame sequence.
+On replay the writer reads the covered ranges from the Session's committed rows.
+Older readers continue to read the existing message fields and can ignore the
+replay metadata.
+
+## Request publication recovery (development)
+
+`AgentStateRequestStore` retains unacknowledged best-effort permission and dialog
+publications in the running process. The Session's existing online event retries
+them through the owner-authorized metadata tuple CAS writer, preserving the
+original occurrence and newer terminal answers. The deferred Session adapter
+forwards the same event after attachment. Push delivery follows acknowledgement;
+failed attempts report `publish_request` with sanitized context in the default
+file log. Disposal, Session replacement and admitted cancellation retire retained
+work. Pre-effect cancellation still requires its ordinary acknowledgement, and
+`publishRequestAndWait` still reports failure to its durable interaction producer.
+Ordinary observed local retirement passes the retained occurrence to the existing
+cancellation journal even when publication reached Home but its ACK was lost.
+Publication retention does not survive process exit and adds no broker retry,
+timer or disk journal.
 
 ## Permission cancellation recovery (development)
 
@@ -2599,6 +6843,13 @@ local entry, may retain exact unclaimed request cancellations in the existing
 runtime mutation journal before attempting delivery. The caller still succeeds
 only after acknowledgement; a failed attempt is reported while the journal
 retains the cancellation for later delivery and same-Session reconstruction.
+
+Journal and dead-letter reads treat only a missing file (`ENOENT`) as absent.
+Other filesystem failures reject startup or the pending persistence operation
+without replacing unread data. This includes queue reads used to retain
+dead-letter prerequisites. Startup failures include the filesystem error code in
+the normal file log. Once access is restored, reconstructing the runtime retries
+the original journal. Existing handling of readable malformed data is unchanged.
 
 The journal replays exact request occurrences through the canonical owner
 metadata tuple CAS, preserving newer requests, claims and neighboring background
@@ -2672,6 +6923,13 @@ runtime; reaching its plugin channels, and credentialless Agent/MCP delivery,
 still depend on the shared Account-placement relay. Missing Account credentials
 fail closed rather than borrowing ambient authority.
 
+An explicit Notify action returns `notification_delivery_unavailable` with a
+readable failure when it attempts delivery but no channel accepts it. Policy
+suppression and an already-delivered request replay still return zero attempts.
+The Activity file receipt retains a plugin sender's typed failure code so missing
+configuration can be distinguished from a provider refusal without logging
+notification content or credentials.
+
 An Action-backed command must not own a second description of the input the
 Action already defines. The ownership boundary is:
 
@@ -2700,9 +6958,36 @@ strict definition through the same field owner; only a Home that explicitly does
 not support definition discovery receives the legacy JSON-only fallback. A denied,
 malformed, or mismatched definition never falls back to looser parsing.
 
+In 0.3 development, the credentialed CLI Action executor uses the ordinary
+authenticated Home executor for an untargeted Account Action when no local
+daemon is live and neither the Action declaration nor the invocation requires
+Machine execution or daemon ingress. A Machine ID used to look up Account-held
+metadata, as in `machines.roles.get`, is a resource identifier.
+
+When `actions invoke approval.request.decide` receives a failed execution
+receipt, the CLI exits 1 and projects the receipt's error code and diagnostic
+in its existing failure envelope. The approval record remains available for
+inspection.
+
 Input precedence has one rule: `--input-json` supplies the base object, distinct
 field flags and positionals overlay it, and a second source for the same field is
 rejected in either order rather than silently winning.
+
+In current 0.3 development source, generic `actions invoke` accepts the CLI-owned
+`--wait` flag for deployment deploy/rollback/promote/teardown and
+`action.operations.get`. It never becomes deployment input. Direct operation
+reads use the existing `waitForTerminal: true` transport; deployment calls retain
+their existing receipt-settlement path. The CLI does not resubmit an effect or
+invent an operation handle when a receipt has none. Finite mode exits 0 for a
+settled successful operation or a `succeeded`/`running_unverified` deployment
+receipt, 1 for failure/cancellation,
+3 for an observed approval hold, 4 for `machine_unavailable`, and 5 when settlement is
+unconfirmed; unexpected CLI failures remain 2. JSON failures retain their typed
+code and details. Without `--wait`, existing invocation behavior is unchanged.
+This is not yet the compact Environment/SHA CI helper: its candidate producer,
+Environment-only operation custody and emitted step remain separate integration
+prerequisites. The existing operation wait does not yet return early for every
+active approval phase, so this slice does not certify the full CI Ask-exit flow.
 
 The same compiler owns the one-shot execution-run lifecycle commands (`list`,
 `get`, `start`, `stop`, `wait`, and bounded stream `start`/`read`/`cancel`).
@@ -2762,11 +7047,29 @@ Development authoring's `runWhen` is owned by the canonical Workflow block
 schema and coordinator's ordered-list execution. Omission means success;
 failure inspects the preceding row's persisted lifecycle in the same sequence.
 Ordinary success follows the persisted frontier, and always needs no predecessor
-read. Only definitive, collectable failure can enter a handler. Holds,
+read. Normal top-level Action and Session completions can record the exact terminal
+fact and advance the frontier in one Home transaction when the current admission
+predicate and checkpoint revision still match. Fresh structural frames with
+capacity can start as running in the same admission that records their membership.
+Native input still needs its own signed admitting fact before release.
+Only definitive, collectable failure can enter a handler. Holds,
 cancellation, runtime interruption and uncertain outcomes retain their owning
 control flow. Failed rows and the completed-with-failures aggregate remain
 visible after a handler succeeds. Loop evaluators must make a decision every
 round and do not admit conditional skipping.
+
+The daemon can request a fresh Workflow snapshot on the signed worker claim.
+Home emits it only at the claimed revision and with the same accepted envelope.
+The snapshot stays out of stored claim receipts. A successful leaf/frontier
+write supplies the running revision for the terminal transition, which still
+compares both the parent revision and root lifecycle and content revision.
+Recovery continues through the exact Run snapshot after a conflict or lost response.
+
+An Account-owned Session runtime snapshot can also attest that the Session has
+no Workflow origin binding. The session host skips Workflow delivery reads
+while that finding is current. The existing Session-addressed change and
+reconnect signals invalidate it. Older Homes omit the field and the host uses
+the existing delivery reader.
 
 The editor's in-place Test run admits `source: saved` with the exact reviewed
 Artifact revision, not the unsaved editor document. Its results use the existing
@@ -2782,7 +7085,10 @@ newest direct-member slot (`parentRecordId` with `memberOrdinal`), or the
 direct-child history of `parentRecordIds`. Batched child history includes
 superseded attempts; it is distinct from the newest-member window. These
 selectors remain bound into the cursor and can include progress through the
-same mode-aware opener and response-byte budget. Workflow Action scope opens
+same mode-aware opener and response-byte budget. Review parking reads the Run
+revision first, then can confirm multiple exact physical invocation IDs through
+the same storage page. It keeps the earlier revision when parking so a concurrent
+control or Review change can win the CAS. Workflow Action scope opens
 only its logical attempt, current retry slot when needed, and accepted
 ancestry. Its `workflow.run.get` sets `includeUsage: false` to avoid aggregating
 unrelated history; ordinary Run detail reads continue to include usage.
@@ -2848,6 +7154,125 @@ depth-dependent Actions rather than assuming zero. Missing daemon authority,
 including a daemonless restricted runner, returns typed `target_unavailable`.
 An uncertain dispatched outcome is not automatically retried.
 
+Current 0.3 development source routes marked Agent `happier tools` and friendly
+Action commands on POSIX through the host-private Session MCP client before any stored
+Account credential read or local Account executor. `startHappyServer` owns
+authenticated local transport and retirement. Cross-UID Linux Sessions and the
+native isolation probe place their private socket directories under `/tmp`,
+independent of a custodian-private `TMPDIR`. The existing ACL admits only the
+selected shared Agent or member UID to that Session leaf and socket; the Session
+bearer and tool authority remain unchanged. No custodian ancestor permissions or
+daemon group membership are widened. Every host-owned local MCP listener has a
+per-endpoint bearer (`mcp/runtime/localMcpBearer.ts`, timing-safe). The Session
+MCP Unix socket admits a connection once, by that bearer (out-of-tree consumers
+such as plugin services, which receive it in memory) or by the kernel peer proof
+below for this Session's Agent tree. The context the Agent can read
+(`HAPPIER_SESSION_MCP_CONTEXT_FILE` and isolated launch material, both written
+through `agentVisibleSessionMcpContext`) names the socket only, so an Agent's
+shell context carries no Session MCP bearer. In current 0.3 development, each
+local Agent relay receives its own bridge registration's bearer only in its MCP
+client config env (`HAPPIER_SESSION_MCP_BEARER`). Codex supplies that config in
+the app-server's `thread/start`, `thread/resume`, and `thread/fork` requests.
+Restricted launches apply the native confinement policy at process startup and
+bind the allowed MCP servers on the thread. The bearer selects the parent or
+Run's exact catalog when both bridges belong to the same Session holder.
+An Agent shell whose native sandbox disables network access cannot reach the
+Session MCP socket when that policy blocks local connections. Use the Agent's
+native Happier tool to run the same Action in that Session.
+Anonymous peer proof still refuses ambiguous registrations. The Session message writer
+(`buildOutboundSessionMessagePayload`) redacts each live registration bearer by
+exact value before storage. Where no socket transport exists (Windows), the
+127.0.0.1 endpoint stays bearer-only; the follow-up is a Windows named-pipe
+transport with peer proof. Placed Sessions retain their target holder transport
+and receive no Machine endpoint bearer. Their relay MCP config carries only
+`HAPPIER_SESSION_MCP_REGISTRATION_ID`, the SHA-256 projection of that bridge's
+registration bearer. This selects the registration within its hosted scope after
+the target holder's peer admission; it grants no connection authority.
+Plugin-hosted loopback MCP servers' bearers
+ride only the private remote-bridge config written by the MCP materializer (its
+path, not the bearer, is in the bridge's MCP config env), and the same transcript
+redactor covers them while they are live. The session hook server
+(`plugins/runtime/hooks/session/service.ts`, 127.0.0.1) is the same case: its two
+secrets reach the Agent only as private secret files named by `--secret-file` in
+its hook config, never the Agent environment, and the service registers them with
+the transcript redactor until the hook server is disposed. The same redactor runs
+once at the Agent-state commit (`ApiSessionClient.updateAgentState`), so permission
+request arguments carrying an echoed secret are stored redacted too. No bearer
+is logged.
+
+A Session's launch secrets reach the same redactor in the process that writes its
+transcript. For a daemon-spawned Session the daemon writes its launch redaction
+lease (Profile saved secrets, Provider binding credentials, managed and
+request-auth credentials materialized before spawn) into the runner bootstrap as
+`transcriptSecretValues`; the runner registers them when it reads the bootstrap.
+A foreground Session registers its admission's sensitive Profile and Connected
+Account environment. Both go through `beginSessionLaunchSecretRedaction`
+(`plugins/runtime/providerBindings/runtimeDiagnosticRedaction.ts`), which also
+registers the credential values an active Provider binding owns in the launch
+environment, for diagnostics and the transcript, until the Session ends.
+
+Agents launch the Session MCP as `happier-session-holder mcp-relay` (the shipped
+holder binary; no Node bridge process per Session). The relay reads the
+context file named by `HAPPIER_SESSION_MCP_CONTEXT_FILE` (and its registration's
+bearer from `HAPPIER_SESSION_MCP_BEARER` when supplied), upgrades one HTTP/1.1
+connection on the Session endpoint (`Upgrade: happier-mcp-relay`, the bearer when
+present, the Agent's tool-name budget from `--tool-name-max-length`), then pipes MCP stdio
+framing both ways. The host serves that connection in-process as one MCP session
+(`mcp/runtime/sessionMcpRelayEndpoint.ts`): each request binds a fresh request
+server for the current admitted catalog, as Streamable HTTP requests do, and
+tool-name aliases resolve in the host (`mcp/bridges/forwardingMcpServer.ts`, also
+used by the public `happier-mcp --url` bridge). On Unix the endpoint admits a
+bearer-less relay or HTTP client (the `happier` CLI in the Agent's shell) only when its kernel-proven peer (SO_PEERCRED / LOCAL_PEERPID through the
+process-custody helper) runs as the Session's Agent uid and is in the process group
+of one of that Session's held Agents or descends from one of its holders or from a
+managed process whose custody owner names the Session (an Agent server such as
+OpenCode's, registered at its managed Exec spawn in `subprocess/supervision/sessionHolder.ts`)
+(`mcp/runtime/sessionMcpAgentPeer.ts`), once per connection, so another
+Session's Agent and a managed process no Session owns are refused. The Windows loopback endpoint stays bearer-only. Relay memory
+(Linux x64, static-pie): about 0.17 MiB USS / 0.33 MiB PSS per Session. Standard MCP source metadata is
+handled by the existing tool-handler decoration owner and delegates selected
+custom profiles to `resolveRunnerMcpServers` and its permission/currentness
+adapters. Native advertisements remain separate from explicit custom discovery.
+The development `happierToolsEnabled` MCP-selection field defaults to enabled
+when absent. Strict CLI authoring uses `SessionMcpSelectionAuthoringV1Schema`;
+stored V1 ingress remains tolerant. The existing capability-selection carrier,
+spawn environment, metadata codec and coalescer preserve the field. The applied
+baseline reader owns built-in delivery through startup and pending restarts.
+`createHappierMcpBridge` omits native built-in advertisements when disabled;
+the shared inventory and native-extension descriptor owners omit registrations,
+including resource-backed `watch`, and prompt owners omit unavailable tool
+guidance. A required local Session transport remains for independently selected
+custom MCP tools and ordinary explicit CLI operations. Empty native inventory
+still uses the existing MCP cache/custom dispatch owner. This changes delivery,
+not Action authorization. Older 0.2.17 runners at
+`a2c45c86804b24e60ac0b76146a3ef36dfcaa15b` ignore this field, so the opt-out
+requires an updated target daemon as well as the initiating CLI.
+Native-extension bridge launches now forward the current opaque Agent
+environment. Generated POSIX shell commands no longer inject custodian Home/server
+context. Windows retains the existing opt-in `home`/`full` shell context mode for
+its current-user credentialed bridge; this does not enable Windows isolation.
+Foreground and Session-owned Run preparation, opaque bridge environments,
+recovery and awaited context cleanup have source integration coverage.
+`publishAgentLaunchMaterials` atomically replaces only selected files through
+the existing file publisher, preserving provider-created native state and
+unchanged file identities. Shim exit cleanup removes only lease-transient
+`files/` and the Session MCP context; the incumbent materializer retains native
+home lifetime and currentness. Native launch wiring and actual guest containment
+still need their remaining gates. Genuine
+detached Pi Runs remain unchanged: supplied MCP servers only, with no owning
+Session bridge. Existing non-isolated Windows transport and credentialed command
+delivery remain separate compatibility paths; Windows isolation is unavailable.
+
+The local HTTP owner now offers an SDK-issued MCP notification-session id while
+retaining fresh request servers and catalogs. Its watch scope, not the subscribe
+response, owns passive feeds; unsubscribe, notification-stream disconnect and
+Session retirement release them. The Session-native Run adapter forwards the
+existing snapshot sink to the canonical wait owner. Bound Session/Run watches
+stay on that live host; a single-result daemon Action channel is not a watch
+transport for other targets. Focused authenticated Unix HTTP coverage verifies
+later updates, fresh reads, unsubscribe/disconnect cleanup and no idle feed reads;
+broader package and loaded-native integration remain separate gates.
+
 In 0.3 development source, Happier MCP input discovery and native Session tool
 descriptors share `projectMcpToolInputJsonSchema`. It presents an object root
 without root `oneOf`, `anyOf` or `allOf`, including Action-backed plugin tools.
@@ -2855,7 +7280,28 @@ Union fields stay at their existing argument paths, with only common required
 fields; intersection requirements combine. This is provider-facing presentation:
 the original Action/plugin schemas still validate calls strictly, including
 variant correlations and unknown fields, and canonical dispatch still owns
-normalization. MCP output schemas and Action discovery schemas are unchanged.
+normalization. String enums exceeding either 250 values or 15,000 combined
+characters are advertised as strings with `action_spec_search` discovery guidance;
+smaller enums remain inline. This applies recursively to input schema definitions
+and nested fields without changing literal defaults or constants. Cyclic input
+references are presented as unconstrained objects or arrays (preserving primitive
+alternatives for recursive JSON values), with `action_spec_get` guidance. This
+imposes no input depth limit; the original parser validates nested values.
+Non-strict input discovery also caps expanded schema nesting at ten levels for
+Meta: deeper subtrees become opaque objects with `action_spec_get` guidance.
+Shared references remain compact; a shared subtree is cut to fit its deepest
+advertised use. MCP output schemas and Action discovery schemas are unchanged.
+
+Draft-7 positional tuple `items` are advertised as an item-schema union for xAI,
+which accepts object or boolean `items`. References into tuple entries and their
+additional-item schema follow the projected locations; literal data is unchanged.
+The original parser retains positional and length validation. This projection
+applies at the shared discovery owner, without a provider-specific sanitizer.
+For Gemini function declarations, discovery omits non-string `enum` and `const`
+constraints while retaining the original JSON types; Gemini's schema represents
+[enum values as strings](https://googleapis.github.io/js-genai/release_docs/interfaces/types.Schema.html).
+String choices remain advertised, and the original validator still enforces
+boolean and numeric literals at call time.
 
 The development definition family delegates to Protocol's
 `createWorkflowDefinitionActions`; CLI Artifact transport is a host adapter,
@@ -2960,8 +7406,9 @@ deprecated compatibility argv alias over the same `session.message.send`
 invocation and its result. Omitting `--run` constructs no recipient. The CLI runs
 no capability preflight for a targeted send and never strips the recipient to
 retry into the parent Session; the canonical Session-input owner returns the typed
-refusal. `execution.run.send` remains the detached-run Action, and it requires
-explicit `sessionId: null` rather than accepting either scope.
+refusal. Detached input through `execution.run.send` requires explicit
+`sessionId: null`. The 0.3 development Side Question flow uses the same Action
+with the exact Session id and `resume: true` after [promotion](runtime-core.md).
 
 The refusals the CLI presents for a targeted send are the canonical admission
 codes, not CLI inventions: `session_input_target_update_required` when this
@@ -2975,6 +7422,18 @@ lost correlation surfaces the canonical `outcomeUnknown` result with its
 `localId` retained instead of a codeless failure. See
 [Pending delivery architecture](pending-delivery.md#execution-run-targets) for
 the queued/blocked lifecycle behind those codes.
+
+## Session child environment (0.3 development)
+
+`finalizeSessionChildEnvironment` removes Stack-internal `HAPPIER_STACK_*`
+configuration after environment overlays for daemon-spawned runners and
+agent/tool children. A session's Stack commands therefore resolve their own
+checkout instead of inheriting the daemon's repository, Stack home or Stack
+name. The finalizer retains the rescue priority flag and the three documented
+tool-tracing controls; launch owners explicitly supply the session process-kind
+marker. Canonical session controls such as `HAPPIER_HOME_DIR` remain unchanged.
+An explicitly configured `HAPPIER_STACK_REPO_DIR` still selects another checkout
+when invoking Stack directly; the Stack launcher contract is unchanged.
 
 ## Automatic session-runner refresh (0.3 development)
 
@@ -3060,6 +7519,16 @@ Local state lives under `~/.happier` (or `HAPPIER_HOME_DIR`):
 - `daemon.state.json`: daemon PID + control port + version.
 - `logs/`: CLI/daemon logs.
 
+In development source, settings reads and updates share the parser, migrations,
+and derived-field normalization in `persistence.ts`. Read-only `readSettings()`
+callers retain a warning and defaults when loading fails. Under the settings
+lock, `updateSettings()` uses that same loader without the fallback: only an
+`ENOENT` from reading the file permits initialization from defaults. Other read,
+parse, and migration errors reject before the updater or temporary write runs,
+preserving the existing file and releasing the lock. Repair invalid JSON or retry
+after a file lock clears before updating again. The persisted schema and existing
+atomic-write/rename retry policy are unchanged; this is not a released guarantee.
+
 In current development source, protected local files and MCP runtime
 configuration use the shared Windows ACL boundary in
 `packages/cli-common/src/fs/windowsProtectedAcl.ts`. It grants only the current
@@ -3072,18 +7541,40 @@ bounded stderr diagnostics without including stdout.
 Configuration lives in `src/configuration.ts`:
 - `HAPPIER_SERVER_URL` and `HAPPIER_WEBAPP_URL` override defaults.
 - `serverUrl` is the canonical public Home URL used for first-contact key-challenge audience checks. `apiServerUrl` is the request transport: `HAPPIER_PUBLIC_SERVER_URL` selects the canonical URL, while `HAPPIER_LOCAL_SERVER_URL` selects a local/forwarded transport without changing that audience.
+- In 0.3 development, a saved Home descriptor retains its application route across CLI restarts. Home target resolution and profile startup use the existing carrier policy, which prefers declared public ingress over a loopback endpoint. An explicit local/forwarded route still takes precedence; the profile id and canonical Home identity stay unchanged.
+- For legacy URL-only terminal pairing, a verified reachable enrollment address is included in the web and mobile links when the configured canonical URL is loopback. Descriptor-based pairing carries its saved Home descriptor.
 - In 0.3 development, `HAPPIER_LOCAL_SERVER_URL` and `HAPPIER_WEBAPP_URL` also override the selected saved profile when no canonical URL override is supplied. Daemon startup, reconnect and status consume those invocation endpoints without rewriting the saved Home identity or endpoints.
 - In the 0.3 development stack, stack-scoped CLI invocations pass both URLs and reconcile the stack-stable active profile through `server set`, including on a fresh CLI home. The wrapper verifies the persisted profile before forwarding the requested command and fails closed if reconciliation did not apply.
 - Recovery-key login failures retain the originating error code and operation phase (plus HTTP status when present). The CLI writes a local-only, redacted error diagnostic; attached HTTP bodies and credentials are never serialized into that diagnostic.
 - `HAPPIER_VARIANT` and `HAPPIER_EXPERIMENTAL` control behavior.
-- In 0.3 development source, the machine's `resourcesPolicyV1.guard.keepAwake` controls sleep prevention (`off`, `on`, `on_power`; absent = `on`). One daemon-owned inhibitor preserves idle reachability without keeping the display awake: macOS uses `caffeinate`, Linux uses logind's stdin-bound `systemd-inhibit` where available, and Windows uses the shipped native helper's system execution requirement. On power consumes the canonical vitals AC facts without requiring a viewer; unknown power does not report holding. macOS also enforces AC-only assertion behavior in the OS; closing the lid follows the OS. Inhibitors release on daemon shutdown or pipe closure. The former environment override is replaced by this single policy authority.
-- The same development-source resources document owns the full Guard policy. The daemon's Guard composition shares the existing minute sampler, live-work inventory, native ownership verdicts and parked-watch primitive. Guard Activity is a local 30-day append-only journal; only committed guard-kind effects light the shared automatic-action indicator. Activity-only pages and widgets use `daemon.guard.activity.watch` through the shared subscription store, scoped by Home, Account, Machine, range and filter, without Guard preview, sampler or census demand. The log's projection revision changes after committed appends (including Undo outside Today's displayed rows) or a real query-time boundary. List reads retain only the next deadline for each of the three ranges, derived from UTC midnight, record expiry or future-record visibility; the existing 25-second parked-watch re-arm checks these without a timer or journal read. The numeric cursor carries no receipt timestamp. Undo invokes the receipt's original Action with fresh admission and that Action's approval policy. Recipient views expose their own work totals and Activity, plus counts for other work; withheld or unavailable left-behind sizes are `null`, not measured zero. The visual Guard tab and composed loaded-daemon certification are separate integration work.
-- Automatic memory Guard observes accepted minute records and meaningful policy/owner changes; another surface's live demand does not accelerate candidate reads. Unrelated inventory edges can retire an auxiliary plan read without vetoing due memory admission, which still checks current policy and fresh target-specific identity, eligibility, pressure and sustain. Post-action verification still observes the next required sample, and idle/cooldown deadlines keep their existing owner. Auxiliary policies use the sampler's minute frontiers and reporting-state edges, including failed-reader retries; cheap Guard-state refresh remains on every completed tick. A viewed ladder consumes the sampler's summary cadence without inheriting a simultaneous Overview's two-second clock.
+- In 0.3 development source, the Machine’s `resourcesPolicyV1.guard.keepAwake` selects `off`, `on`, `on_power` or `while_working`, with `on` the default. The daemon owns the system inhibitor and lets the display sleep. macOS uses `caffeinate`, Linux uses logind’s stdin-bound `systemd-inhibit` where available, and Windows uses the shipped helper. On power follows the platform AC fact even with monitoring Off. Unknown power releases the hold. While working follows the aggregate managed activity decision, including incomplete coverage, until the inventory proves the Machine idle. macOS enforces its AC-only behavior in the OS. Closing the lid follows the OS. Daemon shutdown or pipe closure releases the inhibitor.
+- Keep-awake reconciliation follows policy changes, AC changes in On power, and aggregate demand edges in While working. The native holder publishes readiness and release. While working observes the existing producer groups and needs no periodic reads or retries.
+- The same development-source resources document owns the full Guard policy. The daemon's Guard composition shares the existing minute sampler, live-work inventory, native ownership verdicts and parked-watch primitive. Guard Activity is a local 30-day append-only journal; only committed guard-kind effects light the shared automatic-action indicator. Activity-only pages and widgets use `daemon.guard.activity.watch` through the shared subscription store, scoped by Home, Account, Machine, range and filter, without Guard preview, sampler or census demand. The log's projection revision changes only after committed appends, including Undo outside Today's displayed rows. Range filtering uses the current query time, but midnight, expiry and a future-dated row becoming visible do not republish an otherwise unchanged journal. The numeric cursor carries no receipt timestamp. A successful Session start consults Activity only when that Session carries an existing Guard stopped/requested marker; failed-wake receipts and replacement-before-stop-receipt recovery remain owned by the same restoration observer, not a launch gate. Undo invokes the receipt's original Action with fresh admission and that Action's approval policy. Recipient views expose their own work totals and Activity, plus counts for other work; withheld or unavailable left-behind sizes are `null`, not measured zero. Guard row identity and its Process Action ref use the same native `processRef` encoding. The visual Guard tab and composed loaded-daemon certification are separate integration work.
+- In Linux development source, Guard estimates a Session's releasable memory from the proportional set size (PSS) of its birth-matched owned processes. A provider and its holder belong to the Session when their marker identifies a live logical Session on the shared host. The host process stays under daemon custody. Guard reads `smaps_rollup` only for those selected process generations and omits the Session from the memory ladder if any member's PSS is unavailable. After stopping a hosted Session, Guard verifies the exact Session custody ended while the shared host can continue serving other Sessions.
+- Automatic memory Guard observes accepted minute records and meaningful policy/owner changes; another surface's live demand does not accelerate candidate reads. Unrelated inventory edges can retire an auxiliary plan read without vetoing due memory admission, which still checks current policy and fresh target-specific identity, eligibility, pressure and sustain. Post-action verification uses the next eligible sample. If sampling stops during cooldown, Guard records the confirmed stop with its memory measurement unavailable. Auxiliary policies use the sampler's minute frontiers and reporting-state edges, including failed-reader retries; cheap Guard-state refresh remains on every completed tick. A viewed ladder consumes the sampler's summary cadence without inheriting a simultaneous Overview's two-second clock.
+- After an awaited stop notice, the Session actuator performs the final exact-runner admission rather than re-reading every Session first. It pins the captured native root across same-object runner promotion or replacement and retains fresh draft, work and resume checks. Ceiling enforcement reads eligibility once after its notice and notification settle; PTY closing similarly leaves final native foreground, activity and policy admission with the captured terminal owner. Initial planning's conservative unknown-work veto is unchanged.
 - Development-source idle Session, left-behind, Session ceiling and idle-terminal rules share that same Guard loop and earliest deadline. Session stop requires current draft, subagent, question and resume eligibility plus an acknowledged runner marker; next-message activation remains the existing activation owner's decision. Left-behind grace consumes the Processes owner's confirmed identities and cleanup Action, including its original Account approval. Linux Session ceilings use `MemoryHigh`, not `MemoryMax`; live enforcement requires a canonical Session-scope containment verdict, never an arbitrary runner cgroup. The root owner joins retained physical launch custody to the exact runner generation and observed native containment, including fresh launches whose unit name does not encode the accepted Session ID; Guard consumes that verdict without reclassifying the unit name. macOS and Windows expose an unavailable reason. Plain terminals have no count eviction or background reaper: the Off-by-default rule closes through the PTY owner, preserves its left-behind retirement, and records Activity without lighting the Guard-acted dot. Missing native foreground or authenticated notification facts prevent a commanded-terminal close.
   Near-ceiling notices carry the observed usage and actually applied limit from
   that existing ceiling owner. Preview-disabled notifications omit those
   measurements from both the message body and routing payload.
 - The development-source service rung stops only Project services with captured Stop/Start again, no client connection observed on any listener throughout the sustain window, and no working Session in the same workspace according to that inventory (unknown is busy). Session-plugin services are excluded; stopping their idle Session ends its services and the Session wakes on its next message.
+
+### Simulator device pools (0.3 development)
+
+The Devices role admits executable `devicePools` registrations with
+`partOf: 'devices'`. `machineRoles` still declares role metadata. The pool
+runtime port is private to the daemon. The composed simulator adapter discovers
+eligible pools on picker demand and qualifies their resource IDs with the
+installation and contribution identity. Listed device operations use the
+producing adapter. Explicit local operations on unlisted devices still go to
+the corresponding native tool owner.
+
+The existing personal simulator relay admits pool attachment for the signed
+requester. The attachment gives the capture and input owners their live
+source. Closing a stream or failing after allocation releases that allocation
+through the provider. The existing typed failure projection redacts provider
+diagnostics before returning them. Provider expiry handles an allocation left
+by a daemon crash.
 
 ### Account-managed MCP configuration
 
@@ -3094,6 +7585,19 @@ owns admission and semantic mutations; the CLI `mcpServerStore`/`hydrateMcpServe
 and UI `apiMcpServerCatalog` consume that same contract. This Account row is
 distinct from the daemon's executable plugin-contribution catalog.
 
+Package-backed stdio MCP launches use the shared managed-tools normalizer and
+may prepare the pinned pnpm prerequisite on first use. In 0.3 development,
+managed pnpm download failures are scoped to the affected server: non-strict launches omit
+that server and publish its typed failure in the Session capability notice;
+strict MCP mode refuses startup with the server name and the original download
+failure code. Unrelated materialization errors still propagate. Acquisition is
+not retried in a loop. Existing managed pnpm or a valid explicit override needs
+no network request.
+
+Creator-reviewed ephemeral runner material requires the complete admitted server
+selection. That path delegates to strict materialization and retains the same
+typed refusal, even when ordinary Account MCP profiles are non-strict.
+
 Current development definitions use the neutral
 `valueRefs/valueRefV1.ts` owner for literals, personal or qualified shared Saved
 Secrets, and single-pass templates. Only used template variables resolve;
@@ -3102,6 +7606,11 @@ select the Session folder or an explicit path; per-Machine overrides configure
 values and an explicit folder, never enablement. Resolved env values stay in
 private launcher files, not Agent configuration. Remote bridge env is applied
 at process startup, while headers stay in its private configuration file.
+Native Session and Execution Run launch environments preserve the host's
+`NODE_EXTRA_CA_CERTS` alongside command lookup and the shared Windows machine
+path baseline, so native MCP children retain the host's additional trust roots
+and Windows tool installation paths. Explicit launch values and unsets still win;
+ambient credentials and host controls are not inherited.
 
 The `mcp servers` command tree and help are compiled from Action specs. Add
 stamps an entry and uses the observed catalog revision before invoking the same
@@ -3112,6 +7621,15 @@ List still reads the Account catalog independently of the accepted directory.
 The adapters do not write Settings or probe servers themselves; `mcp serve`
 remains the handwritten runtime entry point. The retired `mcp.servers.probe`
 Action and `mcp.servers` feature gate are absent from current development source.
+
+For explicit Home selection, `mcp serve` uses the runtime origin chosen by
+`configuration/serverSelection.ts#resolveServerProfileApiUrl`, also consumed by
+CLI selection application and daemon Home transport. A saved `localServerUrl`
+can reach the Home through a forward when the profile's server URL matches the
+descriptor's canonical URL; it changes neither the descriptor nor the credential
+audience. For identity-bound profiles, MCP observes Home identity anonymously at
+that runtime origin before reading credentials, and refuses missing or mismatched
+identity.
 
 `mcp.servers.test` has one daemon pipeline; the retained CLI spelling dispatches
 the compiled Action instead of running a second probe. A saved-server Test
@@ -3307,6 +7825,13 @@ enabled-state reversal receipt.
 
 ### One default channel per Happier home
 
+In current 0.3 development, an explicit `HAPPIER_FIRST_PARTY_INSTALL_HOME` moves
+this installation state together: payloads, shims, default-channel selection and
+activation locks share that home. Private credentials and daemon state remain
+under `HAPPIER_HOME_DIR`. Service installation and replacement preserve this
+install-home input, so the existing updater and Agent tools
+resolver continue to address the same public payload roots after a restart.
+
 A Happier home has one default `happier` command and one default-following background service, and
 both belong to the **default release channel** (`default-cli-release-channel.json`; the service runs
 that channel's `~/.happier/bin/happier` shim). Installing another channel never takes the default:
@@ -3320,8 +7845,26 @@ which CLI the user's terminal and the service run.
 
 ### One CLI update transaction (plan R13 f)
 
-`runManagedCliUpdate` (`packages/cli-common/src/firstPartyRuntime/runManagedCliUpdate.ts`) is the
-only way a managed first-party CLI is updated in place. `happier self update`, the desktop's
+In unreleased 0.3, a provisioned guest's Update delegates to
+`machines.managed.bootstrap.retry`, the same enrollment and payload-transfer owner
+used by acquire and Retry install. Session-initiated Update retains the original
+requester and cancellation across the answering app. Controllerless Retry uses
+Home's retained controller context and the existing enrollment. The connected
+Home's `capabilities.guestCli`
+selects its source payload or signed release line and channel. A source Home can
+opt in to exporting its producer archives; Create retains the advertised target
+list and archive hashes in its existing admission, and Update/Retry captures a new
+snapshot for its own operation. The guest verifies the selected archive hash before
+extracting or running it. See [source guest payloads](binary-runtime.md#runtime-contract).
+Missing Home payloads or transports without Home-payload transfer settle as
+`guest_payload_missing`. When creation settles with a typed install failure
+before allocation, its progress disclosure keeps that cause and the Action's
+request ID. Explicit Retry install replaces a retained native-process
+guest's payload before restarting its daemon; ordinary boot recovery only repairs
+the retained boot configuration. The guest keeps its enrolled Machine identity.
+
+`runManagedCliUpdate` (`packages/cli-common/src/firstPartyRuntime/runManagedCliUpdate.ts`) owns
+release-channel CLI updates. `happier self update`, the desktop's
 bootstrap `cli.update.v1` (`updateManagedLocalFirstPartyComponent`) and the daemon-hosted remote
 `cli.update.v1` all run it, always from the version being replaced:
 
@@ -3333,7 +7876,7 @@ bootstrap `cli.update.v1` (`updateManagedLocalFirstPartyComponent`) and the daem
    this download (admission, `onAdmitted`), so a concurrent update is refused before it downloads.
 2. **Smoke.** The staged executable's `--version` must equal the target, or nothing is activated
    (`cli_update_smoke_failed`).
-3. **Capture, then activate without pruning,** under two locks of the one lock owner
+3. **Capture, reclaim superseded versions, then activate,** under two locks of the one lock owner
    (`withFirstPartyPayloadMutationLock.ts`, `proper-lockfile`): the install root's
    (`<installRoot>.mutation.lock`) and the home-wide activation lock
    (`<home>/first-party-activation.lock`), always in that order, because launchers (`<home>/bin`) and
@@ -3361,8 +7904,31 @@ bootstrap `cli.update.v1` (`updateManagedLocalFirstPartyComponent`) and the daem
    no release could be resolved). A record that cannot be written never blocks recovery; it is
    reported on stderr.
 
+In current development source, local and remote payload installation apply the same retention policy
+before staging and after successful activation. An existing incoming version is preserved until
+promotion verifies its immutable bytes. Retention keeps the named current and previous
+versions (the update transaction uses the latter for rollback), without reserving an arbitrary
+extra version when no previous version exists. POSIX deletion additionally requires a native
+PID observation without a command referring to the immutable version root, plus a complete
+`lsof` observation with no open files anywhere in the payload. Warnings about inaccessible mounts
+outside the payload tree do not invalidate that observation; warnings affecting the tree or its
+containing filesystem, unknown diagnostics and unavailable observations still retain candidates.
+This also protects JavaScript
+hosted by a separate Node payload after its module file closes. Open files, unavailable native
+observations, or inconclusive results retain that version until a later install can
+prove it unused. Local activation and remote pruning share this file-use rule; Windows retains
+its existing locked-file deletion handling. No free-space estimate precedes staging, and native
+ENOSPC still reports `remote_storage_full`. Failed uploads also attempt to remove their own
+staging directory without the cancelled install signal; unreachable cleanup preserves the original
+failure. Promotion and self-download retain their remote shell cleanup traps.
+
 In current development source, admitted post-update service repair runs through the activated
-managed CLI. A successful update ends the invoking guided repair walk, discarding its remaining
+managed CLI. It also runs when the canonical doctor inventory finds an installed local relay,
+even if services need no repair. Repair displays relay versions and asks before updating a stale
+relay on the current channel. The action and printed retry command preserve the installed
+user/system scope and active relay profile. The diagnostic snapshot carries optional relay
+`scope` from inventory through the repair report; snapshots without it retain their user-scope
+default. A successful update ends the invoking guided repair walk, discarding its remaining
 stale findings and pending plan and directing the user to rerun repair against the updated CLI. The service row
 displays the same inventory version used by the report's findings; it does not override that value
 with the independently gathered daemon snapshot.
@@ -3409,10 +7975,21 @@ an installed preference, or uses the existing at-login default for a new termina
 `--keep-disabled` still preserves a disabled service during repair rather than activating it.
 `daemon status --json` reports `service.autostart` from platform enablement and triggers, or `null`
 when the service is absent or the manager cannot be queried.
+When the platform has yet to report installation after service takeover, `service.installed` can use
+the expected service label from a daemon publication whose control listener answers authenticated `/ping`.
+`service status` uses the evaluated daemon owner for both the displayed process and the JSON owner
+metadata. A retired publication with a reused PID does not identify the daemon on this Home.
 Windows user tasks use the invoking user's SID in both the principal and the logon trigger, with
 `InteractiveToken` and `LeastPrivilege`; registration needs no password or all-users logon trigger.
 On-demand tasks register no trigger and omit missed-start catch-up. The existing task namespace,
 hidden PowerShell wrapper, service policy, and explicit Run lifecycle remain the same.
+
+Status and start/restart resolve their expected launcher through the installer's canonical
+`resolveDaemonServiceInstallRuntimeTarget` policy without acquiring a JavaScript runtime. Once
+a managed shim is available, start/restart refresh an older version-pinned managed bootstrap
+launcher to that shim. With no stable launcher available they retain the already-resolved runtime
+target. Installed autostart, desktop attribution, relay configuration and Home carrier policy
+continue through their existing preservation owners.
 
 The desktop status task publishes `serviceAutostart` from one common-mode fact:
 every desktop-managed service in this Happier home and ring, independent of the requested Home.
@@ -3469,9 +8046,19 @@ are stripped before launching daemon and session children. Desktop setup forward
 live platform checks are separate integration gates; this CLI contract does not assert they ran.
 
 **Windows.** `happier self update` stops the payload's processes before activation
-(`quiesceInstalledCliWindowsPayloadOwners` — running sessions are ended), as the installer does. The
+(`quiesceInstalledCliWindowsPayloadOwners`). Its daemon stop omits `--kill-sessions` and its
+force-stop omits `/T` to preserve runners. Windows service/task shutdown can still terminate
+descendants; this is not a guarantee of session survival. The
 desktop's `cli.update.v1` relies on the launcher move-aside and does not end sessions; it is
 unverified on a real Windows host. Remote update is disabled on Windows (below).
+
+In current development source (not yet released), self-update and direct `self __install-payload` CLI promotion reject
+invocations below a Happier daemon or daemon-started session before downloads, locks, launcher
+capture or service shutdown. The update owner uses the daemon's process census and ancestor traversal and
+shared session-command classification to walk the calling process's ancestors. Run the update
+from an independent terminal after saving work. Failure to inspect ancestry also refuses the
+update without modifying the installation. `self update --help` and `-h` print help before update
+dispatch. This prevents self-termination during quiescing; the recovery limits above still apply.
 
 **K5 — per-machine update facts.** `readCliUpdateFacts` (`apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`,
 schema `CliUpdateFactsSchema` in `@happier-dev/protocol`, the same wire shape the 0.2 line publishes)
@@ -3484,6 +8071,22 @@ daemon watches its install root; `watchLastCliUpdateResult`). The desktop's own 
 reader use the update-check cache's one ring-filtered reader (`readCachedCliUpdateState`,
 `packages/cli-common/src/update`); `self check` is its only writer (`recordCliUpdateCheck`) and
 doctor repair never writes it or calls npm itself.
+
+The development Updates UI labels cached CLI release answers, with their channel when known.
+Check for updates refreshes app and capability checks, not that cached lookup. A cached version
+equal to or older than the running CLI therefore leaves latest-version status unknown; a known
+newer cached release keeps the existing update action. Both desktop shared status and remote
+metadata feed the same row builders; the local status does not currently report a channel.
+The grouped popover uses that row presenter for a single cached unknown result, and manual-only
+unknown rows remain visible on the Updates page with the producer's command and interruption
+warning. Remote completion follows the changed outcome and running target version separately
+from release freshness. After a successful install, `readCliUpdateFacts` publishes
+`restartRequiredVersion` if the ring's active install marker matches that attempt and the daemon
+still runs a different version. The remote Updates row shows that installed version and asks for
+a restart on the machine. A daemon started on the target version omits the optional fact. There is no new release lookup, cache writer or Windows remote updater.
+
+An explicit Updates check stays busy until the app check and every requested machine fact refresh settle. Helper update runs keep their running state through the canonical post-update capability refresh; Agent update settlement awaits the install-job owner’s existing inventory refresh. The local desktop CLI already holds its shared rereading state until status is published. Remote CLI admission remains distinct from completion: its row stays reconnecting until daemon-owned metadata reports the result and running version.
+
 
 In current development UI, an explicit failed update remains failed even when the answering CLI
 already reports the target version; equality settles only a reconnecting outcome. Retry still
@@ -3538,7 +8141,10 @@ terminal's active server (R10 D3). `packages/cli-common/src/systemTasks/executor
 the scope: `readLocalServerProfileScope` resolves the Home's saved profile read-only
 (`server list --json`, which lists each profile's recorded `homeServerIdentityId`) — by identity
 when the task names one, else the single profile on that URL; an ambiguous match fails
-`server_profile_ambiguous` — and `resolveServerScopeTargetMode` picks the service from the OS service
+`server_profile_ambiguous`. In 0.3 development, saved-profile parsing and identity selection live in
+`packages/cli-common/src/systemTasks/executors/serverProfileScope.ts` through
+`readLocalServerProfileIdentity`. Browser enrollment consumes this pure reader; Node service scope
+and disconnect use the same result before observing host services. The Node scope selects from the OS service
 inventory: the Home's own pinned service if it exists, else the default-following service when it
 already serves that Home, else a new pinned one. Commands then run as `--server <id>` with
 `HAPPIER_DAEMON_SERVICE_TARGET_MODE`. Setup saves the profile with `server set --no-use` only after
@@ -3547,8 +8153,9 @@ unknown flags, so without that proof setup fails `cli_capability_missing` before
 whose profile was resolved is used as saved and never rewritten: the CLI's URL upsert only adopts
 identity-free profiles (a URL-only write would save a second profile beside an identity-bearing
 one), and an endpoint write would replace the Home's recorded canonical URL with the loopback URL
-the app reaches it on. `server set --no-use` runs only for a Home with no profile yet. In the
-UI, `buildLocalDaemonServiceSystemTaskSpec` scopes every daemon task to the app's active server
+the app reaches it on. `server set --no-use` runs only for a Home with no profile yet. Its JSON
+result includes the saved profile and `used: false`, with `active: null` when no profile is selected.
+In the UI, `buildLocalDaemonServiceSystemTaskSpec` scopes every daemon task to the app's active server
 (URL and identity) unless the caller names a Home (the Personal Home bootstrap names its own).
 The scope is also the one context rule for inherited selectors (0.2 R13 a): `scopeHappierJsonExecutor`
 drops `HAPPIER_ACTIVE_SERVER_ID`, `HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID`, `HAPPIER_SERVER_URL`,
@@ -3557,6 +8164,29 @@ command, so a stack-launched app pinned to another relay cannot put the Home's d
 in that relay's lifecycle directory (`--server` alone replaces the URL/profile selectors but not the
 lifecycle scope). The SSH enrollment approval (`auth approve --home-target-from-request-json`) already
 binds its credentials to the Home target the request names.
+
+During Personal Home signup closure, the installer captures its internal recovery
+snapshot with the closed signup policy once the incumbent origin and loopback
+binding match. Public backups require the running Home's signup policy to be closed.
+
+In 0.3 development, local and SSH Home relay stores, CLI commands and bootstrap
+tasks consume the cli-common relay-access selection owner. Native executables
+resolve in the addressed host's environment.
+
+Managed Personal Home installation runs the SQLite migration phase with the
+updater's forward-recovery contract. Ordinary start and restart of an installed
+Personal Home start the service with SQLite auto-migration disabled and require
+a fresh startup receipt for the same Home identity and listener.
+
+SSH Personal Home setup and management use the installed remote CLI. The shared
+installer reads that binary's root help before invoking a Home command. If the
+selected release lacks the Home command, the task returns `remote_cli_update_required`.
+
+The retained `secureAccess.tailscale.v1` native codec shares its Protocol
+contract across bootstrap and UI. Current writers require an explicit Serve or
+Funnel method. Only the incoming 0.2 native-task reader translates an omitted
+method/target to local Serve; remove that translation when 0.2 native-task
+interoperability is retired. It does not import legacy relay configuration.
 
 In current 0.3 development, `home pair-device` also accepts an authenticated
 URL-only profile retained from 0.2 or created by Stack auth seeding. The shared
@@ -3569,7 +8199,7 @@ pairing. Stack seeding does not manufacture a descriptor or copy routing trust
 from another Home.
 
 Managed enrollment in 0.3 development extends this normal terminal ceremony.
-The admitted Home, controller, intent revision, request and retained resource
+The admitted Home, optional controller pair, intent revision, request and retained resource
 are carried through protected guest stdin into normal Machine registration;
 the server validates and links the managed row in that registration transaction.
 The guest receives the ordinary terminal bearer (`terminal` kind,
@@ -3585,6 +8215,18 @@ existing protected pending state. The request returns a non-secret profile id;
 wait selects that exact profile without focusing it until successful enrollment.
 Both lifetimes use the credential owner's same managed registration-before-save
 policy and emit only non-secret bootstrap completion facts.
+
+Creation progress in current 0.3 development uses the existing managed row and
+Action operation. A bound `allocation` with its `resource` records allocation;
+the shared native installer reports `bootstrapInstalled: true` through the
+existing controller report owner after installation succeeds, before pairing.
+Normal Machine registration writes `enrolledMachineId`. Reads and list
+publications expose the same row facts. Missing `bootstrapInstalled` means
+unknown; it does not prove installation failed. Rebuild clears the old
+resource's installation fact. A bound, unenrolled row with no running creation
+on the initiating device (and no active creation operation) is interrupted;
+there is no durable paused state or separate progress channel. Daemon SSH
+creation keeps its existing Action operation phases.
 
 In current 0.3 development, ordinary `auth wait` success returns authentication
 and Machine facts without the saved bearer. Default API-token creation output
@@ -3657,12 +8299,58 @@ equality does not make argv or the current exec environment immutable. Shared
 captures coalesce only identical field and command-root demand. These changes
 neither add a census timer nor alter the inventory/watch owners' cadence.
 
-Local Services discovery still scans at the inventory runtime's existing cadence
-while readers are parked. Its registry advances `generatedAt` and wakes that
-Machine's watch only for material inventory or launcher changes; `lastSeenAt`
-and endpoint `probedAt` remain current on demand without publishing each scan.
-The runtime compares the canonical launcher projection as well, so declaration
-changes and endpoint-free managed starts/stops retain scan-driven freshness.
+In 0.3 development, Local Services observes native listeners at the inventory
+runtime's existing cadence while a consumer is subscribed. One cancellation-owned
+`inventory.watch` request with `observationOnly: true` holds that demand across
+the ordinary value-watch replies. Last-consumer departure or transport disconnect
+releases it; real replies do not dispose and re-enroll declaration watches.
+Machine declaration observation follows accepted Workspace roots and only the
+directories of the declaration paths read by discovery. Retained Session paths
+alone never admit recursive observation, including home, filesystem-root and
+cache paths. A successful scoped package-discovery read admits only requested roots
+inside a current accepted project Workspace to the existing package traversal.
+A Session ancestor does not inherit its child project's watch scope. Admitted scope identities
+survive an inactive interval, but their native watches do not. The updated 0.3 UI
+and daemon load together for the optional observation-only request field.
+Inventory does not probe
+every listener's HTTP protocol or page title. Preview Open resolves the selected
+listener under its caller's cancellation, without a separate probe timeout or
+cross-request endpoint cache. Happier control endpoints remain excluded.
+
+The Services launcher admits detected listeners only when the shared process
+classifier recognizes a development server. Generic runtimes, agent CLIs, browsers
+and SSH/tmux listeners do not become Services merely by opening a socket. Project
+declarations and managed Services retain their own existing discovery and lifetime,
+including URL-less workers. Raw listener inventory remains available to Processes,
+Guard and Provider discovery. A failed Open retains the endpoint owner's typed
+reason rather than replacing it with a generic unknown-scheme result.
+
+An admitted guest Account's launcher read uses the existing Machine Service
+disclosure owner to show only its own managed Workspace Services, including
+their native control targets. This metadata read excludes the Machine owner's
+listener inventory, declarations and private preview registrations. Credential
+reads and Service control retain their own admission and approval paths. This
+unreleased 0.3 correction needs the updated daemon; no wire format changes.
+
+The first launcher read discovers its requested workspace roots. Later ordinary
+reads project those admitted observations without repeating discovery. Explicit Machine scope discovers declared Services without
+walking package trees or offering automatic package-script suggestions. Workspace
+scope retains that checkout's package suggestions; declared package-script Services
+and supervised occurrences remain visible at Machine scope. The feed owns this
+scope policy for both fresh discovery and retained projections. Shared declaration
+notifications still include Workspace package changes.
+The feed retains admitted projections for native
+publications and ordinary reads, without a discovery TTL. Mounted inventory subscriptions
+attach declaration filesystem observers until their shared observation is cancelled;
+the last viewer releases them. Each new observation reconciles edits made
+while detached. Material replies re-arm value watches within that observation;
+there is no periodic unchanged reply or renewal. Unrelated
+file-content events perform no declaration discovery. Observation failure adds
+an explicit warning while retaining native listener facts; a fresh attachment
+reconciles and clears it. Managed starts and stops reproject supervisor facts.
+
+The registry advances `generatedAt` and wakes that Machine's watch only for
+material inventory or launcher changes; observation timestamps alone stay quiet.
 Missing-listener transitions use the latest observation, not the last publication.
 Action identity probes consume the existing fresh native observation stage;
 neither their freshness proof nor discovery admission uses the material cursor.
@@ -3683,6 +8371,16 @@ process name, role and generation reference. External rows retain their existing
 name-only privacy boundary.
 Ownership evidence records containment, parent chain, host marker and group/port hints,
 each as met, not met or unavailable.
+
+In current unreleased 0.3 source, admitted built-in Compose observations also feed
+that same root projector through `readNativeContainerSources()`. The strict Process
+owner's `container` arm retains the actual Home, Machine, service and full native
+container identity; it is not a process marker or a new requester. Environment
+witnesses have no requester. Their process rows require current Account read access
+to the exact Home/Environment as well as current Machine admission, including for
+the machine custodian. Each disclosure rechecks that authority, shared once across
+the Environment's members, without retaining a permission fact or taking another
+census. Workspace services retain their actual admitted requester attribution.
 
 Owner totals sum each attributed member once; they are not cgroup/Job accounting totals.
 CPU is the cumulative-time delta as a percentage of the whole machine and is absent
@@ -3720,6 +8418,48 @@ Membership comes from the census cgroup path, not a persisted containment regist
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
 
+In unreleased 0.3 source, Stack's executor and native-admission payload entry share
+`apps/stack/scripts/utils/proc/native_process_priority.sh`. Classified background
+work keeps the same scheduling floor during explicit `--local` execution.
+A missing user manager falls back to niceness without a second capacity decision;
+relative `nice` adjustments do not accumulate across nested launches.
+Linux remote admission owns its payload's priority rather than adding another
+relative adjustment outside that owner.
+
+The Ubuntu provisioner's `resources` profile owns the existing user slice
+definitions. Host toolchain onboarding runs it through a fresh SSH connection as
+the final worker account, after any account change, separately from root package
+installation. It reloads an available user manager even when noninteractive SSH
+does not export an explicit bus address. Existing processes are not migrated.\nEffective CPU/I/O weights require the corresponding delegated cgroup controllers;\nmissing delegation does not refuse ordinary jobs or add per-payload weight probes.
+
+
+Native Compose attribution joins an admitted engine observation's PID and full
+container ID to the same census's exact process birth and cgroup membership.
+The Linux reader currently decodes cgroup v2. The root projector recognizes only
+the complete ID at the documented cgroupfs `/docker/<longid>` or systemd
+`/system.slice/docker-<longid>.scope` boundary, including descendants within that
+fence ([Docker's primary contract](https://docs.docker.com/engine/containers/runmetrics/#find-the-cgroup-for-a-given-container)).
+A PID alone, an ID prefix, an engine inspection on another host, Docker Desktop's
+VM or an unsupported/unreadable cgroup supplies no host-process containment proof.
+Native detail ancestry and classification stop at that proven fence rather than
+disclosing host or another container's ancestors. This consumes the existing native
+observation lifecycle and launch-discovery invalidation, not another Docker reader,
+census, timer or publication stream. It does not establish P41 activated-resolved-
+configuration attribution or freshness.
+
+In 0.3 development, an available systemd user manager supplies the scope for
+ordinary launches as well as Sessions with a memory ceiling, even if the jobs
+slice lacks the provisioned governor policy. Manager observation is shared with
+the ceiling capability; ordinary containment does not require its memory
+controller. Unbounded launches add no memory properties. An explicit ceiling
+adds `MemoryAccounting=yes` and the requested `MemoryHigh`, never `MemoryMax`,
+and must be enforced before the target runs. Without a usable user manager, the
+self-migration fallback remains. Ordinary launches can run uncontained when
+neither route succeeds; only observed containment, chain and marker evidence
+authorizes attribution. An explicit ceiling cannot silently become unbounded.
+Accepted-spawn persistence still requires a fresh PID and process-start witness
+before the launch can succeed.
+
 Linux launch custody retains the exact physical scope name in the incumbent
 in-memory tracked Session. A fresh launch can encode the launching Happier owner
 before its runner reports a canonical Session ID. The canonical process-root
@@ -3740,13 +8480,585 @@ helper-held custody. Once a runner holder dies, the Job name can disappear while
 members live; owner-tag and captured-tree evidence then feed the same remainder and
 Left-behind paths. Job absence is not evidence that all its former members exited.
 
+#### Per-Session Agent holder (0.3 development source)
+
+Long-lived Agent processes are started by a tiny native holder
+(`happier-session-holder`, see [binary runtime](binary-runtime.md)) instead of
+directly by the runner. The holder owns the Agent's stdio pipes and makes the
+Agent the leader of its own process group; the runner talks to it over a
+same-user local socket (Unix socket created 0600 in a 0700 `happier-h` directory
+under the owner-only socket root described for the local Session RPC channel; on Windows a local named pipe with an
+owner-only DACL that rejects remote clients). No network port is opened.
+`happier-session-holder attach --socket <path>` bridges a holder to stdio for exec
+channels and exits when the holder closes that connection.
+
+- One placement decision: `resolveSessionProcessHolderLaunch`
+  (`src/subprocess/supervision/sessionHolder.ts`) routes every placed Session Exec
+  launch through the target, including managed services and finite helpers.
+  `resolveAgentSessionHolderLaunch` retains the unplaced long-lived Agent holder
+  qualification; ordinary unplaced helpers keep their local behavior. The Exec
+  owner (`spawnAuthorizedHostExecLaunchForHost`), native Agent terminals, MCP stdio
+  adapters and pre-launch probes consume this decision. Workspace shells and
+  tools use the admitted holder workspace source. Host jobs, cgroups and
+  service-output wrappers cannot replace target custody. A missing holder executable is the typed launch refusal
+  `session_holder_unavailable`; there is no direct-spawn path. A Windows verbatim
+  command line is passed with `serve --windows-verbatim` and appended unquoted.
+- Terminal-mode Agents (the PTY terminal host, `terminal/pty/hostAdapter.ts`) are
+  held the same way: the host adapter starts the Session's primary Agent through
+  `resolveAgentSessionHolderLaunch` with `serve --pty <cols>x<rows>`, so the holder
+  runs it as the session leader of a pseudo-terminal. Its terminal output is the
+  `o` stream on the same outbox (replayed on reattach), input is `i`, and the
+  primary client resizes it with `resize {cols, rows}` (no `stream`; workspace
+  clients cannot). It stores `{role:'primary', terminal:'pty'}` as its adopt state,
+  so the daemon spares it on a runner crash, and the respawned runner's host
+  adapter adopts it through the same launch decision. On adopt the screen is
+  rebuilt by a resize nudge (one row smaller, then back on the TUI's first redraw).
+  In a placed Session this Agent is the target's primary holder at the placement's
+  primary address (not a workspace-client stream). Windows (ConPTY) is not yet held:
+  an unplaced Windows terminal Agent still runs on the in-runner node-pty provider.
+- The PTY host's screen model is `@xterm/headless` (`terminal/pty/terminalScreen.ts`,
+  scrollback 0, grapheme-cluster cell widths), loaded by the first PTY Session of a
+  process. It is fed raw bytes and `capture()` resolves after everything written before
+  it is parsed. Captures carry `styledText` (the visible rows with SGR attributes, the
+  `capture-pane -p -e` shape), so style evidence such as Claude's dim placeholder works
+  on this host too; submit verification keeps reading the plain text. The recorded Claude
+  streams in `terminal/pty/__fixtures__/claude-tui/` pin its decisions to tmux's
+  (`terminalScreen.claudeParity.test.ts`).
+- One spawn owner: the ACP transport (`AcpBackend`) starts its Agent through
+  `spawnSupervisedPluginProcess` like every Exec launch (detached POSIX group,
+  stdout/stderr read by ACP and not retained by the supervisor), and Stop and
+  recovery dispose that supervised handle instead of a separate tree kill.
+- `SessionHolderChild` is a `ChildProcess` whose pipes run over the holder socket,
+  so the process supervisor, protocol clients, Stop and tree termination are
+  unchanged. Its `pid` is the Agent's pid for local holders; target process IDs
+  never enter this Machine's process census or tree terminator.
+- Replay: holder output frames carry a sequence number and stay in the holder until
+  the runner acknowledges them; the runner acknowledges once the bytes left its
+  stream buffers for their consumers, which hand Agent output to the Session's own
+  durable outbox. While no runner is attached the holder stops reading the Agent
+  (pipe backpressure). A new attachment replaces the previous connection and
+  receives every unacknowledged frame; delivery is at-least-once only for frames
+  delivered but not yet acknowledged when a runner died.
+- State: a dropped channel is "state unknown, reattach" (`holderDisconnected`);
+  only the holder's exit frame means the Agent exited. The one local exception is
+  that the holder and the Agent are both observed gone.
+- Target placement (container/sandbox, no daemon inside): a launch may carry a
+  `SessionHolderTarget` (the target Machine provider's finite `exec` and its
+  optional `stream` channel). `ensureManagedGuestSessionHolder`
+  (`packages/cli-common/src/machines/managed/nativeBootstrap.ts`) places the static
+  holder and the process-custody helper in `~/.happier/holder/<version>/` once,
+  sha256-verified in the guest before promotion (Linux guests; the shared
+  `probeManagedNativeGuestPlatform` picks the architecture). One `exec` starts
+  `holder serve` detached (`nohup`, readiness through a private FIFO); every
+  attachment is `holder attach` over the provider channel. This Machine's
+  environment is never forwarded to the target. A target child has no local `pid`
+  (`remoteAgentPid`); Stop goes through the holder (TERM to the Agent's group, KILL
+  after the supervisor's grace). A dropped target channel reattaches once per live
+  channel and replays under the ack rule; a channel that never reached the holder
+  is reported, not retried. Holder stream processes (`spawnStream`, `O`/`E`/`X`
+  frames per stream id) carry commands run next to the Agent, terminals (`pty`:
+  a session-leader process on a new pseudo-terminal, `resize`) and change watches
+  (`watch`: inotify, pushed JSON lines, new directories joined as they appear).
+  The bootstrap's artifacts are the build's own target holders and helpers
+  (`readSessionTargetHolderArtifacts`).
+- Placing a Session on a managed target in 0.3 development source uses the
+  daemon spawn option `managedTargetPlacement {managedId, workspaceRoot}`.
+  - The controller daemon keeps custody and opens the channel after Home returns
+    admission for the requester through the signed controller policy read.
+    `openSessionTarget` allows `exec`, `putFile` and `stream` against that resource.
+    Calling `exec` leaves a stopped target stopped.
+    Dedicated enrollment uses the same guest user and home as managed Exec for
+    holder placement, file delivery and channels. Other targets use their provider login.
+  - Project workspace and Sync opens request the retained preset carrier in their
+    exact signed target census. Home includes it for the selected installed
+    controller after requester admission. The controller opens the same
+    mode-tagged payload locally. Earlier 0.3 daemons omit the request and receive
+    the structural response. The new open path requires a matching Home.
+  - Every Session on one target runs as the same guest user and can reach the
+    others' holder sockets and files. Home resolves ordinary target access from
+    custody and current Machine grants, including Team grants. A requester
+    outside controller custody can use a resource-bound target through its
+    active committed Session. Relevant Home change events can withdraw open
+    access, at which point the controller aborts the channels.
+  - Lifetime: `prepareSessionTargetPlacement` (`daemon/spawn/`) registers the
+    placement on the spawn's launch resource scope: a refused spawn ends it at once;
+    a launched Session's placement ends when its runner has exited, also when a Stop
+    retired the launch resources before signalling the runner (the runner stops its
+    target Agents through their holders over the relay). "Runner exited" is decided by
+    `observeSessionTargetRunnerExit`: a Session in the daemon's session host ends when
+    the host ended that Session (`hostedSession.observed`; it has no process of its
+    own), a runner process at its `exit`. The placement (`managedTargetPlacement`) is
+    kept in the Session marker's respawn descriptor, so a daemon that reattaches the
+    runner after a restart, or respawns it, knows the Session is placed: a crashed
+    runner's held Agent is probed and spared or ended through the target. The runner
+    records its relay address with its held primary Agent (`heldAgentsV1[].relaySocketPath`
+    in the marker); a restarted daemon serves that relay again for each reattached placed
+    runner (`createSparedHeldAgentCustody().restoreRelays` → `restoreSessionTargetRelay`:
+    only an address of this Machine's holder directory, only that runner's pid, under a
+    Session authority of the daemon's own), and the runner's next use of a holder whose
+    reattach met no relay attaches again. The restored relay is released at that runner's
+    exit (a crash: the respawn places the Session anew). A reattached runner whose relay
+    could not be restored and that leaves without a spare has its Agent ended in the
+    target (`endStranded`). Its end runs the
+    placement's Session-end steps (`onSessionEnd`), then the authority and relay end.
+    Each call of the authority is its own provider operation (the Agents' held
+    channels stay open next to finite calls).
+    In current 0.3 development source, a committed placed Session retains the
+    managed owner's pushed allocation observation through its runner lifetime,
+    including after delete intent has revoked target IO. Only that row's
+    `confirmed-absent` allocation invokes the daemon's existing Stop owner for
+    the exact tracked placement, using the Session's Account metadata context.
+    The signed controller read for an exact managed id includes that terminal
+    row, even after archival; the fleet census still selects only pending work.
+    Restored relays carry the committed Session id separately from their holder
+    custody key. A dropped channel, unavailable Home read or admission revocation
+    alone does not establish native death; holder reconnect remains recoverable.
+  - Workspace path: the launch step fixes the workspace's two names once
+    (`SessionTargetLaunch.workspace {hostRoot, targetRoot}`; equal or disjoint, else
+    `workspace_root_unsafe`). The Agent is told only the target path: the native
+    Agent Session owner opens every Session and control context with
+    `resolveSessionAgentPath` (`sessionTargetRelay.ts`), so protocol `cwd` /
+    `workspaceRoot` name the target workspace for every provider. Exec admission on
+    this Machine resolves an Agent-facing target cwd to the Session path
+    (`resolveSessionHostCwd`) and the holder launch maps it back. A fork source's `cwd`
+    goes through the same mapping. A skill delivery (`resolveSessionAgentSkills`) is
+    passed with target paths only when every path is inside the workspace; otherwise it
+    is withheld (skill folders are materialized on this Machine and not delivered into
+    targets).
+  - Session MCP: the endpoint is a socket on this Machine, which nothing in a target
+    can reach. Every Agent's holder in a target (the primary and execution runs) starts
+    with `serve --session-mcp`: it binds `<socket>.mcp` (0600) and writes the relay
+    context `<socket>.mcp.json`. A placed Session's Agents are named no context file
+    (`resolveSessionAgentMcpContextFile`; this Machine's socket and bearer never cross):
+    the Agent's `mcp-relay` uses the context of the nearest ancestor that is the same
+    holder executable serving `--session-mcp` (`/proc` ancestry). It connects there; the holder
+    admits only its own Agent tree (SO_PEERCRED uid, then the Agent's process group or
+    `/proc` ancestry), answers the upgrade, and carries the connection on its existing
+    client channel as a numbered stream (`M` opens it, then `O`/`X` and `I`/`C`, under
+    the channel's sequence and replay). The runner hands that stream to the Session's
+    MCP registration (`registerSessionMcpRelayAcceptor`, `serveSessionMcpRelayConnection`).
+    The relay sends its registration selector in `X-Happier-Mcp-Registration`; the
+    holder preserves it as `registrationId` in the `M` opening. Dispatch requires
+    exactly one matching registration within that holder's hosted scope. A missing
+    selector serves only a sole registration; unknown or ambiguous registrations
+    close the stream. Reload matching CLI and native-holder source together for
+    placed Runs to select their own catalog. It serves the stream like a relay
+    upgrade on the local socket. No listener but
+    that socket exists in the target, and no second relay process.
+  - The runner holds no custody. The daemon serves a relay
+    (`subprocess/supervision/sessionTargetRelay.ts`: one `exec` per connection, or a
+    piped channel) on the owner-only local endpoint (`ownerOnlyLocalEndpoint`, pipe
+    prefix `happier-session-target-` on Windows) and admits only the Session runner's
+    kernel-proven pid (same rule as the local Session RPC channel). Its address goes to
+    the runner in `HAPPIER_SESSION_TARGET_PLACEMENT`; `resolveAgentSessionHolderLaunch`
+    starts every Agent of that Session in the target through it, the primary Agent at
+    the daemon-chosen `primarySocketPath`. Target commands cross as the provider exec's
+    input, never as provider argv.
+  - Files/Git: the daemon's filesystem admission resolves a target Session
+    (`daemon/sessions/sessionTargetWorkspaces.ts`) to a workspace client of its primary
+    Agent's holder (`<socket>.ops`), addressed by the Session's own path and mapped to
+    the workspace's path in the guest (`guestRootPath`). Before the Agent's holder runs,
+    requests are refused; this Machine's disk is never a fallback.
+  - Launch step (`deliverSessionTargetLaunch`): only the entries the Agent's provider
+    declares as its auth material (`authIsolation.secretEntries` of its native-home
+    descriptor) are copied from the Session's connected-service Agent home to
+    `~/.happier/sessions/<key>/agent-home`; config, hooks, MCP settings and plugins never
+    cross. Env entries pointing into that home are rewritten for the Agent. Selected
+    Provider and connected-service materializer environment names also accompany the
+    placement, including explicit unsets; their values come from the admitted runner
+    launch. Holder startup and target CLI installation deliver those values through
+    the existing stdin file channel into a 0600 file in a 0700 directory. The target
+    shell sources and removes the file before launching; values never enter provider
+    command arguments. A refused launch removes the file through the same target
+    authority when it remains reachable. Holder and installer environment files live
+    in the Session directory, so its existing cleanup and sweep also remove leftovers.
+    The directory is removed by a Session-end step of the placement (it runs before the
+    authority ends) unless an Agent of the Session still holds its `.live` lock (a
+    crashed runner's spared Agent keeps its credentials for the adopting respawn);
+    leftovers are swept when a later Session is placed, unless an Agent holds the
+    directory's `.live` lock (`flock -s`, taken by every Agent of the Session) or this
+    daemon is placing it. The Agent CLI is placed once per content digest
+    (`~/.happier/agent-cli/<sha256>/`) when it is a Linux ELF for the target's
+    architecture, streamed over the channel and verified in the guest with the digest
+    computed on this Machine (transport integrity only: the guest user can replace its
+    own files). Otherwise, when the Agent's CLI ships as a GitHub release (catalog
+    `github_release_binary`), the release for the target's platform and architecture is
+    staged on this Machine by the install owner (`installAgentCliForTarget`: the same
+    asset declaration, digest-verified download and promotion as this Machine's managed
+    install, under `tools/targets/linux-<arch>/providers/<id>`, reused once staged) and
+    every declared file of it (e.g. Codex's `bin/codex`, `bin/codex-code-mode-host`,
+    `codex-resources/bwrap`) is placed the same way: one directory per digest of the
+    files' `sha256sum` list, streamed into a staging directory, verified there with
+    `sha256sum -c`, then moved into place. Otherwise (a launcher script such as Muse's, no
+    release) the provider's own Linux install recipe from the Agent's CLI descriptor
+    (`planAgentCliInstallForRuntime`, no-admin vendor recipes only) runs in the target
+    as its user, once per target, with this Session's delivered credential environment
+    (Muse's installer downloads with the login), and the CLI is found in the provider's
+    declared user bin directories. A missing recipe tool (e.g. `bash`/`curl` in a slim
+    image), a failed recipe, a managed package (needs this Machine's runtime) or a
+    release that cannot be staged or is not an executable for the target's architecture
+    is refused (`agent_cli_target_unavailable`). A custody hand-over of the row (pushed row change or
+    the per-call re-check) ends the Session authority and its channels. `exec` and
+    `putFile` never wake a stopped target. Request-auth materializations (a loopback
+    proxy on this Machine) are refused (`connected_service_target_unsupported`).
+    The target launch maps the command and working directory and passes only that
+    environment; nothing else from this Machine's launch crosses.
+  - What keeps a full Account daemon out of a target is that no Happier or Account
+    credential is ever delivered there; refusing `exec processConfig` under the
+    Session authority is not a boundary on its own (plain `exec` runs guest commands).
+  - The holder and helper in the guest are writable by the Agent's user: every
+    holder frame and helper result stays untrusted data on this Machine.
+- Custody: the holder inherits the runner's custody unit (the Linux session scope,
+  the Windows session Job), and neither ends when the runner dies, so the Session's
+  Agent tree stays in the same unit. Agent isolation is unchanged: the holder runs
+  the finalized `sudo … happier agent-launch` tuple and its stdin preamble.
+- Roles: only the Session's own Agent is `primary` (its native launch qualifier is
+  issued with that role in `nativeAgentSession.ts`; ACP receives it through
+  `createPublicAcpSession`). Execution runs, probes and replay backends are
+  `auxiliary` and end with their runner as before.
+- Runner crash and respawn (adopt):
+  1. A primary launch reports its holder to the daemon (`POST /session-holder`).
+     The daemon records it on the tracked Session and in the Session marker as
+     `heldAgentsV1`.
+  2. On an unexpected runner exit of a daemon-started, server-backed Session,
+     `onChildExited` asks `sparedHeldAgents.ts`. That owner checks that the holder
+     is the recorded one, its Agent is alive, and adopt state is stored (hello
+     `meta.role`). If so, `endOwnerRemainder` ends the rest of the Session's
+     processes but spares that holder tree (`spare`).
+  3. The respawn owner hands the Agent over through
+     `SpawnSessionOptions.adoptSessionHolder`, which becomes the single-use runner
+     environment token `HAPPIER_SESSION_HOLDER_ADOPT_V1`.
+  4. In the new runner, `resolveAgentSessionHolderLaunch` consumes the token on its
+     first primary launch. It returns `{ kind: 'adopt' }` while the holder and the
+     Agent are alive, and spawns otherwise.
+  5. If the respawn gives up (no restart, Stop, already running, startup failure,
+     respawn not attempted), the spare owner ends the Agent through its recorded
+     holder socket and PID pair (`sparedHeldAgents.end`). This still works after
+     the runner's process-census roots disappear.
+  6. A Session placed on a target: its holder and Agent run in the target, so the
+     runner reports the target's pids, and the daemon probes and ends the spared
+     Agent there (`reachHeldTargetAgent`, a short Session authority of its own; the
+     crashed runner's authority ended with it) instead of as processes of this
+     Machine. The respawn's placement keeps the adopted holder as the Session's
+     `primarySocketPath`, and its runner adopts through its own relay
+     (`{ kind: 'adopt', target }`).
+- Adopt contract (`sessionHolderAdoption.ts`): the one owner every protocol seam
+  uses, each with its own frame codec:
+  - the host JSON-RPC client (`createJsonRpcProcessClient`: Codex per-Session
+    app-server);
+  - the ACP stream adapter (`createAcpNdJsonStream`, below the ACP SDK, which is
+    never edited);
+  - the host JSON-stream client (`createJsonStreamProcessClient`), with the codec
+    the spec declares: `streamJsonControl` (Claude Code `control_request` /
+    `control_response`, whose control `initialize` is answered locally) or
+    `commandResponse` (Pi RPC `{type, id}` commands; nothing to skip, held output
+    is released after the adopter's `get_state` answer).
+
+  It stores state in the holder with the `meta` op: handshake results, in-flight
+  request ids, the next free numeric id and an adopt generation. That state is
+  written on the holder socket before the request bytes.
+
+  On adopt:
+  - the handshake is answered locally (ACP `initialize`, plus `session/load` of
+    the same Session);
+  - new ids move away from every id the Agent has seen;
+  - an Agent answer to an id nobody knows is dropped, never delivered;
+  - the previous runner's in-flight requests stay available as `heldRequests()`.
+
+  Without this, a new client's ids restart at 0 or 1, and the replayed answer to the
+  old in-flight request resolves the new request with the same id.
+
+  Which backends are adopted:
+  - Host JSON-RPC and JSON-stream Agents opt in per spawn (`adoptsHeldAgentTurns`,
+    declared by Codex, Claude and Pi). Only an opted-in primary Agent stores adopt
+    state, so only it is spared. Pi's Session spawn carries no `nativeLaunch`
+    qualifier today, so it is not held and its opt-in has no effect yet.
+  - The ACP host runtime always opts in.
+  - The Session host starts Muse turns. After host loss Muse reopens the retained
+    native Session. Runner exit and cold reattach release a surviving local
+    primary Agent recorded for the dead runner through its holder before a
+    replacement starts. A native Muse Session still open in
+    another process reports a typed contention error. Close it there and use
+    Resume again to keep the same native Session.
+  - OpenCode runs a local HTTP server and retains its existing process sweep.
+- Adopting runtimes learn it from the Session host service `adoptsHeldAgent`
+  (set while the runner holds the adopt token). Pi then joins turn output that
+  arrives before any turn it began as one provider-started turn. Claude, whose
+  queries are otherwise per prompt, starts one query when the runtime is first
+  watched; that launch adopts the Agent, control requests use it, its first output
+  becomes a provider-started turn, and a prompt that finds it silent ends it.
+- One turn owner across a respawn: every backend surfaces the adopted Agent's
+  answer as a provider-started turn. The Session's turn invariant
+  (`agentSessionTurnInvariant.ts`, `takeAdoptedTurnId`) maps the first such turn
+  onto the Session turn the crashed runner admitted. The adopt token carries
+  that turn id, and the daemon does not end the turn while the Agent is spared:
+  the exit clears it from the dead runner's retained marker, and orphan settlement
+  leaves a Session alone while its respawn (or the respawn's terminal settlement)
+  is pending (`hasPendingRespawn`). ACP resumes a held `session/prompt` as its
+  current turn; the Agent output held while no runner was attached is released
+  only after the Session runtime opened that turn (`releaseResumedHeldOutput`),
+  and the held prompt's answer stays in order behind that output (it settles when
+  the ACP SDK has read every frame before it). Delivery of the replay waits for
+  the adopter's consumer: the process supervisor does not start piped stdout
+  flowing before the caller reads it, so nothing replayed is dropped or
+  acknowledged unread. The adopt launch skips the stdin launch preamble, which
+  the running Agent already consumed.
+- Not held for adopt: the shared Codex app-server. It listens on a unix
+  WebSocket, not holder stdio, and it is shared by Sessions, so no one Session can
+  spare or adopt it. Its clients reconnect to the socket (`connectJsonRpcClient`).
+
+- Streams: `q {op:'spawn', argv, cwd, env}` starts an extra process in the Session
+  root (cwd must stay inside it) as a numbered stream with `O`/`E`/`X` output and
+  `I`/`C` input frames under the same sequence and acknowledgement window, so it
+  replays on reattach; `kill` signals its process group and `which` resolves a
+  command on the holder's PATH. Streams end when the holder leaves.
+- Confined file operations are never reimplemented in the holder: a target runs
+  the process-custody helper's `workspace-confined-*` exchange as a stream. The
+  same helper is the one confinement owner for workspace sync read, observe,
+  measure, capture, delete, apply and recover on every platform, Linux included.
+  The only Node-side descriptor walk left (`withConfinedWorkspaceSyncParent`)
+  serves the deployment archive read that must keep its file descriptor in-process.
+
+### Runner start graph
+
+Every runner evaluates the static import graph of
+[`runHostSessionRuntime.ts`](../apps/cli/src/agent/runtime/session/loop/runHostSessionRuntime.ts)
+at start, and each evaluated module stays resident for the Session's lifetime.
+Rare paths load at first use instead: the shared-Provider HTTP application
+(Fastify) when a shared Provider run starts, the Session MCP client side
+(`mcp/runtime/sessionMcpLocalClient.ts`, used by `happier tools`;
+the runner hosts only the listener in `sessionMcpLocalTransport.ts`), the SDK
+client for API-token automation custody, and Triage sources for a health-check
+auto-start investigation. Module-level work must not read derived Action facts
+for the whole catalog: `ActionSpec.contextualDefaults` derives from the input
+schema, so reading it for every spec builds every Action input schema.
+`runHostSessionRuntime.importGraph.test.ts` and
+`listBuiltInHappierTools.lazySchemas.test.ts` hold these contracts.
+
+### Sessions hosted in one process
+
+A runner is a host with one Session; the code path is the same for several.
+[`hostedSessionScope.ts`](../apps/cli/src/agent/runtime/lifecycle/hostedSessionScope.ts)
+gives each Session an async scope that `runHostSessionRuntime` and the CLI runner
+command enter. The scope carries the Session's process environment: the daemon
+handoff keys (runner bootstrap, daemon-service authority, attach file, requester
+credential custody), the `HAPPIER_PROCESS_OWNER` tag and policy overlays. Session
+code reads and writes `sessionProcessEnvironment()`, never `process.env`, so a
+child inherits only its own Session's owner and credentials. Today's runner passes
+the live `process.env`, which keeps its behaviour unchanged.
+[`runnerTerminationHandlers.ts`](../apps/cli/src/agent/runtime/lifecycle/runnerTerminationHandlers.ts)
+owns process signals, fatal errors and exit for every Session in the process: one
+listener set, signals end every Session, a fatal error raised inside one Session's
+async work ends only that Session, an error no Session can be named for is logged
+and ends none while several run, and the process exits after its last Session.
+The scope also carries the Session id and working directory once the runtime
+knows them: log lines written inside a Session end with `[session <id>]` (one
+process logger and file, no sink swap), and working-directory fallbacks use
+`sessionWorkingDirectory()` instead of the process cwd (never `process.chdir`).
+Session-owned async work must be awaited by the Session's root task or own its
+failure at its start site (`.catch`); every detached start in `runHostSessionRuntime`
+and the session loop lifecycle does, so attribution of that work does not depend on
+the runtime. Only a promise nobody handles reaches the process handler:
+Node attributes it to the scope, Bun 1.4.4 cannot (it attributes thrown errors in
+timers and I/O callbacks only), so on Bun such a rejection in a multi-Session host
+is logged and ends no Session; the fix belongs at the producer that dropped it.
+Start-up failures are typed errors (`StartupMachineIdMissingError`), not
+`process.exit`. Still process-wide, owned elsewhere: the Windows Job cache (holder)
+and the active Account settings snapshot (one Account per host).
+
+#### The daemon's session host (0.3 development)
+
+A daemon spawn of a headless Session does not start a runner process. The
+spawn owner (`spawnRegularProcessAndWaitForWebhook.ts`) asks the daemon's one
+session host
+([`daemonSessionHost.ts`](../apps/cli/src/daemon/sessionHost/daemonSessionHost.ts))
+to add the Session. The host starts through the same launch owner as runners (`launchDetachedHappierProcess.ts`: binary-safe command, Linux user scope,
+OOM score, sanitized stderr) as `happier session-host`. Headless Sessions on Windows
+use the shared host too. Launches bound to tmux, a Windows terminal or an adapter
+host use a dedicated runner. Windows local RPC clients verify the connected pipe
+server's same-user SID before sending input. The exact
+internal host invocation brings up the Home transport and local listener before
+loading general CLI dispatch. An admitted add loads that dispatch in the host
+when the Session starts.
+
+The daemon adds and ends Sessions on the host's owner-only local endpoint, the same
+peer-checked endpoint as the local Session RPC channel
+(`localSessionRpcChannel.ts`: one `session-host-<pid>.json` descriptor per host
+process, only the daemon's kernel-proven pid is admitted). An add carries the tracking key, the runner argv,
+the Session environment and working directory; the request stays open for the
+Session's life and returns its exit code when it ends. The host
+([`sessionHost.ts`](../apps/cli/src/agent/runtime/lifecycle/sessionHost.ts)) runs
+the ordinary CLI dispatch for each Session in its own hosted scope and holds one
+Account carrier for all of them. For launches admitted against the daemon's
+stored sign-in, bootstrap uses the admitted Machine ID and the host's epoch-checked
+credentials. It can initialize the Session without consulting local Machine
+registration or daemon state. A Session's command failure or termination ends
+only that Session (`endSessionCommand` and the termination owner report the end
+through the scope instead of exiting the process); the host holds its own
+termination registration, so signals still reach every Session and the process
+ends with its last registration. An on-demand host can be reused after its last
+Session and hold end. A process signal or runtime handover can also end the host. On daemon shutdown, the daemon asks the
+idle host to exit. Sessions that continue across daemon shutdown keep their host
+for reattachment. The warm Session host has an idle budget of about 320 MiB
+PSS. When its last Session ends, it requests one in-process Node Inspector
+low-memory collection if there is no New Session hold, pending prestart, or Add
+admission. If Inspector is unavailable, the host logs that once and skips reclaim.
+The 2026-11-28 P03 owner decision accepts the roughly 300 ms delay for an Add
+that lands during collection. In six paired Linux SEA measurements, median Add
+admission was 89 ms without reclaim and 389 ms during reclaim. The Linux spike
+used 305.7 MiB PSS after one Open and 322.7 MiB after ten.
+
+Machine Guard’s **Keep a session host ready** setting uses the existing
+`resourcesPolicyV1.processes.warmSessionHost` policy. On and Off are explicit
+choices. Automatic reserves about 224 MiB of RSS only when the Machine’s
+available RAM after that reservation stays above the existing Guard scarcity
+line. A Machine without a current memory reading defaults to Off. The daemon
+uses its normal host launch owner after readiness and requests the same
+credential-free module preload as New Session intent. It releases the hold
+immediately after the host acknowledges it and the standby remains idle.
+The daemon’s usual peer-checked Add is the first point that binds a Session and
+resolves its Account credentials. While Sessions run, they share that host. When
+a used standby is empty, the daemon retires it and can warm a fresh process.
+Turning the setting off retires the idle standby and lets active Sessions finish.
+The policy uses the existing Machine readings and events instead of an idle
+lifetime timer.
+
+When Memory Guard is enabled, its existing sustained-scarcity planner can reclaim
+a measured idle host before acting on user resources. The daemon observes
+idleness over the peer-checked local endpoint. That same host rechecks for
+Sessions and holds when asked to stop, including an Add waiting for admission.
+Guard confirms native process exit and observes its usual cooldown before the
+next memory action.
+
+Prestart on intent: while New Session is open with one of the person's own
+Machines selected, the app holds one `daemon.sessionCreation.intent.v1` Machine
+RPC to that Machine (`useNewSessionIntent.ts`; server-routed, custodian only).
+The daemon's handler (session RPC family) calls `DaemonSessionHost.prestart`,
+which ensures the host through the same single-flight launch as an add and opens
+`/v1/session-host/hold` on it. A held host loads the runner code its first
+Session command runs and builds the process-wide built-in contribution registry
+that Session's first Agent catalog readers use before its Agent starts
+(`preloadSessionRunner` in `agent/runtime/lifecycle/sessionRunnerPreload.ts`), so
+that work runs during think time. Each Session loads its turn lifecycle after
+attaching to Home, when runtime controls start. The host stays alive while held.
+The hold lasts while the call is open: picking another
+Machine, closing New Session, the app disconnecting, daemon shutdown (the daemon
+work signal) or the daemon process ending closes it. Releasing the last hold
+makes an empty host eligible for retirement. A Start arriving as the host closes
+retries admission on the daemon's single replacement host when the old host is
+known to have refused the Add before admission.
+
+A fresh Start or CLI create that commits its Session before launch also prestarts
+the same host once headless placement is resolved. Its hold lasts through
+durable birth while any sharing caller remains. On birth, the launch takes
+ownership of the hold through host admission. Runner admission and credential
+preparation still run at their existing boundaries.
+
+Each hosted scope captures its runtime Configuration policy from the admitted
+Session environment once. The pure `SessionRuntimeConfiguration` parser owns
+the existing policy defaults; direct `configuration` reads select that scope's
+policy, including connection/recovery timing, replay, Files/media budgets and
+the client encryption requirement. Home, credential paths, installation identity
+and daemon lifecycle policy remain owned by the host. Admitting or reading a
+Session policy does not initialize host storage. Explicit Configuration reload
+retains its Home/server refresh and refreshes only the current Session's policy;
+other admitted Sessions retain theirs. Transcript recovery coordinators belong
+to the Session scope, so Sessions sharing one Home retain independent recovery
+policy and request scheduling.
+
+On the daemon side a hosted Session is tracked with `pid` = the host's pid and a
+`hostedSession` handle. Its end is observed for that Session only
+(`ChildExit.trackingKey`); Stop asks the host to end it and waits for that
+observation, never signalling the host pid; startup cancellation does the same. A
+planned restart (connected-service switch, runtime refresh, request-auth source
+cutover) goes through the same restart primitive as a runner's
+(`requestConnectedServiceSessionRestartSignal`): for a hosted Session it asks the host to
+end only that Session instead of sending SIGTERM, keeps the Session's logical owner
+capture instead of the host's process tree, and the Session's end takes the ordinary
+planned-restart respawn, whose add lands back in the host. Restart bookkeeping
+(requested restarts, scheduled respawns, terminal-publication cycles) is keyed by the
+Session's tracking key, so a restart of one hosted Session never reads as, or clears,
+another's.
+
+Host crash: when a host connection breaks, each of its Sessions ends with the host
+process's own exit code or signal (`HostedSessionEnd.hostLost`), so a killed host is
+an unexpected exit of every Session it held. Each one then takes the ordinary
+runner-crash path in `onChildExited`: its adoptable primary holder is spared
+(`sparedHeldAgents.ts`) and the respawn owner re-spawns it with the adopt token in
+its Session environment. Those respawns are adds, so one new host takes all of them;
+a Session without an adoptable holder resumes cold or gives up exactly as a crashed
+runner does.
+
+Daemon restart: markers of hosted Sessions carry the host's pid, birth and command,
+The daemon lends its push-maintained Account delivery presence to the installed
+Account on the existing local Account-currentness stream. The host can skip
+delivery reads while that observation establishes an empty result. Invalidation
+or stream closure restores Home reads. An independently loaded notification
+catalog keeps its own Account change subscription. Exact Follow policy still
+comes from Home when there is a destination, including explicit Unfollow.
+
+so startup reattach rebuilds them as for runners. The daemon session host then
+adopts every reattached Session whose live process command is `session-host`
+(`adoptReattachedSessions`): it gets its `hostedSession` handle back (Stop goes
+through the host), and its end is re-observed through `/v1/session-host/watch`,
+which returns that Session's exit code like its add. A Session the live host no
+longer runs is observed as ended; a broken connection is the host's death
+(`process-missing`, respawn as above). A live host of the daemon's current runtime
+takes new Sessions.
+
+Startup also discovers host descriptors in the active server directory when there
+are no Session markers or no Session watch was admitted. The replacement daemon
+requests retirement over the authenticated host endpoint. The host only accepts
+if it has no Sessions or holds.
+
+For each admitted watch, re-adoption reads the Session's recorded Archive and
+explicit Stop hold in its Account context. It uses the ordinary exact-runner
+Stop to end only that Session. An offline Archive response can carry a
+`physical_stop_unconfirmed` outcome with reason `target_daemon_unavailable`
+alongside the committed Archive timestamp.
+
+Host update uses the crash path, without its loss. When a reattached live host runs
+an older runtime than the daemon (`isCurrentRuntime`, the runner staleness owner
+`resolveProcessCommandVersionState`), the daemon first re-observes each of its
+Sessions and applies recorded Stops and Archives, then asks it to hand over
+(`/v1/session-host/handover`). The old host stops
+admitting, removes its descriptor, pauses the attached holders and flushes the
+Session transcript writers before closing the channels
+(`handOverSessionHolderClients`). The host exits with
+`SESSION_HOST_HANDOVER_EXIT_CODE` (75) and leaves the Agents running. The daemon
+spares and resumes the Sessions in a current host using the same adoption path
+as a crash. Primary ACP holders retain stdout until the transcript accepts its
+records into durable custody. On adoption, an already committed record can
+return its existing receipt by byte coverage. A Session can adopt an exited
+local Agent to deliver retained stdout and record the terminal turn before
+acknowledging the exit. This adoption refuses new Agent requests.
+
+Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP
+needs no per-Session bridge process: Agents launch the holder's `mcp-relay` mode and
+the host serves the MCP session in-process (see the Session MCP paragraph). A host
+restart ends the relays' connections; the adopted Agent's MCP server then reports
+closed (the new host's endpoint has a new context).
+
 ### One tree terminator and owner-end recovery
 
 [`processes/terminate/terminateProcessTree.ts`](../apps/cli/src/processes/terminate/terminateProcessTree.ts)
 is the typed entry to the one shipped algorithm in `scripts/process_tree.cjs`.
-Discovery uses the census/tree owner; every signal round revalidates PID and start
-identity. Ownership-sensitive callers also re-derive current ownership and containment
-authority through their authorization callback. Per-PID signals protect
+That file has no workspace imports: the CLI, daemon and runners load it in-process
+and pass their own census and process tools as adapters, so it ships unbundled
+(about 15 KB) instead of carrying a second copy of the census closure in every
+runner heap. The standalone `terminal_launch_spec_runner.cjs` composes the same
+owner with its own bundled census, because it runs in a separate process.
+Discovery uses the census/tree owner. In development source, each per-PID signal
+checks the target's native generation, principal and protection immediately before
+effect; the lifecycle callback then checks current ownership. A table admitted for
+an earlier target cannot authorize a reused or reowned PID. Parents receive the
+termination signal before descendants when ending a tree, so a waiting shell
+stops before its child is released. Explicit remainder targets retain their
+descendants-first order. Windows uses the existing native Job
+termination or root-first `taskkill /T` for a wholly admitted subtree. A failed
+gentle Windows request leaves the subtree for the existing force round.
+Ownership-sensitive callers establish current ownership and containment
+authority through their authorization callback before each effect. Per-PID signals protect
 the reader and its ancestors by generation; only group signals additionally protect
 groups containing them. A non-detached child sharing the reader's group can still be
 ended individually. Listener termination keeps its existing TOCTOU and port-release
@@ -3767,6 +9079,13 @@ the same two-pass Left-behind tracker. An instant-exit bare Exec with no Run/ser
 identity and no observed native subtree settles its existing lease as
 `ended / remainder: unobserved`, not a claimed cleanup or a refusal. Captured trees
 and explicit Run/service custody retain their normal settlement requirements.
+Native subtree capture is observation, so a descendant's different UID/SID does
+not refuse capture. Each actual signal retains the terminator's current identity
+and principal checks. If capture is unavailable, explicit Stop still uses the
+tracked runner's existing authority, preserves the typed native phase/code in
+`processFailure`, and releases tracking after normal proven-exit settlement.
+Unknown remainder cleanup stays incomplete; retry archive after exit settlement
+and inspect survivors through the existing Left-behind owner.
 
 In development source, a member losing ownership enrichment during orderly exit
 still consumes the terminator's existing grace for exit observation. That refusal
@@ -3863,6 +9182,11 @@ service custody; explicit daemon preflight and shared-provider producers borrow
 the startup Machine/Account authority. A missing Session is not requester evidence.
 Unavailable requester or display identity withholds only the affected rows,
 including their commands and history, while known rows remain available.
+An Environment's admitted native-container fence is the explicit exception to
+same-OS-principal row visibility: current Environment read authority can disclose
+contained process names and resources even when its OS user differs. This does not
+assert equal OS principals or broaden procfs command, cwd or environment reads to
+other users. Unrelated host processes retain the aggregate-only other-user boundary.
 In current 0.3 development, the custodian's Machine view also reports an
 `unverifiableCount` for ownerless unknown census rows and withheld requester rows. These rows supply no
 commands or cleanup operands; recipients and Session-scoped reads omit the count.
@@ -3873,7 +9197,13 @@ unknown, not zero. No second census, timer or process-memory estimate supplies
 these facts.
 The same policy's nullable `processes.toolIdleCloseMs` controls documented tool-idle
 environment injection at the next Session start; Off adds nothing, and authored
-environment values win over the default five minutes. Guard's Agent tools controls
+environment values win over the default five minutes. The shared native Agent
+launch-environment projection carries only the documented variables selected by
+`processes/toolIdleTimeouts.ts` from that captured Session environment, preserving
+explicit overrides and unsets through Exec admission. Session, execution-Run and
+inactive-Session producers use that projection; native Agent children inherit
+those values without a new policy read or general ambient-environment access.
+Guard's Agent tools controls
 write idle-close and browser concurrency through the existing resources-policy
 Action; they do not introduce another policy store or approval floor.
 
@@ -3917,7 +9247,83 @@ immediate command child; it does not promise OS-service rollback. Read-only chec
 install dry-runs, authentication claims and SSH execution retain their existing
 deadlines. The local adapters keep their distinct release-environment behavior.
 
+The daemon service command runner also has no standalone subprocess cutoff.
+Blocking `systemctl` commands defer to the unit/manager's start and stop timeouts;
+`launchctl` and Windows Task Scheduler commands defer to their platform managers.
+An explicitly supplied containing service deadline still bounds every command.
+`HAPPIER_DAEMON_SERVICE_COMMAND_TIMEOUT_MS` no longer imposes a competing limit.
+This does not change daemon shutdown grace or the service ownership readiness wait.
+
+Managed enrollment consumes service CLI failures from their `--json` stdout through
+the protocol's guest-failure selector. The retained cause carries the service step,
+safe command program/action and native exit status, signal or process error code
+when available. Arguments, scripts, native output and arbitrary JSON fields are
+excluded. An unrecognized response retains a null cause and the CLI exit status;
+it is not interpreted from stderr. Previously stored redacted stderr tails remain
+readable, as do diagnostics from the separate native-process daemon-start path.
+
+### Desktop startup and renderer admission (development)
+
+In unreleased development source, Tauri's `desktop_startup.rs` owns setup ordering and
+required-versus-optional failure handling. Autostart, updater and debug logging failures return
+unavailable reasons through the existing tray notice rather than aborting the shell. A failed
+Windows configuration-directory lookup retains default chrome and reports incomplete persistence.
+Actual main-window creation remains required. Tray setup remains required on Windows and Linux,
+where it owns Quit, and for a tray-only launch; the normal macOS window can use its app menu.
+The updater retains its setup failure so later checks return that reason instead of accessing
+missing plugin state.
+
+Electron's selected renderer origin is shared by its window and IPC admission owner. Main-window
+navigation and redirects stay at that origin; new windows are denied and HTTP(S) links open in
+the external browser. Only the actual main frame of the owning window can invoke native commands.
+Ordinary invocation no longer performs evaluation logging. Both desktop hsetup stdout transports
+pass valid first-party JSON lines without the former 16 KiB line cap; protocol validation,
+cancellation and retained-event/stderr boundaries remain with their existing owners.
+
+These source contracts still require loaded native-platform validation; they do not establish
+release availability or independent security approval.
+
+### Desktop main-window chrome (development)
+
+Current development source keeps compact integrated window controls in the left sidebar by
+default on Windows and Linux; macOS keeps its native traffic lights. Windows users can opt into
+**Use Windows title bar** in desktop app settings. The UI derives effective controls and drag
+regions from the host's returned policy; a saved choice does not claim the frame already changed.
+
+Tauri's native policy in `apps/ui/src-tauri/src/window_chrome.rs` owns its main-window frame. Its
+preference owner, `window_chrome_preferences.rs`, loads the channel-local AppConfig file
+`window-state/main-window-chrome.json` before creation, including tray recreation. A setting change
+applies immediately; a failed save retains the applied runtime mode and exposes the persistence
+failure for retry. Both modes preserve Tauri's close-to-tray behavior.
+
+Tauri window geometry is owned by `window_sizing.rs`, separately from chrome preferences.
+`WindowSizingState` keeps one app-lifetime normal-frame persistence owner for the main window
+and app windows, using their existing `window-state/<label>.json` files. Writes use logical outer
+geometry; readers still normalize physical predecessor values. One trailing debounce saves the
+latest change, while destruction, admitted Quit, actual exit and Windows updater installation
+flush pending frames. Failed writes remain pending, and minimized/fullscreen or maximized geometry
+does not replace the normal frame. Controls and persistence share the chrome owner's native
+presentation-state read; Linux uses current GDK flags instead of lagging GTK/Tao transition caches.
+Restoration selects the remembered connected monitor before
+applying its scale and translates outer dimensions to Tauri's inner-size API. Main-window caps and
+app-window work-area recovery remain separate sizing policies. Wayland does not support restoring
+absolute window positions. This is development-only behavior.
+
+The experimental Electron host uses its main-process `apps/desktop/src/main/windowChrome.ts`
+owner for creation and policy replies. It saves the Windows choice in `window-chrome.json` under
+Electron's user-data directory. Electron's frame is set at creation, so settings show
+**Restart Happier to apply this change.** while the saved choice differs from the current frame.
+Changing the preference keeps the current window and webviews alive; a failed save remains visible.
+These are unreleased development changes. ActualTitleButtons compatibility has not been tested.
+
 ### One CLI per computer (desktop setup, plan R12)
+
+In current development source, local setup and service Start/Restart share
+`waitForMachineOnline` in `packages/cli-common/src/systemTasks/executors/enrollMachineFlowExecutor.ts`.
+Standalone setup has no readiness phase cutoff: it follows the containing operation's cancellation
+and the daemon's existing status observations. A failed native service command or an observed daemon
+exit settles the operation with a typed failure and daemon-log guidance. An explicit timeout remains
+the caller's containing-operation budget; setup does not add a shorter one.
 
 In current development source, the desktop shell registers each release channel's custom URL
 scheme (`happier`, `happier-preview`, or `happier-dev`) through Tauri's deep-link plugin.
@@ -3935,6 +9341,13 @@ sign-in recovery, and URL clearing apply. This adds no automatic pairing approva
 to coexist; the CLI's default
 `happier://` link targets stable. Registration and cold/running/tray-only launches require live
 OS validation; macOS registration must be checked in the installed application bundle.
+
+In current development source, Tauri opens external OAuth sign-in in the system browser when
+the server acknowledges the installed channel's callback scheme. The server binds its existing
+OAuth attempt to that registered app URL. The desktop deep-link receiver matches the returned
+attempt against the initiating Home or Account Service sign-in before opening `/oauth/[provider]`.
+Back from the browser wait clears that attempt's local continuation. An older server can omit
+the acknowledgement, in which case sign-in stays in the renderer and keeps its existing return.
 
 
 A Happier home runs one CLI: the managed one, or a `happier` the person installed (npm, Homebrew, a
@@ -4023,6 +9436,15 @@ owns the rule (`selectPinnedServicesServingServer`, `resolveDefaultFollowingStan
 
 ## API client architecture
 
+In 0.3 development, Home's packet dispatcher acknowledges an unregistered event
+with `RPC_METHOD_NOT_FOUND` and the event's method name after connection admission
+has installed all handlers. This includes direct Machine events such as terminal
+capture/finalize. The CLI ACK owner preserves the refusal as a non-retryable
+`RpcError` before a domain response schema reads it; it adds no timeout or retry.
+Registered handlers retain their own operation lifetimes and response contracts.
+An older Home without this dispatcher cannot produce that refusal and must be
+upgraded.
+
 ```mermaid
 graph TB
     subgraph "API Clients"
@@ -4106,6 +9528,9 @@ The metadata authorities are:
 - `{ kind: 'owner', credentials }` — the ordinary CLI/daemon composition. It
   opens and reseals the layout-1 owner envelope, writes owner Agent state,
   converges Account settings, and joins the Account-wide user-scoped socket.
+  In 0.3 development source, a Session host shares that stream per Home and
+  credential. An active standalone or hosted stream reconnects independently
+  of the Session socket and replays missed changes through the Account cursor.
 - `{ kind: 'shared_editor' }` — a restricted Session-runtime composition that
   holds only the Session data key and a Session-scoped runtime token. It writes
   the shared projection through the server's `shared_editor` tuple mode, never
@@ -4133,6 +9558,56 @@ Account profile or Account changes cursor.
 - Sends `machine-alive` heartbeats.
 - Updates machine metadata/daemon state with optimistic concurrency.
 - Receives machine updates and merges them locally.
+
+In 0.3 development source, ordinary Machine publishers authenticate their
+credential once at connect. After joining the revocation room, Auth checks that
+the verified token's retained epoch and Account status are still current before
+protected rooms or handlers become usable. This closes an in-flight-connect
+sign-out window without verifying the token again. Later beats and Machine
+publication handlers consume
+that admission; Account revocation closes the open stream through the existing
+socket eviction owner. Presence still checks the installed publisher's custody,
+installation and availability under the Machine write lock, and retains its
+monotonic observation/deadline fence. Semantic beats advance only `active` and
+`lastActiveAt`, not content timestamps, versions or Account changes. Each beat
+still pushes a content-free `machine-activity` fact to current recipients:
+released UI 0.2.19 and the prospective 0.2 reader require advancing `activeAt`
+within their 60-second online grace. Reconnect and changed-work hints remain
+explicit additions to that same delivery, not content or another transport.
+
+In 0.3 development, any observed daemon socket disconnect withdraws Online
+presence immediately, including transport close or ping timeout. The current
+socket owner prevents a retiring predecessor from taking its replacement offline.
+An authenticated reconnect pushes its existing recovery hint even when the stored
+active bit survived, so current recipients can clear a prior unavailable verdict.
+Heartbeat deadlines cover loss that Home has not yet observed; native VM power
+never supplies daemon presence. A running resource awaiting its started daemon
+uses the existing Starting presentation.
+
+Current development UI does not independently expire a Machine from the age of
+`activeAt`. The server's Machine-presence deadline owns expiry, commits
+`active=false`, and publishes that content-free fact with the last admitted
+heartbeat time. A Home/Account transport withdrawal makes retained presence
+unknown; a fresh scoped inventory read or activity ingress restores observation.
+The UI's intentional visibility pause is not such a withdrawal: retained presence
+stays until the resumed transport's fresh presence replaces it.
+These rules differ from the released age-based readers above. They do not
+guarantee recovery from a failed cross-node Redis publication while the reader's
+transport stays connected; that gap belongs to cluster transport reconciliation,
+not to a second client expiry clock.
+
+In 0.3 development, daemon-state publication has one in-flight write per Machine
+client. Pending owner updates compose against the latest admitted state; newer
+values replace older pending values for the same field. A version conflict rebases
+those updates on the server's returned version and state. Transport and content-key
+failures settle the current demand instead of starting a timed retry loop; a later
+owner change or reconnect can request publication again.
+
+Managed activity publishes only changed aggregate decisions. Operation progress
+and healthy observations preserve the established idle interval; material work
+edges invalidate it. Per-item planners subscribe to the inventory's facts channel,
+so one Session settling still wakes its planner while another keeps the Machine
+busy. Liveness remains in `machine-alive`, outside daemon-state content versions.
 
 ### Encryption
 
@@ -4178,6 +9653,11 @@ Jump group. Borrowed terminal views are read-only at the client's transport
 owner, and closing them or an Agent attachment never stops that process.
 Closing an owned shell stops its PTY before removing the view; hiding retains it.
 
+Session attach checks the exact owner Session on the requester's Home. A
+retryable Home failure while reading its workspace returns
+`project_requester_home_unavailable`. Opening a PTY still requires a successful
+workspace read under the same Account and Machine custody.
+
 Declining an open records `openCancelled: true` on that same device-local member.
 Desktop/phone leaf replacement and renderer readiness retain its not-open state;
 only an explicit Open or Restart clears the decline and runs normal admission
@@ -4211,6 +9691,11 @@ is ineligible. Closure uses the PTY owner and records surviving detached work
 with the existing process owner, without a process-tree kill. The
 `closed_terminal` Activity receipt offers Reopen and does not publish a
 rail automatic-action dot.
+Keep running uses the requester's existing Use admission and the warning owner's
+attribution: recipients can cancel their own Session or PTY warning, while the
+Machine custodian can cancel any warning. Session idle and memory warnings share
+the same Guard visibility check and warning record. This does not permit Guard
+policy, Session ceiling or Activity Undo writes, which remain custodian-only.
 `waitForExit` observes real exit, including nonzero, rather than shell readiness;
 abandoning an observer leaves the process running. `requestStop` delegates to
 the existing cross-platform process-tree owner and keeps retained output and
@@ -4221,7 +9706,11 @@ ingress, shared requester authorization and the composed app journey must
 consume and verify it before their integration is considered complete.
 
 Standalone Project shells use an exact accepted `WorkspaceAddressV1`, not a fake
-Session. The Machine RPC owner resolves the requester's current Account Project
+Session. Opening or restarting an own-Project Shell uses the existing terminal
+approval and prepares its native execution environment without running setup
+commands or requiring setup consent. Explicit setup and finite commands retain
+their setup-consent flow. The Machine RPC owner resolves the requester's current
+Account Project
 rows and privately stamps Home, requester, Machine installation and accepted
 checkout onto the actual PTY. Logical keys are scoped by that custody; list,
 read, input, resize, ACK, restart and close recheck it before disclosure or effect.
@@ -4265,6 +9754,12 @@ The development parser distinguishes Claude's automatic usage-limit wait footer
 from the interactive usage-limit chooser. An empty composer still accepts a new
 prompt, as Claude permits during the wait. Clearing an owned leftover draft with
 Escape waits for the provider wait to end; it must not cancel automatic continuation.
+The interactive chooser belongs to serialized prompt injection. The injector
+freshly checks visibility, sends one Escape when needed, and verifies closure
+before writing prompt bytes; failed closure defers delivery through the existing
+retry owner. Exact Connected Account application only wakes Pending, even without
+a terminal control port. The dialog broker retires inherited app questions for
+this chooser and leaves its keys to the injector.
 The Rewind message selector owns keyboard input even when its only focused row is
 `(current)`, so that row is never treated as a prompt draft. These keyboard semantics
 follow [Claude's interactive-mode contract](https://code.claude.com/docs/en/interactive-mode).
@@ -4308,6 +9803,16 @@ runtime request carries the admitted host context separately from metadata descr
 a terminal that actually exists.
 Herdr's exact socket is admitted before provider-specific authentication changes the
 child environment; an explicit socket never falls back to another ambient server.
+
+For a signed foreground start with plain terminal placement, the CLI opens the
+Session's existing Agent-terminal stream on the admitted Machine. When the runtime
+offers native provider presentation, the Session switches to local mode and starts
+the native client in an auxiliary held PTY through its admitted launch identity.
+On Linux with isolation enabled, the auxiliary client borrows the Session's
+selected native placement. The primary Agent keeps custody of its launch files,
+MCP bridge and provider socket. The same Session retires the client on Switch
+to remote or Session shutdown.
+Viewer detach ends the stream without stopping the Session.
 
 Optional server-backed presenters use the adapter's single private launch handoff.
 Local attachment becomes available only after the native OS spawn receipt, within the
@@ -4371,7 +9876,9 @@ and admitting a recovered host use the existing client's version check before
 control; recovered-host admission never creates or replaces that server. Claude's unified
 runtime lives in `packages/plugins/claude/src/agent/runtime/terminal/unified` and
 uses the host's terminal service, composer parsing, and prompt-submission
-verification. Successful terminal writes are not Agent acceptance acknowledgements.
+verification. The parser accepts session names and overflow labels in horizontal
+composer rules. Successful terminal writes are not Agent acceptance
+acknowledgements.
 In development source, Claude normal and shell prompts share one active-input
 selection and wrapped-text reader. Shell input can verify an authorized `!` request,
 but cannot make the terminal ready for an ordinary message or bypass a blocking dialog.
@@ -4416,6 +9923,19 @@ disposes the user's pane, and exact metadata retirement and hook-artifact cleanu
 remain in the existing disposition owner.
 If required descriptor removal fails, Stop reports incomplete retirement and retains
 the exact local evidence for retry without disposing a borrowed pane.
+
+In current 0.3 development, the daemon Session exit-wait grace governs physical
+exit observation before escalation. Owned children supply their process exit
+event; adopted runners without a child handle require OS death observation.
+After positive death proof for every captured runner, Stop joins the canonical
+exit lifecycle, including remainder cleanup and durable retirement, without
+applying the shorter physical exit grace to that work. The original caller
+receives the settled result; concurrent Stops join the same retirement rather
+than duplicating cleanup.
+Unconfirmed physical exit still returns `runner_exit_timeout`, and incomplete
+retirement retains its tracked runner and cleanup custody. Daemon-wide Stop
+with Session cleanup reports `session_cleanup_incomplete` when a Session refuses
+completion, so the daemon remains available for recovery.
 
 For Claude Runtime Activity, the development unified terminal subscribes to the
 current owned host's existing completion path. The foreground launch runner sends
@@ -4540,6 +10060,12 @@ An incomplete termination keeps its exact process custody: concurrent callers sh
 the current attempt, while a rejected attempt can be retried rather than permanently
 replaying its rejection. Successful termination remains idempotent.
 
+In development source, the tmux host adapter uses the requested `TMUX_TMPDIR` for
+host creation and records it in the attachment for subsequent control and attach.
+The shared tmux spawn owner creates a missing socket root before contacting tmux;
+passing the root only into the pane's environment would create the host on the
+ambient server while recording a different attachment endpoint.
+
 Tmux terminal commands retain the exact owning session together with the window
 ID. Window IDs survive window renames but are reused when the tmux server restarts;
 a bare ID cannot establish recovered ownership. The shared liveness probe resolves
@@ -4607,6 +10133,15 @@ contracts, not a claim of release availability.
 
 ## Daemon architecture
 
+In current 0.3 development source, each Machine-control connection observes
+administrator power after its core RPCs are ready, including when the
+administrator routes attach later. The existing native observer publishes
+changed facts at `daemonState.adminAccess`; unchanged observations stay quiet.
+This read is independent of the saved None, Ask or Preauthorized choice and
+does not prompt, elevate or delay ordinary daemon readiness. Unsupported or
+unreadable native facts retain the observer's typed unknown/unavailable reason.
+Reconnect observes again; reading the pushed facts adds no polling.
+
 In current development source, startup reattachment and resume of an already
 running session reconcile the daemon's session access key and the session's
 machine routing metadata together. The recovered-session machine-control owner
@@ -4618,6 +10153,112 @@ intact. This does not replace or retire the live publisher's old Machine
 identity, which must remain valid until its surviving publishers finish or
 migrate. A handoff that has published another runner's PID is left untouched.
 
+### Machine roles load their own code (0.3 development)
+
+In current 0.3 development source, a Machine role that has been split out of
+machine core has one entry, `apps/cli/src/daemon/roles/<role>/entry.ts`. The
+daemon's role activation owner (`daemon/roles/machineRoleActivation.ts`) loads
+that entry with `import()` only when the role is in the Machine's active role
+set (read from the role-set owner, `daemon/roles/machineRolesRuntime.ts`), and
+follows later changes to the set. Code inside a role loads eagerly. The entry
+starts the role's runtime and registers its Machine RPC family as one owned
+handler set (`RpcHandlerManager.replaceOwnedHandlers('machine-role:<role>')`).
+
+The role runtime stores the last applied policy in a daemon-owned record scoped
+to the Home and Machine. It loads that record before role activation, so a
+disabled role stays off when Home is unreachable during startup. Managed
+enrollment records the policy returned by Home before publishing credentials.
+When Home is reachable, its Machine metadata supplies the desired policy.
+Older 0.3 development settings entries are discarded on settings publication.
+
+Machine core registers no method in a split role's RPC namespaces
+(`daemon/roles/machineRoleRpcNamespaces.ts`). While a role is inactive its
+handlers are not registered, and a local, direct-peer or in-process call into
+one of its namespaces answers `machine_role_inactive` with the `roleId`; any
+other unknown method still answers method-not-found. Calls relayed by the server
+never reach an unregistered method, so placement uses the advertised role set.
+
+In the 0.3 development Voice role, the forked inference runtime loader keeps
+recognition and synthesis in separate, lazily spawned supervised children.
+Cancelling synchronous native synthesis terminates its child; it must not
+discard a live recognition session. Model warm, prime and release operations
+follow the manifest kind to the same child as inference. Both children remain
+owned by the existing Voice worker lifecycle and process-root enumeration.
+Streaming STT releases its active application-attempt reservation when the
+stream closes, before asynchronous native and file cleanup, so the next
+utterance on that admitted call can start while retirement finishes.
+
+Roles come in two kinds:
+
+- **Load-split roles** have their own entry, as described above. Split today:
+  `memory` (worker lifetime, Session removal subscription, `daemon.memory.*`),
+  `voice` (inference worker lifetime, `daemon.voiceInference.*` and
+  `daemon.voiceDiagnostics.*`) and `devices` (simulator preview, computer use
+  and the browser runtime with its sidecar, automation, recording and profile
+  storage; `daemon.computer.*`, `daemon.browser.*`, `daemon.devices.*`).
+  `broker` activates through the same runtime (entry `roles/broker/entry.ts`):
+  the provider-broker application starts and advertises `providerBrokerIngress`
+  only while the role is active, and turning it off withdraws the advertisement
+  and closes the application, so the server stops placing brokered requests
+  there. Its application code stays with the daemon's provider-broker owner
+  (about 0.2 MiB exclusive, not worth a second seam). `sessions` activates
+  through the same runtime (entry `roles/sessions/entry.ts`) and registers the
+  new-Session Machine RPC family (`api/machine/rpcHandlers.sessions.ts`: creation
+  preparation, spawn, spawn-new, server start, fork, continue-with-replay and
+  continuation reads). Stop and running-Session control stay in machine core, so
+  turning `sessions` off refuses new Sessions while running ones finish. While it
+  is off, the Machine reports running without that family (it is refused, not
+  missing) and does not advertise `sessionSpawn`. The refusal every start path
+  shares lives at the Session spawn admission owner
+  (`spawnSessionWithAdmission` in the session control runtime): Machine RPC,
+  control routes and the CLI, workflow starts, host Action ingress and internal
+  resume all return `machine_role_inactive` there while `sessions` is off;
+  completing a running Session's planned restart and Stop are not refused. The
+  RPC namespaces and control-route pre-handler answer earlier from the same role
+  set. Loading the session control runtime only behind `sessions` is deferred
+  (import-only gain about 1.5 MiB heap / 15 MiB USS on Node, 0.85 MiB on Bun): it
+  is still composed by machine core: it also builds core owners (the control
+  server, managed-policy adapter, external Action ingress), broker, devices,
+  relay and deployments owners, which must move to their own owners before it
+  can load only behind the `sessions` entry. `machineRoles.importGraph.test.ts`
+  keeps each split role out of the core start graph and out of the other roles.
+- **Control routes.** The local control socket is the other half of the same
+  seam. Routes owned by a split role are listed in
+  `MACHINE_ROLE_CONTROL_ROUTES` (`sessions`: `/spawn-session`,
+  `/continue-with-replay`). Fastify fixes its route table at listen, so each
+  such route gets one extra pre-handler after its own authentication: while the
+  role is inactive in the role-set owner it answers `503` with the same
+  `machine_role_inactive {roleId}` refusal as the role's RPC namespaces.
+- **Who activates a role.** One activation owner per role, through the same
+  runtime: `memory` and `voice` follow the Machine connection (machine bootstrap
+  activates them, with the connection's RPC dispatcher, which also owns the
+  `machine_role_inactive` refusal for every split role). `devices` lives as long
+  as the daemon, so the session control runtime activates it. Its routes reach
+  the Machine transport through the route attachment cache, which registers them
+  as one owned set (`ApiMachineClient.replaceDevicesRoleRoutes`) and replays it on
+  each transport replacement; stopping the role withdraws the set. Machine core
+  keeps the requester custody that computer use consumes and the live-stream
+  capture registry (plugin capture sources use it too). While `devices` is off,
+  the process census, Guard, the control server's simulator routes and the
+  browser purge/refresh entry points read nothing from it. Turning `devices` off (not a
+  daemon stop) first purges its Session and ephemeral browser profiles through
+  the profile store, because nothing can reach or purge them while it is off.
+  The broker application follows the registered Machine (bootstrap runtime) and
+  survives Machine transport replacement.
+- **Policy-only roles** (`relay`, `deployments`, `workspaces`, `intake`) are not
+  split for loading. Their code is small (about 1 MiB or less each) and sits
+  behind owners that are not role wiring: the Home/iroh carrier that every role
+  uses, Session file transfer, the Action executor dependencies shared with the
+  CLI process, and Session/project paths. Such a role is enforced by policy:
+  admission refuses its work and the Machine advertises its role set
+  (`packages/protocol/src/machines/roles/machineRolesV1.ts`), so placement does
+  not route to it. Its code still loads with machine core.
+
+Requester custody for Session-scoped work is a machine-core owner
+(`daemon/sessionEncryption/requesterSessionAccountContextCustody.ts`). Sessions,
+and the devices and broker roles once they are split, consume it, so none of them
+depends on another role for it.
+
 ### Plugin UI artifacts
 
 The daemon is the single Plugin UI build owner. Manifest artifact references
@@ -4625,6 +10266,14 @@ and exact package exports feed one esbuild compiler, which emits a minified
 platform-neutral CommonJS bundle and a V2 digest manifest. Hosted web files are
 staged separately as static artifacts. Clients fetch admitted bytes by digest;
 there is no platform-specific build selector or parallel Vite/Re.Pack loader.
+
+In current 0.3 development source, the lazy finite-transfer listener defaults
+to OS port allocation (`0`), so independent daemons and Stacks do not compete
+for one fixed loopback port. The existing lifecycle-owned registry advertises
+the actual bound port, including after an idle listener restart.
+`HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT` retains an explicit positive
+port override; an occupied explicit port fails without stopping its owner.
+This changes no transfer wire shape, authorization or byte-integrity contract.
 
 The same daemon owner also holds one process-local slot per plugin. Managed
 third-party packages load from immutable installation generations, bundled
@@ -4659,8 +10308,10 @@ older immutable runner snapshot. Matching lifecycle scope, structured lock,
 OS process birth and the final process-identity recheck remain required.
 Publication presence shares authenticated control probing for PIDs hidden from the caller.
 Transient control failures remain unverified. After observing a hidden owner through
-authenticated ping or accepted authenticated stop, stop confirmation requires release of its previously captured lifecycle-lock snapshot, because control closes
-before shutdown cleanup completes. Ordinary exited publications remain absent when no hidden
+authenticated ping, or after accepted authenticated stop for either a visible or hidden PID,
+stop confirmation requires process-exit proof or release of its previously captured
+lifecycle-lock snapshot, because control closes before shutdown cleanup completes.
+An unobservable PID requires the lock-release proof. Ordinary exited publications remain absent when no hidden
 owner was observed. Stop asks persistence to reclaim their unchanged state and matching lock,
 using its exact-owner file primitive. Reclamation requires proven process absence and captured
 lock bytes, accepts structured and predecessor PID-only locks through the canonical parser, and
@@ -4671,6 +10322,13 @@ remain outside this namespace proof. Status output preserves unverified publicat
 `persistence.inspectDaemonLockOwner` classifies startup locks through the same lifecycle
 incarnation classifier, including lock paths supplied by stop-all; it does not acquire or
 remove another owner's lock.
+
+Single-daemon Stop waits for accepted shutdown to finish under caller cancellation or an
+explicit stop deadline; the generic HTTP timeout and a guessed drain duration do not prove exit.
+`restartDaemonAndWait` launches its replacement only after that Stop completes. An incomplete
+Stop returns the existing stop-phase failure without launching a competing daemon. Managed
+process enrollment and retained Update use this same CLI restart command, whose outer executor
+also follows the operation lifetime rather than the generic command timeout.
 
 `multiDaemon.stopAllDaemonsBestEffort` uses its durable servers-directory publication inventory,
 including removed profiles and every release-ring filename. Stop-all opts into startup-only
@@ -4728,6 +10386,16 @@ flowchart TD
 3. It starts a local **control server** for IPC.
 4. It keeps a map of tracked child sessions and updates daemon state on the server.
 
+In 0.3 development, the daemon's shutdown controller records closed fatal reasons
+for uncaught exceptions, unhandled rejections and nonzero process exits through
+the shared file-only fatal logger. It synchronously drains those records even
+when ordinary logging is disabled. Shutdown requests and successful exits also
+drain their ordinary file diagnostics. Fatal records omit rejected values,
+exception payloads and materialization paths. This is best-effort diagnostic
+custody: an external SIGKILL, native abort or unavailable log storage still needs
+evidence outside the victim process, and a last materialization phase does not
+identify the cause of death.
+
 In current development source, primary CLI runners own Session locks through a lexical scope in
 `sessionRunnerLock.ts`. Fresh startup claims the resolved Session id before
 constructing its realtime client or committing pending first input; existing
@@ -4780,6 +10448,21 @@ Configured Home addresses still identify profiles, credential audiences,
 enrollment destinations, diagnostics and child-process configuration; they do
 not select the default live HTTP destination after a runtime carrier is published.
 
+In 0.3 development, long-lived daemon consumers use
+`captureServerHttpBaseUrl()` to follow replacements of that verified publication
+within their captured Home. Machine socket recreation and retained HTTP readers
+therefore use the replacement carrier instead of a retired loopback origin.
+An invocation-scoped finite destination stays fixed, and a publication for a
+different Home cannot retarget the captured reader. Once Iroh is selected,
+`daemon/peer/iroh/homeCarrierOrigin.ts` owns one loopback listener until daemon
+Home transport release. Verified carrier replacements, including HTTPS fallback,
+change only its upstream. Children retain that published URL in
+`HAPPIER_LOCAL_SERVER_URL`; daemon consumers that captured the URL as a string
+also continue to use it after reconnect. HTTP and WebSocket traffic share this
+listener. Existing streams close with their retired carrier and reconnect through
+the same origin; the existing Home identity and authenticated readiness probes
+still verify each replacement before it becomes the listener's upstream.
+
 A self-restart successor waits for verified bootstrap before publishing its local
 control state. The incumbent confirms that state through authenticated local ping
 and resumes after an expired confirmation wait if it can reacquire the lifecycle
@@ -4787,13 +10470,26 @@ lock; it never continues serving without that lock. Cold plugin initialization g
 its existing readiness budget after Home verification, so waiting for Home
 reachability does not consume that budget before plugin startup begins.
 
+In 0.3 development, the daemon's two legacy approval startup passes persist
+completion separately for each Account and active Home in the local server directory.
+Complete passes report unclassifiable or mismatched rows once and leave those rows
+open. Failed or partial passes retry on the next startup; a completed sibling does
+not rescan. Executing-claim recovery remains part of every startup. This local
+settlement changes no approval wire format or Account settings.
+
 In current development, `createOnChildExited` releases session-marker evidence only
 through the tracked exit lifecycle. An exit notification for an untracked PID does
 not authorize marker deletion. A positively dead plain runner may release local
 tracking while its Home is unreachable only when its exact persisted Session marker
 remains as recovery evidence. Explicit Stop keeps that marker until the existing
-startup/reconnect orphan-settlement owner confirms Home finality and retires the
-matching runner's terminal-control projection. A replacement runner is not retired.
+startup/reconnect orphan-settlement owner confirms Home finality. That owner admits
+only markers attributed to the connected Home before terminal capture, finalization
+or permanent-refusal cleanup; another Home may reuse the same Session id. It then retires
+the matching runner's terminal-control projection. If requester context is unavailable
+after that ACK, it reports the typed unavailable outcome once and releases the
+acknowledged marker, without a custodian metadata write or requester credential
+custody deletion. Home unavailability or a marker attributed to another Home still
+retains the terminal evidence. A replacement runner is not retired.
 Caller-local CLI cleanup removes only terminal-owned markers under captured marker
 identity; it cannot erase the daemon's retained Home-retirement evidence.
 No terminal attachment means final-exit handling needs no Account/plugin catalog.
@@ -4819,6 +10515,27 @@ when process inventory is incomplete, but cannot override recorded foreign-home
 or foreign-scope facts. `prepareDaemonSpawnLifecycle` publishes the resolved home
 in the protected child environment even without an inherited home override.
 Force-stop retains its additional recorded endpoint agreement requirement.
+
+### Connected Account pool option policy (0.3 development)
+
+Explicit CLI `--auth cs:<id>` resolves profile/group identity through the same
+inventory with `includeDefaults: false`. It does not consult the purpose-default
+catalog; default selection still requires that catalog. Qualified selectors
+already name their identity. Every selected identity is admitted by spawn.
+
+Admitted purpose readers consume the last settled Account catalog publication
+during a refresh. The first publication awaits the existing loader; a published
+clear or refusal replaces the prior value. New admission retains fresh catalog
+reads. Selection and reconciliation writers retain fresh catalog/CAS reads and
+serialize with each other.
+
+`sessions.spawn.connected_services.list` reads policy from the qualified V4
+Account profile's `connectedAccountGroupsV4` rows. The default-authentication
+row consumes the same V4 policy through the qualified Session-option projection;
+its adoption suggestion requires an enabled member of a ready auto-switch pool.
+Neither path fetches a separate V3 policy list. The legacy V2 option builder
+reports `autoSwitch: null` because its lightweight profile groups carry no
+policy; voice selection/readiness consumers do not acquire policy they do not use.
 
 ### Model-capacity recovery (development)
 
@@ -4890,8 +10607,7 @@ Session, or retired grant cannot borrow that custody. Original terminal requests
 through this requester facade and explicit
 automation contexts keep their original bearer, kind, epoch and automation ceiling
 through Home's existing Account/Session owners or Machine carrier, rather than
-borrowing a local daemon's Account connection. The configured interactive CLI
-terminal-present-user policy remains unchanged outside that facade.
+borrowing a local daemon's Account connection.
 
 CLI Stop delegates acknowledgement expiry to the relay's existing finite
 forwarding deadline rather than imposing the generic machine-RPC timer. Fork
@@ -4901,7 +10617,63 @@ available. A guarded refusal to signal does not authorize an unsafe kill: Stop
 rechecks positive runner exit before reporting incomplete termination. Transport
 timeout or disconnect never proves physical termination.
 
+The existing Protocol Session Stop owner classifies a missing runtime separately
+from a missing saved Session. CLI and UI both report `already_stopped` with
+`no_runtime_session_inactive` only when an authoritative Session read confirms
+that the saved Session is inactive. An active Session or an unavailable read
+leaves termination unconfirmed; cached UI activity and transport errors do not
+prove that a process stopped.
+
+In 0.3 development, dependent Delete and archive Actions retain the Stop owner's
+failure code, diagnostic and recovery hint. Unavailable control requests a retry
+when the runtime is available; an acknowledged request waits for inactivity.
+Neither result permits deletion or archival as a confirmed Stop. The shared
+Action confirmation projector also requires the receipt to name the exact
+Session. The physical lifecycle and inactive-session proof remain owned by Stop.
+
+In 0.3 development source, Stop diagnostics project the original admitted Action
+surface, caller kind, requesting Session and transcript tool-call id when known.
+Approval replay retains the requesting origin rather than attributing the Stop to
+the person approving it. These fields are diagnostic correlation, never authority;
+unknown legacy callers remain unknown and the target Session is not a caller.
+The receiving daemon logs each request before physical Stop coalescing, and its
+existing physical phase file diagnostics retain the receiver transport and source.
+Logs exclude tool inputs, credentials and full Action contexts. Local
+`/stop-session` records its HTTP transport without inventing a caller; daemon-wide
+administrative shutdown retains the internal unknown-caller path. This does not
+change Stop approval policy or the ability to stop a busy Session.
+
+In 0.3 development source, a positively dead runner leaves the daemon's local
+inventory once its resources and durable exit staging are complete, even if Home
+terminal publication remains pending. Its exact retained Session marker owns
+server settlement and control-metadata retirement on reconnect. A disconnected
+Machine socket alone cannot keep that local Stop incomplete; missing death or
+marker proof and incomplete local cleanup still retain custody.
+
 ### Session spawning
+
+In current 0.3 development source, Provider prerequisites retain the original
+typed Agent or Provider refusal through the ordinary spawn result. Native
+process failures likewise retain their validated OS code in the existing
+`launchError` diagnostic. Cleanup after a definite failure to start attempts
+both launch-resource and pending-attachment cleanup; a cleanup exception is
+logged with a content-free step code and does not replace the original refusal.
+This does not relax cancellation or uncertain-child custody: an unconfirmed
+physical launch still requires the existing same-key observation.
+
+In 0.3 development, a setup-authoring origin can ride the existing private spawn
+request only after `sessionSpawnAuthoringOrigin` protocol version 1 is advertised
+by the canonical Machine operation-capability owner. The daemon passes the
+admitted origin through runner startup custody; `initializeBackendRunSession`
+places it in `work.authoringOriginV1` before `getOrCreateSession`. The existing
+Account-mode metadata-envelope builder owns plain/E2EE representation and keeps
+this destination out of shared metadata and server-visible creation hints.
+The UI's exact owner read proves persistence before the existing checkout
+relationship POST. The UI sends no origin PATCH after a birth handoff, including
+when confirmation fails. Older-daemon creation and Temporary-computer creation
+retain the explicit private checkpoint; recovery consumes the writer choice in
+existing local spawn-attempt custody. See the [compatibility contract](compatibility.md#project-checkout-authoring-relationship-03-development)
+and [private metadata classification](encryption.md#metadata).
 
 In 0.3 development, the Claude plugin retains its effective native account directory in the existing native runtime descriptor. Its daemon environment hook restores that directory before the ambient daemon default; explicit profile and materialized credential selections still take precedence. No parallel host-owned native-environment metadata is introduced.
 
@@ -4962,6 +10734,54 @@ and revoked authority fails closed. See
 [Session Account-action authority](./runtime-core.md#session-account-action-authority-03-development).
 This describes development source, not released availability or live certification.
 
+Managed provisioning has a different custody contract. Foreign-controller
+acquire, inspect, bootstrap retry and exact-resource operation observation use the
+existing installation-sealed context with the `managed_controller_codec` purpose.
+It carries a fresh invocation encryption key and the existing nonsecret invocation
+provenance, never the requester's bearer
+or Account content key. The receiver verifies current Home authority and keeps
+its own custodian executor, settings and native credential lease, without creating
+a requester Account execution context. The admitted requester still owns the
+operation's observation and exact managed-resource scope.
+
+Direct UI calls retain their existing confirmation policy. Non-UI Ask policy is not waived:
+unavailable requester approval custody fails closed, and a custodian credential
+cannot write a private approval Artifact for a different originating Account.
+Development: guest pairing consumes an admitted Create parent's review once. The
+existing requester-private pairing delivery projects only the F2 issuer's root
+Action id, never its input or a public approval flag. The client consumes that one
+private response for both review and pairing, without a separate review-only fetch;
+its secret may reach the requester's own app before the fallback decision. The
+requester's key-holding client still delivers the pairing secret; standalone, absent, forged and unrelated
+parents retain the existing pairing confirmation.
+Guest setup and Agent-start continuation use a separate fresh child-invocation
+codec sealed to the exact enrolled installation and bound to current Home
+authority. The guest retains its legitimate Account execution context; it does
+not reuse the parent codec key. Missing invocation provenance does not acquire
+UI approval authority. Exact native workspace bind phases retain their existing
+prepared-map custody; arbitrary commands/files still require normal isolation.
+Fresh native acquisition through the real acquire-role lease and signed automatic
+setup through the canonical prepared targets-only Apply are source-tested;
+the temporary server delegation refusal is removed. The local same-daemon setup
+credential gate is a separate M-ELEV-owned integration and is not relaxed here.
+An already-enrolled codec replay is distinct from fresh native lease evidence.
+These are unreleased source contracts, not loaded-stack or released-availability
+claims. Remaining integration checks and visual consent composition are tracked
+in the VD-DELEG lane report.
+
+The managed controller admits finite provisioning and control work once. Native
+roles consume that admission and the operation's cancellation signal; they do
+not reread the managed row before every guest command or bootstrap secret read.
+The admitted launch owns exact Connected Account selections. Configuration
+rotation takes effect at credential acquisition without withdrawing the managed
+operation. Saved Secret access, revision and Account encryption checks still
+belong to the secret acquisition owner. Policy follow-ups retain signed
+installation, Account and target proofs and use the existing admitted-request
+lookup rather than reevaluating the source guest's retention policy. Native
+submission CAS and paid-resource settlement remain separate domain transitions.
+Provisioner discovery returns its admitted read snapshot; selecting a contributor
+starts a fresh admission through the existing invocation owner.
+
 #### Managed session directories (planned 0.3 development behavior)
 
 The approved folderless-session contract is under implementation and awaits
@@ -4969,14 +10789,30 @@ integrated verification. This section describes the intended owner and lifecycle
 not released availability. The public directory intent is documented in
 [Protocol](./protocol.md#session-creation-directory-intent-planned-03-development-behavior).
 
-The target daemon will own each managed working directory through
-`src/session/creation/managedSessionDirectories.ts`. Its root is
-`<activeServerDir>/session-directories/`, where `configuration.activeServerDir`
-is `<HAPPIER_HOME_DIR>/servers/<activeServerId>` after normal home/server
-resolution. Clients choose `{kind:'managed'}`; they never construct a private path.
-POSIX root/allocation permissions are 0700. Windows protection uses the existing
-owner + LOCAL SYSTEM ACL boundary in `protectedLocalState`; protection failure
-refuses startup.
+The target daemon owns each managed working directory through
+`src/session/creation/managedSessionDirectories.ts`. Its private ownership records
+remain under `<activeServerDir>/session-directories/.owners/`, after normal
+home/server resolution. Clients choose `{kind:'managed'}`; they never construct
+an allocation path. Ordinary allocations retain the private root. A separated
+member allocation uses its held member workspace root; a shared isolated Agent
+uses the unambiguous accepted workspace root. Ambiguous shared workspace selection
+refuses with an instruction to choose an accepted workspace/path. The existing
+private record retains the selected placement, so resume, seeding, handoff and
+removal use the same owner. Old records keep their original placement.
+
+The daemon creates isolated payload directories and grants only the executing
+UID the access needed to work there, including inherited access for its files.
+On Linux, the filesystem owner pins directory components without following
+symlinks before creating or repairing payloads, applies modes and exact-UID ACLs
+to held descriptors, and removes trees relative to held parent directories.
+Seed staging and promotion retain the same pinned directory custody. An Agent
+renaming a member or shared-workspace directory therefore cannot redirect these
+effects onto the Machine owner's files. ACL targets must be daemon-owned;
+regular-file targets must have one hard link.
+It does not grant access to daemon-private ancestors or the ownership inventory.
+Ordinary POSIX root/allocation permissions remain 0700. Windows protection uses
+the existing owner + LOCAL SYSTEM ACL boundary in `protectedLocalState`;
+protection failure refuses startup.
 
 A new allocation is keyed by the canonical namespaced `sessionCreationTag`, not
 the raw creation key. Target preparation only derives its path. Materialization
@@ -5005,15 +10841,57 @@ relationship for those private folders. Source copies are retained; a return
 handoff creates a new allocation. Abort removes only that operation's uncommitted
 target allocation.
 
-Managed folders survive daemon restart and archive/unarchive. Durable session
-deletion stops the tracked process tree before removing every allocation bound to
-the session on that machine, after physical containment and symlink checks.
-Offline cleanup is pending until the daemon returns. Persistent removal failure
-records `pendingRemoval` and returns normally so later Account changes can advance;
-startup retries it. Existing deletion replay and complete active/archived inventory
-reconciliation cover reconnect and access reset. A partial inventory never proves
-absence. Startup resolves unbound creation records through the existing creation-tag
-lookup before binding or removal.
+In 0.3 development, an admitted Session Delete on its receiving Machine prepares
+the managed allocation from the daemon's protected owner record before deleting
+the Session in Home. The signed receiving Machine remains the native target when
+the exact Session view omits placement. If the Session's managed-directory marker
+is present and allocation selection is empty, the native owner returns
+`session_directory_unavailable` before Home deletion.
+
+Managed folders survive daemon restart and archive/unarchive. A raw Home
+deletion observer stops the tracked process tree but retains bound allocations
+and their requester custody for explicit removal through Storage. Home deletion
+removes Session metadata; its later observation has no original requester
+admission for a physical checkout effect. Startup and access reset do not retry
+physical deletion. Existing deletion cursor replay owns missed runner retirement.
+An allocation's absence from the daemon Account's inventory or creation-tag
+lookup never proves deletion: a grantee's Session can run on this Machine without
+being visible to its owner. Startup binds unbound creations when the existing tag
+lookup finds their Session, and otherwise retains their files for normal resume
+binding. A cursor gap can therefore leave orphaned files; it must not delete a
+retained conversation's workspace.
+
+Member-owned managed allocations reuse the Session native member preparation
+and read bridge for cleanup; the original Account and operation remain in the
+host, and Storage retains its existing native Trash move.
+
+**Worktree capture and retention.** In 0.3 development, the workspaces
+Machine role starts the Telemetry plugin's local listeners for opted-in launches.
+PostgreSQL wire observations and OTLP share the plugin's capture store.
+Retained worktree data is cleared by the physical-root identity recorded at
+launch when the removal event settles.
+Daemon storage owns retention. Failed or refused writes contribute to visible
+capture-gap counts. The standalone deployment collector uses the same capture
+runtime with its own assignment-based admission. See [capture storage and
+ingest](plugin-platform.md#database-capture-development-source).
+
+Session deletion delegates the original `session.delete` to the Session's exact
+Machine while its Home row and requester custody still exist. Home admits Session
+ownership before forwarding checkout deletion on that Machine carrier. The daemon
+binds the admitted Session to the decrypted deletion target before teardown;
+Machine Use alone only admits detached Run history deletion. One containing
+operation owns the existing Stop child and declared teardown, captures native
+removal while the Session exists, deletes the Home row, then removes the managed
+directory. It publishes the captured worktree-removal fact
+after both filesystem and Home effects succeed. A member's payload reads and
+removal run in the existing Workspace effect child; Account authority and
+teardown review stay in the host. A Home refusal retains the directory and its
+private ownership record. A physical removal failure after Home deletion retains
+the ownership record for explicit Storage recovery and publishes no removal fact.
+Legacy callers that issue Home DELETE directly remove Session metadata only.
+The deletion observer stops remaining runners and retains any managed checkout
+and its requester custody for explicit removal through Storage. Startup and
+visibility resets do not retry physical deletion without an admitted owner.
 
 These private folders are separate working directories, not OS or tenant
 isolation. Agents retain the daemon user's filesystem access, including access to
@@ -5050,6 +10928,59 @@ nonce recovery preserve it. The Action returns `update_required` with
 `retryable: false`, rather than turning this no-effect refusal into a generic
 failure or an unknown-outcome timeout. The outer daemon error remains
 `SPAWN_VALIDATION_FAILED` for consumers that do not understand the added detail.
+
+#### Vendor-native Team launch (0.3 development contract)
+
+The existing Provider Team-binding owner chooses the custodian's most-preferred
+allowed route supported by the exact execution Machine, intersecting audience
+entitlement and current readiness. Picker and launch consume the same result;
+there is no member route override or retry-to-direct branch. Native delivery
+extends the accepted Team witness and desired model intent rather than creating
+a separate native selection store. The composed loaded journey remains an
+integration obligation; these are development contracts, not release availability.
+Focused source checks and loaded integration remain separate evidence. Under the
+approved native authority contract, approving `session.spawn_new` authorizes only
+the exact Session's already custodian-authorized native binding installation. The
+installed guest signs that child after ordinary spawn Ask has completed; Home's
+existing issuer remints the exact controller Action. A retained birth association
+limits the Session and binding, but is not an approval receipt. Installation runs
+after the accepted binding commits and before launch acceptance retires the spawn
+ingress. Loaded integration remains parked with its runtime owner.
+
+`machines.managed.credentials.install` is an ordinary exact-controller Action.
+Home admission validates the accepted Session binding, requester, source revision,
+allowance and managed placement; broad controller Use/Manage is not the grant for
+this exact admitted effect. The controller reads current active bindings for the
+same sandbox, uses canonical source materialization in lawful custodian custody,
+and calls the provisioner's declared native apply role with one complete policy.
+Cloud-operation credentials remain separate from transient rendered inference
+headers. The guest receives the admitted endpoint and random placeholder, never
+the inference key or cloud token.
+
+Launch must use the pinned daemon-backed Provider service before any guest-local
+registry or credential preparation. Missing/lost Team binding keeps
+`team_credential_provider_binding_unavailable`; changed currentness keeps its
+existing typed Team/Provider cause. An attached Run without the pinned service
+refuses with `execution_run_contribution_snapshot_unavailable`. None of these
+failures is native Agent sign-in guidance. Failed attached Run recovery must reuse
+a still-current installed binding and placeholder without reinstalling or releasing
+the owning Session's rule. Owning Session end/delete/final exit always permits
+removal for that lifetime, without replaying a retired spawn or turn ingress.
+Release awaits full-policy cleanup through the same controller Action. Only an
+exact owning-guest diagnostic proving prepared/no-submission may omit policy IO;
+unavailability is not proof of removal, and a prepared observation is re-read at
+the next lifetime trigger. Partial or abandoned remote writes remain unconfirmed.
+Normal and respawn exits retain the owning Account until removal settles, and
+daemon shutdown awaits that settlement. After removal, both paths use the same
+terminal-publication refusal classification: temporary failures retain recovery
+custody; archived, missing or unsupported publication completes local cleanup.
+
+The same current-state composer owns start/end, source changes, withdrawal,
+controller reconnect and pre-resume preparation as those paths land. Unimplemented
+transitions must refuse before new native effects. Signals trigger current reads,
+not event replay or polling. Reusing an unchanged installed binding performs no
+controller policy work per inference request. Controller-offline removal cannot
+be guaranteed; upstream key rotation/revocation is the independent hard stop.
 
 #### Direct Team launch material commits the Session first
 
@@ -5106,6 +11037,14 @@ after that store retires or reloads.
 No new persisted launch marker is needed.
 Creation refusals keep their exact terminal spawn detail, through the same
 classification the runner uses.
+In 0.3 development source, a typed `session.spawn_new` refusal settles its
+operation as `failed`, retaining the exact spawn result for current operation
+readers and replay. A retryable refusal still permits an explicit retry with the
+same creation key through the ordinary creator. Released V1 operation readers
+receive the failed state and error without the result body, which their parser
+forbids on failed operations. Updating this behavior requires the daemon payload
+and matching current Protocol/requester readers; it does not rewrite retained
+historical operation records.
 In development source, a Session create/load HTTP 5xx retains its status through
 the API client and daemon launch classifier. A validated
 `database_transaction_conflict_exhausted` receipt also retains that code; arbitrary
@@ -5188,7 +11127,12 @@ broker location. The source-owning daemons report content-free eligibility for t
 currently available candidates, the Home applies the canonical selector once, and
 the broker and restricted Runner paths continue with the selected exact Machine.
 This remains development-only with loaded-Provider validation open. Capacity-aware
-admission, Machine sharing, and Team-owned Pools remain deferred rather than removed.
+admission remains deferred. In current 0.3 source a custodian can publish a Machine
+Pool to a Team without granting direct controller access. A pool-backed Team preset
+binds one eligible exact controller before the existing signed managed-acquire
+ingress. CLI, UI and MCP Action consumers use that bound controller through the
+existing custody, requester enrollment, preset cap and retention path; downstream
+execution never re-ranks the Pool. Team publication does not transfer ownership.
 
 ### Machine state
 
@@ -5234,6 +11178,26 @@ not assume that a source process came from `dist`. Its daemon status preserves t
 reported as stale or dead; Machine RPC readiness remains separately true, false, or unknown.
 The former diagnostic environment flags no longer bypass Machine sync or Automation worker startup.
 
+In 0.3 development, the `machines.doctor.snapshot` Action reaches the exact
+Machine through its authenticated Home route. The Action and the Machine Doctor
+UI read the same role-filtered snapshot. The Action retains collection time,
+daemon health and service health alongside the snapshot. Shared Use receives
+the identity-free projection. Earlier health-only RPC callers retain their
+original response shape.
+
+The Machine-placed `machines.cli.updateRemote` Action uses the installed
+daemon's `cli.update.v1` system task through the existing capability admission.
+It works through CLI, Agent and MCP without an answering Updates view. It takes
+a Machine ID and updates the managed CLI on the Machine's existing release
+channel. An accepted result records updater admission. The Machine publishes
+the activation or rollback outcome in its update facts after reconnecting.
+The existing Updates UI and Action retain their local and managed-guest choices.
+
+The Account-placed `machines.activity.list` Action reads through the Session
+requester's Home and the Account's exact Machine routes. CLI and app adapters
+feed the same Deployment Activity merge, receipt projection, and cursor owner.
+Each source contributes its admitted rows or an explicit partial-coverage reason.
+
 Current 0.3 development Doctor inventory also reads the daemon's cached vitals
 sample and attention through the authenticated local `/doctor/vitals` control
 route. Self memory, heap, active handles and event-loop busy share come from the
@@ -5252,7 +11216,9 @@ neither readiness nor failure: the daemon continues its Home transport retries.
 Stack passes its readiness budget to that foreground wait and separately verifies
 the daemon. Restart and service readiness waits retain their own policies.
 On Windows, the launch adapter preserves the detached daemon PID returned by
-PowerShell; the launcher's own exit does not establish daemon failure.
+PowerShell; the launcher's own exit does not establish daemon failure. It returns
+after PowerShell exits and delivers that PID, releasing launcher pipes that the
+daemon may retain so readiness does not wait for the daemon to stop.
 
 The daemon acquires its lifecycle lock and publishes ownership before waiting
 for credentials or Home transport. Its ordinary local state uses `httpPort: 0`,
@@ -5266,12 +11232,32 @@ Doctor repair's auth context uses the process's selected Home unless an explicit
 `--server` target is supplied; reading a scoped report does not change the terminal's
 saved selection. It probes only that Home's API endpoint and renders other stored
 credentials as unverified. Successful `auth status --json` includes `serverId`.
+Plain Accounts report `encryption.type: "none"` in the v1 success envelope.
+In 0.3 development, SSH enrollment with an explicit Home pairs before using
+guest credentials. For a URL-only Home, the authenticated pairing result selects
+the guest's saved profile by Home identity before credential persistence. A
+repeat enrollment signs in to that profile in place, even when the address
+changed. The daemon starts in the profile selected by enrollment. Older SSH
+tasks without an explicit Home carry `auth_status_unavailable` from the guest
+and pair on the separate signed-out result when credentials are missing.
 The identity-free env-derived-profile adoption path carries the credential's machine,
 account and reconnect-cursor maps into an empty named profile. It leaves existing
 destination state alone and remains disabled after a Home identity is observed;
 it does not repair an already-split installation.
 
 ### Machine vitals (0.3 development)
+
+macOS free memory comes from `node:os.freemem()` in the host reader, the same
+OS counter Lume uses for its capacity receipt. Used memory is total minus free;
+this is conservative immediate allocation headroom, not a maximum VM size.
+The native helper supplies total memory and pressure independently. Apple's
+[`memorystatus` pressure accounting](https://github.com/apple-oss-distributions/xnu/blob/main/doc/vm/memorystatus_notify.md#available-memory)
+includes active pages and must not be converted into free bytes. The internal
+native sample omits `availableBytes` on Darwin; Windows supplies physical
+availability. The current reader also ignores that field from older Darwin
+helpers. Deploy matching helper/reader versions: an older strict reader rejects
+the new Darwin omission. The public Machine sample and retained format do not
+change.
 
 The current, unreleased machine-vitals primitives keep sampling and retained
 history at the daemon. The Home transports reads; it does not sample the host or
@@ -5286,24 +11272,89 @@ cache, and stops it on shutdown or startup failure. Its history directory is
 source wiring, not released availability or certification of the entire
 machine-resource program.
 
-The sampler uses one unref'ed timer and the fastest held demand: wall-minute
-alignment at 60 seconds without a viewer, 15 seconds for summary demand, and
-2 seconds for live or Overview demand. In-process live demand does not request
-Overview extras. GPU, thermal and battery detail are Overview-only, cached for
-15 seconds. The base power fact serves keep-awake **On power** and enabled
+The daemon snapshot and UI live append share Protocol's vitals-series gap and
+15-second slot projection. Explicit missing measurements remain gaps; a minute
+record covers only its observed minute. Delivery order, not wall-clock labels,
+owns the latest observation: a backwards step starts a fresh chart segment but
+does not stop updates. A snapshot started before a delivered observation cannot
+overwrite it. The qualified UI resource owner retains one observation per
+Home/Account/Machine and selects the strongest currently demanded detail; closing
+the last detail view leaves any summary consumer live without a second transport.
+Summary and Overview share availability facts, so older failure metadata cannot
+hide an authorized recovered reading. Their compact/full presentation remains
+surface-owned. These are development-source contracts, not loaded QA evidence.
+
+Proposal receipts borrow one qualified complete-Trash category projection and
+the existing 30-day Activity observation per Home/Account/Machine. The category
+owner acquires one revision across its pages; its complete-inventory selector is
+UI-internal and is never sent on the wire. Cards retain their own approval result
+and truthful per-entry receipt reducer, not another receipt ledger. Move, Restore
+and Empty run through the Storage owner so real effects invalidate those shared
+facts. Credential resolution stays Checking until the existing identity owner
+settles; missing transport material is not itself a failed read. Closing or
+hiding the last consumer releases its reads and parked Activity watch.
+
+In 0.3 development, minute history is a local cache. An abrupt power loss can
+discard recent samples because appends skip the durability flush. Machine Guard
+activity receipts use durable appends.
+
+The sampler uses one unref'ed timer on three cadences. With nothing visible, it
+reads once per wall-clock minute boundary: the 7-day minute history is exactly what
+the idle cadence must serve, and minute-record aggregation needs a sample after
+every boundary. A visible summary (summary watch or Guard preview) reads every
+15 seconds on wall-clock quarter-minutes, which include every minute boundary.
+The per-Machine resources policy's `monitoring.intervalMs` (default 2 seconds)
+applies only while a Live or Overview viewer holds demand; a selected interval of
+a minute or more falls back to the summary or minute cadence. UI demand comes
+only from `useMachineResourceLiveDemand`, gated by host visibility and layout
+presentation; a retained widget scrolled out of view withdraws presentation.
+Project workers queued on available memory hold the same Live demand through
+[`projectWorkerMemorySource`](../apps/cli/src/workspaces/execution/projectWorkerMemorySource.ts)
+and admit only on a reading taken during that hold, so a minute-old sample never
+admits one; a worker admitted or cancelled releases it. A departing
+viewer's last read is followed by one settling read so its 2-second stamp cannot
+age into a stale chart before the next boundary; a watch re-arm within one viewer
+interval still counts as that viewer. `monitoring.mode` is `off`, `while_viewing`,
+or `always` (the history-preserving default). Off admits no reader calls, timer
+fires or new history writes, even with held viewer demand; while-viewing releases
+the timer with the last consumer. The existing
+resources-policy metadata/CAS owner persists these deliberate preferences and
+publishes monitoring-key changes separately from unrelated policy/revision
+changes. This is the data contract; rendered controls and the Machine-page Off
+state still need the UI lane. Native helper failure retains its
+existing one-minute retry spacing, never shortening a longer selected interval.
+
+Summary, in-process live and Overview consumers share that base clock. Live and
+Overview demand arriving after a read older than the selected interval reads
+immediately; a demand change otherwise inserts no read. Only Overview requests GPU, thermal,
+battery and shared-memory detail, on each selected base tick. These values belong
+to that observation; no separate extras schedule or cache carries an older value
+into a new sample. The base power fact serves keep-awake **On power** and enabled
 whole-disk scanning without a viewer: manual scans use it for worker sizing,
 and scheduled scans use it for admission and AC edges. The sampler reads their demand from the
 canonical resources policy; **On** and **Off** keep-awake modes need no AC facts.
 On macOS, the one Darwin reader runs `pmset -g batt` once per wall-clock minute
 while a power-dependent policy needs it, reusing that result across summary/live
-reads. Overview shares the same power reader at its existing extras boundary.
+reads. Overview shares the same power reader on each selected tick.
 With no Overview or power-dependent policy, idle, summary and Processes reads
 spawn no battery tool. A failed power read
-leaves the power fact unknown. Linux's always-on reader spawns zero processes. Its optional NVIDIA
+leaves the power fact unknown. Linux's base reader spawns zero processes. Its optional NVIDIA
 read first checks for an NVIDIA device and an executable `nvidia-smi` on PATH,
 then runs at most one system-tool call per extras read; a missing or failing tool
 does not hide the base sample. Non-Overview responses omit extras even when a
-concurrent Overview has populated that cache.
+concurrent Overview requested them.
+
+Linux does not walk other processes' descriptor trees for an inotify count.
+The optional file-watch count and its limit attention are therefore unreported;
+file, PTY, daemon-descriptor and cgroup-process limits remain available from
+their direct kernel facts.
+The client's history range remains one global device UI lens, held by keyed
+persistent UI state rather than Settings; the existing migration owner imports
+its retired local-settings value without replacing a current lens.
+
+Observation order, start-to-start live scheduling and ring retention use the
+monotonic clock. Wall timestamps remain display/history facts: stepping that
+clock backwards does not reject a new sample or strand a retained watch cursor.
 
 [`createCounterRateReader`](../apps/cli/src/daemon/vitals/readers/counterRates.ts)
 owns counter validity for Linux and native CPU, cgroup CPU, network, swap/events
@@ -5335,10 +11386,9 @@ Overview watch is parked, macOS runs `vm_stat` with each two-second memory read
 and parses its composition against that read's used bytes (`total − available`).
 It retains no VM-stat output between reads and spawns no `vm_stat` for idle,
 summary, Processes or Guard demand. macOS `pmset` and `ioreg`, and optional
-`nvidia-smi` on supported platforms, keep their existing 15-second Overview
-extras cadence. Summary RPCs
-keep that detail with its totals. Neither the sampler's extras cache nor a
-sibling UI view supplies composition for a newer memory observation. Linux
+`nvidia-smi` on supported platforms, run on the selected Overview tick without
+a separate extras schedule or cache. Summary RPCs keep composition with its
+totals; a sibling UI view never supplies composition for a newer memory observation. Linux
 cgroup working sets omit the host-wide decomposition because it describes a
 different memory scope; the Overview already leaves absent composition out.
 
@@ -5428,8 +11478,9 @@ Minute timestamps are the end of their measured interval; accepted minutes are
 strictly increasing, including after a backward wall-clock change. Startup and
 day rollover prune whole expired day files. Tolerant stored readers accept
 unknown fields, skip malformed rows and ignore an unfinished final append.
-Alert-episode rows use this same stream, not another store. Missing minutes remain
-gaps. The 1-hour projection
+Only minute records are persisted. Retired alert and checkpoint rows are ignored;
+alert suppression and recovery state are held only for the current daemon
+lifetime. Missing minutes remain gaps. The 1-hour projection
 combines the live ring with restored minutes, while 24-hour and 7-day projections
 use 5-minute and 30-minute buckets with means and maxima and explicit null
 buckets. Network buckets carry observed duration separately for received and sent
@@ -5455,11 +11506,10 @@ and exhausted commit feed the shared effective rule level; a negative binary
 low-memory signal permits rule recovery without inventing a native pressure
 metric for the UI.
 
-The alert runtime journals each transition before delivery. Before historical day
-files age out, the same stream carries open episodes forward with their original
-fire time; historical display pruning does not close an active condition. Startup
-restores that state before pruning, avoiding a duplicate fire or lost recovery
-after restart. Its notification
+The alert runtime retains each transition in memory before delivery. Pruning
+display history does not close an active condition within that daemon lifetime;
+restarting the daemon begins a fresh alert episode rather than restoring
+suppression. Its notification
 builder calls the existing activity-notification dispatcher using `resource_limit`.
 That event and Guard's distinct events share the `machines` channel topic.
 Recovery delivery is quiet; machine/rule/volume notification identity is stable,
@@ -5479,12 +11529,14 @@ do not wait for the next sample or hold faster demand. A watch returns existing
 newer samples immediately, or uses the shared
 [`parkWatch`](../apps/cli/src/daemon/lifecycle/parkWatch.ts) and
 [`waitForChangeOrDeadline`](../apps/cli/src/daemon/lifecycle/waitForChangeOrDeadline.ts)
-owners for the 25-second park window, cancellation and cleanup. Only a parked
-watch holds its summary/Overview demand, and admission is checked again before
-disclosure after the wait. Watch deadline and sample cadence are separate
-contracts. Mounted machine watches use the RPC transport's caller-owned operation
-lifetime with bounded connection/setup. The daemon's park deadline returns an
-unchanged answer; caller cancellation and transport disconnect retire the request.
+owners for change notification, cancellation and cleanup, without a park expiry. Only a parked
+watch holds its summary/Overview demand. The dispatcher admits each request once;
+local target binding and cancellation remain checked at disclosure, and the next
+request re-admits Home access. Reply objects use their producer's types rather
+than re-parsing and cloning the daemon's own samples. Sampling cadence remains with
+the producer. Mounted Machine watches use the RPC transport's caller-owned operation
+lifetime with bounded connection/setup. Watches answer on a real change or caller
+cancellation; transport disconnect retires the request.
 Clients add no separate response deadline or transport margin. The protocol's
 [`machine-vitals Action specs`](../packages/protocol/src/actions/specs/machineVitals.ts)
 declare safe get/history reads and the account-level summaries-list seam. The
@@ -5544,6 +11596,52 @@ RPC is used to send commands over the Socket.IO connection:
 
 This mechanism allows the server and mobile clients to drive local actions without exposing a broad REST surface.
 
+### Same-machine Session RPC channel (0.3 development)
+
+`callSessionRpc` (`src/session/transport/rpc/sessionRpc.ts`) is the one router for Session RPCs, with about 25 production callers. Only the **daemon** process takes the same-machine local channel (`enableLocalSessionRpcCalls()` at daemon start), and only when all of these hold:
+- the method's Session context is mintable through `resolveSocketRpcSameAccountSessionAuthorizationV1`; Agent starts additionally require the daemon's admitted private context and a receiver that supports it;
+- the caller's credential kind is `account`, `account_directory` or `terminal` (a routing filter for honest callers, not a security control);
+- a descriptor for the sessionId names the caller's Account; POSIX descriptors and endpoint directories are owner-only, including the parent directory, while Windows clients prove the connected pipe server's same-user SID before sending bytes.
+
+Ordinary requests outside these conditions use the server path. An already-admitted
+Agent start with private depth, selection context or workspace-write policy requires
+the trusted local route; an unavailable route returns a typed failure before Resume
+or Start instead of dropping those facts on the relay.
+
+**The security boundary is on the host side.** A Session host (`ApiSessionClient` with owner authority and a full Account/terminal credential, via `registerLocalSessionRpcTarget`) admits a connection only if the kernel-proven peer is the daemon that spawned or adopted it, under the same OS user. The peer comes from SO_PEERCRED on Linux and LOCAL_PEERPID+LOCAL_PEERCRED on macOS, read through the shipped `happier-process-custody peer-identity` helper once per connection. Windows uses the existing owner-SID-only named-pipe relay's authenticated client PID; clients verify the relay server's same-user SID through `peer-identity --server`. The daemon is identified by its process generation in the daemon's own published state (`processBirth`: pid plus native start identity, stamped by the lifecycle-lock owner on every publication). The host reads the peer pid's birth and admits that daemon generation once per connection; a pid recycled after an unclean daemon exit carries another birth and is refused.
+
+Any other same-user process gets `403 local_session_peer_refused` before dispatch; for example, a sandboxed agent shell posting directly to the socket. This holds even for a sandbox that can read the descriptor. No secret exists in files, env or argv. The router treats that refusal, connect-refused and 404 as "not dispatched" and uses the server.
+
+On POSIX the endpoint is a 0600 unix socket in a 0700 directory under this user's owner-only socket root (`resolveOwnerOnlySocketRoot` in `utils/ipc/ownerOnlyLocalEndpoint.ts`, shared with the session holder). The root is the first that fits the socket-path limit: `$XDG_RUNTIME_DIR`, else the Happier home's private `run/`, else a private `~/.happier-run`, else a per-user `happier-<uid>` under the system temp dir. That last one is created 0700; if it already exists it must be ours, not a symlink and exactly 0700, or it is refused (never repaired). The shared temp directory itself is never used, and callers refuse an endpoint whose parent is not owner-only. Windows uses an owner-SID-only `happier-session-rpc-` named pipe; its descriptor is only a routing hint, with identity verified on the connected pipe before private input is sent.
+
+The local hop carries the plain codec. Both ends hold the Session key, the hop never leaves the machine, and only the daemon is admitted. Callers therefore read no Session record (`{ mode: 'deferred' }` via `deferSessionRpcEncryption` / `withTrackedSessionRpcContext`). Server-path packets stay sealed.
+
+The host re-mints the Session context, stamps `callerAuthority` = min(host credential, caller), refuses server-only fields and enforces the relay's packet budget (413). Handlers keep the Session's real content mode.
+
+For Session-scoped Workflow review starts, the daemon carries its admitted Agent
+context separately from the public RPC packet. Only the existing peer-authenticated
+local ingress supplies it to the Session's host-private Action context. The Run stays
+attached to the selected Session, and its depth and workspace-write ceiling come
+from the Workflow admission rather than the Session's active Turn. This local
+extension does not make private context available over the server transport.
+Windows uses the same private local context after pipe peer admission.
+
+Session marker removal (the daemon's runner-liveness owner) calls `retireGoneLocalSessionRpcHost`. It deletes the descriptor only if it still names that runner's pid, and ends this process's in-flight calls to that pid.
+
+Pre-existing, not changed here: the runner→daemon control path is loopback TCP authenticated by the `controlToken` in the daemon state file. A same-user process that can read `~/.happier` and reach loopback can call it. The proposed fix is to move it to the same owner-only unix socket with peer-identity admission.
+
+Provider-input startup readiness uses the Session client's exact handler availability:
+the handler must be installed and either eligible on its published local target or
+acknowledged by Home. The existing activity webhook carries that owner's current
+Boolean, including catch-up and reconnect publication; foreground environment claims
+keep their existing contract. Credential-target registration still happens early.
+Admission first tries the canonical RPC, so a delayed pending notification cannot
+block an already callable runner. Only a typed missing-method result together with
+an explicitly pending producer waits for the ready notification, without a timer.
+Retained runners without this producer receive one RPC attempt and a visible typed
+unavailable result when unsupported; the person can retry. The short window before
+the first readiness notification has the same recoverable outcome.
+
 ### Session-log RPC scopes (0.3 development)
 
 Protocol's `rpc/methods.ts` declares method names and `rpc/socket.ts` owns Session
@@ -5568,18 +11666,68 @@ requires UI, daemon and server to move together; no Machine alias for
 
 ## Runtime-backed Stack and daemon artifacts
 
+In current 0.3 development, `source_immutable_payload.mjs` shares identical sealed
+runtime files, guest payloads and captured runtime dependencies across all completed
+retained bundles on the same filesystem. Publication tries the selected predecessor
+first, then the remaining bundles, including when there is no selected predecessor.
+It recognizes daemon and server products from their canonical runtime directories,
+including completion records without an explicit component field.
+Executable bits and ownership must match; read-only permission differences do not
+prevent sharing. Each new bundle acquires its own hardlinks in writable staging
+directories before publication. Copied subtrees that are already sealed keep
+their own files and permissions. Windows retains private copies because its
+read-only-file removal semantics differ. Stack selections point to the shared
+bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibility.
+Revision installations retain the two newest completed identities and any older
+installation still mounted by a retained build or held by an active consumer.
+
+Development installs use one pnpm content store per host user under the canonical
+Stack home (`pnpm-store`); auxiliary caches and provisioning tools remain scoped
+to their existing Stack or worker home. The pnpm installer gives POSIX child
+processes a `022` umask so regular and executable files retain hardlink-compatible
+read/execute bits. Legacy store permission repair is explicit and previewable with
+`package_manager_cache.mjs --store-dir=<path>`; `--apply` changes modes without
+removing content or following symlinks.
+
 The CLI daemon is one component of the named-stack runtime format; it is not a
 second runtime owner. In current 0.3 development, source validation and default
-source QA resolve first-party source through `happier-source`. Native daemon
+source QA resolve first-party source through `happier-source`. Repository CLI
+wrappers select their authored CLI export through the same source-export owner
+and keep the CLI source loader for their process lifetime, including deferred
+command dispatch and lazy imports. They neither select nor build CLI dist
+snapshots: a compiled closure's integrity does not establish source freshness.
+Installed wrappers retain their compiled snapshot selection. Source daemon
+startup loads available bundled plugin source directly through that workspace
+source loader, without building or materializing workspace `dist` outputs.
+When an attested retained first-party Agent belongs to the executing workspace,
+its factory and catalog reuse those same source module instances. Other
+retained TypeScript graphs use the generation-scoped evaluator, including a
+first-party Agent retained from a different source tree.
+First-party authoring candidates in the executing workspace reuse the source
+host's Protocol modules. Their mutable entrypoints and local dependencies still
+use the candidate evaluator so a new evaluation reads the current plugin source.
+Retained flat plugin copies still pass their local copy admission before import;
+immutable runtime artifacts retain their existing artifact admission. A failed
+source admission settles that demand; a later demand may retry through the same
+activation owner. Native daemon
 construction uses the same CLI/plugin/Agent entry authority and one esbuild graph,
-with shared physical ESM chunks. Bun compiles a launcher that loads
-`package-dist/index.mjs` beside its executable, preserving the host/plugin shared
-module graph. It does not prepare a CLI dist snapshot or run
+with shared physical ESM chunks. The executable is the bundled Node runtime
+(`docs/binary-runtime.md`, "Bundled Node runtime"), whose embedded main loads
+`package-dist/index.mjs` beside it, preserving the host/plugin shared module graph. It does not prepare a CLI dist snapshot or run
 pkgroll first. First-party JavaScript, JavaScript sidecars and plugin resources/UI
 package files belong to code. Target-native external dependencies, tools and Go
 payloads remain independently reusable daemon support. JavaScript sidecars and
 source-derived plugin failure diagnostics remain code-owned; linking static
 support preserves those diagnostics. The daemon manifest owns that support reference.
+
+Live source-development exports borrow host dependencies through bare Node imports;
+the source emitter bundles importer-local differences instead of retaining
+absolute installed-file paths. Revision-pinned and source-snapshot daemon bundles
+copy the external runtime/peer closure through the same dependency inventory owner.
+Plugin entries, shared chunks and fresh Agent children resolve those imports inside
+the bundle. Shared checkout movement cannot revoke their launch admission; live
+source-development exports retain the installed-publication guard. See
+[binary runtime](binary-runtime.md) for capture and reload behavior.
 
 Public npm/SDK publication is separate: CommonJS/ESM exports, checked declarations
 and their package-build admission/locks remain required. Native emission is not a
@@ -5588,9 +11736,13 @@ typecheck result. See [binary runtime](binary-runtime.md#internal-workspace-pack
 The shared workspace build-mode owner also supplies compiler arguments to both
 the generic package emitter and cli-common's atomic compiler. Remaining
 `source-dev`/`qa-runtime` package consumers emit incrementally from captured inputs
-without semantic checking. Output records identify that capture, while later source
-edits demand the next build. Ordinary builds and public publication retain strict checking and
-last-green replacement rules. Native source bundles do not consume these dist
+without semantic checking. Ordinary builds and public publication use the same
+input capture with strict checking. Output records identify the consumed capture;
+later source edits demand the next build rather than aborting publication or
+spending a trailing compiler pass. Unsafe changes to the shared dependency install
+still reject publication. CLI shared-dependency materialization consumes the package
+owner's valid capture in every build mode; plugin authored-manifest consistency
+remains separately checked. Native source bundles do not consume these dist
 outputs, and public typechecking remains separate.
 
 In current development source, explicit artifact builds record requested components' preparation and terminal
@@ -5622,25 +11774,16 @@ Metro reads explicit authored workspace exports, preferring nested `browser` or
 `react-native` source targets before the portable `happier-source` target. It
 preserves platform implementations without inferring source paths from dist.
 
-Noninteractive finite Expo exports in current development source take their
-default transform concurrency from the executor's `GOMAXPROCS` CPU allowance,
-capped at the measured eight-thread Metro knee. The shared export-worker policy
-owns that cap; native admission can fit fewer threads to available memory.
-Without an executor allowance, it leaves Metro's default in effect, as it does
-for interactive commands. An explicit `HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS`
-or caller `--max-workers` retains precedence, including the existing `0` opt-out.
-Transform concurrency is execution policy and does not invalidate an otherwise
-identical completed source export.
-Finite web exports use the admission owner's separately measured
-`source-web-export` envelope. On Linux, that owner fits the executor's thread
-allowance to currently admissible memory and reserves the fitted thread count's
-measured tree estimate plus the existing headroom, rounded up to whole GiB.
-The estimate interpolates piecewise through the measured one-, eight-, and
-47-thread points; the eight-thread knot retains the larger observed cold/warm
-tree RSS. It is a measured admission estimate, not a process memory limit.
-Peers and nested export processes consume the count recorded by that owner.
-Explicit worker overrides keep their precedence and reserve their requested
-count; opting out of injection retains the prior conservative envelope.
+Finite web exports on Linux use the `source-web-export` admission class.
+The destination broker sizes the worker range from completed export CPU history,
+using the catalog's eight-core cold charge when history is unavailable. It fits
+the range against available cores and the export's memory model, which uses the
+measured one-, eight-, and 47-worker points plus the broker's recorded working
+set when available. The reservation charges the same number of cores that the
+export passes to Expo as `--max-workers`. The grant controls admitted exports,
+including nested producers. Outside admission, Expo retains its caller worker
+options and the executor default. Transform concurrency does not invalidate
+an otherwise identical completed source export.
 Runtime source bundles retain their smaller `source-bundle` envelope.
 Re-measure the export tree when changing its workload or concurrency model.
 
@@ -5651,6 +11794,14 @@ build writes a private temporary payload and releases its capacity before
 acquiring `cli-dist-build.lock` for the staged copy. Prebuilt helper publication
 replaces a complete sibling file, so an already executing helper keeps its inode.
 The existing package-dist and validation envelopes remain unchanged.
+Source-test preparation uses the canonical workspace lock's waiting policy
+behind a live finite publisher. It preserves the holder and existing helper
+while waiting, then publishes the already prepared payload after release without
+repeating Go compilation. Preparation adds no retry loop or competing timeout.
+In source development, daemon startup uses the existing
+`prepareDevDaemonSourceRuntime` → `buildSourceRuntimeBundle` owner to select an
+immutable generation before loading CLI commands. Source dev/reload uses that
+same owner; publication custody does not span profile or start-to-stable waits.
 
 Runtime snapshots are manifests plus managed references to canonical producer artifact payloads. A consumer selects a valid target-compatible published snapshot and retains only its own mutable state, process lifecycle, and selection pointer; it does not build or copy a payload. Snapshot validation checks component support references, and retention protects support artifacts transitively while a retained snapshot or external consumer selection needs them. Selecting a newer snapshot is non-disruptive: `selectedSnapshotId` can differ from `loadedSnapshotId` until an explicit restart, which is the proof boundary for newly loaded server or daemon bytes.
 
@@ -5670,6 +11821,11 @@ The repository typecheck reuses those canonical builds as the source-compilation
 
 In the development checkout, run the public `pnpm run typecheck` entry point. The execution owner selects the host and marks dispatched children with `HAPPIER_TYPECHECK_DISPATCHED=1`, including explicit local execution. The shared TypeScript runner refuses unmarked `typecheck:finite` and `typecheck:source:finite` invocations before starting the compiler. Turbo forwards and hashes this marker so dispatched children keep the selected host and an authorized cached result cannot satisfy an unmarked invocation. CI's public `check:public-sdk:finite` entry point grants the same permission through the execution owner.
 
+`hstack-exec --script=typecheck` is also a public-script invocation. The launcher
+expands script shorthand before delegating to a script that owns its own
+dispatch, preserving arguments and the script's exit status. The shorthand is
+not restricted to `*:local` executor targets.
+
 The shared TypeScript dist builder excludes test-only roots, including `.test-d.ts` and `.test-d.tsx`, through a build-only configuration extending the package project. It preserves package exclusions and leaves no-emit project selection unchanged. Root typecheck also runs the Protocol and Triage projects with `--noEmit`, in both ordinary and compiler-only modes, because their type tests previously relied on production compilation. Plugin UI's source check and Plugin SDK's test-project check continue to enforce their type tests.
 
 Generated-contract validation and mutable compiler-input preparation are separate finite facts. For example, the Plugin SDK Action-map and external SDK Action-wrapper checks are cacheable exact-input tasks, while synchronizing the physical declaration graph consumed by the Plugin SDK remains non-cacheable. This prevents an expensive semantic generator check from being repeated merely because declaration bytes must be refreshed through their canonical owner.
@@ -5687,15 +11843,44 @@ fingerprint and does not request native artifact publication. An explicit restar
 prepares current source; running code remains unchanged between restarts. Source
 development reloads remain with their service owners rather than advancing a
 managed runtime publication flight or selecting another stack's snapshot.
-In current 0.3 development, `withJsonOwnerFileLock` serves registered waiters
-in filesystem ticket order, including the shared source-bundle build lock.
-Queue entries use the same PID/heartbeat reclaim rule as the held lock;
-cancellation and timeout remove the caller's entry. Uncontended callers retain
-the exclusive-create path. Already running scripts keep their loaded lock code
-and can still compete outside the queue: synchronize the checkout and relaunch
-the owning runner to pick up fairness. Bundle reuse still requires both the
-source/tool fingerprint and matching consumed-byte digests; a change to an
-unconsumed input can therefore trigger another build.
+
+In 0.3 development, `packages/cli-common/registerSourceRuntime.mjs` configures
+tsx from the source entry's nearest `tsconfig.runtime.json` or `tsconfig.json`
+inside the checkout. An explicit `TSX_TSCONFIG_PATH` takes precedence. ESM and
+CommonJS share that selection, without exporting the inferred default to child
+processes. CLI generators and daemon entries therefore resolve the CLI's `@/*`
+paths independently of the launching directory, including UI test prebuilds.
+tsx owns path mapping; the existing workspace-source hook continues to select
+authored workspace exports ahead of stale installed declarations.
+When a UI/workspace build imports the CLI generator in the same process,
+the tools-only `cliSourceLoader.mjs#createCliSourceLoader` supplies a scoped CLI graph
+using `apps/cli/tsconfig.runtime.json`. The generator's authoring loader and
+isolated inspection worker use that same owner. Their namespaces retain their
+existing invocation/session lifetimes and do not replace the caller's aliases.
+In current 0.3 development, the JSON owner-file lock admits exclusive callers
+in completed-registration ticket order, including source-bundle publication.
+Overlapping registrations may share a sequence and use their unique ticket
+names to break ties. Cancellation and timeout remove the caller's ticket;
+departed processes do not block the queue. File
+notifications wake waiters, with the existing catch-up for process death or lost
+events. Already running scripts retain their loaded helper, so their owner must
+relaunch them to pick up fairness. Source-build fingerprint custody remains
+with the workspace bundle-lock owner.
+
+Successful source-runtime publication records a current-context candidate and
+an exact captured-input candidate. Reuse checks the current candidate first,
+then at most one exact candidate on a miss, without scanning retained products.
+It verifies the chosen completion's consumed source/tool identity and byte
+digests. Unconsumed application edits preserve warm reuse; undoing authored
+changes can select the historical captured product. Shared web reuse likewise
+looks up its exact captured-input/build-options candidate. Missing or stale
+candidates take the cold-build path. The existing fingerprint lock pins
+the chosen graph during verification and the daemon import probe, outside
+publication custody; short publication sections read completion and select it.
+Publication also admits completed products and their consumer pins. Retention
+performs tree/process scans outside that lock, rechecks current pins and producer
+custody before atomically retiring candidates under it, and removes retired
+trees after release. Interrupted deletion is handled by the same retention path.
 The detached Stack owner in `apps/stack/scripts/stack/run_script_with_stack_env.mjs`
 owns services and logs; the TUI attaches, displays the same state, and sends explicit
 controls. An unexpected TUI exit detaches from a healthy owner, while explicit
@@ -5723,24 +11908,37 @@ installation and lifecycle ownership.
 
 Remote dependency bootstrap installs tools without general workspace lifecycle scripts before loading the package-manager owner. Every install that materializes the shared UI dependency tree, including source-test and stage-zero refreshes, completes the canonical UI postinstall under the existing dependency-refresh lock, before publishing the ready marker. Warm prerequisite repair uses the same lock and withdraws admission until repair succeeds. The dependency-free `utils/proc/ui_postinstall.mjs` owner serves both bootstrap and full package-manager preparation; the UI verifier also loads without compiled Stack packages. The mandatory password-worker asset producer compiles the canonical Protocol codec source directly, so cold UI postinstall does not require or consume stale Protocol dist. Scriptless admission still does not certify other runtime lifecycle prerequisites. UI patches and asset-generator sources participate through `apps/ui/package.json`'s `happier.installFreshnessInputs`; changing either reruns postinstall even when pnpm reuses installed packages. Postinstall failure leaves admission stale and fails preparation; an unchanged source-test preparation reuses completed outputs.
 
-In current 0.3 development, a dependency writer stops verified managed Metro consumers before changing their shared tree. Final Metro launch and existing PID-state publication acquire the same install lock; the existing Expo supervisor restarts only after complete dependency admission is available. The UI verifier prevents unchanged warm preparation from stopping a healthy Metro. A legacy running supervisor without this guarded restart capability causes dependency mutation to fail closed with a restart-required error; changing source does not retrofit an already-loaded supervisor. No new PID registry or suspended-process custody is introduced. Last-green launch requires a previously admitted coherent installed tree, not equality with newer source inputs: a successful no-install repair retains the old admission inputs, while the normal installer still sees those newer inputs as stale. Failed preparation never admits a replacement against a partial tree.
+In current 0.3 development, dependency writers publish changed outputs without stopping running Metro consumers. The publication owner retains both the global completed generation and the last completed generation affecting Expo's consumed dependency outputs. Installs and UI dependency repairs advance both; server-only generated Prisma clients advance only the global generation. Expo's existing reload owner and Metro cache fingerprint consume its projected generation without scanning or classifying changed files. CLI, daemon and runner launch admission also use the existing Expo-consumed generation; the identity owner classifies the publication output vocabulary once. Shared workspace-package builds use the same non-server generation when checking a staged result before publication. Server source admission retains the global generation because its runtime loads Prisma. Existing captured launch checks require one current-source reload to adopt this correction. Failed writes advance neither completed generation. This follows the dev Expo owner's 2026-10-30 19:59 UTC ruling. Starters wait for an active installer before launching; changing source does not retrofit an already-loaded supervisor. Last-green launch requires a previously admitted coherent installed tree, not equality with newer source inputs: a successful no-install repair retains the old admission inputs, while the normal installer still sees those newer inputs as stale. Failed preparation never admits a replacement against a partial tree.
 
-Remote validation bootstrap has the target's explicit package-manager cache context even when it does not inherit the running Stack environment. Both dispatchers provide `cache=<targetHome>/cache`; consumer discovery uses that target home through the same `dev_targets/stack_paths.mjs` owner as managed worker state, including its `stack-state` directory. It must not search only the remote account's default local Stack home. Planned dependency stops preserve the existing crash-restart budget, while a crash before successful PID publication remains an ordinary startup failure; user shutdown remains authoritative.
+Remote validation bootstrap has the target's explicit package-manager cache context even when it does not inherit the running Stack environment. Both dispatchers provide `cache=<targetHome>/cache`; consumer discovery uses that target home through the same `dev_targets/stack_paths.mjs` owner as managed worker state, including its `stack-state` directory. It must not search only the remote account's default local Stack home. Consumer discovery supplies restart advice rather than process-lifecycle authority. A crash before successful PID publication remains an ordinary startup failure; user shutdown remains authoritative.
 
-In current source development, the remote Stack supervisor retires the prior target-owned Stack before dependency bootstrap. Its retirement probe includes live recorded Expo processes even when their runner's runtime state has disappeared; the target's canonical Stack stop still verifies process identity and ownership before signaling them. Source and controlled supervisors both invoke target-owned Stack stop before closing their worker transports. If bootstrap still finds a live Metro without a verified dependency-safe restart owner, the supervisor reports a failed target with a one-time recovery instruction and does not retry that ownership refusal. Stop the owning Stack on that target, verify its recorded Expo has exited, then start again; source changes alone cannot retrofit a live legacy supervisor.
+In current source development, the remote Stack supervisor retires the prior target-owned Stack before dependency bootstrap. Its retirement probe includes live recorded Expo processes even when their runner's runtime state has disappeared; the target's canonical Stack stop still verifies process identity and ownership before signaling them. Source and controlled supervisors both invoke target-owned Stack stop before closing their worker transports. This explicit Stack retirement remains separate from dependency publication and its output-scoped Expo reload.
 
 In 0.3 web development, `apps/ui/metro.config.js` rewrites development bundle, source-map and HMR entry requests to `lazy=false`. Dynamic imports are included in the initial graph and still resolve asynchronously; `inlineRequires` defers module evaluation. This prevents Metro from retaining overlapping transitive graphs for each large optional presentation entry. Native development and production lazy bundling retain Expo's existing behavior. Web Babel uses Expo's existing `import.meta` transform so optional dependencies remain valid in Metro's script bundles; the Metro cache-version bump invalidates older transforms on restart. App and vendor source maps remain intact. A running Metro must be restarted to load this configuration change.
+
+In current 0.3 development source, Metro's disk store retains one source revision per file/options/configuration slot and checks the complete content key before returning a hit. Stack selects a cache generation from the actual Metro, Babel, store and dependency inputs at initial launch and supervised restart. Retired generations go through the canonical historical reaper with live cache-root bindings; unchanged inputs keep their cache without mtime expiry. Legacy `metro-cache` directories are not automatically migrated or deleted. Interrupted staging files and slots for deleted sources retire with their generation. Platforms without authoritative process-reference observation retain old generations.
+
+Expo preparation also uses that reaper for abandoned scratch. Plugin-UI cleanup preserves current and per-plugin last-green inventory graphs, and retains all previously served graphs while Expo liveness is alive or unknown, including detached processes with an inventory binding. Once the previous serving process is positively dead, superseded graphs become eligible under the existing historical-age and fresh process/tree checks. Unavailable observations retain data and report the reason. These development-source changes take effect when a newly loaded Stack Expo owner launches Metro; they do not retrofit a running supervisor or Metro, or authorize restarting one.
 
 In current development source, the reload coordinator revalidates each service
 against its own consumed descriptors. A daemon-only edit cannot revoke a server
 build or activation. Shared-input edits still revoke every affected service,
 and edits arriving during preparation coalesce into the existing trailing cycle.
+Ordinary shared workspace source edits affect server and daemon reloads; Expo
+consumes those edits through Metro's source resolver and watch roots. Expo
+uses explicit descriptors while preparing its startup inputs. Once serving,
+dependency publications and source edits do not request process replacement.
+Metro/Babel configuration and installed dependency fingerprints are reconciled
+at the owning Stack's next startup or explicit restart; publishing JavaScript Plugin UI
+artifacts is handled by Metro's inventory watcher. This development-source
+policy takes effect when the Stack lifecycle owner next restarts its coordinator.
 Package currentness and dependency ordering remain with the workspace build owner.
 Its scheduling graph shares the manifests already read during workspace discovery
 within one pass. Fresh package admission, transitive input/output fingerprints,
 lock-wait rechecks, and publication fences are not memoized through that graph.
-Manifest movement re-enters the existing single trailing pass with a fresh graph;
-no scheduling observation survives an invocation.
+Manifest movement that invalidates the observed dependency graph rejects that
+candidate; the next invocation observes the current graph. No scheduling
+observation survives an invocation.
 
 ## Implementation references
 - CLI entry: `apps/cli/src/index.ts`
@@ -5749,3 +11947,36 @@ no scheduling observation survives an invocation.
 - API clients: `apps/cli/src/api`
 - Persistence: `apps/cli/src/persistence.ts`
 - Config: `apps/cli/src/configuration.ts`
+
+## Windows background tasks (0.3 development)
+
+In current development source (not yet released), the shared service planner gives current-user
+tasks (daemon, relay host, stack self-host and its auto-updater) a native action instead of `powershell.exe`: Task
+Scheduler starts `services/<label>/launcher-<build>-<sha256 prefix>/happier-service-launcher.exe
+--wrapper "<services/<label>.ps1>" --diagnostic-log "<services/<label>.launcher.log>"`. It is a
+GUI-subsystem program, so no console window is created for the task; it starts the unchanged
+wrapper with Windows PowerShell 5.1 (resolved from the Windows directory, not `PATH`) under
+`CREATE_NO_WINDOW`, inheriting only NUL standard handles. The wrapper still owns environment,
+working directory, program and log redirection. The launcher waits for the wrapper and exits with
+its exit code, so Task Scheduler's retry and `IgnoreNew` policy are unchanged. The wrapper runs in
+a private job with kill-on-close: if the launcher is terminated (`Stop-ScheduledTask`, `/End`)
+the whole task tree ends, but after an observed wrapper exit (including a non-zero exit) the job is
+disarmed first, so processes a daemon deliberately leaves running survive a normal exit or
+self-restart. The diagnostic log records launcher version, stage, wrapper PID and creation time,
+Win32 error and wrapper exit — never environment values.
+
+Installs copy the packaged launcher (located as described in
+[Binary-safe runtime](binary-runtime.md)) into the content-named task directory after PE
+validation (x64, PE32+, GUI subsystem, provenance marker) and before any stop or registration. A
+running launcher is never replaced in place, and a different build gets a new directory. Relay host
+and stack self-host upgrades run the same asset preflight before they stop the current service.
+Supported stop requires exactly one registered action and accepts only the expected native
+action for that task or the exact legacy PowerShell action; additional actions are refused. A task still registered with the legacy
+action keeps working for start, stop and restart, and service status reports it as a launcher
+upgrade (`windowsLauncherUpgradeNeeded`), which doctor and background-service repair treat as needing
+a reinstall. Only `install` rewrites the action and verifies it afterwards; start/restart drift
+refresh rewrites the wrapper but never the task action. CLI self-update repairs a discovered legacy
+user task through that installer before its version-proven restart. It preserves the definition's
+autostart and Desktop ownership, and preserves an external CLI command. A custom command prefix
+that the installer cannot represent is left unchanged with a warning. SYSTEM tasks still use the
+PowerShell action.

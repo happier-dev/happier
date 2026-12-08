@@ -1,12 +1,15 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
+import { parseDevTargetsConfig } from './config.mjs';
 import { resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
 import { DEV_TARGET_SYNC_EXECUTOR_REPO, renderMutagenProject, resolveMutagenSessionName } from './mutagen_project.mjs';
 import {
@@ -22,8 +25,16 @@ import {
   waitForDevTargetSyncMonitor,
 } from './sync_service.mjs';
 
+
 const envFor = root => ({ HAPPIER_STACK_STORAGE_DIR: root });
 const runtimeFor = (root, sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO) => resolveDevTargetMutagenRuntime({ stackBaseDir: root, sourceDir, env: envFor(root) });
+
+async function installCommandReplicaExecutor(fixture, bin) {
+  await symlink(fileURLToPath(new URL('../../../../../', import.meta.url)), fixture.path('primary'), 'dir');
+  // The fixture links its executor; physical worker checkouts need no override.
+  await writeFile(join(bin, 'node'), `#!/bin/sh\nexec '${process.execPath}' --preserve-symlinks-main "$@"\n`);
+  await chmod(join(bin, 'node'), 0o700);
+}
 
 const targets = [
   { name: 'mac' },
@@ -43,9 +54,16 @@ test('sync startup seeds an unscanned no-watch session once through the canonica
     'const name = args[2] === "--template" ? "happier-worker" : args[2];',
     'const template = args[args.indexOf("--template") + 1];',
     'const marker = process.env.HSTACK_TEST_SYNC_STATE;',
+    'const emptyReplica = process.env.HSTACK_TEST_SYNC_EMPTY_REPLICA;',
+    'if (family === "sync" && action === "reset" && emptyReplica) {',
+    '  if (args[2] !== process.env.HSTACK_TEST_SYNC_EXPECTED_RESET_NAME) throw new Error("reset must select the retired command replica only");',
+    '  fs.rmSync(emptyReplica, {force:true});',
+    '}',
     'if (family === "sync" && action === "flush") {',
+    '  if (emptyReplica && fs.existsSync(emptyReplica)) throw new Error("replica root emptying requires history reset");',
     '  if (process.env.HSTACK_TEST_SYNC_FLUSH_FAILED === "1") process.exit(7);',
     '  fs.writeFileSync(marker, String(Number(fs.existsSync(marker) ? fs.readFileSync(marker,"utf8") : 0) + 1));',
+    '  if (process.env.HSTACK_TEST_SYNC_REPLICA_ROOT) fs.writeFileSync(process.env.HSTACK_TEST_SYNC_REPLICA_ROOT + "/package.json", JSON.stringify({private:true}));',
     '}',
     'if (family === "sync" && action === "list") {',
     '  const seeded = fs.existsSync(marker);',
@@ -81,22 +99,50 @@ test('sync startup seeds an unscanned no-watch session once through the canonica
   delete env.HSTACK_TEST_SYNC_FLUSH_FAILED;
   const stackBaseDir = fixture.path('command-stack');
   await mkdir(stackBaseDir);
-  const commandTarget = { name: 'worker', platform: 'posix', ssh: 'worker', repoDir: '/mirror/0.2', cliHomeDir: '/home/worker' };
+  // Execute directory setup at the real OS boundary while Mutagen stays external.
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nfor command; do :; done\nexec /bin/sh -c "$command"\n');
+  await installCommandReplicaExecutor(fixture, bin);
+  const sourceDir = fixture.path('source');
+  await mkdir(sourceDir);
+  await writeFile(join(sourceDir, 'package.json'), '{}');
+  const commandTarget = { name: 'worker', platform: 'posix', ssh: 'worker', repoDir: fixture.path('command-mirror'),
+    executorRepoDir: fixture.path('primary'), cliHomeDir: fixture.path('worker-home'), remotePath: [bin, ...process.env.PATH.split(':')] };
+  env.HSTACK_TEST_SYNC_REPLICA_ROOT = commandTarget.repoDir;
   await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify({
     version: 3, targets: [commandTarget],
     runtimePlacement: { server: { mode: 'local' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
     commandExecution: { mode: 'auto', targets: ['worker'], fallback: 'local' },
   }));
-  const prepare = () => prepareDevTargetCommandSync({ stackBaseDir, sourceDir: '/source/0.2', targets: [commandTarget], env });
+  const prepare = () => prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [commandTarget], env });
   await prepare();
   assert.equal(await readFile(env.HSTACK_TEST_SYNC_STATE, 'utf8'), '1');
+  const oldUse = new Date(Date.now() - 48 * 3600000);
+  await utimes(commandTarget.repoDir, oldUse, oldUse);
   const legacySession = join(stackBaseDir, 'mutagen/data/sessions/sync_existing');
   await mkdir(dirname(legacySession), { recursive: true });
   await writeFile(legacySession, 'opaque legacy session');
   await prepare();
   assert.equal(await readFile(env.HSTACK_TEST_SYNC_STATE, 'utf8'), '1', 'remaining legacy sessions must not refuse live dispatch through an already prepared shared replica');
-  const project = await readFile(resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: '/source/0.2', env }).projectFile, 'utf8');
+  assert.ok((await stat(commandTarget.repoDir)).mtimeMs > oldUse.getTime(), 'dispatch refreshes mirror last use without another Mutagen scan');
+  await rm(commandTarget.repoDir, { recursive: true });
+  await mkdir(commandTarget.repoDir); // A prior recovery can stop after mkdir, before reset/flush.
+  // Mutagen 0.18.1 halts on root deletion/emptying until its history is reset.
+  // This mock is the external Mutagen boundary; directory preparation stays real.
+  env.HSTACK_TEST_SYNC_EMPTY_REPLICA = fixture.path('empty-replica-history');
+  env.HSTACK_TEST_SYNC_EXPECTED_RESET_NAME = resolveMutagenSessionName(commandTarget.name, sourceDir);
+  await writeFile(env.HSTACK_TEST_SYNC_EMPTY_REPLICA, 'previous replica contained source');
+  await prepare();
+  assert.ok((await stat(commandTarget.repoDir)).isDirectory(), 'a retired mirror can be recreated before the selected flush');
+  assert.equal(await readFile(env.HSTACK_TEST_SYNC_STATE, 'utf8'), '2', 'only retired-replica recovery needs a new seed flush');
+  await assert.rejects(readFile(env.HSTACK_TEST_SYNC_EMPTY_REPLICA), { code: 'ENOENT' });
+  const project = await readFile(resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env }).projectFile, 'utf8');
   assert.doesNotMatch(project, /portable|pollingInterval/);
+  const runtimeConfig = JSON.parse(await readFile(join(stackBaseDir, 'dev-targets.json'), 'utf8'));
+  await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify({ ...runtimeConfig,
+    runtimePlacement: { ...runtimeConfig.runtimePlacement, daemon: { mode: 'prefer-target', target: commandTarget.name } } }));
+  await prepare();
+  await assert.rejects(readFile(join(commandTarget.repoDir, '.happier/command-replica.json')), { code: 'ENOENT' },
+    'an explicitly placed runtime repository must lose disposable command-replica ownership');
 });
 
 test('detached sync start recreates requested sessions missing from its canonical project', async (t) => {
@@ -109,6 +155,9 @@ test('detached sync start recreates requested sessions missing from its canonica
     ssh: 'mac',
     repoDir: '/remote/happier',
   };
+  await writeFile(join(root, 'dev-targets.json'), JSON.stringify({
+    version: 1, targets: [{ ...target, cliHomeDir: '/remote/cli' }],
+  }));
   await mkdir(dirname(runtimeFor(root).projectFile), { recursive: true });
   await writeFile(projectFile, renderMutagenProject({
     sourceDir: DEV_TARGET_SYNC_EXECUTOR_REPO,
@@ -298,7 +347,8 @@ test('sync startup reports a failed WSL target while healthy targets repair and 
     ['sync', 'reset', healthySession], ['sync', 'flush', healthySession],
   ]);
   assert.equal(calls.some(call => call.command === 'ssh' && call.args.includes('windows1-linux')), false, 'a failed runtime must not block later project preparation through its guest SSH');
-  assert.deepEqual(monitors[0].args.slice(4), [healthySession]);
+  assert.equal(monitors[0].args.length, 4);
+  assert.ok(monitors[0].args[3].includes(`(eq .Name ${JSON.stringify(healthySession)})`));
 });
 
 test('sync startup accepts an unpaused reconnecting session when Mutagen resume reports an offline endpoint', async (t) => {
@@ -405,10 +455,14 @@ test('foreground sync start streams the canonical Mutagen monitor until it exits
   assert.match(spawned[0].args[3], /SuccessfulCycles/);
   assert.match(
     spawned[0].args[3],
-    /if \.SessionState/,
+    /if (?:and )?\.SessionState/,
     'the monitor must skip transient Mutagen entries whose embedded session state is nil',
   );
-  assert.deepEqual(spawned[0].args.slice(-2), targets.map(target => resolveMutagenSessionName(target.name, '/repo')));
+  assert.equal(spawned[0].args.length, 4);
+  for (const target of targets) {
+    const name = resolveMutagenSessionName(target.name, '/repo');
+    assert.ok(spawned[0].args[3].includes(`(eq .Name ${JSON.stringify(name)})`));
+  }
   assert.deepEqual(spawned[0].env, { MUTAGEN_DATA_DIRECTORY: '/stack/mutagen/data' });
   assert.equal(spawned[0].lineFilter({ stream: 'stdout', line: 'happier-mac|Watching|1||false|0' }), true);
   assert.equal(spawned[0].lineFilter({ stream: 'stdout', line: 'happier-mac|Watching|1||false|0' }), false);
@@ -612,225 +666,89 @@ test('sync service repairs a deleted source root blocked only by ignored beta ar
   assert.deepEqual(result.statuses[0].status.repairedRoots, ['packages/plugins/retired-plugin']);
 });
 
-test('recoverable conflict repair deletes only the exact managed replica root after source absence is rechecked', async () => {
-  const calls = [];
-  const target = {
-    name: 'mac',
-    platform: 'posix',
-    repoDir: '/remote/repo',
-  };
-  const status = {
-    session: {
-      mode: 'one-way-replica',
-      conflicts: [{
-        root: 'packages/plugins/retired-plugin',
-        alphaChanges: [{
-          path: 'packages/plugins/retired-plugin',
-          old: { kind: 'directory' },
-          new: null,
-        }],
-        betaChanges: [{
-          path: 'packages/plugins/retired-plugin/node_modules',
-          old: null,
-          new: { kind: 'untracked' },
-        }],
-      }],
-    },
-  };
-  const result = await repairRecoverableDevTargetSyncConflicts({
-    target,
-    status,
-    sourceDir: '/source/repo',
-    stackBaseDir: '/stack',
-    env: { TEST_ENV: '1' },
-  }, {
-    pathExists: (path) => {
-      calls.push({ kind: 'exists', path });
-      return false;
-    },
-    runCommand: async (options) => {
-      calls.push({ kind: 'run', options });
-      return { code: 0 };
-    },
-    runControl: async (options) => {
-      calls.push({ kind: 'control', options });
-      return { code: 0 };
-    },
-  });
-
-  assert.deepEqual(result, {
-    repaired: true,
-    roots: ['packages/plugins/retired-plugin'],
-  });
-  assert.deepEqual(calls[0], {
-    kind: 'exists',
-    path: '/source/repo/packages/plugins/retired-plugin',
-  });
-  assert.equal(calls[1].options.syncAlreadyVerified, true);
-  assert.equal(calls[1].options.dependencyAdmission, 'skip');
-  assert.deepEqual(calls[1].options.commandArgs.slice(-9), [
-    'hstack-sync-repair',
-    '/remote/repo',
-    'packages/plugins/retired-plugin',
-    'node_modules',
-    'dist',
-    '.happier',
-    '.tsbuildinfo',
-    '.turbo',
-    '.example-builds',
-  ]);
-  assert.match(calls[1].options.commandArgs[2], /rm -rf -- "\$candidate"/);
-  assert.match(calls[1].options.commandArgs[2], /"\$candidate\/\$marker"/);
-  assert.match(calls[1].options.commandArgs[2], /"\$candidate_name" = "\$marker"/);
-  assert.deepEqual(calls.slice(2).map((call) => call.options.args.slice(0, 2)), [
-    ['sync', 'reset'],
-    ['sync', 'flush'],
-  ]);
-});
-
-test('recoverable conflict repair rescans an already absent replica root and preserves unrelated replacements', async (t) => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-sync-absent-root-' });
-  const repoDir = fixture.path('replica');
+async function createStrandedMirrorFixture(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sync-stranded-package-' });
   const sourceDir = fixture.path('source');
-  const relativeRoot = 'apps/ui/stale-repair';
-  const candidate = join(repoDir, relativeRoot);
-  await mkdir(dirname(candidate), { recursive: true });
-  const controls = [];
-  const repair = () => repairRecoverableDevTargetSyncConflicts({
-    target: { name: 'worker', platform: 'posix', repoDir },
-    status: { session: { mode: 'one-way-replica', conflicts: [{
-      root: relativeRoot,
-      alphaChanges: [{ path: relativeRoot, old: { kind: 'directory' }, new: null }],
-      betaChanges: [{ path: `${relativeRoot}/node_modules`, old: null, new: { kind: 'untracked' } }],
-    }] } },
-    sourceDir, stackBaseDir: fixture.path('stack'), env: envFor(fixture.root),
-  }, {
-    // Execute the actual remote repair shell against disposable fixture paths.
+  const repoDir = fixture.path('replica');
+  const root = 'packages/plugins/retired-plugin';
+  const candidate = join(repoDir, root);
+  const modules = join(candidate, 'node_modules');
+  await mkdir(sourceDir);
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', sourceDir, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '--quiet');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '--quiet', '-m', 'cut');
+  await mkdir(modules, { recursive: true });
+  await writeFile(join(modules, 'marker'), 'ignored artifact');
+  const target = { name: 'worker', platform: 'posix', repoDir };
+  const conflict = { root, alphaChanges: [{ path: root, old: { kind: 'directory' }, new: null }],
+    betaChanges: [{ path: `${root}/node_modules`, old: null, new: { kind: 'untracked' } }] };
+  const session = { name: resolveMutagenSessionName(target.name, sourceDir), mode: 'one-way-replica', paused: false,
+    status: 'watching', successfulCycles: 1, alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true } };
+  const actions = [];
+  let conflicts = [conflict];
+  const repair = onWait => repairRecoverableDevTargetSyncConflicts({ target, sourceDir,
+    stackBaseDir: fixture.path('stack'), env: envFor(fixture.root), onWait }, {
+    // Only Mutagen and SSH transport are boundaries. The repair body is the
+    // production shell running against a disposable replica directory.
     runCommand: async ({ commandArgs }) => {
+      actions.push('repair');
       const result = spawnSync(commandArgs[0], commandArgs.slice(1), { encoding: 'utf8' });
       assert.ifError(result.error);
-      return { code: result.status };
+      return { code: result.status, out: result.stdout };
     },
-    runControl: async ({ args }) => { controls.push(args.slice(0, 2)); return { code: 0 }; },
+    runControl: async ({ args }) => {
+      actions.push(args[1]);
+      if (args[1] === 'flush') conflicts = [];
+      return { code: 0, out: JSON.stringify([{ ...session, conflicts }]) };
+    },
   });
-  assert.deepEqual(await repair(), { repaired: true, roots: [relativeRoot] });
-  assert.deepEqual(controls, [['sync', 'reset'], ['sync', 'flush']]);
-  controls.length = 0;
-  await writeFile(candidate, 'unrelated replacement');
-  await assert.rejects(repair(), /refused stale replica artifact repair/);
-  assert.equal(await readFile(candidate, 'utf8'), 'unrelated replacement');
-  assert.deepEqual(controls, [], 'refused repair must not reset or flush');
-  await rm(candidate);
-  await symlink(fixture.path('missing-destination'), candidate);
-  await assert.rejects(repair(), /refused stale replica artifact repair/);
-  assert.deepEqual(controls, [], 'a dangling symlink is not an absent root');
-  await rm(candidate);
-  await mkdir(candidate);
-  await assert.rejects(repair(), /refused stale replica artifact repair/);
-  assert.deepEqual(controls, [], 'an unmarked directory must be preserved');
-  await mkdir(join(candidate, 'node_modules'));
-  assert.deepEqual(await repair(), { repaired: true, roots: [relativeRoot] });
-  await assert.rejects(readFile(candidate), { code: 'ENOENT' });
-  assert.deepEqual(controls, [['sync', 'reset'], ['sync', 'flush']]);
+  return { sourceDir, root, candidate, modules, actions, git, repair };
+}
+
+test('concurrent reload preflights repair a stranded node_modules once and recheck synchronization', { skip: process.platform === 'win32' }, async t => {
+  const { repair, root, candidate, actions } = await createStrandedMirrorFixture(t);
+  const waits = [];
+  const results = await Promise.all([repair(wait => waits.push(wait)), repair(wait => waits.push(wait))]);
+  assert.equal(results.filter(result => result.repaired).length, 1);
+  assert.deepEqual(waits, [{ status: 'wait', code: 'stranded_replica_node_modules', target: 'worker', paths: [`${root}/node_modules`] }]);
+  assert.deepEqual(await readdir(candidate), []);
+  assert.deepEqual(actions, ['list', 'repair', 'flush', 'list', 'list']);
 });
 
-test('recoverable conflict repair refuses when the alpha source root exists again', async (t) => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-sync-service-' });
-  let ran = false;
-  const result = await repairRecoverableDevTargetSyncConflicts({
-    target: { name: 'mac', platform: 'posix', repoDir: '/remote/repo' },
-    status: {
-      session: {
-        mode: 'one-way-replica',
-        conflicts: [{
-          root: 'packages/plugins/retired-plugin',
-          alphaChanges: [{
-            path: 'packages/plugins/retired-plugin',
-            old: { kind: 'directory' },
-            new: null,
-          }],
-          betaChanges: [{
-            path: 'packages/plugins/retired-plugin/node_modules',
-            old: null,
-            new: { kind: 'untracked' },
-          }],
-        }],
-      },
-    },
-    sourceDir: '/source/repo',
-    stackBaseDir: '/stack',
-    env: envFor(root),
-  }, {
-    pathExists: () => true,
-    runCommand: async () => { ran = true; return { code: 0 }; },
-    runControl: async () => { ran = true; return { code: 0 }; },
+test('replica preflight leaves the worker untouched if the package reappears or HEAD names it', { skip: process.platform === 'win32' }, async t => {
+  const { repair, sourceDir, root, modules, actions, git } = await createStrandedMirrorFixture(t);
+  await repair(async wait => {
+    assert.equal(wait.status, 'wait');
+    const path = join(sourceDir, root, 'package.json');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, '{}');
+    git('add', '--', root);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'restore package');
+    // HEAD protects the package even if its working directory disappears again.
+    await rm(join(sourceDir, root), { recursive: true });
   });
-
-  assert.deepEqual(result, { repaired: false, roots: [] });
-  assert.equal(ran, false);
+  assert.equal(await readFile(join(modules, 'marker'), 'utf8'), 'ignored artifact');
+  assert.deepEqual(actions, ['list', 'flush', 'list']);
 });
 
-test('recoverable conflict repair skips a root that reappeared without blocking other safe roots', async (t) => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-sync-service-' });
-  const repairedRoots = [];
-  const result = await repairRecoverableDevTargetSyncConflicts({
-    target: { name: 'mac', platform: 'posix', repoDir: '/remote/repo' },
-    status: {
-      session: {
-        mode: 'one-way-replica',
-        conflicts: [
-          {
-            root: 'packages/plugins/reappeared-plugin',
-            alphaChanges: [{
-              path: 'packages/plugins/reappeared-plugin',
-              old: { kind: 'directory' },
-              new: null,
-            }],
-            betaChanges: [{
-              path: 'packages/plugins/reappeared-plugin/node_modules',
-              old: null,
-              new: { kind: 'untracked' },
-            }],
-          },
-          {
-            root: 'packages/plugins/retired-plugin',
-            alphaChanges: [{
-              path: 'packages/plugins/retired-plugin',
-              old: { kind: 'directory' },
-              new: null,
-            }],
-            betaChanges: [{
-              path: 'packages/plugins/retired-plugin/dist',
-              old: null,
-              new: { kind: 'untracked' },
-            }],
-          },
-        ],
-      },
-    },
-    sourceDir: '/source/repo',
-    stackBaseDir: '/stack',
-    env: envFor(root),
-  }, {
-    pathExists: (path) => path.endsWith('/reappeared-plugin'),
-    runCommand: async ({ commandArgs }) => {
-      repairedRoots.push(commandArgs[5]);
-      return { code: 0 };
-    },
-    runControl: async () => ({ code: 0 }),
-  });
-
-  assert.deepEqual(result, {
-    repaired: true,
-    roots: ['packages/plugins/retired-plugin'],
-  });
-  assert.deepEqual(repairedRoots, ['packages/plugins/retired-plugin']);
+test('mirror repair refuses any authored sibling and does not delete it or node_modules', { skip: process.platform === 'win32' }, async t => {
+  const { repair, candidate, modules, actions } = await createStrandedMirrorFixture(t);
+  const authored = join(candidate, 'local.ts');
+  await writeFile(authored, '// another lane owns these bytes');
+  await assert.rejects(repair(), /refused stale replica artifact repair.*retired-plugin/);
+  assert.equal(await readFile(authored, 'utf8'), '// another lane owns these bytes');
+  assert.equal(await readFile(join(modules, 'marker'), 'utf8'), 'ignored artifact');
+  assert.deepEqual(actions, ['list', 'repair']);
 });
 
 test('sibling command sync skips an unreachable worker and prepares the reachable ones', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-command-sync-unreachable-' });
   const bin = fixture.path('bin');
   await mkdir(bin);
+  await installCommandReplicaExecutor(fixture, bin);
   // External boundaries only: SSH (one host refuses, as sshd does when it is
   // down or out of disk) and Mutagen. Directory setup and replica safety
   // observations run their real shell commands on this host.
@@ -846,7 +764,7 @@ test('sibling command sync skips an unreachable worker and prepares the reachabl
   const flushed = fixture.path('flushed');
   const env = { ...process.env, ...envFor(fixture.root), PATH: `${bin}:${process.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: '', HSTACK_TEST_FLUSHED: flushed };
   const target = name => ({ name, platform: 'posix', ssh: `${name}-host`, repoDir: fixture.path(`mirror-${name}`),
-    executorRepoDir: fixture.path('primary'), cliHomeDir: fixture.path(`home-${name}`) });
+    executorRepoDir: fixture.path('primary'), cliHomeDir: fixture.path(`home-${name}`), remotePath: [bin, ...process.env.PATH.split(':')] });
   const [dead, live] = [target('dead'), target('live')];
   const stackBaseDir = fixture.path('command-stack');
   await mkdir(stackBaseDir);
@@ -860,5 +778,96 @@ test('sibling command sync skips an unreachable worker and prepares the reachabl
   await prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [dead, live], env });
   assert.deepEqual((await readFile(flushed, 'utf8')).trim().split('\n'), [resolveMutagenSessionName('live', sourceDir)]);
   // With no reachable worker there is nothing to prepare: fail closed.
-  await assert.rejects(prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [dead], env }));
+  await assert.rejects(prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [dead], env }), error => {
+    assert.equal(error.code, 'DEV_TARGET_REPLICA_BOOTSTRAP_FAILED');
+    assert.deepEqual(error.targets, ['dead']);
+    assert.ok(error instanceof AggregateError);
+    return true;
+  });
 });
+
+async function reconnectFixture(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sync-reconnect-' });
+  const sourceDir = fixture.path('source');
+  const stackBaseDir = fixture.path('stack');
+  const bin = fixture.path('bin');
+  await Promise.all([mkdir(sourceDir), mkdir(stackBaseDir), mkdir(bin)]);
+  await writeFile(join(sourceDir, 'package.json'), '{}');
+  const targets = ['offline', 'live', 'cold'].map(name => ({
+    name, platform: 'posix', ssh: `${name}-host`, repoDir: fixture.path(`mirror-${name}`),
+    cliHomeDir: fixture.path(`home-${name}`), remotePath: [bin, ...process.env.PATH.split(':')],
+    executorRepoDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+  }));
+  const config = parseDevTargetsConfig({ version: 3, targets,
+    commandExecution: { mode: 'auto', targets: targets.map(target => target.name), fallback: 'local' } });
+  await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify(config));
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.root, PATH: `${bin}:${process.env.PATH}`,
+    DBUS_SESSION_BUS_ADDRESS: '', HSTACK_TEST_SESSIONS: fixture.path('sessions.json'),
+    HSTACK_TEST_CATALOG: fixture.path('catalog.json'), HSTACK_TEST_CALLS: fixture.path('calls.jsonl') };
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
+  env.HSTACK_TEST_PROJECT = runtime.projectFile;
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  const project = renderMutagenProject({ sourceDir, targets: config.targets.slice(0, 2), config,
+    ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER });
+  await writeFile(runtime.projectFile, project);
+  await writeFile(`${runtime.projectFile}.lock`, 'proj_current');
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready',
+    targets: Object.fromEntries(targets.slice(0, 2).map(target => [target.name, { state: 'ready' }])) }));
+  for (const target of targets.slice(0, 2)) {
+    await mkdir(target.repoDir);
+    await writeFile(join(target.repoDir, 'package.json'), '{}');
+  }
+  const sessions = targets.map(target => ({
+    identifier: `sync_${target.name}`, name: resolveMutagenSessionName(target.name, sourceDir),
+    labels: { 'io.mutagen.project': 'proj_current' }, mode: 'one-way-replica', paused: false,
+    status: target.name === 'live' ? 'watching' : 'connecting-beta', successfulCycles: 1,
+    alpha: { protocol: 'local', path: sourceDir, connected: true, scanned: true },
+    beta: { protocol: 'ssh', host: target.ssh, path: target.repoDir, connected: target.name === 'live', scanned: true },
+  }));
+  await writeFile(env.HSTACK_TEST_SESSIONS, JSON.stringify(sessions.slice(0, 2)));
+  await writeFile(env.HSTACK_TEST_CATALOG, JSON.stringify(sessions));
+  // Only external processes are replaced. Real preparation, admission,
+  // membership reconciliation and Mutagen public-model parsing stay composed.
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nfor arg; do case "$arg" in offline-host|cold-host) exit 255;; esac; done\nfor command; do :; done\nexec /bin/sh -c "$command"\n');
+  await writeFile(fixture.path('mutagen.mjs'), [
+    'import fs from "node:fs";',
+    'const args = process.argv.slice(2); const [family, action] = args;',
+    'fs.appendFileSync(process.env.HSTACK_TEST_CALLS, JSON.stringify(args) + "\\n");',
+    'const state = process.env.HSTACK_TEST_SESSIONS;',
+    'let sessions = JSON.parse(fs.readFileSync(state, "utf8"));',
+    'if (family === "project" && action === "terminate") sessions = [];',
+    'if (family === "project" && action === "start") {',
+    '  const project = fs.readFileSync(process.env.HSTACK_TEST_PROJECT, "utf8");',
+    '  sessions = JSON.parse(fs.readFileSync(process.env.HSTACK_TEST_CATALOG, "utf8")).filter(s => project.includes("  " + s.name + ":\\n"));',
+    '}',
+    'fs.writeFileSync(state, JSON.stringify(sessions));',
+    'if (family === "sync" && action === "list") {',
+    '  const selected = args[2] === "--template" ? sessions : sessions.filter(s => s.name === args[2]);',
+    '  if (args[args.indexOf("--template") + 1] === "{{json .}}") console.log(JSON.stringify(selected));',
+    '  else for (const s of selected) console.log(`${s.name}|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|1|ok|0|0`);',
+    '}',
+  ].join('\n'));
+  await writeFile(join(bin, 'mutagen'), `#!/bin/sh\nexec '${process.execPath}' '${fixture.path('mutagen.mjs')}' "$@"\n`);
+  await Promise.all(['ssh', 'mutagen'].map(name => chmod(join(bin, name), 0o700)));
+  return { stackBaseDir, sourceDir, targets: config.targets, env, runtime, project };
+}
+
+for (const entry of ['service start', 'command preparation']) {
+  test(`${entry} keeps admitted disconnected sessions and excludes an unprepared new target`, { skip: process.platform === 'win32' }, async t => {
+    const input = await reconnectFixture(t);
+    if (entry === 'service start') {
+      const result = await startDevTargetSyncService({ ...input, detached: true });
+      assert.equal(result.statuses.find(status => status.target === 'offline').status.state, 'unhealthy');
+    } else {
+      const result = await prepareDevTargetCommandSync(input);
+      assert.deepEqual(result.excludedTargets, ['offline', 'cold']);
+    }
+    assert.equal(await readFile(input.runtime.projectFile, 'utf8'), input.project,
+      'an SSH preparation failure must not withdraw an unchanged admitted mirror');
+    const sessions = JSON.parse(await readFile(input.env.HSTACK_TEST_SESSIONS, 'utf8'));
+    assert.deepEqual(sessions.map(session => session.identifier), ['sync_offline', 'sync_live']);
+    const calls = (await readFile(input.env.HSTACK_TEST_CALLS, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.filter(args => args[1] === 'terminate' || args[1] === 'start').length, 0,
+      'unchanged admitted endpoints must reconnect without project replacement');
+  });
+}

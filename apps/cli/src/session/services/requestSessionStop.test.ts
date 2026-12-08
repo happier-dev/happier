@@ -9,6 +9,7 @@ import { reloadConfiguration } from '@/configuration';
 // Load the real CLI graph during collection, not inside each timed stop operation.
 // Configuration has an explicit reload boundary for the per-test Happier home.
 import './requestSessionStop';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const {
   fetchSessionByIdCompatMock,
@@ -72,7 +73,7 @@ vi.mock('@/integrations/terminal/host/defaultAdapters', () => ({
   createDefaultTerminalHostAdapterInventory: vi.fn(async () => ({
     adapters: {
       zellij: { kind: 'zellij', dispose: disposeTerminalHostMock },
-      windows_console: { kind: 'windows_console', dispose: disposeTerminalHostMock },
+      pty: { kind: 'pty', dispose: disposeTerminalHostMock },
     },
   })),
 }));
@@ -130,7 +131,7 @@ describe('requestSessionStop', () => {
     });
 
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: 'sess',
     })).resolves.toEqual({
@@ -162,7 +163,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({ credentials, idOrPrefix: sessionId })).resolves.toEqual({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId })).resolves.toEqual({
       ok: true,
       sessionId,
       stopped: true,
@@ -197,7 +198,7 @@ describe('requestSessionStop', () => {
     });
 
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toMatchObject({ ok: true, sessionId, stopped: true });
@@ -238,7 +239,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({ credentials, idOrPrefix: sessionId })).resolves.toEqual({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId })).resolves.toEqual({
       ok: true,
       sessionId,
       stopped: false,
@@ -246,6 +247,7 @@ describe('requestSessionStop', () => {
         status: 'physical_stop_unconfirmed',
         reason: 'target_daemon_unavailable',
       },
+      failureCause: { phase: 'stop.owner_rpc', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
     expect(stopDaemonSessionMock).not.toHaveBeenCalled();
     expect(listSessionMarkersMock).not.toHaveBeenCalled();
@@ -292,7 +294,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    const result = await requestSessionStop({
+    const result = await requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     });
@@ -321,7 +323,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -329,6 +331,7 @@ describe('requestSessionStop', () => {
       sessionId,
       stopped: false,
       stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'transport_ambiguous' },
+      failureCause: { phase: 'stop.local_daemon', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
 
     expect(isPidSafeHappySessionProcessMock).not.toHaveBeenCalled();
@@ -346,7 +349,7 @@ describe('requestSessionStop', () => {
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
       const { requestSessionStop } = await import('./requestSessionStop');
-      await expect(requestSessionStop({
+      await expect(requestSessionStop({ stopIntent: 'explicit_stop',
         credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
         idOrPrefix: sessionId,
       })).resolves.toEqual({
@@ -465,7 +468,7 @@ describe('requestSessionStop', () => {
       sessionId: input.sessionId,
       handle: {
         attachmentId: input.attachmentId,
-        kind: 'windows_console',
+        kind: 'pty',
         sessionName: 'preserved-windows-host',
         attachMetadata: { attachStrategy: 'terminal_host', topology: 'exclusive', locality: 'same_machine', liveProbe: 'required' },
       },
@@ -493,7 +496,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({ ok: true, sessionId, stopped: true });
@@ -516,9 +519,9 @@ describe('requestSessionStop', () => {
     const markerPid = 12350;
     const processCommandHash = 'a'.repeat(64);
     await configureExactTransportAmbiguousHost({ sessionId, attachmentId: 'attachment-daemon-marker-cleanup' });
-    const { readSessionMarkerForPid, writeSessionMarker } = await import('@/daemon/sessionRegistry');
+    const { readSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     await writeSessionMarker({
-      pid: markerPid,
+      trackingKey: legacyPidSessionTrackingKey(markerPid), pid: markerPid,
       happySessionId: sessionId,
       startedBy: 'daemon',
       processCommandHash,
@@ -532,12 +535,12 @@ describe('requestSessionStop', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({ ok: true, sessionId, stopped: true });
 
-    await expect(readSessionMarkerForPid(markerPid)).resolves.toBeNull();
+    await expect(readSessionMarker(legacyPidSessionTrackingKey(markerPid))).resolves.toBeNull();
   });
 
   it.each(['not_found', 'transport_ambiguous'] as const)(
@@ -550,7 +553,7 @@ describe('requestSessionStop', () => {
       reloadConfiguration();
       const { requestSessionStop } = await import('./requestSessionStop');
 
-      await expect(requestSessionStop({
+      await expect(requestSessionStop({ stopIntent: 'explicit_stop',
         credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
         idOrPrefix: sessionId,
       })).resolves.toEqual({ ok: true, sessionId, stopped: true });
@@ -583,7 +586,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({ ok: true, sessionId, stopped: true });
@@ -630,7 +633,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -650,7 +653,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -661,6 +664,8 @@ describe('requestSessionStop', () => {
         status: 'stopped_cleanup_incomplete',
         reason: 'terminal_control_serviceability_retirement_failed',
       },
+      failureCause: { phase: 'terminal_host.disposition.retirement', errorClass: 'Error',
+        errorCode: 'account_encryption_currentness_unavailable', httpStatus: null },
     });
     expect(disposeTerminalHostMock).toHaveBeenCalledTimes(1);
   });
@@ -680,7 +685,7 @@ describe('requestSessionStop', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -694,14 +699,20 @@ describe('requestSessionStop', () => {
     });
   });
 
-  it('does not let inactive metadata manufacture success from an incomplete daemon result', async () => {
+  it.each([
+    { status: 'incomplete', reason: 'runner_exit_timeout' },
+    { status: 'incomplete', reason: 'process_owner_observation_unavailable',
+      processFailure: { phase: 'tree_capture', reason: 'read_failed' } },
+    { status: 'incomplete', reason: 'runner_exit_timeout', effectAttempted: false,
+      failureCause: { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'Error', errorCode: null, httpStatus: null } },
+  ] as const)('preserves an incomplete daemon result despite inactive metadata ($reason)', async incomplete => {
     const sessionId = 'sess_incomplete_daemon_stop';
     resolveSessionIdOrPrefixMock.mockResolvedValue({
       ok: true,
       sessionId,
       rawSession: { id: sessionId, active: true },
     });
-    stopDaemonSessionMock.mockResolvedValue({ status: 'incomplete', reason: 'runner_exit_timeout' });
+    stopDaemonSessionMock.mockResolvedValue(incomplete);
     listSessionMarkersMock.mockResolvedValue([{ pid: 12347, happySessionId: sessionId, startedBy: 'terminal' }]);
     fetchSessionByIdCompatMock.mockResolvedValue({ id: sessionId, active: false });
 
@@ -709,14 +720,16 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
       ok: true,
       sessionId,
       stopped: false,
-      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'runner_exit_timeout' },
+      ...('failureCause' in incomplete ? { failureCause: incomplete.failureCause, effectAttempted: incomplete.effectAttempted } : {}),
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: incomplete.reason,
+        ...('processFailure' in incomplete ? { processFailure: incomplete.processFailure } : {}) },
     });
 
     expect(isPidSafeHappySessionProcessMock).not.toHaveBeenCalled();
@@ -749,7 +762,7 @@ describe('requestSessionStop', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -786,7 +799,7 @@ describe('requestSessionStop', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -822,7 +835,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -848,7 +861,7 @@ describe('requestSessionStop', () => {
     reloadConfiguration();
     const { requestSessionStop } = await import('./requestSessionStop');
 
-    await expect(requestSessionStop({
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
       credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       idOrPrefix: sessionId,
     })).resolves.toEqual({
@@ -889,7 +902,7 @@ describe('requestSessionStop', () => {
       reloadConfiguration();
       const { requestSessionStop } = await import('./requestSessionStop');
 
-      await expect(requestSessionStop({
+      await expect(requestSessionStop({ stopIntent: 'explicit_stop',
         credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
         idOrPrefix: sessionId,
       })).resolves.toEqual({

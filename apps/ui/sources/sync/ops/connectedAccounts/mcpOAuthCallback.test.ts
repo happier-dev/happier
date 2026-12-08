@@ -6,17 +6,17 @@ import { completeMcpOAuthCallback } from './mcpOAuthCallback';
 const callbackUrl = `${MCP_OAUTH_CALLBACK_URL_V1}?code=code-1&state=attempt.with.dots.nonce&iss=https%3A%2F%2Fissuer.example`;
 
 describe('MCP OAuth callback controller', () => {
-    it('strips the browser URL before handing off to an app.happier.dev opener only, without an Action', async () => {
+    it('strips the browser URL before handing off to a hosted web app opener only, without an Action', async () => {
         const effects: unknown[] = [];
         const executeAction = vi.fn();
         const outcome = await completeMcpOAuthCallback({
             callbackUrl,
             browser: { replaceUrl: path => effects.push(path), close: () => effects.push('closed'),
-                opener: { origin: 'https://app.happier.dev', postMessage: (message, origin) => effects.push({ message, origin }) } },
-            account: { serverId: 'home', expectedAccountId: 'account', assertCurrent() {}, executeAction, readMachines: async () => [] },
+                opener: { origin: 'https://cloud.happier.dev', postMessage: (message, origin) => effects.push({ message, origin }) } },
+            account: { serverId: 'home', expectedAccountId: 'account', assertCurrent() {}, executeAction },
         });
         expect(outcome).toEqual({ kind: 'opener' });
-        expect(effects).toEqual(['/oauth/mcp/callback', { origin: 'https://app.happier.dev', message: {
+        expect(effects).toEqual(['/oauth/mcp/callback', { origin: 'https://cloud.happier.dev', message: {
             type: 'happier.mcp.oauth', code: 'code-1', state: 'attempt.with.dots.nonce', iss: 'https://issuer.example',
         } }, 'closed']);
         expect(executeAction).not.toHaveBeenCalled();
@@ -25,7 +25,7 @@ describe('MCP OAuth callback controller', () => {
     it('returns the full callback, not a raw code, to signed-out paste presentation', async () => {
         const replaceUrl = vi.fn();
         expect(await completeMcpOAuthCallback({ callbackUrl, browser: { replaceUrl, close() {} } }))
-            .toEqual({ kind: 'paste', callbackUrl });
+            .toEqual({ kind: 'paste', answer: callbackUrl });
         expect(replaceUrl).toHaveBeenCalledWith('/oauth/mcp/callback');
     });
 
@@ -56,27 +56,18 @@ describe('MCP OAuth callback controller', () => {
     it('preserves an explicitly empty issuer for daemon validation', async () => {
         const postMessage = vi.fn();
         expect(await completeMcpOAuthCallback({ callbackUrl: `${MCP_OAUTH_CALLBACK_URL_V1}?code=code&state=attempt.nonce&iss=`,
-            browser: { replaceUrl() {}, close() {}, opener: { origin: 'https://app.happier.dev', postMessage } } }))
+            browser: { replaceUrl() {}, close() {}, opener: { origin: 'https://cloud.happier.dev', postMessage } } }))
             .toEqual({ kind: 'opener' });
-        expect(postMessage).toHaveBeenCalledWith({ type: 'happier.mcp.oauth', code: 'code', state: 'attempt.nonce', iss: '' }, 'https://app.happier.dev');
+        expect(postMessage).toHaveBeenCalledWith({ type: 'happier.mcp.oauth', code: 'code', state: 'attempt.nonce', iss: '' }, 'https://cloud.happier.dev');
     });
 
-    it('rejects retired Account custody before inventory or Action work', async () => {
-        const readMachines = vi.fn(async () => []);
+    it('rejects retired Account custody before Action work', async () => {
+        const executeAction = vi.fn();
         await expect(completeMcpOAuthCallback({ callbackUrl, account: {
-            serverId: 'home', expectedAccountId: 'old-account', readMachines,
+            serverId: 'home', expectedAccountId: 'old-account', executeAction,
             assertCurrent: () => { throw new Error('account_retired'); },
         } })).rejects.toThrow('account_retired');
-        expect(readMachines).not.toHaveBeenCalled();
-    });
-
-    it('rechecks Account custody after machine discovery before completing on a successor Account', async () => {
-        let retired = false;
-        await expect(completeMcpOAuthCallback({ callbackUrl, account: {
-            serverId: 'home', expectedAccountId: 'old-account',
-            assertCurrent() { if (retired) throw new Error('account_retired'); },
-            async readMachines() { retired = true; return [{ id: 'machine', active: true }]; },
-        } })).rejects.toThrow('account_retired');
+        expect(executeAction).not.toHaveBeenCalled();
     });
 
 });

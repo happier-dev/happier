@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  assertReleaseRingActive,
   formatPublicReleaseChannel,
   formatPublicReleaseChannelChoices,
   getPublicReleaseRingEntry,
@@ -56,6 +57,7 @@ function main() {
     fail(`--channel must be ${JSON.stringify(formatPublicReleaseChannelChoices())} (got: ${requestedChannel || '<empty>'})`);
   }
 
+  assertReleaseRingActive(channel);
   const sourceRef = resolvePublicReleaseSourceRef(channel, values['source-ref']);
   const entry = getPublicReleaseRingEntry(channel);
   const payload = {

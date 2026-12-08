@@ -1,5 +1,5 @@
 import { resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerModelsV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { normalizeConnectedServiceSelectionInput } from '../../../connect/normalizeConnectedServiceSelectionInput.js';
 import { actionInputIssueFailure } from '../actionInputValidation.js';
@@ -10,23 +10,29 @@ import { readFailureEnvelopeDetails } from '../actionFailureEnvelope.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
-import { DetachedExecutionRunSendInputSchema, ExecutionRunPermissionRespondInputSchema } from '../../actionSpecs.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ExecutionRunCallOptions } from '../executionRuns.js';
 import { normalizeId } from '../inputReading.js';
 import { ExecutionRunCancelTurnRequestSchema } from '../../../execution/runs/cancelTurn.js';
 import { ExecutionRunWaitConditionSchema } from '../../../execution/runs/waitForTerminal.js';
 import type { DispatchFacts } from '../coreInvocation.js';
 import type { CoreInvocation, PreparedCoreAdmission } from '../coreInvocation.js';
+import type { ActionId } from '../../actionIds.js';
+import { readOfferedPermissionFollowUp, completeOfferedPermissionChoice } from '../session/controls.js';
+import { projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 
 
 
 export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   dispatchFacts: DispatchFacts;
-  startExecutionRunWithSelection: (sessionId: Parameters<ActionExecutorDeps['executionRunStart']>[0], input: Parameters<ActionExecutorDeps['executionRunStart']>[1], opts: Parameters<ActionExecutorDeps['executionRunStart']>[2], context: ActionExecutorContext) => ReturnType<ActionExecutorDeps['executionRunStart']>;
+  startExecutionRunWithSelection: (sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0], input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1], opts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2], context: ActionExecutorContext) => ReturnType<NonNullable<ActionExecutorDeps['executionRunStart']>>;
+  executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, parsed, ctx, deps, data, dispatchFacts, startExecutionRunWithSelection } = inv;
 
         if (actionId === 'execution.run.start') {
+          const waitForCompletion = data.waitForCompletion === true ? deps.executionRunWait : undefined;
+          if (data.waitForCompletion === true && !waitForCompletion) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveExecutionRunScope(parsed.data, ctx);
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -147,22 +153,23 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           }
           let rawStartResult: unknown;
           if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts, workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
+          let startResult: ActionExecuteResult;
           try {
             dispatchFacts.executionRunStartDispatched = true;
             rawStartResult = await startExecutionRunWithSelection(sessionId, request, dispatchOpts, ctx);
+            const returnedIdentity = readCompleteExecutionRunStartIdentity(rawStartResult);
+            startResult = returnedIdentity
+              ? { ok: true, result: returnedIdentity }
+              : completeExecutionRunServiceActionResult(actionId, rawStartResult);
           } catch (error) {
-            const failure = normalizeActionExecutorThrownError(error);
+            const failure = normalizeActionExecutorThrownError(error, 'execution.run.start');
             const details = readFailureEnvelopeDetails(readRecord(error));
             return classifyExecutionRunStartFailure(
-              { ok: false, errorCode: failure.errorCode, error: failure.error, ...(details !== undefined ? { details } : {}) },
+              { ok: false, ...failure, ...(details !== undefined ? { details } : {}) },
               readExecutionRunStartRunCreation(details),
               error,
             );
           }
-          const returnedIdentity = readCompleteExecutionRunStartIdentity(rawStartResult);
-          const startResult: ActionExecuteResult = returnedIdentity
-            ? { ok: true, result: returnedIdentity }
-            : completeExecutionRunServiceActionResult(actionId, rawStartResult);
           if (!startResult.ok) {
             return classifyExecutionRunStartFailure(
               startResult,
@@ -174,6 +181,10 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           const res = startResult.result;
           const serviceFailure = readRecord(res);
           if (serviceFailure.ok === false) {
+            const projectedFailure = completeExecutionRunServiceActionResult(actionId, res);
+            if (!projectedFailure.ok) return classifyExecutionRunStartFailure(projectedFailure,
+              hasExecutionRunStartIdentityEvidence(rawStartResult)
+                ? 'outcomeUnknown' : readExecutionRunStartRunCreation(projectedFailure.details));
             const failure = readFanoutStartError(res);
             const details = readFailureEnvelopeDetails(serviceFailure);
             return {
@@ -203,14 +214,15 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             ok: true,
             result: parsedStartResponse.data,
           };
-          if (data.waitForCompletion !== true) return admittedStartResult;
+          ctx.onExecutionRunStarted?.(parsedStartResponse.data.runId);
+          if (!waitForCompletion) return admittedStartResult;
 
           const runId = parsedStartResponse.data.runId;
           // The waiter is a client concern: compose the existing scoped waiter
           // after a successful start without turning caller cancellation into a
           // run stop. A typed timeout remains nested under the accepted run.
           try {
-            const rawWait = await deps.executionRunWait(sessionId, {
+            const rawWait = await waitForCompletion(sessionId, {
               runId,
               ...(typeof data.waitTimeoutSeconds === 'number'
                 ? { timeoutSeconds: data.waitTimeoutSeconds }
@@ -231,6 +243,10 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               result: ExecutionRunStartResponseSchema.parse({ ...parsedStartResponse.data, wait: wait.data }),
             };
           } catch (error) {
+            try {
+              deps.recordActionOutputDiagnostic?.({ source: 'action.execution_run.start.wait', phase: 'action.execution_run.start.wait', issues: [],
+                failureCause: projectActionFailureCauseV1(error, 'action.execution_run.start.wait', { allowUnknownErrorCode: false }) });
+            } catch { /* Diagnostics cannot replace the accepted Run result. */ }
             return {
               ok: true,
               result: ExecutionRunStartResponseSchema.parse({
@@ -244,6 +260,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'execution.run.list') {
+          if (!deps.executionRunList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveExecutionRunScope(parsed.data, ctx);
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -263,6 +280,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'execution.run.get') {
+          if (!deps.executionRunGet) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveExecutionRunScope(parsed.data, ctx);
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -288,7 +306,8 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'execution.run.send') {
-          const detachedInput = DetachedExecutionRunSendInputSchema.parse(parsed.data);
+          if (!deps.detachedExecutionRunSend) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          const detachedInput = parsed.data as AdmittedActionInputById[typeof actionId];
           const sessionId = detachedInput.sessionId;
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -369,11 +388,24 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             ? bindAgentExistingExecutionRunAuthority(ctx, opts)
             : { ok: true as const, opts };
           if (!existingAuthority.ok) return existingAuthority.error;
-          const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, existingAuthority.opts, { startAndWait: false });
-          if (!capability.ok) return capability;
           let start = data.start ? withoutExecutionRunScope(data.start) : undefined;
-          let dispatchOpts = capability.opts;
+          let dispatchOpts = existingAuthority.opts;
           if (start) {
+            const exactInputResults = start.localInputId !== undefined || start.resultContract !== undefined;
+            const runScopedAgentBindings = start.roleId !== undefined || start.launchProfileId !== undefined
+              || start.teamCredentialModel !== undefined || (start.intent === 'agent' && (
+                start.cwd !== undefined || start.capabilitySelection !== undefined || start.modelId !== undefined
+                || start.modelSelection !== undefined || start.sessionConfigOptionOverrides !== undefined
+                || start.connectedServices !== undefined));
+            const secretReferenceOverlay = start.secretReferenceOverlay !== undefined;
+            const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, dispatchOpts, {
+              startAndWait: false, exactInputResults, runScopedAgentBindings, secretReferenceOverlay,
+            });
+            if (!capability.ok) return capability;
+            dispatchOpts = capability.opts;
+            start = { ...start, launchOrigin: resolveExecutionRunLaunchOrigin(ctx) };
+            const modelNotGranted = refuseExecutionRunStartOutsideCallerModelsV1(start, ctx);
+            if (modelNotGranted) return modelNotGranted;
             const executionRunPermission = resolveAgentExecutionRunPermission(
               ctx,
               start.permissionMode,
@@ -395,6 +427,9 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
                 causalPermissionAuthority: executionRunPermission.causalPermissionAuthority,
               };
             }
+            if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts,
+              workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext,
+              workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
           }
           const res = await deps.executionRunEnsureOrStart(sessionId, {
             ...(data.runId ? { runId: data.runId } : {}),
@@ -523,6 +558,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'execution.run.stop') {
+          if (!deps.executionRunStop) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveExecutionRunScope(parsed.data, ctx);
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -537,7 +573,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           );
           const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, opts, { startAndWait: false });
           if (!capability.ok) return capability;
-          const res = await deps.executionRunStop(sessionId, { runId: data.runId }, capability.opts);
+          const res = await deps.executionRunStop(sessionId, { runId: data.runId, ...(data.sideQuestion === true ? { sideQuestion: true } : {}) }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
 
@@ -545,11 +581,24 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           if (!deps.executionRunPermissionRespond) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:execution.run.permission.respond' };
           }
-          const request = ExecutionRunPermissionRespondInputSchema.parse(parsed.data);
-          return completeActionResult(await deps.executionRunPermissionRespond(request, ctx));
+          const request = parsed.data as AdmittedActionInputById[typeof actionId];
+          let followUp: Parameters<typeof completeOfferedPermissionChoice>[1];
+          if ('nativeChoice' in request) {
+            const current = await inv.executeFollowUp('execution.run.get', { sessionId: null, runId: request.runId }, ctx);
+            if (!current.ok) return current;
+            const run = ExecutionRunGetResponseSchema.safeParse(current.result);
+            if (!run.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+            const occurrence = run.data.run.attention?.requests?.find(candidate => candidate.requestId === request.requestId);
+            followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices ?? undefined, request.nativeChoice);
+          }
+          return await completeOfferedPermissionChoice(
+            completeActionResult(await deps.executionRunPermissionRespond(request, ctx)), followUp,
+            (id, input) => inv.executeFollowUp(id, input, ctx),
+          );
         }
 
         if (actionId === 'execution.run.action') {
+          if (!deps.executionRunAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveExecutionRunScope(parsed.data, ctx);
           const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
           const opts = buildExecutionRunCallOptions(
@@ -590,6 +639,7 @@ export async function dispatchRunsDispatch2(inv: Pick<CoreInvocation, 'actionId'
   const { actionId, data, parsed, ctx, deps } = inv;
 
         if (actionId === 'execution.run.wait') {
+          if (!deps.executionRunWait) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           if (typeof data.runId !== 'string') {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, cloneElement, isValidElement, Profiler, type ReactNode } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -18,6 +18,7 @@ import {
     type TriageAdmittedSourceV1,
 } from '../actions/listEntries.js';
 import { TriageListEntriesInputV1Schema } from '../actions/listEntriesProtocol.js';
+import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
 import { listTriagePinnedEntries } from '../actions/userMarks.js';
 import {
     TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
@@ -35,7 +36,9 @@ import {
 import { refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { filterFacetOption } from './shell/toolbarMenus.test-support.js';
+import { buildTriageRouteSubPathV1, parseTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from './navigation/location.js';
 import { renderSurface as renderShellSurface } from './surface.js';
+import { invokeTriageMountedUiAction } from './mountedActions.js';
 
 /**
  * The lens controls a reader can actually reach.
@@ -125,7 +128,7 @@ function createHarness() {
         }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
             nowMs: () => Date.now(),
         });
@@ -136,28 +139,41 @@ function createHarness() {
 
 const mounted: PluginUiTestkit[] = [];
 
-async function mountShell(subPath?: string): Promise<Readonly<{
+async function mountShell(subPath?: string, onCommit?: () => void, retainLocation?: string): Promise<Readonly<{
     shell: PluginUiTestkit;
     locations: readonly string[];
+    views: readonly (string | undefined)[];
+    chooseTasks: () => ReturnType<typeof invokeTriageMountedUiAction>;
 }>> {
     const harness = createHarness();
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     const locations: string[] = [];
+    const views: (string | undefined)[] = [];
+    let tasks: ReturnType<typeof TriageMountedUiInputV1Schema.parse> | undefined;
     let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-177', mountNonce: 'fixture-mount-177' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-            surface: renderShellSurface,
+            surface: onCommit === undefined ? renderShellSurface : context => {
+                const entry = renderShellSurface({ ...context, activity: { active: true } });
+                if (!isValidElement<{ children: ReactNode }>(entry)) throw new Error('Missing surface entry');
+                // Keep the host entry outermost so the adapter can install its real shared scope.
+                return cloneElement(entry, {}, <Profiler id="triage" onRender={onCommit}>{entry.props.children}</Profiler>);
+            },
             surfaceContext: createSurfaceContextFixture(),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
             ...(subPath === undefined ? {} : { subPath }),
             handlers: {
-                publishCurrentUiContext: () => undefined,
+                publishCurrentUiContext: ({ enrichment }) => {
+                    const command = enrichment?.commands?.find(entry => entry.title === 'Tasks')?.command;
+                    if (command?.kind === 'executeAction') tasks = TriageMountedUiInputV1Schema.parse(command.input);
+                },
                 executeAction: async ({ action, input }) => await harness.executeAction({ action, input }),
-                replacePageLocation: ({ subPath: written }) => {
+                replacePageLocation: ({ subPath: written, view }) => {
                     locations.push(written);
-                    return written;
+                    views.push(view);
+                    return written === '' ? retainLocation ?? written : written;
                 },
             },
         });
@@ -166,14 +182,186 @@ async function mountShell(subPath?: string): Promise<Readonly<{
     await act(async () => {
         await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
     });
-    return { shell: fixture, locations };
+    return { shell: fixture, locations, views, chooseTasks: () => {
+        if (tasks === undefined) throw new Error('Missing mounted Tasks command');
+        return invokeTriageMountedUiAction(ephemeralSharedScope, tasks.mountId, tasks.operation, new AbortController().signal);
+    } };
 }
 
 afterEach(async () => {
     for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
+describe('the page view under a slow host location write', () => {
+    // Live READY240: the host answers each replacement, then publishes the location later; presses land between
+    // those two events in any order. Each schedule is [press, ...events] steps; the page must settle on the last press.
+    it.each([
+        ['ack, echo between every press', 'T a e P a e T a e P a e'],
+        ['echo before ack', 'T e a P e a T e a P e a'],
+        ['next press before the echo', 'T a P e a T e a P e a e'],
+        ['older echo after the newer ack', 'T a P a T e a e P a e e'],
+        ['echoes all late', 'T a P a T a P a e e e e'],
+        ['acks and echoes all late', 'T P T P a e a e a e a e'],
+        ['older echo arrives after a newer press is acked', 'T a e P a T a e P e a e'],
+        ['A → B → A is followed by browser Back', 'T a e P T P a e a e b'],
+    ])('settles the last view chosen when the host answers %s (QB-82)', async (_name, schedule) => {
+        const harness = createHarness();
+        const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
+        const acks: Array<Readonly<{ subPath: string; settle: () => void }>> = [];
+        const echoes: string[] = [];
+        let hostAt = '';
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'fixture-instance-182b', mountNonce: 'fixture-mount-182b' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface: renderShellSurface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
+                handlers: {
+                    publishCurrentUiContext: () => undefined,
+                    executeAction: async ({ action, input }) => await harness.executeAction({ action, input }),
+                    replacePageLocation: ({ subPath }) => new Promise<string>((resolve) => {
+                        echoes.push(subPath);
+                        acks.push({ subPath, settle: () => resolve(subPath) });
+                    }),
+                },
+            });
+        });
+        mounted.push(fixture);
+        await act(async () => {
+            await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
+        });
+        // The opening publication settles before the reader acts.
+        for (let step = 0; step < 4 && (acks.length > 0 || echoes.length > 0); step += 1) {
+            await act(async () => { acks.shift()?.settle(); for (let turn = 0; turn < 4; turn += 1) await Promise.resolve(); });
+            const echo = echoes.shift();
+            if (echo !== undefined) { hostAt = echo; await act(async () => { await fixture.updatePageLocation(echo); }); }
+        }
+        let last = '';
+        for (const token of schedule.split(' ')) {
+            if (token === 'T' || token === 'P') {
+                last = token === 'T' ? 'Tasks' : 'PRs & Issues';
+                await act(async () => { await fixture.press(await fixture.getByRole('radio', { name: last })); });
+            } else if (token === 'b') {
+                await expect(fixture.getByRole('radio', { name: last, state: { checked: true } })).resolves.toBeTruthy();
+                expect(hostAt).toBe('');
+                last = 'Tasks';
+                hostAt = 'tasks,mine';
+                await act(async () => { await fixture.updatePageLocation(hostAt); });
+            } else if (token === 'a') {
+                await act(async () => { acks.shift()?.settle(); for (let turn = 0; turn < 4; turn += 1) await Promise.resolve(); });
+            } else {
+                const echo = echoes.shift();
+                if (echo !== undefined) { hostAt = echo; await act(async () => { await fixture.updatePageLocation(echo); }); }
+            }
+        }
+        // Drain whatever the page still writes, answering each write then publishing it.
+        for (let step = 0; step < 12 && (acks.length > 0 || echoes.length > 0); step += 1) {
+            await act(async () => { acks.shift()?.settle(); for (let turn = 0; turn < 4; turn += 1) await Promise.resolve(); });
+            const echo = echoes.shift();
+            if (echo !== undefined) { hostAt = echo; await act(async () => { await fixture.updatePageLocation(echo); }); }
+        }
+        await expect(fixture.getByRole('radio', { name: last, state: { checked: true } })).resolves.toBeTruthy();
+        expect(hostAt.startsWith('tasks,')).toBe(last === 'Tasks');
+    });
+
+    it('settles the last view chosen while an earlier view write is still in flight (QB-82)', async () => {
+        // Live c3e5a241bcda: Tasks, PRs & Issues, Tasks, PRs & Issues 60 ms apart left the page on Tasks in 2 of 5
+        // runs. A choice equal to the last settled location wrote nothing while the opposite write was still queued,
+        // so the queued older choice landed after it.
+        const harness = createHarness();
+        const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
+        const writes: Array<Readonly<{ subPath: string; settle: () => void }>> = [];
+        const landed: string[] = [];
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'fixture-instance-182', mountNonce: 'fixture-mount-182' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface: renderShellSurface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
+                handlers: {
+                    publishCurrentUiContext: () => undefined,
+                    executeAction: async ({ action, input }) => await harness.executeAction({ action, input }),
+                    replacePageLocation: ({ subPath }) => new Promise<string>((resolve) => {
+                        writes.push({ subPath, settle: () => { landed.push(subPath); resolve(subPath); } });
+                    }),
+                },
+            });
+        });
+        mounted.push(fixture);
+        await act(async () => {
+            await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
+        });
+        const choose = async (name: string) => {
+            await act(async () => { await fixture.press(await fixture.getByRole('radio', { name })); });
+        };
+        for (const name of ['Tasks', 'PRs & Issues', 'Tasks', 'PRs & Issues']) await choose(name);
+        for (let step = 0; step < 8 && writes.length > 0; step += 1) {
+            await act(async () => { writes.shift()!.settle(); await Promise.resolve(); });
+        }
+        expect(landed.at(-1)).not.toMatch(/^tasks,/);
+        await expect(fixture.getByRole('radio', { name: 'PRs & Issues', state: { checked: true } })).resolves.toBeTruthy();
+    });
+});
+
 describe('the PRs & Issues lens controls', () => {
+    it('does no extra render or host write for ten requests for the selected view', async () => {
+        let commits = 0;
+        const { shell, chooseTasks, locations } = await mountShell('', () => { commits += 1; });
+        const initialCommits = commits;
+        await act(async () => { await expect(chooseTasks()).resolves.toEqual({ status: 'applied' }); });
+        await expect(shell.getByRole('radio', { name: 'Tasks', state: { checked: true } })).resolves.toBeDefined();
+        expect(commits).toBeGreaterThan(initialCommits);
+        const before = commits;
+        const writes = locations.length;
+        expect(writes).toBe(2);
+        for (let press = 0; press < 10; press += 1) {
+            await act(async () => { await expect(chooseTasks()).resolves.toEqual({ status: 'applied' }); });
+        }
+        expect(commits - before).toBe(0);
+        expect(locations).toHaveLength(writes);
+    });
+
+    it('clears and restores Type without dropping Source, Scope, State or Attention', async () => {
+        const filters = {
+            sources: [{ source: SOURCE }],
+            types: [{ source: SOURCE, kindId: 'pull-request' }],
+            scopes: [{ source: SOURCE, collisionScope: SCOPE }],
+            states: ['open'],
+            attention: ['none'],
+        } as const;
+        const { shell, locations } = await mountShell(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters }));
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+
+        const active = await filterFacetOption(shell, 'Type', { name: 'pull-request', state: { checked: true } });
+        await act(async () => { await shell.press(active); });
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).filters).toEqual({ ...filters, types: [] });
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+
+        const inactive = await filterFacetOption(shell, 'Type', { name: 'pull-request', state: { checked: false } });
+        await act(async () => { await shell.press(inactive); });
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).filters).toEqual(filters);
+    });
+
+    it('publishes the cold Tasks route and view once without rewriting on re-render', async () => {
+        const subPath = 'tasks,mine/q,normalizer';
+        const { shell, locations, views } = await mountShell(subPath);
+
+        expect(locations).toEqual([subPath]);
+        expect(views).toEqual(['tasks']);
+        await act(async () => {
+            await shell.updateSurface(createSurfaceContextFixture({ textScale: 1.25 }));
+        });
+        await act(async () => {
+            await shell.updateSurface(createSurfaceContextFixture({ textScale: 1 }));
+        });
+        expect(locations).toEqual([subPath]);
+        expect(views).toEqual(['tasks']);
+    });
+
     it('shows the route-carried query in a search control the reader can see', async () => {
         const { shell } = await mountShell('q,normalizer');
 

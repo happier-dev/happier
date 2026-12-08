@@ -1,25 +1,45 @@
-import { spawn } from 'child_process';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readWebLatencyTracePoint, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
+import { applyGitIdentity, gitCommandUsesIdentity, resolveScmGitIdentity } from './gitIdentity';
+import { appendGitConfigEnvironment } from './gitConfigEnvironment';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isAbsolute, relative, sep } from 'path';
-import path, { delimiter as PATH_DELIMITER } from 'node:path';
-import { accessSync, closeSync, constants as fsConstants, openSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { closeSync, openSync, realpathSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
+import { normalizeScmRepoRootRelativePath } from '@happier-dev/protocol/scm/pathScope';
 import { createScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
-import type { BackendCommandRunInput, BackendCommandRunResult, BackendCommandStreamInput } from '@happier-dev/plugin-sdk/scm/backend';
+import type { BackendCommandRunInput, BackendCommandStreamInput } from '@happier-dev/plugin-sdk/scm/backend';
 import { resolveBackendCommandMaxOutputBytes } from '@happier-dev/plugin-sdk/scm/backend';
-import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import {
     OS_USER_FILESYSTEM_ACCESS_POLICY,
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
-import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { resolveLocalExecutableOnPath } from '@/workspaces/source/localWorkspaceSource';
+import { currentWorkspaceSource, type WorkspaceChildProcess } from '@/workspaces/source/workspaceSource';
 import { isSpawnWorkingDirectoryMissing } from '@/processes/spawnFailure/classifySpawnFailure';
+import { isHostGitPush, runHostGitPush } from './gitHostTransport';
+import { readScmRequesterCredentials } from './accountScope';
+import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { isWithinScmCommandOperation, resolveScmCommandOperationInput } from './commandOperation';
+import { observeScmCommandResult, type ScmExecResult } from './commandDiagnostics';
 
-export type ScmExecResult = BackendCommandRunResult;
+export type { ScmExecResult } from './commandDiagnostics';
+
+/** A failed execution authority is not evidence that the directory is not a repo. */
+export class ScmExecUnavailableError extends Error {
+    readonly code = 'scm_exec_unavailable';
+    constructor() { super('scm_exec_unavailable'); }
+}
 
 const SCM_INSTALLABLE_KEYS = {
     git: 'dep.git',
@@ -29,7 +49,7 @@ const SCM_INSTALLABLE_KEYS = {
 function resolveScmMaxOutputBytes(inputMaxOutputBytes: number | undefined): number {
     return resolveBackendCommandMaxOutputBytes({
         inputMaxOutputBytes,
-        envValue: process.env.HAPPIER_SCM_MAX_OUTPUT_BYTES,
+        envValue: sessionProcessEnvironment().HAPPIER_SCM_MAX_OUTPUT_BYTES,
     });
 }
 
@@ -68,33 +88,11 @@ function resolveScmInstallableKey(command: string, installableKey?: string): str
     return installableKey ?? SCM_INSTALLABLE_KEYS[command as keyof typeof SCM_INSTALLABLE_KEYS] ?? `dep.${command}`;
 }
 
-function isSafeScmCommandName(command: string): boolean {
-    return /^[A-Za-z0-9._-]+$/.test(command);
-}
-
 function resolveSystemScmBinPath(command: string, env: NodeJS.ProcessEnv): string | null {
-    if (!isSafeScmCommandName(command)) return null;
-    if (process.platform === 'win32') {
-        return resolveWindowsCommandOnPath(command, env);
-    }
-
-    const pathRaw = typeof env.PATH === 'string' ? env.PATH.trim() : '';
-    if (!pathRaw) return null;
-
-    for (const dir of pathRaw.split(PATH_DELIMITER).map((entry) => entry.trim()).filter(Boolean)) {
-        const candidate = path.join(dir, command);
-        try {
-            accessSync(candidate, fsConstants.X_OK);
-            return candidate;
-        } catch {
-            // Keep searching PATH entries.
-        }
-    }
-
-    return null;
+    return resolveLocalExecutableOnPath(command, env);
 }
 
-export function runScmCommand(input: {
+export type ScmCommandInput = {
     bin: string;
     installableKey?: string;
     cwd: string;
@@ -108,9 +106,288 @@ export function runScmCommand(input: {
     stdoutConsumer?: BackendCommandStreamInput['stdoutConsumer'];
     /** Internal host-owned output file; exclusive creation, without collecting stdout. */
     stdoutFilePath?: string;
-}): Promise<ScmExecResult> {
-    const execEnv = input.env ? { ...process.env, ...input.env } : process.env;
-    const resolvedBinPath = resolveSystemScmBinPath(input.bin, execEnv);
+};
+
+/** Host-private process port; the existing Exec owner decides identity and custody. */
+export type ScmCommandRunner = (input: ScmCommandInput) => Promise<ScmExecResult>;
+
+function isGitExecutable(bin: string): boolean {
+    return path.basename(bin).toLowerCase().replace(/\.exe$/, '') === 'git';
+}
+
+/** Git skips optional writes such as status stat refresh and keeps locks required by the command. */
+function scmProcessArgs({ bin, args }: ScmCommandInput): string[] {
+    return isGitExecutable(bin) ? ['--no-optional-locks', ...args] : args;
+}
+
+const scmCommandRunner = new AsyncLocalStorage<Readonly<{ runner: ScmCommandRunner; requester: boolean }>>();
+
+/** A component default; it never replaces the runner the admitted requester selected. */
+export function runWithScmCommandRunner<T>(runner: ScmCommandRunner | undefined, run: () => T): T {
+    return runner && !scmCommandRunner.getStore()?.requester ? scmCommandRunner.run({ runner, requester: false }, run) : run();
+}
+
+/** The RPC owner's one placement decision for an admitted requester; backends below keep it. */
+export function runWithRequesterScmCommandRunner<T>(runner: ScmCommandRunner, run: () => T): T {
+    return scmCommandRunner.run({ runner, requester: true }, run);
+}
+
+export function readScmCommandRunner(): ScmCommandRunner | undefined {
+    return scmCommandRunner.getStore()?.runner;
+}
+
+/** Results computed under an admitted requester's runner are not another placement's results. */
+export function isRequesterScmCommandRunnerSelected(): boolean {
+    return scmCommandRunner.getStore()?.requester === true;
+}
+
+/** Daemon callers consume the same held policy through the incumbent Exec owner.
+ * Without a policy port the command runs as the daemon user (an admitted Manage requester). */
+export function createHostScmCommandRunner(input: Readonly<{
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    isCurrent(): boolean;
+    assertLaunchCurrent?(signal: AbortSignal): Promise<void>;
+}>): ScmCommandRunner {
+    return async command => {
+        const sessionEnvironment = sessionProcessEnvironment();
+        if (!resolveSystemScmBinPath(command.bin, sessionEnvironment)) {
+            return { success: false, stdout: '', exitCode: -1, executableMissing: true,
+                stderr: `SCM executable not found for ${resolveScmInstallableKey(command.bin, command.installableKey)} (${command.bin})` };
+        }
+        const { createStablePluginExecService } = await import('@/plugins/runtime/invocation/services/exec');
+        const environment = Object.fromEntries(Object.entries({ ...sessionEnvironment, ...command.env })
+            .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+        const exec = createStablePluginExecService({
+            environment, signal: command.signal ?? new AbortController().signal,
+            isOccurrenceCurrent: input.isCurrent, agentIsolation: input.agentIsolation,
+            assertLaunchCurrent: input.assertLaunchCurrent,
+            async resolvePath() { throw new Error('SCM requires an absolute working directory'); },
+            async resolveExecutable() { throw new Error('SCM requires a resolved system tool'); },
+            systemTools: { async resolve(request) {
+                const executablePath = resolveSystemScmBinPath(request.toolId, sessionEnvironment);
+                if (!executablePath) throw Object.assign(new Error('SCM executable is unavailable'), { code: 'scm_executable_missing' });
+                return { grantId: `scm:${request.toolId}`, toolId: request.toolId, displayName: request.toolId,
+                    source: 'system', executablePath, launch: { kind: 'binary', executablePath } };
+            } },
+        });
+        return createScmCommandRunnerFromExecService(exec)(command);
+    };
+}
+
+/** Adapt streams only; identity, launch authorization and process custody stay at Exec. */
+export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCommandRunner {
+    return async input => {
+        if (input.stdoutFilePath && (input.stdoutConsumer || input.stdinInteraction)) {
+            return { success: false, stdout: '', stderr: 'SCM stdout file cannot be combined with a stdout consumer or interaction', exitCode: -1 };
+        }
+        const tool = await exec.systemTools.resolve({ toolId: input.bin, purpose: 'scm', cwd: input.cwd, signal: input.signal });
+        const maxOutputBytes = resolveScmMaxOutputBytes(input.maxOutputBytes);
+        const cancellation = new AbortController();
+        const abort = () => cancellation.abort();
+        input.signal?.addEventListener('abort', abort, { once: true });
+        if (input.signal?.aborted) abort();
+        let descriptor: number | undefined;
+        let timedOut = false;
+        let outputLimitExceeded = false;
+        let stoppedEarly = false;
+        let interactionStarted = false;
+        let interactionResponded = false;
+        let finished = false;
+        let pendingLine = '';
+        let stdout = '';
+        let stderr = '';
+        let streamError = '';
+        let bytes = 0;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            if (input.stdoutFilePath) descriptor = openSync(input.stdoutFilePath, 'wx', 0o600);
+            const child = await exec.spawn({ executable: tool.executable, args: scmProcessArgs(input), cwd: input.cwd,
+                env: Object.fromEntries(Object.entries(input.env ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+                maxStdoutBytes: 0, maxStderrBytes: 0,
+            }, { signal: cancellation.signal });
+            if (input.timeoutMs !== undefined) {
+                timer = setTimeout(() => { timedOut = true; abort(); }, input.timeoutMs);
+            }
+            const subscription = child.onOutput(chunk => {
+                if (finished || stoppedEarly || outputLimitExceeded || streamError) return;
+                const buffer = Buffer.from(chunk.data);
+                // File output is streamed to the host-owned descriptor, as in the
+                // incumbent direct path; only stderr consumes the capture budget.
+                if (chunk.stream === 'stdout' && descriptor !== undefined) {
+                    try { writeSync(descriptor, buffer); } catch (error) {
+                        streamError = error instanceof Error ? error.message : String(error); abort();
+                    }
+                    return;
+                }
+                const remaining = Math.max(0, maxOutputBytes - bytes);
+                const admitted = buffer.subarray(0, remaining);
+                bytes += admitted.length;
+                if (chunk.stream === 'stderr') stderr += admitted.toString();
+                else {
+                    try {
+                        if (input.stdoutConsumer) {
+                            if (input.stdoutConsumer(admitted) === 'stop') { stoppedEarly = true; abort(); }
+                        } else stdout += admitted.toString();
+                        const interaction = input.stdinInteraction;
+                        if (interaction && !interactionStarted) {
+                            pendingLine += admitted.toString();
+                            let newline: number;
+                            while ((newline = pendingLine.indexOf('\n')) >= 0) {
+                                const line = pendingLine.slice(0, newline).replace(/\r$/, '');
+                                pendingLine = pendingLine.slice(newline + 1);
+                                if (line !== interaction.readyLine) continue;
+                                interactionStarted = true;
+                                void Promise.resolve().then(() => finished || cancellation.signal.aborted ? undefined : interaction.respond())
+                                    .then(async response => {
+                                        if (response === undefined || finished || cancellation.signal.aborted) return;
+                                        await child.write(Buffer.from(response));
+                                        interactionResponded = true;
+                                        await child.closeStdin();
+                                    }).catch(error => {
+                                        if (finished) return;
+                                        streamError = error instanceof Error ? error.message : String(error);
+                                        void child.closeStdin();
+                                    });
+                                break;
+                            }
+                        }
+                    } catch (error) { streamError = error instanceof Error ? error.message : String(error); abort(); }
+                }
+                if (buffer.length > remaining && !stoppedEarly) {
+                    outputLimitExceeded = true;
+                    stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
+                    abort();
+                }
+            });
+            try {
+                if (input.stdin !== undefined) await child.write(Buffer.from(input.stdin));
+                if (!input.stdinInteraction) await child.closeStdin();
+                const result = await child.wait();
+                finished = true;
+                const observed = result.termination.observed;
+                const exitCode = observed.kind === 'exit' ? observed.exitCode : -1;
+                const aborted = input.signal?.aborted === true;
+                return { success: (exitCode === 0 || stoppedEarly) && !timedOut && !aborted && !outputLimitExceeded
+                        && !streamError && (!input.stdinInteraction || interactionResponded),
+                    stdout, stderr: [stderr, streamError || (observed.kind === 'failed' ? observed.diagnostic.code : '')
+                        || (aborted ? 'SCM command was aborted' : '')].filter(Boolean).join('\n'),
+                    exitCode: input.stdinInteraction && (aborted || timedOut) ? -1 : exitCode,
+                    timedOut, aborted, outputLimitExceeded,
+                    ...(observed.kind === 'signal' ? { signal: observed.signal } : {}),
+                    ...(observed.kind === 'failed' && observed.diagnostic.code === 'PLUGIN_EXEC_PROCESS_FAILED' && !aborted && !timedOut && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}),
+                    ...(input.stdoutConsumer ? { stoppedEarly } : {}),
+                };
+            } finally { finished = true; subscription.dispose(); await child.dispose(); }
+        } finally {
+            clearTimeout(timer);
+            input.signal?.removeEventListener('abort', abort);
+            if (descriptor !== undefined) closeSync(descriptor);
+        }
+    };
+}
+
+/** The host refused to start the command; `actionErrorCode` is the typed refusal (e.g. Agent isolation). */
+export class ScmExecutionRefusedError extends Error {
+    readonly errorCode = SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE;
+    constructor(readonly actionErrorCode: string) { super('Source control could not run on this Machine'); }
+}
+
+const gitTraceCommands = new Set([
+    'rev-parse', 'status', 'worktree', 'remote', 'for-each-ref', 'symbolic-ref', 'rev-list', 'diff',
+]);
+const saplingTraceCommands = new Set(['root', 'status', 'resolve', 'diff', 'paths', 'whereami']);
+
+export function runScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {
+    if (!readWebLatencyTracePoint()) return executeScmCommand(input, true);
+    // Keep diagnostic labels fixed. Arguments and working paths may contain private data.
+    const command = input.args[0];
+    const backend = isGitExecutable(input.bin) ? 'git' : input.bin === 'sl' ? 'sapling' : null;
+    const commands = backend === 'git' ? gitTraceCommands : saplingTraceCommands;
+    const phase = backend
+        ? `scm.command.${backend}.${commands.has(command) ? command.replaceAll('-', '_') : 'other'}`
+        : 'scm.command.other';
+    return timeWebLatencyPhase(phase, () => executeScmCommand(input, true));
+}
+
+/** Describe explicitly requests attribution through the same placed process port as commands. */
+export function describeScmGitIdentity(cwd: string) {
+    return resolveScmGitIdentity(cwd, input => executeScmCommand(input, false));
+}
+
+function executeScmCommand(input: ScmCommandInput, useGitIdentity: boolean): Promise<ScmExecResult> {
+    input = resolveScmCommandOperationInput(input);
+    const startedAt = performance.now();
+    const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+    // Placement owns execution before any requester identity or registry host runner.
+    const targetSource = currentWorkspaceSource().kind === 'target';
+    const runner = targetSource ? undefined : readScmCommandRunner() ?? lease?.registry.scmCommandRunner;
+    const failure = (error: unknown): ScmExecResult => {
+        const data: unknown = error && typeof error === 'object' ? Reflect.get(error, 'data') : undefined;
+        const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+        const dataCode: unknown = data && typeof data === 'object' ? Reflect.get(data, 'code') : undefined;
+        // Exec refused before any process started: no Git outcome exists. Inside a Machine
+        // SCM route, keep the typed cause instead of flattening it into stderr; library
+        // callers outside a route keep their command-result contract.
+        if (error instanceof ScmExecutionRefusedError) throw error;
+        if (isWithinScmCommandOperation() && error && typeof error === 'object'
+            && (Reflect.get(error, 'execLaunch') === 'notStarted'
+                || (targetSource && (code === 'agent_cli_target_unavailable' || code === 'managed_power_required')))
+            && typeof code === 'string') {
+            throw new ScmExecutionRefusedError(code);
+        }
+        const failureCode = typeof code === 'string' ? code : typeof dataCode === 'string' ? dataCode : undefined;
+        return { success: false, stdout: '', exitCode: -1,
+            stderr: failureCode ?? 'SCM command execution is unavailable',
+            ...(!targetSource && (failureCode === 'plugin_exec_cwd_unavailable' || failureCode === 'plugin_exec_spawn_failed')
+                && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) };
+    };
+    const executeRawCommand: ScmCommandRunner = command => {
+        const scoped = withEmptySafeDirectory(command);
+        return runner ? Promise.resolve().then(() => runner(scoped)).catch(failure) : runHostScmCommand(scoped);
+    };
+    const executeCommand: ScmCommandRunner = async command => executeRawCommand(useGitIdentity && isGitExecutable(command.bin) && gitCommandUsesIdentity(command.args)
+        ? await applyGitIdentity(command, probe => executeRawCommand({ ...probe, signal: command.signal })) : command);
+    const execute = () => executeCommand(input);
+    // The host-private push transport authenticates with this Machine's own Git login.
+    const command = isHostGitPush(input) && !readScmRequesterCredentials()
+        ? runHostGitPush(input, runHostScmCommand, lease?.registry.scmAgentIsolation, executeCommand).then(transport => transport ?? execute()) : execute();
+    return command.catch(failure).then(result => observeScmCommandResult(input, result, startedAt)).finally(() => lease?.release());
+}
+
+/**
+ * The daemon never relies on the host's `safe.directory`: an empty value resets the list for every
+ * Git command it runs, so Git's ownership refusal holds even when the host config trusts every
+ * directory. Appends to any inherited environment config rather than replacing it.
+ */
+function withEmptySafeDirectory(input: ScmCommandInput): ScmCommandInput {
+    if (!isGitExecutable(input.bin)) return input;
+    const environment = { ...sessionProcessEnvironment(), ...input.env };
+    const requester = readScmRequesterCredentials() !== undefined;
+    // Another person's request: Git may authenticate only through their connected account on the
+    // loopback repository transport. This Machine's helpers, header config, askpass programs, SSH
+    // keys and direct HTTPS (netrc) are never reachable, whichever call site issued the command.
+    const config = appendGitConfigEnvironment(environment, [['safe.directory', ''],
+        ...(requester ? [['credential.helper', ''], ['http.extraHeader', ''], ['core.askPass', '']] as const : [])]);
+    // A malformed count is left for Git to report, as before.
+    if (!config) return input;
+    return { ...input, env: { ...input.env, ...config,
+        ...(requester ? { GIT_ASKPASS: '', SSH_ASKPASS: '', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'http:file' } : {}) } };
+}
+
+function runHostScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {
+    const environment = sessionProcessEnvironment();
+    const execEnv = input.env ? { ...environment, ...input.env } : environment;
+    // The admitted request's workspace source resolves and runs the command where the workspace lives.
+    const source = currentWorkspaceSource();
+    const resolved = source.resolveExecutable(input.bin, execEnv);
+    return resolved instanceof Promise
+        ? resolved.then(resolvedBinPath => runResolvedScmCommand(input, source, execEnv, resolvedBinPath))
+        : runResolvedScmCommand(input, source, execEnv, resolved);
+}
+
+function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof currentWorkspaceSource>,
+    execEnv: NodeJS.ProcessEnv, resolvedBinPath: string | null): Promise<ScmExecResult> {
+    const workingDirectoryMissing = () => source.kind === 'local' && isSpawnWorkingDirectoryMissing(input.cwd);
     if (!resolvedBinPath) {
         const installableKey = resolveScmInstallableKey(input.bin, input.installableKey);
         return Promise.resolve({
@@ -128,6 +405,7 @@ export function runScmCommand(input: {
             stdout: '',
             stderr: 'SCM command was aborted',
             exitCode: -1,
+            aborted: true,
         });
     }
 
@@ -136,22 +414,21 @@ export function runScmCommand(input: {
             stderr: 'SCM stdout file cannot be combined with a stdout consumer or interaction', exitCode: -1 });
     }
 
-    return new Promise((resolvePromise) => {
+    return new Promise((resolvePromise, rejectPromise) => {
         let stdoutDescriptor: number | undefined;
-        let child: ReturnType<typeof spawn>;
+        let child: WorkspaceChildProcess;
         try {
             if (input.stdoutFilePath) stdoutDescriptor = openSync(input.stdoutFilePath, 'wx', 0o600);
-            child = spawn(resolvedBinPath, input.args, {
-                cwd: input.cwd,
-                env: execEnv,
-                stdio: ['pipe', stdoutDescriptor ?? 'pipe', 'pipe'],
-                windowsHide: true,
-            });
+            child = source.spawn({ command: resolvedBinPath, args: scmProcessArgs(input), cwd: input.cwd,
+                // The target inherits its own environment; only this operation's overlays cross.
+                env: source.kind === 'target' ? input.env : execEnv,
+                ...(stdoutDescriptor !== undefined ? { stdoutFd: stdoutDescriptor } : {}) });
         } catch (error) {
             if (stdoutDescriptor !== undefined) closeSync(stdoutDescriptor);
+            if (source.kind === 'target') { rejectPromise(error); return; }
             resolvePromise({ success: false, stdout: '',
                 stderr: error instanceof Error ? error.message : String(error), exitCode: -1,
-                ...(isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) });
+                ...(workingDirectoryMissing() ? { workingDirectoryMissing: true as const } : {}) });
             return;
         }
 
@@ -171,7 +448,10 @@ export function runScmCommand(input: {
         let interactionResponded = false;
         let interactionError = '';
         let pendingStdoutLine = '';
-        const timeoutMs = input.timeoutMs ?? 15_000;
+        // Holder output is delivered by a shared channel. The prepared transaction's
+        // response still belongs to the backend and workspace that launched it.
+        const respondToInteraction = input.stdinInteraction && AsyncLocalStorage.bind(input.stdinInteraction.respond);
+        const timeoutMs = input.timeoutMs;
         const maxOutputBytes = resolveScmMaxOutputBytes(input.maxOutputBytes);
 
         const done = (result: ScmExecResult) => {
@@ -199,7 +479,7 @@ export function runScmCommand(input: {
         const terminate = () => {
             if (terminationRequested) return;
             terminationRequested = true;
-            void terminateProcessTree(child).then(
+            void child.terminateTree().then(
                 () => {
                     terminationSettled = true;
                     finishClosedResult();
@@ -257,7 +537,7 @@ export function runScmCommand(input: {
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-                else child.kill('SIGKILL');
+                else terminate();
                 return;
             }
 
@@ -272,7 +552,7 @@ export function runScmCommand(input: {
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-                else child.kill('SIGKILL');
+                else terminate();
                 return;
             }
 
@@ -284,15 +564,15 @@ export function runScmCommand(input: {
             outputBytes += chunk.length;
         };
 
-        const timer = setTimeout(() => {
+        const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
             timedOut = true;
             if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-            else child.kill('SIGKILL');
+            else terminate();
         }, timeoutMs);
 
         const observeInteraction = (chunk: Buffer) => {
             const interaction = input.stdinInteraction;
-            if (!interaction || interactionStarted || resolved || stoppedEarly || aborted || timedOut || outputLimitExceeded) return;
+            if (!interaction || !respondToInteraction || interactionStarted || resolved || stoppedEarly || aborted || timedOut || outputLimitExceeded) return;
             pendingStdoutLine += chunk.toString();
             let newline: number;
             while ((newline = pendingStdoutLine.indexOf('\n')) >= 0) {
@@ -302,7 +582,7 @@ export function runScmCommand(input: {
                 interactionStarted = true;
                 void Promise.resolve().then(() => {
                     if (resolved || closedResult || aborted || timedOut || outputLimitExceeded) return;
-                    return interaction.respond();
+                    return respondToInteraction();
                 }).then((response) => {
                     if (response === undefined || resolved || closedResult || aborted || timedOut || outputLimitExceeded) return;
                     interactionResponded = true;
@@ -317,7 +597,7 @@ export function runScmCommand(input: {
             }
         };
 
-        child.stdout?.on('data', (chunk) => {
+        if (!input.stdoutFilePath) child.stdout?.on('data', (chunk) => {
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             appendOutput('stdout', buffer);
             observeInteraction(buffer);
@@ -329,6 +609,12 @@ export function runScmCommand(input: {
 
         child.on('error', (error) => {
             clearTimeout(timer);
+            if (source.kind === 'target') {
+                // Preserve the holder's typed refusal through the operation boundary.
+                rejectPromise(error);
+                done({ success: false, stdout, stderr: '', exitCode: -1 });
+                return;
+            }
             done({
                 success: false,
                 stdout,
@@ -336,11 +622,11 @@ export function runScmCommand(input: {
                 exitCode: -1,
                 timedOut,
                 outputLimitExceeded,
-                ...(isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}),
+                ...(workingDirectoryMissing() ? { workingDirectoryMissing: true as const } : {}),
             });
         });
 
-        child.on('close', (exitCode) => {
+        child.on('close', (exitCode, signal) => {
             clearTimeout(timer);
             const code = typeof exitCode === 'number' ? exitCode : -1;
             closedResult = {
@@ -353,6 +639,8 @@ export function runScmCommand(input: {
                 // Cancellation can race a successful publication; callers must resolve the outcome.
                 exitCode: input.stdinInteraction && aborted ? -1 : code,
                 timedOut,
+                aborted,
+                ...(signal ? { signal } : {}),
                 outputLimitExceeded,
                 ...(input.stdoutConsumer ? { stoppedEarly } : {}),
             };
@@ -398,7 +686,10 @@ export function resolveCwd(
     if (!rawCwd) return { ok: true, cwd: normalizedWorkingDirectory };
 
     const normalizedRawCwd = rawCwd.trim().startsWith('~') ? resolveTildePath(rawCwd) : rawCwd;
-    const validation = validatePath(normalizedRawCwd, normalizedWorkingDirectory, undefined, accessPolicy);
+    const validation = currentWorkspaceSource().kind === 'target'
+        ? authorizeFilesystemPath({ targetPath: normalizedRawCwd, defaultDirectory: normalizedWorkingDirectory,
+            accessPolicy, platform: 'linux' })
+        : validatePath(normalizedRawCwd, normalizedWorkingDirectory, undefined, accessPolicy);
     if (!validation.valid || !validation.resolvedPath) {
         return { ok: false, error: validation.error || `Invalid path: ${rawCwd}` };
     }
@@ -431,33 +722,7 @@ export function normalizePathspec(rawPath: string, cwd: string): { ok: true; pat
 export function normalizeRepoRootRelativePath(
     rawPath: string
 ): { ok: true; relativePath: string; pathspec: string } | { ok: false; error: string } {
-    const requestedPath = String(rawPath ?? '');
-    if (!requestedPath.trim()) {
-        return { ok: false, error: 'Path cannot be empty' };
-    }
-    if (requestedPath.includes('\0')) {
-        return { ok: false, error: 'Path contains null bytes' };
-    }
-    if (requestedPath.startsWith('-')) {
-        return { ok: false, error: 'Path cannot start with "-"' };
-    }
-    if (requestedPath.startsWith(':')) {
-        // Prevent injecting git pathspec magic like :(icase) or :(exclude)
-        return { ok: false, error: 'Path contains unsupported syntax' };
-    }
-    if (isAbsolute(requestedPath)) {
-        return { ok: false, error: 'Absolute paths are not supported' };
-    }
-
-    const normalized = requestedPath.split(sep).join('/').replace(/^\.\/+/, '').replace(/^\/+/, '');
-    const parts = normalized.split('/');
-    if (parts.some((part) => part === '..')) {
-        return { ok: false, error: `Path contains unsupported ".." segment: ${rawPath}` };
-    }
-    if (!normalized || normalized === '.') {
-        return { ok: true, relativePath: '.', pathspec: ':(top).' };
-    }
-    return { ok: true, relativePath: normalized, pathspec: `:(top)${normalized}` };
+    return normalizeScmRepoRootRelativePath(rawPath, sep === '\\' ? 'win32' : 'posix');
 }
 
 // The UI sends repo-root-relative paths (from status snapshots), but sessions can run from subdirectories.
@@ -533,7 +798,7 @@ export function createNonRepositorySnapshot(input: {
 
 export function resolveTildePath(
     inputPath: string,
-    env: NodeJS.ProcessEnv = process.env,
+    env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
     platform: NodeJS.Platform = process.platform,
 ): string {
     return expandHomeDirPath(inputPath.trim(), env, platform);

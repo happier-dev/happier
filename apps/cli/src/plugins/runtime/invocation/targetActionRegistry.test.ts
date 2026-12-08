@@ -1,4 +1,19 @@
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { logger } from '@/ui/logger';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_EDITS_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 
 import {
     COMPOSER_MEDIA_CONTENT_CAPABILITY_V1,
@@ -10,7 +25,8 @@ import {
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import * as supabaseQueryPlugin from '@happier-dev/plugins-deployment-supabase';
 import * as actionContractProducer from '../../../../../../packages/plugin-sdk/examples/action-contract-producer/src/index';
 import type { MessageActionAvailableSnapshotV1, PluginHostAccessRequestV2 } from '@happier-dev/protocol';
 import type {
@@ -22,13 +38,24 @@ import {
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
 
 import { createTargetActionInvocationRegistry } from './targetActionRegistry';
-import { logger } from '@/ui/logger';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { createTargetActionCurrentIntentAdapter, targetActionApprovalMatchesCurrentIntent } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { StoredTargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { TargetActionCurrentIntentRequest } from './actionExecutor';
 import { TriageStartEntrySessionInputV1Schema, TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { createTriageSelectedPrStartApprovalInput } from '../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_PLUGIN } from '../../../../../../packages/plugins/triage/src/manifest';
+import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '../../../../../../packages/plugins/channels/src/manifest';
+import { createTestkitCorpusCollections } from '../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
+import { testkitEntryRef, testkitLocator, TESTKIT_SOURCE_INSTANCE_ID } from '../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support';
+import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { testkitReadOnlySourceSnapshot } from '../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
+import { CORPUS_SESSION_LINKS_INDEX_ID } from '../../../../../../packages/plugins/triage/src/corpus/collections/ids';
+import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionDefinitionSummaryV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createTargetActionHostBindingResolver } from '../hostAccess/resolve';
 import {
@@ -37,6 +64,7 @@ import {
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { createProductionPluginInvocationServiceOwners } from './services/production';
+import { PLUGIN_SERVICE_DESCRIPTORS } from './services/unavailable';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import {
@@ -44,6 +72,15 @@ import {
     createPluginInvocationSecretRedactor,
     type PluginInvocationLogRecord,
 } from './services/logger';
+
+// A durable 'approved' read is history, never a live decision witness
+// (b299635bd52). Live-only approvals settle only through the authenticated
+// decision ingress, so these fixtures deliver that host-private witness.
+function deliverApprovedWitness(artifactId: string, request: TargetActionApprovalRequestV1) {
+    setImmediate(() => { void getSharedBlockingApprovalCoordinator().resolveBlockingDecision({ artifactId,
+        request: { ...request, status: 'approved', decision: { kind: 'approve', decidedAtMs: 2 } },
+        decision: 'approve', decisionAuthority: 'present_user' }); });
+}
 
 function isJsonRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -80,10 +117,10 @@ function action(overrides: Record<string, unknown> = {}) {
 }
 
 function createRegistry(
-    params: Omit<Parameters<typeof createTargetActionInvocationRegistry>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts'>
-        & Partial<Pick<Parameters<typeof createTargetActionInvocationRegistry>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts'>>,
+    params: Omit<Parameters<typeof createTargetActionInvocationRegistry>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts' | 'readMachineLocalDatabaseAgentLevel'>
+        & Partial<Pick<Parameters<typeof createTargetActionInvocationRegistry>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts' | 'readMachineLocalDatabaseAgentLevel'>>,
 ) {
-    return createTargetActionInvocationRegistry({
+    return createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
         resolveAuthorizationFacts: (resolvedAction) => ({
             generation: {
                 targetGeneration: resolvedAction.occurrenceId,
@@ -105,7 +142,514 @@ function createRegistry(
     });
 }
 
+function reviewedActionContext(pluginId: string, localId: string, input: unknown) {
+    const context = { surface: 'ui' as const, authority: 'account_automation' as const };
+    return { ...context, hostReviewedChild: createHostReviewedChildPortV1({
+        actionId: 'action.invoke', input: { action: { pluginId, localId }, input }, context, reviewAdmitted: true,
+    }) };
+}
+
 describe('target action invocation registry', () => {
+    it('projects authenticated local host custody for plugin Actions without remote Machine admission', async () => {
+        const registry = createRegistry({ actions: [{ ...action(), handler: async (_input, context) => ({
+            echoed: JSON.stringify({ account: context.requesterAccount, machine: context.chosenMachine }),
+        }) }] });
+        try {
+            await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli',
+                input: { value: JSON.stringify({ accountId: 'other-account', machineId: 'other-machine' }) },
+                approvalContext: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice',
+                    authenticatedLocalRootCustody: { serverIdentityId: 'home', accountId: 'alice',
+                        machineId: 'local-machine', installationId: 'local-installation' } },
+            })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
+                account: { accountId: 'alice' }, machine: { machineId: 'local-machine', installationId: 'local-installation' },
+            }) } });
+        } finally { registry.dispose(); }
+    });
+
+    it('projects authenticated Account and Machine custody independently of Action operands', async () => {
+        const registry = createRegistry({
+            actions: [{ ...action(), handler: async (_input, context) => ({ echoed: JSON.stringify({
+                account: context.requesterAccount ?? null, machine: context.chosenMachine ?? null,
+                agentCaller: context.agentCaller ?? null,
+                authority: context.authority ?? null,
+            }) }) }],
+        });
+        const input = { value: JSON.stringify({ accountId: 'bob', machineId: 'other-machine', installationId: 'other-installation' }) };
+        try {
+            await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli', input,
+                approvalContext: { surface: 'cli', actionCaller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 }, runtimeAccountId: 'alice', machineAdmission: {
+                    actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'chosen-machine', installationId: 'chosen-installation',
+                    role: 'manage', encryptionMode: 'plain',
+                } },
+            })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
+                account: { accountId: 'alice' }, machine: { machineId: 'chosen-machine', installationId: 'chosen-installation' },
+                agentCaller: true,
+                authority: null,
+            }) } });
+            await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli', input }))
+                .resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
+                    account: null, machine: null, agentCaller: null,
+                    authority: null,
+                }) } });
+            for (const authority of ['present_user', 'account_automation'] as const) {
+                await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli', input,
+                    approvalContext: { authority, runtimeAccountId: 'alice' },
+                })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
+                    account: { accountId: 'alice' }, machine: null, agentCaller: false, authority,
+                }) } });
+            }
+        } finally { registry.dispose(); }
+    });
+
+    it('preserves requester Account custody in the invocation services seed', async () => {
+        const requesterAccount = { marker: 'requester-account' } as unknown as import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+        let captured: { requesterAccount?: unknown } | undefined;
+        const unavailable = createUnavailablePluginServicesFactory();
+        const registry = createRegistry({
+            actions: [{ ...action(), handler: async () => ({ echoed: 'ok' }) }],
+            createServices: (seed, binding) => {
+                captured = seed;
+                return unavailable(seed, binding);
+            },
+        });
+        try {
+            await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli', input: { value: 'ok' }, requesterAccount }))
+                .resolves.toMatchObject({ status: 'executed', value: { echoed: 'ok' } });
+            expect(captured?.requesterAccount).toBe(requesterAccount);
+        } finally { registry.dispose(); }
+    });
+
+    it('keeps provider deployment contributions data-only after the generic database Action migration', () => {
+        const manifest = normalizePluginManifestV2(supabaseQueryPlugin.manifest);
+        const dataTarget = manifest.contributes.deploymentTargets.find(target => target.role === 'data');
+        expect(dataTarget?.dataV1).not.toHaveProperty('query');
+        expect(manifest.contributes.actions.some(candidate => candidate.id.includes('query'))).toBe(false);
+    });
+
+    it('refuses an Environment-scoped contributed Action before its handler without admitted owner facts', async () => {
+        const handler = vi.fn(async () => ({ echoed: 'never' }));
+        const registry = createRegistry({ actions: [{ ...action({ approvalScope: 'environment' }), handler }] });
+        try {
+            expect(await registry.invoke({ pluginId: 'acme.alpha', localId: 'run',
+                surface: 'cli', input: { value: 'reviewed' } })).toMatchObject({
+                status: 'failed', code: 'deployment_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+            expect(handler).not.toHaveBeenCalled();
+        } finally { registry.dispose(); }
+    });
+
+    it('holds a repeated Agent Apply for a Person even when the caller supplies an Environment scope resolver', async () => {
+        const actionRef = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1)!;
+        const target = { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+            workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' },
+            source: { kind: 'service', serviceId: 'db', variable: 'DATABASE_URL' } };
+        const input = { operation: 'edits.apply', target };
+        const context = { surface: 'agent', authority: 'account_automation', serverId: 'home' } as const;
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            [DATABASE_EDITS_APPLY_ACTION_ID_V1]: { approvalWaivedSurfaces: ['agent'] },
+        } });
+        const environmentResolver = createDeploymentApprovalScopeResolverV1(async () => {
+            throw new Error('A worktree target has no Environment metadata');
+        });
+        let level: 'readWriteNoApproval' | 'readWriteAsk' | undefined = 'readWriteNoApproval';
+        const handler = vi.fn(async () => ({ echoed: 'committed' }));
+        const registry = createRegistry({
+            actions: [{ ...action({ id: actionRef.localId, surfaces: ['agent'], approvalScope: 'environment', dangerLevel: 'writesRemote',
+                inputSchema: { type: 'object' } }),
+                pluginId: actionRef.pluginId, localId: actionRef.localId, handler }],
+            resolveEnvironmentApprovalScope: environmentResolver,
+            readMachineLocalDatabaseAgentLevel: async () => level,
+        });
+        const invocation = {
+            ...actionRef, surface: 'agent', input, approvalContext: context,
+            resolveEnvironmentApprovalScope: environmentResolver,
+            isApprovalRequiredByActionSettings: (_manifestDefault, _input, admission) => resolveActionApprovalRouting({
+                actionId: 'action.invoke', profileActionId: DATABASE_EDITS_APPLY_ACTION_ID_V1,
+                spec: getActionSpec('action.invoke'), settings, context, targetApproval: admission?.targetApproval,
+            }).required,
+            requestCurrentIntent: async () => ({ status: 'deferred', artifactId: 'person-review' }),
+        } satisfies Parameters<typeof registry.invoke>[0];
+        try {
+            expect(await registry.invoke(invocation)).toMatchObject({ status: 'executed', value: { echoed: 'committed' } });
+            expect(handler).toHaveBeenCalledTimes(1);
+            level = 'readWriteAsk';
+            expect(await registry.invoke(invocation)).toMatchObject({ status: 'deferred', artifactId: 'person-review' });
+            expect(handler).toHaveBeenCalledTimes(1);
+            level = undefined;
+            expect(await registry.invoke(invocation)).toMatchObject({ status: 'failed', code: 'database_target_unavailable',
+                actionHandlerInvocation: 'notStarted' });
+            expect(handler).toHaveBeenCalledTimes(1);
+        } finally { registry.dispose(); }
+    });
+
+    it('reads template Environment policy once per contributed Action admission', async () => {
+        const template = createDeploymentEnvironmentHeaderV1();
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'preview-child', purpose: 'preview',
+            previewTemplateEnvironmentId: template.id, previewRepositoryId: 'source-app', previewPullRequestId: 'pr-42', previewTargetLinkId: 'template-link' });
+        const actionId = formatQualifiedPluginActionId({ pluginId: 'acme.alpha', localId: 'run' });
+        const scope = { kind: 'environment', environmentId: template.id } as const;
+        let settings = normalizeActionsSettingsV1({ v: 1, scopedApprovalPreferences: [{ actionId, scope,
+            approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['cli'] }] });
+        const http = vi.spyOn(axios, 'request').mockImplementation(async request => {
+            expect(new URL(request.url!).pathname).toBe(`/v1/deployments/environments/${environment.id}`);
+            return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+        });
+        const deployment = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test',
+            admitAccount: async () => null, resolveRequestHeaders: async () => ({}),
+            async dispatchReceipt() { throw new Error('Approval admission never dispatches a receipt'); },
+        });
+        const handler = vi.fn(async () => ({ echoed: 'reviewed' }));
+        const registry = createRegistry({ actions: [{ ...action({ approvalScope: 'environment', dangerLevel: 'writesRemote',
+            confirmation: { title: 'Publish preview status?' },
+            inputSchema: { type: 'object', properties: { serverId: { type: 'string' }, environmentId: { type: 'string' } },
+                required: ['serverId', 'environmentId'], additionalProperties: false } }), handler },
+            { ...action(), localId: 'plain', definition: { ...action().definition, id: 'plain' },
+                handler: async () => ({ echoed: 'ordinary' }) }] });
+        const invocation = {
+            pluginId: 'acme.alpha', localId: 'run', surface: 'cli',
+            input: { serverId: environment.serverId, environmentId: environment.id },
+            approvalContext: { serverId: environment.serverId },
+            resolveEnvironmentApprovalScope: deployment.resolveEnvironmentApprovalScope,
+            isApprovalRequiredByActionSettings: (manifestDefault: boolean, _input: unknown,
+                admission?: import('@happier-dev/protocol/actions/actionApprovalPolicy').ActionEnvironmentApprovalScopeAdmissionV1) =>
+                isApprovalRequiredByActionsSettings(actionId, settings, { surface: 'cli' }, undefined, manifestDefault,
+                    undefined, undefined, undefined, undefined, admission?.scope ?? undefined),
+        } as const;
+        try {
+            expect(await registry.invoke({ ...invocation, localId: 'plain', input: { value: 'unrelated' } }))
+                .toMatchObject({ status: 'executed', value: { echoed: 'ordinary' } });
+            expect(http).not.toHaveBeenCalled();
+            const waived = await registry.invoke(invocation);
+            expect(waived, JSON.stringify(waived)).toMatchObject({ status: 'executed', value: { echoed: 'reviewed' } });
+            expect(handler).toHaveBeenCalledTimes(1);
+            expect(http).toHaveBeenCalledTimes(1);
+            const prepared = await registry.prepare(invocation);
+            expect(prepared.kind).toBe('ready');
+            expect(http).toHaveBeenCalledTimes(2);
+            // O-DEPLOY 2026-11-05: admitted finite work finishes; the next
+            // admission consumes a changed preference, without per-step reads.
+            settings = normalizeActionsSettingsV1({ v: 1, scopedApprovalPreferences: [{ actionId, scope,
+                approvalRequiredSurfaces: ['cli'], approvalWaivedSurfaces: [] }] });
+            if (prepared.kind === 'ready') expect(await prepared.run()).toMatchObject({
+                status: 'executed', value: { echoed: 'reviewed' },
+            });
+            expect(http).toHaveBeenCalledTimes(2);
+            const requestCurrentIntent = vi.fn(async () => ({ status: 'rejected' as const, code: 'plugin_action_current_intent_rejected' }));
+            expect(await registry.invoke({ ...invocation, requestCurrentIntent })).toMatchObject({
+                status: 'unavailable', code: 'plugin_action_current_intent_rejected', actionHandlerInvocation: 'notStarted',
+            });
+            expect(requestCurrentIntent).toHaveBeenCalledOnce();
+            expect(http).toHaveBeenCalledTimes(3);
+            expect(handler).toHaveBeenCalledTimes(2);
+        } finally { http.mockRestore(); registry.dispose(); }
+    });
+
+    it('observes only the declared Channels binding read arms for an external plugin caller', async () => {
+        const manifest = normalizePluginManifestV2(CHANNELS_MANIFEST);
+        const declaration = manifest.contributes.actions.find(candidate => candidate.id === 'session-pull-request-binding-v1');
+        if (!declaration) throw new Error('Missing Channels binding Action');
+        const observed: unknown[] = [];
+        let invalidations = 0;
+        let publish = () => {};
+        let disposed = 0;
+        const subscriptions: Array<import('@happier-dev/plugin-sdk').Disposable> = [];
+        const caller = { kind: 'plugin', pluginId: 'example.external-reader',
+            contribution: { id: 'relations', qualifiedId: 'example.external-reader/resources/relations' },
+            occurrenceId: 'external-reader-current',
+            sourceCustody: createManagedPluginSourceCustody('external-reader-current'),
+        } as const;
+        const registry = createRegistry({
+            actions: [{ ...action(), pluginId: manifest.id, localId: declaration.id,
+                definition: { ...declaration, inputSchema: declaration.inputSchema ?? undefined },
+                handler: async () => { throw new Error('Dependency observation must not run the Action'); },
+                // The plugin-owned dependency source is the genuine boundary;
+                // canonical input/read-only admission above it remains real.
+                observeRead: (input, invalidate, context) => {
+                    observed.push({ input, caller: context.caller });
+                    publish = invalidate;
+                    return { dispose() { disposed++; } };
+                },
+            }],
+            readCurrentPluginOccurrenceId: pluginId => pluginId === caller.pluginId ? caller.occurrenceId : '7',
+        });
+        const observe = (input: unknown) => registry.invoke({ pluginId: manifest.id, localId: declaration.id,
+            surface: 'plugin', invocationAuthority: 'account_automation', caller, input, requiredReadOnly: true,
+            readObservation: { invalidate() { invalidations++; }, accept(subscription) { subscriptions.push(subscription); } },
+        });
+        try {
+            for (const input of [
+                { kind: 'attach', sessionId: 'session-a', pullRequestUrl: 'https://github.com/example/repository/pull/1' },
+                { kind: 'unlink', sessionId: 'session-a', bindingId: 'binding-one', expectedRevision: 1 },
+                { kind: 'removeTrigger', sessionId: 'session-a', triggerId: 'trigger-one' },
+            ]) {
+                expect(await observe(input)).toMatchObject({ status: 'unavailable', code: 'plugin_action_read_only_required' });
+            }
+            expect(observed).toEqual([]);
+            expect(subscriptions).toEqual([]);
+            for (const input of [{ kind: 'list', sessionId: 'session-a' }, { kind: 'readRelations', credentialRef: null }]) {
+                const result = await observe(input);
+                expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: null });
+            }
+            expect(observed).toEqual([
+                { input: { kind: 'list', sessionId: 'session-a' }, caller },
+                { input: { kind: 'readRelations', credentialRef: null }, caller },
+            ]);
+            expect(subscriptions).toHaveLength(2);
+            publish();
+            expect(invalidations).toBe(1);
+            await Promise.all(subscriptions.map(subscription => subscription.dispose()));
+            expect(disposed).toBe(2);
+        } finally { await Promise.all(subscriptions.map(subscription => subscription.dispose())); registry.dispose(); }
+    });
+
+    it('executes reversible Triage link and unlink directly on every surface while a saved Ask remains held', async () => {
+        const plugin = await createPluginTestkit({ manifest: TRIAGE_MANIFEST, module: TRIAGE_PLUGIN });
+        const { collections } = createTestkitCorpusCollections();
+        const manifest = normalizePluginManifestV2(TRIAGE_MANIFEST);
+        const channelsManifest = normalizePluginManifestV2(CHANNELS_MANIFEST);
+        const localIds = ['sessions/link-entry-v1', 'sessions/unlink-entry-v1'];
+        const targetDeclarations = [
+            ...manifest.contributes.actions.filter(declaration => [...localIds, 'sessions/run-configured-v1'].includes(declaration.id))
+                .map(declaration => ({ pluginId: manifest.id, declaration })),
+            ...channelsManifest.contributes.actions.filter(declaration => declaration.id === 'session-pull-request-binding-v1')
+                .map(declaration => ({ pluginId: channelsManifest.id, declaration })),
+        ];
+        const services = createUnavailablePluginServicesFactory();
+        const registry = createRegistry({
+            createServices: (seed, binding) => ({ ...services(seed, binding),
+                // Account persistence and the admitted contribution transport are
+                // boundaries; relation selection and the actual writers stay real.
+                storage: { account: { collection: (definition: { id: string }) => {
+                    if (definition.id === 'session-links') return collections.sessionLinks;
+                    if (definition.id === 'source-instances') return collections.sourceInstances;
+                    return collections.userMarks;
+                } } },
+                targetedContributions: { observeForSelf: () => ({
+                    readCurrent: async () => testkitReadOnlySourceSnapshot(), dispose: () => {},
+                }) },
+            } as unknown as import('@happier-dev/plugin-sdk').PluginServices),
+            actions: localIds.map(localId => {
+                const declaration = manifest.contributes.actions.find(candidate => candidate.id === localId);
+                const handler = plugin.registration('actions', localId);
+                if (!declaration || !handler) throw new Error(`Missing Triage Action ${localId}`);
+                return { ...action(), pluginId: manifest.id, localId,
+                    definition: { ...declaration, inputSchema: declaration.inputSchema ?? undefined },
+                    handler: (input, context) => handler(input, context),
+                };
+            }),
+        });
+        const linkInput = { v: 1, sessionId: 'session-a', entryRef: testkitEntryRef(),
+            display: { locator: testkitLocator(), scopeLabel: 'example/repository' } };
+        let workers = ['session-a', 'session-b'];
+        let dispatches = 0;
+        const dispatchedTargets: unknown[] = [];
+        let requireApproval = false;
+        let originCurrent = true;
+        let approval: ApprovalRequest | null = null;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            listContributedActionDefinitions: () => targetDeclarations
+                .map(({ pluginId, declaration }) => ActionDefinitionSummaryV1Schema.parse({
+                    id: `${pluginId}/actions/${declaration.id}`, title: declaration.title,
+                    description: declaration.description ?? null, safety: 'danger', sideEffectClass: 'write',
+                    placements: [], slash: null, bindings: null, examples: null, inputHints: null,
+                    sessionTarget: declaration.sessionTarget,
+                    surfaces: Object.fromEntries(['ui', 'voice', 'agent', 'mcp', 'cli', 'rpc', 'api', 'plugin']
+                        .map(surface => [surface, declaration.surfaces.some(candidate => candidate === surface)])),
+                })),
+            resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+            sessionList: async () => markSessionListQueryResultV1({
+                sessions: workers.map(id => ({ id, active: false, presence: 'offline', updatedAt: 1, manager: { sessionId: 'parent' } })),
+                nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+            }),
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['action.invoke']: { approvalRequiredSurfaces: (requireApproval) ? Object.keys(ActionSurfaceSchema.shape) : [] } } }),
+            isApprovalExecutionOriginCurrent: async ({ reportStale }) => {
+                if (!originCurrent) reportStale?.('origin_not_current');
+                return originCurrent;
+            },
+            approvalsCreate: async ({ request }) => {
+                approval = ApprovalRequestV2Schema.parse(request);
+                return { artifactId: 'triage-link-approval' };
+            },
+            approvalsGet: async () => approval,
+            approvalsUpdate: async ({ request }) => {
+                if (!approval) throw new Error('Missing link approval');
+                const transition = decideApprovalRequestTransition(approval, request);
+                if (!transition.ok) return transition;
+                approval = ApprovalRequestV2Schema.parse(request);
+                return { ok: true };
+            },
+            invokeContributedAction: async request => {
+                dispatches++;
+                dispatchedTargets.push(request.context.sessionTargetsV1);
+                const result = await registry.invoke({ pluginId: request.action.pluginId, localId: request.action.localId,
+                    input: request.input, surface: 'ui', invocationAuthority: 'present_user' });
+                if (result.status === 'deferred') throw new Error('This immediate Action fixture must settle without deferred approval');
+                return result.status === 'executed' ? { ok: true, result: result.value }
+                    : { ok: false, errorCode: result.code, error: result.message };
+            },
+        });
+        const rows = async () => (await collections.sessionLinks.query({
+            index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: ['session-a'], order: 'asc', limit: 1,
+        })).rows;
+        const invoke = (localId: string, surface: 'ui' | 'agent' | 'mcp' | 'cli', ask = false) => registry.invoke({
+            pluginId: manifest.id, localId, surface,
+            invocationAuthority: surface === 'ui' ? 'present_user' : 'account_automation',
+            input: localId === localIds[0] ? linkInput : { v: 1, sessionId: 'session-a', entryRef: linkInput.entryRef },
+            ...(ask ? { isApprovalRequiredByActionSettings: () => true } : {}),
+        });
+        try {
+            // Reversible own-Account relationship writes are Direct by the Action's
+            // one approval default, not per surface (owner ruling 2026-11-01).
+            for (const surface of ['agent', 'mcp'] as const) {
+                expect(await invoke(localIds[0]!, surface)).toMatchObject({ status: 'executed', value: { status: 'linked' } });
+                expect(await rows()).toHaveLength(1);
+                expect(await invoke(localIds[1]!, surface)).toMatchObject({ status: 'executed', value: { status: 'unlinked' } });
+                expect(await rows()).toHaveLength(0);
+            }
+            expect(await invoke(localIds[0]!, 'ui', true)).toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable' });
+            expect(await rows()).toHaveLength(0);
+            // No current-intent presenter exists in this registry. Execution
+            // therefore proves that default person confirmation was not requested.
+            expect(await invoke(localIds[0]!, 'ui')).toMatchObject({ status: 'executed', value: { status: 'linked' } });
+            expect(await rows()).toHaveLength(1);
+            expect(await invoke(localIds[1]!, 'ui', true)).toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable' });
+            expect(await rows()).toHaveLength(1);
+            expect(await invoke(localIds[1]!, 'ui')).toMatchObject({ status: 'executed', value: { status: 'unlinked' } });
+            expect(await rows()).toHaveLength(0);
+            // CLI is the authenticated host surface, not a present-person claim.
+            // Reversible own-Account links settle directly under its default.
+            expect(await invoke(localIds[0]!, 'cli')).toMatchObject({ status: 'executed', value: { status: 'linked' } });
+            expect(await rows()).toHaveLength(1);
+            expect(await invoke(localIds[1]!, 'cli')).toMatchObject({ status: 'executed', value: { status: 'unlinked' } });
+            expect(await rows()).toHaveLength(0);
+            for (const localId of localIds) {
+                if (localId === localIds[1]) await invoke(localIds[0]!, 'cli');
+                const cancellation = new AbortController();
+                let stored: TargetActionApprovalRequestV1 | null = null;
+                const adapter = createTargetActionCurrentIntentAdapter({
+                    create: async request => {
+                        stored = StoredTargetActionApprovalRequestV1Schema.parse(request);
+                        cancellation.abort();
+                        return { artifactId: 'cli-link-ask' };
+                    },
+                    read: async () => stored,
+                    update: async ({ request }) => {
+                        stored = StoredTargetActionApprovalRequestV1Schema.parse(request);
+                        return { ok: true };
+                    },
+                });
+                const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+                    [`${manifest.id}/actions/${localId}`]: { approvalRequiredSurfaces: ['cli'] },
+                } });
+                const held = await registry.invoke({ pluginId: manifest.id, localId, surface: 'cli',
+                    invocationAuthority: 'account_automation', signal: cancellation.signal,
+                    input: localId === localIds[0] ? linkInput : { v: 1, sessionId: 'session-a', entryRef: linkInput.entryRef },
+                    isApprovalRequiredByActionSettings: manifestDefault => isApprovalRequiredByActionsSettings(
+                        `${manifest.id}/actions/${localId}`, settings, { surface: 'cli' }, undefined, manifestDefault,
+                    ),
+                    // Account execution keeps approval operands in the invoking
+                    // host. Exercise its real wait, ending at user cancellation.
+                    requestCurrentIntent: request => adapter({ ...request, approvalInputCustody: 'live_only' }),
+                });
+                expect(stored).toMatchObject({ qualifiedActionId: `${manifest.id}/actions/${localId}`,
+                    approvalInputCustody: 'live_only', requestedSurface: 'cli', status: 'open' });
+                expect(held).toMatchObject({ status: 'unavailable', code: 'plugin_action_aborted' });
+                expect(await rows()).toHaveLength(localId === localIds[0] ? 0 : 1);
+                if (localId === localIds[1]) await invoke(localId, 'cli');
+            }
+            expect(await registry.invoke({ pluginId: manifest.id, localId: localIds[0]!, surface: 'ui',
+                invocationAuthority: 'present_user', input: { ...linkInput, sessionId: { selector: 'self' } },
+            })).toMatchObject({ status: 'failed' });
+            expect(await rows()).toHaveLength(0);
+            const targetInput = { action: { pluginId: manifest.id, localId: localIds[0]! },
+                input: { ...linkInput, sessionId: { selector: 'workers' } } };
+            const context = { surface: 'ui', authority: 'present_user', serverId: 'home', defaultSessionId: 'parent',
+                // Durable generic action.invoke approval retains its originating
+                // Machine custody, even when the contributed leaf is Account-owned.
+                defaultSessionMachineId: 'origin-machine',
+                actionCaller: { kind: 'host' }, actionRequestId: 'triage-link-selector' } as const;
+            for (const localId of localIds) {
+                expect(await executor.execute('action.invoke', { ...targetInput, action: { pluginId: manifest.id, localId },
+                    input: localId === localIds[0] ? targetInput.input
+                        : { v: 1, sessionId: { selector: 'workers' }, entryRef: linkInput.entryRef },
+                }, context)).toMatchObject({ ok: false, errorCode: 'session_target_cardinality_mismatch' });
+            }
+            const selectedEntry = { entryRef: linkInput.entryRef, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID };
+            for (const request of [{ action: { pluginId: manifest.id, localId: 'sessions/run-configured-v1' },
+                input: { v: 1, handoff: TriageSessionHandoffInputV1Schema.parse({ task: 'fix', configuredActionId: 'fix',
+                    context: { kind: 'entry', entry: selectedEntry }, evidence: [{ kind: 'entry', entry: selectedEntry }],
+                    sessionChoice: { kind: 'existing', session: { selector: 'workers' } },
+                    agentChoice: { kind: 'configured' }, delivery: 'compose',
+                }) } },
+            { action: { pluginId: channelsManifest.id, localId: 'session-pull-request-binding-v1' },
+                input: { kind: 'list', sessionId: { selector: 'workers' } } }]) {
+                expect(await executor.execute('action.invoke', request, context))
+                    .toMatchObject({ ok: false, errorCode: 'session_target_cardinality_mismatch' });
+            }
+            expect(dispatches).toBe(0);
+            expect(await rows()).toHaveLength(0);
+            workers = ['session-a'];
+            const prepared = await executor.prepare('action.invoke', targetInput, context);
+            expect(prepared.kind).toBe('ready');
+            if (prepared.kind !== 'ready') throw new Error('Expected a prepared single-target link');
+            workers = ['session-b'];
+            expect(await prepared.invocation.run()).toMatchObject({ ok: true, result: { status: 'linked' } });
+            expect(dispatches).toBe(1);
+            expect(dispatchedTargets).toEqual([expect.objectContaining({
+                actionId: 'action.invoke', field: 'input.sessionId', targets: [{ serverId: 'home', sessionId: 'session-a' }],
+            })]);
+            expect(await rows()).toHaveLength(1);
+            expect((await collections.sessionLinks.query({ index: CORPUS_SESSION_LINKS_INDEX_ID.bySession,
+                prefix: ['session-b'], order: 'asc', limit: 1 })).rows).toHaveLength(0);
+            expect(await invoke(localIds[1]!, 'ui')).toMatchObject({ status: 'executed' });
+            workers = ['session-a'];
+            requireApproval = true;
+            // A present person's own-UI Ask is confirmed in that UI from the carried
+            // review, never by a self-approval Artifact (eb1a5146c42). It still holds.
+            expect(await executor.execute('action.invoke', targetInput, { ...context, serverIdentityId: 'home-identity' }))
+                .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+            expect(dispatches).toBe(1);
+            // A non-present requester's Ask creates the durable approval whose replay
+            // must retain the admitted Session target and its origin currentness.
+            const requesterContext = { ...context, surface: 'cli', authority: 'account_automation', serverIdentityId: 'home-identity' } as const;
+            const proposal = await executor.execute('action.invoke', targetInput, requesterContext);
+            expect(proposal, JSON.stringify(proposal))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(approval).toMatchObject({ executionOriginV1: { sessionTargetsV1: {
+                field: 'input.sessionId', targets: [{ serverId: 'home', sessionId: 'session-a' }],
+            } } });
+            expect(dispatches).toBe(1);
+            workers = ['session-b'];
+            const replay = await executor.execute('approval.request.decide', { artifactId: 'triage-link-approval', decision: 'approve' },
+                { ...context, serverIdentityId: 'home-identity' });
+            expect(replay, JSON.stringify(replay))
+                .toMatchObject({ ok: true, result: { status: 'executed' } });
+            expect(dispatches).toBe(2);
+            expect(dispatchedTargets[1]).toMatchObject({ field: 'input.sessionId',
+                targets: [{ serverId: 'home', sessionId: 'session-a' }] });
+            expect(await rows()).toHaveLength(1);
+            expect((await collections.sessionLinks.query({ index: CORPUS_SESSION_LINKS_INDEX_ID.bySession,
+                prefix: ['session-b'], order: 'asc', limit: 1 })).rows).toHaveLength(0);
+            requireApproval = false;
+            expect(await invoke(localIds[1]!, 'ui')).toMatchObject({ status: 'executed' });
+            expect(await executor.execute('action.invoke', { ...targetInput, input: linkInput }, context))
+                .toMatchObject({ ok: true, result: { status: 'linked' } });
+            expect(dispatchedTargets[2]).toMatchObject({ field: 'input.sessionId',
+                targets: [{ serverId: 'home', sessionId: 'session-a' }] });
+            expect(await rows()).toHaveLength(1);
+            requireApproval = true;
+            expect(await executor.execute('action.invoke', { ...targetInput, input: linkInput }, requesterContext))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            originCurrent = false;
+            const staleReplay = await executor.execute('approval.request.decide', { artifactId: 'triage-link-approval', decision: 'approve' },
+                { ...context, serverIdentityId: 'home-identity' });
+            expect(staleReplay, JSON.stringify(staleReplay))
+                .toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false,
+                    details: { reason: 'origin_not_current' } });
+            expect(dispatches).toBe(3);
+        } finally { registry.dispose(); await plugin.dispose(); }
+    });
+
     it('splits preparation, account binding and authored execution under the ingress request without content', async () => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
         const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
@@ -151,7 +695,7 @@ describe('target action invocation registry', () => {
         const read = async () => {
             const resource = plugin.registration('resources', 'rows');
             if (!resource) throw new Error('Rows Resource missing');
-            return JSON.parse(String(await resource.read({ context: { kind: 'global' }, signal: new AbortController().signal })));
+            return JSON.parse(String(await resource.read(createTestResourceInvocationContext({ context: { kind: 'global' }, signal: new AbortController().signal }))));
         };
         const invoke = (surface: 'ui' | 'agent' | 'mcp', completed: boolean, ask?: boolean,
             invocationAuthority: 'present_user' | 'account_automation' = surface === 'ui' ? 'present_user' : 'account_automation') => registry.invoke({
@@ -304,6 +848,31 @@ describe('target action invocation registry', () => {
         } finally { registry.dispose(); }
     });
 
+    it.each(['agent', 'mcp', 'cli'] as const)(
+        'keeps successful result values that coincide with declared operands and redacts materialized credentials on %s', async surface => {
+            const credential = 'synthetic-materialized-result-credential';
+            const records: PluginInvocationLogRecord[] = [];
+            const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write: record => records.push(record) } });
+            let seed: Parameters<typeof owners.registerRawForRedaction>[0] | undefined;
+            const registry = createRegistry({ ...owners,
+                createServices: (captured, binding) => { seed = captured; return owners.createServices(captured, binding); },
+                actions: [{ ...action({ inputSchema: {}, resultSchema: {}, secretInputPaths: ['changes.[].value'], surfaces: ['agent', 'mcp', 'cli'] }),
+                    handler: async (_input, context) => {
+                        owners.registerRawForRedaction(seed!, credential);
+                        context.services.logger.info('Applied', { status: 'committed', updated: '1' });
+                        return { ok: true, status: 'committed', updated: '1', echoed: `token ${credential}` };
+                    },
+                }] });
+            try {
+                const result = await registry.invoke({ pluginId: 'acme.alpha', localId: 'run',
+                    input: { changes: [{ value: 'committed' }, { value: '1' }] }, surface });
+                // The requester supplied these operands; the result's own words are not their echo.
+                expect(result).toEqual({ status: 'executed', value: { ok: true, status: 'committed', updated: '1', echoed: 'token [REDACTED]' } });
+                // Diagnostics keep the declared operands redacted.
+                expect(records.at(-1)?.fields).toEqual({ status: '[REDACTED]', updated: '[REDACTED]' });
+            } finally { registry.dispose(); }
+        });
+
     it('keeps bounded log sanitization before confidential path projection', async () => {
         const records: PluginInvocationLogRecord[] = [];
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write: record => records.push(record) } });
@@ -421,11 +990,11 @@ describe('target action invocation registry', () => {
                 create: async request => {
                     settled = undefined;
                     stored = StoredTargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+                    deliverApprovedWitness(`parser-${surface}`, request);
                     return { artifactId: `parser-${surface}` };
                 },
                 update: async ({ request }) => { settled = request; return { ok: true }; },
-                read: async () => settled ?? (stored ? { ...stored, status: 'approved',
-                    decision: { kind: 'approve', decidedAtMs: stored.updatedAtMs } } : null),
+                read: async () => settled ?? stored ?? null,
             });
             const reject = () => {
                 if (phase === 'result') expect(owners.redactDiagnosticText(scopes.at(-1)!, secret)).toBe('[REDACTED]');
@@ -476,12 +1045,11 @@ describe('target action invocation registry', () => {
                         expect(owners.redactDiagnosticText(scopes.at(-1)!, secret)).toBe('[REDACTED]');
                     }
                     stored = StoredTargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+                    deliverApprovedWitness(`confidential-egress-${surface}`, request);
                     return { artifactId: `confidential-egress-${surface}` };
                 },
                 update: async ({ request }) => { settled = request; return { ok: true }; },
-                read: async () => settled ?? (stored ? {
-                    ...stored, status: 'approved', decision: { kind: 'approve', decidedAtMs: stored.updatedAtMs },
-                } : null),
+                read: async () => settled ?? stored ?? null,
             });
             for (const failure of ['error', 'pluginError'] as const) {
                 let context: PluginInvocationContext | undefined;
@@ -576,6 +1144,8 @@ describe('target action invocation registry', () => {
             module: actionContractProducer,
             // The plugin Secrets service is a persistent host boundary; its handler stays real.
             services: { secrets: {
+                async readSavedSecret() { throw new Error('Saved Secret reference reads are not provided by this fixture'); },
+                async saveShared() { throw new Error('Shared save is not provided by this fixture'); },
                 async status(id) { return { state: material.has(id) ? 'configured' : 'missing', revision: 'r0' }; },
                 async set(id, value) { material.set(id, value); return { revision: 'r1' }; },
                 async get(id) { const value = material.get(id); if (value === undefined) throw new Error('Secret missing'); return value; },
@@ -589,14 +1159,11 @@ describe('target action invocation registry', () => {
             create: async request => {
                     settled = undefined;
                 requests.push(StoredTargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request))));
+                deliverApprovedWitness(`confidential-rotation-${surface}`, request);
                 return { artifactId: `confidential-rotation-${surface}` };
             },
             update: async ({ request }) => { settled = request; return { ok: true }; },
-            read: async () => {
-                const request = requests.at(-1);
-                if (settled) return settled;
-                return request ? { ...request, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } } : null;
-            },
+            read: async () => settled ?? requests.at(-1) ?? null,
         });
         const registry = createRegistry({ actions: [{
             pluginId: actionContractProducer.manifest.id,
@@ -636,14 +1203,11 @@ describe('target action invocation registry', () => {
             create: async request => {
                     settled = undefined;
                 requests.push(StoredTargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request))));
+                deliverApprovedWitness(`confidential-release-${surface}`, request);
                 return { artifactId: `confidential-release-${surface}` };
             },
             update: async ({ request }) => { settled = request; return { ok: true }; },
-            read: async () => {
-                const request = requests.at(-1);
-                if (settled) return settled;
-                return request ? { ...request, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } } : null;
-            },
+            read: async () => settled ?? requests.at(-1) ?? null,
         });
         const input = { releaseTag: 'synthetic-confidential-release', benign: 'public-endpoint' };
         const registry = createRegistry({ actions: [{
@@ -673,10 +1237,7 @@ describe('target action invocation registry', () => {
         const adapter = createTargetActionCurrentIntentAdapter({
             now: () => 1,
             create: async request => { requests.push(StoredTargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)))); return { artifactId: `triage-${surface}` }; },
-            read: async () => {
-                const request = requests.at(-1);
-                return request ? { ...request, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } } : null;
-            },
+            read: async () => requests.at(-1) ?? null,
         });
         const declaration = action({ dangerLevel: 'writesLocal', confirmation: { title: 'Start session' },
             surfaces: ['ui', 'agent', 'mcp', 'cli'], inputSchema: TriageStartEntrySessionInputV1Schema.jsonSchema,
@@ -688,7 +1249,7 @@ describe('target action invocation registry', () => {
         try {
             const input = createTriageSelectedPrStartApprovalInput();
             const result = await registry.invoke({ pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
-                input, surface, requestCurrentIntent: adapter });
+                input, surface, isApprovalRequiredByActionSettings: () => true, requestCurrentIntent: adapter });
             if (surface === 'ui') {
                 // UI admission requires its carried present-user confirmation;
                 // a durable Artifact by itself cannot authorize the handler.
@@ -702,13 +1263,24 @@ describe('target action invocation registry', () => {
             expect(requests[0]!.approvalInputCustody).toBeUndefined();
             expect(resolveApprovalRequestApproveAdmission(requests[0]!)).toMatchObject({ status: 'available' });
             expect(JSON.stringify(resolveApprovalRequestApproveAdmission(requests[0]!).presentation)).toContain('account-1');
-            const approved = requests[0]!;
-            await expect(registry.invoke({
+            const stored = requests[0]!;
+            const replay = {
                 pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
-                input: approved.input, surface, requireCurrentIntent: true,
-                requestCurrentIntent: async request => targetActionApprovalMatchesCurrentIntent(approved, request)
-                    ? { status: 'approved', fingerprint: request.fingerprint, artifactId: `triage-${surface}` }
-                    : { status: 'unavailable', code: 'plugin_action_current_intent_mismatch' },
+                input: stored.input, surface, requireCurrentIntent: true,
+                approvalContext: reviewedActionContext('happier.triage', TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, stored.input),
+            } satisfies Parameters<typeof registry.invoke>[0];
+            await expect(registry.invoke(replay)).resolves.toMatchObject({
+                status: 'unavailable', code: 'plugin_action_current_intent_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+            expect(applied).toBeUndefined();
+
+            // Durable replay is available to the delegated surfaces. UI needs its mounted confirmation.
+            if (surface === 'ui') return;
+            await expect(registry.invoke({
+                ...replay,
+                requestCurrentIntent: async () => ({
+                    status: 'approved', fingerprint: stored.subjectFingerprint, artifactId: `triage-${surface}`,
+                }),
             })).resolves.toEqual({ status: 'executed', value: null });
             expect(applied).toEqual(input);
         } finally { registry.dispose(); }
@@ -754,7 +1326,7 @@ describe('target action invocation registry', () => {
                 ...declaration, pluginVersion: version, sourceCustody, occurrenceId,
                 definition: {
                     ...declaration.definition,
-                    // Both declarations accept the saved JSON; validation alone cannot bind intent.
+                    // The admitted operands stay exact while the declaration may change.
                     inputSchema: change === 'input declaration'
                         ? { ...declaration.definition.inputSchema, properties: { value: { type: 'string', enum: ['approved'] } } }
                         : declaration.definition.inputSchema,
@@ -766,17 +1338,13 @@ describe('target action invocation registry', () => {
                 const result = await successor.invoke({
                     pluginId: 'acme.alpha', localId: 'run', input: saved.input,
                     surface: 'cli', invocationSurface: 'api', replayPlacement, requireCurrentIntent: true,
-                    requestCurrentIntent: async request => targetActionApprovalMatchesCurrentIntent(saved, { ...request, executionOriginV1 })
-                        ? { status: 'approved', fingerprint: request.fingerprint, artifactId: 'approval-development-replay' }
-                        : { status: 'unavailable', code: 'plugin_action_current_intent_mismatch' },
+                    approvalContext: reviewedActionContext('acme.alpha', 'run', saved.input),
+                    requestCurrentIntent: async () => ({
+                        status: 'approved', fingerprint: saved.subjectFingerprint, artifactId: 'approval-development-replay',
+                    }),
                 });
-                if (change === 'unchanged') {
-                    expect(result).toEqual({ status: 'executed', value: { echoed: '1.0.0' } });
-                    expect(appliedVersion).toBe('1.0.0');
-                } else {
-                    expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_mismatch', actionHandlerInvocation: 'notStarted' });
-                    expect(appliedVersion).toBeUndefined();
-                }
+                expect(result).toEqual({ status: 'executed', value: { echoed: version } });
+                expect(appliedVersion).toBe(version);
             } finally { successor.dispose(); }
         },
     );
@@ -797,18 +1365,26 @@ describe('target action invocation registry', () => {
             expect(saved?.action.input).toEqual({ value: 'approved-normalized' });
             expect(applied).toBeUndefined();
             const approved = saved!;
-            await expect(registry.invoke({
+            const replay = {
                 pluginId: 'acme.alpha', localId: 'run', input: approved.action.input, surface: 'cli', invocationSurface: 'api',
                 requireCurrentIntent: true,
-                requestCurrentIntent: async request => request.fingerprint === approved.fingerprint
-                    ? { status: 'approved', fingerprint: request.fingerprint, artifactId: 'approval-api-normalized' }
-                    : { status: 'unavailable', code: 'plugin_action_current_intent_mismatch' },
-            })).resolves.toEqual({ status: 'executed', value: { echoed: 'approved-normalized' } });
+                approvalContext: reviewedActionContext('acme.alpha', 'run', approved.action.input),
+                requestCurrentIntent: async () => ({
+                    status: 'approved', fingerprint: approved.fingerprint, artifactId: 'approval-api-normalized',
+                }),
+            } satisfies Parameters<typeof registry.invoke>[0];
+            await expect(registry.invoke({ ...replay, input: { value: 'different-normalized' } })).resolves.toMatchObject({
+                status: 'unavailable', code: 'plugin_action_current_intent_mismatch', actionHandlerInvocation: 'notStarted',
+            });
+            expect(applied).toBeUndefined();
+            await expect(registry.invoke(replay)).resolves.toEqual({
+                status: 'executed', value: { echoed: 'approved-normalized' },
+            });
             expect(applied).toEqual(approved.action.input);
         } finally { registry.dispose(); }
     });
 
-    it('exposes the existing host correlation identity and distinguishes independent Actions', async () => {
+    it('preserves the originating request identity separately from independent Action identities', async () => {
         const contexts: PluginInvocationContext[] = [];
         const correlations: string[] = [];
         const services = createUnavailablePluginServicesFactory();
@@ -826,12 +1402,15 @@ describe('target action invocation registry', () => {
             const results = await Promise.all(['session-first', 'session-second'].map(sessionId => registry.invoke({
                 pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
                 sessionId,
+                ...(sessionId === 'session-first' ? { requestId: 'originating-ui-request' } : {}),
             })));
             expect(results).toMatchObject([{ status: 'executed' }, { status: 'executed' }]);
             expect(contexts.map(context => context.invocationId)).toEqual(correlations);
             expect(contexts.map(context => context.session?.id)).toEqual(['session-first', 'session-second']);
             expect(contexts[0]!.invocationId).toBeTruthy();
             expect(contexts[1]!.invocationId).not.toBe(contexts[0]!.invocationId);
+            expect(contexts.map(context => context.requestId)).toEqual(['originating-ui-request', undefined]);
+            expect(contexts[0]!.invocationId).not.toBe(contexts[0]!.requestId);
         } finally {
             registry.dispose();
         }
@@ -979,21 +1558,6 @@ describe('target action invocation registry', () => {
 
         await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'approved' } });
         expect(handler).toHaveBeenCalledOnce();
-    });
-
-    it('rechecks host Action-settings enablement immediately before the handler', async () => {
-        const handler = vi.fn(async () => ({ echoed: 'should-not-run' }));
-        const registry = createRegistry({ actions: [{ ...action(), handler }] });
-
-        await expect(registry.invoke({
-            pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
-            isEnabledByActionSettings: () => false,
-        })).resolves.toMatchObject({
-            status: 'unavailable',
-            code: 'plugin_action_unavailable',
-            actionHandlerInvocation: 'notStarted',
-        });
-        expect(handler).not.toHaveBeenCalled();
     });
 
     it('prepares without entering the handler and runs the exact admitted handler once with progress', async () => {
@@ -1462,19 +2026,19 @@ describe('target action invocation registry', () => {
                         status: 'unavailable',
                     });
                     const serviceShape = {
-                        logger: ['debug', 'diagnostic', 'error', 'info', 'warn'],
                         backgroundServices: ['demand'],
+                        logger: ['debug', 'diagnostic', 'error', 'info', 'warn'],
                         storage: ['ephemeral', 'daemonSession', 'daemon'],
                         settings: ['forScope'],
                         secrets: ['delete', 'get', 'set', 'status'],
                         events: ['host', 'plugin'],
                         http: ['openWebSocket', 'request'],
-                        fs: ['list', 'readFile', 'remove', 'stat', 'writeFile'],
+                        fs: ['list', 'prepareDownload', 'readFile', 'remove', 'stat', 'writeFile'],
                         exec: ['agentCli', 'clients', 'run', 'spawn', 'systemTools'],
-                        machineProvisioners: ['materializeBootstrapCredential', 'withBootstrapCredentialFile'],
+                machineProvisioners: ['materializeBootstrapCredential', 'materializeGuestHostCredential', 'withBootstrapCredentialFile'],
                         managedServices: ['dependencies', 'supervise'],
                         sessions: ['current', 'external', 'get', 'list', 'subagents', 'watch'],
-                        resources: ['describe', 'read', 'watch'],
+                        resources: Object.keys(PLUGIN_SERVICE_DESCRIPTORS.resources.createUnavailable()),
                         mcp: ['connect', 'discover', 'list'],
                         notifications: ['listCategories', 'listChannels', 'preferences', 'send', 'watchPreferences'],
                         connectedAccounts: [
@@ -1522,6 +2086,11 @@ describe('target action invocation registry', () => {
                                         });
                                         continue;
                                     }
+                                    if (memberPath === 'managedServices.observeWorkload') {
+                                        await expect(context.services.managedServices.observeWorkload({ serviceId: 'unadmitted' }))
+                                            .resolves.toEqual({ kind: 'unavailable', reason: 'admission_unavailable' });
+                                        continue;
+                                    }
                                     try {
                                         const returned = member();
                                         if (returned instanceof Promise) {
@@ -1553,6 +2122,11 @@ describe('target action invocation registry', () => {
                                 await assertUnavailableLeaves(member as Readonly<Record<string, unknown>>, memberPath);
                             }
                         };
+                        if (serviceId === 'interactions') {
+                            // Confirmation above exercises the typed unavailable result.
+                            expect(Object.isFrozen(context.services.interactions.approvals)).toBe(true);
+                            continue;
+                        }
                         if (serviceId === 'settings') {
                             const scoped = context.services.settings.forScope({ kind: 'daemon' });
                             expect(Object.keys(scoped).sort()).toEqual([
@@ -1655,8 +2229,8 @@ describe('target action invocation registry', () => {
         const beta = vi.fn(async () => ({ echoed: 'beta healthy' }));
         const registry = createRegistry({
             actions: [
-                { ...action(), handler: alpha },
-                { ...action(), pluginId: 'acme.beta', handler: beta },
+                { ...action({ readOnly: true }), handler: alpha },
+                { ...action({ readOnly: true }), pluginId: 'acme.beta', handler: beta },
             ],
         });
         const invokeAlpha = (signal?: AbortSignal) => registry.invoke({
@@ -1701,7 +2275,7 @@ describe('target action invocation registry', () => {
         expect(beta).toHaveBeenCalledTimes(3);
     });
 
-    it('redacts materialized credential representations from failed action results without changing successful values', async () => {
+    it('redacts materialized credential representations from failed and successful action results before releasing custody', async () => {
         const authorizationHeader = 'Bearer synthetic-action-result-token';
         const token = 'synthetic-action-result-token';
         const encodedHeader = encodeURIComponent(authorizationHeader);
@@ -1815,7 +2389,7 @@ describe('target action invocation registry', () => {
             surface: 'cli',
         })).resolves.toEqual({
             status: 'executed',
-            value: { echoed: token },
+            value: { echoed: '[REDACTED]' },
         });
         lateLoggers.at(-1)?.info(`late ${token}`);
         expect(lateRecords).toEqual([]);
@@ -1826,7 +2400,6 @@ describe('target action invocation registry', () => {
         }
 
         registry.dispose();
-        secretRedactor.retireGeneration('7', 'acme.alpha');
     });
 
     it('admits safe actions without prompting and fails closed for unresolved policy inputs', async () => {
@@ -1834,18 +2407,22 @@ describe('target action invocation registry', () => {
         const local = createRegistry({ actions: [{ ...action(), handler }] });
         await expect(local.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli' }))
             .resolves.toMatchObject({ status: 'executed' });
+        // HostAccess declarations describe consent; trusted plugins get no
+        // capability fence, so a declared network request does not gate admission.
+        const declaredNetwork = createRegistry({ actions: [{ ...action({
+            hostAccessRequests: [{
+                required: true,
+                request: {
+                    id: 'api',
+                    capability: 'network',
+                    reason: 'API',
+                    scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://example.test' }] },
+                },
+            }],
+        }), handler }] });
+        await expect(declaredNetwork.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli' }))
+            .resolves.toMatchObject({ status: 'executed' });
         const cases = [
-            action({
-                hostAccessRequests: [{
-                    required: true,
-                    request: {
-                        id: 'api',
-                        capability: 'network',
-                        reason: 'API',
-                        scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://example.test' }] },
-                    },
-                }],
-            }),
             action({ availability: { when: { fact: 'host.feature', operator: 'enabled', value: 'x' } } }),
             action({ surfaces: ['agent'] }),
             action({ scopes: ['session'] }),
@@ -1856,7 +2433,7 @@ describe('target action invocation registry', () => {
             await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli' }))
                 .resolves.toMatchObject({ status: 'unavailable' });
         }
-        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler).toHaveBeenCalledTimes(2);
     });
 
     it('evaluates action availability from canonical invocation facts', async () => {
@@ -1963,7 +2540,8 @@ describe('target action invocation registry', () => {
         expect(handler).not.toHaveBeenCalled();
     });
 
-    it('rejects a decision when refresh replaces the registered generation while intent is pending', async () => {
+    it('reports local generation retirement when refresh replaces the handler while intent is pending', async () => {
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile');
         const oldHandler = vi.fn(async () => ({ echoed: 'old' }));
         const newHandler = vi.fn(async () => ({ echoed: 'new' }));
         let actions: Parameters<typeof createTargetActionInvocationRegistry>[0]['actions'] = [
@@ -1972,6 +2550,7 @@ describe('target action invocation registry', () => {
         const registry = createRegistry({ actions, readActions: () => actions });
 
         const result = await registry.invoke({
+            requestId: 'retirement-request',
             pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
             requestCurrentIntent: async ({ fingerprint }) => {
                 actions = [{ ...action({ dangerLevel: 'writesRemote' }), occurrenceId: '8' as PluginRuntimeOccurrenceId, handler: newHandler }];
@@ -1980,9 +2559,14 @@ describe('target action invocation registry', () => {
             },
         });
 
-        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_mismatch' });
+        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_action_generation_retired' });
         expect(oldHandler).not.toHaveBeenCalled();
         expect(newHandler).not.toHaveBeenCalled();
+        expect(diagnostic).toHaveBeenCalledWith('Plugin Action generation refused', expect.objectContaining({
+            pluginId: 'acme.alpha', localId: 'run', reason: 'occurrence_not_current',
+            occurrenceId: '7', currentOccurrenceId: '8', requestId: 'retirement-request',
+        }));
+        diagnostic.mockRestore();
     });
 
     it('validates input and result and invokes a valid handler exactly once', async () => {
@@ -1997,9 +2581,9 @@ describe('target action invocation registry', () => {
         expect(invalidResult).toHaveBeenCalledTimes(1);
     });
 
-    it('does not preserve ordinary or schema-invalid settlements when private cleanup fails', async () => {
+    it('preserves the settled Action result when private cleanup fails', async () => {
         const unavailableServices = createUnavailablePluginServicesFactory();
-        for (const [retainIssuedResult, validResult] of [[false, true], [true, false]] as const) {
+        for (const result of ['executed', 'invalid', 'failed'] as const) {
             // The disposer is the genuine private-file OS boundary. Registry,
             // result validation and invocation lifetime remain real.
             const removalFailure = Object.assign(new Error('Private lease removal refused'), { code: 'EACCES' });
@@ -2008,12 +2592,18 @@ describe('target action invocation registry', () => {
                     seed.retainCleanup!({ dispose: async () => { throw removalFailure; } });
                     return unavailableServices(seed, binding);
                 },
-                actions: [{ ...action(), handler: async (): Promise<JsonValue> => validResult ? { echoed: 'x' } : { wrong: true } }],
+                actions: [{ ...action(), handler: async (): Promise<JsonValue> => {
+                    if (result === 'failed') throw new PluginError({ code: 'upstream_refusal', message: 'Upstream refused' });
+                    return result === 'executed' ? { echoed: 'x' } : { wrong: true };
+                } }],
             });
-            await expect(registry.invoke({
+            const invocation = registry.invoke({
                 pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
-                ...(retainIssuedResult ? { retainHandlerResultAfterCancellation: true } : {}),
-            })).rejects.toMatchObject({ name: 'AggregateError', errors: [removalFailure] });
+            });
+            if (result === 'executed') await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'x' } });
+            else await expect(invocation).resolves.toMatchObject({
+                status: result, code: result === 'invalid' ? 'plugin_action_result_schema_invalid' : 'upstream_refusal',
+            });
         }
     });
 
@@ -2072,6 +2662,45 @@ describe('target action invocation registry', () => {
         })).resolves.toEqual({ status: 'executed', value: { echoed: 'lazy' } });
     });
 
+    it.each(['unchanged', 'disabled', 'changed schema'] as const)(
+        'settles the first prepared read after Action publication (%s)', async (publication) => {
+            const registration = { ...action({ readOnly: true }), handler: async () => ({ echoed: 'listed' }) };
+            let actions: Parameters<typeof createTargetActionInvocationRegistry>[0]['actions'] = [registration];
+            const registry = createRegistry({ actions, readActions: () => actions });
+
+            const prepared = await registry.prepare({
+                pluginId: registration.pluginId, localId: registration.localId, input: { value: 'x' }, surface: 'cli',
+            });
+            if (prepared.kind !== 'ready') throw new Error('Expected the read to be admitted');
+
+            // Publication can project fresh schema objects for the same occurrence.
+            const projected = structuredClone(registration.definition);
+            const definition = publication === 'changed schema'
+                ? { ...projected, inputSchema: { ...projected.inputSchema, required: ['value', 'other'] } }
+                : projected;
+            actions = publication === 'disabled' ? [] : [{ ...registration, definition }];
+            registry.refresh();
+
+            const result = await prepared.run();
+            if (publication === 'unchanged') {
+                expect(result).toEqual({ status: 'executed', value: { echoed: 'listed' } });
+            } else {
+                expect(result).toMatchObject({
+                    status: 'unavailable', code: 'plugin_action_generation_retired', actionHandlerInvocation: 'notStarted',
+                    data: {
+                        failureCause: {
+                            phase: 'plugin.action_generation.machine',
+                            errorCode: 'plugin_action_generation_retired',
+                            nativeErrorReason: publication === 'disabled'
+                                ? 'registration_withdrawn'
+                                : 'prepared_invocation_replaced',
+                        },
+                    },
+                });
+            }
+        },
+    );
+
     it('compiles an action schema on first invoke and not again when the index is refreshed', async () => {
         // Compiling an Action's JSON Schema is the expensive part: it constructs an AJV instance
         // and generates a validator. Building the index must not compile every Action (that
@@ -2128,7 +2757,25 @@ describe('target action invocation registry', () => {
         expect(schemaReads).toBeGreaterThan(compiledOnce);
     });
 
-    it('links caller and generation cancellation and rejects stale results after retirement', async () => {
+    it('uses changed read metadata after refreshing an otherwise identical invocation', async () => {
+        let resolveHandler!: (value: { echoed: string }) => void;
+        const handler = vi.fn(() => new Promise<{ echoed: string }>((resolve) => { resolveHandler = resolve; }));
+        const original = { ...action({ readOnly: true }), handler };
+        let actions: Parameters<typeof createTargetActionInvocationRegistry>[0]['actions'] = [original];
+        const registry = createRegistry({ actions, readActions: () => actions });
+        actions = [{ ...original, definition: { ...original.definition, readOnly: false } }];
+        registry.refresh();
+        const caller = new AbortController();
+        const invocation = registry.invoke({
+            pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli', signal: caller.signal,
+        });
+        await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+        caller.abort();
+        resolveHandler({ echoed: 'native-result' });
+        await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'native-result' } });
+    });
+
+    it('retains a started mutation result after retirement and rejects later invocations', async () => {
         let resolveHandler!: (value: { echoed: string }) => void;
         const handler = vi.fn(() => new Promise<{ echoed: string }>((resolve) => {
             resolveHandler = resolve;
@@ -2140,10 +2787,7 @@ describe('target action invocation registry', () => {
         resolveHandler({ echoed: 'x' });
 
         const retiredAfterHandlerStart = await invocation;
-        expect(retiredAfterHandlerStart).toMatchObject({
-            status: 'unavailable',
-            code: 'plugin_action_generation_retired',
-        });
+        expect(retiredAfterHandlerStart).toEqual({ status: 'executed', value: { echoed: 'x' } });
         expect(retiredAfterHandlerStart).not.toHaveProperty('actionHandlerInvocation');
         expect(handler).toHaveBeenCalledTimes(1);
 
@@ -2166,7 +2810,7 @@ describe('target action invocation registry', () => {
         const handler = vi.fn((_input, context) => new Promise<never>((_resolve, reject) => {
             context.signal.addEventListener('abort', () => reject(context.signal.reason), { once: true });
         }));
-        const registry = createRegistry({ actions: [{ ...action(), handler }] });
+        const registry = createRegistry({ actions: [{ ...action({ readOnly: true }), handler }] });
         const invocation = registry.invoke({
             pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli', signal: caller.signal,
         });
@@ -2186,8 +2830,8 @@ describe('target action invocation registry', () => {
         const registry = createRegistry({
             completeDiagnosticScope,
             actions: [
-                { ...action(), handler: alpha },
-                { ...action(), pluginId: 'acme.beta', handler: beta },
+                { ...action({ readOnly: true }), handler: alpha },
+                { ...action({ readOnly: true }), pluginId: 'acme.beta', handler: beta },
             ],
         });
         const invocation = registry.invoke({
@@ -2224,7 +2868,7 @@ describe('target action invocation registry', () => {
         const handler = vi.fn(() => new Promise<never>((_resolve, reject) => {
             rejectHandler = reject;
         }));
-        const registry = createRegistry({ actions: [{ ...action(), handler }] });
+        const registry = createRegistry({ actions: [{ ...action({ readOnly: true }), handler }] });
         const invocation = registry.invoke({
             pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli', signal: caller.signal,
         });
@@ -2243,7 +2887,7 @@ describe('target action invocation registry', () => {
 
     it('settles a generation retirement without waiting for an abort-ignoring handler', async () => {
         const handler = vi.fn(() => new Promise<never>(() => {}));
-        const registry = createRegistry({ actions: [{ ...action(), handler }] });
+        const registry = createRegistry({ actions: [{ ...action({ readOnly: true }), handler }] });
         const invocation = registry.invoke({
             pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
         });
@@ -2257,7 +2901,7 @@ describe('target action invocation registry', () => {
         });
     });
 
-    it('discards a successful handler result that settles after caller cancellation', async () => {
+    it('retains a successful mutation result that settles after caller cancellation', async () => {
         let resolveHandler!: (value: { echoed: string }) => void;
         const caller = new AbortController();
         const registry = createRegistry({
@@ -2273,10 +2917,7 @@ describe('target action invocation registry', () => {
         caller.abort(new Error('caller stopped'));
         resolveHandler({ echoed: 'x' });
 
-        await expect(invocation).resolves.toMatchObject({
-            status: 'unavailable',
-            code: 'plugin_action_aborted',
-        });
+        await expect(invocation).resolves.toEqual({ status: 'executed', value: { echoed: 'x' } });
     });
 
     it('retains a successful result that settled before caller cancellation', async () => {
@@ -2305,10 +2946,11 @@ describe('SDK testkit and production action invocation parity', () => {
         id: 'acme.alpha',
         version: '1.2.3',
         displayName: 'Action parity fixture',
-        engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+        engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
         contributes: {
             actions: [{
                 id: 'run',
+                readOnly: true,
                 title: 'Run',
                 scopes: ['global'],
                 surfaces: ['cli'],
@@ -2336,7 +2978,7 @@ describe('SDK testkit and production action invocation parity', () => {
         input: unknown,
         signal?: AbortSignal,
     ) {
-        const registry = createRegistry({ actions: [{ ...action(), handler }] });
+        const registry = createRegistry({ actions: [{ ...action({ readOnly: true }), handler }] });
         try {
             return await registry.invoke({
                 pluginId: 'acme.alpha',
@@ -2456,7 +3098,7 @@ describe('SDK testkit and production action invocation parity', () => {
                 resolveHandler = resolve;
             }));
             if (path === 'production') {
-                const registry = createRegistry({ actions: [{ ...action(), handler }] });
+                const registry = createRegistry({ actions: [{ ...action({ readOnly: true }), handler }] });
                 const invocation = registry.invoke({
                     pluginId: 'acme.alpha',
                     localId: 'run',

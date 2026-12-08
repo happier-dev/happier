@@ -1,4 +1,21 @@
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import tweetnacl from 'tweetnacl';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openCliPrivateLabel } from '@/api/privateLabels';
 
 import {
   authenticateCliAccountService,
@@ -58,26 +75,188 @@ describe('CLI Account Service recovery-key representation', () => {
 });
 
 describe('CLI Account Service authentication', () => {
-  it('uses the dedicated V2 Account Directory challenge and returns only its restricted token', async () => {
-    const request = vi.fn(async (path: string) => {
+  it('uses explicit tagged recovery through ordinary Home authority to open unchanged Directory labels', async () => {
+    const accountId = 'account-directory-1';
+    const oldSecret = new Uint8Array(32).fill(17);
+    const winningSecret = new Uint8Array(32).fill(18);
+    const predecessorRoot = deriveAccountContentRootV2(oldSecret);
+    const winningRoot = deriveAccountContentRootV2(winningSecret);
+    const locator = tweetnacl.sign.keyPair.fromSeed(oldSecret).publicKey;
+    const scope = { accountId, homeId: selection.serverIdentityId, locator };
+    const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(oldSecret);
+    const history = sealAccountRecoveryHistoryV1({ scope, recoverySecret: winningSecret, legacyContentKey,
+      legacySecretboxKey: oldSecret, predecessorContentRoots: [predecessorRoot], randomBytes: tweetnacl.randomBytes });
+    const seed = deriveAccountSigningSeedV2(winningSecret);
+    const publicKey = await deriveAccountMlDsa65PublicKey(seed);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(winningRoot));
+    const binding = { v: 2 as const, homeId: scope.homeId, accountId, ed25519Pk: encodeBase64(locator, 'base64url'),
+      mlDsa65Pk: encodeBase64(publicKey, 'base64url'), xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
+      previousBindingDigest: computeAccountRecoveryHistoryDigestV1(predecessorRoot), historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+      expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, randomBytes), 'base64url');
+    const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { kind } })).toString('base64url')}.signature`;
+    const directoryToken = jwt('account_directory');
+    const ordinaryToken = jwt('terminal');
+    const issue = (directory: boolean) => ({
+      challengeId: directory ? 'directory_challenge_rotated' : 'ordinary_challenge_rotated', nonce: 'bm9uY2U',
+      audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+      issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
+    });
+    const request = async (path: string, init?: RequestInit) => {
+      const directory = path.includes('account-directory');
+      const body = JSON.parse(String(init?.body));
+      if (path.endsWith('/challenge')) {
+        expect(body).toEqual(directory ? {} : { expectedAccountId: accountId });
+        return Response.json(issue(directory));
+      }
+      if (path === '/v1/auth' || path === '/v1/auth/account-directory') {
+        expect(body).toMatchObject({ publicKey: encodeBase64(locator), proofSuite: 'ml-dsa-65', requireExistingAccount: true });
+        expect(await verifyAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ml-dsa-65', purpose: directory ? 'account_directory' : 'account',
+          credentialKind: directory ? 'account_directory' : 'terminal', locator,
+          challenge: { ...issue(directory), requireExistingAccount: true, ...(directory ? {} : { expectedAccountId: accountId }) },
+        }), decodeBase64(body.signature), publicKey)).toBe(true);
+        return Response.json({ token: directory ? directoryToken : ordinaryToken });
+      }
+      expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ordinaryToken}`);
+      expect(body).toEqual({ homeId: scope.homeId, accountId, locator: binding.ed25519Pk });
+      return Response.json({ binding, possessionSignature, historyCapsule: encodeBase64(history, 'base64url') });
+    };
+    const recovered = await authenticateCliAccountService({
+      service: selection, method: { kind: 'key' },
+      key: parseCliAccountServiceRecoveryKey(formatRecoveryKey(winningSecret, locator)) ?? undefined,
+    }, { request });
+    expect(recovered).toMatchObject({ kind: 'authenticated', credential: { token: directoryToken } });
+    if (recovered.kind !== 'authenticated') throw new Error('Tagged recovery did not authenticate');
+
+    const labelBinding = { entity: 'account_directory_home', field: 'label', id: 'srv_existing' } as const;
+    const dataKey = new Uint8Array(32).fill(23);
+    const legacyRecipient = tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey;
+    const label = sealPrivateLabelV1({ mode: 'e2ee', binding: labelBinding, value: 'Existing Home', dataKey,
+      recipients: [{ accountId, envelope: {
+        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'private-label', suite: 'legacy', dataKey, recipientPublicKey: legacyRecipient, randomBytes: tweetnacl.randomBytes })),
+        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyRecipient),
+      } }], randomBytes: tweetnacl.randomBytes });
+    expect(openCliPrivateLabel({ binding: labelBinding, label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId }),
+      accountKey: recovered.credential.accountContentPrivateKey,
+      readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBe('Existing Home');
+  });
+
+  it.each([
+    { status: 200, crossOrigin: false },
+    { status: 302, crossOrigin: true },
+    { status: 307, crossOrigin: true },
+    { status: 307, crossOrigin: false },
+  ])('scopes a credential proof redirect ($status, cross-origin=$crossOrigin)', async ({ status, crossOrigin }) => {
+    let secondHopRequests = 0;
+    let secondHopBodyPresent = false;
+    let proofReceived = false;
+    let endpoint = '';
+    const server = createServer(async (request, response) => {
+      if (request.url === '/redirected') {
+        secondHopRequests += 1;
+        for await (const chunk of request) secondHopBodyPresent ||= chunk.length > 0;
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ token: 'redirected-directory-token' }));
+        return;
+      }
+      if (request.url?.endsWith('/challenge')) {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({
+          challengeId: 'challenge_redirect', nonce: 'bm9uY2U',
+          audience: { origin: endpoint, serverIdentityId: selection.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      proofReceived = typeof body.signature === 'string' && typeof body.publicKey === 'string';
+      response.writeHead(status, status === 200
+        ? { 'Content-Type': 'application/json' }
+        : { Location: `${crossOrigin ? endpoint.replace('127.0.0.1', '127.0.0.2') : endpoint}/redirected` });
+      response.end(JSON.stringify({ token: 'restricted-directory-token' }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '0.0.0.0', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP test address');
+    endpoint = `http://127.0.0.1:${address.port}`;
+    try {
+      const recoveryKey = new Uint8Array(32).fill(7);
+      const result = authenticateCliAccountService({
+        service: { ...selection, endpoint, canonicalServerUrl: endpoint },
+        method: { kind: 'key' }, key: recoveryKey,
+      });
+      if (status === 200) {
+        await expect(result).resolves.toEqual({ kind: 'authenticated', credential: {
+          token: 'restricted-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+        } });
+      } else if (status === 307 && crossOrigin) {
+        await expect(result).rejects.toMatchObject({
+          name: 'CredentialRequestRedirectError', code: 'credential_request_redirect_refused', retryable: false, status,
+        });
+      } else {
+        await expect(result).resolves.toEqual({ kind: 'authenticated', credential: {
+          token: 'redirected-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+        } });
+      }
+      expect(proofReceived).toBe(true);
+      expect(secondHopRequests).toBe(status === 200 || crossOrigin && status === 307 ? 0 : 1);
+      expect(secondHopBodyPresent).toBe(status === 307 && !crossOrigin);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('applies redirect refusal to an injected request before error mapping', async () => {
+    let redirectMode: RequestInit['redirect'];
+    const request = async (_path: string, init?: RequestInit) => {
+      redirectMode = init?.redirect;
+      return new Response(null, { status: 307, headers: { Location: 'https://other.example.test/?secret=private' } });
+    };
+    await expect(authenticateCliAccountService({
+      service: selection, method: { kind: 'key' }, key: new Uint8Array(32).fill(7),
+    }, { request })).rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status: 307 });
+    expect(redirectMode).toBe('manual');
+  });
+
+  it('uses the dedicated V2 Account Directory challenge and retains the derived Account content key with its restricted token', async () => {
+    let issuedCount = 0;
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
-        challengeId: 'challenge_123',
+        challengeId: `directory-challenge-${++issuedCount}`,
         nonce: 'bm9uY2U',
         audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
         issuedAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }), { status: 200 });
+      const proof: unknown = JSON.parse(String(init?.body));
+      if (issuedCount === 1) {
+        expect(proof).toMatchObject({
+          challengeId: 'directory-challenge-1', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
+        });
+        return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 401 });
+      }
+      expect(proof).toMatchObject({ challengeId: 'directory-challenge-2', proofSuite: 'ed25519' });
       return new Response(JSON.stringify({ token: 'restricted-directory-token' }), { status: 200 });
     });
 
+    const recoveryKey = new Uint8Array(32).fill(7);
     const result = await authenticateCliAccountService({
       service: selection,
       method: { kind: 'key' },
-      key: new Uint8Array(32).fill(7),
+      key: recoveryKey,
     }, { request });
 
-    expect(result).toEqual({ kind: 'authenticated', credential: { token: 'restricted-directory-token' } });
+    expect(result).toEqual({ kind: 'authenticated', credential: {
+      token: 'restricted-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+    } });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
+      '/v1/auth/account-directory/challenge',
+      '/v1/auth/account-directory',
       '/v1/auth/account-directory/challenge',
       '/v1/auth/account-directory',
     ]);
@@ -104,7 +283,10 @@ describe('CLI Account Service authentication', () => {
       randomBytes: () => generatedRecoveryKey,
     })).resolves.toEqual({
       kind: 'authenticated',
-      credential: { token: 'new-restricted-directory-token' },
+      credential: {
+        token: 'new-restricted-directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey),
+      },
       recoveryKey: generatedRecoveryKey,
     });
   });
@@ -146,6 +328,15 @@ describe('CLI Account Service authentication', () => {
   });
 
   it('executes an admitted keyed provisioning tuple and returns its recovery key', async () => {
+    const operation = createExternalOAuthFinalizeContinuationV1({ providerId: 'github', pending: 'pending_keyed' });
+    const challenge = {
+      challengeId: 'directory-provision-proof',
+      nonce: 'provision-nonce',
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+    };
+    let issued = false;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path.includes('/params?')) {
         const query = new URL(path, selection.endpoint).searchParams;
@@ -162,8 +353,22 @@ describe('CLI Account Service authentication', () => {
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         }), { status: 200 });
       }
+      const body: unknown = JSON.parse(String(init?.body));
+      if (path === '/v1/auth/challenge') {
+        expect(body).toEqual({ continuation: operation });
+        issued = true;
+        return new Response(JSON.stringify(challenge), { status: 200 });
+      }
       expect(path).toBe('/v1/auth/external/github/finalize');
-      expect(JSON.parse(String(init?.body))).toMatchObject({ pending: 'pending_keyed' });
+      expect(issued).toBe(true);
+      const proof = ExternalOAuthFinalizeAuthRequestSchema.parse(body);
+      expect(proof).toMatchObject({ pending: 'pending_keyed', challengeId: challenge.challengeId, proofSuite: 'ed25519' });
+      const locator = decodeBase64(proof.publicKey);
+      const transcript = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account_directory',
+        locator, challenge, continuation: operation.digest,
+      });
+      expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(proof.signature), locator)).toBe(true);
       return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token' }), { status: 200 });
     });
     const recoveryKey = new Uint8Array(32).fill(11);
@@ -189,7 +394,10 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({
       kind: 'authenticated',
-      credential: { token: 'keyed-directory-token' },
+      credential: {
+        token: 'keyed-directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
+      },
       recoveryKey,
     });
   });

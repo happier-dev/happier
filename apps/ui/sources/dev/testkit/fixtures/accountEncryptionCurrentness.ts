@@ -1,6 +1,8 @@
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { decodeBase64 } from '@/encryption/base64';
 
 /** A supported legacy Account whose advertised identity matches its actual recovery material. */
 export function createLegacyAccountEncryptionCurrentnessFixture(input: Readonly<{ secret: Uint8Array }>): AccountEncryptionCurrentnessResponse {
@@ -43,4 +45,29 @@ export function createPlainAccountEncryptionCurrentnessFixture(input: Readonly<{
             reason: 'plain_account',
         }),
     });
+}
+
+/**
+ * The currentness a Home reports for exactly the material these credentials hold.
+ * Keyless credentials belong to a plain Account, which has no E2EE material.
+ */
+export function createAccountEncryptionCurrentnessFixtureForCredentials(
+    credentials: AuthCredentials,
+): AccountEncryptionCurrentnessResponse {
+    if (isLegacyAuthCredentials(credentials)) {
+        return createLegacyAccountEncryptionCurrentnessFixture({ secret: decodeBase64(credentials.secret, 'base64url') });
+    }
+    if (isDataKeyAuthCredentials(credentials)) {
+        return createDataKeyAccountEncryptionCurrentnessFixture({
+            machineKey: decodeBase64(credentials.encryption.machineKey, 'base64'),
+            publicKey: decodeBase64(credentials.encryption.publicKey, 'base64'),
+        });
+    }
+    return createPlainAccountEncryptionCurrentnessFixture();
+}
+
+/** Current Home HTTP fixture; the separate legacy /encryption route has a different schema. */
+export function createPlainAccountEncryptionCurrentnessHttpResponse(pathname: string): Response | null {
+    return pathname === '/v1/account/encryption/currentness'
+        ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : null;
 }

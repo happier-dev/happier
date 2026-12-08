@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import YAML from 'yaml';
+
+const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+
+test('ordinary source CI admits core E2E and routes UI integration through the affected gate on v0.3', () => {
+  for (const [id, flag] of [['e2e-core', 'run_e2e_core'], ['ui-integration', 'run_ui']]) {
+    const expression = workflow.jobs[id].if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+    const admitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${expression});`);
+    for (const event_name of ['push', 'pull_request', 'schedule']) {
+      for (const branch of ['v0.3', 'dev', 'hotfix/0.3.1']) {
+        const github = { event_name, ref_name: branch, base_ref: branch };
+        const affectedGate = (branch === 'v0.3' && event_name !== 'schedule')
+          || (branch.startsWith('hotfix/') && event_name === 'push');
+        const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
+        assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
+        for (const dependency of workflow.jobs[jobId].needs) {
+          const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
+          const prerequisiteAdmitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${dependencyExpression});`);
+          assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);
+        }
+        for (const selected of [false, true]) {
+          assert.equal(admitted({ select_jobs_explicitly: true, [flag]: selected }, github), selected);
+        }
+      }
+    }
+  }
+});
+
+test('the affected gate runs the real UI integration command on the first UI partition', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-gate-ui-integration-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const log = join(root, 'pnpm.log');
+  writeFileSync(join(root, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PNPM_LOG"\n', { mode: 0o755 });
+
+  const step = workflow.jobs['gate-unit'].steps.find((candidate) => candidate.env?.GATE_PACKAGES && candidate.run?.includes('run test:integration'));
+  assert.ok(step);
+  const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
+  const selected = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
+  for (const part of [1, 2]) {
+    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+  }
+
+  const result = spawnSync('bash', ['-c', step.run], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)),
+    env: { ...process.env, GATE_PACKAGES: 'ui', PATH: `${root}:${process.env.PATH}`, PNPM_LOG: log },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['--dir apps/ui run test:integration']);
+});
+
+test('automatic metadata child keeps artifact gates and only permits the source compiler to skip with admitted metadata', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-metadata-gate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gate = workflow.jobs.gate;
+  const script = gate.steps.find((step) => step.env?.NEEDS_JSON).run;
+  const needs = Object.fromEntries(gate.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+  needs['gate-prepare'].outputs = { metadata_only: 'true', packages: '[]', server_db_contract: 'false' };
+  needs['gate-unit'].result = 'skipped';
+  needs['gate-compiler'].result = 'skipped';
+  needs['server-db-contract'].result = 'skipped';
+  // Run the hosted aggregate's actual script at its process boundary.
+  const run = () => spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NEEDS_JSON: JSON.stringify(needs), CI_RUN_ID: '43', CI_SOURCE_SHA: 'a'.repeat(40) }, cwd: root });
+  assert.equal(run().status, 0);
+  needs['gate-build-artifacts'].result = 'skipped';
+  assert.notEqual(run().status, 0, 'metadata cannot skip packaging');
+  needs['gate-build-artifacts'].result = 'success';
+  needs['gate-prepare'].outputs.metadata_only = 'false';
+  assert.notEqual(run().status, 0, 'ordinary source cannot skip its compiler');
+  assert.match(workflow.jobs['gate-compiler'].if, /metadata_only/);
+  assert.ok(workflow.jobs['gate-prepare'].steps.some((step) => step.run?.includes('release_notes_projection.contract.test.mjs')));
+});
+
+
+test('default v0.3 CI enforces plugin import policy after dependencies without a compiler prerequisite', () => {
+  const prepare = workflow.jobs['gate-prepare'];
+  const policyIndex = prepare.steps.findIndex(step => /(?:^|[\s;&])pnpm run test:policy(?:$|[\s;&])/.test(step.run ?? ''));
+  assert.ok(policyIndex >= 0, 'the default v0.3 path skips the ordinary typecheck job and must still run test:policy');
+  const dependencyIndex = prepare.steps.findIndex(step => step.id === 'dependencies');
+  assert.ok(policyIndex > dependencyIndex);
+  assert.equal(prepare.steps[policyIndex].if, undefined);
+  assert.notEqual(prepare.steps[policyIndex]['continue-on-error'], true);
+  const buildIndex = prepare.steps.findIndex(step => step.id === 'workspace-build');
+  assert.ok(policyIndex < buildIndex, 'source policy cannot depend on a successful workspace compilation');
+});

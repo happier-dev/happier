@@ -40,6 +40,7 @@ vi.mock("@/storage/db", async (importOriginal) => {
             session: {
                 findUnique: (...args: unknown[]) => currentTx.session.findUnique(...args),
             },
+            teamMembership: { findFirst: async () => null },
         },
     };
 });
@@ -75,10 +76,9 @@ const updatePendingMessageCompat = updatePendingMessage as unknown as (params: a
 type PendingSessionFixture = Readonly<{
     id: string;
     currentStorageState: "hosted";
-    shares: { id: string; sharedWithUserId: string; accessLevel: "view" | "edit" | "admin"; canApprovePermissions: boolean }[];
+    grants: import("@/app/session/access/sessionAccess").SessionAccessProjectionRow["grants"];
     account: { status: "active" };
-    teamGrants: [];
-    groupGrants: [];
+ 
     primaryTeamId: null;
     accountId: string;
     active: boolean;
@@ -107,10 +107,10 @@ function createPendingSessionFixture(
     return {
         id: "s1",
         currentStorageState: "hosted",
-        shares: [],
+        grants: [],
         account: { status: "active" },
-        teamGrants: [],
-        groupGrants: [],
+        
+        
         primaryTeamId: null,
         accountId: "u1",
         active: true,
@@ -145,6 +145,13 @@ describe("pendingMessageService", () => {
         storagePolicyEnv.restore();
 
         currentTx = {
+            reservePendingPosition: vi.fn(async () => [{ pendingQueueSeq: 1 }]),
+            $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => {
+                if (/UPDATE "Session"\s+SET "pendingQueueSeq"/.test(query[0])) {
+                    return currentTx.reservePendingPosition();
+                }
+                return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
+            },
             // Database boundary: Account and Session locks return their bound row ids.
             $queryRawUnsafe: vi.fn(async (_query: string, ...parameters: unknown[]) => {
                 const ids: unknown[] = Array.isArray(parameters[0]) ? parameters[0] : parameters;
@@ -156,9 +163,10 @@ describe("pendingMessageService", () => {
                 update: vi.fn(async () => ({ pendingQueueSeq: 1 })),
             },
             sessionFollowEdge: { findMany: vi.fn(async () => []) },
-            sessionShare: { findMany: vi.fn(async () => []) },
-            sessionTeamGrant: { findMany: vi.fn(async () => []) },
-            sessionGroupGrant: { findMany: vi.fn(async () => []) },
+            sessionGrant: { findMany: vi.fn(async () => []) },
+            teamMembership: { findFirst: vi.fn(async () => null) },
+            
+            
             managedMachine: { findUnique: vi.fn(async () => null) },
             sessionMessage: {
                 findUnique: vi.fn(async () => null),
@@ -299,7 +307,9 @@ describe("pendingMessageService", () => {
             { code: "P2028", meta: { error: "Unable to start a transaction in the given time." } },
         );
         expect(actualTransactions.isTransactionAcquisitionUnavailableError(operationError)).toBe(false);
-        transactionHarness.inTx.mockRejectedValueOnce(operationError);
+        // Fail a statement after the real transaction callback entered. Rejecting
+        // $transaction before entry would correctly describe acquisition failure.
+        currentTx.$queryRawUnsafe.mockRejectedValueOnce(operationError);
 
         await expect(resolveAcceptedPendingDelivery({
             actorUserId: "u1",
@@ -382,7 +392,7 @@ describe("pendingMessageService", () => {
         currentTx.session.findUnique.mockResolvedValue(createPendingSessionFixture({
             accountId: "owner",
             encryptionMode: "plain",
-            shares: [{ id: "admin-share", sharedWithUserId: "u1", accessLevel: "admin", canApprovePermissions: false }],
+            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "admin-share", accountId: "u1", accessLevel: "admin", canApprovePermissions: false  }],
         }));
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue(null);
         currentTx.sessionPendingMessage.findFirst.mockResolvedValue(null);
@@ -704,8 +714,8 @@ describe("pendingMessageService", () => {
         currentTx.session.findUnique.mockResolvedValue({
             ...createPendingSessionFixture({ encryptionMode: "plain" }),
             account: { status: "active" },
-            teamGrants: [],
-            groupGrants: [],
+            grants: [],
+            
             primaryTeamId: null,
         });
         currentTx.accessKey.findUnique.mockResolvedValue({
@@ -841,7 +851,7 @@ describe("pendingMessageService", () => {
         storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         currentTx.session.findUnique.mockResolvedValue(createPendingSessionFixture({
             accountId: "owner",
-            shares: [{ id: "editor-share", sharedWithUserId: "u1", accessLevel: "edit", canApprovePermissions: false }],
+            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "editor-share", accountId: "u1", accessLevel: "edit", canApprovePermissions: false  }],
             encryptionMode: "plain",
             pendingCount: 1,
             pendingVersion: 1,
@@ -1063,7 +1073,7 @@ describe("pendingMessageService", () => {
         let nextPendingQueueSeq = 0;
 
         currentTx.session.findUnique.mockResolvedValue(createPendingSessionFixture());
-        currentTx.session.update.mockImplementation(async () => ({ pendingQueueSeq: ++nextPendingQueueSeq }));
+        currentTx.reservePendingPosition.mockImplementation(async () => [{ pendingQueueSeq: ++nextPendingQueueSeq }]);
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue(null);
         currentTx.sessionPendingMessage.findFirst.mockResolvedValue(null);
         currentTx.sessionPendingMessage.create.mockImplementation(async ({ data }: { data: any }) => ({
@@ -1102,8 +1112,6 @@ describe("pendingMessageService", () => {
 
         expect(first.ok).toBe(true);
         expect(second.ok).toBe(true);
-        expect(currentTx.session.update).toHaveBeenCalledTimes(2);
-        expect(currentTx.sessionPendingMessage.findFirst).toHaveBeenCalledTimes(2);
         expect(currentTx.sessionPendingMessage.create.mock.calls.map((call: any[]) => call[0].data.position)).toEqual([1, 2]);
     });
 });

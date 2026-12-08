@@ -28,6 +28,7 @@ import {
 import type { TrackedSession } from './types';
 import { clearTrackedRunnerAgentDaemonServiceAdmission } from './agentRuntime/clearTrackedRunnerAgentDaemonServiceAdmission';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { MachineCarrierError } from './peer/iroh/machineCarrier';
 import { buildCgroupSelfMigratingHappyCliLaunchSpec } from './platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
 import { sessionScopeExitEvidencePath } from './platform/linux/systemdUserResourceGovernor';
 import { adoptTrackedSessionRunnerIdentity } from './sessions/sessionReportCorrelation';
@@ -43,6 +44,10 @@ import { openCurrentRunnerTeamCredentialProviderBinding } from '@/agent/runtime/
 import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import * as persistence from '@/persistence';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
@@ -50,7 +55,8 @@ import { createSessionLiveWorkProducer } from './lifecycle/sessionLiveWorkProduc
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { createDeferred } from '@/testkit/async/deferred';
 import { authorizeRunnerAgentTurnAdmission } from './agentRuntime/runnerAgentTurnAdmission';
-import { writeSessionMarker, updateSessionMarkerActiveTurn, readSessionMarkerForPid, removeSessionMarker } from './sessionRegistry';
+import { writeSessionMarker, updateSessionMarkerActiveTurn, readSessionMarker, removeSessionMarker } from './sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type RecordAdmission = NonNullable<
   Parameters<typeof createDaemonControlApp>[0][
@@ -85,8 +91,10 @@ function createRetainedAgent() {
 }
 
 describe('daemon control server: runner-scoped Agent runtime services', () => {
-  it.each(['initial authority', 'post-wake authority', 'post-dispatch authority', 'post-record authority'] as const)(
-    'retires a disconnected first-turn request during %s lookup', async (phase) => {
+  // The runner authority is read once at admission; later currentness checks read tracked state.
+  // A disconnect is retired at each remaining asynchronous phase.
+  it.each(['drain wait', 'dispatch', 'admission record'] as const)(
+    'retires a disconnected first-turn request during its %s', async (phase) => {
     const sessionId = 'session-disconnected-first-turn';
     const retainedAgent = createRetainedAgent();
     const runner = { pid: 2242, processStartTimeMs: 1_717_171_717_700,
@@ -97,21 +105,20 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
       path: authorityPath, sessionId, runner, retainedAgent, httpPort: 46_008,
       capability: capabilityA, readPluginHardRevocationRevision: async () => 0 });
-    const tracked: TrackedSession = { startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
       happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityPath, agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
       runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
       runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false } };
-    await writeSessionMarker({ pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace' });
+    await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace' });
     const admissionDrain = createDaemonAdmissionDrain();
-    const beforeDispatch = phase === 'initial authority' || phase === 'post-wake authority';
-    if (beforeDispatch) admissionDrain.beginTemporaryDrain();
+    const beforeDispatch = phase === 'drain wait';
+    const releaseDrain = beforeDispatch ? admissionDrain.beginTemporaryDrain() : () => {};
     const authorityEntered = createDeferred<void>();
     const authorityReply = createDeferred<number>();
     const responseClosed = createDeferred<void>();
     const handlerSettled = createDeferred<void>();
     let settled = false;
-    let holdAuthorityRead = phase === 'initial authority';
     let activeWaiters = 0;
     const subscribe = admissionDrain.subscribe;
     const subscription = vi.spyOn(admissionDrain, 'subscribe').mockImplementation(listener => {
@@ -119,29 +126,27 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       const release = subscribe(listener);
       return () => { activeWaiters--; release(); };
     });
-    // Hard-revocation storage is the asynchronous boundary. Authority parsing,
-    // drain, HTTP cancellation, turn decision and durable marker remain real.
+    // The drain, the service dispatch and the marker write are the asynchronous boundaries held
+    // open here. Authority parsing, HTTP cancellation, turn decision and durable marker remain real.
     const dispatches: string[] = [];
+    const hold = async () => { authorityEntered.resolve(); await authorityReply.promise; };
     const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'guest', admissionDrain,
       stopSession: async () => ({ status: 'not_found' as const }), spawnSession: async () => ({ type: 'success' as const, sessionId }),
       requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'control-token',
-      readPluginHardRevocationRevision: async () => {
-        if (holdAuthorityRead) { authorityEntered.resolve(); return await authorityReply.promise; }
-        return 0;
-      },
       agentRuntimeDaemonServices: { dispatch: async (request, subject) => {
         dispatches.push(request.operation.kind);
         if (request.operation.kind !== 'turn.admission.authorize') throw new Error('Unexpected operation');
-        if (phase === 'post-dispatch authority') holdAuthorityRead = true;
-        return await authorizeRunnerAgentTurnAdmission({ retainedAgent: subject.retainedAgent, witness: request.operation.witness });
+        const admitted = await authorizeRunnerAgentTurnAdmission({ retainedAgent: subject.retainedAgent, witness: request.operation.witness });
+        if (phase === 'dispatch') await hold();
+        return admitted;
       } }, recordAgentRuntimeDaemonServiceAdmission: async (session, admission) => {
         const recorded = await updateSessionMarkerActiveTurn({
-          pid: session.sessionRunnerPid ?? session.pid, sessionId, activeTurnId: admission.turnId,
+          trackingKey: session.trackingKey, sessionId, activeTurnId: admission.turnId,
           agentRuntimeDaemonServiceActiveAdmission: admission });
-        if (phase === 'post-record authority') holdAuthorityRead = true;
+        if (phase === 'admission record') await hold();
         return recorded;
       }, clearAgentRuntimeDaemonServiceAdmission: (session, admission) => updateSessionMarkerActiveTurn({
-        pid: session.sessionRunnerPid ?? session.pid, sessionId, activeTurnId: session.activeTurnId ?? null,
+        trackingKey: session.trackingKey, sessionId, activeTurnId: session.activeTurnId ?? null,
         expectedAgentRuntimeDaemonServiceActiveAdmission: admission }) });
     app.addHook('onRequest', async (_request, reply) => {
       reply.raw.once('close', () => responseClosed.resolve());
@@ -157,10 +162,9 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       client.end(JSON.stringify({ v: 1, context: { token: capabilityA, sessionId },
         operation: { kind: 'turn.admission.authorize', requestId: 'disconnected-first-turn',
           witness: { turnId: 'turn-disconnected', inputId: 'input-disconnected', userMessageSeq: 1, userMessageSeqs: [1] } } }));
-      if (phase === 'post-wake authority') {
+      if (phase === 'drain wait') {
         await vi.waitFor(() => expect(activeWaiters).toBe(1));
-        holdAuthorityRead = true;
-        admissionDrain.resume();
+        authorityEntered.resolve();
       }
       await authorityEntered.promise;
       client.destroy();
@@ -170,15 +174,15 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       await vi.waitFor(() => expect(settled || activeWaiters > 0 || (beforeDispatch && dispatches.length > 0)).toBe(true));
       expect(activeWaiters).toBe(0);
       expect(dispatches).toEqual(beforeDispatch ? [] : ['turn.admission.authorize']);
-      admissionDrain.resume();
+      releaseDrain();
       await handlerSettled.promise;
       expect(dispatches).toEqual(beforeDispatch ? [] : ['turn.admission.authorize']);
-      expect((await readSessionMarkerForPid(runner.pid))?.agentRuntimeDaemonServiceActiveAdmission).toBeUndefined();
+      expect((await readSessionMarker(legacyPidSessionTrackingKey(runner.pid)))?.agentRuntimeDaemonServiceActiveAdmission).toBeUndefined();
       expect(tracked.activeTurnId).toBeUndefined();
     } finally {
       authorityReply.resolve(0); client.destroy(); admissionDrain.beginShutdown();
       await app.close(); subscription.mockRestore();
-      await removeSessionMarker(runner.pid);
+      await removeSessionMarker(legacyPidSessionTrackingKey(runner.pid));
       await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing, path: authorityPath, capabilityDigest: authority.capabilityDigest });
     }
@@ -195,12 +199,12 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
       path: authorityPath, sessionId, runner, retainedAgent, httpPort: 46_005,
       capability: capabilityA, readPluginHardRevocationRevision: async () => 0 });
-    const tracked: TrackedSession = { startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
       happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityPath, agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
       runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
       runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false } };
-    await writeSessionMarker({ pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace' });
+    await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace' });
     let handoffQuiescing = false;
     const admissionDrain = createDaemonAdmissionDrain({ isPluginHandoffQuiescing: () => handoffQuiescing });
     const activityEntered = createDeferred<void>();
@@ -211,7 +215,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       readActivity: async () => { activityEntered.resolve(); return await activityReply.promise; } });
     const activity = createManagedActivityInventory({ producers: [sessions] });
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
-    registerManagedActivityRpcHandlers({ activity, admissionDrain, validateCurrentTarget: async () => true,
+    registerManagedActivityRpcHandlers({ activity, admissionDrain,
       rpcHandlerManager: { registerHandler<TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) {
         handlers.set(method, (raw, context) => handler(raw as TRequest, context));
       } } });
@@ -226,14 +230,14 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         if (request.operation.kind !== 'turn.admission.authorize') throw new Error('Unexpected operation');
         return await authorizeRunnerAgentTurnAdmission({ retainedAgent: subject.retainedAgent, witness: request.operation.witness });
       } }, recordAgentRuntimeDaemonServiceAdmission: (session, admission) => updateSessionMarkerActiveTurn({
-        pid: session.sessionRunnerPid ?? session.pid, sessionId, activeTurnId: admission.turnId,
+        trackingKey: session.trackingKey, sessionId, activeTurnId: admission.turnId,
         agentRuntimeDaemonServiceActiveAdmission: admission }) });
     const waitSubscriptions = vi.spyOn(admissionDrain, 'subscribe');
     try {
       const probe = handlers.get(MANAGED_ACTIVITY_READ_RPC_METHOD)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1,
         controller: { machineId: 'controller', installationId: 'controller-installation' } }, context);
       await activityEntered.promise;
-      if (outcome === 'temporary') admissionDrain.beginTemporaryDrain();
+      const releaseDrain = outcome === 'temporary' ? admissionDrain.beginTemporaryDrain() : () => {};
       if (outcome === 'handoff') { handoffQuiescing = true; admissionDrain.notifyPluginHandoffChanged(); }
       expect(admissionDrain.isQuiescing()).toBe(true);
       let completed = false;
@@ -254,7 +258,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       if (outcome === 'temporary' || outcome === 'handoff') {
         expect(admissionDrain.isQuiescing()).toBe(true);
         expect(completed).toBe(false);
-        if (outcome === 'temporary') admissionDrain.resume();
+        if (outcome === 'temporary') releaseDrain();
         else { handoffQuiescing = false; admissionDrain.notifyPluginHandoffChanged(); }
       }
       const response = await firstTurn;
@@ -263,13 +267,13 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         expect(response.json()).toMatchObject(outcome === 'shutdown'
           ? { ok: false, errorCode: 'daemon_shutting_down' }
           : { ok: false, error: { code: 'agent_runtime_daemon_service_forbidden' } });
-        expect((await readSessionMarkerForPid(runner.pid))?.agentRuntimeDaemonServiceActiveAdmission).toBeUndefined();
+        expect((await readSessionMarker(legacyPidSessionTrackingKey(runner.pid)))?.agentRuntimeDaemonServiceActiveAdmission).toBeUndefined();
         return;
       }
       expect(response.statusCode, response.body).toBe(200);
       expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response.json())).toMatchObject({
         ok: true, result: { kind: 'turn.admission', status: 'admitted', witness: { turnId: 'turn-1' } } });
-      expect(await readSessionMarkerForPid(runner.pid)).toMatchObject({
+      expect(await readSessionMarker(legacyPidSessionTrackingKey(runner.pid))).toMatchObject({
         agentRuntimeDaemonServiceActiveAdmission: { turnId: 'turn-1', inputId: 'input-1' } });
       expect(tracked.activeTurnId).toBe('turn-1');
     } finally {
@@ -277,12 +281,12 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       admissionDrain.beginShutdown();
       waitSubscriptions.mockRestore();
       await app.close(); activity.dispose();
-      await removeSessionMarker(runner.pid);
+      await removeSessionMarker(legacyPidSessionTrackingKey(runner.pid));
       await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing, path: authorityPath, capabilityDigest: authority.capabilityDigest });
     }
   });
-  it.each(['team_credential_provider_selection_not_current', 'resource_unavailable', 'broker_unavailable'] as const)(
+  it.each(['team_credential_provider_selection_not_current', 'resource_unavailable', 'broker_unavailable', 'grant_unknown_key'] as const)(
     'preserves a real Team selection refusal (%s) from the broker producer through the runner client', async code => {
     const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
@@ -294,7 +298,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     const path = await createAgentRuntimeDaemonServiceAuthorityPath({
       happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing });
     const tracked: TrackedSession = {
-      startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+      trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
       processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
       runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
       runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: true },
@@ -307,6 +311,9 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token',
       // Real broker decision and HTTP route/client; only Home catalog/open network results are supplied.
       agentRuntimeDaemonServices: { dispatch: async () => {
+        if (code === 'grant_unknown_key') {
+          throw new MachineCarrierError(code, 'Provider broker authority was rejected.');
+        }
         await openSessionTeamCredentialProviderBinding({ sessionId, machineId: 'machine-1', agentId: 'codex',
           agentTargetKey: operation.agentTargetKey, modelId: operation.modelId,
           binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: operation.resourceId,
@@ -336,7 +343,9 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       } },
     });
     let wireResponse: unknown;
-    app.addHook('onSend', async (_request, _reply, payload) => {
+    let wireStatus: number | undefined;
+    app.addHook('onSend', async (_request, reply, payload) => {
+      wireStatus = reply.statusCode;
       if (typeof payload === 'string') wireResponse = JSON.parse(payload);
       return payload;
     });
@@ -352,11 +361,27 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       tracked.agentRuntimeDaemonServiceCapabilityHash = capabilityDigest;
       const refused = await openCurrentRunnerTeamCredentialProviderBinding({ authority, operation })
         .then(() => null, (error: unknown) => error);
-      expect(wireResponse).toEqual({ ok: false, error: { code, message: code } });
+      if (code === 'grant_unknown_key') {
+        expect(wireStatus).toBe(403);
+        expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(wireResponse)).toMatchObject({
+          ok: false, error: { code },
+        });
+        expect(refused).toMatchObject({ code });
+        return;
+      }
+      expect(wireStatus).toBe(200);
+      expect(wireResponse).toEqual({ ok: false, error: { code, message: expect.any(String),
+        failureCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null },
+      } });
+      expect(wireResponse).not.toMatchObject({ error: { message: code } });
       expect(refused).toBeInstanceOf(Error);
-      expect(refused).toMatchObject({ code, message: code });
+      expect(refused).toMatchObject({ code, message: expect.any(String) });
+      expect((refused as Error).message).not.toBe(code);
       expect(readSessionPreparationFailureDiagnostic(refused)).toEqual({
         originalCode: code, reason: 'unknown', contextSource: 'unknown',
+        failureCause: { code, phase: 'authentication', failureReason: 'unknown', providerErrorCode: code,
+          actionCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null },
+        },
       });
     } finally {
       await app.close();
@@ -367,10 +392,13 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     }
   });
 
-  it('returns a real Provider authorization refusal through the strict model-transition service response', async () => {
+  it.each(['missing', 'storage'] as const)('returns a real Provider authorization refusal through the strict model-transition service response (%s)', async source => {
+    const managed = source === 'storage' ? await createManagedRunLaunchFixture({ remote: true, probeCatalog: true }) : null;
+    const priorSnapshot = getActiveAccountSettingsSnapshot();
+    const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
-    const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const lease = managed?.lease ?? await acquireAuthoritativePluginRuntimeRegistryLease();
     const sessionId = 'session-provider-transition-refusal';
     const retainedAgent = createRetainedAgent();
     const runner = { pid: 2240, processStartTimeMs: 1_717_171_717_500,
@@ -382,14 +410,20 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       path: authorityPath, sessionId, runner, retainedAgent, httpPort: 46_007,
       capability: capabilityA, readPluginHardRevocationRevision: async () => 0 });
     const tracked: TrackedSession = {
-      startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+      trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
       processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
       agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
       runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
       runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: true },
     };
-    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_missing'), modelId: 'model' };
+    const selection = { agentTargetKey: managed?.agentTargetKey ?? 'agent:happier.agent.codex/codex',
+      providerConnectionId: ProviderConnectionIdSchema.parse(managed ? 'run-gateway' : 'pc_missing'), modelId: managed ? 'model-a' : 'model' };
+    if (managed) setActiveAccountSettingsSnapshot(managed.snapshot);
+    const credentials = source === 'storage'
+      ? vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(Object.assign(new Error('private credential storage detail'),
+          createProviderErrorV1('provider_endpoint_unavailable', { failureCause })))
+      : null;
     const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'machine-1',
       stopSession: async () => ({ status: 'not_found' as const }),
       spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
@@ -398,8 +432,10 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       // No internal authorization, registry or error classifier is substituted.
       agentRuntimeDaemonServices: { dispatch: async () => {
         await authorizeSessionModelTransitionProviderTargetWithLease({
-          sessionId, machineId: 'machine-1', agentId: 'codex', agentTargetKey: selection.agentTargetKey, lease,
-          input: { selection, activeSelection: selection, activeSessionBindingMetadata: {
+          sessionId, machineId: managed?.machineId ?? 'machine-1', agentId: managed?.agentId ?? 'codex', agentTargetKey: selection.agentTargetKey, lease,
+          input: { selection, activeSelection: selection,
+            ...(managed ? { managedPurposeBindingSnapshot: { v: 1 as const, bindings: [] } } : {}),
+            activeSessionBindingMetadata: {
             v: 1, connectionId: selection.providerConnectionId, contributionKey: 'provider.test', connectionRevision: 1,
             model: { id: selection.modelId, name: selection.modelId }, protocol: 'openai-responses', materialization: 'engineConfig',
             compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
@@ -415,15 +451,22 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           context: { token: capabilityA, sessionId },
           operation: { kind: 'model_transition.authorize', requestId: 'provider-refusal', selection } } });
       expect(response.statusCode).toBe(200);
-      expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response.json())).toEqual({
-        ok: false, error: { code: 'provider_connection_not_found', message: 'provider_connection_not_found' },
-      });
+      const result = AgentRuntimeDaemonServiceResponseV1Schema.parse(response.json());
+      if (managed) {
+        expect(credentials).toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: false, error: { failureCause } });
+      }
+      else expect(result).toEqual({ ok: false, error: { code: 'provider_connection_not_found', message: 'provider_connection_not_found' } });
     } finally {
       await app.close();
       await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing, path: authorityPath, capabilityDigest: authority.capabilityDigest });
       await lease.release();
       await fixture.dispose();
+      credentials?.mockRestore();
+      if (priorSnapshot) setActiveAccountSettingsSnapshot(priorSnapshot);
+      else resetActiveAccountSettingsSnapshotForTests();
+      await managed?.cleanup();
     }
   });
 
@@ -473,7 +516,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       const sessionId = 'session-failed-cgroup-migration';
       const retainedAgent = createRetainedAgent();
       const tracked: TrackedSession = {
-        startedBy: 'daemon', pid: wrapperIdentity.pid, happySessionId: sessionId,
+        trackingKey: legacyPidSessionTrackingKey(wrapperIdentity.pid), startedBy: 'daemon', pid: wrapperIdentity.pid, happySessionId: sessionId,
         processStartTimeMs: wrapperIdentity.processStartTimeMs,
         processCommandHash: wrapperIdentity.processCommandHash,
         runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
@@ -548,7 +591,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       path: authorityPath, sessionId, runner, retainedAgent, httpPort: 46_004,
       capability: capabilityA, readPluginHardRevocationRevision: async () => 0 });
     const tracked: TrackedSession = {
-      startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+      trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
       processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
       agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
@@ -559,6 +602,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     // its queued input in a successor. Its different capability is not a veto.
     const predecessor: TrackedSession = {
       ...tracked,
+      trackingKey: legacyPidSessionTrackingKey(runner.pid - 1),
       pid: runner.pid - 1,
       sessionRunnerPid: runner.pid - 1,
       agentRuntimeDaemonServiceCapabilityHash: hashAgentRuntimeSessionBridgeToken(capabilityB),
@@ -595,7 +639,6 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       admissionDrain.notifyPluginHandoffChanged();
       for (const operation of [turn, managedProcess]) expect((await send(operation)).statusCode).toBe(501);
       admissionDrain.beginShutdown();
-      admissionDrain.resume();
       expect((await send(turn)).statusCode).toBe(503);
     } finally {
       await app.close();
@@ -691,7 +734,10 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     ['adopted Provider', 'acme.provider', 'before'],
     ['adopted Provider', 'acme.provider', 'during'],
   ] as const)(
-    'refuses turn admission when the current hard-revocation revision advances for the %s %s dispatch',
+    // Plugins are trusted (ruling 2026-10-29): a hard revocation is enforced by its owner retiring the
+    // tracked runner authority (refresh clears the capability; the fence stops the runner), not by a
+    // per-request plugin-store read. The route refuses the next request and the in-flight effect.
+    'refuses turn admission when the hard revocation of the %s %s retires the tracked authority %s dispatch',
     async (_label, revokedPluginId, revocationPhase) => {
       const sessionId = `session-revocation-${revokedPluginId}`;
       const retainedAgent = createRetainedAgent();
@@ -722,14 +768,8 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         readPluginHardRevocationRevision: async (pluginId) =>
           currentRevisions.get(pluginId) ?? 0,
       });
-      if (revocationPhase === 'before') {
-        currentRevisions.set(
-          revokedPluginId,
-          (currentRevisions.get(revokedPluginId) ?? 0) + 1,
-        );
-      }
       const tracked: TrackedSession = {
-        startedBy: 'daemon',
+        trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon',
         pid: runner.pid,
         sessionRunnerPid: runner.pid,
         happySessionId: sessionId,
@@ -759,13 +799,17 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           qualifiedDependencyIds: [],
         },
       };
-      const dispatch = vi.fn(async (request: { operation: { kind: string } }) => {
-        if (revocationPhase === 'during') {
-          currentRevisions.set(
-            revokedPluginId,
-            (currentRevisions.get(revokedPluginId) ?? 0) + 1,
-          );
+      // The revocation owner's effect on tracked state (refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority).
+      const retireRevokedAuthority = () => {
+        delete tracked.agentRuntimeDaemonServiceCapabilityHash;
+        if (revokedPluginId === 'acme.provider' && tracked.runnerManagedDependencyRetentionV1) {
+          const { adoptedManagedProviderAuthority: _retired, ...retention } = tracked.runnerManagedDependencyRetentionV1;
+          tracked.runnerManagedDependencyRetentionV1 = retention;
         }
+      };
+      if (revocationPhase === 'before') retireRevokedAuthority();
+      const dispatch = vi.fn(async (request: { operation: { kind: string } }) => {
+        if (revocationPhase === 'during') retireRevokedAuthority();
         return {
           ok: true as const,
           result: {
@@ -791,8 +835,6 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         controlToken: 'control-token',
         agentRuntimeDaemonServices: { dispatch },
         recordAgentRuntimeDaemonServiceAdmission: recordAdmission,
-        readPluginHardRevocationRevision: async (pluginId) =>
-          currentRevisions.get(pluginId) ?? 0,
       });
 
       try {
@@ -865,7 +907,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         currentRevisions.get(pluginId) ?? 0,
     });
     const tracked: TrackedSession = {
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon',
       pid: runner.pid,
       sessionRunnerPid: runner.pid,
       happySessionId: sessionId,
@@ -931,8 +973,6 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       onHappySessionWebhook: () => {},
       controlToken: 'control-token',
       agentRuntimeDaemonServices: { dispatch },
-      readPluginHardRevocationRevision: async (pluginId) =>
-        currentRevisions.get(pluginId) ?? 0,
     });
 
     try {
@@ -1000,7 +1040,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       providerBindingActive: false,
     });
     const tracked: TrackedSession = {
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon',
       pid: runner.pid,
       sessionRunnerPid: runner.pid,
       happySessionId: sessionId,

@@ -1,3 +1,5 @@
+import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -30,9 +32,19 @@ import {
   FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { projectAdmittedManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { encrypt, getRandomBytes } from './encryption';
 
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
+  createAccountEncryptionCurrentnessFixture,
   createCurrentSessionProjectionRecordFixture,
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
@@ -41,7 +53,6 @@ import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -54,7 +65,23 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildActionExecuteResultFromRecordedApprovalExecution, buildApprovalDecisionResult, projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+
+/** Owner-row fields whose shared metadata opens under the Session key, so a reseal can prove the key is this Session's. */
+function sessionKeyBoundRowFields(params: Readonly<{ sessionDataKey: Uint8Array; ownerMachineKey: Uint8Array }>) {
+  const opened = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'holder' } });
+  if (!opened.ok) throw new Error('Expected owner metadata fixture');
+  return {
+    metadataLayoutVersion: 1 as const,
+    metadata: encodeBase64(encrypt(params.sessionDataKey, 'dataKey', { v: 1 })),
+    share: null,
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: params.ownerMachineKey },
+      ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
+  };
+}
 
 function createAccountProjectWorkerActionDeps(input: Parameters<typeof createAccountServerActionDeps>[0]) {
   const ctx = input.credentials ? resolveSessionEncryptionContextFromCredentials(input.credentials) : null;
@@ -75,8 +102,7 @@ function createWorkerPreferenceCustodyExecutor(input: Parameters<typeof createAc
     approvalWaivedSurfaces: { 'projects.worker.preferences.set': ['cli'] } });
   return createActionExecutor({
     ...createAccountProjectWorkerActionDeps(input),
-    isActionApprovalRequired: (actionId, context, actionInput) =>
-      isApprovalRequiredByActionsSettings(actionId, settings, context, undefined, undefined, actionInput),
+    readActionsSettings: () => settings,
   });
 }
 
@@ -173,8 +199,11 @@ function managedIdentityProviderFixture() {
 describe('Account API token HTTP adapter', () => {
   let app = fastify();
   let restore = () => {};
+  let routeErrors: Error[] = [];
   beforeEach(() => {
     app = fastify();
+    routeErrors = [];
+    app.addHook('onError', async (_request, _reply, error) => { routeErrors.push(error); });
     restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
   });
   afterEach(async () => { restore(); await app.close(); });
@@ -187,7 +216,7 @@ describe('Account API token HTTP adapter', () => {
         actionArgs: { homeId: 'srv_managed', managedId: 'waiting', expectedIntentRevision: 0 },
         executionOriginV1: { v: 1, actionId, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
           serverId: 'home', requestId: 'cancel-request' } });
-      const failure = { ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { category } };
+      const failure = { ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: true, details: { category } };
       const execution = projectApprovalExecutionFailureV2({ request, failure, executedAtMs: 2 });
       expect(execution).toMatchObject({ effectAttempted: true, ok: false, details: { category } });
       const stored = ApprovalRequestV2Schema.parse({ ...request, status: 'failed', updatedAtMs: 2,
@@ -287,11 +316,22 @@ describe('Account API token HTTP adapter', () => {
 
   it('dispatches preset Actions to the fixed Home and retains typed revision/refusal outcomes', async () => {
     const bodies: unknown[] = [];
-    const preset = { id: 'preset-a', homeId: 'srv_preset', revision: 1, name: 'Guest',
+    const preset = { id: 'preset-a', homeId: 'srv_preset', revision: 1,
       owner: { kind: 'account', accountId: 'owner' },
-      recipe: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'guest', choices: { cores: 2 } },
+      contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: 'Guest',
+        launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'guest', choices: { cores: 2 } } } },
       controller: { machineId: 'host-a', installationId: 'installation-a' },
     } as const;
+    const patch = { content: { t: 'plain', v: { ...preset.content.v, name: 'Draft' } }, recipients: [] } as const;
+    // Restore retains a cold, settled preparation even after its provider is unavailable.
+    const restoredPreset = { ...preset, content: { t: 'plain', v: { ...preset.content.v,
+      prepared: { operationId: 'previous-prepare', status: 'cancelled', binding: createManagedMachinePresetPreparationBindingV1({
+        content: { ...preset.content.v, launch: { ...preset.content.v.launch,
+          provider: { pluginId: 'acme.removed-image-provider', localId: 'removed' } } },
+        machineId: 'prepare-host', cliIdentity: 'previous-cli', credentialConfigurations: [],
+      }) },
+    } } } as const;
+    let presetAvailable = false;
     app.post('/v1/machines/presets/list', async (request) => {
       expect(request.headers.authorization).toBe('Bearer interactive');
       bodies.push(request.body);
@@ -301,7 +341,8 @@ describe('Account API token HTTP adapter', () => {
       bodies.push(request.body);
       return reply.code(409).send({ kind: 'conflict', currentRevision: 3 });
     });
-    app.post('/v1/machines/presets/get', async (_request, reply) => reply.code(404).send({ kind: 'refused', code: 'preset_not_found' }));
+    app.post('/v1/machines/presets/get', async (_request, reply) => presetAvailable
+      ? { kind: 'found', preset: restoredPreset } : reply.code(404).send({ kind: 'refused', code: 'preset_not_found' }));
     app.post('/v1/machines/presets/archive', async (request, reply) => {
       bodies.push(request.body);
       return reply.code(403).send({ kind: 'refused', code: 'permission_denied' });
@@ -314,10 +355,11 @@ describe('Account API token HTTP adapter', () => {
     const context = { surface: 'cli', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true } as const;
     expect(await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context))
       .toEqual({ ok: true, result: { kind: 'listed', presets: [] } });
-    expect(await executor.execute('machines.presets.update', { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch: { name: 'Draft' } }, context))
+    expect(await executor.execute('machines.presets.update', { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch }, context))
       .toEqual({ ok: true, result: { kind: 'conflict', currentRevision: 3 } });
     expect(await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: 'preset-a' }, context))
       .toEqual({ ok: true, result: { kind: 'refused', code: 'preset_not_found' } });
+    presetAvailable = true;
     const { revision: _revision, ...create } = preset;
     expect(await executor.execute('machines.presets.create', create, context)).toMatchObject({ ok: true, result: { kind: 'saved', preset } });
     expect(await executor.execute('machines.presets.archive', { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }, context))
@@ -326,8 +368,152 @@ describe('Account API token HTTP adapter', () => {
       .toMatchObject({ ok: true, result: { kind: 'saved', preset } });
     expect(await executor.execute('machines.presets.list', { homeId: 'route-preset' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
-    expect(bodies).toEqual([{ homeId: 'srv_preset' }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch: { name: 'Draft' } },
+    expect(bodies).toEqual([{ homeId: 'srv_preset' }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch },
       create, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }]);
+  });
+
+  it('opens admitted Team and own E2EE presets through CLI custody while keeping other Accounts\' presets sealed', async () => {
+    const ownerKey = new Uint8Array(32).fill(41);
+    const ownerPublicKey = tweetnacl.box.keyPair.fromSecretKey(ownerKey).publicKey;
+    const otherPublicKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42)).publicKey;
+    const recipient = (accountId: string, publicKey: Uint8Array) => SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+      account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+      readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+      envelopeStatus: 'missing',
+    });
+    const content = { v: 1 as const, name: 'Private GPU box',
+      launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'gpu', choices: { cores: 8 } },
+      setup: { secretRefs: { v: 1 as const, bindings: { GH_TOKEN: { ref: 'personal-gh-token' } } } } };
+    const sealedPreset = (id: string, ownerAccountId: string, census: ReturnType<typeof recipient>[]) => {
+      const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census,
+        randomBytes: length => new Uint8Array(length).fill(43) });
+      return { id, homeId: 'srv_preset', revision: 1, owner: { kind: 'account', accountId: ownerAccountId },
+        contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
+        controller: { machineId: 'host-a', installationId: 'installation-a' } };
+    };
+    const own = sealedPreset('own-preset', 'owner', [recipient('owner', ownerPublicKey)]);
+    // Another Account's preset shared to the requester: its envelope opens with the requester's key, yet it stays sealed.
+    const foreign = sealedPreset('foreign-preset', 'other', [recipient('other', otherPublicKey), recipient('owner', ownerPublicKey)]);
+    const team = { ...sealedPreset('team-preset', 'other', [recipient('owner', ownerPublicKey)]),
+      owner: { kind: 'team', teamId: 'team' } };
+    const retained = ManagedGetOutputV1Schema.parse({
+      machine: { id: 'retained-machine', homeId: team.homeId, custodianAccountId: 'other',
+        preset: { id: team.id, revision: team.revision, contentEncryptionMode: 'e2ee' },
+        controller: team.controller, allocation: 'unsubmitted', creationState: 'active',
+        desired: 'start', desiredWhen: 'now', intentRevision: 0,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+      presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...team, recipientAccountId: 'owner' }),
+    });
+    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
+      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, updatedAt: 1,
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(ownerPublicKey) }));
+    const presets = [own, foreign, team];
+    app.post('/v1/machines/presets/get', async request => ({ kind: 'found',
+      preset: presets.find(preset => preset.id === (request.body as { id: string }).id) }));
+    app.post('/v1/machines/presets/list', async () => ({ kind: 'listed', presets }));
+    app.post(managedMachineActionEndpointPathV1('machines.managed.get'), async () => retained);
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const deps = createAccountServerActionDeps({ token, serverId: 'route-preset', serverIdentityId: 'srv_preset',
+      serverHttpBaseUrl: 'http://account.test',
+      credentials: { token, encryption: { type: 'dataKey', machineKey: ownerKey, publicKey: ownerPublicKey } } });
+    const executor = createActionExecutor(deps as Parameters<typeof createActionExecutor>[0]);
+    const context = { surface: 'cli', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true } as const;
+
+    const ownRead = await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: own.id }, context);
+    expect(ownRead).toMatchObject({ ok: true, result: { kind: 'found', preset: { id: own.id, content: own.content },
+      opened: { kind: 'opened', presetId: own.id, content: { name: 'Private GPU box', launch: content.launch,
+        setup: { secretRefs: { v: 1, bindings: { GH_TOKEN: { ref: 'personal-gh-token' } } } } } } } });
+    expect(await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: foreign.id }, context))
+      .toMatchObject({ ok: true, result: { kind: 'found', opened: { kind: 'unavailable', presetId: foreign.id, code: 'permission_denied' } } });
+    const openedTeam = { kind: 'opened', presetId: team.id, content };
+    expect(await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: team.id }, context))
+      .toMatchObject({ ok: true, result: { kind: 'found', opened: openedTeam } });
+    const listed = await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context);
+    expect(listed).toMatchObject({ ok: true, result: { kind: 'listed', opened: [
+      { kind: 'opened', presetId: own.id, content: { name: 'Private GPU box' } },
+      { kind: 'unavailable', presetId: foreign.id, code: 'permission_denied' },
+      openedTeam,
+    ] } });
+    expect(await executor.execute('machines.managed.get', { homeId: 'srv_preset', managedId: 'retained-machine' }, context))
+      .toMatchObject({ ok: true, result: { ...retained, opened: openedTeam } });
+
+    const sessionContext = { ...context, surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } } as const;
+    const savedInput = { homeId: 'srv_preset', id: team.id };
+    const retainedInput = { homeId: 'srv_preset', managedId: 'retained-machine' };
+    const encryptedSession = { ...sessionContext, sourceSessionEncryptionMode: 'e2ee' } as const;
+    expect(await executor.execute('machines.presets.get', savedInput, encryptedSession))
+      .toMatchObject({ ok: true, result: { opened: openedTeam } });
+    expect(await executor.execute('machines.managed.get', retainedInput, encryptedSession))
+      .toMatchObject({ ok: true, result: { opened: openedTeam } });
+
+    const plainSession = { ...sessionContext, sourceSessionEncryptionMode: 'plain' } as const;
+    for (const unprotectedSession of [plainSession, sessionContext]) {
+      expect(await executor.execute('machines.presets.get', savedInput, unprotectedSession))
+        .toEqual({ ok: true, result: { kind: 'found', preset: team } });
+      expect(await executor.execute('machines.managed.get', retainedInput, unprotectedSession))
+        .toEqual({ ok: true, result: retained });
+      expect(await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, unprotectedSession))
+        .toEqual({ ok: true, result: { kind: 'listed', presets } });
+    }
+
+    for (const { actionId, actionArgs, sealed } of [
+      { actionId: 'machines.presets.get', actionArgs: savedInput, sealed: { kind: 'found', preset: team } },
+      { actionId: 'machines.managed.get', actionArgs: retainedInput, sealed: retained },
+      { actionId: 'machines.presets.list', actionArgs: { homeId: 'srv_preset' }, sealed: { kind: 'listed', presets } },
+    ] as const) {
+      const exec = await executor.execute(actionId, actionArgs, context);
+      if (!exec.ok) throw new Error(exec.error);
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'source-session' }, requestedSurface: 'agent',
+        approval: { flow: 'deferred', result: 'required' }, actionId, actionArgs, summary: 'Read machine preset',
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: sessionContext.actionCaller,
+          serverId: 'route-preset', accountId: 'owner', actionId, requestId: 'preset-read', sessionId: 'source-session' },
+        decision: { kind: 'approve', decidedAtMs: 2 } });
+      const settled = projectSettledApprovalExecution({ request, actionId, exec, dispatchEffectAttempted: true, executedAtMs: 3 });
+      expect(settled.exec).toEqual(exec);
+      expect(settled.request.execution?.result).toEqual(sealed);
+
+      // A retained receipt from before the fix can still feed approval replay publication.
+      const historical = { ...settled.request, execution: { executedAtMs: 3, ok: true, result: exec.result } };
+      const decision = buildApprovalDecisionResult(historical);
+      expect(decision).toMatchObject({ ok: true, result: { execution: { result: sealed } } });
+      expect(JSON.stringify(decision)).not.toContain(content.name);
+      expect(buildActionExecuteResultFromRecordedApprovalExecution(historical)).toMatchObject({ ok: true, result: sealed });
+    }
+  });
+
+  it('keeps an own E2EE preset sealed with a typed failure when the host key is not the Account\'s current key', async () => {
+    const hostKey = new Uint8Array(32).fill(51);
+    const hostPublicKey = tweetnacl.box.keyPair.fromSecretKey(hostKey).publicKey;
+    const sealed = sealManagedMachinePresetContentV1({ presetId: 'own-preset', mode: 'e2ee',
+      content: { v: 1, name: 'Private', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
+        name: 'gpu', choices: {} } },
+      recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId: 'owner', firstName: 'o', lastName: null, username: 'o', avatarUrl: null },
+        readiness: { status: 'available', contentPublicKey: encodeBase64(hostPublicKey, 'base64'),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(hostPublicKey) }, envelopeStatus: 'missing' })],
+      randomBytes: length => new Uint8Array(length).fill(52) });
+    const preset = { id: 'own-preset', homeId: 'srv_preset', revision: 1, owner: { kind: 'account', accountId: 'owner' },
+      contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
+      controller: { machineId: 'host-a', installationId: 'installation-a' } };
+    // The Account rotated its key: the persisted Account mode stays E2EE, but the fingerprint no longer matches.
+    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
+      mode: 'e2ee', version: 2, settingsVersion: 1, signingKeyFingerprint: null, updatedAt: 2,
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+        tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(53)).publicKey) }));
+    app.post('/v1/machines/presets/get', async () => ({ kind: 'found', preset }));
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: 'route-preset',
+      serverIdentityId: 'srv_preset', serverHttpBaseUrl: 'http://account.test',
+      credentials: { token, encryption: { type: 'dataKey', machineKey: hostKey, publicKey: hostPublicKey } },
+    }) as Parameters<typeof createActionExecutor>[0]);
+    const result = await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: 'own-preset' },
+      { surface: 'mcp', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'found', preset: { content: sealed.content },
+      opened: { kind: 'unavailable', presetId: 'own-preset', code: 'credential_unavailable' } } });
+    expect(JSON.stringify(result)).not.toContain('"name":"Private"');
   });
 
   it('qualifies presets through the existing authenticated feature snapshot when CLI has no pre-resolved Home identity', async () => {
@@ -355,42 +541,33 @@ describe('Account API token HTTP adapter', () => {
     expect(current).toBe(false);
   });
 
-  it('executes token access updates and terminal policy changes through the declared Home owners', async () => {
+  it('executes token access updates through the declared Home owner', async () => {
     const requests: unknown[] = [];
     const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const label = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Edited' });
+    const readLabel = projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: 'account-1' });
     const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: true };
     app.post('/v1/auth/api-tokens/update', async (request) => {
       requests.push(request.body);
       return { apiToken: {
-        tokenId, label: 'Edited', displayPrefix: 'hap_v1_12345678', createdAt: '2026-09-30T00:00:00Z',
+        tokenId, label: readLabel, displayPrefix: 'hap_v1_12345678', createdAt: '2026-09-30T00:00:00Z',
         lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
         grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
       } };
     });
-    app.post('/v1/account/security/terminal-present-user', async (request) => {
-      requests.push(request.body);
-      return { policy: 'disallowed' };
-    });
     const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
     const executor = createActionExecutor(deps as Parameters<typeof createActionExecutor>[0]);
     const automationContext = { surface: 'cli' as const, authority: 'account_automation' as const };
-    expect(await executor.execute('account.apiTokens.update', { tokenId, label: 'Edited', grant }, automationContext))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(await executor.execute('account.security.terminalPresentUser.set', { policy: 'disallowed' }, automationContext))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(await executor.execute('account.apiTokens.update', { tokenId, label, grant }, automationContext))
+      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(requests).toEqual([]);
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
-    expect(await executor.execute('account.apiTokens.update', { tokenId, label: 'Edited', grant }, {
+    expect(await executor.execute('account.apiTokens.update', { tokenId, label, grant }, {
       ...context,
       presentUserConfirmation: { actionId: 'account.apiTokens.update' },
     }))
-      .toMatchObject({ ok: true, result: { apiToken: { tokenId, label: 'Edited', grant } } });
-    expect(await executor.execute('account.security.terminalPresentUser.set', { policy: 'disallowed' }, {
-      ...context,
-      presentUserConfirmation: { actionId: 'account.security.terminalPresentUser.set' },
-    }))
-      .toMatchObject({ ok: true, result: { policy: 'disallowed' } });
-    expect(requests).toEqual([{ tokenId, label: 'Edited', grant }, { policy: 'disallowed' }]);
+      .toMatchObject({ ok: true, result: { apiToken: { tokenId, label: readLabel, grant } } });
+    expect(requests).toEqual([{ tokenId, label, grant }]);
   });
 
   it('rejects a fixed Home endpoint without its matching Home identity', () => {
@@ -435,6 +612,10 @@ describe('Account API token HTTP adapter', () => {
           expect(request.headers.authorization).toBe('Bearer captured-private-owner');
           return { mode: 'plain', updatedAt: 0 };
         });
+        app.get('/v1/account/encryption/currentness', async request => {
+          expect(request.headers.authorization).toBe('Bearer captured-private-owner');
+          return createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+        });
         app.post('/v1/projects/execution/config/read', async request => {
           reads++;
           expect(request.headers.authorization).toBe('Bearer captured-private-owner');
@@ -451,12 +632,16 @@ describe('Account API token HTTP adapter', () => {
         const executor = createActionExecutor({ ...createAccountProjectWorkerActionDeps(params), machinePoolAction: deps.machinePoolAction,
           accountApiTokensListAction: deps.accountApiTokensListAction });
         const poolId = '10000000-0000-4000-8000-000000000005';
+        const poolName = { kind: 'available' as const,
+          label: projectPrivateLabelForRecipientV1({ recipientAccountId: 'account-1',
+            stored: sealPrivateLabelV1({ mode: 'plain', value: 'Private workers',
+              binding: { entity: 'machine_pool', field: 'name', id: poolId } }) }) };
         let poolReads = 0;
         app.post('/v1/machines/pools/get', async request => {
           poolReads++;
           expect(request.headers.authorization).toBe('Bearer captured-private-owner');
           expect(request.body).toEqual({ poolId });
-          return { pool: { id: poolId, name: 'Private workers', description: null, revision: 1, createdAt: 1, updatedAt: 1,
+          return { pool: { id: poolId, name: poolName, description: null, revision: 1, createdAt: 1, updatedAt: 1,
             members: [] }, availability: { state: 'known', connectedCount: 0, enabledCount: 0 } };
         });
         let tokenListReads = 0;
@@ -482,7 +667,8 @@ describe('Account API token HTTP adapter', () => {
             requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'worker' },
           } },
         } });
-        expect.soft(unsigned, JSON.stringify(unsigned)).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+        expect.soft(unsigned, JSON.stringify(unsigned)).toMatchObject({ ok: false, errorCode: 'action_failed',
+          requestId: 'signed-pool', effectAttempted: false, details: { authorizationRefusalReason: 'signing_key_missing' } });
         for (const scenario of ['wrong', 'ambiguous', 'retired'] as const) {
           await updateSettings((settings): typeof settings => ({ ...settings, servers: scenario === 'wrong' ? { [profileId]: profile }
             : scenario === 'ambiguous' ? { [profileId]: profile, duplicate: { ...profile, id: 'duplicate' } }
@@ -656,11 +842,19 @@ describe('Account API token HTTP adapter', () => {
         capabilities: { serverIdentity: { serverIdentityId: homeId } } }), { status: 200 }));
     }
     app.post('/v1/projects/execution/config/read', async () => ({ status: 'absent' }));
-    app.post('/v1/account/project-rows/list', async () => ({ status: 'listed', coverage: 'complete', rows: [
+    const projectReads: unknown[] = [];
+    app.post('/v1/account/project-rows/list', async request => {
+      projectReads.push(request.body);
+      return projectAccountRowsReadHttpResponse([
       ...[sourceParent, workerParent, ...(kind === 'ordinary' ? [] : [child]), unrelated].map(value => { const key = { kind: 'workspace-ref', serverId: homeId, id: value.id };
         return { key, revision: 1, content: { t: 'plain', v: { key, value } } }; }),
       { key: { kind: 'relationship-graph' }, revision: graphRevision, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: graph } } },
-    ] }));
+      ...Array.from({ length: 1024 }, (_, index) => {
+        const key = { kind: 'project-organization', serverId: homeId, projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+      }),
+    ], '/list', request.body).data;
+    });
     const target = { id: 'actual', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'instance' },
       machineId: worker.machineId, workspaceId: worker.id, workspace: { serverId: homeId, workspaceId: worker.id, machineId: worker.machineId, rootPath: worker.rootPath },
       cwd: worker.rootPath, declaration: { workspaceRefId: worker.id, selection: { kind: 'manifest', name: 'web' } },
@@ -681,7 +875,7 @@ describe('Account API token HTTP adapter', () => {
         reprojectRows = false;
         const before = getActiveProjectAccountRowsSnapshot();
         const after = await runWithServerHttpBaseUrl('https://account.test', () =>
-          readProjectAccountRows({ credentials: { token: 'interactive', encryption: null }, serverId: homeId }));
+          readProjectAccountRows({ credentials: { token: 'interactive', encryption: null }, serverId: homeId, publication: 'installed' }));
         expect(after.scopeKey).toBe(before?.scopeKey);
         expect(after.workspaceRefs).toEqual(before?.workspaceRefs);
         expect(after.relationships).toEqual(before?.relationships);
@@ -696,8 +890,13 @@ describe('Account API token HTTP adapter', () => {
     const get = () => executor.execute('projects.service.placement.get', { workspace: { serverId: homeId, refId: source.id }, serviceName: 'web' },
       { surface: 'cli', serverId: homeId });
     try {
+      await runWithServerHttpBaseUrl('https://account.test', () => readProjectAccountRows({
+        credentials: { token: 'interactive', encryption: null }, serverId: homeId, publication: 'installed',
+      }));
+      projectReads.length = 0;
       expect(await get()).toMatchObject({ ok: true, result: { status: 'ready', provenance: 'default', placement: { runsOn: { kind: 'primary' } },
         actual: { status: 'present', target } } });
+      expect(projectReads).toEqual([{ kinds: ['workspace-ref', 'relationship-graph'] }]);
       reprojectRows = true;
       expect(await get()).toMatchObject({ ok: true, result: { actual: { status: 'present', target } } });
       machineReadFails = true;
@@ -727,7 +926,7 @@ describe('Account API token HTTP adapter', () => {
         await mkdir(ref.rootPath);
         await writeFile(join(ref.rootPath, 'package.json'), JSON.stringify({ name: 'native-service', scripts: { dev: 'package-owned server' } }));
       }
-      const declarations = await discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [source, worker] });
+      const declarations = (await discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [source, worker] })).targets;
       const sourceTarget = declarations.find(target => 'declaration' in target && target.workspaceId === source.id);
       const workerTarget = declarations.find(target => 'declaration' in target && target.workspaceId === worker.id);
       if (!sourceTarget || !workerTarget || !('declaration' in sourceTarget) || !('declaration' in workerTarget)) throw new Error('Expected native declarations');
@@ -824,7 +1023,6 @@ describe('Account API token HTTP adapter', () => {
       return { tokens: [] };
     });
     app.post('/v1/auth/api-tokens/update', async () => { requests += 1; return {}; });
-    app.post('/v1/account/security/terminal-present-user', async () => { requests += 1; return {}; });
     const deps = createAccountServerActionDeps({
       token: 'bound-home-token',
       serverId: 'home-a',
@@ -840,19 +1038,21 @@ describe('Account API token HTTP adapter', () => {
       error: 'server_target_mismatch',
     });
     await expect(deps.accountApiTokensUpdateAction!({
-      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: 'Edited' },
-      context: { surface: 'cli', serverId: 'home-b' },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
-    await expect(deps.accountSecurityTerminalPresentUserSetAction!({
-      input: { policy: 'disallowed' },
+      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '12345678-1234-4234-8234-123456789abc' }, value: 'Edited' }) },
       context: { surface: 'cli', serverId: 'home-b' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toBe(0);
   });
 
-  it('settles a mutation cancelled before transport issuance without fabricating uncertainty', async () => {
+  it.each(['accountApiTokensCreateAction', 'accountApiTokensUpdateAction'] as const)(
+    'settles %s cancelled before transport issuance without fabricating uncertainty', async (action) => {
     let requests = 0;
     app.post('/v1/auth/api-tokens/create', async () => {
+      requests += 1;
+      return { unexpected: true };
+    });
+    app.post('/v1/auth/api-tokens/update', async () => {
       requests += 1;
       return { unexpected: true };
     });
@@ -864,8 +1064,9 @@ describe('Account API token HTTP adapter', () => {
       serverHttpBaseUrl: 'http://account.test',
     });
 
-    await expect(deps.accountApiTokensCreateAction!({
-      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: 'cancelled' },
+    await expect(deps[action]!({
+      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '12345678-1234-4234-8234-123456789abc' }, value: 'cancelled' }) },
       context: { surface: 'cli', serverId: 'home-a' },
       signal: controller.signal,
     })).resolves.toEqual({
@@ -890,11 +1091,13 @@ describe('Account API token HTTP adapter', () => {
     const context = { surface: 'cli' as const, serverId: 'home-a' };
 
     await expect(deps.accountApiTokensCreateAction!({
-      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: 'malformed' },
+      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '12345678-1234-4234-8234-123456789abc' }, value: 'malformed' }) },
       context,
     })).resolves.toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { category: 'acknowledgement_schema' } });
     await expect(deps.accountApiTokensUpdateAction!({
-      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: 'malformed' },
+      input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '12345678-1234-4234-8234-123456789abc' }, value: 'malformed' }) },
       context,
     })).resolves.toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { category: 'acknowledgement_schema' } });
     await expect(deps.accountApiTokensRevokeAction!({
@@ -928,7 +1131,8 @@ describe('Account API token HTTP adapter', () => {
 
     try {
       await expect(deps.accountApiTokensCreateAction!({
-        input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: 'lost response' },
+        input: { tokenId: '12345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '12345678-1234-4234-8234-123456789abc' }, value: 'lost response' }) },
         context: { surface: 'cli', serverId: 'home-a' },
       })).resolves.toEqual({
         ok: false,
@@ -944,7 +1148,8 @@ describe('Account API token HTTP adapter', () => {
         });
       };
       await expect(deps.accountApiTokensCreateAction!({
-        input: { tokenId: '22345678-1234-4234-8234-123456789abc', label: 'refused request' },
+        input: { tokenId: '22345678-1234-4234-8234-123456789abc', label: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'account_api_token', field: 'label', id: '22345678-1234-4234-8234-123456789abc' }, value: 'refused request' }) },
         context: { surface: 'cli', serverId: 'home-a' },
       })).resolves.toEqual({
         ok: false,
@@ -982,12 +1187,17 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('carries all six Machine Pool intents through the bound Home with natural typed results', async () => {
+    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
+      mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    }));
     const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
+    const name = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'machine_pool', field: 'name', id: poolId }, value: 'Fast pool' });
+    const description = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'machine_pool', field: 'description', id: poolId }, value: 'Home-readable administration' });
     const pool = {
       pool: {
         id: poolId,
-        name: 'Fast pool',
-        description: 'Home-readable administration',
+        name: { kind: 'available', label: projectPrivateLabelForRecipientV1({ stored: name, recipientAccountId: 'account-1' }) },
+        description: { kind: 'available', label: projectPrivateLabelForRecipientV1({ stored: description, recipientAccountId: 'account-1' }) },
         revision: 4,
         createdAt: 1,
         updatedAt: 2,
@@ -1011,15 +1221,15 @@ describe('Account API token HTTP adapter', () => {
       'machines.pools.get': { poolId },
       'machines.pools.create': {
         poolId,
-        name: 'Fast pool',
-        description: 'Home-readable administration',
+        name,
+        description,
         members: [{ machineId: 'machine-1', priorityTier: 0, enabled: true }],
       },
       'machines.pools.update': {
         poolId,
         expectedRevision: 4,
-        name: 'Fast pool',
-        description: 'Home-readable administration',
+        name,
+        description,
         members: [{ machineId: 'machine-1', priorityTier: 0, enabled: true }],
       },
       'machines.pools.delete': { poolId, expectedRevision: 4 },
@@ -1065,7 +1275,10 @@ describe('Account API token HTTP adapter', () => {
       return reply.code(409).send({
         code: 'pool_changed',
         current: {
-          pool: { id: poolId, name: 'Current', description: null, revision: 2, createdAt: 1, updatedAt: 2, members: [] },
+          pool: { id: poolId, name: { kind: 'available', label: projectPrivateLabelForRecipientV1({
+            stored: sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'machine_pool', field: 'name', id: poolId }, value: 'Current' }),
+            recipientAccountId: 'account-1',
+          }) }, description: null, revision: 2, createdAt: 1, updatedAt: 2, members: [] },
           availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
         },
       });
@@ -1075,7 +1288,8 @@ describe('Account API token HTTP adapter', () => {
     const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
     await expect(deps.machinePoolAction!({
       actionId: 'machines.pools.update',
-      input: { poolId, expectedRevision: 1, name: 'Pool', members: [] },
+      input: { poolId, expectedRevision: 1, name: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'machine_pool', field: 'name', id: poolId }, value: 'Pool' }), members: [] },
       context: { surface: 'cli' },
     })).resolves.toEqual({
       ok: false,
@@ -1137,7 +1351,8 @@ describe('Account API token HTTP adapter', () => {
       for (const action of [
         {
           actionId: 'machines.pools.create' as const,
-          input: { poolId, name: 'Development', members: [] },
+          input: { poolId, name: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'machine_pool', field: 'name', id: poolId }, value: 'Development' }), members: [] },
         },
         {
           actionId: 'machines.pools.delete' as const,
@@ -1231,7 +1446,8 @@ describe('Account API token HTTP adapter', () => {
 
     await expect(deps.machinePoolAction!({
       actionId: 'machines.pools.create',
-      input: { poolId, name: 'Development', members: [] },
+      input: { poolId, name: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'machine_pool', field: 'name', id: poolId }, value: 'Development' }), members: [] },
       context: { surface: 'cli', serverId: 'home' },
     })).resolves.toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { category: 'acknowledgement_schema' } });
     await expect(deps.machinePoolAction!({
@@ -1246,6 +1462,71 @@ describe('Account API token HTTP adapter', () => {
     })).rejects.toThrow();
   });
 
+  it('reuses one section identity when an ambiguous create retries the same Action request', async () => {
+    const folders = new Map<string, {
+      folderId: string; folderKey: string; parentFolderId: null; parentFolderKey: null; sortKey: string | null;
+      display: { t: 'plain'; v: { name: string; icon: string | null } }; archivedAt: null; createdAt: number; updatedAt: number;
+    }>();
+    let writes = 0;
+    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    app.get('/v2/session-organization', async () => ({ snapshot: {
+      schemaVersion: 1, version: folders.size, pins: [], folders: [...folders.values()], tags: [],
+      folderAssignments: [], tagAssignments: [], orderEntries: [], labels: [],
+    } }));
+    app.post('/v2/session-organization/folders', async (request, reply) => {
+      const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(request.body);
+      const folder = {
+        folderId: parsed.folderId!, folderKey: parsed.folderKey, parentFolderId: null, parentFolderKey: null,
+        sortKey: parsed.sortKey, display: parsed.display as { t: 'plain'; v: { name: string; icon: string | null } },
+        archivedAt: null, createdAt: 1, updatedAt: 1,
+      };
+      folders.set(folder.folderId, folder);
+      writes += 1;
+      if (writes === 1) return reply.code(503).send({ error: 'database_connection_unavailable' });
+      return { folder };
+    });
+    const executor = createActionExecutor(createAccountServerActionDeps({
+      token: 'plain-token', serverId: 'home', serverHttpBaseUrl: 'http://account.test',
+    }) as Parameters<typeof createActionExecutor>[0]);
+    const context = {
+      surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
+      actionRequestId: 'section-create-attempt-1',
+    };
+
+    expect(await executor.execute('session.sections.create', { name: 'Research' }, context))
+      .toMatchObject({ ok: false, errorCode: 'database_connection_unavailable' });
+    expect(await executor.execute('session.sections.create', { name: 'Research' }, context))
+      .toMatchObject({ ok: true, result: { section: { displayState: { value: { name: 'Research' } } } } });
+    expect(writes).toBe(1);
+    expect([...folders]).toHaveLength(1);
+  });
+
+  it.each(['exact', 'selector'] as const)('sets and clears tag assignments through the real %s Action transport without display keys', async form => {
+    const { SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
+    let tagIds: string[] = [];
+    let encryptionReads = 0;
+    app.get('/v1/account/encryption', async () => { encryptionReads += 1; return { mode: 'e2ee', updatedAt: 1 }; });
+    app.put('/v2/session-organization/tag-assignments/:sessionId', async request => {
+      const body = SetSessionTagAssignmentsRequestSchema.parse(request.body);
+      const { sessionId } = request.params as { sessionId: string };
+      tagIds = body.tagIds;
+      return SetSessionTagAssignmentsResponseSchema.parse({ sessionId, tagIds });
+    });
+    // Only HTTP is substituted by the existing Fastify adapter. Catalog input,
+    // SessionTarget preparation, Account transport and acknowledgement stay real.
+    const executor = createActionExecutor(createAccountServerActionDeps({ token: 'interactive',
+      serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home', defaultSessionId: 'session-1' };
+    const sessionId = form === 'exact' ? 'session-1' : { selector: 'self' as const };
+    const assigned = await executor.execute('session.tags.set', { sessionId, tagIds: ['tag-1'] }, context);
+    expect(tagIds).toEqual(['tag-1']);
+    expect(assigned).toEqual({ ok: true, result: { sessionId: 'session-1', tagIds: ['tag-1'] } });
+    expect(await executor.execute('session.tags.set', { sessionId, tagIds: [] }, context))
+      .toEqual({ ok: true, result: { sessionId: 'session-1', tagIds: [] } });
+    expect(tagIds).toEqual([]);
+    expect(encryptionReads).toBe(0);
+  });
+
   it('materializes section and tag resource displays for the exact E2EE Home and opens listed labels', async () => {
     const machineKey = new Uint8Array(32).fill(37);
     const token = 'selected-home-token';
@@ -1255,12 +1536,13 @@ describe('Account API token HTTP adapter', () => {
     const display = { t: 'plain' as const, v: { name: 'Research' } };
     const tagDisplay = { t: 'plain' as const, v: { label: 'Research' } };
     const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_organization_display', material, payload: display.v, randomBytes: tweetnacl.randomBytes,
     }) };
     const folder = { folderId: 'folder-1', folderKey: 'folder-key', parentFolderId: null,
       parentFolderKey: null, sortKey: 'a0', display: encrypted, archivedAt: null, createdAt: 1, updatedAt: 1 };
     const tag = { tagId: 'tag-1', tagKey: 'tag-key', sortKey: null, display: {
-      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_organization_display',
         material, payload: tagDisplay.v, randomBytes: tweetnacl.randomBytes }),
     },
       archivedAt: null, createdAt: 1, updatedAt: 1 };
@@ -1477,12 +1759,16 @@ describe('Account API token HTTP adapter', () => {
     app.post('/v1/teams/archive', async (request) => {
       requests += 1;
       expect(request.headers.authorization).toBeUndefined();
-      expect(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('teams.archive');
-      expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
-      expect(request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      expect(framed).not.toBeNull();
+      expect(framed!.body).toEqual({ v: 1, teamId: 'team-1' });
+      const headers = framed!.headers;
+      expect(headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('teams.archive');
+      expect(headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      expect(headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(
         encodeExternalActionResolvedTargetV1(authorization.binding.target),
       );
-      const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature).toBe('string');
       expect(verifyExternalActionMachineRequestV1({
         authorizationToken: authorization.token,
@@ -1492,7 +1778,7 @@ describe('Account API token HTTP adapter', () => {
         requestId: authorization.binding.requestId,
         method: 'POST',
         path: '/v1/teams/archive',
-        body: { v: 1, teamId: 'team-1' },
+        body: framed!.body,
         publicKey: installationIdentity.publicKey,
         signature: signature as string,
       })).toBe(true);
@@ -1507,7 +1793,7 @@ describe('Account API token HTTP adapter', () => {
       externalActionMachineInstallationId: 'installation-1',
     });
 
-    await expect(deps.homeDomainAction!({
+    const result = await deps.homeDomainAction!({
       actionId: 'teams.archive',
       input: { v: 1, teamId: 'team-1' },
       context: {
@@ -1516,7 +1802,9 @@ describe('Account API token HTTP adapter', () => {
         externalActionTarget: authorization.binding.target,
         externalActionExecutionAuthorization: authorization,
       },
-    })).resolves.toEqual(archivedTeamSummary);
+    }).catch(error => { throw routeErrors[0] ?? error; });
+    expect(routeErrors.map(error => error.message)).toEqual([]);
+    expect(result).toEqual(archivedTeamSummary);
     expect(requests).toBe(1);
   });
 
@@ -1535,15 +1823,19 @@ describe('Account API token HTTP adapter', () => {
     };
     app.post('/v1/machines/presets/archive', async (request, reply) => {
       expect(request.headers.authorization).toBeUndefined();
-      expect(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('machines.presets.archive');
-      expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
-      expect(request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(encodeExternalActionResolvedTargetV1(authorization.binding.target));
-      const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      expect(framed).not.toBeNull();
+      expect(framed!.body).toEqual(body);
+      const headers = framed!.headers;
+      expect(headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('machines.presets.archive');
+      expect(headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      expect(headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(encodeExternalActionResolvedTargetV1(authorization.binding.target));
+      const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature).toBe('string');
       expect(verifyExternalActionMachineRequestV1({
         authorizationToken: authorization.token, effectActionId: 'machines.presets.archive',
         target: authorization.binding.target, installationId: 'installation-1', requestId: authorization.binding.requestId,
-        method: 'POST', path: '/v1/machines/presets/archive', body,
+        method: 'POST', path: '/v1/machines/presets/archive', body: framed!.body,
         publicKey: installationIdentity.publicKey, signature: signature as string,
       })).toBe(true);
       return reply.code(403).send({ kind: 'refused', code: 'permission_denied' });
@@ -1553,11 +1845,13 @@ describe('Account API token HTTP adapter', () => {
       serverHttpBaseUrl: 'http://account.test', externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       externalActionMachineInstallationId: 'installation-1',
     });
-    await expect(deps.machinePresetAction!({
+    const result = await deps.machinePresetAction!({
       actionId: 'machines.presets.archive', input: body,
       context: { surface: 'api', authority: 'account_automation', externalActionTarget: authorization.binding.target,
         externalActionExecutionAuthorization: authorization },
-    })).resolves.toEqual({ kind: 'refused', code: 'permission_denied' });
+    }).catch(error => { throw routeErrors[0] ?? error; });
+    expect(routeErrors.map(error => error.message)).toEqual([]);
+    expect(result).toEqual({ kind: 'refused', code: 'permission_denied' });
   });
 
   it('does not send an externally authorized request when the Machine signing key is unavailable', async () => {
@@ -1672,6 +1966,43 @@ describe('Session access HTTP adapter', () => {
     expect(sessionQueries).toEqual([{ accessProjectionVersion: '1' }]);
   });
 
+  it('seals the Team share statement before a Team context change reaches the Home', async () => {
+    const { encrypt, decrypt, encodeBase64: encode, decodeBase64: decode, getRandomBytes } = await import('./encryption');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { createSessionOwnerMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+    const holder = tweetnacl.box.keyPair();
+    const sessionKey = new Uint8Array(32).fill(73);
+    const opened = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'holder' } });
+    if (!opened.ok) throw new Error('Expected owner metadata fixture');
+    const effects: string[] = [];
+    let sealedShared = '';
+    app.get('/v2/sessions/session-team', async () => ({ session: { id: 'session-team', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+      encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, share: null, agentState: null, agentStateVersion: 0,
+      metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1 })),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
+      dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.patch('/v2/sessions/session-team', async (request) => {
+      effects.push('statement');
+      sealedShared = (request.body as Readonly<{ sharedMetadata: Readonly<{ ciphertext: string }> }>).sharedMetadata.ciphertext;
+      return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
+    });
+    app.post('/v2/sessions/access-context/set', async () => {
+      effects.push('context');
+      return { changed: true, primaryTeamId: 'team-1' };
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test',
+      credentials: { token: 'bound-home-token', encryption: { type: 'dataKey', publicKey: holder.publicKey, machineKey: holder.secretKey } } });
+    await expect(deps.sessionAccessAction!({
+      actionId: 'session.access.context.set', input: { sessionId: 'session-team', primaryTeamId: 'team-1' },
+      context: { surface: 'cli', serverId: 'home' },
+    })).resolves.toMatchObject({ changed: true });
+    expect(effects).toEqual(['statement', 'context']);
+    expect(decrypt(sessionKey, 'dataKey', decode(sealedShared))).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'] } });
+  });
+
   it('keeps supported older Homes on the released bare detail projection during grant preparation', async () => {
     const sessionQueries: unknown[] = [];
     app.get('/v2/sessions/session-plain', async (request) => {
@@ -1745,6 +2076,40 @@ describe('Session access HTTP adapter', () => {
     })).resolves.toEqual({ ok: false, errorCode, error: errorCode });
   });
 
+  it('keeps the typed Home conflict from a conditional Team visibility grant', async () => {
+    let body: unknown = { error: 'session_team_credential_binding_rejected', reason: 'resource_changed',
+      statusCode: 422, message: 'PRIVATE_HOME_RESPONSE' };
+    app.post('/v2/sessions/access-grants/set', async (request, reply) => {
+      expect(request.headers.authorization).toBe('Bearer bound-home-token');
+      expect(request.body).toMatchObject({ sessionId: 'guest-session', subject: { kind: 'team', teamId: 'reviewers' },
+        requiredTeamCredential: { resourceId: 'reviewer-model', expectedResourceRevision: 1, deliveryMode: 'brokered' } });
+      return reply.code(409).send(body);
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' });
+    const grant = () => deps.sessionAccessAction!({
+      actionId: 'session.access.grant.set',
+      input: { sessionId: 'guest-session', subject: { kind: 'team', teamId: 'reviewers' }, accessLevel: 'edit',
+        canApprovePermissions: false, requiredTeamCredential: { resourceId: 'reviewer-model', expectedResourceRevision: 1, deliveryMode: 'brokered' } },
+      context: { surface: 'cli', serverId: 'home' },
+    });
+    const expectedCause = { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'session_team_credential_binding_rejected',
+      httpStatus: 409 };
+    const rejected = await grant();
+    expect(rejected).toMatchObject({ ok: false, errorCode: 'action_failed',
+      failureCause: { ...expectedCause, nativeErrorReason: 'resource_changed' } });
+    expect(JSON.stringify(rejected)).not.toContain('PRIVATE_');
+
+    body = { error: 'session_team_credential_binding_rejected', reason: 'PRIVATE_NEW_REASON' };
+    const newer = await grant();
+    expect(newer).toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: expectedCause });
+    expect(JSON.stringify(newer)).not.toContain('PRIVATE_');
+
+    body = { error: 'PRIVATE_UNRECOGNIZED_CONFLICT' };
+    const unknown = await grant().catch((error: unknown) => error);
+    expect(unknown).toMatchObject({ name: 'HttpStatusError', response: { status: 409 } });
+    expect(JSON.stringify(unknown)).not.toContain('PRIVATE_');
+  });
+
   it('preserves confirmed Session-access rollback without disclosing untrusted response content', async () => {
     let responseBody: unknown = { error: 'database_transaction_conflict_exhausted', statusCode: 503 };
     app.post('/v2/sessions/responsibility/set', async (_request, reply) => reply.code(503).send(responseBody));
@@ -1783,6 +2148,8 @@ describe('Session access HTTP adapter', () => {
       contentPublicKey: recipientContentKey.publicKey,
     });
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -1811,6 +2178,7 @@ describe('Session access HTTP adapter', () => {
         id: 'session-e2ee',
         encryptionMode: 'e2ee',
         dataEncryptionKey: publishedCallerEnvelope,
+        ...sessionKeyBoundRowFields({ sessionDataKey, ownerMachineKey: callerMachineKey }),
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
@@ -1995,6 +2363,54 @@ describe('Session access HTTP adapter', () => {
     ]);
   });
 
+  it('names the layout update when a legacy-layout Session has no retained recipient envelope', async () => {
+    const callerMachineKey = new Uint8Array(32).fill(13);
+    const publicInput = {
+      sessionId: 'session-legacy',
+      subject: { kind: 'account' as const, accountId: 'recipient-account' },
+      accessLevel: 'view' as const,
+      canApprovePermissions: false,
+    };
+    const physicalBodies: unknown[] = [];
+    // Layout 0 accepts any record, so even the real Session key proves nothing there.
+    app.get('/v2/sessions/session-legacy', async () => ({
+      session: createSessionRecordFixture({
+        id: 'session-legacy',
+        encryptionMode: 'e2ee',
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'machine',
+          suite: 'legacy',
+          dataKey: new Uint8Array(32).fill(31),
+          recipientPublicKey: deriveBoxPublicKeyFromSeed(callerMachineKey),
+          randomBytes: getRandomBytes,
+        })),
+        metadata: encodeBase64(encrypt(new Uint8Array(32).fill(31), 'dataKey', { v: 1 })),
+      }),
+    }));
+    app.post('/v2/sessions/access-grants/set', async (request, reply) => {
+      physicalBodies.push(request.body);
+      return reply.code(400).send({ error: 'recipient_envelope_required' });
+    });
+    const deps = createAccountServerActionDeps({
+      token: 'bound-home-token',
+      credentials: {
+        token: 'bound-home-token',
+        encryption: { type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(callerMachineKey), machineKey: callerMachineKey },
+      },
+      serverId: 'home',
+      serverHttpBaseUrl: 'http://access.test',
+    });
+
+    const result = await deps.sessionAccessAction!({
+      actionId: 'session.access.grant.set',
+      input: publicInput,
+      context: { surface: 'cli', serverId: 'home' },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'session_data_key_unavailable' });
+    expect((result as { error: string }).error).toContain('session.access.layout.update');
+    expect(physicalBodies).toEqual([publicInput]);
+  });
+
   it('keeps a direct Plain grant key-free without requiring local encryption credentials', async () => {
     const physicalBodies: unknown[] = [];
     app.get('/v2/sessions/session-plain', async () => ({
@@ -2044,6 +2460,8 @@ describe('Session access HTTP adapter', () => {
     const recipientSigningKey = tweetnacl.sign.keyPair();
     const sessionDataKey = new Uint8Array(32).fill(19);
     const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: managerKey.publicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -2063,6 +2481,7 @@ describe('Session access HTTP adapter', () => {
         id: 'session-e2ee',
         encryptionMode: 'e2ee',
         dataEncryptionKey: ownerEnvelope,
+        ...sessionKeyBoundRowFields({ sessionDataKey, ownerMachineKey: managerKey.secretKey }),
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
@@ -2210,8 +2629,11 @@ describe('Session access HTTP adapter', () => {
     const physicalBodies: unknown[] = [];
     const callerMachineKey = new Uint8Array(32).fill(19);
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
+    const sessionDataKey = new Uint8Array(32).fill(23);
     const callerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      dataKey: new Uint8Array(32).fill(23),
+      purpose: 'session',
+      suite: 'legacy',
+      dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(7),
     }));
@@ -2222,6 +2644,7 @@ describe('Session access HTTP adapter', () => {
         id: 'session-e2ee',
         encryptionMode: 'e2ee',
         dataEncryptionKey: callerEnvelope,
+        ...sessionKeyBoundRowFields({ sessionDataKey, ownerMachineKey: callerMachineKey }),
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
@@ -2517,7 +2940,7 @@ describe('Session access HTTP adapter', () => {
     })).rejects.toThrow();
   });
 
-  it('returns a complete Plain fragment public link with or without a mounted consumer', async () => {
+  it('privately delivers a Plain public link with settings only and retains the URL for direct CLI delivery', async () => {
     const issued: ArtifactPublicLinkIssuedV1[] = [];
     const physicalBodies: unknown[] = [];
     let sessionReads = 0;
@@ -2573,7 +2996,7 @@ describe('Session access HTTP adapter', () => {
     expect(physical).toHaveProperty('keyDerivation', 'fragment_v1');
     expect(physical).not.toHaveProperty('token');
     expect(issued[0]?.url).toBe(`https://public.example.test/s/${issued[0]?.lookupId}#k=${issued[0]?.secret}`);
-    expect(result).toMatchObject({ url: issued[0]?.url });
+    expect(result).not.toHaveProperty('url');
     expect(JSON.stringify(physical)).not.toContain(issued[0]?.secret);
     expect(physical).not.toHaveProperty('encryptedDataKey');
     expect(physical).not.toHaveProperty('networkOff');
@@ -2581,7 +3004,7 @@ describe('Session access HTTP adapter', () => {
     expect(physical.subject).toEqual({ kind: 'session', id: 'session-plain' });
     const noCustody = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' });
     await expect(noCustody.sessionAccessAction!({ actionId: 'session.public_link.create', input: logicalInput,
-      context: { surface: 'cli', serverId: 'home' } })).resolves.toMatchObject({ url: expect.stringMatching(/^https:\/\/public.example.test\/s\/[^#]+#k=.+$/) });
+      context: { surface: 'cli', serverId: 'home' } })).resolves.toHaveProperty('url');
     expect(physicalBodies).toHaveLength(2);
     await expect(deps.sessionAccessAction!({ actionId: 'session.public_link.create',
       input: { ...logicalInput, networkOff: true }, context: { surface: 'cli', serverId: 'home' } }))
@@ -2678,6 +3101,8 @@ describe('Session access HTTP adapter', () => {
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(29);
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey,
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -2688,6 +3113,7 @@ describe('Session access HTTP adapter', () => {
         id: 'session-e2ee',
         encryptionMode: 'e2ee',
         dataEncryptionKey: publishedCallerEnvelope,
+        ...sessionKeyBoundRowFields({ sessionDataKey, ownerMachineKey: callerMachineKey }),
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
@@ -2743,7 +3169,7 @@ describe('Session access HTTP adapter', () => {
     expect(openPublicShareDataKeyV1({ encryptedDataKey: physical.encryptedDataKey as string, secret: physical.lookupId as string })).toBeNull();
     expect(result).not.toHaveProperty('token');
     expect(result).not.toHaveProperty('encryptedDataKey');
-    expect(result).toMatchObject({ url: issued[0]!.url });
+    expect(result).not.toHaveProperty('url');
     expect(JSON.stringify(result)).not.toContain(physical.encryptedDataKey as string);
     expect(JSON.stringify(physical)).not.toContain(secret);
   });

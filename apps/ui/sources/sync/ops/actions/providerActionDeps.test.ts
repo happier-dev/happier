@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema,
-    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
     sealProviderConnectionsContentV1, openProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { createConfirmedTeamModelProjectionFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
-import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { createExperimentalProviderModelProjectionFixture, createProviderModelProjectionFixture, createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderModelsFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '@happier-dev/protocol/providers/safety/limits';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import nacl from 'tweetnacl';
@@ -20,6 +20,14 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 // Only Socket transport is substituted; Action admission and scoped Machine routing stay real.
 const providerHarness = createProviderSettingsHarness({ machines: [] });
@@ -56,7 +64,192 @@ async function executeSourceVisibility(serverId: string, accountId: string, show
 }
 
 describe('Provider Account source visibility Action', () => {
-    it('carries requester Account custody for foreign-worker picker, current selection, source browse and refresh without raw catalog reads', async () => {
+    it('reads the Account catalog once across consecutive reads without a mounted observer', async () => {
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            actionCaller: { kind: 'host' as const }, serverId, expectedAccountId: accountId };
+        const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        const describeConnection = () => executor.execute('providers.connections.describe', { connectionId: 'pc_a' }, context);
+        await expect(describeConnection()).resolves.toMatchObject({ ok: true, result: { connections: [{ connectionId: 'pc_a' }] } });
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        publishHomeAccountChange(serverId, ['unrelated-row']);
+        await expect(describeConnection()).resolves.toMatchObject({ ok: true, result: { connections: [{ connectionId: 'pc_a' }] } });
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 1);
+
+        const catalog = catalogFixture();
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 2, content: { t: 'plain', v: {
+                ...catalog, connections: catalog.connections.map(row => ({ ...row, displayName: 'Renamed source', displayNameMode: 'custom' })),
+            } } },
+        });
+        publishHomeAccountChange(serverId, [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1], {
+            entityRevisions: { [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1]: 2 },
+        });
+        await expect(describeConnection()).resolves.toMatchObject({
+            ok: true, result: { connections: [{ connectionId: 'pc_a', displayName: 'Renamed source' }] },
+        });
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 2);
+    });
+
+    it('tests a Provider directly from present-user UI without creating an approval Artifact', async () => {
+        const machine = createMachineFixture({ id: 'probe-machine', activeAt: Date.now() });
+        const { serverId } = await account.restore({ catalog: catalogFixture(), machines: [machine] });
+        const { probeProviderConnection } = await import('@/providers/actions/client');
+        const result = await probeProviderConnection({ serverId, connectionId: 'pc_a', machineId: machine.id });
+        expect(result).toMatchObject({ status: 'success' });
+        expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_PROBE)).toHaveLength(1);
+        expect(account.home.artifacts(serverId).list()).toEqual([]);
+    });
+    it.each(['owner', 'view'] as const)('reads the %s Session binding through authenticated UI Action dispatch', async level => {
+        const machine = createMachineFixture({ id: 'session-machine', activeAt: Date.now() });
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture(), machines: [machine], currentAccount: true });
+        const launchBinding = { v: 1, connectionId: 'pc_a', contributionKey: null, connectionRevision: 1,
+            protocol: 'openai-responses', materialization: 'engineConfig', compatibilityFingerprint: 'compatible',
+            bindingSecurityFingerprint: 'old-ui-binding', displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+                connectionRole: 'named', connectionDisplayNameMode: 'custom' } } as const;
+        const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 5,
+            ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_a', modelId: 'model-a' } }).ref;
+        const baseSession = createSessionFixture();
+        if (!baseSession.metadata) throw new Error('Expected readable Session fixture metadata');
+        const session = createSessionFixture({ id: 'binding-session', ownerAccountId: level === 'owner' ? accountId : 'another-owner',
+            access: createSessionAccessFixture(level), metadata: { ...baseSession.metadata,
+                machineId: machine.id, flavor: 'codex', providerBindingV1: launchBinding,
+                modelSelectionIntentV1: { v: 1, updatedAt: 5, selection } } });
+        account.home.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+        const paired: unknown[] = [];
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, request => {
+            paired.push(request.payload); return { status: 'changed', nextBindingSecurityFingerprint: 'new-ui-binding' };
+        });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const result = await createDefaultActionExecutor().execute('providers.binding.status', {
+            machineId: machine.id, sessionId: session.id,
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId });
+        if (level === 'owner') {
+            expect(paired).toEqual([{ machineId: machine.id, agentTargetKey: selection.agentTargetKey,
+                selection: { v: 1, updatedAt: 5, ref: selection }, launchBinding }]);
+            expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-ui-binding',
+                providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: session.id, connectionId: 'pc_a',
+                    previousBindingSecurityFingerprint: 'old-ui-binding', nextBindingSecurityFingerprint: 'new-ui-binding' } } });
+        } else {
+            expect(result).toEqual({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', requestId: expect.any(String) });
+            expect(paired).toEqual([]);
+        }
+    });
+    it('keeps an unavailable Saved Secret typed through the real Provider Action without a write or retry', async () => {
+        const catalog = catalogFixture();
+        const { serverId } = await account.restore({ catalog,
+            waivedActions: ['providers.connections.secrets.bind'] });
+        // HTTP supplies no material for the selected reference. The real
+        // Saved Secret capture, Provider writer and Action error path run.
+        account.home.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+        let rowWrites = 0;
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => {
+            rowWrites++;
+            return { status: 500, body: { error: 'unexpected_provider_write' } };
+        } });
+        const { mutateProviderConnection } = await import('@/providers/actions/client');
+        const { presentProviderError } = await import('@/providers/connection/errorPresentation');
+        let failure: unknown;
+        try {
+            await mutateProviderConnection({ serverId, request: { action: 'bindSecret', connectionId: 'pc_a',
+                credentialSlotId: 'apiKey', savedSecretId: formatSharedSavedSecretRefV1('missing-provider-key'), scope: 'account' } });
+        } catch (error) { failure = error; }
+        expect(failure).toMatchObject({ code: 'provider_secret_unavailable', retryable: true, action: 'retry' });
+        expect(presentProviderError(failure).titleKey).toBe('settingsProviders.errors.secretUnavailableTitle');
+        expect(rowWrites).toBe(0);
+        expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
+    });
+    it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe',
+        'providers.binding.status'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
+        const enabling = actionId === 'providers.connections.enabled.set';
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
+            installationId: 'foreign-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            access: { custodian: { accountId: 'worker-custodian', displayName: 'Worker owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        });
+        const serverIdentityId = 'srv_requester_describe';
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture(), machines: [machine],
+            currentAccount: true, serverIdentityId, waivedActions: ['providers.connections.enabled.set'] });
+        const home = account.home.findByServerUrl('https://provider-settings-account.test');
+        if (!home?.token) throw new Error('Expected requester Home credentials');
+        let enabled = false;
+        const describeConnection = () => createProviderConnectionViewFixture({ connectionId: 'pc_a', displayName: 'Main',
+            grants: { enabledMachineIds: enabled ? [machine.id] : [], machineState: enabled ? 'valid' : 'absent' } });
+        const rpcMethod = actionId === 'providers.models.list' ? RPC_METHODS.DAEMON_PROVIDERS_MODELS
+            : actionId === 'providers.probe' ? RPC_METHODS.DAEMON_PROVIDERS_PROBE
+                : actionId === 'providers.binding.status' ? RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS
+                : enabling ? RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE : RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+        const disabled = { status: 'disabled', error: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_a', machineId: machine.id }) };
+        let bindingStatus: { status: 'current' } | typeof disabled = { status: 'current' };
+        // HTTP/Socket are real system boundaries. A shared grant cannot read the custodian's private catalog.
+        providerHarness.intercept(rpcMethod, () => ({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' }));
+        for (const id of new Set([actionId, 'providers.connections.describe' as const])) {
+            account.home.answer(serverId, `/v1/actions/${id}/execution-authorization`, { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+                    accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
+                    machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'worker-custodian',
+                    accountEncryptionMode: 'plain', actionId: id, requestId: request.envelope.requestId,
+                    target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                } }) };
+            } });
+            account.home.answer(serverId, `/v1/actions/${id}`, { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                    purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'foreign-installation',
+                    serverIdentityId, installationPrivateKey: installation.secretKey })).toEqual({ token: home.token });
+                expect(JSON.stringify(request)).not.toContain(home.token);
+                if (id === 'providers.connections.enabled.set') {
+                    expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId: machine.id },
+                        input: { action: 'setEnabled', scope: 'machine', enabled: true, machineId: machine.id, connectionId: 'pc_a' } });
+                    enabled = true;
+                }
+                const result = id === 'providers.models.list' ? createProviderModelsFixture()
+                    : id === 'providers.binding.status' ? bindingStatus
+                    : id === 'providers.connections.enabled.set' ? { status: 'success', action: 'setEnabled', connection: describeConnection() }
+                      : id === 'providers.probe' ? { status: 'not_supported' }
+                          : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] });
+                return { body: { v: 1, actionId: id, requestId: request.envelope.requestId,
+                    execution: { ok: true, result } } };
+            } });
+        }
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId } as const;
+        const target = { machineId: machine.id, connectionId: 'pc_a' };
+        const describe = () => executor.execute('providers.connections.describe', target, context);
+        if (enabling) {
+            const enable = () => executor.execute(actionId, { ...target, action: 'setEnabled', scope: 'machine', enabled: true }, context);
+            await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [] } }] } });
+            await expect(enable()).resolves.toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
+            await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [machine.id] } }] } });
+        } else if (actionId === 'providers.binding.status') {
+            const client = await import('@/providers/actions/client');
+            const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: target.connectionId, modelId: 'model-a',
+            } });
+            const read = () => client.describeProviderBindingStatus({ serverId, request: {
+                machineId: machine.id, selection, agentTargetKey: selection.ref.agentTargetKey,
+                launchBinding: { v: 1, connectionId: target.connectionId, contributionKey: null, connectionRevision: 1,
+                    protocol: 'openai-responses', materialization: 'engineConfig', compatibilityFingerprint: 'compatibility:v1:launch',
+                    bindingSecurityFingerprint: 'binding-security:v1:launch', displaySnapshot: { providerName: 'Gateway',
+                        connectionName: 'Launch', connectionRole: 'named', connectionDisplayNameMode: 'custom' } },
+            } });
+            await expect(read()).resolves.toEqual({ status: 'current' });
+            bindingStatus = disabled;
+            await expect(read()).resolves.toEqual(disabled);
+        } else {
+            await expect(executor.execute(actionId, target, context)).resolves.toEqual({ ok: true,
+                result: actionId === 'providers.models.list' ? createProviderModelsFixture()
+                    : actionId === 'providers.probe' ? { status: 'not_supported' }
+                        : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] }) });
+        }
+        expect(providerHarness.state.requests.filter(request => request.method === rpcMethod)).toHaveLength(0);
+    });
+    it.each(['success', 'refused'] as const)('carries requester Account custody and settles a forwarded refresh approval with %s without raw catalog reads', async outcome => {
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
             installationId: 'foreign-installation', installationPublicKey: encodeBase64(installation.publicKey),
@@ -72,7 +265,41 @@ describe('Provider Account source visibility Action', () => {
         if (!home?.token) throw new Error('Expected requester Home credentials');
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const currentSelection = { agentTargetKey, providerConnectionId: 'pc_a', modelId: 'model-a' };
-        const projected = createConfirmedTeamModelProjectionFixture({ agentTargetKey, modelId: 'requester-model' });
+        const projected = createExperimentalProviderModelProjectionFixture({ agentTargetKey, modelId: 'requester-model' });
+        const refusal = createProviderErrorV1('provider_authorization_changed', { machineId: machine.id });
+        const finalProjection = outcome === 'success' ? projected : { status: 'error' as const, error: refusal };
+        const approvals = new Map<string, ApprovalRequestV2>();
+        let effects = 0;
+        // Artifact persistence and the Machine RPC are the receiver's boundaries.
+        // The pending receipt, approval decision and final projection are real.
+        const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+            isApprovalExecutionOriginCurrent: async () => true,
+            approvalsCreate: async ({ request }) => {
+                approvals.set('remote-refresh-approval', ApprovalRequestV2Schema.parse(request));
+                return { artifactId: 'remote-refresh-approval' };
+            },
+            approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+            approvalsUpdate: async ({ artifactId, request }) => {
+                const previous = approvals.get(artifactId);
+                if (!previous) throw new Error('Missing receiver approval');
+                const next = ApprovalRequestV2Schema.parse(request);
+                const transition = decideApprovalRequestTransition(previous, next);
+                if (!transition.ok) return transition;
+                approvals.set(artifactId, structuredClone(next));
+                return { ok: true };
+            },
+            providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
+                rpc: async () => { effects++; return finalProjection; },
+                setDefault: async () => ({ status: 'unchanged' }),
+            }),
+        }));
+        const refreshInput = { machineId: machine.id, agentTargetKey, forceRefresh: true as const };
+        const receiverContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId, runtimeAccountId: accountId, machineId: machine.id, actionRequestId: 'remote-refresh-request' } as const;
+        const pending = await receiver.execute('providers.models.refresh', refreshInput, receiverContext);
+        expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(effects).toBe(0);
+        let forwardPending = false;
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, () => {
             throw createProviderErrorV1('provider_authorization_changed', { machineId: machine.id });
         });
@@ -95,7 +322,7 @@ describe('Provider Account source visibility Action', () => {
                     serverIdentityId, installationPrivateKey: installation.secretKey })).toEqual({ token: home.token });
                 expect(JSON.stringify(request)).not.toContain(home.token);
                 return { body: { v: 1, actionId, requestId: request.envelope.requestId,
-                    execution: { ok: true, result: projected } } };
+                    execution: actionId === 'providers.models.refresh' && forwardPending ? pending : { ok: true, result: projected } } };
             } });
         }
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
@@ -115,6 +342,44 @@ describe('Provider Account source visibility Action', () => {
         expect(reads.map(read => ExternalActionExecutionAuthorizationRequestV1Schema.parse(read.input).envelope))
             .toMatchObject([{ input: { machineId: machine.id, agentTargetKey } },
                 { input: { currentSelection } }, { input: { sourceConnectionId: 'pc_a' } }]);
+        forwardPending = true;
+        const registrations: ActionApprovalContinuation[] = [];
+        const { describeProviderModels } = await import('@/providers/actions/client');
+        const controller = new AbortController();
+        const settling = describeProviderModels({ ...refreshInput, serverId }, {
+            scope: { serverId, accountId }, signal: controller.signal,
+            onApprovalPending: registration => {
+                if (typeof registration === 'string') throw new Error('Expected result continuation');
+                registrations.push(registration);
+            },
+        });
+        let failure: unknown;
+        void settling.catch(error => { failure = error; });
+        try {
+            await vi.waitFor(() => { if (failure) throw failure; expect(registrations).toHaveLength(1); });
+            expect(effects).toBe(0);
+            expect(account.home.requestsFor('/v1/actions/providers.models.refresh')).toHaveLength(2);
+            expect(await receiver.execute('approval.request.decide', {
+                artifactId: 'remote-refresh-approval', decision: 'approve',
+            }, receiverContext)).toMatchObject({ ok: true });
+            const executed = approvals.get('remote-refresh-approval');
+            if (!executed) throw new Error('Missing executed approval');
+            expect(executed.status).toBe('executed');
+            expect(await registrations[0]!.onExecuted({
+                id: 'remote-refresh-approval', title: null, isDecrypted: true,
+                header: buildApprovalRequestArtifactHeaderV1(executed), body: JSON.stringify(executed),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+            })).toBe('consumed');
+            if (outcome === 'success') expect(await settling).toEqual(finalProjection);
+            else await expect(settling).rejects.toMatchObject({ code: refusal.code });
+            expect(effects).toBe(1);
+            // Approval completion never replays discovery or rereads the fleet.
+            expect(account.home.requestsFor('/v1/actions/providers.models.refresh')).toHaveLength(2);
+            expect(account.home.requests.filter(request => new URL(request.path, home.serverUrl).pathname === '/v1/machines')).toHaveLength(censusReadsBeforePicker);
+        } finally {
+            controller.abort();
+            await settling.catch(() => {});
+        }
         const error = createProviderErrorV1('provider_authorization_changed', { machineId: machine.id, connectionId: 'pc_a' });
         account.home.answer(serverId, '/v1/actions/providers.models.projection', { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -246,34 +511,42 @@ describe('Provider Account source visibility Action', () => {
     });
 
     it.each(['providers.models.projection', 'providers.models.refresh'] as const)(
-        'composes requester consent through the shared executor for %s', async actionId => {
+        'projects experimental Team models in one batch without consulting personal consent for %s', async actionId => {
             const machine = createMachineFixture({ id: 'machine-a', activeAt: Date.now() });
             const { serverId, accountId } = await account.restore({ catalog: catalogFixture(), machines: [machine],
                 waivedActions: ['providers.models.refresh'] });
             const agentTargetKey = 'agent:happier.agent.codex/codex';
-            const projection = createConfirmedTeamModelProjectionFixture({ agentTargetKey, modelId: 'model-a' });
-            const teamCredentialModel = TeamCredentialProviderModelCatalogEntryV1Schema.parse({
-                selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a',
-                    expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'model-a' },
-                descriptor: { id: 'model-a', name: 'Model A' },
-                application: { agentTargetKey, implementationIdentity: { pluginId: 'acme.gateway', localId: 'gateway' },
-                    endpointTemplateId: 'responses', protocol: 'openai-responses' },
-                confirmationSource: projection.groups[0]!.rows[0]!.confirmationSource,
-                sourceRevision: 'source-a', availability: 'available',
+            const experimental = createExperimentalProviderModelProjectionFixture({ agentTargetKey, modelId: 'model-a' });
+            const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                id: 'resource-a', teamId: 'team-a', displayName: 'Team gateway', resourceRevision: 1,
+                readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+                directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', sourcePresentation: null,
+                providerModels: [{
+                    selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a',
+                        expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'model-a' },
+                    descriptor: { id: 'model-a', name: 'Model A' },
+                    application: { agentTargetKey, implementationIdentity: { pluginId: 'acme.gateway', localId: 'gateway' },
+                        endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                    compatibility: experimental.groups[0]!.rows[0]!.compatibility,
+                    sourceRevision: 'source-a', availability: 'available',
+                }],
             });
+            const projection = createProviderModelProjectionFixture({ agentTargetKey, groups: [], teamCredentialResources: [resource] });
             providerHarness.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, projection);
             const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
             const executor = createDefaultActionExecutor();
-            const read = () => executor.execute(actionId, { machineId: machine.id, agentTargetKey, teamCredentialModel,
+            const read = () => executor.execute(actionId, { machineId: machine.id, agentTargetKey, teamCredentialResources: [resource],
                 ...(actionId === 'providers.models.refresh' ? { forceRefresh: true } : {}) },
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId });
+            const personalReads = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
             expect(await read()).toMatchObject({ ok: true, result: {
-                status: 'success', groups: [{ rows: [{ compatibility: { confirmed: false } }] }],
+                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { confirmed: false } }] }],
             } });
             account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
             expect(await read()).toMatchObject({ ok: true, result: {
-                status: 'error', error: { code: 'provider_settings_invalid' },
+                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { confirmed: false } }] }],
             } });
+            expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(personalReads);
         },
     );
 
@@ -320,7 +593,8 @@ describe('Provider Account source visibility Action', () => {
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId });
         try {
             await vi.waitFor(() => expect(entered).toBe(true));
-            await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 1);
+            // The held RPC remains live beyond the retired Provider probe cap.
+            await vi.advanceTimersByTimeAsync(30_001);
             release();
             await expect(pending).resolves.toMatchObject({ ok: true, result: { status: 'success',
                 refreshFailures: [{ connectionId: 'pc_a', error: failure }] } });
@@ -396,7 +670,7 @@ describe('Provider Account source visibility Action', () => {
         const secret = new Uint8Array(32).fill(29);
         const material = mode === 'e2ee' ? { type: 'legacy' as const, secret } : null;
         const { serverId, accountId } = await account.restore({ catalog, waivedActions: [
-            'providers.connections.create_custom', 'providers.connections.update', 'providers.connections.delete',
+            'providers.connections.delete',
         ], ...(mode === 'e2ee' ? { e2eeSecret: secret } : {}) });
         let revision = 1;
         account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
@@ -445,6 +719,7 @@ describe('Provider Account source visibility Action', () => {
         expect(catalog.connections.some(entry => entry.id === renamed.id)).toBe(false);
         expect(catalog.manualModelsByConnectionId[renamed.id]).toBeUndefined();
         expect(providerHarness.state.requests).toEqual([]);
+        expect(account.home.artifacts(serverId).list()).toEqual([]);
     });
     it('hides, shows and resets one source through captured Account row CAS without Settings or Machine writes', async () => {
         let catalog = catalogFixture();
@@ -502,7 +777,9 @@ describe('Provider Account source visibility Action', () => {
             },
         });
         expect(await executeSourceVisibility(serverId, accountId, false)).toMatchObject({
-            ok: false, details: { status: 'conflict', revision: 2 },
+            ok: false, errorCode: 'provider_connection_changed', details: {
+                code: 'provider_connection_changed', connectionId: 'pc_a', retryable: true, action: 'review_connection',
+            },
         });
         expect(rowWrites).toBe(1);
         expect(providerHarness.state.requests).toEqual([]);

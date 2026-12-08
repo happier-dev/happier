@@ -460,10 +460,12 @@ describe('accept transport and typed outcomes', () => {
       'account_inactive',
       'email_mismatch',
       'feature_unavailable',
+      'seat_request_conflict',
     ]) {
       expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome }).success).toBe(true);
     }
     expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome: 'joined', teamId: 'team-1' }).success).toBe(true);
+    expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome: 'seat_pending', teamId: 'team-1', requestId: 'request-1' }).success).toBe(true);
     expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome: 'already_member', teamId: 'team-1' }).success).toBe(true);
     expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome: 'joined' }).success).toBe(false);
     expect(TeamInvitationAcceptResultV1Schema.safeParse({ outcome: 'internal_error' }).success).toBe(false);

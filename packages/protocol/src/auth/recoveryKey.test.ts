@@ -13,6 +13,7 @@ const sequentialBase64 = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
 const sequentialDashedBase32 = 'AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ';
 const patternedBytes = Uint8Array.from({ length: 32 }, (_, index) => (index * 7 + 13) % 256);
 const patternedDashedBase32 = 'BUKBW-IRJGA-3T4RK-MKNNG-C2DPO-Z6YJC-4STGQ-KPLVV-XTB4V-UOY37-TA';
+const rotatedBackup = `HAP-RK1:${patternedDashedBase32}:${sequentialDashedBase32}`;
 const dashUnderscoreBase64Url = 'v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v78';
 
 describe('recoveryKey format', () => {
@@ -139,5 +140,25 @@ describe('recoveryKey normalize and validate', () => {
     expect(isValidRecoveryKey('not-valid')).toBe(false);
     expect(isValidRecoveryKey('AAAAAAAAAAAAAAAAAAAAAA')).toBe(false);
     expect(isValidRecoveryKey('A'.repeat(86))).toBe(false);
+  });
+});
+
+
+describe('rotated recovery key backup', () => {
+  it('round-trips the independently generated secret and original locator as separate fields', () => {
+    expect(formatRecoveryKey(patternedBytes, sequentialBytes)).toBe(rotatedBackup);
+    expect(parseRecoveryKey(rotatedBackup.toLowerCase())).toEqual({
+      ok: true,
+      bytes: patternedBytes,
+      locator: sequentialBytes,
+    });
+    expect(isValidRecoveryKey(rotatedBackup)).toBe(true);
+  });
+
+  it('rejects unknown profiles, malformed locators and lossy secret-only normalization', () => {
+    expect(parseRecoveryKey(rotatedBackup.replace('RK1', 'RK2')).ok).toBe(false);
+    expect(parseRecoveryKey(`HAP-RK1:${patternedDashedBase32}`).ok).toBe(false);
+    expect(parseRecoveryKey(`${rotatedBackup.slice(0, -1)}R`).ok).toBe(false);
+    expect(() => normalizeRecoveryKey(rotatedBackup)).toThrow('Recovery key requires an enrolled Account');
   });
 });

@@ -2,10 +2,12 @@ import type {
   AgentAcpRuntimeDefinition,
   AgentAcpRuntimeExtensions,
   AgentSessionRuntimeContext,
+  AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAcpToolNameInferencePreset } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { selectGrokAuthentication } from './auth.js';
+import { readGrokConnectedAccountMode } from '../connectedAccount.js';
 import { GROK_PROMPT_COMPLETE_METHODS, handleGrokPromptComplete } from './completion.js';
 import { GROK_MCP_SERVERS_UPDATED_METHOD, handleGrokMcpServersUpdated } from './mcpServersUpdated.js';
 import {
@@ -29,10 +31,11 @@ import {
 
 export function buildGrokAcpRuntimeDefinition(
   launchEnvironment: Readonly<Record<string, string>>,
+  providerBinding?: AgentSessionOpenRequest['providerBinding'],
 ): AgentAcpRuntimeDefinition {
   return Object.freeze({
     auth: {
-      selectMethod: (context) => selectGrokAuthentication(context, launchEnvironment),
+      selectMethod: (context) => selectGrokAuthentication(context, launchEnvironment, providerBinding),
     },
     permissions: { scope: 'session' as const },
     parameterizedModelPicker: true,
@@ -43,6 +46,9 @@ export function buildGrokAcpRuntimeDefinition(
       maxStringChars: 8_192,
     },
     models: {
+      ...(readGrokConnectedAccountMode(launchEnvironment) ? {
+        catalogConfidence: 'account_unverified' as const,
+      } : {}),
       projectModel(rawModel, normalizedModel) {
         const modelRecord = rawModel !== null && typeof rawModel === 'object' && !Array.isArray(rawModel)
           ? rawModel as Readonly<Record<string, unknown>>
@@ -80,6 +86,11 @@ export function buildGrokAcpRuntimeDefinition(
     },
     usage: GROK_PROMPT_USAGE,
     history: GROK_ACP_HISTORY,
+    ...(providerBinding ? {
+      // Grok logs each Chat request failure here, including optional background
+      // requests. The correlated ACP prompt response owns the turn outcome.
+      stderrRules: { suppress: [{ includes: ['ERROR chat/completions API error status=', 'error_message=', 'model_id='] }] },
+    } : {}),
     mcp: { policy: 'pass_through' as const },
   });
 }

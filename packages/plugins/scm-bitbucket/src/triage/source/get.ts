@@ -4,8 +4,10 @@ import type {
 } from '@happier-dev/triage-protocol/v1';
 
 import type { BitbucketSourceRuntime } from './authorization.js';
+import { readBitbucketBuildsPage } from '../detail/reads.js';
 import { admitBitbucketEntryInvocation } from './invocationAdmission.js';
 import { observeBitbucketEntry } from './observeEntry.js';
+import { buildBitbucketBuildFact } from './observations.js';
 
 /**
  * Bitbucket Cloud V1 never concludes absence.
@@ -36,11 +38,24 @@ export async function getBitbucketSourceEntry(
 
   // The viewer read, the pull-request read, the projection and the returned-ref check all belong to
   // the one entry-observation owner, which the mutations reach for their currentness and confirming
-  // reads. Two copies of it would be two answers to the same question about the same entry.
-  return await observeBitbucketEntry({
-    client: admitted.client,
-    route: admitted.route,
-    localRef: input.localRef,
-    ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
-  });
+  // reads. Only an exact detail get also reads builds, overlapped here with observation.
+  const [observation, builds] = await Promise.all([
+    observeBitbucketEntry({
+      client: admitted.client,
+      route: admitted.route,
+      localRef: input.localRef,
+      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
+    }),
+    readBitbucketBuildsPage({ route: admitted.route, position: { kind: 'first' } }, {
+      client: admitted.client,
+      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
+    }),
+  ]);
+  if (observation.kind !== 'present') return observation;
+
+  const fact = buildBitbucketBuildFact(builds.ok ? builds.value.rollup : null);
+  return fact === null ? observation : {
+    ...observation,
+    snapshot: { ...observation.snapshot, facts: [...observation.snapshot.facts, fact] },
+  };
 }

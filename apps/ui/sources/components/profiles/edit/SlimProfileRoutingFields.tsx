@@ -8,12 +8,12 @@ import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureIt
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
+import { ProfilePreferredAgentField } from './ProfilePreferredAgentField';
 
 type Entry = ResolvedBackendCatalogEntry;
 
@@ -41,25 +41,29 @@ export function SlimProfileRoutingFields(props: Readonly<{
 }>) {
     const [openPermissionTarget, setOpenPermissionTarget] = React.useState<string | null>(null);
     const [openPersistenceTarget, setOpenPersistenceTarget] = React.useState<string | null>(null);
-    const [agentOpen, setAgentOpen] = React.useState(false);
     const selectedEntry = props.entries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === props.preferredAgentTargetKey) ?? null;
     const preferredModelFieldLabel = t('profiles.preferredModel.title');
     const preferredModel = useExactModelChoice({
+        purpose: 'preference',
         agentTargetKey: props.preferredAgentTargetKey ?? null,
         agentId: selectedEntry?.builtInAgentId ?? selectedEntry?.catalogAgentId ?? null,
         machineId: props.machineId,
         serverId: props.serverId,
-        selected: props.preferredModelSelection?.ref ?? null,
+        selected: props.preferredModelSelection?.v === 1 ? props.preferredModelSelection.ref : null,
         title: preferredModelFieldLabel,
-        fallbackLabel: t('profiles.preferredModel.none'),
+        fallbackLabel: props.preferredModelSelection?.v === 2
+            ? props.preferredModelSelection.ref.modelId
+            : t('profiles.preferredModel.none'),
     });
     const preferredModelPresentation = preferredModel.presentation;
     const onPreferredModelChange = props.onPreferredModelChange;
-    const openModelPicker = React.useCallback(() => preferredModel.open((ref) => onPreferredModelChange(ref ? {
-        v: 1,
-        updatedAt: Date.now(),
-        ref,
-    } : undefined)), [onPreferredModelChange, preferredModel.open]);
+    const openModelPicker = React.useCallback(() => {
+        preferredModel.open((ref) => onPreferredModelChange(ref ? {
+            v: 1,
+            updatedAt: Date.now(),
+            ref,
+        } : undefined));
+    }, [onPreferredModelChange, preferredModel.open]);
     const permissionEntries = React.useMemo(() => {
         return props.entries.flatMap((entry) => {
             const agentId = entry.builtInAgentId ?? entry.catalogAgentId ?? entry.agentId;
@@ -70,26 +74,10 @@ export function SlimProfileRoutingFields(props: Readonly<{
 
     return <>
         <ItemGroup title={t('profiles.sessionStart.title')} description={t('profiles.sessionStart.description')}>
-            <DropdownMenu
-                open={agentOpen}
-                onOpenChange={setAgentOpen}
-                variant="selectable"
-                search={props.entries.length >= 10}
-                showCategoryTitles={false}
-                rowKind="item"
-                selectedId={props.preferredAgentTargetKey ?? '__none__'}
-                itemTrigger={{
-                    title: t('profiles.preferredAgent.title'),
-                    subtitle: selectedEntry?.title ?? t('profiles.preferredAgent.none'),
-                    showSelectedDetail: false,
-                    showSelectedSubtitle: false,
-                }}
-                items={[
-                    { id: '__none__', title: t('profiles.preferredAgent.none') },
-                    ...props.entries.map((entry) => ({ id: resolveProfileBackendTargetKeyForEntry(entry), title: entry.title, subtitle: entry.subtitle ?? undefined })),
-                ]}
-                onSelect={(id) => {
-                    const next = id === '__none__' ? undefined : id;
+            <ProfilePreferredAgentField
+                entries={props.entries}
+                preferredAgentTargetKey={props.preferredAgentTargetKey}
+                onChange={next => {
                     props.onPreferredAgentChange(next);
                     if (next !== props.preferredModelSelection?.ref.agentTargetKey) props.onPreferredModelChange(undefined);
                 }}
@@ -103,9 +91,6 @@ export function SlimProfileRoutingFields(props: Readonly<{
                 loading={preferredModel.loading}
                 onPress={openModelPicker}
             />
-            {preferredModel.error ? (
-                <ProviderErrorItems error={preferredModel.error} retry={preferredModel.refresh} />
-            ) : null}
             {props.children}
         {permissionEntries.length > 0 ? (
             <CountedDisclosureItem

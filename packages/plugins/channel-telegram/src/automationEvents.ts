@@ -1,6 +1,6 @@
 import {
   type ConversationIngressAutomationEventCandidateV1,
-  ConversationProviderAutomationEventAdmitInputV1Schema,
+  parseConversationProviderAutomationEventObservationV1,
   type ConversationProviderAutomationEventAdmitResultV1,
   type ConversationNormalizedIngressV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -83,7 +83,7 @@ export const TELEGRAM_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS = {
   },
   description: {
     key: 'channels.telegram.automation.setup.description',
-    fallback: 'Pick the Telegram bot and the chat whose messages should start this Automation.',
+    fallback: 'Pick the Telegram bot and the chat whose messages should start this Workflow.',
   },
   submitLabel: {
     key: 'channels.telegram.automation.setup.submit',
@@ -152,7 +152,7 @@ export async function buildTelegramChatEventSourceSetupResult(input: Readonly<{
     sourceInstanceId: buildTelegramAutomationSourceInstanceId(sourceConfig),
     sourceContractVersion: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
     sourceConfig,
-    displayLabel: input.label?.trim() || `Chat ${input.chatId}`,
+    displayLabel: input.label?.trim() || 'Selected Telegram chat',
   });
 }
 
@@ -162,7 +162,7 @@ export async function buildTelegramChatEventSourceSetupResult(input: Readonly<{
  * this provider's stateless admission Action can run.
  */
 export function createTelegramAutomationEventCandidate(input: Readonly<{
-  identity: TelegramBotIdentity;
+  identity: Pick<TelegramBotIdentity, 'id'>;
   update: TelegramUpdate;
   observation: ConversationNormalizedIngressV1;
 }>): ConversationIngressAutomationEventCandidateV1 | null {
@@ -208,22 +208,13 @@ export async function admitTelegramAutomationEvent(
   context: PluginInvocationContext,
 ): Promise<ConversationProviderAutomationEventAdmitResultV1> {
   assertTelegramChannelsCoreCaller(context);
-  const request = ConversationProviderAutomationEventAdmitInputV1Schema.parse(input);
-  return admitCheckpointedPluginEventObservationV1({
-    eventRef: request.candidate.eventRef,
-    sourceInstanceId: request.candidate.sourceInstanceId,
-    sourceContractVersion: request.candidate.sourceContractVersion,
-    occurrenceId: request.occurrenceId,
-    occurredAt: request.occurredAt,
-    observationReceivedAt: request.observationReceivedAt,
-    observedDelta: request.observedDelta,
-    payload: request.candidate.payload,
-  }, context);
+  const disposition = await admitCheckpointedPluginEventObservationV1(parseConversationProviderAutomationEventObservationV1(input), context);
+  return { kind: disposition.kind };
 }
 
 export function throwTelegramAutomationSetupInvalid(): never {
   throw new PluginError({
     code: 'telegram_automation_source_input_invalid',
-    message: 'The Telegram Automation Event source input is invalid.',
+    message: 'The Telegram Workflow Event source input is invalid.',
   });
 }

@@ -6,7 +6,16 @@ import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
+import { teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { readManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { t } from '@/text';
 
 import { useNewSessionAgentAuthoringOptionsState } from './useNewSessionAgentAuthoringOptionsState';
 
@@ -19,6 +28,302 @@ function nativeSelection(agentTargetKey: string, modelId: string, updatedAt: num
 }
 
 describe('useNewSessionAgentAuthoringOptionsState', () => {
+    it('asks for a Team model when the saved draft choice is no longer in the current catalog', async () => {
+        const agentTarget = AgentExecutionTargetV1Schema.parse({
+            kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' },
+        });
+        const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
+        const ref = {
+            teamId: 'team-a', resourceId: 'muse-share', expectedResourceRevision: 3,
+            deliveryMode: 'brokered', agentTargetKey, modelId: 'muse-spark-1.3-contributor',
+        } as const;
+        const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } });
+        const selection = { kind: 'team_credential_provider_model', ...ref } as const;
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: ref.resourceId, teamId: ref.teamId, displayName: null, resourceRevision: 3,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', sourcePresentation: null,
+            providerModels: [{ selection, descriptor: { id: ref.modelId, name: 'Muse' }, application: {
+                agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                endpointTemplateId: 'responses', protocol: 'openai-responses',
+            }, sourceRevision: 'source-1', availability: 'available' }],
+        });
+        const props = {
+            agentType: 'pi', agentTarget, backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: { agentTarget, modelSelection },
+            explicitTeamCredentialModel: selection,
+            teamCredentialCatalog: { current: true, condition: null, resources: [resource],
+                resourceStatusByKey: new Map([[`${ref.teamId}:${ref.resourceId}`, { kind: 'current' } as const]]),
+            },
+        };
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: props });
+        try {
+            expect(hook.getCurrent().teamCredentialModel).toEqual(selection);
+            await hook.rerender({ ...props, teamCredentialCatalog: { ...props.teamCredentialCatalog,
+                resourceStatusByKey: new Map(), resources: [],
+            } });
+            expect(hook.getCurrent().teamCredentialModel).toBeNull();
+            expect(hook.getCurrent().modelSelectionV2).toBeNull();
+            expect(hook.getCurrent()).toMatchObject({ modelSelectionForPersistence: { ref: modelSelection.ref },
+                modelSelectionForAuthoring: { ref: modelSelection.ref }, teamCredentialModelIntent: selection,
+                teamCredentialModelRequirement: { ready: false, reason: t('session.startFailure.cause.team_credential_model_selection_required') },
+            });
+            const revisedResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+                resourceRevision: 4,
+                providerModels: resource.providerModels.map(row => ({ ...row,
+                    selection: { ...row.selection, expectedResourceRevision: 4 },
+                })),
+            });
+            await hook.rerender({ ...props, teamCredentialCatalog: { ...props.teamCredentialCatalog, resources: [revisedResource] } });
+            expect(hook.getCurrent()).toMatchObject({ modelSelectionV2: null,
+                modelSelectionForPersistence: { ref: modelSelection.ref },
+                teamCredentialModelRequirement: { ready: false, reason: t('session.startFailure.cause.team_credential_model_selection_required') },
+            });
+            await hook.rerender(props);
+            expect(hook.getCurrent().teamCredentialModel).toEqual(selection);
+        } finally { await hook.unmount(); }
+    });
+
+    it('resolves Team model defaults for the Agent picked in a Project draft', async () => {
+        const agentTarget = AgentExecutionTargetV1Schema.parse({
+            kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        });
+        const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
+        const selection = nativeSelection(agentTargetKey, 'gpt-5.1-codex', 1);
+        const projectAgent = AgentExecutionTargetV1Schema.parse({
+            kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' },
+        });
+        const projectAgentKey = resolveBackendTargetKeyV2(projectAgent);
+        const projectSelection = nativeSelection(projectAgentKey, 'project-model', 1);
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: {
+            agentType: 'codex', backendTargetKey: agentTargetKey, agentTarget,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            managedDefaults: {
+                projectDefaults: { defaultAgentTarget: projectAgent },
+                teamDefaults: { team: { modelByAgentTargetKey: {
+                    [agentTargetKey]: selection, [projectAgentKey]: projectSelection,
+                } }, groups: {} },
+            },
+        } });
+        try {
+            expect(hook.getCurrent().modelSelection).toEqual(selection);
+            expect(hook.getCurrent().modelSource).toBe('team');
+            expect(hook.getCurrent().modelIsManagedDefault).toBe(true);
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps an inherited model selected while its required Team visibility awaits consent', async () => {
+        const agentTarget = AgentExecutionTargetV1Schema.parse({
+            kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        });
+        const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
+        const ref = { teamId: 'team-a', resourceId: 'codex-share', expectedResourceRevision: 3,
+            deliveryMode: 'brokered', agentTargetKey, modelId: 'team-model' } as const;
+        const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+            ref: { source: 'team_resource', ...ref } });
+        const selection = { kind: 'team_credential_provider_model', ...ref } as const;
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: ref.resourceId, teamId: ref.teamId, displayName: null, resourceRevision: 3,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'current', sessionUsePolicy: 'team_visibility_required', sourcePresentation: null,
+            providerModels: [{ selection, descriptor: { id: ref.modelId, name: 'Team model' }, application: {
+                agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                endpointTemplateId: 'responses', protocol: 'openai-responses',
+            }, sourceRevision: 'source-1', availability: 'available' }],
+        });
+        const input: Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0] = {
+            agentType: 'codex', agentTarget, backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            managedDefaults: { projectDefaults: { modelByAgentTargetKey: { [agentTargetKey]: modelSelection } } },
+            teamCredentialAccess: { primaryTeamId: 'team-a', access: null },
+            teamCredentialCatalog: { condition: null, resources: [resource],
+                resourceStatusByKey: new Map([[`${ref.teamId}:${ref.resourceId}`, { kind: 'current' }]]) },
+        };
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: input });
+        try {
+            expect(hook.getCurrent().teamCredentialModel).toEqual(selection);
+            expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toEqual({ resource, selection });
+            await hook.rerender({ ...input, teamCredentialAccess: { primaryTeamId: 'team-a', access: { grants: [{
+                subject: { kind: 'team', teamId: 'team-a' }, accessLevel: 'view', canApprovePermissions: false,
+            }] } } });
+            expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toBeUndefined();
+            expect(hook.getCurrent().modelSelectionForPersistence).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['selection', 'target', 'engine'] as const)('resets a stale Team %s intent after switching Agents', async setter => {
+        const codex = 'agent:happier.agent.codex/codex';
+        const pi = 'agent:happier.agent.pi/pi';
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', teamId: 'team-a', resourceId: 'muse-share-r1117c',
+            expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey: codex,
+            modelId: 'muse-spark-1.3-contributor',
+        } });
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: {
+            agentType: 'pi', backendTargetKey: pi, hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+        } });
+        const apply = (modelSelection: typeof selection) => act(() => {
+            const state = hook.getCurrent();
+            if (setter === 'selection') state.setModelSelection(modelSelection);
+            else if (setter === 'target') state.setModelSelectionForBackendTarget(pi, modelSelection);
+            else state.setEngineSelectionForBackendTarget(pi, { modelMode: modelSelection.ref.modelId,
+                modelSelection, acpSessionModeId: null, sessionConfigOptionOverrides: null });
+        });
+        try {
+            const valid = SessionModelSelectionV2Schema.parse({ ...selection, ref: { ...selection.ref, agentTargetKey: pi } });
+            apply(valid);
+            expect(hook.getCurrent().modelSelection).toEqual(valid);
+            apply(selection);
+            expect(hook.getCurrent().modelSelection).toBeNull();
+            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi')?.model?.defaultMode);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['draft', 'remembered'] as const)('resolves Agent switches with a %s Team selection through target defaults', async source => {
+        type Props = Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0];
+        const codex = 'agent:happier.agent.codex/codex';
+        const pi = 'agent:happier.agent.pi/pi';
+        const team = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', teamId: 'team-a', resourceId: 'muse-share-r1117c',
+            expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey: codex,
+            modelId: 'muse-spark-1.3-contributor',
+        } });
+        const props = (target: string, selection: typeof team | ReturnType<typeof nativeSelection>): Props => ({
+            agentType: target === codex ? 'codex' : 'pi', backendTargetKey: target,
+            hydratedTempAuthoringDraft: source === 'draft' ? {
+                agentTarget: { kind: 'agent', identity: { pluginId: target === codex ? 'happier.agent.codex' : 'happier.agent.pi', localId: target === codex ? 'codex' : 'pi' } },
+                modelSelection: selection,
+            } : null,
+            hydratedPersistedAuthoringDraft: null,
+            rememberedEngineSelection: source === 'remembered' ? { v: 1, updatedAt: 1,
+                modelSelection: selection, acpSessionModeId: null, sessionConfigOptionOverrides: null } : null,
+        });
+        // Native control, then the exact Team source/model from r1117c.
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, {
+            initialProps: props(codex, nativeSelection(codex, 'gpt-5.5', 1)),
+        });
+        try {
+            expect(hook.getCurrent().modelMode).toBe('gpt-5.5');
+            await hook.rerender(props(codex, team));
+            expect(hook.getCurrent().modelSelection).toEqual(team);
+            await hook.rerender(props(pi, team));
+            expect(hook.getCurrent().modelSelection).toBeNull();
+            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi')?.model?.defaultMode);
+            const valid = SessionModelSelectionV2Schema.parse({ ...team, ref: { ...team.ref, agentTargetKey: pi } });
+            await hook.rerender(props(pi, valid));
+            expect(hook.getCurrent().modelSelection).toEqual(valid);
+        } finally { await hook.unmount(); }
+    });
+
+    it('reads pushed Team model defaults without settings writes, retains explicit choices, and honors policy locks', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const scope = createServerAccountScope('home-a', 'member-a')!;
+        const address = createTeamAddress('home-a', 'team-a')!;
+        const publish = (modelId: string) => applyTeamProjection({ scope, address, observedAt: 1,
+            team: teamSummaryFixture({ policy: teamPolicyFixture({ managedDefaultsStatus: 'available',
+                managedDefaults: { team: { modelByAgentTargetKey: { [agentTargetKey]: nativeSelection(agentTargetKey, modelId, 1) } }, groups: {} },
+            }) }),
+        });
+        const read = () => readManagedSessionDefaults({ serverId: 'home-a', teamId: 'team-a', memberAccountId: 'member-a', agentTargetKey });
+        type Props = Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0];
+        const props: Props = { agentType: 'claude', backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null };
+        publish('haiku');
+        const storageWrite = vi.spyOn(getPersistenceStorage(), 'set');
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, {
+            initialProps: { ...props, managedDefaults: read().context },
+        });
+        try {
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('haiku');
+            expect(hook.getCurrent().modelIsManagedDefault).toBe(true);
+            expect(hook.getCurrent().modelSelectionForPersistence).toBeUndefined();
+            publish('sonnet');
+            await hook.rerender({ ...props, managedDefaults: read().context });
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('sonnet');
+            act(() => { hook.getCurrent().setModelSelection(nativeSelection(agentTargetKey, 'opus', 2)); });
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('opus');
+            expect(hook.getCurrent().modelIsManagedDefault).toBe(false);
+            expect(hook.getCurrent().modelSelectionForPersistence?.ref.modelId).toBe('opus');
+            publish('haiku');
+            await hook.rerender({ ...props, managedDefaults: read().context });
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('opus');
+            const managedDefaults = { ...read().context, policyDefaults: { organization: 'Example', locked: true,
+                values: { modelByAgentTargetKey: { [agentTargetKey]: nativeSelection(agentTargetKey, 'sonnet', 3) } } } };
+            await hook.rerender({ ...props, managedDefaults });
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('sonnet');
+            expect(hook.getCurrent().modelIsManagedDefault).toBe(true);
+            expect(hook.getCurrent().modelSelectionForPersistence?.ref.modelId).toBe('opus');
+            act(() => { hook.getCurrent().setModelSelection(nativeSelection(agentTargetKey, 'haiku', 4)); });
+            expect(hook.getCurrent().modelSelection?.ref.modelId).toBe('sonnet');
+            expect(hook.getCurrent().modelSelectionForPersistence?.ref.modelId).toBe('haiku');
+            expect(storageWrite).toHaveBeenCalledTimes(0);
+        } finally { await hook.unmount(); storageWrite.mockRestore(); resetTeamsSnapshotsForTests(); }
+    });
+
+    it('keeps a managed Team V2 source when a personal V1 fallback cannot represent it', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
+            deliveryMode: 'brokered', agentTargetKey, modelId: 'team-model',
+        } });
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: {
+            agentType: 'claude', backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            rememberedEngineSelection: { v: 1 as const, updatedAt: 1, modelSelection: nativeSelection(agentTargetKey, 'haiku', 1),
+                acpSessionModeId: null, sessionConfigOptionOverrides: null },
+            managedDefaults: { teamDefaults: { team: { modelByAgentTargetKey: { [agentTargetKey]: selection } }, groups: {} } },
+        } });
+        try {
+            expect(hook.getCurrent().modelMode).toBe('team-model');
+            expect(hook.getCurrent().modelSelection).toBeNull();
+            expect(hook.getCurrent().modelSelectionV2).toEqual(selection);
+            expect(hook.getCurrent().teamCredentialModel).toMatchObject({ teamId: 'team-a', resourceId: 'resource-a', modelId: 'team-model' });
+        } finally { await hook.unmount(); }
+    });
+
+    it('retains accepted native references through managed and explicitly chosen Team model projections', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const nativeDelivery = { managedId: 'managed', controllerInstallationId: 'controller', guestInstallationId: 'guest',
+            bindingKey: 'binding', placeholderRef: 'reference', sourceRevision: 'source:1', providerTicket: 'a'.repeat(43) };
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
+            deliveryMode: 'vendor-native', agentTargetKey, modelId: 'team-model', nativeDelivery,
+        } });
+        type Props = Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0];
+        const props: Props = { agentType: 'claude', backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null };
+        const initialProps: Props = { ...props,
+            managedDefaults: { teamDefaults: { team: { modelByAgentTargetKey: { [agentTargetKey]: selection } }, groups: {} } },
+        };
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps });
+        try {
+            expect(hook.getCurrent().teamCredentialModel?.nativeDelivery).toEqual(nativeDelivery);
+            await hook.rerender({ ...props, explicitTeamCredentialModel: { kind: 'team_credential_provider_model',
+                teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
+                deliveryMode: 'vendor-native', agentTargetKey, modelId: 'team-model', nativeDelivery,
+            } });
+            expect(hook.getCurrent().modelSelectionV2?.ref).toMatchObject({ source: 'team_resource', nativeDelivery });
+            expect(hook.getCurrent().modelSelectionForPersistence).toMatchObject({ v: 2, ref: { source: 'team_resource', nativeDelivery } });
+            expect(hook.getCurrent().teamCredentialModel?.nativeDelivery).toEqual(nativeDelivery);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['mode', 'selection'] as const)('keeps explicit native Automatic null while overriding unlocked defaults through %s', async (intent) => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: {
+            agentType: 'claude', backendTargetKey: agentTargetKey,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            managedDefaults: { teamDefaults: { team: { modelByAgentTargetKey: {
+                [agentTargetKey]: nativeSelection(agentTargetKey, 'sonnet', 1),
+            } }, groups: {} } },
+        } });
+        try {
+            act(() => { if (intent === 'mode') hook.getCurrent().setModelMode('default');
+                else hook.getCurrent().setModelSelection(null); });
+            expect(hook.getCurrent().modelMode).toBe('default');
+            expect(hook.getCurrent().modelSelection).toBeNull();
+        } finally { await hook.unmount(); }
+    });
     it('uses the selected target without probing a bundled fallback on unrelated renders', async () => {
         const parses = vi.spyOn(AgentExecutionTargetV1Schema, 'safeParse');
         const targetKey = 'agent:acme.review/reviewer';
@@ -151,29 +456,32 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         expect(hook.getCurrent().modelSelection).toBeNull();
     });
 
-    it('preserves a provider-bound draft selection instead of reconstructing it as native', async () => {
+    it.each(['temporary draft', 'persisted draft', 'profile', 'remembered'] as const)(
+        'preserves a Provider model outside native Gemini vocabulary from %s', async (source) => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } } as const;
         const modelSelection = SessionModelSelectionV1Schema.parse({
             v: 1,
             updatedAt: 123,
             ref: {
-                agentTargetKey: 'agent:happier.agent.claude/claude',
+                agentTargetKey: resolveBackendTargetKeyV2(agentTarget),
                 providerConnectionId: 'pc_01J00000000000000000000000',
-                modelId: 'provider/claude-sonnet',
+                modelId: 'gateway/only',
             },
         });
         const hook = await renderHook(() => useNewSessionAgentAuthoringOptionsState({
-            agentType: 'claude',
-            backendTargetKey: 'agent:happier.agent.claude/claude',
-            hydratedTempAuthoringDraft: null,
-            hydratedPersistedAuthoringDraft: {
-                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                modelSelection,
-            },
-            rememberedEngineSelection: null,
+            agentType: 'gemini',
+            backendTargetKey: resolveBackendTargetKeyV2(agentTarget),
+            hydratedTempAuthoringDraft: source === 'temporary draft' ? { agentTarget, modelSelection } : null,
+            hydratedPersistedAuthoringDraft: source === 'persisted draft' ? { agentTarget, modelSelection } : null,
+            implicitProfileModelSelection: source === 'profile' ? modelSelection : null,
+            rememberedEngineSelection: source === 'remembered' ? {
+                v: 1, updatedAt: 123, modelSelection, acpSessionModeId: null, sessionConfigOptionOverrides: null,
+            } : null,
         }));
 
-        expect(hook.getCurrent().modelMode).toBe('provider/claude-sonnet');
+        expect(hook.getCurrent().modelMode).toBe('gateway/only');
         expect(hook.getCurrent().modelSelection).toEqual(modelSelection);
+        expect(hook.getCurrent().modelSelectionForPersistence).toEqual(source === 'remembered' ? undefined : modelSelection);
     });
 
     it('preserves a provider-bound model literally named default instead of treating it as Automatic', async () => {
@@ -356,6 +664,36 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             rememberedEngineSelection: null,
         }));
         expect(explicitHook.getCurrent().modelSelection).toEqual(explicitSelection);
+    });
+
+    it('applies implicit profile model intent only to the target it names when the person picks another Agent', async () => {
+        type Props = Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0];
+        const codexTargetKey = 'agent:happier.agent.codex/codex';
+        const claudeTargetKey = 'agent:happier.agent.claude/claude';
+        // Live repro (repo-dev, 2026-11-06): a Codex launch profile pinned an OpenRouter model;
+        // choosing Claude in the Agent chip crashed New Session with "target mismatch".
+        const profileSelection = SessionModelSelectionV1Schema.parse({
+            v: 1, updatedAt: 200,
+            ref: { agentTargetKey: codexTargetKey, providerConnectionId: 'pc_profile', modelId: 'openrouter/free' },
+        });
+        const remembered = nativeSelection(claudeTargetKey, 'remembered-claude', 100);
+        const buildProps = (agentType: AgentId, backendTargetKey: string): Props => ({
+            agentType, backendTargetKey,
+            hydratedTempAuthoringDraft: null,
+            hydratedPersistedAuthoringDraft: null,
+            implicitProfileModelSelection: profileSelection,
+            rememberedEngineSelection: backendTargetKey === claudeTargetKey
+                ? { v: 1, modelSelection: remembered, acpSessionModeId: null, sessionConfigOptionOverrides: null, updatedAt: 100 }
+                : null,
+        });
+        const hook = await renderHook((props: Props) => useNewSessionAgentAuthoringOptionsState(props),
+            { initialProps: buildProps('codex', codexTargetKey) });
+        try {
+            expect(hook.getCurrent().modelSelection).toEqual(profileSelection);
+            await hook.rerender(buildProps('claude', claudeTargetKey));
+            expect(hook.getCurrent().modelSelection).toEqual(remembered);
+            expect(hook.getCurrent().modelMode).toBe('remembered-claude');
+        } finally { await hook.unmount(); }
     });
 
     it('can stage an exact provider selection for a profile-preferred backend before that backend renders', async () => {

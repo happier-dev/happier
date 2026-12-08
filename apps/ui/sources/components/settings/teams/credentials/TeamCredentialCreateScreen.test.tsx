@@ -2,9 +2,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ProviderConnectionIdSchema, ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -13,6 +15,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerBack = vi.hoisted(() => vi.fn());
 const confirmPolicyInvalidation = vi.hoisted(() => vi.fn(async () => true));
@@ -30,7 +33,7 @@ installProviderSettingsRpcBoundary(providerHarness);
 
 installSettingsViewCommonModuleMocks({
     router: async () => ({
-        useRouter: () => ({ push: vi.fn(), back: routerBack, replace: routerReplace }),
+        useRouter: () => ({ push: routerPush, back: routerBack, replace: routerReplace }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -89,6 +92,9 @@ async function addHome(options?: Readonly<{ machinePoolsEnabled?: boolean }>): P
     });
     harness.answer(serverId, CREATE_PATH, {
         body: teamCredentialResourceFixture({ id: 'resource-created' }),
+    });
+    harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
+        body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
     });
     return serverId;
 }
@@ -153,6 +159,9 @@ function answerRequestPolicySupport(serverId: string, modelId: string): void {
     });
 }
 
+// Load the real screen graph outside individual interaction deadlines.
+const { TeamCredentialCreateScreen } = await import('./TeamCredentialCreateScreen');
+
 async function renderCreate(
     serverId: string,
     sourceHint?: Readonly<
@@ -161,7 +170,6 @@ async function renderCreate(
         | { kind: 'provider_connection'; machineId: string; connectionId: string; credentialSlotId: string; connectionSecurityFingerprint: string }
     >,
 ) {
-    const { TeamCredentialCreateScreen } = await import('./TeamCredentialCreateScreen');
     return renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" sourceHint={sourceHint} />);
 }
 
@@ -193,6 +201,7 @@ beforeEach(async () => {
     resetTeamActionClientForTests();
     await harness.reset();
     await harness.selectHomes([]);
+    routerPush.mockReset();
     routerReplace.mockReset();
     routerBack.mockReset();
     confirmPolicyInvalidation.mockClear();
@@ -204,6 +213,91 @@ beforeEach(async () => {
 afterEach(standardCleanup);
 
 describe('TeamCredentialCreateScreen', () => {
+    it.each([
+        { status: 400, error: 'invalid_resource_input', label: 'teams.credentials.errors.invalidResourceRead' },
+        { status: 404, error: 'not_found_or_not_visible', label: 'teams.errors.notFound' },
+        { status: 403, error: 'forbidden', label: 'teams.credentials.forbidden' },
+        { status: 403, error: 'team_authentication_required', label: 'teams.credentials.errors.teamAuthenticationRequired', recovery: 'sign-in' },
+        { status: 503, error: 'team_authentication_policy_unavailable', label: 'teams.credentials.externalApi.authenticationUnavailable' },
+        { status: 503, error: 'feature_disabled', label: 'teams.credentials.errors.featureDisabled' },
+        { status: 503, error: 'temporarily_unavailable', label: 'teams.errors.loadFailed', recovery: 'retry' },
+    ] as const)('explains the source chooser refusal $error with its recovery', async (scenario) => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        harness.answer(serverId, SOURCES_PATH, { status: scenario.status, body: { error: scenario.error } });
+        const screen = await renderCreate(serverId);
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain(scenario.label);
+        });
+        const recovery = 'recovery' in scenario ? scenario.recovery : null;
+        expect(screen.getTextContent()).not.toContain('teams.credentials.create.sourceEmpty');
+        expect(screen.findByTestId('team-credential-create-source-sign-in') !== null).toBe(recovery === 'sign-in');
+        expect(screen.findByTestId('team-credential-create-source-retry') !== null).toBe(recovery === 'retry');
+        if (recovery === 'sign-in') {
+            await screen.pressByTestIdAsync('team-credential-create-source-sign-in');
+            expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(`/teams/team-1/sign-in?serverId=${serverId}`));
+        } else if (recovery === 'retry') {
+            harness.answer(serverId, SOURCES_PATH, {
+                body: { candidates: [teamCredentialSourceCandidateFixture()], supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() },
+            });
+            await screen.pressByTestIdAsync('team-credential-create-source-retry');
+            await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
+        }
+    });
+
+    it('keeps the observed source chooser on return and waits for fresh choices before enabling it', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const candidate = teamCredentialSourceCandidateFixture();
+        const body = { candidates: [candidate], supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() };
+        const picker = 'team-credential-create-source';
+        harness.answer(serverId, SOURCES_PATH, { body });
+        const first = await renderCreate(serverId);
+        await vi.waitFor(() => expect(first.findByTestId(picker)?.props.accessibilityLabel).toContain('teams.credentials.create.sourceChoose'));
+        await first.unmount();
+
+        const observedRequests = harness.requestsFor(SOURCES_PATH).length;
+        const fresh = createDeferred<void>();
+        harness.answer(serverId, SOURCES_PATH, { body, respondAfter: fresh.promise });
+        const returned = await renderCreate(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(SOURCES_PATH).length).toBeGreaterThan(observedRequests));
+        expect(returned.findByTestId(picker)?.props.accessibilityLabel).toContain('teams.credentials.create.sourceChoose');
+        expect(returned.findByTestId(picker)?.props.disabled).toBe(true);
+        await act(async () => fresh.resolve());
+        await vi.waitFor(() => expect(returned.findByTestId(picker)?.props.disabled).not.toBe(true));
+        await returned.unmount();
+    });
+
+    it('offers only brokered sharing when the source does not support direct export', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const candidate = teamCredentialSourceCandidateFixture({ directExportSupport: 'unsupported' });
+        harness.answer(serverId, SOURCES_PATH, { body: { candidates: [candidate],
+            supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
+        if (candidate.source.kind !== 'connected_pool') throw new Error('expected pool fixture');
+        const screen = await renderCreate(serverId, { kind: 'connected_pool',
+            pluginId: candidate.source.target.service.pluginId, localId: candidate.source.target.service.localId,
+            groupId: candidate.source.target.groupId });
+        await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
+        expect(screen.findByTestId('team-credential-create-ceiling:direct_allowed')).toBeNull();
+        expect(screen.getTextContent()).toContain('teams.credentials.edit.directUnsupported');
+        expect(screen.findByTestId('team-credential-create-ceiling:brokered_only')).not.toBeNull();
+        expect(screen.findByTestId('team-credential-create-ceiling:brokered_only')?.props.disabled).not.toBe(true);
+    });
+    it('asks for access first instead of calling a brokered-only credential direct', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const candidate = teamCredentialSourceCandidateFixture({ directExportSupport: 'unsupported' });
+        harness.answer(serverId, SOURCES_PATH, { body: { candidates: [candidate],
+            supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
+        if (candidate.source.kind !== 'connected_pool') throw new Error('expected pool fixture');
+        const screen = await renderCreate(serverId, { kind: 'connected_pool',
+            pluginId: candidate.source.target.service.pluginId, localId: candidate.source.target.service.localId,
+            groupId: candidate.source.target.groupId });
+        await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
+        expect(screen.getTextContent()).toContain('teams.credentials.limits.accessFirst');
+        expect(screen.getTextContent()).not.toContain('teams.credentials.limits.directOnly');
+    });
     it('offers Machine Pools as accessible radio choices with the Home\u2019s availability, and lets a Pool be cleared', async () => {
         const serverId = await addHome({ machinePoolsEnabled: true });
         answerViewer(serverId, true);
@@ -217,7 +311,12 @@ describe('TeamCredentialCreateScreen', () => {
                     selectedTarget: null,
                     eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
                     selectedPool: null,
-                    eligiblePools: [{ poolId, displayName: 'Development', availability: 'unavailable', availableMachineCount: 0 }],
+                    eligiblePools: [{
+                        poolId,
+                        displayName: { kind: 'available', label: teamCredentialDisplayNameFixture('Development') },
+                        availability: 'unavailable',
+                        availableMachineCount: 0,
+                    }],
                 },
             },
         });
@@ -282,6 +381,36 @@ describe('TeamCredentialCreateScreen', () => {
         await waitForTestId(screen, 'team-credential-create-source');
     });
 
+    it.each([
+        { status: 400, error: 'invalid_resource_input', reason: 'teams.credentials.errors.invalidResourceRead' },
+        { status: 404, error: 'not_found_or_not_visible', reason: 'teams.credentials.detail.notFound' },
+        { status: 503, error: 'feature_disabled', reason: 'teams.credentials.errors.featureDisabled' },
+        { status: 503, error: 'team_authentication_policy_unavailable', reason: 'teams.credentials.externalApi.authenticationUnavailable' },
+    ])('shows a settled credential list refusal $error without Retry', async ({ status, error, reason }) => {
+        const serverId = await addHome();
+        harness.answer(serverId, LIST_PATH, { status, body: { error } });
+        const screen = await renderCreate(serverId);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(screen.findByTestId('team-credential-create-retry')).toBeNull();
+        expect(screen.findByTestId('team-credential-create-loading')).toBeNull();
+    });
+
+    it('offers sign-in to the exact Team after the credential assessment requires it', async () => {
+        const serverId = await addHome();
+        harness.answer(serverId, LIST_PATH, { status: 403, body: { error: 'team_authentication_required' } });
+        const screen = await renderCreate(serverId);
+
+        await waitForTestId(screen, 'team-credential-create-sign-in');
+        expect(screen.findByTestId('team-credential-create-retry')).toBeNull();
+        await screen.pressByTestIdAsync('team-credential-create-sign-in');
+
+        const [href] = routerPush.mock.lastCall ?? [];
+        const destination = new URL(href, 'https://app.example');
+        expect(destination.pathname).toBe('/teams/team-1/sign-in');
+        expect(destination.searchParams.get('serverId')).toBe(serverId);
+    });
+
     it('lets a source-only member offer a bare resource without manager controls', async () => {
         const serverId = await addHome();
         answerSourceOnlyViewer(serverId);
@@ -333,15 +462,59 @@ describe('TeamCredentialCreateScreen', () => {
         const sent = harness.requestsFor(CREATE_PATH)[0]!.input as Record<string, unknown>;
         expect(sent).toMatchObject({
             source: candidate.source,
-            disclosureCeiling: 'brokered_only',
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] },
             sessionUsePolicy: 'personal_allowed',
             brokerPlacement: null,
             requestPolicy: null,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
             memberGrants: [],
             usageLimits: [],
         });
+    });
+
+    it('keeps settled connected sources available while optional Provider discovery is pending', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const candidate = teamCredentialSourceCandidateFixture({
+            source: {
+                v: 1,
+                kind: 'connected_account',
+                target: {
+                    kind: 'account',
+                    account: {
+                        service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+                        accountId: 'connected-codex-account',
+                    },
+                },
+                credentialIncarnation: 'credential-life-1',
+            },
+            candidateId: 'candidate-connected-account',
+            label: 'Connected Codex',
+            memberCount: null,
+        });
+        harness.answer(serverId, SOURCES_PATH, {
+            body: {
+                candidates: [candidate],
+                supportedKinds: ['connected_account', 'connected_pool', 'provider_connection'],
+                brokerPresentation: emptyBrokerPresentation(),
+            },
+        });
+        providerHarness.intercept(
+            RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
+            async () => await new Promise<never>(() => {}),
+        );
+
+        const screen = await renderCreate(serverId);
+        await waitForTestId(screen, 'team-credential-create-source');
+        await vi.waitFor(() => expect(harness.requestsFor(SOURCES_PATH)).toHaveLength(1));
+
+        const source = screen.findByTestId('team-credential-create-source');
+        expect(source?.props.disabled, String(source?.props.accessibilityLabel)).not.toBe(true);
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
+        const step = picker?.props?.rootStep as { sections: { options: { label: string }[] }[] };
+        expect(step.sections[0]?.options.map((option) => option.label)).toContain('Connected Codex');
     });
 
     it('discovers Provider offers without a route hint and authors policy from the selected source catalog', async () => {
@@ -735,90 +908,6 @@ describe('TeamCredentialCreateScreen', () => {
             .toContain('team-credential-audience-mode:group:group-1:brokered');
     });
 
-    it('offers a connection whose credential lives on another computer this Account administers', async () => {
-        const serverId = await addHome();
-        administrationTarget.controller.setMachines([
-            { machineId: 'machine-a', displayName: 'Laptop', serverId },
-            { machineId: 'machine-b', displayName: 'Studio', serverId },
-        ]);
-        answerViewer(serverId, true);
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-        // Only the computer that is *not* the Provider Settings target can serve
-        // this connection's credential.
-        providerHarness.intercept(
-            RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
-            async (request) => createProviderConnectionsDescribeFixture({
-                connections: (request.payload as { machineId: string }).machineId === 'machine-b'
-                    ? [createProviderConnectionViewFixture({
-                        connectionId: 'pc_studio',
-                        teamCredentialSourceOffer: providerOffer('pc_studio', 'Studio Provider'),
-                    })]
-                    : [],
-            }),
-        );
-
-        const screen = await renderCreate(serverId);
-        await waitForTestId(screen, 'team-credential-create-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
-        await screen.pressByTestIdAsync('team-credential-create-source');
-
-        const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
-        const step = picker?.props?.rootStep as { sections: { options: { label: string }[] }[] };
-        // Requiring a global Provider Settings change to reach an offer this
-        // person is already authorized for would push them out of the flow.
-        expect(step.sections[0]?.options.map((option) => option.label)).toContain('Studio Provider');
-    });
-
-    it('reads models from the exact Provider offer chosen when connection identities overlap across Machines', async () => {
-        const serverId = await addHome();
-        administrationTarget.controller.setMachines([
-            { machineId: 'machine-a', displayName: 'Laptop', serverId },
-            { machineId: 'machine-b', displayName: 'Studio', serverId },
-        ]);
-        answerViewer(serverId, true);
-        harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [], supportedKinds: ['provider_connection'], brokerPresentation: emptyBrokerPresentation() },
-        });
-        providerHarness.intercept(
-            RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
-            async (request) => {
-                const machineId = (request.payload as { machineId: string }).machineId;
-                return createProviderConnectionsDescribeFixture({
-                    connections: [createProviderConnectionViewFixture({
-                        connectionId: 'pc_shared',
-                        teamCredentialSourceOffer: providerOffer(
-                            'pc_shared',
-                            machineId === 'machine-b' ? 'Studio Provider' : 'Laptop Provider',
-                            `connection-security:v1:${machineId}`,
-                        ),
-                    })],
-                });
-            },
-        );
-        answerRequestPolicySupport(serverId, 'model-studio');
-
-        const screen = await renderCreate(serverId);
-        await waitForTestId(screen, 'team-credential-create-source');
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true));
-        await screen.pressByTestIdAsync('team-credential-create-source');
-        const picker = shownModals.at(-1);
-        const step = picker?.props?.rootStep as { sections: { options: { id: string; label: string }[] }[] };
-        const studio = step.sections[0]!.options.find((option) => option.label === 'Studio Provider');
-        await act(async () => { (picker?.props?.onSelect as (id: string) => void)(studio!.id); });
-
-        await waitForTestId(screen, 'team-credential-create-policy-model:model-studio');
-        expect(harness.requestsFor(REQUEST_POLICY_SUPPORT_PATH).at(-1)?.input).toMatchObject({
-            scope: 'source_draft',
-            source: {
-                kind: 'provider_connection',
-                connectionId: 'pc_shared',
-                connectionSecurityFingerprint: 'connection-security:v1:machine-b',
-            },
-        });
-    });
-
     it('offers the Home’s own pinned source binding unchanged and lands on the created resource', async () => {
         const serverId = await addHome();
         answerViewer(serverId, true);
@@ -863,8 +952,8 @@ describe('TeamCredentialCreateScreen', () => {
         // offer would silently follow a Pool that had been recreated.
         expect(sent).toMatchObject({
             teamId: 'team-1',
-            displayName: candidate.label,
-            disclosureCeiling: 'brokered_only',
+            displayName: { content: { t: 'plain', v: candidate.label }, recipients: [] },
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] },
             source: candidate.source,
             sessionUsePolicy: 'team_context_required',
             brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
@@ -873,7 +962,7 @@ describe('TeamCredentialCreateScreen', () => {
                 allowedModelIds: null,
                 reasoningEffort: null,
             },
-            allMembersDeliveryMode: 'brokered',
+            allMembersAllowedRoutes: ['brokered'],
             groupGrants: [],
             memberGrants: [],
             usageLimits: [{

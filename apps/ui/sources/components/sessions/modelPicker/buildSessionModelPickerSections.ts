@@ -1,30 +1,36 @@
-import { serializeModelVisibilityRefV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
+import type { BoundProviderModelPresentation } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
+import { isNativeAutomaticModelSelectionInputV1, serializeModelVisibilityRefV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
+import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
-import { resolveProviderModelCapabilityCompatibilityV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 
 import type { OptionPickerOption, OptionPickerSection } from '@/components/sessions/pickers/OptionPickerOverlay';
+import type { AcpConfigOption } from '@/sync/domains/sessionControl/configOptionsControl';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import { presentProviderModelRow } from '@/providers/models/presentProviderModelRow';
+import { presentProviderModelRow, type ProviderModelSelectionPurpose } from '@/providers/models/presentProviderModelRow';
 import { providerConnectionSourceLabel } from '@/providers/session/resolveSessionRoutePresentation';
-import { resolveAccountAgentProviderRequirements, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { t } from '@/text';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import {
-    formatLimitResetUtc,
-    limitMetricLabel,
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { buildTeamCredentialModelPickerSections, createTeamCredentialModelEligibility, teamCredentialDeliveryLabel, presentTeamCredentialPickerName, teamCredentialUnavailableReason } from './buildTeamCredentialModelPickerSections';
 import {
     isTeamCredentialProviderModelPickerValue,
     sessionModelSelectionKey,
     type SessionModelPickerOptionValue,
     type SessionModelPickerValue,
 } from './sessionModelSelectionKey';
+import { resolveSessionModelPickerSourceState, type SessionModelPickerSourceState } from './selectSessionModelPickerSourceGroups';
+import { sessionModelProtocolEligible } from './sessionModelProtocolEligibility';
 
 export type SessionModelProjectionGroup = Extract<
     DaemonProviderModelProjectionResponseV1,
@@ -40,13 +46,21 @@ export function resolveSessionModelSourceDescriptor(input: Readonly<{
     const selected = input.selected;
     if (!selected) return null;
     const key = sessionModelSelectionKey(selected);
-    return isTeamCredentialProviderModelPickerValue(selected)
-        ? input.teamCredentialResources?.find(resource => resource.teamId === selected.teamId
+    if (isTeamCredentialProviderModelPickerValue(selected)) {
+        return input.teamCredentialResources?.find(resource => resource.teamId === selected.teamId
             && resource.id === selected.resourceId
             && resource.resourceRevision === selected.expectedResourceRevision)
-            ?.providerModels.find(row => sessionModelSelectionKey(row.selection) === key)?.descriptor ?? null
-        : input.providerGroups.find(group => group.connectionId === selected.providerConnectionId)
-            ?.rows.find(row => sessionModelSelectionKey(row.ref) === key)?.descriptor ?? null;
+            ?.providerModels.find(row => sessionModelSelectionKey(row.selection) === key)?.descriptor ?? null;
+    }
+    return findSessionModelProjectionRow(input.providerGroups, key)?.descriptor ?? null;
+}
+
+export function findSessionModelProjectionRow(groups: readonly SessionModelProjectionGroup[], key: string) {
+    for (const group of groups) {
+        const row = group.rows.find(row => sessionModelSelectionKey(row.ref) === key);
+        if (row) return row;
+    }
+    return null;
 }
 
 /** One configured vendor slot a Gateway model is served through; display facts, never credential authority. */
@@ -63,6 +77,9 @@ export type SessionNativeModelOption = Readonly<{
     value: string;
     label: string;
     description?: string;
+    upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
+    /** The options this model declares (its effort tiers), so its card can offer them before it is chosen. */
+    modelOptions?: readonly AcpConfigOption[];
 }>;
 
 /**
@@ -73,20 +90,27 @@ export type SessionNativeModelOption = Readonly<{
 export type SessionModelPickerOptionSource = Readonly<{ label: string; native: boolean; inDescription?: boolean }>;
 export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOptionValue> & Readonly<{
     source?: SessionModelPickerOptionSource;
+    upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
+    sourceState?: SessionModelPickerSourceState;
+    /** Recovery can be clickable while the model remains unavailable for selection. */
+    availability?: 'available' | 'unavailable';
+    unavailableReason?: string | null;
 }>;
 export type SessionModelPickerSection = Omit<OptionPickerSection<SessionModelPickerOptionValue>, 'options'> & Readonly<{
     options: ReadonlyArray<SessionModelPickerOption>;
 }>;
 
 /**
- * Design A labels: a model name that appears under more than one source, and a Provider or Team model
- * listed under Favorites (whose heading names no source), carry "· via <source>". Everything else is
- * already named by its section heading or its own description, so it stays plain. Equal names are
- * never merged.
+ * Design A labels: a model name that appears under more than one source carries "· via <source>" after its
+ * name. A Favorites row (whose heading names no source) says "via <source>" on its description line instead,
+ * as the lab draws it, so its title can name its saved Thinking. The chosen row says neither: its Runs-through
+ * row names the source right under it (PICKER-ACCEPT-1120). Everything else is already named by its section
+ * heading or its own description, so it stays plain. Equal names are never merged.
  */
 export function withSessionModelSourceSuffixes(
     sections: ReadonlyArray<SessionModelPickerSection>,
     favoritesSectionId: string,
+    selectedKey?: string,
 ): ReadonlyArray<SessionModelPickerSection> {
     const sourcesByName = new Map<string, Set<string>>();
     for (const section of sections) {
@@ -103,13 +127,22 @@ export function withSessionModelSourceSuffixes(
         const options = section.options.map((option) => {
             if (!option.source || option.source.inDescription) return option;
             const ambiguous = (sourcesByName.get(option.label.trim().toLowerCase())?.size ?? 0) > 1;
-            if (!ambiguous && !(section.id === favoritesSectionId && !option.source.native)) return option;
+            const favorite = section.id === favoritesSectionId;
+            if (!ambiguous && !(favorite && !option.source.native)) return option;
+            if (selectedKey !== undefined && option.value !== null && sessionModelSelectionKey(option.value) === selectedKey) return option;
             changed = true;
+            if (favorite) {
+                const via = t('agentInput.model.viaSourceFact', { source: option.source.label });
+                return { ...option, description: joinHappierFacts(via, option.description) || via,
+                    source: { ...option.source, inDescription: true } };
+            }
             return { ...option, labelSuffix: t('agentInput.model.viaSource', { source: option.source.label }) };
         });
         return changed ? { ...section, options } : section;
     });
 }
+
+export { selectSessionModelPickerSourceGroups, type SessionModelPickerSourceGroup } from './selectSessionModelPickerSourceGroups';
 
 export type SessionModelSelectedTriggerPresentation = Readonly<{
     subtitle: string;
@@ -129,70 +162,35 @@ export function sessionModelConnectionTitle(group: SessionModelProjectionGroup):
     return providerConnectionSourceLabel(group);
 }
 
-function teamCredentialDeliveryLabel(deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode']): string {
-    switch (deliveryMode) {
-        case 'brokered': return t('teams.credentials.delivery.brokered');
-        case 'direct': return t('teams.credentials.delivery.direct');
-    }
-}
-
-function teamCredentialUnavailableReason(resource: TeamCredentialResourceCatalogEntryV1): string | null {
-    switch (resource.readiness.kind) {
-        case 'available': return null;
-        case 'broker_unavailable': return t('teams.credentials.errors.brokerUnavailable');
-        case 'source_unavailable': return t('teams.credentials.errors.sourceMissing');
-        case 'update_required': return t('teams.unavailable.updateRequired');
-        case 'policy_denied': return t('teams.credentials.forbidden');
-        // The Home already resolved which allowance closed and when it reopens;
-        // the picker is where the member decides what to do about it.
-        case 'limit_reached': return [
-            t('teams.credentials.limits.reached'),
-            limitMetricLabel(resource.readiness.metric),
-            formatLimitResetUtc(resource.readiness.resetsAtUtc),
-        ].filter((part): part is string => Boolean(part)).join(' · ');
-        case 'resource_corrupt':
-        case 'resource_unavailable':
-            return t('teams.credentials.detail.notFound');
-    }
-}
-
-function teamCredentialModelUnavailableReason(
-    resource: TeamCredentialResourceCatalogEntryV1,
-    availability: TeamCredentialResourceCatalogEntryV1['providerModels'][number]['availability'],
-): string | null {
-    switch (availability) {
-        case 'available': return teamCredentialUnavailableReason(resource);
-        case 'source_owner_required': return t('teams.credentials.errors.sourceOwnerRequired');
-        case 'resource_corrupt': return t('teams.credentials.detail.notFound');
-        case 'policy_denied': return t('teams.credentials.forbidden');
-    }
-}
-
-function nativeModelRef(agentTargetKey: string, modelId: string): ProviderBoundModelRef | null {
-    return modelId === 'default'
-        ? null
-        : { agentTargetKey, providerConnectionId: null, modelId };
+function nativeModelRef(agentTargetKey: string, modelId: string): ProviderBoundModelRef {
+    return { agentTargetKey, providerConnectionId: null, modelId };
 }
 
 export function buildSessionModelPickerSections(input: Readonly<{
+    purpose?: ProviderModelSelectionPurpose;
     agentTargetKey: string;
     declarationContext: ProviderDeclarationContext;
     nativeModels: readonly SessionNativeModelOption[];
+    /** Removing a saved preference is distinct from deliberately choosing native Automatic. */
+    clearOption?: Readonly<{ label: string; description?: string }>;
     providerGroups: readonly SessionModelProjectionGroup[];
     hiddenNativeModelKeys: ReadonlySet<string>;
+    providerProtocols?: readonly ProviderWireProtocol[];
     canConfirmExperimental?: boolean;
     providerProjectionAuthoritative: boolean;
     selected?: SessionModelPickerValue;
     /**
-     * Default `true`. `false` removes the automatic/default native option, which maps to no model ref
-     * and so cannot be hidden by the visibility keys (an embed that restricts models, plan 04 §4.6).
+     * Default `true`. `false` removes the automatic/default native option, which cannot be hidden
+     * by visibility keys (an embed that restricts models, plan 04 §4.6).
      */
     allowAutomatic?: boolean;
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    teamCredentialUsePrimaryTeamId?: string | null;
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
-    currentTeamCredentialResourceKeys?: ReadonlySet<string>;
+    teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
     selectedTeamCredentialModel?: SessionModelPickerOptionValue;
     onRecoverTeamCredentialResource?: (resource: TeamCredentialResourceCatalogEntryV1) => void;
     /** The Agent's own source (its signed-in account or pool); headings fall back to "Built-in". */
@@ -209,9 +207,6 @@ export function buildSessionModelPickerSections(input: Readonly<{
      */
     gatewaySlotTitle?: (slot: SessionModelGatewaySlot) => string | null;
 }>): readonly SessionModelPickerSection[] {
-    const requirements = resolveAccountAgentProviderRequirements(input.agentTargetKey, input.declarationContext);
-    const modelEligible = (model: ProviderModelDescriptorV1) => requirements.kind === 'known'
-        && !resolveProviderModelCapabilityCompatibilityV1({ required: requirements.requirements.required, model }).incompatible;
     const nativeSource = { label: input.nativeSourceLabel || t('settingsProviders.models.builtIn'), native: true };
     const shouldShowDescriptions = input.nativeModels.some((model) => (
         model.value !== 'default'
@@ -225,10 +220,14 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 : model
         ))
         : input.nativeModels;
+    const projectedModelKeys = new Set(input.providerGroups.flatMap(group =>
+        group.rows.map(row => sessionModelSelectionKey(row.ref))));
     const nativeOptions = nativeModels.flatMap((model): SessionModelPickerOption[] => {
         const value = nativeModelRef(input.agentTargetKey, model.value);
-        if (value === null && input.allowAutomatic === false) return [];
-        const hidden = value !== null && input.hiddenNativeModelKeys.has(serializeModelVisibilityRefV1({
+        if (projectedModelKeys.has(sessionModelSelectionKey(value))) return [];
+        const automatic = isNativeAutomaticModelSelectionInputV1(value);
+        if (automatic && input.allowAutomatic === false) return [];
+        const hidden = !automatic && input.hiddenNativeModelKeys.has(serializeModelVisibilityRefV1({
             scope: 'agent',
             agentTargetKey: input.agentTargetKey,
             providerConnectionId: null,
@@ -252,18 +251,29 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 description: presentation.description,
                 disabled: true,
                 source: nativeSource,
+                upstreamRef: model.upstreamRef,
+                sourceState: 'ready',
+                availability: 'unavailable',
+                unavailableReason: presentation.primaryStatus?.label ?? t('agentInput.model.unavailable'),
             }];
         }
-        return [{ value, label: model.label, searchText: model.value, description: model.description, source: nativeSource }];
+        // The Agent's own description can be a disclosure ("Your content … may be used for product
+        // improvement"), so it is read in full rather than cut mid-sentence.
+        return [{ value, label: model.label, searchText: model.value, description: model.description, source: nativeSource,
+            ...(model.description ? { descriptionLines: 0 } : {}),
+            upstreamRef: model.upstreamRef,
+            availability: 'available', unavailableReason: null }];
     });
 
     const providerSections = input.providerGroups.flatMap((group): SessionModelPickerSection[] => {
         const source = { label: sessionModelConnectionTitle(group), native: false };
         const entries = group.rows.flatMap((row): { row: typeof row; option: SessionModelPickerOption }[] => {
-            if (!modelEligible(row.descriptor)) return [];
+            if (!sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref)) return [];
             const hiddenCurrentSelection = row.visibility === 'hidden_current_selection';
             if (row.visibility !== 'visible' && !hiddenCurrentSelection) return [];
             const presentation = presentProviderModelRow({
+                purpose: input.purpose,
+                compactPicker: true,
                 modelId: row.ref.modelId,
                 name: row.descriptor.name,
                 description: row.descriptor.description,
@@ -273,6 +283,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 endpointHealth: row.endpointHealth,
                 stale: row.catalog.stale,
                 loadState: row.loadState,
+                modelLoadPreflightPolicy: group.modelLoadPreflightPolicy,
                 visibility: hiddenCurrentSelection ? 'hidden_current_selection' : 'visible',
             });
             return [{ row, option: {
@@ -280,12 +291,14 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 label: presentation.label,
                 searchText: row.ref.modelId,
                 description: presentation.description,
+                descriptionLines: 2,
                 source,
-                disabled: presentation.selectionDisabled
-                    || (
-                        group.modelLoadPreflightPolicy === 'required'
-                        && row.loadState === 'unloaded'
-                    ),
+                upstreamRef: row.descriptor.upstreamRef,
+                sourceState: resolveSessionModelPickerSourceState(group.authorization, row.endpointHealth),
+                disabled: presentation.selectionDisabled,
+                availability: presentation.selectionDisabled ? 'unavailable' : 'available',
+                unavailableReason: presentation.selectionDisabled
+                    ? presentation.primaryStatus?.label ?? t('agentInput.model.unavailable') : null,
                 accessibilityLabel: `${source.label}, ${presentation.label}`,
             } }];
         });
@@ -308,66 +321,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
         return sections;
     });
 
-    const teamSections = (input.teamCredentialResources ?? []).flatMap((resource): SessionModelPickerSection[] => {
-        const options = resource.providerModels.flatMap((row): SessionModelPickerOption[] => {
-            if (row.selection.agentTargetKey !== input.agentTargetKey) return [];
-            if (!modelEligible(row.descriptor)) return [];
-            const current = input.currentTeamCredentialResourceKeys?.has(`${resource.teamId}:${resource.id}`) ?? true;
-            const available = current && resource.readiness.kind === 'available'
-                && row.availability === 'available';
-            const delivery = teamCredentialDeliveryLabel(row.selection.deliveryMode);
-            const unavailableReason = current
-                ? teamCredentialModelUnavailableReason(resource, row.availability)
-                : t('teams.unavailable.offline');
-            // The Home's typed recovery travels with the disabled row: the
-            // picker itself has no settings surface to open, so the recovery is
-            // the row's description and accessible name rather than a control.
-            const recoveryPresentation = available
-                ? null
-                : teamCredentialRecoveryPresentation(
-                    resource.recoveryAction,
-                    // The catalog projection carries no custodian identity, and
-                    // repair authority is re-decided by the resource Settings a
-                    // recovery destination would open.
-                    { isSourceCustodian: false },
-                );
-            const recovery = recoveryPresentation === null
-                ? null
-                : teamCredentialRecoveryLabel(recoveryPresentation);
-            return [{
-                value: row.selection,
-                label: row.descriptor.name || row.selection.modelId,
-                searchText: row.selection.modelId,
-                source: { label: resource.displayName, native: false, inDescription: true },
-                description: [resource.displayName, delivery, unavailableReason, recovery]
-                    .filter((value): value is string => Boolean(value))
-                    .join(' · '),
-                disabled: !available && !input.onRecoverTeamCredentialResource,
-                ...(!available && input.onRecoverTeamCredentialResource
-                    ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) }
-                    : {}),
-                accessibilityLabel: [
-                    input.teamNameById?.[resource.teamId] ?? t('teams.title'),
-                    input.homeNameByTeamId?.[resource.teamId],
-                    resource.displayName,
-                    row.descriptor.name || row.selection.modelId,
-                    delivery,
-                    available ? undefined : unavailableReason,
-                    available ? undefined : recovery,
-                ].filter((value): value is string => Boolean(value)).join(', '),
-            }];
-        });
-        if (options.length === 0) return [];
-        const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
-        const homeName = input.homeNameByTeamId?.[resource.teamId];
-        return [{
-            id: `team-resource:${resource.teamId}:${resource.id}`,
-            title: `${t('teams.credentials.title')} · ${teamName}${homeName ? ` · ${homeName}` : ''}`,
-            options,
-        }];
-    });
+    const teamModelEligible = createTeamCredentialModelEligibility(input);
+    const teamSections = buildTeamCredentialModelPickerSections(input, teamModelEligible);
 
     const sections: SessionModelPickerSection[] = [
+        ...(input.clearOption ? [{ id: 'inherit', options: [{ value: null, ...input.clearOption }] }] : []),
         ...(nativeOptions.length > 0
             ? [{ id: 'native', title: nativeSource.label, options: nativeOptions }]
             : []),
@@ -377,7 +335,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
     const selectedValue = input.selectedTeamCredentialModel ?? input.selected;
     const selectedProviderProjectionAuthoritative = selectedValue == null
         || isTeamCredentialProviderModelPickerValue(selectedValue)
-        || selectedValue.providerConnectionId == null
+        || !isSessionModelRefSourceBound(selectedValue)
         || input.providerProjectionAuthoritative;
     if (selectedValue && selectedProviderProjectionAuthoritative && input.recoverMissingSelection !== false
         && !sections.some((section) => section.options.some((option) => (
@@ -397,7 +355,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
             row.selection.agentTargetKey === selectedValue.agentTargetKey
             && row.selection.modelId === selectedValue.modelId
         )) ?? null;
-        const teamModelEligible = requirements.kind === 'known' && (!teamModel || modelEligible(teamModel.descriptor));
+        const retainedTeamModelEligible = teamModelEligible(teamModel);
         const label = recovery?.displaySnapshot?.modelName
             ?? teamModel?.descriptor.name
             ?? selectedValue.modelId;
@@ -415,7 +373,9 @@ export function buildSessionModelPickerSections(input: Readonly<{
             ? teamCredentialRecoveryLabel(teamRecoveryPresentation)
             : null;
         const teamUnavailableReason = teamResource
-            ? teamCredentialUnavailableReason(teamResource) ?? t('teams.credentials.detail.notFound')
+            ? teamCredentialUnavailableReason(teamResource,
+                isTeamCredentialProviderModelPickerValue(selectedValue) ? selectedValue.deliveryMode : undefined,
+            ) ?? t('teams.credentials.detail.notFound')
             : null;
         const accessibilityLabel = recovery?.displaySnapshot
             ? [
@@ -424,11 +384,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 label,
             ].filter((value): value is string => Boolean(value)).join(', ')
             : teamResource
-                ? [teamName, homeName, teamResource.displayName, label, teamDelivery, teamUnavailableReason, teamRecovery]
+                ? [teamName, homeName, presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), label, teamDelivery, teamUnavailableReason, teamRecovery]
                     .filter((value): value is string => Boolean(value)).join(', ')
                 : undefined;
         const teamDescription = teamResource
-            ? [teamResource.displayName, teamName, homeName, teamDelivery, teamUnavailableReason, teamRecovery]
+            ? [presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), teamName, homeName, teamDelivery, teamUnavailableReason, teamRecovery]
                 .filter((value): value is string => Boolean(value)).join(' · ')
             : null;
         sections.unshift({
@@ -442,18 +402,28 @@ export function buildSessionModelPickerSections(input: Readonly<{
                     ? t(presentProviderError(recovery.error).descriptionKey)
                     : isTeamCredentialProviderModelPickerValue(selectedValue)
                         ? teamDescription ?? t('teams.credentials.detail.notFound')
-                        : selectedValue.providerConnectionId === null
-                            ? t('agentInput.model.unavailable')
+                        : !isSessionModelRefSourceBound(selectedValue)
+                            ? t('common.unavailable')
                             : t('settingsProviders.detail.deletedDescription'),
                 ...(accessibilityLabel ? { accessibilityLabel } : {}),
-                disabled: !(teamResource && teamModelEligible && input.onRecoverTeamCredentialResource),
-                ...(teamResource && teamModelEligible && input.onRecoverTeamCredentialResource
+                disabled: !(teamResource && retainedTeamModelEligible && input.onRecoverTeamCredentialResource),
+                availability: 'unavailable',
+                unavailableReason: recovery ? t(presentProviderError(recovery.error).titleKey)
+                    : teamResource ? teamCredentialUnavailableReason(teamResource,
+                        isTeamCredentialProviderModelPickerValue(selectedValue) ? selectedValue.deliveryMode : undefined, true)
+                        ?? t('agentInput.model.unavailable')
+                        : !isTeamCredentialProviderModelPickerValue(selectedValue) && !isSessionModelRefSourceBound(selectedValue)
+                            ? t('common.unavailable') : t('agentInput.model.unavailable'),
+                ...(teamResource && retainedTeamModelEligible && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(teamResource) }
                     : {}),
             }],
         });
     }
-    return sections;
+    const unavailable = (option: SessionModelPickerOption) => option.availability === 'unavailable';
+    return sections.map(section => ({ ...section,
+        options: [...section.options].sort((left, right) => Number(unavailable(left)) - Number(unavailable(right))),
+    })).sort((left, right) => Number(left.options.every(unavailable)) - Number(right.options.every(unavailable)));
 }
 
 /**
@@ -467,12 +437,16 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     providerGroups: readonly SessionModelProjectionGroup[];
     hiddenNativeModelKeys: ReadonlySet<string>;
     providerProjectionAuthoritative: boolean;
+    /** The projection's read failed, rather than not having answered yet. */
+    providerProjectionFailed?: boolean;
     selected: SessionModelPickerValue;
+    boundProviderModel?: BoundProviderModelPresentation | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
-    currentTeamCredentialResourceKeys?: ReadonlySet<string>;
+    teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     fallbackLabel: string;
     fieldLabel: string;
@@ -485,14 +459,15 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     const selectedKey = sessionModelSelectionKey(selected);
     const teamSelection = isTeamCredentialProviderModelPickerValue(selected) ? selected : null;
     const providerSelection = isTeamCredentialProviderModelPickerValue(selected) ? null : selected;
-    const nativeModels = providerSelection?.providerConnectionId === null
+    const nativeModels = providerSelection && !isSessionModelRefSourceBound(providerSelection)
         ? input.nativeModels.filter((model) => (
             sessionModelSelectionKey(nativeModelRef(input.agentTargetKey, model.value)) === selectedKey
         ))
         : [];
-    const providerGroups = providerSelection?.providerConnectionId
+    const providerGroups = providerSelection
         ? input.providerGroups.flatMap((group): SessionModelProjectionGroup[] => {
-            if (group.connectionId !== providerSelection.providerConnectionId) return [];
+            const connectionId = readSessionModelRefProviderConnectionId(providerSelection);
+            if (connectionId && group.connectionId !== connectionId) return [];
             const rows = group.rows.filter((row) => sessionModelSelectionKey(row.ref) === selectedKey);
             return rows.length > 0 ? [{ ...group, rows }] : [];
         }) : [];
@@ -508,9 +483,10 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         teamCredentialResources: teamSelection ? input.teamCredentialResources?.filter(resource => resource.id === teamSelection.resourceId
             && resource.teamId === teamSelection.teamId).map(resource => ({ ...resource,
                 providerModels: resource.providerModels.filter(model => sessionModelSelectionKey(model.selection) === selectedKey) })) : [],
+        teamCredentialDisplayNames: input.teamCredentialDisplayNames,
         teamNameById: input.teamNameById,
         homeNameByTeamId: input.homeNameByTeamId,
-        currentTeamCredentialResourceKeys: input.currentTeamCredentialResourceKeys,
+        teamCredentialResourceStatusByKey: input.teamCredentialResourceStatusByKey,
         currentSelectionRecovery: input.currentSelectionRecovery,
     });
     const selectedSection = sections.find((section) => section.options.some((option) => (
@@ -519,13 +495,16 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     const selectedOption = selectedSection?.options.find((option) => (
         sessionModelSelectionKey(option.value) === selectedKey
     ));
+    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === selectedKey
+        ? input.boundProviderModel.label
+        : null;
     if (!selectedSection || !selectedOption) {
         // Provider discovery is demanded by the open picker. Until it has an
         // authoritative row, the saved exact id still names the selection;
         // absence of a demanded projection is not a failed machine catalog.
-        return { subtitle: providerSelection?.providerConnectionId && !input.providerProjectionAuthoritative
+        return { subtitle: boundLabel ?? (providerSelection && isSessionModelRefSourceBound(providerSelection) && !input.providerProjectionAuthoritative
             ? selected.modelId
-            : input.fallbackLabel };
+            : input.fallbackLabel) };
     }
     if (selectedSection.id === 'native') {
         return { subtitle: selectedOption.label };
@@ -545,7 +524,9 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         : undefined;
     return {
         subtitle: selectedSection.id === 'current-selection-recovery' && selectedOption.label === selected.modelId
-            ? input.fallbackLabel
+            ? boundLabel ?? (providerSelection && !isSessionModelRefSourceBound(providerSelection)
+                ? t('common.unavailable') : input.fallbackLabel
+            )
             : selectedOption.label,
         ...(detail ? { detail } : {}),
         ...(accessibilityLabel ? { accessibilityLabel } : {}),

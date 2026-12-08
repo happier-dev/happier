@@ -15,7 +15,7 @@ import {
 } from '@/plugins/store/install/source';
 import { resolvePluginAuthoringSource } from '@/plugins/authoring/sourceModule';
 import { removeInstalledPlugin, type RemoveInstalledPluginResult } from '@/plugins/store/install/remove';
-import { requestUserPluginChange, type UserPluginChangeResult } from '@/plugins/daemon/changeClient';
+import { describeUserPluginChangeFailure, requestUserPluginChange, type UserPluginChangeResult } from '@/plugins/daemon/changeClient';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
 import { resolveInstalledPluginSource } from '@/plugins/discovery/sources/resolve';
 import type { ResolvedPluginSource } from '@/plugins/discovery/sources/resolve';
@@ -25,10 +25,14 @@ import {
 } from '@/plugins/manifest/daemonEntry';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
-import type { BundledPluginPublicationFailure } from '@/plugins/validation/diagnostics/types';
+import type { BundledPluginAdmissionFailure } from '@/plugins/projection/registry/builtIn/locators';
+import type { ResolvedPluginEnablement } from '@/plugins/projection/registry/types';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { projectPluginCatalogEntryIntrospection } from '@/plugins/projection/introspection/catalogEntry';
+import { projectPluginCatalogEntrySnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
 import type { PluginContributionIntrospectionProjectionV1 } from '@happier-dev/protocol';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { BundledFirstPartyPluginMetadata } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 
 export type PluginCatalogEntry = Readonly<{
   pluginId: string;
@@ -48,7 +52,9 @@ export type PluginCatalogEntry = Readonly<{
   manifest: CanonicalPluginManifest | null;
   contributionIntrospection: PluginContributionIntrospectionProjectionV1;
   diagnostics: readonly PluginCompatibilityDiagnostic[];
-}>;
+} & Partial<Omit<ResolvedPluginEnablement, 'enabled'>>>;
+
+type PluginCatalogChangeDiagnostic = PluginCompatibilityDiagnostic | ReturnType<typeof describeUserPluginChangeFailure>;
 
 export type InstallPluginFromLocatorResult =
   | Readonly<{
@@ -59,7 +65,7 @@ export type InstallPluginFromLocatorResult =
     }>
   | Readonly<{
       ok: false;
-      diagnostics: readonly PluginCompatibilityDiagnostic[];
+      diagnostics: readonly PluginCatalogChangeDiagnostic[];
       change?: UserPluginChangeResult;
   }>;
 
@@ -85,7 +91,7 @@ export type RollbackPluginFromCatalogResult =
     }>
   | Readonly<{
       ok: false;
-      diagnostics: readonly PluginCompatibilityDiagnostic[];
+      diagnostics: readonly PluginCatalogChangeDiagnostic[];
   }>;
 
 type InspectPluginSourceErrorCode = Extract<InspectPluginSourceResult, { ok: false }>['errorCode'];
@@ -116,17 +122,6 @@ function mapRemovePluginErrorCodeToDiagnosticCode(errorCode: RemoveInstalledPlug
   }
 }
 
-function pluginChangeDiagnostic(change: UserPluginChangeResult): PluginCompatibilityDiagnostic {
-  return {
-    code: change.kind === 'reviewRequired' ? 'plugin_trust_approval_required' : 'plugin_manifest_invalid',
-    message: change.kind === 'reviewRequired' && change.reviewKind === 'installation'
-      ? `Plugin '${change.review.pluginId}' requires an authenticated present-user Install and trust decision.`
-      : change.kind === 'reviewRequired'
-        ? `Plugin source '${change.review.source.locator}' requires an authenticated present-user trust decision.`
-      : `The daemon did not commit the plugin change (${change.kind}).`,
-  };
-}
-
 function readResolvedManifest(
   pluginId: string,
   resolvedSource: ResolvedPluginSource,
@@ -155,7 +150,7 @@ function readResolvedManifest(
 
   return {
     manifest: resolvedSource.manifest,
-    diagnostics: [],
+    diagnostics: resolvedSource.diagnostics ?? [],
   };
 }
 
@@ -168,13 +163,14 @@ function buildCatalogEntry(params: Readonly<{
   manifest: CanonicalPluginManifest | null;
   manifestPath: string;
   diagnostics: readonly PluginCompatibilityDiagnostic[];
+  enablement?: ResolvedPluginEnablement;
 }>): PluginCatalogEntry {
   const readText = (value: string | Readonly<{ fallback: string }> | undefined): string | undefined => (
-    typeof value === 'string' ? value : value?.fallback
+    value === undefined ? undefined : resolvePluginLocalizedStringV2Text(value)
   );
   const title = readText(params.manifest?.displayName) ?? params.pluginId;
   const version = params.manifest?.version ?? params.record.install.manifestVersion;
-  return {
+  const entry: PluginCatalogEntry = {
     pluginId: params.pluginId,
     desiredGeneration: params.desiredGeneration,
     appliedGeneration: null,
@@ -184,6 +180,7 @@ function buildCatalogEntry(params: Readonly<{
     description: readText(params.manifest?.description) ?? null,
     version,
     enabled: params.record.state.enabled,
+    ...params.enablement,
     source: params.record.source,
     install: params.record.install,
     compatibility: params.record.compatibility,
@@ -205,13 +202,20 @@ function buildCatalogEntry(params: Readonly<{
     }),
     diagnostics: params.diagnostics,
   };
+  return entry.enabled ? entry : {
+    ...entry,
+    contributionIntrospection: projectPluginCatalogEntrySnapshot(entry).contributions,
+  };
 }
 
 export function projectBundledPluginCatalogEntries(params: Readonly<{
   loadedPlugins: readonly LoadedPlugin[];
-  pluginFailures?: readonly BundledPluginPublicationFailure[];
+  /** Data-only rows retain management of declarations withdrawn before acquisition. */
+  bundledPluginMetadata?: readonly BundledFirstPartyPluginMetadata[];
+  pluginFailures?: readonly BundledPluginAdmissionFailure[];
   desiredGenerationByPluginId?: Readonly<Record<string, string>>;
   excludedPluginIds?: ReadonlySet<string>;
+  pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
 }>): readonly PluginCatalogEntry[] {
   const entries = params.loadedPlugins.flatMap((plugin) => {
     if (params.excludedPluginIds?.has(plugin.pluginId)) return [];
@@ -224,7 +228,7 @@ export function projectBundledPluginCatalogEntries(params: Readonly<{
         resolvedPath: plugin.pluginRootPath,
         manifestPath: plugin.manifestPath,
       },
-      compatibility: { status: 'compatible', diagnostics: [] },
+      compatibility: { status: 'compatible', diagnostics: [...(plugin.admissionDiagnostics ?? [])] },
       install: { mode: 'link', manifestVersion: plugin.manifest.version },
       state: { enabled: true },
     } satisfies PluginStateRecord;
@@ -236,7 +240,8 @@ export function projectBundledPluginCatalogEntries(params: Readonly<{
       record,
       manifest: plugin.manifest,
       manifestPath: plugin.manifestPath,
-      diagnostics: [],
+      diagnostics: plugin.admissionDiagnostics ?? [],
+      enablement: params.pluginEnablementById?.[plugin.pluginId],
     })];
   });
   for (const failure of params.pluginFailures ?? []) {
@@ -265,6 +270,29 @@ export function projectBundledPluginCatalogEntries(params: Readonly<{
       manifest: null,
       manifestPath,
       diagnostics: [failure.diagnostic],
+      enablement: params.pluginEnablementById?.[failure.pluginId]
+        ? { ...params.pluginEnablementById[failure.pluginId], enabled: false }
+        : undefined,
+    }));
+  }
+  const projectedPluginIds = new Set(entries.map(entry => entry.pluginId));
+  for (const metadata of params.bundledPluginMetadata ?? []) {
+    const enablement = params.pluginEnablementById?.[metadata.pluginId];
+    if (projectedPluginIds.has(metadata.pluginId) || params.excludedPluginIds?.has(metadata.pluginId)
+      || !enablement || enablement.enabled) continue;
+    entries.push(buildCatalogEntry({
+      pluginId: metadata.pluginId, desiredGeneration: null, admittedIntegrity: null,
+      rollbackAvailability: 'unavailable', manifest: null, manifestPath: metadata.manifestPath,
+      diagnostics: [], enablement,
+      record: {
+        source: { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted',
+          installPolicy: 'link', resolvedVersion: metadata.packageVersion,
+          resolvedPath: resolveCliRuntimeAssetPath('node_modules', ...metadata.packageName.split('/')),
+          manifestPath: metadata.manifestPath },
+        compatibility: { status: 'compatible', diagnostics: [] },
+        install: { mode: 'link', manifestVersion: metadata.packageVersion },
+        state: { enabled: false },
+      },
     }));
   }
   return Object.freeze(entries.sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
@@ -278,25 +306,6 @@ async function resolvePluginCatalogEntryFromRecord(
   admittedIntegrity: string | null = null,
   approvedAuthorityManifest?: CanonicalPluginManifest,
 ): Promise<PluginCatalogEntry> {
-  if (record.install.mode !== 'managed_install' && record.source.kind !== 'path') {
-    return buildCatalogEntry({
-      pluginId,
-      desiredGeneration,
-      admittedIntegrity,
-      rollbackAvailability,
-      record,
-      manifest: null,
-      manifestPath: record.source.manifestPath,
-      diagnostics: [
-        ...record.compatibility.diagnostics,
-        {
-          code: 'plugin_source_kind_unsupported',
-          message: `Plugin state source kind '${record.source.kind}' is unsupported for non-managed installs; expected 'path'`,
-        },
-      ],
-    });
-  }
-
   const sourceResolution = await resolveInstalledPluginSource({ record, approvedAuthorityManifest });
 
   const resolvedManifest = readResolvedManifest(pluginId, sourceResolution);
@@ -326,11 +335,11 @@ async function resolvePluginCatalogEntryFromRecord(
     record,
     manifest: resolvedManifest.manifest,
     manifestPath: sourceResolution.ok ? sourceResolution.manifestPath : record.source.manifestPath,
-    diagnostics: [
+    diagnostics: [...new Set([
       ...record.compatibility.diagnostics,
       ...resolvedManifest.diagnostics,
       ...daemonEntryDiagnostics,
-    ],
+    ])],
   });
 }
 
@@ -340,36 +349,42 @@ async function projectInstalledPluginCatalog(
   rollbackAvailabilityByPluginId: Readonly<Record<string, 'available' | 'unavailable'>>,
   admittedIntegrityByPluginId: Readonly<Record<string, string>>,
   approvedAuthorityManifestsByPluginId: Readonly<Record<string, CanonicalPluginManifest>>,
+  pluginIds?: readonly string[],
 ): Promise<readonly PluginCatalogEntry[]> {
-  const entries: PluginCatalogEntry[] = [];
-
-  for (const [pluginId, record] of Object.entries(state.plugins)) {
-    entries.push(await resolvePluginCatalogEntryFromRecord(
-      pluginId,
-      record,
-      pluginOccurrenceIds[pluginId]?.immutableGenerationId ?? null,
-      rollbackAvailabilityByPluginId[pluginId] ?? 'unavailable',
-      admittedIntegrityByPluginId[pluginId] ?? null,
-      approvedAuthorityManifestsByPluginId[pluginId],
-    ));
-  }
+  const selectedPluginIds = (pluginIds ? [...new Set(pluginIds)] : Object.keys(state.plugins))
+    .filter((pluginId) => Object.hasOwn(state.plugins, pluginId));
+  const entries = await Promise.all(selectedPluginIds.map((pluginId) => resolvePluginCatalogEntryFromRecord(
+    pluginId,
+    state.plugins[pluginId]!,
+    pluginOccurrenceIds[pluginId]?.immutableGenerationId ?? null,
+    rollbackAvailabilityByPluginId[pluginId] ?? 'unavailable',
+    admittedIntegrityByPluginId[pluginId] ?? null,
+    approvedAuthorityManifestsByPluginId[pluginId],
+  )));
 
   return Object.freeze(entries.sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
 }
 
 export async function readInstalledPluginCatalogSnapshot(params?: Readonly<{
   happyHomeDir?: string;
-}>): Promise<Readonly<{ revision: number; entries: readonly PluginCatalogEntry[] }>> {
+  pluginIds?: readonly string[];
+}>): Promise<Readonly<{
+  revision: number;
+  bundledPluginEnabledById: Readonly<Record<string, boolean>>;
+  entries: readonly PluginCatalogEntry[];
+}>> {
   const stateStore = createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir });
   const snapshot = await stateStore.readSnapshot();
   return Object.freeze({
     revision: snapshot.revision,
+    bundledPluginEnabledById: snapshot.bundledPluginEnabledById,
     entries: await projectInstalledPluginCatalog(
       snapshot.state,
       snapshot.pluginOccurrenceIds,
       snapshot.rollbackAvailabilityByPluginId,
       snapshot.admittedIntegrityByPluginId,
       snapshot.approvedAuthorityManifestsByPluginId,
+      params?.pluginIds,
     ),
   });
 }
@@ -382,8 +397,9 @@ export async function readInstalledPluginCatalogEntry(params: Readonly<{
   pluginId: string;
   happyHomeDir?: string;
 }>): Promise<PluginCatalogEntry | null> {
-  const entries = await readInstalledPluginCatalog({ happyHomeDir: params.happyHomeDir });
-  return entries.find((entry) => entry.pluginId === params.pluginId) ?? null;
+  const { entries } = await readInstalledPluginCatalogSnapshot({ happyHomeDir: params.happyHomeDir,
+    pluginIds: [params.pluginId] });
+  return entries[0] ?? null;
 }
 
 /**
@@ -406,7 +422,7 @@ async function submitPluginInstallChange(params: Readonly<{
   if (change.kind !== 'committed') {
     return {
       ok: false,
-      diagnostics: [pluginChangeDiagnostic(change)],
+      diagnostics: [describeUserPluginChangeFailure(change)],
       change,
     };
   }
@@ -676,7 +692,7 @@ export async function rollbackPluginFromCatalog(params: Readonly<{
   if (change.kind !== 'committed') {
     return {
       ok: false,
-      diagnostics: [pluginChangeDiagnostic(change)],
+      diagnostics: [describeUserPluginChangeFailure(change)],
     };
   }
 

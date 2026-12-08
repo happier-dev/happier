@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFile, lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolveMutagenRepositoryKey } from './mutagen_project.mjs';
@@ -8,8 +9,9 @@ import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
   resolveDevTargetMutagenRuntime,
 } from './mutagen_runtime.mjs';
-import { posixQuote } from './remote_commands.mjs';
-import { runDevTargetControlProcess } from './sync_project.mjs';
+import { posixQuote, renderCommandReplicaOwner } from './remote_commands.mjs';
+import { runDevTargetControlProcess, withCommandReplicaLifecycleLock, withDevTargetSyncProjectLifecycleLock } from './sync_project.mjs';
+import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences } from './historical_temp_roots.mjs';
 
 const COMMAND_STATE_PREFIX = 'commands-';
 
@@ -40,102 +42,275 @@ function isSiblingReplicaTarget(target, name) {
 
 // The worker-side producer writes .happier/command-replica.json naming the
 // replica root. A directory without that exact owner record is never deleted.
-function buildRemoteCommandReplicaRemovalCommand(repoDirs) {
-  return [
-    'set -u',
-    ...repoDirs.map((repoDir) => {
-      const dir = posixQuote(repoDir);
-      const owner = posixQuote(`"repoDir":${JSON.stringify(repoDir)}`);
-      return (
-        `if [ ! -e ${dir} ]; then :; elif grep -qF -- ${owner} ${posixQuote(`${repoDir}/.happier/command-replica.json`)} 2>/dev/null; ` +
-        `then rm -rf -- ${dir} || exit 1; else printf '%s\\n' ${posixQuote(`unowned ${repoDir}`)} >&2; fi`
-      );
-    }),
-  ].join('\n');
+function buildRemoteCommandReplicaRemovalCommand(targets, dryRun) {
+  const entry = posix.join(targets[0].executorRepoDir, 'apps/stack/scripts/utils/dev_targets/command_replica_retirement.mjs');
+  return `node ${posixQuote(entry)} --retire-worker-replicas ${dryRun ? '--dry-run' : '--apply'} <<'HAPPIER_REPLICAS'\n`
+    + JSON.stringify(targets.map(({ repoDir, executorRepoDir, idle }) => ({ repoDir, executorRepoDir, idle })))
+    + '\nHAPPIER_REPLICAS\n';
+}
+
+// The controller owns synchronization lifetime; the worker owns process use.
+// Observe once per worker batch, never once per replica. Unknown visibility
+// retains the batch. No worker-side sweep is authorized by disk pressure.
+export async function retireWorkerCommandReplicas(targets, { dryRun = false, procRoot = '/proc', now = Date.now() } = {}) {
+  let references;
+  try { references = observeHistoricalTempProcessReferences(procRoot, process.getuid()); }
+  catch (error) { return [`observation-unavailable ${error.message}`, ...targets.map(target => `retained ${target.repoDir}`)]; }
+  const lines = [];
+  for (const target of targets) {
+    const root = target.repoDir;
+    const marker = join(root, '.happier/command-replica.json');
+    if (!isSiblingReplicaTarget({ ...target, platform: 'posix', ssh: 'worker' }, basename(root))) {
+      lines.push(`unowned ${root}`); continue;
+    }
+    try {
+      const info = await lstat(root);
+      const markerInfo = await lstat(marker);
+      if (!info.isDirectory() || !(await lstat(join(root, '.happier'))).isDirectory() || !markerInfo.isFile()
+        || (await readFile(marker, 'utf8')).trim() !== renderCommandReplicaOwner(target)) {
+        lines.push(`unowned ${root}`); continue;
+      }
+      if ((target.idle && markerInfo.mtimeMs >= now - HISTORICAL_TEMP_RETENTION_MS)
+        || references.paths.some(path => path === root || path.startsWith(root + '/'))
+        || references.identities.has(`${info.dev}:${info.ino}`)) {
+        lines.push(`retained ${root}`); continue;
+      }
+      lines.push(`candidate ${root}`);
+      if (dryRun) continue;
+      await rm(root, { recursive: true });
+      lines.push(`removed ${root}`);
+    } catch (error) {
+      if (error.code === 'ENOENT' && !await pathExists(root)) lines.push(`absent ${root}`);
+      else lines.push(`retained ${root}`);
+    }
+  }
+  return lines;
 }
 
 const RETIREMENT_STATE = 'retirement.v1.json';
+
+async function writeRetirementRecord(path, record) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(record)}\n`);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function readJson(file) {
+  return JSON.parse(await readFile(file, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return 'null';
+    throw error;
+  }));
+}
+
+async function removedRepositorySources(stackDir, executor, runtime) {
+  const sources = new Set();
+  for (const entry of await readdir(stackDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(COMMAND_STATE_PREFIX)) continue;
+    const name = entry.name.slice(COMMAND_STATE_PREFIX.length);
+    if (name) sources.add(join(dirname(executor), name));
+  }
+  const repositoriesDir = join(runtime.mutagenDir, 'repositories');
+  const projects = await readdir(repositoriesDir, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const entry of projects) {
+    if (!entry.isDirectory()) continue;
+    const project = await readFile(join(repositoriesDir, entry.name, 'mutagen.yml'), 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    // Read the canonical generator's JSON alpha strings, not arbitrary YAML.
+    // A project can repeat its source once per worker; standby projects do not
+    // have this generated header and cannot become command-replica candidates.
+    if (!project.includes('# Generated by hstack. User configuration lives in dev-targets.json.')) continue;
+    let alphas;
+    try { alphas = new Set([...project.matchAll(/^    alpha: (.+)$/gm)].map(match => JSON.parse(match[1]))); }
+    catch { continue; }
+    if (alphas.size !== 1) continue;
+    const [sourceDir] = alphas;
+    if (typeof sourceDir !== 'string' || !isAbsolute(sourceDir) || /[\0\r\n]/.test(sourceDir)
+      || resolveMutagenRepositoryKey(sourceDir) !== entry.name) continue;
+    sources.add(resolve(sourceDir));
+  }
+  const removed = [];
+  for (const sourceDir of sources) {
+    if (sourceDir === executor) continue;
+    if (!(await pathExists(sourceDir))) removed.push({ sourceDir });
+    else {
+      // Reuse the run owner's documented one-day recovery margin (builds
+      // <=3h, watchers <=2h). Worker completion refreshes the replica marker;
+      // a live process always wins over either timestamp.
+      const state = await lstat(join(stackDir, `${COMMAND_STATE_PREFIX}${basename(sourceDir)}`, 'dev-targets.json')).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (state?.mtimeMs < Date.now() - HISTORICAL_TEMP_RETENTION_MS) removed.push({ sourceDir, idle: true });
+    }
+  }
+  return removed;
+}
 
 // `git worktree remove` cannot reach the controller state, the one-way
 // Mutagen sessions or the source+dependency replica a sibling dispatch left on
 // every worker (about 5 GB each; mac2-linux filled twice, 2026-10-27/29).
 // Workers cannot observe the checkout's absence, so the dispatching controller
-// retires them. Each worker is retired once; one that cannot be reached keeps
-// only its own share pending for a later pass.
-export async function retireRemovedCommandRepositories(
-  { stackDir, executorRepoRoot, env = process.env },
+// retires them. Each pass verifies every worker share, including previously
+// completed ones: replicas can reappear while other workers remain pending.
+export async function withCommandReplicaLifecycle({ stackDir, sourceDirs, env = process.env }, fn) {
+  // A stable order keeps batch retirement and simultaneous admissions from
+  // acquiring the same source locks in opposite orders.
+  const sources = [...new Set(sourceDirs.map(source => resolve(source)))].sort();
+  const acquire = index => index === sources.length ? fn()
+    : withCommandReplicaLifecycleLock({ stackBaseDir: stackDir, sourceDir: sources[index], env }, () => acquire(index + 1));
+  return await acquire(0);
+}
+
+export async function retireRemovedCommandRepositories(options, dependencies = {}) {
+  const { stackDir, executorRepoRoot, env = process.env, repositories } = options;
+  const executor = resolve(executorRepoRoot);
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, env });
+  const selected = repositories ?? await removedRepositorySources(stackDir, executor, runtime);
+  return await withCommandReplicaLifecycle({ stackDir, sourceDirs: selected.map(item => item.sourceDir), env }, async () => {
+    const eligible = [];
+    for (const selection of selected) {
+      if (selection.idle) {
+        const state = await lstat(join(stackDir, `${COMMAND_STATE_PREFIX}${basename(selection.sourceDir)}`, 'dev-targets.json'))
+          .catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (!state || state.mtimeMs >= Date.now() - HISTORICAL_TEMP_RETENTION_MS) continue;
+      } else if (!repositories && await pathExists(selection.sourceDir)) continue;
+      eligible.push(selection);
+    }
+    return await retireCommandRepositories({ ...options, repositories: eligible }, dependencies);
+  });
+}
+
+async function retireCommandRepositories(
+  { stackDir, executorRepoRoot, env = process.env, repositories, dryRun = false },
   { runProcess = runDevTargetControlProcess } = {},
 ) {
   const executor = resolve(executorRepoRoot);
-  const removed = [];
-  for (const entry of await readdir(stackDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith(COMMAND_STATE_PREFIX)) continue;
-    const name = entry.name.slice(COMMAND_STATE_PREFIX.length);
-    const sourceDir = join(dirname(executor), name);
-    if (!name || sourceDir === executor || (await pathExists(sourceDir))) continue;
-    const stateDir = join(stackDir, entry.name);
-    const readJson = async file => JSON.parse(await readFile(join(stateDir, file), 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return 'null';
-      throw error;
-    }));
-    const config = await readJson('dev-targets.json');
-    const doneTargets = new Set((await readJson(RETIREMENT_STATE))?.doneTargets ?? []);
-    removed.push({ name, sourceDir, stateDir, doneTargets, failed: false,
-      targets: (config?.targets ?? []).filter(target => isSiblingReplicaTarget(target, name) && !doneTargets.has(target.name)) });
-  }
-  if (removed.length === 0) return { retired: [], pending: {} };
-
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, env });
+  const removed = [];
+  for (const selection of repositories) {
+    if (typeof selection.sourceDir !== 'string' || !isAbsolute(selection.sourceDir)
+      || /[\0\r\n]/.test(selection.sourceDir)) throw new Error('[dev-targets] retirement requires an absolute source');
+    const sourceDir = resolve(selection.sourceDir);
+    if (sourceDir === executor) throw new Error('[dev-targets] executor repository cannot be retired');
+    const name = basename(sourceDir);
+    // commands-* belongs only to sibling dispatch. Nested historical scratch
+    // sources have project evidence, but do not inherit a sibling's targets.
+    const candidateStateDir = dirname(sourceDir) === dirname(executor) ? join(stackDir, `${COMMAND_STATE_PREFIX}${name}`) : null;
+    const stateDir = candidateStateDir && await pathExists(candidateStateDir) ? candidateStateDir : null;
+    const config = stateDir ? await readJson(join(stateDir, 'dev-targets.json')) : null;
+    const doneTargets = new Set();
+    removed.push({ name, sourceDir, stateDir, doneTargets, failed: false, idle: selection.idle === true, sessionIds: selection.sessionIds,
+      targets: selection.sessionIds ? [] : (selection.targets ?? config?.targets ?? [])
+        .filter(target => isSiblingReplicaTarget(target, name))
+        .map(target => ({ ...target, idle: selection.idle === true })) });
+  }
+  if (removed.length === 0) {
+    return dryRun ? { candidates: [], sessions: [], pending: {} } : { retired: [], pending: {}, terminated: [] };
+  }
+
   const listed = await runProcess({ label: '', command: 'mutagen',
     args: ['sync', 'list', '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
-  if (listed?.code !== 0) throw new Error('[dev-targets] Mutagen session inventory failed for removed sibling checkouts');
+  if (listed?.code !== 0) throw new Error('[dev-targets] Mutagen session inventory failed for retired command repositories');
   const sessions = JSON.parse(listed.out || '[]');
-  for (const repository of removed) {
+  if (!Array.isArray(sessions)) throw new Error('[dev-targets] invalid Mutagen session inventory');
+  const ownedSessions = repository => sessions.filter(session => session.alpha?.protocol === 'local'
+    && resolve(session.alpha.path ?? '') === repository.sourceDir && session.mode === 'one-way-replica'
+    && session.labels?.['io.mutagen.project'] && session.identifier
+    && (!repository.sessionIds || repository.sessionIds.includes(session.identifier)));
+  const pending = {};
+  const candidates = [];
+  if (!dryRun) {
+    // Keep the latest attempt's destinations before either termination or removal.
+    // Failed attempts are retried from live ownership evidence, never from this manifest.
+    await writeRetirementRecord(join(stackDir, 'command-replica-retirement.manifest.jsonl'), {
+      at: new Date().toISOString(),
+      repositories: removed.map(({ sourceDir, targets, sessionIds }) => ({
+        sourceDir, targets: targets.map(({ name, repoDir }) => ({ name, repoDir })), sessionIds,
+      })),
+      sessions: removed.flatMap(repository => ownedSessions(repository).map(session => ({
+        identifier: session.identifier, sourceDir: repository.sourceDir, beta: { host: session.beta?.host, path: session.beta?.path },
+      }))),
+    });
+  }
+  const terminated = [];
+  for (const repository of dryRun ? [] : removed) {
     // Same ownership predicate as the project owner's orphan reconciliation.
-    for (const session of sessions) {
-      if (session.alpha?.protocol !== 'local' || resolve(session.alpha.path ?? '') !== repository.sourceDir
-        || session.mode !== 'one-way-replica' || !session.labels?.['io.mutagen.project'] || !session.identifier) continue;
-      const terminated = await runProcess({ label: 'sync', command: 'mutagen',
-        args: ['sync', 'terminate', session.identifier], env: runtime.env });
-      if (terminated?.code !== 0) repository.failed = true;
+    const sourceRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: repository.sourceDir, env });
+    for (const session of ownedSessions(repository)) {
+      const result = await withDevTargetSyncProjectLifecycleLock({ stackBaseDir: stackDir, env }, () =>
+        runProcess({ label: 'sync', command: 'mutagen',
+          args: ['sync', 'terminate', session.identifier], env: sourceRuntime.env }));
+      if (result?.code !== 0) {
+        repository.failed = true;
+        pending[`sync:${repository.name}`] = (pending[`sync:${repository.name}`] ?? 0) + 1;
+      } else terminated.push(session.identifier);
     }
   }
 
-  // One SSH per worker covers every removed sibling it may hold.
+  // One SSH per worker covers every removed sibling it may hold. Stream its
+  // removal body: accumulated replicas can exceed the OS argv-string limit.
   const byWorker = new Map();
   for (const repository of removed) {
+    if (repository.failed) continue;
     for (const target of repository.targets) {
-      const key = `${target.sshConfigFile ?? ''}\0${target.ssh}`;
+      const key = `${target.sshConfigFile ?? ''}\0${target.ssh}\0${target.executorRepoDir}`;
       if (!byWorker.has(key)) byWorker.set(key, { target, entries: [] });
       byWorker.get(key).entries.push({ repository, target });
     }
   }
-  const pending = {};
   await Promise.all([...byWorker.values()].map(async ({ target, entries }) => {
     const result = await runProcess({ label: `remote:${target.name}`, command: 'ssh', args: [
       ...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []), '-o', 'BatchMode=yes', target.ssh,
-      buildRemoteCommandReplicaRemovalCommand(entries.map(entry => entry.target.repoDir)),
-    ], env });
-    if (result?.code === 0) for (const entry of entries) entry.repository.doneTargets.add(entry.target.name);
-    else pending[target.name] = entries.length;
+      'sh -s',
+    ], input: buildRemoteCommandReplicaRemovalCommand(entries.map(entry => entry.target), dryRun), env });
+    const verified = new Set((result?.out ?? '').split('\n'));
+    for (const { repository, target: replica } of entries) {
+      if (result?.code === 0) {
+        if (dryRun) {
+          if (verified.has(`candidate ${replica.repoDir}`)) {
+            candidates.push({ target: replica.name, repoDir: replica.repoDir });
+            continue;
+          }
+          if (verified.has(`absent ${replica.repoDir}`)) continue;
+        } else if (verified.has(`removed ${replica.repoDir}`) || verified.has(`absent ${replica.repoDir}`)) {
+          repository.doneTargets.add(replica.name);
+          continue;
+        }
+      }
+      pending[replica.name] = (pending[replica.name] ?? 0) + 1;
+    }
   }));
+  if (dryRun) {
+    candidates.sort((left, right) => left.repoDir.localeCompare(right.repoDir) || left.target.localeCompare(right.target));
+    return { candidates, sessions: removed.flatMap(repository => ownedSessions(repository).map(session => session.identifier)), pending };
+  }
 
   const retired = [];
   for (const repository of removed) {
+    if (repository.sessionIds) continue;
     const complete = !repository.failed && repository.targets.every(target => repository.doneTargets.has(target.name));
     if (!complete) {
-      if (repository.doneTargets.size > 0) {
+      if (repository.stateDir) {
         const file = join(repository.stateDir, RETIREMENT_STATE);
-        await writeFile(`${file}.${process.pid}.tmp`, `${JSON.stringify({ version: 1, doneTargets: [...repository.doneTargets].sort() })}\n`);
-        await rename(`${file}.${process.pid}.tmp`, file);
+        await writeRetirementRecord(file, { version: 1, doneTargets: [...repository.doneTargets].sort() });
       }
       continue;
     }
-    await rm(join(runtime.mutagenDir, 'repositories', resolveMutagenRepositoryKey(repository.sourceDir)), { recursive: true, force: true });
-    await rm(repository.stateDir, { recursive: true, force: true });
-    retired.push(repository.name);
+    await withDevTargetSyncProjectLifecycleLock({ stackBaseDir: stackDir, env }, async () => {
+      await rm(join(runtime.mutagenDir, 'repositories', resolveMutagenRepositoryKey(repository.sourceDir)), { recursive: true, force: true });
+      if (repository.stateDir) await rm(repository.stateDir, { recursive: true, force: true });
+      retired.push(repository.name);
+    });
   }
-  return { retired, pending };
+  return { retired, pending, terminated };
 }
 
 // Retirement reaches every worker a removed sibling may hold, including ones
@@ -153,7 +328,18 @@ function processAlive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
-async function main([stackDir, executorRepoRoot]) {
+async function main([stackDir, executorRepoRoot, mode]) {
+  if (stackDir === '--retire-worker-replicas') {
+    const targets = JSON.parse(await readFile('/dev/stdin', 'utf8'));
+    const lines = await retireWorkerCommandReplicas(targets, { dryRun: executorRepoRoot !== '--apply' });
+    process.stdout.write(lines.join('\n') + '\n');
+    return;
+  }
+  if (mode === '--dry-run') {
+    const report = await retireRemovedCommandRepositories({ stackDir, executorRepoRoot, dryRun: true });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return;
+  }
   const lock = join(stackDir, 'command-replica-retirement.lock');
   const holder = Number((await readFile(lock, 'utf8').catch(() => '')).trim());
   if (Number.isSafeInteger(holder) && holder > 0 && processAlive(holder)) return;

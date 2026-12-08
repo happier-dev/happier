@@ -1,6 +1,21 @@
-export type SessionControlJsonEnvelope =
-  | Readonly<{ v: 1; ok: true; kind: string; data: unknown }>
-  | Readonly<{ v: 1; ok: false; kind: string; error: unknown }>;
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionOperationListV2Request } from '@happier-dev/protocol/actions/operations/v1';
+
+export type CliOperationRequestIdentity = NonNullable<ActionOperationListV2Request['requestIdentity']>;
+
+type SessionControlJsonPayload = (
+  | Readonly<{
+    ok: true;
+    kind: string;
+    data: unknown;
+    operationRequestIdentity?: CliOperationRequestIdentity;
+  }>
+  | Readonly<{ ok: false; kind: string; error: unknown }>
+) & Pick<ActionExecuteResult, 'automationNotices'>;
+
+export type SessionControlJsonEnvelope = Readonly<{ v: 1 }> & SessionControlJsonPayload;
+
+export type SessionControlExitCode = 0 | 1 | 2 | 3 | 4 | 5;
 
 export function wantsJson(argv: readonly string[]): boolean {
   return argvBeforeOptionTerminator(argv).includes('--json');
@@ -45,15 +60,14 @@ export async function writeJsonStdout(
 }
 
 export async function printJsonEnvelope(
-  payload:
-    | Readonly<{ ok: true; kind: string; data: unknown }>
-    | Readonly<{ ok: false; kind: string; error: unknown }>,
-  opts?: Readonly<{ exitCode?: 0 | 1 | 2 }>,
+  payload: SessionControlJsonPayload,
+  opts?: Readonly<{ exitCode?: SessionControlExitCode }>,
 ): Promise<void> {
   // Stable exit codes for automation:
   // - 0: success
   // - 1: expected failure
   // - 2: unexpected failure
+  // Finite Action --wait only: 3 approval held, 4 Machine offline, 5 uncertain.
   const desired =
     typeof opts?.exitCode === 'number'
       ? opts.exitCode

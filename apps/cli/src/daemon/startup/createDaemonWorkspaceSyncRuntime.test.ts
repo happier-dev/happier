@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { deriveWorkspaceSyncEndpointId } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
+import type { WorkspaceSyncRelationshipV1 } from '@/workspaces/sync/workspaceSyncTypes';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
 import {
@@ -54,7 +55,7 @@ function session(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 function snapshot(
-  relationships = [relationship],
+  relationships: WorkspaceSyncRelationshipV1[] = [relationship],
   graphRevision: number | 'absent' = 1,
 ): ActiveProjectAccountRowsSnapshot {
   return {
@@ -134,8 +135,9 @@ function boundaries(options: Readonly<{
     return { engineVersion: '0.18.1', protocolEpoch: 'external-stream-v1' };
   });
   const ensureInstalledComponent = vi.fn(async (input: Readonly<{ validatePayload(payloadRoot: string): unknown }>) => {
-    await input.validatePayload('/installed/version');
-    return { currentPath: '/installed/current', resolvedCurrentPath: '/installed/version' } as any;
+    const result = await input.validatePayload('/installed/version');
+    return { currentPath: '/installed/current', resolvedCurrentPath: '/installed/version',
+      validatedPayload: { root: '/installed/version', result } } as any;
   });
   const resolveDataLayout = vi.fn(() => ({ rootDir: '/daemon/workspace-sync/mutagen', dataDir: '/daemon/workspace-sync/mutagen/data', brokerDir: '/daemon/workspace-sync/mutagen/broker' }));
   const unsubscribeProjects = vi.fn();
@@ -189,6 +191,52 @@ function boundaries(options: Readonly<{
 }
 
 describe('createDaemonWorkspaceSyncRuntime', () => {
+  it('holds recovery-paused links across unchanged Project snapshots and retries once after desired state changes', async () => {
+    const harness = boundaries();
+    harness.activateRelationships();
+    await harness.command({ t: 'pause' });
+    // The remote recovery RPC is the process boundary; runtime, controller and
+    // native adapter reconciliation remain real beneath Project publication.
+    const recover = vi.fn<NonNullable<DaemonWorkspaceSyncRuntimeDependencies['recoverConflictResolutionAtTarget']>>(async request => {
+      if (request.targetMachineId === 'machine-2') {
+        throw Object.assign(new Error('Restored caller has no isolated agent'), { code: 'agent_isolation_unavailable' });
+      }
+      return { status: 'settled' };
+    });
+    const runtime = createDaemonWorkspaceSyncRuntime({ ...harness.deps, recoverConflictResolutionAtTarget: recover });
+    try {
+      await runtime.start();
+      expect(recover.mock.calls.filter(([request]) => request.targetMachineId === 'machine-2')).toHaveLength(1);
+      recover.mockClear();
+      await runtime.managedWorkspaceSync.pause(relationship.relationshipId);
+      for (let revision = 2; revision <= 4; revision += 1) {
+        // A status viewer must not erase a controller-owned hold with the
+        // native engine's paused projection, which has no refusal code.
+        await runtime.managedWorkspaceSync.watchStatuses({});
+        harness.publishSnapshot({ ...snapshot([{ ...relationship, updatedAtMs: revision }], revision), loadedAtMs: revision });
+        await runtime.whenProjectsSettled({ graphRevision: revision, scopeKey: 'account-1' });
+      }
+      expect(recover).not.toHaveBeenCalled();
+
+      // The old native session has been removed before replacing its runtime
+      // definition; recovery still refuses, so no new session may start.
+      await harness.command({ t: 'terminate' });
+      harness.publishSnapshot(snapshot([{ ...relationship, mode: 'mirror_exactly', updatedAtMs: 5 }], 5));
+      await runtime.whenProjectsSettled({ graphRevision: 5, scopeKey: 'account-1' });
+      expect(recover.mock.calls.filter(([request]) => request.targetMachineId === 'machine-2')).toHaveLength(1);
+
+      recover.mockClear();
+      harness.publishSnapshot(snapshot([{ ...relationship, mode: 'mirror_exactly', enabled: false, updatedAtMs: 6 }], 6));
+      await runtime.whenProjectsSettled({ graphRevision: 6, scopeKey: 'account-1' });
+      expect(recover).not.toHaveBeenCalled();
+      harness.publishSnapshot(snapshot([{ ...relationship, mode: 'mirror_exactly', updatedAtMs: 7 }], 7));
+      await runtime.whenProjectsSettled({ graphRevision: 7, scopeKey: 'account-1' });
+      expect(recover.mock.calls.filter(([request]) => request.targetMachineId === 'machine-2')).toHaveLength(1);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
   it('preserves the idle interval across equal Project refreshes without local relationships', async () => {
     const harness = boundaries();
     const foreignRelationships = [{ ...relationship, controllerMachineId: 'machine-2' }];
@@ -270,7 +318,8 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
       expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['sync'] });
       release();
       await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId)).toBeNull();
+      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
       expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' });
     } finally {
       release();
@@ -296,7 +345,8 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
       await expect(runtime.whenProjectsSettled()).rejects.toThrow('native read unavailable');
       harness.publishSnapshot({ ...changed, loadedAtMs: 3 });
       await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId)).toBeNull();
+      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
     } finally {
       await runtime.stop();
     }
@@ -476,7 +526,7 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     }
   });
 
-  it('terminates disabled Project relationships, recreates them on enable, and terminates them on removal', async () => {
+  it('pauses disabled Project relationships, resumes them on enable, and terminates them on removal', async () => {
     const harness = boundaries();
     const runtime = createDaemonWorkspaceSyncRuntime(harness.deps);
     await runtime.start();
@@ -486,19 +536,27 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
 
     harness.publishSnapshot(snapshot([{ ...relationship, enabled: false, updatedAtMs: 2 }], 2));
     await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-    await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([]);
-    await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId)).resolves.toBeNull();
+    await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([
+      expect.objectContaining({ relationshipId: relationship.relationshipId, state: 'paused' }),
+    ]);
+    await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+      .resolves.toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'pause' }), undefined, relationship.relationshipId);
+    expect(harness.command).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'terminate' }), expect.anything());
 
     harness.command.mockClear();
     harness.publishSnapshot(snapshot([{ ...relationship, updatedAtMs: 3 }], 3));
     await runtime.whenProjectsSettled({ graphRevision: 3, scopeKey: 'account-1' });
     await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
       .resolves.toMatchObject({ state: 'watching' });
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'resume' }), undefined, relationship.relationshipId);
+    expect(harness.command).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'create' }), expect.anything(), expect.anything());
 
     harness.command.mockClear();
     harness.publishSnapshot(snapshot([], 4));
     await runtime.whenProjectsSettled({ graphRevision: 4, scopeKey: 'account-1' });
     await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([]);
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'terminate' }), undefined, undefined);
     await runtime.stop();
   });
 
@@ -833,10 +891,35 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     }
   });
 
+  it('opens a captured member endpoint without traversing its root as the daemon', async () => {
+    const harness = boundaries();
+    const stream = new PassThrough();
+    // Native process boundary owns root verification and the rooted child.
+    const openPrivateLocalWorkspaceAgentStream = vi.fn(async () => ({ stream, stop: async () => undefined }));
+    const runtime = createDaemonWorkspaceSyncRuntime({
+      ...harness.deps,
+      openPrivateLocalWorkspaceAgentStream,
+    });
+    try {
+      await runtime.start();
+      harness.activateRelationships();
+      await runtime.whenProjectsSettled();
+      await expect(runtime.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId(relationship.relationshipId, 'alpha') }))
+        .resolves.toBe(stream);
+      expect(harness.deps.launchLocalAgent).not.toHaveBeenCalled();
+    } finally {
+      await runtime.stop();
+    }
+  });
+
   it('forwards broker open cancellation into the controller machine-carrier path', async () => {
     const harness = boundaries();
     const stopped = Object.assign(new Error('test transport stopped'), { code: 'cancelled' });
-    const openMachineCarrierTunnel = vi.fn(async () => { throw stopped; });
+    let transportSignal: AbortSignal | undefined;
+    const openMachineCarrierTunnel = async (input: Readonly<{ signal?: AbortSignal }>) => {
+      transportSignal = input.signal;
+      throw stopped;
+    };
     const runtime = createDaemonWorkspaceSyncRuntime({
       ...harness.deps,
       openMachineCarrierTunnel,
@@ -854,7 +937,7 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
       expiresAtMs: Date.now() + 1_000,
       signal: abort.signal,
     })).rejects.toBe(stopped);
-    expect(openMachineCarrierTunnel).toHaveBeenCalledWith(expect.objectContaining({ signal: abort.signal }));
+    expect(transportSignal).toBe(abort.signal);
     await runtime.stop();
   });
 

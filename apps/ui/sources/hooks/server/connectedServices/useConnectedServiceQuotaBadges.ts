@@ -5,7 +5,7 @@ import { computeConnectedServiceQuotaSummaryBadges } from '@/sync/domains/connec
 import type {
   ConnectedServiceQuotaProfileRefInput,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
-import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 
 import {
   useConnectedServiceQuotaSnapshots,
@@ -17,15 +17,24 @@ type UseConnectedServiceQuotaBadgesOptions = Readonly<{
 }>;
 
 const DEFAULT_QUOTA_BADGE_LIMIT = 3;
+const EMPTY_QUOTA_SNAPSHOTS = Object.freeze({});
 
 export function useConnectedServiceQuotaBadges(
   profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
   options: UseConnectedServiceQuotaBadgesOptions = {},
 ): Record<string, Array<{ meterId: string; text: string }>> {
-  const settings = useSettingsSelector((settings) => ({
-      connectedServicesQuotaPinnedMeterIdsByKey: settings.connectedServicesQuotaPinnedMeterIdsByKey,
-      connectedServicesQuotaSummaryStrategyByKey: settings.connectedServicesQuotaSummaryStrategyByKey,
-  }));
+  return useConnectedServiceQuotaBadgeState(profiles, options).badgesByKey;
+}
+
+/** Choosers consume the same snapshot read as their badges, including pool-member limits. */
+export function useConnectedServiceQuotaBadgeState(
+  profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
+  options: UseConnectedServiceQuotaBadgesOptions = {},
+) {
+  const settings = useSettingsValues([
+      'connectedServicesQuotaPinnedMeterIdsByKey',
+      'connectedServicesQuotaSummaryStrategyByKey',
+  ]);
   const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
 
   const pinnedByKey = settings.connectedServicesQuotaPinnedMeterIdsByKey;
@@ -34,10 +43,10 @@ export function useConnectedServiceQuotaBadges(
   const fetchPolicy = options.fetchPolicy ?? 'poll';
   // The snapshots hook is the single normalizer for these refs: badges read the
   // keys it already resolved rather than normalizing the same input again.
-  const { profiles: normalizedProfiles, snapshotsByKey } =
+  const { profiles: normalizedProfiles, snapshotsByKey, errorsByKey } =
     useConnectedServiceQuotaSnapshots(profiles, { fetchPolicy });
 
-  return React.useMemo(() => {
+  const badgesByKey = React.useMemo(() => {
     const badgesByKey: Record<string, Array<{ meterId: string; text: string }>> = {};
     if (!quotasEnabled) return badgesByKey;
 
@@ -79,4 +88,6 @@ export function useConnectedServiceQuotaBadges(
     snapshotsByKey,
     strategyByKey,
   ]);
+  return { badgesByKey, snapshotsByKey: quotasEnabled ? snapshotsByKey : EMPTY_QUOTA_SNAPSHOTS,
+    errorsByKey: quotasEnabled ? errorsByKey : EMPTY_QUOTA_SNAPSHOTS };
 }

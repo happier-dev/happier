@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { PluginDescriptorBaseV1Schema } from '../plugins/contributions/_descriptors.js';
 import { InstallableSourceSchema } from './sourceKind.js';
@@ -82,6 +82,9 @@ export type InstallableCatalogEntry = Readonly<{
   kind: InstallableKind;
   capabilityId: z.infer<typeof InstallableCapabilityIdSchema>;
   sourceKind: InstallableDependencyDescriptor['source']['kind'];
+  display: InstallableDependencyDescriptor['display'];
+  description: InstallableDependencyDescriptor['description'];
+  ui?: InstallableDependencyDescriptor['ui'];
   defaultPolicy: InstallableDefaultPolicy;
   experimental: boolean;
 }>;
@@ -94,6 +97,9 @@ export function toInstallableCatalogEntry(
     kind: descriptor.kind,
     capabilityId: descriptor.capabilityId,
     sourceKind: descriptor.source.kind,
+    display: descriptor.display,
+    description: descriptor.description,
+    ...(descriptor.ui ? { ui: descriptor.ui } : {}),
     defaultPolicy: descriptor.defaultPolicy,
     experimental: descriptor.stability.experimental,
   });

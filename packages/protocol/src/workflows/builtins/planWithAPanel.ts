@@ -6,10 +6,11 @@ const plannerPrompt = 'Draft a read-only plan for the supplied request. Explain 
 export const PLAN_WITH_A_PANEL_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: [
-    { name: 'request', valueType: 'string', required: true },
-    { name: 'engines', valueType: 'json', required: false, optionsSourceId: 'execution.backends.enabled' },
-    { name: 'participants', valueType: 'json', required: false, multiple: true, inputType: { hostType: 'agentParticipant' }, conflictsWith: ['engines'] },
-    { name: 'previousRoundContext', valueType: 'json', required: false, default: null },
+    { name: 'request', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.request', fallback: 'Request' },
+      placeholder: { key: 'workflows.builtins.planWithAPanel.inputs.requestPlaceholder', fallback: 'What should the panel plan?' } }, valueType: 'string', required: true },
+    { name: 'engines', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.engines', fallback: 'Planners' } }, valueType: 'json', required: false, optionsSourceId: 'execution.backends.enabled' },
+    { name: 'participants', presentation: { title: { key: 'workflows.builtins.patternInputs.participants', fallback: 'Participants' } }, valueType: 'json', required: false, multiple: true, inputType: { hostType: 'agentParticipant' }, conflictsWith: ['engines'] },
+    { name: 'previousRoundContext', presentation: { title: { key: 'workflows.builtins.patternInputs.previousRoundContext', fallback: 'Previous round' } }, valueType: 'json', required: false, default: null },
   ],
   blocks: [
     {
@@ -28,7 +29,7 @@ export const PLAN_WITH_A_PANEL_WORKFLOW_V1: WorkflowDefinitionV1 = {
       ...agent('synthesis', 'Synthesize the plan', 'planner',
         'Produce the requested plan. Treat planner results as evidence, preserve failed or missing coverage, and resolve disagreements or list them as open questions. Return a document explaining why, risks and open questions, plus a proposed workflow only if valid.',
         [input('request'), input('previousRoundContext'), { ...result('planners'), optional: true }, { ...result('participant-planners'), optional: true }], true),
-      execution: { engine: { role: 'planner' }, executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
+      execution: { roleId: 'planner', executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
       pauseForReview: true,
       result: { kind: 'json', schema: {
         type: 'object', required: ['document'], additionalProperties: false,

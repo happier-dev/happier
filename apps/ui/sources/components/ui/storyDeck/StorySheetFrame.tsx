@@ -21,8 +21,8 @@ const PHONE_SHEET_MAX_RATIO = 0.85;
 const CENTERED_SHEET_MAX_RATIO = 0.9;
 const PHONE_BREAKPOINT = 480;
 
-const DRAG_DISMISS_FRACTION = 0.3;
-const DRAG_VELOCITY_THRESHOLD = 800;
+export const DRAG_DISMISS_FRACTION = 0.3;
+export const DRAG_VELOCITY_THRESHOLD = 800;
 const SHEET_SLIDE_IN_DURATION_MS = 280;
 const SHEET_SLIDE_OUT_DURATION_MS = 240;
 
@@ -167,6 +167,8 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
             style={[
                 isPhoneSheet ? styles.sheetPhone : styles.sheetCentered,
                 { width: sheetWidth, height: sheetMaxHeight, maxHeight: sheetMaxHeight },
+                // A phone sheet reaches the bottom edge and pads the home-indicator inset inside its own surface.
+                isPhoneSheet ? { paddingBottom: modalViewport?.bottomInset ?? insets.bottom } : null,
                 isPhoneSheet ? animatedSheetStyle : null,
                 props.style,
             ]}
@@ -194,7 +196,6 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
             style={[
                 containerStyle,
                 isPhoneSheet ? { width, height } : null,
-                { paddingBottom: isPhoneSheet ? modalViewport?.bottomInset ?? insets.bottom : 0 },
             ]}
             testID={props.testID}
             pointerEvents="box-none"

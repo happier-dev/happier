@@ -1,15 +1,18 @@
-import { isMachineReachableV1, isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { readMachineOnlineGraceMsFromEnv } from '@/utils/sessions/machineUtils';
+import { isMachineRequestReachabilityFailureV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import type { MachinePresenceCounts } from '@/utils/sessions/machineUtils';
+import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { resolveMachinePresence } from './machinePresence';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import type { SessionMachineReachability } from './resolveSessionMachineReachability';
-import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 export type MachineReachabilityScope = ServerAccountScope;
 
 export type MachineRequestReachabilityObservation = Readonly<{
     outcome: 'succeeded' | 'failed';
     observedAtMs: number;
+    /** Completed authenticated RPC reply; direct-route OPTIONS is not an answer. */
+    lastAnsweredAtMs?: number;
 }>;
 
 type MachineRequestObservationInput = MachineReachabilityScope & Readonly<{
@@ -22,35 +25,21 @@ type MachineRequestObservationInput = MachineReachabilityScope & Readonly<{
 type ScopeReachability = {
     relay: Map<string, MachineRequestReachabilityObservation>;
     direct: Map<string, MachineRequestReachabilityObservation>;
-    // A transport withdrawal invalidates retained presence, not Machine identity.
-    // Each fresh ingress/read re-observes only its own Machine in that exact scope.
-    observedSinceWithdrawal?: Set<string>;
 };
 
 // Index the identity parts directly: reads do not rebuild encoded resource keys.
 const scopes = new Map<string, Map<string, ScopeReachability>>();
-type MachinePresence = Parameters<typeof isMachineReachable>[1];
-type DerivedReachability = {
-    serverId: string;
-    accountId: string;
-    machineId: string;
-    active: boolean;
-    activeAt: number | null | undefined;
-    revokedAt: number | null | undefined;
-    observation: MachineRequestReachabilityObservation | null;
-    graceMs: number;
-    evaluatedAtMs: number;
-    reachable: boolean;
-};
-// A row's descriptive verdict is derived again only when its own inputs change.
-// Scope, request failure, revocation and withdrawal remain live checks on every read.
-let derivedReachability = new WeakMap<MachinePresence, DerivedReachability>();
 export type MachineRequestReachabilityChange = Readonly<{
     scope: MachineReachabilityScope;
-    /** Absence means the whole Account's observation changed (withdrawal or retirement). */
+    /** Absence means the whole Account's request observations were retired. */
     machineIds?: readonly string[];
 }>;
-const listeners = new Set<(change: MachineRequestReachabilityChange | null) => void>();
+type ReachabilitySubscription = Readonly<{
+    scope?: MachineReachabilityScope;
+    machineId?: string | null;
+    fact?: 'lastAnsweredAtMs';
+}>;
+const listeners = new Map<(change: MachineRequestReachabilityChange | null) => void, ReachabilitySubscription>();
 const recoveryListeners = new Set<(scope: MachineReachabilityScope, machineId: string) => void>();
 let revision = 0;
 
@@ -74,7 +63,7 @@ function ensureScope(scope: MachineReachabilityScope): ScopeReachability {
 }
 
 function retireEmptyScope(scope: MachineReachabilityScope, state: ScopeReachability | undefined): void {
-    if (!state || state.relay.size > 0 || state.direct.size > 0 || state.observedSinceWithdrawal) return;
+    if (!state || state.relay.size > 0 || state.direct.size > 0) return;
     const accounts = scopes.get(scope.serverId);
     accounts?.delete(scope.accountId);
     if (accounts?.size === 0) scopes.delete(scope.serverId);
@@ -85,31 +74,27 @@ function readObservation(state: ScopeReachability | undefined, machineId: string
     return state && id ? (route ? state.direct : state.relay).get(id) ?? null : null;
 }
 
-function publishReachabilityChange(change: MachineRequestReachabilityChange | null): void {
-    revision += 1;
-    for (const listener of listeners) listener(change);
+function publishReachabilityChange(change: MachineRequestReachabilityChange | null,
+    facts: Readonly<{ reachability?: boolean; answer?: boolean }> = {}): void {
+    if (facts.reachability !== false) revision += 1;
+    for (const [listener, demand] of listeners) {
+        if (demand.fact === 'lastAnsweredAtMs' ? !facts.answer : facts.reachability === false) continue;
+        if (demand.scope && change && (!areServerProfileIdentifiersEquivalent(change.scope.serverId, demand.scope.serverId)
+            || demand.scope.accountId !== change.scope.accountId
+            || demand.machineId && change.machineIds && !change.machineIds.includes(demand.machineId))) continue;
+        listener(change);
+    }
 }
 
-/** Called by the existing Account socket's transport-withdrawal edge. Reconnect alone is not a presence observation. */
-export function withdrawMachinePresenceForScope(scope: MachineReachabilityScope): void {
-    const normalized = normalizeScope(scope);
-    if (!normalized) return;
-    ensureScope(normalized).observedSinceWithdrawal = new Set();
-    publishReachabilityChange({ scope: normalized });
+/** Transport lifecycle adapter: losing the Account socket supplies no new Machine presence fact. */
+export function withdrawMachinePresenceForScope(_scope: MachineReachabilityScope): void {
+    // Keep the last admitted activity and request verdict; only their producers can replace them.
 }
 
-/** Capture before an HTTP read so a pre-withdrawal response cannot restore old presence. */
-export function captureMachinePresenceObservation(scope: MachineReachabilityScope | null): (machineIds: readonly string[]) => void {
-    const normalized = normalizeScope(scope);
-    const state = normalized ? readScope(normalized) : undefined;
-    const captured = state?.observedSinceWithdrawal;
-    return machineIds => {
-        if (!captured || state?.observedSinceWithdrawal !== captured) return;
-        const changedMachineIds: string[] = [];
-        for (const machineId of machineIds) {
-            if (!captured.has(machineId)) { captured.add(machineId); changedMachineIds.push(machineId); }
-        }
-        if (changedMachineIds.length > 0 && normalized) publishReachabilityChange({ scope: normalized, machineIds: changedMachineIds });
+/** Ingress adapter for existing readers; applying their rows/activity already publishes the presence fact. */
+export function captureMachinePresenceObservation(_scope: MachineReachabilityScope | null): (machineIds: readonly string[]) => void {
+    return () => {
+        // No second observation set or publication alongside the activity owner.
     };
 }
 
@@ -126,10 +111,12 @@ function recordMachineRequestObservation(
     const previous = observations.get(id);
     if (previous && previous.observedAtMs > observedAtMs) return;
     if (previous?.outcome === outcome && previous.observedAtMs === observedAtMs) return;
-    observations.set(id, { outcome, observedAtMs });
-    // Retain freshness for late-result ordering without reopening automatic readers.
-    if (previous?.outcome === outcome) return;
-    publishReachabilityChange({ scope: normalized, machineIds: [id] });
+    const lastAnsweredAtMs = outcome === 'succeeded' && !input.route ? observedAtMs : previous?.lastAnsweredAtMs;
+    observations.set(id, { outcome, observedAtMs, ...(lastAnsweredAtMs === undefined ? {} : { lastAnsweredAtMs }) });
+    const reachability = previous?.outcome !== outcome;
+    const answer = previous?.lastAnsweredAtMs !== lastAnsweredAtMs;
+    // Repeated replies update only consumers asking for the answer time, never automatic readers.
+    if (reachability || answer) publishReachabilityChange({ scope: normalized, machineIds: [id] }, { reachability, answer });
 }
 
 export function recordMachineRequestFailed(input: MachineRequestObservationInput): void {
@@ -150,8 +137,15 @@ export function readMachineRequestReachabilityObservation(
     return normalized ? readObservation(readScope(normalized), machineId, route) : null;
 }
 
-export function subscribeMachineRequestReachability(listener: (change: MachineRequestReachabilityChange | null) => void): () => void {
-    listeners.add(listener);
+export function readMachineLastAnsweredAt(scope: MachineReachabilityScope | null | undefined, machineId: string | null | undefined): number | null {
+    return readMachineRequestReachabilityObservation(scope, machineId)?.lastAnsweredAtMs ?? null;
+}
+
+export function subscribeMachineRequestReachability(listener: (change: MachineRequestReachabilityChange | null) => void,
+    demand: ReachabilitySubscription = {}): () => void {
+    const scope = demand.scope ? normalizeScope(demand.scope) : null;
+    if (demand.scope && !scope) return () => {};
+    listeners.set(listener, { ...demand, ...(scope ? { scope } : {}), machineId: demand.machineId?.trim() });
     return () => listeners.delete(listener);
 }
 
@@ -172,14 +166,17 @@ export function readMachineRequestReachabilityRevision(): number {
  */
 export function isMachineReachable(
     scope: MachineReachabilityScope | null | undefined,
-    machine: Readonly<{ id: string; active: boolean; activeAt?: number | null; revokedAt?: number | null }>,
+    machine: MachinePresenceV1 & Readonly<{ id: string }>,
     nowMs: number = Date.now(),
     resolveScopeId?: ProfileScopeResolver,
 ): boolean {
     return resolveMachineReachability(scope, machine, nowMs, resolveScopeId) === 'reachable';
 }
 
-/** Shared presence verdict; unknown never supplies execution admission. */
+/**
+ * Shared presence verdict; a missing Account scope cannot supply execution admission.
+ * A socket lifecycle change retains the last Machine activity, request and revocation facts.
+ */
 export function resolveMachineReachability(
     scope: MachineReachabilityScope | null | undefined,
     machine: Parameters<typeof isMachineReachable>[1],
@@ -187,38 +184,75 @@ export function resolveMachineReachability(
     resolveScopeId?: ProfileScopeResolver,
 ): SessionMachineReachability {
     const normalized = normalizeScope(scope, resolveScopeId);
+    const state = normalized ? readScope(normalized) : undefined;
+    const requestOutcome = readObservation(state, machine.id)?.outcome;
+    if (requestOutcome === 'failed') return 'unreachable';
+    const presence = resolveMachinePresence(machine, nowMs);
+    if (presence === 'unknown') return 'unknown';
+    if (presence === 'offline') return 'unreachable';
     if (!normalized) return 'unknown';
-    const state = readScope(normalized);
-    const observation = readObservation(state, machine.id);
-    const requestOutcome = observation?.outcome;
-    if ((typeof machine.revokedAt === 'number' && Number.isFinite(machine.revokedAt) && machine.revokedAt > 0)
-        || requestOutcome === 'failed') return 'unreachable';
-    const observedSinceWithdrawal = state?.observedSinceWithdrawal;
-    if (observedSinceWithdrawal && !observedSinceWithdrawal.has(machine.id)) return 'unknown';
-    const graceMs = readMachineOnlineGraceMsFromEnv();
-    const previous = derivedReachability.get(machine);
-    const activity = readMachineActivity(machine);
-    const activeAt = activity.activeAt;
-    if (previous && previous.serverId === normalized.serverId && previous.accountId === normalized.accountId
-        && previous.machineId === machine.id && previous.active === activity.active && previous.activeAt === activeAt
-        && previous.revokedAt === machine.revokedAt && previous.observation === observation
-        && previous.graceMs === graceMs
-        && Number.isFinite(nowMs) && nowMs >= previous.evaluatedAtMs
-        // Protocol grace is inclusive. A reachable timed verdict must be re-derived
-        // after that boundary; an expired verdict stays expired as time advances.
-        && (!previous.reachable || graceMs <= 0 || typeof activeAt !== 'number' || !activeAt || !Number.isFinite(activeAt)
-            || Math.max(0, nowMs - activeAt) <= graceMs)) {
-        return previous.reachable ? 'reachable' : 'unreachable';
-    }
-    const reachable = isMachineReachableV1({ machine: { active: activity.active, activeAt, revokedAt: machine.revokedAt }, nowMs, graceMs, requestOutcome });
-    if (Number.isFinite(nowMs)) {
-        derivedReachability.set(machine, {
-            serverId: normalized.serverId, accountId: normalized.accountId, machineId: machine.id,
-            active: activity.active, activeAt, revokedAt: machine.revokedAt, observation,
-            graceMs, evaluatedAtMs: nowMs, reachable,
-        });
-    }
-    return reachable ? 'reachable' : 'unreachable';
+    return 'reachable';
+}
+
+/** Connectivity summaries count the current persistent fleet; retained history is still displayable. */
+export type MachineFleetPresence = Readonly<{
+    member: boolean;
+    online: boolean | null;
+    reachability: SessionMachineReachability;
+}>;
+
+export function resolveMachineFleetPresence(
+    scope: MachineReachabilityScope | null | undefined,
+    machine: Parameters<typeof resolveMachineReachability>[1] & Parameters<typeof isMachineVisibleForLaunchSelection>[0],
+    nowMs?: number,
+    resolveScopeId?: ProfileScopeResolver,
+): MachineFleetPresence {
+    const reachability = resolveMachineReachability(scope, machine, nowMs, resolveScopeId);
+    return { member: isMachineVisibleForLaunchSelection(machine), reachability,
+        online: reachability === 'unknown' ? null : reachability === 'reachable' };
+}
+
+function fleetPresenceBucket(presence: Pick<MachineFleetPresence, 'member' | 'online'> | null | undefined): keyof MachinePresenceCounts | 'other' {
+    if (!presence?.member) return 'other';
+    if (presence.online === null) return 'unknown';
+    return presence.online ? 'online' : 'offline';
+}
+
+/** Count semantic changes to mounted fleet rows without repartitioning unchanged rows. */
+export function createMachineFleetPresenceCounts<Row>() {
+    const buckets = new Map<Row, keyof MachinePresenceCounts>();
+    const counts = { online: 0, offline: 0, unknown: 0 };
+    return {
+        reset() {
+            buckets.clear();
+            counts.online = counts.offline = counts.unknown = 0;
+        },
+        update(row: Row, presence: MachineFleetPresence) {
+            const previous = buckets.get(row);
+            const bucket = fleetPresenceBucket(presence);
+            if (previous === bucket) return;
+            if (previous !== undefined) counts[previous]--;
+            if (bucket === 'other') buckets.delete(row);
+            else {
+                buckets.set(row, bucket);
+                counts[bucket]++;
+            }
+        },
+        read(): MachinePresenceCounts { return { ...counts }; },
+    };
+}
+
+/** All fleet counts and offline folds consume the same membership and connection projection. */
+export function partitionMachineFleetPresence<Row>(rows: readonly Row[], readPresence: (row: Row) => Pick<MachineFleetPresence, 'member' | 'online'> | null | undefined): Readonly<{
+    online: readonly Row[];
+    offline: readonly Row[];
+    unknown: readonly Row[];
+    other: readonly Row[];
+    counts: MachinePresenceCounts;
+}> {
+    const groups = { online: [] as Row[], offline: [] as Row[], unknown: [] as Row[], other: [] as Row[] };
+    for (const row of rows) groups[fleetPresenceBucket(readPresence(row))].push(row);
+    return { ...groups, counts: { online: groups.online.length, offline: groups.offline.length, unknown: groups.unknown.length } };
 }
 
 /** The protocol-owned verdict; a failed request overrides pushed presence until a later reply or reconnect. */
@@ -229,11 +263,12 @@ export function clearMachineRequestReachabilityForMachine(scope: MachineReachabi
     const id = String(machineId ?? '').trim();
     if (!normalized || !id) return;
     const state = readScope(normalized);
+    const answer = state?.relay.get(id)?.lastAnsweredAtMs !== undefined;
     const changed = state?.relay.delete(id) ?? false;
     const directChanged = state?.direct.delete(id) ?? false;
     retireEmptyScope(normalized, state);
     if (changed || directChanged) {
-        publishReachabilityChange({ scope: normalized, machineIds: [id] });
+        publishReachabilityChange({ scope: normalized, machineIds: [id] }, { answer });
     }
     for (const listener of recoveryListeners) listener(scope, machineId);
 }
@@ -246,25 +281,22 @@ export function clearMachineRequestReachabilityForScope(scope: MachineReachabili
     state.relay.clear();
     state.direct.clear();
     retireEmptyScope(normalizedScope, state);
-    publishReachabilityChange({ scope: normalizedScope });
+    publishReachabilityChange({ scope: normalizedScope }, { answer: true });
 }
 
 export function clearMachineRequestReachabilityForTest(): void {
-    derivedReachability = new WeakMap();
     let changed = false;
     for (const accounts of scopes.values()) {
         for (const state of accounts.values()) {
-            changed ||= state.relay.size > 0 || state.direct.size > 0 || state.observedSinceWithdrawal !== undefined;
-            // Retire captured ingress callbacks along with their scope.
-            state.observedSinceWithdrawal = undefined;
+            changed ||= state.relay.size > 0 || state.direct.size > 0;
         }
     }
     scopes.clear();
     if (!changed) return;
-    publishReachabilityChange(null);
+    publishReachabilityChange(null, { answer: true });
 }
 
-// Each test starts with fresh observations: a prior test's Socket teardown must
-// not leave its Home unknown. Vitest's setup runs this only once this module loads.
+// Each test starts with fresh request observations. Vitest's setup registers
+// this reset only once this module loads.
 (globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
     ?.set('machineRequestReachability', clearMachineRequestReachabilityForTest);

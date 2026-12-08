@@ -1,6 +1,6 @@
-import * as z from 'zod/mini';
+import * as z from '../../zodRuntimePolicy.js';
 import { AcpCatalogRecordV1Schema, StoredAcpCatalogRecordV1Schema, StoredAcpCatalogContentV1Schema } from "./catalogSchemasV1.js";
-import type { AcpCatalogRecordV1, AcpCatalogContentV1, StoredAcpCatalogContentV1, AcpCatalogDiagnosticV1 } from "./catalogSchemasV1.js";
+import type { AcpCatalogRecordV1, AcpCatalogContentV1, StoredAcpCatalogContentV1, AcpCatalogDiagnosticV1, AcpCatalogSnapshotV1 } from "./catalogSchemasV1.js";
 export { AcpCatalogRecordV1Schema, StoredAcpCatalogRecordV1Schema, AcpCatalogContentV1Schema, StoredAcpCatalogContentV1Schema, AcpCatalogMigrationContentV1Schema, AcpCatalogRowFailureV1Schema, AcpCatalogRowReadResponseV1Schema, AcpCatalogRowMutationV1Schema, AcpCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateAcpCatalogDirectiveV1Schema, AccountEncryptionMigrateAcpCatalogResultV1Schema } from "./catalogSchemasV1.js";
 export type { AcpCatalogRecordV1, AcpCatalogContentV1, StoredAcpCatalogContentV1, AcpCatalogRowMutationV1, AcpCatalogDiagnosticV1, AcpCatalogSnapshotV1, AccountEncryptionMigrateAcpCatalogDirectiveV1 } from "./catalogSchemasV1.js";
 import tweetnacl from 'tweetnacl';
@@ -125,7 +125,13 @@ function projectStoredAcpCatalogRecordV1(raw: unknown): ReturnType<typeof openAc
   const diagnostics: AcpCatalogDiagnosticV1[] = [];
   for (const { index, parsed } of candidates) {
     if (!parsed.success || ids.get(parsed.data.id) !== 1 || names.get(parsed.data.name) !== 1) {
-      diagnostics.push({ path: `definitions[${index}]`, reason: 'invalid_definition' });
+      const value: unknown = inventory[index];
+      const displayName = value && typeof value === 'object' && !Array.isArray(value)
+        ? [Reflect.get(value, 'title'), Reflect.get(value, 'name'), Reflect.get(value, 'id')]
+          .find((label): label is string => typeof label === 'string' && label.trim().length > 0)
+        : undefined;
+      diagnostics.push({ path: `definitions[${index}]`, reason: 'invalid_definition',
+        ...(displayName ? { displayName } : {}) });
       continue;
     }
     definitions.push(parsed.data);
@@ -146,7 +152,7 @@ export function sealAcpCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
@@ -169,6 +175,7 @@ export function sealAcpCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };
@@ -196,4 +203,16 @@ export function rewriteAcpCatalogSavedSecretRefsV1(record: AcpCatalogRecordV1, r
     env: Object.fromEntries(Object.entries(definition.env).map(([name, value]) =>
       [name, remapValueRefSavedSecretReferencesV1(value, mapping)])),
   })) });
+}
+
+export class AcpCatalogUnavailableError extends Error {
+  readonly code = 'ACP_CATALOG_UNAVAILABLE';
+  constructor(readonly reason: string, readonly revision?: number) { super(`Configured ACP catalog is unavailable: ${reason}`); }
+}
+
+export function requireReadyAcpCatalog(catalog: AcpCatalogSnapshotV1 | undefined): Extract<AcpCatalogSnapshotV1, { status: 'ready' }> {
+  if (!catalog || catalog.status !== 'ready') {
+    throw new AcpCatalogUnavailableError(!catalog ? 'catalog-unobserved' : 'reason' in catalog ? catalog.reason : 'loading');
+  }
+  return catalog;
 }

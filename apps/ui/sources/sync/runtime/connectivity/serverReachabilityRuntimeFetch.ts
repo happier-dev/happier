@@ -1,5 +1,7 @@
+import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from '@/sync/http/requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeRequestBodyHeaders } from '@/sync/http/requestBodyHeaders';
 import { isIdempotentServerRead, withServerReadLifetime, type ServerFetchOptions } from '@/sync/http/client';
 import {
@@ -51,12 +53,15 @@ type ReachableFetchParams = Readonly<{
     url: string;
     init: RequestInit;
     timeoutMs?: number;
+    stopOnOffline?: boolean;
     recoveryRead?: ServerFetchOptions['recoveryRead'];
     signal?: AbortSignal;
     /** Verified request origin; reachability and auth audience remain keyed by serverUrl. */
     runtimeOrigin?: string;
     /** Called after reachability/origin guards pass and immediately before dispatch. */
     onIssued?: () => void;
+    requestOrigin?: ServerFetchOptions['requestOrigin'];
+    requestTraceId?: string;
 }>;
 
 export function runtimeFetchWithServerReachability(params: ReachableFetchParams): Promise<Response>;
@@ -70,7 +75,7 @@ export async function runtimeFetchWithServerReachability<T>(params: ReachableFet
         try {
             return await withServerReadLifetime<T>({ ...params.init, signal: cancellation.signal },
                 (init, consume) => performReachableFetch({ ...params, signal: undefined, init }, consume),
-                consumeResponse, { responseSizeBounded: readPolicy === 'paged' });
+                consumeResponse);
         } finally { cancellation.dispose(); }
     }
     return await performReachableFetch(params, consumeResponse);
@@ -102,6 +107,9 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     const headers = compatibility?.status === 'available'
         ? compatibility.headers
         : stripAccountStoredContentCompatibilityHeader(params.init.headers);
+    const transportOrigin = tryParseUrl(params.runtimeOrigin ?? params.serverUrl);
+    writeHomeRequestOrigin(headers, tryParseUrl(params.url, params.runtimeOrigin ?? params.serverUrl),
+        transportOrigin, params.requestOrigin, params.requestTraceId);
     normalizeRequestBodyHeaders(headers, params.init.body);
     const explicitAuthHeader = headers.get('Authorization') ?? '';
     const bearerTokenFromHeader = (() => {
@@ -159,16 +167,23 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
             ...(params.homeIdentityId ? { homeIdentityId: params.homeIdentityId } : {}),
             signal,
             timeoutMs: params.timeoutMs,
+            stopOnOffline: params.stopOnOffline,
             acceptAuthFailed: true,
         });
         reachability = await reachabilityPromise;
         const probeReportScope = peekServerReachabilityScope(params.serverUrl, effectiveToken);
-        params.onIssued?.();
+        let issued = false;
+        const markIssued = () => {
+            if (issued) return;
+            params.onIssued?.();
+            issued = true;
+        };
         let response: Response;
         try {
-            response = await runtimeFetch(params.url, { ...params.init, headers, signal });
+            response = await fetchWithCredentialRedirectRefusal(params.url, { ...params.init, headers, signal },
+                (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
         } catch (error) {
-            if (!signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);
+            if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);
             throw error;
         }
         const probe = classifyEndpointResponse(response, hasAuth);

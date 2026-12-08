@@ -35,26 +35,68 @@ normalizeActivitySurfaceLocalSettings(localSettingsDefaultsRecord);
 export const localSettingsDefaults: LocalSettings = localSettingsDefaultsRecord;
 Object.freeze(localSettingsDefaults);
 
+export const RETIRED_DESKTOP_OVERLAY_SETTING_KEYS = [
+    'desktopBotConversationPresentation',
+    'desktopOverlayPresentationMode',
+    'desktopOverlayPlacementMode',
+    'desktopOverlayAnchor',
+    'desktopOverlayOffsetX',
+    'desktopOverlayOffsetY',
+    'desktopOverlayEnableDragReposition',
+    'desktopOverlayLockPosition',
+] as const;
+
 const deprecatedLocalSettingKeys = [
+    'mainAppTab',
+    'workspaceLayoutV1',
+    'machineVitalsRangeV1',
+    'sessionMruOrderV1',
+    'personalizeProgressV1',
+    'brandHeroSeenAt',
+    'homeWelcomeSeenAt',
+    'hasCompletedAuthOnce',
+    'homesReconcileAcknowledgedHomeIds',
+    'acknowledgedCliVersions',
+    'petsDismissedCompanionTrayItemKeys',
+    'collapsedGroupKeysV1',
+    'sessionInfoExpandedSectionsV1',
+    'sessionComposerCollapsedBannerKinds',
+    'collectionSpaceV1',
+    'terminalNativeRendererQuarantine',
+    'machinesRailSeenV1',
+    'sessionListFocusedFolderV1',
     'widgetViewerInputSelectionsV1',
     'uiSurfaceExecutableApprovalsV1',
     'editorFocusModeEnabled',
+    'appPaneScopesV1',
+    'recentWorkspaceFilesV1',
+    'filesEditorAiSuggestionUsageV1',
+    'sessionLastMobileSurfaceBySessionId',
+    'projectLastMobileSurfaceByWorkspaceRefId',
+    'projectLastActiveRootPathByWorkspaceRefId',
+    'projectLastActiveWorktreeIdByWorkspaceRefId',
     'commandPaletteEnabled',
     'keyboardShortcutsV2Enabled',
     'keyboardSingleKeyShortcutsEnabled',
     'keyboardShortcutDisabledCommandIdsV1',
     'keyboardShortcutOverridesV1',
     'sessionsListStorageTab',
-] as const;
-
-// 0.2 persisted the chosen pixels together with a proportional-scaling basis.
-// Only exact former defaults at their original basis mean "use the current default".
-const LEGACY_SCALED_PANE_SETTINGS = [
-    { pxKey: 'sidebarWidthPx', basisKey: 'sidebarWidthBasisPx', defaults: [320], basis: 1200 },
-    { pxKey: 'rightPaneWidthPx', basisKey: 'rightPaneWidthBasisPx', defaults: [360, 340], basis: 1200 },
-    { pxKey: 'detailsPaneWidthPx', basisKey: 'detailsPaneWidthBasisPx', defaults: [520], basis: 1200 },
-    { pxKey: 'bottomPaneHeightPx', basisKey: 'bottomPaneHeightBasisPx', defaults: [320], basis: 900 },
-    { pxKey: 'settingsNavSidebarWidthPx', basisKey: 'settingsNavSidebarWidthBasisPx', defaults: [230, 280], basis: 1200 },
+    'sessionsListStorageFilter',
+    ...RETIRED_DESKTOP_OVERLAY_SETTING_KEYS,
+    'desktopOverlayShowWhenRunning',
+    'desktopOverlayShowWhenAttentionRequired',
+    'desktopOverlayShowWhenReady',
+    'desktopOverlayExpandedBehavior',
+    'desktopOverlayInteractiveCollapsed',
+    'desktopOverlayClickAction',
+    'desktopOverlayDensity',
+    'desktopOverlayCompactStyle',
+    'desktopOverlayShowSessionCount',
+    'desktopOverlayAutoHideEnabled',
+    'desktopOverlayAutoHideDelayMs',
+    'desktopOverlayShowPreviewText',
+    'desktopPetOverlayVisibilityModeOverride',
+    'desktopPetOverlayOffset',
 ] as const;
 
 function stripDeprecatedLocalSettingsKeys(settings: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -62,7 +104,6 @@ function stripDeprecatedLocalSettingsKeys(settings: Readonly<Record<string, unkn
     for (const key of deprecatedLocalSettingKeys) {
         delete next[key];
     }
-    for (const { basisKey } of LEGACY_SCALED_PANE_SETTINGS) delete next[basisKey];
     return next;
 }
 
@@ -126,8 +167,16 @@ function syncStringAliasDelta<T extends string>(
 function migrateLegacyDesktopOverlayParseInput(
     settings: LocalSettingsParseRecord,
 ): LocalSettingsParseRecord {
-    if (settings.desktopOverlayExpandedBehavior === 'shortcut_only') {
-        settings.desktopOverlayExpandedBehavior = 'click';
+    const legacyConversationPresentation = settings.desktopBotConversationPresentation;
+    if (settings.desktopNotchConversationPresentation === undefined && legacyConversationPresentation !== undefined) {
+        settings.desktopNotchConversationPresentation = legacyConversationPresentation;
+    }
+    if (settings.desktopOverlayDock === undefined) {
+        const anchor = settings.desktopOverlayAnchor;
+        settings.desktopOverlayDock = settings.desktopOverlayPresentationMode === 'floating_overlay'
+            || anchor === 'bottom_left' || anchor === 'bottom_center' || anchor === 'bottom_right'
+            ? 'floating'
+            : anchor === 'left_center' ? 'left' : anchor === 'right_center' ? 'right' : 'top';
     }
 
     return settings;
@@ -154,12 +203,6 @@ function normalizeLocalSettingsParseInput(settings: unknown): unknown {
     const migrated = migrateLegacyDesktopOverlayParseInput({
         ...(settings as Record<string, unknown>),
     });
-    if (migrated.sessionsListStorageFilter === undefined && migrated.sessionsListStorageTab === 'direct') {
-        migrated.sessionsListStorageFilter = 'direct';
-    }
-    for (const { pxKey, basisKey, defaults, basis } of LEGACY_SCALED_PANE_SETTINGS) {
-        if (migrated[basisKey] === basis && defaults.some(value => value === migrated[pxKey])) delete migrated[pxKey];
-    }
     const next = stripDeprecatedLocalSettingsKeys(migrated);
     if (next.attentionDeviceOverridesV1 === undefined && hasLegacyAttentionDeviceOverrideFields(next)) {
         next.attentionDeviceOverridesV1 = deriveAttentionDeviceOverridesV1FromLegacyLocalSettings({

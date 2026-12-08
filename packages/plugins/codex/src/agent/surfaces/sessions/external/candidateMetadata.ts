@@ -1,22 +1,27 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { readSessionInputPromptUserTextV1, type AgentExternalSessionCandidate,
   type AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { resolveCodexRuntimeHomeEnvironment } from '../../../auth/services/state/sharing/files.js';
+import { resolveCodexRolloutSearchBuildConcurrency } from '../../../rollout/discovery/candidates.js';
 import { homeEntries } from '../../../rollout/discovery/homeEntries.js';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
-import { throwIfCodexExternalSessionInvocationStopped } from './invocationBounds.js';
+import { mapCodexExternalSessionWorkWithConcurrency, throwIfCodexExternalSessionInvocationStopped } from './invocationBounds.js';
 import { assertCodexNativeProxyAvailable } from './nativeProxy.js';
 import type { CodexExternalSessionSource } from './models.js';
 
 /** Native name precedence is shared by discovery and selected-page hydration. */
 export function readCodexNativeCandidateTitle(thread: unknown): string | undefined {
   if (!isRecord(thread)) return undefined;
-  if (typeof thread.name === 'string' && thread.name.trim()) return thread.name.trim();
+  if (typeof thread.name === 'string' && thread.name.trim()) return projectExternalSessionCandidateTitle(thread.name.trim());
   if (typeof thread.preview !== 'string' || !thread.preview.trim()) return undefined;
-  return readSessionInputPromptUserTextV1(thread.preview).replace(/\s+/g, ' ').trim() || undefined;
+  // A preview is the first prompt: its title is the person's words, without Happier's delivery frame.
+  const title = projectExternalSessionCandidateTitle(
+    readSessionInputPromptUserTextV1(thread.preview), { source: 'prompt' });
+  return title || undefined;
 }
 
 function reportNativeMetadataFailure(error: unknown, stage: 'connect' | 'read' | 'dispose'): void {
@@ -61,27 +66,29 @@ export async function hydrateCodexCandidateMetadata(params: Readonly<{
     client = await createCodexNativeAppServerClient({ exec: bounds.exec, logger: bounds.logger,
       processEnv, signal: bounds.signal, transport: { kind: 'daemonProxy' },
       initializeRequestOptions: { signal: bounds.signal, timeoutMs: null } });
-    const candidates: AgentExternalSessionCandidate[] = [];
-    for (const candidate of params.candidates) {
-      throwIfCodexExternalSessionInvocationStopped(bounds);
-      try {
-        const result = await client.request('thread/read', {
-          threadId: candidate.remoteSessionId, includeTurns: false,
-        }, { signal: bounds.signal, timeoutMs: null });
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
-        if (!thread || readExactCodexProviderSessionId(thread.id) !== candidate.remoteSessionId) {
-          throw new Error('Codex native thread metadata identity mismatch');
+    const nativeClient = client;
+    return await mapCodexExternalSessionWorkWithConcurrency(
+      params.candidates,
+      resolveCodexRolloutSearchBuildConcurrency(params.env),
+      async candidate => {
+        try {
+          const result = await nativeClient.request('thread/read', {
+            threadId: candidate.remoteSessionId, includeTurns: false,
+          }, { signal: bounds.signal, timeoutMs: null });
+          const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
+          if (!thread || readExactCodexProviderSessionId(thread.id) !== candidate.remoteSessionId) {
+            throw new Error('Codex native thread metadata identity mismatch');
+          }
+          const title = readCodexNativeCandidateTitle(thread);
+          return title ? { ...candidate, title } : candidate;
+        } catch (error) {
+          throwIfCodexExternalSessionInvocationStopped(bounds);
+          reportNativeMetadataFailure(error, 'read');
+          return candidate;
         }
-        const title = readCodexNativeCandidateTitle(thread);
-        candidates.push(title ? { ...candidate, title } : candidate);
-      } catch (error) {
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        reportNativeMetadataFailure(error, 'read');
-        candidates.push(candidate);
-      }
-    }
-    return candidates;
+      },
+      bounds,
+    );
   } catch (error) {
     throwIfCodexExternalSessionInvocationStopped(bounds);
     reportNativeMetadataFailure(error, 'connect');

@@ -10,25 +10,25 @@ import {
 } from '@/session/external/agentExternalSessionsInvocation';
 import type { ExternalSessionTerminalFollowProjectionAdmission } from '@/session/external/terminalFollowProjection';
 
-import type {
-    HostTerminalTranscriptFollowBinding,
-    HostTerminalTranscriptFollowBindResult,
-    HostTerminalTranscriptFollowService,
+import {
+    createTerminalTranscriptFollowFailureCause,
+    type HostTerminalTranscriptFollowBinding,
+    type HostTerminalTranscriptFollowBindResult,
+    type HostTerminalTranscriptFollowService,
 } from './contract';
 
 function unavailable(
     code: string,
+    retryable = false,
 ): Extract<HostTerminalTranscriptFollowBindResult, { status: 'unavailable' }> {
-    return Object.freeze({ status: 'unavailable', code });
+    return Object.freeze({ status: 'unavailable', code, retryable });
 }
 
-function terminalFollowFailure(
-    code: string,
-    message: string,
-): Error & { code: string } {
-    const error = new Error(message) as Error & { code: string };
-    error.code = code;
-    return error;
+function terminalFollowFailure(code: string, message: string): Error {
+    return Object.assign(new Error(message), {
+        code,
+        failureCause: createTerminalTranscriptFollowFailureCause(code, 'turn'),
+    });
 }
 
 function normalizeTerminalFollowFailure(error: unknown): Error {
@@ -94,8 +94,11 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
         if (failure) throw failure.reason;
     };
 
-    const sourceService: HostTerminalTranscriptFollowService = Object.freeze({
-        async bindProviderSession(request) {
+    const sourceService = {
+        async bindProviderSession(
+            request: Parameters<HostTerminalTranscriptFollowService['bindProviderSession']>[0],
+            sourceOwnsLiveTools: () => boolean,
+        ): Promise<HostTerminalTranscriptFollowBindResult> {
             if (params.signal.aborted || request.signal?.aborted) {
                 const result = unavailable('plugin_operation_aborted');
                 return result;
@@ -160,7 +163,6 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 if (!committedBaseline.complete) {
                     throw terminalFollowFailure('plugin_external_follow_unavailable', 'Committed transcript baseline is incomplete');
                 }
-                const committedLocalIds = committedBaseline.localIds;
                 let admittingSource = true;
                 result = await params.followProviderSession(
                     {
@@ -178,23 +180,12 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                         const isFreshAdmission = event.kind === 'data'
                             && event.phase === undefined
                             && admittingSource && request.replay === 'fresh';
-                        let publishEvent = event;
-                        if (isInitialReplay || isFreshAdmission) {
-                            const items = event.items.filter((item) => {
-                                // Correlation belongs to the current observer even when
-                                // its display row already has durable custody.
-                                if (item.kind === 'source_observation') return true;
-                                const localId = item.localId ?? item.id;
-                                return !committedLocalIds.has(localId);
-                            });
-                            publishEvent = Object.freeze({
-                                ...event,
-                                items: Object.freeze(items),
-                            });
-                        }
+                        const toolPublication = event.kind === 'data' && !isInitialReplay && !sourceOwnsLiveTools()
+                            ? { runtimeOwnsLiveToolEvents: true as const }
+                            : {};
                         try {
                             if (!admittingSource) {
-                                await params.publish(publishEvent, { signal });
+                                await params.publish(event, { signal, ...toolPublication });
                             } else {
                                 const publication =
                                     await invokeBoundedExternalSessionsOperation({
@@ -207,9 +198,11 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                                             deadlineAtMs,
                                         ) => {
                                             try {
-                                                await params.publish(publishEvent, {
+                                                await params.publish(event, {
                                                     signal: publicationSignal,
                                                     deadlineAtMs,
+                                                    ...toolPublication,
+                                                    ...(isInitialReplay || isFreshAdmission ? { replay: true as const } : {}),
                                                 });
                                                 return undefined;
                                             } catch (error) {
@@ -261,14 +254,6 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                             reportFailure(error);
                             throw error;
                         }
-                        if (event.kind === 'data') {
-                            for (const item of event.items) {
-                                const localId = item.localId ?? item.id;
-                                if (localId.trim().length > 0) {
-                                    committedLocalIds.add(localId);
-                                }
-                            }
-                        }
                         if (
                             event.kind === 'terminated'
                             && (
@@ -298,7 +283,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 const code = result.code === 'plugin_operation_deadline_exceeded'
                     ? 'plugin_external_follow_resync_required'
                     : result.code;
-                return unavailable(code);
+                return unavailable(code, result.retryable ?? true);
             }
             if (result.failure) {
                 void result.failure.then(
@@ -343,11 +328,10 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 binding,
             });
         },
-        releaseActiveBindings,
-    });
+    };
 
     type SharedBinding = {
-        references: number;
+        demand: { references: number; sourceToolFollowers: number };
         abort: AbortController;
         acquisition: Promise<HostTerminalTranscriptFollowBindResult>;
     };
@@ -362,8 +346,12 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
             let shared = sharedBindings.get(key);
             if (!shared) {
                 const abort = new AbortController();
-                const acquisition = sourceService.bindProviderSession({ ...request, signal: abort.signal });
-                shared = { references: 0, abort, acquisition };
+                const demand = { references: 0, sourceToolFollowers: 0 };
+                const acquisition = sourceService.bindProviderSession(
+                    { ...request, signal: abort.signal },
+                    () => demand.sourceToolFollowers > 0,
+                );
+                shared = { demand, abort, acquisition };
                 sharedBindings.set(key, shared);
                 const entry = shared;
                 void acquisition.then((result) => {
@@ -373,7 +361,9 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 });
             }
             const entry = shared;
-            entry.references += 1;
+            const needsSourceTools = request.runtimeOwnsLiveToolEvents !== true;
+            entry.demand.references += 1;
+            if (needsSourceTools) entry.demand.sourceToolFollowers += 1;
             let released = false;
             let releasePromise: Promise<void> | null = null;
             const release = (): Promise<void> => {
@@ -381,9 +371,10 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 if (!released) {
                     released = true;
                     request.signal?.removeEventListener('abort', onAbort);
-                    entry.references -= 1;
+                    entry.demand.references -= 1;
+                    if (needsSourceTools) entry.demand.sourceToolFollowers -= 1;
                 }
-                if (entry.references > 0) return Promise.resolve();
+                if (entry.demand.references > 0) return Promise.resolve();
                 if (sharedBindings.get(key) === entry) sharedBindings.delete(key);
                 entry.abort.abort();
                 const attempt = entry.acquisition.then(async (result) => {

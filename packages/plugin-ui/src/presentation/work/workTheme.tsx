@@ -8,6 +8,8 @@ import {
 } from '../../environment/context.js';
 import type { HappierUiPalette, HappierUiTheme } from '../../environment/types.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierTextStepStyle, type HappierPageTextStep } from '../layout/pageText.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { softenHappierWorkColor, type HappierWorkStateColors, type HappierWorkStatusColors } from './workStatus.js';
@@ -52,13 +54,13 @@ export type HappierWorkTheme = Readonly<{
   radii: Readonly<{ control: number; inset: number; card: number }>;
 }>;
 
-function snapshotState(color: string, surface: string): HappierWorkStateColors {
-  return { foreground: color, border: color, background: softenHappierWorkColor(color, 0.1) ?? surface };
+function snapshotState(color: string, surface: string, textForeground: string | undefined): HappierWorkStateColors {
+  return { foreground: color, textForeground, border: color, background: softenHappierWorkColor(color, 0.1) ?? surface };
 }
 
 /**
  * The Work theme from the public theme snapshot (and the page palette, when the host installed one).
- * The snapshot carries one hue per state, so the state tint is that hue at a tenth.
+ * The state tint is the snapshot's marker hue at a tenth.
  */
 export function resolveHappierWorkTheme(
   base: HappierUiTheme,
@@ -79,8 +81,8 @@ export function resolveHappierWorkTheme(
       hover: palette.navigationHover,
       selected: palette.navigationSelected,
       focus: colors.focus,
-      attention: snapshotState(colors.attention, colors.surface),
-      danger: snapshotState(colors.danger, colors.surface),
+      attention: snapshotState(colors.attention, colors.surface, base.statusText?.attention),
+      danger: snapshotState(colors.danger, colors.surface, base.statusText?.danger),
     },
     spacing: { xsmall: base.spacing.xsmall, small: base.spacing.small },
     radii: { control: base.radii.control, inset: base.radii.control, card: base.radii.panel },
@@ -105,11 +107,12 @@ export function useHappierWorkTheme(explicit: HappierWorkTheme | undefined): Hap
 
 /**
  * Geometry of a Work pane's one column, so the live list (Needs you, Working, …) and the
- * configuration sections under it share one left edge.
+ * configuration sections under it share one left edge: the column's text edge (`pageTextInsetPx`), with
+ * row fills on the column's gutter, as the sidebar's rows (owner 2026-12-01: one text edge).
  */
-const contentInsetPx = 8;
+const contentInsetPx = HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 const rowRingPx = 1;
-const rowPaddingPx = 8;
+const rowPaddingPx = HAPPIER_PAGE_METRICS.pageTextInsetPx - contentInsetPx - rowRingPx;
 
 export const HAPPIER_WORK_PANE_METRICS = Object.freeze({
   /** From the pane's edge to the column its rows sit in. */
@@ -120,6 +123,8 @@ export const HAPPIER_WORK_PANE_METRICS = Object.freeze({
   rowPaddingPx,
   /** From the column's edge to a row's text: every row and sub-heading in the pane starts here. */
   rowInsetPx: rowRingPx + rowPaddingPx,
+  /** From the column's edge to a row's title, past its mark in the column's glyph box and gap. */
+  rowTitleInsetPx: rowRingPx + rowPaddingPx + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
 });
 
 /** The text roles of the Work primitives. */
@@ -206,6 +211,8 @@ export type HappierWorkTextProps = Readonly<{
  */
 export type HappierWorkHost = Readonly<{
   Text: ComponentType<HappierWorkTextProps>;
+  /** The scale the host's `Text` draws roles at (the user's text size); omitted, the environment's. */
+  textScale?: number;
 }>;
 
 /** The step a role draws with, in its strong face when asked. */

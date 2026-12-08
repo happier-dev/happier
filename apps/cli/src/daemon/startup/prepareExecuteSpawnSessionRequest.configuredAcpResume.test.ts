@@ -9,6 +9,8 @@ import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metada
 import { evaluateSessionEligibility } from '../guard/sessionEligibility';
 import type { TrackedSession } from '../types';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { createDaemonControlApp } from '../controlServer';
 
 vi.mock('@/ui/logger', () => ({
     logger: {
@@ -20,6 +22,7 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let runtime: Awaited<ReturnType<typeof createCustomAcpAdmissionRuntimeFixture>>;
 beforeAll(async () => { runtime = await createCustomAcpAdmissionRuntimeFixture(); });
@@ -93,7 +96,7 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
             .find(value => value.identity?.pluginId === 'happier.agent.custom-acp');
         if (!agent) throw new Error('Admitted configured Agent unavailable');
         const catalog = readyCatalog(supportsLoadSession);
-        const tracked: TrackedSession = { pid: 42, happySessionId: 'configured-session', startedBy: 'daemon' };
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'configured-session', startedBy: 'daemon' };
         const metadata = projectCurrentAgentSessionView({ machineId: 'machine-1', path: '/tmp/configured-acp-resume' }, {
             agentId: agent.id,
             runtimeDescriptor: RuntimeDescriptorV1Schema.parse({ v: 1, agentId: agent.id, agent: { definitionId: CONFIGURED_BACKEND_ID } }),
@@ -149,13 +152,39 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
         });
     });
 
+    it('admits a crash respawn that adopts the held Agent without provider load-session support', async () => {
+        // The adopted Agent's live Session is re-entered from the held handshake; the provider is never asked to resume.
+        const adoptSessionHolder = { socketPath: '/tmp/holder.sock', holderPid: 101, agentPid: 102 };
+        const results = await Promise.all([undefined, adoptSessionHolder].map(async adopt => await prepareExecuteSpawnSessionRequest({
+            request: {
+                options: {
+                    directory: '/tmp/configured-acp-resume', machineId: 'machine-1',
+                    backendTarget: { kind: 'backend', backendId: CONFIGURED_BACKEND_ID, configuredBackendId: CONFIGURED_BACKEND_ID, sourceKind: 'configured' },
+                    resume: PROVIDER_SESSION_ID, approvedNewDirectoryCreation: true, ...(adopt ? { adoptSessionHolder: adopt } : {}),
+                },
+                accountSettings: {}, acpCatalogSnapshot: readyCatalog(false), credentials: { token: 'token', encryption: null },
+            },
+            validateEnvVarRecordStrict,
+        })));
+        const refusals = results.filter(result => 'type' in result && result.type === 'error'
+            && result.errorCode === SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED);
+        // Only the fresh resume (no held Agent) is refused.
+        expect(refusals).toHaveLength(1);
+        expect(results[1]).toMatchObject({ effectiveResume: PROVIDER_SESSION_ID });
+    });
+
     it('fails closed when the configured backend is absent from the admitted Account snapshot', async () => {
         const result = await prepareConfiguredAcpResume({ acpCatalogSnapshot: { status: 'ready', revision: 4, record: { v: 1, definitions: [] } } });
 
         expect(result).toEqual({
             type: 'error',
-            errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-            errorMessage: `Configured ACP backend '${CONFIGURED_BACKEND_ID}' is unavailable.`,
+            errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+            errorMessage: 'The selected Custom ACP definition is unavailable.',
+            errorDetail: {
+                kind: 'launch_error',
+                code: 'ACP_CATALOG_UNAVAILABLE',
+                message: 'The selected Custom ACP definition is unavailable.',
+            },
         });
     });
 
@@ -168,7 +197,55 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
                 diagnostics: [{ path: 'backends[1]', reason: 'invalid_definition' }] },
         ] satisfies AcpCatalogSnapshotV1[]) {
             expect(await prepareConfiguredAcpResume({ accountSettings: accountSettingsWithConfiguredBackend(true), acpCatalogSnapshot }))
-                .toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
+                .toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                    errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } });
+        }
+    });
+
+    it('keeps the typed refusal and HTTP status when the spawn nonce is replayed', async () => {
+        const app = createDaemonControlApp({
+            getChildren: () => [],
+            machineId: 'machine-1',
+            stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async options => {
+                const result = await prepareExecuteSpawnSessionRequest({
+                    request: {
+                        options,
+                        credentials: { token: 'token', encryption: null },
+                        acpCatalogSnapshot: { status: 'ready', revision: 4, record: { v: 1, definitions: [] } },
+                    },
+                    validateEnvVarRecordStrict,
+                });
+                if (!('type' in result)) throw new Error('Unconfigured ACP definition reached spawn');
+                return result;
+            },
+            requestShutdown: () => {},
+            onHappySessionWebhook: () => {},
+            controlToken: 'test-token',
+        });
+        try {
+            const request = {
+                method: 'POST' as const,
+                url: '/spawn-session',
+                headers: { 'x-happier-daemon-token': 'test-token' },
+                payload: {
+                    directory: '/tmp/configured-acp-resume',
+                    agentTarget: buildConfiguredAcpAgentSelectionV1(CONFIGURED_BACKEND_ID).agentTarget,
+                    spawnNonce: 'missing-acp-definition',
+                },
+            };
+            const refusal = await app.inject(request);
+            expect(refusal.statusCode).toBe(400);
+            expect(refusal.json()).toMatchObject({
+                success: false,
+                errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' },
+            });
+            const replayed = await app.inject(request);
+            expect(replayed.statusCode).toBe(refusal.statusCode);
+            expect(replayed.json()).toEqual(refusal.json());
+        } finally {
+            await app.close();
         }
     });
 });

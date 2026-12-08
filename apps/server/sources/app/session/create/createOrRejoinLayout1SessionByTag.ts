@@ -1,4 +1,5 @@
-import { SESSION_METADATA_LAYOUT_VERSION_V1, validateSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { publishSessionArchiveTransition } from "@/app/session/archive/publishSessionArchiveTransition";
@@ -8,7 +9,7 @@ import {
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import { readSessionOrganizationPlacementInTx } from "@/app/session/organization/organizationMutations";
-import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { acquireLayout1SessionCreatePublicationAdmissionInTx, prepareLayout1SessionCreatePublicationAdmission } from "./sessionCreationPublicationAudience";
 
@@ -30,6 +31,10 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { restoreSessionTagRejoinInTx } from "./restoreSessionTagRejoinInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
 import { readSessionCreationApiTokenIdInTx } from './apiTokenSessionCreationAuthorization';
+import { retainWorkflowRunProducedSessionInTx } from '@/app/automations/automationRunService';
+import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
+import { readLayout1SessionCreatePublicationAudienceInTx } from './sessionCreationPublicationAudience';
 
 /**
  * Ordinary released create-or-rejoin identity: `(accountId, tag)` owns
@@ -67,8 +72,13 @@ async function resolveExistingLayout1SessionInTx(
                 tag: prepared.tag,
             },
         },
-    });
+    }).then(decodeSessionStoredContent);
     if (!existing) return null;
+    // A retry may omit the additive field, but cannot rewrite a recorded birth.
+    // Retained rows without the relation keep their original encrypted provenance.
+    if (prepared.managedCreation && (existing.managedCreationId || prepared.managedCreation.inPlace)
+        && (existing.managedCreationId !== prepared.managedCreation.managedId
+            || existing.managedCreationInPlace !== (prepared.managedCreation.inPlace === true))) throw new SessionCreationOriginError();
     if (existing.originKind === "discussion" || prepared.discussionParticipant) {
         if (!authentication || !prepared.discussionParticipant || !prepared.discussionParticipantLaunch
             || existing.originKind !== "discussion"
@@ -87,14 +97,11 @@ async function resolveExistingLayout1SessionInTx(
         metadataLayoutVersion: existing.metadataLayoutVersion ?? 0,
         accountMode: accountEncryptionMode,
         ownerMetadata: existing.ownerMetadata,
-        allowRetainedDevelopmentCiphertext: true,
+
     });
     if (
         (existing.metadataLayoutVersion ?? 0) === SESSION_METADATA_LAYOUT_VERSION_V1
-        && !validateSessionOwnerMetadataEnvelopeForAccountModeV1({
-            accountMode: accountEncryptionMode,
-            envelope: storedOwnerEnvelope,
-        }).ok
+        && storedOwnerEnvelope === null
     ) {
         return { kind: "rejected", rejection: { reason: "privacy-upgrade-required" } };
     }
@@ -126,7 +133,8 @@ async function resolveExistingLayout1SessionInTx(
         throw error;
     }
 
-    const restored = await restoreSessionTagRejoinInTx(tx, existing);
+    // The first link carries source dates. An explicit rejoin omits them.
+    const restored = await restoreSessionTagRejoinInTx(tx, existing, prepared.externalSourceDates !== undefined);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch && authentication) {
         const bound = await bindDiscussionParticipantSessionInTx(tx, {
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
@@ -158,7 +166,18 @@ export async function createOrRejoinLayout1SessionByTagInTx(
     authentication: SessionAccessAuthentication,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome>> {
-    await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
+    const audience = await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, { ...prepared, sessionCreationAuthorization });
+    return createOrRejoinAdmittedLayout1SessionInTx(tx, prepared, authentication, sessionCreationAuthorization, audience);
+}
+
+async function createOrRejoinAdmittedLayout1SessionInTx(
+    tx: Tx,
+    prepared: PreparedLayout1SessionCreate,
+    authentication: SessionAccessAuthentication,
+    sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
+    validatedInitialAccessAudience?: readonly string[],
+    presetPoolSelections?: SessionLifecyclePoolSelections,
+): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome>> {
     // Both fresh creation and the released tag-rejoin mutation consume the
     // same already-verified invocation inside this transaction.
     await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, sessionCreationAuthorization);
@@ -173,9 +192,12 @@ export async function createOrRejoinLayout1SessionByTagInTx(
         invariants.accountEncryptionMode,
         authentication,
     );
-    if (existing) return existing;
+    if (existing) {
+        return existing;
+    }
 
-    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants, sessionCreationAuthorization);
+    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants, sessionCreationAuthorization,
+        validatedInitialAccessAudience, presetPoolSelections);
 }
 
 /** Both transactional entries share the same admitted row, placement and publication producer. */
@@ -185,17 +207,31 @@ async function insertAdmittedLayout1SessionInTx(
     authentication: SessionAccessAuthentication,
     invariants: Extract<Layout1SessionCreateInvariants, { ok: true }>,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
+    validatedInitialAccessAudience?: readonly string[],
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Extract<Layout1SessionCreateOutcome, { kind: "created" }>> {
-    const created = await insertLayout1SessionRowInTx(tx, {
+    const { session: created, ownerDataEncryptionKey, machineAccessBindingCommittedFor } = await insertLayout1SessionRowInTx(tx, {
         prepared,
+        ...(prepared.preparedFinalSessionId ? { sessionId: prepared.preparedFinalSessionId } : {}),
         effectiveEncryptionMode: invariants.effectiveEncryptionMode,
         ownerAccountMode: invariants.accountEncryptionMode,
+        ownerAccount: invariants.ownerAccount,
         authentication,
         sessionCreationAuthorization,
+        validatedInitialAccessAudience,
+        presetPoolSelections,
     });
+    if (created.originKind === "run_step" && created.originRunId !== null) {
+        await retainWorkflowRunProducedSessionInTx({
+            tx,
+            child: { id: created.id, accountId: created.accountId, originKind: created.originKind, originRunId: created.originRunId },
+        });
+    }
     return {
         kind: "created",
         session: created,
+        ownerDataEncryptionKey,
+        ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
         ownerAccountMode: invariants.accountEncryptionMode,
         organizationPlacement: await applyRequestedSessionPlacementInTx(tx, {
             prepared,
@@ -206,10 +242,10 @@ async function insertAdmittedLayout1SessionInTx(
 
 /**
  * Only a fresh private row with Account-local admission is protected completely
- * by the existing owner-metadata fence. A Workflow birth Run belongs to that
- * same Account; its lifecycle writers take this fence before changing the Run.
- * Other referenced resources and composed admission use the prepared audience
- * path below rather than this private-birth shortcut.
+ * by the existing owner-metadata fence. Workflow birth retains a produced
+ * Session through the Run's publication audience. Referenced resources and
+ * composed admission use the prepared audience path below rather than this
+ * private-birth shortcut.
  */
 function hasOnlyAccountLocalCreationAdmission(
     prepared: PreparedLayout1SessionCreate,
@@ -225,8 +261,7 @@ function hasOnlyAccountLocalCreationAdmission(
         && authentication.sessionRuntimePrincipal === undefined
         && authentication.apiTokenGrant === undefined
         && authentication.callerInputConstraints === undefined
-        && ((prepared.originKind ?? "none") === "none" && prepared.originRunId === undefined
-            || prepared.originKind === "run_step" && prepared.originRunId !== undefined)
+        && (prepared.originKind ?? "none") === "none" && prepared.originRunId === undefined
         && prepared.originSessionId === undefined
         && prepared.manager === undefined;
 }
@@ -236,6 +271,7 @@ async function tryCreateAccountLocalSessionInTx(
     tx: Tx,
     prepared: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Layout1SessionCreateOutcome | null> {
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) return { kind: "rejected", rejection: invariants.rejection };
@@ -244,7 +280,8 @@ async function tryCreateAccountLocalSessionInTx(
         select: { id: true },
     });
     if (existing) return null;
-    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants);
+    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants,
+        undefined, undefined, presetPoolSelections);
 }
 
 /**
@@ -258,7 +295,16 @@ export async function rejoinLayout1SessionByTagInTx(
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
     authentication?: SessionAccessAuthentication,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
-    await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
+    await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, { ...prepared, sessionCreationAuthorization });
+    return rejoinAdmittedLayout1SessionByTagInTx(tx, prepared, sessionCreationAuthorization, authentication);
+}
+
+async function rejoinAdmittedLayout1SessionByTagInTx(
+    tx: Tx,
+    prepared: PreparedLayout1SessionCreate,
+    sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
+    authentication?: SessionAccessAuthentication,
+): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
     // The unique-insert loser starts a fresh transaction: its original
     // invocation must still be current before restoring the winner's row.
     await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, sessionCreationAuthorization);
@@ -270,12 +316,13 @@ export async function rejoinLayout1SessionByTagInTx(
     if (currentness === null || currentness.status !== "ready") {
         return { kind: "rejected", rejection: { reason: "invalid-params" } };
     }
-    return resolveExistingLayout1SessionInTx(
+    const existing = await resolveExistingLayout1SessionInTx(
         tx,
         prepared,
         currentness.currentness.encryptionMode,
         authentication,
     );
+    return existing;
 }
 
 /**
@@ -289,22 +336,35 @@ export async function createOrRejoinLayout1SessionByTag(
     prepared: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
+    poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<Layout1SessionCreateOutcome> {
+    const accountLocal = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization);
+    const audience = poolTransport && !accountLocal ? await inReadSnapshot(tx =>
+        readLayout1SessionCreatePublicationAudienceInTx(tx, { ...prepared, sessionCreationAuthorization })) : undefined;
+    const presetPoolSelections = poolTransport && (accountLocal || audience)
+        ? await prepareNewbornSessionLifecyclePoolSelections({ accountId: prepared.accountId,
+            audienceAccountIds: audience ? audience.accountIds : [prepared.accountId], initialTriggers: prepared.initialTriggers ?? [],
+            requestKey: `${prepared.accountId}:${prepared.preparedFinalSessionId ?? prepared.tag}:sessionStarted`,
+            transport: poolTransport }) : undefined;
     // Each composed owner rechecks mutable admission during terminal
     // publication, including both sides of the Machine assignment/removal race.
     // Placement deletion holds its existing exclusive Account admission.
     const isolationLevel = "ReadCommitted";
     try {
-        const fresh = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization)
-            ? await inTx(tx => tryCreateAccountLocalSessionInTx(tx, prepared, authentication), {
+        const fresh = accountLocal
+            ? await inTx(tx => tryCreateAccountLocalSessionInTx(tx, prepared, authentication, presetPoolSelections), {
                 isolationLevel: "ReadCommitted",
                 transactionClass: "session.private-create",
             })
             : null;
-        const outcome = fresh ?? await inTx(async (tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared, authentication, sessionCreationAuthorization), {
+        let validatedInitialAccessAudience: readonly string[] | undefined;
+        const outcome = fresh ?? await inTx((tx) => createOrRejoinAdmittedLayout1SessionInTx(
+            tx, prepared, authentication, sessionCreationAuthorization, validatedInitialAccessAudience,
+            presetPoolSelections), {
             isolationLevel,
             transactionClass: "session.create-or-rejoin",
-            prepare: () => prepareLayout1SessionCreatePublicationAdmission(prepared),
+            prepare: () => prepareLayout1SessionCreatePublicationAdmission({ ...prepared, sessionCreationAuthorization },
+                audience => { validatedInitialAccessAudience = audience; }),
         });
         if (outcome.kind === "rejoined" && outcome.publication) {
             await publishSessionArchiveTransition(outcome.publication);
@@ -323,12 +383,19 @@ export async function createOrRejoinLayout1SessionByTag(
         // A competing Layout-1 create can pass the initial lookup and lose the
         // unique `(accountId, tag)` insert. It must rejoin the winner's atomic
         // placement rather than retrying a placement write of its own.
-        const rejoined = await inTx(async (tx) => rejoinLayout1SessionByTagInTx(tx, prepared, sessionCreationAuthorization, authentication), {
+        const rejoined = await inTx((tx) => rejoinAdmittedLayout1SessionByTagInTx(tx, prepared, sessionCreationAuthorization, authentication), {
             isolationLevel,
             transactionClass: "session.rejoin-after-create-race",
-            prepare: () => prepareLayout1SessionCreatePublicationAdmission(prepared),
+            prepare: () => prepareLayout1SessionCreatePublicationAdmission({ ...prepared, sessionCreationAuthorization }),
         });
-        if (rejoined === null) throw error;
+        if (rejoined === null) {
+            // A final id never changes ordinary tag-rejoin semantics. A holder
+            // under another tag/Account is a conflicting birth, not its winner.
+            if (prepared.preparedFinalSessionId && await inReadSnapshot(tx => tx.session.findUnique({
+                where: { id: prepared.preparedFinalSessionId }, select: { id: true },
+            }))) return { kind: "rejected", rejection: { reason: "invalid-params" } };
+            throw error;
+        }
         if (rejoined.kind === "rejoined" && rejoined.publication) {
             await publishSessionArchiveTransition(rejoined.publication);
         }

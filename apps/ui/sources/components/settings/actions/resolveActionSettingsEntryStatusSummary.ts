@@ -1,4 +1,4 @@
-import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol';
+import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { TranslationKey } from '@/text';
 
 import {
@@ -8,6 +8,7 @@ import {
 import type { ActionSettingsTargetState } from './buildActionSettingsEntries';
 import type { ActionSettingsTargetDefinition } from './actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy } from './actionSettingsTargetApproval';
+import { getActionSettingsTargetDefaultSelected } from './actionSettingsTargetSelection';
 
 export type ActionSettingsEntryStatusTarget = Readonly<{
     id: ActionSettingsTargetId;
@@ -30,6 +31,8 @@ type ActionSettingsAudienceStatus = Readonly<{
     allowedCount: number;
     askFirstCount: number;
     offCount: number;
+    /** Some surface of this audience was set away from its default (a choice, or a surface turned off). */
+    departed?: boolean;
 }>;
 
 export type ActionSettingsEntryStatusPart = Readonly<{
@@ -86,7 +89,16 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
         summary[key] += 1;
         const index = audiences.findIndex((entry) => entry.audience === audience);
         const previous = index === -1 ? { audience, allowedCount: 0, askFirstCount: 0, offCount: 0 } : audiences[index]!;
-        const next = { ...previous, [key]: previous[key] + 1 };
+        // A departure is a choice away from the target's own default: a target turned away from where it starts
+        // (opt-in placements start off), or an approval other than the inherited default. A target that can't
+        // skip review asks first by default, so that is no choice (WAVE-ACCEPT-1118D).
+        const startsOn = getActionSettingsTargetDefaultSelected({
+            settings: params.settings, actionId: params.actionId, targetId: target.id, target: target.definition,
+        });
+        const on = controlState.value !== 'off';
+        const departs = params.settings.actions[params.actionId]?.enabled === false || on !== startsOn
+            || (on && controlState.kind === 'approval' && controlState.approvalWaivable && controlState.value !== 'default');
+        const next = { ...previous, [key]: previous[key] + 1, ...(departs || previous.departed ? { departed: true } : {}) };
         if (index === -1) audiences.push(next);
         else audiences[index] = next;
     }
@@ -98,12 +110,17 @@ export function listActionSettingsEntryStatusParts(
     summary: ActionSettingsEntryStatusSummary,
 ): readonly ActionSettingsEntryStatusPart[] {
     const parts: ActionSettingsEntryStatusPart[] = summary.allowedCount === 0 && summary.askFirstCount === 0 && summary.offCount > 0
+        // "Off" is a departure too: an Action that only starts off (an untouched opt-in placement) says nothing.
+        && summary.audiences.some((audience) => audience.departed === true)
         ? [{ labelKey: 'settingsActions.status.allOff', partial: false }]
-        : summary.audiences.flatMap((audience) => {
+        // Each audience is named once: by the state most of its surfaces have (a tie reads as the stricter one),
+        // marked partial when some surfaces differ, so a row never repeats "Some integrations".
+        // A row shows only what departs from the defaults; an audience left on its defaults says nothing.
+        : summary.audiences.filter((audience) => audience.departed === true).flatMap((audience) => {
             const total = audience.allowedCount + audience.askFirstCount + audience.offCount;
-            return ([['allowedCount', 'Allowed'], ['askFirstCount', 'AskFirst'], ['offCount', 'Off']] as const).flatMap(([key, suffix]) => (
-                audience[key] > 0 ? [{ labelKey: `settingsActions.status.${audience.audience}${suffix}` as const, partial: audience[key] < total }] : []
-            ));
+            const [key, suffix] = ([['offCount', 'Off'], ['askFirstCount', 'AskFirst'], ['allowedCount', 'Allowed']] as const)
+                .reduce((best, candidate) => audience[candidate[0]] > audience[best[0]] ? candidate : best);
+            return total === 0 ? [] : [{ labelKey: `settingsActions.status.${audience.audience}${suffix}` as const, partial: audience[key] < total }];
         });
     if (summary.danger) parts.push({ labelKey: `settingsActions.status.${summary.danger}`, partial: false });
     return parts;

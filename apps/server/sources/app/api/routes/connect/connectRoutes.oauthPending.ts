@@ -3,6 +3,7 @@ import type { AccountEncryptionMigrateExternalAuthBindingDigestV1 } from '@happi
 
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
     accountEncryptionFirstKeyStepUpPendingSchema,
     accountPasswordEnrollmentStepUpPendingSchema,
@@ -13,32 +14,41 @@ import { resolveOAuthSecurityBindingInTx } from "./oauthExternal/oauthSecurityBi
 import { findNativePasswordAccount } from "@/app/auth/password/nativePasswordAuthentication";
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 
-function isSafeOAuthPendingKey(key: string): boolean {
-    const pendingKey = key.toString().trim();
-    if (!pendingKey) return false;
-    // Bound key shape to avoid accidental deletes/reads of unrelated repeatKey entries.
-    // Pending keys are generated server-side as `oauth_pending_${randomKeyNaked(24)}`.
-    return /^oauth_pending_[A-Za-z0-9]{8,128}$/.test(pendingKey);
+const pendingKeyPrefix = { externalIdentity: "oauth_pending_", slackInstallation: "oauth_pending_slack_" } as const;
+type OAuthPendingPurpose = keyof typeof pendingKeyPrefix;
+
+export function createOAuthPendingKey(purpose: OAuthPendingPurpose): string {
+    return pendingKeyPrefix[purpose] + randomKeyNaked();
 }
 
-export async function deleteOAuthPendingBestEffort(key: string): Promise<void> {
+function isSafeOAuthPendingKey(key: string, purpose: OAuthPendingPurpose): boolean {
     const pendingKey = key.toString().trim();
-    if (!isSafeOAuthPendingKey(pendingKey)) return;
+    const prefix = pendingKeyPrefix[purpose];
+    // Keep an identity finalizer from reading or deleting a different OAuth continuation.
+    return pendingKey.startsWith(prefix) && /^[A-Za-z0-9]{8,128}$/.test(pendingKey.slice(prefix.length));
+}
+
+export async function deleteOAuthPendingBestEffort(key: string, purpose: OAuthPendingPurpose = "externalIdentity"): Promise<void> {
+    const pendingKey = key.toString().trim();
+    if (!isSafeOAuthPendingKey(pendingKey, purpose)) return;
     await db.repeatKey.delete({ where: { key: pendingKey } }).catch(() => {});
 }
 
-export async function loadValidOAuthPending(key: string): Promise<{ key: string; value: string } | null> {
+export async function loadValidOAuthPending(
+    key: string,
+    purpose: OAuthPendingPurpose = "externalIdentity",
+): Promise<{ key: string; value: string; expiresAt: Date } | null> {
     const pendingKey = key.toString().trim();
-    if (!isSafeOAuthPendingKey(pendingKey)) return null;
+    if (!isSafeOAuthPendingKey(pendingKey, purpose)) return null;
 
     const pending = await db.repeatKey.findUnique({ where: { key: pendingKey } });
     if (!pending) return null;
     if (pending.expiresAt.getTime() <= Date.now()) {
-        await deleteOAuthPendingBestEffort(pendingKey);
+        await deleteOAuthPendingBestEffort(pendingKey, purpose);
         return null;
     }
 
-    return { key: pending.key, value: pending.value };
+    return { key: pending.key, value: pending.value, expiresAt: pending.expiresAt };
 }
 
 /**
@@ -70,8 +80,9 @@ export async function loadValidFreshAccountAuthContinuation(
 export async function consumeValidOAuthPendingInTx(
     tx: Tx,
     pending: Readonly<{ key: string; value: string }>,
+    purpose: OAuthPendingPurpose = "externalIdentity",
 ): Promise<boolean> {
-    if (!isSafeOAuthPendingKey(pending.key)) return false;
+    if (!isSafeOAuthPendingKey(pending.key, purpose)) return false;
     const consumed = await tx.repeatKey.deleteMany({
         where: {
             key: pending.key,
@@ -122,7 +133,7 @@ async function consumePurposeBoundStepUpPendingInTx(
     purpose: "account_encryption_first_key" | "account_password_enrollment",
 ): Promise<AccountEncryptionFirstKeyStepUpConsumeResult> {
     const pending = params.pending.toString().trim();
-    if (!isSafeOAuthPendingKey(pending)) {
+    if (!isSafeOAuthPendingKey(pending, "externalIdentity")) {
         return { ok: false, reason: "invalid_or_consumed" };
     }
     const row = await tx.repeatKey.findUnique({

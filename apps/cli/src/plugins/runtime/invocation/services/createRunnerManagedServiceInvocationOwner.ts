@@ -1,9 +1,11 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { assertHostRequesterExecutionAdmissionForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type {
     ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
@@ -58,16 +60,12 @@ import {
     verifyRunnerAgentBindingAgainstGeneration,
 } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import type {
-    AgentSessionRunnerBindingV1,
+    AgentExecutionRunRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import {
     resolveManagedProviderRuntimeExecutable,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
-import {
-    addExecServiceBinding,
-    createLoggerAvailablePluginInvocationServiceBinding,
-    createPluginInvocationServicesFactory,
-} from './factory';
+import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from './factory';
 import {
     createPluginInvocationLogger,
     createPluginInvocationSecretRedactor,
@@ -102,6 +100,8 @@ type RunnerLocalPluginServices = Pick<
     | 'sessions'
     | 'managedServices'
     | 'machineProvisioners'
+    | 'deploymentSource'
+    | 'deploymentExecEnv'
     | 'targetedContributions'
     | 'interactions'
     | 'composerContent'
@@ -166,6 +166,11 @@ function requireBeforeEffect<T>(
         const value = read(response.result);
         if (value !== null) return value;
     }
+    if (!response.ok && response.error.code === 'agent_isolation_unavailable') {
+        throw new PluginError({ code: response.error.code, retryable: false,
+            message: 'Requester execution protection is unavailable',
+            ...(response.error.cause ? { details: { cause: response.error.cause } } : {}) });
+    }
     return fail(
         'plugin_managed_server_authorization_unavailable',
         'Managed server daemon authorization is unavailable before effect',
@@ -187,7 +192,7 @@ type RemoteRunnerManagedServiceEndpointProjectionOwner = Readonly<{
 const MANAGED_SERVICE_ENDPOINT_MAX_CHUNK_BYTES = 64 * 1024;
 
 function boundManagedServiceEndpointResponseBody(
-    body: ReadableStream<Uint8Array> | null,
+    body: ManagedServiceResponse['body'],
 ): ReadableStream<Uint8Array> | null {
     if (!body) return null;
     const reader = body.getReader();
@@ -288,6 +293,8 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
         reader: ReadableStreamDefaultReader<Uint8Array> | null;
         nextPending: boolean;
     };
+    // An open admits one logical read. Its exact route and this active record
+    // own continuation routing; cancellation still belongs to the response owner.
     const activeReads = new Map<string, ActiveRead>();
 
     const accessMatches = (
@@ -350,37 +357,6 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
         return true;
     };
 
-    const validateActiveRead = async (
-        requestId: string,
-        active: ActiveRead,
-        signal?: AbortSignal,
-    ): Promise<boolean> => {
-        if (active.route.kind === 'exactHandle') {
-            try {
-                return await options.resolveExactHandleRequestPort?.()
-                    ?.isCurrent({
-                        claim: active.route.claim,
-                        serviceId: active.route.serviceId,
-                    }) === true;
-            } catch {
-                return false;
-            }
-        }
-        if (
-            !active.daemonCapability
-            || !options.validateEndpointRead
-        ) return false;
-        try {
-            return await options.validateEndpointRead({
-                requestId,
-                projectionToken: active.route.projectionToken,
-                daemonCapability: active.daemonCapability,
-                ...(signal ? { signal } : {}),
-            });
-        } catch {
-            return false;
-        }
-    };
     const continuationMatches = (
         active: ActiveRead,
         route: ManagedServiceEndpointReadNextRequestV1['route'],
@@ -430,10 +406,11 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
 
     const endpointReadPort: RunnerManagedServiceEndpointReadPort = Object.freeze({
         async open(request, signal) {
-            const unavailable = () => ({
+            const unavailable = (cause?: unknown) => ({
                 v: 1 as const,
                 requestId: request.requestId,
                 status: 'unavailable' as const,
+                ...(cause === undefined ? {} : { failureCause: projectActionFailureCauseV1(cause, 'managed_service.endpoint_read') }),
             });
             if (request.route.kind === 'endpointClientEnvironment') {
                 const projection = request.route.projection;
@@ -473,8 +450,8 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                         status: 'clientEnvironment' as const,
                         environment,
                     };
-                } catch {
-                    return unavailable();
+                } catch (error) {
+                    return unavailable(error);
                 }
             }
             if (!('headers' in request)) return unavailable();
@@ -538,6 +515,7 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                         serviceId: exactRequest.route.serviceId,
                         request: {
                             pathAndQuery: exactRequest.pathAndQuery,
+                            ...(exactRequest.interactive === true ? { interactive: true } : {}),
                             ...(exactRequest.method !== undefined
                                 ? { method: exactRequest.method }
                                 : {}),
@@ -595,6 +573,7 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                     response = await requestManagedService({
                         pathAndQuery: request.pathAndQuery,
                         headers: request.headers,
+                        ...(request.interactive === true ? { interactive: true } : {}),
                         signal: controller.signal,
                     });
                 }
@@ -604,11 +583,6 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                 if (
                     activeReads.get(request.requestId) !== active
                     || controller.signal.aborted
-                    || !await validateActiveRead(
-                        request.requestId,
-                        active,
-                        controller.signal,
-                    )
                 ) {
                     if (activeReads.get(request.requestId) === active) {
                         activeReads.delete(request.requestId);
@@ -631,19 +605,20 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                         hasBody: active.reader !== null,
                     },
                 };
-            } catch {
+            } catch (error) {
                 cancelActiveRead(request.requestId);
-                return unavailable();
+                return unavailable(error);
             } finally {
                 signal?.removeEventListener('abort', onAbort);
             }
         },
         async next(request, signal) {
             const active = activeReads.get(request.requestId);
-            const unavailable = () => ({
+            const unavailable = (cause?: unknown) => ({
                 v: 1 as const,
                 requestId: request.requestId,
                 status: 'unavailable' as const,
+                ...(cause === undefined ? {} : { failureCause: projectActionFailureCauseV1(cause, 'managed_service.endpoint_read') }),
             });
             if (
                 !active
@@ -660,13 +635,6 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
             try {
                 if (
                     activeReads.get(request.requestId) !== active
-                    || active.controller.signal.aborted
-                    || !await validateActiveRead(
-                        request.requestId,
-                        active,
-                        signal,
-                    )
-                    || activeReads.get(request.requestId) !== active
                     || active.controller.signal.aborted
                 ) {
                     cancelActiveRead(request.requestId);
@@ -694,9 +662,9 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                     status: 'chunk' as const,
                     dataBase64: Buffer.from(value).toString('base64'),
                 };
-            } catch {
+            } catch (error) {
                 cancelActiveRead(request.requestId);
-                return unavailable();
+                return unavailable(error);
             } finally {
                 active.nextPending = false;
                 signal?.removeEventListener('abort', onAbort);
@@ -704,12 +672,6 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
         },
         async cancel(request) {
             const active = activeReads.get(request.requestId);
-            const authorized = active !== undefined
-                && continuationMatches(active, request.route)
-                && await validateActiveRead(
-                    request.requestId,
-                    active,
-                );
             const cancelled = active !== undefined
                 && continuationMatches(active, request.route)
                 && cancelActiveRead(request.requestId);
@@ -717,7 +679,7 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                 v: 1 as const,
                 requestId: request.requestId,
                 status: 'cancelled' as const,
-                cancelled: authorized && cancelled,
+                cancelled,
             };
         },
     });
@@ -875,8 +837,9 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
 export async function createRunnerManagedServiceInvocationOwner(input: Readonly<{
     paths: PluginStorePaths;
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
-    retainedAgent: AgentSessionRunnerBindingV1;
+    retainedAgent: AgentExecutionRunRunnerBindingV1;
     developmentOccurrenceId?: string;
+    admittedBundledDevelopmentAgent?: PluginAgentContributionV2;
 }>): Promise<Readonly<{
     owners: RunnerLocalPluginInvocationServiceOwners;
     verifiedAgentDeclaration: Readonly<{
@@ -890,8 +853,11 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
     bindManagedServices(input: Readonly<{
         seed: PluginInvocationServicesSeed;
         agent: Readonly<{
+            authorizePreparedLaunch: import('./exec').HostPreparedPluginExecLaunchAuthorizer;
             exec: ExecService;
             connectedAccounts: ConnectedAccountsService;
+            /** Daemon-admitted PluginServices invocation; names Agent supervision claims. */
+            invocationId: string;
         }>;
         managedProvider: Readonly<{
             bootstrap: RunnerDaemonManagedProviderBootstrapV1;
@@ -958,6 +924,7 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
         paths: input.paths,
         binding: input.retainedAgent,
         developmentOccurrenceId: input.developmentOccurrenceId,
+        admittedBundledDevelopmentAgent: input.admittedBundledDevelopmentAgent,
     });
     const verifiedAgentDeclaration = Object.freeze({
         definition: attested.declaredAgent,
@@ -1408,27 +1375,10 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
             });
         },
     });
-    const invocationScopes = new Map<
-        string,
-        Readonly<{ occurrenceId: string; pluginId: string }>
-    >();
     let disposeOwnersPromise: Promise<void> | null = null;
     const owners: RunnerLocalPluginInvocationServiceOwners = Object.freeze({
         createOperationServices(seed, operation) {
-            const managedServicesAvailable =
-                managedServicesOwner.isAvailable({
-                    occurrenceId: seed.occurrenceId,
-                    contributionQualifiedId:
-                        seed.contribution.qualifiedId,
-                }) === true;
-            const binding = addExecServiceBinding(
-                createLoggerAvailablePluginInvocationServiceBinding(
-                    seed.occurrenceId,
-                    seed.contribution.qualifiedId,
-                ),
-                operation.hostAccessRequests,
-                managedServicesAvailable,
-            );
+            const binding = createPluginInvocationServiceBinding(seed.occurrenceId, seed.contribution.qualifiedId);
             const scope = Object.freeze({
                 pluginId: seed.plugin.id,
                 occurrenceId: seed.occurrenceId,
@@ -1437,13 +1387,6 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
             secretRedactor.beginInvocation(
                 scope,
                 seed.redactionLifetimeSignal ?? seed.signal,
-            );
-            invocationScopes.set(
-                `${seed.occurrenceId}\u0000${seed.plugin.id}`,
-                Object.freeze({
-                    occurrenceId: seed.occurrenceId,
-                    pluginId: seed.plugin.id,
-                }),
             );
             try {
                 const services = createPluginInvocationServicesFactory({
@@ -1463,7 +1406,9 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
                             operation.environment
                             ?? Object.freeze({}),
                     },
-                    managedServices: managedServicesOwner,
+                    // The local declaration-only Exec has no requester custody.
+                    // Publish managed services only through bindManagedServices,
+                    // once the original daemon Exec authority is available.
                     managedServiceCredentialFiles:
                         managedServiceCredentialFileOwner,
                     managedServiceDeclaredSecretReadPort: Object.freeze({
@@ -1477,6 +1422,8 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
                     sessions: services.sessions,
                     managedServices: services.managedServices,
                     machineProvisioners: services.machineProvisioners,
+                    deploymentSource: services.deploymentSource,
+                    deploymentExecEnv: services.deploymentExecEnv,
                     targetedContributions: services.targetedContributions,
                     interactions: services.interactions,
                     composerContent: services.composerContent,
@@ -1497,14 +1444,6 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
         dispose() {
             if (disposeOwnersPromise) return disposeOwnersPromise;
             const attempt = (async () => {
-                const scopes = [...invocationScopes.values()];
-                invocationScopes.clear();
-                for (const scope of scopes) {
-                    secretRedactor.retireGeneration(
-                        scope.occurrenceId,
-                        scope.pluginId,
-                    );
-                }
                 const results = await Promise.allSettled([
                     managedServicesOwner.dispose(),
                 ]);
@@ -1547,8 +1486,10 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
         bindManagedServices(bindingInput: Readonly<{
             seed: PluginInvocationServicesSeed;
             agent: Readonly<{
+                authorizePreparedLaunch: import('./exec').HostPreparedPluginExecLaunchAuthorizer;
                 exec: ExecService;
                 connectedAccounts: ConnectedAccountsService;
+                invocationId: string;
             }>;
             managedProvider: Readonly<{
                 bootstrap: RunnerDaemonManagedProviderBootstrapV1;
@@ -1557,6 +1498,12 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
                 isCurrent(): boolean;
             }> | null;
         }>) {
+            if (typeof bindingInput.agent.authorizePreparedLaunch !== 'function') {
+                assertHostRequesterExecutionAdmissionForHost({
+                    identity: { kind: 'unknown', reason: 'requester_authority_unavailable' },
+                    agentLaunchKind: 'managedService',
+                });
+            }
             const agentServices = managedServicesOwner.bindWithExec?.(
                 bindingInput.seed,
                 bindingInput.agent.exec,
@@ -1569,6 +1516,8 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
                         bindManagedServiceSecretReadPort(bindingInput.seed),
                     managedProvider: null,
                     requestAuth: null,
+                    authorizePreparedLaunch: bindingInput.agent.authorizePreparedLaunch,
+                    invocationId: bindingInput.agent.invocationId,
                 }),
             ) ?? managedServicesOwner.bind(bindingInput.seed);
             const managedProvider = bindingInput.managedProvider;

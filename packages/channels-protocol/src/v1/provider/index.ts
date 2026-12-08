@@ -1,4 +1,12 @@
 export {
+    ConversationProviderMessageObservationSourcesInputV1Schema,
+    ConversationProviderMessageObservationSourcesInputV1JsonSchema,
+    ConversationProviderMessageObservationSourcesResultV1Schema,
+    ConversationProviderMessageObservationSourcesResultV1JsonSchema,
+} from './automationEvents.js';
+export type { ConversationProviderMessageObservationSourcesResultV1 } from './automationEvents.js';
+
+export {
     assertConversationChannelsCoreCallerV1,
     classifyConversationProviderMaterializationFailureV1,
     rethrowConversationProviderLifecycleFailureV1,
@@ -84,6 +92,12 @@ export {
     ConversationProviderConnectionStopResultV1JsonSchema,
     ConversationProviderConnectionStopResultV1Schema,
 } from './lifecycle.js';
+
+export {
+    ConversationSessionStatusInputV1Schema,
+    ConversationSessionStatusInputV1JsonSchema,
+} from './status.js';
+export type { ConversationSessionStatusInputV1 } from './status.js';
 export type {
     ConversationConnectionTestInputV1,
     ConversationConnectionTestResultV1,
@@ -101,6 +115,8 @@ export {
     ConversationProviderConnectionReadResultV1Schema,
     ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
     ConversationProviderConnectionReconciliationSnapshotV1Schema,
+    ConversationProviderConnectionsInvalidatedV1JsonSchema,
+    ConversationProviderConnectionsInvalidatedV1Schema,
     ConversationProviderConnectionsListInputV1JsonSchema,
     ConversationProviderConnectionsListInputV1Schema,
     ConversationProviderConnectionsListResultV1JsonSchema,
@@ -110,6 +126,7 @@ export {
 } from './connection.js';
 export type {
     ConversationProviderConnectionInputV1,
+    ConversationProviderConnectionsInvalidatedV1,
     ConversationProviderConnectionReadInputV1,
     ConversationProviderConnectionReadResultV1,
     ConversationProviderConnectionReconciliationSnapshotV1,
@@ -123,6 +140,7 @@ export {
     ConversationProviderAutomationEventAdmitInputV1Schema,
     ConversationProviderAutomationEventAdmitResultV1JsonSchema,
     ConversationProviderAutomationEventAdmitResultV1Schema,
+    parseConversationProviderAutomationEventObservationV1,
 } from './automationEvents.js';
 export type {
     ConversationProviderAutomationEventAdmitInputV1,
@@ -154,14 +172,17 @@ export {
 } from './setup.js';
 
 export {
+    CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1,
     ConversationProvidersContributionPointV1,
     ConversationProvidersContributionProtocolV1,
 } from './contribution.js';
+export type { ConversationProviderContributionV1 } from './contribution.js';
 export {
     ConversationProviderDescriptorV1Schema,
     ConversationProviderDescriptorV1JsonSchema,
 } from './descriptor.js';
 export type { ConversationProviderDescriptorV1 } from './descriptor.js';
+export { formatConversationPullRequestUrlV1 } from './pullRequestUrls.js';
 export type {
     ConversationOutboundTextLimitV1,
     ConversationProviderSetupOutcomeV1,
@@ -169,3 +190,19 @@ export type {
     ConversationProviderSetupRemediationResultV1,
     ConversationProviderSetupResultV1,
 } from './setup.js';
+export {
+    NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
+    NotificationDestinationSelectionV1Schema,
+    NotificationDestinationSelectionV1JsonSchema,
+    ConversationNotificationDestinationV1Schema,
+    ConversationNotificationDestinationV1JsonSchema,
+    ConversationNotificationDestinationSetupInputV1Schema,
+    ConversationNotificationDestinationSetupInputV1JsonSchema,
+    ConversationNotificationDestinationSetupResultV1Schema,
+    ConversationNotificationDestinationSetupResultV1JsonSchema,
+} from './notifications.js';
+export type {
+    ConversationNotificationDestinationV1,
+    ConversationNotificationDestinationSetupInputV1,
+    ConversationNotificationDestinationSetupResultV1,
+} from './notifications.js';

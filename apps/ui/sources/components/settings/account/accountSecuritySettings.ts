@@ -24,6 +24,7 @@ export const ACCOUNT_SECURITY_SETTINGS = defineSettingsPage({
         sessions: {
             titleKey: 'settingsAccount.sessionsSectionTitle',
             settings: {
+                signedInDevices: {},
                 signOutEverywhere: {},
             },
         },

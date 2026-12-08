@@ -150,6 +150,11 @@ test('counts capture retains async request issuers; timing and cleanup remain un
         assert.equal(result.profiling.trace.dataLossOccurred, false);
         assert.equal(result.profiling.trace.summary.available, true);
         assert.ok(result.profiling.trace.summary.mainThreadBusyMs > 0);
+        const observations = result.profiling.trace.browserObservations;
+        assert.ok(observations.rendererHeapSampleCount > 0);
+        assert.ok(observations.peakSampledRendererJsHeapBytes > 0);
+        assert.ok(observations.compositorDrawAndSwapCount > 0);
+        assert.ok(observations.maxCompositorDrawAndSwapMs > 0);
         assert.equal(result.profiling.heap.summary.available, true);
         assert.ok(result.react.diagnostics.reactMeasures.some(entry => entry.name === '\u200bFixture'), `observer retains a measure cleared before collection: ${JSON.stringify(result.react.diagnostics)}`);
         assert.equal(result.react.instrumentation.fiberHook, false);

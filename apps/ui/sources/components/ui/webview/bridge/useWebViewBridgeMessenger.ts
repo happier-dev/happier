@@ -3,7 +3,7 @@ import type { WebView, WebViewMessageEvent } from 'react-native-webview';
 
 import {
     decodeChunkedEnvelope,
-    encodeChunkedEnvelope,
+    serializeChunkedEnvelope,
     type WebViewBridgeEnvelopeV1,
     type WebViewBridgeMessageV1,
 } from './chunkedBridge';
@@ -90,13 +90,13 @@ export function useWebViewBridgeMessenger(
         if (!webView) {
             return false;
         }
-        const messages = encodeChunkedEnvelope({
+        const serializedMessages = serializeChunkedEnvelope({
             envelope,
             maxChunkBytes: maxChunkBytesRef.current,
             messageId: createMessageIdRef.current(),
         });
-        for (const message of messages) {
-            webView.postMessage(JSON.stringify(message));
+        for (const serialized of serializedMessages) {
+            webView.postMessage(serialized);
         }
         return true;
     }, []);

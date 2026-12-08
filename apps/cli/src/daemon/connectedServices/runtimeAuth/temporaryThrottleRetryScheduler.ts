@@ -2,7 +2,11 @@ import { join } from 'node:path';
 
 import { SessionContinuationResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/continuation/recoveryV1';
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
+import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 import { configuration } from '@/configuration';
+import type { SessionUsageLimitRecoveryReadinessProbeResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlTypes';
 import {
   DurableBackoffRecoveryScheduler,
   type DurableBackoffRecoveryStore,
@@ -49,15 +53,15 @@ type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   jitterMs?: () => number;
-  maxAttempts?: number;
-  random?: () => number;
   onStateChange?: (sessionId: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null, previous: ConnectedServiceTemporaryThrottleRetryIntent | null) => Promise<void> | void;
   store?: DurableBackoffRecoveryStore<ConnectedServiceTemporaryThrottleRetryIntent> | null;
+  readUsageLimitReadiness?: (intent: ConnectedServiceTemporaryThrottleRetryIntent) => Promise<SessionUsageLimitRecoveryReadinessProbeResult>;
   resume: (
     intent: ConnectedServiceTemporaryThrottleRetryIntent,
     context: Readonly<{ sessionId: string }>,
   ) => Promise<
     | Readonly<{ status: 'continued' }>
+    | Readonly<{ status: 'retry'; lastError: string }>
     | Readonly<{ status: 'superseded'; reason: string }>
     | Readonly<{ status: 'terminal'; lastError: string }>
   >;
@@ -74,8 +78,6 @@ type EnableTemporaryThrottleRetryInput = Readonly<{
   resetAtMs?: number | null;
   continuation?: ConnectedServiceTemporaryThrottleContinuationIntent | null;
 }>;
-
-const defaultMaxAttempts = 3;
 
 function createDefaultTemporaryThrottleRetryStore(): DurableBackoffRecoveryStore<ConnectedServiceTemporaryThrottleRetryIntent> {
   return createRecoveryIntentFileStore(join(
@@ -173,7 +175,7 @@ function normalizeIntent(value: unknown): ConnectedServiceTemporaryThrottleRetry
     retryAfterMs,
     resetAtMs,
     attemptCount,
-    maxAttempts: continuation?.recoveryKind === 'capacity' ? 0 : maxAttempts,
+    maxAttempts: 0,
     lastError: normalizeString(record.lastError) || null,
     continuation,
     ...(normalizeNonNegativeInteger(record.capacityFailureCount) !== null
@@ -188,8 +190,9 @@ function resolveInitialRetryAtMs(input: Readonly<{
   resetAtMs: number | null;
   baseBackoffMs: number;
 }>): number {
-  if (input.resetAtMs !== null && input.resetAtMs >= input.nowMs) return input.resetAtMs;
-  if (input.retryAfterMs !== null) return input.nowMs + input.retryAfterMs;
+  if (input.resetAtMs !== null || input.retryAfterMs !== null) {
+    return Math.max(input.nowMs, input.resetAtMs ?? 0, input.nowMs + (input.retryAfterMs ?? 0));
+  }
   return input.nowMs + input.baseBackoffMs;
 }
 
@@ -208,24 +211,20 @@ function mergeTemporaryThrottleIntent(
       ? next.nextRetryAtMs
       : Math.min(previous.nextRetryAtMs, next.nextRetryAtMs ?? previous.nextRetryAtMs),
     lastError: previous.lastError,
-    maxAttempts: Math.min(previous.maxAttempts, next.maxAttempts),
+    maxAttempts: 0,
   };
 }
 
 export class ConnectedServiceTemporaryThrottleRetryScheduler {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
-  readonly #maxAttempts: number;
-  readonly #random: () => number;
   readonly #hasDurableStore: boolean;
   readonly #scheduler: DurableBackoffRecoveryScheduler<ConnectedServiceTemporaryThrottleRetryIntent>;
   readonly #runWaiters = new Map<string, (result: Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>) => void>();
 
   constructor(private readonly deps: ConnectedServiceTemporaryThrottleRetrySchedulerDeps) {
     this.#nowMs = deps.nowMs;
-    this.#random = deps.random ?? Math.random;
     this.#baseBackoffMs = Math.max(1, Math.trunc(deps.baseBackoffMs ?? 1_000));
-    this.#maxAttempts = Math.max(1, Math.trunc(deps.maxAttempts ?? defaultMaxAttempts));
     const sourceStore = deps.store === undefined
       ? createDefaultTemporaryThrottleRetryStore()
       : deps.store;
@@ -277,7 +276,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       getStatus: (intent) => intent.status === 'awaiting_outcome' ? 'checking' : intent.status,
       getNextRetryAtMs: (intent) => intent.nextRetryAtMs,
       getAttemptCount: (intent) => intent.attemptCount,
-      getMaxAttempts: (intent) => intent.maxAttempts,
+      getMaxAttempts: () => 0,
       markChecking: (intent, attemptCount) => ({
         ...intent,
         status: 'checking',
@@ -293,7 +292,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         ...intent,
         status: 'cancelled',
         nextRetryAtMs: null,
-        lastError: null,
+        lastError: intent.status === 'cancelled' ? intent.lastError : null,
       }),
       markExhausted: (intent, input) => ({
         ...intent,
@@ -304,6 +303,19 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       recover: async (intent, context) => {
         const runWaiter = intent.scope?.kind === 'run' ? this.#runWaiters.get(context.sessionId) : null;
         if (intent.scope?.kind === 'run' && !runWaiter) return { status: 'superseded', reason: 'run_waiter_unavailable' };
+        if (!runWaiter && intent.continuation?.recoveryKind === 'usage_limit' && deps.readUsageLimitReadiness) {
+          const readiness = await deps.readUsageLimitReadiness(intent);
+          if (readiness.status !== 'ready') {
+            return { status: 'wait',
+              ...(readiness.status === 'waiting' && readiness.retryAfterMs !== undefined
+                ? { nextRetryAtMs: this.#nowMs() + readiness.retryAfterMs } : {}),
+              lastError: readiness.status === 'unavailable' ? readiness.errorCode : null,
+            };
+          }
+          const current = this.read(context.sessionId);
+          if (current?.status !== 'checking' || current.issueFingerprint !== intent.issueFingerprint
+            || current.armedAtMs !== intent.armedAtMs) return { status: 'superseded' };
+        }
         const result = await (runWaiter
           ? Promise.resolve({ status: 'continued' as const })
           : deps.resume(intent, { sessionId: context.sessionId })).catch((error: unknown) => {
@@ -311,7 +323,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
           return { status: 'retry' as const, lastError: error instanceof Error ? error.message : 'temporary_throttle_resume_failed' };
         });
         if (result.status === 'retry') {
-          return { status: 'wait', nextRetryAtMs: this.#capacityRetryAtMs(Math.max(intent.capacityFailureCount ?? 1, intent.attemptCount + 1), intent.retryAfterMs, intent.resetAtMs), lastError: result.lastError };
+          return { status: 'wait', lastError: result.lastError };
         }
         if (result.status === 'superseded') {
           if (intent.continuation?.recoveryKind === 'capacity') {
@@ -387,7 +399,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       retryAfterMs,
       resetAtMs,
       attemptCount: 0,
-      maxAttempts: this.#maxAttempts,
+      maxAttempts: 0,
       lastError: null,
       continuation,
     };
@@ -408,7 +420,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
           : 1;
         const nextRetryAtMs = duplicate && previous.nextRetryAtMs !== null
           ? Math.max(previous.nextRetryAtMs, previous.armedAtMs + (next.retryAfterMs ?? 0), next.resetAtMs ?? 0)
-          : this.#capacityRetryAtMs(capacityFailureCount, next.retryAfterMs, next.resetAtMs);
+          : next.nextRetryAtMs;
         if (duplicate && previous.nextRetryAtMs === nextRetryAtMs) return previous;
         return {
           ...next,
@@ -441,7 +453,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
 
   async waitForRecovery(input: Omit<EnableTemporaryThrottleRetryInput, 'sessionId' | 'scope'> & Readonly<{
     scope: Extract<ConnectedServiceRecoveryScope, { kind: 'run' }>;
-  }>, signal: AbortSignal): Promise<Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>> {
+  }>, signal: AbortSignal, onRecoveryWaiting?: (recovery: SessionUsageLimitRecoveryV1) => void): Promise<Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>> {
     if (signal.aborted) return { status: 'cancelled' };
     const sessionId = connectedServiceRecoveryScopeKey(input.scope);
     if (this.#runWaiters.has(sessionId)) return { status: 'unavailable' };
@@ -459,6 +471,12 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       armed = this.read(sessionId);
       if (signal.aborted) cancel();
       if (enabled.status === 'unsupported' || enabled.status === 'cancelled' || enabled.status === 'exhausted') settle({ status: 'unavailable' });
+      if (onRecoveryWaiting && !signal.aborted && armed?.status === 'waiting' && armed.nextRetryAtMs !== null) {
+        const metadata = projectTemporaryThrottleRecoveryMetadata({}, armed, null);
+        // The canonical projector validates its produced recovery value.
+        const recovery = metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] as SessionUsageLimitRecoveryV1 | undefined;
+        if (recovery) onRecoveryWaiting(recovery);
+      }
       return await completed;
     } finally {
       signal.removeEventListener('abort', cancel);
@@ -507,12 +525,6 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       intent: current?.continuation?.recoveryKind === 'capacity' && input.observedAtMs >= current.armedAtMs ? null : current,
       result: undefined,
     }) });
-  }
-
-  #capacityRetryAtMs(failureCount: number, retryAfterMs: number | null, resetAtMs: number | null): number {
-    const delayMs = Math.min(300_000, 5_000 * (2 ** Math.min(6, Math.max(0, failureCount - 1))));
-    const jitteredDelayMs = Math.round(delayMs * (0.8 + 0.4 * Math.max(0, Math.min(1, this.#random()))));
-    return Math.max(this.#nowMs() + jitteredDelayMs, this.#nowMs() + (retryAfterMs ?? 0), resetAtMs ?? 0);
   }
 
   cancel(input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>): Promise<ConnectedServiceTemporaryThrottleRetryIntent | null> {

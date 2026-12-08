@@ -6,7 +6,9 @@ import {
   type ReactTestInstance,
 } from 'react-test-renderer';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { SettingsModalFloatingControls } from './SettingsModalFloatingControls';
+import { View } from 'react-native';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { SettingsFloatingControlsHost, SettingsModalFloatingControls } from './SettingsModalFloatingControls';
 
 import {
   clearActiveUnsavedChangesGuard,
@@ -69,10 +71,40 @@ describe('SettingsModalFloatingControls', () => {
 
   afterEach(() => clearActiveUnsavedChangesGuard());
 
+  it('names the parent in the Back it publishes to a phone bar', async () => {
+    pathnameState.value = '/settings/account/security';
+    const setBack = vi.fn();
+    await act(async () => {
+      create(
+        <NavigationTitleChromeProvider showsTitle publisher={{ setBack }}>
+          <SettingsFloatingControlsHost enabled>
+            <View />
+          </SettingsFloatingControlsHost>
+        </NavigationTitleChromeProvider>,
+      );
+    });
+    const back = setBack.mock.calls.at(-1)?.[0] as React.ReactElement<{ parentTitle?: string }>;
+    expect(back.props.parentTitle).toBe('settings.account');
+  });
+
   it('renders nothing on top-level categories (reachable from the rail)', async () => {
     pathnameState.value = '/settings/appearance';
     const tree = await renderControls();
     expect(findByTestId(tree.root, 'settings-modal-back')).toBeNull();
+  });
+
+  it('omits collection Back from the inline Create way in the Machines detail pane', async () => {
+    pathnameState.value = '/settings/machines/add';
+    paramsState.value = { path: 'create' };
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(<SettingsModalFloatingControls collectionRootPathname="/settings/machines" />);
+    });
+    try {
+      expect(findByTestId(tree.root, 'settings-modal-back')).toBeNull();
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
   });
 
   it('shows a back button on sub-screens that returns to the parent', async () => {
@@ -99,6 +131,17 @@ describe('SettingsModalFloatingControls', () => {
     expect(back).toBeTruthy();
     act(() => back!.props.onPress());
     expect(dismissToSpy).toHaveBeenCalledWith('/settings');
+  });
+
+  it('closes a Memory fact without leaving its qualified topic', async () => {
+    pathnameState.value = '/settings/prompts/memory/doc-1';
+    paramsState.value = { serverId: 'home-1', topic: 'Workshop', fact: 'fact-1' };
+    const tree = await renderControls();
+    const back = findByTestId(tree.root, 'settings-modal-back');
+    expect(back).toBeTruthy();
+    await act(async () => { back!.props.onPress(); });
+    expect(dismissToSpy).toHaveBeenCalledWith('/settings/prompts/memory/doc-1?serverId=home-1&topic=Workshop');
+    await act(async () => { tree.unmount(); });
   });
 
   it('keeps the current settings screen when its active unsaved-changes guard chooses keep editing', async () => {

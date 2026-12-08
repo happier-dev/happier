@@ -5,6 +5,10 @@ import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { HostExternalTranscriptFollowEvent } from './privateContract';
+import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Each case retires its real registry; subsequent cases need a fresh module graph.
 beforeEach(() => { vi.resetModules(); });
@@ -26,6 +30,8 @@ function createBufferedNativeTranscript() {
   return { remoteSessionId, model, firstPrompt, firstText: 'complete', longPrompt, longText,
     prefix: serialize([
       { ...common, type: 'user', uuid: 'native-user', parentUuid: null, message: { role: 'user', content: firstPrompt } },
+      // The initial ordered page includes a benign producer diagnostic.
+      { ...common, type: 'future-native-message' },
       assistant('native-answer', 'native-user', 'message-first', [{ type: 'text', text: 'complete' }], 'end_turn'),
     ]),
     user: serialize([{ ...common, type: 'user', uuid: 'native-long-user', parentUuid: 'native-answer',
@@ -40,10 +46,10 @@ function createBufferedNativeTranscript() {
   };
 }
 
-it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'observer_retired', 'runner_retired', 'listener_failure'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
+it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
   const interruptRecovery = kind === 'runner_http_fresh_terminal_interrupt_recovery';
   const pendingFollowup = kind === 'runner_http_fresh_terminal_pending_followup';
-  const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh';
+  const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
   const replayStages = { rawLines: 0, target: 0, identityAck: 0, bind: 0, readAfter: 0, cursor: 0,
     sourceItems: 0, displayItems: 0, durableAck: 0, durableLongAck: 0, durableRecoveryAck: 0 };
   const replay = liveAppend ? createBufferedNativeTranscript() : null;
@@ -63,6 +69,9 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
   const { resolveExternalSessionObservationLinkInput } = await import('@/api/session/external/leases/resolveExternalSessionObservationLinkInput');
   const { loadLinkedExternalSession } = await import('@/api/session/external/takeover/loadLinkedExternalSession');
   const { createExternalSessionFollowHostOperation } = await import('./followHostOperation');
+  const { logger } = await import('@/ui/logger');
+  const failureLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+  let followOpenRequestId: string | undefined;
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-runner-claude-follow-')));
   const configDir = join(root, 'claude');
   const projectId = '-project';
@@ -78,17 +87,18 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
   const accountSecret = new Uint8Array(32).fill(19);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'follow-account' })).toString('base64url')}.signature`,
     encryption: encrypted ? { type: 'legacy' as const, secret: accountSecret } : null };
-  const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
+  const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
     recipientPublicKey: libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
     randomBytes: getRandomBytes })) : null;
   const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = configDir;
   await mkdir(join(configDir, 'projects', projectId), { recursive: true });
-  const hasHistory = kind === 'cold_history' || kind === 'oversized_native_row';
+  const failsAdmission = kind === 'admission_failure' || kind === 'runner_transport_admission_failure';
+  const hasHistory = kind === 'cold_history' || kind === 'oversized_native_row' || failsAdmission;
   const historical = !hasHistory ? [] : [
     { type: 'assistant', uuid: 'old-launch', parentUuid: null, sessionId: remoteSessionId,
       message: { content: [{ type: 'tool_use', id: 'old-agent-tool', name: 'Agent', input: { description: 'existing worker' } }] },
-      ...(kind === 'oversized_native_row' ? { pad: '🙂'.repeat(2_100_000) } : {}) },
+      ...(kind === 'oversized_native_row' || failsAdmission ? { pad: '🙂'.repeat(2_100_000) } : {}) },
     { type: 'user', uuid: 'old-alias', parentUuid: 'old-launch', sessionId: remoteSessionId,
       message: { content: [{ type: 'tool_result', tool_use_id: 'old-agent-tool', content: 'launched' }] },
       toolUseResult: { status: 'async_launched', agentId: 'existing-native-child' } },
@@ -104,6 +114,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
   }) + '\n') + JSON.stringify({ type: 'assistant', uuid: 'native-answer', parentUuid: 'native-user',
     timestamp: new Date().toISOString(), message: { content: [{ type: 'thinking', thinking: 'reasoning' }, { type: 'text', text: 'complete' }], stop_reason: 'end_turn' },
   }) + '\n');
+  if (failsAdmission) await writeFile(nativePath, JSON.stringify(historical[0]) + '\n');
   if (replay) await writeFile(nativePath, '');
   const sessionMetadata = { machineId: 'machine', path: root, flavor: 'claude', claudeSessionId: remoteSessionId };
   const rawSession = { ...createSessionNotificationContextFixture(sessionId), currentStorageState: 'hosted' as const,
@@ -114,23 +125,40 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
   // Credential-file and Home HTTP are genuine system boundaries. Registry,
   // codecs, link admission, observation reduction and follow custody are real.
   const credentialsRead = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-  let metadataReads = 0;
+  let holdAcquisition = false;
+  let acquisitionAborted = false;
   let committedBaselineLocalId: string | undefined;
+  let baselineReplayWrites = 0;
   let commitDuringBaselineRead: (() => Promise<void>) | undefined;
   let acquisitionEntered!: () => void;
   const acquisitionPending = new Promise<void>(resolve => { acquisitionEntered = resolve; });
   let releaseAcquisition!: () => void;
   const acquisitionReleased = new Promise<void>(resolve => { releaseAcquisition = resolve; });
-  const http = vi.spyOn(axios, 'get').mockImplementation(async input => {
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
     expect(url.origin).toBe(home);
     if (url.pathname === `/v2/sessions/${sessionId}`) {
-      metadataReads++;
-      // Hold a real Home read inside the original manager acquisition, after
-      // the caller already crossed target resolution and source validation.
-      if ((kind === 'runner_http_cancelled_acquisition' || retiresAcquisition) && metadataReads === 3) {
+      // Arm the Account-access read after setup and hold only the original
+      // Follow. Model the HTTP boundary so an abort cancels the held read.
+      if (holdAcquisition) {
+        holdAcquisition = false;
+        const signal = config?.signal;
+        if (!(signal instanceof AbortSignal)) throw new Error('Follow admission must pass a signal to Home');
+        let onAbort!: () => void;
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => {
+            acquisitionAborted = true;
+            reject(new axios.CanceledError());
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          if (signal.aborted) onAbort();
+        });
         acquisitionEntered();
-        await acquisitionReleased;
+        try {
+          await Promise.race([acquisitionReleased, aborted]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
       }
       return { status: 200, data: { session: rawSession } };
     }
@@ -180,7 +208,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
     throw new Error(`Unexpected follow POST boundary: ${new URL(String(input)).pathname}`);
   }) : undefined;
   const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    runtimeOptions: { pluginIds: ['happier.agent.claude'], contributes: createResolvedContributionRegistry(resolveBuiltInContributions()) } });
   // These two publishers cross Home persistence; no internal owner is mocked.
   const manager = createExternalSessionFollowLeaseManager({ writeFollowStatus: async () => {} });
   const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
@@ -196,7 +224,15 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
     await runWithServerHttpBaseUrl(home, async () => {
       const source = { kind: 'claudeConfig', configDir, projectId };
       const surface = await resolveExternalSessionSourceSurface('claude', source);
-      if (!surface.ok || !surface.providerOps.pageTranscript || !surface.providerOps.readAfterTranscript) throw new Error('Claude source unavailable');
+      if (!surface.ok) throw new Error(`Claude source unavailable: ${surface.code}`);
+      if (!surface.providerOps.pageTranscript || !surface.providerOps.readAfterTranscript) throw new Error('Claude transcript callbacks unavailable');
+      if (kind === 'viewer_invalidation') {
+        const { buildLinkedExternalSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/external/linked-metadata');
+        rawSession.metadata = JSON.stringify(buildLinkedExternalSessionMetadataV1(sessionMetadata, {
+          v: 1, agentId: 'claude', machineId: 'machine', remoteSessionId, source: surface.source,
+          linkedAtMs: 1, linkData: { projectId },
+        }));
+      }
       const loaded = await loadLinkedExternalSession({ credentials, sessionId, machineId: 'machine',
         expectedIdentity: { agentId: 'claude', machineId: 'machine', remoteSessionId, source: surface.source } });
       expect(loaded.ok).toBe(true);
@@ -204,6 +240,86 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
       const observation = await resolveExternalSessionObservationLinkInput({ sessionId, linked: loaded.session });
       expect(observation).not.toBeNull();
       expect(observation?.resource.occurrenceId).not.toBe('runner-service-binding');
+      if (kind === 'viewer_invalidation') {
+        const { executeExternalSessionAttachAction } = await import('@/session/actions/externalSessions/followLeaseActions');
+        const { executeExternalSessionTranscriptReadAfterAction } = await import('@/session/actions/externalSessions/transcriptActions');
+        const { readOrCreateDeviceLocalSecretStorage } = await import('@/daemon/deviceLocalSecretStorage');
+        const { createExternalSessionOperationExclusion } = await import('./operationExclusion');
+        const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(root, 'refresh-key.json') });
+        const initial = await surface.providerOps.pageTranscript({
+          source: surface.source, remoteSessionId, direction: 'older', maxBytes: 64_000, maxItems: 200,
+        });
+        if (!initial.tailCursor) throw new Error('Claude did not establish the viewer cursor');
+        const cursor = initial.tailCursor;
+        const emitted: ExternalSessionTranscriptInvalidationV1[] = [];
+        const target = { sessionId, machineId: 'machine', agentId: 'claude', remoteSessionId, source: surface.source };
+        const context = {
+          deviceLocalSecretStorage,
+          followLeaseManager: manager,
+          observationProjection: projection,
+          operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: root, ownerId: 'fixture' }),
+          operationProgress: { activeServerDir: root, publish: async () => {} },
+          emitExternalSessionTranscriptUpdate: (event: ExternalSessionTranscriptInvalidationV1) => { emitted.push(event); },
+        };
+        const attached = await executeExternalSessionAttachAction({ ...target, acceptedTailCursor: cursor }, context);
+        expect(attached).toMatchObject({ ok: true, acceptedTailCursor: cursor });
+        if (!attached.ok) throw new Error('Viewer follow could not be attached');
+        const readsBeforeAppend = http.mock.calls.length;
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-new', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-answer', message: { role: 'user', content: 'next prompt' },
+        }) + '\n');
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(0));
+        const request = { v: 1, binding: emitted[0]!.binding, cursor };
+        const response = await executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage });
+        expect(response).toMatchObject({ binding: request.binding, result: { outcome: 'advanced', hasMore: false } });
+        expect(http.mock.calls.slice(readsBeforeAppend).map(([url]) => new URL(String(url)).pathname).sort())
+          .toEqual(['/v1/account/encryption/currentness', `/v2/sessions/${sessionId}`]);
+        // A dropped reply does not move the viewer's applied cursor.
+        await expect(executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage })).resolves.toEqual(response);
+        // The next native append races the viewer's update of its admitted cursor.
+        const beforeSecondAppend = emitted.length;
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-newer', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-user-new', message: { role: 'user', content: 'another prompt' },
+        }) + '\n');
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(beforeSecondAppend));
+        const { ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } = await import('@happier-dev/protocol/sessions/external/secureRefreshV1');
+        const { result } = ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse(response);
+        expect(result.outcome).toBe('advanced');
+        if (result.outcome !== 'advanced') throw new Error('First append did not advance');
+        const staleRequest = { v: 1, binding: emitted[beforeSecondAppend]!.binding, cursor: result.nextCursor };
+        expect(staleRequest.binding).toEqual(request.binding);
+        await expect(executeExternalSessionTranscriptReadAfterAction(staleRequest, { deviceLocalSecretStorage })).resolves.toEqual({
+          v: 1, binding: staleRequest.binding, result: { outcome: 'gap_or_cursor_expired' },
+        });
+        const recovered = await surface.providerOps.pageTranscript({
+          source: surface.source, remoteSessionId, direction: 'older', maxBytes: 64_000, maxItems: 200,
+        });
+        expect(recovered.items).toEqual(expect.arrayContaining([
+          expect.objectContaining({ raw: { role: 'user', content: { type: 'text', text: 'another prompt' } } }),
+        ]));
+        if (!recovered.tailCursor) throw new Error('Claude recovery did not establish the viewer cursor');
+        const recoveredCursor = recovered.tailCursor;
+        await expect(executeExternalSessionAttachAction({
+          ...target, leaseId: attached.leaseId, acceptedTailCursor: recoveredCursor,
+        }, context)).resolves.toMatchObject({ ok: true, renewed: true, acceptedTailCursor: recoveredCursor });
+        const beforeThirdAppend = emitted.length;
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-successor', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-user-newer', message: { role: 'user', content: 'successor prompt' },
+        }) + '\n');
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(beforeThirdAppend));
+        const successor = await executeExternalSessionTranscriptReadAfterAction({
+          v: 1, binding: emitted[beforeThirdAppend]!.binding, cursor: recoveredCursor,
+        }, { deviceLocalSecretStorage });
+        expect(successor).toMatchObject({
+          result: { outcome: 'advanced', items: [
+            { raw: { role: 'user', content: { type: 'text', text: 'successor prompt' } } },
+          ] },
+        });
+        return;
+      }
       const events: HostExternalTranscriptFollowEvent[] = [];
       const runnerRetirement = new AbortController();
       let listener: (event: HostExternalTranscriptFollowEvent) => void | Promise<void> = (event) => { events.push(event); };
@@ -220,13 +336,16 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
       let followupReopenedNative = false;
       if (kind === 'listener_failure') listener = async () => {
         // The consumer delivery boundary refuses this real native baseline.
-        throw new Error('secret delivery failure', { cause: Object.assign(new Error('secret filesystem failure'), { code: 'ENOENT' }) });
+        throw Object.assign(new TypeError('secret delivery failure', { cause: Object.assign(new Error('secret filesystem failure'), { code: 'ENOENT' }) }), { code: 'EPIPE' });
       };
       if (usesPublisher) {
         const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
-        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { session: {
-          runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
-        } } });
+        const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const features = FeaturesResponseSchema.parse({
+          features: pendingFollowup ? { sharing: { pendingQueueV2: { enabled: true } } } : {},
+          capabilities: { session: { runtimeActivity: { protocolVersion: 2 },
+            pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION }, publisherAuthority: { protocolVersion: 1 } } },
+        });
         const nativeFetch = globalThis.fetch;
         const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
           const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -240,6 +359,8 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
         const { createApiSessionSocketStub, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub, createSessionTurnMutationAppliedSocketAck } = await import('@/testkit/backends/apiSessionSocketHarness');
         const { SessionTurnMutationV1Schema } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
+        const { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } =
+          await import('@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1');
         const { createExternalSessionTerminalFollowProjector } = await import('./terminalFollowProjection');
         const { projectRuntimeTranscriptEvent } = await import('@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent');
         const { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema,
@@ -252,17 +373,24 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
             if (event === 'ping' && typeof args[0] === 'function') args[0]();
           },
           emitWithAck: (event, payload) => {
+            if (pendingFollowup && event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+              const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+              expect(settlement).toMatchObject({ sessionId, localId: 'followup', decision: { kind: 'admit' } });
+              return { v: 1, result: { status: 'accepted', localId: settlement.localId } };
+            }
             if (pendingFollowup && event === 'pending-materialize-next') {
               if (!pendingAvailable) return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 };
               pendingAvailable = false;
               return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
-                message: { id: 'followup', seq: null, localId: 'followup', createdAt: Date.now(),
+                message: { id: null, seq: null, localId: 'followup', createdAt: Date.now(), messageRole: 'user',
                   content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: replay!.longPrompt } } },
+                  requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
                   providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } };
             }
             if (event === 'session-turn-mutation') return createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(payload));
             if (usesTerminalService && event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
               const observation = SessionTranscriptObservationInputSchema.parse(payload);
+              if (observation.localId === committedBaselineLocalId) baselineReplayWrites += 1;
               const existing = retainedObservations.get(observation.localId);
               // Real Home rejects a same-local-ID observation with a different
               // creation time or regressing update time, even under E2EE.
@@ -341,8 +469,9 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         else await commitSdkDisplay();
         const project = createExternalSessionTerminalFollowProjector({ sessionId, agentId: 'claude',
           observeSourceTranscript: async () => {},
-          projectRuntimeEvent: (event, admission) => projectRuntimeTranscriptEvent({ session: publisher,
-            provider: 'claude', event, ...(admission ? { admission } : {}) }) });
+          projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({ session: publisher,
+            provider: 'claude', event, ...(admission ? { admission } : {}),
+            ...(sourceReplayLocalId === undefined ? {} : { sourceReplayLocalId }) }) });
         listener = async event => { events.push(event); await project(event, { signal: new AbortController().signal, requireDelivery: true }); };
         terminalPublish = async (event, admission) => { events.push(event); await project(event, admission); };
       }
@@ -353,6 +482,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         providerOps: { pageTranscript: surface.providerOps.pageTranscript, readAfterTranscript: surface.providerOps.readAfterTranscript },
         options: { projection: 'terminal', initialReplay: true }, isCurrent: () => true,
         listener: consume });
+      if (kind === 'observer_refused' || kind === 'runner_transport_observer_refused') await projection.dispose();
       const result = !kind.startsWith('runner_') || kind === 'runner_retired' ? await execute() : await (async () => {
         const { createRunnerAgentDaemonFacets } = await import('@/agent/runtime/session/process/runnerAgentDaemonFacets');
         const { createRunnerAgentDaemonFacetService } = await import('@/daemon/agentRuntime/runnerAgentDaemonFacetService');
@@ -379,7 +509,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         const operations = { followOperation: operation, followTargetOperation: createExternalSessionFollowTargetHostOperation({ machineId: 'machine' }) };
         await owner.install(operations);
         const runner = { pid: 42, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'runner' };
-        const tracked: import('@/daemon/types').TrackedSession = { startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
+        const tracked: import('@/daemon/types').TrackedSession = { trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
           happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
           runnerAgentSourceCustodyV1: retainedAgent.sourceCustody };
         const { authorizeTrackedRunnerAgentDaemonServiceOperation } = await import('@/daemon/agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation');
@@ -459,6 +589,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
           resolveRetainedExternalSessionProviderOps: async () => ({ validateSource, resolveLinkIdentity, pageTranscript, readAfterTranscript }),
           dispatch: async input => {
             const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(JSON.stringify(input.createRequest('A'.repeat(43)))));
+            if (request.operation.kind === 'external_session.follow.open') followOpenRequestId = request.operation.requestId;
             if (sendHttp) return await sendHttp(request, input.signal);
             return AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
               result: await daemon.dispatch({ sessionId, runner, retainedAgent,
@@ -469,7 +600,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         if (liveAppend) {
           if (!nativePublisher) throw new Error('Expected native publisher');
           const publisher = nativePublisher;
-          const { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createSessionHostServiceOwners } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession.testkit');
+          const { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createSessionHostServiceOwners } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit');
           const { buildPluginSessionBindingInput } = await import('@/plugins/runtime/runtimeCore/plugin/sessionLaunch');
           const { subscribeSessionRuntimePublicationToMetadata } = await import('@/agent/runtime/identity/metadata/subscription');
           const { createCliRuntimeSessionStateBridge } = await import('@/agent/runtime/state/bridge');
@@ -508,7 +639,9 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
               return hookServer;
             } }, transcripts: { fileFollow: { follow: async (input: Parameters<typeof fileFollow.follow>[0]) => {
               return await fileFollow.follow({ ...input, onLine: async row => {
-                replayStages.rawLines++;
+                if (!row.line.includes('"type":"future-native-message"')) {
+                  replayStages.rawLines++;
+                }
                 await input.onLine(row);
               } });
             } } } };
@@ -535,6 +668,10 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
             contribution: { id: 'claude', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/claude` }, occurrenceId: nativeLease.occurrenceId,
             correlationId: sessionId, surface: 'agent', signal: nativeLease.retirementSignal, isOccurrenceCurrent: nativeLease.isCurrent });
           if (!nativeSettings) throw new Error('Expected Claude settings');
+          const createInvocationContext: typeof nativeLease.createAgentRuntimeSurfaceInvocationContext = async input => {
+            const invocation = await nativeLease.createAgentRuntimeSurfaceInvocationContext(input);
+            return { ...invocation, services: { ...invocation.services, settings: nativeSettings } };
+          };
           let identitySubscription: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | undefined;
           let metadata = createTestMetadata({ ...sessionMetadata, claudeSessionId: undefined });
           const bridge = createCliRuntimeSessionStateBridge({ session: publisher, credentials,
@@ -555,7 +692,10 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
                 modelId: replay?.model ?? 'default' } } }),
             executionSurfaces: {
               ...resolveBackendExecutionSurfacesFromNativeAgentRuntime({ backend, runtime, agentId: 'claude',
-                isCurrent: nativeLease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [] }),
+                isCurrent: nativeLease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [],
+                createAgentRuntimeSurfaceInvocationContext: createInvocationContext,
+                terminalPresentationFeatures: hostOwners.features,
+              }),
               externalSession: surface.providerOps,
             },
             externalSessionHostOperations: { bindSession: () => {
@@ -576,10 +716,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
                 return result;
               },
             }; } }, createSessionHostServiceOwners: () => hostOwners,
-            createInvocationServices: async () => {
-              const invocation = await nativeLease.createAgentRuntimeSurfaceInvocationContext({ cwd: root, happierSessionId: sessionId });
-              return { ...invocation.services, settings: nativeSettings };
-            },
+            createInvocationServices: async () => (await createInvocationContext({ cwd: root, happierSessionId: sessionId })).services,
             reportSessionMetadataToDaemon: async () => {},
           });
           let promptPlan: import('@/agent/prompting/coding/sessionPromptPlan').SessionPromptPlanResolver | undefined;
@@ -689,13 +826,20 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
               agentTargetKey: 'agent:happier.agent.claude/claude', initialPermissionMode: 'default' });
             const inputConsumer = createSessionProviderInputConsumer({ messageQueue: queueState.messageQueue,
               session: createSessionProviderInputConsumerSessionAdapter(publisher), reconcileWhenEmpty: 'skip', refreshBeforeQueuedBatch: false });
-            let ready = 0;
+            let firstTurnSettled = false;
             let loopFailure: string | null = null;
             let stopLoop: (() => Promise<void>) | undefined;
             queueState.messageQueue.pushIsolate({ text: replay.firstPrompt, localId: 'first', localIds: ['first'] }, { permissionMode: 'default' });
             const loop = runSessionLoopLifecycle({ opts: { credentials, permissionMode: 'default' },
               config: { ...nativePlan.config, shouldRenderTerminalDisplay: () => false, processLifecycleOwnership: 'caller',
-                createSendReady: () => () => { ready++; }, onRuntimeStopReady: stop => { stopLoop = stop; } },
+                lifecycleHooks: {
+                  ...nativePlan.config.lifecycleHooks,
+                  onAfterLoopBoundary: async input => {
+                    await nativePlan.config.lifecycleHooks?.onAfterLoopBoundary?.(input);
+                    if (input.reason === 'turn_completed') firstTurnSettled = true;
+                  },
+                },
+                onRuntimeStopReady: stop => { stopLoop = stop; } },
               api: { push: () => ({ sendToAllDevices: async () => {}, sendToAllDevicesAsync: async () => true }) },
               session: publisher, runtime: created.operations, hookRuntime: created.operations,
               messageBuffer: new MessageBuffer(), permissionHandler: new ProviderEnforcedPermissionHandler(publisher, { logPrefix: '[pending-followup]' }),
@@ -719,7 +863,8 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
             firstNativePrompt = vi.mocked(terminal.service.injectUserPrompt).mock.calls.find(([, input]) => input.text.includes(replay.firstPrompt))![1].text;
             await replayNativeHook({ hook_event_name: 'SessionStart', source: 'startup' });
             enqueueFollowup = async () => {
-              await vi.waitFor(() => expect(ready).toBe(1), { timeout: 15000 });
+              // Pending delivery follows local turn settlement. Home separately publishes Finished.
+              await vi.waitFor(() => expect(firstTurnSettled, loopFailure ?? 'First turn did not settle').toBe(true), { timeout: 15000 });
               const hostCount = vi.mocked(terminal.service.createOrAttachHost).mock.calls.length;
               publishPending!();
               expect(publisher.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 1, pendingVersion: 2 });
@@ -786,10 +931,6 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
             });
             disposeConfigured = async () => { await service.releaseActiveBindings(); await lifecycle.dispose(); };
             const bind = () => service.bindProviderSession({ agentId: 'claude', providerSessionId: remoteSessionId, replay: 'fresh', signal });
-            if (concurrentCommit) {
-              await expect(bind()).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed' });
-              events.length = 0;
-            }
             const binding = await bind();
             if (binding.status !== 'following') return binding;
             return { status: 'following' as const, startingCursor: binding.startingCursor,
@@ -800,34 +941,80 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         }
         if (kind === 'runner_http_cancelled_acquisition' || retiresAcquisition) {
           const cancelled = new AbortController();
+          holdAcquisition = true;
           const first = port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
             options: { projection: 'terminal', initialReplay: true, signal: cancelled.signal }, listener })
             .then(value => ({ value }), error => ({ error }));
-          await acquisitionPending;
+          await Promise.race([acquisitionPending, first.then(() => {
+            throw new Error('Follow settled before entering its Home admission read');
+          })]);
           if (kind === 'runner_http_cancelled_acquisition') {
             cancelled.abort();
-            const cancelledResult = await first;
-            expect('error' in cancelledResult || cancelledResult.value.status === 'unavailable').toBe(true);
           } else {
             await owner.install(operations);
           }
-          const replacement = port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
+          await vi.waitFor(() => expect(acquisitionAborted).toBe(true));
+          const firstResult = await first;
+          if ('value' in firstResult && firstResult.value.status === 'following') {
+            // A generation retirement can rebind the still-current runner.
+            expect(retiresAcquisition).toBe(true);
+            await firstResult.value.subscription.dispose();
+          }
+          return await port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
             options: { projection: 'terminal', initialReplay: true }, listener });
-          releaseAcquisition();
-          await first;
-          return await replacement;
         }
         return port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
           options: { projection: 'terminal', initialReplay: true, ...(kind === 'runner_http_fresh' || kind === 'runner_http_fresh_publisher' ? { replay: 'fresh' as const } : {}) }, listener });
       })();
-      if (kind === 'listener_failure') {
-        expect(result).toEqual({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed' });
+      if (kind === 'runner_transport_observer_refused') {
+        expect(result).toEqual({ status: 'unavailable', code: 'plugin_external_follow_unavailable', retryable: false });
         expect(manager.countActiveLeases(sessionId)).toBe(0);
         return;
       }
-      if (kind === 'oversized_native_row') {
+      if (kind === 'observer_refused') {
+        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_unavailable',
+          retryable: false,
+          data: { details: { cause: { phase: 'admission', errorClass: 'ExternalSessionFollowFailureError',
+            errorCode: 'follow_observer_not_observing' } } } });
+        expect(manager.countActiveLeases(sessionId)).toBe(0);
+        return;
+      }
+      if (kind === 'runner_transport_admission_failure') {
+        expect(result).toEqual({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed', retryable: true });
+        const failures = failureLog.mock.calls.filter(([message]) => message === '[externalSessions.follow] acquisition_failed');
+        expect(followOpenRequestId).toEqual(expect.any(String));
+        expect(failures).toHaveLength(1);
+        expect(failures[0]?.[1]).toMatchObject({ requestId: followOpenRequestId,
+          cause: { phase: 'admission', errorClass: expect.any(String) } });
+        expect(manager.countActiveLeases(sessionId)).toBe(0);
+        return;
+      }
+      if (kind === 'listener_failure') {
+        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed',
+          data: { code: 'plugin_external_follow_acquisition_failed', details: {
+            requestId: expect.any(String), cause: { phase: 'replay', errorClass: 'TypeError', errorCode: 'EPIPE',
+              replay: { operation: 'listener_delivery', cursorKind: 'initial', direction: 'older' } },
+          } } });
+        const failures = failureLog.mock.calls.filter(([message]) => message === '[externalSessions.follow] acquisition_failed');
+        expect(failures).toHaveLength(1);
+        expect(failures[0]?.[1]).toMatchObject({ requestId: expect.any(String), cause: { phase: 'replay', errorClass: 'TypeError' } });
+        expect(JSON.stringify([result, failures])).not.toContain('secret delivery failure');
+        expect(JSON.stringify([result, failures])).not.toContain('secret filesystem failure');
+        expect(manager.countActiveLeases(sessionId)).toBe(0);
+        return;
+      }
+      if (kind === 'oversized_native_row' || kind === 'admission_failure') {
         // A record beyond the read allowance fails explicitly (JSONL_RECORD_TOO_LARGE) instead of looping a no-progress resync.
-        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed' });
+        expect(result).toMatchObject({ status: 'unavailable', code: 'JSONL_RECORD_TOO_LARGE', retryable: false,
+          data: { code: 'JSONL_RECORD_TOO_LARGE' } });
+        expect(result).toMatchObject({ data: { details: { requestId: expect.any(String),
+          cause: { phase: kind === 'admission_failure' ? 'admission' : 'replay', errorClass: 'Error' } } } });
+        if (kind === 'oversized_native_row') expect(result).toMatchObject({ data: { details: { cause: {
+          replay: { operation: 'page_read', cursorKind: 'continuation', direction: 'older' },
+        } } } });
+        const failures = failureLog.mock.calls.filter(([message]) => message === '[externalSessions.follow] acquisition_failed');
+        expect(failures).toHaveLength(1);
+        expect(failures[0]?.[1]).toMatchObject({ requestId: expect.any(String), cause: { phase: kind === 'admission_failure' ? 'admission' : 'replay', errorClass: 'Error' } });
         expect(events.filter(event => event.kind === 'data')).toEqual([]);
         expect(manager.countActiveLeases(sessionId)).toBe(0);
         return;
@@ -869,11 +1056,23 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         }
         expect(replay.longText.split('\n')).toHaveLength(400);
         expect(replay.longText).toHaveLength(33281);
+        await vi.waitFor(() => expect(replayStages.durableAck).toBeGreaterThan(0), { timeout: 10000 });
+        const firstCursor = events.filter(event => event.kind === 'data').at(-1)?.nextCursor;
+        expect(firstCursor).toEqual(expect.any(String));
+        if (kind === 'runner_http_fresh_terminal_inventory_refresh') {
+          // Passive observation invokes this manager operation on Connected
+          // Account inventory pushes, including unrelated service changes.
+          await manager.releaseSessionsForCredentialInvalidation();
+        }
         await enqueueFollowup?.();
         await replayNativeHook!({ hook_event_name: 'UserPromptSubmit', prompt: followupNativePrompt });
         const userEcho = pendingFollowup ? JSON.stringify({ ...JSON.parse(replay.user),
           message: { role: 'user', content: followupNativePrompt } }) + '\n' : replay.user;
         await appendFile(nativePath, userEcho);
+        if (kind === 'runner_http_fresh_terminal_inventory_refresh') {
+          await vi.waitFor(() => expect(events.filter(event => event.kind === 'data').at(-1)?.nextCursor)
+            .not.toBe(firstCursor), { timeout: 10000 });
+        }
         await vi.waitFor(() => expect(replayStages.rawLines).toBeGreaterThanOrEqual(3), { timeout: 10000 });
         await replayNativeHook!({ hook_event_name: 'Stop', stop_hook_active: false });
         await appendFile(nativePath, replay.completion);
@@ -887,6 +1086,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
         if (!pendingFollowup) expect(replayStages.identityAck).toBeGreaterThan(0);
         expect(replayStages.readAfter).toBeGreaterThan(0);
         expect(replayStages.cursor).toBeGreaterThan(1);
+        expect(events.filter(event => event.kind === 'data').at(-1)?.nextCursor).not.toBe(firstCursor);
         expect(replayStages.sourceItems).toBeGreaterThan(2);
         expect(manager.countActiveLeases(sessionId)).toBe(1);
         await interruptAndRecover?.();
@@ -899,9 +1099,11 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
       if (usesTerminalService) {
         const items = events.flatMap(event => event.kind === 'data' ? event.items : []);
         expect(items.some(item => item.kind === 'source_observation')).toBe(true);
-        // The native host observes the daemon transport before the
-        // terminal service's committed-ID filter. Home still rejects a rewrite.
-        if (!liveAppend) expect(items.some(item => item.kind === 'agent' && (item.localId ?? item.id) === committedBaselineLocalId)).toBe(false);
+        // Replay reaches the writer alongside source correlation. The writer
+        // preserves the SDK's original observation timestamp without a second
+        // Home publication; Home's boundary above rejects any such rewrite.
+        if (!liveAppend) expect(items.some(item => item.kind === 'agent' && (item.localId ?? item.id) === committedBaselineLocalId)).toBe(true);
+        expect(baselineReplayWrites).toBe(0);
       }
       if (hasHistory) {
         const nativeRows = events.flatMap(event => event.kind === 'data' ? event.items : [])
@@ -942,6 +1144,7 @@ it.each(['runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_ter
     await projection.dispose();
     await fixture.dispose();
     credentialsRead.mockRestore(); http.mockRestore();
+    failureLog.mockRestore();
     metadataHttp?.mockRestore();
     projectHttp?.mockRestore();
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;

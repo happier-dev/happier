@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { MachineGuardPolicyPatchV1, MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
+import { MACHINE_GUARD_KEEP_AWAKE_MODES_V1, type MachineGuardPolicyPatchV1, type MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -15,6 +15,13 @@ import type { GuardRowId } from './useGuardPolicy';
 
 type Failure = (row: GuardRowId) => string | null;
 type Save = (row: GuardRowId, patch: MachineGuardPolicyPatchV1) => void;
+
+const awakeCopy = {
+    off: { label: 'machineGuard.off', help: 'machineGuard.limits.awakeOff' },
+    on: { label: 'machineGuard.limits.awakeOnLabel', help: 'machineGuard.limits.awakeOn' },
+    on_power: { label: 'machineGuard.limits.awakeOnPowerLabel', help: 'machineGuard.limits.awakeOnPower' },
+    while_working: { label: 'machineGuard.limits.awakeWhileWorkingLabel', help: 'machineGuard.limits.awakeWhileWorking' },
+} as const satisfies Record<MachineGuardPolicyV1['keepAwake'], { label: string; help: string }>;
 
 /**
  * Left-behind processes (lab `rg` G1 / G4): Off · Ask · Automatic, saying what is running now while
@@ -56,7 +63,7 @@ export const LeftBehindSection = React.memo(function LeftBehindSection(props: Re
 /**
  * Limits and power (lab `rg` G1 / G5): the memory ceiling per session — unavailable, with the reason,
  * where the OS cannot cap a session with its processes — its warning share (R39), and keeping the
- * machine reachable while Happier runs (Off · On · On power, default On).
+ * machine reachable according to its keep-awake policy.
  */
 export const LimitsAndPowerSection = React.memo(function LimitsAndPowerSection(props: Readonly<{
     machineName: string;
@@ -74,15 +81,14 @@ export const LimitsAndPowerSection = React.memo(function LimitsAndPowerSection(p
     const ceiling = policy.sessionMemoryCeiling;
     const ceilingCapability = state?.capabilities.ceiling ?? null;
     const awake = state?.capabilities.keepAwake ?? null;
-    const modes = awake?.modes ?? ['off', 'on', 'on_power'];
-    const awakeHelp = policy.keepAwake === 'off' ? t('machineGuard.limits.awakeOff')
-        : policy.keepAwake === 'on_power' ? t('machineGuard.limits.awakeOnPower') : t('machineGuard.limits.awakeOn');
+    const modes = awake?.modes ?? MACHINE_GUARD_KEEP_AWAKE_MODES_V1;
+    const awakeHelp = t(awakeCopy[policy.keepAwake].help);
     const awakeUnavailable = awake?.unavailableReason === 'no_inhibitor' ? t('machineGuard.limits.awakeNoInhibitor')
         : awake?.unavailableReason === 'helper_missing' ? t('machineGuard.limits.awakeHelperMissing') : null;
     const holding = props.keepAwake?.holding
         ? props.keepAwake.workingSessions > 0
             ? t('machineGuard.limits.awakeHolding', { count: props.keepAwake.workingSessions })
-            : t('machineGuard.limits.awakeHoldingIdle')
+            : policy.keepAwake === 'while_working' ? t('machineGuard.limits.awakeHoldingWork') : t('machineGuard.limits.awakeHoldingIdle')
         : null;
     const lidHelp = props.platform === 'darwin' ? t('machineGuard.limits.awakeLidMac')
         : props.platform === 'linux' || props.platform === 'win32' ? t('machineGuard.limits.awakeLidSettings') : null;
@@ -115,11 +121,7 @@ export const LimitsAndPowerSection = React.memo(function LimitsAndPowerSection(p
                 <GuardChoiceRow testID="machine-guard-awake" title={t('machineGuard.limits.awakeTitle', { machine: props.machineName })}
                     subtitle={[awakeHelp, holding, lidHelp].filter(Boolean).join(' ')}
                     value={policy.keepAwake} editable={editable} failed={failure('awake')} awaiting={awaiting('awake')}
-                    options={[
-                        { id: 'off' as const, label: t('machineGuard.off') },
-                        ...(modes.includes('on') ? [{ id: 'on' as const, label: t('machineGuard.limits.awakeOnLabel') }] : []),
-                        ...(modes.includes('on_power') ? [{ id: 'on_power' as const, label: t('machineGuard.limits.awakeOnPowerLabel') }] : []),
-                    ]}
+                    options={modes.map(id => ({ id, label: t(awakeCopy[id].label) }))}
                     onChange={keepAwake => save('awake', { keepAwake })} />
             )}
         </ItemGroup>

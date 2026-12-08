@@ -1,0 +1,24 @@
+{
+  "basis": "Deployments index (/projects/deployments) on a warm authenticated document with one seeded Project Source and Environment; the optional Telemetry Requests field is off and contributes zero Resource reads; static code-split chunks excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "environments-index",
+      "consumer": "AllDeploymentsScreen (useServicesDeploymentInventory)",
+      "reason": "feature",
+      "why": "Read the first page of the Account's Environments once on route open.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "environments-content",
+      "consumer": "AllDeploymentsScreen (deploymentReadTransport artifact hydration)",
+      "reason": "feature",
+      "why": "Hydrate the visible Environments' content artifacts in one batched read.",
+      "http": [
+        { "endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

@@ -5,27 +5,14 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4,
+    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { parseConnectedServiceAuthGroupPolicy } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { CONNECTED_SERVICE_MANUAL_OVERRIDABLE_RUNTIME_BLOCKER_KEYS } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 
 import type { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
-import {
-    DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
-    type ConnectedServiceAuthGroupMemberRuntimeState,
-    type ConnectedServiceAuthGroupPolicyV1,
-} from '../selection/selectConnectedServiceAuthGroupCandidate';
+import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import type { ConnectedServiceAuthGroupSwitchState } from './ConnectedServiceAuthGroupSwitchCoordinator';
-
-export function normalizeConnectedServiceAuthGroupPolicy(
-    value: ConnectedServiceAuthGroupPolicyV1,
-): ConnectedServiceAuthGroupPolicyV1 {
-    return {
-        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
-        ...value,
-        switchOn: {
-            ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1.switchOn,
-            ...value.switchOn,
-        },
-    };
-}
 
 function readNumberState(value: unknown): number | null | undefined {
     if (value === null || value === undefined) return value;
@@ -77,15 +64,74 @@ function memberStateFromApiState(
         ...(readNumberState(state.validationBlockedUntilMs) === undefined ? {} : { validationBlockedUntilMs: readNumberState(state.validationBlockedUntilMs) }),
         ...(readNumberState(state.providerResetsAtMs) === undefined ? {} : { providerResetsAtMs: readNumberState(state.providerResetsAtMs) }),
         ...(readStringState(state.lastFailureKind) === undefined ? {} : { lastFailureKind: readStringState(state.lastFailureKind) }),
+        ...(readStringState(state.lastFailureProviderLimitId) === undefined ? {} : { lastFailureProviderLimitId: readStringState(state.lastFailureProviderLimitId) }),
         ...(readStringState(state.lastFailureCode) === undefined ? {} : { lastFailureCode: readStringState(state.lastFailureCode) }),
         ...(state.autoDisabledReason === undefined ? {} : { autoDisabledReason: state.autoDisabledReason }),
         ...(readNumberState(state.lastObservedAtMs) === undefined ? {} : { lastObservedAtMs: readNumberState(state.lastObservedAtMs) }),
     };
 }
 
+const USER_OVERRIDABLE_LIMITER_FAILURE_KINDS: ReadonlySet<string> = new Set(['usage_limit', 'rate_limit']);
+
+function readNonNegativeNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+}
+
+/**
+ * The user's explicit selection of the active member (`lastSwitchReason: 'manual'`) wins over limiter
+ * cooldowns remembered before it, such as a provider "resets in" message preceding a plan upgrade.
+ * A limiter failure observed after the selection is newer evidence and applies again. Other members
+ * keep their cooldowns, so automatic rotation never moves onto a truly exhausted account.
+ */
+export function applyConnectedServiceAuthGroupUserSelectedActiveMember<
+    TState extends Pick<ConnectedServiceAuthGroupSwitchState<unknown>,
+        'activeProfileId' | 'lastSwitchReason' | 'lastSwitchAt' | 'memberStatesByProfileId'>
+        & Readonly<{ userSelectedActiveProfile?: ConnectedServiceAuthGroupSwitchState['userSelectedActiveProfile'] }>,
+>(state: TState): TState {
+    const profileId = readStringState(state.activeProfileId);
+    const selectedAtMs = readNonNegativeNumber(state.lastSwitchAt);
+    if (state.lastSwitchReason !== 'manual' || !profileId || selectedAtMs === null) return state;
+    const memberState = state.memberStatesByProfileId.get(profileId);
+    if (!memberState) return state;
+    const failureObservedAtMs = readNonNegativeNumber(memberState.lastObservedAtMs);
+    if (failureObservedAtMs !== null && failureObservedAtMs > selectedAtMs) return state;
+
+    const next: {
+        -readonly [Key in keyof ConnectedServiceAuthGroupMemberRuntimeState]: ConnectedServiceAuthGroupMemberRuntimeState[Key];
+    } = { ...memberState };
+    const overriddenRetryAtValues: number[] = [];
+    for (const key of [...CONNECTED_SERVICE_MANUAL_OVERRIDABLE_RUNTIME_BLOCKER_KEYS, 'cooldownStartedAtMs'] as const) {
+        const value = readNonNegativeNumber(next[key]);
+        if (value === null) continue;
+        if (key !== 'cooldownStartedAtMs') overriddenRetryAtValues.push(value);
+        delete next[key];
+    }
+    if (next.lastFailureKind && USER_OVERRIDABLE_LIMITER_FAILURE_KINDS.has(next.lastFailureKind)) {
+        delete next.lastFailureKind;
+        delete next.lastFailureProviderLimitId;
+    }
+    const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
+    memberStatesByProfileId.set(profileId, next);
+    return {
+        ...state,
+        memberStatesByProfileId,
+        userSelectedActiveProfile: {
+            profileId,
+            overriddenRetryAtMs: overriddenRetryAtValues.length > 0 ? Math.max(...overriddenRetryAtValues) : null,
+        },
+    };
+}
+
+export function readActiveTeamCredentialGroupMember(group: QualifiedConnectedAccountGroupV4) {
+    return group.members.find(member => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+        && member.memberKey === group.activeTeamCredentialMemberKey && member.enabled);
+}
+
 export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readonly<{
     group: QualifiedConnectedAccountGroupV4;
     profiles: readonly QualifiedConnectedAccountProfileV4[];
+    includeBorrowedForSelectionRead?: boolean;
+    borrowedQuotaByResourceId?: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>;
 }>): ConnectedServiceAuthGroupSwitchState<QualifiedConnectedAccountServiceRef> {
     const profilesByAccountId = new Map(
         input.profiles.flatMap((profile) => (
@@ -99,14 +145,26 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         string,
         ConnectedServiceAuthGroupMemberRuntimeState
     >();
-    for (const member of input.group.members) {
-        const profile = profilesByAccountId.get(member.connectedAccountId);
+    const members: ConnectedServiceAuthGroupSwitchState['members'][number][] = [];
+    let activeBorrowedProfileId: string | null = null;
+    for (const { kind, profileId, member } of projectQualifiedConnectedAccountGroupSelectorMembersV4(input.group.members)) {
+        let profile: QualifiedConnectedAccountProfileV4 | undefined;
+        let borrowedQuota: ConnectedServiceAuthGroupMemberRuntimeState | undefined;
+        if (kind === 'owned') {
+            profile = profilesByAccountId.get(profileId);
+        } else {
+            if (!input.includeBorrowedForSelectionRead) continue;
+            if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
+            borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId)
+                ?? (member.enabled ? { borrowedQuota: { windows: [] } } : undefined);
+        }
+        members.push({ profileId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt });
         memberStatesByProfileId.set(
-            member.connectedAccountId,
+            profileId,
             mergePersistedMemberRuntimeState(
                 profile
                     ? { credentialHealthStatus: profile.status }
-                    : null,
+                    : borrowedQuota ?? null,
                 member.state,
             ),
         );
@@ -114,28 +172,25 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
     const activeProfile = input.group.activeConnectedAccountId
         ? profilesByAccountId.get(input.group.activeConnectedAccountId)
         : null;
-    return {
+    const activeSince = input.group.state.activeSince;
+    return applyConnectedServiceAuthGroupUserSelectedActiveMember({
         serviceId: input.group.ref.service,
         groupId: input.group.ref.groupId,
-        activeProfileId: input.group.activeConnectedAccountId,
+        activeProfileId: activeBorrowedProfileId ?? input.group.activeConnectedAccountId,
+        ...(activeBorrowedProfileId ? { activeBorrowedProfile: true } : {}),
         lastSwitchReason: input.group.state.lastSwitchReason,
         lastSwitchAt: input.group.state.lastSwitchAt,
-        activeSince: input.group.state.activeSince,
+        activeSince: activeSince && 'memberKey' in activeSince ? null : activeSince,
         incarnation: input.group.incarnation,
         generation: input.group.generation,
         runtimeStateRevision: input.group.runtimeStateRevision,
         credentialRevision: activeProfile?.credentialRevision ?? null,
         configurationRevision:
             activeProfile?.configurationRevision ?? null,
-        policy: normalizeConnectedServiceAuthGroupPolicy(input.group.policy),
-        members: input.group.members.map((member) => ({
-            profileId: member.connectedAccountId,
-            priority: member.priority,
-            enabled: member.enabled,
-            createdAtMs: member.createdAt,
-        })),
+        policy: input.group.policy,
+        members,
         memberStatesByProfileId,
-    };
+    });
 }
 
 export function buildConnectedServiceAuthGroupSwitchState(input: Readonly<{
@@ -173,7 +228,7 @@ function buildConnectedServiceAuthGroupSwitchStateFromMemberRuntimeStates(input:
             mergePersistedMemberRuntimeState(input.runtimeMemberStates.get(member.profileId) ?? null, member.state),
         );
     }
-    return {
+    return applyConnectedServiceAuthGroupUserSelectedActiveMember({
         serviceId: input.group.serviceId,
         groupId: input.group.groupId,
         activeProfileId: input.group.activeProfileId,
@@ -181,7 +236,7 @@ function buildConnectedServiceAuthGroupSwitchStateFromMemberRuntimeStates(input:
         lastSwitchAt: input.group.state.lastSwitchAt,
         activeSince: input.group.state.activeSince,
         generation: input.group.generation,
-        policy: normalizeConnectedServiceAuthGroupPolicy(input.group.policy),
+        policy: parseConnectedServiceAuthGroupPolicy(input.group.policy),
         members: input.group.members.map((member) => ({
             profileId: member.profileId,
             priority: member.priority,
@@ -189,5 +244,5 @@ function buildConnectedServiceAuthGroupSwitchStateFromMemberRuntimeStates(input:
             createdAtMs: member.createdAt,
         })),
         memberStatesByProfileId,
-    };
+    });
 }

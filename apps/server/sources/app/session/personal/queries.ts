@@ -1,12 +1,15 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import {
     createSessionsWithDiscussionMentionWhere,
     createSessionsWithHumanDiscussionAuthorshipWhere,
     loadDiscussionAttentionForAccountsInTx,
     loadFirstClassDiscussionAttentionForAccountsInTx,
+    readDiscussionsWithUnreadCursorPageInTx,
 } from "@/app/discussions/attentionFacts";
 import {
     loadSessionPersonalDiscussionFactsInTx,
@@ -26,6 +29,7 @@ import {
     createSessionPersonalAttentionCandidateWhere,
     createSessionPersonallyTrackedWhere,
     iterateBoundedSessionPersonalAttentionRows,
+    readSessionAttentionSignalPageInTx,
 } from "./attentionQuery";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
@@ -123,23 +127,22 @@ export async function countSessionPersonalAttentionRowsInTx(tx: Tx, params: Read
     qualifiedTeamIds?: ReadonlySet<string>;
     now?: number;
 }>): Promise<number> {
-    const query = createSessionPersonalAttentionQueryInTx(tx, params);
+    const now = new Date(params.now ?? Date.now());
+    const query = createSessionPersonalAttentionQueryInTx(tx, { ...params, now: now.getTime() });
     let count = 0;
-    for await (const rows of iterateBoundedSessionPersonalAttentionRows<SessionPersonalAttentionProjectionRow, string>({
-        readCandidates: async ({ cursor, take }) => await tx.session.findMany({
-            where: {
-                AND: [
-                    params.where,
-                    query.candidateWhere,
-                    ...(cursor ? [{ id: { gt: cursor } }] : []),
-                ],
-            },
-            orderBy: { id: "asc" },
-            take,
-            select: createSessionPersonalAttentionProjectionSelect(params.accountId),
+    for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string }, string>({
+        readCandidates: ({ cursor, take }) => readSessionAttentionSignalPageInTx(tx, {
+            accountIds: [params.accountId], now, cursor, take,
         }),
-        cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
-        admitCandidates: query.admitRows,
+        cursorAfter: (rows) => rows[rows.length - 1]!.id,
+        admitCandidates: async (candidates) => {
+            const rows = await tx.session.findMany({
+                ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
+                where: { AND: [params.where, query.candidateWhere, { id: { in: candidates.map(row => row.id) } }] },
+                select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelect(params.accountId)),
+            }).then(decodeSessionStoredContent);
+            return query.admitRows(rows);
+        },
     })) {
         count += rows.length;
     }
@@ -189,31 +192,24 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         const accountIds = batch.map(({ accountId }) => accountId);
         const countedSessionIds = new Map(accountIds.map((accountId) => [accountId, new Set<string>()]));
 
-        for await (const rows of iterateBoundedSessionPersonalAttentionRows<SessionPersonalAttentionProjectionRow, string>({
-            readCandidates: async ({ cursor, take }) => await tx.session.findMany({
-                where: {
-                    AND: [
-                        { archivedAt: null },
-                        {
-                            OR: batch.map((admission) => ({
-                                AND: [
-                                    admission.accessWhere,
-                                    createSessionPersonalAttentionCandidateWhere({
-                                        accountId: admission.accountId,
-                                        now: new Date(now),
-                                    }),
-                                ],
-                            })),
-                        },
-                        ...(cursor ? [{ id: { gt: cursor } }] : []),
-                    ],
-                },
-                orderBy: { id: "asc" },
-                take,
-                select: createSessionPersonalAttentionProjectionSelectForAccounts(accountIds),
+        const at = new Date(now);
+        const accountCandidateWhere = batch.map(admission => ({
+            AND: [
+                admission.accessWhere,
+                createSessionPersonalAttentionCandidateWhere({ accountId: admission.accountId, now: at }),
+            ],
+        }));
+        for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string }, string>({
+            readCandidates: ({ cursor, take }) => readSessionAttentionSignalPageInTx(tx, {
+                accountIds, now: at, activeOnly: true, cursor, take,
             }),
-            cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
-            admitCandidates: async (rows) => {
+            cursorAfter: (rows) => rows[rows.length - 1]!.id,
+            admitCandidates: async (candidates) => {
+                const rows = await tx.session.findMany({
+                    ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
+                    where: { id: { in: candidates.map(row => row.id) }, OR: accountCandidateWhere },
+                    select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelectForAccounts(accountIds)),
+                }).then(decodeSessionStoredContent);
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, rows);
                 const discussionByAccount = await loadDiscussionAttentionForAccountsInTx(tx, {
                     accountIds,
@@ -258,16 +254,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         // including when a source Session is absent, revoked or untracked. An
         // anchor already represented by a counted Session must not count twice.
         for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }, string>({
-            readCandidates: async ({ cursor, take }) => await tx.discussion.findMany({
-                where: {
-                    archivedAt: null,
-                    readStates: { some: { accountId: { in: accountIds } } },
-                    ...(cursor ? { id: { gt: cursor } } : {}),
-                },
-                orderBy: { id: "asc" },
-                take,
-                select: { id: true, anchorSessionId: true, lastMessageAt: true },
-            }),
+            readCandidates: ({ cursor, take }) => readDiscussionsWithUnreadCursorPageInTx(tx, { accountIds, cursor, take }),
             cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
             admitCandidates: async (rows) => {
                 const discussionByAccount = await loadFirstClassDiscussionAttentionForAccountsInTx(tx, {
@@ -292,9 +279,25 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
     return counts;
 }
 
-/** Active Follow only; an explicit suppression row is never a Following member. */
-function createActiveFollowWhere(accountId: string): Prisma.SessionWhereInput {
-    return { accountFollows: { some: { accountId, following: true, hasPersistentFollow: true } } };
+/**
+ * Scope arms are resolved through their viewer-keyed relation indexes in the
+ * caller's snapshot and returned as Session ids, the same way the Discussion arms
+ * already are. A correlated relation arm inside the scope's OR cannot be served
+ * by any Session index, so PostgreSQL scanned every Account's Sessions per list
+ * branch; ids let it combine the viewer's own index with exact id lookups.
+ * Membership is unchanged: each set is exactly that arm's relation predicate.
+ */
+async function readActiveFollowSessionIds(tx: Tx, accountId: string): Promise<string[]> {
+    // Active Follow only; an explicit suppression row is never a Following member.
+    const rows = await tx.accountSessionFollow.findMany({
+        where: { accountId, following: true, hasPersistentFollow: true, sessionId: { not: null } },
+        select: { sessionId: true },
+    });
+    return rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]);
+}
+
+function sessionIdsWhere(...sets: ReadonlyArray<readonly string[]>): Prisma.SessionWhereInput {
+    return { id: { in: [...new Set(sets.flat())] } };
 }
 
 /**
@@ -311,12 +314,21 @@ function createActiveFollowWhere(accountId: string): Prisma.SessionWhereInput {
  * participation (§4.3).
  */
 async function createSessionParticipationWhere(tx: Tx, accountId: string): Promise<readonly Prisma.SessionWhereInput[]> {
+    const [shares, authored, discussionAuthorship] = await Promise.all([
+        tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } }),
+        // Owned Sessions already match the ownership arm; transcript authorship
+        // only adds another Account's Session.
+        tx.sessionMessage.groupBy({
+            by: ["sessionId"],
+            where: { authorAccountId: accountId, session: { accountId: { not: accountId } } },
+        }),
+        createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId),
+    ]);
     return [
         { accountId },
         { responsibleAccountId: accountId },
-        { shares: { some: { sharedWithUserId: accountId } } },
-        { messages: { some: { authorAccountId: accountId } } },
-        await createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId),
+        sessionIdsWhere(shares.map(row => row.sessionId), authored.map(row => row.sessionId)),
+        discussionAuthorship,
     ];
 }
 
@@ -327,30 +339,35 @@ export async function createSessionListScopeWhere(params: Readonly<{
     tx?: Tx;
 }>): Promise<Prisma.SessionWhereInput> {
     const { accountId, scope } = params;
+    const tx = params.tx ?? db;
     if (scope === "all_accessible") return {};
     if (scope === "assigned_to_me") return { responsibleAccountId: accountId };
-    if (scope === "following") return createActiveFollowWhere(accountId);
-    if (scope === "involving_me") return { OR: [...await createSessionParticipationWhere(params.tx ?? db, accountId)] };
+    if (scope === "following") return sessionIdsWhere(await readActiveFollowSessionIds(tx, accountId));
+    if (scope === "involving_me") return { OR: [...await createSessionParticipationWhere(tx, accountId)] };
     // My work is any personal relevance reason: participation plus the personal
     // interest and organization facts. An explicit attention standing may add a
     // row; a negative one only removes its own contribution, and neither changes
     // tracking (L09B-I8).
+    const [participation, mentions, follows, once, pins, standings] = await Promise.all([
+        createSessionParticipationWhere(tx, accountId),
+        createSessionsWithDiscussionMentionWhere(tx, accountId),
+        readActiveFollowSessionIds(tx, accountId),
+        tx.accountSessionFollow.findMany({
+            where: { accountId, notifyOnce: { not: null }, sessionId: { not: null } }, select: { sessionId: true },
+        }),
+        tx.sessionPin.findMany({ where: { accountId }, select: { sessionId: true } }),
+        tx.sessionAttentionStanding.findMany({
+            where: { accountId, OR: [{ standing: true }, { remindAt: { not: null } }] }, select: { sessionId: true },
+        }),
+    ]);
     return { OR: [
-        ...await createSessionParticipationWhere(params.tx ?? db, accountId),
-        await createSessionsWithDiscussionMentionWhere(params.tx ?? db, accountId),
-        createActiveFollowWhere(accountId),
-        { accountFollows: { some: { accountId, notifyOnce: { not: null } } } },
-        { sessionPins: { some: { accountId } } },
-        {
-            sessionAttentionStandings: {
-                some: {
-                    accountId,
-                    OR: [
-                        { standing: true },
-                        { remindAt: { not: null } },
-                    ],
-                },
-            },
-        },
+        ...participation,
+        mentions,
+        sessionIdsWhere(
+            follows,
+            once.flatMap(row => row.sessionId === null ? [] : [row.sessionId]),
+            pins.map(row => row.sessionId),
+            standings.map(row => row.sessionId),
+        ),
     ] };
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 
@@ -19,6 +20,7 @@ import {
 import {
     resolveAdmittedEmbedServerCredentialAccountScope,
     resolveServerCredentialAccountScope,
+    captureServerCredentialAccountScopeLifetime,
     subscribeServerCredentialAccountScopeRetry,
     type ServerCredentialAccountScopeResolution,
 } from './serverCredentialAccountScope';
@@ -39,6 +41,7 @@ type UnboundScopeResolution =
     | Readonly<{ kind: 'unavailable' }>
     | Readonly<{ kind: 'signed_out' }>;
 type BoundScopeResolution = Readonly<{ kind: 'bound'; scope: ServerAccountScope }>;
+type ScopeResolutionLifetime = Readonly<{ revision: number; isCurrent: () => boolean }>;
 
 type ScopeEntry =
     | Readonly<{ resolution: UnboundScopeResolution }>
@@ -63,7 +66,7 @@ const UNAVAILABLE_ENTRY: ScopeEntry = Object.freeze({ resolution: UNAVAILABLE })
 const SIGNED_OUT_ENTRY: ScopeEntry = Object.freeze({ resolution: SIGNED_OUT });
 const EMPTY_SCOPE_BINDINGS: ReadonlyMap<string, ServerCredentialAccountScopeBinding> = new Map();
 
-function normalizeCredentialScopeServerId(serverId: string | null | undefined): string {
+export function normalizeCredentialScopeServerId(serverId: string | null | undefined): string {
     return isEmbedWindowContext() ? serverId?.trim() ?? '' : resolveServerProfileScopeIdForIdentifier(serverId);
 }
 
@@ -76,7 +79,7 @@ function useCredentialScopeEntries(
     serverIds: readonly (string | null | undefined)[],
     projectionLifecycle?: ServerCredentialAccountScopeProjectionLifecycle,
 ): ReadonlyMap<string, ScopeEntry> {
-    const profilesGeneration = useServerProfilesGeneration();
+    const profilesGeneration = useServerProfilesGeneration(serverIds.some(serverId => Boolean(serverId?.trim())));
     // The runtime renders this frame on admission/renewal. Rebind to that exact
     // Sync lifetime without reading or subscribing to ambient Account custody.
     const embedded = isEmbedWindowContext();
@@ -116,10 +119,14 @@ function useCredentialScopeEntries(
         // The exact set and Sync's existing admission revision are the binding inputs.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [embedded, embedScopeRevision, serverIdsKey]);
-    const revisionsRef = React.useRef(new Map<string, number>());
+    const resolutionLifetimesRef = React.useRef(new Map<string, ScopeResolutionLifetime>());
     const retirementCallbacksRef = React.useRef(new Map<string, Set<() => void>>());
     const mountedRef = React.useRef(true);
-    const [entries, setEntries] = React.useState<ReadonlyMap<string, ScopeEntry>>(() => new Map());
+    // The first render already reads every requested Home as resolving, so the effect's resolving
+    // publication below is not a state change and costs no render.
+    const [entries, setEntries] = React.useState<ReadonlyMap<string, ScopeEntry>>(
+        () => new Map(embedded ? [] : normalizedServerIds.map((serverId) => [serverId, RESOLVING_ENTRY] as const)),
+    );
     /** Homes whose latest settled read failed on this device's secure storage. */
     const unreadableServerIdsRef = React.useRef(new Set<string>());
     const committedHomesRef = React.useRef<ReadonlyMap<string, string | null> | null>(null);
@@ -130,9 +137,10 @@ function useCredentialScopeEntries(
     React.useLayoutEffect(() => {
         projectionLifecycleRef.current = projectionLifecycle;
     }, [projectionLifecycle]);
-    // A retained Suspense tree disconnects layout effects without unmounting. Credential
-    // authority follows the subscription's passive lifetime, not that visibility transition.
-    React.useEffect(() => {
+    // A retained Suspense tree disconnects layout effects without unmounting, and a retained Activity
+    // disconnects passive effects too. Credential authority follows the reader's mounted lifetime,
+    // not either visibility transition: a hidden reader keeps its binding and its subscription.
+    useRetainedActivityEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
@@ -142,7 +150,7 @@ function useCredentialScopeEntries(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [credentialTargetsKey]);
 
-    React.useEffect(() => {
+    useRetainedActivityEffect(() => {
         if (embedded) return;
         const trackedServerIds = new Set(normalizedServerIds);
         if ([...entries.keys()].some((serverId) => !trackedServerIds.has(serverId))) {
@@ -151,6 +159,8 @@ function useCredentialScopeEntries(
                 return new Map([...current].filter(([serverId]) => trackedServerIds.has(serverId)));
             });
         }
+
+        if (trackedServerIds.size === 0) return;
 
         const publishEntry = (serverId: string, entry: ScopeEntry): void => {
             setEntries((current) => {
@@ -161,9 +171,18 @@ function useCredentialScopeEntries(
             });
         };
 
-        const invalidate = (serverId: string, replacement: ScopeEntry | null = RESOLVING_ENTRY): number => {
-            const revision = (revisionsRef.current.get(serverId) ?? 0) + 1;
-            revisionsRef.current.set(serverId, revision);
+        const invalidate = (serverId: string, replacement: ScopeEntry | null = RESOLVING_ENTRY): ScopeResolutionLifetime => {
+            const revision = (resolutionLifetimesRef.current.get(serverId)?.revision ?? 0) + 1;
+            const requestedServerUrl = credentialTargets.get(serverId);
+            const lifetime: ScopeResolutionLifetime = {
+                revision,
+                // Cleanup retires this read permanently, including effect replay on remount.
+                isCurrent: replacement === null ? () => false : () => mountedRef.current
+                    && resolutionLifetimesRef.current.get(serverId)?.revision === revision
+                    && committedHomesRef.current?.has(serverId) === true
+                    && committedHomesRef.current.get(serverId) === requestedServerUrl,
+            };
+            resolutionLifetimesRef.current.set(serverId, lifetime);
             const retirements = retirementCallbacksRef.current.get(serverId);
             retirementCallbacksRef.current.delete(serverId);
             for (const retire of retirements ?? []) {
@@ -174,15 +193,10 @@ function useCredentialScopeEntries(
                 }
             }
             if (replacement) publishEntry(serverId, replacement);
-            return revision;
+            return lifetime;
         };
 
-        const resolveBinding = async (requestedServerId: string, revision: number): Promise<void> => {
-            const requestedServerUrl = credentialTargets.get(requestedServerId);
-            const isCurrent = () => mountedRef.current
-                && revisionsRef.current.get(requestedServerId) === revision
-                && committedHomesRef.current?.has(requestedServerId) === true
-                && committedHomesRef.current.get(requestedServerId) === requestedServerUrl;
+        const resolveBinding = async (requestedServerId: string, { revision, isCurrent }: ScopeResolutionLifetime): Promise<void> => {
             const resolution = await resolveServerCredentialAccountScope(requestedServerId);
             if (!isCurrent()) return;
             if (resolution.kind === 'unavailable') unreadableServerIdsRef.current.add(requestedServerId);
@@ -202,6 +216,7 @@ function useCredentialScopeEntries(
                 scope,
                 revision,
                 credentialKey: resolution.credentialKey,
+                accountLifetime: captureServerCredentialAccountScopeLifetime(resolution),
                 isCurrent,
                 onRetire: (cancel) => {
                     if (!isCurrent()) {
@@ -234,19 +249,19 @@ function useCredentialScopeEntries(
 
         for (const serverId of normalizedServerIds) {
             const previous = entries.get(serverId);
-            // Changing the selected Home set does not change the credentials of a retained Home.
-            // Its live binding and every consumer's cursor remain current until its own retirement.
-            if (previous && 'binding' in previous && previous.binding?.isCurrent()) continue;
+            // Pending and settled reads belong to the exact lookup target, even
+            // when no credential was bound. A sibling's selection cannot restart them.
+            if (resolutionLifetimesRef.current.get(serverId)?.isCurrent()) continue;
             // An actual lookup-target change retires authority immediately.
             // Keep its identity while resolving the new credential; metadata-only
             // publications retain the current binding through the guard above.
+            // A binding-less entry is already the retained identity; republishing a copy would only
+            // render every reader of it again.
             const retainedEntry: ScopeEntry = previous
-                ? previous.resolution.kind === 'bound'
-                    ? Object.freeze({ resolution: previous.resolution })
-                    : Object.freeze({ resolution: previous.resolution })
+                ? 'binding' in previous ? Object.freeze({ resolution: previous.resolution }) : previous
                 : RESOLVING_ENTRY;
-            const revision = invalidate(serverId, retainedEntry);
-            void resolveBinding(serverId, revision);
+            const lifetime = invalidate(serverId, retainedEntry);
+            void resolveBinding(serverId, lifetime);
         }
 
         const unsubscribe = subscribeHomeCredentialChange((event) => {
@@ -254,8 +269,8 @@ function useCredentialScopeEntries(
             for (const serverId of trackedServerIds) {
                 if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId, resolveScopeId)) continue;
                 projectionLifecycleRef.current?.onCredentialMutation?.(serverId);
-                const revision = invalidate(serverId);
-                void resolveBinding(serverId, revision);
+                const lifetime = invalidate(serverId);
+                void resolveBinding(serverId, lifetime);
             }
         });
 
@@ -265,8 +280,8 @@ function useCredentialScopeEntries(
             if (!trackedServerIds.has(retryServerId)) return;
             if (!unreadableServerIdsRef.current.has(retryServerId)) return;
             unreadableServerIdsRef.current.delete(retryServerId);
-            const revision = invalidate(retryServerId);
-            void resolveBinding(retryServerId, revision);
+            const lifetime = invalidate(retryServerId);
+            void resolveBinding(retryServerId, lifetime);
         });
 
         return () => {
@@ -323,11 +338,24 @@ export function useServerCredentialAccountScopeBindings(
 export function useServerCredentialAccountScopeStates(
     serverIds: readonly (string | null | undefined)[],
 ): ReadonlyMap<string, ServerCredentialAccountScopeBindingState> {
-    const entries = useCredentialScopeEntries(serverIds);
-    return React.useMemo(() => new Map([...entries].map(([serverId, entry]) => [serverId, {
-        resolution: entry.resolution,
-        binding: 'binding' in entry ? entry.binding ?? null : null,
-    }])), [entries]);
+    const inherited = React.useContext(InheritedServerCredentialAccountScopeContext);
+    const remaining = inherited ? serverIds.filter(id => normalizeCredentialScopeServerId(id) !== inherited.serverId) : serverIds;
+    const shared = inherited && remaining.length < serverIds.length ? inherited : null;
+    const entries = useCredentialScopeEntries(remaining);
+    return React.useMemo(() => {
+        const states = new Map<string, ServerCredentialAccountScopeBindingState>();
+        for (const [serverId, entry] of entries) {
+            if (shared && shared.serverId < serverId && !states.has(shared.serverId)) {
+                states.set(shared.serverId, shared.state);
+            }
+            states.set(serverId, {
+                resolution: entry.resolution,
+                binding: 'binding' in entry ? entry.binding ?? null : null,
+            });
+        }
+        if (shared && !states.has(shared.serverId)) states.set(shared.serverId, shared.state);
+        return states;
+    }, [entries, shared]);
 }
 
 /** Exact Home identity states without Session projection side effects. */
@@ -363,10 +391,15 @@ export function useServerCredentialAccountScopeBinding(
     projectionLifecycle?: ServerCredentialAccountScopeProjectionLifecycle,
 ): ServerCredentialAccountScopeBindingState {
     const normalized = normalizeCredentialScopeServerId(serverId);
-    const requested = React.useMemo(() => (normalized ? [normalized] : []), [normalized]);
+    // A reader below a scope that already resolves this Home shares that resolution (and its lifetime)
+    // instead of reading the credential again. A projection lifecycle keeps its own observed resolution.
+    const inheritedScope = React.useContext(InheritedServerCredentialAccountScopeContext);
+    const inherited = !projectionLifecycle && normalized && inheritedScope?.serverId === normalized ? inheritedScope.state : null;
+    const inherits = inherited !== null;
+    const requested = React.useMemo(() => (normalized && !inherits ? [normalized] : []), [inherits, normalized]);
     const entries = useCredentialScopeEntries(requested, projectionLifecycle);
     const entry = normalized ? entries.get(normalized) : undefined;
-    return React.useMemo(() => {
+    const own = React.useMemo(() => {
         if (!normalized) return Object.freeze({ resolution: UNKNOWN_HOME, binding: null });
         if (!entry) return Object.freeze({ resolution: RESOLVING, binding: null });
         return Object.freeze({
@@ -374,4 +407,23 @@ export function useServerCredentialAccountScopeBinding(
             binding: 'binding' in entry ? entry.binding ?? null : null,
         });
     }, [entry, normalized]);
+    return inherited ?? own;
+}
+
+const InheritedServerCredentialAccountScopeContext = React.createContext<Readonly<{
+    serverId: string;
+    state: ServerCredentialAccountScopeBindingState;
+}> | null>(null);
+
+/**
+ * Publishes one Home's already-resolved credential state to the readers below it (a Session
+ * destination's Board, approvals, plugin and hosted-HTML runtimes), so they share its one resolution.
+ */
+export function ServerCredentialAccountScopeBindingProvider(props: React.PropsWithChildren<Readonly<{
+    serverId: string | null;
+    state: ServerCredentialAccountScopeBindingState;
+}>>): React.ReactElement {
+    const serverId = normalizeCredentialScopeServerId(props.serverId);
+    const value = React.useMemo(() => serverId ? { serverId, state: props.state } : null, [props.state, serverId]);
+    return React.createElement(InheritedServerCredentialAccountScopeContext.Provider, { value }, props.children);
 }

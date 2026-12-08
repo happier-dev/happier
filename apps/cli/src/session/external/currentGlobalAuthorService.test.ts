@@ -2,6 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readConfiguredExternalSessionSettings } from './configuredSourceSettings';
+import { publishPluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   ExternalSessionAgentIdSchema,
@@ -9,6 +14,7 @@ import {
   PluginAgentContributionV2Schema,
   resolveExternalSessionOperationTimelineV1,
   accountSettingsParse,
+  ingestPluginManifestV2,
 } from '@happier-dev/protocol';
 
 import {
@@ -392,6 +398,66 @@ describe('current-global External Sessions author binding', () => {
     });
     expect(hList).toHaveBeenCalledOnce();
     expect(iList).toHaveBeenCalledOnce();
+  });
+
+  it.each(['activation', 'leaf'] as const)('admits public read authority once before held %s and preserves the completed result', async (phase) => {
+    const entered = deferred();
+    const activation = deferred();
+    const page = Object.freeze({ items: Object.freeze([]), nextCursor: null });
+    const result = deferred<typeof page>();
+    const list = vi.fn(async () => {
+      if (phase === 'leaf') entered.resolve();
+      return await result.promise;
+    });
+    const owner = createCurrentOwner(createAuthorService(list));
+    let access: CurrentGlobalExternalSessionsPublicAccess = { status: 'available', scopes: [{ access: ['read'] }] };
+    const readCurrentPublicAccess = vi.fn(() => access);
+    const activateConfiguredSources = vi.fn(async () => {
+      if (phase === 'activation') {
+        entered.resolve();
+        await activation.promise;
+      }
+    });
+    const binding = createCurrentGlobalExternalSessionsAuthorBinding({
+      pluginId: 'acme.sessions', signal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, resolveCurrent: () => owner,
+      activateConfiguredSources, readCurrentPublicAccess,
+    });
+    const pending = binding.list({ agentId: 'codex' });
+    const observed = pending.then(value => ({ value }), (error: unknown) => ({ error }));
+    await entered.promise;
+    access = { status: 'denied' };
+    activation.resolve();
+    result.resolve(page);
+    expect(await observed).toEqual({ value: page });
+    expect(readCurrentPublicAccess).toHaveBeenCalledOnce();
+    await expect(binding.list({ agentId: 'codex' })).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    expect(readCurrentPublicAccess).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledOnce();
+    expect(activateConfiguredSources).toHaveBeenCalledOnce();
+  });
+
+  it('closes a just-opened stream when public read access was withdrawn during opening', async () => {
+    const entered = deferred();
+    const opened = deferred<Awaited<ReturnType<HostExternalSessionsAuthorService['followTranscript']>>>();
+    const dispose = vi.fn(async () => undefined);
+    const service = {
+      ...createAuthorService(vi.fn(async () => ({ items: [], nextCursor: null }))),
+      followTranscript: vi.fn(async () => { entered.resolve(); return await opened.promise; }),
+    } satisfies HostExternalSessionsAuthorService;
+    const owner = createCurrentOwner(service);
+    let access: CurrentGlobalExternalSessionsPublicAccess = { status: 'available', scopes: [{ access: ['read'] }] };
+    const binding = createCurrentGlobalExternalSessionsAuthorBinding({
+      pluginId: 'acme.sessions', signal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, resolveCurrent: () => owner,
+      activateConfiguredSources: async () => {}, readCurrentPublicAccess: () => access,
+    });
+    const pending = binding.followTranscript(externalSessionRef, {}, vi.fn());
+    await entered.promise;
+    access = { status: 'denied' };
+    opened.resolve({ status: 'following', startingCursor: 'cursor-1', subscription: { dispose } });
+    await expect(pending).resolves.toEqual({ status: 'unavailable', code: 'plugin_service_unavailable' });
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('maps read operations to Session read and attach/takeover to Session control on the public surface', async () => {
@@ -1082,10 +1148,16 @@ describe('current-global External Sessions takeover source resolution', () => {
     }
   });
 
-  it('selects the exact public ref source before canonical link and durable Start', async () => {
+  it('keeps the admitted Account and source owner through link, retirement, and durable Start', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-current-global-takeover-'));
     try {
       const events: string[] = [];
+      const tokenFor = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+      const credentialsA = { token: tokenFor('takeover-account-a'), encryption: null };
+      const credentialsB = { token: tokenFor('takeover-account-b'), encryption: null };
+      let selectedCredentials = credentialsA;
+      let sourceOwnerAvailable = true;
+      const readCredentials = vi.fn(async () => selectedCredentials);
       const selectedSource = Object.freeze({ kind: 'codexSecondary' });
       const resolveLinkIdentity = vi.fn(async (input: Readonly<{
         source: Readonly<{ kind: string }>;
@@ -1118,6 +1190,8 @@ describe('current-global External Sessions takeover source resolution', () => {
         source: Readonly<{ kind: string }>;
       }>) => {
         events.push(`link:${input.source.kind}`);
+        selectedCredentials = credentialsB;
+        sourceOwnerAvailable = false;
         return { sessionId: 'linked-session-1' };
       });
       mocks.loadLinkedExternalSession.mockResolvedValue({
@@ -1162,7 +1236,7 @@ describe('current-global External Sessions takeover source resolution', () => {
         resolveCatalogEntry: async () => null,
         agents: [multiSourceConfiguredAgent],
         activeServerDir,
-        readCredentials: async () => ({ token: 'token', encryption: null }),
+        readCredentials,
         resolveMachineId: () => 'machine-1',
         resolveAgentRuntime: () => Object.freeze({
           occurrenceId: 'occurrence-1',
@@ -1173,14 +1247,14 @@ describe('current-global External Sessions takeover source resolution', () => {
         }),
         isCurrent: () => true,
       });
-      const author = service.bindCallerAuthorService({
+      const author = createCurrentGlobalExternalSessionsAuthorBinding({
         pluginId: 'synthetic.non-bundled',
-        contextualTakeover: createCurrentGlobalExternalSessionsTakeoverAdapter({
-          activeServerDir,
-          pluginId: 'synthetic.non-bundled',
-          startDurableTakeover: startPluginTakeover,
-          resolveSourceOps: () => service.takeoverSourceOps,
-        }),
+        signal: new AbortController().signal,
+        isOccurrenceCurrent: () => true,
+        activeServerDir,
+        takeoverStart: startPluginTakeover,
+        resolveCurrent: () => sourceOwnerAvailable ? service : null,
+        activateConfiguredSources: async () => {},
       });
       const listed = await author.list();
       expect(listed.items).toHaveLength(2);
@@ -1192,6 +1266,7 @@ describe('current-global External Sessions takeover source resolution', () => {
         (candidate) => candidate.title === 'codexSecondary',
       );
       if (!selected) throw new Error('expected exact secondary-source candidate');
+      readCredentials.mockClear();
 
       await expect(author.takeover(selected.ref, {
         targetStorageMode: 'persisted',
@@ -1221,13 +1296,25 @@ describe('current-global External Sessions takeover source resolution', () => {
         expect.anything(),
       );
       expect(events).toEqual(['link:codexSecondary', 'start']);
+      expect(readCredentials).toHaveBeenCalledOnce();
+      expect(mocks.ensureExternalSessionLink).toHaveBeenCalledWith(
+        expect.objectContaining({ credentials: credentialsA }),
+        expect.anything(),
+      );
+      expect(mocks.loadLinkedExternalSession).toHaveBeenCalledWith(
+        expect.objectContaining({ credentials: credentialsA }),
+        expect.anything(),
+      );
       expect(startPluginTakeover).toHaveBeenCalledWith(
         expect.objectContaining({
           request: expect.objectContaining({
             targetDirectory: '/local/selected/workspace',
           }),
         }),
-        expect.anything(),
+        expect.objectContaining({
+          accountScope: expect.objectContaining({ accountSubject: 'takeover-account-a' }),
+          sourceAdmission: expect.objectContaining({ credentials: credentialsA }),
+        }),
       );
       service.dispose();
     } finally {
@@ -1236,8 +1323,11 @@ describe('current-global External Sessions takeover source resolution', () => {
   });
 });
 
-describe('current-global External Sessions takeover durability without sources', () => {
-  it('replays a committed takeover with zero configured sources and still fails a true miss', async () => {
+describe('current-global External Sessions takeover durability', () => {
+  it.each([
+    { sourceState: 'no configured sources', activationFailure: undefined },
+    { sourceState: 'a configured source that cannot activate', activationFailure: 'plugin_agent_activation_failed' },
+  ])('settles replay and conflict with $sourceState', async ({ activationFailure }) => {
     const activeServerDir = await mkdtemp(
       join(tmpdir(), 'happier-current-global-sourceless-takeover-'),
     );
@@ -1312,19 +1402,29 @@ describe('current-global External Sessions takeover durability without sources',
       });
 
       const startPluginTakeover = vi.fn();
+      let publicAccess: CurrentGlobalExternalSessionsPublicAccess = { status: 'denied' };
+      const activateConfiguredSources = vi.fn(async () => {
+        if (activationFailure) {
+          throw new PluginError({ code: activationFailure, message: activationFailure });
+        }
+      });
       const binding = createCurrentGlobalExternalSessionsAuthorBinding({
         pluginId,
         signal: new AbortController().signal,
         isOccurrenceCurrent: () => true,
         activeServerDir,
         takeoverStart: startPluginTakeover as never,
-        // The last configured External Sessions source was removed, so the
-        // current-global source owner is gone. A committed operation must stay
-        // recoverable regardless.
+        // A removed source and a cold configured source both lack a current owner.
         resolveCurrent: () => null,
-        activateConfiguredSources: async () => {},
+        activateConfiguredSources,
+        readCurrentPublicAccess: () => publicAccess,
       });
 
+      await expect(binding.takeover(externalSessionRef, {
+        targetStorageMode: 'persisted',
+        idempotencyKey: callerKey,
+      })).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+      publicAccess = { status: 'available', scopes: [{ access: ['read', 'control'] }] };
       await expect(binding.takeover(externalSessionRef, {
         targetStorageMode: 'persisted',
         idempotencyKey: callerKey,
@@ -1333,18 +1433,24 @@ describe('current-global External Sessions takeover durability without sources',
         operationId: 'external-takeover:committed-before-source-removal',
         revision: 4,
       });
-      expect(startPluginTakeover).not.toHaveBeenCalled();
+      await expect(binding.takeover(externalSessionRef, {
+        targetStorageMode: 'external-linked',
+        idempotencyKey: callerKey,
+      })).rejects.toMatchObject({
+        code: 'plugin_external_takeover_idempotency_conflict',
+      });
+      expect(activateConfiguredSources).not.toHaveBeenCalled();
 
-      // A true miss still needs current source authority and fails closed.
+      const sourceErrorCode = activationFailure ?? 'plugin_external_sources_unavailable';
       await expect(binding.takeover(externalSessionRef, {
         targetStorageMode: 'persisted',
         idempotencyKey: 'never-started-key',
       })).rejects.toMatchObject({
-        code: 'plugin_external_sources_unavailable',
+        code: sourceErrorCode,
       });
-      // Every other source-dependent operation stays unavailable.
+      expect(activateConfiguredSources).toHaveBeenCalledExactlyOnceWith(externalSessionRef.agentId);
       await expect(binding.list()).rejects.toMatchObject({
-        code: 'plugin_external_sources_unavailable',
+        code: sourceErrorCode,
       });
       expect(startPluginTakeover).not.toHaveBeenCalled();
     } finally {
@@ -1354,7 +1460,116 @@ describe('current-global External Sessions takeover durability without sources',
 });
 
 describe('current-global External Sessions follow lifecycle', () => {
-  it('settles explicit disposal acknowledgement before retiring its bound host-operation port', async () => {
+  it('keeps a live follower through a failed settings reread and retires it on a confirmed source change', async () => {
+    const manifest = ingestPluginManifestV2(OPENCODE_MANIFEST);
+    if (!manifest.ok) throw new Error('OpenCode manifest unavailable');
+    const definition = manifest.manifest.contributes.agents.find(agent => agent.id === 'opencode');
+    const external = definition?.surfaces?.externalSession;
+    if (!definition || !external) throw new Error('Expected the OpenCode source declaration');
+    const agent = {
+      id: 'opencode', identity: { pluginId: OPENCODE_MANIFEST.id, localId: 'opencode' },
+      richDefinition: { provenance: 'first_party' as const, definition: {
+        ...definition, surfaces: { externalSession: { ...external, sources: external.sources.map(source => ({
+          ...source, terminalFollow: { userRowClassification: 'explicitV1' as const },
+        })) } },
+      } },
+    };
+    const accountRecord = { opencodeServerBaseUrl: 'http://127.0.0.1:41011', opencodeCliGeneration: 'stable' };
+    let recordUnavailable = false;
+    const recordAdapter = createAccountPluginSettingsRecordStorage({
+      readCredentials: async () => ({ token: 'token', encryption: null }),
+      isCurrentAccount: () => true,
+      resolveBaseUrl: () => 'https://follow-settings.test',
+      holdReads: true,
+      http: {
+        get: async (url: string) => {
+          if (url.endsWith('/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+          if (recordUnavailable) return { status: 503, data: {} };
+          return { status: 200, data: {
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { ...accountRecord } } },
+          } };
+        },
+        post: async () => { throw new Error('Follow must only read Settings'); },
+      },
+    });
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      runtimeOptions: { pluginIds: [OPENCODE_MANIFEST.id], accountSettingsRecordAdapter: recordAdapter },
+    });
+    const readConfiguredSettings = vi.fn((signal: AbortSignal) =>
+      readConfiguredExternalSessionSettings({ agents: [agent], registry: runtime.registry, signal }),
+    );
+    const hostOwner = createExternalSessionHostOperationOwner();
+    const follower: { signal?: AbortSignal; isCurrent?: () => boolean } = {};
+    const installation = await hostOwner.install({ followOperation: { execute: async request => {
+      follower.signal = request.retirementSignal;
+      follower.isCurrent = request.isCurrent;
+      return { status: 'following', startingCursor: 'cursor-1', subscription: { dispose: async () => {} } };
+    } } });
+    const surface: ExternalSessionExecutionSurface = {
+      validateSource: async ({ source }) => ({ ok: true, source }),
+      listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }], nextCursor: null }),
+      resolveLinkIdentity: async ({ source, remoteSessionId }) => ({ source, remoteSessionId }),
+      pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: 'cursor-1', hasMore: false, truncated: false }),
+      readAfterTranscript: async () => ({ outcome: 'already_current' }),
+    };
+    mocks.ensureExternalSessionLink.mockResolvedValue({ sessionId: 'linked-session-1' });
+    const retirement = new AbortController();
+    let service: CurrentGlobalExternalSessionsAuthorService | undefined;
+    try {
+      setActiveAccountSettingsSnapshot({
+        source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [],
+      });
+      const initialSettings = await readConfiguredSettings(new AbortController().signal);
+      expect(initialSettings.get(agent.id)?.opencodeServerBaseUrl).toBe(accountRecord.opencodeServerBaseUrl);
+      service = await createCurrentGlobalExternalSessionsAuthorService({
+        agents: [agent], resolveCatalogEntry: async () => null, readConfiguredSettings,
+        readCredentials: async () => ({ token: 'token', encryption: null }), resolveMachineId: () => 'machine-1',
+        resolveAgentRuntime: () => ({ occurrenceId: 'occurrence-1', retirementSignal: retirement.signal,
+          sourceCustody: { kind: 'development', registeredRootId: 'configured-source-root' }, surface, isCurrent: () => true }),
+        externalSessionHostOperationOwner: hostOwner, isCurrent: () => true,
+      });
+      const author = service.bindCallerAuthorService({ pluginId: 'synthetic.non-bundled' });
+      const ref = (await author.list()).items[0]?.ref;
+      if (!ref) throw new Error('Expected the configured candidate');
+      const follow = await author.followTranscript(ref, {}, vi.fn());
+      expect(follow.status).toBe('following');
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      const settlingReads = readConfiguredSettings.mock.calls.length;
+
+      accountRecord.opencodeCliGeneration = 'v2';
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: agent.identity.pluginId, revision: 2 });
+      await vi.waitFor(() => expect(readConfiguredSettings.mock.calls.length).toBeGreaterThan(settlingReads));
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      const afterRecordHint = readConfiguredSettings.mock.calls.length;
+
+      recordUnavailable = true;
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+      await vi.waitFor(() => expect(readConfiguredSettings.mock.calls.length).toBeGreaterThan(afterRecordHint));
+      const failedRead = await readConfiguredSettings.mock.results.at(-1)?.value.catch((error: unknown) => error);
+      // Let the subscriber finish processing the read before checking the admitted follower.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      expect(failedRead).toMatchObject({ code: 'plugin_settings_record_http_error' });
+
+      recordUnavailable = false;
+      accountRecord.opencodeServerBaseUrl = 'http://127.0.0.1:41012';
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: agent.identity.pluginId, revision: 3 });
+      await vi.waitFor(() => expect(follower.signal?.aborted).toBe(true));
+      await vi.waitFor(async () => expect((await author.list()).items[0]?.ref.sourceId).not.toBe(ref.sourceId));
+    } finally {
+      service?.dispose();
+      await installation.dispose();
+      await hostOwner.retire();
+      resetActiveAccountSettingsSnapshotForTests();
+      await runtime.dispose();
+    }
+  });
+
+  it('retains physical cleanup custody while explicit close fences event delivery', async () => {
     mocks.ensureExternalSessionLink.mockResolvedValue({
       sessionId: 'linked-session-1',
     });
@@ -1383,7 +1598,7 @@ describe('current-global External Sessions follow lifecycle', () => {
           subscription: Object.freeze({
             dispose: async () => {
               physicalDisposeAttempts += 1;
-              await terminate('disposed');
+              terminated = true;
               if (physicalDisposeAttempts <= 2) {
                 throw new Error('physical follow disposal rejected');
               }
@@ -1453,11 +1668,7 @@ describe('current-global External Sessions follow lifecycle', () => {
     await expect(result.subscription.dispose()).resolves.toBeUndefined();
 
     expect(physicalDisposeAttempts).toBe(3);
-    expect(listener).toHaveBeenCalledWith({
-      kind: 'terminated',
-      reason: 'disposed',
-      cursor: 'cursor-1',
-    });
+    expect(listener).not.toHaveBeenCalled();
     expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({
       reason: 'retired',
     }));

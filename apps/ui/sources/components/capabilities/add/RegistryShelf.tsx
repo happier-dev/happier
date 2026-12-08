@@ -1,118 +1,80 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 import {
-  Collection,
-  type CollectionAnatomy,
-  useHappierCollection,
-} from '@happier-dev/plugin-ui';
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
-
+  HappierRegistryShelf, HappierRegistryShelfAddControl,
+  type RegistryShelfProps, type RegistryShelfProjection, type RegistryShelfUnavailable,
+  type RegistryShelfHost, type RegistryShelfAddState, type RegistryShelfAddControlProps,
+} from '@happier-dev/plugin-ui/presentation';
+import type { RegistryCatalogItemSummary as RegistryItemSummaryV1 } from '@/registries/registryBrandMark';
+import { RegistrySourcesUnavailable } from './RegistrySourcesUnavailable';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { Text } from '@/components/ui/text/Text';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { registrySourceFailureLine, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 
-/** Three cards across the homepage column (lab hs A2/A3, hm A2). */
-const SHELF_SIZE = 3;
-const SHELF_CARD_MIN_WIDTH_PX = 200;
-/** The homepage is the scroller: the shelf's grid draws none of its own. */
-const passThroughScroller = (children: React.ReactNode) => children;
-
+export type { RegistryShelfProjection, RegistryShelfUnavailable, RegistryShelfAddState };
 export type RegistryShelfCard = RegistryItemSummaryV1;
-const NO_OPEN = () => {};
 
 export function registryShelfCardKey(item: RegistryShelfCard): string {
   return `${item.sourceId}:${item.itemId}`;
 }
+export const registryShelfProjection: RegistryShelfProjection<RegistryShelfCard> =
+  {
+    keyOf: registryShelfCardKey,
+    title: (item) => item.title,
+    description: (item) => item.description ?? null,
+    testID: (item) => item.itemId,
+  };
 
 /**
- * A capability homepage's registry shelf (P4's one suggestions rule, IR-79): three cards in a Collection
- * grid that fill the row at any column width, each with its Add. The homepage supplies the words under a
- * card's name and its action; no items, no shelf (never an empty one).
+ * The typed acquisition result a homepage shelf already holds (`useRegistrySuggestions`), read into the one
+ * outage line. A failed source page names its source and reason; a read that failed outright names the
+ * shelf's source. A settled empty read carries neither, so a confirmed-empty shelf stays quiet.
  */
-export const RegistryShelf = React.memo(function RegistryShelf(
-  props: Readonly<{
-    testID: string;
-    title: string;
-    description?: string;
-    items: readonly RegistryShelfCard[];
-    loading: boolean;
-    /** The quiet line under the card's name (a publisher, a repository, the source). */
-    where: (card: RegistryShelfCard) => string | null;
-    glyph?: (card: RegistryShelfCard) => React.ReactNode;
-    action: (card: RegistryShelfCard) => React.ReactNode;
-    columnTitle: string;
-    /** "Browse all": opens the kind's Add modal on Browse. */
-    browseAll?: Readonly<{ label: string; onPress: () => void }>;
+export function resolveRegistryShelfUnavailable(
+  shelf: Readonly<{
+    sourceId: string | null;
+    error: string | null;
+    status: RegistryFailureStatus | null;
+    sourceFailures: readonly Readonly<{ sourceId: string; message: string; status?: RegistryFailureStatus }>[];
+    refresh: () => Promise<void>;
   }>,
-) {
-  const cards = React.useMemo(
-    () => props.items.slice(0, SHELF_SIZE),
-    [props.items],
-  );
-  const model = useHappierCollection<RegistryShelfCard>({
-    items: cards,
-    keyOf: registryShelfCardKey,
-    // A shelf opens nothing in place: each card's own action adds it.
-    openKey: null,
-    onOpenChange: NO_OPEN,
-  });
-  const [width, setWidth] = React.useState(0);
-  const onLayout = React.useCallback(
-    (event: LayoutChangeEvent) =>
-      setWidth(Math.round(event.nativeEvent.layout.width)),
-    [],
-  );
-  const gutter = HAPPIER_PAGE_METRICS.sheetInsetPx;
-  // Three cards fill the row at any column width (never a fourth, empty slot), down to the card's minimum.
-  const minCardWidth = Math.max(
-    SHELF_CARD_MIN_WIDTH_PX,
-    Math.floor((width - 2 * gutter - (SHELF_SIZE - 1) * gutter) / SHELF_SIZE) -
-      1,
-  );
-  const { where, glyph, action, columnTitle, testID } = props;
-  const anatomy = React.useMemo(
-    (): CollectionAnatomy<RegistryShelfCard> => ({
-      glyph: (card) => glyph?.(card) ?? null,
-      title: (card) => card.title,
-      where,
-      description: (card) => card.description ?? null,
-      action,
-      columnTitles: { title: columnTitle },
-      accessibilityLabel: (card) => card.title,
-      testID: (card) => `${testID}.${card.itemId}`,
-    }),
-    [action, columnTitle, glyph, testID, where],
-  );
-  if (cards.length === 0) return null;
-  return (
-    <ItemGroup
-      title={props.title}
-      {...(props.description ? { description: props.description } : {})}
-      surface="none"
-      {...(props.browseAll
-        ? { action: <SectionActionButton testID={`${testID}.browseAll`} title={props.browseAll.label} icon="magnifying-glass" onPress={props.browseAll.onPress} /> }
-        : {})}
-    >
-      {/* The card grid draws its own gutter inside the section's content: the shelf pulls that gutter back out so the cards stand on the page's sheet edge, the legend's (lab hm-A2). */}
-      <View onLayout={onLayout} style={{ marginHorizontal: -gutter }}>
-        <CoreCollectionScope renderPageScroller={passThroughScroller}>
-          <Collection<RegistryShelfCard>
-            testID={testID}
-            model={model}
-            anatomy={anatomy}
-            accessibilityLabel={props.title}
-            presentation="grid"
-            detail="none"
-            scroll="page"
-            minListWidth={SHELF_CARD_MIN_WIDTH_PX}
-            minDetailWidth={SHELF_CARD_MIN_WIDTH_PX}
-            preferredListRatio={1}
-            minCardWidth={minCardWidth}
-            loading={props.loading && cards.length === 0}
-          />
-        </CoreCollectionScope>
-      </View>
-    </ItemGroup>
-  );
+  sourceName: (sourceId: string) => string | undefined | null,
+): RegistryShelfUnavailable | undefined {
+  const failure = shelf.sourceFailures[0];
+  if (!failure && !shelf.error) return undefined;
+  const sourceId = failure?.sourceId ?? shelf.sourceId;
+  const name = sourceId ? sourceName(sourceId) : null;
+  return {
+    ...registrySourceFailureLine(failure ?? { status: shelf.status }, name ?? null),
+    onRetry: shelf.refresh,
+  };
+}
+
+const shelfHost: RegistryShelfHost = {
+  Section: ({ children, ...input }) => <ItemGroup {...input}>{children}</ItemGroup>,
+  BrowseAll: SectionActionButton,
+  // Core presentation can import this shelf while these modules are linking.
+  get Row() { return Item; },
+  get Scope() { return CoreCollectionScope; },
+  Unavailable: RegistrySourcesUnavailable,
+};
+
+export const RegistryShelf = React.memo(function RegistryShelf<Item>(props: RegistryShelfProps<Item>) {
+  return <HappierRegistryShelf {...props} host={shelfHost} />;
+}) as <Item>(props: RegistryShelfProps<Item>) => React.ReactElement;
+
+export const RegistryShelfAddControl = React.memo(function RegistryShelfAddControl(props: RegistryShelfAddControlProps) {
+  const { theme } = useUnistyles();
+  return <HappierRegistryShelfAddControl {...props} host={{
+    renderAddedIcon: () => <Icon name="check" size={14} color={theme.colors.text.tertiary} />,
+    renderAddedLabel: label => <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary }}>{label}</Text>,
+    renderRetry: input => <RoundButton {...input} size="small" display="secondary" />,
+    renderAdd: ({ title, ...input }) => <IconButton {...input} iconName="plus" variant="plain" tooltip={title} />,
+  }} />;
 });

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import {
@@ -198,6 +198,13 @@ export const TeamMembershipV1Schema = lazyZodSchema(() => z.strictObject({
   joinedAt: z.number().check(z.int(), z.minimum(0)),
 }));
 export type TeamMembershipV1 = z.infer<typeof TeamMembershipV1Schema>;
+
+/** A mutation either publishes the membership or returns its queued paid seat. */
+export const TeamMemberMutationResultV1Schema = lazyZodSchema(() => z.union([
+  TeamMembershipV1Schema,
+  z.strictObject({ outcome: z.literal('seat_pending'), requestId: z.string().check(z.minLength(1)) }),
+]));
+export type TeamMemberMutationResultV1 = z.infer<typeof TeamMemberMutationResultV1Schema>;
 
 /**
  * The compact, current-purpose roster filters from the Members screen. This is

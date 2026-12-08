@@ -1,15 +1,29 @@
 import * as React from 'react';
 
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 
 const NO_TITLES: ReadonlyMap<string, string> = new Map();
 const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
+const NO_IDS: ReadonlySet<string> = new Set();
+
+export type DiscussionTitleReadings = Readonly<{
+    titles: ReadonlyMap<string, string>;
+    /** Ids whose title is still being read: neither named nor yet known to be unreadable. */
+    resolving: ReadonlySet<string>;
+}>;
+
+export function useDiscussionTitles(input: Readonly<{
+    address: DiscussionHomeAddress | null;
+    discussionIds: readonly string[];
+}>): ReadonlyMap<string, string> {
+    return useDiscussionTitleReadings(input).titles;
+}
 
 /**
  * The titles of Home conversations, for surfaces that name one without opening it:
@@ -21,17 +35,24 @@ const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
  * that stays unknown (feature off, encrypted, access removed) is simply absent and the caller falls
  * back to a generic origin.
  */
-export function useDiscussionTitles(input: Readonly<{
+export function useDiscussionTitleReadings(input: Readonly<{
     address: DiscussionHomeAddress | null;
     discussionIds: readonly string[];
-}>): ReadonlyMap<string, string> {
+}>): DiscussionTitleReadings {
     const serverId = input.address?.serverId ?? '';
     const wanted = input.address !== null && input.discussionIds.length > 0;
     const requestedServerIds = React.useMemo(() => wanted ? [serverId] : NO_SERVER_IDS, [serverId, wanted]);
-    const bindings = useServerCredentialAccountScopeBindings(requestedServerIds);
-    const binding = React.useMemo(() => [...bindings.values()][0] ?? null, [bindings]);
-    const availability = useSessionCollaborationAvailability(serverId);
-    const enabled = useFeatureEnabled('sessions.conversations', { scopeKind: 'spawn', serverId });
+    const scopeStates = useServerCredentialAccountScopeStates(requestedServerIds);
+    const scopeState = [...scopeStates.values()][0];
+    const binding = scopeState?.binding ?? null;
+    // Supplementary title acquisition is data admission, not presentation; do not start it until support is settled.
+    const availability = useSessionCollaborationAvailabilityState(serverId);
+    const conversations = useFeatureDecision('sessions.conversations', { scopeKind: 'spawn', serverId });
+    const enabled = conversations?.state === 'enabled';
+    // Support that has not settled yet is a read in flight, not an unreadable title.
+    const supportResolving = wanted && (availability === 'loading'
+        || availability === 'available' && (conversations === null
+            || enabled && (!scopeState || scopeState.resolution.kind === 'resolving' || scopeState.resolution.kind === 'bound' && !binding)));
     const address = input.address;
     const repository = React.useMemo(() => {
         if (!wanted || !address || !binding || !enabled || availability !== 'available') return null;
@@ -61,18 +82,33 @@ export function useDiscussionTitles(input: Readonly<{
     }, [discussionIds, projected, repository]);
 
     const requested = React.useRef(new Set<string>());
+    // The repository whose reads settled these ids: a replaced repository starts with none settled.
+    const [settled, setSettled] = React.useState<Readonly<{ repository: typeof repository; ids: ReadonlySet<string> }>>({ repository, ids: NO_IDS });
     React.useEffect(() => {
         requested.current = new Set();
     }, [repository]);
     React.useEffect(() => {
         if (!repository) return;
+        const threads = repository.getSnapshot().threads;
+        const cold: string[] = [];
+        const held: string[] = [];
         for (const discussionId of discussionIds) {
             if (titles.has(discussionId) || requested.current.has(discussionId)) continue;
-            if (repository.getSnapshot().threads[discussionId]) continue;
             requested.current.add(discussionId);
-            void repository.refreshSummary(discussionId);
+            (threads[discussionId] ? held : cold).push(discussionId);
         }
+        const markSettled = (completed: readonly string[]) => setSettled(previous => {
+            const ids = previous.repository === repository ? previous.ids : NO_IDS;
+            return { repository, ids: new Set([...ids, ...completed]) };
+        });
+        if (held.length > 0) markSettled(held);
+        if (cold.length > 0) void repository.refreshSummaries(cold).finally(() => markSettled(cold));
     }, [discussionIds, repository, titles]);
 
-    return titles;
+    const settledIds = settled.repository === repository ? settled.ids : NO_IDS;
+    const resolvingKey = wanted && (supportResolving || repository)
+        ? discussionIds.filter(id => !titles.has(id) && (supportResolving || !settledIds.has(id))).join('\u0000') : '';
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the resolving id set, not its array identity
+    const resolving = React.useMemo(() => resolvingKey ? new Set(resolvingKey.split('\u0000')) : NO_IDS, [resolvingKey]);
+    return React.useMemo(() => ({ titles, resolving }), [titles, resolving]);
 }

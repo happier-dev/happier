@@ -1,12 +1,18 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { basename, join } from 'node:path';
+
 import { expect, it, vi } from 'vitest';
 
 import { logger } from '@/ui/logger';
 
-import { refuseExternalActionPhase, runTracedExternalActionStage, runTracedExternalActionInnerStage, traceExternalActionStage, readSessionInputAdmissionDiagnostic } from './externalActionPhase';
+import { refuseExternalActionPhase, runTracedExternalActionStage, runTracedExternalActionInnerStage, traceExternalActionInnerStage, traceExternalActionStage, readSessionInputAdmissionDiagnostic } from './externalActionPhase';
 import { executeExternalAction } from './executeExternalAction';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 it('correlates only opaque Session input ids and drops all private admission carrier fields', () => {
   const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -22,6 +28,25 @@ it('correlates only opaque Session input ids and drops all private admission car
     expect(readSessionInputAdmissionDiagnostic({ ...carrier, requestId: 'PRIVATE_AUTHORED_INPUT' })).toBeUndefined();
     expect(readSessionInputAdmissionDiagnostic({ ...carrier, actionId: 'browser.diagnostics.snapshot' })).toBeUndefined();
   } finally { log.mockRestore(); }
+});
+
+it('records Steer target resolution and effect currentness only in the opt-in UUID trace', () => {
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+  const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+  try {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
+    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin');
+    expect(log).not.toHaveBeenCalled();
+
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    traceExternalActionStage('session.message.send', 'PRIVATE_AUTHORED_INPUT', 'target_resolution.begin');
+    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin', 'PRIVATE_TRANSPORT_ID');
+    traceExternalActionStage('session.message.send', requestId, 'effect_root_currentness.end');
+    expect(log.mock.calls).toEqual([
+      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'target_resolution.begin' }],
+      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'effect_root_currentness.end' }],
+    ]);
+  } finally { log.mockRestore(); vi.unstubAllEnvs(); }
 });
 
 it.each(['session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required'])(
@@ -41,7 +66,7 @@ it.each(['session_detail_invalid_response', 'session_detail_projection_unavailab
 
 it.each(['session.stop', 'session.archive', 'session.unarchive', 'session.status.get', 'projects.script.run', 'projects.compute.exec', 'projects.inspect', 'localServices.launcher.start', 'approval.request.decide', 'plugins.list'])('traces %s admission and real executor phases without caller content', async actionId => {
   vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', actionId === 'plugins.list' || actionId === 'session.archive' || actionId === 'session.unarchive' ? '0' : '1');
-  const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
   const rootRequestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
   try {
     const execution = await executeExternalAction({ actionId,
@@ -80,18 +105,80 @@ it.each([false, true])('excludes multiline exception content from the real phase
   const error = new Error('private message\n    at /CREDENTIAL_SENTINEL.js:7:9');
   if (unproven) error.stack = '    at /UNPROVEN_SENTINEL.js:1:2';
   try {
-    refuseExternalActionPhase('requester_settings', 'machine', error);
+    const failure = refuseExternalActionPhase('requester_settings', 'machine', error);
     expect(JSON.stringify(log.mock.calls)).not.toContain('SENTINEL');
-    expect(log.mock.calls).toEqual(expect.arrayContaining([
-      [expect.any(String), expect.objectContaining({ stackFrames: unproven ? [] : expect.arrayContaining([
-        expect.objectContaining({ file: expect.stringContaining('externalActionPhase.test.ts') }),
-      ]) })],
-    ]));
+    const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+    expect(log.mock.calls).toEqual([['[external-action-phase]', {
+      machineId: 'machine', phase: failure.phase, message: failure.message, ...diagnostic,
+    }]]);
+    if (unproven) expect(diagnostic.stackFrames).toEqual([]);
+    else expect(diagnostic.stackFrames[0]?.file).toContain('externalActionPhase.test.ts');
   } finally { log.mockRestore(); }
 });
 
-it('joins contributed stages by the RPC UUID and preserves thrown values without logging them', async () => {
+it.each([
+  { kind: 'module_link', source: "import { missingBinding } from './dependency.mjs';" },
+  { kind: 'module_parse', source: 'export const invalid = ;' },
+])('keeps only location metadata for a native ESM $kind failure', async ({ kind, source }) => {
+  const scratchPath = '.project/tmp/COORD/phase-error-location-1120';
+  const scratch = fileURLToPath(new URL(`../../../../../${scratchPath}/`, import.meta.url));
+  await mkdir(scratch, { recursive: true });
+  const dir = await mkdtemp(join(scratch, 'modules-'));
   const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+  try {
+    const importer = join(dir, 'importer.mjs');
+    await writeFile(importer, `${source} // PRIVATE_SOURCE_COMMENT`);
+    await writeFile(join(dir, 'dependency.mjs'), 'export const presentBinding = 1;');
+    // Keep import() outside the Vite transform to exercise the native loader.
+    const loader = join(dir, 'load.cjs');
+    await writeFile(loader, 'module.exports = () => import("./importer.mjs");');
+    const nativeImport: () => Promise<unknown> = createRequire(import.meta.url)(loader);
+    const error = await new Promise<unknown>((resolve, reject) => {
+      void nativeImport().then(() => reject(new Error('Expected ESM failure')), resolve);
+    });
+    expect(readUnexpectedActionErrorDiagnosticV1(error)).toMatchObject({ errorClass: 'SyntaxError', stackFrames: [] });
+    const failure = refuseExternalActionPhase('approval.execute', 'machine', error);
+    expect(failure).toEqual({ ok: false, phase: 'approval.execute', errorClass: 'SyntaxError',
+      message: 'External Action phase threw (details redacted)' });
+    expect(log.mock.calls[0]?.[1]).toMatchObject({
+      message: failure.message, stackFrames: [],
+      errorLocation: kind === 'module_link' ? { kind, file: `${scratchPath}/${basename(dir)}/importer.mjs`,
+        missingExport: 'missingBinding', line: 1, column: 10 } : { kind },
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/PRIVATE_SOURCE_COMMENT|The requested module|file:\/\/|import \{/);
+  } finally {
+    log.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps payload excerpts from a real JSON.parse failure out of a frameless phase log', () => {
+  const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+  const payload = 'PRIVATE_TOKEN_827fecc1';
+  const previous = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = 1; // Keep the native JSON.parse frame alone.
+    try {
+      JSON.parse(payload);
+      throw new Error('Expected JSON.parse failure');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(readUnexpectedActionErrorDiagnosticV1(error).stackFrames).toEqual([]);
+      const failure = refuseExternalActionPhase('approval.execute', 'machine', error);
+      expect(log.mock.calls).toEqual([['[external-action-phase]', {
+        machineId: 'machine', phase: failure.phase, message: 'External Action phase threw (details redacted)',
+        errorClass: 'SyntaxError', errorCode: null, httpStatus: null, stackFrames: [],
+      }]]);
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/PRIVATE|TOKEN|827fecc1/);
+  } finally {
+    Error.stackTraceLimit = previous;
+    log.mockRestore();
+  }
+});
+
+it('joins contributed stages by the RPC UUID and preserves thrown values without logging them', async () => {
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
   const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
   const failure = new Error('private-failure-marker');
   try {
@@ -108,7 +195,7 @@ it('joins contributed stages by the RPC UUID and preserves thrown values without
 
 it('correlates overlapping inner phases with their own ingress and preserves boundary failure identity', async () => {
   vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-  const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
   const first = '70cc64d3-0386-4914-b7d8-713b7879e99f';
   const second = 'fd0b0146-17a5-431c-bc69-3a3fa865b1d7';
   let release!: () => void;
@@ -139,7 +226,7 @@ it('correlates overlapping inner phases with their own ingress and preserves bou
 
 it.each(['machines.provisioners.list', 'machines.provisioners.check', 'machines.provisioners.options'])(
   'correlates %s read completion and cleanup only while latency diagnostics are enabled', actionId => {
-    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
     const rootRequestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
     const transportRequestId = 'fd0b0146-17a5-431c-bc69-3a3fa865b1d7';
     try {
@@ -155,3 +242,22 @@ it.each(['machines.provisioners.list', 'machines.provisioners.check', 'machines.
     } finally { log.mockRestore(); vi.unstubAllEnvs(); }
   },
 );
+
+it.each(MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1)('traces the managed enrollment child %s on both sides without latency diagnostics', actionId => {
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+  const rootRequestId = '7a5710d0-6cc9-4bdc-afd9-53a658c41d44';
+  try {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
+    traceExternalActionStage(actionId, rootRequestId, 'rpc.received');
+    expect(log.mock.calls).toEqual([['[external-action-stage]', { actionId, rootRequestId, stage: 'rpc.received' }]]);
+  } finally { log.mockRestore(); vi.unstubAllEnvs(); }
+});
+
+it('names no Action for an inner stage outside any traced Action, so it cannot read as a wrapped call', () => {
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+  try {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    traceExternalActionInnerStage('requester.root_verification.http', { httpStatus: 200 });
+    expect(log.mock.calls).toEqual([['[external-action-stage]', { stage: 'requester.root_verification.http', httpStatus: 200 }]]);
+  } finally { log.mockRestore(); vi.unstubAllEnvs(); }
+});

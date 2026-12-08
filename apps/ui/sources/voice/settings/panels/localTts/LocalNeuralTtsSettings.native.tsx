@@ -17,7 +17,7 @@ import { t } from '@/text';
 import {
   getModelPackCatalogEntry,
   isPublishedModelPackCatalogEntry,
-} from '@happier-dev/protocol/voice/modelPacks/catalog';
+} from '@happier-dev/protocol/modelPacks/catalog';
 import type { VoiceLocalTtsSettings } from '@/sync/domains/settings/voiceLocalTtsSettings';
 import { getKokoroAssetSetOptions } from '@/voice/kokoro/assets/kokoroAssetSets';
 import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokoroDaemonTtsPackId';
@@ -28,7 +28,7 @@ import { useRealtimeCatalogPreview } from '../realtime/realtimeVoiceCatalogMenu'
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { DaemonVoiceInferenceExecutionDropdown } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionDropdown';
+import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 
@@ -49,7 +49,7 @@ export function LocalNeuralTtsSettings(props: {
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
 }) {
   const { theme } = useUnistyles();
-  const [openMenu, setOpenMenu] = React.useState<null | 'assetSet' | 'voiceId' | 'speed'>(null);
+  const [openMenu, setOpenMenu] = React.useState<null | 'assetSet' | 'voiceId'>(null);
   const executionPolicy = React.useMemo(() => resolveLocalNeuralExecutionPolicy({
     requestedExecution: props.cfgKokoro.execution,
   }), [props.cfgKokoro.execution]);
@@ -106,7 +106,8 @@ export function LocalNeuralTtsSettings(props: {
   const transferRow = resolveModelPackTransferRow({ status: modelStatus, progress: downloadProgress, partialBytes });
   const partialRemoveRow = resolvePartialDownloadRemoveRow(partialBytes);
   const modelDetail = transferRow?.detail
-    ?? (installed ? readyDetail : t('settingsVoice.local.kokoro.modelStatus.notDownloaded'));
+    ?? (installed === null ? t('common.unavailable')
+      : installed ? readyDetail : t('settingsVoice.local.kokoro.modelStatus.notDownloaded'));
 
   const updateDetail = updateCheckedRemote
     ? updateCheckedRemote.updateAvailable
@@ -119,10 +120,9 @@ export function LocalNeuralTtsSettings(props: {
   return (
     <>
       <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsExecution}>
-      <DaemonVoiceInferenceExecutionDropdown
+      <DaemonVoiceInferenceExecutionChoice
         execution={executionPolicy.selectableExecution}
         setExecution={(execution) => props.setKokoro({ ...props.cfgKokoro, execution })}
-        popoverBoundaryRef={props.popoverBoundaryRef}
         allowDeviceSelection={executionPolicy.allowDeviceSelection}
       />
       </SettingAnchor>
@@ -241,6 +241,7 @@ export function LocalNeuralTtsSettings(props: {
       <SettingAnchor {...(usesDaemonExecution
         ? { settings: [VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview] }
         : { setting: VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview })}>
+      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsVoiceId}>
       <SettingAnchor settings={[VOICE_CONVERSATIONS_SETTINGS.settings.ttsVoiceId,
         VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalog, VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalogRetry]}>
       <DropdownMenu
@@ -290,12 +291,10 @@ export function LocalNeuralTtsSettings(props: {
       />
       </SettingAnchor>
       </SettingAnchor>
+      </SettingAnchor>
       <LocalNeuralTtsSpeedItem
         speed={effectiveSpeed}
-        open={openMenu === 'speed'}
-        onOpenChange={(next) => setOpenMenu(next ? 'speed' : null)}
         onSelect={(speed) => props.setKokoro({ ...props.cfgKokoro, speed })}
-        popoverBoundaryRef={props.popoverBoundaryRef}
       />
     </>
   );

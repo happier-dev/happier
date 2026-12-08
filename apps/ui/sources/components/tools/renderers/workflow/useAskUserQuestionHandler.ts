@@ -1,10 +1,11 @@
+import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
@@ -46,7 +47,7 @@ export function useAskUserQuestionHandler(
   useServerProfilesGeneration();
   const resolveScopeId = captureServerProfileScopeResolver();
   const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
-  const manager = getStorage()(useShallow((state) => {
+  const manager = useStorage(useShallow((state) => {
     if (!serverId) return null;
     const sourceRow = explainUnavailableManager
       ? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, source.sessionId, resolveScopeId) : null;
@@ -69,7 +70,7 @@ export function useAskUserQuestionHandler(
     const session = row ?? full;
     const recipient = isSessionAccessRecipient(session?.access, session?.accessLevel);
     const availability: AskUserQuestionHandler['availability'] = handling?.explicitlyStopped
-      ? 'stopped' : session?.presence === 'online' ? 'online' : 'offline';
+      ? 'stopped' : session && isSessionRuntimeRunning(session) ? 'online' : 'offline';
     return { sessionId: handlerSessionId, needsFull: !full && !recipient,
       name: session ? getSessionName(session, serverId) : null, availability,
       show: Boolean(session && (handling || recipient)

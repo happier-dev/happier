@@ -31,7 +31,7 @@ function repositoryObject(input: Readonly<{
   id: number;
   owner: string;
   name: string;
-}>): JsonRecord {
+}>) {
   return Object.freeze({
     id: input.id,
     node_id: 'R_kgDOsynthetic',
@@ -46,13 +46,13 @@ function repositoryObject(input: Readonly<{
   });
 }
 
-export const GITHUB_REPOSITORY_RESPONSE: JsonRecord = repositoryObject({
+export const GITHUB_REPOSITORY_RESPONSE = repositoryObject({
   id: REPOSITORY_ID,
   owner: OWNER,
   name: REPOSITORY,
 });
 
-export const GITHUB_OTHER_REPOSITORY_RESPONSE: JsonRecord = repositoryObject({
+export const GITHUB_OTHER_REPOSITORY_RESPONSE = repositoryObject({
   id: OTHER_REPOSITORY_ID,
   owner: OWNER,
   name: OTHER_REPOSITORY,
@@ -172,7 +172,7 @@ export function githubSearchResponse(input: Readonly<{
   });
 }
 
-export const GITHUB_PULL_REQUEST_RESPONSE: JsonRecord = Object.freeze({
+export const GITHUB_PULL_REQUEST_RESPONSE = Object.freeze({
   url: `https://api.github.com/repos/${OWNER}/${REPOSITORY}/pulls/1284`,
   id: 2_301_884_991,
   node_id: 'PR_kwDOsynthetic',
@@ -212,7 +212,7 @@ export const GITHUB_PULL_REQUEST_RESPONSE: JsonRecord = Object.freeze({
   additions: 214,
   deletions: 88,
   changed_files: 12,
-});
+}) satisfies JsonRecord;
 
 export const GITHUB_ISSUE_RESPONSE: JsonRecord = Object.freeze({
   url: `https://api.github.com/repos/${OWNER}/${OTHER_REPOSITORY}/issues/7`,
@@ -490,7 +490,7 @@ export function githubChangedFile(input: Readonly<{
   deletions?: number;
   previousFilename?: string;
   withPatch?: boolean;
-}>): JsonRecord {
+}>) {
   const additions = input.additions ?? 3;
   const deletions = input.deletions ?? 1;
   return Object.freeze({

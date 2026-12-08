@@ -1,0 +1,248 @@
+import { describe, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+
+const signal = new AbortController().signal;
+const policy = { pluginId: 'test.machine', localId: 'sandbox', signal,
+    allowedOrigins: ['https://api.e2b.app'], allowedHttpsHostSuffixes: ['e2b.app'],
+    allowedMethods: ['GET', 'POST'], materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const,
+        headers: { 'x-api-key': 'secret' } })) };
+const nativeRef = <T>(value: T) => ({
+    contributionRef: { pluginId: policy.pluginId, localId: policy.localId }, schemaVersion: 1, value,
+});
+const reportResult = async () => {};
+
+describe('managed provider effect host', () => {
+    it('reconciles an unreported submitted create without acquiring again', async () => {
+        const key = new Uint8Array(32).fill(13);
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
+        const reconcile = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'recovered' }) }));
+        const reports = vi.fn(reportResult);
+        const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult: reports,
+            bindMaterializer: () => policy.materialize, plugin: {
+                manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                    actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                    bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+                activateAccount(api) {
+                    api.actions.register('acquire', acquire);
+                    api.actions.register('reconcile', reconcile);
+                    api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                        encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                },
+            }, fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
+            recoverUnreportedSubmission: true, requestId: 'original-request' });
+        expect(result.nativeResource).toEqual({ sandboxId: 'recovered' });
+        expect(acquire).not.toHaveBeenCalled();
+        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {} } },
+            expect.anything());
+        expect(reports).toHaveBeenCalledOnce();
+    });
+    it('keeps an uncertain replay in recovery without creating a second resource', async () => {
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
+        const unknown = { kind: 'unknown', recovery: { reference: 'managed-1', reason: 'native_result_unknown' } } as const;
+        const reconcile = vi.fn(async () => unknown);
+        const reports = vi.fn(reportResult);
+        const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
+            manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+            activateAccount(api) { api.actions.register('acquire', acquire); api.actions.register('reconcile', reconcile); },
+        };
+        await expect(runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult: reports,
+            bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(), choices: {},
+            managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true }))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(acquire).not.toHaveBeenCalled();
+        expect(reconcile).toHaveBeenCalledTimes(3);
+        expect(reports).toHaveBeenCalledWith(unknown);
+    });
+    it('spends a purpose capture only on its exact origin and method and refuses redirects', async () => {
+        const materialize = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-token' } }));
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('ok'));
+        const context = createManagedMachineProviderEffectContext({ ...policy, fetch, materialize,
+            allowedOrigins: ['https://api.e2b.app', 'https://other.example'] });
+        const request: Parameters<typeof context.services.http.request>[0] = {
+            url: 'https://api.e2b.app/example', method: 'GET', redirect: 'follow',
+            credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'cloud-api',
+                origin: 'https://api.e2b.app', method: 'GET', headerNames: ['authorization'] },
+        };
+        await context.services.http.request(request);
+        await context.services.http.request({ ...request, url: 'https://api.e2b.app/another' });
+        expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-token');
+        expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-token');
+        expect(materialize).toHaveBeenCalledOnce();
+        await expect(context.services.http.request({ ...request, url: 'https://other.example/example' }))
+            .rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
+        await expect(context.services.http.request({ ...request, method: 'POST' }))
+            .rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        fetch.mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: 'https://other.example/' } }));
+        await expect(context.services.http.request(request)).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(fetch.mock.calls[2]?.[1]?.redirect).toBe('error');
+        await context.services.http.request({ url: 'https://other.example/example', method: 'GET', redirect: 'error' });
+        expect(new Headers(fetch.mock.calls[3]?.[1]?.headers).has('authorization')).toBe(false);
+        expect(materialize).toHaveBeenCalledOnce();
+    });
+
+    it.each(['bound', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
+        vi.useFakeTimers();
+        try {
+            const controller = new AbortController();
+            const key = new Uint8Array(32).fill(19);
+            const pending = { kind: 'pending', nativeOperationRef: nativeRef('operation') };
+            const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'late' }) };
+            const reports = vi.fn(reportResult);
+            let observations = 0;
+            const provision = runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
+                bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late', reportResult: reports,
+                fetch: vi.fn<typeof globalThis.fetch>(), plugin: {
+                    manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
+                        id: policy.localId, actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                        bootstrapTransport: { kind: 'native', exec: 'exec' },
+                    }] } },
+                    activateAccount(api) {
+                        api.actions.register('acquire', async () => pending);
+                        api.actions.register('reconcile', async () => {
+                            observations++;
+                            if (observations === 20 && outcome === 'cancelled') controller.abort();
+                            return observations === 21 ? bound : pending;
+                        });
+                        api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                            encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                    },
+                },
+            });
+            const settled = Promise.allSettled([provision]);
+            await vi.runAllTimersAsync();
+            if (outcome === 'cancelled') {
+                expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'cancelled' } }]);
+                expect(observations).toBe(20);
+                expect(reports.mock.calls).toEqual([[pending]]);
+            } else {
+                expect(await settled).toMatchObject([{ status: 'fulfilled', value: { nativeResource: { sandboxId: 'late' } } }]);
+                expect(reports.mock.calls).toEqual([[pending], [bound]]);
+            }
+        } finally { vi.useRealTimers(); }
+    });
+    it('refuses undeclared origins, methods, and redirects before exposing a response', async () => {
+        const fetch = vi.fn(async () => new Response('ok'));
+        const context = createManagedMachineProviderEffectContext({ ...policy, fetch });
+        await expect(context.services.http.request({ url: 'https://other.example/', method: 'GET', redirect: 'error' }))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+        await expect(context.services.http.request({ url: 'https://api.e2b.app/', method: 'DELETE', redirect: 'error' }))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(fetch).not.toHaveBeenCalled();
+        const redirected = new Response('redirect', { status: 302 });
+        Object.defineProperty(redirected, 'url', { value: 'https://other.example/' });
+        fetch.mockResolvedValueOnce(redirected);
+        await expect(context.services.http.request({ url: 'https://api.e2b.app/', method: 'GET', redirect: 'error' }))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+    });
+
+    it('materializes a credential and extracts only the sandbox public key', async () => {
+        const key = new Uint8Array(32).fill(7);
+        const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
+            { id: policy.localId, actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
+        ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
+            api.actions.register('acquire', async (_input, context) => {
+                const host = context as ReturnType<typeof createManagedMachineProviderEffectContext>;
+                await host.services.connectedAccounts.materialize('e2b-account',
+                    { kind: 'httpHeaders', origin: 'https://api.e2b.app', headerNames: ['x-api-key'] }, { signal });
+                return { kind: 'bound', resource: nativeRef({ sandboxId: 'sandbox-1' }) };
+            });
+            api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+        } };
+        const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
+            plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
+            fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
+        expect(result).toMatchObject({ nativeResource: { sandboxId: 'sandbox-1' }, installationPublicKey: key });
+        expect(policy.materialize).toHaveBeenCalledOnce();
+    });
+
+    it('uses the provisioner declared acquire and exec actions', async () => {
+        const key = new Uint8Array(32).fill(9);
+        const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
+            { id: policy.localId, actions: { acquire: 'sandbox-acquire' },
+                bootstrapTransport: { kind: 'native', exec: 'sandbox-exec' } },
+        ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
+            api.actions.register('sandbox-acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'sandbox-2' }) }));
+            api.actions.register('sandbox-exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+        } };
+        await expect(runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
+            plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
+            fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-2' }))
+            .resolves.toMatchObject({ nativeResource: { sandboxId: 'sandbox-2' }, installationPublicKey: key });
+    });
+
+    it('reports the bound identity before shutdown can interrupt bootstrap', async () => {
+        const controller = new AbortController();
+        const result = { kind: 'bound', resource: nativeRef({ sandboxId: 'bound-before-stop' }) };
+        const report = vi.fn(async () => { controller.abort(); });
+        const exec = vi.fn();
+        await expect(runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
+            reportResult: report, bindMaterializer: () => policy.materialize, plugin: {
+                manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                    actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+                activateAccount(api) {
+                    api.actions.register('acquire', async () => result);
+                    api.actions.register('exec', exec);
+                },
+            }, fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1' }))
+            .rejects.toMatchObject({ code: 'cancelled' });
+        expect(report).toHaveBeenCalledWith(result);
+        expect(exec).not.toHaveBeenCalled();
+    });
+
+    it('enrolls a sandbox whose guest CLI lacks installation-public-key while PQC is off', async () => {
+        const key = new Uint8Array(32).fill(11);
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));
+        const result = await runManagedMachineProviderSandboxProvision({
+            ...policy, reportResult, bindMaterializer: () => policy.materialize,
+            fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
+            plugin: {
+                manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
+                    id: policy.localId, actions: { acquire: 'acquire' },
+                    bootstrapTransport: { kind: 'native', exec: 'exec' },
+                }] } },
+                activateAccount(api) {
+                    api.actions.register('acquire', acquire);
+                    api.actions.register('exec', async (input: { argv: string[] }) => {
+                        const hasSupportedBootstrap = input.argv[0] === 'sh' && input.argv[1] === '-c'
+                            && input.argv[2]?.includes('installation-ed25519.pem');
+                        return {
+                            stdoutBase64: hasSupportedBootstrap
+                                ? encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64') : '',
+                            termination: { observed: { exitCode: hasSupportedBootstrap ? 0 : 127 } },
+                        };
+                    });
+                },
+            },
+        });
+        expect(result).toEqual({ nativeResource: { sandboxId: 'one' }, installationPublicKey: key });
+        expect(acquire).toHaveBeenCalledWith({ managedId: 'managed-1', launch: {}, finiteRun: true }, expect.anything());
+    });
+
+    it('does not destroy a resource shared with another worker when bootstrap fails', async () => {
+        const destroy = vi.fn(async () => ({ kind: 'confirmed' }));
+        const key = new Uint8Array(32).fill(11);
+        const run = async (bootstrapSucceeds: boolean) => runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
+            plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
+                { id: policy.localId, actions: { acquire: 'acquire', destroy: 'destroy' },
+                    bootstrapTransport: { kind: 'native', exec: 'exec' } },
+            ] } }, activateAccount(api) {
+                api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));
+                api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                    bootstrapSucceeds ? encodeBase64(key, 'base64url') : 'bad'), 'base64'),
+                    termination: { observed: { exitCode: 0 } } }));
+                api.actions.register('destroy', destroy);
+            } } as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
+            fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
+        const [successful, failed] = await Promise.allSettled([run(true), run(false)]);
+        expect(successful).toMatchObject({ status: 'fulfilled', value: { nativeResource: { sandboxId: 'one' } } });
+        expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'provider_unavailable' } });
+        expect(destroy).not.toHaveBeenCalled();
+    });
+});

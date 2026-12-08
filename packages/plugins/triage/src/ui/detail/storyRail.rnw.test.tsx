@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { RenderContext, SessionPermissionResponseV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { ReviewCommentV1 } from '@happier-dev/plugin-sdk/reviews';
-import { defineUiSurface, useSessionState } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, useSessionState } from '@happier-dev/plugin-ui';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { GithubHappierReviewSummary } from '../../../../scm-github/src/ui/detail/happierReviewSummary.js';
 import { TriageAgentStep, TriagePermissionCard } from './storyRail.js';
 
 /**
@@ -55,6 +57,82 @@ function finding(id: string, sessionId: string): ReviewCommentV1 {
     createdAt: 1, updatedAt: 1, serverRevision: 1,
   };
 }
+
+it('reads the Overview findings once for its admitted Review instead of once per linked Session', async () => {
+  const reads: unknown[] = [];
+  const render = defineUiSurface(() => <TriageAgentStep
+    sessions={[{ sessionId: 'session-a' }, { sessionId: 'session-b' }, { sessionId: 'session-c' }]}
+    hasMore={false} live={{ status: 'ready', state: SESSION }}
+    reviewId="review-overview"
+    reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/1' }}
+  />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'overview-cost', mountNonce: 'overview-cost' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: render,
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async ({ action, input }) => {
+        if (action === 'reviews.comments.list') reads.push(input);
+        return { items: [], cursor: null };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toEqual(expect.objectContaining({ reviewId: 'review-overview' }));
+  expect(reads[0]).not.toHaveProperty('sessionId');
+});
+
+it('reads a selected PR Review once when the Overview has no linked Sessions, and once on Refresh', async () => {
+  const reviewId = '1cc48915-fe5f-45b8-b630-d62bf77754ea';
+  const scopedReads: unknown[] = [];
+  const render = defineUiSurface(function Overview() {
+    const [refreshGeneration, setRefreshGeneration] = React.useState(0);
+    return (
+      <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
+        <Button title="Refresh" onPress={() => setRefreshGeneration(previous => previous + 1)} />
+        <GithubHappierReviewSummary reviewId={reviewId} />
+        <TriageAgentStep sessions={[]} hasMore={false} live={{ status: 'ready', state: null }}
+          reviewId={reviewId} reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/5' }} />
+      </TriageActivityAgentProvider>
+    );
+  });
+  const digest = `sha256:${'1'.repeat(64)}`;
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'selected-overview', mountNonce: 'selected-overview' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: render,
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: async ({ action, input }) => {
+          if (action === 'reviews.comments.list') scopedReads.push(input);
+          return { items: [], cursor: null };
+        },
+        readResource: async ({ resource }) => {
+          if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Expected an admitted Review Resource');
+          if (resource.hostRead === 'reviews.comments.list') scopedReads.push(resource.input);
+          const value = resource.hostRead === 'review.get' ? {
+            review: { reviewId, state: 'completed', counts: { total: 0, needsDecision: 0 } },
+            human: { needsYou: { needsYou: false, requestedVerdict: false, pendingDecisions: false } },
+          } : { status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [], rows: [] };
+          return { contentType: 'application/json', digest, bytes: new TextEncoder().encode(JSON.stringify(value)) };
+        },
+        watchResource: async () => ({ digest }),
+      },
+    });
+  });
+  mounted.push(fixture);
+  await fixture.findByRole('button', { name: 'Open review' });
+  expect(scopedReads).toEqual([{ reviewId }]);
+
+  await act(async () => { await fixture.updateSurface(createSurfaceContextFixture()); });
+  expect(scopedReads).toEqual([{ reviewId }]);
+
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
+  expect(scopedReads).toEqual([{ reviewId }, { reviewId }]);
+});
 
 const renderRail = defineUiSurface(function Rail(_context: RenderContext): React.ReactElement {
   const live = useSessionState('session-a');
@@ -112,10 +190,95 @@ async function mountRail(
   return fixture;
 }
 
+const entryPresses: string[] = [];
+const renderEmptyRail = defineUiSurface(function EmptyRail(_context: RenderContext): React.ReactElement {
+  const live = useSessionState('session-a');
+  return (
+    <TriageAgentStep
+      sessions={[]}
+      hasMore={false}
+      live={live}
+      reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/1' }}
+      number={4}
+      entry={{ start: () => { entryPresses.push('start'); }, sendControl: {
+        prepare: () => ({ input: { v: 1 } }),
+        onSettled: () => undefined,
+      } }}
+    />
+  );
+});
+
+describe('the story rail\'s agent chapter before any Session', () => {
+  it('offers the entry\'s own Start and Send to a Session where the agent\'s work will appear', async () => {
+    entryPresses.length = 0;
+    const controls = createPluginUiActionControlTestHost(async () => {
+      entryPresses.push('send');
+      return { ok: true, result: null };
+    });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fixture-instance-empty-rail', mountNonce: 'fixture-mount-empty-rail' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: renderEmptyRail,
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { readSession: () => SESSION, watchSession: () => undefined, actionControl: controls.handler,
+          executeAction: async () => ({ items: [], cursor: null }) },
+      });
+    });
+    mounted.push(fixture);
+    await expect(fixture.getByRole('heading', { name: 'The agent\u2019s work' })).resolves.toBeDefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Start a Session' })); });
+    expect(controls.presentation('Send to a Session…')).toBeDefined();
+    await act(async () => { await controls.press('Send to a Session…'); });
+    expect(entryPresses).toEqual(['start', 'send']);
+  });
+});
+
+const renderReadingRail = defineUiSurface(function ReadingRail(_context: RenderContext): React.ReactElement {
+  // The detail's live reads of its linked Sessions have not answered yet.
+  return (
+    <TriageAgentStep
+      sessions={[{ sessionId: 'session-a', displayTitle: 'Codex' }, { sessionId: 'session-b', displayTitle: 'Earlier run' }]}
+      hasMore={false}
+      live={{ status: 'loading', state: null }}
+      sessionStates={new Map([['session-a', { status: 'loading', state: null }], ['session-b', { status: 'loading', state: null }]])}
+      reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/1' }}
+    />
+  );
+});
+
+describe('the story rail\'s agent chapter while its Sessions are being read', () => {
+  it('holds the place with the story\'s reading lines and offers nothing to press until the reads settle (UI4 D18)', async () => {
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fixture-instance-reading-rail', mountNonce: 'fixture-mount-reading-rail' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: renderReadingRail,
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { readSession: () => new Promise<never>(() => {}), watchSession: () => undefined,
+          executeAction: async () => ({ items: [], cursor: null }) },
+      });
+    });
+    mounted.push(fixture);
+    expect(document.querySelector('[data-testid="triage-story-agent"] [data-testid="triage-story-loading"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-testid="triage-story-agent"] button, [data-testid="triage-story-agent"] [role="button"]')).toHaveLength(0);
+    expect(document.body.textContent).not.toContain('Loading\u2026');
+  });
+});
+
 describe('the story rail\'s live agent', () => {
-  it('names the work card after the current public Session title', async () => {
-    const rail = await mountRail([], { ...SESSION, title: 'Current investigation' });
-    await expect(rail.getByRole('heading', { name: 'Current investigation' })).resolves.toBeDefined();
+  it('names the step after whose work it is, and the card after the current public Session title', async () => {
+    const rail = await mountRail([], {
+      ...SESSION,
+      title: 'Current investigation',
+      agent: { agentId: 'codex', displayName: 'Codex', brand: { pluginId: 'happier.agent.codex' } },
+    });
+    await expect(rail.getByRole('heading', { name: 'Codex\u2019s work' })).resolves.toBeDefined();
+    await expect(rail.getByRole('button', { name: 'Open Current investigation' })).resolves.toBeDefined();
   });
   it('names the Agent that needs permission, independent of the linked Session title', async () => {
     const rail = await mountRail([], {

@@ -11,19 +11,19 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/mani
 
 import {
     MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
+    MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1,
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
     TRIAGE_SOURCE_INSTANCE_KEY_STABILITY_V1,
 } from './bounds.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
 import {
     TriageIdentifierV1ProtocolSchema,
-    TriageLocationV1ProtocolSchema,
     TriageSourceInstanceRefV1Schema,
-    TriageTextV1ProtocolSchema,
 } from './identity.js';
 import {
     defineTriageCompositeIdentifierStringV1,
     defineTriageSingleLineStringV1,
+    defineTriageStringUnionV1,
 } from './strings.js';
 
 /**
@@ -94,10 +94,12 @@ export function isTriageSourceConnectedAccountInstanceV1<T extends { binding: Tr
 }
 
 /**
- * The bounded source-private configured-instance token. Each source owns a
+ * The bounded source-private configured-instance data. Each source owns a
  * strict versioned encoder/decoder for its bytes; the target bounds, copies,
  * and returns it without parsing, persisting meaning, or granting it authority
  * (`CONTRACT.md` §3.2). It carries no credential, origin, or filesystem path.
+ * Agents copy this non-secret data unchanged between Actions; credentials are
+ * acquired separately through the admitted account binding.
  */
 export const TriageSourceInstanceConfigurationV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
@@ -108,11 +110,12 @@ export type TriageSourceInstanceConfigurationV1 = ReturnType<
 >;
 
 /** Mutable presentation of one candidate or configured source instance. */
+const triageSourceInstanceTextV1 = defineTriageSingleLineStringV1(MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1);
 export const TriageSourceInstanceLocatorV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
-    displayLabel: TriageTextV1ProtocolSchema,
-    displayPath: TriageTextV1ProtocolSchema.optional(),
-    webUrl: TriageLocationV1ProtocolSchema.optional(),
+    displayLabel: triageSourceInstanceTextV1,
+    displayPath: triageSourceInstanceTextV1.optional(),
+    webUrl: triageSourceInstanceTextV1.optional(),
 }, { policy: 'closed' });
 export type TriageSourceInstanceLocatorV1 = ReturnType<
     typeof TriageSourceInstanceLocatorV1Schema.parse
@@ -134,10 +137,9 @@ export const TriageLocalInstanceKeyV1ProtocolSchema = defineTriageCompositeIdent
 );
 
 /** @internal Relative-only declared stability of one source-native instance key. */
-export const TriageSourceInstanceKeyStabilityV1ProtocolSchema = defineProtocolUnion([
-    defineProtocolLiteral(TRIAGE_SOURCE_INSTANCE_KEY_STABILITY_V1[0]),
-    defineProtocolLiteral(TRIAGE_SOURCE_INSTANCE_KEY_STABILITY_V1[1]),
-]);
+export const TriageSourceInstanceKeyStabilityV1ProtocolSchema = defineTriageStringUnionV1(
+    TRIAGE_SOURCE_INSTANCE_KEY_STABILITY_V1,
+);
 
 /**
  * One discovery candidate: the exact login binding plus the provider-native
@@ -213,7 +215,7 @@ export type TriageConfiguredSourceInstanceV1 = ReturnType<
     typeof TriageConfiguredSourceInstanceV1Schema.parse
 >;
 export const TriageConfiguredSourceInstanceV1JsonSchema: PluginJsonSchema =
-    TriageConfiguredSourceInstanceV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => TriageConfiguredSourceInstanceV1Schema.jsonSchema)();
 
 /**
  * @internal One exact-binding discovery failure. Without `localInstanceKey` it

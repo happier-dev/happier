@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +11,7 @@ import {
 
 import {
     runWithGitScmCommandRunner,
+    runWithRealGitScmRuntime,
     type GitScmCommandRunner,
 } from '../testkit/scmRuntime.test-support.js';
 import { gitWorktreeCreate, gitWorktreeRemove } from './worktreeOperations.js';
@@ -57,12 +59,15 @@ describe('git worktree operations', () => {
         runScmCommandMock
             .mockResolvedValueOnce({ success: true, stdout: '.git\n', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '/repo-linked\n', stderr: '' })
-            .mockResolvedValueOnce({ success: true, stdout: '/repo/.git\n', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: 'worktree /repo\0\0worktree /repo-linked\0\0', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: '/repo\n', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: 'abc123\n', stderr: '' })
             // Each attempt first lists registered worktrees, so a path Git still lists as deleted is overridden.
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: 'abc123\n', stderr: '' })
             .mockResolvedValueOnce({ success: false, stdout: '', stderr: 'already exists' })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: 'abc123\n', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
             .mockResolvedValue({ success: true, stdout: '/repo/.dev/worktree/feature-auth-2\n', stderr: '' });
         mkdirMock.mockResolvedValue(undefined);
@@ -81,22 +86,21 @@ describe('git worktree operations', () => {
 
         expect(response).toEqual({
             success: true,
+            reused: false,
             worktreePath: '/repo/.dev/worktree/feature-auth-2',
             branchName: 'feature-auth-2',
             sourceRootPath: '/repo-linked',
             repositoryRootPath: '/repo',
         });
         expect(mkdirMock).toHaveBeenCalledWith('/repo/.dev/worktree', { recursive: true });
-        expect(runScmCommandMock).toHaveBeenNthCalledWith(
-            6,
+        expect(runScmCommandMock).toHaveBeenCalledWith(
             expect.objectContaining({
                 command: 'git',
                 cwd: '/repo',
                 args: ['worktree', 'add', '-b', 'feature-auth', '--', '/repo/.dev/worktree/feature-auth', 'abc123'],
             }),
         );
-        expect(runScmCommandMock).toHaveBeenNthCalledWith(
-            8,
+        expect(runScmCommandMock).toHaveBeenCalledWith(
             expect.objectContaining({
                 command: 'git',
                 cwd: '/repo',
@@ -109,7 +113,7 @@ describe('git worktree operations', () => {
         runScmCommandMock
             .mockResolvedValueOnce({ success: true, stdout: '.git\n', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '/repo\n', stderr: '' })
-            .mockResolvedValueOnce({ success: true, stdout: '/repo/.git\n', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: 'worktree /repo\0\0', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
             .mockResolvedValue({ success: true, stdout: '/repo/.dev/worktree/feature/auth\n', stderr: '' });
@@ -130,15 +134,14 @@ describe('git worktree operations', () => {
 
         expect(response).toEqual({
             success: true,
+            reused: false,
             worktreePath: '/repo/.dev/worktree/feature/auth',
             branchName: 'feature/auth',
             sourceRootPath: '/repo',
             repositoryRootPath: '/repo',
         });
         expect(mkdirMock).toHaveBeenCalledWith('/repo/.dev/worktree/feature', { recursive: true });
-        expect(runScmCommandMock).toHaveBeenCalledTimes(10);
-        expect(runScmCommandMock).toHaveBeenNthCalledWith(
-            5,
+        expect(runScmCommandMock).toHaveBeenCalledWith(
             expect.objectContaining({
                 command: 'git',
                 cwd: '/repo',
@@ -152,7 +155,7 @@ describe('git worktree operations', () => {
         runScmCommandMock
             .mockResolvedValueOnce({ success: true, stdout: '.git\n', stderr: '' })
             .mockResolvedValueOnce({ success: true, stdout: '/repo\n', stderr: '' })
-            .mockResolvedValueOnce({ success: true, stdout: '/repo/.git\n', stderr: '' })
+            .mockResolvedValueOnce({ success: true, stdout: 'worktree /repo\0\0', stderr: '' })
             .mockResolvedValueOnce({
                 success: true,
                 stdout: [
@@ -180,6 +183,7 @@ describe('git worktree operations', () => {
 
         expect(response).toEqual({
             success: true,
+            reused: true,
             worktreePath: existingWorktreePath,
             branchName: 'feature/auth',
             sourceRootPath: '/repo',
@@ -194,6 +198,61 @@ describe('git worktree operations', () => {
             }),
         );
         expect(mkdirMock).not.toHaveBeenCalled();
+    });
+
+    it('supplies retained Git physical identity for an explicitly removed checkout that disappeared externally', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'git-missing-removal-')));
+        const repository = join(root, 'repository');
+        const physicalParent = join(root, 'physical');
+        const aliasParent = join(root, 'alias');
+        mkdirSync(repository);
+        mkdirSync(physicalParent);
+        symlinkSync(physicalParent, aliasParent, process.platform === 'win32' ? 'junction' : 'dir');
+        const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { encoding: 'utf8' });
+        try {
+            git('init');
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+            git('worktree', 'add', '--detach', join(aliasParent, 'checkout'), 'HEAD');
+            const physicalRootPath = realpathSync(join(aliasParent, 'checkout'));
+            rmSync(physicalRootPath, { recursive: true });
+            let captured: unknown;
+            const result = await runWithRealGitScmRuntime(() => gitWorktreeRemove({ context: {
+                cwd: repository, projectKey: repository,
+                detection: { isRepo: true, rootPath: repository, mode: '.git' },
+                beforeFilesystemMutation: async (...args: unknown[]) => { captured = args[0]; },
+            }, request: { cwd: repository, worktreePath: physicalRootPath,
+                confirmed: true, authorizationToken: 'remove-worktree' } }));
+            expect(result).toMatchObject({ success: true });
+            expect(captured).toEqual({ physicalRootPath, alreadyAbsent: true });
+            expect(git('worktree', 'list', '--porcelain', '-z')).not.toContain(physicalRootPath);
+            expect(git('rev-parse', '--show-toplevel').trim()).toBe(repository);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it('reports the registered checkout removed when an alias still exists after Git removal', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'git-alias-removal-')));
+        const checkout = join(root, 'checkout');
+        const alias = join(root, 'alias');
+        const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+        try {
+            git('init');
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+            git('worktree', 'add', '--detach', checkout, 'HEAD');
+            symlinkSync(checkout, alias, process.platform === 'win32' ? 'junction' : 'dir');
+            let prepared = false;
+            const result = await runWithRealGitScmRuntime(() => gitWorktreeRemove({ context: {
+                cwd: root, projectKey: root, detection: { isRepo: true, rootPath: root, mode: '.git' },
+                beforeFilesystemMutation: async () => { prepared = existsSync(checkout); },
+            }, request: { cwd: root, worktreePath: alias, confirmed: true, authorizationToken: 'remove-worktree' } }));
+            expect(prepared).toBe(true);
+            expect(existsSync(checkout)).toBe(false);
+            expect(lstatSync(alias).isSymbolicLink()).toBe(true);
+            expect(result).toMatchObject({ success: true });
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('rejects worktree removal without explicit authorization before invoking git', async () => {

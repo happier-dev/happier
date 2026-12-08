@@ -1,4 +1,5 @@
 import { createHostPluginSettingsActionInvoker } from '@happier-dev/protocol/plugins/settingsActionInvoker';
+import { projectProviderValidationIssues, type ProviderValidationIssue } from '@/voice/credentials/providerValidationFailure';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { VoiceRealtimeJsonValueSchema } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceProviderSettingsActionDeclaration } from '@happier-dev/protocol/plugins/contributions/voice';
@@ -11,6 +12,8 @@ import { getExternalVoiceProviderRegistration, type ExternalVoiceProviderRegistr
 import { resolveVoiceProviderIdForSettingsAction } from '@/voice/settings/resolveVoiceProviderId';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
+import { acquireVoiceProviderRuntimeDemand } from '@/voice/session/voiceProviderRuntimeDemand';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type VoiceProviderSettingsActionOwner = Readonly<{
   schemaVersion: number;
@@ -36,7 +39,8 @@ function actionError(code: string): Error {
 export type SafeSettingsActionFailureDiagnostic = Readonly<{
   code?: string;
   stage?: string;
-  responseFailure?: Readonly<{ kind: string; status: number; statusClass: string }>;
+  failureCause?: ActionFailureCauseV1;
+  responseFailure?: Readonly<{ kind: string; status: number; statusClass: string; validation?: readonly ProviderValidationIssue[] }>;
 }>;
 const SAFE_RESPONSE_FAILURE_KINDS = new Set([
   'redirect', 'http_status', 'content_type', 'body_too_large', 'body_read_failed', 'json_projection_failed',
@@ -55,9 +59,17 @@ export function projectSafeSettingsActionFailure(error: unknown): SafeSettingsAc
     && SAFE_RESPONSE_FAILURE_KINDS.has(raw.kind) && 'status' in raw && typeof raw.status === 'number'
     && Number.isInteger(raw.status) && raw.status >= 100 && raw.status <= 599
     && 'statusClass' in raw && raw.statusClass === `${Math.floor(raw.status / 100)}xx`) {
-    responseFailure = { kind: raw.kind, status: raw.status, statusClass: raw.statusClass };
+    const validation = projectProviderValidationIssues('validation' in raw ? raw.validation : null);
+    responseFailure = { kind: raw.kind, status: raw.status, statusClass: raw.statusClass,
+      ...(validation.length ? { validation } : {}) };
   }
-  return { ...(code ? { code } : {}), ...(stage ? { stage } : {}), ...(responseFailure ? { responseFailure } : {}) };
+  // Code-only host lifecycle refusals are already complete. Provider steps and
+  // unclassified exceptions retain the canonical content-free cause as well.
+  const failureCause = 'failureCause' in error || !code || code === 'internal_error' || stage || responseFailure
+    ? projectActionFailureCauseV1(error, stage ? `voice.settings.${stage}` : 'voice.settings.execute',
+      { allowUnknownErrorCode: code !== null }) : undefined;
+  return { ...(code ? { code } : {}), ...(stage ? { stage } : {}), ...(responseFailure ? { responseFailure } : {}),
+    ...(failureCause ? { failureCause: { ...failureCause, httpStatus: failureCause.httpStatus ?? responseFailure?.status ?? null } } : {}) };
 }
 
 const SAFE_SETTINGS_ACTION_ERROR_CODES = new Set([
@@ -100,7 +112,7 @@ export function readSafeSettingsActionErrorCode(error: unknown): string | null {
 }
 
 /** The user moved to another Voice provider: the press was superseded by them. */
-export function isPressedProviderSelected(context: ActionContext): boolean {
+export function isPressedProviderSelected(context: Pick<ActionContext, 'providerId'>): boolean {
   return resolveVoiceProviderIdForSettingsAction(
     storage.getState().settings.voice,
     context.providerId,
@@ -272,25 +284,28 @@ export async function invokeVoiceProviderSettingsAction(input: Readonly<{
   signal?: AbortSignal;
   isCurrent?: () => boolean;
 }>) {
-  const registration = getExternalVoiceProviderRegistration(input.providerId);
-  if (!registration?.settingsActions || !registration.occurrenceId) return { status: 'unavailable' as const, reason: 'provider_unavailable' };
-  const context: ActionContext = Object.freeze({
-    actionId: input.declaration.id, providerId: input.providerId,
-    occurrenceId: registration.occurrenceId, owner: input.owner, registration,
-    settingsScope: storage.getState().settingsScope,
-    callerIsCurrent: input.isCurrent,
-  });
-  if (!isContextCurrent(context)) return { status: 'unavailable' as const, reason: 'provider_not_selected' };
-  const config = readActionConfig(context, voiceSettingsParse(storage.getState().settings.voice));
-  const enabledWhen = input.declaration.enabledWhen;
-  if (enabledWhen && (typeof config?.[enabledWhen.settingId] !== 'string' || !(config[enabledWhen.settingId] as string).trim())) {
-    return { status: 'unavailable' as const, reason: 'setting_prerequisite_missing' };
-  }
+  const signal = input.signal ?? new AbortController().signal;
+  const settingsScope = storage.getState().settingsScope;
+  const demand = acquireVoiceProviderRuntimeDemand(input.providerId, signal);
   try {
+    await demand.ready;
+    const registration = getExternalVoiceProviderRegistration(input.providerId);
+    if (!registration?.settingsActions || !registration.occurrenceId) return { status: 'unavailable' as const, reason: 'provider_unavailable' };
+    const context: ActionContext = Object.freeze({
+      actionId: input.declaration.id, providerId: input.providerId,
+      occurrenceId: registration.occurrenceId, owner: input.owner, registration,
+      settingsScope, callerIsCurrent: input.isCurrent,
+    });
+    if (!isContextCurrent(context)) return { status: 'unavailable' as const, reason: 'provider_not_selected' };
+    const config = readActionConfig(context, voiceSettingsParse(storage.getState().settings.voice));
+    const enabledWhen = input.declaration.enabledWhen;
+    if (enabledWhen && (typeof config?.[enabledWhen.settingId] !== 'string' || !(config[enabledWhen.settingId] as string).trim())) {
+      return { status: 'unavailable' as const, reason: 'setting_prerequisite_missing' };
+    }
     await settingsActionInvoker.invoke({
       key: `${input.providerId}/${registration.occurrenceId}/${input.declaration.id}`,
       declaration: input.declaration, userGesture: false, requestHumanInteraction: true,
-      signal: input.signal ?? new AbortController().signal,
+      signal,
       isCurrent: () => isContextCurrent(context), context,
     });
     return { status: 'completed' as const };
@@ -299,5 +314,7 @@ export async function invokeVoiceProviderSettingsAction(input: Readonly<{
     const diagnostic = projectSafeSettingsActionFailure(error);
     return { status: code === 'plugin_settings_action_confirmation_declined' ? 'cancelled' as const : 'unavailable' as const,
       reason: code, ...(Object.keys(diagnostic).length ? { value: diagnostic } : {}) };
+  } finally {
+    demand.release();
   }
 }

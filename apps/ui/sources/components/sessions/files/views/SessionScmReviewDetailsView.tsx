@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -23,9 +24,12 @@ import { SessionWalkthroughView } from '@/components/sessions/files/walkthrough/
 import { SessionCommitsView } from '@/components/sessions/files/commits/SessionCommitsView';
 import { scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
 import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
-import { buildWalkthroughReading } from '@/components/sessions/files/walkthrough/walkthroughReading';
+import { useCapturedComparisonEvidence } from '@/components/sessions/files/comparison/useCapturedComparisonEvidence';
+import { useWalkthroughReading } from '@/components/sessions/files/walkthrough/useWalkthroughReading';
 import { useScmWalkthroughStates } from '@/components/sessions/files/walkthrough/useSessionScmWalkthrough';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
+import { CheckoutUnreachableState } from '@/components/workspaces/reachability/checkoutReachability';
 import {
   describeChangedFilesModeAsComparison,
   listFilesComparisonScopeOptions,
@@ -40,8 +44,7 @@ import {
   type SessionScmReviewView,
   SESSION_SCM_REVIEW_VIEWS,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { createExecutionRunLauncherDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
-import { presentStartReviewDialog } from '@/components/sessions/reviews/walkthrough/StartReviewDialog';
+import { createComparisonReviewExecutionRunDraftDetailsTab, createExecutionRunLauncherDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { ScmComparisonProposeCommits } from '@/components/sessions/files/comparison/ScmComparisonBar';
 import { useChangedFilesData } from '@/hooks/session/files/useChangedFilesData';
 import {
@@ -53,7 +56,6 @@ import {
   useSessionProjectScmCommitSelectionPaths,
   useSessionProjectScmSnapshot,
   useSessionProjectScmSnapshotError,
-  useWorkspaceScmTouchedPathsForSession,
   useSessionRealtimeScmTranscriptConsumer,
   useSessionWorkspacePath,
   useSetting,
@@ -71,19 +73,22 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
 import { useScmDiffCacheLimits } from '@/scm/diffCache/useScmDiffCacheLimits';
-import { useScmAdaptivePolling } from '@/scm/refresh/useScmAdaptivePolling';
-import { buildSnapshotSignature } from '@/scm/statusSync/projectState';
+import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
+import { createSessionPaneDetailsTab } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { fileChangesScopeOfComparison } from '@/components/workspaces/files/file/changes/fileChangesScope';
 import {
   NotSourceControlRepositoryState,
   SourceControlStaleSnapshotNotice,
   SourceControlUnavailableState,
 } from '@/components/workspaces/scm/states';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
-import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
+import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
+import { selectScmDiffSummaryProducerModel } from '@/sync/domains/scm/diffSummary/state';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -96,18 +101,9 @@ import {
 import { useWorkspaceReviewCommentDraftHandlers } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceReviewCommentDraftHandlers';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
-import { createPluginPermissionGrantActions } from '@/sync/domains/plugins/permissions/actions';
-import { usePluginPermissionGrants } from '@/sync/domains/plugins/permissions/usePluginPermissionGrants';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
-import { selectPluginPermissionPendingRequests } from '@/sync/domains/plugins/permissions/store';
-import {
-  REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-  pluginPermissionGrantScopeKey,
-  type PluginPermissionGrantListInput,
-  type PluginPermissionGrantTargetScope,
-} from '@/sync/domains/plugins/permissions/types';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { ScmCommitSelectionToggleButton } from '@/components/sessions/sourceControl/commitSelection/ScmCommitSelectionToggleButton';
 import {
@@ -116,15 +112,13 @@ import {
 } from '@/scm/operations/commitSelectionHints';
 import { isDirectoryLikeScmFileStatus } from '@/scm/isDirectoryLikeScmFileStatus';
 import { SessionCapturedScmReviewDetailsView } from './SessionCapturedScmReviewDetailsView';
-import { useScmReviewActiveFileSelection, useSessionScmReviewTabState } from '@/components/sessions/files/comparison/useSessionScmReviewTabState';
+import { useScmReviewActiveFileSelection, useSessionScmReviewTabState, useSessionScmReviewComparison } from '@/components/sessions/files/comparison/useSessionScmReviewTabState';
 
 export type SessionScmReviewDetailsViewProps = Readonly<{
   sessionId: string;
   serverId?: string | null;
   scopeId: string;
   active?: boolean;
-  /** The containing Details surface owns fullscreen Back and pane closing. */
-  onRequestClose?: () => void;
   /** The containing Details destination owns navigation for hosted and pane presentations. */
   onOpenDetailsTab?: ReturnType<typeof useAppPaneScope>['openDetailsTab'];
   /** The comparison and view this destination shows (from its tab or link); absent keeps the default. */
@@ -140,23 +134,28 @@ const PENDING_COMPARISON = { kind: 'workingTree' } as const;
 
 export const SessionScmReviewDetailsView = React.memo(
   (props: SessionScmReviewDetailsViewProps) => {
-    const comparison = props.target?.comparison;
-    if (
-      comparison &&
+    const comparison = useSessionScmReviewComparison(props.sessionId, props.serverId, props.target?.comparison, props.active !== false);
+    const target = React.useMemo(() => comparison && !props.target?.comparison
+      ? { ...props.target, comparison } : props.target, [comparison, props.target]);
+    const reviewScope = useWorkspaceScopeForSession(props.sessionId, props.serverId);
+    return (
+      <InputTypePickerHostProvider enabled={props.active !== false} requiresPluginTypes={false} sessionId={props.sessionId} serverId={props.serverId}
+        contextKey={JSON.stringify([props.serverId, props.sessionId, reviewScope?.machineId, reviewScope?.rootPath])}>
+      {comparison &&
       resolveFilesComparisonPresentation(comparison, {
         showTurnViewToggle: false,
         showTurnAgentReportedViewToggle: false,
         showTurnCheckpointViewToggle: false,
         showSessionViewToggle: false,
-      }).kind === 'captured'
-    )
-      return (
+      }).kind === 'captured' ? (
         <SessionCapturedScmReviewDetailsView
           {...props}
+          target={target}
           comparison={comparison}
         />
-      );
-    return <SessionWorkingScmReviewDetailsView {...props} />;
+      ) : <SessionWorkingScmReviewDetailsView {...props} target={target} />}
+      </InputTypePickerHostProvider>
+    );
   },
 );
 
@@ -177,7 +176,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       persistedReviewTabState,
       startedReviewRunIds,
       mountedInitialReviewState,
-      setPersistedReviewTabState,
       onCollapsedPathsChange,
       onScrollTopChange,
       explain,
@@ -213,10 +211,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       props.sessionId,
       props.serverId,
     );
-    const touchedPaths = useWorkspaceScmTouchedPathsForSession(
-      props.sessionId,
-      props.serverId,
-    );
     const commitSelectionPaths = useSessionProjectScmCommitSelectionPaths(
       props.sessionId,
       props.serverId,
@@ -225,8 +219,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       props.sessionId,
       props.serverId,
     );
-    const scmReviewMaxFiles = useSetting('scmReviewMaxFiles');
-    const scmReviewMaxChangedLines = useSetting('scmReviewMaxChangedLines');
+    const { maxFiles, maxChangedLines } = useScmReviewLimits();
     const scmCommitStrategySetting = useSetting('scmCommitStrategy');
     const scmCommitStrategy: ScmCommitStrategy = React.useMemo(() => {
       if (typeof scmCommitStrategySetting !== 'string') return 'atomic';
@@ -267,59 +260,13 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       serverId: props.serverId ?? null,
       sessionId: props.sessionId,
     });
+    // The Session's machine isn't answering: the review waits with it, in the one shared state, rather than loading without end.
+    const reviewMachineReachability = useSessionCheckoutReachability(props.sessionId, reviewServerId);
     const accountBindings = useServerCredentialAccountScopeBindings([
       reviewServerId,
     ]);
     const accountScope = [...accountBindings.values()][0]?.scope;
-    const { executeValue: frontDoorActionExecutor } = useMountedActionExecution(accountScope, { openOnRequest: true });
-    const pluginPermissionGrantActions = React.useMemo(
-      () =>
-        createPluginPermissionGrantActions({
-          execute: frontDoorActionExecutor,
-        }),
-      [frontDoorActionExecutor],
-    );
-    const directWriteGrantScope =
-      React.useMemo<PluginPermissionGrantTargetScope | null>(() => {
-        if (!reviewWorkspaceRef) return null;
-        return {
-          kind: 'project',
-          projectId: reviewWorkspaceRef.id,
-        };
-      }, [reviewWorkspaceRef?.id]);
-    const pluginPermissionGrantListInput =
-      React.useMemo<PluginPermissionGrantListInput | null>(
-        () =>
-          directWriteGrantScope
-            ? {
-                capability: REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-                targetScope: directWriteGrantScope,
-              }
-            : null,
-        [directWriteGrantScope],
-      );
-    const pluginPermissionGrants = usePluginPermissionGrants({
-      scope: accountScope ?? null,
-      actions: pluginPermissionGrantActions,
-      enabled: reviewCommentsEnabled && Boolean(pluginPermissionGrantListInput),
-      listInput: pluginPermissionGrantListInput,
-    });
-    const directWriteGrants = pluginPermissionGrants.state.grantIds
-      .map((id) => pluginPermissionGrants.state.grantsById[id])
-      .filter(
-        (grant): grant is NonNullable<typeof grant> =>
-          Boolean(grant) &&
-          grant?.capability ===
-            REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY &&
-          pluginPermissionGrantScopeKey(grant.targetScope) ===
-            pluginPermissionGrantScopeKey(directWriteGrantScope),
-      );
-    const pendingDirectWriteGrantRequests = directWriteGrantScope
-      ? selectPluginPermissionPendingRequests(pluginPermissionGrants.state, {
-          capability: REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-          targetScope: directWriteGrantScope,
-        })
-      : [];
+    const { executeValue: frontDoorActionExecutor } = useMountedActionExecution(accountScope);
     const [diffRefreshToken, setDiffRefreshToken] = React.useState(0);
 
     useScmDiffCacheLimits(scmDiffCache);
@@ -340,14 +287,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       [maxIntervalMs],
     );
 
-    const snapshotSignature = React.useMemo(() => {
-      if (!effectiveSnapshot) return null;
-      return buildSnapshotSignature(effectiveSnapshot);
-    }, [effectiveSnapshot]);
-    const getSnapshotSignature = React.useCallback(
-      () => snapshotSignature,
-      [snapshotSignature],
-    );
     const {
       latestTurnId,
       latestTurnChangeSet,
@@ -370,22 +309,15 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       },
     );
 
-    useScmAdaptivePolling({
+    useScmSessionAutoRefresh({
+      sessionId: props.sessionId,
+      serverId: props.serverId,
       enabled:
         props.active !== false &&
-        Boolean(props.sessionId) &&
-        effectiveSnapshot?.repo.isRepo === true,
-      baseIntervalMs,
+        Boolean(props.sessionId),
+      intervalMs: baseIntervalMs,
       stepIntervalMs: baseIntervalMs,
       maxIntervalMs,
-      activityToken: diffRefreshToken,
-      getSignature: getSnapshotSignature,
-      invalidateAndAwait: React.useCallback(async () => {
-        await scmStatusSync.invalidateFromAutoRefreshAndAwait(
-          props.sessionId,
-          props.serverId,
-        );
-      }, [props.serverId, props.sessionId]),
     });
 
     const scrollFades = useScrollEdgeFades({
@@ -397,7 +329,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
     const changed = useChangedFilesData({
       sessionId: props.sessionId,
       scmSnapshot: effectiveSnapshot ?? null,
-      workspaceTouchedPaths: touchedPaths,
       searchQuery: '',
       showAllRepositoryFiles: true,
       latestTurnId,
@@ -479,33 +410,24 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       providerDiffByPath,
     ]);
 
-    const maxFiles =
-      typeof scmReviewMaxFiles === 'number' &&
-      Number.isFinite(scmReviewMaxFiles)
-        ? scmReviewMaxFiles
-        : 25;
-    const maxChangedLines =
-      typeof scmReviewMaxChangedLines === 'number' &&
-      Number.isFinite(scmReviewMaxChangedLines)
-        ? scmReviewMaxChangedLines
-        : 2000;
 
+    // A file opened from a comparison opens on its change in that comparison, wherever the tab lands
+    // (this pane, or its own tab on a phone, addressed by its Details link).
     const openFile = React.useCallback(
       (fullPath: string, intent: 'default' | 'pinned' = 'default') => {
-        const fileName = fullPath.split('/').pop() ?? fullPath;
+        const changes = fileChangesScopeOfComparison(shownComparison) ? shownComparison : null;
+        const constructed = createSessionPaneDetailsTab({
+          kind: 'file',
+          path: fullPath,
+          ...(changes ? { changes, view: 'changes' as const } : null),
+        });
+        if (!constructed) return;
+        const { isPinned: _pinned, isPreview: _preview, ...tab } = constructed;
         deferOnWeb(() => {
-          openDetailsTab(
-            {
-              key: `file:${fullPath}`,
-              kind: 'file',
-              title: fileName,
-              resource: { kind: 'file', path: fullPath },
-            },
-            { intent },
-          );
+          openDetailsTab(tab, { intent });
         });
       },
-      [openDetailsTab],
+      [openDetailsTab, shownComparison],
     );
 
     const openFileDefault = React.useCallback(
@@ -521,12 +443,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       },
       [openFile],
     );
-
-    // Ensure the SCM snapshot is warm so large reviews can load diffs even if the user
-    // opened the review tab before visiting Source control.
-    React.useEffect(() => {
-      scmStatusSync.invalidateFromAutoRefresh(props.sessionId, props.serverId);
-    }, [props.serverId, props.sessionId]);
 
     const refreshAfterMutation = React.useCallback(async () => {
       await scmStatusSync.invalidateFromMutationAndAwait(
@@ -640,18 +556,10 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       deleteDraft: reviewDraftHandlers.onDeleteReviewCommentDraft,
       handOffToComposer: goToComposer,
     });
-    // Review and the Git changed-files list share one active file for this Session.
+    // The Git list navigates the Session; each review restores its own comparison below.
     const activeReviewFileKey = activeReviewFileKeyForSession(
       props.sessionId,
       props.serverId,
-    );
-    const activeReviewFile = React.useMemo(
-      () => ({
-        key: activeReviewFileKey,
-        presented: props.active !== false,
-        externalLifecycle: true,
-      }),
-      [activeReviewFileKey, props.active],
     );
     const onUpsertReviewCommentDraft =
       reviewDraftHandlers.onUpsertReviewCommentDraft;
@@ -751,68 +659,31 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       scopeDetail,
       shownScopeFileCount ? t('scmComparison.fileCount', { count: shownScopeFileCount }) : null,
     ].filter((part): part is string => Boolean(part)).join(' · ') || null;
-    useScmReviewActiveFileSelection({ pane, hostKey: JSON.stringify([reviewServerId, accountScope?.accountId, props.sessionId, reviewCwd]),
+    const activeReviewFile = useScmReviewActiveFileSelection({ pane, hostKey: JSON.stringify([reviewServerId, accountScope?.accountId, props.sessionId, reviewCwd]),
       activeFileKey: activeReviewFileKey, comparison: shownComparison, view: reviewView, presented: props.active !== false && Boolean(accountScope) });
     const openReviewDialog = React.useCallback(
       (preselectedEngineIds?: readonly string[]) => {
         if (!machineReachable) return;
         if (!shownComparison || !reviewCwd) {
           openDetailsTab(createExecutionRunLauncherDetailsTab('review'), {
-            intent: 'preview',
+            intent: 'preview', start: true,
           });
           return;
         }
-        presentStartReviewDialog({
-          sessionId: props.sessionId,
-          serverId: props.serverId ?? null,
-          cwd: reviewCwd,
-          comparison: shownComparison,
-          scopeLabel,
-          scopeDetail: reviewScopeDetail,
-          defaultWalkthrough: true,
-          ...(preselectedEngineIds ? { preselectedEngineIds } : {}),
-          onStarted: (started, walkthrough) => {
-            setPersistedReviewTabState({
-              reviewRunIds: [...started.reviewRunIds],
-            });
-            if (walkthrough) {
-              openDetailsTab(
-                createSessionScmReviewDetailsTab({
-                  ...props.target,
-                  comparison: {
-                    ...shownComparison,
-                    comparisonId: started.comparisonId,
-                  },
-                  view: 'walkthrough',
-                }),
-                { intent: 'pinned' },
-              );
-            }
-            const said = [
-              started.notStartedEngineIds.length > 0
-                ? t('reviewWalkthrough.started.notStarted', {
-                    engines: started.notStartedEngineIds.join(', '),
-                  })
-                : null,
-              started.narrationError
-                ? t('reviewWalkthrough.started.narrationFailed')
-                : null,
-            ].filter((line): line is string => line !== null);
-            if (said.length > 0)
-              Modal.alert(t('scmComparison.startReview'), said.join('\n'));
-          },
-        });
+        openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
+          cwd: reviewCwd, comparison: shownComparison, scopeLabel, scopeDetail: reviewScopeDetail,
+          defaultWalkthrough: true, ...(preselectedEngineIds ? { preselectedEngineIds } : {}),
+          origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ ...props.target, comparison: shownComparison }) },
+        }), { intent: 'preview', start: true });
       },
       [
         machineReachable,
         openDetailsTab,
-        props.serverId,
-        props.sessionId,
+        props.scopeId,
         props.target,
         reviewCwd,
         reviewScopeDetail,
         scopeLabel,
-        setPersistedReviewTabState,
         shownComparison,
       ],
     );
@@ -851,30 +722,30 @@ const SessionWorkingScmReviewDetailsView = React.memo(
           : null,
       serverId: props.serverId ?? null,
       host: { sessionId: props.sessionId },
+      writeUnavailableReason: reviewDisabledReason,
     });
+    const { engine: producerEngine } = useRunAnsweringEngine({ ...selectScmDiffSummaryProducerModel(walkthroughAnalysis),
+      sessionId: props.sessionId, serverId: props.serverId, presented: props.active !== false });
     const analysisMarkAgentId = resolveExecutionRunAgentMarkId(walkthroughAnalysis?.latestRun?.backendTarget, theme);
     const marksAvailable =
       walkthroughAnalysis?.comparison != null &&
       marks.record !== null &&
       marks.unavailableReason === null;
-    const filesReading = React.useMemo(
-      () =>
-        walkthroughAnalysis?.comparison &&
-        walkthroughAnalysis.outputs?.walkthrough?.value
-          ? buildWalkthroughReading({
-              comparison: walkthroughAnalysis.comparison,
+    const filesEvidence = useCapturedComparisonEvidence(walkthroughAnalysis?.comparison ?? null, {
+      host: { sessionId: props.sessionId },
+      serverId: props.serverId,
+      presented: props.active !== false && reviewView === 'files' && explain,
+    });
+    const filesReading = useWalkthroughReading(
+        filesEvidence.comparison &&
+        walkthroughAnalysis?.outputs?.walkthrough?.value
+          ? {
+              comparison: filesEvidence.comparison,
               walkthrough: walkthroughAnalysis.outputs.walkthrough,
               analysis: walkthroughAnalysis.analysis,
-              reviewed: marksAvailable ? marks.record : null,
-            })
+              reviewed: marks.record,
+            }
           : null,
-      [
-        walkthroughAnalysis?.analysis,
-        walkthroughAnalysis?.comparison,
-        walkthroughAnalysis?.outputs?.walkthrough,
-        marksAvailable,
-        marks.record,
-      ],
     );
     // The comments the Files bar's toggle opens: drawn by Review under that bar, above the files.
     const reviewCommentsPanel = reviewCommentsEnabled && reviewScope ? (
@@ -886,16 +757,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         }}
         sessionId={props.sessionId}
         execute={frontDoorActionExecutor}
-        directWriteGrants={directWriteGrants}
-        pendingDirectWriteGrantRequests={pendingDirectWriteGrantRequests}
-        onGrantDirectWrite={pluginPermissionGrants.grant}
-        onCancelDirectWriteGrant={pluginPermissionGrants.dismissRequest}
-        onRevokeDirectWrite={pluginPermissionGrants.revoke}
-        permissionGrantStatus={pluginPermissionGrants.state.status}
-        permissionGrantError={pluginPermissionGrants.state.error}
-        onRefreshPermissionGrants={() => {
-          void pluginPermissionGrants.refresh();
-        }}
         header="external"
         open={commentsOpen}
         onUnresolvedCountChange={setCommentsCount}
@@ -905,13 +766,10 @@ const SessionWorkingScmReviewDetailsView = React.memo(
 
     const renderFiles = (comparisonChrome: ScmReviewComparisonChrome) => {
       if (!effectiveSnapshot && !snapshotError) {
-        return (
-          <SurfaceStateCard
-            testID="session-scm-review-loading"
-            kind="loading"
-            title={t('common.loading')}
-          />
-        );
+        if (reviewMachineReachability.unreachable) {
+          return <CheckoutUnreachableState reachability={reviewMachineReachability} testID="session-scm-review-unreachable" />;
+        }
+        return <DestinationBodyLoading testID="session-scm-review-loading" holdLaunchCurtain={false} />;
       }
 
       // `F-SCM-3`: the terminal `SourceControlUnavailableState` below was the only place this view
@@ -948,6 +806,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         return (
           <SourceControlUnavailableState
             details={snapshotError.message}
+            failure={snapshotError.failure}
             errorCode={snapshotError.errorCode}
             onRetry={() =>
               void scmStatusSync.invalidateFromUser(
@@ -1049,8 +908,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
     };
 
     return (
-      <InputTypePickerHostProvider enabled={props.active !== false} sessionId={props.sessionId} serverId={props.serverId}
-        contextKey={JSON.stringify([props.serverId, props.sessionId, reviewScope?.machineId, reviewScope?.rootPath])}>
       <WorkspaceScmReviewBody
         activeReviewFile={activeReviewFile}
         comparison={shownComparison}
@@ -1061,15 +918,13 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         scopeOptions={scopeOptions}
         onSelectComparison={selectComparison}
         onSelectView={selectView}
-        onClose={props.onRequestClose ?? pane.closeDetails}
         rootPath={effectiveSnapshot?.repo.rootPath}
         reading={filesReading}
-        modelLabel={walkthroughAnalysis?.producer?.modelId ? resolveRunNativeModelLabel(
-          walkthroughAnalysis.latestRun?.backendTarget ?? walkthroughAnalysis.savedResult?.generator?.backendTarget,
-          undefined, walkthroughAnalysis.latestRun?.resolvedSelection ?? walkthroughAnalysis.savedResult?.generator,
-        )(walkthroughAnalysis.producer.modelId) ?? walkthroughAnalysis.producer.modelId : undefined}
+        explainEvidence={props.active !== false ? filesEvidence : undefined}
+        modelLabel={producerEngine?.label}
         analysisMark={analysisMarkAgentId ? <AgentIcon agentId={analysisMarkAgentId} size={ICON_SIZE.xs} /> : null}
         marksAvailable={marksAvailable}
+        marksPending={marks.pending}
         explain={explain}
         onExplainChange={setExplain}
         commitsCount={commitsCount}
@@ -1084,15 +939,17 @@ const SessionWorkingScmReviewDetailsView = React.memo(
                 barActions={reviewCommentsEnabled && (commentsOpen || (commentsCount ?? 0) > 0) ? <ReviewCommentsHeaderButton compact labels={commentsLabels} unresolvedCount={commentsCount}
           expanded={commentsOpen} onPress={toggleComments} testID="review-comments-session-trigger" /> : null}
         renderFiles={renderFiles}
-        renderWalkthrough={({ layout, renderBar, onShowFiles }) => (
+        renderWalkthrough={({ layout, renderBar, onShowFiles, initialStopId }) => (
           <SessionWalkthroughView
             sessionId={props.sessionId}
+            scopeId={props.scopeId}
             serverId={props.serverId}
             {...restoration}
             comparison={shownComparison}
             scopeLabel={scopeLabel}
             scopeDetail={scopeDetail}
             layout={layout}
+            initialStopId={initialStopId}
             active={props.active !== false}
             renderBar={renderBar}
             onShowFiles={onShowFiles}
@@ -1105,6 +962,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         renderCommits={({ layout, renderBar }) => (
           <SessionCommitsView
             sessionId={props.sessionId}
+            scopeId={props.scopeId}
             serverId={props.serverId}
             {...restoration}
             branch={
@@ -1124,7 +982,6 @@ const SessionWorkingScmReviewDetailsView = React.memo(
           />
         )}
       />
-      </InputTypePickerHostProvider>
     );
   },
 );

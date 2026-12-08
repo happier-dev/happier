@@ -1,14 +1,18 @@
-import { parseAutomationRunExecutionRecipeV1, type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import type { AutomationStoredActionDefinitionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { type AutomationReplyHandoffStateV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStateV1';
-import { type AutomationExecutionDispatchStateV3, type AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { type AutomationDefinitionPatchRequest, type AutomationExecutionDispatchStateV3, type AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunStateV3Schema, AUTOMATION_RUN_TERMINAL_STATES_V3, isTerminalAutomationRunStateV3, type AutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { type AutomationPluginEventDefinitionTriggerInput, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { type AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { automationRunCauseSelect } from './automationPersistenceSelect';
+import type { AutomationActionTriggerColumns } from './automationActionTriggerConfiguration';
+import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowRunStateV1';
 
-export type AutomationScheduleKind = 'cron' | 'interval';
+export type AutomationScheduleKind = import('@happier-dev/protocol/automations/automationTriggerDefinition').AutomationScheduleTrigger['schedule']['kind'];
 export type AutomationTargetType = 'new_session' | 'existing_session' | 'execution_run';
 /** The released V2 definition target vocabulary. */
 export type AutomationLegacyTargetType = Exclude<
@@ -17,18 +21,23 @@ export type AutomationLegacyTargetType = Exclude<
 >;
 /** The canonical Run-state vocabulary; the Protocol schema is its one owner. */
 export type AutomationRunState = AutomationRunStateV3;
-export const AUTOMATION_RUN_STATES = AutomationRunStateV3Schema.options;
+export const AUTOMATION_RUN_STATES = lazyActionSpecArray(() => AutomationRunStateV3Schema.options);
 
 /** Narrows the shared physical Run enum to the retained Automation contract. */
 export function isAutomationRunState(state: string): state is AutomationRunState {
     return AutomationRunStateV3Schema.safeParse(state).success;
 }
 
-/** Workflow control states share the physical Run but retain Automation's active-state vocabulary. */
+/** Compatibility projection for wake and lifecycle transport, where terminal values settle work. */
 export function projectAutomationRunState(state: string): AutomationRunState | null {
     const projected = state === 'pause_requested' || state === 'paused'
         || state === 'interrupted' || state === 'waiting_for_review' ? 'running' : state;
     return isAutomationRunState(projected) ? projected : null;
+}
+
+/** V3 occurrence readers also receive the exact Workflow state for control and recovery. */
+export function projectAutomationOccurrenceState(state: string): AutomationRunState | null {
+    return state === 'interrupted' ? 'failed' : projectAutomationRunState(state);
 }
 
 /** States whose lifecycle is complete and therefore cannot hold Run capacity. */
@@ -37,7 +46,7 @@ export const AUTOMATION_RUN_TERMINAL_STATES = AUTOMATION_RUN_TERMINAL_STATES_V3;
 export type AutomationRunTerminalState = typeof AUTOMATION_RUN_TERMINAL_STATES[number];
 
 export function isTerminalAutomationRunState(
-    state: AutomationRunState,
+    state: string,
 ): state is AutomationRunTerminalState {
     return isTerminalAutomationRunStateV3(state);
 }
@@ -47,28 +56,7 @@ export type AutomationObservationTransport = 'checkpointedPull' | 'durablePush' 
 export type AutomationRunCauseKind = AutomationRunCause['kind'];
 /** The canonical execution-dispatch vocabulary; the Protocol schema is its one owner. */
 export type AutomationExecutionDispatchState = AutomationExecutionDispatchStateV3;
-
-/**
- * The durable Run owner derives the only startable dispatch state from the
- * frozen canonical recipe. Legacy and Session-targeted Runs intentionally
- * retain no execution dispatch state.
- */
-export function initialAutomationExecutionDispatchStateForRun(
-    executionInputEnvelope: string,
-): 'notStarted' | null {
-    const parsed = parseAutomationRunExecutionRecipeV1(executionInputEnvelope);
-    return parsed.kind === 'available' && parsed.recipe.target.kind === 'executionRun'
-        ? 'notStarted'
-        : null;
-}
 export type AutomationRunReplyHandoffState = AutomationReplyHandoffStateV1;
-
-/**
- * The execution-dispatch retry ceiling. One decision: a detached dispatch that
- * repeatedly returns strict pre-creation rejection gets this many attempts
- * before start/settlement terminalizes the Run as retry-exhausted.
- */
-export const AUTOMATION_EXECUTION_DISPATCH_MAX_ATTEMPTS = 3;
 
 /** States that no longer retain durable Conversation reply custody. */
 export const AUTOMATION_RUN_REPLY_HANDOFF_TERMINAL_STATES = [
@@ -96,6 +84,12 @@ export type AutomationAssignmentInput = Readonly<{
 }>;
 
 export type AutomationScheduleInput = Readonly<{
+    kind: 'once';
+    scheduledAt: number;
+    everyMs?: undefined;
+    scheduleExpr?: undefined;
+    timezone?: undefined;
+}> | Readonly<{
     kind: 'interval';
     everyMs: number;
     scheduleExpr?: undefined;
@@ -108,7 +102,7 @@ export type AutomationScheduleInput = Readonly<{
 }>;
 
 /** Exact released V2 schedule input; manual means no automatic trigger. */
-export type AutomationLegacyScheduleInput = AutomationScheduleInput | Readonly<{
+export type AutomationLegacyScheduleInput = Exclude<AutomationScheduleInput, { kind: 'once' }> | Readonly<{
     kind: 'manual';
     everyMs?: undefined;
     scheduleExpr?: undefined;
@@ -128,7 +122,9 @@ export type AutomationLegacyTemplateEnvelopeAdmission = Readonly<{
     existingSessionId: string;
 }>;
 
-type AutomationDefinitionInputCommon = Readonly<{
+type AutomationDispatchInput = Pick<AutomationDefinitionPatchRequest, 'priority' | 'maxConcurrentRuns'>;
+
+type AutomationDefinitionInputCommon = AutomationDispatchInput & Readonly<{
     name: string;
     description?: string | null;
     enabled: boolean;
@@ -144,12 +140,23 @@ export type AutomationLegacyDefinitionInput = AutomationDefinitionInputCommon & 
     templateCiphertext: string;
     legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
     executionRecipe?: never;
+    observationOnly?: never;
+    automationId?: never;
 }>;
 
-/** One current definition writer: a strict Protocol recipe persisted in templateCiphertext. */
-export type AutomationCurrentDefinitionInput = AutomationDefinitionInputCommon & Readonly<{
+/** Current definition content: executable Workflow or a non-executable observation marker. */
+type AutomationCurrentDefinitionContent = Readonly<{
+    executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredActionDefinitionRecipeV1;
+    observationOnly?: never;
+}> | Readonly<{
+    observationOnly: AutomationObservationOnlyDefinitionV1;
+    executionRecipe?: never;
+}>;
+
+export type AutomationCurrentDefinitionInput = AutomationDefinitionInputCommon & AutomationCurrentDefinitionContent & Readonly<{
     automationId: string;
-    executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2;
+    cloudGrowth?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudGrowthTarget;
+    cloudDataView?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudDataViewTarget;
     triggers: ReadonlyArray<AutomationTriggerCreateRequest>;
     targetType?: never;
     templateCiphertext?: never;
@@ -161,7 +168,7 @@ export type AutomationUpsertInput = AutomationLegacyDefinitionInput | Automation
 export type AutomationLegacyUpsertInput = AutomationLegacyDefinitionInput;
 export type AutomationCurrentUpsertInput = AutomationCurrentDefinitionInput;
 
-type AutomationPatchCommon = Readonly<{
+type AutomationPatchCommon = AutomationDispatchInput & Readonly<{
     name?: string;
     description?: string | null;
     enabled?: boolean;
@@ -170,8 +177,7 @@ type AutomationPatchCommon = Readonly<{
     scopeSessionId?: string | null;
 }>;
 
-export type AutomationCurrentPatchInput = AutomationPatchCommon & Readonly<{
-    executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2;
+export type AutomationCurrentPatchInput = AutomationPatchCommon & AutomationCurrentDefinitionContent & Readonly<{
     targetType?: never;
     templateCiphertext?: never;
     legacyTemplateEnvelopeAdmission?: never;
@@ -180,6 +186,7 @@ export type AutomationCurrentPatchInput = AutomationPatchCommon & Readonly<{
 export type AutomationLegacyPatchInput = AutomationPatchCommon & Readonly<{
     schedule?: AutomationLegacyScheduleInput;
     executionRecipe?: never;
+    observationOnly?: never;
     targetType?: AutomationLegacyTargetType;
     templateCiphertext?: string;
     legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
@@ -193,14 +200,14 @@ export type AutomationPatchInput =
 export function isAutomationCurrentUpsertInput(
     input: AutomationUpsertInput,
 ): input is AutomationCurrentUpsertInput {
-    return input.executionRecipe !== undefined;
+    return input.automationId !== undefined;
 }
 
 /** Keeps release-compatible patch semantics distinct from the current recipe writer. */
 export function isAutomationCurrentPatchInput(
     input: AutomationPatchInput,
 ): input is AutomationCurrentPatchInput {
-    return input.executionRecipe !== undefined;
+    return input.executionRecipe !== undefined || input.observationOnly !== undefined;
 }
 
 export function isAutomationLegacyTargetType(
@@ -212,8 +219,20 @@ export function isAutomationLegacyTargetType(
 export type AutomationListItem = Readonly<{
     id: string;
     accountId: string;
+    cloudSiteId: string | null;
+    cloudJobKind: string | null;
+    cloudDataViewId: string | null;
+    cloudDataViewRevision: number | null;
+    cloudScheduledPostId: string | null;
+    cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudGscTarget: import('@prisma/client').Prisma.JsonValue;
+    cloudTeamId: string | null;
     workflowDefinitionId: string | null;
     scopeSessionId: string | null;
+    priority?: number | null;
+    maxConcurrentRuns?: number | null;
+    deploymentEnvironmentId?: string | null;
+    deploymentPreviewRole?: string | null;
     managedTargetHomeId?: string | null;
     managedTargetManagedId?: string | null;
     managedTargetIndexed?: boolean;
@@ -223,7 +242,6 @@ export type AutomationListItem = Readonly<{
     targetType: AutomationTargetType | null;
     templateCiphertext: string;
     templateVersion: number;
-    lastRunAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
     assignments: ReadonlyArray<{
@@ -235,7 +253,10 @@ export type AutomationListItem = Readonly<{
     triggers: ReadonlyArray<AutomationTriggerItem>;
 }>;
 
-export type AutomationTriggerItem = Readonly<{
+/** Batched status projection needs identity and public trigger facts, never recipe content. */
+export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled' | 'triggers'>;
+
+export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
     id: string;
     automationId: string;
     kind: AutomationTriggerKind;
@@ -247,6 +268,9 @@ export type AutomationTriggerItem = Readonly<{
     everyMs: number | null;
     timezone: string | null;
     nextRunAt: Date | null;
+    /** Absent only on retained/internal projections predating one-time schedules. */
+    scheduledAt?: Date | null;
+    watchDeadline?: Readonly<{ scheduledAt: Date; nextRunAt: Date | null; remainingOccurrences: number }>;
     eventPluginId: string | null;
     eventLocalId: string | null;
     sourceSelectorId: string | null;
@@ -264,6 +288,7 @@ export type AutomationTriggerItem = Readonly<{
      */
     definitionEnvelope?: string | null;
     sessionLifecycleEventsJson: string | null;
+    sessionLifecycleFilterJson: string | null;
     sessionLifecyclePolicyKind: 'currentTurn' | 'firstMatch' | 'nextMatches' | 'everyMatch' | null;
     sessionLifecycleMatchCount: number | null;
     remainingOccurrences: number | null;
@@ -284,6 +309,13 @@ export type AutomationTriggerItem = Readonly<{
 
 export type AutomationRunItem = Readonly<{
     id: string;
+    cloudSiteId: string | null;
+    cloudJobKind: string | null;
+    cloudScheduledPostId: string | null;
+    cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudGscTarget: import('@prisma/client').Prisma.JsonValue;
+    cloudTeamId: string | null;
+    claimedByWorkerId: string | null;
     originKind: 'automation';
     automationId: string;
     /** Scoped Workflow context does not change the Run's Automation cause. */
@@ -304,6 +336,7 @@ export type AutomationRunItem = Readonly<{
     causeSourceSessionId: string | null;
     causeSourceTurnId: string | null;
     causeRunLifecycleEvidenceJson: string | null;
+    causeActionEvidenceJson: string | null;
     causeOriginRunId: string | null;
     causeSessionLifecycleRequestId: string | null;
     causeSessionLifecycleRequestKind: 'permission' | 'user_action' | null;
@@ -316,6 +349,8 @@ export type AutomationRunItem = Readonly<{
     triggerEvidenceEnvelope: string | null;
     executionInputEnvelope: string | null;
     workflowCustodyState?: 'pending' | 'settled' | null;
+    /** Null until a Workflow Run is initialized; selected by `automationRunItemSelect`. */
+    workflowAcceptedSnapshotEnvelope?: string | null;
     executionDispatchState: AutomationExecutionDispatchState | null;
     executionAttempt: number;
     executionDispatchCommittedAt: Date | null;
@@ -353,12 +388,13 @@ export type AutomationRunItem = Readonly<{
 
 /** The authenticated current-version Run-list row. */
 export type AutomationRunV3ListItem =
-    Pick<
+    Omit<Pick<
         AutomationRunItem,
         | keyof typeof automationRunCauseSelect
         | 'id'
         | 'automationId'
         | 'state'
+        | 'workflowCustodyState'
         | 'executionDispatchState'
         | 'executionAttempt'
         | 'errorCode'
@@ -376,7 +412,7 @@ export type AutomationRunV3ListItem =
         | 'producedSessionId'
         | 'createdAt'
         | 'updatedAt'
-    > & Readonly<{ triggerRetired?: boolean }>;
+    >, 'state'> & Readonly<{ state: WorkflowRunStateV1; triggerRetired?: boolean }>;
 
 
 /** One committed Run transition as persisted by the lifecycle owners. */
@@ -391,7 +427,8 @@ export type AutomationRunEventRow = Readonly<{
  * the canonical Run row. Newest-first as selected; the detail projection is the
  * owner that presents it in ascending order.
  */
-export type AutomationRunDetailItem = AutomationRunItem & Readonly<{
+export type AutomationRunDetailItem = Omit<AutomationRunItem, 'state'> & Readonly<{
+    state: WorkflowRunStateV1;
     events: readonly AutomationRunEventRow[];
 }>;
 

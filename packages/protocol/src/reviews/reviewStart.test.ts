@@ -7,22 +7,71 @@ const reviewStartExports = reviewStart as typeof reviewStart & {
 };
 
 describe('ReviewStartInputSchema', () => {
+  it('reads the invocation options from its selected reviewer before the historical engine map', () => {
+    const engineId = 'agent:happier.review.deepsec/deepsec';
+    const options = { confirmedCostWarning: true };
+    expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId, options }],
+      engines: { [engineId]: { confirmedCostWarning: false } } }, 'deepsec')).toEqual(options);
+    expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId }],
+      engines: { [engineId]: options } }, 'deepsec')).toEqual(options);
+    expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId, options: {} }],
+      engines: { [engineId]: options } }, 'deepsec')).toEqual({});
+    expect(reviewStart.readReviewEngineOptionsV1({ engineIds: [engineId], engines: { [engineId]: options } }, 'deepsec'))
+      .toEqual(options);
+    expect(reviewStart.readReviewEngineOptionsV1({ engines: { deepsec: options } }, 'deepsec')).toEqual(options);
+  });
+
+  it('keeps repeated engine selections independent when each is bound to its own invocation', () => {
+    const engineId = 'agent:happier.review.coderabbit/coderabbit';
+    const reviewers = ['major', 'critical'].map(gate => ({ kind: 'engine' as const, engineId, options: { gate } }));
+    const engines = { [engineId]: { gate: 'minor' }, coderabbit: { gate: 'minor' } };
+    expect(reviewers.map(reviewer => reviewStart.readReviewEngineOptionsV1({ reviewers: [reviewer], engines }, 'coderabbit')))
+      .toEqual([{ gate: 'major' }, { gate: 'critical' }]);
+    // Direct Runs may retain a full roster; their explicit engine-map selector stays authoritative.
+    expect(reviewStart.readReviewEngineOptionsV1({ reviewers, engines }, 'coderabbit')).toEqual({ gate: 'minor' });
+  });
+
+  it.each(['selected', 'staged', 'disabled', 'replaced'] as const)(
+    'includes a source Session in admission only for the selected transcript read: %s', scenario => {
+      const sourceSession = { serverId: 'home', sessionId: 'transcript-source' };
+      const reviewer = { kind: 'engine', engineId: 'codex', includeSessionTranscript: scenario !== 'disabled' };
+      const steps = scenario === 'staged' || scenario === 'replaced'
+        ? [{ kind: 'review', instructions: 'Review.', reviewers: [{ ...reviewer, includeSessionTranscript: scenario === 'staged' }] }]
+        : undefined;
+      expect(reviewStart.readReviewSessionScopeAddressesV1({ reviewers: [reviewer], sourceSession, ...(steps ? { steps } : {}) }))
+        .toEqual(scenario === 'selected' || scenario === 'staged' ? [sourceSession] : []);
+    });
+
+  it.each(['selectedPaths', 'selectedFiles'])('refuses repository scope with explicit %s instead of broadening it', key => {
+    const input = { reviewers: [{ kind: 'engine', engineId: 'deepsec' }], instructions: 'Review.', scope: 'repository' };
+    expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, [key]: ['src/auth.ts'] }).success).toBe(false);
+    expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, [key]: [] }).success).toBe(true);
+    expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, scope: 'changes', [key]: ['src/auth.ts'] }).success).toBe(true);
+  });
+
+  it('distinguishes whole-repository reviews from changed-file reviews at admission', () => {
+    const input = { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Find security issues.' };
+    expect(reviewStart.ReviewStartInputSchema.parse(input).scope).toBe('changes');
+    expect(reviewStart.ReviewStartInputSchema.parse({ ...input, scope: 'repository' }).scope).toBe('repository');
+    expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, scope: 'file' }).success).toBe(false);
+    expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, scope: 'repository', comparisonId: 'diff-1' }).success).toBe(false);
+  });
   it('admits the canonical explicit child default and rejects an invalid child selection', () => {
-    const input = { engineIds: ['codex'], instructions: 'Review.' };
+    const input = { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.' };
     expect(reviewStart.ReviewStartInputSchema.parse({ ...input, childSelection: 'agentDefault' }).childSelection)
       .toBe('agentDefault');
     expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, childSelection: 'inherit' }).success).toBe(false);
   });
 
   it('validates the authored detached working directory before routing a Run', () => {
-    const input = { target: { kind: 'detached' }, engineIds: ['claude'], instructions: 'Review.' };
+    const input = { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review.' };
     expect(reviewStart.ReviewStartInputSchema.parse({ ...input, cwd: '/repo/exact' }).cwd).toBe('/repo/exact');
     expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, cwd: 42 }).success).toBe(false);
     expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, cwd: '   ' }).success).toBe(false);
   });
 
   it('owns narration selection strictly while retaining findings-only defaults', () => {
-    const input = { engineIds: ['codex'], instructions: 'Review.' };
+    const input = { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.' };
     expect(reviewStart.ReviewStartInputSchema.parse(input).outputs).toBeUndefined();
     expect(reviewStart.ReviewStartInputSchema.safeParse({ ...input, outputs: ['summary'] }).success).toBe(false);
     expect(reviewStart.ReviewStartInputSchema.safeParse({
@@ -41,17 +90,17 @@ describe('ReviewStartInputSchema', () => {
     };
 
     expect(reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'Review.',
       teamCredentialModel,
     }).teamCredentialModel).toEqual(teamCredentialModel);
     expect(reviewStart.ReviewStartInputSchema.safeParse({
-      engineIds: ['codex', 'claude'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }],
       instructions: 'Review.',
       teamCredentialModel,
     }).success).toBe(false);
     expect(reviewStart.ReviewStartInputSchema.safeParse({
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'Review.',
       runLocation: 'current_session',
       teamCredentialModel,
@@ -64,7 +113,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('preserves additive fields in the review start payload and engine config', () => {
     const parsed = reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       base: { kind: 'none' },
       futureStartField: {
@@ -89,7 +138,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('defaults review scope without injecting engine-specific config', () => {
     const parsed = reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       base: { kind: 'none' },
     });
@@ -100,7 +149,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('preserves a qualified execution profile and its committed generation', () => {
     const parsed = reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       profileId: 'acme.plugin/review',
       profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive' },
@@ -114,7 +163,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('rejects a review profile without its committed generation', () => {
     expect(reviewStart.ReviewStartInputSchema.safeParse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       profileId: 'acme.plugin/review',
     }).success).toBe(false);
@@ -122,7 +171,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('accepts execution-run profiles for current-session reviews through the canonical Run owner', () => {
     expect(reviewStart.ReviewStartInputSchema.safeParse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       runLocation: 'current_session',
       profileId: 'acme.plugin/review',
@@ -147,7 +196,7 @@ describe('ReviewStartInputSchema', () => {
     };
 
     const parsed = reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       scmPullRequestReviewScope: scope,
     });
@@ -158,7 +207,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('rejects a malformed selected pull request review scope rather than passing it through', () => {
     expect(reviewStart.ReviewStartInputSchema.safeParse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       scmPullRequestReviewScope: {
         kind: 'scm_pull_request_review_scope.v1',
@@ -174,7 +223,7 @@ describe('ReviewStartInputSchema', () => {
 
   it('rejects malformed host-resolved SCM review scope', () => {
     expect(() => reviewStart.ReviewStartInputSchema.parse({
-      engineIds: ['acme.review'],
+      reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       base: { kind: 'none' },
       scmReviewScope: {

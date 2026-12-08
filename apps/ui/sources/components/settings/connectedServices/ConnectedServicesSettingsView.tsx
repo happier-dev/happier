@@ -1,19 +1,20 @@
-import { ProviderUsageGaugeSettingsGroup } from './ProviderUsageGaugeSettingsGroup';
-import { CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS } from './connectedServicesSettings';
 import * as React from 'react';
+import { resolveConnectedAccountAccessMode } from './model/resolveConnectedAccountAccessMode';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
-import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
-import { normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { useHappierCollectionIndexView, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
+import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { TeamCredentialCatalogSettingsGroup } from '@/components/settings/teams/credentials/TeamCredentialCatalogSettingsGroup';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
@@ -23,11 +24,11 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { buildConnectedAccountSettingsRoute, buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
-import { useActiveServerAccountScope, useAllMachines, useLocalSetting } from '@/sync/store/hooks';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useActiveServerAccountScope, useLocalSettingMutable, useActiveMachineFacts } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import { ConnectedAccountActionApprovalNotice } from './ConnectedAccountActionApprovalNotice';
+import { isConnectedAccountSignedOut } from './account/connectedAccountCredentialStatusLabel';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -35,7 +36,6 @@ import { isMachineSelectableForFleet } from '@/sync/domains/machines/administrat
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { AgentDefaultMenuButton } from './defaults/AgentDefaultMenuButton';
@@ -45,14 +45,22 @@ import { ConnectedAccountIndexLiveFacts } from './index/ConnectedAccountIndexRow
 import { ConnectedServicePoolIndexItem } from './index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesGatewaysGroup, useConnectedServicesGatewaysUnavailable } from './index/ConnectedServicesGatewaysGroup';
 import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from './index/ConnectedServicesIndexView';
+import { ConnectedServicesUsageFreshness } from './index/ConnectedServicesSummaryLine';
 import { NewPoolMenu, selectNewPoolServices } from './collection/NewPoolMenu';
-import { presentConnectedServiceRegistryReadFailure } from './model/presentConnectedServiceIndexDiagnostics';
+import { ConnectedServicesAddMenu } from './collection/ConnectedServicesAddMenu';
+import { CredentialsSecretsGroup } from './index/CredentialsSecretsGroup';
+import { CredentialsComposerGaugesGroup } from './index/CredentialsComposerGaugesGroup';
+import { ConnectedServiceMark } from './ConnectedServiceMark';
+import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { buildMultiProviderPoolSettingsRoute, resolveConnectedServicesIndexRoot } from './collection/connectedServicesCollectionRoutes';
 import type { ConnectedServicesIndexSheet } from './model/buildConnectedServicesIndexModel';
 import { useConnectedServicesIndex } from './model/useConnectedServicesIndex';
 import { ConnectedAccountSettled } from './setup/ConnectedAccountSettled';
+import type { ConnectedAccountSetupCompletion, ConnectedAccountSetupFacts } from './account/useConnectedAccountSetupCompletion';
 import { ConnectedServicesConnectMore } from './setup/ConnectedServicesConnectMore';
-import type { ConnectedServiceSetupTarget } from './setup/ConnectedServiceSetupPanel';
 import { readConnectedServiceSetupResult } from './setup/connectMoreBlocks';
+import { presentConnectSheet, type ConnectSheetAccountRequest } from './setup/ConnectedServiceSetupModal';
 
 
 /**
@@ -62,7 +70,24 @@ import { readConnectedServiceSetupResult } from './setup/connectMoreBlocks';
  * set-up blocks, no rail). Accounts, pools and usage are Account-level; only adding and signing in run
  * on a machine.
  */
-export const ConnectedServicesSettingsView = React.memo(function ConnectedServicesSettingsView() {
+type CredentialsConnectRequest = Pick<ConnectSheetAccountRequest, 'service' | 'account' | 'intent'>;
+/** The released `?add=1` ingress: a service page opened to add an account. */
+type CredentialsAddRequest = Pick<ConnectSheetAccountRequest, 'service' | 'account'>;
+
+export const ConnectedServicesSettingsView = React.memo(function ConnectedServicesSettingsView({ connectRequest }: Readonly<{
+  connectRequest?: CredentialsAddRequest;
+}> = {}) {
+  const presented = useLayoutPresentationActive();
+  if (resolveConnectedServicesIndexRoot(useHappierCollectionIndexView()) === 'pending') return null;
+  // Sign-ins run in the Connect sheet, a modal of their own, so the passive index parks while hidden.
+  return <RetainedPanelSurface isActive={presented} suspendWhenHidden>
+    <ConnectedServicesSettingsBody connectRequest={connectRequest} />
+  </RetainedPanelSurface>;
+});
+
+const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSettingsBody({ connectRequest }: Readonly<{
+  connectRequest?: CredentialsAddRequest;
+}>) {
   const router = useRouter();
   const activeServer = useActiveServerSnapshot();
   const activeAccountScope = useActiveServerAccountScope(activeServer.serverId);
@@ -71,32 +96,50 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
   const addGateway = index.addGateway;
   const gatewaysUnavailable = useConnectedServicesGatewaysUnavailable(index.gatewayUnavailable, index.retryGateways);
   const { indexModel, agentEntries, agentsKnown, registrySnapshot, appShellProjection } = index;
-  const { catalog: purposeCatalog, legacySettings, mutateDefaults, execution: purposeExecution } = useConnectedAccountPurposeDefaults();
+  const presented = useLayoutPresentationActive();
+  const { catalog: purposeCatalog, mutateDefaults, execution: purposeExecution } = useConnectedAccountPurposeDefaults(undefined, { enabled: presented });
   const labelsByKey = useConnectedMetadataCatalog(activeAccountScope, selectConnectedMetadataLabels);
   const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
-  const presentationSetting = useLocalSetting('connectedServicesIndexViewV1');
-  const setPresentation = React.useCallback((next: ConnectedServicesIndexPresentation) => {
-    getStorage().getState().applyLocalSettings({ connectedServicesIndexViewV1: next }, { source: 'ui' });
-  }, []);
+  const [presentationSetting, setPresentation] = useLocalSettingMutable('connectedServicesIndexViewV1');
   const presentation: ConnectedServicesIndexPresentation = presentationSetting === 'grid' ? 'grid' : 'list';
   const layout = useHappierCollectionLayout();
   const phone = useDeviceType() === 'phone';
   const compact = phone || layout?.mode === 'stacked';
-  // "As of": when the usage the rows show was read (the one usage owner; never starts a read itself).
-  const usage = useUsageSummary({ load: 'cache' });
 
-  // The rail's "+" (and a service route's `connect`) open the set-up blocks on the catalog.
+  // Legacy URLs translate once into the same sheet; desktop Connect more keeps its own inline flow.
   const params = useLocalSearchParams<{ connect?: string; service?: string; connectedService?: string; connectedAccount?: string }>();
-  const [request, setRequest] = React.useState<ConnectedServiceSetupTarget | null>(null);
   const connectParam = typeof params.connect === 'string' ? params.connect : null;
   const serviceParam = typeof params.service === 'string' ? params.service : null;
+  const requestedPluginId = connectRequest?.service?.pluginId;
+  const requestedLocalId = connectRequest?.service?.localId;
+  const requestedAccountId = connectRequest?.account?.accountId;
+  // Route projections may refresh while the sheet is open. Their stable identity,
+  // rather than the projection object, owns this one presentation intent.
+  const legacyConnectRequest = React.useMemo((): CredentialsConnectRequest | null => {
+    if (!requestedPluginId && !connectParam) return null;
+    const service = requestedPluginId && requestedLocalId
+      ? { pluginId: requestedPluginId, localId: requestedLocalId }
+      : parseQualifiedPluginContributionKey(serviceParam);
+    // `?add=1` adds an account; a legacy `?connect=` link comes from a surface that needs one and offers what exists.
+    if (service) return { service, intent: requestedPluginId ? 'add' : 'link', ...(requestedAccountId ? { account: { service, accountId: requestedAccountId } } : {}) };
+    // A bare `?connect` opens Credentials' catalog to add one.
+    return connectParam && !serviceParam ? { intent: 'add' } : null;
+  }, [connectParam, requestedAccountId, requestedLocalId, requestedPluginId, serviceParam]);
+  const [settled, setSettled] = React.useState<(ConnectedAccountSetupCompletion & Readonly<{ serviceKey: string }>) | null>(null);
+  const settleAccount = React.useCallback((account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => {
+    setSettled({ ...facts, serviceKey: buildQualifiedPluginContributionKey(account.service), account });
+  }, []);
+  const settleFromPanel = React.useCallback((account: QualifiedConnectedAccountRef, _serviceKey: string, facts?: ConnectedAccountSetupFacts) => {
+    settleAccount(account, facts);
+  }, [settleAccount]);
   React.useEffect(() => {
-    if (!connectParam) return;
-    setRequest(serviceParam ? { kind: 'service', serviceKey: serviceParam } : { kind: 'catalog' });
-    router.setParams({ connect: undefined, service: undefined });
-  }, [connectParam, router, serviceParam]);
-  const [setupOpen, setSetupOpen] = React.useState(false);
-  const [settled, setSettled] = React.useState<Readonly<{ serviceKey: string; account: QualifiedConnectedAccountRef }> | null>(null);
+    if (!legacyConnectRequest) return;
+    // The presenter captures the active Account lifetime and dismisses on retirement.
+    fireAndForget(presentConnectSheet(legacyConnectRequest).then(result => {
+      if (result.kind !== 'dismissed') settleAccount(result.account, result);
+    }), { tag: 'ConnectedServices.legacyConnect' });
+    if (connectParam) router.setParams({ connect: undefined, service: undefined, view: 'all' });
+  }, [connectParam, legacyConnectRequest, router, settleAccount]);
   const [refreshToken, setRefreshToken] = React.useState(0);
   const connectedServiceParam = params.connectedService;
   const connectedAccountParam = params.connectedAccount;
@@ -107,7 +150,8 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
     router.setParams({ connectedService: undefined, connectedAccount: undefined });
   }, [connectedAccountParam, connectedServiceParam, router]);
 
-  const navigate = React.useCallback((href: Parameters<typeof router.push>[0], tag: string) => {
+  const navigate = React.useCallback((href: Parameters<typeof router.push>[0] | null, tag: string) => {
+    if (!href) return;
     const result = runGuardedNavigation(() => router.push(href));
     if (result !== true) fireAndForget(result, { tag });
   }, [router]);
@@ -116,7 +160,7 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
   const renderStar = React.useCallback((target: QualifiedConnectedAccountPurposeBindingTargetV1, testID: string) => {
     if (!agents) return null;
     const choices = purposeCatalog.value
-      ? buildAgentDefaultChoices({ agents, settings: legacySettings, purposeBindings: purposeCatalog.value, target })
+      ? buildAgentDefaultChoices({ agents, purposeBindings: purposeCatalog.value, target })
       : [];
     return (
       <AgentDefaultMenuButton
@@ -129,7 +173,7 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
           ...(appShellProjection.machineId ? { machineId: appShellProjection.machineId } : {}) }); }}
       />
     );
-  }, [agents, appShellProjection.machineId, legacySettings, mutateDefaults, purposeCatalog]);
+  }, [agents, appShellProjection.machineId, mutateDefaults, purposeCatalog]);
 
   const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
   const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
@@ -142,33 +186,33 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
     enabled: teamCredentialResourcesEnabled,
   });
 
-  const machines = useAllMachines();
-  const reachabilityRevision = useMachineReachabilityRevision();
-  const nowMs = useMachinePresenceNowMs(machines);
-  const onlineMachineName = React.useMemo(() => {
-    const online = machines.find((machine) => isMachineSelectableForFleet(activeAccountScope, machine, nowMs));
-    return online ? getMachineSentenceName(online) : null;
-  }, [machines, activeAccountScope, reachabilityRevision, nowMs]);
-
-  const accountCount = indexModel.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
-  const needsYouCount = indexModel.sheets.reduce((total, sheet) => total
-    + sheet.accounts.filter((account) => normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth').length, 0);
+  const needsYouCount = React.useMemo(() => {
+    let count = 0;
+    for (const sheet of indexModel.sheets) {
+      for (const account of sheet.accounts) {
+        if (isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status))) count += 1;
+      }
+    }
+    return count;
+  }, [indexModel.sheets]);
   const projectionLoading = registrySnapshot.status === 'loading';
   const projectionFailed = registrySnapshot.status === 'error';
-  const projectionReadFailed = projectionFailed || (registrySnapshot.status === 'stale' && registrySnapshot.errorReason !== null);
-  const agentConnectable = indexModel.connectable.filter((service) => service.section === 'agents');
+  const { registryReadFailure } = index;
   const hasSharedConnectedServices = teamCredentialCatalog.resources.some((resource) => resource.sourcePresentation?.kind === 'connected_service');
-  const firstRun = accountCount === 0 && indexModel.sheets.length === 0 && !hasSharedConnectedServices;
+  const firstRun = indexModel.sheets.length === 0 && !hasSharedConnectedServices;
 
-  const banner = projectionReadFailed ? (
-    <AttentionBanner
+  // Saved accounts keep working, so the read failure is one quiet line with Retry, not an amber box (lab `s2svc:home`).
+  const banner = registryReadFailure ? (
+    <SurfaceStateCard
       testID="connected-services-projection-error"
+      size="line"
+      kind="warning"
       title={t('connectedServicesSettings.projectionErrorTitle')}
-      description={presentConnectedServiceRegistryReadFailure(registrySnapshot.errorReason)}
+      reason={registryReadFailure.reason}
       action={{
         label: t('common.retry'),
         testID: 'connected-services-projection-retry',
-        onPress: () => appShellProjection.reloadConnectedAccountProjection?.(),
+        onPress: registryReadFailure.retry,
       }}
     />
   ) : null;
@@ -177,10 +221,9 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
     <ConnectedServicesConnectMore
       model={indexModel}
       layout={firstRun ? 'firstRun' : 'section'}
-      request={request}
-      onRequestHandled={() => setRequest(null)}
-      onConnected={(account, serviceKey) => setSettled({ serviceKey, account })}
-      onOpenChange={setSetupOpen}
+      request={null}
+      onRequestHandled={() => {}}
+      onConnected={settleFromPanel}
       loading={projectionLoading}
     />
   );
@@ -195,7 +238,7 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
 
   if (firstRun) {
     // First run (P0): no rail, the promise and the set-up blocks; nothing to add says why.
-    const canAdd = agentConnectable.length > 0 || projectionLoading;
+    const canAdd = projectionLoading || indexModel.connectable.some((service) => service.section === 'agents');
     return (
       <ItemList>
         <ConnectedAccountActionApprovalNotice execution={purposeExecution} testID="connected-services-default-approval-pending" />
@@ -204,27 +247,9 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
         {banner}
         {canAdd ? <ItemGroup surface="none">{connectMore}</ItemGroup> : !projectionFailed ? (
           <View style={styles.firstRun}>
-            <SurfaceStateCard
-              testID="connected-services-empty"
-              kind="unavailable"
-              size="page"
-              scene="connectAccount"
-              title={t('connectedServicesSettings.emptyTitle')}
-              reason={onlineMachineName
-                ? t('connectedServicesSettings.emptyNoServiceOnMachine', { machine: onlineMachineName })
-                : t('connectedServicesSettings.emptyNoMachineOnline')}
-              action={onlineMachineName ? {
-                label: t('connectedServicesSettings.emptyOpenAgents'),
-                onPress: () => navigate('/(app)/settings/agents', 'ConnectedServices.openAgents'),
-              } : {
-                label: t('connectedServicesSettings.emptyAction'),
-                onPress: () => navigate('/(app)/settings/machines', 'ConnectedServices.openMachines'),
-              }}
-              note={t('connectedServicesSettings.firstRunMeanwhile')}
-            />
+            <ConnectedServicesEmptyState navigate={navigate} />
           </View>
         ) : null}
-        <ProviderUsageGaugeSettingsGroup settings={CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS.settings} />
       </ItemList>
     );
   }
@@ -233,7 +258,7 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
     buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }), 'ConnectedServices.openAccount');
   const newPoolServices = selectNewPoolServices(indexModel);
 
-  return (
+  const view = (
     <ConnectedServicesIndexView
       model={indexModel}
       labelsByKey={labelsByKey}
@@ -245,18 +270,28 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
       headerActions={(
         <View style={styles.headerActions}>
           {eye}
-          <IconButton
-            testID="connected-services-index:connect"
-            iconName="plus"
-            accessibilityLabel={t('connectedServicesCollection.connectService')}
-            variant="plain"
-            onPress={() => setRequest({ kind: 'catalog' })}
+          {/* The phone's "+" is the same grouped, searchable menu as the column's (a bottom sheet here). */}
+          <ConnectedServicesAddMenu
+            testID="connected-services-index:add-menu"
+            model={indexModel}
+            gatewayFacts={index}
+            registryReadFailure={registryReadFailure}
+            onOpen={(href) => navigate(href as never, 'ConnectedServices.add')}
+            onConnected={settleAccount}
+            renderTrigger={(toggle) => (
+              <IconButton
+                testID="connected-services-index:connect"
+                iconName="plus"
+                accessibilityLabel={t('connectedServicesCollection.connectService')}
+                variant="plain"
+                onPress={toggle}
+              />
+            )}
           />
         </View>
       )}
       summary={{
         needsYouCount,
-        asOf: usage.asOf,
         onRefreshAll: () => setRefreshToken((token) => token + 1),
       }}
       banner={<>
@@ -265,31 +300,57 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
         {banner}
       </>}
       connectMore={connectMore}
-      // On wide layouts the rail lists the gateways and owns Add gateway; this group is the phone's way in.
+      // One presentation (crHome A): the overview lists gateways like every other section, beside the rail's.
       // D19: the place stays whenever gateways are on, saying why when they cannot be read.
-      gateways={compact && index.gatewaySectionVisible ? (
+      gateways={index.gatewaySectionVisible ? (
         <ConnectedServicesGatewaysGroup
           gateways={index.gateways ?? []}
           loading={index.gatewaysLoading}
           unavailable={gatewaysUnavailable}
           onOpen={(gateway) => navigate(gateway.detailRoute as never, 'ConnectedServices.openGateway')}
           onAdd={addGateway ? () => {
-            // Creates the gateway, then opens its page like any other gateway row.
+            // Opening the shared draft is read-only; Create owns approval and persistence.
             fireAndForget(addGateway().then((route) => {
               if (route) navigate(route as never, 'ConnectedServices.addGateway');
             }), { tag: 'ConnectedServices.addGateway' });
           } : undefined}
-          adding={index.addingGateway}
-          addError={index.addGatewayError ? t(presentProviderError(index.addGatewayError).descriptionKey) : null}
-          approval={index.gatewayApproval ? (
-            <ConnectedAccountActionApprovalNotice pendingApproval={index.gatewayApproval} testID="connected-services-gateway-approval-pending" />
-          ) : null}
         />
       ) : null}
-      preferences={<ProviderUsageGaugeSettingsGroup settings={CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS.settings} />}
+      // Composer gauge preferences live once, with the other usage-limit settings; Credentials leads there.
+      composer={<CredentialsComposerGaugesGroup onOpen={() => navigate('/(app)/settings/session/provider-limits' as never, 'ConnectedServices.openUsageGauges')} />}
+      secrets={<CredentialsSecretsGroup onOpen={(href) => navigate(href as never, 'ConnectedServices.openSecret')} />}
+      onOpenNpmProfiles={() => { fireAndForget(presentConnectSheet({ scope: activeAccountScope,
+        service: { kind: 'npm-registry-profile' } }), { tag: 'ConnectedServices.openNpmProfiles' }); }}
+      renderAddAccount={(section) => (
+        <ConnectedServicesAddMenu
+          testID={`connected-services-index:add-${section}`}
+          model={indexModel}
+          gatewayFacts={index}
+          only={section === 'agents' ? AGENT_ADD_CATEGORIES : TOOL_ADD_CATEGORIES}
+          label={t(section === 'agents' ? 'connectedServicesCollection.addAgentAccount' : 'connectedServicesCollection.addToolAccount')}
+          registryReadFailure={registryReadFailure}
+          onOpen={(href) => navigate(href as never, 'ConnectedServices.addFromSection')}
+          onConnected={settleAccount}
+          renderTrigger={(toggle) => (
+            <SectionActionButton
+              testID={`connected-services-index:add-${section}:trigger`}
+              icon="plus"
+              title={t('connectedServicesSettings.addAccount')}
+              accessibilityLabel={t(section === 'agents' ? 'connectedServicesCollection.addAgentAccount' : 'connectedServicesCollection.addToolAccount')}
+              onPress={toggle}
+            />
+          )}
+        />
+      )}
+      sharedCredentialLabels={teamCredentialCatalog.displayNames}
       sharedWithYou={(
         <TeamCredentialCatalogSettingsGroup
           title={t('teams.credentials.sharedWithYou')}
+          description={t('connectedServicesCollection.sharedWithYouDescription')}
+          surface="none"
+          renderMark={(resource) => resource.sourcePresentation?.kind === 'connected_service' ? (
+            <ConnectedServiceMark service={resource.sourcePresentation.service} legacyServiceId={readBuiltInLegacyConnectedServiceIdForQualifiedService(resource.sourcePresentation.service)} size="inline" />
+          ) : null}
           sourceKind="connected_service"
           catalog={teamCredentialCatalog}
           onRetry={teamCredentialCatalog.reload}
@@ -302,13 +363,14 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
           }}
         />
       )}
-      fixProminence={setupOpen ? 'secondary' : 'primary'}
+      fixProminence="primary"
       settled={settled ? {
         serviceKey: settled.serviceKey,
         accountId: settled.account.accountId,
         node: (
           <ConnectedAccountSettled
             account={settled.account}
+            completion={settled}
             model={indexModel}
             agents={agentEntries}
             machineId={appShellProjection.machineId ?? undefined}
@@ -323,9 +385,9 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
             ? { kind: 'qualified', account: account.profile.ref }
             : { kind: 'legacy', serviceId: account.legacyServiceId, profileId: account.accountId }}
           status={account.status}
-          billedPerUse={account.kind === 'qualified' && account.profile.kind === 'token'}
+          billedPerUse={account.kind === 'qualified' && resolveConnectedAccountAccessMode(account.profile)?.kind === 'apiKey'}
           showsUsage={sheet.section === 'agents'}
-          signedOut={normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth'}
+          signedOut={isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status))}
           refreshToken={refreshToken}
           render={render}
         />
@@ -341,11 +403,21 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
         />
       )}
       renderStar={renderStar}
-      onAddAccount={(sheet) => setRequest({ kind: 'service', serviceKey: sheet.serviceKey })}
-      onSignInAgain={(sheet, accountId) => setRequest({ kind: 'reconnect', serviceKey: sheet.serviceKey, accountId })}
+      onAddAccount={(sheet) => {
+        fireAndForget(presentConnectSheet({ scope: activeAccountScope, intent: 'add', service: sheet.service }).then((result) => {
+          if (result.kind !== 'dismissed') settleAccount(result.account, result);
+        }), { tag: 'ConnectedServices.addAccount' });
+      }}
+      onSignInAgain={(sheet, accountId) => {
+        fireAndForget(presentConnectSheet({ scope: activeAccountScope, intent: 'reconnect', service: sheet.service, account: { service: sheet.service, accountId } }).then((result) => {
+          if (result.kind !== 'dismissed') settleAccount(result.account, result);
+        }), { tag: 'ConnectedServices.reconnect' });
+      }}
       onOpenAccount={openAccount}
       onOpenPool={(sheet, groupId) => navigate(
         buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServices.openPool')}
+      onOpenMultiProviderPools={accountGroupsEnabled ? () => navigate(
+        buildMultiProviderPoolSettingsRoute() as never, 'ConnectedServices.multiProviderPools') : undefined}
       renderNewPool={accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
         <NewPoolMenu
           testID="connected-services-index:new-pool-menu"
@@ -356,7 +428,53 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
       ) : null}
     />
   );
+  return <ConnectedServicesUsageScope>{view}</ConnectedServicesUsageScope>;
 });
+
+function ConnectedServicesUsageScope({ children }: React.PropsWithChildren) {
+  const { asOf, staleAt } = useUsageSummary({ load: 'cache' });
+  return <ConnectedServicesUsageFreshness asOf={asOf} staleAt={staleAt} now={Date.now()}>
+    {children}
+  </ConnectedServicesUsageFreshness>;
+}
+
+/** Only the visible empty-state explanation needs live Machine presence, never the saved index or setup flow. */
+function ConnectedServicesEmptyState(props: Readonly<{
+  navigate: (href: Parameters<ReturnType<typeof useRouter>['push']>[0], tag: string) => void;
+}>) {
+  return useLayoutPresentationActive() ? <ConnectedServicesEmptyMachineState {...props} /> : null;
+}
+
+function ConnectedServicesEmptyMachineState({ navigate }: React.ComponentProps<typeof ConnectedServicesEmptyState>) {
+  const scope = useActiveServerAccountScope();
+  const machines = useActiveMachineFacts();
+  useMachineReachabilityRevision(scope != null, scope ?? undefined);
+  const nowMs = useMachinePresenceNowMs(machines);
+  const online = machines.find((machine) => isMachineSelectableForFleet(scope, machine, nowMs));
+  const onlineMachineName = online ? getMachineSentenceName(online) : null;
+  return <SurfaceStateCard
+    testID="connected-services-empty"
+    kind="unavailable"
+    size="page"
+    scene="connectAccount"
+    title={t('connectedServicesSettings.emptyTitle')}
+    reason={onlineMachineName
+      ? t('connectedServicesSettings.emptyNoServiceOnMachine', { machine: onlineMachineName })
+      : t('connectedServicesSettings.emptyNoMachineOnline')}
+    action={onlineMachineName ? {
+      label: t('connectedServicesSettings.emptyOpenAgents'),
+      onPress: () => navigate('/(app)/settings/agents', 'ConnectedServices.openAgents'),
+    } : {
+      label: t('connectedServicesSettings.emptyAction'),
+      onPress: () => navigate('/(app)/settings/machines', 'ConnectedServices.openMachines'),
+    }}
+    note={t('connectedServicesSettings.firstRunMeanwhile')}
+  />;
+}
+
+/** A section's "+" offers what that section lists (Agent accounts; Code and tools with cloud machines and plugin services). */
+const AGENT_ADD_CATEGORIES = ['agent-sign-in'] as const;
+const TOOL_ADD_CATEGORIES = ['code-tools', 'cloud-machines', 'plugins'] as const;
 
 const styles = StyleSheet.create(() => ({
   firstRun: {

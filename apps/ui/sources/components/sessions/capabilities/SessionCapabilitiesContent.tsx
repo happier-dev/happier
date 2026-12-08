@@ -1,19 +1,22 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HAPPIER_MENU_ROW_TEXT, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
-import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
+import { CapabilityRow, type CapabilityRowProps } from '@/components/capabilities/row/CapabilityRow';
 import { presentCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -41,20 +44,41 @@ export type SessionCapabilitiesUndo = Readonly<{
   onUndo: () => void;
 }>;
 
+/** The row control and mounted commands use the same Session removal intent. */
+export function sessionCapabilityRowRemovalState(row: SessionCapabilityRowModel): 'off' | 'inherit' | null {
+  if (row.readOnlyReason !== null || row.dimmed) return null;
+  if (row.removalState) return row.removalState;
+  if (row.action.kind === 'turn_on') return null;
+  return row.line2?.kind === 'change' && row.line2.change === 'added' ? 'inherit' : 'off';
+}
+
 export type SessionCapabilitiesContentProps = Readonly<{
   model: SessionCapabilitiesModel;
+  /** A dedicated destination uses the same controls for one capability kind. */
+  kind?: 'skills' | 'mcp';
+  /**
+   * `embedded`: hosted inside another page's row (Session Info's Skills row, owner 11-16 F1). The host owns the
+   * scroll, the heading and the edges: no scroller or top rule of its own, no group heading that repeats the host
+   * row, dividers on the row inset, and the destinations as trailing rows.
+   */
+  presentation?: 'popover' | 'embedded' | 'connections';
+  skillDetails?: (skillId: string) => Pick<CapabilityRowProps, 'description' | 'mark' | 'note' | 'onPress'>;
+  skillSection?: (skillId: string) => Readonly<{ key: string; title: string; order?: number }>;
+  adding?: boolean;
+  onAddingChange?: (adding: boolean) => void;
   onChange: SessionCapabilitiesChange;
   /** Present while the last change can still be taken back; drawn by the shared line state above the footer. */
   undo?: SessionCapabilitiesUndo | null;
   testID: string;
   /** The popover's remaining height budget; the body scrolls under the fixed add field and footer. */
   maxHeight?: number;
-  /** The MCP server's identity mark (P7 `McpServerMark`), by catalog id. */
+  /** The MCP server's admitted identity mark, by catalog id. */
   renderMark?: (serverId: string) => React.ReactNode;
   /** The explicit retry for a failed or offline preview (always issues the request). */
   onRetry?: () => void;
   /** Destinations: the Skills and MCP servers pages ("Browse" for an empty group). */
   onOpen?: (destination: 'skills' | 'mcp') => void;
+  openUnavailableReason?: string | null;
   /** Display name of the session's machine, for the offline line. */
   machineName?: string;
   /** The rows each group held when last seen: the first-load placeholders reserve that many (else the preview size). */
@@ -82,6 +106,8 @@ const SKELETON_ROW_LINES = [
   HAPPIER_MENU_ROW_TEXT.label.lineHeight,
   HAPPIER_MENU_ROW_TEXT.subtitle.lineHeight + MENU_ROW_METRICS.subtitleGapPx,
 ] as const;
+/** Hosted in a page row, the menu-anatomy parts move in by the page row's padding beyond a menu row's. */
+const EMBEDDED_COLUMN_INSET_PX = PAGE_LIST_METRICS.rowPaddingHorizontalPx - MENU_ROW_METRICS.paddingHorizontalPx;
 const SKELETON_ROW_GEOMETRY = {
   insetStart: MENU_ROW_METRICS.paddingHorizontalPx,
   insetEnd: MENU_ROW_METRICS.paddingHorizontalPx,
@@ -98,10 +124,32 @@ export function SessionCapabilitiesContent(
   props: SessionCapabilitiesContentProps,
 ): React.ReactElement {
   const { model } = props;
+  const connections = props.presentation === 'connections';
+  const embedded = props.presentation === 'embedded' || connections;
+  const stateLineStyle = embedded ? styles.stateLineEmbedded : styles.stateLine;
+  const groups = React.useMemo(() => (props.kind ? model.groups.filter(group => group.kind === props.kind) : model.groups)
+    .flatMap(group => {
+      const sectionFor = props.skillSection;
+      if (group.kind !== 'skills' || !sectionFor || group.rows.length === 0) return [{ ...group, key: group.kind, sectionCount: undefined }];
+      const sections = new Map<string, Readonly<{ key: string; title: string; order?: number }> & { rows: SessionCapabilityRowModel[] }>();
+      for (const row of group.rows) {
+        const section = sectionFor(row.id);
+        const existing = sections.get(section.key);
+        if (existing) existing.rows.push(row);
+        else sections.set(section.key, { ...section, rows: [row] });
+      }
+      const result: Array<SessionCapabilitiesModel['groups'][number] & { key: string; sectionCount: number | undefined }> = [...sections.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .map(section => ({ ...group, key: section.key, title: section.title, rows: section.rows,
+          nativeRow: null, sectionCount: section.rows.filter(row => !row.dimmed).length }));
+      if (group.nativeRow) result.push({ ...group, key: 'native', rows: [], sectionCount: 0 });
+      return result;
+    }), [model.groups, props.kind, props.skillSection]);
   // The phone sheet's title band sits on the 16 px gutter; menu rows start 12 px in, so the sheet's own
   // content takes the difference and the rows' text meets the title's edge.
   const onPhone = useDeviceType() === 'phone';
-  const [adding, setAdding] = React.useState(false);
+  const [localAdding, setLocalAdding] = React.useState(false);
+  const adding = props.adding ?? localAdding;
+  const setAdding = (value: boolean) => { setLocalAdding(value); props.onAddingChange?.(value); };
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -109,7 +157,7 @@ export function SessionCapabilitiesContent(
     (key: string) => setExpanded((current) => new Set(current).add(key)),
     [],
   );
-  const hasRows = model.groups.some(
+  const hasRows = groups.some(
     (group) => group.rows.length > 0 || group.nativeRow !== null,
   );
   const resolvingWithoutRows = model.state === 'resolving' && !hasRows;
@@ -121,11 +169,12 @@ export function SessionCapabilitiesContent(
   const body = (
     <View testID={`${props.testID}:lists`}>
       {model.state === 'error' ? (
-        <View style={styles.stateLine}>
+        <View style={stateLineStyle}>
           <SurfaceStateCard
             testID={`${props.testID}:error`}
             kind="error"
             size="line"
+            lineDensity={embedded ? 'menu' : undefined}
             title={t('capabilities.session.sheet.checkFailed')}
             {...(props.onRetry
               ? {
@@ -138,11 +187,12 @@ export function SessionCapabilitiesContent(
           />
         </View>
       ) : model.state === 'machine_unreachable' ? (
-        <View style={styles.stateLine}>
+        <View style={stateLineStyle}>
           <SurfaceStateCard
             testID={`${props.testID}:offline`}
             kind="unavailable"
             size="line"
+            lineDensity={embedded ? 'menu' : undefined}
             title={t('capabilities.session.sheet.offline', {
               machine: props.machineName ?? '',
             })}
@@ -159,8 +209,8 @@ export function SessionCapabilitiesContent(
       ) : null}
       {groupsUnknown
         ? null
-        : model.groups.map((group, index) => {
-            const open = expanded.has(group.kind);
+        : groups.map((group, index) => {
+            const open = props.kind !== undefined || expanded.has(group.kind);
             const visible = open
               ? group.rows
               : group.rows.slice(0, GROUP_PREVIEW_ROWS);
@@ -169,16 +219,17 @@ export function SessionCapabilitiesContent(
             // Unknown is never zero: the heading of a group still loading carries no count.
             const count = resolvingWithoutRows
               ? undefined
-              : group.kind === 'skills'
+              : group.sectionCount !== undefined ? group.sectionCount : group.kind === 'skills'
                 ? model.counts.skills
                 : model.counts.mcp;
             return (
               <View
-                key={group.kind}
-                testID={`${props.testID}:group:${group.kind}`}
-                style={index > 0 ? styles.groupDivider : null}
+                key={group.key}
+                testID={`${props.testID}:group:${group.key}`}
+                style={index > 0 ? (embedded ? styles.groupDividerEmbedded : styles.groupDivider) : null}
               >
-                <CollectionListGroupLabel
+                {/* Hosted in a row that already names the kind, the kind's own heading is not said again. */}
+                {embedded && group.key === group.kind ? null : <CollectionListGroupLabel
                   presentation="menu"
                   title={group.title}
                   count={count}
@@ -192,7 +243,7 @@ export function SessionCapabilitiesContent(
                       {group.trailing}
                     </Text>
                   }
-                />
+                />}
                 {resolvingWithoutRows ? (
                   <SkeletonRows
                     testID={`${props.testID}:resolving${index === 0 ? '' : `:${group.kind}`}`}
@@ -218,6 +269,8 @@ export function SessionCapabilitiesContent(
                       row={row}
                       onChange={props.onChange}
                       renderMark={props.renderMark}
+                      skillDetails={props.skillDetails}
+                      switchControl={connections}
                       testID={`${props.testID}:row:${row.key}`}
                     />
                   ))}
@@ -235,17 +288,18 @@ export function SessionCapabilitiesContent(
                 {group.rows.length === 0 &&
                 group.nativeRow === null &&
                 !resolvingWithoutRows ? (
-                  <View style={styles.stateLine}>
+                  <View style={stateLineStyle}>
                     <SurfaceStateCard
                       testID={`${props.testID}:empty:${group.kind}`}
                       kind="empty"
                       size="line"
+                      lineDensity={embedded ? 'menu' : undefined}
                       title={
                         group.kind === 'skills'
                           ? t('capabilities.session.sheet.noSkills')
                           : t('capabilities.session.sheet.noServers')
                       }
-                      {...(props.onOpen
+                      {...(props.onOpen && !props.openUnavailableReason
                         ? {
                             action: {
                               label: t('capabilities.session.sheet.browse'),
@@ -274,22 +328,84 @@ export function SessionCapabilitiesContent(
     </View>
   );
 
+  const addControl = adding ? (
+    <SessionCapabilityAddField
+      items={props.kind ? model.addItems.filter(item => item.kind === (props.kind === 'mcp' ? 'mcp_server' : 'skill')) : model.addItems}
+      onChange={props.onChange}
+      onDone={() => setAdding(false)}
+      testID={`${props.testID}:add`}
+    />
+  ) : (
+    <AddRow
+      onPress={() => setAdding(true)}
+      disabled={model.state === 'resolving' && !hasRows}
+      testID={`${props.testID}:add`}
+    />
+  );
+
+  const undoLine = props.undo ? (
+    <View style={embedded ? styles.undoLineEmbedded : styles.undoLine}>
+      <SurfaceStateCard
+        testID={`${props.testID}:undo`}
+        kind="success"
+        size="line"
+        lineDensity={embedded ? 'menu' : undefined}
+        accessibilitySemantics="status"
+        title={
+          props.undo.change === 'added'
+            ? t('capabilities.session.sheet.itemAdded', { item: props.undo.title })
+            : t('capabilities.session.sheet.itemRemoved', { item: props.undo.title })
+        }
+        action={{ label: t('capabilities.session.ask.undo'), onPress: props.undo.onUndo }}
+      />
+    </View>
+  ) : null;
+
+  if (connections) {
+    return (
+      <ItemGroup testID="session-connections.mcp" title={t('capabilities.session.mcpServers')}
+        description={t('sessionWork.connections.mcpDescription')}
+        titleAccessory={model.state === 'ready' ? <Text variant="meta" style={styles.count}>{t('sessionWork.comingUp.enabledCount', { count: model.counts.mcp })}</Text> : undefined}
+        action={<SectionActionButton title={t('common.add')} icon="plus"
+          disabled={model.state !== 'ready'} onPress={() => setAdding(!adding)} />}>
+        {body}
+        {undoLine}
+        {adding ? addControl : null}
+      </ItemGroup>
+    );
+  }
+  if (embedded) {
+    // Hosted in a page row: the menu-anatomy parts (rows, state lines, the add row) move onto the host's text
+    // edge and value column; "All your skills" is already a page row.
+    return (
+      <View testID={props.testID}>
+        <View style={styles.embeddedColumn}>
+          {body}
+          {undoLine}
+          {addControl}
+        </View>
+        {props.onOpen && props.kind === 'mcp' ? (
+          <Item testID={`${props.testID}:open:mcp`}
+            title={t('capabilities.session.mcpServers')}
+            density="compact"
+            onPress={() => props.onOpen?.('mcp')} />
+        ) : props.onOpen ? (
+          <Item
+            testID={`${props.testID}:open:skills`}
+            title={t(props.kind ? 'capabilities.skills.pane.allSkills' : 'capabilities.skills.title')}
+            subtitle={props.openUnavailableReason ?? undefined}
+            disabled={Boolean(props.openUnavailableReason)}
+            density="compact"
+            onPress={() => props.onOpen?.('skills')}
+          />
+        ) : null}
+      </View>
+    );
+  }
+
   const footer = (
     <View style={styles.footer}>
-      {adding ? (
-        <SessionCapabilityAddField
-          items={model.addItems}
-          onChange={props.onChange}
-          onDone={() => setAdding(false)}
-          testID={`${props.testID}:add`}
-        />
-      ) : (
-        <AddRow
-          onPress={() => setAdding(true)}
-          disabled={model.state === 'resolving' && !hasRows}
-          testID={`${props.testID}:add`}
-        />
-      )}
+      {addControl}
       <View style={styles.costLine}>
         <Text
           variant="meta"
@@ -297,24 +413,29 @@ export function SessionCapabilitiesContent(
           style={styles.cost}
           testID={`${props.testID}:cost`}
         >
-          {model.costLine}
+          {props.kind ? null : model.costLine}
         </Text>
         {props.onOpen ? (
           <View style={styles.destinations}>
-            <TextLinkButton
+            {props.kind !== 'mcp' ? <TextLinkButton
               size="meta"
               tone="strong"
-              label={t('capabilities.skills.title')}
+              label={t(props.kind ? 'capabilities.skills.pane.allSkills' : 'capabilities.skills.title')}
+              disabled={Boolean(props.openUnavailableReason)}
+              accessibilityLabel={props.openUnavailableReason
+                ? `${t(props.kind ? 'capabilities.skills.pane.allSkills' : 'capabilities.skills.title')}: ${props.openUnavailableReason}`
+                : undefined}
               onPress={() => props.onOpen?.('skills')}
               testID={`${props.testID}:open:skills`}
-            />
-            <TextLinkButton
+            /> : null}
+            {props.kind !== 'mcp' && props.openUnavailableReason ? <Text variant="meta">{props.openUnavailableReason}</Text> : null}
+            {props.kind === 'skills' ? null : <TextLinkButton
               size="meta"
               tone="strong"
               label={t('capabilities.session.mcpServers')}
               onPress={() => props.onOpen?.('mcp')}
               testID={`${props.testID}:open:mcp`}
-            />
+            />}
           </View>
         ) : null}
       </View>
@@ -326,6 +447,7 @@ export function SessionCapabilitiesContent(
       testID={props.testID}
       style={[
         styles.root,
+        props.kind ? { flex: 1 } : null,
         onPhone ? styles.rootPhone : null,
         props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : null,
       ]}
@@ -337,39 +459,24 @@ export function SessionCapabilitiesContent(
       >
         {body}
       </ScrollView>
-      {props.undo ? (
-        <View style={styles.undoLine}>
-          <SurfaceStateCard
-            testID={`${props.testID}:undo`}
-            kind="success"
-            size="line"
-            accessibilitySemantics="status"
-            title={
-              props.undo.change === 'added'
-                ? t('capabilities.session.sheet.itemAdded', { item: props.undo.title })
-                : t('capabilities.session.sheet.itemRemoved', { item: props.undo.title })
-            }
-            action={{
-              label: t('capabilities.session.ask.undo'),
-              onPress: props.undo.onUndo,
-            }}
-          />
-        </View>
-      ) : null}
+      {undoLine}
       {footer}
     </View>
   );
 }
 
-function SessionCapabilityRow(
+const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
   props: Readonly<{
     row: SessionCapabilityRowModel;
     onChange: SessionCapabilitiesChange;
     renderMark?: (serverId: string) => React.ReactNode;
+    skillDetails?: SessionCapabilitiesContentProps['skillDetails'];
+    switchControl?: boolean;
     testID: string;
   }>,
 ) {
   const { row } = props;
+  const details = row.kind === 'skill' ? props.skillDetails?.(row.id) : undefined;
   const set = (state: 'on' | 'off' | 'inherit') =>
     props.onChange({ kind: row.kind, id: row.id, state });
   const status = row.line2?.kind === 'status' ? row.line2.status : null;
@@ -377,63 +484,64 @@ function SessionCapabilityRow(
   const fixLabel = fix
     ? presentCapabilityStatus(fix, 'row').fixLabel
     : undefined;
-  const removable = row.readOnlyReason === null && !row.dimmed;
-  const action =
-    row.action.kind === 'turn_on' ? (
-      <TextLinkButton
-        tone="strong"
-        label={t('capabilities.status.fix.turnOn')}
-        accessibilityLabel={t('capabilities.session.sheet.turnOnLabel', {
-          item: row.title,
-        })}
-        // A session removal is undone by returning to what the rules give; a native overlay is cleared the same way.
-        onPress={() => set('inherit')}
-        testID={`${props.testID}:turn-on`}
-      />
-    ) : (
-      <>
-        {fix?.fix && fixLabel ? (
-          <TextLinkButton
-            tone="strong"
-            label={fixLabel}
-            onPress={fix.fix.onPress}
-            testID={`${props.testID}:fix`}
-          />
-        ) : null}
-        {removable ? (
-          <IconButton
-            iconName="x"
-            size={24}
-            variant="plain"
-            accessibilityLabel={t('capabilities.session.sheet.removeLabel', {
-              item: row.title,
-            })}
-            tooltip={t('capabilities.session.sheet.removeLabel', {
-              item: row.title,
-            })}
-            onPress={() =>
-              set(
-                row.line2?.kind === 'change' && row.line2.change === 'added'
-                  ? 'inherit'
-                  : 'off',
-              )
-            }
-            testID={`${props.testID}:remove`}
-          />
-        ) : null}
-      </>
-    );
-  const description =
+  const removalState = sessionCapabilityRowRemovalState(row);
+  const rowAction = row.action;
+  const toggleState = rowAction.kind === 'turn_on' ? rowAction.state : removalState === null ? null : 'off';
+  const action = props.switchControl ? (
+    <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
+      disabled={toggleState === null || row.readOnlyReason !== null}
+      onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
+  ) : (
+    <>
+      {rowAction.kind === 'turn_on' ? (
+        <TextLinkButton
+          tone="strong"
+          label={t('capabilities.status.fix.turnOn')}
+          accessibilityLabel={t('capabilities.session.sheet.turnOnLabel', {
+            item: row.title,
+          })}
+          onPress={() => set(rowAction.state)}
+          testID={`${props.testID}:turn-on`}
+        />
+      ) : null}
+      {fix?.fix && fixLabel ? (
+        <TextLinkButton
+          tone="strong"
+          label={fixLabel}
+          onPress={fix.fix.onPress}
+          testID={`${props.testID}:fix`}
+        />
+      ) : null}
+      {removalState !== null ? (
+        <IconButton
+          iconName="x"
+          size={24}
+          variant="plain"
+          accessibilityLabel={t('capabilities.session.sheet.removeLabel', {
+            item: row.title,
+          })}
+          tooltip={t('capabilities.session.sheet.removeLabel', {
+            item: row.title,
+          })}
+          onPress={() => set(removalState)}
+          testID={`${props.testID}:remove`}
+        />
+      ) : null}
+    </>
+  );
+  const description = row.mixedLabel ?? (
     row.line2?.kind === 'change'
       ? row.line2.change === 'added'
         ? t('capabilities.session.sheet.added')
         : t('capabilities.session.sheet.turnedOff')
-      : null;
+      : null);
   return (
     <CapabilityRow
       density="menu"
       title={row.title}
-      description={description}
+      description={description ?? details?.description}
+      note={details?.note}
+      onPress={details?.onPress}
       status={status}
       {...(row.line2?.kind === 'cost'
         ? { facts: { cost: row.line2.cost, presentation: 'row' as const } }
@@ -441,15 +549,17 @@ function SessionCapabilityRow(
       whereSummary={row.scope}
       mark={
         row.mark === 'none'
-          ? undefined
+          ? details?.mark
           : props.renderMark?.(row.mark.mcpServerId)
       }
       action={action}
       dimmed={row.dimmed}
+      // The Connections pane's switch rows are its page section's own rows (lab session-orchestration-1126 C1).
+      {...(props.switchControl ? { rowRole: 'item' as const, divider: false as const } : {})}
       testID={props.testID}
     />
   );
-}
+});
 
 function NativeSkillsRow(
   props: Readonly<{
@@ -506,20 +616,10 @@ function AddRow(
   props: Readonly<{ onPress: () => void; disabled: boolean; testID: string }>,
 ) {
   const { theme } = useUnistyles();
-  const { width } = useWindowDimensions();
-  // The `$` shortcut belongs to a keyboard; a phone sheet shows the row alone.
-  const showShortcut = Platform.OS === 'web' && !isMobileLayoutWidth(width);
   return (
     <Item
       title={t('capabilities.session.sheet.add')}
       icon={<Icon name="plus" size={18} color={theme.colors.text.secondary} />}
-      rightElement={
-        showShortcut ? (
-          <Text variant="meta" style={styles.shortcut}>
-            $
-          </Text>
-        ) : undefined
-      }
       onPress={props.onPress}
       disabled={props.disabled}
       showChevron={false}
@@ -638,7 +738,28 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.subtle,
     marginTop: theme.space.s8,
   },
+  // Hosted in a page row, a rule between groups runs on the rows' text edge to the value column, as the host's do.
+  groupDividerEmbedded: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+    marginTop: theme.space.s8,
+    marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+  },
+  // The host's page rows sit their text further in than menu rows; this column makes up the difference.
+  embeddedColumn: {
+    paddingHorizontal: EMBEDDED_COLUMN_INSET_PX,
+  },
+  // Hosted in a page row, a state line takes the menu rows' anatomy (`lineDensity="menu"`) inside the column, so its
+  // sentence starts on the content rows' text edge and its recovery ends on the host value column.
+  stateLineEmbedded: {
+    paddingVertical: theme.space.s8,
+  },
+  undoLineEmbedded: {
+    paddingVertical: theme.space.s4,
+  },
   trailing: { color: theme.colors.text.tertiary },
+  // A section's live count beside its title reads in the quiet ink (lab session-orchestration-1126 C1 "MCP servers  3 on").
+  count: { color: theme.colors.text.secondary },
   reserved: { opacity: 0 },
   more: {
     paddingHorizontal: theme.space.s12,
@@ -672,10 +793,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s12,
-  },
-  shortcut: {
-    color: theme.colors.text.tertiary,
-    fontFamily: Platform.OS === 'web' ? 'monospace' : undefined,
   },
   addField: {
     gap: theme.space.s6,

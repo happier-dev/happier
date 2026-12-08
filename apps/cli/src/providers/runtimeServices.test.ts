@@ -4,6 +4,7 @@ import {
   ProviderConnectionIdSchema,
   ProviderProbeRequestFingerprintV1Schema,
 } from '@happier-dev/protocol';
+import { DaemonProviderConnectionViewV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { MachineProviderRpcServices } from '@/api/machine/rpcHandlers.providers';
 
 import {
@@ -38,6 +39,13 @@ const providersEnabledFeatureGate = Object.freeze({
 
 function createMachineServices(): RuntimeProviderOperationsProducer['machineServices'] {
   return {
+    async readSourceModelCatalogs() {
+      throw new Error('Public Provider operations must not read a private source catalog');
+    },
+    async prepareTeamCredentialNativeSource() {
+      throw new Error('Public Provider operations must not prepare a private native source');
+    },
+    refreshUsage: vi.fn(async () => ({ status: 'success' as const, sources: [{ sourceId: 'credits', status: 'not_configured' as const }] })),
     prepareProfileMigrationSource: vi.fn(async () => { throw new Error('Unexpected Profile migration source RPC'); }),
     probe: vi.fn(async () => ({
       status: 'success' as const,
@@ -127,6 +135,21 @@ function createMachineServices(): RuntimeProviderOperationsProducer['machineServ
 }
 
 describe('runtime Provider operation production boundary', () => {
+  it('exposes usage separately from catalog and rejects a result after the invocation retires', async () => {
+    const machineServices = createMachineServices();
+    const binding = currentBinding();
+    const operations = createRuntimeProviderOperationsProducer({ machineId: 'machine-a', machineServices,
+      featureGate: providersEnabledFeatureGate }).bind(binding.binding);
+    expect(operations).toHaveProperty('usage');
+    await expect(operations.usage.refresh({ connectionId: ProviderConnectionIdSchema.parse('pc_1') }))
+      .resolves.toEqual({ status: 'success', sources: [{ sourceId: 'credits', status: 'not_configured' }] });
+    const result = deferred<Awaited<ReturnType<MachineProviderRpcServices['refreshUsage']>>>();
+    vi.spyOn(machineServices, 'refreshUsage').mockImplementation(() => result.promise);
+    const stale = operations.usage.refresh({ connectionId: ProviderConnectionIdSchema.parse('pc_1') });
+    binding.controller.abort();
+    result.resolve({ status: 'not_supported' });
+    await expect(stale).rejects.toMatchObject({ code: 'plugin_generation_stale' });
+  });
   it('keeps an invocation bound before machine bootstrap connected to the current producer', async () => {
     const machineServices = createMachineServices();
     let currentProducer: RuntimeProviderOperationsProducer | null = null;
@@ -150,6 +173,29 @@ describe('runtime Provider operation production boundary', () => {
     expect(machineServices.describeConnections).toHaveBeenCalledWith({
       machineId: 'machine-a',
     }, binding.signal);
+  });
+
+  it.each(['provider_endpoint_unauthorized', 'provider_endpoint_unreachable'] as const)('retains a saved SDK API-key connection with the canonical %s outcome', async code => {
+    // The existing Machine RPC boundary fixture preserves its real Protocol DTOs.
+    const machineServices = createMachineServices();
+    const connection = DaemonProviderConnectionViewV1Schema.parse({
+      connectionId: 'pc_key', contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Key source', providerName: 'DeepSeek', icon: null,
+      role: 'named', displayNameMode: 'custom', sourceStatus: 'available', scope: 'account',
+      grants: { accountEnabled: true, enabledMachineIds: [] }, probeCapability: 'catalog', manualModelPolicy: 'allowed',
+      credential: { required: true, accountBound: true, boundMachineIds: [] }, endpoints: [], compatibility: [],
+      authorized: true, authorizationError: null, revision: 0,
+      runtime: { health: 'not_checked', modelCount: null, checkedAt: null },
+    });
+    const error = createProviderErrorV1(code, { connectionId: connection.connectionId, machineId: 'machine-a' });
+    vi.mocked(machineServices.mutateConnection).mockResolvedValue({ status: 'success', action: 'createContribution', connection, created: true });
+    vi.mocked(machineServices.probe).mockResolvedValue({ status: 'error', error });
+    const operations = createRuntimeProviderOperationsProducer({ machineId: 'machine-a', machineServices,
+      featureGate: providersEnabledFeatureGate }).bind(currentBinding().binding);
+    await expect(operations.connections.mutate({ action: 'createContribution', connectionId: ProviderConnectionIdSchema.parse('pc_key'),
+      contributionKey: connection.contributionKey!, displayName: null, savedSecretId: 'ss_key', enable: true,
+      authoringReview: { candidateId: null, fingerprint: 'authoring-review:v1:test', revision: 0 },
+    })).resolves.toMatchObject({ status: 'success', created: true, connection: { connectionId: 'pc_key', authorizationError: error } });
+    expect(machineServices.probe).toHaveBeenCalledTimes(1);
   });
 
   it('binds the exact eleven machine-scoped operations over the same owner used by RPC', async () => {

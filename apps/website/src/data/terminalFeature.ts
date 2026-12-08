@@ -122,7 +122,7 @@ export const TERMINAL_MOVES: ReadonlyArray<{ id: string; title: string; body: st
     {
         id: 'terminal-first',
         title: 'Start in the terminal',
-        body: 'Run `happier` in a repository and you get the default agent with the app attached. `happier codex`, `happier opencode`, `happier gemini` and the rest of the registry are the same thing pointed at a different CLI. You are in your own terminal, in your own shell, with your own aliases; the app is watching.',
+        body: 'Run `happier` in a repository and you get the default agent with the app attached. `happier codex`, `happier opencode`, `happier antigravity` and the rest of the registry are the same thing pointed at a different CLI. You are in your own terminal, in your own shell, with your own aliases; the app is watching.',
     },
     {
         id: 'app-first',

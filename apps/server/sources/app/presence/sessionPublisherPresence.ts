@@ -1,6 +1,11 @@
+import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
+import { readInheritedQuietPendingContextInTx } from '@/app/session/pending/retainedPendingContext';
+import type { Prisma } from '@prisma/client';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { SessionRuntimeActivitySnapshotSchema, type SessionRuntimeActivitySnapshot } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionPublisherGenerationV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
-import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -10,13 +15,15 @@ import {
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { readCurrentSessionInputMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
+import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason, readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { getActivePrismaRuntime } from "@/storage/db";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
-import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { acquireSessionAccountCursorLocksInTx, readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
     updateSessionRuntimeActivityProjection,
     writeSessionRuntimeActivityObserverLossInTx,
@@ -24,10 +31,18 @@ import {
     type SessionRuntimeActivityProjectionUpdate,
     type SessionRuntimeActivityProjectionInTxResult,
     applyLatestSessionTurnEndInTx,
+    publishSettledSessionFinishedInTx,
 } from "@/app/session/sessionWriteService";
 import { readExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
-import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
+import {
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+    SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+    type SessionTranscriptPublicationRecipientProjectionRow,
+} from "@/app/session/sessionTranscriptPublicationPolicy";
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
+import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { afterTx } from '@/storage/inTx';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
@@ -37,8 +52,18 @@ import { scheduleSessionActivityRemoteAlerts } from '@/app/activity/remoteAlerts
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import type { InTxOptions, ResolvedTransactionResult, Tx } from "@/storage/inTx";
 import { AsyncLock } from "@/utils/runtime/lock";
-import { publishSessionProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx } from '@/app/providers/brokerConsumerChanges';
+import {
+    publishSessionProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx,
+    readSessionProviderBrokerCustodianAccountsBySessionInTx,
+} from '@/app/providers/brokerConsumerChanges';
+import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
+import { storageSql } from '@/storage/storageSql';
 import { recordWebLatencyPhase, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { schedulePresenceDeadline } from './timeout';
+import { publishPresenceDeadline } from './presenceRedisQueue';
+import { publishSessionPublisherClose } from './publishSessionPublisherClose';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import {
     mapPendingActivationAuthorization,
     type PendingActivationTarget,
@@ -57,6 +82,20 @@ export interface SessionPublisherBinding {
 type InstalledMachineTerminalCustody = Readonly<{ installationId: string }>;
 
 /** Process-terminal facts follow committed placement, not the requester's current grant. */
+/**
+ * Session row fence for a write that publishes nothing. PostgreSQL peers may
+ * write the row concurrently; MySQL takes its exclusive row lock; SQLite's
+ * single writer already serializes the transaction.
+ */
+async function lockSessionRowInTx(tx: Tx, sessionId: string): Promise<void> {
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (provider === "postgres") {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Session" WHERE "id" = $1 FOR NO KEY UPDATE', sessionId);
+    } else if (provider === "mysql") {
+        await tx.$queryRawUnsafe('SELECT `id` FROM `Session` WHERE `id` = ? FOR UPDATE', sessionId);
+    }
+}
+
 async function hasInstalledMachineTerminalCustodyInTx(tx: Tx, params: Readonly<{
     binding: SessionPublisherBinding;
     installedMachineCustody: InstalledMachineTerminalCustody;
@@ -92,7 +131,18 @@ export type RegisterSessionPublisherResult =
     | { status: "rejected"; reason: "invalid-params" | "invalid_storage" | "not_found" | "unauthorized" | "archived" | "revision_overflow" | "contention" };
 
 export type TouchSessionPublisherResult =
-    | { status: "touched"; committedFence: Date; activeAt: Date; recipientCursors: readonly SessionRecipientCursor[]; badgeAttentionChanged: boolean }
+    | {
+        status: "touched";
+        committedFence: Date;
+        activeAt: Date;
+        /**
+         * Durable publication, only when the touch made an inactive Session active.
+         * An active→active heartbeat moves only the liveness deadline and has no
+         * audience: online/offline transitions are what readers observe.
+         */
+        recipientCursors: readonly SessionRecipientCursor[];
+        badgeAttentionChanged: boolean;
+      }
     | { status: "unregistered" | "superseded" }
     | { status: "stale_observation" }
     | { status: "rejected"; reason: "not_found" | "unauthorized" | "archived" };
@@ -103,6 +153,7 @@ export type CloseSessionPublisherResult =
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
         badgeAttentionChanged: boolean;
+        lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
         projection?: SessionRuntimeActivityProjectionUpdate;
         turnProjection?: Readonly<{
             latestTurnId: string | null;
@@ -254,6 +305,7 @@ export type ExpireSessionPublisherResult =
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
         badgeAttentionChanged: boolean;
+        recipientProjection?: SessionTranscriptPublicationRecipientProjectionRow;
         activationHint?: Readonly<{
             activationTarget: PendingActivationTarget;
             pendingCount: number;
@@ -272,43 +324,60 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
     return await inTx(async (tx) => {
-        await acquireSessionAccountCursorLocksInTx(tx, params.candidates.map(candidate => candidate.sessionId), [], {
-            readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx,
-                params.candidates.map(candidate => candidate.sessionId)),
+        const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
+        await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
+            readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
+        });
+        const select = withSessionContentSelect({
+            id: true, ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT, ...sessionActivityBadgeSelect,
+            lastActiveAt: true, latestTurnId: true,
+            account: { select: { status: true } },
+        });
+        const readCandidates = (ids: readonly string[]) => tx.session.findMany({
+            where: { id: { in: [...ids] }, active: true, archivedAt: null },
+            select,
+        }).then(decodeSessionStoredContent);
+        type CandidateSession = Awaited<ReturnType<typeof readCandidates>>[number];
+        const sessions = new Map<string, CandidateSession>();
+        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const session of await readCandidates(ids)) sessions.set(session.id, session);
+        }
+        const selected = new Map<number, CandidateSession>();
+        params.candidates.forEach((candidate, index) => {
+            const session = sessions.get(candidate.sessionId);
+            if (session?.lastActiveAt.getTime() === candidate.observedFence.getTime()) {
+                selected.set(index, session);
+                sessions.delete(candidate.sessionId);
+            }
+        });
+        const expiredSessions = [...selected.values()];
+        const expiredIds = expiredSessions.map(session => session.id);
+        // The Account cursor admission above holds these Session rows, or the
+        // SQLite writer. Update only liveness without bumping Prisma's updatedAt.
+        const { sql, identifier } = storageSql();
+        for (const ids of portableQueryChunks({ values: expiredIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+            await tx.$executeRaw(sql.sql`UPDATE ${identifier('Session')} SET ${identifier('active')} = FALSE
+                WHERE ${identifier('id')} IN (${sql.join(ids)})`);
+        }
+        const brokerCustodians = await readSessionProviderBrokerCustodianAccountsBySessionInTx(tx, expiredIds);
+        const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+            sessionIds: expiredIds, sessions: expiredSessions,
         });
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
-        for (const candidate of params.candidates) {
-            const session = await tx.session.findUnique({
-                where: { id: candidate.sessionId },
-                select: { ...sessionActivityBadgeSelect, lastActiveAt: true, latestTurnId: true },
-            });
-            if (
-                !session
-                || session.active !== true
-                || session.archivedAt !== null
-                || session.lastActiveAt.getTime() !== candidate.observedFence.getTime()
-            ) {
+        for (const [index, candidate] of params.candidates.entries()) {
+            const session = selected.get(index);
+            if (!session) {
                 results.push({ status: "stale", sessionId: candidate.sessionId });
                 continue;
             }
 
-            const updated = await tx.session.updateMany({
-                where: {
-                    id: candidate.sessionId,
-                    active: true,
-                    archivedAt: null,
-                    lastActiveAt: candidate.observedFence,
-                },
-                data: { active: false },
+            await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId, brokerCustodians.get(candidate.sessionId) ?? []);
+            const recipientCursors = await markSessionProjectionRecipientsChanged({
+                tx, sessionId: candidate.sessionId, publication: session,
+                recipientAccountIds: recipientsBySession.get(candidate.sessionId) ?? [],
+                followReceiverAvailabilityChanged: true, usageAccountingChanged: false, memoryInputsChanged: false,
             });
-            if (updated.count !== 1) {
-                results.push({ status: "stale", sessionId: candidate.sessionId });
-                continue;
-            }
-
-            await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId);
-            const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: candidate.sessionId });
-            // This successful existing CAS is custody of the original stalled
+            // The locked exact-fence transition is custody of the original stalled
             // transition. Never append a synthetic Message or advance a Follow cursor.
             if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })
                 && await isServerFeatureEnabledForHome('sessions.following', { tx })) {
@@ -333,6 +402,21 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     session satisfies SessionActivityBadgeInputs,
                     { ...session, active: false },
                 ),
+                recipientProjection: {
+                    accountId: session.accountId,
+                    seq: session.seq,
+                    currentStorageState: session.currentStorageState,
+                    acceptedThroughServerSeq: session.acceptedThroughServerSeq,
+                    materializationPublicationId: session.materializationPublicationId,
+                    materializedThroughSourceAt: session.materializedThroughSourceAt,
+                    publishedThroughServerSeq: session.publishedThroughServerSeq,
+                    latestReadyEventSeq: session.latestReadyEventSeq,
+                    latestReadyEventAt: session.latestReadyEventAt,
+                    createdAt: session.createdAt,
+                    updatedAt: session.updatedAt,
+                    meaningfulActivityAt: session.meaningfulActivityAt,
+                    lastActiveAt: session.lastActiveAt,
+                },
                 ...(authorization?.status === "waiting"
                     ? {
                         activationHint: {
@@ -352,6 +436,263 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
     });
 }
 
+type PublisherCloseAuthority =
+    | Readonly<{ kind: "heartbeat"; committedFence: Date; publisherGeneration: bigint }>
+    | Readonly<{ kind: "legacy-heartbeat"; committedFence: Date }>
+    | Readonly<{ kind: "generation"; publisherGeneration: bigint }>;
+
+type CloseSessionPublisherParams = Readonly<{
+    binding: SessionPublisherBinding;
+    authority: PublisherCloseAuthority;
+    mutationId: string;
+    settleLatestTurn?: boolean;
+    deletedPlacement?: SessionInputMachineTargetV1;
+    installedMachineCustody?: InstalledMachineTerminalCustody;
+    presetPoolSelections?: SessionLifecyclePoolSelections;
+    admittedAccess?: EffectiveSessionAccess;
+}>;
+
+async function closeSessionPublisherBindingInTx(
+    tx: Tx,
+    params: CloseSessionPublisherParams,
+    now: () => Date,
+): Promise<SessionRecipientPublicationResult<CloseSessionPublisherResult>> {
+    const session = await tx.session.findUnique({
+        where: { id: params.binding.sessionId },
+        select: withSessionContentSelect({
+            ...sessionActivityBadgeSelect,
+            lastActiveAt: true,
+            publisherGeneration: true,
+            publisherGenerationLastActiveAt: true,
+            runtimeMachineTarget: true,
+            runtimeActivityScheduledWake: true,
+        }),
+    }).then(decodeSessionStoredContent);
+    if (!session) return { status: "rejected", reason: "not_found" };
+    const hasInstalledCustody = params.installedMachineCustody !== undefined
+        && await hasInstalledMachineTerminalCustodyInTx(tx, {
+            binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
+        });
+    if (!hasInstalledCustody && session.accountId !== params.binding.accountId) {
+        return { status: "rejected", reason: "unauthorized" };
+    }
+    // Registration or stop capture already admitted this exact publisher.
+    // Closing its lifetime must still work after Archive or Machine grant loss.
+    const runnerBindingState = await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding);
+    if (
+        params.authority.kind !== "legacy-heartbeat"
+        && session.publisherGeneration !== params.authority.publisherGeneration
+    ) {
+        return { status: "superseded" };
+    }
+    if (
+        (
+            params.authority.kind !== "legacy-heartbeat"
+            && session.publisherGenerationLastActiveAt !== null
+            && session.publisherGenerationLastActiveAt.getTime() !== session.lastActiveAt.getTime()
+        )
+        || (
+            params.authority.kind !== "generation"
+            && session.lastActiveAt.getTime() !== params.authority.committedFence.getTime()
+        )
+    ) {
+        return { status: "superseded" };
+    }
+    const retiredPlacement = params.deletedPlacement && {
+        ...params.deletedPlacement,
+        lifecycleStateReason: MACHINE_DELETED_SESSION_LIFECYCLE_REASON,
+    };
+    if (retiredPlacement) {
+        const target = readRetainedCommittedSessionInputMachineTarget({ ...session, id: params.binding.sessionId });
+        if (target?.machineId !== retiredPlacement.machineId || target.homeId !== retiredPlacement.homeId
+            || target.installationId !== retiredPlacement.installationId) return { status: "superseded" };
+        if (!session.active && readSessionPlacementLifecycleReason({ ...session, id: params.binding.sessionId })) {
+            return { status: "already_inactive" };
+        }
+    }
+    const closesInactiveWake = params.authority.kind !== 'legacy-heartbeat'
+        && session.publisherGenerationLastActiveAt !== null && session.runtimeActivityScheduledWake !== null;
+    if (!session.active && !retiredPlacement && !closesInactiveWake) {
+        if (
+            params.authority.kind !== "legacy-heartbeat"
+            && session.publisherGenerationLastActiveAt !== null
+        ) {
+            const terminalized = await tx.session.updateMany({
+                where: {
+                    id: params.binding.sessionId,
+                    active: false,
+                    archivedAt: session.archivedAt,
+                    lastActiveAt: session.lastActiveAt,
+                    publisherGeneration: params.authority.publisherGeneration,
+                    publisherGenerationLastActiveAt: session.lastActiveAt,
+                },
+                data: { publisherGenerationLastActiveAt: null },
+            });
+            if (terminalized.count !== 1) return { status: "superseded" };
+        }
+        if (runnerBindingState === "current") {
+            await revokeMaterializedEphemeralRunnerBindingInTx(tx, params.binding);
+        }
+        return { status: "already_inactive" };
+    }
+    const updated = await tx.session.updateMany({
+        where: {
+            id: params.binding.sessionId,
+            active: session.active,
+            archivedAt: session.archivedAt,
+            lastActiveAt: params.authority.kind === "generation"
+                ? session.lastActiveAt
+                : params.authority.committedFence,
+            ...(params.authority.kind !== "legacy-heartbeat"
+                ? {
+                    publisherGeneration: params.authority.publisherGeneration,
+                    publisherGenerationLastActiveAt: retiredPlacement ? session.publisherGenerationLastActiveAt : session.lastActiveAt,
+                }
+                : {}),
+        },
+        data: {
+            active: false,
+            ...(retiredPlacement ? { runtimeMachineTarget: retiredPlacement } : {}),
+            ...(params.authority.kind !== "legacy-heartbeat"
+                ? { publisherGenerationLastActiveAt: null }
+                : {}),
+        },
+    });
+    if (updated.count !== 1) return { status: "superseded" };
+    await publishSessionProviderBrokerConsumersChangedInTx(tx, params.binding.sessionId);
+    if (runnerBindingState === "current") {
+        await revokeMaterializedEphemeralRunnerBindingInTx(tx, params.binding);
+    }
+    const turnResult = params.settleLatestTurn === false
+        ? null
+        : await applyLatestSessionTurnEndInTx({
+            tx,
+            actorUserId: params.binding.accountId,
+            sessionId: params.binding.sessionId,
+            mutationId: params.mutationId,
+            observedAt: now().getTime(),
+            ...(retiredPlacement ? { machineDeleted: true } : {}),
+            presetPoolSelections: params.presetPoolSelections,
+            admittedAccess: params.admittedAccess,
+        });
+    if (turnResult && !turnResult.ok) {
+        throw new Error(`Failed to settle publisher-close turn: ${turnResult.error}`);
+    }
+    const activity = await writeSessionRuntimeActivityObserverLossInTx({
+        tx,
+        sessionId: params.binding.sessionId,
+        stopScheduledWake: true,
+    });
+    if (activity.status === "rejected") {
+        throw new Error(`Failed to record Runtime Activity observer loss: ${activity.reason}`);
+    }
+    if (activity.status === 'applied' || !turnResult?.didApply) {
+        // The closed publisher cannot finish, but its manager can settle after the Activity tuple is cleared.
+        await publishSettledSessionFinishedInTx({ tx, sessionId: params.binding.sessionId });
+    }
+    const recipientCursors = await markSessionProjectionRecipientsChanged({
+        tx,
+        sessionId: params.binding.sessionId,
+        usageAccountingChanged: false,
+        followReceiverAvailabilityChanged: true,
+    });
+    return sessionRecipientPublicationResult({
+        status: "closed",
+        activeAt: session.lastActiveAt,
+        recipientCursors,
+        badgeAttentionChanged: (turnResult?.ok === true && turnResult.badgeAttentionChanged)
+            || didSessionActivityBadgeSignalChange(
+                session satisfies SessionActivityBadgeInputs,
+                { ...session, active: false },
+            ),
+        ...(retiredPlacement ? { lifecycleStateReason: retiredPlacement.lifecycleStateReason } : {}),
+        ...(activity.status === "applied" ? { projection: activity.projection } : {}),
+        ...(turnResult?.ok && turnResult.didApply
+            ? {
+                turnProjection: {
+                    latestTurnId: turnResult.latestTurnId,
+                    latestTurnStatus: turnResult.latestTurnStatus,
+                    latestTurnStatusObservedAt: turnResult.latestTurnStatusObservedAt,
+                    lastRuntimeIssue: turnResult.lastRuntimeIssue,
+                },
+            }
+            : {}),
+    });
+}
+
+type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true }>;
+
+async function readInstalledMachinePublishersInTx(tx: Tx, scope: InstalledMachinePublisherScope) {
+    const machine = await tx.machine.findUnique({ where: { id: scope.machineId },
+        select: { accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true } });
+    if (!machine?.installationId || (!scope.deleted && (machine.revokedAt || machine.replacedByMachineId))) return [];
+    const select = { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, publisherGeneration: true } as const;
+    const publishers: { binding: SessionInputMachineTargetV1; publisherGeneration: bigint }[] = [];
+    const collect = (sessions: Awaited<ReturnType<typeof read>>): void => {
+        for (const session of sessions) {
+            const target = scope.deleted ? readRetainedCommittedSessionInputMachineTarget(session)
+                : readStoredCommittedSessionInputMachineTarget(session);
+            if (target?.homeId === scope.homeId && target.machineId === scope.machineId
+                && target.installationId === machine.installationId) {
+                publishers.push({ binding: target, publisherGeneration: session.publisherGeneration });
+            }
+        }
+    };
+    const read = (where: Prisma.SessionWhereInput) => tx.session.findMany({ where, select });
+    if (scope.deleted) {
+        collect(await read({ runtimeMachineTarget: jsonPathEquals(['machineId'], scope.machineId) }));
+    } else {
+        const bindings = await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId,
+            machineId: scope.machineId }, { activeSessionsOnly: true });
+        for (const ids of portableQueryChunks({ values: [...new Set(bindings.map(binding => binding.sessionId))],
+            bindingsPerValue: 1, fixedBindings: 2 })) {
+            collect(await read({ id: { in: [...ids] }, active: true, archivedAt: null }));
+        }
+    }
+    return publishers;
+}
+
+function machineTerminalPublicationAudience(sessionIds: readonly string[], deleted?: true) {
+    return deleted
+        ? { includeLifecyclePublications: true }
+        : { readAdditionalAccountIdsInTx: (tx: Tx) => readSessionProviderBrokerCustodianAccountIdsInTx(tx, sessionIds) };
+}
+
+/** Include the stopped guest's Session audience in the containing publication admission. */
+export async function readInstalledMachinePublisherAccountIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
+    const publishers = await readInstalledMachinePublishersInTx(tx, scope);
+    const sessionIds = publishers.map(({ binding }) => binding.sessionId);
+    return sessionIds.length === 0 ? [] : (await readSessionAccountCursorAudienceInTx(tx, sessionIds, [],
+        machineTerminalPublicationAudience(sessionIds, scope.deleted))).accountIds;
+}
+
+/** Read the same exact installed-publisher identities before native terminal reporting enters its write transaction. */
+export async function readInstalledMachinePublisherSessionIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
+    return (await readInstalledMachinePublishersInTx(tx, scope)).map(({ binding }) => binding.sessionId);
+}
+
+/** Native power confirmation retires the exact installed publishers in the same commit. */
+export async function closeInstalledMachinePublishersInTx(tx: Tx, scope: InstalledMachinePublisherScope & Readonly<{
+    requestId: string;
+    presetPoolSelectionsBySession?: ReadonlyMap<string, SessionLifecyclePoolSelections>;
+}>): Promise<void> {
+    const publishers = await readInstalledMachinePublishersInTx(tx, scope);
+    if (publishers.length === 0) return;
+    const sessionIds = publishers.map(({ binding }) => binding.sessionId);
+    await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], machineTerminalPublicationAudience(sessionIds, scope.deleted));
+    for (const { binding, publisherGeneration } of publishers) {
+        const result = await closeSessionPublisherBindingInTx(tx, { binding,
+            authority: { kind: 'generation', publisherGeneration }, mutationId: scope.requestId,
+            ...(scope.deleted ? { deletedPlacement: binding } : { settleLatestTurn: false }),
+            presetPoolSelections: scope.presetPoolSelectionsBySession?.get(binding.sessionId),
+        }, () => new Date());
+        if (result.status === 'closed') afterTx(tx, () => {
+            void publishSessionPublisherClose({ sessionId: binding.sessionId, publisherAccountId: binding.accountId,
+                closed: result.resolveResult() });
+        });
+    }
+}
+
 function parseCompleteSnapshot(value: unknown): SessionRuntimeActivitySnapshot | null {
     const parsed = SessionRuntimeActivitySnapshotSchema.safeParse(value);
     return parsed.success ? parsed.data : null;
@@ -362,7 +703,10 @@ function sameBinding(a: SessionPublisherBinding, b: SessionPublisherBinding): bo
 }
 
 /** Owns the exact socket registration, monotonic reachability fence, touch, close, and Activity publication contract. */
-export function createSessionPublisherPresence(options: Readonly<{ now?: () => Date }> = {}) {
+export function createSessionPublisherPresence(options: Readonly<{
+    now?: () => Date;
+    poolTransport?: () => SessionLifecyclePoolTransport;
+}> = {}) {
     const now = options.now ?? (() => new Date());
     const registrations = new WeakMap<object, Registration>();
     const closeResults = new WeakMap<object, Promise<CloseSessionPublisherResult>>();
@@ -395,17 +739,18 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         binding: SessionPublisherBinding,
         snapshot: SessionRuntimeActivitySnapshot,
         observedAt?: Date,
+        retainedContext?: RetainedPendingContextV1,
     ): Promise<RegisterSessionPublisherResult> => await inTx(async (tx): Promise<PresenceInTxResult<RegisterSessionPublisherResult>> => {
         await acquireSessionAccountCursorLocksInTx(tx, [binding.sessionId]);
         const session = await tx.session.findUnique({
             where: { id: binding.sessionId },
-            select: {
+            select: withSessionContentSelect({
                 ...sessionActivityBadgeSelect,
                 accountId: true,
                 lastActiveAt: true,
                 publisherGeneration: true,
-            },
-        });
+            }),
+        }).then(decodeSessionStoredContent);
         if (!session) return { status: "rejected", reason: "not_found" };
         if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...binding })) {
             return { status: "rejected", reason: "unauthorized" };
@@ -415,11 +760,16 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             return { status: "rejected", reason: "revision_overflow" };
         }
 
+        // A surviving publisher can still hold quiet inputs for a natural prompt.
+        // Keep that custody in place. Without the host's exact local evidence,
+        // a claim may already have been represented in a provider invocation.
+        const retainedLocalIds = await readInheritedQuietPendingContextInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
         const inherited = await tx.sessionPendingMessage.updateMany({
             where: {
                 sessionId: binding.sessionId,
                 status: "queued",
                 deliveryState: "delivering",
+                ...(retainedLocalIds.length ? { localId: { notIn: retainedLocalIds } } : {}),
             },
             data: {
                 deliveryState: "blocked",
@@ -460,8 +810,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         const activity = await writeSessionRuntimeActivityProjectionInTx({
             tx,
             sessionId: binding.sessionId,
-            state: snapshot.state,
-            activeCount: snapshot.activeCount,
+            ...snapshot,
         });
         if (activity.status === "rejected") return activity;
 
@@ -484,7 +833,15 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             },
         });
         if (updated.count !== 1) throw new RegistrationContentionError();
-        const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: binding.sessionId });
+        afterTx(tx, () => {
+            const observation = { kind: 'session' as const, accountId: binding.accountId,
+                id: binding.sessionId, activeAt: committedFence.getTime() };
+            schedulePresenceDeadline(observation);
+            void publishPresenceDeadline(observation);
+        });
+        const recipientCursors = await markSessionProjectionRecipientsChanged({
+            tx, sessionId: binding.sessionId, followReceiverAvailabilityChanged: true, usageAccountingChanged: false, memoryInputsChanged: false,
+        });
         return sessionRecipientPublicationResult({
             status: "registered",
             committedFence,
@@ -514,6 +871,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         binding: SessionPublisherBinding;
         completeActivitySnapshot: unknown;
         observedAt?: Date;
+        retainedContext?: RetainedPendingContextV1;
     }>): Promise<RegisterSessionPublisherResult> => await serialize(params.socket, async () => {
         const snapshot = parseCompleteSnapshot(params.completeActivitySnapshot);
         if (!snapshot) return { status: "rejected", reason: "invalid-params" };
@@ -524,7 +882,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         }
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                const result = await registerOnce(params.binding, snapshot, params.observedAt);
+                const result = await registerOnce(params.binding, snapshot, params.observedAt, params.retainedContext);
                 if (result.status === "registered") {
                     rememberRegistration(params.socket, {
                         binding: { ...params.binding },
@@ -550,23 +908,31 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                 return { status: "stale_observation" };
             }
             const result = await inTx(async (tx): Promise<PresenceInTxResult<TouchSessionPublisherResult>> => {
-                await acquireSessionAccountCursorLocksInTx(tx, [registration.binding.sessionId]);
+                // The Session row lock precedes the read: the guarded write below
+                // retains the read content clock, so it must be the committed one.
+                // Only an inactive → active touch publishes, so only it takes the
+                // Account cursor fence (Accounts before the Session row); an active
+                // heartbeat locks just its Session row and declares no publication.
+                const heartbeat = (await tx.session.findUnique({
+                    where: { id: registration.binding.sessionId }, select: { active: true },
+                }))?.active === true;
+                if (heartbeat) await lockSessionRowInTx(tx, registration.binding.sessionId);
+                else await acquireSessionAccountCursorLocksInTx(tx, [registration.binding.sessionId]);
                 const session = await tx.session.findUnique({
                     where: { id: registration.binding.sessionId },
-                    select: {
+                    select: withSessionContentSelect({
                         ...sessionActivityBadgeSelect,
                         lastActiveAt: true,
                         publisherGeneration: true,
                         publisherGenerationLastActiveAt: true,
-                    },
-                });
+                        updatedAt: true,
+                    }),
+                }).then(decodeSessionStoredContent);
                 if (!session) return { status: "rejected", reason: "not_found" };
-                if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...registration.binding })) {
-                    return { status: "rejected", reason: "unauthorized" };
-                }
                 if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
                 if (
-                    session.publisherGeneration !== registration.publisherGeneration
+                    session.active !== heartbeat
+                    || session.publisherGeneration !== registration.publisherGeneration
                     || session.lastActiveAt.getTime() !== registration.committedFence.getTime()
                     || session.publisherGenerationLastActiveAt?.getTime() !== registration.committedFence.getTime()
                 ) {
@@ -586,12 +952,26 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                         active: true,
                         lastActiveAt: committedFence,
                         publisherGenerationLastActiveAt: committedFence,
+                        updatedAt: session.updatedAt,
                     },
                 });
                 if (updated.count !== 1) return { status: "superseded" };
-                const recipientCursors = await markSessionProjectionRecipientsChanged({
+                afterTx(tx, () => {
+                    const observation = { kind: 'session' as const, accountId: registration.binding.accountId,
+                        id: registration.binding.sessionId, activeAt: committedFence.getTime() };
+                    schedulePresenceDeadline(observation);
+                    if (!session.active) void publishPresenceDeadline(observation);
+                });
+                // Inactive → active is a transition every reader must observe.
+                // A heartbeat of an already-active publisher only extends the
+                // liveness fence: no durable row fact changed for catch-up.
+                const recipientCursors = session.active ? [] : await markSessionProjectionRecipientsChanged({
                     tx,
                     sessionId: registration.binding.sessionId,
+                    usageAccountingChanged: false,
+                    memoryInputsChanged: false,
+                    followSourceChanged: true,
+                    followReceiverAvailabilityChanged: true,
                 });
                 return sessionRecipientPublicationResult({
                     status: "touched",
@@ -615,167 +995,21 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         },
     );
 
-    type PublisherCloseAuthority =
-        | Readonly<{ kind: "heartbeat"; committedFence: Date; publisherGeneration: bigint }>
-        | Readonly<{ kind: "legacy-heartbeat"; committedFence: Date }>
-        | Readonly<{ kind: "generation"; publisherGeneration: bigint }>;
-
-    const closeBinding = async (params: Readonly<{
-        binding: SessionPublisherBinding;
-        authority: PublisherCloseAuthority;
-        mutationId: string;
-        settleLatestTurn?: boolean;
-        installedMachineCustody?: InstalledMachineTerminalCustody;
-    }>): Promise<CloseSessionPublisherResult> => await inTx(async (tx): Promise<PresenceInTxResult<CloseSessionPublisherResult>> => {
-        await acquireSessionAccountCursorLocksInTx(tx, [params.binding.sessionId], [], {
-            includeLifecyclePublications: params.settleLatestTurn !== false,
-            ...(params.settleLatestTurn === false ? {
-                readAdditionalAccountIdsInTx: (currentTx: Tx) => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, [params.binding.sessionId]),
-            } : {}),
+    const closeBinding = async (params: CloseSessionPublisherParams): Promise<CloseSessionPublisherResult> => {
+        const admission = options.poolTransport && params.settleLatestTurn !== false
+            ? await inReadSnapshot(tx => assertSessionOwnerInTx({ tx,
+                accountId: params.binding.accountId, sessionId: params.binding.sessionId })) : null;
+        const admittedAccess = admission?.ok ? admission.access : undefined;
+        const presetPoolSelections = options.poolTransport && admittedAccess
+            ? await prepareSessionLifecyclePoolSelections({ sessionId: params.binding.sessionId,
+                event: 'parentTurnCancelled', transport: options.poolTransport() }) : undefined;
+        return await inTx(async (tx): Promise<PresenceInTxResult<CloseSessionPublisherResult>> => {
+            const sessionIds = [params.binding.sessionId];
+            await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], params.settleLatestTurn === false
+                ? machineTerminalPublicationAudience(sessionIds) : { includeLifecyclePublications: true });
+            return closeSessionPublisherBindingInTx(tx, { ...params, presetPoolSelections, admittedAccess }, now);
         });
-        const session = await tx.session.findUnique({
-            where: { id: params.binding.sessionId },
-            select: {
-                ...sessionActivityBadgeSelect,
-                lastActiveAt: true,
-                publisherGeneration: true,
-                publisherGenerationLastActiveAt: true,
-                runtimeMachineTarget: true,
-            },
-        });
-        if (!session) return { status: "rejected", reason: "not_found" };
-        const hasInstalledCustody = params.installedMachineCustody !== undefined
-            && await hasInstalledMachineTerminalCustodyInTx(tx, {
-                binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
-            });
-        if (!hasInstalledCustody && session.accountId !== params.binding.accountId) {
-            return { status: "rejected", reason: "unauthorized" };
-        }
-        const hasCurrentBinding = hasInstalledCustody
-            || await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding });
-        const runnerBindingState = hasCurrentBinding
-            ? await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding)
-            : session.active
-                ? "not_runner"
-                : await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding);
-        if (!hasCurrentBinding && runnerBindingState !== "revoked") {
-            return { status: "rejected", reason: "unauthorized" };
-        }
-        if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
-        if (
-            params.authority.kind !== "legacy-heartbeat"
-            && session.publisherGeneration !== params.authority.publisherGeneration
-        ) {
-            return { status: "superseded" };
-        }
-        if (
-            (
-                params.authority.kind !== "legacy-heartbeat"
-                && session.publisherGenerationLastActiveAt !== null
-                && session.publisherGenerationLastActiveAt.getTime() !== session.lastActiveAt.getTime()
-            )
-            || (
-                params.authority.kind !== "generation"
-                && session.lastActiveAt.getTime() !== params.authority.committedFence.getTime()
-            )
-        ) {
-            return { status: "superseded" };
-        }
-        if (!session.active) {
-            if (
-                params.authority.kind !== "legacy-heartbeat"
-                && session.publisherGenerationLastActiveAt !== null
-            ) {
-                const terminalized = await tx.session.updateMany({
-                    where: {
-                        id: params.binding.sessionId,
-                        active: false,
-                        archivedAt: null,
-                        lastActiveAt: session.lastActiveAt,
-                        publisherGeneration: params.authority.publisherGeneration,
-                        publisherGenerationLastActiveAt: session.lastActiveAt,
-                    },
-                    data: { publisherGenerationLastActiveAt: null },
-                });
-                if (terminalized.count !== 1) return { status: "superseded" };
-            }
-            if (runnerBindingState === "current") {
-                await revokeMaterializedEphemeralRunnerBindingInTx(tx, params.binding);
-            }
-            return { status: "already_inactive" };
-        }
-        const updated = await tx.session.updateMany({
-            where: {
-                id: params.binding.sessionId,
-                active: true,
-                archivedAt: null,
-                lastActiveAt: params.authority.kind === "generation"
-                    ? session.lastActiveAt
-                    : params.authority.committedFence,
-                ...(params.authority.kind !== "legacy-heartbeat"
-                    ? {
-                        publisherGeneration: params.authority.publisherGeneration,
-                        publisherGenerationLastActiveAt: session.lastActiveAt,
-                    }
-                    : {}),
-            },
-            data: {
-                active: false,
-                ...(params.authority.kind !== "legacy-heartbeat"
-                    ? { publisherGenerationLastActiveAt: null }
-                    : {}),
-            },
-        });
-        if (updated.count !== 1) return { status: "superseded" };
-        await publishSessionProviderBrokerConsumersChangedInTx(tx, params.binding.sessionId);
-        if (runnerBindingState === "current") {
-            await revokeMaterializedEphemeralRunnerBindingInTx(tx, params.binding);
-        }
-        const turnResult = params.settleLatestTurn === false
-            ? null
-            : await applyLatestSessionTurnEndInTx({
-                tx,
-                actorUserId: params.binding.accountId,
-                sessionId: params.binding.sessionId,
-                mutationId: params.mutationId,
-                observedAt: now().getTime(),
-            });
-        if (turnResult && !turnResult.ok) {
-            throw new Error(`Failed to settle publisher-close turn: ${turnResult.error}`);
-        }
-        const activity = await writeSessionRuntimeActivityObserverLossInTx({
-            tx,
-            sessionId: params.binding.sessionId,
-        });
-        if (activity.status === "rejected") {
-            throw new Error(`Failed to record Runtime Activity observer loss: ${activity.reason}`);
-        }
-        const recipientCursors = await markSessionProjectionRecipientsChanged({
-            tx,
-            sessionId: params.binding.sessionId,
-        });
-        return sessionRecipientPublicationResult({
-            status: "closed",
-            activeAt: session.lastActiveAt,
-            recipientCursors,
-            badgeAttentionChanged: (turnResult?.ok === true && turnResult.badgeAttentionChanged)
-                || didSessionActivityBadgeSignalChange(
-                    session satisfies SessionActivityBadgeInputs,
-                    { ...session, active: false },
-                ),
-            ...(activity.status === "applied" ? { projection: activity.projection } : {}),
-            ...(turnResult?.ok && turnResult.didApply
-                ? {
-                    turnProjection: {
-                        latestTurnId: turnResult.latestTurnId,
-                        latestTurnStatus: turnResult.latestTurnStatus,
-                        latestTurnStatusObservedAt: turnResult.latestTurnStatusObservedAt,
-                        lastRuntimeIssue: turnResult.lastRuntimeIssue,
-                    },
-                }
-                : {}),
-        });
-    });
+    };
 
     const captureMachineStop = async (params: Readonly<{
         binding: SessionPublisherBinding;
@@ -785,7 +1019,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             where: { id: params.binding.sessionId },
             select: {
                 active: true,
-                archivedAt: true,
                 lastActiveAt: true,
                 publisherGeneration: true,
                 publisherGenerationLastActiveAt: true,
@@ -801,7 +1034,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         if (!hasInstalledCustody && !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding })) {
             return { status: "rejected", reason: "machine_control_unavailable" };
         }
-        if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
         if (
             !session.active
             && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) !== "current"
@@ -888,12 +1120,13 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         socket: object;
         binding: SessionPublisherBinding;
         completeSnapshot: unknown;
+        retainedContext?: RetainedPendingContextV1;
     }>) => await serialize(params.socket, async () => {
         const snapshot = parseCompleteSnapshot(params.completeSnapshot);
         if (!snapshot) return { status: "rejected", reason: "invalid-params" } as const;
         const registration = registrations.get(params.socket);
         if (!registration) {
-            const result = await registerOnce(params.binding, snapshot);
+            const result = await registerOnce(params.binding, snapshot, undefined, params.retainedContext);
             if (result.status !== "registered") return result;
             rememberRegistration(params.socket, {
                 binding: { ...params.binding },
@@ -913,8 +1146,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         return await updateSessionRuntimeActivityProjection({
             ...registration.binding,
             boundCommittedFence: registration.committedFence,
-            state: snapshot.state,
-            activeCount: snapshot.activeCount,
+            ...snapshot,
         });
     });
 
@@ -934,7 +1166,12 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         socket: object;
         deadlineAtMs?: number;
         prepare?: InTxOptions['prepare'];
-        operation: (authority: CurrentSessionPublisherAuthority, tx: Tx) => Promise<T>;
+        /**
+         * `verified` (snapshot mode only): this transaction already proved the registration's exact
+         * current authority and generation; consumers need not read the publisher Session again.
+         */
+        operation: (authority: CurrentSessionPublisherAuthority, tx: Tx,
+            verified: Readonly<{ publisherGeneration: bigint }> | null) => Promise<T>;
     }> & (
         | Readonly<{ authorityMode?: "serialized"; isolationLevel?: InTxOptions["isolationLevel"] }>
         /** Progress writes recheck publisher authority in this Serializable snapshot,
@@ -953,14 +1190,14 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                     ? await readExactCurrentPublisherAuthorityInTx(tx, {
                         ...registration.binding,
                         publisherGeneration: registration.publisherGeneration,
-                    }, registration.binding.accountId, registration.binding.sessionId)
+                    }, registration.binding.accountId, registration.binding.sessionId, undefined, { admittedWork: true })
                     : null;
                 // An unavailable registration keeps its captured precondition:
                 // the consuming guard must retain its own typed refusal.
                 return await params.operation(currentAuthority ?? {
                     ...registration.binding,
                     committedFence: new Date(registration.committedFence.getTime()),
-                }, tx);
+                }, tx, currentAuthority ? { publisherGeneration: registration.publisherGeneration } : null);
             }, {
                 deadlineAtMs: params.deadlineAtMs,
                 ...(params.prepare ? { prepare: params.prepare } : {}),
@@ -978,8 +1215,8 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
       await serialize(params.socket, async () => {
         const registration = registrations.get(params.socket);
         if (!registration) return null;
-        // This observation confers no mutation authority. Read access and the
-        // exact publisher fence from one snapshot; each consuming mutation
+        // This observation confers no new admission. Read the exact publisher
+        // lifetime from one snapshot; each consuming mutation
         // independently fences its commit. Joining Account cursor writers here
         // needlessly serializes model publication and first-input readiness.
         const current = await inReadSnapshot(async (tx) =>
@@ -993,6 +1230,8 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                 },
                 registration.binding.accountId,
                 registration.binding.sessionId,
+                undefined,
+                { admittedWork: true },
             ));
         return current
           ? {
@@ -1041,7 +1280,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         expectedAccountId: string;
         expectedSessionId: string;
         initialProjection: unknown;
-        readLatestProjection: () => Promise<unknown>;
         operation: (authority: CurrentSessionPublisherAuthority) => Promise<T>;
     }>): Promise<RunAsProjectedCurrentPublisherResult<T>> => {
         const initialAuthority = await resolveProjectedCurrentPublisher({
@@ -1052,15 +1290,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         if (!initialAuthority) return { status: "unavailable" };
 
         const value = await params.operation(initialAuthority);
-        const latestProjection = await params.readLatestProjection();
-        const latestAuthority = await resolveProjectedCurrentPublisher({
-            expectedAccountId: params.expectedAccountId,
-            expectedSessionId: params.expectedSessionId,
-            projection: latestProjection,
-        });
-        if (!latestAuthority || !sameBinding(initialAuthority, latestAuthority)) {
-            return { status: "unavailable" };
-        }
         return { status: "current", value };
     };
 
@@ -1083,9 +1312,6 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                         },
                     });
                     if (!session) return { status: "rejected", reason: "not_found" } as const;
-                    if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, ...registration.binding })) {
-                        return { status: "rejected", reason: "unauthorized" } as const;
-                    }
                     if (session.archivedAt !== null) return { status: "rejected", reason: "archived" } as const;
                     if (
                         session.publisherGeneration !== registration.publisherGeneration
@@ -1099,10 +1325,11 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
                         sessionId: registration.binding.sessionId,
                         state: "unknown",
                         activeCount: 0,
+                        preserveWake: true,
                     });
                     if (activity.status === "rejected") return activity;
                     const recipientCursors = activity.status === "applied"
-                        ? await markSessionProjectionRecipientsChanged({ tx, sessionId: registration.binding.sessionId })
+                        ? await markSessionProjectionRecipientsChanged({ tx, sessionId: registration.binding.sessionId, usageAccountingChanged: false, memoryInputsChanged: false })
                         : [];
                     return sessionRecipientPublicationResult({ ...activity, recipientCursors });
                 });

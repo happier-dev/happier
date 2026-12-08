@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { createRootLayoutFeaturesResponse, createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+vi.mock('@/utils/web/reactDomCjs', async () =>
+    (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 installDisconnectedServerSocketBoundary();
 
 installTokenStorageWebPlatformMocks({
@@ -63,8 +65,10 @@ const authEntryOptions = {
 } satisfies AuthEntryOptions;
 
 // Collect the real UI graph before the behavior deadline; no internal owner is mocked.
+await loadSyncSingletonForTests();
 await import('./OnboardingWizardSurface');
 
+/** The Home chooser's address choice opens the Welcome's connect step (one address flow on every width). */
 async function enterManualHomeAddress(screen: Awaited<ReturnType<typeof renderScreen>>) {
     const customAddress = screen.findByTestId('onboarding-wizard-relay:customUrl');
     expect(customAddress).toBeTruthy();
@@ -72,7 +76,26 @@ async function enterManualHomeAddress(screen: Awaited<ReturnType<typeof renderSc
     const next = screen.findByTestId('onboarding-wizard-primary');
     expect(next).toBeTruthy();
     await act(async () => { await next!.props.onPress(); });
-    expect(screen.findByTestId('onboarding-wizard-relay-url-input')).toBeTruthy();
+    expect(screen.findByTestId('already-use-happier.home-address')).toBeTruthy();
+}
+
+async function typeAndConnect(screen: Awaited<ReturnType<typeof renderScreen>>, address?: string) {
+    if (address !== undefined) await act(async () => {
+        screen.findByTestId('already-use-happier.home-address')?.props.onChangeText?.(address);
+    });
+    await act(async () => {
+        await screen.findByTestId('already-use-happier.home-connect')?.props.onPress?.();
+    });
+    await flushHookEffects({ cycles: 3, turns: 3 });
+}
+
+function omitDefaultHome() {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '{}');
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', '');
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', '');
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_URL', '');
+    vi.stubEnv('EXPO_PUBLIC_SERVER_URL', '');
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_CONTEXT', 'stack');
 }
 
 function withoutSyntheticTimestamps(items: readonly import('@/sync/domains/server/serverProfiles').ServerProfile[]) {
@@ -81,15 +104,14 @@ function withoutSyntheticTimestamps(items: readonly import('@/sync/domains/serve
 
 describe('first-run custom Home address connection', () => {
     const originalScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
-    let restoreLocalStorage: (() => void) | null = null;
-    let restoreWebLocks: (() => void) | null = null;
+    let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
 
     beforeEach(async () => {
-        await loadSyncSingletonForTests();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `onboarding_connect_${Date.now()}_${Math.random()}`;
-        restoreLocalStorage = installLocalStorageMock().restore;
-        restoreWebLocks = installWebLockManagerMock().restore;
+        browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev' });
         runtimeFetchMock.mockReset().mockImplementation(async () => new Response(null, { status: 404 }));
+        // The feature probe uses the platform fetch, the reachability probe runtimeFetch: one fake Home answers both.
+        vi.stubGlobal('fetch', runtimeFetchMock);
         modalAlert.mockClear();
         (await import('@/sync/domains/server/serverProfiles')).resetServerProfilesRuntimeForTests();
     });
@@ -97,17 +119,100 @@ describe('first-run custom Home address connection', () => {
     afterEach(async () => {
         standardCleanup();
         await (await import('@/sync/runtime/orchestration/connectionManager')).disconnectActiveServerConnection();
-        restoreWebLocks?.();
-        restoreLocalStorage?.();
+        browser?.restore();
+        browser = null;
+        vi.unstubAllGlobals();
         if (originalScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = originalScope;
+    });
+
+    it('opens the existing Home address step if recovery-key sign-in has no Home', async () => {
+        omitDefaultHome();
+        const { getActiveServerSnapshot, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        resetServerProfilesRuntimeForTests();
+        expect(getActiveServerSnapshot().serverUrl).toBe('');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
+            layout="portrait" initialStepId="auth_restore" authEntryOptions={authEntryOptions} /></AuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
+            await screen.pressByTestIdAsync('restore-open-manual');
+            expect(screen.findByTestId('already-use-happier.home-address')).not.toBeNull();
+            expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+        } finally {
+            await screen.unmount();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('keeps the onboarding return after signing in to the first Home', async () => {
+        omitDefaultHome();
+        const homeUrl = 'https://first-home.example.test';
+        const homeId = 'srv_first_home';
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: {
+                server: { canonicalServerUrl: homeUrl },
+                serverIdentity: { serverIdentityId: homeId },
+                auth: {
+                    keyChallenge: { v2: true },
+                    methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }],
+                },
+            },
+        });
+        const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
+        runtimeFetchMock.mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            if (url.origin !== homeUrl) return new Response(null, { status: 404 });
+            switch (url.pathname) {
+                case '/health': return Response.json({ status: 'ok' });
+                case '/v1/features': return Response.json(features);
+                case '/v1/auth/challenge': return Response.json({
+                    challengeId: 'first-home-challenge',
+                    nonce: 'nonce',
+                    issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: homeUrl, serverIdentityId: homeId },
+                });
+                case '/v1/auth': return Response.json({ token });
+                case '/v1/auth/ping': return Response.json({});
+                case '/v1/account/encryption': return Response.json({ mode: 'e2ee', updatedAt: 0 });
+                default: return new Response(null, { status: 404 });
+            }
+        });
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { getActiveServerSnapshot, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
+        resetServerProfilesRuntimeForTests();
+        expect(getActiveServerSnapshot().serverUrl).toBe('');
+        await vi.waitFor(() => expect(readUsableHomeServerIds()).toEqual([]));
+        const abandon = vi.fn();
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
+            layout="portrait" initialStepId="connect_home" initialServerUrl={homeUrl}
+            authEntryOptions={authEntryOptions} onAbandonAuthentication={abandon} /></AuthProvider>);
+        try {
+            await typeAndConnect(screen);
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).not.toBeNull());
+            await screen.pressByTestIdAsync('welcome-scan-existing-home');
+            await screen.pressByTestIdAsync('welcome-home-key');
+            await act(async () => { screen.findByTestId('restore-manual-secret-input')?.props.onChangeText('A'.repeat(43)); });
+            await screen.pressByTestIdAsync('restore-manual-submit');
+            await vi.waitFor(() => expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain(homeUrl + '/v1/auth'));
+            await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe(homeId));
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(abandon).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            vi.unstubAllEnvs();
+        }
     });
 
     it('keeps an unreachable typed address and does not adopt or focus it', async () => {
         const { listServerProfiles, getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
         const beforeProfiles = listServerProfiles();
         const beforeFocus = getActiveServerSnapshot();
-        const { OnboardingWizardSurface } = await import('./OnboardingWizardSurface');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
             layout: 'portrait',
             isDesktopShell: true,
@@ -115,23 +220,16 @@ describe('first-run custom Home address connection', () => {
             authEntryOptions,
         }));
         await enterManualHomeAddress(screen);
-        const input = screen.findByTestId('onboarding-wizard-relay-url-input');
-        expect(input).toBeTruthy();
-        await act(async () => {
-            input?.props.onChangeText?.('https://unreachable-home.example.test');
-        });
-        await act(async () => {
-            await screen.findByTestId('onboarding-wizard-primary')?.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        await typeAndConnect(screen, 'https://unreachable-home.example.test');
 
         expect(runtimeFetchMock.mock.calls.some(([url]) => String(url) === 'https://unreachable-home.example.test/health')).toBe(true);
-        expect(screen.findByTestId('onboarding-wizard-relay-url-input')?.props.value).toBe('https://unreachable-home.example.test');
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.home-address-error')).toBeTruthy());
+        expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe('https://unreachable-home.example.test');
         expect(withoutSyntheticTimestamps(listServerProfiles())).toEqual(withoutSyntheticTimestamps(beforeProfiles));
         expect(getActiveServerSnapshot()).toMatchObject({ serverId: beforeFocus.serverId, serverUrl: beforeFocus.serverUrl });
     });
 
-    it('adopts a reachable entered Home and focuses its returned profile before continuing', async () => {
+    it('adopts a reachable entered Home and continues to that Home\'s own sign-in', async () => {
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
             const url = String(input);
             if (url.endsWith('/health')) {
@@ -147,28 +245,26 @@ describe('first-run custom Home address connection', () => {
             }
             return new Response(null, { status: 404 });
         });
-        const { listServerProfiles, getActiveServerSnapshot, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
         const beforeProfiles = listServerProfiles();
-        const { OnboardingWizardSurface } = await import('./OnboardingWizardSurface');
-        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>{React.createElement(OnboardingWizardSurface, {
             layout: 'portrait',
             isDesktopShell: true,
             initialStepId: 'relay_select',
             authEntryOptions,
-        }));
+        })}</AuthProvider>);
         await enterManualHomeAddress(screen);
-        await act(async () => {
-            screen.findByTestId('onboarding-wizard-relay-url-input')?.props.onChangeText?.('https://connected-home.example.test');
-        });
-        await act(async () => {
-            await screen.findByTestId('onboarding-wizard-primary')?.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        await typeAndConnect(screen, 'https://connected-home.example.test');
 
         const added = listServerProfiles().filter((profile) => !beforeProfiles.some((existing) => existing.id === profile.id));
         expect(added).toHaveLength(1);
         expect(added[0]).toMatchObject({ serverUrl: 'https://connected-home.example.test', serverIdentityId: 'srv_onboarding_connected' });
-        expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeId(added[0]!));
+        // The Home's own sign-in follows in the same step; the add-a-Home owner focuses it once signed in.
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());
+        const context = screen.findByTestId('welcome-home-context');
+        expect(context?.props.accessibilityLabel).toBe('https://connected-home.example.test');
     });
 
     it.each(['typed', 'supplied'] as const)('connects a %s Directory-capable Home without selecting it as the sign-in service', async (entry) => {
@@ -186,7 +282,8 @@ describe('first-run custom Home address connection', () => {
         const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
         const { selectAccountServiceEndpoint } = await import('@/sync/ops/accountDirectory/selectAccountServiceEndpoint');
         const { useAccountServiceEntryOptions } = await import('@/components/account/auth/useAccountServiceEntryOptions');
-        const { OnboardingWizardSurface } = await import('./OnboardingWizardSurface');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         function Entry() {
             const accountServiceEntry = useAccountServiceEntryOptions();
             return <OnboardingWizardSurface
@@ -198,19 +295,14 @@ describe('first-run custom Home address connection', () => {
                 onAccountDirectoryKeyResult={vi.fn()}
             />;
         }
-        const screen = await renderScreen(<Entry />);
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><Entry /></AuthProvider>);
         await enterManualHomeAddress(screen);
-        if (entry === 'typed') await act(async () => {
-            screen.findByTestId('onboarding-wizard-relay-url-input')?.props.onChangeText?.(endpointUrl);
-        });
-        await act(async () => {
-            await screen.findByTestId('onboarding-wizard-primary')?.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 3, turns: 3 });
+        // A supplied address is already in the field; a typed one is entered there.
+        await typeAndConnect(screen, entry === 'typed' ? endpointUrl : undefined);
 
         expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
-        expect(profiles.listServerProfiles()).toHaveLength(beforeProfiles.length + 1);
-        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(endpointUrl);
         expect(modalAlert).not.toHaveBeenCalled();
+        expect(profiles.listServerProfiles()).toHaveLength(beforeProfiles.length + 1);
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());
     });
 });

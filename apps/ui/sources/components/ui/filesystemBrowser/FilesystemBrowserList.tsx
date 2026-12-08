@@ -1,17 +1,18 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
-import { resolveFilesystemErrorReason } from './filesystemErrorReason';
+import { isFilesystemErrorRetryable, resolveFilesystemErrorReason } from './filesystemErrorReason';
 
 import type { FilesystemBrowserListProps } from './filesystemBrowserTypes';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListProps } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 
 const FILESYSTEM_BROWSER_ESTIMATED_ITEM_SIZE = 38;
 const FILESYSTEM_BROWSER_VIEWABILITY = { itemVisiblePercentThreshold: 0 } as const;
@@ -19,6 +20,13 @@ type FilesystemBrowserListNode = FilesystemBrowserListProps['nodes'][number];
 
 export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(props: FilesystemBrowserListProps): React.ReactElement {
     const { theme } = useUnistyles();
+    const bottomClearance = useFloatingChromeClearance();
+    const contentContainerStyle = React.useMemo(() => {
+        if (bottomClearance === 0) return props.contentContainerStyle;
+        const style = StyleSheet.flatten(props.contentContainerStyle);
+        const padding = style?.paddingBottom ?? style?.paddingVertical ?? style?.padding;
+        return [props.contentContainerStyle, { paddingBottom: bottomClearance + (typeof padding === 'number' ? padding : 0) }];
+    }, [bottomClearance, props.contentContainerStyle]);
     // A supplied empty-state node is the root's voice only while it is rendered, i.e. with no rows listed.
     // Once rows are shown, a failed refresh is named by the line header above them.
     const emptyStateOwnsRoot = props.listEmpty != null && props.nodes.length === 0;
@@ -48,7 +56,8 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
                 title={t('files.pane.rootErrorTitleUnnamed')}
                 reason={props.rootErrorReason ?? resolveFilesystemErrorReason(props.rootError)}
                 diagnosticCode={props.rootError}
-                action={{ label: props.inlineRetryLabel, onPress: props.retryRoot }}
+                action={isFilesystemErrorRetryable(props.rootError)
+                    ? { label: props.inlineRetryLabel, onPress: props.retryRoot } : undefined}
             />
         ) : null
     ), [emptyStateOwnsRoot, props.inlineRetryLabel, props.listHeaderTestID, props.loadingLabel, props.retryRoot, props.rootError, props.rootErrorReason, showRootLoadingHeader, theme.colors.text.secondary]);
@@ -89,13 +98,16 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
         })
     ), [props.nodes.length, props.renderRow]);
 
+    // A tree owns only its rows (axe aria-required-children): the page's header, empty state and footer stand beside them.
+    const webTree = Platform.OS === 'web' && props.treeRole === true;
     if (props.presentation === 'inline') {
+        const rows = props.nodes.map((node, index) => (
+            <React.Fragment key={keyExtractor(node)}>{renderItem({ item: node, index })}</React.Fragment>
+        ));
         return (
-            <View style={props.style} {...(Platform.OS === 'web' && props.treeRole ? { role: 'tree' as const } : {})}>
+            <View {...{ dataSet: props.treeDataSet }} style={props.style}>
                 {listHeaderComponent}
-                {props.nodes.map((node, index) => (
-                    <React.Fragment key={keyExtractor(node)}>{renderItem({ item: node, index })}</React.Fragment>
-                ))}
+                {webTree && rows.length > 0 ? <View role="tree">{rows}</View> : rows}
                 {props.nodes.length === 0 ? props.listEmpty : null}
                 {props.listFooter ?? null}
             </View>
@@ -107,9 +119,10 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
     const list = (
         <VirtualizedList<FilesystemBrowserListNode>
             data={props.nodes}
+            {...(webTree ? { itemsRole: 'tree' as const } : {})}
             keyExtractor={keyExtractor}
             style={props.style}
-            contentContainerStyle={props.contentContainerStyle}
+            contentContainerStyle={contentContainerStyle}
             extraData={props.extraData}
             ListHeaderComponent={listHeaderComponent}
             ListFooterComponent={props.listFooter ?? null}
@@ -131,7 +144,5 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
             ref={props.listRef}
         />
     );
-    return props.treeRole ? (
-        <View style={{ flex: 1, minHeight: 0 }} {...(Platform.OS === 'web' ? { role: 'tree' as const } : {})}>{list}</View>
-    ) : list;
+    return props.treeRole ? <View {...{ dataSet: props.treeDataSet }} style={{ flex: 1, minHeight: 0 }}>{list}</View> : list;
 });

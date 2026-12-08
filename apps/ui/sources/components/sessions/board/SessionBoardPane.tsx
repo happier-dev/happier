@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useSessionVisualPresentationActive } from './useSessionVisualPresentationActive';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -8,7 +9,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import {
     type SessionBoardMountHost,
-    type SessionBoardPrimaryMountResolver,
     type SessionBoardSnapshot,
 } from '@/sync/domains/session/board';
 
@@ -21,11 +21,8 @@ import { useSessionBoardHostActionBindings } from './useSessionBoardHostActionBi
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import type { CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { useSessionCompanionController } from '@/components/sessions/companion/state/useSessionCompanionController';
-import {
-    applySessionCompanionMutationWithNotice,
-    buildSessionPresentationNoticeKeyPrefix,
-    showSessionBoardItemInCompanion,
-} from '@/components/sessions/companion/presentation/sessionCompanionPresentationAdapter';
+import { applySessionCompanionHumanIntent, showSessionCompanionItem } from '@/components/sessions/companion/presentation/sessionCompanionHumanAction';
+import { buildSessionPresentationNoticeKeyPrefix } from '@/components/sessions/companion/presentation/sessionCompanionPresentationAdapter';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -51,7 +48,6 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 const NOOP_OPEN_COMPANION = () => {};
-const NO_PRIMARY_MOUNT: SessionBoardPrimaryMountResolver = () => null;
 
 export type SessionBoardPaneProps = Readonly<{
     sessionId: string;
@@ -59,7 +55,6 @@ export type SessionBoardPaneProps = Readonly<{
     /** The captured Home for this Session; Board never consults the focused Home. */
     serverId?: string | null;
     host: SessionBoardMountHost;
-    resolvePrimaryHost: SessionBoardPrimaryMountResolver;
     pluginRuntime?: SessionPluginRuntimeState;
     callerHostedHtmlRuntime?: CallerHostedHtmlRuntime;
     density: SessionWidgetDensity;
@@ -95,21 +90,13 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
         [props.serverId, props.sessionId],
     );
     const mounted = useMountedSessionBoardController(boardAddress);
-    // Opening an item here is the person's latest placement, so a "Show here" request for its
-    // transcript reply is taken back and this host runs it.
-    const releaseInlineTranscriptItem = mounted?.releaseInlineTranscriptItem;
-    const onOpenItemHere = props.onOpenItemHere;
-    const openItemHere = React.useMemo(() => onOpenItemHere
-        ? (itemId: string) => {
-            releaseInlineTranscriptItem?.(itemId);
-            onOpenItemHere(itemId);
-        }
-        : undefined, [onOpenItemHere, releaseInlineTranscriptItem]);
+    const openItemHere = props.onOpenItemHere;
     const acquireContent = mounted?.acquireContent;
+    const presented = useSessionVisualPresentationActive();
     React.useEffect(() => {
-        if (props.retained) return;
+        if (props.retained || !presented) return;
         return acquireContent?.();
-    }, [acquireContent, props.retained]);
+    }, [acquireContent, presented, props.retained]);
     const binding = mounted?.binding ?? null;
     const controller = mounted?.controller ?? null;
     const actions = mounted?.actions ?? null;
@@ -128,30 +115,22 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
     const companionWidgetIds = React.useMemo(() => new Set(
         companion.preference.items.flatMap((item) => item.kind === 'widget' ? [item.widgetId] : []),
     ), [companion.preference.items]);
-    const companionNoticeKeyPrefix = React.useMemo(() => buildSessionPresentationNoticeKeyPrefix(
-        normalizeSessionAddress(props.serverId ?? null, props.sessionId),
-        props.sessionId,
-    ), [props.serverId, props.sessionId]);
     const addToCompanion = React.useCallback((itemId: string) => {
         if (!companionReveal) return;
-        showSessionBoardItemInCompanion({
-            companion,
-            publishNotice: publishPresentationNotice,
-            noticeKeyPrefix: companionNoticeKeyPrefix,
-            itemId,
+        void showSessionCompanionItem({
+            address: boardAddress,
+            companion, publishNotice: publishPresentationNotice,
+            noticeKeyPrefix: buildSessionPresentationNoticeKeyPrefix(boardAddress, props.sessionId),
+            item: { kind: 'widget', widgetId: itemId },
             revealAfterMutation: companionReveal.revealAfterMutation,
         });
-    }, [companion, companionNoticeKeyPrefix, companionReveal]);
+    }, [boardAddress, companion, companionReveal, props.sessionId]);
     const removeFromCompanion = React.useCallback((itemId: string) => {
-        applySessionCompanionMutationWithNotice({
-            companion,
-            publishNotice: publishPresentationNotice,
-            noticeKeyPrefix: companionNoticeKeyPrefix,
-            kind: 'companion.item.remove',
-            message: t('sessionBoard.companion.notices.removed'),
-            apply: (current) => current.removeItem({ kind: 'widget', widgetId: itemId }),
+        void applySessionCompanionHumanIntent({
+            address: boardAddress,
+            intent: { kind: 'companion.item.remove', item: { kind: 'widget', widgetId: itemId } },
         });
-    }, [companion, companionNoticeKeyPrefix]);
+    }, [boardAddress]);
     const navigationOnly = props.interaction === 'navigation';
     const retained = props.retained === true;
     // The compact sidebar and a retained background tab are read-only for
@@ -315,13 +294,11 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
                 controller={controller}
                 host={props.host}
                 // A host that cannot reach its Home runs nothing.
-                resolvePrimaryHost={snapshot.reachability === 'offline' ? NO_PRIMARY_MOUNT : props.resolvePrimaryHost}
                 density={props.density}
                 layout={props.layout}
                 resolveActionBinding={resolveActionBinding}
                 navigationOnly={navigationOnly}
                 retained={retained}
-                onBodyEligibilityChange={mounted?.onBodyEligibilityChange}
                 {...(interactive && mounted ? {
                     onViewFocusTargetChange: mounted.onViewFocusTargetChange,
                     onViewActionsFocusTargetChange: mounted.onViewActionsFocusTargetChange,

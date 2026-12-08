@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1, PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginCollectionContentEnvelopeV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationRequestV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionProjectionV1Schema, assertPluginCollectionContentEnvelopeForModeV1, encodePluginCollectionIndexSortKeyV1, getPluginCollectionScalarKindV1, measurePluginCollectionMutationRequestEncodedBytesV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionMutationErrorCodeV1, type PluginCollectionMutationErrorV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestV1, type PluginCollectionMutationResultV1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, type PluginCollectionForgetResultV1, type PluginCollectionProjectionV1, type PluginCollectionRelationRestrictionContinuationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
@@ -9,7 +9,7 @@ import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/acti
 import { type PluginCollectionRelationV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 
-import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isPrismaErrorCode } from "@/storage/db";
@@ -26,16 +26,12 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import type { PluginCollectionHostReferenceKind } from "./hostReferences";
 import {
     findPluginCollectionBatchQuotaIncompatibility,
-    findPluginCollectionMutationQuotaIncompatibility,
     measurePluginCollectionStoredRowEncodedBytes as measureStoredRowEncodedBytes,
-    readPluginCollectionAccountUsageInTx,
-    readPluginCollectionPrefixQuotaUsageInTx,
     PluginCollectionQuotaCensusInconsistencyError,
-    type PluginCollectionPrefixQuotaPolicy,
-    type PluginCollectionPrefixQuotaUsage,
     type PluginCollectionQuotaIncompatibility,
-    type PluginCollectionQuotaPolicy,
 } from "./quota";
+import { createPluginCollectionMutationQuotaInTx, type PluginCollectionQuotaRowWrite } from './mutationQuota';
+import { endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
 
 export { measurePluginCollectionStoredRowEncodedBytes } from "./quota";
 
@@ -86,72 +82,6 @@ type RelationRestriction = Readonly<{
     dependentCount: number;
     continuation: PluginCollectionRelationRestrictionContinuationV1;
 }>;
-
-function quotaPolicyIdentity(input: Readonly<{
-    pluginId: string;
-    collectionId: string;
-    contractDigest: string;
-}>): string {
-    return `${input.pluginId}\u0000${input.collectionId}\u0000${input.contractDigest}`;
-}
-
-function collectPluginCollectionQuotaPolicies(input: Readonly<{
-    usages: readonly Awaited<ReturnType<typeof readPluginCollectionAccountUsageInTx>>[];
-    resolved: readonly ResolvedWritableCollection[];
-}>): Readonly<{
-    collections: readonly PluginCollectionQuotaPolicy[];
-    prefixes: readonly PluginCollectionPrefixQuotaPolicy[];
-}> {
-    const contracts = new Map<string, Readonly<{
-        id: string;
-        contract: NormalizedPluginAccountCollectionContractV1;
-    }>>();
-    const add = (candidate: Readonly<{
-        id: string;
-        contract: NormalizedPluginAccountCollectionContractV1;
-    }>): void => {
-        const identity = quotaPolicyIdentity(candidate.contract);
-        const existing = contracts.get(identity);
-        if (existing && existing.id !== candidate.id) {
-            throw new PluginCollectionQuotaCensusInconsistencyError(
-                "Collection quota policy has two immutable contract records for one digest.",
-            );
-        }
-        contracts.set(identity, candidate);
-    };
-    for (const usage of input.usages) {
-        for (const persisted of usage.contracts.values()) {
-            add({
-                id: persisted.id,
-                contract: readMaterializedPluginCollectionContract(persisted as StoredCollectionContract),
-            });
-        }
-    }
-    for (const current of input.resolved) {
-        add({ id: current.contractId, contract: current.contract });
-    }
-    const materialized = [...contracts.values()].sort((left, right) => (
-        left.contract.pluginId.localeCompare(right.contract.pluginId)
-        || left.contract.collectionId.localeCompare(right.contract.collectionId)
-        || left.contract.contractDigest.localeCompare(right.contract.contractDigest)
-    ));
-    return {
-        collections: materialized.map(({ contract }) => ({
-            pluginId: contract.pluginId,
-            collectionId: contract.collectionId,
-            quota: contract.quota,
-        })),
-        prefixes: materialized.map(({ id, contract }) => ({
-            pluginId: contract.pluginId,
-            collectionId: contract.collectionId,
-            contractId: id,
-            contractDigest: contract.contractDigest,
-            quota: contract.quota,
-            schema: contract.schema,
-            indexes: contract.indexes,
-        })),
-    };
-}
 
 function rethrowPluginCollectionQuotaCensusError(error: unknown): never {
     if (
@@ -783,7 +713,7 @@ export async function preparePluginCollectionDerivedStateForPromotionInTx(input:
         }
         await input.tx.pluginCollectionIndexState.update({
             where: { id: state.id },
-            data: { buildState: "building", indexedThroughRevision: null },
+            data: { buildState: "building", indexedThroughRevision: null, quotaPrefixCounts: {} },
         });
         await input.tx.pluginCollectionIndexEntry.deleteMany({ where: { indexStateId: state.id } });
     }
@@ -886,7 +816,7 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
 
 function conflictFor(input: Readonly<{
     operation: PluginCollectionMutationOperationV1;
-    existing: ExistingRow | undefined;
+    existing: Pick<ExistingRow, 'revision' | 'deletedAt'> | undefined;
     absenceEpoch: number;
 }>): Readonly<{ rowId: string; revision: number | null; deleted: boolean }> | null {
     const existing = input.existing;
@@ -930,18 +860,24 @@ export async function replaceIndexEntriesForRowTx(input: Readonly<{
     rowId: string;
     revision: number;
     projection: PluginCollectionProjectionV1 | null;
-}>): Promise<void> {
+    skipDelete?: boolean;
+}>): Promise<readonly PluginCollectionIndexEntryWrite[]> {
     const entries = buildPluginCollectionIndexEntries(input);
+    const stateIds: string[] = [];
     for (const index of input.resolved.contract.indexes) {
         const state = input.resolved.indexStates.find((candidate) => candidate.indexId === index.id);
         if (!state) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
+        stateIds.push(state.id);
+    }
+    if (!input.skipDelete && stateIds.length > 0) {
         await input.tx.pluginCollectionIndexEntry.deleteMany({
-            where: { indexStateId: state.id, rowId: input.rowId },
+            where: { indexStateId: { in: stateIds }, rowId: input.rowId },
         });
     }
     if (entries.length > 0) {
         await input.tx.pluginCollectionIndexEntry.createMany({ data: [...entries] });
     }
+    return entries;
 }
 
 function hostRelationTargetKind(hostKind: PluginCollectionHostReferenceKind): string {
@@ -981,6 +917,18 @@ function deriveRelationEdges(input: Readonly<{
         }
     }
     return edges;
+}
+
+/** Rebuilds the bounded write plan from the same rows after promotion preflight. */
+export function derivePluginCollectionRelationReplacement(input: Readonly<{
+    contract: NormalizedPluginAccountCollectionContractV1;
+    changes: readonly RelationRowChange[];
+}>): PluginCollectionPreparedRelationReplacement {
+    const sourceRowDbIds = input.changes.map((change) => change.rowDbId);
+    if (new Set(sourceRowDbIds).size !== sourceRowDbIds.length) {
+        throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+    }
+    return { sourceRowDbIds, edges: deriveRelationEdges(input) };
 }
 
 function boundedChunks<T>(items: readonly T[], maximumSize: number): T[][] {
@@ -1024,6 +972,38 @@ async function validateCollectionRelationTargetsInTx(input: Readonly<{
                 throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
             }
         }
+    }
+}
+
+/** A migration can carry a current host relation without gaining authority to create one. */
+async function validateRetainedHostRelationsInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    edges: readonly PluginCollectionPreparedRelationEdge[];
+}>): Promise<void> {
+    const hostEdges = input.edges.flatMap(edge => edge.relation.kind === "host" ? [{
+        sourceRowDbId: edge.change.rowDbId,
+        sourceRevision: edge.change.revision - 1,
+        relationId: edge.relation.id,
+        targetKind: hostRelationTargetKind(edge.relation.hostKind),
+        targetRowId: edge.targetRowId,
+    }] : []);
+    if (hostEdges.length === 0) return;
+    const retained = await input.tx.pluginCollectionRelation.findMany({
+        where: {
+            accountId: input.accountId,
+            sourceRowDbId: { in: [...new Set(hostEdges.map(edge => edge.sourceRowDbId))] },
+            targetKind: { in: [...new Set(hostEdges.map(edge => edge.targetKind))] },
+            deletedAt: null,
+        },
+        select: { sourceRowDbId: true, sourceRevision: true, relationId: true, targetKind: true, targetRowId: true },
+    });
+    const identity = (edge: typeof retained[number]) => JSON.stringify([
+        edge.sourceRowDbId, edge.sourceRevision, edge.relationId, edge.targetKind, edge.targetRowId,
+    ]);
+    const retainedIdentities = new Set(retained.map(identity));
+    if (hostEdges.some(edge => !retainedIdentities.has(identity(edge)))) {
+        throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
 }
 
@@ -1132,17 +1112,39 @@ async function assertNoPersistedRelationUniquenessCollisionInTx(input: Readonly<
 export async function preparePluginCollectionRelationReplacementInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    actorAccountId?: string;
     contract: NormalizedPluginAccountCollectionContractV1;
     changes: readonly RelationRowChange[];
     maximumBatchRows: number;
     authentication: SessionAccessAuthentication | undefined;
-    skipPersistedUniqueRelationCollisionCheck?: boolean;
+    candidatePromotion?: true;
 }>): Promise<PluginCollectionPreparedRelationReplacement> {
-    const sourceRowDbIds = input.changes.map((change) => change.rowDbId);
-    if (new Set(sourceRowDbIds).size !== sourceRowDbIds.length) {
-        throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+    const prepared = derivePluginCollectionRelationReplacement(input);
+    const { sourceRowDbIds, edges } = prepared;
+    if (input.actorAccountId !== undefined && input.actorAccountId !== input.accountId && input.contract.relations.length > 0) {
+        // A grantee may preserve relations, but cannot probe the owner's private
+        // Collection or host targets (including private uniqueness collisions).
+        // Compare only the admitted source rows' existing edges, then retain them
+        // without resolving targets in the owner's authority.
+        const edgeIdentity = (sourceRowDbId: string, relationId: string, targetRowId: string | null) =>
+            JSON.stringify([sourceRowDbId, relationId, targetRowId]);
+        const retained = new Set(edges.map(edge => edgeIdentity(edge.change.rowDbId, edge.relation.id, edge.targetRowId)));
+        let existingCount = 0;
+        for (const rowDbIds of boundedChunks(sourceRowDbIds, input.maximumBatchRows)) {
+            const existing = await input.tx.pluginCollectionRelation.findMany({
+                where: { sourceRowDbId: { in: rowDbIds }, deletedAt: null },
+                select: { sourceRowDbId: true, relationId: true, targetRowId: true },
+            });
+            existingCount += existing.length;
+            if (existing.some(edge => !retained.has(edgeIdentity(edge.sourceRowDbId, edge.relationId, edge.targetRowId)))) {
+                throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
+            }
+        }
+        if (existingCount !== retained.size) {
+            throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
+        }
+        return { sourceRowDbIds, edges };
     }
-    const edges = deriveRelationEdges({ contract: input.contract, changes: input.changes });
     await validateCollectionRelationTargetsInTx({
         tx: input.tx,
         accountId: input.accountId,
@@ -1150,15 +1152,19 @@ export async function preparePluginCollectionRelationReplacementInTx(input: Read
         edges,
         maximumBatchRows: input.maximumBatchRows,
     });
-    await validateHostRelationTargetsInTx({
-        tx: input.tx,
-        accountId: input.accountId,
-        edges,
-        maximumBatchRows: input.maximumBatchRows,
-        authentication: input.authentication,
-    });
+    if (input.candidatePromotion) {
+        await validateRetainedHostRelationsInTx({ tx: input.tx, accountId: input.accountId, edges });
+    } else {
+        await validateHostRelationTargetsInTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            edges,
+            maximumBatchRows: input.maximumBatchRows,
+            authentication: input.authentication,
+        });
+    }
     assertCandidateRelationUniqueness({ edges });
-    if (input.skipPersistedUniqueRelationCollisionCheck !== true) {
+    if (!input.candidatePromotion) {
         await assertNoPersistedRelationUniquenessCollisionInTx({
             tx: input.tx,
             accountId: input.accountId,
@@ -1270,6 +1276,7 @@ export async function materializePluginCollectionRelationReplacementInTx(input: 
 export async function replaceRelationEdgesForRowsTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    actorAccountId?: string;
     resolved: ResolvedWritableCollection;
     changes: readonly RelationRowChange[];
     maximumBatchRows: number;
@@ -1278,6 +1285,7 @@ export async function replaceRelationEdgesForRowsTx(input: Readonly<{
     const prepared = await preparePluginCollectionRelationReplacementInTx({
         tx: input.tx,
         accountId: input.accountId,
+        actorAccountId: input.actorAccountId,
         contract: input.resolved.contract,
         changes: input.changes,
         maximumBatchRows: input.maximumBatchRows,
@@ -1382,6 +1390,8 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     accountId: string;
     resolved: ResolvedWritableCollection;
     targetRowIds: readonly string[];
+    beforeRowChange: (change: Readonly<{ resolved: ResolvedWritableCollection; rowId: string }>) => Promise<void>;
+    afterRowChange: (change: PluginCollectionQuotaRowWrite) => void;
 }>): Promise<readonly Readonly<{
     resolved: ResolvedWritableCollection;
     rowDbId: string;
@@ -1405,7 +1415,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             { sourceRowId: "asc" },
             { targetRowId: "asc" },
         ],
-        take: 201,
+        take: PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1 + 1,
         select: {
             sourcePluginId: true,
             sourceCollectionId: true,
@@ -1521,7 +1531,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     const firstRestriction = restrictions[0];
     if (firstRestriction) {
         throw new PluginCollectionMutationOperationError("collection_relation_restricted", {
-            dependentCount: Math.min(restrictions.length, 200),
+            dependentCount: Math.min(restrictions.length, PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1),
             continuation: {
                 pluginId: firstRestriction.sourcePluginId,
                 collectionId: firstRestriction.sourceCollectionId,
@@ -1541,7 +1551,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     }
     // A known restriction is actionable even when the bounded incoming page
     // overflows. Only automatic nullification requires the complete edge set.
-    if (incoming.length > 200) {
+    if (incoming.length > PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1) {
         throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
 
@@ -1582,6 +1592,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             contract: pending.sourceContract,
         });
         const revision = advancePluginCollectionRevision(pending.sourceRow.revision);
+        await input.beforeRowChange({ resolved, rowId: pending.sourceRow.rowId });
         await input.tx.pluginCollectionRow.update({
             where: { id: pending.sourceRow.id },
             data: { revision },
@@ -1605,13 +1616,15 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
         if (projectionUpdate.count !== pending.fields.size) {
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
-        await replaceIndexEntriesForRowTx({
+        const indexEntries = await replaceIndexEntriesForRowTx({
             tx: input.tx,
             resolved,
             rowId: pending.sourceRow.rowId,
             revision,
             projection,
         });
+        input.afterRowChange({ resolved, rowId: pending.sourceRow.rowId,
+            contentEnvelope: pending.sourceRow.contentEnvelope, projection, indexEntries });
         await replaceRelationEdgesForRowTx({
             tx: input.tx,
             accountId: input.accountId,
@@ -1664,18 +1677,21 @@ export async function updateIndexReadinessInTx(input: Readonly<{
     resolved: ResolvedWritableCollection;
 }>): Promise<void> {
     if (input.resolved.indexStates.length === 0) return;
-    const revision = await input.tx.pluginCollectionRow.aggregate({
+    const latest = await input.tx.pluginCollectionRow.findFirst({
         where: {
             accountId: input.accountId,
             pluginId: input.resolved.contract.pluginId,
             collectionId: input.resolved.contract.collectionId,
             deletedAt: null,
         },
-        _max: { revision: true },
+        // All matches have deletedAt = null. Naming that constant ordering
+        // lets PostgreSQL use the nullable live-index prefix for revision too.
+        orderBy: [{ deletedAt: 'desc' }, { revision: 'desc' }],
+        select: { revision: true },
     });
     await input.tx.pluginCollectionIndexState.updateMany({
         where: { id: { in: input.resolved.indexStates.map((state) => state.id) } },
-        data: { indexedThroughRevision: revision._max.revision ?? 0 },
+        data: { indexedThroughRevision: latest?.revision ?? 0 },
     });
 }
 
@@ -1687,6 +1703,7 @@ type PluginCollectionMutationInTxResult =
 async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    actorAccountId?: string;
     request: PluginCollectionMutationRequestV1;
     resolved: ResolvedWritableCollection;
     deployment: PluginDataCollectionsCapabilities;
@@ -1699,10 +1716,22 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
      * collections keep their exact hints.
      */
     physicallyRetiresRequestedRow?: boolean;
+    resourcePromotionRowId?: string;
 }>): Promise<PluginCollectionMutationInTxResult> {
     const resolved = input.resolved;
     const operations = input.request.operations;
-    const rowIds = operations.map((operation) => operation.rowId);
+    const rowIds: string[] = [];
+    const siblingRowsByCollection = new Map<string, string[]>();
+    for (const operation of operations) {
+        if (operation.kind === 'assert' && operation.collectionId !== undefined
+            && operation.collectionId !== resolved.contract.collectionId) {
+            const rowIds = siblingRowsByCollection.get(operation.collectionId);
+            if (rowIds === undefined) siblingRowsByCollection.set(operation.collectionId, [operation.rowId]);
+            else rowIds.push(operation.rowId);
+        } else {
+            rowIds.push(operation.rowId);
+        }
+    }
     const existingRows = await input.tx.pluginCollectionRow.findMany({
         where: {
             accountId: input.accountId,
@@ -1710,9 +1739,23 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             collectionId: resolved.contract.collectionId,
             rowId: { in: rowIds },
         },
-        select: { id: true, rowId: true, revision: true, deletedAt: true },
+        select: { id: true, rowId: true, revision: true, deletedAt: true, contentEnvelope: true },
     });
     const existingByRowId = new Map(existingRows.map((row) => [row.rowId, row]));
+    // Sibling assertions use the same Account mutation fence as the write.
+    // Read only their revision metadata in one set lookup under that fence.
+    const siblingRows = siblingRowsByCollection.size === 0 ? [] : await input.tx.pluginCollectionRow.findMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: resolved.contract.pluginId,
+            OR: Array.from(siblingRowsByCollection, ([collectionId, rowIds]) => ({
+                collectionId,
+                rowId: { in: rowIds },
+            })),
+        },
+        select: { collectionId: true, rowId: true, revision: true, deletedAt: true },
+    });
+    const siblingByRow = new Map(siblingRows.map(row => [JSON.stringify([row.collectionId, row.rowId]), row]));
     const absenceEpoch = await input.tx.pluginCollectionAbsenceEpoch.findUnique({
         where: { accountId_pluginId_collectionId: {
             accountId: input.accountId,
@@ -1723,11 +1766,18 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     });
     const currentAbsenceEpoch = absenceEpoch?.epoch ?? 0;
     const conflicts = operations
-        .map((operation) => conflictFor({
-            operation,
-            existing: existingByRowId.get(operation.rowId),
-            absenceEpoch: currentAbsenceEpoch,
-        }))
+        .map((operation) => {
+            const collectionId = operation.kind === 'assert' ? operation.collectionId : undefined;
+            const sibling = collectionId !== undefined && collectionId !== resolved.contract.collectionId;
+            const conflict = conflictFor({
+                operation,
+                existing: sibling
+                    ? siblingByRow.get(JSON.stringify([collectionId, operation.rowId]))
+                    : existingByRowId.get(operation.rowId),
+                absenceEpoch: currentAbsenceEpoch,
+            });
+            return conflict !== null && sibling ? { ...conflict, collectionId } : conflict;
+        })
         .filter((conflict): conflict is NonNullable<typeof conflict> => conflict !== null);
     if (conflicts.length > 0) {
         const result = { status: "conflict" as const, conflicts };
@@ -1735,30 +1785,23 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         return result;
     }
 
-    let beforeQuotaUsage: Awaited<ReturnType<typeof readPluginCollectionAccountUsageInTx>>;
-    let beforeQuotaPolicies: ReturnType<typeof collectPluginCollectionQuotaPolicies>;
-    let beforePrefixUsage: PluginCollectionPrefixQuotaUsage;
+    const quota = createPluginCollectionMutationQuotaInTx(input);
+    const changedRowIds = operations.filter(operation => operation.kind !== "assert").map(operation => operation.rowId);
+    let previousIndexEntries: readonly { indexStateId: string; encodedSortKey: Uint8Array }[] = [];
     try {
-        beforeQuotaUsage = await readPluginCollectionAccountUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            deployment: input.deployment,
-        });
-        beforeQuotaPolicies = collectPluginCollectionQuotaPolicies({
-            usages: [beforeQuotaUsage],
-            resolved: [resolved],
-        });
-        beforePrefixUsage = await readPluginCollectionPrefixQuotaUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            usage: beforeQuotaUsage,
-            policies: beforeQuotaPolicies.prefixes,
-        });
+        const beforeSnapshot = await quota.captureBefore([{ pluginId: resolved.contract.pluginId, collectionId: resolved.contract.collectionId,
+            rowIds: changedRowIds,
+            indexStateIds: resolved.indexStates.map(state => state.id) }]);
+        previousIndexEntries = beforeSnapshot.indexEntries;
     } catch (error) {
         rethrowPluginCollectionQuotaCensusError(error);
     }
 
     const results: Array<{ rowId: string; revision: number; deleted: boolean }> = [];
+    // Capture both sides of membership before replacing index entries. Keys
+    // already belong to the server-readable projection; private bodies never
+    // enter the invalidation. Assertions do not publish changes.
+    const currentIndexEntries: PluginCollectionIndexEntryWrite[] = [];
     const relationChanges: RelationRowChange[] = [];
     // One resolved contract serves the whole batch: prepare its validators once
     // here, not per field per row inside the write transaction.
@@ -1774,6 +1817,13 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             existing ? existing.revision : currentAbsenceEpoch,
         );
         if (operation.kind === "put") {
+            const previousContent = existing?.contentEnvelope;
+            const previousResource = previousContent !== null && typeof previousContent === 'object'
+                && !Array.isArray(previousContent) && 'k' in previousContent && previousContent.k === 'collection';
+            const nextResource = operation.content.t === 'encrypted' && operation.content.k === 'collection';
+            if (previousResource !== nextResource && !(nextResource && input.resourcePromotionRowId === operation.rowId)) {
+                throw new PluginCollectionMutationOperationError('collection_content_mode_mismatch');
+            }
             const projection = validatePutContent({
                 contract: resolved.contract,
                 validators: contractValidators,
@@ -1807,26 +1857,33 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                     },
                     select: { id: true },
                 });
-            await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: row.id } });
-            await input.tx.pluginCollectionProjection.createMany({
-                data: resolved.contract.serverReadable.map((field) => ({
-                    rowDbId: row.id,
-                    accountId: input.accountId,
-                    pluginId: resolved.contract.pluginId,
-                    collectionId: resolved.contract.collectionId,
-                    rowId: operation.rowId,
-                    fieldId: field,
-                    typedEncodedValue: JSON.stringify(projection[field]),
-                    rowRevision: revision,
-                })),
-            });
-            await replaceIndexEntriesForRowTx({
+            if (existing) {
+                await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: row.id } });
+            }
+            if (resolved.contract.serverReadable.length > 0) {
+                await input.tx.pluginCollectionProjection.createMany({
+                    data: resolved.contract.serverReadable.map((field) => ({
+                        rowDbId: row.id,
+                        accountId: input.accountId,
+                        pluginId: resolved.contract.pluginId,
+                        collectionId: resolved.contract.collectionId,
+                        rowId: operation.rowId,
+                        fieldId: field,
+                        typedEncodedValue: JSON.stringify(projection[field]),
+                        rowRevision: revision,
+                    })),
+                });
+            }
+            const indexEntries = await replaceIndexEntriesForRowTx({
                 tx: input.tx,
                 resolved,
                 rowId: operation.rowId,
                 revision,
                 projection,
+                skipDelete: !existing,
             });
+            currentIndexEntries.push(...indexEntries);
+            quota.recordAfter({ resolved, rowId: operation.rowId, contentEnvelope: operation.content, projection, indexEntries });
             relationChanges.push({
                 rowDbId: row.id,
                 rowId: operation.rowId,
@@ -1859,6 +1916,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             revision,
             projection: null,
         });
+        quota.recordAfter({ resolved, rowId: operation.rowId, contentEnvelope: null, projection: null, indexEntries: [] });
         relationChanges.push({
             rowDbId: existing.id,
             rowId: operation.rowId,
@@ -1868,10 +1926,12 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         results.push({ rowId: operation.rowId, revision, deleted: true });
     }
 
+    await endCollectionSharingInTx(input.tx, relationChanges.filter(change => change.projection === null).map(change => change.rowDbId));
     if (relationChanges.length > 0) {
         await replaceRelationEdgesForRowsTx({
             tx: input.tx,
             accountId: input.accountId,
+            actorAccountId: input.actorAccountId,
             resolved,
             changes: relationChanges,
             maximumBatchRows: input.deployment.maxBatchRows,
@@ -1882,6 +1942,11 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         tx: input.tx,
         accountId: input.accountId,
         resolved,
+        beforeRowChange: ({ resolved: source, rowId }) => quota.captureBefore([{
+            pluginId: source.contract.pluginId, collectionId: source.contract.collectionId, rowIds: [rowId],
+            indexStateIds: source.indexStates.map(state => state.id),
+        }]),
+        afterRowChange: quota.recordAfter,
         targetRowIds: relationChanges
             .filter((change) => change.projection === null)
             .map((change) => change.rowId),
@@ -1923,36 +1988,18 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     }
     for (const change of nullifiedChanges) recordCollectionChange(change);
 
-    let afterQuotaUsage: Awaited<ReturnType<typeof readPluginCollectionAccountUsageInTx>>;
-    let afterQuotaPolicies: ReturnType<typeof collectPluginCollectionQuotaPolicies>;
-    let afterPrefixUsage: PluginCollectionPrefixQuotaUsage;
+    let quotaIncompatibility: PluginCollectionQuotaIncompatibility | null;
     try {
-        afterQuotaUsage = await readPluginCollectionAccountUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            deployment: input.deployment,
-        });
-        afterQuotaPolicies = collectPluginCollectionQuotaPolicies({
-            usages: [beforeQuotaUsage, afterQuotaUsage],
-            resolved: [resolved],
-        });
-        afterPrefixUsage = await readPluginCollectionPrefixQuotaUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            usage: afterQuotaUsage,
-            policies: afterQuotaPolicies.prefixes,
+        quotaIncompatibility = await quota.check({
+            resolved: [resolved, ...[...changesByCollection.values()].map(change => change.resolved)],
+            changedRows: [...changesByCollection.values()].map(change => ({
+                pluginId: change.resolved.contract.pluginId, collectionId: change.resolved.contract.collectionId,
+                rowIds: [...change.rows.keys()],
+            })),
         });
     } catch (error) {
         rethrowPluginCollectionQuotaCensusError(error);
     }
-    const quotaIncompatibility = findPluginCollectionMutationQuotaIncompatibility({
-        deployment: input.deployment,
-        before: beforeQuotaUsage,
-        after: afterQuotaUsage,
-        collections: afterQuotaPolicies.collections,
-        beforePrefixUsage,
-        afterPrefixUsage,
-    });
     if (quotaIncompatibility) {
         throw new PluginCollectionMutationOperationError(
             "collection_quota_incompatible",
@@ -1972,12 +2019,17 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         left.resolved.contract.pluginId.localeCompare(right.resolved.contract.pluginId)
         || left.resolved.contract.collectionId.localeCompare(right.resolved.contract.collectionId)
     ));
+    const indexIdByStateId = new Map(resolved.indexStates.map(state => [state.id, state.indexId]));
+    const indexKeys = [
+        ...previousIndexEntries.map(entry => ({ indexId: indexIdByStateId.get(entry.indexStateId)!, key: Buffer.from(entry.encodedSortKey).toString('hex') })),
+        ...currentIndexEntries.map(entry => ({ indexId: indexIdByStateId.get(entry.indexStateId)!, key: Buffer.from(entry.encodedSortKey).toString('hex') })),
+    ];
     for (const collection of orderedChanges) {
         const rows = [...collection.rows.entries()];
         const retiredCollection = input.physicallyRetiresRequestedRow === true
             && collection.resolved.contract.pluginId === resolved.contract.pluginId
             && collection.resolved.contract.collectionId === resolved.contract.collectionId;
-        const hint = rows.length <= 200 && !retiredCollection
+        const hint = !retiredCollection
             ? {
                 pluginDomain: "dataCollection" as const,
                 pluginId: collection.resolved.contract.pluginId,
@@ -1985,6 +2037,11 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 contractDigest: collection.resolved.contract.contractDigest,
                 revision: Math.max(...rows.map(([, revision]) => revision)),
                 rowIds: rows.map(([rowId]) => rowId),
+                // Relation nullification can change additional rows; retain the
+                // existing broad invalidation unless both sides are known.
+                ...(nullifiedChanges.length === 0 && collection.resolved === resolved ? {
+                    indexChanges: { previousCursor: 0, keys: indexKeys },
+                } : {}),
             }
             : {
                 pluginDomain: "dataCollection" as const,
@@ -2000,6 +2057,9 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             entityId: buildPluginDomainAccountChangeEntityId(hint),
             hint,
         });
+        await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
+            pluginId: collection.resolved.contract.pluginId, collectionId: collection.resolved.contract.collectionId,
+            rowIds: rows.map(([rowId]) => rowId) });
     }
     const result = { status: "updated" as const, results };
     return Object.assign(transactionResult(() => PluginCollectionMutationResultV1Schema.parse({
@@ -2008,18 +2068,38 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     })), result);
 }
 
-async function mutatePluginCollectionInTx(input: Readonly<{
+export async function mutatePluginCollectionInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    /** Omitted by owner-only writers; sharing supplies the admitted actor. */
+    actorAccountId?: string;
     request: PluginCollectionMutationRequestV1;
     deployment: PluginDataCollectionsCapabilities;
     authentication: SessionAccessAuthentication | undefined;
     physicallyRetiresRequestedRow?: boolean;
+    resourcePromotionRowId?: string;
 }>): Promise<PluginCollectionMutationInTxResult> {
+    const batchIncompatibility = findPluginCollectionBatchQuotaIncompatibility({
+        deployment: input.deployment,
+        operationCount: input.request.operations.length,
+        encodedBytes: measurePluginCollectionMutationRequestEncodedBytesV1(input.request),
+    });
+    if (batchIncompatibility) {
+        throw new PluginCollectionMutationOperationError("collection_quota_incompatible", batchIncompatibility);
+    }
     // Collection mutations share the Account-first transition fence with every
     // mode-bound writer. The returned currentness is the sole encryption-mode
     // authority for this transaction; do not re-read Account through a second
     // local mode path after the fence.
+    const deletedRowIds = input.request.operations.filter(operation => operation.kind === 'delete').map(operation => operation.rowId);
+    const audience = await readCollectionSharingAudienceInTx(input.tx, { accountId: input.accountId, OR: [
+        { pluginId: input.request.pluginId, collectionId: input.request.collectionId,
+            rowId: { in: input.request.operations.filter(operation => operation.kind !== 'assert').map(operation => operation.rowId) } },
+        ...(deletedRowIds.length ? [{ sourceRelations: { some: { targetKind: 'collection',
+            targetPluginId: input.request.pluginId, targetCollectionId: input.request.collectionId,
+            targetRowId: { in: deletedRowIds }, deletedAt: null } } }] : []),
+    ] });
+    await acquireAccountChangePublicationLocksInTx(input.tx, [input.accountId, ...audience], { intent: 'serializing' });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "serializing");
     if (fence.status === "account_not_found") {
         throw new PluginCollectionMutationOperationError("collection_unavailable");
@@ -2048,17 +2128,6 @@ export async function mutatePluginCollection(input: Readonly<{
 }>): Promise<PluginCollectionMutationResultV1> {
     const request = PluginCollectionMutationRequestV1Schema.parse(input.request);
     const deployment = readPluginsFeatureEnv(process.env).collectionLimits;
-    const batchIncompatibility = findPluginCollectionBatchQuotaIncompatibility({
-        deployment,
-        operationCount: request.operations.length,
-        encodedBytes: measurePluginCollectionMutationRequestEncodedBytesV1(request),
-    });
-    if (batchIncompatibility) {
-        throw new PluginCollectionMutationOperationError(
-            "collection_quota_incompatible",
-            batchIncompatibility,
-        );
-    }
     return await inTx(async (tx) => await mutatePluginCollectionInTx({
         tx,
         accountId: input.accountId,

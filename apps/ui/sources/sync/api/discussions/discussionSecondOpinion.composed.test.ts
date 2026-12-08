@@ -3,7 +3,8 @@ import '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { readDiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -11,6 +12,9 @@ import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/di
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { SetSessionAccessGrantRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -28,11 +32,18 @@ beforeEach(async () => {
 });
 afterEach(() => { getStorage().setState(initial, true); standardCleanup(); });
 
-async function sourceHome() {
+async function sourceHome(sharing = false) {
     const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)).toBe(true);
+    if (sharing) expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const source = { kind: 'session' as const, message: { kind: 'session' as const,
         session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
-    const session = createPlainSessionCurrentProjectionRecordFixture({ id: 'source-session' });
+    const session = createPlainSessionWithDisplayRecordFixture({ id: 'source-session' });
     homes.answer(serverId, '/v2/sessions/source-session', { body: { session } });
     homes.answer(serverId, '/v2/sessions/source-session?accessProjectionVersion=1', { body: { session } });
     const messageRequests: URL[] = [];
@@ -62,7 +73,9 @@ it('previews the exact committed server answer independently of Voice privacy or
     expect(messageRequests).toHaveLength(1);
     expect(messageRequests[0]!.searchParams.get('messageId')).toBe(source.message.messageId);
     expect(messageRequests[0]!.searchParams.has('limit')).toBe(false);
-    expect(homes.requests.filter(row => row.input !== null && row.path !== '/v1/discussions/second-opinion/preview')).toEqual([]);
+    const writes = homes.requests.filter(row => row.input !== null && row.path !== '/v1/discussions/second-opinion/preview')
+        .map(row => ({ path: row.path, method: row.method }));
+    expect(writes, JSON.stringify(writes)).toEqual([]);
     const voice = await createDefaultActionExecutor().execute('session.transcript.get', { sessionId: 'source-session' },
         { surface: 'voice', serverId, expectedAccountId: 'alice' });
     expect(voice).toMatchObject({ ok: false, errorCode: 'recent_messages_disabled' });
@@ -81,7 +94,9 @@ it('previews one selected Session through the real default UI controller without
     expect(controller.getSnapshot()).toMatchObject({ working: false, submitted: false,
         preview: { status: 'preview', preview: selectedPreview, sourceText: 'The source answer.' },
         result: { outcome: { kind: 'succeeded' } } });
-    expect(homes.requests.filter(row => row.input !== null && row.path !== '/v1/discussions/second-opinion/preview')).toEqual([]);
+    const writes = homes.requests.filter(row => row.input !== null && row.path !== '/v1/discussions/second-opinion/preview')
+        .map(row => ({ path: row.path, method: row.method }));
+    expect(writes, JSON.stringify(writes)).toEqual([]);
 });
 
 it('retains explicit Require on a UI preview before disclosing the selected source', async () => {
@@ -93,11 +108,12 @@ it('retains explicit Require on a UI preview before disclosing the selected sour
     homes.answer(serverId, 'POST /v1/discussions/second-opinion/preview', { body: { ok: true, value: selectedPreview } });
     const input = { intent: 'preview' as const, source, title: 'Review', question: 'What changes?', reviewers,
         retry: { creationLocalId: 'creation', quoteLocalId: 'quote', questionLocalId: 'question' } };
-    const executor = createDefaultActionExecutor();
-    const context = { surface: 'ui' as const, serverId, expectedAccountId: 'alice' };
+    const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => false });
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+        serverId, expectedAccountId: 'alice' };
     await homes.requireUiApproval(serverId, 'discussion.second_opinion.start');
     expect(await executor.execute('discussion.second_opinion.start', input, context))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'discussion.second_opinion.start' } });
+        .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(homes.requestsFor('/v1/sessions/source-session/messages')).toHaveLength(0);
     expect(homes.requestsFor('/v1/discussions/second-opinion/preview')).toHaveLength(0);
     expect(homes.requestsFor('/v1/discussions')).toHaveLength(0);
@@ -236,7 +252,11 @@ it('retains the quote and separate create identity through an uncertain people-o
     expect(requests[0]).toMatchObject({ creationLocalId: retry.creationLocalId,
         anchor: { kind: 'session', sessionId: 'source-session', messageId: 'committed-answer' },
         firstMessage: { localId: retry.quoteLocalId, mentionedSessionIds: [],
-            content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The source answer.' }] } } } });
+            // The current controller retains both the source quote and the authored question.
+            // Their adjacent text parts follow discussionSecondOpinionController.discuss.
+            content: { t: 'plain', v: { v: 1, parts: [
+                { t: 'text', text: 'The source answer.' }, { t: 'text', text: 'What changes?' },
+            ] } } } });
 });
 
 it('requires explicit confirmation of a changed preview, then retries the one ordinary question with its retained identity', async () => {
@@ -277,6 +297,49 @@ it('requires explicit confirmation of a changed preview, then retries the one or
     expect(thread.messages).toHaveLength(2);
     expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(row => row.input !== null)
         .map(row => DiscussionPostRequestV1Schema.parse(row.input).localId)).toEqual([retry.questionLocalId, retry.questionLocalId]);
+});
+
+it('retries the same Second-opinion ask after the source grant commits without its response', async () => {
+    const { serverId, source, preview } = await sourceHome(true);
+    const reviewers = [{ selection: { kind: 'session' as const, session: { serverId, sessionId: 'reviewer' } } }];
+    const grants = new Map<string, ReturnType<typeof SetSessionAccessGrantRequestV1Schema.parse>>();
+    homes.answer(serverId, 'POST /v1/discussions/second-opinion/preview', { select: () => ({ body: {
+        ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ ...preview,
+            sourceAudienceAccountIds: ['alice', ...grants.keys()],
+            reviewers: [{ ...reviewers[0], sourceAccess: 'read', runtimeAccountId: 'bob',
+                audienceAccountIds: ['alice', 'bob'], missingSourceAccountIds: grants.has('bob') ? [] : ['bob'],
+                canGrantSource: true, disclosure: grants.has('bob') ? { ok: true }
+                    : { ok: false, reason: 'destination_audience_broader' } }],
+        }),
+    } }) });
+    homes.answer(serverId, 'POST /v2/sessions/access-grants/set', { select: input => {
+        const request = SetSessionAccessGrantRequestV1Schema.parse(input);
+        if (request.subject.kind !== 'account') throw new Error('Expected the admitted source recipient');
+        grants.set(request.subject.accountId, request);
+        return { dispatchThenFail: true };
+    } });
+    const thread = answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
+        discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true,
+    } });
+    const controller = createDiscussionSecondOpinionController({ scope: { serverId, accountId: 'alice' },
+        availability: 'available', source, draft: { title: 'Review', question: 'What changes?', reviewers } });
+    const retry = controller.getSnapshot().retry;
+    await controller.preview();
+    expect(controller.getSnapshot().preview?.preview.reviewers[0]?.missingSourceAccountIds).toEqual(['bob']);
+    await controller.ask();
+    expect(controller.getSnapshot().result).toMatchObject({ operation: 'second_opinion', outcome: {
+        kind: 'succeeded', value: { status: 'pending', stage: 'grant', errorCode: 'outcome_unknown' },
+    } });
+    expect([...grants.values()]).toMatchObject([{ sessionId: 'source-session', subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'view' }]);
+    expect(thread.stored()).toBeNull();
+
+    await controller.retry();
+    expect(controller.getSnapshot()).toMatchObject({ retry, result: { operation: 'second_opinion', outcome: {
+        kind: 'succeeded', value: { status: 'asked', discussion: { serverId, discussionId: 'committed-thread' } },
+    } } });
+    expect(thread.stored()?.discussion.creationLocalId).toBe(retry.creationLocalId);
+    expect(thread.messages.map(row => row.localId)).toEqual([retry.quoteLocalId, retry.questionLocalId]);
 });
 
 it.each([false, true])('carries selected Workflow placement to multi-reviewer admission and refuses its absence before creation (project=%s)', async withProject => {

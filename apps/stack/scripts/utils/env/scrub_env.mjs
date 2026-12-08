@@ -67,6 +67,7 @@ export const STACK_WRAPPER_PRESERVE_KEYS = [
   'HAPPIER_STACK_RUNTIME_MODE',
   // The restart wrapper admits selected source before the inner run loads its env.
   'HAPPIER_STACK_PREPARED_SOURCE_RELOAD',
+  'HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK',
   'HAPPIER_STACK_RUNTIME_STATE_PATH',
   'HAPPIER_STACK_DAEMON',
   // The selected stack owns child-process logs across the runtime env-loader hop.
@@ -80,6 +81,7 @@ export const STACK_WRAPPER_PRESERVE_KEYS = [
   'HAPPIER_STACK_SANDBOX_WORKSPACE_DIR',
 
   // Sandbox-enforced dirs.
+  'HAPPIER_STACK_TEST_ISOLATED_ROOT',
   'HAPPIER_STACK_CLI_ROOT_DISABLE',
   'HAPPIER_STACK_CANONICAL_HOME_DIR',
   'HAPPIER_STACK_HOME_DIR',

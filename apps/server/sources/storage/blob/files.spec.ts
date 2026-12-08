@@ -3,15 +3,53 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The private-bucket admission probe makes one unsigned GET (network boundary).
+// A private bucket answers 403; tests that need another answer replace the stub.
+const anonymousRead = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+beforeEach(() => {
+  anonymousRead.mockReset().mockResolvedValue(new Response(null, { status: 403 }));
+  vi.stubGlobal('fetch', anonymousRead);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('storage/files (S3 env parsing)', () => {
+  it.each(['XMinioStorageFull', 'ENOSPC'])('keeps a full private backend (%s) typed and allows a later write', async code => {
+    vi.resetModules();
+    // The first write is the admission privacy probe.
+    const putObject = vi.fn().mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('Storage is full'), { code })).mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({
+      code: 'private_storage_unavailable', reason: 'backend_unavailable',
+    });
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+    const denied = Object.assign(new Error('Access denied'), { code: 'AccessDenied' });
+    putObject.mockRejectedValueOnce(denied);
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toBe(denied);
+  });
+
   it('round trips S3 private bytes in the separate bucket using a private policy', async () => {
     vi.resetModules();
     const objects = new Map<string, Buffer>();
     vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
-      putObject: async (bucket: string, key: string, value: Buffer) => { objects.set(`${bucket}/${key}`, value); },
+      putObject: async (bucket: string, key: string, value: Buffer | Readable, size?: number) => {
+        const parts: Uint8Array[] = [];
+        if (value instanceof Readable) {
+          for await (const part of value) parts.push(part);
+        } else parts.push(value);
+        const bytes = Buffer.concat(parts);
+        if (value instanceof Readable) expect(size).toBe(bytes.byteLength);
+        objects.set(`${bucket}/${key}`, bytes);
+      },
       getObject: async (bucket: string, key: string) => {
         const bytes = objects.get(`${bucket}/${key}`);
         if (!bytes) throw new Error('NoSuchKey');
@@ -26,10 +64,42 @@ describe('storage/files (S3 env parsing)', () => {
     const bytes = Uint8Array.of(0, 255, 0, 12);
     await files.writePrivateFile('artifacts/a/b', bytes);
     expect(await files.readPrivateFile('artifacts/a/b')).toEqual(bytes);
+    await files.writePrivateFile('artifacts/a/b', {
+      byteLength: bytes.byteLength,
+      chunks: (async function* () { yield bytes.subarray(0, 1); yield bytes.subarray(1); })(),
+    });
+    expect(await files.readPrivateFile('artifacts/a/b')).toEqual(bytes);
     expect(objects.has('public/artifacts/a/b')).toBe(false);
     await files.deletePrivateFile('artifacts/a/b');
     await files.deletePrivateFile('artifacts/a/b');
     await expect(files.readPrivateFile('artifacts/a/b')).rejects.toThrow();
+  });
+  it('aborts an incomplete S3 multipart candidate when the staged source fails', async () => {
+    vi.resetModules();
+    const partSize = 5 * 1024 * 1024;
+    const failure = new Error('Staged file read failed');
+    const abortMultipartUpload = vi.fn().mockResolvedValue(undefined);
+    // MinIO's multipart consumer observes EOF on its part stream, so end the
+    // supplied stream and surface the source failure at the private writer.
+    const putObject = vi.fn(async (_bucket: string, key: string, stream: Readable) => {
+      if (key.startsWith('.happier-privacy-probe/')) return;
+      for await (const _part of stream) { /* consume the stream */ }
+      throw new Error('S3 multipart completion failed');
+    });
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      calculatePartSize: () => partSize, putObject, abortMultipartUpload,
+      findUploadId: vi.fn().mockResolvedValue('incomplete-upload'),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    await expect(files.writePrivateFile('artifacts/a/b', {
+      byteLength: partSize + 1,
+      chunks: (async function* () { yield Uint8Array.of(1); throw failure; })(),
+    })).rejects.toBe(failure);
+    expect(abortMultipartUpload).toHaveBeenCalledWith('private', 'artifacts/a/b', 'incomplete-upload');
   });
   it('keeps public-only S3 usable and refuses private IO without a separate bucket', async () => {
     vi.resetModules();
@@ -39,8 +109,13 @@ describe('storage/files (S3 env parsing)', () => {
       S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
     await expect(files.loadFiles()).resolves.toBeUndefined();
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
-    await expect(files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'public',
-      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' })).rejects.toThrow(/private/i);
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'public',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await expect(files.loadFiles()).resolves.toBeUndefined();
+    await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
+      code: 'public_storage_unavailable', reason: 's3_configuration_invalid', setting: 'S3_PRIVATE_BUCKET',
+    });
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
   });
   it('refuses an anonymous-readable private S3 bucket without changing its policy', async () => {
     vi.resetModules();
@@ -146,45 +221,189 @@ describe('storage/files (S3 env parsing)', () => {
     expect(clientCtor).toHaveBeenCalledWith(expect.objectContaining({ region: 'us-east-1' }));
   });
 
-  it('throws when S3_PORT is set but not a valid integer port', async () => {
+  it.each(['S3_HOST', 'S3_PORT', 'S3_BUCKET', 'S3_PUBLIC_URL', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'])(
+    'reports invalid public configuration for %s without stopping initialization', async setting => {
     vi.resetModules();
-    const { initFilesS3FromEnv } = await import('./files');
+    const files = await import('./files');
 
-    await expect(
-      initFilesS3FromEnv({
+    await files.initFilesS3FromEnv({
         S3_HOST: 'example.com',
-        S3_PORT: 'nope',
         S3_BUCKET: 'bucket',
         S3_PUBLIC_URL: 'https://cdn.example.com',
         S3_ACCESS_KEY: 'access',
         S3_SECRET_KEY: 'secret',
-      } as unknown as NodeJS.ProcessEnv),
-    ).rejects.toThrow(/S3_PORT/i);
+        [setting]: setting === 'S3_PORT' ? 'nope' : '',
+    });
+    await expect(files.loadFiles()).resolves.toBeUndefined();
+    await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
+      code: 'public_storage_unavailable', reason: 's3_configuration_invalid', setting,
+    });
   });
 
-  it('throws when the configured bucket does not exist', async () => {
+  it('refuses public IO while keeping the separate private bucket available when the public bucket is missing', async () => {
     vi.resetModules();
-    const bucketExists = vi.fn().mockResolvedValue(false);
+    const putObject = vi.fn().mockResolvedValue(undefined);
 
     vi.doMock('minio', () => {
       return {
         Client: vi.fn().mockImplementation(() => ({
-          bucketExists,
-          putObject: vi.fn(),
+          bucketExists: async (bucket: string) => bucket === 'private',
+          getBucketPolicy: async () => '{"Statement":[]}',
+          putObject,
         })),
       };
     });
 
-    const { initFilesS3FromEnv, loadFiles } = await import('./files');
+    const files = await import('./files');
 
-    await initFilesS3FromEnv({
+    await files.initFilesS3FromEnv({
       S3_HOST: 'example.com',
       S3_BUCKET: 'bucket',
+      S3_PRIVATE_BUCKET: 'private',
       S3_PUBLIC_URL: 'https://cdn.example.com',
       S3_ACCESS_KEY: 'access',
       S3_SECRET_KEY: 'secret',
-    } as unknown as NodeJS.ProcessEnv);
+    });
 
-    await expect(loadFiles()).rejects.toThrow(/bucket/i);
+    await expect(files.loadFiles()).resolves.toBeUndefined();
+    expect(files.getPublicUrl('logo')).toBe('https://cdn.example.com/logo');
+    await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
+      code: 'public_storage_unavailable', reason: 's3_public_bucket_missing',
+    });
+    await expect(files.deletePublicFile('logo')).rejects.toMatchObject({ code: 'public_storage_unavailable' });
+    expect(putObject.mock.calls.filter(([bucket]) => bucket === 'bucket')).toEqual([]);
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]), 1, { 'x-amz-acl': 'private' });
+  });
+
+  it.each([
+    [undefined, []],
+    ['true', [1, { 'x-amz-acl': 'public-read' }]],
+  ] as const)('marks public objects public-read only when S3_PUBLIC_READ_ACL=%s', async (flag, extra) => {
+    vi.resetModules();
+    const putObject = vi.fn().mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret', S3_PUBLIC_READ_ACL: flag });
+    await files.loadFiles();
+    await files.writePublicFile('logo', Uint8Array.of(7));
+    await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    expect(putObject).toHaveBeenCalledWith('public', 'logo', Buffer.from([7]), ...extra);
+    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]), 1, { 'x-amz-acl': 'private' });
+  });
+
+  it('refuses the private bucket when the S3 service cannot report its bucket policy (NotImplemented)', async () => {
+    vi.resetModules();
+    const putObject = vi.fn().mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), putObject,
+      getBucketPolicy: vi.fn().mockRejectedValue(Object.assign(new Error('Not implemented.'), { code: 'NotImplemented' })),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
+    expect(putObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refuses a bucket whose probe object an anonymous caller can read', async () => new Response('x', { status: 200 }), false],
+    ['admits a bucket that refuses the anonymous read', async () => new Response(null, { status: 403 }), true],
+    ['refuses when the anonymous read cannot be made', async () => { throw new TypeError('fetch failed'); }, false],
+    ['refuses a redirect instead of following it', async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere' } }), false],
+  ] as const)('%s, and always removes the probe object', async (_name, answer, admitted) => {
+    vi.resetModules();
+    const objects = new Map<string, Buffer>();
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: async (bucket: string, key: string, value: Buffer) => { objects.set(`${bucket}/${key}`, value); },
+      removeObject: async (bucket: string, key: string) => { objects.delete(`${bucket}/${key}`); },
+    })) }));
+    anonymousRead.mockImplementation(answer);
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 's3.example.com', S3_PORT: '9000', S3_USE_SSL: 'false', S3_BUCKET: 'public',
+      S3_PRIVATE_BUCKET: 'private', S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    expect(anonymousRead).toHaveBeenCalledTimes(1);
+    const [url, init] = anonymousRead.mock.calls[0]!;
+    expect(url).toMatch(/^http:\/\/s3\.example\.com:9000\/private\/.+/);
+    expect(init?.redirect).toBe('manual');
+    expect(init?.headers).toBeUndefined();
+    expect([...objects.keys()].filter(key => key.startsWith('private/'))).toEqual([]);
+    const write = files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    if (admitted) await expect(write).resolves.toBeUndefined();
+    else await expect(write).rejects.toMatchObject({ code: 'private_storage_unavailable', reason: 'backend_unavailable' });
+  });
+
+  const privateEnv = { S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+    S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' };
+
+  it.each([
+    ['a bucket that accepts object ACLs writes every private object with a private ACL', undefined, { 'x-amz-acl': 'private' }],
+    ['a bucket with ACLs disabled writes private objects without an ACL', 'AccessControlListNotSupported', undefined],
+  ] as const)('%s', async (_name, aclRefusal, expectedMetadata) => {
+    vi.resetModules();
+    const puts: Array<{ key: string; metadata: unknown }> = [];
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      calculatePartSize: () => 5 * 1024 * 1024,
+      putObject: async (_bucket: string, key: string, value: Buffer | Readable, _size?: number, metadata?: Record<string, string>) => {
+        if (aclRefusal && metadata?.['x-amz-acl']) throw Object.assign(new Error('ACLs are disabled'), { code: aclRefusal });
+        if (value instanceof Readable) for await (const _part of value) { /* consume */ }
+        puts.push({ key, metadata });
+      },
+      removeObject: vi.fn().mockResolvedValue(undefined),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    await files.writePrivateFile('artifacts/a/c', { byteLength: 1, chunks: (async function* () { yield Uint8Array.of(2); })() });
+    expect(puts.filter(put => put.key.startsWith('artifacts/'))).toEqual([
+      { key: 'artifacts/a/b', metadata: expectedMetadata },
+      { key: 'artifacts/a/c', metadata: expectedMetadata },
+    ]);
+  });
+
+  it('removes every version of probe objects an earlier start left behind, including delete markers', async () => {
+    vi.resetModules();
+    const removed: Array<[string, unknown]> = [];
+    const listObjects = vi.fn((bucket: string, prefix: string, recursive: boolean, options?: { IncludeVersion?: boolean }) =>
+      Readable.from(bucket === 'private' && prefix === '.happier-privacy-probe/' && recursive && options?.IncludeVersion ? [
+        { name: '.happier-privacy-probe/left-over', versionId: 'v1' },
+        { name: '.happier-privacy-probe/left-over', versionId: 'marker', isDeleteMarker: true },
+      ] : []));
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: null }), listObjects,
+      removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    expect(removed).toEqual(expect.arrayContaining([
+      ['.happier-privacy-probe/left-over', 'v1'], ['.happier-privacy-probe/left-over', 'marker'],
+    ]));
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+  });
+
+  it('deletes the probe by the version id its write returned, so a versioned bucket keeps no copy', async () => {
+    vi.resetModules();
+    const removed: Array<[string, unknown]> = [];
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: 'probe-v1' }),
+      removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    expect(removed).toHaveLength(1);
+    expect(removed[0]![0]).toMatch(/^\.happier-privacy-probe\//);
+    expect(removed[0]![1]).toBe('probe-v1');
   });
 });

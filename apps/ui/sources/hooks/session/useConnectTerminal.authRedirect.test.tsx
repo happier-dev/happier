@@ -1,17 +1,23 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
-    deriveAccountMachineKeyFromRecoverySecret,
-    encodeTerminalConnectLinkV4Payload,
+    deriveAccountMachineKeyFromRecoverySecret} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+    encodeTerminalConnectLinkV4Payload} from '@happier-dev/protocol/auth/terminalConnectLinkV4';
+import {
     openTerminalProvisioningV3Payload,
-    openTerminalProvisioningV3Response,
+    openTerminalProvisioningV3Response} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import {
     type HomeConnectionDescriptorV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { approveTerminalPairing } from '@/auth/terminal/approveTerminalPairing';
+import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import type { IModal } from '@/modal';
 import type { NativeIrohModule } from '@happier-dev/iroh-native';
 import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
@@ -19,13 +25,22 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { installSessionHooksCommonModuleMocks } from './sessionHooksTestHelpers';
-import { buildTerminalConnectAuthRedirectHref } from '@/utils/path/terminalConnectUrl';
+import { installTerminalRouteCommonModuleMocks } from '../../__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
+import { buildTerminalConnectAuthRedirectHref, parseTerminalConnectUrl, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const routerReplaceSpy = vi.fn();
-const routerPushSpy = vi.fn();
+// Expo Router is the navigation boundary. Its mock is registered before the static
+// imports below load any route owner, so every navigation reaches this record.
+const navigation = vi.hoisted(() => ({
+    destination: null as unknown,
+    async routerModule() {
+        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+        const navigate = (href: unknown) => { navigation.destination = href; };
+        return createExpoRouterMock({ router: { replace: navigate, push: navigate } }).module;
+    },
+}));
+vi.mock('expo-router', () => navigation.routerModule());
 const modalAlertSpy = vi.fn<IModal['alert']>();
 const modalAlertAsyncSpy = vi.fn<IModal['alertAsync']>(async (...args) => { modalAlertSpy(...args); });
 const modalConfirmSpy = vi.fn<IModal['confirm']>(async () => true);
@@ -52,7 +67,7 @@ vi.mock('../../../../../packages/iroh-native/src/HappierIrohNative', async (impo
 
 // Only presentation, navigation, device storage and native SDK ports are replaced.
 // Credential qualification, Home selection, Account currentness and sealing stay real.
-installSessionHooksCommonModuleMocks({
+installTerminalRouteCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeNativeMock({ platformOS: 'ios' }, {
@@ -60,22 +75,19 @@ installSessionHooksCommonModuleMocks({
             useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }),
         });
     },
-    router: async () => {
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({ router: { replace: routerReplaceSpy, push: routerPushSpy } }).module;
-    },
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: {
-            alert: (...args) => modalAlertSpy(...args),
-            alertAsync: (...args) => modalAlertAsyncSpy(...args),
-            confirm: (...args) => modalConfirmSpy(...args),
-        } }).module;
-    },
+    router: navigation.routerModule,
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: key => key });
     },
+});
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: {
+        alert: (...args) => modalAlertSpy(...args),
+        alertAsync: (...args) => modalAlertAsyncSpy(...args),
+        confirm: (...args) => modalConfirmSpy(...args),
+    } }).module;
 });
 vi.mock('expo-camera', () => ({ CameraView: {
     isModernBarcodeScannerAvailable: false,
@@ -95,6 +107,7 @@ const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 await initializeRealAppRuntimeForTests();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { useConnectTerminal } = await import('./useConnectTerminal');
+const { useScannedAuthUrlProcessor } = await import('@/hooks/auth/useScannedAuthUrlProcessor');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const runtime = await import('@/sync/domains/server/serverRuntime');
 const connection = await import('@/sync/runtime/orchestration/connectionManager');
@@ -115,6 +128,7 @@ function keyedCredentials(account: string, byte = 7): AuthCredentials {
     const machineKey = new Uint8Array(32).fill(byte);
     return { token: createAccountTokenForTests(account, { currentAccount: true }), encryption: {
         machineKey: Buffer.from(machineKey).toString('base64'),
+        contentRoot: Buffer.from(new Uint8Array(32).fill(91)).toString('base64'),
         publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey).toString('base64'),
     } };
 }
@@ -184,18 +198,37 @@ async function renderHook(home: Home, options?: Parameters<typeof useConnectTerm
         installHomeGovernanceBoundaries(boundary);
     }
     let api: ReturnType<typeof useConnectTerminal> | undefined;
-    function Probe() { api = useConnectTerminal(options); return null; }
+    let scanner: ReturnType<typeof useScannedAuthUrlProcessor> | undefined;
+    let setApprovalRequest: React.Dispatch<React.SetStateAction<ParsedTerminalConnectUrl | null>>;
+    function Probe() {
+        const [request, setRequest] = React.useState(options?.approvalRequest ?? null);
+        setApprovalRequest = setRequest;
+        api = useConnectTerminal({ ...options, approvalRequest: request });
+        scanner = useScannedAuthUrlProcessor({ allowedUrlKind: 'terminal' });
+        return null;
+    }
     await renderScreen(<AuthProvider initialCredentials={home.credentials}><Probe /></AuthProvider>);
-    routerReplaceSpy.mockClear();
-    routerPushSpy.mockClear();
+    navigation.destination = null;
     modalAlertSpy.mockClear();
     modalAlertAsyncSpy.mockClear();
     modalConfirmSpy.mockClear();
     boundary.requests.length = 0;
+    const showConfirmation = async (url: string) => {
+        await act(async () => { setApprovalRequest(parseTerminalConnectUrl(url)); });
+    };
     return {
+        get api() { return api!; },
+        get scanner() { return scanner!; },
         async process(url: string) {
             let result: boolean | undefined;
-            await act(async () => { result = await api!.processAuthUrl(url); });
+            await act(async () => { result = await api!.connectWithUrl(url); });
+            return result;
+        },
+        showConfirmation,
+        async approveLink(url: string) {
+            await showConfirmation(url);
+            let result: boolean | undefined;
+            await act(async () => { result = await api!.approve(); });
             return result;
         },
     };
@@ -310,7 +343,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
             'connect.legacyPairingUpdateRequiredBody', expect.any(Array));
         expect(await authority()).toEqual(before);
         expect(pending.getPendingTerminalConnect()).toBeNull();
-        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(navigation.destination).toBeNull();
         expect(posts()).toHaveLength(0);
         expect(boundary.requests).toHaveLength(0);
     });
@@ -324,7 +357,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(await hook.process('happier://terminal?key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
             + '&pairingSecret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
             + '&createdAt=1000&expiresAt=61000')).toBe(false);
-        expect(routerPushSpy).toHaveBeenCalledWith('/scan/terminal');
+        expect(navigation.destination).toBe('/scan/terminal');
         expect(posts()).toHaveLength(0);
     });
 
@@ -340,11 +373,11 @@ describe('useConnectTerminal unauthenticated flow', () => {
         });
         const strict: HomeConnectionDescriptorV1 = { ...descriptor(),
             endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] };
-        expect(await hook.process(link(pairing(), { descriptor: strict }))).toBe(false);
+        expect(await hook.approveLink(link(pairing(), { descriptor: strict }))).toBe(false);
         expect(pending.getPendingTerminalConnect()).toMatchObject({
             serverIdentityId: CURRENT_ID, homeConnectionDescriptor: strict,
         });
-        expect(routerReplaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: CURRENT_URL }));
+        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: CURRENT_URL }));
         expect(posts()).toHaveLength(0);
     });
 
@@ -355,9 +388,9 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const strict: HomeConnectionDescriptorV1 = { ...descriptor(target.url, target.identity),
             endpoints: [{ kind: 'iroh', endpointId: 'b'.repeat(64) }] };
         const before = await authority();
-        expect(await hook.process(link(pairing(), { descriptor: strict }))).toBe(false);
+        expect(await hook.approveLink(link(pairing(), { descriptor: strict }))).toBe(false);
         expect(await authority()).toEqual(before);
-        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(navigation.destination).toBeNull();
         expect(modalAlertSpy).toHaveBeenCalledWith('welcome.serverUnavailableTitle', 'welcome.serverUnavailableBody', expect.any(Array));
         expect(await pendingAt(target)).toMatchObject({ serverUrl: target.url, homeConnectionDescriptor: strict });
         expect(posts()).toHaveLength(0);
@@ -368,13 +401,13 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const hook = await renderHook(home);
         const before = await authority();
         const request = pairing();
-        expect(await hook.process(identityLink(request, home.url, home.identity))).toBe(false);
+        expect(await hook.approveLink(identityLink(request, home.url, home.identity))).toBe(false);
         expect(pending.getPendingTerminalConnect()).toMatchObject({
             publicKeyB64Url: Buffer.from(request.terminalPublicKey).toString('base64url'),
             serverUrl: CURRENT_URL, serverIdentityId: CURRENT_ID,
         });
         expect(modalAlertSpy).toHaveBeenCalledWith('terminal.connectTerminal', 'modals.pleaseSignInFirst', [{ text: 'common.continue' }]);
-        expect(routerReplaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: CURRENT_URL }));
+        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: CURRENT_URL }));
         expect(await authority()).toEqual(before);
     });
 
@@ -383,10 +416,10 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const target = await addHome({ url: 'https://stack.example.test', identity: 'srv_stack' });
         const hook = await renderHook(focused);
         const before = await authority();
-        expect(await hook.process(identityLink(pairing(), target.url, target.identity))).toBe(false);
+        expect(await hook.approveLink(identityLink(pairing(), target.url, target.identity))).toBe(false);
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(await authority()).toEqual(before);
-        expect(routerReplaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: target.url }));
+        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: target.url }));
         expect(await pendingAt(target)).toMatchObject({ serverUrl: target.url });
     });
 
@@ -397,12 +430,12 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const before = await authority();
         // Unlike the old impossible AuthContext/stored-token split, this is a genuinely
         // signed-in Home and a destination with no credential. Declining preserves both.
-        expect(await hook.process(unboundLink(pairing(), 'https://unknown.example.test'))).toBe(false);
+        expect(await hook.approveLink(unboundLink(pairing(), 'https://unknown.example.test'))).toBe(false);
         expect(posts()).toHaveLength(0);
         expect(await authority()).toEqual(before);
         // The focused signed-in Home keeps syncing as itself; nothing may reach the unknown destination.
         expect(boundary.requests.filter(request => request.token !== null && request.serverUrl !== focused.url)).toHaveLength(0);
-        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(navigation.destination).toBeNull();
         expect(pending.getPendingTerminalConnect()).toBeNull();
     });
 
@@ -411,7 +444,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
             credentials: keyedCredentials('loopback-account'), publishDescriptor: false });
         const hook = await renderHook(home, { allowLoopbackServerOverride: true });
         const before = await authority();
-        expect(await hook.process(link(pairing(), { url: 'https://localhost:3121' }))).toBe(true);
+        expect(await hook.approveLink(link(pairing(), { url: 'https://localhost:3121' }))).toBe(true);
         approval(home);
         expect(await authority()).toEqual(before);
         expect(modalConfirmSpy).not.toHaveBeenCalled();
@@ -424,10 +457,10 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ url: focusedUrl, publishDescriptor: false });
         const hook = await renderHook(home);
         const before = await authority();
-        expect(await hook.process(identityLink(pairing(), requestedUrl, home.identity))).toBe(false);
+        expect(await hook.approveLink(identityLink(pairing(), requestedUrl, home.identity))).toBe(false);
         expect(await authority()).toEqual(before);
         expect(pending.getPendingTerminalConnect()).toMatchObject({ serverUrl: focusedUrl, serverIdentityId: home.identity });
-        expect(routerReplaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: focusedUrl }));
+        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: focusedUrl }));
         expect(posts()).toHaveLength(0);
     });
 
@@ -436,7 +469,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
             const home = await addHome();
             const hook = await renderHook(home);
             const before = await authority();
-            expect(await hook.process(unboundLink(pairing(), requestedUrl))).toBe(false);
+            expect(await hook.approveLink(unboundLink(pairing(), requestedUrl))).toBe(false);
             expect(pending.getPendingTerminalConnect()).toBeNull();
             expect(posts()).toHaveLength(0);
             expect(await authority()).toEqual(before);
@@ -444,12 +477,31 @@ describe('useConnectTerminal unauthenticated flow', () => {
         },
     );
 
+    // P03-MOBILE-FIX: the outcome alert waits for the person indefinitely; the connecting spinner must not keep
+    // animating under it (iOS: a native-driven loop on the main thread for as long as the alert stays open).
+    it('settles the connecting state before the success alert waits for the person', async () => {
+        const home = await addHome({ credentials: keyedCredentials('keyed-account') });
+        const hook = await renderHook(home);
+        let release!: () => void;
+        modalAlertAsyncSpy.mockImplementationOnce(async (...args) => {
+            modalAlertSpy(...args);
+            await new Promise<void>((resolve) => { release = resolve; });
+        });
+        let done!: Promise<boolean>;
+        await hook.showConfirmation(link(pairing()));
+        await act(async () => { done = hook.api.approve(); });
+        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.success', 'modals.terminalConnectedSuccessfully', expect.anything()));
+        await act(async () => {});
+        expect(hook.api.isLoading).toBe(false);
+        await act(async () => { release(); await done; });
+    });
+
     it('seals pairing-bound v3 dataKey bytes and posts only to the explicit target', async () => {
         const home = await addHome({ credentials: keyedCredentials('keyed-account') });
         const hook = await renderHook(home);
         const p = pairing();
         const before = await authority();
-        expect(await hook.process(link(p))).toBe(true);
+        expect(await hook.approveLink(link(p))).toBe(true);
         const body = approval(home);
         expect(body.publicKey).toBe(Buffer.from(p.terminalPublicKey).toString('base64'));
         expect(body.responseKind).toBe('dataKey');
@@ -465,7 +517,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ credentials: keyedCredentials('unbound-account') });
         const hook = await renderHook(home);
         const before = await authority();
-        expect(await hook.process(unboundLink(pairing()))).toBe(false);
+        expect(await hook.approveLink(unboundLink(pairing()))).toBe(false);
         expect(posts()).toHaveLength(0);
         expect(await authority()).toEqual(before);
     });
@@ -474,9 +526,9 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ credentials: keyedCredentials('qr-secret-account') });
         const hook = await renderHook(home);
         const p = pairing();
-        expect(await hook.process(link(p))).toBe(true);
+        expect(await hook.approveLink(link(p))).toBe(true);
         const body = approval(home);
-        expect(open(body.response, p)).toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7) });
+        expect(open(body.response, p)).toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(91) });
         expect(open(body.response, p, new Uint8Array(32).fill(13))).toBeNull();
     });
 
@@ -484,7 +536,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ credentials: tokenCredentials() });
         const hook = await renderHook(home);
         const p = pairing();
-        expect(await hook.process(link(p))).toBe(true);
+        expect(await hook.approveLink(link(p))).toBe(true);
         const body = approval(home);
         expect(body.responseKind).toBe('tokenOnly');
         expect(open(body.response, p)).toEqual({ type: 'tokenOnly' });
@@ -493,6 +545,31 @@ describe('useConnectTerminal unauthenticated flow', () => {
         expect(reads.length).toBeGreaterThan(0);
         expect(reads.every(read => read.token === home.credentials?.token)).toBe(true);
         expect(boundary.requestsFor('/v1/features').length).toBeGreaterThan(0);
+    });
+
+    it('explains the Home policy refusal when an admitted Plain Account pairs a Machine', async () => {
+        const credentials = tokenCredentials();
+        const home = await addHome({ credentials, plaintextStorage: true, keylessAccounts: false });
+        const hook = await renderHook(home);
+        const p = pairing();
+        const target = await resolveHomeEnrollmentTransport(descriptor(home.url, home.identity));
+        expect(target.ok).toBe(true);
+        if (!target.ok) throw new Error(target.reason);
+        const ownerResult = await approveTerminalPairing({
+            target: target.transport,
+            targetCredentials: credentials,
+            requesterPublicKey: p.terminalPublicKey,
+            pairingContext: p,
+            supportsTokenOnly: true,
+        }).catch(() => 'unexpected_exception').finally(() => target.transport.close());
+        const approved = await hook.approveLink(link(p));
+
+        expect(approved).toBe(false);
+        expect(posts()).toHaveLength(0);
+        expect({ ownerResult, alert: modalAlertAsyncSpy.mock.lastCall?.[1] }).toEqual({
+            ownerResult: 'plain_pairing_disabled',
+            alert: 'modals.terminalPlainPairingDisabled',
+        });
     });
 
     it.each([
@@ -506,7 +583,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const hook = await renderHook(home);
         const before = await authority();
         const p = pairing();
-        expect(await hook.process(fixture.withPairing ? link(p, { supportsTokenOnly: fixture.supportsTokenOnly }) : unboundLink(p))).toBe(false);
+        expect(await hook.approveLink(fixture.withPairing ? link(p, { supportsTokenOnly: fixture.supportsTokenOnly }) : unboundLink(p))).toBe(false);
         expect(posts()).toHaveLength(0);
         expect(await authority()).toEqual(before);
     });
@@ -518,11 +595,11 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const hook = await renderHook(focused);
         const p = pairing(8);
         const before = await authority();
-        expect(await hook.process(identityLink(p, target.url, target.identity))).toBe(true);
+        expect(await hook.approveLink(identityLink(p, target.url, target.identity))).toBe(true);
         const body = approval(target);
         expect(body.responseKind).toBe('dataKey');
         expect(open(body.response, p))
-            .toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(11) });
+            .toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(11), contentRoot: new Uint8Array(32).fill(91) });
         expect(await authority()).toEqual(before);
         // The focused Home keeps its own sync traffic; what carries the target's credential stays on the target.
         expect(boundary.requests.filter(request => request.token === target.credentials?.token)
@@ -535,7 +612,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const hook = await renderHook(home);
         modalConfirmSpy.mockResolvedValueOnce(false);
         const before = await authority();
-        expect(await hook.process(identityLink(pairing(), home.url, 'srv_expected_other'))).toBe(false);
+        expect(await hook.approveLink(identityLink(pairing(), home.url, 'srv_expected_other'))).toBe(false);
         expect(posts()).toHaveLength(0);
         // The focused Home keeps its own sync traffic; none of it may be an auth approval request.
         expect(boundary.requests.filter(request => request.token !== null && request.path.startsWith('/v1/auth'))).toHaveLength(0);
@@ -546,11 +623,11 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const home = await addHome({ credentials: legacyCredentials('legacy-account') });
         const hook = await renderHook(home);
         const p = pairing(6);
-        expect(await hook.process(link(p))).toBe(true);
+        expect(await hook.approveLink(link(p))).toBe(true);
         const body = approval(home);
         expect(body.responseKind).toBe('dataKey');
         const opened = open(body.response, p);
-        expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(6)) });
+        expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(6)), contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(6)) });
         expect(opened).not.toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(6) });
         expect(opened).not.toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7) });
     });
@@ -561,12 +638,12 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const target = await addHome({ url: 'http://localhost:53288', identity: 'srv_other_saved_target', publishDescriptor: false });
         const hook = await renderHook(home, { allowLoopbackServerOverride: true });
         const before = await authority();
-        expect(await hook.process(identityLink(pairing(4), target.url, home.identity))).toBe(false);
+        expect(await hook.approveLink(identityLink(pairing(4), target.url, home.identity))).toBe(false);
         expect(posts()).toHaveLength(0);
         // URL-only sign-in advice does not adopt or focus a Home. The explicit next
         // user focus below verifies that the retained intent still names that URL.
         expect(await authority()).toEqual(before);
-        expect(routerReplaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: target.url }));
+        expect(navigation.destination).toEqual(buildTerminalConnectAuthRedirectHref({ serverUrl: target.url }));
         expect(await pendingAt(target)).toMatchObject({ serverUrl: target.url, serverIdentityId: home.identity });
     });
 
@@ -579,7 +656,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const hook = await renderHook(home, { allowLoopbackServerOverride: true });
         const before = await authority();
         expect(profiles.buildHomeConnectionDescriptorForProfile(profiles.getServerProfileById(home.id)!)).toBeNull();
-        expect(await hook.process(identityLink(pairing(2), 'http://127.0.0.1:53288', home.identity))).toBe(true);
+        expect(await hook.approveLink(identityLink(pairing(2), 'http://127.0.0.1:53288', home.identity))).toBe(true);
         approval(home);
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(await authority()).toEqual(before);
@@ -592,27 +669,46 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const before = await authority();
         pending.setPendingTerminalConnect({ publicKeyB64Url: 'previous-request', serverUrl: home.url, serverIdentityId: home.identity });
         expect(pending.getPendingTerminalConnect()).not.toBeNull();
-        expect(await hook.process(identityLink(pairing(3), 'https://other-home.example.test', 'srv_other_home'))).toBe(false);
+        expect(await hook.approveLink(identityLink(pairing(3), 'https://other-home.example.test', 'srv_other_home'))).toBe(false);
         expect(modalConfirmSpy).toHaveBeenCalledWith('terminal.connectTerminal',
             'terminal.switchServerToConnectTerminal', expect.objectContaining({ confirmText: 'server.switchToServer' }));
         expect(modalAlertSpy).not.toHaveBeenCalled();
         expect(pending.getPendingTerminalConnect()).toBeNull();
-        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(navigation.destination).toBeNull();
         expect(posts()).toHaveLength(0);
         expect(await authority()).toEqual(before);
     });
 });
 
 describe('useConnectTerminal real approval outcomes', () => {
+    it.each(['scanner', 'manual entry'] as const)('opens approval from %s without connecting the terminal', async (origin) => {
+        const home = await addHome({ credentials: keyedCredentials('focused-account') });
+        const hook = await renderHook(home);
+        const request = pairing();
+        const url = link(request);
+        await act(async () => {
+            if (origin === 'scanner') await hook.scanner.processAuthUrl(url);
+            else await hook.api.connectWithUrl(url);
+        });
+        expect(posts()).toHaveLength(0);
+        expect(navigation.destination).toBe('/terminal');
+        expect(pending.getPendingTerminalConnect()).toMatchObject({
+            serverIdentityId: CURRENT_ID,
+            publicKeyB64Url: Buffer.from(request.terminalPublicKey).toString('base64url'),
+        });
+        expect(await hook.approveLink(url)).toBe(true);
+        approval(home);
+    });
     it.each(['unavailable', 'obsolete-key'] as const)('refuses currentness %s before issuing a sealed response', async failure => {
         const home = await addHome({ credentials: keyedCredentials('currentness-account') });
+        const onError = vi.fn();
+        // Sign in with valid currentness first; the failure belongs to terminal approval, not fixture authentication.
+        const hook = await renderHook(home, { onError });
         boundary.answer(home.id, '/v1/account/encryption/currentness', failure === 'unavailable'
             ? { status: 404, body: { error: 'not_found' } }
             : { body: currentness(keyedCredentials('currentness-account', 10), 'e2ee') });
-        const onError = vi.fn();
-        const hook = await renderHook(home, { onError });
         const before = await authority();
-        expect(await hook.process(link(pairing()))).toBe(false);
+        expect(await hook.approveLink(link(pairing()))).toBe(false);
         expect(posts()).toHaveLength(0);
         expect(boundary.requests.filter(request => request.path.startsWith('/v1/auth/request/status'))).toHaveLength(0);
         expect(onError).toHaveBeenCalledOnce();
@@ -626,7 +722,7 @@ describe('useConnectTerminal real approval outcomes', () => {
         const onSuccess = vi.fn();
         const hook = await renderHook(home, { onSuccess });
         const before = await authority();
-        expect(await hook.process(link(pairing()))).toBe(false);
+        expect(await hook.approveLink(link(pairing()))).toBe(false);
         expect(posts()).toHaveLength(0);
         expect(onSuccess).not.toHaveBeenCalled();
         expect(await authority()).toEqual(before);
@@ -641,8 +737,12 @@ describe('useConnectTerminal real approval outcomes', () => {
         boundary.answer(home.id, '/v1/auth/request/status', { body: { status: fixture.status, supportsV2: true } });
         const onSuccess = vi.fn();
         const hook = await renderHook(home, { onSuccess });
-        expect(await hook.process(link(pairing()))).toBe(fixture.result);
-        expect(modalAlertSpy).toHaveBeenCalledWith(fixture.title, fixture.message, [{ text: 'common.ok' }]);
+        expect(await hook.approveLink(link(pairing()))).toBe(fixture.result);
+        if (fixture.result) {
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+        } else {
+            expect(modalAlertSpy).toHaveBeenCalledWith(fixture.title, fixture.message, [{ text: 'common.ok' }]);
+        }
         expect(onSuccess).toHaveBeenCalledTimes(fixture.result ? 1 : 0);
         expect(posts()).toHaveLength(fixture.result ? 1 : 0);
         expect(pending.getPendingTerminalConnect()).toBeNull();

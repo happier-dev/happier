@@ -1,23 +1,16 @@
+import { writePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
 import * as React from 'react';
 
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installAppPaneScopeHostCommonModuleMocks } from './appPaneScopeHostTestHelpers';
+import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let lastProps: any = null;
 let mockedWindowWidthPx = 835;
-let mockedSettings: Record<string, any> = {
-    uiMultiPanePanelsEnabled: true,
-    rightPaneWidthPx: 520,
-    rightPaneWidthBasisPx: 835,
-    detailsPaneWidthPx: 520,
-    detailsPaneWidthBasisPx: 835,
-    bottomPaneHeightPx: 320,
-    bottomPaneHeightBasisPx: 900,
-};
 const rightPaneBuiltinAdapter = {
     destinationIds: ['right'],
     defaultDestinationId: 'right',
@@ -32,8 +25,7 @@ let mockedScopeOpen = { right: true, details: false };
 
 installAppPaneScopeHostCommonModuleMocks({
     getDimensions: () => ({ width: mockedWindowWidthPx, height: 800 }),
-    getLocalSetting: (key: string) =>
-        Object.prototype.hasOwnProperty.call(mockedSettings, key) ? mockedSettings[key] : null,
+    getLocalSetting: key => key === 'uiMultiPanePanelsEnabled' ? true : null,
 });
 
 vi.mock('@/components/ui/panels/MultiPaneHostWithBottom', () => ({
@@ -41,10 +33,6 @@ vi.mock('@/components/ui/panels/MultiPaneHostWithBottom', () => ({
         lastProps = props;
         return React.createElement('MultiPaneHostStub');
     },
-}));
-
-vi.mock('@/utils/platform/responsive', () => ({
-    useDeviceType: () => 'tablet',
 }));
 
 vi.mock('./AppPaneProvider', () => {
@@ -60,6 +48,7 @@ vi.mock('./AppPaneProvider', () => {
                 },
             },
             getDriver: () => null,
+            registerDriver: () => () => {},
             driverRegistryVersion: 1,
         });
     return { useAppPaneContext: useSelectedPaneContext, useOptionalAppPaneContext: useSelectedPaneContext };
@@ -73,15 +62,9 @@ describe('AppPaneScopeHost (docked max widths)', () => {
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
         lastProps = null;
         mockedWindowWidthPx = 835;
-        mockedSettings = {
-            uiMultiPanePanelsEnabled: true,
-            rightPaneWidthPx: 520,
-            rightPaneWidthBasisPx: 835,
-            detailsPaneWidthPx: 520,
-            detailsPaneWidthBasisPx: 835,
-            bottomPaneHeightPx: 320,
-            bottomPaneHeightBasisPx: 900,
-        };
+        writePaneGeometry('rightPaneWidthPx', 520);
+        writePaneGeometry('detailsPaneWidthPx', 520);
+        writePaneGeometry('bottomPaneHeightPx', 320);
 
         await renderScreen(<AppPaneScopeHost
                     scopeId="scope1"
@@ -98,46 +81,46 @@ describe('AppPaneScopeHost (docked max widths)', () => {
         expect(lastProps.rightDockWidthPx).toBe(835 - 420);
     });
 
-    it('turns the details pane into an overlay when its preferred width would squeeze the main content', async () => {
+    // UI refinements 2026-11-18: a stored width never floats Details. It docks, clamped, while its minimum fits beside
+    // main's, and floats only where even that minimum would squeeze the main content.
+    it('clamps a docked details pane to what main leaves, and overlays it only when its minimum would squeeze main', async () => {
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
-        lastProps = null;
-        mockedWindowWidthPx = 835;
-        mockedScopeOpen = { right: false, details: true };
-        mockedSettings = {
-            uiMultiPanePanelsEnabled: true,
-            rightPaneWidthPx: 320,
-            rightPaneWidthBasisPx: 835,
-            detailsPaneWidthPx: 520,
-            detailsPaneWidthBasisPx: 835,
-            bottomPaneHeightPx: 320,
-            bottomPaneHeightBasisPx: 900,
+        const render = async (windowWidthPx: number) => {
+            lastProps = null;
+            mockedWindowWidthPx = windowWidthPx;
+            writePaneGeometry('rightPaneWidthPx', 320);
+            writePaneGeometry('detailsPaneWidthPx', 520);
+            writePaneGeometry('bottomPaneHeightPx', 320);
+            await renderScreen(<AppPaneScopeHost
+                        scopeId="scope1"
+                        main={<div />}
+                        detailsPaneBuiltinAdapter={detailsPaneBuiltinAdapter}
+                    />);
+            expect(lastProps).not.toBeNull();
+            return lastProps;
         };
-
-        await renderScreen(<AppPaneScopeHost
-                    scopeId="scope1"
-                    main={<div />}
-                    detailsPaneBuiltinAdapter={detailsPaneBuiltinAdapter}
-                />);
-
-        expect(lastProps).not.toBeNull();
-        expect(lastProps.layout.details).toBe('overlay');
-        expect(lastProps.detailsDockWidthPx).toBe(520);
-        mockedScopeOpen = { right: true, details: false };
+        mockedScopeOpen = { right: false, details: true };
+        try {
+            // 835 − 420 leaves 415 beside main: a stored 520 docks at 415.
+            const narrow = await render(835);
+            expect(narrow.layout.details).toBe('docked');
+            expect(narrow.detailsDockMaxWidthPx).toBe(415);
+            // 700 − 420 leaves 280, under the pane's 320 minimum: it floats at its stored width.
+            const tooNarrow = await render(700);
+            expect(tooNarrow.layout.details).toBe('overlay');
+            expect(tooNarrow.detailsDockWidthPx).toBe(520);
+        } finally {
+            mockedScopeOpen = { right: true, details: false };
+        }
     });
 
     it('allows the docked right pane max width to exceed the legacy 720px cap on wide containers', async () => {
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
         lastProps = null;
         mockedWindowWidthPx = 1800;
-        mockedSettings = {
-            uiMultiPanePanelsEnabled: true,
-            rightPaneWidthPx: 520,
-            rightPaneWidthBasisPx: 1800,
-            detailsPaneWidthPx: 520,
-            detailsPaneWidthBasisPx: 1800,
-            bottomPaneHeightPx: 320,
-            bottomPaneHeightBasisPx: 900,
-        };
+        writePaneGeometry('rightPaneWidthPx', 520);
+        writePaneGeometry('detailsPaneWidthPx', 520);
+        writePaneGeometry('bottomPaneHeightPx', 320);
 
         await renderScreen(<AppPaneScopeHost
                     scopeId="scope1"
@@ -153,26 +136,20 @@ describe('AppPaneScopeHost (docked max widths)', () => {
         expect(lastProps.rightDockWidthPx).toBe(520);
     });
 
-    it('keeps the right sidebar at its 340 px default width at every window width until the user resizes it', async () => {
+    it('keeps the right sidebar at its 380 px default width at every window width until the user resizes it', async () => {
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
         const render = async (windowWidthPx: number, rightPaneWidthPx: number) => {
             lastProps = null;
             mockedWindowWidthPx = windowWidthPx;
-            mockedSettings = {
-                uiMultiPanePanelsEnabled: true,
-                rightPaneWidthPx,
-                rightPaneWidthBasisPx: 1200,
-                detailsPaneWidthPx: 520,
-                detailsPaneWidthBasisPx: 1200,
-                bottomPaneHeightPx: 320,
-                bottomPaneHeightBasisPx: 900,
-            };
+            writePaneGeometry('rightPaneWidthPx', rightPaneWidthPx);
+            writePaneGeometry('detailsPaneWidthPx', 520);
+            writePaneGeometry('bottomPaneHeightPx', 320);
             await renderScreen(<AppPaneScopeHost scopeId="scope1" main={<div />} rightPaneBuiltinAdapter={rightPaneBuiltinAdapter} />);
             return lastProps.rightDockWidthPx as number;
         };
-        // The lab's side column (lane12-final `xp-side`, app-surfaces `ss-side`) is 340 px wide.
-        expect(await render(1440, 340)).toBe(340);
-        expect(await render(946, 340)).toBe(340);
+        // The lab's side panel (calm-shell `csinfo`, `csrail`) is 380 px wide.
+        expect(await render(1440, DEFAULT_RIGHT_PREFERRED_PX)).toBe(380);
+        expect(await render(946, DEFAULT_RIGHT_PREFERRED_PX)).toBe(380);
         // A width the user chose is fixed pixels; it no longer scales with the window.
         expect(await render(1440, 400)).toBe(400);
     });

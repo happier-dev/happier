@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -10,6 +11,7 @@ import { artifactGrantStorageAdapter } from '@/app/artifacts/artifactGrantStorag
 import { resolveResourceGrantAccessInTx } from '@/app/teams/resourceGrantAccess';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import * as privacyKit from 'privacy-kit';
+import { readSessionMessagePage } from '@/app/api/routes/session/registerSessionMessageRoutes';
 
 const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
 
@@ -38,10 +40,10 @@ async function createSession(accountId: string) {
 }
 
 async function grant(session: { id: string; accountId: string }, accountId: string, accessLevel: "view" | "edit") {
-    await db.sessionShare.create({ data: {
+    await db.sessionGrant.create({ data: { principalKind: 'account',
         sessionId: session.id,
-        sharedByUserId: session.accountId,
-        sharedWithUserId: accountId,
+        createdByAccountId: session.accountId,
+        accountId: accountId,
         accessLevel,
     } });
 }
@@ -55,16 +57,42 @@ describe("ordinary authenticated Follow context admission", () => {
     }, 180_000);
     afterEach(async () => {
         if (!harness) return;
-        await db.sessionShare.deleteMany();
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account' } });
         await db.ephemeralRunnerActivation.deleteMany();
         await db.accessKey.deleteMany();
         await db.machine.deleteMany();
+        await db.sessionMessage.deleteMany();
         await db.session.deleteMany();
         await db.team.deleteMany();
         await db.artifact.deleteMany();
         await db.account.deleteMany();
     });
     afterAll(async () => harness?.close());
+
+    it('rechecks the full executable destination audience at the final transcript read', async () => {
+        const owner = await createAccount();
+        const reader = await createAccount();
+        const source = await createSession(owner.id);
+        const destination = await createSession(owner.id);
+        const message = await db.sessionMessage.create({ data: { sessionId: source.id, seq: 1, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: [{ type: 'text', text: 'Private source answer' }] } } } });
+        const runtimeAuthentication = { ...authentication, authority: 'account_automation' as const, contentDisclosureSessionId: destination.id };
+        const read = () => readSessionMessagePage({ userId: owner.id, sessionId: source.id,
+            authentication: runtimeAuthentication, query: { messageId: message.id } });
+        expect(await read()).toMatchObject({ status: 200, body: { messages: [{ id: message.id }] } });
+        // The configuring Account still owns both Sessions. Only the destination
+        // audience changed after the Discussion's prior source admission.
+        await grant(destination, reader.id, 'view');
+        const refused = await read();
+        expect(refused.status).toBe(404);
+        expect(JSON.stringify(refused.body)).not.toContain('Private source answer');
+        expect(await readSessionMessagePage({ userId: owner.id, sessionId: source.id, authentication,
+            query: { messageId: message.id } })).toMatchObject({ status: 200 });
+        await grant(source, reader.id, 'view');
+        expect(await read()).toMatchObject({ status: 200 });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: source.id, accountId: reader.id } });
+        expect(await read()).toMatchObject({ status: 404 });
+    });
 
     it('admits resource quotes only for the full current destination audience in both directions', async () => {
         const owner = await createAccount();
@@ -111,7 +139,7 @@ describe("ordinary authenticated Follow context admission", () => {
             source: resource, destination: { kind: 'session', sessionId: differentRuntime.id },
         }));
         expect(await inviteOtherRuntime()).toEqual({ ok: false, reason: 'destination_runtime_not_allowed' });
-        await db.artifactAccountGrant.create({ data: {
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const,
             artifactId: resourceRow.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
         } });
         expect(await inviteOtherRuntime()).toEqual({ ok: true });
@@ -124,7 +152,7 @@ describe("ordinary authenticated Follow context admission", () => {
         }))).toEqual({ ok: false, reason: 'configurer_not_allowed' });
         await grant(destination, reader.id, 'view');
         expect(await invite()).toEqual({ ok: true });
-        await db.artifactAccountGrant.deleteMany({ where: { artifactId: resourceRow.id, accountId: reader.id } });
+        await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: resourceRow.id, accountId: reader.id } });
         expect(await invite()).toEqual({ ok: false, reason: 'destination_audience_broader' });
         expect(await inviteOtherRuntime()).toEqual({ ok: false, reason: 'destination_runtime_not_allowed' });
         await db.artifact.delete({ where: { id: resourceRow.id } });
@@ -145,7 +173,7 @@ describe("ordinary authenticated Follow context admission", () => {
             authentication,
         }))).toEqual({ ok: true, destinationRuntimeAccountId: runtime.id });
 
-        await db.sessionShare.deleteMany({ where: { sharedWithUserId: author.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', accountId: author.id } });
         expect(await inTx(tx => contextInjection.mayInjectSessionContextInTx(tx, {
             configuringAccountId: author.id, sourceSessionId: source.id, destinationSessionId: destination.id,
             authentication,
@@ -189,7 +217,7 @@ describe("ordinary authenticated Follow context admission", () => {
         const input = { authenticatedAccountId: runtime.id, sourceSessionId: source.id, destinationSessionId: destination.id };
 
         expect(await inTx(tx => admitRuntime(tx, input))).toEqual({ ok: true, destinationRuntimeAccountId: runtime.id });
-        await db.sessionShare.deleteMany({ where: { sessionId: source.id, sharedWithUserId: runtime.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: source.id, accountId: runtime.id } });
         expect(await inTx(tx => admitRuntime(tx, input))).toEqual({ ok: false, reason: "destination_runtime_not_allowed" });
         await grant(source, runtime.id, "view");
         expect(await inTx(tx => admitRuntime(tx, input))).toEqual({ ok: true, destinationRuntimeAccountId: runtime.id });
@@ -227,16 +255,16 @@ describe("ordinary authenticated Follow context admission", () => {
             sessionAccessStartsAt: cutoff,
         } });
         const group = kind === "group" ? await db.teamGroup.create({ data: {
-            teamId: team.id, name: "Readers", nameKey: "readers",
+            teamId: team.id, name: storedPlainPrivateLabel("Readers"),
         } }) : null;
         if (group) await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, sessionAccessStartsAt: cutoff,
         } });
         const grantAudience = async (sessionId: string, effectiveAt: Date) => {
             if (group) {
-                await db.sessionGroupGrant.create({ data: { sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt } });
+                await db.sessionGrant.create({ data: { principalKind: 'group', sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt } });
             } else {
-                await db.sessionTeamGrant.create({ data: { sessionId, teamId: team.id, accessLevel: "view", effectiveAt } });
+                await db.sessionGrant.create({ data: { principalKind: 'team', sessionId, teamId: team.id, accessLevel: "view", effectiveAt } });
             }
         };
         expect(await inTx(tx => admitRuntime(tx, input))).toEqual({ ok: true, destinationRuntimeAccountId: runtime.id });

@@ -1,0 +1,452 @@
+import { sameStrictJsonValue as isDeepStrictEqual } from '@happier-dev/protocol/json/strictJsonValue';
+import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
+import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
+    readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_ROOT_ACTION_ROLES_V1,
+    isDeploymentRootActionRoleAdmittedV1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1,
+    deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { WorkflowDataCreationResult } from './workflowDataCreationResult';
+import { z } from 'zod/mini';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
+import {
+    DeploymentTargetRoleInputSchemasV1, DeploymentTargetRoleCommonInputV1Schema, isDeploymentTargetRuntimeRoleV1,
+    isDeploymentTargetRoleReadOnlyV1,
+    type DeploymentTargetRoleInputV1, type DeploymentTargetRoleCommonInputV1,
+    type DeploymentTargetRoleV1,
+} from '@happier-dev/protocol/plugins/contributions/v2';
+import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { ResolvedDeploymentTargetActionRole } from '@/plugins/projection/registry/types';
+import type { RegistryConnectedAccountActionFormPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
+import type { StoredCredentials } from '@/persistence';
+import { admitDeploymentTargetCredentialPrincipalForHost } from './admitDeploymentTargetCredentialPrincipalForHost';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DeploymentTargetInspectDraftInputV1Schema, type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+
+type ConnectedAccountPurposes = ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
+type RetainInvocationCleanup = NonNullable<import('@/plugins/runtime/invocation/services/types').PluginInvocationServicesSeed['retainCleanup']>;
+
+export type DeploymentTargetRoleEnvironment = Pick<DeploymentEnvironmentDetailV1, 'environment' | 'targetLinks'> & Readonly<{
+    savedSecretRevisions?: readonly Readonly<{ resourceId: string; revision: number }>[];
+    /** True when the serving host opened Environment content under its own custodian custody (Q020 M1); callers must never project Environment content fields back to the requester. */
+    custodianOpenedEnvironmentContent?: boolean;
+}>;
+
+export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1> = Readonly<{
+    serverId: string;
+    machineId: string;
+    installationId?: string;
+    credentialOwnerAccountId: string;
+    readConnectedAccountPurposes?(retainCleanup?: RetainInvocationCleanup): Promise<ConnectedAccountPurposes | null>;
+    credentials: StoredCredentials;
+    serverHttpBaseUrl: string;
+    resolveRequesterIdentity: import('../readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
+    acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
+    resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
+    readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; includeDataTargetLinkContent?: true;
+        context: ActionExecutorContext }>): Promise<Detail & DeploymentTargetRoleEnvironment>;
+    readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
+    assertCurrent(context: ActionExecutorContext): Promise<void>;
+}>;
+
+export type DeploymentTargetRoleAdmissionRequest = Readonly<{
+    pluginId: string;
+    localId: string;
+    bindings: readonly ResolvedDeploymentTargetActionRole[];
+    executionTarget: 'account' | 'daemon';
+    role?: DeploymentTargetRoleV1;
+    /** Host-only pre-reservation admission; never an authored Action operand. */
+    phase?: 'preparation' | 'execution';
+    /** Authenticated retained Workflow output, supplied only by the host preparation owner. */
+    retainedDataCreation?: WorkflowDataCreationResult;
+    input: unknown;
+    context: ActionExecutorContext;
+    purposeAuthorization: RegistryConnectedAccountActionFormPurposeAuthorization | null;
+}>;
+
+const refuse = (code: string, phase?: string): never => {
+    if (code === 'deployment_access_denied' || phase !== undefined) throw new PluginError({ code,
+        failureCause: projectActionFailureCauseV1(new Error(code), phase ?? 'deployment.target.admission') });
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+};
+
+/** Shared current Environment custody for role Actions and in-process database attachments. */
+export async function readDeploymentTargetEnvironmentForHost<Detail extends DeploymentTargetRoleEnvironment>(input: Readonly<{
+    serverId: string;
+    environmentId: string;
+    projectSourceId?: string;
+    targetLinkId?: string;
+    includeDataTargetLinkContent?: true;
+    context: ActionExecutorContext;
+}>, host: Pick<DeploymentTargetRoleAdmissionHost<Detail>, 'serverId' | 'readEnvironment'>): Promise<Detail> {
+    if (!await isServerProfileHomeIdentity(input.serverId, host.serverId)) return refuse('server_scope_mismatch');
+    const detail = await host.readEnvironment({ environmentId: input.environmentId,
+        ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}),
+        ...(input.includeDataTargetLinkContent ? { includeDataTargetLinkContent: true } : {}), context: input.context });
+    const environment = detail.environment;
+    if (environment.id !== input.environmentId || !await isServerProfileHomeIdentity(environment.serverId, host.serverId)
+        || input.projectSourceId !== undefined && environment.projectSourceId !== input.projectSourceId
+        || environment.deletedAtMs !== undefined || !environment.capabilities.read) {
+        return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
+    }
+    return detail;
+}
+
+/** The current selected Link and its recorded author remain one host-owned custody decision. */
+export function readCurrentDeploymentTargetLinkForHost(detail: DeploymentTargetRoleEnvironment, targetLinkId: string,
+    host: Pick<DeploymentTargetRoleAdmissionHost, 'credentialOwnerAccountId'>,
+    options: Readonly<{ retainedWorkflow?: boolean; retainedProjectCleanup?: boolean }> = {}) {
+    const selected = detail.targetLinks.find(entry => entry.targetLink.id === targetLinkId);
+    const link = selected?.targetLink;
+    if (!selected || !link || !selected.content || link.environmentId !== detail.environment.id || link.source.kind !== 'plugin') {
+        return refuse('target_mismatch', 'deployment.target.admission.link_identity');
+    }
+    const detachedProjectCleanup = options.retainedProjectCleanup && link.role === 'data' && link.detachedAtMs !== undefined;
+    if (!detachedProjectCleanup && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) {
+        return refuse('target_mismatch', 'deployment.target.admission.link_identity');
+    }
+    if (!options.retainedWorkflow && link.createdByAccountId !== host.credentialOwnerAccountId) {
+        return refuse('deployment_access_denied', 'deployment.target.admission.link_author');
+    }
+    return { targetLink: { ...link, source: link.source }, content: selected.content };
+}
+
+/** Link and receipt custody compare the same captured provider operands. */
+function assertProviderProvenance(scope: 'link' | 'receipt', stored: Partial<DeploymentTargetLinkProviderContentV1>,
+    input: Pick<AdmittedRoleInput, 'credentialPrincipal' | 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess' | 'preparedNative'>): void {
+    const deny = (family: string) => refuse('deployment_access_denied', `deployment.target.admission.${scope}.${family}`);
+    if (!isDeepStrictEqual(stored.credentialPrincipal, input.credentialPrincipal)) deny('credential_principal');
+    if (!isDeepStrictEqual(stored.providerIdentity, input.providerIdentity)) deny('provider_identity');
+    if (!isDeepStrictEqual(stored.providerEnvironment, input.providerEnvironment)) deny('provider_environment');
+    if (!isDeepStrictEqual(stored.repositoryAccess, input.repositoryAccess)) deny('repository_access');
+    if (!isDeepStrictEqual(stored.preparedNative, input.preparedNative)) deny('prepared_native');
+}
+const has = (value: object, key: PropertyKey) => Object.prototype.hasOwnProperty.call(value, key);
+const preflightSchema = z.extend(DeploymentTargetRoleCommonInputV1Schema, {
+    targetLinkId: DeploymentTargetRoleInputSchemasV1.deploy.shape.targetLinkId,
+    expectedTargetLinkRevision: DeploymentTargetRoleInputSchemasV1.deploy.shape.expectedTargetLinkRevision,
+});
+type AdmittedRoleInput = DeploymentTargetRoleInputV1 | z.infer<typeof preflightSchema>;
+export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1> = Readonly<{
+    input: DeploymentTargetRoleInputV1 | DeploymentTargetRoleCommonInputV1;
+    environment: Detail;
+    receipt?: DeploymentReceiptDetailV1;
+    role: string;
+    /** Existing accepted native mutation, captured once by role admission. */
+    workloadControl?: MachineNativeEffectOperation;
+    /** Actual effect custody selected once at ordinary daemon role admission. */
+    executionEnvironment?: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }>;
+}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: 'inspect' | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never;
+    /** The accepted teardown receipt its executor handed to this reviewed removal child. */
+    acceptedReceipt?: NonNullable<NonNullable<ActionExecutorContext['invocationServices']>['deploymentAcceptedReceipt']> }>;
+/** The accepted receipt an executor hands its reviewed child, read back by the teardown child arm below. */
+export function acceptedReceiptOperand(receipt: Pick<DeploymentReceiptDetailV1, 'deployment'>):
+    NonNullable<NonNullable<ActionExecutorContext['invocationServices']>['deploymentAcceptedReceipt']> {
+    return { deploymentId: receipt.deployment.id, environmentId: receipt.deployment.environmentId,
+        targetLinkId: receipt.deployment.targetLinkId, operationId: receipt.deployment.actionOperationId };
+}
+function roleName(role: string): role is DeploymentTargetRoleV1 {
+    return has(DeploymentTargetRoleInputSchemasV1, role);
+}
+
+/** Project shared custody only; the incumbent Action parser retains product-specific operands. */
+function projectPreparationInput<TSchema extends z.ZodMiniObject>(value: unknown, schema: TSchema): z.output<TSchema> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const selected = Object.fromEntries(Object.keys(schema.shape).filter(key => has(value, key))
+        .map(key => [key, Reflect.get(value, key)]));
+    const parsed = z.safeParse(schema, selected);
+    return parsed.success ? parsed.data : null;
+}
+
+/**
+ * One admission owner for routed preparation and direct qualified execution.
+ * Readers open only the selected Environment/link/receipt under captured custody.
+ */
+export async function admitDeploymentTargetRoleForHost<Detail extends DeploymentTargetRoleEnvironment>(request: DeploymentTargetRoleAdmissionRequest,
+    host: DeploymentTargetRoleAdmissionHost<Detail>): Promise<DeploymentTargetRoleAdmissionForHost<Detail>> {
+    request.context.signal?.throwIfAborted();
+    const bindings = request.bindings.filter(binding => roleName(binding.role) && (!request.role || request.role === binding.role));
+    if (!bindings.length) return refuse('deployment_target_role_unavailable');
+    const preparation = request.phase === 'preparation';
+    const parsed: { binding: ResolvedDeploymentTargetActionRole; input: AdmittedRoleInput }[] = [];
+    for (const binding of bindings) {
+        if (!roleName(binding.role)) continue;
+        if (preparation && binding.role !== 'create' && !binding.role.includes('.')) {
+            const value = projectPreparationInput(request.input, preflightSchema);
+            if (value) parsed.push({ binding, input: value });
+            continue;
+        }
+        if (binding.role === 'inspect' || binding.role === 'link' || binding.role.includes('.')) {
+            // Inspect also answers the pre-Create notice draft, which names no provider resource yet.
+            const value = projectPreparationInput(request.input, DeploymentTargetRoleInputSchemasV1[binding.role])
+                ?? (binding.role === 'inspect' ? projectPreparationInput(request.input, DeploymentTargetInspectDraftInputV1Schema) : null);
+            if (value) parsed.push({ binding, input: value });
+        } else {
+            const value = DeploymentTargetRoleInputSchemasV1[binding.role].safeParse(request.input);
+            if (value.success) parsed.push({ binding, input: value.data });
+        }
+    }
+    if (!parsed.length) return refuse('deployment_invalid');
+    // A preparation role may share an Action with a lifecycle role. Its
+    // custody projection must never erase a successfully parsed receipt.
+    const lifecycle = parsed.filter(entry => 'deploymentId' in entry.input);
+    const matched = lifecycle.length ? lifecycle : parsed;
+    const mutating = matched.some(({ binding }) => !isDeploymentTargetRoleReadOnlyV1(binding.role));
+    // A managed query selects a live data link rather than a historical receipt.
+    // Its provider/custody path must therefore begin from the exact current
+    // Environment and Link, even though the query itself is read-only.
+    const input = matched[0]!.input;
+    const actionId = formatQualifiedPluginActionId({ pluginId: request.pluginId, localId: request.localId });
+    const reviewed = readHostReviewedChildOperationV1(request.context, actionId, request.input);
+    const admittedReviewedChild = isHostAdmittedReviewedChildPolicyV1(reviewed, actionId, request.input);
+    const parent = reviewed?.parent;
+    const buildsChoice = matched.some(entry => entry.binding.targetKind === 'cloudflare-workers') && isRecord(request.input)
+        ? request.input.buildTokenChoice : undefined;
+    if (buildsChoice !== undefined && (!admittedReviewedChild || parent?.actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
+        || readHostAdmittedReviewedChildRoleV1(request.context, actionId, request.input) !== DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1
+        || !matched.every(entry => entry.binding.role === 'link' && entry.binding.targetKind === 'cloudflare-workers')
+        || !isRecord(parent.input.cloudflareWorkerBuilds) || parent.input.cloudflareWorkerBuilds.choice !== buildsChoice
+        || parent.input.cloudflareWorkerBuilds.targetLinkId !== input.targetLinkId
+        || parent.input.cloudflareWorkerBuilds.expectedTargetLinkRevision !== input.expectedTargetLinkRevision
+        || parent.input.serverId !== input.serverId || parent.input.environmentId !== input.environmentId
+        || parent.input.expectedRevision !== input.expectedRevision)) return refuse('action_forbidden');
+    // Accepted receipt reads carry custody, not permission to start another job.
+    // Consume the host's existing admission for this exact operation instead of
+    // re-admitting it from that deliberately read-only Environment projection.
+    const admittedParent = admittedReviewedChild
+        ? parent : readHostAdmittedReviewedParentV1(request.context.hostReviewedChild);
+    if (admittedParent && DEPLOYMENT_ROOT_ACTION_ROLES_V1.has(admittedParent.actionId)
+        && !matched.some(entry => isDeploymentRootActionRoleAdmittedV1(admittedParent.actionId, entry.binding.role))) {
+        return refuse('action_forbidden');
+    }
+    if (matched.some(entry => entry.binding.role === 'create')
+        && (matched.some(entry => entry.binding.role !== 'create')
+            || !parent || !isDeploymentTargetLinkActionIdV1(parent.actionId)
+            || parent.input.serverId !== input.serverId || parent.input.environmentId !== input.environmentId
+            || parent.input.expectedRevision !== input.expectedRevision
+            || !admittedReviewedChild)) return refuse('action_forbidden');
+    const domainRole = parent && deploymentTargetDomainRoleForActionV1(
+        deploymentChildEffectActionIdForRootV1(parent.actionId, undefined, 'deployments.domains.remove') ?? parent.actionId);
+    if (!preparation && parent && domainRole && matched.every(entry => entry.binding.role === domainRole)
+        && parent.input.serverId === input.serverId && parent.input.environmentId === input.environmentId
+        && 'domainId' in input && (parent.input.domainId === undefined || parent.input.domainId === input.domainId)
+        && admittedReviewedChild) {
+        return { input, role: domainRole };
+    }
+    const variablesRole = matched.every(entry => entry.binding.role === 'variables.sync') ? 'variables.sync'
+        : matched.every(entry => entry.binding.role === 'variables.read') ? 'variables.read' : null;
+    const variablesParent = variablesRole === 'variables.sync'
+        ? parent?.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || parent?.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
+        : parent?.actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1;
+    if (!preparation && variablesRole && parent && variablesParent && 'owned' in input
+        && parent.input.serverId === input.serverId && parent.input.environmentId === input.environmentId
+        && (variablesRole === 'variables.sync' ? parent.input.expectedRevision === input.expectedRevision
+            : parent.input.targetLinkId === input.targetLinkId && parent.input.variables === true)
+        && admittedReviewedChild) {
+        return { input, role: variablesRole };
+    }
+    if (!preparation && variablesRole === 'variables.sync') return refuse('action_forbidden');
+    const parentOperation = admittedParent && deploymentOperationForRootActionV1(admittedParent.actionId);
+    // A compact Rollback approves the retained receipt. Preparation resolves its
+    // current runtime Link, which is still checked against the accepted receipt below.
+    const admittedOperation = !preparation && 'deploymentId' in input
+        && admittedParent?.input.serverId === input.serverId
+        && admittedParent.input.environmentId === input.environmentId
+        && (admittedParent.input.targetLinkId === input.targetLinkId
+            || (parentOperation === 'rollback' && admittedParent.input.targetLinkId === undefined
+                && 'priorDeployment' in input && input.priorDeployment.environmentId === input.environmentId
+                && admittedParent.input.deploymentId === input.priorDeployment.deploymentId))
+        ? parentOperation ?? undefined : undefined;
+    const reviewedTeardownRole = matched.every(entry => entry.binding.role === 'branches.delete') ? 'branches.delete'
+        : matched.every(entry => entry.binding.role === 'projects.delete') ? 'projects.delete'
+            : matched.every(entry => entry.binding.role === 'projects.observe') ? 'projects.observe' : null;
+    if (!preparation && reviewedTeardownRole
+        && parent?.actionId === 'deployments.teardown'
+        && parent.input.serverId === input.serverId && parent.input.environmentId === input.environmentId
+        && parent.input.targetLinkId === input.targetLinkId
+        && admittedReviewedChild) {
+        // The accepted teardown's executor hands this child its receipt; the child spends that
+        // admitted operation (a Team credential binds to it) and never admits another one.
+        const accepted = request.context.invocationServices?.deploymentAcceptedReceipt;
+        const acceptedReceipt = accepted?.environmentId === input.environmentId && accepted.targetLinkId === input.targetLinkId
+            ? accepted : undefined;
+        return { input: DeploymentTargetRoleInputSchemasV1[reviewedTeardownRole].parse(input), role: reviewedTeardownRole,
+            ...(acceptedReceipt ? { acceptedReceipt } : {}) };
+    }
+    if (!preparation && isAgentCaller(request.context) && matched.some(entry => entry.binding.role === 'projects.delete')) {
+        return refuse('action_forbidden');
+    }
+    const retained = preparation && matched.every(entry => entry.binding.role === 'branches.delete')
+        ? request.retainedDataCreation : undefined;
+    const principal = admitDeploymentTargetCredentialPrincipalForHost(input, host.credentialOwnerAccountId);
+    const authorization = request.purposeAuthorization;
+    if (!authorization || authorization.action.pluginId !== request.pluginId || authorization.action.localId !== request.localId
+        || (!('selection' in input.credentialRef)
+            && !authorization.serviceRefs.some(service => isDeepStrictEqual(service, input.credentialRef.service)))) {
+        return refuse('deployment_access_denied', 'deployment.target.admission.purpose_authorization');
+    }
+    if (!input.environmentId) {
+        if (!await isServerProfileHomeIdentity(input.serverId, host.serverId)) return refuse('server_scope_mismatch');
+        // A draft Check inspects the caller's own provider resource before any Environment exists
+        // (DeploymentTargetPreparationBaseV1). Its own credential principal and the Action's declared
+        // purpose, admitted above, are the whole authority; every other role needs its Environment.
+        if (matched.every(entry => entry.binding.role === 'inspect') && isDeepStrictEqual(principal.purpose, authorization.purpose)) {
+            const inspected = DeploymentTargetRoleInputSchemasV1.inspect.safeParse(input);
+            return { input: inspected.success ? inspected.data : DeploymentTargetInspectDraftInputV1Schema.parse(input), role: 'inspect' };
+        }
+        return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
+    }
+    const detail = await readDeploymentTargetEnvironmentForHost({ serverId: input.serverId, environmentId: input.environmentId,
+        ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}), context: request.context }, host);
+    const environment = detail.environment;
+    if (mutating && environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
+    if (buildsChoice !== undefined && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
+    let candidates = matched;
+    let executionEnvironment: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }> | undefined;
+    if (input.targetLinkId) {
+        const { targetLink: link, content } = readCurrentDeploymentTargetLinkForHost(detail, input.targetLinkId, host, {
+            retainedWorkflow: Boolean(retained),
+            retainedProjectCleanup: preparation && request.role === 'projects.delete',
+        });
+        candidates = candidates.filter(({ binding }) => link.role === (isDeploymentTargetRuntimeRoleV1(binding.role) ? 'runtime' : 'data')
+            && link.source.kind === 'plugin'
+            && link.source.contribution.pluginId === request.pluginId && link.source.contribution.localId === binding.targetLocalId
+            && link.targetKind === binding.targetKind);
+        if (!candidates.length) return refuse('target_mismatch', 'deployment.target.admission.link_identity');
+        if (mutating && link.revision !== input.expectedTargetLinkRevision) return refuse('deployment_conflict');
+        if (retained && (link.source.contribution.pluginId !== retained.source.pluginId
+            || link.source.contribution.localId !== retained.source.localId
+            || !isDeepStrictEqual(retained.deleteAction, { pluginId: request.pluginId, localId: request.localId })
+            || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
+            || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
+        if (!retained) assertProviderProvenance('link', content, input);
+        if (variablesRole && (!('owned' in input) || !isDeepStrictEqual(content.ownedVariables ?? [], input.owned)))
+            return refuse('deployment_access_denied', 'deployment.target.admission.owned_variables');
+        if (variablesRole === 'variables.sync' && environment.runtimeTargetLinkId !== link.id) return refuse('target_mismatch');
+        const telemetryDestinations = 'telemetryDestination' in input ? input.telemetryDestination?.owned
+            : 'ownedTelemetryDestinations' in input ? input.ownedTelemetryDestinations : undefined;
+        if ((telemetryDestinations !== undefined || !preparation && candidates.some(({ binding }) => binding.role === 'teardown'))
+            && !isDeepStrictEqual(content.ownedTelemetryDestinations ?? [], telemetryDestinations ?? []))
+            return refuse('deployment_access_denied', 'deployment.target.admission.owned_telemetry_destinations');
+        if (request.executionTarget === 'daemon' && !candidates.some(candidate => candidate.binding.role.includes('.') || candidate.binding.role === 'uploadDeploy')) {
+            if (!link.machineId || !link.installationId) return refuse('machine_unavailable');
+            if (preparation ? environment.controllerMachineId !== host.machineId
+                : !host.installationId || link.machineId !== host.machineId || link.installationId !== host.installationId) return refuse('machine_unavailable');
+            if (!preparation) executionEnvironment = { phase: 'runtime', machineId: link.machineId, installationId: link.installationId };
+        }
+    } else {
+        if (!candidates.every(candidate => candidate.binding.role === 'create' || candidate.binding.role === 'inspect' || candidate.binding.role === 'link'
+            || candidate.binding.role.startsWith('projects.'))) return refuse('target_mismatch');
+        if (candidates.some(candidate => (candidate.binding.role === 'link' || candidate.binding.role === 'create')) && !environment.capabilities.manageTargets)
+            return refuse('deployment_access_denied', 'deployment.target.admission.link_manage');
+        // Initial intent has no stored provenance yet; it must spend its own
+        // actual declaration-derived purpose rather than an arbitrary consumer.
+        if (!isDeepStrictEqual(principal.purpose, authorization.purpose))
+            return refuse('deployment_access_denied', 'deployment.target.admission.initial_purpose');
+    }
+    if ((request.executionTarget === 'account' || candidates.some(candidate => candidate.binding.role === 'create') || candidates.some(candidate => candidate.binding.role.includes('.') || candidate.binding.role === 'uploadDeploy'))
+        && environment.controllerMachineId !== host.machineId) return refuse('machine_unavailable');
+    candidates = candidates.filter(({ binding }) => isDeploymentTargetRoleReadOnlyV1(binding.role)
+        ? environment.capabilities.read : binding.role === 'variables.sync' ? environment.capabilities.manageBindings : ['create', 'link', 'projects.provision', 'projects.delete', 'connectionSecret.save', 'domains.add', 'domains.remove'].includes(binding.role)
+            ? environment.capabilities.manageTargets : environment.capabilities.deploy
+                || admittedOperation === (binding.role === 'uploadDeploy' ? 'deploy' : binding.role));
+    if (!candidates.length) return refuse('deployment_access_denied', 'deployment.target.admission.role_capability');
+    // The existing preview relation plus its manager-authored exact data link is adoption authority.
+    if (candidates.some(({ binding }) => binding.role === 'branches.delete') && environment.purpose !== 'preview') {
+        return refuse('deployment_access_denied', 'deployment.target.admission.preview_purpose');
+    }
+    if (candidates.some(({ binding }) => ['deploy', 'uploadDeploy', 'rollback', 'promote'].includes(binding.role))
+        && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
+    let receipt: DeploymentReceiptDetailV1 | undefined;
+    let workloadControl: MachineNativeEffectOperation | undefined;
+    if (!preparation && 'deploymentId' in input) {
+        const linkAbsenceObserve = candidates.every(({ binding }) => binding.role === 'observe')
+            && input.operation === 'teardown'
+            && input.deploymentId === input.targetLinkId
+            && input.expectedDeploymentRevision === input.expectedTargetLinkRevision
+            && input.providerDeploymentId === undefined;
+        if (!linkAbsenceObserve) {
+            receipt = await host.readReceipt({ environmentId: environment.id, deploymentId: input.deploymentId, context: request.context });
+            const header = receipt.deployment;
+            if (header.id !== input.deploymentId || header.environmentId !== environment.id || header.targetLinkId !== input.targetLinkId
+                || header.actionOperationId !== input.actionOperationId) return refuse('target_mismatch');
+            if (input.operation !== undefined && input.operation !== header.operation
+                || candidates.some(({ binding }) => binding.role === 'observe')
+                    && (header.operation === 'promote' || header.operation === 'rollback') && input.operation !== header.operation) {
+                return refuse('target_mismatch');
+            }
+            if (header.revision !== input.expectedDeploymentRevision) return refuse('deployment_conflict');
+            const observe = candidates.every(({ binding }) => binding.role === 'observe' || binding.role.startsWith('logs.'));
+            const cancel = candidates.every(({ binding }) => binding.role === 'cancel');
+            if (!observe) {
+                const accepted = header.acceptedExecution;
+                if (!accepted || accepted.controller.machineId !== environment.controllerMachineId
+                    || (accepted.controller.machineId === host.machineId
+                        ? !host.installationId || accepted.controller.installationId !== host.installationId
+                        : !executionEnvironment)) return refuse('machine_unavailable');
+                if (cancel ? ['succeeded', 'running_unverified', 'failed', 'cancelled'].includes(header.state)
+                    : header.state !== 'queued') return refuse('deployment_conflict');
+                if (!cancel && header.cancelRequestedAtMs !== undefined) return refuse('cancelled');
+                if (!cancel && request.context.operationAcceptance?.operationId !== input.actionOperationId) return refuse('operation_unavailable');
+                const operations: readonly string[] = candidates.map(({ binding }) => binding.role === 'uploadDeploy' ? 'deploy' : binding.role);
+                if (!cancel && !operations.includes(header.operation)) return refuse('target_mismatch');
+                workloadControl = { operationId: header.actionOperationId,
+                    kind: `deployments.${candidates[0]!.binding.role}`,
+                    ...(request.context.signal ? { signal: request.context.signal } : {}) };
+            }
+            const platform = receipt.content.platform;
+            // Logs read the receipt's recorded deployment; Link edits do not change that identity.
+            // Account/target provenance is still compared against both the live Link and this receipt.
+            const logsRead = candidates.every(({ binding }) => binding.role.startsWith('logs.'));
+            if (!platform || !logsRead && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
+                return refuse('deployment_access_denied', 'deployment.target.admission.receipt.target_link_revision');
+            assertProviderProvenance('receipt', platform, input);
+            if ('sourceIntent' in input && (!isDeepStrictEqual(receipt.content.sourceIntent, input.sourceIntent)
+                || receipt.content.sourceMethod !== input.sourceMethod)) return refuse('deployment_conflict');
+            if (input.providerDeploymentId !== undefined && platform.observation.providerDeploymentId !== input.providerDeploymentId) return refuse('target_mismatch');
+            if ('priorDeployment' in input) {
+                const prior = input.priorDeployment;
+                const expected = candidates.some(candidate => candidate.binding.role === 'rollback')
+                    ? header.rollbackOfDeploymentId : header.promotedFromDeploymentId;
+                if (expected !== prior.deploymentId) return refuse('target_mismatch');
+                const needsPriorEnvironmentCheck = !candidates.some(({ binding }) => binding.role === admittedOperation);
+                let previous: DeploymentReceiptDetailV1;
+                if (needsPriorEnvironmentCheck && prior.environmentId === environment.id) {
+                    if (environment.deletedAtMs !== undefined || !environment.capabilities.deploy) {
+                        return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                    }
+                    previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+                } else if (needsPriorEnvironmentCheck) {
+                    const [sourceOutcome, previousOutcome] = await Promise.allSettled([
+                        host.readEnvironment({ environmentId: prior.environmentId, context: request.context }),
+                        host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context }),
+                    ]);
+                    if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+                    const source = sourceOutcome.value;
+                    if (source.environment.id !== prior.environmentId || source.environment.deletedAtMs !== undefined
+                        || !source.environment.capabilities.deploy)
+                        return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                    if (previousOutcome.status === 'rejected') throw previousOutcome.reason;
+                    previous = previousOutcome.value;
+                } else {
+                    previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+                }
+                if (previous.deployment.id !== prior.deploymentId || previous.deployment.environmentId !== prior.environmentId
+                    || previous.deployment.revision !== prior.expectedRevision
+                    || previous.content.platform?.observation.providerDeploymentId !== prior.providerDeploymentId) return refuse('deployment_conflict');
+            }
+        }
+    }
+    await host.assertCurrent(request.context);
+    request.context.signal?.throwIfAborted();
+    const role = candidates[0]!.binding.role;
+    return { input, environment: detail, ...(receipt ? { receipt } : {}),
+        ...(executionEnvironment && workloadControl && !isDeploymentTargetRoleReadOnlyV1(role) && role !== 'cancel' ? { executionEnvironment } : {}),
+        ...(workloadControl ? { workloadControl } : {}), role: candidates[0]!.binding.role };
+}

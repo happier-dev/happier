@@ -8,7 +8,8 @@ import {
 } from '@/sync/api/account/apiConnectedServicesQuotasV3';
 import { openConnectedServiceQuotaViewSnapshot } from '@/sync/domains/connectedServices/openConnectedServiceQuotaViewSnapshot';
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
-import { getUsageProjectionNextReadAtMs, observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
+import { observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
 import {
     connectedServiceQuotaRecoveryCreditConsume,
 } from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
@@ -19,12 +20,24 @@ import type {
 } from '@/sync/http/client';
 import type { CredentialScopedAccountMode } from './useCredentialScopedAccountModeResolver';
 import type {
-    BuiltInLegacyConnectedAccountOperation,
-    ConnectedServiceId,
-    ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1,
+    BuiltInLegacyConnectedAccountOperation} from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import type {
+    ConnectedServiceId} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type {
+    ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import type {
     ConnectedServiceQuotaSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/connected-service-schemas';
 import { t } from '@/text';
+import { getLegacyConnectedServiceRegistryEntry, resolveConnectedServicePlanLabel } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+
+function normalizePlanLabel(snapshot: ConnectedServiceQuotaSnapshotV1 | null): ConnectedServiceQuotaSnapshotV1 | null {
+    if (!snapshot) return null;
+    const service = getLegacyConnectedServiceRegistryEntry(snapshot.serviceId).service;
+    if (!service) return snapshot;
+    const planLabel = resolveConnectedServicePlanLabel(service, snapshot.planLabel);
+    return planLabel === snapshot.planLabel ? snapshot : { ...snapshot, planLabel };
+}
 
 /**
  * Shared, module-level loader cache for connected-service quota snapshots.
@@ -41,7 +54,7 @@ export type QuotaSnapshotStoreEntry = Readonly<{
     snapshot: ConnectedServiceQuotaSnapshotV1 | null;
     loading: boolean;
     error: string | null;
-    /** True until the requested refresh produces a newer snapshot, fails, or is cancelled. */
+    /** True until the producer settles the requested refresh, it fails, or is cancelled. */
     refreshing: boolean;
     /** A read has completed (with or without a snapshot): "no snapshot" is then an answer, not a wait. */
     read: boolean;
@@ -86,7 +99,6 @@ type InternalEntry = {
     credentialScope: string | null;
     loadAttempted: boolean;
     nextFetchAtMs: number;
-    consecutiveErrors: number;
     loadPromise: Promise<ConnectedServiceQuotaSnapshotV1 | null> | null;
     refreshPromise: Promise<void> | null;
     refreshController: AbortController | null;
@@ -125,7 +137,6 @@ function getOrCreateEntry(key: string): InternalEntry {
         credentialScope: null,
         loadAttempted: false,
         nextFetchAtMs: 0,
-        consecutiveErrors: 0,
         loadPromise: null,
         refreshPromise: null,
         refreshController: null,
@@ -184,7 +195,7 @@ function hasPollingDemand(key: string, entry: InternalEntry): boolean {
     return entry.pollRetainCount > 0 || (entry.refreshing && (listenersByKey.get(key)?.size ?? 0) > 0);
 }
 
-function reconcilePolling(key: string, initialReadCompleted = false): void {
+function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
     const entry = entries.get(key);
     if (!entry) return;
     const ctx = entry.pollContext;
@@ -194,9 +205,19 @@ function reconcilePolling(key: string, initialReadCompleted = false): void {
         entry.observation = null;
         return;
     }
+    const resolvedInitialReadCompleted = initialReadCompleted ?? Boolean(
+        entry.view.read
+        && entry.view.snapshot
+        && entry.view.error === null
+        && isConnectedServiceQuotaObservationFresh({
+            observedAtMs: entry.view.snapshot.fetchedAt,
+            nowMs: Date.now(),
+            maxAgeMs: entry.view.snapshot.staleAfterMs,
+        }),
+    );
     if (!entry.observation) entry.observation = observeUsageProjection({
         serverId: ctx.serverBasis.serverId,
-        initialReadCompleted,
+        initialReadCompleted: resolvedInitialReadCompleted,
         read: () => { entry.loadAttempted = true; return runLoad(key, ctx); },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
@@ -249,33 +270,38 @@ export function subscribeQuotaSnapshotEntry(key: string | null, listener: () => 
     };
 }
 
-async function runLoad(key: string, ctx: QuotaSnapshotLoadContext): Promise<ConnectedServiceQuotaSnapshotV1 | null> {
+async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: AbortSignal): Promise<ConnectedServiceQuotaSnapshotV1 | null> {
     const entry = getOrCreateEntry(key);
     if (entry.loadPromise) return entry.loadPromise;
+    if (!isScopeActive(ctx.credentialScope)) return null;
+    entry.loading = true;
+    entry.error = null;
+    publish(key, entry);
 
-    const promise = (async (): Promise<ConnectedServiceQuotaSnapshotV1 | null> => {
-        if (!isScopeActive(ctx.credentialScope)) return null;
-        entry.loading = true;
-        entry.error = null;
-        publish(key, entry);
+    const promise = Promise.resolve().then(async (): Promise<ConnectedServiceQuotaSnapshotV1 | null> => {
+        const isCurrent = () => entries.get(key) === entry && entry.loadPromise === promise;
         try {
             const mode = await ctx.resolveAccountMode();
-            if (!isScopeActive(ctx.credentialScope)) return null;
+            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
             // A read is the server's GET: the server decides the route and storage mode (404/409),
             // so no machine is asked. Daemon-executed operations (refresh, recovery) stay admitted.
 
             if (mode === 'plain') {
-                const opened = await getConnectedServiceQuotaSnapshotPlain(ctx.credentials, {
+                const read = await getConnectedServiceQuotaSnapshotPlain(ctx.credentials, {
                     serviceId: ctx.serviceId,
                     profileId: ctx.profileId,
                 }, {
                     expectedActiveServer: ctx.serverBasis,
+                    ...(signal ? { signal } : {}),
                 });
-                if (!isScopeActive(ctx.credentialScope)) return null;
+                if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+                const opened = normalizePlanLabel(read?.snapshot ?? null);
                 entry.snapshot = opened ?? (entry.refreshing ? entry.snapshot : null);
-                entry.consecutiveErrors = 0;
-                entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0,
-                    legacyStaleAfterMs: opened?.staleAfterMs ?? 30_000 });
+                entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
+                if (entry.refreshSinceFetchedAt !== null && read && read.metadata.refreshRequestedAt === undefined) {
+                    entry.refreshing = false;
+                    entry.refreshSinceFetchedAt = null;
+                }
                 return opened;
             }
 
@@ -284,43 +310,43 @@ async function runLoad(key: string, ctx: QuotaSnapshotLoadContext): Promise<Conn
                 profileId: ctx.profileId,
             }, {
                 expectedActiveServer: ctx.serverBasis,
+                ...(signal ? { signal } : {}),
             });
-            const opened = sealed
+            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+            const opened = normalizePlanLabel(sealed
                 ? openConnectedServiceQuotaViewSnapshot(ctx.credentials, sealed.sealed, {
                     serviceId: ctx.serviceId,
                     profileId: ctx.profileId,
                 })
-                : null;
-            if (!isScopeActive(ctx.credentialScope)) return null;
+                : null);
             entry.snapshot = opened ?? (entry.refreshing ? entry.snapshot : null);
-            entry.consecutiveErrors = 0;
-            entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0,
-                legacyStaleAfterMs: opened?.staleAfterMs ?? 30_000 });
+            entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
+            if (entry.refreshSinceFetchedAt !== null && sealed && sealed.metadata.refreshRequestedAt === undefined) {
+                entry.refreshing = false;
+                entry.refreshSinceFetchedAt = null;
+            }
             return opened;
         } catch (error) {
-            if (!isScopeActive(ctx.credentialScope)) return null;
+            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
             entry.error = sanitizeEndpointErrorMessage(error) ?? t('common.error');
-            entry.consecutiveErrors += 1;
-            entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: entry.consecutiveErrors });
+            entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
             if (!entry.snapshot) entry.snapshot = null;
             return null;
         } finally {
-            if (isScopeActive(ctx.credentialScope)) {
+            if (isCurrent()) {
                 entry.loading = false;
                 if (entry.refreshSinceFetchedAt !== null) {
-                    if (entry.error || (entry.snapshot && entry.snapshot.fetchedAt > entry.refreshSinceFetchedAt)) {
+                    if (entry.error) {
                         entry.refreshing = false;
                         entry.refreshSinceFetchedAt = null;
-                    } else {
-                        entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0, legacyStaleAfterMs: 0 });
                     }
                 }
+                entry.loadPromise = null;
+                publish(key, entry);
+                entry.observation?.reconcile();
             }
-            entry.loadPromise = null;
-            publish(key, entry);
-            entry.observation?.reconcile();
         }
-    })();
+    });
 
     entry.loadPromise = promise;
     return promise;
@@ -391,11 +417,6 @@ export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefres
     const promise = Promise.resolve(previousRefresh).then(async () => {
         // A new intent waits for the cancelled request without inheriting its completion.
         if (entry.refreshPromise !== promise || !entry.refreshing || !isScopeActive(ctx.credentialScope)) return;
-        const inFlightFetchedAt = (await entry.loadPromise
-            ?.then((snapshot) => snapshot?.fetchedAt ?? 0)
-            .catch(() => 0)) ?? 0;
-        if (entry.refreshPromise !== promise || !isScopeActive(ctx.credentialScope) || !entry.refreshing) return;
-        entry.refreshSinceFetchedAt = Math.max(entry.snapshot?.fetchedAt ?? 0, inFlightFetchedAt);
         try {
             const mode = await ctx.resolveAccountMode();
             if (entry.refreshPromise !== promise || !isScopeActive(ctx.credentialScope) || !entry.refreshing) return;
@@ -408,7 +429,7 @@ export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefres
                         serviceId: ctx.serviceId,
                         profileId: ctx.profileId,
                     },
-                    { expectedActiveServer: ctx.serverBasis },
+                    { expectedActiveServer: ctx.serverBasis, signal: controller.signal },
                 )
                 : requestConnectedServiceQuotaSnapshotRefresh(
                     ctx.credentials,
@@ -416,11 +437,15 @@ export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefres
                         serviceId: ctx.serviceId,
                         profileId: ctx.profileId,
                     },
-                    { expectedActiveServer: ctx.serverBasis },
+                    { expectedActiveServer: ctx.serverBasis, signal: controller.signal },
                 ));
             if (!ok) throw new Error(t('common.error'));
             if (entry.refreshPromise !== promise || !isScopeActive(ctx.credentialScope) || !entry.refreshing) return;
-            await runLoad(key, ctx);
+            // Only reads issued after the accepted request may settle it. An older GET
+            // may still land its data first, but is no longer current once this read starts.
+            entry.refreshSinceFetchedAt = entry.snapshot?.fetchedAt ?? 0;
+            entry.loadPromise = null;
+            await runLoad(key, ctx, controller.signal);
         } catch (error) {
             if (entry.refreshPromise !== promise || !isScopeActive(ctx.credentialScope) || !entry.refreshing) return;
             entry.error = sanitizeEndpointErrorMessage(error) ?? t('common.error');

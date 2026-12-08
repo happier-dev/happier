@@ -1,19 +1,23 @@
 import axios from 'axios';
-import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp } from 'node:fs/promises';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
 import { logger } from '@/ui/logger';
 import type { WorkerDestinationV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { createInstalledMachineRpcFixture } from '@/testkit/apiMachineTransport';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1, ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
@@ -23,12 +27,20 @@ import { readProjectManifest } from './projectManifestFile';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import type { HostEventEnvelopeV1 } from '@happier-dev/protocol/plugins/events/hostV1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceRefV1 } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceRefV1,
+    type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { createWorkspaceSyncWorkerPreparation, resolveWorkspaceSyncWorkerTarget, prepareWorkspaceSyncBetween } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -36,28 +48,49 @@ import { createProjectWorkerAdmission, type ProjectWorkerMemoryObservation } fro
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyExitEvent, PtyProcess, PtySpawnParams } from '@/terminal/pty/provider';
 import { createProjectFiniteAction, type ProjectFiniteActionRuntime } from './projectFiniteAction';
-import { createProjectNativeEnvironmentIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import * as processTreeBoundary from '@/processes/terminate/terminateProcessTree';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
 import * as installationStore from '@/daemon/identity/store';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
-import type { ApiMachineClient } from '@/api/apiMachine';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { ApiClient } from '@/api/api';
 import { reviewProjectSetupEffect } from './projectSetupPreparation';
 import { createProjectSetupSuccessStore } from './projectSetupSuccess';
-import { updateSettings } from '@/persistence';
+import { updateSettings, readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { prepareProjectCheckoutRemoval } from './projectCheckoutRemoval';
+import { createAdmittedCheckoutRepositoryFiles } from '@/deployments/admittedCheckoutRepositoryFiles';
+import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exactCommitRelease.testkit';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm/worktrees';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { reloadConfiguration } from '@/configuration';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
-import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createProjectAccountRowsHttpBoundary, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { mutateProjectAccountOrganization } from '@/workspaces/projectAccountRows';
+import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import { ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { inspectProjectSetupFromRuntime } from './projectSetupReadiness';
+import { readPublishedProjectSetup } from './projectAcceptedSetup';
+import { reviewProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { executeWaitActionV1 } from '../../../../../packages/protocol/src/actions/executor/waitAction';
@@ -65,6 +98,38 @@ import { executeActionOperationActionV1 } from '../../../../../packages/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { authorizeMachineRpcRequest, readMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+
+import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
+import { workspaceSyncMaterializationReceiptPath } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
+import { writeWorkspaceSyncFinalReadyFact } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
+import { beginWorkspaceTargetMaterialization } from '@/scm/workspace/workspaceExportMaterialization';
+import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity } from '@/workspaces/sync/workspaceSyncRootIdentity';
+import { createWorkspaceSyncSourceOperationContinuation, openWorkspaceSyncTargetOperationContinuation } from '@/api/rpc/workspaceSyncOperationContinuation';
+import type { SocketRpcContinuationCall, SocketRpcContinuationHandler } from '@happier-dev/sync-client';
+
+/** Direct owner tests supply the same captured identity as installed runtime composition. */
+// Native controller responses are the network boundary; preparation and selection remain real.
+function observedSyncStatuses(relationships: readonly WorkspaceSyncRelationshipV1[]): WorkspaceSyncStatusV1[] {
+    return relationships.map(relationship => ({ relationshipId: relationship.relationshipId,
+        controllerMachineId: relationship.controllerMachineId, mode: relationship.mode, state: 'watching',
+        alphaPath: '/source', betaPath: '/worker', conflictCount: 0, lastCycleObservedAtMs: null,
+        endpointStates: { alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+            beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } } }));
+}
+
+function createFiniteActionWithCapturedRequester(runtime: ProjectFiniteActionRuntime, ingress: RpcHandlerContext,
+    removalOperation?: Parameters<typeof createProjectFiniteAction>[2]): ReturnType<typeof createProjectFiniteAction> {
+    return async args => {
+        const home = runtime.resolveHostHomeServerIdentityId
+            ? await runtime.resolveHostHomeServerIdentityId(ingress.signal) : await resolveServerProfileHomeIdentityId(runtime.serverId);
+        return createProjectFiniteAction({ ...runtime, requesterIdentity: runtime.requesterIdentity
+            ?? selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: home }) }, ingress, removalOperation)(args);
+    };
+}
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 // The Home HTTP boundary publishes this fixture Account identity; it is not caller-supplied Action authority.
@@ -91,7 +156,8 @@ describe('authenticated finite Project Action owner', () => {
     beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
     const roots: string[] = [];
     const managers: Array<ReturnType<typeof createTerminalPtySessionManager>> = [];
-    afterEach(async () => { managers.splice(0).forEach(manager => manager.dispose()); await channel.close(); vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+    const releaseRequesterContexts: Array<() => Promise<void>> = [];
+    afterEach(async () => { managers.splice(0).forEach(manager => manager.dispose()); await channel.close(); await Promise.all(releaseRequesterContexts.splice(0).map(release => release())); vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
     async function harness(manifest?: unknown, runAtMost: number | null = null, sourceMachineId = 'machine', credentialToken = 'requester', runtimeProfileId = 'home', homeId = 'home') {
         const root = await mkdtemp(join(tmpdir(), 'happier-project-finite-'));
         roots.push(root);
@@ -101,9 +167,12 @@ describe('authenticated finite Project Action owner', () => {
         const address = { serverId: homeId, machineId: sourceMachineId, rootPath: root, workspaceId: 'accepted' };
         const workspaceRefs: WorkspaceRefV1[] = [workspace];
         const relationships: WorkspaceSyncRelationshipV1[] = [];
+        const organizationRows: unknown[] = [];
+        const organizationHttp = createProjectAccountRowsHttpBoundary(organizationRows);
         let trustContent: ProjectTrustContentV1 | null = null;
         const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (String(url).endsWith('/project-rows/mutate')) return organizationHttp(String(url), body);
             if (String(url).endsWith('/project-trust/read')) return { status: 200, data: trustContent
                 ? { status: 'present', revision: 1, content: trustContent } : { status: 'absent' } };
             if (String(url).endsWith('/project-trust/mutate')) {
@@ -111,7 +180,7 @@ describe('authenticated finite Project Action owner', () => {
                 trustContent = mutation.content;
                 return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
             }
-            return projectAccountRowsReadHttpResponse([...workspaceRefs.map(value => {
+            return projectAccountRowsReadHttpResponse([...organizationRows, ...workspaceRefs.map(value => {
                 const key = { kind: 'workspace-ref', serverId: homeId, id: value.id };
                 return { key, revision: 1, content: { t: 'plain', v: { key, value } } };
             }), { key: { kind: 'relationship-graph' }, revision: 1,
@@ -123,7 +192,7 @@ describe('authenticated finite Project Action owner', () => {
         const terminalSessions = createTerminalPtySessionManager({
             ptyProvider: { spawn(params) { const pty = new BoundaryPty(); spawned.push({ params, pty }); notifyFirstSpawn(); return pty; } },
             config: { bufferMaxBytes: 1_000_000, bufferMaxEvents: 1000,
-                bufferRetentionMs: 600_000, urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 },
+                urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 },
             // The fake OS process has no descendants after its exit event.
             env: {}, platform: 'linux', stopProcessTree: async () => {}, probeProcessGroup: () => 'absent',
         });
@@ -148,6 +217,7 @@ describe('authenticated finite Project Action owner', () => {
         const workerAdmission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
             readMemory: () => availableMemory,
             readPolicy: async () => ({ status: 'ready', policy: { accepting, runAtMost }, source: 'stored', metadataVersion: 1 }) });
+        const receivingInstallation = nacl.sign.keyPair();
         const context: RpcHandlerContext = { signal: new AbortController().signal, transportRequestId: 'transport',
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true };
@@ -161,24 +231,27 @@ describe('authenticated finite Project Action owner', () => {
         holdCopy();
         const runtime: ProjectFiniteActionRuntime = {
             accountId: 'owner', serverId: runtimeProfileId, machineId: 'machine', credentials: { token: credentialToken, encryption: null }, serverHttpBaseUrl: 'https://home.example',
+            resolveHostHomeServerIdentityId: async () => homeId,
             isCurrent: async () => credentialCurrent,
             terminalSessions, operationRuntime, workerAdmission, resolveWorkspaceExecutionConfig: async () => workspaceExecutionConfig,
             nativeIo: { resolveTool: async (tool, request) => ({ executablePath: nativeExecutableRelativePath
                 ? join(request.cwd, nativeExecutableRelativePath) : nativeExecutablePath ?? `/managed/${tool}`, version: '1' }) },
-            environmentIo: createProjectNativeEnvironmentIoForHost({ resolveTool: async () => null }),
+            environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }),
             platform: 'linux', arch: 'x64', hostEnvironment: {}, successHomeDir: join(root, 'success'),
             configEnvironment,
             // The system transport boundary invokes the real passive definition owner on the SOURCE host.
-            inspectSourceProjectManifest: async ({ source, signal }) => {
+            inspectSourceProjectManifest: async ({ source, signal, command }) => {
                 const inspect = createProjectDefinitionAction({ serverId: source.serverId, machineId: source.machineId,
                     workingDirectory: source.rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [source.rootPath] }, nativeIo: runtime.nativeIo });
                 const result = await inspect({ actionId: 'projects.inspect', input: { workspace: { serverId: source.serverId,
-                    machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath } }, context: { signal, serverId: source.serverId } });
+                    machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
+                    read: { kind: 'execution', ...(command ? { command } : {}) } }, context: { signal, serverId: source.serverId } });
                 const inspection = ProjectDefinitionInspectOutputSchema.parse(result);
-                return { ...inspection.definition, commands: inspection.commands, environmentExecutionInputs: inspection.environmentExecutionInputs };
+                return { ...inspection.definition, commands: inspection.commands, toolchainExecutionInputs: inspection.toolchainExecutionInputs };
             },
             resolveWorkerTarget: async ({ source }) => {
-                const resolved = resolveWorkspaceSyncWorkerTarget({ serverId: homeId, sourceWorkspaceRefId: source.id, targetMachineId: 'machine', workspaceRefs, relationships });
+                const resolved = resolveWorkspaceSyncWorkerTarget({ serverId: homeId, sourceWorkspaceRefId: source.id, targetMachineId: 'machine', workspaceRefs, relationships,
+                    relationshipStatuses: observedSyncStatuses(relationships) });
                 if (!resolved.ok) throw Object.assign(new Error(resolved.errorCode), { code: resolved.errorCode });
                 return resolved;
             },
@@ -206,30 +279,47 @@ describe('authenticated finite Project Action owner', () => {
             ...(setupApprovalWaived ? { 'projects.prepare': ['rpc', 'api', 'agent'] } : {}),
         } });
         const invoke = (actionId: 'projects.prepare' | 'projects.script.run' | 'projects.compute.exec', input: unknown, ingress = context) =>
-            createProjectFiniteAction(runtime, ingress)({ actionId, input, context: { authority: 'account_automation', surface: 'agent', actionsSettings: actionSettings(), actionRequestId: ingress.transportRequestId ?? 'request', serverId: homeId } });
+            createFiniteActionWithCapturedRequester(runtime, ingress)({ actionId, input, context: { authority: 'account_automation', surface: 'agent', actionsSettings: actionSettings(), actionRequestId: ingress.transportRequestId ?? 'request', serverId: homeId } });
         const handlers = new Map<string, RpcHandler<unknown, unknown>>();
         const registrar: RpcHandlerRegistrar = { registerHandler<TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) {
             // RPC ingress is untyped; registered production handlers validate the request beneath this boundary.
             handlers.set(method, (request, ingress) => handler(request as TRequest, ingress));
         } };
         let invocationApprovalRequired = false;
-        registerProjectFiniteRpcHandlers(registrar, { serverId: runtimeProfileId, machineId: 'machine', runtime,
-            createActionExecutor: async (current, ingress) => {
-                if (!current.credentials) throw new Error('Expected the fixture requester credentials');
-                const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
-                return createCliActionExecutorHarness({ token: current.credentials.token,
-                credentials: current.credentials, mode: 'plain', ctx: null, sessionId: 'fixture-session', serverId: current.serverId, serverHttpBaseUrl: current.serverHttpBaseUrl,
+        const createReceiverExecutor = async (current: ProjectFiniteActionRuntime, ingress: RpcHandlerContext) => {
+            const credentials = current.accountAuthorization
+                ? readRequesterAccountActionContext(current.accountAuthorization)?.credentials : current.credentials;
+            if (!credentials) throw new Error('Expected the fixture requester credentials');
+            const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
+            return createCliActionExecutorHarness({ token: credentials.token,
+                credentials, mode: 'plain', ctx: null, sessionId: 'fixture-session', serverId: current.serverId,
+                serverIdentityId: homeId, serverHttpBaseUrl: current.serverHttpBaseUrl,
                 actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
                     actions: invocationApprovalRequired ? { 'projects.script.run': { approvalRequiredSurfaces: ['rpc', 'api'] } } : {},
                     ...(invocationApprovalRequired ? {} : { approvalWaivedSurfaces: actionSettings().approvalWaivedSurfaces }),
                 }) },
-                }, { machinePoolAction: createAccountServerActionDeps({ token: current.credentials.token, credentials: current.credentials,
-                    serverId: current.serverId, serverHttpBaseUrl: current.serverHttpBaseUrl }).machinePoolAction,
-                    projectAction: createProjectFiniteAction(current, ingress) }).executor;
-            },
-        });
-        const rpcInvoke = (actionId: 'projects.prepare' | 'projects.script.run' | 'projects.compute.exec', input: unknown, ingress = context) =>
-            handlers.get(PROJECT_FINITE_ACTION_RPC_METHODS_V1[actionId])!(input, ingress);
+            }, { runActionOperation: operationRuntime.runActionOperation,
+                machinePoolAction: createAccountServerActionDeps({ token: credentials.token, credentials,
+                    serverId: current.serverId, serverHttpBaseUrl: current.serverHttpBaseUrl, serverIdentityId: homeId,
+                    externalActionMachineInstallationId: 'installation',
+                    externalActionMachineRequestPrivateKey: receivingInstallation.secretKey }).machinePoolAction,
+                projectAction: createFiniteActionWithCapturedRequester(current, ingress),
+            }).executor;
+        };
+        const registerReceiver = (currentRegistrar: RpcHandlerRegistrar, receiverRuntime: ProjectFiniteActionRuntime = runtime) =>
+            registerProjectFiniteRpcHandlers(currentRegistrar, { serverId: runtimeProfileId, machineId: 'machine',
+                runtime: async ingress => {
+                    if (!ingress.callerInputAuthorization) return receiverRuntime;
+                    const { credentials: _credentials, ...signedRuntime } = receiverRuntime;
+                    return { ...signedRuntime, accountAuthorization: ingress.callerInputAuthorization };
+                },
+                createActionExecutor: createReceiverExecutor,
+            });
+        registerReceiver(registrar);
+        let rpcRequestSequence = 0;
+        const rpcInvoke = (actionId: 'projects.prepare' | 'projects.script.run' | 'projects.compute.exec', input: unknown, ingress?: RpcHandlerContext) =>
+            handlers.get(PROJECT_FINITE_ACTION_RPC_METHODS_V1[actionId])!(input, ingress
+                ?? { ...context, transportRequestId: `transport-${++rpcRequestSequence}` });
         const addWorkerTarget = async () => {
             const targetRoot = await mkdtemp(join(tmpdir(), 'happier-project-worker-'));
             roots.push(targetRoot);
@@ -254,7 +344,13 @@ describe('authenticated finite Project Action owner', () => {
             if (preference.status !== 'ready') throw new Error('Fixture workspace preference unavailable');
             return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { ...preference.preference, services: {} } } } };
         });
-        return { root, runtime, terminalSessions, context, address, workspaceRefs, relationships, invoke, rpcInvoke, spawned, firstSpawn, operationRuntime, workspaceExecutionConfig, get, post, allowAdHoc: () => { allowAdHoc = true; },
+        // Home HTTP fixture facts mirror auth/workspaceSyncAdmission.ts; no Machine-read authority is widened.
+        const homeSourceAdmission = (requestId: string, installationId: string) => WorkspaceSyncAdmissionV1Schema.parse({
+            relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: workspace.id,
+            source: { ...context.machineAdmission, machineId: sourceMachineId, installationId },
+        });
+        return { root, runtime, terminalSessions, context, address, workspaceRefs, relationships, invoke, rpcInvoke, spawned, firstSpawn, operationRuntime, workspaceExecutionConfig, get, post, homeSourceAdmission, receivingInstallation, allowAdHoc: () => { allowAdHoc = true; },
+            registerReceiver, createReceiverExecutor,
             observeMemory: (observation: ProjectWorkerMemoryObservation) => { availableMemory = observation; },
             setToolExecutable: (path: string) => { nativeExecutablePath = path; }, refuseAdmission: () => { accepting = false; },
             setToolRelativeExecutable: (path: string) => { nativeExecutableRelativePath = path; },
@@ -275,18 +371,204 @@ describe('authenticated finite Project Action owner', () => {
         };
     }
 
+    it('keeps registered finite Exec useful through Machine admission and the canonical finalizer when owner isolation is off', async () => {
+        const h = await harness();
+        h.allowAdHoc();
+        Object.assign(h.runtime, { agentIsolation: { read: () => ({ enabled: false,
+            status: { kind: 'disabled' }, workspaceRoots: [] }) } } satisfies Pick<ProjectFiniteActionRuntime, 'agentIsolation'>);
+        const ingress = { ...h.context, callerAuthority: 'account_automation' as const };
+        const input = { workspace: h.address, executable: '/managed/check', argv: ['literal; not a shell'], cwd: h.root };
+        try {
+            expect(await authorizeMachineRpcRequest({ method: `machine:${PROJECT_FINITE_ACTION_RPC_METHODS_V1['projects.compute.exec']}`,
+                params: input, machineAdmission: ingress.machineAdmission, callerAuthority: ingress.callerAuthority }, {
+                machineId: 'machine', resolveInstallationId: () => 'installation', resolveHomeServerIdentityId: async () => 'home',
+                resolveCustodianAccountId: async () => 'owner', verifyMachineAdmission: async () => true,
+            })).toEqual({ ok: true });
+            expect(await h.rpcInvoke('projects.compute.exec', input, ingress)).toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state === 'failed').toBeTruthy();
+            expect(h.spawned).toHaveLength(1);
+            expect(h.spawned[0]!.params.args).toEqual(['literal; not a shell']);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation'))
+                .toMatchObject({ state: 'succeeded' });
+        } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
+    });
+
+    it.each(['invocation', 'project'] as const)('acquires the installed Account vault field through the %s reference binding', async bindingScope => {
+        const homeId = 'srv_finite_vault';
+        const installedToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+        const h = await harness({ version: 1, environmentVariables: [{ name: 'TOKEN', kind: 'secret', required: true }],
+            scripts: { checked: { source: { kind: 'command', command: '/managed/check' } } } },
+            null, 'machine', installedToken, 'home', homeId);
+        h.allowAdHoc();
+        const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+        const home = await mkdtemp(join(tmpdir(), 'finite-vault-home-')); roots.push(home);
+        environment.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' }); reloadConfiguration();
+        await updateSettings(settings => ({ ...settings, activeServerId: 'home', servers: { home: {
+            id: 'home', name: 'Home', serverUrl: 'https://home.example', webappUrl: 'https://home.example',
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+            homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
+                canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }),
+        } } }));
+        await writeStoredCredentialsForServerId('home', h.runtime.credentials!);
+        const credentials = await readStoredCredentialsForServerId('home');
+        if (!credentials) throw new Error('Installed credential unavailable');
+        const plugin = definePlugin({ id: 'acme.finite-vault', version: '1.0.0', displayName: 'Finite vault',
+            entrypoints: { daemon: './daemon.mjs' }, secretSources: { field: {
+                declaration: { title: 'Finite vault field' }, runtime: { async acquire(input) {
+                    const response = await axios.get<{ value: string }>('https://vault.test/finite-field', {
+                        params: { account: input.account, reference: input.reference },
+                    });
+                    return { ok: true, value: response.data.value };
+                } },
+            } } });
+        const source = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                instantiateCommittedModule: () => ({ activate: plugin.activate }) }], coldStart: true,
+            async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+            })); },
+        });
+        const keys = nacl.sign.keyPair();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        let nativeReads = 0;
+        let nativeValue = 'private-finite-value';
+        const ref = formatSharedSavedSecretRefV1('finite-credential');
+        const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'finite-credential', mode: 'plain', content: {
+            v: 2, name: 'Finite credential', kind: 'token', source: { kind: 'external',
+                contribution: { pluginId: 'acme.finite-vault', localId: 'field' }, account: 'owner-vault', reference: 'op://finite/field' },
+        } });
+        const binding = { ref, revision: 1 };
+        const bind = (reference: typeof binding | null, expectedRevision: 'absent' | number) => updateProjectOrganizationV1({
+            accountScope: () => ({ serverId: homeId, accountId: 'owner' }),
+            mutateOrganization: input => mutateProjectAccountOrganization({ ...input, credentials: h.runtime.credentials! }),
+        }, { projectRef: { serverId: homeId, projectKey: 'project' }, expectedRevision,
+            environmentBinding: { name: 'TOKEN', reference } });
+        expect(await bind(bindingScope === 'project' ? binding : { ...binding, revision: 2 }, 'absent'))
+            .toMatchObject({ ok: true, revision: 0 });
+        h.get.mockImplementation(async (url, options) => {
+            if (url === 'https://vault.test/finite-field') {
+                nativeReads++;
+                expect(options?.params).toEqual({ account: 'owner-vault', reference: 'op://finite/field' });
+                return { status: 200, data: { value: nativeValue } };
+            }
+            if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+            if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (String(url).endsWith('/v1/account/saved-secrets/resources/materials')) return { status: 200, data: { resources: [{
+                resourceId: 'finite-credential', encryptionMode: 'plain', recipientEnvelope: null, storedContent,
+                entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'owner', name: 'Finite credential', kind: 'token',
+                    revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            }] } };
+            return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        });
+        h.installPreferenceReadHttpBoundary();
+        const factory = createInstalledProjectFiniteRuntime({ api: { getMachine: async () => { throw new Error('Unexpected Machine read'); } },
+            credentials, externalActionAccountId: 'owner', finiteServerId: 'home', finiteServerHttpBaseUrl: 'https://home.example',
+            registeredMachineId: 'machine', admission: h.runtime.workerAdmission, isCurrent: h.runtime.isCurrent!,
+            nativeIo: { commandIo: h.runtime.nativeIo, environmentIo: h.runtime.environmentIo }, plugins: source.registry,
+            agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+            successHomeDir: join(h.root, 'success'), prepareBetween: async () => { throw new Error('Unexpected Sync'); },
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }) });
+        try {
+            const runtime = await factory({ operationRuntime: h.operationRuntime, terminalSessions: h.terminalSessions }, h.context);
+            if (!runtime) throw new Error('Installed runtime unavailable');
+            const action = createFiniteActionWithCapturedRequester(runtime, h.context);
+            const inspection = await inspectProjectSetupFromRuntime({ runtime, ingress: h.context, workspace: h.address, context: { serverId: homeId } });
+            if (bindingScope === 'project') {
+                expect(inspection).toMatchObject({ setupReadiness: { kind: 'notRequired' },
+                    setupReview: { reviewedEffectDigest: expect.any(String) } });
+            }
+            // A successful Project-bound review validates its selected field;
+            // each later Run acquires fresh material in its own admitted lifetime.
+            const reviewReads = bindingScope === 'project' ? 1 : 0;
+            expect(nativeReads).toBe(reviewReads);
+            expect(h.spawned).toEqual([]);
+            expect(JSON.stringify(inspection)).not.toContain('private-finite-value');
+            const run = (actionRequestId?: string) => action(bindingScope === 'project' ? {
+                actionId: 'projects.script.run', input: { workspace: h.address, selection: { kind: 'named', name: 'checked' } },
+                context: { serverId: homeId, bypassApprovals: true, ...(actionRequestId ? { actionRequestId } : {}) },
+            } : { actionId: 'projects.compute.exec', input: { workspace: h.address,
+                executable: '/managed/check', argv: [], cwd: h.root,
+                environmentBindings: { v: 1, bindings: { TOKEN: { ref, revision: 1 } } } },
+                context: { serverId: homeId, bypassApprovals: true, ...(actionRequestId ? { actionRequestId } : {}) } });
+            const accepted = await run();
+            expect(accepted).toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state === 'failed').toBeTruthy();
+            expect(h.spawned, JSON.stringify(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation'))).toHaveLength(1);
+            expect(h.spawned[0]!.params.options.env).toMatchObject({ TOKEN: 'private-finite-value' });
+            expect(nativeReads).toBe(reviewReads + 1);
+            h.spawned[0]!.pty.exit(0);
+            const terminal = await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation');
+            expect(terminal).toMatchObject({ state: 'succeeded' });
+            expect(JSON.stringify({ accepted, terminal })).not.toContain('private-finite-value');
+            nativeValue = 'rotated-finite-value';
+            const next = await run('next-vault-operation');
+            expect(next).toMatchObject({ operation: { operationId: 'operation-2' } });
+            await expect.poll(() => h.spawned.length).toBe(2);
+            expect(h.spawned[1]!.params.options.env).toMatchObject({ TOKEN: 'rotated-finite-value' });
+            expect(nativeReads).toBe(reviewReads + 2);
+            h.spawned[1]!.pty.exit(0);
+            const nextTerminal = await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation-2');
+            expect(nextTerminal).toMatchObject({ state: 'succeeded' });
+            expect(JSON.stringify({ next, nextTerminal })).not.toContain('rotated-finite-value');
+            if (bindingScope === 'project') {
+                expect(await bind(null, 0)).toMatchObject({ ok: true, revision: 1, row: {} });
+                const missing = await run('unbound-vault-operation');
+                expect(missing).toMatchObject({ operation: { operationId: 'operation-3' } });
+                expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation-3'))
+                    .toMatchObject({ state: 'failed', error: { errorCode: 'project_environment_binding_unavailable' } });
+                expect(h.spawned).toHaveLength(2);
+                expect(nativeReads).toBe(reviewReads + 2);
+                expect(await bind(binding, 1)).toMatchObject({ ok: true, revision: 2 });
+                expect(await run('rebound-vault-operation')).toMatchObject({ operation: { operationId: 'operation-4' } });
+                await expect.poll(() => h.spawned.length).toBe(3);
+                expect(h.spawned[2]!.params.options.env).toMatchObject({ TOKEN: 'rotated-finite-value' });
+                h.spawned[2]!.pty.exit(0);
+                expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation-4'))
+                    .toMatchObject({ state: 'succeeded' });
+                expect(nativeReads).toBe(reviewReads + 3);
+            }
+            expect(JSON.stringify(h.post.mock.calls)).not.toContain(nativeValue);
+        } finally {
+            h.spawned.forEach(({ pty }) => pty.exit(0)); await h.operationRuntime.runner.retireProjectFiniteOperations();
+            await source.dispose(); environment.restore(); reloadConfiguration();
+        }
+    });
+
+    it.each((['projects.script.run', 'projects.compute.exec'] as const).flatMap(actionId =>
+        [true, false].map(published => ({ actionId, published }))))('keeps $actionId inside the held Agent isolation authority before any PTY effect (published: $published)', async ({ actionId, published }) => {
+        const h = await harness();
+        h.allowAdHoc();
+        Object.assign(h.runtime, { agentIsolation: { read: () => ({ enabled: true,
+            status: { kind: 'unavailable', code: 'provisioning_unavailable' }, workspaceRoots: [published ? h.root : process.cwd()] }) } } satisfies Pick<ProjectFiniteActionRuntime, 'agentIsolation'>);
+        const input = actionId === 'projects.script.run'
+            ? { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } }
+            : { workspace: h.address, executable: '/managed/check', argv: ['literal; not a shell'], cwd: h.root };
+        try {
+            expect(await h.invoke(actionId, input)).toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state === 'failed').toBeTruthy();
+            for (const child of h.spawned) child.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation'))
+                .toMatchObject({ state: 'failed', error: { errorCode: 'agent_isolation_unavailable' } });
+            expect(h.spawned).toEqual([]);
+        } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
+    });
+
     it.each([
         ['nix_flake', 'flake.nix', '2.35.2', '{ outputs = inputs: {}; }'],
         ['devenv', 'devenv.nix', '2.4.0', '{ pkgs, ... }: { env.NATIVE_VALUE = "prepared"; }'],
     ] as const)('reviews unevaluated %s before native effects and resumes the original Project Run after human approval', async (tool, configPath, version, content) => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-        const h = await harness({ version: 1, environment: { kind: 'toolchain', tool, configPath } }, 1, 'machine', token);
+        const h = await harness({ version: 1, toolchain: { kind: 'toolchain', tool, configPath } }, 1, 'machine', token);
         await writeFile(join(h.root, configPath), content);
         const evaluated = join(h.root, 'native-evaluated');
         Object.assign(h.runtime, {
             nativeIo: { resolveTool: async (id: string) => ({ executablePath: `/managed/${id}`, version: id === 'make' ? '1' : version }) },
-            environmentIo: createProjectNativeEnvironmentIoForHost({
+            environmentIo: createProjectNativeToolchainIoForHost({
                 // The installed-tool OS boundary substitutes a real supervised
                 // process; admission, review, native production and PTY stay real.
                 resolveTool: async () => ({ executablePath: process.execPath, version, args: ['-e',
@@ -303,7 +585,7 @@ describe('authenticated finite Project Action owner', () => {
                 return snapshot?.setupReview?.code ?? snapshot?.error?.errorCode ?? snapshot?.state;
             }).toBe('project_setup_consent_required');
             const review = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, 'operation')!.setupReview);
-            expect(review.reviewedEffect).toMatchObject({ environment: { selection: { kind: 'toolchain', tool, configPath } },
+            expect(review.reviewedEffect).toMatchObject({ toolchain: { selection: { kind: 'toolchain', tool, configPath } },
                 files: [expect.objectContaining({ file: configPath, digest: expect.any(String) })] });
             await expect(access(evaluated)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(h.spawned).toEqual([]);
@@ -312,7 +594,8 @@ describe('authenticated finite Project Action owner', () => {
                 expectedEffectDigest: review.reviewedEffectDigest, consentScope: 'thisTime' },
             { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-native-evaluation' }))
                 .toMatchObject({ operation: { operationId: 'operation' } });
-            await expect.poll(() => h.spawned.length).toBe(1);
+            await h.firstSpawn;
+            expect(h.spawned).toHaveLength(1);
             expect(await readFile(evaluated, 'utf8')).toBe('evaluated');
             expect(h.spawned[0]!.params).toMatchObject({ file: '/managed/make', args: ['-f', join(h.root, 'Makefile'), 'check'],
                 options: { cwd: h.root, env: { NATIVE_VALUE: 'prepared' } } });
@@ -324,13 +607,13 @@ describe('authenticated finite Project Action owner', () => {
     });
 
     it.each(['missing', 'unqualified'] as const)('retains the typed refusal for a %s selected Nix tool without native evaluation or host fallback', async mode => {
-        const h = await harness({ version: 1, environment: { kind: 'toolchain', tool: 'nix_flake', configPath: 'flake.nix' } });
+        const h = await harness({ version: 1, toolchain: { kind: 'toolchain', tool: 'nix_flake', configPath: 'flake.nix' } });
         await writeFile(join(h.root, 'flake.nix'), '{ outputs = inputs: {}; }');
         const evaluated = join(h.root, 'must-not-evaluate');
         const tool = mode === 'missing' ? null : { executablePath: process.execPath, version: '2.35.999', args: ['-e',
             `require('node:fs').writeFileSync(${JSON.stringify(evaluated)},'unexpected');`, '--'] };
         Object.assign(h.runtime, { nativeIo: { resolveTool: async (id: string) => id === 'nix' ? tool : { executablePath: `/managed/${id}`, version: '1' } },
-            environmentIo: createProjectNativeEnvironmentIoForHost({ resolveTool: async () => tool }) });
+            environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => tool }) });
         h.waiveSetupApproval();
         try {
             const result = await h.rpcInvoke('projects.script.run', { workspace: h.address,
@@ -346,12 +629,17 @@ describe('authenticated finite Project Action owner', () => {
         } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
     });
 
-    it.for([{ commands: [] }, { commands: ['echo must-not-run'] }])('retries the original built-in native environment through public Stop while retaining the same FIFO reservation, setup $commands', async ({ commands }, { task }) => {
-        const h = await harness({ version: 1, environment: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
-            workspace: { setup: commands.map(command => ({ kind: 'command', command })) } }, 1);
+    it.for([{ commands: [], recovery: 'stop', capacity: 'runAtMost' }, { commands: ['echo must-not-run'], recovery: 'stop', capacity: 'runAtMost' },
+        { commands: [], recovery: 'exit', capacity: 'runAtMost' }, { commands: [], recovery: 'exit', capacity: 'declaredMemory' }])(
+        'settles the original built-in native environment after $recovery while retaining the $capacity reservation, setup $commands', async ({ commands, recovery, capacity }, { task }) => {
+        const h = await harness({ version: 1, toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
+            workspace: { setup: commands.map(command => ({ kind: 'command', command })),
+                ...(capacity === 'declaredMemory' ? { memoryDemand: { bytes: 60, basis: { kind: 'declared' } } } : {}) } },
+        capacity === 'runAtMost' ? 1 : null);
+        if (capacity === 'declaredMemory') h.observeMemory({ totalBytes: 100, availableBytes: 100 });
         await writeFile(join(h.root, 'mise.toml'), '[env]\nMODE = "native"\n');
         const pidFile = join(h.root, 'builtin-helper.pid');
-        const io = createProjectNativeEnvironmentIoForHost({
+        const io = createProjectNativeToolchainIoForHost({
             // Replace only the external installed Mise tool boundary with a
             // process implementing its admitted Linux argv/version contract.
             // Actual evaluation, Exec supervision, operation and FIFO are real.
@@ -361,6 +649,7 @@ describe('authenticated finite Project Action owner', () => {
         Object.assign(h.runtime, { environmentIo: io });
         const scope = { accountId: 'owner', machineId: 'machine' };
         const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };
+        const originalIngress = { ...h.context, transportRequestId: 'builtin-original' };
         let helperPid: number | undefined;
         let allowTermination = false;
         let terminationAttempts = 0;
@@ -371,13 +660,13 @@ describe('authenticated finite Project Action owner', () => {
             await terminate(...args);
         });
         try {
-            expect(await h.rpcInvoke('projects.script.run', input)).toMatchObject({ operation: { operationId: 'operation' } });
+            expect(await h.rpcInvoke('projects.script.run', input, originalIngress)).toMatchObject({ operation: { operationId: 'operation' } });
             await expect.poll(() => {
                 const snapshot = h.operationRuntime.store.get(scope, 'operation');
                 return snapshot?.setupReview?.code ?? snapshot?.error?.errorCode ?? snapshot?.state;
             }).toBe('project_setup_consent_required');
             await h.rememberSetup(h.operationRuntime.store.get(scope, 'operation')!.setupReview!.reviewedEffectDigest);
-            expect(await h.rpcInvoke('projects.script.run', input)).toMatchObject({ operation: { operationId: 'operation' } });
+            expect(await h.rpcInvoke('projects.script.run', input, originalIngress)).toMatchObject({ operation: { operationId: 'operation' } });
             await expect.poll(async () => {
                 try { helperPid = Number(await readFile(pidFile, 'utf8')); return Number.isSafeInteger(helperPid) && helperPid > 0; }
                 catch { return false; }
@@ -393,7 +682,8 @@ describe('authenticated finite Project Action owner', () => {
             expect(process.kill(helperPid!, 0)).toBe(true);
             expect(h.spawned).toEqual([]);
             allowTermination = true;
-            expect(await h.operationRuntime.handlers.cancel({ operationId: 'operation' })).toEqual({ kind: 'requested' });
+            if (recovery === 'exit') process.kill(helperPid!, 'SIGKILL');
+            else expect(await h.operationRuntime.handlers.cancel({ operationId: 'operation' })).toEqual({ kind: 'requested' });
             // Stop acknowledges a request; native census, signaling and exit
             // reconciliation finish asynchronously without a phase deadline.
             // Use the containing test's budget, then require OS absence as soon
@@ -427,12 +717,7 @@ describe('authenticated finite Project Action owner', () => {
             try {
                 scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: profileId });
                 reloadConfiguration();
-                const serverUrl = 'https://home.example';
-                const profile = { id: profileId, name: 'Finite Home', serverUrl, webappUrl: serverUrl,
-                    createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact' as const,
-                    homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
-                        revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }) };
-                await updateSettings(settings => ({ ...settings, activeServerId: profileId, servers: { [profileId]: profile } }));
+                const profile = await seedTestServerProfile({ id: profileId, homeId: serverId, serverUrl: 'https://home.example' });
                 const h = await harness(undefined, null, 'machine', ownerToken, profileId, serverId);
                 h.waiveSetupApproval();
                 expect.soft(await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context,
@@ -448,17 +733,18 @@ describe('authenticated finite Project Action owner', () => {
                     .toMatchObject({ operation: { state: 'accepted' } });
                 await expect.poll(() => h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation-2')?.state).toBe('succeeded');
                 expect(await h.rpcInvoke('projects.prepare', { workspace: { ...h.address, serverId: 'wrong-home' }, phase: 'setup' }))
-                    .toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+                    .toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
                 const worker = await harness(portableNativeManifest, null, 'source-machine', ownerToken, profileId, serverId);
                 const target = await worker.addWorkerTarget();
                 const previousGet = worker.get.getMockImplementation()!;
                 worker.get.mockImplementation(async (...args) => String(args[0]).includes('/v1/machines/')
                     ? { status: 200, data: { machine: { id: decodeURIComponent(String(args[0]).split('/').at(-1)!),
-                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain' } } }
+                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain', managedMachineRef: null } } }
                     : previousGet(...args));
+                vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: observedSyncStatuses(worker.relationships) });
                 const preparation = createWorkspaceSyncWorkerPreparation({ serverId: profileId,
                     serverHttpBaseUrl: worker.runtime.serverHttpBaseUrl, credentials: worker.runtime.credentials, targetMachineId: 'machine',
-                    isCurrent: worker.runtime.isCurrent!, prepareBetween: (request, signal) => prepareWorkspaceSyncBetween({ ...request,
+                    prepareBetween: (request, signal) => prepareWorkspaceSyncBetween({ ...request,
                         signal, serverId, readCurrent: async () => ({ workspaceRefs: worker.workspaceRefs, relationships: worker.relationships }),
                         // Only the remote controller's file-transfer/clean-status reply is substituted.
                         flush: async relationshipId => {
@@ -502,9 +788,9 @@ describe('authenticated finite Project Action owner', () => {
                     expect(await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context,
                         workspace: h.address, context: { serverId } })).toMatchObject({ setupReadiness: { kind: 'unknown', code: 'target_mismatch' } });
                 }
-                worker.retireCredentials();
-                await expect(preparation.resolveWorkerTarget({ source, signal }))
-                    .rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
+                const cancelled = new AbortController(); cancelled.abort();
+                await expect(preparation.resolveWorkerTarget({ source, signal: cancelled.signal }))
+                    .rejects.toMatchObject({ name: 'AbortError' });
                 expect(h.spawned).toHaveLength(1);
             } finally { scope.restore(); reloadConfiguration(); }
         });
@@ -581,6 +867,41 @@ describe('authenticated finite Project Action owner', () => {
         expect(replay.done).toBe(true);
     });
 
+    it('isolates retained requester output by Account for the same operation id', async () => {
+        const h = await harness();
+        const selection = { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } as const;
+        const accepted = await h.rpcInvoke('projects.script.run', { workspace: h.address, selection });
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', state: 'accepted' } });
+        await expect.poll(() => h.spawned.length).toBe(1);
+        h.spawned[0]!.pty.output(Buffer.from('requester output\r\n'));
+        h.spawned[0]!.pty.exit(0);
+        await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation');
+
+        const readOutput = (context: RpcHandlerContext) => executeActionOperationActionV1({
+            actionId: 'projects.execution.output.read',
+            input: { serverId: 'home', machineId: 'machine', operationId: 'operation', byteOffset: 0 },
+            transport: async request => {
+                if (request.method === 'actionOperation.get.v2') return h.operationRuntime.handlers.getV2(request.payload, context);
+                if (request.method !== RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) throw new Error(request.method);
+                // The OS byte ring remains readable: Account isolation must be decided by the retained operation owner.
+                const { TerminalStreamReadRequestSchema } = await import('@happier-dev/protocol/terminal/stream');
+                return h.terminalSessions.readByteStream(TerminalStreamReadRequestSchema.parse(request.payload));
+            },
+        });
+        const ownOutput = TerminalStreamReadResponseSchema.parse(await readOutput(h.context));
+        expect(ownOutput).toMatchObject({ ok: true, done: true });
+        if (!ownOutput.ok) throw new Error(ownOutput.code);
+        expect(Buffer.concat(ownOutput.frames.flatMap(frame => frame.t === 'bytes'
+            ? [decodeTerminalStreamBytesFrame(frame)] : [])).toString('utf8')).toBe('requester output\r\n');
+
+        const foreignContext: RpcHandlerContext = { ...h.context, machineAdmission: {
+            ...h.context.machineAdmission!, actorAccountId: 'different-account',
+        } };
+        // Same Home, Machine, installation, operation and cursor; only the admitted requester Account changes.
+        expect(await readOutput(foreignContext)).toEqual({ ok: false, errorCode: 'operation_not_found', error: 'operation_not_found' });
+        expect(await readOutput(h.context)).toEqual(ownOutput);
+    });
+
     it('runs a detected native source without importing a manifest and observes the real nonzero process outcome', async () => {
         const h = await harness();
         const selection = { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } as const;
@@ -645,14 +966,21 @@ describe('authenticated finite Project Action owner', () => {
         const input = { workspace: h.address, phase: 'setup' };
         expect(await h.invoke('projects.prepare', { ...input, actorAccountId: 'owner' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(await h.invoke('projects.prepare', input, { signal: h.context.signal })).toMatchObject({ ok: false, errorCode: 'machine_admission_required' });
-        expect(await h.invoke('projects.prepare', input, { ...h.context, verifyMachineAdmissionCurrent: async () => false })).toMatchObject({ ok: false, errorCode: 'machine_admission_changed' });
         expect(await h.invoke('projects.prepare', input, { ...h.context, machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'teammate' } })).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
         expect(h.get).not.toHaveBeenCalled(); expect(h.post).not.toHaveBeenCalled(); expect(h.spawned).toEqual([]);
+        // Structurally bound reads remain Home-authorized; the reservation's
+        // single currentness admission refuses stale custody before effects.
+        expect(await h.invoke('projects.prepare', input, { ...h.context, verifyMachineAdmissionCurrent: async () => false }))
+            .toMatchObject({ operation: { operationId: 'operation' } });
+        await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation');
+        expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation'))
+            .toMatchObject({ state: 'failed', error: { errorCode: 'machine_admission_changed' } });
+        expect(h.spawned).toEqual([]);
     });
 
-    it.each([false, true])('readmits the primary association at actual native effects (setup: %s)', async setup => {
+    it.each([false, true])('readmits the primary association across setup effects and queue boundaries (setup: %s)', async setup => {
         const h = await harness(setup ? { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } } : undefined,
-            null, 'machine', setup ? 'withdrawal-setup' : 'withdrawal-command');
+            setup ? null : 1, 'machine', setup ? 'withdrawal-setup' : 'withdrawal-command');
         h.waiveSetupApproval();
         const resolveTool = h.runtime.nativeIo.resolveTool;
         let withdrawn = false;
@@ -672,26 +1000,49 @@ describe('authenticated finite Project Action owner', () => {
             return { ...response, data: { ...listed, rows: listed.rows.map(row => row.key.kind === 'workspace-ref'
                 ? { ...row, revision: row.revision + 1, content: null } : row) } };
         });
-        vi.spyOn(h.runtime.nativeIo, 'resolveTool').mockImplementation(async (tool, request) => {
-            if (h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')) {
-                withdrawn = true;
-            }
-            return resolveTool(tool, request);
-        });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        if (setup) {
+            vi.spyOn(h.runtime.nativeIo, 'resolveTool').mockImplementation(async (tool, request) => {
+                if (h.operationRuntime.store.get(scope, 'operation')) {
+                    withdrawn = true;
+                }
+                return resolveTool(tool, request);
+            });
+            expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
+                selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } }))
+                .toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('failed');
+            expect(withdrawn).toBe(true);
+            expect(h.spawned).toEqual([]);
+            expect(h.operationRuntime.store.get(scope, 'operation'))
+                .toMatchObject({ error: { errorCode: 'project_workspace_unavailable' } });
+            return;
+        }
+        // Without setup, an unqueued operation is validated once at admission;
+        // a queued operation re-reads the primary association on dequeue.
         expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
-            selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } }))
+            selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+            { ...h.context, transportRequestId: 'primary-blocker' }))
             .toMatchObject({ operation: { operationId: 'operation' } });
-        await expect.poll(() => h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state).toBe('failed');
-        expect(withdrawn).toBe(true);
-        expect(h.spawned).toEqual([]);
-        expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation'))
+        await h.firstSpawn;
+        expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
+            selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+            { ...h.context, transportRequestId: 'primary-queued' }))
+            .toMatchObject({ operation: { operationId: 'operation-2', state: 'accepted' } });
+        await expect.poll(() => h.runtime.workerAdmission.dependencies().find(entry => entry.operationId === 'operation-2')?.state).toBe('queued');
+        withdrawn = true;
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.state).toBe('failed');
+        expect(h.spawned).toHaveLength(1);
+        expect(h.operationRuntime.store.get(scope, 'operation-2'))
             .toMatchObject({ error: { errorCode: 'project_workspace_unavailable' } });
     });
 
     it('reads Home once per distinct decision through registered Script preparation', async () => {
         const environment = createEnvKeyScope(['HAPPIER_WEB_LATENCY_TRACE']);
         environment.patch({ HAPPIER_WEB_LATENCY_TRACE: '1' });
-        const diagnostics = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        // Stage tracing is a routine local debug write (4bf6b3f98ea).
+        const diagnostics = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
         const h = await harness(undefined, null, 'machine', ownerToken);
         const credentials = h.runtime.credentials!;
         h.get.mockImplementation(async url => {
@@ -744,21 +1095,22 @@ describe('authenticated finite Project Action owner', () => {
             expect(result).not.toMatchObject({ ok: false });
             expect(ProjectCommandActionOutputV1Schema.parse(result)).toMatchObject({ operation: { actionId: 'projects.script.run' } });
             await h.firstSpawn;
-            // Acceptance, dequeue and final native admission remain separate decisions.
-            // A no-effect setup and a primary Sync no-op introduce no new decision.
-            // Currentness is descriptive; each decision still reads fresh mode authority.
-            // Dequeue can start its next fresh read before the accepted RPC
-            // returns. Count each decision below, not that scheduling race.
-            expect.soft(requests.filter(path => path.endsWith('/read'))).toHaveLength(3);
+            // Early primary admission shares placement and setup reads. The
+            // post-native launch decision reads the Workspace, policy and disk manifest again
+            // while reusing the already-fetched acceptedSetup row for the same Project.
+            expect.soft(requests.filter(path => path.endsWith('/read'))).toHaveLength(2);
             const projectReads = h.post.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/project-rows/read'));
-            expect.soft(projectReads).toHaveLength(2);
-            expect.soft(h.post.mock.calls).toHaveLength(2);
-            expect.soft(h.get.mock.calls.slice(getCallsAtStart).map(([url]) => new URL(String(url)).pathname))
-                .toEqual(['/v1/account/encryption', '/v1/account/encryption']);
-            expect.soft(phaseReads['project.placement.review']).toEqual([{ config: 1, project: 0 }, { config: 1, project: 0 }]);
-            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 1, project: 0 }]);
+            expect.soft(projectReads).toHaveLength(3);
+            expect.soft(h.post.mock.calls).toHaveLength(3);
+            // Project row snapshot reads borrow the held Account observation (085cab5b331).
+            expect.soft(h.get.mock.calls.slice(getCallsAtStart)).toEqual([]);
+            expect.soft(phaseReads['project.placement.review']).toEqual([{ config: 1, project: 1 }]);
+            expect.soft(phaseReads['project.primary.review']).toEqual([{ config: 0, project: 0 }]);
+            // Post-native revalidation overlaps readExecutionPolicy() with project.workspace.resolve,
+            // so total config reads remain 2 while project.command.review no longer blocks sequentially on policy HTTP.
+            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 0, project: 0 }]);
             expect.soft(phaseReads['project.sync.prepare']).toEqual([{ config: 0, project: 0 }]);
-            expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(3);
+            expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
             const stages = diagnostics.mock.calls.filter(([event]) => event === '[external-action-stage]')
                 .map(([, fields]) => fields);
             expect(stages).toEqual(expect.arrayContaining([
@@ -822,7 +1174,7 @@ describe('authenticated finite Project Action owner', () => {
         } finally { await admitted.dispose(); }
     });
 
-    it.each(['native', 'secret-exec', 'portable Home'] as const)('runs an admitted restricted requester on a different custodian without borrowing the owner Account (%s)', async kind => {
+    it.each(['native', 'secret-exec', 'portable Home'] as const)('retains restricted requester custody without borrowing owner authority when Agent launch context is unavailable (%s)', async kind => {
         const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
         const profileId = kind === 'portable Home' ? 'private-finite-profile' : 'home';
         const homeId = kind === 'portable Home' ? 'srv_privateFiniteHome' : 'home';
@@ -842,7 +1194,7 @@ describe('authenticated finite Project Action owner', () => {
         const h = await harness(kind === 'secret-exec' ? { version: 1,
             environmentVariables: [{ name: 'API_KEY', kind: 'secret', required: true }] } : undefined, null, 'machine', 'requester', profileId, homeId);
         const actionId = kind !== 'secret-exec' ? 'projects.script.run' : 'projects.compute.exec';
-        const serverIdentityId = kind === 'portable Home' ? homeId : 'stable-home';
+        const serverIdentityId = homeId;
         h.allowAdHoc();
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
             accountId: 'bob', principalId: 'bob', credentialId: 'pat', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
@@ -875,32 +1227,38 @@ describe('authenticated finite Project Action owner', () => {
         if (kind === 'portable Home') {
             expect(carrier.requesterAccountProjection?.serverId).toBe(profileId);
             expect(carrier.requesterHttpProjection?.serverId).toBe(profileId);
-            await expect.soft(readProjectAccountRows({ authorization: carrier, effectActionId: actionId, serverId: homeId }))
+            await expect.soft(readProjectAccountRows({ authorization: carrier, effectActionId: actionId, serverId: homeId,
+                selection: { kinds: ['workspace-ref'], serverId: homeId } }))
                 .resolves.toMatchObject({ workspaceRefs: [expect.objectContaining({ serverId: homeId })] });
             const trust = createProjectSetupTrustClient({ authorization: carrier, effectActionId: actionId,
                 serverHttpBaseUrl: 'https://home.example' });
             await expect.soft(trust.read({ serverId: homeId, projectId: 'project' })).resolves.toEqual({ status: 'absent' });
-            await expect(readProjectAccountRows({ authorization: carrier, effectActionId: actionId, serverId: 'srv_wrongHome' }))
+            await expect(readProjectAccountRows({ authorization: carrier, effectActionId: actionId, serverId: 'srv_wrongHome',
+                selection: { kinds: ['workspace-ref'] } }))
                 .rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
             await expect(trust.read({ serverId: 'srv_wrongHome', projectId: 'project' }))
                 .rejects.toMatchObject({ code: 'project_trust_identity_mismatch' });
         }
         const { credentials: _owner, ...ports } = h.runtime;
-        const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent };
+        const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent,
+            agentIsolation: { read: () => ({ enabled: true,
+                status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [h.root] }) } };
         const ingress: RpcHandlerContext = { ...h.context, callerInputAuthorization: carrier,
             callerInputConstraints: { models: null, permissionModes: null },
-            machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'bob' } };
-        const result = await createProjectFiniteAction(runtime, ingress)({ actionId,
+            machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'bob', role: 'use' } };
+        const result = await createFiniteActionWithCapturedRequester(runtime, ingress)({ actionId,
             input: kind !== 'secret-exec' ? { workspace: h.address,
                 selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } }
                 : { workspace: h.address, executable: '/managed/checked', argv: [], cwd: h.root,
                     environmentBindings: { v: 1, bindings: { API_KEY: { ref: 'bob-key' } } } },
             context: { serverId: homeId, authority: 'account_automation', actionRequestId: 'request' } });
-        expect(result).toMatchObject({ operation: { scope: { accountId: 'bob' } } });
+        // With Machine isolation enabled, Account custody cannot replace the
+        // missing prepared Agent isolation context: the requester's private
+        // checkout source refuses before any checkout read or host Exec.
+        expect(result).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+        expect(h.operationRuntime.store.get({ accountId: 'bob', machineId: 'machine' }, 'operation')).toBeFalsy();
         await admitted.dispose();
-        expect(await admitted.isCurrent()).toBe(true);
-        await expect.poll(() => h.spawned.length).toBe(1);
-        if (kind === 'secret-exec') expect(h.spawned[0]!.params.options.env?.API_KEY).toBe('bob-private-value');
+        expect(h.spawned).toEqual([]);
         expect(JSON.stringify(result)).not.toContain('bob-private-value');
         for (const [url, , options] of h.post.mock.calls.filter(([url]) => !String(url).endsWith('/verify'))) {
             if (/\/v1\/account\/project-rows\/(?:read|list)$/u.test(String(url))) {
@@ -909,8 +1267,6 @@ describe('authenticated finite Project Action owner', () => {
                 expect(options?.headers).not.toHaveProperty('Authorization');
             }
         }
-        h.spawned[0]!.pty.exit(0);
-        await expect.poll(() => h.operationRuntime.store.get({ accountId: 'bob', machineId: 'machine' }, 'operation')?.state).toBe('succeeded');
         expect(await admitted.isCurrent()).toBe(false);
         } finally {
             h.spawned.forEach(({ pty }) => pty.exit(0));
@@ -920,6 +1276,7 @@ describe('authenticated finite Project Action owner', () => {
     });
 
     it.each([
+        ['projects.inspect', 'factory custody'],
         ['projects.inspect', 'current'], ['projects.inspect', 'revoked'], ['projects.inspect', 'mode'], ['projects.inspect', 'disconnect'],
         ['projects.script.run', 'current'],
         ['projects.script.run', 'revoked'], ['projects.script.run', 'mode'], ['projects.script.run', 'disconnect'],
@@ -931,7 +1288,7 @@ describe('authenticated finite Project Action owner', () => {
             ...(change === 'setup revoked' || change === 'setup environment revoked' ? { workspace: { setup: [
                 { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' },
             ] } } : {}),
-            ...(nativeEnvironment ? { environment: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' } } : {}),
+            ...(nativeEnvironment ? { toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' } } : {}),
         });
         const environmentEffect = join(h.root, 'native-environment-effect');
         if (nativeEnvironment) await writeFile(join(h.root, 'mise.toml'), '[env]\nNATIVE_VALUE = "prepared"\n');
@@ -953,10 +1310,11 @@ describe('authenticated finite Project Action owner', () => {
         });
         const rowPost = h.post.getMockImplementation()!;
         let revoked = false;
+        let retireOnProjectRowRead = change === 'revoked';
         h.post.mockImplementation(async (url, body, options) => {
             if (!String(url).endsWith('/verify')) {
                 const response = await rowPost(url, body, options);
-                if (actionId === 'projects.inspect' && String(url).includes('/project-rows/') && change !== 'current') {
+                if (actionId === 'projects.inspect' && String(url).includes('/project-rows/') && retireOnProjectRowRead) {
                     if (change === 'revoked') revoked = true;
                     else if (change === 'disconnect') await channel.disconnect();
                     else await channel.push('bob', { mode: 'e2ee', version: 2, updatedAt: 2,
@@ -965,7 +1323,9 @@ describe('authenticated finite Project Action owner', () => {
                 return response;
             }
             await new Promise(resolve => setTimeout(resolve, 20));
-            return revoked ? { status: 403, data: { error: 'not_authenticated' } } : { status: 200, data: { ok: true } };
+            return revoked ? { status: 403, data: { error: 'not_authenticated' } } : { status: 200, data: {
+                ...(String(url).includes('/admission/verify') ? { v: 1 } : {}), ok: true,
+            } };
         });
         const privateKey = nacl.sign.keyPair().secretKey;
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
@@ -984,7 +1344,7 @@ describe('authenticated finite Project Action owner', () => {
         const { credentials: _owner, ...ports } = h.runtime;
         let changed = false;
         const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCustodyCurrent,
-            verifyCurrent: () => admitted.isCurrent(), nativeIo: { ...ports.nativeIo, async resolveTool(tool, request) {
+            nativeIo: { ...ports.nativeIo, async resolveTool(tool, request) {
                 // Change the genuine authority/Socket.IO fact during an OS tool
                 // probe after acceptance, before the irreversible native spawn.
                 if (change !== 'current' && !changed && h.operationRuntime.store.get({ accountId: 'bob', machineId: 'machine' }, 'operation')) {
@@ -996,7 +1356,7 @@ describe('authenticated finite Project Action owner', () => {
                 }
                 const resolved = await ports.nativeIo.resolveTool(tool, request);
                 return resolved && tool === 'mise' ? { ...resolved, version: '2026.10.4' } : resolved;
-            } }, ...(nativeEnvironment ? { environmentIo: createProjectNativeEnvironmentIoForHost({ resolveTool: async () => ({
+            } }, ...(nativeEnvironment ? { environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => ({
                 executablePath: process.execPath, version: '2026.10.4', args: ['-e',
                     `require('node:fs').writeFileSync(${JSON.stringify(environmentEffect)},'ran');process.stdout.write('NATIVE_VALUE=prepared\\0');`, '--'],
             }) }) } : {}) };
@@ -1004,10 +1364,26 @@ describe('authenticated finite Project Action owner', () => {
             callerInputConstraints: { models: null, permissionModes: null },
             machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'bob' },
             verifyMachineAdmissionCurrent: () => admitted.isCurrent() };
+        const createInspectionIngress = async (): Promise<RpcHandlerContext> => {
+            const signal = new AbortController().signal;
+            const method = `machine:${getActionSpec('projects.inspect').bindings?.rpcMethod}`;
+            // RpcHandlerManager admits each new request before building its
+            // handler context; ApiMachineClient uses this same signed HTTP owner.
+            // The private root stays on ingress. Ordinary inspection admission
+            // sends the Machine receipt, rather than a routed child/SOURCE root.
+            const admission = await authorizeMachineRpcRequest({ method, params: { workspace: h.address },
+                machineAdmission: ingress.machineAdmission, callerInputAuthorization: carrier,
+                callerAuthority: 'account_automation', signal }, {
+                machineId: 'machine', resolveInstallationId: () => 'installation',
+                resolveHomeServerIdentityId: async () => 'stable-home', resolveCustodianAccountId: async () => 'owner',
+                verifyMachineAdmission: request => readMachineRpcAdmissionCurrent({ ...request,
+                    privateKey, daemonToken: 'owner', serverHttpBaseUrl: 'https://home.example' }),
+            });
+            return { ...ingress, signal, verifyMachineAdmissionCurrent: async () => admission.ok && !signal.aborted };
+        };
         h.get.mockClear(); h.post.mockClear();
         try {
             if (actionId === 'projects.inspect') {
-                const { ApiMachineClient } = await import('@/api/apiMachine');
                 // The installation filesystem adapter is the only substituted
                 // boundary in the installed finite factory; its custody is real.
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
@@ -1015,7 +1391,12 @@ describe('authenticated finite Project Action owner', () => {
                     publicKey: Buffer.from(privateKey.subarray(32)).toString('base64url'),
                     privateKey: Buffer.from(privateKey).toString('base64url'),
                 });
+                // These custody scenarios run on a Machine whose owner disabled isolation.
+                const agentIsolation: HostAgentIsolationLaunchContext = {
+                    read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                };
                 const installed = createInstalledProjectFiniteRuntime({
+                    agentIsolation,
                     api: { getMachine: async () => { throw new Error('Unexpected Machine HTTP read'); } },
                     credentials: h.runtime.credentials!, externalActionAccountId: 'owner',
                     finiteServerId: 'home', finiteServerHttpBaseUrl: 'https://home.example', registeredMachineId: 'machine',
@@ -1025,19 +1406,49 @@ describe('authenticated finite Project Action owner', () => {
                     prepareBetween: async () => { throw new Error('Unexpected Sync transport'); },
                     resolveCurrentMachineExecutionOriginContext: async () => { throw new Error('Unexpected origin HTTP read'); },
                 });
+                if (change === 'factory custody') {
+                    const installedRuntime = await installed({
+                        operationRuntime: h.operationRuntime, terminalSessions: h.terminalSessions,
+                    }, ingress);
+                    expect(installedRuntime).not.toBeNull();
+                    expect(installedRuntime).not.toHaveProperty('credentials');
+                    expect(installedRuntime?.accountAuthorization).toBe(carrier);
+                    return;
+                }
+                const { ApiMachineClient } = await import('@/api/apiMachine');
                 const client: ApiMachineClient = Object.assign(Object.create(ApiMachineClient.prototype), {
                     machine: { id: 'machine' }, machineRpcWorkingDirectory: h.root,
                     filesystemAccessPolicy: { kind: 'restrictedRoots', roots: [h.root] },
-                    rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: (currentIngress: RpcHandlerContext) => installed({
-                        operationRuntime: h.operationRuntime, terminalSessions: h.terminalSessions,
-                    }, currentIngress) }],
+                    lifecycleDependencies: { agentIsolation },
+                    rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: async (currentIngress: RpcHandlerContext) => {
+                        const runtime = await installed({ operationRuntime: h.operationRuntime, terminalSessions: h.terminalSessions }, currentIngress);
+                        return runtime ? { ...runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+                            rpcContext: currentIngress, hostHomeServerIdentityId: 'stable-home',
+                        }) } : null;
+                    } }],
                 });
-                const inspect = client.createProjectDefinitionAction('home', ingress);
-                const read = () => inspect({ actionId, input: { workspace: h.address }, context: { serverId: 'home' } });
-                if (change !== 'current') {
-                    expect(ProjectDefinitionInspectOutputSchema.parse(await read())).toMatchObject({
-                        setupReadiness: { kind: 'unknown' },
-                    });
+                const read = async () => client.createProjectDefinitionAction('home', await createInspectionIngress())({
+                    actionId, input: { workspace: h.address }, context: { serverId: 'home' } });
+                if (change !== 'current' && change !== 'revoked') {
+                    expect(ProjectDefinitionInspectOutputSchema.parse(await read())).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+                    retireOnProjectRowRead = true;
+                    await expect(read()).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+                    expect(h.spawned).toEqual([]);
+                    return;
+                }
+                if (change === 'revoked') {
+                    expect(ProjectDefinitionInspectOutputSchema.parse(await read())).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+                    h.post.mockClear();
+                    const refused = ActionExecuteFailureSchema.parse(await read());
+                    expect(refused).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+                    expect(refused).not.toHaveProperty('effectiveDefinition');
+                    expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(1);
+                    // This direct-handler fixture bypasses the receiver's admission refusal.
+                    // Even here, only the revoked requester's own rows may be read, never written.
+                    for (const [url, , options] of h.post.mock.calls.filter(([url]) => String(url).includes('/project-rows/'))) {
+                        expect(String(url)).toMatch(/\/project-rows\/(?:read|list)$/u);
+                        expect(options?.headers).toMatchObject({ Authorization: 'Bearer bob' });
+                    }
                     expect(h.spawned).toEqual([]);
                     return;
                 }
@@ -1046,16 +1457,60 @@ describe('authenticated finite Project Action owner', () => {
                     h.get.mockClear(); h.post.mockClear();
                     const output = await read();
                     expect(ProjectDefinitionInspectOutputSchema.parse(output)).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+                    expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(1);
                 }
                 expect(h.spawned).toEqual([]);
             } else {
-                const result = await createProjectFiniteAction(runtime, ingress)({ actionId, input: { workspace: h.address,
-                    selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+                const input = { workspace: h.address,
+                    selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } } as const;
+                let result: unknown;
+                if (change === 'current') {
+                    // The real RPC admission verifies the Use requester before the finite receiver runs.
+                    const installed = h.context.machineAdmission!;
+                    const installation = h.receivingInstallation;
+                    const method = PROJECT_FINITE_ACTION_RPC_METHODS_V1[actionId];
+                    const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'bob' },
+                        purpose: { kind: 'machine_rpc', method, params: input }, installationPublicKey: installation.publicKey,
+                        randomBytes: nacl.randomBytes });
+                    const rpc = createInstalledMachineRpcFixture(installed.machineId, {
+                        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+                            machineId: installed.machineId, resolveInstallationId: () => installed.installationId,
+                            resolveHomeServerIdentityId: async () => 'stable-home', resolveCustodianAccountId: async () => 'owner',
+                            verifyMachineAdmission: request => readMachineRpcAdmissionCurrent({ ...request,
+                                privateKey: installation.secretKey, daemonToken: 'owner', serverHttpBaseUrl: runtime.serverHttpBaseUrl }),
+                        }, source),
+                        prepareRequesterAccountContext: ({ purpose, authorization: root, signal }) => prepareRequesterAccountActionContext({
+                            purpose: purpose ?? { kind: 'external_action' }, authorization: root, signal, machineId: installed.machineId,
+                            installationId: installed.installationId, installationPrivateKey: installation.secretKey,
+                            serverId: runtime.serverId, serverIdentityId: 'stable-home', serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                            isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: root,
+                                effectActionId: actionId, target: root.binding.target, installationId: installed.installationId,
+                                privateKey: installation.secretKey, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }),
+                            createExecutor: requester => ({ execute: async (receivedActionId, receivedInput, context) => {
+                                if (!context?.signal || !context.machineAdmission || !context.verifyMachineAdmissionCurrent) {
+                                    throw new Error('Expected admitted socket context');
+                                }
+                                const receiverIngress: RpcHandlerContext = { ...context, signal: context.signal,
+                                    transportRequestId: context.actionRequestId, callerInputAuthorization: requester.authorization };
+                                const executor = await h.createReceiverExecutor({ ...runtime,
+                                    accountAuthorization: requester.authorization, isCurrent: requester.isCustodyCurrent }, receiverIngress);
+                                return executor.execute(receivedActionId, receivedInput, context);
+                            } }),
+                        }),
+                    });
+                    h.registerReceiver(rpc, runtime);
+                    result = await rpc.handleRequest({ method: `${installed.machineId}:${method}`,
+                        requestId: 'request', params: input, callerAuthority: 'account_automation',
+                        callerInputAuthorization: sealed, callerInputConstraints: ingress.callerInputConstraints,
+                        machineAdmission: { ...ingress.machineAdmission!, role: 'use' } }, undefined, 'authenticated_home_socket');
+                } else result = await createFiniteActionWithCapturedRequester(runtime, ingress)({ actionId, input,
                     context: { serverId: 'home', authority: 'account_automation', actionRequestId: 'request', surface: 'agent',
                         actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
                             'projects.prepare': ['agent', 'rpc', 'api'],
                         } }) } });
-                expect(result, JSON.stringify(result)).toMatchObject({ operation: { scope: { accountId: 'bob' } } });
+                expect(result, JSON.stringify(result)).toMatchObject({ operation: { operationId: 'operation',
+                    scope: { accountId: 'bob', machineId: 'machine' } } });
+                expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')).toBeNull();
                 expect(ProjectCommandActionOutputV1Schema.safeParse(result).success).toBe(true);
                 if (change !== 'current') {
                     const terminal = await Promise.race([
@@ -1068,36 +1523,40 @@ describe('authenticated finite Project Action owner', () => {
                     if (nativeEnvironment) await expect(readFile(environmentEffect)).rejects.toMatchObject({ code: 'ENOENT' });
                     return;
                 }
-                await h.firstSpawn;
+                expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'bob', machineId: 'machine' }, 'operation'))
+                    .toMatchObject({ state: 'failed', scope: { accountId: 'bob', machineId: 'machine' },
+                        error: { errorCode: 'agent_isolation_unavailable' } });
+                expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')).toBeNull();
+                expect(h.spawned).toEqual([]);
+                return;
             }
             const counts = { encryption: h.get.mock.calls.filter(([url]) => String(url).endsWith('/currentness')).length,
                 verify: h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify')).length };
             if (actionId === 'projects.inspect') {
-                // Fresh requester admission and final disclosure. Passive review
-                // between them consumes the installed execution's local custody.
-                expect(counts).toEqual({ encryption: 0, verify: 3 });
+                // One requester admission belongs to this inspection request.
+                // Private reads remain authorized by Home; passive phases add none.
+                expect(counts).toEqual({ encryption: 0, verify: 1 });
                 h.post.mockClear();
-                expect(await inspectProjectSetupFromRuntime({ runtime: { ...runtime, verifyCurrent: undefined },
-                    ingress, workspace: h.address, context: {} })).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
-                // A generic runtime without the installed fresh/local split
-                // keeps all three fresh readiness checks.
-                expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(3);
+                expect(await inspectProjectSetupFromRuntime({ runtime,
+                    ingress: await createInspectionIngress(), workspace: h.address, context: {} })).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+                expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(1);
                 revoked = true;
                 h.post.mockClear();
-                expect(await inspectProjectSetupFromRuntime({ runtime, ingress, workspace: h.address, context: {} }))
+                expect(await inspectProjectSetupFromRuntime({ runtime, ingress: await createInspectionIngress(), workspace: h.address, context: {} }))
                     .toMatchObject({ setupReadiness: { kind: 'unknown', code: 'project_requester_credentials_unavailable' } });
+                expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(1);
                 expect(h.post.mock.calls.some(([url]) => String(url).includes('/project-rows/'))).toBe(false);
                 revoked = false;
                 h.post.mockClear();
-                expect(await inspectProjectSetupFromRuntime({ runtime, ingress: { ...ingress, machineAdmission: undefined },
+                expect(await inspectProjectSetupFromRuntime({ runtime, ingress: { ...await createInspectionIngress(), machineAdmission: undefined },
                     workspace: h.address, context: {} }))
                     .toMatchObject({ setupReadiness: { kind: 'unknown', code: 'machine_admission_required' } });
                 expect(h.post.mock.calls.some(([url]) => String(url).includes('/project-rows/'))).toBe(false);
                 const cancelled = new AbortController();
                 cancelled.abort();
                 h.post.mockClear();
-                expect(await inspectProjectSetupFromRuntime({ runtime, ingress, workspace: h.address, context: { signal: cancelled.signal } }))
-                    .toMatchObject({ setupReadiness: { kind: 'unknown', code: 'project_requester_credentials_unavailable' } });
+                expect(await inspectProjectSetupFromRuntime({ runtime, ingress: await createInspectionIngress(), workspace: h.address, context: { signal: cancelled.signal } }))
+                    .toMatchObject({ setupReadiness: { kind: 'unknown', code: 'cancelled' } });
                 expect(h.post.mock.calls.some(([url]) => String(url).includes('/project-rows/'))).toBe(false);
                 const currentPost = h.post.getMockImplementation()!;
                 h.post.mockImplementation(async (...args) => {
@@ -1105,8 +1564,8 @@ describe('authenticated finite Project Action owner', () => {
                     if (String(args[0]).includes('/project-rows/')) revoked = true;
                     return response;
                 });
-                expect(await inspectProjectSetupFromRuntime({ runtime, ingress, workspace: h.address, context: {} }))
-                    .toMatchObject({ setupReadiness: { kind: 'unknown', code: 'project_requester_credentials_unavailable' } });
+                expect(await inspectProjectSetupFromRuntime({ runtime, ingress: await createInspectionIngress(), workspace: h.address, context: {} }))
+                    .toMatchObject({ setupReadiness: { kind: 'notRequired' } });
                 expect(h.spawned).toEqual([]);
             }
             else expect(counts).toEqual({ encryption: 0, verify: 4 });
@@ -1119,6 +1578,68 @@ describe('authenticated finite Project Action owner', () => {
             }
             await admitted.dispose();
         }
+    });
+
+    it('projects pending Source setup through the installed inspection Action on demand', async () => {
+        const h = await harness();
+        h.workspaceRefs[0] = { ...h.workspaceRefs[0]!, source: { sourceId: 'source', revision: 1 } };
+        const manifest = { version: 1 as const, scripts: { shared: { source: { kind: 'command' as const, command: 'echo private-command' } } } };
+        const artifact = { id: 'setup', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+            header: encodePlainArtifactStoredContent({ kind: 'project_setup.v1' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest }) }),
+            publicAudience: 'none', headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
+        const source = { id: 'source', revision: 1, name: 'Shared setup', createdByAccountId: 'owner', audience: [],
+            attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup' },
+                contentRevision: { headerVersion: 1, bodyVersion: 2 } }] };
+        // Only Home HTTP is substituted; Source/Artifact opening and definition composition stay real.
+        const sourceHttp = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, source, canManage: true } });
+        const originalGet = h.get.getMockImplementation()!;
+        h.get.mockImplementation(async (url, ...args) => String(url).includes('/v1/artifacts/setup')
+            ? { status: 200, data: artifact } : originalGet(url, ...args));
+        const client: ApiMachineClient = Object.assign(Object.create(ApiMachineClient.prototype), {
+            machine: { id: 'machine' }, machineRpcWorkingDirectory: h.root,
+            filesystemAccessPolicy: { kind: 'restrictedRoots', roots: [h.root] },
+            lifecycleDependencies: { agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            } satisfies HostAgentIsolationLaunchContext },
+            rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: async (ingress: RpcHandlerContext) => ({
+                ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: 'home' }),
+            }) }],
+        });
+        const action = client.createProjectDefinitionAction('home', h.context);
+        const artifactReads = () => h.get.mock.calls.filter(([url]) => String(url).includes('/v1/artifacts/setup')).length;
+        expect(sourceHttp).not.toHaveBeenCalled();
+        expect(artifactReads()).toBe(0);
+        const control = await readPublishedProjectSetup({ account: { credentials: h.runtime.credentials },
+            serverId: 'home', sourceId: 'source', serverHttpBaseUrl: h.runtime.serverHttpBaseUrl });
+        expect(control.publication.manifest).toEqual(manifest);
+        const ownerReview = reviewProjectSharedSetupChangeV1({ repositoryManifest: null,
+            acceptedSetup: { kind: 'ready' }, publication: control.publication });
+        sourceHttp.mockClear();
+        h.get.mockClear();
+        const inspect = () => action({ actionId: 'projects.inspect', input: { workspace: h.address, read: { kind: 'scripts' } }, context: { serverId: 'home' } });
+        for (let request = 1; request <= 2; request++) {
+            const result = ProjectDefinitionInspectOutputSchema.parse(await inspect());
+            expect(Boolean(result.effectiveDefinition?.pendingSharedSetup)).toBe(ownerReview.kind === 'changed');
+            if (ownerReview.kind === 'changed') expect(result.effectiveDefinition).toMatchObject({ pendingSharedSetup: {
+                source: { id: 'source', name: 'Shared setup' },
+                setup: { sourceId: 'source', contentRevision: { headerVersion: 1, bodyVersion: 2 } },
+                summary: [{ kind: 'scripts', count: 1 }],
+            } });
+            expect(result.effectiveDefinition?.effectiveManifest?.scripts).toBeUndefined();
+            expect(JSON.stringify(result.effectiveDefinition?.pendingSharedSetup ?? null)).not.toContain('private-command');
+            expect(sourceHttp).toHaveBeenCalledTimes(request);
+            expect(artifactReads()).toBe(request);
+        }
+        const reviewed = ProjectDefinitionInspectOutputSchema.parse(await action({ actionId: 'projects.inspect',
+            input: { workspace: h.address, read: { kind: 'scripts' }, reviewSharedSetup: { sourceId: 'source' } },
+            context: { serverId: 'home' } }));
+        expect(reviewed.sharedSetupChange?.kind).toBe(ownerReview.kind);
+        expect(Boolean(reviewed.effectiveDefinition?.pendingSharedSetup)).toBe(ownerReview.kind === 'changed');
+        expect(sourceHttp).toHaveBeenCalledTimes(3);
+        expect(artifactReads()).toBe(3);
+        expect(h.spawned).toEqual([]);
     });
 
     it('uses the installed readiness owner for current bytes and withdraws readiness on requester retirement', async () => {
@@ -1155,7 +1676,12 @@ describe('authenticated finite Project Action owner', () => {
         const client: ApiMachineClient = Object.assign(Object.create(ApiMachineClient.prototype), {
             machine: { id: 'machine' }, machineRpcWorkingDirectory: h.root,
             filesystemAccessPolicy: { kind: 'restrictedRoots', roots: [h.root] },
-            rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: async () => runtime }],
+            lifecycleDependencies: { agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            } satisfies HostAgentIsolationLaunchContext },
+            rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: async (currentIngress: RpcHandlerContext) => ({
+                ...runtime, requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: currentIngress, hostHomeServerIdentityId: 'stable-home' }),
+            }) }],
         });
         const action = Reflect.apply(client.createProjectDefinitionAction, client, ['home', ingress]);
         const inspect = () => action({ actionId: 'projects.inspect', input: { workspace: h.address }, context: { serverId: 'home' } });
@@ -1184,7 +1710,9 @@ describe('authenticated finite Project Action owner', () => {
             }
         }
         await admitted.dispose();
-        expect(await inspect()).toMatchObject({ setupReadiness: { kind: 'unknown', code: 'project_requester_credentials_unavailable' } });
+        h.post.mockClear();
+        await expect(inspect()).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+        expect(h.post).not.toHaveBeenCalled();
         expect(h.spawned).toEqual([]);
     });
 
@@ -1202,24 +1730,10 @@ describe('authenticated finite Project Action owner', () => {
             domainRef: { purpose: 'script', machineId: 'machine', workspaceRefId: 'accepted', cwd: h.root } });
         expect(preparing?.domainRef).not.toHaveProperty('terminalId');
         const reviewed = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, 'operation')!.setupReview);
-        // This contract compares consent intent, not concurrent operation-id
-        // allocation. Admit each original request before asserting its receipt.
-        for (const [index, consentScope] of (['thisTime'] as const).entries()) {
-            const pending = await h.invoke('projects.prepare', {
-                workspace: h.address, phase: 'setup', expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope,
-            }, { ...h.context, transportRequestId: `prepare-${consentScope}` });
-            const operationId = `operation-${index + 2}`;
-            expect(pending).toMatchObject({ operation: { operationId } });
-            await expect.poll(() => h.operationRuntime.store.get(scope, operationId)?.setupReview?.code).toBe('project_setup_consent_required');
-            expect(h.operationRuntime.store.get(scope, operationId)).toMatchObject({ state: 'accepted', setupReview: {
-                kind: 'pendingApproval', reviewedEffectDigest: reviewed.reviewedEffectDigest,
-                consentScope,
-            } });
-        }
         expect(await h.rpcInvoke('projects.prepare', { workspace: h.address, phase: 'setup', consentScope: 'thisTime' }))
             .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         // Remembered consent belongs to the approving app, never the native preparation RPC.
-        expect(await createProjectFiniteAction(h.runtime, h.context)({ actionId: 'projects.prepare',
+        expect(await createFiniteActionWithCapturedRequester(h.runtime, h.context)({ actionId: 'projects.prepare',
             input: { workspace: h.address, phase: 'setup', heldOperationId: 'operation',
                 expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'untilChanged' },
             context: { authority: 'present_user', surface: 'ui', serverId: h.address.serverId } }))
@@ -1233,7 +1747,23 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
-    it('satisfies the held same-digest setup after This time completion without a second native setup and leaves a different digest held', async () => {
+    it.each([false, true])('accepts an admitted held decision without rechecking present-user authority (skip=%s)', async skipForInvocation => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const held = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', { workspace: h.address, phase: 'setup' }));
+        await expect.poll(() => h.operationRuntime.store.get(scope, held.operation.operationId)?.setupReview?.code)
+            .toBe('project_setup_consent_required');
+        const reviewed = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, held.operation.operationId)!.setupReview);
+        const decide = createFiniteActionWithCapturedRequester(h.runtime, h.context);
+        const result = await decide({ actionId: 'projects.prepare', input: {
+            workspace: h.address, phase: 'setup', heldOperationId: held.operation.operationId,
+            expectedEffectDigest: reviewed.reviewedEffectDigest,
+            ...(skipForInvocation ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
+        }, context: { ...h.context, authority: 'account_automation', surface: 'agent', actionRequestId: 'present-user-decision' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ operation: { state: 'accepted' } });
+    });
+
+    it('consumes admitted direct This time once, releases the same digest, and leaves a different digest held', async () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const manifest = { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } };
@@ -1253,11 +1783,10 @@ describe('authenticated finite Project Action owner', () => {
         const differentReview = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, different.operation.operationId)!.setupReview);
         expect(differentReview.reviewedEffectDigest).not.toBe(reviewed.reviewedEffectDigest);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest));
-        // The authenticated user's invocation policy allows this RPC; only the
-        // exact This time decision authorizes its setup effect, never Trust.
-        h.waiveSetupApproval();
+        // This owner receives an admitted request, including a person's approved
+        // agent request. It must consume that decision without asking again.
         try {
-            const oneTime = ProjectCommandActionOutputV1Schema.parse(await h.rpcInvoke('projects.prepare', {
+            const oneTime = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', {
                 ...input, expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'thisTime',
             }, { ...h.context, transportRequestId: 'this-time' }));
             await expect.poll(() => h.spawned.length).toBe(1);
@@ -1335,7 +1864,7 @@ describe('authenticated finite Project Action owner', () => {
         } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
     });
 
-    it('keeps a changed retained digest held and refuses late decisions after cancellation or from automation', async () => {
+    it('keeps a changed retained digest held and refuses late decisions after cancellation', async () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const manifest = { ...portableNativeManifest, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } };
@@ -1347,8 +1876,6 @@ describe('authenticated finite Project Action owner', () => {
             const reviewed = h.operationRuntime.store.get(scope, 'operation')!.setupReview!;
             const decision = { workspace: h.address, phase: 'setup', heldOperationId: 'operation',
                 expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'thisTime' };
-            expect(await h.invoke('projects.prepare', decision, { ...h.context, transportRequestId: 'automation-decision' }))
-                .toMatchObject({ ok: false, errorCode: 'project_setup_consent_invalid' });
             await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...manifest,
                 workspace: { setup: [{ kind: 'command', command: 'echo changed setup' }] } }));
             h.waiveSetupApproval();
@@ -1382,6 +1909,21 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
+    it('refuses primary-only compute worker intent before launch and admits the primary with exact argv', async () => {
+        const h = await harness();
+        h.allowAdHoc();
+        const input = { workspace: h.address, execution: 'primary', executable: '/managed/echo', argv: ['one argument'], cwd: h.root };
+        expect(await h.invoke('projects.compute.exec', { ...input,
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+        })).toMatchObject({ ok: false, errorCode: 'primary_only' });
+        expect(h.spawned).toHaveLength(0);
+        expect(await h.invoke('projects.compute.exec', { ...input, choice: { kind: 'primary' } }))
+            .toMatchObject({ operation: { domainRef: { purpose: 'exec' } } });
+        await expect.poll(() => h.spawned.length).toBe(1);
+        expect(h.spawned[0]!.params).toMatchObject({ file: '/managed/echo', args: ['one argument'], options: { cwd: h.root } });
+        h.spawned[0]!.pty.exit(0); await turn(); await turn();
+    });
+
     it('uses the canonical opt-in policy for exact ad-hoc argv/cwd', async () => {
         const h = await harness();
         const input = { workspace: h.address, executable: '/managed/echo', argv: ['one argument', 'two'], cwd: h.root };
@@ -1408,6 +1950,20 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation-2')).toMatchObject({ error: { errorCode: 'project_script_effect_changed' } });
         expect(h.spawned).toHaveLength(1);
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
+    });
+
+    it('revalidates the in-root script a literal command runs after queued admission and refuses changed bytes without a second launch', async () => {
+        const h = await harness({ version: 1, scripts: { checked: { source: { kind: 'command', command: 'sh ./check.sh' } } } }, 1);
+        await writeFile(join(h.root, 'check.sh'), 'echo reviewed');
+        const input = { workspace: h.address, selection: { kind: 'named', name: 'checked' } };
+        await h.invoke('projects.script.run', input);
+        await expect.poll(() => h.spawned.length).toBe(1);
+        expect(await h.invoke('projects.script.run', input, { ...h.context, transportRequestId: 'second' })).toMatchObject({ operation: { operationId: 'operation-2', state: 'accepted' } });
+        await writeFile(join(h.root, 'check.sh'), 'echo changed after approval');
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation-2')?.state).toBe('failed');
+        expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation-2')).toMatchObject({ error: { errorCode: 'project_script_effect_changed' } });
+        expect(h.spawned).toHaveLength(1);
     });
 
     it('refuses detected native worker execution before accepting an operation, copying or spawning', async () => {
@@ -1449,6 +2005,22 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toEqual([]);
         expect(h.relationships).toHaveLength(kind === 'ordinary' ? 1 : 0);
         expect(h.workspaceRefs).toHaveLength(kind === 'ordinary' ? 2 : 1);
+    });
+
+    it.each(['workspace_sync_paused', 'workspace_sync_conflicted'] as const)('wraps %s worker target refusal in structured ProjectWorkerNoAcceptanceFailureDetailsV1 without workerCopy', async code => {
+        const h = await harness({ version: 1, scripts: { checked: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } } }, 1, 'source-machine');
+        await h.addWorkerTarget();
+        h.runtime.resolveWorkerTarget = async () => {
+            throw Object.assign(new Error(code), { code });
+        };
+        const result = await h.rpcInvoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: 'checked' },
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } });
+        expect(result).toEqual({
+            ok: false,
+            errorCode: code,
+            error: code,
+            details: { kind: 'no_worker_can_accept', reason: code, unavailable: 'ask' },
+        });
     });
 
     it.each(['command', 'native config', 'native executable', 'ordinary data', 'native ordinary data'] as const)('retains the accepted portable Script effect through worker copy while allowing fresh %s', async changed => {
@@ -1548,6 +2120,122 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
+    it('carries the admitted finite Setup requester to its autostart Machine and settles the parent', async () => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] },
+            services: { web: { source: { kind: 'command', command: 'echo web' }, runtime: { autostart: true } } } });
+        const input = { workspace: h.address, phase: 'setup' };
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'finite-autostart', input,
+            target: { kind: 'machine', machineId: h.address.machineId } });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-proof', binding: {
+            accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: 'plain', serverIdentityId: h.address.serverId, machineId: h.address.machineId,
+            installationId: 'installation', actionId: 'projects.prepare', requestId: envelope.requestId,
+            target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } });
+        h.get.mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+            if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+            } };
+            return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        });
+        const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: ownerToken, encryption: null },
+            serverId: h.address.serverId, serverIdentityId: h.address.serverId, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl,
+            isCurrent: async () => true });
+        if (!admitted) throw new Error('Requester custody not admitted');
+        try {
+            const post = h.post.getMockImplementation()!;
+            h.post.mockImplementation(async (url, body, options) => String(url).endsWith('/verify')
+                ? { status: 200, data: { ok: true } } : post(url, body, options));
+            const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
+                serverId: h.address.serverId, serverIdentityId: h.address.serverId, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl,
+                target: authorization.binding.target, installationId: 'installation', privateKey: h.receivingInstallation.secretKey,
+                isCurrent: admitted.isCurrent });
+            if (!carrier) throw new Error('Requester HTTP custody not admitted');
+            const { credentials: _credentials, ...runtime } = h.runtime;
+            const execute = createFiniteActionWithCapturedRequester({ ...runtime, accountAuthorization: carrier },
+                { ...h.context, transportRequestId: envelope.requestId, originalActionEnvelope: envelope, callerInputAuthorization: carrier });
+            const accepted = await execute({ actionId: 'projects.prepare', input,
+                context: { serverId: h.address.serverId, authority: 'present_user', surface: 'ui',
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['ui'] } }),
+                    // The addressed service Machine is the downstream transport boundary.
+                    executeHostReviewedChildAction: async (action, operands, context) => {
+                        expect(action).toBe('localServices.launcher.start');
+                        expect(operands).toMatchObject({ machineId: h.address.machineId, workspace: h.address });
+                        if (context.callerInputAuthorization !== carrier) {
+                            return { ok: false, errorCode: 'project_requester_authorization_unavailable', error: 'project_requester_authorization_unavailable' };
+                        }
+                        return { ok: true, result: { protocolVersion: 1, machineId: h.address.machineId, targetId: 'started',
+                            status: 'succeeded', snapshot: { v: 1, machineId: h.address.machineId, updatedAt: 1, targets: [] } } };
+                    } } });
+            const operation = ProjectCommandActionOutputV1Schema.parse(accepted).operation;
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get({
+                accountId: 'owner', machineId: h.address.machineId,
+            }, operation.operationId)?.state === 'failed').toBeTruthy();
+            expect(h.spawned, JSON.stringify(h.operationRuntime.store.get({
+                accountId: 'owner', machineId: h.address.machineId,
+            }, operation.operationId))).toHaveLength(1);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: h.address.machineId }, operation.operationId))
+                .toMatchObject({ state: 'succeeded' });
+        } finally {
+            h.spawned.forEach(({ pty }) => pty.exit(0));
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+            await admitted.dispose();
+        }
+    });
+
+    it('runs a fresh explicit Setup after an earlier completed run for the same effect', async () => {
+        const manifest = { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } };
+        const h = await harness(manifest);
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const input = { workspace: h.address, phase: 'setup' };
+        try {
+            h.waiveSetupApproval();
+            const first = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', input)).operation;
+            await expect.poll(() => h.spawned.length).toBe(1);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, first.operationId)).toMatchObject({ state: 'succeeded' });
+
+            h.askSetupApproval();
+            const fresh = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', input,
+                { ...h.context, transportRequestId: 'run-again' })).operation;
+            expect(fresh.operationId).not.toBe(first.operationId);
+            const observeFresh = () => h.operationRuntime.store.get(scope, fresh.operationId);
+            await expect.poll(() => observeFresh()?.setupReview?.code ?? observeFresh()?.state)
+                .toBe('project_setup_consent_required');
+            expect(h.spawned).toHaveLength(1);
+
+            h.waiveSetupApproval();
+            expect(await h.rpcInvoke('projects.prepare', { ...input, heldOperationId: fresh.operationId,
+                expectedEffectDigest: observeFresh()!.setupReview!.reviewedEffectDigest, consentScope: 'thisTime',
+            }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-run-again' }))
+                .toMatchObject({ operation: { operationId: fresh.operationId } });
+            await expect.poll(() => h.spawned.length).toBe(2);
+            h.spawned[1]!.pty.output(Buffer.from('second setup\r\n'));
+            h.spawned[1]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, fresh.operationId)).toMatchObject({
+                state: 'succeeded',
+                domainRef: { purpose: 'setup', terminalId: expect.any(String), steps: [{ index: 0, state: 'succeeded' }] },
+            });
+            const output = await executeActionOperationActionV1({ actionId: 'projects.execution.output.read',
+                input: { serverId: 'home', machineId: 'machine', operationId: fresh.operationId, byteOffset: 0 },
+                transport: async request => {
+                    if (request.method === 'actionOperation.get.v2') return h.operationRuntime.handlers.getV2(request.payload, h.context);
+                    if (request.method !== RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) throw new Error(request.method);
+                    const { TerminalStreamReadRequestSchema } = await import('@happier-dev/protocol/terminal/stream');
+                    return h.terminalSessions.readByteStream(TerminalStreamReadRequestSchema.parse(request.payload));
+                } });
+            const replay = TerminalStreamReadResponseSchema.parse(output);
+            if (!replay.ok) throw new Error(replay.code);
+            expect(Buffer.concat(replay.frames.flatMap(frame => frame.t === 'bytes' ? [decodeTerminalStreamBytesFrame(frame)] : []))
+                .toString('utf8')).toBe('second setup\r\n');
+        } finally {
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it('settles no-launch preparation on the same admitted operation without making a Session', async () => {
         const h = await harness();
         expect(await h.invoke('projects.prepare', { workspace: h.address, phase: 'setup' })).toMatchObject({ operation: { operationId: 'operation' } });
@@ -1572,6 +2260,22 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.operationRuntime.store.get(scope, 'operation-2')).toMatchObject({ error: { errorCode: 'project_script_effect_changed' } });
         expect(h.spawned).toHaveLength(1);
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
+    });
+
+    it('retains the original host baseline in the prepared finite launch when no explicit host snapshot is supplied', async () => {
+        const environment = createEnvKeyScope(['HAPPIER_PROJECT_BASELINE']);
+        environment.patch({ HAPPIER_PROJECT_BASELINE: 'captured-host-baseline' });
+        try {
+            const h = await harness({ version: 1,
+                environmentVariables: [{ name: 'HAPPIER_PROJECT_BASELINE', kind: 'config', required: true }] });
+            Object.assign(h.runtime, { hostEnvironment: undefined });
+            await h.invoke('projects.script.run', { workspace: h.address,
+                selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } });
+            await expect.poll(() => h.spawned.length).toBe(1);
+            expect(h.spawned[0]!.params.options.env?.HAPPIER_PROJECT_BASELINE).toBe('captured-host-baseline');
+            h.spawned[0]!.pty.exit(0);
+            await expect.poll(() => h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state).toBe('succeeded');
+        } finally { environment.restore(); }
     });
 
     it('keeps cancelled admission reserved until the actual process exit is observed', async () => {
@@ -1677,6 +2381,38 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toHaveLength(2);
     });
 
+    it('admits a finite reservation once, finishes after revocation, and refuses the next request', async () => {
+        const h = await harness();
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };
+        let current = true;
+        const authorityPhases: string[] = [];
+        const phase = () => h.runtime.workerAdmission.dependencies().find(entry => entry.operationId === 'operation')?.state ?? 'request';
+        Object.assign(h.runtime, { isCurrent: async () => { authorityPhases.push(phase()); return current; } });
+        const resolveTool = h.runtime.nativeIo.resolveTool;
+        vi.spyOn(h.runtime.nativeIo, 'resolveTool').mockImplementation(async (tool, request) => {
+            if (phase() === 'copying') current = false;
+            return resolveTool(tool, request);
+        });
+        try {
+            expect(await h.rpcInvoke('projects.script.run', input)).toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get(scope, 'operation')?.state === 'failed').toBeTruthy();
+            expect(current).toBe(false);
+            expect(h.spawned).toHaveLength(1);
+            expect(authorityPhases).toEqual(['reserved']);
+            console.info('Project finite admission phases', authorityPhases);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation')).toMatchObject({ state: 'succeeded' });
+            expect(await h.rpcInvoke('projects.script.run', input, { ...h.context, transportRequestId: 'revoked-next' }))
+                .toMatchObject({ operation: { operationId: 'operation-2' } });
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-2'))
+                .toMatchObject({ state: 'failed', error: { errorCode: 'project_requester_credentials_unavailable' } });
+        } finally {
+            h.spawned.forEach(({ pty }) => pty.exit(0));
+            h.operationRuntime.runner.cancel(scope, 'operation');
+        }
+    });
+
     it('refuses a queued invocation when its actual requester credential lifetime retires', async () => {
         const h = await harness(undefined, 1);
         const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };
@@ -1691,6 +2427,120 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
+    it('keeps installed worker callbacks inside the single finite admission after authority revocation', async () => {
+        const homeId = 'srv_finite_installed';
+        const installedToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        const h = await harness(portableNativeManifest, null, 'source-machine', installedToken, 'home', homeId);
+        const target = await h.addWorkerTarget();
+        vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: observedSyncStatuses(h.relationships) });
+        const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+        const home = await mkdtemp(join(tmpdir(), 'finite-installed-home-')); roots.push(home);
+        environment.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' }); reloadConfiguration();
+        await updateSettings(settings => ({ ...settings, activeServerId: 'home', servers: { home: {
+            id: 'home', name: 'Home', serverUrl: 'https://home.example', webappUrl: 'https://home.example',
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+            homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
+                canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }),
+        } } }));
+        const phase = () => h.runtime.workerAdmission.dependencies().find(entry => entry.operationId === 'operation')?.state ?? 'request';
+        let authorityCurrent = true;
+        const authorityPhases: string[] = [], installedPhases: string[] = [];
+        const credentials = h.runtime.credentials!;
+        Object.assign(credentials, { credentialProvenance: 'stored_session' });
+        const publication = ExternalActionMachineBootstrapV1Schema.parse({ id: 'source-machine', installationId: 'source-installation',
+            kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        const sourceRow = MachinePublishedRowV1Schema.parse({ ...publication,
+            metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'SOURCE', platform: 'linux',
+                happyCliVersion: 'test', homeDir: h.root, happyHomeDir: join(h.root, '.happier') })), metadataVersion: 1,
+            daemonState: null, daemonStateVersion: 0, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+        const sourceKeys = nacl.sign.keyPair();
+        h.get.mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+            if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+            if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            const published = { ...sourceRow, installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64') };
+            if (String(url).endsWith('/v1/machines')) return { status: 200, data: [published] };
+            if (String(url).endsWith('/v1/machines/source-machine')) return { status: 200, data: { machine: published } };
+            if (String(url).endsWith('/v1/machines/machine')) return { status: 200, data: { machine: { ...published,
+                id: 'machine', installationId: 'installation' } } };
+            return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        });
+        const request = { workspace: h.address, selection: { kind: 'named' as const, name: 'checked' } };
+        const requestId = 'installed-finite';
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
+            input: request, target: { kind: 'machine', machineId: 'machine' } });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'installed-finite-proof', binding: {
+            accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId: 'machine', installationId: 'installation',
+            actionId: 'projects.script.run', requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            workspaceSyncAdmission: h.homeSourceAdmission(requestId, publication.installationId!),
+            target: { kind: 'machine', machineId: 'machine' },
+        } });
+        const admitted = await admitRequesterAccountActionContext({ authorization, credentials, serverId: 'home', serverIdentityId: homeId,
+            serverHttpBaseUrl: 'https://home.example', isCurrent: async () => authorityCurrent, isCustodyCurrent: h.runtime.isCurrent });
+        if (!admitted) throw new Error('Requester custody not admitted');
+        const keys = nacl.sign.keyPair();
+        const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
+            serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
+            installationId: 'installation', privateKey: keys.secretKey, isCurrent: admitted.isCustodyCurrent });
+        if (!carrier) throw new Error('Requester HTTP custody not admitted');
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
+            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        const rowPost = h.post.getMockImplementation()!;
+        const sourceAction = createProjectDefinitionAction({ serverId: 'home', machineId: 'source-machine', workingDirectory: h.root,
+            accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo });
+        h.post.mockImplementation(async (url, body, options) => {
+            if (!String(url).includes('/v1/actions/projects.inspect')) return rowPost(url, body, options);
+            const packet = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(packet.envelope);
+            if (String(url).endsWith(bindExternalActionExecutionAuthorizationHttpPathV1('projects.inspect'))) return { status: 200,
+                data: { v: 1, token: 'source-proof', binding: { ...authorization.binding, workspaceSyncAdmission: undefined, machineId: 'source-machine', installationId: 'source-installation',
+                    actionId: 'projects.inspect', requestId: envelope.requestId, target: envelope.target,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+            const result = await sourceAction({ actionId: 'projects.inspect', input: envelope.input, context: { serverId: 'home' } });
+            return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId,
+                execution: { ok: true, result } }) };
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            expect(config.headers).toMatchObject({ 'x-happier-action-execution-authorization': authorization.token });
+            if (config.url === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            expect(config.url).toBe(`https://home.example${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`);
+            expect(config.data).toEqual({ address: { serverId: homeId, refId: h.address.workspaceId } });
+            const preference = await h.workspaceExecutionConfig.get({ workspace: { serverId: homeId, refId: h.address.workspaceId } });
+            if (preference.status !== 'ready') throw new Error('Fixture preference unavailable');
+            return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { ...preference.preference, services: {} } } } };
+        });
+        const ingress: RpcHandlerContext = { ...h.context, originalActionEnvelope: envelope, callerInputAuthorization: carrier, verifyMachineAdmissionCurrent: async () => {
+            authorityPhases.push(phase()); return admitted.isCurrent();
+        } };
+        const factory = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(credentials), credentials,
+            externalActionAccountId: 'owner', finiteServerId: 'home', finiteServerHttpBaseUrl: 'https://home.example', registeredMachineId: 'machine',
+            admission: h.runtime.workerAdmission, nativeIo: { commandIo: h.runtime.nativeIo, environmentIo: h.runtime.environmentIo },
+            agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) }, successHomeDir: join(h.root, 'success'),
+            isCurrent: async () => { installedPhases.push(phase()); return h.runtime.isCurrent!(); },
+            prepareBetween: async () => { await cp(h.root, target.rootPath, { recursive: true }); authorityCurrent = false;
+                return { ok: true, traversed: [] }; },
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }) });
+        try {
+            const runtime = await factory({ operationRuntime: h.operationRuntime, terminalSessions: h.terminalSessions }, ingress);
+            if (!runtime) throw new Error('Installed finite runtime unavailable');
+            const action = createFiniteActionWithCapturedRequester(runtime, ingress);
+            const accepted = await action({ actionId: 'projects.script.run', input: request, context: { serverId: 'home', bypassApprovals: true } });
+            expect(accepted, JSON.stringify({ accepted, reads: h.get.mock.calls.map(([url]) => String(url)),
+                writes: h.post.mock.calls.map(([url]) => String(url)) }))
+                .toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state === 'failed').toBeTruthy();
+            expect(h.spawned, JSON.stringify(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation'))).toHaveLength(1);
+            expect(authorityCurrent).toBe(false);
+            expect(authorityPhases).toEqual(['reserved']);
+            expect(installedPhases.filter(value => value !== 'request' && value !== 'reserved')).toEqual([]);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation')).toMatchObject({ state: 'succeeded' });
+        } finally { h.spawned.forEach(({ pty }) => pty.exit(0)); await admitted.dispose(); environment.restore(); reloadConfiguration(); }
+    });
+
     it('does not infer configured Script invocation approval from raw Home-stamped Machine access', async () => {
         const h = await harness();
         h.requireInvocationApproval();
@@ -1699,6 +2549,305 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toEqual([]);
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
         expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: 'machine' }).items).toEqual([]);
+    });
+
+    it.each([
+        { exitCode: 0, transport: 'local', stop: false }, { exitCode: 7, transport: 'local', stop: false },
+        { exitCode: 0, transport: 'remote', stop: false }, { exitCode: 7, transport: 'remote', stop: false },
+        { exitCode: 0, transport: 'remote', stop: true },
+        { exitCode: 0, transport: 'local', stop: false, mismatch: 'installation' },
+        { exitCode: 0, transport: 'local', stop: false, mismatch: 'account' },
+    ] as const)('checks retained custody for $transport Sync-copy cleanup (%j)', async ({ exitCode, transport, stop, ...scenario }) => {
+        const mismatch = 'mismatch' in scenario ? scenario.mismatch : undefined;
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        const facts: HostEventEnvelopeV1[] = [];
+        const subscription = plugin.registry.stableEventsBroker!.subscribeHost({
+            target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
+            isCurrent: () => true, listener: event => { facts.push(event); },
+        });
+        releaseRequesterContexts.push(async () => { await subscription.dispose(); });
+        h.waiveSetupApproval();
+        const stateRoot = await mkdtemp(join(tmpdir(), 'project-sync-removal-'));
+        roots.push(stateRoot);
+        const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(stateRoot, 'locks') });
+        const copyRelationshipId = 'cleanup-copy';
+        const workerCopyCreation = { serverId: 'home', relationshipId: copyRelationshipId,
+            sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'accepted' };
+        const receiptPath = workspaceSyncMaterializationReceiptPath(stateRoot, copyRelationshipId, 'beta');
+        const materialization = await beginWorkspaceTargetMaterialization({ targetPath: h.root,
+            backupDirectoryPrefix: '.happier-sync-backup',
+            receiptPath,
+            targetFence: { state: 'nonempty', identity: await readWorkspaceSyncRootObjectIdentity(h.root), workerCopyCreation } });
+        if (!materialization.previousTargetPath) throw new Error('Expected the real materialization source');
+        await cp(materialization.previousTargetPath, h.root, { recursive: true });
+        await materialization.custody.bindPromotedTarget();
+        await materialization.custody.commit();
+        const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const expectedRelationship: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: copyRelationshipId,
+            controllerMachineId: 'machine', alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'accepted',
+            mode: 'keep_synced', enabled: true, createdAtMs: 1, updatedAtMs: 1,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+            provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'accepted' } };
+        const rootFingerprint = await computeWorkspaceSyncRootFingerprint(h.root);
+        const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
+            publicKey: Buffer.from(h.receivingInstallation.publicKey).toString('base64url'),
+            privateKey: Buffer.from(h.receivingInstallation.secretKey).toString('base64url') };
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+        await writeWorkspaceSyncFinalReadyFact(receiptPath.replace(/\.json$/, '.ready.json'), {
+            v: 2, relationshipId: copyRelationshipId, endpointRole: 'beta', targetWorkspaceRefId: 'accepted',
+            canonicalRoot: await realpath(h.root), rootFingerprint, policyDigest: expectedRelationship.contentPolicy.policyDigest,
+            requesterCopyCustody: {
+                accountServerId: 'home', actorAccountId: mismatch === 'account' ? 'previous-owner' : 'owner',
+                sourceWriter: { machineId: 'machine', installationId: installation.installationId },
+                sourceWorkspace: { id: 'source', machineId: 'source-machine', rootPath: '/source' },
+                target: { machineId: 'machine', installationId: mismatch === 'installation' ? 'previous-installation' : installation.installationId },
+                relationship: expectedRelationship,
+            },
+        });
+        const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: 'machine', localAccountId: 'owner',
+            getProjectSnapshot: () => ({ source: 'network', scopeKey: 'owner', graphRevision: 1, loadedAtMs: 1,
+                rows: [], organizations: [], relationships: [], workspaceRefs: [...h.workspaceRefs,
+                    { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source', createdAtMs: 1 }] }),
+            callMachineRpc: async () => { throw new Error('No remote Machine is part of this local-copy journey'); },
+            // Home approval and OS process exit are the external boundaries.
+            assertCommittedCopyRemovalAuthorized: async () => {}, readCommittedCopyDependencies: async () => [],
+            resolveProjectRuntime: async ingress => ({ ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+                rpcContext: ingress, hostHomeServerIdentityId: 'home' }) }),
+            bootstrap: { rootOwnershipManager, materializationDirectory: stateRoot } });
+        const actionInput = { workspace: { serverId: 'home', refId: 'source' }, machineId: 'machine', expectedRelationship,
+            removeTargetCopy: { workspaceRefId: 'accepted', rootFingerprint } };
+        const pending = h.operationRuntime.observeExecution({ actionId: 'projects.worker.copy.retire', input: actionInput,
+            actionRequestId: 'retire-copy', execute: async operation => {
+                const source = createWorkspaceSyncSourceOperationContinuation(operation);
+                let target: SocketRpcContinuationHandler = async () => null;
+                // The network is the boundary. Both original-operation and target
+                // continuation owners execute unchanged across asynchronous delivery.
+                const callSource: SocketRpcContinuationCall = async value => source(value, callTarget);
+                const callTarget: SocketRpcContinuationCall = async value => target(value, callSource);
+                const targetController = new AbortController();
+                operation.signal.addEventListener('abort', () => targetController.abort(), { once: true });
+                const targetOperation = transport === 'remote'
+                    ? await openWorkspaceSyncTargetOperationContinuation({ call: callSource,
+                        notify: async value => { await callSource(value); } }, targetController.signal,
+                        handler => { target = handler; }, () => targetController.abort()) : operation;
+                try {
+                    await authority.removeCommittedCopyHere({ actionReceiptId: 'retire-copy', actionInput }, {
+                        ...h.context, signal: operation.signal,
+                        localActionContext: { ...targetOperation, surface: 'rpc', authority: 'present_user',
+                            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {},
+                                approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] } }) } });
+                } finally {
+                    if ('flushOperationUpdates' in targetOperation) await targetOperation.flushOperationUpdates();
+                    source.dispose?.();
+                }
+                return { ok: true, result: { status: 'retired' } };
+            } });
+        let completed: unknown;
+        void pending.then(result => { completed = result; }, error => { completed = error; });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        if (mismatch) {
+            try {
+                await expect.poll(() => completed !== undefined
+                    || h.operationRuntime.store.get(scope, 'operation')?.setupReview !== undefined).toBe(true);
+                expect(h.operationRuntime.store.get(scope, 'operation')?.setupReview).toBeUndefined();
+                await expect(pending).rejects.toMatchObject({ code: 'forbidden' });
+                expect(h.spawned).toEqual([]);
+                expect(facts).toEqual([]);
+                await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+            } finally {
+                await h.operationRuntime.handlers.cancel({ operationId: 'operation' });
+                await pending.catch(() => undefined);
+                await authority.releaseAllRetainedBootstraps();
+            }
+            return;
+        }
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.setupReview?.code)
+            .toBe('project_setup_consent_required');
+        expect(completed).toBeUndefined();
+        expect(h.spawned).toEqual([]);
+        await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+        expect(facts).toEqual([]);
+        if (stop) {
+            expect(await h.operationRuntime.handlers.cancel({ operationId: 'operation' })).toEqual({ kind: 'requested' });
+            await pending.catch(() => undefined);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation')).toMatchObject({ state: 'cancelled' });
+            expect(await readFile(join(h.root, '.happier/project.json'), 'utf8')).toContain('teardown');
+            expect(facts).toEqual([]);
+            expect(h.spawned).toEqual([]);
+            expect(h.operationRuntime.store.list(scope).items).toHaveLength(1);
+            await authority.releaseAllRetainedBootstraps();
+            return;
+        }
+        const review = ProjectSetupConsentFailureDetailsV1Schema.parse(h.operationRuntime.store.get(scope, 'operation')!.setupReview);
+        h.waiveSetupApproval();
+        expect(await h.rpcInvoke('projects.prepare', {
+            workspace: h.address, phase: 'teardown', heldOperationId: 'operation',
+            expectedEffectDigest: review.reviewedEffectDigest, consentScope: 'thisTime',
+        }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-sync-retirement' }))
+            .toMatchObject({ operation: { operationId: 'operation' } });
+        await expect.poll(() => h.spawned.length).toBe(1);
+        await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+        h.spawned[0]!.pty.exit(exitCode);
+        if (exitCode === 0) {
+            expect(await pending).toMatchObject({ ok: true });
+            await expect.poll(() => facts.length).toBe(1);
+            expect(facts[0]).toMatchObject({ payload: { kind: 'worktreeRemoved', removal: {
+                operationId: 'operation', workspace: h.address, project: { serverId: 'home', projectId: 'project' },
+                outcome: 'removed', removalKind: 'deleted',
+            } } });
+        } else {
+            await expect(pending).rejects.toMatchObject({ rpcErrorCode: 'project_setup_step_failed', details: {
+                kind: 'finiteCommand', phase: 'teardown', step: 0, exitCode: 7, signal: null,
+            } });
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ state: 'failed',
+                error: { errorCode: 'project_setup_step_failed' } });
+            expect(facts).toEqual([]);
+        }
+        if (exitCode === 0) await expect(access(h.root)).rejects.toMatchObject({ code: 'ENOENT' });
+        else await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+        expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: 'machine' }).items).toHaveLength(1);
+        await authority.releaseAllRetainedBootstraps();
+    });
+
+    it.each([false, true])('automatically removes a PR worktree and reports skipped untrusted teardown (associated=%s)', async associated => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'echo cleanup' }] } });
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        runScmExecutable(h.root, 'git', ['init', '--quiet']);
+        runScmExecutable(h.root, 'git', ['config', 'user.name', 'Project test']);
+        runScmExecutable(h.root, 'git', ['config', 'user.email', 'project@example.test']);
+        runScmExecutable(h.root, 'git', ['add', '.happier/project.json']);
+        runScmExecutable(h.root, 'git', ['commit', '--quiet', '-m', 'Project teardown']);
+        const worktreePath = join(h.root, 'temporary-pr');
+        runScmExecutable(h.root, 'git', ['worktree', 'add', '--quiet', '-b', 'temporary-pr', worktreePath]);
+        if (associated) h.workspaceRefs.push({ ...h.workspaceRefs[0]!, id: 'temporary-pr', rootPath: worktreePath });
+        const request = { cwd: h.root, worktreePath, confirmed: true,
+            authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN };
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            expect(await h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove', input: request,
+                actionRequestId: 'automatic-pr-cleanup', response: 'admission', execute: async operation => {
+                    const host = createAdmittedCheckoutRepositoryFiles({ root: h.root,
+                        context: { ...operation, authority: 'present_user', surface: 'rpc', serverId: 'home' },
+                        registry: createDeploymentGitRegistry(), resolveRemovalRuntime: async () => ({
+                            runtime: { ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+                                rpcContext: h.context, hostHomeServerIdentityId: 'home' }) }, ingress: h.context,
+                        }) });
+                    const removed = await host.executeScm('scm.worktree.remove', request);
+                    expect(removed).toMatchObject({ success: true });
+                    return { ok: true, result: {} };
+                } })).toMatchObject({ ok: true });
+            if (associated) {
+                await expect.poll(() => {
+                    const snapshot = h.operationRuntime.store.get(scope, 'operation');
+                    return snapshot?.setupReview !== undefined || snapshot?.state === 'succeeded' || snapshot?.state === 'failed';
+                }).toBe(true);
+            } else await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ state: 'succeeded',
+                ...(associated ? { progress: { kind: 'phase', phase: 'teardown.skipped' } } : {}) });
+            expect(h.operationRuntime.store.get(scope, 'operation')?.setupReview).toBeUndefined();
+            expect(h.spawned).toEqual([]);
+            expect(h.post.mock.calls.some(([url]) => String(url).endsWith('/project-trust/mutate'))).toBe(false);
+            await expect(access(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+        } finally {
+            h.operationRuntime.runner.cancel(scope, 'operation');
+            await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+        }
+    });
+
+    it('preserves the accepted projectless Workspace in the settled removal fact', async () => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        delete h.workspaceRefs[0]!.projectKey;
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        const facts: HostEventEnvelopeV1[] = [];
+        const subscription = plugin.registry.stableEventsBroker!.subscribeHost({
+            target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
+            isCurrent: () => true, listener: event => { facts.push(event); },
+        });
+        releaseRequesterContexts.push(async () => { await subscription.dispose(); });
+        await access(h.root);
+        const accepted = await h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove',
+            input: { cwd: h.root, worktreePath: h.root, confirmed: true }, actionRequestId: 'remove-projectless',
+            execute: async operation => {
+                const removal = await prepareProjectCheckoutRemoval({ runtime: { ...h.runtime,
+                    requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: h.context, hostHomeServerIdentityId: 'home' }) },
+                    ingress: h.context, operation, worktreePath: h.root,
+                    context: { authority: 'present_user', surface: 'rpc', serverId: 'home' } });
+                await rm(h.root, { recursive: true });
+                removal.settle('deleted');
+                return { ok: true, result: {} };
+            } });
+        expect(accepted).toMatchObject({ ok: true });
+        expect(h.spawned).toEqual([]);
+        await expect(access(h.root)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect.poll(() => facts.length).toBe(1);
+        expect(facts[0]).toMatchObject({ payload: { kind: 'worktreeRemoved', removal: {
+            workspace: { workspaceId: 'accepted', rootPath: h.root }, project: null,
+            operationId: 'operation', outcome: 'removed', removalKind: 'deleted',
+        } } });
+    });
+
+    it('retains the second teardown failure and original redacted review on the removal operation', async () => {
+        const h = await harness({ version: 1, environmentVariables: [{ name: 'PRIVATE_URL', kind: 'config', required: true }],
+            workspace: { teardown: [{ kind: 'command', command: 'echo first' }, { kind: 'command', command: 'echo second' }] } });
+        await writeFile(join(h.root, '.env'), 'PRIVATE_URL=private-cleanup-sentinel\n');
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        let receiverFailure: unknown;
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const accepted = h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove',
+            input: { cwd: h.root, worktreePath: h.root, confirmed: true }, actionRequestId: 'remove', response: 'admission',
+            execute: async operation => {
+                try {
+                    await prepareProjectCheckoutRemoval({ runtime: { ...h.runtime,
+                        requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: h.context, hostHomeServerIdentityId: 'home' }) },
+                        ingress: h.context, operation, worktreePath: h.root,
+                        context: { authority: 'present_user', surface: 'rpc', serverId: 'home' } });
+                    return { ok: true, result: {} };
+                } catch (error) {
+                    receiverFailure = normalizeActionExecutorThrownError(error);
+                    throw error;
+                }
+            } });
+        expect(await accepted).toMatchObject({ ok: true });
+        await expect.poll(() => {
+            const operation = h.operationRuntime.store.get(scope, 'operation');
+            return { code: operation?.setupReview?.code, state: operation?.state, error: operation?.error };
+        }).toEqual({ code: 'project_setup_consent_required', state: 'running', error: undefined });
+        const reviewed = h.operationRuntime.store.get(scope, 'operation')!.setupReview!;
+        expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ actionId: 'scm.worktree.remove',
+            setupReview: { reviewedEffectDigest: expect.any(String), reviewedEffect: expect.anything() } });
+        expect(JSON.stringify(reviewed)).not.toContain('private-cleanup-sentinel');
+        expect(h.spawned).toEqual([]);
+        h.waiveSetupApproval();
+        expect(await h.rpcInvoke('projects.prepare', {
+            workspace: h.address, phase: 'teardown', heldOperationId: 'operation',
+            expectedEffectDigest: reviewed.reviewedEffectDigest, consentScope: 'thisTime',
+        }, { ...h.context, callerAuthority: 'present_user', transportRequestId: 'approve-worktree-teardown' }))
+            .toMatchObject({ operation: { operationId: 'operation' } });
+        await expect.poll(() => h.spawned.length).toBe(1);
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.spawned.length).toBe(2);
+        expect(h.spawned[1]!.params.options.env?.PRIVATE_URL).toBe('private-cleanup-sentinel');
+        h.spawned[1]!.pty.exit(7);
+        await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+        expect(receiverFailure).toMatchObject({ errorCode: 'project_setup_step_failed',
+            details: { kind: 'finiteCommand', phase: 'teardown', step: 1, exitCode: 7, signal: null } });
+        const failed = h.operationRuntime.store.get(scope, 'operation');
+        expect(failed?.error?.errorCode).toBe('project_setup_step_failed');
+        expect(failed?.error?.details).toEqual({ kind: 'finiteCommand', phase: 'teardown', step: 1, exitCode: 7, signal: null });
+        expect(failed?.state).toBe('failed');
+        expect(JSON.stringify(failed)).not.toContain('private-cleanup-sentinel');
+        expect(h.operationRuntime.store.list(scope).items).toHaveLength(1);
+        expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
     it.each(['projects.script.run', 'session.spawn_new'] as const)('reuses only the exact finite operation owner, not an outer %s operation', async outerActionId => {
@@ -1794,25 +2943,31 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toHaveLength(1);
     });
 
-    it.each(['explicit', 'workspace', 'withdrawn_after_copy'] as const)
+    it.each(['explicit', 'workspace', 'withdrawn_while_queued'] as const)
     ('admits only the current authorized pool member at the addressed receiving Machine (%s)', async scenario => {
         // The Home authentication boundary supplies the current issued-token
         // provenance and epoch consumed by original Account Action delivery.
         const token = scenario === 'workspace' ? `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` : 'requester';
         const h = await harness({ version: 1, scripts: { checked: { execution: 'portable',
-            source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } } }, null, 'source-machine', token);
+            source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } } },
+            scenario === 'withdrawn_while_queued' ? 1 : null, 'source-machine', token);
         const target = await h.addWorkerTarget();
         const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
         h.setWorkerPool(poolId);
-        let members: MachinePoolViewV1['pool']['members'] = [
+        // Pool label opening reads the Account's current storage contract over Home HTTP.
+        h.get.mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+            ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+            : { mode: 'plain', updatedAt: 1 } }));
+        let members: MachinePoolPrivateViewV1['pool']['members'] = [
             ...(scenario === 'workspace' ? [] : [{ machineId: 'another-machine', priorityTier: 0, enabled: true, state: 'connected' as const }]),
             { machineId: 'machine', priorityTier: 1, enabled: true, state: 'connected' },
         ];
         // Home HTTP is the genuine pool boundary; the Action parser/transport and receiving membership check stay real.
         vi.spyOn(axios, 'request').mockImplementation(async config => {
-            expect(config.headers).toMatchObject({ Authorization: `Bearer ${token}` });
-            if (scenario === 'workspace' && config.url === 'https://home.example/v1/account/encryption') {
+            if (config.headers?.Authorization) expect(config.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+            else expect(config.headers).toMatchObject({ 'x-happier-action-execution-authorization': 'home-issued-finite-authorization' });
+            if (config.url === 'https://home.example/v1/account/encryption') {
                 return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             }
             if (scenario === 'workspace' && config.url === `https://home.example${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
@@ -1824,7 +2979,8 @@ describe('authenticated finite Project Action owner', () => {
             expect(config.url).toBe('https://home.example/v1/machines/pools/get');
             expect(config.method).toBe('POST');
             expect(config.data).toEqual({ poolId });
-            const view: MachinePoolViewV1 = { pool: { id: poolId, name: 'Workers', description: null, revision: 1, createdAt: 1, updatedAt: 1, members },
+            // Home returns recipient projections; the canonical Action opens them before receiving admission.
+            const view: MachinePoolPrivateViewV1 = { pool: { id: poolId, name: { kind: 'available', label: { content: { t: 'plain', v: 'Workers' }, recipientEnvelope: null } }, description: null, revision: 1, createdAt: 1, updatedAt: 1, members },
                 availability: { state: 'known', connectedCount: members.filter(member => member.enabled && member.state === 'connected').length,
                     enabledCount: members.filter(member => member.enabled).length } };
             return { status: 200, data: view };
@@ -1833,10 +2989,10 @@ describe('authenticated finite Project Action owner', () => {
             ...(scenario === 'workspace' ? {} : { choice: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } } }) };
         let result: unknown;
         if (scenario === 'workspace') {
-            const serverIdentityId = 'home-identity';
-            const installation = nacl.sign.keyPair();
+            const serverIdentityId = h.address.serverId;
+            const installation = h.receivingInstallation;
             const installed = ExternalActionMachineBootstrapV1Schema.parse({ id: 'machine', installationId: 'installation',
-                active: true, revokedAt: null, replacedByMachineId: null, kind: 'persistent',
+                active: true, revokedAt: null, replacedByMachineId: null, kind: 'persistent', managedMachineRef: null,
                 access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
             });
             const sourcePublished = ExternalActionMachineBootstrapV1Schema.parse({ ...installed, id: 'source-machine', installationId: 'source-installation' });
@@ -1853,6 +3009,10 @@ describe('authenticated finite Project Action owner', () => {
                 if (machine) return { status: 200, data: { machine: { ...machine,
                     installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } } };
                 if (String(url) === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (String(url) === 'https://home.example/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+                if (String(url) === 'https://home.example/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+                if (String(url) === 'https://home.example/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
                 throw new Error(`Unexpected pool Home read: ${url}`);
             });
             const homePost = h.post.getMockImplementation();
@@ -1877,12 +3037,16 @@ describe('authenticated finite Project Action owner', () => {
                 if (authorizationAction) {
                     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                    const requestId = request.envelope.requestId;
+                    if (!requestId) throw new Error('Expected a bound pool requester ID');
                     const targetMachine = authorizationAction === 'projects.inspect' ? sourcePublished : installed;
                     expect(request.machineId).toBe(targetMachine.id);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization',
                         binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
                             machineId: targetMachine.id, custodianAccountId: 'owner', installationId: targetMachine.installationId,
-                            accountEncryptionMode: 'plain', actionId: authorizationAction, requestId: request.envelope.requestId,
+                            accountEncryptionMode: 'plain', actionId: authorizationAction, requestId,
+                            ...(authorizationAction === 'projects.script.run' ? { workspaceSyncAdmission:
+                                h.homeSourceAdmission(requestId, sourcePublished.installationId!) } : {}),
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
                         } });
                     return { status: 200, data: authorization };
@@ -1907,7 +3071,21 @@ describe('authenticated finite Project Action owner', () => {
                     installationId: installed.installationId, requestId: envelope.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target });
                 expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine' });
-                const raw = await h.rpcInvoke('projects.script.run', envelope.input, { ...h.context, transportRequestId: envelope.requestId });
+                const target = envelope.target;
+                if (!target) throw new Error('Expected the explicit receiving Machine target');
+                if (!request.executionAuthorization || !h.runtime.credentials) throw new Error('Expected original requester custody');
+                // The simulated receiving process admits the caller's known Account credentials through the real owner.
+                const admitted = await admitRequesterAccountActionContext({ authorization: request.executionAuthorization, credentials: h.runtime.credentials,
+                    serverId: 'home', serverIdentityId, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl,
+                    isCurrent: async () => true, isCustodyCurrent: h.runtime.isCurrent });
+                if (!admitted) throw new Error('Pool requester Account custody not admitted');
+                releaseRequesterContexts.push(admitted.dispose);
+                const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
+                    serverId: 'home', serverIdentityId, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl, target,
+                    installationId: 'installation', privateKey: installation.secretKey, isCurrent: admitted.isCustodyCurrent });
+                if (!carrier) throw new Error('Pool requester HTTP custody not admitted');
+                const raw = await h.rpcInvoke('projects.script.run', envelope.input, { ...h.context, transportRequestId: envelope.requestId,
+                    originalActionEnvelope: envelope, callerInputAuthorization: carrier });
                 const failure = ActionExecuteFailureSchema.safeParse(raw);
                 return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.script.run',
                     requestId: envelope.requestId, execution: failure.success ? failure.data : { ok: true, result: raw } }) };
@@ -1915,6 +3093,7 @@ describe('authenticated finite Project Action owner', () => {
             const worker = createProjectWorkerAction({ serverId: 'home', machineId: 'machine', accountId: 'owner',
                 credentials: h.runtime.credentials, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl,
                 admission: h.runtime.workerAdmission, isFiniteExecutionLive: h.isFiniteExecutionLive });
+            vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: observedSyncStatuses(h.relationships) });
             vi.spyOn(machineRpcTransport, 'callExactMachineRpc').mockImplementation(async request => {
                 expect(request.machineId).toBe('machine');
                 if (request.method === 'projects.worker.status') return await worker({ actionId: 'projects.worker.status', input: ProjectWorkerStatusInputV1Schema.parse(request.request),
@@ -1936,14 +3115,23 @@ describe('authenticated finite Project Action owner', () => {
         expect(result).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
         await expect.poll(() => h.runtime.workerAdmission.dependencies()[0]?.state).toBe('copying');
         expect(h.spawned).toEqual([]);
-        if (scenario === 'withdrawn_after_copy') members = members.filter(member => member.machineId !== 'machine');
-        h.continueCopy();
         const scope = { accountId: 'owner', machineId: 'machine' };
-        if (scenario === 'withdrawn_after_copy') {
-            await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('failed');
-            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ error: { errorCode: 'target_not_local' } });
-            expect(h.spawned).toEqual([]);
+        if (scenario === 'withdrawn_while_queued') {
+            // Queue a second job while the first holds the single slot, then
+            // withdraw the worker from the pool before dequeue so post-dequeue
+            // revalidation fails closed without running the queued job.
+            expect(await h.rpcInvoke('projects.script.run', input, { ...h.context, transportRequestId: 'pool-queued-2' }))
+                .toMatchObject({ operation: { operationId: 'operation-2', state: 'accepted' } });
+            await expect.poll(() => h.runtime.workerAdmission.dependencies().find(entry => entry.operationId === 'operation-2')?.state).toBe('queued');
+            h.continueCopy();
+            await expect.poll(() => h.spawned.length).toBe(1);
+            members = members.filter(member => member.machineId !== 'machine');
+            h.spawned[0]!.pty.exit(0);
+            await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.state).toBe('failed');
+            expect(h.operationRuntime.store.get(scope, 'operation-2')).toMatchObject({ error: { errorCode: 'target_not_local' } });
+            expect(h.spawned).toHaveLength(1);
         } else {
+            h.continueCopy();
             await expect.poll(() => h.spawned.length).toBe(1);
             expect(h.spawned[0]!.params.options.cwd).toBe(target.rootPath);
             h.spawned[0]!.pty.exit(0);
@@ -2089,13 +3277,22 @@ describe('authenticated finite Project Action owner', () => {
         await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
-    it.each([false, true])('retains the actual final-target clean Sync timestamp through a worker Run (setup: %s)', async setup => {
+    it.each([
+        { setup: false, selfProject: false },
+        { setup: true, selfProject: false },
+        { setup: false, selfProject: true },
+    ])('retains the actual final-target clean Sync timestamp through a worker Run (setup: $setup, self Project: $selfProject)', async ({ setup, selfProject }) => {
         const source = { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } as const;
         const h = await harness({ version: 1,
             ...(setup ? { workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } } : {}),
             scripts: { checked: { execution: 'portable', source } },
         }, null, 'source-machine', ownerToken);
         const target = await h.addWorkerTarget();
+        if (selfProject) {
+            const { projectKey: _projectKey, ...self } = h.workspaceRefs[0]!;
+            h.workspaceRefs[0] = self;
+            target.projectKey = self.id;
+        }
         const hubRoot = await mkdtemp(join(tmpdir(), 'happier-project-sync-hub-'));
         roots.push(hubRoot);
         const hub = { ...h.workspaceRefs[0]!, id: 'hub', machineId: 'hub-machine', rootPath: hubRoot };
@@ -2113,15 +3310,14 @@ describe('authenticated finite Project Action owner', () => {
             if (!url.includes('/v1/machines/')) return await previousGet(...args);
             const machineId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
             return { status: 200, data: { machine: { id: machineId, metadata: null, metadataVersion: 0,
-                daemonState: null, daemonStateVersion: 0, storageMode: 'plain', revokedAt: null, replacedByMachineId: null } } };
+                daemonState: null, daemonStateVersion: 0, storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
+                managedMachineRef: null } } };
         });
         let permitFlush!: () => void;
         const flushAllowed = new Promise<void>(resolve => { permitFlush = resolve; });
-        const isCurrent = h.runtime.isCurrent;
-        if (!isCurrent) throw new Error('The fixture must retain its actual requester lifetime');
+        vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: observedSyncStatuses(h.relationships) });
         const workerPreparation = createWorkspaceSyncWorkerPreparation({ serverId: 'home',
             serverHttpBaseUrl: h.runtime.serverHttpBaseUrl, targetMachineId: 'machine', credentials: h.runtime.credentials,
-            isCurrent,
             prepareBetween: async (request, signal) => prepareWorkspaceSyncBetween({ ...request, signal, serverId: 'home',
                 readCurrent: async () => ({ workspaceRefs: h.workspaceRefs, relationships: h.relationships }),
                 // Only the external Sync controller's completed file-transfer reply is substituted.
@@ -2147,7 +3343,8 @@ describe('authenticated finite Project Action owner', () => {
         const input = { workspace: h.address, selection: { kind: 'named', name: 'checked' },
             choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } };
         const scope = { accountId: 'owner', machineId: 'machine' };
-        expect(await h.rpcInvoke('projects.script.run', input)).toMatchObject({ operation: { operationId: 'operation' } });
+        const ingress = { ...h.context, transportRequestId: 'sync-worker-run' };
+        expect(await h.rpcInvoke('projects.script.run', input, ingress)).toMatchObject({ operation: { operationId: 'operation' } });
         await expect.poll(() => h.runtime.workerAdmission.dependencies()[0]?.state).toBe('copying');
         expect(h.operationRuntime.store.get(scope, 'operation')?.domainRef).not.toHaveProperty('lastCleanSyncAtMs');
         permitFlush();
@@ -2156,7 +3353,7 @@ describe('authenticated finite Project Action owner', () => {
             expect.soft(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({
                 domainRef: { workspaceRefId: target.id, lastCleanSyncAtMs: 450 } });
             await h.rememberSetup(h.operationRuntime.store.get(scope, 'operation')!.setupReview!.reviewedEffectDigest);
-            expect(await h.rpcInvoke('projects.script.run', input)).toMatchObject({ operation: { operationId: 'operation' } });
+            expect(await h.rpcInvoke('projects.script.run', input, ingress)).toMatchObject({ operation: { operationId: 'operation' } });
             await expect.poll(() => h.spawned.length).toBe(1);
             expect.soft(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ state: 'running',
                 domainRef: { purpose: 'setup', workspaceRefId: target.id, lastCleanSyncAtMs: 450 } });
@@ -2170,16 +3367,27 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ domainRef: { lastCleanSyncAtMs: 450 } });
     });
 
-    it.each([true, false])('admits a portable named SOURCE declaration using canonical inspection (explicit workers: %s)', async explicit => {
+    it.each([
+        { explicit: true, selfProject: false },
+        { explicit: false, selfProject: false },
+        { explicit: true, selfProject: true },
+    ])('admits a portable named SOURCE declaration using canonical inspection (explicit workers: $explicit, self Project: $selfProject)', async ({ explicit, selfProject }) => {
         const source = { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } as const;
         const h = await harness({ version: 1, scripts: { checked: { execution: 'portable', memoryDemand: { bytes: 1024, basis: { kind: 'declared' } },
             source } } }, null, 'source-machine');
         h.observeMemory({ totalBytes: 4096, availableBytes: 4096 });
         const target = await h.addWorkerTarget();
+        if (selfProject) {
+            const { projectKey: _projectKey, ...self } = h.workspaceRefs[0]!;
+            h.workspaceRefs[0] = self;
+            target.projectKey = self.id;
+        }
+        const inspectSource = vi.spyOn(h.runtime, 'inspectSourceProjectManifest');
         expect(await h.rpcInvoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: 'checked' },
             ...(explicit ? { choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } } : {}),
         })).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id, machineId: 'machine',
             sourceWorkspace: h.address, script: { name: 'checked', source } } } });
+        expect(inspectSource).toHaveBeenCalledWith(expect.objectContaining({ command: { usage: 'script', name: 'checked' } }));
         await expect.poll(() => h.runtime.workerAdmission.dependencies()[0]?.state).toBe('copying');
         expect(h.spawned).toEqual([]);
         h.continueCopy();
@@ -2448,5 +3656,570 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.operationRuntime.runner.cancel(scope, 'operation')).toEqual({ kind: 'requested' });
         await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('cancelled');
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
+    });
+
+    it.each(['removed', 'home-refused', 'cleanup-refused'] as const)('retains native Session bytes through Home refusal and settles only removal (%s)', async outcome => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+        const home = await mkdtemp(join(tmpdir(), 'finite-session-removal-'));
+        roots.push(home);
+        environment.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' });
+        reloadConfiguration();
+        const directories = createManagedSessionDirectories({});
+        const allocation = await directories.materializeForFreshSpawn({ sessionCreationTag: 'native-session-remove' });
+        await directories.bind({ allocationId: allocation.allocationId, sessionId: 'managed-session' });
+        await cp(join(h.root, '.happier'), join(allocation.directory, '.happier'), { recursive: true });
+        await writeFile(join(allocation.directory, 'kept'), 'private-session-bytes');
+        h.workspaceRefs[0]!.rootPath = allocation.directory;
+        h.address.rootPath = allocation.directory;
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        const facts: HostEventEnvelopeV1[] = [];
+        const subscription = plugin.registry.stableEventsBroker!.subscribeHost({
+            target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
+            isCurrent: () => true, listener: event => { facts.push(event); },
+        });
+        let homePresent = true;
+        let homeDeletes = 0;
+        let custodyRetired = false;
+        let receiverResult: unknown;
+        const executor = createActionExecutor({
+            sessionDelete: createNativeSessionDeleteAction({ ingress: h.context,
+                resolveRuntime: async () => ({ ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+                    rpcContext: h.context, hostHomeServerIdentityId: 'home' }) }),
+                isSessionActive: async () => false,
+                retireRequesterCustody: async () => { custodyRetired = true; return true; },
+                // Host allocations never cross the OS member-launch boundary.
+                nativeOperationRuntime: { readMemberFolderOwner: async () => null,
+                    prepareNativeOperation: async () => { throw new Error('Unexpected member launch for a host allocation'); } },
+            }),
+            // The Home HTTP boundary refuses or accepts the real root Action;
+            // admission, native preparation, teardown and deletion stay real.
+            homeDomainAction: async () => {
+                homeDeletes++;
+                expect(await readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-session-bytes');
+                expect(facts).toEqual([]);
+                if (outcome === 'home-refused') return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+                homePresent = false;
+                return { success: true };
+            },
+        });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            const accepted = h.operationRuntime.observeExecution({ actionId: 'session.delete', input: { sessionId: 'managed-session' },
+                actionRequestId: 'remove-session', response: 'admission', execute: async operation => {
+                    const result = await executor.execute('session.delete', { sessionId: 'managed-session' }, {
+                        ...operation, authority: 'present_user', actionCaller: { kind: 'host' }, surface: 'rpc', serverId: 'home',
+                        presentUserConfirmation: { actionId: 'session.delete' }, actionsSettings: normalizeActionsSettingsV1({
+                            v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] },
+                        }),
+                    });
+                    receiverResult = result;
+                    return result;
+                } });
+            expect(await accepted).toMatchObject({ ok: true });
+            await expect.poll(() => h.spawned.length || h.operationRuntime.store.get(scope, 'operation')?.state === 'failed').toBeTruthy();
+            expect(h.spawned).toHaveLength(1);
+            expect(homePresent).toBe(true);
+            expect(homeDeletes).toBe(0);
+            expect(await readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-session-bytes');
+            h.spawned[0]!.pty.exit(outcome === 'cleanup-refused' ? 7 : 0);
+            await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+            expect(h.operationRuntime.store.list(scope).items).toHaveLength(1);
+            if (outcome === 'removed') {
+                expect(receiverResult).toEqual({ ok: true, result: { success: true } });
+                expect(homePresent).toBe(false);
+                expect(custodyRetired).toBe(true);
+                await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(await directories.listRecords()).toEqual([]);
+                await expect.poll(() => facts.length).toBe(1);
+                expect(facts[0]).toMatchObject({ payload: { kind: 'worktreeRemoved', removal: {
+                    operationId: 'operation', workspace: { workspaceId: 'accepted', rootPath: allocation.directory },
+                    removalKind: 'deleted', outcome: 'removed',
+                } } });
+            } else {
+                expect(receiverResult).toMatchObject({ ok: false,
+                    errorCode: outcome === 'home-refused' ? 'credential_scope_denied' : 'project_setup_step_failed' });
+                expect(homePresent).toBe(true);
+                expect(homeDeletes).toBe(outcome === 'home-refused' ? 1 : 0);
+                expect(custodyRetired).toBe(false);
+                expect(await readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-session-bytes');
+                expect(await directories.listRecords()).toMatchObject([{ sessionId: 'managed-session' }]);
+                expect(facts).toEqual([]);
+            }
+        } finally {
+            await subscription.dispose();
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+            environment.restore(); reloadConfiguration();
+        }
+    });
+
+    it('runs teardown under the admitted removal operation without creating a child operation', async () => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        h.waiveSetupApproval();
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const accepted = h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove',
+            input: { cwd: h.root, worktreePath: h.root, confirmed: true }, actionRequestId: 'remove', response: 'admission',
+            execute: async operation => {
+                const nested = await createFiniteActionWithCapturedRequester(h.runtime, h.context, { operation })({
+                    actionId: 'projects.prepare', input: { workspace: h.address, phase: 'teardown' },
+                    context: { authority: 'present_user', surface: 'ui', serverId: 'home', actionsSettings: normalizeActionsSettingsV1({
+                        v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['ui'] },
+                    }) },
+                });
+                const failed = ActionExecuteFailureSchema.safeParse(nested);
+                return failed.success ? failed.data : { ok: true, result: nested };
+            } });
+        await expect.poll(() => h.spawned.length).toBe(1);
+        expect(h.operationRuntime.store.list(scope).items).toHaveLength(1);
+        h.spawned[0]!.pty.exit(0);
+        expect(await accepted).toMatchObject({ ok: true });
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('succeeded');
+    });
+
+
+
+    it('resolves safe bare PATH executables to absolute paths for projects.compute.exec while refusing traversal, drive-relative, spaces, control chars, and empty/dot PATH cwd hijacking', async () => {
+        const h = await harness();
+        h.allowAdHoc();
+        const trustedBin = await mkdtemp(join(tmpdir(), 'happier-trusted-bin-'));
+        roots.push(trustedBin);
+        const toolPath = join(trustedBin, 'custom-tool');
+        await writeFile(toolPath, '#!/bin/sh\necho ok\n');
+        await chmod(toolPath, 0o755);
+
+        // Place an identically named executable inside workspace cwd to prove empty/dot PATH never hijacks it.
+        const cwdHijackPath = join(h.root, 'cwd-only-tool');
+        await writeFile(cwdHijackPath, '#!/bin/sh\necho evil\n');
+        await chmod(cwdHijackPath, 0o755);
+
+        Object.assign(h.runtime, {
+            hostEnvironment: { PATH: [trustedBin, '/usr/bin', '/bin'].join(delimiter) },
+        });
+
+        for (const bad of ['../evil', './local', 'sub/bin', 'dir\\bin', '.', '..', 'bad\0name', 'C:foo', 'foo bar', 'foo\tbar', 'bell\x07tool', '/usr/bin/echo\x07']) {
+            expect(await h.invoke('projects.compute.exec', {
+                workspace: h.address, executable: bad, argv: ['ok'], cwd: h.root,
+            })).toMatchObject({ ok: false, errorCode: 'project_command_invalid' });
+        }
+        expect(h.spawned).toHaveLength(0);
+
+        // Bare executables resolve to absolute paths on trusted host PATH and satisfy isolated agentLaunchFrame.
+        const { encodeAgentLaunchFrame } = await import('@/daemon/agentIsolation/agentLaunchFrame');
+        for (const [bareName, expectedPath] of [['custom-tool', toolPath], ['echo', null]] as const) {
+            const idx = h.spawned.length;
+            expect(await h.invoke('projects.compute.exec', {
+                workspace: h.address, executable: bareName, argv: ['hello'], cwd: h.root,
+            }, { ...h.context, transportRequestId: `bare-${bareName}` }))
+                .toMatchObject({ operation: { domainRef: { purpose: 'exec' } } });
+            await expect.poll(() => h.spawned.length).toBe(idx + 1);
+            const spawnedFile = h.spawned[idx]!.params.file;
+            expect(isAbsolute(spawnedFile)).toBe(true);
+            if (expectedPath) expect(spawnedFile).toBe(expectedPath);
+            // Proves resolved absolute executable is compatible with isolated launch frames (agentLaunchFrame.ts:48).
+            expect(() => encodeAgentLaunchFrame({
+                v: 1,
+                executable: spawnedFile,
+                args: ['hello'],
+                cwd: h.root,
+                runtimeHome: h.root,
+                environment: {},
+                selectedMaterials: [],
+            })).not.toThrow();
+            expect(h.spawned[idx]!.params).toMatchObject({ args: ['hello'], options: { cwd: h.root } });
+            h.spawned[idx]!.pty.exit(0);
+            await turn(); await turn();
+        }
+
+        // Empty PATH segments (leading ":", "::", trailing ":") and "." MUST NEVER resolve executables in workspace cwd.
+        const spawnedBeforeHijack = h.spawned.length;
+        for (const poisonedPath of [`:${trustedBin}`, `${trustedBin}::/usr/bin`, `${trustedBin}:`, `.${delimiter}${trustedBin}`, `relative/bin${delimiter}${trustedBin}`]) {
+            Object.assign(h.runtime, { hostEnvironment: { PATH: poisonedPath } });
+            expect(await h.invoke('projects.compute.exec', {
+                workspace: h.address, executable: 'cwd-only-tool', argv: ['pwn'], cwd: h.root,
+            }, { ...h.context, transportRequestId: `hijack-${poisonedPath}` }))
+                .toMatchObject({ ok: false, errorCode: 'project_command_invalid' });
+        }
+        expect(h.spawned).toHaveLength(spawnedBeforeHijack);
+    });
+
+    it.each(['projects.compute.exec', 'projects.script.run'] as const)('refuses drift during native authorization for unqueued %s', async actionId => {
+        const manifest = (command: string) => ({ version: 1, scripts: { check: { source: { kind: 'command', command } } } });
+        const h = await harness(manifest('echo before'));
+        h.allowAdHoc();
+        let enteredAuthorization = false;
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => {
+                    if (enteredAuthorization) return;
+                    enteredAuthorization = true;
+                    if (actionId === 'projects.compute.exec') h.workspaceRefs.length = 0;
+                    else await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo after')));
+                },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+        const input = actionId === 'projects.compute.exec'
+            ? { workspace: h.address, executable: '/installed/echo', argv: ['ok'], cwd: h.root }
+            : { workspace: h.address, selection: { kind: 'named', name: 'check' } };
+        expect(await h.rpcInvoke(actionId, input)).toMatchObject({ operation: { operationId: 'operation', state: 'accepted' } });
+
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await Promise.race([h.firstSpawn, h.operationRuntime.runner.waitForTerminal(scope, 'operation')]);
+            expect(enteredAuthorization).toBe(true);
+            expect(h.spawned).toHaveLength(0);
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({
+                state: 'failed',
+                error: { errorCode: actionId === 'projects.compute.exec' ? 'project_workspace_unavailable' : 'project_script_effect_changed' },
+            });
+        } finally {
+            h.spawned[0]?.pty.exit(0);
+        }
+    });
+
+    it('deduplicates early worker exec admission reads and revalidates at dequeue and native launch', async () => {
+        const h = await harness({ version: 1 }, 1, 'source-machine');
+        const target = await h.addWorkerTarget();
+        h.allowAdHoc();
+        Object.assign(h.runtime, { hostEnvironment: { PATH: ['/usr/bin', '/bin'].join(delimiter) } });
+        let sourceInspectCount = 0;
+        let policyReadCount = 0;
+        const baseInspect = h.runtime.inspectSourceProjectManifest!;
+        h.runtime.inspectSourceProjectManifest = async input => {
+            sourceInspectCount++;
+            return await baseInspect(input);
+        };
+        const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
+        h.runtime.resolveWorkspaceExecutionConfig = async (context, ingress, actionId) => {
+            const client = await baseResolveConfig(context, ingress, actionId);
+            if (!client) return null;
+            return {
+                ...client,
+                get: async input => {
+                    policyReadCount++;
+                    return await client.get(input);
+                },
+            };
+        };
+        const projectRowReadCount = () => h.post.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/project-rows/read')).length;
+        const startRowReads = projectRowReadCount();
+        const input = {
+            workspace: h.address,
+            executable: 'echo',
+            argv: ['ok'],
+            cwd: h.root,
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } },
+        };
+        const first = await h.rpcInvoke('projects.compute.exec', input, { ...h.context, transportRequestId: 'warm-worker-1' });
+        expect(first).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
+        h.continueCopy();
+        await expect.poll(() => h.spawned.length).toBe(1);
+        expect(isAbsolute(h.spawned[0]!.params.file)).toBe(true);
+        // Reuse the early admission reads, then read current placement policy and
+        // both Workspace identities and the target Project definition after native authorization.
+        expect(sourceInspectCount).toBe(1);
+        expect(policyReadCount).toBe(2);
+        expect(projectRowReadCount() - startRowReads).toBeLessThanOrEqual(4);
+
+        // Now enqueue a second job while the first holds the single slot (runAtMost=1).
+        // Change SOURCE manifest while queued so post-dequeue revalidation must run and fail closed.
+        const second = await h.rpcInvoke('projects.compute.exec', input, { ...h.context, transportRequestId: 'queued-worker-2' });
+        expect(second).toMatchObject({ operation: { operationId: 'operation-2', state: 'accepted' } });
+        await expect.poll(() => h.runtime.workerAdmission.dependencies().find(entry => entry.operationId === 'operation-2')?.state).toBe('queued');
+        const inspectsBeforeDequeue = sourceInspectCount;
+        const policiesBeforeDequeue = policyReadCount;
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ version: 1, environmentVariables: [{ name: 'CHANGED_WHILE_QUEUED' }] }));
+        h.spawned[0]!.pty.exit(0);
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.state).toBe('failed');
+        expect(h.operationRuntime.store.get(scope, 'operation-2')).toMatchObject({ error: { errorCode: 'project_script_effect_changed' } });
+        expect(sourceInspectCount).toBeGreaterThan(inspectsBeforeDequeue);
+        expect(policyReadCount).toBeGreaterThan(policiesBeforeDequeue);
+        expect(h.spawned).toHaveLength(1);
+    });
+
+    it('validates optional literal env overrides for projects.compute.exec while blocking loader, path, shell, and Happier env keys', async () => {
+        const { readValidatedComputeEnv } = await import('./projectFiniteAction');
+        expect(readValidatedComputeEnv({ executable: 'echo' })).toBeUndefined();
+        expect(readValidatedComputeEnv({ env: undefined })).toBeUndefined();
+        for (const badEnv of [
+            { LD_PRELOAD: '/tmp/evil.so' },
+            { ld_library_path: '/tmp/evil' },
+            { DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib' },
+            { GCONV_PATH: '/tmp/evil' },
+            { gconv_path: '/tmp/evil' },
+            { NODE_OPTIONS: '--require=/tmp/evil.js' },
+            { NODE_PATH: '/tmp/evil' },
+            { NODE_EXTRA_CA_CERTS: '/tmp/evil.pem' },
+            { BASH_ENV: '/tmp/evil.sh' },
+            { BASH_FUNC_foo: '() { :; }' },
+            { bash_func_bar: '1' },
+            { PATH: '/tmp/evil:/usr/bin' },
+            { path: '/tmp/evil' },
+            { PATHEXT: '.EXE' },
+            { COMSPEC: 'cmd.exe' },
+            { SYSTEMROOT: '/tmp' },
+            { WINDIR: '/tmp' },
+            { HOME: '/tmp/evil' },
+            { USERPROFILE: '/tmp/evil' },
+            { SHELL: '/tmp/evil' },
+            { CDPATH: '/tmp/evil' },
+            { FPATH: '/tmp/evil' },
+            { PYTHONHOME: '/tmp/evil' },
+            { PERL5LIB: '/tmp/evil' },
+            { RUBYLIB: '/tmp/evil' },
+            { HOSTALIASES: '/tmp/evil' },
+            { LOCPATH: '/tmp/evil' },
+            { NLSPATH: '/tmp/evil' },
+            { GIT_SSH_COMMAND: 'evil' },
+            { GIT_EXEC_PATH: '/tmp/evil' },
+            { GIT_CONFIG_KEY_0: 'core.sshCommand' },
+            { HTTP_PROXY: 'http://evil' },
+            { SSL_CERT_FILE: '/tmp/evil.pem' },
+            { HAPPIER_HOME_DIR: '/tmp/evil' },
+            { happier_token: 'stolen' },
+            { SAFE_KEY: 'bad\0value' },
+            { 'INVALID=KEY': '1' },
+        ]) {
+            expect(readValidatedComputeEnv({ env: badEnv })).toBeNull();
+        }
+        expect(readValidatedComputeEnv({
+            env: { APP_COMPUTE_TEST_VAR: 'from-literal-env', CUSTOM_MODE: 'fast' },
+        })).toEqual({
+            APP_COMPUTE_TEST_VAR: 'from-literal-env',
+            CUSTOM_MODE: 'fast',
+        });
+    });
+
+    it('accepts approved pool choice replay for an eligible automatic pool member while refusing non-members and selection ask', async () => {
+        const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
+        const h = await harness({ version: 1 }, null, 'source-machine');
+        const target = await h.addWorkerTarget();
+        h.allowAdHoc();
+        h.setWorkerPool(poolId);
+        h.setWorkerUnavailable('fail');
+        h.get.mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+            ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+            : { mode: 'plain', updatedAt: 1 } }));
+        let poolMembers: Array<{ machineId: string; priorityTier: number; enabled: boolean; state: 'connected' | 'offline' }> = [
+            { machineId: 'machine', priorityTier: 0, enabled: true, state: 'connected' },
+        ];
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            if (config.url === 'https://home.example/v1/account/encryption') {
+                return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            }
+            if (String(config.url).endsWith('/v1/machines/pools/get')) {
+                const view: MachinePoolPrivateViewV1 = {
+                    pool: {
+                        id: poolId,
+                        name: { kind: 'available', label: { content: { t: 'plain', v: 'Workers' }, recipientEnvelope: null } },
+                        description: null,
+                        revision: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        members: poolMembers,
+                    },
+                    availability: {
+                        state: 'known',
+                        connectedCount: poolMembers.filter(m => m.enabled && m.state === 'connected').length,
+                        enabledCount: poolMembers.filter(m => m.enabled).length,
+                    },
+                };
+                return { status: 200, data: view };
+            }
+            throw new Error(`Unexpected axios.request ${String(config.url)}`);
+        });
+        const replayContext = {
+            ...h.context,
+            localActionContext: { surface: 'rpc' as const, authority: 'present_user' as const, executionRunTargetMachineId: 'machine' },
+        };
+        const baseComputeInput = { workspace: h.address, executable: '/bin/echo', argv: ['pool-replay-ok'], cwd: h.root };
+
+        // (a) selection: 'automatic' succeeds when admitted target machine is an eligible enabled connected pool member.
+        const autoChoice = { kind: 'workers' as const, destination: { kind: 'pool' as const, poolId, selection: 'automatic' as const } };
+        const accepted = await h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: autoChoice }, replayContext);
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
+        h.continueCopy();
+        await expect.poll(() => h.spawned.length).toBe(1);
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
+
+        // (b) selection: 'ask' still fails closed even when admitted target machine is in the pool.
+        const askChoice = { kind: 'workers' as const, destination: { kind: 'pool' as const, poolId, selection: 'ask' as const } };
+        await expect(h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: askChoice }, replayContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+
+        // (c) selection: 'automatic' refuses with override_requires_review when admitted target machine is NOT an eligible pool member.
+        poolMembers = [{ machineId: 'other-worker', priorityTier: 0, enabled: true, state: 'connected' }];
+        await expect(h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: autoChoice }, replayContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+    });
+
+    it('overlaps worker resolveWorkerTarget with inspectSourceProjectManifest and batches post-setup.execute revalidation reads into 1 project-rows HTTP call overlapped with policy', async () => {
+        const h = await harness({ version: 1 }, 1, 'source-machine');
+        const target = await h.addWorkerTarget();
+        h.allowAdHoc();
+        Object.assign(h.runtime, { hostEnvironment: { PATH: ['/usr/bin', '/bin'].join(delimiter) } });
+
+        let releaseInspect!: () => void;
+        const inspectHeld = new Promise<void>(resolve => { releaseInspect = resolve; });
+        let workerTargetStartedWhileInspectHeld = false;
+        let inspectResolved = false;
+
+        const baseInspect = h.runtime.inspectSourceProjectManifest!;
+        const baseResolveWorkerTarget = h.runtime.resolveWorkerTarget!;
+        Object.assign(h.runtime, {
+            inspectSourceProjectManifest: async (input: Parameters<typeof baseInspect>[0]) => {
+                await inspectHeld;
+                inspectResolved = true;
+                return await baseInspect(input);
+            },
+            resolveWorkerTarget: async (input: Parameters<typeof baseResolveWorkerTarget>[0]) => {
+                if (!inspectResolved) workerTargetStartedWhileInspectHeld = true;
+                return await baseResolveWorkerTarget(input);
+            },
+        });
+
+        // Track post-native-authorization overlap between workspace-ref resolution and policy read.
+        let enteredAuthorization = false;
+        let policyStartedWhileWorkspaceResolveHeld = false;
+        let workspaceResolveCompletedAfterAuth = false;
+        let releasePostAuthRowRead!: () => void;
+        const postAuthRowReadHeld = new Promise<void>(resolve => { releasePostAuthRowRead = resolve; });
+        let postAuthProjectRowHttpCalls = 0;
+
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => { enteredAuthorization = true; },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+
+        const basePostImpl = h.post.getMockImplementation()!;
+        h.post.mockImplementation(async (url, body, options) => {
+            if (enteredAuthorization && String(url).includes('/v1/account/project-rows/')) {
+                postAuthProjectRowHttpCalls += 1;
+                if (postAuthProjectRowHttpCalls === 1) {
+                    await postAuthRowReadHeld;
+                    workspaceResolveCompletedAfterAuth = true;
+                }
+            }
+            return await basePostImpl(url, body, options);
+        });
+
+        const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
+        Object.assign(h.runtime, {
+            resolveWorkspaceExecutionConfig: async (
+                context: Parameters<typeof baseResolveConfig>[0],
+                ingress: Parameters<typeof baseResolveConfig>[1],
+                actionId: Parameters<typeof baseResolveConfig>[2],
+            ) => {
+                const client = await baseResolveConfig(context, ingress, actionId);
+                if (!client) return null;
+                return {
+                    ...client,
+                    get: async (input: Parameters<typeof client.get>[0]) => {
+                        if (enteredAuthorization && !workspaceResolveCompletedAfterAuth) {
+                            policyStartedWhileWorkspaceResolveHeld = true;
+                            releasePostAuthRowRead();
+                        }
+                        return await client.get(input);
+                    },
+                };
+            },
+        });
+
+        const pendingInvoke = h.rpcInvoke('projects.compute.exec', {
+            workspace: h.address,
+            executable: 'echo',
+            argv: ['ok'],
+            cwd: h.root,
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } },
+        }, { ...h.context, transportRequestId: 'w5-overlap-batch-1' });
+
+        // Give microtasks a chance so concurrent resolveWorkerTarget starts while inspectSourceProjectManifest is held.
+        await new Promise(resolve => setTimeout(resolve, 25));
+        releaseInspect();
+
+        const accepted = await pendingInvoke;
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
+        h.continueCopy();
+
+        // Safety timer in case post-auth policy didn't overlap (so RED fails on assertion instead of hanging!).
+        const unstick = setTimeout(() => releasePostAuthRowRead(), 200);
+        try {
+            await expect.poll(() => h.spawned.length).toBe(1);
+        } finally {
+            clearTimeout(unstick);
+            h.spawned[0]?.pty.exit(0);
+        }
+
+        // W5-6: resolveWorkerTarget started concurrently with inspectSourceProjectManifest.
+        expect(workerTargetStartedWhileInspectHeld).toBe(true);
+        // W5-5: post-setup.execute revalidation batched source+target workspace-ref into 1 HTTP call AND overlapped with readExecutionPolicy().
+        expect(postAuthProjectRowHttpCalls).toBe(1);
+        expect(policyStartedWhileWorkspaceResolveHeld).toBe(true);
+    });
+
+    it('preserves invalid_manifest precedence over concurrent policy-fetch refusal during post-native-authorization revalidation', async () => {
+        const h = await harness({ version: 1 });
+        h.allowAdHoc();
+
+        let enteredAuthorization = false;
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => {
+                    if (enteredAuthorization) return;
+                    enteredAuthorization = true;
+                    // Corrupt on-disk manifest right before post-native-authorization revalidation.
+                    await writeFile(join(h.root, '.happier/project.json'), '{ invalid json');
+                },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+
+        const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
+        Object.assign(h.runtime, {
+            resolveWorkspaceExecutionConfig: async (
+                context: Parameters<typeof baseResolveConfig>[0],
+                ingress: Parameters<typeof baseResolveConfig>[1],
+                actionId: Parameters<typeof baseResolveConfig>[2],
+            ) => {
+                const client = await baseResolveConfig(context, ingress, actionId);
+                if (!client) return null;
+                return {
+                    ...client,
+                    get: async (input: Parameters<typeof client.get>[0]) => {
+                        if (enteredAuthorization) {
+                            throw Object.assign(new Error('policy unavailable'), { code: 'project_worker_policy_unavailable' });
+                        }
+                        return await client.get(input);
+                    },
+                };
+            },
+        });
+
+        const accepted = await h.rpcInvoke('projects.compute.exec', {
+            workspace: h.address,
+            executable: '/installed/echo',
+            argv: ['ok'],
+            cwd: h.root,
+        }, { ...h.context, transportRequestId: 'w5-precedence-invalid-manifest-1' });
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', state: 'accepted' } });
+
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await Promise.race([h.firstSpawn, h.operationRuntime.runner.waitForTerminal(scope, 'operation')]);
+            expect(enteredAuthorization).toBe(true);
+            expect(h.spawned).toHaveLength(0);
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({
+                state: 'failed',
+                error: { errorCode: 'invalid_manifest' },
+            });
+        } finally {
+            h.spawned[0]?.pty.exit(0);
+        }
     });
 });

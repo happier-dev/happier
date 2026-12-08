@@ -1,13 +1,14 @@
 import * as React from 'react';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ComputerAccessV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import { computerTargetKeyV1 } from '@happier-dev/protocol/computer/v1';
 
-import { createComputerControlClient, type ComputerActionExecute, type ComputerSessionScope } from '@/sync/domains/computer/computerControlClient';
+import { createComputerControlClient, type ComputerActionExecute, type ComputerScope } from '@/sync/domains/computer/computerControlClient';
 import { needsComputerPermission, resolveComputerRecovery, resolveSuggestedTargetKey, type ComputerTargetEntry, type ComputerTargetPickerState } from '@/sync/domains/computer/targets';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type ComputerTargetPickerInput = Readonly<{
-    scope: ComputerSessionScope;
+    scope: ComputerScope;
     execute: ComputerActionExecute;
     accountLifetime?: ServerAccountScopeLifetime | null;
     currentTargetKey: string | null;
@@ -16,17 +17,18 @@ export type ComputerTargetPickerInput = Readonly<{
     refusalCode?: string;
     onChosen?: (entry: ComputerTargetEntry, access: ComputerAccessV1) => void;
     onSelected: (selection: ComputerSelectedTargetResponseV1) => void;
-    onStoppedSharing?: () => void;
     onClose: () => void;
 }>;
 
 /** The picker has one data owner; each intent uses the ordinary Machine's Computer Actions. */
 export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
-    const { execute, onChosen, onClose, onSelected, onStoppedSharing } = input;
+    const { execute, onChosen, onClose, onSelected } = input;
     const { serverId, sessionId, machineId } = input.scope;
+    const personId = 'source' in input.scope ? input.scope.source.personId : null;
     const accountLifetime = input.accountLifetime;
-    const client = React.useMemo(() => createComputerControlClient({ serverId, sessionId, machineId }, execute, accountLifetime),
-        [accountLifetime, execute, machineId, serverId, sessionId]);
+    const client = React.useMemo(() => createComputerControlClient(sessionId ? { serverId, sessionId, machineId }
+        : { serverId, source: { kind: 'machine-person', personId: personId! }, machineId }, execute, accountLifetime),
+        [accountLifetime, execute, machineId, personId, serverId, sessionId]);
     const [state, setState] = React.useState<ComputerTargetPickerState>(
         input.refusalCode ? { kind: 'failed', code: input.refusalCode } : { kind: 'loading' });
     const [selectedKey, setSelectedKey] = React.useState<string | null>(input.currentTargetKey);
@@ -34,8 +36,10 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
     const [access, setAccess] = React.useState<ComputerAccessV1>(input.access ?? 'see');
     const [suggestedKey, setSuggestedKey] = React.useState<string | null>(null);
     const [sharing, setSharing] = React.useState(false);
-    const [noticeCode, setNoticeCode] = React.useState<string | null>(null);
-    const [openSettings, setOpenSettings] = React.useState<'idle' | 'opening' | 'opened' | 'failed'>('idle');
+    const [notice, setNotice] = React.useState<Readonly<{ code: string; actionFailure?: ActionExecuteFailure }> | null>(null);
+    const [settings, setSettings] = React.useState<Readonly<{
+        status: 'idle' | 'opening' | 'opened' | 'failed'; actionFailure?: ActionExecuteFailure;
+    }>>({ status: 'idle' });
     const [attempt, setAttempt] = React.useState(0);
     const refusalCode = input.refusalCode;
     const requestedTarget = input.requestedTarget ?? null;
@@ -49,8 +53,8 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         setAccess(input.access ?? 'see');
         setSuggestedKey(null);
         setSharing(false);
-        setNoticeCode(null);
-        setOpenSettings('idle');
+        setNotice(null);
+        setSettings({ status: 'idle' });
         setState(refusalCode ? { kind: 'failed', code: refusalCode } : { kind: 'loading' });
         return () => { if (currentClient.current === client) currentClient.current = null; };
         // This state belongs to the Machine scope, not later callback or initial-choice props.
@@ -73,11 +77,13 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         void client.listTargets().then(result => {
             if (!current || !client.isCurrent()) return;
             setState(result.ok ? { kind: 'ready', targets: result.value.targets, grants: result.value.grants, displays: result.value.displays }
-                : { kind: 'failed', code: result.code });
+                : { kind: 'failed', code: result.code, actionFailure: result.actionFailure });
             if (result.ok) {
                 const suggested = resolveSuggestedTargetKey(result.value.targets, requestedTarget);
                 setSuggestedKey(suggested);
-                const initialSuggestion = !choiceResolved.current ? suggested : null;
+                // The agent's suggestion, or the only choice there is (one display, no windows).
+                const only = result.value.targets.length === 1 ? computerTargetKeyV1(result.value.targets[0]!.target) : null;
+                const initialSuggestion = !choiceResolved.current ? suggested ?? only : null;
                 choiceResolved.current = true;
                 setSelectedKey(current => {
                     if (current && result.value.targets.some(entry => computerTargetKeyV1(entry.target) === current)) return current;
@@ -98,12 +104,12 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         if (!chosen) return;
         if (onChosen) { onChosen(chosen, shareAccess); onClose(); return; }
         setSharing(true);
-        setNoticeCode(null);
+        setNotice(null);
         void client.selectTarget(chosen.target, shareAccess).then(result => {
             if (currentClient.current !== client || !client.isCurrent()) return;
             setSharing(false);
             if (result.ok) { onSelected(result.value); onClose(); return; }
-            setNoticeCode(result.code);
+            setNotice({ code: result.code, actionFailure: result.actionFailure });
             if (result.code === 'computer_target_not_available') retry();
         });
     }, [access, client, onChosen, onClose, onSelected, retry, selectedKey, state]);
@@ -111,18 +117,23 @@ export function useComputerTargetPicker(input: ComputerTargetPickerInput) {
         if (currentClient.current !== client || !client.isCurrent()) return;
         void client.stopSharing().then(result => {
             if (currentClient.current !== client || !client.isCurrent()) return;
-            if (result.ok && result.value.status === 'dispatched') { onStoppedSharing?.(); onClose(); return; }
-            setNoticeCode(result.ok ? result.value.status === 'failed' ? result.value.code : 'control_not_drained' : result.code);
+            if (result.ok && result.value.status === 'dispatched') { onClose(); return; }
+            setNotice(result.ok ? { code: result.value.status === 'failed' ? result.value.code : 'control_not_drained' }
+                : { code: result.code, actionFailure: result.actionFailure });
         });
-    }, [client, onClose, onStoppedSharing]);
+    }, [client, onClose]);
     const requestSettings = React.useCallback((permission: 'capture' | 'input') => {
         if (currentClient.current !== client || !client.isCurrent()) return;
-        setOpenSettings('opening');
+        setSettings({ status: 'opening' });
         void client.openSettings(permission).then(result => {
             if (currentClient.current !== client || !client.isCurrent()) return;
-            setOpenSettings(result.ok && result.value.status === 'dispatched' ? 'opened' : 'failed');
+            setSettings(result.ok ? { status: result.value.status === 'dispatched' ? 'opened' : 'failed' }
+                : { status: 'failed', actionFailure: result.actionFailure });
         });
     }, [client]);
     const recovery = React.useMemo(() => resolveComputerRecovery(state, access), [access, state]);
-    return { state, selectedKey, setSelectedKey, access, setAccess, suggestedKey, sharing, noticeCode, openSettings, retry, share, stopSharing, requestSettings, recovery };
+    return { state, selectedKey, setSelectedKey, access, setAccess, suggestedKey, sharing,
+        noticeCode: notice?.code ?? null, noticeFailure: notice?.actionFailure,
+        openSettings: settings.status, openSettingsFailure: settings.actionFailure,
+        retry, share, stopSharing, requestSettings, recovery };
 }

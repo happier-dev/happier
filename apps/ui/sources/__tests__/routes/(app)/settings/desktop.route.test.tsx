@@ -1,22 +1,24 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { DesktopActivityOverlayWindowStatePayload } from '@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge';
-import {
-    createUseLocalSettingMock,
-    createUseLocalSettingMutableMock,
-} from '@/dev/testkit/mocks/storage';
-import {
-    localSettingsDefaults,
-    type LocalSettings,
-} from '@/sync/domains/settings/localSettings';
-import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
-
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { storage } from '@/sync/domains/state/storage';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { resolveDesktopOverlayPolicy } from '@/activity/adapters/desktop/runtime/resolveDesktopOverlayPolicy';
 
 const routeState = vi.hoisted(() => ({
     outlet: null as React.ReactNode | null,
+    pathname: '/settings/desktop',
 }));
 const isRunningOnMacMock = vi.hoisted(() => vi.fn(() => false));
 const getDesktopActivityOverlayWindowStateMock = vi.hoisted(
@@ -25,11 +27,6 @@ const getDesktopActivityOverlayWindowStateMock = vi.hoisted(
 const listenDesktopActivityOverlayWindowStateMock = vi.hoisted(
     () => vi.fn<(handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) => Promise<() => void>>(async () => () => {}),
 );
-const resetDesktopActivityOverlayPositionMock = vi.hoisted(() => vi.fn(async () => {}));
-const localSettingsState = vi.hoisted(() => ({
-    value: {} as LocalSettings,
-}));
-
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ View: 'View' });
@@ -51,7 +48,7 @@ vi.mock('react-native-svg', async (importOriginal) => ({
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const mock = createExpoRouterMock({
-        pathname: () => '/settings/desktop',
+        pathname: () => routeState.pathname,
         router: {
             push: vi.fn(),
             back: vi.fn(),
@@ -75,12 +72,8 @@ vi.mock('expo-router', async () => {
     };
 });
 
-vi.mock('@/utils/platform/desktopHost', () => ({
-    isDesktopHost: () => true,
-    desktopHostKind: () => 'tauri',
-}));
-
-vi.mock('@/utils/platform/platform', () => ({
+vi.mock('@/utils/platform/platform', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/platform')>(),
     isRunningOnMac: () => isRunningOnMacMock(),
 }));
 
@@ -88,36 +81,20 @@ vi.mock('@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge', () =
     getDesktopActivityOverlayWindowState: () => getDesktopActivityOverlayWindowStateMock(),
     listenDesktopActivityOverlayWindowState: (handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) =>
         listenDesktopActivityOverlayWindowStateMock(handler),
-    resetDesktopActivityOverlayPosition: () => resetDesktopActivityOverlayPositionMock(),
 }));
 
-vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-    const useLocalSetting = createUseLocalSettingMock({
-        values: {
-            settingsNavSidebarEnabled: true,
-            settingsNavSidebarWidthPx: 240,
-            devModeEnabled: false,
-            uiFontScale: 1,
-        },
-        fallback: (key) => localSettingsState.value[key],
-    });
-    return createStorageModuleMock({
-        importOriginal,
-        overrides: {
-            useSetting: createUseSettingMock({ fallback: (key) => {
-                if (key === 'useProfiles') return false;
-                if (key === 'sessionUseTmux') return false;
-                return null;
-            } }),
-            useLocalSettings: () => localSettingsState.value,
-            useLocalSetting,
-            useLocalSettingMutable: createUseLocalSettingMutableMock(useLocalSetting),
-        },
-    });
-});
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+const originalState = storage.getState();
+const originalAuth = getCurrentAuth();
 
 describe('/settings/desktop route', () => {
+    let account: SecretSettingsTestHarness;
     // The settings shell's cold module graph is large; load it once here so that one-time cost is
     // not charged to the first test's own timeout (it timed out under load). The tests' own
     // `await import` calls then reuse these modules.
@@ -126,128 +103,101 @@ describe('/settings/desktop route', () => {
         await import('@/app/(app)/settings/_layout');
     }, 300_000);
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        const secureStorage = createDesktopSecureStorageBoundary();
+        let callbackId = 0;
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            invoke: async (command: string, args?: Readonly<Record<string, unknown>>) => {
+                if (command === 'desktop_host_get_availability') return {
+                    activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
+                };
+                if (command === 'plugin:event|listen') return ++callbackId;
+                return secureStorage.invoke(command, args);
+            },
+            transformCallback: () => ++callbackId,
+        });
+        vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+        account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
         routeState.outlet = null;
+        routeState.pathname = '/settings/desktop';
         isRunningOnMacMock.mockReset();
         isRunningOnMacMock.mockReturnValue(false);
         getDesktopActivityOverlayWindowStateMock.mockReset();
         getDesktopActivityOverlayWindowStateMock.mockResolvedValue(null);
         listenDesktopActivityOverlayWindowStateMock.mockReset();
         listenDesktopActivityOverlayWindowStateMock.mockResolvedValue(() => {});
-        resetDesktopActivityOverlayPositionMock.mockReset();
-        localSettingsState.value = {
+        storage.setState({ localSettings: {
             ...localSettingsDefaults,
             desktopOverlayEnabled: true,
             desktopOverlayVisibilityMode: 'attention_only',
-            desktopOverlayShowWhenRunning: true,
-            desktopOverlayShowWhenAttentionRequired: true,
-            desktopOverlayShowWhenReady: true,
             desktopOverlayAlwaysOnTop: true,
-            desktopOverlayAutoHideEnabled: true,
-            desktopOverlayAutoHideDelayMs: 6000,
-            desktopOverlayExpandedBehavior: 'click',
-            desktopOverlayInteractiveCollapsed: true,
-            desktopOverlayPresentationMode: 'automatic',
-            desktopOverlayPlacementMode: 'anchored',
-            desktopOverlayAnchor: 'top_center',
-            desktopOverlayOffsetX: 0,
-            desktopOverlayOffsetY: 0,
-            desktopOverlayClickAction: 'expand_overlay',
-            desktopOverlayDensity: 'compact',
-            desktopOverlayShowSessionCount: true,
-            desktopOverlayShowPreviewText: false,
-            desktopOverlayCompactStyle: 'pill',
-        };
+            settingsNavSidebarEnabled: true,
+            settingsNavSidebarWidthPx: 240,
+            devModeEnabled: false,
+            uiFontScale: 1,
+        } });
     });
+    afterEach(async () => {
+        standardCleanup();
+        await account?.dispose();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        setCurrentAuth(originalAuth);
+        storage.setState(originalState, true);
+    });
+    const renderLayout = (Layout: React.ComponentType) => renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+        <Layout />
+    </InjectedAuthProvider>);
 
     it('renders the desktop settings route inside the real settings shell without crashing', async () => {
         const { default: DesktopSettingsRoute } = await import('@/app/(app)/settings/desktop');
         routeState.outlet = React.createElement(DesktopSettingsRoute);
 
         const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
-        const screen = await renderScreen(React.createElement(SettingsLayoutRoute));
+        const screen = await renderLayout(SettingsLayoutRoute);
 
         expect(screen.findByTestId('settings-shell.sidebarPane')).toBeTruthy();
         expect(screen.findByTestId('settings-desktop-autostart-enabled')).toBeTruthy();
         expect(screen.findByTestId('settings-desktop-overlay-enabled')).toBeTruthy();
     });
 
+    it('renders the public Homes outlet without Account navigation on a signed-out wide viewport', async () => {
+        routeState.pathname = '/settings/server';
+        routeState.outlet = React.createElement('View', { testID: 'public-homes-outlet' });
+        const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><SettingsLayoutRoute /></InjectedAuthProvider>);
+
+        expect(screen.findByTestId('public-homes-outlet')).not.toBeNull();
+        expect(screen.findByTestId('settings-sidebar')).toBeNull();
+    });
+
     it('does not crash after the overlay bridge resolves desktop runtime state on mac desktop', async () => {
         isRunningOnMacMock.mockReturnValue(true);
         getDesktopActivityOverlayWindowStateMock.mockResolvedValue({
             visible: true,
-            expanded: false,
             model: {
                 visible: true,
-                isExpanded: false,
                 generatedAt: Date.now(),
+                faces: { faces: [], overflowCount: 0 },
+                conversation: null,
                 collapsed: {
-                    title: 'Session One',
-                    statusText: 'Needs attention',
-                    defaultTarget: 'open-primary-session',
-                    sessionCount: 1,
+                    title: 'Session One', statusText: 'Needs attention', defaultTarget: 'open-primary-session',
+                    sessionCount: 1, activity: 'needsYou',
                 },
-                expanded: {
-                    title: 'Active sessions',
-                    rows: [],
-                },
-                window: {
-                    collapsed: { width: 340, height: 72 },
-                    expanded: { width: 420, height: 220 },
-                },
+                expanded: { title: 'Active sessions', rows: [] },
             },
-            policy: {
-                enabled: true,
-                visibilityMode: 'attention_only',
-                showWhenRunning: true,
-                showWhenAttentionRequired: true,
-                showWhenReady: true,
-                alwaysOnTop: true,
-                autoHideEnabled: true,
-                autoHideDelayMs: 6000,
-                expandedBehavior: 'click',
-                interactiveCollapsed: true,
-                presentationMode: 'automatic',
-                clickAction: 'expand_overlay',
-                density: 'compact',
-                compactStyle: 'pill',
-                showSessionCount: true,
-                showPreviewText: false,
-                quickReplyPhrases: ['Continue', 'OK', 'Explain', 'Retry'],
-                placementMode: 'anchored',
-                anchor: 'top_center',
-                offsetX: 0,
-                offsetY: 0,
-                enableDragReposition: false,
-                lockPosition: true,
-            },
-            window: {
-                collapsed: { width: 340, height: 72 },
-                expanded: { width: 420, height: 220 },
-            },
-            placementDiagnostics: {
-                monitorSource: 'primary',
-                effectiveMonitor: { x: 0, y: 0, width: 1512, height: 982 },
-                anchor: 'top_center',
-                placementMode: 'anchored',
-                requestedHostMode: 'floating',
-                hostMode: 'floating',
-                displayContext: null,
-                effectiveOffsetX: 0,
-                effectiveOffsetY: 0,
-                computedPosition: { x: 756, y: 24 },
-            },
+            policy: resolveDesktopOverlayPolicy({ desktopOverlayEnabled: true }),
         });
 
         const { default: DesktopSettingsRoute } = await import('@/app/(app)/settings/desktop');
         routeState.outlet = React.createElement(DesktopSettingsRoute);
 
         const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
-        const screen = await renderScreen(React.createElement(SettingsLayoutRoute));
+        const screen = await renderLayout(SettingsLayoutRoute);
         await flushHookEffects({ cycles: 3, turns: 3 });
 
         expect(screen.findAllByTestId('app-crash-restart')).toHaveLength(0);
-        expect(screen.findByTestId('settings-desktop-overlay-presentation-mode')).toBeTruthy();
+        expect(screen.findByTestId('settings-desktop-bot-conversation-presentation')).toBeTruthy();
         expect(screen.findByTestId('settings-desktop-overlay-visibility-mode')).toBeTruthy();
     });
 });

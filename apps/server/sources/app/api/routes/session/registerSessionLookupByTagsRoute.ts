@@ -1,5 +1,6 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { resolveSessionLookupByTagsLimitV2, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 
@@ -11,6 +12,8 @@ import {
 } from "@/app/session/listing/rows";
 import { readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
+import { loadSessionRuleReadStatesInTx } from "@/app/session/personal/readState";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import {
     createSessionMetadataPrivacyUpgradeRequiredResponse,
     isSessionMetadataPrivacyUpgradeRequiredError,
@@ -19,6 +22,7 @@ import {
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { parseProjectedSessionLookupResponse } from './sessionRecordResponse';
 
 export function registerSessionLookupByTagsRoute(app: Fastify) {
     app.post("/v2/sessions/lookup-by-tags", {
@@ -37,16 +41,28 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
         },
     }, async (request, reply) => {
         const userId = request.userId;
+        const tags = request.body.tags;
+        const matchExternalIdentity = request.body.matchExternalIdentity === true;
         return await inReadSnapshot(async (tx) => {
+            // Each arm is served by its own unique (accountId, …) index.
             const sessions = await tx.session.findMany({
-                where: {
-                    accountId: userId,
-                    tag: { in: request.body.tags },
-                },
+                where: matchExternalIdentity
+                    ? {
+                        accountId: userId,
+                        OR: [{ tag: { in: tags } }, { externalIdentityTag: { in: tags } }],
+                    }
+                    : {
+                        accountId: userId,
+                        tag: { in: tags },
+                    },
                 orderBy: { tag: "asc" },
-                take: SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2,
-                select: createV2SessionOwnerRowSelect(request.userId),
-            });
+                take: resolveSessionLookupByTagsLimitV2(matchExternalIdentity),
+                select: withSessionContentSelect({
+                    ...createV2SessionOwnerRowSelect(request.userId),
+                    tag: true,
+                    externalIdentityTag: true,
+                }),
+            }).then(decodeSessionStoredContent);
             if (
                 sessions.some((session) =>
                     session.metadataLayoutVersion
@@ -72,15 +88,28 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                     : undefined;
                 const discussionFacts = await readSessionListViewerDiscussionFacts(sessions, userId, tx);
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, sessions);
-                return reply.send({
+                const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
+                    authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
+                const matchedTags = matchExternalIdentity ? new Set(tags) : null;
+                return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
                     sessions: sessions.map((session) =>
                         mapV2SessionOwnerRow(
                             session,
                             ownerAccountMode,
                             discussionFacts,
                             failureSequences,
+                            ruleReadStates,
                         )),
-                });
+                    ...(matchedTags
+                        ? {
+                            externalIdentities: sessions.map((session) => ({
+                                sessionId: session.id,
+                                externalIdentityTag: session.externalIdentityTag,
+                                tagMatched: matchedTags.has(session.tag),
+                            })),
+                        }
+                        : {}),
+                }));
             } catch (error) {
                 if (isSessionMetadataPrivacyUpgradeRequiredError(error)) {
                     return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());

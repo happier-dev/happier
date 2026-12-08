@@ -14,6 +14,10 @@ const readCommittedRow = vi.hoisted(() => vi.fn());
 
 vi.mock("@/storage/db", () => ({ db: { $transaction: transaction,
     userKVStore: { findUnique: readCommittedRow } } }));
+vi.mock(import("@/storage/prisma"), async importOriginal => {
+    const prisma = await importOriginal();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 type StoredRow = Readonly<{
     key: string;
@@ -65,12 +69,20 @@ function createTx(options: Readonly<{
     const tx = {
         __afterTxCallbacks: [],
         $executeRawUnsafe: vi.fn(async () => 1),
+        $queryRaw: vi.fn(async ({ values: [key, accountId] }: { values: [string, string] }) => {
+            if (accountId !== "account-1") return [];
+            const row = rows.get(key);
+            return [{ ...account, version: row?.version ?? null, value: row?.value ?? null,
+                createdAt: row ? new Date(0) : null }];
+        }),
         $queryRawUnsafe: vi.fn(async () => [{ id: "account-1" }]),
         account: {
             findUnique: vi.fn(async () => account),
             update: vi.fn(async () => ({ seq: ++sequence })),
         },
         userKVStore: {
+            findMany: vi.fn(async (input: { where: { key: { in: string[] } } }) =>
+                input.where.key.in.flatMap(key => rows.has(key) ? [rows.get(key)!] : [])),
             findUnique: vi.fn(async (input: {
                 where: { accountId_key: { key: string } };
             }) => rows.get(input.where.accountId_key.key) ?? null),
@@ -229,6 +241,7 @@ describe("plugin Account KV storage", () => {
             machineKey: new Uint8Array(32).fill(29),
         };
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_collection_private_payload",
             material,
             payload: { v: 1, values: {} },
@@ -294,7 +307,7 @@ describe("plugin Account KV storage", () => {
         ];
         expect(admissionCallOrder).toHaveLength(1);
         expect(admissionCallOrder[0]).toBeLessThan(
-            tx.userKVStore.findUnique.mock.invocationCallOrder[0],
+            tx.userKVStore.findMany.mock.invocationCallOrder[0],
         );
     });
 

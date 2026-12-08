@@ -1,9 +1,14 @@
+import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './auth/services/qualifiedPurposes.js';
 import { piConnectedServiceStateSharingDescriptor } from './connectedServices/stateSharingDescriptor.js';
 
 const { providerId: _providerId, ...stateSharing } = piConnectedServiceStateSharingDescriptor;
 export const AGENT_STATE_SHARING_DESCRIPTOR = {
   ...stateSharing,
-  nativeHome: { environmentKey: 'PI_CODING_AGENT_DIR', defaultRelativePath: '.pi/agent' },
+  nativeHome: {
+    environmentKey: 'PI_CODING_AGENT_DIR',
+    defaultRelativePath: '.pi/agent',
+    purposes: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(row => row.purpose),
+  },
 } as const;
 
 const PI_AGENT_ID = 'pi';
@@ -19,7 +24,7 @@ export const AGENT_DEFINITION = Object.freeze({
     flavorAliases: ['pi-coding-agent'],
     cloudConnect: null,
     connectedServices: {
-      supportedServiceIds: ['openai-codex', 'openai', 'claude-subscription', 'anthropic'],
+      supportedServiceIds: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map((row) => row.service.localId),
       providerStateSharing: {
         config: {
           supported: false,
@@ -41,13 +46,14 @@ export const AGENT_DEFINITION = Object.freeze({
       sessionRollback: { conversation: 'unsupported' },
       usageLimitRecovery: { checkNow: 'unsupported' },
       usageReporting: 'supported',
+      compaction: { events: true, manual: true, idle: { mode: 'host', defaultEnabled: false, defaultMinContextTokens: 100000 } },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
     runtimeInput: {
       inFlightSteerSupported: true,
       terminalPromptInjectionSupported: false,
     },
-    tools: { delivery: 'native_extension', support: 'experimental',
+    tools: { delivery: 'native_extension', support: 'experimental', noTools: false,
       mcpToolControl: { off: 'hidden', approval: 'host' } },
   },
   sessionModeDescriptor: { source: 'none', semantics: 'none', runtimeSwitch: 'none' },

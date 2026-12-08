@@ -1,4 +1,9 @@
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import type { TransactionClient } from "@/storage/prisma";
 import { buildPromptLibraryPhysicalKeyV1 } from "@happier-dev/protocol/prompts/library/promptLibraryRowsV1";
@@ -12,7 +17,13 @@ import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, McpServerCatalogV1Schema } from "@ha
 import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 
 import { ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES } from "./accountSettingsHistoryConfig";
+import { readAccountSettingsSnapshotDbValue } from "./accountSettingsHistoryContent";
 import { mutateAccountSettingsHistorySnapshotInTx, recordAccountSettingsSnapshotsForWrite } from "./accountSettingsHistoryRepository";
+
+vi.mock("@/storage/prisma", async importOriginal => {
+    const prisma = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 type Snapshot = Readonly<{
     id: string;
@@ -20,47 +31,40 @@ type Snapshot = Readonly<{
     version: number;
     createdAt: Date;
     settingsDbValue: string | null;
+    settingsDbValueBytes?: Uint8Array | null;
 }>;
 
 function createHistoryTransaction(initialSnapshots: readonly Snapshot[]) {
     const snapshots = [...initialSnapshots];
     let nextId = initialSnapshots.length + 1;
     const accountSettingsSnapshot = {
-        upsert: vi.fn(async (input: Readonly<{
-            where: Readonly<{ accountId_version: Readonly<{ accountId: string; version: number }> }>;
-            create: Readonly<{
+        createMany: vi.fn(async (input: Readonly<{
+            data: Readonly<{
                 accountId: string;
                 version: number;
                 settingsDbValue: string | null;
+                settingsDbValueBytes?: Uint8Array | null;
             }>;
+            skipDuplicates: boolean;
         }>) => {
             const existing = snapshots.find((snapshot) => (
-                snapshot.accountId === input.where.accountId_version.accountId
-                && snapshot.version === input.where.accountId_version.version
+                snapshot.accountId === input.data.accountId
+                && snapshot.version === input.data.version
             ));
-            if (existing) return existing;
+            if (existing && input.skipDuplicates) return { count: 0 };
+            if (existing) throw new Error("Unique snapshot version already exists");
 
             const created: Snapshot = {
                 id: `snapshot-${nextId++}`,
-                accountId: input.create.accountId,
-                version: input.create.version,
-                createdAt: new Date(input.create.version),
-                settingsDbValue: input.create.settingsDbValue,
+                accountId: input.data.accountId,
+                version: input.data.version,
+                createdAt: new Date(input.data.version),
+                settingsDbValue: input.data.settingsDbValue,
+                settingsDbValueBytes: input.data.settingsDbValueBytes,
             };
             snapshots.push(created);
-            return created;
+            return { count: 1 };
         }),
-        findMany: vi.fn(async (input: Readonly<{
-            where: Readonly<{ accountId: string }>;
-            skip?: number;
-        }>) => snapshots
-            .filter((snapshot) => snapshot.accountId === input.where.accountId)
-            .sort((left, right) => right.version - left.version)
-            .slice(input.skip ?? 0)
-            .map((snapshot) => ({
-                id: snapshot.id,
-                settingsDbValue: snapshot.settingsDbValue,
-            }))),
         deleteMany: vi.fn(async (input: Readonly<{
             where: Readonly<{
                 accountId?: string;
@@ -79,15 +83,40 @@ function createHistoryTransaction(initialSnapshots: readonly Snapshot[]) {
         }),
     };
 
-    // Narrow persistence-boundary fixture; this owner only uses the snapshot delegate.
+    // The real SQLite route suite checks the SQL projection. Here the persistence
+    // boundary provides the ordered metadata rows to exercise retention policy.
+    const querySnapshotLengths = async ({ values }: { values: readonly unknown[] }) => snapshots
+        .filter(snapshot => snapshot.accountId === values[0])
+        .sort((left, right) => right.version - left.version)
+        .map(snapshot => {
+            const ciphertextLength = snapshot.settingsDbValueBytes?.byteLength ?? null;
+            return {
+                id: snapshot.id,
+                settingsDbValue: ciphertextLength === null ? null : snapshot.settingsDbValue,
+                legacyTextLength: ciphertextLength === null ? Buffer.byteLength(snapshot.settingsDbValue ?? "") : null,
+                ciphertextLength,
+            };
+        });
     return {
-        tx: { accountSettingsSnapshot } as unknown as TransactionClient,
+        tx: { accountSettingsSnapshot, $queryRaw: querySnapshotLengths } as unknown as TransactionClient,
         snapshots,
         accountSettingsSnapshot,
     };
 }
 
 describe("Account Settings history repository", () => {
+    it("preserves retained history when recording the previous version again", async () => {
+        const retained: Snapshot = { id: "normalized-history", accountId: "account-1", version: 3,
+            createdAt: new Date(3), settingsDbValue: "normalized-content" };
+        const fixture = createHistoryTransaction([retained]);
+        const write = { tx: fixture.tx,
+            previous: { accountId: "account-1", version: 3, settingsDbValue: "original-content", encryptionMode: "e2ee" as const },
+            next: { accountId: "account-1", version: 4, settingsDbValue: "next-content", encryptionMode: "e2ee" as const },
+            env: { HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT: "10" } };
+        await recordAccountSettingsSnapshotsForWrite(write);
+        await recordAccountSettingsSnapshotsForWrite(write);
+        expect(fixture.snapshots).toEqual([retained, expect.objectContaining({ version: 4, settingsDbValue: "next-content" })]);
+    });
     it.each([
         { field: "providerConnections", root: "providerSettingsV1", physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
             value: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, source: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} },
@@ -112,8 +141,15 @@ describe("Account Settings history repository", () => {
         const siblingRoot = fixture.root === "connectedAccountPurposeBindingsV1"
             ? "connectedAccountServiceConfigurationsV1" : "connectedAccountPurposeBindingsV1";
         const siblingValue = siblingRoot === "connectedAccountPurposeBindingsV1" ? { v: 1, bindings: [] } : { v: 1, entries: [] };
-        const original = { [fixture.root]: fixture.source, [siblingRoot]: siblingValue, preferredLanguage: "de" };
+        const predecessorRoots = fixture.field === "connectedPurposes" ? {
+            connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+            connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+        } : {};
+        const serviceDefault = { connectedServicesDefaultProfileByServiceId: { github: "work" } };
+        const original = { [fixture.root]: fixture.source, ...predecessorRoots, ...serviceDefault,
+            [siblingRoot]: siblingValue, preferredLanguage: "de" };
         const normalized = { [siblingRoot]: siblingValue, preferredLanguage: "de",
+            ...serviceDefault,
             ...(fixture.field === "providerConnections" ? { providerDefaultModelSelectionsByAgentTargetKeyV1: {} } : {}),
             ...(fixture.field === "mcp" ? { mcpServersStrictMode: false } : {}) };
         const snapshot = { accountId: "account-1", version: 4, encryptionMode: "plain", contentKind: "plain",
@@ -134,7 +170,7 @@ describe("Account Settings history repository", () => {
         const candidate = { expectedSettingsVersion: 9, expectedProfileTransferRevision: "absent" as const,
             expectedEncryptionCurrentness: { mode: "plain" as const, signingKeyFingerprint: null, contentKeyFingerprint: null },
             expectedContent: { t: "plain" as const, v: original }, operation: { kind: "normalize" as const,
-                removedRoots: [fixture.root], transferredPrivateCatalogRevisions: { [fixture.field]: 3 },
+                removedRoots: [fixture.root, ...Object.keys(predecessorRoots)], transferredPrivateCatalogRevisions: { [fixture.field]: 3 },
                 content: { t: "plain" as const, v: normalized } } } satisfies Parameters<typeof mutateAccountSettingsHistorySnapshotInTx>[0]["mutation"];
         for (const value of [row!.value, null]) {
             row = { version: 3, value };
@@ -272,6 +308,46 @@ describe("Account Settings history repository", () => {
             .toEqual({ status: "applied" });
         expect(JSON.parse(snapshot.settingsDbValue)).toEqual({ t: "plain", v: normalized });
     });
+    it("refuses predecessor history rewrites once the Account write format advances", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST", "none");
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+        const accountId = "account-1";
+        const account = { ...createSignedAccountContentBinding(), encryptionModeUpdatedAt: new Date(0), seq: 1,
+            encryptionMode: "e2ee", accountScopedWriteV2At: new Date(12), settings: null, settingsVersion: 9 };
+        const keyMaterial = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(10), contentRoot: new Uint8Array(32).fill(20) };
+        const seal = (payload: unknown, accountScopedWriteV2At: number | null) => sealAccountScopedBlobCiphertext({
+            kind: "account_settings", material: keyMaterial, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }), payload,
+            randomBytes: length => new Uint8Array(length),
+        });
+        const historical = seal({ profiles: [{ id: "moved" }], futurePreference: true }, null);
+        const snapshot = { accountId, version: 1, settingsDbValue: historical, settingsDbValueBytes: null,
+            encryptionMode: "e2ee", contentKind: "encrypted" };
+        const tx = { $queryRawUnsafe: async () => [{ id: accountId }], $executeRawUnsafe: async () => 1,
+            userKVStore: { findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
+                mode: "e2ee", material: keyMaterial,
+                record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
+            }))) }) },
+            account: { findUnique: async () => account, findUniqueOrThrow: async () => account },
+            accountSettingsSnapshot: { findUnique: async () => snapshot,
+                updateMany: async ({ data }: { data: Partial<typeof snapshot> }) => {
+                    Object.assign(snapshot, data);
+                    return { count: 1 };
+                } },
+        } as unknown as TransactionClient;
+        const mutate = (ciphertext: string) => mutateAccountSettingsHistorySnapshotInTx({ tx, accountId, version: 1, mutation: {
+            expectedSettingsVersion: 9, expectedProfileTransferRevision: 2,
+            expectedEncryptionCurrentness: { mode: "e2ee", ...deriveAccountEncryptionMigrationKeyFingerprints(account) },
+            expectedContent: { t: "encrypted", c: historical },
+            operation: { kind: "normalize", removedRoots: ["profiles", "secretBindingsByProfileId"], transferredProfileIds: [],
+                content: { t: "encrypted", c: ciphertext } },
+        } });
+        expect(await mutate(seal({ futurePreference: true }, null))).toEqual({ status: "conflict" });
+        expect(snapshot.settingsDbValue).toBe(historical);
+        const replacement = seal({ futurePreference: true }, 12);
+        expect(await mutate(replacement)).toEqual({ status: "applied" });
+        expect(snapshot.settingsDbValue).toBe(replacement);
+    });
+
     it("fences an exact recorded snapshot and never purges an unaddressed encrypted version", async () => {
         // Server-at-rest policy is an environment boundary, not the mutation domain.
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST", "none");
@@ -337,7 +413,7 @@ describe("Account Settings history repository", () => {
             mutation: { ...captured, expectedContent: { t: "encrypted", c: "locked-2" }, operation: { kind: "purge" } },
         })).toEqual({ status: "applied" });
         expect(snapshots).toEqual([
-            { accountId: "account-1", version: 1, settingsDbValue: "normalized-1", encryptionMode: "e2ee", contentKind: "encrypted" },
+            { accountId: "account-1", version: 1, settingsDbValue: "normalized-1", settingsDbValueBytes: null, encryptionMode: "e2ee", contentKind: "encrypted" },
             { accountId: "account-1", version: 4, settingsDbValue: JSON.stringify({ t: "plain", v: { futurePreference: true } }), encryptionMode: "plain", contentKind: "plain" },
         ]);
     });
@@ -374,7 +450,7 @@ describe("Account Settings history repository", () => {
         expect(fixture.snapshots.map((snapshot) => snapshot.version).sort((left, right) => left - right))
             .toEqual(Array.from({ length: 32 }, (_, index) => index + 3));
         expect(fixture.snapshots.reduce(
-            (total, snapshot) => total + Buffer.byteLength(snapshot.settingsDbValue ?? "", "utf8"),
+            (total, snapshot) => total + Buffer.byteLength(readAccountSettingsSnapshotDbValue(snapshot) ?? "", "utf8"),
             0,
         )).toBe(16 * 1024 * 1024);
     });

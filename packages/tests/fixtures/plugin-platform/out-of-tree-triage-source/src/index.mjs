@@ -9,11 +9,19 @@
  * genuinely authorable and `qa/QA-PROTOCOL.md` QB-01 has failed.
  */
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { withTriageSourceSettingsTranslationsV1 } from '@happier-dev/triage-sources/translations';
+import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
+import {
+    createTriageIssueEventSetupInputHintsV1,
+    createTriageIssueEventSourceSetupV1,
+    createTriageIssueWatchOptionsV1,
+    TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
+} from '@happier-dev/triage-sources/runtime';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TriageSourceConnectedAccountInputsV1,
+    TriageIssueEventSetupInputV1Schema,
+    TriageIssueEventSourceConfigV1Schema,
     TriageSourcesContributionProtocolV1,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -31,6 +39,7 @@ import {
     ledgerDetailDocumentResource,
 } from './detail.mjs';
 import {
+    LEDGER_SORT_COLUMNS,
     LEDGER_SPACE_IDS,
     LEDGER_SPACE_ID_LIST,
     LEDGER_UNAVAILABLE_REF,
@@ -71,29 +80,30 @@ const DETAIL_RENDERER_ID = 'ledger-detail';
 /**
  * The invocation-local scan continuation.
  *
- * It binds the provider offset and the limit the caller submitted on the
+ * It binds the requested order, provider offset and limit submitted on the
  * initial page, which is what makes a mid-scan limit change unrepresentable. It
  * exists only inside one scan invocation: nothing writes it anywhere, and the
  * source keeps no map of outstanding walks.
  */
-function encodeContinuation(offset, limit) {
-    return { v: 1, token: `o=${offset};l=${limit}` };
+function encodeContinuation(offset, limit, sortToken) {
+    return { v: 1, token: `o=${offset};l=${limit};s=${sortToken}` };
 }
 
-function decodeContinuation(continuation) {
-    const parsed = /^o=(\d+);l=(\d+)$/u.exec(continuation?.token ?? '');
-    if (parsed === null) return null;
-    return { offset: Number(parsed[1]), limit: Number(parsed[2]) };
+function decodeContinuation(continuation, sortToken) {
+    const parsed = /^o=(\d+);l=(\d+);s=([^;]*)$/u.exec(continuation?.token ?? '');
+    if (parsed === null || parsed[3] !== sortToken) return null;
+    return { offset: Number(parsed[1]), limit: Number(parsed[2]), sortToken };
 }
 
 function readPageRequest(input) {
+    const sortToken = input.sort === undefined ? '' : `${input.sort.field}:${input.sort.direction}`;
     if (input.page.kind === 'initial') {
         // The protocol-owned input schema already admits only page sizes whose
         // encoded result fits the host Action boundary. Re-clamping here would
         // make this external source a second, stale cardinality owner.
-        return { offset: 0, limit: input.page.limit };
+        return { offset: 0, limit: input.page.limit, sortToken };
     }
-    return decodeContinuation(input.page.continuation);
+    return decodeContinuation(input.page.continuation, sortToken);
 }
 
 /** Discovers the spaces this account can read. Discovery never configures. */
@@ -139,7 +149,8 @@ async function runListInstances(_input, context) {
 async function runScan(input) {
     const space = decodeConfiguration(input.instance.configuration);
     const request = readPageRequest(input);
-    if (space === null || request === null) {
+    if (space === null || request === null
+        || (input.sort !== undefined && !Object.hasOwn(LEDGER_SORT_COLUMNS, input.sort.field))) {
         return {
             kind: 'failed',
             failure: {
@@ -149,7 +160,7 @@ async function runScan(input) {
         };
     }
 
-    const { rows, nextOffset } = readLedgerPage(space, request.offset, request.limit);
+    const { rows, nextOffset } = readLedgerPage(space, request.offset, request.limit, input.sort);
     const { observations, omittedItemCount } = mapLedgerPage(rows, space);
     const evidence = omittedItemCount > 0
         ? { kind: 'partial', reason: 'acme/unmappable-rows', omittedItemCount }
@@ -161,7 +172,7 @@ async function runScan(input) {
             kind: 'page',
             observations,
             evidence,
-            continuation: encodeContinuation(nextOffset, request.limit),
+            continuation: encodeContinuation(nextOffset, request.limit, request.sortToken),
         };
 }
 
@@ -199,6 +210,31 @@ async function runGet(input) {
     );
 }
 
+/** Lists Acme's account directory, one project at a time, then its ticket place. */
+function runListCreationPlaces({ scopeId, query, cursor }) {
+    const matches = (label) => !query || label.toLowerCase().includes(query.toLowerCase());
+    if (scopeId !== undefined) {
+        const placeId = `${scopeId}/ticket`;
+        const places = LEDGER_SPACE_ID_LIST.includes(scopeId) && matches('Ticket')
+            ? [{ id: placeId, label: 'Ticket', kindId: 'ticket', fields: { projectId: scopeId }, placeId }]
+            : [];
+        return { kind: 'page', status: 'complete', places };
+    }
+    const projects = LEDGER_SPACE_ID_LIST.filter(matches);
+    const previous = cursor === undefined ? -1 : projects.indexOf(cursor.token);
+    if (cursor !== undefined && previous === -1) {
+        return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'acme/invalid-project-cursor' } };
+    }
+    const project = projects[previous + 1];
+    if (!project) return { kind: 'page', status: 'complete', places: [] };
+    return {
+        kind: 'page', status: 'complete',
+        places: [{ id: project, label: project, kindId: 'ticket', fields: {}, childScopeId: project,
+            refusal: { reason: 'acme/select-ticket-place' } }],
+        ...(projects[previous + 2] ? { nextCursor: { v: 1, token: project } } : {}),
+    };
+}
+
 /**
  * Derives one Action declaration from its bound protocol role.
  *
@@ -224,6 +260,9 @@ function actionContract(role) {
 }
 
 const sourceOperations = TriageSourcesContributionProtocolV1.operations;
+const source = { pluginId: LEDGER_PLUGIN_ID, localId: LEDGER_CONTRIBUTION_LOCAL_ID };
+const issueWatch = { publication: 'scan' };
+const watchOptions = createTriageIssueWatchOptionsV1(source);
 
 const plugin = definePlugin({
     id: LEDGER_PLUGIN_ID,
@@ -281,6 +320,19 @@ const plugin = definePlugin({
         },
     },
     actions: {
+        [TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1]: {
+            title: 'Watch ledger tickets',
+            execution: { target: 'daemon' },
+            scopes: ['global'],
+            surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
+            dangerLevel: 'safe',
+            inputSchema: TriageIssueEventSetupInputV1Schema.jsonSchema,
+            inputHints: createTriageIssueEventSetupInputHintsV1(source, issueWatch),
+            resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, TriageIssueEventSourceConfigV1Schema.jsonSchema),
+            run: createTriageIssueEventSourceSetupV1({
+                pluginId: source.pluginId, sourceLocalId: source.localId, displayName: LEDGER_DISPLAY_NAME, ...issueWatch,
+            }),
+        },
         [LEDGER_ACTION_IDS.listInstances]: {
             title: 'Discover Acme Ledger spaces',
             ...actionContract('listInstances'),
@@ -301,8 +353,17 @@ const plugin = definePlugin({
             connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
             run: runGet,
         },
+        [LEDGER_ACTION_IDS.listCreationPlaces]: {
+            title: 'List Acme Ledger ticket places',
+            ...actionContract('listCreationPlaces'),
+            hostAccess: [LEDGER_ACCOUNT_PURPOSE],
+            connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
+            run: runListCreationPlaces,
+        },
     },
+    inputTypes: watchOptions.inputTypes,
     resources: {
+        ...watchOptions.resources,
         [LEDGER_DETAIL_DOCUMENT_RESOURCE_ID]: {
             source: 'dynamic',
             kind: 'config',
@@ -346,7 +407,6 @@ const plugin = definePlugin({
             defaultRank: 10,
             renderer: LEDGER_SETTINGS_RENDERER_ID,
         }],
-        translations: withTriageSourceSettingsTranslationsV1([{ locale: 'en', messages: {} }]),
     },
     contributesTo: {
         [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: {
@@ -355,8 +415,10 @@ const plugin = definePlugin({
                     descriptor: {
                         v: 1,
                         purpose: LEDGER_ACCOUNT_PURPOSE,
+                        sortFields: Object.keys(LEDGER_SORT_COLUMNS),
                         displayName: LEDGER_DISPLAY_NAME,
                         settingsPageId: LEDGER_SETTINGS_PAGE_ID,
+                        issueWatch,
                         kinds: [
                             {
                                 id: 'change',
@@ -369,6 +431,7 @@ const plugin = definePlugin({
                                 workflowSubject: 'issue',
                                 displayName: 'Ticket',
                                 pluralDisplayName: 'Tickets',
+                                task: true,
                             },
                         ],
                     },
@@ -377,6 +440,7 @@ const plugin = definePlugin({
                             .bind(LEDGER_ACTION_IDS.listInstances),
                         scan: sourceOperations.scan.bind(LEDGER_ACTION_IDS.scan),
                         get: sourceOperations.get.bind(LEDGER_ACTION_IDS.get),
+                        listCreationPlaces: sourceOperations.listCreationPlaces.bind(LEDGER_ACTION_IDS.listCreationPlaces),
                     },
                     surfaces: { detail: { renderer: DETAIL_RENDERER_ID } },
                 }),

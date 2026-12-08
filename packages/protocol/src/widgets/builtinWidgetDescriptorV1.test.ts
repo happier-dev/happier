@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readBuiltinWidgetDescriptorV1, SESSION_COMPANION_BUILTIN_ITEM_IDS, BuiltinUsagePublicPresentationV1Schema } from './builtinWidgetDescriptorV1.js';
+import { projectOverviewDefaultPlacementsV1, readBuiltinWidgetDescriptorV1, readUsageBreakdownsInstanceTitleV1, SESSION_COMPANION_BUILTIN_ITEM_IDS, BuiltinUsagePublicPresentationV1Schema } from './builtinWidgetDescriptorV1.js';
 import { isWidgetTargetHostableV1, readWidgetInputTargetV1, resolveConfiguredWidgetInputs, resolveConfiguredWidgetTargetInputV1, validateWidgetWorkspaceInputV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import { composeWidgetGroupContextV1 } from './widgetActionInputResolverV1.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
@@ -9,6 +9,58 @@ import { createUsageWidgetPresets } from './usageWidgetPresetsV1.js';
 import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
 
 describe('native widget target contracts', () => {
+    it('admits Readiness only on its Project without a checkout or Session', () => {
+        const definition = { kind: 'builtin', id: 'project_readiness' } as const;
+        const descriptor = readBuiltinWidgetDescriptorV1(definition);
+        expect(descriptor).toMatchObject({ target: 'project' });
+        expect(isWidgetTargetHostableV1(descriptor!, 'project')).toBe(true);
+        expect(isWidgetTargetHostableV1(descriptor!, 'home')).toBe(false);
+        expect(resolveConfiguredWidgetInputs({ descriptor: descriptor!, instance: {
+            v: 1, id: 'readiness', definition, bindings: {},
+        }, providedContext: {}, viewerValues: {} })).toEqual({ status: 'ready', input: {} });
+    });
+    it('admits Automations on its logical Project without a checkout, and the default Overview places it after Scripts', () => {
+        const definition = { kind: 'builtin', id: 'project_automations' } as const;
+        const descriptor = readBuiltinWidgetDescriptorV1(definition);
+        expect(descriptor).toMatchObject({ target: 'project' });
+        expect(isWidgetTargetHostableV1(descriptor!, 'project')).toBe(true);
+        expect(resolveConfiguredWidgetInputs({ descriptor: descriptor!, instance: {
+            v: 1, id: 'automations', definition, bindings: {},
+        }, providedContext: {}, viewerValues: {} })).toEqual({ status: 'ready', input: {} });
+        const aside = projectOverviewDefaultPlacementsV1().filter(entry => entry.area === 'aside')
+            .map(entry => entry.instance.definition.kind === 'builtin' ? entry.instance.definition.id : null);
+        expect(aside.indexOf('project_automations')).toBe(aside.indexOf('project_scripts') + 1);
+        expect(projectOverviewDefaultPlacementsV1().find(entry => entry.instance.id === 'automations')?.instance.bindings).toEqual({});
+    });
+    it('admits Home Services without a Session and keeps existing Session copies scoped', () => {
+        const definition = { kind: 'builtin', id: 'local_services_app' } as const;
+        const app = readBuiltinWidgetDescriptorV1(definition);
+        expect(app).toMatchObject({ target: 'app' });
+        expect(readWidgetInputTargetV1(app!)).toEqual({ kind: 'app' });
+        expect(resolveConfiguredWidgetInputs({ descriptor: app!, instance: { v: 1, id: 'services', definition, bindings: {} },
+            providedContext: {}, viewerValues: {} })).toEqual({ status: 'ready', input: {} });
+        const session = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'local_services' })!;
+        expect(readWidgetInputTargetV1(session)).toEqual({ kind: 'session', path: 'session' });
+        expect(resolveConfiguredWidgetInputs({ descriptor: session, instance: { v: 1, id: 'services',
+            definition: { kind: 'builtin', id: 'local_services' }, bindings: {} }, providedContext: {}, viewerValues: {} }).status)
+            .toBe('selection_required');
+    });
+
+    it('names configured breakdown cards consistently for localized UI and headless shared-layout writes', () => {
+        const instance = (bindings: WidgetInstanceV1['bindings']): WidgetInstanceV1 => ({ v: 1, id: 'breakdowns',
+            definition: { kind: 'builtin', id: 'usage_breakdowns' }, bindings });
+        expect(readUsageBreakdownsInstanceTitleV1(instance({ breakdown: { kind: 'value', value: ['model'] } })))
+            .toEqual({ title: 'Models', titleKey: 'usage.board.page.dimensionModel' });
+        expect(readUsageBreakdownsInstanceTitleV1(instance({ breakdown: { kind: 'value', value: ['agent'] } })))
+            .toEqual({ title: 'Agents', titleKey: 'usage.board.page.filterAgents' });
+        for (const bindings of [{}, { breakdown: { kind: 'value', value: ['model', 'agent'] } },
+            { breakdown: { kind: 'value', value: ['unknown'] } }, { breakdown: { kind: 'context', slot: 'breakdown' } }] satisfies WidgetInstanceV1['bindings'][]) {
+            expect(readUsageBreakdownsInstanceTitleV1(instance(bindings))).toBeNull();
+        }
+        expect(readUsageBreakdownsInstanceTitleV1({ ...instance({ breakdown: { kind: 'value', value: ['model'] } }),
+            definition: { kind: 'builtin', id: 'usage_daily' } })).toBeNull();
+    });
+
     it('admits selected planet encodings through the existing own-input binder and public copy schema', () => {
         const variants = [
             ...['ninetyPlanets', 'streakThread', 'weeksSkyline', 'daysOnSurface', 'ringedStreaks', 'aroundPeriod'].map(style => ({ widgetId: 'usage_rhythm', style })),
@@ -64,12 +116,26 @@ describe('native widget target contracts', () => {
         expect(resolveEffectiveInputFields({ inputHints: rhythm.inputs }, { style: 'sky' }).map(field => field.path)).toContain('metric');
         expect(rhythm.inputs?.fields.filter(field => ['metric', 'style', 'colourBy'].includes(field.path)).every(field => field.contextMode === 'own')).toBe(true);
     });
+    it('admits both Shipped colour choices through the existing own-input resolver', () => {
+        const definition = { kind: 'builtin' as const, id: 'usage_outcomes' as const };
+        const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
+        expect(resolveEffectiveInputFields({ inputHints: descriptor.inputs }, { style: 'outcomes' }).map(field => field.path)).not.toContain('colourBy');
+        expect(resolveEffectiveInputFields({ inputHints: descriptor.inputs }, { style: 'shipped' }).find(field => field.path === 'colourBy'))
+            .toMatchObject({ contextMode: 'own', options: [{ value: 'accent' }, { value: 'agent' }] });
+        for (const colourBy of ['accent', 'agent']) {
+            const bindings = { ...proposeWidgetInputDefaultBindingsV1(descriptor),
+                style: { kind: 'value' as const, value: 'shipped' }, colourBy: { kind: 'value' as const, value: colourBy } };
+            const instance: WidgetInstanceV1 = { v: 1, id: 'shipped', definition, bindings };
+            expect(resolveConfiguredWidgetInputs({ descriptor, instance, providedContext: {}, viewerValues: {} }))
+                .toMatchObject({ status: 'ready', input: { style: 'shipped', colourBy } });
+        }
+    });
     it('discovers the five distinct chart questions and materializes Agents preset from descriptor defaults', () => {
         for (const id of ['usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length']) {
             expect(readBuiltinWidgetDescriptorV1({ kind: 'builtin', id })).toMatchObject({ target: 'app' });
         }
         const presets = createUsageWidgetPresets();
-        expect(presets.map(preset => preset.id)).toEqual(['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents']);
+        expect(presets.map(preset => preset.id)).toEqual(['overview', 'costs', 'work', 'usage', 'plans', 'coach', 'how-you-work', 'sources', 'agents', 'recap']);
         const agents = presets.find(preset => preset.id === 'agents')!;
         expect(agents).toBeDefined();
         const children = agents.items.flatMap(item => item.kind === 'group' ? item.children : []);
@@ -262,6 +328,14 @@ describe('native widget target contracts', () => {
             .toMatchObject({ target: 'session', inputs: { fields: [{ path: 'session', inputType: { hostType: 'session' } }] } });
     });
 
+    it('admits managed widget selections only for the accepted guest and controller installation', () => {
+        const checkout = { v: 2 as const, kind: 'managed' as const, id: 'checkout', serverId: 'home',
+            managedId: 'guest', controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo', createdAtMs: 1 };
+        const input = { value: checkout, serverId: 'home', workspaceRefs: [checkout] };
+        expect(validateWidgetWorkspaceInputV1(input)).toEqual({ status: 'valid', checkout });
+        expect(validateWidgetWorkspaceInputV1({ ...input, value: { ...checkout, controller: {
+            ...checkout.controller, installationId: 'replacement' } } })).toMatchObject({ status: 'denied', reasonCode: 'widget_target_identity_mismatch' });
+    });
     it('admits a pinned real WorkspaceRef with additive Project facts, without making them checkout authority', () => {
         const checkout = { id: 'checkout', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
             projectKey: 'stable-project', label: 'My checkout', source: { sourceId: 'source', revision: 2 } };

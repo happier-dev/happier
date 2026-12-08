@@ -13,11 +13,8 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { KeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { FileIcon } from '@/components/ui/media/FileIcon';
-import {
-  SelectionListDetailPaneContext,
-  type SelectionListOption,
-  type SelectionListSectionDescriptor,
-} from '@/components/ui/selectionList';
+import { SelectionListDetailPaneContext } from '@/components/ui/selectionList/SelectionListDetailPaneContext';
+import type { SelectionListOption, SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -34,6 +31,7 @@ import {
   type WorkspaceReplacePreviewFile,
 } from '@/sync/domains/workspaces/files/workspaceFileReplace';
 import { t } from '@/text';
+import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
 
 /**
  * Replace across files inside Universal Search (P8 U2, lab RP1): the Text in files result list becomes
@@ -505,7 +503,10 @@ function reviewSections(
     const label = t('universalSearch.content.unavailable');
     return [{ kind: 'static', id: 'replace:state', options: [staticLine('unavailable', label, <QuietLine icon="info" label={label} />)] }];
   }
-  if (!context.reachable) {
+  if (!context.reachable || model.error === 'target_unavailable') {
+    const label = context.reachable
+      ? t('errors.machineNotAnsweringNamed', { machine: context.machineLabel })
+      : t('universalSearch.replace.offline', { machine: context.machineLabel });
     return [
       {
         kind: 'static',
@@ -513,15 +514,8 @@ function reviewSections(
         options: [
           staticLine(
             'offline',
-            t('universalSearch.replace.offline', {
-              machine: context.machineLabel,
-            }),
-            <QuietLine
-              icon="wifi-slash"
-              label={t('universalSearch.replace.offline', {
-                machine: context.machineLabel,
-              })}
-            />,
+            label,
+            <QuietLine icon="wifi-slash" label={label} />,
           ),
         ],
       },
@@ -980,7 +974,7 @@ export function ReplaceResultSummary({
     : null;
   if (!model.results && !model.applyError) {
     return approvalLine ? (
-      <View style={{ paddingHorizontal: MENU_ROW_METRICS.insetPx, paddingTop: theme.space.s4 }}>{approvalLine}</View>
+      <View style={{ paddingTop: theme.space.s4 }}>{approvalLine}</View>
     ) : null;
   }
   if (!model.results) {
@@ -988,8 +982,6 @@ export function ReplaceResultSummary({
     return (
       <View
         style={{
-          // The slot sits on the list's inset, so its lines start where the list's rows do.
-          paddingHorizontal: MENU_ROW_METRICS.insetPx,
           paddingTop: theme.space.s4,
         }}
       >
@@ -1016,11 +1008,11 @@ export function ReplaceResultSummary({
     ? <QuietLine icon="info" label={t('universalSearch.replace.undoDeclined')} />
     : model.applyError === 'outcome_unknown'
       ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.outcomeUnknown', { machine: machineLabel })} />
-      // Refused before writing: nothing ran, so the result and its Undo stay as they were.
-      : model.applyError === 'unavailable'
-        ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoDidntRun', { machine: machineLabel })} />
+      : model.applyError === 'failed'
+        ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoFailed', { machine: machineLabel })} />
+        // Refused before writing: nothing ran, so the result and its Undo stay as they were.
         : model.applyError
-          ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoFailed', { machine: machineLabel })} />
+          ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoDidntRun', { machine: machineLabel })} />
           : null;
   const summary = summarizeReplaceResults(model.results);
   const allUndone = summary.replacedFiles === 0 && summary.restored > 0;
@@ -1052,7 +1044,7 @@ export function ReplaceResultSummary({
     .join(' ');
   return (
     <View
-      style={{ paddingHorizontal: MENU_ROW_METRICS.insetPx, paddingTop: theme.space.s4 }}
+      style={{ paddingTop: theme.space.s4 }}
     >
       <View
         testID="replace-result-summary"
@@ -1062,7 +1054,7 @@ export function ReplaceResultSummary({
           gap: theme.space.s12,
           paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
           paddingVertical: theme.space.s10,
-          borderRadius: MENU_ROW_METRICS.radiusPx,
+          borderRadius: HAPPIER_RADIUS_V1.sm,
           backgroundColor: theme.colors.surface.selected,
         }}
       >

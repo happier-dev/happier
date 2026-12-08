@@ -1,0 +1,319 @@
+import * as React from 'react';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+
+import { findTestInstanceByTypeWithProps, renderScreen, standardCleanup } from '@/dev/testkit';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Text } from '@/components/ui/text/Text';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
+import { projectMachineManagedPresence, describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+
+installMachinesSettingsCommonModuleMocks();
+// Collect the real component graph before the per-test deadline starts.
+await import('./SessionIsolationOutcomeLine');
+
+import { describeSessionIsolationOutcome, type SessionIsolationOutcomeInput } from './sessionIsolationOutcome';
+
+const docker = { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' };
+const policy: MachineIsolationPolicyV1 = {
+    configuredSandboxes: { node: { provisioner: docker, presetId: 'node-22' } },
+    workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'fresh' },
+        botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'shared-kept' } },
+};
+const stored = { status: 'ready', source: 'stored', policy, metadataVersion: 3 } as const;
+const unset = { status: 'ready', source: 'default', policy: { configuredSandboxes: {}, workKinds: {
+    sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } } }, metadataVersion: 1 } as const;
+
+type LineProps = React.ComponentProps<typeof import('./SessionIsolationOutcomeLine').SessionIsolationOutcomeLine>;
+type PlacementProps = Partial<SessionIsolationOutcomeInput> & Omit<LineProps, 'outcome' | 'serverId'> & { serverId?: string | null };
+
+async function render(props: PlacementProps) {
+    const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+    const outcome = describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: unset, ...props });
+    const screen = await renderScreen(<SessionIsolationOutcomeLine {...props} serverId={props.serverId ?? null} outcome={outcome} />);
+    const text = screen.findAllByType(Text as never).map(node => String(node.props.children)).join(' ');
+    const link = findTestInstanceByTypeWithProps(screen, TextLinkButton, { testID: 'session-isolation-outcome.link' })?.props;
+    return { text, link };
+}
+
+describe('session isolation outcome line', () => {
+    it('reads the proposed sandbox preset without loading the Home preset catalog', async () => {
+        const homeId = 'srv_sandbox_outcome';
+        const preset = createPlainManagedMachinePresetFixture({
+            id: 'node-22', homeId, revision: 1, name: 'Node workspace', owner: { kind: 'account', accountId: 'owner' },
+            launch: { provider: docker, schemaVersion: 1, name: 'Node workspace', choices: {} },
+            projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' },
+        });
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://sandbox-outcome.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
+                if (request.path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [preset] });
+            },
+        });
+        onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+        const serverId = homes.homes.home!.id;
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
+        const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={serverId}
+            outcome={describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, outcome })}
+            projectFiles={{ source: undefined, override: undefined, onChange: () => {} }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineDetailPage.projectFiles.withFresh'));
+        expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))
+            .map(({ path, body }) => ({ path, body }))).toEqual([
+            { path: '/v1/machines/presets/get', body: { homeId, id: preset.id } },
+        ]);
+    });
+
+    it('keeps a direct run on the selected Machine quiet', async () => {
+        const { text, link } = await render({ outcome: proposeMachineIsolationOutcome(unset, 'sessions') ?? undefined });
+        expect(text).toBe('');
+        expect(link).toBeUndefined();
+    });
+
+    it('names the shared Machine owner even when the run is direct', async () => {
+        const { text } = await render({ sharedMachine: { machine: 'devbox', owner: 'Alice' } });
+        expect(text).toContain('machineRequester.runsOn');
+    });
+
+    it('explains a worktree and carries the typed reason when the Machine policy is unreadable', async () => {
+        const worktree = await render({ worktree: { kind: 'new', name: 'render-fix' } });
+        expect(worktree.text).toContain('render-fix');
+        const linked = await render({ worktree: { kind: 'existing', name: '/repo/.worktrees/release' } });
+        expect(linked.text).toContain('/repo/.worktrees/release');
+        const unknown = await render({ snapshot: { status: 'invalid' } });
+        expect(unknown.text).toContain('machineDetailPage.isolation.invalid');
+    });
+
+    it('explains a one-run switch from sandbox to direct', async () => {
+        const { text } = await render({ snapshot: stored,
+            outcome: proposeMachineIsolationOutcome(stored, 'sessions', 'directly') });
+        expect(text).toContain('machineDetailPage.isolation.outcome.directlyOnce');
+    });
+
+    it('offers "Run directly this time" only to a host that passes the one-Session override', async () => {
+        const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
+        const onOverrideChange = vi.fn();
+        const manage = await render({ snapshot: stored, outcome, onOverrideChange });
+        expect(manage.text).toContain('machineDetailPage.isolation.outcome.fresh');
+        expect(manage.link?.label).toBe('machineDetailPage.isolation.outcome.runDirectlyOnce');
+        manage.link?.onPress();
+        expect(onOverrideChange).toHaveBeenCalledWith('directly');
+        const workflow = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined });
+        expect(workflow.text).toContain('machineDetailPage.isolation.outcome.kept');
+        expect(workflow.link).toBeUndefined();
+    });
+
+    it('says an offline Machine keeps the draft, with no override to offer until it is back', async () => {
+        const { text, link } = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined,
+            offline: true, onOverrideChange: vi.fn() });
+        expect(text).toContain('machineDetailPage.isolation.outcome.offline');
+        expect(text).not.toContain('machineDetailPage.isolation.outcome.fresh');
+        expect(link).toBeUndefined();
+    });
+
+    it.each([stored, { status: 'unavailable' } as const])('uses the picker’s absent fact instead of promising a deleted Machine will return (snapshot=$status)', async snapshot => {
+        const machine = { id: 'guest', active: false, activeAt: 0 };
+        const managed = ManagedMachineV1Schema.parse({ id: 'native', homeId: 'home', custodianAccountId: 'owner',
+            enrolledMachineId: machine.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1,
+                name: 'devbox', choices: {} }, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, value: {} },
+            desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 2, availability: 'absent' } });
+        const managedPresence = projectMachineManagedPresence(machine, managed);
+        const picker = describeMachinePresenceLine(machine, undefined, managedPresence, { serverId: 'home', accountId: 'member' });
+        const { text, link } = await render({ snapshot, offline: true, managedPresence, onOverrideChange: vi.fn() });
+        expect(text).toContain(picker.label);
+        expect(text).toContain('managedPower.resourceAbsent');
+        expect(text).not.toContain('machineDetailPage.isolation.outcome.offline');
+        expect(link).toBeUndefined();
+    });
+
+    it('leads a fresh sandbox with what happens to the folder; its verb phrase is the one per-Session choice', async () => {
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
+        const onChange = vi.fn();
+        const source = { target: { serverId: 'home', machineId: 'devbox' }, directory: '/home/leeroy/code/happier' };
+        const renderLine = (override?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1) =>
+            renderScreen(React.createElement(SessionIsolationOutcomeLine, { serverId: null, outcome: describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, outcome }),
+                onOverrideChange: vi.fn(), projectFiles: { source, override, onChange } }));
+        const textOf = (screen: Awaited<ReturnType<typeof renderLine>>) =>
+            screen.findAllByType(Text as never).map(node => String(node.props.children)).join(' ');
+        const menuOf = (screen: Awaited<ReturnType<typeof renderLine>>) => screen.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === 'session-isolation-outcome.project-files')!;
+        const copy = await renderLine();
+        expect(textOf(copy)).toContain('machineDetailPage.projectFiles.intoFresh');
+        // After its verb phrase the sentence keeps one line beside the link (lab phone: two lines in all), and a
+        // shortened sentence is still read whole.
+        const sentence = copy.findAllByType(Text as never)
+            .find(node => String(node.props.children).includes('machineDetailPage.projectFiles.intoFresh'))!;
+        expect(sentence.props.numberOfLines).toBe(1);
+        expect(sentence.props.accessibilityLabel).toBe(String(sentence.props.children));
+        expect(textOf(copy)).not.toContain('machineDetailPage.isolation.outcome.fresh');
+        // An unset preset copies once; Run directly stays beside it.
+        expect(menuOf(copy).props.selectedId).toBe('copy_once');
+        expect(findTestInstanceByTypeWithProps(copy, TextLinkButton, { testID: 'session-isolation-outcome.link' })?.props.label)
+            .toBe('machineDetailPage.isolation.outcome.runDirectlyOnce');
+        menuOf(copy).props.onSelect('keep_both_in_sync');
+        expect(onChange).toHaveBeenLastCalledWith({ kind: 'sync', mode: 'keep_both_in_sync' });
+        const twoWay = await renderLine({ kind: 'sync', mode: 'keep_both_in_sync' });
+        expect(textOf(twoWay)).toContain('machineDetailPage.projectFiles.withFresh');
+        expect(menuOf(twoWay).props.selectedId).toBe('keep_both_in_sync');
+        // Choosing the preset's own option goes back to the default rather than pinning a copy of it.
+        menuOf(twoWay).props.onSelect('copy_once');
+        expect(onChange).toHaveBeenLastCalledWith(undefined);
+        // Git clone takes the folder's repository and current branch for this session.
+        expect(menuOf(twoWay).props.items.find((item: { id: string }) => item.id === 'git_clone')?.disabled).toBeUndefined();
+        menuOf(twoWay).props.onSelect('git_clone');
+        expect(onChange).toHaveBeenLastCalledWith({ kind: 'git_clone' });
+    });
+
+    it('offers the same Project files choice for a kept sandbox and for an explicit cloud preset, in their own words', async () => {
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const onChange = vi.fn();
+        const source = { target: { serverId: 'home', machineId: 'devbox' }, directory: '/home/leeroy/code/happier' };
+        const line = (props: PlacementProps) => renderScreen(<SessionIsolationOutcomeLine
+            serverId={null} projectFiles={{ source, override: undefined, onChange }} {...props}
+            outcome={describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, ...props })} />);
+        const menuOf = (screen: Awaited<ReturnType<typeof line>>) => screen.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === 'session-isolation-outcome.project-files');
+        const textOf = (screen: Awaited<ReturnType<typeof line>>) =>
+            screen.findAllByType(Text as never).map(node => String(node.props.children)).join(' ');
+
+        const kept = await line({ outcome: proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined });
+        expect(textOf(kept)).toContain('machineDetailPage.projectFiles.intoKept');
+        expect(textOf(kept)).not.toContain('machineDetailPage.isolation.outcome.kept');
+        menuOf(kept)!.props.onSelect('keep_both_in_sync');
+        expect(onChange).toHaveBeenLastCalledWith({ kind: 'sync', mode: 'keep_both_in_sync' });
+        const keptTwoWay = await line({ outcome: proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined,
+            projectFiles: { source, override: { kind: 'sync', mode: 'keep_both_in_sync' }, onChange } });
+        expect(textOf(keptTwoWay)).toContain('machineDetailPage.projectFiles.withKept');
+
+        // A held cloud preset runs on a new machine from it, whatever the chosen Machine's own policy says.
+        const cloud = await line({ outcome: proposeMachineIsolationOutcome(unset, 'sessions') ?? undefined,
+            placementPreset: { presetId: 'boat-node-22' }, onOverrideChange: vi.fn() });
+        expect(textOf(cloud)).toContain('machineDetailPage.projectFiles.intoNew');
+        expect(textOf(cloud)).not.toContain('machineDetailPage.isolation.outcome.directly');
+        expect(findTestInstanceByTypeWithProps(cloud, TextLinkButton, { testID: 'session-isolation-outcome.link' })).toBeFalsy();
+        menuOf(cloud)!.props.onSelect('git_clone');
+        expect(onChange).toHaveBeenLastCalledWith({ kind: 'git_clone' });
+    });
+
+    it('says the one-time override and puts the sandbox back', async () => {
+        const onOverrideChange = vi.fn();
+        const { text, link } = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions', 'directly') ?? undefined,
+            onOverrideChange });
+        expect(text).toContain('machineDetailPage.isolation.outcome.directlyOnce');
+        link?.onPress();
+        expect(onOverrideChange).toHaveBeenCalledWith(undefined);
+    });
+
+    it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {
+        const coderBase = {
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal' as const,
+            placement: 'in_place' as const,
+            copyOptionId: null,
+        };
+        const coderInPlace = await render({ remoteWorkspace: coderBase });
+        expect(coderInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspaceWithProvider');
+        expect(coderInPlace.text).not.toContain('machineDetailPage.isolation.outcome.directly');
+        expect(coderInPlace.link).toBeUndefined();
+
+        const sshInPlace = await render({
+            remoteWorkspace: {
+                ...coderBase,
+                workspaceName: 'gpu-box',
+                providerTitle: null,
+                providerPluginId: 'happier.machine.ssh',
+                isSsh: true,
+                providerGlyph: 'hard-drives' as const,
+            },
+        });
+        expect(sshInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspace');
+        expect(sshInPlace.text).not.toContain('outcomeInWorkspaceWithProvider');
+
+        const copyOnce = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'copy_once' },
+        });
+        expect(copyOnce.text).toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
+        expect(copyOnce.text).not.toContain('machineDetailPage.isolation.outcome.directly');
+
+        const gitClone = await render({
+            remoteWorkspace: {
+                ...coderBase, placement: 'copy', copyOptionId: 'git_clone',
+                gitRepository: 'acme/api', gitBranch: 'main',
+            },
+        });
+        expect(gitClone.text).toContain('newSession.remoteWorkspaceWhere.outcomeGitClone');
+
+        const oneWay = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'keep_synced' },
+        });
+        expect(oneWay.text).toContain('newSession.remoteWorkspaceWhere.outcomeOneWaySync');
+
+        const twoWay = await render({
+            remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'keep_both_in_sync' },
+        });
+        expect(twoWay.text).toContain('newSession.remoteWorkspaceWhere.outcomeTwoWaySync');
+
+        const offline = await render({
+            remoteWorkspace: coderBase,
+            offline: true,
+        });
+        expect(offline.text).toContain('machineDetailPage.isolation.outcome.offline');
+    });
+
+    it('gates useMachinePreset fetches and aligns resource_absent status reporting when remoteWorkspace is set', async () => {
+        const homeId = 'srv_remote_ws_no_preset_fetch';
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://remote-ws-outcome.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: () => Response.json({ kind: 'not_found' }),
+        });
+        onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+        const serverId = homes.homes.home!.id;
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const remoteWorkspace = {
+            workspaceName: 'qa-rws-workspace',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal' as const,
+            placement: 'in_place' as const,
+            copyOptionId: null,
+        };
+        const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
+        await renderScreen(
+            <SessionIsolationOutcomeLine
+                serverId={serverId}
+                outcome={describeSessionIsolationOutcome({ machineName: 'NLDW3-5-36-33', snapshot: stored, outcome,
+                    placementPreset: { presetId: 'node-22' }, remoteWorkspace })}
+            />,
+        );
+        expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))).toEqual([]);
+
+        const absentPresence = {
+            online: null,
+            offline: { state: 'resource_absent' as const, word: 'Removed from Coder' },
+        };
+        expect(describeSessionIsolationOutcome({
+            machineName: null,
+            snapshot: { status: 'unavailable' },
+            offline: false,
+            managedPresence: absentPresence,
+            remoteWorkspace,
+        })).toEqual({ speaks: true, kind: 'absent', text: 'Removed from Coder' });
+    });
+});

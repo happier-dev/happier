@@ -16,26 +16,35 @@ import {
 } from '@happier-dev/protocol';
 
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import {
   createPluginReloadController,
   type PluginReloadController,
 } from '@/plugins/runtime/reload/controller';
-import type {
-  ManagedProviderExplicitStartJoinInput,
-  ManagedProviderExplicitStartJoinResult,
-  ResolvedExecutablePluginRuntimeRegistry,
+import {
+  resolveExecutablePluginRuntimeRegistry,
+  type ManagedProviderExplicitStartJoinInput,
+  type ManagedProviderExplicitStartJoinResult,
+  type ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import { createPublicManagedProviderRuntimeStartOperation } from './publicManagedRuntimeStart';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { reloadConfiguration } from '@/configuration';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
+import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
+import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from '@/providers/broker/connectedServicesSource';
+import { createTeamCredentialBrokerSourceOwner } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createManagedProviderExplicitStartCustody } from './publicManagedRuntimeStart';
@@ -49,11 +58,26 @@ import { composeProviderSettingsV1, splitProviderSettingsV1 } from '@happier-dev
 import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { logger } from '@/ui/logger';
+import { preserveBrokerSourceHealthFailure } from '@/providers/broker/sourceFailure';
+import { startProviderBrokerApplicationServer } from '@/providers/broker/providerBrokerApplicationServer';
+
+async function withManagedProviderTestHome<T>(
+  options: Parameters<typeof withConfiguredDaemonTestHome>[0],
+  run: (context: { homeDir: string }) => Promise<T>,
+): Promise<T> {
+  return await withConfiguredDaemonTestHome(options, async context => {
+    // A saved Home profile supplies both halves of the Action executor's
+    // exact target, just as a signed-in daemon does in production.
+    await writeDaemonSettingsFixture(context.homeDir);
+    reloadConfiguration();
+    return await run(context);
+  });
+}
 
 it('retains the runtime startup cause in the explicit-start refusal log through the real registry', async () => {
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
   onTestFinished(() => diagnostic.mockRestore());
-  await withConfiguredDaemonTestHome({ prefix: 'managed-start-cause-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'managed-start-cause-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir, controller });
     try {
@@ -63,12 +87,120 @@ it('retains the runtime startup cause in the explicit-start refusal log through 
         request: { reason: 'explicitStartLocal', endpointTemplateIds: ['responses'] },
         purposeBindings: { v: 1, bindings: [] }, isAuthorizationCurrent: () => true,
         revalidateAuthorization: async () => true,
-      })).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+      })).rejects.toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: {
+        phase: 'providers.runtime_start', errorClass: 'Error', errorCode: null, httpStatus: null,
+      } });
       expect(diagnostic).toHaveBeenCalledWith('[Provider] Managed runtime start refused', {
         startFailureCode: 'managed_provider_start_failed',
-        startupFailure: { phase: 'runtime_start', errorClass: 'Error' },
+        startupFailure: { phase: 'runtime_start', errorClass: 'Error',
+          failureCause: { phase: 'providers.runtime_start', errorClass: 'Error', errorCode: null, httpStatus: null } },
       });
-      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('Worker must not start');
+
+      // Same real startup through broker custody, source classification and HTTP writer.
+      const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir, controller });
+      const server = await startProviderBrokerApplicationServer({
+        handler: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+        localConsumer: { authorize: () => true, request: async () => {
+          await custody.acquire({ contributionKey: 'acme.managed-run/gateway',
+            identity: { pluginId: 'acme.managed-run', localId: 'gateway' },
+            request: { reason: 'explicitStartLocal', endpointTemplateIds: ['responses'] },
+            purposeBindings: { v: 1, bindings: [] }, isAuthorizationCurrent: () => true,
+            revalidateAuthorization: async () => true,
+            operationClaim: { kind: 'providerBroker', operation: { kind: 'session', sessionId: 'member-session' } },
+            signal: new AbortController().signal,
+          }).catch(preserveBrokerSourceHealthFailure);
+          return { ok: false, reasonCode: 'resource_unavailable' };
+        } },
+      });
+      try {
+        const response = await fetch(server.localConsumerEndpointUrl! + '/v1/models');
+        const body = await response.text();
+        expect(response.status).toBe(403);
+        expect(body).toContain('provider_endpoint_unavailable');
+        expect(body).toContain('providers.runtime_start');
+        expect(body).toContain('Error');
+        expect(body).not.toContain('Worker must not start');
+      } finally { await server.close(); }
+
+    } finally { await fixture.cleanup(); }
+  });
+});
+
+it('retains request-auth acquisition causes through public Managed Start', async () => {
+  await withManagedProviderTestHome({ prefix: 'managed-start-acquisition-cause-' }, async ({ homeDir }) => {
+    const directory = join(homeDir, 'fixture');
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory, happyHomeDir: homeDir, controller,
+      physicalGateway: true });
+    try {
+      // Fail the real filesystem boundary beneath request-auth activation.
+      await writeFile(join(directory, 'request-auth'), 'The required directory is occupied by a file.');
+      const gateway = fixture.gateway!;
+      const start = createPublicManagedProviderRuntimeStartOperation({ machineId: fixture.machineId, happyHomeDir: homeDir,
+        controller, resolveSharedGateway: createMachineSharedProviderGatewayResolver({ machineId: fixture.machineId,
+          readAccountId: () => 'account', readOrigin: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }) }) });
+      const error: unknown = await start({ identity: gateway.identity,
+        contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`, connectionId: fixture.record.connectionId,
+        request: { reason: 'explicitStartLocal', endpointTemplateIds: ['api'] }, purposeBindings: gateway.purposeBindings,
+        isAuthorizationCurrent: () => true, revalidateAuthorization: async () => true,
+      }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code: 'provider_endpoint_unavailable', retryable: true, action: 'retry', failureCause: {
+        phase: 'providers.runtime_acquire', errorClass: 'Error', errorCode: 'EEXIST', httpStatus: null,
+      } });
+      expect(JSON.stringify(error)).not.toContain(directory);
+      expect(existsSync(join(gateway.directory, 'gateway-started'))).toBe(false);
+    } finally { await fixture.cleanup(); }
+  });
+});
+
+it('refuses unavailable Account authority without falling back to the daemon gateway owner', async () => {
+  await withManagedProviderTestHome({ prefix: 'managed-start-account-authority-' }, async ({ homeDir }) => {
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller, physicalGateway: true });
+    const gateway = fixture.gateway!;
+    const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir,
+      controller, accountAuthority: null });
+    try {
+      const acquisition = custody.acquire({ identity: gateway.identity,
+        contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`,
+        request: { reason: 'explicitStartLocal', endpointTemplateIds: ['api'] }, purposeBindings: gateway.purposeBindings,
+        operationClaim: { kind: 'providerBroker', operation: { kind: 'session', sessionId: 'requester-session' } },
+        signal: new AbortController().signal, isAuthorizationCurrent: () => true, revalidateAuthorization: async () => true });
+      await expect(acquisition).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+      expect(existsSync(join(gateway.directory, 'gateway-started'))).toBe(false);
+    } finally { await fixture.cleanup(); }
+  });
+});
+
+it('finishes an admitted physical gateway Start across policy drift and refuses the next Start', async () => {
+  await withManagedProviderTestHome({ prefix: 'managed-start-admission-' }, async ({ homeDir }) => {
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller, physicalGateway: true });
+    const gateway = fixture.gateway!;
+    // The real OS gateway writes this marker during runtime.start. Feature
+    // policy changes at that effect; no internal startup path is mocked.
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected configuration mutation or inspection'); };
+    const service = createProviderConnectionService({ machineId: fixture.machineId,
+      featureGate: { isEnabled: () => !existsSync(join(gateway.directory, 'gateway-started')) },
+      loadSnapshot: async () => ({ accountSettings: fixture.snapshot.settings, rawAccountSettings: {},
+        providerSettings: fixture.providerSettings, registry: fixture.contributes,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(fixture.snapshot) }),
+      updateProviderSettings: unavailable, collectDnsEvidence: unavailable, runtimeSummary: unavailable, now: () => 1,
+      resolveConnection: input => resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: input.dnsEvidence }),
+      resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+      startManagedProviderRuntime: createPublicManagedProviderRuntimeStartOperation({ machineId: fixture.machineId,
+        happyHomeDir: homeDir, controller, resolveSharedGateway: createMachineSharedProviderGatewayResolver({ machineId: fixture.machineId,
+          readAccountId: () => 'account', readOrigin: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }) }) }),
+    });
+    const start = () => service.startLocal({ action: 'startLocal', machineId: fixture.machineId,
+      contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`, connectionId: fixture.record.connectionId });
+    try {
+      await expect(start()).resolves.toMatchObject({ status: 'success', phase: 'running' });
+      const pid = Number(await readFile(join(gateway.directory, 'gateway-started'), 'utf8'));
+      expect(process.kill(pid, 0)).toBe(true);
+      await expect(start()).resolves.toMatchObject({ status: 'error', error: { code: 'provider_feature_disabled' } });
     } finally { await fixture.cleanup(); }
   });
 });
@@ -76,7 +208,7 @@ it('retains the runtime startup cause in the explicit-start refusal log through 
 it.each(['cold', 'activated'] as const)('acquires connected-account broker custody from a %s runtime without inventing a Provider Connection gateway', async (activation) => {
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
   onTestFinished(() => diagnostic.mockRestore());
-  await withConfiguredDaemonTestHome({ prefix: 'broker-operation-consumer-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'broker-operation-consumer-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller, physicalGateway: true });
@@ -113,7 +245,7 @@ it.each(['cold', 'activated'] as const)('acquires connected-account broker custo
       expect(response.status).toBe(200);
       await response.body?.cancel();
       expect(process.kill(secondPid, 0)).toBe(true);
-      expect(await custody.acquire({ ...request('team-session-two'), revalidateRetainedCurrentness: async () => false })).toBeNull();
+      await expect(custody.acquire({ ...request('team-session-two'), revalidateRetainedCurrentness: async () => false })).rejects.toMatchObject({ code: 'provider_authorization_changed' });
       expect(await waitForProcessExit(secondPid)).toBe(true);
       expect(diagnostic).toHaveBeenCalledWith(expect.any(String), {
         reasonCode: 'resource_unavailable', providerCode: 'provider_authorization_changed',
@@ -122,8 +254,32 @@ it.each(['cold', 'activated'] as const)('acquires connected-account broker custo
   });
 });
 
+it('refuses initial Home consumer admission before starting a physical gateway', async () => {
+  await withManagedProviderTestHome({ prefix: 'broker-denied-admission-' }, async ({ homeDir }) => {
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller: createPluginReloadController(), physicalGateway: true });
+    const gateway = fixture.gateway!;
+    const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir,
+      controller: gateway.controller });
+    let admissions = 0;
+    try {
+      await expect(custody.acquire({ identity: gateway.identity,
+        contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`,
+        request: { reason: 'explicitStartLocal', endpointTemplateIds: ['api'] }, purposeBindings: gateway.purposeBindings,
+        operationClaim: { kind: 'providerBroker', operation: { kind: 'execution_run', executionRunId: 'denied-run' } },
+        signal: new AbortController().signal, isAuthorizationCurrent: () => true,
+        revalidateAuthorization: async () => true,
+        // Authenticated Home admission is the network boundary; startup is real.
+        revalidateRetainedCurrentness: async () => { admissions++; return false; },
+      })).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+      expect(admissions).toBe(1);
+      await expect(readFile(join(gateway.directory, 'gateway-started'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await fixture.cleanup(); }
+  });
+});
+
 it('revalidates only the exact broker claim and Home consumer before retiring its process', async () => {
-  await withConfiguredDaemonTestHome({ prefix: 'broker-exact-currentness-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'broker-exact-currentness-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller, physicalGateway: true });
@@ -182,20 +338,20 @@ it('revalidates only the exact broker claim and Home consumer before retiring it
 it('records only closed broker and Provider reasons when source custody acquisition is refused', async ({ onTestFinished }) => {
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
   onTestFinished(() => diagnostic.mockRestore());
-  await withConfiguredDaemonTestHome({ prefix: 'broker-acquisition-diagnostic-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'broker-acquisition-diagnostic-' }, async ({ homeDir }) => {
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller: createPluginReloadController(), physicalGateway: true });
     const gateway = fixture.gateway!;
     const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir,
       controller: gateway.controller });
     try {
-      expect(await custody.acquire({ identity: gateway.identity,
+      await expect(custody.acquire({ identity: gateway.identity,
         contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`,
         request: { reason: 'explicitStartLocal', endpointTemplateIds: ['api'] }, purposeBindings: gateway.purposeBindings,
         operationClaim: { kind: 'providerBroker', operation: { kind: 'session', sessionId: 'private-session-do-not-log' } },
         signal: new AbortController().signal, isAuthorizationCurrent: () => true,
         revalidateAuthorization: async () => { throw new Error('private-upstream-body-and-secret'); },
-      })).toBeNull();
+      })).rejects.toMatchObject({ code: 'provider_connection_invalid' });
       expect(diagnostic).toHaveBeenCalledWith(expect.any(String), {
         reasonCode: 'resource_unavailable', providerCode: 'provider_connection_invalid',
       });
@@ -205,19 +361,29 @@ it('records only closed broker and Provider reasons when source custody acquisit
   });
 });
 
-it.each([2, 3])('preserves a transient Home failure at explicit Start purpose read %s and recovers the same connection', async failedRead => {
-  await withConfiguredDaemonTestHome({ prefix: 'gateway-start-home-outage-' }, async ({ homeDir }) => {
+it.each([
+  ['selection', 1, 'home_unavailable'],
+  ['admission', 2, 'home_unavailable'],
+  ['selection', 1, 'target_unavailable'],
+  ['admission', 2, 'target_unavailable'],
+] as const)('preserves an explicit Start %s refusal on read %i (%s) and recovers the same connection', async (_phase, failedRead, failure) => {
+  await withManagedProviderTestHome({ prefix: 'gateway-start-home-outage-' }, async ({ homeDir }) => {
     let reads = 0;
+    const resolvedAccounts: string[] = [];
     let unavailable = true;
     let changePurpose = () => {};
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller: createPluginReloadController(), physicalGateway: true,
       resolveAccountTarget: async target => {
         reads += 1;
-        if (unavailable && reads === failedRead) throw new PluginError({
-          code: 'project_requester_home_unavailable', retryable: true, message: 'Requester Home unavailable',
-        });
+        if (unavailable && reads === failedRead) {
+          if (failure === 'target_unavailable') return null;
+          throw new PluginError({
+            code: 'project_requester_home_unavailable', retryable: true, message: 'Requester Home unavailable',
+          });
+        }
         changePurpose();
+        if (target.kind === 'account') resolvedAccounts.push(target.account.accountId);
         return target.kind === 'account' ? { account: target.account, displayName: 'Upstream' } : null;
       },
     });
@@ -225,7 +391,8 @@ it.each([2, 3])('preserves a transient Home failure at explicit Start purpose re
     let settings = fixture.providerSettings;
     const unavailableOperation = async (): Promise<never> => { throw new Error('Unexpected configuration mutation or inspection'); };
     const service = createProviderConnectionService({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
-      loadSnapshot: async () => ({ accountSettings: fixture.snapshot.settings, rawAccountSettings: {}, providerSettings: settings, registry: fixture.contributes }),
+      loadSnapshot: async () => ({ accountSettings: fixture.snapshot.settings, rawAccountSettings: {}, providerSettings: settings, registry: fixture.contributes,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(fixture.snapshot) }),
       updateProviderSettings: unavailableOperation, collectDnsEvidence: unavailableOperation, runtimeSummary: unavailableOperation, now: () => 1,
       resolveConnection: input => resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: input.dnsEvidence }),
       resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -236,9 +403,10 @@ it.each([2, 3])('preserves a transient Home failure at explicit Start purpose re
     const start = () => service.startLocal({ action: 'startLocal', machineId: fixture.machineId,
       contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`, connectionId: fixture.record.connectionId });
     try {
-      expect(await start()).toMatchObject({ status: 'error', error: {
-        code: 'provider_catalog_unavailable', retryable: true, action: 'retry',
-      } });
+      expect(await start()).toMatchObject({ status: 'error', error: failure === 'home_unavailable'
+        ? { code: 'provider_catalog_unavailable', retryable: true, action: 'retry' }
+        : { code: 'provider_connection_invalid', retryable: false, action: 'review_connection' },
+      });
       expect(reads).toBe(failedRead);
       await expect(readFile(join(gateway.directory, 'gateway-started'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       unavailable = false;
@@ -251,13 +419,61 @@ it.each([2, 3])('preserves a transient Home failure at explicit Start purpose re
           } } },
         })) });
       };
+      // The selected policy snapshot was admitted before the binding changed.
+      expect(await start()).toMatchObject({ status: 'success', phase: 'running' });
+      const beforeNextAdmission = resolvedAccounts.length;
+      // A later request must not reuse the retained gateway's old bindings.
       expect(await start()).toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+      expect(resolvedAccounts.slice(beforeNextAdmission)).toContain('other-account');
+      // The owner retired the mismatched claim; an explicit retry can recover.
+      expect(await start()).toMatchObject({ status: 'success', phase: 'running' });
+    } finally { await fixture.cleanup(); }
+  });
+});
+
+it('rejoins one admitted Run source through real registry custody', async () => {
+  await withManagedProviderTestHome({ prefix: 'broker-run-retained-source-' }, async ({ homeDir }) => {
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller, physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1' });
+    const gateway = fixture.gateway!;
+    const source = { v: 1 as const, kind: 'connected_account' as const,
+      target: gateway.purposeBindings.bindings[0]!.target, credentialIncarnation: 'credential-row-1' };
+    const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: gateway.identity,
+      endpointTemplateId: 'api', protocol: 'openai-responses' as const };
+    const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir, controller });
+    const withRegistry: Parameters<typeof createConnectedServicesBrokerSourceOpen>[0]['withRegistry'] =
+      async read => await read(fixture.contributes);
+    const sourceOwner = createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,
+      selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect({ withRegistry,
+        resolveBindingIntentSelection: gateway.purposeBindingOwner.resolveBindingIntentSelection }),
+      openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({ withRegistry, custody,
+        resolveBindingIntentSelection: gateway.purposeBindingOwner.resolveBindingIntentSelection }),
+      openProviderConnectionSource: async () => { throw new Error('Unexpected Provider Connection source'); },
+    });
+    const request = { source, resourceId: 'resource-1', resourceRevision: 7,
+      brokerMachineId: fixture.machineId, operation: { kind: 'execution_run' as const, executionRunId: 'retained-run' },
+      application, sourceRevision: 'source-revision-1', signal: new AbortController().signal };
+    const invoke = async (opened: Awaited<ReturnType<typeof sourceOwner.acquire>>) => {
+      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      if (!opened.ok) throw new Error('Expected admitted source');
+      const response = await opened.projection.access.request({ method: 'POST', pathAndQuery: '/v1/responses',
+        body: new TextEncoder().encode(JSON.stringify({ model: 'example', input: 'hello' })) });
+      expect(response.status).toBe(200);
+      return opened;
+    };
+    try {
+      const first = await invoke(await sourceOwner.acquire(request));
+      const joined = await invoke(await sourceOwner.acquire(request));
+      await joined.projection.cleanup();
+      await first.projection.cleanup();
+      await sourceOwner.retireOperation({ operation: request.operation, application });
     } finally { await fixture.cleanup(); }
   });
 });
 
 it('G1 releases only the deleted connection explicit Start claim through retained custody', async () => {
-  await withConfiguredDaemonTestHome({ prefix: 'gateway-delete-retention-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'gateway-delete-retention-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller, physicalGateway: true });
@@ -286,7 +502,8 @@ it('G1 releases only the deleted connection explicit Start claim through retaine
       accountProviderActionExecute: request => accountExecute(request, { surface: 'cli' }),
       loadSnapshot: async () => {
         if (!catalogAvailable) throw new Error('Account catalog temporarily unavailable');
-        return { accountSettings: fixture.snapshot.settings, rawAccountSettings: {}, providerSettings, registry: fixture.contributes };
+        return { accountSettings: fixture.snapshot.settings, rawAccountSettings: {}, providerSettings, registry: fixture.contributes,
+          savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(fixture.snapshot) };
       }, updateProviderSettings: unavailable, collectDnsEvidence: unavailable, runtimeSummary: unavailable, now: () => 2,
       resolveConnection: input => resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: input.dnsEvidence }),
       resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -317,8 +534,38 @@ it('G1 releases only the deleted connection explicit Start claim through retaine
   });
 });
 
+async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>) {
+  const gateway = fixture.gateway!;
+  const admitted = await createRuntimeProviderSpawnAuthorizationAttempt({
+    selection: { v: 1, updatedAt: 1, ref: {
+      agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: 'example',
+    } },
+    machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId, lease: fixture.lease,
+    getAccountSettingsSnapshot: () => fixture.snapshot,
+    resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+    materializationBaseDir: fixture.happyHomeDir,
+  });
+  if (!admitted.ok) throw new Error(`Fixture Gateway admission refused: ${admitted.error.code}`);
+  try {
+    const binding = admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
+    if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
+    const { deployment } = binding;
+    return {
+      application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+        endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
+      source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
+        expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
+        expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+          implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+          purposeBindings: deployment.purposeBindings }) },
+    };
+  } finally {
+    admitted.attempt.cleanupOnFailure();
+  }
+}
+
 it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained consumers through %s custody without changing native access or replaying input', async recovery => {
-  await withConfiguredDaemonTestHome({ prefix: 'gateway-outage-recovery-' }, async ({ homeDir }) => {
+  await withManagedProviderTestHome({ prefix: 'gateway-outage-recovery-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       controller, physicalGateway: true, holdResponseForInput: 'interrupted input' });
@@ -326,8 +573,6 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
     const identity = gateway.identity;
     const contributionKey = `${identity.pluginId}/${identity.localId}`;
     const declaration = fixture.contributes.providersByContributionKey.get(contributionKey)!.definition;
-    const managedRuntime = declaration.managedRuntime!;
-    const purposeBindings = gateway.purposeBindings;
     let admitted = true;
     const signal = new AbortController().signal;
     const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir, controller });
@@ -340,12 +585,6 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
       }, resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
       modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation'); },
     });
-    const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: identity,
-      endpointTemplateId: 'api', protocol: 'openai-responses' as const };
-    const source = { kind: 'account_connection' as const, connectionId: fixture.record.connectionId,
-      expectedConnectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint,
-      expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: identity,
-        managedRuntime, purposeBindings }) };
     const open = createAccountConnectionManagedConsumerSourceOpen({ homeId: 'home', accountId: 'account', machineId: fixture.machineId,
       custody, expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey!, getAccountSettingsSnapshot: () => fixture.snapshot,
       withRegistry: async read => await read(fixture.contributes), resolveBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -357,7 +596,8 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected configuration mutation or runtime inspection'); };
     const service = createProviderConnectionService({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
       loadSnapshot: async () => ({ accountSettings: fixture.snapshot.settings, rawAccountSettings: {},
-        providerSettings: fixture.providerSettings, registry: fixture.contributes }),
+        providerSettings: fixture.providerSettings, registry: fixture.contributes,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(fixture.snapshot) }),
       updateProviderSettings: unavailable, collectDnsEvidence: unavailable, runtimeSummary: unavailable, now: () => 1,
       resolveConnection: input => resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: input.dnsEvidence }),
       resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -368,6 +608,7 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
     const consumers: { cleanup(): Promise<void> }[] = [];
     const opened: NonNullable<Awaited<ReturnType<typeof open>>>[] = [];
     try {
+      const { source, application } = await admitGatewayConsumer(fixture);
       const attach = async (sessionId: string, sourceSignal = signal) => {
         const request = { source, application, consumer: { kind: 'session' as const, sessionId }, consumerMachineId: fixture.machineId };
         let access = await open({ ...request, signal: sourceSignal });
@@ -408,7 +649,7 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
       process.kill(originalPid, 'SIGTERM');
       expect(await waitForProcessExit(originalPid)).toBe(true);
       const interruptedResponse = await interrupted;
-      expect(interruptedResponse.status).toBe(403);
+      expect(interruptedResponse.status).toBe(503);
       expect(JSON.parse(interruptedResponse.body)).toMatchObject({
         error: { type: 'permission_error', code: 'broker_unavailable' },
       });
@@ -433,12 +674,93 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
         'first input', 'fresh input one', 'fresh input two', 'interrupted input',
       ]);
       admitted = false;
+      await custody.revalidateRetainedClaims();
       expect((await read('withdrawn input')).status).toBe(403);
       expect(await readFile(processFile, 'utf8')).toBe(String(replacementPid));
     } finally {
       await Promise.all(consumers.map(consumer => consumer.cleanup()));
       await Promise.all(opened.map(access => access.retire()));
       await fixture.cleanup();
+    }
+  });
+});
+
+it('finishes an in-flight physical response when the admitted job ends, then refuses the next request', async () => {
+  await withManagedProviderTestHome({ prefix: 'gateway-inflight-withdrawal-' }, async ({ homeDir }) => {
+    let releaseBody: () => void = () => undefined;
+    const bodyReleased = new Promise<void>(resolve => { releaseBody = resolve; });
+    let upstreamRequests = 0;
+    const upstream = createServer(async (request, response) => {
+      for await (const _chunk of request) { /* drain the actual upstream request */ }
+      upstreamRequests++;
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.write('first ');
+      await bodyReleased;
+      response.end('second');
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Missing upstream HTTP boundary');
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller, physicalGateway: true, upstreamUrl: `http://127.0.0.1:${address.port}/v1/responses` });
+    const gateway = fixture.gateway!;
+    const identity = gateway.identity;
+    const declaration = fixture.contributes.providersByContributionKey.get(`${identity.pluginId}/${identity.localId}`)!.definition;
+    const signal = new AbortController().signal;
+    const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir, controller });
+    const models = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, happyHomeDir: homeDir,
+      featureGate: { isEnabled: () => true }, registry: fixture.contributes, getAccountSettingsSnapshot: () => fixture.snapshot,
+      acquireRuntimeLease: async () => {
+        const lease = controller.tryAcquireRuntimeRegistry();
+        if (!lease) throw new Error('Expected serving fixture registry');
+        return lease;
+      }, resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+      modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation'); },
+    });
+    let admitted = true;
+    const open = createAccountConnectionManagedConsumerSourceOpen({ homeId: 'home', accountId: 'account', machineId: fixture.machineId,
+      custody, expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey!, getAccountSettingsSnapshot: () => fixture.snapshot,
+      withRegistry: async read => await read(fixture.contributes), resolveBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+      admitConsumer: async () => admitted,
+      projectModels: request => models.projectModelsForAccount(request, { getAccountSettingsSnapshot: () => fixture.snapshot,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent, signal, isCurrent: () => admitted }),
+    });
+    const { source, application } = await admitGatewayConsumer(fixture);
+    const access = await open({ source, application, consumer: { kind: 'session', sessionId: 'inflight-session' },
+      consumerMachineId: fixture.machineId, signal });
+    if (!access) throw new Error('Expected admitted gateway consumer');
+    const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl: access.access.endpointUrl('api')!,
+      credentialTransport: declaration.credential!.transports[0]!, request: async request => await access.revalidate(request.signal)
+        ? { ok: true, response: await access.access.request(request) } : { ok: false, reasonCode: 'resource_forbidden' } });
+    try {
+      const first = await fetch(`${consumer.endpointUrl}/responses`, { method: 'POST',
+        headers: { authorization: consumer.renderedCredential, 'content-type': 'application/json' },
+        body: JSON.stringify({ input: 'in flight' }) });
+      expect(first.status).toBe(200);
+      const reader = first.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first ');
+      expect(upstreamRequests).toBe(1);
+      admitted = false;
+      expect(await custody.revalidateRetainedClaims()).toBe(0);
+      const refused = await fetch(`${consumer.endpointUrl}/responses`, { method: 'POST',
+        headers: { authorization: consumer.renderedCredential, 'content-type': 'application/json' },
+        body: JSON.stringify({ input: 'after withdrawal' }) });
+      expect(refused.status).toBe(403);
+      expect(upstreamRequests).toBe(1);
+      const pid = Number(await readFile(join(gateway.directory, 'gateway-started'), 'utf8'));
+      expect(process.kill(pid, 0)).toBe(true);
+      releaseBody();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('second');
+      expect((await reader.read()).done).toBe(true);
+    } finally {
+      releaseBody();
+      await consumer.cleanup();
+      await access.retire();
+      await fixture.cleanup();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
     }
   });
 });
@@ -494,10 +816,11 @@ function managedServices(): ManagedServices {
       remove: unavailable,
     }),
     supervise: unavailable,
+    observeWorkload: unavailable,
   });
 }
 
-function runtimeRegistry(input: Readonly<{
+async function runtimeRegistry(input: Readonly<{
   pluginId: string;
   localId: string;
   runtime: ManagedProviderRuntime;
@@ -511,8 +834,11 @@ function runtimeRegistry(input: Readonly<{
   runManagedProviderExplicitStart?: (
     operation: ManagedProviderExplicitStartJoinInput,
   ) => Promise<ManagedProviderExplicitStartJoinResult>;
-}>): ResolvedExecutablePluginRuntimeRegistry {
+}>): Promise<ResolvedExecutablePluginRuntimeRegistry> {
+  const base = await resolveExecutablePluginRuntimeRegistry({ pluginIds: [], contributes: createResolvedContributionRegistry({}) });
+  onTestFinished(() => base.dispose());
   return {
+    ...base,
     declarationContributes: createResolvedContributionRegistry({}),
     claimReleaseLessDeclarations: async () => undefined,
     projectManagedServices: createManagedServicesOwner({
@@ -531,6 +857,7 @@ function runtimeRegistry(input: Readonly<{
       uiRenderersV2: Object.freeze([]),
       uiTranslationsV2: Object.freeze([]),
       activationTargets: Object.freeze([]),
+      backupDestinations: Object.freeze([]),
       catalogEntriesById: Object.freeze({}),
       agentDefinitionsById: new Map(),
       pluginDiagnosticsByPluginId: Object.freeze({}),
@@ -601,11 +928,13 @@ describe('public managed Provider explicit-start production operation', () => {
     };
     const serviceDispose = vi.fn(async () => undefined);
     const service = managedServiceHandle(serviceDispose);
+    let policyAllowsStart = true;
     const start = vi.fn<ManagedProviderRuntime['start']>(async (request) => {
       expect(request).toEqual({
         reason: 'explicitStartLocal',
         endpointTemplateIds: ['chat'],
       });
+      policyAllowsStart = false;
       return Object.freeze({
         service,
         endpoints: Object.freeze([Object.freeze({
@@ -656,7 +985,7 @@ describe('public managed Provider explicit-start production operation', () => {
         await disposable.dispose();
       }
     });
-    const registry = runtimeRegistry({
+    const registry = await runtimeRegistry({
       pluginId,
       localId,
       runtime,
@@ -682,6 +1011,8 @@ describe('public managed Provider explicit-start production operation', () => {
       controller,
     });
 
+    const admitStart = vi.fn(async (signal?: AbortSignal) => policyAllowsStart
+      && (operationSignal === undefined || (signal === operationSignal && !signal.aborted)));
     await expect(startExplicit({
       contributionKey: `${pluginId}/${localId}`,
       identity: Object.freeze({ pluginId, localId }),
@@ -691,10 +1022,10 @@ describe('public managed Provider explicit-start production operation', () => {
       }),
       purposeBindings,
       isAuthorizationCurrent: () => true,
-      revalidateAuthorization: async (signal) => operationSignal === undefined
-        || (signal === operationSignal && !signal.aborted),
+      revalidateAuthorization: admitStart,
     })).resolves.toEqual({ status: 'running' });
 
+    expect(admitStart).toHaveBeenCalledOnce();
     expect(start).toHaveBeenCalledOnce();
     expect(acquireRuntime).toHaveBeenCalledTimes(2);
     expect(createInvocationServices).toHaveBeenCalledWith(expect.objectContaining({
@@ -820,7 +1151,7 @@ describe('public managed Provider explicit-start production operation', () => {
       runtimeDisposables.push(disposable);
       return disposable;
     });
-    const registry = runtimeRegistry({
+    const registry = await runtimeRegistry({
       pluginId,
       localId,
       runtime: acquiredRuntime.runtime,
@@ -920,7 +1251,7 @@ describe('public managed Provider explicit-start production operation', () => {
       runtimeDisposables.push(disposable);
       return disposable;
     });
-    const registry = runtimeRegistry({
+    const registry = await runtimeRegistry({
       pluginId,
       localId,
       runtime: acquiredRuntime.runtime,
@@ -979,7 +1310,7 @@ describe('public managed Provider explicit-start production operation', () => {
   it('uses the admitted registry lease instead of reacquiring a replacement generation', async () => {
     const pluginId = 'acme.provider.generation-atomic';
     const localId = 'managed';
-    const createGeneration = (generation: string) => {
+    const createGeneration = async (generation: string) => {
       const serviceDispose = vi.fn(async () => undefined);
       const service = managedServiceHandle(serviceDispose);
       const start = vi.fn<ManagedProviderRuntime['start']>(async () => Object.freeze({
@@ -1015,7 +1346,7 @@ describe('public managed Provider explicit-start production operation', () => {
         disposables.push(disposable);
         return disposable;
       });
-      const registry = runtimeRegistry({
+      const registry = await runtimeRegistry({
         pluginId,
         localId,
         runtime,
@@ -1035,8 +1366,8 @@ describe('public managed Provider explicit-start production operation', () => {
       return { registry, start };
     };
 
-    const admitted = createGeneration('G');
-    const replacement = createGeneration('H');
+    const admitted = await createGeneration('G');
+    const replacement = await createGeneration('H');
     const controller = createPluginReloadController();
     await controller.adoptPreparedRuntimeRegistry({
       registry: admitted.registry,
@@ -1082,7 +1413,7 @@ describe('public managed Provider explicit-start production operation', () => {
   it('maps a permanently unavailable managed runtime to the existing restore-plugin Provider outcome', async () => {
     const pluginId = 'acme.provider.missing-runtime';
     const localId = 'managed';
-    const registry = runtimeRegistry({
+    const registry = await runtimeRegistry({
       pluginId,
       localId,
       runtime: Object.freeze({ start: vi.fn() }),
@@ -1173,7 +1504,7 @@ describe('public managed Provider explicit-start production operation', () => {
       authorizationCurrent = false;
       return disposable;
     });
-    const registry = runtimeRegistry({
+    const registry = await runtimeRegistry({
       pluginId,
       localId,
       runtime: acquiredRuntime.runtime,

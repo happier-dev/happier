@@ -1,66 +1,23 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactTestInstance } from 'react-test-renderer';
+import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
-import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
-import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
+import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
-import { createUseSettingMutableMockFromReader } from '@/dev/testkit/mocks/storage';
+import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import type { ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+const COMMIT_MESSAGE_RUNNER = { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } } satisfies LlmTaskRunnerConfigV1;
+const HOME_IDENTITY = 'srv_source_control_target';
 
-const {
-    setScmCommitStrategy,
-    setExplainChanges,
-    setPrepareAfterTurn,
-    setScmGitRepoPreferredBackend,
-    setScmRemoteConfirmPolicy,
-    setScmPushRejectPolicy,
-    setScmDefaultDiffModeByBackend,
-    setFilesDiffSyntaxHighlightingMode,
-    setFilesDiffRendererMode,
-    setFilesDiffPresentationStyle,
-    setFilesChangedFilesRowDensity,
-    setShowLineNumbers,
-    setShowLineNumbersInToolViews,
-    setWrapLinesInDiffs,
-    setScmCommitMessageGeneratorEnabled,
-    setScmCommitMessageGeneratorBackendId,
-    setScmCommitMessageGeneratorInstructions,
-    routerPush,
-    daemonProjectionRequest,
-    daemonProjectionState,
-    setFilesImageBackgroundByKind,
-    imageBackgroundState,
-} = vi.hoisted(() => ({
-    setFilesImageBackgroundByKind: vi.fn(),
-    imageBackgroundState: { value: {} as Readonly<Record<string, string>> },
-    setScmCommitStrategy: vi.fn(),
-    setExplainChanges: vi.fn(),
-    setPrepareAfterTurn: vi.fn(),
-    setScmGitRepoPreferredBackend: vi.fn(),
-    setScmRemoteConfirmPolicy: vi.fn(),
-    setScmPushRejectPolicy: vi.fn(),
-    setScmDefaultDiffModeByBackend: vi.fn(),
-    setFilesDiffSyntaxHighlightingMode: vi.fn(),
-    setFilesDiffRendererMode: vi.fn(),
-    setFilesDiffPresentationStyle: vi.fn(),
-    setFilesChangedFilesRowDensity: vi.fn(),
-    setShowLineNumbers: vi.fn(),
-    setShowLineNumbersInToolViews: vi.fn(),
-    setWrapLinesInDiffs: vi.fn(),
-    setScmCommitMessageGeneratorEnabled: vi.fn(),
-    setScmCommitMessageGeneratorBackendId: vi.fn(),
-    setScmCommitMessageGeneratorInstructions: vi.fn(),
-    routerPush: vi.fn(),
-    daemonProjectionRequest: vi.fn(),
-    daemonProjectionState: {
-        current: {
-            phase: 'unsupported',
-            inputs: null,
-        } as Readonly<Record<string, unknown>>,
-    },
-}));
+const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }));
+const imageBackgroundState: { value: ImageBackgroundByKind } = { value: {} };
 
 type FilesDiffPresentationStyleValue = 'split' | 'unified' | undefined;
 
@@ -77,37 +34,10 @@ installSettingsViewCommonModuleMocks({
         usePathname: () => '/settings/source-control',
         useLocalSearchParams: () => searchParamsState.value,
     }),
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useSettingMutable: createUseSettingMutableMockFromReader((name) => {
-                if (name === 'scm.diffSummary.enabled') return [false, setExplainChanges];
-                if (name === 'scm.diffSummary.prefetch') return [false, setPrepareAfterTurn];
-                if (name === 'scm.diffSummary.modelProfileOverride') return ['', vi.fn()];
-                if (name === 'scmCommitStrategy') return ['atomic', setScmCommitStrategy];
-                if (name === 'scmGitRepoPreferredBackend') return [scmGitRepoPreferredBackendValue, setScmGitRepoPreferredBackend];
-                if (name === 'scmGitRepoPreferredBackendQualifiedId') return [scmGitRepoPreferredBackendQualifiedIdValue, vi.fn()];
-                if (name === 'scmRemoteConfirmPolicy') return [scmRemoteConfirmPolicyValue, setScmRemoteConfirmPolicy];
-                if (name === 'scmPushRejectPolicy') return ['prompt_fetch', setScmPushRejectPolicy];
-                if (name === 'scmDefaultDiffModeByBackend') return [{}, setScmDefaultDiffModeByBackend];
-                if (name === 'filesDiffSyntaxHighlightingMode') return [filesDiffSyntaxHighlightingModeValue, setFilesDiffSyntaxHighlightingMode];
-                if (name === 'filesDiffRendererMode') return ['pierre', setFilesDiffRendererMode];
-                if (name === 'filesDiffPresentationStyle') return [filesDiffPresentationStyleValue, setFilesDiffPresentationStyle];
-                if (name === 'filesChangedFilesRowDensity') return ['comfortable', setFilesChangedFilesRowDensity];
-                if (name === 'showLineNumbers') return [true, setShowLineNumbers];
-                if (name === 'showLineNumbersInToolViews') return [false, setShowLineNumbersInToolViews];
-                if (name === 'wrapLinesInDiffs') return [false, setWrapLinesInDiffs];
-                if (name === 'scmCommitMessageGeneratorEnabled') return [true, setScmCommitMessageGeneratorEnabled];
-                if (name === 'scmCommitMessageGeneratorBackendId') return [DEFAULT_AGENT_ID, setScmCommitMessageGeneratorBackendId];
-                if (name === 'scmCommitMessageGeneratorInstructions') return ['', setScmCommitMessageGeneratorInstructions];
-                return [null, vi.fn()];
-            }),
-            useLocalSettingMutable: ((name: string) => name === 'filesImageBackgroundByKind'
-                ? [imageBackgroundState.value, setFilesImageBackgroundByKind] : [undefined, vi.fn()]) as never,
-        });
-    },
+    storage: 'real',
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        const defaultText = createTextModuleMock();
         return createTextModuleMock({
             translate: (key, params) => {
                 if (key === 'settingsSourceControl.backends.defaultDiffItemTitle') {
@@ -116,69 +46,14 @@ installSettingsViewCommonModuleMocks({
                 if (key === 'settingsSourceControl.commitMessageGenerator.backendItemTitle') {
                     return `settingsSourceControl.commitMessageGenerator.backendItemTitle:${String(params?.backendId ?? '')}`;
                 }
+                if (key === 'settingsSourceControl.page.routing.waiting') {
+                    return defaultText.t(key, params);
+                }
                 return key;
             },
         });
     },
 });
-
-vi.mock('@/agents/catalog/catalog', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/agents/catalog/catalog')>()),
-    DEFAULT_AGENT_ID: 'codex',
-}));
-
-vi.mock('@/agents/registry/registryCore', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/agents/registry/registryCore')>()),
-    DEFAULT_AGENT_ID: 'codex',
-}));
-
-// The segmented control is asserted through the props its row hands it.
-vi.mock('@/components/ui/navigation/SegmentedTabBar', () => ({ SegmentedTabBar: 'SegmentedTabBar' }));
-
-vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
-    useDaemonMergedProjectionInputs: (params: unknown) => {
-        daemonProjectionRequest(params);
-        return daemonProjectionState.current;
-    },
-}));
-
-vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => ({
-        selectedTarget: { serverIdentityId: 'identity-target', machineId: 'machine-target' },
-        candidates: [{
-            target: { serverIdentityId: 'identity-target', machineId: 'machine-target' },
-            displayName: 'Machine Target',
-            serverLabel: 'Server Target',
-            availability: 'online',
-            observation: 'live',
-            observedAt: 1,
-        }],
-        pickerRows: [],
-        state: {
-            kind: 'online',
-            target: { serverIdentityId: 'identity-target', machineId: 'machine-target' },
-            machine: {
-                target: { serverIdentityId: 'identity-target', machineId: 'machine-target' },
-                displayName: 'Machine Target',
-                serverLabel: 'Server Target',
-                availability: 'online',
-                observation: 'live',
-                observedAt: 1,
-            },
-        },
-        canExecute: true,
-        selectTarget: vi.fn(),
-        clearTarget: vi.fn(),
-        resolveExecutionTarget: () => ({
-            target: { serverIdentityId: 'identity-target', machineId: 'machine-target' },
-            serverId: 'server-target',
-            machine: { id: 'machine-target' },
-        }),
-    }),
-}));
-
-
-
 
 type SegmentedControlProps = Readonly<{
     tabs: ReadonlyArray<Readonly<{ id: string; label: string }>>;
@@ -188,23 +63,233 @@ type SegmentedControlProps = Readonly<{
 }>;
 
 /** The segmented control a page row carries (`SegmentedChoiceItem` renders it as the row's control). */
-function segmentedControl(row: { props: Record<string, any>; type?: unknown; findAll?: (predicate: (node: any) => boolean) => any[] } | null): SegmentedControlProps {
-    // The title lookup may land on the `SegmentedChoiceItem` wrapper; its rendered row carries the control.
-    const item = row?.props.rightElement ? row : row?.findAll?.((node) => node.props.rightElement?.props?.tabs)[0] ?? row;
-    const control = item?.props.rightElement?.props as SegmentedControlProps | undefined;
-    if (!control?.tabs) throw new Error('row has no segmented control');
-    return control;
+function segmentedControl(row: ReactTestInstance | null): SegmentedControlProps {
+    const item = row?.props.rightElement ? row : row?.findAll(node => React.isValidElement(node.props.rightElement))[0];
+    const control = item?.props.rightElement;
+    if (!React.isValidElement<SegmentedControlProps>(control) || !Array.isArray(control.props.tabs)) {
+        throw new Error('row has no segmented control');
+    }
+    return control.props;
 }
 
-// Load real screen owners after boundary setup, outside behavior deadlines.
+// Home HTTP and daemon Socket RPC are the boundaries; settings, selection, projection and Actions stay real.
+const { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { storage } = await import('@/sync/domains/state/storage');
+const { settingsParse } = await import('@/sync/domains/settings/settings');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry, readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+const { standardCleanup } = await import('@/dev/testkit/cleanup/standardCleanup');
+const machine = createMachineFixture({ id: 'machine-target', activeAt: Date.now(), presenceProtocolVersion: 1,
+    metadata: createMachineMetadataFixture({ displayName: 'Machine Target', host: 'target.local', platform: 'linux' }) });
+const rpc = createProviderSettingsHarness({ machines: [machine] });
+installProviderSettingsRpcBoundary(rpc);
+const account = createProviderSettingsAccountHarness();
+let projection: PluginProjectionV2 | null = null;
+let projectionPending = false;
+let projectionFailure = false;
+let accountRestored = false;
+
+function viewSettings() {
+    return settingsParse({ ...storage.getState().settings,
+        'scm.diffSummary.enabled': false, 'scm.diffSummary.prefetch': false, 'scm.diffSummary.runnerV1': null,
+        scmCommitStrategy: 'atomic', scmGitRepoPreferredBackend: scmGitRepoPreferredBackendValue,
+        scmGitRepoPreferredBackendQualifiedId: scmGitRepoPreferredBackendQualifiedIdValue,
+        scmRemoteConfirmPolicy: scmRemoteConfirmPolicyValue, scmPushRejectPolicy: 'prompt_fetch',
+        scmDefaultDiffModeByBackend: {}, filesDiffSyntaxHighlightingMode: filesDiffSyntaxHighlightingModeValue,
+        filesDiffRendererMode: 'pierre', filesDiffPresentationStyle: filesDiffPresentationStyleValue,
+        filesChangedFilesRowDensity: 'comfortable', showLineNumbers: true, showLineNumbersInToolViews: false,
+        wrapLinesInDiffs: false, scmCommitMessageGeneratorEnabled: true,
+        scmCommitMessageGeneratorRunnerV1: COMMIT_MESSAGE_RUNNER, scmCommitMessageGeneratorInstructions: '',
+    });
+}
+
+async function restoreViewAccount() {
+    if (accountRestored) return;
+    await account.restore({ currentAccount: true, serverIdentityId: HOME_IDENTITY, machines: [machine], settings: viewSettings() });
+    await account.selectMachine(account.serverId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl);
+    accountRestored = true;
+}
+
+async function primeRetainedProjection(value: PluginProjectionV2) {
+    projection = value;
+    await restoreViewAccount();
+    await loadDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,
+        accountLifetime: captureActiveServerAccountScopeLifetime(), sections: 'complete' });
+    projectionPending = true;
+    publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId: account.serverId }, 'authority');
+}
+
+async function renderView(element: React.ReactElement) {
+    await restoreViewAccount();
+    storage.getState().applyLocalSettings({ filesImageBackgroundByKind: imageBackgroundState.value });
+    const screen = await renderSettingsScreen(element);
+    if (!projectionPending && !projectionFailure && screen.findRowByTitle('settingsSourceControl.page.commitStrategy.title')) await vi.waitFor(() => {
+        expect(readObservedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,
+            accountLifetime: captureActiveServerAccountScopeLifetime() })?.kind).toBe(projection ? 'ready' : 'unsupported');
+    });
+    return screen;
+}
+
+afterEach(async () => {
+    standardCleanup();
+    clearDaemonMergedProjectionCacheForTests();
+    await account.reset();
+});
+
 const { SourceControlSettingsView } = await import('./SourceControlSettingsView');
 const { Item } = await import('@/components/ui/lists/Item');
+const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+const { LLM_TASK_RUNNER_AUTO_OPTION_ID } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
 
 describe('SourceControlSettingsView', () => {
+    it('keeps off-Home commit repair from writing the active Account identity', async () => {
+        await restoreViewAccount();
+        const { GitIdentitySetting } = await import('./GitIdentitySetting');
+        const onSaved = vi.fn(async () => {});
+        const screen = await renderView(<GitIdentitySetting presentation="commit" serverId="another-home"
+            initialValue={{ name: 'Alex Hosting', email: 'alex@hosting.test' }} onSaved={onSaved} />);
+        try {
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
+            expect(storage.getState().settings.scmGitIdentity).toBeNull();
+            expect(onSaved).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+    it('repairs a missing commit identity with hosting prefill through the same Settings Action before continuing', async () => {
+        await restoreViewAccount();
+        const { GitIdentitySetting } = await import('./GitIdentitySetting');
+        const continueCommit = vi.fn(async () => {
+            expect(storage.getState().settings.scmGitIdentity).toEqual({ name: 'Alex Hosting', email: 'alex@hosting.test' });
+        });
+        const screen = await renderView(<GitIdentitySetting presentation="commit"
+            initialValue={{ name: 'Alex Hosting', email: 'alex@hosting.test' }} onSaved={continueCommit} />);
+        try {
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.name')!.props.value).toBe('Alex Hosting');
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.email')!.props.value).toBe('alex@hosting.test');
+            expect(storage.getState().settings.scmGitIdentity).toBeNull();
+            await act(async () => screen.findByTestId('settings.sourceControl.gitIdentity.email')!.props.onChangeText(''));
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
+            await act(async () => screen.findByTestId('settings.sourceControl.gitIdentity.email')!.props.onChangeText('alex@hosting.test'));
+            await act(async () => screen.findByTestId('settings.sourceControl.gitIdentity.name')!.props.onChangeText('<invalid>'));
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
+            await act(async () => screen.findByTestId('settings.sourceControl.gitIdentity.name')!.props.onChangeText('Alex Hosting'));
+            await screen.pressByTestIdAsync('settings.sourceControl.gitIdentity.save');
+            await vi.waitFor(() => expect(continueCommit).toHaveBeenCalledOnce());
+        } finally { await screen.unmount(); }
+    });
+    it('saves both Git identity fields together and allows clearing the preference', async () => {
+        await restoreViewAccount();
+        const screen = await renderView(<SourceControlSettingsView />);
+        try {
+            const name = screen.findByTestId('settings.sourceControl.gitIdentity.name');
+            const email = screen.findByTestId('settings.sourceControl.gitIdentity.email');
+            expect(name).not.toBeNull();
+            expect(email).not.toBeNull();
+            await act(async () => {
+                name!.props.onChangeText('Alex Example');
+                email!.props.onChangeText('alex@example.test');
+            });
+            expect(storage.getState().settings.scmGitIdentity).toBeNull();
+            await screen.pressByTestIdAsync('settings.sourceControl.gitIdentity.save');
+            await vi.waitFor(() => expect(storage.getState().settings.scmGitIdentity).toEqual({
+                name: 'Alex Example', email: 'alex@example.test',
+            }));
+            await act(async () => {
+                screen.findByTestId('settings.sourceControl.gitIdentity.name')!.props.onChangeText('');
+                screen.findByTestId('settings.sourceControl.gitIdentity.email')!.props.onChangeText('');
+            });
+            await screen.pressByTestIdAsync('settings.sourceControl.gitIdentity.save');
+            await vi.waitFor(() => expect(storage.getState().settings.scmGitIdentity).toBeNull());
+        } finally { await screen.unmount(); }
+    });
+    it('discovers the Review quality preference through the Settings Action', async () => {
+        await restoreViewAccount();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const scope = storage.getState().settingsScope!;
+        const result = await createDefaultActionExecutor().execute('settings.list', {
+            pageId: 'sourceControl',
+        }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+        expect(result).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+            expect.objectContaining({ anchor: 'sourceControl.reviewQualityAggregation', readable: true, writable: true,
+                allowedValues: ['lowest', 'median'] }),
+        ]) } });
+    });
+
+    it('shows why changing the Review quality preference is refused when the Settings Action is off', async () => {
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        await account.restore({ currentAccount: true, serverIdentityId: HOME_IDENTITY, machines: [machine], settings: {
+            ...viewSettings(), reviewQualityAggregation: 'lowest', actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
+            }),
+        } });
+        accountRestored = true;
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert');
+        const screen = await renderView(<SourceControlSettingsView />);
+        try {
+            await screen.pressByTestIdAsync('settings.sourceControl.reviewQualityAggregation:median');
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+            expect(storage.getState().settings.reviewQualityAggregation).toBe('lowest');
+        } finally {
+            await screen.unmount();
+            alert.mockRestore();
+        }
+    });
+
+    it('changes the open Review Host from the lowest score to the median through the mounted Settings control', async () => {
+        const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
+            import('@/components/reviews/detail/ReviewDetailHost'),
+            import('@/components/reviews/detail/ReviewDetailView'),
+        ]);
+        const artifact: DecryptedArtifact = {
+            id: 'quality-review', title: 'Quality Review', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId: 'quality-review', title: 'Quality Review' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: ['a', 'b'], runs: [], reviewerQuality: [
+                    { reviewerId: 'a', score: 1, rationale: 'Problems remain' },
+                    { reviewerId: 'b', score: 5, rationale: 'Ready' },
+                ] }] }),
+            access: 'owner', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        };
+        const screen = await renderView(<>
+            <SourceControlSettingsView />
+            <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />
+        </>);
+        const readQuality = () => screen.tree.findByType(ReviewDetailView).props.quality;
+        expect(readQuality()).toMatchObject({ aggregation: 'lowest', score: 1 });
+        await screen.pressByTestIdAsync('settings.sourceControl.reviewQualityAggregation:median');
+        await vi.waitFor(() => {
+            expect(storage.getState().settings.reviewQualityAggregation).toBe('median');
+            expect(readQuality()).toMatchObject({ aggregation: 'median', score: 3 });
+        });
+    });
+
+    it('keeps contributed resource opening available with SCM writes disabled', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'scm.writeOperations');
+        try {
+            const screen = await renderView(
+                <AppShellPluginUiProjectionValueProvider value={{
+                    pluginUiProjection: createPluginUiResourceProjection(), pluginBrowserProjection: null,
+                    phase: 'current', interactionEnabled: true, machineId: 'machine-1', serverId: 'server-1', platform: 'web',
+                    accountLifetime: null, clientExecutableActivation: { status: 'ready' },
+                    reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+                }}>
+                    <SourceControlSettingsView />
+                </AppShellPluginUiProjectionValueProvider>,
+            );
+            expect(screen.findRowByTitle('sessionGitPullRequest.settings.resourceOpenTitle')).not.toBeNull();
+            expect(screen.findRowByTitle('settingsSourceControl.remoteConfirmation.confirmBeforePushing.title')).toBeNull();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
     it('keeps the Files editor reachable without exposing SCM-write controls when SCM writes are disabled', async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'scm.writeOperations');
         try {
-            const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+            const screen = await renderView(React.createElement(SourceControlSettingsView));
             expect(screen.findRowByTitle('settingsSourceControl.editorAutoSave')).not.toBeNull();
             expect(screen.findRowByTitle('settingsSourceControl.page.commitStrategy.title')).toBeNull();
             expect(screen.findRowByTitle('settingsAppearance.showLineNumbersInDiffs')).toBeNull();
@@ -214,43 +299,49 @@ describe('SourceControlSettingsView', () => {
         }
     });
     it('writes explicit explain preferences but does not offer prefetch without an eligible selected model', async () => {
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         screen.pressRowByTitle('walkthroughSettings.enabled');
-        setPrepareAfterTurn.mockClear();
         screen.pressRowByTitle('walkthroughSettings.prefetch');
-        expect(setExplainChanges).toHaveBeenCalledWith(true);
-        expect(setPrepareAfterTurn).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.enabled']).toEqual(true));
+        expect(storage.getState().settings['scm.diffSummary.prefetch']).toBe(false);
     });
-    beforeEach(() => {
+    beforeEach(async () => {
+        filesDiffPresentationStyleValue = 'split';
         filesDiffSyntaxHighlightingModeValue = 'off';
-        daemonProjectionState.current = { phase: 'unsupported', inputs: null };
         scmGitRepoPreferredBackendValue = 'git';
         scmGitRepoPreferredBackendQualifiedIdValue = null;
-        daemonProjectionRequest.mockClear();
+        imageBackgroundState.value = {};
+        projection = null;
+        projectionPending = false;
+        projectionFailure = false;
+        accountRestored = false;
+        rpc.reset();
+        rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () => {
+            if (projectionPending) return new Promise<never>(() => {});
+            if (projectionFailure) throw new Error('Projection read failed');
+            if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+            return { protocolVersion: 1, projection };
+        });
     });
 
     it('reads the SCM contribution catalog from the Administration-selected exact target', async () => {
-        await renderSettingsView(React.createElement(SourceControlSettingsView));
+        await renderView(React.createElement(SourceControlSettingsView));
 
-        expect(daemonProjectionRequest).toHaveBeenCalledWith({
-            machineId: 'machine-target',
-            serverId: 'server-target',
-        });
+        expect(rpc.state.requests).toEqual(expect.arrayContaining([expect.objectContaining({
+            machineId: machine.id, serverId: HOME_IDENTITY,
+            method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+        })]));
     });
 
     it('uses the active daemon SCM projection for backend selection, settings, and hosting authentication', async () => {
         routerPush.mockClear();
-        daemonProjectionState.current = {
-            phase: 'ready',
-            inputs: {
-                pluginProjectionV2: {
+        projection = PluginProjectionV2Schema.parse({
                     v: 2,
                     generation: 41,
-                    installedPackagesById: {},
+                    // The parsed projection always carries agentsById (schema default).
                     agentsById: {},
+                    installedPackagesById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {
@@ -300,9 +391,10 @@ describe('SourceControlSettingsView', () => {
                                     provenance: 'external',
                                     sourceKind: 'packed',
                                     title: 'Acme Forge account',
-                                    auth: {
-                                        kind: 'manual',
-                                        fields: [{ id: 'token', title: 'Token', secret: true }],
+                                    authentication: {
+                                        defaultModeId: 'token',
+                                        modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+                                            fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }],
                                     },
                                     capabilities: ['scmHostingToken'],
                                     availability: { state: 'available', reason: 'resolved' },
@@ -312,11 +404,9 @@ describe('SourceControlSettingsView', () => {
                         },
                     },
                     diagnostics: [],
-                },
-            },
-        };
+                });
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
 
         const routing = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.routing.rowTitle'));
         expect(routing.tabs.map((tab) => tab.label)).toEqual(['Acme Stacked SCM']);
@@ -335,12 +425,11 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('keeps a persisted legacy built-in preference selected after daemon projection qualification', async () => {
-        daemonProjectionState.current = {
-            phase: 'ready',
-            inputs: {
-                pluginProjectionV2: {
+        projection = PluginProjectionV2Schema.parse({
                     v: 2,
                     generation: 42,
+                    // The parsed projection always carries agentsById (schema default).
+                    agentsById: {},
                     familiesById: {
                         scmBackends: {
                             family: 'scmBackends',
@@ -358,11 +447,9 @@ describe('SourceControlSettingsView', () => {
                             entriesById: {},
                         },
                     },
-                },
-            },
-        };
+                });
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const routing = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.routing.rowTitle'));
 
         expect(routing.tabs.map((tab) => tab.label)).toEqual(['Git']);
@@ -371,12 +458,11 @@ describe('SourceControlSettingsView', () => {
 
     it('offers the projected built-in backend beside the qualified selection', async () => {
         scmGitRepoPreferredBackendQualifiedIdValue = 'acme.scm/stacked';
-        daemonProjectionState.current = {
-            phase: 'ready',
-            inputs: {
-                pluginProjectionV2: {
+        projection = PluginProjectionV2Schema.parse({
                     v: 2,
                     generation: 43,
+                    // The parsed projection always carries agentsById (schema default).
+                    agentsById: {},
                     familiesById: {
                         scmBackends: {
                             family: 'scmBackends',
@@ -400,24 +486,22 @@ describe('SourceControlSettingsView', () => {
                             entriesById: {},
                         },
                     },
-                },
-            },
-        };
+                });
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const routing = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.routing.rowTitle'));
 
         expect(routing.activeTabId).toBe('acme.scm/stacked');
         expect(routing.tabs.map((tab) => tab.id)).toContain('happier.scm.backend.git/git');
     });
 
-    it('retains projected SCM metadata read-only while the authoritative daemon projection is loading', async () => {
-        daemonProjectionState.current = {
-            phase: 'loading',
-            inputs: {
-                pluginProjectionV2: {
+    it.each(['loading', 'failed'] as const)('retains projected SCM metadata without claiming offline while the authoritative daemon projection is %s', async (phase) => {
+        scmGitRepoPreferredBackendQualifiedIdValue = 'acme.scm/stale';
+        await primeRetainedProjection(PluginProjectionV2Schema.parse({
                     v: 2,
                     generation: 40,
+                    // The parsed projection always carries agentsById (schema default).
+                    agentsById: {},
                     familiesById: {
                         scmBackends: {
                             family: 'scmBackends',
@@ -435,33 +519,41 @@ describe('SourceControlSettingsView', () => {
                             entriesById: {},
                         },
                     },
-                },
-            },
-        };
+                }));
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        if (phase === 'failed') {
+            projectionPending = false;
+            projectionFailure = true;
+        }
 
-        const retainedRow = screen.findRowByTitle('settingsSourceControl.page.routing.rowTitle');
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
+        if (phase === 'failed') await vi.waitFor(() => {
+            expect(readObservedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,
+                accountLifetime: captureActiveServerAccountScopeLifetime() })?.kind).toBe('error');
+        });
+
+        const retainedRow = screen.findAllByType(Item).find(node => node.props.title === 'settingsSourceControl.page.routing.rowTitle') ?? null;
         const retained = segmentedControl(retainedRow);
         expect(retained.tabs.map((tab) => tab.label)).toEqual(['Acme Stale SCM']);
         expect(retained.disabled).toBe(true);
         expect(retainedRow?.props.disabled).toBe(true);
+        expect(retainedRow?.props.subtitle).toBe('common.unavailable');
     });
 
     it('says what the backend choice waits for instead of rendering an empty section', async () => {
-        daemonProjectionState.current = { phase: 'loading', inputs: null };
+        projectionPending = true;
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
 
         expect(screen.findRowByTitle('settingsSourceControl.page.routing.rowTitle')).toBeNull();
         const scopeState = screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.routing.scopeState');
-        expect(scopeState?.props.title).toBe('settingsSourceControl.page.routing.waiting');
+        expect(scopeState?.props.title).toBe('settingsSourceControl.page.routing.waiting(machine=Machine Target)');
         expect(scopeState?.props.subtitle).toBe('settingsSourceControl.page.routing.waitingDescription');
     });
 
     it('renders commit strategy options and updates setting when selected', async () => {
         filesDiffPresentationStyleValue = 'split';
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
 
         const strategy = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.commitStrategy.title'));
         expect(strategy.tabs.map((tab) => tab.id)).toEqual(['atomic', 'git_staging']);
@@ -470,12 +562,12 @@ describe('SourceControlSettingsView', () => {
         expect(routing.tabs.map((tab) => tab.label)).toEqual(['settingsSourceControl.page.routing.git', 'settingsSourceControl.page.routing.sapling']);
         expect(screen.findRowByTitle('settingsSourceControl.remoteConfirmation.confirmBeforePulling.title')).toBeTruthy();
         act(() => strategy.onSelectTab('git_staging'));
-        expect(setScmCommitStrategy).toHaveBeenCalledWith('git_staging');
+        await vi.waitFor(() => expect(storage.getState().settings['scmCommitStrategy']).toEqual('git_staging'));
     });
 
     it('defaults diff presentation style to unified when the setting is missing', async () => {
         filesDiffPresentationStyleValue = undefined;
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const layout = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.layout'));
 
         expect(layout.tabs.map((tab) => tab.id)).toEqual(['unified', 'split']);
@@ -485,7 +577,7 @@ describe('SourceControlSettingsView', () => {
     it('marks one default-diff row when search opens it, however many backends show one', async () => {
         searchParamsState.value = { setting: 'sourceControl.backendDefaultDiff' };
         try {
-            const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+            const screen = await renderView(React.createElement(SourceControlSettingsView));
             // Git and Sapling both render the row; only one carries the anchor.
             expect(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.git.defaultDiff')).toBeTruthy();
             expect(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.sapling.defaultDiff')).toBeTruthy();
@@ -496,8 +588,8 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('only renders backend-supported default diff modes', async () => {
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
-        const git = segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.git.defaultDiff') ?? null);
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
+        const git = await vi.waitFor(() => segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.git.defaultDiff') ?? null));
         expect(git.tabs.map((tab) => tab.id)).toContain('included');
         // When no snapshot/capabilities are available yet, Sapling conservatively only advertises "pending".
         const sapling = screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.sapling.defaultDiff');
@@ -507,78 +599,70 @@ describe('SourceControlSettingsView', () => {
 
     it('shows the canonical highlighting default when the stored mode is unset', async () => {
         filesDiffSyntaxHighlightingModeValue = undefined;
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.highlighting'));
         expect(control.activeTabId).toBe('advanced');
     });
 
     it('allows updating diff syntax highlighting mode', async () => {
-        setFilesDiffSyntaxHighlightingMode.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.highlighting'));
         expect(control.tabs.map((tab) => tab.id)).toContain('simple');
         act(() => control.onSelectTab('simple'));
 
-        expect(setFilesDiffSyntaxHighlightingMode).toHaveBeenCalledWith('simple');
+        await vi.waitFor(() => expect(storage.getState().settings['filesDiffSyntaxHighlightingMode']).toEqual('simple'));
     });
 
     it('allows updating files diff renderer mode', async () => {
-        setFilesDiffRendererMode.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.renderer'));
         expect(control.tabs.map((tab) => tab.id)).toContain('happier');
         act(() => control.onSelectTab('happier'));
 
-        expect(setFilesDiffRendererMode).toHaveBeenCalledWith('happier');
+        await vi.waitFor(() => expect(storage.getState().settings['filesDiffRendererMode']).toEqual('happier'));
     });
 
     it('allows updating diff presentation style', async () => {
-        setFilesDiffPresentationStyle.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.layout'));
         expect(control.tabs.map((tab) => tab.id)).toContain('unified');
         act(() => control.onSelectTab('unified'));
 
-        expect(setFilesDiffPresentationStyle).toHaveBeenCalledWith('unified');
+        await vi.waitFor(() => expect(storage.getState().settings['filesDiffPresentationStyle']).toEqual('unified'));
     });
 
     it('allows updating changed files row density', async () => {
-        setFilesChangedFilesRowDensity.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsSourceControl.page.files.density'));
         expect(control.tabs.map((tab) => tab.id)).toContain('compact');
         act(() => control.onSelectTab('compact'));
 
-        expect(setFilesChangedFilesRowDensity).toHaveBeenCalledWith('compact');
+        await vi.waitFor(() => expect(storage.getState().settings['filesChangedFilesRowDensity']).toEqual('compact'));
     });
 
     it('sets the preview background for images and SVGs together, and says when they differ', async () => {
-        setFilesImageBackgroundByKind.mockClear();
         imageBackgroundState.value = {};
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         const control = segmentedControl(screen.findRowByTitle('settingsAppearance.themeProfiles.groups.background'));
         expect(control.tabs.map((tab) => tab.id)).toEqual(['checkerboard', 'light', 'dark']);
         expect(control.activeTabId).toBe('checkerboard');
         act(() => control.onSelectTab('dark'));
-        expect(setFilesImageBackgroundByKind).toHaveBeenCalledWith({ image: 'dark', svg: 'dark' });
+        await vi.waitFor(() => expect(storage.getState().localSettings.filesImageBackgroundByKind).toEqual({ image: 'dark', svg: 'dark' }));
 
         // One kind changed from a file's ⋯ › Background: the row names both instead of picking one.
         imageBackgroundState.value = { image: 'light', svg: 'dark' };
-        const mixed = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const mixed = await renderView(React.createElement(SourceControlSettingsView));
         expect(JSON.stringify(mixed.findRowByTitle('settingsAppearance.themeProfiles.groups.background')?.props.subtitle))
             .toContain('settingsSourceControl.page.files.imageBackgroundMixed');
     });
 
     it('renders code view toggles and updates their settings', async () => {
-        setShowLineNumbers.mockClear();
-        setShowLineNumbersInToolViews.mockClear();
-        setWrapLinesInDiffs.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
 
         expect(screen.findRowByTitle('settingsAppearance.showLineNumbersInDiffs')).toBeTruthy();
         expect(screen.findRowByTitle('settingsAppearance.showLineNumbersInToolViews')).toBeTruthy();
@@ -588,45 +672,42 @@ describe('SourceControlSettingsView', () => {
         screen.pressRowByTitle('settingsAppearance.showLineNumbersInToolViews');
         screen.pressRowByTitle('settingsAppearance.wrapLinesInDiffs');
 
-        expect(setShowLineNumbers).toHaveBeenCalledWith(false);
-        expect(setShowLineNumbersInToolViews).toHaveBeenCalledWith(true);
-        expect(setWrapLinesInDiffs).toHaveBeenCalledWith(true);
+        await vi.waitFor(() => expect(storage.getState().settings['showLineNumbers']).toEqual(false));
+        await vi.waitFor(() => expect(storage.getState().settings['showLineNumbersInToolViews']).toEqual(true));
+        await vi.waitFor(() => expect(storage.getState().settings['wrapLinesInDiffs']).toEqual(true));
     });
 
     it('renders commit message generator settings and allows disabling', async () => {
-        setScmCommitMessageGeneratorEnabled.mockClear();
 
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
         expect(screen.findRowByTitle('settingsSourceControl.commitMessageGenerator.title')).toBeTruthy();
         screen.pressRowByTitle('settingsSourceControl.commitMessageGenerator.title');
 
-        expect(setScmCommitMessageGeneratorEnabled).toHaveBeenCalledWith(false);
+        await vi.waitFor(() => expect(storage.getState().settings['scmCommitMessageGeneratorEnabled']).toEqual(false));
     });
 
-    it('allows editing commit message generator instructions', async () => {
-        setScmCommitMessageGeneratorInstructions.mockClear();
-
-        const screen = await renderSettingsView(React.createElement(SourceControlSettingsView));
-        const instructions = screen.findRowByTitle('settingsSourceControl.page.generator.instructionsTitle')?.props.rightElement;
-        expect(instructions?.props.placeholder).toBe('settingsSourceControl.commitMessageGenerator.instructionsPlaceholder');
-
-        await act(async () => {
-            instructions!.props.onChangeText?.('Use imperative mood');
-        });
-
-        expect(setScmCommitMessageGeneratorInstructions).toHaveBeenCalledWith('Use imperative mood');
+    it('opens Background tasks for the commit runner and still edits the walkthrough runner locally', async () => {
+        const screen = await renderView(<SourceControlSettingsView />);
+        screen.pressRowByTitle('settingsBackgroundTasks.commitMessageRunner');
+        expect(routerPush).toHaveBeenLastCalledWith('/settings/background-tasks?setting=sourceControl.commitMessageAgent');
+        expect(storage.getState().settings.scmCommitMessageGeneratorRunnerV1).toEqual(COMMIT_MESSAGE_RUNNER);
+        const summaryPicker = screen.findAll(node => node.props?.task === 'scm_diff_summary' && typeof node.props?.onChange === 'function')[0]!
+            .findAll(node => node.type === AgentInputChipPickerPopover)[0]!;
+        await act(async () => { summaryPicker.props.onSelect(LLM_TASK_RUNNER_AUTO_OPTION_ID); });
+        await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.runnerV1'])
+            .toEqual({ v: 1, mode: 'auto', permissionMode: 'read_only' }));
+        // No Agent-only dropdown or free-text field remains for the commit-message runner.
+        expect(screen.findAll((node) => node.props?.itemTrigger?.itemProps?.testID === 'settings.sourceControl.commitMessageAgent')).toHaveLength(0);
     });
 
-    it('offers the enabled commit-message Agents by name', async () => {
-        setScmCommitMessageGeneratorBackendId.mockClear();
-        const screen = await renderSettingsView(<SourceControlSettingsView />);
-        const picker = () => screen.findAll((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings.sourceControl.commitMessageAgent')[0];
-        expect(picker()).toBeTruthy();
-        // No free-text field remains for the Agent.
-        expect(screen.findAll((node: any) => node.props?.fieldTestID === 'settings.sourceControl.commitMessageAgent')).toHaveLength(0);
-        const items = picker()!.props.items as ReadonlyArray<{ id: string; title: string; subtitle?: string }>;
-        expect(items.length).toBeGreaterThan(0);
-        for (const item of items) expect(item.subtitle).not.toBe(item.id);
-        expect(picker()!.props.selectedId).toBe('codex');
+    it('opts dictation into the Background Tasks default without enabling it by default', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull();
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.voiceCleanupRunner'); });
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.useDefault'); });
+        await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBe('inherit'));
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.turnOff'); });
+        await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull());
     });
 });

@@ -8,6 +8,7 @@ import {
   SessionAwarenessLineageV1Schema,
   projectSessionAwarenessV1,
   readSessionAwarenessPresentationV1,
+  readSessionAwarenessWorkStatusV1,
   type ProjectSessionAwarenessV1Input,
 } from './index.js';
 
@@ -29,6 +30,64 @@ function input(
 }
 
 describe('projectSessionAwarenessV1 — operational semantics', () => {
+  it('holds a completed turn while the reported wake is pending without inventing a running job', () => {
+    const completed = input({ lifecycle: { latestTurnStatus: 'completed' } });
+    const pending = (pendingUntil: number | null) => ({
+      ...completed,
+      runtime: { ...completed.runtime, activityState: 'idle' as const, activityActiveCount: 0,
+        scheduledWake: { pendingUntil } },
+    });
+    for (const next of [pending(NOW + 1), pending(null)]) {
+      const projection = projectSessionAwarenessV1(next);
+      expect(projection.runtime).toBe('background_active');
+      expect(projection.runningWorkCount).toBeUndefined();
+      expect(projection.operational.reasons).not.toContain('ready');
+    }
+    for (const next of [pending(NOW), pending(NOW - 1), completed]) {
+      expect(projectSessionAwarenessV1(next).operational.reasons).toContain('ready');
+    }
+  });
+  it('presents a fresh manual-only Session quietly with unresolved or idle presence', () => {
+    const fresh = input({ runtime: { presence: 'unknown', active: true, activityState: 'unknown' } });
+    const viewer = { attention: { reasons: ['manual'] as const } };
+    const awareness = projectSessionAwarenessV1(fresh);
+
+    expect(awareness).toMatchObject({ runtime: 'unknown', operational: { primary: 'none', reasons: [] } });
+    expect(readSessionAwarenessPresentationV1(awareness)).toBe('unknown');
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, viewer } }))
+      .toMatchObject({ state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true });
+    const attached = projectSessionAwarenessV1({ ...fresh, runtime: { ...fresh.runtime, presence: 'online' } });
+    expect(attached).toMatchObject({ runtime: 'idle', operational: { primary: 'none', reasons: [] } });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...attached, viewer } }))
+      .toMatchObject({ state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true });
+    expect(readSessionAwarenessPresentationV1({ ...projectSessionAwarenessV1({
+      ...fresh, pending: { hasPendingPermissionRequests: true },
+    }), viewer })).toBe('permission_required');
+    expect(readSessionAwarenessPresentationV1({ ...projectSessionAwarenessV1({
+      ...fresh, lifecycle: { latestTurnStatus: 'cancelled', latestTurnStatusObservedAtMs: NOW - 60_000, meaningfulActivityAtMs: NOW },
+    }), viewer })).toBe('unknown');
+  });
+
+  it('presents startup-lock waiting without overriding requests or retaining it after disconnect', () => {
+    const waiting = input({ runtime: { presence: 'online', active: true, workStatus: 'waiting_for_startup_lock' },
+      pending: { queuedInputCount: 1 } });
+    const projection = projectSessionAwarenessV1(waiting);
+    expect(projection).toMatchObject({ runtime: 'waiting', workStatus: 'waiting_for_startup_lock' });
+    expect(SessionAwarenessProjectionV1Schema.safeParse(projection).success).toBe(true);
+    expect(readSessionAwarenessPresentationV1(projection)).toBe('waiting_for_startup_lock');
+    expect(readSessionAwarenessPresentationV1(projectSessionAwarenessV1({ ...waiting,
+      runtime: { ...waiting.runtime, resumingAtMs: NOW } }))).toBe('waiting_for_startup_lock');
+    expect(readSessionAwarenessPresentationV1(projectSessionAwarenessV1({ ...waiting,
+      pending: { hasPendingPermissionRequests: true } }))).toBe('permission_required');
+    for (const unavailable of [
+      { ...waiting, runtime: { ...waiting.runtime, presence: 'offline' as const, active: false } },
+      { ...waiting, lifecycle: { processTerminalState: 'stopped' as const } },
+      { ...waiting, lifecycle: { archivedAtMs: NOW } },
+      { ...waiting, content: { mode: 'e2ee' as const, keyState: 'locked' as const } },
+    ]) {
+      expect(projectSessionAwarenessV1(unavailable)).not.toHaveProperty('workStatus');
+    }
+  });
   it('presents a blocking usage issue specifically even after its turn failed, without automatic recovery', () => {
     const projection = projectSessionAwarenessV1(input({
       lifecycle: { latestTurnStatus: 'failed' },
@@ -83,10 +142,57 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     const baseline = input();
     const ordinary = projectSessionAwarenessV1(baseline);
     expect(projectSessionAwarenessV1({ ...baseline, statusReason: 'Waiting for the build' }))
-      .toEqual({ ...ordinary, statusReason: 'Waiting for the build' });
+      .toEqual({ ...ordinary, statusReason: 'Waiting for the build', nowLine: 'Waiting for the build', nowLineKind: 'note' });
     const locked = { ...baseline, content: { mode: 'e2ee' as const, keyState: 'missing' as const } };
     expect(projectSessionAwarenessV1({ ...locked, statusReason: 'Private explanation' }))
       .toEqual(projectSessionAwarenessV1(locked));
+  });
+  it('keeps an authored note and explicit count through turn end, ages the note, and hides completed progress after reading', () => {
+    const settled = input({
+      lifecycle: { latestTurnStatus: 'completed', latestTurnStatusObservedAtMs: NOW },
+      statusReason: 'Build is ready',
+      statusReasonSetAt: NOW - 1,
+      statusProgress: { done: 3, total: 3, label: 'Checks' },
+      viewerUnread: true,
+    });
+    expect(projectSessionAwarenessV1(settled)).toMatchObject({
+      nowLine: 'Build is ready',
+      statusReasonSetAt: NOW - 1,
+      progress: { done: 3, total: 3, label: 'Checks', complete: true, dim: true },
+    });
+    expect(projectSessionAwarenessV1({ ...settled, viewerUnread: false })).not.toHaveProperty('progress');
+    expect(projectSessionAwarenessV1({ ...settled, statusReasonSetAt: NOW })).not.toHaveProperty('statusReasonSetAt');
+    const archived = projectSessionAwarenessV1({ ...settled, lifecycle: { ...settled.lifecycle, archivedAtMs: NOW } });
+    expect(archived).not.toHaveProperty('nowLine');
+    expect(archived).not.toHaveProperty('progress');
+    const unarchived = projectSessionAwarenessV1({ ...settled, lifecycle: { ...settled.lifecycle, archivedAtMs: null } });
+    expect(unarchived).toMatchObject({
+      nowLine: 'Build is ready',
+      progress: { done: 3, total: 3, dim: true },
+    });
+    const locked = projectSessionAwarenessV1({ ...settled, content: { mode: 'e2ee', keyState: 'missing' } });
+    expect(locked).not.toHaveProperty('nowLine');
+    expect(locked).not.toHaveProperty('progress');
+  });
+  it('uses the active task then current goal, ignores settled goals, and prefers task counts to managed totals', () => {
+    const work = {
+      v: 1 as const, hasActiveGoal: true, currentGoalTitle: 'Ship the release',
+      primaryItem: { id: 'task-1', kind: 'task' as const, status: 'active' as const, title: 'Run checks' },
+      taskProgress: { done: 1, total: 2 },
+    };
+    const reports = { total: 4, working: 1, needsYou: 0, stalled: 0, finished: 3, attentionPrimary: null };
+    expect(projectSessionAwarenessV1(input({ work, managedSessions: reports }))).toMatchObject({
+      nowLine: 'Run checks', nowLineKind: 'task', progress: { done: 1, total: 2, complete: false },
+    });
+    expect(projectSessionAwarenessV1(input({ work, statusProgress: { done: 4, total: 5 } })))
+      .toMatchObject({ progress: { done: 4, total: 5 } });
+    expect(projectSessionAwarenessV1(input({ work: { ...work, primaryItem: null } })))
+      .toMatchObject({ nowLine: 'Ship the release', nowLineKind: 'goal' });
+    const completedGoal = { ...work, hasActiveGoal: false, currentGoalTitle: undefined, taskProgress: undefined,
+      primaryItem: { id: 'goal-1', kind: 'goal' as const, status: 'complete' as const, title: 'Ship the release' } };
+    const awareness = projectSessionAwarenessV1(input({ work: completedGoal, managedSessions: reports }));
+    expect(awareness).not.toHaveProperty('nowLine');
+    expect(awareness.progress).toMatchObject({ done: 3, total: 4 });
   });
   it('preserves server-visible origin independently of private fork lineage', () => {
     const origin = { kind: 'run_step' as const, runId: 'workflow-run' };
@@ -124,16 +230,17 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     expect(SessionAwarenessProjectionV1Schema.safeParse({ ...projection, managedSessions: { ...managedSessions, total: -1 } }).success).toBe(false);
     expect(SessionAwarenessProjectionV1Schema.safeParse({ ...projection, manager: { ...manager, permission: 'admin' } }).success).toBe(false);
   });
-  it('keeps a terminal turn projection authoritative over stale thinking', () => {
+  it.each(['completed', 'cancelled'] as const)('returns a %s turn to ready despite stale thinking', (latestTurnStatus) => {
     const projection = projectSessionAwarenessV1(input({
-      lifecycle: { latestTurnStatus: 'completed', latestTurnStatusObservedAtMs: NOW - 5_000 },
+      lifecycle: { latestTurnStatus, latestTurnStatusObservedAtMs: NOW - 5_000 },
       runtime: { presence: 'online', active: true, thinking: true, thinkingAtMs: NOW - 1_000 },
     }));
 
     expect(projection.runtime).toBe('idle');
-    expect(projection.lifecycle).toBe('ready');
+    expect(projection.lifecycle).toBe(latestTurnStatus === 'completed' ? 'ready' : 'cancelled');
     expect(projection.operational.primary).toBe('ready');
     expect(projection.operational.reasons).not.toContain('working');
+    expect(readSessionAwarenessPresentationV1(projection)).toBe('ready');
   });
 
   it('separates continuing background work from a completed foreground turn', () => {
@@ -565,6 +672,66 @@ describe('projectSessionAwarenessV1 — content availability', () => {
 });
 
 describe('projectSessionAwarenessV1 — work headline', () => {
+  it('combines running direct reports with live runtime work without counting the Session itself', () => {
+    const facts = input({
+      lifecycle: { latestTurnStatus: 'in_progress' },
+      runtime: { presence: 'online', active: true, activityState: 'active', activityActiveCount: 2 },
+      managedSessions: { total: 5, working: 3, needsYou: 0, stalled: 0, finished: 2, attentionPrimary: null },
+    });
+    expect(SessionAwarenessProjectionV1Schema.parse(projectSessionAwarenessV1(facts)))
+      .toHaveProperty('runningWorkCount', 5);
+    expect(projectSessionAwarenessV1({ ...facts, runtime: { ...facts.runtime, presence: 'offline' } }))
+      .toHaveProperty('runningWorkCount', 3);
+  });
+
+  it('keeps a completed lead working until all three managed Sessions settle', () => {
+    const lead = input({
+      lifecycle: { latestTurnStatus: 'completed', latestReadyEventSeq: 9 },
+      managedSessions: { total: 3, working: 3, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: 'thinking' },
+    });
+    const working = projectSessionAwarenessV1(lead);
+    expect(working.runtime).toBe('background_active');
+    expect(working.operational.reasons).not.toContain('ready');
+    expect(working.runningWorkCount).toBe(3);
+    expect(readSessionAwarenessPresentationV1({
+      ...working, viewer: { attention: { reasons: ['ready_after_read'] } },
+    })).toBe('background_active');
+
+    const failed = projectSessionAwarenessV1({ ...lead, lifecycle: { latestTurnStatus: 'failed' } });
+    expect(failed.operational.primary).toBe('failed');
+    expect(readSessionAwarenessPresentationV1({
+      ...failed, viewer: { attention: { reasons: ['failed'] } },
+    })).toBe('failed');
+    expect(readSessionAwarenessPresentationV1(failed)).not.toBe('background_active');
+    expect(failed.runningWorkCount).toBe(3);
+
+    const settled = projectSessionAwarenessV1({
+      ...lead,
+      managedSessions: { total: 3, working: 0, needsYou: 0, stalled: 0, finished: 3, attentionPrimary: null },
+    });
+    expect(settled.operational.primary).toBe('ready');
+  });
+
+  it('projects the same task progress from full work state and its compact display', async () => {
+    const { projectSessionWorkDisplayV1 } = await import('../work/state/sessionWorkStatePrimary.js');
+    const work: NonNullable<ProjectSessionAwarenessV1Input['work']> = {
+      v: 1, backendId: 'agent', updatedAt: NOW,
+      items: [
+        { id: 'goal', kind: 'goal', origin: 'vendor', title: 'Objective', status: 'complete', updatedAt: NOW },
+        { id: 'task', kind: 'task', origin: 'happier', title: 'Prepare', status: 'complete', updatedAt: NOW },
+        { id: 'todo', kind: 'todo', origin: 'vendor', title: 'Publish', status: 'active', updatedAt: NOW },
+      ],
+    };
+    for (const source of [work, projectSessionWorkDisplayV1(work)]) {
+      const projection = projectSessionAwarenessV1(input({ work: source }));
+      expect(SessionAwarenessProjectionV1Schema.parse(projection)).toMatchObject({
+        taskProgress: { done: 1, total: 2 },
+      });
+      expect(projectSessionAwarenessV1(input({ work: source, content: { mode: 'e2ee', keyState: 'locked' } })))
+        .not.toHaveProperty('taskProgress');
+    }
+  });
+
   it('selects the canonical primary work item, including paused work', () => {
     const projection = projectSessionAwarenessV1(input({
       work: {

@@ -1,0 +1,9 @@
+{
+  "id": "D08-recovery",
+  "intent": "Reopen the same Deployment-linked Inbox notice after restarting the disposable Compose service, and verify that it reports recovery.",
+  "steps": [
+    { "op": "open", "path": "REPLACE_WITH_OWNED_NOTICE_PATH" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"inbox.notice.health.environment\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"inbox.notice.header\"]')?.textContent.includes('REPLACE_WITH_RECOVERED_TITLE') === true"] }
+  ]
+}

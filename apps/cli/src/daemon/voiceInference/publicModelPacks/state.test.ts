@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import {
   deriveVoiceModelPackDirectoryKeyV1,
   type InstalledVoiceModelPackMetadataV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createDaemonPublicVoiceModelPackStateStore } from './state';

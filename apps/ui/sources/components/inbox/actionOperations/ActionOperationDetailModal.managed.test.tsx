@@ -7,10 +7,11 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { act } from 'react-test-renderer';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1, ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 // The managed Home's HTTP answers are the external boundary; the operation store, naming owner and modal are real.
 installApprovalCommonModuleMocks();
@@ -105,7 +106,7 @@ async function seedManagedPowerOperation(
       },
     ],
   });
-  return home;
+  return { home, machine };
 }
 
 describe('Action details for a managed power operation', () => {
@@ -119,8 +120,42 @@ describe('Action details for a managed power operation', () => {
     actionOperationStore.reset();
   });
 
+  it.each([
+    { kind: 'ssh.trustHost', message: 'Review the new guest host key', host: 'studio.example', keyType: 'ssh-ed25519',
+      fingerprint: 'SHA256:studio', existingFingerprint: null },
+    { kind: 'ssh.replaceHostKey', message: 'Review the changed guest host key', host: 'studio.example', keyType: 'ssh-ed25519',
+      fingerprint: 'SHA256:replacement', existingFingerprint: 'SHA256:previous' },
+    { kind: 'auth.approveRemoteProvisioning', message: 'Approve signing this guest into the Account' },
+    { kind: 'daemon.replaceRemoteBackgroundServices', message: 'Replace the guest background services' },
+    { kind: 'administrator.establish', message: 'Set the guest administrator password', promptId: 'admin-password',
+      administratorUsername: 'studio.admin' },
+  ] satisfies ManagedMachineBootstrapPromptV1[])('shows the current managed installer question in Inbox without granting answer authority ($kind)', async prompt => {
+    const { home, machine } = await seedManagedPowerOperation({
+      actionId: 'machines.managed.acquire',
+      domainRef: { kind: 'managedMachine', id: 'managed-guest',
+        bootstrapTask: { id: 'installer-task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } },
+    });
+    const screen = await renderScreen(<ActionOperationDetailModal serverId={home} operationId="power-operation"
+      onClose={vi.fn()} setChrome={vi.fn()} />);
+    await flushHookEffects();
+    expect(screen.getTextContent()).toContain(prompt.message);
+    expect(screen.findByTestId('action-operation-managed-question')).not.toBeNull();
+    expect(screen.findByTestId('action-operation-ssh-review')).toBeNull();
+    expect(screen.findByTestId('managed-machine.installation-prompt-approve')).toBeNull();
+
+    const snapshot = [...actionOperationStore.getSnapshot().operationsByKey.values()][0]!.snapshot;
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: home, snapshots: [{ ...snapshot,
+      revision: snapshot.revision + 1, state: 'succeeded', settledAt: 1200,
+      domainRef: { kind: 'managedMachine', id: machine.id, bootstrapTask: { id: 'installer-task',
+        taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } },
+    }] }));
+    expect(screen.findByTestId('action-operation-managed-question')).toBeNull();
+    expect(screen.getTextContent()).not.toContain(prompt.message);
+    await screen.unmount();
+  });
+
   it('shares one demanded managed-resource read across operation rows, details and a Home refresh', async () => {
-    const home = await seedManagedPowerOperation({});
+    const { home, machine } = await seedManagedPowerOperation({});
     const prototype = actionOperationStore.getSnapshot();
     const { actionOperationSelectors } = await import('@/sync/domains/actionOperations/actionOperationSelectors');
     const snapshot = actionOperationSelectors.selectAll(prototype)[0]!.snapshot;
@@ -142,9 +177,18 @@ describe('Action details for a managed power operation', () => {
     await screen.update(<>{detail}</>);
     await flushHookEffects({ cycles: 25 });
     expect(readCount()).toBe(1);
+    harness.answer(home, 'POST /v1/machines/managed/actions/get', {
+      body: { ...machine, enrolledMachineId: undefined, intentRevision: 3,
+        launch: { ...machine.launch, name: 'Renamed managed guest' } },
+    });
     await act(async () => publishHomeAccountChange(home));
-    await flushHookEffects({ cycles: 25 });
-    expect(screen.getTextContent()).toContain('lima-happier-studio');
+    // Observe the consumer after the complete Action/transport refresh, rather
+    // than assuming a fixed microtask count reaches the HTTP boundary.
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.getTextContent()).toContain('Renamed managed guest');
+    });
+    expect(screen.getTextContent()).not.toContain('lima-happier-studio');
     expect(readCount()).toBe(2);
     await screen.unmount();
     await act(async () => publishHomeAccountChange(home));
@@ -153,7 +197,7 @@ describe('Action details for a managed power operation', () => {
   });
 
   it('names the managed guest rather than the controller it runs on', async () => {
-    const home = await seedManagedPowerOperation({});
+    const { home } = await seedManagedPowerOperation({});
     const screen = await renderScreen(
       <ActionOperationDetailModal
         serverId={home}
@@ -170,7 +214,7 @@ describe('Action details for a managed power operation', () => {
   });
 
   it('reads an unconfirmed outcome as neither running nor failed, and keeps a failure as failed', async () => {
-    const home = await seedManagedPowerOperation({
+    const { home } = await seedManagedPowerOperation({
       observation: {
         kind: 'outcome_uncertain',
         code: 'action_outcome_unknown',
@@ -219,7 +263,7 @@ describe('Action details for a managed power operation', () => {
         },
       ],
     });
-    const failed = await renderScreen(
+    const failed = await renderAccountScreen(
       <ActionOperationDetailModal
         serverId={home}
         operationId="power-failed"
@@ -239,16 +283,16 @@ describe('Action details for a managed power operation', () => {
 
   it.each([
     ['database_transaction_conflict_exhausted', 'database_transaction_conflict_exhausted', 'approvals.transientFailure'],
-    ['database_connection_unavailable', 'database_connection_unavailable', 'approvals.transientFailure'],
+    ['database_connection_unavailable', 'database_connection_unavailable', 'errors.scmOutcomeUnknown'],
     ['managed_power_refused', 'The guest could not be reached over SSH.', 'The guest could not be reached over SSH.'],
     ['managed_power_refused', 'managed_power_refused', 'inbox.actionOperations.failureGeneric'],
   ])('presents the failure %s as readable words once, with the code behind Technical details', async (errorCode, error, reason) => {
-    const home = await seedManagedPowerOperation({
+    const { home } = await seedManagedPowerOperation({
       state: 'failed',
       settledAt: 2_000,
       error: { errorCode, error },
     });
-    const screen = await renderScreen(
+    const screen = await renderAccountScreen(
       <ActionOperationDetailModal
         serverId={home}
         operationId="power-operation"

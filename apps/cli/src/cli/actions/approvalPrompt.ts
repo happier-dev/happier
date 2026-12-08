@@ -1,0 +1,140 @@
+import { stripVTControlCharacters } from 'node:util';
+import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentApprovalReviewV1Schema, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
+import type { SessionControlJsonEnvelope } from '@/cli/output/jsonEnvelope';
+import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
+
+const terminalText = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
+
+function versionLabel(revision: DeploymentReviewRevisionV1): string {
+  return revision.kind === 'repository' ? revision.sha.slice(0, 7) : `stored revision ${revision.contentRevision}`;
+}
+
+function describeRollbackReview(preview: unknown): string | undefined {
+  const parsed = DeploymentApprovalReviewV1Schema.safeParse(readRecord(preview).deploymentReview);
+  if (!parsed.success || 'platformCreate' in parsed.data) return;
+  const review = 'platformRollback' in parsed.data ? parsed.data.platformRollback
+    : 'deployment' in parsed.data ? parsed.data.deployment : parsed.data;
+  const data = 'platformName' in review ? review.data : review.rollbackData;
+  if (!review.environment || !review.revision || review.replaces === undefined || !data) return;
+  const target = 'platformName' in review
+    ? [review.platformName, review.providerResourceId, review.providerEnvironment].join(' · ')
+    : review.runtimeMachines?.map(machine => machine.machineId).join(', ') || review.machineId;
+  if (!target) return;
+  return [
+    `Roll back ${terminalText(review.environment.name)} to ${versionLabel(review.revision)}`,
+    review.replaces ? `Replaces ${versionLabel(review.replaces.revision)}` : 'No serving version to replace',
+    `Target ${terminalText(target)}`,
+    data === 'restoreBackup' ? 'Replace current data with the selected backup' : 'Keep current data',
+    '',
+    'Approve this Action?',
+  ].join('\n');
+}
+
+function describeActionSummaryPrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string): string {
+  if (!getInput) return prompt;
+  try {
+    const spec = findActionSpec(actionId);
+    const summary = spec?.approvalPresentation?.summary?.(getInput());
+    if (typeof summary === 'string' && summary.trim().length > 0) {
+      return [...summary.trim().split('\n').map(terminalText), '', prompt].join('\n');
+    }
+  } catch {
+    // Fall back to the generic prompt when local summary formatting fails.
+  }
+  return prompt;
+}
+
+async function describeApprovalPrompt(
+  actionId: string,
+  signal: AbortSignal,
+  readPreview?: () => Promise<unknown>,
+  getInput?: () => unknown,
+): Promise<string | undefined> {
+  if (actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) return describeRollbackReview(await readPreview?.());
+  const prompt = 'Approve this Action?';
+  if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
+    const { workflowTriggerReview } = readRecord(await readPreview());
+    return typeof workflowTriggerReview === 'string'
+      ? [...workflowTriggerReview.split('\n').map(terminalText), '', prompt].join('\n') : undefined;
+  }
+  if (readPreview) {
+    const { resolvePartialMachineReferenceReviewReaderV1 } = await import('@happier-dev/protocol/machines/machineReferenceCensusV1');
+    const readReview = resolvePartialMachineReferenceReviewReaderV1(actionId);
+    if (readReview) {
+      let preview: unknown;
+      try {
+        preview = await readPreview();
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return describeActionSummaryPrompt(actionId, getInput, prompt);
+      }
+      const review = readReview(preview);
+      if (review) {
+        const cause = review.failureCause;
+        const detail = [cause?.errorCode, cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined]
+          .filter(Boolean).join(' · ');
+        return ['Machine references could not be fully checked.', ...(detail ? [detail] : []), '', prompt].join('\n');
+      }
+    }
+  }
+  return describeActionSummaryPrompt(actionId, getInput, prompt);
+}
+
+/** Both CLI entry points present Ask while the originating call retains custody. */
+export function createCliActionApprovalPresenter(options: Readonly<{
+  actionId: string;
+  json: boolean;
+  envelopeKind: string;
+  approve?: boolean;
+  getInput?: () => unknown;
+}>): CliApprovalRequestedHandler {
+  const present: CliApprovalRequestedHandler = async (artifactId, signal, decide, readPreview) => {
+    const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 ? await readPreview?.() : null;
+    const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
+    if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
+      data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
+        ...(erasure.success ? { accountErasure: erasure.data } : {}) },
+    } satisfies SessionControlJsonEnvelope));
+    else {
+      console.error(`Awaiting approval ${artifactId} — approve in the app`);
+      if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
+        console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
+      }
+    }
+    let approve = options.approve === true;
+    if (!approve) {
+      // Only a person at this terminal decides here. Without one, or when the
+      // prompt fails, the request stays open for another surface to decide.
+      if (!isInteractiveTerminal()) return;
+      try {
+        const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput);
+        if (!prompt) return;
+        approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // Terminal Ctrl+C retires this wait without deciding the durable Ask.
+        if (error instanceof Error && error.name === 'AbortError') {
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        }
+        return;
+      }
+    }
+    const decision = await decide(approve ? 'approve' : 'reject');
+    return !approve && decision.ok
+      ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' } : decision;
+  };
+  return Object.assign(present, { presentPendingChild: (approval: { actionId: string; artifactId: string }, requestId: string) => {
+    if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
+      data: { kind: 'approval_pending', actionId: approval.actionId, artifactId: approval.artifactId, requestId, approveIn: 'app' },
+    } satisfies SessionControlJsonEnvelope));
+    else console.error(`Waiting for ${terminalText(approval.actionId)} approval ${terminalText(approval.artifactId)}. Approve it in the app Inbox to continue.`);
+  } });
+}

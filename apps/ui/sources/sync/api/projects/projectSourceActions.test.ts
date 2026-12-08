@@ -41,7 +41,7 @@ describe('authenticated Source Action transport', () => {
         });
         const result = await deps.projectSourcesUpdate({ serverId: scope.serverId, sourceId: 'source-a', expectedRevision: 1,
             patch: { attachment: { kind: 'detach', purpose: 'dashboard', ref: dashboard.ref } } });
-        expect(result).toEqual({ ok: false, error: 'source_conflict' });
+        expect(result).toEqual({ ok: false, error: 'source_conflict', effectAttempted: false });
         expect(input).toEqual({ serverId: scope.serverId, sourceId: 'source-a', expectedRevision: 1,
             patch: { attachment: { kind: 'detach', purpose: 'dashboard', ref: dashboard.ref } } });
     });
@@ -73,15 +73,28 @@ describe('authenticated Source Action transport', () => {
     });
 
     it.each([
-        [503, 'database_transaction_conflict_exhausted', { ok: false, error: 'source_backend_unavailable' }],
+        [503, 'database_transaction_conflict_exhausted', { ok: false, errorCode: 'database_transaction_conflict_exhausted',
+            effectAttempted: false, failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+                errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } }],
         [500, 'database_transaction_conflict_exhausted', { ok: false, errorCode: 'outcome_unknown' }],
         [503, 'unrecognized_failure', { ok: false, errorCode: 'outcome_unknown' }],
     ] as const)('distinguishes the known transaction refusal from uncertain mutation failures (%s %s)', async (status, error, expected) => {
         const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {}, workflowArtifacts: { read: async () => null },
-            request: async (_path, _init, options) => { options?.onIssued?.(); return Response.json({ error }, { status }); },
+            request: async (_path, _init, options) => { options?.onIssued?.(); return Response.json({ error, statusCode: status }, { status }); },
         });
         expect(await deps.projectSourcesUpdate({ serverId: scope.serverId, sourceId: 'source-a', expectedRevision: 1,
             patch: { name: 'Repository' } })).toMatchObject(expected);
+    });
+
+    it('preserves a Home database refusal when reading a Source', async () => {
+        const error = 'database_connection_unavailable';
+        const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {}, workflowArtifacts: { read: async () => null },
+            request: async () => Response.json({ error, statusCode: 503 }, { status: 503 }),
+        });
+        expect(await deps.projectSourcesRead({ serverId: scope.serverId, sourceId: 'source-a' })).toMatchObject({
+            ok: false, errorCode: error,
+            failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError', errorCode: error, httpStatus: 503 },
+        });
     });
 
     it('does not disclose an authenticated read after its captured Account port retires', async () => {
@@ -158,7 +171,7 @@ describe('authenticated Source Action transport', () => {
         });
         const input = { serverId: scope.serverId, sourceId: 'source-a', expectedRevision: 1,
             patch: { attachment: { kind: 'attach' as const, attachment: { ...dashboard, ref: { ...dashboard.ref, serverId: fixture.home.id } } } } };
-        expect(await deps.projectSourcesUpdate(input)).toEqual({ ok: false, error: 'source_conflict' });
+        expect(await deps.projectSourcesUpdate(input)).toEqual({ ok: false, error: 'source_conflict', effectAttempted: false });
         expect(localRead).toBe(false);
         expect(written).toEqual(input);
         expect(fixture.requests.some(({ path }) => path === '/v1/artifacts/layout')).toBe(true);
@@ -187,7 +200,7 @@ describe('authenticated Source Action transport', () => {
             written = undefined;
             expect(await deps.projectSourcesUpdate({ ...input,
                 patch: { attachment: { kind: 'attach', attachment: dashboard } } }, context))
-                .toEqual({ ok: false, error: 'source_conflict' });
+                .toEqual({ ok: false, error: 'source_conflict', effectAttempted: false });
             expect(written).toBeDefined();
         }
         expect(localRead).toBe(true);

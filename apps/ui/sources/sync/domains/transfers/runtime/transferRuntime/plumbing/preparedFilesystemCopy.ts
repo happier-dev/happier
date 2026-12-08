@@ -8,11 +8,10 @@ import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/se
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 import { randomUUID } from '@/platform/randomUUID';
 import { downloadBulkPayloadViaDirectExportToDestination, completePreparedFilesystemExport } from './directTransferExportDownload';
-import { abortOwnedDirectImportSession, finalizeDirectImportSession, isDirectImportTerminalFinalizeErrorCode,
+import { abortOwnedDirectImportSession, createDirectImportChunkWriter, finalizeDirectImportSession, isDirectImportTerminalFinalizeErrorCode,
     prepareDirectImportSession, sendDirectImportChunk, type PreparedDirectImportSession,
     resolveDirectImportCarrierRequest, type DirectTransferImportFinalizeResponse } from './directTransferImportClient';
 import type { MachineCarrierHttpLease } from './machineCarrierHttpLease';
-import { createEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
 
 type CopyAccount = Pick<Awaited<ReturnType<typeof captureLazyActionAccountContext>>, 'accountId' | 'accountLifetime' | 'accountOnlyLifetime' | 'assertCurrent' | 'assertAccountCurrent'>;
 type AcquireCopyCarrier = (prepared: Readonly<{ operationId: string; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime }>) => Promise<MachineCarrierHttpLease | null>;
@@ -69,6 +68,7 @@ export async function copyPreparedFilesystemFile(params: CopyParams): Promise<Fi
 async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise<FilesystemUploadOutput> {
     const input = params.input;
     let session: PreparedDirectImportSession | undefined;
+    let writer: ReturnType<typeof createDirectImportChunkWriter> | undefined;
     let buffer: Uint8Array | undefined;
     let bufferedBytes = 0;
     let receivedBytes = 0;
@@ -80,12 +80,12 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
         if (!session || retainImport) return;
         let cleanupCarrier: MachineCarrierHttpLease | null = null;
         try {
-            let preparedSession: Pick<PreparedDirectImportSession, 'baseUrls' | 'request'> = session;
+            let preparedSession: Pick<PreparedDirectImportSession, 'baseUrls' | 'request' | 'carrierKind'> = session;
             if (params.signal?.aborted) {
                 cleanupCarrier = await params.acquireDestinationCleanupCarrier({ operationId: session.uploadId });
                 if (!cleanupCarrier) return;
                 const endpoint = resolveDirectImportCarrierRequest({ endpointUrl: session.baseUrls[0]!, carrier: cleanupCarrier });
-                preparedSession = { baseUrls: [endpoint.url], request: endpoint.request };
+                preparedSession = { baseUrls: [endpoint.url], request: endpoint.request, carrierKind: endpoint.carrierKind };
             }
             await abortOwnedDirectImportSession({ machineId: input.destination.machineId,
                 serverId: input.destination.serverId, accountId: params.destinationAccount?.accountId, uploadId: session.uploadId,
@@ -93,11 +93,10 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
         } finally { await cleanupCarrier?.release(); }
     };
     const sendBufferedChunk = async () => {
-        if (!session || !buffer) throw new Error('Copy destination custody is unavailable');
-        const encrypted = await createEncryptedTransferChunkEnvelope({ transferId: session.uploadId, sequence: index,
-            payload: buffer.subarray(0, bufferedBytes), recipientPublicKeyBase64: session.recipientPublicKeyBase64 });
+        if (!session || !writer || !buffer) throw new Error('Copy destination custody is unavailable');
+        const encrypted = await writer.prepareChunk(index, buffer.subarray(0, bufferedBytes));
         const response = await sendDirectImportChunk({ baseUrl: session.baseUrls[0]!, index, ...encrypted,
-            request: session.request, signal: params.signal });
+            request: session.request, carrierKind: session.carrierKind, signal: params.signal });
         if (!response.success) throw new Error(response.error);
         index += 1;
         bufferedBytes = 0;
@@ -126,6 +125,7 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
                     signal: params.signal, acquirePreparedCarrier: params.acquireDestinationCarrier });
                 if (!prepared.success) return prepared;
                 session = prepared.session;
+                writer = createDirectImportChunkWriter(session);
                 // This is the receiver's established chunk budget, not a whole-file buffer.
                 buffer = new Uint8Array(session.chunkSizeBytes);
             },
@@ -144,9 +144,11 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
                     }
                 },
                 close: async () => {
-                    if (!session || receivedBytes !== session.expectedSizeBytes) throw new Error('Copy source is incomplete');
-                    if (bufferedBytes > 0 || index === 0) await sendBufferedChunk();
-                    finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, signal: params.signal });
+                    if (!session || !writer || receivedBytes !== session.expectedSizeBytes) throw new Error('Copy source is incomplete');
+                    if (bufferedBytes > 0 || (index === 0 && !writer.finite)) await sendBufferedChunk();
+                    const start = await writer.prepareFinalize();
+                    finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, carrierKind: session.carrierKind,
+                        signal: params.signal, ...(start ? { start } : {}) });
                     retainImport = finalized.success || isDirectImportTerminalFinalizeErrorCode(finalized.errorCode);
                     if (!finalized.success) throw new Error(finalized.error);
                 },
@@ -209,12 +211,12 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
                 signal: params.signal, acquirePreparedCarrier: params.acquireDestinationCarrier });
             if (!preparation.success) throw Object.assign(new Error(preparation.error), { errorCode: preparation.errorCode });
             const session = preparation.session;
+            const writer = createDirectImportChunkWriter(session);
             const buffer = new Uint8Array(session.chunkSizeBytes);
             let buffered = 0; let received = 0; let sequence = 0;
             const flush = async () => {
-                const encrypted = await createEncryptedTransferChunkEnvelope({ transferId: session.uploadId, sequence,
-                    payload: buffer.subarray(0, buffered), recipientPublicKeyBase64: session.recipientPublicKeyBase64 });
-                const result = await sendDirectImportChunk({ baseUrl: session.baseUrls[0]!, index: sequence, ...encrypted, request: session.request, signal: params.signal });
+                const encrypted = await writer.prepareChunk(sequence, buffer.subarray(0, buffered));
+                const result = await sendDirectImportChunk({ baseUrl: session.baseUrls[0]!, index: sequence, ...encrypted, request: session.request, carrierKind: session.carrierKind, signal: params.signal });
                 if (!result.success) throw new Error(result.error);
                 sequence += 1; buffered = 0;
             };
@@ -237,8 +239,10 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
                             if (buffered === buffer.byteLength) await flush(); }
                     }, close: async () => {
                         if (received !== descriptor.sizeBytes) throw new Error('Entry payload is incomplete');
-                        if (buffered > 0 || sequence === 0) await flush();
-                        const finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, signal: params.signal });
+                        if (buffered > 0 || (sequence === 0 && !writer.finite)) await flush();
+                        const start = await writer.prepareFinalize();
+                        const finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, carrierKind: session.carrierKind,
+                            signal: params.signal, ...(start ? { start } : {}) });
                         if (!finalized.success) { retainImports = isDirectImportTerminalFinalizeErrorCode(finalized.errorCode);
                             throw Object.assign(new Error(finalized.error), { errorCode: finalized.errorCode }); }
                     } } });

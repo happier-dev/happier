@@ -1,104 +1,255 @@
 import type { Socket } from 'socket.io-client';
+import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createSessionScopedSocket, createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
+import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import type { UpdateContainer } from '@happier-dev/protocol/updates';
+import type { ChangeKind } from '@happier-dev/protocol/changes';
+import type { EphemeralUpdate, UpdateContainer } from '@happier-dev/protocol/updates';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import {
-  detectSessionTurnActivityFromProjection,
-  isSessionAgentThreadTextUserMessage,
-  isSessionAgentMessage,
-  readSessionProjectedPendingRequestCount,
-  readSessionProjectedTurnStatus,
-  type SessionTurnActivity,
-} from '@/session/query/detectSessionTurnInFlight';
-import {
-  applySessionTurnLifecycleEvent,
-  detectSessionTurnLifecycleEvent,
-  isBareSessionReadyEvent,
-} from '@/session/shared/sessionTurnLifecycle';
+import { summarizeAgentState, waitForIdleObservation, type AgentStateSummary, type IdleSocketObserver } from '@happier-dev/session-core/transcript/waitForSessionIdle';
+import type { SessionTurnActivity } from '@happier-dev/session-core/transcript';
+export { isIdle, summarizeAgentState, type AgentStateSummary } from '@happier-dev/session-core/transcript/waitForSessionIdle';
 import type { SessionEncryptionContext, SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shared/sessionTimeouts';
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
-  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user' },
+  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; accountChangeRows?: readonly ChangeKind[] },
   handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void; onError: (error: unknown) => void },
 ): Readonly<{ dispose: () => Promise<void> }> {
-  const supervisor = createManagedConnectionSupervisor({
-    ...DEFAULT_MANAGED_CONNECTION_POLICY,
-    createTransport: () => {
-      const connection = (() => {
-        if (opts.scope === 'user') return createUserScopedSocketConnection(opts);
-        if (!opts.sessionId) throw new Error('session_observation_id_required');
-        return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
-      })();
-      const update = (value: unknown) => handlers.onUpdate?.(value);
-      const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
-      connection.socket.on('update', update);
-      connection.socket.on('ephemeral', ephemeral);
-      // Also consume connect directly so every reconnection invalidates a reader's baseline.
-      const connected = () => handlers.onConnected?.();
-      connection.socket.on('connect', connected);
-      return { ...connection.transport, destroy: async () => {
-        connection.socket.off('update', update);
-        connection.socket.off('ephemeral', ephemeral);
-        connection.socket.off('connect', connected);
-        await connection.transport.destroy();
-      } };
-    },
-    probeReadiness: async () => ({ status: 'ready' }),
-    classifyTransportErrorToProbeResult,
-    onAuthFailed: ({ probe }) => handlers.onError(createAuthenticationHttpStatusError(
-      probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
-    )),
-  });
-  void supervisor.start().catch(handlers.onError);
-  return { dispose: () => supervisor.stop() };
+  const startSupervisedObservation = (triggerReconnectHooksOnInitialConnect: boolean): Readonly<{ dispose: () => Promise<void> }> => {
+    let triggeredInitialReconnectHooks = false;
+    const supervisor = createManagedConnectionSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      createTransport: () => {
+        const connection = (() => {
+          if (opts.scope === 'user') return createUserScopedSocketConnection(opts);
+          if (!opts.sessionId) throw new Error('session_observation_id_required');
+          return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
+        })();
+        const update = (value: unknown) => {
+          const parsed = UpdateContainerSchema.safeParse(value);
+          if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
+          handlers.onUpdate?.(value);
+        };
+        const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
+        connection.socket.on('update', update);
+        connection.socket.on('ephemeral', ephemeral);
+        // Also consume connect directly so every reconnection invalidates a reader's baseline.
+        const connected = () => handlers.onConnected?.();
+        connection.socket.on('connect', connected);
+        return { ...connection.transport, destroy: async () => {
+          connection.socket.off('update', update);
+          connection.socket.off('ephemeral', ephemeral);
+          connection.socket.off('connect', connected);
+          await connection.transport.destroy();
+        } };
+      },
+      probeReadiness: async () => ({ status: 'ready' }),
+      onConnected: ({ state }) => {
+        if (state.lastDisconnectedAt !== null || (triggerReconnectHooksOnInitialConnect && !triggeredInitialReconnectHooks)) {
+          triggeredInitialReconnectHooks = true;
+          reconnectCliActionAutomationsV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl() });
+        }
+      },
+      classifyTransportErrorToProbeResult,
+      onAuthFailed: ({ probe }) => handlers.onError(createAuthenticationHttpStatusError(
+        probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
+      )),
+    });
+    void supervisor.start().catch(handlers.onError);
+    return { dispose: () => supervisor.stop() };
+  };
+
+  if (opts.scope === 'user' && !opts.accountChangeRows?.length) {
+    const shared = acquireSharedUserScopedSocket({
+      token: opts.token,
+      ...(opts.serverUrl ? { serverUrl: opts.serverUrl } : {}),
+    });
+    if (shared) {
+      const { socket } = shared.entry.connection;
+      let disposed = false;
+      let fallback: Readonly<{ dispose: () => Promise<void> }> | null = null;
+      const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
+      const update = (value: unknown) => {
+        if (disposed || fallback) return;
+        const parsed = UpdateContainerSchema.safeParse(value);
+        if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: parsed.data.body });
+        handlers.onUpdate?.(value);
+      };
+      const ephemeral = (value: unknown) => {
+        if (disposed || fallback) return;
+        handlers.onEphemeral?.(value);
+      };
+      const connected = () => {
+        if (disposed || fallback) return;
+        handlers.onConnected?.();
+      };
+      const detachSharedListeners = () => {
+        socket.off('update', update);
+        socket.off('ephemeral', ephemeral);
+        socket.off('connect', connected);
+        socket.off('disconnect', disconnected);
+      };
+      const handoffToSupervisor = (wasPreviouslyConnected: boolean) => {
+        if (disposed || fallback) return;
+        detachSharedListeners();
+        shared.evictIfCurrent();
+        fallback = startSupervisedObservation(wasPreviouslyConnected);
+      };
+      const disconnected = () => {
+        handoffToSupervisor(true);
+      };
+      socket.on('update', update);
+      socket.on('ephemeral', ephemeral);
+      socket.on('connect', connected);
+      socket.on('disconnect', disconnected);
+      if (socket.connected) {
+        queueMicrotask(() => { if (!disposed && !fallback) handlers.onConnected?.(); });
+      }
+      void shared.entry.connected.catch((error: unknown) => {
+        if (disposed || fallback) return;
+        const probe = classifyTransportErrorToProbeResult(error);
+        if (probe?.status === 'auth_failed') {
+          detachSharedListeners();
+          handlers.onError(createAuthenticationHttpStatusError(
+            probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
+          ));
+          return;
+        }
+        // Transient initial connect error on the shared socket: seamlessly hand
+        // off to the managed connection supervisor rather than failing an active wait.
+        handoffToSupervisor(false);
+      });
+      return {
+        dispose: async () => {
+          disposed = true;
+          detachSharedListeners();
+          if (fallback) await fallback.dispose();
+        },
+      };
+    }
+  }
+  return startSupervisedObservation(false);
 }
 
-/** Transport invalidation only. Readers retain authority over every wait predicate. */
-export function openSessionEventSource(opts: { token: string; sessionId: string; scope?: 'user' }): Readonly<{
+export type SessionEventSourceWatch = Readonly<{
+    sessionUpdates?: boolean | ((body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => boolean);
+    pendingChanges?: boolean;
+    messages?: boolean | ((body: Extract<UpdateContainer['body'], { t: 'new-message' | 'message-updated' }>) => boolean);
+    ephemerals?: boolean | ((event: EphemeralUpdate) => boolean);
+}>;
+
+export type SessionEventSource = Readonly<{
     currentRevision: () => number;
     waitForChange: (observedRevision: number, params: { deadlineMs: number | null; signal?: AbortSignal }) => Promise<boolean>;
+    setWatch: (watch: SessionEventSourceWatch | undefined) => void;
+    setHandlers: (handlers: Readonly<{
+        onSessionUpdate?: (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => void;
+        onConnected?: () => void;
+    }>) => void;
     close: () => Promise<void>;
-}> {
+}>;
+
+/** Transport invalidation only. Readers retain authority over every wait predicate. */
+export function openSessionEventSource(opts: {
+    token: string; sessionId: string; scope?: 'user';
+    executionRun?: Readonly<{ runId: string; sidechainId: string | null }>;
+    watch?: SessionEventSourceWatch;
+    onSessionUpdate?: (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => void;
+    onConnected?: () => void;
+}): SessionEventSource {
     let revision = 0;
     let closed = false;
     let failure: unknown;
+    let currentWatch: SessionEventSourceWatch | undefined = opts.watch;
+    let currentOnSessionUpdate = opts.onSessionUpdate;
+    let currentOnConnected = opts.onConnected;
     const listeners = new Set<() => void>();
     const changed = () => {
         revision += 1;
         for (const listener of [...listeners]) listener();
     };
+    const matchesSessionUpdate = (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => {
+        const rule = currentWatch?.sessionUpdates;
+        if (rule === undefined || rule === true) return true;
+        if (rule === false) return false;
+        return rule(body);
+    };
+    const matchesEphemeral = (event: EphemeralUpdate) => {
+        const rule = currentWatch?.ephemerals;
+        if (rule === undefined || rule === true) {
+            return ('sessionId' in event && event.sessionId === opts.sessionId
+                && event.type !== 'transcript-stream-segment' && event.type !== 'transcript-stream-segment-delta')
+                || (event.type === 'activity' && event.id === opts.sessionId);
+        }
+        if (rule === false) return false;
+        return rule(event);
+    };
     const onUpdate = (raw: unknown) => {
         const parsed = UpdateContainerSchema.safeParse(raw);
         if (!parsed.success) return;
         const body = parsed.data.body;
-        if ((body.t === 'new-session' || body.t === 'update-session' || body.t === 'delete-session')
-            && body.id === opts.sessionId) changed();
-        if ((body.t === 'new-message' || body.t === 'message-updated' || body.t === 'pending-changed')
-            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) changed();
+        if (opts.executionRun) {
+            // Finite collaborators can receive durable sidechain messages even
+            // when the live Run projection is outside their delivery ceiling.
+            if (((body.t === 'new-message' || body.t === 'message-updated') && body.sid === opts.sessionId
+                && opts.executionRun.sidechainId !== null && body.message.sidechainId === opts.executionRun.sidechainId)
+                || (body.t === 'delete-session' && body.sid === opts.sessionId)) changed();
+            return;
+        }
+        if (body.t === 'update-session' && body.id === opts.sessionId) {
+            currentOnSessionUpdate?.(body);
+            if (matchesSessionUpdate(body)) changed();
+            return;
+        }
+        if ((body.t === 'new-session' || body.t === 'delete-session')
+            && body.id === opts.sessionId) {
+            if (body.t === 'delete-session' || currentWatch?.sessionUpdates !== false) changed();
+            return;
+        }
+        if (body.t === 'pending-changed'
+            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) {
+            if (currentWatch?.pendingChanges !== false) changed();
+            return;
+        }
+        if ((body.t === 'new-message' || body.t === 'message-updated')
+            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) {
+            const rule = currentWatch?.messages;
+            if (typeof rule === 'function' ? rule(body) : rule !== false) changed();
+        }
     };
     const onEphemeral = (raw: unknown) => {
         const parsed = EphemeralUpdateSchema.safeParse(raw);
         if (!parsed.success) return;
         const event = parsed.data;
-        if (('sessionId' in event && event.sessionId === opts.sessionId
-            && event.type !== 'transcript-stream-segment' && event.type !== 'transcript-stream-segment-delta')
-            || (event.type === 'activity' && event.id === opts.sessionId)) changed();
+        if (opts.executionRun) {
+            if (event.type === 'execution-run-updated' && event.sessionId === opts.sessionId
+                && event.run.runId === opts.executionRun.runId) changed();
+            return;
+        }
+        if (matchesEphemeral(event)) changed();
     };
     const observation = observeSessionSocketEvents(opts, {
-      onUpdate, onEphemeral, onConnected: changed,
+      onUpdate, onEphemeral, onConnected: () => { currentOnConnected?.(); changed(); },
       onError: (error) => { failure = error; changed(); },
     });
     return {
         currentRevision: () => revision,
+        setWatch: (watch) => { currentWatch = watch; },
+        setHandlers: (handlers) => {
+            currentOnSessionUpdate = handlers.onSessionUpdate;
+            currentOnConnected = handlers.onConnected;
+        },
         waitForChange: (observedRevision: number, params: { deadlineMs: number | null; signal?: AbortSignal }): Promise<boolean> => {
             if (failure !== undefined) return Promise.reject(failure);
             if (closed || params.signal?.aborted) return Promise.resolve(false);
@@ -137,69 +288,11 @@ export function openSessionEventSource(opts: { token: string; sessionId: string;
     };
 }
 
-export type AgentStateSummary = Readonly<{
-  controlledByUser?: boolean;
-  pendingRequestsCount: number;
-}>;
-
-export function summarizeAgentState(value: unknown): AgentStateSummary {
-  const obj = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  const controlledByUser = typeof obj?.controlledByUser === 'boolean' ? obj.controlledByUser : undefined;
-  const requests = obj?.requests;
-  const pendingRequestsCount =
-    requests && typeof requests === 'object' && !Array.isArray(requests) ? Object.keys(requests).length : 0;
-  return { ...(controlledByUser !== undefined ? { controlledByUser } : {}), pendingRequestsCount };
-}
-
-export function isIdle(summary: AgentStateSummary | null): boolean {
-  if (!summary) return true;
-  if (summary.controlledByUser === true) return false;
-  return summary.pendingRequestsCount === 0;
-}
-
-function summarizeProjectedPendingRequests(value: unknown): AgentStateSummary | null {
-  const pendingRequestsCount = readSessionProjectedPendingRequestCount(value);
-  if (pendingRequestsCount === null) {
-    return null;
-  }
-  return { pendingRequestsCount };
-}
-
-/**
- * The Session projection only carries the pending-request count, so a projected observation may
- * replace that count and nothing else. Merging it onto the freshest AgentState observation keeps
- * `controlledByUser` intact; otherwise a Session held by a live local terminal would be summarized
- * as idle and could be stopped underneath its user.
- */
-function mergeProjectedPendingRequestCount(
-  projected: AgentStateSummary | null,
-  observedAgentState: AgentStateSummary | null,
-): AgentStateSummary | null {
-  if (!projected) return null;
-  const controlledByUser = projected.controlledByUser ?? observedAgentState?.controlledByUser;
-  return {
-    ...(controlledByUser !== undefined ? { controlledByUser } : {}),
-    pendingRequestsCount: projected.pendingRequestsCount,
-  };
-}
-
-function readUpdateBodyAgentStateCiphertext(body: unknown): string | null {
-  const value = (body as { agentState?: { value?: unknown } } | null)?.agentState?.value;
-  if (typeof value !== 'string') return null;
-  return value.trim().length > 0 ? value : null;
-}
-
-function readSessionSnapshotAgentStateCiphertext(session: unknown): string | null {
-  const value = (session as { agentState?: unknown } | null)?.agentState;
-  if (typeof value !== 'string') return null;
-  return value.trim() || null;
-}
-
-function summarizeAgentStateCiphertext(params: Readonly<{
+function openAgentState(params: Readonly<{
   ciphertextBase64: string | null;
   sessionEncryptionMode: SessionStoredContentEncryptionMode;
   ctx: SessionEncryptionContext | null;
-}>): AgentStateSummary | null {
+}>): unknown {
   if (!params.ciphertextBase64) return null;
   try {
     const decrypted = params.sessionEncryptionMode === 'plain'
@@ -211,8 +304,7 @@ function summarizeAgentStateCiphertext(params: Readonly<{
             decodeBase64(params.ciphertextBase64, 'base64'),
           )
         : null;
-    if (decrypted === null) return null;
-    return summarizeAgentState(decrypted);
+    return decrypted;
   } catch {
     return null;
   }
@@ -241,6 +333,7 @@ function tryDecryptMessageEnvelope(params: Readonly<{
 export async function waitForIdleViaSocket(params: Readonly<{
   token: string;
   sessionId: string;
+  scope?: 'user';
   ctx: SessionEncryptionContext | null;
   sessionEncryptionMode: SessionStoredContentEncryptionMode;
   timeoutMs: number;
@@ -255,440 +348,43 @@ export async function waitForIdleViaSocket(params: Readonly<{
   initialAgentStateCiphertextBase64: string | null;
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
 }>): Promise<{ idle: true; observedAt: number }> {
-  const initialObservedAgentState = summarizeAgentStateCiphertext({
-    ciphertextBase64: params.initialAgentStateCiphertextBase64,
-    sessionEncryptionMode: params.sessionEncryptionMode,
-    ctx: params.ctx,
+  const observer = createCliIdleSocketObserver(params);
+  return await waitForIdleObservation({
+    ...params, ...observer,
+    initialAgentState: observer.openAgentState(params.initialAgentStateCiphertextBase64),
   });
-  const initial =
-    params.initialAgentStateSummary !== undefined
-      ? mergeProjectedPendingRequestCount(params.initialAgentStateSummary, initialObservedAgentState)
-      : initialObservedAgentState;
-  let latestSummary = initial;
-  let pendingUserTurns = params.initialTurnActivity.pendingUserTurns;
-  let activeTaskInFlight = params.initialTurnActivity.activeTaskInFlight;
-  let requiresTranscriptIdleEvidence = params.initialTurnActivityRequiresTranscriptIdleEvidence === true;
-  const preferProjectionUpdates = params.preferProjectionUpdates === true;
-  const readyCompletesPendingUserTurns = params.readyCompletesPendingUserTurns !== false;
-  let observedTurnProgress = activeTaskInFlight;
-  // `pendingCount` counts queue rows, not rows already claimed for delivery. Retain the known
-  // input count until its successor is observed, otherwise the delivery transition can look idle.
-  let pendingInputTurnsAwaitingMaterialization =
-    preferProjectionUpdates && pendingUserTurns > 0 ? pendingUserTurns : 0;
-  const hasTurnInFlight = () => activeTaskInFlight || pendingUserTurns > 0;
-  const initiallyIdle = isIdle(initial) && !hasTurnInFlight();
-  const idleConfirmMs = initiallyIdle ? resolveSessionControlWaitIdleConfirmMs() : 0;
+}
 
-  const timeoutMs = Math.max(1, Math.trunc(params.timeoutMs));
-  const deadlineMs = Date.now() + timeoutMs;
-
-  const result = await new Promise<{ idle: true; observedAt: number }>((resolve, reject) => {
-    let settled = false;
-    let waitingForIdleAfterFreshBusy = !initiallyIdle;
-    let hasFreshAgentStateObservation = false;
-    let observationRevision = 0;
-    let idleConfirmTimer: ReturnType<typeof setTimeout> | null = null;
-    let observation: ReturnType<typeof observeSessionSocketEvents> | null = null;
-
-    const cleanup = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      params.signal?.removeEventListener('abort', abort);
-      if (idleConfirmTimer) {
-        clearTimeout(idleConfirmTimer);
-        idleConfirmTimer = null;
-      }
-      void observation?.dispose().catch(() => undefined);
-    };
-
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('timeout'));
-    }, timeoutMs);
-
-    const abort = () => {
-      cleanup();
-      reject(params.signal?.reason ?? new Error('cancelled'));
-    };
-    params.signal?.addEventListener('abort', abort, { once: true });
-    if (params.signal?.aborted) {
-      abort();
-      return;
-    }
-
-    const applyRecheckedTurnActivity = (latestTurnActivity: SessionTurnActivity): boolean => {
-      if (!latestTurnActivity.turnInFlight && pendingInputTurnsAwaitingMaterialization > 0) {
-        requiresTranscriptIdleEvidence = true;
-        waitingForIdleAfterFreshBusy = true;
-        return false;
-      }
-      pendingUserTurns = latestTurnActivity.pendingUserTurns;
-      activeTaskInFlight = latestTurnActivity.activeTaskInFlight;
-      if (latestTurnActivity.turnInFlight) {
-        requiresTranscriptIdleEvidence = true;
-        waitingForIdleAfterFreshBusy = true;
-        return false;
-      }
-      requiresTranscriptIdleEvidence = false;
-      return true;
-    };
-
-    const resolveIdle = () => {
-      if (settled) return;
-      clearTimeout(timer);
-      cleanup();
-      resolve({ idle: true, observedAt: Math.min(Date.now(), deadlineMs) });
-    };
-
-    const recheckRequiredTranscriptIdleEvidence = async (): Promise<boolean> => {
-      if (!requiresTranscriptIdleEvidence) return true;
-      if (!params.recheckTurnActivity) return false;
-      const revision = observationRevision;
-      const latestTurnActivity = await params.recheckTurnActivity();
-      if (settled || revision !== observationRevision) return false;
-      return applyRecheckedTurnActivity(latestTurnActivity);
-    };
-
-    const resolveIdleAfterRequiredTranscriptEvidence = () => {
-      void (async () => {
-        try {
-          if (!(await recheckRequiredTranscriptIdleEvidence())) {
-            return;
-          }
-          resolveIdle();
-        } catch {
-          // Wait for the next transcript/projection event or reconnect.
-        }
-      })();
-    };
-
-    const onConnect = () => {
-      const revision = ++observationRevision;
-      void (async () => {
-        try {
-          const latestTurnActivity = await params.recheckTurnActivity?.();
-          if (settled || revision !== observationRevision) return;
-          if (latestTurnActivity && !applyRecheckedTurnActivity(latestTurnActivity)) return;
-          const refreshedSession = await fetchSessionById({
-            token: params.token, sessionId: params.sessionId,
-            ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-          });
-          if (settled || revision !== observationRevision || !refreshedSession) return;
-          const refreshedProjectionActivity = preferProjectionUpdates
-            ? detectSessionTurnActivityFromProjection(refreshedSession) : null;
-          if (refreshedProjectionActivity) {
-            pendingUserTurns = refreshedProjectionActivity.pendingUserTurns;
-            activeTaskInFlight = refreshedProjectionActivity.activeTaskInFlight;
-          }
-          const refreshedObservedAgentState = summarizeAgentStateCiphertext({
-            ciphertextBase64: readSessionSnapshotAgentStateCiphertext(refreshedSession),
-            sessionEncryptionMode: params.sessionEncryptionMode, ctx: params.ctx,
-          });
-          latestSummary = mergeProjectedPendingRequestCount(
-            preferProjectionUpdates ? summarizeProjectedPendingRequests(refreshedSession) : null,
-            refreshedObservedAgentState ?? latestSummary,
-          ) ?? refreshedObservedAgentState;
-          if (hasTurnInFlight() || !isIdle(latestSummary)) {
-            waitingForIdleAfterFreshBusy = true;
-            return;
-          }
-          resolveIdleAfterRequiredTranscriptEvidence();
-        } catch {
-          // The managed transport owns reconnection; missing evidence is not idle.
-        }
-      })();
-    };
-
-
-    const onUpdate = (raw: unknown) => {
-      const parsed = UpdateContainerSchema.safeParse(raw);
-      if (!parsed.success) return;
-      const update: UpdateContainer = parsed.data;
-      const observedBody = update.body;
-      const sessionId = 'sid' in observedBody ? observedBody.sid ?? ('sessionId' in observedBody ? observedBody.sessionId : undefined)
-        : 'id' in observedBody ? observedBody.id : undefined;
-      if (sessionId === params.sessionId) observationRevision += 1;
-
-      if (update.body?.t === 'pending-changed') {
-        if (!preferProjectionUpdates) return;
-        const body = update.body;
-        const sessionId = body.sid ?? body.sessionId;
-        if (sessionId !== params.sessionId) return;
-
-        const projectedActivity = detectSessionTurnActivityFromProjection(body);
-        if (!projectedActivity?.turnInFlight) return;
-
-        pendingUserTurns = projectedActivity.pendingUserTurns;
-        activeTaskInFlight = projectedActivity.activeTaskInFlight;
-        pendingInputTurnsAwaitingMaterialization = Math.max(
-          pendingInputTurnsAwaitingMaterialization,
-          projectedActivity.pendingUserTurns,
-        );
-        observedTurnProgress = true;
-        waitingForIdleAfterFreshBusy = true;
-        if (idleConfirmTimer) {
-          clearTimeout(idleConfirmTimer);
-          idleConfirmTimer = null;
-        }
-        return;
-      }
-
-      if (update.body?.t === 'update-session') {
-        const body = update.body;
-        if (String(body.id ?? '') !== params.sessionId) return;
-
-        const shouldReadProjection = preferProjectionUpdates || !readyCompletesPendingUserTurns;
-        const projectedActivity = shouldReadProjection ? detectSessionTurnActivityFromProjection(body) : null;
-        const projectedSummary = shouldReadProjection
-          ? mergeProjectedPendingRequestCount(
-              summarizeProjectedPendingRequests(body),
-              summarizeAgentStateCiphertext({
-                ciphertextBase64: readUpdateBodyAgentStateCiphertext(body),
-                sessionEncryptionMode: params.sessionEncryptionMode,
-                ctx: params.ctx,
-              }) ?? latestSummary,
-            )
-          : null;
-        const projectedTurnStatus = shouldReadProjection ? readSessionProjectedTurnStatus(body.latestTurnStatus) : null;
-        const canUseTerminalProjection =
-          preferProjectionUpdates
-          || readyCompletesPendingUserTurns
-          || observedTurnProgress
-          || activeTaskInFlight
-          || projectedTurnStatus === 'in_progress';
-        if (projectedActivity && projectedSummary) {
-          const nextPendingUserTurns = projectedActivity.pendingUserTurns;
-          const nextActiveTaskInFlight = projectedActivity.activeTaskInFlight;
-          const nextTurnInFlight = nextActiveTaskInFlight || nextPendingUserTurns > 0;
-          if (nextTurnInFlight || !isIdle(projectedSummary)) {
-            pendingUserTurns = nextPendingUserTurns;
-            activeTaskInFlight = nextActiveTaskInFlight;
-            latestSummary = projectedSummary;
-            hasFreshAgentStateObservation = true;
-            observedTurnProgress = true;
-            waitingForIdleAfterFreshBusy = true;
-            if (idleConfirmTimer) {
-              clearTimeout(idleConfirmTimer);
-              idleConfirmTimer = null;
-            }
-            return;
-          }
-          if (pendingInputTurnsAwaitingMaterialization > 0) {
-            return;
-          }
-          if (!canUseTerminalProjection) {
-            return;
-          }
-          pendingUserTurns = nextPendingUserTurns;
-          activeTaskInFlight = nextActiveTaskInFlight;
-          latestSummary = projectedSummary;
-          hasFreshAgentStateObservation = true;
-          if (!waitingForIdleAfterFreshBusy) {
-            return;
-          }
-
-          resolveIdleAfterRequiredTranscriptEvidence();
-          return;
-        }
-        if (projectedTurnStatus || projectedSummary) {
-          let nextPendingUserTurns = pendingUserTurns;
-          let nextActiveTaskInFlight = activeTaskInFlight;
-          if (projectedTurnStatus) {
-            nextPendingUserTurns = 0;
-            nextActiveTaskInFlight = projectedTurnStatus === 'in_progress';
-          }
-          const nextSummary = projectedSummary ?? latestSummary;
-          const nextTurnInFlight = nextActiveTaskInFlight || nextPendingUserTurns > 0;
-
-          if (nextTurnInFlight || !isIdle(nextSummary)) {
-            pendingUserTurns = nextPendingUserTurns;
-            activeTaskInFlight = nextActiveTaskInFlight;
-            if (projectedSummary) {
-              latestSummary = projectedSummary;
-              hasFreshAgentStateObservation = true;
-            }
-            observedTurnProgress = true;
-            waitingForIdleAfterFreshBusy = true;
-            if (idleConfirmTimer) {
-              clearTimeout(idleConfirmTimer);
-              idleConfirmTimer = null;
-            }
-            return;
-          }
-          if (pendingInputTurnsAwaitingMaterialization > 0) {
-            return;
-          }
-          if (!canUseTerminalProjection) {
-            return;
-          }
-          pendingUserTurns = nextPendingUserTurns;
-          activeTaskInFlight = nextActiveTaskInFlight;
-          if (projectedSummary) {
-            latestSummary = projectedSummary;
-            hasFreshAgentStateObservation = true;
-          }
-          if (!waitingForIdleAfterFreshBusy || latestSummary === null) {
-            return;
-          }
-
-          resolveIdleAfterRequiredTranscriptEvidence();
-          return;
-        }
-
-        const agentStateCiphertext = body.agentState?.value;
-        if (typeof agentStateCiphertext !== 'string' || agentStateCiphertext.trim().length === 0) return;
-
-        const summary = summarizeAgentStateCiphertext({
-          ciphertextBase64: agentStateCiphertext,
-          sessionEncryptionMode: params.sessionEncryptionMode,
-          ctx: params.ctx,
-        });
-        if (!summary) {
-          return;
-        }
-        hasFreshAgentStateObservation = true;
-        latestSummary = summary;
-        if (!isIdle(summary)) {
-          waitingForIdleAfterFreshBusy = true;
-          if (idleConfirmTimer) {
-            clearTimeout(idleConfirmTimer);
-            idleConfirmTimer = null;
-          }
-          return;
-        }
-        if (!waitingForIdleAfterFreshBusy || hasTurnInFlight()) {
-          return;
-        }
-
-        clearTimeout(timer);
-        cleanup();
-        resolve({ idle: true, observedAt: Math.min(Date.now(), deadlineMs) });
-        return;
-      }
-
-      const messageBody = update.body;
-      if (messageBody.t !== 'new-message') return;
-      if (String(messageBody.sid ?? '') !== params.sessionId) return;
-      if (messageBody.delivery !== 'full') {
-        clearTimeout(timer);
-        cleanup();
-        reject(new Error('Session idle observation requires full message delivery'));
-        return;
-      }
-      if (
-        preferProjectionUpdates
-        && !requiresTranscriptIdleEvidence
-        && pendingInputTurnsAwaitingMaterialization === 0
-      ) return;
-      const decrypted = tryDecryptMessageEnvelope({
-        content: messageBody.message?.content,
-        sessionEncryptionMode: params.sessionEncryptionMode,
-        ctx: params.ctx,
+function createCliIdleSocketObserver(params: Readonly<{
+  token: string;
+  sessionId: string;
+  scope?: 'user';
+  ctx: SessionEncryptionContext | null;
+  sessionEncryptionMode: SessionStoredContentEncryptionMode;
+  resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
+}>) {
+  const open = (ciphertextBase64: string | null) => openAgentState({
+    ciphertextBase64, ctx: params.ctx, sessionEncryptionMode: params.sessionEncryptionMode,
+  });
+  const observe: IdleSocketObserver = handlers => observeSessionSocketEvents(params, {
+    ...handlers,
+    onUpdate: value => { void handlers.onUpdate(value).catch(handlers.onError); },
+  });
+  return {
+    openAgentState: open,
+    openMessage: (content: unknown) => tryDecryptMessageEnvelope({
+      content, ctx: params.ctx, sessionEncryptionMode: params.sessionEncryptionMode,
+    }),
+    confirmMs: resolveSessionControlWaitIdleConfirmMs(),
+    observe,
+    readSnapshot: async () => {
+      const projection = await fetchSessionById({
+        reason: 'reconnect', token: params.token, sessionId: params.sessionId,
+        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
-      if (!decrypted) return;
-
-      if (isSessionAgentThreadTextUserMessage(decrypted)) {
-        pendingInputTurnsAwaitingMaterialization = Math.max(0, pendingInputTurnsAwaitingMaterialization - 1);
-        pendingUserTurns += 1;
-        requiresTranscriptIdleEvidence = true;
-        waitingForIdleAfterFreshBusy = true;
-        if (idleConfirmTimer) {
-          clearTimeout(idleConfirmTimer);
-          idleConfirmTimer = null;
-        }
-        return;
-      }
-
-      const lifecycleEvent = detectSessionTurnLifecycleEvent(decrypted);
-      if (!lifecycleEvent) {
-        if (isSessionAgentMessage(decrypted) && hasTurnInFlight()) {
-          observedTurnProgress = true;
-        }
-        return;
-      }
-      if (
-        lifecycleEvent === 'ready'
-        && !readyCompletesPendingUserTurns
-        && !activeTaskInFlight
-        && !observedTurnProgress
-        && isBareSessionReadyEvent(decrypted)
-      ) {
-        return;
-      }
-      if (lifecycleEvent === 'ready' && !isBareSessionReadyEvent(decrypted) && pendingUserTurns > 0) {
-        observedTurnProgress = true;
-      }
-      if (lifecycleEvent === 'task_started') {
-        pendingInputTurnsAwaitingMaterialization = Math.max(0, pendingInputTurnsAwaitingMaterialization - 1);
-        observedTurnProgress = true;
-      }
-
-      ({
-        pendingUserTurns,
-        activeTaskInFlight,
-      } = applySessionTurnLifecycleEvent({
-        pendingUserTurns,
-        activeTaskInFlight,
-        event: lifecycleEvent,
-      }));
-      if (lifecycleEvent === 'ready') {
-        latestSummary = { ...(latestSummary ?? {}), pendingRequestsCount: 0 };
-      }
-
-      const staleAgentStateSnapshot = !hasFreshAgentStateObservation;
-
-      if (hasTurnInFlight() || (!isIdle(latestSummary) && !staleAgentStateSnapshot)) {
-        waitingForIdleAfterFreshBusy = true;
-        if (idleConfirmTimer) {
-          clearTimeout(idleConfirmTimer);
-          idleConfirmTimer = null;
-        }
-        return;
-      }
-      if (!waitingForIdleAfterFreshBusy) {
-        return;
-      }
-
-      resolveIdleAfterRequiredTranscriptEvidence();
-    };
-
-    observation = observeSessionSocketEvents(params, {
-      onUpdate, onConnected: onConnect,
-      onError: (error) => { clearTimeout(timer); cleanup(); reject(error); },
-    });
-
-    if (initiallyIdle) {
-      idleConfirmTimer = setTimeout(() => {
-        idleConfirmTimer = null;
-        const revision = observationRevision;
-        void (async () => {
-          if (params.recheckTurnActivity) {
-            try {
-              const latestTurnActivity = await params.recheckTurnActivity();
-              if (settled || revision !== observationRevision) return;
-              pendingUserTurns = latestTurnActivity.pendingUserTurns;
-              activeTaskInFlight = latestTurnActivity.activeTaskInFlight;
-              if (latestTurnActivity.turnInFlight) {
-                requiresTranscriptIdleEvidence = true;
-                waitingForIdleAfterFreshBusy = true;
-                return;
-              }
-              requiresTranscriptIdleEvidence = false;
-            } catch {
-              // Transcript confirmation is required before reporting idle. Keep the socket wait
-              // alive until fresh positive evidence arrives or the deadline rejects.
-              return;
-            }
-          }
-
-          resolveIdleAfterRequiredTranscriptEvidence();
-        })();
-      }, Math.min(idleConfirmMs, timeoutMs));
-    }
-  });
-
-  return result;
+      return projection ? { projection, agentState: open(typeof projection.agentState === 'string' ? projection.agentState : null) } : null;
+    },
+  };
 }
 
 export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{

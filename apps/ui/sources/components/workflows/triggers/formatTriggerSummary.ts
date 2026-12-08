@@ -1,9 +1,28 @@
-import type { AutomationSessionLifecycleEvent, AutomationRunLifecycleTrigger } from '@happier-dev/protocol';
+import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, type AutomationSessionLifecycleEvent, type AutomationSessionLifecyclePolicy, type AutomationSessionLifecyclePolicySnapshot, type AutomationSessionLifecycleSubjectV1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automations/automationRunLifecycle';
+import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
+import { readServiceCheckDefinitions, serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
+import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { readOfflineAutomationEventName, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import { getPreferredLanguage, t } from '@/text';
+import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { readEligibleEventPresentation } from '@/components/automations/editor/pluginEventAutomationEventPresentation';
+import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import { createPluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
+import { joinList } from '@/utils/text/joinList';
+import { resolveActionTitle } from '@/text/actionTitles';
 
-import { formatClockTime, parseSimpleSchedule } from './triggerSchedule';
+import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
+import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, parseCalendarSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
 
 function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
     const next = new Date(nextRunAt);
@@ -13,9 +32,14 @@ function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
     return { days: day(next) - day(now), minutes: Math.round((nextRunAt - nowMs) / MINUTE_MS) };
 }
 
-/** Scheduler-owned occurrence time, shared by habits and upcoming Work rows. */
-export function formatNextScheduledRun(nextRunAt: number | null, enabled = true, nowMs = Date.now()): string {
-    if (nextRunAt === null || nextRunAt <= nowMs) return t(enabled ? 'automations.list.nextRunPending' : 'automations.list.noNextRun');
+/**
+ * Scheduler-owned occurrence time, shared by habits and upcoming Work rows. A due occurrence held by an
+ * earlier open run says why it waits (`presentScheduleHold`) instead of "Pending".
+ */
+export function formatNextScheduledRun(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
+    if (nextRunAt === null || nextRunAt <= nowMs) {
+        return enabled && hold ? hold.text : t(enabled ? 'automations.list.nextRunPending' : 'automations.list.noNextRun');
+    }
     return t('workflows.triggers.row.nextRun', { time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs) });
 }
 
@@ -24,10 +48,12 @@ export function formatNextScheduledRun(nextRunAt: number | null, enabled = true,
  * position already says "next": a due or unscheduled occurrence is the one word "Pending" (the
  * sentence form would crowd the title it qualifies), and a disabled one says it has none.
  */
-export function formatNextScheduledRunTime(nextRunAt: number | null, enabled = true, nowMs = Date.now()): string {
+export function formatNextScheduledRunTime(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
     // A retained occurrence is not a future promise once it is due. Only the scheduler can
     // publish its successor; elapsed-age wording would describe a different fact (a past Run).
-    if (nextRunAt === null || nextRunAt <= nowMs) return t(enabled ? 'workflows.triggers.row.nextPending' : 'automations.list.noNextRun');
+    if (nextRunAt === null || nextRunAt <= nowMs) {
+        return enabled && hold ? hold.short : t(enabled ? 'workflows.triggers.row.nextPending' : 'automations.list.noNextRun');
+    }
     const { days, minutes } = scheduledRunTimeUnits(nextRunAt, nowMs);
     return days > 0
         ? t('workflows.triggers.row.nextDays', { count: days })
@@ -63,10 +89,10 @@ export function formatTriggerLastOutcome(age: string, state?: string): string {
 }
 
 /** Exact scheduler time for spoken labels, alongside the compact visible occurrence. */
-export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | null, enabled = true, nowMs = Date.now()): string {
-    return nextRunAt === null || nextRunAt <= nowMs ? formatNextScheduledRun(null, enabled, nowMs)
+export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
+    return nextRunAt === null || nextRunAt <= nowMs ? formatNextScheduledRun(null, enabled, nowMs, hold)
         : t('workflows.triggers.row.nextRun', { time: formatWithCachedDateTimeFormatter(nextRunAt, getPreferredLanguage(),
-            { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+            { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', ...HAPPIER_CLOCK_TIME_FORMAT,
                 second: '2-digit', timeZoneName: 'short' }) });
 }
 
@@ -79,13 +105,22 @@ export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | nul
  * kind and the fields this reads. A plugin event without a display label names its event.
  */
 export type TriggerSummarySource =
+    | Pick<AutomationActionTrigger, 'kind' | 'phase' | 'actionIds' | 'mode' | 'onFailure' | 'subject' | 'filter'>
+    | AutomationActionConsentTrigger
     | Readonly<{
         kind: 'schedule';
-        schedule: Readonly<{ kind: 'cron' | 'interval'; scheduleExpr: string | null; everyMs: number | null }>;
+        schedule: Readonly<{ kind: 'once'; scheduledAt: number }>
+            | Readonly<{ kind: 'cron' | 'interval'; scheduleExpr: string | null; everyMs: number | null }>;
     }>
-    | Readonly<{ kind: 'pluginEvent'; eventRef: Readonly<{ localId: string }>; displayLabel?: string }>
+    | (Pick<AutomationPluginEventTrigger, 'kind' | 'eventRef'> & Readonly<{ displayLabel?: string; sourceConfig?: unknown }>
+        & Partial<Pick<AutomationPluginEventTrigger, 'observation'>>
+        & Partial<Pick<AutomationPluginEventDefinitionTrigger, 'observationTransport'>>)
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest?: Readonly<{ repository: string; number: number }> }>
-    | Readonly<{ kind: 'sessionLifecycle'; events: readonly AutomationSessionLifecycleEvent[] }>
+    | Readonly<{
+        kind: 'sessionLifecycle';
+        events: readonly AutomationSessionLifecycleEvent[];
+        policy?: AutomationSessionLifecyclePolicy | AutomationSessionLifecyclePolicySnapshot;
+    }>
     | Pick<AutomationRunLifecycleTrigger, 'kind' | 'condition'>;
 
 const MINUTE_MS = 60_000;
@@ -101,22 +136,31 @@ export function weekdayName(day: number): string {
     }
 }
 
-/**
- * The common daily, weekday and weekly crons read as a sentence; anything else shows its
- * expression rather than a guess at what it means.
- */
-function formatCron(expression: string): string {
-    const simple = parseSimpleSchedule(expression);
-    if (simple === null) return t('workflows.triggers.summary.cron', { expression: expression.trim() });
-    const time = formatClockTime(simple);
-    switch (simple.repeat) {
+/** The sentence a calendar cron reads as, or null when it can't be said and only its expression is true. */
+export function formatCronSentence(expression: string): string | null {
+    const calendar = parseCalendarSchedule(expression);
+    if (calendar === null) return null;
+    if (calendar.repeat === 'hourly') return t('workflows.triggers.summary.hourlyAt', { minute: String(calendar.minute).padStart(2, '0') });
+    const time = joinList(calendar.times.map(formatClockTime));
+    switch (calendar.repeat) {
         case 'daily':
             return t('workflows.triggers.summary.everyDayAt', { time });
-        case 'weekdays':
-            return t('workflows.triggers.summary.weekdaysAt', { time });
         case 'weekly':
-            return t('workflows.triggers.summary.weeklyAt', { day: weekdayName(simple.day), time });
+            return calendar.weekdays.join(',') === '1,2,3,4,5' ? t('workflows.triggers.summary.weekdaysAt', { time })
+                : t('workflows.triggers.summary.weeklyAt', { day: joinList(calendar.weekdays.map(weekdayName)), time });
+        case 'monthly':
+            return t('workflows.triggers.summary.monthlyAt', { days: joinList(calendar.days.map(String)), count: calendar.days.length, time });
+        case 'yearly':
+            return calendar.months.length === 1 && calendar.days.length === 1
+                ? t('workflows.triggers.summary.yearlyAt', { date: formatCalendarDate({ month: calendar.months[0]!, day: calendar.days[0]! }), time })
+                : t('workflows.triggers.summary.monthDaysAt', { days: joinList(calendar.days.map(String)), count: calendar.days.length,
+                    months: joinList(calendar.months.map(formatMonthName)), time });
     }
+}
+
+/** A cron reads as one sentence everywhere; only one that can't be said shows its expression (QA-RERUN-1113 F1). */
+function formatCron(expression: string): string {
+    return formatCronSentence(expression) ?? t('workflows.triggers.summary.cron', { expression: expression.trim() });
 }
 
 /** "Every hour", "Every 15 minutes": an interval schedule's one wording. */
@@ -127,21 +171,182 @@ export function formatTriggerInterval(everyMs: number): string {
         : t('workflows.triggers.summary.everyMinutes', { count: minutes });
 }
 
-export type SessionLifecycleKind = 'turnEnds' | 'needsYou' | 'sessionStarts' | 'sessionArchived';
+export type SessionLifecycleKind = keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1;
 
 /**
  * The kind a session event reads as: turn-end events fire together as one "When a turn ends"; the
  * attention, start and archive events are their own kinds (07 S16).
  */
 export function readSessionLifecycleKind(events: readonly AutomationSessionLifecycleEvent[]): SessionLifecycleKind {
-    if (events.includes('sessionArchived')) return 'sessionArchived';
-    if (events.includes('sessionStarted')) return 'sessionStarts';
-    return events.length > 0 && events.every((event) => event === 'userActionRequired') ? 'needsYou' : 'turnEnds';
+    const groups = AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1;
+    return (Object.keys(groups) as SessionLifecycleKind[]).find(kind =>
+        events.length > 0 && events.every(event => (groups[kind] as readonly AutomationSessionLifecycleEvent[]).includes(event))) ?? 'turnEnds';
 }
 
-export function formatTriggerSummary(trigger: TriggerSummarySource): string {
+export type TriggerSummaryContext = Readonly<{
+    /**
+     * `clause`: a generated name needs the event clause, without the Action's execution-policy sentence.
+     * `detail`: the authored selection next to a Sentence chip that already names the start.
+     * `name`: what a When field calls the start ("Backup succeeded"), without the "When …" sentence around it.
+     */
+    form?: 'clause' | 'detail' | 'name';
+    machineId?: string | null;
+    serverId?: string | null;
+    projection?: Pick<DaemonMergedProjectionInputs, 'automationEligibleEvents' | 'pluginUiProjection'> | null;
+    localize?: PluginLocalizedTextResolver;
+    /** A mounted Action catalog may supply its already-localized contributed titles. */
+    actionTitle?: (actionId: string) => string | undefined;
+    eventEnvironmentName?: string | null;
+    /** Exact saved selection or firing evidence, with a readable source when the mount shows it. */
+    sessionLifecycle?: Readonly<{ sourceName?: string | null }>;
+    subjectTitle?: (subject: NonNullable<AutomationActionTrigger['subject']>) => string | undefined;
+}>;
+
+export type ActionTriggerSummaryFacts = Readonly<Pick<AutomationActionTrigger, 'phase' | 'mode' | 'onFailure'> & {
+    actions: readonly Readonly<{ actionId: string; title: string }>[];
+}>;
+
+/** Authored Action policy and canonical catalog labels, without inventing matching or defaults. */
+export function readActionTriggerSummaryFacts(
+    trigger: Pick<AutomationActionTrigger, 'phase' | 'actionIds' | 'mode' | 'onFailure'>,
+    context?: TriggerSummaryContext,
+): ActionTriggerSummaryFacts {
+    return { phase: trigger.phase,
+        actions: trigger.actionIds.map(actionId => ({ actionId,
+            title: context?.actionTitle?.(actionId) ?? resolveActionTitle(actionId, findActionSpec(actionId) ?? null) })),
+        ...(trigger.mode === undefined ? {} : { mode: trigger.mode }),
+        ...(trigger.onFailure === undefined ? {} : { onFailure: trigger.onFailure }),
+    };
+}
+
+/**
+ * What a wait-mode "before an Action" trigger makes this workflow's Result decide (05 S4 Result line), or `null`
+ * when no such trigger is set: its run passing lets the Action go ahead, its failing refuses it with the reply.
+ */
+export function formatTriggerResultDecides(triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): string | null {
+    const titles = new Set<string>();
+    for (const trigger of triggers) {
+        if (trigger.kind !== 'action' || !('phase' in trigger) || trigger.phase !== 'before' || trigger.mode === 'notify') continue;
+        for (const fact of readActionTriggerSummaryFacts(trigger, context).actions) titles.add(fact.title);
+    }
+    return titles.size === 0 ? null : t('workflows.triggers.card.decides', { action: joinList([...titles]) });
+}
+
+function readDeclaredEventTitle(trigger: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>, context?: TriggerSummaryContext): string | null {
+    const observation = trigger.observation;
+    const transport = trigger.observationTransport;
+    const machineId = context?.machineId ?? (observation
+        ? observation.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observation.watcher?.machineId
+        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : transport?.watcherMaterializationRef.machineId);
+    const cached = context?.projection === undefined ? readCachedDaemonMergedProjectionCacheEntry({
+        machineId, serverId: context?.serverId, sections: ['automationEligibleEvents'],
+    }) : null;
+    const projection = context?.projection ?? (cached && cached.kind !== 'unsupported' ? cached.inputs : null);
+    const event = projection?.automationEligibleEvents?.find((entry) =>
+        arePluginContributionIdentitiesEqual(entry.event.identity, trigger.eventRef));
+    if (!event) return null;
+    const pluginUiProjection = projection?.pluginUiProjection ?? null;
+    const localize = context?.localize ?? createPluginLocalizedTextResolver({
+        projection: pluginUiProjection, runtime: readCurrentAppShellPluginUiTranslationRuntime(pluginUiProjection),
+    });
+    return readEligibleEventPresentation(event, localize).title;
+}
+
+function readHealthEventSummary(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {
+    const health = HEALTH_CHECK_EVENT_REFS_V1;
+    if (event.pluginId === health.status.pluginId) {
+        if (event.localId === health.failed.localId) return t('workflows.triggers.summary.offlineHealthFailed');
+        if (event.localId === health.recovered.localId) return t('workflows.triggers.summary.offlineHealthRecovered');
+        if (event.localId === health.status.localId) return t('workflows.triggers.summary.offlineHealthStatus');
+    }
+}
+
+function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {
+    const health = readHealthEventSummary(event);
+    if (health) return health;
+    if (arePluginContributionIdentitiesEqual(event, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1)) {
+        return t('workflows.triggers.summary.eventClause.deploymentChanged');
+    }
+    if (event.pluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId) {
+        switch (event.localId) {
+            case 'machine-online': return t('workflows.triggers.summary.eventClause.machineOnline');
+            case 'machine-offline': return t('workflows.triggers.summary.eventClause.machineOffline');
+            case 'backup-failed': return t('workflows.triggers.summary.eventClause.backupFailed');
+            case 'backup-succeeded': return t('workflows.triggers.summary.eventClause.backupSucceeded');
+        }
+    }
+    if (event.pluginId === 'happier.database' && event.localId === 'finding-observed') {
+        return t('workflows.triggers.summary.eventClause.databaseFindingObserved');
+    }
+}
+
+/**
+ * Where a session event is listened for, from the trigger's stored subject: the Source field's resting value and
+ * the Sentence's scope chip ("When a turn ends in any session", "on this Machine") read this one owner.
+ */
+export function formatSessionLifecycleScope(subject: AutomationSessionLifecycleSubjectV1 | undefined): Readonly<{ word: 'in' | 'on'; title: string }> {
+    if (subject === undefined) return { word: 'in', title: t('workflows.triggers.card.subjectKinds.session.any') };
+    return { word: subject.kind === 'machine' ? 'on' : 'in', title: t(`workflows.triggers.card.subjectKinds.${subject.kind}.this`) };
+}
+
+export const DEPLOY_OUTCOME_FIELD = '/outcome';
+
+export function isDeployFinishedTrigger(trigger: Pick<AutomationActionTrigger, 'phase' | 'actionIds'>): boolean {
+    return trigger.phase === 'after' && trigger.actionIds.length === 1 && trigger.actionIds[0] === DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+}
+
+/** The built-in scalar is shared by the outcome select and the trigger's sentence. */
+export function readDeployOutcomeSelection(trigger: Pick<AutomationActionTrigger, 'filter'>) {
+    const clauses = trigger.filter?.all.filter(clause => clause.field === DEPLOY_OUTCOME_FIELD) ?? [];
+    if (clauses.length === 0) return 'any';
+    if (clauses.length !== 1 || clauses[0]?.op !== 'eq') return 'custom';
+    const outcome = AutomationActionOutcomeV1Schema.safeParse(clauses[0].value);
+    return outcome.success ? outcome.data : 'custom';
+}
+
+export function formatActionTriggerClause(
+    trigger: Pick<AutomationActionTrigger, 'phase' | 'actionIds'>,
+    context?: TriggerSummaryContext,
+): string {
+    const facts = readActionTriggerSummaryFacts(trigger, context);
+    if (facts.actions.length === 0) return t(facts.phase === 'before' ? 'workflows.triggers.card.actionBefore' : 'workflows.triggers.card.actionAfter');
+    return t(facts.phase === 'before' ? 'workflows.triggers.link.beforeAction' : 'workflows.triggers.link.afterAction',
+        { action: joinList(facts.actions.map(entry => entry.title)) });
+}
+
+export function formatTriggerSummary(trigger: TriggerSummarySource, context?: TriggerSummaryContext): string {
     switch (trigger.kind) {
+        case 'action': {
+            if (!('phase' in trigger)) return t('workflows.triggers.card.action');
+            if (isDeployFinishedTrigger(trigger)) {
+                const outcome = readDeployOutcomeSelection(trigger);
+                if (context?.form === 'detail') {
+                    const environment = trigger.subject?.kind === 'environment'
+                        ? context?.subjectTitle?.(trigger.subject) ?? t('workflows.triggers.card.subjectKinds.environment.this') : null;
+                    const selection = outcome === 'any' ? null : t(`workflows.triggers.card.deployOutcome.${outcome}`);
+                    return [environment, selection].filter(Boolean).join(' · ') || t('workflows.page.inspector.options');
+                }
+                if (trigger.subject?.kind === 'environment') {
+                    const environment = context?.subjectTitle?.(trigger.subject)
+                        ?? t('workflows.triggers.card.subjectKinds.environment.this');
+                    return t(`workflows.triggers.summary.deploy.${outcome}In`, { environment });
+                }
+                return t(`workflows.triggers.summary.deploy.${outcome}`);
+            }
+            // The trigger block's sentence (lab `actrig:v:before`): before waits or starts beside, after follows.
+            const facts = readActionTriggerSummaryFacts(trigger, context);
+            if (facts.actions.length === 0) return t(facts.phase === 'before' ? 'workflows.triggers.card.actionBefore' : 'workflows.triggers.card.actionAfter');
+            const action = joinList(facts.actions.map(entry => entry.title));
+            if (context?.form === 'clause') return formatActionTriggerClause(trigger, context);
+            if (facts.phase === 'after') return t('workflows.triggers.card.actionSentence.after', { action });
+            return t(facts.mode === 'notify' ? 'workflows.triggers.card.actionSentence.beforeNotify' : 'workflows.triggers.card.actionSentence.beforeWait', { action });
+        }
         case 'schedule':
+            // The instant in the viewer's clock, as event times and Every day read: the year only when it isn't this
+            // year, and no zone (every time on screen is the viewer's own).
+            if (trigger.schedule.kind === 'once') return t('workflows.triggers.once.at', {
+                time: formatOnceScheduleInstant(trigger.schedule.scheduledAt),
+            });
             return trigger.schedule.kind === 'cron' && trigger.schedule.scheduleExpr !== null
                 ? formatCron(trigger.schedule.scheduleExpr)
                 : trigger.schedule.everyMs !== null
@@ -149,10 +354,40 @@ export function formatTriggerSummary(trigger: TriggerSummarySource): string {
                     : t('workflows.triggers.summary.schedule');
         case 'pluginEvent': {
             const label = trigger.displayLabel?.trim();
-            return label ? label : t('workflows.triggers.summary.event', { event: trigger.eventRef.localId });
+            const health = readHealthEventSummary(trigger.eventRef);
+            const clause = context?.form === 'name' ? health : readBuiltInEventClause(trigger.eventRef);
+            const declaredTitle = clause ? null : readDeclaredEventTitle(trigger, context);
+            // Older plugin triggers can carry a whole title in displayLabel. Keep it when the
+            // declaration is unavailable and we have no localized title for this event.
+            if (context?.form !== 'detail' && !clause && !declaredTitle && label) return label;
+            const title = declaredTitle ?? readOfflineAutomationEventName(trigger.eventRef, getPreferredLanguage());
+            const event = clause ?? (title === null ? t('workflows.triggers.kind.pluginEvent')
+                : context?.form === 'name' ? title : t('workflows.triggers.summary.event', { event: title }));
+            const check = health && trigger.sourceConfig !== undefined
+                ? readServiceCheckDefinitions({ sourceConfig: trigger.sourceConfig })?.[0] : undefined;
+            const environmentName = context?.eventEnvironmentName;
+            const environmentNames = environmentName && check?.titleTarget?.kind === 'environment'
+                ? new Map([[check.titleTarget.id, environmentName]]) : undefined;
+            const subject = label && (!health || label !== 'Saved health checks') && label !== title && label !== event
+                ? label : check ? serviceCheckTitle(check, environmentNames).title : environmentName;
+            if (context?.form === 'detail') return subject ?? t('workflows.page.inspector.options');
+            return subject ? [event, subject].join(' · ') : event;
         }
-        case 'sessionLifecycle':
-            return t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
+        case 'sessionLifecycle': {
+            const { policy } = trigger;
+            if (!context?.sessionLifecycle || !policy) {
+                return t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
+            }
+            const events = trigger.events.map(event => t(`automations.pluralEditor.lifecycleEvent.${event}`));
+            const label = t(`automations.pluralEditor.lifecyclePolicy.${policy.kind}`);
+            const { sourceName } = context.sessionLifecycle;
+            return [
+                ...events,
+                label,
+                ...(policy.kind === 'nextMatches' ? [policy.count] : []),
+                ...(sourceName !== undefined ? [sourceName?.trim() || t('automations.detail.trigger.sourceSession')] : []),
+            ].join(' · ');
+        }
         case 'runLifecycle':
             return t(trigger.condition === 'terminal'
                 ? 'workflows.triggers.kind.runEnds' : 'workflows.triggers.kind.runNeedsYou');
@@ -164,12 +399,50 @@ export function formatTriggerSummary(trigger: TriggerSummarySource): string {
 }
 
 /**
+ * When a workflow runs, as one clause the "When it runs" card and the page's summary line both read:
+ * "When you press Run now" with no trigger, else every trigger's sentence joined ("When a turn ends and
+ * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it.
+ */
+export function formatTriggerSetSentence(triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): string {
+    if (triggers.length === 0) return t('workflows.triggers.card.manualSentence');
+    // Triggers that read the same are said once: the sentence names each way the workflow starts, not each row.
+    const clauses = [...new Set(triggers.map(trigger => formatTriggerSummary(trigger, context)))];
+    return joinList(clauses.map((clause, index) => index === 0 ? clause : lowerTriggerSentenceStart(clause)));
+}
+
+/**
+ * A summary joined after the first continues the sentence ("…and every day at 09:00"). Only a plain
+ * capitalised first word is lowered; a name with inner capitals or an acronym ("GitHub", "CI") keeps them.
+ */
+export function lowerTriggerSentenceStart(summary: string): string {
+    const first = summary.split(/\s/u, 1)[0] ?? '';
+    if (!/^\p{Lu}\p{Ll}+$/u.test(first)) return summary;
+    return first.toLocaleLowerCase(getPreferredLanguage()) + summary.slice(first.length);
+}
+
+/**
  * A trigger set in one string: "Manual" with none, the one summary, or "{first} · {n} more". The
  * header chip and the settings-pane section use this same string for the same draft (04 §9.1).
  */
-export function formatTriggerSetSummary(triggers: readonly TriggerSummarySource[]): string {
-    const [first, ...rest] = triggers;
+export function formatTriggerSetSummary(
+    triggers: readonly (TriggerSummarySource & OnceScheduleSource & Readonly<{ enabled?: boolean }>)[],
+    /** The row says Off in its own state place (a workflow table's State cell, a row's state word), so the sentence doesn't. */
+    options?: Readonly<{ offSaidElsewhere?: boolean; form?: TriggerSummaryContext['form'] }>,
+): string {
+    const first = triggers[0];
     if (first === undefined) return t('workflows.triggers.summary.manual');
-    const summary = formatTriggerSummary(first);
-    return rest.length === 0 ? summary : t('workflows.triggers.summary.more', { first: summary, count: rest.length });
+    const more = triggers.length - 1;
+    const spent = presentSpentOnceSchedule(first);
+    if (spent !== null) return more === 0 ? spent.line : t('workflows.triggers.summary.more', { first: spent.line, count: more });
+    // A trigger that won't fire says so first, as its row does ("Off · Every day at 2:00 AM"); a spent
+    // one-time schedule says how it ended ("Ran once on …"), a pending one keeps its due time.
+    // A collection row never shows a raw expression: a cron that can't be said reads "On a schedule" there.
+    const when = first.kind === 'schedule' && first.schedule?.kind === 'cron'
+        && formatCronSentence(first.schedule.scheduleExpr ?? '') === null
+        ? t('workflows.triggers.summary.schedule')
+        : formatTriggerSummary(first, first.kind === 'action' && 'phase' in first && first.phase === 'before'
+            ? { ...options, form: 'clause' } : options);
+    const state = first.enabled === false && options?.offSaidElsewhere !== true ? t('workflows.triggers.row.off') : null;
+    const summary = state === null ? when : [state, when].join(' · ');
+    return more === 0 ? summary : t('workflows.triggers.summary.more', { first: summary, count: more });
 }

@@ -96,7 +96,7 @@ export function InstallCommand({
             <span aria-hidden style={{ color: 'var(--muted)' }}>
                 $
             </span>
-            <code className="truncate text-left">{command}</code>
+            <code className="min-w-0 truncate text-left">{command}</code>
             <button
                 type="button"
                 onClick={onCopy}

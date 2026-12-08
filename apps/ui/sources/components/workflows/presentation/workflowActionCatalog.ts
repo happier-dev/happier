@@ -1,54 +1,156 @@
-import { listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionJsonSchemaProjectionError } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
+import { resolvePluginProjectedActionPresentation, type ResolvedPluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { resolveWorkflowActionDescription, resolveWorkflowActionTitle } from '@/sync/domains/workflows/workflowActionPresentation';
 import { t } from '@/text';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { AutomationSubjectKind } from '@happier-dev/plugin-sdk/automations';
+import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 
 export type WorkflowActionSpec = Readonly<Pick<ActionSpec, 'title' | 'description' | 'inputHints'> & {
     id: string;
+    initialInput?: Readonly<Record<string, JsonValue>>;
     icon?: IconName;
     sourceLabel?: string;
+    /** One malformed declaration stays visible without taking down the editor. */
+    projectionError?: ActionJsonSchemaProjectionError['code'];
     /** Admitted plugin identity for the host-then-plugins picker grouping. */
     plugin?: Readonly<{ id: string; title: string; icon?: string }>;
+    /** Before/after selection consumes the invocation declaration's own subject metadata. */
+    subjectKind?: ReturnType<typeof readPluginActionApprovalScopeSubjectKindV1>;
+    /** Public discovery facts; potential operands do not grant management permission. */
+    automation?: ActionDiscoveryDefinitionSummaryV1['automation'];
+    approvalScope?: ActionDiscoveryDefinitionSummaryV1['approvalScope'];
+    /** The one resource kind a before/after trigger on this Action is about, as its declaration states it. */
+    operand?: WorkflowActionOperand;
 }>;
 
-/** Resolve an authored id without replacing it when the current catalog lacks it. */
-export function findWorkflowActionSpec(actionId: string, catalog: readonly WorkflowActionSpec[] = listWorkflowStepActionSpecs()): WorkflowActionSpec | null {
-    return catalog.find((spec) => spec.id === actionId) ?? null;
+/**
+ * An Action's declared operand: the native declaration's primary subject, or a plugin Action's own subject kind with
+ * its localized name and the declaration its picker reads. Context kinds (Session, approval profile) are never it.
+ */
+export type WorkflowActionOperand = Readonly<{
+    kind: AutomationSubjectKind;
+    label?: string;
+    declaration?: PluginAutomationSubjectKindDeclarationV1;
+}>;
+
+function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['automation'] | undefined): WorkflowActionOperand | undefined {
+    const kind = automation?.primarySubject?.kind;
+    return kind === undefined || kind === 'plugin' ? undefined : { kind: { kind } as AutomationSubjectKind };
+}
+
+/** A saved host Action can read its own form without constructing the picker catalogue. */
+export function findWorkflowActionSpec(actionId: string, catalog?: readonly WorkflowActionSpec[],
+    options?: Readonly<{ authored: true; purpose?: WorkflowActionCatalogPurpose }>): WorkflowActionSpec | null {
+    const discovered = catalog?.find((spec) => spec.id === actionId);
+    if (discovered || (catalog && !options?.authored)) return discovered ?? null;
+    const declaration = findActionSpec(actionId);
+    return declaration ? projectWorkflowHostActionSpecs([declaration], undefined, options?.purpose)[0] ?? null : null;
 }
 
 /**
  * Presentation over the Protocol host catalog plus the selected daemon's admitted
- * Actions. Composition remains the Workflow leaf, not a `workflow.run.*` Action.
+ * Actions. Run summaries are reads; composition remains the Workflow leaf.
  */
-export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | null, presentation?: PluginUiProjectionModel | null): readonly WorkflowActionSpec[] {
-    const host = listActionSpecs().filter((spec) => spec.surfaces.agent
-        && spec.executionPlacement !== 'client' && !spec.id.startsWith('workflow.run.'))
-        .map((spec): WorkflowActionSpec => ({ id: spec.id, title: resolveWorkflowActionTitle(spec.id, spec),
+function projectWorkflowAction(read: () => WorkflowActionSpec, unavailable: () => WorkflowActionSpec): WorkflowActionSpec {
+    try { return read(); }
+    catch (error) {
+        if (!(error instanceof ActionJsonSchemaProjectionError)) throw error;
+        return { ...unavailable(), projectionError: error.code };
+    }
+}
+
+export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], selected?: ReadonlySet<string>,
+    purpose: WorkflowActionCatalogPurpose = 'workflowStep',
+    discovery?: ReadonlyMap<string, ActionDiscoveryDefinitionSummaryV1>): WorkflowActionSpec[] {
+    // Without discovery, the host catalog's own projection decides before/after eligibility.
+    const offered = selected ? (spec: ActionSpec) => selected.has(spec.id)
+        : purpose === 'workflowStep' ? isWorkflowStepActionSpecV1
+            : (spec: ActionSpec) => offersActionForPurpose(serializeActionSpec(spec, { includeOutputSchema: false }), purpose);
+    return specs.filter(offered)
+        .map(spec => {
+            const automation = discovery ? discovery.get(spec.id)?.automation
+                : purpose === 'workflowStep' ? undefined : serializeActionSpec(spec, { includeOutputSchema: false }).automation;
+            const operand = readPrimaryOperand(automation);
+            const presentation = { id: spec.id, title: resolveWorkflowActionTitle(spec.id, spec),
+            ...(automation === undefined ? {} : { automation }),
+            ...(operand === undefined ? {} : { operand }),
             ...resolveHostActionPickerPresentation(spec.id),
-            ...(spec.description === undefined ? {} : { description: resolveWorkflowActionDescription(spec.id, spec) }),
-            ...(spec.inputHints === undefined ? {} : { inputHints: localizeBuiltinInputHints(spec.inputHints) }) }));
-    const contributed = Object.values(projection?.actionsById ?? {}).flatMap((action): WorkflowActionSpec[] => {
-        const identity = parseQualifiedPluginContributionKey(action.id);
-        // Workflows execute on the daemon, not inside a mounted client plugin surface.
-        if (!identity || identity.pluginId !== action.pluginId || action.available === false
+            ...(spec.description === undefined ? {} : { description: resolveWorkflowActionDescription(spec.id, spec) }) };
+            return projectWorkflowAction(() => {
+                const { inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
+                    : { inputHints: spec.inputHints, initialInput: undefined };
+                return { ...presentation, ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
+                    ...(initialInput === undefined ? {} : { initialInput }) };
+            }, () => presentation);
+        });
+}
+
+/** What an Action is offered for: a workflow step, or a trigger before or after it (the discovery owner's `automation` choices). */
+export type WorkflowActionCatalogPurpose = 'workflowStep' | 'before' | 'after' | 'automation';
+
+function offersActionForPurpose(spec: ActionDiscoveryDefinitionSummaryV1, purpose: WorkflowActionCatalogPurpose): boolean {
+    return purpose === 'automation' ? spec.automation?.before === true || spec.automation?.after === true
+        : spec.automation?.[purpose] === true;
+}
+
+export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | null, presentation?: PluginUiProjectionModel | null,
+    localize?: PluginLocalizedTextResolver, discovery?: readonly ActionDiscoveryDefinitionSummaryV1[],
+    purpose: WorkflowActionCatalogPurpose = 'workflowStep'): readonly WorkflowActionSpec[] {
+    const selected = discovery === undefined ? undefined : new Set(discovery
+        .filter(spec => offersActionForPurpose(spec, purpose)).map(spec => spec.id));
+    const discovered = discovery === undefined ? undefined : new Map(discovery.map(spec => [spec.id, spec]));
+    const host = projectWorkflowHostActionSpecs(listActionSpecs(), selected, purpose, discovered);
+    const subjectKinds = purpose === 'workflowStep' ? [] : Object.values(presentation?.subjectKindsById ?? {});
+    const contributed = Object.entries(projection?.actionsById ?? {}).flatMap(([key, action]): WorkflowActionSpec[] => {
+        const identity = parseQualifiedPluginContributionKey(key);
+        if (!identity || identity.pluginId !== action.pluginId) return [];
+        const actionId = formatQualifiedPluginActionId(identity);
+        // Offered choices consume discovery; omitted discovery is the existing
+        // authored-ID lookup used outside a mounted picker.
+        // Before/after eligibility of a contributed Action is known only from discovery.
+        if (selected ? !selected.has(actionId) : purpose !== 'workflowStep' || action.available === false
             || action.execution.target !== 'daemon' || !action.surfaces.includes('agent')) return [];
-        const resolved = resolvePluginProjectedActionPresentation({ pluginId: action.pluginId, presentation: action, projection: presentation });
-        return [{ id: formatQualifiedPluginActionId(identity), title: resolved.title,
+        const declaration = discovered?.get(actionId);
+        const automation = declaration?.automation;
+        const subjectKind = purpose === 'workflowStep' ? undefined : readPluginActionApprovalScopeSubjectKindV1({
+            declaration: action.approvalScope, pluginId: action.pluginId, subjectKinds });
+        const pluginKind = subjectKind?.ok === true && subjectKind.subjectKind?.kind === 'plugin' ? subjectKind.subjectKind : null;
+        const operand: WorkflowActionOperand | undefined = pluginKind === null ? readPrimaryOperand(automation) : {
+            kind: { kind: 'plugin', pluginId: pluginKind.pluginId, subjectKindId: pluginKind.subjectKindId },
+            ...(localize === undefined ? {} : { label: localize(pluginKind.pluginId, pluginKind.definition.label) }),
+            declaration: { pluginId: pluginKind.pluginId, definition: pluginKind.definition } };
+        const present = (resolved: ResolvedPluginProjectedActionPresentation): WorkflowActionSpec => ({ id: actionId, title: resolved.title,
+            ...(automation === undefined ? {} : { automation }),
+            ...(declaration?.approvalScope === undefined ? {} : { approvalScope: declaration.approvalScope }),
+            ...(subjectKind === undefined ? {} : { subjectKind }),
+            ...(operand === undefined ? {} : { operand }),
             plugin: { id: action.pluginId, title: projection?.installedPackagesById?.[action.pluginId]?.displayName ?? t('workflows.plugins.fromPlugins'),
                 ...(action.icon === undefined ? {} : { icon: action.icon }) },
             ...(resolved.description === null ? {} : { description: resolved.description }),
-            ...(resolved.inputHints === null ? {} : { inputHints: resolved.inputHints }) }];
+            ...(resolved.inputHints === null ? {} : { inputHints: resolved.inputHints }) });
+        return [projectWorkflowAction(
+            () => present(resolvePluginProjectedActionPresentation({ pluginId: action.pluginId, presentation: action, projection: presentation, localize })),
+            () => present(resolvePluginProjectedActionPresentation({ pluginId: action.pluginId,
+                presentation: { title: action.title, description: action.description }, projection: presentation, localize })),
+        )];
     });
-    const promotedIds = ['notifications.notify_me', 'review.start'];
     const compareTitle = (a: WorkflowActionSpec, b: WorkflowActionSpec) => a.title.localeCompare(b.title);
     host.sort((a, b) => {
-        const priority = (id: string) => { const index = promotedIds.indexOf(id); return index < 0 ? promotedIds.length : index; };
+        const priority = (id: string) => { const index = WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1.indexOf(id);
+            return index < 0 ? WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1.length : index; };
         return priority(a.id) - priority(b.id) || compareTitle(a, b);
     });
     contributed.sort((a, b) => (a.plugin?.title ?? '').localeCompare(b.plugin?.title ?? '') || compareTitle(a, b));

@@ -1,4 +1,6 @@
 import { vi } from 'vitest'
+import { inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks'
+import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit'
 
 export { applyEnvValues, restoreEnvValues, snapshotEnvValues, type EnvValues } from './env'
 
@@ -6,28 +8,26 @@ export const startVoiceProviderIdentityBackfillWorkerMock = vi.fn((_params: unkn
 export const startEnterpriseIdentitySyncWorkerMock = vi.fn(
   (_params: unknown): Readonly<{ stop: () => Promise<void>; nudge: () => void }> | null => null,
 )
-export const startPluginWebhookCredentialRetirementWorkerMock = vi.fn(
-  (_params: unknown): Readonly<{ stop: () => void }> | null => null,
-)
 
 export function installStartServerCommonWiringMocks(): void {
   // startApi returns the listening Fastify instance; the managed Home Iroh
   // composition derives the actual bound port from its server address.
   vi.mock('@/app/api/api', () => ({
     startApi: vi.fn(async () => ({
+      getDecorator: () => 3005,
       server: { address: () => ({ address: '127.0.0.1', family: 'IPv4', port: 3005 }) },
     })),
   }))
   vi.mock('@/app/monitoring/metrics', () => ({ startMetricsServer: vi.fn(async () => true) }))
-  vi.mock('@/app/monitoring/metrics/index', () => ({
-    startDatabaseMetricsUpdater: vi.fn(() => {}),
+  vi.mock('@/app/monitoring/metrics/index', async () => ({
+    ...await vi.importActual<typeof import('@/app/monitoring/metrics/index')>('@/app/monitoring/metrics/index'),
+    enableDatabaseRecordCountsOnScrape: vi.fn(() => {}),
     setSocketAdapterModeInfo: vi.fn(() => {}),
   }))
   vi.mock('@/app/auth/auth', () => ({ auth: { init: vi.fn(async () => {}), verifyToken: vi.fn() } }))
   vi.mock('@/app/presence/sessionCache', () => ({
-    activityCache: { enableDbFlush: vi.fn(), shutdown: vi.fn() },
+    activityCache: { shutdown: vi.fn() },
   }))
-  vi.mock('@/app/presence/timeout', () => ({ startTimeout: vi.fn(() => {}) }))
   vi.mock('@/flavors/light/env', async () => {
     const actual = await vi.importActual<typeof import('@/flavors/light/env')>('@/flavors/light/env')
     return {
@@ -48,10 +48,8 @@ export function installStartServerCommonWiringMocks(): void {
   vi.mock('@/app/retention/runtime/startRetentionWorker', () => ({
     startRetentionWorker: vi.fn(() => null),
   }))
-  vi.mock('@/app/plugins/webhooks/credentialRetirementWorker', () => ({
-    startPluginWebhookCredentialRetirementWorker: (params: unknown) => (
-      startPluginWebhookCredentialRetirementWorkerMock(params)
-    ),
+  vi.mock('@/app/monitoring/instanceHeartbeat', () => ({
+    startInstanceHeartbeat: vi.fn(() => null),
   }))
   vi.mock('@/app/voice/providerIdentityBackfill/worker', () => ({
     startVoiceProviderIdentityBackfillWorker: (params: unknown) => startVoiceProviderIdentityBackfillWorkerMock(params),
@@ -61,7 +59,6 @@ export function installStartServerCommonWiringMocks(): void {
   }))
   vi.mock('@/app/presence/presenceMode', () => ({
     shouldConsumePresenceFromRedis: vi.fn(() => false),
-    shouldEnableLocalPresenceDbFlush: vi.fn(() => false),
   }))
   vi.mock('@/app/presence/presenceRedisQueue', () => ({
     startPresenceRedisWorker: vi.fn(() => ({ stop: vi.fn(async () => {}) })),
@@ -104,13 +101,16 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
   const simpleCacheCreate = vi.fn()
   const simpleCacheUpsert = vi.fn()
   const accountCount = vi.fn()
+  const accountFindMany = vi.fn<(...args: unknown[]) => Promise<Array<{ id: string }>>>()
   // Storage boundary for startup's real, page-transactional turn conversion.
   const sessionTurnFindMany = vi.fn<(...args: unknown[]) => Promise<unknown[]>>()
   const sessionTurnUpdateMany = vi.fn<(...args: unknown[]) => Promise<{ count: number }>>()
   const transactionClient = {
+    ...inTxPostgresControlStatementMock,
+    ...homeConfigSnapshotPostgresQueryMock,
+    homeSettings: { findUnique: vi.fn(async () => null) },
+    homeGovernancePolicy: { findUnique: vi.fn(async () => null) },
     sessionTurn: { findMany: sessionTurnFindMany, updateMany: sessionTurnUpdateMany },
-    $queryRaw: vi.fn(async () => [{ statement_timeout: '0' }]),
-    $executeRawUnsafe: vi.fn(async () => 0),
   }
   const dbTransaction = async <T>(callback: (tx: typeof transactionClient) => Promise<T>) => callback(transactionClient)
   const isPrismaErrorCode = vi.fn((error: unknown, code: string) => {
@@ -138,6 +138,7 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
     simpleCacheCreate.mockReset().mockImplementation(async (args: any) => ({ value: args?.data?.value }))
     simpleCacheUpsert.mockReset().mockImplementation(async (args: any) => ({ value: args?.create?.value ?? args?.update?.value }))
     accountCount.mockReset().mockResolvedValue(0)
+    accountFindMany.mockReset().mockResolvedValue([])
     sessionTurnFindMany.mockReset().mockResolvedValue([])
     sessionTurnUpdateMany.mockReset().mockResolvedValue({ count: 0 })
     isPrismaErrorCode.mockClear()
@@ -159,7 +160,11 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
         },
         account: {
           count: (...args: any[]) => accountCount(...args),
+          findMany: (...args: any[]) => accountFindMany(...args),
         },
+        // Startup's real presence owners seed an empty persisted census.
+        machine: { findMany: vi.fn(async () => []) },
+        session: { findFirst: vi.fn(async () => null) },
         // Most startup fixtures describe an unconfigured Home; keep its real overlay path.
         homeSettings: { findUnique: vi.fn(async () => null) },
         homeGovernancePolicy: { findUnique: vi.fn(async () => null) },
@@ -171,6 +176,7 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
       initDbSqlite: (...args: any[]) => initDbSqlite(...args),
       createDbSqliteMaintenanceClient: (...args: any[]) => createDbSqliteMaintenanceClient(...args),
       applySqliteRuntimePragmas: (...args: any[]) => applySqliteRuntimePragmas(...args),
+      disconnectDbReadinessProbe: async () => {},
       shutdownDbPglite: (...args: any[]) => shutdownDbPglite(...args),
       isPrismaErrorCode: (...args: [unknown, string]) => isPrismaErrorCode(...args),
     },
@@ -179,11 +185,13 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
     sessionTurnUpdateMany,
     dbDisconnect,
     dbQueryRawUnsafe,
+    readSnapshot: async <T>(read: (tx: typeof transactionClient) => Promise<T>): Promise<T> => read(transactionClient),
     getDbProviderFromEnv,
     simpleCacheFindUnique,
     simpleCacheCreate,
     simpleCacheUpsert,
     accountCount,
+    accountFindMany,
     initDbPostgres,
     initDbPglite,
     initDbMysql,
@@ -204,4 +212,10 @@ export function installStartServerDbModuleMock(
     dbMocks: ReturnType<typeof createStartServerDbMocks>,
 ): void {
     vi.doMock("@/storage/db", () => ({ ...dbMocks.module }))
+  vi.doMock('@/storage/prisma', async () => ({
+    ...await vi.importActual<typeof import('@/storage/prisma')>('@/storage/prisma'),
+    // The SQLite snapshot owns a second persistent connection. Keep its read
+    // callback real while supplying this startup fixture's empty database.
+    withSqliteReadSnapshot: dbMocks.readSnapshot,
+  }))
 }

@@ -1,76 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
 describe('resolveEndpointReachabilityRemediation', () => {
-    it('returns a desktop Tailscale remediation with a callback slot for unreachable ts.net relays', async () => {
+    it('does not infer a Tailscale setup problem from the address and a failed request', async () => {
         const { resolveEndpointReachabilityRemediation } = await import('./index');
 
-        const remediation = resolveEndpointReachabilityRemediation({
+        expect(await resolveEndpointReachabilityRemediation({
+            endpointUrl: 'https://relay.example.ts.net',
+            readiness: { status: 'server_unreachable', errorMessage: 'Network request failed' },
+            isDesktopShell: false,
+        })).toBeNull();
+    });
+
+    it('leaves a typed transport refusal with its producer', async () => {
+        const { resolveEndpointReachabilityRemediation } = await import('./index');
+
+        expect(await resolveEndpointReachabilityRemediation({
             endpointUrl: 'https://relay.example.ts.net',
             readiness: {
                 status: 'server_unreachable',
-                errorMessage: 'Network request failed',
+                failure: { code: 'credential_request_redirect_refused', retryable: false, status: 307 },
             },
-            platformOs: 'macos',
             isDesktopShell: true,
-        });
-
-        expect(remediation).toMatchObject({
-            kind: 'tailscale_unreachable',
-            titleKey: 'server.reachabilityRemediation.tailscale.title',
-            bodyKey: 'server.reachabilityRemediation.tailscale.desktopBody',
-        });
-        expect(remediation?.actions).toEqual([
-            {
-                id: 'prepare_tailscale',
-                kind: 'callback',
-                labelKey: 'server.reachabilityRemediation.tailscale.desktopPrepareAction',
-                callbackSlot: 'tailscale.ensureReady',
-            },
-            {
-                id: 'retry',
-                kind: 'retry',
-                labelKey: 'common.retry',
-            },
-        ]);
-    });
-
-    it('returns install guidance for unreachable ts.net relays on non-desktop clients', async () => {
-        const { resolveEndpointReachabilityRemediation } = await import('./index');
-
-        const remediation = resolveEndpointReachabilityRemediation({
-            endpointUrl: 'https://relay.example.ts.net:8443/path',
-            readiness: {
-                status: 'server_unreachable',
-                errorMessage: 'Network request failed',
-            },
-            platformOs: 'ios',
-            isDesktopShell: false,
-        });
-
-        expect(remediation).toMatchObject({
-            kind: 'tailscale_unreachable',
-            titleKey: 'server.reachabilityRemediation.tailscale.title',
-            bodyKey: 'server.reachabilityRemediation.tailscale.nativeBody',
-        });
-        expect(remediation?.actions).toEqual([
-            {
-                id: 'install_tailscale',
-                kind: 'external-url',
-                labelKey: 'server.reachabilityRemediation.tailscale.installAction',
-                url: 'https://tailscale.com/download/ios',
-            },
-            {
-                id: 'retry',
-                kind: 'retry',
-                labelKey: 'common.retry',
-            },
-        ]);
+        })).toBeNull();
     });
 
     it('returns null for non-tailscale or reachable endpoints', async () => {
         const { resolveEndpointReachabilityRemediation } = await import('./index');
 
-        expect(resolveEndpointReachabilityRemediation({
+        expect(await resolveEndpointReachabilityRemediation({
             endpointUrl: 'https://relay.example.com',
             readiness: {
                 status: 'server_unreachable',
@@ -80,7 +37,7 @@ describe('resolveEndpointReachabilityRemediation', () => {
             isDesktopShell: false,
         })).toBeNull();
 
-        expect(resolveEndpointReachabilityRemediation({
+        expect(await resolveEndpointReachabilityRemediation({
             endpointUrl: 'https://relay.example.ts.net',
             readiness: {
                 status: 'auth_failed',

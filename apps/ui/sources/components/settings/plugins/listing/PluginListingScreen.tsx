@@ -4,78 +4,91 @@ import { View } from 'react-native';
 import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { preparePluginWorkflowTemplateDraft } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupColumn, ItemGroupColumns } from '@/components/ui/lists/ItemGroupColumns';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { StatusPill } from '@/components/ui/status/StatusPill';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
-import { catalogReviewStatusLabel, formatCatalogEntryVersion } from '../model/pluginMarketplaceModel';
-import { usePluginSettingsScreenState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
-import { buildPluginDetailRoute, buildPluginsHomeRoute, PLUGINS_HOME_TITLE_KEY } from '../model/pluginsSurfaceRoutes';
+import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry } from '../model/pluginMarketplaceModel';
+import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
+import { buildPluginDetailRoute, buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
+import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { PluginMark } from '../PluginMark';
+import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { PluginListingAddsSection, PluginListingFacts } from './PluginListingFacts';
+import { usePluginInstallOnMachines } from './PluginInstallOnMachines';
+import { PluginProjectScopeItem } from '../detail/PluginProjectScopeItem';
+import { PluginSetupSection } from '../detail/PluginSetupSection';
+import { StorePresetEditorHandoff, type StorePresetChoice } from '@/components/store/presets/StoreAddToPreset';
+import type { StorePresetDoorItem } from '@/components/store/presets/storePresetDoor';
+import { PluginDetailGenericSettingsSection } from '../detail/PluginDetailGenericSettingsSection';
+import { usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
 
 /**
  * A marketplace listing before install (lab PL4): identity, what it is for and what it adds; beside
- * it the one action — Install & Trust on the machine named in the header, or Manage once installed —
- * then the facts and links. The install review that follows stays the security gate.
+ * it the one action — Install & Trust for the Machine named in the header, or Manage once installed —
+ * then the facts and links.
  *
- * The listing is re-read from its exact source through the one Discover query on arrival, so a
+ * The listing is re-read from its exact source and pin on arrival, so a
  * reload or a deep link shows current truth, and Install acts under the same authority as a card.
  */
-export const PluginListingScreen = React.memo(function PluginListingScreen(props: Readonly<{
-    sourceId: string;
-    pluginId: string;
-}>) {
+export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
     const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused });
-    // Discovery belongs to the admitted Account, independently of the install Machine.
-    // Reissue a cold page's demand when its credential-backed registry scope admits.
-    const [requestedKey, setRequestedKey] = React.useState<string | null>(null);
-    const requestKey = JSON.stringify([state.marketplaceSourceRegistryScopeKey, props.sourceId, props.pluginId]);
-    const { openDiscoverListing } = state;
-    // Declared after the state owner's own effects, so this request is made after the owner has
-    // settled the Account scope for this mount; made earlier, the scope reset would drop it.
-    React.useEffect(() => {
-        if (requestedKey === requestKey) return;
-        setRequestedKey(requestKey);
-        openDiscoverListing({ sourceId: props.sourceId, pluginId: props.pluginId });
-    }, [openDiscoverListing, props.pluginId, props.sourceId, requestKey, requestedKey]);
-    return (
-        <PluginListingView
-            sourceId={props.sourceId}
-            pluginId={props.pluginId}
-            state={state}
-            presentation="page"
-            listingRequested={requestedKey === requestKey}
-        />
-    );
+    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props });
+    return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
+});
+
+/** The visible pane shares its Home's administration state and exact listing read. */
+export const PluginListingPane = React.memo(function PluginListingPane({ state, ...selection }: PluginListingRouteParams & {
+    state: PluginSettingsScreenState & { listingPane: PluginListingPaneState | null };
+}) {
+    // The pane shares acquisition and mutation admission with Home. An approval
+    // still belongs to the mounted surface that asked for it.
+    const { approval, execute, isCurrent, getSignal } = useMountedActionExecution(state.selectedServerIdentityId);
+    const pane = state.listingPane;
+    const runPaneAction = pane?.runCatalogAction;
+    const runPaneInstall = pane?.runCatalogInstallOnMachines;
+    const runCatalogAction = React.useCallback<PluginSettingsScreenState['runCatalogAction']>(
+        async request => runPaneAction?.(request, { execute, isCurrent }) ?? null, [runPaneAction, execute, isCurrent]);
+    const runCatalogInstallOnMachines = React.useCallback<PluginSettingsScreenState['runCatalogInstallOnMachines']>(
+        async (listing, targets) => runPaneInstall?.(listing, targets, getSignal), [runPaneInstall, getSignal]);
+    if (!pane) return null;
+    return <PluginListingView {...selection} presentation="pane" state={{ ...state, ...pane,
+        pluginActionApproval: approval, runCatalogAction, runCatalogInstallOnMachines,
+    }} listingRequested />;
 });
 
 /**
  * One listing, as its own page (`page`: breadcrumb, machine chip, re-read from its source on
- * arrival) or beside the Plugins Browse view (`pane`: the page's own results, chip and state — the
- * listing is already loaded there, and re-reading it would narrow the page's results to it).
+ * arrival) or beside the Plugins collection (`pane`: the same exact-listing owner, without
+ * narrowing the parent's Browse results or depending on a previously loaded row).
  */
 export const PluginListingView = React.memo(function PluginListingView(props: Readonly<{
     sourceId: string;
     pluginId: string;
+    itemId?: string;
+    version?: string;
     state: PluginSettingsScreenState;
     presentation: 'page' | 'pane';
     /** The page has asked its source for this listing (a pane shows the page's loaded results). */
@@ -86,9 +99,12 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     // The crumbs lead back within the host this listing is shown in (Settings or the app page).
     const host = usePluginsSurfaceHost();
     const styles = stylesheet;
-    const maxWidthStyle = useLayoutMaxWidthStyle();
     const { state } = props;
     const pane = props.presentation === 'pane';
+    // Its own page is a wide page (an action column beside the published facts). The crumbs, the header and the
+    // columns all stand on that one column, so the title block starts on the crumbs' and the sheets' edge.
+    const pageMaxWidth = useLayoutMaxWidth('wide');
+    const maxWidthStyle = React.useMemo(() => ({ maxWidth: pageMaxWidth }), [pageMaxWidth]);
     const noTarget = state.administrationTargetSelection.state.kind === 'unselected';
     // A machine that is chosen but cannot answer (offline, projection failed) is explained, with
     // its recovery, instead of an endless loading row. "Refreshing" is transient and stays loading.
@@ -100,17 +116,102 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const entry = state.discoverEntries.find((candidate) => (
         candidate.id === props.pluginId && candidate.sourceId === props.sourceId
     )) ?? null;
-    const installed = state.installedPluginById.has(props.pluginId);
+    const catalogAccountLifetime = state.catalogAccountLifetime;
+    const adds = entry ? <PluginListingAddsSection entry={entry}
+        onOpenSuggestedAutomation={catalogAccountLifetime ? async automation => {
+            const route = await preparePluginWorkflowTemplateDraft({ source: automation, accountLifetime: catalogAccountLifetime });
+            if (route && catalogAccountLifetime.isCurrent()) router.push(route as never);
+        } : undefined}
+    /> : null;
+    const resolveInstalledPluginId = React.useMemo(
+        () => indexInstalledPluginIdsByCatalogEntry(state.installedPluginById),
+        [state.installedPluginById],
+    );
+    const installedPluginId = entry ? resolveInstalledPluginId(entry) : null;
+    const installed = installedPluginId !== null;
+    const shownPluginId = installedPluginId ?? props.pluginId;
     const title = entry?.title ?? props.pluginId;
+    // Install's evaluated review opens here, where it was pressed; its outcome stays under the action.
+    const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
+    // Installing on several Machines is its own combined review, opened only by the person's tap.
+    const installOnMachines = usePluginInstallOnMachines(state, entry);
+    const settlement = state.routineOperationSettlement;
+    const installOutcome = settlement?.scope === 'discover' && settlement.pluginId === props.pluginId
+        && (settlement.outcome === 'failed' || settlement.outcome === 'unknown') ? settlement : null;
+    const outcome = (
+        <>
+            {approvalReview.waiting ? (
+                <ActionApprovalPendingNotice
+                    testID="settings.plugins.listing.approvalWaiting"
+                    message={t('approvals.waitingForYou')}
+                    summary={state.pluginActionApproval.approvalSummary}
+                    onOpenApproval={approvalReview.reopen}
+                />
+            ) : null}
+            {/* This listing's own install outcome reads on its install line, in place; other outcomes keep the row. */}
+            <PluginRoutineOperationSettlementRow
+                settlement={installOutcome ? null : state.routineOperationSettlement} scope="discover" />
+        </>
+    );
 
+    const install = entry && !installed ? (
+        <ListingInstall
+            entry={entry}
+            disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
+            pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
+            targetMachine={state.administrationTargetLabel?.machine ?? null}
+            outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
+            onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
+            onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
+            // The target is a row in the install block (lab scene 2, pane and page alike): the same Machine
+            // selection the page chip owns.
+            target={(
+                <MachineAdministrationTargetSelector
+                    presentation="value"
+                    selection={state.administrationTargetSelection}
+                    testIDPrefix="settings.plugins.listing.installOn"
+                    groupTitle={t('settingsPlugins.surfaces.installOnTitle')}
+                />
+            )}
+        />
+    ) : null;
+    // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
+    const [presetHandoff, setPresetHandoff] = React.useState<Readonly<{ choice: StorePresetChoice; item: StorePresetDoorItem }> | null>(null);
+    const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
+    // Once installed the listing reads as the installed plugin: what it still needs, then who can use it and the
+    // way into its full management.
+    const installedSetup = installedPluginId ? (
+        <>
+            <InstalledPluginListingSetup key={installedPluginId} pluginId={installedPluginId} title={title} host={host} state={state}
+                onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })} />
+            <ItemGroup>
+                <PluginProjectScopeItem pluginId={installedPluginId} testID="settings.plugins.listing.projectScope" />
+                <Item
+                    testID="settings.plugins.listing.manage"
+                    title={t('settingsPlugins.managePlugin')}
+                    onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId))}
+                />
+            </ItemGroup>
+        </>
+    ) : null;
+    const installedStatus = entry && installed ? (
+        // Outside a Collection, the app's inline status opens the plugin-ui scope it draws in.
+        <InlineStatus testID="settings.plugins.listing.installedStatus" label={t('settingsPlugins.surfaces.installed')}
+            tone="secondary" indicator={false} />
+    ) : null;
+
+    if (presetHandoff) {
+        return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
+    }
     return (
-        <ItemList style={{ paddingTop: 0 }} testID="settings.plugins.listing">
+        <ItemList style={{ paddingTop: 0 }} testID="settings.plugins.listing" {...(pane ? {} : { pageColumn: 'wide' as const })}>
             {pane ? null : <HappierBreadcrumb style={[styles.crumbs, maxWidthStyle]} accessibilityRole="toolbar"
                 separator={<Icon name="caret-right" size={12} color={styles.crumbSeparator.color} />}
-                colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.pressed }}
+                colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.hover }}
+                // Plugins › <name> (lab detail-page): back to Browse, then where you are.
                 items={[
-                    { key: 'plugins', label: t(PLUGINS_HOME_TITLE_KEY), onPress: () => router.dismissTo(buildPluginsHomeRoute(host)), testID: 'settings.plugins.listing.crumb.plugins' },
-                    { key: 'browse', label: t('settingsPlugins.catalog.browse'), onPress: () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse' })), testID: 'settings.plugins.listing.crumb.browse' },
+                    { key: 'browse', label: t('capabilities.store.kinds.plugin.title'), onPress: () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse' })), testID: 'settings.plugins.listing.crumb.browse' },
+                    { key: 'listing', label: title, testID: 'settings.plugins.listing.crumb.current' },
                 ]}
                 renderLabel={(item) => <Text style={styles.crumb}>{item.label}</Text>}
             />}
@@ -118,20 +219,29 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                 testID="settings.plugins.listing.header"
                 alwaysShowTitle
                 title={title}
-                leading={<PluginMark title={title} pluginId={props.pluginId} iconAgentId={state.pluginProjectionById[props.pluginId]?.iconAgentId ?? null} size="page"
-                    installedPackage={state.pluginProjectionById[props.pluginId]?.installedPackage} machineId={state.executionMachineId} serverId={state.executionServerId} />}
+                // The name sits beside the mark on its title line; the purpose and facts start at the mark's edge
+                // (lab detail-pane and detail-page alike).
+                markSpan="title"
+                leading={<PluginMark title={title} pluginId={shownPluginId} iconAgentId={state.pluginProjectionById[shownPluginId]?.iconAgentId ?? null} size="page"
+                    installedPackage={state.pluginProjectionById[shownPluginId]?.installedPackage} machineId={state.executionMachineId} serverId={state.executionServerId} />}
+                {...(entry?.description ? { description: entry.description } : {})}
                 meta={entry ? [
-                    { key: 'publisher', text: entry.publisher.displayName },
-                    { key: 'review', text: catalogReviewStatusLabel(entry), testID: 'settings.plugins.listing.reviewStatus' },
+                    ...(entry.publisher.displayName ? [{ key: 'publisher', text: entry.publisher.displayName }] : []),
                     ...(entry.version ? [{ key: 'version', text: formatCatalogEntryVersion(entry.version) ?? entry.version }] : []),
+                    { key: 'source', text: entry.sourceTitle },
+                    ...(entry.reviewStatus !== null ? [{ key: 'review', text: catalogReviewStatusLabel(entry), testID: 'settings.plugins.listing.reviewStatus' }] : []),
                 ] : []}
-                actions={pane ? undefined : (
-                    <MachineAdministrationTargetSelector
-                        presentation="chip"
-                        selection={state.administrationTargetSelection}
-                        testIDPrefix="settings.plugins.listing.target"
-                        groupTitle={t('settingsPlugins.administrationMachineTitle')}
-                    />
+                actions={pane ? installedStatus ?? undefined : (
+                    <>
+                        {installedStatus}
+                        {/* Before install the target is the Install on row; once installed the header names it. */}
+                        {installed ? <MachineAdministrationTargetSelector
+                            presentation="chip"
+                            selection={state.administrationTargetSelection}
+                            testIDPrefix="settings.plugins.listing.target"
+                            groupTitle={t('settingsPlugins.administrationMachineTitle')}
+                        /> : null}
+                    </>
                 )}
             />
             {notice && !pane ? (
@@ -142,38 +252,33 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                 />
             ) : null}
             {entry && pane ? (
-                // Beside the page: the install card comes right under the identity, then the rest.
+                // Beside the page: the one action right under the identity, then what it adds, then the facts.
                 <>
-                    <ListingActionCard
-                        entry={entry}
-                        installed={installed}
-                        disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
-                        targetMachine={state.administrationTargetLabel?.machine ?? null}
-                        onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
-                        onManage={() => router.push(buildPluginDetailRoute(host, entry.id))}
-                    />
-                    {entry.description ? <Text style={styles.description}>{entry.description}</Text> : null}
-                    <PluginListingAddsSection entry={entry} />
+                    {install}
+                    {outcome}
+                    {installedSetup}
+                    {adds}
                     <PluginListingFacts entry={entry} />
                 </>
             ) : entry ? (
-                <ItemGroupColumns columns={3} minColumnWidthPx={260} columnGap={24} paddingHorizontal={0}>
+                // Its own page: the action and what it adds lead; the published facts sit beside them.
+                <ItemGroupColumns columns={3} minColumnWidthPx={260} columnGap={24} paddingHorizontal={0}
+                    // On the header's column, so the action and facts share its edges.
+                    style={[styles.pageColumns, maxWidthStyle]}>
                     <ItemGroupColumn span={2}>
-                        {entry.description ? <Text style={styles.description}>{entry.description}</Text> : null}
-                        <PluginListingAddsSection entry={entry} />
+                        {install}
+                        {outcome}
+                        {installedSetup}
+                        {adds}
                     </ItemGroupColumn>
                     <ItemGroupColumn span={1}>
-                        <ListingActionCard
-                            entry={entry}
-                            installed={installed}
-                            disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
-                            targetMachine={state.administrationTargetLabel?.machine ?? null}
-                            onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
-                            onManage={() => router.push(buildPluginDetailRoute(host, entry.id))}
-                        />
                         <PluginListingFacts entry={entry} />
                     </ItemGroupColumn>
                 </ItemGroupColumns>
+            ) : pane && state.loadingDiscover ? (
+                <ItemGroup>
+                    <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
+                </ItemGroup>
             ) : pane ? (
                 // Beside Browse the listing comes from the page's own results; when they no longer
                 // carry it (a new search, another source), say so rather than wait for it.
@@ -182,12 +287,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     kind="unavailable"
                     title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
                     reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
+                    action={{ label: t('settingsPlugins.catalog.browse'),
+                        onPress: () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse', sourceId: props.sourceId })) }}
                 />
-            ) : noTarget ? (
-                <ItemGroup>
-                    <Item testID="settings.plugins.listing.noTarget" title={t('settingsPlugins.surfaces.listingChooseMachine')} mode="info" showChevron={false} />
-                </ItemGroup>
-            ) : notice ? null : state.loadingDiscover || !listingRequested ? (
+            ) : state.loadingDiscover || !listingRequested ? (
                 <ItemGroup>
                     <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
                 </ItemGroup>
@@ -198,8 +301,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
                     reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
                     action={{
-                        label: t('common.retry'),
-                        onPress: () => state.openDiscoverListing({ sourceId: props.sourceId, pluginId: props.pluginId }),
+                        label: state.unresolvedListing ? t('settingsPlugins.catalog.browse') : t('common.retry'),
+                        onPress: state.unresolvedListing
+                            ? () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse', sourceId: props.sourceId }))
+                            : state.refreshDiscover,
                     }}
                 />
             )}
@@ -207,39 +312,112 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     );
 });
 
-function ListingActionCard(props: Readonly<{
+function InstalledPluginListingSetup({ pluginId, title, host, state, onAddToPreset }: Readonly<{
+    pluginId: string;
+    title: string;
+    host: PluginsSurfaceHost;
+    state: PluginSettingsScreenState;
+    onAddToPreset: (choice: StorePresetChoice, item: StorePresetDoorItem) => void;
+}>) {
+    const projection = state.pluginProjectionById[pluginId] ?? null;
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled: projection === null });
+    const declaration = usePluginSetupSettingsDeclaration(pluginId, projection, reader);
+    const setupSettings = usePluginSettingSetupObservations();
+    return (
+        <>
+            <PluginDetailGenericSettingsSection
+                pluginId={pluginId}
+                projection={projection}
+                accountSettingsDeclaration={declaration}
+                machineId={state.executionMachineId}
+                serverId={state.executionServerId}
+                accountServerIdentityId={state.accountServerIdentityId}
+                daemonServerIdentityId={state.executionServerIdentityId}
+                perActiveServerIdentityId={state.selectedServerIdentityId}
+                daemonOperationsAvailable={state.daemonOperationsAvailable}
+                isDaemonTargetCurrent={state.isDaemonSettingsTargetCurrent}
+                presentation={{ kind: 'setupPresence' }}
+                onSetupObservation={setupSettings.publish}
+            />
+            <PluginSetupSection
+                pluginId={pluginId}
+                title={title}
+                host={host}
+                projection={state.pluginProjectionV2}
+                machineId={state.executionMachineId}
+                serverId={state.executionServerId}
+                settings={projection || declaration ? setupSettings.settings : null}
+                onAddToPreset={onAddToPreset}
+                testID="settings.plugins.listing.setup"
+            />
+        </>
+    );
+}
+
+/**
+ * Install, before the plugin is on the machine (lab ideas-1118-platform scene 2): one line saying where it goes and
+ * that pressing Install & Trust is the consent, then the quiet "several machines" door on the left and the one
+ * primary action on the right edge. No card: it is the page's lead action, not a separate object.
+ */
+function ListingInstall(props: Readonly<{
     entry: PluginMarketplaceCatalogEntry;
-    installed: boolean;
     disabled: boolean;
+    /** The press is in flight: the button says what is happening, not only that it is unavailable. */
+    pending: boolean;
     targetMachine: string | null;
+    /** The last install's failure or unconfirmed outcome: it takes the install note's line, so nothing moves. */
+    outcome?: Readonly<{ message: string }> | null;
     onInstall: () => void;
-    onManage: () => void;
+    /** Present when the plugin can go to several of the person's Machines at once. */
+    onInstallOnMachines?: () => void;
+    /** The Machine control, as a row with its compact value, where the page header's chip is not in reach. */
+    target?: React.ReactNode;
 }>) {
     const styles = stylesheet;
     const { entry } = props;
-    if (!props.installed && !entry.installable) return null;
+    if (!entry.installable) return null;
     return (
-        <SurfaceCard padding="md" style={styles.actionCard}>
-            <RoundButton size="normal" titleNumberOfLines="complete"
-                testID={props.installed ? 'settings.plugins.listing.manage' : 'settings.plugins.listing.install'}
-                title={props.installed ? t('settingsPlugins.managePlugin') : t('settingsPlugins.installAndTrust')}
-                disabled={!props.installed && props.disabled}
-                onPress={props.installed ? props.onManage : props.onInstall} />
-            {props.installed ? (
-                <StatusPill variant="success" labelVariant="phrase" label={t('settingsPlugins.surfaces.installed')} />
+        <>
+        {props.target ? (
+            <ItemGroup>
+                {/* The machine name is never cut: on a row too narrow for both, the value moves beneath its label. */}
+                <Item testID="settings.plugins.listing.installOn" title={t('settingsPlugins.surfaces.installOnTitle')}
+                    rightElement={props.target} accessoryLayout="adaptive" showChevron={false} mode="info" />
+            </ItemGroup>
+        ) : null}
+        <View style={styles.install}>
+            {props.outcome ? (
+                <Text testID="settings.plugins.listing.installOutcome" style={[styles.installNote, styles.installOutcome]}
+                    accessibilityLiveRegion="polite">
+                    {props.outcome.message}
+                </Text>
             ) : (
-                <Text style={styles.actionNote}>
+                <Text style={styles.installNote}>
                     {props.targetMachine
                         ? t('settingsPlugins.surfaces.listingInstallsOn', { machine: props.targetMachine })
                         : t('settingsPlugins.surfaces.listingChooseMachine')}
                 </Text>
             )}
-            {!props.installed && entry.registrySelectionOrigin !== null ? (
-                <Text testID="settings.plugins.listing.registrySelection" style={styles.actionNote}>
+            {entry.registrySelectionOrigin !== null ? (
+                <Text testID="settings.plugins.listing.registrySelection" style={styles.installNote}>
                     {t('settingsPlugins.discover.registrySelectionRequired', { origin: entry.registrySelectionOrigin })}
                 </Text>
             ) : null}
-        </SurfaceCard>
+            <View style={styles.installRow}>
+                {props.onInstallOnMachines ? (
+                    <TextLinkButton testID="settings.plugins.listing.installOnMachines" size="meta"
+                        label={t('settingsPlugins.installOnMachines')} disabled={props.disabled} onPress={props.onInstallOnMachines} />
+                ) : <View />}
+                <RoundButton size="normal" titleNumberOfLines="complete"
+                    testID="settings.plugins.listing.install"
+                    title={props.pending && props.targetMachine
+                        ? t('settingsPlugins.surfaces.installingOn', { machine: props.targetMachine })
+                        : t('settingsPlugins.installAndTrust')}
+                    disabled={props.disabled}
+                    onPress={props.onInstall} />
+            </View>
+        </View>
+        </>
     );
 }
 
@@ -264,21 +442,28 @@ const stylesheet = StyleSheet.create((theme) => ({
     crumbSeparator: {
         color: theme.colors.text.tertiary,
     },
-    description: {
-        ...Typography.variant('reading'),
-        color: theme.colors.text.primary,
-        paddingHorizontal: 18,
+    pageColumns: {
+        width: '100%',
+        alignSelf: 'center',
+    },
+    // On the section edge, so the note and the button line up with the sheets below.
+    install: {
+        paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx,
         paddingTop: theme.space.s8,
-        paddingBottom: theme.space.s4,
+        paddingBottom: theme.space.s8,
+        gap: theme.space.s12,
     },
-    actionCard: {
-        marginTop: theme.space.s8,
-        width: 'auto',
-        marginHorizontal: theme.space.s16,
-        gap: theme.space.s10,
+    installRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s12,
     },
-    actionNote: {
+    installNote: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+    },
+    installOutcome: {
+        color: theme.colors.state.warning.foreground,
     },
 }));

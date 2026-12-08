@@ -1,3 +1,4 @@
+import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowRunGetResultV1Schema, WorkflowInvocationListResultV1Schema, type WorkflowInvocationListRequestV1 } from '../../workflows/actionsV1.js';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowActionInvocationV1, type WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
@@ -7,6 +8,10 @@ import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionId } from '../actionIds.js';
 import type { WorkflowMaterializedLeafV1 } from '../../workflows/workflowDefinitionV1.js';
 import { readWorkflowCurrentInvocationAncestryV1 } from '../../workflows/workflowInvocationMembersV1.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { bindWorkflowActionInputV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { readReviewSessionScopeAddressesV1 } from '../../reviews/reviewStart.js';
 
 type WorkflowActionInvocationContextV1 = Readonly<{
   opened: ReturnType<typeof WorkflowRunGetResultV1Schema.parse>;
@@ -18,7 +23,12 @@ type WorkflowActionInvocationContextV1 = Readonly<{
   leaf: WorkflowMaterializedLeafV1;
 }>;
 
-/** Opens the exact accepted frame; neither Action operands nor sibling targets supply authority. */
+const invalidScope = createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable',
+  error: 'workflow_scope_content_unavailable' });
+
+/** Opens the exact accepted frame; neither Action operands nor sibling targets supply authority.
+ * Missing/misbound facts return null; read failures propagate to the Action failure owner.
+ */
 export async function readActionWorkflowInvocationContextV1(
   actionId: ActionId, context: ActionExecutorContext,
   deps: Pick<ActionExecutorDeps, 'workflowAction' | 'resolveSessionReference' | 'resolveServerProfileScopeId'>,
@@ -28,7 +38,12 @@ export async function readActionWorkflowInvocationContextV1(
   const identity = readWorkflowActionInvocationV1(caller.runId, context.actionRequestId ?? undefined);
   if (!identity) return null;
   const workflowAction = deps.workflowAction;
-  const invoke = async (request: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => workflowAction(request);
+  const invoke = async (request: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => {
+    const result = await workflowAction(request);
+    const failure = readActionFailureEnvelope(result);
+    if (failure) throw createActionExecuteFailureError(failure);
+    return result;
+  };
   const common = { context, ...(context.signal ? { signal: context.signal } : {}) };
   try {
     const opened = WorkflowRunGetResultV1Schema.parse(await invoke({ ...common,
@@ -49,9 +64,9 @@ export async function readActionWorkflowInvocationContextV1(
           actionId: 'workflow.run.invocations.list', input: { runId: caller.runId, includeContent: true,
             ...selection, ...(cursor ? { cursor } : {}) } }));
         const details = page.invocationDetails;
-        if (!details || details.length !== page.invocations.length) throw new Error('workflow_scope_content_unavailable');
+        if (!details || details.length !== page.invocations.length) throw invalidScope;
         const indices = new Map(page.invocations.map(index => [index.id, index]));
-        if (indices.size !== page.invocations.length) throw new Error('workflow_scope_content_unavailable');
+        if (indices.size !== page.invocations.length) throw invalidScope;
         for (const detail of details) {
           const index = indices.get(detail.index.id);
           if (!index || index.runId !== caller.runId || !sameStrictJsonValue(index, detail.index)
@@ -61,14 +76,14 @@ export async function readActionWorkflowInvocationContextV1(
             || (selection.parentRecordId !== undefined && index.parentRecordId !== selection.parentRecordId)
             || (parents !== undefined && (index.parentRecordId === null || !parents.has(index.parentRecordId)))
             || (selection.memberOrdinal !== undefined && index.memberOrdinal !== selection.memberOrdinal)) {
-            throw new Error('workflow_scope_content_unavailable');
+            throw invalidScope;
           }
           ids.add(index.id);
           rows.set(index.id, detail);
           selected.push(detail);
         }
         cursor = page.nextCursor;
-        if (cursor && cursors.has(cursor)) throw new Error('workflow_scope_content_unavailable');
+        if (cursor && cursors.has(cursor)) throw invalidScope;
         if (cursor) cursors.add(cursor);
       } while (cursor);
       return selected;
@@ -115,39 +130,48 @@ export async function readActionWorkflowInvocationContextV1(
       && leaf.blockId === structure.leaf.id && leaf.kind === 'action' && leaf.actionId === actionId);
     if (!leaf) return null;
     return { opened, readInvocation: read, readMembers, readChildHistory, invocation, structure, leaf };
-  } catch {
-    context.signal?.throwIfAborted();
-    return null;
+  } catch (error) {
+    if (error === invalidScope || error instanceof z.core.$ZodError) return null;
+    throw error;
   }
+}
+
+export function isWorkflowReviewSessionScopeAction(actionId: ActionId): boolean {
+  return actionId === 'review.start' || actionId === 'review.apply' || actionId.startsWith('reviews.comments.');
 }
 
 export async function resolveActionWorkflowSessionScopeV1(
   actionId: ActionId, context: ActionExecutorContext,
   deps: Pick<ActionExecutorDeps, 'workflowAction' | 'resolveSessionReference' | 'resolveServerProfileScopeId'>,
 ): Promise<WorkflowSessionScopeV1 | null> {
-  if (actionId !== 'review.start' && !actionId.startsWith('reviews.comments.')) return null;
+  if (!isWorkflowReviewSessionScopeAction(actionId)) return null;
   const binding = await readActionWorkflowInvocationContextV1(actionId, context, deps);
   if (!binding) return null;
   const { opened, invocation, structure, leaf } = binding;
-  try {
-    const sessions: WorkflowSessionScopeV1['sessions'] = [];
-    const sameHome = (left: string, right: string | null | undefined) => areServerProfileIdentifiersEquivalent(left, right,
-      identifier => identifier === context.serverId && context.serverIdentityId ? context.serverIdentityId
-        : identifier === context.serverIdentityId ? context.serverIdentityId : deps.resolveServerProfileScopeId?.(identifier));
-    for (const binding of leaf.sessionAuthorityBindings ?? []) {
-      const value = structure.inputs[binding.inputName];
-      if (value === undefined && structure.definition.inputs.some(field => field.name === binding.inputName && !field.required)) continue;
-      const admitted = binding.targets.find(target => sameStrictJsonValue(target.address, value));
+  const sessions: WorkflowSessionScopeV1['sessions'] = [];
+  const sameHome = (left: string, right: string | null | undefined) => areServerProfileIdentifiersEquivalent(left, right,
+    identifier => identifier === context.serverId && context.serverIdentityId ? context.serverIdentityId
+      : identifier === context.serverIdentityId ? context.serverIdentityId : deps.resolveServerProfileScopeId?.(identifier));
+  for (const binding of leaf.sessionAuthorityBindings ?? []) {
+    const roster = binding.inputName === undefined && actionId === 'review.start' && structure.leaf.kind === 'action'
+      ? readReviewSessionScopeAddressesV1(bindWorkflowActionInputV1(structure.leaf.input,
+        { inputs: structure.inputs, origin: 'origin' in opened.acceptedContext ? opened.acceptedContext.origin : undefined },
+        structure.leaf.id, 'run', structure.frame.item, leaf.actionContract?.inputSchema)) : null;
+    if (binding.inputName === undefined && !roster) return null;
+    const value = binding.inputName === undefined ? undefined : structure.inputs[binding.inputName];
+    if (binding.inputName !== undefined && value === undefined
+      && structure.definition.inputs.some(field => field.name === binding.inputName && !field.required)) continue;
+    for (const selected of roster ?? [value]) {
+      const admitted = binding.targets.find(target => sameStrictJsonValue(target.address, selected));
       if (!admitted || !sameHome(admitted.address.serverId, context.serverId) || !deps.resolveSessionReference) return null;
+      if (sessions.some(address => sameStrictJsonValue(address, admitted.address))) continue;
       const current = await deps.resolveSessionReference({ context, actionId, sessionId: admitted.address.sessionId,
         ...(context.signal ? { signal: context.signal } : {}) });
       context.signal?.throwIfAborted();
       if (current.kind !== 'unique' || current.address.sessionId !== admitted.address.sessionId
         || !sameHome(current.address.serverId, admitted.address.serverId)) return null;
-      if (!sessions.some(address => sameStrictJsonValue(address, admitted.address))) sessions.push(admitted.address);
+      sessions.push(admitted.address);
     }
-    return { actionRequestId: context.actionRequestId!, invocationId: invocation.index.id, sessions };
-  } catch {
-    return null;
   }
+  return { actionRequestId: context.actionRequestId!, invocationId: invocation.index.id, sessions };
 }

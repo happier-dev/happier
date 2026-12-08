@@ -71,6 +71,34 @@ function genericSessionFor(id: string, overrides: Record<string, unknown> = {}) 
 }
 
 describe('WorkspaceSyncMutagenAdapterClient', () => {
+  it('accepts benign additional labels without losing the session', async () => {
+    const labels = { ...labelsFor('r1'), ...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`custom.${i}`, 'value'])) };
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send: async () => listPage([genericSession({ labels })]),
+      resolveWorkspaceRef: async id => ({ machineId: 'm1', rootPath: `/${id}` }),
+    });
+    await expect(adapter.rehydrate([relationship])).resolves.toEqual([
+      expect.objectContaining({ relationshipId: 'r1', state: 'watching' }),
+    ]);
+  });
+
+  it('projects a conflict with more than 1000 changes without failing the session', async () => {
+    const changes = Array.from({ length: 1001 }, (_, i) => ({ path: `src/${i}`, old: null, new: { kind: 'file' } }));
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send: async command => {
+        if (command.t === 'list') return listPage([]);
+        if (command.t === 'list_conflicts') return { totalCount: 1, shownCount: 1, truncatedCount: 0, nextCursor: null,
+          conflicts: [{ root: 'src', alphaChanges: changes, betaChanges: changes }] };
+        return genericSession();
+      },
+      resolveWorkspaceRef: async id => ({ machineId: 'm1', rootPath: `/${id}` }),
+    });
+    await adapter.ensure(relationship);
+    await expect(adapter.listConflicts({ relationshipId: 'r1', limit: 1 })).resolves.toMatchObject({
+      status: 'page', totalCount: 1, conflicts: [{ path: 'src' }],
+    });
+  });
+
   it('keeps a recovery-held session paused while reconciling an unrelated running link', async () => {
     const unaffected = { ...relationship, relationshipId: 'r2' };
     const send = vi.fn(async (command: Readonly<{ t: string }>) => {
@@ -229,27 +257,7 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
         extraIgnorePatterns: maximalPolicyInput.extraIgnorePatterns,
         extraIncludePatterns: maximalPolicyInput.extraIncludePatterns,
       }) }),
-    }), undefined);
-  });
-
-  it('accepts the fork DTO shape for external://opaque-id without a persisted path', async () => {
-    const send = vi.fn(async (command: { t: string }) => command.t === 'list' ? listPage([]) : genericSession({
-      alpha: {
-        protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'alpha'), path: '',
-        state: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
-      },
-      beta: {
-        protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'beta'), path: '',
-        state: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
-      },
-    }));
-    const adapter = createWorkspaceSyncMutagenAdapter({
-      send,
-      createRequestId: () => 'request-1',
-      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
-    });
-
-    await expect(adapter.ensure(relationship)).resolves.toMatchObject({ relationshipId: 'r1' });
+    }), undefined, 'r1');
   });
 
   it('creates a persistent session paused, resumes it, then projects the bounded generic Session', async () => {
@@ -515,11 +523,12 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     ]);
   });
 
-  it('discovers an exact persisted copy_once definition for restart recovery', async () => {
+  it('discovers an exact persisted copy_once definition with benign extra labels for restart recovery', async () => {
     const persisted = genericSessionFor('copy-1', {
       identifier: 'mutagen-copy-session',
       labels: {
         ...labelsFor('copy-1'),
+        ...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`custom.${i}`, 'value'])),
         'external.operation_kind': 'copy_once',
         'external.policy_selection': 'all_files',
       },
@@ -956,9 +965,11 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     const all = Array.from({ length: 150 }, (_, index) => ({
       root: `src/${String(index).padStart(4, '0')}.ts`, alphaChanges: [], betaChanges: [],
     }));
+    const conflictCursors: Array<string | undefined> = [];
     const send = vi.fn(async (command: { t: string; cursor?: string }) => {
       if (command.t === 'list') return listPage([]);
       if (command.t === 'list_conflicts') {
+        conflictCursors.push(command.cursor);
         const offset = command.cursor === undefined ? 0 : 100;
         const conflicts = all.slice(offset, offset + 100);
         return {
@@ -981,6 +992,7 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
       status: 'page', totalCount: 150, nextCursor: null,
       conflicts: expect.arrayContaining([expect.objectContaining({ path: 'src/0149.ts' })]),
     });
+    expect(conflictCursors).toEqual(['cursor-100']);
   });
 
   it('preserves the typed refresh result when the engine invalidates an opaque conflict cursor', async () => {
@@ -1000,25 +1012,6 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     await adapter.ensure(relationship);
     await expect(adapter.listConflicts({ relationshipId: 'r1', cursor: 'opaque-conflict-token', limit: 100 }))
       .resolves.toEqual({ status: 'cursor_invalidated', relationshipId: 'r1' });
-  });
-
-  it('terminates a claimed session with the stale Git-directory policy label before reporting the mismatch', async () => {
-    const commands: Array<{ t: string; sessionIdentifier?: string }> = [];
-    const send = vi.fn(async (command: { t: string; sessionIdentifier?: string }) => {
-      commands.push(command);
-      return command.t === 'list'
-        ? listPage([genericSession({ labels: { ...labelsFor('r1'), 'external.include_git_directory': 'false' } })])
-        : null;
-    });
-    const adapter = createWorkspaceSyncMutagenAdapter({
-      send, createRequestId: () => 'request-1', nowMs: () => 1234,
-      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
-    });
-    await expect(adapter.ensure(relationship)).rejects.toMatchObject({ code: 'relationship_runtime_mismatch' });
-    expect(commands.map(({ t, sessionIdentifier }) => [t, sessionIdentifier])).toEqual([
-      ['list', undefined],
-      ['terminate', 'mutagen-session-1'],
-    ]);
   });
 
   it('surfaces claimed-session cleanup failure and never creates a replacement beside it', async () => {
@@ -1061,7 +1054,7 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     ]);
   });
 
-  it('terminates an existing disabled relationship and recreates it only after settings re-enable it', async () => {
+  it('pauses an existing disabled relationship and resumes it without recreating when settings re-enable it', async () => {
     let exists = true;
     let paused = false;
     const commands: string[] = [];
@@ -1070,6 +1063,7 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
       if (command.t === 'list') return listPage(exists ? [genericSessionFor('r1', { paused })] : []);
       if (command.t === 'terminate') { exists = false; return null; }
       if (command.t === 'create') { exists = true; paused = true; }
+      if (command.t === 'pause') paused = true;
       if (command.t === 'resume') paused = false;
       return genericSessionFor('r1', { paused });
     });
@@ -1078,14 +1072,16 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
       resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
     });
 
-    await expect(adapter.rehydrate([{ ...relationship, enabled: false }])).resolves.toEqual([]);
-    expect(commands).toEqual(['list', 'terminate']);
+    await expect(adapter.rehydrate([{ ...relationship, enabled: false }])).resolves.toEqual([
+      expect.objectContaining({ relationshipId: 'r1', state: 'paused' }),
+    ]);
+    expect(commands).toEqual(['list', 'pause']);
 
     commands.length = 0;
     await expect(adapter.ensure({ ...relationship, enabled: true })).resolves.toEqual(
       expect.objectContaining({ relationshipId: 'r1', state: 'watching' }),
     );
-    expect(commands).toEqual(['list', 'create', 'resume']);
+    expect(commands).toEqual(['list', 'resume']);
   });
 
   it('does not create a missing disabled relationship', async () => {
@@ -1147,5 +1143,189 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
       ['list', undefined],
       ['terminate', 'mutagen-r1'],
     ]);
+  });
+
+  it('pauses one-way keep_synced on disable to preserve Mutagen ancestor across primary-only edit and resume without spurious conflict', async () => {
+    const alphaFiles: Record<string, string> = { 'seed.txt': 'v1' };
+    const betaFiles: Record<string, string> = {};
+    let sessionState: {
+      identifier: string;
+      mode: 'one-way-safe' | 'one-way-replica' | 'two-way-safe';
+      paused: boolean;
+      ancestor: Record<string, string>;
+      conflictCount: number;
+      successfulCycles: number;
+    } | null = null;
+    let nextSessionNumber = 1;
+    const commands: string[] = [];
+
+    const reconcile = () => {
+      if (!sessionState || sessionState.paused) return;
+      const paths = new Set([...Object.keys(alphaFiles), ...Object.keys(betaFiles)]);
+      let conflicts = 0;
+      for (const path of paths) {
+        const a = alphaFiles[path];
+        const b = betaFiles[path];
+        const anc = sessionState.ancestor[path];
+        if (a === b) {
+          if (a !== undefined) sessionState.ancestor[path] = a;
+          else delete sessionState.ancestor[path];
+          continue;
+        }
+        const alphaChanged = a !== anc;
+        const betaChanged = b !== anc;
+        if (alphaChanged && betaChanged) {
+          // Real Mutagen one-way-safe / two-way-safe semantics: when both sides
+          // differ from the ancestor (including when ancestor is empty after
+          // terminate + recreate!), reconciliation flags a conflict.
+          conflicts += 1;
+        } else if (alphaChanged && !betaChanged) {
+          if (a !== undefined) {
+            betaFiles[path] = a;
+            sessionState.ancestor[path] = a;
+          } else {
+            delete betaFiles[path];
+            delete sessionState.ancestor[path];
+          }
+        } else if (betaChanged && !alphaChanged && sessionState.mode === 'two-way-safe') {
+          if (b !== undefined) {
+            alphaFiles[path] = b;
+            sessionState.ancestor[path] = b;
+          } else {
+            delete alphaFiles[path];
+            delete sessionState.ancestor[path];
+          }
+        }
+      }
+      sessionState.conflictCount = conflicts;
+      if (conflicts === 0) sessionState.successfulCycles += 1;
+    };
+
+    const projectRaw = () => genericSessionFor('r1', {
+      identifier: sessionState!.identifier,
+      mode: sessionState!.mode,
+      paused: sessionState!.paused,
+      status: sessionState!.paused ? 'disconnected' : 'watching',
+      successfulCycles: sessionState!.successfulCycles,
+      conflictCount: sessionState!.conflictCount,
+    });
+
+    const send = vi.fn(async (command: { t: string; session?: { mode: 'one-way-safe' | 'one-way-replica' | 'two-way-safe' } }) => {
+      commands.push(command.t);
+      if (command.t === 'list') return listPage(sessionState ? [projectRaw()] : []);
+      if (command.t === 'create') {
+        sessionState = {
+          identifier: `mutagen-r1-${nextSessionNumber++}`,
+          mode: command.session!.mode,
+          paused: true,
+          ancestor: {},
+          conflictCount: 0,
+          successfulCycles: 0,
+        };
+        return projectRaw();
+      }
+      if (command.t === 'pause') {
+        sessionState!.paused = true;
+        return projectRaw();
+      }
+      if (command.t === 'resume') {
+        sessionState!.paused = false;
+        reconcile();
+        return projectRaw();
+      }
+      if (command.t === 'flush') {
+        reconcile();
+        return projectRaw();
+      }
+      if (command.t === 'get') return sessionState ? projectRaw() : null;
+      if (command.t === 'terminate') {
+        sessionState = null;
+        return null;
+      }
+      throw new Error(`unexpected command ${command.t}`);
+    });
+
+    let now = 1000;
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send, createRequestId: () => 'request-1',
+      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
+      nowMs: () => now,
+    });
+
+    // 1. Initial create + flush establishes ancestor 'v1' cleanly on beta.
+    await adapter.ensure(relationship);
+    const initialFlush = await adapter.flush('r1');
+    expect(initialFlush).toMatchObject({ state: 'watching', conflictCount: 0, lastCleanSyncAtMs: 1000 });
+    expect(betaFiles['seed.txt']).toBe('v1');
+    const originalIdentifier = sessionState!.identifier;
+
+    // 2. Disable relationship: MUST pause Mutagen session (preserving ancestor) instead of terminating it.
+    commands.length = 0;
+    const paused = await adapter.rehydrate([{ ...relationship, enabled: false }]);
+    expect(commands).toEqual(['list', 'pause']);
+    expect(paused).toEqual([expect.objectContaining({
+      relationshipId: 'r1',
+      state: 'paused',
+      conflictCount: 0,
+      lastCleanSyncAtMs: null,
+    })]);
+    expect(sessionState?.identifier).toBe(originalIdentifier);
+    expect(sessionState?.paused).toBe(true);
+
+    // 3. Edit ONLY alpha while paused (beta stays 'v1').
+    alphaFiles['seed.txt'] = 'v2-alpha-only';
+
+    // 4. Re-enable and flush: MUST resume existing session with ancestor 'v1' -> 0 conflicts, beta receives 'v2-alpha-only'!
+    now = 2000;
+    commands.length = 0;
+    const resumed = await adapter.rehydrate([{ ...relationship, enabled: true }]);
+    expect(commands).toEqual(['list', 'resume']);
+    expect(resumed).toEqual([expect.objectContaining({
+      relationshipId: 'r1',
+      state: 'watching',
+      conflictCount: 0,
+      lastCleanSyncAtMs: null,
+    })]);
+    const flushed = await adapter.flush('r1');
+    expect(flushed).toMatchObject({ state: 'watching', conflictCount: 0, lastCleanSyncAtMs: 2000 });
+    expect(betaFiles['seed.txt']).toBe('v2-alpha-only');
+
+    // 5. Genuine conflict detection still works: pause -> edit BOTH alpha and beta -> enable -> flush -> conflicted!
+    await adapter.rehydrate([{ ...relationship, enabled: false }]);
+    alphaFiles['seed.txt'] = 'v3-alpha';
+    betaFiles['seed.txt'] = 'v3-beta';
+    await adapter.rehydrate([{ ...relationship, enabled: true }]);
+    const conflicted = await adapter.flush('r1');
+    expect(conflicted).toMatchObject({ state: 'conflicted', conflictCount: 1 });
+
+    // 6. Removing the relationship still terminates the Mutagen session cleanly.
+    commands.length = 0;
+    await expect(adapter.rehydrate([])).resolves.toEqual([]);
+    expect(commands).toEqual(['list', 'terminate']);
+    expect(sessionState).toBeNull();
+  });
+
+  it('refuses flush and resume with relationship_not_ready when a paused relationship is disabled', async () => {
+    const commands: string[] = [];
+    const send = vi.fn(async (command: { t: string }) => {
+      commands.push(command.t);
+      if (command.t === 'list') return listPage([genericSessionFor('r1', { paused: true })]);
+      if (command.t === 'pause') return genericSessionFor('r1', { paused: true });
+      throw new Error(`unexpected Mutagen command: ${command.t}`);
+    });
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send,
+      createRequestId: () => 'request-1',
+      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
+    });
+
+    await expect(adapter.rehydrate([{ ...relationship, enabled: false }])).resolves.toEqual([
+      expect.objectContaining({ relationshipId: 'r1', state: 'paused' }),
+    ]);
+    commands.length = 0;
+
+    await expect(adapter.flush('r1')).rejects.toMatchObject({ code: 'relationship_not_ready' });
+    await expect(adapter.resume('r1')).rejects.toMatchObject({ code: 'relationship_not_ready' });
+    expect(commands).toEqual([]);
   });
 });

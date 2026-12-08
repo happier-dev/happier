@@ -36,6 +36,7 @@ export function createTranscriptSessionCommonPropsFixture(overrides?: Readonly<{
             transcriptStreamingPartialOutputEnabled: true,
             transcriptStreamingSettleDelayMs: 0,
             transcriptStreamingSmoothingEnabled: true,
+            transcriptHideSuggestedRepliesAfterReply: true,
             debugInformationEnabled: false,
             workspacePath: null,
             ...overrides?.messageDisplayCommon,
@@ -47,7 +48,6 @@ export function createTranscriptSessionCommonPropsFixture(overrides?: Readonly<{
             ...(overrides?.toolChromeCommon ?? {}),
         },
         toolRouteCommon: {
-            messagesById: {},
             reducerState: createReducer(),
         },
     };

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { applySessionCompanionHumanIntent } from './presentation/sessionCompanionHumanAction';
 import { I18nManager, Platform, View, useWindowDimensions, type ViewProps } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -10,18 +11,12 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { SessionBoardPrimaryMountResolver } from '@/sync/domains/session/board';
 import type { SessionBoardSourceAvailabilityResolver } from '@/components/sessions/board/sessionBoardItemPresentation';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 import {
     SessionCompanionContent,
     type SessionCompanionBoardBinding,
 } from './SessionCompanionContent';
-import {
-    applySessionCompanionMutationWithNotice,
-    buildSessionPresentationNoticeKeyPrefix,
-} from './presentation/sessionCompanionPresentationAdapter';
 import { useSessionCompanionPlacement } from './layout/useSessionCompanionPlacement';
 import { buildSessionCompanionMenuActions } from './sessionCompanionMenu';
 import { useSessionCompanionBoardAdd } from './picker/useSessionCompanionBoardAdd';
@@ -43,7 +38,6 @@ import { publishSessionCompanionCardBounds } from './layout/sessionCompanionCard
 const stylesheet = StyleSheet.create((theme) => ({
     rail: {
         minHeight: 0,
-        backgroundColor: theme.colors.surface.base,
     },
     /**
      * The hairline always faces Chat, so it follows the LOGICAL edge the rail
@@ -94,7 +88,6 @@ type SessionCompanionHostProps = Readonly<{
     onManageBoardItemPlugin?: (itemId: string) => void;
     summaryDestinations?: SessionSummaryDestinationHandlers;
     paneScopeId: string;
-    resolvePrimaryHost: SessionBoardPrimaryMountResolver;
 }>;
 
 export const SessionCompanionHost = React.memo(function SessionCompanionHost(
@@ -113,20 +106,8 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
         serverId: props.address.serverId,
         paneScopeId: props.paneScopeId,
     });
-    const noticeKeyPrefix = React.useMemo(
-        () => buildSessionPresentationNoticeKeyPrefix(props.address, props.session.id),
-        [props.address, props.session.id],
-    );
-    const mutateCompanion = React.useCallback((input: Readonly<{
-        kind: string;
-        message: string;
-        apply: Parameters<typeof applySessionCompanionMutationWithNotice>[0]['apply'];
-    }>) => applySessionCompanionMutationWithNotice({
-        companion: controller,
-        publishNotice: publishPresentationNotice,
-        noticeKeyPrefix,
-        ...input,
-    }), [controller, noticeKeyPrefix]);
+    const mutateCompanion = React.useCallback((intent: Parameters<typeof applySessionCompanionHumanIntent>[0]['intent']) =>
+        applySessionCompanionHumanIntent({ address: props.address, intent }), [props.address]);
     const publishCardBounds = React.useCallback((bounds: Readonly<{ widthPx: number; heightPx: number }>) => {
         publishSessionCompanionCardBounds({
             sessionId: props.session.id,
@@ -145,27 +126,18 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
         layoutDirection: I18nManager.isRTL ? 'rtl' : 'ltr',
         setEdge: (edge) => { mutateCompanion({
             kind: 'companion.edge.set',
-            message: t('sessionBoard.companion.notices.moved'),
-            apply: (companion) => companion.setEdge(edge),
+            edge,
         }); },
         setDensity: (density) => { mutateCompanion({
             kind: 'companion.density.set',
-            message: density === 'compact'
-                ? t('sessionBoard.companion.actions.compact')
-                : t('sessionBoard.companion.actions.comfortable'),
-            apply: (companion) => companion.setDensity(density),
+            density,
         }); },
         setCollapsed: (collapsed) => { mutateCompanion({
             kind: 'companion.collapse.set',
-            message: collapsed
-                ? t('sessionBoard.companion.actions.collapse')
-                : t('sessionBoard.companion.actions.expand'),
-            apply: (companion) => companion.setCollapsed(collapsed),
+            collapsed,
         }); },
         hide: () => { mutateCompanion({
             kind: 'companion.hide',
-            message: t('sessionBoard.companion.notices.hidden'),
-            apply: (companion) => companion.hide(),
         }); },
         openFullSurface: props.openFullSurface,
     }), [controller.preference, mutateCompanion, props.openFullSurface]);
@@ -193,7 +165,6 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
                     serverId={props.address.serverId}
                     controller={controller}
                     boardBinding={props.boardBinding}
-                    resolvePrimaryHost={props.resolvePrimaryHost}
                     {...(props.pluginRuntime ? { pluginRuntime: props.pluginRuntime } : {})}
                     {...(props.resolveSourceAvailability
                         ? { resolveSourceAvailability: props.resolveSourceAvailability }
@@ -258,7 +229,6 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
                 serverId={props.address.serverId}
                 controller={controller}
                 boardBinding={props.boardBinding}
-                resolvePrimaryHost={props.resolvePrimaryHost}
                 {...(props.pluginRuntime ? { pluginRuntime: props.pluginRuntime } : {})}
                 {...(props.resolveSourceAvailability
                     ? { resolveSourceAvailability: props.resolveSourceAvailability }

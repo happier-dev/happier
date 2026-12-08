@@ -1,24 +1,25 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import {
-    resolveAuthCredentialsScopeKey,
-} from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import {
-    type ProviderAccountUsageRecordId,
-    type QualifiedConnectedAccountQuotaSnapshotV4,
+    type QualifiedConnectedAccountQuotaSnapshotV4} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import {
     type QualifiedConnectedAccountRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import {
+    buildQualifiedQuotaCredentialScope,
     buildQualifiedQuotaSnapshotScopeKey,
     getQualifiedQuotaSnapshotEntry,
+    loadQualifiedQuotaSnapshotOnce,
     refreshQualifiedQuotaSnapshot,
     retainQualifiedQuotaSnapshotPolling,
     subscribeQualifiedQuotaSnapshotEntry,
     type QualifiedQuotaSnapshotStoreContext,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import type { ConnectedServiceQuotaSnapshotsFetchPolicy } from './useConnectedServiceQuotaSnapshots';
 
 export type UseQualifiedConnectedAccountQuotaResult = Readonly<{
     supported: boolean | null;
@@ -33,12 +34,13 @@ export type UseQualifiedConnectedAccountQuotaResult = Readonly<{
 
 export function useQualifiedConnectedAccountQuota(
     ref: QualifiedConnectedAccountRef,
-    options: Readonly<{ refreshMachineId?: string | null }> = {},
+    options: Readonly<{ refreshMachineId?: string | null; fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }> = {},
 ): UseQualifiedConnectedAccountQuotaResult {
-    const presented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const credentials = useAuth().credentials;
     const activeServer = useActiveServerSnapshot();
     const refreshMachineId = options.refreshMachineId;
+    const fetchPolicy = options.fetchPolicy ?? 'poll';
     const servicePluginId = ref.service.pluginId;
     const serviceLocalId = ref.service.localId;
     const accountId = ref.accountId;
@@ -50,17 +52,9 @@ export function useQualifiedConnectedAccountQuota(
         },
         accountId,
     }), [accountId, serviceLocalId, servicePluginId]);
-    // Composed exactly as `useConnectedServiceQuotaSnapshots` composes it: the
-    // list and detail readers must land on ONE store entry per account, so a
-    // divergent scope here would mean two observers, two network reads, and a
-    // refresh in one that never invalidates the other.
     const credentialScope =
         credentials && activeServer.serverId
-            ? [
-                activeServer.serverId,
-                String(activeServer.generation),
-                resolveAuthCredentialsScopeKey(credentials),
-            ].join('\u0000')
+            ? buildQualifiedQuotaCredentialScope(credentials, activeServer)
             : '';
     const context =
         React.useMemo<QualifiedQuotaSnapshotStoreContext | null>(() => {
@@ -90,9 +84,24 @@ export function useQualifiedConnectedAccountQuota(
         [context],
     );
     const subscribe = React.useCallback(
-        (onChange: () => void) =>
-            presented ? subscribeQualifiedQuotaSnapshotEntry(key, onChange) : () => {},
-        [key, presented],
+        (onChange: () => void) => {
+            if (!key) return () => {};
+            let changedWhileHidden = false;
+            const unsub = subscribeQualifiedQuotaSnapshotEntry(key, () => {
+                if (presentation.get()) onChange();
+                else changedWhileHidden = true;
+            });
+            const unfollow = followSignal(presentation, (presented) => {
+                if (!presented || !changedWhileHidden) return;
+                changedWhileHidden = false;
+                onChange();
+            });
+            return () => {
+                unfollow();
+                unsub();
+            };
+        },
+        [key, presentation],
     );
     const getEntry = React.useCallback(
         () => getQualifiedQuotaSnapshotEntry(key),
@@ -105,9 +114,14 @@ export function useQualifiedConnectedAccountQuota(
     );
 
     React.useEffect(() => {
-        if (!presented || !key || !context) return;
-        return retainQualifiedQuotaSnapshotPolling(key, context);
-    }, [context, key, presented]);
+        if (!key || !context || fetchPolicy === 'cache_only') return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            return fetchPolicy === 'once'
+                ? loadQualifiedQuotaSnapshotOnce(key, context)
+                : retainQualifiedQuotaSnapshotPolling(key, context);
+        });
+    }, [context, fetchPolicy, key, presentation]);
 
     const refresh = React.useCallback(async () => {
         if (!key || !context || entry.supported === false) return;
@@ -125,7 +139,7 @@ export function useQualifiedConnectedAccountQuota(
         loading: key
             ? entry.loading
                 || (
-                    !entry.read
+                    fetchPolicy !== 'cache_only' && !entry.read
                     && entry.error === null
                 )
             : false,

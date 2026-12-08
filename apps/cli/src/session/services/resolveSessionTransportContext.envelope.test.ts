@@ -24,6 +24,8 @@ it.each(['', ' '])('settles a malformed published envelope %j without treating i
   const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
   const sessionKey = new Uint8Array(32).fill(9);
   const validEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: sessionKey, recipientPublicKey: publicKey,
     randomBytes: (length) => new Uint8Array(length).fill(3),
   }));
@@ -47,6 +49,7 @@ it.each(['', ' '])('settles a malformed published envelope %j without treating i
   });
 
   await expect(resolveSessionTransportContext({
+    reason: 'session-control',
     credentials: { token: 'test', encryption: { type: 'dataKey', machineKey, publicKey } },
     idOrPrefix: sessionId,
   })).resolves.toEqual({ ok: false, code: 'encryption_material_unavailable', sessionId });

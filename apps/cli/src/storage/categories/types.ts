@@ -1,24 +1,29 @@
 import type { DaemonPublicVoiceModelPackEntry, DaemonPublicVoiceModelPackRuntime } from '@/daemon/voiceInference/publicModelPacks/runtime';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { BrowserRecordingDaemonService } from '@/daemon/browser/recording/service';
-import type { createManagedSessionDirectories, ManagedSessionDirectoryEntry } from '@/session/creation/managedSessionDirectories';
-import type { HappierStorageCategoryIdV1, StorageItemV1, StorageReasonV1, StorageCategoryGroupV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { BrowserRecordingDaemonService } from '../../daemon/recording/service';
+import type { createManagedSessionDirectories, ManagedSessionDirectoryEntry, ManagedSessionDirectoryPayloadPlacement } from '@/session/creation/managedSessionDirectories';
+import type { HappierStorageCategoryIdV1, StorageItemV1, StorageReasonV1, StorageCategoryGroupV1, MachineStoragePolicyV1, StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/protocol/scm';
 import type { SessionDraftPresence } from '@/session/drafts/readSessionDraftPresence';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import type { createStorageWorktreeOperations } from '../worktrees/storageWorktreeOperations';
+import type { createStorageWorktreeOperations, StorageWorktreeRemovalContext } from '../worktrees/storageWorktreeOperations';
 import type { SkillCachePaths } from '@/prompts/skills/store/skillStore';
 import type { createProjectWorkspaceRetirement } from '@/workspaces/projectWorkspaceRetirement';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { StoragePathComparator } from '../storagePath';
+import type { AgentSessionsInventory } from '../agentSessions/inventory';
 
 export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     /** A disk-index item has no invented Happier category. */
     categoryId?: HappierStorageCategoryIdV1;
+    /** Additional physical members retired with this item's primary path. */
+    additionalPaths?: readonly string[];
     /** Exact indexed aliases retain the canonical catalog owner's identity. */
     canonicalItemId?: string;
     /** Private owner binding for recipient filtering; never projected into the public item. */
     sessionId?: string;
+    /** Protected allocation placement, used only by the explicit Storage presentation. */
+    allocationPlacement?: ManagedSessionDirectoryPayloadPlacement;
     /** Accepted current Project anchors, scoped by the catalog's admitted Home and machine. */
     projectIds?: readonly string[];
     /** Canonical SCM common-directory authority; never an outward storage field. */
@@ -38,9 +43,13 @@ export type StorageCategoryItem = StorageCleanupItem & Readonly<{ categoryId: Ha
     categoryGroup?: Omit<StorageCategoryGroupV1, 'itemIds'>;
 }>;
 export type SizedStorageCategoryItem = StorageCategoryItem & Pick<StorageItemV1, 'size'>;
-export type StorageTrackedSession = Readonly<{ sessionId: string; cwd: string; running: boolean; stoppedAt?: number; archived?: boolean }>;
+export type StorageTrackedSession = Readonly<{ sessionId: string; cwd: string; running: boolean; stoppedAt?: number; archived?: boolean;
+    agentId?: string; nativeSessionId?: string }>;
 export type StoragePathUse = Readonly<{ reliable: boolean; paths: readonly string[];
-    sessions?: readonly Readonly<{ path: string; sessionId: string }>[];
+    /** Cwd/workspace holds protect ordinary descendants; the worktree owner may exempt an exact child root. */
+    cwdPaths?: readonly string[];
+    /** tree:false identifies a cwd/workspace binding, preserving its narrow worktree exemption. */
+    sessions?: readonly Readonly<{ path: string; sessionId: string; tree?: boolean }>[];
 }>;
 export type StorageTemporaryFact = Readonly<{ path: string; state: 'closed' | 'delivered' | 'ended' | 'in_use' | 'unknown' }>;
 export type StorageIsolationFact = Readonly<{ path: string; state: 'finished' | 'running' | 'unknown_owner' | 'unknown' }>;
@@ -51,6 +60,7 @@ export type StorageProjectFacts = Readonly<{ status: 'ready'; projects: readonly
 export type StorageCategoryDiscoverySnapshot = Readonly<{
     items: readonly StorageCategoryItem[];
     incompleteCategoryIds: readonly HappierStorageCategoryIdV1[];
+    incomplete?: readonly StorageReadIssueV1[];
 }>;
 export type StorageWorktree = Readonly<{ path: string; repositoryRoot: string; title?: string;
     isMain?: boolean; facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
@@ -70,20 +80,21 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readSessionDraftPresence?: (sessionId: string) => Promise<SessionDraftPresence>;
     trashRoots?: () => readonly string[];
     readTrackedSessions?: () => readonly StorageTrackedSession[];
+    agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;
     isAcpDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
     managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation'>>;
     modelPackRuntime?: Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'>;
     recordingRuntime?: Pick<BrowserRecordingDaemonService, 'discardStorageRecording'>;
-    readModelPackRuntime?: () => Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null;
+    readModelPackRuntime?: () => Promise<Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null>;
     readRecordingRuntime?: () => Pick<BrowserRecordingDaemonService, 'discardStorageRecording'> | null;
     readModelPacks?: () => Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
     readRecordings?: () => Promise<readonly StorageRecording[]>;
     readLiveRunnerSnapshotPaths?: () => Readonly<{ reliable: boolean; paths: ReadonlySet<string> }>;
     readLiveSkillCachePaths?: () => SkillCachePaths | Promise<SkillCachePaths>;
     readInUsePaths?: () => StoragePathUse | Promise<StoragePathUse>;
-    readPolicy?: () => Readonly<{ suggestUnusedAfterDays: number }>;
+    readPolicy?: () => Readonly<Pick<MachineStoragePolicyV1, 'suggestUnusedAfterDays' | 'logRetentionDays'>>;
     readTemporaryFacts?: () => Promise<readonly StorageTemporaryFact[]>;
     readIsolationFacts?: () => readonly StorageIsolationFact[] | Promise<readonly StorageIsolationFact[]>;
     currentLogPaths?: () => readonly string[] | Promise<readonly string[]>;
@@ -94,11 +105,16 @@ export type StorageCategoryAdapter = Readonly<{
     /** Canonical private session binding used by recipient admission. */
     sessionId?: string;
     restorable: boolean;
+    /** Existing source identity found beneath a grouped Trash payload. */
+    payloadIdentityLeaf?: string;
     /** Git-touching maintenance waits for the daemon's existing idle boundary. */
     requiresIdle?: boolean;
-    retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
-    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
-    discard(input: Readonly<{ payloadPath?: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
+    /** Return payload already moved during an interrupted retirement. */
+    rollbackPrepared?: import('../trash/trashStore').TrashRollbackPrepared;
+    retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
+    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
+        assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
+    discard(input: Readonly<{ payloadPath?: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
 }>;
 export class StorageCategoryAdapterError extends Error {
     constructor(readonly code: 'owner_unavailable' | 'owner_data_invalid' | 'restore_unsupported' | 'restore_path_unsupported') {
@@ -111,10 +127,15 @@ export type StorageCategoryVerdict = Readonly<{
     categoryGroup?: StorageCategoryItem['categoryGroup'];
 }>;
 export type StorageCategoryContext = Readonly<{
+    /** Physical page paths; absent for full category inventory. Never effect authority. */
+    discoveryPaths?: readonly string[];
+    requestedPaths?: readonly string[];
+    agentSessionRoots?: readonly string[];
     pathComparator: StoragePathComparator;
     deps: StorageCategoryCatalogDeps;
     now: number;
     unusedBefore: number;
+    logRetentionDays: number | null;
     sessions: readonly StorageTrackedSession[];
     projects: readonly StorageProject[];
     projectsAvailable: boolean;

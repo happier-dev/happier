@@ -25,10 +25,25 @@
       },
       "default": "./dist/index.js"
     },
+    "./access-providers": {
+      "happier-source": "./src/access-providers/index.ts",
+      "types": "./dist/access-providers/index.d.ts",
+      "default": "./dist/access-providers/index.js"
+    },
     "./actions": {
       "happier-source": "./src/actions/index.ts",
       "types": "./dist/actions/index.d.ts",
       "default": "./dist/actions/index.js"
+    },
+    "./actions/external-action-limits": {
+      "happier-source": "./src/actions/external-action-limits/index.ts",
+      "types": "./dist/actions/external-action-limits/index.d.ts",
+      "default": "./dist/actions/external-action-limits/index.js"
+    },
+    "./actions/input-hints": {
+      "happier-source": "./src/actions/input-hints/index.ts",
+      "types": "./dist/actions/input-hints/index.d.ts",
+      "default": "./dist/actions/input-hints/index.js"
     },
     "./agents": {
       "happier-source": "./src/agents/index.ts",
@@ -84,6 +99,16 @@
       },
       "default": "./dist/contributions/index.js"
     },
+    "./database": {
+      "happier-source": "./src/database/index.ts",
+      "types": "./dist/database/index.d.ts",
+      "default": "./dist/database/index.js"
+    },
+    "./deployment-targets": {
+      "happier-source": "./src/deployment-targets/index.ts",
+      "types": "./dist/deployment-targets/index.d.ts",
+      "default": "./dist/deployment-targets/index.js"
+    },
     "./errors": {
       "happier-source": "./src/errors/index.ts",
       "types": "./dist/errors/index.d.ts",
@@ -108,16 +133,6 @@
       "types": "./dist/exec/protocol-clients/index.d.ts",
       "default": "./dist/exec/protocol-clients/index.js"
     },
-    "./first-party/claude": {
-      "happier-source": "./src/first-party/claude/index.ts",
-      "types": "./dist/first-party/claude/index.d.ts",
-      "default": "./dist/first-party/claude/index.js"
-    },
-    "./first-party/connected-accounts": {
-      "happier-source": "./src/first-party/connected-accounts/index.ts",
-      "types": "./dist/first-party/connected-accounts/index.d.ts",
-      "default": "./dist/first-party/connected-accounts/index.js"
-    },
     "./fs": {
       "happier-source": "./src/fs/index.ts",
       "types": "./dist/fs/index.d.ts",
@@ -127,37 +142,6 @@
       "happier-source": "./src/hooks/index.ts",
       "types": "./dist/hooks/index.d.ts",
       "default": "./dist/hooks/index.js"
-    },
-    "./host/fs/json-owner-file-lock": {
-      "happier-source": "./src/host/fs/json-owner-file-lock/index.ts",
-      "types": "./dist/host/fs/json-owner-file-lock/index.d.ts",
-      "default": "./dist/host/fs/json-owner-file-lock/index.js"
-    },
-    "./host/registration": {
-      "happier-source": "./src/host/registration/index.ts",
-      "types": "./dist/host/registration/index.d.ts",
-      "browser": {
-        "happier-source": "./src/host/registration/index.ts",
-        "default": "./dist/host/registration/index.js"
-      },
-      "react-native": {
-        "happier-source": "./src/host/registration/index.ts",
-        "default": "./dist/host/registration/index.js"
-      },
-      "default": "./dist/host/registration/index.js"
-    },
-    "./host/ui": {
-      "happier-source": "./src/host/ui/index.ts",
-      "types": "./dist/host/ui/index.d.ts",
-      "browser": {
-        "happier-source": "./src/host/ui/index.ts",
-        "default": "./dist/host/ui/index.js"
-      },
-      "react-native": {
-        "happier-source": "./src/host/ui/index.ts",
-        "default": "./dist/host/ui/index.js"
-      },
-      "default": "./dist/host/ui/index.js"
     },
     "./http": {
       "happier-source": "./src/http/index.ts",
@@ -251,7 +235,16 @@
     "./scm/hosting": {
       "happier-source": "./src/scm/hosting/index.ts",
       "types": "./dist/scm/hosting/index.d.ts",
+      "browser": {
+        "happier-source": "./src/scm/hosting/index.browser.ts",
+        "default": "./dist/scm/hosting/index.browser.js"
+      },
       "default": "./dist/scm/hosting/index.js"
+    },
+    "./scm/hosting/runtime": {
+      "happier-source": "./src/scm/hosting/runtime/index.ts",
+      "types": "./dist/scm/hosting/runtime/index.d.ts",
+      "default": "./dist/scm/hosting/runtime/index.js"
     },
     "./secrets": {
       "happier-source": "./src/secrets/index.ts",
@@ -316,6 +309,21 @@
         "default": "./dist/ui/client/index.js"
       },
       "default": "./dist/ui/client/index.js"
+    },
+    "./ui/icon-tokens": {
+      "happier-source": "./src/ui/icon-tokens/index.ts",
+      "types": "./dist/ui/icon-tokens/index.d.ts",
+      "default": "./dist/ui/icon-tokens/index.js"
+    },
+    "./ui/theme-surfaces": {
+      "happier-source": "./src/ui/theme-surfaces/index.ts",
+      "types": "./dist/ui/theme-surfaces/index.d.ts",
+      "default": "./dist/ui/theme-surfaces/index.js"
+    },
+    "./usage": {
+      "happier-source": "./src/usage/index.ts",
+      "types": "./dist/usage/index.d.ts",
+      "default": "./dist/usage/index.js"
     },
     "./voice": {
       "happier-source": "./src/voice/index.ts",
@@ -434,25 +442,44 @@
     "examples/public-authoring/.happier-plugin/ui/hosted-web/review-openable-web/index.html",
     "examples/public-authoring/.happier-plugin/ui/hosted-web/review-web/entry.ts",
     "examples/public-authoring/.happier-plugin/ui/hosted-web/review-web/index.html",
+    "examples/public-authoring/accountActions.ts",
     "examples/public-authoring/agent/runtime.ts",
+    "examples/public-authoring/botTemplates.ts",
     "examples/public-authoring/daemon.ts",
     "examples/public-authoring/definition.ts",
+    "examples/public-authoring/healthChecks.ts",
+    "examples/public-authoring/healthNotice.ts",
     "examples/public-authoring/index.html",
     "examples/public-authoring/index.ts",
+    "examples/public-authoring/inputTypes.ts",
+    "examples/public-authoring/nativeServiceLogs.ts",
     "examples/public-authoring/package.json",
+    "examples/public-authoring/portableAuthentication.ts",
     "examples/public-authoring/README.md",
     "examples/public-authoring/resources/agent-context-companion-guide.md",
+    "examples/public-authoring/resources/i18n/en.json",
+    "examples/public-authoring/resources/registry/apps.json",
     "examples/public-authoring/resources/review-guide.md",
+    "examples/public-authoring/sessionSections.ts",
+    "examples/public-authoring/sharedSecrets.ts",
+    "examples/public-authoring/storeKinds.ts",
+    "examples/public-authoring/teamArtifacts.ts",
+    "examples/public-authoring/templates/researcher.json",
+    "examples/public-authoring/templates/reviewer.json",
     "examples/public-authoring/test/index.test.mjs",
+    "examples/public-authoring/themes.ts",
     "examples/public-authoring/tsconfig.json",
     "examples/public-authoring/ui/reviewClientActions.ts",
     "examples/public-authoring/ui/reviewOpenableContent.ts",
     "examples/public-authoring/ui/reviewPanel.css",
     "examples/public-authoring/ui/reviewPanelPortable.tsx",
     "examples/public-authoring/ui/reviewPanel.web.tsx",
+    "examples/public-authoring/ui/sessionSkill.tsx",
     "examples/public-authoring/usageCoach.ts",
+    "examples/public-authoring/usageQuery.ts",
     "examples/public-authoring/voiceProvider.ts",
     "examples/public-authoring/voiceSpeechProvider.ts",
+    "examples/public-authoring/widgetAreas.ts",
     "examples/react-native-dev-hot-reload/.happier-plugin/plugin.json",
     "examples/react-native-dev-hot-reload/package.json",
     "examples/react-native-dev-hot-reload/README.md",
@@ -484,12 +511,18 @@
     "examples/tracked-action/test/index.test.mjs",
     "examples/tracked-action/tsconfig.json",
     "examples/tsconfig.json",
+    "examples/widget-areas/entityContract.ts",
+    "examples/widget-areas/index.ts",
+    "examples/widget-areas/package.json",
+    "examples/widget-areas/README.md",
+    "examples/widget-areas/tsconfig.json",
+    "examples/widget-areas/ui/counter-native.tsx",
+    "examples/widget-areas/ui/entity-drag-drop.ts",
+    "examples/widget-areas/ui/overview-native.tsx",
     "scripts",
     "package.json",
     "README.md",
     "API.md",
-    "api-declarations.md",
-    "api-surface.json",
     "capability-matrix.json"
   ],
   "happier": {
@@ -517,8 +550,6 @@
     "check:api-surface": "pnpm --silent run check:api-governance",
     "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
     "generate:action-type-map": "node ./scripts/generateActionTypeMap.mjs --write",
-    "generate:hosted-html-guest": "node ./scripts/buildHostedHtmlGuestBootstrap.mjs",
-    "check:hosted-html-guest": "node ./scripts/buildHostedHtmlGuestBootstrap.mjs --check",
     "check:action-type-map": "node ./scripts/generateActionTypeMap.mjs --check",
     "prepare:declarations": "node ./scripts/bundleWorkspaceDeps.mjs --declarations --run-script=prepare:declarations:prepared",
     "prepare:declarations:prepared": "pnpm --silent run generate:action-type-map",
@@ -529,13 +560,13 @@
     "check:public-toolchain:generated": "node ./scripts/generatePublicToolchainCompatibility.mjs --check-generated",
     "prepack": "node ./scripts/bundleWorkspaceDeps.mjs --declarations --run-script=prepack:prepared",
     "prepack:prepared": "pnpm --silent run check:action-type-map && node ./scripts/bundleWorkspaceDeps.mjs --artifact && node ./scripts/apiSurfaceCli.mjs --materialize-source --write && pnpm --silent run build:compiled && node ../../scripts/api-governance/cli.mjs --profile plugin-sdk --write && pnpm --silent run check:api-governance:prepared && pnpm --silent run check:public-toolchain:generated",
-    "generated:finite": "pnpm --silent run check:action-type-map && pnpm --silent run check:hosted-html-guest",
+    "generated:finite": "pnpm --silent run check:action-type-map",
     "prepare:finite": "node ./scripts/bundleWorkspaceDeps.mjs --declarations",
     "build:finite": "node ./scripts/bundleWorkspaceDeps.mjs --declarations --run-script=build:finite:prepared",
     "build:finite:prepared": "pnpm --silent run build:compiled",
     "api:finite": "node ./scripts/bundleWorkspaceDeps.mjs --declarations --run-script=api:finite:prepared",
     "api:finite:prepared": "node ../../scripts/api-governance/cli.mjs --profile plugin-sdk --check",
-    "build:compiled": "pnpm --silent run generate:hosted-html-guest && node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "build:compiled": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "build": "node ./scripts/bundleWorkspaceDeps.mjs --declarations --run-script=build:prepared",
     "build:prepared": "pnpm --silent run build:compiled",
     "postinstall:real": "pnpm --silent run build",
@@ -549,14 +580,15 @@
     "vitest:local": "vitest",
     "test:source": "vitest run --config vitest.source.config.ts",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
-    "typecheck:local": "pnpm --silent run typecheck:source && pnpm --silent run typecheck:tests",
-    "typecheck:source": "pnpm --silent run generate:hosted-html-guest && node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
-    "typecheck:tests": "pnpm --silent run generate:hosted-html-guest && node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.tests.json",
+    "typecheck:local": "pnpm --silent run typecheck:source:prepared && pnpm --silent run typecheck:tests:prepared",
+    "typecheck:source": "pnpm --silent run typecheck:source:prepared",
+    "typecheck:source:prepared": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
+    "typecheck:tests": "pnpm --silent run typecheck:tests:prepared",
     "typecheck:tests:prepared": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.tests.json",
     "typecheck:finite": "pnpm --silent run typecheck:tests:prepared"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.2",
+    "@types/babel__core": "^7.20.5",
     "@types/react": "19.2.0",
     "react": "19.2.0",
     "react-native": "0.83.5",
@@ -574,6 +606,9 @@
     "@happier-dev/release-runtime"
   ],
   "dependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/plugin-transform-block-scoping": "^7.28.6",
+    "@babel/plugin-transform-classes": "^7.28.6",
     "@happier-dev/agents": "0.0.0",
     "@happier-dev/brand": "0.0.0",
     "@happier-dev/cli-common": "0.0.0",

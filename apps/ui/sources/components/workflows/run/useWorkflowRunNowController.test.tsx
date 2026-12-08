@@ -6,12 +6,14 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { renderHook as renderHostHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
   createAccountTokenForTests,
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
   installDisconnectedServerSocketBoundary,
@@ -22,9 +24,12 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 const executeMock = vi.hoisted(() =>
   vi.fn<
@@ -85,6 +90,7 @@ const { setActiveServerId } =
   await import('@/sync/domains/server/serverProfiles');
 let homeA: string;
 let homeB: string;
+let savedDefinitions: ReturnType<typeof createArtifactStoreBoundary> | null = null;
 let connection:
   | Awaited<ReturnType<typeof restoreServerAccountForTest>>
   | undefined;
@@ -128,6 +134,197 @@ function admitted(admission: 'created' | 'existing') {
 }
 
 describe('useWorkflowRunNowController', () => {
+  it('starts the exact saved recipe from palette and key with the invoking Session, and retires captured Account context', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'invoking-session' });
+    homes.answer(homeA, '/v2/sessions/invoking-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001128';
+    const { buildReviewStartWorkflowDraftSeed } = await import('@/components/sessions/runs/launcher/reviewStartWorkflowDraft');
+    const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const seed = buildReviewStartWorkflowDraftSeed({ input: { sessionId: 'authoring-session',
+      reviewers: [{ kind: 'engine', engineId: 'claude', includeSessionTranscript: true }] },
+      name: 'Saved review recipe', instructions: 'Review the changes',
+      sourceSession: { serverId: homeA, sessionId: 'authoring-session' }, project: undefined, executionTarget: 'session' });
+    if (!seed.draft) throw new Error('Expected saved review draft');
+    const definition = validateWorkflowEditorDraft(seed.draft).normalizedDefinition;
+    if (!definition) throw new Error('Expected valid saved review definition');
+    const saved = await createWorkflowDefinition({ definitionId, metadata: { title: seed.name }, definition });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+    const ids = [`workflow:${definitionId}`];
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids));
+    const commands = hook.getCurrent().build({ serverId: homeA, sessionId: session.id });
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { await commands[0]!.action(); });
+    expect(startInput()).toMatchObject({ source: { kind: 'saved', definitionId, revision: saved.revision },
+      inputs: { sourceSession: { serverId: homeA, sessionId: session.id } } });
+    const release = registerCommandPaletteActionCatalog(() => hook.getCurrent().build({ serverId: homeA, sessionId: session.id }));
+    try {
+      await act(async () => { expect(executeCommandPaletteKeyboardCommand(`workflow:${definitionId}`)).toBe('handled'); });
+      await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(2));
+      expect(startInput(1)).toMatchObject({ source: startInput().source, inputs: startInput().inputs });
+      const before = executeMock.mock.calls.length;
+      await act(async () => { setAccountScope({ serverId: 'server-b', accountId: 'account-b' }); });
+      await act(async () => { void commands[0]!.action(); });
+      expect(executeMock.mock.calls).toHaveLength(before);
+      expect(modals.length).toBeGreaterThan(0);
+    } finally { release(); }
+  });
+  it('prepares missing saved inputs, then refuses the deleted recipe visibly without a fallback', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'invoking-session' });
+    homes.answer(homeA, '/v2/sessions/invoking-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001129';
+    await createWorkflowDefinition({ definitionId, metadata: { title: 'Needs instructions' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [{ name: 'instructions', valueType: 'string', required: true }] }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const ids = [`workflow:${definitionId}`];
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids));
+    const origin = { serverId: homeA, sessionId: session.id };
+    await act(async () => { await hook.getCurrent().build(origin)[0]!.action(); });
+    expect(executeMock).not.toHaveBeenCalled();
+    const preparation = modals.find(entry => entry.type === 'custom');
+    if (preparation?.type !== 'custom') throw new Error('Expected the existing Workflow input composer');
+    expect(preparation.props).toMatchObject({ sourceArtifactId: definitionId, originSession: origin,
+      inputs: [{ name: 'instructions', valueType: 'string', required: true }] });
+    const onRun: unknown = preparation.props?.onRun;
+    if (typeof onRun !== 'function') throw new Error('Expected Start from the input composer');
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { onRun({ instructions: 'Use these instructions' }); });
+    await waitForHomeGovernance(() => expect(executeMock).toHaveBeenCalledTimes(1));
+    expect(startInput()).toMatchObject({ source: { kind: 'saved', definitionId }, inputs: { instructions: 'Use these instructions' } });
+    // Another client deleted the recipe at the genuine Artifact persistence boundary.
+    savedDefinitions.clear();
+    expect(hook.getCurrent().build(origin).map(command => command.id)).toContain(ids[0]);
+    await act(async () => { void hook.getCurrent().build(origin)[0]!.action(); });
+    await waitForHomeGovernance(() => expect(modals.some(entry => entry.type === 'alert')).toBe(true));
+    expect(executeMock).toHaveBeenCalledTimes(1);
+  });
+  it('defers workflow definition fetches when useSavedWorkflowCommands is enabled with demanded=false, then loads on demanded=true', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
+    const definitionId = '00000000-0000-4000-8000-000000001130';
+    await createWorkflowDefinition({ definitionId, metadata: { title: 'Deploy staging' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [] }) });
+    resetWorkflowLibraryReadsForTests();
+    const listArtifactCalls: string[] = [];
+    const baseBoundary = savedDefinitions;
+    savedDefinitions = {
+      ...baseBoundary,
+      handle: async (pathAndSearch, init) => {
+        if ((init?.method ?? 'GET').toUpperCase() === 'GET' && pathAndSearch.startsWith('/v1/artifacts')) {
+          listArtifactCalls.push(pathAndSearch);
+        }
+        return await baseBoundary.handle(pathAndSearch, init);
+      },
+    };
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHostHook(
+      (props: { demanded: boolean }) => useSavedWorkflowCommands(true, [], { demanded: props.demanded }),
+      { initialProps: { demanded: false }, wrapper: ModalHost },
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(listArtifactCalls).toHaveLength(0);
+    expect(hook.getCurrent().build()).toEqual([]);
+
+    await hook.rerender({ demanded: true });
+    await waitForHomeGovernance(() => {
+      expect(hook.getCurrent().build().map(command => command.title)).toContain('Deploy staging');
+    });
+    expect(listArtifactCalls.length).toBeGreaterThanOrEqual(1);
+  });
+  it.each([true, false])('settles the receiving Machine command review before Start (confirm: %s)', async confirmed => {
+    const commandSource: WorkflowRunNowRequest['source'] = { kind: 'inline', definition: {
+      version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'command',
+        actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'printf QA_RUNS_A_229_UNCONFIRMED' } } }],
+    } };
+    // The actual READY229 HTTP refusal: the receiving Machine carries the
+    // review back before admission. Keep Workflow dispatch and the UI presenter real.
+    executeMock.mockImplementationOnce(async ({ input }) => ({ ok: false,
+      errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+      details: { reviewDigest: 'MSCiAiJh1KrPkLmLYAEwdx9rcQxLEgmAQPyiZmgnvfU', review: {
+        actionArgs: input, preview: { actionId: 'workflow.run.start', actionArgs: input,
+          hostReviewedContent: { teamCredentialSources: [] },
+          hostReviewedChildren: { children: [{ action: 'machines.command.run', role: 'command',
+            input: { command: 'printf QA_RUNS_A_229_UNCONFIRMED' } }] }, summary: 'Start workflow Run.' },
+      } },
+    }));
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = hook.getCurrent().runNow({ runId: RUN_ID, source: commandSource, refusal: 'inline',
+        project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } });
+    });
+    await vi.waitFor(() => expect(modals.some(entry => entry.type === 'custom')).toBe(true));
+    const review = modals.find(entry => entry.type === 'custom');
+    if (review?.type !== 'custom') throw new Error('Expected the receiving Machine review');
+    expect(review.props).toMatchObject({ actionId: 'workflow.run.start', actionArgs: startInput(0) });
+    const onAnswer: unknown = review.props?.onAnswer;
+    if (typeof onAnswer !== 'function') throw new Error('Expected a review decision');
+    await act(async () => { onAnswer(confirmed); await pending; });
+    await act(async () => { Modal.hide(review.id); });
+    expect(executeMock).toHaveBeenCalledTimes(confirmed ? 2 : 1);
+    const run = storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)];
+    if (confirmed) {
+      expect(run?.id).toBe(RUN_ID);
+      expect(startInput(1)).toEqual(startInput(0));
+    } else {
+      expect(run).toBeUndefined();
+      expect(hook.getCurrent().refusal).not.toBeNull();
+    }
+  });
+  it('one Start only renders its own intent while preserving the admitted Run', async () => {
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const { useAutomationRunNowController } = await import('@/components/automations/list/useAutomationRunNowController');
+    const ownCount = createRenderCommitCounter();
+    const otherCount = createRenderCommitCounter();
+    const automationCount = createRenderCommitCounter();
+    const own = await renderHook(() => {
+      useRenderCommitCounter(ownCount);
+      return useWorkflowRunNowController(undefined, 'cost:selected-start');
+    });
+    const other = await renderHook(() => {
+      useRenderCommitCounter(otherCount);
+      return useWorkflowRunNowController(undefined, 'cost:unrelated-start');
+    });
+    const automation = await renderHook(() => {
+      useRenderCommitCounter(automationCount);
+      return useAutomationRunNowController();
+    });
+    const request = createDeferred<unknown>();
+    executeMock.mockReturnValueOnce(request.promise);
+    ownCount.reset();
+    otherCount.reset();
+    automationCount.reset();
+    let started!: Promise<unknown>;
+    await act(async () => {
+      started = own.getCurrent().runNow({ runId: RUN_ID, source });
+    });
+    expect(own.getCurrent().pendingRunId).toBe(RUN_ID);
+    expect(own.getCurrent().stateFor(RUN_ID)).toBe('submitting');
+    await act(async () => {
+      request.resolve(admitted('created'));
+      await started;
+    });
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)]?.id).toBe(RUN_ID);
+    expect(ownCount.read().commits).toBeGreaterThan(0);
+    expect(other.getCurrent().pendingRunId).toBeNull();
+    expect(otherCount.read()).toEqual({ renders: 0, commits: 0 });
+    expect(automation.getCurrent().stateFor('unrelated-trigger')).toBe('idle');
+    expect(automationCount.read()).toEqual({ renders: 0, commits: 0 });
+  });
   it('preserves the committed Discussion origin at the shared start boundary', async () => {
     executeMock.mockResolvedValueOnce(admitted('created'));
     const { useWorkflowRunNowController } =
@@ -142,6 +339,60 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source, origin });
     });
     expect(executeMock.mock.calls[0]?.[0].input).toMatchObject({ origin });
+  });
+  async function enableMachinePools() {
+    homes.answer(homeA, '/v1/features', { body: createRootLayoutFeaturesResponse({
+      features: { workflows: { enabled: true }, machines: { pools: { enabled: true } } } }) });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId: homeA, force: true });
+  }
+  it('starts the Run on the saved Session Machine before binding its project', async () => {
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    const sessionPlacement = { kind: 'machine' as const, target: { serverId: homeA, machineId: 'machine-1' } };
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source,
+        project: { machineId: 'machine-2', directory: '/repo', workspaceRefId: 'old-machine-workspace', sessionPlacement } });
+    });
+    expect(executeMock.mock.calls[0]?.[0].target).toMatchObject({ kind: 'machine', machineId: 'machine-1',
+      project: { machineId: 'machine-1', directory: '/repo', sessionPlacement } });
+    expect(executeMock.mock.calls[0]?.[0].target).not.toHaveProperty('project.workspaceRefId');
+  });
+
+  it('starts a pool-targeted Run on the Machine the pool placement owner resolves, once', async () => {
+    const poolId = '00000000-0000-4000-8000-0000000000aa';
+    await enableMachinePools();
+    const resolves: unknown[] = [];
+    homes.answer(homeA, 'POST /v1/machines/pools/resolve', { select: (input) => {
+      resolves.push(input);
+      return { body: { kind: 'resolved', poolId, machineId: 'machine-1', priorityTier: 0 } };
+    } });
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source,
+        project: { pool: { kind: 'machine_pool', poolId }, directory: '/repo' } });
+    });
+    expect(resolves).toEqual([expect.objectContaining({ poolId, requestKey: RUN_ID, purpose: 'session' })]);
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(executeMock.mock.calls[0]?.[0].target).toMatchObject({ kind: 'machine', machineId: 'machine-1',
+      project: { machineId: 'machine-1', directory: '/repo' } });
+  });
+  it('refuses a pool-targeted Run without starting it when the pool has no available Machine', async () => {
+    const poolId = '00000000-0000-4000-8000-0000000000ab';
+    await enableMachinePools();
+    homes.answer(homeA, 'POST /v1/machines/pools/resolve', {
+      body: { kind: 'unavailable', poolId, reason: 'no_available_machine' } });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
+        project: { pool: { kind: 'machine_pool', poolId }, directory: '/repo' } });
+    });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(hook.getCurrent().refusal).not.toBeNull();
   });
   it('admits the reviewed role overrides rather than silently using the Account roles', async () => {
     executeMock.mockResolvedValueOnce(admitted('created'));
@@ -211,6 +462,7 @@ describe('useWorkflowRunNowController', () => {
         }),
       },
       request: async (url, init) =>
+        (await savedDefinitions?.handle(new URL(String(url)).pathname + new URL(String(url)).search, init)) ??
         (await actions.handle(new URL(String(url)), init)) ??
         homes.request(url, init),
     });
@@ -227,6 +479,7 @@ describe('useWorkflowRunNowController', () => {
   });
 
   afterEach(async () => {
+    savedDefinitions = null;
     vi.useRealTimers();
     vi.mocked(Modal.confirm).mockRestore();
     await connection?.dispose();
@@ -350,6 +603,16 @@ describe('useWorkflowRunNowController', () => {
     expect(startInput(2).runId).toBe(RUN_ID);
   });
 
+  it('names the selected project Machine in a refused Start', async () => {
+    executeMock.mockResolvedValue({ ok: false, errorCode: 'target_unavailable', error: 'Confirmed not sent' });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ source, refusal: 'inline', project: { machineId: 'machine-1', directory: '/repo' } });
+    });
+    expect(hook.getCurrent().refusal).toMatchObject({ code: 'target_unavailable', message: expect.stringContaining('tester.local') });
+  });
+
   it('keeps a known refusal for the composer instead of interrupting with an alert', async () => {
     executeMock.mockResolvedValue({
       ok: false,
@@ -436,7 +699,7 @@ describe('useWorkflowRunNowController', () => {
     });
   });
 
-  it('rejoins an absent unknown admission with the exact original request instead of waiting forever', async () => {
+  it('rejoins an absent unknown managed admission with its exact original birth carrier', async () => {
     executeMock
       .mockRejectedValueOnce(new Error('response lost'))
       .mockResolvedValueOnce(admitted('existing'));
@@ -451,14 +714,17 @@ describe('useWorkflowRunNowController', () => {
     const { useWorkflowRunNowController } =
       await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
+    const managedCreation = { homeId: 'srv_workflow_a', managedId: 'task-guest',
+      controller: { machineId: 'controller', installationId: 'installation' } };
     let pending!: ReturnType<
       ReturnType<typeof useWorkflowRunNowController>['runNow']
     >;
     await act(async () => {
-      pending = hook.getCurrent().runNow({ runId: RUN_ID, source });
+      pending = hook.getCurrent().runNow({ runId: RUN_ID, source, managedCreation });
     });
     expect(executeMock).toHaveBeenCalledTimes(2);
     await expect(pending).resolves.toMatchObject({ admission: 'existing' });
+    expect(startInput()).toMatchObject({ managedCreation });
     expect(startInput(1)).toEqual(startInput());
     expect(hook.getCurrent().isPending(RUN_ID)).toBe(false);
     expect(observations()).toHaveLength(1);
@@ -755,6 +1021,157 @@ describe('useWorkflowRunNowController', () => {
         .runNow({ source, inputs: { branch: 'edited' }, refusal: 'inline' });
     });
     expect(returned.getCurrent().retainedRequest).toBeNull();
+  });
+
+  it('retains saved Artifact, Team and edited Run-as across Start remount and submits those reviewed choices', async () => {
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const workflow = { id: 'saved-workflow', name: 'Saved workflow', description: '',
+      source: { kind: 'saved' as const, definitionId: 'saved-workflow', revision: { headerVersion: 2, bodyVersion: 3 } },
+      definition: createWorkflowDefinitionFixture() };
+    const renderStart = () => renderHook(() => useWorkflowComposerStart({ intentKey: 'session:saved-review',
+      project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn() }));
+    const first = await renderStart();
+    await act(async () => { first.getCurrent().start(workflow); });
+    expect(first.getCurrent().composerProps?.sourceArtifactId).toBe('saved-workflow');
+    const overrides = [{ roleId: 'builder', runsAs: { kind: 'background_run' as const, intent: 'task' as const } }];
+    await act(async () => {
+      first.getCurrent().composerProps!.onChangeRoleOverrides!(overrides);
+      first.getCurrent().composerProps!.onChangeVisibleTeamId!('team-b');
+    });
+    await first.unmount();
+    const reopened = await renderStart();
+    await act(async () => { reopened.getCurrent().start(workflow); });
+    expect(reopened.getCurrent().composerProps).toMatchObject({ sourceArtifactId: 'saved-workflow',
+      roleOverrides: overrides, visibleTeamId: 'team-b' });
+    await act(async () => {
+      reopened.getCurrent().composerProps!.onRun(undefined, overrides, 'team-b');
+      await vi.waitFor(() => expect(reopened.getCurrent().composerProps).toBeNull());
+    });
+    expect(executeMock).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+      source: { ...workflow.source, visibleTeamId: 'team-b' }, roleOverrides: overrides,
+    }) }));
+  });
+
+  it('rehydrates only the same Account and Start review, then clears authored setup after acceptance or credential retirement', async () => {
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const renderStart = (intentKey: string) => renderHook(() => useWorkflowComposerStart({
+      intentKey, project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn(),
+    }));
+    const workflow = 'builtin:plan-with-a-panel';
+    const first = await renderStart('session:a');
+    await act(async () => { first.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    await act(async () => {
+      first.getCurrent().composerProps!.onChangeValues({ request: 'Reviewed' });
+      first.getCurrent().composerProps!.onChangeRawTextValues({ request: 'Reviewed', previousRoundContext: '{ unfinished' });
+    });
+    await first.unmount();
+    const other = await renderStart('session:b');
+    await act(async () => { other.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    expect(other.getCurrent().composerProps!.values.request).toBe('Original');
+    const returned = await renderStart('session:a');
+    await act(async () => { returned.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    expect(returned.getCurrent().composerProps!.values.request).toBe('Reviewed');
+    expect(returned.getCurrent().composerProps!.rawTextValues.previousRoundContext).toBe('{ unfinished');
+    const otherStartUpdates = vi.fn();
+    const stopObserving = other.subscribe(otherStartUpdates);
+    await act(async () => {
+      returned.getCurrent().composerProps!.onChangeValues({ request: 'Reviewed again' });
+      returned.getCurrent().composerProps!.onChangeRawTextValues({ request: 'Reviewed again' });
+    });
+    expect(otherStartUpdates).not.toHaveBeenCalled();
+    stopObserving();
+    await act(async () => {
+      returned.getCurrent().composerProps!.onRun({ request: 'Reviewed again' });
+      await vi.waitFor(() => expect(returned.getCurrent().composerProps).toBeNull());
+    });
+    await returned.unmount();
+    const accepted = await renderStart('session:a');
+    await act(async () => { accepted.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    expect(accepted.getCurrent().composerProps!.values.request).toBe('Original');
+    await act(async () => accepted.getCurrent().composerProps!.onChangeValues({ request: 'Private again' }));
+    await accepted.unmount();
+    await act(async () => {
+      const write = await TokenStorage.setCredentialsForServerUrlWithRollback('https://workflow-a.test', { serverId: homeA },
+        { token: createAccountTokenForTests('account-a', { currentAccount: true }) });
+      expect(write).not.toBeNull();
+    });
+    const retired = await renderStart('session:a');
+    await act(async () => { retired.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    expect(retired.getCurrent().composerProps!.values.request).toBe('Original');
+    await act(async () => retired.getCurrent().composerProps!.onChangeValues({ request: 'Account A private' }));
+    await retired.unmount();
+    await act(async () => setAccountScope({ serverId: 'server-b', accountId: 'account-b' }));
+    const nextAccount = await renderStart('session:a');
+    await act(async () => { nextAccount.getCurrent().start(workflow, { retainedDraft: 'Original' }); });
+    expect(nextAccount.getCurrent().composerProps!.values.request).toBe('Original');
+  });
+
+  it('adopts an in-flight Start after remount and clears setup when accepted after the form unmounts', async () => {
+    const response = createDeferred<unknown>();
+    executeMock.mockReturnValue(response.promise);
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const renderStart = () => renderHook(() => useWorkflowComposerStart({ intentKey: 'session:in-flight',
+      project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn() }));
+    const first = await renderStart();
+    await act(async () => { first.getCurrent().start('builtin:plan-with-a-panel', { retainedDraft: 'Original' }); });
+    await act(async () => {
+      first.getCurrent().composerProps!.onChangeValues({ request: 'Reviewed' });
+      first.getCurrent().composerProps!.onRun({ request: 'Reviewed' });
+      await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(1));
+    });
+    const original = startInput();
+    await first.unmount();
+    const pending = await renderStart();
+    await act(async () => { pending.getCurrent().start('builtin:plan-with-a-panel', { retainedDraft: 'Original', reuseInputs: true }); });
+    expect(pending.getCurrent().composerProps!.pending).toBe(true);
+    expect(pending.getCurrent().composerProps!.values.request).toBe('Reviewed');
+    await act(async () => pending.getCurrent().composerProps!.onRun({ request: 'Duplicate' }));
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    await pending.unmount();
+    await act(async () => {
+      response.resolve({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: original.runId, ownerAccountId: 'account-a' }) });
+      await vi.waitFor(() => expect(Object.values(storage.getState().workflowRunsById).some(row => row.id === original.runId)).toBe(true));
+    });
+    const accepted = await renderStart();
+    await act(async () => { accepted.getCurrent().start('builtin:plan-with-a-panel', { retainedDraft: 'Original' }); });
+    expect(accepted.getCurrent().composerProps!.pending).toBe(false);
+    expect(accepted.getCurrent().composerProps!.retainedRequest).toBeNull();
+    expect(accepted.getCurrent().composerProps!.values.request).toBe('Original');
+    expect(executeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopens an unresolved composer on its original reviewed request and retries the same admission', async () => {
+    executeMock.mockRejectedValue(new Error('Start response lost'));
+    homes.answer(homeA, '/v3/automations/runs/workflow-storage', { status: 404, body: { error: 'run_not_found' } });
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const renderStart = () => renderHook(() => useWorkflowComposerStart({ intentKey: 'session:unresolved',
+      project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn() }));
+    const first = await renderStart();
+    await act(async () => { first.getCurrent().start('builtin:plan-with-a-panel', { retainedDraft: 'Original' }); });
+    await act(async () => {
+      first.getCurrent().composerProps!.onChangeValues({ request: 'Reviewed' });
+      first.getCurrent().composerProps!.onRun({ request: 'Reviewed' });
+      await vi.waitFor(() => expect(first.getCurrent().composerProps!.retainedRequest?.unresolved).toBe(true));
+    });
+    const original = startInput();
+    const reviewedDefinition = first.getCurrent().composerProps!.definition;
+    await first.unmount();
+    const reopened = await renderStart();
+    await act(async () => { reopened.getCurrent().start('builtin:plan-with-a-panel', { retainedDraft: 'Changed origin draft', reuseInputs: true }); });
+    expect(reopened.getCurrent().composerProps!.retainedRequest).toMatchObject({ input: original, unresolved: true, reviewedDefinition });
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'existing', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => {
+      reopened.getCurrent().composerProps!.onRun({ request: 'Changed after reopening' });
+      await vi.waitFor(() => expect(reopened.getCurrent().composerProps).toBeNull());
+    });
+    expect(executeMock).toHaveBeenCalledTimes(3);
+    expect(startInput(2)).toEqual(original);
   });
 
   it('keeps a caller-selected new intent distinct from an unresolved explicit recovery id', async () => {

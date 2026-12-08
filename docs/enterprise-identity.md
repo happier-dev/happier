@@ -101,6 +101,10 @@ The synchronous `/v1/features` projection cannot call the asynchronous catalog, 
 `deploymentProviderFeatures.ts` reads the same deployment snapshot. `/v1/features` stays
 synchronous and deployment-global; it never answers a Home, Team, or invitation question.
 
+An ordinary Home OAuth start reads its effective method decisions in one read snapshot.
+Keyed provisioning and keyless login use their respective action decisions from that request.
+Callback and finalization read current policy at their own admission boundaries.
+
 ### Provider references and the OAuth security binding
 
 Every catalog lookup returns an opaque `ProviderReference`: normalized id, source, an opaque
@@ -363,6 +367,12 @@ selects only its current connection. An unverified, ambiguous, stale, or unavail
 result does not silently choose another provider. Test sign-in checks the current binding and
 profile without creating or linking an Account. Disablement stops new sign-ins without
 discarding existing identities, and removal retains the ordinary sole-login protections.
+
+WorkOS removal can return `disabled_pending_completion` after disablement has
+committed but upstream deletion or local completion fails.
+`teamIdentityConnectionAdministration.ts` owns that result for Home and Team
+connections; the shared detail presenter refreshes the disabled connection and
+keeps Remove as explicit recovery instead of navigating away as though deleted.
 
 Ordinary catalog publication and OAuth consume the connection lifecycle's `connected`
 state; missing/inactive upstream selections are not offered until restored. Admin Test

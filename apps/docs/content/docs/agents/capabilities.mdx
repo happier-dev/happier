@@ -3,7 +3,7 @@ title: Agent capabilities
 description: What each coding agent supports in Happier — session modes, resuming, handoff, listing and forking — generated from the bundled agent definitions.
 ---
 
-Happier drives 22 coding agents, and they do not all support the same
+Happier drives 25 coding agents, and they do not all support the same
 things. This page is generated from the agent definitions the app ships with, so
 it says what your build actually does rather than what an agent's own
 documentation claims.
@@ -31,6 +31,7 @@ than only when starting one.
 | Antigravity CLI | ACP agent modes | ACP setSessionMode |
 | Auggie CLI | No ACP modes | No runtime switch |
 | Claude Code CLI | Static agent modes | Agent native |
+| clawpatch | No ACP modes | No runtime switch |
 | CodeBuddy Code CLI | ACP agent modes | ACP setSessionMode |
 | CodeRabbit | No ACP modes | No runtime switch |
 | Cursor Agent CLI | ACP agent modes | ACP setSessionMode |
@@ -45,11 +46,13 @@ than only when starting one.
 | Kilo CLI | ACP agent modes | ACP setSessionMode |
 | Kimi Code CLI | ACP agent modes | ACP setSessionMode |
 | Kiro CLI | ACP agent modes | ACP setSessionMode |
+| Muse CLI | No ACP modes | No runtime switch |
 | oh-my-pi CLI | ACP agent modes | ACP setSessionMode |
 | OpenAI Codex CLI | ACP policy presets | Metadata-gated |
 | OpenCode CLI | ACP agent modes | ACP setSessionMode |
 | Pi Coding Agent CLI | No ACP modes | No runtime switch |
 | Qwen CLI | ACP agent modes | ACP setSessionMode |
+| roborev | No ACP modes | No runtime switch |
 
 ## Sessions
 
@@ -65,7 +68,8 @@ works and is not yet considered settled.
 | --- | --- | --- | --- | --- |
 | Antigravity CLI | Supported | Not supported | Not supported | Not supported |
 | Auggie CLI | Supported | Not supported | Not supported | Not supported |
-| Claude Code CLI | Supported | Supported | Supported | Not supported |
+| Claude Code CLI | Supported | Supported | Supported | Supported |
+| clawpatch | Not supported | Not supported | Not supported | Not supported |
 | CodeBuddy Code CLI | Supported | Not supported | Not supported | Not supported |
 | CodeRabbit | Not supported | Not supported | Not supported | Not supported |
 | Cursor Agent CLI | Supported (experimental) | Not supported | Not supported | Not supported |
@@ -80,11 +84,62 @@ works and is not yet considered settled.
 | Kilo CLI | Supported | Not supported | Not supported | Not supported |
 | Kimi Code CLI | Supported | Not supported | Supported | Supported |
 | Kiro CLI | Supported (experimental) | Not supported | Not supported | Not supported |
+| Muse CLI | Supported | Not supported | Not supported | Supported |
 | oh-my-pi CLI | Supported | Not supported | Supported | Supported |
 | OpenAI Codex CLI | Supported (experimental) | Supported (experimental) | Supported | Supported |
 | OpenCode CLI | Supported | Supported | Supported | Supported |
 | Pi Coding Agent CLI | Supported | Not supported | Not supported | Not supported |
 | Qwen CLI | Supported | Not supported | Supported | Not supported |
+| roborev | Not supported | Not supported | Not supported | Not supported |
+
+## Applying Session skills
+
+In **0.3 development source**, open **More → Skills** on a Session rail or the
+Skills row in Info to inspect and change that Session's selection. Both open the
+same pane. Skills starts in More and can be placed in Pinned or Hidden.
+
+When the Session belongs to a different Home from your active Home, the pane
+shows **Unavailable** and **View** and **All skills** navigation
+stay disabled. Cross-Home skill management is not yet supported.
+
+The pane and a saved-skill card distinguish selection from acknowledged runtime
+application. Supported library-skill reload paths can apply live; other changes
+wait for a settled turn or restart with resume. A terminal-started Session keeps
+its manual restart explanation, and an Agent without the required resume path
+reports that the change applies to new Sessions. Saving a skill alone never
+establishes that it is live. See [Skills](/extending/skills#choose-skills-for-a-session)
+for selection, attachment recovery and default reach.
+
+## Compacting while idle
+
+**Development only:** these controls are available in the 0.3 development source.
+
+Providers keep a recent conversation in a prompt cache for a limited time, and
+a long conversation that is read again after the cache expires costs its full
+size. With **Compact while idle** on, a long conversation is compacted shortly
+before the cache expires, so the next message you send starts from a small, warm
+context.
+
+You choose it per agent under **Settings → Agents → `{agent}` → Session defaults**.
+While it is on, **When to compact** holds two refinements, each shown only where
+the agent's runtime honours it:
+
+- **Minimum conversation size** — shorter conversations aren't compacted. Leave
+  it empty to use the agent's default; clearing it returns to that default.
+- **Cache window** — **Automatic** uses the window the provider reports for the
+  session. Pick a documented window or a custom number of minutes to override it.
+
+A change applies to sessions started after it. The compaction appears in the
+transcript as one quiet "Compacted while idle" row, with the measured token
+counts when the agent reports them. It never marks the session unread, moves it
+up the list, shows it as working or sends a notification.
+
+| Agent | Compact while idle | Minimum conversation size |
+| --- | --- | --- |
+| Claude Code CLI | On | 200,000 tokens |
+| OpenAI Codex CLI | Off | 180,000 tokens |
+| OpenCode CLI | Off | 100,000 tokens |
+| Pi Coding Agent CLI | Off | 100,000 tokens |
 
 ## Related
 

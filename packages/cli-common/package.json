@@ -6,6 +6,282 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./deploymentHealth": {
+      "happier-source": "./src/deploymentHealth/index.ts",
+      "types": "./dist/deploymentHealth/index.d.ts",
+      "import": "./dist/deploymentHealth/index.js",
+      "default": "./dist/deploymentHealth/index.js"
+    },
+    "./deploymentHealth/tlsError": {
+      "happier-source": "./src/deploymentHealth/tlsError.ts",
+      "types": "./dist/deploymentHealth/tlsError.d.ts",
+      "import": "./dist/deploymentHealth/tlsError.js",
+      "default": "./dist/deploymentHealth/tlsError.js"
+    },
+    "./machineSetup/credentialFile": {
+      "happier-source": "./src/machineSetup/credentialFile.ts",
+      "types": "./dist/machineSetup/credentialFile.d.ts",
+      "import": "./dist/machineSetup/credentialFile.js",
+      "default": "./dist/machineSetup/credentialFile.js"
+    },
+    "./organizationPolicy/readOrganizationPolicyFile": {
+      "happier-source": "./src/organizationPolicy/readOrganizationPolicyFile.ts",
+      "types": "./dist/organizationPolicy/readOrganizationPolicyFile.d.ts",
+      "import": "./dist/organizationPolicy/readOrganizationPolicyFile.js",
+      "default": "./dist/organizationPolicy/readOrganizationPolicyFile.js"
+    },
+    "./machines/managed": {
+      "happier-source": "./src/machines/managed/index.ts",
+      "types": "./dist/machines/managed/index.d.ts",
+      "import": "./dist/machines/managed/index.js",
+      "default": "./dist/machines/managed/index.js"
+    },
+    "./machines/managed/controllerErrors": {
+      "happier-source": "./src/machines/managed/controllerErrors.ts",
+      "types": "./dist/machines/managed/controllerErrors.d.ts",
+      "import": "./dist/machines/managed/controllerErrors.js",
+      "default": "./dist/machines/managed/controllerErrors.js"
+    },
+    "./machines/managed/bootstrapCredentialLease": {
+      "happier-source": "./src/machines/managed/bootstrapCredentialLease.ts",
+      "types": "./dist/machines/managed/bootstrapCredentialLease.d.ts",
+      "import": "./dist/machines/managed/bootstrapCredentialLease.js",
+      "default": "./dist/machines/managed/bootstrapCredentialLease.js"
+    },
+    "./machines/managed/nativeObservationWait": {
+      "happier-source": "./src/machines/managed/nativeObservationWait.ts",
+      "types": "./dist/machines/managed/nativeObservationWait.d.ts",
+      "import": "./dist/machines/managed/nativeObservationWait.js",
+      "default": "./dist/machines/managed/nativeObservationWait.js"
+    },
+    "./machines/managed/presetPreparation": {
+      "happier-source": "./src/machines/managed/presetPreparation.ts",
+      "types": "./dist/machines/managed/presetPreparation.d.ts",
+      "import": "./dist/machines/managed/presetPreparation.js",
+      "default": "./dist/machines/managed/presetPreparation.js"
+    },
+    "./connectedAccounts/authenticationTypes": {
+      "happier-source": "./src/connectedAccounts/authenticationTypes.ts",
+      "types": "./dist/connectedAccounts/authenticationTypes.d.ts",
+      "import": "./dist/connectedAccounts/authenticationTypes.js",
+      "default": "./dist/connectedAccounts/authenticationTypes.js"
+    },
+    "./connectedAccounts/establishedRuntimeTypes": {
+      "happier-source": "./src/connectedAccounts/establishedRuntimeTypes.ts",
+      "types": "./dist/connectedAccounts/establishedRuntimeTypes.d.ts",
+      "import": "./dist/connectedAccounts/establishedRuntimeTypes.js",
+      "default": "./dist/connectedAccounts/establishedRuntimeTypes.js"
+    },
+    "./connectedAccounts/tokenEndpointFailure": {
+      "happier-source": "./src/connectedAccounts/tokenEndpointFailure.ts",
+      "types": "./dist/connectedAccounts/tokenEndpointFailure.d.ts",
+      "import": "./dist/connectedAccounts/tokenEndpointFailure.js",
+      "default": "./dist/connectedAccounts/tokenEndpointFailure.js"
+    },
+    "./connectedAccounts/purposeBinding": {
+      "happier-source": "./src/connectedAccounts/purposeBinding.ts",
+      "types": "./dist/connectedAccounts/purposeBinding.d.ts",
+      "import": "./dist/connectedAccounts/purposeBinding.js",
+      "default": "./dist/connectedAccounts/purposeBinding.js"
+    },
+    "./agents/gh": {
+      "happier-source": "./src/agents/gh.ts",
+      "types": "./dist/agents/gh.d.ts",
+      "import": "./dist/agents/gh.js",
+      "default": "./dist/agents/gh.js"
+    },
+    "./connectedAccounts": {
+      "happier-source": "./src/connectedAccounts/index.ts",
+      "types": "./dist/connectedAccounts/index.d.ts",
+      "import": "./dist/connectedAccounts/index.js",
+      "default": "./dist/connectedAccounts/index.js"
+    },
+    "./plugins/http": {
+      "happier-source": "./src/plugins/http/index.ts",
+      "types": "./dist/plugins/http/index.d.ts",
+      "import": "./dist/plugins/http/index.js",
+      "default": "./dist/plugins/http/index.js"
+    },
+    "./plugins/http/contracts": {
+      "happier-source": "./src/plugins/http/contracts.ts",
+      "types": "./dist/plugins/http/contracts.d.ts",
+      "import": "./dist/plugins/http/contracts.js",
+      "default": "./dist/plugins/http/contracts.js"
+    },
+    "./machines/managed/provisioners": {
+      "happier-source": "./src/machines/managed/provisioners.ts",
+      "types": "./dist/machines/managed/provisioners.d.ts",
+      "import": "./dist/machines/managed/provisioners.js",
+      "default": "./dist/machines/managed/provisioners.js"
+    },
+    "./machines/managed/reconcile": {
+      "happier-source": "./src/machines/managed/reconcile.ts",
+      "types": "./dist/machines/managed/reconcile.d.ts",
+      "import": "./dist/machines/managed/reconcile.js",
+      "default": "./dist/machines/managed/reconcile.js"
+    },
+    "./machines/managed/nativeChannel": {
+      "happier-source": "./src/machines/managed/nativeChannel.ts",
+      "types": "./dist/machines/managed/nativeChannel.d.ts",
+      "import": "./dist/machines/managed/nativeChannel.js",
+      "default": "./dist/machines/managed/nativeChannel.js"
+    },
+    "./machines/managed/presetAcquire": {
+      "happier-source": "./src/machines/managed/presetAcquire.ts",
+      "types": "./dist/machines/managed/presetAcquire.d.ts",
+      "import": "./dist/machines/managed/presetAcquire.js",
+      "default": "./dist/machines/managed/presetAcquire.js"
+    },
+    "./plugins/registration/cleanupTimeout": {
+      "happier-source": "./src/plugins/registration/cleanupTimeout.ts",
+      "types": "./dist/plugins/registration/cleanupTimeout.d.ts",
+      "import": "./dist/plugins/registration/cleanupTimeout.js",
+      "default": "./dist/plugins/registration/cleanupTimeout.js"
+    },
+    "./plugins/registration": {
+      "happier-source": "./src/plugins/registration/index.ts",
+      "types": "./dist/plugins/registration/index.d.ts",
+      "import": "./dist/plugins/registration/index.js",
+      "default": "./dist/plugins/registration/index.js"
+    },
+    "./plugins/registration/actionInputParser": {
+      "happier-source": "./src/plugins/registration/actionInputParser.ts",
+      "types": "./dist/plugins/registration/actionInputParser.d.ts",
+      "import": "./dist/plugins/registration/actionInputParser.js",
+      "default": "./dist/plugins/registration/actionInputParser.js"
+    },
+    "./plugins/registration/staticCapture": {
+      "happier-source": "./src/plugins/registration/staticCapture.ts",
+      "types": "./dist/plugins/registration/staticCapture.d.ts",
+      "import": "./dist/plugins/registration/staticCapture.js",
+      "default": "./dist/plugins/registration/staticCapture.js"
+    },
+    "./plugins/registration/contracts": {
+      "happier-source": "./src/plugins/registration/contracts.ts",
+      "types": "./dist/plugins/registration/contracts.d.ts",
+      "import": "./dist/plugins/registration/contracts.js",
+      "default": "./dist/plugins/registration/contracts.js"
+    },
+    "./plugins/registration/targetedContributions": {
+      "happier-source": "./src/plugins/registration/targetedContributions.ts",
+      "types": "./dist/plugins/registration/targetedContributions.d.ts",
+      "import": "./dist/plugins/registration/targetedContributions.js",
+      "default": "./dist/plugins/registration/targetedContributions.js"
+    },
+    "./plugins/registration/targetedContributionAdmission": {
+      "happier-source": "./src/plugins/registration/targetedContributionAdmission.ts",
+      "types": "./dist/plugins/registration/targetedContributionAdmission.d.ts",
+      "import": "./dist/plugins/registration/targetedContributionAdmission.js",
+      "default": "./dist/plugins/registration/targetedContributionAdmission.js"
+    },
+    "./plugins/registration/admittedTargetedOperation": {
+      "happier-source": "./src/plugins/registration/admittedTargetedOperation.ts",
+      "types": "./dist/plugins/registration/admittedTargetedOperation.d.ts",
+      "import": "./dist/plugins/registration/admittedTargetedOperation.js",
+      "default": "./dist/plugins/registration/admittedTargetedOperation.js"
+    },
+    "./plugins/registration/targetedOperationInput": {
+      "happier-source": "./src/plugins/registration/targetedOperationInput.ts",
+      "types": "./dist/plugins/registration/targetedOperationInput.d.ts",
+      "import": "./dist/plugins/registration/targetedOperationInput.js",
+      "default": "./dist/plugins/registration/targetedOperationInput.js"
+    },
+    "./plugins/registration/targetedOperationValidation": {
+      "happier-source": "./src/plugins/registration/targetedOperationValidation.ts",
+      "types": "./dist/plugins/registration/targetedOperationValidation.d.ts",
+      "import": "./dist/plugins/registration/targetedOperationValidation.js",
+      "default": "./dist/plugins/registration/targetedOperationValidation.js"
+    },
+    "./plugins/registration/staticRegistrationSnapshots": {
+      "happier-source": "./src/plugins/registration/staticRegistrationSnapshots.ts",
+      "types": "./dist/plugins/registration/staticRegistrationSnapshots.d.ts",
+      "import": "./dist/plugins/registration/staticRegistrationSnapshots.js",
+      "default": "./dist/plugins/registration/staticRegistrationSnapshots.js"
+    },
+    "./plugins/registration/targetedContributionRendererChain": {
+      "happier-source": "./src/plugins/registration/targetedContributionRendererChain.ts",
+      "types": "./dist/plugins/registration/targetedContributionRendererChain.d.ts",
+      "import": "./dist/plugins/registration/targetedContributionRendererChain.js",
+      "default": "./dist/plugins/registration/targetedContributionRendererChain.js"
+    },
+    "./plugins/registration/authoringProjections": {
+      "happier-source": "./src/plugins/registration/authoringProjections.ts",
+      "types": "./dist/plugins/registration/authoringProjections.d.ts",
+      "import": "./dist/plugins/registration/authoringProjections.js",
+      "default": "./dist/plugins/registration/authoringProjections.js"
+    },
+    "./plugins/registration/scope": {
+      "happier-source": "./src/plugins/registration/scope.ts",
+      "types": "./dist/plugins/registration/scope.d.ts",
+      "import": "./dist/plugins/registration/scope.js",
+      "default": "./dist/plugins/registration/scope.js"
+    },
+    "./plugins/registration/actionHandlerInvocation": {
+      "happier-source": "./src/plugins/registration/actionHandlerInvocation.ts",
+      "types": "./dist/plugins/registration/actionHandlerInvocation.d.ts",
+      "import": "./dist/plugins/registration/actionHandlerInvocation.js",
+      "default": "./dist/plugins/registration/actionHandlerInvocation.js"
+    },
+    "./plugins/registration/accountActionSettings": {
+      "happier-source": "./src/plugins/registration/accountActionSettings.ts",
+      "types": "./dist/plugins/registration/accountActionSettings.d.ts",
+      "import": "./dist/plugins/registration/accountActionSettings.js",
+      "default": "./dist/plugins/registration/accountActionSettings.js"
+    },
+    "./plugins/errors": {
+      "happier-source": "./src/plugins/errors.ts",
+      "types": "./dist/plugins/errors.d.ts",
+      "import": "./dist/plugins/errors.js",
+      "default": "./dist/plugins/errors.js"
+    },
+    "./plugins/ui": {
+      "happier-source": "./src/plugins/ui/index.ts",
+      "types": "./dist/plugins/ui/index.d.ts",
+      "import": "./dist/plugins/ui/index.js",
+      "default": "./dist/plugins/ui/index.js"
+    },
+    "./fs/jsonOwnerFileLock": {
+      "happier-source": "./src/fs/jsonOwnerFileLock.ts",
+      "types": "./dist/fs/jsonOwnerFileLock.d.ts",
+      "import": "./dist/fs/jsonOwnerFileLock.js",
+      "default": "./dist/fs/jsonOwnerFileLock.js"
+    },
+    "./relayAccess/providers/tailscale/membership": {
+      "happier-source": "./src/relayAccess/providers/tailscale/membership.ts",
+      "types": "./dist/relayAccess/providers/tailscale/membership.d.ts",
+      "import": "./dist/relayAccess/providers/tailscale/membership.js",
+      "default": "./dist/relayAccess/providers/tailscale/membership.js"
+    },
+    "./machineSetup/caddyDeclarations": {
+      "happier-source": "./src/machineSetup/caddyDeclarations.ts",
+      "types": "./dist/machineSetup/caddyDeclarations.d.ts",
+      "import": "./dist/machineSetup/caddyDeclarations.js",
+      "default": "./dist/machineSetup/caddyDeclarations.js"
+    },
+    "./machineSetup/dockerEngine": {
+      "happier-source": "./src/machineSetup/dockerEngine.ts",
+      "types": "./dist/machineSetup/dockerEngine.d.ts",
+      "import": "./dist/machineSetup/dockerEngine.js",
+      "default": "./dist/machineSetup/dockerEngine.js"
+    },
+    "./machineSetup/dockerMembership": {
+      "happier-source": "./src/machineSetup/dockerMembership.ts",
+      "types": "./dist/machineSetup/dockerMembership.d.ts",
+      "import": "./dist/machineSetup/dockerMembership.js",
+      "default": "./dist/machineSetup/dockerMembership.js"
+    },
+    "./machineSetup": {
+      "happier-source": "./src/machineSetup/index.ts",
+      "types": "./dist/machineSetup/index.d.ts",
+      "import": "./dist/machineSetup/index.js",
+      "default": "./dist/machineSetup/index.js"
+    },
+    "./machineSetup/effectInternalProtocol": {
+      "happier-source": "./src/machineSetup/effectInternalProtocol.ts",
+      "types": "./dist/machineSetup/effectInternalProtocol.d.ts",
+      "import": "./dist/machineSetup/effectInternalProtocol.js",
+      "default": "./dist/machineSetup/effectInternalProtocol.js"
+    },
     "./machineLima": {
       "types": "./machineLima.d.mts",
       "import": "./machineLima.mjs",
@@ -134,11 +410,23 @@
       "import": "./dist/workspaces/index.js",
       "default": "./dist/workspaces/index.js"
     },
+    "./workspaces/literalCommandFiles": {
+      "happier-source": "./src/workspaces/literalCommandFiles.ts",
+      "types": "./dist/workspaces/literalCommandFiles.d.ts",
+      "import": "./dist/workspaces/literalCommandFiles.js",
+      "default": "./dist/workspaces/literalCommandFiles.js"
+    },
     "./service": {
       "happier-source": "./src/service/index.ts",
       "types": "./dist/service/index.d.ts",
       "import": "./dist/service/index.js",
       "default": "./dist/service/index.js"
+    },
+    "./firstPartyRuntime/cliMachineRegistration": {
+      "happier-source": "./src/firstPartyRuntime/cliMachineRegistration.ts",
+      "types": "./dist/firstPartyRuntime/cliMachineRegistration.d.ts",
+      "import": "./dist/firstPartyRuntime/cliMachineRegistration.js",
+      "default": "./dist/firstPartyRuntime/cliMachineRegistration.js"
     },
     "./firstPartyRuntime/serverRuntimeArtifactLayout": {
       "happier-source": "./src/firstPartyRuntime/serverRuntimeArtifactLayout.ts",
@@ -212,6 +500,12 @@
       "import": "./dist/service/discovery/index.js",
       "default": "./dist/service/discovery/index.js"
     },
+    "./agents/managedToolsRoot": {
+      "happier-source": "./src/agents/managedToolsRoot.ts",
+      "types": "./dist/agents/managedToolsRoot.d.ts",
+      "import": "./dist/agents/managedToolsRoot.js",
+      "default": "./dist/agents/managedToolsRoot.js"
+    },
     "./agents": {
       "happier-source": "./src/agents/index.ts",
       "types": "./dist/agents/index.d.ts",
@@ -253,12 +547,6 @@
       "types": "./dist/tailscale/index.d.ts",
       "import": "./dist/tailscale/index.js",
       "default": "./dist/tailscale/index.js"
-    },
-    "./tailscale/taskContract": {
-      "happier-source": "./src/tailscale/taskContract.ts",
-      "types": "./dist/tailscale/taskContract.d.ts",
-      "import": "./dist/tailscale/taskContract.js",
-      "default": "./dist/tailscale/taskContract.js"
     },
     "./process": {
       "happier-source": "./src/process/index.ts",
@@ -313,6 +601,48 @@
       "import": "./dist/firstPartyRuntime/index.js",
       "default": "./dist/firstPartyRuntime/index.js"
     },
+    "./firstPartyRuntime/resolveSelfContainedCliRuntimeRoot": {
+      "happier-source": "./src/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts",
+      "types": "./dist/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.d.ts",
+      "import": "./dist/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.js",
+      "default": "./dist/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.js"
+    },
+    "./firstPartyRuntime/resolveInstalledComponentPaths": {
+      "happier-source": "./src/firstPartyRuntime/resolveInstalledComponentPaths.ts",
+      "types": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.d.ts",
+      "import": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.js",
+      "default": "./dist/firstPartyRuntime/resolveInstalledComponentPaths.js"
+    },
+    "./firstPartyRuntime/runtimePaths": {
+      "happier-source": "./src/firstPartyRuntime/runtimePaths.ts",
+      "types": "./dist/firstPartyRuntime/runtimePaths.d.ts",
+      "import": "./dist/firstPartyRuntime/runtimePaths.js",
+      "default": "./dist/firstPartyRuntime/runtimePaths.js"
+    },
+    "./firstPartyRuntime/installLayoutContract": {
+      "happier-source": "./src/firstPartyRuntime/installLayoutContract.ts",
+      "types": "./dist/firstPartyRuntime/installLayoutContract.d.ts",
+      "import": "./dist/firstPartyRuntime/installLayoutContract.js",
+      "default": "./dist/firstPartyRuntime/installLayoutContract.js"
+    },
+    "./firstPartyRuntime/managedToolsLayout": {
+      "happier-source": "./src/firstPartyRuntime/managedToolsLayout.ts",
+      "types": "./dist/firstPartyRuntime/managedToolsLayout.d.ts",
+      "import": "./dist/firstPartyRuntime/managedToolsLayout.js",
+      "default": "./dist/firstPartyRuntime/managedToolsLayout.js"
+    },
+    "./firstPartyRuntime/resolveManagedCliReleaseChannel": {
+      "happier-source": "./src/firstPartyRuntime/resolveManagedCliReleaseChannel.ts",
+      "types": "./dist/firstPartyRuntime/resolveManagedCliReleaseChannel.d.ts",
+      "import": "./dist/firstPartyRuntime/resolveManagedCliReleaseChannel.js",
+      "default": "./dist/firstPartyRuntime/resolveManagedCliReleaseChannel.js"
+    },
+    "./firstPartyRuntime/mutagenEngineArtifact": {
+      "happier-source": "./src/firstPartyRuntime/mutagenEngineArtifact.ts",
+      "types": "./dist/firstPartyRuntime/mutagenEngineArtifact.d.ts",
+      "import": "./dist/firstPartyRuntime/mutagenEngineArtifact.js",
+      "default": "./dist/firstPartyRuntime/mutagenEngineArtifact.js"
+    },
     "./happierRuntime": {
       "happier-source": "./src/happierRuntime/index.ts",
       "types": "./dist/happierRuntime/index.d.ts",
@@ -324,6 +654,12 @@
       "types": "./dist/happierRuntime/runtimePathMatching.d.ts",
       "import": "./dist/happierRuntime/runtimePathMatching.js",
       "default": "./dist/happierRuntime/runtimePathMatching.js"
+    },
+    "./happierRuntime/daemonInstallConflict": {
+      "happier-source": "./src/happierRuntime/daemonInstallConflict.ts",
+      "types": "./dist/happierRuntime/daemonInstallConflict.d.ts",
+      "import": "./dist/happierRuntime/daemonInstallConflict.js",
+      "default": "./dist/happierRuntime/daemonInstallConflict.js"
     },
     "./homeTarget": {
       "happier-source": "./src/homeTarget/index.ts",
@@ -367,6 +703,12 @@
       "import": "./dist/relayAccess/index.js",
       "default": "./dist/relayAccess/index.js"
     },
+    "./relayAccess/publicUrl": {
+      "happier-source": "./src/relayAccess/publicUrl.ts",
+      "types": "./dist/relayAccess/publicUrl.d.ts",
+      "import": "./dist/relayAccess/publicUrl.js",
+      "default": "./dist/relayAccess/publicUrl.js"
+    },
     "./relayAccess/normalizePublicServerUrl": {
       "happier-source": "./src/relayAccess/normalizePublicServerUrl.ts",
       "types": "./dist/relayAccess/normalizePublicServerUrl.d.ts",
@@ -390,6 +732,18 @@
       "types": "./dist/ssh/index.d.ts",
       "import": "./dist/ssh/index.js",
       "default": "./dist/ssh/index.js"
+    },
+    "./ssh/keyscanInvocation": {
+      "happier-source": "./src/ssh/keyscanInvocation.ts",
+      "types": "./dist/ssh/keyscanInvocation.d.ts",
+      "import": "./dist/ssh/keyscanInvocation.js",
+      "default": "./dist/ssh/keyscanInvocation.js"
+    },
+    "./ssh/shellQuote": {
+      "happier-source": "./src/ssh/shellQuote.ts",
+      "types": "./dist/ssh/shellQuote.d.ts",
+      "import": "./dist/ssh/shellQuote.js",
+      "default": "./dist/ssh/shellQuote.js"
     },
     "./output": {
       "happier-source": "./src/output/index.ts",
@@ -415,42 +769,69 @@
       "import": "./dist/systemTasks/nativeRemoteSshBootstrap.js",
       "default": "./dist/systemTasks/nativeRemoteSshBootstrap.js"
     },
+    "./systemTasks/kinds/remoteFirstPartyPayloadInstaller": {
+      "happier-source": "./src/systemTasks/kinds/remoteFirstPartyPayloadInstaller.ts",
+      "types": "./dist/systemTasks/kinds/remoteFirstPartyPayloadInstaller.d.ts",
+      "import": "./dist/systemTasks/kinds/remoteFirstPartyPayloadInstaller.js",
+      "default": "./dist/systemTasks/kinds/remoteFirstPartyPayloadInstaller.js"
+    },
+    "./systemTasks/kinds/sshKnownHostLine": {
+      "happier-source": "./src/systemTasks/kinds/sshKnownHostLine.ts",
+      "types": "./dist/systemTasks/kinds/sshKnownHostLine.d.ts",
+      "import": "./dist/systemTasks/kinds/sshKnownHostLine.js",
+      "default": "./dist/systemTasks/kinds/sshKnownHostLine.js"
+    },
     "./windowsCommandInvocation": {
       "types": "./windowsCommandInvocation.d.mts",
       "import": "./windowsCommandInvocation.mjs",
       "default": "./windowsCommandInvocation.mjs"
-    },
-    "./plugins/errors": {
-      "happier-source": "./src/plugins/errors.ts",
-      "types": "./dist/plugins/errors.d.ts",
-      "import": "./dist/plugins/errors.js",
-      "default": "./dist/plugins/errors.js"
-    },
-    "./plugins/ui": {
-      "happier-source": "./src/plugins/ui/index.ts",
-      "types": "./dist/plugins/ui/index.d.ts",
-      "import": "./dist/plugins/ui/index.js",
-      "default": "./dist/plugins/ui/index.js"
-    },
-    "./plugins/registration/contracts": {
-      "happier-source": "./src/plugins/registration/contracts.ts",
-      "types": "./dist/plugins/registration/contracts.d.ts",
-      "import": "./dist/plugins/registration/contracts.js",
-      "default": "./dist/plugins/registration/contracts.js"
-    },
-    "./plugins/registration/actionHandlerInvocation": {
-      "happier-source": "./src/plugins/registration/actionHandlerInvocation.ts",
-      "types": "./dist/plugins/registration/actionHandlerInvocation.d.ts",
-      "import": "./dist/plugins/registration/actionHandlerInvocation.js",
-      "default": "./dist/plugins/registration/actionHandlerInvocation.js"
-    },
-    "./plugins/registration/cleanupTimeout": {
-      "happier-source": "./src/plugins/registration/cleanupTimeout.ts",
-      "types": "./dist/plugins/registration/cleanupTimeout.d.ts",
-      "import": "./dist/plugins/registration/cleanupTimeout.js",
-      "default": "./dist/plugins/registration/cleanupTimeout.js"
     }
   },
+  "files": [
+    "dist",
+    "native/windows",
+    "packageExportMatch.cjs",
+    "sourceRuntimeDependencies.mjs",
+    "workspaceBundleLockPriority.mjs",
+    "machineLima.d.mts",
+    "machineLima.mjs",
+    "sourceRuntimeEntries.d.mts",
+    "sourceRuntimeEntries.mjs",
+    "jsonOwnerBuildLockState.cjs",
+    "cliDistBuildManifest.d.cts",
+    "cliDistBuildManifest.cjs",
+    "nodePtySpawnHelperPermissions.d.cts",
+    "nodePtySpawnHelperPermissions.cjs",
+    "bundledPluginResources.d.mts",
+    "bundledPluginResources.mjs",
+    "bundledPluginPublicationPolicy.d.mts",
+    "bundledPluginPublicationPolicy.mjs",
+    "pinnedRunnerSnapshot.d.mts",
+    "pinnedRunnerSnapshot.mjs",
+    "cliRuntimeSidecars.d.mts",
+    "cliRuntimeSidecars.mjs",
+    "workspaceBundleLock.d.mts",
+    "workspaceBundleLock.mjs",
+    "fileChangeObserver.mjs",
+    "workspaceChildBuildEnv.d.mts",
+    "workspaceChildBuildEnv.mjs",
+    "workspaceLockLease.d.mts",
+    "workspaceLockLease.mjs",
+    "workspaceRuntimeDependencies.d.mts",
+    "workspaceRuntimeDependencies.mjs",
+    "packageBuildOutputTargets.d.mts",
+    "packageBuildOutputTargets.mjs",
+    "processInstance.d.mts",
+    "processInstance.mjs",
+    "tempDirOwnership.d.mts",
+    "tempDirOwnership.mjs",
+    "secureFileSync.d.mts",
+    "secureFileSync.mjs",
+    "componentArtifactTarget.d.mts",
+    "componentArtifactTarget.mjs",
+    "windowsCommandInvocation.d.mts",
+    "windowsCommandInvocation.mjs"
+  ],
   "scripts": {
     "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
     "build": "node scripts/build.mjs",
@@ -465,10 +846,12 @@
     "test:local": "node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts && pnpm --silent run test:dist:local",
     "test:mutagen-engine:live": "../../apps/stack/bin/hstack-exec --script=test:mutagen-engine:live:local",
     "test:mutagen-engine:live:local": "node scripts/runMutagenEngineLiveTest.mjs",
-    "test:dist:local": "node --import ../../scripts/testing/nodeHomeSetup.mjs --test processInstance.test.mjs tests/componentArtifacts.cliDistBuildLock.test.mjs tests/componentArtifacts.test.mjs tests/downloadGitHubReleaseAsset.test.mjs tests/exports.test.mjs tests/firstPartyRuntime.componentCatalog.test.mjs tests/firstPartyRuntime.installLayout.test.mjs tests/firstPartyRuntime.installVersionedPayload.test.mjs tests/firstPartyRuntime.promoteVersionedPayload.test.mjs tests/firstPartyRuntime.pruneRetainedVersions.test.mjs tests/firstPartyRuntime.relayRuntime.test.mjs tests/firstPartyRuntime.retentionPolicy.test.mjs tests/firstPartyRuntime.syncInstalledShims.test.mjs tests/links.test.mjs tests/nodeRelease.test.mjs tests/pinnedRunnerSnapshot.test.mjs tests/service.test.mjs tests/update.test.mjs tests/vendorBundledPackageRuntimeDependencies.test.mjs tests/workspaces.test.mjs"
+    "test:native:windows-service-launcher": "../../apps/stack/bin/hstack-exec -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File native/windows/service-launcher.test.ps1",
+    "test:dist:local": "node --import ../../scripts/testing/nodeHomeSetup.mjs --test fileChangeObserver.test.mjs processInstance.test.mjs tests/componentArtifacts.cliDistBuildLock.test.mjs tests/componentArtifacts.test.mjs tests/downloadGitHubReleaseAsset.test.mjs tests/exports.test.mjs tests/firstPartyRuntime.componentCatalog.test.mjs tests/firstPartyRuntime.installLayout.test.mjs tests/firstPartyRuntime.installVersionedPayload.test.mjs tests/firstPartyRuntime.promoteVersionedPayload.test.mjs tests/firstPartyRuntime.pruneRetainedVersions.test.mjs tests/firstPartyRuntime.relayRuntime.test.mjs tests/firstPartyRuntime.retentionPolicy.test.mjs tests/firstPartyRuntime.syncInstalledShims.test.mjs tests/links.test.mjs tests/nodeRelease.test.mjs tests/pinnedRunnerSnapshot.test.mjs tests/service.test.mjs tests/update.test.mjs tests/vendorBundledPackageRuntimeDependencies.test.mjs tests/workspaces.test.mjs"
   },
   "devDependencies": {
     "esbuild": "0.27.2",
+    "postject": "1.0.0-alpha.6",
     "tsx": "^4.20.6"
   },
   "dependencies": {

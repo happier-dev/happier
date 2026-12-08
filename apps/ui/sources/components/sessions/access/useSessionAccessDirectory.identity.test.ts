@@ -1,15 +1,175 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { teamGroupFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useSessionAccessDirectory } from './useSessionAccessDirectory';
+
+// Navigation is the boundary a press crosses; the testkit's router module records where it leads.
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: { push: routerPush } }).module;
+});
 import type { SessionAccessCandidateRowModel } from './sessionAccessEditorTypes';
 
 describe('shared directory viewer presentation', () => {
+    it('discovers Teams and Groups for a newly opened draft through the real Action front door', async () => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const team = teamSummaryFixture();
+        const group = teamGroupFixture();
+        const home = await serveAccountHomes({ homes: [{ key: 'draft', serverUrl: 'https://draft-directory.test', accountId: 'owner' }],
+            route: request => request.path === '/v1/teams/list'
+                ? Response.json({ items: [team], nextCursor: null })
+                : request.path === '/v1/teams/groups/list'
+                    ? Response.json({ items: [group], nextCursor: null }) : undefined,
+        });
+        try {
+            const scope = { serverId: home.homes.draft!.id, accountId: 'owner' };
+            const hook = await renderHook(({ enabled }: { enabled: boolean }) => useSessionAccessDirectory({ scope, enabled,
+                availability: 'available', operations: {}, revision: 0, contextTeams: [] }), { initialProps: { enabled: false } });
+            expect(home.requests.filter(request => request.path === '/v1/teams/list')).toHaveLength(0);
+            await hook.rerender({ enabled: true });
+            await vi.waitFor(() => expect(hook.getCurrent().activeTeamContexts).toEqual([expect.objectContaining({ teamId: team.id })]));
+            let groups: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => {
+                groups = await hook.getCurrent().sections.find(section => section.kind === 'group')!.resolveCandidates!('', new AbortController().signal);
+            });
+            expect(hook.getCurrent().sections.find(section => section.kind === 'team')!.candidates.map(row => row.principal.ref))
+                .toEqual([{ kind: 'team', teamId: team.id }]);
+            expect(groups.map(row => row.principal.ref)).toEqual([{ kind: 'group', teamId: team.id, groupId: group.id }]);
+            expect(home.requests.filter(request => request.path === '/v1/teams/list')).toHaveLength(1);
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
+    });
+    it.each([
+        // Exactly what a Home sends when a released 0.2 sign-in reaches a Team route.
+        // The way forward is one control: signing in again, through the Home's own sign-out and its confirmation.
+        { name: 'a Team refusal of the released sign-in', response: () => Response.json(
+            { error: 'team_forbidden', details: { reason: 'legacy_home_credential' } }, { status: 403 }),
+        message: () => t('teams.errors.signInOutdated'), retryable: false, action: () => t('teams.errors.signInAgainAction') },
+        // A failed read names what could not be loaded: the Teams, which the Groups are found through.
+        { name: 'a Home failure', response: () => Response.json({ error: 'internal' }, { status: 500 }),
+            message: () => t('teams.errors.teamsLoadFailed'), retryable: true, action: () => undefined },
+    ])('carries $name to the Team and Group pickers with its own words', async ({ response, message, retryable, action }) => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const home = await serveAccountHomes({ homes: [{ key: 'legacy', serverUrl: 'https://legacy-directory.test', accountId: 'owner' }],
+            route: request => request.path === '/v1/teams/list' ? response() : undefined,
+        });
+        try {
+            const scope = { serverId: home.homes.legacy!.id, accountId: 'owner' };
+            const hook = await renderHook(() => useSessionAccessDirectory({ scope, enabled: true,
+                availability: 'available', operations: {}, revision: 0, contextTeams: [] }));
+            await act(async () => {
+                await hook.getCurrent().sections.find(section => section.kind === 'group')!
+                    .resolveCandidates!('', new AbortController().signal).catch(() => []);
+            });
+            await vi.waitFor(() => {
+                for (const kind of ['team', 'group'] as const) {
+                    expect(hook.getCurrent().sections.find(section => section.kind === kind)).toMatchObject({
+                        status: 'error', error: { message: message(), retryable },
+                    });
+                    expect(hook.getCurrent().sections.find(section => section.kind === kind)!.error?.action?.label).toBe(action());
+                    // Signing in again leads to the Home's own sign-out and its stated consequence; it never signs out here.
+                    if (action()) {
+                        hook.getCurrent().sections.find(section => section.kind === kind)!.error!.action!.onPress();
+                        expect(routerPush).toHaveBeenLastCalledWith('/settings/account');
+                    }
+                }
+            });
+            expect(hook.getCurrent().sections.find(section => section.kind === 'account')!.status).toBe('idle');
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
+    });
+    it.each([
+        { name: 'current rows', openQualified: true, restrictedQualified: true, fallbackCalls: 0 },
+        { name: 'older rows', openQualified: false, restrictedQualified: false, fallbackCalls: 2 },
+        { name: 'mixed rows', openQualified: true, restrictedQualified: false, fallbackCalls: 1 },
+    ])('keeps the other Teams\' Groups when one Team refuses this sign-in ($name)', async ({
+        openQualified, restrictedQualified, fallbackCalls,
+    }) => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const open = teamSummaryFixture({ id: 'team-open', name: 'Open Team' });
+        const restricted = teamSummaryFixture({ id: 'team-restricted', name: 'Willow Design Studio' });
+        const group = teamGroupFixture({ teamId: open.id });
+        const home = await serveAccountHomes({ homes: [{ key: 'mixed', serverUrl: 'https://mixed-directory.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/teams/list') return Response.json({ items: [
+                    { ...open, ...(openQualified ? { authenticationQualification: { ok: true } } : {}) },
+                    { ...restricted, ...(restrictedQualified ? {
+                        authenticationQualification: { ok: false, error: 'team_authentication_required' },
+                    } : {}) },
+                ], nextCursor: null });
+                if (request.path !== '/v1/teams/groups/list') return undefined;
+                return JSON.stringify(request.body ?? '').includes(restricted.id)
+                    ? Response.json({ error: 'team_authentication_required' }, { status: 403 })
+                    : Response.json({ items: [group], nextCursor: null });
+            },
+        });
+        try {
+            const scope = { serverId: home.homes.mixed!.id, accountId: 'owner' };
+            const hook = await renderHook(() => useSessionAccessDirectory({ scope, enabled: true,
+                availability: 'available', operations: {}, revision: 0, contextTeams: [] }));
+            // The Team rows are the first thing the person sees: the refused Team says why there, from its first
+            // paint, and offers its sign-in in place of Add, which could only be refused.
+            let teams: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => {
+                teams = await hook.getCurrent().sections.find(section => section.kind === 'team')!
+                    .resolveCandidates!('', new AbortController().signal);
+            });
+            const groupRequests = () => home.requests.filter(request => request.path === '/v1/teams/groups/list');
+            expect(groupRequests()).toHaveLength(fallbackCalls);
+            const refusedTeam = teams.find(row => row.principal.ref.kind === 'team' && row.principal.ref.teamId === restricted.id);
+            expect(refusedTeam?.addition).toMatchObject({ kind: 'blocked', reason: {
+                message: t('session.access.authenticationRequired'), action: { label: t('teams.errors.signInRequiredAction') },
+            } });
+            expect(teams.find(row => row.principal.ref.kind === 'team' && row.principal.ref.teamId === open.id)?.addition)
+                .toEqual({ kind: 'allowed' });
+            expect(hook.getCurrent().sections.find(section => section.kind === 'team')?.candidates)
+                .toMatchObject([
+                    { addition: { kind: 'allowed' } },
+                    { addition: { kind: 'blocked', reason: { code: 'team_authentication_required' } } },
+                ]);
+            let groups: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => {
+                groups = await hook.getCurrent().sections.find(section => section.kind === 'group')!
+                    .resolveCandidates!('', new AbortController().signal);
+            });
+            expect(groups.map(row => row.principal.ref)).toEqual([{ kind: 'group', teamId: open.id, groupId: group.id }]);
+            expect(groupRequests()).toHaveLength(2);
+            expect(hook.getCurrent().sections.find(section => section.kind === 'group')!.status).not.toBe('error');
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
+    });
+    it('says a Team\'s sign-in rule on that Team\'s row only, never as an anonymous Groups line', async () => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const restricted = teamSummaryFixture({ id: 'team-only-restricted', name: 'Willow Design Studio' });
+        const home = await serveAccountHomes({ homes: [{ key: 'only', serverUrl: 'https://only-restricted.test', accountId: 'owner' }],
+            route: request => request.path === '/v1/teams/list'
+                ? Response.json({ items: [restricted], nextCursor: null })
+                : request.path === '/v1/teams/groups/list'
+                    ? Response.json({ error: 'team_authentication_required' }, { status: 403 }) : undefined,
+        });
+        try {
+            const scope = { serverId: home.homes.only!.id, accountId: 'owner' };
+            const hook = await renderHook(() => useSessionAccessDirectory({ scope, enabled: true,
+                availability: 'available', operations: {}, revision: 0, contextTeams: [] }));
+            await act(async () => {
+                await hook.getCurrent().sections.find(section => section.kind === 'group')!
+                    .resolveCandidates!('', new AbortController().signal);
+            });
+            const groups = hook.getCurrent().sections.find(section => section.kind === 'group')!;
+            expect(groups.status).not.toBe('error');
+            expect(groups.error).toBeUndefined();
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
+    });
     it('prefers the scoped viewer profile to a generic audience name for that same person', () => {
         const principal = presentSharePrincipal({ ref: { kind: 'account', accountId: 'owner' }, viewerAccountId: 'owner', name: 'Person',
             profile: { name: 'Avery Owner', firstName: 'Avery', lastName: 'Owner', username: null, avatarUrl: null } });
@@ -54,5 +214,62 @@ describe('shared directory viewer presentation', () => {
             expect(home.requests.filter(request => request.path === '/v1/user/search').every(request => request.home === 'captured')).toBe(true);
             await hook.unmount();
         } finally { await home.dispose(); }
+    });
+    it('batches 10 concurrent Team Group directory reads into one /v1/teams/groups/list-batch request when advertised', async () => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const teams = Array.from({ length: 10 }, (_, index) =>
+            teamSummaryFixture({ id: `team-batch-${index + 1}`, name: `Batch Team ${index + 1}` }));
+        const features = createRootLayoutFeaturesResponse();
+        features.features.teams.enabled = true;
+        features.capabilities.teams = {
+            summariesReadBatchVersion: 1,
+            groupsListBatchVersion: 1,
+            credentialResources: { externalApi: { available: false, reason: 'feature_disabled' } },
+        } as typeof features.capabilities.teams;
+        const home = await serveAccountHomes({
+            homes: [{ key: 'batch', serverUrl: 'https://batch-groups.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+                if (request.path === '/v1/teams/list') return Response.json({ items: teams, nextCursor: null });
+                if (request.path === '/v1/teams/groups/list-batch') {
+                    const body = request.body as { items: readonly { teamId: string }[] };
+                    return Response.json({
+                        v: 1,
+                        results: body.items.map(item => ({
+                            teamId: item.teamId,
+                            ok: true,
+                            items: [teamGroupFixture({ id: `group-${item.teamId}`, teamId: item.teamId, name: `Group ${item.teamId}` })],
+                            nextCursor: null,
+                        })),
+                    });
+                }
+                if (request.path === '/v1/teams/groups/list') {
+                    const body = request.body as { teamId: string };
+                    return Response.json({
+                        items: [teamGroupFixture({ id: `group-${body.teamId}`, teamId: body.teamId, name: `Group ${body.teamId}` })],
+                        nextCursor: null,
+                    });
+                }
+                return undefined;
+            },
+        });
+        try {
+            const serverId = home.homes.batch!.id;
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            const scope = { serverId, accountId: 'owner' };
+            const hook = await renderHook(() => useSessionAccessDirectory({
+                scope, enabled: true, availability: 'available', operations: {}, revision: 0, contextTeams: [],
+            }));
+            await vi.waitFor(() => expect(hook.getCurrent().activeTeamContexts).toHaveLength(10));
+            let groups: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => {
+                groups = await hook.getCurrent().sections.find(section => section.kind === 'group')!
+                    .resolveCandidates!('', new AbortController().signal);
+            });
+            expect(groups).toHaveLength(10);
+            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list-batch')).toHaveLength(1);
+            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list')).toHaveLength(0);
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
     });
 });

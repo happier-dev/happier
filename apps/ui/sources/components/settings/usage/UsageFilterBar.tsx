@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
@@ -14,41 +15,65 @@ import {
 } from '@/sync/api/account/usagePeriods';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
-import type { UsageWidgetPageContextState } from './useUsageWidgetPageContext';
+import { Icon } from '@/components/ui/icons/Icon';
+import { isHappierRuntimeUsageSource } from '@/sync/domains/usage/usageLabels';
 import type { UsageWidgetPageScope } from './usageWidgetPageContext';
-import { USAGE_SCOPE_FILTER_ALL, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
-import { getAgentIdentityColor } from '@/agents/catalog/catalog';
-import { UsageAgentMark, readUsageCoverageGaps } from './widgets/usageBodyKit';
+import { isUsageScopeFilterNarrowed, USAGE_SCOPE_FILTER_ALL, USAGE_SOURCES_SHOW_AGENTS, USAGE_SOURCES_SHOW_APPS, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
+import { useUsageAgentColor } from './usageAccent';
+import { UsageAgentMark } from './widgets/usageBodyKit';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CurrentUiContextCommandInvocation, CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 const COST_BASIS_TITLE = { auto: 'usage.board.page.costBasisAuto', reported: 'usage.board.page.costBasisReported',
     estimated: 'usage.board.page.costBasisEstimated', api_equivalent: 'usage.board.page.factApiEquivalent' } as const;
+/** The chip's own word for the basis in force (lab uframe-Rp "API-eq."): the bar keeps one line; the chooser and the
+ *  chip's accessible name keep the whole title. */
+const COST_BASIS_SHORT = { auto: 'usage.board.page.costBasisShortAuto', reported: 'usage.board.page.costBasisShortReported',
+    estimated: 'usage.board.page.costBasisShortEstimated', api_equivalent: 'usage.board.page.basisApiEquivalent' } as const;
+
+/** The metric choice the account Usage page offers: what its widgets draw. */
+export function usageTokensCostMetricOptions(): readonly Readonly<{ id: 'tokens' | 'cost'; label: string }>[] {
+  return [{ id: 'tokens', label: t('usage.tokens') }, { id: 'cost', label: t('usage.cost') }];
+}
 
 /**
- * The page's one filter bar (lab `d2filter`): period, then each scope slot the widgets follow, then
- * the displayed widgets' own Tokens/Cost and the cost basis slot. Every control writes the mounted
- * page context or the widgets' inputs through their owners; it reads no usage of its own.
+ * A usage page's one filter bar (lab `d2filter`): period, then each scope slot the widgets follow, then
+ * the shown metric and the cost basis slot. Every control writes its caller's owner (the account page
+ * context, or a shared credential's usage read); it reads no usage of its own.
  */
-export function UsageFilterBar(
+export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   props: Readonly<{
-    page: UsageWidgetPageContextState;
-    slices: readonly UsageQueryResultSlice[];
+    period: UsageQuery['period'];
+    timeZoneOffsetMinutes?: number;
+    costBasis: UsageWidgetPageScope['costBasis'];
+    resolvedCostBasisLabel?: string;
+    coverageIncomplete: boolean;
     scopeFilters: readonly UsageWidgetPageFilter[];
+    openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
+    onSourcesOpenChange?: (open: boolean) => void;
+    /** Puts every scope back to the page's default; offered beside the chips while one narrows the page. */
+    onClearScope?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    /** Present while a Session link narrows the account page: its chip's × shows every Session again. */
+    onClearSession?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
     /** The usage read that tells which cost bases exist has not answered yet. */
     costBasisPending: boolean;
-    onPeriodChange(period: UsagePeriod): Promise<boolean>;
-    onCostBasisChange(costBasis: UsageWidgetPageScope['costBasis']): Promise<boolean>;
-    /** The displayed widgets' shared metric; `null` when they differ or none is shown. */
-    metric: 'tokens' | 'cost' | null;
-    onMetricChange: ((metric: 'tokens' | 'cost') => void) | null;
+    onPeriodChange(period: UsagePeriod, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): ReturnType<CurrentUiContextLocalCommand['invoke']>;
+    onCostBasisChange(costBasis: UsageWidgetPageScope['costBasis'], callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): ReturnType<CurrentUiContextLocalCommand['invoke']>;
+    /** The metrics offered, in order; the account page's are `usageTokensCostMetricOptions()`. */
+    metricOptions: readonly Readonly<{ id: M; label: string }>[];
+    /** The shown metric; `null` when the displayed widgets differ or none is shown. */
+    metric: M | null;
+    onMetricChange: ((metric: M) => void) | null;
     metricPending?: boolean;
+    /** `false` when the page's scope fixes its own period (a Session's usage covers its whole life). */
+    showPeriod?: boolean;
     testID: string;
   }>,
 ) {
-  const { page } = props;
   const phone = useDeviceType() === 'phone';
-  // Scopes fold into the one Filters chooser only on a phone; a desktop keeps one chip per scope and wraps
-  // Tokens/Cost and the cost basis onto the trailing edge of a second row when the column is narrow (lab d2filter).
+  // Scopes fold into the one Filters chooser only on a phone; a desktop keeps one chip per scope. Tokens/Cost and the
+  // cost basis hold the bar's end edge on every view (lab d2views; phone lab p5 "Filters and Tokens/Cost on one line").
   const condensed = phone;
   const periodTabs = React.useMemo(
     () =>
@@ -58,35 +83,67 @@ export function UsageFilterBar(
       })),
     [],
   );
+  const agentColor = useUsageAgentColor();
   const { theme } = useUnistyles();
   // Coverage is said once, as a dot in Sources, while a source the page reads is incomplete.
-  const coverageIncomplete = React.useMemo(
-    () =>
-      props.slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0),
-    [props.slices],
-  );
+  const { coverageIncomplete } = props;
+  const linkScopeRecovery = props.openScopeFilter !== undefined;
+  const [openScopeFilter, setOpenScopeFilter] = React.useState<UsageWidgetPageFilter['field'] | null>(null);
+  React.useImperativeHandle(props.openScopeFilter, () => setOpenScopeFilter, []);
+  const onScopeFilterOpenChange = React.useCallback((field: UsageWidgetPageFilter['field'], open: boolean) => {
+    setOpenScopeFilter(current => open ? field : current === field ? null : current);
+  }, []);
+  const { onSourcesOpenChange } = props;
+  const desktopSourcesOpen = !condensed && openScopeFilter === 'sources';
+  React.useEffect(() => {
+    if (!desktopSourcesOpen || !onSourcesOpenChange) return;
+    onSourcesOpenChange(true);
+    return () => onSourcesOpenChange(false);
+  }, [desktopSourcesOpen, onSourcesOpenChange]);
   const filters = React.useMemo(
     (): SelectionListFilter[] =>
       props.scopeFilters.map((filter) => {
-        const { field, selected, options, title } = filter;
+        const { field, selected, title } = filter;
+        const options = filter.options.filter(option => option.section !== 'show');
         const label = (key: string) => options.find(option => option.id === key)?.label ?? key;
-        const value =
+        const value = filter.valueLabel ?? (
           selected.length === 0
+            // An unnarrowed scope reads "All" (lab d2views, d2filter); a bare count reads as a selection, so the
+            // count stays with the menu's "All N" row. Width-neutral, so the row keeps its one line (R135 call 1).
             ? t('usage.board.page.filterAll')
             : selected.length <= 2
               ? selected.map(label).join(', ')
-              : t('usage.board.page.filterCount', { count: selected.length });
+              : t('usage.board.page.filterCount', { count: selected.length }));
+        const selectedIds = new Set(selected.length === 0 ? [USAGE_SCOPE_FILTER_ALL] : selected);
+        const resultHint = filter.optionsPending ? t('common.loading') : undefined;
+        const choices = options.map(({ agentId, partial, section: _section, ...option }) => ({
+              ...option,
+              // A source reads by its Agent's mark; one amber dot flags a gap (lab d2filter-SRC).
+              ...(field === 'sources' && agentId ? { icon: <UsageAgentMark agentId={agentId} serverId={null} size={16} /> } : {}),
+              // Happier's own captures read by the glyph the Sources view gives "Happier sessions" (review 77B V19).
+              ...(field === 'sources' && !agentId && isHappierRuntimeUsageSource(option.id)
+                ? { icon: <Icon name="chats-circle" size={16} color={theme.colors.text.secondary} /> } : {}),
+              ...(field === 'sources' && partial ? { accessory: <View style={collectionListStyles.troubleDot} /> } : {}),
+              ...(field === 'agents' && option.id !== USAGE_SCOPE_FILTER_ALL
+                ? {
+                    icon: (
+                      <UsageAgentMark agentId={option.id} serverId={null} size={16} />
+                    ),
+                    // The same identity hue the Agent's series take on every chart.
+                    accessory: (
+                      <View style={[styles.swatch, { backgroundColor: agentColor(option.id) }]} />
+                    ),
+                  }
+                : {}),
+            }));
         return {
           id: field,
           label: title,
+          resultHint,
           showLabel: true,
           valueLabel: value,
-          active: selected.length > 0,
-          ...(selected.length === 0 && options.length > 1
-            ? { count: String(options.length - 1) }
-            : {}),
-          // The count arrives with the read; its slot is held so the chips beside this one never move.
-          ...(selected.length === 0 ? { reserveCount: true } : {}),
+          // Your apps narrows the page away from its default Agents, so its chip reads as chosen.
+          active: isUsageScopeFilterNarrowed(filter),
           // The gap dot comes and goes with coverage; its slot stays so the chips beside Sources never move.
           ...(field === 'sources' ? { reservePresence: true } : {}),
           ...(field === 'sources' && coverageIncomplete ? { presence: 'attention' as const } : {}),
@@ -101,58 +158,51 @@ export function UsageFilterBar(
                 ),
               }
             : {}),
-          options: options.map(({ agentId, partial, ...option }) => ({
-              ...option,
-              // A source reads by its Agent's mark; one amber dot flags a gap (lab d2filter-SRC).
-              ...(field === 'sources' && agentId ? { icon: <UsageAgentMark agentId={agentId} serverId={null} size={16} /> } : {}),
-              ...(field === 'sources' && partial ? { accessory: <View style={collectionListStyles.troubleDot} /> } : {}),
-              ...(field === 'agents' && option.id !== USAGE_SCOPE_FILTER_ALL
-                ? {
-                    icon: (
-                      <UsageAgentMark agentId={option.id} serverId={null} size={16} />
-                    ),
-                    // The same identity hue the Agent's series take on every chart.
-                    accessory: (
-                      <View style={[styles.swatch, { backgroundColor: getAgentIdentityColor(theme, option.id) }]} />
-                    ),
-                  }
-                : {}),
-            })),
-          selectedIds: new Set(selected.length === 0 ? [USAGE_SCOPE_FILTER_ALL] : selected),
+          options: choices,
+          selectedIds,
           onChange: filter.select,
+          // Sources with apps opens one chooser: Show (Agents or Your apps, exclusive), then that side's choices (D33).
+          ...(filter.shown ? { renderPopoverContent: ({ close, maxHeight }: Readonly<{ close: () => void; maxHeight: number }>) => (
+            <UsageScopeSections sections={usageFilterSections(filter, choices, selectedIds, filter.select, resultHint)} onRequestClose={close} maxHeight={maxHeight}
+              testID={`${props.testID}.${field}`} />
+          ) } : {}),
+          ...(linkScopeRecovery ? {
+            open: openScopeFilter === field,
+            onOpenChange: (open: boolean) => onScopeFilterOpenChange(field, open),
+          } : {}),
           testID: `${props.testID}.${field}`,
         };
       }),
-    [props.scopeFilters, props.testID, coverageIncomplete, theme],
+    [props.scopeFilters, props.testID, coverageIncomplete, agentColor, theme, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
   );
-  // While the read that names the cost bases is outstanding the chip already shows the basis in force (its
-  // only known choice), so the trailing edge keeps its width and nothing beside it moves when the rest arrive.
-  const costBasisChoices = props.costBasisPending ? [page.scope.costBasis] : props.costBasisOptions;
+  // The chip appears once its owner reports more than one basis: shown while the read is outstanding, a chip that a
+  // one-basis answer then removes moves the toolbar twice (USAGE-DESIGN-PASS-57 #7). A basis the person chose was one
+  // of several, so while the read is outstanding it stays in view as its only known choice.
+  const chosenWhilePending = props.costBasisPending && props.costBasis !== 'auto';
+  const costBasisChoices = props.costBasisPending ? (chosenWhilePending ? [props.costBasis] : []) : props.costBasisOptions;
   const costFilter = React.useMemo(
     (): SelectionListFilter | null =>
-      costBasisChoices.length < 2 && !props.costBasisPending
+      costBasisChoices.length < 2 && !chosenWhilePending
         ? null
         : {
             id: 'costBasis',
             label: t('usage.costMode'),
+            valueLabel: props.resolvedCostBasisLabel ?? t(COST_BASIS_SHORT[props.costBasis]),
             options: costBasisChoices.map((option) => ({
               id: option,
               label: t(COST_BASIS_TITLE[option]),
             })),
-            selectedId: page.scope.costBasis,
-            onChange: (id: string) => {
-              void props.onCostBasisChange(id as UsageWidgetPageScope['costBasis']);
+            selectedId: props.costBasis,
+            onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+              return props.onCostBasisChange(id as UsageWidgetPageScope['costBasis'], callerContext, invocation);
             },
             testID: `${props.testID}.costBasis`,
           },
-    [page.scope.costBasis, costBasisChoices, props.costBasisPending, props.onCostBasisChange, props.testID],
+    [props.costBasis, props.resolvedCostBasisLabel, costBasisChoices, chosenWhilePending, props.onCostBasisChange, props.testID],
   );
   const metricTabs = React.useMemo(
-    () => [
-      { id: 'tokens' as const, label: t('usage.tokens'), disabled: props.metricPending },
-      { id: 'cost' as const, label: t('usage.cost'), disabled: props.metricPending },
-    ],
-    [props.metricPending],
+    () => props.metricOptions.map((option) => ({ ...option, disabled: props.metricPending })),
+    [props.metricOptions, props.metricPending],
   );
   // A phone keeps the period visible and folds every scope into one Filters chooser with the
   // narrowed count and the coverage dot (lab d2filter P); each scope is a section of the same choices.
@@ -169,45 +219,118 @@ export function UsageFilterBar(
               : {}),
             reservePresence: true,
             ...(coverageIncomplete ? { presence: 'attention' as const } : {}),
+            // One row per scope with its current value, each pushing its own list (phones recompose: destinations are a
+            // value and a chevron). Projects never sits below every machine, and the sheet keeps its four rows' height
+            // when the lists settle (USAGE-ACCEPT 1121 #19).
             renderPopoverContent: ({ close, maxHeight }) => (
-              <UsageScopeSections filters={filters} onRequestClose={close} maxHeight={maxHeight}
-                testID={`${props.testID}.scope`} />
+              <UsageScopeSections scopes={props.scopeFilters.map((filter, index) => ({
+                id: filter.field, title: filter.title, value: filters[index]?.valueLabel ?? '',
+                sections: usageFilterSections(filter, filters[index]?.options ?? [], filters[index]?.selectedIds ?? new Set(),
+                  (id, context, invocation) => filters[index]?.onChange?.(id, context, invocation), filters[index]?.resultHint),
+              }))}
+                onRequestClose={close} maxHeight={maxHeight}
+                onSourcesOpenChange={props.onSourcesOpenChange} testID={`${props.testID}.scope`} />
             ),
+            ...(linkScopeRecovery ? {
+              open: openScopeFilter !== null,
+              onOpenChange: (open: boolean) => onScopeFilterOpenChange(openScopeFilter ?? props.scopeFilters[0]!.field, open),
+            } : {}),
             testID: `${props.testID}.scope`,
           }
         : null,
-    [condensed, filters, coverageIncomplete, props.testID],
+    [condensed, filters, props.scopeFilters, props.onSourcesOpenChange, coverageIncomplete, props.testID, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
   );
+  // A phone draws the six periods as one chooser (more than four short options are a select, not a segmented row), so the
+  // period, Filters and the basis share one row (USAGE-ACCEPT 1121 #14, lab uframe-Rp). A wide screen keeps the segments.
+  const periodChooser = React.useMemo(
+    (): SelectionListFilter | null =>
+      (phone || props.period.relative === undefined) && props.showPeriod !== false
+        ? {
+            id: 'period',
+            label: t('usage.board.page.periodLabel'),
+            valueLabel: periodTabs.find((tab) => tab.id === props.period.relative)?.label
+              ?? formatUsageCalendarPeriod({ ...props.period, timeZoneOffsetMinutes: props.timeZoneOffsetMinutes }),
+            options: periodTabs,
+            selectedId: props.period.relative,
+            // The chooser's caller and foreground invocation travel with the choice, as the basis and scopes do.
+            onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+              return props.onPeriodChange(id as UsagePeriod, callerContext, invocation);
+            },
+            testID: `${props.testID}.period`,
+          }
+        : null,
+    [phone, props.showPeriod, periodTabs, props.period, props.timeZoneOffsetMinutes, props.onPeriodChange, props.testID],
+  );
+  // One press puts every scope back (lab d2filter-ON): it stands after the chips it clears, only while one narrows the
+  // page. A phone's Filters sheet keeps each scope's All row instead.
+  const narrowed = filters.some(filter => filter.active);
+  const { onClearScope } = props;
+  const clearFilter = React.useMemo(
+    (): SelectionListFilter | null => condensed || !narrowed || !onClearScope ? null : {
+      id: 'clear',
+      label: t('usage.board.page.clearFiltersLabel'),
+      valueLabel: t('usage.board.page.clearFilters'),
+      muted: true,
+      onClear: onClearScope,
+      testID: `${props.testID}.clear`,
+    },
+    [condensed, narrowed, onClearScope, props.testID],
+  );
+  // A Session link narrows the page like any scope, so it reads as one (the accent edge) and clears in one press, on a
+  // phone too: the Filters sheet holds the choosable scopes, and a Session is only ever left, never chosen there.
+  const { onClearSession } = props;
+  const sessionFilter = React.useMemo((): SelectionListFilter | null => !onClearSession ? null : {
+    id: 'session',
+    label: t('usage.board.page.dimensionSession'),
+    valueLabel: t('usage.board.page.slotSession'),
+    active: true,
+    onClear: onClearSession,
+    clearAccessibilityLabel: t('usage.board.page.filterAllOf', { what: t('usage.board.page.dimensionSession').toLocaleLowerCase() }),
+    testID: `${props.testID}.session`,
+  }, [onClearSession, props.testID]);
+  const sessionChip = sessionFilter
+    ? <SelectionListFilterChip filter={sessionFilter} currentUiContextCommandScope={sessionFilter.testID} /> : null;
   const chips = (
     <>
-      {scopeChooser ? <SelectionListFilterChip filter={scopeChooser} /> : filters.map((filter) => (
-        <SelectionListFilterChip key={filter.id} filter={filter} />
+      {phone && periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : null}
+      {/* The widest scope leads the scopes it contains; a phone keeps it after Filters, beside the chooser it is not in. */}
+      {condensed ? null : sessionChip}
+      {scopeChooser ? <SelectionListFilterChip filter={scopeChooser} currentUiContextCommandScope={scopeChooser.testID} /> : filters.map((filter) => (
+        <SelectionListFilterChip key={filter.id} filter={filter} currentUiContextCommandScope={filter.testID} />
       ))}
+      {condensed ? sessionChip : null}
+      {clearFilter ? <SelectionListFilterChip filter={clearFilter} currentUiContextCommandScope={clearFilter.testID} /> : null}
     </>
   );
-  const trailing = (
-    <>
-      {props.onMetricChange ? (
+  const metricToggle = props.onMetricChange && props.metricOptions.length > 0 ? (
         <View style={styles.segment}>
           <SegmentedTabBar
+            role="radiogroup"
             testIDPrefix={`${props.testID}.metric`}
             tabs={metricTabs}
-            activeTabId={props.metric ?? 'tokens'}
+            activeTabId={props.metric}
             onSelectTab={props.onMetricChange}
             segmentSizing="content"
             accessibilityLabel={t('usage.board.page.metricLabel')}
           />
         </View>
-      ) : null}
-      {costFilter ? <SelectionListFilterChip filter={costFilter} /> : null}
-    </>
-  );
-  const period = (
-    <View style={phone ? styles.periodPhone : styles.period}>
-      <SegmentedTabBar
+      ) : null;
+  // Shown in Tokens and Cost alike (labs d2views, d2top, d2work): a Tokens page still shows basis-dependent
+  // money, and a chip that came and went with the toggle reshaped the bar under the pointer (R135 call 2).
+  const costChip = costFilter ? <SelectionListFilterChip filter={costFilter} currentUiContextCommandScope={costFilter.testID} /> : null;
+  // A phone puts Tokens/Cost right after Filters and the basis after it. On a wide screen the basis leads and
+  // Tokens/Cost holds the trailing edge. Keyed, so crossing the breakpoint moves the two instead of remounting them:
+  // an open basis chooser stays open (HUNT-UI-STATE C2).
+  const metricSlot = metricToggle ? <React.Fragment key="metric">{metricToggle}</React.Fragment> : null;
+  const costSlot = costChip ? <React.Fragment key="cost">{costChip}</React.Fragment> : null;
+  const trailing = phone ? [metricSlot, costSlot] : [costSlot, metricSlot];
+  const period = props.showPeriod === false || phone ? null : (
+    <View style={styles.period}>
+      {periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : <SegmentedTabBar
+        role="radiogroup"
         testIDPrefix={`${props.testID}.period`}
         tabs={periodTabs}
-        activeTabId={page.period}
+        activeTabId={props.period.relative ?? null}
         onSelectTab={(period: UsagePeriod) => {
           void props.onPeriodChange(period);
         }}
@@ -215,68 +338,142 @@ export function UsageFilterBar(
         // translation ("Aujourd’hui") is never cut, and the bar wraps whole controls instead.
         segmentSizing="content"
         accessibilityLabel={t('usage.board.page.periodLabel')}
-      />
+      />}
     </View>
   );
-  if (phone)
-    return (
-      <View testID={props.testID} style={styles.phone}>
-        {period}
-        {/* One Filters chip, then Tokens/Cost and the cost basis: the row wraps rather than hiding the
-            basis select past the screen edge (a scroller clipped it mid-word at 390). */}
-        <View style={styles.phoneChips}>
-          {chips}
-          {trailing}
-        </View>
-      </View>
-    );
+  // One tree on every width: the bar recomposes by style and slot, and Tokens/Cost and the basis keep their place in it,
+  // so a chooser opened on one side of the phone breakpoint is still open on the other (HUNT-UI-STATE C2).
+  // A phone puts the period chooser, Filters, Tokens/Cost and the basis on one line, wrapping whole controls only in a
+  // long locale (lab uframe-Rp, USAGE-ACCEPT 1121 #14). A wide screen reads as two deliberate lines (acceptance r224 #49):
+  // the period and the page's lens (basis, Tokens/Cost) share the first, at its two edges; the scopes the widgets follow
+  // sit on the second, under the period. The bordered scope chips do not fit beside both at the settings pane's width,
+  // and a line decided by the layout never wraps one control at a time. The basis chip holds its width while its read
+  // is outstanding (it shows the basis in force), so nothing moves when the read answers.
+  const chipsRow = <View style={styles.chips}>{chips}</View>;
   return (
-    <View testID={props.testID} style={styles.bar}>
-      {period}
-      <View style={styles.rule} />
-      <View style={styles.chips}>{chips}</View>
-      <View style={styles.grow} />
-      {/* What the widgets show and in which money stay together on the trailing edge, even when the bar wraps. */}
-      <View style={styles.trailing}>{trailing}</View>
+    <View testID={props.testID} style={phone ? styles.phone : styles.bar}>
+      <View style={phone ? styles.phoneControls : styles.lens}>
+        {period}
+        {phone ? chipsRow : null}
+        {props.onMetricChange || costFilter ? <View testID={`${props.testID}.trailing`} style={phone ? styles.phoneTrailing : styles.trailing}>
+          {trailing}
+        </View> : null}
+      </View>
+      {!phone && filters.length > 0 ? chipsRow : null}
     </View>
   );
 }
 
 const SECTION_KEY = '\u0001';
+const ROOT_SCOPE_STEP_ID = 'usage-scope';
 
-/** Every scope as one section of the phone chooser; a row toggles exactly what its own chip would. */
+type UsageScopeSection = Readonly<{
+  id: string;
+  title: string;
+  options: readonly Readonly<{ id: string; label: string; subtitle?: string; icon?: React.ReactNode; accessory?: React.ReactNode }>[];
+  selectedIds: ReadonlySet<string>;
+  onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => unknown;
+  resultHint?: string;
+}>;
+
+/**
+ * One scope's sections in a chooser. Sources with apps leads with the exclusive Show choice, then that side's
+ * choices under their own title; Your apps ends with the one line saying the two are never added together.
+ */
+function usageFilterSections(filter: UsageWidgetPageFilter, choices: UsageScopeSection['options'], selectedIds: ReadonlySet<string>,
+  onChange: UsageScopeSection['onChange'], resultHint?: string): UsageScopeSection[] {
+  if (!filter.shown) return [{ id: filter.field, title: filter.title, options: choices, selectedIds, onChange, resultHint }];
+  const shownId = filter.shown === 'apps' ? USAGE_SOURCES_SHOW_APPS : USAGE_SOURCES_SHOW_AGENTS;
+  return [
+    { id: `${filter.field}.show`, title: t('usage.board.page.sourcesShow'),
+      options: filter.options.filter(option => option.section === 'show'), selectedIds: new Set([shownId]), onChange },
+    { id: filter.field, title: filter.shown === 'apps' ? t('usage.board.page.sourcesAppsTitle') : filter.title, options: choices, selectedIds, onChange,
+      resultHint: filter.shown === 'apps' ? t('usage.board.page.sourcesExclusive') : resultHint },
+  ];
+}
+
+/**
+ * A chooser's scope sections; a row toggles exactly what its own chip would. Given `scopes` (the phone's one Filters
+ * sheet), the chooser opens on one row per scope with its current value and pushes that scope's sections.
+ */
 function UsageScopeSections(props: Readonly<{
-  filters: readonly SelectionListFilter[];
-  onRequestClose: () => void;
+  sections?: readonly UsageScopeSection[];
+  scopes?: readonly Readonly<{ id: string; title: string; value: string; sections: readonly UsageScopeSection[] }>[];
+  onRequestClose: (callerContext?: ActionExecutorContext) => void;
+  onSourcesOpenChange?: (open: boolean) => void;
   maxHeight: number;
   testID: string;
 }>) {
-  const step = React.useMemo((): SelectionListStep => ({
-    id: 'usage-scope',
-    sections: props.filters.map(filter => ({
+  const step = React.useMemo((): SelectionListStep => {
+    const listed = (sections: readonly UsageScopeSection[]) => sections.map(section => ({
       kind: 'static' as const,
-      id: filter.id,
-      title: filter.label,
-      options: (filter.options ?? []).map(option => ({
-        id: `${filter.id}${SECTION_KEY}${option.id}`,
+      id: section.id,
+      title: section.title,
+      ...(section.resultHint ? { resultHint: section.resultHint } : {}),
+      options: section.options.map(option => ({
+        id: `${section.id}${SECTION_KEY}${option.id}`,
         label: option.label,
         ...(option.subtitle ? { subtitle: option.subtitle } : {}),
         ...(option.icon ? { icon: option.icon } : {}),
         ...(option.accessory ? { rightAccessory: option.accessory } : {}),
-        testID: `${props.testID}:${filter.id}:${option.id}`,
+        testID: `${props.testID}:${section.id}:${option.id}`,
       })),
-    })),
-  }), [props.filters, props.testID]);
-  const selectedIds = React.useMemo(() => new Set(props.filters.flatMap(filter =>
-    [...(filter.selectedIds ?? [])].map(id => `${filter.id}${SECTION_KEY}${id}`))), [props.filters]);
+    }));
+    if (!props.scopes) return { id: ROOT_SCOPE_STEP_ID, sections: listed(props.sections ?? []) };
+    // The search row carries the back chip of a pushed list (the shared header shows only with an input) and finds a
+    // machine or project among many.
+    const search = t('common.search');
+    return { id: ROOT_SCOPE_STEP_ID, inputPlaceholder: search, sections: [{ kind: 'static' as const, id: 'scopes', options: props.scopes.map(scope => ({
+      id: `scopes${SECTION_KEY}${scope.id}`,
+      label: scope.title,
+      subtitle: scope.value,
+      testID: `${props.testID}:open:${scope.id}`,
+      // The sheet is titled Filters already: the pushed list's back chip says Back, not the title again (78 N5).
+      openStep: { id: `${ROOT_SCOPE_STEP_ID}:${scope.id}`, title: scope.title, inputPlaceholder: search,
+        sections: listed(scope.sections) },
+    })) }] };
+  }, [props.sections, props.scopes, props.testID]);
+  const allSections = React.useMemo(() => [...(props.sections ?? []), ...(props.scopes ?? []).flatMap(scope => scope.sections)],
+    [props.sections, props.scopes]);
+  const selectedIds = React.useMemo(() => new Set(allSections
+    .flatMap(section => [...section.selectedIds].map(id => `${section.id}${SECTION_KEY}${id}`))), [allSections]);
+  // Follow the list's navigation. A Back remounts the root options after clearing
+  // the child's search, so restore the opener after that commit.
+  const [activeStepId, setActiveStepId] = React.useState(ROOT_SCOPE_STEP_ID);
+  const { onSourcesOpenChange } = props;
+  const sourcesOpen = activeStepId === `${ROOT_SCOPE_STEP_ID}:sources`;
+  React.useEffect(() => {
+    if (!sourcesOpen || !onSourcesOpenChange) return;
+    onSourcesOpenChange(true);
+    return () => onSourcesOpenChange(false);
+  }, [sourcesOpen, onSourcesOpenChange]);
+  const previousStepId = React.useRef(ROOT_SCOPE_STEP_ID);
+  const handleActiveStepChange = React.useCallback((activeStep: SelectionListStep) => {
+    setActiveStepId(activeStep.id);
+  }, []);
+  React.useEffect(() => {
+    const previous = previousStepId.current;
+    previousStepId.current = activeStepId;
+    if (Platform.OS !== 'web' || activeStepId !== ROOT_SCOPE_STEP_ID || previous === ROOT_SCOPE_STEP_ID) return;
+    const opener = props.scopes?.find(scope => previous === `${ROOT_SCOPE_STEP_ID}:${scope.id}`);
+    if (opener) document.getElementById(`${props.testID}:open:${opener.id}`)?.focus({ preventScroll: true });
+  }, [activeStepId, props.scopes, props.testID]);
+  const scopeDestinations = step.sections[0];
+  const activeScopeStep = scopeDestinations?.kind === 'static'
+    ? scopeDestinations.options.find(option => option.openStep?.id === activeStepId)?.openStep ?? null
+    : null;
   return (
     <SelectionList
       testID={`${props.testID}.list`}
+      currentUiContextCommandScope={`${props.testID}.filters`}
+      currentUiContextForegroundOverlay
       rootStep={step}
+      onActiveStepChange={props.scopes ? handleActiveStepChange : undefined}
+      syncActiveStep={props.scopes ? activeScopeStep : undefined}
       selection={{ kind: 'multiple', selectedIds }}
-      onSelect={(id: string) => {
-        const [field, option] = id.split(SECTION_KEY);
-        props.filters.find(filter => filter.id === field)?.onChange?.(option ?? '');
+      onSelect={(id, _option, callerContext, invocation) => {
+        const [section, option] = id.split(SECTION_KEY);
+        void allSections.find(candidate => candidate.id === section)?.onChange(option ?? '', callerContext, invocation);
       }}
       onRequestClose={props.onRequestClose}
       listAccessibilityLabel={t('usage.board.page.filtersLabel')}
@@ -287,36 +484,20 @@ function UsageScopeSections(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  bar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: theme.space.s10,
-    rowGap: theme.space.s8,
-    paddingVertical: theme.space.s4,
-  },
+  bar: { gap: theme.space.s8, paddingVertical: theme.space.s4 },
+  // The period at the start, the lens at the end; the period never shrinks under the lens.
+  lens: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s10, rowGap: theme.space.s8 },
   period: { flexShrink: 0 },
-  periodPhone: { alignSelf: 'stretch' },
-  rule: {
-    width: StyleSheet.hairlineWidth,
-    height: 20,
-    backgroundColor: theme.colors.border.default,
-  },
   chips: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: theme.space.s6,
   },
-  grow: { flexGrow: 1 },
   segment: { flexShrink: 0 },
-  trailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, marginLeft: 'auto' },
+  trailing: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, marginLeft: 'auto' },
   swatch: { width: 8, height: 8, borderRadius: 2 },
   phone: { gap: theme.space.s10 },
-  phoneChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: theme.space.s6,
-  },
+  phoneControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
+  phoneTrailing: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s6, marginLeft: 'auto' },
 }));

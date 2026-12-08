@@ -1,4 +1,5 @@
 import { createDeferred, renderHook } from '@/dev/testkit';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,23 +7,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-type MachineExternalSessionTakeoverStart =
-  typeof import('@/sync/ops/machineExternalSessions').machineExternalSessionTakeoverStart;
-type MachineExternalSessionTakeoverResponse = Awaited<ReturnType<MachineExternalSessionTakeoverStart>>;
-type MachineExternalSessionTakeoverMockResponse =
-  | Pick<Extract<MachineExternalSessionTakeoverResponse, { ok: true }>, 'ok'>
-  | Extract<MachineExternalSessionTakeoverResponse, { ok: false }>;
-type MachineExternalSessionTakeoverMock = (
-  ...args: Parameters<MachineExternalSessionTakeoverStart>
-) => Promise<MachineExternalSessionTakeoverMockResponse>;
-
-const machineExternalSessionTakeoverSpy = vi.hoisted(() =>
-  vi.fn<MachineExternalSessionTakeoverMock>(async () => ({ ok: true })),
-);
-const machineExternalSessionTakeoverPersistSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, converted: true })));
-const refreshSessionMessagesSpy = vi.hoisted(() => vi.fn(async () => {}));
-const refreshSessionsSpy = vi.hoisted(() => vi.fn(async () => {}));
-const randomUUIDSpy = vi.hoisted(() => vi.fn(() => 'takeover-idempotency-1'));
 const showExternalSessionTakeoverDialogSpy = vi.hoisted(() =>
   vi.fn<() => Promise<{
     action: 'direct' | 'persisted' | 'recheck' | null;
@@ -31,7 +15,6 @@ const showExternalSessionTakeoverDialogSpy = vi.hoisted(() =>
 );
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 
-let activeServerId = 'server-1';
 let activeAccountIsCurrent = true;
 const TARGET_DIRECTORY = '/local/selected/workspace';
 const TARGET_HOME_DIRECTORY = '/Users/tester';
@@ -54,28 +37,15 @@ vi.mock('@/text', async () => {
         translate: (key: string) => key,
     });
 });
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-  getActiveServerSnapshot: () => ({ serverId: activeServerId }),
-}));
 vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
   captureActiveServerAccountScopeCurrentness: () => ({
     isCurrent: () => activeAccountIsCurrent,
     onRetire: () => ({ dispose() {} }),
   }),
 }));
-vi.mock('@/sync/ops/machineExternalSessions', () => ({
-  machineExternalSessionTakeoverStart: machineExternalSessionTakeoverSpy,
-  machineExternalSessionTakeoverPersist: machineExternalSessionTakeoverPersistSpy,
-}));
-vi.mock('@/sync/sync', () => ({
-  sync: {
-    refreshSessionMessages: refreshSessionMessagesSpy,
-    refreshSessions: refreshSessionsSpy,
-  },
-}));
-vi.mock('@/platform/randomUUID', () => ({
-  randomUUID: randomUUIDSpy,
-}));
+const requests = installSessionActionRpcBoundary(() => {
+  throw new Error('Invalidated takeover intent reached the Machine');
+});
 
 type HookValue = ReturnType<typeof import('./useExternalSessionTakeover')['useExternalSessionTakeover']>;
 type ExternalSessionRuntimeLike = Parameters<typeof import('./useExternalSessionTakeover')['useExternalSessionTakeover']>[0]['externalSessionRuntime'];
@@ -155,18 +125,8 @@ describe('useExternalSessionTakeover', () => {
   };
 
   beforeEach(() => {
-    activeServerId = 'server-1';
     activeAccountIsCurrent = true;
-    machineExternalSessionTakeoverSpy.mockReset();
-    machineExternalSessionTakeoverPersistSpy.mockReset();
-    machineExternalSessionTakeoverSpy.mockResolvedValue({ ok: true });
-    machineExternalSessionTakeoverPersistSpy.mockResolvedValue({ ok: true, converted: true });
-    refreshSessionMessagesSpy.mockReset();
-    refreshSessionMessagesSpy.mockResolvedValue(undefined);
-    refreshSessionsSpy.mockReset();
-    refreshSessionsSpy.mockResolvedValue(undefined);
-    randomUUIDSpy.mockReset();
-    randomUUIDSpy.mockReturnValue('takeover-idempotency-1');
+    requests.length = 0;
     showExternalSessionTakeoverDialogSpy.mockReset();
     showExternalSessionTakeoverDialogSpy.mockResolvedValue({ action: null });
     modalAlertSpy.mockReset();
@@ -176,200 +136,20 @@ describe('useExternalSessionTakeover', () => {
     vi.clearAllMocks();
   });
 
-  it('uses the owning session server when footer takeover is requested after an active-server switch', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const accountLifetime = {
-      scope: { serverId: 'server-owned', accountId: 'account-owned' },
-      isCurrent: () => true,
-      onRetire: () => ({ dispose() {} }),
-    };
-    const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-owned' }, accountLifetime);
-
-    activeServerId = 'server-2';
-    await act(async () => {
-      await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
-    });
-
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith(
-      {
-        machineId: 'machine-1',
-        request: expect.objectContaining({
-          sessionId: 's1',
-          targetStorageMode: 'external-linked',
-          targetDirectory: TARGET_DIRECTORY,
-        }),
-      },
-      { serverId: 'server-owned', accountLifetime, signal: expect.any(AbortSignal) },
-    );
-    await harness.unmount();
-  });
-
-  it('uses the runtime-provided session server id for takeover requests', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-runtime' });
-
-    await act(async () => {
-      await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
-    });
-
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith(
-      {
-        machineId: 'machine-1',
-        request: expect.objectContaining({
-          sessionId: 's1',
-          targetStorageMode: 'external-linked',
-        }),
-      },
-      { serverId: 'server-runtime', signal: expect.any(AbortSignal) },
-    );
-    await harness.unmount();
-  });
-
   it('does not fall back to the focused Account when the owning session lifetime is unavailable', async () => {
+    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: TARGET_DIRECTORY });
     const harness = await renderHarness({ externalSessionLink, status, refreshNow: async () => status, sessionServerId: 'server-owned' }, null);
     let accepted = true;
     await act(async () => {
-      accepted = await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
+      accepted = await harness.getCurrent().requestTakeoverPreflight();
     });
     expect(accepted).toBe(false);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    await harness.unmount();
-  });
-
-  it('refreshes the session summary after direct takeover so immediate sends see the owned runtime state', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-runtime' });
-
-    await act(async () => {
-      await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
-    });
-
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith(
-      {
-        machineId: 'machine-1',
-        request: expect.objectContaining({
-          sessionId: 's1',
-          targetStorageMode: 'external-linked',
-        }),
-      },
-      { serverId: 'server-runtime', signal: expect.any(AbortSignal) },
-    );
-    expect(refreshSessionsSpy).toHaveBeenCalledTimes(1);
-    expect(refreshSessionMessagesSpy).toHaveBeenCalledWith('s1');
-    await harness.unmount();
-  });
-
-  it('starts persisted takeover with public link intent and no private generations', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const harness = await renderHarness({
-      externalSessionLink,
-      status,
-      refreshNow,
-      sessionServerId: 'server-runtime',
-    });
-
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeover('persisted', TARGET_DIRECTORY);
-    });
-
-    expect(ready).toBe(true);
-    expect(machineExternalSessionTakeoverPersistSpy).toHaveBeenCalledWith({
-      machineId: 'machine-1',
-      request: {
-        v: 1,
-        idempotencyKey: 'takeover-idempotency-1',
-        sessionId: 's1',
-        source: {
-          machineId: 'machine-1',
-          remoteSessionId: 'vendor-session-1',
-          qualifiedIdentity: externalSessionLink.qualifiedIdentity,
-          linkGeneration: '1000',
-        },
-        plan: 'takeover',
-        targetStorageMode: 'persisted',
-        targetDirectory: TARGET_DIRECTORY,
-        targetRuntimeMode: 'terminal',
-      },
-    }, { serverId: 'server-runtime', signal: expect.any(AbortSignal) });
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).not.toHaveBeenCalled();
-    await harness.unmount();
-  });
-
-  it('keeps an idempotency key only for an outcome-uncertain retry of the exact takeover intent', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const harness = await renderHarness({
-      externalSessionLink,
-      status,
-      refreshNow,
-      sessionServerId: 'server-runtime',
-    });
-    randomUUIDSpy
-      .mockReturnValueOnce('attempt-a')
-      .mockReturnValueOnce('attempt-b')
-      .mockReturnValueOnce('attempt-c')
-      .mockReturnValueOnce('attempt-d')
-      .mockReturnValueOnce('attempt-e');
-    machineExternalSessionTakeoverSpy
-      .mockResolvedValueOnce({ ok: true })
-      .mockResolvedValueOnce({
-        ok: false,
-        error: { code: 'internal_error', message: 'typed failure' },
-      })
-      .mockResolvedValueOnce({ ok: true })
-      .mockRejectedValueOnce(new Error('transport outcome uncertain'))
-      .mockResolvedValueOnce({ ok: true })
-      .mockResolvedValueOnce({ ok: true });
-
-    await act(async () => {
-      await harness.getCurrent().requestTakeover('direct', '/work/repo');
-      await harness.getCurrent().requestTakeover('direct', '/work/repo');
-      await harness.getCurrent().requestTakeover('direct', '/work/repo');
-      await harness.getCurrent().requestTakeover('direct', '/work/repo ');
-      await harness.getCurrent().requestTakeover('direct', '/work/repo ');
-      await harness.getCurrent().requestTakeover('direct', '/work/other-repo');
-    });
-
-    expect(machineExternalSessionTakeoverSpy.mock.calls.map(([input]) => ({
-      idempotencyKey: input.request.idempotencyKey,
-      targetDirectory: input.request.targetDirectory,
-    }))).toEqual([
-      { idempotencyKey: 'attempt-a', targetDirectory: '/work/repo' },
-      { idempotencyKey: 'attempt-b', targetDirectory: '/work/repo' },
-      { idempotencyKey: 'attempt-c', targetDirectory: '/work/repo' },
-      { idempotencyKey: 'attempt-d', targetDirectory: '/work/repo ' },
-      { idempotencyKey: 'attempt-d', targetDirectory: '/work/repo ' },
-      { idempotencyKey: 'attempt-e', targetDirectory: '/work/other-repo' },
-    ]);
-    await harness.unmount();
-  });
-
-  it('preserves selected target path bytes after home-directory expansion', async () => {
-    const refreshNow = vi.fn(async () => status);
-    const harness = await renderHarness({
-      externalSessionLink,
-      status,
-      refreshNow,
-      sessionServerId: 'server-runtime',
-    });
-
-    await act(async () => {
-      await harness.getCurrent().requestTakeover('direct', '~/repo ');
-    });
-
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({
-          targetDirectory: '/Users/tester/repo ',
-        }),
-      }),
-      { serverId: 'server-runtime', signal: expect.any(AbortSignal) },
-    );
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
   it('fails persisted takeover before RPC when the public link identity is incomplete', async () => {
+    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'persisted', targetDirectory: TARGET_DIRECTORY });
     const refreshNow = vi.fn(async () => status);
     const harness = await renderHarness({
       externalSessionLink: {
@@ -383,11 +163,10 @@ describe('useExternalSessionTakeover', () => {
 
     let ready = true;
     await act(async () => {
-      ready = await harness.getCurrent().requestTakeover('persisted', TARGET_DIRECTORY);
+      ready = await harness.getCurrent().requestTakeoverPreflight();
     });
 
     expect(ready).toBe(false);
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'chatFooter.externalSessionStatusUnavailable',
@@ -395,62 +174,22 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
-  it('re-checks direct-session status before manual takeover after a server switch', async () => {
+  it('re-checks direct-session status before manual takeover when the cached source was online', async () => {
     const refreshNow = vi.fn(async () => ({
       ...status,
       machineOnline: false,
     }));
     const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-owned' });
 
-    activeServerId = 'server-2';
     let ready = true;
     await act(async () => {
-      ready = await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
+      ready = await harness.getCurrent().requestTakeoverPreflight();
     });
 
     expect(ready).toBe(false);
     expect(refreshNow).toHaveBeenCalledTimes(1);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'chatFooter.externalSessionMachineOffline');
-    await harness.unmount();
-  });
-
-  it('uses the owning session server when send takeover is confirmed after an active-server switch', async () => {
-    const refreshNow = vi.fn(async () => status);
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
-    });
-    const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-owned' });
-
-    activeServerId = 'server-2';
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().ensureReadyForSend();
-    });
-
-    expect(ready).toBe(false);
-    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith({
-      canTakeOverDirect: true,
-      canTakeOverPersist: true,
-      target: {
-        machineId: 'machine-1',
-        machineHomeDir: TARGET_HOME_DIRECTORY,
-        initialDirectory: TARGET_DIRECTORY,
-        machinePlatform: 'darwin',
-        serverId: 'server-owned',
-      },
-    });
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith(
-      {
-        machineId: 'machine-1',
-        request: expect.objectContaining({
-          sessionId: 's1',
-          targetStorageMode: 'external-linked',
-        }),
-      },
-      { serverId: 'server-owned', signal: expect.any(AbortSignal) },
-    );
     await harness.unmount();
   });
 
@@ -481,8 +220,7 @@ describe('useExternalSessionTakeover', () => {
       },
     });
     expect(modalAlertSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -503,8 +241,7 @@ describe('useExternalSessionTakeover', () => {
       'common.error',
       'chatFooter.externalSessionTakeoverBlocked',
     );
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -578,77 +315,15 @@ describe('useExternalSessionTakeover', () => {
       'common.error',
       'chatFooter.externalSessionStatusUnavailable',
     );
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
-  it('reports a post-confirmation status refresh that returns no status instead of closing silently', async () => {
-    // Preflight succeeds, the user confirms a mode and directory, then the
-    // fail-closed re-read inside requestTakeover returns typed null. A silent
-    // `false` would read as a dead button after an explicit choice.
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockResolvedValueOnce(null);
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
-    });
-    const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
-
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeoverPreflight();
-    });
-
-    expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      'chatFooter.externalSessionStatusUnavailable',
-    );
-    await harness.unmount();
-  });
-
-  it('reports a post-confirmation status refresh that throws without leaking the read error', async () => {
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockRejectedValueOnce(new Error('socket closed during revalidation'));
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
-    });
-    const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
-
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeoverPreflight();
-    });
-
-    expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      'chatFooter.externalSessionStatusUnavailable',
-    );
-    await harness.unmount();
-  });
-
-  it('keeps a post-confirmation refresh failure silent once the Account or link is no longer current', async () => {
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockImplementationOnce(async () => {
-        // The Account retires while the fail-closed re-read is in flight.
-        activeAccountIsCurrent = false;
-        return null;
-      });
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
+  it('drops a confirmation if its Account retires while the dialog is open', async () => {
+    const refreshNow = vi.fn(async () => status);
+    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(async () => {
+      activeAccountIsCurrent = false;
+      return { action: 'direct', targetDirectory: TARGET_DIRECTORY };
     });
     const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
 
@@ -656,9 +331,8 @@ describe('useExternalSessionTakeover', () => {
       await harness.getCurrent().requestTakeoverPreflight();
     });
 
-    expect(refreshNow).toHaveBeenCalledTimes(2);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(refreshNow).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     await harness.unmount();
   });
@@ -693,8 +367,7 @@ describe('useExternalSessionTakeover', () => {
     });
 
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -737,8 +410,7 @@ describe('useExternalSessionTakeover', () => {
     });
 
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -792,10 +464,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(refreshSessionMessagesSpy).not.toHaveBeenCalled();
-    expect(refreshSessionsSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -830,8 +499,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -852,8 +520,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -879,8 +546,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
   });
 
   it('blocks a stale send-status failure without presenting an alert after unmount', async () => {
@@ -907,8 +573,7 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(false);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
   });
 
   it('suppresses a late terminal-auth rejection after the external link is replaced', async () => {
@@ -941,8 +606,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -963,8 +627,7 @@ describe('useExternalSessionTakeover', () => {
 
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -992,8 +655,7 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(false);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
   });
 
   it('does not present takeover UI when a successful send status refresh belongs to a replaced link', async () => {
@@ -1028,37 +690,30 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(false);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
-  it('does not start takeover when its confirmation refresh resolves for a replaced link', async () => {
-    const confirmationRefresh = createDeferred<NonNullable<ExternalSessionRuntimeLike['status']>>();
-    const confirmationReadStarted = createDeferred<void>();
-    let refreshCount = 0;
-    const refreshNow = vi.fn(async () => {
-      refreshCount += 1;
-      if (refreshCount === 1) return status;
-      confirmationReadStarted.resolve();
-      return await confirmationRefresh.promise;
-    });
+  it('does not start takeover when its dialog confirms a replaced link', async () => {
+    const choice = createDeferred<{ action: 'direct'; targetDirectory: string }>();
+    const dialogOpened = createDeferred<void>();
+    const refreshNow = vi.fn(async () => status);
     const firstRuntime = {
       externalSessionLink,
       status: null,
       refreshNow,
       sessionServerId: 'server-owned',
     };
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
+    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(async () => {
+      dialogOpened.resolve();
+      return await choice.promise;
     });
     const harness = await renderHarness(firstRuntime);
 
     let readyForSend: Promise<boolean> | null = null;
     await act(async () => {
       readyForSend = harness.getCurrent().ensureReadyForSend();
-      await confirmationReadStarted.promise;
+      await dialogOpened.promise;
     });
     await harness.rerender({
       ...firstRuntime,
@@ -1070,34 +725,30 @@ describe('useExternalSessionTakeover', () => {
     });
 
     if (!readyForSend) {
-      throw new Error('The takeover confirmation refresh did not start');
+      throw new Error('The takeover dialog did not open');
     }
     const pendingReadyForSend = readyForSend;
 
     let ready = true;
     await act(async () => {
-      confirmationRefresh.resolve(status);
+      choice.resolve({ action: 'direct', targetDirectory: TARGET_DIRECTORY });
       ready = await pendingReadyForSend;
     });
 
     expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
+    expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledTimes(1);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(refreshSessionMessagesSpy).not.toHaveBeenCalled();
-    expect(refreshSessionsSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
-  it('re-checks direct-session status before prompting for send takeover after a server switch', async () => {
+  it('re-checks direct-session status before prompting for send takeover when the cached source was online', async () => {
     const refreshNow = vi.fn(async () => ({
       ...status,
       runnerActive: true,
     }));
     const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-owned' });
 
-    activeServerId = 'server-2';
     let ready = false;
     await act(async () => {
       ready = await harness.getCurrent().ensureReadyForSend();
@@ -1106,7 +757,7 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(true);
     expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     await harness.unmount();
   });
 
@@ -1124,10 +775,7 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(false);
     expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(refreshSessionMessagesSpy).not.toHaveBeenCalled();
-    expect(refreshSessionsSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'chatFooter.externalSessionStatusUnavailable',
@@ -1147,10 +795,7 @@ describe('useExternalSessionTakeover', () => {
     expect(ready).toBe(false);
     expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(refreshSessionMessagesSpy).not.toHaveBeenCalled();
-    expect(refreshSessionsSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'chatFooter.externalSessionStatusUnavailable',
@@ -1170,7 +815,7 @@ describe('useExternalSessionTakeover', () => {
 
     let ready = true;
     await act(async () => {
-      const pending = harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
+      const pending = harness.getCurrent().requestTakeoverPreflight();
       await Promise.resolve();
       activeAccountIsCurrent = false;
       statusRead.resolve(status);
@@ -1178,10 +823,7 @@ describe('useExternalSessionTakeover', () => {
     });
 
     expect(ready).toBe(false);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(refreshSessionsSpy).not.toHaveBeenCalled();
-    expect(refreshSessionMessagesSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     await harness.unmount();
   });
@@ -1207,29 +849,9 @@ describe('useExternalSessionTakeover', () => {
 
     expect(ready).toBe(false);
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     await harness.unmount();
   });
 
-  it('keeps an accepted takeover accepted when best-effort projection refresh fails', async () => {
-    const refreshNow = vi.fn(async () => status);
-    refreshSessionsSpy.mockRejectedValue(new Error('projection refresh unavailable'));
-    const harness = await renderHarness({
-      externalSessionLink,
-      status,
-      refreshNow,
-      sessionServerId: 'server-runtime',
-    });
-
-    let ready = false;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeover('direct', TARGET_DIRECTORY);
-    });
-
-    expect(ready).toBe(true);
-    expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledTimes(1);
-    expect(modalAlertSpy).not.toHaveBeenCalled();
-    await harness.unmount();
-  });
 });

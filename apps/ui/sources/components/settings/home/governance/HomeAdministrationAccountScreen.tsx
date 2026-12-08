@@ -26,6 +26,7 @@ import { Modal } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import {
     resolveHomeAccountAdministrationActions,
+    resolveHomePublicProfileModeration,
     type HomeAccountActionAvailability,
 } from '@/sync/domains/home/governance/homeAccountAdministration';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -33,6 +34,8 @@ import {
     deleteHomeAccount,
     disableHomeAccount,
     enableHomeAccount,
+    moderateHomePublicProfile,
+    reclaimHomePublicProfileHandle,
     setHomeAccountRole,
     signOutHomeAccountEverywhere,
     type HomeGovernanceMutationOutcome,
@@ -41,7 +44,9 @@ import { t } from '@/text';
 
 import { HomeActivityRow } from './HomeAdministrationActivityScreen';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
-import { HomeConsoleBackScope } from './HomeConsoleNavigation';
+import { HomeBillingPersonSection } from './billing/HomeBillingPersonSection';
+import { HomeConsoleBackScope, useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeAdministrationPeoplePath, homeAdministrationPersonActivityPath } from './homeAdministrationRoutes';
 import {
@@ -55,7 +60,7 @@ const TEAM_MARK_SIZE = 28;
 
 type PendingAction = Readonly<
     | { kind: 'role'; role: HomeRoleV1 }
-    | { kind: 'disable' | 'enable' | 'delete' | 'signOutEverywhere' }
+    | { kind: 'disable' | 'enable' | 'delete' | 'signOutEverywhere' | 'restrictProfile' | 'restoreProfile' | 'reclaimHandle' }
 >;
 
 /** The reason an entitled-but-blocked action gives instead of an inert control. */
@@ -77,6 +82,12 @@ function pendingActionLabel(action: PendingAction): string {
             return t('homeGovernance.deleteAccount');
         case 'signOutEverywhere':
             return t('homeGovernance.person.signOutEverywhereDone');
+        case 'restrictProfile':
+            return t('homeGovernance.person.publicProfileRestrictedDone');
+        case 'restoreProfile':
+            return t('homeGovernance.person.publicProfileRestoredDone');
+        case 'reclaimHandle':
+            return t('homeGovernance.person.publicProfileReclaimedDone');
     }
 }
 
@@ -103,8 +114,11 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
     const { context, detail, onChanged } = props;
     const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null);
     const operationInFlightRef = React.useRef(false);
+    const reclaimDraftRef = React.useRef({ reason: '', notice: '' });
     const busy = pendingAction !== null;
     const labelMethods = useMethodLabels(context);
+    // A person's billing is the Billing page's data: it shows by that page's rule (a Home that sells plans, its owners).
+    const billing = isHomeConsoleDestinationAvailable('billing', context.projection, useHomeConsoleFeatures(context.scope.serverId));
 
     const actions = React.useMemo(() => resolveHomeAccountAdministrationActions({
         target: detail,
@@ -151,7 +165,9 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 return outcome;
             }
             if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return outcome;
-            const notice = homeGovernanceFailureNotice(outcome.failure);
+            const accountAction = action.kind === 'signOutEverywhere' || action.kind === 'disable' || action.kind === 'enable'
+                ? action.kind : undefined;
+            const notice = homeGovernanceFailureNotice(outcome.failure, { effect: 'write', accountAction });
             await Modal.alertAsync(notice.title, notice.body);
             // The refusal is itself evidence this Home moved under us.
             context.refresh();
@@ -185,6 +201,55 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
         );
     }, [runForCapturedAccount, detail]);
 
+    /** Asks for the audited reason first; a cancelled or blank reason sends nothing. */
+    const moderateProfile = React.useCallback(async (operation: 'restrict' | 'restore') => {
+        if (operationInFlightRef.current) return;
+        const restricting = operation === 'restrict';
+        const reason = (await Modal.prompt(
+            restricting
+                ? t('homeGovernance.person.publicProfileRestrictTitle', { account: name })
+                : t('homeGovernance.person.publicProfileRestoreTitle', { account: name }),
+            restricting
+                ? t('homeGovernance.person.publicProfileRestrictBody')
+                : t('homeGovernance.person.publicProfileRestoreBody'),
+            {
+                placeholder: t('homeGovernance.person.publicProfileReason'),
+                confirmText: restricting
+                    ? t('homeGovernance.person.publicProfileRestrictAction')
+                    : t('homeGovernance.person.publicProfileRestoreAction'),
+            },
+        ))?.trim();
+        if (!reason) return;
+        await runForCapturedAccount(
+            { kind: restricting ? 'restrictProfile' : 'restoreProfile' },
+            (scope) => moderateHomePublicProfile({ scope, accountId: detail.accountId, operation, reason }),
+        );
+    }, [runForCapturedAccount, detail.accountId, name]);
+
+    const reclaimHandle = React.useCallback(async () => {
+        const username = detail.profile.username;
+        if (operationInFlightRef.current || !username) return;
+        const title = t('homeGovernance.person.publicProfileReclaimTitle', { username });
+        const reason = (await Modal.prompt(title, t('homeGovernance.person.publicProfileReclaimReasonBody'), {
+            placeholder: t('homeGovernance.person.publicProfileReason'),
+            defaultValue: reclaimDraftRef.current.reason,
+            confirmText: t('common.continue'),
+        }))?.trim();
+        if (!reason) return;
+        reclaimDraftRef.current.reason = reason;
+        const notice = (await Modal.prompt(title, t('homeGovernance.person.publicProfileReclaimNoticeBody'), {
+            placeholder: t('homeGovernance.person.publicProfileReclaimNotice'),
+            defaultValue: reclaimDraftRef.current.notice,
+            confirmText: t('homeGovernance.person.publicProfileReclaim'),
+        }))?.trim();
+        if (!notice) return;
+        reclaimDraftRef.current.notice = notice;
+        const outcome = await runForCapturedAccount({ kind: 'reclaimHandle' }, scope => reclaimHomePublicProfileHandle({
+            scope, accountId: detail.accountId, username, reason, notice,
+        }));
+        if (outcome?.kind === 'succeeded') reclaimDraftRef.current = { reason: '', notice: '' };
+    }, [detail.accountId, detail.profile.username, runForCapturedAccount]);
+
     const confirmSignOutEverywhere = React.useCallback(() => {
         void runForCapturedAccount(
             { kind: 'signOutEverywhere' },
@@ -210,30 +275,25 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
         const outcome = await runForCapturedAccount(
             { kind: 'delete' },
             async (scope, target) => {
-                const abort = new AbortController();
-                const retirement = target.onRetire(() => abort.abort());
                 let managedResourceDispositions: readonly ManagedResourceDispositionV1[] | undefined;
-                try {
-                    while (target.isCurrent() && !abort.signal.aborted) {
-                        const result = await deleteHomeAccount({ scope, accountId: detail.accountId, signal: abort.signal,
-                            ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
-                            ...(context.requestApproval ? { onApprovalPending: context.requestApproval } : {}),
-                        });
-                        if (!target.isCurrent() || abort.signal.aborted) return null;
-                        if (result.kind !== 'failed') return result;
-                        const review = HomeGovernanceErrorV1Schema.safeParse(result.failure.details);
-                        if (!review.success || review.data.error !== 'account_erasure_managed_resources_review_required') return result;
-                        const resources = review.data.resources;
-                        let reviewed: readonly ManagedResourceDispositionV1[] | null = null;
-                        const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
-                            reviewed = await reviewManagedResourceRemoval(resources);
-                            return reviewed !== null;
-                        });
-                        if (!current || !reviewed) return null;
-                        managedResourceDispositions = reviewed;
-                    }
-                    return null;
-                } finally { retirement.dispose(); }
+                while (target.isCurrent()) {
+                    const result = await deleteHomeAccount({ scope, accountId: detail.accountId,
+                        ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
+                        ...(context.requestApproval ? { onApprovalPending: context.requestApproval } : {}),
+                    });
+                    if (result.kind !== 'failed') return result;
+                    const review = HomeGovernanceErrorV1Schema.safeParse(result.failure.details);
+                    if (!review.success || review.data.error !== 'account_erasure_managed_resources_review_required') return result;
+                    const resources = review.data.resources;
+                    let reviewed: readonly ManagedResourceDispositionV1[] | null = null;
+                    const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
+                        reviewed = await reviewManagedResourceRemoval(resources);
+                        return reviewed !== null;
+                    });
+                    if (!current || !reviewed) return null;
+                    managedResourceDispositions = reviewed;
+                }
+                return null;
             },
         );
         // Only a finished deletion removes the person this page is about.
@@ -246,6 +306,10 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
         ? t('homeGovernance.retryDeletion')
         : t('homeGovernance.deleteAccount');
 
+    const publicProfile = resolveHomePublicProfileModeration({
+        target: detail,
+        mutationsAvailable: context.mutationsAvailable,
+    });
     const now = Date.now();
     const methodLabels = labelMethods(detail.authentication.usableMethodIds);
     const providerLabels = labelMethods(detail.authentication.linkedProviderIds);
@@ -258,7 +322,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 testID="home-account-header"
                 alwaysShowTitle
                 title={name}
-                leading={<Avatar id={detail.accountId} size={44} imageUrl={detail.profile.avatarUrl ?? null} />}
+                leading={<Avatar id={detail.accountId} size={44} imageUrl={detail.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
                 meta={[
                     ...(person.hint ? [{ key: 'hint', text: person.hint }] : []),
                     ...(detail.profile.username ? [{ key: 'username', text: `@${detail.profile.username}` }] : []),
@@ -301,6 +365,16 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
+            {billing ? (
+                <HomeBillingPersonSection
+                    scope={context.scope}
+                    accountId={detail.accountId}
+                    name={name}
+                    avatarUrl={detail.profile.avatarUrl ?? null}
+                    {...(context.requestApproval ? { requestApproval: context.requestApproval } : {})}
+                />
+            ) : null}
+
             <ItemGroup title={t('homeGovernance.person.signIn')} description={t('homeGovernance.person.signInDescription')}>
                 <Item
                     testID="home-account-sign-in-email"
@@ -340,7 +414,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                             team.status === 'suspended' ? t('homeGovernance.person.teamSuspended') : null,
                             team.archived ? t('homeGovernance.person.teamArchived') : null,
                         ].filter((part): part is string => part !== null).join(' · ')}
-                        icon={<Avatar id={team.teamId} square size={TEAM_MARK_SIZE} />}
+                        icon={<Avatar id={team.teamId} square size={TEAM_MARK_SIZE} monogram={team.name} />}
                         onPress={() => router.push(teamDetailPath({ serverId: context.scope.serverId, teamId: team.teamId }) as never)}
                     />
                 ))}
@@ -393,6 +467,90 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 ) : null}
             </ItemGroup>
 
+            {publicProfile.state === 'hidden' ? null : (
+                <ItemGroup
+                    title={t('homeGovernance.person.publicProfile')}
+                    description={t('homeGovernance.person.publicProfileDescription')}
+                >
+                    {publicProfile.state === 'unavailable' ? (
+                        <Item
+                            testID="home-account-public-profile-unavailable"
+                            title={t('homeGovernance.person.publicProfileUnavailable')}
+                            subtitle={homeActionUnavailableReasonLabel(publicProfile.reason)}
+                            subtitleLines={0}
+                            showChevron={false}
+                            mode="info"
+                        />
+                    ) : null}
+                    {publicProfile.state === 'available' && !detail.publicProfile?.restricted ? (
+                        <Item
+                            testID="home-account-public-profile-restrict-row"
+                            title={t('homeGovernance.person.publicProfileRestrict')}
+                            subtitle={t('homeGovernance.person.publicProfileRestrictDescription')}
+                            subtitleLines={0}
+                            showChevron={false}
+                            mode="info"
+                            accessoryLayout="adaptive"
+                            rightElement={(
+                                <RoundButton
+                                    testID="home-account-public-profile-restrict"
+                                    size="small"
+                                    display="secondary"
+                                    title={t('homeGovernance.person.publicProfileRestrictAction')}
+                                    disabled={busy}
+                                    loading={pendingAction?.kind === 'restrictProfile'}
+                                    onPress={busy ? undefined : () => { void moderateProfile('restrict'); }}
+                                />
+                            )}
+                        />
+                    ) : null}
+                    {publicProfile.state === 'available' && detail.publicProfile?.restricted ? (
+                        <Item
+                            testID="home-account-public-profile-restore-row"
+                            title={t('homeGovernance.person.publicProfileRestore')}
+                            subtitle={t('homeGovernance.person.publicProfileRestoreDescription')}
+                            subtitleLines={0}
+                            showChevron={false}
+                            mode="info"
+                            accessoryLayout="adaptive"
+                            rightElement={(
+                                <RoundButton
+                                    testID="home-account-public-profile-restore"
+                                    size="small"
+                                    display="secondary"
+                                    title={t('homeGovernance.person.publicProfileRestoreAction')}
+                                    disabled={busy}
+                                    loading={pendingAction?.kind === 'restoreProfile'}
+                                    onPress={busy ? undefined : () => { void moderateProfile('restore'); }}
+                                />
+                            )}
+                        />
+                    ) : null}
+                    {publicProfile.state === 'available' && detail.profile.username ? (
+                        <Item
+                            testID="home-account-public-profile-reclaim-row"
+                            title={t('homeGovernance.person.publicProfileReclaim')}
+                            subtitle={t('homeGovernance.person.publicProfileReclaimDescription', { username: detail.profile.username })}
+                            subtitleLines={0}
+                            showChevron={false}
+                            mode="info"
+                            accessoryLayout="adaptive"
+                            rightElement={(
+                                <RoundButton
+                                    testID="home-account-public-profile-reclaim"
+                                    size="small"
+                                    display="secondary"
+                                    title={t('homeGovernance.person.publicProfileReclaim')}
+                                    disabled={busy}
+                                    loading={pendingAction?.kind === 'reclaimHandle'}
+                                    onPress={busy ? undefined : () => { void reclaimHandle(); }}
+                                />
+                            )}
+                        />
+                    ) : null}
+                </ItemGroup>
+            )}
+
             <ItemGroup
                 title={t('homeGovernance.person.recentActivity')}
                 action={detail.recentEvents.length > 0 ? (
@@ -427,7 +585,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     <SectionButtonRow
                         footnote={accessActions.map(unavailableReason)
                             .find((reason): reason is string => reason !== undefined)
-                            ?? t('homeGovernance.person.dangerFootnote')}
+                            ?? (billing ? t('homeGovernance.billing.person.dangerFootnote') : t('homeGovernance.person.dangerFootnote'))}
                         trailing={actions.delete.state === 'available' ? (
                             <RoundButton
                                 testID="home-account-delete"

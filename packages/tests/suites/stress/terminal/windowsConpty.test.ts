@@ -28,13 +28,12 @@ function createWindowsPtyProvider(): PtyProvider {
 }
 
 describe('stress: terminal Windows/ConPTY fallback diagnostics', () => {
-  it('keeps the canonical daemon stream legacy-only when Windows raw byte fidelity is unavailable', () => {
+  it('keeps the canonical daemon stream legacy-only when Windows raw byte fidelity is unavailable', async () => {
     const manager = createTerminalPtySessionManager({
       ptyProvider: createWindowsPtyProvider(),
       config: {
         bufferMaxBytes: 64 * 1024,
         bufferMaxEvents: 32,
-        bufferRetentionMs: 60_000,
         urlParseBufferLimit: 8 * 1024,
         maxWriteChunkBytes: 64 * 1024,
         defaultCols: 80,
@@ -45,7 +44,7 @@ describe('stress: terminal Windows/ConPTY fallback diagnostics', () => {
     });
 
     try {
-      const ensured = manager.ensure({ terminalKey: 'windows-terminal', cwd: 'C:\\workspace' });
+      const ensured = await manager.ensure({ terminalKey: 'windows-terminal', cwd: 'C:\\workspace' });
       expect(ensured.ok).toBe(true);
       if (!ensured.ok) throw new Error('expected Windows terminal');
 

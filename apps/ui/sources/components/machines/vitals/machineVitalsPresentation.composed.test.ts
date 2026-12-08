@@ -9,6 +9,8 @@ import type {
 import { downsampleMachineVitalsHistory } from '../../../../../cli/src/daemon/vitals/history/downsample';
 
 import {
+  buildMachineServiceTimeline,
+  resolveMachineServiceUsageScales,
   buildMachineVitalsTimeline,
   formatMachinePartOfWhole,
   resolveMachineCoreCount,
@@ -99,6 +101,43 @@ describe('history maxima', () => {
 });
 
 describe('the Overview state (lab rv OS 1–6)', () => {
+  it('uses the same recovered reader availability as summaries while an older failure publication is held', () => {
+    const failing: MachinePublishedResourceSummaryV1 = {
+      v: 1, attention: calm, host,
+      vitals: { state: 'unavailable', since: 42, reason: 'reader_failed' },
+    };
+    const recovered = sample(90);
+    expect(selectMachineVitalsOverviewView({ online: true, published: failing,
+      state: { status: 'ready', snapshot: snapshot(recovered), stale: false },
+    })).toEqual({ kind: 'ready', sample: recovered, freshness: 'live' });
+    // A failure after the held observation remains a genuine unavailable state.
+    expect(selectMachineVitalsOverviewView({ online: true, published: failing,
+      state: { status: 'ready', snapshot: snapshot(sample(1)), stale: false },
+    })).toEqual({ kind: 'unavailable', since: 42, reason: 'reader_failed' });
+  });
+  it('says monitoring is Off instead of loading, zero or unavailable, and keeps what was read before as of its time', () => {
+    const held = sample(1);
+    // Nothing read yet: Off, never a skeleton waiting for a sample that will not come.
+    expect(selectMachineVitalsOverviewView({ online: true, published: reporting, monitoring: 'off',
+      state: { status: 'loading', snapshot: null, stale: false },
+    })).toEqual({ kind: 'monitoring_off', sample: null });
+    // Read before it was turned off: kept, and labelled as from before rather than live.
+    expect(selectMachineVitalsOverviewView({ online: true, published: reporting, monitoring: 'off',
+      state: { status: 'ready', snapshot: snapshot(held), stale: false },
+    })).toEqual({ kind: 'monitoring_off', sample: held });
+    // A daemon that reports a failing sampler while Off is still Off: nothing is being read.
+    expect(selectMachineVitalsOverviewView({ online: true, monitoring: 'off',
+      published: { v: 1, attention: calm, host, vitals: { state: 'unavailable', since: 42, reason: 'reader_failed' } },
+      state: { status: 'error', snapshot: null, stale: false },
+    })).toEqual({ kind: 'monitoring_off', sample: null });
+    // Offline still says offline first; While viewing reads as usual.
+    expect(selectMachineVitalsOverviewView({ online: false, published: reporting, monitoring: 'off',
+      state: { status: 'ready', snapshot: snapshot(held), stale: false },
+    })).toMatchObject({ kind: 'ready', freshness: 'offline' });
+    expect(selectMachineVitalsOverviewView({ online: true, published: reporting, monitoring: 'while_viewing',
+      state: { status: 'ready', snapshot: snapshot(held), stale: false },
+    })).toMatchObject({ kind: 'ready', freshness: 'live' });
+  });
   it('keeps the held sample stale while the first watch failure is slow', () => {
     const held = sample(1);
     expect(selectMachineVitalsOverviewView({ online: true, published: reporting,
@@ -212,10 +251,10 @@ describe('figures', () => {
     });
     expect(
       formatMachinePartOfWhole(1.8 * GIB, 2 * GIB, 'memory', 'whole'),
-    ).toEqual({ part: '1.8', whole: '2 GB' });
+    ).toEqual({ part: '1.8', whole: '2 GiB' });
     expect(formatMachinePartOfWhole(0, 2 * GIB, 'memory', 'whole')).toEqual({
       part: '0 B',
-      whole: '2 GB',
+      whole: '2 GiB',
     });
   });
 });
@@ -401,5 +440,35 @@ describe('the Disk headline and More from', () => {
     const extras = selectMachineVitalsExtras(latest, older);
     expect(extras.battery?.pct).toBe(82);
     expect(extras.gpu).toBeUndefined();
+  });
+});
+
+describe('a service\'s usage history (service page)', () => {
+  const point = (t: number, cpu: number | null, memory: number | null) => ({ t, cpuPercent: cpu, cpuMaxPercent: cpu === null ? null : cpu + 5,
+    memoryBytes: memory, memoryMaxBytes: memory });
+  const history = (service: MachineVitalsHistoryV1['service']): MachineVitalsHistoryV1 => ({
+    range: '24h', bucketMs: 300_000, points: [], today: { rxBytes: 0, txBytes: 0 }, ...(service ? { service } : {}) });
+
+  it('draws the service\'s own points, keeping gaps and figures above one core', () => {
+    const timeline = buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history({ serviceId: 'svc-1',
+      points: [point(1_000_000, 12, 200), null, point(1_600_000, 140, 210)] }) });
+    expect(timeline?.points.map((entry) => [entry.cpu, entry.cpuMax, entry.usedBytes])).toEqual([[12, 17, 200], [null, null, null], [140, 145, 210]]);
+    // The Machine's own figures never stand in for the service's.
+    expect(timeline?.points.every((entry) => entry.rxBps === null && entry.txBps === null)).toBe(true);
+  });
+
+  it('scales CPU to one core (0–100 %) unless the service used more, then to the next round step', () => {
+    const timeline = (cpu: number) => buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history({ serviceId: 'svc-1',
+      points: [{ ...point(1_000_000, cpu, 200), cpuMaxPercent: cpu }] }) })!;
+    // An idle service (0 %, live 2026-11-14 on NLDW4-5-40-40) reads on 0–100 %, never 0–1,000 %.
+    expect(resolveMachineServiceUsageScales(timeline(0)).cpu.domain).toEqual({ min: 0, max: 100 });
+    expect(resolveMachineServiceUsageScales(timeline(60)).cpu.domain).toEqual({ min: 0, max: 100 });
+    expect(resolveMachineServiceUsageScales(timeline(140)).cpu.domain).toEqual({ min: 0, max: 200 });
+  });
+
+  it('has nothing to draw for another service, a Machine-only answer or a range with no measured minute', () => {
+    expect(buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history({ serviceId: 'svc-2', points: [point(1, 3, 4)] }) })).toBeNull();
+    expect(buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history(undefined) })).toBeNull();
+    expect(buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history({ serviceId: 'svc-1', points: [null, null] }) })).toBeNull();
   });
 });

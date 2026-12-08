@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import type { PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
 import { ActionIdSchema, type ActionId } from '../../../actions/actionIds.js';
 import { asProtocolZod } from "../../actions/internalProtocolZodAdapter.js";
@@ -607,7 +607,7 @@ export type PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 = Readonly<
 
 const PluginDeclarativeTargetedSurfaceHandleV1Schema: z.ZodMiniType<
   PluginDeclarativeTargetedSurfaceHandleV1
-> = PluginUiTargetedContributionSurfaceV1Schema;
+> = lazyZodSchema(() => PluginUiTargetedContributionSurfaceV1Schema);
 
 type TargetedSurfaceInventory = ReadonlyMap<string, PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 | null>;
 

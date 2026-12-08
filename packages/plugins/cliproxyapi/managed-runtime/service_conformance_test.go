@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,9 +22,73 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	sdkhandlers "github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	sdkhandlers "github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
+
+// Keep SDK startup catalog fetching at the same network boundary used by the
+// upstream characterization harness. The embedded generation equality test must
+// not race public catalog updates from an earlier service in this test process.
+// Other HTTP traffic and real registry/executor behavior remain unchanged.
+func TestMain(m *testing.M) {
+	previous := http.DefaultTransport
+	// Keep the concrete transport type: SDK paths clone *http.Transport.
+	catalogProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	proxyURL, err := url.Parse(catalogProxy.URL)
+	if err != nil {
+		panic(err)
+	}
+	transport := previous.(*http.Transport).Clone()
+	transport.Proxy = func(request *http.Request) (*url.URL, error) {
+		if request.URL.Host == "raw.githubusercontent.com" || request.URL.Host == "models.router-for.me" {
+			return proxyURL, nil
+		}
+		if previous.(*http.Transport).Proxy != nil {
+			return previous.(*http.Transport).Proxy(request)
+		}
+		return nil, nil
+	}
+	http.DefaultTransport = transport
+	code := m.Run()
+	http.DefaultTransport = previous
+	transport.CloseIdleConnections()
+	catalogProxy.Close()
+	os.Exit(code)
+}
+
+func TestManagedGatewayLeavesCredentialRefreshToBroker(t *testing.T) {
+	cfg := Config{
+		Host: "127.0.0.1", Port: reserveLoopbackPort(t), DownstreamBearer: "fixture-downstream",
+		RuntimeDir: t.TempDir(), AuthEntries: []AuthEntry{testAuthEntry("codex", ProviderCodex, "upstream")},
+		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
+	}
+	gateway, err := NewGateway(cfg, testRuntimeIdentity(), &sequenceBroker{}, &protocolFixtureRoundTripper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, result := runGateway(t, gateway)
+	defer stopGateway(t, cancel, result)
+	_ = awaitManagedHealthIdentity(t, cfg)
+
+	// The SDK cancels the loop asynchronously. Give it the same settling
+	// window as gateway readiness, then look for an actual live worker.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var goroutines bytes.Buffer
+		if err := pprof.Lookup("goroutine").WriteTo(&goroutines, 1); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(goroutines.Bytes(), []byte("/auth.(*authAutoRefreshLoop).")) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("managed gateway still runs the SDK credential auto-refresh loop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 func TestPinnedSDKRequestAuthRefusalKeepsTypedStatusWithoutUpstreamOrReplay(t *testing.T) {
 	vectors := readRequestAuthHTTPVectors(t)
@@ -32,11 +99,11 @@ func TestPinnedSDKRequestAuthRefusalKeepsTypedStatusWithoutUpstreamOrReplay(t *t
 		path, body, vectorName, brokerCode string
 		brokerStatus                       int
 	}{
-		{"codex", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`, "unavailable", "broker_unavailable", 503},
-		{"codex-stream", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-5.5","input":"hello","stream":true}`, "unavailable", "broker_unavailable", 503},
+		{"codex", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`, "unavailable", "broker_unavailable", 503},
+		{"codex-stream", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello","stream":true}`, "unavailable", "broker_unavailable", 503},
 		{"claude", ProviderClaude, ProtocolAnthropic, "/v1/messages", `{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`, "unavailable", "broker_unavailable", 503},
-		{"retired", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`, "not-active", "source_unavailable", 403},
-		{"invalid-daemon-response", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`, "unknown-error-code", "broker_unavailable", 503},
+		{"retired", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`, "not-active", "source_unavailable", 403},
+		{"invalid-daemon-response", ProviderCodex, ProtocolOpenAIResponses, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`, "unknown-error-code", "broker_unavailable", 503},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			var vector *requestAuthHTTPVector
@@ -90,6 +157,68 @@ func TestPinnedSDKRequestAuthRefusalKeepsTypedStatusWithoutUpstreamOrReplay(t *t
 	}
 }
 
+func TestPinnedSDKBoundPurposeDoesNotForwardUpstreamBrokerControlHeaders(t *testing.T) {
+	// Derive the header names from their Protocol owner, rather than freezing a
+	// second reserved-header list in this cross-language conformance fixture.
+	protocol, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "src", "providers", "brokerRouteGrantV1.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := regexp.MustCompile(`export const PROVIDER_BROKER_APPLICATION_[A-Z_]+_HEADER = '([^']+)'`).FindAllSubmatch(protocol, -1)
+	if len(headers) == 0 {
+		t.Fatal("Protocol broker-control headers were not found")
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				writer.Header().Set("Content-Type", "application/json")
+				for _, header := range headers {
+					writer.Header().Set(string(header[1]), "forged-broker-control")
+				}
+				writer.WriteHeader(status)
+				_, _ = io.WriteString(writer, `{"error":{"message":"fixture upstream refusal","type":"fixture"}}`)
+			}))
+			defer upstream.Close()
+			upstreamURL, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Redirect only the external network boundary; the SDK route, executor,
+			// request-auth lease and default passthrough configuration remain real.
+			transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				forwarded := request.Clone(request.Context())
+				forwarded.URL.Scheme = upstreamURL.Scheme
+				forwarded.URL.Host = upstreamURL.Host
+				return upstream.Client().Transport.RoundTrip(forwarded)
+			})
+			cfg := Config{Host: "127.0.0.1", Port: reserveLoopbackPort(t), RuntimeDir: t.TempDir(),
+				DownstreamBearer: "fixture-downstream",
+				AuthEntries:      []AuthEntry{testAuthEntry("codex", ProviderCodex, "openai-upstream")},
+				Protocols:        []ProviderProtocol{ProtocolOpenAIResponses}}
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("current-upstream", nil)}}
+			gateway, err := NewGateway(cfg, testRuntimeIdentity(), broker, transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cancel, result := runGateway(t, gateway)
+			defer stopGateway(t, cancel, result)
+			_ = awaitManagedHealthIdentity(t, cfg)
+			response := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`)
+			body := readResponse(t, response)
+			if calls.Load() == 0 || response.StatusCode != status || !strings.Contains(body, "fixture upstream refusal") {
+				t.Fatalf("upstream refusal not preserved: calls=%d status=%d body=%s", calls.Load(), response.StatusCode, body)
+			}
+			for _, header := range headers {
+				if values, present := response.Header[http.CanonicalHeaderKey(string(header[1]))]; present {
+					t.Errorf("provider-originated control header %s reached downstream: %v", header[1], values)
+				}
+			}
+		})
+	}
+}
+
 func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "ambient-management-secret-must-stay-unreachable")
 	port := reserveLoopbackPort(t)
@@ -110,7 +239,7 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 		},
 		ModelListEnabled: true,
 	}
-	broker := &sequenceBroker{leases: []OAuthBearerLease{
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{
 		validLease("codex-current", map[string]string{"Chatgpt-Account-Id": "account-current"}),
 		validLease("claude-current", nil),
 		validLease("codex-chat-current", map[string]string{"Chatgpt-Account-Id": "account-chat-current"}),
@@ -143,8 +272,8 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 		t.Fatalf("managed health identity = %#v", healthIdentity)
 	}
 	catalog := gateway.Catalog()
-	assertGeneratedCatalogMatchesRegisteredSDK(t, catalog)
-	if !catalogContains(catalog, ProviderCodex, "gpt-5.5") {
+	assertGeneratedCatalogMatchesRegisteredSDK(t, catalog, cfg.AuthEntries)
+	if !catalogContains(catalog, ProviderCodex, "gpt-6.1-sol") {
 		t.Fatal("credential-free catalog omitted pinned Codex compatibility model")
 	}
 	if !catalogContains(catalog, ProviderClaude, "claude-sonnet-4-6") {
@@ -164,7 +293,7 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 		t.Fatalf("HTTP model catalog performed %d credential lookups, want credential-free static SDK source", got)
 	}
 
-	codexResponse := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`)
+	codexResponse := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`)
 	if codexResponse.StatusCode != http.StatusOK {
 		t.Fatalf("Codex downstream status = %d, body=%s", codexResponse.StatusCode, readResponse(t, codexResponse))
 	}
@@ -180,7 +309,7 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 	// the wrapper accepts a chat-completions request, shapes it onto the Codex Responses
 	// upstream, and answers in chat-completions form. Without this leg the harness proves
 	// the contract only for the Responses and Anthropic surfaces.
-	chatResponse := postJSON(t, cfg, "/v1/chat/completions", `{"model":"gpt-5.5","messages":[{"role":"user","content":"hello"}]}`)
+	chatResponse := postJSON(t, cfg, "/v1/chat/completions", `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}]}`)
 	if chatResponse.StatusCode != http.StatusOK {
 		t.Fatalf("OpenAI Chat downstream status = %d, body=%s", chatResponse.StatusCode, readResponse(t, chatResponse))
 	}
@@ -231,6 +360,8 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 	}
 
 	assertStrictSurface(t, cfg, http.MethodGet, "/v0/management/config")
+	assertStrictSurface(t, cfg, http.MethodGet, "/v8/management/config")
+	assertStrictSurface(t, cfg, http.MethodGet, "/v8/management/oauth/auth-url?provider=claude")
 	assertStrictSurface(t, cfg, http.MethodGet, "/management.html")
 	assertStrictSurface(t, cfg, http.MethodGet, "/codex/callback")
 	assertStrictSurface(t, cfg, http.MethodGet, "/")
@@ -241,7 +372,7 @@ func TestPinnedSDKMixedServingUsesFinalLeaseAfterExecutorShaping(t *testing.T) {
 // A family-looking name is not a registered model. Characterize the actual
 // pinned public SDK route before exposing a newer model in source catalogs.
 func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
-	for _, model := range []string{"gpt-6-luna", "gpt-6.1-sol"} {
+	for _, model := range []string{"gpt-5.5", "unregistered-codex-model"} {
 		t.Run(model, func(t *testing.T) {
 			cfg := Config{
 				Host: "127.0.0.1", Port: reserveLoopbackPort(t), RuntimeDir: t.TempDir(),
@@ -249,7 +380,7 @@ func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
 				AuthEntries:      []AuthEntry{testAuthEntry("codex", ProviderCodex, "openai-upstream")},
 				Protocols:        []ProviderProtocol{ProtocolOpenAIResponses}, ModelListEnabled: true,
 			}
-			broker := &sequenceBroker{leases: []OAuthBearerLease{validLease("controlled-codex", nil)}}
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("controlled-codex", nil)}}
 			upstream := &protocolFixtureRoundTripper{}
 			gateway, err := newGatewayForConformance(cfg, testRuntimeIdentity(), broker, upstream, nil)
 			if err != nil {
@@ -264,7 +395,7 @@ func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
 			response := postJSON(t, cfg, "/v1/responses", fmt.Sprintf(`{"model":%q,"input":"hello"}`, model))
 			body := readResponse(t, response)
 			t.Logf("model=%s status=%d body=%s upstream_requests=%d credential_lookups=%d", model, response.StatusCode, body, len(upstream.requests()), len(broker.purposes()))
-			if response.StatusCode != http.StatusBadGateway {
+			if response.StatusCode != http.StatusBadRequest {
 				t.Fatalf("unregistered model accepted: status=%d body=%s", response.StatusCode, body)
 			}
 			var failure struct {
@@ -273,7 +404,7 @@ func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
 					Code string `json:"code"`
 				} `json:"error"`
 			}
-			if err := json.Unmarshal([]byte(body), &failure); err != nil || failure.Error.Type != "server_error" || failure.Error.Code != "internal_server_error" {
+			if err := json.Unmarshal([]byte(body), &failure); err != nil || failure.Error.Type != "invalid_request_error" || failure.Error.Code != "model_not_found" {
 				t.Fatalf("unexpected SDK refusal: %s", body)
 			}
 			if len(upstream.requests()) != 0 || len(broker.purposes()) != 0 {
@@ -281,7 +412,7 @@ func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
 			}
 			// The same gateway and controlled boundary accept a registered model;
 			// a broken route or unavailable fixture cannot satisfy this check.
-			known := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`)
+			known := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`)
 			knownBody := readResponse(t, known)
 			if known.StatusCode != http.StatusOK || len(upstream.requests()) != 1 || len(broker.purposes()) != 1 {
 				t.Fatalf("registered model failed: status=%d body=%s upstream_requests=%d credential_lookups=%d", known.StatusCode, knownBody, len(upstream.requests()), len(broker.purposes()))
@@ -290,7 +421,7 @@ func TestPinnedSDKUnregisteredCodexModelsDoNotReachUpstream(t *testing.T) {
 	}
 }
 
-func assertGeneratedCatalogMatchesRegisteredSDK(t *testing.T, catalog []CatalogModel) {
+func assertGeneratedCatalogMatchesRegisteredSDK(t *testing.T, catalog []CatalogModel, entries []AuthEntry) {
 	t.Helper()
 	source, err := os.ReadFile("../src/provider/staticModels.generated.ts")
 	if err != nil {
@@ -309,9 +440,9 @@ func assertGeneratedCatalogMatchesRegisteredSDK(t *testing.T, catalog []CatalogM
 		t.Fatal(err)
 	}
 	want := map[string]bool{}
-	for provider, models := range generated {
-		for _, model := range models {
-			want[string(provider)+"/"+model.ID] = true
+	for _, entry := range entries {
+		for _, model := range generated[entry.Provider] {
+			want[string(entry.Provider)+"/"+model.ID] = true
 		}
 	}
 	for _, model := range catalog {
@@ -331,7 +462,7 @@ func TestPinnedSDKSparseBindingsSeparateServingProtocolFromUpstreamAuthority(t *
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := crossProtocolConfig(t, testCase)
 			cfg.Protocols = []ProviderProtocol{ProtocolOpenAIChat, ProtocolOpenAIResponses, ProtocolAnthropic}
-			broker := &sequenceBroker{leases: []OAuthBearerLease{validLease("only-bound-member", nil)}}
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("only-bound-member", nil)}}
 			upstream := &protocolFixtureRoundTripper{}
 			gateway, err := NewGateway(cfg, testRuntimeIdentity(), broker, upstream)
 			if err != nil {
@@ -345,7 +476,7 @@ func TestPinnedSDKSparseBindingsSeparateServingProtocolFromUpstreamAuthority(t *
 			}
 			unboundModel := "claude-sonnet-4-6"
 			if testCase.provider == ProviderClaude {
-				unboundModel = "gpt-5.5"
+				unboundModel = "gpt-6.1-sol"
 			}
 			for _, model := range gateway.Catalog() {
 				if model.Provider != testCase.provider || model.ID == unboundModel {
@@ -387,7 +518,7 @@ func TestPinnedSDKClaudeExecutorKeepsRequestShapingOutsideRequestTimeCredentialO
 	}{
 		{
 			name:         "OAuth sentinel",
-			wantToolName: "Bash",
+			wantToolName: "bash",
 		},
 		{
 			name:              "neutral bearer sentinel",
@@ -408,7 +539,7 @@ func TestPinnedSDKClaudeExecutorKeepsRequestShapingOutsideRequestTimeCredentialO
 				},
 				Protocols: []ProviderProtocol{ProtocolAnthropic},
 			}
-			broker := &sequenceBroker{leases: []OAuthBearerLease{validLease("claude-current", nil)}}
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("claude-current", nil)}}
 			upstream := &protocolFixtureRoundTripper{}
 			var mutateAuth func(*coreauth.Auth)
 			if testCase.registrationToken != "" {
@@ -473,10 +604,10 @@ func TestPinnedSDKClaudeExecutorKeepsRequestShapingOutsideRequestTimeCredentialO
 			if got := requests[0].Header.Get("X-Claude-Code-Session-Id"); got != "" {
 				t.Fatalf("Claude credential-derived session identity survived final transport = %q", got)
 			}
-			if got := requests[0].Header.Get("X-App"); got != "cli" {
+			if got := wireHeaderValue(requests[0].Header, "X-App"); (got == "cli") != (testCase.registrationToken == "") {
 				t.Fatalf("Claude upstream X-App = %q, want pinned executor identity header", got)
 			}
-			if got := requests[0].Header.Get("Anthropic-Beta"); !strings.Contains(got, "claude-code-20250219") {
+			if got := wireHeaderValue(requests[0].Header, "Anthropic-Beta"); strings.Contains(got, "claude-code-20250219") != (testCase.registrationToken == "") {
 				t.Fatalf("Claude upstream Anthropic-Beta = %q, want pinned executor Claude Code identity beta", got)
 			}
 			assertNoRuntimeStateFiles(t, cfg.RuntimeDir)
@@ -513,7 +644,7 @@ func TestPinnedSDKClaudeStreamingAndCountTokensUseFinalLeaseAfterExecutorShaping
 			leaseToken:             "claude-stream-current",
 			leaseAppHeader:         "current-stream-app",
 			wantUpstreamPath:       "/v1/messages",
-			wantUpstreamAccept:     "text/event-stream",
+			wantUpstreamAccept:     "application/json",
 			wantStream:             true,
 			wantDownstreamFragment: `"type":"message_stop"`,
 		},
@@ -549,7 +680,7 @@ func TestPinnedSDKClaudeStreamingAndCountTokensUseFinalLeaseAfterExecutorShaping
 				},
 				Protocols: []ProviderProtocol{ProtocolAnthropic},
 			}
-			broker := &sequenceBroker{leases: []OAuthBearerLease{validLease(
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease(
 				testCase.leaseToken,
 				map[string]string{"X-App": testCase.leaseAppHeader},
 			)}}
@@ -601,7 +732,7 @@ func TestPinnedSDKClaudeStreamingAndCountTokensUseFinalLeaseAfterExecutorShaping
 			if got := request.Header.Get("X-Claude-Code-Session-Id"); got != "" {
 				t.Fatalf("registration-time Claude session identity survived final transport = %q", got)
 			}
-			if got := request.Header.Get("Anthropic-Beta"); !strings.Contains(got, "claude-code-20250219") {
+			if got := wireHeaderValue(request.Header, "Anthropic-Beta"); !strings.Contains(got, "claude-code-20250219") {
 				t.Fatalf("Anthropic-Beta = %q, want pinned Claude executor shaping", got)
 			}
 			if got := request.Header.Get("Accept"); got != testCase.wantUpstreamAccept {
@@ -621,8 +752,8 @@ func TestPinnedSDKClaudeStreamingAndCountTokensUseFinalLeaseAfterExecutorShaping
 			if upstreamBody.Stream != testCase.wantStream {
 				t.Fatalf("upstream stream = %v, want %v", upstreamBody.Stream, testCase.wantStream)
 			}
-			if len(upstreamBody.Tools) != 1 || upstreamBody.Tools[0].Name != "Bash" {
-				t.Fatalf("upstream tools = %#v, want OAuth-shaped Bash tool", upstreamBody.Tools)
+			if len(upstreamBody.Tools) != 1 || upstreamBody.Tools[0].Name != "bash" {
+				t.Fatalf("upstream tools = %#v, want preserved caller tool name", upstreamBody.Tools)
 			}
 			if testCase.wantStream && upstreamBody.Tools[0].CacheControl["type"] != "ephemeral" {
 				t.Fatalf("streaming tool cache_control = %#v, want pinned executor injection", upstreamBody.Tools[0].CacheControl)
@@ -647,7 +778,7 @@ func TestPinnedSDKDoesNotReplayOrCoolDownManagedEntry(t *testing.T) {
 		},
 		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
 	}
-	broker := &sequenceBroker{leases: []OAuthBearerLease{
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{
 		validLease("member-a", map[string]string{"Chatgpt-Account-Id": "account-a"}),
 		validLease("member-b", map[string]string{"Chatgpt-Account-Id": "account-b"}),
 		validLease("member-c", map[string]string{"Chatgpt-Account-Id": "account-c"}),
@@ -667,7 +798,7 @@ func TestPinnedSDKDoesNotReplayOrCoolDownManagedEntry(t *testing.T) {
 
 	wantStatuses := []int{http.StatusTooManyRequests, http.StatusForbidden, http.StatusOK}
 	for i, want := range wantStatuses {
-		response := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-5.5","input":"hello"}`)
+		response := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-6.1-sol","input":"hello"}`)
 		if response.StatusCode != want {
 			t.Fatalf("request %d downstream status = %d, want %d; body=%s", i+1, response.StatusCode, want, readResponse(t, response))
 		}
@@ -698,7 +829,7 @@ func TestPinnedSDKComposesOneLeafCurrentnessRetryWithoutManagerOrBootstrapReplay
 	}{
 		{
 			name:             "current material change succeeds on one leaf retry",
-			body:             `{"model":"gpt-5.5","input":"hello"}`,
+			body:             `{"model":"gpt-6.1-sol","input":"hello"}`,
 			upstreamStatuses: []int{http.StatusUnauthorized, http.StatusOK, http.StatusOK},
 			wantStatus:       http.StatusOK,
 			wantEffects:      2,
@@ -706,7 +837,7 @@ func TestPinnedSDKComposesOneLeafCurrentnessRetryWithoutManagerOrBootstrapReplay
 		},
 		{
 			name:             "repeated unauthorized response stops after two total effects",
-			body:             `{"model":"gpt-5.5","input":"hello"}`,
+			body:             `{"model":"gpt-6.1-sol","input":"hello"}`,
 			upstreamStatuses: []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusOK},
 			wantStatus:       http.StatusUnauthorized,
 			wantEffects:      2,
@@ -714,10 +845,10 @@ func TestPinnedSDKComposesOneLeafCurrentnessRetryWithoutManagerOrBootstrapReplay
 		},
 		{
 			name:               "pre-payload streaming failure has no hidden bootstrap replay",
-			body:               `{"model":"gpt-5.5","stream":true,"input":"hello"}`,
+			body:               `{"model":"gpt-6.1-sol","stream":true,"input":"hello"}`,
 			upstreamStatuses:   []int{http.StatusOK, http.StatusOK},
 			upstreamBodyErrors: []error{io.ErrUnexpectedEOF, nil},
-			wantStatus:         http.StatusRequestTimeout,
+			wantStatus:         http.StatusInternalServerError,
 			wantEffects:        1,
 			wantReports:        0,
 		},
@@ -736,7 +867,7 @@ func TestPinnedSDKComposesOneLeafCurrentnessRetryWithoutManagerOrBootstrapReplay
 				},
 				Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
 			}
-			leases := []OAuthBearerLease{
+			leases := []RequestAuthHeaders{
 				validLease("member-a", map[string]string{"Chatgpt-Account-Id": "account-header-a"}),
 				validLease("member-b", map[string]string{"Chatgpt-Account-Id": "account-header-b"}),
 				validLease("member-c-must-not-be-used", map[string]string{"Chatgpt-Account-Id": "account-header-c"}),
@@ -863,7 +994,7 @@ func TestPinnedSDKKeepsDownstreamBearerSeparateFromBrokerCapabilityAndOtherSessi
 		},
 		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
 	}
-	broker := &sequenceBroker{leases: []OAuthBearerLease{
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{
 		validLease("current-upstream", nil),
 	}}
 	upstream := &protocolFixtureRoundTripper{}
@@ -883,7 +1014,7 @@ func TestPinnedSDKKeepsDownstreamBearerSeparateFromBrokerCapabilityAndOtherSessi
 			t,
 			cfg,
 			"/v1/responses",
-			`{"model":"gpt-5.5","input":"must stay session scoped"}`,
+			`{"model":"gpt-6.1-sol","input":"must stay session scoped"}`,
 			unauthorized,
 		)
 		if response.StatusCode < http.StatusBadRequest {
@@ -902,7 +1033,7 @@ func TestPinnedSDKKeepsDownstreamBearerSeparateFromBrokerCapabilityAndOtherSessi
 		t,
 		cfg,
 		"/v1/responses",
-		`{"model":"gpt-5.5","input":"authorized session request"}`,
+		`{"model":"gpt-6.1-sol","input":"authorized session request"}`,
 	)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("authorized downstream status = %d, body=%s", response.StatusCode, readResponse(t, response))
@@ -928,7 +1059,7 @@ func TestPinnedSDKWrapperIngressAcceptsOnlyExactSingleBearerBeforeSDKAuth(t *tes
 		},
 		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
 	}
-	broker := &sequenceBroker{leases: []OAuthBearerLease{validLease("current-upstream", nil)}}
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("current-upstream", nil)}}
 	upstream := &protocolFixtureRoundTripper{}
 	gateway, err := NewGateway(cfg, testRuntimeIdentity(), broker, upstream)
 	if err != nil {
@@ -959,7 +1090,7 @@ func TestPinnedSDKWrapperIngressAcceptsOnlyExactSingleBearerBeforeSDKAuth(t *tes
 		request, errRequest := http.NewRequest(
 			http.MethodPost,
 			fmt.Sprintf("http://%s:%d%s", cfg.Host, cfg.Port, path),
-			strings.NewReader(`{"model":"gpt-5.5","input":"must remain at wrapper ingress"}`),
+			strings.NewReader(`{"model":"gpt-6.1-sol","input":"must remain at wrapper ingress"}`),
 		)
 		if errRequest != nil {
 			t.Fatalf("create downstream request: %v", errRequest)
@@ -1103,7 +1234,7 @@ func TestPinnedSDKPreservesStreamingToolsAndDownstreamWebsocketOverFinalTranspor
 		map[string]any{"token": testCapability(91), "capabilityPath": streamCapabilityPath, "purposes": []QualifiedPurpose{testPurpose("openai-upstream")}},
 		map[string]any{"token": testCapability(92), "capabilityPath": websocketCapabilityPath, "purposes": []QualifiedPurpose{testPurpose("openai-upstream")}},
 	)
-	broker := &sequenceBroker{leases: []OAuthBearerLease{
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{
 		validLease("stream-member", map[string]string{"Chatgpt-Account-Id": "stream-account"}),
 		validLease("websocket-member", map[string]string{"Chatgpt-Account-Id": "websocket-account"}),
 	}}
@@ -1119,7 +1250,7 @@ func TestPinnedSDKPreservesStreamingToolsAndDownstreamWebsocketOverFinalTranspor
 	consumerConfig := cfg
 	consumerConfig.DownstreamBearer = testCapability(91)
 	streamResponse := postJSON(t, consumerConfig, "/v1/responses", `{
-		"model":"gpt-5.5",
+		"model":"gpt-6.1-sol",
 		"stream":true,
 		"input":"use the tool",
 		"tools":[{
@@ -1154,7 +1285,7 @@ func TestPinnedSDKPreservesStreamingToolsAndDownstreamWebsocketOverFinalTranspor
 		t.Fatal(err)
 	}
 	if err := connection.WriteMessage(websocket.TextMessage, []byte(
-		`{"type":"response.create","model":"gpt-5.5","input":[{"type":"message","role":"user","content":"hello"}]}`,
+		`{"type":"response.create","model":"gpt-6.1-sol","input":[{"type":"message","role":"user","content":"hello"}]}`,
 	)); err != nil {
 		t.Fatalf("write downstream websocket: %v", err)
 	}
@@ -1197,7 +1328,7 @@ func TestPinnedSDKPropagatesDownstreamCancellationToFinalTransport(t *testing.T)
 		},
 		Protocols: []ProviderProtocol{ProtocolOpenAIResponses},
 	}
-	broker := &sequenceBroker{leases: []OAuthBearerLease{validLease("cancel-member", nil)}}
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("cancel-member", nil)}}
 	upstream := &cancellationRoundTripper{
 		started:  make(chan struct{}),
 		canceled: make(chan struct{}),
@@ -1215,7 +1346,7 @@ func TestPinnedSDKPropagatesDownstreamCancellationToFinalTransport(t *testing.T)
 		requestContext,
 		http.MethodPost,
 		fmt.Sprintf("http://%s:%d/v1/responses", cfg.Host, cfg.Port),
-		strings.NewReader(`{"model":"gpt-5.5","input":"cancel me"}`),
+		strings.NewReader(`{"model":"gpt-6.1-sol","input":"cancel me"}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1251,10 +1382,17 @@ func TestPinnedSDKPropagatesDownstreamCancellationToFinalTransport(t *testing.T)
 	}
 }
 
-func validLease(token string, headers map[string]string) OAuthBearerLease {
-	return OAuthBearerLease{
-		AccessToken:     token,
-		RequiredHeaders: headers,
+func validLease(token string, headers map[string]string) RequestAuthHeaders {
+	material := make(map[string]string, len(headers)+1)
+	if token != "" {
+		material["Authorization"] = "Bearer " + token
+	}
+	for name, value := range headers {
+		material[name] = value
+	}
+	return RequestAuthHeaders{
+		Headers: material,
+		Facts:   map[string]any{},
 		CredentialContext: RequestAuthCredentialContext{
 			Account: QualifiedAccountRef{
 				Service:   ContributionIdentity{PluginID: "happier.connected-service.openai", LocalID: "account"},
@@ -1648,7 +1786,7 @@ func (f *protocolFixtureRoundTripper) RoundTrip(request *http.Request) (*http.Re
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": {"text/event-stream"}},
 		Body: io.NopCloser(strings.NewReader(
-			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5.5\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.1-sol\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
 		)),
 		Request: request,
 	}, nil
@@ -1658,4 +1796,15 @@ func (f *protocolFixtureRoundTripper) requests() []*http.Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]*http.Request(nil), f.seen...)
+}
+
+// HTTP field names are case insensitive; v8 deliberately emits lower-case
+// Claude fingerprint keys before the network transport serializes them.
+func wireHeaderValue(header http.Header, name string) string {
+	for key, values := range header {
+		if strings.EqualFold(key, name) {
+			return strings.Join(values, ",")
+		}
+	}
+	return ""
 }

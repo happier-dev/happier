@@ -4,7 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
 import type { UsageBodyProps } from '@/components/settings/usage/widgets/usageBodyKit';
-import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageWidgetResource';
 import {
   UsageDayStyleBody, UsageDaylightStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRunLengthBody, UsageScoreBody,
   UsageSkyStyleBody, UsageSteeringStyleBody, UsageWeekTideStyleBody,
@@ -19,7 +18,8 @@ import {
  */
 export default function UsageChartsHarness() {
   const { slice, query } = React.useMemo(() => createUsageChartHarnessSlice(), []);
-  const model = React.useMemo(() => ({ refresh: async () => {} }) as unknown as UsageWidgetBodyModel, []);
+  const quietWeek = React.useMemo(() => createUsageChartHarnessSlice(28, [4, 5]), []);
+  const model = React.useMemo(() => ({ refresh: async () => {} }), []);
   const props = (id: UsageBodyProps['id'], testID: string, presentation?: UsageBodyProps['presentation']): UsageBodyProps => ({
     id, model, slice, query, serverId: 'harness', testID, ...(presentation ? { presentation } : {}) });
   const card = (title: string, body: React.ReactNode, inRow = false) => <View style={[styles.card, inRow ? styles.rowItem : null]}><Text style={styles.title}>{title}</Text>{body}</View>;
@@ -38,6 +38,10 @@ export default function UsageChartsHarness() {
     <View style={styles.row}>
       {card('Week tide', <UsageWeekTideStyleBody {...props('usage_rhythm', 'h.tide', { style: 'weekTide' })} />, true)}
       {card('Daylight', <UsageDaylightStyleBody {...props('usage_rhythm', 'h.daylight', { style: 'daylight' })} />, true)}
+    </View>
+    <View style={styles.row}>
+      {card('Week tide · Thursday and Friday only', <UsageWeekTideStyleBody {...props('usage_rhythm', 'h.tide-quiet', { style: 'weekTide' })} {...quietWeek} />, true)}
+      {card('Daylight · Thursday and Friday only', <UsageDaylightStyleBody {...props('usage_rhythm', 'h.daylight-quiet', { style: 'daylight' })} {...quietWeek} />, true)}
     </View>
     {card('A day in agents · Dial', <UsageDayStyleBody {...props('usage_parallel', 'h.dial')} style="dial" />)}
     {card('Score', <UsageScoreBody {...props('usage_score', 'h.score')} />)}

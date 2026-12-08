@@ -45,7 +45,7 @@ function runPublishTarball(t, { githubActions }) {
       'if [[ "$*" == *"dist.integrity"* ]]; then',
       '  printf "\\\"%s\\\"\\n" "${NPM_STUB_INTEGRITY}"',
       'elif [[ "$*" == *"dist-tags"* ]]; then',
-      '  printf "{\\\"next\\\":\\\"1.2.3\\\"}\\n"',
+      '  printf "{\\\"dev\\\":\\\"1.2.3\\\"}\\n"',
       'elif [[ "$*" == *"dist-tag add"* || "$*" == *" publish "* ]]; then',
       '  printf "ok\\n"',
       'else',
@@ -71,7 +71,7 @@ function runPublishTarball(t, { githubActions }) {
     [
       'scripts/pipeline/npm/publish-tarball.mjs',
       '--channel',
-      'preview',
+      'dev',
       '--tarball',
       tarballPath,
       '--npm-version',

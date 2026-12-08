@@ -1,27 +1,49 @@
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn } from "./accountSignIns";
 import * as privacyKit from "privacy-kit";
+import { decodeProtectedHeader } from 'jose';
+import { parseServerKeyring } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
-import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessV1Schema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccessV1, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantWithinV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
+import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectDeploymentNativeAdmissionV1,
+    isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
+    createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
+    projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
+    DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
+    isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { EmbedConfigV1Schema, StoredEmbedConfigV1Schema, type EmbedConfigV1 } from '@happier-dev/protocol/embed';
-import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
     VerifiedEphemeralSessionRunnerPrincipalSchema,
     type VerifiedEphemeralSessionRunnerPrincipal,
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { assertAccountActive } from "./accountStatus";
+import { admitExternalActionBrowserSessionInTx } from './externalActionBrowserAdmission';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { inTx, type Tx } from "@/storage/inTx";
-import { log } from "@/utils/logging/log";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { isMachinePresetFiniteOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
+import { log, warn } from "@/utils/logging/log";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { createSha256SecretDigest, sha256SecretDigestMatches } from "./secretDigest";
 import {
@@ -37,17 +59,38 @@ import { effectiveCredentialAuthority } from "./effectiveCredentialAuthority";
 import { hasCurrentSessionScopedMachineAccessInTx, hasCurrentSessionActionRpcSourceBinding } from "@/app/api/socket/sessionScopedBinding";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
+import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
+import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
+import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readWorkspaceSyncAdmissionInTx } from './workspaceSyncAdmission';
+import type { WorkflowExternalActionAdmission } from './externalActionExecutionAuthorization';
+// After the Protocol barrels: this diagnostic module must not initialize Protocol schemas first.
+import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { core } from 'zod/mini';
+import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { readCurrentDeploymentAppTerminalCredentialInTx, type CurrentTerminalCredential } from '@/app/deployments/deploymentAppEnrollment';
 
 interface TokenGeneratorLike {
     new: (payload: Readonly<{
         user?: string;
         extras?: Readonly<Record<string, unknown>>;
+        expiresInSeconds?: number;
     }>) => Promise<string>;
     publicKey: Uint8Array | number[];
 }
 
 interface TokenVerifierLike {
-    verify: (token: string) => Promise<any>;
+    verify: (token: string, options?: Readonly<{ allowExpired?: boolean }>) => Promise<any>;
 }
 
 // Persistent tokens have no expiry. Retain this read-only compatibility window until an
@@ -64,6 +107,9 @@ interface OAuthStateTokens {
     oauthStateGenerator: TokenGeneratorLike;
 }
 
+type OAuthStatePurpose = "account_encryption_first_key" | "account_password_enrollment" | "account_directory"
+    | "team_admission" | "github_app_installation_verification" | "github_app_manifest_setup" | "supporter_github" | "supporter_discord";
+
 type OAuthStatePayload = Readonly<{
     flow: "connect" | "auth";
     provider: string;
@@ -71,7 +117,7 @@ type OAuthStatePayload = Readonly<{
     userId?: string | null;
     publicKey?: string | null;
     proofHash?: string | null;
-    purpose?: "account_encryption_first_key" | "account_password_enrollment" | "account_directory" | "team_admission" | "github_app_installation_verification" | "github_app_manifest_setup" | null;
+    purpose?: OAuthStatePurpose | null;
     requestDigest?: string | null;
     endpointUrl?: string | null;
     endpointServerIdentityId?: string | null;
@@ -83,6 +129,8 @@ type DecodedAuthToken = Readonly<{
     extras?: unknown;
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
+    signInId?: string;
+    legacySignIn: boolean;
     legacy: boolean;
 }>;
 
@@ -95,6 +143,11 @@ export type AuthAuthority = AuthTokenAuthority;
  * may infer it. The canonical kind/authority mapping is owned by the protocol
  * provenance schema. */
 export type CreateTokenOptions = Readonly<{
+    signIn: "new"
+        | { replaces: Readonly<{ signInId?: string; tokenEpoch?: number }> }
+        | { none: "readiness" | "ephemeral_runner" }
+        | { existing: string };
+    signInMethod?: string;
     kind: AuthTokenKind;
     authority: AuthTokenAuthority;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
@@ -118,11 +171,32 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>;
+
+type SignedCredentialCurrentness = Readonly<{
+    signIn?: { id: string; label: string | null; lastSeenAt: Date | null };
+    terminalCredential?: CurrentTerminalCredential;
+    legacySignIn?: true;
+}>;
+
+type SignedCredentialIdentity = Readonly<{
+    accountId: string;
+    tokenEpoch: number | undefined;
+    signInId?: string;
+    terminal?: { extras: unknown };
+    legacySignIn?: boolean;
+    expectedAccountMode?: 'plain' | 'e2ee';
+}>;
+
+export class AccountSignInMissingError extends Error {}
 
 export type VerifiedAuthToken = Readonly<{
+    signIn?: SignedCredentialCurrentness["signIn"];
+    legacySignIn?: true;
     userId: string;
+    /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
+    terminalCredential?: CurrentTerminalCredential;
     /** Verified signed credential revocation selector; PATs have their own row lifecycle. */
     tokenEpoch?: number;
     extras?: unknown;
@@ -185,7 +259,7 @@ export type CreatedApiToken = Readonly<{
     tokenId: string;
     /** Plaintext is returned only from this mint result and is never persisted. */
     token: string;
-    label: string;
+    label: PrivateLabelReadV1;
     displayPrefix: string;
     createdAt: Date;
     expiresAt: Date | null;
@@ -199,7 +273,7 @@ export type CreatedApiToken = Readonly<{
 
 export type ApiTokenSummary = Readonly<{
     tokenId: string;
-    label: string;
+    label: PrivateLabelReadV1;
     displayPrefix: string;
     createdAt: Date;
     lastUsedAt: Date | null;
@@ -213,23 +287,60 @@ export type ApiTokenSummary = Readonly<{
 }>;
 
 export class ApiTokenOperationError extends Error {
-    constructor(readonly code: "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied") {
+    constructor(readonly code: "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope",
+        readonly grantReason?: ApiTokenGrantDenialReasonV1,
+        readonly details?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['details'],
+        readonly failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['failureCause']) {
         super(code);
         this.name = "ApiTokenOperationError";
     }
 }
 
-function matchesApiTokenEncryptionBinding(
+type ExecutionAuthorizationMintRefusal = Readonly<{
+    grantReason?: ApiTokenGrantDenialReasonV1;
+    details?: ApiTokenOperationError['details'];
+    failureCause?: ApiTokenOperationError['failureCause'];
+    cause?: unknown;
+}>;
+
+/**
+ * One refusing branch of the execution-authorization mint. The public code, details and envelope are
+ * unchanged; the branch phase rides the hidden diagnostic and one server warn with closed facts only
+ * (catalog Action id, code, grant reason, cause class/code, schema issue paths), never tokens or input values.
+ */
+function refuseExecutionAuthorizationMint(phase: string, actionId: string,
+    code: ApiTokenOperationError['code'] = 'credential_scope_denied', refusal: ExecutionAuthorizationMintRefusal = {},
+): ApiTokenOperationError {
+    const error = new ApiTokenOperationError(code, refusal.grantReason, refusal.details, refusal.failureCause);
+    const cause = refusal.cause;
+    const causeCode = cause instanceof Error && typeof (cause as { code?: unknown }).code === 'string'
+        ? (cause as { code: string }).code : undefined;
+    const issues = cause instanceof core.$ZodError
+        ? cause.issues.map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })) : undefined;
+    return withActionFailureDiagnostic(error, { phase, causeKind: 'access_denied' }, () => warn({
+        module: 'external-action-execution-authorization-mint', phase, actionId, code,
+        ...(refusal.grantReason ? { grantReason: refusal.grantReason } : {}),
+        ...(cause instanceof Error ? { causeClass: cause.name } : {}), ...(causeCode ? { causeCode } : {}),
+        ...(issues ? { issues } : {}),
+    }, 'External Action execution authorization refused'));
+}
+
+async function matchesApiTokenEncryptionBinding(
+    tx: Tx,
+    accountId: string,
     account: Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0],
-    access: AccountApiTokenEncryptionAccessV1,
+    access: AccountApiTokenEncryptionAccess,
     serverIdentityId: string,
-): boolean {
+): Promise<boolean> {
     const result = deriveAccountEncryptionCurrentnessFromRow(account);
-    return result.status === "ready"
-        && result.currentness.encryptionMode === "e2ee"
-        && result.currentness.contentPublicKey !== null
-        && privacyKit.encodeBase64(result.currentness.contentPublicKey) === access.contentPublicKey
-        && access.serverIdentityId === serverIdentityId;
+    if (result.status !== "ready"
+        || result.currentness.encryptionMode !== "e2ee"
+        || result.currentness.contentPublicKey === null
+        || privacyKit.encodeBase64(result.currentness.contentPublicKey) !== access.contentPublicKey
+        || access.serverIdentityId !== serverIdentityId) return false;
+    if (access.v === 1) return true;
+    const enrolled = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
+    return enrolled?.binding.xWingDraft11Pk === access.accountXWingPublicKey;
 }
 
 /**
@@ -294,16 +405,109 @@ function readApiTokenEmbedConfig(value: unknown): EmbedConfigV1 | null {
     return value == null ? null : StoredEmbedConfigV1Schema.parse(value);
 }
 
+function requireApiTokenLabelMode(account: Readonly<{ encryptionMode: unknown }>) {
+    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+    if (mode.status !== "ready") throw new ApiTokenOperationError("api_token_encryption_unavailable");
+    return mode.mode;
+}
+
+function requireAdmittedApiTokenLabel(
+    admitted: Awaited<ReturnType<typeof admitAccountPrivateLabelWriteInTx>>,
+): PrivateLabelStoredV1 {
+    if (admitted.kind === "available") {
+        return admitted.stored;
+    }
+    if (admitted.kind === "mode_mismatch") throw new ApiTokenOperationError("api_token_label_mode_mismatch");
+    if (admitted.kind === "recipient_envelope_rejected") {
+        throw new ApiTokenOperationError("api_token_label_recipient_envelope_rejected");
+    }
+    throw new ApiTokenOperationError("api_token_label_invalid");
+}
+
+function projectApiTokenLabelForAccount(params: Readonly<{
+    serialized: string;
+    mode: "plain" | "e2ee";
+    accountId: string;
+}>): PrivateLabelReadV1 {
+    const projected = projectAccountPrivateLabelForRecipientV1({
+        serialized: params.serialized,
+        mode: params.mode,
+        recipientAccountId: params.accountId,
+    });
+    if (projected.kind === "available") return projected.label;
+    if (projected.kind === "mode_mismatch") throw new ApiTokenOperationError("api_token_label_mode_mismatch");
+    throw new ApiTokenOperationError("api_token_label_invalid");
+}
+
+function selectApiTokenSummary(now: Date) {
+    return {
+        id: true,
+        label: true,
+        createdAt: true,
+        lastUsedAt: true,
+        expiresAt: true,
+        encryptionAccess: true,
+        authenticationEvidence: true,
+        accessGrant: true,
+        embedConfig: true,
+        parentTokenId: true,
+        _count: { select: { children: { where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] } } } },
+    } satisfies Prisma.AccountApiTokenSelect;
+}
+
+function projectApiTokenSummary(
+    row: Prisma.AccountApiTokenGetPayload<{ select: ReturnType<typeof selectApiTokenSummary> }>,
+    accountId: string,
+    mode: "plain" | "e2ee",
+): ApiTokenSummary {
+    return {
+        tokenId: row.id,
+        label: projectApiTokenLabelForAccount({ serialized: row.label, mode, accountId }),
+        displayPrefix: createApiTokenDisplayPrefix(row.id),
+        createdAt: row.createdAt,
+        lastUsedAt: row.lastUsedAt,
+        expiresAt: row.expiresAt,
+        hasEncryptionAccess: row.encryptionAccess != null,
+        hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
+        grant: readApiTokenGrant(row.accessGrant),
+        parentTokenId: row.parentTokenId,
+        activeChildCount: row._count.children,
+        embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+    };
+}
+
 type CreateApiTokenParams = Readonly<{
-    accountId: string; tokenId: string; label: string; expiresAt?: Date | null;
+    accountId: string; tokenId: string; label: PrivateLabelStoredV1; expiresAt?: Date | null;
+    signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'>;
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
+    deployment?: AccountApiTokenDeploymentInputV1;
 }>;
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
 export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
+    /** Home-derived contributed Action identity projected from an `action.invoke` envelope. */
+    contributedAction?: PluginContributionIdentityV1;
+    /** Internal placement decision; no public request/binding field is trusted. */
+    managedCreationRecovery?: true;
+    managedMachineAdmission?: import('@happier-dev/protocol/machines/machineAccessV1').SocketRpcMachineAdmissionContextV1
+        & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
+    /** The exact installed carrier and requester mode selected by the Home route. */
+    httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
+        installationId: string; accountMode?: 'plain' | 'e2ee' }>;
+    browserSessionId?: string;
+    usageCollectorParent?: ExternalActionExecutionAuthorizationBindingV1;
+    callerAuthority?: import('@happier-dev/protocol/actions/externalActionBindingAuthority').ExternalActionBindingAuthorityV1;
+    workflowAdmission?: WorkflowExternalActionAdmission;
+    managedCreationAdmission?: import('./externalActionManagedAdmission').ManagedCreationChildAdmission;
+    deploymentLinkEnvironmentId?: string;
+    deploymentLinkReplacement?: import('@happier-dev/protocol/actions/externalActionApi').DeploymentLinkReplacementV1;
+    workspaceSyncAdmission?: WorkspaceSyncAdmissionInputV1;
+    deploymentNativeAdmission?: ReturnType<typeof projectDeploymentNativeAdmissionV1>;
+    deploymentReview?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationRequestV1['deploymentReview'];
+    sessionSpawnInputKind?: 'public_api' | 'canonical_admission';
     resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
 }>;
 
@@ -319,7 +523,6 @@ const API_TOKEN_DISPLAY_ID_LENGTH = 8;
 // API-token verification may be high frequency. Five minutes bounds each valid
 // token to one durable activity write per interval while retaining useful UI
 // observability; revocation is still a row deletion checked on every request.
-const API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
 function isApiTokenCandidate(token: string): boolean {
     return token.startsWith("hap_");
@@ -389,43 +592,91 @@ class AuthModule {
     }
 
     private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
+        const signingKeys = process.env.HAPPIER_SERVER_AUTH_KEYRING
+            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_AUTH_KEYRING) as unknown)
+            : null;
+        const storageKeys = process.env.HAPPIER_SERVER_STORAGE_KEYRING
+            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown)
+            : null;
+        const storageSecrets = new Set([masterSecret, ...(storageKeys ? [storageKeys.active, ...storageKeys.previous].map(key => key.secret) : [])]);
+        if (signingKeys && [signingKeys.active, ...signingKeys.previous].some(key => storageSecrets.has(key.secret))) {
+            throw new Error('Auth signing key must differ from storage sealing keys');
+        }
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
-            seed: masterSecret,
+            seed: signingKeys?.active.secret ?? masterSecret,
+            ...(signingKeys ? { keyId: signingKeys.active.id } : {}),
         });
         const primaryVerifier = await privacyKit.createPersistentTokenVerifier({
             service: "handy",
             publicKey: Uint8Array.from(generator.publicKey),
         });
+        const previousVerifiers = new Map(await Promise.all((signingKeys?.previous ?? []).map(async key => {
+            const previousGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: key.secret });
+            return [key.id, await privacyKit.createPersistentTokenVerifier({
+                service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
+            })] as const;
+        })));
+        const legacyGenerator = signingKeys
+            ? await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret })
+            : generator;
+        const legacyPrimaryVerifier = signingKeys
+            ? await privacyKit.createPersistentTokenVerifier({ service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey) })
+            : primaryVerifier;
 
-        const legacySeedCandidates = Array.from(
-            { length: LEGACY_BUN_SEED_CANDIDATE_COUNT },
-            (_, attempt) => this.deriveLegacyBunSeedCandidate(masterSecret, attempt),
-        );
-        const legacyKey =
-            await privacyKit.resolveLegacyBunStandardBase64PersistentTokenPublicKey({
-                service: "handy",
-                seedCandidates: legacySeedCandidates,
-            });
+        let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
+        const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
+            // Resolve historical keys only after a primary miss; concurrent requests
+            // share the same derivation work for this auth owner's lifetime.
+            legacyVerifierPromise ??= (async () => {
+                const legacySeedCandidates = Array.from(
+                    { length: LEGACY_BUN_SEED_CANDIDATE_COUNT },
+                    (_, attempt) => this.deriveLegacyBunSeedCandidate(masterSecret, attempt),
+                );
+                const legacyKey =
+                    await privacyKit.resolveLegacyBunStandardBase64PersistentTokenPublicKey({
+                        service: "handy",
+                        seedCandidates: legacySeedCandidates,
+                    });
 
-        if (!legacyKey || legacyKey.candidateIndex === 0) {
-            return { generator, verifier: primaryVerifier };
-        }
+                if (!legacyKey || legacyKey.candidateIndex === 0) {
+                    return null;
+                }
 
-        const legacyVerifier = await privacyKit.createPersistentTokenVerifier({
-            service: "handy",
-            publicKey: legacyKey.publicKey,
-        });
-        log(
-            { module: "auth", level: "warn" },
-            `Historical Bun auth-token verification enabled (attempt=${legacyKey.candidateIndex})`,
-        );
+                const legacyVerifier = await privacyKit.createPersistentTokenVerifier({
+                    service: "handy",
+                    publicKey: legacyKey.publicKey,
+                });
+                log(
+                    { module: "auth", level: "warn" },
+                    `Historical Bun auth-token verification enabled (attempt=${legacyKey.candidateIndex})`,
+                );
+
+                return legacyVerifier;
+            })();
+            return legacyVerifierPromise;
+        };
 
         return {
             generator,
             verifier: {
-                verify: async (token: string) =>
-                    (await primaryVerifier.verify(token)) ?? (await legacyVerifier.verify(token)),
+                verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
+                    let keyId: string | undefined;
+                    try {
+                        keyId = decodeProtectedHeader(token).kid;
+                    } catch {
+                        return null;
+                    }
+                    if (keyId !== undefined) {
+                        if (!signingKeys) return null;
+                        const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
+                        return verifier ? verifier.verify(token, options) : null;
+                    }
+                    const verified = await legacyPrimaryVerifier.verify(token, options);
+                    if (verified !== null) return verified;
+                    const legacyVerifier = await getLegacyVerifier();
+                    return legacyVerifier ? legacyVerifier.verify(token, options) : null;
+                },
             },
         };
     }
@@ -519,116 +770,611 @@ class AuthModule {
         extras: unknown | undefined,
         options: CreateTokenOptions,
     ): Promise<string> {
-        const account = await db.account.findUnique({
-            where: { id: userId },
-            select: { tokenEpoch: true, status: true },
-        });
-        if (!account) {
-            throw new Error("Cannot create auth token for an unknown account");
-        }
-
-        assertAccountActive(account.status);
-        return this.createTokenWithEpoch(userId, account.tokenEpoch, extras, options);
+        return await inTx(tx => this.createTokenInTx(tx, userId, extras, options));
     }
 
     async mintExternalActionExecutionAuthorization(
         input: ExternalActionExecutionAuthorizationMintInput,
         context: ExternalActionGrantEvaluationContext = {},
     ): Promise<ExternalActionExecutionAuthorizationV1> {
+        const refuse = (phase: string, code?: ApiTokenOperationError['code'], refusal?: ExecutionAuthorizationMintRefusal) =>
+            refuseExecutionAuthorizationMint(`external_action.mint.${phase}`, input.actionId, code, refusal);
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
-        // Custody comes from the current Machine row, never from an invocation
-        // author's Account or target fields. The ingress separately admits use.
-        const machine = await db.machine.findUnique({ where: { id: input.machineId },
-            select: { accountId: true, installationId: true } });
-        if (!machine?.installationId) throw new ApiTokenOperationError('invalid_token');
-        const accountMode = await db.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } });
-        if (!accountMode) {
-            throw new ApiTokenOperationError('invalid_token');
+        const admitted = context.managedMachineAdmission;
+        const selection = context.httpMintSelection;
+        if (selection && (!admitted || selection.actorAccountId !== input.accountId || selection.machineId !== input.machineId
+            || selection.installationId !== admitted.installationId
+            || selection.custodianAccountId !== admitted.custodianAccountId)) {
+            throw refuse('machine_installation', 'target_unavailable');
         }
+        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationPublicKey ? admitted : undefined);
+        const machine = carrier ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId }
+            : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true } });
+        if (!machine?.installationId) throw refuse('machine_installation', 'target_unavailable');
+        // Assigned continuations retain their separate credential lifecycle. Ordinary
+        // signed mint validates the observed mode together with the late epoch check.
+        const expectedAccountMode = 'authentication' in input && !context.workflowAdmission && !context.managedCreationAdmission
+            ? selection?.accountMode : undefined;
+        const accountEncryptionMode = expectedAccountMode
+            ?? (await db.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } }))?.encryptionMode;
+        if (accountEncryptionMode === undefined) throw refuse('account', 'invalid_token');
+        const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode };
+        const requesterBinding = input.requesterOperationRead
+            ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
+        if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });
         const inputRecord = typeof context.input === "object" && context.input !== null && !Array.isArray(context.input)
             ? context.input as Readonly<Record<string, unknown>> : null;
+        const presetOperation = isMachinePresetFiniteOperationActionIdV1(input.actionId);
+        if (input.presetPreparationAdmission !== undefined && !presetOperation) {
+            throw refuse('preset_admission_supplied');
+        }
+        const presetPreparationAdmission = input.presetPreparationAdmission;
+        const presetApiPrincipal = presetOperation && !('authentication' in input)
+            ? await this.verifyCurrentApiTokenPrincipal(input) : null;
+        if (presetOperation) {
+            // The envelope projector owns the exact public/private input projection.
+            // Mint binds its typed result to the installed execution target and preset authority.
+            if (!presetPreparationAdmission || presetPreparationAdmission.homeId !== input.serverIdentityId
+                || (input.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1
+                    ? !('machineId' in presetPreparationAdmission) || presetPreparationAdmission.machineId !== input.machineId
+                    : 'machineId' in presetPreparationAdmission)
+                || input.target.kind !== 'machine' || input.target.machineId !== input.machineId) {
+                throw refuse('preset_admission_binding');
+            }
+            const { admitMachinePresetFiniteOperationInTx } = await import('@/app/machines/managed/machinePresetService');
+            const { ManagedMachineError } = await import('@/app/machines/managed/managedRows');
+            if (input.actionId !== MACHINE_PRESET_PREPARE_ACTION_ID_V1 && machine.accountId !== input.accountId) {
+                throw refuse('preset_image_custodian', 'credential_scope_denied', { failureCause: {
+                    phase: 'machines.presets.archive', errorClass: 'Error', errorCode: 'credential_scope_denied',
+                    nativeErrorReason: 'prepared_image_custodian_required', httpStatus: null,
+                } });
+            }
+            try {
+                await inTx(tx => admitMachinePresetFiniteOperationInTx(tx, { accountId: input.accountId, input: presetPreparationAdmission,
+                    actionId: input.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? 'prepare' : 'archive',
+                    authentication: { authenticationAuthority: 'authentication' in input && input.authentication.kind === 'account'
+                        ? 'present_user' : 'account_automation', authenticationEvidence:
+                        'authentication' in input ? input.authentication.evidence : presetApiPrincipal?.authenticationEvidence } }));
+            } catch (error) {
+                if (error instanceof ManagedMachineError) throw refuse('preset_admission', undefined, { cause: error });
+                throw error;
+            }
+        }
         const automationId = input.actionId === 'workflow.trigger.run_now' && typeof inputRecord?.automationId === 'string'
             ? inputRecord.automationId : undefined;
-        const supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({
-            ...input, custodianAccountId: machine.accountId, installationId: machine.installationId,
+        const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
+        if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
+        const domainRoot = isDeploymentDomainChildActionIdV1(input.actionId);
+        const ingressUpdateRoot = input.actionId === 'deployments.environments.update'
+            && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
+        const configureRoot = input.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1;
+        if (configureRoot && !isDeploymentBackupConfigureNativeAdmissionV1(nativeAdmission)) throw refuse('backup_configure_admission');
+        const telemetryRoot = input.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+        if (telemetryRoot && !isDeploymentTelemetryNativeAdmissionV1(nativeAdmission)) throw refuse('telemetry_admission');
+        const nativeMemberRoot = input.actionId === 'deployments.restart' || input.actionId === 'deployments.backups.restore'
+            || isDeploymentBackupActionIdV1(input.actionId);
+        // Domain API roots need the canonical sealed requester projection first.
+        if (domainRoot && !('authentication' in input)) throw refuse('domain_requester_authentication');
+        if (domainRoot && (!(isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission))
+            || nativeAdmission.actionId !== input.actionId)) {
+            throw refuse('domain_native_admission');
+        }
+        const admittedPrincipal = context.workflowAdmission?.principal;
+        const admittedApiPrincipal = admittedPrincipal && 'grant' in admittedPrincipal ? admittedPrincipal : null;
+        const approvalMetadataRoot = isDeploymentApprovalMetadataPreparationActionIdV1(input.actionId);
+        const moveDefinitionRoot = input.actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1;
+        const mintApiTokenPrincipal = (nativeAdmission || input.actionId === 'deployments.targets.link' || approvalMetadataRoot || moveDefinitionRoot) && !('authentication' in input)
+            ? admittedApiPrincipal ?? await this.verifyCurrentApiTokenPrincipal(input) : null;
+        if ((nativeAdmission || input.actionId === 'deployments.targets.link' || approvalMetadataRoot || moveDefinitionRoot) && !('authentication' in input)
+            && !mintApiTokenPrincipal) throw refuse('api_principal', 'invalid_token');
+        let nativeSource: Readonly<{ id: string; revision: number }> | undefined;
+        if (nativeAdmission) {
+            const { admitDeploymentNativeRootEnvironmentInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
+            const environment = await admitDeploymentNativeRootEnvironmentInTx(db, { ...input, installationId: machine.installationId }, nativeAdmission, 'authentication' in input
+                ? input.authentication.evidence : mintApiTokenPrincipal?.authenticationEvidence);
+            if (!environment.ok) {
+                throw refuse(environment.phase ? `native_root_environment.${environment.phase}` : 'native_root_environment', environment.code, { details: environment.placement?.details,
+                    failureCause: environment.placement?.failureCause });
+            }
+            nativeSource = environment.source;
+        }
+        const reviewedCandidate = context.deploymentReview;
+        let reviewedPublication;
+        if (reviewedCandidate) {
+            if (!('authentication' in input) || input.authentication.kind !== 'account'
+                || input.sessionActionOrigin || input.workflowActionOrigin || !nativeAdmission || !nativeSource) {
+                throw refuse('deployment_review_context');
+            }
+            const original = await this.verifyExternalActionExecutionAuthorization(reviewedCandidate.originalAuthorizationToken);
+            const { admitReviewedDeploymentCandidateInTx } = await import('@/app/deployments/deploymentPreparationAuthorization');
+            const admittedCandidate = await inTx(tx => admitReviewedDeploymentCandidateInTx(tx, {
+                request: input, installationId: machine.installationId!, original, candidate: reviewedCandidate.candidate,
+                environmentId: nativeAdmission.environmentId, source: nativeSource,
+            }));
+            if (!admittedCandidate) throw refuse('deployment_review_candidate');
+            if (admittedCandidate === 'stale') throw refuse('deployment_review_stale', 'credential_scope_denied', {
+                details: { deploymentReview: 'stale' },
+            });
+            reviewedPublication = admittedCandidate;
+        }
+        let metadataEnvironmentId: string | undefined;
+        let deploymentObservationReceiptId: string | undefined;
+        let deploymentStopReceipt: ExternalActionExecutionAuthorizationBindingV1['deploymentStopReceipt'];
+        try {
+            deploymentStopReceipt = projectExternalActionDeploymentStopReceiptV1(input.actionId, inputRecord);
+            metadataEnvironmentId = projectExternalActionDeploymentMetadataEnvironmentIdV1(input.actionId, inputRecord);
+            // A receipt read by its own id binds that receipt's real Environment. The
+            // storage read still authorizes the actor in that Environment; nothing widens.
+            const receiptId = projectExternalActionDeploymentMetadataReceiptIdV1(input.actionId, inputRecord);
+            if (input.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1) {
+                deploymentObservationReceiptId = receiptId;
+            } else if (receiptId !== undefined) {
+                const receipt = await db.deployment.findUnique({ where: { id: receiptId }, select: { environmentId: true } });
+                if (!receipt) throw refuse('metadata_receipt');
+                metadataEnvironmentId = receipt.environmentId;
+            }
+        } catch (error) {
+            if (error instanceof ApiTokenOperationError) throw error;
+            throw refuse('metadata_projection', undefined, { cause: error });
+        }
+        if (metadataEnvironmentId !== undefined && nativeAdmission && metadataEnvironmentId !== nativeAdmission.environmentId) {
+            throw refuse('metadata_environment_mismatch');
+        }
+        // Observation reads are admitted only for a requester who can read the Environment.
+        const observationRoot = isDeploymentReceiptObservationActionIdV1(input.actionId);
+        if (approvalMetadataRoot && !nativeAdmission || moveDefinitionRoot || observationRoot) {
+            if (!metadataEnvironmentId) throw refuse('metadata_environment_missing');
+            const { loadDeploymentEnvironmentInTx } = await import('../deployments/deploymentEnvironmentService');
+            const { canDeployDeploymentEnvironment } = await import('../deployments/deploymentAdmission');
+            const environment = await loadDeploymentEnvironmentInTx(db, input.accountId, input.serverIdentityId, metadataEnvironmentId, {
+                authenticationAuthority: 'account_automation', authenticationEvidence: 'authentication' in input
+                    ? input.authentication.evidence : mintApiTokenPrincipal?.authenticationEvidence,
+            });
+            if (!environment.ok || !observationRoot && !(isDeploymentControllerSetActionIdV1(input.actionId) || moveDefinitionRoot
+                ? environment.admission.canManage && !environment.row.deletedAt
+                : canDeployDeploymentEnvironment(environment.admission, environment.row))) {
+                throw refuse('metadata_environment_admission');
+            }
+            if (deploymentStopReceipt && (environment.row.controllerMachineId !== input.machineId
+                || !await db.deployment.findFirst({ where: { id: deploymentStopReceipt.deploymentId,
+                    environmentId: metadataEnvironmentId, acceptedControllerMachineId: input.machineId,
+                    acceptedControllerInstallationId: machine.installationId }, select: { id: true } }))) {
+                throw refuse('stop_receipt_controller', 'target_unavailable');
+            }
+        }
+        const environmentId = metadataEnvironmentId
+            ?? (input.actionId === 'deployments.deploy' || input.actionId === 'action.operations.get'
+                || domainRoot || nativeMemberRoot || ingressUpdateRoot || configureRoot || telemetryRoot
+                || 'authentication' in input && (input.actionId === 'deployments.rollback' || input.actionId === 'deployments.promote'
+                    || input.actionId === 'deployments.teardown')
+                ? nativeAdmission?.environmentId : undefined);
+        if (input.environmentId !== undefined && input.environmentId !== environmentId) {
+            throw refuse('environment_mismatch');
+        }
+        let managedAdmission = input.managedAdmission;
+        if (managedAdmission?.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
+            const { readServerGuestCliIdentity } = await import('@/app/runtime/serverRelease');
+            managedAdmission = { ...managedAdmission,
+                input: { ...managedAdmission.input, guestCli: readServerGuestCliIdentity() } };
+        }
+        if (managedAdmission && 'authority' in managedAdmission && managedAdmission.authority !== undefined) {
+            throw refuse('managed_admission_authority_supplied');
+        }
+        // This is a Home decision, never an invocation author's approval bypass.
+        if (input.managedAcquireDelegation !== undefined) throw refuse('managed_acquire_delegation_supplied');
+        const managedAcquireDelegation = context.managedMachineAdmission?.managedAcquireDelegation;
+        const sessionPresetAcquisition = context.managedMachineAdmission?.sessionPresetAcquisition;
+        if (!sameStrictJsonValue(input.sessionPresetAcquisition, sessionPresetAcquisition)
+            || sessionPresetAcquisition && (input.actionId !== 'session.spawn_new'
+                || sessionPresetAcquisition.selection.homeId !== input.serverIdentityId
+                || sessionPresetAcquisition.controller.machineId !== input.machineId
+                || sessionPresetAcquisition.controller.installationId !== machine.installationId)) {
+            throw refuse('session_preset_acquisition');
+        }
+        let managedAccountExecutor: ExternalActionExecutionAuthorizationBindingV1['managedAccountExecutor'];
+        if (input.actionId === 'machines.managed.power.set' || input.actionId === 'machines.managed.delete') {
+            const { ExternalActionManagedControlAdmissionV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+            const { qualifyExternalActionManagedAccountExecutorInTx } = await import('./externalActionManagedAdmission');
+            const { ManagedMachineError, sameManagedInput } = await import('@/app/machines/managed/managedRows');
+            try {
+                const projection = context.input === undefined ? managedAdmission
+                    : ExternalActionManagedControlAdmissionV1Schema.parse({ actionId: input.actionId, input: context.input });
+                if (projection !== undefined) {
+                    const control = ExternalActionManagedControlAdmissionV1Schema.parse(projection);
+                    if (managedAdmission && !sameManagedInput(managedAdmission, control)) throw refuse('managed_control_input');
+                    managedAdmission = control;
+                    if ('when' in control.input && control.input.when === 'after-idle') {
+                        managedAccountExecutor = await qualifyExternalActionManagedAccountExecutorInTx(db, input, control);
+                    }
+                }
+            } catch (error) {
+                if (error instanceof ManagedMachineError) throw refuse('managed_control', undefined, { cause: error });
+                throw error;
+            }
+        }
+        if (context.managedCreationRecovery) {
+            if (!managedAdmission || managedAdmission.actionId !== 'machines.managed.cancel'
+                && managedAdmission.actionId !== 'machines.managed.delete') throw refuse('managed_creation_recovery');
+            managedAdmission = { ...managedAdmission, authority: 'creator_recovery' };
+        }
+        // A caller cannot grant itself child dispatch, even on an otherwise valid root.
+        if (input.deploymentChildRoot !== undefined) throw refuse('deployment_child_root_supplied');
+        const deploymentChildRoot = isDeploymentChildRootActionIdV1(input.actionId, input.deploymentPreparationAdmission);
+        // Home alone chooses the reviewed children this root is approved with, once, here.
+        if (input.deploymentReviewedChildPlan !== undefined) throw refuse('deployment_reviewed_child_plan_supplied');
+        const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1({ ...input, deploymentNativeAdmission: nativeAdmission });
+        // V2 encrypted `session.spawn_new` envelopes carry only the stripped
+        // `sessionSpawnAdmission` projection as `context.input` (`canonical_admission`),
+        // not the full plaintext input; retain the envelope-bound defaults/checkout
+        // projections already parsed from the sealed V2 envelope.
+        const strippedCanonicalSpawnInput = input.actionId === 'session.spawn_new'
+            && context.sessionSpawnInputKind === 'canonical_admission';
+        const projectSessionDefaultsAdmission = context.input === undefined || strippedCanonicalSpawnInput
+            ? input.projectSessionDefaultsAdmission
+            : projectExternalActionProjectSessionDefaultsAdmissionV1(input.actionId, context.input);
+        if (input.projectSessionDefaultsAdmission !== undefined
+            && !sameStrictJsonValue(input.projectSessionDefaultsAdmission, projectSessionDefaultsAdmission)) {
+            throw refuse('project_session_defaults');
+        }
+        const projectSourceCheckoutId = context.input === undefined || strippedCanonicalSpawnInput
+            ? input.projectSourceCheckoutId
+            : projectExternalActionProjectSourceCheckoutIdV1(input.actionId, context.input);
+        if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
+            throw refuse('project_source_checkout');
+        }
+        const gitHubAppCloneSelection = context.input === undefined || strippedCanonicalSpawnInput
+            ? input.gitHubAppCloneSelection
+            : projectExternalActionGitHubAppCloneSelectionV1(input.actionId, context.input);
+        if (input.gitHubAppCloneSelection !== undefined
+            && !sameStrictJsonValue(input.gitHubAppCloneSelection, gitHubAppCloneSelection)) {
+            throw refuse('github_app_clone_selection');
+        }
+        if ('contributedActionId' in input && input.contributedActionId !== undefined) {
+            throw refuse('contributed_action_id_supplied');
+        }
+        let contributedActionId: QualifiedPluginActionId | undefined;
+        if (input.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+            const inputAction = inputRecord?.action === undefined ? undefined
+                : PluginContributionIdentityV1Schema.safeParse(inputRecord.action);
+            if (inputAction && !inputAction.success) throw refuse('contributed_action_input', 'invalid_envelope');
+            const resolved = context.contributedAction ?? inputAction?.data
+                ?? (input.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    ? input.deploymentReadAdmission.action : undefined);
+            if (!resolved && (context.input !== undefined || !('authentication' in input))) {
+                throw refuse('contributed_action_missing', 'invalid_envelope');
+            }
+            if (resolved) {
+                const qualified = formatQualifiedPluginActionId(resolved);
+                if ((context.contributedAction && formatQualifiedPluginActionId(context.contributedAction) !== qualified)
+                    || (inputAction?.success && formatQualifiedPluginActionId(inputAction.data) !== qualified)
+                    || (input.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                        && formatQualifiedPluginActionId(input.deploymentReadAdmission.action) !== qualified)) {
+                    throw refuse('contributed_action_mismatch', 'invalid_envelope');
+                }
+                contributedActionId = qualified;
+            }
+        }
+        const parsedBinding = requesterBinding ?? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({
+            ...input, ...bindingIdentity,
+            ...(contributedActionId ? { contributedActionId } : {}),
+            ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
+            ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+            ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+            ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
+            ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
+            ...(deploymentReviewedChildPlan ? { deploymentReviewedChildPlan } : {}),
+            ...(managedAdmission ? { managedAdmission } : {}),
+            ...(managedAcquireDelegation ? { managedAcquireDelegation } : {}),
+            ...(managedAccountExecutor ? { managedAccountExecutor } : {}),
             ...(automationId ? { automationId } : {}),
-            accountEncryptionMode: accountMode.encryptionMode,
+            ...(environmentId ? { environmentId } : {}),
+            ...(deploymentObservationReceiptId ? { deploymentObservationReceiptId } : {}),
+            ...(deploymentStopReceipt ? { deploymentStopReceipt } : {}),
+            ...((nativeAdmission && 'kind' in nativeAdmission && nativeAdmission.kind === 'promote' || ingressUpdateRoot || configureRoot || telemetryRoot || domainRoot && (isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission))
+                || nativeMemberRoot && nativeAdmission && 'kind' in nativeAdmission
+                    && (nativeAdmission.kind === 'restart' || nativeAdmission.kind === 'restore' || nativeAdmission.kind === 'backup'))
+                ? { deploymentNativeAdmission: nativeAdmission } : {}),
+            ...(reviewedPublication ? { deploymentCandidatePublication: reviewedPublication }
+                : nativeAdmission && nativeSource && !domainRoot && !nativeMemberRoot && !ingressUpdateRoot && !configureRoot && !telemetryRoot ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
+                ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,
+            }) } : {}),
         });
+        if (!parsedBinding.success) {
+            const invalidCollectorEnvelope = input.telemetryCollectorCodec
+                && parsedBinding.error.issues.some(issue => issue.path[0] === 'deploymentTelemetryRead');
+            throw refuse('binding_shape', invalidCollectorEnvelope ? 'invalid_envelope' : undefined, { cause: parsedBinding.error });
+        }
+        let supplied = parsedBinding.data;
+        // Link's private input names the Environment; only Home derives its owner.
+        if (input.deploymentLinkAdmission) throw refuse('deployment_link_admission_supplied');
+        if (input.deploymentDatabaseAccess !== undefined) throw refuse('deployment_database_access_supplied');
+        if (input.deploymentTelemetryRead !== undefined) throw refuse('deployment_telemetry_read_supplied');
+        let linkEnvironmentId: string | undefined;
+        let linkReplacement: import('@happier-dev/protocol/actions/externalActionApi').DeploymentLinkReplacementV1 | undefined;
+        if (supplied.actionId === 'deployments.targets.link') {
+            const { projectExternalActionDeploymentLinkEnvironmentIdV1, projectExternalActionDeploymentLinkReplacementV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+            linkEnvironmentId = context.input === undefined ? context.deploymentLinkEnvironmentId
+                : projectExternalActionDeploymentLinkEnvironmentIdV1(supplied.actionId, context.input);
+            if (!linkEnvironmentId || context.deploymentLinkEnvironmentId !== undefined
+                && context.deploymentLinkEnvironmentId !== linkEnvironmentId) throw refuse('deployment_link_environment');
+            linkReplacement = context.input === undefined ? context.deploymentLinkReplacement
+                : projectExternalActionDeploymentLinkReplacementV1(supplied.actionId, context.input);
+            if (context.input !== undefined && context.deploymentLinkReplacement !== undefined
+                && !sameStrictJsonValue(context.deploymentLinkReplacement, linkReplacement)) throw refuse('deployment_link_replacement');
+        }
+        // Link, preparation, registry and read admission have one owner, which a
+        // person-presented relay of this root runs again.
+        const { admitDeploymentRootBindingInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
+        const bindingAdmission = await admitDeploymentRootBindingInTx(db, supplied, {
+            ...(linkEnvironmentId ? { linkEnvironmentId } : {}),
+            workflowAdmitted: context.workflowAdmission !== undefined,
+            authenticationEvidence: 'authentication' in supplied ? supplied.authentication.evidence : undefined,
+            linkAuthenticationEvidence: 'authentication' in supplied
+                ? supplied.authentication.evidence : mintApiTokenPrincipal?.authenticationEvidence,
+            callerAuthority: context.callerAuthority,
+        });
+        if (!bindingAdmission.ok) throw refuse(bindingAdmission.phase ? `root_binding.${bindingAdmission.phase}` : 'root_binding', bindingAdmission.code, { details: bindingAdmission.placement?.details,
+            failureCause: bindingAdmission.placement?.failureCause });
+        if (bindingAdmission.deploymentLinkAdmission || bindingAdmission.deploymentDatabaseAccess || bindingAdmission.deploymentTelemetryRead) {
+            supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...supplied,
+                ...(bindingAdmission.deploymentLinkAdmission ? { deploymentLinkAdmission: { ...bindingAdmission.deploymentLinkAdmission,
+                    ...(linkReplacement ? { replacement: linkReplacement } : {}) } } : {}),
+                ...(bindingAdmission.deploymentDatabaseAccess ? { deploymentDatabaseAccess: bindingAdmission.deploymentDatabaseAccess } : {}),
+                ...(bindingAdmission.deploymentTelemetryRead ? { deploymentTelemetryRead: bindingAdmission.deploymentTelemetryRead } : {}) });
+        }
+        const workspaceSyncRequest = context.workspaceSyncAdmission ?? projectWorkspaceSyncAdmissionInputV1(input.actionId, context.input);
+        // Callers cannot supply Home-produced facts, including when no source was selected.
+        if (input.workspaceSyncAdmission) throw refuse('workspace_sync_admission_supplied');
+        const bindWorkspaceSyncSource = async (callerAuthority: import('@happier-dev/protocol/actions/metadata').ActionRequiredAuthority) => {
+            if (!workspaceSyncRequest) return;
+            const workspaceSyncAdmission = await readWorkspaceSyncAdmissionInTx(db, {
+                binding: supplied, request: workspaceSyncRequest, callerAuthority });
+            if (!workspaceSyncAdmission) throw refuse('workspace_sync_admission');
+            supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...supplied, workspaceSyncAdmission });
+        };
+        if (supplied.managedContinuation && context.managedCreationAdmission) {
+            const { readSelectedManagedCreationChildAdmission } = await import('./externalActionManagedAdmission');
+            if (!readSelectedManagedCreationChildAdmission(context.managedCreationAdmission, supplied)) {
+                throw refuse('managed_creation_child', 'target_unavailable');
+            }
+            // The selected root owns identity, grant, ceiling and Session source.
+            // A child request cannot replace those facts with its own body fields.
+            const principal = context.managedCreationAdmission.principal;
+            const admittedBinding = { ...supplied };
+            delete admittedBinding.sessionActionOrigin;
+            delete admittedBinding.sessionActionSource;
+            delete admittedBinding.workflowActionOrigin;
+            supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...admittedBinding,
+                ...('authentication' in principal ? { authentication: principal.authentication }
+                    : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
+                ...('sessionActionOrigin' in principal && principal.sessionActionOrigin ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
+                ...(context.managedCreationAdmission.sessionActionSource
+                    ? { sessionActionSource: context.managedCreationAdmission.sessionActionSource } : {}),
+                ...('workflowActionOrigin' in principal && principal.workflowActionOrigin ? { workflowActionOrigin: principal.workflowActionOrigin } : {}),
+            });
+            return this.issueExternalActionExecutionAuthorization(supplied);
+        }
         if ('authentication' in supplied) {
-            const { isOriginalTerminalExecutionAction, hasCurrentOriginalSessionActionTargetInTx,
-                verifyCurrentExternalActionPrincipalInTx } = await import('./externalActionExecutionAuthorization');
+            const { isOriginalTerminalExecutionAction, hasCurrentOriginalSessionActionTargetInTx, hasCurrentExternalActionSessionSource,
+                verifyCurrentExternalActionPrincipalInTx, readExternalActionBindingAuthority } = await import('./externalActionExecutionAuthorization');
             if (supplied.authentication.kind === 'terminal'
                 && !isOriginalTerminalExecutionAction(supplied.actionId, supplied) && !supplied.workflowActionOrigin) {
-                throw new ApiTokenOperationError('invalid_token');
+                throw refuse('terminal_action');
             }
-            if (!await this.isSignedCredentialCurrent(db, supplied.accountId, supplied.authentication.tokenEpoch)) {
-                throw new ApiTokenOperationError('invalid_token');
+            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
+                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode })) {
+                throw refuse('signed_credential_epoch', 'invalid_token');
             }
-            if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw new ApiTokenOperationError('invalid_token');
+            if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
             if (supplied.handoffAdmission) {
                 const { readCurrentExternalActionHandoffBindingInTx } = await import('./externalActionExecutionAuthorization');
                 if (!await readCurrentExternalActionHandoffBindingInTx(db, { accountId: supplied.accountId,
-                    handoffAdmission: supplied.handoffAdmission })) throw new ApiTokenOperationError('invalid_token');
+                    handoffAdmission: supplied.handoffAdmission })) throw refuse('handoff_binding');
             }
             if (supplied.sessionActionOrigin) {
                 const source = supplied.sessionActionSource;
                 if (!source || supplied.handoffAdmission && (source.machineId !== supplied.handoffAdmission.sourceMachineId
-                    || source.installationId !== supplied.handoffAdmission.sourceInstallationId)) throw new ApiTokenOperationError('invalid_token');
-                const current = supplied.handoffContinuation
+                    || source.installationId !== supplied.handoffAdmission.sourceInstallationId)) throw refuse('session_action_source');
+                const nativeRelease = supplied.actionId === 'machines.managed.credentials.install'
+                    && supplied.managedAdmission?.actionId === supplied.actionId
+                    && supplied.managedAdmission.input.operation === 'release';
+                const current = nativeRelease
+                    ? await hasCurrentExternalActionSessionSource(supplied, context.resolveCurrentSessionMachine)
+                    : supplied.handoffContinuation
                     ? await hasCurrentSessionScopedMachineAccessInTx({ tx: db, accountId: supplied.accountId,
                         machineId: source.machineId, sessionId: supplied.sessionActionOrigin.caller.sessionId })
                     : await hasCurrentSessionActionRpcSourceBinding({ accountId: supplied.accountId, ...source,
                         sourceSessionId: supplied.sessionActionOrigin.caller.sessionId,
                         resolveCurrentSessionMachine: context.resolveCurrentSessionMachine });
-                if (!current || !await this.isSignedCredentialCurrent(db, supplied.accountId, supplied.authentication.tokenEpoch)) {
-                    throw new ApiTokenOperationError('invalid_token');
-                }
+                if (!current) throw refuse('session_action_source_current', 'target_unavailable');
             }
-            if (supplied.workflowActionOrigin) {
+            if (supplied.workflowActionOrigin && !context.workflowAdmission) {
                 const { hasCurrentExternalActionWorkflowOriginInTx } = await import('./externalActionExecutionAuthorization');
                 if (!await hasCurrentExternalActionWorkflowOriginInTx(db, supplied)) {
-                    throw new ApiTokenOperationError('invalid_token');
+                    throw refuse('workflow_origin');
                 }
             }
             // HTTP issuance and direct daemon dispatch share this mint. Reuse
             // its current principal reader before issuing any decision root.
             if ((DECISION_ACTION_IDS as readonly string[]).includes(supplied.actionId)
                 && !await verifyCurrentExternalActionPrincipalInTx(db, supplied)) {
-                throw new ApiTokenOperationError('credential_scope_denied');
+                throw refuse('decision_principal');
             }
-            const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
-                user: supplied.accountId,
-                extras: { externalActionExecutionAuthorizationV1: supplied },
-            });
-            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: supplied });
+            if (workspaceSyncRequest) {
+                const principal = await verifyCurrentExternalActionPrincipalInTx(db, supplied);
+                if (!principal) throw refuse('workspace_sync_principal', 'invalid_token');
+                await bindWorkspaceSyncSource(principal.authority);
+            }
+            if (!await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
+                browserSessionId: context.browserSessionId, authentication: { env: process.env,
+                    authority: readExternalActionBindingAuthority(supplied),
+                    authenticationEvidence: supplied.authentication.evidence, tokenEpoch: supplied.authentication.tokenEpoch } })) {
+                throw refuse('browser_session', 'target_unavailable');
+            }
+            return this.issueExternalActionExecutionAuthorization(supplied);
         }
-        const principal = await this.verifyCurrentApiTokenPrincipal(supplied);
-        if (!principal) throw new ApiTokenOperationError("invalid_token");
+        // A verified assigned Run spends its signed admission; revocation is
+        // considered when admitting the next job, not again for each finite leaf.
+        const principal = admittedApiPrincipal ?? mintApiTokenPrincipal ?? presetApiPrincipal ?? await this.verifyCurrentApiTokenPrincipal(supplied);
+        if (!principal) throw refuse('api_principal_current', 'invalid_token');
         const qualifiedAction = parseQualifiedPluginActionId(supplied.actionId);
-        const invokedAction = supplied.actionId === "action.invoke"
-            ? PluginContributionIdentityV1Schema.safeParse(inputRecord?.action) : null;
-        const contributedQualifiedId = qualifiedAction ? supplied.actionId
-            : invokedAction?.success ? formatQualifiedPluginActionId(invokedAction.data) : undefined;
-        if (!isApiTokenGrantWithinV1(supplied.grant, principal.grant)) throw new ApiTokenOperationError('credential_scope_denied');
-        if (supplied.automationId !== automationId) throw new ApiTokenOperationError('credential_scope_denied');
+        const contributedQualifiedId = qualifiedAction ? supplied.actionId : supplied.contributedActionId;
+        if (!isApiTokenGrantWithinV1(supplied.grant, principal.grant)) throw refuse('grant_ceiling');
+        if (supplied.automationId !== automationId) throw refuse('automation_id');
+        if (supplied.actionId === 'deployments.deploy') {
+            // New roots use the current Source/controller admission. Issued
+            // native-fact verification retains its separate lifecycle rules.
+            if (!environmentId || supplied.target.kind !== 'machine' || supplied.target.machineId !== supplied.machineId) {
+                throw refuse('deploy_target');
+            }
+            const { loadDeploymentEnvironmentInTx } = await import('../deployments/deploymentEnvironmentService');
+            const { canDeployDeploymentEnvironment, admitDeploymentMachineInTx } = await import('../deployments/deploymentAdmission');
+            const environment = await loadDeploymentEnvironmentInTx(db, supplied.accountId, supplied.serverIdentityId, environmentId, {
+                authenticationAuthority: 'account_automation', authenticationEvidence: principal.authenticationEvidence,
+            });
+            if (!environment.ok || !canDeployDeploymentEnvironment(environment.admission, environment.row)
+                || environment.row.controllerMachineId !== supplied.machineId
+                || await admitDeploymentMachineInTx(db, environment.admission.owner, supplied.machineId, 'controller', supplied.installationId)) {
+                throw refuse('deploy_environment');
+            }
+        }
         const { readExternalActionCredentialActionId } = await import('./externalActionExecutionAuthorization');
-        const admission = evaluateApiTokenGrantV1({ grant: supplied.grant,
+        const usageParent = context.usageCollectorParent;
+        if (supplied.usageCollectorParent && (!usageParent || 'authentication' in usageParent
+            || supplied.usageCollectorParent.requestId !== usageParent.requestId
+            || supplied.usageCollectorParent.requestEnvelopeDigest !== usageParent.requestEnvelopeDigest
+            || supplied.credentialId !== usageParent.credentialId || supplied.principalId !== usageParent.principalId
+            || !sameStrictJsonValue(supplied.grant, usageParent.grant))) throw refuse('usage_collector_parent');
+        const admission = supplied.usageCollectorParent ? { ok: true as const } : evaluateApiTokenGrantV1({ grant: supplied.grant,
             actionId: qualifiedAction ? "action.invoke" : readExternalActionCredentialActionId(supplied), contributedQualifiedId,
             contributedActionAdmission: 'pre_open',
             automationAdmission: 'pre_open',
+            ...(context.sessionSpawnInputKind === undefined ? {} : {
+                sessionSpawnInputKind: context.sessionSpawnInputKind,
+            }),
             target: supplied.target, targetMachineId: supplied.machineId,
             automationId,
+            ...(environmentId ? { environmentId, ...(API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some(id => id === supplied.actionId)
+                ? { environmentAdmission: 'pre_open' as const } : {}) } : {}),
             ...(supplied.actionId === "session.spawn_new" && !supplied.handoffContinuation && context.input !== undefined ? { spawnInput: context.input } : {}),
         });
-        if (!admission.ok) throw new ApiTokenOperationError("credential_scope_denied");
-        const binding = supplied;
+        if (!admission.ok) throw refuse('grant', undefined, { grantReason: admission.reason });
+        await bindWorkspaceSyncSource(principal.authority);
+        if (!await admitExternalActionBrowserSessionInTx(db, { binding: supplied, actionInput: context.input,
+            browserSessionId: context.browserSessionId, authentication: { env: process.env, authority: principal.authority,
+                authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant } })) {
+            throw refuse('api_browser_session', 'target_unavailable');
+        }
+        return this.issueExternalActionExecutionAuthorization(supplied);
+    }
+
+    private async issueExternalActionExecutionAuthorization(
+        binding: ExternalActionExecutionAuthorizationBindingV1,
+    ): Promise<ExternalActionExecutionAuthorizationV1> {
+        if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
             extras: { externalActionExecutionAuthorizationV1: binding },
         });
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding });
+        return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
+    }
+
+    /** Derive only an exact private phase of the original signed bounded handoff. */
+    async deriveExternalActionHandoffAuthorization(
+        original: ExternalActionExecutionAuthorizationV1,
+        phase: Readonly<{ machineId: string; actionId: string; requestEnvelopeDigest: string }>
+            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined }> | Readonly<{ kind: 'preflight' }>),
+    ): Promise<ExternalActionExecutionAuthorizationV1> {
+        const refuse = (step: string, code?: ApiTokenOperationError['code']) =>
+            refuseExecutionAuthorizationMint(`external_action.handoff.${phase.kind}.${step}`, phase.actionId, code);
+        const root = await this.verifyExternalActionExecutionAuthorization(original.token);
+        if (!root || !sameStrictJsonValue(root, original.binding) || root.actionId !== 'session.handoff'
+            || !root.handoffAdmission || root.handoffContinuation || root.handoffPreflight
+            || !hasAdmittedExternalActionHandoffScope(root)
+            || (phase.kind === 'preflight' ? phase.actionId !== 'session.handoff'
+                : !(phase.actionId.startsWith('session.handoff.') || phase.actionId === 'session.spawn_new'))) {
+            throw refuse('root', 'invalid_token');
+        }
+        const machine = await readAdmittedExternalActionHandoffMachineInTx(db, root, phase.machineId);
+        if (!machine) throw refuse('machine', 'target_unavailable');
+        const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...root,
+            machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
+            admittedMachineRole: machine.role,
+            actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
+            requestEnvelopeDigest: phase.requestEnvelopeDigest,
+            ...(phase.kind === 'preflight'
+                ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest } }
+                : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
+                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}) } }) });
+        if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
+        return this.issueExternalActionExecutionAuthorization(binding);
+    }
+
+    /** A receiving installation can acquire a carrier for the exact phase Home issued to it. */
+    async prepareExternalActionHandoffFiniteCarrier(
+        accountId: string,
+        claim: ReturnType<typeof HandoffFiniteCarrierClaimV1Schema.parse>,
+    ) {
+        const { machineSignature, ...body } = claim;
+        const { authorization } = body;
+        const binding = await this.verifyExternalActionExecutionAuthorization(authorization.token);
+        if (!binding || !sameStrictJsonValue(binding, authorization.binding)
+            || binding.actionId !== SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+            || !binding.handoffContinuation || binding.handoffPreflight || !binding.handoffAdmission
+            || binding.machineId !== binding.handoffAdmission.targetMachineId || binding.custodianAccountId !== accountId
+            || !hasAdmittedExternalActionHandoffScope(binding)) return { kind: 'refused' as const };
+
+        const receiver = await db.machine.findFirst({
+            where: { id: binding.machineId, accountId, installationId: binding.installationId,
+                revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true },
+        });
+        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+            authorizationToken: authorization.token, effectActionId: binding.actionId,
+            target: binding.target, installationId: binding.installationId, requestId: binding.requestId,
+            method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), body,
+            publicKey: receiver.installationPublicKey, signature: machineSignature,
+        })) return { kind: 'refused' as const };
+
+        const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
+        if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        return prepareSessionHandoffFiniteCarrier({ exporter: admission,
+            receiver: { machineId: binding.machineId, installationId: binding.installationId, custodianAccountId: accountId },
+            sessionId: binding.handoffAdmission.sessionId, handoffId: binding.handoffContinuation.handoffId,
+            root: { requestId: binding.handoffContinuation.rootRequestId, requestEnvelopeDigest: binding.handoffContinuation.rootRequestEnvelopeDigest },
+            carrierPublicKey: body.carrierPublicKey });
+    }
+
+    async prepareOwnedHandoffFiniteCarrier(
+        accountId: string,
+        accountToken: string,
+        claim: ReturnType<typeof OwnedHandoffFiniteCarrierClaimV1Schema.parse>,
+    ) {
+        const { machineSignature, ...body } = claim;
+        const receiver = await db.machine.findFirst({
+            where: { id: body.targetMachineId, accountId, installationId: body.targetInstallationId,
+                revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true },
+        });
+        const action = SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1;
+        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+            authorizationToken: accountToken, effectActionId: action,
+            target: { kind: 'machine', machineId: body.targetMachineId }, installationId: body.targetInstallationId,
+            requestId: body.handoffId, method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(action),
+            body, publicKey: receiver.installationPublicKey, signature: machineSignature,
+        })) return { kind: 'refused' as const };
+        const exporter = await resolveMachineAdmission({ actorAccountId: accountId, machineId: body.sourceMachineId,
+            rpcMethod: HANDOFF_RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, requireOnline: false });
+        if (exporter.kind !== 'admitted' || exporter.custodianAccountId !== accountId) {
+            return { kind: 'unavailable' as const, allowServerRelay: false };
+        }
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        return prepareSessionHandoffFiniteCarrier({ exporter: admission,
+            receiver: { machineId: body.targetMachineId, installationId: body.targetInstallationId, custodianAccountId: accountId },
+            sessionId: body.sessionId, handoffId: body.handoffId, carrierPublicKey: body.carrierPublicKey });
     }
 
     async verifyExternalActionExecutionAuthorization(
@@ -672,6 +1418,7 @@ class AuthModule {
         const token = await this.createToken(account.id, undefined, {
             kind: "account",
             authority: "present_user",
+            signIn: { none: "readiness" },
         });
         const verified = await this.verifyToken(token);
         if (
@@ -696,17 +1443,22 @@ class AuthModule {
     ): Promise<string> {
         const account = await tx.account.findUnique({
             where: { id: userId },
-            select: { tokenEpoch: true, status: true },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
         });
         if (!account) {
             throw new Error("Cannot create auth token for an unknown account");
         }
 
         assertAccountActive(account.status);
-        return this.createTokenWithEpoch(userId, account.tokenEpoch, extras, options);
+        if (account.legacySignInsRevoked && typeof options.signIn === "object"
+            && "replaces" in options.signIn && !options.signIn.replaces.signInId) {
+            throw new AccountSignInMissingError();
+        }
+        return this.createTokenWithEpoch(tx, userId, account.tokenEpoch, extras, options);
     }
 
     private async createTokenWithEpoch(
+        tx: Tx,
         userId: string,
         tokenEpoch: number,
         extras: unknown,
@@ -736,6 +1488,34 @@ class AuthModule {
                 evidence: options.authenticationEvidence,
             });
 
+        const signIn = options.signIn;
+        if (signIn === undefined) throw new Error("A signed credential must declare its sign-in lifecycle");
+        const directoryPublisher = options.kind === "community_index_publisher";
+        if (directoryPublisher && (signIn === "new" || !("existing" in signIn))) throw new AccountSignInMissingError();
+        let sid: string | undefined;
+        if (signIn !== "new" && "existing" in signIn) {
+            const existing = signIn.existing;
+            if (!await tx.accountSignIn.findUnique({
+                where: { id: existing, accountId: userId, ...(directoryPublisher ? { kind: "account_directory" } : {}) },
+                select: { id: true },
+            })) {
+                throw new AccountSignInMissingError();
+            }
+            sid = existing;
+        } else if (signIn === "new" || "replaces" in signIn) {
+            if (options.kind !== "account" && options.kind !== "terminal" && options.kind !== "account_directory") {
+                throw new Error("This credential kind cannot own a sign-in");
+            }
+            if (signIn !== "new" && signIn.replaces.tokenEpoch !== tokenEpoch) throw new AccountSignInMissingError();
+            sid = signIn === "new" ? undefined : signIn.replaces.signInId;
+            sid ??= await createAccountSignInInTx(tx, {
+                accountId: userId,
+                kind: options.kind,
+                method: signIn === "new" ? options.signInMethod : "upgraded",
+                notify: signIn === "new",
+            });
+        }
+
         return await this.tokens.generator.new({
             user: userId,
             extras: {
@@ -744,6 +1524,10 @@ class AuthModule {
                 // generator, never caller-controlled nested extras.
                 provenance,
                 tokenEpoch,
+                sid,
+                // Readiness proves signing locally, without issuing a device sign-in.
+                readinessProbe: typeof signIn === "object" && "none" in signIn && signIn.none === "readiness"
+                    ? true : undefined,
             },
         });
     }
@@ -758,7 +1542,7 @@ class AuthModule {
 
     async createChildApiToken(params: Readonly<{
         principal: VerifiedApiTokenPrincipal;
-        tokenId: string; label: string; expiresAt: Date; grant: ApiTokenGrantV1;
+        tokenId: string; label: PrivateLabelStoredV1; expiresAt: Date; grant: ApiTokenGrantV1;
         requireCreatedByChildTokenId?: string;
         resolveSessionMachine?: (sessionId: string) => Promise<string | null>;
     }>): Promise<CreatedApiToken> {
@@ -777,12 +1561,8 @@ class AuthModule {
         resolveSessionMachine?: (sessionId: string) => Promise<string | null>;
     }>): Promise<CreatedApiToken> {
         const accountId = params.accountId.trim();
-        const label = params.label.trim();
         if (!accountId) {
             throw new Error("Cannot create an API token without an account id");
-        }
-        if (!label) {
-            throw new Error("Cannot create an API token without a label");
         }
         if ((params.authenticationEvidence?.length ?? 0) > AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS) {
             throw new ApiTokenOperationError("credential_authentication_evidence_limit");
@@ -799,9 +1579,13 @@ class AuthModule {
         const encryption = params.encryption
             ? AccountApiTokenCreateEncryptionV1Schema.parse(params.encryption)
             : null;
-        const grant = ApiTokenGrantV1Schema.parse(params.grant ?? API_TOKEN_FULL_GRANT_V1);
+        let grant = ApiTokenGrantV1Schema.parse(params.grant ?? API_TOKEN_FULL_GRANT_V1);
         let embedConfig = params.embedConfig === undefined ? null : EmbedConfigV1Schema.parse(params.embedConfig);
-        const serverIdentityId = encryption ? await getOrCreateServerIdentityId() : null;
+        const serverIdentityId = encryption || params.deployment !== undefined ? await getOrCreateServerIdentityId() : null;
+        try {
+            if (params.deployment && params.deployment.serverId !== serverIdentityId) throw new Error('credential_scope_denied');
+            grant = resolveApiTokenDeploymentGrantV1(grant, params.deployment);
+        } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
         const tokenId = params.tokenId;
         const secret = randomBytes(API_TOKEN_SECRET_BYTES).toString("base64url");
         const displayPrefix = createApiTokenDisplayPrefix(tokenId);
@@ -822,13 +1606,21 @@ class AuthModule {
         const transactionOptions = child
             ? { isolationLevel: "Serializable" as const }
             : undefined;
-        const row = await inTx(async (tx) => {
+        const created = await inTx(async (tx) => {
             // A child is derived content under its root credential: Account
             // authority changes must still exclude it, while ordinary Session
             // metadata publication must not serialize every frame credential mint.
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, child ? "content" : "exclusive");
-            const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } });
+            const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, encryptionMode: true } });
             assertAccountActive(admission.status);
+            if (params.signedCredential && !await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential })) {
+                throw new ApiTokenOperationError("credential_scope_denied");
+            }
+            const label = requireAdmittedApiTokenLabel(await admitAccountPrivateLabelWriteInTx(tx, {
+                accountId,
+                mode: requireApiTokenLabelMode(admission),
+                stored: params.label,
+            }));
             if (child) {
                 const parent = await tx.accountApiToken.findFirst({
                     where: { id: child.parentTokenId, accountId },
@@ -869,10 +1661,13 @@ class AuthModule {
                 embedConfig = readApiTokenEmbedConfig(parent.embedConfig);
             }
             if (encryption) {
+                if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
+                    throw new ApiTokenOperationError("credential_scope_denied");
+                }
                 const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: {
                     publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 } });
-                if (!serverIdentityId || !matchesApiTokenEncryptionBinding(account, encryption.access, serverIdentityId)) {
+                if (!serverIdentityId || !await matchesApiTokenEncryptionBinding(tx, accountId, account, encryption.access, serverIdentityId)) {
                     throw new ApiTokenOperationError("api_token_encryption_not_ready");
                 }
             }
@@ -887,13 +1682,13 @@ class AuthModule {
             const authenticationEvidenceSnapshot = authenticationEvidence.length > 0
                 ? AuthTokenAuthenticationEvidenceSnapshotV1Schema.parse({ v: 1, evidence: authenticationEvidence })
                 : null;
-            return await tx.accountApiToken.create({
+            const row = await tx.accountApiToken.create({
                 data: {
                     id: tokenId,
                     accountId,
                     displayPrefix,
                     secretDigest,
-                    label,
+                    label: serializePrivateLabelStoredV1(label),
                     createdAt: now,
                     expiresAt,
                     accessGrant: grant,
@@ -911,20 +1706,24 @@ class AuthModule {
                     authenticationEvidence: true,
                 },
             });
+            return {
+                row,
+                label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId }),
+            };
         }, transactionOptions).catch((error: unknown) => {
             if (isPrismaErrorCode(error, "P2002")) throw new ApiTokenOperationError("api_token_id_conflict");
             throw error;
         });
 
         return {
-            tokenId: row.id,
+            tokenId: created.row.id,
             token: createApiTokenBearer(tokenId, secret),
-            label: row.label,
-            displayPrefix: row.displayPrefix,
-            createdAt: row.createdAt,
-            expiresAt: row.expiresAt,
+            label: created.label,
+            displayPrefix: created.row.displayPrefix,
+            createdAt: created.row.createdAt,
+            expiresAt: created.row.expiresAt,
             hasEncryptionAccess: encryption !== null,
-            hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
+            hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(created.row.authenticationEvidence) !== null,
             grant,
             parentTokenId: child?.parentTokenId ?? null,
             activeChildCount: 0,
@@ -933,79 +1732,106 @@ class AuthModule {
     }
 
     /** Summaries deliberately omit the bearer secret and its stored digest. */
-    async listApiTokens(accountId: string): Promise<readonly ApiTokenSummary[]> {
-        const rows = await db.accountApiToken.findMany({
-            where: { accountId: accountId.trim(), parentTokenId: null },
-            orderBy: { createdAt: "desc" },
-            select: {
-                id: true,
-                label: true,
-                displayPrefix: true,
-                createdAt: true,
-                lastUsedAt: true,
-                expiresAt: true,
-                encryptionAccess: true,
-                authenticationEvidence: true,
-                accessGrant: true, embedConfig: true, parentTokenId: true,
-                _count: { select: { children: { where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } } } },
-            },
-        });
-        return rows.map((row) => ({
-            tokenId: row.id,
-            label: row.label,
-            displayPrefix: createApiTokenDisplayPrefix(row.id),
-            createdAt: row.createdAt,
-            lastUsedAt: row.lastUsedAt,
-            expiresAt: row.expiresAt,
-            hasEncryptionAccess: row.encryptionAccess != null,
-            hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
-            grant: readApiTokenGrant(row.accessGrant),
-            parentTokenId: row.parentTokenId,
-            activeChildCount: row._count.children,
-            embedConfig: readApiTokenEmbedConfig(row.embedConfig),
-        }));
+    async listApiTokens(accountId: string, options: Readonly<{ includeChildren?: boolean; tokenId?: string }> = {}): Promise<readonly ApiTokenSummary[]> {
+        const ownerAccountId = accountId.trim();
+        const [owner, rows] = await Promise.all([
+            db.account.findUnique({ where: { id: ownerAccountId }, select: { encryptionMode: true } }),
+            db.accountApiToken.findMany({
+                where: { accountId: ownerAccountId, ...(options.includeChildren === true ? {} : { parentTokenId: null }),
+                    ...(options.tokenId === undefined ? {} : { id: options.tokenId }) },
+                orderBy: { createdAt: "desc" },
+                select: selectApiTokenSummary(new Date()),
+            }),
+        ]);
+        if (!owner) return [];
+        const mode = requireApiTokenLabelMode(owner);
+        return rows.map(row => projectApiTokenSummary(row, ownerAccountId, mode));
     }
 
     async updateApiToken(params: Readonly<{
-        accountId: string; tokenId: string; label?: string; grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1 | null;
-    }>): Promise<Readonly<{ apiToken: ApiTokenSummary; revokedTokenIds: readonly string[]; grantChanged: boolean }>> {
-        const result = await inTx(async (tx) => {
+        accountId: string; tokenId: string; label?: PrivateLabelStoredV1; grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1 | null;
+        authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
+        deployment?: AccountApiTokenDeploymentInputV1 | null;
+    }>): Promise<Readonly<{ apiToken: ApiTokenSummary; revokedTokenIds: readonly string[]; grantChanged: boolean; embedConfigChanged: boolean;
+        authenticationEvidenceChanged: boolean }>> {
+        if ((params.authenticationEvidence?.length ?? 0) > AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS) {
+            throw new ApiTokenOperationError("credential_authentication_evidence_limit");
+        }
+        const serverIdentityId = params.deployment !== undefined ? await getOrCreateServerIdentityId() : '';
+        return await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "exclusive");
-            const row = await tx.accountApiToken.findFirst({ where: { id: params.tokenId, accountId: params.accountId, parentTokenId: null },
-                select: { accessGrant: true } });
+            // A person may renew a child's own evidence without editing its attenuated grant or configuration.
+            const evidenceOnly = params.authenticationEvidence !== undefined && params.label === undefined
+                && params.grant === undefined && params.embedConfig === undefined && params.deployment === undefined;
+            const row = await tx.accountApiToken.findFirst({ where: { id: params.tokenId, accountId: params.accountId,
+                ...(evidenceOnly ? {} : { parentTokenId: null }) },
+                select: { accessGrant: true, embedConfig: true, authenticationEvidence: true,
+                    Account: { select: { encryptionMode: true } } } });
             if (!row) throw new ApiTokenOperationError("invalid_token");
-            const grant = params.grant === undefined ? undefined : ApiTokenGrantV1Schema.parse(params.grant);
+            const mode = requireApiTokenLabelMode(row.Account);
+            const label = params.label === undefined ? undefined : requireAdmittedApiTokenLabel(
+                await admitAccountPrivateLabelWriteInTx(tx, {
+                    accountId: params.accountId,
+                    mode,
+                    stored: params.label,
+                }),
+            );
+            const authenticationEvidence = params.authenticationEvidence === undefined ? undefined
+                : await resolveCurrentAuthenticationEvidenceInTx(tx, {
+                    env: process.env, accountId: params.accountId, evidence: params.authenticationEvidence,
+                });
+            if (authenticationEvidence !== undefined && authenticationEvidence.length === 0) {
+                throw new ApiTokenOperationError("credential_authentication_evidence_unavailable");
+            }
+            const authenticationEvidenceSnapshot = authenticationEvidence === undefined ? undefined
+                : AuthTokenAuthenticationEvidenceSnapshotV1Schema.parse({ v: 1, evidence: authenticationEvidence });
+            const authenticationEvidenceChanged = authenticationEvidenceSnapshot !== undefined
+                && !isDeepStrictEqual(authenticationEvidenceSnapshot, parseAuthenticationEvidenceSnapshot(row.authenticationEvidence));
+            let grant = params.grant === undefined ? undefined : ApiTokenGrantV1Schema.parse(params.grant);
+            try {
+                if (params.deployment !== undefined) {
+                    if (params.deployment && params.deployment.serverId !== serverIdentityId) throw new Error('credential_scope_denied');
+                    grant = resolveApiTokenDeploymentGrantV1(grant ?? readApiTokenGrant(row.accessGrant), params.deployment);
+                }
+            } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && JSON.stringify(grant) !== JSON.stringify(readApiTokenGrant(row.accessGrant));
+            const embedConfig = params.embedConfig === undefined ? undefined
+                : params.embedConfig === null ? null : EmbedConfigV1Schema.parse(params.embedConfig);
+            const embedConfigChanged = embedConfig !== undefined && !isDeepStrictEqual(embedConfig, readApiTokenEmbedConfig(row.embedConfig));
             const children = grantChanged ? await tx.accountApiToken.findMany({ where: { parentTokenId: params.tokenId }, select: { id: true } }) : [];
             if (grantChanged) await tx.accountApiToken.deleteMany({ where: { parentTokenId: params.tokenId } });
-            await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
-                ...(params.label !== undefined ? { label: params.label.trim() } : {}),
+            const updated = await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
+                ...(authenticationEvidenceSnapshot === undefined ? {} : {
+                    authenticationEvidence: authenticationEvidenceSnapshot,
+                }),
+                ...(label !== undefined ? { label: serializePrivateLabelStoredV1(label) } : {}),
                 ...(grant !== undefined ? { accessGrant: grant } : {}),
-                ...(params.embedConfig !== undefined ? { embedConfig: params.embedConfig === null
-                    ? getActivePrismaRuntime().DbNull : EmbedConfigV1Schema.parse(params.embedConfig) } : {}),
-            } });
-            return { grantChanged, revokedTokenIds: children.map((child) => child.id) };
+                ...(embedConfig !== undefined ? { embedConfig: embedConfig === null
+                    ? getActivePrismaRuntime().DbNull : embedConfig } : {}),
+            }, select: selectApiTokenSummary(new Date()) });
+            return { grantChanged, embedConfigChanged, authenticationEvidenceChanged, revokedTokenIds: children.map((child) => child.id),
+                apiToken: projectApiTokenSummary(updated, params.accountId, mode) };
         });
-        const apiToken = (await this.listApiTokens(params.accountId)).find((token) => token.tokenId === params.tokenId);
-        if (!apiToken) throw new ApiTokenOperationError("invalid_token");
-        return { ...result, apiToken };
     }
 
     /** Selects only the credential authenticated by the request; never admits or repairs keys. */
     async getApiTokenEncryptionAccess(principal: VerifiedApiTokenPrincipal): Promise<AccountApiTokenEncryptionAccessResponseV1> {
         const serverIdentityId = await getOrCreateServerIdentityId();
-        return await inTx(async (tx) => {
+        return await inReadSnapshot(async (tx) => {
             const row = await tx.accountApiToken.findFirst({
                 where: { id: principal.credentialId, accountId: principal.accountId },
-                select: { parentTokenId: true, encryptionAccess: true, expiresAt: true, Account: { select: {
+                select: { parentTokenId: true, encryptionAccess: true, accessGrant: true, expiresAt: true, Account: { select: {
                     status: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 } } },
             });
             if (!row || !isActiveHomeAccountStatus(row.Account.status) || (row.expiresAt && row.expiresAt <= new Date())) throw new ApiTokenOperationError("invalid_token");
             if (row.parentTokenId !== null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
             if (row.encryptionAccess == null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
-            const parsed = AccountApiTokenEncryptionAccessV1Schema.safeParse(row.encryptionAccess);
-            if (!parsed.success || !matchesApiTokenEncryptionBinding(row.Account, parsed.data, serverIdentityId)) {
+            const parsed = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+            if (parsed.success && parsed.data.v === 2 && isApiTokenGrantRestrictedV1(readApiTokenGrant(row.accessGrant))) {
+                throw new ApiTokenOperationError("api_token_encryption_unavailable");
+            }
+            if (!parsed.success || !await matchesApiTokenEncryptionBinding(tx, principal.accountId, row.Account, parsed.data, serverIdentityId)) {
                 throw new ApiTokenOperationError("api_token_encryption_stale");
             }
             return { v: 1 as const, accountId: principal.accountId, tokenId: principal.credentialId, encryptionAccess: parsed.data };
@@ -1146,9 +1972,6 @@ class AuthModule {
         }
 
         let decoded: DecodedAuthToken | null | undefined = this.tokenCache?.get(token);
-        if (decoded?.legacy && !options.allowLegacyHome) {
-            return null;
-        }
         if (!decoded) {
             try {
                 const verified = await this.tokens.verifier.verify(token);
@@ -1164,12 +1987,29 @@ class AuthModule {
             this.tokenCache?.set(token, decoded);
         }
 
-        // The account row is authoritative for revocation, including cache hits.
-        const account = await inTx(
-            tx => this.readCurrentSignedCredentialAccount(tx, decoded.userId, decoded.tokenEpoch),
-            { readOnly: true },
+        if (decoded.legacy !== options.allowLegacyHome) return null;
+
+        if (decoded.provenance.kind === "community_index_publisher") {
+            const claims = CommunityIndexPublisherCredentialClaimsV1Schema.safeParse(
+                this.asTokenExtras(decoded.extras)?.communityIndexPublisher,
+            );
+            if (!decoded.signInId || !claims.success
+                || claims.data.issuerServerIdentityId !== await getOrCreateServerIdentityId(process.env)) return null;
+        }
+
+        // Cached claims still cross currentness at every request.
+        const terminal = decoded.provenance.kind === "terminal" ? { extras: decoded.extras } : undefined;
+        const requiresTerminalLookup = terminal && (
+            !decoded.signInId || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment")
         );
-        if (!account) {
+        const currentCredential = await inTx(
+            tx => this.isSignedCredentialCurrent(tx, {
+                accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
+                legacySignIn: decoded.legacySignIn,
+            }),
+            { readOnly: true, singleStatementRead: !requiresTerminalLookup },
+        );
+        if (!currentCredential) {
             return decoded.provenance.kind === "ephemeral_session_runner"
                 ? REJECTED_EPHEMERAL_SESSION_RUNNER_CREDENTIAL
                 : null;
@@ -1184,6 +2024,7 @@ class AuthModule {
 
         return {
             userId: decoded.userId,
+            ...currentCredential,
             tokenEpoch: decoded.tokenEpoch,
             extras: decoded.extras,
             authTokenKind: decoded.provenance.kind,
@@ -1191,7 +2032,6 @@ class AuthModule {
             authority: effectiveCredentialAuthority({
                 credentialKind: decoded.provenance.kind,
                 mintedAuthority: decoded.provenance.authority,
-                terminalPresentUserPolicy: account.terminalPresentUserPolicy,
             }),
             ...(decoded.provenance.v === 2 ? { authenticationEvidence: decoded.provenance.evidence } : {}),
             ...(ephemeralSessionRunnerPrincipal ? { ephemeralSessionRunnerPrincipal } : {}),
@@ -1199,26 +2039,36 @@ class AuthModule {
         };
     }
 
-    /** Same Account revocation owner for a bearer and its signed broker authority. */
+    /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
-        reader: Pick<Tx, 'account'>,
-        accountId: string,
-        tokenEpoch: number | undefined,
-    ): Promise<boolean> {
-        return await this.readCurrentSignedCredentialAccount(reader, accountId, tokenEpoch) !== null;
+        reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
+        { accountId, tokenEpoch, signInId, terminal, expectedAccountMode, legacySignIn }: SignedCredentialIdentity,
+    ): Promise<SignedCredentialCurrentness | null> {
+        if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
+        const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
+        if (signInId !== undefined && !joined) return null;
+        const account = joined ? joined.account : await reader.account.findUnique({
+            where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
+        });
+        if (!account || !this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
+        if (legacySignIn && "legacySignInsRevoked" in account && account.legacySignInsRevoked) return null;
+        const legacyScope = legacySignIn ? { legacySignIn: true as const } : {};
+        const signIn = joined?.signIn;
+        if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
+            const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
+            return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}), ...legacyScope };
+        }
+        return signIn ? { signIn } : legacyScope;
     }
 
-    private async readCurrentSignedCredentialAccount(
-        reader: Pick<Tx, 'account'>,
-        accountId: string,
+    /** Consumes the same Account projection when a caller joins its job read. */
+    isSignedCredentialAccountCurrent(
+        account: Readonly<{ tokenEpoch: number; status: string }> | null,
         tokenEpoch: number | undefined,
-    ) {
-        if (tokenEpoch === undefined) return null;
-        const account = await reader.account.findUnique({
-            where: { id: accountId },
-            select: { tokenEpoch: true, status: true, terminalPresentUserPolicy: true },
-        });
-        return account && isActiveHomeAccountStatus(account.status) && account.tokenEpoch === tokenEpoch ? account : null;
+    ): boolean {
+        return account !== null && tokenEpoch !== undefined
+            && isActiveHomeAccountStatus(account.status) && account.tokenEpoch === tokenEpoch;
     }
 
     /** Verifies the fixed PAT format through its independent credential-row lifecycle. */
@@ -1285,6 +2135,27 @@ class AuthModule {
             : null;
     }
 
+    /** Withdraws the unrecorded device class without advancing any tracked device's epoch. */
+    async signOutLegacySignIns(accountId: string, currentSignInId: string | undefined): Promise<boolean> {
+        if (!currentSignInId) return false;
+        await inTx(async tx => {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+            const retired = await tx.account.updateMany({
+                where: { id: accountId, legacySignInsRevoked: false },
+                data: { legacySignInsRevoked: true },
+            });
+            if (retired.count) {
+                const { DbNull } = getActivePrismaRuntime();
+                await tx.machine.updateMany({
+                    where: { accountId, signInId: null, contentRootUpgradeV1: { not: DbNull } },
+                    data: { contentRootUpgradeV1: DbNull },
+                });
+                await completeAccountContentRootUpgradeInTx(tx, accountId);
+            }
+        });
+        return true;
+    }
+
     async signOutEverywhere(userId: string): Promise<number> {
         return inTx((tx) => this.signOutEverywhereInTx(tx, userId));
     }
@@ -1296,9 +2167,17 @@ class AuthModule {
         // revoke-one/revoke-all lifecycle.
         const account = await tx.account.update({
             where: { id: userId },
-            data: { tokenEpoch: { increment: 1 } },
+            data: { tokenEpoch: { increment: 1 }, legacySignInsRevoked: true },
             select: { tokenEpoch: true },
         });
+        await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
+        const { DbNull } = getActivePrismaRuntime();
+        await tx.machine.updateMany({
+            where: { accountId: userId, contentRootUpgradeV1: { not: DbNull } },
+            data: { contentRootUpgradeV1: DbNull },
+        });
+        // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
+        await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;
     }
 
@@ -1373,7 +2252,7 @@ class AuthModule {
         now: Date;
         reader: Pick<Tx, "accountApiToken">;
     }>): Promise<void> {
-        const threshold = new Date(params.now.getTime() - API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS);
+        const threshold = new Date(params.now.getTime() - CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS);
         if (params.lastUsedAt && params.lastUsedAt > threshold) {
             return;
         }
@@ -1430,10 +2309,16 @@ class AuthModule {
             return null;
         }
 
+        const { sid, readinessProbe, ...publicExtras } = tokenExtras;
+        if (sid !== undefined && (typeof sid !== "string" || sid.length === 0 || legacy)) return null;
+        const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
+            && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
             userId,
+            ...(sid !== undefined ? { signInId: sid } : {}),
+            legacySignIn,
             extras: this.withoutProvenance(
-                this.withoutTokenEpoch(tokenExtras),
+                this.withoutTokenEpoch(publicExtras),
                 legacy,
             ),
             tokenEpoch,
@@ -1502,6 +2387,8 @@ class AuthModule {
             && purposeRaw !== "team_admission"
             && purposeRaw !== "github_app_installation_verification"
             && purposeRaw !== "github_app_manifest_setup"
+            && purposeRaw !== "supporter_github"
+            && purposeRaw !== "supporter_discord"
         ) {
             // The purpose union is closed and server-controlled. An unknown
             // purpose must never silently downgrade to an ordinary full-auth
@@ -1585,6 +2472,11 @@ class AuthModule {
         ) {
             throw new Error("Invalid GitHub App setup binding");
         }
+        if ((purpose === "supporter_github" || purpose === "supporter_discord") && (
+            flow !== "connect" || provider !== (purpose === "supporter_github" ? "github" : "discord") || !sid || userId !== null
+            || publicKey !== null || proofHash !== null || requestDigest !== null
+            || endpointUrl !== null || endpointServerIdentityId !== null || canonicalServerUrl !== null
+        )) throw new Error("Invalid supporter link binding");
         if (
             purpose === null
             && (endpointUrl !== null || endpointServerIdentityId !== null || canonicalServerUrl !== null)
@@ -1618,7 +2510,7 @@ class AuthModule {
         userId: string | null;
         publicKey: string | null;
         proofHash: string | null;
-        purpose?: "account_encryption_first_key" | "account_password_enrollment" | "account_directory" | "team_admission" | "github_app_installation_verification" | "github_app_manifest_setup";
+        purpose?: OAuthStatePurpose;
         requestDigest?: string;
         endpointUrl?: string;
         endpointServerIdentityId?: string;
@@ -1652,6 +2544,8 @@ class AuthModule {
                 && purposeRaw !== "team_admission"
                 && purposeRaw !== "github_app_installation_verification"
                 && purposeRaw !== "github_app_manifest_setup"
+                && purposeRaw !== "supporter_github"
+                && purposeRaw !== "supporter_discord"
             ) {
                 // Unknown/future purpose markers fail closed instead of
                 // degrading the continuation into an ordinary full-auth state.
@@ -1754,6 +2648,12 @@ class AuthModule {
             ) {
                 return null;
             }
+            const sid = typeof extras.sid === "string" && extras.sid.trim() ? extras.sid.trim() : null;
+            if ((purpose === "supporter_github" || purpose === "supporter_discord") && (
+                flow !== "connect" || provider !== (purpose === "supporter_github" ? "github" : "discord") || !sid || userId !== null
+                || publicKey !== null || proofHash !== null || requestDigest !== null
+                || endpointUrl !== null || endpointServerIdentityId !== null || canonicalServerUrl !== null
+            )) return null;
             if (
                 purpose === null
                 && (endpointUrl !== null || endpointServerIdentityId !== null || canonicalServerUrl !== null)
@@ -1765,7 +2665,7 @@ class AuthModule {
             return {
                 flow,
                 provider,
-                sid: typeof extras.sid === "string" && extras.sid.trim() ? extras.sid.trim() : null,
+                sid,
                 userId,
                 publicKey,
                 proofHash,

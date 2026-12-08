@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { RemoteBootstrapMachineParams } from '@happier-dev/cli-common/systemTasks';
-import { installRemoteFirstPartyComponent } from '@happier-dev/cli-common/systemTasks';
+import { createOpenSshRemoteCliTransport } from '@happier-dev/cli-common/systemTasks';
+import { installRemoteCli } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-    installRemoteCliDefault,
     approveLocalRemoteAuthRequestDefault,
     createRemoteEnrollmentExecutorDefault,
     resolveRemoteSshHostTrustDefault,
@@ -233,48 +233,19 @@ describe('resolveRemoteSshHostTrustDefault', () => {
     });
 });
 
-describe('installRemoteCliDefault', () => {
+describe('shared remote CLI installer', () => {
     it('rejects cancelled setup before the real installer probes the remote host', async () => {
         const controller = new AbortController();
         controller.abort();
-        await expect(installRemoteCliDefault({
-            parsed: createParsedRemoteBootstrapParams(), auth: { mode: 'agent' }, knownHostsMode: 'system',
-            signal: controller.signal,
-        }, {
-            installRemoteFirstPartyComponent: (params) => installRemoteFirstPartyComponent(params, {
-                // Only the remote OS/network boundaries are replaced; installer admission is real.
-                resolveRemoteReleaseTarget: async () => { throw new Error('Remote probe reached after cancellation'); },
-                runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
-                copyLocalDirectoryToRemote: async () => undefined,
+        let remoteProbes = 0;
+        await expect(installRemoteCli({ channel: 'stable', signal: controller.signal,
+            transport: createOpenSshRemoteCliTransport({ channel: 'stable', ssh: createParsedRemoteBootstrapParams().ssh,
+                auth: { mode: 'agent' }, knownHostsMode: 'system', signal: controller.signal,
+                // Only the remote OS boundary is substituted; the installer remains real.
+                exec: async () => { remoteProbes++; return { status: 0, stdout: '', stderr: '' }; },
             }),
         })).rejects.toMatchObject({ name: 'AbortError' });
-    });
-
-    it('delegates remote CLI installation to the shared first-party installer', async () => {
-        const invocations: Array<Record<string, unknown>> = [];
-
-        await installRemoteCliDefault({
-            parsed: createParsedRemoteBootstrapParams(),
-            auth: { mode: 'agent' },
-            knownHostsMode: 'system',
-        }, {
-            installRemoteFirstPartyComponent: async (params) => {
-                invocations.push(params as Record<string, unknown>);
-                return {
-                    binaryPath: '$HOME/.happier/cli/current/happier',
-                    versionId: '1.2.3',
-                    source: 'https://example.test/happier.tgz',
-                };
-            },
-        });
-
-        expect(invocations).toEqual([
-            expect.objectContaining({
-                componentId: 'happier-cli',
-                channel: 'stable',
-                knownHostsMode: 'system',
-            }),
-        ]);
+        expect(remoteProbes).toBe(0);
     });
 });
 
@@ -376,11 +347,36 @@ describe('runRemoteBootstrapCommandDefault', () => {
         } finally { fakeSsh.cleanup(); }
     });
 
+    it('preserves the typed auth status refusal without displaying the guest diagnostic', async () => {
+        const guestDiagnostic = 'private guest credential validation detail';
+        const fakeSsh = createFakeSsh({ outputs: [{
+            status: 1,
+            stdout: JSON.stringify({
+                v: 1,
+                ok: false,
+                kind: 'auth_status',
+                error: { code: 'auth_status_unavailable', message: guestDiagnostic },
+            }),
+            stderr: guestDiagnostic,
+        }] });
+        try {
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                const result = await runRemoteBootstrapCommandDefault({
+                    label: 'auth.status',
+                    parsed: createParsedRemoteBootstrapParams(),
+                    auth: { mode: 'agent' },
+                    knownHostsMode: 'system',
+                }).catch((error: unknown) => error);
+                expect(result).toMatchObject({ code: 'auth_status_unavailable' });
+                expect(result).toHaveProperty('message', expect.not.stringContaining(guestDiagnostic));
+            });
+        } finally { fakeSsh.cleanup(); }
+    });
+
     it.each([
         { name: 'transport failure with a signed-out envelope', status: 255, value: { v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } } },
         { name: 'signal termination with a signed-out envelope', signal: 'SIGTERM' as const, value: { v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } } },
         { name: 'unavailable auth at exit 0', status: 0, value: { v: 1, ok: false, kind: 'auth_status', error: { code: 'auth_status_unavailable' } } },
-        { name: 'unavailable auth at exit 1', status: 1, value: { v: 1, ok: false, kind: 'auth_status', error: { code: 'auth_status_unavailable' } } },
         { name: 'missing envelope', status: 0, value: { authenticated: false } },
         { name: 'missing version', status: 0, value: { ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } } },
         { name: 'malformed success', status: 0, value: { v: 1, ok: true, kind: 'auth_status', data: {} } },

@@ -1,29 +1,45 @@
 import * as React from 'react';
 import { type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_BALANCED_TEXT_WRAP, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { ModalBackButton } from './ModalBackButton';
 import { ModalCloseButton } from './ModalCloseButton';
+import type { ModalCardFlowBack } from './ModalCardFooterActions';
+import { SheetHeadBand } from './SheetHeadBand';
 
 type ModalCardHeaderProps = Readonly<{
+    /** `question`: a flow sheet's head (brand band, top slot, the step's question centred). Absent, the title band. */
+    presentation?: 'band' | 'question';
+    /** `question` only: the flow's step dots, or a result's done dots and fact line (`HappierFlowResultLine`). */
+    top?: React.ReactNode;
     leading?: React.ReactNode;
+    leadingPlacement?: 'above' | null;
+    /** `question` only: a phone flow sheet's way back, the chevron opposite the close (the frame decides when). */
+    back?: ModalCardFlowBack;
     title?: React.ReactNode;
     subtitle?: React.ReactNode;
-    subtitleLines?: 1;
+    subtitleLines?: 1 | 2;
     actions?: React.ReactNode;
+    /** A form's completion control (Done) in the close control's place: it keeps the title's row on a phone too. */
+    completion?: React.ReactNode;
     onClose?: () => void;
-    /** `wide`: the band stands on the content's 24 edge; a phone keeps the page gutter. */
-    inset?: 'wide';
+    /** `wide`: the band stands on the content's 24 edge; a phone keeps the page gutter. `menu`: the menu text edge. */
+    inset?: 'wide' | 'menu';
     testID?: string;
     titleTestID?: string;
     subtitleTestID?: string;
     closeButtonTestID?: string;
     style?: StyleProp<ViewStyle>;
 }>;
+
+/** A menu's sheet: its title band, group titles and rows share one text edge (D8). */
+const MENU_TEXT_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
 const stylesheet = StyleSheet.create((theme) => ({
     title: {
@@ -34,6 +50,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
+    question: {
+        ...Typography.variant('display'),
+        color: theme.colors.text.primary,
+        textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
+    },
+    lead: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
+    },
 }));
 
 /**
@@ -41,6 +69,8 @@ const stylesheet = StyleSheet.create((theme) => ({
  * density-scaled spacing, close control and phone decision. Layout and the phone rule live in plugin-ui.
  * Search and the command palette pass `header: 'none'` to the card chrome and render none.
  */
+const QUESTION_CLOSE_GLYPH_PX = 18;
+
 export function ModalCardHeader(props: ModalCardHeaderProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -49,19 +79,32 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
     const renderText = React.useCallback<HappierModalHeaderTextRender>((input) => (
         <Text
             testID={input.testID}
-            style={input.role === 'title' ? styles.title : styles.subtitle}
+            // The card's title is the heading its section titles (level 2, ItemGroup) nest under.
+            {...(input.role === 'title' ? { accessibilityRole: 'header' as const, 'aria-level': 1 } : {})}
+            style={input.presentation === 'question'
+                ? input.role === 'title' ? styles.question : styles.lead
+                : input.role === 'title' ? styles.title : styles.subtitle}
             numberOfLines={input.role === 'subtitle' ? subtitleLines : undefined}
         >{input.children}</Text>
     ), [styles, subtitleLines]);
 
+    const question = props.presentation === 'question';
     return (
         <HappierModalHeader
-            leading={props.leading}
+            {...(question ? { presentation: 'question' as const, top: props.top, backdrop: <SheetHeadBand /> } : {})}
+            leading={question && props.back
+                ? <ModalBackButton onPress={props.back.onPress} size={QUESTION_CLOSE_GLYPH_PX} presentation="flow"
+                    {...(props.back.title === undefined ? {} : { accessibilityLabel: props.back.title })}
+                    {...(props.back.disabled === undefined ? {} : { disabled: props.back.disabled })}
+                    {...(props.back.testID === undefined ? {} : { testID: `${props.back.testID}-head` })} />
+                : props.leading}
+            {...(props.leadingPlacement ? { leadingPlacement: props.leadingPlacement } : {})}
             title={props.title}
             subtitle={props.subtitle}
             actions={props.actions}
-            close={typeof props.onClose === 'function'
-                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} />
+            close={props.completion != null ? props.completion : typeof props.onClose === 'function'
+                // A flow sheet's close is the lab's 18 px glyph in the tertiary ink (deploy-flow-final), set in by the question head.
+                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX, tone: 'tertiary' as const } : {})} />
                 : null}
             compact={compact}
             space={theme.space}
@@ -70,7 +113,11 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             titleTestID={props.titleTestID}
             subtitleTestID={props.subtitleTestID}
             // The app's own header style overrides (a card's `headerStyle`) are React Native view styles.
-            style={[props.inset === 'wide' && !compact ? { paddingHorizontal: theme.space.s24 } : null, props.style] as HappierStyleProp}
+            style={[
+                props.inset === 'wide' && !compact && !question ? { paddingHorizontal: theme.space.s24 } : null,
+                props.inset === 'menu' ? MENU_TEXT_EDGE : null,
+                props.style,
+            ] as HappierStyleProp}
         />
     );
 }

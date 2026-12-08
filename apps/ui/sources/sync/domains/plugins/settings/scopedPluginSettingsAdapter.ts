@@ -251,7 +251,7 @@ export type ScopedPluginSettingsAccountRecordRead =
 
 export type ScopedPluginSettingsAccountRecordWriteResult =
     | Readonly<{ status: 'updated'; revision: number }>
-    | Readonly<{ status: 'conflict'; revision: number }>
+    | Readonly<{ status: 'conflict'; revision: number | 'absent' }>
     /** The write may have reached the Account record owner without a durable result. */
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable' }>;

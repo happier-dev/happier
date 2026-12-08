@@ -1,15 +1,34 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '@happier-dev/protocol';
+import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
 
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
+import type { ResolvedActionContribution, ResolvedProviderContribution } from '@/plugins/projection/registry/types';
+import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
+import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwner } from './ConnectedAccountPurposeBindingOwner';
+
+describe('machine CLI purpose publication', () => {
+  it('retains declared tool purposes and removes their selection scope when the tool is removed', () => {
+    const consumer = { pluginId: 'happier.scm.forge.github', localId: 'gh' };
+    const registry = { agents: [], activationTargets: [], systemTools: [{ pluginId: consumer.pluginId,
+      definition: { id: consumer.localId, title: 'GitHub CLI', executableNames: ['gh'],
+        connectedAccountLaunch: { purpose: 'github.cli', service: 'github-account', environmentKey: 'GH_TOKEN' } } }] };
+    expect(deriveRegistryConnectedAccountPurposeAuthorizations(registry)).toEqual([{ consumer,
+      authorizedPurposes: [{ purpose: { consumer, purpose: 'github.cli' },
+        serviceRefs: [{ pluginId: consumer.pluginId, localId: 'github-account' }] }] }]);
+    expect(deriveRegistryConnectedAccountPurposeReconciliationScopes(registry, { ...registry, systemTools: [] }))
+      .toEqual([{ consumer, authorizedPurposes: [] }]);
+  });
+});
 
 import {
   deriveRegistryConnectedAccountPurposeAuthorizations,
@@ -21,6 +40,7 @@ import {
   resolveRegistryConnectedAccountActionPurposeAuthorization,
   resolveRegistryConnectedAccountActionPurposeAuthorizations,
   type RegistryConnectedAccountPurposeAuthorizationProjection,
+  type RegistryConnectedAccountActionAuthorizationProjection,
 } from './deriveRegistryConnectedAccountPurposeAuthorizations';
 
 function actionAndHookManifest(options: Readonly<{ omitConnectedAccountOptionsField?: boolean }> = {}) {
@@ -139,6 +159,33 @@ function actionAndHookManifest(options: Readonly<{ omitConnectedAccountOptionsFi
   return parsed;
 }
 
+it('retains Team Action selections for the selected-purpose admission owner', async () => {
+  const base = actionAndHookManifest();
+  // The form operand accepts a JSON reference; its canonical selection owner parses it.
+  const manifest = { ...base, contributes: { ...base.contributes, actions: base.contributes.actions.map(action => action.id === 'run'
+    ? { ...action, inputSchema: { type: 'object' as const, properties: { credentialRef: {} }, required: ['credentialRef'], additionalProperties: false } }
+    : action) } };
+  const registry = projection({ activationTargets: [{ pluginId: manifest.id, manifest }] });
+  const unavailable = async (): Promise<never> => { throw new Error('Team choice must not read a personal account'); };
+  const owner = createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+    selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+    projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+  });
+  const purpose = { consumer: { pluginId: manifest.id, localId: 'run' }, purpose: 'action-account' };
+  for (const deliveryMode of ['direct', 'brokered'] as const) {
+    const selection = { source: 'team_resource' as const, resourceId: 'resource-a', deliveryMode,
+      ...(deliveryMode === 'direct' ? { disclosedMember: { service: { pluginId: manifest.id, localId: 'account' }, accountId: 'sharer-private' } } : {}) };
+    const value = { credentialRef: { teamId: 'team-a', selection } };
+    const input = { registry, qualifiedActionId: `${manifest.id}/run`, value, actionFormConnectedAccounts: owner,
+      signal: new AbortController().signal, isCurrent: () => true };
+    await expect(revalidateRegistryConnectedAccountActionFormInput(input)).resolves.toBeNull();
+    await expect(resolveRegistryConnectedAccountActionPurposeBindingSnapshot(input)).resolves.toEqual({
+      purposes: [purpose], bindings: [], teamResourceSelections: [{ purpose, teamId: 'team-a', selection }],
+    });
+  }
+});
+
 it('derives a retained native credential scope from the actual Action declaration without a form field', () => {
   const manifest = actionAndHookManifest({ omitConnectedAccountOptionsField: true });
   const registry = projection({ activationTargets: [{ pluginId: manifest.id, manifest }] });
@@ -176,12 +223,24 @@ it('admits a declared native service only within the Action purpose scope and re
     projectTargetAccounts: async () => { throw new Error('no listing during invocation admission'); },
     assertTargetAccountMaterializable: async () => { throw new Error('no credential disclosure during invocation admission'); },
   });
+  const dynamicRegistry = projection({ activationTargets: [{ pluginId: manifest.id, manifest: {
+    ...manifest, contributes: { ...manifest.contributes, actions: manifest.contributes.actions.map(action => action.id === 'run'
+      ? { ...action, inputHints: { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select' as const, connectedAccountOptions: true as const }] } }
+      : action) },
+  } }] });
+  const revalidate = (value: unknown) => revalidateRegistryConnectedAccountActionFormInput({
+    registry: dynamicRegistry, qualifiedActionId: `${manifest.id}/run`, value, actionFormConnectedAccounts: owner,
+    signal: new AbortController().signal, isCurrent: () => true,
+  });
   const admit = (value: unknown) => resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
     registry: projection({ activationTargets: [{ pluginId: manifest.id, manifest }] }),
     qualifiedActionId: `${manifest.id}/run`, value, actionFormConnectedAccounts: owner,
     signal: new AbortController().signal, isCurrent: () => true,
   });
   const service = { pluginId: manifest.id, localId: 'account' };
+  await expect(revalidate({ nativeService: service })).resolves.toBeNull();
+  await expect(revalidate({ nativeService: { ...service, localId: 'undeclared' } })).resolves.toMatchObject({ status: 'unavailable' });
+  await expect(revalidate({})).resolves.toMatchObject({ status: 'unavailable' });
   await expect(admit({ nativeService: service })).resolves.toEqual({
     purposes: [{ consumer: { pluginId: manifest.id, localId: 'run' }, purpose: 'action-account' }], bindings: [],
   });
@@ -399,7 +458,13 @@ function historyGapSourceManifest() {
     },
     required: ['service', 'accountId'],
     additionalProperties: false,
-  } as const;
+  } satisfies Parameters<typeof createPluginEventAutomationSetupResultV1JsonSchema>[1];
+  const sourceConfigSchema = {
+    type: 'object',
+    properties: { credentialRef: sourceCredentialRefSchema },
+    required: ['credentialRef'],
+    additionalProperties: false,
+  } satisfies Parameters<typeof createPluginEventAutomationSetupResultV1JsonSchema>[1];
   const parsed = readCanonicalPluginManifest(createPluginManifestV2Fixture({
     id,
     version: '1.2.3',
@@ -431,6 +496,15 @@ function historyGapSourceManifest() {
         },
       }],
       actions: [{
+        id: 'setup-source',
+        title: 'Set up source',
+        scopes: ['global'],
+        surfaces: ['plugin'],
+        dangerLevel: 'safe',
+        execution: { target: 'daemon' },
+        inputSchema: { type: 'object', additionalProperties: false },
+        resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema),
+      }, {
         id: 'reset-history',
         title: 'Reset history',
         scopes: ['global'],
@@ -453,12 +527,7 @@ function historyGapSourceManifest() {
             sourceContractVersion: 1,
             supportedObservationTransports: ['checkpointedPull'],
             setupActionRef: { pluginId: id, localId: 'setup-source' },
-            sourceConfigSchema: {
-              type: 'object',
-              properties: { credentialRef: sourceCredentialRefSchema },
-              required: ['credentialRef'],
-              additionalProperties: false,
-            },
+            sourceConfigSchema,
             historyGapResetActionRef: { pluginId: id, localId: 'reset-history' },
             connectedAccountPurposeBindings: [{
               path: 'credentialRef',
@@ -475,16 +544,49 @@ function historyGapSourceManifest() {
 
 function projection(
   overrides: Partial<RegistryConnectedAccountPurposeAuthorizationProjection> = {},
-): RegistryConnectedAccountPurposeAuthorizationProjection {
+): RegistryConnectedAccountPurposeAuthorizationProjection & RegistryConnectedAccountActionAuthorizationProjection {
+  const normalized = buildPluginContributionRegistry({
+    loadedPlugins: (overrides.activationTargets ?? []).map((target): LoadedPlugin => ({
+      pluginId: target.pluginId,
+      pluginRootPath: `/plugins/${target.pluginId}`,
+      manifestPath: `/plugins/${target.pluginId}/plugin.json`,
+      daemonEntryPath: `/plugins/${target.pluginId}/daemon.js`,
+      devDaemonEntryPath: null,
+      sourceSpec: { kind: 'path', locator: `/plugins/${target.pluginId}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
+      manifest: target.manifest,
+    })),
+  });
+  const admitted = createResolvedContributionRegistry({
+    actions: normalized.actions.map((action): ResolvedActionContribution => ({ ...action, provenance: 'external', source: { kind: 'path' } })),
+  });
   return {
     agents: [],
     providers: [],
     activationTargets: [],
     ...overrides,
+    actionsById: admitted.actionsById,
   };
 }
 
 describe('registry Connected Accounts purpose authorization projection', () => {
+  it.each([undefined, null])('leaves an unselected optional Account operand on the incumbent purpose path: %s', async credentialRef => {
+    const base = actionAndHookManifest({ omitConnectedAccountOptionsField: true });
+    const manifest = readCanonicalPluginManifest({ ...base, contributes: { ...base.contributes,
+      actions: base.contributes.actions.map(action => action.id !== 'run' ? action : { ...action,
+        inputSchema: { type: 'object', additionalProperties: false, properties: {
+          credentialRef: { anyOf: [qualifiedConnectedAccountRefSchema, { type: 'null' }] },
+        } },
+      }),
+    } });
+    if (!manifest) throw new Error('Invalid optional Account fixture');
+    const registry = projection({ activationTargets: [{ pluginId: manifest.id, manifest }] });
+    const resolveBindingIntent = vi.fn(async () => { throw new Error('No explicit Account selection'); });
+    expect(await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({ registry,
+      qualifiedActionId: `${manifest.id}/run`, value: { credentialRef },
+      actionFormConnectedAccounts: { resolveBindingIntent }, signal: new AbortController().signal, isCurrent: () => true,
+    })).toEqual({ purposes: [], bindings: [] });
+    expect(resolveBindingIntent).not.toHaveBeenCalled();
+  });
   it('derives exactly one authorized target Action Connected Account purpose from the declared field', () => {
     const manifest = actionAndHookManifest();
     const registry = projection({
@@ -703,8 +805,8 @@ describe('registry Connected Accounts purpose authorization projection', () => {
   it('converts a stale canonical Account binding into typed unavailable without exposing the binding error', async () => {
     const manifest = actionAndHookManifest();
     const resolveBindingIntent = vi.fn<ConnectedAccountPurposeBindingOwner['resolveBindingIntent']>(async () => {
-      throw Object.assign(new Error('account-1 was deleted'), {
-        name: 'PluginError',
+      throw new PluginError({
+        message: 'account-1 was deleted',
         code: 'plugin_host_access_resource_not_selected',
       });
     });
@@ -852,17 +954,17 @@ describe('registry Connected Accounts purpose authorization projection', () => {
           manualModelPolicy: 'allowed',
           staticModels: [{ id: 'example', name: 'Example' }],
         },
+        connectedAccounts: [{
+          purpose: 'upstream',
+          service: {
+            pluginId: 'acme.accounts.gateway',
+            localId: 'subscription',
+          },
+          required: true,
+          materializationKinds: ['httpHeaders'],
+        }],
         managedRuntime: {
           kind: 'managed',
-          connectedAccounts: [{
-            purpose: 'upstream',
-            service: {
-              pluginId: 'acme.accounts.gateway',
-              localId: 'subscription',
-            },
-            required: true,
-            materializationKinds: ['httpHeaders'],
-          }],
           endpointTemplateIds: ['api'],
         },
       },
@@ -881,7 +983,7 @@ describe('registry Connected Accounts purpose authorization projection', () => {
     } satisfies ResolvedProviderContribution;
 
     expect(deriveRegistryConnectedAccountPurposeAuthorizations(projection({
-      providers: [provider],
+      providers: createResolvedContributionRegistry({ providers: [provider] }).providers,
     }))).toEqual([{
       consumer: { pluginId: 'acme.provider.gateway', localId: 'gateway' },
       authorizedPurposes: [{
@@ -923,13 +1025,13 @@ describe('registry Connected Accounts purpose authorization projection', () => {
       providers: [{
         provenance: 'first_party',
         identity: { pluginId: 'happier.provider.openai', localId: 'openai' },
-        definition: {
-          managedRuntime: {
-            connectedAccounts: [{
-              purpose: 'provider-request',
-              service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-            }],
-          },
+        definition: { managedRuntime: { kind: 'managed' } },
+        connectedAccountDeclarations: {
+          requestAuthUses: [],
+          connectedAccounts: [{
+            purpose: 'provider-request',
+            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+          }],
         },
         managedRuntime: { runtime: {} },
       }],

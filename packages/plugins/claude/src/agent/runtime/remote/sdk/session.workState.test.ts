@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -13,6 +13,7 @@ import {
   SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY,
   type SessionActivityHeadlineBundleV1,
   type SessionWorkStateV1,
+  type WorkStatePublisher,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
 import {
@@ -24,7 +25,10 @@ import {
   expectRuntimeEnvelope,
 } from '../../engine.testkit.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
+import { claudeHandoffSurface } from '../../../surfaces/sessions/handoff/providerOps.js';
+import { createClaudeExternalSessionsContribution } from '../../../surfaces/sessions/external/contribution.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
+import { createClaudeTodoWriteObserver } from '../../nativeServices.js';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeAgentSdkTurnOperations as createClaudeAgentSdkProviderOperations } from './session.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -48,6 +52,50 @@ const TWO_AGENT_PROGRESS: unknown[] = [
 ];
 
 describe('Claude agent-SDK session work-state ingress', () => {
+  it('publishes a replacement TodoWrite list and its clear through the SDK stream', async () => {
+    const exec = createSdkExecFixture();
+    const publications: Parameters<WorkStatePublisher['publish']>[0][] = [];
+    const publisher: WorkStatePublisher = {
+      async publish(snapshot) {
+        publications.push(snapshot);
+        return { status: 'applied', sourceSequence: snapshot.sourceSequence, revision: String(snapshot.sourceSequence) };
+      },
+    };
+    const operations = createClaudeAgentSdkProviderOperations({
+      observeTodoWrite: createClaudeTodoWriteObserver({
+        workState: { publisher: () => publisher },
+        services: { logger: { warn: vi.fn() } },
+      }),
+      ctx: createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service }),
+      directory: '/tmp/claude-todo-write',
+      launchEnv: {},
+      permissionMode: 'default',
+      happierSessionId: 'claude-todo-write',
+      enableSessionWorkState: true,
+    });
+    const todoWrite = (id: string, todos: unknown[]) => ({
+      type: 'assistant', session_id: 'claude-todo-session', uuid: id, parent_tool_use_id: null,
+      message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'TodoWrite', input: { todos } }] },
+    });
+    try {
+      await operations.sendProviderTurnPrompt('Track work');
+      const first = todoWrite('list', [{ content: 'Write tests', status: 'completed' }]);
+      const clear = todoWrite('clear', []);
+      await exec.emit(first);
+      await exec.emit(todoWrite('repeated', [{ content: 'Write tests', status: 'completed' }]));
+      await exec.emit({ ...todoWrite('child', [{ content: 'Child work', status: 'pending' }]), parent_tool_use_id: 'child-parent' });
+      await exec.emit(clear);
+      await exec.emit({ type: 'result', subtype: 'success', session_id: 'claude-todo-session' });
+      await operations.waitForProviderTurnCompletion();
+      expect(publications.map(publication => publication.items)).toEqual([
+        [expect.objectContaining({ kind: 'todo', origin: 'vendor', title: 'Write tests', status: 'complete' })],
+        [],
+      ]);
+    } finally {
+      await operations.disposeProviderSession();
+    }
+  });
+
   it('refuses a native Goal command while the person turn still owns the SDK transport', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
@@ -439,6 +487,122 @@ describe('Claude agent-SDK session work-state ingress', () => {
 
 
 describe('SDK workflow hook resumption', () => {
+  it('exports the SDK Session transcript after accepted-prompt follow identity admission fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-follow-acquire-'));
+    const providerSessionId = 'claude-follow-acquire';
+    const configDir = join(root, 'session-config');
+    const otherConfigDir = join(root, 'daemon-config');
+    const transcriptPath = join(getClaudeProjectPath(root, configDir), `${providerSessionId}.jsonl`);
+    const otherTranscriptPath = join(getClaudeProjectPath(root, otherConfigDir), `${providerSessionId}.jsonl`);
+    await mkdir(dirname(transcriptPath), { recursive: true });
+    await mkdir(dirname(otherTranscriptPath), { recursive: true });
+    await writeFile(transcriptPath, '');
+    const terminalHost = createTerminalHostFixture();
+    const exec = createSdkExecFixture();
+    const sessionHooks = createSessionHooksFixture();
+    const baseCtx = createPluginContextFixture(terminalHost.service, createEventsFixture().service);
+    const signal = new AbortController().signal;
+    const externalSessions = createClaudeExternalSessionsContribution();
+    let sourceAvailable = false;
+    const followSource = vi.fn(async () => {
+      const linked = await externalSessions.resolveLinkIdentity({
+        source: { kind: 'claudeConfig', configDir: sourceAvailable ? configDir : otherConfigDir },
+        remoteSessionId: providerSessionId,
+        signal, maxSerializedBytes: 1024 * 1024, deadlineAtMs: Date.now() + 30_000,
+      });
+      if (!linked.ok) {
+        expect(linked.code).toBe('candidate_not_found');
+        throw Object.assign(new Error('Terminal transcript follow admission failed (bind): plugin_external_follow_identity_unavailable'), {
+          code: 'native_agent_terminal_transcript_follow_admission_failed',
+          followCode: 'plugin_external_follow_identity_unavailable', phase: 'bind', retryable: true,
+        });
+      }
+      return { dispose: async () => {} };
+    });
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: sessionHooks.service,
+      transcripts: { ...baseCtx.agentRuntime.transcripts, followSource },
+    });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: root, happierSessionId: 'happy-follow-acquire', launchEnv: { CLAUDE_CONFIG_DIR: configDir },
+      permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: true,
+    });
+    const context = {
+      services: { exec: exec.service },
+      session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) },
+        models: { bind: () => ({ dispose() {} }) },
+      } },
+    } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'happy-follow-acquire', cwd: root,
+      launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] },
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'agentSdk' } },
+    }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', otherConfigDir);
+    vi.stubEnv('HAPPIER_E2E_FAKE_CLAUDE_LOG', '');
+    vi.stubEnv('HAPPY_E2E_FAKE_CLAUDE_LOG', '');
+    try {
+      operations.beginProviderTurn('follow-acquire-turn');
+      await operations.sendProviderTurnPrompt('reply OK only');
+      await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+      const hook = sessionHooks.service.startServer.mock.calls[0]?.[0]?.onSessionHook;
+      if (!hook) throw new Error('Session hook server was not started');
+      await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+        source: 'startup', transcript_path: transcriptPath });
+      await hook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId,
+        prompt: 'reply OK only' });
+      await appendFile(transcriptPath, JSON.stringify({ type: 'user', sessionId: providerSessionId,
+        message: { content: 'reply OK only' } }) + '\n');
+      await vi.waitFor(() => expect(followSource).toHaveBeenCalledOnce());
+      await expect(followSource.mock.results[0]?.value).rejects.toMatchObject({
+        phase: 'bind', followCode: 'plugin_external_follow_identity_unavailable',
+      });
+      await exec.emit({ type: 'assistant', session_id: providerSessionId,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'OK.' }] } });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'OK.',
+        session_id: providerSessionId, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
+      await expect(operations.waitForProviderTurnCompletion()).resolves.toBeUndefined();
+      expect(events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
+        .toMatchObject({ state: 'unknown', activeCount: 0 });
+      expect(followSource).toHaveBeenCalledOnce();
+      expect(events.some(event => event.kind === 'runtime-ended')).toBe(false);
+      const exportInput = {
+        sessionId: providerSessionId,
+        metadata: { path: root, runtimeDescriptorV1: session.runtimeDescriptorV1 },
+        directory: root,
+      };
+      const exportContext = { signal, maxSerializedBytes: 1024 * 1024, deadlineAtMs: Date.now() + 30_000 };
+      expect(await claudeHandoffSurface.exportBundle(exportInput, exportContext)).toMatchObject({
+        ok: true, value: { bundle: { remoteSessionId: providerSessionId, transcriptFile: { filePath: await realpath(transcriptPath) } } },
+      });
+      sourceAvailable = true;
+      operations.beginProviderTurn('follow-acquire-next-turn');
+      await operations.sendProviderTurnPrompt('reply OK again');
+      // The same process takes the next prompt (no new SessionStart); the prompt retries the baseline.
+      expect(exec.spawnClient).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(followSource).toHaveBeenCalledTimes(2));
+      await expect(followSource.mock.results[1]?.value).resolves.toMatchObject({ dispose: expect.any(Function) });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'OK.',
+        session_id: providerSessionId, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
+      await expect(operations.waitForProviderTurnCompletion()).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
+        .toMatchObject({ state: 'idle', activeCount: 0 }));
+      await rm(transcriptPath);
+      await writeFile(otherTranscriptPath, '{}\n');
+      expect(await claudeHandoffSurface.exportBundle(exportInput, exportContext)).toMatchObject({
+        ok: false, code: 'handoff_failed', diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      subscription.dispose();
+      await session.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { outcome: 'unavailable', recover: false, nativeLoss: false },
     { outcome: 'recovered', recover: true, nativeLoss: false },
@@ -484,7 +648,7 @@ describe('SDK workflow hook resumption', () => {
       await expect(hookRequest.onSessionHook('claude-provider-session-1', {
         hook_event_name: 'SessionStart', session_id: 'claude-provider-session-1', source: 'resume',
         transcript_path: '/tmp/claude-provider-session-1.jsonl',
-      })).rejects.toBe(baselineFailure);
+      })).resolves.toBeUndefined();
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({
         kind: 'runtime-activity-snapshot', state: 'unknown', activeCount: 0,
       }));
@@ -587,7 +751,7 @@ describe('SDK workflow hook resumption', () => {
         hook_event_name: 'SessionStart', session_id: 'claude-provider-session-1', source: 'resume',
         transcript_path: '/tmp/claude-provider-session-1.jsonl',
       };
-      await expect(hookRequest.onSessionHook('claude-provider-session-1', sessionStart)).rejects.toBe(baselineFailure);
+      await expect(hookRequest.onSessionHook('claude-provider-session-1', sessionStart)).resolves.toBeUndefined();
       await hookRequest.onSessionHook('claude-provider-session-1', sessionStart);
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({ state: 'active', activeCount: 1 }));
       await vi.waitFor(() => expect(records.at(-1)).toMatchObject({

@@ -1,4 +1,4 @@
-import type { PluginResourceContextV1 } from '@happier-dev/protocol';
+import type { PluginResourceContextV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import {
     type
     PluginUiResourceSubscriptionEventV1,
@@ -25,7 +25,13 @@ import {
     createPluginSurfaceResourceWatchHandlers,
     type PluginSurfaceResourceWatchTransport,
 } from './pluginSurfaceResourceWatch';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { createUsageQueryResourceContent } from '@/sync/api/account/usageQueryResourceEncoding';
+import { createPluginSurfaceResourceReadHandler } from './pluginSurfaceResourceRead';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 
 // The real watch owner remains beneath this genuine daemon RPC boundary.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
@@ -66,6 +72,65 @@ const TARGETED_RESOURCE_CONTEXT: PluginResourceContextV1 = Object.freeze({
     kind: 'surface',
     mountInstanceKey: 'targeted-surface:v1:review:mount-a',
     launchInput: { reviewId: 'review-a' },
+});
+
+it('holds one admitted connection stream across an idle minute and cancels it on disposal', async () => {
+    vi.useFakeTimers();
+    const starts: string[] = [];
+    let pushed: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1] | undefined;
+    const store = createPluginUiResourceStore({ pluginId: DATABASE_PLUGIN_ID_V1, client: { async readResource() {
+        throw new Error('Expected the selected connection');
+    } } });
+    const launchInput = { operation: 'describe', target: { kind: 'managed_deployment',
+        environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+        targetLinkId: 'selected-link', contribution: { pluginId: 'happier.neon', contributionId: 'database' },
+        platformProjectId: 'project', branchId: 'branch', database: 'selected' } };
+    const transport: PluginSurfaceResourceWatchTransport = {
+        async open(_machine, request) {
+            starts.push('open');
+            return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId, digest: DIGEST_A } };
+        },
+        async next(_machine, request) {
+            starts.push('next');
+            return new Promise(resolve => {
+                const timer = setTimeout(() => resolve({ supported: true, result: { ok: true, status: 'idle' } }), 25_000);
+                request.signal?.addEventListener('abort', () => {
+                    clearTimeout(timer);
+                    resolve({ supported: false, reason: 'aborted' });
+                }, { once: true });
+            });
+        },
+        async close() { starts.push('close'); },
+        async follow(_machine, request) {
+            starts.push('follow');
+            pushed = request;
+            request.onOpen(DIGEST_A);
+            return new Promise(resolve => {
+                request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+            });
+        },
+    };
+    const client = createPluginContextualResourceWatchClient({ pluginId: DATABASE_PLUGIN_ID_V1,
+        resource: { machineId: 'machine', serverId: 'home', expectedCallerOccurrenceId: 'occurrence', store,
+            context: { kind: 'surface', mountInstanceKey: 'selected-surface', launchInput: { scope: 'rail' } } },
+        subscriptionIdPrefix: 'connection', transport });
+    const onChange = vi.fn();
+    try {
+        const subscription = await client.watchResource(DATABASE_CONNECTION_RESOURCE_ID_V1, onChange, { input: launchInput });
+        try {
+            const opened = starts.length;
+            await vi.advanceTimersByTimeAsync(65_000);
+            expect(starts.slice(opened)).toEqual([]);
+            expect(starts).toEqual(['follow']);
+            expect(pushed).toMatchObject({ resource: { hostRead: 'database.connection',
+                input: { input: launchInput }, binding: { callerPluginId: DATABASE_PLUGIN_ID_V1,
+                    expectedCallerOccurrenceId: 'occurrence', context: { kind: 'surface', mountInstanceKey: 'selected-surface', launchInput } } } });
+            pushed!.onEvent({ version: 1, subscriptionId: pushed!.subscriptionId, kind: 'invalidated', digest: DIGEST_B });
+            expect(onChange).toHaveBeenCalledOnce();
+        } finally { subscription.dispose(); }
+        expect(pushed?.signal.aborted).toBe(true);
+        expect(starts).toEqual(['follow']);
+    } finally { store.dispose(); vi.useRealTimers(); }
 });
 
 type FakeDaemon = Readonly<{
@@ -123,7 +188,7 @@ function createFakeDaemon(): FakeDaemon {
                 opens.push({
                     subscriptionId: opts.subscriptionId,
                     resource: opts.resource,
-                    ...(opts.context === undefined ? {} : { context: opts.context }),
+                    ...(!('context' in opts) || opts.context === undefined ? {} : { context: opts.context }),
                 });
                 return openResult.supported && openResult.result.ok
                     ? {
@@ -150,6 +215,7 @@ function createFakeDaemon(): FakeDaemon {
 async function createMountedSurface(
     daemon: FakeDaemon,
     resourceContext?: PluginResourceContextV1,
+    resourceCapability = { readable: true, dynamic: true },
 ) {
     const facts = {
         pluginId: surfaceContext.pluginId,
@@ -163,7 +229,7 @@ async function createMountedSurface(
         serverId: null,
         projectionGeneration: 7,
         occurrenceId: 'occurrence-7',
-        resourceCapability: { readable: true, dynamic: true },
+        resourceCapability,
         accountLifetime: CURRENT_ACCOUNT_LIFETIME,
         interactionEnabled: true,
         daemonInteractionEnabled: true,
@@ -176,7 +242,6 @@ async function createMountedSurface(
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: canonicalSurface,
         requestSurface: controller.surfaceContext,
-        requestIdPrefix: 'rn-watch',
         handleRequest: controller.hostApi.handleRequest,
         installedMethods: controller.hostApi.installedMethods,
     });
@@ -189,6 +254,96 @@ async function createMountedSurface(
 }
 
 describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
+    it('follows a selected foreign Insight Resource with private mounted custody and retires its stream', async () => {
+        const { PluginUiSelectedActionInputCarrierV1Schema } = await import('@happier-dev/protocol/plugins/ui/selectedActionInput');
+        const operation = { point: { pointId: 'insights', protocol: { id: 'insights', version: 1 } },
+            contributor: { pluginId: 'acme.insights', contributionId: 'queries', occurrenceId: 'source-1',
+                sourceCustody: { kind: 'development', registeredRootId: 'insights-root' } },
+            role: 'detail', action: { pluginId: 'acme.insights', localId: 'read' } };
+        const carrier = PluginUiSelectedActionInputCarrierV1Schema.parse({ operation, result: {
+            kind: 'submitted', action: operation.action, input: { query: 'private-query' },
+            selection: { target: { pluginId: 'happier.database', sourceCustody: { kind: 'development', registeredRootId: 'database-root' } },
+                point: operation.point, contributor: { pluginId: operation.contributor.pluginId,
+                    contributionId: operation.contributor.contributionId, sourceCustody: operation.contributor.sourceCustody } },
+            connectedAccount: { kind: 'none' }, presentation: { connectedAccountLabel: null, machineDisplayName: null },
+        } });
+        const mountedBinding = { pluginId: 'happier.database', contributionLocalId: 'workbench', occurrenceId: 'database-1',
+            sourceCustody: carrier.result.selection.target.sourceCustody };
+        const draft = { target: { kind: 'managed_deployment',
+            environment: { serverId: 'home', projectSourceId: 'project-source', environmentId: 'environment' },
+            targetLinkId: 'selected-link', contribution: { pluginId: 'acme.insights', contributionId: 'database' },
+            platformProjectId: 'project', branchId: 'branch', database: 'database' }, recordKey: 'private-record' };
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const followed: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1][] = [];
+        const transport = { ...createFakeDaemon().transport,
+            follow: async (_machine: string, options: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1]) => {
+                followed.push(options);
+                options.onOpen(DIGEST_A);
+                options.onEvent({ version: 1, subscriptionId: options.subscriptionId, kind: 'invalidated', digest: DIGEST_B });
+                return new Promise<MachinePluginUiResourceWatchOpenResult>(resolve => options.signal.addEventListener('abort',
+                    () => resolve({ supported: false, reason: 'aborted' }), { once: true }));
+            } };
+        const handlers = createPluginSurfaceResourceWatchHandlers({ pluginId: 'happier.database', callerBinding: mountedBinding,
+            resource: { machineId: 'machine-1', serverId: 'home', expectedCallerOccurrenceId: 'database-1' },
+            canWatchPluginResources: () => false, transport, deliver: event => events.push(event) });
+        try {
+            await expect(handlers.watchResource({ requestId: 'selected', method: 'watchResource', payload: {
+                subscriptionId: 'selected', resource: { pluginId: 'acme.insights', localId: 'changes' }, input: draft,
+            } }, { targetedOperation: carrier.operation, selectedActionInput: carrier.result })).resolves.toEqual({ subscriptionId: 'selected', digest: DIGEST_A });
+            expect(followed).toHaveLength(1);
+            expect(followed[0]!.resource).toEqual({ hostRead: 'database.insightSource',
+                resource: { pluginId: 'acme.insights', localId: 'changes' },
+                input: { action: { pluginId: 'happier.database', localId: 'insights/sources/read' }, input: { target: draft.target } } });
+            expect(followed[0]).toMatchObject({
+                pluginInvocation: { kind: 'mountedPluginSurface', mountedBinding },
+                selectedActionInput: { carrier, input: { action: { pluginId: 'happier.database', localId: 'insights/sources/read' },
+                    input: { ...draft, role: operation.role, sourceSelection: carrier.result.selection } } } });
+            expect(events).toEqual([{ version: 1, subscriptionId: 'selected', kind: 'invalidated', digest: DIGEST_B }]);
+            await handlers.disposeHostResource({ requestId: 'dispose', method: 'disposeHostResource', payload: { subscriptionId: 'selected' } });
+            expect(followed[0]!.signal.aborted).toBe(true);
+        } finally { handlers.dispose(); }
+    });
+    it('withdraws read authority when its mounted transport binding is replaced', async () => {
+        const daemon = createFakeDaemon();
+        daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'authority' } });
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const resource = { machineId: 'machine-1', serverId: 'server-1', expectedCallerOccurrenceId: 'source-1' };
+        const handlers = createPluginSurfaceResourceWatchHandlers({ pluginId: 'acme.preview', resource,
+            canWatchPluginResources: () => false, transport: daemon.transport, deliver: event => { events.push(event); } });
+        try {
+            await handlers.watchResource({ requestId: 'authority', method: 'watchResource', payload: {
+                subscriptionId: 'authority', resource: { readAuthority: { consumer: { pluginId: 'acme.preview', localId: 'read-ci' },
+                    purpose: 'github', input: {} } },
+            } });
+            handlers.updateResource({ ...resource, context: TARGETED_RESOURCE_CONTEXT });
+            expect(events).toEqual([expect.objectContaining({ kind: 'error', code: 'expired_resource' })]);
+            expect(daemon.nextSignals[0]?.aborted).toBe(true);
+            expect(daemon.opens).toHaveLength(1);
+        } finally { handlers.dispose(); }
+    });
+    it('withdraws an exact-purpose authority watch through the mounted host without declaring a Resource', async () => {
+        const daemon = createFakeDaemon();
+        daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'authority' } });
+        const mounted = await createMountedSurface(daemon, undefined, { readable: false, dynamic: false });
+        const resource = { readAuthority: { consumer: { pluginId: 'acme.preview', localId: 'read-ci' }, purpose: 'github', input: {} } };
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const subscription = await mounted.adapter.api.watchResource(resource, event => events.push(event));
+            expect(subscription).not.toHaveProperty('admittedDigest');
+            expect(daemon.opens).toHaveLength(1);
+            expect(daemon.opens[0]!.resource).toEqual(resource);
+            await expect(mounted.adapter.api.watchResource('undeclared', () => {})).rejects.toMatchObject({ code: 'unavailable' });
+            expect(daemon.opens).toHaveLength(1);
+            const subscriptionId = daemon.opens[0]!.subscriptionId;
+            await daemon.answerNext({ supported: true, result: { ok: true, status: 'event', event: {
+                version: 1, subscriptionId, kind: 'error', code: 'expired_resource', diagnostics: [],
+            } } });
+            await vi.waitFor(() => expect(events).toEqual([expect.objectContaining({ kind: 'error', code: 'expired_resource' })]));
+            await subscription.dispose();
+            expect(daemon.opens).toHaveLength(1);
+            expect(daemon.nextSignals).toHaveLength(1);
+        } finally { mounted.unsubscribe(); mounted.adapter.dispose(); mounted.controller.dispose(); }
+    });
     it('hydrates and withdraws a contextual Machine watch without retiring an admitted Account watch', async () => {
         const settled = createDeferred<ResourceContent>();
         let progress: ((value: ResourceContent) => void) | undefined;
@@ -228,7 +383,7 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             expect(daemon.nextSignals[0]!.aborted).toBe(true);
             await expect(handlers.watchResource({ requestId: 'withdrawn-machine-watch', method: 'watchResource',
                 payload: { subscriptionId: 'withdrawn-machine-watch', resource: 'status' } })).resolves.toMatchObject({
-                code: 'unavailable', diagnostics: ['plugin_resource_transport_unavailable'],
+                code: 'plugin_resource_transport_unavailable', diagnostics: ['plugin_resource_transport_unavailable'],
             });
             progress?.(content(DIGEST_A));
             expect(events).toEqual([
@@ -261,6 +416,74 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             progress?.(content(DIGEST_B));
             expect(events).toEqual([expect.objectContaining({ kind: 'invalidated', digest: DIGEST_B })]);
         } finally { settled.resolve(content(DIGEST_B)); handlers.dispose(); store.dispose(); }
+    });
+
+    it('mounts a Usage host watch after a typed-identity read supplies transport bytes', async () => {
+        const input = { period: { startMs: 0, endMs: 100 }, includeSeries: true, includeQuota: false,
+            includeQuotaHistory: false, workProjection: 'summary' as const };
+        const query = normalizeUsageQuery(input);
+        const batch: UsageQueryBatchResult = { v: 1, results: [{ key: 'usage', requestedQuery: query,
+            shownQuery: query, sources: [], pending: false }] };
+        const content = createUsageQueryResourceContent(batch);
+        const updatedBatch = { ...batch, results: batch.results.map(result => ({ ...result, pending: true })) };
+        const updatedContent = createUsageQueryResourceContent(updatedBatch);
+        const admitted = new WeakMap([[content, batch], [updatedContent, updatedBatch]]);
+        let currentContent = content;
+        const store = createPluginUiResourceStore({ client: {
+            contentIdentity: value => admitted.get(value),
+            readResource: async () => currentContent,
+        } });
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const context = { pluginId: 'acme.preview', hostResourceStore: store };
+        const read = createPluginSurfaceResourceReadHandler(context);
+        const watch = createPluginSurfaceResourceWatchHandlers({ ...context, deliver: event => { events.push(event); } });
+        const resource = { hostRead: 'usage.query' as const, input: { queries: [input] } };
+        try {
+            await expect(read({ requestId: 'read', method: 'readResource', payload: { resource } }))
+                .resolves.toMatchObject({ contentType: 'application/json', digest: content.digest });
+            await expect(watch.watchResource({ requestId: 'watch', method: 'watchResource',
+                payload: { resource, subscriptionId: 'usage-watch' } }))
+                .resolves.toEqual({ digest: content.digest, subscriptionId: 'usage-watch' });
+
+            const entry = store.getEntry(resource);
+            currentContent = updatedContent;
+            await entry.refresh();
+            await entry.refresh();
+            expect(events).toEqual([
+                expect.objectContaining({ kind: 'invalidated', digest: updatedContent.digest, subscriptionId: 'usage-watch' }),
+            ]);
+        } finally {
+            watch.dispose();
+            store.dispose();
+        }
+    });
+
+    it('refuses a host watch when the stored digest disagrees with the read value digest', async () => {
+        let digest: ResourceDigest = DIGEST_A;
+        const content: ResourceContent = {
+            contentType: 'application/json',
+            get digest() { return digest; },
+            get bytes() {
+                // The external producer changes its reported digest after the store admits the value.
+                digest = DIGEST_B;
+                return new TextEncoder().encode('1');
+            },
+        };
+        const store = createPluginUiResourceStore({ client: { readResource: async () => content } });
+        const context = { pluginId: 'acme.preview', hostResourceStore: store };
+        const read = createPluginSurfaceResourceReadHandler(context);
+        const watch = createPluginSurfaceResourceWatchHandlers({ ...context, deliver: () => {} });
+        const resource = { hostRead: 'usage.query' as const, input: { queries: [{}] } };
+        try {
+            await expect(read({ requestId: 'read', method: 'readResource', payload: { resource } }))
+                .resolves.toMatchObject({ digest: DIGEST_A });
+            await expect(watch.watchResource({ requestId: 'watch', method: 'watchResource',
+                payload: { resource, subscriptionId: 'conflicting-digest' } }))
+                .resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_digest_invalid'] });
+        } finally {
+            watch.dispose();
+            store.dispose();
+        }
     });
 
     it('refuses an opaque host Resource digest and retires a host watch when its digest becomes invalid', async () => {
@@ -502,19 +725,21 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
         }
     });
 
-    it('forwards the exact host-stamped surface context to a targeted Resource watch', async () => {
+    it('binds selected input to a native Resource watch and exposes its admitted subscription id', async () => {
         const daemon = createFakeDaemon();
         const mounted = await createMountedSurface(daemon, TARGETED_RESOURCE_CONTEXT);
-
+        const input = { reviewId: 'selected-review' };
         const subscription = await mounted.adapter.api.watchResource(
             'live-status',
             () => undefined,
+            { input },
         );
 
         expect(daemon.opens).toEqual([expect.objectContaining({
             resource: { pluginId: 'acme.preview', localId: 'live-status' },
-            context: TARGETED_RESOURCE_CONTEXT,
+            context: { ...TARGETED_RESOURCE_CONTEXT, launchInput: input },
         })]);
+        expect(subscription.subscriptionId).toBe(daemon.opens[0]!.subscriptionId);
 
         subscription.dispose();
         await vi.waitFor(() => { expect(daemon.closes).toEqual([daemon.opens[0]!.subscriptionId]); });
@@ -679,7 +904,7 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
         });
         const mounted = await createMountedSurface(daemon);
         await expect(mounted.adapter.api.watchResource('packaged-doc', () => undefined))
-            .rejects.toMatchObject({ code: 'unavailable' });
+            .rejects.toMatchObject({ code: 'plugin_resource_watch_unavailable' });
         expect(daemon.closes).toHaveLength(0);
         mounted.unsubscribe();
         mounted.controller.dispose();

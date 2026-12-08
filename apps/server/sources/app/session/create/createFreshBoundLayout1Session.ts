@@ -7,6 +7,7 @@ import {
     insertLayout1SessionRowInTx,
     isSessionCreationPlacementError,
     isSessionOwnerEnvelopeError,
+    SessionContentRootUpgradePendingError,
     isSessionTeamCredentialBindingError,
     SessionInitialAccessError,
     SessionInitialTriggerAdmissionError,
@@ -19,6 +20,8 @@ import type {
     PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { ManagedCreationBusyError } from '@/app/machines/managed/managedCreationBirth';
+import type { SessionLifecyclePoolSelections } from '@/app/automations/automationSessionLifecycleAdmission';
 
 /**
  * Classifies a throw from Layout-1 Session creation as a domain rejection.
@@ -33,9 +36,11 @@ export function classifyLayout1SessionCreateThrow(
     error: unknown,
 ): FreshBoundLayout1SessionCreateRejection | null {
     if (error instanceof SessionCreationOriginError) return { reason: "session-origin-forbidden" };
+    if (error instanceof ManagedCreationBusyError) return { reason: 'session-managed-target-busy' };
     if (error instanceof SessionCreationManagerError) return { reason: "session-manager-invalid", result: error.result };
     if (isSessionCreationPlacementError(error)) return { reason: "invalid-organization-placement" };
     if (isSessionOwnerEnvelopeError(error)) return { reason: "invalid-params" };
+    if (error instanceof SessionContentRootUpgradePendingError) return { reason: 'session-content-root-upgrade-pending' };
     if (error instanceof SessionInitialAccessError) {
         return { reason: "session-initial-access-invalid", code: error.code };
     }
@@ -67,10 +72,11 @@ export async function createFreshBoundLayout1SessionInTx(
         prepared: PreparedLayout1SessionCreate;
         sessionId: string;
         authentication: SessionAccessAuthentication;
+        presetPoolSelections?: SessionLifecyclePoolSelections;
     }>,
 ): Promise<Exclude<Layout1SessionCreateOutcome<FreshBoundLayout1SessionCreateRejection>, { kind: "rejoined" }>> {
     const { prepared, sessionId } = params;
-    await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
+    const validatedInitialAccessAudience = await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) {
         return { kind: "rejected", rejection: invariants.rejection };
@@ -97,16 +103,21 @@ export async function createFreshBoundLayout1SessionInTx(
         return { kind: "rejected", rejection: { reason: "session-tag-taken" } };
     }
 
-    const created = await insertLayout1SessionRowInTx(tx, {
+    const { session: created, ownerDataEncryptionKey, machineAccessBindingCommittedFor } = await insertLayout1SessionRowInTx(tx, {
         prepared,
         effectiveEncryptionMode: invariants.effectiveEncryptionMode,
         ownerAccountMode: invariants.accountEncryptionMode,
+        ownerAccount: invariants.ownerAccount,
         authentication: params.authentication,
         sessionId,
+        validatedInitialAccessAudience,
+        presetPoolSelections: params.presetPoolSelections,
     });
     return {
         kind: "created",
         session: created,
+        ownerDataEncryptionKey,
+        ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
         ownerAccountMode: invariants.accountEncryptionMode,
         organizationPlacement: await applyRequestedSessionPlacementInTx(tx, {
             prepared,

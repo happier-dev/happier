@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { StyleSheet } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -9,6 +10,20 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 await import('./WelcomeActionCard');
 
 describe('WelcomeActionCard', () => {
+    it('constrains the Home address pill to its column while keeping the full address accessible', async () => {
+        const { WelcomeActionCard } = await import('./WelcomeActionCard');
+        const address = 'https://long-hostname.example.test:8443';
+        const screen = await renderScreen(<WelcomeActionCard
+            testID="home-pill" presentation="pill" title={address} trailingIconName="caret-right" onPress={() => {}}
+        />);
+        const hit = screen.findByTestId('home-pill');
+        expect(hit?.props.accessibilityLabel).toBe(address);
+        expect(StyleSheet.flatten(hit?.props.style)).toMatchObject({ maxWidth: '100%' });
+        expect(StyleSheet.flatten(screen.findByTestId('home-pill-text')?.props.style)).toMatchObject({
+            minWidth: 0, flexShrink: 1, alignItems: 'stretch',
+        });
+    });
+
     it('exposes its decision and description accessibly and invokes it once', async () => {
         const onPress = vi.fn();
         const { WelcomeActionCard } = await import('./WelcomeActionCard');
@@ -25,7 +40,9 @@ describe('WelcomeActionCard', () => {
             accessibilityRole: 'button',
             accessibilityLabel: 'Continue',
             accessibilityHint: 'Use this Home',
+            nativeID: 'welcome-action',
         });
+        expect(screen.findByTestId('welcome-action-subtitle')?.props.nativeID).toBeUndefined();
         await screen.pressByTestIdAsync('welcome-action');
         expect(onPress).toHaveBeenCalledOnce();
     });
@@ -102,5 +119,20 @@ describe('WelcomeActionCard', () => {
         expect(flatten(screen.findByTestId('provider-accent')?.props.style)).toMatchObject({ backgroundColor: '#0B5FFF' });
         expect(screen.findByTestId('malformed-accent')).toBeFalsy();
         expect(screen.findByTestId('malformed-icon')).toBeTruthy();
+    });
+    it('draws a quiet way with the plain glyph every quiet way uses, even when its provider projects a colour', async () => {
+        // LABPARITY-ACCEPT-B-1118 (10): the colour is a door's; a filled tile among the outline rows reads as noise.
+        const { WelcomeActionCard } = await import('./WelcomeActionCard');
+        const screen = await renderScreen(
+            <>
+                <WelcomeActionCard testID="quiet-provider" presentation="row" title="Continue with GitHub" iconName="sign-in"
+                    accentColor="#24292F" onPress={() => {}} />
+                <WelcomeActionCard testID="quiet-email" presentation="row" title="Email and password" iconName="envelope"
+                    onPress={() => {}} />
+            </>,
+        );
+
+        expect(screen.findByTestId('quiet-provider-accent')).toBeFalsy();
+        expect(screen.findByTestId('quiet-provider-icon')?.props.color).toBe(screen.findByTestId('quiet-email-icon')?.props.color);
     });
 });

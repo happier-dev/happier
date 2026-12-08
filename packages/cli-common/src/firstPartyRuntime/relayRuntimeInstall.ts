@@ -1,3 +1,4 @@
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { createReadStream, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import {
     applyServicePlan,
     buildServiceDefinition,
     planServiceAction,
+    preflightServiceInstallAssets,
     resolveServiceBackend,
     type ServiceBackend,
     type ServiceSpec,
@@ -27,7 +29,6 @@ import {
 } from './selfHostServerEnv.js';
 import {
     relocateServerRuntimeArtifactClosure,
-    resolveServerRuntimePrismaEngineFileName,
     resolveServerRuntimePayloadRootFromBinaryPath,
 } from './serverRuntimeArtifactLayout.js';
 import { copyDirectoryTreePreservingSymlinks } from './copyDirectoryTreePreservingSymlinks.js';
@@ -202,7 +203,7 @@ function parseServiceDefinitionWorkingDirectory(params: Readonly<{
 
 function relayRuntimeStateMatchesRequestedLane(params: Readonly<{
     state: Record<string, unknown>;
-    channel: 'preview' | 'publicdev';
+    channel: Extract<PublicReleaseRingId, 'preview' | 'publicdev'>;
     mode: 'user' | 'system';
 }>): boolean {
     const stateChannel = String(params.state.channel ?? '').trim();
@@ -216,11 +217,12 @@ function relayRuntimeStateMatchesRequestedLane(params: Readonly<{
 export async function shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<boolean> {
     if (params.mode !== 'user') return false;
-    if (params.channel === 'stable') return false;
+    // Only the two historical non-stable rings used the unsuffixed install root.
+    if (params.channel !== 'preview' && params.channel !== 'publicdev') return false;
 
     const defaults = resolveRelayRuntimeDefaults({
         platform: params.platform,
@@ -253,7 +255,7 @@ export async function shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot(param
 async function resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<string | null> {
     if (params.mode !== 'user' || params.channel === 'stable') return null;
@@ -294,7 +296,7 @@ async function resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(par
 async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<RelayRuntimeInstallRootMigrationSource | null> {
     const ownedInstallRoot = await resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(params);
@@ -311,7 +313,7 @@ async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
 async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     installRoot: string;
 }>): Promise<PersonalHomeRuntimeLayout> {
@@ -343,7 +345,7 @@ async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
 async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     runServiceCommands: boolean;
     sourceInstallRoot?: string;
@@ -402,7 +404,7 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
 async function migrateLegacyUnsuffixedRelayRuntimeInstallRootIfNeeded(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     runServiceCommands: boolean;
     sourceInstallRoot?: string;
@@ -1312,7 +1314,7 @@ function removeLegacyPersonalHomePublicOrigin(envText: string, canonicalServerUr
 
 async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readonly<{
     serverBinaryPath: string;
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     mode: 'user' | 'system';
     env?: Record<string, string>;
     platform?: NodeJS.Platform;
@@ -1357,7 +1359,6 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
 }>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null): Promise<Readonly<{ baseUrl: string; version: string | null }>> {
     const platform = (String(params.platform ?? '').trim() || process.platform) as NodeJS.Platform;
     const homeDir = String(params.homeDir ?? '').trim() || homedir();
-    const arch = String(params.arch ?? '').trim() || process.arch;
     const mode = params.mode === 'system' ? 'system' : 'user';
     const serverBinaryName = platform === 'win32' ? 'happier-server.exe' : 'happier-server';
 
@@ -1698,11 +1699,6 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 || join(renderedDataDir, 'pglite')
             : dbDir;
         startupReceiptPath = join(renderedDataDir, 'startup-receipt.json');
-        const prismaEngineFileName = resolveServerRuntimePrismaEngineFileName({ platform, arch });
-        const candidatePrismaEngineRelativePath = [
-            join('bin', 'node_modules', '.prisma', 'client', prismaEngineFileName),
-            join('bin', 'generated', 'sqlite-client', prismaEngineFileName),
-        ].find((relativePath) => existsSync(join(payloadRoot, relativePath)));
         const baseEnvText = renderSelfHostServerEnvText({
             port: resolvedPort,
             host: defaults.serverHost,
@@ -1712,10 +1708,6 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             uiDir,
             uiDeploymentId: uiDeployment?.deploymentId,
             serverBinDir: dirname(installServerBinaryPath),
-            ...(candidatePrismaEngineRelativePath
-                ? { prismaEnginePath: join(defaults.installRoot, candidatePrismaEngineRelativePath) }
-                : {}),
-            arch,
             platform,
         });
         const preservedClosedSignup = params.purpose?.kind === 'personal-home'
@@ -1742,6 +1734,11 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             && Object.prototype.hasOwnProperty.call(process.env, approvalKey)
             ? String(process.env[approvalKey] ?? '')
             : null;
+        // A Personal Home is a server the CLI runs for this user, not a deliberately self-hosted
+        // one, so it stays out of the anonymous instance heartbeat unless its server.env opts in.
+        const instancePing = params.purpose?.kind === 'personal-home'
+            ? existingEnv.HAPPIER_INSTANCE_PING ?? '0'
+            : null;
         const envText = mergeSelfHostServerEnvText({
             baseEnvText,
             existingEnvText,
@@ -1750,6 +1747,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 ...(personalHomeEnv ?? {}),
                 ...(params.purpose ? { [MANAGED_RELAY_PURPOSE_ENV]: params.purpose.kind } : {}),
                 ...(inheritedApproval !== null ? { [approvalKey]: inheritedApproval } : {}),
+                ...(instancePing !== null ? { HAPPIER_INSTANCE_PING: instancePing } : {}),
                 PORT: String(resolvedPort),
             },
         });
@@ -2314,6 +2312,8 @@ export async function installOrUpdateRelayRuntimeLocal(
             });
             const installUnderHeldLocks = async () => {
                 await params.assertPersonalHomeMutationPrecondition?.();
+                // Activation and recovery require the task host before incumbent cleanup or stop.
+                await preflightServiceInstallAssets({ backend: resolveServiceBackend({ platform, mode }) });
                 if (params.purpose?.kind !== 'personal-home') {
                     await params.cleanupLegacyServiceBeforeInstall?.();
                 }

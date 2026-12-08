@@ -1,11 +1,15 @@
 import type {
-    MachineLiveStreamCodecIdV1,
-    MachineLiveStreamControlLeaseV1,
-    MachineLiveStreamFrameV1,
-    SimulatorDeviceResourceV1,
+    MachineLiveStreamCodecIdV1} from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import type {
+    MachineLiveStreamControlLeaseV1} from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type {
+    MachineLiveStreamFrameV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type {
+    SimulatorDeviceResourceV1} from '@happier-dev/protocol/devices/simulator/v1';
+import type {
     SimulatorSidebandKindV1,
     SimulatorSidebandMessageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/devices/simulator/sidebandV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 
 import { decodeBase64 } from '@/encryption/base64';
@@ -13,7 +17,6 @@ import { decodeBase64 } from '@/encryption/base64';
 import { projectSimulatorPreviewAvailability } from './availability';
 import type { SimulatorPreviewState } from './store';
 import {
-    simulatorPreviewInputControlKinds,
     type SimulatorPreviewAvailability,
     type SimulatorPreviewControls,
     type SimulatorPreviewDiagnostic,
@@ -158,6 +161,14 @@ function selectLease(input: Readonly<{
     };
 }
 
+const NO_HARDWARE_BUTTONS: SimulatorPreviewControls['hardwareButtons'] = [];
+const NO_DEVICE_OPERATIONS: SimulatorPreviewControls['deviceOperations'] = [];
+
+const PLATFORM_LABELS: Readonly<Record<SimulatorDeviceResourceV1['platform'], string>> = {
+    ios: 'iOS',
+    android: 'Android',
+};
+
 function selectControls(input: Readonly<{
     resource: SimulatorDeviceResourceV1 | null;
     lease: SimulatorPreviewLeaseState;
@@ -171,13 +182,17 @@ function selectControls(input: Readonly<{
         canWatch,
         canControl,
         canRequestKeyframe: canWatch && streamControls?.requestKeyframe === true,
-        canRequestSnapshot: canWatch && streamControls?.snapshot === true,
         canSetQuality: canWatch && streamControls?.setQuality === true,
         canSetFps: canWatch && streamControls?.setFps === true,
         canSetScale: canWatch && streamControls?.setScale === true,
         supportedInputKinds: inputSupported
-            ? input.resource.capture.supportedInputKinds ?? simulatorPreviewInputControlKinds
+            ? input.resource.capture.supportedInputKinds ?? []
             : [],
+        // The producer owns which buttons the device has; they are pressed through the hardware operation.
+        hardwareButtons: input.resource?.supportedDeviceOperations?.includes('hardware')
+            ? input.resource.supportedHardwareButtons ?? NO_HARDWARE_BUTTONS
+            : NO_HARDWARE_BUTTONS,
+        deviceOperations: input.resource?.supportedDeviceOperations ?? NO_DEVICE_OPERATIONS,
     };
 }
 
@@ -250,7 +265,10 @@ function selectDeviceOptions(input: SimulatorPreviewSelectionInput): readonly Si
         return {
             simulatorId: resource.simulatorId,
             label: resource.displayName,
-            platformLabel: resource.platform,
+            platformLabel: PLATFORM_LABELS[resource.platform],
+            ...(resource.pool ? { providerLabel: resource.pool.displayName } : {}),
+            state: resource.state ?? 'running',
+            canBoot: resource.supportedDeviceOperations?.includes('boot') === true,
             selected: resource.simulatorId === input.selectedSimulatorId,
             availability: projectSimulatorPreviewAvailability({
                 resource,
@@ -276,9 +294,19 @@ function selectBackedSidebands(
 
 export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelectionInput): SimulatorPreviewViewModel {
     const nowMs = input.nowMs ?? Date.now();
-    const selectedResource = input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
+    const attachedResource = input.attachedResource;
+    const selectedAttachment = input.selectedSimulatorId == null || input.selectedSimulatorId === attachedResource?.simulatorId
+        ? attachedResource : undefined;
+    const selectedResource = selectedAttachment ?? input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
         ?? input.resources[0]
         ?? null;
+    const kind = selectedResource
+        ? 'selected'
+        : input.snapshotState?.refreshState === 'error'
+            ? 'unavailable'
+            : input.snapshotState?.resources === null
+                ? 'loading'
+                : 'empty';
     const selectedSimulatorId = selectedResource?.simulatorId ?? null;
     const previewState = selectedSimulatorId
         ? input.previewStatesBySimulatorId?.[selectedSimulatorId] ?? null
@@ -287,11 +315,13 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
         ? input.playerStatesBySimulatorId?.[selectedSimulatorId] ?? null
         : null;
     const stream = streamFromPreviewState({ resource: selectedResource, previewState, suppliedStream });
-    const availability = projectSimulatorPreviewAvailability({
-        resource: selectedResource,
-        previewState,
-        stream,
-    });
+    const availability: SimulatorPreviewAvailability = kind === 'loading' || kind === 'unavailable'
+        ? { state: 'unavailable' }
+        : projectSimulatorPreviewAvailability({
+            resource: selectedResource,
+            previewState,
+            stream,
+        });
     const lease = selectLease({
         resource: selectedResource,
         activeLease: previewState?.activeLease ?? null,
@@ -307,7 +337,9 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
     const streamId = resolveStreamId(previewState, stream);
 
     return {
-        kind: selectedResource ? 'selected' : 'empty',
+        kind,
+        snapshotRefreshState: input.snapshotState?.refreshState,
+        ...(input.snapshotState?.snapshotFailure ? { snapshotFailure: input.snapshotState.snapshotFailure } : {}),
         viewerId: input.viewerId,
         devices,
         selectedSimulatorId,
@@ -323,7 +355,7 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
         activeLease: previewState?.activeLease ?? null,
         lease,
         controls,
-        sidebands: selectBackedSidebands(previewState?.sidebandsByKind),
+        sidebands: selectBackedSidebands({ ...previewState?.sidebandsByKind, ...stream.sidebands }),
         availability,
         diagnostics: collectDiagnostics({
             availability,

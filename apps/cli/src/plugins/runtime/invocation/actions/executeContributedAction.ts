@@ -1,27 +1,33 @@
-import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
+import { ACTION_IDS, ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { MACHINE_PROVISIONER_EFFECT_ROLES_V1, readMachineProvisionerActionRolesV1, isMachineProvisionerBootstrapCredentialRoleV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
 import type { ActionExecutorContext, ActionId, QualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { buildApprovalExecutionOriginV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, type HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { actionInputIssueFailure, projectActionInputIssues } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { randomUUID } from 'node:crypto';
+import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { projectPluginActionUnavailableOutcomeCode, pluginActionRequiresPresentUserIntent, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionsSettingsV1, ApprovalExecutionOriginV1, JsonValue, MessageActionAvailableSnapshotV1, MessageActionReferenceV1, PluginMachineExecutionOriginV1, RehydratedPluginContributionPointOperationV1, TargetActionApprovalReplayPlacementV1, UiContributedActionExecuteRequestV1 } from '@happier-dev/protocol';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import type { PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui';
 import type {
   PluginInvocationCaller,
   PluginInvocationOriginSurface,
 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/plugin-sdk/host/registration';
-import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
+import { validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/actions';
 
 import type {
@@ -29,6 +35,11 @@ import type {
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
+import { logger } from '@/ui/logger';
+import { contributedActionFailureResult } from './contributedActionFailure';
+import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED,
+  readActionSourceDiscussionId } from './internalDiscussionCommentPolicy';
 import type { PluginActionSurface } from '@/plugins/runtime/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
@@ -36,11 +47,23 @@ import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult 
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings, isSharedRequesterActionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveRegistryConnectedAccountActionPurposeAuthorizations } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isOriginalOwnAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
+import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
+  type AdmittedConnectedAccountPurposeBindingExecutionRequest } from './managedProviderCustody';
+export type { AdmittedManagedProviderOperationExecutionRequest, AdmittedConnectedAccountPurposeBindingExecutionRequest } from './managedProviderCustody';
 
-export type PluginActionExecutorResult = Readonly<
+export type PluginActionExecutorResult = Pick<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteResult, 'automationNotices'> & Readonly<
   | {
     ok: true;
     result: JsonValue | null;
@@ -48,6 +71,7 @@ export type PluginActionExecutorResult = Readonly<
     deferredApprovalArtifactId?: string;
     /** Present only for the contributed-Action execution-origin request. */
     executionOrigin?: PluginMachineExecutionOriginV1;
+    executionMaterialization?: PluginMachineMaterializationRefV1;
   }
   | {
     ok: false;
@@ -64,10 +88,6 @@ export type PluginActionExecutorResult = Readonly<
   }
 >;
 
-export type PreparedContributedActionInvocation = Readonly<{
-  run(operationProgress?: TargetActionOperationProgressPort): Promise<PluginActionExecutorResult>;
-}>;
-
 export type PluginActionExecutionAttempt = Readonly<
   | { matched: false }
   | { matched: true; result: PluginActionExecutorResult }
@@ -75,7 +95,7 @@ export type PluginActionExecutionAttempt = Readonly<
 
 export type ClientContributedActionExecutor = (
   request: UiContributedActionExecuteRequestV1,
-  options: Readonly<{ signal?: AbortSignal; clientId?: string }>,
+  options: Readonly<{ signal?: AbortSignal; clientId?: string; principalAccountId?: string; selectAccountClientCustody?: true }>,
 ) => Promise<PluginActionExecutorResult>;
 
 type PluginActionExecutionRegistry = ResolvedContributionRegistry | ResolvedExecutablePluginRuntimeRegistry;
@@ -97,108 +117,14 @@ export type AdmittedTargetedOperationExecutionRequest = Readonly<{
   targetProtocol: RehydratedPluginContributionPointOperationV1;
 }>;
 
-/** Managed-resource custody supplied only by the authenticated host operation owner. */
-export type AdmittedManagedProviderOperationExecutionRequest = Readonly<{
-  managedId: string;
-  homeId: string;
-  intentRevision: number;
-  controller: Readonly<{ machineId: string; installationId: string }>;
-  contribution: Readonly<{ pluginId: string; localId: string; occurrenceId: string }>;
-  role: MachineProvisionerRoleV1;
-  /** Owned bytes from this exact row's retained SavedSecret; never an SDK selector. */
-  readBootstrapCredential?(): Promise<Uint8Array>;
-  /** Existing purpose lease; the operation owner retains its cleanup lifetime. */
-  exactPurposeBindingSubjectId?: string;
-  /** Host-only live output delivery while the native Exec Action is pending. */
-  onProcessOutput?: (output: PluginProcessOutput) => void;
-  /** Installer/task-owned budget for the explicitly selected native Exec process. */
-  execTimeoutMs?: number | null;
-  /** Rechecks the retained row/native reference, controller, intent and credential lease. */
-  isCurrent(): boolean | Promise<boolean>;
-}>;
-
-/** Exact host-owned launch credential lease before a managed row exists. */
-export type AdmittedConnectedAccountPurposeBindingExecutionRequest = Readonly<{
-  exactPurposeBindingSubjectId: string;
-  isCurrent(): boolean | Promise<boolean>;
-}>;
-
-async function checkManagedProviderOperationCustody(params: Readonly<{
-  contributes: ResolvedContributionRegistry;
-  runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
-  action: ResolvedActionContribution;
-  operation?: AdmittedManagedProviderOperationExecutionRequest;
-  probeBinding?: AdmittedConnectedAccountPurposeBindingExecutionRequest;
-}>): Promise<PluginActionExecutorResult | null> {
-  const matches = (params.contributes.machineProvisioners ?? []).flatMap((contribution) => {
-    if (contribution.pluginId !== params.action.pluginId) return [];
-    return readMachineProvisionerActionRolesV1(contribution.definition)
-      .filter((binding) => binding.action === params.action.definition.id)
-      .map(({ role }) => ({ contribution, role }));
-  });
-  const effectRole = matches.some((binding) => (
-    MACHINE_PROVISIONER_EFFECT_ROLES_V1.some((role) => role === binding.role)
-  ));
-  const requiresManagedCustody = effectRole || matches.some(({ role }) => role === 'reconcile' || role === 'cleanup');
-  if (params.operation === undefined && params.probeBinding === undefined && !requiresManagedCustody) return null;
-  const invalid = () => actionHandlerNotStartedFailure(
-    'plugin_managed_provider_operation_custody_invalid',
-    'The native provisioner role requires current managed-resource custody',
-  );
-  if (params.probeBinding !== undefined) {
-    const probe = params.probeBinding;
-    const pluginId = params.action.pluginId;
-    const expectedOccurrenceId = pluginId ? params.contributes.occurrenceIdsByPluginId?.[pluginId] : undefined;
-    if (params.operation !== undefined || requiresManagedCustody || !params.runtimeRegistry
-      || !pluginId || expectedOccurrenceId === undefined
-      || !probe.exactPurposeBindingSubjectId.trim()
-      || !matches.some(({ role }) => role === 'check' || role === 'options')) return invalid();
-    try {
-      if (await probe.isCurrent() !== true
-        || params.runtimeRegistry.readPluginOccurrenceId?.(pluginId) !== expectedOccurrenceId) return invalid();
-    } catch { return invalid(); }
-    return null;
-  }
-  const operation = params.operation;
-  if (!operation || !params.runtimeRegistry
-    || !operation.managedId.trim() || !operation.homeId.trim()
-    || !operation.controller.machineId.trim() || !operation.controller.installationId.trim()
-    || !Number.isSafeInteger(operation.intentRevision) || operation.intentRevision < 0
-    || operation.exactPurposeBindingSubjectId?.trim() === ''
-    || (operation.onProcessOutput !== undefined && operation.role !== 'exec')
-    || (operation.execTimeoutMs !== undefined && operation.role !== 'exec')
-    || !matches.some(({ contribution, role }) => (
-      role === operation.role
-      && contribution.identity.pluginId === operation.contribution.pluginId
-      && contribution.identity.localId === operation.contribution.localId
-      && contribution.definition.id === operation.contribution.localId
-    ))) return invalid();
-  if (operation.exactPurposeBindingSubjectId === undefined) {
-    const purposes = resolveRegistryConnectedAccountActionPurposeAuthorizations({
-      registry: params.contributes,
-      qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId: operation.contribution.pluginId, localId: params.action.definition.id }),
-    });
-    // A retained managed invocation may not recapture mutable account defaults.
-    // No declared use needs no lease; declared or unresolved use needs exact custody.
-    if (!purposes || purposes.length > 0) return invalid();
-  }
-  try {
-    if (await operation.isCurrent() !== true
-      || params.runtimeRegistry.readPluginOccurrenceId?.(operation.contribution.pluginId)
-        !== operation.contribution.occurrenceId) return invalid();
-  } catch {
-    return invalid();
-  }
-  return null;
-}
-
 type CurrentTargetExecutionOrigin = Readonly<
-  | { status: 'resolved'; origin: PluginMachineExecutionOriginV1 }
+  | { status: 'resolved'; origin: PluginMachineExecutionOriginV1; executionMaterialization?: PluginMachineMaterializationRefV1 }
   | { status: 'aborted' | 'unavailable' }
 >;
 
 type CurrentTargetApprovalReplayPlacement = Readonly<
-  | { status: 'resolved'; placement: TargetActionApprovalReplayPlacementV1 }
+  | { status: 'resolved'; placement: NonNullable<Awaited<ReturnType<NonNullable<
+      ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginApprovalReplayPlacement']>>>> }
   | { status: 'aborted' | 'unavailable' }
 >;
 
@@ -236,6 +162,7 @@ async function resolveCurrentTargetExecutionOrigin(
   registry: ResolvedExecutablePluginRuntimeRegistry,
   pluginId: string,
   signal: AbortSignal | undefined,
+  captureMaterialization: boolean,
 ): Promise<CurrentTargetExecutionOrigin> {
   if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
   const resolver = registry.resolveCurrentPluginExecutionOrigin;
@@ -243,10 +170,16 @@ async function resolveCurrentTargetExecutionOrigin(
   try {
     const origin = await resolver(pluginId, signal);
     if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
-    if (!origin || getPluginMachineExecutionOriginRef(origin).pluginId !== pluginId) {
+    const ref = origin && getPluginMachineExecutionOriginRef(origin);
+    if (!origin || ref?.pluginId !== pluginId) {
       return Object.freeze({ status: 'unavailable' as const });
     }
-    return Object.freeze({ status: 'resolved' as const, origin });
+    const materialization = captureMaterialization && 'sourceRef' in origin
+      ? registry.resolveCurrentPluginMaterializationRef?.(pluginId)
+      : null;
+    return Object.freeze({ status: 'resolved' as const, origin,
+      ...(materialization?.pluginId === pluginId && materialization.machineId === ref.machineId
+        ? { executionMaterialization: materialization } : {}) });
   } catch {
     return Object.freeze({
       status: signal?.aborted ? 'aborted' as const : 'unavailable' as const,
@@ -281,41 +214,59 @@ async function resolveCurrentTargetApprovalReplayPlacement(
  * real materialization too, it remains an additional post-activation fence;
  * no caller may synthesize one for a cold bundled contributor.
  */
-async function isExpectedPluginCurrent(params: Readonly<{
+async function readExpectedPluginMismatch(params: Readonly<{
   runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
   pluginId: string;
   expectedOccurrenceId: string;
   expectedMaterializationId?: string;
   requireMaterialization: boolean;
-}>): Promise<boolean> {
-  if (!params.runtimeRegistry) return false;
+}>): Promise<Readonly<{ currentOccurrenceId: string | null | undefined }> | null> {
+  if (!params.runtimeRegistry) return { currentOccurrenceId: undefined };
   try {
     const currentOccurrenceId = params.runtimeRegistry.readPluginOccurrenceId?.(params.pluginId);
     if (currentOccurrenceId !== params.expectedOccurrenceId) {
-      return false;
+      return { currentOccurrenceId };
     }
     if (!params.requireMaterialization || params.expectedMaterializationId === undefined) {
-      return true;
+      return null;
     }
     const currentMaterialization = params.runtimeRegistry
       .resolveCurrentPluginMaterializationRef?.(params.pluginId);
     return currentMaterialization?.pluginId === params.pluginId
-      && currentMaterialization.materializationId === params.expectedMaterializationId;
+      && currentMaterialization.materializationId === params.expectedMaterializationId
+      ? null : { currentOccurrenceId };
   } catch {
-    return false;
+    return { currentOccurrenceId: undefined };
   }
 }
 
 function actionHandlerNotStartedFailure(
   errorCode: string,
   error: string,
-): PluginActionExecutorResult {
+  cause?: unknown,
+): Extract<PluginActionExecutorResult, { ok: false }> {
   return {
     ok: false,
     errorCode,
     error,
+    ...(cause === undefined ? {} : { data: { failureCause: projectActionFailureCauseV1(cause, 'plugin.activation') } }),
     actionHandlerInvocation: 'notStarted',
   };
+}
+
+/** Read the same deliberate enabled preference before planning an admitted role. */
+export function checkContributedActionSettingsAvailability(params: Readonly<{
+  action: ResolvedActionContribution;
+  surface: NonNullable<import('@happier-dev/protocol/actions/actionSettings').ActionEnablementContext['surface']>;
+  actionsSettings?: ActionsSettingsV1;
+}>): Extract<PluginActionExecutorResult, { ok: false }> | null {
+  const pluginId = params.action.pluginId;
+  const settingsId = pluginId ? resolveContributedActionSettingsId(pluginId, params.action.definition.id) : null;
+  if (settingsId !== null && !isActionEnabledByActionsSettings(settingsId,
+    params.actionsSettings ?? createActionSettingsProvider().getActionsSettings(), { surface: params.surface })) {
+    return actionHandlerNotStartedFailure('plugin_action_unavailable', 'Plugin action is disabled by Action settings');
+  }
+  return null;
 }
 
 function admittedContributorOccurrenceRetired(): PluginActionExecutorResult {
@@ -353,7 +304,6 @@ function matchesAdmittedTargetedOperation(
 
 async function activateOwningPluginForAction(params: Readonly<{
   registry: PluginActionExecutionRegistry;
-  contributes: ResolvedContributionRegistry;
   action: ResolvedActionContribution;
 }>): Promise<PluginActionExecutorResult | null> {
   if (!isExecutablePluginRuntimeRegistry(params.registry)) {
@@ -363,19 +313,37 @@ async function activateOwningPluginForAction(params: Readonly<{
   if (!pluginId) {
     return null;
   }
-  const activationResults = await params.registry.activateContributionsOnDemand([{
+  await params.registry.activateContributionsOnDemand([{
     pluginId,
     family: 'actions',
     localId: params.action.definition.id,
   }]);
-  const diagnostics = activationResults.find((result) => result.pluginId === pluginId)?.diagnostics ?? [];
-  const activationFailure = diagnostics.find((diagnostic) => diagnostic.code === 'plugin_activation_failed');
-  if (!activationFailure) {
-    return null;
-  }
+  const activationFailure = readActionActivationFailure(params.registry, pluginId, params.action.definition.id);
+  return activationFailure ? projectActionActivationFailure(activationFailure) : null;
+}
+
+function readActionActivationFailure(
+  registry: ResolvedExecutablePluginRuntimeRegistry,
+  pluginId: string,
+  localId: string,
+  occurrenceId?: string,
+): PluginCompatibilityDiagnostic | undefined {
+  return registry.targetActivationFacts?.find((fact) => (
+    fact.pluginId === pluginId && fact.status === 'unavailable'
+    && (occurrenceId === undefined || fact.occurrenceId === occurrenceId)
+    && fact.required.some((registration) => (
+      registration.family === 'actions' && registration.localId === localId
+    ))
+  ))?.diagnostics[0];
+}
+
+function projectActionActivationFailure(activationFailure: PluginCompatibilityDiagnostic): PluginActionExecutorResult {
+  const diagnostic = readPluginActionFailureAuthorPayload(activationFailure.details);
+  const cause = readPluginModuleFailureCause(activationFailure.details);
   return actionHandlerNotStartedFailure(
     activationFailure.code,
     activationFailure.message,
+    diagnostic.failureCause ? { failureCause: diagnostic.failureCause } : cause ? { code: cause.code } : undefined,
   );
 }
 
@@ -388,20 +356,31 @@ export async function executeContributedAction(params: Readonly<{
   clientId?: string;
   /** Host-only read constraint; checked before activation on this registry lease. */
   requiredDangerLevel?: 'safe';
+  resolveEnvironmentApprovalScope?: import('@happier-dev/protocol/actions').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
+  requiredReadOnly?: true;
+  resourceSessionId?: string;
+  readObservation?: import('../targetActionRegistry').InvokeTargetActionParams['readObservation'];
   /** Host-admitted settings snapshot; scoped runtimes must never consult ambient Account policy. */
   actionsSettings?: ActionsSettingsV1;
   /** Host-private request from ActionsService.executeWithExecutionOrigin only. */
   captureExecutionOrigin?: true;
   /** Original root authority, captured before normalization or secret projection. */
   approvalExecutionOrigin?: ApprovalExecutionOriginV1;
+  /** Set only by the daemon host that retains the approval waiter. */
+  daemonHoldsApprovalWaiter?: true;
   /** Private admitted host context; never supplied through Action input. */
   approvalContext?: ActionExecutorContext;
+  /** Exact native review; consumed only after target admission, without granting role-policy admission. */
+  reviewedChild?: HostReviewedChildPortV1;
   /** Equality-only precondition from ActionsService.executeWithExecutionOrigin only. */
   expectedExecutionOrigin?: PluginMachineExecutionOriginV1;
   /** Placement-only equality precondition; never a target selector. */
   expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
   /** Exact daemon placement re-read from a durable target-Action approval subject. */
   expectedApprovalReplayPlacement?: TargetActionApprovalReplayPlacementV1;
+  approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
+  /** Host-private receiving installation identity for daemon approval replay. */
+  approvalReplayInstallationId?: string;
   /**
    * Host-stamped targeted-contribution admission fence. It is never Action
    * input, a target selector, or public SDK call option.
@@ -416,11 +395,18 @@ export async function executeContributedAction(params: Readonly<{
   messageActionReference?: MessageActionReferenceV1;
   /** Opaque target-operation evidence forwarded only by the original handle owner. */
   admittedTargetedOperation?: AdmittedTargetedOperationExecutionRequest;
+  /** A nested cross-realm call retains its original protocol and handler fence. */
+  inheritedTargetedOperation?: Readonly<{
+    targetProtocol: RehydratedPluginContributionPointOperationV1;
+    beforeHandlerInvocation(): Promise<void>;
+  }>;
   /** Private current managed-resource admission; never an SDK or Action-input field. */
   admittedManagedProviderOperation?: AdmittedManagedProviderOperationExecutionRequest;
   /** Private initial check/options credential scope; never a public call option. */
   admittedConnectedAccountPurposeBinding?: AdmittedConnectedAccountPurposeBindingExecutionRequest;
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  /** Host-stamped: the present person's own UI press reached this plugin-to-plugin call. */
+  presentUserIntent?: 'confirmed';
   context: Readonly<{
     defaultSessionId?: string;
     /** Declared target capability surface. */
@@ -453,11 +439,12 @@ export async function executeContributedAction(params: Readonly<{
     signal?: AbortSignal;
     facts?: ContributionPolicyFacts;
     operationProgress?: TargetActionOperationProgressPort;
+    observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
+    operationRequestId?: string;
+    operationRpcContext?: Parameters<HostActionOperationRuntime['observePluginExecution']>[0]['rpcContext']
+      & Pick<RpcHandlerContext, 'callerInputAuthorization'>;
     /** Host-owned custody transition after final admission, before plugin code. */
     beforeHandlerInvocation?: () => Promise<void>;
-    capturePreparedInvocation?: (
-      invocation: PreparedContributedActionInvocation,
-    ) => void;
   }>;
 }>): Promise<PluginActionExecutionAttempt> {
   const actionId = String(params.actionId);
@@ -473,8 +460,31 @@ export async function executeContributedAction(params: Readonly<{
   const contributes = readContributionRegistry(registry);
   const action = contributes.actionsById?.get(actionId);
   if (!action) {
+    const identity = parseQualifiedPluginContributionKey(actionId);
+    const admission = identity && contributes.pluginEnablementById?.[identity.pluginId];
+    if (admission && admission.unavailableCode === 'plugin_account_census_failed') {
+      return { matched: true, result: {
+        ...actionHandlerNotStartedFailure(admission.unavailableCode, ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE),
+        retryable: true,
+        data: {
+          ...(admission.unavailableCause ? { failureCause: admission.unavailableCause } : {}),
+          ...(admission.unavailableRequestId ? { details: { requestId: admission.unavailableRequestId } } : {}),
+        },
+      } };
+    }
     return { matched: false };
   }
+  const sourceDiscussionId = readActionSourceDiscussionId(
+    params.approvalExecutionOrigin?.sessionInputSource ?? params.approvalContext?.sessionInputSource,
+  );
+  if (sourceDiscussionId && await blocksPublicProviderComment(sourceDiscussionId,
+    action.identity ?? parseQualifiedPluginContributionKey(actionId))) {
+    return { matched: true, result: actionHandlerNotStartedFailure(
+      INTERNAL_DISCUSSION_REPLY_REQUIRED, INTERNAL_DISCUSSION_REPLY_MESSAGE,
+    ) };
+  }
+  const trackedOperation = action.definition.execution?.target === 'daemon' ? action.definition.operation : undefined;
+  const observeOperation = trackedOperation ? params.context.observePluginExecution : undefined;
 
   if (params.requiredDangerLevel === 'safe' && action.definition.dangerLevel !== 'safe') {
     return { matched: true, result: actionHandlerNotStartedFailure(
@@ -494,6 +504,12 @@ export async function executeContributedAction(params: Readonly<{
     && action.definition.execution !== null
     && 'target' in action.definition.execution
     && action.definition.execution.target === 'account';
+  if ((params.requiredReadOnly || params.readObservation)
+    && (clientTarget || !params.readObservation && (action.definition.readOnly === undefined || action.definition.readOnly === false))) {
+    return { matched: true, result: actionHandlerNotStartedFailure(
+      'plugin_action_read_only_required', 'This Resource requires an explicitly declared read operand',
+    ) };
+  }
   if (params.messageActionReference && !clientTarget) {
     return { matched: true, result: actionHandlerNotStartedFailure(
       'plugin_message_action_unavailable',
@@ -542,18 +558,6 @@ export async function executeContributedAction(params: Readonly<{
   // authority no direct plugin call can claim. The plugin runtime
   // (ActionsService) and background/automation ingresses are the real
   // plugin-authority callers and check the target's `plugin` surface.
-  const actionSurface = params.context.admittedPluginActionSurface
-    ?? (invocationSurface === 'plugin' || invocationSurface === 'background' ? 'plugin' : invocationSurface);
-  if (action.definition.surfaces[actionSurface] !== true) {
-    return {
-      matched: true,
-      result: actionHandlerNotStartedFailure(
-        'plugin_action_unavailable',
-        'Plugin action is not available on the requested surface',
-      ),
-    };
-  }
-
   const pluginId = action.pluginId;
   if (!pluginId) {
     return {
@@ -568,26 +572,48 @@ export async function executeContributedAction(params: Readonly<{
     pluginId,
     action.definition.id,
   );
-  const scopedActionsSettings = params.actionsSettings;
-  const actionSettingsProvider = scopedActionsSettings
-    ? { getActionsSettings: () => scopedActionsSettings }
-    : createActionSettingsProvider();
-  if (
-    contributedActionSettingsId !== null
-    && !isActionEnabledByActionsSettings(
-      contributedActionSettingsId,
-      actionSettingsProvider.getActionsSettings(),
-      { surface: actionSurface },
-    )
-  ) {
+  const reviewedInput = params.input ?? null;
+  const reviewedOperation = contributedActionSettingsId
+    ? readHostReviewedChildOperationV1(params.approvalContext, contributedActionSettingsId, reviewedInput) : null;
+  const hasAdmittedReview = contributedActionSettingsId !== null
+    && isHostAdmittedReviewedChildPolicyV1(reviewedOperation, contributedActionSettingsId, reviewedInput);
+  const actionSurface = params.context.admittedPluginActionSurface
+    ?? (invocationSurface === 'plugin' || invocationSurface === 'background' ? 'plugin' : invocationSurface);
+  if (!hasAdmittedReview && action.definition.surfaces[actionSurface] !== true) {
     return {
       matched: true,
       result: actionHandlerNotStartedFailure(
         'plugin_action_unavailable',
-        'Plugin action is disabled by Action settings',
+        'Plugin action is not available on the requested surface',
       ),
     };
   }
+  const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
+  const accountActionsSettings = replayingApproval ? undefined
+    : params.actionsSettings ?? createActionSettingsProvider().getActionsSettings();
+  const profiledActionsSettings = accountActionsSettings && resolveProfiledActionsSettingsV1(accountActionsSettings,
+    params.approvalContext?.approvalProfileId, {
+      boundProfile: params.approvalContext?.approvalProfile ?? null,
+      approvalProfileTeamOrGroupDerived: params.approvalContext?.approvalProfileTeamOrGroupDerived,
+      context: params.approvalContext,
+    }).settings;
+  // A present person's own UI press reached this Action through a plugin without
+  // reviewing it. The Action's own policy decides as that press (owner 2026-11-15,
+  // option A): UI-surface defaults and Settings, plus the plugin row it is called on.
+  const approvalContextForPress = params.approvalContext;
+  const presentsOwnUiReview = approvalContextForPress?.surface === 'ui'
+    && (isPresentUserHostInvocation(approvalContextForPress)
+      || isHomeAdmittedPresentUserHostInvocation(approvalContextForPress, ACTION_INVOKE_ACTION_ID_V1));
+  const ownPressChild = params.presentUserIntent === 'confirmed' && !hasAdmittedReview && !params.reviewedChild
+    && actionSurface === 'plugin' && presentsOwnUiReview;
+  // An admitted review finishes after a later Off (next natural boundary). An own
+  // press child is checked on its own surface and as that UI press.
+  const settingsUnavailable = hasAdmittedReview || !profiledActionsSettings ? null
+    : checkContributedActionSettingsAvailability({ action, surface: actionSurface,
+      actionsSettings: profiledActionsSettings })
+    ?? (ownPressChild ? checkContributedActionSettingsAvailability({ action, surface: 'ui',
+      actionsSettings: profiledActionsSettings }) : null);
+  if (settingsUnavailable) return { matched: true, result: settingsUnavailable };
 
   const runtimeRegistry = isExecutablePluginRuntimeRegistry(registry)
     ? registry
@@ -598,12 +624,12 @@ export async function executeContributedAction(params: Readonly<{
       'The Action is unavailable in this execution host',
     ) };
   }
-  const checkManagedCustody = () => checkManagedProviderOperationCustody({
-    contributes, runtimeRegistry, action, operation: params.admittedManagedProviderOperation,
-    probeBinding: params.admittedConnectedAccountPurposeBinding,
-  });
-  const beforeManagedDemand = await checkManagedCustody();
-  if (beforeManagedDemand !== null) return { matched: true, result: beforeManagedDemand };
+  const managedCustodyInput = { contributes, runtimeRegistry, action, operation: params.admittedManagedProviderOperation,
+    probeBinding: params.admittedConnectedAccountPurposeBinding };
+  const managedCustodyRefusal = await checkManagedProviderOperationCustody({ ...managedCustodyInput,
+    input: params.input, approvalContext: params.approvalContext });
+  if (managedCustodyRefusal !== null) return { matched: true, result: managedCustodyRefusal };
+  const isManagedCustodyCurrent = () => isAdmittedManagedProviderCustodyCurrent(managedCustodyInput);
   const admittedTargetedOperation = params.admittedTargetedOperation;
   const expectedContributorOccurrenceId = admittedTargetedOperation === undefined
     ? params.expectedContributorOccurrenceId
@@ -633,7 +659,7 @@ export async function executeContributedAction(params: Readonly<{
   if (clientTarget) {
     const currentOccurrenceId = runtimeRegistry?.readPluginOccurrenceId?.(pluginId);
     const contributorOccurrenceId = expectedContributorOccurrenceId ?? currentOccurrenceId;
-    if (!contributorOccurrenceId || !await isExpectedPluginCurrent({
+    if (!contributorOccurrenceId || await readExpectedPluginMismatch({
       runtimeRegistry, pluginId, expectedOccurrenceId: contributorOccurrenceId,
       ...(expectedContributorMaterializationId === undefined ? {} : {
         expectedMaterializationId: expectedContributorMaterializationId,
@@ -650,19 +676,29 @@ export async function executeContributedAction(params: Readonly<{
         params.clientId ? 'client_not_available' : 'plugin_action_client_target_unavailable', 'No answering UI client is available',
       ) };
     }
+    const actionRequestId = params.approvalContext?.actionRequestId ?? params.context.actionRequestId;
     const request = UiContributedActionExecuteRequestV1Schema.safeParse({
       v: 1, action: { pluginId, localId: action.definition.id },
       input: params.input ?? null, surface: invocationSurface,
+      ...(actionRequestId ? { actionRequestId } : {}),
       ...(params.messageActionReference ? { messageActionReference: params.messageActionReference } : {}),
       expectedContributorOccurrenceId: contributorOccurrenceId,
       ...(params.context.defaultSessionId === undefined ? {} : { defaultSessionId: params.context.defaultSessionId }),
       ...(params.requiredDangerLevel === undefined ? {} : { requiredDangerLevel: params.requiredDangerLevel }),
     });
     if (!request.success) {
-      return { matched: true, result: actionHandlerNotStartedFailure('plugin_action_input_invalid', 'Client Action request is invalid') };
+      return { matched: true, result: {
+        ...actionHandlerNotStartedFailure('plugin_action_input_invalid', 'Client Action request is invalid'),
+        details: { issues: projectActionInputIssues(request.error) },
+      } };
     }
+    // The host-stamped admission names the acting Account; the daemon's client transport
+    // reaches only its own Account's Apps, whichever host route invoked this Action.
+    const principalAccountId = readActionPrincipalAccountId(params.approvalContext);
     return { matched: true, result: await runtimeRegistry.executeClientAction(request.data, {
+      ...(expectedContributorOccurrenceId === undefined ? { selectAccountClientCustody: true } : {}),
       ...(params.context.signal ? { signal: params.context.signal } : {}),
+      ...(principalAccountId ? { principalAccountId } : {}),
       ...(params.clientId === undefined ? {} : { clientId: params.clientId }),
     }) };
   }
@@ -673,63 +709,70 @@ export async function executeContributedAction(params: Readonly<{
     // Occurrence admission precedes activation: a retired handle must not
     // activate its replacement or be reported as a missing handler.
     const checkAdmittedCurrentness = async (): Promise<PluginActionExecutorResult | null> => {
-      const managedCustody = await checkManagedCustody();
-      if (managedCustody !== null) return managedCustody;
-      if (expectedContributorOccurrenceId !== undefined
-        && !(await isExpectedPluginCurrent({
+      if (expectedContributorOccurrenceId !== undefined) {
+        const mismatch = await readExpectedPluginMismatch({
           runtimeRegistry,
           pluginId,
           expectedOccurrenceId: expectedContributorOccurrenceId,
           expectedMaterializationId: expectedContributorMaterializationId,
           requireMaterialization: true,
-        }))) {
-        return admittedContributorOccurrenceRetired();
+        });
+        if (mismatch) {
+          // Terminal activation can remove the occurrence from the serving
+          // registry while retaining its exact failure in the lifecycle fact.
+          const failure = mismatch.currentOccurrenceId === null
+            ? readActionActivationFailure(runtimeRegistry, pluginId, action.definition.id, expectedContributorOccurrenceId)
+            : undefined;
+          logger.warnLocalFile('Plugin Action contributor occurrence refused', {
+            pluginId, localId: action.definition.id,
+            requestId: params.approvalContext?.actionRequestId ?? params.context.actionRequestId,
+            expectedOccurrenceId: expectedContributorOccurrenceId,
+            currentOccurrenceId: mismatch.currentOccurrenceId,
+            code: failure?.code ?? 'plugin_action_generation_retired',
+          });
+          return failure ? projectActionActivationFailure(failure) : admittedContributorOccurrenceRetired();
+        }
       }
       if (admittedTargetedOperation !== undefined
-        && !(await isExpectedPluginCurrent({
+        && await readExpectedPluginMismatch({
           runtimeRegistry,
           pluginId: admittedTargetedOperation.target.pluginId,
           expectedOccurrenceId: admittedTargetedOperation.target.occurrenceId,
           requireMaterialization: false,
-        }))) {
+        })) {
         return admittedTargetOccurrenceRetired();
       }
       return null;
     };
-    const beforeDemandCurrentness = await checkAdmittedCurrentness();
-    if (beforeDemandCurrentness !== null) {
-      return { matched: true, result: beforeDemandCurrentness };
-    }
     if (!targetActionInvocations.has(pluginId, action.definition.id)) {
+      const beforeDemandCurrentness = await checkAdmittedCurrentness();
+      if (beforeDemandCurrentness !== null) {
+        return { matched: true, result: beforeDemandCurrentness };
+      }
       let activationFailure: PluginActionExecutorResult | null;
       try {
         activationFailure = await activateOwningPluginForAction({
           registry: runtimeRegistry,
-          contributes,
           action,
         });
       } catch (error) {
         activationFailure = actionHandlerNotStartedFailure(
           'plugin_activation_failed',
           projectPluginFailureText(error),
+          error,
         );
       }
-      const afterActivationCurrentness = await checkAdmittedCurrentness();
-      if (afterActivationCurrentness !== null) {
-        return { matched: true, result: afterActivationCurrentness };
+      if (activationFailure || !targetActionInvocations.has(pluginId, action.definition.id)) {
+        // Failed activation can retire its own occurrence. Preserve that cause;
+        // stale handles were already refused before demand activation.
+        return {
+          matched: true,
+          result: activationFailure ?? await checkAdmittedCurrentness() ?? actionHandlerNotStartedFailure(
+            'plugin_action_handler_missing',
+            'Declared target action did not publish a committed generation handler',
+          ),
+        };
       }
-      if (activationFailure) {
-        return { matched: true, result: activationFailure };
-      }
-    }
-    if (!targetActionInvocations.has(pluginId, action.definition.id)) {
-      return {
-        matched: true,
-        result: actionHandlerNotStartedFailure(
-          'plugin_action_handler_missing',
-          'Declared target action did not publish a committed generation handler',
-        ),
-      };
     }
     const requiresExecutionOrigin = params.captureExecutionOrigin === true
       || params.expectedExecutionOrigin !== undefined
@@ -739,6 +782,7 @@ export async function executeContributedAction(params: Readonly<{
           runtimeRegistry,
           pluginId,
           params.context.signal,
+          params.captureExecutionOrigin === true,
         )
       : null;
     if (beforeExecutionOrigin && beforeExecutionOrigin.status !== 'resolved') {
@@ -806,17 +850,18 @@ export async function executeContributedAction(params: Readonly<{
         ),
       };
     }
-    // Repeat the admission fence after every await above (demand activation, execution
-    // origin, replay placement) and immediately before the target registry
-    // admits the handler. The registry's post-approval re-check covers the
-    // only later await on user input.
+    // The occurrence fence follows every await above (demand activation,
+    // execution origin, replay placement), immediately before the target
+    // registry admits the handler. `beforeHandlerInvocation` covers the only
+    // later await on a person.
     const beforeHandlerCurrentness = await checkAdmittedCurrentness();
     if (beforeHandlerCurrentness !== null) {
       return { matched: true, result: beforeHandlerCurrentness };
     }
-    const validatedInput = admittedTargetedOperation === undefined
+    const targetProtocol = admittedTargetedOperation?.targetProtocol ?? params.inheritedTargetedOperation?.targetProtocol;
+    const validatedInput = targetProtocol === undefined
       ? null
-      : validateTargetedOperationInput(admittedTargetedOperation.targetProtocol, params.input);
+      : validateTargetedOperationInput(targetProtocol, params.input);
     if (validatedInput !== null && !validatedInput.ok) {
       return { matched: true, result: validatedInput.result };
     }
@@ -829,20 +874,54 @@ export async function executeContributedAction(params: Readonly<{
         })
       : params.context.caller;
     const replayPlacement = params.expectedApprovalReplayPlacement;
-    let revalidateRequesterDecision: (() => Promise<boolean>) | undefined;
     const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
-    const requestCurrentIntent = params.requestCurrentIntent
+    // Agent and MCP callers get the operation receipt at admission. A live-only Ask
+    // then waits inside that operation, held by this daemon (F10, ruling B).
+    const admissionResponse = actionSurface !== 'plugin' && (invocationSurface === 'agent' || invocationSurface === 'mcp')
+      && !params.approvalContext?.approvedActionReplay && !params.expectedApprovalReplayPlacement;
+    let announceLiveAsk: ((artifactId: string) => void) | undefined;
+    const liveAsk = observeOperation && trackedOperation && admissionResponse && params.daemonHoldsApprovalWaiter
+      ? new Promise<string>(resolve => { announceLiveAsk = resolve; }) : undefined;
+    const signedCliProgress = params.daemonHoldsApprovalWaiter && actionSurface !== 'plugin' && invocationSurface === 'cli'
+      ? params.approvalContext?.operationOwnerUpdate : undefined;
+    let waitedForApproval = false;
+    // The pressing person reviews in their own UI: the parent carries its review
+    // back for a digest-bound re-press. Never a self-approval Artifact.
+    const requestCurrentIntent = ownPressChild
+      ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
+      // Durable replay already acquired placement and holds the confirmed Ask.
+      : params.requestCurrentIntent && !replayPlacement
       ? async (request: TargetActionCurrentIntentRequest): Promise<TargetActionCurrentIntentResult> => {
-          const liveOnly = accountTarget || params.context.approvalInputCustody === 'live_only';
+          if (params.daemonHoldsApprovalWaiter && actionSurface === 'ui' && presentsOwnUiReview
+            && request.automaticChecks?.humanApprovalRequired !== false) {
+            return { status: 'unavailable', code: 'action_interactive_review_required' };
+          }
+          const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
+          // Declared live custody, confidential input and Account hosts without
+          // a replay-placement producer belong to the existing live waiter.
+          const liveOnly = params.context.approvalInputCustody === 'live_only'
+            || action.definition.approvalInputCustody === 'live_only'
+            || (projectedInput?.confidentialPaths.length ?? 0) > 0
+            || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);
+          const currentIntentRequest = accountTarget || (liveOnly && (announceLiveAsk || signedCliProgress)) ? {
+            ...request,
+            onLiveApprovalRequested: (artifactId: string) => {
+              waitedForApproval = true;
+              request.onLiveApprovalRequested?.(artifactId);
+              if (liveOnly) {
+                announceLiveAsk?.(artifactId);
+                // The signed CLI keeps its terminal result while the private input waits here.
+                signedCliProgress?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+                  approval: { kind: 'approval_request_created', artifactId, actionId: ACTION_INVOKE_ACTION_ID_V1 } } });
+              }
+            },
+          } : request;
           const requestedSurface = request.invocationSurface ?? request.surface;
           const deferredSurface = requestedSurface === 'api' || requestedSurface === 'cli'
             || requestedSurface === 'agent' || requestedSurface === 'mcp' ? requestedSurface : null;
-          const createsConfidentialApproval = requestedSurface !== 'ui' && requestedSurface !== 'voice'
-            && (projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? [])?.confidentialPaths.length ?? 0) > 0;
-          const needsApprovalPlacement = (deferredSurface !== null || createsConfidentialApproval || sharedRequester)
+          const needsApprovalPlacement = (deferredSurface !== null || sharedRequester)
             && pluginActionRequiresPresentUserIntent(request.action, requestedSurface, request.action.input);
-          if (!liveOnly && !needsApprovalPlacement) return await params.requestCurrentIntent!(request);
-          const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
+          if (!liveOnly && !needsApprovalPlacement) return await params.requestCurrentIntent!(currentIntentRequest);
           const retainedInput = { action: { pluginId: request.action.pluginId, localId: request.action.localId },
             input: projectedInput?.input ?? request.action.input };
           const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: params.approvalContext,
@@ -850,14 +929,16 @@ export async function executeContributedAction(params: Readonly<{
           if (!requesterAdmission.ok) return { status: 'unavailable', code: requesterAdmission.errorCode };
           const { requesterConfirmation } = requesterAdmission;
           let placement: TargetActionApprovalReplayPlacementV1 | undefined;
-          // Live custody retains the admitted source without requiring a daemon replay placement.
-          if (!liveOnly) {
+          let placementServerIdentityId: string | undefined;
+          // Standalone live custody needs no Machine. A daemon-held waiter must
+          // retain its host's own placement so another client can deliver consent.
+          if (!liveOnly || params.daemonHoldsApprovalWaiter) {
             const currentPlacement = await resolveCurrentTargetApprovalReplayPlacement(
               runtimeRegistry,
               pluginId,
               request.signal,
             );
-            if (currentPlacement.status !== 'resolved') {
+            if (currentPlacement.status === 'aborted' || (!liveOnly && currentPlacement.status !== 'resolved')) {
               return {
                 status: 'unavailable',
                 code: currentPlacement.status === 'aborted'
@@ -865,21 +946,68 @@ export async function executeContributedAction(params: Readonly<{
                   : 'plugin_action_execution_origin_unavailable',
               };
             }
-            placement = Object.freeze({
-              serverId: currentPlacement.placement.serverId,
-              machineId: currentPlacement.placement.machineId,
-              ...(params.context.defaultSessionId === undefined
-                ? {}
-                : { defaultSessionId: params.context.defaultSessionId }),
-            });
+            if (currentPlacement.status === 'resolved') {
+              placementServerIdentityId = currentPlacement.placement.serverIdentityId;
+              placement = Object.freeze({
+                serverId: currentPlacement.placement.serverId,
+                machineId: currentPlacement.placement.machineId,
+                ...(params.context.defaultSessionId === undefined
+                  ? {}
+                  : { defaultSessionId: params.context.defaultSessionId }),
+              });
+            }
           }
-          const originSurface = deferredSurface ?? (requestedSurface === 'plugin' ? 'plugin' : null);
-          const executionOriginV1 = (!requesterConfirmation ? params.approvalExecutionOrigin : undefined) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
+          const originSurface = deferredSurface ?? (requestedSurface === 'plugin' || placement ? parseActionSurfaceKey(requestedSurface) : null);
+          let originContext = params.approvalContext;
+          let resealedRequester = false;
+          const retainedAuthorization = params.approvalExecutionOrigin?.externalActionExecutionAuthorization;
+          const admittedAuthorization = originContext?.externalActionExecutionAuthorization;
+          if (retainedAuthorization?.requesterAccountContext && admittedAuthorization) {
+            if (retainedAuthorization.token !== admittedAuthorization.token
+              || !sameStrictJsonValue(retainedAuthorization.binding, admittedAuthorization.binding)) {
+              return { status: 'unavailable', code: 'approval_context_unavailable' };
+            }
+            // Re-entry signs the already retained proof, not a newly randomized
+            // box. Actual execution continues to use the reopened private ports.
+            originContext = { ...originContext, externalActionExecutionAuthorization: retainedAuthorization };
+          }
+          const authorization = originContext?.externalActionExecutionAuthorization;
+          const binding = authorization?.binding;
+          if (!liveOnly && authorization && binding && 'authentication' in binding
+            && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+            && !binding.sessionActionOrigin && !binding.workflowActionOrigin
+            && !isOriginalOwnAccountActionCustody(binding) && !authorization.requesterAccountContext) {
+            // Live admission deliberately strips the incoming credential box.
+            // Durable replay must retain the same admitted source, not borrow
+            // the later approval decider's Account. Its private owner alone can
+            // reseal that exact root for this installation.
+            const installation = readInstallationIdentityIfExistsSync();
+            const seal = authorization.requesterAccountProjection?.sealRequesterAccountContext;
+            if (!installation || installation.installationId !== binding.installationId || !seal) {
+              return { status: 'unavailable', code: 'approval_context_unavailable' };
+            }
+            const sealed = await seal({ authorization, purpose: { kind: 'external_action' },
+              installationPublicKey: decodeBase64(installation.publicKey, 'base64url') });
+            if (!sealed?.requesterAccountContext || sealed.token !== authorization.token
+              || !sameStrictJsonValue(sealed.binding, binding)) {
+              return { status: 'unavailable', code: 'approval_context_unavailable' };
+            }
+            originContext = { ...originContext, externalActionExecutionAuthorization: sealed };
+            resealedRequester = true;
+          }
+          // The outer Action captures caller authority before this target's
+          // placement is known. Fill only its absent Machine from the admitted
+          // host; existing routing, caller, credential and input proof stay exact.
+          const capturedOrigin = !requesterConfirmation && !resealedRequester ? params.approvalExecutionOrigin : undefined;
+          const executionOriginV1 = (capturedOrigin && placement && capturedOrigin.machineId === undefined
+            ? { ...capturedOrigin, machineId: placement.machineId }
+            : capturedOrigin) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
             actionId: 'action.invoke',
             input: requesterConfirmation ? retainedInput : { action: { pluginId: request.action.pluginId, localId: request.action.localId }, input: request.action.input },
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
             context: {
-              ...params.approvalContext,
+              ...originContext,
+              serverIdentityId: originContext?.serverIdentityId ?? placementServerIdentityId,
               surface: originSurface,
               actionCaller: params.approvalContext?.actionCaller ?? params.context.initiatingActionCaller ?? { kind: 'host' },
               ...(placement ? { serverId: placement.serverId, executionRunTargetMachineId: placement.machineId } : {}),
@@ -888,29 +1016,72 @@ export async function executeContributedAction(params: Readonly<{
             targetSessionId: placement?.defaultSessionId ?? params.context.defaultSessionId ?? null,
           }));
           if (requesterConfirmation && (!executionOriginV1?.externalActionExecutionAuthorization || !executionOriginV1.externalActionInputSignature)) {
-            return { status: 'unavailable', code: 'approval_context_unavailable' };
+            return { status: 'unavailable', code: 'approval_requester_unavailable' };
           }
           const result = await params.requestCurrentIntent!({
-            ...request,
+            ...currentIntentRequest,
             ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
             ...(placement ? { replayPlacement: placement } : {}),
             ...(executionOriginV1 ? { executionOriginV1 } : {}),
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
           });
-          if (result.status === 'approved') revalidateRequesterDecision = result.revalidateRequesterDecision;
           return result;
         }
       : params.requestCurrentIntent;
     const exactPurposeBindingSubjectId = params.admittedManagedProviderOperation?.exactPurposeBindingSubjectId
       ?? params.admittedConnectedAccountPurposeBinding?.exactPurposeBindingSubjectId;
+    const executeBrokeredAction = params.admittedManagedProviderOperation?.executeBrokeredAction
+      ?? params.admittedConnectedAccountPurposeBinding?.executeBrokeredAction;
+    const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
+    const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
+    const requesterAccount = readRequesterAccountActionContext(
+      params.approvalContext?.externalActionExecutionAuthorization
+        ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
+        ?? params.context.operationRpcContext?.callerInputAuthorization,
+    )?.savedSecretOperationContext;
+    // Native consent answers review only. The target's original context still
+    // admits its Session, availability and host-access policy below.
+    const reviewContext = params.reviewedChild
+      ? { ...params.approvalContext, hostReviewedChild: params.reviewedChild }
+      : params.approvalContext;
+    const admittedReviewOperation = params.reviewedChild && contributedActionSettingsId !== null
+      ? readHostReviewedChildOperationV1(reviewContext, contributedActionSettingsId, reviewedInput)
+      : reviewedOperation;
+    const reviewAdmitted = params.reviewedChild && contributedActionSettingsId !== null
+      ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
+      : hasAdmittedReview;
+    const declarationCaller = params.approvalContext?.actionCaller;
+    const mountedOwnUiAction = accountTarget && invocationSurface === 'ui'
+      && params.approvalContext?.mountedHostedUiAction
+      && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
+    const declarationAuthority = mountedOwnUiAction ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
+    const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
+    const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
+      && binding.accountId === binding.custodianAccountId;
     const targetInvocation = {
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
       pluginId,
       localId: action.definition.id,
       input: validatedInput === null ? params.input : validatedInput.value,
+      ...(params.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
+      ...(params.resourceSessionId ? { resourceSessionId: params.resourceSessionId } : {}),
+      ...(params.readObservation ? { readObservation: params.readObservation } : {}),
       surface: actionSurface,
-      invocationSurface,
-      invocationAuthority: params.approvalContext?.authority ?? 'account_automation',
-      ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
+      invocationSurface: ownPressChild ? 'ui' as const : invocationSurface,
+      invocationAuthority: declarationAuthority,
+      ...(params.approvalContext ? { approvalContext: mountedHostedUiEffect
+        ? { ...params.approvalContext, mountedHostedUiEffect: true as const }
+        : params.approvalContext } : {}),
+      ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
+        ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
+            installationId: params.approvalReplayInstallationId } }
+        : {}),
+      ...(requesterAccount ? { requesterAccount } : {}),
+      ...(params.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope } : {}),
+      ...(params.approvalContext?.invocationServices?.machineConnectorSecrets
+        ? { machineConnectorSecrets: params.approvalContext.invocationServices.machineConnectorSecrets }
+        : {}),
       ...(caller ? { caller } : {}),
       ...(params.context.initiatingActionCaller ? { initiatingActionCaller: params.context.initiatingActionCaller } : {}),
       ...(params.context.startedBy ? { startedBy: params.context.startedBy } : {}),
@@ -933,72 +1104,84 @@ export async function executeContributedAction(params: Readonly<{
         : {}),
       ...(params.context.messageAction ? { messageAction: params.context.messageAction } : {}),
       ...(params.context.defaultSessionId ? { sessionId: params.context.defaultSessionId } : {}),
-      ...(params.context.signal ? { signal: params.context.signal } : {}),
+      ...(params.context.signal && !observeOperation ? { signal: params.context.signal } : {}),
       ...(params.context.facts ? { facts: params.context.facts } : {}),
       ...(params.context.operationProgress
         ? { operationProgress: params.context.operationProgress }
         : {}),
-      ...(accountTarget || params.admittedManagedProviderOperation || params.admittedConnectedAccountPurposeBinding || params.context.beforeHandlerInvocation || sharedRequester
+      ...(params.admittedManagedProviderOperation || params.admittedConnectedAccountPurposeBinding || params.context.beforeHandlerInvocation || params.inheritedTargetedOperation || (accountTarget && requestCurrentIntent && runtimeRegistry.revalidateAccountExecution)
         ? { beforeHandlerInvocation: async () => {
-            const check = async () => {
-              const refusal = await checkManagedCustody();
-              if (refusal && !refusal.ok) throw new PluginError({ code: refusal.errorCode, message: refusal.error });
-            };
-            await check();
-            if (revalidateRequesterDecision && !await revalidateRequesterDecision()) {
-              throw new PluginError({ code: 'approval_stale', message: 'approval_stale' });
+            await params.context.beforeHandlerInvocation?.();
+            await params.inheritedTargetedOperation?.beforeHandlerInvocation();
+            // The live waiter crosses a new admission boundary before effects.
+            if (waitedForApproval && accountTarget && runtimeRegistry.revalidateAccountExecution
+              && !await runtimeRegistry.revalidateAccountExecution(pluginId, params.context.signal)) {
+              throw new PluginError({ code: 'plugin_action_generation_retired', message: 'The Account target is retired' });
             }
-            if (params.context.beforeHandlerInvocation) {
-              await params.context.beforeHandlerInvocation();
-              await check();
-            }
-            // Caller and requester checks may await Home. Re-admit the exact
-            // callee release after those reads, immediately before its handler.
-            if (accountTarget && await runtimeRegistry.revalidateAccountExecution?.(pluginId, params.context.signal) !== true) {
-              throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Account Action source is no longer current' });
+            if (!await isManagedCustodyCurrent()) {
+              throw new PluginError({ code: 'plugin_managed_provider_operation_custody_invalid',
+                message: 'The native provisioner role requires current managed-resource custody' });
             }
           } }
         : {}),
       ...(exactPurposeBindingSubjectId === undefined
         ? {}
         : { exactPurposeBindingSubjectId }),
-      ...(params.admittedManagedProviderOperation?.onProcessOutput === undefined
+      ...((params.admittedManagedProviderOperation?.onProcessOutput ?? params.approvalContext?.invocationServices?.deploymentBuildOutput) === undefined
         ? {}
-        : { execOutputObserver: params.admittedManagedProviderOperation.onProcessOutput }),
+        : { execOutputObserver: params.admittedManagedProviderOperation?.onProcessOutput
+            ?? params.approvalContext?.invocationServices?.deploymentBuildOutput }),
+      ...(params.admittedManagedProviderOperation?.bindProcessInput === undefined
+        ? {}
+        : { execChannelInput: params.admittedManagedProviderOperation.bindProcessInput }),
       ...(params.admittedManagedProviderOperation?.execTimeoutMs === undefined
         ? {}
         : { execInvocationTimeoutMs: params.admittedManagedProviderOperation.execTimeoutMs }),
       ...(params.admittedManagedProviderOperation?.readBootstrapCredential
-        && isMachineProvisionerBootstrapCredentialRoleV1(params.admittedManagedProviderOperation.role)
         ? { managedBootstrapCredential: {
             role: params.admittedManagedProviderOperation.role,
             readBootstrapCredential: params.admittedManagedProviderOperation.readBootstrapCredential,
-            isCurrent: async () => await checkManagedCustody() === null,
+            ...(params.admittedManagedProviderOperation.readGuestHostCredential
+              ? { readGuestHostCredential: params.admittedManagedProviderOperation.readGuestHostCredential } : {}),
+            isCurrent: isManagedCustodyCurrent,
           } }
         : {}),
-      ...(['acquire', 'rebuild', 'reconcile'].includes(params.admittedManagedProviderOperation?.role ?? '')
-        ? { retainHandlerResultAfterCancellation: true as const }
+      ...((params.admittedManagedProviderOperation?.managedSshHostTrust ?? params.approvalContext?.invocationServices?.managedSshHostTrust)
+        ? { managedSshHostTrust: params.admittedManagedProviderOperation?.managedSshHostTrust
+            ?? params.approvalContext?.invocationServices?.managedSshHostTrust } : {}),
+      ...(nativeCredentials
+        ? { managedNativeCredentials: nativeCredentials }
         : {}),
       ...(replayPlacement ? { replayPlacement } : {}),
       ...(params.expectedApprovalReplayPlacement === undefined
         ? {}
-        : { requireCurrentIntent: true as const }),
-      ...(contributedActionSettingsId === null
+        : { requireCurrentIntent: true as const, approvedEnvironmentScope: params.approvedEnvironmentScope }),
+      ...(contributedActionSettingsId === null || !accountActionsSettings || !profiledActionsSettings
         ? {}
         : {
-          isEnabledByActionSettings: () => isActionEnabledByActionsSettings(
-            contributedActionSettingsId,
-            actionSettingsProvider.getActionsSettings(),
-            { surface: actionSurface },
-          ),
-          isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown) => isApprovalRequiredByActionsSettings(
-            contributedActionSettingsId,
-            actionSettingsProvider.getActionsSettings(),
-            { surface: actionSurface },
-            undefined,
-            manifestDefault || sharedRequester && action.definition.dangerLevel === 'writesRemote'
-              && pluginActionDeclarationRequiresConfirmationForInput(action.definition, invocationSurface, parsedInput, params.approvalContext?.authority),
-          ),
+          isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
+            environmentAdmission?: import('@happier-dev/protocol/actions/actionApprovalPolicy').ActionEnvironmentApprovalScopeAdmissionV1) => {
+            // The target owner parsed this invocation before asking policy.
+            // Consent binds its semantic operand, not schema-produced defaults.
+            const routing = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: contributedActionSettingsId,
+              spec: getActionSpec('action.invoke'), settings: accountActionsSettings,
+              approvalScope: environmentAdmission?.scope ?? undefined,
+              ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
+              defaultSafety: action.definition.safety, input: admittedReviewOperation ? reviewedInput : parsedInput,
+              defaultUiConfirmation: manifestDefault,
+              defaultConfirmation: manifestDefault || sharedRequester && action.definition.dangerLevel === 'writesRemote'
+                && pluginActionDeclarationRequiresConfirmationForInput(action.definition, invocationSurface, parsedInput, declarationAuthority),
+              reviewAdmitted,
+              approvedOperation: admittedReviewOperation,
+              context: { ...reviewContext,
+                surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface : actionSurface,
+              },
+            });
+            // The person also chose Ask for this Action's plugin callers; it asks them too.
+            const pluginAsk = ownPressChild && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId, profiledActionsSettings,
+              { ...reviewContext, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
+            return routing.required || routing.uiConfirmationRequired === true || pluginAsk;
+          },
         }),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
     } as const;
@@ -1012,67 +1195,42 @@ export async function executeContributedAction(params: Readonly<{
           deferredApprovalArtifactId: targetResult.artifactId,
         };
       }
-      const validatedResult = targetResult.status !== 'executed' || admittedTargetedOperation === undefined
+      const validatedResult = targetResult.status !== 'executed' || targetProtocol === undefined || params.readObservation !== undefined
         ? null
-        : validateTargetedOperationResult(admittedTargetedOperation.targetProtocol, targetResult.value);
+        // A retained outer admission attaches its refusals after this dispatch.
+        : validateTargetedOperationResult(targetProtocol, targetResult.value,
+          targetInvocation.approvalContext?.sessionTargetsV1?.contributedActionId === contributedActionSettingsId
+            ? undefined
+            : { declaration: action.definition.sessionTarget, input: targetInvocation.input });
       if (validatedResult !== null && !validatedResult.ok) return validatedResult.result;
       if (targetResult.status === 'executed') {
-        // Occurrence fences protect admission before the effect begins, and an
-        // ordinary Action's known successful settlement survives later
-        // retirement so callers never mistake it for absence and retry blindly.
-        // The origin-bearing request is a different contract: it publishes the
-        // target's execution origin as current transport authority, so the
-        // origin is re-read after settlement and returned only when the before,
-        // after, and expected origins all agree. The refusal is deliberately
-        // post-start and never carries `notStarted`.
-        if (beforeExecutionOrigin?.status === 'resolved'
-          && requiresExecutionOrigin) {
-          const afterExecutionOrigin = await resolveCurrentTargetExecutionOrigin(
-            runtimeRegistry,
-            pluginId,
-            params.context.signal,
-          );
-          if (afterExecutionOrigin.status !== 'resolved') {
-            return {
-              ok: false,
-              errorCode: 'plugin_action_execution_origin_unavailable',
-              error: 'Current target execution origin is unavailable',
-            };
-          }
-          // Origin equality is exact field identity, so an expected origin that
-          // already equals the before-origin also equals any equal after-origin.
-          // Comparing before/after is the whole three-way agreement.
-          if (!arePluginMachineExecutionOriginsEqual(
-            beforeExecutionOrigin.origin,
-            afterExecutionOrigin.origin,
-          )) {
-            return {
-              ok: false,
-              errorCode: 'plugin_action_execution_origin_changed',
-              error: 'Target execution origin changed while the contributed Action was running',
-            };
-          }
-          return {
-            ok: true,
-            result: validatedResult === null ? targetResult.value : validatedResult.value,
-            executionOrigin: afterExecutionOrigin.origin,
-          };
-        }
+        // Origin and routing were decided once at admission, before the effect.
+        // A known settlement survives later retirement so callers never retry
+        // an effect that ran. The origin-bearing request reports the admitted
+        // origin as execution evidence; a changed or retired origin is refused
+        // at the next admission, never granted later routing authority.
         return {
           ok: true,
           result: validatedResult === null ? targetResult.value : validatedResult.value,
+          ...(targetResult.automationNotices ? { automationNotices: targetResult.automationNotices } : {}),
+          ...(beforeExecutionOrigin?.status === 'resolved'
+            ? { executionOrigin: beforeExecutionOrigin.origin,
+              ...(beforeExecutionOrigin.executionMaterialization ? { executionMaterialization: beforeExecutionOrigin.executionMaterialization } : {}) }
+            : {}),
         };
       }
       const inputFailure = targetResult.status === 'invalid' && targetResult.code === 'plugin_action_input_schema_invalid'
-        && targetResult.issues ? actionInputIssueFailure(...targetResult.issues) : null;
+        && targetResult.issues ? actionInputIssueFailure(...targetResult.issues.map(issue => {
+          // The declared operand supplies its repair guidance even when a nested field is malformed.
+          const path = issue.path.map(part => typeof part === 'number' ? '[]' : part).join('.');
+          const hint = action.definition.inputHints?.fields.find(field => field.description
+            && (path === field.path || path.startsWith(`${field.path}.`)));
+          return hint ? { ...issue, message: `${issue.message} ${hint.description}` } : issue;
+        })) : null;
       return {
         ok: false,
-        errorCode: targetResult.status === 'unavailable'
-          ? projectPluginActionUnavailableOutcomeCode(
-            targetResult.code,
-            targetResult.actionHandlerInvocation,
-          )
-          : targetResult.code,
+        errorCode: targetResult.code,
+        ...(targetResult.automationNotices ? { automationNotices: targetResult.automationNotices } : {}),
         error: inputFailure ? targetResult.code : targetResult.code === 'approval_requester_unavailable'
           ? APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 : targetResult.message,
         ...(inputFailure ? { details: inputFailure.details } : {}),
@@ -1085,19 +1243,76 @@ export async function executeContributedAction(params: Readonly<{
           : { actionHandlerInvocation: targetResult.actionHandlerInvocation }),
       };
     };
-    if (params.context.capturePreparedInvocation) {
-      const prepared = await runTracedExternalActionStage('action.invoke', params.approvalContext?.actionRequestId,
-        'contributed.target_prepare', () => targetActionInvocations.prepare(targetInvocation));
-      if (prepared.kind === 'settled') {
-        return { matched: true, result: await projectTargetResult(prepared.result) };
+    if (observeOperation && trackedOperation) {
+      const callerSignal = params.context.signal;
+      if (callerSignal?.aborted) {
+        return { matched: true, result: actionHandlerNotStartedFailure('plugin_action_aborted', 'Action invocation was cancelled') };
       }
-      params.context.capturePreparedInvocation(Object.freeze({
-        run: async (operationProgress) => await projectTargetResult(await runTracedExternalActionStage(
-          'action.invoke', params.approvalContext?.actionRequestId, 'contributed.target_run', () => prepared.run({
-          ...(operationProgress ? { operationProgress } : {}),
-        }))),
-      }));
-      return { matched: true, result: { ok: true, result: null } };
+      // The caller owns the preparation wait. Once admitted, the operation
+      // owns both its handler and any Ask it is still holding.
+      const preparation = callerSignal || liveAsk ? new AbortController() : undefined;
+      const abortPreparation = () => preparation?.abort(callerSignal?.reason);
+      callerSignal?.addEventListener('abort', abortPreparation, { once: true });
+      const preparing = targetActionInvocations.prepare(preparation
+        ? { ...targetInvocation, signal: preparation.signal } : targetInvocation);
+      const admitted = await (liveAsk
+        ? Promise.race([preparing.then(prepared => ({ prepared })), liveAsk.then(artifactId => ({ artifactId }))])
+        : preparing.then(prepared => ({ prepared })))
+        .finally(() => callerSignal?.removeEventListener('abort', abortPreparation));
+      if ('prepared' in admitted && admitted.prepared.kind === 'settled') {
+        return { matched: true, result: await projectTargetResult(admitted.prepared.result) };
+      }
+      const rawTitle = action.definition.title;
+      const admittedReady = 'prepared' in admitted && admitted.prepared.kind === 'ready' ? admitted.prepared : undefined;
+      const heldArtifactId = 'artifactId' in admitted ? admitted.artifactId : undefined;
+      const observing = observeOperation({ actionId, title: resolvePluginLocalizedStringV2Text(rawTitle),
+        operation: trackedOperation, input: targetInvocation.input,
+        ...(params.approvalContext ? { actionContext: params.approvalContext } : {}),
+        // CLI and SDK callers consume the outer handler result. A child's
+        // approval stays progress, rather than completing that invocation.
+        ...(actionSurface === 'plugin' || invocationSurface === 'cli'
+          ? { response: 'terminal' as const }
+          : admissionResponse ? { response: 'admission' as const } : {}),
+        failureResult: contributedActionFailureResult,
+        ...(params.context.operationRpcContext ?? params.approvalContext
+          ? { rpcContext: params.context.operationRpcContext ?? params.approvalContext } : {}),
+        ...(requestId ? { requestId } : {}),
+        ...(params.context.defaultSessionId ? { sessionId: params.context.defaultSessionId } : {}),
+        execute: async ({ signal, operationProgress, operationAcceptance, operationOwnerUpdate }) => {
+          // As with native host operations, early acceptance must not retire
+          // the original requester's services while its actual handler runs.
+          const authorization = params.approvalContext?.externalActionExecutionAuthorization
+            ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
+            ?? params.context.operationRpcContext?.callerInputAuthorization;
+          const release = readRequesterAccountActionContext(authorization)?.retain();
+          try {
+            let prepared: Awaited<typeof preparing>;
+            if (admittedReady) prepared = admittedReady;
+            else {
+              // The person decides in the Inbox; cancelling the operation withdraws the Ask.
+              const withdraw = () => preparation?.abort(signal.reason);
+              signal.addEventListener('abort', withdraw, { once: true });
+              if (signal.aborted) withdraw();
+              if (heldArtifactId) operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+                approval: { kind: 'approval_request_created', artifactId: heldArtifactId, actionId: 'action.invoke' } } });
+              try { prepared = await preparing; }
+              finally {
+                signal.removeEventListener('abort', withdraw);
+                operationOwnerUpdate?.update({ progress: { label: 'Continuing' } });
+              }
+            }
+            if (prepared.kind === 'settled') return await projectTargetResult(prepared.result);
+            return await projectTargetResult(await prepared.run({
+              signal, operationProgress, operationAcceptance, operationOwnerUpdate,
+            }));
+          }
+          finally { await release?.(); }
+        },
+      });
+      // An operation that was never admitted cannot hold the Ask; withdraw it.
+      const observed = await observing.catch((error: unknown) => { preparation?.abort(); throw error; });
+      if (!observed.ok) preparation?.abort();
+      return { matched: true, result: observed.ok ? { ok: true, result: AgentRuntimeJsonValueV1Schema.parse(observed.result) } : observed };
     }
     const targetResult = await runTracedExternalActionStage('action.invoke', params.approvalContext?.actionRequestId,
       'contributed.target_invoke', () => targetActionInvocations.invoke(targetInvocation));

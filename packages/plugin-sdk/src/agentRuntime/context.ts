@@ -1,8 +1,10 @@
+import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AgentRuntimeFactoryContext, PluginInvocationContext } from '../invocation.js';
 import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type {
   StructuredImageInputV1,
   SessionAuthService,
+  SessionPermissionsService,
   SubagentSummary,
   WorkStateService,
 } from '../services/sessions.js';
@@ -21,6 +23,7 @@ import type { AgentRuntimeProtocolComposers } from './acp.js';
 import type { Disposable } from '../lifecycle.js';
 import type { JsonValue } from '../identity.js';
 import type { AgentPermissionIntent, AgentSessionMcpLaunchConfig } from './session.js';
+import type { SessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type {
   AgentModelOptionOverrideRule,
   AgentSessionAuthRefreshClassificationV1,
@@ -68,8 +71,6 @@ export type AgentSessionHookServerStartRequest = Readonly<{
   defaultPermissionHookResponse?: (
     data: AgentSessionHookProviderPayload,
   ) => unknown | Promise<unknown>;
-  sessionHookSecret?: string;
-  permissionHookSecret?: string;
   permissionRequestTimeoutMs?: number | null;
   permissionRequestTimeoutMsForTool?: (
     toolName: string | null,
@@ -78,6 +79,7 @@ export type AgentSessionHookServerStartRequest = Readonly<{
 
 export type AgentSessionHookServerHandle = Readonly<{
   port: number;
+  /** Host-generated secrets (the host owns them; every hook route refuses callers without them). */
   sessionHookSecretFile?: string;
   permissionHookSecretFile?: string;
   stop(): void;
@@ -110,6 +112,11 @@ export type AgentSessionProviderTranscriptPublishRequest = Readonly<{
 }>;
 
 export interface AgentSessionHooksService {
+  /** Observe lifecycle evidence delivered by the Agent's owned in-process transport. */
+  observeSessionHook(request: Readonly<{
+    providerSessionId: string;
+    payload: AgentSessionHookProviderPayload;
+  }>): Promise<void>;
   startServer(request: AgentSessionHookServerStartRequest): Promise<AgentSessionHookServerHandle>;
   resolveForwarderAssets(): Promise<AgentSessionHookForwarderAssets>;
   createPluginDir(request: AgentSessionHookPluginDirCreateRequest): Promise<string>;
@@ -155,6 +162,9 @@ export type AgentTranscriptFileFollowHandle = Readonly<{
 
 export interface AgentTranscriptFileFollowService {
   follow(input: AgentTranscriptFileFollowInput): Promise<AgentTranscriptFileFollowHandle>;
+  /** Available on member Sessions. Acquire the baseline before acknowledging an owned native submit hook. */
+  followOwnedPrompt?(input: Pick<AgentTranscriptFileFollowInput, 'path' | 'onLine' | 'onReset'>
+    & Readonly<{ signal: AbortSignal }>): Promise<AgentTranscriptFileFollowHandle>;
 }
 
 export type AgentTranscriptSessionEventPublicationResult = Readonly<{
@@ -191,7 +201,12 @@ export interface AgentTranscriptSessionEventPublisher {
   reconcileSourceIdentities(request: AgentTranscriptSourceIdentityRequest): Promise<AgentTranscriptSourceIdentityResult>;
   /** Bind the Agent's exact native Session to the host's ordered durable source importer. */
   followSource?(
-    request: Readonly<{ providerSessionId: string; replay: 'historical' | 'fresh' }>,
+    request: Readonly<{
+      providerSessionId: string;
+      replay: 'historical' | 'fresh';
+      /** The runtime publishes live tool calls and results with their runtime turn. */
+      runtimeOwnsLiveToolEvents?: true;
+    }>,
   ): Promise<Readonly<{
     /** Unexpected source loss after admission; disposal leaves this pending. */
     failure?: Promise<Error>;
@@ -376,6 +391,8 @@ export type AgentTerminalHostLaunchInput = Readonly<{
   kind: 'agent-cli';
   agentId: string;
   args?: readonly string[];
+  /** Host-side launch dependencies selected into the native Agent identity. */
+  requiredFiles?: readonly string[];
   cwd?: string;
   env?: Readonly<Record<string, string>>;
   unsetEnvKeys?: readonly string[];
@@ -414,6 +431,12 @@ export type AgentTerminalHostService = Readonly<{
   adoptExistingHost?(): Promise<TerminalHostHandle | null>;
   injectUserPrompt(handle: TerminalHostHandle, input: TerminalPromptInput): Promise<TerminalInputInjectionResult>;
   interruptTurn(handle: TerminalHostHandle): Promise<void>;
+  /**
+   * Whether this host's `interruptTurn` delivers exactly one Escape key to the live Agent.
+   * Agent features built on that native key (such as interrupting to run a queued input) read
+   * this declaration, never the host kind; false keeps the feature unavailable.
+   */
+  interruptSendsEscape(handle: TerminalHostHandle): boolean;
   evaluateLiveness(handle: TerminalHostHandle): Promise<TerminalHostLivenessV1>;
   /** Observe the owned child once it exits; null means this host has no exit source.
    * Wrapper exit alone does not prove native provider closure. */
@@ -436,9 +459,11 @@ export type AgentSessionModelOption = Readonly<{
   id: string;
   name: string;
   description?: string;
+  category?: string;
   type: string;
   currentValue: string | number | boolean | null;
   options?: readonly AgentSessionModelOptionChoice[];
+  groups?: readonly Readonly<{ id: string; name: string; options: readonly AgentSessionModelOptionChoice[] }>[];
   /**
    * Producer-declared override rule (see {@link AgentModelOptionOverrideRule}). This runtime
    * mirror widens `currentValue` but must otherwise carry the same producer facts as the
@@ -460,10 +485,14 @@ export type AgentSessionModel = Readonly<
 >;
 
 export type AgentSessionModelsSnapshot = Readonly<{
+  /** Provenance of the offered catalog, independent of the active model. */
+  catalogConfidence?: DaemonProviderModelProjectionRowV1['confidence'];
   /** Last catalog observation time; zero identifies static or current-only model facts. */
   observedAt?: number;
   models: readonly AgentSessionModel[] | null;
   currentModelId?: string | null;
+  /** Whether the active ID came from provider readback or a request acknowledgement. */
+  currentModelEvidence?: 'provider_observed' | 'request_ack';
 }>;
 
 export type AgentSessionModelsSource = Readonly<{
@@ -491,7 +520,7 @@ export type AgentSessionModesSource = Readonly<{
 export type AgentSessionModesService = Readonly<{
   bind(source: AgentSessionModesSource): Disposable;
   /** Accepted native completion clears only the matching saved mode selection. Catalog binding remains observational. */
-  complete?(request: Readonly<{ modeId: string }>): Promise<void>;
+  complete?(request: Readonly<{ modeId: string; consumedUpdatedAtMs?: number }>): Promise<void>;
 }>;
 
 export type AgentSessionInFlightConfigurationOutcome = Readonly<
@@ -558,6 +587,12 @@ export type AgentSessionActiveInputStatus = Readonly<{
 export type AgentSessionActiveInputService = Readonly<{
   bind(binding: AgentSessionActiveInputBinding): Disposable;
   publishStatus(status: AgentSessionActiveInputStatus): void;
+  /** Await this accepted input's Home publication before a brokered provider effect.
+   * Present only when admitted input requires a Home witness before provider effects. */
+  awaitTurnPublication?(
+    request: Readonly<{ turnId: string }>,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<void>;
 }>;
 
 export type AgentSessionWorkflowActivityService = Readonly<{
@@ -608,11 +643,13 @@ export type AgentSessionNativeToolBridgeConfig = Readonly<{
   launch: Readonly<{
     executablePath: string;
     argsPrefix: readonly string[];
+    /** Opaque host-owned bridge context. Forward only to this child; never log or put it in argv. */
     env?: Readonly<Record<string, string>>;
   }>;
 }>;
 
 export type AgentSessionHappierToolsService = Readonly<{
+  /** Resolves this live Session's authenticated tool launch; no Account credential discovery is needed. */
   resolveNativeBridge(
     request: Readonly<{ systemPrompt?: string | null }>,
     options?: Readonly<{ signal?: AbortSignal }>,
@@ -663,7 +700,25 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
  * bag rather than duplicating it.
  */
 export type AgentSessionHostServices = Readonly<{
+  /** Optional, content-free Session progress detail through the existing awareness publication. */
+  publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
   nativeLaunch?: AgentNativeLaunchQualifier;
+  /**
+   * Present when the host starts this new Session under remote control: its first
+   * prompt arrives through the host, after the host's own startup. A runtime whose
+   * Agent boots before it reads a prompt may start that Agent at session open, so
+   * its boot overlaps the host's startup instead of following the first prompt.
+   */
+  startsRemote?: true;
+  /**
+   * Present when this runner was respawned to adopt the Agent its crashed
+   * predecessor left running in the Session holder. The Session's first Agent
+   * launch attaches to that Agent, which may still be answering the turn the
+   * predecessor admitted: a runtime that declared `adoptsHeldAgentTurns` opens
+   * its Agent at session open and surfaces output that arrives before any turn
+   * it started as a provider-started turn.
+   */
+  adoptsHeldAgent?: true;
   features: AgentFeatureDecisionService;
   /** Host-bound native authentication; it grants no general Session capability. */
   auth?: SessionAuthService;
@@ -693,6 +748,10 @@ export type AgentSessionHostServices = Readonly<{
  */
 export type AgentExecutionRunHostServicesV1 = Readonly<{
   nativeLaunch?: AgentNativeLaunchQualifier;
+  /** Bound to this Run's existing interaction owner without projecting a Session. */
+  permissions?: SessionPermissionsService;
+  /** Verifies selected files in the Run's admitted directory without Session authority. */
+  inputFiles?: AgentSessionInputFilesService;
   features: AgentFeatureDecisionService;
   hooks: AgentExecutionRunHooksServiceV1;
   fileFollow: AgentTranscriptFileFollowService;
@@ -706,6 +765,9 @@ export type AgentExecutionRunHostServicesV1 = Readonly<{
 export type AgentSessionRuntimeContext = AgentRuntimeContext & Readonly<{
   session: Readonly<{
     id: string;
+    /** Host-owned Run using this native Session; absent for interactive Sessions.
+     * Retains Session event identity and grants no additional host authority. */
+    executionRunId?: string;
     services: AgentSessionHostServices;
   }>;
   workState: WorkStateService;

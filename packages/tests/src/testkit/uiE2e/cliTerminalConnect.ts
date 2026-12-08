@@ -4,9 +4,11 @@ import { resolve as resolvePath } from 'node:path';
 import {
   resolveCliTestLaunchSpec,
   resolveCliTestLaunchSpecOrOverride,
+  shouldUseCliSourceEntrypoint,
   type CliTestLaunchSpec,
 } from '../process/cliLaunchSpec';
 import { sanitizeCliTestEnv } from '../process/cliTestEnv';
+import { withWorkspaceSourceRuntime } from '../process/tsxImportHook';
 import {
   inspectOwnedProcess,
   registerProcessOwnershipLease,
@@ -21,7 +23,8 @@ import { waitFor } from '../timing';
 import { expandLoopbackBaseUrlCandidates } from '../network/loopbackBaseUrl';
 
 const DEFAULT_TERMINAL_CONNECT_URL_TIMEOUT_MS = 180_000;
-const TERMINAL_CONNECT_KEY_PATTERN = /([#&]key=)[^&\s]+/gu;
+const TERMINAL_CONNECT_URL_PATTERN = /https?:\/\/[^\s)]+\/terminal\/connect#(?:key|v4)=[^\s]+/;
+const TERMINAL_CONNECT_KEY_PATTERN = /([#&](?:key|pairingSecret|v4)=)[^&\s]+/gu;
 
 function redactTerminalConnectKeys(text: string): string {
   return text.replace(TERMINAL_CONNECT_KEY_PATTERN, '$1[redacted]');
@@ -58,7 +61,6 @@ function normalizeUrl(raw: string): string {
 function looksLikeCliTerminalConnectCommand(command: string): boolean {
   const normalized = command.replaceAll('\\', '/');
   return normalized.includes('auth login')
-    && normalized.includes('--force')
     && normalized.includes('--no-open')
     && normalized.includes('--method web');
 }
@@ -124,7 +126,7 @@ export function resolveCliTerminalConnectOwnershipLeasesDir(rootDir: string = re
 function extractTerminalConnectUrl(text: string): string | null {
   for (const raw of extractHttpUrls(text)) {
     const cleaned = normalizeUrl(raw);
-    if (!cleaned.includes('/terminal/connect#key=')) continue;
+    if (!TERMINAL_CONNECT_URL_PATTERN.test(cleaned)) continue;
     return cleaned;
   }
   return null;
@@ -197,14 +199,19 @@ async function waitForTerminalConnectUrlReady(connectUrl: string, env: NodeJS.Pr
   return readyUrl ?? connectUrl;
 }
 
-async function stdoutTail(path: string): Promise<string> {
+async function readLogTail(path: string): Promise<string> {
   const raw = await readFile(path, 'utf8').catch(() => '');
-  return raw.slice(Math.max(0, raw.length - 8_000));
+  return raw.slice(-8_000);
 }
 
-async function stderrTail(path: string): Promise<string> {
-  const raw = await readFile(path, 'utf8').catch(() => '');
-  return raw.slice(Math.max(0, raw.length - 8_000));
+async function describeCliLoginExit(proc: SpawnedProcess, code: number | null, signal: NodeJS.Signals | null): Promise<Error> {
+  const detail = signal ? `signal=${signal}` : `code=${code ?? 'null'}`;
+  const [stdout, stderr] = await Promise.all([readLogTail(proc.stdoutPath), readLogTail(proc.stderrPath)]);
+  return new Error([
+    `CLI auth login exited with ${detail}`,
+    `stdoutTail=${JSON.stringify(redactTerminalConnectKeys(stdout))}`,
+    `stderrTail=${JSON.stringify(redactTerminalConnectKeys(stderr))}`,
+  ].join(' | '));
 }
 
 async function waitForExit(proc: SpawnedProcess, timeoutMs: number): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
@@ -242,10 +249,14 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   webappUrl: string;
   connectUrlTimeoutMs?: number;
   waitForConnectUrlReady?: boolean;
+  forceLogin?: false;
   env: NodeJS.ProcessEnv;
   cliLaunchSpec?: CliTestLaunchSpec;
 }>): Promise<StartedCliTerminalConnect> {
-  const sanitizedEnv = sanitizeCliTestEnv(params.env);
+  await mkdir(params.testDir, { recursive: true });
+  const sanitizedEnv = sanitizeCliTestEnv(shouldUseCliSourceEntrypoint(params.env)
+    ? withWorkspaceSourceRuntime(params.env)
+    : params.env);
   const currentOwnerInspection = inspectOwnedProcess(process.pid);
   if (currentOwnerInspection.ok) {
     await sweepProcessOwnershipLeases({
@@ -261,7 +272,6 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
     params.cliLaunchSpec,
     () => resolveCliTestLaunchSpec(
       { testDir: params.testDir, env: sanitizedEnv },
-      { snapshotDir: resolvePath(params.testDir, 'cli-dist') },
     ),
   );
 
@@ -281,7 +291,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
 
   const proc = spawnLoggedProcess({
     command: cliLaunchSpec.command,
-    args: [...cliLaunchSpec.args, 'auth', 'login', '--force', '--no-open', '--method', 'web'],
+    args: [...cliLaunchSpec.args, 'auth', 'login', ...(params.forceLogin === false ? [] : ['--force']), '--no-open', '--method', 'web'],
     cwd: cliLaunchSpec.cwd ?? repoRootDir(),
     env: {
       ...processEnv,
@@ -312,10 +322,14 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   try {
     const match = await waitForRegexInFile({
       path: stdoutPath,
-      regex: /https?:\/\/[^\s)]+\/terminal\/connect#key=[^\s]+/,
+      regex: TERMINAL_CONNECT_URL_PATTERN,
       timeoutMs: params.connectUrlTimeoutMs ?? DEFAULT_TERMINAL_CONNECT_URL_TIMEOUT_MS,
       pollMs: 100,
       context: 'CLI terminal connect URL',
+      producer: {
+        isFinished: proc.hasExitedAndFlushedLogs,
+        missingMatch: () => describeCliLoginExit(proc, proc.child.exitCode, proc.child.signalCode),
+      },
     });
     connectUrl = extractTerminalConnectUrl(match.input ?? '') ?? normalizeUrl(match[0] ?? '');
     connectUrl = normalizeTerminalConnectUrlForBrowser({
@@ -336,7 +350,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   }
 
   if (!connectUrl) {
-    const tail = redactTerminalConnectKeys(await stdoutTail(stdoutPath));
+    const tail = redactTerminalConnectKeys(await readLogTail(stdoutPath));
     await proc.stop().catch(() => {});
     throw new Error(`Failed to extract terminal connect URL from CLI stdout | stdoutTail=${JSON.stringify(tail)}`);
   }
@@ -358,16 +372,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
         });
         return;
       }
-      const detail = signal ? `signal=${signal}` : `code=${code ?? 'null'}`;
-      const outTail = redactTerminalConnectKeys(await stdoutTail(stdoutPath));
-      const errTail = redactTerminalConnectKeys(await stderrTail(stderrPath));
-      throw new Error(
-        [
-          `CLI auth login exited with ${detail}`,
-          `stdoutTail=${JSON.stringify(outTail)}`,
-          `stderrTail=${JSON.stringify(errTail)}`,
-        ].join(' | '),
-      );
+      throw await describeCliLoginExit(proc, code, signal);
     },
     stop: async () => {
       await proc.stop().catch(() => {});

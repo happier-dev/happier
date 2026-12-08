@@ -1,0 +1,563 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+
+function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
+  const header = createDeploymentReceiptHeaderV1(overrides);
+  return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
+}
+import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => router.module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+// Keep the native failure client Action real; catalog, configured run and navigation cross realm ports.
+const triage = vi.hoisted(() => ({ runs: [] as unknown[], readGate: null as Promise<void> | null,
+  editorOpens: [] as unknown[], catalogContexts: [] as unknown[] }));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+  const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+  const { createTriageFailureFrontDoorForTest } = await import('@/dev/testkit/harness/triageFailureActionBoundary');
+  const adapted = { ...actual, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(actual) };
+  return { ...actual, createFrontDoorActionExecute: createTriageFailureFrontDoorForTest(adapted, {
+    invoke: async request => {
+      if (request.action.localId === 'actions/read-v1') {
+        triage.catalogContexts.push({ accountId: request.context.expectedAccountId,
+          target: request.context.externalActionTarget });
+        await triage.readGate;
+        return { ok: true, result: { v: 1, kind: 'choices', defaultActionId: 'investigate', actions: [
+          { label: 'Investigate', selection: { configuredActionId: 'investigate', sessionChoice: { kind: 'configured' },
+            agentChoice: { kind: 'configured' }, delivery: 'configured' }, launchMode: 'start', startable: true },
+          { label: 'Fix this deploy', selection: { configuredActionId: 'deployments.fix-deploy', sessionChoice: { kind: 'configured' },
+            agentChoice: { kind: 'configured' }, delivery: 'configured' }, launchMode: 'review', startable: true, forSubject: true },
+        ] } };
+      }
+      if (request.action.localId === 'sessions/read-source-links-v1') return { ok: true, result: { kind: 'complete', lanes: [], links: [] } };
+      if (request.action.localId !== 'sessions/run-configured-v1') return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+      triage.runs.push(request.input);
+      return { ok: true, result: { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } } };
+    },
+    ui: { openSurface: async (destination, input, options) => {
+      triage.editorOpens.push({ destination, input, subPath: options?.subPath });
+    } },
+  }) };
+});
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { DeploymentReceiptDetail } = await import('./DeploymentReceiptDetail');
+const { createDeploymentActions } = await import('./deploymentActions');
+const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
+const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+await import('@/sync/ops/actions/defaultActionExecutor');
+const snapshotId = 'c'.repeat(64);
+
+describe('failed deployment migration recovery', () => {
+  beforeEach(async () => { await homes.reset(); triage.runs.length = 0; triage.readGate = null; triage.editorOpens.length = 0; triage.catalogContexts.length = 0; });
+  afterEach(standardCleanup);
+
+  it('shows a native cleanup warning beside the successful Receipt outcome', async () => {
+    const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Cleanup', serverUrl: 'https://receipt-cleanup.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const machineId = 'cleanup-test-machine';
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      environmentId: environment.environment.id, actionOperationId: 'cleanup-warning-operation',
+      acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
+    }) });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: receipt.deployment.actionOperationId,
+      revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state: 'succeeded', scope: { accountId, machineId },
+      title: 'Deploy', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+      result: { ok: true, environmentId: environment.environment.id, revision: 1, deploymentId: receipt.deployment.id,
+        deploymentRevision: receipt.deployment.revision, state: 'succeeded',
+        nativeCleanupWarnings: [{ machineId, code: 'image_removal_failed' }] } });
+    actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      const banner = 'project-deployments.receipt.cleanupWarning';
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.succeeded'), value => value !== null); });
+      expect(screen.findByTestId(banner)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${banner}.details`);
+      expect(screen.getTextContent()).toContain('image_removal_failed');
+      await screen.unmount();
+    } finally {
+      controller.retire();
+      actionOperationStore.reset();
+    }
+  });
+
+  it('keeps the failed first activation and candidate cleanup beside a completed migration', async () => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://receipt-first-deploy.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const machineId = 'machine-a';
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: {
+        ...base.content,
+        machines: [machineId],
+        steps: [{ id: 'own-server-migration', label: 'Run candidate migration', state: 'succeeded' }],
+        machineResults: [{ machineId, installationId: 'installation-a', activation: 'failed', health: 'unknown',
+          steps: [{ id: 'activate', label: 'Deploy services', state: 'failed' },
+            { id: 'own-server-candidate-cleanup', label: 'Remove first-deploy candidate', state: 'succeeded' }] }],
+      },
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.steps'), value => value !== null); });
+      expect(screen.getTextContent()).toContain('Run candidate migration');
+      expect(screen.getTextContent()).toContain('Deploy services');
+      expect(screen.getTextContent()).toContain('Remove first-deploy candidate');
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+
+  it('names the Home that could not complete the deploy and retries its reviewed revision', async () => {
+    const { t } = await import('@/text');
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Recovery', serverUrl: 'https://receipt-recovery.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const { sha } = base.content.sourceIntent;
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed', settledAtMs: 2000 }),
+      content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: {
+        code: 'ERR_BAD_RESPONSE', phase: 'activate',
+        failureCause: { phase: 'deployment.failure', errorClass: 'Error', errorCode: 'database_connection_unavailable', httpStatus: 503 },
+      } }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>()
+      .mockResolvedValue({ ok: false, error: 'deployment_conflict' });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      const banner = 'project-deployments.receipt.outcome.failed';
+      const actionId = `${banner}.action`;
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(actionId), value => value !== null); });
+      expect(screen.getTextContent()).toContain('Home is temporarily unavailable');
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.deployAgain'));
+      expect(screen.getTextContent()).toContain(t('common.retry'));
+      expect(screen.getTextContent()).not.toContain('database_connection_unavailable');
+      await screen.pressByTestIdAsync(`${banner}.details`);
+      expect(screen.getTextContent()).toContain('database_connection_unavailable');
+      expect(deploy).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(actionId);
+      expect(deploy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ environmentId: environment.environment.id, sha }));
+    } finally {
+      controller.retire();
+    }
+  });
+
+  it.each([
+    { policy: 'restoreBackupAndRollbackCode', capture: true, choice: 'restore' },
+    { policy: 'ask', capture: true, choice: 'restore' },
+    { policy: 'ask', capture: true, choice: 'code' },
+    { policy: 'ask', capture: true, choice: 'cancel' },
+    { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
+    { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
+  ] as const)('$policy, capture=$capture, choice=$choice reaches the public rollback with the chosen recovery', async ({ policy, capture, choice }) => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Recovery', serverUrl: 'https://migration-recovery.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const scope = { serverId, accountId: 'account-owner', projectSourceId: 'source-app' };
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const detail = policy === 'restoreBackupAndRollbackCode' && capture ? { ...environment,
+      targetLinks: environment.targetLinks.map(link => ({ ...link,
+        targetLink: { ...link.targetLink, activeDeploymentId: 'incumbent' } })) } : environment;
+    const base = createDeploymentReceiptDetailV1();
+    if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'incumbent' }),
+      content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
+    const configuration: OwnServerEnvironmentConfigurationV1 = { rollout: 'recreate', autoRestorePreviousRelease: true,
+      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: policy, backupBeforeMigration: capture };
+    const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content,
+      failure: { code: 'deployment_failed', phase: 'activate' },
+      machineResults: [], steps: [{ id: 'own-server-migration', label: 'Run candidate migration', state: 'failed' }],
+      ownServer: { approvedInputBasis: {
+        v: 1, environmentId: detail.environment.id, environmentRevision: 1, targetLinkId: base.deployment.targetLinkId,
+        targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
+        configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+        members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [], ownServer: configuration,
+      }, rollbackTarget: { deploymentId: incumbent.deployment.id, revision: { kind: 'repository', sha: 'b'.repeat(40) } },
+      ...(capture ? { preMigrationBackup: {
+        sourceFormat: 'postgresCustom', target: { service: 'app', adapter: 'postgres-v1', database: 'attached-database' },
+        repository: { repository: 's3:https://backup.test/bucket' },
+        configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' },
+          occurrenceId: 'destination', config: {}, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database',
+            service: 'app', consistency: 'logical' }], ownership: { environmentId: detail.environment.id, prefix: 'app' },
+          retention: { kind: 'keepEverything' } },
+        source: { schemaVersion: 1, environmentId: detail.environment.id, sourceId: 'database', kind: 'dump', configRevision: 1,
+          repositoryId: 'a'.repeat(64), producerChecksumSha256: 'b'.repeat(64), totalBytesProcessed: 42, totalFilesProcessed: 1,
+          snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'runtime', time: '2026-11-01T12:00:00Z', paths: ['dump'], tags: [] } },
+      } } : {}) },
+    });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-migration', state: 'failed',
+      requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
+    const controller = createDeploymentReadControllerV1({ scope: { ...scope, serverId: homeId }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [receipt, incumbent, ...(detail.targetLinks[0]?.targetLink.activeDeploymentId === incumbent.deployment.id ? [] : [base])]
+        .map(row => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source })), nextCursor: null } }),
+      readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === incumbent.deployment.id ? incumbent
+        : id === receipt.deployment.id ? receipt : base }),
+    } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    let connection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness')['restoreServerAccountForTest']>> | undefined;
+    let installed: { dispose(): Promise<void> } | undefined;
+    let answerRecords = () => {};
+    if (choice === 'unavailable') {
+      const { configureConnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+      const { answerSourceDeclaredAccountPluginForHome, prepareSourceDeclaredAccountPluginsForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+      const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+      const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+      const { TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/definition');
+      answerSourceDeclaredAccountPluginForHome(homes, serverId, TRIAGE_PLUGIN.manifest.id);
+      const installTriage = await prepareSourceDeclaredAccountPluginsForTest([{ manifest: TRIAGE_PLUGIN.manifest,
+        activate: TRIAGE_PLUGIN.activateAccount, packageName: '@happier-dev/plugins-triage' }]);
+      connection = await restoreServerAccountForTest({ serverUrl: 'https://migration-recovery.test', serverIdentityId: homeId,
+        accountId: scope.accountId, credentials: { token: createAccountTokenForTests(scope.accountId, { currentAccount: true }) },
+        configureSocket: configureConnectedServerSocketBoundary, request: homes.request });
+      const active = captureActiveServerAccountScopeLifetime();
+      if (!active) throw new Error('Expected the Receipt Account lifetime');
+      installed = await installTriage({ accountLifetime: active, publishProjection: true });
+      // The Receipt paints before the person's configured actions answer.
+      triage.readGate = new Promise<void>(resolve => { answerRecords = resolve; });
+    }
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      for (const [row, kind, document] of [
+        [detail.environment, 'deployment-environment.v1', detail.content],
+        [detail.targetLinks[0]!.targetLink, 'deployment-target-link.v1', detail.targetLinks[0]!.content],
+        [incumbent.deployment, 'deployment-receipt.v1', incumbent.content],
+      ] as const) await account.createArtifactDocument({ artifactId: row.contentArtifactId, header: { kind, title: 'Recovery' }, body: JSON.stringify(document) });
+      homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
+        environment: detail.environment, targetLinks: detail.targetLinks.map(link => link.targetLink) } });
+      homes.answer(serverId, `/v1/deployments/receipts/${incumbent.deployment.id}`, { body: { ok: true, deployment: incumbent.deployment } });
+      let observed: unknown;
+      await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.rollback',
+        machineId: 'machine-a', installationId: 'installation-a', tokenEpoch: 0,
+        deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
+        requesterInvocation: 'required', execute: input => {
+          observed = DeploymentActionInputSchemasV1['deployments.rollback'].parse(input);
+          return { ok: false, error: 'deployment_conflict' };
+        } });
+      const actions = createDeploymentActions(lifetime, scope.projectSourceId);
+      let finished: (result: unknown) => void = () => {};
+      const completion = new Promise<unknown>(resolve => { finished = resolve; });
+      // Observe completion without substituting any Action logic; the assertion is on its real HTTP boundary.
+      const rollback: typeof actions.rollback = async (...args) => {
+        try { const result = await actions.rollback(...args); finished(result); return result; }
+        catch (error) { finished(error); throw error; }
+      };
+      // The host's destination navigation is this page's route boundary: Edit action… must reach the one editor there.
+      const editorOpens = triage.editorOpens;
+      const navigation = { targetKind: 'app' as const, registerOwner: () => () => {},
+        openSurface: (request: unknown) => { editorOpens.push(request); return { ok: true as const }; } };
+      const screen = await renderScreen(<PluginSurfaceDestinationNavigationBindingProvider binding={navigation}><DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={scope.accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={rollback}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} /></PluginSurfaceDestinationNavigationBindingProvider>);
+      const actionId = 'project-deployments.receipt.outcome.failed.action';
+      await act(async () => { await waitForTestEvent(screen.subscribe,
+        () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
+      const offered = () => screen.findAllByType(AgentActionButton);
+      if (choice === 'unavailable') {
+        // While the catalog reads, the default Investigate keeps its place, pending (R10 D7).
+        expect(screen.findByTestId('investigation.agentActions.loading-action')).toBeNull();
+        expect(offered().map(button => button.props.pending)).toEqual([true]);
+        await act(async () => { answerRecords(); });
+        await act(async () => { await waitForTestEvent(screen.subscribe, () => offered()[0]?.props.launchMode, mode => mode === 'start'); });
+        const [investigate] = offered();
+        expect(investigate?.props).toMatchObject({ title: 'Investigate', launchMode: 'start' });
+        // A shared receipt supplies evidence; the catalog belongs to its viewer,
+        // rather than inheriting the deployment controller as an execution target.
+        expect(triage.catalogContexts).toEqual([{ accountId: scope.accountId, target: undefined }]);
+        const fix = investigate?.props.groups?.flatMap((group: { items: ReadonlyArray<{ label: string; onPress?: () => void }> }) => group.items).find((item: { label: string; onPress?: () => void }) => item.label === 'Fix this deploy');
+        if (!fix) throw new Error('Expected the configured Fix this deploy record in the menu');
+        await act(async () => { await controller.refreshDemanded(); });
+        await act(async () => { offered()[0]?.props.onSelectDestination?.(fix.id); });
+        await act(async () => { await waitForTestEvent(screen.subscribe, () => triage.runs.length, count => count === 1); });
+        const subject = { kind: 'deploymentReceipt', serverId, environmentId: detail.environment.id, deploymentId: receipt.deployment.id };
+        expect(triage.runs).toEqual([expect.objectContaining({ handoff: expect.objectContaining({
+          configuredActionId: 'deployments.fix-deploy', delivery: 'compose',
+          context: { kind: 'failure', subject }, evidence: [{ kind: 'failure', subject }] }) })]);
+        expect(observed).toBeUndefined();
+        // Edit action… opens the ONE actions editor (Triage's page) on the record pressed, never a page-local copy.
+        await act(async () => { offered()[0]?.props.onEdit?.(); });
+        expect(editorOpens).toEqual([{ destination: { pluginId: 'happier.triage', localId: 'triage' },
+          input: { v: 1, kind: 'actionEditor', actionId: 'investigate' }, subPath: '' }]);
+        return;
+      }
+      const { Modal } = await import('@/modal');
+      vi.mocked(Modal.alert).mockClear();
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(actionId), value => value !== null); });
+      // The native remedy can run without a configured agent.
+      expect(offered()).toHaveLength(0);
+      expect(triage.runs).toEqual([]);
+      await screen.pressByTestIdAsync(actionId);
+      if (policy === 'ask') {
+        expect(observed).toBeUndefined();
+        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
+        expect(buttons).toHaveLength(3);
+        const button = choice === 'cancel' ? buttons?.find(button => button.style === 'cancel')
+          : buttons?.find(button => choice === 'restore' ? /backup/i.test(button.text) : /code only/i.test(button.text));
+        expect(button).toBeDefined();
+        await act(async () => { button?.onPress?.(); });
+      }
+      if (choice === 'cancel') {
+        expect(observed).toBeUndefined();
+        expect(homes.requestsFor('/v1/actions/deployments.rollback')).toHaveLength(0);
+      } else {
+        let result: unknown;
+        await act(async () => { result = await completion; });
+        expect(observed, JSON.stringify(result)).toMatchObject({ environmentId: detail.environment.id, deploymentId: incumbent.deployment.id,
+          ...(choice === 'restore' ? { restoreBackupId: snapshotId } : {}) });
+        if (choice === 'code') expect(observed).not.toHaveProperty('restoreBackupId');
+        expect(homes.requestsFor('/v1/actions/deployments.rollback')).toHaveLength(1);
+      }
+    } finally {
+      answerRecords();
+      await installed?.dispose();
+      await connection?.dispose();
+      await act(async () => { controller.retire(); account.dispose(); });
+    }
+  });
+
+  it('starts useDeploymentNoticeHeaders as soon as a failed receipt settles, overlapping pending environment and history reads', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const noticeHeadersModule = await import('@/hooks/inbox/useDeploymentNoticeHeaders');
+    const noticeSpy = vi.spyOn(noticeHeadersModule, 'useDeploymentNoticeHeaders');
+    const homeId = `srv_${'b'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Notice overlap', serverUrl: 'https://receipt-notice-overlap.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: { ...base.content, machines: ['machine-a'], steps: [], machineResults: [] },
+    });
+    const pendingEnvironment = createDeferred<{ ok: true; value: typeof environment }>();
+    const pendingHistory = createDeferred<{ ok: true; value: { ok: true; items: []; nextCursor: null } }>();
+    const scope = { serverId: homeId, accountId, projectSourceId: 'source-app' };
+    const controller = createDeploymentReadControllerV1({
+      scope,
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: () => pendingEnvironment.promise,
+        listHistory: () => pendingHistory.promise,
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      },
+    });
+    try {
+      const screen = await renderScreen(
+        <DeploymentReceiptDetail
+          controller={controller}
+          environmentId={environment.environment.id}
+          deploymentId={receipt.deployment.id}
+          environmentName="Production"
+          demand={{ mounted: true, visible: true, focused: true }}
+          accountId={accountId}
+          serverId={serverId}
+          readLogs={null}
+          onBack={() => {}}
+          rollback={null}
+          cancel={null}
+          deploy={null}
+          phone={false}
+          linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }}
+          onOpenReceipt={() => {}}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(noticeSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ serverId: homeId, accountId }),
+            environment.environment.id,
+            true,
+            receipt.deployment.id,
+          );
+        });
+        // Both environment and history are still pending; notice headers already started.
+        const activeCallsBeforeSettle = noticeSpy.mock.calls.filter(call => call[2] === true).length;
+        expect(activeCallsBeforeSettle).toBeGreaterThan(0);
+
+        noticeSpy.mockClear();
+        await act(async () => {
+          pendingEnvironment.resolve({ ok: true, value: environment });
+          pendingHistory.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } });
+        });
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('project-deployments.receipt.header')).not.toBeNull();
+        });
+        // DeploymentNoticeRecoveryBody must not issue a second active read when notices are preloaded.
+        const bodyCallsWithNullScope = noticeSpy.mock.calls.filter(call => call[0] === null && call[2] === false);
+        expect(bodyCallsWithNullScope.length).toBeGreaterThan(0);
+      } finally {
+        pendingEnvironment.resolve({ ok: true, value: environment });
+        pendingHistory.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } });
+        await screen.unmount();
+      }
+    } finally {
+      noticeSpy.mockRestore();
+      controller.retire();
+    }
+  });
+
+  it('offers Deploy again for a settled failed own-server stored Compose receipt and retries its exact stored revision', async () => {
+    const { t } = await import('@/text');
+    const homeId = `srv_${'c'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Stored Retry', serverUrl: 'https://receipt-stored-retry.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const storedDefinition = {
+      kind: 'stored' as const,
+      contentRevision: 1,
+      composeDigest: `sha256:${'1'.repeat(64)}`,
+      document: 'services:\n  web:\n    image: nginx:alpine\n',
+      profiles: [],
+      services: ['web'],
+    };
+    const baseEnvironment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const environment = {
+      ...baseEnvironment,
+      content: { ...baseEnvironment.content, definition: storedDefinition },
+    };
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: DeploymentOwnServerContentV1Schema.parse({
+        ...base.content,
+        sourceIntent: storedDefinition,
+        failure: { code: 'native_health_check_failed', phase: 'observe' },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>()
+      .mockResolvedValue({ ok: false, error: 'deployment_conflict' });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production copy" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      const actionId = 'project-deployments.receipt.outcome.failed.action';
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(actionId), value => value !== null); });
+      expect(screen.getTextContent()).toContain(t('projects.deployments.deployAgain'));
+      await screen.pressByTestIdAsync(actionId);
+      expect(deploy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        environmentId: environment.environment.id,
+        targetLinkId: environment.targetLinks[0]!.targetLink.id,
+        sourceIntent: storedDefinition,
+      }));
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+
+  it('omits Deploy again for a settled failed stored Compose receipt when the viewer lacks deploy capability', async () => {
+    const { t } = await import('@/text');
+    const homeId = `srv_${'d'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Stored No Deploy', serverUrl: 'https://receipt-stored-no-deploy.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const storedDefinition = {
+      kind: 'stored' as const,
+      contentRevision: 1,
+      composeDigest: `sha256:${'2'.repeat(64)}`,
+      document: 'services:\n  web:\n    image: nginx:alpine\n',
+      profiles: [],
+      services: ['web'],
+    };
+    const baseEnvironment = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({
+        serverId: homeId,
+        capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false, manageBindings: false, manageTargets: false, delete: false },
+      }),
+    });
+    const environment = {
+      ...baseEnvironment,
+      content: { ...baseEnvironment.content, definition: storedDefinition },
+    };
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: DeploymentOwnServerContentV1Schema.parse({
+        ...base.content,
+        sourceIntent: storedDefinition,
+        failure: { code: 'native_health_check_failed', phase: 'observe' },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>();
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production copy" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
+      expect(screen.findByTestId('project-deployments.receipt.outcome.failed.action')).toBeNull();
+      expect(screen.findByTestId('project-deployments.receipt.deployAgain')).toBeNull();
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.deployAgain'));
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+});

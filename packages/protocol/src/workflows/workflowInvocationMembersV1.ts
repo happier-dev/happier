@@ -1,6 +1,7 @@
 import type { WorkflowInvocationBindingRowV1 } from './workflowInvocationStructureV1.js';
 import type { WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 
 /** Resolve the root slot, including checkpoints retained before root replacement. */
 export async function readWorkflowInvocationRootV1<T extends WorkflowInvocationBindingRowV1>(params: Readonly<{
@@ -81,39 +82,61 @@ export async function readWorkflowCurrentInvocationAncestryV1<T extends Workflow
 export async function readWorkflowInvocationMembersV1<T>(params: Readonly<{
   parentRecordIds: readonly string[];
   memberOrdinal?: string;
-  readParent: (id: string) => Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readChildren: (parentRecordIds: string[]) => Promise<readonly T[]>;
-  indexOf: (row: T) => WorkflowRunInvocationIndexV1;
-}>): Promise<ReadonlyMap<string, readonly T[]>> {
-  const selections = new Map([...new Set(params.parentRecordIds)].map(id => [id, new Map<string, T>()]));
+  indexOf: (row: T) => Pick<WorkflowRunInvocationIndexV1, 'id' | 'parentRecordId' | 'memberOrdinal' | 'attempt'>;
+}> & (
+  | Readonly<{ readParent: (id: string) => Promise<WorkflowInvocationBindingRowV1 | undefined>; readPreviousParents?: never }>
+  /** Metadata-only readers resolve admitted predecessor links in one batch. */
+  | Readonly<{ readPreviousParents: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | undefined>>; readParent?: never }>
+)): Promise<ReadonlyMap<string, readonly T[]>> {
+  type IndexedMember = Readonly<{ row: T; attempt: bigint; ordinal: bigint }>;
+  const selections = new Map([...new Set(params.parentRecordIds)].map(id => [id, new Map<string, IndexedMember>()]));
   let pending = [...selections].map(([id, members]) => ({ id, members, seen: new Set<string>() }));
   while (pending.length) {
     const parentIds = [...new Set(pending.map(parent => parent.id))];
-    const slots = new Map(parentIds.map(id => [id, new Map<string, T>()]));
+    const slots = new Map(parentIds.map(id => [id, new Map<string, IndexedMember>()]));
     for (const row of await params.readChildren(parentIds)) {
       const index = params.indexOf(row);
       const members = index.parentRecordId === null ? undefined : slots.get(index.parentRecordId);
       if (!members || (params.memberOrdinal !== undefined && index.memberOrdinal !== params.memberOrdinal)) {
-        throw new Error('workflow_member_selection_invalid');
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', error: 'workflow_member_selection_invalid' });
       }
+      const attempt = BigInt(index.attempt);
       const previous = members.get(index.memberOrdinal);
-      if (!previous || BigInt(index.attempt) > BigInt(params.indexOf(previous).attempt)) members.set(index.memberOrdinal, row);
+      if (!previous || attempt > previous.attempt) {
+        members.set(index.memberOrdinal, { row, attempt, ordinal: BigInt(index.memberOrdinal) });
+      }
     }
+    const previousParents = params.readPreviousParents
+      ? await params.readPreviousParents(parentIds) : undefined;
+    const parentReads = previousParents
+      ? undefined
+      : new Map<string, Promise<WorkflowInvocationBindingRowV1 | undefined>>();
+    const readParentOnce = (id: string) => {
+      let existing = parentReads!.get(id);
+      if (!existing) {
+        existing = params.readParent!(id);
+        parentReads!.set(id, existing);
+      }
+      return existing;
+    };
     const next = await Promise.all(pending.map(async state => {
-      if (state.seen.has(state.id)) throw new Error('workflow_member_ancestry_invalid');
+      if (state.seen.has(state.id)) throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', error: 'workflow_member_ancestry_invalid' });
       state.seen.add(state.id);
-      for (const [ordinal, row] of slots.get(state.id)!) if (!state.members.has(ordinal)) state.members.set(ordinal, row);
+      for (const [ordinal, entry] of slots.get(state.id)!) if (!state.members.has(ordinal)) state.members.set(ordinal, entry);
       // An exact selected slot needs no older history or parent content.
       if (params.memberOrdinal !== undefined && state.members.has(params.memberOrdinal)) return undefined;
-      const parent = await params.readParent(state.id);
-      if (!parent || parent.index.id !== state.id) throw new Error('workflow_parent_invocation_missing');
+      if (previousParents) {
+        const previousId = previousParents.get(state.id);
+        return previousId ? { ...state, id: previousId } : undefined;
+      }
+      const parent = await readParentOnce(state.id);
+      if (!parent || parent.index.id !== state.id) throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', error: 'workflow_parent_invocation_missing' });
       return parent.progress.previousAttemptRecordId ? { ...state, id: parent.progress.previousAttemptRecordId } : undefined;
     }));
     pending = next.filter(state => state !== undefined);
   }
-  return new Map([...selections].map(([id, members]) => [id, [...members.values()].sort((left, right) => {
-    const a = BigInt(params.indexOf(left).memberOrdinal);
-    const b = BigInt(params.indexOf(right).memberOrdinal);
-    return a < b ? -1 : a > b ? 1 : 0;
-  })]));
+  return new Map([...selections].map(([id, members]) => [id, [...members.values()].sort((left, right) =>
+    left.ordinal < right.ordinal ? -1 : left.ordinal > right.ordinal ? 1 : 0,
+  ).map(entry => entry.row)]));
 }

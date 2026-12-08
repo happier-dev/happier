@@ -1,14 +1,14 @@
-import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
+import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import {
+    presentSessionAwarenessNowLineV1,
     presentSessionAwarenessV1,
     type SessionAwarenessPresentationV1,
 } from '@/utils/sessions/sessionUtils';
 
 import type { SessionScmSummary } from '@/components/sessions/sourceControl/status/statusSummary';
-import type { SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
 import type { SessionAgentPlan } from '../plan/sessionAgentPlan';
 import type { SessionCompanionDensity } from '../state/sessionCompanionPreference';
 import type { SessionRecap } from './sessionRecap';
@@ -95,25 +95,30 @@ export type SessionSummaryInput = Readonly<{
     usage: SessionSummaryUsageFacts | null;
     /** `resolveSessionRecap` output: the latest synopsis, else the latest worker update headline. */
     recap?: SessionRecap | null;
-    /** The shared pending-permission projection (`listSessionPendingPermissions`). */
-    pendingPermissions?: readonly SessionPendingPermission[];
-    /** Canonical pending questions and Action confirmations, with their native answer controls. */
+    /**
+     * Pending permission requests this viewer can answer now, as the request owner decided
+     * (`isTranscriptPendingRequestAnswerable`, the same verdict the chat tray and Inbox consume).
+     */
+    pendingPermissions?: readonly SessionPendingRequest[];
+    /** Canonical pending questions and Action confirmations this viewer can answer now. */
     pendingUserActions?: readonly SessionPendingRequest[];
     /** The agent's Plan (`projectSessionAgentPlan`), for "step N of M". */
     plan?: SessionAgentPlan | null;
     /** When the running turn was observed to start; `null` when not known. */
     turnStartedAtMs?: number | null;
+    /** The live row's last runtime observation (`activeAt`): when retained facts were last current. */
+    lastObservedAtMs?: number | null;
 }>;
 
-/** The one ask the hero shows with its answers; the rest are counted. */
+/** The one ask the hero shows through the shared prompt card; the rest are counted. */
 export type SessionSummaryNeedsYou = Readonly<{
-    request: SessionPendingPermission | SessionPendingRequest;
+    request: SessionPendingRequest;
     moreCount: number;
 }>;
 
 /** The three glanceable facts (lab CA); each opens its existing owner. */
 export type SessionSummaryFact =
-    | Readonly<{ kind: 'subagents'; live: number; total: number; destination: 'workTab' }>
+    | Readonly<{ kind: 'runningWork'; count: number; destination: 'workTab' }>
     | Readonly<{ kind: 'changes'; count: number; destination: 'git' }>
     | Readonly<{ kind: 'context'; percent: number; stale: boolean; destination: 'usage' }>;
 
@@ -131,6 +136,8 @@ export type SessionSummaryCardModel = Readonly<{
     status: SessionAwarenessPresentationV1 | null;
     /** Lane 09A's freshness, softened once in presentation; values are never zeroed. */
     stale: boolean;
+    /** When the retained facts were last current, for the freshness line's "As of"; `null` when unknown. */
+    asOfMs?: number | null;
     /** Lane 09A's own admission that it could not see everything it describes. */
     availability: SessionAwarenessProjectionV1['availability'];
     /** Canonical content-readability reason; presentation owns only its label. */
@@ -140,8 +147,9 @@ export type SessionSummaryCardModel = Readonly<{
     needsYou: SessionSummaryNeedsYou | null;
     /** What the status timer counts from: the ask, else the running turn. */
     sinceMs: number | null;
-    /** The Plan step the agent is on (or about to take), as N of M. */
-    progress: Readonly<{ step: number; total: number }> | null;
+    statusProgress?: SessionAwarenessProjectionV1['progress'];
+    nowLine?: SessionAwarenessProjectionV1['nowLine'];
+    statusReasonSetAt?: SessionAwarenessProjectionV1['statusReasonSetAt'];
     /** The agent's Plan itself, for the separate built-in Plan item. */
     plan: SessionAgentPlan | null;
     facts: readonly SessionSummaryFact[];
@@ -237,24 +245,25 @@ export function projectSessionSummaryCard(input: SessionSummaryInput): SessionSu
     }
 
     const needsYou = resolveNeedsYou(input.pendingPermissions ?? [], input.pendingUserActions ?? []);
-    const plan = input.plan ?? null;
-    const step = plan ? (plan.currentStep ?? plan.nextStep) : null;
     return Object.freeze({
         needsYou,
-        sinceMs: needsYou
-            ? ('requestId' in needsYou.request ? needsYou.request.createdAtMs ?? null : needsYou.request.createdAt)
-            : input.turnStartedAtMs ?? null,
-        progress: plan && step !== null ? Object.freeze({ step, total: plan.total }) : null,
-        plan,
-        facts: resolveFacts(rows),
+        sinceMs: needsYou ? needsYou.request.createdAt : input.turnStartedAtMs ?? null,
+        ...(input.awareness.progress ? { statusProgress: input.awareness.progress } : {}),
+        ...(input.awareness.nowLine ? { nowLine: presentSessionAwarenessNowLineV1(input.awareness) } : {}),
+        ...(input.awareness.statusReasonSetAt ? { statusReasonSetAt: input.awareness.statusReasonSetAt } : {}),
+        plan: input.plan ?? null,
+        facts: resolveFacts(rows, input.awareness.runningWorkCount ?? 0),
         scope: 'exact',
         title: input.awareness.title ?? null,
         agentLabel: input.agentLabel,
         agentId: input.agentId ?? null,
-        status: presentSessionAwarenessV1({ ...input.awareness, viewer: input.viewer }, {
-            disconnectedTextMode: 'offline',
-        }),
+        // A disconnected Session is not an offline Machine: Machine reachability is its own
+        // owner and the freshness line names it, so the status never says "Offline" here.
+        status: presentSessionAwarenessV1({ ...input.awareness, viewer: input.viewer }),
         stale: input.awareness.freshness !== 'live',
+        // Only a behind Summary renders the time; a live one carries no clock (a heartbeat is not a fact).
+        asOfMs: input.awareness.freshness !== 'live' && typeof input.lastObservedAtMs === 'number' && input.lastObservedAtMs > 0
+            ? input.lastObservedAtMs : null,
         availability: input.awareness.availability,
         encryption: input.awareness.encryption,
         identityDestination: 'sessionInfo',
@@ -263,24 +272,21 @@ export function projectSessionSummaryCard(input: SessionSummaryInput): SessionSu
 }
 
 function resolveNeedsYou(
-    permissions: readonly SessionPendingPermission[],
+    permissions: readonly SessionPendingRequest[],
     userActions: readonly SessionPendingRequest[],
 ): SessionSummaryNeedsYou | null {
-    const pending = [
-        ...permissions.map((request) => ({ id: request.requestId, createdAt: request.createdAtMs ?? null, request })),
-        ...userActions.map((request) => ({ id: request.id, createdAt: request.createdAt, request })),
-    ];
+    const pending = [...permissions, ...userActions].map((request) => ({ id: request.id, createdAt: request.createdAt, request }));
     const oldest = selectOldestPendingRequest(pending);
     return oldest ? Object.freeze({ request: oldest.request, moreCount: pending.length - 1 }) : null;
 }
 
-/** The fact cells are the compact form of the activity, workspace and usage rows. */
-function resolveFacts(rows: readonly SessionSummaryRow[]): readonly SessionSummaryFact[] {
+/** Shows the awareness running total alongside the compact workspace and usage facts. */
+function resolveFacts(rows: readonly SessionSummaryRow[], runningWorkCount: number): readonly SessionSummaryFact[] {
     const facts: SessionSummaryFact[] = [];
+    if (runningWorkCount > 0) {
+        facts.push(Object.freeze({ kind: 'runningWork', count: runningWorkCount, destination: 'workTab' }));
+    }
     for (const row of rows) {
-        if (row.kind === 'activity' && row.totalCount > 0) {
-            facts.push(Object.freeze({ kind: 'subagents', live: row.liveCount, total: row.totalCount, destination: 'workTab' }));
-        }
         if (row.kind === 'workspace' && row.changedFiles !== null && row.changedFiles > 0) {
             facts.push(Object.freeze({ kind: 'changes', count: row.changedFiles, destination: 'git' }));
         }

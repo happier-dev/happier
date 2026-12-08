@@ -9,11 +9,13 @@ import {
     type SelectionListStep,
 } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
+import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import { t } from '@/text';
+import { HappierListDetailLayout } from '@happier-dev/plugin-ui/presentation';
 
 import { CommandMenuSurface } from './CommandMenuSurface';
 import { CommandMenuRow } from './CommandMenuRow';
-import type { CommandMenuItem, CommandMenuProps } from './commandMenuTypes';
+import type { CommandMenuItem, CommandMenuPreview, CommandMenuProps } from './commandMenuTypes';
 import { COMMAND_MENU_ROOT_STEP_ID } from './commandMenuAccessibility';
 
 const DEFAULT_MAX_HEIGHT = 280;
@@ -97,8 +99,9 @@ export const CommandMenu = React.memo((props: CommandMenuProps) => {
             kind: 'static' as const,
             id: g.group ?? `section-${index}`,
             title: g.group,
+            // Default `auto`: a group past the SelectionList threshold (a bare `@` Recent group lists every
+            // Session of the Home) mounts a viewport of rows; ordinary menus stay plain-mapped.
             options: g.options,
-            virtualization: 'never' as const,
         }))];
     }, [items, testID, props.leadingEmptyGroup]);
 
@@ -156,6 +159,7 @@ export const CommandMenu = React.memo((props: CommandMenuProps) => {
             onRequestClose={onRequestClose}
             preserveHostFocus={props.preserveHostFocus}
             matchAnchorWidth={props.matchAnchorWidth}
+            centerOnAnchorMaxWidth={props.centerOnAnchorMaxWidth}
             fillHeight={props.fillHeight}
             phoneSheetTitle={props.phoneSheetTitle}
             header={props.header}
@@ -163,7 +167,7 @@ export const CommandMenu = React.memo((props: CommandMenuProps) => {
             testID={testID ? `${testID}:surface` : undefined}
         >
             <View style={props.fillHeight ? emptyStyles.bodyFill : emptyStyles.body}>
-            <View style={emptyStyles.list}>
+            <CommandMenuPreviewSplit preview={props.preview} testID={testID}>
             {items.length === 0 && props.emptyState != null ? (
                 // A held frame centres a pane-sized empty state in the room the rows would take; a line stays under the header.
                 <View style={props.fillHeight ? (props.emptyStateAlign === 'start' ? emptyStyles.emptyFillStart : emptyStyles.emptyFill) : undefined}>{props.emptyState}</View>
@@ -190,12 +194,43 @@ export const CommandMenu = React.memo((props: CommandMenuProps) => {
                     fillAvailableSpace={props.fillHeight}
                 />
             )}
-            </View>
-            {props.preview}
+            </CommandMenuPreviewSplit>
             </View>
         </CommandMenuSurface>
     );
 });
+
+/**
+ * The list alone, or the list and its preview in the shared resizable list/detail split: the divider is the
+ * shared handle, and the list's width is the device-local rail preference every split remembers.
+ */
+function CommandMenuPreviewSplit(props: Readonly<{ preview?: CommandMenuPreview; testID?: string; children: React.ReactNode }>) {
+    if (!props.preview) return <View style={emptyStyles.list}>{props.children}</View>;
+    return <CommandMenuResizablePreview preview={props.preview} testID={props.testID}>{props.children}</CommandMenuResizablePreview>;
+}
+
+function CommandMenuResizablePreview(props: Readonly<{ preview: CommandMenuPreview; testID?: string; children: React.ReactNode }>) {
+    const railWidth = useCollectionRailWidth(props.preview.resizeKey);
+    return (
+        <HappierListDetailLayout
+            testID={props.testID ? `${props.testID}:split` : undefined}
+            minListWidth={props.preview.minListWidthPx}
+            minDetailWidth={props.preview.minPreviewWidthPx}
+            preferredListRatio={props.preview.preferredListRatio}
+            listWidthPx={railWidth.widthPx}
+            onListWidthCommit={railWidth.commit}
+            onListWidthReset={railWidth.reset}
+            labels={{
+                resize: t('ui.resizableDockedPane.resizeA11y'),
+                resizeHint: t('ui.resizableDockedPane.resizeHint'),
+                resizeValue: (px) => t('ui.resizableDockedPane.resizeValue', { px }),
+            }}
+            stackedPane="list"
+            list={props.children}
+            detail={props.preview.content}
+        />
+    );
+}
 
 const emptyStyles = StyleSheet.create((theme) => ({
     body: { flexDirection: 'row', minHeight: 0, flexShrink: 1 },

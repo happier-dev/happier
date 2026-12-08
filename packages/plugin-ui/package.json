@@ -20,6 +20,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./actionSettlement": {
+      "happier-source": "./src/actionSettlement/index.ts",
+      "types": "./dist/actionSettlement/index.d.ts",
+      "default": "./dist/actionSettlement/index.js"
+    },
     "./components": {
       "happier-source": "./src/components/index.ts",
       "types": "./dist/components/index.d.ts",
@@ -40,6 +45,11 @@
       "types": "./dist/presentation/index.d.ts",
       "default": "./dist/presentation/index.js"
     },
+    "./presentation/codeEditor": {
+      "happier-source": "./src/presentation/content/CodeEditor.ts",
+      "types": "./dist/presentation/content/CodeEditor.d.ts",
+      "default": "./dist/presentation/content/CodeEditor.js"
+    },
     "./presentation/formatBytes": {
       "happier-source": "./src/presentation/data/formatBytes.ts",
       "types": "./dist/presentation/data/formatBytes.d.ts",
@@ -54,6 +64,16 @@
       "happier-source": "./src/presentation/layout/pageMetrics.ts",
       "types": "./dist/presentation/layout/pageMetrics.d.ts",
       "default": "./dist/presentation/layout/pageMetrics.js"
+    },
+    "./presentation/controlMetrics": {
+      "happier-source": "./src/presentation/controlMetrics.ts",
+      "types": "./dist/presentation/controlMetrics.d.ts",
+      "default": "./dist/presentation/controlMetrics.js"
+    },
+    "./databaseWorkbench": {
+      "happier-source": "./src/databaseWorkbench/index.ts",
+      "types": "./dist/databaseWorkbench/index.d.ts",
+      "default": "./dist/databaseWorkbench/index.js"
     },
     "./declarative": {
       "happier-source": "./src/declarative/index.ts",
@@ -80,9 +100,7 @@
     "dist",
     "package.json",
     "README.md",
-    "API.md",
-    "api-surface.json",
-    "api-declarations.md"
+    "API.md"
   ],
   "happier": {
     "publicSdkRelease": {
@@ -116,18 +134,14 @@
     "api-declarations": "pnpm --silent run api-governance",
     "check:api-declarations": "pnpm --silent run check:api-governance"
   },
-  "bundledDependencies": [
-    "@happier-dev/protocol"
-  ],
   "dependencies": {
-    "@happier-dev/plugin-sdk": "0.0.0",
-    "@happier-dev/protocol": "0.0.0"
+    "@happier-dev/plugin-sdk": "0.0.0"
   },
   "peerDependencies": {
-    "react": "19.2.0",
+    "react": "^19.2.0",
     "react-dom": ">=19.2.0",
     "react-native": ">=0.79.0",
-    "react-native-svg": "15.15.3"
+    "react-native-svg": "^15.15.3"
   },
   "peerDependenciesMeta": {
     "react-dom": {
@@ -135,9 +149,13 @@
     },
     "react-native": {
       "optional": true
+    },
+    "react-native-svg": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@happier-dev/protocol": "0.0.0",
     "@types/react": "~19.2.10",
     "@types/react-dom": "~19.1.7",
     "@types/react-test-renderer": "^19.1.0",

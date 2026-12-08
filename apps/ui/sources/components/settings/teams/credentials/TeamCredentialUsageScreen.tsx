@@ -1,46 +1,75 @@
 import * as React from 'react';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type {
-    TeamCredentialUsageBreakdownDimensionV1,
     TeamCredentialUsageLimitV1,
     TeamCredentialUsageQueryInputV1,
+    TeamCredentialUsageQueryResultV1,
 } from '@happier-dev/protocol/teams';
 
-import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { UsageDailyChart, UsagePeriodSummaryBody, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { usageSeriesFrame, usageSeriesTooltip, usageSeriesValueFormatter, useUsageSeriesMotion, usageVolumeLens } from '@/components/settings/usage/usageSeriesPresentation';
+import { UsageFilterBar } from '@/components/settings/usage/UsageFilterBar';
+import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
+import {
+    usageAxisTicks,
+    usageDailyBarGeometry,
+    usageSeriesValueFormatters,
+    usageVolumeSeries,
+    useUsageSeriesLens,
+    useUsageSeriesMotion,
+} from '@/components/settings/usage/usageSeriesPresentation';
+import { useUsageDailyChartShape } from '@/components/settings/usage/widgets/UsageDailyWidget';
+import { useUsageChartDetails } from '@/components/settings/usage/widgets/usageMountedControls';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useTeamCredentialUsage, useTeamCredentialUsageWriteRefresh } from '@/hooks/teams/useTeamCredentialResources';
+import { useTeamCredentialUsage, useTeamCredentialUsageWriteRefresh, type TeamCredentialUsageReadOrigin } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { TeamCredentialRecipientQuotaRows } from './TeamCredentialRecipientQuotaRows';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
+import { teamCredentialExternalApiKeyLabelBinding } from '@/sync/ops/teams/teamCredentialLabels';
+import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import {
     resolveAvailableCostModes,
-    resolveDisplayCost,
+    resolveAnalyticsCost,
     type UsageCostMode,
+    type UsageTrendPoint,
 } from '@/sync/api/account/usageAnalytics';
 import {
     getUsagePeriodDefinition,
-    resolveUsagePeriodStartTimeSeconds,
     USAGE_PERIODS,
     type UsagePeriod,
 } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import {
-    credentialFailureMessage,
+    presentCredentialReadFailure,
     formatLimitResetUtc,
     limitMetricLabel,
     limitPeriodLabel,
@@ -53,7 +82,15 @@ import {
     usageRequestMetricLabel,
 } from './teamCredentialPresentation';
 import { exportTeamCredentialUsageCsv } from './teamCredentialUsageExport';
-import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
+import {
+    contiguousTeamCredentialUsageBuckets,
+    teamCredentialUsageCaveat,
+    teamCredentialUsageCost,
+    teamCredentialUsageTokens,
+} from './teamCredentialUsagePresentation';
+import { useTeamCredentialResourceView, type TeamCredentialResourceView } from './useTeamCredentialResourceView';
+
+type UsageSubject = NonNullable<TeamCredentialUsageQueryInputV1['subject']>;
 
 /**
  * Labels for the metrics the shared usage chart can draw. Request points are
@@ -64,6 +101,8 @@ function metricLabel(metric: UsageVolumeMetric): string {
     if (metric === 'requests') return t('teams.credentials.limits.metric.requests');
     return metric === 'tokens' ? t('usage.tokens') : t('usage.cost');
 }
+
+const EMPTY_SCOPE_FILTERS: readonly never[] = [];
 
 const COST_MODE_LABEL_KEYS = {
     auto: 'usage.auto',
@@ -79,23 +118,16 @@ const COST_MODE_LABEL_KEYS = {
  * both.
  */
 function costProvenanceLabel(
-    cost: Readonly<{ reportedUsd: number; estimatedUsd: number }>,
+    cost: Readonly<{ reportedUsd: number | null; estimatedUsd: number | null }>,
     mode: UsageCostMode,
 ): string | undefined {
     if (mode !== 'auto') return t(COST_MODE_LABEL_KEYS[mode]);
-    if (cost.reportedUsd > 0 && cost.estimatedUsd > 0) {
+    if (cost.reportedUsd !== null && cost.reportedUsd > 0 && cost.estimatedUsd !== null && cost.estimatedUsd > 0) {
         return `${t('usage.reported')} + ${t('usage.estimated')}`;
     }
-    if (cost.reportedUsd > 0) return t('usage.reported');
-    if (cost.estimatedUsd > 0) return t('usage.estimated');
+    if (cost.reportedUsd !== null && cost.reportedUsd > 0) return t('usage.reported');
+    if (cost.estimatedUsd !== null && cost.estimatedUsd > 0) return t('usage.estimated');
     return undefined;
-}
-
-/** A bucket's full date for exact values and Details, where the axis label may shorten it. */
-function seriesBucketDate(timestampSeconds: number, period: UsagePeriod): string {
-    const hourly = getUsagePeriodDefinition(period).granularity === 'hour';
-    return formatWithCachedDateTimeFormatter(new Date(timestampSeconds * 1000), undefined,
-        hourly ? { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 function seriesBucketLabel(timestampSeconds: number, period: UsagePeriod): string {
@@ -128,129 +160,220 @@ function seriesBucketLabel(timestampSeconds: number, period: UsagePeriod): strin
  * quietly folded into them.
  */
 const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
-    context: TeamSectionContext;
-    resourceId: string;
+    scope: ServerAccountScope;
+    address: TeamAddress | null;
+    target: Pick<TeamCredentialUsageQueryInputV1, 'resourceId' | 'subject'>;
+    view?: TeamCredentialResourceView;
+    featureEnabled: boolean;
+    displayName: string;
 }>) {
-    const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId });
-    const resource = view.resource;
-    const catalogResource = view.catalogResource;
+    const { scope, address, target, view, featureEnabled } = props;
+    const readFailureAction = useTeamReadFailureAction(address ?? undefined);
+    const resource = view?.resource ?? null;
+    const catalogResource = view?.catalogResource ?? null;
+    const aggregate = target.subject !== undefined;
 
-    const { theme } = useUnistyles();
-    const [period, setPeriod] = React.useState<UsagePeriod>('30days');
     const [metric, setMetric] = React.useState<UsageVolumeMetric>('tokens');
-    const [breakdown, setBreakdown] = React.useState<TeamCredentialUsageBreakdownDimensionV1 | null>(null);
     const [breakdownOpen, setBreakdownOpen] = React.useState(false);
-    // The same cost modes the personal usage dashboard offers. The Home resolves
-    // the effective cost under the chosen mode, so the request, its cursor and
-    // any export all carry it.
-    const [costMode, setCostMode] = React.useState<UsageCostMode>('auto');
-    const [showSeriesList, setShowSeriesList] = React.useState(false);
     const [exportBusy, setExportBusy] = React.useState(false);
     const [exportNotice, setExportNotice] = React.useState<string | null>(null);
-    // The end stays stable between refreshes, but a refresh — explicit, or woken
-    // by the Home recording usage for this resource — always moves it to the
-    // current instant instead of pinning the route's mount time.
-    const [nowMs, setNowMs] = React.useState(() => Date.now());
-
-    const range = React.useMemo(() => Object.freeze({
-        startMs: resolveUsagePeriodStartTimeSeconds(period, nowMs) * 1000,
-        endMs: nowMs,
-        granularity: getUsagePeriodDefinition(period).granularity,
-    }), [nowMs, period]);
-
-    const input = React.useMemo<TeamCredentialUsageQueryInputV1>(() => ({
-        resourceId,
-        startMs: range.startMs,
-        endMs: range.endMs,
-        granularity: range.granularity,
-        costMode,
-        ...(breakdown === null ? {} : { breakdown }),
-    }), [breakdown, costMode, range, resourceId]);
 
     // A Group or member allowance names who it governs. Both rosters belong to
     // the same authority that may read these rules at all, and neither is read
     // for a recipient, who sees only their own remaining amount.
     const administersLimits = resource?.capabilities.manageLimits === true;
     const groupsRoster = useTeamGroups({
-        scope: context.scope,
-        address: context.address,
+        scope,
+        address,
         archived: 'active',
         enabled: administersLimits,
     });
     const membersRoster = useTeamMembersRoster({
-        scope: context.scope,
-        address: context.address,
+        scope,
+        address,
         filter: 'all',
         enabled: administersLimits,
     });
+    const groupDisplayNames = useTeamGroupDisplayNames({ scope, groups: groupsRoster.rows });
     const resolveLimitSubjectName = React.useCallback((limit: TeamCredentialUsageLimitV1): string | null => {
         if (limit.subjectKind === 'team_group') {
-            return groupsRoster.rows.find((row) => row.id === limit.subjectId)?.name ?? null;
+            return groupDisplayNames.get(limit.subjectId) ?? null;
         }
         if (limit.subjectKind === 'team_member') {
             const membership = membersRoster.rows.find((row) => row.accountId === limit.subjectId);
             return membership ? formatAccountDisplayName(membership.account) ?? null : null;
         }
         return null;
-    }, [groupsRoster.rows, membersRoster.rows]);
+    }, [groupDisplayNames, membersRoster.rows]);
 
     // Usage is read only once this route is open and the resource exists;
     // the list projection never opens it per row.
-    const usageEnabled = view.featureEnabled && (resource !== null || catalogResource !== null);
+    const usageEnabled = featureEnabled && (aggregate || resource !== null || catalogResource !== null);
     const usage = useTeamCredentialUsage({
-        scope: context.scope,
-        input,
+        scope,
+        target,
         resourceRevision: resource?.revision ?? catalogResource?.resourceRevision ?? null,
         enabled: usageEnabled,
     });
+    const { input, selection: { period, costMode, breakdown } } = usage;
+    const execution = useMountedActionExecution(usageEnabled ? scope : null);
+    const select = usage.select;
+    const runRead = React.useCallback(async (read: (origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>,
+        caller?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
+        if (caller && !invocation) return projectActionResultForCurrentUiCommand({
+            ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable',
+        });
+        const result = await read(caller && invocation ? {
+            signal: caller.signal,
+            presentUser: isPresentUserHostInvocation(caller),
+            executeRead: async (actionId, query, signal) => {
+                const result = await invocation.execute(execution, actionId, query, { signal });
+                return isDeferredApprovalResult(result) ? resumeActionExecutionResult({
+                    result, actionId, actionInput: query, scope, signal, onApprovalPending: execution.approval.requestApproval,
+                }) : result;
+            },
+        } : undefined);
+        return projectActionResultForCurrentUiCommand(result);
+    }, [execution, scope]);
+    const changeFilters = React.useCallback((next: Parameters<typeof select>[0], caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => runRead(origin => select(next, origin), caller, invocation), [runRead, select]);
+    const changePeriod = React.useCallback((next: UsagePeriod, caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => changeFilters({ period: next }, caller, invocation), [changeFilters]);
+    const changeCostMode = React.useCallback((next: UsageCostMode, caller?: ActionExecutorContext,
+        invocation?: CurrentUiContextCommandInvocation) => changeFilters({ costMode: next }, caller, invocation), [changeFilters]);
+    const externalApiKeyLabelRequests = React.useMemo(() => (
+        breakdown === 'external_api_key'
+            ? (usage.result?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
+                key: entry.key,
+                binding: teamCredentialExternalApiKeyLabelBinding(entry.key),
+                label: entry.privateLabel,
+                readPolicy: { kind: 'team-resource' as const },
+            }] : [])
+            : []
+    ), [breakdown, usage.result?.breakdown]);
+    const openedExternalApiKeyLabels = useOpenedPrivateLabels({
+        scope,
+        requests: externalApiKeyLabelRequests,
+        enabled: usageEnabled && breakdown === 'external_api_key',
+    });
     const seriesMotion = useUsageSeriesMotion(usage.result?.series.length ?? 0);
-    // Refresh moves the end to the current instant; a reread on the same
-    // instant would otherwise leave the query identity unchanged.
-    const refreshToNow = React.useCallback(() => {
-        const current = Date.now();
-        if (current === nowMs) {
-            void usage.reload();
-        } else {
-            setNowMs(current);
-        }
-    }, [nowMs, usage.reload]);
+    const refreshToNow = (caller?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) =>
+        changeFilters({ endMs: Date.now() }, caller, invocation);
+    const refreshFromUi = () => { void refreshToNow(); };
     useTeamCredentialUsageWriteRefresh({
-        scope: context.scope,
-        resourceId,
+        scope,
+        ...target,
         enabled: usageEnabled,
         reading: usage.status === 'loading',
-        refresh: refreshToNow,
+        refresh: refreshFromUi,
     });
 
-    if (!view.featureEnabled || (view.resolved && resource === null && catalogResource === null)) {
+    const refusalLine = view?.refusal ? (
+        <ItemGroup>
+            <SurfaceStateCard
+                testID="team-credential-usage-resource-error"
+                kind="error"
+                size="line"
+                title={view.refusal.message}
+                action={view.refusal.action}
+                accessibilitySemantics="alert"
+            />
+        </ItemGroup>
+    ) : null;
+    const retryMode = usage.partial ? 'more' : 'reload';
+    const retryFromUi = () => { void usage.recover(retryMode); };
+    const reloadFromUi = () => { void usage.recover('reload'); };
+    const usageFailure = usage.error;
+    const usageRefusal = !usageFailure ? null : usageFailure.code === 'invalid_resource_input'
+        ? usage.failedContinuation
+            ? {
+                message: t('teams.errors.listCursorExpired'),
+                action: { label: t('common.refresh'), testID: 'team-credential-usage-refresh', onPress: reloadFromUi },
+            }
+            : { message: t('teams.credentials.usage.invalidQuery') }
+        : presentCredentialReadFailure(usageFailure, () => readFailureAction(usageFailure, {
+            testIDPrefix: usage.partial ? 'team-credential-usage-load-more' : 'team-credential-usage',
+            onPress: retryFromUi,
+        }));
+    const showUsageRefusal = usageRefusal && usageRefusal.message !== view?.refusal?.message;
+    const recoveryAction = showUsageRefusal ? usageRefusal.action : undefined;
+    const recoveryMode = recoveryAction?.onPress === retryFromUi ? retryMode
+        : recoveryAction?.onPress === reloadFromUi ? 'reload' : null;
+    const showRecoveryCard = showUsageRefusal && usage.status !== 'loading' && !usage.loadingMore;
+
+    const result = usage.result;
+    // The Home already admitted an administration read for this resource.
+    // The independent recipient catalog only supplies the own-use projection.
+    const administers = aggregate || resource !== null;
+    const dimensions = offeredTeamCredentialUsageBreakdowns(administers);
+    // Independent completeness facts, stated separately because they have
+    // different causes: material used outside Happier is never recorded, a
+    // resource with no brokered grant has no admission to count at all, and a
+    // model without a canonical price contributes tokens but no cost.
+    const coverage = result?.coverage ?? null;
+    const showRequests = coverage !== null
+        && (coverage.requestCountCoverage === 'complete' || coverage.requestAdmissionCount > 0);
+    const tokenChartAvailable = result !== null
+        && resolveUsageMeasuredTokens(result.totals.tokens).total !== null;
+    const resolvedCost = result === null ? null : resolveAnalyticsCost(result.totals.cost, costMode);
+    const costChartAvailable = resolvedCost !== null;
+    const chartMetrics: readonly UsageVolumeMetric[] = coverage === null
+        ? ['tokens', 'cost']
+        : [
+            ...(showRequests ? ['requests' as const] : []),
+            ...(tokenChartAvailable ? ['tokens' as const] : []),
+            ...(costChartAvailable ? ['cost' as const] : []),
+        ];
+    const selectedMetric = chartMetrics.includes(metric) ? metric : chartMetrics[0] ?? 'tokens';
+    const metricOptions = chartMetrics.map(id => ({ id, label: metricLabel(id) }));
+    const changeMetric = chartMetrics.length > 1 ? setMetric : null;
+    const breakdownOptions = [{ id: 'none', value: null, testID: 'team-credential-usage-breakdown:none',
+        title: t('teams.credentials.usage.breakdownNone') }, ...dimensions.map(value => ({
+        id: value, value, testID: `team-credential-usage-breakdown:${value}`, title: usageBreakdownLabel(value),
+    }))];
+    const changeBreakdown = (next: typeof breakdown, caller?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) =>
+        changeFilters({ breakdown: next }, caller, invocation);
+    const showLoadMore = usage.hasMore && !usage.partial;
+    const commands: CurrentUiContextLocalCommand[] = usageEnabled ? [
+        ...USAGE_PERIODS.map(next => ({
+            key: `team-usage-period:${next}`,
+            title: t(getUsagePeriodDefinition(next).translationKey),
+            invoke: (_input, caller, invocation) => changePeriod(next, caller, invocation),
+        } satisfies CurrentUiContextLocalCommand)),
+        ...(changeMetric ? metricOptions.map(({ id, label }) => ({
+            key: `team-usage-metric:${id}`, title: label, invoke: () => changeMetric(id),
+        })) : []),
+        ...breakdownOptions.map(({ id, title, value }) => ({
+            key: `team-usage-breakdown:${id}`, title,
+            invoke: (_input, caller, invocation) => changeBreakdown(value, caller, invocation),
+        } satisfies CurrentUiContextLocalCommand)),
+        ...(result ? [{ key: 'team-usage-refresh', title: t('common.refresh'),
+            invoke: (_input, caller, invocation) => refreshToNow(caller, invocation),
+        } satisfies CurrentUiContextLocalCommand] : []),
+        ...(showLoadMore ? [{ key: 'team-usage-load-more', title: t('homeGovernance.loadMore'),
+            invoke: (_input, caller, invocation) => runRead(usage.loadMore, caller, invocation),
+        } satisfies CurrentUiContextLocalCommand] : []),
+        ...(recoveryAction && recoveryMode ? [{ key: 'team-usage-retry', title: recoveryAction.label,
+            invoke: (_input, caller, invocation) => runRead(origin => usage.recover(recoveryMode, origin), caller, invocation),
+        } satisfies CurrentUiContextLocalCommand] : []),
+    ] : [];
+    useCurrentUiContextLocalCommands(commands, { contextKey: JSON.stringify([scope.serverId, scope.accountId, target]) });
+
+    if (!featureEnabled || (!aggregate && view?.resolved && resource === null && catalogResource === null && !view.refusal)) {
         return (
             <SurfaceStateCard
                 testID="team-credential-usage-unavailable"
-                kind={view.featureEnabled ? 'empty' : 'unavailable'}
+                kind={featureEnabled ? 'empty' : 'unavailable'}
                 size="pane"
                 iconName="key"
-                title={view.featureEnabled ? t('teams.errors.notFound') : t('teams.credentials.unavailable')}
-                reason={view.featureEnabled ? t('teams.credentials.detail.notFound') : undefined}
+                title={featureEnabled ? t('teams.errors.notFound') : t('teams.credentials.unavailable')}
+                reason={featureEnabled ? t('teams.credentials.detail.notFound') : undefined}
             />
         );
     }
 
-    if (resource === null && catalogResource === null) {
-        if (view.error) {
-            return (
-                <ItemGroup>
-                    <SurfaceStateCard
-                        testID="team-credential-usage-resource-error"
-                        kind="error"
-                        size="line"
-                        title={credentialFailureMessage(view.error)}
-                        action={{ label: t('common.retry'), onPress: () => void view.reload(), testID: 'team-credential-usage-resource-retry' }}
-                        accessibilitySemantics="alert"
-                    />
-                </ItemGroup>
-            );
-        }
+    if (!aggregate && resource === null && catalogResource === null) {
+        if (refusalLine) return refusalLine;
         return (
             <ItemGroup>
                 <ItemLoadStateRows
@@ -263,73 +386,14 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         );
     }
 
-    const result = usage.result;
-    /**
-     * Whether this viewer reads the administration projection. It mirrors the
-     * usage owner's own rule so the screen offers exactly the dimensions the
-     * Home will answer, rather than a control that silently returns nothing.
-     */
-    const administers = resource !== null
-        && (view.viewer?.manageCredentials === true
-            || resource.custodianAccountId === context.scope.accountId);
-    const dimensions = offeredTeamCredentialUsageBreakdowns(administers);
-    // Independent completeness facts, stated separately because they have
-    // different causes: material used outside Happier is never recorded, a
-    // resource with no brokered grant has no admission to count at all, and a
-    // model without a canonical price contributes tokens but no cost.
-    const coverage = result?.coverage ?? null;
-    const showRequests = coverage !== null
-        && (coverage.requestCountCoverage === 'complete' || coverage.requestAdmissionCount > 0);
-    const tokenChartAvailable = coverage !== null
-        && coverage.tokenCoverage !== 'unavailable'
-        && !(coverage.tokenCoverage === 'partial' && result?.totals.tokens.total === 0);
-    const resolvedCost = result === null ? 0 : resolveDisplayCost(result.totals.cost);
-    const costChartAvailable = coverage !== null
-        && coverage.costCoverage !== 'unavailable'
-        && !(coverage.costCoverage === 'partial' && resolvedCost === 0);
-    const chartMetrics: readonly UsageVolumeMetric[] = coverage === null
-        ? ['tokens', 'cost']
-        : [
-            ...(showRequests ? ['requests' as const] : []),
-            ...(tokenChartAvailable ? ['tokens' as const] : []),
-            ...(costChartAvailable ? ['cost' as const] : []),
-        ];
-    const selectedMetric = chartMetrics.includes(metric) ? metric : chartMetrics[0] ?? 'tokens';
-    const completeness = [
-        coverage?.directRecordedUseOnly === true ? t('teams.credentials.usage.directIncomplete') : null,
-        coverage?.requestCountCoverage === 'brokered_only' ? t('teams.credentials.usage.requestIncomplete') : null,
-        (coverage?.unobservedExternalRequestCount ?? 0) > 0
-            ? t('teams.credentials.usage.externalObservationsIncomplete', {
-                count: coverage?.unobservedExternalRequestCount ?? 0,
-            })
-            : null,
-        coverage?.tokenCoverage === 'partial' ? t('teams.credentials.usage.tokenIncomplete') : null,
-        coverage?.tokenCoverage === 'unavailable' ? t('teams.credentials.usage.tokenUnavailable') : null,
-        coverage?.costCoverage === 'partial' ? t('teams.credentials.usage.costIncomplete') : null,
-        coverage?.costCoverage === 'unavailable' ? t('teams.credentials.usage.costUnavailable') : null,
-        coverage !== null
-            && coverage.directRecordedUseOnly === false
-            && coverage.requestCountCoverage === 'complete'
-            && coverage.tokenCoverage === 'complete'
-            && coverage.costCoverage === 'complete'
-            ? t('teams.credentials.usage.recordedByHappier')
-            : null,
-    ].filter((part): part is string => part !== null).join('\n');
+    // One line under the totals; token and cost gaps are said by their own figures.
+    const completeness = teamCredentialUsageCaveat(coverage) ?? '';
 
-    /**
-     * `null` means the Home could not price this period, which is a different
-     * fact from nothing having been spent. Only a zero total that the Home
-     * itself marked incomplete is unknown; a real zero stays a real zero.
-     */
-    const costUsd = result === null
-        ? null
-        : (() => {
-            return result.coverage.costCoverage !== 'complete' && resolvedCost === 0 ? null : resolvedCost;
-        })();
+    const costUsd = resolvedCost;
 
     // Offered from the totals themselves, exactly as the personal dashboard
     // does; a chosen mode stays offered so it can be switched back.
-    const costModes: readonly UsageCostMode[] = result === null || coverage?.costCoverage === 'unavailable'
+    const costModes: readonly UsageCostMode[] = result === null
         ? []
         : [...new Set([...resolveAvailableCostModes(result.totals.cost), costMode])];
     const limits = result ? orderTeamCredentialLimitsByRemaining(result.limits) : [];
@@ -339,47 +403,43 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     // including when that refresh FAILED, which leaves the old numbers on
     // screen under the new labels with `status === 'error'`.
     const exportUnavailable = exportBusy || !usage.resultIsCurrentQuery;
-    const series = result?.series.map((bucket) => ({
-        timestamp: Math.floor(bucket.bucketStartMs / 1000),
-        tokens: bucket.totals.tokens.total,
-        cost: resolveDisplayCost(bucket.totals.cost),
-        requests: bucket.totals.requestCount,
-        reportCount: bucket.totals.eventCount,
-    })) ?? [];
-    const resourceName = resource?.displayName ?? catalogResource?.displayName ?? '';
+    // One slot per bucket of the range: a period the Home recorded nothing for is an empty slot, not a skipped one.
+    const recordedBuckets = new Map((result?.series ?? []).map((bucket) => [bucket.bucketStartMs, bucket] as const));
+    const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], input).map(({ bucketStartMs }) => {
+        const bucket = recordedBuckets.get(bucketStartMs);
+        return {
+            timestamp: Math.floor(bucketStartMs / 1000),
+            tokens: bucket ? resolveUsageMeasuredTokens(bucket.totals.tokens).total : 0,
+            cost: bucket ? resolveAnalyticsCost(bucket.totals.cost, costMode) : 0,
+            requests: bucket?.totals.requestCount ?? 0,
+            reportCount: bucket?.totals.eventCount ?? 0,
+            recorded: bucket !== undefined,
+        };
+    });
+    const resourceName = view?.displayName ?? props.displayName;
 
     return (
         <>
-            {/* What the page shows: one sheet of short choices, each beside its label (beneath it on a phone). */}
-            <ItemGroup>
-                <SegmentedChoiceItem<UsagePeriod>
-                    testIDPrefix="team-credential-usage-period"
-                    title={t('teams.credentials.usage.rangeLabel')}
-                    options={USAGE_PERIODS.map((candidate) => ({
-                        id: candidate,
-                        label: t(getUsagePeriodDefinition(candidate).shortTranslationKey),
-                    }))}
-                    value={period}
-                    onChange={setPeriod}
+            {target.resourceId && catalogResource?.mayBroker && catalogResource.sourcePresentation?.kind === 'connected_service'
+                ? <TeamCredentialRecipientQuotaRows scope={scope} resourceId={target.resourceId} />
+                : null}
+            {/* What the page shows, as on the account Usage page: the period, then the metric and the cost basis,
+                one inline strip of one-press filters above the figures, never configuration rows. */}
+            <ItemGroup surface="none">
+                <UsageFilterBar<UsageVolumeMetric>
+                    testID="team-credential-usage-filters"
+                    period={{ relative: period }}
+                    costBasis={costMode}
+                    coverageIncomplete={false}
+                    scopeFilters={EMPTY_SCOPE_FILTERS}
+                    costBasisOptions={costModes}
+                    costBasisPending={false}
+                    onPeriodChange={changePeriod}
+                    onCostBasisChange={changeCostMode}
+                    metricOptions={metricOptions}
+                    metric={selectedMetric}
+                    onMetricChange={changeMetric}
                 />
-                {chartMetrics.length > 1 ? (
-                    <SegmentedChoiceItem<UsageVolumeMetric>
-                        testIDPrefix="team-credential-usage-metric"
-                        title={t('usage.summary.export.metric')}
-                        options={chartMetrics.map((candidate) => ({ id: candidate, label: metricLabel(candidate) }))}
-                        value={selectedMetric}
-                        onChange={setMetric}
-                    />
-                ) : null}
-                {costModes.length > 1 ? (
-                    <SegmentedChoiceItem<UsageCostMode>
-                        testIDPrefix="team-credential-usage-cost-mode"
-                        title={t('usage.costMode')}
-                        options={costModes.map((candidate) => ({ id: candidate, label: t(COST_MODE_LABEL_KEYS[candidate]) }))}
-                        value={costMode}
-                        onChange={setCostMode}
-                    />
-                ) : null}
             </ItemGroup>
 
             {/* Totals already read stay on screen while the next range loads. */}
@@ -394,100 +454,22 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            {result !== null ? (
-                <ItemGroup
-                    title={t('teams.credentials.usage.title')}
-                    description={completeness || undefined}
-                    // Usage follows new writes by itself; this brings the period's end up to now.
-                    action={(
-                        <SectionActionButton
-                            testID="team-credential-usage-refresh"
-                            icon="arrow-clockwise"
-                            title={t('common.refresh')}
-                            loading={usage.status === 'loading'}
-                            onPress={refreshToNow}
-                        />
-                    )}
-                >
-                    {!showRequests || coverage === null ? null : (
-                        <Item
-                            testID="team-credential-usage-requests"
-                            // The Home names completeness. The UI never derives
-                            // it from the resource's current delivery settings.
-                            title={usageRequestMetricLabel(coverage.requestCountCoverage)}
-                            detail={formatTokenCountLong(coverage.requestAdmissionCount)}
-                            showChevron={false}
-                        />
-                    )}
-                    <Item
-                        testID="team-credential-usage-tokens"
-                        title={limitMetricLabel('total_tokens')}
-                        detail={coverage?.tokenCoverage === 'unavailable'
-                            || (coverage?.tokenCoverage === 'partial' && result.totals.tokens.total === 0)
-                            ? t('common.unavailable')
-                            : formatTokenCountLong(result.totals.tokens.total)}
-                        showChevron={false}
-                    />
-                    <Item
-                        testID="team-credential-usage-cost"
-                        title={limitMetricLabel('cost_usd')}
-                        // An unavailable cost is never rendered as zero: a
-                        // missing price is not a free request. The amount itself
-                        // comes from the shared usage owner so the same events
-                        // cannot read differently here and on the dashboard.
-                        detail={costUsd === null
-                            ? t('teams.credentials.usage.costUnknown')
-                            : formatUsageCost(costUsd, result.totals.cost.currency)}
-                        subtitle={costUsd === null ? undefined : costProvenanceLabel(result.totals.cost, costMode)}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
+            <TeamCredentialUsageSummary result={result} period={period} costMode={costMode}
+                showRequests={showRequests} completeness={completeness} costUsd={costUsd} series={series}
+                chartMetrics={chartMetrics} selectedMetric={selectedMetric}
+                seriesMotion={seriesMotion}
+                refreshing={usage.status === 'loading'} onRefresh={refreshFromUi} />
 
-            {result !== null && series.length > 0 && chartMetrics.length > 0 ? (
-                <ItemGroup title={t('usage.usageOverTime')}>
-                    <StackedSeriesChart
-                        testID="team-credential-usage-series"
-                        theme={projectPluginUiTheme(theme)} label={metricLabel(selectedMetric)} variant="bar" size="full" minimumMaximum={1}
-                        {...seriesMotion} showReadout={false}
-                        unknownLabel={t('common.unavailable')}
-                        barWidth={26} barSlotWidth={42} barGap={10} barLeadingInset={4} barMinHeight={10} barTrackColor={theme.colors.surface.inset}
-                        barEmphasis="maximum" showPeakValue showPointLabels showScaleValues
-                        series={[{ id: selectedMetric, label: selectedMetric === 'requests' ? usageRequestMetricLabel(result.coverage.requestCountCoverage) : metricLabel(selectedMetric), color: theme.colors.text.link,
-                            points: series.map((point) => ({ id: String(point.timestamp), x: point.timestamp, label: seriesBucketLabel(point.timestamp, period),
-                                y: selectedMetric === 'tokens' ? point.tokens : selectedMetric === 'cost' ? point.cost : point.requests ?? null })) }]}
-                        coordinateFormatter={(timestampSeconds) => seriesBucketDate(timestampSeconds, period)}
-                        valueFormatter={usageSeriesValueFormatter(selectedMetric, result.totals.cost.currency)}
-                        renderBucket={usageSeriesTooltip(theme.colors.text.link, 'usage-volume-point-trigger', usageSeriesValueFormatter(selectedMetric, result.totals.cost.currency),
-                            (timestampSeconds) => seriesBucketDate(timestampSeconds, period))}
-                        renderFrame={usageSeriesFrame(series.length, { accentColor: theme.colors.text.link,
-                            resolveContent: usageVolumeLens(series, result.totals.cost.currency, (timestamp) => seriesBucketLabel(timestamp, period), usageRequestMetricLabel(result.coverage.requestCountCoverage)) })}
-                    />
-                    <Item
-                        testID="team-credential-usage-series-list-toggle"
-                        title={showSeriesList ? t('usage.showLess') : t('usage.showAll')}
-                        onPress={() => setShowSeriesList((current) => !current)}
-                        showChevron={false}
-                    />
-                    {showSeriesList ? series.map((point) => (
-                        <Item
-                            key={point.timestamp}
-                            testID="team-credential-usage-series-list-row"
-                            title={seriesBucketLabel(point.timestamp, period)}
-                            // The table alternative reads the same metric the
-                            // chart draws; a chart-only fact is not accessible.
-                            detail={selectedMetric === 'cost'
-                                ? formatUsageCost(point.cost, result.totals.cost.currency)
-                                : selectedMetric === 'requests'
-                                    ? `${formatTokenCountLong(point.requests)} ${usageRequestMetricLabel(result.coverage.requestCountCoverage)}`
-                                    : `${formatTokenCountLong(point.tokens)} ${t('usage.tokens')}`}
-                            showChevron={false}
-                        />
-                    )) : null}
-                </ItemGroup>
-            ) : null}
-
-            <ItemGroup><DropdownMenu open={breakdownOpen} onOpenChange={setBreakdownOpen} selectedId={breakdown ?? 'none'} items={[{ id: 'none', testID: 'team-credential-usage-breakdown:none', title: t('teams.credentials.usage.breakdownNone') }, ...dimensions.map((id) => ({ id, testID: `team-credential-usage-breakdown:${id}`, title: usageBreakdownLabel(id) }))]} onSelect={(id) => setBreakdown(id === 'none' ? null : dimensions.find((dimension) => dimension === id) ?? breakdown)} itemTrigger={{ title: t('teams.credentials.usage.breakdownLabel'), subtitle: administers ? undefined : t('teams.credentials.usage.breakdownRestricted'), itemProps: { testID: 'team-credential-usage-breakdown-trigger' } }} /></ItemGroup>
+            <ItemGroup>
+                <DropdownMenu open={breakdownOpen} onOpenChange={setBreakdownOpen} selectedId={breakdown ?? 'none'}
+                    items={breakdownOptions} onSelect={id => {
+                        const option = breakdownOptions.find(candidate => candidate.id === id);
+                        if (option) void changeBreakdown(option.value);
+                    }} itemTrigger={{ title: t('teams.credentials.usage.breakdownLabel'),
+                        subtitle: administers ? undefined : t('teams.credentials.usage.breakdownRestricted'),
+                        itemProps: { testID: 'team-credential-usage-breakdown-trigger' },
+                    }} />
+            </ItemGroup>
 
             {breakdown !== null && result !== null ? (
                 (result.breakdown ?? []).length === 0 ? (
@@ -502,23 +484,24 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 ) : (
                     <ItemGroup title={usageBreakdownLabel(breakdown)}>
                         {(result.breakdown ?? []).map((entry) => {
-                            const presentation = usageBreakdownPresentation(breakdown, entry, context.scope.accountId);
+                            const tokenCount = resolveUsageMeasuredTokens(entry.totals.tokens).total;
+                            const presentation = usageBreakdownPresentation(breakdown, entry, scope.accountId);
+                            const title = breakdown === 'external_api_key'
+                                ? openedExternalApiKeyLabels[entry.key] ?? t('common.unavailable')
+                                : presentation.name;
                             return (
                                 <Item
                                     key={entry.key}
                                     testID={`team-credential-usage-slice:${entry.key}`}
-                                    title={presentation.name}
+                                    title={title}
                                     subtitle={[presentation.hint, t('teams.credentials.usage.sliceSummary', {
                                         requestCount: entry.totals.requestCount,
-                                        tokenCount: entry.totals.tokens.total,
+                                        tokenCount,
                                         requests: result.coverage.requestCountCoverage === 'brokered_only'
                                             && entry.totals.requestCount === 0
                                             ? t('common.unavailable')
                                             : formatTokenCountLong(entry.totals.requestCount),
-                                        tokens: result.coverage.tokenCoverage === 'unavailable'
-                                            || (result.coverage.tokenCoverage === 'partial' && entry.totals.tokens.total === 0)
-                                            ? t('common.unavailable')
-                                            : formatTokenCountLong(entry.totals.tokens.total),
+                                        tokens: formatTokenCountLong(tokenCount),
                                     })].filter(Boolean).join(' · ')}
                                     showChevron={false}
                                 />
@@ -528,7 +511,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 )
             ) : null}
 
-            {usage.hasMore && !usage.partial ? (
+            {showLoadMore ? (
                 <ItemGroup>
                     <Item
                         testID="team-credential-usage-load-more"
@@ -542,14 +525,14 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            {usage.partial && usage.error ? (
+            {usage.partial && showRecoveryCard ? (
                 <ItemGroup>
                     <SurfaceStateCard
                         testID="team-credential-usage-load-more-error"
                         kind="error"
                         size="line"
-                        title={credentialFailureMessage(usage.error)}
-                        action={{ label: t('common.retry'), disabled: usage.loadingMore, onPress: () => void usage.loadMore(), testID: 'team-credential-usage-load-more-retry' }}
+                        title={usageRefusal.message}
+                        action={usageRefusal.action}
                         accessibilitySemantics="alert"
                     />
                 </ItemGroup>
@@ -622,8 +605,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                                 setExportNotice(null);
                                 try {
                                     const exported = await exportTeamCredentialUsageCsv({
-                                        scope: context.scope,
-                                        resourceName,
+                                        scope,
                                         query: input,
                                         // Retain the displayed ranked-row scope; the export
                                         // never silently opens every remaining page.
@@ -641,48 +623,207 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            {usage.error && !usage.partial ? (
+            {usageFailure && !usage.partial && showRecoveryCard ? (
                 <ItemGroup>
                     <SurfaceStateCard
                         testID="team-credential-usage-error"
-                        kind="error"
+                        kind={usageFailure.kind === 'forbidden' || usageFailure.kind === 'unauthorized' ? 'denied' : 'error'}
                         size="line"
-                        title={credentialFailureMessage(usage.error)}
-                        action={{ label: t('common.retry'), onPress: () => void usage.reload(), testID: 'team-credential-usage-retry' }}
+                        title={usageRefusal.message}
+                        reason={(usageFailure.code === 'not_found_or_not_visible' || usageFailure.code === 'forbidden') && target.subject
+                            ? target.subject.kind === 'home'
+                                ? t('teams.credentials.usage.homeAdminRequired')
+                                : t('teams.credentials.usage.teamCredentialManagerRequired')
+                            : undefined}
+                        action={usageRefusal.action}
                         accessibilitySemantics="alert"
                     />
                 </ItemGroup>
             ) : null}
 
-            {view.error ? (
-                <ItemGroup>
-                    <SurfaceStateCard
-                        testID="team-credential-usage-resource-error"
-                        kind="error"
-                        size="line"
-                        title={credentialFailureMessage(view.error)}
-                        action={{ label: t('common.retry'), onPress: () => void view.reload(), testID: 'team-credential-usage-resource-retry' }}
-                        accessibilitySemantics="alert"
-                    />
-                </ItemGroup>
-            ) : null}
+            {refusalLine}
         </>
     );
 });
 
+
+const UNKNOWN_VALUE = '—';
+
+/** The period's headline figures: requests when the Home can count them, tokens, and cost. */
+function teamCredentialUsageStats(input: Readonly<{
+    result: NonNullable<ReturnType<typeof useTeamCredentialUsage>['result']>;
+    coverage: TeamCredentialUsageQueryResultV1['coverage'] | null;
+    showRequests: boolean;
+    costUsd: number | null;
+    costMode: UsageCostMode;
+}>): UsageSummaryMetric[] {
+    const { result, coverage } = input;
+    // Nothing recorded at all is a known zero, not an unpriced or unobserved period.
+    const nothingRecorded = result.totals.eventCount === 0 && (coverage?.requestAdmissionCount ?? 0) === 0;
+    const tokens = teamCredentialUsageTokens(resolveUsageMeasuredTokens(result.totals.tokens).total, coverage, nothingRecorded);
+    const cost = teamCredentialUsageCost(input.costUsd, coverage, nothingRecorded);
+    const currency = result.totals.cost.currency;
+    return [
+        ...(input.showRequests && coverage !== null ? [{
+            id: 'requests',
+            // The Home names completeness; the UI never derives it from the resource's delivery settings.
+            label: usageRequestMetricLabel(coverage.requestCountCoverage),
+            value: coverage.requestAdmissionCount,
+            valueFormatter: formatTokenCountLong,
+        }] : []),
+        {
+            id: 'tokens',
+            label: limitMetricLabel('total_tokens'),
+            value: tokens.tokens ?? UNKNOWN_VALUE,
+            valueFormatter: formatTokenCountLong,
+            ...(tokens.caption ? { caption: tokens.caption } : {}),
+        },
+        {
+            id: 'cost',
+            label: limitMetricLabel('cost_usd'),
+            // An unknown or partly priced cost is never a zero: a missing price is not a free request.
+            value: cost.amountUsd ?? UNKNOWN_VALUE,
+            valueFormatter: (value: number) => formatUsageCost(value, currency),
+            caption: cost.amountUsd === null ? cost.caption : costProvenanceLabel(result.totals.cost, input.costMode),
+        },
+    ];
+}
+
+/** The real usage totals and chart, without the Account-bound resource reader. */
+export function TeamCredentialUsageSummary(props: Readonly<{
+    result: ReturnType<typeof useTeamCredentialUsage>['result'];
+    period: UsagePeriod;
+    costMode: UsageCostMode;
+    showRequests: boolean;
+    completeness: string;
+    costUsd: number | null;
+    /** One point per bucket of the range; a bucket the Home recorded nothing for is a zero at the baseline. */
+    series: readonly (UsageTrendPoint & { requests: number; recorded?: boolean })[];
+    chartMetrics: readonly UsageVolumeMetric[];
+    selectedMetric: UsageVolumeMetric;
+    seriesMotion: ReturnType<typeof useUsageSeriesMotion>;
+    refreshing: boolean;
+    onRefresh: () => void;
+}>): React.ReactElement {
+    const { result, period, costMode, showRequests, completeness, costUsd, series,
+        chartMetrics, selectedMetric, seriesMotion, refreshing, onRefresh } = props;
+    const coverage = result?.coverage ?? null;
+    const { theme } = useUnistyles();
+    const currency = result?.totals.cost.currency ?? 'USD';
+    const { valueFormatter: formatChartValue, formattedReadings } = usageSeriesValueFormatters(selectedMetric, currency);
+    const metricName = selectedMetric === 'requests' && coverage !== null
+        ? usageRequestMetricLabel(coverage.requestCountCoverage)
+        : metricLabel(selectedMetric);
+    // The account Daily chart's own series, shape, lens and exact-values disclosure: the period fills the
+    // chart's width, one bar per bucket, and the same events read the same on both pages.
+    const chartSeries = React.useMemo(() => usageVolumeSeries(series, selectedMetric, metricName, usageSignatureAccent(theme))
+        .map((entry) => ({ ...entry, points: entry.points.map((point) => {
+            const label = seriesBucketLabel(Number(point.x), period);
+            return { ...point, x: label, label };
+        }) })), [series, selectedMetric, metricName, theme, period]);
+    // A bucket with no figure draws hatched, keyed in the legend as on the account Daily chart.
+    const hasGapDay = chartSeries[0]?.points.some((point) => point.y === null) ?? false;
+    const axisTicks = React.useMemo(() => usageAxisTicks(chartSeries[0]?.points.map((point) => point.label ?? '') ?? []), [chartSeries]);
+    const shape = useUsageDailyChartShape();
+    const charted = result !== null && series.length > 0 && chartMetrics.length > 0;
+    const details = useUsageChartDetails(t('usage.usageOverTime'), charted);
+    const lens = useUsageSeriesLens({ series: chartSeries, format: formatChartValue, accentColor: theme.colors.text.primary,
+        testID: 'team-credential-usage-series.lens' });
+    return <>
+            {result !== null ? (
+                <ItemGroup
+                    // The page is "Usage"; this section is the period's figures, named as on the account page.
+                    title={t('usage.widgets.usage_period_summary')}
+                    description={completeness || undefined}
+                    // Usage follows new writes by itself; this brings the period's end up to now.
+                    action={(
+                        <SectionActionButton
+                            testID="team-credential-usage-refresh"
+                            icon="arrow-clockwise"
+                            title={t('common.refresh')}
+                            loading={refreshing}
+                            onPress={onRefresh}
+                        />
+                    )}
+                >
+                    {/* The headline figures, as on the account Usage page: one stat each, unknown as a dash with why. */}
+                    <SectionContentRow>
+                        <UsagePeriodSummaryBody
+                            testID="team-credential-usage"
+                            theme={projectPluginUiTheme(theme)}
+                            spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
+                            stats={teamCredentialUsageStats({ result, coverage, showRequests, costUsd, costMode })}
+                        />
+                    </SectionContentRow>
+                </ItemGroup>
+            ) : null}
+
+            {charted ? (
+                <ItemGroup title={t('usage.usageOverTime')}>
+                    <SectionContentRow>
+                        <UsageDailyChart theme={projectPluginUiTheme(theme)} gap={theme.space.s10} testID="team-credential-usage-series" chart={{
+                            ...details,
+                            ...seriesMotion,
+                            ...lens,
+                            label: metricName,
+                            series: chartSeries,
+                            size: 'full',
+                            viewportHeight: shape.plotPx,
+                            ...usageDailyBarGeometry(series.length),
+                            axisTicks,
+                            // Money scales to the data; a count never draws a fractional axis.
+                            ...(selectedMetric === 'cost' ? {} : { minimumMaximum: 1 }),
+                            showScaleValues: true,
+                            showPeakValue: shape.peak,
+                            showLegend: hasGapDay,
+                            gapLabel: selectedMetric === 'cost' ? t('usage.board.page.factUnpriced') : t('usage.board.howYouWork.notRecorded'),
+                            unknownLabel: t('common.unavailable'),
+                            showReadout: false,
+                            valuesLabel: t('usage.showAll'),
+                            valuesCollapseLabel: t('usage.showLess'),
+                            valueFormatter: formatChartValue,
+                            formattedReadings,
+                        }} />
+                    </SectionContentRow>
+                </ItemGroup>
+            ) : null}
+
+    </>;
+}
+
+const ResourceUsage = React.memo(function ResourceUsage(props: Readonly<{
+    context: TeamSectionContext; resourceId: string;
+}>) {
+    const view = useTeamCredentialResourceView({ ...props, includeRecipient: true, failureTestIDPrefix: 'team-credential-usage-resource' });
+    return <CredentialUsage scope={props.context.scope} address={props.context.address}
+        target={{ resourceId: props.resourceId }} view={view} featureEnabled={view.featureEnabled}
+        displayName={view.displayName ?? t('teams.credentials.title')} />;
+});
+
 export const TeamCredentialUsageScreen = React.memo(function TeamCredentialUsageScreen(props: Readonly<{
     serverId: string;
-    teamId: string;
-    resourceId: string;
-}>) {
+} & ({ teamId: string; resourceId: string; subject?: never }
+    | { subject: UsageSubject; teamId?: never; resourceId?: never })>) {
+    const featureEnabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId: props.serverId });
+    if (props.subject?.kind === 'home') {
+        return <HomeAdministrationSection serverId={props.serverId} title={t('teams.credentials.usage.title')}
+            description={t('homeGovernance.pages.usage')}
+            forbiddenBody={t('teams.credentials.usage.homeAdminRequired')}>
+            {(context) => <CredentialUsage scope={context.scope} address={null} target={{ subject: props.subject }}
+                featureEnabled={featureEnabled} displayName={context.homeName} />}
+        </HomeAdministrationSection>;
+    }
     return (
         <TeamSection
             serverId={props.serverId}
-            teamId={props.teamId}
+            teamId={props.subject ? props.subject.teamId : props.teamId}
             title={t('teams.credentials.usage.title')}
-            description={t('teams.pages.credentialUsage')}
+            description={props.subject ? t('teams.pages.credentialUsageTeam') : t('teams.pages.credentialUsage')}
         >
-            {(context) => <CredentialUsage context={context} resourceId={props.resourceId} />}
+            {(context) => props.subject
+                ? <CredentialUsage scope={context.scope} address={context.address} target={{ subject: props.subject }}
+                    featureEnabled={featureEnabled} displayName={context.team.name} />
+                : <ResourceUsage context={context} resourceId={props.resourceId} />}
         </TeamSection>
     );
 });

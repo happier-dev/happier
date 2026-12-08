@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Happier",
   "mainBinaryName": "happier-desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.happier.app",
   "build": {
     "frontendDist": "../dist",
@@ -17,6 +17,11 @@
       "capabilities": [
         "default",
         "overlay",
+        "notch-presentation",
+        "capture",
+        "capture-selection",
+        "first-open",
+        "first-open-main",
         "pet_overlay"
       ],
       "csp": null
@@ -32,7 +37,6 @@
         "decorations": true,
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 22, "y": 14 },
         "dragDropEnabled": false,
         "resizable": true,
         "fullscreen": false
@@ -47,6 +51,19 @@
     "active": true,
     "createUpdaterArtifacts": false,
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "template": "installer/windows/installer.nsi",
+        "installerHooks": "installer/windows/uninstall-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["installer/windows/desktop-uninstall.wxs"],
+        "componentGroupRefs": ["HappierDesktopCleanupIntegration"]
+      }
+    },
+    "linux": {
+      "deb": { "recommends": ["libgtk-layer-shell0"] }
+    },
     "resources": {
       "../../../packages/iroh-native/release-evidence/THIRD-PARTY-NOTICES.txt": "licenses/iroh-native/THIRD-PARTY-NOTICES.txt",
       "../../../packages/iroh-native/release-evidence/sbom.cdx.json": "licenses/iroh-native/sbom.cdx.json"

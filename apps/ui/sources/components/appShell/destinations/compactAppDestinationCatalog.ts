@@ -1,17 +1,20 @@
 import * as React from 'react';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { BULK_SESSION_COMPOSE_PATHNAME } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
+import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
-import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/shallow';
 import { stripGroupSegmentsFromPath } from 'expo-router/build/matchers';
 import { parseQueryParams } from 'expo-router/build/fork/getStateFromPath-forks';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useOpenAppSection } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeProjectPage, resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
+import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
 import { projectPageLabel } from '@/components/projects/shell/ProjectShellHeader';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import type { DocumentTabTitleSource } from '@/components/ui/navigation/DocumentTabStrip';
 import { EMPTY_WORKSPACE_REFS, readProjectWorkspaceRefs, readCurrentProjectAccountRows, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import type {
@@ -20,19 +23,23 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 
 import {
-    useAppShellPluginUiDeclarationSources,
+    useAppShellPluginUiProjection,
     type AppShellPluginUiDeclarationSources,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { isAppShellPluginCatalogPending } from '@/components/appShell/plugins/projectionAvailability';
+import { createPluginLocalizedTextResolver, type PluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
+import { readCurrentAppShellPluginUiTranslationRuntime, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getPreferredLanguage } from '@/text/preferredLanguage';
 import type { SupportedLanguage } from '@/text/_all';
 import {
-    resolvePluginAppPages,
-    selectPluginAppPagePlacements,
-    type PluginAppPage,
-} from '@/components/appShell/plugins/pluginAppPages';
-import { usePluginAppPageCatalogActivationHandler } from '@/components/appShell/plugins/pluginAppPageNavigation';
+    resolvePluginPages,
+    resolvePluginPageView,
+    selectPluginPagePlacements,
+    type PluginPage,
+} from '@/components/plugins/pages/pluginPages';
+import { usePluginPageCatalogActivationHandler } from '@/components/plugins/pages/pluginPageNavigation';
+import { buildPluginAppPageRoutePath, parsePluginAppPageRoutePath, readPluginAppPageRouteView } from '@/components/plugins/pages/pluginPageRoute';
+import { buildPluginSurfaceDestinationId } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import {
     useOptionalUniversalSearchRuntime,
     type UniversalSearchScopeSeed,
@@ -44,16 +51,13 @@ import {
     resolveRightSidebarTabs,
 } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
-import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
-import { useInboxAvailable } from '@/hooks/inbox/useInboxAvailable';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import type { KeyboardCommandId } from '@/keyboard/types';
+import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
+import { appDestinationKeyboardCommandId, readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
-import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { t, tLoose, type TranslationKeyNoParams } from '@/text';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
@@ -66,15 +70,15 @@ import {
 import { useOpenAppRightSidebarTab } from '@/components/appShell/rightSidebar/appScopeRightSidebarNavigation';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { createSessionPaneDetailsTab, parseSessionPaneUrlState, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
+import { createSessionPaneDetailsTab, parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { isSessionDetailsWorkspacePath, resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { resolveSettingsRouteTitleKey } from '@/components/settings/navigation/settingsRouteRegistry';
 import { readSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readDiscussionTitle, useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
-import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
-import { useOptionalWorkspaceNavigation, type WorkspaceDestinationTitle } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspacePluginAppPageRouteKey, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
+import { useWorkspaceDestinationTitles, useWorkspaceFocusedRouteSelector, type WorkspaceDestinationTitle, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { presentWorkflowRunTitle, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { getProfileCatalogSnapshot, subscribeProfileCatalogSnapshots } from '@/sync/store/settings/profileCatalogSnapshot';
 import { getProviderCatalogSnapshot, subscribeProviderCatalogSnapshots } from '@/sync/store/settings/providerCatalogSnapshot';
 import { getMcpServerCatalogSnapshot, subscribeMcpServerCatalogSnapshots } from '@/sync/store/settings/mcpServerCatalogSnapshot';
@@ -93,6 +97,8 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
+import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 
 /**
  * The one catalog of shell destinations (user ruling U1, 2026-09-28): the app's own destinations and
@@ -118,7 +124,7 @@ export const DISCUSSIONS_DESTINATION_ID = 'discussions';
  * typed against this list, so a column id without a renderer is a type error. A placement naming any
  * other column falls back to the rail.
  */
-export const BUILTIN_APP_SHELL_COLUMN_IDS = ['sessions', 'discussions', 'projects', 'workflows', 'boards', 'plugins', 'settings', 'machines'] as const;
+export const BUILTIN_APP_SHELL_COLUMN_IDS = ['sessions', 'discussions', 'projects', 'workflows', 'boards', 'plugins', 'settings', 'machines', 'services', 'reviews'] as const;
 export type BuiltinAppShellColumnId = typeof BUILTIN_APP_SHELL_COLUMN_IDS[number];
 
 export function isBuiltinAppShellColumnId(value: string): value is BuiltinAppShellColumnId {
@@ -130,17 +136,26 @@ export function isBuiltinAppShellColumnId(value: string): value is BuiltinAppShe
  * settings pages, with the Settings catalog as their one owner. Workflows is not one either: its
  * column lists workflow sections from their own owners (FIN 04 §3.3), not other destinations. Nor is
  * Boards: its column lists the user's boards (INT §5.1). Nor is Machines: its column is the machine
- * list (plan machine-resources 10 §4.2).
+ * list (plan machine-resources 10 §4.2). Nor is Services: its column is the Projects with their Environments (lab pfc-redesign).
+ * Reviews likewise owns its project-grouped Review rows (Reviews plan 04 U3).
  */
-export type PlaceableAppShellColumnId = Exclude<BuiltinAppShellColumnId, 'settings' | 'workflows' | 'boards' | 'machines'>;
+const UNPLACEABLE_APP_SHELL_COLUMNS = ['settings', 'workflows', 'boards', 'machines', 'services', 'reviews'] as const satisfies readonly BuiltinAppShellColumnId[];
+export type PlaceableAppShellColumnId = Exclude<BuiltinAppShellColumnId, typeof UNPLACEABLE_APP_SHELL_COLUMNS[number]>;
 
-const UNPLACEABLE_APP_SHELL_COLUMN_IDS: ReadonlySet<string> = new Set(['settings', 'workflows', 'boards', 'machines']);
+const UNPLACEABLE_APP_SHELL_COLUMN_IDS: ReadonlySet<string> = new Set(UNPLACEABLE_APP_SHELL_COLUMNS);
 
 function isPlaceableAppShellColumnId(value: string): value is PlaceableAppShellColumnId {
     return isBuiltinAppShellColumnId(value) && !UNPLACEABLE_APP_SHELL_COLUMN_IDS.has(value);
 }
 
 export type AppDestinationRailRegion = 'app' | 'plugins' | 'account';
+
+/**
+ * The rail's bands (owner Q8, 2026-10-30): visual separation only, no labels, the same icons. The app's
+ * own destinations stand in Work, Together and Library; plugin destinations and the account keep their
+ * regions. Personal order and placement stay with the rail's customizer.
+ */
+export type AppRailBand = 'work' | 'together' | 'library' | 'plugins' | 'account';
 
 /** Where a destination is listed, after resolving its request against this host's columns. */
 export type AppDestinationPlacement =
@@ -154,15 +169,25 @@ export type CompactAppDestinationVisibility = 'visible' | 'hidden';
 
 type CompactAppDestinationCommon = Readonly<{
     title: string;
+    /** The same destination command is used by controls, Settings and Search. */
+    shortcut?: KeyboardCommandId;
     icon: IconName;
     order: number;
     placement: AppDestinationPlacement;
     activation: AppDestinationActivation;
     /** Hidden destinations remain catalogued for their exact route/tombstone owner. */
     visibility?: CompactAppDestinationVisibility;
+    /**
+     * Contextual (owner Q3, 2026-10-30): a plugin destination that did not ask for the rail. It is listed
+     * like any other (its route, the command palette, the entry points where it belongs) but navigation
+     * surfaces leave it off until the person pins it.
+     */
+    contextual?: true;
     /** The host-built route of the destination's own page. */
     routePath: string;
 }>;
+
+export type CompactAppDestinationSignal = 'inboxCount' | 'deploymentAttentionCount';
 
 export type CompactAppBuiltinDestination = CompactAppDestinationCommon & Readonly<{
     kind: 'builtin';
@@ -174,12 +199,18 @@ export type CompactAppBuiltinDestination = CompactAppDestinationCommon & Readonl
      * segment, a trailing `[...rest]` one or more; everything else matches exactly.
      */
     currentRoutePatterns?: readonly string[];
-    /** The keyboard command that also opens it, shown beside its title. */
-    shortcut?: KeyboardCommandId;
+    /**
+     * Its other top-level pages, drawn as main screens like its own route (a phone's Home line and bar, no Back): the
+     * pages its column lists beside its route, never a record it opens (Machines' fleet Updates and Activity, lab
+     * rdMach-fUpdp/fActp).
+     */
+    mainScreenRoutePaths?: readonly string[];
     /** A live count the rail marks on its icon, read only by that badge's own leaf. */
-    signal?: 'inboxCount';
+    signal?: CompactAppDestinationSignal;
     /** Offered by the command palette before anything is typed. */
     suggested?: true;
+    /** Its rail band, for an app-region destination. */
+    band?: Extract<AppRailBand, 'work' | 'together' | 'library'>;
     /**
      * The rail already draws this destination as one of its own footer controls (Machines is the
      * `app-rail-machines` icon and its popover), so the rail, its customizer and the phone launcher do
@@ -198,7 +229,7 @@ export type CompactAppPluginDestination = CompactAppDestinationCommon & Readonly
     id: string;
     destination: PluginUiDestinationReferenceV1;
     /** Static, normalized presentation defaults; host/user policy remains final. */
-    badge?: PluginAppPage['badge'];
+    badge?: PluginPage['badge'];
     rankHint?: number;
     /** The page stands its own (plugin-rendered) column beside it. */
     ownColumn?: true;
@@ -227,9 +258,11 @@ export type AppBuiltinDestinationAvailability = Readonly<{
     externalSessions: boolean;
     inbox: boolean;
     discussions?: boolean;
+    search?: boolean;
     /** The Workflows destination is discoverable (`useWorkflowsDestinationAccess`). */
     workflows: boolean;
     friends: boolean;
+    bots?: boolean;
     botsRoster?: boolean;
 }>;
 
@@ -239,6 +272,7 @@ type RequestedAppDestinationPlacement =
     | Readonly<{ kind: 'column'; column: string }>;
 
 type BuiltinDestinationRow = Readonly<{
+    contextual?: true;
     id: string;
     titleKey: TranslationKeyNoParams;
     icon: IconName;
@@ -247,10 +281,12 @@ type BuiltinDestinationRow = Readonly<{
     activation: 'navigate' | 'overlay' | 'botsRoster';
     routePath: string;
     currentRoutePatterns?: readonly string[];
+    mainScreenRoutePaths?: readonly string[];
     shortcut?: KeyboardCommandId;
-    signal?: 'inboxCount';
+    signal?: CompactAppDestinationSignal;
     suggested?: true;
     railControl?: 'footer';
+    band?: CompactAppBuiltinDestination['band'];
     workspaceNavigationIdentity?: CompactAppBuiltinDestination['workspaceNavigationIdentity'];
     available?: (availability: AppBuiltinDestinationAvailability) => boolean;
     activationAvailable?: (availability: AppBuiltinDestinationAvailability) => boolean;
@@ -265,34 +301,30 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
     // Route adapters can load this catalog through DestinationInstanceHost. Read their bindings
     // at projection time rather than capturing an unfinished circular module initialization.
     return [
+    // Work (owner Q8): where the person's own work starts and comes back.
     {
         id: SESSIONS_DESTINATION_ID, titleKey: 'tabs.sessions', icon: 'chats-circle',
-        placement: { kind: 'rail', region: 'app' }, column: 'sessions', activation: 'navigate', routePath: '/',
+        placement: { kind: 'rail', region: 'app' }, band: 'work', column: 'sessions', activation: 'navigate', routePath: '/',
         currentRoutePatterns: ['/session/[...rest]'], suggested: true,
     },
     {
         id: SEARCH_DESTINATION_ID, titleKey: 'tools.names.search', icon: 'magnifying-glass',
-        placement: { kind: 'rail', region: 'app' }, activation: 'overlay', routePath: UNIVERSAL_SEARCH_ROUTE,
+        shortcut: 'commandPalette.open',
+        placement: { kind: 'rail', region: 'app' }, band: 'work', activation: 'overlay', routePath: UNIVERSAL_SEARCH_ROUTE,
+        available: (availability) => availability.search === true,
     },
     {
-        id: 'inbox', titleKey: 'tabs.inbox', icon: 'tray', placement: { kind: 'rail', region: 'app' },
+        id: 'inbox', titleKey: 'tabs.inbox', icon: 'tray', placement: { kind: 'rail', region: 'app' }, band: 'work',
         activation: 'navigate', routePath: '/inbox', currentRoutePatterns: ['/inbox/[...rest]'], signal: 'inboxCount',
         available: (availability) => availability.inbox,
     },
     {
-        id: DISCUSSIONS_DESTINATION_ID, titleKey: 'session.collaboration.discussion.title', icon: 'chat-circle',
-        placement: { kind: 'rail', region: 'app' }, column: 'discussions', activation: 'navigate', routePath: '/discussions',
-        currentRoutePatterns: ['/discussions/[...rest]'],
-        workspaceNavigationIdentity: { resourceParam: 'discussionId', scopeParams: ['serverId'] },
-        available: (availability) => availability.discussions === true,
-    },
-    {
-        id: 'projects', titleKey: 'tabs.projects', icon: 'folder', placement: { kind: 'rail', region: 'app' },
-        column: 'projects', activation: 'navigate', routePath: '/projects', currentRoutePatterns: ['/projects/[...rest]'],
+        id: 'projects', titleKey: 'tabs.projects', icon: 'folder', placement: { kind: 'rail', region: 'app' }, band: 'work',
+        column: 'projects', activation: 'navigate', routePath: '/projects', signal: 'deploymentAttentionCount', currentRoutePatterns: ['/projects/[...rest]'],
     },
     {
         id: 'workflows', titleKey: 'workflows.title', icon: 'tree-structure',
-        placement: { kind: 'rail', region: 'app' }, column: 'workflows',
+        placement: { kind: 'rail', region: 'app' }, band: 'work', column: 'workflows',
         activation: 'navigate', routePath: '/workflows',
         // The Automation pages that still exist (a legacy trigger's page, its runs, the create and
         // edit forms) open inside Workflows until the trigger popover and the run route target
@@ -300,28 +332,66 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         currentRoutePatterns: ['/workflows/[...rest]', '/automations', '/automations/[...rest]'],
         available: (availability) => availability.workflows,
     },
+    // Together: the people and agents the person works with.
+    {
+        id: DISCUSSIONS_DESTINATION_ID, titleKey: 'session.collaboration.discussion.title', icon: 'chat-circle',
+        placement: { kind: 'rail', region: 'app' }, band: 'together', column: 'discussions', activation: 'navigate', routePath: '/discussions',
+        currentRoutePatterns: ['/discussions/[...rest]'],
+        workspaceNavigationIdentity: { resourceParam: 'discussionId', scopeParams: ['serverId'] },
+        available: (availability) => availability.discussions === true,
+    },
+    {
+        id: 'friends', titleKey: 'tabs.friends', icon: 'users', placement: { kind: 'rail', region: 'app' }, band: 'together',
+        activation: 'navigate', routePath: '/friends', currentRoutePatterns: ['/friends/[...rest]'],
+        available: (availability) => availability.friends,
+    },
+    // Last of Together, its rail-pinned Bots right under it (lab `b-rail A`).
+    {
+        id: 'bots', titleKey: 'bots.title', icon: BOTS_GLYPH,
+        placement: { kind: 'rail', region: 'app' }, band: 'together', activation: 'botsRoster', routePath: '/',
+        available: availability => availability.bots === true,
+        activationAvailable: availability => availability.botsRoster === true,
+    },
+    // Services (pfc-redesign): everything the Account runs, as views, beside its column of Projects and their
+    // Environments; an Environment page and every page under Services (a Check) keep that column (lab `sideSvc`).
+    // Overflow/pinning policy unchanged (owner 11-12).
+    {
+        id: 'deployments', titleKey: 'projects.deployments.services.title', icon: 'rocket-launch',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', column: 'services', activation: 'navigate',
+        routePath: SERVICES_ROUTE, currentRoutePatterns: ['/deployments/[projectSourceId]', `${SERVICES_ROUTE}/[...rest]`],
+        signal: 'deploymentAttentionCount',
+    },
+    // Monitoring (MONITOR-LAB-1115 B): whether everything the Account runs is up, beside Services. Its rows are the
+    // saved Checks; a Check's page stays a Services page.
+    {
+        id: 'monitoring', titleKey: 'projects.deployments.monitoring.title', icon: 'pulse',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', activation: 'navigate',
+        routePath: '/monitoring', currentRoutePatterns: ['/monitoring/[...rest]'],
+    },
+    // Library: what the person keeps.
     {
         // Live sessions, runs, workflows and machines, arranged by the user (INT §5.1).
         id: 'boards', titleKey: 'boards.title', icon: 'squares-four',
-        placement: { kind: 'rail', region: 'app' }, column: 'boards',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', column: 'boards',
         activation: 'navigate', routePath: '/boards', currentRoutePatterns: ['/boards/[...rest]'],
     },
     {
         // Everything saved to the Account Artifact store, as one browser page (RU2 §9.6).
         id: 'artifacts', titleKey: 'artifacts.title', icon: 'files',
-        placement: { kind: 'rail', region: 'app' },
+        placement: { kind: 'rail', region: 'app' }, band: 'library',
         activation: 'navigate', routePath: '/artifacts', currentRoutePatterns: ['/artifacts/[...rest]'],
     },
     {
-        id: 'friends', titleKey: 'tabs.friends', icon: 'users', placement: { kind: 'rail', region: 'app' },
-        activation: 'navigate', routePath: '/friends', currentRoutePatterns: ['/friends/[...rest]'],
-        available: (availability) => availability.friends,
+        id: 'reviews', titleKey: 'homeSettings.groups.reviews', icon: 'check-square',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', column: 'reviews',
+        activation: 'navigate', routePath: '/reviews', currentRoutePatterns: ['/reviews/[...rest]'],
     },
-    // Last of the app's own entries, on its own beside its rail-pinned Bots (lab `b-rail A`).
     {
-        id: 'bots', titleKey: 'bots.title', icon: BOTS_GLYPH,
-        placement: { kind: 'rail', region: 'app' }, activation: 'botsRoster', routePath: '/',
-        activationAvailable: availability => availability.botsRoster === true,
+        // The bulk composer's page (opened from a selection, never from navigation): catalogued only so its tab
+        // and title read as Compose beside the Sessions column instead of as a session.
+        id: 'sessions.compose', titleKey: 'session.participants.bulk.pageTitle', icon: 'pencil-simple',
+        placement: { kind: 'column', column: 'sessions' }, activation: 'navigate',
+        routePath: BULK_SESSION_COMPOSE_PATHNAME, visibility: 'hidden',
     },
     {
         id: BROWSE_EXISTING_SESSIONS_DESTINATION_ID, titleKey: 'externalSessions.browseOpenExisting', icon: 'folder-open',
@@ -331,17 +401,23 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
     {
         // Heads the plugins region: where plugins are installed and found. Plugin-contributed pages
         // under `/plugins/<pluginId>/…` are their own destinations.
-        id: PLUGINS_DESTINATION_ID, titleKey: 'settingsPlugins.surfaces.navigationTitle', icon: PLUGINS_SURFACE_ICON,
+        id: PLUGINS_DESTINATION_ID, titleKey: 'settingsPlugins.surfaces.storeTitle', icon: PLUGINS_SURFACE_ICON,
         placement: { kind: 'rail', region: 'plugins' }, column: 'plugins', activation: 'navigate',
         routePath: PLUGINS_APP_ROUTE, currentRoutePatterns: PLUGINS_APP_PAGE_PATTERNS,
     },
     {
+        id: 'store.bots', titleKey: 'bots.title', icon: BOTS_GLYPH,
+        placement: { kind: 'column', column: 'plugins' }, activation: 'navigate',
+        routePath: '/plugins/bots', contextual: true,
+    },
+    {
         // One Machines page with two doors (R1): this rail door opens it beside the machine list, without
         // the Settings column; Settings → Machines is the other door. The rail's footer Machines icon is
-        // this destination's control (its popover), so no second rail icon is drawn.
+        // this destination's control (its popover), so no second rail icon is drawn. Presets is a record table the page
+        // opens, not a fleet page: a phone keeps its Back to Machines (round 18).
         id: 'machines', titleKey: 'settings.machines', icon: 'desktop', placement: { kind: 'rail', region: 'account' },
         column: 'machines', activation: 'navigate', routePath: '/machines',
-        currentRoutePatterns: ['/machines/[...rest]'], railControl: 'footer',
+        currentRoutePatterns: ['/machines/[...rest]'], mainScreenRoutePaths: ['/machines/updates', '/machines/activity'], railControl: 'footer',
         workspaceNavigationIdentity: { resourceParam: 'id', scopeParams: ['serverId'] },
     },
     {
@@ -353,6 +429,7 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         registration.catalogEntry ? [{
             id: registration.destinationId, ...registration.catalogEntry,
             placement: { kind: 'rail', region: 'account' }, activation: 'navigate', routePath: `/${routeKey}`,
+            currentRoutePatterns: [`/${routeKey}`],
         } satisfies BuiltinDestinationRow] : []
     )),
     ];
@@ -379,12 +456,24 @@ function resolvePlacement(
         : Object.freeze({ kind: 'rail', region: fallbackRegion });
 }
 
-/** A plugin asks for the rail or a column; the rail is its own region and the default. */
-function resolvePluginPlacement(requested: PluginUiDestinationPlacementV1 | undefined): AppDestinationPlacement {
-    return resolvePlacement(
-        requested?.kind === 'column' ? requested : { kind: 'rail', region: 'plugins' },
-        'plugins',
-    );
+/**
+ * A plugin asks for the rail or a column. Without a placement it is contextual (owner Q3): listed in
+ * the plugins region, so the person can pin it, but not shown there until they do.
+ */
+function resolvePluginPlacement(requested: PluginUiDestinationPlacementV1 | undefined): Readonly<{
+    placement: AppDestinationPlacement;
+    contextual?: true;
+}> {
+    return {
+        placement: resolvePlacement(requested?.kind === 'column' ? requested : { kind: 'rail', region: 'plugins' }, 'plugins'),
+        ...(requested === undefined ? { contextual: true as const } : {}),
+    };
+}
+
+/** The rail band a destination stands in (owner Q8). */
+export function resolveAppRailBand(destination: CompactAppDestination): AppRailBand {
+    if (destination.kind === 'builtin' && destination.band !== undefined) return destination.band;
+    return destination.placement.kind === 'rail' && destination.placement.region === 'account' ? 'account' : 'plugins';
 }
 
 /** The qualified renderer a destination placement binds, when the Registry projected one. */
@@ -411,8 +500,9 @@ function placementGroupKey(placement: AppDestinationPlacement): string {
  * listed and disabled, so its route can still show why.
  */
 export function resolveCompactAppDestinations(input: Readonly<{
+    baseline?: readonly CompactAppDestination[];
     builtins: AppBuiltinDestinationAvailability;
-    pages: readonly PluginAppPage[];
+    pages: readonly PluginPage[];
     rightSidebarTabs?: readonly RightSidebarPluginTabDefinition[];
 }>): readonly CompactAppDestination[] {
     const destinations: CompactAppDestination[] = [];
@@ -428,12 +518,15 @@ export function resolveCompactAppDestinations(input: Readonly<{
             placement: resolvePlacement(row.placement, 'app'),
             activation: row.activation,
             routePath: row.routePath,
+            ...(row.contextual === undefined ? {} : { contextual: row.contextual }),
             ...(row.column === undefined ? {} : { column: row.column }),
             ...(row.currentRoutePatterns === undefined ? {} : { currentRoutePatterns: row.currentRoutePatterns }),
-            ...(row.shortcut === undefined ? {} : { shortcut: row.shortcut }),
+            ...(row.mainScreenRoutePaths === undefined ? {} : { mainScreenRoutePaths: row.mainScreenRoutePaths }),
+            shortcut: appDestinationKeyboardCommandId(row),
             ...(row.signal === undefined ? {} : { signal: row.signal }),
             ...(row.suggested === undefined ? {} : { suggested: row.suggested }),
             ...(row.railControl === undefined ? {} : { railControl: row.railControl }),
+            ...(row.band === undefined ? {} : { band: row.band }),
             ...(row.workspaceNavigationIdentity === undefined ? {} : { workspaceNavigationIdentity: row.workspaceNavigationIdentity }),
             ...(row.visibility === undefined ? {} : { visibility: row.visibility }),
             availability: row.activationAvailable && !row.activationAvailable(input.builtins) ? 'unavailable' : 'available',
@@ -446,11 +539,12 @@ export function resolveCompactAppDestinations(input: Readonly<{
             kind: 'plugin',
             container: 'appPage',
             id: page.id,
+            shortcut: appDestinationKeyboardCommandId(page),
             destination: Object.freeze({ pluginId: page.pluginId, localId: page.localId }),
             title: page.label,
             icon: page.icon,
             order: page.order,
-            placement: resolvePluginPlacement(page.requestedPlacement),
+            ...resolvePluginPlacement(page.requestedPlacement),
             activation: 'navigate',
             ...(page.badge === undefined ? {} : { badge: page.badge }),
             ...(page.rankHint === undefined ? {} : { rankHint: page.rankHint }),
@@ -481,11 +575,12 @@ export function resolveCompactAppDestinations(input: Readonly<{
             kind: 'plugin',
             container: 'rightSidebarTab',
             id: `rightSidebarTab:${tab.id}`,
+            shortcut: appDestinationKeyboardCommandId({ id: `rightSidebarTab:${tab.id}` }),
             destination,
             title: tab.label,
             icon: tab.icon,
             order: tab.order,
-            placement: resolvePluginPlacement(tab.requestedPlacement),
+            ...resolvePluginPlacement(tab.requestedPlacement),
             activation: 'rightSidebarTab',
             ...(tab.badge === undefined ? {} : { badge: tab.badge }),
             ...(tab.rankHint === undefined ? {} : { rankHint: tab.rankHint }),
@@ -506,7 +601,27 @@ export function resolveCompactAppDestinations(input: Readonly<{
     };
 
     // Surface-local preferences are resolved by that surface, not shared discovery.
-    return Object.freeze(destinations.sort(compare).map((destination, order) => Object.freeze({ ...destination, order })));
+    const previousById = new Map(input.baseline?.map(row => [row.id, row]));
+    const ordered = destinations.sort(compare).map((destination, order) =>
+        reconcilePluginUiProjectionValue(previousById.get(destination.id), Object.freeze({ ...destination, order })));
+    return input.baseline && input.baseline.length === ordered.length && ordered.every((row, index) => row === input.baseline?.[index])
+        ? input.baseline : Object.freeze(ordered);
+}
+
+/** Include feature-unavailable builtins in assignment without changing navigation discovery. */
+export function readAppDestinationKeyboardCommands(catalog: readonly CompactAppDestination[]): readonly KeyboardCommand[] {
+    const byId = new Map(catalog.map(destination => [destination.id, destination]));
+    return [
+        ...readBuiltinDestinationRows().filter(row => row.shortcut === undefined).map((row): KeyboardCommand => ({
+            ...readAppDestinationKeyboardCommand(appDestinationKeyboardCommandId(row)),
+            id: appDestinationKeyboardCommandId(row), settingsTitleKey: 'settingsKeyboard.groupApp',
+            settingsTitle: t(row.titleKey), available: byId.get(row.id)?.availability === 'available', nativeConsumable: true,
+        })),
+        ...catalog.filter(destination => destination.kind === 'plugin').map((destination): KeyboardCommand => ({
+            id: appDestinationKeyboardCommandId(destination), settingsTitleKey: 'settingsKeyboard.groupApp',
+            settingsTitle: destination.title, available: destination.availability === 'available', nativeConsumable: true,
+        })),
+    ];
 }
 
 export type CompactAppDestinationSources = Pick<AppShellPluginUiDeclarationSources, 'projection' | 'accountLifetime' | 'ready'> & Readonly<{
@@ -517,23 +632,34 @@ export type CompactAppDestinationSources = Pick<AppShellPluginUiDeclarationSourc
 type CompactDestinationVariant = {
     destinations: readonly CompactAppDestination[];
     published: boolean;
+    builtins: AppBuiltinDestinationAvailability;
     listeners: Set<() => void>;
 };
 
 type CompactDestinationPublication = {
     source: CompactAppDestinationSources;
     prepared: Readonly<{
-        pages: readonly PluginAppPage[];
+        pages: readonly PluginPage[];
         rightSidebarTabs: readonly RightSidebarPluginTabDefinition[];
     }> | null;
     variants: Map<number, CompactDestinationVariant>;
     lastDestinations: readonly CompactAppDestination[];
     retirement: Readonly<{ dispose(): void }> | null;
+    demandedPlugins: Set<string>;
+    translationRuntime: PluginUiTranslationRuntime | null;
+    releaseTranslations: (() => void) | null;
+    releaseCopyOwner: (() => void) | null;
 };
 
 const UNPUBLISHED_COMPACT_DESTINATIONS: readonly CompactAppDestination[] = Object.freeze([]);
 const compactDestinationPublications = new Set<CompactDestinationPublication>();
 let latestCompactDestinationPublication: CompactDestinationPublication | null = null;
+/**
+ * Each builtin variant's last published rows, per Account lifetime. A projection republish
+ * starts a new publication and can prune the previous one before every variant re-subscribes;
+ * the variant's own rows (not another variant's) are the baseline that keeps an equal catalog.
+ */
+const lastCompactDestinationsByLifetime = new WeakMap<object, Map<number, readonly CompactAppDestination[]>>();
 
 function isCompactDestinationSourceCurrent(source: CompactAppDestinationSources): boolean {
     return source.ready && (!source.accountLifetime || source.accountLifetime.isCurrent());
@@ -542,7 +668,8 @@ function isCompactDestinationSourceCurrent(source: CompactAppDestinationSources)
 function compactDestinationVariantKey(builtins: AppBuiltinDestinationAvailability): number {
     return Number(builtins.externalSessions) | (Number(builtins.inbox) << 1)
         | (Number(builtins.discussions === true) << 2) | (Number(builtins.workflows) << 3)
-        | (Number(builtins.friends) << 4) | (Number(builtins.botsRoster === true) << 5);
+        | (Number(builtins.friends) << 4) | (Number(builtins.botsRoster === true) << 5) | (Number(builtins.bots === true) << 6)
+        | (Number(builtins.search === true) << 7);
 }
 
 function findCompactDestinationPublication(source: CompactAppDestinationSources): CompactDestinationPublication | undefined {
@@ -564,7 +691,8 @@ function readLastKnownCompactDestinations(source: CompactAppDestinationSources):
         const variant = publication.variants.get(key);
         if (variant?.published) matchingVariant = variant.destinations;
     }
-    return matchingVariant === UNPUBLISHED_COMPACT_DESTINATIONS ? lastKnown : matchingVariant;
+    if (matchingVariant !== UNPUBLISHED_COMPACT_DESTINATIONS) return matchingVariant;
+    return (source.accountLifetime && lastCompactDestinationsByLifetime.get(source.accountLifetime)?.get(key)) || lastKnown;
 }
 
 /** Reads never prepare pages, sort destinations, compare rows, or publish a source. */
@@ -574,7 +702,7 @@ export function readCommittedCompactAppDestinations(source: CompactAppDestinatio
         ?? readLastKnownCompactDestinations(source);
 }
 
-function isCompactDestinationSourcePublished(source: CompactAppDestinationSources): boolean {
+export function isCompactDestinationSourcePublished(source: CompactAppDestinationSources): boolean {
     return isCompactDestinationSourceCurrent(source)
         && findCompactDestinationPublication(source)?.variants.get(compactDestinationVariantKey(source.builtins))?.published === true;
 }
@@ -582,7 +710,32 @@ function isCompactDestinationSourcePublished(source: CompactAppDestinationSource
 function releaseCompactDestinationPublication(publication: CompactDestinationPublication): void {
     compactDestinationPublications.delete(publication);
     publication.retirement?.dispose();
+    publication.releaseTranslations?.();
+    publication.releaseCopyOwner?.();
     if (latestCompactDestinationPublication === publication) latestCompactDestinationPublication = null;
+}
+
+function bindCompactDestinationTranslations(publication: CompactDestinationPublication): void {
+    if (!compactDestinationPublications.has(publication) || !isCompactDestinationSourceCurrent(publication.source)) return;
+    const runtime = readCurrentAppShellPluginUiTranslationRuntime(publication.source.projection);
+    if (runtime !== publication.translationRuntime) {
+        publication.releaseTranslations?.();
+        publication.translationRuntime = runtime;
+        publication.releaseTranslations = runtime?.subscribe(pluginId => {
+            if (!publication.demandedPlugins.has(pluginId)) return;
+            publication.prepared = null;
+            for (const variant of publication.variants.values()) {
+                variant.published = false;
+                commitCompactAppDestinationSources({ ...publication.source, builtins: variant.builtins });
+            }
+        }) ?? null;
+    }
+    const { projection, locale } = publication.source;
+    if (runtime && projection) {
+        for (const pluginId of publication.demandedPlugins) {
+            if (runtime.matchesSource(projection, pluginId)) void runtime.demand(pluginId, locale);
+        }
+    }
 }
 
 function pruneCompactDestinationPublications(): void {
@@ -603,11 +756,14 @@ function retainCompactDestinationVariant(source: CompactAppDestinationSources): 
     let publication = findCompactDestinationPublication(source);
     if (!publication) {
         publication = { source, prepared: null, variants: new Map(),
-            lastDestinations: UNPUBLISHED_COMPACT_DESTINATIONS, retirement: null };
+            lastDestinations: UNPUBLISHED_COMPACT_DESTINATIONS, retirement: null,
+            demandedPlugins: new Set(), translationRuntime: null, releaseTranslations: null, releaseCopyOwner: null };
         compactDestinationPublications.add(publication);
         const owned = publication;
+        publication.releaseCopyOwner = subscribeCommittedAppShellPluginUiProjection(() => bindCompactDestinationTranslations(owned));
         publication.retirement = source.accountLifetime?.onRetire(() => {
             releaseCompactDestinationPublication(owned);
+            if (owned.source.accountLifetime) lastCompactDestinationsByLifetime.delete(owned.source.accountLifetime);
             owned.prepared = null;
             owned.lastDestinations = UNPUBLISHED_COMPACT_DESTINATIONS;
             for (const variant of owned.variants.values()) {
@@ -620,7 +776,7 @@ function retainCompactDestinationVariant(source: CompactAppDestinationSources): 
     const key = compactDestinationVariantKey(source.builtins);
     let variant = publication.variants.get(key);
     if (!variant) {
-        variant = { destinations: readLastKnownCompactDestinations(source), published: false, listeners: new Set() };
+        variant = { destinations: readLastKnownCompactDestinations(source), published: false, builtins: source.builtins, listeners: new Set() };
         publication.variants.set(key, variant);
     }
     return { publication, variant };
@@ -631,16 +787,6 @@ export function subscribeCompactAppDestinations(source: CompactAppDestinationSou
     const { variant } = retainCompactDestinationVariant(source);
     variant.listeners.add(listener);
     return () => { variant.listeners.delete(listener); pruneCompactDestinationPublications(); };
-}
-
-function shareCompactDestinationRows(previous: readonly CompactAppDestination[], next: readonly CompactAppDestination[]): readonly CompactAppDestination[] {
-    const previousById = new Map(previous.map(row => [row.id, row]));
-    const shared = next.map(row => {
-        const retained = previousById.get(row.id);
-        return retained && sameStrictJsonValue(retained, row) ? retained : row;
-    });
-    return previous.length === shared.length && shared.every((row, index) => row === previous[index])
-        ? previous : Object.freeze(shared);
 }
 
 /** One committed declaration/locale prepares pages and tabs for every builtin/Bots variant. */
@@ -656,24 +802,41 @@ export function commitCompactAppDestinationSources(source: CompactAppDestination
     }
     if (!publication.prepared) {
         const projection = source.projection;
-        const localize = createPluginLocalizedTextResolver({ projection, locale: source.locale });
+        const resolve = createPluginLocalizedTextResolver({ projection, locale: source.locale,
+            runtime: readCurrentAppShellPluginUiTranslationRuntime(projection) });
+        const localize = (pluginId: string, value: unknown) => {
+            if (typeof value === 'object' && value !== null && 'key' in value) publication.demandedPlugins.add(pluginId);
+            return resolve(pluginId, value);
+        };
+        let baselinePages: readonly PluginPage[] | undefined;
+        for (const previous of compactDestinationPublications) {
+            if (previous.source.accountLifetime === source.accountLifetime && previous.source.locale === source.locale && previous.prepared)
+                baselinePages = previous.prepared.pages;
+        }
         publication.prepared = {
-            pages: projection ? resolvePluginAppPages({ placements: selectPluginAppPagePlacements(projection), localize }) : [],
+            pages: projection ? resolvePluginPages({ target: { kind: 'app' }, placements: selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'app' }), localize, baseline: baselinePages }) : [],
             rightSidebarTabs: projection ? resolveRightSidebarTabs({ scope: 'app',
                 pluginPlacements: selectPluginRightSidebarTabPlacements(projection, 'app'),
                 localize,
-            }).filter((tab): tab is RightSidebarPluginTabDefinition => tab.owner === 'plugin') : [],
+            }).filter(tab => tab.owner === 'plugin') : [],
         };
     }
     const previous = variant.destinations;
-    variant.destinations = shareCompactDestinationRows(previous, resolveCompactAppDestinations({
-        builtins: source.builtins, ...publication.prepared,
-    }));
+    variant.destinations = resolveCompactAppDestinations({
+        builtins: source.builtins, ...publication.prepared, baseline: previous,
+    });
     variant.published = true;
     publication.lastDestinations = variant.destinations;
+    if (source.accountLifetime) {
+        let remembered = lastCompactDestinationsByLifetime.get(source.accountLifetime);
+        if (!remembered) lastCompactDestinationsByLifetime.set(source.accountLifetime, remembered = new Map());
+        remembered.set(compactDestinationVariantKey(source.builtins), variant.destinations);
+    }
     latestCompactDestinationPublication = publication;
+    // The catalog is committed before acquiring copy; abandoned renders acquire nothing.
+    void Promise.resolve().then(() => bindCompactDestinationTranslations(publication));
     pruneCompactDestinationPublications();
-    if (variant.destinations !== previous) for (const listener of variant.listeners) listener();
+    if (previous !== variant.destinations) for (const listener of variant.listeners) listener();
 }
 
 /** The destinations listed in one placement group, visible ones only, in catalog order. */
@@ -751,7 +914,8 @@ export function resolveCurrentAppDestination(
     catalog: readonly CompactAppDestination[],
     pathname: string,
 ): CompactAppDestination | null {
-    const actual = splitPath(normalizePathname(pathname));
+    // A tab hands its href (query and anchor included); the route is the path alone.
+    const actual = splitPath(normalizePathname(pathname.split(/[?#]/, 1)[0]!));
     let current: CompactAppDestination | null = null;
     let currentScore = -1;
     for (const destination of catalog) {
@@ -762,6 +926,19 @@ export function resolveCurrentAppDestination(
         }
     }
     return current;
+}
+
+/**
+ * A main screen (owner 11-10): the page is a rail destination's own route (Boards, not a board; the Store, not a
+ * listing). The tab bar is its way around, so it draws no Back; a page it pushes, an entry inside a column (Browse
+ * external sessions) and a route no destination claims keep theirs.
+ */
+export function isAppDestinationRootPath(catalog: readonly CompactAppDestination[], pathname: string): boolean {
+    const current = resolveCurrentAppDestination(catalog, pathname);
+    if (!current || current.placement.kind !== 'rail' || current.activation !== 'navigate') return false;
+    const actual = normalizePathname(pathname.split(/[?#]/, 1)[0]!);
+    return [current.routePath, ...(current.kind === 'builtin' ? current.mainScreenRoutePaths ?? [] : [])]
+        .some((path) => normalizePathname(path.split('?')[0]!) === actual);
 }
 
 function decodeSegment(segment: string): string | null {
@@ -792,6 +969,8 @@ export function resolveDestinationRefFromHref(
     href: string,
 ): DestinationRef | null {
     if (!href.startsWith('/') || href.startsWith('//')) return null;
+    // Reject before URL normalization can remove a plugin-local traversal segment.
+    if (/^\/projects\/[^/]+\/plugins\//.test(href) && !resolveProjectCockpitRouteFromPathname(href)) return null;
     let url: URL;
     try {
         url = new URL(href, 'https://happier.invalid');
@@ -799,8 +978,7 @@ export function resolveDestinationRefFromHref(
         return null;
     }
     const path = normalizePathname(url.pathname);
-    const rawParts = splitPath(path);
-    const decodedParts = rawParts.map(decodeSegment);
+    const decodedParts = splitPath(path).map(decodeSegment);
     if (decodedParts.some((part) => part === null)) return null;
     const parts = decodedParts as string[];
     const [first, second, third, ...rest] = parts;
@@ -828,10 +1006,9 @@ export function resolveDestinationRefFromHref(
         if (third === 'details') {
             if (rest.length > 0) return null;
             const details = parseSessionPaneUrlState(query)?.details;
-            // Without an addressed resource, Details presents the Session's retained workspace.
-            // Keep its instance (and contributed tabs) instead of falling back to an Expo scope.
+            // The bare route reveals Details within the same retained Session instance.
             if (!details) return query.details ? null : {
-                kind: 'session', params: { ...query, id: second, mobileSurface: 'tabs' },
+                kind: 'session', params: { ...query, id: second, workspacePathname: path },
             };
             return { kind: 'sessionDetails', params: {
                 id: second,
@@ -854,31 +1031,24 @@ export function resolveDestinationRefFromHref(
     if (first === 'workflows' && second === 'runs' && third && rest.length === 0) {
         return { kind: 'workflowRun', params: { ...query, runId: third } };
     }
-    if (first === 'workflows' && second && third === undefined && !['runs', 'new', 'edit', 'settings'].includes(second)) {
+    if (first === 'workflows' && second && third === undefined && !['runs', 'events', 'new', 'edit', 'settings'].includes(second)) {
         return { kind: 'workflow', params: { ...query, id: second } };
     }
     if (first === 'automations' && second && third === undefined && !['settings', 'new', 'edit'].includes(second)) {
         return { kind: 'automation', params: { ...query, id: second } };
     }
-    if (first === 'plugins' && parts.length >= 3
-        && !catalog.some((item) => item.kind === 'plugin' && item.container === 'appPage'
-            && item.destination.pluginId === second && item.destination.localId === third)) return null;
-    const destination = resolveCurrentAppDestination(catalog, path);
-    if (!destination || destination.activation !== 'navigate') return null;
-    if (destination.kind === 'plugin') {
-        const baseParts = splitPath(destination.routePath);
-        if (rawParts.length < baseParts.length) return null;
-        const subPath = parts.slice(baseParts.length).join('/');
+    if (route && workspacePluginAppPageRouteKey(route.routeKey)) {
+        // The address is known before the page declaration. The body owns the pending and unavailable states.
+        const appPage = parsePluginAppPageRoutePath(href);
+        if (!appPage) return null;
+        const { pluginId, localId, subPath } = appPage;
         return {
-            kind: destination.id,
-            params: {
-                ...query,
-                ...(subPath ? { subPath } : {}),
-                pluginId: destination.destination.pluginId,
-                localId: destination.destination.localId,
-            },
+            kind: buildPluginSurfaceDestinationId(pluginId, localId),
+            params: { ...query, ...(subPath ? { subPath } : {}), pluginId, localId },
         };
     }
+    const destination = resolveCurrentAppDestination(catalog, path);
+    if (!destination || destination.activation !== 'navigate') return null;
     if (destination.id === 'settings') {
         if (!route) return null;
         // A decoded slash inside a dynamic segment is not a route separator.
@@ -895,12 +1065,28 @@ export function resolveDestinationRefFromHref(
     return { kind: destination.id, params: { ...query } };
 }
 
+/** A registered app-page address exists before its declaration is published. */
+export function readWorkspacePluginAppPageAddress(ref: DestinationRef) {
+    const { pluginId, localId, subPath } = ref.params;
+    return pluginId && localId && ref.kind === buildPluginSurfaceDestinationId(pluginId, localId)
+        ? { pluginId, localId, subPath } : null;
+}
+
 /** The inverse URL projection for the focused tab's destination. */
 export function hrefForDestinationRef(
     catalog: readonly CompactAppDestination[],
     ref: DestinationRef,
 ): string | null {
     const params = ref.params;
+    if (ref.kind === 'session' && params.id && isSessionDetailsWorkspacePath(params.workspacePathname)) {
+        // The pane URL mirror can hold a selected resource in the Session ref.
+        // Keep the workspace address bare so re-admission preserves its identity.
+        // Pane tab builders reach this catalog through file target presentation. Read the
+        // URL owner's keys at projection time, after that import cycle has initialized.
+        const excludedParams = ['id', 'workspacePathname',
+            ...SESSION_PANE_URL_PARAM_KEYS.filter(key => key !== 'right' && key !== 'bottom')];
+        return appendQuery(`/session/${encodedSegment(params.id)}/details`, params, excludedParams);
+    }
     if (params.workspacePathname) {
         const target = resolveDestinationRefFromHref(catalog, params.workspacePathname);
         if (!target || target.kind !== ref.kind) return null;
@@ -946,66 +1132,17 @@ export function hrefForDestinationRef(
         return appendQuery(path, params, ['pageId', ...Object.keys(matchWorkspaceDestinationRoute(path)?.params ?? {})]);
     }
     if (ref.kind === 'newTab') return '/';
-    const destination = catalog.find((item) => item.id === ref.kind && item.activation === 'navigate');
-    if (!destination) return null;
-    if (destination.kind === 'plugin') {
-        if (params.pluginId !== destination.destination.pluginId || params.localId !== destination.destination.localId) return null;
-        const subPath = params.subPath
-            ? `/${params.subPath.split('/').map(encodedSegment).join('/')}`
-            : '';
-        return appendQuery(`${destination.routePath}${subPath}`, params, ['pluginId', 'localId', 'subPath']);
+    const appPage = readWorkspacePluginAppPageAddress(ref);
+    if (appPage) {
+        const path = buildPluginAppPageRoutePath(appPage);
+        return appendQuery(path, params, ['pluginId', 'localId', 'subPath']);
     }
+    const destination = catalog.find((item) => item.id === ref.kind && item.activation === 'navigate');
+    if (!destination || destination.kind === 'plugin') return null;
     return appendQuery(destination.routePath, params, []);
 }
 
-function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOwners): AppBuiltinDestinationAvailability {
-    // The same decision the Sessions list reads for its external sessions (`useSessionListStorageKind`).
-    const externalSessions = useFeatureDecision('sessions.direct')?.state === 'enabled';
-    const inbox = useInboxAvailable();
-    const discussions = useFeatureDecision('sessions.conversations')?.state === 'enabled';
-    // Listed while discoverable, including a local-policy disablement whose repair it leads to.
-    const workflows = useWorkflowsDestinationAccess().discoverable;
-    const friends = useFriendsEnabled();
-    // The roster opens from the app-wide runtime (rail anchor or sheet); an explicit owner overrides it.
-    const botsRosterRuntime = useOptionalBotsRosterRuntime();
-    const botsRoster = (owners.openBotsRoster ?? botsRosterRuntime?.open) !== undefined;
-    return React.useMemo(
-        () => ({ externalSessions, inbox, discussions, workflows, friends, botsRoster }),
-        [externalSessions, friends, inbox, discussions, workflows, botsRoster],
-    );
-}
-
-/**
- * App-shell adapter for the catalog. Discovery requires a current admitted projection, not daemon
- * interaction: pages can be host-local or Account-artifact-backed and must remain
- * navigable/offline-tombstonable while executable bridge methods are separately unavailable.
- */
-export function useCompactAppDestinationCatalog(owners: AppDestinationActivationOwners = {}): Readonly<{
-    destinations: readonly CompactAppDestination[];
-    ready: boolean;
-    accountLifetime: AppShellPluginUiDeclarationSources['accountLifetime'];
-}> {
-    const declaration = useAppShellPluginUiDeclarationSources();
-    const locale = usePreferredLanguage();
-    const builtins = useAppBuiltinDestinationAvailability(owners);
-    const source = React.useMemo<CompactAppDestinationSources>(() => ({ ...declaration, locale, builtins }), [builtins, declaration, locale]);
-    const subscribe = React.useCallback((listener: () => void) => subscribeCompactAppDestinations(source, listener), [source]);
-    const getSnapshot = React.useCallback(() => readCommittedCompactAppDestinations(source), [source]);
-    const destinations = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    const ready = isCompactDestinationSourcePublished(source);
-    const [, refresh] = React.useReducer((value: boolean) => !value, false);
-    React.useLayoutEffect(() => {
-        commitCompactAppDestinationSources(source);
-        // useSyncExternalStore subscribes passively. Admit the first complete catalog before
-        // paint, including equal-row publications whose exact source just became ready.
-        if (destinations !== getSnapshot() || ready !== isCompactDestinationSourcePublished(source)) refresh();
-    }, [destinations, getSnapshot, ready, source]);
-    return { destinations, ready, accountLifetime: declaration.accountLifetime };
-}
-
-export function useCompactAppDestinations(owners: AppDestinationActivationOwners = {}): readonly CompactAppDestination[] {
-    return useCompactAppDestinationCatalog(owners).destinations;
-}
+export { useCompactAppDestinationCatalog, useCompactAppDestinations } from './useCompactAppDestinations';
 
 export type ActivateAppDestination = (
     destination: CompactAppDestination,
@@ -1019,15 +1156,15 @@ export type ActivateAppDestination = (
  * tombstone; lists that show it disabled simply do not call this.
  */
 export function useActivateAppDestination(activationOwners: AppDestinationActivationOwners = {}): ActivateAppDestination {
-    const router = useRouter();
-    const activatePluginAppPage = usePluginAppPageCatalogActivationHandler();
+    const navigateSection = useOpenAppSection();
+    const activatePluginAppPage = usePluginPageCatalogActivationHandler(navigateSection);
     const universalSearch = useOptionalUniversalSearchRuntime();
     const openAppRightSidebarTab = useOpenAppRightSidebarTab();
     const botsRosterRuntime = useOptionalBotsRosterRuntime();
     // The owners above change with the route; the returned callback does not, so every memoized row
     // and rail icon that holds it keeps its identity across navigation.
-    const latest = React.useRef({ router, activatePluginAppPage, universalSearch, openAppRightSidebarTab, botsRosterRuntime, ...activationOwners });
-    latest.current = { router, activatePluginAppPage, universalSearch, openAppRightSidebarTab, botsRosterRuntime, ...activationOwners };
+    const latest = React.useRef({ navigateSection, activatePluginAppPage, universalSearch, openAppRightSidebarTab, botsRosterRuntime, ...activationOwners });
+    latest.current = { navigateSection, activatePluginAppPage, universalSearch, openAppRightSidebarTab, botsRosterRuntime, ...activationOwners };
     return React.useCallback((destination, options) => {
         const owners = latest.current;
         if (!isCompactAppDestinationInvokable(destination)) return;
@@ -1054,7 +1191,7 @@ export function useActivateAppDestination(activationOwners: AppDestinationActiva
         }
         const home = destination.id === DISCUSSIONS_DESTINATION_ID ? getActiveServerAccountScope() : null;
         const routePath = home ? buildDiscussionsRouteHref(home) : destination.routePath;
-        const result = runGuardedNavigation(() => owners.router.push(routePath as never));
+        const result = runGuardedNavigation(() => owners.navigateSection(routePath));
         if (result !== true) fireAndForget(result, { tag: 'AppDestination.activate' });
     }, []);
 }
@@ -1079,14 +1216,13 @@ function resolveSavedInstanceTitle(catalog: readonly CompactAppDestination[], re
  * "Board", a terminal), a settings page's title, or the catalog's title for a plugin page or an
  * app area. `null` when only live data can name it (a session or Project) or nothing can.
  */
-function resolveStaticInstanceTitle(catalog: readonly CompactAppDestination[], ref: DestinationRef): string | null {
+function resolveStaticInstanceTitle(ref: DestinationRef, { href, destination, presentation }: DestinationInstanceRoute): string | null {
     if (ref.kind === 'newTab') return t('workspaceBar.newTab');
     if (ref.kind === 'session' || ref.kind === 'project') return null;
     if (ref.kind === 'sessionDetails') {
         const details = parseSessionPaneUrlState(ref.params)?.details;
         return details ? createSessionPaneDetailsTab(details)?.title ?? null : null;
     }
-    const href = hrefForDestinationRef(catalog, ref);
     if (!href) return null;
     const pathname = href.split(/[?#]/, 1)[0]!;
     if (isApprovalInstanceRef(ref)) return t('approvals.title');
@@ -1097,10 +1233,25 @@ function resolveStaticInstanceTitle(catalog: readonly CompactAppDestination[], r
         const key = resolveSettingsRouteTitleKey(pathname);
         if (key) return t(key);
     }
-    const destination = resolveCurrentAppDestination(catalog, pathname);
-    return destination && (destination.kind === 'plugin' || pathname === destination.routePath)
-        ? destination.title : null;
+    if (destination?.kind === 'plugin') return presentation?.title ?? destination.title;
+    return destination && pathname === destination.routePath ? destination.title : null;
 }
+
+/** Resolve the route owner and the declared presentation of this workspace instance. */
+export function resolveWorkspaceDestinationInstanceRoute(catalog: readonly CompactAppDestination[], ref: DestinationRef) {
+    const href = hrefForDestinationRef(catalog, ref);
+    const destination = href ? resolveCurrentAppDestination(catalog, href) : null;
+    const presentation = destination?.kind === 'plugin' && destination.container === 'appPage'
+        ? resolvePluginPageView(destination, catalog, destination.destination.pluginId, readPluginAppPageRouteView(ref.params.view))
+        : destination;
+    return { href, destination, presentation };
+}
+
+type DestinationInstanceRoute = ReturnType<typeof resolveWorkspaceDestinationInstanceRoute>;
+type DestinationInstanceTitleSource = DocumentTabTitleSource & Readonly<{
+    href: string | null;
+    icon: IconName | undefined;
+}>;
 
 function resolveProjectInstanceTitle(ref: DestinationRef, workspaceRefs: readonly WorkspaceRefV1[]): string | null {
     if (!ref.params.workspaceRefId) return null;
@@ -1119,39 +1270,56 @@ function resolveProjectInstanceTitle(ref: DestinationRef, workspaceRefs: readonl
 }
 
 /** One fallback rule for live chrome and synchronous history/drag snapshots. */
-function resolvePublishedOrStaticInstanceTitle(catalog: readonly CompactAppDestination[], ref: DestinationRef, options?: DestinationInstanceTitleOptions, storedTitle?: string | null): string | null {
-    const href = hrefForDestinationRef(catalog, ref);
+function resolvePublishedOrStaticInstanceTitle(
+    catalog: readonly CompactAppDestination[],
+    ref: DestinationRef,
+    options?: DestinationInstanceTitleOptions,
+    storedTitle?: string | null,
+    route = resolveWorkspaceDestinationInstanceRoute(catalog, ref),
+    catalogPending = false,
+): string | null {
+    const { href, destination } = route;
     const pathname = href?.split(/[?#]/, 1)[0];
     const redirectSource = options?.publishedTitle?.ref === ref ? options.publishedTitle.redirectSource : undefined;
     if (ref.kind === 'settings' && redirectSource?.kind === 'settings') {
-        const sourcePath = hrefForDestinationRef(catalog, redirectSource)?.split(/[?#]/, 1)[0];
-        const collectionTitle = resolveStaticInstanceTitle(catalog, redirectSource);
+        const sourceRoute = resolveWorkspaceDestinationInstanceRoute(catalog, redirectSource);
+        const sourcePath = sourceRoute.href?.split(/[?#]/, 1)[0];
+        const collectionTitle = resolveStaticInstanceTitle(redirectSource, sourceRoute);
         if (sourcePath && pathname?.startsWith(`${sourcePath}/`) && collectionTitle) return collectionTitle;
     }
     // Home's greeting is content, while the shell catalog calls its rail Sessions.
     if (ref.kind === SESSIONS_DESTINATION_ID && pathname === '/') return t('common.home');
-    const staticTitle = resolveStaticInstanceTitle(catalog, ref);
-    const destination = pathname ? resolveCurrentAppDestination(catalog, pathname) : null;
+    const publishParams = pathname === '/settings/plugins/publish' ? new URLSearchParams(href?.split('?')[1]) : null;
+    const templatePublisher = Boolean(publishParams?.get('templateArtifactId') && publishParams.get('templateServerId'));
+    const staticTitle = templatePublisher ? null : resolveStaticInstanceTitle(ref, route);
     // Collection/status headlines and automatically selected detail panels do not
     // rename their destination. Explicit entity routes have no static identity here.
     if (staticTitle && (ref.kind === 'settings'
         || (destination?.kind === 'builtin' && pathname === destination.routePath))) return staticTitle;
-    // Approval history stays open by workspace policy. Its live index lifecycle,
-    // including header-only socket updates, must supersede the page's earlier title.
-    if (isApprovalInstanceRef(ref) && storedTitle) return storedTitle;
+    // Approval tabs derive their subject and status from the known record; a saved
+    // subject stands in only until that record arrives.
+    // The always-mounted strip takes no Machine subscription to resolve that subject.
+    if (isApprovalInstanceRef(ref)) {
+        if (storedTitle) return storedTitle;
+        const savedTitle = resolveSavedInstanceTitle(catalog, ref, options?.fallbackTitle);
+        if (savedTitle) return savedTitle;
+    }
     const title = options?.publishedTitle?.ref === ref
         ? options.publishedTitle.title
         : staticTitle ?? storedTitle ?? resolveSavedInstanceTitle(catalog, ref, options?.fallbackTitle);
     if (title) return title;
-    // Restored/background tabs need not mount their pages. A missing publication
-    // is an unnamed destination, not evidence that a title fetch is still running.
+    if (catalogPending && !destination) return t('common.loading');
+    // Restored/background tabs need not mount their pages to publish a title.
     if (!href) return null;
     if (isSessionTitleRef(ref)) return t('session.untitled');
     if (ref.kind === 'settings') {
         const key = resolveSettingsRouteTitleKey(href.split(/[?#]/, 1)[0]);
         if (key) return t(key);
     }
-    return resolveCurrentAppDestination(catalog, href)?.title ?? t('common.unavailable');
+    // An Artifact route carries no kind: until its row names it (or the census settles it missing) it names nothing,
+    // never its parent "Artifacts" (G3b).
+    if (ref.kind === 'artifacts' && ref.params.id) return '';
+    return destination?.title ?? t('common.unavailable');
 }
 
 /**
@@ -1159,10 +1327,12 @@ function resolvePublishedOrStaticInstanceTitle(catalog: readonly CompactAppDesti
  * lands only when the verdict changes). `null` when nothing can name it yet.
  */
 export function readDestinationInstanceTitle(catalog: readonly CompactAppDestination[], ref: DestinationRef, options?: DestinationInstanceTitleOptions): string | null {
+    const address = readDestinationSessionAddress(ref);
+    if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
     const state = readRegisteredStorageState();
     const missing = resolveKnownMissingInstanceTitle(ref, state);
     if (missing) return missing;
-    const stored = resolveStoredInstanceTitle(ref, state, resolveSavedInstanceTitle(catalog, ref, options?.fallbackTitle));
+    const stored = resolveStoredInstanceTitle(ref, state, resolveSavedInstanceTitle(catalog, ref, options?.fallbackTitle), options?.publishedTitle);
     if (ref.kind === 'project') {
         const state = readRegisteredStorageState();
         const project = resolveProjectInstanceTitle(ref, state ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACE_REFS);
@@ -1191,7 +1361,16 @@ function isSessionTitleRef(ref: DestinationRef): boolean {
         && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'session/[id]/info');
 }
 
-function isApprovalInstanceRef(ref: DestinationRef): boolean {
+/** Session-owned destinations keep the same privacy address across chat and detail panes. */
+export function readDestinationSessionAddress(ref: DestinationRef): Readonly<{ sessionId: string; serverId: string | null }> | null {
+    const sessionOwned = ref.kind === 'session' || ref.kind === 'sessionDetails'
+        || (ref.kind === SESSIONS_DESTINATION_ID
+            && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey.startsWith('session/[id]/'));
+    return sessionOwned && ref.params.id
+        ? { sessionId: ref.params.id, serverId: ref.params.serverId ?? null } : null;
+}
+
+export function isApprovalInstanceRef(ref: DestinationRef): boolean {
     return ref.kind === 'inbox'
         && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'inbox/approvals/[id]';
 }
@@ -1206,11 +1385,16 @@ function readSettingsEntityTitleDemand(ref: DestinationRef) {
     return null;
 }
 
+/**
+ * An entity settings tab names its entity once a catalog can. Until then, and when the read failed,
+ * was refused or the entity is gone, it returns null so the route's own title names the page
+ * (the same title the phone header shows); "Unavailable" never names a tab.
+ */
 function resolveSettingsEntityInstanceTitle(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>): string | null {
     const demand = readSettingsEntityTitleDemand(ref);
     if (!demand || !state?.profileScope) return null;
     const scope = state.profileScope;
-    if (demand.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, demand.serverId)) return t('common.unavailable');
+    if (demand.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, demand.serverId)) return null;
     if (demand.kind === 'provider') {
         const snapshot = getProviderCatalogSnapshot(scope);
         const connection = snapshot?.data?.connections.find(row => row.id === demand.id);
@@ -1218,18 +1402,18 @@ function resolveSettingsEntityInstanceTitle(ref: DestinationRef, state: ReturnTy
             // Destination titles are Account-only and never pick a Machine to resolve a name.
             composeProviderSettingsV1(snapshot.data, {}), connection, readAccountProviderDeclarations({ kind: 'account' }),
         )).title;
-        return snapshot && snapshot.status !== 'loading' ? t('common.unavailable') : null;
+        return null;
     }
     if (demand.kind === 'profile') {
         const snapshot = getProfileCatalogSnapshot(scope);
         const profile = (snapshot && readUiProfileCatalogSnapshot(snapshot).profiles.find(row => row.id === demand.id))
             ?? getBuiltInProfile(demand.id);
         if (profile) return getProfileDisplayName(projectAiLaunchProfileForLegacyUi(profile));
-        return snapshot && snapshot.catalog.status !== 'loading' ? t('common.unavailable') : null;
+        return null;
     }
     const snapshot = getMcpServerCatalogSnapshot(scope);
     const server = snapshot.value?.servers.find(row => row.id === demand.id);
-    return server ? mcpServerDisplayName(server) : snapshot.status !== 'loading' ? t('common.unavailable') : null;
+    return server ? mcpServerDisplayName(server) : null;
 }
 
 function subscribeSettingsEntityTitles(listener: () => void): () => void {
@@ -1244,6 +1428,14 @@ function resolveBuiltinWorkflowTitle(ref: DestinationRef): string | null {
     return entry ? tLoose(entry.titleKey) : null;
 }
 
+/** A Project tab's checkout is gone: the complete Project census no longer has it. Never a scoped cache miss. */
+export function isProjectDestinationKnownGone(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>): boolean {
+    if (ref.kind !== 'project' || !ref.params.workspaceRefId || !state?.profileScope || (ref.params.serverId
+        && !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, ref.params.serverId))) return false;
+    const resolution = resolveWorkspaceRefById(readProjectWorkspaceRefs(state), ref.params.workspaceRefId, ref.params.serverId);
+    return resolution.kind !== 'resolved' && resolution.kind !== 'ambiguous' && isProjectAccountRowsCensusComplete(readCurrentProjectAccountRows(state));
+}
+
 /** Absence is settled by a retirement or a complete owner census, never a scoped cache miss. */
 function resolveKnownMissingInstanceTitle(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>): string | null {
     if (!state?.profileScope || (ref.params.serverId
@@ -1253,21 +1445,34 @@ function resolveKnownMissingInstanceTitle(ref: DestinationRef, state: ReturnType
         && isSessionRetiredForServer(state.deletedSessionIds, ref.params.id, ref.params.serverId ?? state.profileScope.serverId)) {
         return t('errors.sessionDeleted');
     }
-    if (ref.kind === 'project' && ref.params.workspaceRefId) {
-        const rows = readCurrentProjectAccountRows(state);
-        const resolution = resolveWorkspaceRefById(readProjectWorkspaceRefs(state), ref.params.workspaceRefId, ref.params.serverId);
-        return resolution.kind !== 'resolved' && resolution.kind !== 'ambiguous' && isProjectAccountRowsCensusComplete(rows)
-            ? t('projects.detail.notFoundTitle') : null;
-    }
+    if (ref.kind === 'project') return isProjectDestinationKnownGone(ref, state) ? t('projects.detail.notFoundTitle') : null;
     if ((ref.kind === 'workflow' || ref.kind === 'artifacts') && ref.params.id && !resolveBuiltinWorkflowTitle(ref)
-        && !state.artifacts[ref.params.id] && state.artifactsLoaded) {
+        && !state.artifacts[ref.params.id] && isArtifactInventoryLoaded(state,
+            // A generic Artifact route carries no kind; only the full census can prove its absence.
+            ref.kind === 'workflow' ? ['workflow-definition.v1'] : undefined)) {
         return t(ref.kind === 'artifacts' ? 'artifacts.notFound' : 'common.unavailable');
     }
     return null;
 }
 
+/** The already-known approval subject, without its transient status or any acquisition. */
+export function readKnownApprovalInstanceSubject(ref: DestinationRef): string | null {
+    return readKnownApprovalInstance(ref, readRegisteredStorageState())?.subject ?? null;
+}
+
+function readKnownApprovalInstance(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>, published?: WorkspaceDestinationTitle) {
+    if (!isApprovalInstanceRef(ref) || !ref.params.id || !state?.profileScope || (ref.params.serverId
+        && !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, ref.params.serverId))) return null;
+    const artifact = state.artifacts[ref.params.id];
+    if (!artifact?.isDecrypted || !isApprovalArtifactKindV1(artifact.header?.kind)) return null;
+    const parsed = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
+    const subject = resolveApprovalRequestTitle({ ...readApprovalArtifactTitleInput(artifact, parsed, artifact.sessions ?? []),
+        publishedTitle: published?.ref === ref && published.source === 'page' ? published : undefined }).title;
+    return { subject, artifact };
+}
+
 /** Retained tabs read the same Account projections as their pages, without mounting page effects. */
-function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>, fallbackTitle?: string | null): string | null {
+function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>, fallbackTitle?: string | null, published?: WorkspaceDestinationTitle): string | null {
     if (readSettingsEntityTitleDemand(ref)) return resolveSettingsEntityInstanceTitle(ref, state);
     if (!state?.profileScope || (ref.params.serverId
         && !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, ref.params.serverId))) return null;
@@ -1275,19 +1480,19 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         const artifact = state.artifacts[ref.params.id];
         if (!artifact) return null;
         if (!artifact.isDecrypted) return t('common.unavailable');
-        if (!isApprovalArtifactKindV1(artifact.header?.kind)) return null;
-        const parsed = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-        const title = resolveApprovalRequestTitle(readApprovalArtifactTitleInput(artifact, parsed, artifact.sessions ?? [])).title;
+        const known = readKnownApprovalInstance(ref, state, published);
+        if (!known) return null;
+        const title = known.subject;
         const status = ApprovalRequestV2StatusSchema.safeParse(readApprovalArtifactDisplayStatus(artifact));
         return status.success ? `${title} · ${formatApprovalStatusLabel(status.data)}` : title;
     }
     if (ref.kind === 'workflowRun' && ref.params.runId) {
         if (readWorkflowRunTarget(ref.params)?.kind !== 'managed') return fallbackTitle ?? t('workflows.run.title');
-        const scope = state.profileScope;
-        const inScope = scope && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, scope.serverId));
-        const run = inScope ? state.workflowRunsById[workflowRunStoreKey(ref.params.runId, scope)] : undefined;
-        return run ? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run.metadata))
-            : fallbackTitle ?? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(null));
+        const run = state.workflowRunsById[workflowRunStoreKey(ref.params.runId, state.profileScope)];
+        // The mounted page publishes settlement from its exact reads. A restored tab only has the summary sidecar.
+        return presentWorkflowRunTitle(resolveWorkflowRunDisplayName(run?.metadata), {
+            pending: true, state: run?.summary?.state,
+        }).title;
     }
     const builtinWorkflowTitle = resolveBuiltinWorkflowTitle(ref);
     if (builtinWorkflowTitle) return builtinWorkflowTitle;
@@ -1297,6 +1502,85 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         return null;
     }
     return null;
+}
+
+/** One tab's projection is invalidated by its own records, never an unrelated root publication. */
+function createDestinationInstanceTitleProjection(catalog: readonly CompactAppDestination[], entry: DestinationInstanceTitleEntry) {
+    const { ref, fallbackTitle } = entry;
+    const route = resolveWorkspaceDestinationInstanceRoute(catalog, ref);
+    const savedTitle = resolveSavedInstanceTitle(catalog, ref, fallbackTitle);
+    const settingsDemand = readSettingsEntityTitleDemand(ref);
+    const session = isSessionTitleRef(ref);
+    const managedRunId = ref.kind === 'workflowRun' && readWorkflowRunTarget(ref.params)?.kind === 'managed' ? ref.params.runId : undefined;
+    const artifactId = ref.kind === 'workflow' || ref.kind === 'artifacts' || isApprovalInstanceRef(ref) ? ref.params.id : undefined;
+    let storeInputs: readonly unknown[] | undefined;
+    let inputs: readonly unknown[] | undefined;
+    let projection: ReturnType<typeof project> | undefined;
+    function project(state: ReturnType<typeof readRegisteredStorageState>, source: ReturnType<typeof selectSessionDisplayNameSource> | null, published?: WorkspaceDestinationTitle) {
+        return {
+            stored: resolveStoredInstanceTitle(ref, state, savedTitle, published),
+            missing: resolveKnownMissingInstanceTitle(ref, state),
+            session: session ? sessionDisplayTitle(source) : null,
+            project: ref.kind === 'project' && state ? resolveProjectInstanceTitle(ref, readProjectWorkspaceRefs(state)) : null,
+        };
+    }
+    let settingsInputs: readonly unknown[] | undefined;
+    let settingsTitle: string | null = null;
+    let titleInputs: readonly unknown[] | undefined;
+    let title: string | null = null;
+    return {
+        entry, catalog, fallbackTitle, settingsDemand, session, managedRunId, route,
+        read(state: ReturnType<typeof readRegisteredStorageState>, published?: WorkspaceDestinationTitle) {
+            // Producer-owned record/container identities decide whether canonical lookup is needed.
+            const nextStoreInputs = [state?.profileScope, isApprovalInstanceRef(ref) ? published : null,
+                artifactId ? state?.artifacts[artifactId] : null,
+                managedRunId && state?.profileScope ? state.workflowRunsById[workflowRunStoreKey(managedRunId, state.profileScope)] : null,
+                ref.kind === 'project' ? state?.projectAccountRows : null,
+                session ? state?.sessions : null, session ? state?.sessionListRowsByServerId : null,
+                session ? state?.ordinarySessionListMembershipByServerId : null, session ? state?.deletedSessionIds : null,
+                artifactId ? state?.artifactsLoaded : null, artifactId ? state?.artifactBrowserLoaded : null,
+                artifactId ? state?.artifactInventoryKindsLoaded : null];
+            if (projection && storeInputs && shallow(storeInputs, nextStoreInputs)) return projection;
+            storeInputs = nextStoreInputs;
+            const source = session && ref.params.id && state ? selectSessionDisplayNameSource(state, ref.params.id, ref.params.serverId) : null;
+            const projectRows = ref.kind === 'project' && state ? readCurrentProjectAccountRows(state) : null;
+            const projectRef = ref.kind === 'project' && ref.params.workspaceRefId && state
+                ? resolveWorkspaceRefById(readProjectWorkspaceRefs(state), ref.params.workspaceRefId, ref.params.serverId) : null;
+            const nextInputs = [state?.profileScope, isApprovalInstanceRef(ref) ? published : null, artifactId ? state?.artifacts[artifactId] : null,
+                managedRunId && state?.profileScope ? state.workflowRunsById[workflowRunStoreKey(managedRunId, state.profileScope)] : null,
+                projectRef?.kind === 'resolved' ? projectRef.ref : projectRef?.kind, isProjectAccountRowsCensusComplete(projectRows),
+                artifactId && state ? isArtifactInventoryLoaded(state, ref.kind === 'workflow' ? ['workflow-definition.v1'] : undefined) : false,
+                session && state && ref.params.id ? isSessionRetiredForServer(state.deletedSessionIds, ref.params.id, ref.params.serverId ?? state.profileScope?.serverId ?? null) : false,
+                ...Object.values(source ?? {})];
+            if (!projection || !inputs || !shallow(inputs, nextInputs)) {
+                inputs = nextInputs;
+                projection = project(state, source, published);
+            }
+            return projection;
+        },
+        readSettings(state: ReturnType<typeof readRegisteredStorageState>) {
+            if (!settingsDemand) return null;
+            const scope = state?.profileScope;
+            const nextInputs = [scope, scope ? settingsDemand.kind === 'provider' ? getProviderCatalogSnapshot(scope)
+                : settingsDemand.kind === 'profile' ? getProfileCatalogSnapshot(scope) : getMcpServerCatalogSnapshot(scope) : null];
+            if (!settingsInputs || !shallow(settingsInputs, nextInputs)) {
+                settingsInputs = nextInputs;
+                settingsTitle = resolveSettingsEntityInstanceTitle(ref, state);
+            }
+            return settingsTitle;
+        },
+        title(value: ReturnType<typeof project>, settings: string | null, discussion: string | null | undefined,
+            published: WorkspaceDestinationTitle | undefined, catalogPending: boolean) {
+            const nextInputs = [value, settings, discussion, published, catalogPending];
+            if (!titleInputs || !shallow(titleInputs, nextInputs)) {
+                titleInputs = nextInputs;
+                const fallback = resolvePublishedOrStaticInstanceTitle(catalog, ref, { publishedTitle: published, fallbackTitle },
+                    settings ?? value.stored, route, catalogPending);
+                title = value.missing ?? (discussion || null) ?? (value.session || null) ?? value.project ?? fallback;
+            }
+            return title;
+        },
+    };
 }
 
 /**
@@ -1310,22 +1594,72 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
 export function useDestinationInstanceTitles(
     catalog: readonly CompactAppDestination[],
     entries: readonly DestinationInstanceTitleEntry[],
+    /** The entries whose Session content is demanded (the tabs a strip has mounted); every entry when omitted. */
+    contentDemandKeys?: ReadonlySet<string> | null,
 ): ReadonlyMap<string, string> {
-    const workspace = useOptionalWorkspaceNavigation();
+    const sources = useDestinationInstanceTitleSources(catalog, entries, contentDemandKeys);
+    const source = React.useMemo(() => {
+        let titles: ReadonlyMap<string, string> = new Map();
+        return {
+            subscribe(listener: () => void) {
+                const stopStore = getStorage().subscribe(listener, {
+                    profileScope: true, projectAccountRows: true, sessions: true,
+                    sessionListRowsByServerId: true, ordinarySessionListMembershipByServerId: true,
+                    deletedSessionIds: true, artifacts: true, artifactsLoaded: true,
+                    artifactBrowserLoaded: true, artifactInventoryKindsLoaded: true, workflowRunsById: true,
+                });
+                const stopSettings = subscribeSettingsEntityTitles(listener);
+                const stopPrivacy = entries.some(entry => readDestinationSessionAddress(entry.ref))
+                    ? subscribeSessionRecordingVisibility(listener) : null;
+                return () => { stopStore(); stopSettings(); stopPrivacy?.(); };
+            },
+            read() {
+                const next = new Map<string, string>();
+                for (const [key, source] of sources) {
+                    const title = source.getSnapshot();
+                    if (title) next.set(key, title);
+                }
+                if (!shallow(titles, next)) titles = next;
+                return titles;
+            },
+        };
+    }, [sources]);
+    return React.useSyncExternalStore(source.subscribe, source.read, source.read);
+}
+
+function selectFocusedSessionPage(route: WorkspaceFocusedRoute | null): Readonly<{ sessionId: string; serverId: string | null }> | null {
+    return route?.target.kind === 'session' && route.target.params.id
+        ? { sessionId: route.target.params.id, serverId: route.target.params.serverId ?? null } : null;
+}
+
+/** Strips subscribe in the tab leaf; grouped content demand stays at this owner. */
+export function useDestinationInstanceTitleSources(
+    catalog: readonly CompactAppDestination[],
+    entries: readonly DestinationInstanceTitleEntry[],
+    /** The entries whose Session content is demanded (the tabs a strip has mounted); every entry when omitted. */
+    contentDemandKeys?: ReadonlySet<string> | null,
+): ReadonlyMap<string, DestinationInstanceTitleSource> {
+    const destinationTitles = useWorkspaceDestinationTitles();
+    const catalogPending = useAppShellPluginUiProjection(isAppShellPluginCatalogPending);
     const accountLifetime = useActiveServerAccountScopeLifetime();
-    const settingsDemands = entries.map(entry => readSettingsEntityTitleDemand(entry.ref));
+    const previous = React.useRef(new Map<string, ReturnType<typeof createDestinationInstanceTitleProjection>>());
+    const projections = React.useMemo(() => {
+        const next = new Map<string, ReturnType<typeof createDestinationInstanceTitleProjection>>();
+        for (const entry of entries) {
+            const old = previous.current.get(entry.key);
+            next.set(entry.key, old?.catalog === catalog && (old.entry === entry || (old.entry.ref === entry.ref
+                && old.fallbackTitle === entry.fallbackTitle && old.entry.instanceKey === entry.instanceKey))
+                ? old : createDestinationInstanceTitleProjection(catalog, entry));
+        }
+        previous.current = next;
+        return [...next.values()];
+    }, [catalog, entries]);
+    const settingsDemands = projections.map(entry => entry.settingsDemand);
     const hasProviders = settingsDemands.some(demand => demand?.kind === 'provider');
     const hasProfiles = settingsDemands.some(demand => demand?.kind === 'profile');
     const hasMcp = settingsDemands.some(demand => demand?.kind === 'mcp');
-    const subscribeTitles = React.useCallback((listener: () => void) => hasProviders || hasProfiles || hasMcp
-        ? subscribeSettingsEntityTitles(listener) : () => {}, [hasProviders, hasProfiles, hasMcp]);
-    const readSettingsTitles = React.useCallback(() => JSON.stringify(entries.map(entry => resolveSettingsEntityInstanceTitle(
-        entry.ref, readRegisteredStorageState(),
-    ))), [entries, accountLifetime]);
-    const settingsTitlesKey = React.useSyncExternalStore(subscribeTitles, readSettingsTitles, readSettingsTitles);
-    const settingsTitles = React.useMemo(() => JSON.parse(settingsTitlesKey) as readonly (string | null)[], [settingsTitlesKey]);
     React.useEffect(() => {
-        if (!accountLifetime?.isCurrent()) return;
+        if (!accountLifetime?.isCurrent() || !(hasProviders || hasProfiles || hasMcp)) return;
         const disposers: (() => void)[] = [];
         let disposed = false;
         const scope = accountLifetime.scope;
@@ -1339,18 +1673,11 @@ export function useDestinationInstanceTitles(
         }), { tag: 'Workspace.settingsTitles' });
         return () => { disposed = true; disposers.forEach(dispose => dispose()); };
     }, [accountLifetime, hasProviders, hasProfiles, hasMcp]);
-    const hasProjects = entries.some(entry => entry.ref.kind === 'project');
-    const workspaceRefs = getStorage()(state => hasProjects ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACE_REFS);
-    const storedTitles = getStorage()(useShallow(state => entries.map(entry => resolveStoredInstanceTitle(
-        entry.ref, state, resolveSavedInstanceTitle(catalog, entry.ref, entry.fallbackTitle),
-    ))));
-    const missingTitles = getStorage()(useShallow(state => entries.map(entry => resolveKnownMissingInstanceTitle(entry.ref, state))));
-    const unreadRunIdsKey = getStorage()(state => JSON.stringify([...new Set(entries.flatMap(entry => {
-        const { ref } = entry;
-        if (ref.kind !== 'workflowRun' || readWorkflowRunTarget(ref.params)?.kind !== 'managed' || !ref.params.runId || !state.profileScope
-            || (ref.params.serverId && !areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
-            || state.workflowRunsById[workflowRunStoreKey(ref.params.runId)]) return [];
-        return [ref.params.runId];
+    const runEntries = React.useMemo(() => projections.filter(entry => entry.managedRunId), [projections]);
+    const unreadRunIdsKey = useStorage(state => runEntries.length === 0 ? '[]' : JSON.stringify([...new Set(runEntries.flatMap(entry => {
+        const { ref } = entry.entry;
+        return state.profileScope && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
+            && !state.workflowRunsById[workflowRunStoreKey(entry.managedRunId!, state.profileScope)] ? [entry.managedRunId!] : [];
     }))].sort()));
     React.useEffect(() => {
         if (unreadRunIdsKey === '[]' || !accountLifetime?.isCurrent()) return;
@@ -1362,19 +1689,27 @@ export function useDestinationInstanceTitles(
             return owner.refreshWorkflowRunSummaries(runIds.map(runId => ({ runId })));
         }), { tag: 'Workspace.runTitles' });
     }, [accountLifetime, unreadRunIdsKey]);
-    const sessionEntries = React.useMemo(() => entries.filter((entry) => isSessionTitleRef(entry.ref)
-        && typeof entry.ref.params.id === 'string' && entry.ref.params.id.length > 0), [entries]);
+    const sessionEntries = React.useMemo(() => projections.filter(entry => entry.session && entry.entry.ref.params.id
+        && (!contentDemandKeys || contentDemandKeys.has(entry.entry.key))).map(entry => entry.entry), [projections, contentDemandKeys]);
     const addresses = React.useMemo(() => sessionEntries.map((entry) => ({
         sessionId: entry.ref.params.id!, serverId: entry.ref.params.serverId ?? null,
     })), [sessionEntries]);
-    const sessionTitles = useSessionDisplayNameProjections(addresses, sessionDisplayTitle);
     // A restored tab's page is not mounted, so its Session is named from content nobody has demanded yet.
-    const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)).serverId;
-    const demandedSessions = React.useMemo(() => addresses.flatMap(address => {
-        const demanded = normalizeSessionAddress(address.serverId ?? activeServerId, address.sessionId);
-        return demanded ? [demanded] : [];
-    }), [addresses, activeServerId]);
-    useSessionContentDemand(demandedSessions, { tag: 'workspace.hydrateSessionTabs', hydrate: 'unsettled' });
+    // The focused Session page is mounted: its route owner acquires that Session, so demanding it here
+    // would read it a second time (on a cold deep link, before the route's own read).
+    const focusedSessionPage = useWorkspaceFocusedRouteSelector(selectFocusedSessionPage);
+    const activeServerId = useActiveServerSnapshot(addresses.some(address => !address.serverId)
+        || (focusedSessionPage !== null && !focusedSessionPage.serverId)).serverId;
+    const demandedSessions = React.useMemo(() => {
+        const focused = focusedSessionPage
+            ? normalizeSessionAddress(focusedSessionPage.serverId ?? activeServerId, focusedSessionPage.sessionId) : null;
+        const focusedKey = focused ? sessionAddressKey(focused) : null;
+        return addresses.flatMap(address => {
+            const demanded = normalizeSessionAddress(address.serverId ?? activeServerId, address.sessionId);
+            return demanded && sessionAddressKey(demanded) !== focusedKey ? [demanded] : [];
+        });
+    }, [addresses, activeServerId, focusedSessionPage]);
+    useSessionContentDemand(demandedSessions, { tag: 'workspace.hydrateSessionTabs', hydrate: 'unsettled', contentDemand: 'list-display' });
     const discussionEntries = React.useMemo(() => entries.flatMap(entry => {
         if (entry.ref.kind === DISCUSSIONS_DESTINATION_ID && entry.ref.params.discussionId) {
             return [{ key: entry.key, serverId: entry.ref.params.serverId ?? null, discussionId: entry.ref.params.discussionId }];
@@ -1385,30 +1720,51 @@ export function useDestinationInstanceTitles(
             discussionId: details.discussionId }] : [];
     }), [entries]);
     const discussionTitles = useDiscussionTitleProjections(discussionEntries);
+    type TitleSourceEntry = Readonly<{
+        projection: ReturnType<typeof createDestinationInstanceTitleProjection>;
+        published: WorkspaceDestinationTitle | undefined;
+        discussion: string | null | undefined;
+        pending: boolean;
+        source: DestinationInstanceTitleSource;
+    }>;
+    const previousSources = React.useRef(new Map<string, TitleSourceEntry>());
     return React.useMemo(() => {
-        const titles = new Map<string, string>();
-        for (const [index, entry] of entries.entries()) {
-            const published = workspace?.destinationTitles?.[entry.instanceKey ?? entry.key];
-            const fallback = resolvePublishedOrStaticInstanceTitle(catalog, entry.ref, { publishedTitle: published, fallbackTitle: entry.fallbackTitle }, settingsTitles[index] ?? storedTitles[index]);
-            const title = entry.ref.kind === 'project'
-                ? resolveProjectInstanceTitle(entry.ref, workspaceRefs) ?? fallback
-                : fallback;
-            if (title) titles.set(entry.key, title);
+        const next = new Map<string, TitleSourceEntry>();
+        const sources = new Map<string, DestinationInstanceTitleSource>();
+        const discussionsByKey = new Map(discussionEntries.map((entry, index) => [entry.key, discussionTitles[index]]));
+        for (const projection of projections) {
+            const entry = projection.entry;
+            const address = readDestinationSessionAddress(entry.ref);
+            const published = destinationTitles?.[entry.instanceKey ?? entry.key];
+            const discussion = discussionsByKey.get(entry.key);
+            const old = previousSources.current.get(entry.key);
+            const pending = catalogPending && !projection.route.destination
+                && (entry.ref.kind === 'plugins' || readWorkspacePluginAppPageAddress(entry.ref) !== null);
+            const source: DestinationInstanceTitleSource = old?.projection === projection && old.published === published
+                && old.discussion === discussion && old.pending === pending ? old.source : {
+                href: projection.route.href,
+                icon: projection.route.presentation?.icon,
+                getSnapshot: () => {
+                    if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
+                    const state = readRegisteredStorageState();
+                    return projection.title(projection.read(state, published), projection.readSettings(state), discussion, published, pending);
+                },
+                subscribe: (listener: () => void) => {
+                    const stopStore = getStorage().subscribe(listener, {
+                        profileScope: true, projectAccountRows: true, sessions: true,
+                        sessionListRowsByServerId: true, ordinarySessionListMembershipByServerId: true,
+                        deletedSessionIds: true, artifacts: true, artifactsLoaded: true,
+                        artifactBrowserLoaded: true, artifactInventoryKindsLoaded: true, workflowRunsById: true,
+                    });
+                    const stopSettings = projection.settingsDemand ? subscribeSettingsEntityTitles(listener) : null;
+                    const stopPrivacy = address ? subscribeSessionRecordingVisibility(listener) : null;
+                    return () => { stopStore(); stopSettings?.(); stopPrivacy?.(); };
+                },
+            };
+            next.set(entry.key, { projection, published, discussion, pending, source });
+            sources.set(entry.key, source);
         }
-        sessionEntries.forEach((entry, index) => {
-            const name = sessionTitles[index];
-            if (!name) return;
-            // A Details tab names its target; a session tab names the session.
-            titles.set(entry.key, name);
-        });
-        discussionEntries.forEach((entry, index) => {
-            const name = discussionTitles[index];
-            if (name) titles.set(entry.key, name);
-        });
-        entries.forEach((entry, index) => {
-            const missing = missingTitles[index];
-            if (missing) titles.set(entry.key, missing);
-        });
-        return titles;
-    }, [catalog, entries, storedTitles, missingTitles, settingsTitles, workspaceRefs, sessionEntries, sessionTitles, discussionEntries, discussionTitles, workspace?.destinationTitles]);
+        previousSources.current = next;
+        return sources;
+    }, [catalogPending, projections, discussionEntries, discussionTitles, destinationTitles]);
 }

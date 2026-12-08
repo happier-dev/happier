@@ -7,6 +7,7 @@ import { deepEqual } from '@/utils/deterministicJson';
 
 type SourceKeyOwner = Readonly<{
     sourceKey: string;
+    resolveSourceKey(source: ExternalSessionsSource): string | null;
 }>;
 
 export type ResolveExternalSessionHookAutoLinkPolicyDependencies = Readonly<{
@@ -27,7 +28,7 @@ function readExternalSessionHookAutoLinkPolicy(
     input: Readonly<{
         machineId: string;
         qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1;
-        sourcePolicyId: string;
+        sourcePolicyIds: readonly string[];
     }>,
     dependencies: ReadExternalSessionHookAutoLinkPolicyDependencies,
 ): Readonly<{
@@ -52,7 +53,7 @@ function readExternalSessionHookAutoLinkPolicy(
     );
     const policy = settings?.autoLinkSourcePolicies.find((candidate) => (
         candidate.machineId === input.machineId
-        && candidate.sourcePolicyId === input.sourcePolicyId
+        && input.sourcePolicyIds.includes(candidate.sourcePolicyId)
         && deepEqual(
             candidate.qualifiedIdentity,
             input.qualifiedIdentity,
@@ -77,7 +78,10 @@ export function isExternalSessionHookAutoLinkPolicyCurrent(
     }>,
     dependencies: ReadExternalSessionHookAutoLinkPolicyDependencies = {},
 ): boolean {
-    const current = readExternalSessionHookAutoLinkPolicy(input, dependencies);
+    const current = readExternalSessionHookAutoLinkPolicy({
+        ...input,
+        sourcePolicyIds: [input.sourcePolicyId],
+    }, dependencies);
     return current?.accountScopeKey === input.accountScopeKey
         && current.sourcePolicyId === input.sourcePolicyId
         && current.enabledAtMs === input.enabledAtMs;
@@ -89,6 +93,7 @@ export async function resolveExternalSessionHookAutoLinkPolicy(
         agentId: string;
         qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1;
         source: unknown;
+        admittedSource: ExternalSessionsSource;
     }>,
     dependencies: ResolveExternalSessionHookAutoLinkPolicyDependencies,
 ): Promise<Readonly<{
@@ -104,15 +109,20 @@ export async function resolveExternalSessionHookAutoLinkPolicy(
         parsedSource.data,
     );
     if (!sourceKeyOwner) return null;
-    const sourcePolicyId = deriveExternalSessionsAutoLinkSourcePolicyIdV1({
-        machineId: input.machineId,
-        qualifiedIdentity: input.qualifiedIdentity,
-        canonicalResolvedSourceKey: sourceKeyOwner.sourceKey,
-    });
+    // Browse grants consent at the admitted source. Link identity can add fields
+    // such as a project ID, which still belong in the exact link's source key.
+    const admittedSourceKey = sourceKeyOwner.resolveSourceKey(input.admittedSource);
+    const sourceKeys = admittedSourceKey && admittedSourceKey !== sourceKeyOwner.sourceKey
+        ? [sourceKeyOwner.sourceKey, admittedSourceKey]
+        : [sourceKeyOwner.sourceKey];
     const policy = readExternalSessionHookAutoLinkPolicy({
         machineId: input.machineId,
         qualifiedIdentity: input.qualifiedIdentity,
-        sourcePolicyId,
+        sourcePolicyIds: sourceKeys.map((canonicalResolvedSourceKey) => deriveExternalSessionsAutoLinkSourcePolicyIdV1({
+            machineId: input.machineId,
+            qualifiedIdentity: input.qualifiedIdentity,
+            canonicalResolvedSourceKey,
+        })),
     }, dependencies);
     return policy
         ? {

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
@@ -11,7 +12,7 @@ import {
     type ReviewCommentV1,
 } from "@happier-dev/protocol";
 
-import { createDbTransactionMock, installDbModuleMock } from "@/app/api/testkit/dbMocks";
+import { createDbTransactionMock, inTxPostgresControlStatementMock, installDbModuleMock } from "@/app/api/testkit/dbMocks";
 
 const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
 const contentKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(18));
@@ -26,10 +27,12 @@ const currentAccount = { ...binding, encryptionMode: "e2ee", seq: 2, settings: n
 // Only the persistent database adapter is substituted. Transaction, fence,
 // Account admission, record/event encoding, and client opening remain real.
 const tx = {
+    ...inTxPostgresControlStatementMock,
     account: { findUnique: vi.fn(async () => currentAccount) },
-    reviewComment: { create: vi.fn(async () => ({})) },
+    reviewComment: { create: vi.fn(async () => ({})), createMany: vi.fn(async ({ data }: { data: readonly Prisma.ReviewCommentCreateManyInput[] }) => ({ count: data.length })) },
     $queryRawUnsafe: vi.fn(async () => [{ id: "account-1" }]),
-    $queryRaw: vi.fn(async () => []),
+    $queryRaw: vi.fn(async (query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) =>
+        "raw" in query ? await inTxPostgresControlStatementMock.$queryRaw(query, ...values) : []),
     $executeRaw: vi.fn(async () => 1),
 };
 const transactions = createDbTransactionMock(() => tx);
@@ -71,6 +74,38 @@ afterEach(() => {
 });
 
 describe("Review Comment SQL write currentness", () => {
+    it('reads scoped event history through one comment join without per-row subqueries', async () => {
+        expect(await createSqlReviewCommentStore().listEvents({ accountId: 'account-1', commentId: 'comment-1' })).toEqual([]);
+        const query = tx.$queryRaw.mock.calls.at(-1)?.[0];
+        if (!query || 'raw' in query) throw new Error('Missing event SQL request');
+        expect(query.sql).toMatch(/JOIN review_comments/);
+        expect(query.sql.match(/SELECT/g)).toHaveLength(1);
+        expect(query.values).toEqual(expect.arrayContaining(['account-1', 'comment-1']));
+    });
+    it('requests only a structural SQL candidate window with one lookahead row', async () => {
+        await createSqlReviewCommentStore().listSources({ accountId: 'account-1', filters: {
+            projectId: 'project-1', findingSeverity: 'high', states: [], taxonomyIds: [], includeHistory: true, limit: 2,
+        } });
+        const query = tx.$queryRaw.mock.calls.at(-1)?.[0];
+        if (!query || 'raw' in query) throw new Error('Missing comment SQL request');
+        // SQL is the persistent-system boundary: the database must own the page window.
+        expect(query.sql).toMatch(/LIMIT\s+\?/);
+        expect(query.sql).toMatch(/finding_severity = \?/);
+        expect(query.values).toContain('high');
+        expect(query.values.at(-1)).toBe(3);
+    });
+
+    it('restricts selected finding identities in the scoped SQL candidate window', async () => {
+        await createSqlReviewCommentStore().listSources({ accountId: 'account-1', filters: {
+            projectId: 'project-1', commentIds: ['selected-1', 'selected-2'], states: [], taxonomyIds: [], includeHistory: true, limit: 2,
+        } });
+        const query = tx.$queryRaw.mock.calls.at(-1)?.[0];
+        if (!query || 'raw' in query) throw new Error('Missing comment SQL request');
+        expect(query.sql).toMatch(/id IN \(\?,\?\)/);
+        expect(query.values).toEqual(expect.arrayContaining(['selected-1', 'selected-2']));
+        expect(query.values).toContain('account-1');
+    });
+
     it.each(["plain", "e2ee"] as const)("admits %s content after an unrelated Account cursor advance", async (mode) => {
         currentAccount.encryptionMode = mode;
         const input = mutation(mode);

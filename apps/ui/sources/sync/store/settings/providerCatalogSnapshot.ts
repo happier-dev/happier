@@ -1,13 +1,16 @@
-import type { ProviderConnectionsCatalogSnapshotV1, ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { DaemonProviderModelProjectionResponseV1, DaemonProviderModelsResponseV1, DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { parseToken } from '@/utils/auth/parseToken';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
+import { ProviderCatalogReferences } from './providerCatalogReferences';
+import { reconcileProviderCatalog } from './providerCatalogReconciliation';
 
 /** Public key evidence from a read admitted under persisted E2EE mode; never retained key bytes. */
 export type ProviderCatalogCryptoAdmission = Readonly<{ contentPublicKeyFingerprint: string }>;
@@ -16,15 +19,18 @@ export type ProviderCatalogSnapshot = Readonly<{
     scope: ServerAccountScope; status: ProviderConnectionsCatalogSnapshotV1['status'];
     catalog: ProviderConnectionsCatalogSnapshotV1; data: ProviderConnectionsCatalogV1 | null;
     revision: number | 'absent'; stale: boolean;
+    /** Local write receipts advance editor bases; remote refreshes must not overwrite an open draft. */
+    acknowledgedRevision?: number;
     cryptoAdmission: ProviderCatalogCryptoAdmission | null;
 }>;
 const snapshots = new Map<string, ProviderCatalogSnapshot>();
+const references = new ProviderCatalogReferences();
 type ModelProjection = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 type ConnectionModels = Extract<DaemonProviderModelsResponseV1, { status: 'success' }>;
 type ConnectionCheck = Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }>;
 type ModelDisplay = Readonly<{ kind: 'projection'; value: ModelProjection }>
     | Readonly<{ kind: 'connection-list'; value: ConnectionModels }>
-    | Readonly<{ kind: 'connection-check'; value: ConnectionCheck }>;
+    | Readonly<{ kind: 'connection-check'; value: ConnectionCheck; accountCatalog: ProviderConnectionsCatalogV1 | null; readRequired?: true }>;
 type ModelProjectionSnapshot = {
     scope: ServerAccountScope;
     data: ModelDisplay | null;
@@ -83,6 +89,14 @@ export function subscribeProviderCatalogSnapshots(listener: () => void): () => v
 export function getProviderCatalogSnapshot(scope: ServerAccountScope | null | undefined): ProviderCatalogSnapshot | null {
     return scope ? snapshots.get(serverAccountScopeKeySuffix(scope)) ?? null : null;
 }
+export function readProviderCatalogConnection(scope: ServerAccountScope | null | undefined,
+    connectionId: string): ReturnType<ProviderCatalogReferences['connection']> {
+    return scope ? references.connection(serverAccountScopeKeySuffix(scope), connectionId) : null;
+}
+export function readProviderCatalogModel(scope: ServerAccountScope | null | undefined,
+    connectionId: string, modelId: string): ReturnType<ProviderCatalogReferences['model']> {
+    return scope ? references.model(serverAccountScopeKeySuffix(scope), connectionId, modelId) : null;
+}
 function modelProjectionKey(scope: ServerAccountScope, credentialKey: string, queryKey: string): string {
     return JSON.stringify([serverAccountScopeKeySuffix(scope), credentialKey, queryKey]);
 }
@@ -100,6 +114,17 @@ export function providerConnectionCheckQueryKey(machineId: string, connectionId?
 export function getProviderConnectionCheckSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ConnectionCheck | null {
     const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
     return data?.kind === 'connection-check' ? data.value : null;
+}
+/** Reuse for a new reader only when the latest check succeeded and still satisfies demand. */
+export function getReusableProviderConnectionCheckSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ConnectionCheck | null {
+    const snapshot = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey));
+    if (!snapshot || snapshot.requested !== snapshot.accepted) return null;
+    const data = snapshot.data;
+    return data?.kind === 'connection-check' && !data.readRequired ? data.value : null;
+}
+export function isProviderConnectionCheckReadRequired(scope: ServerAccountScope, credentialKey: string, queryKey: string): boolean {
+    const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
+    return data?.kind === 'connection-check' && data.readRequired === true;
 }
 function ensureModelProjectionSnapshot(scope: ServerAccountScope, key: string): ModelProjectionSnapshot {
     let snapshot = modelProjections.get(key);
@@ -130,6 +155,14 @@ export function subscribeProviderModelProjectionSnapshot(scope: ServerAccountSco
         }
     };
 }
+/** A mounted reader superseded this query; other observers still own its display. */
+export function releaseProviderModelProjectionSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): void {
+    const key = modelProjectionKey(scope, credentialKey, queryKey);
+    const snapshot = modelProjections.get(key);
+    if (!snapshot || snapshot.listeners.size > 0) return;
+    modelProjections.delete(key);
+    syncCredentialSubscription();
+}
 /** Each caller revalidates through its own Action; only admitted successes enter the shared display snapshot. */
 export function beginProviderModelProjectionRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ModelProjection) => void {
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
@@ -140,31 +173,146 @@ export function beginProviderConnectionModelsRead(scope: ServerAccountScope, cre
     return value => publish({ kind: 'connection-list', value });
 }
 export function beginProviderConnectionCheckRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ConnectionCheck) => void {
+    const target = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey));
+    if (target?.data?.kind === 'connection-check' && target.data.readRequired) {
+        const { readRequired: _readRequired, ...data } = target.data;
+        target.data = data;
+    }
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
-    return value => publish({ kind: 'connection-check', value });
+    const accountCatalog = getProviderCatalogSnapshot(scope)?.data ?? null;
+    // Keys are produced by providerConnectionCheckQueryKey in this module.
+    const [, machineId] = JSON.parse(queryKey) as readonly [string, string, string | null];
+    return value => {
+        const catalog = getProviderCatalogSnapshot(scope)?.data ?? null;
+        value = reconcileConnectionCheck(value, accountCatalog, catalog);
+        const observations = new Map(value.connections.map(row => [row.connectionId, row]));
+        const collection = modelProjections.get(modelProjectionKey(scope, credentialKey, providerConnectionCheckQueryKey(machineId)));
+        const peerQueries = new Map<string, ProviderConnectionId | null>([[providerConnectionCheckQueryKey(machineId), null],
+            ...[...observations.keys()].map(connectionId => [providerConnectionCheckQueryKey(machineId, connectionId), connectionId] as const)]);
+        const peers = [...peerQueries].flatMap(([peerKey, connectionId]) => {
+            const peer = modelProjections.get(modelProjectionKey(scope, credentialKey, peerKey));
+            return peer && (peer.data === null || peer.data.kind === 'connection-check') ? [{ peer, connectionId }] : [];
+        });
+        // Check timestamps order endpoint history within an observation identity.
+        // Current source/credential identity comes from the admitted daemon read;
+        // publication below rejects replies retired by a newer peer observation.
+        for (const { peer } of peers) {
+            if (peer.data?.kind !== 'connection-check') continue;
+            for (const row of peer.data.value.connections) {
+                const connectionId = row.connectionId;
+                const previous = observations.get(connectionId);
+                if (previous && row.probeObservationIdentity === previous.probeObservationIdentity
+                    && (row.runtime.checkedAt ?? -Infinity) > (previous.runtime.checkedAt ?? -Infinity)
+                    && !sameStrictJsonValue(previous, row)) observations.set(connectionId, row);
+            }
+        }
+        value = mergeConnectionChecks(value, observations);
+        if (!publish({ kind: 'connection-check', value, accountCatalog: catalog })) return;
+        const accountConnectionIds = catalog ? new Set(catalog.connections.map(row => row.id)) : null;
+        for (const { peer, connectionId } of peers) {
+            if (peer === target || (peer.data !== null && peer.data.kind !== 'connection-check')) continue;
+            const previous = peer.data;
+            const observed = connectionId === null ? null : observations.get(connectionId);
+            const merged = previous ? mergeConnectionChecks(previous.value, observations, peer === collection, accountConnectionIds)
+                : { ...value, connections: (connectionId === null ? value.connections : observed ? [observed] : [])
+                    .filter(row => !accountConnectionIds || accountConnectionIds.has(row.connectionId)) };
+            if (merged === previous?.value) continue;
+            peer.data = { ...previous, kind: 'connection-check', value: merged, accountCatalog: catalog };
+            // This accepted observation supersedes collection reads admitted
+            // before it; a later full read can still remove an omitted row.
+            peer.accepted = ++peer.requested;
+            for (const listener of [...peer.listeners]) listener();
+        }
+    };
 }
-function beginModelDisplayRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ModelDisplay) => void {
+
+function mergeConnectionChecks(current: ConnectionCheck,
+    observations: ReadonlyMap<ProviderConnectionId, ConnectionCheck['connections'][number]>, includeMissing = false,
+    accountConnectionIds: ReadonlySet<ProviderConnectionId> | null = null): ConnectionCheck {
+    let changed = false;
+    const connections = current.connections.map(row => {
+        const next = observations.get(row.connectionId);
+        if (!next || sameStrictJsonValue(row, next)) return row;
+        changed = true;
+        return next;
+    });
+    if (includeMissing) {
+        const retained = new Set(connections.map(row => row.connectionId));
+        for (const [id, row] of observations) {
+            if (retained.has(id) || (accountConnectionIds && !accountConnectionIds.has(id))) continue;
+            connections.push(row);
+            changed = true;
+        }
+    }
+    return changed ? { ...current, connections } : current;
+}
+
+function connectionCheckAccountFacts(catalog: ProviderConnectionsCatalogV1, connectionId: ProviderConnectionId) {
+    const connection = catalog.connections.find(row => row.id === connectionId);
+    if (!connection) return null;
+    // Display edits advance the saved row without changing an endpoint check.
+    const { displayName: _name, displayNameMode: _mode, revision: _revision, updatedAt: _updatedAt, ...source } = connection;
+    return { source, accountGrants: catalog.accountGrants.filter(row => row.connectionId === connectionId),
+        machineGrants: catalog.machineGrants.filter(row => row.connectionId === connectionId),
+        bindings: catalog.secretBindingsByConnectionId[connectionId] ?? null };
+}
+
+/** Account observations can retire a check, but cannot manufacture an unchecked Machine observation. */
+function reconcileConnectionCheck(value: ConnectionCheck, previous: ProviderConnectionsCatalogV1 | null,
+    next: ProviderConnectionsCatalogV1 | null): ConnectionCheck {
+    if (!previous || !next || previous === next) return value;
+    const connections = value.connections.filter(row => sameStrictJsonValue(
+        connectionCheckAccountFacts(previous, row.connectionId), connectionCheckAccountFacts(next, row.connectionId),
+    ));
+    return connections.length === value.connections.length ? value : { ...value, connections };
+}
+
+function reconcileConnectionChecks(scope: ServerAccountScope, catalog: ProviderConnectionsCatalogV1 | null): void {
+    const currentIds = new Set(catalog?.connections.map(row => row.id));
+    for (const projection of modelProjections.values()) {
+        if (projection.data?.kind !== 'connection-check'
+            || serverAccountScopeKeySuffix(projection.scope) !== serverAccountScopeKeySuffix(scope)) continue;
+        const previous = projection.data.value;
+        const value = reconcileConnectionCheck(previous, projection.data.accountCatalog, catalog);
+        const retainedIds = new Set(value.connections.map(row => row.connectionId));
+        // Deletions need no Machine work. Changed sources/grants/bindings retire
+        // their check and ask currently mounted consumers for one new observation.
+        const readRequired = previous.connections.some(row => currentIds.has(row.connectionId) && !retainedIds.has(row.connectionId));
+        projection.data = { ...projection.data, value, accountCatalog: catalog, ...(readRequired ? { readRequired: true } : {}) };
+        if (value !== previous) {
+            // The retired source also retires reads admitted against it. Reuse
+            // the query's existing admission ordering, as credential withdrawal does.
+            projection.accepted = ++projection.requested;
+            for (const listener of [...projection.listeners]) listener();
+        }
+    }
+}
+function beginModelDisplayRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ModelDisplay) => boolean {
     const key = modelProjectionKey(scope, credentialKey, queryKey);
     const target = ensureModelProjectionSnapshot(scope, key);
     const request = ++target.requested;
     return data => {
         // A later successful revalidation wins over an older delayed reply.
         // Cancellation/failure of a newer borrower does not discard a still-valid answer.
-        if (modelProjections.get(key) !== target || request < target.accepted) return;
+        if (modelProjections.get(key) !== target || request < target.accepted) return false;
         target.accepted = request;
-        if (target.data && sameStrictJsonValue(target.data, data)) return;
+        if (target.data && sameStrictJsonValue(target.data, data)) return true;
         target.data = data;
         for (const listener of [...target.listeners]) listener();
+        return true;
     };
 }
 export function applyAcknowledgedProviderCatalog(scope: ServerAccountScope, data: ProviderConnectionsCatalogV1, revision: number,
     current: boolean, cryptoAdmission: ProviderCatalogCryptoAdmission | null): void {
     const previous = getProviderCatalogSnapshot(scope);
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
-    const next: ProviderCatalogSnapshot = { scope, status: 'loading', catalog: { status: 'loading' },
-        data, revision, stale: true, cryptoAdmission };
+    data = reconcileProviderCatalog(previous?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, data);
+    const next: ProviderCatalogSnapshot = { scope, status: 'ready', catalog: { status: 'ready', revision, catalog: data },
+        data, revision, acknowledgedRevision: revision, stale: false, cryptoAdmission };
     if (previous && sameStrictJsonValue(previous, next)) return;
+    if (data !== previous?.data) references.apply(serverAccountScopeKeySuffix(scope), data);
     snapshots.set(serverAccountScopeKeySuffix(scope), next);
+    reconcileConnectionChecks(scope, data);
     syncCredentialSubscription();
     for (const listener of [...listeners]) listener();
 }
@@ -173,6 +321,8 @@ export function applyProviderCatalogSnapshot(scope: ServerAccountScope, catalog:
     if (!current || (catalog.status === 'unavailable' && catalog.reason === 'scope-retired')) return;
     const key = serverAccountScopeKeySuffix(scope);
     const old = snapshots.get(key);
+    if ((catalog.status === 'ready' || catalog.status === 'partial')
+        && !canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: old?.revision })) return;
     const withdraw = catalog.status === 'unavailable' && ['account-mode-mismatch', 'encryption-material-unavailable',
         'unauthorized', 'forbidden', 'unsupported', 'account-not-found', 'account-inconsistent', 'invalid-stored-content'].includes(catalog.reason);
     if (withdraw) {
@@ -182,23 +332,26 @@ export function applyProviderCatalogSnapshot(scope: ServerAccountScope, catalog:
         syncCredentialSubscription();
     }
     const candidate = catalog.status === 'ready' || catalog.status === 'partial' ? catalog.catalog : withdraw ? null : old?.data ?? null;
-    const data = old?.data && JSON.stringify(old.data) === JSON.stringify(candidate) ? old.data : candidate;
-    const next: ProviderCatalogSnapshot = { scope: old?.scope ?? scope, catalog, status: catalog.status, data,
+    const data = reconcileProviderCatalog(old?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, candidate);
+    const admitted = catalog.status === 'ready' || catalog.status === 'partial' ? { ...catalog, catalog: data! } : catalog;
+    const next: ProviderCatalogSnapshot = { scope: old?.scope ?? scope, catalog: admitted, status: catalog.status, data,
         revision: retainCatalogRevision(catalog, old?.revision),
+        ...(data && old?.acknowledgedRevision !== undefined ? { acknowledgedRevision: old.acknowledgedRevision } : {}),
         stale: catalog.status !== 'ready',
         cryptoAdmission: !data ? null : catalog.status === 'ready' || catalog.status === 'partial'
             ? cryptoAdmission : old?.cryptoAdmission ?? null };
-    if (old && JSON.stringify(old) === JSON.stringify(next)) return;
+    if (old && sameStrictJsonValue(old, next)) return;
+    if (data !== old?.data) references.apply(key, data);
     snapshots.set(key, next);
+    reconcileConnectionChecks(scope, data);
     syncCredentialSubscription();
     for (const listener of [...listeners]) listener();
 }
-export function beginProviderCatalogLoad(scope: ServerAccountScope): void {
+/** Refresh is transport work; only explicit invalidation withdraws retained admission. */
+export function beginProviderCatalogLoad(scope: ServerAccountScope, invalidate = false): void {
+    if (!invalidate && getProviderCatalogSnapshot(scope)) return;
     applyProviderCatalogSnapshot(scope, { status: 'loading' }, true);
 }
-export function invalidateProviderCatalogsForServer(serverId: string): void {
-    for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginProviderCatalogLoad(snapshot.scope);
-}
 export function resetProviderCatalogSnapshotsForTests(): void {
-    snapshots.clear(); modelProjections.clear(); listeners.clear(); syncCredentialSubscription();
+    snapshots.clear(); references.clear(); modelProjections.clear(); listeners.clear(); syncCredentialSubscription();
 }

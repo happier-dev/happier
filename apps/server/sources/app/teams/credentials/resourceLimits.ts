@@ -1,3 +1,4 @@
+import { deleteTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
 import {
     TeamCredentialUsageLimitDeleteInputV1Schema,
     TeamCredentialUsageLimitListInputV1Schema,
@@ -13,6 +14,7 @@ import {
     type TeamCredentialUsageLimitUpsertInputV1,
     type TeamCredentialUsageCapabilitiesV1,
 } from '@happier-dev/protocol/teams';
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Tx } from '@/storage/inTx';
 import { acquireTeamMutationAccountAdmissionInTx } from '../memberships/sessionAccessEffects';
 import type { Prisma } from '@prisma/client';
@@ -21,16 +23,17 @@ import { resolveEffectiveTeamGroupIdsForAccountInTx } from '../groups/effectiveG
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from '../actorContext';
 import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { publishTeamChangedInTx } from '../teamChanges';
-import { recordTeamCredentialActivityInTx } from './resourceActivity';
+import { recordTeamCredentialResourceActivityInTx } from './resourceActivity';
 import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { admitTeamCredentialWithdrawalInTx } from './resourceWithdrawalAdmission';
+import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 
 type LimitError = 'invalid_limit' | 'not_found_or_not_visible' | 'forbidden' | 'resource_changed'
     | 'limit_identity_immutable' | 'subject_not_in_team' | 'token_limit_unavailable' | 'cost_limit_unavailable'
-    | 'team_authentication_required' | 'team_authentication_policy_unavailable';
+    | 'resource_corrupt' | 'team_authentication_required' | 'team_authentication_policy_unavailable';
 
 async function resolveManagerResourceInTx(
     tx: Tx,
@@ -41,13 +44,17 @@ async function resolveManagerResourceInTx(
     const resource = await tx.teamCredentialResource.findUnique({ where: { id: resourceId } });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
-    if (!actor) return { ok: false as const, error: 'not_found_or_not_visible' as const };
+    // A non-member cannot tell this resource from a missing one.
+    if (!actor?.membership) return { ok: false as const, error: 'not_found_or_not_visible' as const };
     if (actor.accountStatus !== AccountStatus.active) return { ok: false as const, error: 'forbidden' as const };
     const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
     if (!caps.manageCredentials) return { ok: false as const, error: 'forbidden' as const };
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
     if (!qualification.ok) return qualification;
-    return { ok: true as const, resource };
+    // Stored-row state is disclosed only to the authorized, qualified manager.
+    const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
+    if (displayName === null) return { ok: false as const, error: 'resource_corrupt' as const };
+    return { ok: true as const, resource, displayName };
 }
 
 async function resolveReadableResourceInTx(
@@ -75,26 +82,49 @@ async function resolveReadableResourceInTx(
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId: actorAccountId });
     if (!entitlement.ok || !actor.membership) {
-        return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        return { ok: false as const, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
+            ? entitlement.reason : 'not_found_or_not_visible' as const };
     }
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
     if (!qualification.ok) return qualification;
     return { ok: true as const, resource, manager: false as const, membershipId: actor.membership.id };
 }
 
-async function validateSubjectInTx(tx: Tx, resource: { teamId: string }, limit: TeamCredentialUsageLimitUpsertInputV1['limit']): Promise<LimitError | null> {
-    if (limit.subjectKind === 'team_group') {
-        const group = await tx.teamGroup.findFirst({ where: { id: limit.subjectId, teamId: resource.teamId }, select: { id: true } });
-        return group ? null : 'subject_not_in_team';
+type UsageLimitSubject = Pick<TeamCredentialUsageLimitUpsertInputV1['limit'], 'subjectKind' | 'subjectId'>;
+type UsageLimitSubjects = Readonly<{
+    team_group: ReadonlySet<string>;
+    team_member: ReadonlySet<string>;
+}>;
+
+/** Resolve existence only. Limit subjects may be inactive, unlike credential audience grants. */
+export async function readTeamCredentialUsageLimitSubjectsInTx(
+    tx: Tx,
+    teamId: string,
+    limits: readonly UsageLimitSubject[],
+): Promise<UsageLimitSubjects> {
+    const groupIds = new Set<string>();
+    const accountIds = new Set<string>();
+    for (const { subjectKind, subjectId } of limits) {
+        if (subjectKind === 'team_group') groupIds.add(subjectId);
+        if (subjectKind === 'team_member') accountIds.add(subjectId);
     }
-    if (limit.subjectKind === 'team_member') {
-        const member = await tx.teamMembership.findUnique({
-            where: { teamId_accountId: { teamId: resource.teamId, accountId: limit.subjectId } },
-            select: { id: true },
+
+    const groups = new Set<string>();
+    const members = new Set<string>();
+    // Team equality and Prisma's OFFSET consume two additional binds.
+    for (const chunk of portableQueryChunks({ values: [...groupIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.teamGroup.findMany({
+            where: { teamId, id: { in: [...chunk] } }, select: { id: true },
         });
-        return member ? null : 'subject_not_in_team';
+        for (const { id } of rows) groups.add(id);
     }
-    return null;
+    for (const chunk of portableQueryChunks({ values: [...accountIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { teamId, accountId: { in: [...chunk] } }, select: { accountId: true },
+        });
+        for (const { accountId } of rows) members.add(accountId);
+    }
+    return { team_group: groups, team_member: members };
 }
 
 export async function validateTeamCredentialUsageLimitDraftInTx(
@@ -103,6 +133,7 @@ export async function validateTeamCredentialUsageLimitDraftInTx(
         teamId: string;
         limit: TeamCredentialUsageLimitUpsertInputV1['limit'];
         usageCapabilities?: TeamCredentialUsageCapabilitiesV1;
+        subjects?: UsageLimitSubjects;
     }>,
 ): Promise<Readonly<{ ok: true; maximum: string }> | Readonly<{ ok: false; error: LimitError }>> {
     if (!input.usageCapabilities || input.usageCapabilities.limitCoverage !== 'brokered_only') {
@@ -116,8 +147,11 @@ export async function validateTeamCredentialUsageLimitDraftInTx(
         && input.usageCapabilities.costUsd !== 'available') {
         return { ok: false, error: 'cost_limit_unavailable' };
     }
-    const subjectError = await validateSubjectInTx(tx, { teamId: input.teamId }, input.limit);
-    if (subjectError) return { ok: false, error: subjectError };
+    const { subjectKind, subjectId } = input.limit;
+    if (subjectKind === 'team_group' || subjectKind === 'team_member') {
+        const subjects = input.subjects ?? await readTeamCredentialUsageLimitSubjectsInTx(tx, input.teamId, [input.limit]);
+        if (!subjects[subjectKind].has(subjectId)) return { ok: false, error: 'subject_not_in_team' };
+    }
     const maximum = canonicalUsageLimitMaximum(input.limit.maximum, input.limit.metric);
     return maximum === null ? { ok: false, error: 'invalid_limit' } : { ok: true, maximum };
 }
@@ -168,7 +202,7 @@ export async function listTeamCredentialUsageLimitsInTx(
     if (parsed.data.cursor && (decoded?.status !== 'ok' || afterCreatedAt === null || afterId === null)) {
         return { ok: false as const, error: 'invalid_limit' as const };
     }
-    const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
+    const groupIds = auth.manager ? [] : await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
         teamId: auth.resource.teamId,
         accountId: input.actorAccountId,
     });
@@ -239,9 +273,15 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const parsed = TeamCredentialUsageLimitUpsertInputV1Schema.safeParse(input.body);
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
     const body = parsed.data;
-    const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: body.resourceId }, select: { teamId: true } });
-    if (resourceIdentity) await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: resourceIdentity.teamId,
-        accountIds: [input.actorAccountId, ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])] });
+    const resourceIdentity = await tx.teamCredentialResource.findUnique({
+        where: { id: body.resourceId }, select: { teamId: true, custodianAccountId: true },
+    });
+    if (resourceIdentity) await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: resourceIdentity.teamId,
+        accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId,
+            ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])],
+        discussions: 'unchanged',
+    });
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, body.resourceId, input.authentication);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== body.expectedRevision) return { ok: false, error: 'resource_changed' };
@@ -277,9 +317,11 @@ export async function upsertTeamCredentialUsageLimitInTx(
         || existing.period !== body.limit.period || existing.metric !== body.limit.metric)) {
         return { ok: false, error: 'limit_identity_immutable' };
     }
+    // CAS only: a limit is enforced by usage admission, not an authority fact,
+    // so it keeps the authority revision and admitted broker jobs stay current.
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: auth.resource.id, revision: body.expectedRevision },
-        data: { revision: { increment: 1 } },
+        data: { revision: body.expectedRevision },
     });
     if (updated.count !== 1) return { ok: false, error: 'resource_changed' };
     const row = existing
@@ -288,8 +330,8 @@ export async function upsertTeamCredentialUsageLimitInTx(
             resourceId: auth.resource.id, subjectKind: body.limit.subjectKind, subjectId: body.limit.subjectId,
             period: body.limit.period, metric: body.limit.metric, maximum, enabled: body.limit.enabled,
         } });
-    await recordTeamCredentialActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.resource.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId] });
+    await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
+    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
         actorAccountId: input.actorAccountId,
@@ -303,7 +345,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
     return {
         ok: true,
         resourceId: auth.resource.id,
-        revision: body.expectedRevision + 1,
+        revision: body.expectedRevision,
         limit: projectLimit(parseLimitRow(row), decision.recorded, decision.resetsAt),
     };
 }
@@ -324,11 +366,12 @@ export async function deleteTeamCredentialUsageLimitInTx(
     if (!row || row.resourceId !== auth.resource.id) return { ok: false, error: 'not_found_or_not_visible' };
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: auth.resource.id, revision: parsed.data.expectedRevision },
-        data: { revision: { increment: 1 } },
+        data: { revision: parsed.data.expectedRevision },
     });
     if (updated.count !== 1) return { ok: false, error: 'resource_changed' };
     await tx.teamCredentialUsageLimit.delete({ where: { id: row.id } });
-    await recordTeamCredentialActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.resource.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId] });
-    return { ok: true, resourceId: auth.resource.id, revision: parsed.data.expectedRevision + 1 };
+    await deleteTeamCredentialUsageCountersInTx(tx, auth.resource.custodianAccountId, row.id);
+    await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
+    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
+    return { ok: true, resourceId: auth.resource.id, revision: parsed.data.expectedRevision };
 }

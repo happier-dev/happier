@@ -1,66 +1,48 @@
 import * as React from 'react';
 
-import { neighbourCollectionSpaceId } from '@/components/ui/lists/collection/collectionSpaceSwipe';
-import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { neighbourHappierCollectionSpaceId } from '@happier-dev/plugin-ui/presentation';
+import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
 
-const SELECTED_SPACE_SETTING = { anchor: 'session.list.selectedSpace' } as const;
-
-/** Strip, menu, digit and title-swipe intents all use the captured Settings Action writer. */
+/** Strip, menu, digit and title-swipe intents navigate through the device UI-state owner. */
 export function useSessionListSpaceNavigation(controller: SessionListViewFilterController) {
-    const { setSetting } = useSettingActionFeedback({ serverId: controller.spaceSettingsScope?.serverId });
-    const selectSpace = React.useCallback(async (spaceId: string): Promise<boolean> => {
-        if (!controller.spacesReady || !controller.spaceSettingsScope || !controller.spaces.some(space => space.id === spaceId)) return false;
-        const accepted = await setSetting(SELECTED_SPACE_SETTING, { spaceId });
-        if (accepted && spaceId === controller.selectedSpaceId) controller.resetFilters();
-        return accepted;
-    }, [controller.resetFilters, controller.selectedSpaceId, controller.spaceSettingsScope, controller.spaces, controller.spacesReady, setSetting]);
+    const selectSpace = React.useCallback((spaceId: string): boolean => {
+        if (!controller.spacesEnabled || !controller.spaceSettingsScope) return false;
+        selectCollectionSpace(controller.spaceSettingsScope, 'sessionWork', spaceId);
+        if (spaceId === controller.selectedSpaceId) controller.resetFilters();
+        return true;
+    }, [controller.resetFilters, controller.selectedSpaceId, controller.spaceSettingsScope, controller.spacesEnabled]);
     const selectOrdinal = React.useCallback((ordinal: number): boolean => {
-        if (!controller.spacesReady || !Number.isInteger(ordinal) || ordinal < 1) return false;
+        if (!controller.spacesEnabled || !Number.isInteger(ordinal) || ordinal < 1) return false;
         const space = controller.spaces[ordinal - 1];
         if (!space) return false;
-        void selectSpace(space.id);
-        return true;
-    }, [controller.spaces, controller.spacesReady, selectSpace]);
+        return selectSpace(space.id);
+    }, [controller.spaces, controller.spacesEnabled, selectSpace]);
     const selectRelative = React.useCallback((direction: -1 | 1): boolean => {
-        const spaceId = controller.spacesReady ? neighbourCollectionSpaceId(controller.spaces, controller.selectedSpaceId, direction) : null;
+        const spaceId = controller.spacesEnabled ? neighbourHappierCollectionSpaceId(controller.spaces, controller.selectedSpaceId, direction) : null;
         if (spaceId === null) return false;
-        void selectSpace(spaceId);
-        return true;
-    }, [controller.selectedSpaceId, controller.spaces, controller.spacesReady, selectSpace]);
-    const currentController = React.useRef(controller);
-    currentController.current = controller;
-    const [acceptedCoordinatorTarget, setAcceptedCoordinatorTarget] = React.useState<
-        Pick<SessionListViewFilterController, 'retentionScopeKey' | 'spaceSettingsScope'> | null
-    >(null);
+        return selectSpace(spaceId);
+    }, [controller.selectedSpaceId, controller.spaces, controller.spacesEnabled, selectSpace]);
     const [filterOpenRequested, setFilterOpenRequested] = React.useState(false);
     const acknowledgeFilterOpenRequest = React.useCallback(() => setFilterOpenRequested(false), []);
+    const { navigationRequest, spacesReady, spacesEnabled, selectedSpaceId, retentionScopeKey,
+        contextDefaultFilters, updateFilters, acknowledgeNavigationRequest } = controller;
     React.useEffect(() => {
-        if (!controller.showCoordinatorsRequest || !controller.spacesReady) return;
-        controller.acknowledgeShowCoordinatorsRequest();
-        const requestedController = controller;
-        void selectSpace('my-work').then(accepted => {
-            const current = currentController.current;
-            if (accepted && current.retentionScopeKey === requestedController.retentionScopeKey
-                && areAccountSettingsScopesEqual(current.spaceSettingsScope, requestedController.spaceSettingsScope)) {
-                setAcceptedCoordinatorTarget({ retentionScopeKey: requestedController.retentionScopeKey,
-                    spaceSettingsScope: requestedController.spaceSettingsScope });
-            }
-        });
-    }, [controller, selectSpace]);
-    React.useEffect(() => {
-        if (!acceptedCoordinatorTarget) return;
-        if (controller.retentionScopeKey !== acceptedCoordinatorTarget.retentionScopeKey
-            || !areAccountSettingsScopesEqual(controller.spaceSettingsScope, acceptedCoordinatorTarget.spaceSettingsScope)) {
-            setAcceptedCoordinatorTarget(null);
+        if (!navigationRequest || !spacesReady) return;
+        if (!spacesEnabled || selectedSpaceId === 'my-work') {
+            updateFilters(navigationRequest.kind === 'coordinators'
+                ? { ...contextDefaultFilters, coordinator: 'coordinator' }
+                : { ...contextDefaultFilters, homeServerIds: [navigationRequest.accountScope.serverId],
+                    machines: { include: [{ serverId: navigationRequest.accountScope.serverId, machineId: navigationRequest.machineId }], exclude: [] } });
+            // Consume the retained intent only after its destination carries the filter.
+            acknowledgeNavigationRequest();
+            if (navigationRequest.kind === 'coordinators') setFilterOpenRequested(true);
             return;
         }
-        if (!controller.spacesReady || controller.selectedSpaceId !== 'my-work') return;
-        controller.updateFilters({ ...controller.contextDefaultFilters, coordinator: 'coordinator' });
-        setAcceptedCoordinatorTarget(null);
-        setFilterOpenRequested(true);
-    }, [acceptedCoordinatorTarget, controller]);
+        // The selected Space's next projection carries the retained intent.
+        void selectSpace('my-work');
+    }, [acknowledgeNavigationRequest, contextDefaultFilters, retentionScopeKey,
+        selectSpace, selectedSpaceId, navigationRequest, spacesReady, spacesEnabled, updateFilters]);
     return React.useMemo(() => ({ selectSpace, selectOrdinal, selectRelative, filterOpenRequested, acknowledgeFilterOpenRequest }),
         [acknowledgeFilterOpenRequest, filterOpenRequested, selectOrdinal, selectRelative, selectSpace]);
 }

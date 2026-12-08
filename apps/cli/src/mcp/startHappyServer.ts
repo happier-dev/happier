@@ -1,9 +1,11 @@
-import { createServer, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
+import { randomUUID } from 'node:crypto';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { AddressInfo } from "node:net";
 import { logger } from "@/ui/logger";
-import { createHappierMcpServer } from "@/mcp/createHappierMcpServer";
+import { createHappierMcpServer, createHappierMcpToolExecutor } from "@/mcp/createHappierMcpServer";
 import { listHappierMcpToolNames } from "@/mcp/resources/registerHappierMcpResources";
 import {
     listAdmittedSessionRunReadActionIds,
@@ -17,20 +19,19 @@ import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/exec
 import {
     type ProjectedPluginToolCatalogEntry,
 } from '@/plugins/runtime/toolCatalog';
-import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import type { ExecutionRunServiceResult, WaitForExecutionRunResult } from "@/session/services/executionRuns";
 import type {
     ActionId,
     AccountSettings,
     ActionExecutorDeps,
-    BackendTargetRefV2,
+    PersistedBackendTargetRefV2,
 } from '@happier-dev/protocol';
 import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/runtimeTurnOperations';
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { z } from 'zod/mini';
+import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal } from './sessionMcpToolContext';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionClientServerBinding } from '@/api/session/client/transport/sessionClientTransport';
@@ -38,12 +39,16 @@ import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { DaemonPluginToolCatalogUnavailableError } from './pluginToolCatalogError';
 import { createSessionMcpToolInventory } from './server/sessionMcpToolInventory';
 import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-
-const NativeAgentToolCallRequestV1Schema = z.strictObject({
-    toolName: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    args: z.unknown(),
-    toolCallId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
-});
+import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalTransport';
+import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
+import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge,
+    type SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
+import { createMcpWatchSession, type McpWatchSession } from './resources/watchSubscriptions';
+import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from './sdk/protocolBoundary';
+import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './runtime/sessionMcpRelayEndpoint';
+import type { ForwardingMcpUpstreamKind } from './bridges/forwardingMcpServer';
+import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, type SessionMcpRelayAcceptor } from '@/subprocess/supervision/sessionHolder';
+import { sessionMcpRegistrationId } from './runtime/sessionMcpLocalContext';
 
 export type HappyMcpExecutionRunService = Readonly<{
     start: (request: unknown) => Promise<ExecutionRunServiceResult<unknown>>;
@@ -52,10 +57,16 @@ export type HappyMcpExecutionRunService = Readonly<{
     send: (request: unknown) => Promise<ExecutionRunServiceResult<unknown>>;
     stop: (request: unknown) => Promise<ExecutionRunServiceResult<unknown>>;
     action: (request: unknown) => Promise<ExecutionRunServiceResult<unknown>>;
-    wait?: (request: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ExecutionRunServiceResult<unknown> | WaitForExecutionRunResult>;
+    wait?: (request: unknown, options?: Pick<NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]>, 'signal' | 'onSnapshot'>) => Promise<ExecutionRunServiceResult<unknown> | WaitForExecutionRunResult>;
 }>;
 
 export type HappyMcpSessionClient = {
+    publishHappierSessionTasks?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];
+    /** Installed host identity, supplied by runtime startup rather than Session target metadata. */
+    runtimeActionMachineId?: string;
+    getProjectKey?: import('@/api/session/sessionClient').ApiSessionClient['getProjectKey'];
+    /** Immutable context from this exact Run's signed Account Voice admission. */
+    getRunActionInvocation?(): import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
     getSessionRoleContext?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSessionRoleContext'];
     getCurrentSessionSkillItems?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
     getPluginMcpRuntimeRegistry?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getPluginMcpRuntimeRegistry'];
@@ -88,6 +99,7 @@ export type HappyMcpSessionClient = {
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;
+    readDaemonPluginToolCatalog?: import('@/api/session/sessionClient').ApiSessionClient['readDaemonPluginToolCatalog'];
     getEphemeralStreamConnectionEpoch?: import('@/api/session/sessionClient').ApiSessionClient['getEphemeralStreamConnectionEpoch'];
     subscribeDaemonPluginCatalogChanges?: import('@/api/session/sessionClient').ApiSessionClient['subscribeDaemonPluginCatalogChanges'];
     isDaemonPluginCatalogSignalReady?: import('@/api/session/sessionClient').ApiSessionClient['isDaemonPluginCatalogSignalReady'];
@@ -95,7 +107,7 @@ export type HappyMcpSessionClient = {
     getSessionActionConfirmationBinding?(): import('@/session/actions/approvals/sessionActionConfirmation').SessionActionConfirmationRuntimeBinding | null;
     confirmSessionAction?: import('@/api/session/sessionClient').ApiSessionClient['confirmSessionAction'];
     postAgentDiscussionMessage?: import('@/api/session/sessionClient').ApiSessionClient['postAgentDiscussionMessage'];
-    getBackendTarget?(): BackendTargetRefV2 | null | undefined;
+    getBackendTarget?(): PersistedBackendTargetRefV2 | null | undefined;
     getCurrentSessionLocation?(): Readonly<{
         path?: string | null;
         host?: string | null;
@@ -111,7 +123,14 @@ export type HappyMcpSessionClient = {
     getStoredContentEncryptionContext?: SessionClientPort['getStoredContentEncryptionContext'];
 };
 
-type HappySessionToolRuntimeOptions = Readonly<{
+export type HappyMcpServerStartupPhase = 'tool_inventory' | 'endpoint_registration';
+
+export type HappySessionToolRuntimeOptions = Readonly<{
+    happierToolsEnabled?: boolean;
+    managedNativeOnly?: boolean;
+    onStartupPhase?: (phase: HappyMcpServerStartupPhase, startedAt: number) => void;
+    localTransport?: SessionMcpLocalTransportOptions;
+    sessionToolsBridge?: SessionMcpCustomToolsBridge;
     mcpToolCallIdMetaKey?: string;
     sessionCredentials?: StoredCredentials | null;
     credentials?: StoredCredentials | null;
@@ -126,136 +145,6 @@ type HappySessionToolRuntimeOptions = Readonly<{
     pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease;
 }>;
 
-export function filterPluginToolsForActiveAgentComposition(
-    pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],
-    selection: AgentCompositionToolSelection | null | undefined,
-): readonly ProjectedPluginToolCatalogEntry[] {
-    if (!selection || selection.managedPluginIds.length === 0) {
-        return pluginToolCatalog;
-    }
-    const managedPluginIds = new Set(selection.managedPluginIds);
-    const selectedToolIds = new Set(selection.selectedTools.map(
-        (tool) => `${tool.pluginId}/${tool.localId}`,
-    ));
-    const currentUnmanagedTools = pluginToolCatalog.filter((tool) => {
-        const separatorIndex = tool.toolId.indexOf('/');
-        const pluginId = separatorIndex > 0 ? tool.toolId.slice(0, separatorIndex) : null;
-        return pluginId === null || !managedPluginIds.has(pluginId);
-    });
-    const selectedTurnTools = selection.selectedToolBindings.flatMap((binding) => {
-        const separatorIndex = binding.tool.toolId.indexOf('/');
-        const pluginId = separatorIndex > 0 ? binding.tool.toolId.slice(0, separatorIndex) : null;
-        const occurrenceId = binding.expectedContributorOccurrenceId.trim();
-        if (
-            pluginId === null
-            || !managedPluginIds.has(pluginId)
-            || !selectedToolIds.has(binding.tool.toolId)
-            || occurrenceId.length === 0
-        ) {
-            return [];
-        }
-        return [Object.freeze({
-            ...binding.tool,
-            expectedContributorOccurrenceId: occurrenceId,
-        })];
-    });
-    // The supplied catalog remains the sole current catalog for unmanaged tools.
-    // Managed selections use only the process occurrence admitted for this
-    // turn; a missing/invalid binding fails closed instead of rereading a
-    // replacement plugin after a reload.
-    return Object.freeze([
-        ...currentUnmanagedTools,
-        ...selectedTurnTools,
-    ].sort((left, right) => left.name.localeCompare(right.name) || left.toolId.localeCompare(right.toolId)));
-}
-
-async function readCurrentPluginToolCatalog(
-    client: HappyMcpSessionClient,
-    inventory: ReturnType<typeof createSessionMcpToolInventory>,
-    signal?: AbortSignal,
-): Promise<readonly ProjectedPluginToolCatalogEntry[]> {
-    return filterPluginToolsForActiveAgentComposition(
-        await inventory.readPluginToolCatalog(signal),
-        client.getActiveAgentCompositionToolSelection?.() ?? null,
-    );
-}
-
-function readMcpToolExecutionSignal(client: HappyMcpSessionClient, requestSignal?: AbortSignal): AbortSignal | undefined {
-    const signals = [requestSignal, client.getHostTurnAbortSignal?.(), client.getRuntimeLifetimeSignal?.()]
-        .filter((signal): signal is AbortSignal => Boolean(signal));
-    return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-}
-
-export function registerHappierSessionAgentToolRpc(
-    client: HappyMcpSessionClient,
-    opts?: HappySessionToolRuntimeOptions,
-): void {
-    const actionSettingsProvider = opts?.actionsSettingsProvider ?? createMcpActionSettingsProvider({
-        accountSettings: opts?.accountSettings ?? null,
-        getAccountSettings: opts?.getAccountSettings ?? null,
-        credentials: opts?.credentials,
-        sessionCredentials: opts?.sessionCredentials,
-        authorityScope: opts?.authorityScope,
-    });
-    const readToolInventory = createSessionMcpToolInventory({
-        client, actionSettingsProvider,
-        hasAuthenticatedRuntime: (opts?.sessionCredentials ?? opts?.credentials ?? null) !== null,
-        authorityScope: opts?.authorityScope, requiredDirectActionIds: opts?.requiredDirectActionIds,
-        pluginRuntimeRegistryLease: opts?.pluginRuntimeRegistryLease,
-    });
-    client.rpcHandlerManager.registerHandler(
-        SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1,
-        async (raw, requestContext) => {
-            const toolExecutionSignal = readMcpToolExecutionSignal(client, requestContext?.signal);
-            if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-            const parsed = NativeAgentToolCallRequestV1Schema.safeParse(raw);
-            if (!parsed.success) {
-                return {
-                    ok: false as const,
-                    errorCode: 'invalid_action_input',
-                    error: 'invalid_action_input',
-                };
-            }
-            let pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
-            try {
-                pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
-            } catch (error) {
-                if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-                if (!(error instanceof DaemonPluginToolCatalogUnavailableError)) throw error;
-                return { ok: false as const, errorCode: error.code, error: error.message };
-            }
-            const runtime = createHappierMcpServer(client, {
-                mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
-                sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
-                credentials: opts?.credentials ?? null,
-                isCredentialCurrent: opts?.isCredentialCurrent,
-                authorityScope: opts?.authorityScope ?? 'account',
-                ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
-                actionsSettingsProvider: actionSettingsProvider,
-                accountSettings: opts?.accountSettings ?? null,
-                getAccountSettings: opts?.getAccountSettings ?? null,
-                pluginToolCatalog,
-                ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
-                toolInventory: readToolInventory(pluginToolCatalog),
-                ...(opts?.pluginRuntimeRegistryLease
-                    ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
-                    : {}),
-                requiredDirectActionIds: opts?.requiredDirectActionIds,
-                sessionInputVia: 'action',
-            });
-            try {
-                return await runtime.executeTool({
-                    toolName: parsed.data.toolName,
-                    args: parsed.data.args,
-                    ...(parsed.data.toolCallId ? { toolCallId: parsed.data.toolCallId } : {}),
-                });
-            } finally {
-                await Promise.resolve(runtime.mcp.close()).catch(() => {});
-            }
-        },
-    );
-}
-
 export async function startHappyServer(
     client: HappyMcpSessionClient,
     opts?: HappySessionToolRuntimeOptions,
@@ -264,10 +153,13 @@ export async function startHappyServer(
     // The bridge survives native runtime replacement. Discovery cannot inherit
     // the retiring incarnation's signal while its successor is still opening.
     const bridgeLifetime = new AbortController();
+    // The Session whose Agent tree may reach this endpoint through relays (captured at start).
+    const holderScope = currentSessionHolderScope();
     // Invocation-only bridges already have a containing Run at construction;
     // ordinary Session bridges are prepared before the first native open.
     const ownerSignal = client.getRuntimeLifetimeSignal?.();
     const bridgeSignal = ownerSignal ? AbortSignal.any([bridgeLifetime.signal, ownerSignal]) : bridgeLifetime.signal;
+    const inventoryStartedAt = performance.now();
     const actionSettingsProvider = opts?.actionsSettingsProvider ?? createMcpActionSettingsProvider({
         accountSettings: opts?.accountSettings ?? null,
         getAccountSettings: opts?.getAccountSettings ?? null,
@@ -277,7 +169,9 @@ export async function startHappyServer(
     });
     const readToolInventory = createSessionMcpToolInventory({
         client, actionSettingsProvider,
+        happierToolsEnabled: opts?.happierToolsEnabled,
         hasAuthenticatedRuntime: (opts?.sessionCredentials ?? opts?.credentials ?? null) !== null,
+        readSessionToolsBootstrap: () => opts?.sessionToolsBridge?.codeMode?.bootstrap === true,
         authorityScope: opts?.authorityScope,
         requiredDirectActionIds: opts?.requiredDirectActionIds,
         pluginRuntimeRegistryLease: opts?.pluginRuntimeRegistryLease,
@@ -286,7 +180,7 @@ export async function startHappyServer(
     const startupSignal = bridgeSignal;
     let initialPluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
     try {
-        initialPluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
+        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
             .catch(async (error: unknown) => {
                 startupSignal?.throwIfAborted();
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError) || !client.enqueueSessionEventCommitted) throw error;
@@ -307,17 +201,126 @@ export async function startHappyServer(
         readToolInventory.dispose();
         throw error;
     }
-    const initialToolInventory = readToolInventory(initialPluginToolCatalog);
-    const toolsSnapshot = initialToolInventory.tools;
-    const toolNamesSnapshot = listHappierMcpToolNames(toolsSnapshot.map((tool) => tool.name));
+    const initialToolInventory = opts?.managedNativeOnly ? undefined : readToolInventory(initialPluginToolCatalog);
+    const toolsSnapshot = initialToolInventory?.tools ?? [];
+    const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(client.getMetadataSnapshot?.());
+    const toolNamesSnapshot = happierToolsEnabled ? listHappierMcpToolNames(toolsSnapshot.map((tool) => tool.name)) : [];
     const supportedSessionReadActions = listAdmittedSessionRunReadActionIds(toolsSnapshot);
+    opts?.onStartupPhase?.('tool_inventory', inventoryStartedAt);
     const keepAliveIntervalMs = configuration.mcpSseKeepAliveIntervalMs;
+    // This Session is served by its host's one Session MCP endpoint (the Unix socket where supported,
+    // else the Windows 127.0.0.1 endpoint), which dispatches here only connections it resolved to this
+    // Session: this Session's bearer, or a kernel-proven peer in this Session's Agent tree.
+    // MCP notification sessions stay on the socket transport, as before; loopback stays stateless.
+    const notificationSessionsEnabled = Boolean(opts?.localTransport);
 
-    //
-    // Create the HTTP server
-    //
-
-    const server = createServer(async (req, res) => {
+    // The SDK issues the local MCP session id at initialize. Only passive
+    // observations and its notification stream span requests: executable tool
+    // catalogs still bind afresh below, and headerless clients stay stateless.
+    const notificationSessions = new Map<string, {
+        watch: ReturnType<typeof createMcpWatchSession>;
+        stream?: ServerResponse;
+    }>();
+    // Session-local cached tool executor keyed by exact admitted toolInventory identity.
+    // Strictly scoped to this single Session bridge — never shared across Sessions or Accounts.
+    let cachedToolExecutor: Readonly<{
+        toolInventory: ReturnType<typeof readToolInventory>;
+        executor: ReturnType<typeof createHappierMcpToolExecutor>;
+    }> | undefined;
+    const getOrCreateToolExecutor = (
+        pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],
+        toolInventory: ReturnType<typeof readToolInventory>,
+    ) => {
+        if (!cachedToolExecutor || cachedToolExecutor.toolInventory !== toolInventory) {
+            cachedToolExecutor = {
+                toolInventory,
+                executor: createHappierMcpToolExecutor(client, {
+                    ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
+                    mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+                    happierToolsEnabled: opts?.happierToolsEnabled,
+                    sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
+                    credentials: opts?.credentials ?? null,
+                    isCredentialCurrent: opts?.isCredentialCurrent,
+                    authorityScope: opts?.authorityScope ?? 'account',
+                    ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+                    actionsSettingsProvider: actionSettingsProvider,
+                    accountSettings: opts?.accountSettings ?? null,
+                    getAccountSettings: opts?.getAccountSettings ?? null,
+                    pluginToolCatalog,
+                    toolInventory,
+                    ...(opts?.pluginRuntimeRegistryLease
+                        ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
+                        : {}),
+                    requiredDirectActionIds: opts?.requiredDirectActionIds,
+                }),
+            };
+        }
+        return cachedToolExecutor.executor;
+    };
+    // One request server per MCP request, bound to the current executable catalog: shared by
+    // HTTP requests and Agent relay connections (one MCP session per relay connection).
+    const createRequestServer = (request: Readonly<{
+        watchSession?: McpWatchSession;
+        pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
+        toolExecutionSignal?: AbortSignal;
+        toolInventory: ReturnType<typeof readToolInventory>;
+        listToolsOnly?: boolean;
+        toolCallOnly?: boolean;
+    }>) => createHappierMcpServer(client, {
+        ...(request.watchSession ? { watchSession: request.watchSession } : {}),
+        ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
+        mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+        happierToolsEnabled: opts?.happierToolsEnabled,
+        sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
+        credentials: opts?.credentials ?? null,
+        isCredentialCurrent: opts?.isCredentialCurrent,
+        authorityScope: opts?.authorityScope ?? 'account',
+        ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+        actionsSettingsProvider: actionSettingsProvider,
+        accountSettings: opts?.accountSettings ?? null,
+        getAccountSettings: opts?.getAccountSettings ?? null,
+        pluginToolCatalog: request.pluginToolCatalog,
+        ...(request.toolExecutionSignal ? { toolExecutionSignal: request.toolExecutionSignal } : {}),
+        toolInventory: request.toolInventory,
+        ...(request.listToolsOnly ? { listToolsOnly: true } : {}),
+        ...(request.toolCallOnly
+            ? {
+                toolCallOnly: true,
+                toolExecutor: getOrCreateToolExecutor(request.pluginToolCatalog, request.toolInventory),
+            }
+            : {}),
+        ...(opts?.pluginRuntimeRegistryLease
+            ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
+            : {}),
+        requiredDirectActionIds: opts?.requiredDirectActionIds,
+    }).mcp;
+    const createRelayRequestServer = async (request: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => {
+        // Same per-request binding as an HTTP POST: tool calls inherit turn cancellation.
+        const toolExecutionSignal = request.kind === 'call' ? readMcpToolExecutionSignal(client, bridgeSignal) : bridgeSignal;
+        const pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal)
+            .catch(() => { throw new DaemonPluginToolCatalogUnavailableError(); });
+        return createRequestServer({
+            watchSession: request.watchSession,
+            pluginToolCatalog,
+            ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
+            toolInventory: readToolInventory(pluginToolCatalog),
+            ...(request.kind === 'list_tools' ? { listToolsOnly: true } : {}),
+            ...(request.kind === 'call' ? { toolCallOnly: true } : {}),
+        });
+    };
+    const closeNotificationSession = async (id: string) => {
+        const session = notificationSessions.get(id);
+        if (!session) return;
+        notificationSessions.delete(id);
+        session.stream?.end();
+        await session.watch.close();
+    };
+    // Requests the host endpoint resolved to this Session (bearer or Agent-tree peer proof).
+    const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+        if (bridgeSignal.aborted) {
+            res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unauthorized' }));
+            return;
+        }
         let parsedBody: unknown;
         if (req.method === 'POST') {
             try {
@@ -329,13 +332,43 @@ export async function startHappyServer(
                 return;
             }
         }
+        const initializing = req.method === 'POST' && isInitializeRequest(parsedBody);
+        const sessionId = req.headers['mcp-session-id'];
+        const notificationSession = notificationSessionsEnabled && !initializing && typeof sessionId === 'string'
+            ? notificationSessions.get(sessionId) : undefined;
+        if (notificationSessionsEnabled && !initializing && sessionId !== undefined && !notificationSession) {
+            res.writeHead(404).end();
+            return;
+        }
+        if (notificationSession && req.method === 'DELETE' && typeof sessionId === 'string') {
+            await closeNotificationSession(sessionId);
+            res.writeHead(200).end();
+            return;
+        }
+        if (notificationSession?.stream && req.method === 'GET') {
+            res.writeHead(409).end();
+            return;
+        }
         // Codex resumes and lists tools before admitting its next host turn.
         // Discovery belongs to the bridge; tools/call also inherits native/turn cancellation.
         // The MCP SDK still validates and dispatches the parsed JSON-RPC message.
         const messages: readonly unknown[] = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
         const isToolCall = messages.some(
-            message => message !== null && typeof message === 'object' && 'method' in message && message.method === 'tools/call',
+            message => message !== null && typeof message === 'object' && 'method' in message
+                && message.method === 'tools/call',
         );
+        const isListToolsOnly = req.method === 'POST'
+            && messages.length > 0
+            && messages.every(
+                message => message !== null && typeof message === 'object' && 'method' in message
+                    && message.method === 'tools/list',
+            );
+        const isToolCallOnly = req.method === 'POST'
+            && messages.length > 0
+            && messages.every(
+                message => message !== null && typeof message === 'object' && 'method' in message
+                    && message.method === 'tools/call',
+            );
         const toolExecutionSignal = isToolCall
             ? readMcpToolExecutionSignal(client, bridgeSignal)
             : bridgeSignal;
@@ -370,34 +403,41 @@ export async function startHappyServer(
 
         // Build a fresh MCP server + transport per request.
         //
-        // We intentionally run in stateless mode (no session IDs) because some
-        // clients re-send initialize and do not keep MCP session headers.
+        // Request servers remain disposable because some clients re-send
+        // initialize and do not keep MCP session headers. Only local clients'
+        // passive watch scope is retained across responses.
         // In newer MCP SDK versions, stateless transports are single-use; reusing
         // one transport across requests can surface as client-side "Error POSTing to endpoint".
-        const { mcp } = createHappierMcpServer(client, {
-            mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
-            sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
-            credentials: opts?.credentials ?? null,
-            isCredentialCurrent: opts?.isCredentialCurrent,
-            authorityScope: opts?.authorityScope ?? 'account',
-            ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
-            actionsSettingsProvider: actionSettingsProvider,
-            accountSettings: opts?.accountSettings ?? null,
-            getAccountSettings: opts?.getAccountSettings ?? null,
+        const mcp = createRequestServer({
+            ...(notificationSession ? { watchSession: notificationSession.watch } : {}),
             pluginToolCatalog,
             ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
-            toolInventory: req.method === 'GET' ? initialToolInventory : readToolInventory(pluginToolCatalog),
-            ...(opts?.pluginRuntimeRegistryLease
-                ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
-                : {}),
-            requiredDirectActionIds: opts?.requiredDirectActionIds,
+            toolInventory: req.method === 'GET' && initialToolInventory ? initialToolInventory : readToolInventory(pluginToolCatalog),
+            ...(isListToolsOnly ? { listToolsOnly: true } : {}),
+            ...(isToolCallOnly ? { toolCallOnly: true } : {}),
         });
+        attachDualMcpProtocolBoundary(mcp);
 
         const transport = new StreamableHTTPServerTransport({
-            // NOTE: Returning session id here will result in claude
-            // sdk spawn to fail with `Invalid Request: Server already initialized`
-            sessionIdGenerator: undefined,
+            // Local SDK clients retain this standard header for notifications.
+            // Reinitialize still gets a fresh request server; the loopback
+            // (Windows) transport and headerless clients retain the stateless path.
+            sessionIdGenerator: notificationSessionsEnabled && initializing ? randomUUID : undefined,
+            onsessioninitialized: id => { notificationSessions.set(id, { watch: createMcpWatchSession() }); },
         });
+
+        if (notificationSession && req.method === 'GET') {
+            notificationSession.stream = res;
+            notificationSession.watch.attachNotificationStream(async (uri, kind = 'resource') => {
+                if (!bridgeSignal.aborted) {
+                    if (kind === 'subscription') {
+                        await mcp.server.notification({ method: 'notifications/subscriptions/updated', params: { uri } });
+                    } else {
+                        await mcp.server.sendResourceUpdated({ uri });
+                    }
+                }
+            });
+        }
 
         let cleanedUp = false;
         const cleanup = async () => {
@@ -405,6 +445,10 @@ export async function startHappyServer(
                 return;
             }
             cleanedUp = true;
+
+            if (notificationSession && req.method === 'GET' && typeof sessionId === 'string') {
+                await closeNotificationSession(sessionId);
+            }
 
             stopKeepAlive();
 
@@ -427,6 +471,7 @@ export async function startHappyServer(
             });
         });
 
+        const protocolGuard = prepareDualProtocolHttpRequest(req, res);
         try {
             await mcp.connect(transport);
             await transport.handleRequest(req, res, parsedBody);
@@ -436,33 +481,108 @@ export async function startHappyServer(
                 res.writeHead(500).end();
             }
             await cleanup();
+        } finally {
+            protocolGuard.restore();
         }
-    });
+    };
 
-    const baseUrl = await new Promise<URL>((resolve) => {
-        server.listen(0, "127.0.0.1", () => {
-            const addr = server.address() as AddressInfo;
-            resolve(new URL(`http://127.0.0.1:${addr.port}`));
+    const relayRetirements = new Set<() => Promise<void>>();
+    const registerRelay = async (createRequestServer: typeof createRelayRequestServer,
+        httpHandler?: typeof handleRequest): Promise<SessionMcpEndpointRegistration> => {
+        bridgeSignal.throwIfAborted();
+        const relayHost = { createRequestServer, forwardResources: httpHandler ? true : 'read' as const, lifetimeSignal: bridgeSignal, sessionId: client.sessionId };
+        const registration = await registerSessionMcpEndpointSession(opts?.localTransport, {
+            holderScope,
+            handleRequest: httpHandler,
+            handleUpgrade(request, socket, head) {
+                return serveSessionMcpRelayUpgrade(request, socket, head, { ...relayHost, admit: async () => !bridgeSignal.aborted })
+                    .catch(error => {
+                        logger.debug('[happierMCP] Session MCP relay failed', { error: error instanceof Error ? error.message : String(error) });
+                        socket.destroy();
+                    });
+            },
         });
-    });
+        // Target relays arrive on the holder channel already admitted by its Agent-tree proof.
+        const acceptHeldRelay: SessionMcpRelayAcceptor = (relay, relayOptions) => {
+            let closed = false;
+            relay.once('exit', () => { closed = true; });
+            relay.stdin.on('error', () => undefined);
+            void serveSessionMcpRelayConnection({ input: relay.stdout, output: relay.stdin,
+                close: () => { if (!closed) { closed = true; relay.stdin.end(); } }, isClosed: () => closed,
+                onClose: listener => relay.once('exit', listener) }, relayOptions, relayHost).catch(error => {
+                logger.debug('[happierMCP] Session MCP held relay failed', { error: error instanceof Error ? error.message : String(error) });
+                relay.stdin.end();
+            });
+        };
+        const unregisterHeld = registration.localContext
+            ? registerSessionMcpRelayAcceptor(holderScope, acceptHeldRelay, sessionMcpRegistrationId(registration.localContext))
+            : undefined;
+        const retire = async () => {
+            unregisterHeld?.();
+            await registration.retire();
+            relayRetirements.delete(retire);
+        };
+        relayRetirements.add(retire);
+        if (bridgeSignal.aborted) {
+            await retire();
+            bridgeSignal.throwIfAborted();
+        }
+        return registration;
+    };
+    let stopPromise: Promise<void> | undefined;
+    const stop = (): Promise<void> => {
+        if (stopPromise) return stopPromise;
+        stopPromise = Promise.resolve().then(async () => {
+            bridgeSignal.removeEventListener('abort', onOwnerAbort);
+            bridgeLifetime.abort();
+            cachedToolExecutor = undefined;
+            readToolInventory.dispose();
+            await Promise.all([...notificationSessions.keys()].map(closeNotificationSession));
+            await Promise.all([...relayRetirements].map(retire => retire()));
+        }).catch(error => {
+            // Revoked authority stays revoked; a failed physical removal still
+            // belongs to this same owner for the next explicit cleanup attempt.
+            stopPromise = undefined;
+            throw error;
+        });
+        return stopPromise;
+    };
+    const onOwnerAbort = () => { void stop(); };
+    let registration: SessionMcpEndpointRegistration | undefined;
+    let baseUrl = '';
+    const registrationStartedAt = performance.now();
+    try {
+        if (!opts?.managedNativeOnly) {
+            registration = await registerRelay(createRelayRequestServer, handleRequest);
+            // Socket transport: the URL is nominal (the SDK requires one); the dispatcher uses the socket.
+            baseUrl = new URL(registration.url!).toString();
+        }
+        bridgeSignal.addEventListener('abort', onOwnerAbort, { once: true });
+        bridgeSignal.throwIfAborted();
+        opts?.onStartupPhase?.('endpoint_registration', registrationStartedAt);
+    } catch (error) {
+        await stop();
+        throw error;
+    }
 
     return {
-        url: baseUrl.toString(),
+        url: baseUrl,
+        get localContext() { return registration?.localContext; },
+        ...(registration?.contextFilePath ? { contextFilePath: registration.contextFilePath } : {}),
         toolNames: toolNamesSnapshot,
         readToolNames: async (signal?: AbortSignal) => {
+            if (opts?.managedNativeOnly) return [];
             const operationSignal = signal ? AbortSignal.any([bridgeSignal, signal]) : bridgeSignal;
             operationSignal?.throwIfAborted();
             const catalog = await readCurrentPluginToolCatalog(client, readToolInventory, operationSignal);
             operationSignal?.throwIfAborted();
-            return listHappierMcpToolNames(readToolInventory(catalog).tools.map(tool => tool.name));
+            return happierToolsEnabled ? listHappierMcpToolNames(readToolInventory(catalog).tools.map(tool => tool.name)) : [];
         },
+        registerManagedRelay: (source: string, bridge: ManagedSessionMcpToolsBridge) => registerRelay(async request =>
+            createManagedMcpNativeRequestServer({ source, bridge, toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+                executionSignal: request.kind === 'call' ? readMcpToolExecutionSignal(client, bridgeSignal) : bridgeSignal })),
         supportedSessionReadActions,
-        stop: () => {
-            logger.debug('[happierMCP] Stopping server');
-            bridgeLifetime.abort();
-            readToolInventory.dispose();
-            server.close();
-        }
+        stop,
     }
 }
 

@@ -1,11 +1,11 @@
-import { ComputerActionResultV1Schema, ComputerApprovalDisplayV1Schema, ComputerCaptureResponseV1Schema, ComputerInputRequestV1Schema, ComputerQueryResponseV1Schema, type ComputerCaptureResponseV1 } from '@happier-dev/protocol/computer/v1';
-import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
+import { ComputerActionResultV1Schema, ComputerApprovalDisplayV1Schema, ComputerCaptureResponseV1Schema, ComputerInputRequestV1Schema, ComputerQueryResponseV1Schema, type ComputerCaptureResponseV1, type ComputerInputOperationV1 } from '@happier-dev/protocol/computer/v1';
 import { z } from 'zod/mini';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import {
     createHappierActionToolNameIndex,
     isRecord,
+    readHappierActionCallInput,
     readHappierActionExecuteActionId,
     readHappierActionId,
     readHappierActionToolResultCandidates,
@@ -20,8 +20,8 @@ const isComputerAgentActionId = (actionId: string): actionId is ComputerAgentAct
 
 const SelectionRequiredSchema = z.object({ status: z.literal('target_selection_required'), approvalDisplay: ComputerApprovalDisplayV1Schema });
 
-export type TranscriptComputerVerb = 'capture' | 'query' | 'click' | 'type' | 'press';
-type CapturedMedia = Extract<ComputerCaptureResponseV1, { status: 'captured' }>['media'];
+export type TranscriptComputerVerb = Exclude<ComputerInputOperationV1['kind'], 'element'> | 'capture' | 'query';
+type CapturedMedia = Extract<ComputerCaptureResponseV1, { status: 'captured'; media: unknown }>['media'];
 
 /**
  * What a transcript row says for an agent's computer Action (lab `computer` transcript and TP):
@@ -61,6 +61,7 @@ function readVerb(actionId: ComputerAgentActionId, actionInput: unknown): Readon
     const parsed = ComputerInputRequestV1Schema.safeParse(actionInput);
     if (!parsed.success) return null;
     const operation = parsed.data.operation;
+    if (operation.kind === 'element') return { verb: operation.action === 'click' ? 'click' : 'type', key: null };
     if (operation.kind !== 'press') return { verb: operation.kind, key: null };
     const key = operation.key.trim();
     return { verb: 'press', key: key.length > 1 ? key : null };
@@ -78,8 +79,7 @@ export function resolveTranscriptComputerActionReference(input: Readonly<{
         : readHappierActionExecuteActionId(input.toolName, input.input, isComputerAgentActionId);
     const actionId = directActionId ?? executeActionId;
     if (!actionId) return null;
-    const toolInput = maybeParseJson(input.input);
-    const actionInput = executeActionId && isRecord(toolInput) ? maybeParseJson(toolInput.input) : toolInput;
+    const actionInput = readHappierActionCallInput(input.toolName, input.input);
     const machineId = isRecord(actionInput) && typeof actionInput.machineId === 'string' ? actionInput.machineId.trim() : '';
     const verb = readVerb(actionId, actionInput);
     if (!machineId || !verb) return null;
@@ -107,7 +107,7 @@ export function resolveTranscriptComputerActionReference(input: Readonly<{
             running: false,
             outcome,
             targetLabel: 'targetLabel' in result ? result.targetLabel ?? null : null,
-            media: result.status === 'captured' ? result.media : null,
+            media: result.status === 'captured' && 'media' in result ? result.media : null,
             watch: true,
         });
     }

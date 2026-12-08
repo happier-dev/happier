@@ -1,27 +1,39 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { resolveVoiceAgentCatalogSelectionV1, voiceAgentCatalogSelectionValueV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
+import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+
+import { updateVoiceRoleModelChoice } from '@/voice/settings/roleModelChoice';
+import { updateVoiceLocalConversationSetting } from '@/voice/settings/voiceSettingBinding';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-
-import { useUnistyles } from 'react-native-unistyles';
-
-import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
-import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
+import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelDropdownMenuItems, REFRESH_MODELS_DROPDOWN_ITEM_ID } from '@/components/settings/pickers/modelDropdownItems';
 import { renderDropdownItemIcon } from '@/components/settings/pickers/renderDropdownItemIcon';
+import { ExplicitLlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { SettingAnchor, SettingRow, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsParse,
@@ -29,80 +41,236 @@ import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
+import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
-import { LocalVoiceSttGroup } from '@/voice/settings/panels/localStt/LocalVoiceSttGroup';
-import { VoiceHearControls } from '@/voice/settings/panels/VoiceHearControls';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { LocalVoiceSttGroup, VOICE_LOCAL_STT_SETTINGS } from '@/voice/settings/panels/localStt/LocalVoiceSttGroup';
+import { VoiceHearControls, VOICE_HEAR_SETTINGS } from '@/voice/settings/panels/VoiceHearControls';
 import { resolveVoiceSttCapturePlan } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
-import { LocalVoiceTtsGroup } from '@/voice/settings/panels/localTts/LocalVoiceTtsGroup';
+import { LocalVoiceTtsGroup, VOICE_LOCAL_TTS_SETTINGS } from '@/voice/settings/panels/localTts/LocalVoiceTtsGroup';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { resolveNewSessionModelCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
+import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
+import { VoiceExecutionMachineInlineField } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoiceProviderId';
 import { resolveVoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { VoiceGreetingItem } from '@/voice/settings/panels/VoiceGreetingItem';
 import { applyVoiceAgentSelection } from '@/voice/settings/voiceAgentSelection';
-import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
-import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
+import { applyVoiceAgentRunnerChange, projectVoiceAgentRunnerSelection } from '@/voice/settings/voiceAgentRunnerSelection';
+import { projectVoiceStackPrivacy } from '@/voice/settings/projectVoicePrivacyPath';
+import { buildLocalVoiceConversationSteps } from '@/voice/settings/pipeline/voicePipelineSteps';
+import type { VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
+import { projectVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { resolveVoiceAgentCatalogSelectionV1, voiceAgentCatalogSelectionValueV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
-import { Icon } from '@/components/ui/icons/Icon';
-import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import {
-  LEGACY_VOICE_OPENAI_CHAT_COMPATIBLE_AGENT_ID,
-  importLegacyVoiceOpenAiChatProvider,
-} from '@/voice/adapters/localConversation/migrateLegacyOpenAiChatProvider';
+import { VoiceAgentModelPicker } from '@/voice/settings/panels/VoiceAgentModelPicker';
+import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
+import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-const AGENT_SELECTION_SETTINGS = {
-  agentSource: VOICE_CONVERSATIONS_SETTINGS.settings.agentSource,
-  agent: VOICE_CONVERSATIONS_SETTINGS.settings.agent,
-  customAgent: VOICE_CONVERSATIONS_SETTINGS.settings.customAgent,
-} as const;
-const CHAT_MODEL_SETTINGS = {
-  chatModelSource: VOICE_CONVERSATIONS_SETTINGS.settings.chatModelSource,
-  chatModelId: VOICE_CONVERSATIONS_SETTINGS.settings.chatModelId,
-} as const;
-const COMMIT_MODEL_SETTINGS = {
-  commitModelSource: VOICE_CONVERSATIONS_SETTINGS.settings.commitModelSource,
-  commitModelId: VOICE_CONVERSATIONS_SETTINGS.settings.commitModelId,
-} as const;
+const SETTINGS = VOICE_CONVERSATIONS_SETTINGS.settings;
 
-/** The rows inside "Advanced agent behaviour": search opening one of them opens the disclosure. */
+/** The Voice agent's engine: one picker answers which Agent, model, effort and sign-in. */
+const ENGINE_SETTINGS = [SETTINGS.agentSource, SETTINGS.agent, SETTINGS.connectedServices,
+  SETTINGS.chatModelSource, SETTINGS.chatModelId] as const;
+const COMMIT_MODEL_SETTINGS = [SETTINGS.commitModelSource, SETTINGS.commitModelId] as const;
+
+/** The rows inside "Advanced agent behavior": search opening one of them opens the disclosure. */
 const ADVANCED_AGENT_SETTINGS = [
-  VOICE_CONVERSATIONS_SETTINGS.settings.rootSessionPolicy,
-  VOICE_CONVERSATIONS_SETTINGS.settings.maxWarmRoots,
-  VOICE_CONVERSATIONS_SETTINGS.settings.idleTtlSeconds,
-  VOICE_CONVERSATIONS_SETTINGS.settings.prewarmOnConnect,
-  VOICE_CONVERSATIONS_SETTINGS.settings.teleportEnabled,
-  VOICE_CONVERSATIONS_SETTINGS.settings.stayInVoiceHome,
-  ...Object.values(COMMIT_MODEL_SETTINGS),
-  VOICE_CONVERSATIONS_SETTINGS.settings.commitIsolation,
-  VOICE_CONVERSATIONS_SETTINGS.settings.streamingEnabled,
-  VOICE_CONVERSATIONS_SETTINGS.settings.streamingTtsEnabled,
-  VOICE_CONVERSATIONS_SETTINGS.settings.ttsChunkChars,
+  SETTINGS.idleTtlSeconds, SETTINGS.prewarmOnConnect, SETTINGS.teleportEnabled, SETTINGS.stayInVoiceHome,
+  ...COMMIT_MODEL_SETTINGS, SETTINGS.commitIsolation, SETTINGS.streamingEnabled, SETTINGS.streamingTtsEnabled,
+  SETTINGS.ttsChunkChars,
 ] as const;
 
-const AGENT_SETTINGS = [...Object.values(AGENT_SELECTION_SETTINGS), ...Object.values(CHAT_MODEL_SETTINGS),
-  VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent, VOICE_CONVERSATIONS_SETTINGS.settings.verbosity,
-  ...ADVANCED_AGENT_SETTINGS] as const;
+const AGENT_SETTINGS = [...ENGINE_SETTINGS, SETTINGS.customAgent, SETTINGS.permissionIntent, SETTINGS.verbosity,
+  SETTINGS.rootSessionPolicy, ...ADVANCED_AGENT_SETTINGS] as const;
+const THINK_SETTINGS = [SETTINGS.conversationMode, ...AGENT_SETTINGS, SETTINGS.greeting] as const;
 
-export function LocalConversationSection(props: {
+type Stage = 'hear' | 'think' | 'speak';
+
+type LocalConversationSectionProps = Readonly<{
   voice: VoiceSettings;
   setVoice: (next: VoiceSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
-}) {
+}>;
+
+/**
+ * Your own stack (lab v12): Hear · Think · Speak as one stage bar, the chosen stage's form below it, then the one
+ * line that says where your words go. Flush content: the selected "Your own stack" choice row hosts it.
+ */
+export function LocalConversationSection(props: LocalConversationSectionProps) {
   const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
+  const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
+  const voice = voiceSettingsParse(props.voice);
+  if (resolveVoiceProviderIdFromSettings(voice) === 'local_conversation') return <LocalStackPanel {...props} voice={voice} />;
+  const speechProviders = voiceSettingsDeclarationRegistry.list().filter((entry) => entry.kind === 'voice.speech-engine.v1');
+  const speechSettings = declarations.filter((page) => speechProviders.some((entry) => page.sections[`provider.${entry.providerId}`]))
+    .flatMap((page) => Object.values(page.settings));
+  return searchPrerequisite({ settings: [...THINK_SETTINGS.filter((setting) => setting !== SETTINGS.greeting),
+    ...VOICE_LOCAL_STT_SETTINGS, ...VOICE_LOCAL_TTS_SETTINGS, ...VOICE_HEAR_SETTINGS, ...speechSettings],
+  reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.mode.local'), control: t('settingsVoice.providerSectionTitle') }), group: true });
+}
+
+function placementQualifier(step: VoiceSettingsPipelineStep | undefined): string | undefined {
+  if (!step) return undefined;
+  if (step.placement.kind === 'machine') return step.placement.machineName ?? t('settingsVoice.pages.pipeline.onVoiceComputer');
+  if (step.placement.kind === 'cloud') return t('settingsVoice.pages.conversations.stageCloud');
+  return step.placement.kind === 'this_device' ? t('settingsVoice.pages.conversations.stageOnDevice') : undefined;
+}
+
+const STAGE_GLYPHS: Readonly<Record<Stage, IconName>> = { hear: 'microphone', think: 'brain', speak: 'speaker-high' };
+
+function LocalStackPanel(props: LocalConversationSectionProps) {
   const { theme } = useUnistyles();
+  const voice = props.voice;
+  const cfg = readLocalConversationVoiceSettings(voice);
+  const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
+  const executionMachineId = useVoiceExecutionMachineId();
+  const machineLabel = useServerScopedMachineLabel(serverId || null, executionMachineId);
+  const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
+
+  // Search opens the stage that holds the requested setting; otherwise the stage is this view's own choice.
+  const speakSettings = React.useMemo(() => [...VOICE_LOCAL_TTS_SETTINGS, ...getVoiceContributedSettingRefs(declarations, cfg.tts.provider)],
+    [declarations, cfg.tts.provider]);
+  const thinkRequested = useSettingRevealRequested(THINK_SETTINGS);
+  const speakRequested = useSettingRevealRequested(speakSettings);
+  const hearRequested = useSettingRevealRequested([...VOICE_LOCAL_STT_SETTINGS, ...VOICE_HEAR_SETTINGS]);
+  const requestedStage: Stage | null = thinkRequested ? 'think' : speakRequested ? 'speak' : hearRequested ? 'hear' : null;
+  const [stage, setStage] = React.useState<Stage>(requestedStage ?? 'hear');
+  React.useEffect(() => { if (requestedStage) setStage(requestedStage); }, [requestedStage]);
+
+  const machine = React.useMemo(() => ({ machineId: executionMachineId, machineLabel }), [executionMachineId, machineLabel]);
+  const steps = React.useMemo(() => buildLocalVoiceConversationSteps(voice, machine), [voice, machine]);
+  const privacy = React.useMemo(() => projectVoiceStackPrivacy({ voice, machine }), [voice, machine]);
+  const hearStep = steps.find((step) => step.roles.includes('hear'));
+  const speakStep = steps.find((step) => step.roles.includes('speak'));
+  const thinkSummary = cfg.conversationMode !== 'agent'
+    ? { value: t('settingsVoice.pages.conversations.talkToSession'), qualifier: t('settingsVoice.pages.conversations.stageItsOwnAgent') }
+    : (() => {
+      const agentTitle = steps.find((step) => step.roles.includes('think'))?.engine.title ?? t('settingsVoice.pages.conversations.talkToAgent');
+      const modelId = cfg.agent.chatModelSource === 'session' ? '' : cfg.agent.chatModelSelection?.modelId ?? cfg.agent.chatModelId;
+      const model = modelId && modelId !== 'default' ? resolveSessionModelLabel(cfg.agent.agentId, null, modelId) ?? modelId : null;
+      return model ? { value: model, qualifier: agentTitle } : { value: agentTitle };
+    })();
+  const tabs: readonly SegmentedTab<Stage>[] = [
+    { id: 'hear', label: t('settingsVoice.pages.conversations.hearTitle'),
+      summary: { value: hearStep?.engine.title ?? '', qualifier: placementQualifier(hearStep) } },
+    { id: 'think', label: t('settingsVoice.pages.conversations.thinkTitle'), summary: thinkSummary },
+    { id: 'speak', label: t('settingsVoice.pages.conversations.speakTitle'),
+      summary: { value: speakStep?.engine.title ?? '', qualifier: placementQualifier(speakStep) } },
+  ].map((tab) => ({ ...tab, id: tab.id as Stage, icon: <Icon name={STAGE_GLYPHS[tab.id as Stage]} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> }));
+
+  const setCfg = (patch: Partial<typeof cfg>) => props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, ...patch }));
+
+  return (
+    <View style={styles.panel} testID="settings.voice.local.stack">
+      <SegmentedTabBar<Stage>
+        tabs={tabs}
+        activeTabId={stage}
+        onSelectTab={setStage}
+        accessibilityLabel={t('settingsVoice.pages.conversations.localModeTitle')}
+        testIDPrefix="settings.voice.local.stage"
+      />
+      <FieldCardRowsContext.Provider value>
+        <View style={styles.form}>
+          {stage === 'hear' ? (
+            <LocalVoiceSttGroup
+              cfgStt={cfg.stt}
+              otherSpeechProviderId={cfg.tts.provider}
+              setStt={(next) => setCfg({ stt: next })}
+              voice={voice}
+              setVoice={props.setVoice}
+              popoverBoundaryRef={props.popoverBoundaryRef}
+              daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
+            >
+              <VoiceHearControls
+                handsFree={cfg.handsFree}
+                handsFreeSupported={resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio'}
+                setHandsFree={(handsFree) => setCfg({ handsFree })}
+                bargeInEnabled={parseLocalVoiceTtsSettings(cfg.tts).bargeInEnabled}
+                setBargeInEnabled={(bargeInEnabled) => setCfg({ tts: { ...parseLocalVoiceTtsSettings(cfg.tts), bargeInEnabled } })}
+                testIDPrefix="settings.voice.local"
+              />
+            </LocalVoiceSttGroup>
+          ) : stage === 'think' ? (
+            <VoiceThinkForm voice={voice} setVoice={props.setVoice} popoverBoundaryRef={props.popoverBoundaryRef}
+              executionMachineId={executionMachineId} serverId={serverId} />
+          ) : (
+            <LocalVoiceTtsGroup
+              cfgTts={cfg.tts}
+              otherSpeechProviderId={cfg.stt.provider}
+              setTts={(next) => setCfg({ tts: next })}
+              voice={voice}
+              setVoice={props.setVoice}
+              networkTimeoutMs={cfg.networkTimeoutMs}
+              popoverBoundaryRef={props.popoverBoundaryRef}
+              daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
+            />
+          )}
+        </View>
+      </FieldCardRowsContext.Provider>
+      {privacy ? (
+        <View style={styles.privacy} testID="settings.voice.local.privacy">
+          <Icon name="lock-open" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          <Text variant="meta" style={styles.privacyText}>
+            <Text variant="meta" emphasis="medium" style={styles.privacyLead}>
+              {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybrid')
+                : t('settingsVoice.pages.conversations.privacyCloudStages', { count: privacy.cloudStages })}
+            </Text>
+            {' '}
+            {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybridDetail', { place: privacy.audioPlace })
+              : t('settingsVoice.pages.conversations.privacyCloudDetail')}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** The catalog the Voice agent's Agents come from, on the Machine that runs it (New Session's catalog). */
+function useVoiceAgentCatalog(machineId: string | null, serverId: string) {
+  const enabledAgentIds = useEnabledAgentIds();
+  const { snapshot: acpCatalog } = useAcpCatalog();
+  const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+  const projection = useDaemonMergedProjectionInputs({ machineId, serverId, enabled: Boolean(machineId), sections: DAEMON_AGENT_CATALOG_SECTIONS });
+  const inputs = projection.phase === 'ready' ? projection.inputs : null;
+  const entries = React.useMemo(() => getResolvedBackendCatalogEntries({
+    enabledAgentIds,
+    acpCatalogSnapshot: acpCatalog?.catalog,
+    backendEnabledByTargetKey,
+    mergedProviderProjectionById: inputs?.mergedProviderProjectionById ?? null,
+    mergedBackendProjectionById: inputs?.mergedBackendProjectionById ?? null,
+    discoveredBackendIds: inputs?.discoveredBackendIds,
+  }), [enabledAgentIds, acpCatalog?.catalog, backendEnabledByTargetKey, inputs?.mergedProviderProjectionById,
+    inputs?.mergedBackendProjectionById, inputs?.discoveredBackendIds]);
+  const agentEntries = React.useMemo(() => entries.map((entry) => entry.agentCatalogEntry), [entries]);
+  return { entries, agentEntries, backendEnabledByTargetKey, mergedProviderProjectionById: inputs?.mergedProviderProjectionById };
+}
+
+function VoiceThinkForm(props: Readonly<{
+  voice: VoiceSettings;
+  setVoice: (next: VoiceSettings) => void;
+  popoverBoundaryRef?: React.RefObject<any> | null;
+  executionMachineId: string | null;
+  serverId: string;
+}>) {
+  const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
   const router = useRouter();
+  const voice = props.voice;
+  const cfg = readLocalConversationVoiceSettings(voice);
   const voiceAgentDecision = useFeatureDecision('voice.agent');
   const voiceAgentEnabled = voiceAgentDecision?.state === 'enabled';
   const voiceAgentAvailability = resolveFeatureAvailabilityArm(voiceAgentDecision);
@@ -116,783 +284,470 @@ export function LocalConversationSection(props: {
       : voiceAgentAvailability === 'server_disabled'
         ? t('voice.readiness.server_feature_disabled')
         : t('voice.readiness.runtime_unknown');
-  const enabledAgentIds = useEnabledAgentIds();
-  const { snapshot: acpCatalog } = useAcpCatalog();
-  const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
-  const settings = React.useMemo(() => ({ backendEnabledByTargetKey }), [backendEnabledByTargetKey]);
-  // "Custom…" in a model or agent menu opens an inline field under that menu, not a prompt.
-  const [advancedAgentExpanded, setAdvancedAgentExpanded] = React.useState(false);
-  const [customEntry, setCustomEntry] = React.useState<null | 'agentId' | 'chatModelId' | 'commitModelId'>(null);
-  const [openMenu, setOpenMenu] = React.useState<
-    | null
-    | 'mediatorAgentId'
-    | 'providerChatAgentSelection'
-    | 'mediatorChatModelId'
-    | 'mediatorCommitModelId'
-  >(null);
-
-  const voice = voiceSettingsParse(props.voice);
-  const cfg = readLocalConversationVoiceSettings(voice);
-  const hasConfiguredProviderChat = cfg.agent.providerChat?.status === 'configured';
-  const needsProviderChatSelection = cfg.agent.providerChat?.status === 'needs_selection'
-    || cfg.agent.providerChat?.status === 'migration_required' && cfg.agent.providerChat.reason === 'provider_catalog_import_required';
-  const executionMachineId = useVoiceExecutionMachineId();
-  const enabled = resolveVoiceProviderIdFromSettings(voice) === 'local_conversation';
-  const customAgentRequested = useSettingRevealRequested([AGENT_SELECTION_SETTINGS.customAgent]);
-  const customChatModelRequested = useSettingRevealRequested([CHAT_MODEL_SETTINGS.chatModelId]);
-  const customCommitModelRequested = useSettingRevealRequested([COMMIT_MODEL_SETTINGS.commitModelId]);
-  React.useEffect(() => {
-    if (customAgentRequested && enabled && cfg.conversationMode === 'agent'
-      && !hasConfiguredProviderChat && cfg.agent.agentSource === 'agent') {
-      setCustomEntry('agentId');
-    }
-  }, [customAgentRequested, enabled, cfg.conversationMode, hasConfiguredProviderChat, cfg.agent.agentSource]);
-  React.useEffect(() => {
-    if (!enabled || cfg.conversationMode !== 'agent' || hasConfiguredProviderChat) return;
-    if (customChatModelRequested && cfg.agent.chatModelSource === 'custom') setCustomEntry('chatModelId');
-    if (customCommitModelRequested && cfg.agent.commitModelSource === 'custom') setCustomEntry('commitModelId');
-  }, [customChatModelRequested, customCommitModelRequested, enabled, cfg.conversationMode,
-    hasConfiguredProviderChat, cfg.agent.chatModelSource, cfg.agent.commitModelSource]);
-
-  // The configured voice Agent may be any installed Agent, bundled or plugin-contributed, so its
-  // id goes to the model preflight as-is. Narrowing to the bundled ids here would preflight the
-  // default Agent's catalog and offer models the selected Agent cannot run.
-  const selectedAgentIdForModelOptions = React.useMemo(() => {
-    if (cfg.agent.agentSource !== 'agent') return null;
-    const raw = String(cfg.agent.agentId ?? '').trim();
-    return raw.length > 0 ? raw : null;
-  }, [cfg.agent.agentId, cfg.agent.agentSource]);
-
-  const preflightMachineId = executionMachineId;
-
-  const capabilityServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
-  const voiceSettingsScope = useAccountSettingsScope();
-  const voiceSettingsScopeKey = voiceSettingsScope ? `${voiceSettingsScope.serverId}:${voiceSettingsScope.accountId}` : 'unavailable';
-  const legacyChatOrigin = React.useRef<AbortController | null>(null);
-  React.useEffect(() => {
-    const origin = new AbortController();
-    legacyChatOrigin.current = origin;
-    return () => {
-      origin.abort();
-      if (legacyChatOrigin.current === origin) legacyChatOrigin.current = null;
-    };
-  }, [voiceSettingsScopeKey]);
-  const legacyChatApproval = useActionApprovalContinuation({
-    scopeKey: voiceSettingsScopeKey,
-    serverId: voiceSettingsScope?.serverId ?? '',
-    onExecuted: () => {},
-  });
-  const importedChatModels = useProviderModelProjection({
-    enabled: Boolean(voiceSettingsScope) && cfg.agent.providerChat?.status === 'needs_selection',
-    machineId: preflightMachineId,
-    serverId: voiceSettingsScope?.serverId ?? null,
-    agentTargetKey: buildAgentUniverseBackendTargetKey(LEGACY_VOICE_OPENAI_CHAT_COMPATIBLE_AGENT_ID),
-    mode: 'picker',
-  });
-  const currentVoiceRef = React.useRef(props.voice);
-  currentVoiceRef.current = props.voice;
-  const daemonMergedProjection = useDaemonMergedProjectionInputs({
-    machineId: preflightMachineId,
-    serverId: capabilityServerId,
-    enabled: Boolean(preflightMachineId),
-  });
-  const currentDaemonProjectionInputs = daemonMergedProjection.phase === 'ready'
-    ? daemonMergedProjection.inputs
-    : null;
-  const resolvedAgentEntries = React.useMemo(() => getResolvedBackendCatalogEntries({
-    enabledAgentIds,
-    acpCatalogSnapshot: acpCatalog?.catalog,
-    backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-    mergedProviderProjectionById: currentDaemonProjectionInputs?.mergedProviderProjectionById ?? null,
-    mergedBackendProjectionById: currentDaemonProjectionInputs?.mergedBackendProjectionById ?? null,
-    discoveredBackendIds: currentDaemonProjectionInputs?.discoveredBackendIds,
-  }).map(entry => entry.agentCatalogEntry), [
-    currentDaemonProjectionInputs?.discoveredBackendIds,
-    currentDaemonProjectionInputs?.mergedBackendProjectionById,
-    currentDaemonProjectionInputs?.mergedProviderProjectionById,
-    enabledAgentIds,
-    acpCatalog?.catalog,
-    settings.backendEnabledByTargetKey,
-  ]);
-  const selectedAgentEntry = React.useMemo(() => cfg.agent.agentTargetKey
-    ? resolvedAgentEntries.find((entry) => entry.backendTargetKey !== null
-      && backendTargetKeysMatch(entry.backendTargetKey, cfg.agent.agentTargetKey!))
-    : resolveVoiceAgentCatalogSelectionV1(resolvedAgentEntries, cfg.agent.agentId),
-  [cfg.agent.agentId, cfg.agent.agentTargetKey, resolvedAgentEntries]);
-  const selectedAgentIdForDropdown = selectedAgentEntry
-    ? voiceAgentCatalogSelectionValueV1(selectedAgentEntry)
-    : String(cfg.agent.agentId ?? '').trim() || null;
-  const selectedAgentIdLabel = React.useMemo(() => {
-    const raw = String(cfg.agent.agentId ?? '').trim();
-    if (!raw) return t('settingsVoice.local.notSet');
-    if (selectedAgentEntry) return selectedAgentEntry.title;
-    if (isBundledAgentId(raw)) return resolveAgentCatalogTitle(raw);
-    return raw;
-  }, [cfg.agent.agentId, selectedAgentEntry]);
-  const agentIdMenuItems = React.useMemo(() => [
-    ...resolvedAgentEntries.map((entry) => ({
-      id: voiceAgentCatalogSelectionValueV1(entry),
-      title: entry.title,
-      subtitle: entry.subtitle ?? entry.qualifiedId,
-      icon: (
-        <AgentCatalogIdentityIcon
-          entry={entry}
-          machineId={preflightMachineId}
-          serverId={capabilityServerId || null}
-          current={daemonMergedProjection.phase === 'ready'}
-          size={22}
-        />
-      ),
-    })),
-    {
-      id: '__custom__',
-      title: t('settingsVoice.local.modelCustomTitle'),
-      subtitle: t('settingsVoice.local.conversation.customBackendIdSubtitle'),
-      icon: renderDropdownItemIcon({
-        name: 'pencil-simple',
-        color: theme.colors.text.secondary,
-      }),
-    },
-  ], [
-    capabilityServerId,
-    daemonMergedProjection.phase,
-    preflightMachineId,
-    resolvedAgentEntries,
-    theme.colors.text.secondary,
-  ]);
-
-  const preflightModels = useNewSessionPreflightModelsState({
-    // This settings page has no admitted Session target. The session source is
-    // resolved by the canonical Session reader at start, never by a default Agent.
-    backendTarget: !hasConfiguredProviderChat && selectedAgentIdForModelOptions
-      ? { kind: 'backend', backendId: selectedAgentIdForModelOptions }
-      : null,
-    // This id is an Agent id, not a backend id, so name it as the runtime carrier:
-    // a non-bundled backend id alone leaves the preflight with no Agent to probe.
-    runtimeCarrierAgentId: selectedAgentIdForModelOptions,
-    selectedMachineId: preflightMachineId,
-    capabilityServerId,
-    enabled: Boolean(preflightMachineId && selectedAgentIdForModelOptions),
-  });
-
-  const selectableModelMenuItems = React.useMemo(() => {
-    return getModelDropdownMenuItems({
-      modelOptions: preflightModels.modelOptions,
-      iconColor: theme.colors.text.secondary,
-      probe: {
-        phase: preflightModels.probe.phase,
-        onRefresh: preflightModels.probe.onRefresh,
-      },
-    });
-  }, [preflightModels.modelOptions, preflightModels.probe.onRefresh, preflightModels.probe.phase, theme.colors.text.secondary]);
-
-  const modelIdMenuItems = React.useMemo(() => {
-    return [
-      ...selectableModelMenuItems,
-      {
-        id: '__custom__',
-        title: t('settingsVoice.local.modelCustomTitle'),
-        subtitle: t('settingsVoice.local.modelCustomSubtitle'),
-        icon: renderDropdownItemIcon({
-          name: 'pencil-simple',
-          color: theme.colors.text.secondary,
-        }),
-      },
-    ];
-  }, [selectableModelMenuItems, theme.colors.text.secondary]);
-
-  const rootSessionPolicyOptions = React.useMemo(() => [
-    {
-      id: 'single' as const,
-      label: t('settingsVoice.local.conversation.rootSessionPolicy.singleTitle'),
-      description: t('settingsVoice.local.conversation.rootSessionPolicy.singleSubtitle'),
-    },
-    {
-      id: 'keep_warm' as const,
-      label: t('settingsVoice.local.conversation.rootSessionPolicy.keepWarmTitle'),
-      description: t('settingsVoice.local.conversation.rootSessionPolicy.keepWarmSubtitle'),
-    },
-  ], []);
-
-
-  if (!enabled) return searchPrerequisite({ settings: [VOICE_CONVERSATIONS_SETTINGS.settings.conversationMode, ...AGENT_SETTINGS,
-      ...(resolveVoiceProviderIdFromSettings(voice) === 'local_direct' ? [VOICE_CONVERSATIONS_SETTINGS.settings.greeting] : [])], reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.mode.local'), control: t('settingsVoice.providerSectionTitle') }), group: true });
-
-  const setCfg = (patch: Partial<typeof cfg>) => {
-    props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, ...patch }));
-  };
-
-  const setAgent = (patch: Partial<typeof cfg.agent>) => setCfg({ agent: { ...cfg.agent, ...patch } });
-  const setStreaming = (patch: Partial<typeof cfg.streaming>) => setCfg({ streaming: { ...cfg.streaming, ...patch } });
-
+  // A capability the server or policy has turned off leaves nothing to set up below it.
+  const voiceAgentBlocked = !voiceAgentEnabled && voiceAgentAvailability !== 'checking';
+  const agentMode = cfg.conversationMode === 'agent' && !voiceAgentBlocked;
 
   return (
     <>
-      <LocalVoiceSttGroup
-        cfgStt={cfg.stt}
-        otherSpeechProviderId={cfg.tts.provider}
-        setStt={(next) => setCfg({ stt: next })}
-        voice={voice}
-        setVoice={props.setVoice}
-        popoverBoundaryRef={props.popoverBoundaryRef}
-        daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
-      >
-        <VoiceHearControls
-          handsFree={cfg.handsFree}
-          handsFreeSupported={resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio'}
-          setHandsFree={(handsFree) => setCfg({ handsFree })}
-          bargeInEnabled={parseLocalVoiceTtsSettings(cfg.tts).bargeInEnabled}
-          setBargeInEnabled={(bargeInEnabled) => setCfg({ tts: { ...parseLocalVoiceTtsSettings(cfg.tts), bargeInEnabled } })}
-          testIDPrefix="settings.voice.local"
-        />
-      </LocalVoiceSttGroup>
-
-      <ItemGroup
-        title={t('settingsVoice.pages.conversations.thinkTitle')}
-        description={t('settingsVoice.pages.conversations.thinkDescription')}
-      >
-        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.conversationMode}>
-        <>
-        <SegmentedChoiceItem
-          title={t(VOICE_CONVERSATIONS_SETTINGS.settings.conversationMode.titleKey)}
-          subtitleLines={0}
-          testIDPrefix="settings.voice.local.conversationMode"
-          value={cfg.conversationMode}
-          onChange={(next) => {
-            if (next === 'agent' && !voiceAgentEnabled) return;
-            setCfg({ conversationMode: next });
-          }}
-          options={[
-            { id: 'direct_session', label: t('settingsVoice.pages.conversations.talkToSession'), description: t('settingsVoice.pages.conversations.talkToSessionDescription') },
-            // When the row below says why and offers the fix, the choice is simply unavailable here: the
-            // reason is said once, beside its action.
-            { id: 'agent', label: t('settingsVoice.pages.conversations.talkToAgent'), description: t('settingsVoice.pages.conversations.talkToAgentDescription'),
-              ...(voiceAgentAvailability === 'policy_disabled' ? { disabled: !voiceAgentEnabled } : { unavailableReason: voiceAgentUnavailableReason }) },
-          ]}
-        />
-        {voiceAgentAvailability === 'policy_disabled' ? <Item
-          title={t('settingsFeatures.expVoiceAgent')}
-          subtitle={voiceAgentUnavailableReason}
-          subtitleLines={0}
-          showChevron={false}
-          accessoryLayout="adaptive"
-          rightElementOutsidePressable
-          rightElement={<RoundButton title={t('settingsVoice.pages.conversations.turnOnVoiceAgent')}
-            testID="settings.voice.local.turnOnVoiceAgent" display="secondary" size="small"
-            onPress={() => router.push(SETTINGS_ROUTES.features)} />}
-        /> : null}
-        </>
-        </SettingAnchor>
-      {cfg.conversationMode === 'agent' ? (
-        <>
-        {needsProviderChatSelection ? (
-          <SettingAnchor setting={AGENT_SELECTION_SETTINGS.agent}>
-          <DropdownMenu
-            open={openMenu === 'providerChatAgentSelection'}
-            onOpenChange={(next) => setOpenMenu(next ? 'providerChatAgentSelection' : null)}
-            variant="selectable"
-            search={false}
-            selectedId=""
-            showCategoryTitles={false}
-            matchTriggerWidth={true}
-            connectToTrigger={true}
-            rowKind="item"
-            popoverBoundaryRef={props.popoverBoundaryRef}
-            itemTrigger={{
-              title: t('settingsVoice.local.mediatorAgentId'),
-              subtitleFormatter: () => t('settingsVoice.local.mediatorAgentIdSubtitle'),
+      <HappierFieldRow stack="narrow">
+        <SettingAnchor setting={SETTINGS.conversationMode}>
+          <SegmentedChoiceItem
+            title={t(SETTINGS.conversationMode.titleKey)}
+            subtitleLines={0}
+            testIDPrefix="settings.voice.local.conversationMode"
+            value={cfg.conversationMode}
+            onChange={(next) => {
+              if (next === 'agent' && !voiceAgentEnabled) return;
+              const nextVoice = updateVoiceLocalConversationSetting(voice, 'conversationMode', next);
+              if (nextVoice) props.setVoice(nextVoice);
             }}
-            items={[{
-              id: LEGACY_VOICE_OPENAI_CHAT_COMPATIBLE_AGENT_ID,
-              title: resolveAgentCatalogTitle(LEGACY_VOICE_OPENAI_CHAT_COMPATIBLE_AGENT_ID),
-              subtitle: t('settingsVoice.local.conversation.agentSource.fixedAgentSubtitle'),
-              icon: <Icon name="person" size={20} color={theme.colors.text.secondary} />,
-            }]}
-            onSelect={(id) => {
-              const capturedVoice = props.voice;
-              const origin = legacyChatOrigin.current;
-              fireAndForget((async () => {
-                if (cfg.agent.providerChat?.status === 'migration_required') {
-                  if (!voiceSettingsScope || String(id) !== LEGACY_VOICE_OPENAI_CHAT_COMPATIBLE_AGENT_ID) return;
-                  if (!origin || origin.signal.aborted || legacyChatApproval.approvalPending) return;
-                  const imported = await importLegacyVoiceOpenAiChatProvider(voiceSettingsScope, {
-                    onApprovalPending: legacyChatApproval.requestApproval,
-                    signal: origin.signal,
-                  });
-                  if (origin.signal.aborted) return;
-                  if (imported.status !== 'applied' && imported.status !== 'unchanged') throw new Error('voice_chat_import_failed');
-                  setOpenMenu(null);
-                  return;
-                }
-                const projection = await importedChatModels.refreshWithResult(false);
-                if (currentVoiceRef.current !== capturedVoice || projection?.status !== 'success') return;
-                const nextVoice = applyVoiceAgentSelection(voice, {
-                  kind: 'legacy_provider_chat', agentId: String(id), modelProjection: projection,
-                });
-                if (nextVoice === voice) return;
-                props.setVoice(nextVoice);
-                setOpenMenu(null);
-              })(), { tag: 'Voice imported Chat Agent selection', logError: false,
-                onError: () => { if (!origin?.signal.aborted) Modal.alert(t('common.error'), t('common.saveError')); } });
-            }}
+            options={[
+              { id: 'direct_session', label: t('settingsVoice.pages.conversations.talkToSession') },
+              // When the row below says why and offers the fix, the choice is simply unavailable here: the reason is
+              // said once, beside its action.
+              { id: 'agent', label: t('settingsVoice.pages.conversations.talkToAgent'),
+                ...(voiceAgentAvailability === 'policy_disabled' ? { disabled: !voiceAgentEnabled } : { unavailableReason: voiceAgentUnavailableReason }) },
+            ]}
           />
-          </SettingAnchor>
-        ) : null}
-        {!hasConfiguredProviderChat ? (
-          <>
-        <SettingAnchor setting={AGENT_SELECTION_SETTINGS.agentSource}>
-        <SegmentedChoiceItem
-          title={t(AGENT_SELECTION_SETTINGS.agentSource.titleKey)}
-          subtitleLines={0}
-          testIDPrefix="settings.voice.local.mediatorAgentSource"
-          value={cfg.agent.agentSource}
-          onChange={(next) => setAgent({ agentSource: next })}
-          options={[
-            { id: 'session', label: t('settingsVoice.local.conversation.agentSource.followSessionTitle'), description: t('settingsVoice.local.conversation.agentSource.followSessionSubtitle') },
-            { id: 'agent', label: t('settingsVoice.local.conversation.agentSource.fixedAgentTitle'), description: t('settingsVoice.local.conversation.agentSource.fixedAgentSubtitle') },
-          ]}
-        />
         </SettingAnchor>
-        {cfg.agent.agentSource === 'agent' ? (
-          <>
-          <SettingAnchor setting={AGENT_SELECTION_SETTINGS.agent}>
-          <DropdownMenu
-            open={openMenu === 'mediatorAgentId'}
-            onOpenChange={(next) => setOpenMenu(next ? 'mediatorAgentId' : null)}
-            variant="selectable"
-            search={true}
-            searchPlaceholder={t('settingsVoice.local.conversation.searchBackendsPlaceholder')}
-            selectedId={selectedAgentIdForDropdown ?? ''}
-            showCategoryTitles={false}
-            matchTriggerWidth={true}
-            connectToTrigger={true}
-            rowKind="item"
-            popoverBoundaryRef={props.popoverBoundaryRef}
-            itemTrigger={{
-              title: t('settingsVoice.local.mediatorAgentId'),
-              subtitleFormatter: () => (agentIdMenuItems.find((it) => it.id === (selectedAgentIdForDropdown ?? ''))?.subtitle ?? t('settingsVoice.local.mediatorAgentIdSubtitle')),
-              detailFormatter: () => selectedAgentIdLabel,
-            }}
-            items={agentIdMenuItems}
-            onSelect={(id) => {
-              if (id === '__custom__') {
-                setOpenMenu(null);
-                setCustomEntry('agentId');
-                return;
-              }
+        {/* A Voice agent runs on the one Voice machine: Runs on shares Talk to's row (lab v12); The session hides it. */}
+        {agentMode ? <VoiceExecutionMachineInlineField setting={SETTINGS.executionMachine} /> : null}
+      </HappierFieldRow>
+      {/* The fix lives in Features, so the prerequisite is a destination row: its value, then the way there. */}
+      {voiceAgentAvailability === 'policy_disabled' ? <Item
+        testID="settings.voice.local.turnOnVoiceAgent"
+        title={t('settingsFeatures.expVoiceAgent')}
+        subtitle={voiceAgentUnavailableReason}
+        subtitleLines={0}
+        detail={t('settingsVoice.pages.conversations.voiceAgentOff')}
+        accessibilityRole="button"
+        onPress={() => router.push(SETTINGS_ROUTES.features)}
+      /> : null}
+      {agentMode ? (
+        <VoiceAgentRows voice={voice} setVoice={props.setVoice} popoverBoundaryRef={props.popoverBoundaryRef}
+          executionMachineId={props.executionMachineId} serverId={props.serverId} voiceAgentEnabled={voiceAgentEnabled}
+          voiceAgentUnavailableReason={voiceAgentUnavailableReason} />
+      ) : searchPrerequisite({ settings: [...AGENT_SETTINGS, SETTINGS.greeting],
+        reason: voiceAgentUnavailableReason ?? t('settingsVoice.pages.search.select', { choice: t('settingsVoice.pages.conversations.talkToAgent'), control: t('settingsVoice.pages.conversations.talkToTitle') }) })}
+    </>
+  );
+}
 
-              const next = String(id ?? '').trim();
-              const entry = resolveVoiceAgentCatalogSelectionV1(resolvedAgentEntries, next);
-              if (!entry) return;
-              props.setVoice(applyVoiceAgentSelection(voice, { kind: 'catalog', entry }));
-              setOpenMenu(null);
-            }}
-          />
-          </SettingAnchor>
-          {customEntry === 'agentId' ? (
-            <SettingAnchor setting={AGENT_SELECTION_SETTINGS.customAgent}>
-            <FieldValueItem
-              title={t('settingsVoice.local.mediatorAgentId')}
-              subtitle={t('settingsVoice.local.mediatorAgentIdSubtitle')}
-              fieldTestID="settings.voice.local.agentId.custom.field"
-              monospace
-              autoFocus
-              value={String(cfg.agent.agentId ?? '')}
-              onCommit={(draft) => {
-                setCustomEntry(null);
-                const nextVoice = applyVoiceAgentSelection(voice, { kind: 'custom', agentId: draft });
-                if (nextVoice === voice) return String(cfg.agent.agentId ?? '');
-                props.setVoice(nextVoice);
-              }}
-            />
+function VoiceAgentRows(props: Readonly<{
+  voice: VoiceSettings;
+  setVoice: (next: VoiceSettings) => void;
+  popoverBoundaryRef?: React.RefObject<any> | null;
+  executionMachineId: string | null;
+  serverId: string;
+  voiceAgentEnabled: boolean;
+  voiceAgentUnavailableReason: string | undefined;
+}>) {
+  const router = useRouter();
+  const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
+  const voice = props.voice;
+  const cfg = readLocalConversationVoiceSettings(voice);
+  const catalog = useVoiceAgentCatalog(props.executionMachineId, props.serverId);
+  const settingsScope = useAccountSettingsScope();
+  const legacyChatActions = useMountedActionExecution(settingsScope);
+  const [openMenu, setOpenMenu] = React.useState<null | 'rootSessionPolicy'>(null);
+  const [advancedExpanded, setAdvancedExpanded] = React.useState(false);
+  const needsProviderChatSelection = cfg.agent.providerChat?.status === 'needs_selection'
+    || cfg.agent.providerChat?.status === 'migration_required' && cfg.agent.providerChat.reason === 'provider_catalog_import_required';
+  // "Custom…" agents (an id the catalog does not list) are entered in place when search asks for them.
+  const customAgentRequested = useSettingRevealRequested([SETTINGS.customAgent]);
+
+  const legacyTargetKey = cfg.agent.agentTargetKey ? null
+    : resolveVoiceAgentCatalogSelectionV1(catalog.agentEntries, cfg.agent.agentId)?.backendTargetKey ?? null;
+  const engine = React.useMemo(() => projectVoiceAgentRunnerSelection(cfg.agent, legacyTargetKey),
+    // The engine is a projection of the stored Voice profile alone.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [props.voice, legacyTargetKey]);
+  const resolveCatalogEntry = (agentTargetKey: string) => catalog.agentEntries.find((entry) => entry.backendTargetKey !== null
+    && backendTargetKeysMatch(entry.backendTargetKey, agentTargetKey)) ?? null;
+
+  /** An imported Chat Agent selection is acknowledged through its declared Action, with its approval. */
+  const chooseImportedChatAgent = (agentTargetKey: string) => {
+    const entry = resolveCatalogEntry(agentTargetKey);
+    if (!entry || legacyChatActions.approval.approvalPending) return;
+    fireAndForget((async () => {
+      if (cfg.agent.providerChat?.status === 'migration_required') {
+        const outcome = await legacyChatActions.execute('settings.invoke', { anchor: SETTINGS.agent.anchor });
+        requireActionSuccess(outcome);
+        const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
+        if (result.status === 'cancelled') return;
+        if (result.status !== 'completed') throw new Error('voice_chat_import_failed');
+        return;
+      }
+      const input = { anchor: SETTINGS.agent.anchor, value: voiceAgentCatalogSelectionValueV1(entry) };
+      const presentation = presentActionApproval({ actionId: 'settings.set', actionArgs: input, kind: 'confirmation' });
+      if (!await Modal.confirm(presentation.title ?? t('approvals.untitled'), presentation.summary ?? undefined,
+        { confirmText: presentation.confirmLabel ?? t('approvals.approve') })) return;
+      requireActionSuccess(await legacyChatActions.execute('settings.set', input, { confirmed: true }));
+    })(), { tag: 'Voice imported Chat Agent selection', logError: false,
+      onError: error => { if (legacyChatActions.isCurrent()) presentSettingWriteFailure(error); } });
+  };
+
+  const onEngineChange = useEventCallback((patch: Partial<WorkflowStepExecutionSelection>) => {
+    if (needsProviderChatSelection) {
+      if (patch.agentTarget) chooseImportedChatAgent(buildBackendTargetKeyV2(patch.agentTarget));
+      return;
+    }
+    const next = applyVoiceAgentRunnerChange(voice, patch, { resolveCatalogEntry, legacyTargetKey });
+    if (next) props.setVoice(next);
+  });
+  const setAgent = (patch: Partial<typeof cfg.agent>) => props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent, ...patch } }));
+  const setStreaming = (patch: Partial<typeof cfg.streaming>) => props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, streaming: { ...cfg.streaming, ...patch } }));
+  const permissionOptions = [
+    { id: 'read-only' as const, label: t('settingsVoice.pages.conversations.itMayReadOnly'), description: t('settingsVoice.pages.conversations.itMayReadOnlyDescription') },
+    { id: 'safe-yolo' as const, label: t('settingsVoice.pages.conversations.itMaySafe'), description: t('settingsVoice.pages.conversations.itMaySafeDescription') },
+    { id: 'yolo' as const, label: t('settingsVoice.pages.conversations.itMayAnything'), description: t('settingsVoice.pages.conversations.itMayAnythingDescription') },
+  ];
+
+  return (
+    <>
+      {/* One runner picker answers which Agent, model and effort, and which sign-in it runs through. */}
+      <SettingAnchor setting={SETTINGS.agent}>
+        <SettingAnchor setting={SETTINGS.agentSource}>
+          <SettingAnchor setting={SETTINGS.chatModelSource}>
+            <SettingAnchor setting={SETTINGS.chatModelId}>
+              <SettingAnchor setting={SETTINGS.connectedServices}>
+                <View testID="settings.voice.local.engine">
+                  <ExplicitLlmTaskRunnerPicker
+                    machineId={props.executionMachineId}
+                    serverId={props.serverId || null}
+                    value={engine}
+                    onChange={onEngineChange}
+                    testIDPrefix="settings.voice.local.engine"
+                  />
+                </View>
+              </SettingAnchor>
             </SettingAnchor>
-          ) : null}
-          </>
-        ) : searchPrerequisite({ settings: [AGENT_SELECTION_SETTINGS.customAgent,
-          ...(!needsProviderChatSelection ? [AGENT_SELECTION_SETTINGS.agent] : [])], reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.local.conversation.agentSource.fixedAgentTitle'), control: t('settingsVoice.local.mediatorAgentSource') }) })}
-          </>
-        ) : searchPrerequisite({ settings: Object.values(AGENT_SELECTION_SETTINGS), reason: t('settingsVoice.pages.search.providerChatConfigured') })}
-        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent}>
+          </SettingAnchor>
+        </SettingAnchor>
+      </SettingAnchor>
+      {customAgentRequested ? (
+        <SettingAnchor setting={SETTINGS.customAgent}>
+          <FieldValueItem
+            title={t('settingsVoice.local.mediatorAgentId')}
+            subtitle={t('settingsVoice.local.mediatorAgentIdSubtitle')}
+            fieldTestID="settings.voice.local.agentId.custom.field"
+            monospace
+            value={String(cfg.agent.agentId ?? '')}
+            onCommit={(draft) => {
+              const fixed = cfg.agent.agentSource === 'agent' ? voice
+                : writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent, agentSource: 'agent' } });
+              const nextVoice = applyVoiceAgentSelection(fixed, { kind: 'custom', agentId: draft });
+              if (nextVoice === voice) return String(cfg.agent.agentId ?? '');
+              props.setVoice(nextVoice);
+            }}
+          />
+        </SettingAnchor>
+      ) : null}
+      <SettingAnchor setting={SETTINGS.permissionIntent}>
         <SegmentedChoiceItem
-          title={t(VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent.titleKey)}
+          title={t(SETTINGS.permissionIntent.titleKey)}
           subtitleLines={0}
           testIDPrefix="settings.voice.local.mediatorPermissionPolicy"
           value={cfg.agent.permissionIntent}
           onChange={(next) => setAgent({ permissionIntent: next })}
-          options={[
-            { id: 'read-only', label: t('settingsVoice.pages.conversations.itMayReadOnly'), description: t('settingsVoice.pages.conversations.itMayReadOnlyDescription') },
-            { id: 'default', label: t('settingsVoice.pages.conversations.itMayAsk'), description: t('settingsVoice.pages.conversations.itMayAskDescription') },
-            { id: 'safe-yolo', label: t('settingsVoice.pages.conversations.itMaySafe'), description: t('settingsVoice.pages.conversations.itMaySafeDescription') },
-            { id: 'yolo', label: t('settingsVoice.pages.conversations.itMayAnything'), description: t('settingsVoice.pages.conversations.itMayAnythingDescription') },
-          ]}
+          options={permissionOptions}
         />
+      </SettingAnchor>
+      <HappierFieldRow>
+        <SettingAnchor setting={SETTINGS.verbosity}>
+          <SegmentedChoiceItem
+            title={t(SETTINGS.verbosity.titleKey)}
+            subtitleLines={0}
+            testIDPrefix="settings.voice.local.mediatorVerbosity"
+            value={cfg.agent.verbosity}
+            onChange={(next) => setAgent({ verbosity: next })}
+            options={[
+              { id: 'short', label: t('settingsVoice.pages.conversations.repliesShort') },
+              { id: 'balanced', label: t('settingsVoice.pages.conversations.repliesBalanced') },
+            ]}
+          />
         </SettingAnchor>
-        {!hasConfiguredProviderChat ? (
-          <>
-        <SettingAnchor setting={CHAT_MODEL_SETTINGS.chatModelSource}>
-        <SegmentedChoiceItem
-          title={t(CHAT_MODEL_SETTINGS.chatModelSource.titleKey)}
-          subtitleLines={0}
-          testIDPrefix="settings.voice.local.mediatorChatModelSource"
-          value={cfg.agent.chatModelSource}
-          onChange={(next) => setAgent({ chatModelSource: next })}
-          options={[
-            { id: 'session', label: t('settingsVoice.local.mediatorChatModelSourceSession'), description: t('settingsVoice.local.conversation.chatModelSource.sessionSubtitle') },
-            { id: 'custom', label: t('settingsVoice.local.mediatorChatModelSourceCustom'), description: t('settingsVoice.local.conversation.chatModelSource.customSubtitle') },
-          ]}
-        />
-        </SettingAnchor>
-        {cfg.agent.chatModelSource === 'custom' ? (
-          <SettingAnchor setting={CHAT_MODEL_SETTINGS.chatModelId}>
-          <>
+        <SettingAnchor setting={SETTINGS.rootSessionPolicy}>
           <DropdownMenu
-            open={openMenu === 'mediatorChatModelId'}
-            onOpenChange={(next) => setOpenMenu(next ? 'mediatorChatModelId' : null)}
+            testID="settings.voice.local.rootSessionPolicy"
+            open={openMenu === 'rootSessionPolicy'}
+            onOpenChange={(next) => setOpenMenu(next ? 'rootSessionPolicy' : null)}
             variant="selectable"
-            search={true}
-            searchPlaceholder={t('settingsVoice.local.conversation.searchModelsPlaceholder')}
-            selectedId={String(cfg.agent.chatModelId ?? '').trim()}
+            search={false}
+            selectedId={cfg.agent.rootSessionPolicy}
             showCategoryTitles={false}
             matchTriggerWidth={true}
             connectToTrigger={true}
             rowKind="item"
-              popoverBoundaryRef={props.popoverBoundaryRef}
-              itemTrigger={{
-                title: t('settingsVoice.local.conversation.chatModelId.title'),
-                subtitleFormatter: () => (
-                  modelIdMenuItems.find((it) => it.id === String(cfg.agent.chatModelId ?? '').trim())?.subtitle
-                  ?? t('settingsVoice.local.conversation.chatModelId.subtitle')
-                ),
-                detailFormatter: () => (
-                  modelIdMenuItems.find((it) => it.id === String(cfg.agent.chatModelId ?? '').trim())?.title
-                  ?? String(cfg.agent.chatModelId)
-                ),
-              }}
-            items={modelIdMenuItems}
-            onSelect={(id) => {
-              if (id === REFRESH_MODELS_DROPDOWN_ITEM_ID) {
-                preflightModels.probe.onRefresh?.();
-                setOpenMenu(null);
-                return;
-              }
-              if (id === '__custom__') {
-                setOpenMenu(null);
-                setCustomEntry('chatModelId');
-                return;
-              }
-
-              const next = String(id ?? '').trim();
-              if (!next) return;
-              setAgent({ chatModelId: next });
-              setOpenMenu(null);
-            }}
-          />
-          {customEntry === 'chatModelId' ? (
-            <FieldValueItem
-              title={t('settingsVoice.local.conversation.chatModelId.title')}
-              subtitle={t('settingsVoice.local.conversation.chatModelId.subtitle')}
-              fieldTestID="settings.voice.local.chatModelId.custom.field"
-              monospace
-              autoFocus
-              value={String(cfg.agent.chatModelId ?? '')}
-              onCommit={(draft) => {
-                setCustomEntry(null);
-                if (!draft) return String(cfg.agent.chatModelId ?? '');
-                setAgent({ chatModelId: draft });
-              }}
-            />
-          ) : null}
-          </>
-          </SettingAnchor>
-        ) : searchPrerequisite({ settings: [CHAT_MODEL_SETTINGS.chatModelId], reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.local.mediatorChatModelSourceCustom'), control: t('settingsVoice.local.mediatorChatModelSource') }) })}
-          </>
-        ) : searchPrerequisite({ settings: Object.values(CHAT_MODEL_SETTINGS), reason: t('settingsVoice.pages.search.providerChatConfigured') })}
-        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.verbosity}>
-        <SegmentedChoiceItem
-          title={t(VOICE_CONVERSATIONS_SETTINGS.settings.verbosity.titleKey)}
-          subtitleLines={0}
-          testIDPrefix="settings.voice.local.mediatorVerbosity"
-          value={cfg.agent.verbosity}
-          onChange={(next) => setAgent({ verbosity: next })}
-          options={[
-            { id: 'short', label: t('settingsVoice.pages.conversations.repliesShort'), description: t('settingsVoice.local.conversation.verbosity.shortSubtitle') },
-            { id: 'balanced', label: t('settingsVoice.pages.conversations.repliesBalanced'), description: t('settingsVoice.local.conversation.verbosity.balancedSubtitle') },
-          ]}
-        />
-        </SettingAnchor>
-            <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.greeting}>
-            <VoiceGreetingItem
-              value={resolveVoiceWelcomeSelection(voice.welcome)}
-            />
-            </SettingAnchor>
-        <SettingAnchor settings={ADVANCED_AGENT_SETTINGS}>
-          <ExpandableItem
-            testID="settings.voice.local.advancedAgent"
-            expanded={advancedAgentExpanded}
-            onExpandedChange={setAdvancedAgentExpanded}
-            header={(state) => (
-              <Item
-                testID="settings.voice.local.advancedAgent.header"
-                {...state.headerProps}
-                title={t('settingsVoice.pages.conversations.advancedAgentTitle')}
-                subtitle={t('settingsVoice.pages.conversations.advancedAgentDescription')}
-                rightElement={<Icon name={state.expanded ? 'caret-down' : 'caret-right'} size={14} color={theme.colors.text.secondary} />}
-                showChevron={false}
-              />
-            )}
-          >
-                <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.rootSessionPolicy}>
-                <SegmentedChoiceItem
-                  title={t(VOICE_CONVERSATIONS_SETTINGS.settings.rootSessionPolicy.titleKey)}
-                  subtitleLines={0}
-                  testIDPrefix="settings.voice.local.mediatorRootSessionPolicy"
-                  value={cfg.agent.rootSessionPolicy === 'keep_warm' ? 'keep_warm' : 'single'}
-                  onChange={(next) => setAgent({ rootSessionPolicy: next })}
-                  options={rootSessionPolicyOptions}
-                />
-                </SettingAnchor>
-
-                {cfg.agent.rootSessionPolicy === 'keep_warm' ? (
-                  <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.maxWarmRoots}>
-                  <FieldValueItem
-                    title={t(VOICE_CONVERSATIONS_SETTINGS.settings.maxWarmRoots.titleKey)}
-                    subtitle={t('settingsVoice.local.conversation.rootSessionPolicy.maxWarmRootsSubtitle')}
-                    fieldTestID="settings.voice.local.maxWarmRoots.field"
-                    kind="integer"
-                    value={String(cfg.agent.maxWarmRoots)}
-                    onCommit={(draft) => {
-                      const next = Math.max(1, Math.floor(Number(draft)));
-                      setAgent({ maxWarmRoots: next });
-                      return String(next);
-                    }}
-                  />
-                  </SettingAnchor>
-                ) : searchPrerequisite({ settings: [VOICE_CONVERSATIONS_SETTINGS.settings.maxWarmRoots], reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.local.conversation.rootSessionPolicy.keepWarmTitle'), control: t('settingsVoice.local.conversation.rootSessionPolicy.title') }) })}
-          <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.idleTtlSeconds}>
-          <FieldValueItem
-            title={t(VOICE_CONVERSATIONS_SETTINGS.settings.idleTtlSeconds.titleKey)}
-            subtitle={t('settingsVoice.local.mediatorIdleTtlDescription')}
-            fieldTestID="settings.voice.local.idleTtlSeconds.field"
-            kind="integer"
-            value={String(cfg.agent.idleTtlSeconds)}
-            onCommit={(draft) => {
-              const next = Math.max(1, Math.floor(Number(draft)));
-              setAgent({ idleTtlSeconds: next });
-              return String(next);
-            }}
-          />
-          </SettingAnchor>
-              <SettingRow
-                setting={VOICE_CONVERSATIONS_SETTINGS.settings.prewarmOnConnect}
-                subtitle={t('settingsVoice.local.conversation.prewarm.subtitle')}
-                rightElement={
-                  <Switch
-                    accessibilityLabel={t('settingsVoice.local.conversation.prewarm.title')}
-                    value={cfg.agent.prewarmOnConnect === true}
-                    onValueChange={(v) => setAgent({ prewarmOnConnect: v })}
-                  />
-                }
-              />
-                <SettingRow
-                  setting={VOICE_CONVERSATIONS_SETTINGS.settings.teleportEnabled}
-                  subtitle={
-                    cfg.agent.teleportEnabled === false
-                      ? t('settingsVoice.local.conversation.agentMachine.teleportDisabledSubtitle')
-                      : t('settingsVoice.local.conversation.agentMachine.teleportEnabledSubtitle')
-                  }
-                  rightElement={
-                    <Switch
-                      accessibilityLabel={t('settingsVoice.local.conversation.agentMachine.allowTeleportTitle')}
-                      value={cfg.agent.teleportEnabled !== false}
-                      onValueChange={(v) => setAgent({ teleportEnabled: v })}
-                    />
-                  }
-                  rightElementOutsidePressable
-                  onPress={() => setAgent({ teleportEnabled: cfg.agent.teleportEnabled === false })}
-                  showChevron={false}
-                  selected={false}
-                />
-                <SettingRow
-                  setting={VOICE_CONVERSATIONS_SETTINGS.settings.stayInVoiceHome}
-                  subtitle={
-                    cfg.agent.stayInVoiceHome
-                      ? t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeEnabledSubtitle')
-                      : t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeDisabledSubtitle')
-                  }
-                  rightElement={
-                    <Switch
-                      accessibilityLabel={t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeTitle')}
-                      value={cfg.agent.stayInVoiceHome === true}
-                      onValueChange={(v) => setAgent({ stayInVoiceHome: v })}
-                    />
-                  }
-                  rightElementOutsidePressable
-                  onPress={() => setAgent({ stayInVoiceHome: cfg.agent.stayInVoiceHome !== true })}
-                  showChevron={false}
-                  selected={false}
-                />
-
-          {!hasConfiguredProviderChat ? (
-            <>
-          <SettingAnchor setting={COMMIT_MODEL_SETTINGS.commitModelSource}>
-          <SegmentedChoiceItem
-            title={t(COMMIT_MODEL_SETTINGS.commitModelSource.titleKey)}
-            subtitleLines={0}
-            testIDPrefix="settings.voice.local.mediatorCommitModelSource"
-            value={cfg.agent.commitModelSource}
-            onChange={(next) => setAgent({ commitModelSource: next })}
-            options={[
-              { id: 'chat', label: t('settingsVoice.local.mediatorCommitModelSourceChat'), description: t('settingsVoice.local.conversation.commitModelSource.chatSubtitle') },
-              { id: 'session', label: t('settingsVoice.local.mediatorCommitModelSourceSession'), description: t('settingsVoice.local.conversation.commitModelSource.sessionSubtitle') },
-              { id: 'custom', label: t('settingsVoice.local.mediatorCommitModelSourceCustom'), description: t('settingsVoice.local.conversation.commitModelSource.customSubtitle') },
+            popoverBoundaryRef={props.popoverBoundaryRef}
+            itemTrigger={{ title: t(SETTINGS.rootSessionPolicy.titleKey), showSelectedSubtitle: false }}
+            items={[
+              { id: 'continue', title: t('settingsVoice.local.conversation.rootSessionPolicy.continueTitle'),
+                subtitle: t('settingsVoice.local.conversation.rootSessionPolicy.continueSubtitle') },
+              { id: 'new', title: t('settingsVoice.local.conversation.rootSessionPolicy.newTitle'),
+                subtitle: t('settingsVoice.local.conversation.rootSessionPolicy.newSubtitle') },
             ]}
+            onSelect={(id) => {
+              setOpenMenu(null);
+              // Changing what the next Start does never touches the conversation that is running now.
+              if (id === 'continue' || id === 'new') setAgent({ rootSessionPolicy: id });
+            }}
           />
+        </SettingAnchor>
+      </HappierFieldRow>
+      <SettingAnchor setting={SETTINGS.greeting}>
+        <VoiceGreetingItem value={resolveVoiceWelcomeSelection(voice.welcome)} />
+      </SettingAnchor>
+      <SettingAnchor settings={ADVANCED_AGENT_SETTINGS}>
+        <ExpandableItem
+          testID="settings.voice.local.advancedAgent"
+          expanded={advancedExpanded}
+          onExpandedChange={setAdvancedExpanded}
+          header={(state) => (
+            <Item
+              testID="settings.voice.local.advancedAgent.header"
+              {...state.headerProps}
+              title={t('settingsVoice.pages.conversations.advancedAgentTitle')}
+            />
+          )}
+        >
+          <SettingAnchor setting={SETTINGS.idleTtlSeconds}>
+            <FieldValueItem
+              title={t(SETTINGS.idleTtlSeconds.titleKey)}
+              fieldTestID="settings.voice.local.idleTtlSeconds.field"
+              kind="integer"
+              value={String(cfg.agent.idleTtlSeconds)}
+              onCommit={(draft) => {
+                const next = Math.max(1, Math.floor(Number(draft)));
+                setAgent({ idleTtlSeconds: next });
+                return String(next);
+              }}
+            />
+          </SettingAnchor>
+          <SettingRow
+            setting={SETTINGS.prewarmOnConnect}
+            subtitle={t('settingsVoice.local.conversation.prewarm.subtitle')}
+            rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.prewarm.title')}
+              value={cfg.agent.prewarmOnConnect === true} onValueChange={(v) => setAgent({ prewarmOnConnect: v })} />}
+          />
+          <SettingRow
+            setting={SETTINGS.teleportEnabled}
+            subtitle={cfg.agent.teleportEnabled === false
+              ? t('settingsVoice.local.conversation.agentMachine.teleportDisabledSubtitle')
+              : t('settingsVoice.local.conversation.agentMachine.teleportEnabledSubtitle')}
+            rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.agentMachine.allowTeleportTitle')}
+              value={cfg.agent.teleportEnabled !== false} onValueChange={(v) => setAgent({ teleportEnabled: v })} />}
+            rightElementOutsidePressable
+            onPress={() => setAgent({ teleportEnabled: cfg.agent.teleportEnabled === false })}
+            showChevron={false}
+            selected={false}
+          />
+          <SettingRow
+            setting={SETTINGS.stayInVoiceHome}
+            rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeTitle')}
+              value={cfg.agent.stayInVoiceHome === true} onValueChange={(v) => setAgent({ stayInVoiceHome: v })} />}
+            rightElementOutsidePressable
+            onPress={() => setAgent({ stayInVoiceHome: cfg.agent.stayInVoiceHome !== true })}
+            showChevron={false}
+            selected={false}
+          />
+          <SettingAnchor setting={SETTINGS.commitModelSource}>
+            <SegmentedChoiceItem
+              title={t(SETTINGS.commitModelSource.titleKey)}
+              subtitleLines={0}
+              testIDPrefix="settings.voice.local.mediatorCommitModelSource"
+              value={cfg.agent.commitModelSource}
+              onChange={(next) => {
+                const updated = updateVoiceRoleModelChoice(voice, 'commit', { source: next, model: cfg.agent.commitModelSelection ?? cfg.agent.commitModelId });
+                if (updated) props.setVoice(updated);
+              }}
+              options={[
+                { id: 'chat', label: t('settingsVoice.local.mediatorCommitModelSourceChat'), description: t('settingsVoice.local.conversation.commitModelSource.chatSubtitle') },
+                { id: 'session', label: t('settingsVoice.local.mediatorCommitModelSourceSession'), description: t('settingsVoice.local.conversation.commitModelSource.sessionSubtitle') },
+                { id: 'custom', label: t('settingsVoice.local.mediatorCommitModelSourceCustom'), description: t('settingsVoice.local.conversation.commitModelSource.customSubtitle') },
+              ]}
+            />
           </SettingAnchor>
           {cfg.agent.commitModelSource === 'custom' ? (
-            <SettingAnchor setting={COMMIT_MODEL_SETTINGS.commitModelId}>
-            <>
-            <DropdownMenu
-              open={openMenu === 'mediatorCommitModelId'}
-              onOpenChange={(next) => setOpenMenu(next ? 'mediatorCommitModelId' : null)}
-              variant="selectable"
-              search={true}
-              searchPlaceholder={t('settingsVoice.local.conversation.searchModelsPlaceholder')}
-              selectedId={String(cfg.agent.commitModelId ?? '').trim()}
-              showCategoryTitles={false}
-              matchTriggerWidth={true}
-              connectToTrigger={true}
-              rowKind="item"
-                popoverBoundaryRef={props.popoverBoundaryRef}
-                itemTrigger={{
-                  title: t('settingsVoice.local.conversation.commitModelId.title'),
-                  subtitleFormatter: () => (
-                    modelIdMenuItems.find((it) => it.id === String(cfg.agent.commitModelId ?? '').trim())?.subtitle
-                    ?? t('settingsVoice.local.conversation.commitModelId.subtitle')
-                  ),
-                  detailFormatter: () => (
-                    modelIdMenuItems.find((it) => it.id === String(cfg.agent.commitModelId ?? '').trim())?.title
-                    ?? String(cfg.agent.commitModelId)
-                  ),
-                }}
-              items={modelIdMenuItems}
-              onSelect={(id) => {
-                if (id === REFRESH_MODELS_DROPDOWN_ITEM_ID) {
-                  preflightModels.probe.onRefresh?.();
-                  setOpenMenu(null);
-                  return;
-                }
-                if (id === '__custom__') {
-                  setOpenMenu(null);
-                  setCustomEntry('commitModelId');
-                  return;
-                }
-
-                const next = String(id ?? '').trim();
-                if (!next) return;
-                setAgent({ commitModelId: next });
-                setOpenMenu(null);
-              }}
-            />
-            {customEntry === 'commitModelId' ? (
-              <FieldValueItem
-                title={t('settingsVoice.local.conversation.commitModelId.title')}
-                subtitle={t('settingsVoice.local.conversation.commitModelId.subtitle')}
-                fieldTestID="settings.voice.local.commitModelId.custom.field"
-                monospace
-                autoFocus
-                value={String(cfg.agent.commitModelId ?? '')}
-                onCommit={(draft) => {
-                  setCustomEntry(null);
-                  if (!draft) return String(cfg.agent.commitModelId ?? '');
-                  setAgent({ commitModelId: draft });
-                }}
-              />
-            ) : null}
-            </>
-            </SettingAnchor>
-          ) : searchPrerequisite({ settings: [COMMIT_MODEL_SETTINGS.commitModelId], reason: t('settingsVoice.pages.search.select', { choice: t('settingsVoice.local.mediatorCommitModelSourceCustom'), control: t('settingsVoice.local.mediatorCommitModelSource') }) })}
-            </>
-          ) : searchPrerequisite({ settings: Object.values(COMMIT_MODEL_SETTINGS), reason: t('settingsVoice.pages.search.providerChatConfigured') })}
-          {voiceAgentEnabled ? (
+            <VoiceCommitModelField voice={voice} setVoice={props.setVoice} popoverBoundaryRef={props.popoverBoundaryRef}
+              executionMachineId={props.executionMachineId} serverId={props.serverId} catalog={catalog} />
+          ) : searchPrerequisite({ settings: [SETTINGS.commitModelId], reason: t('settingsVoice.pages.search.select', {
+            choice: t('settingsVoice.local.mediatorCommitModelSourceCustom'), control: t(SETTINGS.commitModelSource.titleKey) }) })}
+          {props.voiceAgentEnabled ? (
             <SettingRow
-              setting={VOICE_CONVERSATIONS_SETTINGS.settings.commitIsolation}
+              setting={SETTINGS.commitIsolation}
               subtitle={t('settingsVoice.local.conversation.commitIsolation.subtitle')}
-              rightElement={
-                <Switch
-                  accessibilityLabel={t('settingsVoice.local.conversation.commitIsolation.title')}
-                  value={cfg.agent.commitIsolation === true}
-                  onValueChange={(v) => setAgent({ commitIsolation: v })}
-                />
-              }
+              rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.commitIsolation.title')}
+                value={cfg.agent.commitIsolation === true} onValueChange={(v) => setAgent({ commitIsolation: v })} />}
               rightElementOutsidePressable
-              onPress={() => {
-                setAgent({ commitIsolation: cfg.agent.commitIsolation !== true });
-              }}
+              onPress={() => setAgent({ commitIsolation: cfg.agent.commitIsolation !== true })}
               showChevron={false}
               selected={false}
             />
-          ) : searchPrerequisite({ settings: [VOICE_CONVERSATIONS_SETTINGS.settings.commitIsolation], reason: voiceAgentUnavailableReason ?? t('settingsVoice.pages.search.chooseService') })}
+          ) : searchPrerequisite({ settings: [SETTINGS.commitIsolation], reason: props.voiceAgentUnavailableReason ?? t('settingsVoice.pages.search.chooseService') })}
           <SettingRow
-            setting={VOICE_CONVERSATIONS_SETTINGS.settings.streamingEnabled}
-            subtitle={t('settingsVoice.local.conversation.streaming.enableSubtitle')}
-            rightElement={(
-              <Switch
-                accessibilityLabel={t('settingsVoice.local.conversation.streaming.enableTitle')}
-                value={cfg.streaming.enabled}
-                onValueChange={(v) => setStreaming({ enabled: v })}
-              />
-            )}
+            setting={SETTINGS.streamingEnabled}
+            rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.streaming.enableTitle')}
+              value={cfg.streaming.enabled} onValueChange={(v) => setStreaming({ enabled: v })} />}
           />
           <SettingRow
-            setting={VOICE_CONVERSATIONS_SETTINGS.settings.streamingTtsEnabled}
+            setting={SETTINGS.streamingTtsEnabled}
             subtitle={t('settingsVoice.local.conversation.streaming.enableTtsSubtitle')}
-            rightElement={(
-              <Switch
-                accessibilityLabel={t('settingsVoice.local.conversation.streaming.enableTtsTitle')}
-                value={cfg.streaming.ttsEnabled}
-                onValueChange={(v) => setStreaming({ ttsEnabled: v })}
-              />
-            )}
+            rightElement={<Switch accessibilityLabel={t('settingsVoice.local.conversation.streaming.enableTtsTitle')}
+              value={cfg.streaming.ttsEnabled} onValueChange={(v) => setStreaming({ ttsEnabled: v })} />}
           />
-          <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsChunkChars}>
-          <FieldValueItem
-            title={t(VOICE_CONVERSATIONS_SETTINGS.settings.ttsChunkChars.titleKey)}
-            subtitle={t('settingsVoice.local.conversation.streaming.ttsChunkCharsPromptBody')}
-            fieldTestID="settings.voice.local.streaming.ttsChunkChars.field"
-            kind="integer"
-            value={String(cfg.streaming.ttsChunkChars)}
-            onCommit={(draft) => {
-              const next = Math.max(1, Math.floor(Number(draft)));
-              setStreaming({ ttsChunkChars: next });
-              return String(next);
-            }}
-          />
-          </SettingAnchor>
-            <Item
-              testID="settings.voice.local.memoryLink"
-              icon={<Icon name="shield-check" />}
-              title={t('settingsVoice.pages.conversations.memoryLinkTitle')}
-              subtitle={t('settingsVoice.pages.conversations.memoryLinkDescription')}
-              onPress={() => router.push(SETTINGS_ROUTES.voicePrivacy as never)}
+          <SettingAnchor setting={SETTINGS.ttsChunkChars}>
+            <FieldValueItem
+              title={t(SETTINGS.ttsChunkChars.titleKey)}
+              fieldTestID="settings.voice.local.streaming.ttsChunkChars.field"
+              kind="integer"
+              value={String(cfg.streaming.ttsChunkChars)}
+              onCommit={(draft) => {
+                const next = Math.max(1, Math.floor(Number(draft)));
+                setStreaming({ ttsChunkChars: next });
+                return String(next);
+              }}
             />
-          </ExpandableItem>
-        </SettingAnchor>
-        </>
-      ) : searchPrerequisite({ settings: [...AGENT_SETTINGS, VOICE_CONVERSATIONS_SETTINGS.settings.greeting],
-        reason: voiceAgentUnavailableReason ?? t('settingsVoice.pages.search.select', { choice: t('settingsVoice.pages.conversations.talkToAgent'), control: t('settingsVoice.pages.conversations.talkToTitle') }) })}
-      </ItemGroup>
-
-      <LocalVoiceTtsGroup
-        cfgTts={cfg.tts}
-        otherSpeechProviderId={cfg.stt.provider}
-        setTts={(next) => setCfg({ tts: next })}
-        voice={voice}
-        setVoice={props.setVoice}
-        networkTimeoutMs={cfg.networkTimeoutMs}
-        popoverBoundaryRef={props.popoverBoundaryRef}
-        daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
-      />
-
+          </SettingAnchor>
+          <Item
+            testID="settings.voice.local.memoryLink"
+            title={t('settingsVoice.pages.conversations.memoryLinkTitle')}
+            subtitle={t('settingsVoice.pages.conversations.memoryLinkDescription')}
+            onPress={() => router.push(SETTINGS_ROUTES.voicePrivacy as never)}
+          />
+        </ExpandableItem>
+      </SettingAnchor>
     </>
   );
 }
+
+/**
+ * Advanced → Custom commit model: the Voice agent's own model list on its Machine. Mounted only while Custom is
+ * chosen, so the rest of the page probes nothing.
+ */
+function VoiceCommitModelField(props: Readonly<{
+  voice: VoiceSettings;
+  setVoice: (next: VoiceSettings) => void;
+  popoverBoundaryRef?: React.RefObject<any> | null;
+  executionMachineId: string | null;
+  serverId: string;
+  catalog: ReturnType<typeof useVoiceAgentCatalog>;
+}>) {
+  const { theme } = useUnistyles();
+  const voice = props.voice;
+  const cfg = readLocalConversationVoiceSettings(voice);
+  const settingsScope = useAccountSettingsScope();
+  const [open, setOpen] = React.useState(false);
+  const [customEntry, setCustomEntry] = React.useState(false);
+  const customRequested = useSettingRevealRequested([SETTINGS.commitModelId]);
+  React.useEffect(() => { if (customRequested) setCustomEntry(true); }, [customRequested]);
+  const { catalog } = props;
+  const target = React.useMemo(() => cfg.agent.agentSource === 'agent'
+    ? projectVoiceConfiguredAgentTarget({ selection: cfg.agent, entries: catalog.entries,
+      backendEnabledByTargetKey: catalog.backendEnabledByTargetKey, mergedProviderProjectionById: catalog.mergedProviderProjectionById })
+    : null,
+  // The target follows the stored Agent selection and the catalog it resolves against.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [cfg.agent.agentId, cfg.agent.agentTargetKey, cfg.agent.agentIdentity, cfg.agent.agentSource, catalog.entries,
+    catalog.backendEnabledByTargetKey, catalog.mergedProviderProjectionById]);
+  const agentId = target?.ok ? target.agentId : null;
+  const agentTargetKey = target?.ok ? target.targetKey ?? null : null;
+  const runtimeSettings = useAgentUiSettings({ agentIds: agentId ? [agentId] : [], machineId: props.executionMachineId,
+    accountScope: settingsScope, domain: 'runtime' });
+  const connectedServices = projectVoiceAgentConnectedServices({ connectedServices: cfg.agent.connectedServices });
+  const probeContext = target?.ok ? resolveNewSessionModelCapabilityProbeContext({
+    backendTarget: target.backendTarget, runtimeCarrierAgentId: agentId, machineId: props.executionMachineId,
+    accountScope: settingsScope, settings: runtimeSettings, connectedServices: connectedServices ?? null,
+  }) : null;
+  const commitSelection = cfg.agent.commitModelSelection;
+  const preflight = useNewSessionPreflightModelsState({
+    backendTarget: target?.ok ? target.backendTarget : null,
+    runtimeCarrierAgentId: agentId,
+    selectedMachineId: props.executionMachineId,
+    capabilityServerId: props.serverId,
+    backendTargetKey: agentTargetKey ?? undefined,
+    probeContext,
+    selectedTeamCredentialModel: isTeamCredentialProviderModelPickerValue(commitSelection) ? commitSelection : null,
+    providerConnectionId: commitSelection && !isTeamCredentialProviderModelPickerValue(commitSelection) ? commitSelection.providerConnectionId : null,
+    enabled: Boolean(props.executionMachineId && agentId),
+  });
+  const items = React.useMemo(() => [
+    ...getModelDropdownMenuItems({ modelOptions: preflight.modelOptions, iconColor: theme.colors.text.secondary,
+      probe: { phase: preflight.probe.phase, onRefresh: preflight.probe.onRefresh } }),
+    { id: '__custom__', title: t('settingsVoice.local.modelCustomTitle'), subtitle: t('settingsVoice.local.modelCustomSubtitle'),
+      icon: renderDropdownItemIcon({ name: 'pencil-simple', color: theme.colors.text.secondary }) },
+  ], [preflight.modelOptions, preflight.probe.onRefresh, preflight.probe.phase, theme.colors.text.secondary]);
+  const setCommitModel = (model: NonNullable<typeof cfg.agent.commitModelSelection> | string | null) => {
+    const updated = updateVoiceRoleModelChoice(voice, 'commit', { source: 'custom', model });
+    if (updated) props.setVoice(updated);
+  };
+  const commitModelId = String(cfg.agent.commitModelId ?? '').trim();
+  return (
+    <SettingAnchor setting={SETTINGS.commitModelId}>
+      <>
+        <DropdownMenu
+          open={open}
+          renderContent={agentTargetKey ? () => <VoiceAgentModelPicker
+            machineId={props.executionMachineId} serverId={props.serverId || null}
+            picker={{ agentTargetKey, nativeModels: preflight.modelOptions,
+              connectedServices: probeContext?.capabilityParams?.connectedServices,
+              selected: isTeamCredentialProviderModelPickerValue(commitSelection) ? null
+                : commitSelection ?? (commitModelId && commitModelId !== 'default' ? { agentTargetKey, providerConnectionId: null, modelId: commitModelId } : null),
+              selectedTeamCredentialModel: isTeamCredentialProviderModelPickerValue(commitSelection) ? commitSelection : null,
+              allowAutomatic: true, canEnterCustomNativeValue: true, probe: preflight.probe,
+              onRequestClose: () => setOpen(false),
+              onSelect: (selection) => { setCommitModel(selection); setOpen(false); },
+            }}
+            onSelectTeamCredentialModel={(selection) => { setCommitModel(selection); setOpen(false); }}
+          /> : undefined}
+          onOpenChange={setOpen}
+          variant="selectable"
+          search={true}
+          searchPlaceholder={t('settingsVoice.local.conversation.searchModelsPlaceholder')}
+          selectedId={commitModelId}
+          showCategoryTitles={false}
+          matchTriggerWidth={true}
+          connectToTrigger={true}
+          rowKind="item"
+          popoverBoundaryRef={props.popoverBoundaryRef}
+          itemTrigger={{
+            title: t('settingsVoice.local.conversation.commitModelId.title'),
+            detailFormatter: () => commitSelection?.modelId ?? items.find((item) => item.id === commitModelId)?.title ?? commitModelId,
+          }}
+          items={items}
+          onSelect={(id) => {
+            setOpen(false);
+            if (id === REFRESH_MODELS_DROPDOWN_ITEM_ID) { preflight.probe.onRefresh?.(); return; }
+            if (id === '__custom__') { setCustomEntry(true); return; }
+            const next = String(id ?? '').trim();
+            if (next) setCommitModel(next);
+          }}
+        />
+        {customEntry ? (
+          <FieldValueItem
+            title={t('settingsVoice.local.conversation.commitModelId.title')}
+            subtitle={t('settingsVoice.local.conversation.commitModelId.subtitle')}
+            fieldTestID="settings.voice.local.commitModelId.custom.field"
+            monospace
+            autoFocus
+            value={commitModelId}
+            onCommit={(draft) => {
+              setCustomEntry(false);
+              if (!draft) return commitModelId;
+              setCommitModel(draft);
+            }}
+          />
+        ) : null}
+      </>
+    </SettingAnchor>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  panel: { gap: theme.space.s16, minWidth: 0 },
+  form: { gap: theme.space.s16, minWidth: 0 },
+  privacy: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6 },
+  privacyText: { flexShrink: 1, color: theme.colors.text.secondary },
+  privacyLead: { color: theme.colors.text.primary },
+}));

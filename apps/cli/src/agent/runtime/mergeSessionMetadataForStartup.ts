@@ -1,8 +1,10 @@
 import type { Metadata, PermissionMode } from '@/api/types';
+import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { computeMonotonicUpdatedAt } from '@happier-dev/agents/session/timestamps/monotonic';
 import {
     readAcpSessionModeIntentFromMetadata,
     readPermissionModeIntentFromMetadata,
+    readSessionModelSelectionV2FromMetadata,
     resolveModelSelectionIntentFromSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataReaders';
 import {
@@ -27,6 +29,27 @@ import type { ProviderBoundModelRef, SessionModelSelectionIntentV1, SessionAttac
 import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from './sessionConfigOptionOverrideSync';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { hasSameSessionCheckout } from '@/session/metadata/sessionCheckoutIdentity';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionModelSelectionV2Schema, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+
+/** Initial birth precedes Home's native binding allocation. Fill only that
+ * missing representation from the exact accepted source; never replace a
+ * changed desired witness or turn a V1 carried prompt into native auth. */
+export function restoreAcceptedSessionTeamCredentialModelIntent(
+    intent: SessionModelSelectionV2 | null,
+    binding: SessionTeamCredentialBindingIntentV1 | null | undefined,
+): SessionModelSelectionV2 | null {
+    if (intent?.ref.source !== 'team_resource' || intent.ref.deliveryMode !== 'vendor-native' || intent.ref.nativeDelivery
+        || binding?.slot.kind !== 'provider_model' || binding.resourceId === null || binding.deliveryMode !== 'vendor-native'
+        || !binding.nativeDelivery || !binding.providerModelSelection
+        || binding.resourceId !== intent.ref.resourceId || binding.teamId !== intent.ref.teamId
+        || binding.expectedResourceRevision !== intent.ref.expectedResourceRevision
+        || binding.providerModelSelection.agentTargetKey !== intent.ref.agentTargetKey
+        || binding.providerModelSelection.modelId !== intent.ref.modelId
+        || binding.providerModelSelection.nativeSource?.sourceRevision !== binding.nativeDelivery.sourceRevision
+        || binding.providerModelSelection.nativeSource?.providerTicket !== binding.nativeDelivery.providerTicket) return intent;
+    return { ...intent, ref: { ...intent.ref, nativeDelivery: binding.nativeDelivery } };
+}
 
 type AcpConfigOptionOverrideUpdate = Readonly<{
     configId: string;
@@ -101,9 +124,9 @@ function replayAcpConfigOptionUpdates(
     return nextMetadata;
 }
 
-function resolvePermissionModeForStartup(opts: {
-    current: Metadata;
-    next: Metadata;
+export function resolvePermissionModeForStartup(opts: {
+    current: Parameters<typeof readPermissionModeIntentFromMetadata>[0];
+    next: Parameters<typeof readPermissionModeIntentFromMetadata>[0];
     nowMs: number;
     override?: PermissionModeOverride | null;
     mode: StartupMergeMode;
@@ -163,7 +186,7 @@ export type SessionModeOverride = {
     updatedAt?: number | null;
 };
 
-export type ModelOverride = SessionModelSelectionIntentV1;
+export type ModelOverride = SessionModelSelectionIntentV1 | SessionModelSelectionV2;
 
 function resolveSessionCapabilitySelectionForStartup(opts: {
     current: Metadata;
@@ -271,7 +294,7 @@ function resolveSessionModeOverrideForStartup(opts: {
 function resolveModelAgentTargetKey(opts: Readonly<{
     current: Metadata;
     next: Metadata;
-    override?: ModelOverride | null;
+    override?: SessionModelSelectionIntentV1 | null;
 }>): string {
     const overrideTarget = opts.override?.selection?.agentTargetKey;
     if (overrideTarget) return overrideTarget;
@@ -286,7 +309,7 @@ function resolveModelOverrideForStartup(opts: {
     current: Metadata;
     next: Metadata;
     nowMs: number;
-    override?: ModelOverride | null;
+    override?: SessionModelSelectionIntentV1 | null;
     mode: StartupMergeMode;
 }): SessionModelSelectionIntentV1 | null {
     const hasModelIntent = (metadata: Metadata): boolean => Object.prototype.hasOwnProperty.call(metadata, 'modelSelectionIntentV1')
@@ -323,6 +346,12 @@ function resolveModelOverrideForStartup(opts: {
             throw new SessionModelSelectionResolutionError('model_selection_agent_target_mismatch');
         }
         const baselineAt = updatedAt ?? 0;
+        // Startup replays captured intent; it must not promote that capture over
+        // a choice already accepted while the process was starting.
+        if (updatedAt !== null && override.updatedAt <= updatedAt
+            && JSON.stringify(selection) === JSON.stringify(override.selection)) {
+            return { v: 1, selection, updatedAt };
+        }
         const nextAt = computeMonotonicUpdatedAt({
             previousUpdatedAt: baselineAt,
             desiredUpdatedAt: override.updatedAt,
@@ -360,6 +389,8 @@ export function mergeSessionMetadataForStartup(opts: {
     permissionModeOverride?: PermissionModeOverride | null;
     sessionModeOverride?: SessionModeOverride | null;
     modelOverride?: ModelOverride | null;
+    capturedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
+    acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
     metadataKeysToUnsetOnAttach?: readonly string[] | null;
     attachMetadataIdentityPolicy?: SessionAttachMetadataIdentityPolicy | null;
     appliedCapabilitySelection?: SessionCapabilitySelectionV1 | 'preserved_process';
@@ -376,6 +407,7 @@ export function mergeSessionMetadataForStartup(opts: {
         ...(opts.current.runtimeDescriptorV1 !== undefined
             ? { runtimeDescriptorV1: opts.current.runtimeDescriptorV1 }
             : {}),
+        lifecycleStateReason: undefined,
         lifecycleState: 'running',
         lifecycleStateSince: opts.nowMs,
     };
@@ -391,14 +423,18 @@ export function mergeSessionMetadataForStartup(opts: {
     }
 
     if (mode === 'attach') {
+        // A committed recipe may contain realized Project files provenance that the launch lacks.
+        if (opts.current.sessionCreationCorrespondenceV1 !== undefined) {
+            merged.sessionCreationCorrespondenceV1 = opts.current.sessionCreationCorrespondenceV1;
+        }
         const preserveCurrentCheckout = shouldPreserveCurrentIdentityOnAttach(opts.attachMetadataIdentityPolicy)
             || hasSameSessionCheckout(opts.current, opts.next);
         // A fresh committed birth also uses replacement policy. Keep its actual observation
         // when the physical checkout is unchanged; process defaults are never an observation.
         if (preserveCurrentCheckout && opts.current.branch !== undefined) merged.branch = opts.current.branch;
         else delete merged.branch;
-        // Tool policy belongs to the retained Session, never runner defaults.
-        for (const key of ['allowedTools', 'unlistedTools', 'workspaceWrites'] as const) {
+        // Launch policy belongs to the retained Session, never runner defaults.
+        for (const key of ['allowedTools', 'unlistedTools', 'workspaceWrites', 'nativeSandbox'] as const) {
             if (opts.current[key] === undefined) delete merged[key];
             else Object.assign(merged, { [key]: opts.current[key] });
         }
@@ -458,12 +494,11 @@ export function mergeSessionMetadataForStartup(opts: {
         // when the process is replacing the physical workspace identity.
         if (opts.current.work !== undefined) merged.work = opts.current.work;
         else delete merged.work;
-        const { bot: _bot, createdAsBot: _createdAsBot, ...retainedMetadata } = merged;
-        merged = {
-            ...retainedMetadata,
-            ...(opts.current.bot !== undefined ? { bot: opts.current.bot } : {}),
-            ...(opts.current.createdAsBot !== undefined ? { createdAsBot: opts.current.createdAsBot } : {}),
-        };
+        for (const key of Object.keys(SessionIdentityAdditionsV1Schema.shape)) {
+            const value = Reflect.get(opts.current, key);
+            if (value === undefined) Reflect.deleteProperty(merged, key);
+            else Reflect.set(merged, key, value);
+        }
     }
 
     const perm = resolvePermissionModeForStartup({
@@ -504,14 +539,63 @@ export function mergeSessionMetadataForStartup(opts: {
         merged = clearAcpSessionModeIntentSessionMetadata(merged) as Metadata;
     }
 
-    const model = resolveModelOverrideForStartup({
-        current: opts.current,
-        next: opts.next,
-        nowMs: opts.nowMs,
-        override: opts.modelOverride,
-        mode,
-    });
-    if (model) {
+    const retainedModelV2 = restoreAcceptedSessionTeamCredentialModelIntent(
+        readSessionModelSelectionV2FromMetadata(opts.current), opts.acceptedTeamCredentialBinding);
+    const carriedModelV2 = opts.modelOverride?.v === 2 ? opts.modelOverride : null;
+    const capturedModel = opts.modelOverride?.v === 1 ? opts.modelOverride : null;
+    const capturedBinding = opts.capturedTeamCredentialBinding;
+    const acceptedBinding = opts.acceptedTeamCredentialBinding;
+    const currentLegacyModel = carriedModelV2
+        ? resolveModelSelectionIntentFromSessionMetadata(opts.current, carriedModelV2.ref.agentTargetKey) : null;
+    const capturedModelV2 = carriedModelV2
+        && !(retainedModelV2 && ((mode === 'attach' && retainedModelV2.ref.source === 'team_resource')
+            || retainedModelV2.updatedAt >= carriedModelV2.updatedAt))
+        && !(currentLegacyModel && currentLegacyModel.updatedAt > carriedModelV2.updatedAt)
+        ? carriedModelV2 : null;
+    const currentModel = capturedModel?.selection
+        ? resolveModelSelectionIntentFromSessionMetadata(opts.current, capturedModel.selection.agentTargetKey) : null;
+    // A legacy launch carrier cannot name its Team source. Qualify only the
+    // exact captured birth intent while its accepted Home source is unchanged
+    // on this CAS attempt. Revision is refreshable policy input, not source identity.
+    // A newer native choice or cleared/replaced source stays V1.
+    const capturedTeamModel = !retainedModelV2 && capturedModel?.selection?.providerConnectionId === null
+        && currentModel?.updatedAt === capturedModel.updatedAt
+        && JSON.stringify(currentModel.selection) === JSON.stringify(capturedModel.selection)
+        && capturedBinding?.slot.kind === 'provider_model' && capturedBinding.resourceId !== null
+        && capturedBinding.teamId && acceptedBinding?.slot.kind === 'provider_model' && acceptedBinding.resourceId !== null
+        && acceptedBinding.resourceId === capturedBinding.resourceId && acceptedBinding.teamId === capturedBinding.teamId
+        && acceptedBinding.deliveryMode === capturedBinding.deliveryMode
+        ? SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: capturedModel.updatedAt, ref: {
+            source: 'team_resource', resourceId: acceptedBinding.resourceId, teamId: capturedBinding.teamId,
+            expectedResourceRevision: acceptedBinding.expectedResourceRevision, deliveryMode: acceptedBinding.deliveryMode,
+            agentTargetKey: capturedModel.selection.agentTargetKey, modelId: capturedModel.selection.modelId,
+            ...(acceptedBinding.nativeDelivery ? { nativeDelivery: acceptedBinding.nativeDelivery } : {}),
+        } }) : null;
+    // Attach replays process configuration. Only the model-selection owner
+    // can replace a retained Team route; defaults or carried V1 timestamps
+    // cannot express an explicit source change.
+    const preserveModelV2 = retainedModelV2 && ((mode === 'attach' && retainedModelV2.ref.source === 'team_resource') || !capturedModel || (
+        capturedModel.updatedAt <= retainedModelV2.updatedAt
+        && capturedModel.selection?.agentTargetKey === retainedModelV2.ref.agentTargetKey
+        && capturedModel.selection.modelId === retainedModelV2.ref.modelId
+        && capturedModel.selection.providerConnectionId === (retainedModelV2.ref.source === 'account_provider_connection'
+            ? retainedModelV2.ref.providerConnectionId : null)
+    ));
+    const model = capturedModelV2 || preserveModelV2 || capturedTeamModel ? null : resolveModelOverrideForStartup({
+            current: opts.current,
+            next: opts.next,
+            nowMs: opts.nowMs,
+            override: capturedModel,
+            mode,
+        });
+    if (capturedModelV2) {
+        merged = { ...clearModelIntentSessionMetadata(merged), modelSelectionIntentV2: capturedModelV2 } as Metadata;
+    } else if (capturedTeamModel) {
+        // Representation normalization is not a newer person-authored choice.
+        merged = { ...clearModelIntentSessionMetadata(merged), modelSelectionIntentV2: capturedTeamModel } as Metadata;
+    } else if (preserveModelV2) {
+        merged = { ...clearModelIntentSessionMetadata(merged), modelSelectionIntentV2: retainedModelV2 } as Metadata;
+    } else if (model) {
         merged = applyModelIntentSessionMetadata(clearModelIntentSessionMetadata(merged), {
             v: 1,
             selection: model.selection,

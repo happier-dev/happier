@@ -1,6 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1 } from './settingsDeclarationActionFamily.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { normalizeSessionListFilterV1 } from '../sessions/listFilter/sessionListFilterV1.js';
+
+describe('settings discovery delivery', () => {
+  it('admits an explicit result byte budget and continuation without changing the ordinary request', () => {
+    const schema = SettingsDeclarationActionInputSchemasV1['settings.list'];
+    expect(schema.parse({})).toEqual({});
+    expect(schema.parse({ pageId: 'homeAdministration', maxBytes: 65536, cursor: 10 }))
+      .toEqual({ pageId: 'homeAdministration', maxBytes: 65536, cursor: 10 });
+  });
+});
+
+describe('collection space intent admission', () => {
+  it('accepts entity-bound intents while rejecting authority, foreign filters and unknown mutation fields', () => {
+    const schema = SettingsDeclarationActionInputSchemasV1['settings.invoke'];
+    const input = { kind: 'collection_space', entityKind: 'sessionWork', mutation: {
+      op: 'create', space: { entityKind: 'sessionWork', id: 'work', name: ' Work ', icon: { kind: 'icon', name: 'list' },
+        filter: normalizeSessionListFilterV1(), includeNeedsYouEverywhere: false },
+    } };
+    expect(schema.safeParse({ anchor: 'session.list.spaces', input }).success).toBe(true);
+    for (const changed of [
+      { ...input, accountId: 'other' },
+      { ...input, entityKind: 'workflow' },
+      { ...input, mutation: { ...input.mutation, beforeSpaceId: 'unexpected' } },
+      { ...input, mutation: { op: 'edit', spaceId: 'work', changes: { filter: { view: 'all' } } } },
+      { ...input, mutation: { op: 'delete', spaceId: 'my-work' } },
+    ]) expect(schema.safeParse({ anchor: 'session.list.spaces', input: changed }).success).toBe(false);
+  });
+});
 
 describe('Voice credential source operation admission', () => {
   it('admits reference-only Voice binding, removal and recipient review, rejecting material and authority', () => {
@@ -32,7 +60,8 @@ describe('Voice credential source operation admission', () => {
       } } } };
     expect(schema.safeParse({ anchor: 'voiceConversations.provider.acme.voice/realtime.credentialSource', input }).success).toBe(true);
     for (const patch of [{ selection: { kind: 'savedSecret', value: 'secret' } }, { secret: 'secret' },
-      { confirmed: true }, { accountId: 'other' }, { expectedSettingsVersion: -1 }]) {
+      { confirmed: true }, { accountId: 'other' }, { expectedSettingsVersion: -1 },
+      { expectedContractDigest: `sha256:${'a'.repeat(64)}` }]) {
       expect(schema.safeParse({ anchor: 'voiceConversations.provider.acme.voice/realtime.credentialSource', input: { ...input, ...patch } }).success).toBe(false);
     }
   });
@@ -53,6 +82,15 @@ describe('Settings history purge operation admission', () => {
 });
 
 describe('explicit Settings resource target admission', () => {
+  it.each(['settings.get', 'settings.set', 'settings.reset'] as const)('routes %s for a mounted Public profile draft to its client while retaining ordinary Account placement', actionId => {
+    const input = SettingsDeclarationActionInputSchemasV1[actionId].parse({ anchor: 'appearance.atmosphereSource',
+      ...(actionId === 'settings.set' ? { value: 'none' } : {}) });
+    const spec = getActionSpec(actionId);
+    expect(resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui')).toBe('account');
+    expect(resolveActionExecutionPlacementForInput(spec, { ...input,
+      target: { kind: 'public_profile_draft', serverId: 'home-1' } }, undefined, 'ui')).toBe('client');
+  });
+
   it('admits exact Home, Team and connection addresses and rejects caller authority fields', () => {
     for (const target of [
       { kind: 'home', serverId: 'home-1' },

@@ -1,3 +1,6 @@
+import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
+import { readApprovalConnectedAccountTarget, readApprovalAgentReference } from '../actionApprovalValueReferences.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
   isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -8,7 +11,7 @@ import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ProviderModelConfirmationSourceKeyV1Schema } from '../../providers/compatibility/sourceFacts.js';
 import { CustomProviderTemplateV1Schema } from '../../providers/connections/customTemplateV1.js';
-import { ProviderClaudeHelperModelsV1Schema, ProviderConnectionModelSettingsUpdateV1Schema, ProviderConnectionPurposeBindingDefaultsV1Schema,
+import { ProviderRoleModelsV1Schema, ProviderConnectionModelSettingsUpdateV1Schema, ProviderConnectionPurposeBindingDefaultsV1Schema,
   ProviderGatewayPlacementV1Schema } from '../../providers/connections/v1.js';
 
 /** Outputs never disclose credentials, templates, endpoints or model inventories. */
@@ -44,7 +47,6 @@ function projectProviderInputObservation(input: unknown): unknown {
     const headers = ProviderPublicHeadersV1Schema.safeParse(value.publicHeaders);
     if (headers.success) projected.publicHeaders = headers.data;
   }
-  if (typeof value.policyReviewFingerprint === 'string' && value.policyReviewFingerprint.startsWith('authoring-review:v1:')) projected.policyReviewFingerprint = value.policyReviewFingerprint;
   const template = CustomProviderTemplateV1Schema.safeParse(value.template);
   if (template.success) {
     projected.template = { ...template.data, credential: template.data.credential ?? null };
@@ -63,7 +65,7 @@ function projectProviderInputObservation(input: unknown): unknown {
     if (defaults.success) projected.deployment = { kind: 'managedLocal', purposeBindingDefaults: defaults.data };
   }
   for (const [key, schema] of [['gatewayPlacement', ProviderGatewayPlacementV1Schema],
-    ['claudeHelperModels', ProviderClaudeHelperModelsV1Schema]] as const) {
+    ['roleModels', ProviderRoleModelsV1Schema]] as const) {
     if (value[key] === null) projected[key] = null;
     else {
       const parsed = schema.safeParse(value[key]);
@@ -84,10 +86,38 @@ function projectProviderApprovalInput(id: ProviderActionIdV1, input: unknown): u
   };
   // These schema-admitted model choices and exact visibility operands are
   // reviewed privately; shared observations keep their existing projection.
-  for (const key of ['ref', 'hidden', 'scope', 'models', 'changes', 'selection', 'manualModels']) {
+  for (const key of ['ref', 'hidden', 'scope', 'models', 'changes', 'selection', 'manualModels', 'connectedAccountTarget']) {
     if (value[key] !== undefined) projected[key] = value[key];
   }
   return projected;
+}
+
+/** Providers owns whether an operand names a saved connection or a Connected Account. */
+function providerApprovalReference(path: string, value: unknown, rawInput: unknown): ApprovalActionReference | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const input = readRecord(rawInput);
+  const template = readRecord(input.template);
+  const catalogSourceKey = typeof input.catalogSourceKey === 'string'
+    ? { catalogSourceKey: input.catalogSourceKey } : {};
+  if (path === 'connectionId') {
+    const account = readApprovalConnectedAccountTarget(input.connectedAccountTarget);
+    if (account) return account.reference;
+    // A connection being created has no row to read yet: it reads by the name it is created with.
+    const name = typeof input.displayName === 'string' ? input.displayName.trim()
+      : input.action === 'createCustom' && typeof template.name === 'string'
+        ? template.name.trim() : '';
+    const agentTargetKey = typeof input.agentTargetKey === 'string' ? input.agentTargetKey : null;
+    return { kind: 'providerConnection', id: value.trim(), ...catalogSourceKey, ...(name ? { displayName: name } : {}),
+      ...(agentTargetKey ? { agentTargetKey } : {}) };
+  }
+  if (path === 'contributionKey') return { kind: 'providerContribution', id: value.trim() };
+  if (path === 'modelId' && typeof input.connectionId === 'string'
+      && typeof input.agentTargetKey === 'string') {
+    return { kind: 'providerModel', id: value, connectionId: input.connectionId,
+      agentTargetKey: input.agentTargetKey, ...catalogSourceKey };
+  }
+  if (path === 'agentTargetKey') return readApprovalAgentReference(value);
+  return undefined;
 }
 
 const templateFields = (prefix: string) => [
@@ -99,7 +129,20 @@ const templateFields = (prefix: string) => [
   { path: `${prefix}.catalog`, title: 'Model catalog', widget: 'json' },
 ] satisfies readonly ActionInputFieldHint[];
 
+// The Deployment choice is read by these declared labels, never by its stored id (`managedLocal`).
+const deploymentKindField = { path: 'deployment.kind', title: 'Deployment', widget: 'select', options: [
+  { value: 'external', label: 'Existing server', labelKey: 'actionPresentation.options.external' },
+  { value: 'managedLocal', label: 'Gateway managed by Happier', labelKey: 'actionPresentation.options.managedLocal' },
+] } satisfies ActionInputFieldHint;
+
 function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[] {
+  if (id === 'providers.binding.status') return [
+    { path: 'machineId', title: 'Computer', widget: 'text', required: true },
+    { path: 'sessionId', title: 'Owned Session', widget: 'text' },
+    { path: 'agentTargetKey', title: 'Agent for an explicit pairing', widget: 'text' },
+    { path: 'selection', title: 'Explicit model selection', widget: 'json' },
+    { path: 'launchBinding', title: 'Explicit launch binding', widget: 'json' },
+  ];
   if (id === 'providers.gateways.choose') return [
     { path: 'contributionKey', title: 'Qualified gateway contribution', widget: 'text' },
     { path: 'service', title: 'Qualified connected service', widget: 'json' },
@@ -113,6 +156,7 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
   if (id === 'providers.models.experimental.confirm') return [
     { path: 'modelId', title: 'Model', widget: 'text' },
     { path: 'agentTargetKey', title: 'Agent', widget: 'text', required: true },
+    { path: 'connectedAccountTarget', title: 'Connected Account', widget: 'json' },
     ...target,
   ];
   const fields: Partial<Record<ProviderActionIdV1, readonly ActionInputFieldHint[]>> = {
@@ -122,14 +166,14 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     'providers.connections.create_contribution': [
       { path: 'contributionKey', title: 'Provider', widget: 'text' }, { path: 'displayName', title: 'Connection name', widget: 'text' },
       { path: 'authoringReview.endpointOverrides', title: 'Provider addresses', widget: 'json' }, { path: 'enable', title: 'Enable connection', widget: 'boolean' },
-      { path: 'deployment.kind', title: 'Deployment', widget: 'text' },
+      deploymentKindField,
       { path: 'deployment.purposeBindingDefaults', title: 'Subscription slots', widget: 'json' },
     ],
     'providers.connections.update': [
       { path: 'displayName', title: 'Connection name', widget: 'text' }, { path: 'expectedRevision', title: 'Connection revision', widget: 'text' },
-      ...templateFields('template'), { path: 'deployment.kind', title: 'Deployment', widget: 'text' },
+      ...templateFields('template'), deploymentKindField,
       { path: 'deployment.purposeBindingDefaults', title: 'Subscription slots', widget: 'json' },
-      { path: 'gatewayPlacement', title: 'Gateway runs on', widget: 'json' }, { path: 'claudeHelperModels', title: 'Claude Code helper models', widget: 'json' },
+      { path: 'gatewayPlacement', title: 'Gateway runs on', widget: 'json' }, { path: 'roleModels', title: 'Additional models', widget: 'json' },
       { path: 'modelSettings', title: 'Model generation settings', widget: 'json' },
     ],
     'providers.connections.endpoint.set': [
@@ -150,10 +194,11 @@ type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec
   id: Id; inputSchema: (typeof inputs)[Id]; outputSchema: (typeof outputs)[Id];
 }>;
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; external?: boolean;
+  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
 }>): ProviderActionSpec<Id> {
+  const inputHints = { description: summary, fields: providerFields(id) };
   return {
-    id, approvalPolicy: { uiConfirmation: 'policy',
+    id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
       ...(id === 'providers.models.experimental.confirm' ? { retainUiFieldIntent: true } : {}),
     }, approval: { result: 'required' }, title, safety: options.danger ? 'danger' : 'safe',
     ...(id === 'providers.connections.update' ? { safetyForInput: (input: unknown) => {
@@ -166,16 +211,17 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     requiredAuthority: 'account_automation', executionPlacement: isProviderActionMachineRequiredV1({ actionId: id }) ? 'machine' : 'account', placements: [],
     executionPlacementForInput: input => isProviderActionMachineRequiredV1(parseProviderActionRequestV1(id, input)) ? 'machine' : 'account',
     executionPlacements: resolveProviderActionExecutionPlacementsV1(id),
-    ...(id === 'providers.defaults.set' ? { originalExecution: { accountRoot: 'allowed' as const } } : {}),
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: projectProviderInputObservation, projectObservationOutput: projectProviderObservation,
-    approvalPresentation: { summary: () => summary, projectInput: input => projectProviderApprovalInput(id, input) },
-    inputHints: { description: summary, fields: providerFields(id) }, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
+    approvalPresentation: { referenceForField: providerApprovalReference, summary: () => summary,
+      projectInput: input => projectProviderApprovalInput(id, input), retainInputOnSettlement: true },
+    inputHints, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } satisfies ProviderActionSpec<Id>;
 }
-export const PROVIDER_ACTION_SPECS_V1 = [
+function createProviderActionSpecsV1() {
+  return [
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',
@@ -185,17 +231,17 @@ export const PROVIDER_ACTION_SPECS_V1 = [
   providerSpec('providers.connections.create_custom', 'Add custom Provider',
     'Connect a Provider by entering its address and how it signs in.', { danger: true }),
   providerSpec('providers.connections.enable_detected', 'Enable detected Provider',
-    'Start using a Provider that Happier found already set up on the machine.', { danger: true }),
+    'Start using a Provider that Happier found already set up on the machine.', { danger: true, confirm: true }),
   providerSpec('providers.connections.start_local', 'Start local Provider',
     'Start a Provider that runs on the machine itself, such as a local model server.', { danger: true, external: true }),
   providerSpec('providers.connections.update', 'Update Provider connection',
     'Change a Provider connection, including gateway subscription slots, placement and helper models.', { danger: true }),
   providerSpec('providers.connections.endpoint.set', 'Set Provider address and request policy',
-    'Change or independently reset the Provider address and nonsecret request policy at the selected layer.', { danger: true }),
+    'Change or independently reset the Provider address and nonsecret request policy at the selected layer.', { danger: true, confirm: true }),
   providerSpec('providers.connections.duplicate', 'Duplicate Provider connection',
     'Make a copy of a Provider connection to adjust.', { danger: true }),
   providerSpec('providers.connections.delete', 'Delete Provider connection',
-    'Remove a Provider connection. Agents can no longer use its models.', { danger: true }),
+    'Remove a Provider connection. Agents can no longer use its models.', { danger: true, confirm: true }),
   providerSpec('providers.connections.enabled.set', 'Turn Provider on or off',
     'Allow or stop agents using this Provider at the selected Account or machine scope.', { danger: true }),
   providerSpec('providers.connections.secrets.bind', 'Choose Provider credential',
@@ -219,7 +265,7 @@ export const PROVIDER_ACTION_SPECS_V1 = [
   providerSpec('providers.models.visibility.bulk', 'Show or hide several Provider models',
     'Choose which of several models appear in the model picker, in one step.', {}),
   providerSpec('providers.models.experimental.confirm', 'Allow experimental Provider model',
-    'Confirm that a model not yet known to work with an agent may be used with it.', { danger: true }),
+    'Confirm that a model not yet known to work with an agent may be used with it.', { danger: true, confirm: true }),
   providerSpec('providers.models.load', 'Load Provider model',
     'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true }),
   providerSpec('providers.models.cancel_load', 'Cancel Provider model loading',
@@ -227,11 +273,14 @@ export const PROVIDER_ACTION_SPECS_V1 = [
   providerSpec('providers.probe', 'Test Provider connection',
     'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',
-    'Read current spend and credits from the declared usage sources of a saved Provider connection.', { danger: true, external: true }),
+    'Read current spend and credits for a saved Provider connection or a selected personal connected account source.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',
-    'See whether an agent can use a Provider, and what is missing if it cannot.', { read: true }),
+    'Check the Provider pairing. Supply machineId and sessionId to read the owned Session pairing and, when changed, receive the exact providerBindingSecurityChangeConfirmationV1 for session.runtime.refresh.', { read: true }),
   providerSpec('providers.legacy.prepare', 'Prepare credentials from an earlier version',
     'Get the credentials of a profile from an earlier version of Happier ready to become a Provider connection.', { danger: true }),
   providerSpec('providers.defaults.set', 'Set default Provider model',
     'Choose the model an agent starts with when nothing else picks one.', {}),
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const PROVIDER_ACTION_SPECS_V1: ReturnType<typeof createProviderActionSpecsV1> = lazyActionSpecArray(createProviderActionSpecsV1);

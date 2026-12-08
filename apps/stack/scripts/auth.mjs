@@ -19,7 +19,7 @@ import { parseEnvToObject } from './utils/env/dotenv.mjs';
 import { run, runCapture } from './utils/proc/proc.mjs';
 import { applyStackCacheEnv, ensureDepsInstalled } from './utils/proc/pm.mjs';
 import { applyHappyServerMigrations, ensureHappyServerManagedInfra } from './utils/server/infra/happy_server_infra.mjs';
-import { resolvePrismaClientImportForDbProvider } from './utils/server/prisma_client_import.mjs';
+import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
 import { applyEffectiveDbProviderEnv, resolveEffectiveDbProviderTransition } from './utils/server/effective_db_provider.mjs';
 import { clearDevAuthKey, readDevAuthKey, writeDevAuthKey } from './utils/auth/dev_key.mjs';
 import { resolveAuthSeedFromEnv } from './utils/stack/startup.mjs';
@@ -30,7 +30,7 @@ import { ensureDir, readTextIfExists } from './utils/fs/ops.mjs';
 import { stackExistsSync } from './utils/stack/stacks.mjs';
 import { checkDaemonStatePingAware, stopLocalDaemon } from './daemon.mjs';
 import { isTty, prompt, promptSelect, withRl } from './utils/cli/wizard.mjs';
-import { parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
+import { configureStackQaCliCompileCache, parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
 import {
   getCliHomeDirFromEnvOrDefault,
   getServerLightDataDirFromEnvOrDefault,
@@ -523,6 +523,7 @@ async function runNodeCapture({ cwd, env, args, stdin }) {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     let stdout = '';
     let stderr = '';
@@ -662,233 +663,23 @@ async function ensurePresetMigrationsApplied({ serverDir, baseDir, envIn, quiet 
 }
 
 async function listAccountsFromPglite({ cwd, dbDir }) {
-  const lockModuleUrl = new URL('./utils/pglite_lock.mjs', import.meta.url).toString();
-  const script = `
-process.on('uncaughtException', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-process.on('unhandledRejection', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-const DB_DIR = ${JSON.stringify(dbDir)};
-const { acquirePgliteDirLock } = await import(${JSON.stringify(lockModuleUrl)});
-const releaseLock = await acquirePgliteDirLock(DB_DIR, { purpose: 'auth:listAccountsFromPglite' });
-const { PGlite } = await import('@electric-sql/pglite');
-const { PGLiteSocketServer } = await import('@electric-sql/pglite-socket');
-const { PrismaClient } = await import('@prisma/client');
-const pglite = new PGlite(DB_DIR);
-try {
-  await pglite.waitReady;
-  const server = new PGLiteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
-  await server.start();
-  try {
-    const raw = server.getServerConn();
-    const url = (() => {
-      try { return new URL(raw); } catch { return new URL(\`postgresql://postgres@\${raw}/postgres?sslmode=disable\`); }
-    })();
-    url.searchParams.set('connection_limit', '1');
-    process.env.DATABASE_URL = url.toString();
-    const db = new PrismaClient();
-    try {
-      const accounts = await db.account.findMany({ select: { id: true, publicKey: true }, orderBy: { id: 'asc' } });
-      console.log(JSON.stringify(accounts));
-    } finally {
-      await db.$disconnect();
-    }
-  } finally {
-    await server.stop();
-  }
-} finally {
-  await pglite.close();
-  await releaseLock().catch(() => {});
-}
-`.trim();
-
-  const { stdout } = await runNodeCapture({
-    cwd,
-    env: process.env,
-    args: ['--input-type=module', '-e', script],
-  });
-  return stdout.trim() ? JSON.parse(stdout.trim()) : [];
+  return await runServerDatabaseTask({ serverDir: cwd, provider: 'pglite', task: 'list-accounts',
+    pgliteDbDir: dbDir, pgliteLockPurpose: 'auth:listAccountsFromPglite' });
 }
 
 async function insertAccountsIntoPglite({ cwd, dbDir, accounts }) {
-  const lockModuleUrl = new URL('./utils/pglite_lock.mjs', import.meta.url).toString();
-  const script = `
-process.on('uncaughtException', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-process.on('unhandledRejection', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-const { PGlite } = await import('@electric-sql/pglite');
-const { PGLiteSocketServer } = await import('@electric-sql/pglite-socket');
-const { PrismaClient } = await import('@prisma/client');
-import fs from 'node:fs';
-const DB_DIR = ${JSON.stringify(dbDir)};
-const { acquirePgliteDirLock } = await import(${JSON.stringify(lockModuleUrl)});
-const releaseLock = await acquirePgliteDirLock(DB_DIR, { purpose: 'auth:insertAccountsIntoPglite' });
-const raw = fs.readFileSync(0, 'utf8').trim();
-const accounts = raw ? JSON.parse(raw) : [];
-const pglite = new PGlite(DB_DIR);
-try {
-  await pglite.waitReady;
-  const server = new PGLiteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
-  await server.start();
-  try {
-    const rawConn = server.getServerConn();
-    const url = (() => {
-      try { return new URL(rawConn); } catch { return new URL(\`postgresql://postgres@\${rawConn}/postgres?sslmode=disable\`); }
-    })();
-    url.searchParams.set('connection_limit', '1');
-    process.env.DATABASE_URL = url.toString();
-	  const db = new PrismaClient();
-	  try {
-	    const result = await db.$transaction(async (tx) => {
-	      let insertedCount = 0;
-	      for (const a of accounts) {
-	        // eslint-disable-next-line no-await-in-loop
-	        const existingById = await tx.account.findUnique({ where: { id: a.id }, select: { id: true, publicKey: true } });
-	        if (existingById) {
-	          if (existingById.publicKey !== a.publicKey) {
-	            throw new Error('account conflict: target Account id has a different public key');
-	          }
-	          continue;
-	        }
-	        if (a.publicKey != null) {
-	          // eslint-disable-next-line no-await-in-loop
-	          const existingByPublicKey = await tx.account.findUnique({ where: { publicKey: a.publicKey }, select: { id: true } });
-	          if (existingByPublicKey) {
-	            throw new Error('account conflict: target public key belongs to a different Account');
-	          }
-	        }
-	        // eslint-disable-next-line no-await-in-loop
-	        await tx.account.create({ data: { id: a.id, publicKey: a.publicKey } });
-	        insertedCount += 1;
-	      }
-	      return { sourceCount: accounts.length, insertedCount };
-	    });
-	    console.log(JSON.stringify(result));
-	  } finally {
-	    await db.$disconnect();
-	  }
-  } finally {
-    await server.stop();
-  }
-} finally {
-  await pglite.close();
-  await releaseLock().catch(() => {});
-}
-`.trim();
-
-  const { stdout } = await runNodeCapture({
-    cwd,
-    env: process.env,
-    args: ['--input-type=module', '-e', script],
-    stdin: JSON.stringify(accounts),
-  });
-  const res = stdout.trim() ? JSON.parse(stdout.trim()) : { sourceCount: accounts.length, insertedCount: 0 };
-  return {
-    ok: true,
-    sourceCount: Number(res.sourceCount ?? accounts.length) || 0,
-    insertedCount: Number(res.insertedCount ?? 0) || 0,
-  };
+  const res = await runServerDatabaseTask({ serverDir: cwd, provider: 'pglite', task: 'insert-accounts',
+    pgliteDbDir: dbDir, pgliteLockPurpose: 'auth:insertAccountsIntoPglite', accounts });
+  return { ok: true, sourceCount: Number(res?.sourceCount ?? accounts.length) || 0, insertedCount: Number(res?.insertedCount ?? 0) || 0 };
 }
 
-async function listAccountsFromPostgres({ cwd, clientImport, databaseUrl }) {
-  const script = `
-process.on('uncaughtException', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-process.on('unhandledRejection', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-const mod = await import(${JSON.stringify(clientImport)});
-const PrismaClient = mod?.PrismaClient ?? mod?.default?.PrismaClient;
-if (!PrismaClient) throw new Error('Failed to load PrismaClient for DB seed (source).');
-const db = new PrismaClient();
-try {
-  const accounts = await db.account.findMany({ select: { id: true, publicKey: true }, orderBy: { id: 'asc' } });
-  console.log(JSON.stringify(accounts));
-} finally {
-  await db.$disconnect();
-}
-`.trim();
-
-  const { stdout } = await runNodeCapture({
-    cwd,
-    env: { ...process.env, DATABASE_URL: databaseUrl },
-    args: ['--input-type=module', '-e', script],
-  });
-  return stdout.trim() ? JSON.parse(stdout.trim()) : [];
+async function listAccountsFromDatabaseUrl({ cwd, provider, databaseUrl }) {
+  return await runServerDatabaseTask({ serverDir: cwd, provider, task: 'list-accounts', databaseUrl });
 }
 
-async function insertAccountsIntoPostgres({ cwd, clientImport, databaseUrl, accounts }) {
-  const script = `
-process.on('uncaughtException', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-process.on('unhandledRejection', (e) => {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
-});
-const mod = await import(${JSON.stringify(clientImport)});
-const PrismaClient = mod?.PrismaClient ?? mod?.default?.PrismaClient;
-if (!PrismaClient) throw new Error('Failed to load PrismaClient for DB seed (target).');
-import fs from 'node:fs';
-const raw = fs.readFileSync(0, 'utf8').trim();
-const accounts = raw ? JSON.parse(raw) : [];
-const db = new PrismaClient();
-try {
-  const result = await db.$transaction(async (tx) => {
-    let insertedCount = 0;
-    for (const a of accounts) {
-      // eslint-disable-next-line no-await-in-loop
-      const existingById = await tx.account.findUnique({ where: { id: a.id }, select: { id: true, publicKey: true } });
-      if (existingById) {
-        if (existingById.publicKey !== a.publicKey) {
-          throw new Error('account conflict: target Account id has a different public key');
-        }
-        continue;
-      }
-      if (a.publicKey != null) {
-        // eslint-disable-next-line no-await-in-loop
-        const existingByPublicKey = await tx.account.findUnique({ where: { publicKey: a.publicKey }, select: { id: true } });
-        if (existingByPublicKey) {
-          throw new Error('account conflict: target public key belongs to a different Account');
-        }
-      }
-      // eslint-disable-next-line no-await-in-loop
-      await tx.account.create({ data: { id: a.id, publicKey: a.publicKey } });
-      insertedCount += 1;
-    }
-    return { sourceCount: accounts.length, insertedCount };
-  });
-  console.log(JSON.stringify(result));
-} finally {
-  await db.$disconnect();
-}
-`.trim();
-
-  const { stdout } = await runNodeCapture({
-    cwd,
-    env: { ...process.env, DATABASE_URL: databaseUrl },
-    args: ['--input-type=module', '-e', script],
-    stdin: JSON.stringify(accounts),
-  });
-  const res = stdout.trim() ? JSON.parse(stdout.trim()) : { sourceCount: accounts.length, insertedCount: 0 };
-  return {
-    ok: true,
-    sourceCount: Number(res.sourceCount ?? accounts.length) || 0,
-    insertedCount: Number(res.insertedCount ?? 0) || 0,
-  };
+async function insertAccountsIntoDatabaseUrl({ cwd, provider, databaseUrl, accounts }) {
+  const res = await runServerDatabaseTask({ serverDir: cwd, provider, task: 'insert-accounts', databaseUrl, accounts });
+  return { ok: true, sourceCount: Number(res?.sourceCount ?? accounts.length) || 0, insertedCount: Number(res?.insertedCount ?? 0) || 0 };
 }
 
 function resolveServerComponentDir({ rootDir, serverComponent }) {
@@ -1120,9 +911,6 @@ async function cmdCopyFrom({ argv, json }) {
       ? resolveDbProviderForLightFromEnv(targetEnv)
       : resolveDbProviderForFullFromEnv(targetEnv);
 
-  const sourceClientImport = resolvePrismaClientImportForDbProvider({ serverDir: sourceCwd, provider: sourceDbProvider });
-  const targetClientImport = resolvePrismaClientImportForDbProvider({ serverDir: targetCwd, provider: targetDbProvider });
-
   const readSourceAccounts = async () => {
     if (sourceDbProvider === 'sqlite') {
       // The source database is evidence for auth seeding, not a migration target. Its
@@ -1133,7 +921,7 @@ async function cmdCopyFrom({ argv, json }) {
         throw new Error(`[auth] source stack "${fromStackName}" is missing its SQLite database at ${sourceSqlitePath}`);
       }
       const url = String(sourceEnv.DATABASE_URL ?? '').trim() || resolveSqliteDatabaseUrlForLight({ dataDir, env: sourceEnv });
-      return await listAccountsFromPostgres({ cwd: sourceCwd, clientImport: sourceClientImport, databaseUrl: url });
+      return await listAccountsFromDatabaseUrl({ cwd: sourceCwd, provider: sourceDbProvider, databaseUrl: url });
     }
     if (sourceDbProvider === 'pglite') {
       const { dbDir } = await ensurePresetMigrationsApplied({
@@ -1150,7 +938,7 @@ async function cmdCopyFrom({ argv, json }) {
       label: `source stack "${fromStackName}"`,
       provider: sourceDbProvider,
     });
-    return await listAccountsFromPostgres({ cwd: sourceCwd, clientImport: sourceClientImport, databaseUrl: fromDatabaseUrl });
+    return await listAccountsFromDatabaseUrl({ cwd: sourceCwd, provider: sourceDbProvider, databaseUrl: fromDatabaseUrl });
   };
 
 	  let sourceAccounts = null;
@@ -1231,9 +1019,9 @@ async function cmdCopyFrom({ argv, json }) {
       });
       if (targetDbProvider === 'sqlite') {
         const url = String(targetEnv.DATABASE_URL ?? '').trim() || resolveSqliteDatabaseUrlForLight({ dataDir, env: targetEnv });
-        return await insertAccountsIntoPostgres({
+        return await insertAccountsIntoDatabaseUrl({
           cwd: targetCwd,
-          clientImport: targetClientImport,
+          provider: targetDbProvider,
           databaseUrl: url,
           accounts,
         });
@@ -1281,9 +1069,9 @@ async function cmdCopyFrom({ argv, json }) {
       );
     }
 
-    return await insertAccountsIntoPostgres({
+    return await insertAccountsIntoDatabaseUrl({
       cwd: targetCwd,
-      clientImport: targetClientImport,
+      provider: targetDbProvider,
       databaseUrl: targetDatabaseUrl,
       accounts,
     });
@@ -1535,6 +1323,7 @@ async function cmdLogin({ argv, json }) {
   const rootDir = getRootDir(import.meta.url);
   const stackName = getStackName();
   const { flags, kv } = parseArgs(argv);
+  const recoveryKeyStdin = flags.has('--recovery-key-stdin');
 
   const tty = isTty();
   const { port, url: internalServerUrl } = await getAuthServerEndpoint();
@@ -1567,6 +1356,7 @@ async function cmdLogin({ argv, json }) {
 
   const serviceMode = (process.env.HAPPIER_STACK_SERVICE_MODE ?? '').toString().trim() === '1';
   const prefersExpoAuthInAuto =
+    !recoveryKeyStdin &&
     requestedWebappMode === 'auto' &&
     !explicitWebappUrl &&
     !envWebappUrl &&
@@ -1653,6 +1443,7 @@ async function cmdLogin({ argv, json }) {
     ...(force ? { HAPPIER_AUTH_FORCE: '1' } : {}),
   };
   env = applyStackActiveServerScopeEnv({ env, stackName, cliIdentity: identity });
+  configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity: identity });
   const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env });
   const loginEnv =
     credentialPaths.activeServerId && credentialPaths.activeServerId !== env.HAPPIER_ACTIVE_SERVER_ID
@@ -1663,6 +1454,7 @@ async function cmdLogin({ argv, json }) {
   const buildLoginInvocation = async (runEnv) => await buildStackAuthLoginInvocation({
     rootDir,
     stackName,
+    recoveryKeyStdin,
     webappUrl: String(runEnv.HAPPIER_WEBAPP_URL ?? '').trim() || HOSTED_WEBAPP_URL,
     env: { ...runEnv, ...(method ? { HAPPIER_AUTH_METHOD: method } : {}) },
   });
@@ -1828,7 +1620,7 @@ async function cmdLogin({ argv, json }) {
     if (action === 'wait') {
       // eslint-disable-next-line no-console
       console.error(`[auth] ${stackName}: stack runtime is already starting; waiting for health before guided login...`);
-      if (serviceMode && method !== 'web') {
+      if (serviceMode && method !== 'web' && !recoveryKeyStdin) {
         // Service-mode stacks tend to be the crash-looping case: auth must not sit around
         // waiting for a UI that is not going to stabilize. Fall back immediately to mobile.
         // eslint-disable-next-line no-console
@@ -1839,7 +1631,7 @@ async function cmdLogin({ argv, json }) {
         try {
           await waitForGuidedServerReadyOrThrow('already starting');
         } catch (waitErr) {
-          if (method === 'web') {
+          if (method === 'web' || recoveryKeyStdin) {
             throw waitErr;
           }
           // The runtime is alive but the UI is not becoming healthy. Fall back to mobile auth so
@@ -1912,7 +1704,7 @@ async function cmdLogin({ argv, json }) {
   };
 
   let webappUrlForDaemon = webappUrl;
-  if (method !== 'mobile' && (effectiveWebappMode === 'expo' || webappUrlSource === 'expo' || startedStackForExpoAuth)) {
+  if (!recoveryKeyStdin && method !== 'mobile' && (effectiveWebappMode === 'expo' || webappUrlSource === 'expo' || startedStackForExpoAuth)) {
     const guidedEnv = applyStackActiveServerScopeEnv({
       env: { ...scopedEnv, HAPPIER_STACK_AUTH_FLOW: '1' },
       stackName,
@@ -2069,7 +1861,7 @@ async function main() {
 
   const usageByCmd = new Map([
     ['status', 'hstack auth status [--json]'],
-    ['login', 'hstack auth login [--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--json]'],
+    ['login', 'hstack auth login [--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--recovery-key-stdin] [--json]'],
     ['seed', 'hstack auth seed [name=dev-auth] [--login|--no-login] [--force] [--server=...] [--skip-default-seed] [--non-interactive] [--json]'],
     [
       'copy-from',
@@ -2103,7 +1895,7 @@ async function main() {
         sectionTitle('Usage (global)'),
         bullets([
           `${dim('status:')} ${cmdFmt('hstack auth status')} ${dim('[--json]')}`,
-          `${dim('login:')}  ${cmdFmt('hstack auth login')} ${dim('[--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--json]')}`,
+          `${dim('login:')}  ${cmdFmt('hstack auth login')} ${dim('[--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--recovery-key-stdin] [--json]')}`,
           `${dim('seed stack:')} ${cmdFmt('hstack auth seed')} ${dim('[name=dev-auth] [--login|--no-login] [--force] [--server=...] [--skip-default-seed] [--non-interactive] [--json]')}`,
           `${dim('seed:')}   ${cmdFmt('hstack auth copy-from <sourceStack|legacy> --all')} ${dim('[--except=main,dev-auth] [--force] [--with-infra] [--link] [--json]')}`,
           `${dim('dev key:')} ${cmdFmt('hstack auth dev-key')} ${dim('[--print] [--format=base64url|backup] [--set=<secret>] [--clear] [--json]')}`,
@@ -2112,12 +1904,13 @@ async function main() {
         sectionTitle('Usage (stack-scoped)'),
         bullets([
           `${dim('status:')} ${cmdFmt('hstack stack auth <name> status')} ${dim('[--json]')}`,
-          `${dim('login:')}  ${cmdFmt('hstack stack auth <name> login')} ${dim('[--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--json]')}`,
+          `${dim('login:')}  ${cmdFmt('hstack stack auth <name> login')} ${dim('[--identity=<name>] [--no-open] [--force] [--method=web|mobile] [--print] [--webapp=auto|stack|public|expo|hosted] [--webapp-url=<url>] [--start-if-needed] [--recovery-key-stdin] [--json]')}`,
           `${dim('seed:')}   ${cmdFmt('hstack stack auth <name> copy-from <sourceStack|legacy>')} ${dim('[--force] [--with-infra] [--link] [--json]')}`,
         ]),
         '',
         sectionTitle('Advanced'),
         bullets([
+          'Recovery-key login: --recovery-key-stdin reads {"v":1,"secrets":{"recoveryKey":"..."}} from stdin only; combine with --start-if-needed to bootstrap the listener without device approval.',
           `${dim('UX labels only:')} ${cmdFmt('hstack auth login --context=selfhost|dev|stack')}`,
           `${dim('import legacy creds into main:')} ${cmdFmt('hstack auth copy-from legacy --allow-main')} ${dim('[--link] [--force]')}`,
         ]),

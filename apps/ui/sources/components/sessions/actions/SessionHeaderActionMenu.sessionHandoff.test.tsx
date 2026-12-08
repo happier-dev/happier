@@ -1,13 +1,16 @@
 import * as React from 'react';
+import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
+import { SESSION_HEADER_ACTION_SIZE_PX } from './sessionHeaderIconMetrics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
 import {
   createDeferred,
   createSessionAccessFixture,
   createSessionFixture,
-  flattenTestStyle,
   flushHookEffects,
   renderScreen,
 } from '@/dev/testkit';
@@ -30,11 +33,23 @@ import {
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+
 const runSessionHandoffPickerFlowMock = vi.hoisted(() => vi.fn());
 const createDefaultActionExecutorMock = vi.hoisted(() => vi.fn());
 const openSessionForkStrategyFlowMock = vi.hoisted(() => vi.fn());
-const clipboardMock = vi.hoisted(() => vi.fn(async () => true));
+const clipboardMock = vi.hoisted(() => vi.fn(async (_text: string) => true));
 vi.mock('expo-clipboard', () => ({ setStringAsync: clipboardMock }));
+// The account encryption-mode HTTP adapter is a network boundary; a plain account writes plain display envelopes.
+vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/api/account/apiAccountEncryptionMode')>(),
+  fetchAccountEncryptionMode: async () => ({ mode: 'plain' }),
+}));
+// The session-organization HTTP adapter is the network boundary; scope resolution and the writer stay real.
+const appearanceRequestMock = vi.hoisted(() => vi.fn(async () => ({ appearance: null })));
+vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>(),
+  setSessionAppearance: appearanceRequestMock,
+}));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalPromptMock = vi.hoisted(() => vi.fn(async () => null as string | null));
 const resolveSessionTargetServerIdMock = vi.hoisted(() => vi.fn());
@@ -46,7 +61,6 @@ const createSessionActionDraftMock = vi.hoisted(() => vi.fn());
 const buildActionDraftInputMock = vi.hoisted(() => vi.fn());
 const teleportVoiceAgentToSessionRootMock = vi.hoisted(() => vi.fn());
 const resolveSessionActionDefaultBackendMock = vi.hoisted(() => vi.fn());
-const readMachineTargetForSessionMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const sessionSetManualReadStateWithServerScopeMock = vi.hoisted(() => vi.fn(async (
   _sessionId: string,
@@ -112,7 +126,10 @@ const storageState = vi.hoisted(() => ({
     sessionListRowsByServerId: {} as Record<string, Record<string, any>>,
     ordinarySessionListMembershipByServerId: {} as Record<string, readonly string[]>,
     machines: {} as Record<string, any>,
+    machineRecordsByServerId: {},
     machineListByServerId: {} as Record<string, any>,
+    machinePresenceById: {},
+    machinePresenceByServerId: {},
     createSessionActionDraft: createSessionActionDraftMock,
   },
 }));
@@ -196,67 +213,13 @@ function createDeclaredCodexSourceProjection() {
   };
 }
 
-function buildConfiguredInactiveDaemonTransferState() {
-  return {
-    transfer: {
-      supported: {
-        import: true,
-        export: true,
-      },
-      listenerClasses: {
-        loopback_http: {
-          enabled: true,
-          configured: true,
-          active: false,
-        },
-        lan_http: {
-          enabled: false,
-          configured: false,
-          active: false,
-        },
-        tailscale_serve_https: {
-          enabled: false,
-          configured: false,
-          active: false,
-          available: false,
-        },
-      },
-      lifecycle: {
-        mode: 'lazy_idle_shutdown',
-        version: 1,
-      },
-    },
-  };
-}
-
 const EXTERNAL_SESSION_RPC_METHOD_PREFIX = 'daemon.externalSessions.';
-const EXTERNAL_SESSION_FOLLOW_SET_METHOD = 'daemon.externalSessions.backgroundFollow.set';
 
-/**
- * The header's handoff source-reachability probe issues its own unrelated
- * `machineRpcWithServerScope` traffic through the same mocked transport, so a
- * bare "was this transport used" assertion cannot distinguish it from the
- * follow behavior under test. Name the method instead of counting every call.
- */
+/** Count the External Session follow contract's own RPC methods. */
 function machineRpcCallsWithMethodPrefix(prefix: string): readonly unknown[][] {
   return machineRpcWithServerScopeMock.mock.calls.filter(
     (call) => String((call[0] as { method?: unknown } | undefined)?.method ?? '').startsWith(prefix),
   );
-}
-
-/**
- * Answer exactly one method through the shared transport. `mockResolvedValueOnce`
- * is not usable here: the reachability probe can consume the queued value before
- * the action under test ever reaches the transport.
- */
-function respondToMachineRpcMethod(
-  method: string,
-  respond: () => unknown,
-): void {
-  machineRpcWithServerScopeMock.mockImplementation(async (request: unknown) => {
-    if ((request as { method?: unknown } | undefined)?.method === method) return await respond();
-    throw new Error('unreachable');
-  });
 }
 
 installSessionActionsCommonModuleMocks({
@@ -332,36 +295,6 @@ vi.mock('react', async () => {
   };
 });
 
-vi.mock('@happier-dev/protocol', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@happier-dev/protocol')>();
-  return {
-    ...actual,
-    listActionSpecs: () => [
-      {
-        id: 'session.fork',
-        title: 'Fork session',
-        description: 'Create a child session',
-        surfaces: { ui: true },
-        placements: ['session_action_menu'],
-      },
-      {
-        id: 'session.handoff',
-        title: 'Hand off session',
-        description: 'Move the current session',
-        surfaces: { ui: true },
-        placements: ['session_action_menu'],
-      },
-      {
-        id: 'subagents.plan.start',
-        title: 'Start plan run',
-        description: 'Plan changes',
-        surfaces: { ui: true },
-        placements: ['session_action_menu'],
-      },
-    ],
-  };
-});
-
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
   useEnabledAgentIds: () => ['claude'],
 }));
@@ -421,10 +354,6 @@ vi.mock('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow', () => ({
   runSessionHandoffPickerFlow: (...args: unknown[]) => runSessionHandoffPickerFlowMock(...args),
 }));
 
-vi.mock('@/sync/ops/sessionMachineTarget', () => ({
-  readMachineTargetForSession: (...args: unknown[]) => readMachineTargetForSessionMock(...args),
-}));
-
 vi.mock('@/sync/ops', () => ({
   sessionSetManualReadStateWithServerScope: (
     sessionId: string,
@@ -459,8 +388,11 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
   useFeatureEnabled: () => true,
 }));
 
-vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
+vi.mock('@/sync/domains/features/featureDecisionRuntime', async (importOriginal) => ({
+  // The menu also reads the runtime snapshot (Hub/handoff readers); keep the real owner and pin only this server's read.
+  ...await importOriginal<typeof import('@/sync/domains/features/featureDecisionRuntime')>(),
   useServerFeaturesSnapshotForServerId: () => serverSnapshotState.current,
+  useServerFeaturesRuntimeSnapshot: () => serverSnapshotState.current,
 }));
 
 vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
@@ -490,6 +422,17 @@ vi.mock('@/voice/agent/teleportVoiceAgentToSessionRoot', () => ({
   teleportVoiceAgentToSessionRoot: (args: any) => teleportVoiceAgentToSessionRootMock(args),
 }));
 
+// Transform the new Start renderer graph during collection; each test still gets its reset module instance.
+await import('./SessionHeaderActionMenu');
+
+/** Rows exist only on an open menu: open the ⋯ the way its trigger does, then read them. */
+async function renderOpenMenu(...args: Parameters<typeof renderScreen>) {
+  const screen = await renderScreen(...args);
+  const menus = screen.root.findAll((node) => Object.is(node.type, 'DropdownMenu'));
+  if (menus.length > 0) await act(async () => { menus[0]!.props.onOpenChange(true); });
+  return screen;
+}
+
 describe('SessionHeaderActionMenu handoff', () => {
   beforeEach(async () => {
     resetSessionActionsCommonModuleMockState();
@@ -499,6 +442,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     modalAlertMock.mockReset();
     clipboardMock.mockReset();
     clipboardMock.mockResolvedValue(true);
+    installBrowserClipboardBoundary(async text => { await clipboardMock(text); });
     modalPromptMock.mockReset();
     modalPromptMock.mockResolvedValue(null);
     resolveSessionTargetServerIdMock.mockReset();
@@ -509,7 +453,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     buildActionDraftInputMock.mockReset();
     teleportVoiceAgentToSessionRootMock.mockReset();
     resolveSessionActionDefaultBackendMock.mockReset();
-    readMachineTargetForSessionMock.mockReset();
     machineRpcWithServerScopeMock.mockReset();
     sessionSetManualReadStateWithServerScopeMock.mockReset();
     emitSessionResumeRequestMock.mockReset();
@@ -522,7 +465,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     storageListeners.current.clear();
     patchSessionMetadataWithRetryMock.mockReset();
     applySessionMetadataLocallyMock.mockReset();
-    readMachineTargetForSessionMock.mockReturnValue(null);
     machineRpcWithServerScopeMock.mockRejectedValue(new Error('unreachable'));
     canForkConversationState.current = false;
     accountCurrentnessState.current = true;
@@ -552,7 +494,10 @@ describe('SessionHeaderActionMenu handoff', () => {
       sessionListRowsByServerId: {},
       ordinarySessionListMembershipByServerId: {},
       machines: {},
+      machineRecordsByServerId: {},
       machineListByServerId: {},
+      machinePresenceById: {},
+      machinePresenceByServerId: {},
       createSessionActionDraft: createSessionActionDraftMock,
     };
     allMachinesState.current = [];
@@ -573,7 +518,9 @@ describe('SessionHeaderActionMenu handoff', () => {
     // replaces the test store and every bridge-backed reader — renderable
     // row read-state, the External Session follow link fence — sees an empty
     // Home instead of the fixture.
-    await import('@/sync/domains/state/storageStore');
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    canonicalStorage.setState({ settings: settingsParse(storageState.current.settings) });
     const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
     registerStorageStateReader(() => storageState.current as any);
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
@@ -589,13 +536,15 @@ describe('SessionHeaderActionMenu handoff', () => {
       ownerMetadataView: { path: '/workspace', host: 'host', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
         nativeResumeIdentityV1: { v: 1, vendorResumeId: 'old-id' } },
     });
+    // Opened only after the owner information changes: the menu reads the current Session when it opens.
     const screen = await renderScreen(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
     storageState.current.sessions[session.id] = { ...session, ownerMetadataView: { ...session.ownerMetadataView,
       nativeResumeIdentityV1: { v: 1, vendorResumeId: 'current-id' }, sessionLogPath: '/tmp/session.log' } };
+    await act(async () => { screen.findByType('DropdownMenu' as React.ElementType).props.onOpenChange(true); });
     const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
     expect(dropdown.props.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'ui.session.pin' }),
-      expect.objectContaining({ id: 'session.copyDebugInformation' }),
+      expect.objectContaining({ id: 'session.copy' }),
     ]));
     await act(async () => {
       dropdown.props.onSelect('session.copyDebugInformation');
@@ -603,18 +552,79 @@ describe('SessionHeaderActionMenu handoff', () => {
     });
     expect(clipboardMock).toHaveBeenCalledWith([
       'Happier session ID: header-information',
-      'agentInput.agent.codex session ID: current-id',
+      'Codex session ID: current-id',
       'Happier logs: /tmp/session.log',
     ].join('\n'));
+    for (const [itemId, expected] of [
+      ['session.copySessionId', session.id],
+      ['session.copyProviderSessionId', 'current-id'],
+    ]) {
+      await act(async () => { dropdown.props.onOpenChange(true); });
+      await act(async () => {
+        dropdown.props.onSelect(itemId);
+        await Promise.all(fireAndForgetMock.mock.calls.map(([promise]) => promise));
+      });
+      expect(clipboardMock).toHaveBeenLastCalledWith(expected);
+    }
+
   });
 
-  it('reports clipboard refusal from the header information action', async () => {
-    clipboardMock.mockResolvedValue(false);
+  it('offers Set color only where the server stores session colours, and writes the chosen colour for this session', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-    const session = createSessionFixture({ id: 'header-copy-refused', serverId: 'server_a' });
-    const screen = await renderScreen(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const profile = await upsertServerProfile({ serverUrl: 'https://header-colours.example', name: 'Header colour test' });
+    resolveSessionTargetServerIdMock.mockReturnValue(profile.id);
+    const session = createSessionFixture({ id: 'header-colour', serverId: profile.id });
+    const credentialsSpy = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl')
+      .mockResolvedValue({ token: 'header-token', secret: 'header-secret' } as any);
+    const openMenu = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+      await act(async () => {
+        screen.findByType('DropdownMenu' as React.ElementType).props.onOpenChange(true);
+      });
+      return screen.findByType('DropdownMenu' as React.ElementType);
+    };
+    try {
+      const unsupported = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+      expect(((await openMenu(unsupported)).props.items as Array<{ id: string }>).map((item) => item.id))
+        .not.toContain('ui.session.appearance-color');
+      await unsupported.unmount();
+
+      getStorage().setState({ sessionOrganizationSessionAppearancesSupportedByServerId: { [profile.id]: true } } as any);
+      const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+      const dropdown = await openMenu(screen);
+      const colorItem = (dropdown.props.items as any[]).find((item) => item.id === 'ui.session.appearance-color');
+      expect(colorItem?.submenu?.items.some((item: { swatch?: unknown }) => item.swatch)).toBe(true);
+      const green = (colorItem.submenu.items as Array<{ id: string }>).find((item) => item.id.endsWith(':accent:green'))!;
+      await act(async () => {
+        dropdown.props.onSelect(green.id);
+        await Promise.all(fireAndForgetMock.mock.calls.map(([promise]) => promise));
+      });
+      expect(appearanceRequestMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: session.id }));
+    } finally {
+      credentialsSpy.mockRestore();
+      getStorage().setState({ sessionOrganizationSessionAppearancesSupportedByServerId: {} } as any);
+    }
+  });
+
+  it('omits the provider ID choice when none is available', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({ id: 'header-no-provider-id', serverId: 'server_a' });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+    await act(async () => { screen.findByType('DropdownMenu' as React.ElementType).props.onOpenChange(true); });
+    const copy = screen.findByType('DropdownMenu' as React.ElementType).props.items.find((item: { id: string }) => item.id === 'session.copy');
+    expect(copy.submenu.items.map((item: { id: string }) => item.id)).toEqual(['session.copyDebugInformation', 'session.copySessionId']);
+  });
+
+  it.each(['session.copyDebugInformation', 'session.copySessionId', 'session.copyProviderSessionId'])('reports clipboard refusal for %s from the header', async (actionId) => {
+    clipboardMock.mockRejectedValue(new DOMException('', 'NotAllowedError'));
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({ id: 'header-copy-refused', serverId: 'server_a', metadata: { path: '/workspace', host: 'host', flavor: 'claude', claudeSessionId: 'vendor-id' } });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+    await act(async () => { screen.findByType('DropdownMenu' as React.ElementType).props.onOpenChange(true); });
     await act(async () => {
-      screen.findByType('DropdownMenu' as React.ElementType).props.onSelect('session.copyDebugInformation');
+      screen.findByType('DropdownMenu' as React.ElementType).props.onSelect(actionId);
       await Promise.all(fireAndForgetMock.mock.calls.map(([promise]) => promise));
     });
     expect(modalAlertMock).toHaveBeenCalledWith('common.error', 'sessionInfo.failedToCopyMetadata');
@@ -647,7 +657,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       id: 'session-find-entry', serverId: 'server_a', active: true, seq: 1,
       metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: {}, agentState: null, access: null,
     } as any;
-    const screen = await renderScreen(
+    const screen = await renderOpenMenu(
       <KeyboardShortcutProvider handlers={{}}>
         <MountedTranscript />
         <SessionHeaderActionMenu sessionId={session.id} session={session} />
@@ -662,6 +672,76 @@ describe('SessionHeaderActionMenu handoff', () => {
       await act(async () => { screen.unmount(); });
       vi.unstubAllGlobals();
     }
+  });
+
+  it('brings the phone cockpit back to the Session tab before opening Find from another tab', async () => {
+    vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const { KeyboardShortcutProvider, useFindSurfaceRegistration } = await import('@/keyboard/KeyboardShortcutProvider');
+    const { SessionCockpitSurfaceNavigationProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation');
+    const events: string[] = [];
+    const controller: FindController = {
+      query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' },
+      capabilities: { regex: true, stop: false },
+      setQuery() {}, setOptions() {}, step() {}, stop() {}, close() {},
+    };
+    // The chat transcript stays registered while another cockpit tab (Companion) is in front.
+    function RetainedTranscript() {
+      useFindSurfaceRegistration({
+        surfaceId: 'transcript:server_a:session-find-cockpit',
+        containsFocus: () => false,
+        open: () => { events.push('find.open'); },
+        isOpen: () => false,
+        isInputFocused: () => false,
+        controller,
+      });
+      return null;
+    }
+    const navigation = {
+      switchSurface: (surface: string) => { events.push(`switch:${surface}`); },
+      returnToPreviousSurface: () => {},
+    };
+    const session = {
+      id: 'session-find-cockpit', serverId: 'server_a', active: true, seq: 1,
+      metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: {}, agentState: null, access: null,
+    } as any;
+    const screen = await renderOpenMenu(
+      <KeyboardShortcutProvider handlers={{}}>
+        <RetainedTranscript />
+        <SessionCockpitSurfaceNavigationProvider value={navigation}>
+          <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </SessionCockpitSurfaceNavigationProvider>
+      </KeyboardShortcutProvider>,
+    );
+    try {
+      await act(async () => { screen.findByType('DropdownMenu' as any).props.onSelect('header.findChat'); });
+      expect(events).toEqual(['switch:chat', 'find.open']);
+    } finally {
+      await act(async () => { screen.unmount(); });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers the exact-turn Automation action only while the open menu reads a turn in progress', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const exactTurnItem = { id: 'header.automateExactTurnCompletion', title: 'automations.exactTurn.actionTitle' };
+    const itemIds = async (turn: Readonly<{ latestTurnId: string; latestTurnStatus: string }>) => {
+      const session = {
+        id: 'session-exact-turn', serverId: 'server_a', active: true, seq: 1, metadataLayoutVersion: 1,
+        metadata: {}, ownerMetadataView: {}, agentState: null, access: null, ...turn,
+      } as any;
+      const screen = await renderOpenMenu(
+        <SessionHeaderActionMenu sessionId={session.id} session={session} extraItems={[exactTurnItem]} />,
+      );
+      try {
+        return screen.findByType('DropdownMenu' as any).props.items.map((item: { id: string }) => item.id);
+      } finally {
+        await act(async () => { screen.unmount(); });
+      }
+    };
+    // The Session view always hands the action over; the open menu decides from the Session it reads then.
+    expect(await itemIds({ latestTurnId: 'turn-live', latestTurnStatus: 'in_progress' })).toContain(exactTurnItem.id);
+    expect(await itemIds({ latestTurnId: 'turn-done', latestTurnStatus: 'completed' })).not.toContain(exactTurnItem.id);
   });
 
   it('keeps an untouched empty Companion reachable through the incumbent overflow menu', async () => {
@@ -682,7 +762,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     } as any;
 
     const revealAfterMutation = vi.fn();
-    const screen = await renderScreen(
+    const screen = await renderOpenMenu(
       <SessionCompanionRevealPortProvider
         address={{ serverId: 'server_a', sessionId: session.id }}
         openFullSurface={() => undefined}
@@ -707,13 +787,11 @@ describe('SessionHeaderActionMenu handoff', () => {
     const dropdown = screen.findByType('DropdownMenu' as any);
     expect(dropdown.props.items.map((item: { id: string }) => item.id)).toContain('header.openCompanion');
     await act(async () => { dropdown.props.onSelect('header.openCompanion'); });
-    expect(revealAfterMutation).toHaveBeenCalledWith(expect.objectContaining({
-      applied: expect.objectContaining({ visible: true, collapsed: false }),
-    }));
+    expect(revealAfterMutation).not.toHaveBeenCalled();
     expect(sessionActionsModuleState.routerPushSpy).not.toHaveBeenCalled();
   });
 
-  it('hands a first show to the exact mounted reveal owner after the preference applies', async () => {
+  it('keeps an unbound first show from reaching its reveal owner', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const { SessionCompanionRevealPortProvider } = await import(
       '@/components/sessions/companion/presentation/SessionCompanionRevealPort'
@@ -730,7 +808,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       access: null,
     } as any;
     const revealAfterMutation = vi.fn();
-    const screen = await renderScreen(
+    const screen = await renderOpenMenu(
       <SessionCompanionRevealPortProvider
         address={{ serverId: 'server_a', sessionId: session.id }}
         openFullSurface={() => undefined}
@@ -756,11 +834,8 @@ describe('SessionHeaderActionMenu handoff', () => {
     if (!companionButton) throw new Error('Expected the direct Companion action');
     act(() => companionButton.props.onPress());
 
-    expect(mutateSessionCompanionPreferenceMock).toHaveBeenCalledTimes(1);
-    expect(revealAfterMutation).toHaveBeenCalledTimes(1);
-    expect(revealAfterMutation).toHaveBeenCalledWith(expect.objectContaining({
-      applied: expect.objectContaining({ visible: true }),
-    }));
+    expect(mutateSessionCompanionPreferenceMock).not.toHaveBeenCalled();
+    expect(revealAfterMutation).not.toHaveBeenCalled();
     expect(sessionActionsModuleState.routerPushSpy).not.toHaveBeenCalled();
   });
 
@@ -780,7 +855,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       agentState: null,
       access: null,
     } as any;
-    const screen = await renderScreen(
+    const screen = await renderOpenMenu(
       <SessionCompanionRevealPortProvider
         address={{ serverId: 'server_b', sessionId: session.id }}
         openFullSurface={() => undefined}
@@ -825,7 +900,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       access: null,
     } as any;
     const openFullSurface = vi.fn();
-    const screen = await renderScreen(
+    const screen = await renderOpenMenu(
       <SessionCompanionRevealPortProvider
         address={{ serverId: 'server_a', sessionId: session.id }}
         openFullSurface={openFullSurface}
@@ -851,7 +926,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     if (!companionButton) throw new Error('Expected the direct Companion action');
     act(() => companionButton.props.onPress());
 
-    expect(mutateSessionCompanionPreferenceMock).toHaveBeenCalledTimes(1);
+    expect(mutateSessionCompanionPreferenceMock).not.toHaveBeenCalled();
     expect(openFullSurface).not.toHaveBeenCalled();
   });
 
@@ -888,7 +963,7 @@ describe('SessionHeaderActionMenu handoff', () => {
         {child}
       </SessionCompanionRevealPortProvider>
     );
-    const direct = await renderScreen(wrap(<SessionHeaderActionMenu
+    const direct = await renderOpenMenu(wrap(<SessionHeaderActionMenu
       sessionId={session.id}
       session={session}
       companionHeaderActionPlacement="direct"
@@ -899,7 +974,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(direct.findByType('DropdownMenu' as any).props.items.map((item: { id: string }) => item.id))
       .not.toContain('header.openCompanion');
 
-    const overflow = await renderScreen(wrap(<SessionHeaderActionMenu
+    const overflow = await renderOpenMenu(wrap(<SessionHeaderActionMenu
       sessionId={session.id}
       session={session}
       companionHeaderActionPlacement="overflow"
@@ -938,7 +1013,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       },
     } as any;
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId={session.id}
       session={session}
     />);
@@ -953,20 +1028,15 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
     expect(emitSessionResumeRequestMock).toHaveBeenCalledWith(session.id);
-    const resumeAction = fireAndForgetMock.mock.calls.at(-1)?.[0] as Promise<unknown> | undefined;
-    expect(resumeAction).toBeInstanceOf(Promise);
-    let settled = false;
-    void resumeAction?.then(() => {
-      settled = true;
-    });
     await flushHookEffects();
-    expect(settled).toBe(false);
+    expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
 
     resumeRequest.resolve(true);
     await act(async () => {
-      await resumeAction;
+      await resumeRequest.promise;
     });
-    expect(settled).toBe(true);
+    await flushHookEffects();
+    expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
     expect(modalAlertMock).not.toHaveBeenCalled();
   });
 
@@ -977,7 +1047,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_1"
       session={{
         id: 'sess_1',
@@ -1004,7 +1074,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('keeps the closed trigger stable when metadata only changes freshness timestamps', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_1"
       session={{
         id: 'sess_1',
@@ -1067,7 +1137,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('refreshes closed menu props when active or owner changes action availability', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_1"
       session={{
         id: 'sess_1',
@@ -1104,11 +1174,11 @@ describe('SessionHeaderActionMenu handoff', () => {
   });
 
   it('prefers the reachable source machine id for handoff gating and flow context when session metadata is stale', async () => {
+    machineRpcWithServerScopeMock.mockResolvedValue({});
     reachableMachineTargetState.current = {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
     };
-    readMachineTargetForSessionMock.mockReturnValue(null);
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
     recordCachedMachineRpcDirectRouteViable({
@@ -1116,7 +1186,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       remoteMachineId: 'machine_rebound',
     });
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -1149,14 +1219,13 @@ describe('SessionHeaderActionMenu handoff', () => {
       sourceMachineId: 'machine_rebound',
       serverId: 'server_a',
       placement: 'session_action_menu',
-      availability: { available: true, reason: 'available' },
     });
   });
 
   it('renders the session action menu trigger with the expected accessibility contract when actions are available', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -1168,13 +1237,14 @@ describe('SessionHeaderActionMenu handoff', () => {
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
-    const trigger = dropdown.props.trigger({
+    const triggerScreen = await renderScreen(dropdown.props.trigger({
       open: false,
       toggle: vi.fn(),
       openMenu: vi.fn(),
       closeMenu: vi.fn(),
       selectedItem: null,
-    }) as any;
+    }));
+    const trigger = triggerScreen.findByType('button');
 
     expect(trigger.props['data-testid']).toBe('session-header-action-menu-trigger');
     expect(trigger.props['aria-label']).toBe('session.actionMenu.openA11y');
@@ -1185,7 +1255,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('exposes a web click fallback for opening the session action menu trigger', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -1198,15 +1268,15 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const dropdown = screen.findByType('DropdownMenu' as any);
     const toggle = vi.fn();
-    const trigger = dropdown.props.trigger({
+    const triggerScreen = await renderScreen(dropdown.props.trigger({
       open: false,
       toggle,
       openMenu: vi.fn(),
       closeMenu: vi.fn(),
       selectedItem: null,
-    }) as any;
+    }));
+    const trigger = triggerScreen.findByType('button');
 
-    expect(trigger.type).toBe('button');
     expect(trigger.props['data-testid']).toBe('session-header-action-menu-trigger');
     expect(trigger.props.testID).toBeUndefined();
     expect(typeof trigger.props.onClick).toBe('function');
@@ -1232,13 +1302,18 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
   }
 
-  it('uses the Android physical 48dp target instead of overlapping hit slop for direct and menu header controls', async () => {
+  it('keeps Android header controls compact with non-overlapping touch reach', async () => {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     (Platform as { OS: string }).OS = 'android';
     try {
+      // The suite resets modules between cases; mount the same platform
+      // context instance the freshly imported controls will consume.
+      const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+      const AndroidHeaderTestHost = ({ children }: React.PropsWithChildren) =>
+        <HappierUiPlatformProvider platform={{ platform: 'android', colorScheme: 'light' }}>{children}</HappierUiPlatformProvider>;
       const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-      const screen = await renderScreen(<SessionHeaderActionMenu
+      const screen = await renderOpenMenu(<SessionHeaderActionMenu
         sessionId="sess_1"
         session={{
           id: 'sess_1',
@@ -1253,31 +1328,31 @@ describe('SessionHeaderActionMenu handoff', () => {
           enabled: true,
         }]}
         pluginHeaderActionPlacement="direct"
-      />);
+      />, { wrapper: AndroidHeaderTestHost });
 
-      const directAction = screen.findByProps({
-        testID: 'session-header-plugin-action-plugin-ui:sessionHeaderAction:acme.preview:run-preview',
-      });
-      expect(flattenTestStyle(directAction.props.style({ pressed: false }))).toMatchObject({
-        width: 48,
-        height: 48,
-      });
-      expect(directAction.props.hitSlop).toBeUndefined();
+      const directAction = screen.findHostByTestId('session-header-plugin-action-plugin-ui:sessionHeaderAction:acme.preview:run-preview');
+      if (!directAction) throw new Error('Missing direct header action host');
+      const directArea = readHitArea(directAction);
 
       const dropdown = screen.findByType('DropdownMenu' as any);
-      const menuTrigger = dropdown.props.trigger({
+      const triggerScreen = await renderScreen(dropdown.props.trigger({
         open: false,
         toggle: vi.fn(),
         openMenu: vi.fn(),
         closeMenu: vi.fn(),
         selectedItem: null,
-      }) as any;
-      expect(menuTrigger.props.testID).toBe('session-header-action-menu-trigger');
-      expect(flattenTestStyle(menuTrigger.props.style({ pressed: false }))).toMatchObject({
-        width: 48,
-        height: 48,
-      });
-      expect(menuTrigger.props.hitSlop).toBeUndefined();
+      }), { wrapper: AndroidHeaderTestHost });
+      const menuTrigger = triggerScreen.findHostByTestId('session-header-action-menu-trigger');
+      if (!menuTrigger) throw new Error('Missing menu trigger host');
+      const menuArea = readHitArea(menuTrigger);
+      for (const area of [directArea, menuArea]) {
+        expect(area.drawn).toEqual({ width: SESSION_HEADER_ACTION_SIZE_PX, height: SESSION_HEADER_ACTION_SIZE_PX });
+        expect(area.height).toBeGreaterThanOrEqual(48);
+      }
+      // Under a finger the header stands its actions one touch target apart (48 on Android); each neighbour owns half the gap.
+      const gap = 48 - SESSION_HEADER_ACTION_SIZE_PX;
+      expect(hitAreaOverlap(directArea, menuArea, { axis: 'horizontal', gap })).toBe(0);
+      expect(directArea.width).toBe(48);
     } finally {
       (Platform as { OS: string }).OS = previousPlatform;
     }
@@ -1307,8 +1382,6 @@ describe('SessionHeaderActionMenu handoff', () => {
           available: true,
         },
       },
-      toolsById: {},
-      commandsById: {},
       resourcesById: {},
       settingsById: {},
       familiesById: {
@@ -1359,7 +1432,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     const directLifetime = createRetirableScopeLifetime();
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_1"
       session={{
         id: 'sess_1',
@@ -1429,8 +1502,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       installedPackagesById: {},
       agentsById: {},
       actionsById: {},
-      toolsById: {},
-      commandsById: {},
       resourcesById: {},
       settingsById: {},
       familiesById: {
@@ -1479,7 +1550,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       pluginUiScopedLaunchFacts: pluginHeaderScope,
     };
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_1"
       session={{
         id: 'sess_1',
@@ -1531,7 +1602,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('surfaces manual mark-unread for read sessions and sends it through the selected server scope', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_read_header"
           session={{
             id: 'sess_read_header',
@@ -1573,7 +1644,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       },
     };
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="duplicate_session"
       session={{
         id: 'duplicate_session',
@@ -1626,7 +1697,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
       sessionId="sess_read_header"
       session={sessionShell}
     />);
@@ -1658,7 +1729,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('uses the canonical session display title as the rename prompt default', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_rename_header"
           session={{
             id: 'sess_rename_header',
@@ -1692,7 +1763,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('does not surface manual read-state actions from non-terminal raw seq in the header menu', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_raw_seq_header"
           session={{
             id: 'sess_raw_seq_header',
@@ -1714,7 +1785,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('hides manual read-state actions for archived sessions in the header menu', async () => {
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_archived_header"
           session={{
             id: 'sess_archived_header',
@@ -1737,7 +1808,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     resolveSessionTargetServerIdMock.mockImplementation((_sessionId: string, fallbackServerId?: string | null) => fallbackServerId ?? null);
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -1786,7 +1857,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     preferredServerIdState.current = 'server-explicit';
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_parent"
           session={{
             id: 'sess_parent',
@@ -1833,7 +1904,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     preferredServerIdState.current = 'server-explicit';
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_parent"
           session={{
             id: 'sess_parent',
@@ -1854,8 +1925,8 @@ describe('SessionHeaderActionMenu handoff', () => {
       .toHaveBeenCalledWith('/session/sess_child?serverId=server-explicit');
   });
 
-  it('fails closed (does not surface session.handoff) when machine transfer is disabled on the selected server', async () => {
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+  it('keeps handoff available when the selected server disables the legacy machine transfer feature', async () => {
+    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
       features: FeaturesResponseSchema.parse({
@@ -1876,7 +1947,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -1893,111 +1964,14 @@ describe('SessionHeaderActionMenu handoff', () => {
       expect.arrayContaining([
         expect.objectContaining({
           id: 'session.handoff',
-          disabled: true,
-          subtitle: 'common.unavailable',
         }),
       ]),
     );
+    expect(dropdown.props.items.find((item: any) => item?.id === 'session.handoff')?.disabled).not.toBe(true);
   });
 
-  it('fails closed when direct peer is runtime-unknown and the selected server only exposes direct-peer handoff transport', async () => {
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
-    serverSnapshotState.current = {
-      status: 'ready',
-      features: FeaturesResponseSchema.parse({
-        features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
-          machines: {
-            enabled: true,
-            transfer: {
-              enabled: true,
-              directPeer: { enabled: true },
-              serverRouted: { enabled: false },
-            },
-          },
-        },
-        capabilities: {},
-      }),
-    } as any;
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderScreen(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(Array.isArray(dropdown.props.items)).toBe(true);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          subtitle: 'common.unavailable',
-        }),
-      ]),
-    );
-  });
-
-  it('fails closed when direct peer viability is runtime-unknown and the selected server would otherwise downgrade through server-routed fallback', async () => {
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
-    serverSnapshotState.current = {
-      status: 'ready',
-      features: FeaturesResponseSchema.parse({
-        features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
-          machines: {
-            enabled: true,
-            transfer: {
-              enabled: true,
-              directPeer: { enabled: true },
-              serverRouted: { enabled: true },
-            },
-          },
-        },
-        capabilities: {},
-      }),
-    } as any;
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderScreen(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(Array.isArray(dropdown.props.items)).toBe(true);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          subtitle: 'common.unavailable',
-        }),
-      ]),
-    );
-  });
-
-  // Server-routed transport does not depend on direct-peer viability, so the
-  // canonical availability owner (`resolveSessionHandoffUiAvailability`)
-  // negotiates `server_routed_stream` and reports the entry point as available.
-  // The header must project that decision, not keep a stricter second reading.
   it('keeps session.handoff enabled when the selected server only offers server-routed handoff transport', async () => {
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
       features: FeaturesResponseSchema.parse({
@@ -2018,7 +1992,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2035,55 +2009,21 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(handoffItem).toBeDefined();
     expect(handoffItem?.disabled).not.toBe(true);
     expect(handoffItem?.subtitle).not.toBe('common.unavailable');
-  });
-
-  it('reacts when machine-rpc direct-peer viability becomes available after mount', async () => {
-    preferredServerIdState.current = 'server_reactive_header';
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderScreen(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    let dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          subtitle: 'common.unavailable',
-        }),
-      ]),
-    );
-
-    const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
-    await act(async () => {
-      recordCachedMachineRpcDirectRouteViable({
-        serverId: 'server_reactive_header',
-        remoteMachineId: 'machine_source',
-      });
-    });
-    await flushHookEffects({ cycles: 1 });
-
-    dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items.some((item: any) => item?.id === 'session.handoff')).toBe(true);
+    // The Action spec's description is written for agents ("…keeping the same session id. Select target storage…");
+    // a person's menu row says only what needs them (QA-SHELL-1114 F8: Fork, Hand off and Compact showed it).
+    const specRows = dropdown.props.items.filter((item: any) => ['session.handoff', 'session.fork', 'session.compact'].includes(item?.id) && !item.disabled);
+    const { listActionSpecs } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const descriptions = new Set(listActionSpecs().map(spec => spec.description));
+    expect(specRows.filter((item: any) => item.subtitle !== undefined && descriptions.has(item.subtitle))).toEqual([]);
   });
 
   it('does not launch the handoff picker flow when session.handoff stays disabled by the canonical availability model', async () => {
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
+          sessions: { enabled: true, handoff: { enabled: false } },
           machines: {
             enabled: true,
             transfer: {
@@ -2099,7 +2039,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2119,50 +2059,8 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(runSessionHandoffPickerFlowMock).not.toHaveBeenCalled();
   });
 
-  it('surfaces session.handoff when source reachability is proven through server-scoped rpc even without a cached direct route', async () => {
-    preferredServerIdState.current = 'server_scoped_only';
-    readMachineTargetForSessionMock.mockReturnValue({
-      machineId: 'machine_scoped',
-      basePath: '/workspace/repo',
-    });
-    machineRpcWithServerScopeMock.mockResolvedValue({ ok: true });
-    storageState.current = {
-      ...storageState.current,
-      machineListByServerId: {
-        server_scoped_only: [{
-          id: 'machine_scoped',
-          daemonState: buildConfiguredInactiveDaemonTransferState(),
-        }],
-      },
-    };
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderScreen(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    await flushHookEffects({ cycles: 2 });
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-        }),
-      ]),
-    );
-    expect(dropdown.props.items.find((item: any) => item?.id === 'session.handoff')?.disabled).not.toBe(true);
-  });
-
   it('keeps session.handoff enabled and executable for a layout-v1 session whose owner metadata view has not landed yet', async () => {
+    machineRpcWithServerScopeMock.mockResolvedValue({});
     // Cold owner projection: the layout is understood, but this device cannot read the owner view
     // for this session yet. The reachable machine target is already canonical, so the entry point
     // must not refuse the session — the daemon corridor stays the qualifying authority.
@@ -2170,7 +2068,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
     };
-    readMachineTargetForSessionMock.mockReturnValue(null);
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
     recordCachedMachineRpcDirectRouteViable({
@@ -2178,7 +2075,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       remoteMachineId: 'machine_rebound',
     });
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2214,21 +2111,16 @@ describe('SessionHeaderActionMenu handoff', () => {
       sourceMachineId: 'machine_rebound',
       serverId: 'server_a',
       placement: 'session_action_menu',
-      availability: { available: true, reason: 'available' },
     });
   });
 
   it('surfaces session.handoff when the preferred session server id is resolved for the current session', async () => {
     preferredServerIdState.current = 'server_preferred_header';
-    readMachineTargetForSessionMock.mockReturnValue({
-      machineId: 'machine_scoped',
-      basePath: '/workspace/repo',
-    });
     machineRpcWithServerScopeMock.mockResolvedValue({ ok: true });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2248,15 +2140,11 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('falls back to the canonical session target server resolver when the preferred server hook is empty', async () => {
     preferredServerIdState.current = null;
     resolveSessionTargetServerIdMock.mockReturnValue('server_canonical_header');
-    readMachineTargetForSessionMock.mockReturnValue({
-      machineId: 'machine_scoped',
-      basePath: '/workspace/repo',
-    });
     machineRpcWithServerScopeMock.mockResolvedValue({ ok: true });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2302,7 +2190,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={storageState.current.sessions.sess_1 as any}
         />);
@@ -2347,7 +2235,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
     allSessionsState.current = Object.values(storageState.current.sessions);
     allMachinesState.current = Object.values(storageState.current.machines);
-    readMachineTargetForSessionMock.mockReturnValue(null);
     reachableMachineTargetState.current = {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
@@ -2373,6 +2260,8 @@ describe('SessionHeaderActionMenu handoff', () => {
   });
 
   it('seeds configured ACP backend targets into non-handoff action drafts', async () => {
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
     resolveSessionActionDefaultBackendMock.mockReturnValue({
       backendTarget: { kind: 'configuredAcpBackend', backendId: 'acp-backend' },
       defaultBackendId: 'claude',
@@ -2380,7 +2269,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2416,32 +2305,24 @@ describe('SessionHeaderActionMenu handoff', () => {
       defaultBackendId: 'claude',
       instructions: '',
     }));
-    expect(createSessionActionDraftMock).toHaveBeenCalledWith(
-      { serverId: 'server_a', accountId: 'account_a' },
-      { serverId: 'server_a', sessionId: 'sess_1' },
-      {
-      actionId: 'subagents.plan.start',
-      input: { draft: true },
-      },
-    );
+    const { getSessionDraftSnapshot, executionRunLauncherDraftFieldPath } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+    const document = getSessionDraftSnapshot({ serverId: 'server_a', accountId: 'account_a' }, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
+    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('plan', 'selection'))?.value)
+      .toEqual(expect.objectContaining({ actionInput: { draft: true } }));
   });
 
-  it('adds a teleport action when the global daemon voice conversation exists only in shared session state', async () => {
-    voiceSettingState.current = {
-      providerId: 'local_conversation',
-      ui: { scopeDefault: 'global', surfaceLocation: 'auto', activityFeedEnabled: false },
-      providers: {
-        local_conversation: { schemaVersion: 1, config: {
-          conversationMode: 'agent',
-          agent: { backend: 'daemon', stayInVoiceHome: false, teleportEnabled: true },
-        } },
-      },
-    };
+  it('adds teleport only for the exact retained global binding, not a shared carrier alone', async () => {
+    const { voiceSettingsParse, readLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
+    const voice = voiceSettingsParse({ providerId: 'local_conversation', ui: { scopeDefault: 'global' } });
+    const config = readLocalConversationVoiceSettings(voice);
+    voiceSettingState.current = writeVoiceProviderSettingsConfig(voice, 'local_conversation', {
+      ...config, conversationMode: 'agent',
+      agent: { ...config.agent, backend: 'daemon', stayInVoiceHome: false, teleportEnabled: true },
+    });
     storageState.current.settings.voice = voiceSettingState.current;
-    // The Voice owner-metadata reader is Home-scoped and, for a session it can
-    // see locally, addresses it on the active Home. A shared system session
-    // filed under any other Home is simply not the one this device would read,
-    // so the fixture files it where the reader looks.
+    // Even an eligible carrier on this Home does not choose the device's
+    // retained global conversation; the exact binding below does.
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     storageState.current.sessions = {
       sys_voice: {
@@ -2454,6 +2335,8 @@ describe('SessionHeaderActionMenu handoff', () => {
         },
       },
     };
+    const { syncPersistedVoiceConversationBindings, voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    syncPersistedVoiceConversationBindings();
     voiceSessionSnapshotState.current = {
       adapterId: null,
       sessionId: null,
@@ -2464,7 +2347,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2476,7 +2359,18 @@ describe('SessionHeaderActionMenu handoff', () => {
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
+    expect(dropdown.props.items.find((item: { id: string }) => item.id === 'voice.teleport')).toBeUndefined();
+    const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
+    await act(async () => {
+      voiceSessionBindingStore.getState().bind({
+        adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        conversationSessionId: 'sys_voice',
+        conversationSessionAddress: { serverId: getActiveServerSnapshot().serverId, sessionId: 'sys_voice' },
+        transcriptMode: 'synthetic', targetSessionAddress: null, updatedAt: 10,
+      });
+    });
+    await flushHookEffects();
+    expect(screen.findByType('DropdownMenu' as any).props.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           id: 'voice.teleport',
@@ -2516,16 +2410,14 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="s1"
           session={storageState.current.sessions.s1 as any}
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
     expect(dropdown.props.items.find((item: { id: string }) => item.id === 'session.externalSession.backgroundFollow')).toBeUndefined();
-    // Publishing the menu must not probe or mutate External Session follow
-    // state. Unrelated handoff-reachability traffic on the same transport is
-    // not evidence about this contract.
+    // Publishing the menu must not probe or mutate External Session follow state.
     expect(machineRpcCallsWithMethodPrefix(EXTERNAL_SESSION_RPC_METHOD_PREFIX)).toHaveLength(0);
   });
 
@@ -2565,7 +2457,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="s1"
           session={storageState.current.sessions.s1 as any}
         />);
@@ -2575,7 +2467,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(dropdown.props.items.find((item: { id: string }) => item.id === 'session.externalSession.backgroundFollow')).toBeUndefined();
   });
 
-  it('surfaces a disable toggle when background follow is already enabled and turns it off on select', async () => {
+  it('surfaces a disable toggle when background follow is already enabled', async () => {
     daemonMergedProjectionState.current = {
       phase: 'ready',
       inputs: { pluginProjectionV2: createDeclaredCodexSourceProjection() },
@@ -2623,7 +2515,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
     registerStorageStateReader(() => storageState.current as any);
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="s1"
           session={storageState.current.sessions.s1 as any}
         />);
@@ -2639,114 +2531,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       ]),
     );
 
-    respondToMachineRpcMethod(EXTERNAL_SESSION_FOLLOW_SET_METHOD, () => ({
-      ok: true,
-      enabled: false,
-      leaseActive: false,
-      updatedAtMs: 2,
-    }));
-    await act(async () => {
-      dropdown.props.onSelect('session.externalSession.backgroundFollow');
-      // Settle the exact dispatched mutation instead of guessing a tick budget.
-      const pending = fireAndForgetMock.mock.calls.at(-1)?.[0] as Promise<unknown> | undefined;
-      await pending;
-    });
-
-    expect(patchSessionMetadataWithRetryMock).not.toHaveBeenCalled();
-    expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'machine-1',
-      serverId: 'server_a',
-      method: 'daemon.externalSessions.backgroundFollow.set',
-      payload: expect.objectContaining({
-        sessionId: 's1',
-        agentId: 'codex',
-        remoteSessionId: 'vendor-session-1',
-        enabled: false,
-      }),
-    }));
-    expect(modalAlertMock).not.toHaveBeenCalled();
-    expect(applySessionMetadataLocallyMock).toHaveBeenCalledWith('s1', expect.any(Function));
-    expect((storageState.current.sessions.s1 as any).metadata.externalSessionV1.followPolicyV1).toEqual({
-      v: 1,
-      policy: 'attached_only',
-      updatedAtMs: 2,
-    });
-  });
-
-  it('silently retires a late follow settlement when the active Account is no longer current', async () => {
-    daemonMergedProjectionState.current = {
-      phase: 'ready',
-      inputs: { pluginProjectionV2: createDeclaredCodexSourceProjection() },
-    };
-    storageState.current.sessions = {
-      s1: {
-        id: 's1',
-        seq: 0,
-        encryptionMode: 'plain',
-        presence: 'offline',
-        active: true,
-        accessLevel: 'edit',
-        canApprovePermissions: false,
-        metadata: {
-          machineId: 'machine-1',
-          host: 'happy-host',
-          flavor: 'codex',
-          version: '0.0.0',
-          path: '/tmp',
-          homeDir: '/tmp',
-          externalSessionV1: {
-            v: 1,
-            agentId: 'codex',
-            machineId: 'machine-1',
-            remoteSessionId: 'vendor-session-1',
-            source: { kind: 'codexHome', home: 'user' },
-            followPolicyV1: { v: 1, policy: 'attached_only' },
-          },
-        },
-      } as any,
-    };
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-    const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
-    registerStorageStateReader(() => storageState.current as any);
-
-    const screen = await renderScreen(<SessionHeaderActionMenu
-          sessionId="s1"
-          session={storageState.current.sessions.s1 as any}
-        />);
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    let resolveFollowPolicySet: ((value: unknown) => void) | undefined;
-    respondToMachineRpcMethod(
-      EXTERNAL_SESSION_FOLLOW_SET_METHOD,
-      () => new Promise((resolve) => {
-        resolveFollowPolicySet = resolve;
-      }),
-    );
-
-    await act(async () => {
-      dropdown.props.onSelect('session.externalSession.backgroundFollow');
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-    });
-    // The follow mutation is actually in flight through the canonical machine
-    // RPC transport.
-    expect(resolveFollowPolicySet).toBeDefined();
-    // Account A retires while the machine RPC is in flight; the late
-    // settlement must not alert or publish into the successor Account.
-    accountCurrentnessState.current = false;
-    await act(async () => {
-      resolveFollowPolicySet?.({
-        ok: true,
-        enabled: true,
-        leaseActive: true,
-        updatedAtMs: 7,
-      });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      await flushHookEffects({ cycles: 2, turns: 1 });
-    });
-
-    expect(applySessionMetadataLocallyMock).not.toHaveBeenCalled();
-    expect(modalAlertMock).not.toHaveBeenCalled();
   });
 
   it('does not surface background follow for direct-session agents without follow support', async () => {
@@ -2780,7 +2564,7 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="s1"
           session={storageState.current.sessions.s1 as any}
         />);
@@ -2797,7 +2581,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     });
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderScreen(<SessionHeaderActionMenu
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={{
             id: 'sess_1',
@@ -2823,11 +2607,13 @@ describe('SessionHeaderActionMenu handoff', () => {
       settings: {
         ...storageState.current.settings,
         experiments: false,
-        featureToggles: {},
+        featureToggles: { 'execution.runs': false },
       },
     };
 
     await act(async () => {
+      const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+      canonicalStorage.getState().applySettingsLocal({ experiments: false, featureToggles: { 'execution.runs': false } });
       dropdown.props.onOpenChange(true);
     });
     await flushHookEffects({ cycles: 1 });

@@ -16,7 +16,7 @@ export const AUGGIE_PLUGIN = definePlugin({
   id: 'happier.agent.auggie',
   version: '0.0.0',
   displayName: 'Auggie',
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'auggie-process',
@@ -30,6 +30,7 @@ export const AUGGIE_PLUGIN = definePlugin({
     auggie: {
       declaration: {
         title: 'Auggie',
+        connectedAccounts: [],
         runtime: { kind: 'custom' },
         cli: {
           displayName: 'Auggie CLI',
@@ -52,8 +53,10 @@ export const AUGGIE_PLUGIN = definePlugin({
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
+          agentCliSystemTool: { toolId: 'auggie-cli' },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { register } from "./registry";
 import {
@@ -320,5 +320,96 @@ describe("socketMetrics", () => {
                 "websocket_connect_convergence_duration_seconds_sum",
             ),
         ).toBeCloseTo(0.25);
+    });
+
+    it("prunes expired recent disconnects in amortized O(1) without scanning unexpired entries on every connect", async () => {
+        const baseMs = 1_000_000;
+        const disconnectCount = 1_500;
+        for (let i = 0; i < disconnectCount; i += 1) {
+            const socketId = `storm-socket-${i}`;
+            const userId = `storm-user-${i}`;
+            trackWebSocketConnection({
+                socketId,
+                userId,
+                clientType: "user-scoped",
+                transport: "websocket",
+                reconnectWindowMs: 30_000,
+                nowMs: baseMs + i,
+            });
+            untrackWebSocketConnection({
+                socketId,
+                reason: "transport close",
+                nowMs: baseMs + i,
+            });
+        }
+
+        // Reconnect storm: 200 fresh sockets connect while all 1,500 prior disconnects are still within the 30s window.
+        // Without head-pruning early stop, each connect scans all 1,500 entries (300,000 visits).
+        const origEntries = Map.prototype.entries;
+        const entriesSpy = vi.spyOn(Map.prototype, "entries");
+        let totalYielded = 0;
+        entriesSpy.mockImplementation(function (this: Map<unknown, unknown>) {
+            const iter = origEntries.call(this);
+            return {
+                [Symbol.iterator]() { return this; },
+                next() {
+                    const res = iter.next();
+                    if (!res.done) totalYielded += 1;
+                    return res;
+                },
+            } as ReturnType<Map<unknown, unknown>["entries"]>;
+        });
+        try {
+            const connectNowMs = baseMs + disconnectCount + 1_000;
+            for (let i = 0; i < 200; i += 1) {
+                trackWebSocketConnection({
+                    socketId: `fresh-socket-${i}`,
+                    userId: `fresh-user-${i}`,
+                    clientType: "user-scoped",
+                    transport: "websocket",
+                    reconnectWindowMs: 30_000,
+                    nowMs: connectNowMs + i,
+                });
+            }
+            // Amortized O(1): at most 1 entry peeked per connect (200 visits), never O(N*M) (300,000 visits).
+            expect(totalYielded).toBeLessThanOrEqual(400);
+        } finally {
+            entriesSpy.mockRestore();
+            for (let i = 0; i < 200; i += 1) {
+                untrackWebSocketConnection({ socketId: `fresh-socket-${i}`, nowMs: baseMs + 200_000 });
+            }
+            // Trigger one connect far in the future to clear test-local entries.
+            trackWebSocketConnection({
+                socketId: "cleanup-socket",
+                userId: "cleanup-user",
+                clientType: "user-scoped",
+                transport: "websocket",
+                reconnectWindowMs: 30_000,
+                nowMs: baseMs + 500_000,
+            });
+            untrackWebSocketConnection({ socketId: "cleanup-socket", nowMs: baseMs + 500_001 });
+        }
+    });
+
+    it("preserves chronological order when the same key disconnects repeatedly", async () => {
+        const baseMs = 2_000_000;
+        trackWebSocketConnection({ socketId: "rep-a1", userId: "rep-a", clientType: "user-scoped", nowMs: baseMs });
+        untrackWebSocketConnection({ socketId: "rep-a1", nowMs: baseMs + 100 });
+        trackWebSocketConnection({ socketId: "rep-b1", userId: "rep-b", clientType: "user-scoped", nowMs: baseMs + 150 });
+        untrackWebSocketConnection({ socketId: "rep-b1", nowMs: baseMs + 200 });
+        // rep-a reconnects and disconnects again later at baseMs + 500: it must move after rep-b (baseMs + 200).
+        trackWebSocketConnection({ socketId: "rep-a2", userId: "rep-a", clientType: "user-scoped", reconnectWindowMs: 1_000, nowMs: baseMs + 400 });
+        untrackWebSocketConnection({ socketId: "rep-a2", nowMs: baseMs + 500 });
+
+        // At baseMs + 1_300 with window 1_000: rep-b (200) is expired (1100 > 1000), rep-a (500) is still valid (800 <= 1000).
+        register.resetMetrics();
+        trackWebSocketConnection({ socketId: "rep-b2", userId: "rep-b", clientType: "user-scoped", reconnectWindowMs: 1_000, nowMs: baseMs + 1_300 });
+        expect(await expectSampleValue("websocket_reconnections_total", { role: "all", client_type: "user-scoped" })).toBeNull();
+
+        trackWebSocketConnection({ socketId: "rep-a3", userId: "rep-a", clientType: "user-scoped", reconnectWindowMs: 1_000, nowMs: baseMs + 1_300 });
+        expect(await expectSampleValue("websocket_reconnections_total", { role: "all", client_type: "user-scoped" })).toBe(1);
+
+        untrackWebSocketConnection({ socketId: "rep-b2", nowMs: baseMs + 1_400 });
+        untrackWebSocketConnection({ socketId: "rep-a3", nowMs: baseMs + 1_401 });
     });
 });

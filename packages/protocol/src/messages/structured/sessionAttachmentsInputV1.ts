@@ -1,7 +1,7 @@
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '../../runtime/input/imageInputV1.js';
 import { SessionAttachmentHandleV1Schema, type SessionAttachmentHandleV1 } from '../../transfers/sessions/sessionAttachmentHandleV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { readSessionAttachmentEnvelopeRecordsV1 } from '../../runtime/input/structuredInputV1.js';
 
 /** Presentation of an upload; parsing it does not authorize reading its path. */
@@ -54,8 +54,10 @@ export function buildAttachmentMessageMeta(uploaded: readonly UploadedAttachment
   return {
     happier: { kind: 'attachments.v1', payload: { attachments: uploaded.map(attachment => ({
       ...(attachment.id ? { id: attachment.id } : {}),
-      name: attachment.name, path: attachment.path, mimeType: attachment.mimeType,
-      sizeBytes: attachment.sizeBytes, sha256: attachment.sha256,
+      name: attachment.name, path: attachment.path,
+      ...(attachment.mimeType !== undefined ? { mimeType: attachment.mimeType } : {}),
+      sizeBytes: attachment.sizeBytes,
+      ...(attachment.sha256 !== undefined ? { sha256: attachment.sha256 } : {}),
       ...(attachment.attachmentHandle ? { attachmentHandle: attachment.attachmentHandle } : {}),
     })) } },
     ...(imageInputs.length ? { happierStructuredInputV1: { v: 1, imageInputs } } : {}),

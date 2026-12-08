@@ -159,7 +159,7 @@ async function writeSpawnHookPluginFixture(params: Readonly<{
       displayName: 'Spawn Hook Fixture',
       description: 'Exercises daemon spawn hook dispatch through resolveSpawnChildEnvironment',
       engines: {
-        happier: '^0.2.0',
+        happier: '^0.3.0',
       },
       runtime: {
         apiVersion: 1,
@@ -195,7 +195,6 @@ async function writeSpawnHookPluginFixture(params: Readonly<{
           : {}),
         hooks: [
           {
-            hookApiVersion: 1,
             id: 'resolve-prerequisites',
             on: 'agent.resolvePrerequisites',
             category: 'decision',
@@ -203,7 +202,6 @@ async function writeSpawnHookPluginFixture(params: Readonly<{
             executionKind: 'decide',
           },
           {
-            hookApiVersion: 1,
             id: 'augment-spawn-env',
             on: 'agent.spawnEnv.augment',
             category: 'augmentation',
@@ -250,6 +248,58 @@ async function readOptionalMarkerRecords(markerPath: string): Promise<ReadonlyAr
 }
 
 describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
+  it('lets a Gemini Provider binding reach credential materialization without native auth', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-gemini-spawn-hook-home-'));
+    let appliedRuntime: AppliedPluginRuntime | null = null;
+    try {
+      appliedRuntime = await acquireAppliedPluginRuntime(happyHomeDir);
+      const geminiPath = await writeExecutableShim({
+        dir: happyHomeDir,
+        fileName: process.platform === 'win32' ? 'gemini.cmd' : 'gemini',
+        contents: process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n',
+      });
+      const spawn = {
+        happyHomeDir,
+        pluginRuntimeRegistry: appliedRuntime.lease.registry,
+        options: {
+          directory: happyHomeDir,
+          backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
+        } satisfies SpawnSessionOptions,
+        profileEnvironmentVariables: {},
+        daemonSpawnHooks: null,
+        processEnv: { HAPPIER_GEMINI_PATH: geminiPath },
+        logDebug: () => {},
+        logInfo: () => {},
+        logWarn: () => {},
+        connectedServiceAuth: null,
+      };
+      const native = await resolveSpawnChildEnvironment(spawn);
+      expect(native).toMatchObject({
+        ok: false,
+        errorMessage: expect.stringContaining('GEMINI_API_KEY'),
+      });
+      const bound = {
+        ...spawn,
+        providerBindingContext: {
+          v: 1 as const,
+          agentTargetKey: 'agent:happier.agent.gemini/gemini',
+          connectionId: 'pc_gateway',
+          modelId: 'gemini-2.5-pro',
+        },
+      };
+      const preflight = await resolveSpawnChildEnvironment({ ...bound, providerBindingPrerequisitesOnly: true });
+      if (!preflight.ok) throw new Error(`${preflight.errorCode}: ${preflight.errorMessage}`);
+      expect(await resolveSpawnChildEnvironment({
+        ...bound,
+        runtimePrerequisitesAlreadyResolved: true,
+        providerEnvironmentOverlay: [{ name: 'GEMINI_API_KEY', value: 'dummy-invalid-key', source: 'provider' }],
+      })).toMatchObject({ ok: true, extraEnvForChild: { GEMINI_API_KEY: 'dummy-invalid-key' } });
+    } finally {
+      await releaseAppliedPluginRuntime(appliedRuntime);
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('activates the copied bundled Codex prerequisite hook in a fresh daemon registry', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-codex-spawn-hook-home-'));
     let appliedRuntime: AppliedPluginRuntime | null = null;
@@ -414,7 +464,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
           displayName: 'Unrelated Spawn Hook Fixture',
           description: 'Must not be imported when another targeted spawn hook resolves installables.',
           engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
           },
           runtime: {
             apiVersion: 1,
@@ -426,7 +476,6 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
           contributes: {
             hooks: [
               {
-                hookApiVersion: 1,
                 id: 'unrelated-prerequisite',
                 on: 'agent.resolvePrerequisites',
                 category: 'decision',

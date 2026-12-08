@@ -1,10 +1,13 @@
 import type { SessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import type {
-    ConnectedServiceQuotaRecoveryCreditsV1,
+    ConnectedServiceQuotaRecoveryCreditsV1} from '@happier-dev/protocol/connect/connected-service-schemas';
+import type {
     PrimaryTurnStatusV1,
-    SessionRuntimeIssueV1,
+    SessionRuntimeIssueV1} from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type {
     SessionUsageLimitRecoveryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import {
     buildUsageLimitIssueFingerprint,
     isSessionUsageLimitRecoveryForIssue,
@@ -14,6 +17,10 @@ export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol
 
 import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/components/sessions/agentInput/agentInputContracts';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { t } from '@/text';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
@@ -76,6 +83,8 @@ export type SessionUsageLimitRecoverySecondaryActionPresentation = Readonly<{
 }>;
 
 export type SessionUsageLimitRecoveryTranslationKey =
+    | 'multiProviderPools.exhausted'
+    | 'multiProviderPools.missingMapping'
     | 'session.usageLimitRecovery.overloadTitle'
     | 'session.usageLimitRecovery.overloadWaiting'
     | 'session.usageLimitRecovery.overloadDispatching'
@@ -118,6 +127,8 @@ export type SessionUsageLimitRecoveryTranslationParams = Readonly<{
 
 export type SessionUsageLimitRecoveryBannerPresentation = Readonly<{
     temporaryThrottle?: Readonly<{ nextCheckAtMs: number | null; attemptCount: number }>;
+    quotaRetryAtMs?: number | null;
+    multiProviderPoolId?: string;
     actionsDisabled?: boolean;
     testID: string;
     actionTestID: string;
@@ -145,8 +156,26 @@ export type SessionUsageLimitRecoveryTranslate = <K extends SessionUsageLimitRec
         : []
 ) => string;
 
-function isUsageLimitIssue(issue: SessionRuntimeIssueV1 | null | undefined): issue is SessionRuntimeIssueV1 {
-    return issue?.source === 'usage_limit' || issue?.code === 'usage_limit';
+export function presentMultiProviderPoolRecovery(
+    recovery: MultiProviderPoolRecoveryV1 | undefined,
+    code: string | null | undefined,
+    nowMs: number,
+) {
+    if (!recovery) return null;
+    const titleKey = code === 'multi_provider_pool_mapping_missing' ? 'multiProviderPools.missingMapping'
+        : code === 'multi_provider_pool_exhausted' ? 'multiProviderPools.exhausted'
+        : recovery.targetLegIndex !== undefined && recovery.failure ? 'session.usageLimitRecovery.banner.title' : null;
+    if (!titleKey) return null;
+    const rows = recovery.legs.map(leg => {
+        const time = leg.resetAtMs ?? leg.retryAtMs;
+        return [connectedServicePoolServiceLabel(leg.serviceId), connectedServicePoolOutcomeText(leg),
+            time == null ? null : formatMoment(time, nowMs)].filter(Boolean).join(' · ');
+    });
+    if (recovery.targetServiceId && !recovery.legs.some(leg => leg.legIndex === recovery.targetLegIndex)) {
+        // The provider the pool was moving to never reached account selection: it says so, like every other row.
+        rows.push([connectedServicePoolServiceLabel(recovery.targetServiceId), t('multiProviderPools.notReached')].join(' · '));
+    }
+    return { titleKey, body: rows.join('\n'), poolId: recovery.poolId } as const;
 }
 
 function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
@@ -204,25 +233,15 @@ function readUsageLimitResetAtMs(
     issue: SessionRuntimeIssueV1,
     recoveryState: SessionUsageLimitRecoveryState | null,
 ): number | null {
-    if (typeof recoveryState?.resetAtMs === 'number' && Number.isFinite(recoveryState.resetAtMs)) {
-        return recoveryState.resetAtMs;
-    }
+    if (recoveryState) return recoveryState.resetAtMs;
     return readNumberField((issue as { usageLimit?: unknown }).usageLimit, 'resetAtMs');
 }
 
-function hasResetElapsed(resetAtMs: number | null, nowMs: number | null | undefined): boolean {
+export function hasSessionUsageLimitResetElapsed(resetAtMs: number | null, nowMs: number | null | undefined): boolean {
     return resetAtMs !== null
         && typeof nowMs === 'number'
         && Number.isFinite(nowMs)
         && nowMs >= resetAtMs;
-}
-
-function formatRecoveryCreditExpiry(expiresAtMs: number | null): string | null {
-    if (expiresAtMs === null) return null;
-    return new Date(expiresAtMs).toLocaleString(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-    });
 }
 
 function isExhaustedGroupRecoveryForIssue(
@@ -290,6 +309,60 @@ function actionTestIdForMode(mode: SessionUsageLimitRecoveryBannerPresentation['
     return 'session-usageLimit-recovery-enable';
 }
 
+/** The daemon's same-Session automatic retry, projected under its temporary-throttle fingerprint. */
+function readDaemonRetryRecovery(recovery: SessionUsageLimitRecoveryState | null): SessionUsageLimitRecoveryState | null {
+    return recovery?.issueFingerprint.startsWith('temporary-throttle:') ? recovery : null;
+}
+
+/** One card for an automatic retry: its real state, when it runs next, and Stop retrying / Retry now. */
+function buildDaemonRetryPresentation(params: Readonly<{
+    issue: SessionRuntimeIssueV1;
+    recovery: SessionUsageLimitRecoveryState | null;
+    /** A usage limit names its limit and the retry time; an overload counts down to the next attempt. */
+    usageLimit: boolean;
+    machineReachable?: boolean;
+    checkNowSupported?: boolean;
+    translate: SessionUsageLimitRecoveryTranslate;
+}>): SessionUsageLimitRecoveryPresentation {
+    const { recovery, translate } = params;
+    const active = isActiveRecoveryStatus(recovery?.status);
+    const offline = params.machineReachable === false;
+    const dispatching = recovery?.status === 'checking';
+    const nextCheckAtMs = !offline && !dispatching && active ? recovery?.nextCheckAtMs ?? null : null;
+    const mode = active ? 'cancel' : 'retry_temporary_throttle';
+    const actionLabel = translate(active ? 'session.usageLimitRecovery.stopRetrying' : 'session.usageLimitRecovery.actions.retryTemporaryThrottle');
+    const retryLabel = translate('session.usageLimitRecovery.actions.retryTemporaryThrottle');
+    const title = translate(params.usageLimit ? 'session.usageLimitRecovery.banner.title' : 'session.usageLimitRecovery.overloadTitle');
+    const body = translate(offline ? 'session.usageLimitRecovery.overloadOffline'
+        : dispatching ? 'session.usageLimitRecovery.overloadDispatching'
+        : active && params.usageLimit ? 'session.usageLimitRecovery.banner.waitingBody'
+        : nextCheckAtMs !== null ? 'session.usageLimitRecovery.overloadWaiting'
+        : active ? 'session.usageLimitRecovery.overloadAwaiting'
+        : recovery?.status === 'exhausted' ? 'session.usageLimitRecovery.overloadExhausted'
+        : 'session.usageLimitRecovery.overloadStopped');
+    const badgeLabel = params.usageLimit
+        ? translate(active ? 'session.usageLimitRecovery.status.waiting' : 'session.usageLimitRecovery.status.ready')
+        : title;
+    return {
+        issueFingerprint: recovery?.issueFingerprint ?? buildUsageLimitIssueFingerprint(params.issue),
+        armedAtMs: recovery?.armedAtMs ?? params.issue.occurredAt,
+        waiting: active,
+        banner: {
+            testID: 'session-usageLimit-recovery', actionTestID: actionTestIdForMode(mode),
+            title, body, mode, actionLabel, actionAccessibilityLabel: actionLabel,
+            actionsDisabled: offline || (!active && params.checkNowSupported !== true),
+            ...(params.usageLimit ? { quotaRetryAtMs: nextCheckAtMs }
+                : { temporaryThrottle: { nextCheckAtMs, attemptCount: recovery?.attemptCount ?? 0 } }),
+            secondaryActions: active && nextCheckAtMs !== null && params.checkNowSupported === true ? [{
+                kind: 'retry_temporary_throttle', label: retryLabel, accessibilityLabel: retryLabel,
+                testID: 'session-usageLimit-recovery-retryTemporaryThrottle',
+            }] : [],
+        },
+        statusBadge: { key: SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, label: badgeLabel,
+            testID: 'session-usageLimit-status-badge', tone: active && !offline ? 'active' : 'warning' },
+    };
+}
+
 export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     featureEnabled: boolean;
     lastRuntimeIssue: SessionRuntimeIssueV1 | null | undefined;
@@ -297,6 +370,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     recoveryState: SessionUsageLimitRecoveryState | null;
     operationStatus?: UsageLimitRecoveryOperationStatus | null;
     checkNowSupported?: boolean;
+    canConsumeResetCredit?: boolean;
     recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1 | null;
     runtimeWorking?: boolean;
     machineReachable?: boolean;
@@ -314,42 +388,18 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const lastRuntimeIssue = params.lastRuntimeIssue;
     if (!lastRuntimeIssue) return null;
     const temporaryThrottle = isTemporaryThrottleIssue(lastRuntimeIssue);
-    if (!isUsageLimitIssue(lastRuntimeIssue) && !temporaryThrottle) return null;
+    if (!isUsageLimitedRuntimeIssue(lastRuntimeIssue) && !temporaryThrottle) return null;
+    const daemonRetry = readDaemonRetryRecovery(params.recoveryState);
     if (temporaryThrottle) {
-        const recovery = params.recoveryState?.issueFingerprint.startsWith('temporary-throttle:')
-            ? params.recoveryState : null;
-        const active = isActiveRecoveryStatus(recovery?.status);
-        if (params.latestTurnStatus === 'completed' || (!recovery && params.hasActivityAfterRuntimeIssue === true)) return null;
-        const offline = params.machineReachable === false;
-        const dispatching = recovery?.status === 'checking';
-        const nextCheckAtMs = !offline && !dispatching && active ? recovery?.nextCheckAtMs ?? null : null;
-        const mode = active ? 'cancel' : 'retry_temporary_throttle';
-        const actionLabel = params.translate(active ? 'session.usageLimitRecovery.stopRetrying' : 'session.usageLimitRecovery.actions.retryTemporaryThrottle');
-        const retryLabel = params.translate('session.usageLimitRecovery.actions.retryTemporaryThrottle');
-        const title = params.translate('session.usageLimitRecovery.overloadTitle');
-        const body = params.translate(offline ? 'session.usageLimitRecovery.overloadOffline'
-            : dispatching ? 'session.usageLimitRecovery.overloadDispatching'
-            : nextCheckAtMs !== null ? 'session.usageLimitRecovery.overloadWaiting'
-            : active ? 'session.usageLimitRecovery.overloadAwaiting'
-            : recovery?.status === 'exhausted' ? 'session.usageLimitRecovery.overloadExhausted'
-            : 'session.usageLimitRecovery.overloadStopped');
-        return {
-            issueFingerprint: recovery?.issueFingerprint ?? buildUsageLimitIssueFingerprint(lastRuntimeIssue),
-            armedAtMs: recovery?.armedAtMs ?? lastRuntimeIssue.occurredAt,
-            waiting: active,
-            banner: {
-                testID: 'session-usageLimit-recovery', actionTestID: actionTestIdForMode(mode),
-                title, body, mode, actionLabel, actionAccessibilityLabel: actionLabel,
-                actionsDisabled: offline || (!active && params.checkNowSupported !== true),
-                temporaryThrottle: { nextCheckAtMs, attemptCount: recovery?.attemptCount ?? 0 },
-                secondaryActions: active && nextCheckAtMs !== null && params.checkNowSupported === true ? [{
-                    kind: 'retry_temporary_throttle', label: retryLabel, accessibilityLabel: retryLabel,
-                    testID: 'session-usageLimit-recovery-retryTemporaryThrottle',
-                }] : [],
-            },
-            statusBadge: { key: SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, label: title,
-                testID: 'session-usageLimit-status-badge', tone: active && !offline ? 'active' : 'warning' },
-        };
+        if (params.latestTurnStatus === 'completed' || (!daemonRetry && params.hasActivityAfterRuntimeIssue === true)) return null;
+        return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: false });
+    }
+    // A usage limit the daemon is already retrying on its own (a limit not scoped to the account) is
+    // presented as that retry: offering an opt-in wait here contradicted the retry already scheduled.
+    if (daemonRetry && isActiveRecoveryStatus(daemonRetry.status)) {
+        if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue, recovery: null,
+            latestTurnStatus: params.latestTurnStatus, hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
+        return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: true });
     }
     if (params.recoveryState && !isSessionUsageLimitRecoveryForIssue(lastRuntimeIssue, params.recoveryState)) {
         params = { ...params, recoveryState: null };
@@ -362,7 +412,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const ready = params.operationStatus === 'ready'
         || (
             params.hasInterruptedWorkToResume === true
-            && hasResetElapsed(resetAtMs, params.nowMs)
+            && hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs)
         );
     const checking = !ready && params.operationStatus === 'checking';
     const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
@@ -379,23 +429,25 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         waiting: isActiveRecoveryStatus(params.recoveryState?.status),
         checkNowSupported,
     });
-    const title = ready
+    const poolRecovery = !ready && !waiting ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
+        params.recoveryState?.lastProbeError, params.nowMs ?? Date.now()) : null;
+    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : ready
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
-    const body = ready
+    const body = poolRecovery?.body || (ready
         ? params.translate('session.usageLimitRecovery.banner.readyBody')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
-        : params.translate('session.usageLimitRecovery.banner.body');
+        : params.translate('session.usageLimitRecovery.banner.body'));
     const actionLabel = params.translate(actionLabelKeyForMode(mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');
     const bodyWithRecoveryCreditSummary = recoveryCreditSummary
         ? `${body}\n${params.translate('session.usageLimitRecovery.banner.resetCreditSummary', {
             count: recoveryCreditSummary.availableCount,
-            expiresAt: formatRecoveryCreditExpiry(recoveryCreditSummary.nextExpiresAtMs),
+            expiresAt: recoveryCreditSummary.nextExpiresAtMs === null ? null : formatMoment(recoveryCreditSummary.nextExpiresAtMs, Date.now()),
         })}`
         : body;
     const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
@@ -427,11 +479,12 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             actionTestID: actionTestIdForMode(mode),
             title,
             body: bodyWithRecoveryCreditSummary,
+            ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             actionLabel,
             actionAccessibilityLabel: actionLabel,
             mode,
             secondaryActions: [
-                ...(recoveryCreditSummary && !ready && checkNowSupported ? [{
+                ...(recoveryCreditSummary && !ready && params.canConsumeResetCredit === true ? [{
                     kind: 'consume_reset_credit' as const,
                     label: consumeResetCreditLabel,
                     accessibilityLabel: consumeResetCreditLabel,

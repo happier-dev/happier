@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ApprovalRequest } from '@happier-dev/protocol';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { CapabilityFacts, type CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
@@ -12,7 +12,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import type { CapabilityEnableApprovalSnapshot } from './capabilityEnableApproval';
+import type { CapabilityEnableApprovalSnapshot } from './capabilityEnableApprovalModel';
 
 /** What the body says, decided from the request, the shared decision and the durable approval status. */
 export type CapabilityEnableApprovalViewModel = Readonly<{
@@ -326,7 +326,7 @@ export function CapabilityEnableDecisionBar(props: Readonly<{
             alternative={model.alwaysLabel && !model.blocking
                 ? { testID: 'approvals.always', label: model.alwaysLabel, disabled, onPress: () => { void choose('always'); } }
                 : undefined}
-            dismiss={props.onDismiss ? { testID: 'approvals.cancel', label: t('approvals.dismiss'), disabled,
+            dismiss={props.onDismiss ? { testID: 'approvals.cancel', label: t('approvals.cancelRequest'), disabled,
                 accessibilityHint: t('approvals.dismissHint'), onPress: props.onDismiss } : undefined}
             reject={{ testID: 'approvals.reject', label: t('capabilities.session.ask.notNow'), disabled, onPress: () => { void choose('reject'); } }} />
     );
@@ -345,7 +345,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
   },
   errorText: {
-    color: theme.colors.state.danger.foreground,
+    color: theme.colors.state.danger.textForeground,
     flexShrink: 1,
   },
   settled: {
@@ -363,7 +363,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
   settledMetaFailed: {
-    color: theme.colors.state.danger.foreground,
+    color: theme.colors.state.danger.textForeground,
   },
   settledMeta: {
     color: theme.colors.text.secondary,

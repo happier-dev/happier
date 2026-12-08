@@ -5,10 +5,9 @@ import type { AgentInputChipPickerOption } from '@/components/sessions/agentInpu
 import { NewSessionFavoriteModelsDetail, type NewSessionFavoriteModelsDetailProps } from '@/components/sessions/new/components/NewSessionFavoriteModelsDetail';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
-import type { Settings } from '@/sync/domains/settings/settings';
-import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
+import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
 import { deferAgentInputPopoverClose } from '@/components/sessions/agentInput/selection/deferAgentInputPopoverClose';
-import type { SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import {
     favoriteModelSelectionMatchesBackend,
     type FavoriteProviderDisplaySnapshot,
@@ -17,22 +16,23 @@ import {
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useSettings } from '@/sync/store/hooks';
+import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
 
 export const FAVORITE_MODELS_AGENT_PICKER_OPTION_ID = 'favorite-models';
 
 export type FavoriteModelTogglePayload = Readonly<{
     modelId: string;
     modelLabel: string;
-    modelSelection?: SessionModelSelectionV1;
+    modelSelection?: FavoriteModelSelectionV1['selection'];
     providerDisplaySnapshot?: FavoriteProviderDisplaySnapshot;
+    reasoningEffort?: FavoriteModelSelectionV1['reasoningEffort'];
 }>;
 
-function NewSessionFavoriteModelsPickerDetail(props: Omit<NewSessionFavoriteModelsDetailProps, 'settings'>
-    & Readonly<{ readSettings: () => Settings }>) {
-    useSettings();
-    const { readSettings, ...detail } = props;
-    return <NewSessionFavoriteModelsDetail {...detail} settings={readSettings()} />;
+function NewSessionFavoriteModelsPickerDetail(props: Omit<NewSessionFavoriteModelsDetailProps, 'settings'>) {
+    const detail = props;
+    const settings = useAgentUiSettings({ agentIds: props.resolvedBackendEntries.map(entry => entry.agentId),
+        machineId: props.selectedMachineId, domain: 'runtime' });
+    return <NewSessionFavoriteModelsDetail {...detail} settings={settings} />;
 }
 
 function FavoriteModelsPickerIcon(props: Readonly<{ size?: number }>) {
@@ -53,13 +53,13 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
     compatibleBackendTargetKeys: ReadonlySet<string>;
     selectedBackendTargetKey: string;
     selectedModelId: string;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: NewSessionFavoriteModelsDetailProps['selectedModelSelection'];
+    teamModels?: NewSessionFavoriteModelsDetailProps['teamModels'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
     capabilityServerId: string;
     projectionCurrent: boolean;
     selectedPath: string | null;
-    readSettings: () => Settings;
     refreshProbe?: OptionPickerProbeState | null;
     onSelectFavoriteModel: (
         entry: ResolvedBackendCatalogEntry,
@@ -73,6 +73,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
         valueId: string,
     ) => void;
     onToggleFavoriteModel: (entry: ResolvedBackendCatalogEntry, model: FavoriteModelTogglePayload) => void;
+    onUpdateFavoriteModelReasoningEffort?: NewSessionFavoriteModelsDetailProps['onUpdateFavoriteModelReasoningEffort'];
     onRemoveFavoriteModelSelection?: (favorite: FavoriteModelSelectionV1) => void;
     onRememberAgentPickerView?: (view: NewSessionAgentPickerViewV1) => void;
 }>): AgentInputChipPickerOption | null {
@@ -97,6 +98,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
         id: FAVORITE_MODELS_AGENT_PICKER_OPTION_ID,
         label: t('profiles.groups.favorites'),
         icon: <FavoriteModelsPickerIcon />,
+        view: true,
         closeOnSelectImmediate: false,
         deferRenderDetailContent: true,
         deferredDetailContentCacheKey: [
@@ -116,18 +118,23 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
                 selectedBackendTargetKey={params.selectedBackendTargetKey}
                 selectedModelId={params.selectedModelId}
                 selectedModelSelection={params.selectedModelSelection}
+                teamModels={params.teamModels ? { ...params.teamModels, onSelectTeamCredentialModel: async (selection) => {
+                    const result = await params.teamModels?.onSelectTeamCredentialModel?.(selection);
+                    if (result !== false) deferAgentInputPopoverClose(onRequestClose);
+                    return result;
+                } } : undefined}
                 selectedConfigOverrides={params.selectedConfigOverrides}
                 selectedMachineId={params.selectedMachineId}
                 capabilityServerId={params.capabilityServerId}
                 projectionCurrent={params.projectionCurrent}
                 cwd={params.selectedPath}
-                readSettings={params.readSettings}
                 refreshProbe={params.refreshProbe ?? null}
                 onSelectFavoriteModel={(entry, modelSelection, configOverrides) => {
                     params.onSelectFavoriteModel(entry, modelSelection, configOverrides);
                     deferAgentInputPopoverClose(onRequestClose);
                 }}
                 onSelectFavoriteModelOptionValue={params.onSelectFavoriteModelOptionValue}
+                onUpdateFavoriteModelReasoningEffort={params.onUpdateFavoriteModelReasoningEffort}
                 onToggleFavoriteModel={params.onToggleFavoriteModel}
                 onRemoveFavoriteModelSelection={params.onRemoveFavoriteModelSelection}
             />

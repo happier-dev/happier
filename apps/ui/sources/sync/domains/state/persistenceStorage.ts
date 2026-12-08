@@ -1,5 +1,14 @@
+import { Platform } from 'react-native';
 import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
+
+export { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
+
+export function usesVolatileBrowserStorage(): boolean {
+    return isDemoRuntimeInstalled() || isEmbedWindowContext();
+}
 
 type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'delete' | 'getAllKeys' | 'clearAll'>;
 
@@ -14,6 +23,11 @@ export function subscribePersistenceStorageCleared(listener: () => void): () => 
 
 export function clearPersistenceStorage(): void {
     getPersistenceStorage().clearAll();
+    publishPersistenceStorageCleared();
+}
+
+/** The adapter (including a native boundary reset) must be cleared before publishing this fact. */
+export function publishPersistenceStorageCleared(): void {
     for (const listener of clearedListeners) listener();
 }
 
@@ -28,6 +42,31 @@ function createMemoryStorage(): PersistenceStorage {
         delete: (key) => { values.delete(key); },
         getAllKeys: () => Array.from(values.keys()),
         clearAll: () => { values.clear(); },
+    };
+}
+
+function measureNativeStorage(storage: MMKV): PersistenceStorage {
+    return {
+        set(key, value) {
+            if (!syncPerformanceTelemetry.isEnabled()) return storage.set(key, value);
+            const startedAt = performance.now();
+            storage.set(key, value);
+            syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.write', performance.now() - startedAt, {
+                ...(typeof value === 'string' ? { codeUnits: value.length } : {}),
+            });
+        },
+        getString(key) {
+            if (!syncPerformanceTelemetry.isEnabled()) return storage.getString(key);
+            const startedAt = performance.now();
+            const value = storage.getString(key);
+            syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.read', performance.now() - startedAt, {
+                codeUnits: value?.length ?? 0,
+            });
+            return value;
+        },
+        delete: (key) => storage.delete(key),
+        getAllKeys: () => storage.getAllKeys(),
+        clearAll: () => storage.clearAll(),
     };
 }
 
@@ -58,15 +97,18 @@ export function getPersistenceStorageId(): string {
     return buildScopedStorageId('default', isWebRuntime() ? null : readScopedStorageScopeFromEnv());
 }
 
+export { getPersistenceStorageWebKey } from './persistenceStorageKeys';
+
 export function getPersistenceStorage(): PersistenceStorage {
     if (persistedStorage) return persistedStorage;
-    if (isEmbedWindowContext()) {
+    if (usesVolatileBrowserStorage()) {
         persistedStorage = createMemoryStorage();
         return persistedStorage;
     }
     // Keep storage-scope bootstrap local here to avoid import-cycle TDZ hazards during Sync initialization.
     const storageScope = isWebRuntime() ? null : readScopedStorageScopeFromEnv();
-    persistedStorage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
+    const storage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
+    persistedStorage = Platform.OS === 'web' ? storage : measureNativeStorage(storage);
     return persistedStorage;
 }
 

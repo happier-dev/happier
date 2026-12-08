@@ -1,6 +1,8 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../marketplace/pluginUpdatePolicyV1.js';
+import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
+import { PluginContentNotImportedV1Schema, PluginGitCatalogPointerV1Schema, PluginGitCommitV1Schema, PluginGitSourceV1Schema } from '../plugins/sourceSpecV1.js';
 
 /** Development lifecycle facts have one wire owner for daemon, Actions and Settings. */
 export const PluginDevelopmentPhaseV1Schema = lazyZodSchema(() => z.enum([
@@ -21,7 +23,7 @@ export const PluginDevelopmentStatusV1Schema = lazyZodSchema(() => z.readonly(z.
     phase: PluginDevelopmentPhaseV1Schema,
     occurrenceId: z.optional(z.string().check(z.minLength(1))),
     uiArtifactDigest: z.optional(z.string().check(z.minLength(1))),
-    diagnostic: z.optional(z.readonly(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()) }))),
+    diagnostic: z.optional(z.readonly(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()), details: z.optional(PluginJsonValueV2Schema) }))),
   })))),
 })));
 export type PluginDevelopmentStatusV1 = z.infer<typeof PluginDevelopmentStatusV1Schema>;
@@ -32,6 +34,7 @@ export const PluginDevelopmentControlResultV1Schema = lazyZodSchema(() => z.disc
   z.strictObject({ kind: z.literal('trustRequired'), projectRoot: z.string().check(z.minLength(1)), pluginRoot: z.string().check(z.minLength(1)),
     status: PluginDevelopmentStatusV1Schema }),
   z.strictObject({ kind: z.literal('failed'), code: z.string().check(z.minLength(1)), message: z.string(),
+    details: z.optional(PluginJsonValueV2Schema),
     status: PluginDevelopmentStatusV1Schema }),
 ]));
 export type PluginDevelopmentControlResultV1 = z.infer<typeof PluginDevelopmentControlResultV1Schema>;
@@ -42,6 +45,7 @@ const DiagnosticSchema = lazyZodSchema(() => z.readonly(z.object({
 const DistributionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('npm'), registryOrigin: z.string(), registryProfileId: z.optional(z.string()), packageName: z.string() }),
   z.object({ kind: z.literal('localPath'), canonicalPath: z.string() }),
+  z.object({ ...PluginGitSourceV1Schema.shape, kind: z.literal('git'), catalog: z.optional(PluginGitCatalogPointerV1Schema) }),
   z.object({ kind: z.literal('archive'), source: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('localFile'), canonicalPath: z.string() }),
     z.object({ kind: z.literal('remoteUrl'), canonicalUrl: z.string() }),
@@ -52,10 +56,14 @@ const DistributionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
 export const InstalledPluginCapabilityEntryV1Schema = lazyZodSchema(() => z.readonly(z.object({
   pluginId: z.string(), desiredGeneration: z.optional(z.nullable(z.string())), appliedGeneration: z.optional(z.nullable(z.string())),
   admittedIntegrity: z.optional(z.nullable(z.string())), title: z.string(), description: z.nullable(z.string()),
-  version: z.string(), enabled: z.boolean(), rollbackAvailability: z.optional(z.enum(['available', 'unavailable'])),
+  version: z.string(), enabled: z.boolean(),
+  accountEnabled: z.optional(z.boolean()), machineEnabled: z.optional(z.boolean()),
+  rollbackAvailability: z.optional(z.enum(['available', 'unavailable'])),
   source: z.readonly(z.object({
     kind: z.string(), locator: z.string(), devWatch: z.optional(z.boolean()), trustPolicy: z.optional(z.string()),
     installPolicy: z.optional(z.string()), resolvedPath: z.optional(z.string()),
+    subdirectory: PluginGitSourceV1Schema.shape.subdirectory, resolvedCommit: z.optional(PluginGitCommitV1Schema),
+    notImported: z.optional(PluginContentNotImportedV1Schema),
   })),
   install: z.readonly(z.object({
     mode: z.string(), manifestVersion: z.string(), installedPath: z.optional(z.nullable(z.string())),

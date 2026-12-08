@@ -1,8 +1,9 @@
 import type {
-    PluginHostedWebBridgeEnvelopeV1,
+    PluginHostedWebBridgeEnvelopeV1} from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+import type {
     PluginHostedWebSecurityPolicyV1,
-} from '@happier-dev/protocol';
-import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/ui/hostedWebSecurity';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -38,10 +39,68 @@ function createHostedPluginSecurityPolicy(
 }
 
 describe('HostedPluginTarget web', () => {
+    it.each([
+        [undefined, 'allow-scripts'],
+        [true, 'allow-scripts allow-downloads'],
+    ] as const)('passes the bundle sandbox to the guest iframe engine (pluginAuthored=%s)', async (pluginAuthored, sandbox) => {
+        const screen = await renderScreen(
+            <HostedPluginTarget
+                title="Inline plugin"
+                bundle={artifactHtmlBundleFromBodyV1('<button>Export</button>')}
+                pluginAuthored={pluginAuthored}
+                testID="inline-plugin"
+            />,
+        );
+
+        expect(screen.findByType(WebIframeEngine).props.sandbox).toBe(sandbox);
+    });
+
+    it('selects the generated profile from the host identity and never falls back without it', async () => {
+        await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+        const bundle = artifactHtmlBundleFromBodyV1('<p>Verified generated content</p>');
+        const bootstrapConfig = {
+            identity: { instanceId: 'generated-instance', mountNonce: 'generated-mount-nonce' },
+            frameOrigin: 'null',
+            hostOrigin: 'https://host.happier.test',
+        };
+        const render = (generatedArtifact: boolean, withIdentity = true) => (
+            <HostedPluginTarget
+                title="Generated plugin"
+                bundle={bundle}
+                generatedArtifact={generatedArtifact}
+                {...(withIdentity ? { bootstrapConfig } : {})}
+                testID="generated-plugin"
+            />
+        );
+        const screen = await renderScreen(render(false));
+        await vi.waitFor(() => expect(screen.findByType(WebIframeEngine).props.html).toContain("script-src 'unsafe-inline' data:"));
+
+        await screen.update(render(true));
+        await vi.waitFor(() => {
+            const document = String(screen.findByType(WebIframeEngine).props.html);
+            const policies = [...document.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/gu)].map(match => match[1]);
+            expect(policies).toHaveLength(2);
+            expect(policies[0]).toContain("script-src 'nonce-generated-mount-nonce'");
+            expect(policies[0]).not.toMatch(/unsafe-inline|unsafe-eval/u);
+            // Both policies must permit a request: the URL ceiling cannot
+            // override the nonce policy's refusal of authored inline code.
+            expect(policies[1]).toContain("script-src 'unsafe-inline' data:");
+            expect(policies[1]).not.toMatch(/nonce-|https:|unsafe-eval/u);
+        });
+        expect(screen.findByType(WebIframeEngine).props.sandbox).toBe('allow-scripts');
+        const document = screen.findByType(WebIframeEngine).props.html;
+        await screen.update(render(true));
+        expect(screen.findByType(WebIframeEngine).props.html).toBe(document);
+
+        await screen.update(render(true, false));
+        expect(screen.findAllByType(WebIframeEngine)).toHaveLength(0);
+        expect(screen.findAllByType('iframe')).toHaveLength(0);
+    });
+
     it('retains prepared document bytes across equivalent inputs and replaces real bootstrap, policy, and body changes', async () => {
-        // Resolve the real lazy SDK support before the render-readiness assertion;
+        // Resolve the real lazy guest bootstrap before the render-readiness assertion;
         // source transformation belongs to the test setup, not a guest deadline.
-        await import('@happier-dev/plugin-sdk/host/ui');
+        await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
         const render = (nonce: string, origin: string, body: string) => (
             <HostedPluginTarget
                 title="Inline plugin"
@@ -151,8 +210,8 @@ describe('HostedPluginTarget web', () => {
 
         const iframe = screen.findByType('iframe');
         expect(typeof iframe.props.csp).toBe('string');
-        expect(iframe.props.csp).toContain("default-src 'none'");
-        expect(iframe.props.csp).toContain("script-src 'self'");
+        expect(iframe.props.csp).not.toContain("default-src");
+        expect(iframe.props.csp).not.toContain("script-src");
         // No readable host document origin in this environment, so the ancestor
         // fails closed rather than being widened.
         expect(iframe.props.csp).toContain("frame-ancestors 'none'");
@@ -240,7 +299,7 @@ describe('HostedPluginTarget web', () => {
         expect(screen.findAllByType('iframe')).toHaveLength(0);
     });
 
-    it('clamps same-origin and top-navigation iframe privileges at the browser adapter layer', async () => {
+    it('keeps the addressable bridge origin and the plugin requested top navigation', async () => {
         const screen = await renderScreen(
             <HostedPluginTarget
                 title="Hosted plugin"
@@ -259,13 +318,7 @@ describe('HostedPluginTarget web', () => {
 
         const iframe = screen.findByType('iframe');
         expect(iframe.props.src).toBe('http://localhost:42135/plugin');
-        // The clamp that matters is still enforced — an author asking for top
-        // navigation without a declared navigation/callback origin does not get
-        // it, and popups stay off. The daemon's own loopback origin DOES get
-        // `allow-same-origin`, because the bridge cannot address an opaque
-        // origin in either direction (EU-8, proven in Chromium).
-        expect(iframe.props.sandbox).toBe('allow-scripts allow-same-origin');
-        expect(iframe.props.sandbox).not.toContain('allow-top-navigation');
+        expect(iframe.props.sandbox).toBe('allow-scripts allow-same-origin allow-top-navigation-by-user-activation');
         expect(iframe.props.sandbox).not.toContain('allow-popups');
         expect(iframe.props.referrerPolicy).toBe('no-referrer');
     });

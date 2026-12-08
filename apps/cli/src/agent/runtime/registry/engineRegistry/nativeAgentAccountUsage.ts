@@ -1,6 +1,8 @@
+import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from '../../../../daemon/connectedServices/accountUsage/acquiredSnapshot';
 import { normalizeConnectedAccountAccessTokenFingerprint } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageRecordKeyV1Schema, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { ConnectedAccountServiceKeyIngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedAccountServiceKey, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -52,7 +54,7 @@ type RecordedSnapshotResult = Extract<
 >;
 type SnapshotRequest = Readonly<{
     sessionId: string;
-    snapshot: ProviderAccountUsageSnapshotV1;
+    snapshot: AcquiredProviderAccountUsageSnapshot;
     source?: ConnectedServiceUsageSourceV1 | null;
     deriveCredentialFingerprintFromSource?: true;
     sourceProviderAccountId?: string;
@@ -120,12 +122,13 @@ function snapshotPendingKey(request: SnapshotRequest): string {
 }
 
 export function createNativeAgentAccountUsageService(params: Readonly<{
+    pluginId?: string;
     sessionId: string;
     session: Pick<ApiSessionClient, 'getMetadataSnapshot'>;
     signal: AbortSignal;
 }>): NativeAgentAccountUsageService {
     const pendingSnapshots = new Map<string, PendingSnapshot>();
-    let automaticRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let automaticRetryTimer: NodeJS.Timeout | null = null;
     let disposed = false;
 
     const clearAutomaticRetryTimer = (): void => {
@@ -182,6 +185,11 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
                 }
                 return { status: 'rejected' };
             }
+            // A completed intake refusal settles this observation. The next native
+            // observation can try again without treating the daemon as unreachable.
+            if (responseRecord?.errorCode === 'provider_account_usage_snapshot_intake_failed') {
+                return { status: 'rejected' };
+            }
             return responseRecord?.error
                 ? { status: 'unavailable' }
                 : { status: 'rejected' };
@@ -200,7 +208,7 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
         ) {
             return;
         }
-        automaticRetryTimer = setTimeout(() => {
+        automaticRetryTimer = setTimeout<[]>(() => {
             automaticRetryTimer = null;
             if (!disposed) void flushPendingSnapshots(undefined, { automatic: true });
         }, AUTOMATIC_RETRY_DELAY_MS);
@@ -257,7 +265,12 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
         env: Readonly<Record<string, string | undefined>> | null;
     }> | null => {
         if (!isRecord(value)) return null;
-        const serviceId = ConnectedAccountServiceKeyIngressSchema.safeParse(readTrimmedString(value.serviceId));
+        const address = readTrimmedString(value.serviceId);
+        const canonical = ConnectedAccountServiceKeyIngressSchema.safeParse(address);
+        const serviceId = canonical.success || !address || !params.pluginId ? canonical
+            : ConnectedAccountServiceKeyIngressSchema.safeParse(buildQualifiedPluginContributionKey(
+                qualifyPluginContributionReferenceV1(address, params.pluginId),
+            ));
         if (!serviceId.success) return null;
         const serializedSelection = isRecord(value.env)
             ? readTrimmedString(value.env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY])
@@ -332,6 +345,7 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
             input: Parameters<NativeAgentAccountUsageService['recordSnapshot']>[0],
             options?: Parameters<NativeAgentAccountUsageService['recordSnapshot']>[1],
         ): Promise<Awaited<ReturnType<NativeAgentAccountUsageService['recordSnapshot']>>> {
+            const acquiredAtMs = Date.now();
             throwIfAborted(options?.signal, 'Provider account usage recording aborted');
             params.signal.throwIfAborted();
             const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
@@ -367,7 +381,7 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
             }
             const pendingSnapshot: SnapshotRequest = {
                 sessionId: params.sessionId,
-                snapshot: parsed,
+                snapshot: normalizeAcquiredProviderAccountUsageSnapshot(parsed, { kind: 'acquired', acquiredAtMs }),
                 ...(resolvedSource?.connectedServiceSource
                     ? {
                         source: resolvedSource.connectedServiceSource,

@@ -1,6 +1,6 @@
 import { SecretStringV1Schema } from '../../../crypto/settingsSecretStringSchemasV1.js';
 import type { VoiceProviderSettingsJsonValueV1 } from '../../realtime/providerSettings.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
 
 import { VoiceLocalDirectSchema } from '../localDirect.js';
@@ -136,10 +136,17 @@ const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.free
 });
 
 const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
-  defaultLegacyConfig: VoiceLocalConversationSchema.parse({}),
+  defaultLegacyConfig: VoiceLocalConversationSchema.parse({ agent: { permissionIntent: 'read-only' } }),
   legacyDefaultSelection: false,
   migrateLegacy(config) {
-    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(normalizeLegacyLocalConversationInput(config));
+    const normalized = normalizeLegacyLocalConversationInput(config);
+    if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return null;
+    const agent: unknown = Reflect.get(normalized, 'agent');
+    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse({
+      ...normalized,
+      // Released 0.2 defaulted to read_only when the choice was absent.
+      agent: { permissionIntent: 'read-only', ...(agent && typeof agent === 'object' ? agent : {}) },
+    });
     if (!parsed.success) return null;
     return Object.freeze({
       config: stripLegacyLocalConversationOwnership(parsed.data),
@@ -180,7 +187,8 @@ const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Objec
       ...migrated.data,
       stt: mergedSpeech.stt,
       tts: mergedSpeech.tts,
-      agent: { ...migrated.data.agent, providerChat: current.data.agent.providerChat },
+      // A predecessor cannot clear optional choices absent from its schema.
+      agent: { ...current.data.agent, ...migrated.data.agent, providerChat: current.data.agent.providerChat },
     }));
   },
 });

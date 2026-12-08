@@ -18,6 +18,7 @@ import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
@@ -54,7 +55,7 @@ function createQrPairingMaterial() {
 let localHomeServerIdentityId = "";
 
 function createPresentUserToken(accountId: string): Promise<string> {
-    return auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+    return auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 }
 
 function createV2RequestPayload(input: {
@@ -216,9 +217,9 @@ describe("authRoutes (pairing auth) (integration)", () => {
         const [presentUserToken, otherPresentUserToken, directoryToken, terminalToken, apiToken] = await Promise.all([
             createPresentUserToken(owner.id),
             createPresentUserToken(other.id),
-            auth.createToken(owner.id, undefined, { kind: "account_directory", authority: "present_user" }),
-            auth.createToken(owner.id, { session: "pairing-admission-terminal" }, { kind: "terminal", authority: "account_automation" }),
-            auth.createApiToken({ accountId: owner.id, tokenId: crypto.randomUUID(), label: "Pairing admission PAT" }),
+            auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
+            auth.createToken(owner.id, { session: "pairing-admission-terminal" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
+            auth.createApiToken({ accountId: owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Pairing admission PAT") }),
         ]);
         const restrictedTokens = [directoryToken, terminalToken, apiToken.token];
         const app = createTestApp();
@@ -901,9 +902,9 @@ describe("authRoutes (pairing auth) (integration)", () => {
         });
         expect(unauthenticated.statusCode).toBe(401);
         const [directoryToken, terminalToken, apiToken] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account_directory", authority: "present_user" }),
-            auth.createToken(account.id, { session: "reverse-start-terminal" }, { kind: "terminal", authority: "account_automation" }),
-            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Reverse start PAT" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
+            auth.createToken(account.id, { session: "reverse-start-terminal" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
+            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Reverse start PAT") }),
         ]);
         for (const restricted of [directoryToken, terminalToken, apiToken.token]) {
             const response = await app.inject({

@@ -55,7 +55,8 @@ export function installChatListHarnessCommonModuleMocks(
         return createChatListHarnessReactNativeMock();
     });
 
-    vi.mock('@/utils/platform/responsive', () => ({
+    vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/utils/platform/responsive')>(),
         useHeaderHeight: () => 0,
     }));
 
@@ -70,6 +71,10 @@ export function installChatListHarnessCommonModuleMocks(
                 subscribeChatListHarnessSessionScreenFocus,
                 () => chatListHarnessState.sessionScreenIsFocused !== false,
             ),
+            useSessionScreenFocusSignal: () => React.useMemo(() => ({
+                get: () => chatListHarnessState.sessionScreenIsFocused !== false,
+                subscribe: subscribeChatListHarnessSessionScreenFocus,
+            }), []),
         };
     });
 
@@ -86,6 +91,8 @@ export function installChatListHarnessCommonModuleMocks(
     vi.mock('react-native-safe-area-context', () => ({
         initialWindowMetrics: null,
         useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+        // No provider here: the optional-insets owner falls back to its own zero context.
+        SafeAreaInsetsContext: undefined,
     }));
 
     vi.mock('@react-native-masked-view/masked-view', async () => {

@@ -1,24 +1,40 @@
 import { randomUUID } from "node:crypto";
+import { ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
+import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { projectExternalActionPendingResetStartEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { type SocketRpcContinuationReturnV1, ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExternalActionApprovalDecisionEnvelopeAdmissionV1,
+    projectExternalActionPresetPreparationEnvelopeAdmissionV1,
+    projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, projectExternalActionDeploymentNativeEnvelopeAdmissionV1,
+    projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1, projectExternalActionDeploymentLinkEnvelopeReplacementV1,
+    projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
+    projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
+    projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Server } from "socket.io";
 
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { auth, ApiTokenOperationError, type ExternalActionGrantEvaluationContext, type ExternalActionExecutionAuthorizationMintInput } from "@/app/auth/auth";
 import { admitManagedAcquire, ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
-import { ManagedMachineError, sameManagedInput } from '@/app/machines/managed/managedRows';
-import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
-    hasCurrentExternalActionSessionSource, isExternalActionAuthorizationBoundToEnvelope,
+import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSource,
     projectExternalActionBoundPrincipal, isOriginalAccountHandoffAction,
-    readCurrentExternalActionHandoffBindingInTx } from '@/app/auth/externalActionExecutionAuthorization';
-import { readMachineScopedSocketIdentity } from "@/app/machines/machineDaemonPresence";
+    readCurrentExternalActionHandoffBindingInTx,
+    resolveExternalActionExecutionMachineAdmissionInTx, readAdmittedFiniteOperationPrincipal,
+    projectExternalActionMachineAdmissionRefusalCause,
+    projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import {
     readSessionPublisherAuthorityProjection,
@@ -28,17 +44,25 @@ import {
 import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionHandoffMachineFromRow,
+    projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import type { MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
+import { readManagedGuestActivityPublicationRowInTx } from '@/app/machines/managed/managedGuestActivity';
 import { log } from '@/utils/logging/log';
+import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireAdmission,
+    readExternalActionManagedControlAdmission, readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
-import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
+import { readDatabaseErrorCode } from '@/storage/transactionErrors';
+import { ExternalActionSubmittedUnknownCauseV1Schema, type ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
-import { readVerifiedMachineSocketInstallationIdFromSocketData } from "./machineSocketInstallationProof";
-import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
+import type { RpcAckResponseEmitter } from "./rpc/_types";
 import { readSocketRoomSnapshot } from './socketRoomDiscovery';
 
 /**
@@ -54,10 +78,15 @@ export { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 };
  * requested relay.
  */
 export type ExternalActionPlacementErrorCode =
+    | ReturnType<typeof ClientActionRpcFailureCodeV1Schema.parse>
     | "credential_scope_denied"
+    | "source_access_denied"
+    | "source_changed"
     | "target_required"
     | "target_not_local"
     | "target_unavailable"
+    | "preset_limit_reached"
+    | "action_not_admitted"
     | "database_transaction_conflict_exhausted"
     | "database_transaction_timeout"
     | "database_connection_unavailable"
@@ -66,20 +95,40 @@ export type ExternalActionPlacementErrorCode =
 
 export type ExternalActionDaemonDispatchResult =
     | ParsedExternalActionDaemonDispatchResult
-    | Readonly<{ kind: "submitted_unknown" }>
-    | Readonly<{ kind: "placement_error"; code: ExternalActionPlacementErrorCode; managedAdmission?: Readonly<{ managedId: string }> }>;
+    | Readonly<{ kind: "submitted_unknown"; cause: ExternalActionSubmittedUnknownCauseV1 }>
+    | Readonly<{ kind: "placement_error"; code: ExternalActionPlacementErrorCode; managedAdmission?: Readonly<{ managedId: string }>;
+        credentialScopeDiagnostic?: ExternalActionCredentialScopeDiagnosticV1;
+        failureCause?: ActionFailureCauseV1;
+        machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1 }>;
+
+type ExternalActionDispatchMachineAdmission = SocketRpcMachineAdmissionContextV1
+    & import('@/app/auth/externalActionManagedAdmission').ManagedActionMachineAdmissionFacts
+    & Pick<Extract<MachineAdmission, { kind: 'admitted' }>, 'disconnectedDiagnostic'>;
 
 export type ExternalActionDaemonDispatcher = (
     request: Readonly<{
         actionId: ExternalActionActionIdV1;
         envelope: ExternalActionRequestEnvelope;
         principal: ExternalActionServerPrincipalV1;
+        /** The Account front door's receiver hint for a linked Session. */
+        linkedSessionMachineId?: string;
         managedContinuation?: ExternalActionExecutionAuthorizationBindingV1['managedContinuation'];
         sessionActionSource?: ExternalActionExecutionAuthorizationBindingV1['sessionActionSource'];
-        /** The authenticated front door's exact already-admitted root. */
-        executionAuthorization?: ExternalActionExecutionAuthorizationV1;
+        workflowAdmission?: WorkflowExternalActionAdmission;
+        managedCreationAdmission?: import('@/app/auth/externalActionManagedAdmission').ManagedCreationChildAdmission;
+    }> & (Readonly<{
+        /** The authenticated front door's exact root, with its receiving installation and verified credential evidence. */
+        executionAuthorization: ExternalActionExecutionAuthorizationV1;
+        admittedMachine: ExternalActionDispatchMachineAdmission;
+        admittedAuthenticationEvidence?: readonly import('@happier-dev/protocol/auth/authToken').AuthTokenAuthenticationEvidenceV1[];
+    }> | Readonly<{ executionAuthorization?: undefined; admittedMachine?: undefined; admittedAuthenticationEvidence?: undefined }>),
+    options?: Readonly<{
+        signal?: AbortSignal;
+        continuation?: Readonly<{
+            returnTo: SocketRpcContinuationReturnV1;
+            cancellation: NonNullable<Parameters<typeof forwardRpcCall>[0]['cancellation']>;
+        }>;
     }>,
-    options?: Readonly<{ signal?: AbortSignal }>,
 ) => Promise<ExternalActionDaemonDispatchResult>;
 
 export type ExternalActionForwardRpcCall = typeof forwardRpcCall;
@@ -87,7 +136,10 @@ export type ExternalActionForwardRpcCall = typeof forwardRpcCall;
 type MachineResolution =
     | "available"
     | "not_owned"
+    /** A grant holder's refusal; the admission owner decided its cause may be shown. */
+    | Readonly<{ kind: 'not_owned'; failureCause: ActionFailureCauseV1 }>
     | "unavailable"
+    | Readonly<{ kind: 'unavailable'; diagnostic: MachineAvailabilityDiagnosticV1 }>
     | "external_action_update_required"
     | "session_input_update_required";
 
@@ -96,12 +148,18 @@ type ResolveMachine = (params: Readonly<{
     machineId: string;
     actionId?: ExternalActionActionIdV1;
     handoffAdmission?: ExternalActionRequestEnvelope['handoffAdmission'] | ExternalActionExecutionAuthorizationBindingV1['handoffAdmission'];
-    expectedCustodianAccountId?: string;
-    expectedInstallationId?: string;
+    executionBinding?: ExternalActionExecutionAuthorizationBindingV1;
+    workflowAdmission?: WorkflowExternalActionAdmission;
+    managedCreationAdmission?: import('@/app/auth/externalActionManagedAdmission').ManagedCreationChildAdmission;
+    capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
+    envelope?: ExternalActionRequestEnvelope;
     requiredExternalActionExecutionAuthorization?: true;
     requiredSessionInputAdmissionProtocolVersion?: 2;
-    requireOnline?: boolean;
-}>) => Promise<MachineResolution>;
+    /** Delivery of a root this dispatch already admitted and minted: prove only its exact installation. */
+    admittedDelivery?: true;
+    /** Retain only the canonical admission produced by this successful resolution. */
+    onAdmission?: (admission: ExternalActionDispatchMachineAdmission) => void;
+} & Partial<MachineOperationRequesterContext>>) => Promise<MachineResolution>;
 
 type ResolveSessionMachine = (params: Readonly<{
     accountId: string;
@@ -123,13 +181,13 @@ type SocketDataCarrier = Readonly<{ data?: unknown }>;
 type DispatchPhase =
     | 'session_publishers'
     | 'publisher_currentness'
-    | 'principal_currentness'
     | 'target_currentness'
     | 'pending_reset_admission'
     | 'session_machine_resolution'
     | 'managed_finite_wake'
     | 'machine_resolution'
     | 'execution_authorization'
+    | 'managed_refusal_settlement'
     | 'daemon_cancel'
     | 'daemon_forward';
 
@@ -153,6 +211,7 @@ type PlacementRefusalBranch =
     | 'session_source_stale'
     | 'daemon_forward_not_ok'
     | 'daemon_response_unparsable'
+    | 'daemon_authorization_refused'
     | 'phase_exception';
 
 interface DispatchPhaseFailure {
@@ -160,8 +219,12 @@ interface DispatchPhaseFailure {
     readonly phase: DispatchPhase;
     readonly errorClass: 'TypeError' | 'RangeError' | 'SyntaxError' | 'Error' | 'UnknownError';
     readonly message: 'Unexpected phase failure (details redacted)';
-    readonly credentialScopeDenied: boolean;
+    readonly authorizationRefusalCode: Extract<ApiTokenOperationError['code'], 'credential_scope_denied' | 'source_access_denied' | 'source_changed'> | null;
+    readonly grantReason: ApiTokenGrantDenialReasonV1 | null;
     readonly databaseErrorCode: ReturnType<typeof readDatabaseErrorCode>;
+    /** The mint's own typed refusal that its placement target is gone (retryable), kept over the generic code. */
+    readonly targetUnavailable: boolean;
+    readonly failureCause?: ActionFailureCauseV1;
 }
 
 type DispatchPhaseResult<T> = Readonly<{ kind: 'ready'; value: T }> | DispatchPhaseFailure;
@@ -173,7 +236,8 @@ function emitDispatchPhaseWitness(
         message: 'invalid_encrypted_envelope' | 'External Action placement refused';
     }>,
     machineId?: string,
-    context: Readonly<{ requestId?: string; refusalBranch: PlacementRefusalBranch | 'daemon_envelope_rejected'; availability?: MachineResolution }> = {
+    context: Readonly<{ requestId?: string; refusalBranch: PlacementRefusalBranch | 'daemon_envelope_rejected'; availability?: MachineResolution;
+        actionId?: string; relayCode?: string; refusalCode?: ManagedMachineError['code'] | ApiTokenOperationError['code'] }> = {
         refusalBranch: 'phase_exception',
     },
 ): void {
@@ -181,6 +245,9 @@ function emitDispatchPhaseWitness(
         log({ module: 'external-action-dispatch', level: 'warn', phase: failure.phase,
             errorClass: failure.errorClass, message: failure.message,
             refusalBranch: context.refusalBranch,
+            ...(context.actionId === undefined ? {} : { actionId: context.actionId }),
+            ...(context.relayCode === undefined ? {} : { relayCode: context.relayCode }),
+            ...(context.refusalCode === undefined ? {} : { refusalCode: context.refusalCode }),
             ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
             ...(context.availability === undefined ? {} : { availability: context.availability }),
             ...(machineId === undefined ? {} : { machineId }) }, '[external-action-phase]');
@@ -198,14 +265,21 @@ function recordDispatchPhaseFailure(
     // Error names, messages, causes and Zod issues can contain Action content,
     // credentials or Account identifiers. Classify builtins without reading them.
     let errorClass: DispatchPhaseFailure['errorClass'] = 'UnknownError';
-    let credentialScopeDenied = false;
+    let authorizationRefusalCode: DispatchPhaseFailure['authorizationRefusalCode'] = null;
+    let grantReason: ApiTokenGrantDenialReasonV1 | null = null;
     let databaseErrorCode: DispatchPhaseFailure['databaseErrorCode'] = null;
+    let targetUnavailable = false;
     try {
         errorClass = error instanceof TypeError ? 'TypeError'
             : error instanceof RangeError ? 'RangeError'
                 : error instanceof SyntaxError ? 'SyntaxError'
                     : error instanceof Error ? 'Error' : 'UnknownError';
-        credentialScopeDenied = error instanceof ApiTokenOperationError && error.code === 'credential_scope_denied';
+        if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied'
+            || error.code === 'source_access_denied' || error.code === 'source_changed')) {
+            authorizationRefusalCode = error.code;
+            grantReason = error.grantReason ?? null;
+        }
+        targetUnavailable = error instanceof ApiTokenOperationError && error.code === 'target_unavailable';
         databaseErrorCode = readDatabaseErrorCode(error);
     } catch {
         // A thrown Proxy or accessor is untrusted too; retain only the phase.
@@ -213,8 +287,11 @@ function recordDispatchPhaseFailure(
     const failure: DispatchPhaseFailure = {
         kind: 'failed', phase, errorClass,
         message: 'Unexpected phase failure (details redacted)',
-        credentialScopeDenied,
+        authorizationRefusalCode,
+        grantReason,
         databaseErrorCode,
+        targetUnavailable,
+        ...(phase === 'execution_authorization' ? { failureCause: projectActionFailureCauseV1(error, phase) } : {}),
     };
     return failure;
 }
@@ -233,7 +310,8 @@ async function runDispatchPhase<T>(
 }
 
 function projectDispatchPhaseFailureCode(failure: DispatchPhaseFailure): ExternalActionPlacementErrorCode {
-    return failure.databaseErrorCode ?? 'target_unavailable';
+    return failure.authorizationRefusalCode ?? failure.databaseErrorCode ?? (failure.phase === 'execution_authorization' && !failure.targetUnavailable
+        ? 'action_not_admitted' : 'target_unavailable');
 }
 
 function createPlacementError(input: Readonly<{
@@ -241,9 +319,15 @@ function createPlacementError(input: Readonly<{
     refusalBranch: PlacementRefusalBranch;
     requestId: string | undefined;
     machineId?: string;
+    actionId?: string;
+    relayCode?: string;
     availability?: MachineResolution;
     phaseFailure?: DispatchPhaseFailure;
+    failureCause?: ActionFailureCauseV1;
+    refusalCode?: ManagedMachineError['code'] | ApiTokenOperationError['code'];
     managedAdmission?: Readonly<{ managedId: string }>;
+    credentialScopeDiagnostic?: ExternalActionCredentialScopeDiagnosticV1;
+    machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1;
 }>): Extract<ExternalActionDaemonDispatchResult, { kind: 'placement_error' }> {
     emitDispatchPhaseWitness(input.phaseFailure ?? {
         phase: 'placement_refusal',
@@ -251,13 +335,24 @@ function createPlacementError(input: Readonly<{
         message: 'External Action placement refused',
     }, input.machineId, {
         refusalBranch: input.refusalBranch,
+        ...(input.actionId === undefined ? {} : { actionId: input.actionId }),
+        ...(input.relayCode === undefined ? {} : { relayCode: input.relayCode }),
+        ...(input.refusalCode === undefined ? {} : { refusalCode: input.refusalCode }),
         ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
         ...(input.availability === undefined ? {} : { availability: input.availability }),
     });
     return {
         kind: 'placement_error',
         code: input.code,
+        ...((input.phaseFailure?.failureCause ?? input.failureCause) === undefined ? {}
+            : { failureCause: input.phaseFailure?.failureCause ?? input.failureCause }),
         ...(input.managedAdmission === undefined ? {} : { managedAdmission: input.managedAdmission }),
+        ...(input.credentialScopeDiagnostic === undefined ? {} : {
+            credentialScopeDiagnostic: input.credentialScopeDiagnostic,
+        }),
+        ...(input.machineAvailabilityDiagnostic === undefined ? {} : {
+            machineAvailabilityDiagnostic: input.machineAvailabilityDiagnostic,
+        }),
     };
 }
 
@@ -288,29 +383,32 @@ function parseDaemonResponse(
     return result;
 }
 
-async function resolveMachineFromServer(params: Readonly<{
-    accountId: string;
-    machineId: string;
-    actionId?: ExternalActionActionIdV1;
-    handoffAdmission?: ExternalActionRequestEnvelope['handoffAdmission'] | ExternalActionExecutionAuthorizationBindingV1['handoffAdmission'];
-    expectedCustodianAccountId?: string;
-    expectedInstallationId?: string;
-    requiredExternalActionExecutionAuthorization?: true;
-    requiredSessionInputAdmissionProtocolVersion?: 2;
-    requireOnline?: boolean;
-}>): Promise<MachineResolution> {
-    const machine = await db.machine.findUnique({
-        where: { id: params.machineId },
-        select: {
-            accountId: true,
-            kind: true,
-            installationId: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-        },
-    });
+async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): Promise<MachineResolution> {
+    let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+    const retainedHandoff = params.executionBinding?.handoffAdmission ? params.executionBinding : undefined;
+    // A root already admitted by Home keeps its role. Delivery rechecks the exact current
+    // installation and protocol capability from one row without re-admitting its grants.
+    const finiteRoot = params.executionBinding && params.actionId === params.executionBinding.actionId
+        && params.accountId === params.executionBinding.accountId && params.machineId === params.executionBinding.machineId
+        && (params.admittedDelivery || readAdmittedFiniteOperationPrincipal(params.executionBinding)) ? params.executionBinding : undefined;
+    const where = { id: params.machineId };
+    const dispatchSelect = {
+        accountId: true,
+        kind: true,
+        installationId: true,
+        revokedAt: true,
+        replacedByMachineId: true,
+        operationProtocolCapabilities: true,
+        operationProtocolCapabilitiesRevision: true,
+    } as const;
+    const admittedRow = retainedHandoff || finiteRoot
+        ? await db.machine.findUnique({
+            where, select: { ...dispatchSelect, ...ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT },
+        }).then(decodeMachineStoredContent)
+        : undefined;
+    const machine = admittedRow === undefined
+        ? await db.machine.findUnique({ where, select: dispatchSelect })
+        : admittedRow;
     if (!machine) return "not_owned";
     if (machine.kind === 'ephemeral_session_runner') {
         // Restricted Runners retain their incumbent credential/session owner;
@@ -319,22 +417,58 @@ async function resolveMachineFromServer(params: Readonly<{
     } else {
         // A handoff's Session/key owner qualifies both exact installations. The
         // unsigned private RPC policy remains custodian-only.
-        const handoff = params.handoffAdmission && params.actionId
+        const handoff = retainedHandoff?.handoffAdmission ?? (params.handoffAdmission && params.actionId
             && (isOriginalAccountHandoffAction(params.actionId) || params.actionId === 'session.spawn_new')
             ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: params.accountId,
-                handoffAdmission: params.handoffAdmission, requireSourceOnline: true }) : null;
+                callerAuthority: params.callerAuthority, sessionActionOrigin: params.sessionActionOrigin,
+                handoffAdmission: params.handoffAdmission }) : null);
         if (params.handoffAdmission && (!handoff
             || ![handoff.sourceMachineId, handoff.targetMachineId].includes(params.machineId)
             || machine.installationId !== (params.machineId === handoff.sourceMachineId
                 ? handoff.sourceInstallationId : handoff.targetInstallationId))) return 'not_owned';
-        const admission = await resolveMachineAdmission({ actorAccountId: params.accountId,
-            machineId: params.machineId, ...(handoff ? { requiredRole: 'use' as const } : { actionId: params.actionId }),
-            requireOnline: params.requireOnline ?? true });
-        if (admission.kind !== 'admitted') return admission.code === 'machine_unavailable' ? 'unavailable' : 'not_owned';
+        // An approval decision keeps the carrier role for its private replay effect.
+        const admittedRoot = finiteRoot && !retainedHandoff
+            ? projectAdmittedExternalActionMachineFromRow(admittedRow ?? null, finiteRoot, finiteRoot.machineId,
+                finiteRoot.installationId, params.capturedMachineAdmission) : null;
+        const admission = retainedHandoff
+            ? projectAdmittedExternalActionHandoffMachineFromRow(admittedRow ?? null, retainedHandoff, params.machineId,
+                params.capturedMachineAdmission)
+            : finiteRoot
+            ? admittedRoot && { ...admittedRoot, role: params.capturedMachineAdmission?.role ?? finiteRoot.admittedMachineRole ?? admittedRoot.role }
+            : handoff
+            ? await resolveMachineAdmission({ actorAccountId: params.accountId,
+                machineId: params.machineId, requiredRole: 'use',
+                callerAuthority: params.callerAuthority, sessionActionOrigin: params.sessionActionOrigin,
+                requireOnline: false })
+            : params.actionId
+                ? await resolveExternalActionExecutionMachineAdmissionInTx(db, {
+                    actorAccountId: params.accountId,
+                    machineId: params.machineId,
+                    actionId: params.actionId,
+                    carrier: 'home_relay',
+                    retainDisconnectedDiagnostic: true,
+                    callerAuthority: params.callerAuthority,
+                    sessionActionOrigin: params.sessionActionOrigin,
+                    executionBinding: params.executionBinding,
+                    workflowAdmission: params.workflowAdmission,
+                    managedCreationAdmission: params.managedCreationAdmission,
+                    capturedMachineAdmission: params.capturedMachineAdmission,
+                    envelope: params.envelope,
+                    requireOnline: false,
+                })
+                : await resolveMachineAdmission({ actorAccountId: params.accountId,
+                    machineId: params.machineId, callerAuthority: params.callerAuthority,
+                    sessionActionOrigin: params.sessionActionOrigin, requireOnline: false, retainDisconnectedDiagnostic: true });
+        if (!admission || admission.kind !== 'admitted') {
+            if (admission?.diagnostic) return { kind: 'unavailable', diagnostic: admission.diagnostic };
+            if (admission?.code === 'machine_unavailable') return 'unavailable';
+            const failureCause = admission && projectExternalActionMachineAdmissionRefusalCause(admission);
+            return failureCause ? { kind: 'not_owned', failureCause } : 'not_owned';
+        }
         if (admission.custodianAccountId !== machine.accountId || admission.installationId !== machine.installationId) return 'unavailable';
+        const { kind: _kind, ...context } = admission;
+        machineAdmission = context;
     }
-    if ((params.expectedCustodianAccountId !== undefined && machine.accountId !== params.expectedCustodianAccountId)
-        || (params.expectedInstallationId !== undefined && machine.installationId !== params.expectedInstallationId)) return 'unavailable';
     if (classifyMachineAvailabilityState(machine) !== "available") return "unavailable";
     const hasCurrentExternalActionAuthorization = typeof machine.operationProtocolCapabilitiesRevision === "number"
         && machine.operationProtocolCapabilitiesRevision >= 1
@@ -346,11 +480,12 @@ async function resolveMachineFromServer(params: Readonly<{
         params.requiredExternalActionExecutionAuthorization === true
         && !hasCurrentExternalActionAuthorization
     ) return "external_action_update_required";
-    if (params.requiredSessionInputAdmissionProtocolVersion === undefined) return "available";
-    return supportsMachineSessionInputAdmissionProtocolVersion(
+    if (params.requiredSessionInputAdmissionProtocolVersion !== undefined && !supportsMachineSessionInputAdmissionProtocolVersion(
         machine.operationProtocolCapabilities,
         params.requiredSessionInputAdmissionProtocolVersion,
-    ) ? "available" : "session_input_update_required";
+    )) return "session_input_update_required";
+    if (machineAdmission) params.onAdmission?.(machineAdmission);
+    return "available";
 }
 
 function requiresSessionInputAdmissionV2(request: Readonly<{
@@ -432,90 +567,6 @@ export async function resolveCurrentSessionMachineFromServer(params: Readonly<{
     return (await resolveCurrentSessionPublisherFromServer(params))?.machineId ?? null;
 }
 
-function isExactMachineDaemonTarget(
-    target: Pick<RpcAckResponseEmitter, "data">,
-    machineId: string,
-    installationId: string,
-): boolean {
-    const identity = readMachineScopedSocketIdentity(target.data);
-    return identity?.machineId === machineId
-        && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === installationId;
-}
-
-function createExactMachineDaemonGuard(params: Readonly<{
-    accountId: string;
-    machineId: string;
-    installationId: string;
-    actionId: ExternalActionActionIdV1;
-    custodianAccountId: string;
-    handoffAdmission?: ExternalActionExecutionAuthorizationBindingV1['handoffAdmission'];
-    sessionId?: string;
-    requiredExternalActionExecutionAuthorization?: true;
-    requiredSessionInputAdmissionProtocolVersion?: 2;
-    resolveMachine: ResolveMachine;
-    resolveSessionMachine: ResolveSessionMachine;
-    isOriginCurrent?: () => Promise<boolean>;
-}>): Readonly<{
-    targetGuard: RpcForwardTargetGuard;
-    readPhaseFailure: () => DispatchPhaseFailure | null;
-}> {
-    let phaseFailure: DispatchPhaseFailure | null = null;
-    const current = async (): Promise<boolean> => {
-        const result = await runDispatchPhase('target_currentness', params.machineId, async () => {
-            if (params.isOriginCurrent && !await params.isOriginCurrent()) return false;
-            if (await params.resolveMachine({
-                accountId: params.accountId,
-                machineId: params.machineId,
-                actionId: params.actionId,
-                ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
-                expectedCustodianAccountId: params.custodianAccountId,
-                expectedInstallationId: params.installationId,
-                ...(params.requiredExternalActionExecutionAuthorization === true
-                    ? { requiredExternalActionExecutionAuthorization: true as const }
-                    : {}),
-                ...(params.requiredSessionInputAdmissionProtocolVersion === undefined
-                    ? {}
-                    : { requiredSessionInputAdmissionProtocolVersion: params.requiredSessionInputAdmissionProtocolVersion }),
-            }) !== "available") {
-                return false;
-            }
-            if (params.sessionId === undefined) return true;
-            return await params.resolveSessionMachine({
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-            }) === params.machineId;
-        });
-        if (result.kind === 'failed') {
-            phaseFailure = result;
-            return false;
-        }
-        phaseFailure = null;
-        return result.value;
-    };
-    const exact = (target: Pick<RpcAckResponseEmitter, "data">): boolean => (
-        isExactMachineDaemonTarget(target, params.machineId, params.installationId)
-    );
-
-    return {
-        readPhaseFailure: () => phaseFailure,
-        targetGuard: {
-            filterTargets: async (targets) => {
-                if (!await current()) return [];
-                return targets.filter(exact);
-            },
-            runOperation: async ({ target, operation, readLatestTarget }) => {
-                if (!exact(target) || !await current()) return { status: "unavailable" };
-                const latestTarget = await readLatestTarget();
-                if (!latestTarget || !exact(latestTarget) || !await current()) {
-                    return { status: "unavailable" };
-                }
-                const value = await operation();
-                return { status: "current", value };
-            },
-        },
-    };
-}
-
 /**
  * The sole server-side relay for an external Action request. The server owns
  * credential provenance and exact daemon placement. For raw V1 targeted
@@ -555,7 +606,12 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     const getServerIdentityId = params.getServerIdentityId ?? getOrCreateServerIdentityId;
 
     return async (request, options = {}): Promise<ExternalActionDaemonDispatchResult> => {
-        const resolveTargetSessionMachine = request.actionId === 'session.message.send'
+        const requesterContext = {
+            callerAuthority: request.principal.authority,
+            ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin } : {}),
+        } satisfies MachineOperationRequesterContext;
+        const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(request.actionId, request.envelope);
+        const resolveTargetSessionMachine = request.actionId === 'session.message.send' || machineRuntimeDemand === 'required'
             ? resolveSessionInputMachine : resolveSessionMachine;
         const target = request.envelope.target;
         if (!target) {
@@ -566,6 +622,19 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             return createPlacementError({ code: 'target_unavailable', refusalBranch: 'aborted',
                 requestId: request.envelope.requestId,
                 ...(target.kind === 'machine' ? { machineId: target.machineId } : {}) });
+        }
+        // Action membership is decidable before placement. In particular, a
+        // stopped Session has no publisher, which must not hide an ungranted
+        // Open behind target_unavailable. Operand/target admission and current
+        // credential verification remain at the authorization mint below.
+        // Already-signed roots retain their original credential Action mapping.
+        if (!request.executionAuthorization && 'grant' in request.principal) {
+            const admission = evaluateApiTokenGrantV1({ grant: request.principal.grant,
+                actionId: request.actionId, contributedActionAdmission: 'pre_open', automationAdmission: 'pre_open' });
+            if (!admission.ok && admission.reason === 'action_not_granted') {
+                return createPlacementError({ code: 'credential_scope_denied', refusalBranch: 'credential_scope_denied',
+                    requestId: request.envelope.requestId });
+            }
         }
         const pendingReset = await runDispatchPhase('pending_reset_admission',
             target.kind === 'machine' ? target.machineId : undefined, () => (
@@ -592,10 +661,48 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             }
         }
 
+        let approvalDecisionAdmission: ExternalActionExecutionAuthorizationV1['binding']['approvalDecisionAdmission'];
+        let deploymentPreparationAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentPreparationAdmission'];
+        let presetPreparationAdmission: ExternalActionExecutionAuthorizationV1['binding']['presetPreparationAdmission'];
+        let deploymentReadAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentReadAdmission'];
+        let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationV1['binding']['registryAppUpdateAdmission'];
+        let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+        let teamCredentialResourceId: string | undefined;
+        let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
+        let deploymentNativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
+        let deploymentLinkEnvironmentId: string | undefined;
+        let deploymentLinkReplacement: ReturnType<typeof projectExternalActionDeploymentLinkEnvelopeReplacementV1>;
+        let deploymentMetadataEnvironmentId: string | undefined;
+        let deploymentMetadataReceiptId: string | undefined;
+        // Exact relays already prove the mint's envelope. Terminal paging roots
+        // bind the terminal across envelopes, so each page still validates operands.
+        if (!request.executionAuthorization || request.executionAuthorization.binding.terminalSession) {
+            try {
+                presetPreparationAdmission = projectExternalActionPresetPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentMetadataEnvironmentId = projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentMetadataReceiptId = projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentLinkEnvironmentId = projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentLinkReplacement = projectExternalActionDeploymentLinkEnvelopeReplacementV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
+                teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
+                contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+            } catch {
+                return { kind: 'invalid_request', errorCode: 'invalid_envelope',
+                    ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
+            }
+        }
         let machineId: string;
         let sessionId: string | undefined;
         if (target.kind === "machine") {
             machineId = target.machineId;
+        } else if (request.linkedSessionMachineId) {
+            sessionId = target.sessionId;
+            machineId = request.linkedSessionMachineId;
         } else {
             sessionId = target.sessionId;
             const resolved = await runDispatchPhase('session_machine_resolution', undefined, () => (
@@ -616,35 +723,60 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
 
         let executionAuthorization = request.executionAuthorization;
-        if (executionAuthorization) {
-            const root = await auth.verifyExternalActionExecutionAuthorization(executionAuthorization.token);
-            const current = root ? await verifyCurrentExternalActionPrincipalInTx(db, root) : null;
-            const principal = root && current
-                ? projectExternalActionBoundPrincipal(root, current, request.principal.authority) : null;
-            if (!root || !principal || root.serverIdentityId !== await getServerIdentityId()
-                || !sameManagedInput(root, executionAuthorization.binding)
-                || !sameManagedInput(principal, request.principal)
-                || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: request.actionId, machineId,
-                    envelope: request.envelope })) return createPlacementError({ code: 'credential_scope_denied',
-                    refusalBranch: 'execution_authorization_invalid', requestId: request.envelope.requestId, machineId });
+        let capturedMachineAdmission = request.admittedMachine;
+        if (capturedMachineAdmission && machineId !== capturedMachineAdmission.machineId) {
+            return createPlacementError({ code: 'target_unavailable', refusalBranch: 'session_machine_unresolved',
+                requestId: request.envelope.requestId, machineId });
         }
         let managedAdmission: Awaited<ReturnType<typeof admitManagedAcquire>> | undefined;
         const mint = async (): Promise<ExternalActionExecutionAuthorizationV1> => {
             const handoffAdmission = request.envelope.handoffAdmission && isOriginalAccountHandoffAction(request.actionId)
                 ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: request.principal.accountId,
-                    handoffAdmission: request.envelope.handoffAdmission, requireSourceOnline: true }) : null;
+                    handoffAdmission: request.envelope.handoffAdmission, requireSourceOnline: true, ...requesterContext }) : null;
             if (request.envelope.handoffAdmission && !handoffAdmission) throw new Error('handoff_admission_unavailable');
+            const managedAdmission = readExternalActionManagedControlAdmission(request.actionId, request.envelope)
+                ?? readExternalActionManagedRecoveryAdmission(request.actionId, request.envelope);
+            // A managed creation child mints before machine resolution; its Home
+            // admission already decided the role, as the mint route carries it.
+            const admittedMachineRole = capturedMachineAdmission?.role ?? request.managedCreationAdmission?.machineAdmission.role;
             const routing = {
                 serverIdentityId: await getServerIdentityId(), machineId,
+                ...(admittedMachineRole ? { admittedMachineRole } : {}),
+                ...(capturedMachineAdmission?.sessionPresetAcquisition
+                    ? { sessionPresetAcquisition: capturedMachineAdmission.sessionPresetAcquisition } : {}),
                 actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
+                ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
                 ...(request.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: request.envelope.idempotencyKey }),
                 ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
+                ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
+                ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
+                ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
+                ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
+                ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
+                ...discussionOperands,
+                ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                 ...(handoffAdmission ? { handoffAdmission } : {}),
                 ...(request.managedContinuation ? { managedContinuation: request.managedContinuation } : {}),
+                ...(managedAdmission ? { managedAdmission } : {}),
                 ...(request.sessionActionSource ? { sessionActionSource: request.sessionActionSource } : {}),
             };
-            const context = { input: request.envelope.v === 1 ? request.envelope.input : request.envelope.sessionSpawnAdmission,
+            const context = { ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),
+                ...(request.managedCreationAdmission ? { managedCreationAdmission: request.managedCreationAdmission } : {}),
+                ...(capturedMachineAdmission?.managedCreationRecovery ? { managedCreationRecovery: true as const } : {}),
+                managedMachineAdmission: capturedMachineAdmission,
+                input: projectExternalActionMintInput({
+                    actionId: request.actionId, envelope: request.envelope,
+                    deploymentMetadataReceiptId, deploymentMetadataEnvironmentId,
+                    presetPreparationAdmission, deploymentNativeAdmission, managedInput: managedAdmission?.input,
+                }),
+                ...(contributedAction ? { contributedAction } : {}),
+                deploymentNativeAdmission,
+                deploymentLinkEnvironmentId,
+                ...(deploymentLinkReplacement ? { deploymentLinkReplacement } : {}),
+                browserSessionId: request.envelope.v === 2 ? request.envelope.browserSessionId : undefined,
+                workspaceSyncAdmission: request.envelope.v === 2 ? request.envelope.workspaceSyncAdmission : undefined,
+                sessionSpawnInputKind: request.envelope.v === 1 ? 'public_api' as const : 'canonical_admission' as const,
                 ...(request.sessionActionSource ? { resolveCurrentSessionMachine: resolveSessionMachine } : {}) };
             const principal = request.principal;
             if ('authentication' in principal) {
@@ -667,38 +799,44 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 envelopeVersion: request.envelope.v })) {
                 return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId };
             }
-            const actual = request.envelope.v === 1 ? ManagedAcquireInputV1Schema.safeParse(request.envelope.input) : null;
-            const projected = actual?.success ? (() => {
-                const { agentStart, ...compute } = actual.data;
-                return { actionId: 'machines.managed.acquire' as const,
-                    input: ManagedAdmissionComputeInputV1Schema.parse(compute), continuationPresent: agentStart !== undefined };
-            })() : request.envelope.managedAdmission;
-            if (!projected || projected.actionId !== request.actionId
-                || (actual !== null && !actual.success)
-                || (request.envelope.managedAdmission !== undefined
-                    && !sameManagedInput(request.envelope.managedAdmission, projected))) {
+            const projected = readExternalActionManagedAcquireAdmission(request.envelope);
+            if (!projected) {
                 return { kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: request.envelope.requestId };
             }
             const review = resolveManagedAcquireReviewV1(projected.input);
-            const admission = await resolveMachineAdmission({ actorAccountId: request.principal.accountId,
-                machineId, actionId: request.actionId, requiredRole: 'manage' });
-            if (admission.kind !== 'admitted') return createPlacementError({ code: 'credential_scope_denied',
-                refusalBranch: 'managed_machine_not_authorized', requestId: request.envelope.requestId, machineId });
-            if (review.controller.machineId !== machineId || review.controller.installationId !== admission.installationId) {
+            const admission = capturedMachineAdmission ? undefined : await resolveExternalActionExecutionMachineAdmissionInTx(db, {
+                actorAccountId: request.principal.accountId, carrier: 'home_relay',
+                machineId, actionId: request.actionId, envelope: request.envelope, ...requesterContext,
+                ...(executionAuthorization ? { executionBinding: executionAuthorization.binding } : {}),
+                authentication: { authenticationAuthority: request.principal.authority,
+                    authenticationEvidence: 'authentication' in request.principal ? request.principal.authentication.evidence : undefined } });
+            if (admission && admission.kind !== 'admitted') return createPlacementError({ code: 'credential_scope_denied',
+                refusalBranch: 'managed_machine_not_authorized', requestId: request.envelope.requestId, machineId,
+                failureCause: projectExternalActionMachineAdmissionRefusalCause(admission) });
+            if (admission) {
+                const { kind: _kind, ...nativeAdmission } = admission;
+                capturedMachineAdmission = nativeAdmission;
+            }
+            if (!review.controller || review.controller.machineId !== machineId || review.controller.installationId !== capturedMachineAdmission?.installationId) {
                 return createPlacementError({ code: 'target_unavailable', refusalBranch: 'managed_controller_mismatch',
                     requestId: request.envelope.requestId, machineId });
             }
             let admissionStarted = false;
             try {
                 executionAuthorization ??= await mint();
-                const principal = request.executionAuthorization
-                    ? await verifyCurrentExternalActionPrincipalInTx(db, executionAuthorization.binding)
+                const principal = request.admittedMachine
+                    ? { authority: request.principal.authority, authenticationEvidence: request.admittedAuthenticationEvidence }
                     : await verifyCurrentExternalActionPrincipal(executionAuthorization.binding);
                 if (!principal) return createPlacementError({ code: 'target_unavailable', refusalBranch: 'principal_not_current',
                     requestId: request.envelope.requestId, machineId });
                 admissionStarted = true;
-                managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
+                // An opaque request with unresolved public policy is inserted by
+                // the same signed native admission after the custodian opens it.
+                // The unchanged root envelope binds that first write to this proof.
+                const attaching = projected.input.selection.kind === 'one-off' && projected.input.selection.attachWorkspace === true;
+                if (!attaching && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
                     requesterAccountId: request.principal.accountId,
+                    managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
                     authentication: { authenticationAuthority: principal.authority,
                         authenticationEvidence: principal.authenticationEvidence },
                     requestEnvelopeDigest: executionAuthorization.binding.requestEnvelopeDigest,
@@ -709,16 +847,22 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     code: cause.code === 'credential_scope_denied' ? 'credential_scope_denied' : 'target_unavailable',
                     refusalBranch: cause.code === 'credential_scope_denied'
                         ? 'managed_credential_scope_denied' : 'managed_acquire_unavailable',
+                    refusalCode: cause.code,
+                    failureCause: projectActionFailureCauseV1(cause, 'machines.managed.acquire'),
                     requestId: request.envelope.requestId, machineId,
                 });
                 if (error instanceof ManagedMachineError) {
                     if (request.envelope.v === 1) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({
                         v: 1, actionId: request.actionId, requestId: request.envelope.requestId,
-                        execution: { ok: false, errorCode: error.code, error: error.code } }) };
+                        execution: { ok: false, errorCode: error.code, error: error.code,
+                            failureCause: projectActionFailureCauseV1(error, 'machines.managed.acquire') } }) };
                     return createPlacementError({
-                        code: error.code === 'permission_denied' ? 'credential_scope_denied' : 'target_unavailable',
+                        code: error.code === 'permission_denied' ? 'credential_scope_denied'
+                            : error.code === 'preset_limit_reached' ? 'preset_limit_reached' : 'target_unavailable',
                         refusalBranch: error.code === 'permission_denied'
                             ? 'managed_credential_scope_denied' : 'managed_acquire_unavailable',
+                        refusalCode: error.code,
+                        failureCause: projectActionFailureCauseV1(error, 'machines.managed.acquire'),
                         requestId: request.envelope.requestId, machineId,
                     });
                 }
@@ -733,35 +877,31 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 throw new ExternalActionAdmissionUnexpectedError(cause, admissionCommitted);
             }
         }
+        const dispatchAdmitted = async (): Promise<ExternalActionDaemonDispatchResult> => {
         const requiredSessionInputAdmissionProtocolVersion = requiresSessionInputAdmissionV2(request)
             ? 2 as const
             : undefined;
         let finiteWake: Awaited<ReturnType<typeof prepareManagedFiniteActionWake>> | undefined;
         const finiteSignal = options.signal ?? new AbortController().signal;
-        if (target.kind === 'machine' && Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, request.actionId)) {
-            const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
-                executionAuthorization ??= await mint();
-                const originalAuthorization = executionAuthorization;
-                return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: originalAuthorization,
-                    signal: finiteSignal, forwardRpc,
-                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding, resolveSessionMachine) });
-            }, request.envelope.requestId);
-            if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
-                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });
-            finiteWake = wake.value;
-            if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown' };
-            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId });
-        }
+        const managedWakeRoot = isExternalActionManagedWakeRootV1({ actionId: request.actionId, machineId, target, machineRuntimeDemand });
+        if (request.managedContinuation) executionAuthorization ??= await mint();
         const machine = await runDispatchPhase('machine_resolution', machineId, () => (
             resolveMachine({
                 accountId: request.principal.accountId,
                 machineId,
+                ...(capturedMachineAdmission ? { capturedMachineAdmission }
+                    : { onAdmission: (admission: ExternalActionDispatchMachineAdmission) => { capturedMachineAdmission = admission; } }),
                 actionId: request.actionId,
+                ...requesterContext,
+                ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),
+                ...(request.managedCreationAdmission ? { managedCreationAdmission: request.managedCreationAdmission } : {}),
+                ...(executionAuthorization ? { executionBinding: executionAuthorization.binding } : {}),
+                ...(executionAuthorization && capturedMachineAdmission
+                    ? { admittedDelivery: true as const } : {}),
+                ...(!request.executionAuthorization ? { envelope: request.envelope } : {}),
                 ...((executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission)
                     ? { handoffAdmission: executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission } : {}),
                 requiredExternalActionExecutionAuthorization: true,
-                ...(finiteWake?.kind === 'ready' ? { requireOnline: false } : {}),
                 ...(requiredSessionInputAdmissionProtocolVersion === undefined
                     ? {}
                     : { requiredSessionInputAdmissionProtocolVersion }),
@@ -771,16 +911,24 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             return createPlacementError({ code: projectDispatchPhaseFailureCode(machine), refusalBranch: 'phase_exception',
                 requestId: request.envelope.requestId, machineId, phaseFailure: machine });
         }
-        const availability = machine.value;
+        const availability = typeof machine.value === 'string' ? machine.value : machine.value.kind;
+        const machineAvailabilityDiagnostic = typeof machine.value !== 'string' && machine.value.kind === 'unavailable'
+            ? machine.value.diagnostic : undefined;
+        const admissionRefusalCause = typeof machine.value !== 'string' && machine.value.kind === 'not_owned'
+            ? machine.value.failureCause : undefined;
+        const acknowledgeUnavailableAcquire = (managedId: string,
+            diagnostic: MachineAvailabilityDiagnosticV1 | undefined): ExternalActionDaemonDispatchResult =>
+            request.envelope.v === 1
+                ? { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                    actionId: request.actionId, requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { managedId } } }) }
+                : createPlacementError({ code: 'target_unavailable',
+                    refusalBranch: 'managed_machine_unavailable_after_admission', requestId: request.envelope.requestId,
+                    machineId, availability: 'unavailable', managedAdmission: { managedId },
+                    machineAvailabilityDiagnostic: diagnostic });
         if (availability !== "available") {
             if (managedAdmission && availability === 'unavailable') {
-                return request.envelope.v === 1
-                    ? { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
-                        actionId: request.actionId, requestId: request.envelope.requestId,
-                        execution: { ok: true, result: { managedId: managedAdmission.machine.id } } }) }
-                    : createPlacementError({ code: 'target_unavailable',
-                        refusalBranch: 'managed_machine_unavailable_after_admission', requestId: request.envelope.requestId,
-                        machineId, availability, managedAdmission: { managedId: managedAdmission.machine.id } });
+                return acknowledgeUnavailableAcquire(managedAdmission.machine.id, machineAvailabilityDiagnostic);
             }
             if (availability === "external_action_update_required") {
                 return createPlacementError({ code: 'encrypted_action_unsupported',
@@ -795,7 +943,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             return createPlacementError({
                 code: target.kind === 'machine' && availability === 'not_owned' ? 'target_not_local' : 'target_unavailable',
                 refusalBranch: availability === 'not_owned' ? 'machine_not_owned' : 'machine_unavailable',
-                requestId: request.envelope.requestId, machineId, availability,
+                requestId: request.envelope.requestId, machineId, availability, machineAvailabilityDiagnostic,
+                failureCause: admissionRefusalCause,
             });
         }
         if (options.signal?.aborted) {
@@ -803,66 +952,67 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 requestId: request.envelope.requestId, machineId });
         }
 
+        if (managedWakeRoot) {
+            const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
+                executionAuthorization ??= await mint();
+                const originalAuthorization = executionAuthorization;
+                return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: originalAuthorization,
+                    signal: finiteSignal, forwardRpc,
+                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding, resolveSessionMachine) });
+            }, request.envelope.requestId);
+            if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });
+            finiteWake = wake.value;
+            if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
+            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
+                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
+                failureCause: finiteWake.failureCause ?? ((finiteWake.reason ?? finiteWake.controllerErrorCode) === undefined
+                    ? undefined : readActionFailureCauseV1({ phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
+                        nativeErrorReason: finiteWake.reason ?? finiteWake.controllerErrorCode, httpStatus: null })),
+            });
+        }
         const authorization = await runDispatchPhase('execution_authorization', machineId, async () => (
             executionAuthorization ?? await mint()
         ), request.envelope.requestId);
         if (authorization.kind === 'failed') {
-            if (authorization.credentialScopeDenied) {
+            if (authorization.authorizationRefusalCode === 'credential_scope_denied') {
                 return createPlacementError({ code: 'credential_scope_denied', refusalBranch: 'credential_scope_denied',
-                    requestId: request.envelope.requestId, machineId, phaseFailure: authorization });
+                    requestId: request.envelope.requestId, machineId, phaseFailure: authorization,
+                    ...(authorization.grantReason === null ? {} : { credentialScopeDiagnostic: {
+                        admissionStage: 'execution_authorization',
+                        grantReason: authorization.grantReason,
+                    } }),
+                });
             }
             return createPlacementError({ code: projectDispatchPhaseFailureCode(authorization), refusalBranch: 'phase_exception',
                 requestId: request.envelope.requestId, machineId, phaseFailure: authorization });
         }
         const currentAuthorization = authorization.value;
+        const daemonPrincipal = request.admittedMachine ? request.principal
+            : projectExternalActionBoundPrincipal(currentAuthorization.binding, request.principal, request.principal.authority);
+        if (!daemonPrincipal) return createPlacementError({ code: 'credential_scope_denied',
+            refusalBranch: 'execution_authorization_invalid', requestId: request.envelope.requestId, machineId });
 
-        // No provider/login HTTP await follows these original-source checks.
-        if (request.executionAuthorization || currentAuthorization.binding.sessionActionOrigin) {
-            const sourceCurrent = await runDispatchPhase('target_currentness', machineId, () => (
-                hasCurrentExternalActionSessionSource(currentAuthorization.binding, resolveSessionMachine)
-            ), request.envelope.requestId);
-            if (sourceCurrent.kind === 'failed') return createPlacementError({
-                code: projectDispatchPhaseFailureCode(sourceCurrent), refusalBranch: 'phase_exception',
-                requestId: request.envelope.requestId, machineId, phaseFailure: sourceCurrent,
-            });
-            if (!sourceCurrent.value) return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'session_source_stale', requestId: request.envelope.requestId, machineId });
-
-            const principalCurrent = await runDispatchPhase('principal_currentness', machineId, () => (
-                verifyCurrentExternalActionPrincipalInTx(db, currentAuthorization.binding)
-            ), request.envelope.requestId);
-            if (principalCurrent.kind === 'failed') return createPlacementError({
-                code: projectDispatchPhaseFailureCode(principalCurrent), refusalBranch: 'phase_exception',
-                requestId: request.envelope.requestId, machineId, phaseFailure: principalCurrent,
-            });
-            if (!principalCurrent.value) return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'principal_not_current', requestId: request.envelope.requestId, machineId });
+        let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+        if (capturedMachineAdmission) {
+            machineAdmission = {
+                actorAccountId: capturedMachineAdmission.actorAccountId,
+                custodianAccountId: capturedMachineAdmission.custodianAccountId,
+                machineId: capturedMachineAdmission.machineId,
+                installationId: capturedMachineAdmission.installationId,
+                role: capturedMachineAdmission.role,
+                encryptionMode: capturedMachineAdmission.encryptionMode,
+                ...(capturedMachineAdmission.structuredMessageRouting !== undefined
+                    ? { structuredMessageRouting: capturedMachineAdmission.structuredMessageRouting } : {}),
+            };
         }
-
         const placement: ExternalActionDaemonPlacementV1 = {
             machineId,
             target: { kind: "machine", machineId },
         };
-        const exactDaemonTarget = createExactMachineDaemonGuard({
-            accountId: request.principal.accountId,
-            machineId,
-            actionId: request.actionId,
-            custodianAccountId: currentAuthorization.binding.custodianAccountId,
-            installationId: currentAuthorization.binding.installationId,
-            ...(currentAuthorization.binding.handoffAdmission ? { handoffAdmission: currentAuthorization.binding.handoffAdmission } : {}),
-            requiredExternalActionExecutionAuthorization: true,
-            ...(sessionId === undefined ? {} : { sessionId }),
-            ...(requiredSessionInputAdmissionProtocolVersion === undefined
-                ? {}
-                : { requiredSessionInputAdmissionProtocolVersion }),
-            resolveMachine,
-            resolveSessionMachine: resolveTargetSessionMachine,
-            ...(finiteWake && (finiteWake.kind === 'ready' || finiteWake.kind === 'not-needed')
-                ? { isOriginCurrent: finiteWake.isCurrent } : {}),
-        });
         const requestId = options.signal ? randomUUID() : null;
         let targetSocketId: string | null = null;
-        const cancellation = requestId && options.signal
+        const cancellation = options.continuation?.cancellation ?? (requestId && options.signal
             ? {
                 targetRequestId: requestId,
                 signal: options.signal,
@@ -870,7 +1020,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     targetSocketId = targetSocket.id;
                 },
             }
-            : null;
+            : null);
         const cancelTarget = (): void => {
             if (!targetSocketId || !requestId) return;
             try {
@@ -885,47 +1035,102 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 // Cancellation is best effort at the transport boundary.
             }
         };
-        options.signal?.addEventListener("abort", cancelTarget, { once: true });
+        // Session birth owns its lifetime once the guest receives the request.
+        // The HTTP signal still retires target discovery and the ACK waiter.
+        const cancelTargetSignal = request.actionId === 'session.spawn_new' || options.continuation ? undefined : options.signal;
+        cancelTargetSignal?.addEventListener("abort", cancelTarget, { once: true });
 
+        const callParams = {
+            actionId: request.actionId,
+            envelope: request.envelope,
+            principal: daemonPrincipal,
+            placement,
+            executionAuthorization: currentAuthorization,
+        } satisfies ExternalActionDaemonDispatchRequest;
+        // Only operation controls with an already visible ID can contribute this
+        // join. The V2 operation ID belongs to the target's sealed input.
+        const operationInput = request.envelope.v === 1
+            && (request.actionId === ACTION_OPERATION_GET_ACTION_ID_V1 || request.actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1)
+            ? request.envelope.input : undefined;
+        const operationId = operationInput && typeof operationInput === 'object'
+            && 'operationId' in operationInput && typeof operationInput.operationId === 'string'
+            ? operationInput.operationId : undefined;
+        const relay = {
+            io: params.io,
+            targetUserId: currentAuthorization.binding.custodianAccountId,
+            method: `${machineId}:${options.continuation ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+            timeoutMs: null,
+            authorization: ACTION_API_SERVER_ORIGIN,
+            outerRequestId: request.envelope.requestId,
+            operationId,
+            ...requesterContext,
+            ...(machineAdmission ? { machineAdmission } : {}),
+            admittedMachineTarget: capturedMachineAdmission ?? currentAuthorization.binding,
+            ...(capturedMachineAdmission?.disconnectedDiagnostic
+                ? { disconnectedMachineDiagnostic: capturedMachineAdmission.disconnectedDiagnostic } : {}),
+        } as const;
         let forwarded: DispatchPhaseResult<RpcForwardResult>;
         let submittedUnknown = false;
         try {
             forwarded = await runDispatchPhase('daemon_forward', machineId, () => forwardRpc({
-                io: params.io,
-                targetUserId: currentAuthorization.binding.custodianAccountId,
-                method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-                timeoutMs: null,
-                callParams: {
-                    actionId: request.actionId,
-                    envelope: request.envelope,
-                    principal: request.principal,
-                    placement,
-                    executionAuthorization: currentAuthorization,
-                } satisfies ExternalActionDaemonDispatchRequest,
-                authorization: ACTION_API_SERVER_ORIGIN,
-                targetGuard: exactDaemonTarget.targetGuard,
+                ...relay,
+                callParams,
                 onSubmittedUnknown: () => {
                     submittedUnknown = true;
                 },
                 ...(finiteWake?.kind === 'ready' ? { callerLifetime: { signal: finiteSignal, isCurrent: finiteWake.isCurrent } } : {}),
                 ...(cancellation ? { cancellation } : {}),
+                ...(options.continuation ? { continuationReturn: options.continuation.returnTo } : {}),
             }), request.envelope.requestId);
         } finally {
-            options.signal?.removeEventListener("abort", cancelTarget);
+            cancelTargetSignal?.removeEventListener("abort", cancelTarget);
+        }
+        const signal = options.signal;
+        if (submittedUnknown && (forwarded.kind === 'failed' || !forwarded.value.ok)
+            && request.actionId === 'session.spawn_new' && targetSocketId && signal && !signal.aborted) {
+            const previousSocketId = targetSocketId;
+            const disconnectedAfterSubmit = forwarded.kind === 'ready' && !forwarded.value.ok
+                && 'errorCode' in forwarded.value && forwarded.value.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN;
+            const recovered = await runDispatchPhase('daemon_forward', machineId, async () => {
+                // A resource-bound sandbox keeps Action custody on its paired controller.
+                // Unclassified ACK failures retain the enrolled-guest recovery path.
+                if (!disconnectedAfterSubmit && !await readManagedGuestActivityPublicationRowInTx(db, {
+                    accountId: relay.targetUserId, machineId, installationId: relay.admittedMachineTarget.installationId,
+                })) return null;
+                // Only the replacement socket observes birth. The original effect is never resubmitted.
+                return forwardRpc({
+                    ...relay,
+                    callerSocketId: previousSocketId,
+                    callerLifetime: { signal, isCurrent: async () => !signal.aborted },
+                    cancellation: { targetRequestId: randomUUID(), signal, onTargetSelected: () => {} },
+                    callParams: { ...callParams, observeSessionBirth: true } satisfies ExternalActionDaemonDispatchRequest,
+                });
+            }, request.envelope.requestId);
+            if (recovered.kind === 'ready' && recovered.value?.ok) forwarded = { kind: 'ready', value: recovered.value };
         }
         if (forwarded.kind === 'failed' || !forwarded.value.ok) {
-            const guardFailure = exactDaemonTarget.readPhaseFailure();
+            // Read only plaintext transport diagnostics, never an encrypted Action result or RPC prose.
+            const diagnostic = forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
+                ? forwarded.value.machineAvailabilityDiagnostic : undefined;
+            if (managedAdmission && !submittedUnknown && diagnostic) {
+                return acknowledgeUnavailableAcquire(managedAdmission.machine.id, diagnostic);
+            }
+            const refusal = forwarded.kind === 'ready' && 'errorCode' in forwarded.value
+                ? ClientActionRpcFailureCodeV1Schema.safeParse(forwarded.value.errorCode) : null;
+            const cause = forwarded.kind === 'ready' && 'failureCause' in forwarded.value
+                ? ActionFailureCauseV1Schema.safeParse(forwarded.value.failureCause) : null;
             return submittedUnknown
-                ? { kind: "submitted_unknown" }
+                ? { kind: "submitted_unknown", cause: { reason: 'daemon_acknowledgement_lost' } }
                 : createPlacementError({
                     code: forwarded.kind === 'failed' ? projectDispatchPhaseFailureCode(forwarded)
-                        : guardFailure ? projectDispatchPhaseFailureCode(guardFailure) : 'target_unavailable',
-                    refusalBranch: forwarded.kind === 'failed' || guardFailure ? 'phase_exception'
+                        : refusal?.success ? refusal.data : 'target_unavailable',
+                    refusalBranch: forwarded.kind === 'failed' ? 'phase_exception'
                         : options.signal?.aborted ? 'aborted' : 'daemon_forward_not_ok',
-                    requestId: request.envelope.requestId, machineId,
-                    ...(forwarded.kind === 'failed'
-                        ? { phaseFailure: forwarded }
-                        : guardFailure ? { phaseFailure: guardFailure } : {}),
+                    requestId: request.envelope.requestId, machineId, actionId: request.actionId,
+                    ...(refusal?.success ? { relayCode: refusal.data } : {}),
+                    ...(cause?.success ? { failureCause: cause.data } : {}),
+                    machineAvailabilityDiagnostic: diagnostic,
+                    ...(forwarded.kind === 'failed' ? { phaseFailure: forwarded } : {}),
                 });
         }
 
@@ -941,11 +1146,40 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
             });
         }
+        const rpcRefusal = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
+            ? ExternalActionSubmittedUnknownCauseV1Schema.safeParse({ reason: 'daemon_rpc_refused',
+                errorCode: Reflect.get(forwarded.value.result, 'errorCode') }) : null;
+        if (rpcRefusal?.success && rpcRefusal.data.reason === 'daemon_rpc_refused'
+            && rpcRefusal.data.errorCode === RPC_ERROR_CODES.FORBIDDEN) {
+            const cause = ActionFailureCauseV1Schema.safeParse(Reflect.get(forwarded.value.result as object, 'failureCause'));
+            return createPlacementError({ code: 'credential_scope_denied', refusalBranch: 'daemon_authorization_refused',
+                requestId: request.envelope.requestId, machineId, credentialScopeDiagnostic: {
+                    admissionStage: 'daemon_rpc', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                    ...(cause.success ? { failureCause: cause.data } : {}),
+                } });
+        }
         return result
             ? result
             : request.envelope.v === 2
-                ? { kind: "submitted_unknown" }
+                ? { kind: "submitted_unknown", cause: rpcRefusal?.success ? rpcRefusal.data : { reason: 'daemon_response_invalid' } }
                 : createPlacementError({ code: 'target_unavailable', refusalBranch: 'daemon_response_unparsable',
                     requestId: request.envelope.requestId, machineId });
+        };
+        const result = await dispatchAdmitted();
+        if (managedAdmission && !managedAdmission.replayed && (result.kind === 'placement_error' && !result.managedAdmission
+            || result.kind === 'invalid_request'
+            || result.kind === 'response' && result.prepared.response.v === 1
+                && !result.prepared.response.execution.ok)) {
+            const admittedMachine = managedAdmission.machine;
+            const settlement = await runDispatchPhase('managed_refusal_settlement', machineId,
+                () => cancelManagedCreation({ actorAccountId: request.principal.accountId, input: {
+                    homeId: admittedMachine.homeId, managedId: admittedMachine.id,
+                    expectedIntentRevision: admittedMachine.intentRevision,
+                } }, { onlyIfUnsubmitted: true }), request.envelope.requestId);
+            if (settlement.kind === 'failed') emitDispatchPhaseWitness(settlement, machineId, {
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId,
+            });
+        }
+        return result;
     };
 }

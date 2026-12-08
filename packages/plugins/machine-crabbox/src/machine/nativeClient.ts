@@ -1,4 +1,6 @@
+import { projectMachineProvisionerActionFailure, readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { z } from 'zod/mini';
+import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, CrabboxResourceV1Schema, type CrabboxLaunchV1, type CrabboxResourceV1 } from './schemas.js';
 
 export type CrabboxHttp = (url: string, init: RequestInit) => Promise<Response>;
@@ -9,16 +11,18 @@ export type CrabboxObservation = Readonly<{
     cleanup: 'confirmed' | 'pending' | 'unknown';
     expiresAt?: number;
     idleTimeoutSeconds?: number;
+    nativeCause?: MachineProvisionerNativeCauseV1;
 }>;
 export type CrabboxAcquireResult = Readonly<{
     status: 'allocated' | 'unknown' | 'refused';
     resource: CrabboxResourceV1;
     observation?: CrabboxObservation;
     code?: string;
+    nativeCause?: MachineProvisionerNativeCauseV1;
 }>;
 
 export class CrabboxNativeError extends Error {
-    constructor(readonly code: 'native_identity_mismatch' | 'native_response_invalid' | 'native_connection_invalid' | 'native_route_unavailable' | 'native_lease_ended') {
+    constructor(readonly code: 'native_identity_mismatch' | 'native_response_invalid' | 'native_connection_invalid' | 'native_route_unavailable' | 'native_lease_ended' | 'native_transport_unknown' | 'native_not_ready' | 'credential_unavailable', readonly nativeCause?: MachineProvisionerNativeCauseV1) {
         super(code);
         this.name = 'CrabboxNativeError';
     }
@@ -31,6 +35,7 @@ const CoordinatorLeaseSchema = z.object({
     keep: z.optional(z.boolean()), cloudID: z.optional(z.string()), serverID: z.optional(z.number()),
     host: z.optional(z.string()), sshUser: z.optional(z.string()), sshPort: z.optional(z.string()),
     sshHostKey: z.optional(z.string()), providerAccessExpiresAt: z.optional(z.string()),
+    checkpointID: z.optional(z.string()),
     tailscale: z.optional(z.unknown()), expiresAt: z.optional(z.string()),
     idleTimeoutSeconds: z.optional(z.int().check(z.nonnegative())),
     cleanupStatus: z.optional(z.string()), cleanupCompletedAt: z.optional(z.string()),
@@ -65,6 +70,11 @@ function observe(resource: CrabboxResourceV1, lease: CoordinatorLease): CrabboxO
     };
 }
 
+export function observeCrabboxCoordinatorLease(resource: CrabboxResourceV1, rawLease: unknown): CrabboxObservation | undefined {
+    const parsed = CoordinatorLeaseSchema.safeParse(rawLease);
+    return parsed.success ? observe(resource, parsed.data) : undefined;
+}
+
 export class CrabboxCoordinatorClient {
     private readonly endpoint: URL;
     constructor(private readonly connection: Readonly<{ endpoint: string; token: string; namespace: string }>, private readonly http: CrabboxHttp = fetch) {
@@ -84,7 +94,7 @@ export class CrabboxCoordinatorClient {
             || resource.nativeInstanceId) throw new CrabboxNativeError('native_identity_mismatch');
         // These coordinator SSH backends use fixed native admission. Local
         // containers and Blacksmith retain their separate native CLI routes.
-        if (launch.backendId === 'local-container' || launch.backendId === 'blacksmith-testbox') return { status: 'refused', resource, code: 'native_route_unavailable' };
+        if (launch.backendId === 'local-container' || launch.backendId === 'blacksmith-testbox') return { status: 'refused', resource, code: 'native_route_unavailable', nativeCause: { localCause: 'native_route_unavailable' } };
         // Host custody currently emits RSA; native SSH also accepts Ed25519.
         // This is only the public half. Private key material stays with the host.
         if (!/^(?:ssh-rsa|ssh-ed25519) [A-Za-z0-9+/]+={0,2}(?: [^\r\n]*)?$/.test(sshPublicKey)) throw new CrabboxNativeError('native_response_invalid');
@@ -92,40 +102,81 @@ export class CrabboxCoordinatorClient {
             : launch.backendId === 'gcp' ? { gcpImage: launch.nativeImageId, gcpProject: launch.gcpProject, gcpZone: launch.gcpZone }
                 : { image: launch.nativeImageId, location: launch.location };
         try {
+            let checkpointUseClaim: string | undefined;
+            const checkpointID = 'nativeCheckpointId' in launch ? launch.nativeCheckpointId : undefined;
+            if (checkpointID) {
+                // Fixed-id recovery reads first. It must not open another use
+                // claim after a lost native allocation acknowledgement.
+                const existing = await this.request(resource, 'GET', undefined, signal, '', true);
+                if (existing === undefined) return { status: 'unknown', resource, code: 'native_transport_unknown' };
+                if (existing) {
+                    if (existing.checkpointID !== checkpointID) throw new CrabboxNativeError('native_identity_mismatch');
+                    if (existing.state === 'released') return { status: 'refused', resource, code: 'native_lease_ended' };
+                    if (existing.keep !== true) return { status: 'unknown', resource, code: 'native_retention_unconfirmed' };
+                    const observation = observe(resource, existing);
+                    return { status: 'allocated', resource: observation.resource, observation };
+                }
+                const response = await this.send(resource, 'POST', `/v1/checkpoints/${encodeURIComponent(checkpointID)}/use`, { action: 'begin' }, signal);
+                if (!response?.ok) throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response?.status) ?? 'native_transport_unknown');
+                const claim = z.object({ claim: z.string(), checkpoint: z.object({ id: z.string(), provider: z.string(),
+                    image: z.object({ id: z.string(), kind: z.string() }) }) }).safeParse(await response.json());
+                if (!claim.success || !claim.data.claim || claim.data.checkpoint.id !== checkpointID
+                    || claim.data.checkpoint.provider !== launch.backendId || claim.data.checkpoint.image.id !== launch.nativeImageId
+                    || claim.data.checkpoint.image.kind !== (launch.backendId === 'aws' ? 'aws-ami' : 'gcp-machine-image'))
+                    throw new CrabboxNativeError('native_identity_mismatch');
+                checkpointUseClaim = claim.data.claim;
+            }
+            const selectedImage = checkpointID ? launch.backendId === 'aws' ? { awsAMI: launch.nativeImageId }
+                : { gcpMachineImage: launch.nativeImageId, ...('gcpProject' in launch ? { gcpProject: launch.gcpProject, gcpZone: launch.gcpZone } : {}) } : imageFields;
             const lease = await this.request(resource, 'PUT', {
                 leaseID: resource.leaseId, provider: resource.backendId, target: launch.target,
-                ...imageFields, serverType: launch.nativeSizeId, serverTypeExplicit: true,
+                ...selectedImage, serverType: launch.nativeSizeId, serverTypeExplicit: true,
+                ...(checkpointID ? { checkpointID, checkpointUseClaim } : {}),
                 ttlSeconds: launch.ttlSeconds, idleTimeoutSeconds: launch.idleTimeoutSeconds,
                 sshPublicKey, keep: true,
-            }, signal);
+            }, signal, checkpointID ? '/from-checkpoint' : '');
             if (!lease) return { status: 'unknown', resource, code: 'native_transport_unknown' };
-            if (lease.state === 'released') return { status: 'refused', resource, code: 'native_lease_ended' };
+            if (checkpointID && lease.checkpointID !== checkpointID) throw new CrabboxNativeError('native_identity_mismatch');
+            if (lease.state === 'released') return { status: 'refused', resource, code: 'native_lease_ended', nativeCause: { localCause: 'native_lease_ended' } };
             if (lease.keep !== true) return { status: 'unknown', resource, code: 'native_retention_unconfirmed' };
             const observation = observe(resource, lease);
             return { status: 'allocated', resource: observation.resource, observation };
         } catch (error) {
-            return { status: error instanceof CrabboxNativeError && error.code === 'native_lease_ended' ? 'refused' : 'unknown', resource,
-                code: error instanceof CrabboxNativeError ? error.code : 'native_transport_unknown' };
+            return projectMachineProvisionerActionFailure(error, () => ({ status: error instanceof CrabboxNativeError && (error.code === 'native_lease_ended' || error.code === 'credential_unavailable') ? 'refused' : 'unknown', resource,
+                code: error instanceof CrabboxNativeError ? error.code : 'native_transport_unknown',
+                ...(error instanceof CrabboxNativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {}) }));
         }
     }
     async inspect(resource: CrabboxResourceV1, signal?: AbortSignal): Promise<CrabboxObservation> {
-        const lease = await this.request(resource, 'GET', undefined, signal);
-        return lease ? observe(resource, lease) : { resource, state: 'unknown', cleanup: 'unknown' };
+        try {
+            const lease = await this.request(resource, 'GET', undefined, signal);
+            return lease ? observe(resource, lease) : { resource, state: 'unknown', cleanup: 'unknown' };
+        } catch (error) {
+            if (!(error instanceof CrabboxNativeError) || !error.nativeCause) throw error;
+            return { resource, state: 'unknown', cleanup: 'unknown', nativeCause: error.nativeCause };
+        }
     }
-    async destroy(resource: CrabboxResourceV1, signal?: AbortSignal): Promise<CrabboxObservation> {
-        const current = await this.request(resource, 'GET', undefined, signal);
-        if (!current) return { resource, state: 'unknown', cleanup: 'unknown' };
-        const before = observe(resource, current);
+    async destroy(resource: CrabboxResourceV1, signal?: AbortSignal, knownBefore?: CrabboxObservation): Promise<CrabboxObservation> {
+        let before = knownBefore;
+        if (!before) {
+            const current = await this.request(resource, 'GET', undefined, signal);
+            if (!current) return { resource, state: 'unknown', cleanup: 'unknown' };
+            before = observe(resource, current);
+        }
         if (before.cleanup === 'confirmed') return before;
         const lease = await this.request(before.resource, 'POST', { delete: true, expectedProvider: resource.backendId }, signal);
         return lease ? observe(before.resource, lease) : { resource: before.resource, state: 'unknown', cleanup: 'unknown' };
     }
     async privateSshEndpoint(resource: CrabboxResourceV1, signal?: AbortSignal): Promise<Readonly<{ host: string; port: number; user: string; hostKey: string }> | undefined> {
         const lease = await this.request(resource, 'GET', undefined, signal);
-        if (!lease || lease.state !== 'active') return undefined;
-        observe(resource, lease);
+        if (!lease) return undefined;
+        const observed = observe(resource, lease);
+        if (observed.leaseState === 'pending') throw new CrabboxNativeError('native_not_ready');
+        if (lease.state === 'released') throw new CrabboxNativeError('native_lease_ended', { localCause: 'native_lease_ended' });
+        if (lease.state !== 'active') return undefined;
+        if (!lease.host || !lease.sshUser || !lease.sshHostKey || !lease.sshPort) throw new CrabboxNativeError('native_not_ready');
         const port = Number(lease.sshPort);
-        if (!lease.host || !lease.sshUser || !lease.sshHostKey || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new CrabboxNativeError('native_connection_invalid');
         return { host: lease.host, port, user: lease.sshUser, hostKey: lease.sshHostKey };
     }
 
@@ -134,25 +185,37 @@ export class CrabboxCoordinatorClient {
         if (resource.transport !== 'coordinator' || resource.namespace !== this.connection.namespace) throw new CrabboxNativeError('native_identity_mismatch');
     }
 
-    private async request(resource: CrabboxResourceV1, method: 'GET' | 'PUT' | 'POST', body: unknown, signal: AbortSignal | undefined): Promise<CoordinatorLease | undefined> {
+    private async send(resource: CrabboxResourceV1, method: 'GET' | 'PUT' | 'POST', path: string,
+        body: unknown, signal: AbortSignal | undefined): Promise<Response | undefined> {
         this.assertResource(resource);
         if (signal?.aborted) return undefined;
-        const path = `/v1/leases/${encodeURIComponent(resource.leaseId)}${method === 'POST' ? '/release' : ''}`;
-        let response: Response;
         try {
-            response = await this.http(this.endpoint.toString().replace(/\/+$/, '') + path, {
+            return await this.http(this.endpoint.toString().replace(/\/+$/, '') + path, {
                 method, signal, redirect: 'error',
                 headers: { Authorization: `Bearer ${this.connection.token}`, 'X-Crabbox-Org': resource.namespace, 'Content-Type': 'application/json',
                     ...(method === 'PUT' ? { Prefer: 'respond-async' } : {}) },
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
             });
-        } catch { return undefined; }
+        } catch (error) {
+          const transportFailure = (): Response | undefined => { return undefined; };
+          return projectMachineProvisionerActionFailure(error, transportFailure);
+        }
+    }
+
+    private async request(resource: CrabboxResourceV1, method: 'GET' | 'PUT' | 'POST', body: unknown,
+        signal: AbortSignal | undefined, suffix = '', missingOkay = false): Promise<CoordinatorLease | null | undefined> {
+        const path = `/v1/leases/${encodeURIComponent(resource.leaseId)}${method === 'POST' ? '/release' : suffix}`;
+        const response = await this.send(resource, method, path, body, signal);
+        if (!response) return undefined;
+        if (missingOkay && response.status === 404) return null;
         if (!response.ok) {
             if (method === 'PUT' && response.status === 409) {
                 const rejection = z.object({ error: z.string() }).safeParse(await response.json().catch(() => undefined));
-                if (rejection.success && rejection.data.error === 'fixed_lease_terminal') throw new CrabboxNativeError('native_lease_ended');
+                if (rejection.success && rejection.data.error === 'fixed_lease_terminal') throw new CrabboxNativeError('native_lease_ended', { localCause: 'native_lease_ended' });
             }
-            return undefined;
+            throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response.status) ?? 'native_transport_unknown', {
+                httpStatusClass: response.status >= 500 ? '5xx' : response.status >= 400 ? '4xx' : response.status >= 300 ? '3xx' : 'other',
+            });
         }
         let decoded: unknown;
         try { decoded = await response.json(); } catch { throw new CrabboxNativeError('native_response_invalid'); }

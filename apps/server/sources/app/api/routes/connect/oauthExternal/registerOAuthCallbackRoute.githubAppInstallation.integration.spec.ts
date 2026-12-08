@@ -30,9 +30,13 @@ import {
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
 import { createExternalAuthorizeUrl } from "./createExternalAuthorizeUrl";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
-import { beginGitHubAppManifestSetup } from "@/app/integrations/github/githubManagedAppManifest";
+import {
+    beginGitHubAppManifestSetup,
+    managedGitHubAppUserAuthorizationCallbackUrl,
+} from "@/app/integrations/github/githubManagedAppManifest";
 import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
+import { auth } from "@/app/auth/auth";
 
 const ACCEPTED_EMAIL_PASSWORD = { kind: "home_method" as const, methodId: "email_password" };
 const HOME_OFFERS_EMAIL_PASSWORD = {
@@ -40,6 +44,17 @@ const HOME_OFFERS_EMAIL_PASSWORD = {
     HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
     HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
 };
+
+function manifestFromLaunch(body: string): {
+    redirect_url: string;
+    callback_urls: string[];
+    setup_url: string;
+    default_permissions: Record<string, string>;
+} {
+    const encoded = body.match(/name="manifest" value="([^"]+)"/u)?.[1];
+    if (!encoded) throw new Error("GitHub App launch did not contain a manifest");
+    return JSON.parse(encoded.replace(/&quot;/gu, '"').replace(/&amp;/gu, "&"));
+}
 
 describe("OAuth callback GitHub App installation verification", () => {
     let harness: LightSqliteHarness;
@@ -128,6 +143,10 @@ describe("OAuth callback GitHub App installation verification", () => {
         const authorize = new URL(started.authorizeUrl);
         const state = authorize.searchParams.get("state");
         expect(state).toBeTruthy();
+        // GitHub accepts only a redirect_uri registered on the App. The manifest
+        // registers exactly this callback, so verification must present it.
+        const registeredCallback = managedGitHubAppUserAuthorizationCallbackUrl("https://home.example.test");
+        expect(authorize.searchParams.get("redirect_uri")).toBe(registeredCallback);
 
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
@@ -135,11 +154,13 @@ describe("OAuth callback GitHub App installation verification", () => {
         registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
         const response = await app.inject({
             method: "GET",
-            url: `/v1/oauth/github/callback?state=${encodeURIComponent(state!)}&code=one-time-code`,
+            url: `${new URL(registeredCallback).pathname}?state=${encodeURIComponent(state!)}&code=one-time-code`,
         });
         await app.close();
 
         expect(response.statusCode).toBe(302);
+        const exchange = transport.fetch.mock.calls[0];
+        expect(JSON.parse(String(exchange?.[1]?.body)).redirect_uri).toBe(registeredCallback);
         const redirect = new URL(response.headers.location as string);
         expect(redirect.searchParams.get("verified")).toBe("1");
         expect(redirect.searchParams.get("error")).toBeNull();
@@ -148,6 +169,69 @@ describe("OAuth callback GitHub App installation verification", () => {
             select: { githubInstallationId: true, githubOrganizationId: true, state: true },
         })).toEqual({ githubInstallationId: 301n, githubOrganizationId: 401n, state: "verified" });
         expect(transport.close).toHaveBeenCalled();
+    });
+
+    it("refuses an invalid GitHub App verification callback locally on an API-only Home", async () => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_WEBAPP_URL: undefined,
+        });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
+        try {
+            const callback = new URL(managedGitHubAppUserAuthorizationCallbackUrl("https://home.example.test"));
+            callback.searchParams.set("state", "invalid-state");
+            callback.searchParams.set("code", "unexchanged-code");
+            const response = await app.inject({ method: "GET", url: callback.pathname + callback.search });
+            expect(response.statusCode).toBe(400);
+            expect(response.headers.location).toBeUndefined();
+            expect(response.json()).toEqual({ error: "invalid_state" });
+            expect(transport.fetch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps a GitHub App manifest callback with an unreadable stored attempt on the Home", async () => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_WEBAPP_URL: undefined });
+        const account = await db.account.create({
+            data: { publicKey: "manifest-unreadable-attempt", homeRole: "owner", status: "active" },
+        });
+        const started = await beginGitHubAppManifestSetup({
+            actorAccountId: account.id,
+            owner: { kind: "home" },
+            appName: "Happier App",
+            githubOwner: { kind: "account" },
+            env: process.env,
+        });
+        if (started.status !== "ready") throw new Error(`unexpected start: ${started.status}`);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
+        app.decorate("authenticate", async () => undefined);
+        registerManagedGitHubAppRoutes(app.withTypeProvider<ZodTypeProvider>() as never);
+        try {
+            const launch = new URL(started.authorizeUrl);
+            const submitted = await app.inject({ method: "GET", url: launch.pathname + launch.search });
+            const manifest = manifestFromLaunch(submitted.body);
+            const callback = new URL(manifest.redirect_url);
+            const state = new URL(manifest.setup_url).searchParams.get("state");
+            const checked = state ? await auth.verifyOauthStateToken(state) : null;
+            if (!state || !checked?.sid) throw new Error("Expected a valid manifest launch state");
+            await db.repeatKey.update({ where: { key: `oauth_state_${checked.sid}` }, data: { value: "{" } });
+            callback.searchParams.set("state", state);
+            callback.searchParams.set("code", "unexchanged-code");
+            const response = await app.inject({ method: "GET", url: callback.pathname + callback.search });
+            expect(response.statusCode).toBe(400);
+            expect(response.headers.location).toBeUndefined();
+            expect(response.json()).toMatchObject({ purpose: "github_app_manifest_setup", error: "invalid_state" });
+            expect(transport.fetch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
     });
 
     it("consumes a GitHub.com manifest code once and immediately stores one encrypted registration", async () => {
@@ -245,6 +329,76 @@ describe("OAuth callback GitHub App installation verification", () => {
         expect(ciphertext).not.toContain("manifest-private-key");
         expect(ciphertext).not.toContain("manifest-webhook-secret");
     });
+
+    it("verifies a late Team Channels App installation using its registered App and GitHub evidence", async () => {
+        const homeOrigin = "https://qa-home.example.test:9444";
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
+            HAPPIER_WEBAPP_URL: "https://cloud.happier.dev",
+            HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_GITHUB_CHANNELS_APP__ENABLED: "1",
+        });
+        const account = await db.account.create({
+            data: { publicKey: "late-install-team-admin", homeRole: "member", status: "active" },
+            select: { id: true },
+        });
+        const team = await db.team.create({ data: { name: "Channels App owner" }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+        const started = await beginGitHubAppManifestSetup({
+            actorAccountId: account.id,
+            owner: { kind: "team", teamId: team.id },
+            appName: "Late Channels App",
+            githubOwner: { kind: "organization", login: "acme" },
+            env: process.env,
+        });
+        if (started.status !== "ready") throw new Error(`unexpected start: ${started.status}`);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate("authenticate", async () => undefined);
+        registerManagedGitHubAppRoutes(app.withTypeProvider<ZodTypeProvider>() as never);
+        registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
+        const asPath = (url: URL) => `${url.pathname}${url.search}`;
+        try {
+            const launch = await app.inject(asPath(new URL(started.authorizeUrl)));
+            const manifest = manifestFromLaunch(launch.body);
+            const setup = new URL(manifest.setup_url);
+            const callback = new URL(manifest.redirect_url);
+            const state = new URL(launch.body.match(/action="([^"]+)"/u)![1]).searchParams.get("state")!;
+            const verifiedLaunch = await auth.verifyOauthStateToken(state);
+            const attempt = await db.repeatKey.findUniqueOrThrow({ where: { key: `oauth_state_${verifiedLaunch!.sid}` } });
+            transport.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+                id: 44, slug: "channels-team", client_id: "Iv1.channels", client_secret: "test-secret",
+                webhook_secret: null, pem: "test-key", owner: { id: 401, login: "acme" },
+            }), { status: 201 }));
+            callback.searchParams.set("state", state);
+            callback.searchParams.set("code", "manifest-code");
+            const converted = await app.inject(asPath(callback));
+            expect(new URL(converted.headers.location as string).searchParams.get("created")).toBe("1");
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(attempt.expiresAt.getTime() + 60_000);
+            expect(await auth.verifyOauthStateToken(state)).toBeNull();
+            setup.searchParams.set("installation_id", "301");
+            setup.searchParams.set("setup_action", "install");
+            const withoutRegistration = await app.inject("/v1/identity/github-apps/manifest-setup/complete?installation_id=301");
+            expect(withoutRegistration.json()).toEqual({ error: "invalid_state" });
+            github.appRequest.mockRejectedValueOnce(new Error("GitHub could not confirm installation"));
+            const withoutGitHubEvidence = await app.inject(asPath(setup));
+            expect(withoutGitHubEvidence.json()).toEqual({ error: "github_installation_evidence_invalid" });
+            const late = await app.inject(asPath(setup));
+            expect(late.statusCode).toBe(302);
+            expect(manifest.default_permissions).toMatchObject({ issues: "write", pull_requests: "write" });
+            expect(manifest.redirect_url).toBe(`${homeOrigin}/v1/oauth/github/callback`);
+            expect(manifest.callback_urls).toEqual([`${homeOrigin}/v1/oauth/github-app/callback`]);
+            expect(setup.origin).toBe(homeOrigin);
+            expect(new URL(late.headers.location as string).searchParams.get("redirect_uri")).toBe(manifest.callback_urls[0]);
+            await expect(db.gitHubAppInstallation.count()).resolves.toBe(0);
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
+    });
     // The GitHub return is a browser redirect with no Happier credential. A
     // restricted Team's App must still be finishable by the administrator who
     // started it, and must stop the moment that Team stops accepting their
@@ -253,7 +407,7 @@ describe("OAuth callback GitHub App installation verification", () => {
     it("carries the initiating request's credential facts through the manifest round trip and re-decides at the end", async () => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
-            HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_WEBAPP_URL: undefined,
             ...HOME_OFFERS_EMAIL_PASSWORD,
         });
         const account = await db.account.create({
@@ -303,6 +457,9 @@ describe("OAuth callback GitHub App installation verification", () => {
             slug: "happier-team",
             client_id: "Iv1.team-manifest",
             client_secret: "team-manifest-client-secret",
+            // GitHub always returns this field and sends null when the manifest
+            // configures no webhook, which is what Happier's manifest does.
+            webhook_secret: null,
             pem: "team-manifest-private-key",
             owner: { id: 89, login: "acme" },
         }), { status: 201 }));
@@ -325,9 +482,19 @@ describe("OAuth callback GitHub App installation verification", () => {
             method: "GET",
             url: `/v1/oauth/github/callback?state=${encodeURIComponent(state!)}&code=team-manifest-code`,
         });
-        const createdRedirect = new URL(created.headers.location as string);
-        expect(createdRedirect.searchParams.get("error")).toBeNull();
-        expect(createdRedirect.searchParams.get("created")).toBe("1");
+        expect(created.headers.location).toBeUndefined();
+        expect(created.headers["cache-control"]).toBe("no-store");
+        expect(created.statusCode).toBe(200);
+        expect(created.json()).toMatchObject({ purpose: "github_app_manifest_setup", created: "1" });
+
+        const replay = await app.inject({
+            method: "GET",
+            url: `/v1/oauth/github/callback?state=${encodeURIComponent(state!)}&code=team-manifest-code`,
+        });
+        expect(replay.headers.location).toBeUndefined();
+        expect(replay.statusCode).toBe(400);
+        expect(replay.json()).toMatchObject({ purpose: "github_app_manifest_setup", error: "invalid_state" });
+        expect(transport.fetch).toHaveBeenCalledTimes(1);
 
         // The Team now accepts a credential this administrator does not hold.
         // The installation continuation must refuse rather than replay the
@@ -408,7 +575,7 @@ describe("OAuth callback GitHub App installation verification", () => {
         registerOAuthCallbackRoute(verifyApp.withTypeProvider<ZodTypeProvider>());
         const verified = await verifyApp.inject({
             method: "GET",
-            url: `/v1/oauth/github/callback?state=${encodeURIComponent(
+            url: `/v1/oauth/github-app/callback?state=${encodeURIComponent(
                 new URL(started.authorizeUrl).searchParams.get("state")!,
             )}&code=one-time-code`,
         });

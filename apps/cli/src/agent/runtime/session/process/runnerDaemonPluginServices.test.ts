@@ -1,9 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { logger } from '@/ui/logger';
 import type { AgentSessionGoalControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { authorizePluginExecLaunchForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { authorizePluginExecLaunchForHost, authorizeResolvedAgentNativeExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost, type HostPreparedPluginExecLaunchAuthorizer } from '@/plugins/runtime/invocation/services/exec';
+import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
+import { resolveExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/intentRegistry';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { AgentRuntimeDaemonServiceResponseV1Schema } from './agentRuntimeDaemonServiceProtocol';
+import { buildPiRpcLaunch } from '../../../../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
+import { preparePiHappierToolsExtension } from '../../../../../../../packages/plugins/pi/src/agent/tools/assets';
 import { createCodexNativeAppServerClient } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
 import { createCodexNativeSessionControls } from '../../../../../../../packages/plugins/codex/src/agent/runtime/controls';
 
@@ -25,12 +36,6 @@ import {
     type RunnerDaemonPluginServiceOperationV1,
 } from './agentRuntimeDaemonPluginServicesProtocol';
 import {
-    EXTERNAL_SESSION_FOLLOW_CLOSE_TRANSPORT_TIMEOUT_MS,
-} from '@/session/external/hostOperationOwner';
-import {
-    EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS,
-} from '@/session/external/followListenerSettlement';
-import {
     prepareRunnerDaemonPluginServices,
 } from './runnerDaemonPluginServices';
 
@@ -46,6 +51,56 @@ const daemonWitness = Object.freeze({
     callerPermissionMode: 'yolo' as const,
 });
 const witness = daemonWitness;
+
+it('returns typed unavailability for native observation and saved health without a runner transport', async () => {
+    const services = await prepareRunnerDaemonPluginServices({
+        invocationId: 'native-service-unavailable',
+        signal: new AbortController().signal,
+        local: createUnavailablePluginServices(),
+        dispatch: async operation => {
+            if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+            throw new Error(`Unexpected native service transport: ${operation.kind}`);
+        },
+    });
+    await expect(Promise.resolve().then(() => services.fs.observeMachinePath(
+        { absolutePath: '/var/log/journal' }, () => {},
+    ))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    await expect(Promise.resolve().then(() => services.healthChecks.read(
+        { sourceInstanceId: 'health-source', checkIds: [] },
+    ))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    await expect(Promise.resolve().then(() => services.deploymentExecEnv.prepare(
+        { bindingIdentity: 'binding-identity' },
+    ))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+});
+
+it('refuses unsupported runner HTTP streaming without dispatching to the daemon', async () => {
+    const dispatch = vi.fn(async (operation: RunnerDaemonPluginServiceOperationV1) => {
+        if (operation.kind === 'plugin_services.prepare_v1') {
+            const snapshot = preparedSnapshot();
+            return { ...snapshot, availability: { ...snapshot.availability, http: { status: 'available' } } };
+        }
+        if (operation.kind === 'plugin_fetch.request_v1') {
+            return { status: 200, finalUrl: operation.request.url, headers: {}, body: new Uint8Array([111, 107]) };
+        }
+        throw new Error(`Unexpected HTTP stream transport: ${operation.kind}`);
+    });
+    const services = await prepareRunnerDaemonPluginServices({
+        invocationId: 'runner-http-stream-unavailable',
+        signal: new AbortController().signal,
+        local: createUnavailablePluginServices(),
+        readActiveTurnAdmissionWitness: () => witness,
+        dispatch,
+    });
+    dispatch.mockClear();
+
+    await expect(Promise.resolve().then(() => services.http.requestStream({
+        url: 'https://example.test/stream', redirect: 'error',
+    }))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    expect(dispatch).not.toHaveBeenCalled();
+    await expect(services.http.request({
+        url: 'https://example.test/finite', redirect: 'error',
+    })).resolves.toMatchObject({ status: 200, body: new Uint8Array([111, 107]) });
+});
 
 function createSeparatelyBundledPluginError(input: Readonly<{
     code: string;
@@ -116,6 +171,62 @@ function preparedSnapshot() {
         },
     };
 }
+
+it.skipIf(process.platform !== 'linux')('refuses host-private Pi files through the runner writer, strict decoder and native launch owner', async () => {
+    await withTempDir('pi-member-launch-seam-', async root => {
+        const controller = new AbortController();
+        const tools = await preparePiHappierToolsExtension({ directory: root });
+        const daemonExec = createStablePluginExecService({
+            signal: controller.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => root,
+            requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
+                serverId: 'home', accountId: 'owner', machineId: 'team-machine', installationId: 'installation' } },
+            // The native OS observation is the boundary fixture. Exec admission,
+            // request serialization and selected-file availability remain real.
+            agentIsolation: { read: () => ({ enabled: true,
+                status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [root],
+                localTransport: { agentUid: 2402, agentGid: 2402 },
+                launch: { managedHappierBinaryPath: '/nonexistent/happier', runtimeHome: join(root, 'native-runtime'),
+                    selectedEnvironmentKeys: [], selectedMaterials: [] } }) },
+        });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({
+                invocationId: 'pi-transient-file-seam', signal: controller.signal,
+                local: createUnavailablePluginServices(),
+                // RPC is the system boundary; consume the actual decoded request.
+                dispatch: async raw => {
+                    const operation = RunnerDaemonPluginServiceOperationV1Schema.parse(raw);
+                    if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                    if (operation.kind === 'plugin_services.close_v1' || operation.kind === 'plugin_exec.launch.release_v1') return null;
+                    if (operation.kind !== 'plugin_exec.launch.authorize_v1') throw new Error(operation.kind);
+                    expect(operation.agentNativeLaunch).toBe(true);
+                    const { stdin, ...request } = operation.request;
+                    const launch = await authorizePluginExecLaunchForHost(daemonExec, { ...request,
+                        ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
+                        { agentIsolation: null });
+                    try {
+                        // This RPC fixture consumes the decoded native tuple at the
+                        // real materialization boundary. Generic Exec resolution
+                        // alone does not classify an Agent launch.
+                        createUnixAgentIdentityLaunch({
+                            managedHappierBinaryPath: '/nonexistent/happier', executable: launch.command,
+                            args: launch.args ?? [], requiredFiles: request.requiredFiles,
+                            cwd: launch.cwd ?? root, runtimeHome: join(root, 'native-runtime'),
+                            environment: launch.env ?? {}, selectedEnvironmentKeys: [], selectedMaterials: [],
+                        });
+                        return { authorizationId: operation.requestId,
+                            launch: { command: launch.command, args: launch.args, env: launch.env, cwd: launch.cwd } };
+                    } finally { await launch.release(); }
+                },
+            });
+            const nativeLaunch = issueAgentNativeLaunchQualifierForHost(services.exec);
+            await expect(services.exec.spawn({ executable: { kind: 'systemTool', id: 'pi-cli' }, cwd: root,
+                ...buildPiRpcLaunch({ providerModelId: 'selected-model', happierToolsExtension: tools }),
+            }, { nativeLaunch })).rejects.toMatchObject({ code: 'agent_launch_required_file_unavailable',
+                data: expect.objectContaining({ details: { phase: 'materialization', reason: 'not_materialized' } }) });
+        } finally { controller.abort(); await tools.dispose(); }
+    });
+});
 
 function managedProviderBootstrap(
     activationOccurrenceId: string,
@@ -193,6 +304,130 @@ function managedProviderBootstrap(
 }
 
 describe('runner daemon PluginServices proxy', () => {
+    it.skipIf(!process.getuid)('carries the Session MCP context through a native managed-service launch', async () => {
+        const controller = new AbortController();
+        const transport = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!() });
+        const server = createServer();
+        let authorize: HostPreparedPluginExecLaunchAuthorizer | undefined;
+        try {
+            await transport.listen(server);
+            const services = await prepareRunnerDaemonPluginServices({
+                invocationId: 'opencode-native-managed-launch', signal: controller.signal,
+                local: createUnavailablePluginServices(),
+                bindManagedServices: input => {
+                    authorize = input.authorizePreparedLaunch;
+                    return createUnavailablePluginServices().managedServices;
+                },
+                dispatch: async operation => {
+                    if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                    if (operation.kind === 'plugin_services.close_v1') return null;
+                    if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
+                        expect(operation.sessionMcpContext !== undefined
+                            && operation.sessionMcpContext.socketPath === transport.localContext?.socketPath
+                            && operation.sessionMcpContext.bearerToken === transport.localContext?.bearerToken).toBe(true);
+                        return { authorizationId: 'native-managed-launch', launch: operation.launch };
+                    }
+                    if (operation.kind === 'plugin_exec.launch.release_v1') return null;
+                    throw new Error(`Unexpected ${operation.kind}`);
+                },
+            });
+            const nativeLaunch = issueAgentNativeLaunchQualifierForHost(services.exec, () => transport.localContext);
+            if (!authorize) throw new Error('Agent managed launch authorizer was not bound');
+            const launch = await authorize({ command: process.execPath, args: ['--version'], env: {} }, controller.signal, nativeLaunch);
+            await launch.release();
+        } finally {
+            controller.abort();
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            await transport.retire();
+        }
+    });
+
+    it.skipIf(!process.getuid)('decodes the private Agent launch frame separately from binary provider stdin', async () => {
+        const controller = new AbortController();
+        const providerInput = new Uint8Array([0, 255, 128, 10]);
+        const transport = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!() });
+        const server = createServer();
+        try {
+            await transport.listen(server);
+            const framed = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: '/managed/happier',
+                executable: process.execPath, args: ['--version'], cwd: process.cwd(), runtimeHome: '/agent/runtime',
+                environment: {}, selectedEnvironmentKeys: [], sessionMcpContext: transport.localContext,
+                selectedMaterials: [{ relativePath: 'selected.bin', contentBase64: Buffer.alloc(50_000, 7).toString('base64') }],
+            });
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'private-launch-frame',
+                signal: controller.signal, local: createUnavailablePluginServices(),
+                // The protected daemon RPC is the boundary. Its frame comes from the real identity adapter.
+                dispatch: async operation => {
+                    RunnerDaemonPluginServiceOperationV1Schema.parse(operation);
+                    if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                    if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
+                        const value = {
+                            authorizationId: 'frame-authorization', launch: { ...framed,
+                                stdinPreamble: framed.stdinPreamble.toString('base64'), stdin: Buffer.from(providerInput).toString('base64') },
+                        };
+                        AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result: { kind: 'plugin_services.result_v1',
+                            requestId: operation.requestId, value: encodeRunnerDaemonPluginServiceWireValueV1(value) } });
+                        return value;
+                    }
+                    if (operation.kind === 'plugin_exec.launch.release_v1' || operation.kind === 'plugin_services.close_v1') return null;
+                    throw new Error(`Unexpected ${operation.kind}`);
+                },
+            });
+            const launch = await authorizeResolvedAgentNativeExecLaunchForHost(services.exec,
+                { command: process.execPath, args: ['--version'], cwd: process.cwd(), env: {}, stdin: providerInput });
+            try {
+                expect(launch.stdinPreamble instanceof Uint8Array).toBe(true);
+                expect(Buffer.compare(Buffer.from(launch.stdinPreamble ?? []), framed.stdinPreamble)).toBe(0);
+                expect(launch.stdin).toEqual(providerInput);
+            } finally { await launch.release(); }
+        } finally {
+            controller.abort();
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            await transport.retire();
+        }
+    });
+
+    it('keeps daemon-materialized launch secrets out of a Run final output written after its Agent exited', async () => {
+        const controller = new AbortController();
+        const secret = 'synthetic-exited-agent-project-value';
+        const services = await prepareRunnerDaemonPluginServices({ invocationId: 'exited-agent-run',
+            signal: controller.signal, local: createUnavailablePluginServices(),
+            // The daemon wire is the boundary; it returns the launch's materialized secret values.
+            dispatch: async operation => {
+                if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') return { authorizationId: 'exited-agent',
+                    secretValues: [secret], launch: { command: process.execPath, args: ['--version'], env: { PROJECT_TOKEN: secret } } };
+                if (operation.kind === 'plugin_exec.launch.release_v1' || operation.kind === 'plugin_services.close_v1') return null;
+                throw new Error(`Unexpected ${operation.kind}`);
+            },
+        });
+        const launch = await authorizeResolvedAgentNativeExecLaunchForHost(services.exec,
+            { command: process.execPath, args: ['--version'], cwd: process.cwd(), env: {} });
+        // The one-shot Agent exits and its process settles before the Run host writes the result.
+        await launch.release();
+        const run: ExecutionRunState = { runId: 'exited-agent-run', callId: 'call', sidechainId: 'sidechain', sessionId: null,
+            depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
+            instructions: '', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+            ioMode: 'request_response', status: 'running', startedAtMs: 1 };
+        const runs = new Map([[run.runId, run]]);
+        // The Run profile decodes the exact Agent text and masks its prose; the writer stores the result.
+        const completion = resolveExecutionRunIntentProfile('delegate').onBoundedComplete({ start: run, finishedAtMs: 2,
+            rawText: JSON.stringify({ summary: `Echo ${secret} control-answer`, deliverables: [{ id: 'd1', title: 'Done' }] }) });
+        await finishExecutionRun({ runId: run.runId, next: { status: completion.status, finishedAtMs: 2, summary: completion.summary },
+            toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta }, structuredMeta: completion.structuredMeta,
+            runs, controllers: new Map(), budgetRegistry: null,
+            parentProvider: 'claude', sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, write) => { await write(); },
+            terminalMarkerWritePromises: new Map() });
+        const stored = JSON.stringify(runs.get(run.runId));
+        expect(stored).not.toContain(secret);
+        expect(stored).toContain('control-answer');
+        // Closing the invocation, after the Run host settled its output, releases the registration.
+        controller.abort();
+        expect(redactTranscriptSecrets(secret)).toBe(secret);
+    });
+
     it('keeps scoped Codex Goal controls in the runtime launch environment across profile bindings', async () => {
         await withTempDir('runner-codex-goal-scope-', async root => {
             const defaultHome = join(root, 'host-default');
@@ -226,7 +461,6 @@ describe('runner daemon PluginServices proxy', () => {
             const executable = { kind: 'systemTool' as const, id: 'codex-cli' };
             const daemonExec = createStablePluginExecService({
                 signal: controller.signal, isOccurrenceCurrent: () => true,
-                allowedExecutables: [executable],
                 resolveExecutable: async () => ({ command: process.execPath, args: [script] }),
                 resolvePath: async () => root,
             });
@@ -241,12 +475,13 @@ describe('runner daemon PluginServices proxy', () => {
                     if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
                     if (operation.kind === 'plugin_exec.system_tools.resolve_v1') return {
                         resolutionId: 'codex-resolution', result: { executable, executablePath: script },
+                        launch: { command: process.execPath, args: [script], env: {} },
                     };
                     if (operation.kind === 'plugin_exec.launch.authorize_v1') {
                         const { stdin, ...request } = operation.request;
                         const launch = await authorizePluginExecLaunchForHost(daemonExec, {
                             ...request, ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }),
-                        });
+                        }, { agentIsolation: null });
                         return { authorizationId: operation.requestId,
                             launch: { command: launch.command, args: launch.args, env: launch.env, cwd: launch.cwd } };
                     }
@@ -267,8 +502,9 @@ describe('runner daemon PluginServices proxy', () => {
                         const snapshots: unknown[] = [];
                         const context = {
                             signal: controller.signal, services,
-                            session: { id: 'session-1', cwd: root, activity: 'active',
-                                providerSessionId: 'thread-1', connectedAccounts: [] },
+                            session: { id: 'session-1', cwd: root, activity: 'inactive',
+                                providerSessionId: 'thread-1', connectedAccounts: [],
+                                launchEnvironment: { values: launchEnvironment, unset: [] } },
                             goalSource: { publish: async (snapshot: unknown) => {
                                 snapshots.push(snapshot);
                                 return { status: 'applied', revision: 'scope', sourceSequence: snapshots.length };
@@ -319,6 +555,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -352,6 +589,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -395,6 +633,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -439,6 +678,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -459,10 +699,6 @@ describe('runner daemon PluginServices proxy', () => {
         let resolveCloseRequested!: () => void;
         const closeRequested = new Promise<void>((resolve) => {
             resolveCloseRequested = resolve;
-        });
-        let resolveTerminalAcknowledged!: () => void;
-        const terminalAcknowledged = new Promise<void>((resolve) => {
-            resolveTerminalAcknowledged = resolve;
         });
         const dispatch = vi.fn(async (
             operation: RunnerDaemonPluginServiceOperationV1,
@@ -531,24 +767,7 @@ describe('runner daemon PluginServices proxy', () => {
                         'acknowledgement',
                     )).toBeUndefined();
                     await closeRequested;
-                    return {
-                        kind:
-                            'plugin_sessions.external.follow_transcript.event_v1',
-                        invocationId: 'invocation-external-follow',
-                        subscriptionId: operation.subscriptionId,
-                        event:
-                            encodeRunnerDaemonPluginServiceWireValueV1({
-                                kind: 'terminated',
-                                reason: 'disposed',
-                                cursor: 'cursor-1',
-                            }),
-                    };
                 }
-                expect(Reflect.get(
-                    operation,
-                    'acknowledgement',
-                )).toBe('settled');
-                resolveTerminalAcknowledged();
                 throw new PluginError({
                     code: 'plugin_service_subscription_closed',
                     message: 'Subscription closed after acknowledgement',
@@ -560,7 +779,6 @@ describe('runner daemon PluginServices proxy', () => {
             ) {
                 closeCount += 1;
                 resolveCloseRequested();
-                await terminalAcknowledged;
                 return null;
             }
             throw new Error(`Unexpected ${operation.kind}`);
@@ -576,6 +794,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -609,15 +828,10 @@ describe('runner daemon PluginServices proxy', () => {
         await expect(firstDisposal).resolves.toBeUndefined();
         await expect(secondDisposal).resolves.toBeUndefined();
         expect(closeCount).toBe(1);
-        expect(listener).toHaveBeenCalledTimes(2);
-        expect(listener).toHaveBeenLastCalledWith({
-            kind: 'terminated',
-            reason: 'disposed',
-            cursor: 'cursor-1',
-        });
+        expect(listener).toHaveBeenCalledOnce();
     });
 
-    it('rejects an author follow listener that settles after its five-second deadline instead of wedging acquisition', async () => {
+    it('acknowledges a slow author listener only after its work settles under the containing follow', async () => {
         const unavailable = createUnavailablePluginServices();
         const acknowledgements: Array<string | undefined> = [];
         let closeCount = 0;
@@ -706,6 +920,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -715,7 +930,7 @@ describe('runner daemon PluginServices proxy', () => {
         const listener = vi.fn(async () => await new Promise<void>((resolve) => {
             setTimeout(
                 resolve,
-                EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS + 1,
+                6_001,
             );
         }));
 
@@ -733,25 +948,18 @@ describe('runner daemon PluginServices proxy', () => {
             let settled = false;
             void observed.finally(() => { settled = true; });
 
-            await vi.advanceTimersByTimeAsync(
-                EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS - 1,
-            );
+            await vi.advanceTimersByTimeAsync(6_000);
             expect(settled).toBe(false);
             expect(acknowledgements).toEqual([undefined]);
 
             await vi.advanceTimersByTimeAsync(1);
-            await expect(followed).rejects.toMatchObject({
-                code: 'plugin_external_follow_listener_failed',
-            });
-            // The deadline is the delivery answer, so the pump acknowledges
-            // `rejected` instead of silently never acknowledging at all.
-            expect(acknowledgements[1]).toBe('rejected');
-            expect(closeCount).toBe(1);
+            const result = await followed;
+            expect(result.status).toBe('following');
+            expect(acknowledgements[1]).toBe('settled');
+            expect(closeCount).toBe(0);
             expect(listener).toHaveBeenCalledOnce();
 
-            // A listener that settles after its author deadline cannot advance
-            // delivery or reopen the follow.
-            await vi.advanceTimersByTimeAsync(1);
+            if (result.status === 'following') await result.subscription.dispose();
             expect(closeCount).toBe(1);
             expect(listener).toHaveBeenCalledOnce();
         } finally {
@@ -843,6 +1051,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -872,12 +1081,7 @@ describe('runner daemon PluginServices proxy', () => {
             expect(listener).toHaveBeenCalledOnce();
 
             caller.abort();
-            // Cancellation is what settles this follow. The clock deliberately
-            // never reaches the listener ceiling, so a version that only bounds
-            // the callback by its deadline leaves this unsettled.
-            await vi.advanceTimersByTimeAsync(
-                EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS - 1,
-            );
+            await vi.advanceTimersByTimeAsync(0);
             expect(settled).toBe(true);
             expect(await observed).toEqual({
                 value: {
@@ -973,6 +1177,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -993,7 +1198,7 @@ describe('runner daemon PluginServices proxy', () => {
         expect(closeCount).toBe(1);
     });
 
-    it('bounds every follow close and detaches the invocation abort listener on each unavailable attempt', async () => {
+    it('uses the containing transport lifetime and detaches invocation abort on each unavailable follow', async () => {
         const unavailable = createUnavailablePluginServices();
         const invocation = new AbortController();
         const added = vi.spyOn(invocation.signal, 'addEventListener');
@@ -1080,6 +1285,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1106,17 +1312,10 @@ describe('runner daemon PluginServices proxy', () => {
         // on the invocation-scoped signal.
         expect(added).toHaveBeenCalledTimes(3);
         expect(removed).toHaveBeenCalledTimes(3);
-        // `timeoutMs: null` waits for the platform default — minutes — not the
-        // disposal boundary this subscription promises. The literal ceiling is
-        // deliberate: comparing only against the exported constant would pass
-        // for any value that constant ever takes.
+        // The existing transport owns its deadline; close adds no phase cutoff.
         expect(closeTimeouts).toHaveLength(3);
         for (const timeoutMs of closeTimeouts) {
-            expect(typeof timeoutMs).toBe('number');
-            expect(timeoutMs).toBeGreaterThan(0);
-            expect(timeoutMs).toBeLessThanOrEqual(10_000);
-            expect(timeoutMs)
-                .toBe(EXTERNAL_SESSION_FOLLOW_CLOSE_TRANSPORT_TIMEOUT_MS);
+            expect(timeoutMs).toBeNull();
         }
     });
 
@@ -1190,6 +1389,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1292,6 +1492,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1384,6 +1585,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1401,6 +1603,67 @@ describe('runner daemon PluginServices proxy', () => {
         });
         expect(acquisitionAcknowledged).toBe(true);
         expect(closeCount).toBe(1);
+    });
+
+    it.each([
+        { boundary: 'next', cancelled: true, failure: new DOMException('private-follow-exception', 'AbortError'),
+            phase: 'ended_before_opened', errorClass: 'AbortError', errorCode: null },
+        { boundary: 'next', cancelled: false, failure: new TypeError('private-follow-exception'),
+            phase: 'dispatch_failed', errorClass: 'TypeError', errorCode: null },
+        { boundary: 'next', cancelled: false, failure: Object.assign(new Error('private-follow-exception'), { code: 'ECONNRESET' }),
+            phase: 'dispatch_failed', errorClass: 'Error', errorCode: 'ECONNRESET' },
+        { boundary: 'open', cancelled: false, failure: new TypeError('private-follow-exception'),
+            phase: 'dispatch_failed', errorClass: 'TypeError', errorCode: null },
+    ])('retains typed External Sessions acquisition cause ($boundary, $phase, $errorClass, $errorCode)', async ({
+        boundary, cancelled, failure, phase, errorClass, errorCode,
+    }) => {
+        const controller = new AbortController();
+        const unavailable = createUnavailablePluginServices();
+        // File logging and daemon RPC are the only substituted boundaries.
+        const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+        let failedRequestId: string | undefined;
+        let closeCount = 0;
+        const services = await prepareRunnerDaemonPluginServices({
+            invocationId: 'invocation-external-cause',
+            signal: controller.signal,
+            local: unavailable,
+            dispatch: async (operation) => {
+                if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                if (operation.kind === 'plugin_sessions.external.follow_transcript.open_v1') {
+                    if (boundary === 'open') {
+                        failedRequestId = operation.requestId;
+                        throw failure;
+                    }
+                    return { status: 'opening' };
+                }
+                if (operation.kind === 'plugin_services.subscription.next_v1') {
+                    failedRequestId = operation.requestId;
+                    // A cancelled RPC ends the subscription before any opened event.
+                    if (cancelled) controller.abort();
+                    throw failure;
+                }
+                if (operation.kind === 'plugin_services.subscription.close_v1') {
+                    closeCount += 1;
+                    return null;
+                }
+                throw new Error(`Unexpected ${operation.kind}`);
+            },
+        });
+        const rejection: unknown = await services.sessions.external.followTranscript({
+            agentId: 'fixture.agent', sourceId: 'source-1', remoteSessionId: 'remote-1',
+        }, {}, () => {}).catch((error: unknown) => error);
+        expect(isPluginError(rejection)).toBe(true);
+        expect(rejection).toMatchObject({
+            code: 'plugin_external_follow_acquisition_failed',
+            data: { details: { requestId: failedRequestId, cause: { phase, errorClass, errorCode } } },
+        });
+        expect(JSON.stringify(rejection)).not.toContain('private-follow-exception');
+        expect(log).toHaveBeenCalledExactlyOnceWith('[runner.externalSessions.follow] acquisition_failed', expect.objectContaining({
+            requestId: failedRequestId, cause: { phase, errorClass, errorCode, httpStatus: null },
+        }));
+        expect(JSON.stringify(log.mock.calls)).not.toContain('private-follow-exception');
+        log.mockRestore();
+        expect(closeCount).toBe(boundary === 'open' ? 0 : 1);
     });
 
     it('preserves a separately bundled PluginError when External Sessions follow fails before acquisition', async () => {
@@ -1447,6 +1710,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1564,6 +1828,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1638,6 +1903,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1761,6 +2027,7 @@ describe('runner daemon PluginServices proxy', () => {
         const reboundManagedServices = Object.freeze({
             dependencies: unavailable.managedServices.dependencies,
             supervise: vi.fn(),
+            observeWorkload: unavailable.managedServices.observeWorkload,
         });
         const bindManagedServices = vi.fn(
             () => reboundManagedServices,
@@ -1778,6 +2045,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: canonicalSessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -1856,11 +2124,11 @@ describe('runner daemon PluginServices proxy', () => {
             call.kind === 'plugin_sessions.external.capabilities_v1',
         )).toHaveLength(1);
         expect(services.managedServices).toBe(reboundManagedServices);
-        expect(bindManagedServices).toHaveBeenCalledWith({
+        expect(bindManagedServices).toHaveBeenCalledWith(expect.objectContaining({
             connectedAccounts: services.connectedAccounts,
             exec: unavailable.exec,
             managedProvider: null,
-        });
+        }));
         expect(services.availability('actions')).toEqual({
             status: 'available',
         });
@@ -2107,6 +2375,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2219,6 +2488,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2268,6 +2538,7 @@ describe('runner daemon PluginServices proxy', () => {
                 managedServices:
                     unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2292,6 +2563,7 @@ describe('runner daemon PluginServices proxy', () => {
         const reboundManagedServices = Object.freeze({
             dependencies: unavailable.managedServices.dependencies,
             supervise: vi.fn(),
+            observeWorkload: unavailable.managedServices.observeWorkload,
         });
         const bindInputs: Array<Readonly<{
             connectedAccounts: PluginServices['connectedAccounts'];
@@ -2383,6 +2655,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2497,6 +2770,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2582,6 +2856,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2655,6 +2930,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2708,6 +2984,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2755,6 +3032,7 @@ describe('runner daemon PluginServices proxy', () => {
             kind: RunnerDaemonPluginServiceOperationV1['kind'];
             signal: AbortSignal | undefined;
         }>> = [];
+        let notificationOperation: Extract<RunnerDaemonPluginServiceOperationV1, { kind: 'plugin_notifications.send_v1' }> | undefined;
         const dispatch = vi.fn(async (
             operation: RunnerDaemonPluginServiceOperationV1,
             options?: Readonly<{ signal?: AbortSignal }>,
@@ -2778,6 +3056,7 @@ describe('runner daemon PluginServices proxy', () => {
                 };
             }
             forwarded.push({ kind: operation.kind, signal: options?.signal });
+            if (operation.kind === 'plugin_notifications.send_v1') notificationOperation = operation;
             return undefined;
         });
         const services = await prepareRunnerDaemonPluginServices({
@@ -2791,6 +3070,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2799,6 +3079,10 @@ describe('runner daemon PluginServices proxy', () => {
         });
         const path = { root: 'workspace' as const, relativePath: 'fixture.txt' };
         const calls = [
+            ['plugin_secrets.read_saved_secret_v1', (signal: AbortSignal) => services.secrets.readSavedSecret('saved-secret', { resourceRevision: 7, signal })],
+            ['plugin_secrets.save_shared_v1', (signal: AbortSignal) => services.secrets.saveShared('secret', {
+                label: 'Shared', bytes: new Uint8Array([0, 255]), audience: {},
+            }, { signal })],
             ['plugin_secrets.get_v1', (signal: AbortSignal) => services.secrets.get('secret', { signal })],
             ['plugin_secrets.set_v1', (signal: AbortSignal) => services.secrets.set('secret', 'value', { signal })],
             ['plugin_secrets.delete_v1', (signal: AbortSignal) => services.secrets.delete('secret', { signal })],
@@ -2817,6 +3101,8 @@ describe('runner daemon PluginServices proxy', () => {
                 clientRequestId: 'notification-1',
                 categoryId: 'updates',
                 title: 'Update',
+                html: '<img src="cid:chart-1">',
+                attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }],
             }, { signal })],
             ['plugin_notifications.list_channels_v1', (signal: AbortSignal) => services.notifications.listChannels({ signal })],
             ['plugin_notifications.list_categories_v1', (signal: AbortSignal) => services.notifications.listCategories({ signal })],
@@ -2832,6 +3118,8 @@ describe('runner daemon PluginServices proxy', () => {
             expect(forwarded[index]?.signal?.aborted).toBe(true);
         }
         expect(forwarded).toHaveLength(calls.length);
+        expect(notificationOperation?.request).toMatchObject({ html: '<img src="cid:chart-1">',
+            attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }] });
     });
 
     it('rejects a legacy caller-selected account before Connected Accounts dispatch', async () => {
@@ -2864,6 +3152,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2919,6 +3208,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -2966,6 +3256,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 targetedContributions: unavailable.targetedContributions,
@@ -3016,6 +3307,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3079,6 +3371,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3096,12 +3389,12 @@ describe('runner daemon PluginServices proxy', () => {
         }, () => undefined)).toThrow(expect.objectContaining({
             code: 'plugin_service_subscription_unavailable',
         }));
-        expect(() => services.resources.watch(
+        await expect(services.resources.watch(
             'prompt',
             () => undefined,
-        )).toThrow(expect.objectContaining({
+        )).rejects.toMatchObject({
             code: 'plugin_service_subscription_unavailable',
-        }));
+        });
         expect(() => services.notifications.watchPreferences(
             'build',
             () => undefined,
@@ -3146,6 +3439,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3213,6 +3507,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3294,7 +3589,7 @@ describe('runner daemon PluginServices proxy', () => {
                         invocationId: 'invocation-watch',
                         subscriptionId:
                             operation.subscriptionId,
-                        event: { kind: 'resync' },
+                        event: { kind: 'resync', authorityChanged: openedSubscriptionCount > 1 },
                     };
                 }
                 resolveSecondWaitStarted();
@@ -3330,13 +3625,14 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
                 targetedContributions: unavailable.targetedContributions,
             },
         });
-        const events: Array<{ kind: 'resync' }> = [];
+        const events: Array<{ kind: 'resync'; authorityChanged: boolean }> = [];
         const subscription = services.connectedAccounts.watch(
             'upstream',
             (event) => {
@@ -3351,8 +3647,8 @@ describe('runner daemon PluginServices proxy', () => {
         await Promise.resolve();
 
         expect(events).toEqual([
-            { kind: 'resync' },
-            { kind: 'resync' },
+            { kind: 'resync', authorityChanged: false },
+            { kind: 'resync', authorityChanged: true },
         ]);
         const opens = operations.filter((operation) =>
             operation.kind
@@ -3443,6 +3739,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3509,7 +3806,7 @@ describe('runner daemon PluginServices proxy', () => {
                             invocationId:
                                 'invocation-private-listener-failure',
                             subscriptionId: operation.subscriptionId,
-                            event: { kind: 'resync' },
+                            event: { kind: 'resync', authorityChanged: false },
                         };
                     }
                     return await new Promise<never>((_resolve, reject) => {
@@ -3533,6 +3830,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3620,7 +3918,7 @@ describe('runner daemon PluginServices proxy', () => {
                     invocationId:
                         'invocation-watch-first-resync',
                     subscriptionId: operation.subscriptionId,
-                    event: { kind: 'resync' },
+                    event: { kind: 'resync', authorityChanged: false },
                 };
             }
             if (
@@ -3646,6 +3944,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3669,12 +3968,56 @@ describe('runner daemon PluginServices proxy', () => {
 
         expect(openCount).toBe(2);
         expect(listener).toHaveBeenCalledOnce();
-        expect(listener).toHaveBeenCalledWith({ kind: 'resync' });
+        expect(listener).toHaveBeenCalledWith({ kind: 'resync', authorityChanged: false });
         expect(operations.filter((operation) =>
             operation.kind
             === 'plugin_connected_accounts.watch.next_v1'
         )).toHaveLength(2);
         subscription.dispose();
+    });
+
+    it.each(['ready', 'failed', 'cancelled'] as const)('settles the Resource watch promise only after actual subscription admission (%s)', async state => {
+        const unavailable = createUnavailablePluginServices();
+        const controller = new AbortController();
+        let settleOpen!: () => void;
+        let rejectOpen!: (error: unknown) => void;
+        let opened = false;
+        let closes = 0;
+        const failure = new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Observer cannot attach' });
+        const services = await prepareRunnerDaemonPluginServices({ invocationId: 'resource-admission', signal: controller.signal,
+            dispatch: async (operation, options) => {
+                if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
+                if (operation.kind === 'plugin_resources.watch.open_v1') {
+                    opened = true;
+                    return await new Promise<null>((resolve, reject) => { settleOpen = () => resolve(null); rejectOpen = reject; });
+                }
+                if (operation.kind === 'plugin_services.subscription.close_v1') { closes++; return null; }
+                if (operation.kind === 'plugin_services.subscription.next_v1') return await new Promise<never>((_resolve, reject) => {
+                    options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+                });
+                throw new Error(`Unexpected ${operation.kind}`);
+            },
+            local: unavailable,
+        });
+        let settled = false;
+        const watched = services.resources.watch('prompt', vi.fn());
+        void watched.then(() => { settled = true; }, () => { settled = true; });
+        await vi.waitFor(() => expect(opened).toBe(true));
+        expect(settled).toBe(false);
+        if (state === 'failed') {
+            rejectOpen(failure);
+            await expect(watched).rejects.toBe(failure);
+        } else if (state === 'cancelled') {
+            controller.abort(failure);
+            await expect(watched).rejects.toBe(failure);
+            settleOpen();
+        } else {
+            settleOpen();
+            const watch = await watched;
+            watch.dispose();
+        }
+        await vi.waitFor(() => expect(closes).toBeGreaterThan(0));
+        controller.abort();
     });
 
     it('reopens a level-triggered resource watch after exact successor handle loss', async () => {
@@ -3791,6 +4134,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3800,7 +4144,7 @@ describe('runner daemon PluginServices proxy', () => {
         const listener = vi.fn((event: { digest: string }) => {
             if (event.digest === 'B') resolveBothEvents();
         });
-        const watch = services.resources.watch('prompt', listener);
+        const watch = await services.resources.watch('prompt', listener);
 
         await bothEvents;
         watch.dispose();
@@ -3882,6 +4226,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -3895,7 +4240,7 @@ describe('runner daemon PluginServices proxy', () => {
             pluginId: 'fixture.plugin',
             localId: 'changed',
         }, listener);
-        const resourceWatch = services.resources.watch('prompt', vi.fn());
+        const resourceWatch = await services.resources.watch('prompt', vi.fn());
 
         await observed;
         watch.dispose();
@@ -3968,6 +4313,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4031,6 +4377,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4108,6 +4455,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4187,6 +4535,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4254,6 +4603,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4312,6 +4662,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4367,6 +4718,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4435,6 +4787,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,
@@ -4521,6 +4874,7 @@ describe('runner daemon PluginServices proxy', () => {
                 sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices,
                 machineProvisioners: unavailable.machineProvisioners,
+                deploymentSource: unavailable.deploymentSource,
                 exec: unavailable.exec,
                 composerContent: unavailable.composerContent,
                 interactions: unavailable.interactions,

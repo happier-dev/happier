@@ -1,48 +1,340 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
+import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
+import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
+import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
+import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
+import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
+import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowDestinationsV1Schema } from '../workflowDestinationsV1.js';
-import { AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema } from '../../automations/automationTriggerDefinition.js';
-import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
+import { AutomationAuthoredPullRequestTriggerSchema, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
+import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
+import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
+import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
+import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
+import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
+import { AutomationCloudGrowthTargetSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
+import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
+import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
 import { AutomationManualIdempotencyKeyV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchema,
-  AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerProjectionSchema } from '../../automations/automationTriggerProjectionV1.js';
+  AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerProjectionSchema,
+  AutomationActionTriggerProjectionSchema, AutomationEventSourceCatalogStatusSchema, AutomationPullRequestWatchProjectionV1Schema,
+  AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeV2.js';
-import { WorkflowProjectTargetV1Schema } from '../workflowWorkspaceV1.js';
-import { WorkflowDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
+import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
-import { AutomationPullRequestTriggerSchema } from '../../automations/automationTriggerDefinition.js';
+import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
 import { AutomationSessionLifecyclePolicySchema } from '../../automations/automationSessionLifecycle.js';
+import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../../automations/automationEventV1.js';
+import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
+import { HealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
+import { HealthCheckSourceConfigV1Schema } from '../../deployments/healthCheckSourceV1.js';
+import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
+import { AutomationActionTriggerSchema } from '../../automations/automationActionTriggerV1.js';
+import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from '../../automations/automationActionIdentityV1.js';
+
+export {
+  GITHUB_POST_SUMMARY_COMMENT_ACTION_LOCAL_ID_V1,
+  GITHUB_POST_SUMMARY_EVENT_LOCAL_IDS_V1,
+  GITHUB_POST_SUMMARY_PLUGIN_ID_V1,
+  isAuthorizedPostSummaryTriggerV1,
+  resolveGithubPostSummaryTargetV1,
+  supportsWorkflowTriggerPostSummaryV1,
+  type GithubPostSummaryTargetV1,
+  type WorkflowTriggerPostSummaryCandidateV1,
+} from './workflowTriggerPostSummaryV1.js';
 
 const Revision = z.number().check(z.int(), z.nonnegative(), z.int());
+/** Safe author identity shared by attached and Workflow-level trigger summaries. */
+export const WorkflowTriggerSetUpByV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: ArtifactSavedByPersonV1Schema.shape.accountId,
+  displayName: z.nullable(z.string()),
+}));
+export type WorkflowTriggerSetUpByV1 = z.infer<typeof WorkflowTriggerSetUpByV1Schema>;
 /** Only public list-safe inputs consumed by the shared human-readable trigger summary. */
-export const WorkflowTriggerSummaryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  zMini.pick(AutomationScheduleTriggerProjectionSchema, { kind: true, schedule: true }),
-  zMini.pick(AutomationPluginEventTriggerProjectionSchema, { kind: true, eventRef: true }),
-  zMini.pick(AutomationSessionLifecycleTriggerProjectionSchema, { kind: true, events: true }),
-  zMini.pick(AutomationRunLifecycleTriggerSchema, { kind: true, condition: true }),
-  z.strictObject({ kind: z.literal('prComment') }),
-  z.strictObject({ kind: z.literal('ciFailed') }),
-]));
+export const WorkflowTriggerSummaryInputV1Schema = lazyZodSchema(() => {
+  const historyIdentity = {
+    automationId: zMini.optional(asProtocolZod(AutomationIdV1Schema)),
+    triggerId: zMini.optional(AutomationTriggerIdSchema),
+    /** False when the trigger or its set is off, so every summary says Off where its detail does; older summaries omit it. */
+    enabled: zMini.optional(z.boolean()),
+    setUpBy: zMini.optional(WorkflowTriggerSetUpByV1Schema),
+  };
+  return z.discriminatedUnion('kind', [
+    zMini.extend(zMini.pick(AutomationActionTriggerProjectionSchema, { kind: true, phase: true, actionIds: true,
+      subjectKind: true, subjectKey: true, mode: true, onFailure: true }), historyIdentity),
+    zMini.extend(zMini.pick(AutomationScheduleTriggerProjectionSchema, { kind: true, schedule: true }), {
+      ...historyIdentity,
+      /** Exact enabled occurrence from the scheduler; older summaries omit it. */
+      nextRunAt: zMini.optional(AutomationScheduleTriggerProjectionSchema.shape.nextRunAt),
+      remainingOccurrences: AutomationScheduleTriggerProjectionSchema.shape.remainingOccurrences,
+    }),
+    zMini.extend(zMini.pick(AutomationPluginEventTriggerProjectionSchema, { kind: true, eventRef: true }), historyIdentity),
+    zMini.extend(zMini.pick(AutomationSessionLifecycleTriggerProjectionSchema, { kind: true, events: true }), historyIdentity),
+    zMini.extend(zMini.pick(AutomationRunLifecycleTriggerSchema, { kind: true, condition: true }), historyIdentity),
+    z.strictObject({ kind: z.literal('prComment'), ...historyIdentity }),
+    z.strictObject({ kind: z.literal('ciFailed'), ...historyIdentity }),
+  ]);
+});
 export type WorkflowTriggerSummaryInputV1 = z.infer<typeof WorkflowTriggerSummaryInputV1Schema>;
-const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true }));
-export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ workflow: WorkflowDefinitionRefV1StringSchema }),
-  z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
-  z.strictObject({ scope: z.enum(['account_inline', 'account_all']) }),
-  z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), review: z.literal(true) }),
+/** Selected, list-safe rows; the query owner admits visibility before this projection. */
+export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  triggerId: AutomationTriggerIdSchema,
+  workflowDefinitionId: z.nullable(WorkflowAutomationDefinitionRefV1StringSchema),
+  workflowAccess: z.optional(z.strictObject({
+    ownerAccountId: ArtifactSavedByPersonV1Schema.shape.accountId,
+    access: ArtifactCallerAccessV1Schema,
+  })),
+  relation: z.enum(['direct', 'context']),
+  enabled: z.boolean(),
+  revision: AutomationTriggerRevisionSchema,
+  summary: WorkflowTriggerSummaryInputV1Schema,
+  sourceStatus: z.optional(z.nullable(AutomationEventSourceStatusV1Schema)),
+  sourceCatalogStatus: z.optional(z.nullable(AutomationEventSourceCatalogStatusSchema)),
+  lastRun: z.optional(z.nullable(WorkflowRunLastStartedSummaryV1Schema)),
+  setUpBy: WorkflowTriggerSetUpByV1Schema,
+}));
+export type WorkflowAttachedTriggerV1 = z.infer<typeof WorkflowAttachedTriggerV1Schema>;
+/** Denied references are represented only by a scope-wide count, independent of the displayed page. */
+export const WorkflowAttachedTriggerPageV1Schema: z.ZodMiniObject<{
+    attached: z.ZodMiniArray<typeof WorkflowAttachedTriggerV1Schema>;
+    nextCursor: z.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;
+    skippedNotSharedCount: z.ZodMiniNumber<number>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+  attached: z.array(WorkflowAttachedTriggerV1Schema),
+  nextCursor: z.nullable(OPAQUE_CURSOR_SCHEMA),
+  skippedNotSharedCount: z.number().check(z.int(), z.nonnegative()),
+}));
+export type WorkflowAttachedTriggerPageV1 = z.infer<typeof WorkflowAttachedTriggerPageV1Schema>;
+/** Intended Event membership needs only its current declaration locator, never private source configuration. */
+export const WorkflowIntendedPluginEventV1Schema = lazyZodSchema(() => z.pick(AutomationPluginEventDefinitionTriggerSchema, {
+  kind: true, eventRef: true, observationTransport: true,
+}));
+export type WorkflowIntendedPluginEventV1 = z.infer<typeof WorkflowIntendedPluginEventV1Schema>;
+/** Stored rows retain their identity; pending Event rows carry the declaration's source locator. */
+export const WorkflowIntendedTriggerV1Schema: z.ZodMiniUnion<readonly [typeof WorkflowTriggerSummaryInputV1Schema, typeof WorkflowIntendedPluginEventV1Schema]> = lazyZodSchema(() => z.union([
+  WorkflowTriggerSummaryInputV1Schema, WorkflowIntendedPluginEventV1Schema,
 ]));
-export const WorkflowTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  workflow: zMini.optional(WorkflowDefinitionRefV1StringSchema),
+export type WorkflowIntendedTriggerV1 = z.infer<typeof WorkflowIntendedTriggerV1Schema>;
+export const WorkflowTriggerSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
+  triggers: z.array(WorkflowTriggerSummaryInputV1Schema),
+  nextRunAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+}));
+export type WorkflowTriggerSummaryV1 = z.infer<typeof WorkflowTriggerSummaryV1Schema>;
+
+type WorkflowTriggerSummarySourceBaseV1 = Readonly<{ id: string; enabled: boolean }>;
+export type WorkflowTriggerSummarySourceTriggerV1 =
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{ kind: 'action'; consentFor: unknown }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'action';
+      phase: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['phase'];
+      actionIds: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['actionIds'];
+      subjectKind?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['subjectKind'];
+      subjectKey?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['subjectKey'];
+      mode?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['mode'];
+      onFailure?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['onFailure'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'schedule';
+      schedule: Extract<WorkflowTriggerSummaryInputV1, { kind: 'schedule' }>['schedule'];
+      nextRunAt: number | null;
+      remainingOccurrences?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'schedule' }>['remainingOccurrences'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'pluginEvent';
+      eventRef: Extract<WorkflowTriggerSummaryInputV1, { kind: 'pluginEvent' }>['eventRef'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'sessionLifecycle';
+      events: Extract<WorkflowTriggerSummaryInputV1, { kind: 'sessionLifecycle' }>['events'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'runLifecycle';
+      condition: Extract<WorkflowTriggerSummaryInputV1, { kind: 'runLifecycle' }>['condition'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'prComment' | 'ciFailed';
+      watch?: Readonly<{ nextRunAt: number | null }>;
+    }>);
+
+/** Both owned and Team projections consume the scheduler's next time, never recompute it. */
+export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
+  id: string; workflowDefinitionId?: string | null; enabled: boolean;
+  setUpBy?: WorkflowTriggerSetUpByV1;
+  triggers: readonly WorkflowTriggerSummarySourceTriggerV1[];
+}>): Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> {
+    const summary: Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> = { triggers: [], nextRunAt: null };
+    for (const trigger of row.triggers) {
+      const historyIdentity = { automationId: row.id, triggerId: AutomationTriggerIdSchema.parse(trigger.id), enabled: row.enabled && trigger.enabled,
+        ...(row.setUpBy === undefined ? {} : { setUpBy: row.setUpBy }) };
+      switch (trigger.kind) {
+        case 'action': {
+          if ('consentFor' in trigger) break;
+          summary.triggers.push({ ...historyIdentity, kind: trigger.kind, phase: trigger.phase, actionIds: trigger.actionIds,
+            ...(trigger.subjectKind === undefined ? {} : { subjectKind: trigger.subjectKind, subjectKey: trigger.subjectKey }),
+            ...(trigger.mode === undefined ? {} : { mode: trigger.mode }),
+            ...(trigger.onFailure === undefined ? {} : { onFailure: trigger.onFailure }) });
+          break;
+        }
+        case 'schedule': {
+          const nextRunAt = row.enabled && trigger.enabled ? trigger.nextRunAt : null;
+          summary.triggers.push({ ...historyIdentity, kind: trigger.kind, schedule: trigger.schedule, nextRunAt,
+            ...(trigger.remainingOccurrences === undefined ? {} : { remainingOccurrences: trigger.remainingOccurrences }) });
+          if (nextRunAt !== null) summary.nextRunAt = summary.nextRunAt === null ? nextRunAt : Math.min(summary.nextRunAt, nextRunAt);
+          break;
+        }
+        case 'pluginEvent': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef }); break;
+        case 'sessionLifecycle': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, events: trigger.events }); break;
+        case 'runLifecycle': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, condition: trigger.condition }); break;
+        case 'prComment': case 'ciFailed': {
+          summary.triggers.push({ ...historyIdentity, kind: trigger.kind });
+          const nextRunAt = row.enabled && trigger.enabled ? trigger.watch?.nextRunAt ?? null : null;
+          if (nextRunAt !== null) summary.nextRunAt = summary.nextRunAt === null ? nextRunAt : Math.min(summary.nextRunAt, nextRunAt);
+          break;
+        }
+      }
+    }
+    return summary;
+}
+
+export function summarizeWorkflowTriggerRowsV1(rows: readonly Parameters<typeof summarizeWorkflowTriggerInputsV1>[0][]): Map<string, WorkflowTriggerSummaryV1> {
+  const result = new Map<string, WorkflowTriggerSummaryV1>();
+  for (const row of rows) {
+    if (!row.workflowDefinitionId) continue;
+    const incoming = summarizeWorkflowTriggerInputsV1(row);
+    const summary = result.get(row.workflowDefinitionId);
+    if (!summary) result.set(row.workflowDefinitionId, { workflowDefinitionId: row.workflowDefinitionId, ...incoming });
+    else {
+      summary.triggers.push(...incoming.triggers);
+      if (incoming.nextRunAt !== null) summary.nextRunAt = summary.nextRunAt === null
+        ? incoming.nextRunAt : Math.min(summary.nextRunAt, incoming.nextRunAt);
+    }
+  }
+  return result;
+}
+const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true }));
+/** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */
+export const WorkflowDeploymentBackupTargetV1Schema = lazyZodSchema(() => z.omit(DeploymentBackupRunInputV1Schema, { expectedRevision: true }));
+export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    actionId: AutomationTriggerActionIdV1Schema,
+    phase: z.optional(AutomationActionPhaseV1Schema),
+    limit: z.optional(AutomationDefinitionListRequestSchema.shape.limit),
+    cursor: z.optional(AutomationDefinitionListRequestSchema.shape.cursor),
+  }),
+  z.strictObject({
+    subject: AutomationSubjectV1Schema,
+    contextSubjects: z.optional(z.array(AutomationSubjectV1Schema)),
+    limit: z.optional(AutomationDefinitionListRequestSchema.shape.limit),
+    cursor: z.optional(AutomationDefinitionListRequestSchema.shape.cursor),
+  }),
+  z.strictObject({ workflow: WorkflowAutomationDefinitionRefV1StringSchema }),
+  z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
+  z.strictObject({ deploymentBackup: WorkflowDeploymentBackupTargetV1Schema }),
+  z.strictObject({ backupFreshness: z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }) }),
+  z.strictObject({ deploymentBackupEnvironment: z.strictObject({
+    serverId: WorkflowDeploymentBackupTargetV1Schema.shape.serverId,
+    environmentId: WorkflowDeploymentBackupTargetV1Schema.shape.environmentId,
+  }) }),
+  z.strictObject({ healthSource: z.union([
+    z.strictObject({ sourceInstanceIds: z.array(AutomationEventSourceInstanceIdV1Schema) }),
+    AutomationEnvironmentHealthCheckSelectionV1Schema,
+  ]) }),
+  z.strictObject({ scope: z.enum(['account_inline', 'account_all', 'account_source_unavailable']) }),
+  z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }) }),
+  z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), review: z.literal(true) }),
+  z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema }),
+  z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }),
+]));
+const WorkflowTriggerLifetimeSessionV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod(SessionIdSchema),
+  onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
+}));
+/** A Machine-local Database Event already names the accepted checkout where it can run. */
+export function readWorkflowTriggerSubjectProjectV1(trigger: Readonly<{ kind: string; subject?: AutomationSubjectV1 }>): WorkflowProjectTargetV1 | undefined {
+  if (trigger.kind !== 'pluginEvent' || trigger.subject?.kind !== 'database') return undefined;
+  const { target, serverId } = trigger.subject;
+  if (target.kind !== 'worktree' && target.kind !== 'manual') return undefined;
+  const { workspace } = target;
+  if (workspace.serverId !== serverId) return undefined;
+  const project = WorkflowProjectTargetV1Schema.safeParse({
+    machineId: workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId,
+    directory: workspace.rootPath, workspaceRefId: workspace.workspaceId,
+    ...(workspace.kind === 'managed' ? { sessionPlacement: { kind: 'in_place', workspace } } : {}),
+  });
+  return project.success ? project.data : undefined;
+}
+
+const workflowTriggerDispatchFields = () => ({
+  priority: z.optional(AutomationV3RulePrioritySchema),
+  maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
+});
+
+const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
+  {
+    trigger: typeof SessionTriggerDefinitionInputV1Schema;
+    managedGithubRepositoryId: z.ZodMiniOptional<typeof ManagedGithubRepositoryIdV1Schema>;
+    deployment: z.ZodMiniOptional<typeof AutomationDeploymentTriggerFilterV1Schema>;
+    deploymentEnvironment: z.ZodMiniOptional<z.ZodMiniObject<Omit<(typeof DeploymentEnvironmentRefV1Schema)['shape'], 'previewRole'>, z.core.$strict>>;
+    actionApproval: z.ZodMiniOptional<z.ZodMiniEnum<{ automatic: 'automatic'; ask: 'ask' }>>;
+  } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
+    workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
+    target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
+    project: z.ZodMiniOptional<typeof WorkflowProjectTargetV1Schema>;
+    cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
+    lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
+    observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
+    priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
+    maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
+  },
+  z.core.$strict
+> = lazyZodSchema(() => z.strictObject({
+  ...workflowTriggerDispatchFields(),
+  workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
-  project: WorkflowProjectTargetV1Schema,
+  project: z.optional(WorkflowProjectTargetV1Schema),
+  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
+  observationOnly: z.optional(z.never()),
   ...zMini.partial(ContextFields).shape,
-  trigger: AutomationTriggerDefinitionInputSchema,
+  trigger: SessionTriggerDefinitionInputV1Schema,
+  managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
+  deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
+  /** Destination custody for the dedicated Environment Deploy on push setup. */
+  deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
+  actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
+  if (value.cloudGrowth && (value.trigger.kind !== 'schedule'
+    || (value.cloudGrowth.jobKind === 'social_publish' && value.trigger.schedule.kind !== 'once')
+    || value.target?.kind !== 'inline' || !value.project)) {
+    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule and an authoring project' });
+  }
+  if (value.deploymentEnvironment && (value.target?.kind !== 'inline' || value.trigger.kind !== 'pluginEvent'
+    || value.deployment === undefined || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined
+    || value.inputs?.serverId !== value.deploymentEnvironment.serverId
+    || value.inputs?.environmentId !== value.deploymentEnvironment.environmentId)) {
+    ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
+      message: 'Choose the same Environment as the Deploy on push destination' });
+  }
+  const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
+    && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
+    && value.actionApproval !== 'automatic' && value.deployment === undefined && value.deploymentPreview === undefined;
+  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement
+    && readWorkflowTriggerSubjectProjectV1(value.trigger) === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['project'], message: 'Choose an execution project or Session lifetime' });
+  }
   if ((value.workflow === undefined) === (value.target === undefined)) {
     ctx.addIssue({ code: 'custom', path: ['target'], message: 'Choose exactly one workflow or target' });
   }
@@ -50,21 +342,52 @@ export const WorkflowTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObj
     ctx.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Inline triggers are private' });
   }
 })));
+export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
+    typeof WorkflowTriggerExecutableAddRequestV1Schema,
+    z.ZodMiniObject<{
+        observationOnly: ReturnType<typeof z.omit<typeof AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }>>;
+        includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+        name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+        trigger: typeof AutomationTriggerDefinitionInputSchema;
+        workflow: z.ZodMiniOptional<z.ZodMiniNever>;
+        target: z.ZodMiniOptional<z.ZodMiniNever>;
+        project: z.ZodMiniOptional<z.ZodMiniNever>;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
+  WorkflowTriggerExecutableAddRequestV1Schema,
+  z.strictObject({
+    observationOnly: z.omit(AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }),
+    /** Return the retained private Event definition, including when enrollment rejoins an existing source. */
+    includeEventDefinition: z.optional(z.literal(true)),
+    name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    trigger: AutomationTriggerDefinitionInputSchema,
+    workflow: z.optional(z.never()), target: z.optional(z.never()), project: z.optional(z.never()),
+  }).check(z.refine(value => value.trigger.kind === 'pluginEvent', 'Observation-only definitions require an Event source')),
+]));
 export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: Revision,
   confirmLegacyConversion: z.optional(z.literal(true)),
   patch: z.strictObject({
+    ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
+    cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
     ...zMini.partial(ContextFields).shape,
     target: zMini.optional(TriggerTargetV1Schema),
     enabled: z.optional(z.boolean()),
     trigger: zMini.optional(AutomationTriggerDefinitionSchema),
+    managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
+    deployment: z.optional(z.nullable(AutomationDeploymentTriggerFilterV1Schema)),
+    actionApproval: z.optional(z.enum(['automatic', 'ask'])),
+    onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
   }).check(z.refine((patch) => Object.keys(patch).length > 0, 'A trigger update needs a change')),
 }).check(z.superRefine((value, ctx) => {
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
+  }
+  if ((value.patch.deployment !== undefined || value.patch.actionApproval !== undefined) && value.triggerId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'Deployment routing requires its trigger id' });
   }
   if (value.patch.target?.kind === 'inline' && value.patch.visibleTeamId !== undefined) {
     ctx.addIssue({ code: 'custom', path: ['patch', 'visibleTeamId'], message: 'Inline triggers are private' });
@@ -84,12 +407,78 @@ const OpenedPullRequestTriggerDetailSchema = lazyZodSchema(() => z.strictObject(
   id: AutomationTriggerIdSchema, revision: Revision, enabled: z.boolean(),
   createdAt: z.number().check(z.int(), z.nonnegative(), z.int()), updatedAt: z.number().check(z.int(), z.nonnegative(), z.int()),
   sourceSessionId: asProtocolZod(SessionIdSchema), triggerDefinitionEnvelope: z.string().check(z.minLength(1)),
+  watch: z.optional(AutomationPullRequestWatchProjectionV1Schema),
   ...AutomationPullRequestTriggerSchema.shape,
 }));
-export const WorkflowTriggerSetV1Schema = lazyZodSchema(() => z.strictObject({
+const OpenedSessionLifecycleTriggerDetailSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationSessionLifecycleTriggerProjectionSchema.shape,
+  ...AutomationSessionLifecycleTriggerSchema.shape,
+  triggerDefinitionEnvelope: z.string().check(z.minLength(1)),
+}));
+const OpenedActionTriggerDetailSchema = lazyZodSchema(() => z.extend(AutomationActionTriggerSchema,
+  z.pick(AutomationActionTriggerProjectionSchema, {
+    id: true, revision: true, enabled: true, createdAt: true, updatedAt: true, reachesOthers: true,
+  }).shape));
+export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
+  name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  updatedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+  missedSchedules: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+    triggerId: typeof AutomationTriggerIdSchema;
+    dueAt: z.ZodMiniNumber<number>;
+    lastRunAt: z.ZodMiniNullable<z.ZodMiniNumber<number>>;
+  }, z.core.$strict>>>;
+  scheduleHolds: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationScheduleHoldV1Schema>>;
+  sourceSavedBy: z.ZodMiniOptional<typeof WorkflowDefinitionSavedByV1Schema>;
+  sourceSavedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+  automationId: ProtocolZodSchema<string, string>;
+  revision: typeof Revision;
+  enabled: z.ZodMiniBoolean<boolean>;
+  scopeSessionId: zMini.ZodMiniOptional<zMini.ZodMiniNullable<ProtocolZodSchema<string, string>>>;
+  health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
+  observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
+  legacy: z.ZodMiniOptional<z.ZodMiniObject<{
+    editable: z.ZodMiniLiteral<false>;
+    reason: z.ZodMiniLiteral<'created_in_0_2'>;
+    lockedReason: z.ZodMiniOptional<z.ZodMiniEnum<{ session_key_required: 'session_key_required'; migration_required: 'migration_required'; decryption_failed: 'decryption_failed'; review_required: 'review_required' }>>;
+    placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
+  }, z.core.$strict>>;
+  target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
+  project: zMini.ZodMiniOptional<typeof WorkflowProjectTargetV1Schema>;
+  context: zMini.ZodMiniOptional<typeof AutomationStoredWorkflowDefinitionV2Schema>;
+  destinations: zMini.ZodMiniOptional<typeof WorkflowDestinationsV1Schema>;
+  placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
+  triggers: z.ZodMiniArray<z.ZodMiniUnion<readonly [
+    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][2], {
+      spentOnceRun: z.ZodMiniOptional<z.ZodMiniObject<{ runState: typeof AutomationRunStateV3Schema; startedAt: z.ZodMiniNullable<z.ZodMiniNumber<number>> }, z.core.$strict>>;
+    }>>,
+    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][3], {
+      subject: z.ZodMiniOptional<typeof HealthCheckSubjectV1Schema>;
+    }>>,
+    typeof OpenedSessionLifecycleTriggerDetailSchema,
+    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][5],
+    typeof OpenedPullRequestTriggerDetailSchema,
+    typeof OpenedActionTriggerDetailSchema,
+    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][7],
+  ]>>;
+  priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
+  maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+  ...workflowTriggerDispatchFields(),
+  /** Display facts from the already-admitted Account record, not another lookup. */
+  name: z.optional(z.string()),
+  updatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** Read-time fact from the saved scheduler cursor and the actual latest started Run. */
+  missedSchedules: z.optional(z.array(z.strictObject({ triggerId: AutomationTriggerIdSchema,
+    dueAt: z.number().check(z.int(), z.nonnegative()), lastRunAt: z.nullable(z.number().check(z.int(), z.nonnegative())) }))),
+  /** Why a recurring schedule waits. Run identity and state require Run read access. */
+  scheduleHolds: z.optional(z.array(AutomationScheduleHoldV1Schema)),
+  /** Current saved definition provenance, never an occurrence's accepted source. Display only. */
+  sourceSavedBy: z.optional(WorkflowDefinitionSavedByV1Schema),
+  sourceSavedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   automationId: asProtocolZod(AutomationIdV1Schema), revision: Revision, enabled: z.boolean(),
   scopeSessionId: zMini.optional(zMini.nullable(asProtocolZod(SessionIdSchema))),
   health: z.enum(['available', 'source_unavailable']),
+  observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),
@@ -101,21 +490,101 @@ export const WorkflowTriggerSetV1Schema = lazyZodSchema(() => z.strictObject({
   /** Current enabled assignments; plural/empty predecessor placement is preserved on conversion. */
   placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),
   triggers: z.array(z.union([
-    AutomationTriggerDetailSchema._zod.def.options[2], AutomationTriggerDetailSchema._zod.def.options[3],
-    AutomationTriggerDetailSchema._zod.def.options[4], AutomationTriggerDetailSchema._zod.def.options[5],
+    zMini.extend(AutomationTriggerDetailSchema._zod.def.options[2], {
+      /** An exact schedule occurrence, independent of the Automation's most recent start. */
+      spentOnceRun: z.optional(z.strictObject({
+        runState: AutomationRunStateV3Schema,
+        startedAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+      })),
+    }),
+    zMini.extend(AutomationTriggerDetailSchema._zod.def.options[3], {
+      /** Private source owner projection, independent of execution placement and Environment lifecycle. */
+      subject: z.optional(HealthCheckSubjectV1Schema),
+    }),
+    OpenedSessionLifecycleTriggerDetailSchema, AutomationTriggerDetailSchema._zod.def.options[5],
     OpenedPullRequestTriggerDetailSchema,
+    OpenedActionTriggerDetailSchema, AutomationTriggerDetailSchema._zod.def.options[7],
   ])),
 }));
-export const WorkflowTriggerListResultV1Schema = lazyZodSchema(() => z.strictObject({ sets: z.array(WorkflowTriggerSetV1Schema) }));
-export const WorkflowTriggerWriteResultV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowTriggerEventDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+  triggerId: AutomationTriggerIdSchema, definition: AutomationEventTriggerDefinitionStoredPayloadV1Schema,
+}));
+/** Public saved-check selection exposes identity and a config-free label only. */
+export const WorkflowSubjectsListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('healthCheck'),
+  sources: z.optional(z.array(AutomationTriggerReferenceV1Schema)),
+  /** Saved sources per page; a source may contain several check subjects. */
+  limit: AutomationDefinitionListRequestSchema.shape.limit,
+  cursor: z.optional(AutomationDefinitionListRequestSchema.shape.cursor),
+}));
+export type WorkflowSubjectsListRequestV1 = z.infer<typeof WorkflowSubjectsListRequestV1Schema>;
+export const WorkflowSubjectsListResultV1Schema = lazyZodSchema(() => z.strictObject({
+  subjects: z.array(z.strictObject({ subject: AutomationHealthCheckSubjectV1Schema, source: AutomationTriggerReferenceV1Schema, label: z.string() })),
+  nextCursor: z.nullable(OPAQUE_CURSOR_SCHEMA),
+}));
+export type WorkflowSubjectsListResultV1 = z.infer<typeof WorkflowSubjectsListResultV1Schema>;
+
+/** Saved health configuration and its observer are one private source-owner answer. */
+export const WorkflowTriggerHealthSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+  revision: z.string().check(z.minLength(1)),
+  source: HealthCheckSourceConfigV1Schema,
+  enabled: z.boolean(),
+  observer: AutomationCheckpointedPullObservationSchema.shape.watcher,
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  triggerId: AutomationTriggerIdSchema,
+  templateVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
+}));
+export type WorkflowTriggerHealthSourceV1 = z.infer<typeof WorkflowTriggerHealthSourceV1Schema>;
+export function workflowTriggerHealthSourceRevisionV1(automationId: string, triggerId: string, revision: number): string {
+  return `${automationId}:${triggerId}:${revision}`;
+}
+export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
+    lifetimeSession: z.ZodMiniOptional<ReturnType<typeof z.pick<typeof WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }>>>;
+    pullRequestLinks: z.ZodMiniOptional<typeof SessionTriggerPullRequestLinksV1Schema>;
+    sets: z.ZodMiniArray<typeof WorkflowTriggerSetV1Schema>;
+    triggerDefinition: z.ZodMiniOptional<typeof WorkflowTriggerEventDefinitionV1Schema>;
+    attached: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.attached>;
+    nextCursor: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.nextCursor>;
+    skippedNotSharedCount: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount>;
+    healthSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowTriggerHealthSourceV1Schema>>;
+    backupEnvironments: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+        serverId: typeof WorkflowDeploymentBackupTargetV1Schema.shape.serverId;
+        environmentId: typeof WorkflowDeploymentBackupTargetV1Schema.shape.environmentId;
+    }, z.core.$strict>>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+  lifetimeSession: z.optional(z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true })),
+  pullRequestLinks: z.optional(SessionTriggerPullRequestLinksV1Schema),
+  sets: z.array(WorkflowTriggerSetV1Schema), triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),
+  attached: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.attached),
+  nextCursor: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.nextCursor),
+  skippedNotSharedCount: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount),
+  healthSources: z.optional(z.array(WorkflowTriggerHealthSourceV1Schema)),
+  backupEnvironments: z.optional(z.array(z.strictObject({
+    serverId: WorkflowDeploymentBackupTargetV1Schema.shape.serverId,
+    environmentId: WorkflowDeploymentBackupTargetV1Schema.shape.environmentId,
+  }))),
+}));
+export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
+    set: typeof WorkflowTriggerSetV1Schema;
+    triggerId: zMini.ZodMiniOptional<typeof AutomationTriggerIdSchema>;
+    triggerRevision: z.ZodMiniOptional<typeof Revision>;
+    managedGithubRepositoryHook: z.ZodMiniOptional<typeof ManagedGithubRepositoryHookSaveResultV1Schema>;
+    postWriteFailure: z.ZodMiniOptional<typeof ActionExecuteFailureSchema>;
+    triggerDefinition: z.ZodMiniOptional<typeof WorkflowTriggerEventDefinitionV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   set: WorkflowTriggerSetV1Schema,
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   triggerRevision: z.optional(Revision),
+  managedGithubRepositoryHook: z.optional(ManagedGithubRepositoryHookSaveResultV1Schema),
+  // The Automation mutation committed even when a follow-up could not settle.
+  postWriteFailure: z.optional(ActionExecuteFailureSchema),
+  triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),
 }));
 export const WorkflowTriggerRemoveResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerWriteResultV1Schema,
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), deleted: z.literal(true),
-    removedRevision: z.optional(Revision) }),
+    removedRevision: z.optional(Revision), postWriteFailure: z.optional(ActionExecuteFailureSchema) }),
 ]));
 export type WorkflowTriggerListRequestV1 = z.infer<typeof WorkflowTriggerListRequestV1Schema>;
 export type WorkflowTriggerAddRequestV1 = z.infer<typeof WorkflowTriggerAddRequestV1Schema>;
@@ -124,13 +593,23 @@ export type WorkflowTriggerRemoveRequestV1 = z.infer<typeof WorkflowTriggerRemov
 export type WorkflowTriggerRunNowRequestV1 = z.infer<typeof WorkflowTriggerRunNowRequestV1Schema>;
 export type WorkflowTriggerSetV1 = z.infer<typeof WorkflowTriggerSetV1Schema>;
 
+/** Unavailable saved sources retain their Account cleanup path; legacy copies keep their own review flow. */
+export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy'>): boolean {
+  return set.health === 'source_unavailable' && set.legacy === undefined;
+}
+
 const SessionId = asProtocolZod(SessionIdSchema);
-const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true }));
-const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationPullRequestTriggerSchema, {
+const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true }));
+const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationAuthoredPullRequestTriggerSchema, {
   pullRequest: zMini.optional(AutomationPullRequestTriggerSchema.shape.pullRequest),
 })));
-export const SessionTriggerDefinitionV1Schema = lazyZodSchema(() => z.union([AutomationTriggerDefinitionSchema, SessionPullRequestTriggerSchema]));
-export const SessionTriggerDefinitionInputV1Schema = lazyZodSchema(() => z.union([
+export const SessionTriggerDefinitionV1Schema: z.ZodMiniUnion<readonly [typeof AutomationTriggerDefinitionSchema, typeof SessionPullRequestTriggerSchema]> = lazyZodSchema(() => z.union([AutomationTriggerDefinitionSchema, SessionPullRequestTriggerSchema]));
+export const SessionTriggerDefinitionInputV1Schema: z.ZodMiniUnion<readonly [
+    typeof AutomationTriggerDefinitionInputSchema,
+    zMini.ZodMiniObject<(ReturnType<typeof zMini.extend<typeof SessionPullRequestTriggerSchema, {
+        enabled: z.ZodMiniBoolean<boolean>;
+    }>>)['shape'], zMini.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   AutomationTriggerDefinitionInputSchema, (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(SessionPullRequestTriggerSchema, { enabled: z.boolean() })),
 ]));
 export type SessionTriggerDefinitionV1 = z.infer<typeof SessionTriggerDefinitionV1Schema>;
@@ -139,13 +618,10 @@ export type SessionTriggerDefinitionInputV1 = z.infer<typeof SessionTriggerDefin
 export const SessionInitialTriggerDefinitionV1Schema = lazyZodSchema(() => z.union([
   AutomationTriggerDefinitionInputSchema._zod.def.options[0],
   AutomationTriggerDefinitionInputSchema._zod.def.options[1],
-  (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(zMini.omit(AutomationTriggerDefinitionInputSchema._zod.def.options[2], { sourceSessionId: true }), {
-    policy: z.union([
-      AutomationSessionLifecyclePolicySchema._zod.def.options[1],
-      AutomationSessionLifecyclePolicySchema._zod.def.options[2],
-      AutomationSessionLifecyclePolicySchema._zod.def.options[3],
-    ]),
-  })),
+  z.strictObject({
+    ...zMini.omit(AutomationSessionLifecycleAuthoredTriggerInputSchema, { subject: true }).shape,
+    policy: z.union(AutomationSessionLifecyclePolicySchema._zod.def.options.filter(policy => policy.shape.kind._zod.def.values[0] !== 'currentTurn')),
+  }),
   AutomationTriggerDefinitionInputSchema._zod.def.options[3],
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(SessionPullRequestTriggerSchema, { enabled: z.boolean() })),
 ]));
@@ -162,6 +638,7 @@ export const SessionInitialTriggerV1Schema = lazyZodSchema(() => z.strictObject(
 export type SessionInitialTriggerV1 = z.infer<typeof SessionInitialTriggerV1Schema>;
 export const SessionTriggerListRequestV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionId }));
 export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowTriggerDispatchFields(),
   sessionId: SessionId, target: TriggerTargetV1Schema,
   /** Ordinary triggers may repeat the authorized Session project; managed scope-end rules use their controller. */
   project: zMini.optional(WorkflowProjectTargetV1Schema),
@@ -179,7 +656,7 @@ export const SessionTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictO
 }));
 export const SessionTriggerRemoveRequestV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionId, triggerId: AutomationTriggerIdSchema }));
 export const SessionPullRequestLinkV1Schema = lazyZodSchema(() => z.strictObject({
-  provider: z.literal('github'), repository: z.string().check(z.minLength(1)), number: z.number().check(z.int(), z.positive(), z.int()),
+  provider: ScmHostingProviderKindSchema, repository: z.string().check(z.minLength(1)), number: z.number().check(z.int(), z.positive(), z.int()),
   url: z.string().check(z.url()),
   state: z.optional(z.enum(['open', 'merged', 'closed', 'unknown'])),
   observedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -188,10 +665,14 @@ export type SessionPullRequestLinkV1 = z.infer<typeof SessionPullRequestLinkV1Sc
 /** Unavailable is not evidence that the Session has no linked pull requests. */
 export const SessionTriggerPullRequestLinksV1Schema = lazyZodSchema(() => z.union([
   z.array(SessionPullRequestLinkV1Schema),
-  z.strictObject({ status: z.literal('unavailable'), code: z.literal('target_unavailable') }),
+  z.strictObject({ status: z.literal('unavailable'), code: z.literal('target_unavailable'),
+    diagnostic: z.optional(ActionRefusalDiagnosticV1Schema) }),
 ]));
 export type SessionTriggerPullRequestLinksV1 = z.infer<typeof SessionTriggerPullRequestLinksV1Schema>;
-export const SessionTriggerListResultV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowTriggerListResultV1Schema, {
+export const SessionTriggerListResultV1Schema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowTriggerListResultV1Schema, {
+    sessionId: typeof SessionId;
+    pullRequestLinks: typeof SessionTriggerPullRequestLinksV1Schema;
+}>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowTriggerListResultV1Schema, {
   sessionId: SessionId,
   pullRequestLinks: SessionTriggerPullRequestLinksV1Schema,
 })));

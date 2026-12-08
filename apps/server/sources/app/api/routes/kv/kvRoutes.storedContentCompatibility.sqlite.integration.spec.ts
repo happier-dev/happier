@@ -4,6 +4,7 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
 } from "@happier-dev/protocol";
+import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
@@ -104,6 +105,39 @@ describe("kvRoutes Todo stored-content compatibility", () => {
             run,
         );
     }
+
+    it('refuses stale raw Account KV writes but preserves reads and admits a v2 CAS at the same row', async () => {
+        const account = await seedAccount('e2ee');
+        const key = 'todo.index';
+        const switchedAt = new Date('2026-12-05T21:40:00Z');
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${account.id}`;
+        await db.userKVStore.create({ data: {
+            accountId: account.id, key, value: Buffer.from(RELEASED_SECRETBOX_TODO_VALUE, 'base64'), version: 4,
+        } });
+        const cipher = createAccountKvCipher({
+            mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime(),
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
+            randomBytes: length => new Uint8Array(length).fill(3),
+            dataKeyCipher: () => { throw new Error('Current raw Account KV must use C2'); },
+        });
+        const current = await cipher.seal({ undoneOrder: [], completedOrder: [] });
+        await withKvApp(async (app) => {
+            const headers = { ...CURRENT_HEADERS, 'x-test-user-id': account.id, 'content-type': 'application/json' };
+            const write = (value: string) => app.inject({
+                method: 'POST', url: '/v1/kv', headers, payload: { mutations: [{ key, value, version: 4 }] },
+            });
+            const stale = await write(RELEASED_SECRETBOX_TODO_VALUE);
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toMatchObject({
+                error: 'account_scoped_write_policy_changed', currentness: { accountScopedWriteV2At: switchedAt.getTime() },
+            });
+            const predecessor = await app.inject({ method: 'GET', url: '/v1/kv/todo.index', headers });
+            expect(predecessor.json()).toMatchObject({ value: RELEASED_SECRETBOX_TODO_VALUE, version: 4 });
+            expect((await write(current)).statusCode).toBe(200);
+            const persisted = await app.inject({ method: 'GET', url: '/v1/kv/todo.index', headers });
+            expect(persisted.json()).toMatchObject({ value: current, version: 5 });
+        });
+    });
 
     it("never exposes or mutates AccountScopedKv rows through public generic KV", async () => {
         const account = await seedAccount();

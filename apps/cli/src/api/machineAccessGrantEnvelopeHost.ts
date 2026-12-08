@@ -10,6 +10,7 @@ import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineD
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { Machine } from '@/api/types';
 
 export type PrepareMachineAccessKeyEnvelopesParams = Readonly<{
@@ -20,6 +21,9 @@ export type PrepareMachineAccessKeyEnvelopesParams = Readonly<{
   serverIdentityId?: string;
   signal?: AbortSignal;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
+  settleOnEmptyFirstPage?: true;
+  /** A current row read by this pass using the same Home and holder credential. */
+  initialMachineRow?: MachinePublishedRowV1;
   requestHeaders?: (request: Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   /** The canonical Machine lifecycle supplies proven transferable material; never an Action input. */
   resolveTransferableMachineDataKey?: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
@@ -32,6 +36,7 @@ export async function prepareMachineAccessKeyEnvelopes(
   const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
   let current = true;
   let custodianKey: Machine | null = null;
+  let observedMachine = params.initialMachineRow;
   const assertCurrent = async () => {
     current = !params.signal?.aborted && (await params.isCredentialCurrent?.()) !== false;
     if (!current) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
@@ -39,13 +44,14 @@ export async function prepareMachineAccessKeyEnvelopes(
   const path = `/v1/machines/${encodeURIComponent(params.machineId)}/data-key-envelopes`;
   const options = async (request: Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>) => {
     await assertCurrent();
-    const headers = {
-      ...(params.credentials?.token ? { Authorization: `Bearer ${params.credentials.token}` } : {}),
-      'Content-Type': 'application/json',
-      ...await params.requestHeaders?.(request),
-    };
-    await assertCurrent();
-    return { headers, timeout: configuration.sessionControlHttpTimeoutMs, signal: params.signal, validateStatus: () => true };
+    const authorityHeaders = params.requestHeaders
+      ? await params.requestHeaders(request)
+      : params.credentials?.token ? { Authorization: `Bearer ${params.credentials.token}` } : {};
+    if (params.requestHeaders) {
+      await assertCurrent();
+    }
+    return { headers: { 'Content-Type': 'application/json', ...authorityHeaders },
+      timeout: configuration.sessionControlHttpTimeoutMs, signal: params.signal, validateStatus: () => true };
   };
   const readResponse = async (response: Readonly<{ status: number; data: unknown }>) => {
     await assertCurrent();
@@ -58,14 +64,18 @@ export async function prepareMachineAccessKeyEnvelopes(
   };
   return prepareMachineDataKeyEnvelopesV1({
     machineId: params.machineId,
+    settleOnEmptyFirstPage: params.settleOnEmptyFirstPage,
     ...(!params.resolveTransferableMachineDataKey && credentials?.encryption && accountId ? {
       ownerPreparation: {
         accountId,
         observeMachine: async () => {
+          await assertCurrent();
+          if (observedMachine) return observedMachine;
           const machinePath = `/v1/machines/${encodeURIComponent(params.machineId)}`;
           const payload = await readResponse(await axios.get<unknown>(`${params.serverHttpBaseUrl}${machinePath}`, await options({ method: 'GET', path: machinePath })));
           if (!payload || typeof payload !== 'object' || !('machine' in payload)) throw new MachineDataKeyPreparationErrorV1('machine_unavailable');
-          return payload.machine;
+          observedMachine = MachinePublishedRowV1Schema.parse(payload.machine);
+          return observedMachine;
         },
         prepareContentKey: async () => {
           const { ApiClient } = await import('@/api/api');
@@ -73,6 +83,7 @@ export async function prepareMachineAccessKeyEnvelopes(
           const client = await ApiClient.create(credentials);
           custodianKey = await client.prepareMachineContentKey(params.machineId, {
             serverHttpBaseUrl: params.serverHttpBaseUrl,
+            initialMachineRow: observedMachine,
             signal: params.signal, isCurrent: async () => { await assertCurrent(); return current; },
             request: async request => {
               const requestOptions = { ...await options(request), signal: request.signal };
@@ -118,23 +129,26 @@ export async function prepareMachineAccessKeyEnvelopes(
         // This manager-only worklist proved permission and the current caller tuple. A foreign
         // recipient tuple can only be committed after owner preparation; it is not an owner
         // envelope and never permits the historical Account-key fallback.
-        const context = resolvePublishedMachineEncryptionContext({
+        const context = await resolvePublishedMachineEncryptionContext({
           credentials: params.credentials, machineId: page.machineId, expectedAccountMode: page.encryptionMode,
           publishedDataEncryptionKey: page.callerDataEncryptionKey,
           access: { custodian: { accountId: page.custodianAccountId, displayName: '' }, role: 'manage', resourceMode: page.encryptionMode, accessState: 'ready' },
         });
         if (context.encryptionMode === 'e2ee' && context.encryptionVariant === 'dataKey') key = context.encryptionKey;
       }
-      await assertCurrent();
+      if (params.resolveTransferableMachineDataKey) {
+        await assertCurrent();
+      }
       return key;
     },
     decodeStoredContent: async (key, content) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).decodeStored(content),
     isScopeCurrent: () => current && !params.signal?.aborted,
     randomBytes: getRandomBytes,
     mapRecipients: async (items, prepare) => {
+      await assertCurrent();
       const prepared = [];
       for (const item of items) {
-        await assertCurrent();
+        if (params.signal?.aborted || !current) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
         prepared.push(prepare(item));
         await setImmediate();
       }

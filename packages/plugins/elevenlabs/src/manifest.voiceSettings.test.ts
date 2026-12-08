@@ -1,5 +1,6 @@
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
+import { readPluginTranslationResources } from '../../../../scripts/testing/readPluginTranslationResources.js';
 
 import { PLUGIN_MANIFEST } from './manifest.js';
 import {
@@ -63,9 +64,6 @@ describe('ElevenLabs public Voice settings declaration', () => {
       'tts',
       'agentId',
     ]);
-    expect(declaration.capabilities).toMatchObject({
-      tools: { effectCalls: 'none' },
-    });
     expect(declaration.capabilities).not.toHaveProperty('readiness');
     expect(declaration.credentials).toMatchObject({
       slot: { id: 'api_key', purpose: 'voice.client-auth.elevenlabs' },
@@ -108,17 +106,29 @@ describe('ElevenLabs public Voice settings declaration', () => {
     expect(translations.map((translation) => translation.locale).sort())
       .toEqual([...SUPPORTED_UI_LOCALES].sort());
 
-    const missing = translations.flatMap((translation) => {
-      const value = translation.messages[ELEVENLABS_PROCESSING_DISCLOSURE_KEY];
+    const packaged = readPluginTranslationResources(new URL('../', import.meta.url), PLUGIN_MANIFEST);
+    const missing = Object.entries(packaged).flatMap(([locale, messages]) => {
+      const value = messages[ELEVENLABS_PROCESSING_DISCLOSURE_KEY];
       return typeof value === 'string' && value.trim().length > 0
         ? []
-        : [`${translation.locale}: ${ELEVENLABS_PROCESSING_DISCLOSURE_KEY}`];
+        : [`${locale}: ${ELEVENLABS_PROCESSING_DISCLOSURE_KEY}`];
     });
     expect(missing).toEqual([]);
 
-    const english = translations.find((translation) => translation.locale === 'en');
-    expect(english?.messages[ELEVENLABS_PROCESSING_DISCLOSURE_KEY])
+    expect(packaged.en[ELEVENLABS_PROCESSING_DISCLOSURE_KEY])
       .toBe(ELEVENLABS_PROCESSING_DISCLOSURE_FALLBACK);
+  });
+
+  it('declares the paginated provider voice endpoint and exact voice lookup', () => {
+    expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
+    const voices = PLUGIN_MANIFEST.contributes.voiceProviders[0].credentials?.hostMediated?.operations.find(operation => operation.id === 'voices');
+    expect(voices).toMatchObject({
+      request: { pathTemplate: '/v2/voices', queryTemplate: [{ name: 'page_size', value: '100' }, { name: 'include_total_count', value: 'false' }] },
+      parameters: { mapping: [
+        { parameter: 'nextPageToken', target: { kind: 'query', name: 'next_page_token' } },
+        { parameter: 'voiceId', target: { kind: 'query', name: 'voice_ids' } },
+      ] },
+    });
   });
 
   it('declares bounded cursor pagination for provisioning tool discovery', () => {
@@ -218,7 +228,7 @@ describe('ElevenLabs public Voice settings declaration', () => {
     });
   });
 
-  it('declares a bounded force-false delete only for current provisioning compensation', () => {
+  it('declares a bodyless force-false delete for provisioning cleanup', () => {
     const declaration = PLUGIN_MANIFEST.contributes.voiceProviders[0];
     const deleteToolOperation = declaration.credentials?.hostMediated?.operations.find(
       (operation) => operation.id === 'delete-tool',
@@ -253,7 +263,7 @@ describe('ElevenLabs public Voice settings declaration', () => {
           target: { kind: 'path', placeholder: 'toolId', encoding: 'uri_component' },
         }],
       },
-      response: { maxBytes: 2097152, contentTypes: ['application/json'] },
+      response: { maxBytes: 0, contentTypes: [] },
     });
   });
 });

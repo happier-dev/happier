@@ -21,15 +21,16 @@ export type RestoredSessionTagRejoin = Readonly<{
 export async function restoreSessionTagRejoinInTx(
     tx: Tx,
     existing: CreatedSessionRow,
+    isDatedExternalLinkReplay = false,
 ): Promise<TransactionResult<RestoredSessionTagRejoin> & Pick<RestoredSessionTagRejoin, "session">> {
-    if (existing.active && existing.archivedAt === null) {
+    if (isDatedExternalLinkReplay || (existing.active && existing.archivedAt === null)) {
         return { ...transactionResult(() => ({ session: existing, publication: null })), session: existing };
     }
 
     const meaningfulActivityAtDate = new Date();
     const meaningfulActivityAt = meaningfulActivityAtDate.getTime();
     const wasArchived = existing.archivedAt !== null;
-    const session = await transitionSessionArchiveStateInTx({
+    const { session } = await transitionSessionArchiveStateInTx({
         tx,
         sessionId: existing.id,
         wasArchived,

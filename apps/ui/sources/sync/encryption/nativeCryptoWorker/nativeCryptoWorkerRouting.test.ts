@@ -20,6 +20,11 @@ import {
     type NativeCryptoWorkerCapability,
 } from './types';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeNativeMock({ platformOS: 'ios' });
+});
+
 const unavailableCapability: NativeCryptoWorkerCapability = {
     available: false,
     failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing,
@@ -168,6 +173,33 @@ describe('runNativeCryptoWorkerBatch', () => {
         }
     });
 
+    it('does not blame a healthy worker when a JS long task made the routing deadline fire late', async () => {
+        // The bound detects a hung native worker. A completion waiting behind a blocked JS thread is not one.
+        const timeoutMs = 100;
+        const capabilityKey = {};
+        let settleNative: ((items: string[]) => void) | undefined;
+        let references = 0;
+        const result = runNativeCryptoWorkerBatch({
+            operation: 'decryptSecretboxJson',
+            routing: { mode: 'auto', timeoutMs, minPayloadBytes: 0 },
+            itemCount: 4,
+            payloadBytes: 50_000,
+            capabilityCacheKey: capabilityKey,
+            probe: async () => availableCapability,
+            nativeRun: () => new Promise<string[]>((resolve) => { settleNative = resolve; }),
+            referenceRun: async () => { references += 1; return ['reference']; },
+        });
+        while (!settleNative) await new Promise((resolve) => setTimeout(resolve, 0));
+        // Delivered just after the deadline: both are due when the thread frees, the deadline first.
+        setTimeout(() => settleNative?.(['native']), timeoutMs + 1);
+        const blockedUntil = performance.now() + timeoutMs * 3;
+        while (performance.now() < blockedUntil) { /* the JS thread's long task */ }
+
+        await expect(result).resolves.toEqual({ status: 'ok', source: 'native', items: ['native'] });
+        expect(references).toBe(0);
+        resetNativeCryptoWorkerCapabilityCacheForTests();
+    });
+
     it('does not degrade the capability when a deliberate suspension outlasts the routing timeout', async () => {
         // `timeoutMs` is a dispatch budget, not a wall clock over the app being
         // backgrounded: the queue suspends regular dispatch on purpose, so the
@@ -247,13 +279,52 @@ describe('runNativeCryptoWorkerBatch', () => {
         });
     });
 
-    it('uses reference work for batches below payload threshold', async () => {
+    it('routes a fixed-size iOS envelope even when both generic floors would decline it', async () => {
+        const result = await runNativeCryptoWorkerBatch({
+            operation: 'decryptDataKeyEnvelopeV1',
+            routing: { mode: 'auto', minBatchSize: 2 },
+            itemCount: 1,
+            payloadBytes: 505,
+            probe: async () => ({ ...availableCapability, supportedOperations: ['decryptDataKeyEnvelopeV1'] }),
+            nativeRun: async () => ['opened-by-worker'],
+            referenceRun: async () => ['opened-inline'],
+        });
+
+        expect(result).toEqual({ status: 'ok', source: 'native', items: ['opened-by-worker'] });
+    });
+
+    it('falls back if an admitted iOS envelope runs past the native dispatch deadline', async () => {
+        vi.useFakeTimers();
+        try {
+            const result = runNativeCryptoWorkerBatch({
+                operation: 'decryptDataKeyEnvelopeV1',
+                routing: { mode: 'auto', timeoutMs: 100 },
+                itemCount: 1,
+                payloadBytes: 505,
+                probe: async () => availableCapability,
+                nativeRun: () => createDeferred<readonly string[]>().promise,
+                referenceRun: async () => ['opened-inline'],
+            });
+
+            await vi.advanceTimersByTimeAsync(99);
+            expect(await getPromiseSettlement(result)).toBeNull();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await getPromiseSettlement(result)).toEqual({
+                status: 'fulfilled',
+                value: { status: 'ok', source: 'reference', items: ['opened-inline'] },
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('uses reference work for JSON batches below payload threshold', async () => {
         const probe = vi.fn(async () => availableCapability);
         const nativeRun = vi.fn(async () => ['native']);
         const referenceRun = vi.fn(async () => ['reference']);
 
         const result = await runNativeCryptoWorkerBatch({
-            operation: 'decryptDataKeyEnvelopeV1',
+            operation: 'decryptSecretboxJson',
             routing: { mode: 'auto', minPayloadBytes: 512 },
             itemCount: 3,
             payloadBytes: 128,

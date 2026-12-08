@@ -2,16 +2,18 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as SecureStore from 'expo-secure-store';
-import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import tweetnacl from 'tweetnacl';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
+import { lastSignInMethodState, onboardingAuthHistoryState, onboardingHistoryState } from '@/sync/domains/state/onboardingUiState';
 
 // Analytics is an external service boundary; the logout ordering contract observes it.
 vi.mock('@/track', () => ({
@@ -19,6 +21,55 @@ vi.mock('@/track', () => ({
     initializeTracking: vi.fn(),
     tracking: null,
 }));
+
+const desktopEvents = new Map<string, Set<(event: { payload: unknown }) => void>>();
+
+// Exercise the real native SDK through the OS invoke/callback boundary. Dynamic
+// imports in the real Auth/Sync graph can execute outside Vitest's module mocks.
+function installDesktopBoundary(handle: (command: string, args?: Record<string, unknown>) => unknown = () => undefined) {
+    const callbacks = new Map<number, (event: { payload: unknown }) => void>();
+    const subscriptions = new Map<number, { event: string; callback: (event: { payload: unknown }) => void }>();
+    let nextId = 0;
+    const unregisterListener = (_event: string, id: number) => {
+        const subscription = subscriptions.get(id);
+        if (subscription) desktopEvents.get(subscription.event)?.delete(subscription.callback);
+        subscriptions.delete(id);
+    };
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'plugin:event|listen') {
+            const event = String(args?.event);
+            const callback = callbacks.get(Number(args?.handler));
+            if (!callback) throw new Error('Native callback is missing');
+            const id = ++nextId;
+            const listeners = desktopEvents.get(event) ?? new Set();
+            listeners.add(callback);
+            desktopEvents.set(event, listeners);
+            subscriptions.set(id, { event, callback });
+            return id;
+        }
+        if (command === 'plugin:event|unlisten') {
+            unregisterListener(String(args?.event), Number(args?.eventId));
+            return;
+        }
+        return await handle(command, args);
+    });
+    const internals = {
+        invoke, metadata: { currentWindow: { label: 'main' } },
+        transformCallback: (callback: (event: { payload: unknown }) => void) => {
+            const id = ++nextId;
+            callbacks.set(id, callback);
+            return id;
+        },
+    };
+    const primaryWindow = {
+        location: { href: 'tauri://localhost/' },
+        __TAURI_INTERNALS__: internals,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener },
+    };
+    vi.stubGlobal('__TAURI_INTERNALS__', internals);
+    vi.stubGlobal('window', primaryWindow);
+    return { invoke, internals, primaryWindow };
+}
 
 // Real Auth, Home profile, connection and Sync owners over the harness network/socket boundaries.
 await initializeAuthRouteRuntimeForTests();
@@ -45,13 +96,16 @@ function buildTokenWithSub(sub: string): string {
 /** The Homes' network: Sync bootstrap answers for a Plain Account, push cleanup DELETEs recorded. */
 const network = {
     deletes: [] as string[],
+    requests: [] as string[],
     beforeDelete: null as ((url: URL) => Promise<void>) | null,
     beforeAccountMode: null as (() => Promise<void>) | null,
+    accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
 };
 
 function installHomesNetwork() {
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
+        network.requests.push(url.href);
         const method = String(init?.method ?? 'GET').toUpperCase();
         if (method === 'DELETE' && url.pathname.startsWith('/v1/push-tokens/')) {
             network.deletes.push(url.href);
@@ -60,10 +114,12 @@ function installHomesNetwork() {
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (url.pathname === '/v1/account/encryption') {
-            await network.beforeAccountMode?.();
-            return Response.json({ mode: 'plain', updatedAt: 1 });
+            return Response.json({ mode: network.accountCurrentness.mode, updatedAt: 1 });
         }
-        if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (url.pathname === '/v1/account/encryption/currentness') {
+            await network.beforeAccountMode?.();
+            return Response.json(network.accountCurrentness);
+        }
         if (url.pathname === '/v1/machines') return Response.json([]);
         if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
         if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -138,8 +194,10 @@ describe('AuthContext.login', () => {
     beforeEach(async () => {
         await connection.disconnectActiveServerConnection();
         network.deletes = [];
+        network.requests = [];
         network.beforeDelete = null;
         network.beforeAccountMode = null;
+        network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
         installHomesNetwork();
         setCurrentAuth(null);
         vi.mocked(trackLogout).mockClear();
@@ -150,13 +208,226 @@ describe('AuthContext.login', () => {
         await connection.disconnectActiveServerConnection();
         vi.restoreAllMocks();
         setCurrentAuth(null);
+        vi.unstubAllGlobals();
+        desktopEvents.clear();
+    });
+
+    it('keeps non-selected Home requests at zero across explicit web bootstrap and sign-in with a historical descriptor endpoint', async () => {
+        const { entry: selected, retained } = await prepareHomes('entry', 'retained');
+        await focusHome(retained);
+        const historicalUrl = 'https://historical-entry.example.test';
+        await profiles.adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: selected.serverId,
+                canonicalServerUrl: selected.serverUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: historicalUrl }] },
+            source: 'manual',
+        });
+        const location = { href: `https://app.example.test/?server=${encodeURIComponent(selected.serverUrl)}` };
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { location, history: { state: null,
+            replaceState: (_state: unknown, _title: string, relativeUrl: string) => {
+                location.href = new URL(relativeUrl, location.href).href;
+            } } });
+        const { bootstrapActiveServerFromWebLocation, commitWebServerUrlOverride } = await import('@/sync/domains/server/url/bootstrapActiveServerFromWebLocation');
+        await bootstrapActiveServerFromWebLocation({ scope: 'tab' });
+        const sockets: string[] = [];
+        installDisconnectedServerSocketBoundary((_socket, url) => {
+            if (typeof url === 'string') sockets.push(new URL(url).origin);
+        });
+        const screen = await mountAuth(null);
+        try {
+            await act(async () => {
+                await commitWebServerUrlOverride({ action: { kind: 'refresh_auth', serverUrl: selected.serverUrl },
+                    switchServer: async () => { throw new Error('already bootstrapped'); },
+                    refreshAuth: () => getCurrentAuth()!.refreshFromActiveServer() });
+                await expect(getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('entry-account') }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            expect(network.requests.length).toBeGreaterThan(0);
+            expect(network.requests.filter((url) => new URL(url).origin !== selected.serverUrl)).toEqual([]);
+            expect(sockets.filter((origin) => origin !== selected.serverUrl)).toEqual([]);
+            const { resolveWizardAuthReturnToRoute } = await import('@/components/onboarding/state/wizardResume');
+            expect(resolveWizardAuthReturnToRoute()).toBe(`/?server=${encodeURIComponent(selected.serverUrl)}`);
+            expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: selected.serverId,
+                serverUrl: selected.serverUrl, runtimeOrigin: selected.serverUrl });
+        } finally {
+            installDisconnectedServerSocketBoundary();
+            await screen.unmount();
+        }
+    });
+
+    it('closes outgoing Account windows after logout guards and before removing only the addressed Home credential', async () => {
+        const { a, b } = await prepareHomes('a', 'b');
+        const outgoing = { token: buildTokenWithSub('desktop-outgoing') };
+        const other = { token: buildTokenWithSub('desktop-outgoing') };
+        await storeCredentials(a, outgoing);
+        await storeCredentials(b, other);
+        await focusHome(a);
+        const directoryTarget = { endpoint: 'https://desktop-accounts.example.test', serverIdentityId: 'desktop-directory' };
+        await accountDirectoryCredentialStorage.set(directoryTarget, { token: buildTokenWithSub('directory-owner') });
+        const order: string[] = [];
+        const { invoke } = installDesktopBoundary(async (command, args) => {
+            if (command !== 'desktop_app_windows_teardown') return;
+            expect(args).toEqual({ scopes: [{ serverId: a.serverId, accountId: 'desktop-outgoing' }] });
+            order.push('teardown');
+        });
+        const screen = await mountAuth(outgoing);
+        try {
+            await act(async () => {
+                await getCurrentAuth()!.logout({
+                    target: a, expectedCredentials: outgoing,
+                    beforeMutation: () => { order.push('guarded-effect'); },
+                });
+            });
+            expect(order).toEqual(['guarded-effect', 'teardown']);
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(1);
+            expect(await readCredentials(a)).toBeNull();
+            expect(await readCredentials(b)).toEqual(other);
+            expect(await accountDirectoryCredentialStorage.get(directoryTarget)).toEqual({ token: buildTokenWithSub('directory-owner') });
+        } finally { await screen.unmount(); }
+    });
+
+    it('closes replaced Account windows once before publishing the new credential, with no teardown for token refresh or Home navigation', async () => {
+        const { a, b } = await prepareHomes('a', 'b');
+        const outgoing = { token: buildTokenWithSub('desktop-account-a') };
+        const incoming = { token: buildTokenWithSub('desktop-account-b') };
+        await storeCredentials(a, outgoing);
+        await storeCredentials(b, { token: buildTokenWithSub('desktop-home-b') });
+        await focusHome(a);
+        const { invoke } = installDesktopBoundary(async (command, args) => {
+            if (command !== 'desktop_app_windows_teardown') return;
+            expect(args).toEqual({ scopes: [{ serverId: a.serverId, accountId: 'desktop-account-a' }] });
+            expect(getCurrentAuth()?.credentials).toEqual(outgoing);
+        });
+        const screen = await mountAuth(outgoing);
+        try {
+            await act(async () => { await getCurrentAuth()!.loginWithCredentials(incoming); });
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(1);
+            expect(await readCredentials(a)).toEqual(incoming);
+            invoke.mockClear();
+            await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: `${incoming.token}-refreshed` }); });
+            await act(async () => { await focusHome(b); await getCurrentAuth()!.refreshFromActiveServer(); });
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('leaves Account windows interactive when the pre-mutation logout guard cancels', async () => {
+        const { home } = await prepareHomes('home');
+        const credentials = { token: buildTokenWithSub('desktop-cancelled') };
+        await storeCredentials(home, credentials);
+        await focusHome(home);
+        const { invoke } = installDesktopBoundary();
+        const screen = await mountAuth(credentials);
+        try {
+            await expect(getCurrentAuth()!.logout({ beforeMutation: () => { throw new Error('cancelled'); } })).rejects.toThrow('cancelled');
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+            expect(await readCredentials(home)).toEqual(credentials);
+        } finally { await screen.unmount(); }
+    });
+
+    it('retires every forgotten Account once in one native lifecycle operation for all-credentials logout', async () => {
+        const { a, b, c } = await prepareHomes('a', 'b', 'c');
+        const outgoing = { token: buildTokenWithSub('desktop-forget-all-a') };
+        await storeCredentials(a, outgoing);
+        await storeCredentials(b, { token: buildTokenWithSub('desktop-forget-all-b') });
+        await storeCredentials(c, outgoing);
+        await focusHome(a);
+        const { invoke } = installDesktopBoundary();
+        const screen = await mountAuth(outgoing);
+        try {
+            await act(async () => { await getCurrentAuth()!.logout({ scope: 'all-credentials' }); });
+            const teardownCalls = invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown');
+            expect(teardownCalls).toHaveLength(1);
+            expect(teardownCalls[0]?.[1]?.scopes).toEqual(expect.arrayContaining([
+                { serverId: a.serverId, accountId: 'desktop-forget-all-a' },
+                { serverId: b.serverId, accountId: 'desktop-forget-all-b' },
+                { serverId: c.serverId, accountId: 'desktop-forget-all-a' },
+            ]));
+            expect(await readCredentials(a)).toBeNull();
+            expect(await readCredentials(b)).toBeNull();
+            expect(await readCredentials(c)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('refreshes stale primary auth from persisted credentials when native completes an Account teardown', async () => {
+        const { home } = await prepareHomes('home');
+        const outgoing = { token: buildTokenWithSub('desktop-stale-primary') };
+        await storeCredentials(home, outgoing);
+        await focusHome(home);
+        await connection.switchConnectionToActiveServer();
+        installDesktopBoundary();
+        const screen = await mountAuth(outgoing);
+        try {
+            expect(getCurrentAuth()?.credentials).toEqual(outgoing);
+            expect(sync.getCredentials()).toEqual(outgoing);
+            await vi.waitFor(() => expect(desktopEvents.get('desktopAppWindow://account-teardown')?.size).toBe(1));
+            // The other realm commits the persisted mutation before broadcasting it to the mounted primary.
+            await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId });
+            await act(async () => {
+                for (const listener of desktopEvents.get('desktopAppWindow://account-teardown') ?? []) {
+                    listener({ payload: { sourceWindowLabel: 'destination_other', mutations: [
+                        { kind: 'credentials_removed', serverId: home.serverId, serverUrl: home.serverUrl },
+                    ] } });
+                }
+                await vi.waitFor(() => expect(sync.getCredentials()).toBeNull());
+            });
+            expect(getCurrentAuth()?.credentials).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('routes secondary logout to the primary admitted mutation without sending a bearer or losing its guard ordering', async () => {
+        const { home } = await prepareHomes('home');
+        const outgoing = { token: buildTokenWithSub('desktop-secondary-account') };
+        await storeCredentials(home, outgoing);
+        await focusHome(home);
+        await connection.switchConnectionToActiveServer();
+        const order: string[] = [];
+        const { invoke, internals, primaryWindow } = installDesktopBoundary(async (command, args) => {
+            if (command === 'desktop_app_windows_teardown') order.push('teardown');
+            if (command === 'desktop_app_windows_auth_changed') {
+                // Native emit returns without awaiting renderer credential readers.
+                // The committed persisted outcome is asserted after logout settles below.
+                order.push('committed');
+                for (const listener of desktopEvents.get('desktopAppWindow://account-teardown') ?? []) {
+                    listener({ payload: { sourceWindowLabel: 'main', mutations: args?.mutations } });
+                }
+            }
+            const event = command === 'desktop_window_emit_action' ? 'desktopWindow://action'
+                : command === 'desktop_window_emit_action_result' ? 'desktopWindow://action-result' : null;
+            if (event) {
+                expect(JSON.stringify(args?.payload)).not.toContain(outgoing.token);
+                for (const listener of desktopEvents.get(event) ?? []) listener({ payload: args?.payload });
+            }
+        });
+        const primary = await mountAuth(outgoing);
+        let secondary: Awaited<ReturnType<typeof mountAuth>> | undefined;
+        try {
+            await vi.waitFor(() => expect(desktopEvents.get('desktopWindow://action')?.size).toBe(1));
+            internals.metadata.currentWindow.label = 'destination_test';
+            vi.stubGlobal('window', { ...primaryWindow, location: { href: 'tauri://localhost/desktop/window?id=test' } });
+            secondary = await mountAuth(outgoing);
+            await act(async () => {
+                await getCurrentAuth()!.logout({ beforeMutation: () => { order.push('guarded-effect'); } });
+            });
+            expect(order).toEqual(['guarded-effect', 'teardown', 'committed']);
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_window_emit_action')).toHaveLength(1);
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(1);
+            expect(await readCredentials(home)).toBeNull();
+            // The primary owner, rather than only the originating secondary, retired its auth.
+            expect(getCurrentAuth()?.credentials).toBeNull();
+            internals.metadata.currentWindow.label = 'main';
+            vi.stubGlobal('window', primaryWindow);
+            await secondary.unmount();
+            secondary = undefined;
+            expect(sync.getCredentials()).toBeNull();
+        } finally { await secondary?.unmount(); await primary.unmount(); }
     });
 
     it('keeps the session authenticated while a login-triggered server refresh is still rebinding credentials', async () => {
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const previousState = storage.getState();
-        storage.getState().applyLocalSettings({ hasCompletedAuthOnce: false }, { source: 'test' });
+        onboardingAuthHistoryState.set('completed', false);
         storage.setState(state => ({ settings: settingsParse({ ...state.settings,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }) }));
         // Hold the login-triggered rebind inside its Sync bootstrap.
@@ -167,17 +438,22 @@ describe('AuthContext.login', () => {
             await releaseRebind.promise;
         };
         const credentials = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        network.accountCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         const screen = await mountAuth(null);
         let refresh: Promise<void> | undefined;
         try {
             const auth = getCurrentAuth()!;
+            const device = (await import('@/sync/domains/state/persistenceStorage')).getPersistenceStorage();
+            const localWrites = vi.spyOn(device, 'set');
             await act(async () => {
                 await expect(auth.login(credentials.token, credentials.secret)).resolves.toEqual({ kind: 'completed' });
                 await rebindStarted.promise;
             });
             expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials });
             // The device remembers a completed sign-in even when the UI settings Action surface is disabled.
-            expect(storage.getState().localSettings.hasCompletedAuthOnce).toBe(true);
+            expect(device.getString('ui-state:onboarding-auth-history-v1:completed')).toBe('true');
+            expect(localWrites.mock.calls.filter(([key]) => key === 'local-settings')).toHaveLength(0);
+            localWrites.mockRestore();
 
             // A refresh issued while the rebind is in flight settles with it and keeps the session.
             refresh = auth.refreshFromActiveServer();
@@ -265,13 +541,15 @@ describe('AuthContext.login', () => {
 
     it('clears stale auth state when the active server changes during a login-triggered rebind', async () => {
         const { first, second } = await prepareHomes('first', 'second');
+        const credentials = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        network.accountCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         await focusHome(first);
         const screen = await mountAuth(null);
 
         try {
             const auth = getCurrentAuth()!;
             await act(async () => {
-                await auth.login(buildTokenWithSub('server-test'), LEGACY_SECRET);
+                await auth.login(credentials.token, credentials.secret);
             });
             expect(getCurrentAuth()?.isAuthenticated).toBe(true);
 
@@ -320,15 +598,48 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('keeps the mobile brand hero dismissed after logout', async () => {
-        const seenAt = 1_789_222_000_000;
-        const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
-        const { clearPersistence, loadLocalSettings, saveLocalSettings } = await import('@/sync/domains/state/persistence');
+    it('remembers how this device last signed in, keeps it across logout, and leaves it for credential replacements', async () => {
+        const { clearPersistence } = await import('@/sync/domains/state/persistence');
         await clearPersistence();
-        saveLocalSettings({ ...localSettingsDefaults, brandHeroSeenAt: seenAt });
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const credentials = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        network.accountCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        const screen = await mountAuth(null);
+        try {
+            expect(lastSignInMethodState.read('method') ?? null).toBeNull();
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            expect(lastSignInMethodState.read('method')).toBe('email_password');
+
+            // A credential replacement that is not a sign-in says nothing about how the person signs in.
+            await act(async () => {
+                await getCurrentAuth()!.loginWithCredentials(credentials);
+            });
+            expect(lastSignInMethodState.read('method')).toBe('email_password');
+
+            await act(async () => {
+                await getCurrentAuth()!.logout();
+            });
+            expect(lastSignInMethodState.read('method')).toBe('email_password');
+        } finally {
+            await screen.unmount();
+            await clearPersistence();
+        }
+    });
+
+    it('keeps the mobile brand hero dismissed after logout', async () => {
+        const seenAt = 1_789_222_000_000;
+        const { clearPersistence } = await import('@/sync/domains/state/persistence');
+        await clearPersistence();
+        onboardingHistoryState.set('brandHeroSeenAt', seenAt);
+        onboardingAuthHistoryState.set('completed', true);
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const credentials = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        network.accountCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         await storeCredentials(home, credentials);
         const screen = await mountAuth(credentials);
 
@@ -337,7 +648,8 @@ describe('AuthContext.login', () => {
                 await getCurrentAuth()!.logout();
             });
 
-            expect(loadLocalSettings().brandHeroSeenAt).toBe(seenAt);
+            expect(onboardingHistoryState.read('brandHeroSeenAt')).toBe(seenAt);
+            expect(onboardingAuthHistoryState.read('completed')).toBe(true);
             expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null });
         } finally {
             await screen.unmount();

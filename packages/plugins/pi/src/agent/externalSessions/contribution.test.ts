@@ -24,6 +24,8 @@ import {
   TranscriptRawRecordV1Schema,
 } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import { buildPiRpcArgs } from '../runtime/rpc/args.js';
 import { resolvePiSessionIdFromResumeReference } from '../sessionFiles.js';
@@ -125,6 +127,87 @@ afterEach(async () => {
 });
 
 describe('Pi pure External Sessions contribution leaf', () => {
+  it('lists native history from filenames and stats even when a transcript cannot be parsed', async () => {
+    const { agentDir, sessionRoot } = await createAgentDir();
+    const transcript = 'incomplete transcript\n';
+    const filePath = join(sessionRoot, '2026-07-23T10-00-00-000Z_native_session.jsonl');
+    await writeFile(filePath, transcript);
+    await writeFile(join(sessionRoot, 'notes.jsonl'), transcript);
+    const touched = new Date('2026-07-24T10:00:00.000Z');
+    await utimes(filePath, touched, touched);
+    const canonicalFilePath = await realpath(filePath);
+    const canonicalSessionsRoot = await realpath(join(agentDir, 'sessions'));
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir } };
+    const localHistory = contribution.localHistory;
+    if (!localHistory) throw new Error('Pi local history is unavailable');
+    expect(localHistory.storage).toBe('files');
+    expect(await localHistory.resolveRoots?.(request)).toEqual({
+      ok: true, value: { roots: [canonicalSessionsRoot] },
+    });
+    const listed = await contribution.listCandidates({ ...request, maxItems: 10, logFacts: true, includeTitles: false });
+    expect(listed).toEqual({ ok: true, value: { nextCursor: null, candidates: [{
+      remoteSessionId: 'native_session',
+      updatedAtMs: touched.getTime(),
+      createdAtMs: Date.parse('2026-07-23T10:00:00.000Z'),
+      linkData: { sessionFile: canonicalFilePath },
+      logFacts: { primaryPath: canonicalFilePath, sizeBytes: Buffer.byteLength(transcript) },
+    }] } });
+    if (!listed.ok) throw new Error(JSON.stringify(listed));
+    const nested = join(sessionRoot, 'unrelated');
+    await mkdir(nested);
+    const nestedPath = join(nested, '2026-07-23T10-00-00-000Z_copied_session.jsonl');
+    await writeFile(nestedPath, transcript);
+    expect(await localHistory.findCandidates?.({ ...request, paths: [
+      canonicalFilePath,
+      join(canonicalSessionsRoot, 'not-a-session.jsonl'),
+      await realpath(nestedPath),
+    ] })).toEqual({
+      ok: true, value: { candidates: listed.value.candidates },
+    });
+    expect(await localHistory.describeLogs({ ...request, candidates: listed.value.candidates })).toEqual({
+      ok: true, value: { logs: [{
+        remoteSessionId: 'native_session', exists: true, sizeBytes: Buffer.byteLength(transcript),
+        paths: [canonicalFilePath], subagentTranscripts: null, mtimeMs: touched.getTime(),
+      }] },
+    });
+    expect(await localHistory.describeLogs({ ...request, candidates: [{
+      remoteSessionId: 'another-session', linkData: { sessionFile: canonicalFilePath },
+    }] })).toMatchObject({
+      ok: true, value: { logs: [{ remoteSessionId: 'another-session', exists: false, paths: null }] },
+    });
+    await rm(filePath);
+    expect(await localHistory.describeLogs({ ...request, candidates: listed.value.candidates })).toMatchObject({
+      ok: true, value: { logs: [{ remoteSessionId: 'native_session', exists: false, paths: null }] },
+    });
+  });
+
+  it('includes sessions stored directly in an explicit Pi session directory', async () => {
+    const { agentDir } = await createAgentDir();
+    const sessionsRoot = join(agentDir, 'flat-history');
+    await mkdir(sessionsRoot);
+    const filePath = join(sessionsRoot, '2026-07-23T10-00-00-000Z_custom-session.jsonl');
+    const timestamp = '2026-07-23T10:00:00.000Z';
+    await writeFile(filePath, [
+      line({ type: 'session', version: 3, id: 'custom-session', timestamp, cwd: '/workspace' }),
+      line({ type: 'message', id: 'first-message', parentId: null, timestamp, message: { role: 'user', content: 'Custom directory prompt' } }),
+    ].join(''));
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionsRoot }, maxItems: 5 };
+    const canonicalFilePath = await realpath(filePath);
+    const history = await contribution.listCandidates({ ...request, logFacts: true });
+    expect(history).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'custom-session', logFacts: { primaryPath: canonicalFilePath } }] },
+    });
+    if (!history.ok) throw new Error(JSON.stringify(history));
+    expect(await contribution.hydrateCandidates?.({ ...request, candidates: history.value.candidates })).toEqual({
+      ok: true,
+      value: { candidates: [{ ...history.value.candidates[0], title: 'Custom directory prompt', cwd: '/workspace' }] },
+    });
+    expect(await contribution.listCandidates(request)).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'custom-session', linkData: { sessionFile: canonicalFilePath } }] },
+    });
+  });
 
   it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
     const { agentDir, sessionRoot } = await createAgentDir();
@@ -136,7 +219,30 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await appendFile(sessionFile, line({ type: 'message', id: 'oversized', parentId: 'record-limit-title', message: { role: 'assistant', content: 'after' }, padding: 'x'.repeat(8192) }));
     const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
       : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
+  });
+
+  it.each(['page', 'follow'] as const)('preserves the shared malformed UTF-8 diagnostic for %s reads', async operation => {
+    const { agentDir, sessionRoot } = await createAgentDir();
+    const remoteSessionId = 'damaged-byte';
+    const sessionFile = await createSessionFile({
+      sessionRoot, sessionId: remoteSessionId, createdAt: '2026-07-23T10:00:00.000Z', title: 'before',
+    });
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionFile }, remoteSessionId, maxItems: 10 };
+    const initial = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!initial.ok || !initial.value.tailCursor) throw new Error(JSON.stringify(initial));
+    const offset = (await stat(sessionFile)).size;
+    await appendFile(sessionFile, Buffer.from([0xff, 0x0a]));
+
+    const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
+      : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [offset] }],
+      },
+    });
   });
   it.each([false, true])('reports a record-limit failure when an oversized valid row blocks backward progress (continuation: %s)', async (continuation) => {
     const { agentDir, sessionRoot } = await createAgentDir();
@@ -169,7 +275,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
       expect(first).toMatchObject({ ok: true, value: { hasMore: true, nextCursor: expect.any(String) } });
     }
     expect(blocked).toMatchObject({
-      ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL'),
+      ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL'),
     });
   });
 
@@ -195,10 +301,10 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await expect(contribution.readAfterTranscript({
       ...invocation(4_096), source, remoteSessionId: sessionId,
       cursor: initial.value.tailCursor, maxItems: 10,
-    })).resolves.toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    })).resolves.toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
 
-  it('rejects genuinely malformed UTF-8 in backward transcript records', async () => {
+  it('reports required diagnostics for malformed UTF-8 even when the backward page has no items', async () => {
     const { agentDir, sessionRoot } = await createAgentDir();
     const sessionId = 'pi-malformed-utf8';
     const sessionFile = join(sessionRoot, `${sessionId}.jsonl`);
@@ -209,7 +315,9 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await expect(createPiExternalSessionsContribution({ env: {} }).pageTranscript({
       ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionFile },
       remoteSessionId: sessionId, direction: 'older', maxItems: 10,
-    })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+    })).resolves.toMatchObject({
+      ok: true, value: { items: [], diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1 }] },
+    });
   });
 
   it('resolves a linked native header without an implicit byte cutoff and respects an explicit budget', async () => {
@@ -506,7 +614,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
     expect(JSON.stringify(listed)).not.toContain('ambient-pi');
   });
 
-  it('lists source-qualified candidates one bounded page at a time without using mtime as activity truth', async () => {
+  it('lists source-qualified candidates in record-time activity order without using mtime as activity truth', async () => {
     const { agentDir, sessionRoot } = await createAgentDir();
     const olderPath = await createSessionFile({
       sessionRoot,
@@ -542,15 +650,14 @@ describe('Pi pure External Sessions contribution leaf', () => {
       },
     });
     if (!first.ok || !first.value.nextCursor) return;
-    expect(first.value).toMatchObject({
-      preparation: { kind: 'building_candidate_index', scanned: 1 },
-    });
+    expect(first.value).not.toHaveProperty('preparation');
+    // The older session's 2035 mtime does not move it ahead of the newer one.
+    expect(first.value.candidates[0]?.remoteSessionId).toBe('pi-newer');
     expect(JSON.parse(Buffer.from(first.value.nextCursor, 'base64url').toString('utf8'))).toMatchObject({
-      v: 3,
-      kind: 'piCandidateIndexScan',
+      v: 4,
+      kind: 'piCandidateActivity',
       sourceKey: JSON.stringify([await realpath(agentDir), await realpath(join(agentDir, 'sessions'))]),
-      sourceGeneration: expect.any(String),
-      scanned: 1,
+      after: { updatedAtMs: Date.parse('2026-07-21T10:00:00.000Z') },
     });
 
     const candidates = [...first.value.candidates];
@@ -565,14 +672,13 @@ describe('Pi pure External Sessions contribution leaf', () => {
       });
       expect(page.ok).toBe(true);
       if (!page.ok) return;
-      expect(page.value).toMatchObject({
-        preparation: { kind: 'building_candidate_index', scanned: expect.any(Number) },
-      });
+      expect(page.value).not.toHaveProperty('preparation');
       candidates.push(...page.value.candidates);
       cursor = page.value.nextCursor;
       calls += 1;
       expect(calls).toBeLessThanOrEqual(4);
     }
+    expect(candidates.map((candidate) => candidate.remoteSessionId)).toEqual(['pi-newer', 'pi-older']);
     expect(candidates).toEqual(expect.arrayContaining([
       expect.objectContaining({
         remoteSessionId: 'pi-newer',
@@ -586,75 +692,6 @@ describe('Pi pure External Sessions contribution leaf', () => {
           linkData: { sessionFile: canonicalOlderPath },
       }),
     ]));
-  });
-
-  it('hands a newer candidate discovered in a later filesystem chunk to canonical index preparation', async () => {
-    const { agentDir, sessionRoot } = await createAgentDir();
-    const createdAt = '2026-07-20T10:00:00.000Z';
-    const firstPath = await createSessionFile({
-      sessionRoot,
-      sessionId: 'pi-traversal-first',
-      createdAt,
-      title: 'First traversal candidate',
-    });
-    const laterPath = await createSessionFile({
-      sessionRoot,
-      sessionId: 'pi-traversal-later',
-      createdAt,
-      title: 'Later traversal candidate',
-    });
-    const directory = await opendir(sessionRoot);
-    const traversal = [] as string[];
-    for await (const entry of directory) {
-      if (entry.isFile() && entry.name.endsWith('.jsonl')) traversal.push(entry.name);
-    }
-    const newestPath = traversal.at(-1) === basename(firstPath)
-      ? firstPath
-      : laterPath;
-    const newestId = newestPath === firstPath ? 'pi-traversal-first' : 'pi-traversal-later';
-    const newestTimestamp = '2026-07-22T10:00:00.000Z';
-    await writeFile(
-      newestPath,
-      (await readFile(newestPath, 'utf8')).replaceAll(createdAt, newestTimestamp),
-      'utf8',
-    );
-
-    const contribution = createPiExternalSessionsContribution({
-      env: { PI_CODING_AGENT_DIR: agentDir },
-    });
-    const source = { kind: 'piAgentDir' as const };
-    const first = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      maxItems: 1,
-    });
-    expect(first).toMatchObject({
-      ok: true,
-      value: {
-        candidates: [expect.any(Object)],
-        nextCursor: expect.any(String),
-        preparation: { kind: 'building_candidate_index', scanned: 1 },
-      },
-    });
-    if (!first.ok || !first.value.nextCursor) throw new Error('expected later traversal cursor');
-    expect(first.value.candidates[0]?.remoteSessionId).not.toBe(newestId);
-
-    const second = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      cursor: first.value.nextCursor,
-      maxItems: 1,
-    });
-    expect(second).toMatchObject({
-      ok: true,
-      value: {
-        candidates: [expect.objectContaining({
-          remoteSessionId: newestId,
-          updatedAtMs: Date.parse(newestTimestamp),
-        })],
-        preparation: { kind: 'building_candidate_index', scanned: 2 },
-      },
-    });
   });
 
   it('keeps full searched traversal bounded instead of materializing a leaf-local corpus', async () => {
@@ -816,6 +853,23 @@ describe('Pi pure External Sessions contribution leaf', () => {
     expect(longTitle.endsWith('...')).toBe(true);
     expect(byId.get('pi-untitled-title-preamble')?.title).toBe('real prompt');
     expect(byId.get('pi-untitled-options-preamble')?.title).toBe('real prompt');
+  });
+
+  it('derives Browse titles from the user request after native delivery frames', async () => {
+    const { agentDir, sessionRoot } = await createAgentDir();
+    const frame = renderSessionInputContextPromptV1({
+      inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+      transformedUserText: 'Fix the login redirect',
+    });
+    const plan = renderSessionInputPromptPlanV1(buildPromptPlanV1({ modality: 'coding', blocks: [
+      { id: 'resource', scope: 'session', text: 'Resource context\nwith repeated   spaces' },
+    ] }));
+    await createUntitledSessionFile({ sessionRoot, sessionId: 'pi-framed',
+      createdAt: '2026-07-20T10:00:00.000Z', firstUserText: `${plan}\n\n${frame}` });
+    const page = await createPiExternalSessionsContribution({ env: { PI_CODING_AGENT_DIR: agentDir } })
+      .listCandidates({ ...invocation(), source: { kind: 'piAgentDir' }, maxItems: 10 });
+    if (!page.ok) throw new Error('Pi candidate page unexpectedly failed');
+    expect(page.value.candidates.map((candidate) => candidate.title)).toEqual(['Fix the login redirect']);
   });
 
   it('starts a fresh bounded scan after EOF so an unchanged source can be paged again', async () => {
@@ -1130,14 +1184,17 @@ describe('Pi pure External Sessions contribution leaf', () => {
       expect(page.ok).toBe(true);
       if (!page.ok) throw new Error(page.code);
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(byteBudget);
-      expect(page.value.candidates).toHaveLength(1);
+      // A continuation page holds one row at this budget; the final page needs
+      // no cursor and may fit one more.
+      expect(page.value.candidates.length).toBe(page.value.nextCursor ? 1 : page.value.candidates.length);
+      expect(page.value.candidates.length).toBeGreaterThan(0);
       ids.push(...page.value.candidates.map(candidate => candidate.remoteSessionId));
       cursor = page.value.nextCursor ?? undefined;
     } while (cursor);
     expect(ids.sort()).toEqual(['pi-byte-page-0', 'pi-byte-page-1', 'pi-byte-page-2']);
   });
 
-  it('rejects a candidate continuation when native root membership changes between chunks', async () => {
+  it('continues after the cursor when a newer session appears between pages', async () => {
     const { agentDir, sessionRoot } = await createAgentDir();
     await createSessionFile({
       sessionRoot,
@@ -1166,9 +1223,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
       },
     });
     if (!first.ok || !first.value.nextCursor) return;
-    expect(first.value).toMatchObject({
-      preparation: { kind: 'building_candidate_index', scanned: expect.any(Number) },
-    });
+    expect(first.value.candidates.map((candidate) => candidate.remoteSessionId)).toEqual(['pi-before-first']);
 
     await createSessionFile({
       sessionRoot,
@@ -1177,15 +1232,17 @@ describe('Pi pure External Sessions contribution leaf', () => {
       title: 'Inserted Pi session',
     });
 
-    await expect(contribution.listCandidates({
+    // The seek continuation resumes strictly after the row it served; the
+    // newer session sorts above it and appears on the next listing from the top.
+    const second = await contribution.listCandidates({
       ...invocation(),
       source: { kind: 'piAgentDir' },
       cursor: first.value.nextCursor,
       maxItems: 1,
-    })).resolves.toMatchObject({
-      ok: false,
-      code: 'source_invalid',
-      retryable: true,
+    });
+    expect(second).toMatchObject({
+      ok: true,
+      value: { candidates: [expect.objectContaining({ remoteSessionId: 'pi-before-second' })], nextCursor: null },
     });
   });
 
@@ -1247,7 +1304,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
     ]);
   });
 
-  it('bounds native directory traversal to one candidate preparation chunk', async () => {
+  it('checks cancellation per workspace and page, not per native directory entry', async () => {
     const { agentDir, sessionRoot } = await createAgentDir();
     await Promise.all(Array.from({ length: 128 }, async (_, index) => {
       const suffix = String(index).padStart(3, '0');
@@ -1287,11 +1344,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
         nextCursor: expect.any(String),
       },
     });
-    if (page.ok) {
-      expect(page.value).toMatchObject({
-        preparation: { kind: 'building_candidate_index', scanned: expect.any(Number) },
-      });
-    }
+    if (page.ok) expect(page.value).not.toHaveProperty('preparation');
     expect(boundaryChecks).toBeLessThanOrEqual(24);
   });
 
@@ -1394,35 +1447,6 @@ describe('Pi pure External Sessions contribution leaf', () => {
       },
     });
     if (result.ok) expect(result.value).not.toHaveProperty('preparation');
-  });
-
-  it('advances candidate preparation progress when a bounded chunk consumes only a workspace root', async () => {
-    const { agentDir } = await createAgentDir();
-    await mkdir(join(agentDir, 'sessions', '--empty-workspace--'));
-    const contribution = createPiExternalSessionsContribution({
-      env: { PI_CODING_AGENT_DIR: agentDir },
-    });
-
-    const first = await contribution.listCandidates({
-      ...invocation(),
-      source: { kind: 'piAgentDir' },
-      maxItems: 1,
-    });
-
-    expect(first).toMatchObject({
-      ok: true,
-      value: {
-        candidates: [],
-        nextCursor: expect.any(String),
-        preparation: { kind: 'building_candidate_index', scanned: expect.any(Number) },
-      },
-    });
-    if (!first.ok || !first.value.nextCursor) return;
-    expect(first.value.preparation?.scanned).toBeGreaterThan(0);
-    expect(JSON.parse(Buffer.from(first.value.nextCursor, 'base64url').toString('utf8'))).toMatchObject({
-      kind: 'piCandidateIndexScan',
-      scanned: expect.any(Number),
-    });
   });
 
   it('resolves an unqualified duplicate session id through shared candidate precedence', async () => {
@@ -2535,14 +2559,17 @@ describe('Pi pure External Sessions contribution leaf', () => {
       ok: false,
       code: 'invalid_request',
     });
-    // The cursor is untrusted input: a directory position cannot grant a path
-    // outside this source, even with an otherwise valid source generation.
+    // The cursor is untrusted input: its activity position is only compared
+    // with listed rows and never opened, so a forged key cannot grant a path.
     const forged: Record<string, unknown> = JSON.parse(Buffer.from(first.value.nextCursor, 'base64url').toString('utf8'));
-    forged.position = { rootEntryOffset: 1, rootName: '../outside', rootGeneration: 'forged', fileEntryOffset: 0 };
-    await expect(firstContribution.listCandidates({
-      ...invocation(), source: { kind: 'piAgentDir' }, maxItems: 1,
+    forged.after = { updatedAtMs: Number.MAX_SAFE_INTEGER, remoteSessionId: '../outside/escape.jsonl' };
+    const forgedPage = await firstContribution.listCandidates({
+      ...invocation(), source: { kind: 'piAgentDir' }, maxItems: 5,
       cursor: Buffer.from(JSON.stringify(forged)).toString('base64url'),
-    })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+    });
+    if (!forgedPage.ok) throw new Error(forgedPage.code);
+    const sessionsRoot = await realpath(join(firstRoot.agentDir, 'sessions'));
+    expect(forgedPage.value.candidates.every((candidate) => String(candidate.linkData?.sessionFile).startsWith(sessionsRoot))).toBe(true);
   });
 
   it('replaces inline tool-result image bytes with a visible transcript marker', async () => {

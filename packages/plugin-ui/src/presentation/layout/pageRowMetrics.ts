@@ -16,7 +16,7 @@ function roleMetrics(role: Parameters<typeof resolveHappierTypeScale>[0]): PageR
  *
  * `inspector` is not a preference: a page hosted as a side-pane inspector (Session Info beside its
  * conversation, lab csinfo I2) draws its rows at it whatever the preference — small type, regular-weight
- * titles, 36px rows with right-aligned values — so the pane reads as a dense inspector, not a settings page.
+ * titles, 32px rows with right-aligned values — so the pane reads as a dense inspector, not a settings page.
  */
 export type HappierPageRowDensity = 'comfortable' | 'cozy' | 'compact' | 'inspector';
 
@@ -28,6 +28,9 @@ export type HappierPageRowDensity = 'comfortable' | 'cozy' | 'compact' | 'inspec
  */
 export type HappierPageRowShape = 'standard' | 'list';
 
+/** What a page section's rows are: settings (the default, label first) or `facts` about one thing (value first). */
+export type HappierPageRowRole = 'rows' | 'facts';
+
 type PageRowText = Readonly<{ fontSize: number; lineHeight: number; letterSpacing: number }>;
 
 export type HappierPageRowMetrics = Readonly<{
@@ -37,10 +40,16 @@ export type HappierPageRowMetrics = Readonly<{
     /** A settings row's title is medium; an inspector row's is the body face, its value carrying the weight. */
     titleWeight: 'regular' | 'medium';
     /**
-     * A fact row (an inspector's list of facts: Run on, Folder, Started) reads value first: its label
-     * steps back to secondary and the value takes the primary ink. Settings rows keep label first.
+     * A fact row (an inspector's list of facts: Run on, Folder, Started; a section of `facts` rows) reads
+     * value first: its label steps back to secondary and the value takes the primary ink. Settings rows keep
+     * label first.
      */
     valueLeads: boolean;
+    /**
+     * A `facts` section sets its keys in one column this wide and each value, with its note under it, left-aligned in
+     * a second column beside it (lab Themes C2 `th-kv`), so the values scan down one edge. Null for every other row.
+     */
+    factKeyColumnPx: number | null;
     subtitle: PageRowText & Readonly<{ marginTop: number }>;
     iconGlyphPx: number;
 }>;
@@ -52,6 +61,9 @@ export type HappierPageRowMetrics = Readonly<{
  */
 export const HAPPIER_PAGE_ROW_TOUCH_MIN_HEIGHT_PX = 44;
 
+
+/** A side-pane inspector's one-line row: the column's navigation row (`HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight`). */
+const INSPECTOR_ROW_MIN_HEIGHT_PX = 32;
 
 /**
  * The configuration-page row at each density: the lab's desktop scale, where the default (`cozy`) is
@@ -89,7 +101,9 @@ const PAGE_ROW_DENSITY_METRICS: Record<HappierPageRowDensity, Readonly<{
         iconGlyphPx: resolveHappierIconSize('small'),
     },
     inspector: {
-        standard: { minHeightPx: 36, paddingVerticalPx: 5 },
+        // A side pane is a column: a one-line row is the column's navigation row (32, title 18 + 7 above and below),
+        // a described one adds its line (owner 2026-12-01: pane rows read tall at 36–40).
+        standard: { minHeightPx: INSPECTOR_ROW_MIN_HEIGHT_PX, paddingVerticalPx: (INSPECTOR_ROW_MIN_HEIGHT_PX - roleMetrics('body').lineHeight) / 2 },
         list: { minHeightPx: 32, paddingVerticalPx: 4 },
         title: roleMetrics('body'),
         titleWeight: 'regular',
@@ -97,6 +111,9 @@ const PAGE_ROW_DENSITY_METRICS: Record<HappierPageRowDensity, Readonly<{
         iconGlyphPx: resolveHappierIconSize('small'),
     },
 };
+
+/** A facts key's column: room for "Reshapes layout" on two lines and its gap before the value (lab C2 `th-kv`). */
+const PAGE_ROW_FACT_KEY_COLUMN_PX = 112;
 
 /** Between a page row's title and its description, at every density. */
 const PAGE_ROW_SUBTITLE_GAP_PX = 2;
@@ -110,10 +127,16 @@ const resolvedHappierPageRowMetrics = new Map<string, HappierPageRowMetrics>();
 export function resolveHappierPageRowMetrics(input: Readonly<{
     density: HappierPageRowDensity;
     shape: HappierPageRowShape;
+    /**
+     * `facts`: the section lists facts about one thing (a Store listing's Includes, Licence), not
+     * settings. At the user's density, its labels take the regular face and step back so each value leads.
+     */
+    role?: HappierPageRowRole;
     /** @deprecated A row's height no longer depends on the pointer: its hit area is the row itself. Ignored. */
     touch?: boolean;
 }>): HappierPageRowMetrics {
-    const key = `${input.density}:${input.shape}`;
+    const facts = input.role === 'facts';
+    const key = `${input.density}:${input.shape}:${facts ? 'facts' : 'rows'}`;
     const cached = resolvedHappierPageRowMetrics.get(key);
     if (cached) return cached;
     const table = PAGE_ROW_DENSITY_METRICS[input.density];
@@ -122,8 +145,9 @@ export function resolveHappierPageRowMetrics(input: Readonly<{
         minHeightPx: box.minHeightPx,
         paddingVerticalPx: box.paddingVerticalPx,
         title: table.title,
-        titleWeight: table.titleWeight ?? 'medium',
-        valueLeads: input.density === 'inspector' && input.shape === 'list',
+        titleWeight: facts ? 'regular' : table.titleWeight ?? 'medium',
+        valueLeads: facts || (input.density === 'inspector' && input.shape === 'list'),
+        factKeyColumnPx: facts ? PAGE_ROW_FACT_KEY_COLUMN_PX : null,
         subtitle: Object.freeze({ ...table.subtitle, marginTop: PAGE_ROW_SUBTITLE_GAP_PX }),
         iconGlyphPx: table.iconGlyphPx,
     });

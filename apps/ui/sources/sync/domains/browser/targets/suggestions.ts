@@ -19,8 +19,10 @@ import {
 } from '@/sync/domains/local/services/serviceRow';
 
 import type { BrowserRecentTarget } from './recents';
+import { readBrowserLoopbackAddressPort } from '../shell/address';
 
-export type BrowserLaunchpadSection = 'running' | 'plugin' | 'recent' | 'unavailable';
+/** `failed` and `ready` are the workspace's declared Services that are not running (Local services' own sections). */
+export type BrowserLaunchpadSection = 'running' | 'failed' | 'ready' | 'plugin' | 'recent' | 'unavailable';
 
 export type BrowserLaunchpadRowSourceKind = 'localService' | 'hostedPluginWeb' | 'pluginExternalUrl' | 'recent';
 
@@ -50,9 +52,11 @@ type UnknownRecord = Readonly<Record<string, unknown>>;
 
 const SECTION_WEIGHT: Readonly<Record<BrowserLaunchpadSection, number>> = {
     running: 0,
-    plugin: 1,
-    recent: 2,
-    unavailable: 3,
+    failed: 1,
+    ready: 2,
+    plugin: 3,
+    recent: 4,
+    unavailable: 5,
 };
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -93,10 +97,12 @@ function parseTarget(value: unknown): BrowserViewTargetV1 | null {
 }
 
 /**
- * Running previews: the Local services "Running" rows that are actually up. Stale and stopped
- * listeners stay in Local services with their own state; the launchpad lists what someone can open.
+ * The workspace's Services, as the Local services rows: the running ones that are actually up (to
+ * open), then the declared ones that are not running (to start, or to read why they couldn't), so a
+ * workspace with Services never reads as empty. Stale and stopped listeners stay in Local services
+ * with their own state.
  */
-function rowsFromRunningServices(snapshot: LocalServiceLauncherSnapshotV1 | null | undefined): BrowserLaunchpadRow[] {
+function rowsFromServices(snapshot: LocalServiceLauncherSnapshotV1 | null | undefined): BrowserLaunchpadRow[] {
     if (!snapshot || snapshot.targets.length === 0) return [];
     const serviceRows = buildLocalServiceRows({
         inventoryRows: [],
@@ -104,22 +110,27 @@ function rowsFromRunningServices(snapshot: LocalServiceLauncherSnapshotV1 | null
         sessionId: snapshot.sessionId ?? null,
         scope: 'workspace',
     });
-    const running = groupLocalServiceRowsBySection(serviceRows).find((entry) => entry.section === 'running')?.rows ?? [];
-    return running
-        .filter((serviceRow) => serviceRow.status === 'running' || serviceRow.status === 'starting')
-        .map((serviceRow) => ({
-            id: `service:${serviceRow.id}`,
-            section: 'running',
-            sourceKind: 'localService',
-            title: serviceRow.title,
-            detail: serviceRow.target.source,
-            target: serviceRow.primaryAction?.kind === 'open'
-                ? serviceRow.primaryAction.openTarget.browserTarget ?? null
-                : null,
-            disabledReason: null,
-            lastSeenAt: snapshot.updatedAt,
-            serviceRow,
-        }));
+    const output: BrowserLaunchpadRow[] = [];
+    for (const { section, rows } of groupLocalServiceRowsBySection(serviceRows)) {
+        if (section !== 'running' && section !== 'failed' && section !== 'ready') continue;
+        for (const serviceRow of rows) {
+            if (section === 'running' && serviceRow.status !== 'running' && serviceRow.status !== 'starting') continue;
+            output.push({
+                id: `service:${serviceRow.id}`,
+                section,
+                sourceKind: 'localService',
+                title: serviceRow.title,
+                detail: serviceRow.target.source,
+                target: serviceRow.primaryAction?.kind === 'open'
+                    ? serviceRow.primaryAction.openTarget.browserTarget ?? null
+                    : null,
+                disabledReason: null,
+                lastSeenAt: snapshot.updatedAt,
+                serviceRow,
+            });
+        }
+    }
+    return output;
 }
 
 function rowFromPluginTarget(
@@ -254,16 +265,41 @@ export function selectRunningServiceForEndedPreview(
 ): ServiceRow['target'] | null {
     if (ended.kind !== 'localServicePreview') return null;
     const running = rows.flatMap((row) => row.serviceRow?.primaryAction?.kind === 'open'
-        ? [{ row: row.serviceRow, target: row.serviceRow.primaryAction.openTarget }] : []);
-    const samePreview = running.find(({ target }) => target.browserTarget?.kind === 'localServicePreview'
+        ? [row.serviceRow.primaryAction.openTarget] : []);
+    return selectServiceForEndedPreview(running, ended);
+}
+
+/**
+ * The running Service a typed localhost address names. Preview registration is an Open effect,
+ * so a declared Service can be selected before it has a Browser target.
+ */
+export function selectLaunchpadServiceRowForAddress(
+    rows: readonly BrowserLaunchpadRow[],
+    url: string,
+): BrowserLaunchpadRow | null {
+    const port = readBrowserLoopbackAddressPort(url);
+    if (!port) return null;
+    return rows.find((row) => row.section === 'running' && row.disabledReason === null
+        && (row.serviceRow?.primaryAction?.kind === 'open' || row.target?.kind === 'localServicePreview')
+        && readBrowserLoopbackAddressPort(row.serviceRow?.target.endpointUrl
+            ?? (row.target?.kind === 'localServicePreview' ? row.target.display?.addressLabel : undefined)) === port) ?? null;
+}
+
+/** Same identity match for current Services facts, including a failed replacement occurrence. */
+export function selectServiceForEndedPreview(
+    targets: readonly ServiceRow['target'][],
+    ended: BrowserViewTargetV1,
+): ServiceRow['target'] | null {
+    if (ended.kind !== 'localServicePreview') return null;
+    const samePreview = targets.find(target => target.machineId === ended.machineId && target.browserTarget?.kind === 'localServicePreview'
         && target.browserTarget.targetId === ended.targetId);
-    if (samePreview) return samePreview.target;
+    if (samePreview) return samePreview;
     const declared = ended.serviceTarget;
     if (declared) {
         const key = createCanonicalJsonSigningInput(declared.declaration);
-        return running.find(({ target }) => target.machineId === declared.machineId
+        return targets.find(target => target.machineId === declared.machineId
             && target.declaration !== undefined && createCanonicalJsonSigningInput(target.declaration) === key
-            && (target.cwd ?? null) === (declared.cwd ?? null))?.target ?? null;
+            && (target.cwd ?? null) === (declared.cwd ?? null)) ?? null;
     }
     return null;
 }
@@ -277,7 +313,7 @@ export function buildBrowserLaunchpadRows(input: Readonly<{
     nowMs?: number;
 }>): readonly BrowserLaunchpadRow[] {
     const nowMs = input.nowMs ?? Date.now();
-    const serviceRows = rowsFromRunningServices(input.launcherSnapshot);
+    const serviceRows = rowsFromServices(input.launcherSnapshot);
     const pluginRows = Object.values(input.pluginBrowserProjection?.targetsById ?? {})
         .map((entry) => rowFromPluginTarget(
             entry,

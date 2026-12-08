@@ -1,3 +1,7 @@
+import type { ConnectedServiceUsageSourceV1 } from '@happier-dev/protocol';
+import type { SimulatorPreviewResourceReadResult } from '@/daemon/devices/simulator/adapter';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { PassThrough } from 'node:stream';
 import * as accountUsageControlTransport from '@/daemon/controlClient';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/quotas/ConnectedServiceQuotasCoordinator';
@@ -6,6 +10,8 @@ import { computeConnectedServiceAccessTokenFingerprint } from '@/daemon/connecte
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { sealManagedControllerActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionManagedAdmissionV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { readFileSync } from 'node:fs';
@@ -23,17 +29,17 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { ManagedAdmissionOutputV1Schema, MachineEnvironmentResolveResultV1Schema, MachineEnvironmentReportInputV1Schema, MachineEnvironmentApplyResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import * as ptyProviderBoundary from '@/terminal/pty/provider';
-import type { PtyExitEvent, PtyProcess, PtySpawnParams } from '@/terminal/pty/provider';
+import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { projectAdmittedManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedControllerIntentReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import type { AgentSessionRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentProviderBindingAdapter, AgentSessionRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { defineMachineProvisionerSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type {
@@ -57,6 +63,8 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { executeOriginalAccountCliApprovalRequest } from '@/session/actions/approvals/originalAccountRequest';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { materializeNextPendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
@@ -71,8 +79,11 @@ import type {
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
+import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -93,6 +104,7 @@ import {
     deriveAccountMachineKeyFromRecoverySecret,
     ProviderConnectionIdSchema,
     PluginAgentContributionV2Schema,
+    PluginConnectedAccountAuthenticationV2Schema,
     ProviderRuntimeBindingBasisV1Schema,
     ProviderSettingsV1Schema,
     RestartSessionRunnerResultV1Schema,
@@ -131,18 +143,23 @@ import {
     sealExternalActionRequestV2,
     computeExternalActionRequestEnvelopeDigestV1,
     ExternalActionExecutionAuthorizationRequestV1Schema,
+    ExternalActionRequestEnvelopeSchema,
     ExternalActionExecutionAuthorizationV1Schema,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { encodeStoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials } from '@/persistence';
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1 } from '@happier-dev/protocol/plugins/ui/composerRef';
-import {
-    createResolvedContributionRegistry,
-    getResolvedContributionRegistry,
-} from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import type {
     ResolvedComposerAttachmentContribution,
     ResolvedContributionRegistry,
@@ -152,9 +169,14 @@ import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { procfsFileHandle } from '@/testkit/process/procfsFileHandle';
 import { retainExecutionRunState } from '../executionRunRegistry';
+import * as executionRunResumeOwner from '@/agent/runtime/bridges/executionRun/resumeBackendController';
+import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
+import { legacyPidSessionTrackingKey, trackedSessionsForProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Genuine descriptor/directory OS boundaries remain real until a fixture selects
 // procfs; wrapped exports permit that fixture under native ESM namespaces.
@@ -184,8 +206,6 @@ import {
     resolveConnectedServiceContinuationInterruptionForSwitch,
     resolveConnectedServiceContinuationOriginId,
     resolveContinuationResumePromptMode,
-    isManagedProviderSessionInvocationCurrent,
-    isRetainedManagedProviderInvocationCurrent,
     startDaemonSessionControlRuntime as startDaemonSessionControlRuntimeRaw,
 } from './startDaemonSessionControlRuntime';
 import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
@@ -197,6 +217,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
 import { fixture as managedNativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
 import { createManagedProviderOperationAuthority } from '../connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -205,7 +226,6 @@ import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
@@ -402,7 +422,7 @@ it('commits the accepted hot-apply target before stale bootstrap state can super
     };
     const sessionId = 'sess-hot-apply';
     const tracked: TrackedSession = {
-        pid: 501,
+        trackingKey: legacyPidSessionTrackingKey(501), pid: 501,
         startedBy: 'daemon',
         happySessionId: sessionId,
         spawnOptions: {
@@ -485,7 +505,7 @@ it('commits the accepted hot-apply target before stale bootstrap state can super
 it('unregisters the canonical hot-apply target when a post-registration consumer fails', async () => {
     const environment = { HAPPIER_TEST_CONNECTED_SERVICE_SELECTION_IDENTITY: 'selection-2' };
     const tracked: TrackedSession = {
-        pid: 502,
+        trackingKey: legacyPidSessionTrackingKey(502), pid: 502,
         startedBy: 'daemon',
         happySessionId: 'sess-hot-apply-rollback',
         spawnOptions: { directory: '/tmp/worktree', environmentVariables: environment },
@@ -539,6 +559,9 @@ const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock =
             status: 'observed_generation' as const,
             activeProfileId: input.activeProfileId,
             generation: input.generation,
+            reconciliationDisposition: 'deferred_restart' as const,
+            errorCode: null,
+            restartRequested: false,
         })),
         switchAfterClassifiedFailure:
             qualifiedRequestAuthSwitchAfterClassifiedFailureMock,
@@ -683,12 +706,12 @@ const markSessionMarkerConnectedServiceRestartIntentMock = vi.hoisted(() => vi.f
 const clearSessionMarkerConnectedServiceRestartIntentMock = vi.hoisted(() => vi.fn(async () => {}));
 const removeSessionMarkerMock = vi.hoisted(() => vi.fn(async () => {}));
 const removeSessionMarkerIfOwnedMock = vi.hoisted(() => (
-    vi.fn<(input: { pid: number }) => Promise<boolean>>(async () => true)
+    vi.fn<(input: { trackingKey: SessionTrackingKey }) => Promise<boolean>>(async () => true)
 ));
-type ReadSessionMarkerForPid =
-    typeof import('../sessionRegistry')['readSessionMarkerForPid'];
-const readSessionMarkerForPidMock = vi.hoisted(() => (
-    vi.fn<ReadSessionMarkerForPid>(async () => null)
+type ReadSessionMarker =
+    typeof import('../sessionRegistry')['readSessionMarker'];
+const readSessionMarkerMock = vi.hoisted(() => (
+    vi.fn<ReadSessionMarker>(async () => null)
 ));
 const updateSessionMarkerActiveTurnMock = vi.hoisted(() => vi.fn(async () => true));
 const updateSessionMarkerAgentSessionStartupInstructionsMarkerMock = vi.hoisted(
@@ -696,18 +719,6 @@ const updateSessionMarkerAgentSessionStartupInstructionsMarkerMock = vi.hoisted(
 );
 const updateSessionMarkerAgentRuntimeSessionOpenAttestationMock = vi.hoisted(
     () => vi.fn(async () => true),
-);
-const drainRuntimeAuthFailureReportOutboxToDaemonMock = vi.hoisted(() => vi.fn(async () => ({
-    delivered: 0,
-    retried: 0,
-    dropped: 0,
-})));
-const removeRuntimeAuthFailureReportOutboxItemsForSessionMock = vi.hoisted(
-    () => vi.fn<(input: {
-        outboxDir?: string;
-        sessionId: string;
-        updatedBeforeMs?: number;
-    }) => Promise<void>>(async () => {}),
 );
 const getConnectedServiceRuntimeAuthAdapterMock = vi.hoisted(
     () => vi.fn(),
@@ -774,6 +785,7 @@ const pluginRunningSessionDispositionListenersMock = vi.hoisted(
 const pluginReloadStateMock = vi.hoisted(() => ({
     activeRegistry: null as null | Readonly<{
         agentRuntimesByAgentId: ReadonlyMap<string, unknown>;
+        projectManagedServices?: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'];
     }>,
 }));
 const resolveConnectedServiceSwitchContinuityMock = vi.hoisted(() => vi.fn());
@@ -845,7 +857,7 @@ const createComposedSimulatorPreviewAdapterMock = vi.hoisted(() => vi.fn((input:
         listDiagnostics(): Promise<readonly Record<string, unknown>[]> | readonly Record<string, unknown>[];
     }[];
 }) => ({
-    listResources: async (): Promise<readonly SimulatorDeviceResourceV1[]> => [],
+    listResources: async (): Promise<SimulatorPreviewResourceReadResult> => ({ refreshState: 'idle', resources: [] }),
     listDiagnostics: async () => (
         await Promise.all(input.platforms.map(async (platform) => await platform.listDiagnostics()))
     ).flat(),
@@ -892,6 +904,7 @@ function createBrowserStartupFakeProcess() {
     return {
         process: {
             pid: 128,
+            stdio: [null, null, null, new PassThrough(), new PassThrough()],
             stderr: {
                 on(event: 'data', listener: BrowserStartupStderrListener) {
                     if (event === 'data') stderrListeners.push(listener);
@@ -945,6 +958,38 @@ async function waitForLocalServicesPreviewResource(
     throw new Error(`Timed out waiting for local-service preview resource: ${previewId}`);
 }
 
+function stubHostedWebPreviewHome() {
+    const serverBaseUrl = 'http://127.0.0.1:41001';
+    const endpoint = `${serverBaseUrl}/v1/local-services/preview`;
+    const accessUrl = 'https://preview.example.test/';
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, resource) => {
+        expect(url).toBe(endpoint);
+        return { status: 200, data: { resource, accessUrl, expiresAt: Date.now() + 60_000 } };
+    });
+    const unregister = vi.spyOn(axios, 'delete').mockImplementation(async (url) => {
+        expect(url.startsWith(`${endpoint}/`)).toBe(true);
+        return { status: 200, data: { ok: true } };
+    });
+    onTestFinished(() => { post.mockRestore(); unregister.mockRestore(); });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-hosted-web' })).toString('base64url')}.signature`;
+    return { accessUrl, serverBaseUrl, token };
+}
+
+function installPreviewProjectServicesFixture(): void {
+    const previousRegistry = pluginReloadStateMock.activeRegistry;
+    const projectManagedServices = createManagedServicesOwner({
+        processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+        // These previews have no managed dependencies or native launches.
+        dependencies: Object.freeze({}) as never,
+        resolveScope: seed => seed,
+    });
+    pluginReloadStateMock.activeRegistry = { agentRuntimesByAgentId: new Map(), projectManagedServices };
+    onTestFinished(async () => {
+        pluginReloadStateMock.activeRegistry = previousRegistry;
+        await projectManagedServices.dispose();
+    });
+}
+
 function resetFetchSessionByIdCompatMock(): void {
     fetchSessionByIdCompatMock.mockReset();
     fetchSessionByIdCompatMock.mockImplementation(async () => ({
@@ -959,10 +1004,8 @@ vi.mock('@/configuration', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/configuration')>();
     return {
         configuration: {
-            executionRunsMaxConcurrentPerSession: actual.configuration.executionRunsMaxConcurrentPerSession,
-            oneShotTasksMaxConcurrentPerSession: actual.configuration.oneShotTasksMaxConcurrentPerSession,
-            executionBudgetMaxConcurrentTotalPerSession: actual.configuration.executionBudgetMaxConcurrentTotalPerSession,
-            executionBudgetMaxConcurrentByClass: actual.configuration.executionBudgetMaxConcurrentByClass,
+            organizationPolicy: actual.configuration.organizationPolicy,
+            installationIdentityFile: actual.configuration.installationIdentityFile,
             daemonSpawnExistingSessionWaitForExitMs: 0,
             daemonSpawnExistingSessionWaitForExitPollIntervalMs: 50,
             daemonStopSessionWaitForExitMs: 0,
@@ -1224,7 +1267,7 @@ vi.mock('../sessionRegistry', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../sessionRegistry')>();
     return {
         ...actual,
-        readSessionMarkerForPid: readSessionMarkerForPidMock,
+        readSessionMarker: readSessionMarkerMock,
         markSessionMarkerConnectedServiceRestartIntent: markSessionMarkerConnectedServiceRestartIntentMock,
         clearSessionMarkerConnectedServiceRestartIntent: clearSessionMarkerConnectedServiceRestartIntentMock,
         removeSessionMarker: removeSessionMarkerMock,
@@ -1234,21 +1277,6 @@ vi.mock('../sessionRegistry', async (importOriginal) => {
             updateSessionMarkerAgentSessionStartupInstructionsMarkerMock,
         updateSessionMarkerAgentRuntimeSessionOpenAttestation:
             updateSessionMarkerAgentRuntimeSessionOpenAttestationMock,
-    };
-});
-
-vi.mock('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain', () => ({
-    drainRuntimeAuthFailureReportOutboxToDaemon: drainRuntimeAuthFailureReportOutboxToDaemonMock,
-}));
-
-vi.mock('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox', async (importOriginal) => {
-    const actual = await importOriginal<
-        typeof import('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox')
-    >();
-    return {
-        ...actual,
-        removeRuntimeAuthFailureReportOutboxItemsForSession:
-            removeRuntimeAuthFailureReportOutboxItemsForSessionMock,
     };
 });
 
@@ -1473,6 +1501,7 @@ async function installTrackedRunnerProcfsBoundary(
         const file = String(path);
         if (!file.startsWith(`/proc/${tracked.pid}/`)) return actual.open(path, flags, mode);
         if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
+        if (file === `/proc/${tracked.pid}/task/${tracked.pid}/children`) return procfsFileHandle('');
         if (file.endsWith('/status')) return procfsFileHandle(`Uid:\t${process.getuid?.() ?? 1000}\t0\t0\t0\n`);
         if (file.endsWith('/stat')) {
             const fields = Array<string>(22).fill('0');
@@ -1490,6 +1519,10 @@ async function installTrackedRunnerProcfsBoundary(
     readdir.mockImplementation(
         (async (path, options) => {
             if (String(path) === '/proc') return [String(process.pid), ...(isLive() ? [String(tracked.pid)] : [])];
+            if (String(path) === `/proc/${tracked.pid}/task`) {
+                if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
+                return [String(tracked.pid)];
+            }
             return Reflect.apply(actual.readdir, undefined, [path, options]);
         }) as typeof filesystem.readdir,
     );
@@ -1503,23 +1536,27 @@ describe('startDaemonSessionControlRuntime', () => {
     it('admits its own retained detached Run to connected-account resolution without a fabricated Session', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-detached-auth-'));
         const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
-            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
-        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'local.key') });
-        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine',
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile,
+            installationIdentityFile: configuration.installationIdentityFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'local.key'),
+            installationIdentityFile: join(directory, 'installation.json') });
+        const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId: 'home', externalActionAccountId: 'owner',
             credentials: { token: 'daemon-fixture', encryption: null }, api: {} as never,
             connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(), pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), beforeShutdown: async () => {},
+            connectedServiceRuntimeRegistry: runtimeRegistry, trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
             onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
         });
         try {
-            await retainExecutionRunState({ runId: 'daemon-detached-run', callId: 'call', sidechainId: 'side', sessionId: null,
+            const detachedRun: ExecutionRunState = { runId: 'daemon-detached-run', callId: 'call', sidechainId: 'side', sessionId: null,
                 depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
                 instructions: 'Background reply', permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
-                ioMode: 'request_response', status: 'running', startedAtMs: 1 });
+                ioMode: 'request_response', status: 'running', startedAtMs: 1 };
+            await retainExecutionRunState(detachedRun);
             const materialize = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].materializeConnectedServicesForExecutionRun;
             if (!materialize) throw new Error('Production Run materializer was not registered');
             const input = { activationId: randomUUID(), runId: 'daemon-detached-run', runnerPid: process.pid, agentId: 'claude', cwd: directory,
@@ -1532,14 +1569,134 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await materialize({ ...input, ...changed })).toMatchObject({ ok: false,
                     errorMessage: 'Execution-run connected services runner identity is not current' });
             }
+            // Sealed guest attribution alone cannot borrow the custodian's
+            // credentials for an ordinary detached Run without Workflow custody.
+            await retainExecutionRunState(detachedRun, undefined, {
+                accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation',
+            });
+            expect(await materialize({ ...input, activationId: randomUUID() })).toMatchObject({ ok: false,
+                errorMessage: 'Execution-run connected services runner identity is not current' });
+            runtimeRegistry.registerRunTarget({
+                runKey: input.runId, materializationKey: input.runId, pid: process.pid, sessionId: null,
+            });
+            expect(runtimeRegistry.getRunTargetByRunKey(input.runId))
+                .toMatchObject({ pid: process.pid, sessionId: null, materializationKey: input.runId });
+            const check = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0]
+                .checkConnectedServicesGenerationForExecutionRun;
+            if (!check) throw new Error('Production Run generation check was not registered');
+            await expect(check({ runId: input.runId, runnerPid: process.pid }))
+                .resolves.toEqual({ ok: true, current: false });
+
+            // Corrupt only the synthetic device-local storage fixture after the custody checks.
+            await writeFile(join(directory, 'local.key'), 'invalid synthetic key file');
+            await expect(check({ runId: input.runId, runnerPid: process.pid })).resolves.toMatchObject({
+                ok: false, failureCause: { phase: 'connected_service.execution_run.retained_state_read' },
+            });
         } finally { await runtime.stopControlServer(); Object.assign(configuration, originalConfiguration);
             await rm(directory, { recursive: true, force: true }); }
     });
+    it('admits a failed detached Run only during its exact canonical resume attempt', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-run-recovery-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'device.key') });
+        const run: ExecutionRunState = { runId: 'daemon-recoverable-run', callId: 'call', sidechainId: 'side', sessionId: null,
+            depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
+            instructions: 'Continue the retained conversation', permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
+            ioMode: 'request_response', status: 'failed', startedAtMs: 1,
+            error: { code: 'agent_runtime_ended' },
+            resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                providerSessionId: 'retained-native-thread' },
+            inputTurns: { occurrenceId: 'departed-occurrence', last: { turnId: 'completed-turn', inputIds: ['completed-input'],
+                state: 'completed', result: { kind: 'text', value: 'Saved result' } } } };
+        const runs = new Map([[run.runId, run]]);
+        const controllers = new Map<string, ExecutionRunController>();
+        // Retain the real ApiMachine host port. Only its installed registration is
+        // assembled here; authority is derived by the real canonical resume owner.
+        const apiMachine = Object.assign(Object.create(ApiMachineClient.prototype) as ApiMachineClient, {
+            rpcLifecycleRegistrations: [{ captureExecutionRunResumeMaterialization: (runId: string, occurrenceId: string) =>
+                executionRunResumeOwner.captureExecutionRunResumeMaterialization({ runId, occurrenceId, controllers }) }],
+        });
+        let installedMachine: ApiMachineClient | null = null;
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine',
+            credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } }, api: {} as never,
+            connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(), trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => installedMachine, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+            onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+        });
+        let releaseProvision!: () => void;
+        const provisionGate = new Promise<void>(resolve => { releaseProvision = resolve; });
+        let enteredProvision!: () => void;
+        const provisioning = new Promise<void>(resolve => { enteredProvision = resolve; });
+        let resume: Promise<unknown> | null = null;
+        try {
+            installedMachine = apiMachine;
+            await retainExecutionRunState(run);
+            const materialize = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].materializeConnectedServicesForExecutionRun;
+            if (!materialize) throw new Error('Production Run materializer was not registered');
+            const input = { activationId: randomUUID(), runId: run.runId, runnerPid: process.pid, agentId: 'claude', cwd: directory,
+                connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
+            expect(await materialize(input)).toMatchObject({ ok: false,
+                errorMessage: 'Execution-run connected services runner identity is not current' });
+            let occurrenceId = '';
+            let provisionCount = 0;
+            const common = { runId: run.runId, run, runs, controllers, budgetRegistry: null,
+                createRuntime: (options: { controllerOccurrenceId: string }) => {
+                    occurrenceId = options.controllerOccurrenceId;
+                    return createTestExecutionRunHostRuntime({ provisionRuntime: async options => {
+                        expect(options?.resumeRuntimeId).toBe('retained-native-thread');
+                        provisionCount++;
+                        enteredProvision();
+                        await provisionGate;
+                        return { runtimeId: 'replacement-native-runtime' };
+                    } }).runtime;
+                }, sendAcp: async () => {}, parentProvider: 'claude' as const, streamedTranscriptSession: null,
+                writeActivityMarker: async () => {}, getNowMs: () => 2 };
+            resume = executionRunResumeOwner.resumeBackendControllerForResumableRun(common);
+            await provisioning;
+            const currentRequest = { ...input, controllerOccurrenceId: occurrenceId };
+            // An empty selection has no auth to issue. This distinguishes reaching
+            // the real credential owner from the earlier erroneous identity refusal.
+            expect(await materialize(currentRequest)).toMatchObject({ ok: false,
+                errorMessage: 'Connected services selection resolved no materialized auth' });
+            for (const changed of [{ controllerOccurrenceId: randomUUID() }, { runnerPid: process.ppid }, { runId: 'missing-run' }]) {
+                expect(await materialize({ ...currentRequest, ...changed })).toMatchObject({ ok: false,
+                    errorMessage: 'Execution-run connected services runner identity is not current' });
+            }
+            expect(await executionRunResumeOwner.resumeBackendControllerForResumableRun(common)).toMatchObject({
+                ok: false, errorCode: 'execution_run_not_allowed' });
+            expect(provisionCount).toBe(1);
+            releaseProvision();
+            expect(await resume).toEqual({ ok: true });
+            expect(runs.get(run.runId)?.inputTurns).toEqual(run.inputTurns);
+            // The sealed state is still terminal: completed provisioning no longer
+            // lends authority to another request with the previous attempt id.
+            expect(await materialize(currentRequest)).toMatchObject({ ok: false,
+                errorMessage: 'Execution-run connected services runner identity is not current' });
+        } finally {
+            installedMachine = null;
+            releaseProvision();
+            await resume;
+            await Promise.all([...controllers.values()].map(controller => controller.kind === 'backend' ? controller.backend.dispose() : undefined));
+            await runtime.stopControlServer(); Object.assign(configuration, originalConfiguration);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('projects a wrapper parent through the installed daemon reader and strict runner contract', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-wrapped-run-custody-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'device.key') });
+        onTestFinished(async () => { Object.assign(configuration, originalConfiguration);
+            await rm(directory, { recursive: true, force: true }); });
         const registry = new ConnectedServiceRuntimeRegistry();
         const runnerIdentity = await readProcessIdentityByPid(process.pid);
         if (!runnerIdentity?.processStartTimeMs || !runnerIdentity.command) throw new Error('Expected the live fixture runner identity');
-        const tracked: TrackedSession = { pid: process.ppid, sessionRunnerPid: process.pid,
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.ppid), pid: process.ppid, sessionRunnerPid: process.pid,
             runnerProcessIdentity: { pid: process.pid, processStartTimeMs: runnerIdentity.processStartTimeMs,
                 processCommandHash: hashProcessCommand(runnerIdentity.command) },
             startedBy: 'daemon', happySessionId: 'wrapped-parent', spawnOptions: { directory: '/repo',
@@ -1553,10 +1710,10 @@ describe('startDaemonSessionControlRuntime', () => {
             credentials: { token: 'daemon-fixture', encryption: null }, api: {} as never,
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: registry, pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), beforeShutdown: async () => {},
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
             onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
         });
         try {
@@ -1576,12 +1733,16 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!materialize) throw new Error('Production Run materializer was not registered');
             const runInput = { activationId: randomUUID(), runId: 'wrapped-parent-run', agentId: 'claude',
                 cwd: '/repo', connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
-            // Both identities belong to the same tracked Session. An unavailable
-            // contribution remains unavailable after custody is resolved; it must
-            // not be misclassified as an unknown runner only for wrapper launches.
-            const direct = await materialize({ ...runInput, runnerPid: tracked.pid });
+            await retainExecutionRunState({ runId: runInput.runId, callId: 'wrapped-call', sidechainId: 'wrapped-side',
+                sessionId: tracked.happySessionId!, depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                backendId: 'claude', instructions: 'Wrapped Run', permissionMode: 'default', retentionPolicy: 'resumable',
+                runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
+            // Only the canonical executable runner may materialize its retained
+            // Run. The wrapper's launcher PID supplies cleanup custody, not auth.
+            expect(await materialize({ ...runInput, runnerPid: tracked.pid })).toMatchObject({
+                ok: false, errorMessage: 'Execution-run connected services runner identity is not current' });
+            const direct = await materialize({ ...runInput, runnerPid: process.pid });
             expect(direct).not.toMatchObject({ errorMessage: 'Execution-run connected services runner identity is not current' });
-            expect(await materialize({ ...runInput, runnerPid: process.pid })).toEqual(direct);
             tracked.sessionRunnerPid = undefined;
             expect(await materialize({ ...runInput, runnerPid: process.pid })).toMatchObject({
                 ok: false, errorCode: 'connected_service_run_materialization_blocked',
@@ -1591,8 +1752,61 @@ describe('startDaemonSessionControlRuntime', () => {
                 .toEqual({ status: 'unavailable' });
         } finally { await runtime.stopControlServer(); }
     });
+    it('registers and reads the applied selection of a configured ACP parent without changing its catalog identity', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-configured-acp-parent-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'device.key') });
+        onTestFinished(async () => { Object.assign(configuration, originalConfiguration);
+            await rm(directory, { recursive: true, force: true }); });
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const identity = await readProcessIdentityByPid(process.pid);
+        if (!identity?.processStartTimeMs || !identity.command) throw new Error('Expected the live fixture runner identity');
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', happySessionId: 'configured-acp-parent',
+            runnerProcessIdentity: { pid: process.pid, processStartTimeMs: identity.processStartTimeMs,
+                processCommandHash: hashProcessCommand(identity.command) },
+            happySessionMetadataFromLocalWebhook: createTestMetadata({ runtimeDescriptorV1: {
+                v: 1, agentId: 'custom-acp', agent: { definitionId: 'review-bot' },
+            } }),
+            spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'review-bot',
+                configuredBackendId: 'review-bot', sourceKind: 'configured' } } };
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine',
+            credentials: { token: 'daemon-fixture', encryption: null }, api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+            onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+        });
+        try {
+            const read = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].readAppliedSessionConnectedServices;
+            if (!read) throw new Error('Production applied-parent reader was not registered');
+            const { ConnectedServiceAppliedParentSelectionRequestSchema, ConnectedServiceAppliedParentSelectionResultSchema } =
+                await import('../connectedServices/runs/materializeContract');
+            const request = ConnectedServiceAppliedParentSelectionRequestSchema.parse({
+                runnerPid: process.pid, sessionId: tracked.happySessionId, agentId: 'custom-acp',
+            });
+            for (const changed of [{ agentId: 'claude' }, { agentId: 'review-bot' },
+                { sessionId: 'another-parent' }, { runnerPid: process.ppid }]) {
+                expect(await read({ ...request, ...changed, initialEmpty: true })).toEqual({ status: 'unavailable' });
+            }
+            expect(registry.getByPid(tracked.pid)).toBeNull();
+            const applied = { status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } };
+            expect(ConnectedServiceAppliedParentSelectionResultSchema.parse(await read({ ...request, initialEmpty: true })))
+                .toEqual(applied);
+            expect(ConnectedServiceAppliedParentSelectionResultSchema.parse(await read(request))).toEqual(applied);
+            registry.unregisterPid(tracked.pid);
+            expect(await read(request)).toEqual({ status: 'unavailable', reason: 'not_registered' });
+        } finally { await runtime.stopControlServer(); }
+    });
     async function runPrivateManagedRequesterFixture(finiteWake = false, refreshRequesterPolicy = false,
-        finiteRpc?: 'allow' | 'ask' | 'revoked' | 'changed-root' | 'revoked-after-ask' | 'reviewer-retired-after-ask') {
+        finiteRpc?: 'sealed-send' | 'allow' | 'ask' | 'revoked' | 'changed-root' | 'revoked-after-ask' | 'reviewer-retired-after-ask' | 'disconnect-after-admission',
+        automaticSetup?: 'signed' | 'local' | 'retired-after-plan' | 'effects-changed', managedCodec?: 'plain' | 'e2ee', freshAcquisition = false) {
+        const sealedSend = finiteRpc === 'sealed-send';
+        const plainFiniteRpc = finiteRpc && !sealedSend;
+        const keyFreeCreation = !finiteWake && !managedCodec && automaticSetup !== 'local';
         if (!fetchAccountEncryptionCurrentnessActual.current) throw new Error('Account currentness HTTP owner unavailable');
         fetchAccountEncryptionCurrentnessMock.mockImplementation(fetchAccountEncryptionCurrentnessActual.current);
         const taskDir = await mkdtemp(join(tmpdir(), 'happier-private-managed-child-'));
@@ -1610,21 +1824,32 @@ describe('startDaemonSessionControlRuntime', () => {
         const serverUrl = 'https://private-child.example.test';
         const machineId = 'private-controller';
         const token = (account: string) => `header.${Buffer.from(JSON.stringify({ sub: account })).toString('base64url')}.signature`;
-        const bob = { token: token('bob'), encryption: finiteRpc ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
-        const requesterMode = finiteRpc ? 'plain' as const : 'e2ee' as const;
         const alice = { token: `header.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'alice-controller-session' })).toString('base64url')}.signature`,
             encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(12) } };
+        const localCredentialInput = { encryption: null, token: `header.${Buffer.from(JSON.stringify({ sub: 'alice', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature` };
+        // Local custody must come from the real stored-session reader, not a
+        // caller-supplied provenance marker or the retired Account bearer.
+        await writeStoredCredentialsForServerId(configuration.activeServerId,
+            automaticSetup === 'local' ? localCredentialInput : alice);
+        const localCredentials = await readStoredCredentials();
+        if (!localCredentials) throw new Error('Expected stored controller credentials');
+        const bob = automaticSetup === 'local' ? localCredentials : { token: token('bob'),
+            encryption: plainFiniteRpc || managedCodec === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
+        const requesterAccountId = automaticSetup === 'local' ? 'alice' : 'bob';
+        const requesterMode = plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' as const : 'e2ee' as const;
+        const controllerCredentials = automaticSetup === 'local' ? localCredentials : alice;
         // The controller's incumbent owned operation-record scope uses its
         // real persisted local custody; Bob remains installed-box-only.
-        await writeStoredCredentialsForServerId(configuration.activeServerId, alice);
-        expect((await readStoredCredentials())?.token).toBe(alice.token);
+        expect((await readStoredCredentials())?.token).toBe(controllerCredentials.token);
         if (finiteRpc) {
             const rawSettings = { actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } } };
             setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(alice.token), settingsVersion: 1,
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
                 settings: AccountSettingsSchema.parse(rawSettings), rawSettings });
         }
-        const material = bob.encryption ? { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(bob.encryption.secret) } : null;
+        const material = bob.encryption ? { type: 'dataKey' as const, machineKey: bob.encryption.type === 'legacy'
+            ? deriveAccountMachineKeyFromRecoverySecret(bob.encryption.secret) : bob.encryption.machineKey } : null;
         const installation = await readOrCreateInstallationIdentity();
         await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
             [configuration.activeServerId]: { id: configuration.activeServerId, name: 'Private child Home', serverUrl, webappUrl: serverUrl,
@@ -1634,36 +1859,110 @@ describe('startDaemonSessionControlRuntime', () => {
         const selection = { kind: 'one-off' as const, homeId, controller: { machineId, installationId: installation.installationId },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
-        const input = { selection, agentStart: { directory: { kind: 'managed' as const },
+        const enrollmentIdentity = { kind: 'existingUser' as const, role: 'adopted' as const };
+        const compute = ManagedAcquireInputV1Schema.parse(automaticSetup || freshAcquisition ? { enrollmentIdentity,
+            selection: { kind: 'preset' as const, homeId, id: 'admitted-preset', revision: 2 },
+            controller: selection.controller, retention: selection.retention, wakeOnAcceptedMessage: false,
+        } : { selection, enrollmentIdentity });
+        const input = { ...compute, agentStart: { directory: { kind: 'managed' as const },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
+        const retainedSetup = { scripts: [{ body: '\r\nprintf retained-creation\r\n', affects: 'none' as const }],
+            secretRefs: { v: 1 as const, bindings: { TOKEN: { ref: 'retained-reference' } } } };
+        const providerService = { pluginId: 'acme.accounts', localId: 'cloud' };
+        const selectedCredential = { purpose: { consumer: selection.launch.provider, purpose: 'upstream' },
+            account: { service: providerService, accountId: 'alice-selected-cloud' }, configurationRevision: 'alice-cloud-configuration' };
+        const unavailable = async (): Promise<never> => { throw new Error('Unexpected Provider credential boundary'); };
+        const providerCredentialReads: Array<{ accountId: string; expectedConfigurationRevision: string | null | undefined }> = [];
+        const providerConsumedTokens: string[] = [];
+        // The credential transport is the external boundary. Exact managed
+        // leases, selection, SDK service admission and materialization stay real.
+        const credentialOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'alice',
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailable,
+            resolveTarget: async target => target.kind === 'account'
+                ? { account: target.account, displayName: 'Company cloud account' } : null,
+            materializeAccount: async ({ account, expectedConfigurationRevision }) => {
+                expect(account).toEqual(selectedCredential.account);
+                expect(expectedConfigurationRevision).toBe(selectedCredential.configurationRevision);
+                providerCredentialReads.push({ accountId: account.accountId, expectedConfigurationRevision });
+                return { kind: 'environment', env: { TOKEN: 'alice-provider-only-token' } };
+            },
+            resolveCredentialConfigurationRevision: async account => {
+                expect(account).toEqual(selectedCredential.account);
+                return selectedCredential.configurationRevision;
+            },
+            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+        });
         const enrolled = ManagedMachineV1Schema.parse({ id: 'private-managed', homeId, custodianAccountId: 'alice',
-            controller: selection.controller, enrolledMachineId: 'private-guest', launch: selection.launch,
+            controller: selection.controller, enrolledMachineId: 'private-guest', launch: selection.launch, enrollmentIdentity,
             allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: {} },
             creationState: 'active', desired: finiteWake ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 1,
-            retention: selection.retention, wakeOnAcceptedMessage: finiteWake });
-        let currentMachine = enrolled;
+            retention: selection.retention, wakeOnAcceptedMessage: finiteWake,
+            ...(sealedSend ? { observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' } } : {}),
+            ...(automaticSetup || freshAcquisition ? { preset: { id: 'admitted-preset', revision: 2 } } : {}),
+            ...(automaticSetup ? { machineSetup: { setup: retainedSetup, state: 'pending' } } : {}) });
+        const preset = { id: 'sealed-wake-preset', revision: 1, contentEncryptionMode: 'e2ee' as const };
+        const presetContent = sealedSend ? transitionManagedMachinePresetContentEncryptionModeV1({
+            presetId: preset.id, fromMode: 'plain', toMode: 'e2ee', accountId: 'alice',
+            targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret)).publicKey,
+            source: { content: { t: 'plain', v: { v: 1, name: 'Guest', launch: enrolled.launch,
+                nativeResult: { kind: 'bound', resource: enrolled.resource } } }, recipientEnvelope: null },
+            randomBytes: tweetnacl.randomBytes,
+        }) : null;
+        if (sealedSend && !presetContent) throw new Error('Could not seal the retained guest preset');
+        const policyCarrier = (row: typeof enrolled) => {
+            if (!presetContent) return { machine: row };
+            const { launch: _launch, enrollmentIdentity: _enrollmentIdentity, resource: _resource, ...structural } = row;
+            return { machine: ManagedMachineV1Schema.parse({ ...structural, preset }), presetContent };
+        };
+        let currentMachine = freshAcquisition ? ManagedMachineV1Schema.parse({ ...enrolled,
+            enrolledMachineId: undefined, allocation: 'unsubmitted', resource: undefined,
+            launch: { ...enrolled.launch, credentials: [selectedCredential] } }) : enrolled;
         const nativeEffects: string[] = [];
         const native = managedNativeFixture({ privateNative: true, ...(finiteRpc ? { supportedIntents: ['start' as const],
-            nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } } } : {}),
-            onNativeRole: role => { nativeEffects.push(role); } });
+            nativeRoleResults: { inspect: () => ({ observedAt: 1, availability: 'present',
+                power: sealedSend && !nativeEffects.includes('power') ? 'stopped' : 'running', storage: 'retained' }) } } : {}),
+            ...(freshAcquisition ? { credentialOwner, reconciliation: true,
+                referenceManifests: [normalizePluginManifestV2({ schemaVersion: 2, id: providerService.pluginId,
+                    version: '1.0.0', displayName: 'Company cloud', runtime: { apiVersion: 1 }, contributes: {
+                        connectedAccountDescriptors: [{ id: providerService.localId, title: 'Cloud',
+                            authentication: PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+                                id: 'token', kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: 'token', title: 'Token',
+                                    schema: { type: 'string', minLength: 1 }, secret: true }],
+                            }] }) }],
+                    } })],
+                nativeRoleResults: { acquire: { kind: 'pending', nativeOperationRef: {
+                    contributionRef: selection.launch.provider, schemaVersion: 1, value: { requestId: 'paid-provider-request' },
+                } } },
+            } : {}),
+            onNativeRole: async (role, _body, context) => {
+                nativeEffects.push(role);
+                if (freshAcquisition && role === 'acquire') {
+                    const materialized = await context.services.connectedAccounts.materialize('upstream', { kind: 'environment', keys: ['TOKEN'] });
+                    if (materialized.kind !== 'environment') throw new Error('Expected company credential environment');
+                    providerConsumedTokens.push(materialized.env.TOKEN!);
+                }
+            } });
         // Installed plugin loading is the system boundary; startup, native Action and child crypto stay real.
         acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({ registry: native.runtimeRegistry,
             source: 'active', durableRevision: 1, release: async () => {} });
         let settingsVersion = 1;
-        let settings = prepareAccountSettingsV2Content({ credentials: bob, raw: finiteWake ? {
+        let settings = prepareAccountSettingsV2Content({ credentials: bob, raw: sealedSend ? {} : finiteWake ? {
             actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: Boolean(finiteRpc) || refreshRequesterPolicy } },
                 ...(finiteRpc && finiteRpc !== 'ask' && finiteRpc !== 'revoked-after-ask' && finiteRpc !== 'reviewer-retired-after-ask'
                     ? { approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } } : {}) },
-        } : {
+        } : managedCodec ? {} : {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } },
-        }, envelopeKind: finiteRpc ? 'plain' : 'encrypted' });
+        }, envelopeKind: plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' : 'encrypted' });
         const transportPaths: string[] = [];
         const requesterSettingsVersions: number[] = [];
+        const requesterBearerTransports: string[] = [];
         const artifacts = new Map<string, Record<string, unknown>>();
         const approvals: unknown[] = [];
         let notifyApprovalCreated: (id: string) => void = () => {};
         const approvalCreated = new Promise<string>(resolve => { notifyApprovalCreated = resolve; });
         let requesterCurrent = true;
+        const setupRequests: Array<{ actionId: string; input: unknown; continuation: unknown }> = [];
         let originAccountCurrent = true;
         let reviewerCurrent = true;
         const machineSocket = createApiSessionSocketStub({
@@ -1680,21 +1979,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { result: 'success', version: 1 };
             },
         });
-        if (finiteWake) {
+        const requesterSockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
+        if (finiteWake || managedCodec || keyFreeCreation) {
             // Socket.IO is the external transport; the installed approval supervisor stays real.
-            class ApprovalSocketBoundary extends EventEmitter {
-                connected = false;
-                io = Object.assign(new EventEmitter(), { timeout() {} });
-                connect() { this.connected = true; this.emit('connect'); return this; }
-                disconnect() { this.connected = false; this.emit('disconnect', 'io client disconnect'); return this; }
-                offAny() {}
-            }
             socketIoBoundary.io.mockImplementation((_uri, options) => {
                 const auth: unknown = options?.auth;
                 if (auth && typeof auth === 'object' && 'clientType' in auth && auth.clientType === 'machine-scoped') {
                     return machineSocket as never;
                 }
-                const socket = new ApprovalSocketBoundary();
+                const socket = createApiSessionSocketStub({
+                    emit: (event, args, socket) => {
+                        if (event === SOCKET_RPC_EVENTS.REGISTER) socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, args[0]);
+                    },
+                });
+                if (auth && typeof auth === 'object' && 'token' in auth && auth.token === bob.token) requesterSockets.add(socket);
                 return socket as never;
             });
             onTestFinished(() => { if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo); });
@@ -1702,34 +2000,48 @@ describe('startDaemonSessionControlRuntime', () => {
         const requestBoundary = vi.spyOn(axios, 'request').mockImplementation(async options => {
             const method = String(options.method).toUpperCase();
             const path = new URL(String(options.url)).pathname;
+            if (freshAcquisition && options.headers?.Authorization === `Bearer ${bob.token}`) requesterBearerTransports.push(`${method} ${path}`);
             transportPaths.push(`${method} ${path}`);
             if (method === 'POST' && path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return { status: 200, data: { tokens: [] } };
             if (method === 'GET' && path === '/v1/account/security') return { status: 200, data: { v: 1,
-                encryptionMode: requesterMode, terminalPresentUserPolicy: 'allowed', nativeEmail: null,
+                encryptionMode: (managedCodec || keyFreeCreation) && options.headers?.Authorization === `Bearer ${alice.token}` ? 'e2ee' : requesterMode,
+                nativeEmail: null,
                 password: { status: 'not_enrolled', revision: null } } };
             throw new Error(`Unexpected private child Account transport ${method} ${path}`);
         });
         const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             const path = new URL(String(url)).pathname;
+            if (freshAcquisition && config?.headers?.Authorization === `Bearer ${bob.token}`) requesterBearerTransports.push(`GET ${path}`);
             transportPaths.push(`GET ${path}`);
             if (finiteRpc && path === '/v1/auth/ping') return { status: 200, data: {} };
             if (path === '/v1/account/profile') {
                 const bearer = config?.headers?.Authorization;
                 expect([`Bearer ${bob.token}`, `Bearer ${alice.token}`]).toContain(bearer);
                 return { status: 200, data: { id: bearer === `Bearer ${bob.token}`
-                    ? originAccountCurrent ? 'bob' : 'bob-switched' : 'alice' } };
+                    ? originAccountCurrent ? requesterAccountId : 'bob-switched' : 'alice' } };
             }
-            if (path === '/v1/account/security') return { status: 200, data: { v: 1, encryptionMode: requesterMode,
-                terminalPresentUserPolicy: 'allowed', nativeEmail: null, password: { status: 'not_enrolled', revision: null } } };
+            if (automaticSetup === 'local' && (path === '/v1/machines/private-guest' || path === '/v1/machines')) {
+                const machine = { id: 'private-guest', kind: 'persistent', active: true, installationId: 'guest-installation', revokedAt: null,
+                    replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+                return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
+            }
+            const custodianRead = (sealedSend || managedCodec || keyFreeCreation) && config?.headers?.Authorization === `Bearer ${alice.token}`;
+            const accountMode = custodianRead ? 'e2ee' : requesterMode;
+            const accountMaterial = custodianRead
+                ? { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret) } : material;
+            if (path === '/v1/account/security') return { status: 200, data: { v: 1, encryptionMode: accountMode,
+                nativeEmail: null, password: { status: 'not_enrolled', revision: null } } };
             if (path === '/v2/account/settings') {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
                 requesterSettingsVersions.push(settingsVersion);
                 return { status: 200, data: { content: settings, version: settingsVersion } };
             }
-            if (path === '/v1/account/encryption') return { status: 200, data: { mode: requesterMode, updatedAt: 1 } };
-            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: requesterMode, version: 1,
-                signingKeyFingerprint: material ? 'bob-signing' : null, contentKeyFingerprint: material ? computeAccountEncryptionMigrateKeyFingerprintV1(
-                    tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey) : null, updatedAt: 1 } };
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountMode, updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: accountMode, version: 1,
+                signingKeyFingerprint: accountMaterial ? custodianRead ? 'alice-signing' : 'bob-signing' : null,
+                contentKeyFingerprint: accountMaterial ? computeAccountEncryptionMigrateKeyFingerprintV1(
+                    tweetnacl.box.keyPair.fromSecretKey(accountMaterial.machineKey).publicKey) : null, updatedAt: 1 } };
             if (path.startsWith('/v1/artifacts/')) {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
                 const artifact = artifacts.get(path.split('/').at(-1) ?? '');
@@ -1741,9 +2053,55 @@ describe('startDaemonSessionControlRuntime', () => {
             FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
         let childInput: unknown;
         let childReached = false;
+        const creationGuest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
+        let creationAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+        let creationCodecMaterial: { type: 'dataKey'; machineKey: Uint8Array } | undefined;
+        const childCodecKeys: Uint8Array[] = [];
+        const readCreationChildMaterial = (request: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
+            actionId: 'machines.setup.plan' | 'machines.setup.apply' | 'session.spawn_new') => {
+            if (!creationAuthorization || !creationCodecMaterial || !request.managedContinuation || request.envelope.v !== 2) {
+                throw new Error('Expected the current installed managed creation carrier');
+            }
+            // Home issuance is the genuine HTTP boundary. The receiving guest
+            // still verifies the closed child tuple and decrypts its real box.
+            const childAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child-proof', binding: {
+                ...creationAuthorization.binding, actionId, machineId: 'private-guest', installationId: 'guest-installation',
+                custodianAccountId: requesterAccountId, target: request.envelope.target, requestId: request.envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                managedContinuation: { ...request.managedContinuation, controller: enrolled.controller,
+                    acquireRequestEnvelopeDigest: creationAuthorization.binding.requestEnvelopeDigest },
+            } });
+            const opened = openManagedCreationActionCodecV1({ authorization: childAuthorization, envelope: request.envelope,
+                machineId: 'private-guest', installationId: 'guest-installation', serverIdentityId: homeId,
+                installationPrivateKey: creationGuest.secretKey, includeInvocation: true });
+            expect(opened?.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
+            if (!opened?.material) throw new Error('The guest could not open its installed E2EE child codec');
+            expect(opened.material.machineKey).not.toEqual(material?.machineKey);
+            expect(opened.material.machineKey).not.toEqual(creationCodecMaterial.machineKey);
+            expect(childCodecKeys.some(key => Buffer.from(key).equals(Buffer.from(opened.material.machineKey)))).toBe(false);
+            childCodecKeys.push(opened.material.machineKey);
+            return opened.material;
+        };
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
             const path = new URL(String(url)).pathname;
+            if (freshAcquisition && config?.headers?.Authorization === `Bearer ${bob.token}`) requesterBearerTransports.push(`POST ${path}`);
             transportPaths.push(`POST ${path}`);
+            if (automaticSetup === 'local' && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                expect(body).toEqual({ homeId, managedId: enrolled.id });
+                expect(config?.headers?.Authorization).toBe(`Bearer ${localCredentials.token}`);
+                return { status: 200, data: currentMachine };
+            }
+            if (freshAcquisition && path.startsWith('/v1/machines/managed/controller/')) {
+                expect(config?.headers?.Authorization).toBeUndefined();
+                expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('root-machines.managed.acquire');
+                const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+                expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+                    authorizationToken: 'root-machines.managed.acquire', effectActionId: 'machines.managed.acquire',
+                    target: { kind: 'machine', machineId }, installationId: installation.installationId,
+                    requestId: 'codec-machines.managed.acquire', method: 'POST', path, body,
+                    publicKey: installation.publicKey, signature,
+                })).toBe(true);
+            }
             // Home's installation-signed policy endpoints authenticate the
             // retained custodian, independently of Bob's private policy/Ask.
             if (finiteRpc && path.startsWith('/v1/machines/managed/controller/')) {
@@ -1751,21 +2109,126 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (path.endsWith('/execution-authorization/verify')) return { status: 200,
                 data: { ok: path.includes('/approval.request.decide/') ? reviewerCurrent : requesterCurrent } };
-            if (path.endsWith('/admit')) return { status: 200, data: { machine: enrolled, replayed: true } };
+            if (keyFreeCreation && path === '/v1/machines/managed/controller/context') return { status: 200, data: {
+                requestId: 'private-acquire', enrollmentInstallation: { machineId: 'private-guest', installationId: 'guest-installation',
+                    installationPublicKey: encodeBase64(creationGuest.publicKey, 'base64url') },
+            } };
+            if (path.endsWith('/admit')) return { status: 200, data: { machine: freshAcquisition ? currentMachine : enrolled, replayed: !freshAcquisition } };
+            if (freshAcquisition && path === '/v1/machines/managed/controller/submit') {
+                const submitted = ManagedControllerSubmitInputV1Schema.parse(body);
+                expect(submitted.credentials).toEqual([selectedCredential]);
+                expect(currentMachine).toMatchObject({ allocation: 'unsubmitted' });
+                expect(currentMachine.enrolledMachineId).toBeUndefined();
+                currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, allocation: 'may-exist' });
+                return { status: 200, data: { ...policyCarrier(currentMachine), submitted: true } };
+            }
+            if (freshAcquisition && path === '/v1/machines/managed/controller/report') {
+                const report = ManagedControllerReportV1Schema.parse(body);
+                expect(report.result).toMatchObject({ kind: 'pending', nativeOperationRef: {
+                    contributionRef: selection.launch.provider, value: { requestId: 'paid-provider-request' },
+                } });
+                if (report.result?.kind !== 'pending') throw new Error('Expected a retained paid Provider handle');
+                currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, nativeOperationRef: report.result.nativeOperationRef });
+                return { status: 200, data: policyCarrier(currentMachine) };
+            }
+            if (automaticSetup === 'local' && path === '/v1/actions/machines.setup.apply/execution-authorization') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const actionId = path.includes('machines.setup.plan/') ? 'machines.setup.plan' : 'machines.setup.apply';
+                expect(config?.headers?.Authorization).toBe(`Bearer ${localCredentials.token}`);
+                expect(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+                return { status: 200, data: { v: 1, token: 'local-setup-proof', binding: { accountId: 'alice', custodianAccountId: 'alice',
+                    authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: homeId,
+                    machineId: 'private-guest', installationId: 'guest-installation', actionId, requestId: request.envelope.requestId,
+                    target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
+            }
+            if (automaticSetup && (path === '/v1/actions/machines.setup.plan' || path === '/v1/actions/machines.setup.apply')) {
+                const actionId = path.endsWith('.plan') ? 'machines.setup.plan' : 'machines.setup.apply';
+                // Ordinary own-account Plan reads use the same raw-envelope
+                // ingress as Home; only Apply requires the minted target proof.
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
+                    automaticSetup === 'local' && actionId === 'machines.setup.plan'
+                        ? { v: 1, machineId: 'private-guest', envelope: ExternalActionRequestEnvelopeSchema.parse(body) } : body);
+                if (automaticSetup === 'local') {
+                    expect(config?.headers?.Authorization).toBe(`Bearer ${localCredentials.token}`);
+                    expect(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+                    if (actionId === 'machines.setup.plan') {
+                        expect(request.executionAuthorization).toBeUndefined();
+                    } else {
+                        expect(request.executionAuthorization).toMatchObject({ token: 'local-setup-proof', binding: {
+                            accountId: 'alice', custodianAccountId: 'alice', serverIdentityId: homeId,
+                            machineId: 'private-guest', installationId: 'guest-installation', actionId,
+                            requestId: 'local-setup-creation',
+                        } });
+                    }
+                } else {
+                    const rootTarget = { kind: 'machine' as const, machineId };
+                    expect(config?.headers?.Authorization).toBeUndefined();
+                    expect(config?.headers?.authorization).toBeUndefined();
+                    expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('private-root');
+                    expect(config?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('machines.managed.acquire');
+                    expect(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(encodeExternalActionResolvedTargetV1(rootTarget));
+                    const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+                    expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: 'private-root',
+                        effectActionId: 'machines.managed.acquire', target: rootTarget, installationId: installation.installationId,
+                        requestId: 'private-acquire', method: 'POST', path, body, publicKey: installation.publicKey, signature })).toBe(true);
+                }
+                if (!request.envelope.requestId) throw new Error('Expected a setup request identity');
+                const binding = { serverIdentityId: homeId, accountId: requesterAccountId,
+                    authentication: { kind: 'account' as const, tokenEpoch: 1 }, actionId,
+                    requestId: request.envelope.requestId, target: { kind: 'machine' as const, machineId: 'private-guest' } };
+                const childMaterial = keyFreeCreation ? readCreationChildMaterial(request, actionId) : material;
+                if (request.envelope.v === 2 && !childMaterial) throw new Error('Expected real setup encryption material');
+                const opened = request.envelope.v === 2 && childMaterial
+                    ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request.envelope, binding, material: childMaterial })?.input
+                    : request.envelope.v === 1 ? request.envelope.input : undefined;
+                setupRequests.push({ actionId, input: opened, continuation: request.managedContinuation });
+                const planInput = actionId === 'machines.setup.plan' ? MachineSetupPlanInputV1Schema.parse(opened) : null;
+                const result = planInput
+                    ? MachineSetupPlanResultV1Schema.parse({ desiredRevision: 7,
+                        sources: planInput.mode === 'effects' && automaticSetup === 'effects-changed'
+                            ? planInput.sources!.map(source => source.kind === 'accountPreset'
+                                ? { ...source, setup: { ...source.setup, scripts: [{ body: 'unreviewed replacement' }] } } : source)
+                            : planInput.sources ?? [{ kind: 'direct', setup: {} }],
+                        exclusions: [], support: [], ...(planInput.mode === 'effects' ? { recipePlans: [] } : {}) })
+                    : MachineSetupApplyResultV1Schema.parse({ operationId: 'actual-guest-setup', terminalId: 'actual-guest-terminal' });
+                const execution = { ok: true as const, result };
+                if (actionId === 'machines.setup.plan' && automaticSetup === 'retired-after-plan') {
+                    currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, intentRevision: 2 });
+                }
+                if (actionId === 'machines.setup.apply') currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine,
+                    machineSetup: { setup: retainedSetup, state: 'succeeded' } });
+                return request.envelope.v === 2 && childMaterial
+                    ? { status: 200, data: prepareExternalActionResponseV2({ request: request.envelope, binding, material: childMaterial,
+                        executedMachineId: 'private-guest', execution, randomBytes: tweetnacl.randomBytes }).response }
+                    : { status: 200, data: { v: 1, actionId, requestId: request.envelope.requestId, execution } };
+            }
+            if (finiteRpc && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                expect(body).toEqual({ homeId, managedId: enrolled.id });
+                expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
+                const carrier = policyCarrier(currentMachine);
+                return { status: 200, data: carrier.presetContent ? { machine: carrier.machine,
+                    presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...carrier.presetContent, recipientAccountId: 'bob' })
+                } : carrier.machine };
+            }
+            if (sealedSend && path === '/v1/machines/managed/controller/context') {
+                return { status: 200, data: { ...policyCarrier(enrolled), requestId: 'private-wake' } };
+            }
             if (path === '/v1/machines/managed/controller/prepare-policy') {
                 const request = ManagedPolicyAdmissionInputV1Schema.parse(body);
                 expect(request).toMatchObject({ managedId: enrolled.id, expectedIntentRevision: enrolled.intentRevision,
                     purpose: { kind: 'accepted-input-start' } });
                 // Home previews its selected intent without persisting a revision
                 // or currentAdmission; Bob's policy still precedes that mutation.
-                return { status: 200, data: { machine: ManagedMachineV1Schema.parse({ ...enrolled,
-                    desired: 'start', desiredWhen: 'now' }) } };
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
+                    ...policyCarrier({ ...enrolled, desired: 'start', desiredWhen: 'now' }),
+                    requestId: request.requestId, replayed: false,
+                }) };
             }
             if (path.endsWith('/admit-policy')) {
                 currentMachine = ManagedMachineV1Schema.parse({ ...enrolled, desired: 'start', intentRevision: 2 });
-                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine: currentMachine, requestId: 'private-wake', replayed: false }) };
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ ...policyCarrier(currentMachine), requestId: 'private-wake', replayed: false }) };
             }
-            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: currentMachine } };
+            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: policyCarrier(currentMachine) };
             if (finiteRpc && path === '/v1/machines/managed/controller/submit-intent') {
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, submittedNativeEffect: {
                     intentRevision: currentMachine.intentRevision, requestId: 'private-wake', intent: 'start', controller: currentMachine.controller,
@@ -1782,11 +2245,15 @@ describe('startDaemonSessionControlRuntime', () => {
             if (finiteRpc && path === '/v1/artifacts' && body && typeof body === 'object'
                 && 'body' in body && typeof body.body === 'string' && 'id' in body) {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
-                const content = decodePlainArtifactStoredContent(body.body);
-                if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') throw new Error('Invalid approval content');
-                approvals.push(JSON.parse(content.body));
-                artifacts.set(String(body.id), { ...body, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain',
+                if (!sealedSend) {
+                    const content = decodePlainArtifactStoredContent(body.body);
+                    if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') throw new Error('Invalid approval content');
+                    approvals.push(JSON.parse(content.body));
+                }
+                artifacts.set(String(body.id), { ...body, ownerAccountId: 'bob', access: 'owner', encryptionMode: requesterMode,
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+                for (const socket of requesterSockets) socket.trigger('update', { id: 'approval-changed', seq: 1, createdAt: 1,
+                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [String(body.id)] } });
                 notifyApprovalCreated(String(body.id));
                 return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
             }
@@ -1802,14 +2269,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
             }
             if (path === '/v1/actions/session.spawn_new') {
-                if (!material) throw new Error('Expected encrypted managed child');
                 childReached = true;
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 if (request.envelope.v !== 2) throw new Error('Expected actual E2EE managed child');
+                const childMaterial = readCreationChildMaterial(request, 'session.spawn_new');
                 const binding = { serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
                     actionId: 'session.spawn_new', requestId: 'private-acquire', target: { kind: 'machine' as const, machineId: 'private-guest' } };
-                childInput = openExternalActionRequestV2({ envelope: request.envelope, binding, material })?.input;
-                return { status: 200, data: prepareExternalActionResponseV2({ request: request.envelope, binding, material,
+                childInput = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request.envelope, binding, material: childMaterial })?.input;
+                return { status: 200, data: prepareExternalActionResponseV2({ request: request.envelope, binding, material: childMaterial,
                     executedMachineId: 'private-guest',
                     execution: { ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'bob-child',
                         executionTarget: { serverId: homeId, machineId: 'private-guest' }, organizationPlacement: { folderId: null, tagIds: [] },
@@ -1818,9 +2285,8 @@ describe('startDaemonSessionControlRuntime', () => {
             throw new Error(`Unexpected private child POST ${path}`);
         });
         onTestFinished(() => { get.mockRestore(); post.mockRestore(); fetchBoundary.mockRestore(); requestBoundary.mockRestore(); });
-        const unavailable = async (): Promise<never> => { throw new Error('Unexpected Provider credential boundary'); };
         const authority = createManagedProviderOperationAuthority({ materializationBaseDir: taskDir,
-            purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+            purposeBindingOwner: freshAcquisition ? credentialOwner : createConnectedAccountPurposeBindingOwner({
                 store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
                 selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
                 projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
@@ -1828,22 +2294,107 @@ describe('startDaemonSessionControlRuntime', () => {
             createRedactionLease: () => ({ add() {}, close() {} }) });
         // Bob's keyless Plain Account can Manage a Plain controller; an E2EE
         // Machine would require an E2EE recipient under the sharing contract.
-        const apiMachine = finiteWake ? new ApiMachineClient(alice.token, { id: machineId,
-            ...(finiteRpc ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
+        const apiMachine = finiteWake || managedCodec || keyFreeCreation || automaticSetup === 'local'
+            ? new ApiMachineClient(controllerCredentials.token, { id: machineId,
+            ...(plainFiniteRpc || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
                 encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }), metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0 }) : null;
         onTestFinished(async () => { await apiMachine?.shutdown(); });
-        const runtime = await startDaemonSessionControlRuntime({ machineId, credentials: alice, api: {} as never,
+        const runtime = await startDaemonSessionControlRuntime({ machineId, credentials: controllerCredentials, api: {} as never,
             serverBaseUrl: serverUrl, serverId: configuration.activeServerId, connectedServicesMaterializationBaseDir: taskDir,
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => apiMachine, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), externalActionAccountId: 'alice', managedProviderOperationAuthority: authority,
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => apiMachine, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), externalActionAccountId: 'alice', managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
             beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {} });
         onTestFinished(async () => { await runtime.stopControlServer(); });
         if (apiMachine) apiMachine.setRPCHandlers({ spawnSession: runtime.spawnSession, stopSession: runtime.stopSession, requestShutdown: () => {} },
             { ...(runtime.externalActionIngressOwner ? { externalActionIngressOwner: runtime.externalActionIngressOwner } : {}) });
+        if (managedCodec || keyFreeCreation) {
+            expect(apiMachine!.getMachineEncryptionMode()).toBe('e2ee');
+            runWithServerHttpBaseUrl(serverUrl, () => apiMachine!.connect());
+            await vi.waitFor(() => expect(machineSocket.getHandler(SOCKET_RPC_EVENTS.REQUEST)).toBeDefined());
+        }
+        const invoke = async (actionId: 'machines.managed.acquire' | 'action.operations.list' | 'action.operations.get', actionInput: unknown,
+                cause: 'ui' | 'cli' | 'missing' = 'ui') => {
+                const codecMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+                const target = { kind: 'machine' as const, machineId };
+                const binding = { serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+                    actionId, requestId: keyFreeCreation && actionId === 'machines.managed.acquire' ? 'private-acquire' : `codec-${actionId}`, target };
+                const envelope = ExternalActionRequestEnvelopeSchema.parse(managedCodec === 'e2ee' || keyFreeCreation
+                    ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: actionInput, material: codecMaterial, randomBytes: tweetnacl.randomBytes })
+                    : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
+                const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+                    token: keyFreeCreation && actionId === 'machines.managed.acquire' ? 'private-root' : `root-${actionId}`, binding: {
+                    ...binding, custodianAccountId: 'alice', accountEncryptionMode: requesterMode, machineId,
+                    installationId: installation.installationId,
+                    ...(actionId !== 'machines.managed.acquire' ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                } }), material: codecMaterial, ...(cause !== 'missing'
+                    ? { invocation: { caller: { kind: 'host' as const }, surface: cause, authority: 'present_user' as const } } : {}),
+                    installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+                expect(openManagedControllerActionCodecV1({ authorization, machineId, installationId: installation.installationId,
+                    serverIdentityId: homeId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })).toEqual(codecMaterial);
+                if (keyFreeCreation && actionId === 'machines.managed.acquire') {
+                    creationAuthorization = authorization;
+                    creationCodecMaterial = codecMaterial;
+                }
+                const raw = await new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
+                    method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, authorization: ACTION_API_SERVER_ORIGIN,
+                    params: { actionId, envelope, principal: { accountId: 'bob', authority: 'present_user', authentication: binding.authentication },
+                        placement: { machineId, target }, executionAuthorization: authorization },
+                }, resolve));
+                const parsed = parseExternalActionDaemonDispatchResult(raw);
+                expect(parsed, JSON.stringify({ raw, transportPaths, phases: vi.mocked(logger.warnLocalFile).mock.calls
+                    .filter(call => call[0] === '[external-action-phase]').map(call => call[1]) })).toMatchObject({ kind: 'response' });
+                if (parsed?.kind !== 'response') throw new Error('Expected installed Action response');
+                const response = parsed.prepared.response;
+                return envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, request: envelope, binding, material: codecMaterial })
+                    : 'execution' in response ? response.execution : null;
+            };
+        if (managedCodec) {
+            for (const cause of ['missing', 'cli'] as const) {
+                expect(await invoke('machines.managed.acquire', compute, cause)).toMatchObject({ ok: false });
+                expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit');
+                const refused = ActionOperationListV1ResponseSchema.parse(await apiMachine!.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
+                expect(refused.items).toEqual([]);
+                expect(nativeEffects).toEqual([]);
+                expect(providerCredentialReads).toEqual([]);
+            }
+            const acquired = await invoke('machines.managed.acquire', compute);
+            expect(acquired, JSON.stringify({ acquired, transportPaths })).toMatchObject({ ok: true });
+            const own = ActionOperationListV1ResponseSchema.parse(await apiMachine!.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
+            expect(own.items, 'Requester work must never enter the custodian operation partition').toEqual([]);
+            const listed = await invoke('action.operations.list', { serverId: homeId, machineId, managed: { homeId, managedId: enrolled.id } });
+            expect(listed, JSON.stringify({ listed, transportPaths })).toMatchObject({ ok: true, result: { items: [
+                { actionId: 'machines.managed.acquire', domainRef: { kind: 'managedMachine', id: enrolled.id } },
+            ] } });
+            if (!listed?.ok) throw new Error('Missing scoped operation list');
+            const items = ActionOperationListV1ResponseSchema.parse(listed.result).items;
+            const observed = await invoke('action.operations.get', { serverId: homeId, machineId, managed: { homeId, managedId: enrolled.id },
+                operationId: items[0].operationId, waitForTerminal: true });
+            expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: { state: freshAcquisition ? 'failed' : 'succeeded' } } });
+            if (freshAcquisition) {
+                expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: {
+                    error: { errorCode: 'action_failed', error: 'native_acquisition_unconfirmed' },
+                } } });
+                expect(nativeEffects).toEqual(['acquire']);
+                expect(providerCredentialReads).toEqual([{ accountId: selectedCredential.account.accountId,
+                    expectedConfigurationRevision: selectedCredential.configurationRevision }]);
+                expect(providerConsumedTokens).toEqual(['alice-provider-only-token']);
+                expect(requesterBearerTransports).toEqual([]);
+                expect(currentMachine.nativeOperationRef?.value).toEqual({ requestId: 'paid-provider-request' });
+                expect(currentMachine.enrolledMachineId).toBeUndefined();
+                // No durable/default binding exists: this materialization could
+                // succeed only while the real acquire-role exact lease was live.
+                expect(await credentialOwner.getBinding({ purpose: { consumer: { pluginId: selection.launch.provider.pluginId, localId: 'acquire' },
+                    purpose: 'upstream' }, serviceRefs: [providerService], signal: new AbortController().signal })).toBeNull();
+            }
+            expect(requesterSettingsVersions).toEqual([]);
+            expect(childReached).toBe(false);
+            return;
+        }
         if (finiteWake) {
             const wakeTarget = { homeId, managedId: enrolled.id, enrolledMachineId: enrolled.enrolledMachineId!,
                 expectedIntentRevision: enrolled.intentRevision, controller: enrolled.controller,
@@ -1851,26 +2402,93 @@ describe('startDaemonSessionControlRuntime', () => {
             const guest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-finite-root', binding: {
                 accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: requesterMode,
-                serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: 'projects.prepare',
-                requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' }, requestEnvelopeDigest: 'a'.repeat(43),
+                serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: sealedSend ? 'session.message.send' : 'projects.prepare',
+                requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
+                requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
+                ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
             }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey } });
-            const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeStoredCredentials(bob),
+            const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeRequesterCredentials(bob),
                 purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
-            const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: encodeStoredCredentials(bob),
+            const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: encodeRequesterCredentials(bob),
                 purpose: { kind: 'managed_finite_wake', target: wakeTarget },
                 installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
             if (finiteRpc) {
-                apiMachine!.registerManagedFiniteWake({ readCurrent: async () => enrolled,
-                    executePolicy: runtime.managedMachinePolicyAdapter.executePolicy });
+                apiMachine!.registerManagedFiniteWake({ readCurrent: async () => policyCarrier(enrolled).machine,
+                    executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
+                    observePolicy: runtime.managedMachinePolicyAdapter.observePolicy });
                 if (finiteRpc === 'revoked') requesterCurrent = false;
                 const actionOrigin = finiteRpc === 'changed-root' ? { ...controllerCarrier,
                     binding: { ...controllerCarrier.binding, requestEnvelopeDigest: 'b'.repeat(43) } } : controllerCarrier;
                 runWithServerHttpBaseUrl(serverUrl, () => apiMachine!.connect());
                 await vi.waitFor(() => expect(machineSocket.getHandler(SOCKET_RPC_EVENTS.REQUEST)).toBeDefined());
                 let rpcResult: unknown;
-                const execution = new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
-                    { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, params: { target: wakeTarget, actionOrigin },
-                        authorization: ACTION_API_SERVER_ORIGIN }, resolve)).then(value => { rpcResult = value; return value; });
+                const requestId = 'rpc_5a5d564b-8ac7-44ec-b39b-22ca1f023459';
+                const runFinite = () => new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
+                    { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, requestId, params: { target: wakeTarget, actionOrigin },
+                        authorization: ACTION_API_SERVER_ORIGIN }, resolve)).then(async value => {
+                    if (finiteRpc === 'revoked' || finiteRpc === 'changed-root') return value;
+                    if (!value || typeof value !== 'object' || Reflect.get(value, 'ok') !== true) return value;
+                    expect(value).toMatchObject({ ok: true, result: { status: 'accepted', machineId } });
+                    const result = value && typeof value === 'object' ? Reflect.get(value, 'result') : null;
+                    const operationId = result && typeof result === 'object' ? Reflect.get(result, 'operationId') : null;
+                    if (typeof operationId !== 'string') throw new Error('Missing admitted finite wake operation');
+                    if (finiteRpc === 'disconnect-after-admission') {
+                        machineSocket.connected = false;
+                        machineSocket.trigger('disconnect', 'transport close');
+                        machineSocket.connect();
+                    }
+                    return await new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
+                        { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, requestId, params: { target: wakeTarget, actionOrigin, observation: { operationId } },
+                            authorization: ACTION_API_SERVER_ORIGIN }, resolve));
+                }).then(value => { rpcResult = value; return value; });
+                const pendingNotices = vi.fn();
+                const human = createCliActionExecutorHarness({ token: bob.token, credentials: bob, sessionId: '', mode: requesterMode, ctx: null,
+                    serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl }, {
+                    isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+                        credentials: bob, machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl }),
+                });
+                const watchOptions = {
+                    actionId: 'session.message.send', requestId: root.binding.requestId, homeId, accountId: 'bob', target: root.binding.target,
+                    managedWake: wakeTarget, token: bob.token, serverHttpBaseUrl: serverUrl,
+                    context: { serverId: configuration.activeServerId, serverIdentityId: homeId, surface: 'cli' as const, authority: 'present_user' as const },
+                    execute: human.executor.execute,
+                    onApprovalRequested: Object.assign(vi.fn(), { presentPendingChild: pendingNotices }),
+                    run: async () => {
+                        const result = await runFinite();
+                        if (typeof result !== 'object' || result === null) throw new Error('Missing finite wake RPC acknowledgement');
+                        if (Reflect.get(result, 'ok') !== true) {
+                            return { ok: false as const, errorCode: String(Reflect.get(result, 'errorCode')), error: String(Reflect.get(result, 'error')) };
+                        }
+                        return { ok: true as const, result: Reflect.get(result, 'result') };
+                    },
+                };
+                const execution = sealedSend ? executeOriginalAccountCliApprovalRequest(watchOptions) : runFinite();
+                if (sealedSend) {
+                    const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
+                        execution.then(result => ({ kind: 'settled' as const, result }))]);
+                    expect(first, JSON.stringify({ first, transportPaths, nativeEffects })).toMatchObject({ kind: 'approval' });
+                    if (first.kind !== 'approval') throw new Error('Expected requester Start approval');
+                    expect(transportPaths).toContain('POST /v1/machines/managed/controller/prepare-policy');
+                    expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit-policy');
+                    expect(rpcResult).toBeUndefined();
+                    expect(currentMachine).toMatchObject({ desired: 'stop', intentRevision: 1 });
+                    expect(nativeEffects).toEqual([]);
+                    await expect(human.executor.execute('approval.request.get', { artifactId: first.artifactId },
+                        { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId }))
+                        .resolves.toMatchObject({ ok: true, result: { request: { status: 'open',
+                            actionId: 'machines.managed.power.set', executionOriginV1: { accountId: 'bob' } } } });
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId)).toBe(1));
+                    try {
+                        await vi.waitFor(() => expect(pendingNotices).toHaveBeenCalledWith({ kind: 'approval_request_created',
+                            actionId: 'machines.managed.power.set', artifactId: first.artifactId }, root.binding.requestId));
+                        expect(watchOptions.onApprovalRequested).not.toHaveBeenCalled();
+                    } finally {
+                        await expect(human.executor.execute('approval.request.decide', { artifactId: first.artifactId, decision: 'approve' },
+                            { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                                serverIdentityId: homeId, actionRequestId: 'bob-wake-answer' })).resolves.toMatchObject({ ok: true });
+                        await execution;
+                    }
+                }
                 if (finiteRpc === 'ask' || finiteRpc === 'revoked-after-ask' || finiteRpc === 'reviewer-retired-after-ask') {
                     const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
                         execution.then(result => ({ kind: 'settled' as const, result }))]);
@@ -1892,7 +2510,7 @@ describe('startDaemonSessionControlRuntime', () => {
                                 accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId,
                                 installationId: installation.installationId, actionId: 'approval.request.decide',
                                 requestId: 'bob-wake-answer', target: { kind: 'machine', machineId }, requestEnvelopeDigest: 'c'.repeat(43),
-                            } }, credentials: encodeStoredCredentials(bob), purpose: { kind: 'external_action' },
+                            } }, credentials: encodeRequesterCredentials(bob), purpose: { kind: 'external_action' },
                             installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes }) })
                         : null;
                     if (finiteRpc === 'reviewer-retired-after-ask' && !reviewer) throw new Error('Missing admitted reviewer invocation');
@@ -1979,7 +2597,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             const policyPurpose = { kind: 'accepted-input-start' as const, target: wakeTarget };
             const policyCorrelation = { homeId, managedId: enrolled.id, expectedIntentRevision: enrolled.intentRevision,
-                requestId: 'private-policy-proof', controller: enrolled.controller };
+                requestId: 'private-policy-proof', controller: selection.controller };
             const policyBody = { ...policyCorrelation, purpose: policyPurpose };
             // Exercise the real installed signer before native preparation too:
             // a sanitized carrier must be strict JSON, not optional undefined.
@@ -2011,33 +2629,107 @@ describe('startDaemonSessionControlRuntime', () => {
                 actionOrigin: admitted.authorization })).toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
             return;
         }
-        if (!material) throw new Error('Expected encrypted managed child');
-        const target = { kind: 'machine' as const, machineId };
-        const envelope = sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: 'bob',
-            authentication: { kind: 'account', tokenEpoch: 1 }, actionId: 'machines.managed.acquire',
-            requestId: 'private-acquire', target }, input, material, randomBytes: tweetnacl.randomBytes });
-        const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'private-root', binding: {
-            accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
-            serverIdentityId: homeId, machineId, installationId: installation.installationId, actionId: 'machines.managed.acquire',
-            requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-            credentials: encodeStoredCredentials(bob), purpose: { kind: 'external_action' },
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
-        const prepared = await runtime.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
-        expect(prepared).not.toBeNull();
-        if (!prepared) throw new Error('Expected real installed requester factory');
-        onTestFinished(() => prepared.dispose());
-        const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'bob', generateOperationId: () => 'bob-parent' });
-        await operations.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: envelope.requestId,
-            execute: context => prepared.executor.execute('machines.managed.acquire', input, { ...context, surface: 'ui', authority: 'present_user',
-                serverId: configuration.activeServerId, runtimeAccountId: 'bob', actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId,
-                defaultSessionMachineId: machineId,
-                externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target }) });
-        const terminal = await operations.handlers.getV2({ operationId: 'bob-parent', waitForTerminal: true });
+        if (automaticSetup === 'local') {
+            const ingress = runtime.externalActionIngressOwner;
+            if (!ingress) throw new Error('Expected installed local Account ingress');
+            const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'alice', generateOperationId: () => 'local-setup-parent' });
+            await operations.observeExecution({ actionId: 'machines.managed.acquire', input: compute, actionRequestId: 'local-setup-creation',
+                execute: context => ingress.executor.execute('machines.managed.acquire', compute, { ...context, surface: 'ui',
+                    authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: configuration.activeServerId,
+                    serverIdentityId: homeId, actionRequestId: 'local-setup-creation' }) });
+            const terminal = await operations.handlers.getV2({ operationId: 'local-setup-parent', waitForTerminal: true });
+            expect(setupRequests, JSON.stringify({ terminal, transportPaths })).toEqual([
+                { actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest' }, continuation: undefined },
+                { actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest', mode: 'effects', sources: [
+                    { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                    { kind: 'direct', setup: {} },
+                ] }, continuation: undefined },
+                { actionId: 'machines.setup.apply', input: { homeId, machineId: 'private-guest', targets: [{ homeId, machineId: 'private-guest',
+                    sources: [{ kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                        { kind: 'direct', setup: {} }], desiredRevision: 7, recipePlans: [] }] }, continuation: undefined },
+            ]);
+            expect(terminal, JSON.stringify(terminal)).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
+            return;
+        }
+        expect(await invoke('machines.managed.acquire', input)).toMatchObject({ ok: true });
+        const listed = await invoke('action.operations.list', { serverId: homeId, machineId, managed: { homeId, managedId: enrolled.id } });
+        if (!listed?.ok) throw new Error('Missing requester-scoped creation operation');
+        const items = ActionOperationListV1ResponseSchema.parse(listed.result).items;
+        expect(items).toMatchObject([{ actionId: 'machines.managed.acquire', domainRef: { kind: 'managedMachine', id: enrolled.id } }]);
+        const readOperation = () => invoke('action.operations.get', { serverId: homeId, machineId,
+            managed: { homeId, managedId: enrolled.id }, operationId: items[0]!.operationId,
+            ...(automaticSetup === 'effects-changed' ? {} : { waitForTerminal: true }) });
+        let observed: Awaited<ReturnType<typeof readOperation>>;
+        if (automaticSetup === 'effects-changed') {
+            // Setup refusal retains the real creation operation for event-backed
+            // recovery. Observe its published phase, not a terminal that cannot occur.
+            let dirty = true;
+            let wake: (() => void) | undefined;
+            const activity = apiMachine!.getLiveWorkProducer();
+            const unsubscribe = activity.subscribe(() => { dirty = true; wake?.(); });
+            try {
+                await activity.read();
+                for (;;) {
+                    dirty = false;
+                    observed = await readOperation();
+                    if (!observed?.ok) throw new Error('Missing requester-scoped creation operation');
+                    const current = ActionOperationGetV1ResponseSchema.parse(observed.result);
+                    if (current.kind === 'found' && current.operation.state === 'running'
+                        && current.operation.progress?.kind === 'phase' && current.operation.progress.phase === 'machineSetup') break;
+                    expect(current).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+                    if (dirty) continue;
+                    await new Promise<void>(resolve => { wake = resolve; if (dirty) resolve(); });
+                    wake = undefined;
+                }
+            } finally { unsubscribe(); }
+        } else observed = await readOperation();
+        if (!observed?.ok) throw new Error('Missing requester-scoped terminal creation operation');
+        const terminal = ActionOperationGetV1ResponseSchema.parse(observed.result);
+        if (automaticSetup) {
+            expect(setupRequests[0], JSON.stringify({ terminal, transportPaths })).toEqual({ actionId: 'machines.setup.plan',
+                input: { homeId, machineId: 'private-guest' }, continuation: { managedId: enrolled.id,
+                    creationRequestId: 'private-acquire', expectedIntentRevision: 1 } });
+            if (automaticSetup === 'retired-after-plan') {
+                expect(setupRequests).toHaveLength(1);
+                expect(childReached).toBe(false);
+                expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+                return;
+            }
+            expect(setupRequests[1]).toEqual({ actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest', mode: 'effects', sources: [
+                { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                { kind: 'direct', setup: {} },
+            ] }, continuation: { managedId: enrolled.id, creationRequestId: 'private-acquire', expectedIntentRevision: 1 } });
+            if (automaticSetup === 'effects-changed') {
+                expect(setupRequests).toHaveLength(2);
+                expect(childReached).toBe(false);
+                expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'running',
+                    progress: { kind: 'phase', phase: 'machineSetup' } } });
+                return;
+            }
+            expect(setupRequests).toHaveLength(3);
+            expect(setupRequests[2]).toEqual({ actionId: 'machines.setup.apply', input: { homeId, machineId: 'private-guest',
+                targets: [{ homeId, machineId: 'private-guest', sources: [
+                    { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                    { kind: 'direct', setup: {} },
+                ], desiredRevision: 7, recipePlans: [] }] },
+                continuation: { managedId: enrolled.id, creationRequestId: 'private-acquire', expectedIntentRevision: 1 } });
+        }
         expect(childReached, JSON.stringify(terminal)).toBe(true);
         expect(childInput, JSON.stringify(terminal)).toMatchObject({ executionTarget: { serverId: homeId, machineId: 'private-guest' }, agentTarget: input.agentStart.agentTarget });
     }
-    it('seals the managed child from actual admitted Bob custody rather than the controller Alice key', async () => {
+    it('seals the managed child through fresh installed codecs without importing requester Account custody', async () => {
         await runPrivateManagedRequesterFixture();
+    });
+    it.each(['plain', 'e2ee'] as const)('retains requester managed operations through the actual key-free codec native adapter (%s)', async mode => {
+        await runPrivateManagedRequesterFixture(false, false, undefined, undefined, mode);
+    });
+    it('acquires a fresh managed resource through reserved codec ingress and the real selected custodian credential lease', async () => {
+        // Split network seam: the server's no-grant test owns real Home
+        // issuance/dispatch; this fixture starts at the installed reserved ingress.
+        await runPrivateManagedRequesterFixture(false, false, undefined, undefined, 'plain', true);
+    });
+    it.each(['signed', 'local', 'retired-after-plan', 'effects-changed'] as const)('continues automatic creation through current Plan then exact source Apply (%s)', async scenario => {
+        await runPrivateManagedRequesterFixture(false, false, undefined, scenario);
     });
     it('uses actual Bob controller custody and policy for the unchanged guest finite root without borrowing Alice settings', async () => {
         await runPrivateManagedRequesterFixture(true);
@@ -2045,10 +2737,13 @@ describe('startDaemonSessionControlRuntime', () => {
     it('refreshes changed Bob policy inside actual admitted controller custody before the later native effect', async () => {
         await runPrivateManagedRequesterFixture(true, true);
     });
-    it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
+    it('settles an encrypted cross-custodian finite Send after the requester approves Start for its sealed stopped guest', async () => {
+        await runPrivateManagedRequesterFixture(true, false, 'sealed-send');
+    });
+    it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask', 'disconnect-after-admission'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
         await runPrivateManagedRequesterFixture(true, false, scenario);
     });
-    async function runManagedPolicyFixture(policy: 'disabled' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire' | 'environment-approved', nativeExecEnvironment = false) {
+    async function runManagedPolicyFixture(policy: 'disabled' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
         const acceptedWake = policy === 'wake-native-refused' || policy === 'wake-native-unknown' || policy === 'wake-approved-replay';
         const socketPolicy = policy === 'event-driven-policy' || policy === 'creation-cleanup' || policy === 'resource-replacement';
         if (socketPolicy) {
@@ -2083,7 +2778,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
         expect((await readStoredCredentials())?.token).toBe(token);
         const serverUrl = 'https://policy-gate.example.test';
-        if (socketPolicy || policy === 'environment-approved') Object.assign(configuration, { serverUrl, apiServerUrl: serverUrl });
+        if (socketPolicy) Object.assign(configuration, { serverUrl, apiServerUrl: serverUrl });
         const homeId = 'srv_policy_gate';
         const installation = await readOrCreateInstallationIdentity();
         await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
@@ -2101,14 +2796,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [], settings, rawSettings: settings });
         };
         publishPolicy(1, policy === 'disabled');
+        const policyController = { machineId: 'controller-policy-gate', installationId: installation.installationId };
         let machine = ManagedMachineV1Schema.parse({ id: 'managed-policy-gate', homeId, custodianAccountId: 'account-policy-gate',
             ...(policy === 'explicit-delete-waiver' ? { enrolledMachineId: 'affected-machine' } : acceptedWake ? { enrolledMachineId: 'guest-policy-gate' } : {}),
-            controller: { machineId: 'controller-policy-gate', installationId: installation.installationId },
+            controller: policyController,
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'bound', creationState: policy === 'creation-cleanup' ? 'canceled' : 'active', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
             desired: policy === 'wake-approved-replay' ? 'stop' : acceptedWake ? 'start' : 'delete', desiredWhen: 'now', intentRevision: 1,
             retention: policy === 'wake-approved-replay' ? { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }
-                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: 'delete', interrupts: true }, wakeOnAcceptedMessage: acceptedWake,
+                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: 'delete' }, wakeOnAcceptedMessage: acceptedWake,
             ...(policy === 'wake-approved-replay' ? { observation: { observedAt: 1, availability: 'present', power: 'stopped' } } : {}),
             ...(policy === 'creation-cleanup' ? { cleanup: { disposition: 'pending', reason: 'creation_canceled' } } : {}) });
         const childResource = (name: string) => ({ contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
@@ -2119,30 +2815,24 @@ describe('startDaemonSessionControlRuntime', () => {
             const enrolledMachineId = 'guest-native-original';
             machine = ManagedMachineV1Schema.parse({ ...machine, resource, enrolledMachineId,
                 devcontainerChild: deriveManagedDevcontainerChildProjectionV1({ managedMachineId: machine.id,
-                    controllerMachineId: machine.controller.machineId, enrolledMachineId, resource }) });
+                    controllerMachineId: policyController.machineId, enrolledMachineId, resource }) });
         }
+        const preset = { id: 'opaque-cleanup-preset', revision: 1, contentEncryptionMode: 'plain' as const };
+        const retainedLaunch = machine.launch;
+        const retainedResource = machine.resource;
+        const opaqueCarrier = () => opaqueCleanup && retainedResource ? { presetContent: { content: { t: 'plain' as const,
+            v: { v: 1, name: 'Opaque guest', launch: retainedLaunch, nativeResult: { kind: 'bound', resource: retainedResource } } }, recipients: [] } } : {};
+        const projectPolicyMachine = () => {
+            if (!opaqueCleanup) return machine;
+            const { launch: _launch, resource: _resource, nativeOperationRef: _nativeOperationRef, ...structure } = machine;
+            return ManagedMachineV1Schema.parse({ ...structure, preset });
+        };
         const cleanupPeers = policy === 'creation-cleanup' ? [
             ManagedMachineV1Schema.parse({ ...machine, id: 'manual-retirement', archivedAt: 1,
                 cleanup: { disposition: 'unavailable', reason: 'manual_responsibility' } }),
             ManagedMachineV1Schema.parse({ ...machine, id: 'ordinary-until-delete', creationState: 'active', cleanup: undefined }),
         ] : [];
         const nativeEffects: string[] = [];
-        const setupLaunches: PtySpawnParams[] = [];
-        const environmentReports: unknown[] = [];
-        // Only the OS PTY is substituted. The installed terminal, operation,
-        // approval, signing and native environment owners remain real.
-        const setupPtyBoundary = policy === 'environment-approved' ? vi.spyOn(ptyProviderBoundary, 'createNodePtyProvider').mockReturnValue({
-            spawn(launch) {
-                setupLaunches.push(launch);
-                const exits = new Set<(event: PtyExitEvent) => void>();
-                const pty: PtyProcess = { pid: 23456, ownedProcessGroupId: 23456, write() {}, resize() {}, kill() {},
-                    onData: () => ({ dispose() {} }),
-                    onExit(listener) { exits.add(listener); queueMicrotask(() => listener({ exitCode: 0, signal: 0 }));
-                        return { dispose: () => exits.delete(listener) }; } };
-                return pty;
-            },
-        }) : undefined;
-        onTestFinished(() => setupPtyBoundary?.mockRestore());
         const nativeInputs: unknown[] = [];
         if (nativeExecEnvironment) {
             vi.stubEnv('UNRELATED_SECRET', 'ambient-secret');
@@ -2273,15 +2963,6 @@ describe('startDaemonSessionControlRuntime', () => {
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
             const path = new URL(String(url)).pathname;
             observedTransport.push({ method: 'POST', path });
-            if (policy === 'environment-approved' && path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
-            if (policy === 'environment-approved' && path === '/v1/machines/environment/resolve') {
-                expect(body).toEqual({ homeId, machineId: machine.controller.machineId, presetId: 'environment-preset', presetRevision: 0 });
-                return { status: 200, data: MachineEnvironmentResolveResultV1Schema.parse({ environment: { setupScript: 'printf environment-setup' } }) };
-            }
-            if (policy === 'environment-approved' && path === '/v1/machines/environment/report') {
-                environmentReports.push(MachineEnvironmentReportInputV1Schema.parse(body));
-                return { status: 200, data: { reported: true } };
-            }
             if (path.endsWith('/activation-failed')) {
                 activationFailures.push(body);
                 const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
@@ -2295,14 +2976,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (policy === 'wake-native-unknown' && report.observation?.power === 'running') {
                     machine = ManagedMachineV1Schema.parse({ ...machine, observation: report.observation, submittedNativeEffect: undefined });
                 }
+                if (policy === 'creation-cleanup' && report.result.kind === 'confirmed' && report.observation?.availability === 'absent') {
+                    machine = ManagedMachineV1Schema.parse({ ...machine, observation: report.observation,
+                        allocation: 'confirmed-absent', resource: undefined, cleanup: undefined, submittedNativeEffect: undefined });
+                }
             }
-            if (policy === 'wake-approved-replay' && path.endsWith('/prepare-policy')) {
-                return { status: 200, data: { machine: { ...machine, desired: 'start' } } };
+            if (['wake-approved-replay', 'creation-cleanup'].includes(policy) && path.endsWith('/prepare-policy')) {
+                if (opaqueCleanup) throw new Error('Previously consented opaque cleanup needs no preparation');
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
+                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: 'start' },
+                    requestId: ManagedPolicyAdmissionInputV1Schema.parse(body).requestId, replayed: false,
+                }) };
             }
             if (policy === 'wake-approved-replay' && path.endsWith('/report-intent')) {
                 machine = ManagedMachineV1Schema.parse({ ...machine, observation: { observedAt: Date.now(), availability: 'present', power: 'running' } });
             }
-            if (policy === 'explicit-delete-waiver' && path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: machine };
+            if (['explicit-delete-waiver', 'creation-cleanup'].includes(policy)
+                && path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: machine };
             if (policy === 'explicit-delete-waiver' && path.endsWith('/pools/list')) return { status: 200, data: { pools: [] } };
             if (policy === 'explicit-delete-waiver' && path.endsWith('/admit-control')) {
                 readsBeforeNativeAdmission = [...censusReads];
@@ -2310,11 +3000,16 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (path.endsWith('/policies')) {
                 const census = ManagedPolicyCensusInputV1Schema.parse(body);
-                expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: machine.controller.machineId,
+                expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: policyController.machineId,
                     installationId: installation.installationId, accountId: machine.custodianAccountId, managedPolicyCensus: { homeId } },
                     proof: census.proof, publicKey: installation.publicKey })).toBe(true);
                 policyCensusReads += 1;
-                return { status: 200, data: { machines: exposePolicy ? [machine, ...cleanupPeers] : [], targets: [] } };
+                return { status: 200, data: { machines: exposePolicy ? [projectPolicyMachine(), ...cleanupPeers] : [], targets: [] } };
+            }
+            if (opaqueCleanup && path.endsWith('/context')) {
+                const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
+                expect(proof?.payload.managedPolicy?.resourceDigest).toBe(managedPolicyDigestV1('resource', null));
+                return { status: 200, data: { machine: projectPolicyMachine(), requestId: 'canceled-creation', ...opaqueCarrier() } };
             }
             if (path.endsWith('/admit-policy')) {
                 if (policy === 'wake-approved-replay') machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
@@ -2322,18 +3017,20 @@ describe('startDaemonSessionControlRuntime', () => {
                     const admission = ManagedPolicyAdmissionInputV1Schema.parse(body);
                     cleanupAdmissions.push(admission);
                     expect(admission).toMatchObject({ homeId, managedId: machine.id, expectedIntentRevision: 1,
-                        controller: machine.controller, purpose: { kind: 'creation-cleanup' } });
+                        controller: policyController, purpose: { kind: 'creation-cleanup' } });
                     const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
                     expect(proof?.purpose).toEqual({ kind: 'creation-cleanup' });
                     expect(proof?.payload.managedPolicy).toMatchObject({ homeId, managedId: machine.id,
-                        expectedIntentRevision: 1, controller: machine.controller, purpose: 'creation-cleanup',
+                        expectedIntentRevision: 1, controller: policyController, purpose: 'creation-cleanup',
                         method: 'POST', path, bodyDigest: managedPolicyDigestV1('body', body),
-                        resourceDigest: managedPolicyDigestV1('resource', machine.resource),
+                        resourceDigest: managedPolicyDigestV1('resource', opaqueCleanup ? null : machine.resource),
                         purposeDigest: managedPolicyDigestV1('purpose', admission.purpose) });
                     expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof,
                         publicKey: installation.publicKey })).toBe(true);
+                    if (opaqueCleanup) machine = ManagedMachineV1Schema.parse({ ...machine, intentRevision: machine.intentRevision + 1 });
                 }
-                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine, requestId: 'policy-control', replayed: false }) };
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine: projectPolicyMachine(),
+                    requestId: 'policy-control', replayed: false, ...opaqueCarrier() }) };
             }
             if (path.endsWith('/submit-intent')) {
                 if (!body || typeof body !== 'object' || !('requestId' in body) || typeof body.requestId !== 'string') {
@@ -2341,8 +3038,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 if (machine.submittedNativeEffect) return { status: 200, data: { machine, submitted: false } };
                 machine = { ...machine, submittedNativeEffect: { intentRevision: machine.intentRevision, requestId: body.requestId,
-                    intent: machine.desired, controller: machine.controller } };
-                return { status: 200, data: { machine, submitted: true } };
+                    intent: machine.desired, controller: policyController } };
+                return { status: 200, data: { machine: projectPolicyMachine(), submitted: true } };
             }
             if (path === '/v1/artifacts' && body && typeof body === 'object' && 'body' in body && typeof body.body === 'string' && 'id' in body) {
                 const content = decodePlainArtifactStoredContent(body.body);
@@ -2367,24 +3064,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
             }
             if (path === '/v1/auth/api-tokens/list') return { status: 200, data: { tokens: [] } };
-            if (path.startsWith('/v1/machines/managed/controller/')) return { status: 200, data: { machine } };
+            if (path.startsWith('/v1/machines/managed/controller/')) return { status: 200, data: { machine: projectPolicyMachine() } };
             throw new Error(`Unexpected policy transport ${path}`);
         });
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             observedTransport.push({ method: 'GET', path });
             if (path === '/v1/account/profile') return { status: 200, data: { id: machine.custodianAccountId } };
-            if (policy === 'creation-cleanup' && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
-                return { status: 200, data: machine };
-            }
-            if (policy === 'environment-approved' && path === `/v1/machines/${machine.controller.machineId}`) {
-                return { status: 200, data: { machine: { ...ExternalActionMachineBootstrapV1Schema.parse({
-                    id: machine.controller.machineId, active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                    installationId: installation.installationId, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                }), storageMode: 'plain', installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64') } } };
-            }
             if (socketPolicy && path === '/v1/auth/ping') return { status: 200, data: {} };
-            if (policy === 'explicit-delete-waiver' || policy === 'environment-approved') {
+            if (policy === 'explicit-delete-waiver') {
                 if (path === '/v1/artifacts') { censusReads.push('boards'); return { status: 200, data: [...artifacts.values()] }; }
                 if (path === '/v3/automations') { censusReads.push('assignments'); return { status: 200, data: { automations: [], nextCursor: null } }; }
                 if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
@@ -2395,7 +3083,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
                     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             }
-            if (path.endsWith('/security')) return { status: 200, data: { v: 1, encryptionMode: 'plain', terminalPresentUserPolicy: 'allowed',
+            if (path.endsWith('/security')) return { status: 200, data: { v: 1, encryptionMode: 'plain',
                 nativeEmail: null, password: { status: 'not_enrolled', revision: null } } };
             if (path.endsWith('/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path.startsWith('/v1/artifacts/')) {
@@ -2412,22 +3100,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
             }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
             createRedactionLease: () => ({ add() {}, close() {} }) });
-        const apiMachine = new ApiMachineClient(token, { id: machine.controller.machineId, encryptionMode: 'plain',
-            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const apiMachine = new ApiMachineClient(token, { id: policyController.machineId, encryptionMode: 'plain',
+            metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
         onTestFinished(async () => { await apiMachine.shutdown(); });
         const guardAdmissionDrain = createDaemonAdmissionDrain();
-        const runtime = await startDaemonSessionControlRuntime({ machineId: machine.controller.machineId, credentials, api: {} as never,
+        const runtime = await startDaemonSessionControlRuntime({ machineId: policyController.machineId, credentials, api: {} as never,
             serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
             connectedServicesMaterializationBaseDir: taskDir, getConnectedServiceRefreshCoordinator: () => null,
-            getConnectedServiceQuotasCoordinator: () => null, pidToTrackedSession: new Map(), pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+            getConnectedServiceQuotasCoordinator: () => null, trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => apiMachine,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(), connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
             externalActionAccountId: machine.custodianAccountId, managedProviderOperationAuthority: authority,
             ...(policy === 'guard-cleanup-ask' ? { admissionDrain: guardAdmissionDrain } : {}),
-            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: machine.controller.machineId }),
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: policyController.machineId }),
             readManagedMachinePolicyCurrent: async (managedId, signal) => (await readManagedMachinePolicyCensus({ homeId,
-                controller: machine.controller, custodianAccountId: machine.custodianAccountId, privateKey: installation.privateKey,
+                controller: policyController, custodianAccountId: machine.custodianAccountId, privateKey: installation.privateKey,
                 token, serverUrl, ...(signal ? { signal } : {}) })).machines.find(row => row.id === managedId) ?? null,
             beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
@@ -2435,67 +3124,16 @@ describe('startDaemonSessionControlRuntime', () => {
             { ...(runtime.externalActionIngressOwner ? { externalActionIngressOwner: runtime.externalActionIngressOwner } : {}) });
         const policyCancellation = new AbortController();
         const wakeTarget = { homeId, managedId: machine.id, enrolledMachineId: 'guest-policy-gate',
-            expectedIntentRevision: machine.intentRevision, controller: machine.controller,
+            expectedIntentRevision: machine.intentRevision, controller: policyController,
             origin: { kind: 'session-input' as const, session: { homeId, sessionId: 'session-policy-gate' },
                 pendingRequestId: 'pending-policy-gate', requestedAt: 1 }, reason: 'admitted-work' as const };
         try {
-            if (policy === 'environment-approved') {
-                const ingress = runtime.externalActionIngressOwner;
-                if (!ingress) throw new Error('Expected installed Action ingress');
-                const actionId = 'machines.environment.apply' as const;
-                const input = { homeId, machineId: machine.controller.machineId, presetId: 'environment-preset', presetRevision: 0 };
-                const target = { kind: 'machine' as const, machineId: machine.controller.machineId };
-                const envelope = { v: 1 as const, requestId: 'environment-approved-request', target, input };
-                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'environment-root', binding: {
-                    accountId: machine.custodianAccountId, custodianAccountId: machine.custodianAccountId,
-                    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
-                    serverIdentityId: homeId, machineId: machine.controller.machineId, installationId: installation.installationId,
-                    actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                } });
-                const ask = await executeExternalAction({ ...ingress, actionId, envelope, executionAuthorization: authorization,
-                    currentMachineId: machine.controller.machineId, currentAccountId: machine.custodianAccountId,
-                    currentInstallationId: installation.installationId, principal: { accountId: machine.custodianAccountId,
-                        authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'account_automation' },
-                    verifyExecutionAuthorization: async request => {
-                        const { verifyExternalActionExecutionAuthorizationCurrent } = await import('@/api/externalActionExecutionAuthorization');
-                        return verifyExternalActionExecutionAuthorizationCurrent({ ...request, installationId: installation.installationId,
-                            privateKey: installation.privateKey, serverHttpBaseUrl: serverUrl });
-                    }, surface: 'cli', signal: new AbortController().signal });
-                expect(ask, JSON.stringify({ ask, observedTransport })).toMatchObject({ kind: 'response', response: { execution: { ok: true,
-                    result: { kind: 'approval_request_created', actionId } } } });
-                expect(setupLaunches).toEqual([]);
-                expect(ActionOperationListV1ResponseSchema.parse(await apiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {})).items).toEqual([]);
-                const artifactId = [...artifacts.keys()][0]!;
-                expect(ApprovalRequestV2Schema.parse(approvals[0]).executionOriginV1.requestId).toBe(envelope.requestId);
-                const decision = await ingress.executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-                    { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'environment-human-answer', signal: new AbortController().signal });
-                expect(decision, JSON.stringify({ decision, observedTransport })).toMatchObject({ ok: true });
-                const stored = artifacts.get(artifactId)!;
-                const content = decodePlainArtifactStoredContent(String(stored.body));
-                if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing settled approval');
-                const approval = ApprovalRequestV2Schema.parse(JSON.parse(content.body));
-                expect(approval, JSON.stringify({ approval, observedTransport })).toMatchObject({ status: 'executed', execution: { ok: true } });
-                if (!approval.execution?.ok) throw new Error('Expected successful approved setup');
-                const output = MachineEnvironmentApplyResultV1Schema.parse(approval.execution.result);
-                expect(setupLaunches).toHaveLength(1);
-                expect(setupLaunches[0]).toMatchObject({ args: ['-c', 'printf environment-setup'] });
-                const listed = ActionOperationListV1ResponseSchema.parse(await apiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
-                expect(listed.items).toHaveLength(1);
-                expect(listed.items[0]).toMatchObject({ actionId, requestId: envelope.requestId, operationId: output.operationId, state: 'succeeded',
-                    domainRef: { kind: 'machineEnvironment', machineId: machine.controller.machineId, preset: { id: input.presetId, revision: 0 }, terminalId: output.terminalId } });
-                expect(await ingress.executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-                    { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'environment-repeated-answer' })).toMatchObject({ ok: true });
-                expect(setupLaunches).toHaveLength(1);
-                expect(ActionOperationListV1ResponseSchema.parse(await apiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}))
-                    .items.map(operation => operation.operationId)).toEqual([output.operationId]);
-                expect(environmentReports).toEqual([]); // Existing machine has no managed creation stage.
-                return;
-            }
             if (policy === 'deferred-acquire') {
                 const ingress = runtime.externalActionIngressOwner;
                 if (!ingress) throw new Error('Expected the installed credentialed Action ingress');
                 const request = await ingress.executor.execute('machines.managed.acquire', {
-                    selection: { kind: 'one-off', homeId, controller: machine.controller, launch: machine.launch,
+                    enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+                    selection: { kind: 'one-off', homeId, controller: policyController, launch: machine.launch,
                         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
                 }, { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'deferred-acquire-request' });
                 expect(request).toMatchObject({ ok: true, result: {
@@ -2514,7 +3152,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(guardAsk, JSON.stringify(guardAsk))
                     .toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
                 expect(approvals).toMatchObject([{ actionId: 'machines.processes.leftBehind.cleanUp',
-                    actionArgs: { serverId: configuration.activeServerId, machineId: machine.controller.machineId, refs: ['confirmed-exact-ref'] },
+                    actionArgs: { serverId: configuration.activeServerId, machineId: policyController.machineId, refs: ['confirmed-exact-ref'] },
                     executionOriginV1: { accountId: machine.custodianAccountId, serverIdentityId: homeId,
                         authority: 'account_automation', caller: { kind: 'host' }, sessionId: 'ended-session' } }]);
                 expect(nativeEffects).toEqual([]);
@@ -2533,7 +3171,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const unavailable: unknown[] = [];
                 apiMachine.connect();
                 const policyRuntime = createDaemonManagedMachinePolicyRuntime({ apiMachine,
-                    readCensus: signal => readManagedMachinePolicyCensus({ homeId, controller: machine.controller,
+                    readCensus: signal => readManagedMachinePolicyCensus({ homeId, controller: policyController,
                         custodianAccountId: machine.custodianAccountId, privateKey: installation.privateKey, token, serverUrl, signal }),
                     executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
                     onSettled: () => { settledPolicies += 1; }, onUnavailable: error => { unavailable.push(error); },
@@ -2586,35 +3224,26 @@ describe('startDaemonSessionControlRuntime', () => {
                 const unavailable: unknown[] = [];
                 apiMachine.connect();
                 const policyRuntime = createDaemonManagedMachinePolicyRuntime({ apiMachine,
-                    readCensus: signal => readManagedMachinePolicyCensus({ homeId, controller: machine.controller,
+                    readCensus: signal => readManagedMachinePolicyCensus({ homeId, controller: policyController,
                         custodianAccountId: machine.custodianAccountId, privateKey: installation.privateKey, token, serverUrl, signal }),
                     executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
                     onSettled: () => { settledPolicies += 1; },
                     onUnavailable: error => { unavailable.push(error); },
                 });
                 try {
-                    const artifactId = await approvalCreated;
-                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1));
-                    expect(approvals).toHaveLength(1);
-                    const approval = ApprovalRequestV2Schema.parse(approvals[0]);
-                    expect(approval).toMatchObject({ actionId: 'machines.managed.delete',
-                        actionArgs: { homeId, managedId: machine.id, intent: 'delete', when: 'now', expectedRevision: 1, reviewedDependencies: true },
-                        approval: { flow: 'blocking' }, executionOriginV1: { authority: 'account_automation', caller: { kind: 'host' } } });
-                    expect(nativeEffects).toEqual([]);
+                    await vi.waitFor(() => expect(settledPolicies + approvals.length, JSON.stringify(boundaryDiagnostics())).toBeGreaterThan(0), { timeout: 5_000 });
+                    expect(approvals).toEqual([]);
+                    expect(settledPolicies).toBe(1);
+                    expect(unavailable).toEqual([]);
+                    expect(nativeEffects.filter(role => role === 'destroy'), JSON.stringify(boundaryDiagnostics())).toHaveLength(1);
+                    expect(nativeInputs).toEqual([{ resource: retainedResource?.value }]);
+                    expect(nativeIntentReports).toMatchObject([{ result: { kind: 'confirmed' }, observation: { availability: 'absent' } }]);
+                    expect(machine).toMatchObject({ allocation: 'confirmed-absent' });
                     const held = ActionOperationListV1ResponseSchema.parse(await apiMachine
                         .invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
                     expect(held.items).toHaveLength(1);
                     const operationId = held.items[0]!.operationId;
-                    const ingress = runtime.externalActionIngressOwner;
-                    if (!ingress) throw new Error('Expected the actual current Actions ingress');
-                    expect(await ingress.executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-                        { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-creation-cleanup-answer' }))
-                        .toMatchObject({ ok: true });
-                    await vi.waitFor(() => expect(settledPolicies).toBe(1));
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
-                    expect(approvals).toHaveLength(1);
                     expect(cleanupAdmissions).toHaveLength(1);
-                    expect(unavailable).toEqual([]);
                     expect(ActionOperationGetV1ResponseSchema.parse(await apiMachine
                         .invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, { operationId, waitForTerminal: true })))
                         .toMatchObject({ kind: 'found', operation: { operationId, state: 'succeeded' } });
@@ -2642,7 +3271,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const policyRuntimeParams = {
                     apiMachine,
                     readCensus: (signal: AbortSignal) => readManagedMachinePolicyCensus({ homeId,
-                        controller: machine.controller, custodianAccountId: machine.custodianAccountId,
+                        controller: policyController, custodianAccountId: machine.custodianAccountId,
                         privateKey: installation.privateKey, token, serverUrl, signal }),
                     executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
                     onSettled: () => { settledPolicies += 1; },
@@ -2776,7 +3405,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl,
                 }, {
                     isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
-                        credentials, machineId: machine.controller.machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl,
+                        credentials, machineId: policyController.machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl,
                     }),
                     approvalRequestApprovedReplay: request => replayApprovedRequest({
                         artifactId: request.artifactId, ...(request.signal ? { signal: request.signal } : {}), callerAuthority: 'present_user',
@@ -2853,12 +3482,12 @@ describe('startDaemonSessionControlRuntime', () => {
         await runManagedPolicyFixture('deferred-acquire');
     });
 
-    it('runs approved environment setup through the installed native adapter and operation store', async () => {
-        await runManagedPolicyFixture('environment-approved');
+    it('settles admitted canceled creation without a second Ask and leaves manual retirement and until-delete peers alone', async () => {
+        await runManagedPolicyFixture('creation-cleanup');
     });
 
-    it('runs signed canceled creation cleanup behind one real Ask while leaving manual retirement and until-delete peers alone', async () => {
-        await runManagedPolicyFixture('creation-cleanup');
+    it('settles an allocated opaque cancellation from the signed policy census', async () => {
+        await runManagedPolicyFixture('creation-cleanup', false, true);
     });
 
     it('replaces a held policy Ask on one real Account edge and dispatches only the replacement devcontainer resource', async () => {
@@ -2882,14 +3511,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => currentApiMachine,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -2985,14 +3614,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -3064,7 +3693,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     machineId: 'machine-external-action-ingress',
                 },
             };
-            const protectedRequest = sealExternalActionRequestV2({
+            const protectedRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: protectedBinding,
                 input: { sessionId: 'session-protected' },
                 material: encryption.material,
@@ -3108,7 +3737,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 serverIdentityId: 'srv_different_home',
                 requestId: 'legacy-protected-action-wrong-home',
             };
-            const wrongHomeRequest = sealExternalActionRequestV2({
+            const wrongHomeRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: wrongHomeBinding,
                 input: { sessionId: 'session-protected' },
                 material: encryption.material,
@@ -3202,11 +3831,9 @@ describe('startDaemonSessionControlRuntime', () => {
             );
 
             // The explicit replay checker this composition hands the executor
-            // wins over the executor's own fallback, so it must carry the same
-            // Workflow accepted-authorization owner: a deferred Workflow-origin
-            // approval (exactly as the Workflow coordinator's context stamps it,
-            // with its admitted ceiling as caller permission) replays only while
-            // that owner says the Run's accepted authorization is current.
+            // wins over the executor's own fallback. A deferred Workflow-origin
+            // approval retains the Run's accepted ceiling without consulting
+            // the authority reader used for new Action admissions.
             const composedApprovalCurrentness = createCliActionExecutorFromCredentialsMock.mock.calls
                 .at(-1)?.[0]?.isApprovalExecutionOriginCurrent;
             if (!composedApprovalCurrentness) throw new Error('Expected composed approval currentness');
@@ -3236,11 +3863,9 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             onTestFinished(() => tokenListRequest.mockRestore());
             await expect(composedApprovalCurrentness({ origin: workflowOrigin })).resolves.toBe(true);
-            expect(workflowAcceptedAuthorizationCurrentness).toHaveBeenCalledWith(
-                expect.objectContaining({ authorization: workflowAuthorization }),
-            );
+            expect(workflowAcceptedAuthorizationCurrentness).not.toHaveBeenCalled();
             workflowAcceptedAuthorizationCurrentness.mockResolvedValueOnce(false);
-            await expect(composedApprovalCurrentness({ origin: workflowOrigin })).resolves.toBe(false);
+            await expect(composedApprovalCurrentness({ origin: workflowOrigin })).resolves.toBe(true);
 
             const capturePortableTargetExecutor = vi.fn(async () => ({
                 ok: true as const,
@@ -3483,14 +4108,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -3632,7 +4257,7 @@ describe('startDaemonSessionControlRuntime', () => {
             profileId: string,
             credentialRevision?: string,
         ): TrackedSession => ({
-            pid,
+            trackingKey: legacyPidSessionTrackingKey(pid), pid,
             startedBy: 'daemon',
             happySessionId: `session-${profileId}`,
             spawnOptions: {
@@ -3762,19 +4387,19 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
-            pidToTrackedSession: new Map([
-                [legacyTracked.pid, legacyTracked],
-                [fabricatedRevisionTracked.pid,
+            trackedSessionsByKey: new Map([
+                [legacyTracked.trackingKey, legacyTracked],
+                [fabricatedRevisionTracked.trackingKey,
                     fabricatedRevisionTracked],
-                [revisionedTracked.pid, revisionedTracked],
+                [revisionedTracked.trackingKey, revisionedTracked],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -3782,6 +4407,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         try {
+            await runtime.initializeReattachedSessions();
             expect(runtimeRegistry.getByPid(legacyTracked.pid)).toBeNull();
             expect(runtimeRegistry.getByPid(fabricatedRevisionTracked.pid))
                 .toBeNull();
@@ -3793,177 +4419,6 @@ describe('startDaemonSessionControlRuntime', () => {
             fetchAccountProfile.mockRestore();
             await runtime.stopControlServer();
         }
-    });
-
-    it('switches a fresh managed Provider from current-Q admission to Q-free exact-P policy after adoption', async () => {
-        let adopted = false;
-        let exactPPolicyCurrent = true;
-        const revalidateCurrentQ = vi.fn(async () => true);
-        const revalidateExactPPolicy = vi.fn(
-            async () => exactPPolicyCurrent,
-        );
-        const fenceRetainedPolicy = vi.fn(async () => undefined);
-
-        const readCurrent = async () =>
-            await isManagedProviderSessionInvocationCurrent({
-                adoptionCommitted: () => adopted,
-                revalidateInitialPolicy: revalidateCurrentQ,
-                readsRetainedAuthorityCurrent: () => true,
-                revalidateRetainedPolicy: revalidateExactPPolicy,
-                fenceRetainedPolicy,
-                readHardRevocationRevision: async () => 7,
-                readGenerationIntegrityCurrentness: async () => true,
-                hardRevocationRevisionAtAdmission: 7,
-            });
-
-        await expect(readCurrent()).resolves.toBe(true);
-        expect(revalidateCurrentQ).toHaveBeenCalledOnce();
-        expect(revalidateExactPPolicy).not.toHaveBeenCalled();
-
-        adopted = true;
-        await expect(readCurrent()).resolves.toBe(true);
-        expect(revalidateCurrentQ).toHaveBeenCalledOnce();
-        expect(revalidateExactPPolicy).toHaveBeenCalledOnce();
-
-        exactPPolicyCurrent = false;
-        await expect(readCurrent()).resolves.toBe(false);
-        expect(revalidateCurrentQ).toHaveBeenCalledOnce();
-        expect(revalidateExactPPolicy).toHaveBeenCalledTimes(2);
-        expect(fenceRetainedPolicy).toHaveBeenCalledOnce();
-    });
-
-    it('rejects exact P after hard revocation advances during retained integrity currentness', async () => {
-        let hardRevocationRevision = 7;
-        const readHardRevocationRevision = vi.fn(
-            async () => hardRevocationRevision,
-        );
-        const readGenerationIntegrityCurrentness = vi.fn(async () => {
-            await Promise.resolve();
-            hardRevocationRevision = 8;
-            return true;
-        });
-        const revalidateInitialPolicy = vi.fn(async () => true);
-        const revalidateRetainedPolicy = vi.fn(async () => true);
-        const fenceRetainedPolicy = vi.fn(async () => undefined);
-
-        await expect(isManagedProviderSessionInvocationCurrent({
-            adoptionCommitted: () => true,
-            revalidateInitialPolicy,
-            readsRetainedAuthorityCurrent: () => true,
-            revalidateRetainedPolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision,
-            readGenerationIntegrityCurrentness,
-            hardRevocationRevisionAtAdmission: 7,
-        })).resolves.toBe(false);
-
-        expect(revalidateInitialPolicy).not.toHaveBeenCalled();
-        expect(revalidateRetainedPolicy).toHaveBeenCalledOnce();
-        expect(readGenerationIntegrityCurrentness).toHaveBeenCalledOnce();
-        expect(readHardRevocationRevision).toHaveBeenCalledTimes(2);
-        expect(fenceRetainedPolicy).not.toHaveBeenCalled();
-    });
-
-    it('fences retained Provider policy failures but not stale daemon authority', async () => {
-        const fenceRetainedPolicy = vi.fn(async () => undefined);
-        const revalidatePolicy = vi.fn(async () => {
-            throw new Error('policy owner unavailable');
-        });
-
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () => true,
-            revalidatePolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision: async () => 7,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness: async () => true,
-        })).resolves.toBe(false);
-        expect(fenceRetainedPolicy).toHaveBeenCalledOnce();
-
-        revalidatePolicy.mockClear();
-        fenceRetainedPolicy.mockClear();
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () => false,
-            revalidatePolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision: async () => 7,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness: async () => true,
-        })).resolves.toBe(false);
-        expect(revalidatePolicy).not.toHaveBeenCalled();
-        expect(fenceRetainedPolicy).not.toHaveBeenCalled();
-
-        let authorityReadCount = 0;
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () =>
-                ++authorityReadCount === 1,
-            revalidatePolicy: async () => true,
-            fenceRetainedPolicy,
-            readHardRevocationRevision: async () => 7,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness: async () => true,
-        })).resolves.toBe(false);
-        expect(fenceRetainedPolicy).not.toHaveBeenCalled();
-
-        authorityReadCount = 0;
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () =>
-                ++authorityReadCount === 1,
-            revalidatePolicy: async () => false,
-            fenceRetainedPolicy,
-            readHardRevocationRevision: async () => 7,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness: async () => true,
-        })).resolves.toBe(false);
-        expect(fenceRetainedPolicy).not.toHaveBeenCalled();
-    });
-
-    it('revalidates retained Provider policy on every post-prepare currentness read', async () => {
-        let policyCurrent = true;
-        let generationIntegrityCurrent = true;
-        const revalidatePolicy = vi.fn(async () => policyCurrent);
-        const readHardRevocationRevision = vi.fn(async () => 7);
-        const readGenerationIntegrityCurrentness = vi.fn(
-            async () => generationIntegrityCurrent,
-        );
-        const fenceRetainedPolicy = vi.fn(async () => undefined);
-
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () => true,
-            revalidatePolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness,
-        })).resolves.toBe(true);
-
-        // Connection/grant removal after daemon-B prepare must revoke P on
-        // the next managed operation without consulting desired Q.
-        policyCurrent = false;
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () => true,
-            revalidatePolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness,
-        })).resolves.toBe(false);
-        expect(revalidatePolicy).toHaveBeenCalledTimes(2);
-        expect(readHardRevocationRevision).toHaveBeenCalledTimes(2);
-        expect(fenceRetainedPolicy).toHaveBeenCalledOnce();
-
-        policyCurrent = true;
-        generationIntegrityCurrent = false;
-        await expect(isRetainedManagedProviderInvocationCurrent({
-            readsRetainedAuthorityCurrent: () => true,
-            revalidatePolicy,
-            fenceRetainedPolicy,
-            readHardRevocationRevision,
-            hardRevocationRevisionAtAdmission: 7,
-            readGenerationIntegrityCurrentness,
-        })).resolves.toBe(false);
-        expect(readHardRevocationRevision).toHaveBeenCalledTimes(3);
-        expect(readGenerationIntegrityCurrentness).toHaveBeenCalledTimes(2);
     });
 
     it('does not treat tracked startup metadata as Runner Agent session-open attestation', async () => {
@@ -4044,7 +4499,7 @@ describe('startDaemonSessionControlRuntime', () => {
             release: vi.fn(async () => {}),
         }));
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(41), startedBy: 'daemon',
             pid: 41,
             happySessionId: context.sessionId,
             agentSessionStartupInstructionsMarkerV1:
@@ -4059,7 +4514,7 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'session-startup-marker-only',
         };
         const markerOnlyTracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(42), startedBy: 'daemon',
             pid: 42,
             happySessionId: markerOnlyContext.sessionId,
             agentSessionStartupInstructionsMarkerV1:
@@ -4074,7 +4529,7 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'session-startup-marker-mismatch',
         };
         const mismatchedTracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(43), startedBy: 'daemon',
             pid: 43,
             happySessionId: mismatchedContext.sessionId,
             agentSessionStartupInstructionsMarkerV1:
@@ -4097,18 +4552,18 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([
-                [tracked.pid, tracked],
-                [markerOnlyTracked.pid, markerOnlyTracked],
-                [mismatchedTracked.pid, mismatchedTracked],
+            trackedSessionsByKey: new Map([
+                [tracked.trackingKey, tracked],
+                [markerOnlyTracked.trackingKey, markerOnlyTracked],
+                [mismatchedTracked.trackingKey, mismatchedTracked],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -4174,7 +4629,7 @@ describe('startDaemonSessionControlRuntime', () => {
             snapshotIdentity: 'snapshot:runner-open',
         });
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon',
             pid: runner.pid,
             happySessionId: sessionId,
             runnerAgentSourceCustodyV1: binding.sourceCustody,
@@ -4205,14 +4660,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[runner.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -4278,7 +4733,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(
                 updateSessionMarkerAgentRuntimeSessionOpenAttestationMock,
             ).toHaveBeenCalledWith({
-                pid: runner.pid,
+                trackingKey: tracked.trackingKey,
                 sessionId,
                 authorityFilePath: '/private/current-authority.json',
                 attestation: {
@@ -4354,7 +4809,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon',
             pid: runner.pid,
             happySessionId: sessionId,
             runnerAgentSourceCustodyV1: binding.sourceCustody,
@@ -4388,14 +4843,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[runner.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -4537,14 +4992,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             externalSessionHostOperationOwner,
             beforeShutdown,
             onHappySessionWebhook: vi.fn(),
@@ -5142,18 +5597,18 @@ describe('startDaemonSessionControlRuntime', () => {
                 };
             },
         );
-        const sessionAttachCleanupByPid = new Map<
-            number,
+        const sessionAttachCleanupByKey = new Map<
+            SessionTrackingKey,
             () => Promise<void>
         >([
-            [41, previousAttachCleanup],
-            [43, reusedPreviousAttachCleanup],
-            [45, changedIdentityPreviousAttachCleanup],
-            [54, piPreviousAttachCleanup],
-            [57, scopeChangedPreviousAttachCleanup],
+            [legacyPidSessionTrackingKey(41), previousAttachCleanup],
+            [legacyPidSessionTrackingKey(43), reusedPreviousAttachCleanup],
+            [legacyPidSessionTrackingKey(45), changedIdentityPreviousAttachCleanup],
+            [legacyPidSessionTrackingKey(54), piPreviousAttachCleanup],
+            [legacyPidSessionTrackingKey(57), scopeChangedPreviousAttachCleanup],
         ]);
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(41), startedBy: 'daemon',
             happySessionId: 'session-request-auth-reattach',
             pid: 41,
             reattachedFromDiskMarker: true,
@@ -5191,7 +5646,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const piTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(54),
             pid: 54,
             happySessionId:
                 'session-pi-request-auth-reattach',
@@ -5218,7 +5673,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const unprovableTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(42),
             pid: 42,
             happySessionId:
                 'session-request-auth-unprovable',
@@ -5245,7 +5700,7 @@ describe('startDaemonSessionControlRuntime', () => {
             processStartTimeMs: undefined,
         };
         const reusedTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(43),
             pid: 43,
             happySessionId:
                 'session-request-auth-reused-pid',
@@ -5268,7 +5723,7 @@ describe('startDaemonSessionControlRuntime', () => {
         };
         const reusedInitialPid = reusedTracked.pid;
         const changedIdentityTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(45),
             pid: 45,
             happySessionId:
                 'session-request-auth-changed-identity',
@@ -5290,7 +5745,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const scopeChangedTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(57),
             pid: 57,
             happySessionId:
                 'session-request-auth-scope-changed',
@@ -5313,7 +5768,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const cutoverProcessCommand =
             'node /Users/alice/.happier/cli-dev/versions/0.2.10/package-dist/index.mjs opencode --happy-starting-mode remote --started-by daemon';
         const cutoverTracked: TrackedSession = {
-            ...tracked,
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(46),
             pid: 46,
             happySessionId:
                 'session-request-auth-source-cutover',
@@ -5341,7 +5796,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const idlePromptCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(48),
             pid: 48,
             happySessionId:
                 'session-request-auth-idle-prompt-cutover',
@@ -5361,7 +5816,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const absentMarkerCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(55),
             pid: 55,
             happySessionId:
                 'session-request-auth-absent-marker-cutover',
@@ -5382,7 +5837,7 @@ describe('startDaemonSessionControlRuntime', () => {
         delete absentMarkerCutoverTracked
             .reattachedInterruptedTurnId;
         const failedRespawnCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(50),
             pid: 50,
             happySessionId:
                 'session-request-auth-failed-respawn-cutover',
@@ -5402,7 +5857,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const racingTurnCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(56),
             pid: 56,
             happySessionId:
                 'session-request-auth-racing-turn-cutover',
@@ -5423,7 +5878,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const windowsCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(51),
             pid: 51,
             happySessionId:
                 'session-request-auth-windows-cutover',
@@ -5445,7 +5900,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         };
         const coldResumeCutoverTracked: TrackedSession = {
-            ...cutoverTracked,
+            ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(52),
             pid: 52,
             happySessionId:
                 'session-request-auth-cold-resume-cutover',
@@ -5529,43 +5984,43 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         await publishRetainedAuthority(piTracked, retainedPiBindingG);
 
-        const pidToTrackedSession =
-            new Map<number, TrackedSession>([
-                [tracked.pid, tracked],
-                [piTracked.pid, piTracked],
-                [unprovableTracked.pid, unprovableTracked],
-                [reusedTracked.pid, reusedTracked],
+        const trackedSessionsByKey =
+            new Map<SessionTrackingKey, TrackedSession>([
+                [tracked.trackingKey, tracked],
+                [piTracked.trackingKey, piTracked],
+                [unprovableTracked.trackingKey, unprovableTracked],
+                [reusedTracked.trackingKey, reusedTracked],
                 [
-                    changedIdentityTracked.pid,
+                    changedIdentityTracked.trackingKey,
                     changedIdentityTracked,
                 ],
                 [
-                    scopeChangedTracked.pid,
+                    scopeChangedTracked.trackingKey,
                     scopeChangedTracked,
                 ],
-                [cutoverTracked.pid, cutoverTracked],
+                [cutoverTracked.trackingKey, cutoverTracked],
                 [
-                    idlePromptCutoverTracked.pid,
+                    idlePromptCutoverTracked.trackingKey,
                     idlePromptCutoverTracked,
                 ],
                 [
-                    absentMarkerCutoverTracked.pid,
+                    absentMarkerCutoverTracked.trackingKey,
                     absentMarkerCutoverTracked,
                 ],
                 [
-                    failedRespawnCutoverTracked.pid,
+                    failedRespawnCutoverTracked.trackingKey,
                     failedRespawnCutoverTracked,
                 ],
                 [
-                    racingTurnCutoverTracked.pid,
+                    racingTurnCutoverTracked.trackingKey,
                     racingTurnCutoverTracked,
                 ],
                 [
-                    windowsCutoverTracked.pid,
+                    windowsCutoverTracked.trackingKey,
                     windowsCutoverTracked,
                 ],
                 [
-                    coldResumeCutoverTracked.pid,
+                    coldResumeCutoverTracked.trackingKey,
                     coldResumeCutoverTracked,
                 ],
             ]);
@@ -5609,14 +6064,14 @@ describe('startDaemonSessionControlRuntime', () => {
                         peerClass: 'revisioned_v2_v3',
                         serviceId: 'openai-codex',
                     }),
-                pidToTrackedSession,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid,
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey,
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown,
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -5642,18 +6097,12 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(stagedReusedDocument?.capability)
                 .not.toBe(reusedOldCapability);
             expect(
-                sessionAttachCleanupByPid.get(reusedTracked.pid),
+                sessionAttachCleanupByKey.get(reusedTracked.trackingKey),
             ).not.toBe(reusedPreviousAttachCleanup);
-            const promotedReusedCleanup =
-                sessionAttachCleanupByPid.get(reusedInitialPid)!;
-            pidToTrackedSession.delete(reusedInitialPid);
-            sessionAttachCleanupByPid.delete(reusedInitialPid);
+            // A PID promotion moves only the Session's pid; its key-addressed
+            // attach cleanup stays where it is.
             reusedTracked.pid = 44;
-            pidToTrackedSession.set(reusedTracked.pid, reusedTracked);
-            sessionAttachCleanupByPid.set(
-                reusedTracked.pid,
-                promotedReusedCleanup,
-            );
+            trackedSessionsByKey.set(reusedTracked.trackingKey, reusedTracked);
             resolveReusedPidIdentity({
                 pid: reusedInitialPid,
                 processStartTimeMs: 3_000,
@@ -5667,8 +6116,8 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(stagedChangedIdentityDocument?.capability)
                 .not.toBe(changedIdentityOldCapability);
             expect(
-                sessionAttachCleanupByPid.get(
-                    changedIdentityTracked.pid,
+                sessionAttachCleanupByKey.get(
+                    changedIdentityTracked.trackingKey,
                 ),
             ).not.toBe(changedIdentityPreviousAttachCleanup);
             resolveChangedIdentity({
@@ -5785,7 +6234,7 @@ describe('startDaemonSessionControlRuntime', () => {
             ])).resolves.toBe('pending');
 
             const replacementCutoverTracked: TrackedSession = {
-                ...cutoverTracked,
+                ...cutoverTracked, trackingKey: legacyPidSessionTrackingKey(47),
                 pid: 47,
                 processStartTimeMs: 7_000,
                 spawnOptions: {
@@ -5807,15 +6256,16 @@ describe('startDaemonSessionControlRuntime', () => {
             delete replacementCutoverTracked.activeTurnId;
             delete replacementCutoverTracked
                 .reattachedInterruptedTurnId;
-            pidToTrackedSession.delete(cutoverTracked.pid);
-            pidToTrackedSession.set(
-                replacementCutoverTracked.pid,
+            trackedSessionsByKey.delete(cutoverTracked.trackingKey);
+            trackedSessionsByKey.set(
+                replacementCutoverTracked.trackingKey,
                 replacementCutoverTracked,
             );
             respawnOwnerInputs.at(-1)?.onRespawnSuccess?.({
                 sessionId:
                     'session-request-auth-source-cutover',
                 previousPid: cutoverTracked.pid,
+                previousTrackingKey: cutoverTracked.trackingKey,
                 result: {
                     type: 'success',
                     sessionId:
@@ -5878,7 +6328,7 @@ describe('startDaemonSessionControlRuntime', () => {
             ])).resolves.toBe('pending');
 
             const replacementIdlePromptTracked: TrackedSession = {
-                ...idlePromptCutoverTracked,
+                ...idlePromptCutoverTracked, trackingKey: legacyPidSessionTrackingKey(49),
                 pid: 49,
                 processStartTimeMs: 9_000,
                 spawnOptions: {
@@ -5900,11 +6350,11 @@ describe('startDaemonSessionControlRuntime', () => {
             delete replacementIdlePromptTracked.activeTurnId;
             delete replacementIdlePromptTracked
                 .reattachedInterruptedTurnId;
-            pidToTrackedSession.delete(
-                idlePromptCutoverTracked.pid,
+            trackedSessionsByKey.delete(
+                idlePromptCutoverTracked.trackingKey,
             );
-            pidToTrackedSession.set(
-                replacementIdlePromptTracked.pid,
+            trackedSessionsByKey.set(
+                replacementIdlePromptTracked.trackingKey,
                 replacementIdlePromptTracked,
             );
             respawnOwnerInputs.at(-1)?.onRespawnSuccess?.({
@@ -5912,6 +6362,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     'session-request-auth-idle-prompt-cutover',
                 previousPid:
                     idlePromptCutoverTracked.pid,
+                previousTrackingKey:
+                    idlePromptCutoverTracked.trackingKey,
                 result: {
                     type: 'success',
                     sessionId:
@@ -5976,6 +6428,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     failedRespawnCutoverTracked.happySessionId!,
                 previousPid:
                     failedRespawnCutoverTracked.pid,
+                previousTrackingKey:
+                    failedRespawnCutoverTracked.trackingKey,
                 result: {
                     type: 'success',
                     sessionId:
@@ -6039,8 +6493,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestConnectedServiceSessionRestartSignalMock,
             ).toHaveBeenCalledTimes(4);
             expect(
-                pidToTrackedSession.get(
-                    racingTurnCutoverTracked.pid,
+                trackedSessionsByKey.get(
+                    racingTurnCutoverTracked.trackingKey,
                 ),
             ).toBe(racingTurnCutoverTracked);
 
@@ -6083,7 +6537,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestConnectedServiceSessionRestartSignalMock,
             ).toHaveBeenCalledTimes(5);
             const racingTurnSuccessor: TrackedSession = {
-                ...racingTurnCutoverTracked,
+                ...racingTurnCutoverTracked, trackingKey: legacyPidSessionTrackingKey(57),
                 pid: 57,
                 processStartTimeMs: 17_000,
                 spawnOptions: {
@@ -6105,11 +6559,11 @@ describe('startDaemonSessionControlRuntime', () => {
             delete racingTurnSuccessor.activeTurnId;
             delete racingTurnSuccessor
                 .reattachedInterruptedTurnId;
-            pidToTrackedSession.delete(
-                racingTurnCutoverTracked.pid,
+            trackedSessionsByKey.delete(
+                racingTurnCutoverTracked.trackingKey,
             );
-            pidToTrackedSession.set(
-                racingTurnSuccessor.pid,
+            trackedSessionsByKey.set(
+                racingTurnSuccessor.trackingKey,
                 racingTurnSuccessor,
             );
             respawnOwnerInputs.at(-1)?.onRespawnSuccess?.({
@@ -6117,6 +6571,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     racingTurnCutoverTracked.happySessionId!,
                 previousPid:
                     racingTurnCutoverTracked.pid,
+                previousTrackingKey:
+                    racingTurnCutoverTracked.trackingKey,
                 result: {
                     type: 'success',
                     sessionId:
@@ -6165,11 +6621,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestConnectedServiceSessionRestartSignalMock,
             ).toHaveBeenCalledTimes(5);
 
-            pidToTrackedSession.delete(
-                failedRespawnCutoverTracked.pid,
+            trackedSessionsByKey.delete(
+                failedRespawnCutoverTracked.trackingKey,
             );
             const failedRespawnSuccessor: TrackedSession = {
-                ...failedRespawnCutoverTracked,
+                ...failedRespawnCutoverTracked, trackingKey: legacyPidSessionTrackingKey(53),
                 pid: 53,
                 processStartTimeMs: 13_000,
                 spawnOptions: {
@@ -6192,8 +6648,8 @@ describe('startDaemonSessionControlRuntime', () => {
             delete failedRespawnSuccessor.activeTurnId;
             delete failedRespawnSuccessor
                 .reattachedInterruptedTurnId;
-            pidToTrackedSession.set(
-                failedRespawnSuccessor.pid,
+            trackedSessionsByKey.set(
+                failedRespawnSuccessor.trackingKey,
                 failedRespawnSuccessor,
             );
             await expect(
@@ -6275,8 +6731,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     scopeChangedOldCapability,
                 )).toBeNull();
             expect(
-                sessionAttachCleanupByPid.get(
-                    scopeChangedTracked.pid,
+                sessionAttachCleanupByKey.get(
+                    scopeChangedTracked.trackingKey,
                 ),
             ).toBe(scopeChangedPreviousAttachCleanup);
             expect(disposePurposeLease).toHaveBeenCalledWith(
@@ -6390,20 +6846,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 ?.authenticate(
                     changedIdentityOldCapability,
                 )).toBeNull();
-            expect(sessionAttachCleanupByPid.get(reusedTracked.pid))
+            expect(sessionAttachCleanupByKey.get(reusedTracked.trackingKey))
                 .toBe(reusedPreviousAttachCleanup);
-            expect(
-                sessionAttachCleanupByPid.has(reusedInitialPid),
-            ).toBe(false);
-            expect(pidToTrackedSession.get(reusedTracked.pid))
+            expect(trackedSessionsByKey.get(reusedTracked.trackingKey))
                 .toBe(reusedTracked);
-            expect(pidToTrackedSession.has(reusedInitialPid))
-                .toBe(false);
+            expect(trackedSessionsForProcess(trackedSessionsByKey, reusedInitialPid))
+                .toEqual([]);
             expect(reusedPreviousAttachCleanup)
                 .not.toHaveBeenCalled();
             expect(
-                sessionAttachCleanupByPid.get(
-                    changedIdentityTracked.pid,
+                sessionAttachCleanupByKey.get(
+                    changedIdentityTracked.trackingKey,
                 ),
             ).toBe(changedIdentityPreviousAttachCleanup);
             expect(changedIdentityPreviousAttachCleanup)
@@ -6416,10 +6869,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 .toHaveBeenCalledWith(
                     'session-request-auth-changed-identity',
                 );
-            expect(pidToTrackedSession.get(tracked.pid))
+            expect(trackedSessionsByKey.get(tracked.trackingKey))
                 .toBe(tracked);
             expect(tracked.pid).toBe(41);
-            expect(pidToTrackedSession.get(piTracked.pid))
+            expect(trackedSessionsByKey.get(piTracked.trackingKey))
                 .toBe(piTracked);
             expect(piTracked.pid).toBe(54);
             expect(piTracked.processStartTimeMs).toBe(15_000);
@@ -6427,14 +6880,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 .not.toHaveBeenCalled();
 
             const replacementCleanup =
-                sessionAttachCleanupByPid.get(tracked.pid);
+                sessionAttachCleanupByKey.get(tracked.trackingKey);
             const piReplacementCleanup =
-                sessionAttachCleanupByPid.get(piTracked.pid);
+                sessionAttachCleanupByKey.get(piTracked.trackingKey);
             expect(replacementCleanup)
                 .not.toBe(previousAttachCleanup);
             expect(piReplacementCleanup)
                 .not.toBe(piPreviousAttachCleanup);
-            expect(sessionAttachCleanupByPid.size).toBe(5);
+            expect(sessionAttachCleanupByKey.size).toBe(5);
             await replacementCleanup?.();
             await replacementCleanup?.();
             await piReplacementCleanup?.();
@@ -6461,7 +6914,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ?.authenticate(
                     replacementPiDocument?.capability,
                 )).toBeNull();
-            expect(pidToTrackedSession.get(tracked.pid))
+            expect(trackedSessionsByKey.get(tracked.trackingKey))
                 .toBe(tracked);
 
             await controlInput?.beforeShutdown?.();
@@ -6525,14 +6978,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 refreshConnectedServiceCredentialForQuota,
             }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -6692,14 +7145,14 @@ describe('startDaemonSessionControlRuntime', () => {
             }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -6869,14 +7322,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7003,14 +7456,14 @@ describe('startDaemonSessionControlRuntime', () => {
             }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7123,14 +7576,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 recordQualifiedRequestAuthProviderBackoff,
             }) as never,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7260,14 +7713,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () =>
                 support,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7365,14 +7818,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () =>
                 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7450,7 +7903,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('uses the qualified V4 adapter for pre-turn and execution generation paths without constructing V3 coordinators', async () => {
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(7789), startedBy: 'daemon',
             happySessionId: 'sess-qualified-pre-turn',
             pid: 7789,
         };
@@ -7469,14 +7922,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7558,7 +8011,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // catalog admission and auth-generation application remain real.
         const groupRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(7790), startedBy: 'daemon',
             happySessionId: 'sess-qualified-generation-apply',
             pid: 7790,
             spawnOptions: {
@@ -7605,14 +8058,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7669,14 +8122,14 @@ describe('startDaemonSessionControlRuntime', () => {
             // This remains null during the startup window and permanently when quota automation
             // is feature-disabled or startup hydration fails.
             getConnectedServiceQuotasCoordinator: () => activeQuotaCoordinator as never,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -7797,7 +8250,6 @@ describe('startDaemonSessionControlRuntime', () => {
             getTurnLifecycleState: () => ({
                 inFlight: true,
                 hasProviderActivityThisTurn: true,
-                forcedSwitchInterruptedLiveTurn: false,
             }),
         } as never;
 
@@ -7896,8 +8348,6 @@ describe('startDaemonSessionControlRuntime', () => {
     beforeEach(() => {
         recoveryIntentFileStoresMock.storesByPath.clear();
         recoveryIntentFileStoresMock.effectClaimsByPath.clear();
-        drainRuntimeAuthFailureReportOutboxToDaemonMock.mockClear();
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockClear();
         getConnectedServiceRuntimeAuthAdapterMock.mockClear();
         updateSessionMarkerActiveTurnMock.mockClear();
         vi.mocked(startDaemonControlServer).mockClear();
@@ -7985,8 +8435,8 @@ describe('startDaemonSessionControlRuntime', () => {
         removeSessionMarkerMock.mockImplementation(async () => {});
         removeSessionMarkerIfOwnedMock.mockReset();
         removeSessionMarkerIfOwnedMock.mockImplementation(async () => true);
-        readSessionMarkerForPidMock.mockReset();
-        readSessionMarkerForPidMock.mockImplementation(async () => null);
+        readSessionMarkerMock.mockReset();
+        readSessionMarkerMock.mockImplementation(async () => null);
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockReset();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockImplementation(async () => ({
             ok: true,
@@ -8093,19 +8543,17 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 enqueueSessionPendingByMachine,
                 registerLocalServicesRoutes: vi.fn(),
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             } as never),
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -8544,7 +8992,6 @@ describe('startDaemonSessionControlRuntime', () => {
                                 installPolicy: 'link',
                             },
                             definition: {
-                                hookApiVersion: 1,
                                 id: 'session.input.transform',
                                 category: 'augmentation',
                                 scope: 'session',
@@ -8574,7 +9021,6 @@ describe('startDaemonSessionControlRuntime', () => {
                                 installPolicy: 'link',
                             },
                             definition: {
-                                hookApiVersion: 1,
                                 id: 'agent.request.before',
                                 category: 'augmentation',
                                 scope: 'agent',
@@ -8608,14 +9054,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -9014,7 +9460,6 @@ describe('startDaemonSessionControlRuntime', () => {
                                 installPolicy: 'link',
                             },
                             definition: {
-                                hookApiVersion: 1,
                                 id: 'session.input.transform',
                                 category: 'augmentation',
                                 scope: 'session',
@@ -9047,7 +9492,7 @@ describe('startDaemonSessionControlRuntime', () => {
             };
         });
         const tracked: TrackedSession = {
-            pid: 441,
+            trackingKey: legacyPidSessionTrackingKey(441), pid: 441,
             startedBy: 'daemon',
             happySessionId: sessionId,
             spawnOptions: { directory: '/workspace' } as SpawnSessionOptions,
@@ -9059,14 +9504,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -9189,7 +9634,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it('does not publish canonical runner readiness before daemon-service authority refresh succeeds and leaves non-runner readiness unchanged', async () => {
         const sessionId = 'session-runner-authority-readiness';
         const tracked: TrackedSession = {
-            pid: 2_147_483_000,
+            trackingKey: legacyPidSessionTrackingKey(2_147_483_000), pid: 2_147_483_000,
             startedBy: 'daemon',
             happySessionId: sessionId,
             agentRuntimeDaemonServiceAuthorityFilePath:
@@ -9220,14 +9665,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook,
             requestShutdown: vi.fn(),
@@ -9296,13 +9741,13 @@ describe('startDaemonSessionControlRuntime', () => {
             });
         });
         const tracked: TrackedSession = {
-            pid: 91,
+            trackingKey: legacyPidSessionTrackingKey(91), pid: 91,
             sessionRunnerPid: 92,
             startedBy: 'daemon' as const,
             happySessionId: 'session-runner-admission',
         };
-        const pidToTrackedSession =
-            new Map([[tracked.pid, tracked]]);
+        const trackedSessionsByKey =
+            new Map([[tracked.trackingKey, tracked]]);
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -9317,14 +9762,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -9349,7 +9794,7 @@ describe('startDaemonSessionControlRuntime', () => {
         ).resolves.toBe(true);
         expect(updateSessionMarkerActiveTurnMock)
             .toHaveBeenCalledWith({
-                pid: 92,
+                trackingKey: tracked.trackingKey,
                 sessionId: 'session-runner-admission',
                 activeTurnId: 'turn-exact',
                 agentRuntimeDaemonServiceActiveAdmission:
@@ -9364,7 +9809,7 @@ describe('startDaemonSessionControlRuntime', () => {
         ).resolves.toBe(true);
         expect(updateSessionMarkerActiveTurnMock)
             .toHaveBeenCalledWith({
-                pid: 92,
+                trackingKey: tracked.trackingKey,
                 sessionId: 'session-runner-admission',
                 activeTurnId: null,
                 expectedAgentRuntimeDaemonServiceActiveAdmission:
@@ -9807,7 +10252,7 @@ describe('startDaemonSessionControlRuntime', () => {
             id: 'plugin.provider',
             version: '1.0.0',
             displayName: 'Retained managed Provider fixture',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {
@@ -9835,11 +10280,11 @@ describe('startDaemonSessionControlRuntime', () => {
                             name: retainedModel.name,
                         }],
                     },
+                    connectedAccounts: [],
+                    requestAuthUses: [],
                     managedRuntime: {
                         kind: 'managed',
                         endpointTemplateIds: ['responses'],
-                        connectedAccounts: [],
-                        requestAuthUses: [],
                     },
                 }],
             },
@@ -10110,8 +10555,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
         const releaseRetainedPluginServicesLease =
             vi.fn(async () => {});
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock
-            .mockResolvedValue({
+        const retainedProviderLease = {
                 registry: {
                     contributes: {
                         resources: [],
@@ -10158,7 +10602,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
                 source: 'active',
                 release: releaseRetainedPluginServicesLease,
-            });
+            };
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock
+            .mockResolvedValue(retainedProviderLease);
         vi.mocked(callSessionRpc).mockResolvedValue({
             v: 1,
             kind: 'adoptedPublicOutcome',
@@ -10242,6 +10688,26 @@ describe('startDaemonSessionControlRuntime', () => {
             }),
             revisionId:
                 `retained-provider-state-${process.pid}-${Date.now()}`,
+            runtimeCatalog: {
+                t: 'happier_plugin_state_v1' as const,
+                schemaVersion: 1 as const,
+                plugins: {
+                    ...(priorInstallationState?.runtimeCatalog?.plugins ?? {}),
+                    [retainedScope.pluginId]: {
+                        source: {
+                            kind: 'path' as const,
+                            locator: retainedProviderSourceRoot,
+                            trustPolicy: 'untrusted' as const,
+                            installPolicy: 'link' as const,
+                            resolvedPath: retainedProviderSourceRoot,
+                            manifestPath: join(retainedProviderSourceRoot, '.happier-plugin/plugin.json'),
+                        },
+                        compatibility: { status: 'compatible' as const, diagnostics: [] },
+                        install: { mode: 'link' as const, manifestVersion: '1.0.0' },
+                        state: { enabled: true },
+                    },
+                },
+            },
             plugins: {
                 ...(priorInstallationState?.plugins ?? {}),
                 [retainedScope.pluginId]: {
@@ -10645,6 +11111,84 @@ describe('startDaemonSessionControlRuntime', () => {
             .toHaveBeenCalledTimes(4);
         expect(retainedProviderCleanup).toHaveBeenCalledOnce();
 
+        // A replacement native runtime keeps its exact G registration after
+        // Session open and an admitted turn; H above must still be refused.
+        const materializeCurrentAgentBinding = vi.fn<AgentProviderBindingAdapter['materialize']>(
+            async () => ({ v: 1, kind: 'spawnEnv', env: [] }),
+        );
+        let currentAgentAvailable = true;
+        const currentAgentProviderBinding = {
+            v: 1,
+            adapterVersion: 1,
+            prepare: () => retainedRuntimeBindingBasis.prepared,
+            materialize: materializeCurrentAgentBinding,
+        } satisfies AgentProviderBindingAdapter;
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+            ...retainedProviderLease,
+            registry: {
+                ...retainedProviderLease.registry,
+                contributes: {
+                    ...retainedProviderLease.registry.contributes,
+                    agentDefinitionsById: new Map([['claude', {
+                        definition: { providerRequirements: retainedRuntimeBindingBasis.agentSupport },
+                    }]]),
+                },
+                agentRuntimesByAgentId: new Map([['claude', {
+                    ...retainedProviderLease.registry.agentRuntimesByAgentId.get('claude'),
+                    generation: 'runtime-generation-g',
+                    immutableGenerationId: 'generation-g',
+                    sourceCustody: binding.sourceCustody,
+                    sessionRunnerFactoryBinding: binding,
+                    providerBinding: currentAgentProviderBinding,
+                    isCurrent: () => currentAgentAvailable,
+                }]]),
+            },
+        });
+        const dispatchReplacement = (operation: unknown) => controlServerInput
+            ?.agentRuntimeDaemonServices?.dispatch(
+                AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                    v: 1, context: { token: 'd'.repeat(43), sessionId: tracked.happySessionId }, operation,
+                }),
+                daemonServiceContext,
+            );
+        tracked.agentRuntimeDaemonServiceAuthorityFilePath = '/private/current-authority.json';
+        await expect(dispatchReplacement({
+            kind: 'session.open.attest', requestId: 'replacement-initial-open', phase: 'commit',
+            request: { kind: 'create', sessionId: tracked.happySessionId, cwd: '/workspace' },
+            providerSessionId: null,
+        })).resolves.toMatchObject({ ok: true, result: { status: 'recorded' } });
+        expect(tracked.agentRuntimeDaemonServiceSessionOpenAttestation).toBeDefined();
+        expect(tracked.agentRuntimeDaemonServiceAdmittedTurnId).toBe(admission.turnId);
+        await expect(dispatchReplacement({
+            kind: 'plugin_services.prepare_v1', requestId: 'replacement-prepare',
+            invocationId: 'invocation-replacement', managedProviderRetention: retainedAuthority,
+        })).resolves.toMatchObject({ ok: true });
+        await expect(dispatchReplacement({
+            kind: 'plugin_services.managed_provider.start_v1', requestId: 'replacement-start',
+            invocationId: 'invocation-replacement', retained: retainedAuthority,
+        })).resolves.toMatchObject({ ok: true });
+        const replacementMaterialization = {
+            kind: 'plugin_services.managed_provider.materialize_agent_binding_v1',
+            requestId: 'replacement-materialize', invocationId: 'invocation-replacement',
+            retained: retainedAuthority, endpointUrl: 'http://127.0.0.1:4312/v1', credentialPlaceholder: null,
+        };
+        await expect(dispatchReplacement(replacementMaterialization)).resolves.toMatchObject({ ok: true });
+        expect(materializeCurrentAgentBinding).toHaveBeenCalledWith(expect.objectContaining({
+            binding: expect.objectContaining({
+                selection: { connectionId: retainedConnectionId, model: retainedModel },
+                endpoint: expect.objectContaining({ normalizedUrl: replacementMaterialization.endpointUrl }),
+            }),
+            credential: { kind: 'none' },
+        }));
+        currentAgentAvailable = false;
+        await expect(dispatchReplacement({ ...replacementMaterialization, requestId: 'replacement-retired-agent' }))
+            .resolves.toMatchObject({ ok: false, error: { code: 'plugin_services_turn_authority_unavailable' } });
+        await dispatchReplacement({ kind: 'plugin_services.close_v1', requestId: 'replacement-close',
+            invocationId: 'invocation-replacement' });
+        delete tracked.agentRuntimeDaemonServiceAuthorityFilePath;
+        delete tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue(retainedProviderLease);
+
         const listener = [
             ...pluginRunningSessionDispositionListenersMock,
         ][0];
@@ -10678,7 +11222,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     .agentRuntimeDaemonServiceAdmittedTurnId,
         };
         const successor: TrackedSession = {
-            pid: 91,
+            trackingKey: legacyPidSessionTrackingKey(91), pid: 91,
             sessionRunnerPid: 93,
             startedBy: 'daemon',
             happySessionId:
@@ -10688,7 +11232,7 @@ describe('startDaemonSessionControlRuntime', () => {
         };
         // A stale asynchronous callback from the observed ordinary
         // removal must never acquire authority over replacement custody.
-        pidToTrackedSession.set(successor.pid, successor);
+        trackedSessionsByKey.set(successor.trackingKey, successor);
 
         const revokedPid = 94;
         const revokedChildProcess = {
@@ -10698,7 +11242,7 @@ describe('startDaemonSessionControlRuntime', () => {
             kill: vi.fn(() => true),
         };
         const revokedTracked: TrackedSession = {
-            pid: revokedPid,
+            trackingKey: legacyPidSessionTrackingKey(revokedPid), pid: revokedPid,
             sessionRunnerPid: 95,
             startedBy: 'daemon',
             happySessionId: 'session-hard-revoked',
@@ -10747,7 +11291,7 @@ describe('startDaemonSessionControlRuntime', () => {
             'input-hard-revoked';
         revokedTracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq = 22;
         revokedTracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs = [22];
-        pidToTrackedSession.set(revokedPid, revokedTracked);
+        trackedSessionsByKey.set(revokedTracked.trackingKey, revokedTracked);
         const nonTargetBinding =
             createAgentSessionRunnerFactoryBinding({
                 v: 1,
@@ -10770,7 +11314,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 loadMode: 'immutable-js',
             });
         const nonTargetTracked: TrackedSession = {
-            pid: 96,
+            trackingKey: legacyPidSessionTrackingKey(96), pid: 96,
             sessionRunnerPid: 97,
             startedBy: 'daemon',
             happySessionId: 'session-non-target-generation',
@@ -10787,7 +11331,7 @@ describe('startDaemonSessionControlRuntime', () => {
             agentRuntimeDaemonServiceAdmittedUserMessageSeq: 20,
             agentRuntimeDaemonServiceAdmittedUserMessageSeqs: [20],
         };
-        pidToTrackedSession.set(nonTargetTracked.pid, nonTargetTracked);
+        trackedSessionsByKey.set(nonTargetTracked.trackingKey, nonTargetTracked);
         // The revocation lifecycle is under test here; PID inspection is
         // the genuine OS boundary covered by the stop-session owner.
         const pidSafetyModule = await import('../pidSafety');
@@ -10795,18 +11339,18 @@ describe('startDaemonSessionControlRuntime', () => {
             pidSafetyModule,
             'isPidSafeHappySessionProcess',
         ).mockResolvedValue(true);
-        await installTrackedRunnerProcfsBoundary(revokedTracked, () => pidToTrackedSession.has(revokedPid));
+        await installTrackedRunnerProcfsBoundary(revokedTracked, () => trackedSessionsByKey.has(revokedTracked.trackingKey));
         const processKill = vi.spyOn(process, 'kill')
             .mockImplementation(((targetPid: number, signal?: number | NodeJS.Signals) => {
                 if (
                     targetPid === revokedPid
                     && signal === 'SIGTERM'
                 ) {
-                    pidToTrackedSession.delete(revokedPid);
+                    trackedSessionsByKey.delete(revokedTracked.trackingKey);
                     return true;
                 }
                 if (targetPid === revokedPid && signal === 0) {
-                    if (pidToTrackedSession.has(revokedPid)) {
+                    if (trackedSessionsByKey.has(revokedTracked.trackingKey)) {
                         return true;
                     }
                     throw Object.assign(
@@ -10821,7 +11365,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const pendingMarkerRead = new Promise<null>((resolve) => {
             resolvePendingMarkerRead = () => resolve(null);
         });
-        readSessionMarkerForPidMock.mockReturnValue(pendingMarkerRead);
+        readSessionMarkerMock.mockReturnValue(pendingMarkerRead);
         listener?.({
             durableRevision: 9,
             changedPluginIds: ['plugin.runner'],
@@ -10873,7 +11417,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     revokedPid,
                     'SIGTERM',
                 );
-                expect(pidToTrackedSession.has(revokedPid))
+                expect(trackedSessionsByKey.has(revokedTracked.trackingKey))
                     .toBe(false);
                 expect(revokedTracked.stopRequestedAtMs)
                     .toEqual(expect.any(Number));
@@ -10895,7 +11439,7 @@ describe('startDaemonSessionControlRuntime', () => {
             retainedAgentGeneration: binding.sourceCustody,
             admittedTurnId: 'turn-exact',
         });
-        expect.soft(pidToTrackedSession.get(successor.pid))
+        expect.soft(trackedSessionsByKey.get(successor.trackingKey))
             .toBe(successor);
         expect.soft(revokedTracked.agentRuntimeDaemonServiceCapabilityHash)
             .toBeUndefined();
@@ -11037,14 +11581,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession: new Map(),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey: new Map(),
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -11326,6 +11870,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const tracked: TrackedSession = {
+            trackingKey: legacyPidSessionTrackingKey(196),
             pid: 196,
             sessionRunnerPid: 197,
             startedBy: 'daemon',
@@ -11450,10 +11995,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 authority.capabilityDigest;
         }
         if (markerOnly) {
-            readSessionMarkerForPidMock.mockImplementation(async (pid) => (
-                pid === tracked.sessionRunnerPid
+            readSessionMarkerMock.mockImplementation(async (trackingKey) => (
+                trackingKey === tracked.trackingKey
                     ? {
-                        pid,
+                        trackingKey,
+                        pid: tracked.sessionRunnerPid!,
                         happySessionId: sessionId,
                         startedBy: 'daemon',
                         happyHomeDir: '/tmp/happier-test-home',
@@ -11524,16 +12070,17 @@ describe('startDaemonSessionControlRuntime', () => {
         const coexistingTracked = fenceOutcome === 'stale'
             ? {
                 ...tracked,
+                trackingKey: legacyPidSessionTrackingKey(198),
                 pid: 198,
                 sessionRunnerPid: 199,
                 processStartTimeMs: 791,
                 processCommandHash: '9'.repeat(64),
             }
             : null;
-        const pidToTrackedSession = new Map([
-            [tracked.pid, tracked],
+        const trackedSessionsByKey = new Map([
+            [tracked.trackingKey, tracked],
             ...(coexistingTracked
-                ? [[coexistingTracked.pid, coexistingTracked] as const]
+                ? [[coexistingTracked.trackingKey, coexistingTracked] as const]
                 : []),
         ]);
         const runtime = await startDaemonSessionControlRuntime({
@@ -11550,14 +12097,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -11574,11 +12121,11 @@ describe('startDaemonSessionControlRuntime', () => {
                         targetPid === tracked.pid
                         && signal === 'SIGTERM'
                     ) {
-                        pidToTrackedSession.delete(tracked.pid);
+                        trackedSessionsByKey.delete(tracked.trackingKey);
                         return true;
                     }
                     if (targetPid === tracked.pid && signal === 0) {
-                        if (pidToTrackedSession.has(tracked.pid)) {
+                        if (trackedSessionsByKey.has(tracked.trackingKey)) {
                             return true;
                         }
                         throw Object.assign(
@@ -11601,7 +12148,7 @@ describe('startDaemonSessionControlRuntime', () => {
             ).mockResolvedValue(true)
             : null;
         if (runnerMustStop) {
-            await installTrackedRunnerProcfsBoundary(tracked, () => pidToTrackedSession.has(tracked.pid));
+            await installTrackedRunnerProcfsBoundary(tracked, () => trackedSessionsByKey.has(tracked.trackingKey));
         }
 
         listener?.({
@@ -11668,10 +12215,16 @@ describe('startDaemonSessionControlRuntime', () => {
                         installSource: 'npm',
                     },
                 },
-                mode: 'plain',
+                mode: 'deferred',
+                resolveEncryption: expect.any(Function),
             });
         });
         expect(callSessionRpc).toHaveBeenCalledTimes(1);
+        const custodyRpc = vi.mocked(callSessionRpc).mock.calls[0]?.[0];
+        if (!custodyRpc || custodyRpc.mode !== 'deferred') {
+            throw new Error('Expected deferred custody RPC encryption');
+        }
+        await expect(custodyRpc.resolveEncryption()).resolves.toEqual({ mode: 'plain' });
         if (!combinedPlugin) {
             expectAgentAuthorityPreserved(tracked);
             if (coexistingTracked) {
@@ -11688,7 +12241,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     }
                     : null;
             if (successor) {
-                pidToTrackedSession.set(tracked.pid, successor);
+                trackedSessionsByKey.set(successor.trackingKey, successor);
             }
             rejectFence(fenceError);
             if (runnerMustStop) {
@@ -11699,7 +12252,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     );
                     expect(tracked.stopRequestedAtMs)
                         .toEqual(expect.any(Number));
-                    expect(pidToTrackedSession.has(tracked.pid))
+                    expect(trackedSessionsByKey.has(tracked.trackingKey))
                         .toBe(false);
                 });
             } else {
@@ -11713,7 +12266,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     tracked.pid,
                     'SIGTERM',
                 );
-                expect(pidToTrackedSession.get(tracked.pid))
+                expect(trackedSessionsByKey.get(tracked.trackingKey))
                     .toBe(successor);
             }
         } else if (runnerMustStop) {
@@ -11724,7 +12277,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 );
                 expect(tracked.stopRequestedAtMs)
                     .toEqual(expect.any(Number));
-                expect(pidToTrackedSession.has(tracked.pid))
+                expect(trackedSessionsByKey.has(tracked.trackingKey))
                     .toBe(false);
             });
         } else if (active) {
@@ -11750,7 +12303,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('keeps a validated Action bound to witness A when registry acquisition races with admission B', async () => {
         const tracked: TrackedSession = {
-            pid: 94,
+            trackingKey: legacyPidSessionTrackingKey(94), pid: 94,
             sessionRunnerPid: 95,
             startedBy: 'daemon',
             happySessionId: 'session-action-witness-race',
@@ -11769,14 +12322,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12165,7 +12718,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }),
         );
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(runnerPid), startedBy: 'daemon',
             pid: runnerPid,
             happySessionId: sessionId,
         };
@@ -12191,15 +12744,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
                 connectedServiceRuntimeRegistry: runtimeRegistry,
-                pidToTrackedSession:
-                    new Map([[runnerPid, tracked]]),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey:
+                    new Map([[tracked.trackingKey, tracked]]),
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -12246,12 +12799,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId,
             });
             expect(targetRegistrations).toHaveLength(1);
-            await controlInput
+            await expect(controlInput
                 ?.releaseConnectedServicesForExecutionRun?.({
                     runId,
                     runnerPid,
                     activationId,
-                });
+                })).resolves.toEqual({ ok: true, released: true });
+            expect(runtimeRegistry.getRunTargetByRunKey(runId)).toBeNull();
+            expect(controlInput?.connectedAccountRequestAuth
+                ?.authenticate(replacementDocument?.capability)).toBeNull();
         } finally {
             unsubscribeTargetRegistrations();
             await runtime?.stopControlServer();
@@ -12350,14 +12906,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     getConnectedServiceRefreshCoordinator: () => null,
                     getConnectedServiceQuotasCoordinator: () => null,
                     connectedServiceRuntimeRegistry: runtimeRegistry,
-                    pidToTrackedSession: new Map(),
-                    pidToAwaiter: new Map(),
-                    pidToSpawnResultResolver: new Map(),
-                    pidToSpawnWebhookTimeout: new Map(),
+                    trackedSessionsByKey: new Map(),
+                    spawnAwaiterByKey: new Map(),
+                    spawnResultResolverByKey: new Map(),
+                    spawnWebhookTimeoutByKey: new Map(),
                     getApiMachineForSessions: () => null,
-                    spawnResourceCleanupByPid: new Map(),
-                    sessionAttachCleanupByPid: new Map(),
-                    connectedServicesRestartRequestedPids: new Set(),
+                    spawnResourceCleanupByKey: new Map(),
+                    sessionAttachCleanupByKey: new Map(),
+                    connectedServicesRestartRequestedSessions: new Set(),
                     beforeShutdown: vi.fn(),
                     onHappySessionWebhook: vi.fn(),
                     requestShutdown: vi.fn(),
@@ -12402,14 +12958,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12426,6 +12982,7 @@ describe('startDaemonSessionControlRuntime', () => {
             type: 'error',
             errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
             errorMessage: 'Daemon is shutting down',
+            errorDetail: { kind: 'launch_error', code: 'daemon_shutting_down', message: 'Daemon is shutting down' },
         });
         expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
 
@@ -12463,14 +13020,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12519,7 +13076,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it('makes explicit Stop supersede automatic recovery until a fresh explicit Resume succeeds', async () => {
         const stoppedSessionId = 'session-internal-resume-stop-fence';
         const crashedSessionId = 'session-unstopped-crash';
-        const pidToTrackedSession = new Map<number, TrackedSession>();
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
         const cancelInactiveUsageLimitRecovery = vi.fn(async () => null);
         const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
         const cancelRuntimeAuthRecovery = vi
@@ -12566,14 +13123,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     return { persisted: true, delivered: true };
                 },
             } as never,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12620,7 +13177,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 new Error('durable recovery store unavailable'),
             );
             await expect(runtime.stopSession(stoppedSessionId)).resolves.toEqual({ status: 'not_found' });
-            pidToTrackedSession.set(8801, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8801), {
+                trackingKey: legacyPidSessionTrackingKey(8801),
                 pid: 8801,
                 startedBy: 'daemon',
                 happySessionId: stoppedSessionId,
@@ -12633,14 +13191,15 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await new Promise((resolve) => setTimeout(resolve, 100));
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
-            expect(pidToTrackedSession.has(8801)).toBe(false);
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(8801))).toBe(false);
 
             await expect(runtime.spawnSession(stoppedResumeOptions)).resolves.toEqual(
                 expect.objectContaining({ type: 'success' }),
             );
             expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
 
-            pidToTrackedSession.set(8802, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8802), {
+                trackingKey: legacyPidSessionTrackingKey(8802),
                 pid: 8802,
                 startedBy: 'daemon',
                 happySessionId: crashedSessionId,
@@ -12661,7 +13220,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     }),
                 }),
             );
-            expect(pidToTrackedSession.has(8802)).toBe(false);
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(8802))).toBe(false);
         } finally {
             await runtime.stopControlServer();
             cancelRuntimeAuthRecovery.mockRestore();
@@ -12675,7 +13234,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const originalChildKill = vi.fn(() => true);
         const successorChildKill = vi.fn(() => true);
         const original: TrackedSession = {
-            pid,
+            trackingKey: legacyPidSessionTrackingKey(pid), pid,
             sessionRunnerPid: 8_804,
             startedBy: 'daemon',
             happySessionId: sessionId,
@@ -12700,12 +13259,7 @@ describe('startDaemonSessionControlRuntime', () => {
             processStartTimeMs: 2_000,
             processCommandHash: 'successor-command',
         };
-        const pidToTrackedSession = new Map([[pid, original]]);
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock
-            .mockImplementationOnce(async (input) => {
-                expect(input.sessionId).toBe(sessionId);
-                pidToTrackedSession.set(pid, successor);
-            });
+        const trackedSessionsByKey = new Map([[original.trackingKey, original]]);
         const pidSafetyModule = await import('../pidSafety');
         const pidSafetySpy = vi.spyOn(
             pidSafetyModule,
@@ -12714,10 +13268,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const killSpy = vi.spyOn(process, 'kill')
             .mockImplementation(((targetPid: number, signal?: number | NodeJS.Signals) => {
                 if (targetPid === -pid && signal === 'SIGTERM') {
-                    pidToTrackedSession.delete(pid);
+                    trackedSessionsByKey.delete(original.trackingKey);
                 }
                 if (targetPid === pid && signal === 0) {
-                    if (pidToTrackedSession.has(pid)) return true;
+                    if (trackedSessionsForProcess(trackedSessionsByKey, pid).length > 0) return true;
                     throw Object.assign(new Error('process exited'), {
                         code: 'ESRCH',
                     });
@@ -12738,14 +13292,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async (input) => {
+                expect(input.sessionId).toBe(sessionId);
+                await Promise.resolve();
+                trackedSessionsByKey.set(successor.trackingKey, successor);
+                return null;
+            },
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12766,7 +13326,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     processCommandHash: original.processCommandHash,
                 },
             })).resolves.toEqual({ status: 'not_found' });
-            expect(pidToTrackedSession.get(pid)).toBe(successor);
+            expect(trackedSessionsByKey.get(successor.trackingKey)).toBe(successor);
             expect(killSpy).not.toHaveBeenCalledWith(-pid, 'SIGTERM');
             expect(originalChildKill).not.toHaveBeenCalled();
             expect(successorChildKill).not.toHaveBeenCalled();
@@ -12798,6 +13358,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             options.onRespawnTerminal?.({
                                 sessionId: tracked.happySessionId!,
                                 previousPid: tracked.pid,
+                                previousTrackingKey: tracked.trackingKey,
                                 reason: 'already_running',
                             });
                             return 'terminal';
@@ -12824,8 +13385,8 @@ describe('startDaemonSessionControlRuntime', () => {
             enqueueDaemonTerminalExactTurnEnd,
         };
         let activeApiMachine: typeof apiMachine | null = null;
-        const pidToTrackedSession = new Map<number, TrackedSession>();
-        const connectedServicesRestartRequestedPids = new Set<number>();
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
+        const connectedServicesRestartRequestedSessions = new Set<SessionTrackingKey>();
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -12836,14 +13397,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => activeApiMachine as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -12860,7 +13421,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
                 existingSessionId: 'session-crash-marker',
             } satisfies SpawnSessionOptions;
-            pidToTrackedSession.set(8911, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8911), {
+                trackingKey: legacyPidSessionTrackingKey(8911),
                 pid: 8911,
                 startedBy: 'daemon',
                 happySessionId: 'session-crash-marker',
@@ -12873,16 +13435,18 @@ describe('startDaemonSessionControlRuntime', () => {
             getManagerOptions().onRespawnSuccess?.({
                 sessionId: 'session-crash-marker',
                 previousPid: 8911,
+                previousTrackingKey: legacyPidSessionTrackingKey(8911),
                 result: { type: 'success' },
             });
             await vi.waitFor(() => expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                expect.objectContaining({ pid: 8911, happySessionId: 'session-crash-marker' }),
+                expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8911), happySessionId: 'session-crash-marker' }),
             ));
             expect(finalizeMachineSessionTerminal).not.toHaveBeenCalled();
 
             disposition = 'already_running';
             removeSessionMarkerIfOwnedMock.mockClear();
-            pidToTrackedSession.set(8912, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8912), {
+                trackingKey: legacyPidSessionTrackingKey(8912),
                 pid: 8912,
                 startedBy: 'daemon',
                 happySessionId: 'session-recovered-live',
@@ -12890,13 +13454,13 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await runtime.onChildExited(8912, { reason: 'process-exited', code: 1, signal: null });
             await vi.waitFor(() => expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                expect.objectContaining({ pid: 8912, happySessionId: 'session-recovered-live' }),
+                expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8912), happySessionId: 'session-recovered-live' }),
             ));
             expect(finalizeMachineSessionTerminal).not.toHaveBeenCalled();
 
             disposition = 'scheduled';
             const immutableTracked: TrackedSession = {
-                pid: 8915,
+                trackingKey: legacyPidSessionTrackingKey(8915), pid: 8915,
                 startedBy: 'daemon',
                 happySessionId: 'session-immutable-fence',
                 activeTurnId: 'turn-immutable',
@@ -12905,7 +13469,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     existingSessionId: 'session-immutable-fence',
                 },
             };
-            pidToTrackedSession.set(8915, immutableTracked);
+            trackedSessionsByKey.set(immutableTracked.trackingKey, immutableTracked);
             captureMachineSessionTerminal.mockResolvedValueOnce({
                 v: 1,
                 status: 'captured',
@@ -12914,12 +13478,13 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             enqueueDaemonTerminalExactTurnEnd.mockRejectedValueOnce(new Error('stage unavailable'));
             await runtime.onChildExited(8915, { reason: 'process-exited', code: 1, signal: null });
-            expect(pidToTrackedSession.get(8915)).toBe(immutableTracked);
+            expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(8915))).toBe(immutableTracked);
             await runtime.onChildExited(8915, { reason: 'process-exited', code: 1, signal: null });
             expect(captureMachineSessionTerminal).toHaveBeenCalledTimes(3);
             getManagerOptions().onRespawnTerminal?.({
                 sessionId: 'session-immutable-fence',
                 previousPid: 8915,
+                previousTrackingKey: legacyPidSessionTrackingKey(8915),
                 reason: 'no_restart',
             });
             await vi.waitFor(() => expect(finalizeMachineSessionTerminal).toHaveBeenCalledWith({
@@ -12942,7 +13507,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     authority: { kind: 'generation' as const, publisherGeneration: '22' },
                 });
             for (const pid of [8913, 8914]) {
-                pidToTrackedSession.set(pid, {
+                trackedSessionsByKey.set(legacyPidSessionTrackingKey(pid), {
+                    trackingKey: legacyPidSessionTrackingKey(pid),
                     pid,
                     startedBy: 'daemon',
                     happySessionId: 'session-pre-webhook-cycle',
@@ -12960,6 +13526,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getManagerOptions().onRespawnTerminal?.({
                 sessionId: 'session-pre-webhook-cycle',
                 previousPid: 8914,
+                previousTrackingKey: legacyPidSessionTrackingKey(8914),
                 reason: 'no_restart',
             });
             await vi.waitFor(() => expect(finalizeMachineSessionTerminal).toHaveBeenCalledWith({
@@ -12968,10 +13535,10 @@ describe('startDaemonSessionControlRuntime', () => {
             }));
             await vi.waitFor(() => {
                 expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                    expect.objectContaining({ pid: 8913 }),
+                    expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8913) }),
                 );
                 expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                    expect.objectContaining({ pid: 8914 }),
+                    expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8914) }),
                 );
             });
 
@@ -12990,7 +13557,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     authority: { kind: 'generation' as const, publisherGeneration: '62' },
                 });
             for (const pid of [8922, 8923]) {
-                pidToTrackedSession.set(pid, {
+                trackedSessionsByKey.set(legacyPidSessionTrackingKey(pid), {
+                    trackingKey: legacyPidSessionTrackingKey(pid),
                     pid,
                     startedBy: 'daemon',
                     happySessionId: 'session-pre-webhook-success',
@@ -13010,14 +13578,15 @@ describe('startDaemonSessionControlRuntime', () => {
             getManagerOptions().onRespawnSuccess?.({
                 sessionId: 'session-pre-webhook-success',
                 previousPid: 8923,
+                previousTrackingKey: legacyPidSessionTrackingKey(8923),
                 result: { type: 'success' },
             });
             await vi.waitFor(() => {
                 expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                    expect.objectContaining({ pid: 8922 }),
+                    expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8922) }),
                 );
                 expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                    expect.objectContaining({ pid: 8923 }),
+                    expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8923) }),
                 );
             });
             expect(finalizeMachineSessionTerminal).toHaveBeenCalledTimes(
@@ -13028,8 +13597,8 @@ describe('startDaemonSessionControlRuntime', () => {
             const lateSuccessMarker = new Promise<void>((resolve) => {
                 releaseLateSuccessMarker = resolve;
             });
-            removeSessionMarkerIfOwnedMock.mockImplementation(async ({ pid }: { pid: number }) => {
-                if (pid === 8916) await lateSuccessMarker;
+            removeSessionMarkerIfOwnedMock.mockImplementation(async ({ trackingKey }) => {
+                if (trackingKey === legacyPidSessionTrackingKey(8916)) await lateSuccessMarker;
                 return true;
             });
             captureMachineSessionTerminal
@@ -13045,7 +13614,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     sessionId: 'session-late-success',
                     authority: { kind: 'generation' as const, publisherGeneration: '42' },
                 });
-            pidToTrackedSession.set(8916, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8916), {
+                trackingKey: legacyPidSessionTrackingKey(8916),
                 pid: 8916,
                 startedBy: 'daemon',
                 happySessionId: 'session-late-success',
@@ -13058,12 +13628,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getManagerOptions().onRespawnSuccess?.({
                 sessionId: 'session-late-success',
                 previousPid: 8916,
+                previousTrackingKey: legacyPidSessionTrackingKey(8916),
                 result: { type: 'success' },
             });
             await vi.waitFor(() => expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                expect.objectContaining({ pid: 8916 }),
+                expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8916) }),
             ));
-            pidToTrackedSession.set(8917, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(8917), {
+                trackingKey: legacyPidSessionTrackingKey(8917),
                 pid: 8917,
                 startedBy: 'daemon',
                 happySessionId: 'session-late-success',
@@ -13076,6 +13648,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getManagerOptions().onRespawnTerminal?.({
                 sessionId: 'session-late-success',
                 previousPid: 8917,
+                previousTrackingKey: legacyPidSessionTrackingKey(8917),
                 reason: 'no_restart',
             });
             await vi.waitFor(() => expect(finalizeMachineSessionTerminal).toHaveBeenCalledWith({
@@ -13083,7 +13656,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 authority: { kind: 'generation', publisherGeneration: '42' },
             }));
             await vi.waitFor(() => expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                expect.objectContaining({ pid: 8917 }),
+                expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(8917) }),
             ));
             releaseLateSuccessMarker();
 
@@ -13093,8 +13666,9 @@ describe('startDaemonSessionControlRuntime', () => {
             const finalizeCountBeforeLiveReplacement = finalizeMachineSessionTerminal.mock.calls.length;
             const oldPid = 8920;
             const livePid = 8921;
-            connectedServicesRestartRequestedPids.add(oldPid);
-            pidToTrackedSession.set(oldPid, {
+            connectedServicesRestartRequestedSessions.add(legacyPidSessionTrackingKey(oldPid));
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(oldPid), {
+                trackingKey: legacyPidSessionTrackingKey(oldPid),
                 pid: oldPid,
                 startedBy: 'daemon',
                 happySessionId: 'session-live-replacement',
@@ -13104,7 +13678,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     existingSessionId: 'session-live-replacement',
                 },
             });
-            pidToTrackedSession.set(livePid, {
+            trackedSessionsByKey.set(legacyPidSessionTrackingKey(livePid), {
+                trackingKey: legacyPidSessionTrackingKey(livePid),
                 pid: livePid,
                 startedBy: 'daemon',
                 happySessionId: 'session-live-replacement',
@@ -13122,7 +13697,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(captureMachineSessionTerminal).toHaveBeenCalledTimes(captureCountBeforeLiveReplacement);
             expect(finalizeMachineSessionTerminal).toHaveBeenCalledTimes(finalizeCountBeforeLiveReplacement);
             expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(
-                expect.objectContaining({ pid: oldPid, happySessionId: 'session-live-replacement' }),
+                expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(oldPid), happySessionId: 'session-live-replacement' }),
             );
             killSpy.mockRestore();
         } finally {
@@ -13145,14 +13720,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -13197,14 +13772,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [],
                 unresolvedTerminalHostSessionIds: ['session-unresolved-terminal'],
@@ -13247,9 +13822,9 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(), connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({
                 tmux: {
                     kind: 'tmux', createOrAttachHost: vi.fn(), injectUserPrompt: vi.fn(), interruptTurn: vi.fn(),
@@ -13260,7 +13835,7 @@ describe('startDaemonSessionControlRuntime', () => {
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [{
                     sessionId,
-                    pid: 2_147_482_999,
+                    trackingKey: legacyPidSessionTrackingKey(2_147_482_999), pid: 2_147_482_999,
                     happyHomeDir: configuration.happyHomeDir,
                     attachmentId: attachment.attachmentId,
                     handle: attachment.handle,
@@ -13311,9 +13886,9 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(), connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({
                 tmux: {
                     kind: 'tmux', createOrAttachHost: vi.fn(), injectUserPrompt: vi.fn(), interruptTurn: vi.fn(),
@@ -13323,7 +13898,7 @@ describe('startDaemonSessionControlRuntime', () => {
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [{
                     sessionId,
-                    pid: 2_147_483_000,
+                    trackingKey: legacyPidSessionTrackingKey(2_147_483_000), pid: 2_147_483_000,
                     happyHomeDir: configuration.happyHomeDir,
                     attachmentId: attachment.attachmentId,
                     handle: attachment.handle,
@@ -13399,10 +13974,10 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSimulatorPreviewRoutes: vi.fn(),
             registerComputerRoutes: vi.fn(),
         };
-        const trackedSessions = new Map<number, TrackedSession>([[
-            trackedPid,
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>([[
+            legacyPidSessionTrackingKey(trackedPid),
             {
-                startedBy: 'daemon',
+                trackingKey: legacyPidSessionTrackingKey(trackedPid), startedBy: 'daemon',
                 happySessionId: sessionId,
                 pid: trackedPid,
                 publishedTerminalControlServiceabilityAttachmentId: attachment.attachmentId,
@@ -13432,14 +14007,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: trackedSessions,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: trackedSessions,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => apiMachine as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({
                 tmux: {
                     kind: 'tmux',
@@ -13483,14 +14058,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     happyHomeDir: configuration.happyHomeDir, sessionId,
                 })).resolves.toEqual(replacement);
                 expect(dispose).not.toHaveBeenCalled();
-                expect(trackedSessions.has(trackedPid)).toBe(true);
+                expect(trackedSessions.has(legacyPidSessionTrackingKey(trackedPid))).toBe(true);
             } else if (lifecycle === 'borrowed') {
-                expect(trackedSessions.has(trackedPid)).toBe(false);
+                expect(trackedSessions.has(legacyPidSessionTrackingKey(trackedPid))).toBe(false);
                 await expect(readTerminalHostAttachmentInfo({
                     happyHomeDir: configuration.happyHomeDir, sessionId,
                 })).resolves.toEqual(replacement);
                 expect(dispose).not.toHaveBeenCalled();
-                expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(expect.objectContaining({ pid: trackedPid }));
+                expect(removeSessionMarkerIfOwnedMock).toHaveBeenCalledWith(expect.objectContaining({ trackingKey: legacyPidSessionTrackingKey(trackedPid) }));
                 await expect(updateSessionMetadataWithRetryMock.mock.results[0]?.value).resolves.toMatchObject({
                     metadata: {
                         terminal: {
@@ -13502,7 +14077,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 });
             } else {
-                expect(trackedSessions.has(trackedPid)).toBe(false);
+                expect(trackedSessions.has(legacyPidSessionTrackingKey(trackedPid))).toBe(false);
                 await expect(runtime.stopSession(sessionId)).resolves.toEqual({ status: 'stopped' });
                 expect(dispose).toHaveBeenCalledWith(attachment.handle);
             }
@@ -13518,10 +14093,10 @@ describe('startDaemonSessionControlRuntime', () => {
     it('rejects a different handoff attempt before observing an already-missing exact runner', async () => {
         const sessionId = 'session-missing-runner-stop';
         const trackedPid = 2_147_482_997;
-        const trackedSessions = new Map<number, TrackedSession>([[
-            trackedPid,
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>([[
+            legacyPidSessionTrackingKey(trackedPid),
             {
-                startedBy: 'daemon',
+                trackingKey: legacyPidSessionTrackingKey(trackedPid), startedBy: 'daemon',
                 happySessionId: sessionId,
                 pid: trackedPid,
                 reattachedFromDiskMarker: true,
@@ -13545,14 +14120,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: trackedSessions,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: trackedSessions,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({}),
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [],
@@ -13567,11 +14142,11 @@ describe('startDaemonSessionControlRuntime', () => {
             killSpy.mockClear();
             await expect(runtime.stopRequesterSessionForHandoff(sessionId, 'different-native-nonce'))
                 .resolves.toBe('failed');
-            expect(trackedSessions.has(trackedPid)).toBe(true);
+            expect(trackedSessions.has(legacyPidSessionTrackingKey(trackedPid))).toBe(true);
             expect(killSpy).not.toHaveBeenCalled();
             await expect(runtime.stopRequesterSessionForHandoff(sessionId, 'owned-native-nonce'))
                 .resolves.toBe('stopped');
-            expect(trackedSessions.has(trackedPid)).toBe(false);
+            expect(trackedSessions.has(legacyPidSessionTrackingKey(trackedPid))).toBe(false);
             expect(killSpy).not.toHaveBeenCalledWith(trackedPid, 'SIGTERM');
             expect(killSpy).not.toHaveBeenCalledWith(-trackedPid, 'SIGTERM');
         } finally {
@@ -13594,9 +14169,9 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const dispose = vi.fn(async () => undefined);
-        const trackedSessions = new Map<number, TrackedSession>([
-            [trackedPid, {
-                startedBy: 'terminal',
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>([
+            [legacyPidSessionTrackingKey(trackedPid), {
+                trackingKey: legacyPidSessionTrackingKey(trackedPid), startedBy: 'terminal',
                 happySessionId: sessionId,
                 pid: trackedPid,
                 processCommandHash: 'hash-session-exact-live-terminal-tracked-stop',
@@ -13612,7 +14187,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const killSpy = vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, signal?: any) => {
             if (signal === 0) return true;
             if (targetPid === trackedPid && signal === 'SIGTERM') {
-                trackedSessions.delete(trackedPid);
+                trackedSessions.delete(legacyPidSessionTrackingKey(trackedPid));
                 return true;
             }
             return true;
@@ -13624,10 +14199,10 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: trackedSessions,
-            pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: trackedSessions,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(), connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({
                 tmux: {
                     kind: 'tmux', createOrAttachHost: vi.fn(), injectUserPrompt: vi.fn(), interruptTurn: vi.fn(),
@@ -13637,7 +14212,7 @@ describe('startDaemonSessionControlRuntime', () => {
             startupTerminalRecovery: {
                 disconnectedTerminalHostCandidates: [{
                     sessionId,
-                    pid: 2_147_483_001,
+                    trackingKey: legacyPidSessionTrackingKey(2_147_483_001), pid: 2_147_483_001,
                     happyHomeDir: configuration.happyHomeDir,
                     attachmentId: attachment.attachmentId,
                     handle: attachment.handle,
@@ -13779,16 +14354,16 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map<number, TrackedSession>([
-                [1234, { startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage' }],
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([
+                [legacyPidSessionTrackingKey(1234), { trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage' }],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -13927,6 +14502,93 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
+    it.each(['profile', 'group', 'foreign', 'stale', 'replaced', 'raw-zero'] as const)('publishes identity-free native allowance from the selected qualified source (%s)', async variant => {
+        const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' } as const;
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const sessionId = 'native-allowance-session';
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const group = variant === 'group' || variant === 'stale';
+        let credentialReads = 0;
+        const receivedAtMs = Date.now();
+        let now = receivedAtMs;
+        const readCredential = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path !== '/v4/connect/qualified/credential') throw new Error(`Unexpected native allowance read: ${path}`);
+            credentialReads += 1;
+            if (variant === 'raw-zero') now = receivedAtMs + 30_000;
+            return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                ref: { service, accountId: 'work' }, authenticationModeId: 'device', configurationRevision: null,
+                revisionSemantics: 'revisioned', credentialRevision: variant === 'replaced' ? 'csr_aaaaaaaaaaaaaaaaaaaaaa' : credentialRevision,
+                metadata: { providerIdentity: { accountId: 'native-account' }, scopes: [] },
+                content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-native-token' } } },
+            }) };
+        });
+        const writeUsage = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true } });
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const bindings = { v: 2 as const, bindingsByServiceId: { [serviceId]: group
+            ? { source: 'connected' as const, selection: 'group' as const, groupId: 'pool' }
+            : { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } };
+        const environment = { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([group
+            ? { kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'work', fallbackProfileId: 'work', generation: 4, credentialRevision }
+            : { kind: 'profile', serviceId, profileId: 'work', credentialRevision }]) };
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'native-allowance-machine',
+            credentials: { token: 'native-allowance-account', encryption: null },
+            api: { getAccountEncryptionMode: async () => 'plain' } as never,
+            connectedServicesMaterializationBaseDir: '/tmp/native-allowance', getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([[legacyPidSessionTrackingKey(1234), { trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon', pid: 1234, happySessionId: sessionId,
+                spawnOptions: { directory: '/tmp/project', connectedServices: bindings, environmentVariables: environment } }]]),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), connectedServiceRuntimeRegistry: registry,
+            resolveQualifiedConnectedAccountV4Support: () => 'advertised', beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+        });
+        registry.registerTarget({ pid: 1234, sessionId, agentId: 'muse', connectedServicesBindingsRaw: bindings,
+            connectedServiceSelectionsEnv: environment });
+        const recordKey = { providerId: 'meta', accountSubjectId: sessionId, subjectKind: 'unknown', quotaScope: 'account' } as const;
+        const snapshot: ProviderAccountUsageSnapshotV1 = { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+            providerId: 'meta', accountSubject: { kind: 'provisionalLocalSubject', id: sessionId },
+            observedAtMs: variant === 'raw-zero' ? 0 : 1000, fetchedAtMs: variant === 'raw-zero' ? 0 : 1000,
+            staleAfterMs: 60000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+            meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'unknown', utilizationPct: 20,
+                remainingPct: 80, resetsAt: null, status: 'ok', details: {} }] };
+        const source: ConnectedServiceUsageSourceV1 = group
+            ? { serviceId, profileId: 'work', bindingKind: 'group_member', groupId: 'pool', groupGeneration: variant === 'stale' ? 3 : 4 }
+            : { serviceId, profileId: variant === 'foreign' ? 'another' : 'work', bindingKind: 'profile' };
+        const clock = variant === 'raw-zero' ? vi.spyOn(Date, 'now').mockImplementation(() => now) : undefined;
+        try {
+            const input = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+            const result = await input.handleProviderAccountUsageSnapshot!({ sessionId, snapshot, source, deriveCredentialFingerprintFromSource: true });
+            const accepted = variant === 'profile' || variant === 'group' || variant === 'raw-zero';
+            expect(result).toMatchObject({ status: accepted ? 'snapshot_advanced' : 'credential_fingerprint_mismatch' });
+            if (accepted) {
+                expect(result).toMatchObject({ persisted: true, qualifiedSource: source });
+                expect(runtime.providerAccountUsageStore.resolveBySource(source)).toMatchObject({
+                    providerId: serviceId, accountSubject: { kind: 'providerSubject', id: 'native-account' },
+                    observedAtMs: variant === 'raw-zero' ? receivedAtMs : 1000,
+                    recordKey: { accountSubjectId: 'native-account', subjectKind: 'account' },
+                });
+                await vi.waitFor(() => expect(writeUsage).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/provider-account-usage'),
+                    expect.objectContaining({ source: expect.objectContaining({ ref: { service, accountId: 'work' } }),
+                        expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: null,
+                        ...(variant === 'raw-zero' ? { snapshot: expect.objectContaining({
+                            observedAtMs: receivedAtMs, fetchedAtMs: receivedAtMs,
+                        }) } : {}) }), expect.anything()));
+                expect(credentialReads).toBe(1);
+                if (variant === 'raw-zero') expect(now).toBe(receivedAtMs + 30_000);
+            } else {
+                expect(runtime.providerAccountUsageStore.resolveBySource(source)).toBeNull();
+                expect(writeUsage).not.toHaveBeenCalled();
+            }
+            expect(runtime.providerAccountUsageStore.resolveRecordId(snapshot.recordId)).toBeNull();
+        } finally {
+            clock?.mockRestore();
+            readCredential.mockRestore();
+            writeUsage.mockRestore();
+            await runtime.stopControlServer();
+        }
+    });
+
     it.each([
         { unbound: false, token: 'current-access', user: 'provider-user', bindingProfile: 'work', org: undefined, accepted: true },
         { unbound: false, token: 'old-access', user: 'provider-user', bindingProfile: 'work', org: undefined, accepted: false },
@@ -13966,19 +14628,19 @@ describe('startDaemonSessionControlRuntime', () => {
         const credentials = { unbound: false, token: 'native-proof-account', encryption: null };
         const api = { getAccountEncryptionMode: async () => 'plain' as const,
             getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null };
-        const coordinator = new ConnectedServiceQuotasCoordinator({ api, credentials, quotaFetchers: [],
-            now: () => 2_000, randomBytes: (length) => new Uint8Array(length), discoveryEnabled: false, runtimeQuotaSnapshots: runtimeStore,
+        const coordinator = new ConnectedServiceQuotasCoordinator({ api, credentials,
+            now: () => 2_000, randomBytes: (length) => new Uint8Array(length), runtimeQuotaSnapshots: runtimeStore,
         });
         const bindings = { v: 2 as const, bindingsByServiceId: unbound ? {} : { [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } };
         const environment: Record<string, string> = unbound ? {} : { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'profile', serviceId, profileId: 'work', credentialRevision }]) };
         const runtime = await startDaemonSessionControlRuntime({ machineId: 'native-proof-machine', credentials, api: api as never,
             connectedServicesMaterializationBaseDir: '/tmp/native-proof', getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => coordinator,
-            pidToTrackedSession: new Map<number, TrackedSession>([[1234, { startedBy: 'daemon', pid: 1234, happySessionId: 'native-proof-session',
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([[legacyPidSessionTrackingKey(1234), { trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon', pid: 1234, happySessionId: 'native-proof-session',
                 spawnOptions: { directory: '/tmp/project', connectedServices: bindings, environmentVariables: environment } }]]),
-            pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), connectedServiceRuntimeRegistry: registry,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), connectedServiceRuntimeRegistry: registry,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
         });
         if (!unbound) registry.registerTarget({ pid: 1234, sessionId: 'native-proof-session', agentId: 'claude',
@@ -14000,7 +14662,7 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             await recordClaudeRuntimeProviderAccountUsageSnapshot({ sessionId: 'native-proof-session', observedAtMs: 1_000,
                 launchEnv: environment, evidence: { rate_limits: { five_hour: { utilization: 20 } } },
-                ctx: { logger: { debug() {} }, agentRuntime: { nativeHome: { async readFiles() { return {
+                ctx: { logger: { debug() {}, warn() {} }, agentRuntime: { nativeHome: { async readFiles() { return {
                     '.claude.json': new TextEncoder().encode(JSON.stringify({ oauthAccount: { accountUuid: user, ...(org ? { organizationUuid: org } : {}) } })),
                     '.credentials.json': new TextEncoder().encode(JSON.stringify({ claudeAiOauth: { accessToken: token, scopes: ['user:inference'] } })),
                 }; } }, accountUsage: {
@@ -14009,16 +14671,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 } } },
             });
             const source = { serviceId, profileId: 'work', bindingKind: 'profile' as const };
+            await vi.waitFor(() => expect(intakeResult).toBeDefined());
             expect(intakeResult).toMatchObject({ status: accepted || unbound ? 'snapshot_advanced' : 'credential_fingerprint_mismatch' });
             if (unbound) expect(transport.mock.calls[0]?.[0]).not.toHaveProperty('credentialFingerprint');
             if (accepted) {
                 await vi.waitFor(() => expect(runtimeStore.getSnapshotEntry({ serviceId, profileId: 'work' })).toMatchObject({
                     verifiedCredentialFingerprint: computeConnectedServiceAccessTokenFingerprint('current-access'),
-                    snapshot: { serviceId, activeAccountId: 'provider-user', ...(org ? { providerOrganizationId: org } : {}) },
+                    snapshot: { serviceId: 'claude-subscription', activeAccountId: 'provider-user', ...(org ? { providerOrganizationId: org } : {}) },
                 }));
                 const snapshot = runtimeStore.getSnapshotEntry({ serviceId, profileId: 'work' })!.snapshot;
-                // The proof port is typed by the legacy service id; this fixture keeps its qualified key value.
-                const proofServiceId = serviceId as Parameters<typeof coordinator.resolveQuotaProbeFreshProof>[0]['serviceId'];
+                const proofServiceId = 'claude-subscription' as const;
                 const identity = { serviceId: proofServiceId, profileId: 'work', groupId: null, groupGeneration: null,
                     providerAccountId: 'provider-user', materialFingerprint: computeConnectedServiceAccessTokenFingerprint('current-access') };
                 expect(coordinator.resolveQuotaProbeFreshProof({ serviceId: proofServiceId, profileId: 'work',
@@ -14028,7 +14690,13 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally { cancellation.abort(); transport.mockRestore(); readCredential.mockRestore(); writeUsage.mockRestore(); await runtime.stopControlServer(); }
     });
 
-    it('normalizes qualified account usage to the current registered generation before persistence and quota policy', async () => {
+    it.each(['provider-clock', 'receipt-clock'] as const)(
+      'normalizes qualified account usage to the current registered generation before persistence and quota policy (%s)',
+      async (clockSource) => {
+        const rawZero = clockSource === 'receipt-clock';
+        const receivedAtMs = 200_000;
+        let nowMs = rawZero ? receivedAtMs : 2_000;
+        let receivingRawZero = false;
         vi.mocked(startDaemonControlServer).mockClear();
         const recordKey = {
             providerId: 'codex',
@@ -14042,8 +14710,8 @@ describe('startDaemonSessionControlRuntime', () => {
             recordKey,
             providerId: 'codex',
             accountSubject: { kind: 'providerSubject', id: 'acct_group_usage' },
-            observedAtMs: 900,
-            fetchedAtMs: 1_000,
+            observedAtMs: rawZero ? 0 : 900,
+            fetchedAtMs: rawZero ? 0 : 1_000,
             staleAfterMs: 60_000,
             source: 'runtimeSignal',
             confidence: 'confirmed',
@@ -14133,6 +14801,10 @@ describe('startDaemonSessionControlRuntime', () => {
             } } };
 
             if (path !== '/v4/connect/qualified/credential') throw new Error(`Unexpected group usage HTTP read: ${path}`);
+            if (receivingRawZero) {
+                await Promise.resolve();
+                nowMs = receivedAtMs + 30_000;
+            }
             return { status: 200, data: readQualifiedUsageCredential() };
         });
         const writeProviderAccountUsage = vi.spyOn(axios, 'post').mockResolvedValue({
@@ -14158,11 +14830,11 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => ({
                 handleAccountUsageChanged,
                 resolveQuotaProbeFreshProof: (proofInput: Parameters<typeof resolveQuotaProbeFreshProof>[0]) =>
-                    resolveQuotaProbeFreshProof({ ...proofInput, nowMs: 2_000, maxAgeMs: 30_000 }),
+                    resolveQuotaProbeFreshProof({ ...proofInput, nowMs }),
             }) as never,
-            pidToTrackedSession: new Map<number, TrackedSession>([
-                [1234, {
-                    startedBy: 'daemon',
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([
+                [legacyPidSessionTrackingKey(1234), {
+                    trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon',
                     pid: 1234,
                     happySessionId: 'sess_usage_group',
                     spawnOptions: {
@@ -14187,13 +14859,13 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 }],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             connectedServiceRuntimeRegistry: runtimeRegistry,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             beforeShutdown: vi.fn(),
@@ -14232,6 +14904,11 @@ describe('startDaemonSessionControlRuntime', () => {
             proofScheduler,
             'markProviderOutcomeProofByIdentity',
         );
+        if (rawZero) {
+            const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+            onTestFinished(() => { clock.mockRestore(); });
+            receivingRawZero = true;
+        }
         const intake = controlServerInput?.handleProviderAccountUsageSnapshot?.({
             sessionId: 'sess_usage_group',
             snapshot,
@@ -14266,8 +14943,23 @@ describe('startDaemonSessionControlRuntime', () => {
             bindingKind: 'group_member',
             groupId: 'team',
             groupGeneration: 7,
-        })?.recordId).toBe(snapshot.recordId);
+        })).toMatchObject({
+            recordId: snapshot.recordId,
+            observedAtMs: rawZero ? receivedAtMs : 900,
+            fetchedAtMs: rawZero ? receivedAtMs : 1_000,
+        });
         releasePolicy();
+        if (rawZero) {
+            expect(nowMs).toBe(receivedAtMs + 30_000);
+            await vi.waitFor(() => expect(writeProviderAccountUsage).toHaveBeenCalledWith(
+                expect.stringContaining('/v4/connect/qualified/provider-account-usage'),
+                expect.objectContaining({ snapshot: expect.objectContaining({
+                    observedAtMs: receivedAtMs,
+                    fetchedAtMs: receivedAtMs,
+                }) }),
+                expect.any(Object),
+            ));
+        }
         await vi.waitFor(() => expect(handleAccountUsageChanged).toHaveBeenCalledWith({
             sessionId: 'sess_usage_group',
             serviceId: 'happier.agent.codex/openai-codex',
@@ -14289,8 +14981,9 @@ describe('startDaemonSessionControlRuntime', () => {
             groupId: 'team',
             groupGeneration: 7,
             credentialRevision: expect.any(String),
-            observedAtMs: 900,
+            observedAtMs: rawZero ? receivedAtMs : 900,
         }));
+        if (rawZero) return;
 
         markQuotaProof.mockRejectedValueOnce(new Error('proof settlement unavailable'));
         await expect(controlServerInput?.handleProviderAccountUsageSnapshot?.({
@@ -14465,16 +15158,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => ({ handleAccountUsageChanged }) as never,
-            pidToTrackedSession: new Map<number, TrackedSession>([
-                [1234, { startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage_source_link' }],
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([
+                [legacyPidSessionTrackingKey(1234), { trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage_source_link' }],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -14583,16 +15276,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map<number, TrackedSession>([
-                [1234, { startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage_adoption' }],
+            trackedSessionsByKey: new Map<SessionTrackingKey, TrackedSession>([
+                [legacyPidSessionTrackingKey(1234), { trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon', pid: 1234, happySessionId: 'sess_usage_adoption' }],
             ]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             connectedServiceRuntimeRegistry: runtimeRegistry,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             beforeShutdown: vi.fn(),
@@ -14704,22 +15397,24 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesPreviewRoutes,
                 registerLocalServicesRoutes,
-                registerComputerRoutes,
                 registerMachineAccessLossReceiver,
-                registerBrowserDiagnosticsRoutes,
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes,
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            // The devices role publishes through these callbacks; the attachment cache registers
+            // them on the Machine transport as one owned set.
+            onComputerRoutesReady: registerComputerRoutes,
+            onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
+            onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
+            onSimulatorPreviewRoutesReady: registerSimulatorPreviewRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -14764,7 +15459,7 @@ describe('startDaemonSessionControlRuntime', () => {
             listRecordingsForView: expect.any(Function),
             cleanupExpiredRecordings: expect.any(Function),
         }));
-        expect(controlServerInput?.simulatorPreview).toEqual(expect.objectContaining({
+        expect(controlServerInput?.resolveSimulatorPreview?.()).toEqual(expect.objectContaining({
             getSnapshot: expect.any(Function),
             dispatchAction: expect.any(Function),
         }));
@@ -14806,6 +15501,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 workspace: { serverId: 'home', refId: 'workspace' },
                 serviceName: 'server',
                 requestId: 'move-startup-composition',
+                sourceMachineId: 'machine-local-services',
                 currentTarget: {
                     kind: 'managed_service', managedServiceId: 'missing-service', machineId: 'machine-local-services',
                     workspaceId: 'workspace', cwd: '/workspace',
@@ -14824,8 +15520,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const apiSimulatorRoutesProvider = setSimulatorPreviewRoutesProvider.mock.calls[0]?.[0] as
             | (() => unknown)
             | undefined;
-        expect(apiSimulatorRoutesProvider?.()).toBe(controlServerInput?.simulatorPreview);
-        await expect(controlServerInput?.simulatorPreview?.getSnapshot()).resolves.toMatchObject({
+        expect(apiSimulatorRoutesProvider?.()).toBe(controlServerInput?.resolveSimulatorPreview?.());
+        await expect(controlServerInput?.resolveSimulatorPreview?.()?.getSnapshot()).resolves.toMatchObject({
             diagnostics: expect.arrayContaining([
                 expect.objectContaining({
                     platform: 'ios',
@@ -14899,14 +15595,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -14954,14 +15650,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15015,14 +15711,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15139,14 +15835,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15178,7 +15874,7 @@ describe('startDaemonSessionControlRuntime', () => {
             for (const kind of ['navigate', 'goBack', 'goForward', 'reload', 'stop'] as const) {
                 expect(await execute({ actionId: `browser.${kind}`, input: { ...browserView, kind, commandId: `disabled-${kind}`,
                     ...(kind === 'navigate' ? { url: 'https://example.test/disabled' } : {}) },
-                    context: { authority: 'account_automation', bypassApprovals: true } }))
+                    context: { authority: 'account_automation' } }))
                     .toMatchObject({ ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_automation_route_unavailable' });
             }
             // Preserve the generation-bound observation check using the admitted Action path.
@@ -15198,7 +15894,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect.objectContaining({ kind: 'controllerChanged', state: expect.objectContaining({ controller: 'human' }) }),
                 ]) });
             expect(await control.dispatchCommand({ ...browserView, kind: 'navigate', commandId: 'agent', url: 'https://example.test/agent' },
-                { authority: 'account_automation', bypassApprovals: true }))
+                { authority: 'account_automation' }))
                 .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
             expect(await control.dispatchCommand({ ...browserView, kind: 'handBack', commandId: 'back' }, { authority: 'present_user' }))
                 .toMatchObject({ status: 'dispatched' });
@@ -15224,8 +15920,6 @@ describe('startDaemonSessionControlRuntime', () => {
         const onBrowserControlRoutesReady = vi.fn();
         const onBrowserContextRoutesReady = vi.fn();
         const onBrowserAutomationRoutesReady = vi.fn();
-        const registerBrowserControlRoutes = vi.fn();
-        const registerBrowserContextRoutes = vi.fn();
         const dispatchCommand = vi.fn(async (command: { commandId: string }) => ({
             v: 1 as const,
             commandId: command.commandId,
@@ -15259,20 +15953,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserControlRoutes,
-                registerBrowserContextRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15303,15 +15993,11 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(onBrowserControlRoutesReady).toHaveBeenCalledOnce();
         expect(onBrowserContextRoutesReady).toHaveBeenCalledOnce();
         expect(onBrowserAutomationRoutesReady).toHaveBeenCalledOnce();
-        expect(registerBrowserControlRoutes).toHaveBeenCalledOnce();
-        expect(registerBrowserContextRoutes).toHaveBeenCalledOnce();
 
         await runtime.refreshBrowserRouteOwners();
         expect(onBrowserControlRoutesReady).toHaveBeenCalledOnce();
         expect(onBrowserContextRoutesReady).toHaveBeenCalledOnce();
         expect(onBrowserAutomationRoutesReady).toHaveBeenCalledOnce();
-        expect(registerBrowserControlRoutes).toHaveBeenCalledOnce();
-        expect(registerBrowserContextRoutes).toHaveBeenCalledOnce();
 
         await runtime.stopControlServer();
         expect(setBrowserDaemonControlRoutesProvider).toHaveBeenLastCalledWith(null);
@@ -15336,20 +16022,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes,
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             } as never),
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15361,6 +16043,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     'browser.diagnostics': false,
                     'browser.recording': false,
                 }),
+                onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
+                onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
             } satisfies Record<string, unknown>),
         });
 
@@ -15433,24 +16117,17 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes,
-                registerBrowserRecordingRoutes: vi.fn(),
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
-                // SEAM-FINISH-2: an executable sidecar control adapter reaches the browser-control RPC
-                // wiring (`apiMachineForSessions.registerBrowserControlRoutes`). The mock must expose it
-                // or the optional-chained call throws `is not a function`.
-                registerBrowserControlRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15550,24 +16227,17 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes,
-                registerBrowserRecordingRoutes: vi.fn(),
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
-                // SEAM-FINISH-2: an executable sidecar control adapter reaches the browser-control RPC
-                // wiring (`apiMachineForSessions.registerBrowserControlRoutes`). The mock must expose it
-                // or the optional-chained call throws `is not a function`.
-                registerBrowserControlRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15620,14 +16290,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15663,14 +16333,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15704,14 +16374,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15768,14 +16438,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15815,8 +16485,6 @@ describe('startDaemonSessionControlRuntime', () => {
         const browserSidecarControlAdapterFactory = mod.createBrowserSidecarLaunchOwnerControlAdapterFactory({
             browserSessionId: 'browser_session_default',
             sidecarId: 'sidecar_startup_owner',
-            featureEnabled: true,
-            allowPersistentProfiles: false,
             profile: {
                 profileId: 'profile_startup_owner',
                 storageMode: 'ephemeral',
@@ -15834,7 +16502,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnProcess,
             connectTransport: vi.fn(async () => ({ transport })),
             cleanupProfileDirectory,
-            endpointTimeoutMs: 100,
+            deadlineMs: Date.now() + 100,
             nowMs: () => 9_000,
         });
 
@@ -15850,14 +16518,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -15953,7 +16621,6 @@ describe('startDaemonSessionControlRuntime', () => {
         const browserSidecarControlAdapterFactory = mod.createProductBrowserSidecarControlAdapterFactory({
             platform: 'linux',
             arch: 'x64',
-            featureEnabled: true,
             resolveManagedCandidate,
             createLaunchOwnerFactory,
         });
@@ -15970,14 +16637,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16017,14 +16684,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16039,13 +16706,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect.objectContaining({ platform: 'ios' }),
                 expect.objectContaining({ platform: 'android' }),
             ]),
-        });
-        // Capability-truth: the iOS adapter is constructed with captureAdapterAvailable derived
-        // from the verified-artifact resolution. With no signed/notarized helper vendored (the
-        // pinned placeholder digest), it resolves false and iOS capture stays fail-closed.
-        expect(createIosSimulatorPlatformAdapterMock).toHaveBeenCalledWith({
-            captureAdapterAvailable: false,
-            discoverResources: expect.any(Function),
         });
         expect(createAndroidSimulatorPlatformAdapterMock).toHaveBeenCalledWith(expect.objectContaining({
             discoverResources: expect.any(Function),
@@ -16071,10 +16731,10 @@ describe('startDaemonSessionControlRuntime', () => {
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(), getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), beforeShutdown: vi.fn(),
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {}, liveStreamCaptureRegistry,
             browserDaemonFeatureGate: fakeBrowserGate({ 'browser.sidecar': true, 'browser.automation': true }),
             browserSidecarControlAdapterFactory: () => ({ ok: true, adapter,
@@ -16102,7 +16762,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it('reconciles startup simulator resources into the shared PMS live-stream capture registry', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
         createComposedSimulatorPreviewAdapterMock.mockImplementationOnce(() => ({
-            listResources: async () => [startupAvailableSimulatorResource],
+            listResources: async () => ({ refreshState: 'idle', resources: [startupAvailableSimulatorResource] }),
             listDiagnostics: async () => [],
             dispatchAction: async (actionInput: { event: { type: string } }) => ({
                 v: 1,
@@ -16125,14 +16785,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16144,7 +16804,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await controlServerInput?.simulatorPreview?.getSnapshot();
+        await controlServerInput?.resolveSimulatorPreview?.()?.getSnapshot();
         expect(liveStreamCaptureRegistry.resolve({
             streamFamily: 'ios-simulator:sim_ios_startup:screen',
         })).toMatchObject({
@@ -16227,8 +16887,6 @@ describe('startDaemonSessionControlRuntime', () => {
             supportedCaptureKinds: ['streamFrameCapture'],
             supportedMimeTypes: ['video/webm'],
             supportedAdapterKinds: ['simulatorPreview'],
-            maxDurationMs: 30_000,
-            maxBytes: 16_000_000,
             maxFps: 1_000_000,
             audioSupported: false,
             cursorOverlaySupported: true,
@@ -16254,21 +16912,18 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes: vi.fn(),
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16461,23 +17116,20 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserControlRoutes,
-                registerBrowserDiagnosticsRoutes: vi.fn(),
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
                 hasConnectedClientRpcHandler: vi.fn(() => false),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserControlRoutesReady: registerBrowserControlRoutes,
+            onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16608,11 +17260,11 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('preserves default desktop nativeViewCapture when the connected UI reverse-capture RPC handler is available', async () => {
+    it.each([true, false])('preserves default desktop nativeViewCapture through the producer with a positive registration hint=%s', async hasHint => {
         vi.mocked(startDaemonControlServer).mockClear();
         const registerBrowserRecordingRoutes = vi.fn();
         const hasConnectedClientRpcHandler = vi.fn((method: string) =>
-            method === RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME);
+            hasHint && method === RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME);
         const callConnectedClientRpc = vi.fn(async (_method: string, params: unknown) => ({
             ok: true as const,
             result: {
@@ -16640,24 +17292,21 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
+                registerMachineAccessLossReceiver: vi.fn(),
                 registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserControlRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes: vi.fn(),
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16689,7 +17338,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            expect(hasConnectedClientRpcHandler).toHaveBeenCalledWith(RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME);
             expect(started).toMatchObject({
                 status: 'started',
                 recording: {
@@ -16716,11 +17364,13 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('keeps default desktop nativeViewCapture fail-closed before reverse invocation when no UI handler is available', async () => {
+    it.each(['no-handler', 'unsupported-platform'] as const)('keeps default desktop nativeViewCapture fail-closed on the real %s producer refusal', async refusal => {
         vi.mocked(startDaemonControlServer).mockClear();
         const registerBrowserRecordingRoutes = vi.fn();
         const hasConnectedClientRpcHandler = vi.fn(() => false);
-        const callConnectedClientRpc = vi.fn();
+        const callConnectedClientRpc = vi.fn(async () => refusal === 'no-handler'
+            ? { ok: false as const, errorCode: 'RPC_METHOD_NOT_FOUND' }
+            : { ok: true as const, result: { protocolVersion: 1, result: { ok: false, errorCode: 'captureUnsupported' } } });
 
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-native-recording-no-handler',
@@ -16732,24 +17382,21 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
+                registerMachineAccessLossReceiver: vi.fn(),
                 registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
-                registerBrowserControlRoutes: vi.fn(),
-                registerBrowserDiagnosticsRoutes: vi.fn(),
-                registerBrowserRecordingRoutes,
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -16777,18 +17424,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
 
-            expect(hasConnectedClientRpcHandler).toHaveBeenCalledWith(RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME);
             expect(started).toMatchObject({
                 status: 'unavailable',
-                reason: { code: 'browser_recording_disabled' },
+                reason: { code: 'browser_recording_capture_unavailable' },
             });
-            expect(callConnectedClientRpc).not.toHaveBeenCalled();
+            expect(callConnectedClientRpc).toHaveBeenCalledTimes(1);
         } finally {
             await runtime.stopControlServer();
         }
     });
 
-    it('syncs installed hosted-web static assets into daemon local-service previews for tracked sessions', async () => {
+    it('coalesces hosted-web lifecycle bursts and serves the latest tracked Session preview', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-hosted-web-startup-'));
         const html = '<html><body>Hosted web preview</body></html>';
@@ -16798,37 +17444,55 @@ describe('startDaemonSessionControlRuntime', () => {
             bytes,
         }]);
         await writeHostedWebStaticAssetsFixture({ pluginRoot, html, digest });
+        let releaseStartup!: () => void;
+        const startupLookup = new Promise<void>(resolve => { releaseStartup = resolve; });
         const resolveHostedWebStaticAssetContributionRegistry = vi.fn(async () => createHostedWebStaticAssetsRegistry({
             pluginRoot,
             digest,
             byteSize: bytes.byteLength,
         }));
+        resolveHostedWebStaticAssetContributionRegistry.mockImplementationOnce(async () => {
+            await startupLookup;
+            throw new Error('Registry unavailable during startup');
+        });
 
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(9100), startedBy: 'daemon',
             pid: 9100,
-            happySessionId: 'sess-hosted-web',
+            happySessionId: 'sess-hosted-web-starting',
         };
 
+        const exiting = Array.from({ length: 12 }, (_, index): TrackedSession => {
+            const pid = 9110 + index;
+            return { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'reattached',
+                happySessionId: `sess-preview-exit-${index}` };
+        });
+        const trackedSessionsByKey = new Map([tracked, ...exiting].map(session => [session.trackingKey, session]));
+        const { accessUrl, serverBaseUrl, token } = stubHostedWebPreviewHome();
         try {
             const runtime = await startDaemonSessionControlRuntime({
                 machineId: 'machine-hosted-web',
+                serverBaseUrl,
                 credentials: {
-                    token: 'token-daemon',
+                    token,
                     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
                 },
                 api: {} as never,
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
-                getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => ({
+                    registerLocalServicesRoutes: vi.fn(),
+                    registerMachineAccessLossReceiver: () => {},
+                    captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
+                }) as never,
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -16836,13 +17500,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 processEnv: {},
             });
 
+            installPreviewProjectServicesFixture();
+            onTestFinished(() => runtime.stopControlServer());
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            try {
+                if (!controlServerInput) throw new Error('Daemon control server did not start');
+                expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledOnce();
+                for (const session of exiting) {
+                    await runtime.onChildExited(session.pid, { reason: 'process-exited', code: 0, signal: null });
+                }
+                tracked.happySessionId = 'sess-hosted-web';
+                expect([...trackedSessionsByKey.keys()]).toEqual([tracked.trackingKey]);
+            } finally {
+                releaseStartup();
+            }
             const resource = await waitForLocalServicesPreviewResource(
                 controlServerInput,
                 'plugin-static:acme.preview:preview-web:sess-hosted-web:machine-hosted-web',
             );
-
-            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledOnce();
             expect(resource).toMatchObject({
                 sessionId: 'sess-hosted-web',
                 owner: { kind: 'plugin', id: 'acme.preview' },
@@ -16856,8 +17531,19 @@ describe('startDaemonSessionControlRuntime', () => {
 
             const response = await fetch(`${resource?.target.scheme}://${resource?.target.host}:${resource?.target.port}/`);
             await expect(response.text()).resolves.toBe(html);
+            await vi.waitFor(async () => {
+                const snapshot = await controlServerInput.localServicesPreview?.getSnapshot();
+                expect(snapshot?.previews?.find(candidate => candidate.previewId === resource.previewId)?.accessUrl).toBe(accessUrl);
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledTimes(2);
 
-            await runtime.stopControlServer();
+            await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+            await vi.waitFor(async () => {
+                const snapshot = await controlServerInput?.localServicesPreview?.getSnapshot();
+                expect(snapshot?.resources.some(candidate => candidate.previewId === resource.previewId)).toBe(false);
+            });
+            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledTimes(2);
         } finally {
             await rm(pluginRoot, { recursive: true, force: true });
         }
@@ -16887,46 +17573,47 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(9101), startedBy: 'daemon',
             pid: 9101,
             happySessionId: 'sess-hosted-web-runtime-lease',
         };
 
+        const { serverBaseUrl, token } = stubHostedWebPreviewHome();
         try {
             const runtime = await startDaemonSessionControlRuntime({
                 machineId: 'machine-hosted-web-runtime-lease',
+                serverBaseUrl,
                 credentials: {
-                    token: 'token-daemon',
+                    token,
                     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
                 },
                 api: {} as never,
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
                 processEnv: {},
             });
 
+            installPreviewProjectServicesFixture();
+            onTestFinished(() => runtime.stopControlServer());
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
             const resource = await waitForLocalServicesPreviewResource(
                 controlServerInput,
                 'plugin-static:acme.preview:preview-web:sess-hosted-web-runtime-lease:machine-hosted-web-runtime-lease',
             );
 
-            expect(acquireAuthoritativePluginRuntimeRegistryLeaseMock).toHaveBeenCalledWith({
-                happyHomeDir: '/tmp/happier-test-home',
-            });
-            expect(releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+            await vi.waitFor(() => expect(releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1));
             expect(resource).toMatchObject({
                 sessionId: 'sess-hosted-web-runtime-lease',
                 owner: { kind: 'plugin', id: 'acme.preview' },
@@ -16935,8 +17622,6 @@ describe('startDaemonSessionControlRuntime', () => {
 
             const response = await fetch(`${resource?.target.scheme}://${resource?.target.host}:${resource?.target.port}/`);
             await expect(response.text()).resolves.toBe(html);
-
-            await runtime.stopControlServer();
         } finally {
             await rm(pluginRoot, { recursive: true, force: true });
         }
@@ -16956,7 +17641,7 @@ describe('startDaemonSessionControlRuntime', () => {
         acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementationOnce(async () => await runtimeRegistryLeasePromise);
         const releaseRuntimeRegistryLease = vi.fn(async () => {});
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(9102), startedBy: 'daemon',
             pid: 9102,
             happySessionId: 'sess-hosted-web-startup-nonblocking',
         };
@@ -16971,14 +17656,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -17022,17 +17707,17 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
             onLocalServicesPreviewRoutesReady,
             onBrowserRecordingRoutesReady,
             onSimulatorPreviewRoutesReady,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -17076,7 +17761,7 @@ describe('startDaemonSessionControlRuntime', () => {
             'claude-config',
         ].join('/');
         const claudeTracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(5533), startedBy: 'daemon',
             happySessionId: 'session-claude-shared',
             pid: 5533,
             spawnOptions: {
@@ -17105,14 +17790,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[claudeTracked.pid, claudeTracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[claudeTracked.trackingKey, claudeTracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -17156,7 +17841,7 @@ describe('startDaemonSessionControlRuntime', () => {
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(7788), startedBy: 'daemon',
             happySessionId: 'sess-quota-switch',
             pid: 7788,
             spawnOptions: {
@@ -17202,14 +17887,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -17402,14 +18087,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const webhookGenerationReconciliationGate = new Promise<void>((resolve) => {
             releaseWebhookGenerationReconciliation = resolve;
         });
-        replayApplyCommittedGeneration.mockImplementationOnce(async (input) => {
+        replayApplyCommittedGeneration.mockImplementationOnce(async () => {
             await webhookGenerationReconciliationGate;
-            return {
-                status: 'observed_generation',
-                activeProfileId: input.activeProfileId,
-                generation: input.generation,
-                mode: 'hot_apply',
-            };
+            return { reconciliationDisposition: 'converged', errorCode: null };
         });
         let webhookGenerationReconciliationSettled = false;
         const webhookGenerationReconciliation = Promise.resolve(
@@ -17699,9 +18379,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialRevision: oldCredentialRevision,
             }]),
         };
-        const trackedSessions = new Map<number, TrackedSession>([
-            [7811, {
-                startedBy: 'daemon',
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>([
+            [legacyPidSessionTrackingKey(7811), {
+                trackingKey: legacyPidSessionTrackingKey(7811), startedBy: 'daemon',
                 happySessionId: 'sess-reattached-direct-a',
                 pid: 7811,
                 reattachedFromDiskMarker: true,
@@ -17721,8 +18401,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     environmentVariables,
                 },
             }],
-            [7812, {
-                startedBy: 'daemon',
+            [legacyPidSessionTrackingKey(7812), {
+                trackingKey: legacyPidSessionTrackingKey(7812), startedBy: 'daemon',
                 happySessionId: 'sess-reattached-direct-b',
                 pid: 7812,
                 reattachedFromDiskMarker: true,
@@ -17798,19 +18478,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 getConnectedServiceRefreshCoordinator: () => refreshCoordinator,
                 getConnectedServiceQuotasCoordinator: () => null,
                 connectedServiceRuntimeRegistry,
-                pidToTrackedSession: trackedSessions,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey: trackedSessions,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
                 processEnv: {},
             });
+            await runtime.initializeReattachedSessions();
 
             await waitForStartupCondition(
                 () => fetchSessionByIdCompatMock.mock.calls.length >= 2,
@@ -17897,7 +18578,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const secret = new Uint8Array(32).fill(1);
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
             happySessionId: sessionId,
             pid,
             happySessionMetadataFromLocalWebhook: {
@@ -17964,14 +18645,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession: new Map([[pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -18105,7 +18786,7 @@ describe('startDaemonSessionControlRuntime', () => {
             happyToolsDir: '/tmp/home/.happier/tools',
         };
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
             happySessionId: sessionId,
             pid,
             happySessionMetadataFromLocalWebhook: happySessionMetadata,
@@ -18129,14 +18810,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession: new Map([[pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -18266,10 +18947,10 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSimulatorPreviewRoutes: vi.fn(),
             registerComputerRoutes: vi.fn(),
         };
-        const pidToTrackedSession = new Map<number, TrackedSession>([[
-            pid,
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[
+            legacyPidSessionTrackingKey(pid),
             {
-                startedBy: 'daemon',
+                trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
                 happySessionId: sessionId,
                 pid,
                 processCommandHash: 'hash-direct-run-deletion',
@@ -18399,14 +19080,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 getConnectedServiceRefreshCoordinator: () => refreshCoordinator as never,
                 getConnectedServiceQuotasCoordinator: () => quotasCoordinator as never,
                 connectedServiceRuntimeRegistry,
-                pidToTrackedSession,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => apiMachine as never,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -18472,7 +19153,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 code: 0,
                 signal: null,
             });
-            expect(pidToTrackedSession.has(pid)).toBe(false);
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(pid))).toBe(false);
             expect(connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId)).toBeNull();
 
             const retriedDeletion = runtime.reconcileConnectedServicesProjection({
@@ -18506,17 +19187,20 @@ describe('startDaemonSessionControlRuntime', () => {
             deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
         Object.assign(configuration, { happyHomeDir: home, deviceLocalSecretKeyFile: join(home, 'local.key') });
         onTestFinished(async () => { Object.assign(configuration, previousConfiguration); await rm(home, { recursive: true, force: true }); });
-        const tracked: TrackedSession = { pid: 9991, sessionRunnerPid: process.pid, happySessionId: 'sess-refresh-drain', startedBy: 'daemon',
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(9991), pid: 9991, sessionRunnerPid: 9991, happySessionId: 'sess-refresh-drain', startedBy: 'daemon',
             processCommand: 'node /tmp/versions/0.2.10/package-dist/index.mjs claude --happy-starting-mode remote --started-by daemon',
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100, vendorResumeId: 'thread-drain',
             spawnOptions: { directory: '/tmp/project', resume: 'thread-drain', existingSessionId: 'sess-refresh-drain',
                 backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } };
-        const pidToTrackedSession = new Map([[tracked.pid, tracked]]);
+        const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-        const childProcess = { pid: tracked.pid, exitCode: null, signalCode: null,
-            kill: vi.fn(() => true) };
+        const { ChildProcess } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        const childProcess = new ChildProcess();
+        Object.defineProperty(childProcess, 'pid', { value: tracked.pid });
+        const killChild = vi.fn(() => true);
+        childProcess.kill = killChild;
         if (childActivity === 'Stop before exit' || childActivity === 'shutdown before exit') {
-            tracked.childProcess = childProcess as never;
+            tracked.childProcess = childProcess;
         }
         if (childActivity === 'adopted runner survives') {
             tracked.sessionRunnerPid = tracked.pid;
@@ -18524,15 +19208,15 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         let credentialProcessLive = true;
         if (childActivity === 'credential retirement') {
-            tracked.childProcess = childProcess as never;
+            tracked.childProcess = childProcess;
             tracked.sessionRunnerPid = tracked.pid;
             await installTrackedRunnerProcfsBoundary(tracked, () => credentialProcessLive);
         }
         if (childActivity !== 'adopted runner survives' && childActivity !== 'credential retirement') {
             await installTrackedRunnerProcfsBoundary(tracked, () => credentialProcessLive);
         }
-        // The production starting-mode reader uses the reported runner's witness,
-        // which can differ from the launcher whose PID receives the signal.
+        // The reported runner shares the synthetic process's birth and exit.
+        // Using the test worker PID would correctly preserve a surviving runner.
         tracked.runnerProcessIdentity = { pid: tracked.sessionRunnerPid ?? tracked.pid,
             processStartTimeMs: 100, processCommandHash: 'a'.repeat(64), processCommand: tracked.processCommand };
         if (childActivity === 'remainder capture unavailable') {
@@ -18564,16 +19248,18 @@ describe('startDaemonSessionControlRuntime', () => {
         const realSignal = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal');
         requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
         vi.mocked(executeSpawnSessionRequest).mockClear();
-        fetchSessionByIdCompatMock.mockResolvedValue(null);
+        fetchSessionByIdCompatMock.mockResolvedValue(createSessionRecordFixture({
+            id: tracked.happySessionId!, encryptionMode: 'plain', metadata: JSON.stringify({}),
+        }));
         const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine-1', externalActionAccountId: 'owner-refresh',
             serverId: 'server-refresh', serverBaseUrl: 'http://localhost:3000',
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             connectedServiceRuntimeRegistry: runtimeRegistry,
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession, pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
             isShuttingDown: () => shuttingDown, processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false',
                 ...(['child exceeds existing budget', 'replacement exceeds observer budget', 'adopted runner survives'].includes(childActivity) ? { HAPPIER_DAEMON_SESSION_RUNNER_RESTART_COMPLETION_TIMEOUT_MS: '1000' } : {}) },
         });
@@ -18655,7 +19341,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     connectedServiceCredentialRevisionsV1: [] })).rejects.toThrow('connected_service_credential_deletion_not_settled');
                 expect(childActive).toBe(true);
                 // Stop may use the process group or its platform-specific child handle.
-                expect(signalSent || childProcess.kill.mock.calls.length > 0,
+                expect(signalSent || killChild.mock.calls.length > 0,
                     JSON.stringify({ warnings: vi.mocked(logger.warn).mock.calls,
                         signals: processKill.mock.calls.filter(([, signal]) => signal !== 0) })).toBe(true);
                 expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
@@ -18734,7 +19420,7 @@ describe('startDaemonSessionControlRuntime', () => {
             // The real exit observer can settle a missing synthetic runner before
             // this observation. Successful completion is checked below; only the
             // explicit retirement/budget cases require it to remain pending here.
-            await vi.waitFor(() => expect(signalSent).toBe(true));
+            await vi.waitFor(() => expect(signalSent, JSON.stringify(refreshResult)).toBe(true));
             if (childActivity === 'idle') {
                 // Observe publication at the physical signal boundary; the exit
                 // observer can already have retired it by the next awaited read.
@@ -18785,12 +19471,12 @@ describe('startDaemonSessionControlRuntime', () => {
             await spawnMayFinish;
             return { type: 'success', sessionId: 'sess-connected-service-restart' };
         });
-        const connectedServicesRestartRequestedPids = new Set<number>([9999]);
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const connectedServicesRestartRequestedSessions = new Set([legacyPidSessionTrackingKey(9999)]);
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                9999,
+                legacyPidSessionTrackingKey(9999),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(9999), startedBy: 'daemon',
                     happySessionId: 'sess-connected-service-restart',
                     pid: 9999,
                     spawnOptions: {
@@ -18818,14 +19504,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -18838,7 +19524,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         expect(runtime.hasPendingRunnerRestarts()).toBe(true);
         await runtime.onChildExited(9999, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
-        expect(connectedServicesRestartRequestedPids.has(9999)).toBe(false);
+        expect(connectedServicesRestartRequestedSessions.has(legacyPidSessionTrackingKey(9999))).toBe(false);
         expect(runtime.hasPendingRunnerRestarts()).toBe(true);
 
         await vi.waitFor(() => {
@@ -18863,18 +19549,77 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
+    it('respawns only the restarted Session of a session host and leaves its sibling Session alone', async () => {
+        vi.mocked(executeSpawnSessionRequest).mockClear();
+        vi.mocked(executeSpawnSessionRequest).mockImplementation(async () => ({ type: 'success', sessionId: 'sess-hosted-a' }));
+        const hostPid = 9990;
+        const hosted = (trackingKey: SessionTrackingKey, happySessionId: string): TrackedSession => ({
+            trackingKey, startedBy: 'daemon', happySessionId, pid: hostPid,
+            hostedSession: { end: vi.fn(async () => true), observed: new Promise<void>(() => {}) },
+            spawnOptions: {
+                directory: '/tmp/project',
+                backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
+            },
+        });
+        const a = hosted('session-hosted-a' as SessionTrackingKey, 'sess-hosted-a');
+        const b = hosted('session-hosted-b' as SessionTrackingKey, 'sess-hosted-b');
+        const connectedServicesRestartRequestedSessions = new Set([a.trackingKey]);
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[a.trackingKey, a], [b.trackingKey, b]]);
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1',
+            credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
+            beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(),
+            requestShutdown: vi.fn(),
+            // Unrequested exits are not respawned, so only a planned restart reaches the spawn.
+            processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: 'false', HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '50',
+                HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0' },
+        });
+
+        // The host ended A (its planned restart); the host process and B live on.
+        await runtime.onChildExited(hostPid, { reason: 'process-exited', code: 0, signal: null, trackingKey: a.trackingKey });
+        expect(trackedSessionsByKey.get(b.trackingKey)).toBe(b);
+        expect(trackedSessionsByKey.has(a.trackingKey)).toBe(false);
+        expect(connectedServicesRestartRequestedSessions.has(a.trackingKey)).toBe(false);
+        await vi.waitFor(() => expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
+            options: expect.objectContaining({ existingSessionId: 'sess-hosted-a' }),
+        })));
+        await vi.waitFor(() => expect(runtime.hasPendingRunnerRestarts()).toBe(false));
+        expect(b.hostedSession!.end).not.toHaveBeenCalled();
+        expect(a.hostedSession!.end).not.toHaveBeenCalled();
+
+        // B's own unrequested end is not A's planned restart: no forced respawn for B.
+        vi.mocked(executeSpawnSessionRequest).mockClear();
+        await runtime.onChildExited(hostPid, { reason: 'process-exited', code: 1, signal: null, trackingKey: b.trackingKey });
+        expect(trackedSessionsByKey.has(b.trackingKey)).toBe(false);
+        expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
+        vi.mocked(executeSpawnSessionRequest).mockReset();
+        await runtime.stopControlServer();
+    });
+
     it('preserves startup admission across wrapper promotion and revokes it on exact runner exit', async () => {
         const wrapperPid = 9997;
         const runnerPid = 9996;
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                wrapperPid,
+                legacyPidSessionTrackingKey(wrapperPid),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(wrapperPid), startedBy: 'daemon',
                     happySessionId: 'sess-wrapper-promotion',
                     pid: wrapperPid,
                     sessionRunnerPid: runnerPid,
-                    spawnStartupAwaiterPid: wrapperPid,
                     spawnOptions: {
                         directory: '/tmp/project',
                         backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
@@ -18885,15 +19630,16 @@ describe('startDaemonSessionControlRuntime', () => {
         const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
         const correlation = { mode: 'persisted' as const, operationId: 'operation-1', attemptId: 'attempt-1' };
         const admission = admissionWaiter.register(correlation);
-        const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
-        const pidToSpawnResultResolver = new Map<number, (result: SpawnSessionResult) => void>();
-        const pidToSpawnWebhookTimeout = new Map<number, NodeJS.Timeout>();
+        const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+        const spawnResultResolverByKey = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
+        const spawnWebhookTimeoutByKey = new Map<SessionTrackingKey, NodeJS.Timeout>();
         const startup = waitForSessionWebhook({
-            pid: wrapperPid, pidToTrackedSession, pidToAwaiter, pidToSpawnResultResolver, pidToSpawnWebhookTimeout,
+            trackingKey: legacyPidSessionTrackingKey(wrapperPid),
+            pid: wrapperPid, trackedSessionsByKey, spawnAwaiterByKey, spawnResultResolverByKey, spawnWebhookTimeoutByKey,
             takeoverAdmission: admission,
             timeoutErrorMessage: 'startup timed out',
         });
-        const connectedServicesRestartRequestedPids = new Set<number>([wrapperPid]);
+        const connectedServicesRestartRequestedSessions = new Set([legacyPidSessionTrackingKey(wrapperPid)]);
         const refreshCoordinator = {
             transferPid: vi.fn(),
             unregisterPid: vi.fn(),
@@ -18923,20 +19669,19 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => refreshCoordinator as never,
             getConnectedServiceQuotasCoordinator: () => quotasCoordinator as never,
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession,
-            pidToAwaiter,
-            pidToSpawnResultResolver,
-            pidToSpawnWebhookTimeout,
+            trackedSessionsByKey,
+            spawnAwaiterByKey,
+            spawnResultResolverByKey,
+            spawnWebhookTimeoutByKey,
             // Network boundary: this Session already has terminal server authority.
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
-                registerSimulatorPreviewRoutes: vi.fn(),
-                registerComputerRoutes: vi.fn(),
                 captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
+                registerMachineAccessLossReceiver: () => {},
             }) as never,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -18950,25 +19695,26 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(quotasCoordinator.transferPid).not.toHaveBeenCalled();
         expect(refreshCoordinator.unregisterPid).not.toHaveBeenCalled();
         expect(quotasCoordinator.unregisterPid).not.toHaveBeenCalled();
-        expect(connectedServicesRestartRequestedPids.has(wrapperPid)).toBe(false);
-        expect(connectedServicesRestartRequestedPids.has(runnerPid)).toBe(true);
-        expect(pidToTrackedSession.has(wrapperPid)).toBe(false);
-        expect(pidToTrackedSession.get(runnerPid)).toEqual(expect.objectContaining({
+        // The promoted Session keeps its tracking key, so its restart intent stays with it.
+        expect(connectedServicesRestartRequestedSessions).toEqual(new Set([legacyPidSessionTrackingKey(wrapperPid)]));
+        expect(trackedSessionsByKey.size).toBe(1);
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(wrapperPid))).toEqual(expect.objectContaining({
             happySessionId: 'sess-wrapper-promotion',
             pid: runnerPid,
         }));
 
-        const promoted = pidToTrackedSession.get(runnerPid)!;
-        pidToAwaiter.get(wrapperPid)?.(promoted);
-        expect(promoted.spawnStartupAwaiterPid).toBe(wrapperPid);
+        const promoted = trackedSessionsByKey.get(legacyPidSessionTrackingKey(wrapperPid))!;
+        // The startup awaiter stays keyed by the Session across wrapper promotion.
+        expect(spawnAwaiterByKey.has(promoted.trackingKey)).toBe(true);
+        spawnAwaiterByKey.get(promoted.trackingKey)?.(promoted);
         expect(admission.readOutcome()).toBeNull();
         killSpy.mockRestore();
         await runtime.onChildExited(runnerPid, { reason: 'process-exited', code: 0, signal: null });
         await expect(startup).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK });
         expect(admission.readOutcome()?.status).toBe('failed');
         expect(admissionWaiter.reserveRuntimeBound(correlation).status).toBe('unavailable');
-        expect(pidToSpawnResultResolver.size).toBe(0);
-        expect(pidToSpawnWebhookTimeout.size).toBe(0);
+        expect(spawnResultResolverByKey.size).toBe(0);
+        expect(spawnWebhookTimeoutByKey.size).toBe(0);
         await runtime.stopControlServer();
     });
 
@@ -19042,14 +19788,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => ({ marker: 'refresh-coordinator' }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19162,14 +19908,14 @@ describe('startDaemonSessionControlRuntime', () => {
             }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19248,14 +19994,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => ({ marker: 'refresh-coordinator' }) as never,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry: runtimeRegistry,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19315,37 +20061,9 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(releaseSecond).toHaveBeenCalledTimes(1);
     });
 
-     it('does not replay runtime-auth failure reports during passive startup reconstruction', async () => {
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => null,
-            getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
-
-        expect(drainRuntimeAuthFailureReportOutboxToDaemonMock).not.toHaveBeenCalled();
-    });
-
     it('retains predecessor no-turn lifecycle as downstream-only compatibility', async () => {
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(75), startedBy: 'daemon',
             happySessionId: 'sess-cancelled',
             pid: 75,
             sessionRunnerPid: 76,
@@ -19364,14 +20082,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19391,15 +20109,11 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         expect(updateSessionMarkerActiveTurnMock).not.toHaveBeenCalled();
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledWith({
-            sessionId: 'sess-cancelled',
-            updatedBeforeMs: expect.any(Number),
-        });
     });
 
-    it('rejects stale exact terminal custody without downstream outbox or marker effects', async () => {
+    it('rejects stale exact terminal custody without changing the active turn marker', async () => {
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(75), startedBy: 'daemon',
             happySessionId: 'sess-stale-terminal',
             pid: 75,
             sessionRunnerPid: 76,
@@ -19419,14 +20133,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19445,14 +20159,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 activeTurnId: 'session-turn:current',
             },
         });
-        await vi.waitFor(() => {
-            expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledOnce();
-        });
-        // The accepted prompt cleanup is deliberately detached from custody. Let its
-        // promise chain finish before clearing the mock so the stale-event assertion
-        // cannot be contaminated by the accepted event's remaining microtasks.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockClear();
         await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
             sessionId: 'sess-stale-terminal',
             turnId: 'session-turn:stale',
@@ -19465,15 +20171,13 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
         expect(updateSessionMarkerActiveTurnMock).toHaveBeenCalledTimes(1);
         expect(tracked.activeTurnId).toBe('session-turn:current');
     });
 
     it.each([false, true])('rejects exact custody when the authoritative marker write fails (overlapping begin: %s)', async (overlap) => {
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(77), startedBy: 'daemon',
             happySessionId: 'sess-marker-failed',
             pid: 77,
             sessionRunnerPid: 78,
@@ -19499,14 +20203,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19554,7 +20258,6 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
         await expect(controlServerInput?.handleSessionRunnerRestart?.({
             sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
             reason: 'daemon_restart_session_runners_command',
@@ -19562,11 +20265,11 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('acknowledges exact custody before provider proof and a later supersession settle on disposal', async () => {
+    it('acknowledges exact custody and records provider proof downstream', async () => {
         const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const runtimeSelectionRaw = JSON.stringify([{
             kind: 'group',
-            serviceId: 'gemini',
+            serviceId: 'happier.agent.gemini/gemini-account',
             groupId: 'gemini-pool',
             activeProfileId: 'backup',
             fallbackProfileId: 'primary',
@@ -19574,7 +20277,7 @@ describe('startDaemonSessionControlRuntime', () => {
             credentialRevision,
         }]);
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(77), startedBy: 'daemon',
             happySessionId: 'sess-begin-custody',
             pid: 77,
             sessionRunnerPid: 78,
@@ -19592,7 +20295,7 @@ describe('startDaemonSessionControlRuntime', () => {
             verifyProviderOutcome: async () => ({
                 status: 'verified' as const,
                 targets: [{
-                    serviceId: 'gemini',
+                    serviceId: 'happier.agent.gemini/gemini-account',
                     profileId: 'backup',
                     groupId: 'gemini-pool',
                     groupGeneration: 2,
@@ -19600,28 +20303,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 }],
             }),
         }));
-        const downstreamSettlementStarted = vi.fn();
-        let releaseDownstreamSettlement!: () => void;
-        const downstreamSettlementRelease = new Promise<void>((resolve) => {
-            releaseDownstreamSettlement = resolve;
-        });
-        let observeDownstreamSettlementStarted!: () => void;
-        const downstreamSettlementStartedPromise = new Promise<void>((resolve) => {
-            observeDownstreamSettlementStarted = resolve;
-        });
-        let markProviderOutcomeProof:
-            | ReturnType<typeof vi.spyOn>
-            | undefined;
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockImplementationOnce(async (input) => {
-            expect(input).toEqual({
-                sessionId: 'sess-begin-custody',
-                updatedBeforeMs: expect.any(Number),
-            });
-            downstreamSettlementStarted();
-            observeDownstreamSettlementStarted();
-            await downstreamSettlementRelease;
-        });
-
         await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -19633,14 +20314,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19655,7 +20336,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: runtimeSelectionRaw,
             },
         });
-        markProviderOutcomeProof = vi.spyOn(
+        const markProviderOutcomeProof = vi.spyOn(
             controlServerInput!.runtimeAuthRecoveryScheduler!,
             'markProviderOutcomeProofByIdentity',
         );
@@ -19683,7 +20364,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         expect(updateSessionMarkerActiveTurnMock).toHaveBeenCalledWith({
-            pid: 78,
+            trackingKey: tracked.trackingKey,
             sessionId: 'sess-begin-custody',
             activeTurnId: null,
         });
@@ -19691,39 +20372,9 @@ describe('startDaemonSessionControlRuntime', () => {
         await vi.waitFor(() => {
             expect(markProviderOutcomeProof).toHaveBeenCalled();
         });
-
-        const promptResult = controlServerInput?.handleConnectedServiceTurnLifecycle?.({
-            sessionId: 'sess-begin-custody',
-            turnId: 'session-turn:exact-2',
-            event: 'prompt_or_steer',
-        });
-        const observedPrompt = await Promise.race([
-            Promise.resolve(promptResult).then((value) => ({ status: 'resolved' as const, value })),
-            new Promise<{ status: 'pending' }>((resolve) => setImmediate(() => resolve({ status: 'pending' }))),
-        ]);
-        expect(observedPrompt).toEqual({
-            status: 'resolved',
-            value: {
-                status: 'continue',
-                turnCustody: {
-                    status: 'recorded',
-                    activeTurnId: 'session-turn:exact-2',
-                },
-            },
-        });
-        await downstreamSettlementStartedPromise;
-        expect(downstreamSettlementStarted).toHaveBeenCalledOnce();
-
-        const shutdown = controlServerInput!.beforeShutdown!();
-        await expect(Promise.race([
-            shutdown.then(() => 'settled' as const),
-            new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
-        ])).resolves.toBe('settled');
-
-        releaseDownstreamSettlement();
     });
 
-    it('does not let a never-settling provider verification strand daemon shutdown', async () => {
+    it('lets a new prompt and daemon shutdown proceed while provider verification is pending', async () => {
         const runtimeSelectionRaw = JSON.stringify([{
             kind: 'group',
             serviceId: 'gemini',
@@ -19734,7 +20385,7 @@ describe('startDaemonSessionControlRuntime', () => {
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
         }]);
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(79), startedBy: 'daemon',
             happySessionId: 'sess-provider-proof-hang',
             pid: 79,
             activeTurnId: 'session-turn:exact-hang',
@@ -19770,14 +20421,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19807,21 +20458,34 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         await providerVerificationStarted;
+        await expect(Promise.race([
+            controlServerInput!.handleConnectedServiceTurnLifecycle!({
+                sessionId: 'sess-provider-proof-hang',
+                turnId: 'session-turn:successor',
+                event: 'prompt_or_steer',
+            }),
+            new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
+        ])).resolves.toEqual({
+            status: 'continue',
+            turnCustody: {
+                status: 'recorded',
+                activeTurnId: 'session-turn:successor',
+            },
+        });
 
         await expect(Promise.race([
             controlServerInput!.beforeShutdown!().then(() => 'settled' as const),
             new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
         ])).resolves.toBe('settled');
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
     });
 
     it('does not read session detail for continuation recovery when session-started metadata has no pending recovery', async () => {
         resetFetchSessionByIdCompatMock();
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                9999,
+                legacyPidSessionTrackingKey(9999),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(9999), startedBy: 'daemon',
                     happySessionId: 'sess-ordinary-attach',
                     pid: 9999,
                     spawnOptions: {
@@ -19842,14 +20506,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -19903,11 +20567,11 @@ describe('startDaemonSessionControlRuntime', () => {
             invalidateRuntimeAccountIdentityForSession: vi.fn(),
             flushInBandQuotaPersistence: vi.fn(async () => {}),
         };
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                9191,
+                legacyPidSessionTrackingKey(9191),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(9191), startedBy: 'daemon',
                     happySessionId: 'sess-runtime-reconnect',
                     pid: 9191,
                     spawnOptions: {
@@ -19949,14 +20613,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => quotaCoordinator as never,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -20026,14 +20690,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -20135,12 +20799,12 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionByIdCompatMock
             .mockResolvedValueOnce(rawSession)
             .mockResolvedValueOnce(rawSession);
-        const connectedServicesRestartRequestedPids = new Set<number>([9998]);
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const connectedServicesRestartRequestedSessions = new Set([legacyPidSessionTrackingKey(9998)]);
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                9998,
+                legacyPidSessionTrackingKey(9998),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(9998), startedBy: 'daemon',
                     happySessionId: 'sess-connected-service-runtime-refresh',
                     pid: 9998,
                     vendorResumeId: 'codex-stale-thread',
@@ -20166,14 +20830,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -20236,8 +20900,8 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionByIdCompatMock.mockResolvedValue(null);
         const sessionId = 'managed-live-without-allocation';
         const directory = '/unproven/private-chat';
-        const pidToTrackedSession = new Map<number, TrackedSession>([[process.pid, {
-            startedBy: 'daemon', pid: process.pid, happySessionId: sessionId,
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[legacyPidSessionTrackingKey(process.pid), {
+            trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon', pid: process.pid, happySessionId: sessionId,
             ...(routingSource === 'tracked' ? {
                 happySessionMetadataFromLocalWebhook: createTestMetadata({ path: directory, sessionDirectoryV1: { v: 1, kind: 'managed' } }),
             } : {}),
@@ -20249,15 +20913,15 @@ describe('startDaemonSessionControlRuntime', () => {
             api: {} as never,
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession, pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-            getApiMachineForSessions: () => null, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(), beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(),
+            trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(), processEnv: {},
         });
         try {
             const result = await runtime.spawnSession({ directory, existingSessionId: sessionId, ...(routingSource === 'request' ? { directoryKind: 'managed' as const } : {}) });
             expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING });
-            expect(pidToTrackedSession.has(process.pid)).toBe(true);
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(process.pid))).toBe(true);
         } finally {
             await runtime.stopControlServer();
         }
@@ -20288,11 +20952,11 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         const killSpy = vi.spyOn(process, 'kill');
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                process.pid,
+                legacyPidSessionTrackingKey(process.pid),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon',
                     happySessionId: privateSessionId,
                     pid: process.pid,
                     spawnOptions: {
@@ -20314,14 +20978,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -20388,11 +21052,11 @@ describe('startDaemonSessionControlRuntime', () => {
             rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE',
             message: 'RPC method not available: sess-live-adopt:session.pendingQueue.wake.capability.get.v1',
         });
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                runnerPid,
+                legacyPidSessionTrackingKey(runnerPid),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(runnerPid), startedBy: 'daemon',
                     happySessionId: 'sess-live-adopt',
                     pid: runnerPid,
                     childProcess: {
@@ -20421,14 +21085,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -20491,11 +21155,11 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionByIdCompatMock
             .mockResolvedValueOnce(rawSession)
             .mockResolvedValueOnce(rawSession);
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                process.pid,
+                legacyPidSessionTrackingKey(process.pid),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon',
                     happySessionId: 'sess-live-runtime',
                     pid: process.pid,
                     vendorResumeId: 'codex-thread-stale',
@@ -20520,14 +21184,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -20549,8 +21213,8 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-live-runtime',
         });
 
-        expect(pidToTrackedSession.get(process.pid)?.vendorResumeId).toBe('codex-thread-fresh');
-        expect(pidToTrackedSession.get(process.pid)?.spawnOptions).toEqual(expect.objectContaining({
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-fresh');
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions).toEqual(expect.objectContaining({
             existingSessionId: 'sess-live-runtime',
             permissionMode: 'yolo',
             permissionModeUpdatedAt: 200,
@@ -20576,7 +21240,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             },
         }));
-        expect(pidToTrackedSession.get(process.pid)?.spawnOptions?.resume).toBeUndefined();
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions?.resume).toBeUndefined();
         expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
         expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
             method: 'sess-live-runtime:session.pendingQueue.wake.v1',
@@ -20585,7 +21249,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('refreshes persisted runtime state after a session metadata webhook', async () => {
+    it('reads later persisted resume state instead of retaining the initial session webhook snapshot', async () => {
         vi.mocked(callSessionRpc).mockImplementation(async (raw) => {
             if (raw.method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1)) {
                 return { ok: true, capability: 'pending_queue_wake_v1', protocolVersion: 1, method: 'session.pendingQueue.wake.v1' };
@@ -20605,11 +21269,11 @@ describe('startDaemonSessionControlRuntime', () => {
             metadataVersion: 1,
         };
         fetchSessionByIdCompatMock.mockImplementation(async () => rawSession);
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                process.pid,
+                legacyPidSessionTrackingKey(process.pid),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon',
                     happySessionId: 'sess-live-runtime-webhook',
                     pid: process.pid,
                     vendorResumeId: 'codex-thread-stale',
@@ -20632,20 +21296,18 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
-            processEnv: {
-                HAPPIER_DAEMON_SPAWN_RECENT_SUCCESS_TTL_MS: '0',
-            },
+            processEnv: {},
         });
 
         await expect(runtime.spawnSession({
@@ -20656,7 +21318,7 @@ describe('startDaemonSessionControlRuntime', () => {
             type: 'success',
             sessionId: 'sess-live-runtime-webhook',
         });
-        expect(pidToTrackedSession.get(process.pid)?.vendorResumeId).toBe('codex-thread-before-webhook');
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-before-webhook');
 
         rawSession = {
             ...rawSession,
@@ -20670,7 +21332,9 @@ describe('startDaemonSessionControlRuntime', () => {
             metadataVersion: 2,
         };
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        controlServerInput?.onHappySessionWebhook('sess-live-runtime-webhook', JSON.parse(rawSession.metadata));
+        await controlServerInput?.onHappySessionWebhook('sess-live-runtime-webhook', {
+            flavor: 'codex', path: '/tmp/project',
+        });
 
         await expect(runtime.spawnSession({
             directory: '/tmp/project',
@@ -20694,12 +21358,12 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-live-runtime-webhook',
         });
 
-        expect(pidToTrackedSession.get(process.pid)?.vendorResumeId).toBe('codex-thread-after-webhook');
-        expect(pidToTrackedSession.get(process.pid)?.spawnOptions).toEqual(expect.objectContaining({
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.vendorResumeId).toBe('codex-thread-after-webhook');
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions).toEqual(expect.objectContaining({
             permissionMode: 'yolo',
             permissionModeUpdatedAt: 300,
         }));
-        expect(pidToTrackedSession.get(process.pid)?.spawnOptions?.resume).toBeUndefined();
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(process.pid))?.spawnOptions?.resume).toBeUndefined();
 
         await runtime.stopControlServer();
     });
@@ -20853,14 +21517,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => quotaCoordinator as never,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21146,14 +21810,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21258,7 +21922,7 @@ describe('startDaemonSessionControlRuntime', () => {
             metadataVersion: 1,
         }));
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(616_161), startedBy: 'daemon',
             happySessionId: 'sess-activity-proof-only',
             pid: 616_161,
             spawnOptions: {
@@ -21294,14 +21958,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21418,7 +22082,7 @@ describe('startDaemonSessionControlRuntime', () => {
             metadataVersion: 1,
         }));
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(717_171), startedBy: 'daemon',
             happySessionId: 'sess-claude-durable-proof-only',
             pid: 717_171,
             spawnOptions: {
@@ -21440,14 +22104,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21546,7 +22210,7 @@ describe('startDaemonSessionControlRuntime', () => {
         requestConnectedServiceSessionRestartSignalMock.mockClear();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(4242), startedBy: 'daemon',
             happySessionId: 'sess-runtime',
             pid: 4242,
             spawnOptions: {
@@ -21581,14 +22245,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21786,14 +22450,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -21868,7 +22532,7 @@ describe('startDaemonSessionControlRuntime', () => {
         resolveConnectedServiceSwitchContinuityMock.mockClear();
         const piSessionFile = '/tmp/connected-services/csm_stable_switch/pi/pi-agent-dir/sessions/--tmp-project--/2026-06-01T00-00-00-000Z_pi-session-1.jsonl';
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(5151), startedBy: 'daemon',
             happySessionId: 'sess-pi-runtime',
             pid: 5151,
             spawnOptions: {
@@ -21903,14 +22567,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -22027,7 +22691,7 @@ describe('startDaemonSessionControlRuntime', () => {
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockResolvedValueOnce(applyResult);
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(4242), startedBy: 'daemon',
             happySessionId: 'sess-runtime',
             pid: 4242,
             spawnOptions: {
@@ -22061,14 +22725,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -22135,14 +22799,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -22200,7 +22864,7 @@ describe('startDaemonSessionControlRuntime', () => {
         requestConnectedServiceSessionRestartSignalMock.mockClear();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         const tracked: TrackedSession = {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(4242), startedBy: 'daemon',
             happySessionId: 'sess-runtime',
             pid: 4242,
             processCommandHash: 'hash-sess-runtime',
@@ -22233,14 +22897,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map([[tracked.pid, tracked]]),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -22329,7 +22993,20 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).not.toHaveBeenCalled();
     });
 
-    it('arms live temporary-throttle retries through the startup scheduler recovery path', async () => {
+    it.each([
+        { outcome: 'continues the interrupted turn', refusal: null, wakeStatus: 'resumed' },
+        { outcome: 'settles a permanent Provider refusal', refusal: 'provider_connection_not_found', wakeStatus: 'terminal' },
+        { outcome: 'waits after a retryable Provider refusal', refusal: 'provider_endpoint_unavailable', wakeStatus: 'waiting' },
+    ] as const)('temporary capacity recovery $outcome through the startup scheduler', async ({ refusal, wakeStatus }) => {
+        const identityDirectory = await mkdtemp(join(tmpdir(), 'capacity-recovery-'));
+        const previousConfiguration = {
+            installationIdentityFile: configuration.installationIdentityFile,
+            activeServerDir: configuration.activeServerDir,
+        };
+        Object.assign(configuration, {
+            installationIdentityFile: join(identityDirectory, 'installation.json'),
+            activeServerDir: identityDirectory,
+        });
         vi.useFakeTimers();
         vi.setSystemTime(new Date(10_000));
         try {
@@ -22359,12 +23036,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 metadataVersion: 3,
             };
             fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
-            let capturedTemporaryThrottleRecovery: null | {
-                wake: (wakeInput: { sessionId: string; reason: 'timer' | 'manual' }) => Promise<{ status: string }>;
-            } = null;
+            const schedulerBoundary: { wake?: ConnectedServiceTemporaryThrottleRetryScheduler['wake'] } = {};
             handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementationOnce(async (rawInput: unknown) => {
                 const input = rawInput as {
                     temporaryThrottleRecovery?: {
+                        wake: ConnectedServiceTemporaryThrottleRetryScheduler['wake'];
                         enable: (armInput: {
                             sessionId: string;
                             serviceId: string;
@@ -22379,11 +23055,10 @@ describe('startDaemonSessionControlRuntime', () => {
                             attemptCount: number;
                             maxAttempts?: number;
                         }>;
-                        wake: (wakeInput: { sessionId: string; reason: 'timer' | 'manual' }) => Promise<{ status: string }>;
                     };
                 };
                 expect(input.temporaryThrottleRecovery).toBeDefined();
-                capturedTemporaryThrottleRecovery = input.temporaryThrottleRecovery!;
+                schedulerBoundary.wake = input.temporaryThrottleRecovery?.wake;
                 const recovery = await input.temporaryThrottleRecovery!.enable({
                     sessionId: 'sess-temporary-throttle',
                     serviceId: 'openai-codex',
@@ -22407,11 +23082,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     recovery,
                 };
             });
-            const pidToTrackedSession = new Map<number, TrackedSession>([
+            const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
                 [
-                    999_999_123,
+                    legacyPidSessionTrackingKey(999_999_123),
                     {
-                        startedBy: 'daemon',
+                        trackingKey: legacyPidSessionTrackingKey(999_999_123), startedBy: 'daemon',
                         happySessionId: 'sess-temporary-throttle',
                         pid: 999_999_123,
                         activeTurnId: 'turn-temporary-throttle',
@@ -22450,14 +23125,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -22465,17 +23140,14 @@ describe('startDaemonSessionControlRuntime', () => {
             });
 
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-            sendSessionMessageMock.mockResolvedValueOnce({
-                ok: true,
-                sessionId: 'sess-temporary-throttle',
-                localId: 'connected-service-continuation:test',
-                waited: false,
-            });
+            sendSessionMessageMock.mockClear();
             await expect(controlServerInput?.handleConnectedServiceRuntimeAuthFailure?.({
                 sessionId: 'sess-temporary-throttle',
                 switchesThisTurn: 0,
+                interruptedOriginId: 'turn-temporary-throttle',
+                resumePromptMode: 'standard',
                 classification: {
-                    kind: 'temporary_throttle',
+                    kind: 'capacity',
                     serviceId: 'openai-codex',
                     profileId: 'primary',
                     groupId: 'codex-main',
@@ -22483,7 +23155,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     retryAfterMs: null,
                     limitCategory: 'rate_limit',
                     quotaScope: 'provider',
-                    providerLimitId: 'temporary_provider_throttle',
+                    providerLimitId: 'provider_capacity',
                     action: null,
                     planType: null,
                     rateLimits: null,
@@ -22499,29 +23171,69 @@ describe('startDaemonSessionControlRuntime', () => {
             });
 
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
-            pidToTrackedSession.delete(999_999_123);
-            expect(capturedTemporaryThrottleRecovery).not.toBeNull();
-            await expect(capturedTemporaryThrottleRecovery!.wake({
-                sessionId: 'sess-temporary-throttle',
-                reason: 'manual',
-            })).resolves.toEqual({ status: 'resumed' });
+            trackedSessionsByKey.delete(legacyPidSessionTrackingKey(999_999_123));
+            if (refusal) {
+                vi.mocked(executeSpawnSessionRequest).mockResolvedValueOnce({
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: 'Provider could not start',
+                    errorDetail: {
+                        kind: 'provider_error',
+                        providerError: createProviderErrorV1(refusal),
+                    },
+                });
+            } else {
+                sendSessionMessageMock.mockResolvedValueOnce({
+                    ok: true,
+                    sessionId: 'sess-temporary-throttle',
+                    localId: 'connected-service-continuation:test',
+                    waited: false,
+                });
+            }
+            expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                continuation: { recoveryKind: 'capacity' },
+            });
+            vi.setSystemTime(new Date(11_000));
+            const wake = await runtime.retryTemporaryThrottleNow({ sessionId: 'sess-temporary-throttle' });
             expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
                 options: expect.objectContaining({
                     existingSessionId: 'sess-temporary-throttle',
                     resume: 'codex-thread-stale',
                 }),
             }));
-            expect(sendSessionMessageMock).toHaveBeenCalledWith(expect.objectContaining({
-                idOrPrefix: 'sess-temporary-throttle',
-                message: 'Continue where you left off',
-                pendingAdmissionMode: 'continuation_if_no_queued_user_input',
-                resumeInactiveSession: false,
-            }));
+            expect(wake).toEqual({ status: wakeStatus });
+            if (wakeStatus === 'terminal') {
+                expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                    status: 'cancelled',
+                    nextRetryAtMs: null,
+                    lastError: refusal,
+                });
+                await expect(schedulerBoundary.wake?.({ sessionId: 'sess-temporary-throttle', reason: 'timer' }))
+                    .resolves.toEqual({ status: 'inactive' });
+                expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            } else if (wakeStatus === 'waiting') {
+                expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                    status: 'waiting',
+                    nextRetryAtMs: expect.any(Number),
+                    lastError: refusal,
+                });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            } else {
+                expect(sendSessionMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+                    idOrPrefix: 'sess-temporary-throttle',
+                    message: 'Continue where you left off',
+                    pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+                    resumeInactiveSession: false,
+                }));
+            }
 
             await runtime.stopControlServer();
         } finally {
             vi.useRealTimers();
             resetFetchSessionByIdCompatMock();
+            Object.assign(configuration, previousConfiguration);
+            await rm(identityDirectory, { recursive: true, force: true });
         }
     });
 
@@ -22575,11 +23287,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     }],
                 ]),
             );
-            const pidToTrackedSession = new Map<number, TrackedSession>([
+            const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
                 [
-                    999_999_124,
+                    legacyPidSessionTrackingKey(999_999_124),
                     {
-                        startedBy: 'daemon',
+                        trackingKey: legacyPidSessionTrackingKey(999_999_124), startedBy: 'daemon',
                         happySessionId: 'sess-temporary-throttle-hydrated',
                         pid: 999_999_124,
                         vendorResumeId: 'codex-thread-hydrated-stale',
@@ -22617,14 +23329,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession,
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -22699,11 +23411,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession: new Map([
+                trackedSessionsByKey: new Map([
                     [
-                        999_999_125,
+                        legacyPidSessionTrackingKey(999_999_125),
                         {
-                            startedBy: 'daemon',
+                            trackingKey: legacyPidSessionTrackingKey(999_999_125), startedBy: 'daemon',
                             happySessionId: 'sess-temporary-throttle-stop',
                             pid: 999_999_125,
                             vendorResumeId: 'codex-thread-stop-stale',
@@ -22716,13 +23428,13 @@ describe('startDaemonSessionControlRuntime', () => {
                         },
                     ],
                 ]),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -22802,14 +23514,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                pidToTrackedSession: new Map(),
-                pidToAwaiter: new Map(),
-                pidToSpawnResultResolver: new Map(),
-                pidToSpawnWebhookTimeout: new Map(),
+                trackedSessionsByKey: new Map(),
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
                 getApiMachineForSessions: () => null,
-                spawnResourceCleanupByPid: new Map(),
-                sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 beforeShutdown: vi.fn(),
                 onHappySessionWebhook: vi.fn(),
                 requestShutdown: vi.fn(),
@@ -22874,14 +23586,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -22952,14 +23664,14 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -23044,14 +23756,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             connectedServiceGroupHomeCleanupScheduler: {
                 cleanupPendingDeletedGroupHomes,
             },
@@ -23071,11 +23783,11 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('allows native-to-connected Gemini switches through restart rematerialization', async () => {
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                7777,
+                legacyPidSessionTrackingKey(7777),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(7777), startedBy: 'daemon',
                     happySessionId: 'sess-gemini',
                     pid: 7777,
                     spawnOptions: {
@@ -23114,14 +23826,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -23152,7 +23864,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        expect(pidToTrackedSession.get(7777)?.spawnOptions?.connectedServices).toEqual({
+        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(7777))?.spawnOptions?.connectedServices).toEqual({
             v: 1,
             bindingsByServiceId: {
                 gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
@@ -23179,12 +23891,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 metadata: await updater({ flavor: 'gemini' }),
             };
         });
-        const connectedServicesRestartRequestedPids = new Set<number>();
-        const pidToTrackedSession = new Map<number, TrackedSession>([
+        const connectedServicesRestartRequestedSessions = new Set<SessionTrackingKey>();
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
-                8888,
+                legacyPidSessionTrackingKey(8888),
                 {
-                    startedBy: 'daemon',
+                    trackingKey: legacyPidSessionTrackingKey(8888), startedBy: 'daemon',
                     happySessionId: 'sess-gemini-connected',
                     pid: 8888,
                     processCommandHash: 'hash-sess-gemini-connected',
@@ -23225,14 +23937,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession,
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions,
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
@@ -23280,7 +23992,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalled();
         expect(calls).toContain('persist');
-        expect(connectedServicesRestartRequestedPids.has(8888)).toBe(true);
+        expect(connectedServicesRestartRequestedSessions.has(legacyPidSessionTrackingKey(8888))).toBe(true);
     });
 
     it('uses layout-v1 owner metadata for inactive connected-service auth switches', async () => {
@@ -23345,14 +24057,14 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map(),
-            pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: new Map(),
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(),
-            sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),

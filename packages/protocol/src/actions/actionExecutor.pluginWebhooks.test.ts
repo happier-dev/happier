@@ -4,7 +4,7 @@ import { getActionSpec } from './actionSpecs.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+
 
 const ensureInput = {
   webhookContribution: { pluginId: 'example.github', localId: 'events' },
@@ -33,8 +33,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     // HTTP execution and Artifact persistence are genuine boundaries; admission/replay are real.
     const deps = {
       pluginWebhookAction: async args => { effects.push(args); return result; },
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-        context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }), context),
+      readActionsSettings: (context) => (context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 })),
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'move-approval' }; },
       approvalsGet: async () => stored,
@@ -60,10 +59,10 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       stored = ApprovalRequestV2Schema.parse({ ...request, approval: { ...request.approval, flow: 'blocking' } });
       expect(await decidingExecutor.execute('approval.request.decide', { artifactId: 'move-approval', decision: 'approve' }, {
         surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
-      })).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-        ok: false, errorCode: 'approval_stale', effectAttempted: false,
+      })).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false,
         details: { reason: 'live_invocation_unavailable' },
-      } } });
+      });
+      expect(stored).toMatchObject({ status: 'approved' });
       expect(effects).toEqual([]);
       return;
     }
@@ -84,8 +83,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       const effects: unknown[] = [];
       const executor = createActionExecutor({
         pluginWebhookAction: async args => { effects.push(args); return result; },
-        isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-          context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }), context),
+        readActionsSettings: (context) => (context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 })),
       } as ActionExecutorDeps);
       for (const surface of ['agent', 'mcp'] as const) {
         const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
@@ -97,44 +95,60 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       }
     }
   });
-  it.each(['agent', 'mcp'] as const)('requires human setup consent on %s and confines the secret to the deciding human', async (surface) => {
+  it.each((['agent', 'mcp'] as const).flatMap(surface =>
+    (['signed', 'capability', 'read'] as const).map(mode => ({ surface, mode })),
+  ))('requires human setup consent on $surface for $mode and retains metadata without live secrets', async ({ surface, mode }) => {
+    const actionId = mode === 'read' ? 'plugin.webhook.endpoint.read' : 'plugin.webhook.endpoint.ensure';
+    const actionInput = mode === 'read' ? { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA' }
+      : mode === 'capability' ? { ...ensureInput, setup: { kind: 'capabilityUrlV1', checkId: 'monitor' } } : ensureInput;
     expect(getActionSpec('plugin.webhook.endpoint.ensure').safety).toBe('danger');
     let stored: ApprovalRequest | null = null;
     const persisted: ApprovalRequest[] = [];
     const metadata = {
       webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 1,
-      publicUrl: 'https://example.test/v1/plugins/webhooks/opaque-route',
       readiness: 'providerConfirmationRequired' as const,
+      ...(mode === 'read' ? { contribution: ensureInput.webhookContribution,
+        targetMaterialization: ensureInput.targetMaterialization, sourceInstanceId: ensureInput.sourceInstanceId,
+        routing: 'accountEndpoint' as const, createdAt: 1000 } : {}),
     };
+    const publicUrl = 'https://example.test/v1/plugins/webhooks/private-capability-url';
     const secret = 'one-time-webhook-credential';
+    const liveOutput = { ...metadata, publicUrl, ...(mode === 'signed' ? { oneTimeGeneratedSecret: secret } : {}) };
     // HTTP endpoint and Artifact persistence are system boundaries; admission,
     // approval transitions, replay and observation projection remain real.
-    const pluginWebhookAction = vi.fn(async () => ({ ...metadata, oneTimeGeneratedSecret: secret }));
+    const pluginWebhookAction = vi.fn(async () => liveOutput);
     const observeActionExecution = vi.fn();
     const executor = createActionExecutor({
       pluginWebhookAction, observeActionExecution,
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request }) => {
-        stored = request; persisted.push(request); return { artifactId: 'webhook-approval' };
+        stored = structuredClone(request); persisted.push(structuredClone(request)); return { artifactId: 'webhook-approval' };
       },
-      approvalsGet: async () => stored,
+      approvalsGet: async () => stored === null ? null : structuredClone(stored),
       approvalsUpdate: async ({ request }) => {
-        stored = request; persisted.push(request); return { ok: true as const };
+        stored = structuredClone(request); persisted.push(structuredClone(request)); return { ok: true as const };
       },
     } as ActionExecutorDeps);
     const requester = {
       surface, authority: 'account_automation', actionCaller: { kind: 'host' },
       serverId: 'home-1', runtimeAccountId: 'account-1', actionRequestId: 'webhook-ensure-1',
     } as const;
-    expect(await executor.execute('plugin.webhook.endpoint.ensure', ensureInput, { ...requester,
+    const waived = await executor.execute(actionId, actionInput, { ...requester, actionRequestId: 'webhook-waived-1',
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
-        'plugin.webhook.endpoint.ensure': [surface],
+        [actionId]: [surface],
       } }),
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    });
+    expect(waived).not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(waived).toEqual({ ok: true, result: liveOutput });
     expect(stored).toBeNull();
-    const requested = await executor.execute('plugin.webhook.endpoint.ensure', ensureInput, requester);
-    expect(requested).toMatchObject({ ok: true, result: {
-      kind: 'approval_request_created', artifactId: 'webhook-approval',
+    pluginWebhookAction.mockClear();
+    // Explicit CLI requests use the canonical detached flow for live-only
+    // results; Agent/MCP direct Ask retains a blocking invocation instead.
+    const requested = await executor.execute('approval.request.create', {
+      actionId, actionArgs: actionInput, summary: 'Manage webhook endpoint', createdBy: { surface: 'system' },
+    }, { ...requester, surface: 'cli', authority: 'present_user', actionRequestId: 'webhook-human-request' });
+    expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: {
+      artifactId: 'webhook-approval',
     } });
     expect(pluginWebhookAction).not.toHaveBeenCalled();
     expect(await executor.execute('approval.request.decide', {
@@ -143,9 +157,11 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     const decided = await executor.execute('approval.request.decide', {
       artifactId: 'webhook-approval', decision: 'approve',
     }, { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1' });
+    expect(JSON.stringify(persisted)).not.toContain(publicUrl);
+    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain(publicUrl);
     expect(decided).toMatchObject({ ok: true, result: {
       status: 'executed', execution: { ok: true, result: metadata },
-      liveExecution: { ok: true, result: { ...metadata, oneTimeGeneratedSecret: secret } },
+      liveExecution: { ok: true, result: liveOutput },
     } });
     expect(JSON.stringify(persisted)).not.toContain(secret);
     expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain(secret);
@@ -153,6 +169,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       artifactId: 'webhook-approval', decision: 'approve',
     }, { surface: 'ui', authority: 'present_user', serverId: 'home-1' });
     expect(JSON.stringify(repeated)).not.toContain(secret);
+    expect(JSON.stringify(repeated)).not.toContain(publicUrl);
     expect(pluginWebhookAction).toHaveBeenCalledOnce();
   });
 
@@ -166,7 +183,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     }));
     const executor = createActionExecutor({
       pluginWebhookAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     await expect(executor.execute('plugin.webhook.endpoint.ensure', ensureInput, {
@@ -196,7 +213,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     const pluginWebhookAction = vi.fn(async () => ({}));
     const executor = createActionExecutor({
       pluginWebhookAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     await expect(executor.execute('plugin.webhook.endpoint.ensure', {
@@ -206,7 +223,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
-      details: { issues: [{ code: 'unrecognized_keys', path: [] }] },
+      details: { issues: [{ code: 'unrecognized_keys', path: [], message: expect.any(String) }] },
     });
     expect(pluginWebhookAction).not.toHaveBeenCalled();
   });
@@ -271,11 +288,15 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     });
 
 
-    it('requests approval for plugin-driven endpoint read and retarget before any endpoint effect', async () => {
+    it('retains blocking read and deferred retarget approval before any plugin endpoint effect', async () => {
       const pluginWebhookAction = vi.fn(async () => ({}));
+      const created: ApprovalRequest[] = [];
       const executor = createActionExecutor({
         pluginWebhookAction,
-        approvalsCreate: async () => ({ artifactId: 'endpoint-approval' }),
+        approvalsCreate: async ({ request }) => { created.push(request); return { artifactId: 'endpoint-approval' }; },
+        approvalsGet: async () => created.at(-1) ?? null,
+        approvalsUpdate: async () => ({ ok: true }),
+        approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
       } as ActionExecutorDeps);
 
       await expect(executor.execute('plugin.webhook.endpoint.read', {
@@ -290,8 +311,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
           sourceCustody: { kind: 'development', registeredRootId: 'channels-root-1' },
         },
       })).resolves.toEqual({
-        ok: true,
-        result: { kind: 'approval_request_created', artifactId: 'endpoint-approval', actionId: 'plugin.webhook.endpoint.read' },
+        ok: false, errorCode: 'approval_rejected', error: 'approval_rejected',
       });
 
       await expect(executor.execute('plugin.webhook.endpoint.retarget', {
@@ -317,6 +337,10 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
         result: { kind: 'approval_request_created', artifactId: 'endpoint-approval', actionId: 'plugin.webhook.endpoint.retarget' },
       });
 
+      expect(created).toMatchObject([
+        { actionId: 'plugin.webhook.endpoint.read', approval: { flow: 'blocking' } },
+        { actionId: 'plugin.webhook.endpoint.retarget', approval: { flow: 'deferred' } },
+      ]);
       expect(pluginWebhookAction).not.toHaveBeenCalled();
     });
 
@@ -328,7 +352,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       }));
       const executor = createActionExecutor({
         pluginWebhookAction,
-        isActionApprovalRequired: () => false,
+
       } as ActionExecutorDeps);
 
       await expect(executor.execute('plugin.webhook.endpoint.checkCorrespondence', {
@@ -372,7 +396,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       }));
       const executor = createActionExecutor({
         pluginWebhookAction,
-        isActionApprovalRequired: () => false,
+
       } as ActionExecutorDeps);
       const convergeInput = {
         webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
@@ -392,6 +416,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
         authority: 'account_automation',
         actionCaller: pluginCaller,
         signal: controller.signal,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'plugin.webhook.endpoint.convergeTarget': ['plugin'] } }),
       })).resolves.toEqual({
         ok: true,
         result: {
@@ -424,7 +449,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       const pluginWebhookAction = vi.fn(async () => ({}));
       const executor = createActionExecutor({
         pluginWebhookAction,
-        isActionApprovalRequired: () => false,
+
       } as ActionExecutorDeps);
 
       await expect(executor.execute('plugin.webhook.endpoint.convergeTarget', {
@@ -447,7 +472,7 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
         ok: false,
         errorCode: 'invalid_parameters',
         error: 'invalid_parameters',
-        details: { issues: [{ code: 'unrecognized_keys', path: [] }] },
+        details: { issues: [{ code: 'unrecognized_keys', path: [], message: expect.any(String) }] },
       });
       expect(pluginWebhookAction).not.toHaveBeenCalled();
     });

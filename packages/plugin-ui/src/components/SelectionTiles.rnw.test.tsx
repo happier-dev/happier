@@ -7,7 +7,12 @@ import { ItemGroup, SelectionTiles, Text, type SelectionTilesOption } from './in
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { HappierSelectionTiles } from '../presentation/form/SelectionTiles.js';
 import { HappierPageSheet } from '../presentation/layout/PageSection.js';
+import { hitAreaClippingAncestors, readHitAreaReach } from '../presentation/interaction/hitArea.testSupport.js';
 import { HAPPIER_TYPE_SCALE, resolveHappierTypeScale, type HappierTypeRole } from '../presentation/text/typeScale.js';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
+import { HappierUiPaletteProvider } from '../environment/context.js';
+import { resolveHappierUiPalette } from '../environment/hostedRealmPalette.js';
+import { HAPPIER_RADIO_MARK_METRICS } from '../presentation/form/RadioMark.js';
 
 const ACTION_OPTIONS = [
   { id: 'phone', title: 'Add your phone', subtitle: 'Show a QR code', testID: 'action:phone' },
@@ -19,6 +24,15 @@ const TILE_COLORS = {
   previewBackground: 'white', actionBackground: 'white', actionBorderHovered: 'black',
 };
 const SHEET_COLORS = { sheet: 'white', sheetBorder: 'gray', rowDivider: 'gray', groupDivider: 'gray' };
+
+/**
+ * The row hairlines a page sheet draws between its rows: decoration hidden from assistive technology since C77
+ * (23239f43e5a), never a `separator` a row may own. Read by their drawn shape, an empty hidden one-pixel rule.
+ */
+function rowRules(container: HTMLElement): HTMLElement[] {
+  expect(container.querySelector('[role="separator"]')).toBeNull();
+  return [...container.querySelectorAll<HTMLElement>('[aria-hidden="true"]:empty')].filter((node) => getComputedStyle(node).height === '1px');
+}
 
 function measureTiles(container: HTMLElement, width: number) {
   // jsdom has no ResizeObserver. Deliver real RNW layout events to the tile's
@@ -82,6 +96,211 @@ async function pressKey(target: HTMLElement, key: string): Promise<void> {
 }
 
 describe('SelectionTiles', () => {
+  it.each(['light', 'dark'] as const)('draws the chosen card check in the on-ink colour at control glyph size (%s)', (mode) => {
+    const context = createSurfaceContext();
+    const palette = { ...resolveHappierUiPalette(context.theme), switchThumb: mode === 'light' ? '#fbfbfb' : '#1b1a19' };
+    const mount = mountTiles(<HappierUiPaletteProvider palette={palette}>
+      <HappierSelectionTiles variant="card" accessibilityLabel="Amount" options={[{ id: 'ten', title: '$10' }]}
+        value="ten" onChange={() => {}} colors={{ ...TILE_COLORS, tileBackground: '#777777' }}
+        renderText={({ text }) => <span>{text}</span>}
+        renderGlyph={({ glyph, size, color }) => <span data-glyph={glyph.kind} data-size={size} style={{ color }} />} />
+    </HappierUiPaletteProvider>);
+    try {
+      const check = mount.container.querySelector<HTMLElement>('[data-glyph="check"]')!;
+      expect(check).not.toBeNull();
+      expect(check.style.color).toBe(mode === 'light' ? 'rgb(251, 251, 251)' : 'rgb(27, 26, 25)');
+      expect(Number(check.dataset.size)).toBe(HAPPIER_RADIO_MARK_METRICS.size);
+    } finally { mount.unmount(); }
+  });
+  it('keeps a visual tile accessory outside the choice so its operation does not select the theme', async () => {
+    const onChange = vi.fn();
+    const onMenu = vi.fn();
+    const mount = mountTiles(<SelectionTiles variant="visual" accessibilityLabel="Theme" value="linen"
+      onChange={onChange} options={[{ id: 'linen', title: 'Linen', preview: <Text>Linen preview</Text> }]}
+      renderOptionAccessory={({ option, revealed }) => revealed
+        ? <button aria-label={`Manage ${option.title}`} onClick={onMenu}>Manage</button> : null} />);
+    try {
+      const accessory = mount.container.querySelector<HTMLElement>('[aria-label="Manage Linen"]');
+      expect(accessory).not.toBeNull();
+      expect(accessory!.closest('[role="radio"]')).toBeNull();
+      await act(async () => { accessory!.click(); });
+      expect(onMenu).toHaveBeenCalledOnce();
+      expect(onChange).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
+  });
+
+  // QA-LIVE-3 c6: the choice inside the frame is itself hoverable, and React Native Web gives hover to the innermost
+  // hoverable only, so a frame that waits for its own hover never reveals an unselected tile's operations.
+  it('reveals an unselected visual tile accessory when the pointer enters over its choice', async () => {
+    const mount = mountTiles(<SelectionTiles variant="visual" accessibilityLabel="Theme" value="linen" onChange={vi.fn()}
+      options={[
+        { id: 'linen', title: 'Linen', preview: <Text>Linen preview</Text> },
+        { id: 'slate', title: 'Slate', preview: <Text>Slate preview</Text> },
+      ]}
+      renderOptionAccessory={({ option, revealed }) => revealed
+        ? <button aria-label={`Manage ${option.title}`}>Manage</button> : null} />);
+    try {
+      expect(mount.container.querySelector('[aria-label="Manage Slate"]')).toBeNull();
+      const choice = [...mount.container.querySelectorAll<HTMLElement>('[role="radio"]')]
+        .find((node) => node.getAttribute('aria-checked') === 'false');
+      expect(choice).toBeDefined();
+      await act(async () => {
+        for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter']) {
+          const event = new MouseEvent(type, { bubbles: type.endsWith('over'), cancelable: true, relatedTarget: document.body });
+          Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+          choice!.dispatchEvent(event);
+        }
+      });
+      expect(mount.container.querySelector('[aria-label="Manage Slate"]')).not.toBeNull();
+    } finally { mount.unmount(); }
+  });
+
+  it('renders theme card previews above their description and lets a leading option span the grid', () => {
+    const mount = mountTiles(<SelectionTiles accessibilityLabel="Theme" value="linen" onChange={() => undefined}
+      descriptionPlacement="below" maximumColumns={2} testID="themes"
+      options={[
+        { id: 'linen', title: 'Linen', subtitle: 'Warm paper', span: 'row', preview: <Text>Linen preview</Text> },
+        { id: 'ink', title: 'Ink', subtitle: 'Deep night', preview: <Text>Ink preview</Text> },
+        { id: 'mist', title: 'Mist', subtitle: 'Quiet grey', preview: <Text>Mist preview</Text> },
+      ]} />);
+    try {
+      expect(mount.container.textContent).toContain('Linen preview');
+      expect(mount.container.querySelector('[data-testid="themes:linen:description"]')?.textContent).toBe('Warm paper');
+      const leading = mount.container.querySelector<HTMLElement>('[data-testid="themes:linen"]')!;
+      const next = mount.container.querySelector<HTMLElement>('[data-testid="themes:ink"]')!;
+      for (let node = leading.parentElement; node && node !== mount.container; node = node.parentElement) {
+        const handler = Reflect.get(node, '__reactLayoutHandler');
+        if (typeof handler === 'function') act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 300 } } }));
+      }
+      expect(getComputedStyle(leading.parentElement!).width).toBe('100%');
+      expect(getComputedStyle(leading).width).toBe('100%');
+      expect(getComputedStyle(next).width).toBe('295px');
+    } finally { mount.unmount(); }
+  });
+
+  it('draws a page-scrolled visual picker only near the page window, keeping the chosen tile', async () => {
+    // A theme library scales with the person's data: its tiles window like the page Collection's (finding 4 + G13).
+    const listeners = new Set<() => void>();
+    let window = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => window,
+      subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      measureSpan: async () => ({ top: 0 }),
+    };
+    const options = Array.from({ length: 200 }, (_, index) => ({ id: `theme-${index}`, title: `Theme ${index}`, preview: <Text>{`Preview ${index}`}</Text> }));
+    const mount = mountTiles(<PluginUiScrollActivityProvider tracker={tracker}>
+      <SelectionTiles variant="visual" tileSizing="fill" scroll="page" maximumColumns={4} previewAspectRatio={1.6}
+        accessibilityLabel="Light mode" value="theme-150" onChange={() => undefined} options={options} />
+    </PluginUiScrollActivityProvider>);
+    try {
+      const drawn = () => radios(mount.container).map((radio) => radio.getAttribute('aria-label'));
+      await act(async () => {});
+      expect(drawn().length).toBeGreaterThan(0);
+      expect(drawn().length).toBeLessThan(40);
+      expect(drawn()).toContain('Theme 0');
+      // The chosen tile is the group's tab stop: it stays drawn wherever it is.
+      expect(drawn()).toContain('Theme 150');
+      window = { top: 2_000, bottom: 2_400 };
+      await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(drawn()).not.toContain('Theme 0');
+      // Lines further down the page take the window's place; the chosen line (148–151) stays besides them.
+      expect(drawn().some((name) => !['Theme 148', 'Theme 149', 'Theme 150', 'Theme 151'].includes(name ?? ''))).toBe(true);
+      expect(drawn().length).toBeLessThan(40);
+    } finally { mount.unmount(); }
+  });
+
+  it.each(['card', 'visual'] as const)('moves keyboard focus to a newly drawn distant %s choice', async (variant) => {
+    const pageWindow = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => pageWindow,
+      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+    };
+    const options = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Choice ${index}` }));
+    let commitSelection: (next: string | null) => void = () => {};
+    let deferSelection = false;
+    let requested: string | null = null;
+    function ControlledChoices() {
+      const [value, setValue] = useState<string | null>('c0');
+      commitSelection = setValue;
+      return <PluginUiScrollActivityProvider tracker={tracker}>
+        <HappierSelectionTiles variant={variant} scroll="page" maximumColumns={1} accessibilityLabel="Options"
+          testIdPrefix="focus" value={value} onChange={(next) => {
+            if (deferSelection) requested = next;
+            else setValue(next);
+          }} options={options} colors={TILE_COLORS}
+          renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
+      </PluginUiScrollActivityProvider>;
+    }
+    const mount = mountThroughReactNativeWeb(<ControlledChoices />);
+    try {
+      const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+      const layout = Reflect.get(group, '__reactLayoutHandler');
+      await act(async () => { layout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 400 } } }); });
+      const first = mount.container.querySelector<HTMLElement>('[data-testid="focus:c0"]')!;
+      expect(mount.container.querySelector('[data-testid="focus:c199"]')).toBeNull();
+      await act(async () => { first.focus(); });
+      await pressKey(first, 'End');
+      const last = mount.container.querySelector<HTMLElement>('[data-testid="focus:c199"]')!;
+      expect(last.getAttribute('aria-checked')).toBe('true');
+      expect(document.activeElement).toBe(last);
+      await pressKey(last, 'Home');
+      expect(document.activeElement).toBe(first);
+      // A caller may settle its selection after the keyboard event has returned.
+      deferSelection = true;
+      await pressKey(first, 'End');
+      expect(mount.container.querySelector('[data-testid="focus:c199"]')).toBeNull();
+      await act(async () => { commitSelection(requested); });
+      expect(document.activeElement).toBe(mount.container.querySelector('[data-testid="focus:c199"]'));
+      // An unrelated controlled value change is never an instruction to move focus.
+      await act(async () => { commitSelection('c100'); });
+      expect(document.activeElement).not.toBe(mount.container.querySelector('[data-testid="focus:c100"]'));
+    } finally { mount.unmount(); }
+  });
+
+  // DESIGN-ACCEPT-2 M1: Deploy → Where's "More platforms" opens Plugins, yet drew as a radio tile with an empty circle. A
+  // tile that does something is a button among the choices: no selection mark, a dashed edge, never chosen, and the
+  // radio group's arrows pass it by.
+  it('draws an action tile among the choices as a button the selection and arrow keys never reach', async () => {
+    const onChange = vi.fn();
+    const openPlugins = vi.fn();
+    const mount = mountTiles(<HappierSelectionTiles variant="card" accessibilityLabel="Where" value="b" onChange={onChange}
+      colors={TILE_COLORS} testIdPrefix="where" renderText={({ text }) => <span>{text}</span>}
+      renderGlyph={({ glyph }) => <span data-testid={`glyph:${glyph.kind}`} />}
+      options={[{ id: 'a', title: 'On a Machine' }, { id: 'b', title: 'Cloudflare Pages' },
+        { id: 'more', title: 'More platforms', action: openPlugins }]} />);
+    try {
+      const more = mount.container.querySelector<HTMLElement>('[data-testid="where:more"]')!;
+      expect(more.getAttribute('role')).toBe('button');
+      expect(more.hasAttribute('aria-checked')).toBe(false);
+      // The radio group holds only the choices.
+      expect(radios(mount.container).map((radio) => radio.textContent)).toEqual(['On a Machine', 'Cloudflare Pages']);
+      await act(async () => { more.click(); });
+      expect(openPlugins).toHaveBeenCalledTimes(1);
+      expect(onChange).not.toHaveBeenCalled();
+      // From the last choice the arrow wraps to the first, past the action.
+      await pressKey(radios(mount.container)[1]!, 'ArrowRight');
+      expect(onChange).toHaveBeenLastCalledWith('a');
+    } finally { mount.unmount(); }
+  });
+
+  it('marks a picture card by its outline alone and says its status where the check stood', () => {
+    // Theme slots (lab A1, finding 4): the ring alone marks the chosen slot; "Showing now" is a quiet fact of the card.
+    const mount = mountTiles(<HappierSelectionTiles variant="card" selectionMark="outline" density="compact" accessibilityLabel="Modes"
+      value="light" onChange={() => undefined} colors={TILE_COLORS} testIdPrefix="slot"
+      renderText={({ text }) => <span>{text}</span>}
+      renderGlyph={({ glyph }) => <span data-testid={`glyph:${glyph.kind}`} />}
+      options={[{ id: 'light', title: 'Paper', subtitle: 'Light mode', status: 'Showing now', preview: <Text>Light preview</Text> },
+        { id: 'dark', title: 'Ink', subtitle: 'Dark mode', preview: <Text>Dark preview</Text> }]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="glyph:check"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="slot:light"]')?.textContent).toContain('Showing now');
+      expect(mount.container.querySelector('[data-testid="slot:light"]')?.getAttribute('aria-label')).toBe('Paper, Light mode, Showing now');
+      expect(mount.container.querySelector('[data-testid="slot:dark"]')?.textContent).not.toContain('Showing now');
+    } finally { mount.unmount(); }
+  });
+
   it('hides visual captions without losing accessible names or keyboard selection', async () => {
     const onChange = vi.fn();
     const mount = mountTiles(<SelectionTiles variant="visual" tileSizing="fill" labels="hidden"
@@ -103,7 +322,7 @@ describe('SelectionTiles', () => {
           onPress={onPress} colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
       </HappierPageSheet>,
     );
-    const separators = () => mount.container.querySelectorAll('[role="separator"]');
+    const separators = () => rowRules(mount.container);
     try {
       expect(separators()).toHaveLength(0);
       measureTiles(mount.container, 358);
@@ -114,12 +333,39 @@ describe('SelectionTiles', () => {
       expect(home.getAttribute('role')).toBe('button');
       expect(home.getAttribute('aria-label')).toBe('Add another Home, Scan a QR code');
       expect(scan.getAttribute('aria-disabled')).toBe('true');
+      // C77 (phone Machines, 11-17): the option's button is the item; the row anatomy it draws is not a list item
+      // with no list (axe aria-required-parent).
+      expect(home.querySelector('[role="listitem"]')).toBeNull();
       await act(async () => { home.click(); scan.click(); });
       expect(onPress.mock.calls).toEqual([['home']]);
       measureTiles(mount.container, 704);
       expect(separators()).toHaveLength(0);
       measureTiles(mount.container, 358);
       expect(separators()).toHaveLength(2);
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps each action option one control across the card/row change, so focus stays on it', () => {
+    const mount = mountTiles(
+      <HappierPageSheet surface="none" colors={SHEET_COLORS}>
+        <HappierSelectionTiles variant="action" accessibilityLabel="Devices" options={ACTION_OPTIONS}
+          onPress={() => undefined} colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
+      </HappierPageSheet>,
+    );
+    const option = () => mount.container.querySelector<HTMLElement>('[data-testid="action:home"]')!;
+    const separators = () => rowRules(mount.container);
+    try {
+      measureTiles(mount.container, 704);
+      const control = option();
+      act(() => control.focus());
+      expect(document.activeElement).toBe(control);
+      for (const width of [358, 704, 358]) {
+        measureTiles(mount.container, width);
+        // Rows when narrow, cards when wide: the anatomy changes, the control does not.
+        expect(separators()).toHaveLength(width < 400 ? 2 : 0);
+        expect(option()).toBe(control);
+        expect(document.activeElement).toBe(control);
+      }
     } finally { mount.unmount(); }
   });
 
@@ -132,10 +378,25 @@ describe('SelectionTiles', () => {
     );
     try {
       measureTiles(mount.container, 358);
-      expect(mount.container.querySelectorAll('[role="separator"]')).toHaveLength(2);
+      expect(rowRules(mount.container)).toHaveLength(2);
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="action:phone"]')!.click(); });
       expect(onPress).toHaveBeenCalledWith('phone');
       expect(mount.container.querySelector('[role="radio"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
+  it('reserves the measured grid before its first layout, so a lone last tile never spans the row', () => {
+    const options = [...ACTION_OPTIONS, { id: 'lima', title: 'Lima', subtitle: 'A light Linux VM', testID: 'action:lima' }];
+    const mount = mountTiles(<HappierSelectionTiles variant="action" accessibilityLabel="Local" options={options}
+      onPress={() => {}} colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null}
+      renderOptionFooter={({ option }) => <Text>{`${option.id} checking`}</Text>} />);
+    try {
+      // Before any layout event: every tile, the wrapped fourth included, is held to one of three columns.
+      for (const id of ['phone', 'lima']) {
+        const tile = mount.container.querySelector<HTMLElement>(`[data-testid="action:${id}"]`)!;
+        expect(getComputedStyle(tile).maxWidth).toBe(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="action:phone"]')!).maxWidth);
+        expect(getComputedStyle(tile).maxWidth).not.toBe('');
+      }
     } finally { mount.unmount(); }
   });
 
@@ -148,7 +409,7 @@ describe('SelectionTiles', () => {
       ? <HappierPageSheet surface="none" colors={SHEET_COLORS}>{tiles}</HappierPageSheet> : tiles);
     try {
       measureTiles(mount.container, 358);
-      expect(mount.container.querySelectorAll('[role="separator"]')).toHaveLength(0);
+      expect(rowRules(mount.container)).toHaveLength(0);
       if (context === 'footer') {
         expect(mount.container.textContent).toContain('home status');
         expect(mount.container.querySelector('[data-testid="action:home"]')?.getAttribute('role')).toBe('group');
@@ -173,6 +434,13 @@ describe('SelectionTiles', () => {
     const grid = mount.container.querySelector<HTMLElement>('[data-testid="layout:grid"]')!;
     expect(list.querySelector('[data-testid="preview:list"]')?.textContent).toBe('list preview');
     expect(grid.querySelector('[data-testid="preview:grid"]')?.textContent).toBe('grid preview');
+    const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+    const onLayout = Reflect.get(group, '__reactLayoutHandler');
+    for (const width of [900, 390]) {
+      act(() => onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 300 } } }));
+      expect(getComputedStyle(list.parentElement!).width).toBe('100%');
+      expect(getComputedStyle(list).width).toBe('100%');
+    }
     expect(list.textContent).toContain('List');
     expect(grid.getAttribute('aria-checked')).toBe('true');
     await pressKey(grid, 'ArrowUp');
@@ -182,6 +450,21 @@ describe('SelectionTiles', () => {
     expect(document.activeElement).toBe(list);
     mount.unmount();
   });
+  it('lets a finger reach a one-line compact tile past its drawn edge (the tile frame never clips it)', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
+    const mount = mountTiles(<SelectionTiles density="compact" minimumColumns={2} maximumColumns={2} accessibilityLabel="Scope" testID="scope"
+      options={[{ id: 'mine', title: 'Mine' }, { id: 'team', title: 'Team' }]} value="mine" onChange={() => undefined} />);
+    try {
+      const tile = mount.container.querySelector<HTMLElement>('[data-testid="scope:mine"]')!;
+      // Drawn at the field height; the hit area reaches up and down to the finger target.
+      expect(readHitAreaReach(tile)?.top).toBeGreaterThan(0);
+      expect(hitAreaClippingAncestors(tile, mount.container)).toEqual([]);
+    } finally {
+      mount.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('presents author-supplied bare marks, badges and current option footers without losing choice semantics', async () => {
     const onChange = vi.fn();
     const mount = mountTiles(<SelectionTiles
@@ -216,6 +499,127 @@ describe('SelectionTiles', () => {
     expect(Number.parseFloat(basis) * 3).toBeGreaterThanOrEqual(100);
     await pressKey(radios(mount.container)[1]!, 'ArrowDown');
     expect(onChange).toHaveBeenLastCalledWith('cozy');
+    mount.unmount();
+  });
+  it('lays a phone option row out as its square preview, its text, then its own operation at the row end', async () => {
+    // Themes B3P: one option per line, a 96 square miniature, name and description, then Try outside the choice.
+    const onChange = vi.fn();
+    const onTry = vi.fn();
+    const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
+      density="compact" maximumColumns={1} previewWidth={96} previewAspectRatio={1} footerPlacement="trailing"
+      selectionMark="outline" accessibilityLabel="Options" testIdPrefix="opt" value="b" onChange={onChange}
+      options={[{ id: 'a', title: 'Notebook', subtitle: 'Cream page', preview: <span data-testid="pv:a" /> },
+        { id: 'b', title: 'Linen', subtitle: 'Sage', preview: <span data-testid="pv:b" /> }]}
+      renderOptionFooter={({ option }) => <button data-testid={`try:${option.id}`} onClick={() => onTry(option.id)}>Try</button>}
+      colors={TILE_COLORS}
+      renderText={({ text }) => <span>{text}</span>}
+      renderGlyph={() => null}
+    />);
+    try {
+      const row = mount.container.querySelector<HTMLElement>('[data-testid="opt:a"]')!;
+      const frame = mount.container.querySelector<HTMLElement>('[data-testid="pv:a"]')!.parentElement!;
+      expect([getComputedStyle(frame).width, getComputedStyle(frame).height]).toEqual(['96px', '96px']);
+      const tryButton = mount.container.querySelector<HTMLElement>('[data-testid="try:a"]')!;
+      expect(row.contains(tryButton)).toBe(false);
+      const tile = row.parentElement!;
+      expect(getComputedStyle(tile).flexDirection).toBe('row');
+      expect(tile.lastElementChild!.contains(tryButton)).toBe(true);
+      await act(async () => { tryButton.click(); });
+      expect(onTry).toHaveBeenCalledWith('a');
+      expect(onChange).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps a single choice\'s mark at the card\'s top end with its operation under it; the mark chooses, the operation does not', async () => {
+    // Owner 2026-11-20 (Which Home): the "…" of a saved Home pushed the check to the middle of the card.
+    const onChange = vi.fn();
+    const onMenu = vi.fn();
+    const address = 'https://leeroy-mbp.tailfce179.ts.net:8443';
+    const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
+      density="compact" maximumColumns={2} footerPlacement="trailing" accessibilityLabel="Homes" testIdPrefix="home" value="b" onChange={onChange}
+      options={[{ id: 'a', title: 'This Home', subtitle: address, subtitleTruncation: 'middle' }, { id: 'b', title: 'Happier Cloud', subtitle: 'Find your Homes' }]}
+      renderOptionFooter={({ option }) => option.id === 'a' ? <button data-testid="menu:a" onClick={() => onMenu(option.id)}>…</button> : null}
+      colors={TILE_COLORS}
+      renderText={({ text }) => <span>{text}</span>}
+      renderGlyph={() => null}
+    />);
+    try {
+      const choice = mount.container.querySelector<HTMLElement>('[data-testid="home:a"]')!;
+      const menu = mount.container.querySelector<HTMLElement>('[data-testid="menu:a"]')!;
+      expect(choice.contains(menu)).toBe(false);
+      // The card's end column: the mark first (top), the operation after it (foot).
+      const column = choice.parentElement!.lastElementChild as HTMLElement;
+      expect(column.contains(menu)).toBe(true);
+      const mark = column.firstElementChild as HTMLElement;
+      expect(mark.contains(menu)).toBe(false);
+      await act(async () => { menu.click(); });
+      expect(onMenu).toHaveBeenCalledWith('a');
+      expect(onChange).not.toHaveBeenCalled();
+      await act(async () => { mark.click(); });
+      expect(onChange).toHaveBeenLastCalledWith('a');
+      // The address stays one line that gives up its middle; the choice still names all of it.
+      expect(choice.getAttribute('aria-label')).toContain(address);
+      expect(choice.textContent).toContain(address);
+      expect([...choice.querySelectorAll('span')].filter((span) => address.includes(span.textContent ?? '') && span.textContent !== address)).toHaveLength(2);
+    } finally { mount.unmount(); }
+  });
+
+  it('spaces card tiles by their named gap role, regular unless a group asks for tight', () => {
+    // Themes B3P: phone option rows stand 8 apart; every other card group keeps the regular 10.
+    const gapOf = (tileGap?: 'regular' | 'tight') => {
+      const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
+        accessibilityLabel="Options" value="a" onChange={() => {}} {...(tileGap ? { tileGap } : {})}
+        options={[{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]}
+        colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null}
+      />);
+      try { const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!; return group.style.gap || getComputedStyle(group).gap; } finally { mount.unmount(); }
+    };
+    expect(gapOf()).toBe('10px');
+    expect(gapOf('regular')).toBe('10px');
+    expect(gapOf('tight')).toBe('8px');
+  });
+
+  it('draws a page-scrolled card group only near the page window, keeping the chosen card', async () => {
+    const options = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Choice ${index}`, subtitle: 'Proposal' }));
+    const pageWindow = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => pageWindow,
+      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+    };
+    const mount = mountThroughReactNativeWeb(<PluginUiScrollActivityProvider tracker={tracker}>
+      <HappierSelectionTiles scroll="page" maximumColumns={1} accessibilityLabel="Options" testIdPrefix="opt" value="c150" onChange={() => {}}
+        options={options} colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
+    </PluginUiScrollActivityProvider>);
+    try {
+      const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+      const handler = Reflect.get(group, '__reactLayoutHandler');
+      await act(async () => { handler({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 400 } } }); });
+      const drawn = radios(mount.container);
+      expect(drawn.length).toBeGreaterThan(0);
+      expect(drawn.length).toBeLessThan(200);
+      expect(mount.container.querySelector('[data-testid="opt:c150"]')?.getAttribute('aria-checked')).toBe('true');
+    } finally { mount.unmount(); }
+  });
+
+  it('drops picture columns before a filling tile would fall under its minimum width', async () => {
+    // A theme listing's faces in a 420 px pane (Themes C2): two large previews per row, never four thumbnails.
+    const options = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ id, title: id.toUpperCase() }));
+    const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
+      variant="visual" tileSizing="fill" maximumColumns={4} minimumTileWidth={160}
+      accessibilityLabel="Faces" options={options} value="a" onChange={() => {}}
+      colors={TILE_COLORS}
+      renderText={({ text }) => <span>{text}</span>}
+      renderGlyph={() => null}
+    />);
+    const grid = radios(mount.container)[0]!.parentElement!;
+    const handler = Reflect.get(grid, '__reactLayoutHandler');
+    const widths = () => radios(mount.container).map((tile) => Number.parseFloat(tile.style.width));
+    act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 372, height: 400 } } }));
+    expect(widths()).toEqual(Array(6).fill((372 - 10) / 2));
+    // A wide row still stops at the requested maximum.
+    act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 400 } } }));
+    expect(widths()).toEqual(Array(6).fill((900 - 30) / 4));
     mount.unmount();
   });
   it('keeps every wrapped row of natural-size visual tiles at one width, so a short last row lines up', async () => {

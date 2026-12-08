@@ -1,0 +1,1514 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
+import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
+import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
+import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
+import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
+import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
+
+const self = fileURLToPath(import.meta.url);
+const tooling = new URL('../../', import.meta.url);
+const ENTRY_LOAD_ADMISSION_CLASS = 'gate-entry-loads';
+const ENTRY_LOAD_RESULT = 'HAPPIER_COMMIT_ENTRY_LOAD_RESULT ';
+export const ROLLING_ENTRY_LOAD_RESULT = 'HAPPIER_ROLLING_ENTRY_LOAD_RESULT ';
+export function reportRollingEntryLoadDiskRefusal(error) {
+  if (error?.code !== COMMIT_GATE_DISK_LOW) return false;
+  console.log(ROLLING_ENTRY_LOAD_RESULT + JSON.stringify({ admissionBlocked: error.message }));
+  return true;
+}
+
+const ENTRY_LOAD_OOM = 'HAPPIER_COMMIT_ENTRY_LOAD_OOM ';
+const ENTRY_ACTIVE = 'ENTRY_ACTIVE ';
+// Twice the 2.672 GiB process-tree RSS peak on 2f4434a5bc0, rounded up
+// to a GiB. The cap also accounts for reclaimable cache and kernel memory.
+const ENTRY_LOAD_MEMORY_CAP_BYTES = 6 * 1024 ** 3;
+const ENTRY_GRAPHS_PATH = 'apps/stack/scripts/perf/entry-graphs.mjs';
+const ENTRY_LOAD_PATH = 'apps/stack/scripts/perf/entry-load.mjs';
+const ACTION_DTO_GRAPH = 'plugin-sdk-action-type-map';
+const CLI_GRAPH = 'cli';
+const DAEMON_GRAPH = 'daemon';
+const DAEMON_ENTRY = 'apps/cli/src/daemon/startDaemon.ts';
+const REQUIRED_RUNTIME_GRAPHS = new Set([CLI_GRAPH, DAEMON_GRAPH]);
+const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
+const GENERATED = 'apps/server/generated';
+// Route composition of the tree's server (P03 ORCH 2026-11-18): the entry graphs stop at the server's import probe,
+// so an Action a route names but the packet's Protocol lacks (1f986f64d8a: review.get) passed them. This graph
+// composes the server's routes on a bare app (no database, no listener) through the server's own registration
+// entry, and runs only for packets that touch Protocol Action specs or server sources.
+const SERVER_ROUTES_GRAPH = 'server-routes';
+const SERVER_ROUTES_ENTRY = 'apps/server/sources/app/api/api.ts';
+const SERVER_ROUTES_INPUT = /^packages\/protocol\/src\/actions\/|^apps\/server\/sources\//;
+const GENERATOR_INPUTS = ['apps/server/prisma/schema.prisma', 'apps/server/prisma/sqlite/schema.prisma',
+  'apps/server/prisma/mysql/schema.prisma', 'apps/server/scripts/generateClients.ts'];
+// Root-level paths a source graph can load (scripts, configs, manifests, the lockfile, patches).
+const COMMIT_ROOT_RUNTIME_INPUT = /^(?:package\.json$|pnpm-(?:lock|workspace)\.yaml$|\.npmrc$|tsconfig[^/]*\.json$|\.github\/feature-policy\/|patches\/)/u;
+const ROOT_RUNTIME_INPUT = /(\.[cm]?[jt]sx?|\.json|\.ya?ml)$|^patches\//;
+// The entry-load harness and the process probe it runs every graph through.
+const HARNESS = /^apps\/stack\/scripts\/(perf|utils\/proc)\//;
+// Extracted trees and derived server clients share one filesystem so a derivation is renamed, never copied.
+const defaultRoot = () => join(process.env.P03_COMMIT_TREE_HOST_TMP || tmpdir(), 'happier-commit-tree');
+
+function gitAt(repo) {
+  return (args, input) => execFileSync('git', args, { cwd: repo, input, maxBuffer: 2 ** 31, stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+/** Workspace packages of a tree, from its Git objects: `{ name -> { root, manifest } }`. */
+function treeWorkspacePackages(git, tree) {
+  const treeFiles = git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
+  const patterns = treeFiles.includes('pnpm-workspace.yaml')
+    ? parsePnpmWorkspacePackages(git(['show', `${tree}:pnpm-workspace.yaml`]).toString())
+    : ['apps/*', 'packages/*', 'packages/plugins/*'];
+  const manifests = treeFiles.filter(path => path.endsWith('/package.json')
+    && patterns.some(pattern => !pattern.startsWith('!') && posix.matchesGlob(posix.dirname(path), pattern))
+    && !patterns.some(pattern => pattern.startsWith('!') && posix.matchesGlob(posix.dirname(path), pattern.slice(1))));
+  const packages = new Map();
+  if (!manifests.length) return packages;
+  const out = git(['cat-file', '--batch'], `${manifests.map(path => `${tree}:${path}`).join('\n')}\n`);
+  let pos = 0;
+  for (const path of manifests) {
+    const nl = out.indexOf(10, pos);
+    const size = Number(out.subarray(pos, nl).toString().split(' ')[2]);
+    const bytes = out.subarray(nl + 1, nl + 1 + size);
+    pos = nl + 1 + size + 1;
+    try {
+      const manifest = JSON.parse(bytes.toString());
+      if (typeof manifest.name === 'string') packages.set(manifest.name, { root: dirname(path), manifest });
+    } catch { /* An unparsable manifest owns no graph; the manifest gate judges it. */ }
+  }
+  return packages;
+}
+
+export function readCommitTreeWorkspacePackages(repo, tree) {
+  return treeWorkspacePackages(gitAt(repo), tree);
+}
+
+const BUNDLED_PLUGIN_COMPILER_INPUT = /^packages\/(?:plugin-sdk|protocol)\//u;
+const COMPILER_TEST_OR_DOCS = /(?:^|\/)(?:docs|tests?|__tests__|__fixtures__)(?:\/|$)/u;
+
+function isPluginCompilerInput(path) {
+  return !TEST_FILE_RE.test(path) && !COMPILER_TEST_OR_DOCS.test(path) && /\.(?:[cm]?[jt]sx?|json)$/u.test(path);
+}
+
+export function touchesBundledPluginCompilerInputs(paths) {
+  return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path) && isPluginCompilerInput(path));
+}
+
+function bundledPluginWorkspaceNames(packages) {
+  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
+  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
+  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
+    .map(([name]) => name);
+}
+
+export function bundledPluginCompilerRoots(repo, tree) {
+  const packages = readCommitTreeWorkspacePackages(repo, tree);
+  return bundledPluginWorkspaceNames(packages).map(name => packages.get(name).root);
+}
+
+export function affectsBundledPluginCompile({ repo, tree, paths }) {
+  if (paths.some(({ path }) => /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|\.npmrc|\.pnpmfile\.cjs|tsconfig[^/]*\.json|apps\/cli\/package\.json)$|^(?:patches|\.github\/feature-policy)\//u.test(path))) return true;
+  const compilerPaths = paths.map(({ path }) => path).filter(isPluginCompilerInput);
+  if (!compilerPaths.length) return false;
+  const packages = readCommitTreeWorkspacePackages(repo, tree);
+  const known = bundledPluginWorkspaceNames(packages);
+  const workspaces = [...workspaceSourcePackageClosure(packages, known)].map(name => packages.get(name).root);
+  return compilerPaths.some(path => BUNDLED_PLUGIN_COMPILER_INPUT.test(path)
+    || workspaces.some(root => path.startsWith(root + '/')));
+}
+
+/** The commit gate loads affected runtime entry points. Reports can include the full harness. */
+export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'report', fullCommitScope = false }) {
+  const git = gitAt(repo);
+  const hasPath = (revision, path) => git(['ls-tree', '--name-only', revision, '--', path]).length > 0;
+  const hasRegistry = revision => hasPath(revision, ENTRY_GRAPHS_PATH);
+  if (!hasRegistry(tree)) {
+    if (hasRegistry(base)) throw new Error(`candidate removed the entry graph registry at ${ENTRY_GRAPHS_PATH}`);
+    if (hasPath(tree, 'apps/cli/package.json')) throw new Error('candidate is missing the required CLI entry graph');
+    return { graphs: [], selected: [], changed: [] };
+  }
+  const source = git(['show', `${tree}:${ENTRY_GRAPHS_PATH}`]);
+  const { ENTRY_GRAPHS: graphs } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+  if (!Array.isArray(graphs) || !graphs.length || graphs.some(graph => !graph?.id || !graph?.entry)
+    || new Set(graphs.map(graph => graph.id)).size !== graphs.length) {
+    throw new Error(`invalid entry graph registry at ${ENTRY_GRAPHS_PATH}`);
+  }
+  if (!graphs.some(graph => graph.id === CLI_GRAPH) && hasPath(tree, 'apps/cli/package.json')) {
+    throw new Error('candidate is missing the required CLI entry graph');
+  }
+  if (!graphs.some(graph => graph.id === DAEMON_GRAPH) && hasPath(tree, DAEMON_ENTRY)) {
+    throw new Error('candidate is missing the required daemon entry graph');
+  }
+  const pathsBetween = (from, to) => git(['diff', '--no-renames', '--name-only', '-z', from, to]).toString().split('\0').filter(Boolean);
+  const changed = pathsBetween(base, tree);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const reaches = (paths, packages, rootInput) => {
+    const roots = [...packages].map(([name, { root }]) => [name, root]).sort((a, b) => b[1].length - a[1].length);
+    const ownerOf = path => roots.find(([, root]) => path.startsWith(`${root}/`))?.[0] ?? null;
+    const owners = new Set();
+    for (const path of paths) {
+      const owner = ownerOf(path);
+      if (HARNESS.test(path) || (!owner && rootInput.test(path))) return () => true;
+      if (owner) owners.add(owner);
+    }
+    return entry => {
+      const owner = ownerOf(entry);
+      if (!owner) return owners.size > 0;
+      const closure = workspaceSourcePackageClosure(packages, [owner]);
+      return [...owners].some(name => closure.has(name));
+    };
+  };
+
+  let routes = false;
+  try { git(['cat-file', '-e', `${tree}:${SERVER_ROUTES_ENTRY}`]); routes = true; } catch { /* no server in this tree */ }
+  const entries = routes ? [...graphs, { id: SERVER_ROUTES_GRAPH, entry: SERVER_ROUTES_ENTRY }] : graphs;
+  const inputs = phase === 'commit' ? changed.filter(path => !TEST_OR_DOC.test(path) || HARNESS.test(path)) : changed;
+  if (!inputs.length && !fullCommitScope) {
+    return { graphs: entries.map(graph => graph.id), changed,
+      selected: phase === 'deferred' && entries.some(graph => graph.id === ACTION_DTO_GRAPH) ? [ACTION_DTO_GRAPH] : [] };
+  }
+  const rootInput = phase === 'commit' ? COMMIT_ROOT_RUNTIME_INPUT : ROOT_RUNTIME_INPUT;
+  const candidatePackages = treeWorkspacePackages(git, tree);
+  const basePackages = phase === 'commit' ? treeWorkspacePackages(git, base) : null;
+  const candidateReaches = reaches(inputs, candidatePackages, rootInput);
+  const baseReaches = basePackages ? reaches(inputs, basePackages, rootInput) : () => false;
+  const reachesWorkspaceInputs = (packages, workspaceRoots) => {
+    const roots = [...packages].filter(([, { root }]) => workspaceRoots.test(root)).map(([name]) => name);
+    return [...workspaceSourcePackageClosure(packages, roots)]
+      .some(name => inputs.some(path => path.startsWith(`${packages.get(name).root}/`)));
+  };
+  const checkRoutes = routes && (fullCommitScope || inputs.some(path => SERVER_ROUTES_INPUT.test(path)));
+  const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, commitInputs }) => {
+    if (id === ACTION_DTO_GRAPH) return phase === 'deferred';
+    if (commitInputs && phase === 'deferred') return false;
+    if (commitInputs && phase === 'commit') {
+      return fullCommitScope || inputs.some(path => commitInputs.paths.some(pattern => pattern.test(path)))
+        || reachesWorkspaceInputs(candidatePackages, commitInputs.workspaceRoots)
+        || reachesWorkspaceInputs(basePackages, commitInputs.workspaceRoots);
+    }
+    const broad = args || testFiles || preparationComponent || id === 'sdk-browser' || id === 'daemon-entry-preparation';
+    if (phase === 'commit' && broad || phase === 'deferred' && !broad) return false;
+    if (phase === 'report' && id === CLI_GRAPH) return changed.length > 0;
+    // Route composition includes the server startup probe in the same process.
+    if (phase === 'commit' && id === 'server' && checkRoutes) return false;
+    if (id === SERVER_ROUTES_GRAPH) return checkRoutes;
+    return fullCommitScope || candidateReaches(entry) || baseReaches(entry);
+  });
+  return { graphs: entries.map(graph => graph.id), selected: selected.map(graph => graph.id), changed };
+}
+
+async function pruneGenerated(dir, keep) {
+  const entries = await readdir(dir).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+  const dated = await Promise.all(entries.filter(name => /^[a-f0-9]{64}$/.test(name))
+    .map(async name => ({ name, at: (await stat(join(dir, name))).mtimeMs })));
+  for (const { name } of dated.sort((a, b) => b.at - a.at).slice(keep)) await rm(join(dir, name), { recursive: true, force: true });
+}
+
+/**
+ * Server clients derived for a tree, reused across trees with the same generator inputs. The shared
+ * checkout's clients follow its (possibly uncommitted) schema, so a tree never borrows them.
+ */
+async function prepareGeneratedInputs({ git, tree, dir, installDir, root, env, signal }) {
+  const blobs = GENERATOR_INPUTS.map(path => { try { return git(['rev-parse', `${tree}:${path}`]).toString().trim(); } catch { return null; } });
+  let prisma = null;
+  try { prisma = realpathSync(dirname(createRequire(join(installDir, 'apps/server/package.json')).resolve('@prisma/client/package.json'))); } catch { /* no server */ }
+  const key = createHash('sha256').update(JSON.stringify([blobs, prisma])).digest('hex');
+  const cacheDir = join(root, 'generated');
+  const cached = join(cacheDir, key);
+  const tracked = git(['ls-tree', '--name-only', tree, '--', GENERATED]).toString().trim() !== '';
+  // A hardlink clone, never a symlink: the clients resolve their runtime packages from their real path,
+  // which must stay inside the tree. Entry loads only read them; a matching stamp makes derivation a no-op.
+  const { cloneTree } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
+  if (!tracked && existsSync(cached)) await cloneTree(cached, join(dir, GENERATED));
+  await deriveTreeGeneratedInputs({ dir, installDir, env, signal });
+  const own = join(dir, GENERATED);
+  if (!tracked && !existsSync(cached) && (await lstat(own).catch(() => null))?.isDirectory()) {
+    await mkdir(cacheDir, { recursive: true });
+    const staging = `${cached}.tmp-${process.pid}`;
+    try { await rename(own, staging); }
+    catch (error) {
+      if (error.code === 'EXDEV') return key; // The disposable tree is on its own filesystem.
+      throw error;
+    }
+    await rename(staging, cached).catch(async error => {
+      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+      await rm(staging, { recursive: true, force: true });
+    });
+    await cloneTree(cached, own);
+    await pruneGenerated(cacheDir, 3);
+  }
+  return key;
+}
+
+function childCpuMs() {
+  // Linux: cutime + cstime of waited-for children, in clock ticks (100 Hz).
+  try {
+    const fields = readFileSync('/proc/self/stat', 'utf8').split(') ')[1].split(' ');
+    return (Number(fields[13]) + Number(fields[14])) * 10;
+  } catch { return null; }
+}
+
+async function installedInputIdentity(installDir, env, signal) {
+  const { readDependencyPublicationState, withDependencyConsumption } =
+    await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
+  try {
+    return await withDependencyConsumption({ installDir, env, signal, wait: false }, async () => {
+      const state = await readDependencyPublicationState({ installDir, env });
+      return state.identity && !state.writerActive && state.generation === state.completedGeneration
+        ? JSON.stringify([realpathSync(installDir), state.identity, state.generation]) : null;
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    return null;
+  }
+}
+
+function verifiedGraphCacheDirectory(root, ...scope) {
+  const cacheDir = join(root, 'verified-entry-graphs', ...scope);
+  try {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    const directory = lstatSync(cacheDir);
+    if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o077)) return null;
+    return cacheDir;
+  } catch (error) {
+    console.error(`entry-load verdict cache unavailable (${error.code ?? error.name})`);
+    return null;
+  }
+}
+
+async function verifiedGraphInputs({ repo, tree, installDir, root, selected, env, signal, environment = commitEntryLoadEnvironmentKey(env) }) {
+  const installed = await installedInputIdentity(installDir, env, signal);
+  if (!installed) return null;
+  const cacheDir = verifiedGraphCacheDirectory(root);
+  if (!cacheDir) return null;
+  const git = gitAt(repo);
+  const registry = git(['show', `${tree}:${ENTRY_GRAPHS_PATH}`]);
+  const { ENTRY_GRAPHS: graphs } = await import(`data:text/javascript;base64,${registry.toString('base64')}`);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const packages = treeWorkspacePackages(git, tree);
+  const owners = [...packages].sort(([, a], [, b]) => b.root.length - a.root.length);
+  const ownerOf = path => owners.find(([, item]) => path.startsWith(item.root + '/'))?.[0];
+  const blobs = git(['ls-tree', '-r', '-z', tree]).toString().split('\0').filter(Boolean).map(line => {
+    const path = line.slice(line.indexOf('\t') + 1);
+    return { line, path, owner: ownerOf(path) };
+  });
+  // Workspace manifests also describe loader resolution. Include the shared
+  // harness, feature policy and server derivation inputs even outside a graph's
+  // application closure. Git records include path, mode and blob identity.
+  const common = blobs.filter(({ path, owner }) => !owner || path.endsWith('/package.json')
+    || /^(?:apps\/stack\/|packages\/cli-common\/|apps\/server\/(?:prisma|scripts)\/|packages\/protocol\/scripts\/)/u.test(path));
+  const basis = createHash('sha256').update(JSON.stringify([installed, process.execPath, process.versions, environment]))
+    .update(readFileSync(self)).update(JSON.stringify(common.map(({ line }) => line))).digest('hex');
+  const records = new Map();
+  for (const id of selected) {
+    const graph = graphs.find(candidate => candidate.id === id);
+    const owner = graph && ownerOf(graph.entry);
+    // Route composition has a wider source footprint. A live ticket can carry
+    // its result only for the identical candidate tree, never across a rebase.
+    if (id === SERVER_ROUTES_GRAPH) {
+      const key = createHash('sha256').update(JSON.stringify([basis, id, tree])).digest('hex');
+      records.set(id, { key });
+      continue;
+    }
+    if (!owner || graph.args || graph.testFiles || graph.preparationComponent) continue;
+    const closure = workspaceSourcePackageClosure(packages, [owner]);
+    const owned = blobs.filter(entry => closure.has(entry.owner)
+      || (graph.cwd === 'apps/cli' && entry.path.startsWith('packages/plugins/')));
+    const key = createHash('sha256').update(JSON.stringify([basis, graph, owned.map(({ line }) => line)])).digest('hex');
+    const file = join(cacheDir, createHash('sha256').update(JSON.stringify([repo, id])).digest('hex'));
+    records.set(id, { key, file, hit: readFileIfPresent(file) === key });
+  }
+  return { installed, records };
+}
+
+function entryLoadEnvironment(env) {
+  return Object.entries(env).filter(([name]) => ![
+    'HAPPIER_COMMIT_GATE_ARRIVED_AT', 'P03_CP_ARRIVED_AT', 'P03_CP_FROZEN', 'P03_CP_PACKET_BASE',
+    'P03_COMMIT_TREE_WORK_DIR', 'P03_COMMIT_TREE_HOST_TMP', 'PWD', 'OLDPWD', 'SHLVL', '_',
+  ].includes(name)).sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function commitEntryLoadEnvironmentKey(env = process.env) {
+  return createHash('sha256').update(JSON.stringify(entryLoadEnvironment(env))).digest('hex');
+}
+
+function readFileIfPresent(file) {
+  try { return readFileSync(file, 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') console.error(`entry-load verdict cache read failed (${error.code ?? error.name})`);
+    return null;
+  }
+}
+
+async function compareWithVerifiedGraphs(request, { env, signal, run, entryProof, expectedEnvironment, prepare }) {
+  const { selected, graphs, installDir } = request;
+  const environment = expectedEnvironment ?? commitEntryLoadEnvironmentKey(env);
+  const remoteEnvironment = environment !== commitEntryLoadEnvironmentKey(env);
+  if (remoteEnvironment && entryProof?.environment !== environment) throw new EntryLoadAdmissionRequired();
+  const cache = await verifiedGraphInputs({ ...request, env, signal, environment });
+  // The accepted graph must still see the same tracked inputs and installation.
+  // A ticket's proof is bound to the original writer, not the lock holder.
+  const hit = id => {
+    const record = cache?.records.get(id);
+    return record && (record.hit || (entryProof?.environment === environment && entryProof?.keys?.[id] === record.key));
+  };
+  if (prepare && !selected.every(id => cache?.records.has(id))) return;
+  const hits = selected.filter(hit);
+  const missing = selected.filter(id => !hit(id));
+  const probed = missing.length ? await run({ ...request, selected: missing })
+    : { findings: [], preexisting: [], results: [], timings: {} };
+  const stable = cache && (!missing.length || cache.installed === await installedInputIdentity(installDir, env, signal));
+  if (stable) {
+    for (const row of probed.results) {
+      const record = cache.records.get(row.graph);
+      if (row.status !== 'passed' || !record?.file) continue;
+      const temporary = `${record.file}.${process.pid}.tmp`;
+      try {
+        writeFileSync(temporary, record.key, { mode: 0o600 });
+        renameSync(temporary, record.file);
+      } catch (error) {
+        console.error(`entry-load verdict cache write failed (${error.code ?? error.name})`);
+        try { rmSync(temporary, { force: true }); } catch { /* cache stays optional */ }
+      }
+    }
+  }
+  const rows = new Map(probed.results.map(row => [row.graph, row]));
+  for (const id of hits) rows.set(id, { graph: id, status: 'passed', elapsedMs: 0 });
+  if (prepare) {
+    return stable && selected.every(id => rows.get(id)?.status === 'passed')
+      ? { environment, keys: Object.fromEntries(selected.map(id => [id, cache.records.get(id).key])) } : undefined;
+  }
+  return { ...probed, selected, graphs, results: selected.map(id => rows.get(id)).filter(Boolean),
+    timings: { ...probed.timings, ...(hits.length ? { cacheHits: hits.length } : {}) } };
+}
+
+export function routesExactCommitWorkToNl3(repo, env = process.env, ref = 'HEAD') {
+  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION === '1'
+    || !existsSync(join(repo, 'apps/stack/bin/hstack-exec')) || !existsSync(join(repo, 'pnpm-workspace.yaml'))) return false;
+  const git = gitAt(repo);
+  if (git(['rev-parse', '--symbolic-full-name', ref]).toString().trim() !== 'refs/heads/v0.3') return false;
+  // A working-tree writer can load the rollout before Git can supply it to nl3.
+  return git(['ls-tree', '--name-only', ref, '--', 'scripts/workspaces/commitPreparationWorker.mjs']).length > 0;
+}
+
+/**
+ * Entry loads of the exact commit tree. The tree's tracked bytes come from Git objects (`git archive`,
+ * no worktree), its server clients and Protocol feature-policy module are derived from its own inputs,
+ * and the shared installation is mounted read-only with every workspace resolving inside the tree. The
+ * tree's own entry-load harness runs the selected graphs, so no shared-checkout source, finished or
+ * not, takes part: a packet that needs another lane's uncommitted producer fails, and another lane's
+ * unfinished edit never fails an unrelated packet (owner ruling 2026-11-18).
+ *
+ * Returns `{ findings, preexisting, results, selected, timings }`. A CLI or daemon load failure always refuses the candidate.
+ * Other graphs report failures they share with the base. Extraction, derivation or missing harness results make
+ * the check unavailable.
+ */
+export async function commitTreeEntryLoads({ repo, base, tree, installDir = repo, root = defaultRoot(), env = process.env, signal, graphIds, phase = 'report', compareAdmittedEntryLoads, expectedEnvironment, entryProof, prepare = false }) {
+  const git = gitAt(repo);
+  [base, tree] = git(['rev-parse', `${base}^{tree}`, `${tree}^{tree}`]).toString().trim().split('\n');
+  const selection = await selectCommitTreeEntryGraphs({ repo, base, tree, phase });
+  const selected = graphIds ? selection.graphs.filter(id => graphIds.includes(id)) : selection.selected;
+  const empty = { findings: [], preexisting: [], results: [], selected, graphs: selection.graphs.length, timings: {} };
+  if (!selected.length) return prepare ? undefined : empty;
+  const request = { repo, base, tree, installDir, root, selected, graphs: selection.graphs.length, phase, waitForDependencies: phase !== 'commit' };
+  const run = compareAdmittedEntryLoads ?? (routesExactCommitWorkToNl3(repo, env)
+    ? async candidate => {
+      const { workerCommitEntryLoads } = await import('./commitPackageTypecheck.mjs');
+      return await workerCommitEntryLoads({ ...candidate, env, signal });
+    }
+    : candidate => admitEntryLoads(candidate, { env, signal }));
+  return phase === 'commit' ? await compareWithVerifiedGraphs(request, { env, signal, run, entryProof, expectedEnvironment, prepare }) : await run(request);
+}
+
+function entryLoadAdmissionCommand(repo, projects, payload, { base, tree, admissionClass = ENTRY_LOAD_ADMISSION_CLASS } = {}) {
+  if (process.platform === 'win32') return payload;
+  const localLauncher = join(repo, 'apps/stack/bin/hstack-exec');
+  const launcher = existsSync(localLauncher) ? localLauncher : fileURLToPath(new URL('apps/stack/bin/hstack-exec', tooling));
+  return [launcher, '--heavyweight-admission', `--class=${admissionClass}`, `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
+    `--projects=${projects.join('\n')}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitTreeEntryLoads.mjs',
+    ...(base && tree ? [`--judged-trees=${base},${tree}`] : []),
+    '--', ...payload];
+}
+
+async function spawnEntryLoadCommand({ repo, installDir, projects, payload, signal, env, stdio, ...options }) {
+  const cwd = existsSync(join(repo, 'apps/stack/bin/hstack-exec')) ? repo : installDir ?? repo;
+  const [command, ...args] = entryLoadAdmissionCommand(cwd, projects, payload, options);
+  const { spawnForegroundCommand } = await import(new URL('apps/stack/scripts/utils/proc/proc.mjs', tooling).href);
+  return spawnForegroundCommand(command, args, { cwd, env, signal, stdio, ownedProcessGroup: true });
+}
+
+export class EntryLoadAdmissionRequired extends Error {}
+
+class EntryLoadMemoryLimitExceeded extends Error {
+  constructor(graphs) {
+    super(`entry-load memory limit exceeded while checking ${graphs.join(', ')}`);
+    this.graphs = graphs;
+  }
+}
+
+function scopeOomIncreased(previous) {
+  return previous !== null && readProcessJobScopeOomCount() > previous;
+}
+
+export class EntryLoadAdmissionUnavailable extends Error {
+  constructor(status) {
+    super(`entry-load admission did not grant the commit gate (exit ${status})`);
+    this.status = status;
+  }
+}
+
+async function withEntryLoadScratch(env, cacheRoot, run) {
+  const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
+  const root = commitGateScratchRoot(env);
+  assertCommitGateDisk(env, cacheRoot);
+  await mkdir(root, { recursive: true });
+  const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+  const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
+  const scratch = allocateRegisteredScratch('commit-scratch', root, 'happier-entry-load-');
+  try {
+    return await run({ ...env, P03_COMMIT_TREE_WORK_DIR: scratch });
+  } finally {
+    await removeHappierTempDirAsync(scratch);
+  }
+}
+
+async function entryLoadPayload() {
+  const launchSpec = { filePath: process.execPath, args: [self, '--entry-load-admitted'] };
+  if (process.platform !== 'linux') return [launchSpec.filePath, ...launchSpec.args];
+
+  // The cap contains unanticipated descendants of archived code, including
+  // raw compiler binaries. Admission remains the independent capacity check.
+  const { createCliSourceLoader } = await import(new URL('packages/cli-common/cliSourceLoader.mjs', tooling).href);
+  const loader = await createCliSourceLoader('happier-commit-entry-load-governor');
+  try {
+    const { buildSystemdUserScopedLaunchSpec } = await loader.import(new URL(
+      'apps/cli/src/daemon/platform/linux/systemdUserResourceGovernor.ts', tooling).href, import.meta.url);
+    const scope = buildSystemdUserScopedLaunchSpec({ launchSpec, expandEnvironment: false,
+      // Stack's native launcher recognizes this as an existing per-job scope,
+      // so a nested launcher inherits the limit instead of creating a sibling.
+      unit: `happier-jobs-${process.pid}-${randomUUID()}.scope`,
+      properties: [`MemoryMax=${ENTRY_LOAD_MEMORY_CAP_BYTES}`] });
+    return [scope.filePath, ...scope.args];
+  } finally {
+    await loader.unregister();
+  }
+}
+
+async function admitEntryLoads(request, { env, signal, admissionClass }) {
+  return await withEntryLoadScratch(env, request.root, async admittedEnv => {
+    const child = await spawnEntryLoadCommand({ ...request, projects: request.selected, signal, admissionClass,
+      payload: await entryLoadPayload(),
+      env: { ...admittedEnv, HAPPIER_COMMIT_ENTRY_LOAD: request.phase === 'report' ? '' : '1',
+        HAPPIER_COMMIT_ENTRY_LOAD_REQUEST: JSON.stringify(request) },
+      stdio: ['ignore', 'pipe', 'inherit'] });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+    const status = await waitForTreeChild(child);
+    const lines = stdout.split('\n');
+    const oom = lines.find(line => line.startsWith(ENTRY_LOAD_OOM));
+    if (oom) throw new EntryLoadMemoryLimitExceeded(JSON.parse(oom.slice(ENTRY_LOAD_OOM.length)));
+    const line = lines.find(line => line.startsWith(ENTRY_LOAD_RESULT));
+    if (status !== 0 || !line) {
+      if (request.phase === 'commit') throw new EntryLoadAdmissionUnavailable(status);
+      throw new Error(`entry-load admission did not return a verdict (exit ${status})`);
+    }
+    return JSON.parse(line.slice(ENTRY_LOAD_RESULT.length));
+  });
+}
+
+async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, selected, graphs, phase, waitForDependencies }, env, signal) {
+  const started = performance.now();
+  const cpuBefore = process.cpuUsage();
+  const childBefore = childCpuMs();
+  const timings = {};
+  const finish = result => {
+    const cpu = process.cpuUsage(cpuBefore);
+    const children = childCpuMs();
+    return { ...result, selected, graphs, timings: { ...timings, totalMs: Math.round(performance.now() - started),
+      cpuMs: Math.round((cpu.user + cpu.system) / 1000) + (children !== null && childBefore !== null ? children - childBefore : 0) } };
+  };
+  const candidate = await loadTreeGraphs({ repo, tree, ids: selected, installDir, root, env, signal, timings, waitForDependencies, phase });
+  const requiredFailures = candidate.failures.filter(failure => REQUIRED_RUNTIME_GRAPHS.has(failure.graph));
+  if (requiredFailures.length) return finish({
+    findings: requiredFailures.map(failure => failure.finding), preexisting: [], results: candidate.results,
+  });
+  // The post-commit report attributes new failed entries. Their diagnostic
+  // paths and text are evidence for the owner and can differ across trees.
+  const keyOf = failure => phase === 'deferred' && failure.graph !== ACTION_DTO_GRAPH ? failure.graph : failure.key;
+  const comparable = candidate.failures.length
+    ? new Set((await selectCommitTreeEntryGraphs({ repo, base, tree: base, phase })).graphs)
+    : new Set();
+  const failing = candidate.failures.filter(failure => comparable.has(failure.graph)).map(failure => failure.graph);
+  const baseFailures = failing.length
+    ? new Set((base === tree ? candidate.failures
+      : (await loadTreeGraphs({ repo, tree: base, ids: failing, installDir, root, env, signal, timings: {}, waitForDependencies, phase })).failures).map(keyOf))
+    : new Set();
+  const findings = [];
+  const preexisting = [];
+  for (const failure of candidate.failures) {
+    (baseFailures.has(keyOf(failure)) ? preexisting : findings).push(failure.finding);
+  }
+  return finish({ findings, preexisting, results: candidate.results });
+}
+
+/** Run the manifest writer's scoped check before publishing the candidate tree. */
+export async function checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths, env, recordInputs, reportPreexisting,
+  reportParentCacheHit, reportCandidateInputs, measure = (_check, run) => run() }) {
+  const git = gitAt(repo);
+  const candidateDrift = await measure('bundled manifest candidate', () =>
+    readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs, reportCandidateInputs }));
+  if (!base) return candidateDrift.map(drift => drift.finding);
+
+  const inheritedCandidates = [...new Set(candidateDrift.map(drift => drift.path).filter(path => path && !paths.includes(path)))];
+  const parents = new Map();
+  if (inheritedCandidates.length) {
+    const readParent = paths => readBundledManifestDrift({ repo, git, tree: base, paths, env, recordInputs,
+      reuseParentVerdict: true, reportParentCacheHit });
+    await measure('bundled manifest exact-parent parity', async () => {
+      const batch = await readParent(inheritedCandidates);
+      for (const drift of batch) parents.set(drift.path, drift);
+      // Historical generators can stop on the first stale asset. Confirm only
+      // omitted assets when a nonempty batch might be from such a generator.
+      if (batch.length && inheritedCandidates.length > 1) {
+        for (const path of inheritedCandidates) {
+          if (parents.has(path)) continue;
+          const omitted = (await readParent([path])).find(drift => drift.path === path);
+          if (omitted) parents.set(path, omitted);
+        }
+      }
+    });
+  }
+  const findings = [];
+  for (const drift of candidateDrift) {
+    const parent = parents.get(drift.path);
+    if (parent && !paths.includes(drift.path) && sameBundledManifestDrift(parent, drift)) {
+      reportPreexisting?.({ path: drift.path, digest: drift.digest });
+    } else {
+      findings.push(drift.finding);
+    }
+  }
+  return findings;
+}
+
+/** Attribute inherited drift after publication, starting from the verified exact parent. */
+export async function locateBundledManifestDrift({ repo, base, drift, env }) {
+  const git = gitAt(repo);
+  const revisions = git(['rev-list', '--first-parent', base]).toString().trim().split('\n');
+  const stale = async index => (await readBundledManifestDrift({ repo, git, tree: revisions[index],
+    paths: [drift.path], env })).some(previous => sameBundledManifestDrift(previous, drift));
+  // Bracket and verify an adjacent clean-to-stale transition. Most faults are
+  // recent. Exponential steps only pay for older history when drift persists.
+  let bad = 0;
+  for (let distance = 1; bad < revisions.length - 1; distance *= 2) {
+    const older = Math.min(distance, revisions.length - 1);
+    if (await stale(older)) {
+      bad = older;
+      continue;
+    }
+    let good = older;
+    while (good - bad > 1) {
+      const midpoint = Math.floor((good + bad) / 2);
+      if (await stale(midpoint)) bad = midpoint;
+      else good = midpoint;
+    }
+    break;
+  }
+  return revisions[bad];
+}
+
+export function sameBundledManifestDrift(left, right) {
+  return left.path && left.path === right.path
+    && (!left.digest || !right.digest || left.digest === right.digest);
+}
+
+function selectBundledManifestChecks(paths) {
+  const changedPaths = paths.filter(path => !TEST_OR_DOC.test(path));
+  const selected = new Set(changedPaths.flatMap(path => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
+      ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
+    return id ? [`plugins-${id}`] : [];
+  }));
+  const protocolChanged = changedPaths.some(path =>
+    /^packages\/protocol\/(?:src\/|scripts\/|package\.json$)/u.test(path)
+    || path.startsWith('.github/feature-policy/'));
+  return { selected, protocolChanged };
+}
+
+export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
+  reportCandidateInputs, reuseParentVerdict = false, reportParentCacheHit }) {
+  const { selected, protocolChanged } = selectBundledManifestChecks(paths);
+  if (!selected.size && !protocolChanged) {
+    reportCandidateInputs?.();
+    return [];
+  }
+  const graph = BUNDLED_MANIFEST_GRAPH;
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const workspaces = treeWorkspacePackages(git, tree);
+  if (protocolChanged) {
+    const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
+    const protocol = [...workspaces].find(([, { root }]) => root === 'packages/protocol')?.[0];
+    const cli = [...workspaces].find(([, { root }]) => root === graph.preparationComponent)?.[0];
+    // The CLI writer normalizes declarations through Protocol. Plugins can
+    // also reach the changed source through the SDK.
+    const normalizedByProtocol = protocol && cli && workspaceSourcePackageClosure(workspaces, [cli]).has(protocol);
+    if (protocol) for (const [name, { root, manifest }] of workspaces) {
+      const id = /^packages\/plugins\/([^/]+)$/u.exec(root)?.[1];
+      if (id && bundledPluginPackageName(id, manifest)
+        && (normalizedByProtocol || workspaceSourcePackageClosure(workspaces, [name]).has(protocol))) {
+        selected.add(name.replace(/^@happier-dev\//u, ''));
+      }
+    }
+  }
+  if (!selected.size) {
+    reportCandidateInputs?.();
+    return [];
+  }
+  const selectedRoots = [...workspaces.keys()].filter(name => selected.has(name.replace(/^@happier-dev\//u, '')));
+  const selectedClosure = workspaceSourcePackageClosure(workspaces, selectedRoots);
+  // Capture the generator's CLI dependencies and the selected plugins' dependencies.
+  // Leave out unrelated plugins pulled in by the CLI's full bundle.
+  const packages = new Map([...workspaces].filter(([name, { root }]) =>
+    !root.startsWith('packages/plugins/') || selectedClosure.has(name)));
+  const roots = [...packages].filter(([, { root }]) => graph.commitInputs.workspaceRoots.test(root)
+    || root === graph.preparationComponent).map(([name]) => name);
+  const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
+  const harnessPaths = ['apps/stack/scripts', 'scripts', '.github/feature-policy',
+    'package.json', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json'];
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
+  for (const path of harnessPaths) {
+    if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
+  }
+
+  recordInputs?.([...capturePaths, ...harnessPaths, ...(protocolChanged ? ['packages/plugins'] : [])]);
+  reportCandidateInputs?.();
+  const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
+  const run = () => withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
+    paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
+    const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
+    await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
+    const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
+      nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
+        ...graph.conditions.map(condition => `--conditions=${condition}`)],
+      args,
+      cwd: dir, env: treeEnvironment(dir, env),
+    });
+    if (result.status === 'passed') return [];
+    const detail = result.loadError.message.replaceAll(`${dir}/`, '');
+    if (result.loadError.name === 'BundledManifestDriftError') return detail.split(/\r?\n- /u).map(line => {
+      const match = /^(?:generated manifest is stale: )?(apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)(?: ([a-f0-9]{64}))?$/u.exec(line);
+      const finding = match?.[2] ? `generated manifest is stale: ${match[1]}` : line;
+      return { finding, path: match?.[1], digest: match?.[2] };
+    });
+    throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+  });
+  return reuseParentVerdict
+    ? await reuseBundledManifestParent({ repo, git, tree, env, capturePaths, graph, args, reportParentCacheHit }, run)
+    : await run();
+}
+
+const BUNDLED_MANIFEST_ASSET = /^apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json$/u;
+
+function isBundledManifestVerdict(rows) {
+  return Array.isArray(rows) && rows.every(row => row && BUNDLED_MANIFEST_ASSET.test(row.path)
+    && typeof row.finding === 'string' && (row.digest === undefined || /^[a-f0-9]{64}$/u.test(row.digest)));
+}
+
+async function reuseBundledManifestParent({ repo, git, tree, env, capturePaths, graph, args, reportParentCacheHit }, run) {
+  const installed = () => installedInputIdentity(repo, env);
+  const installation = await installed();
+  const dir = installation && verifiedGraphCacheDirectory(defaultRoot(), 'bundled-manifest-parent-v1');
+  if (!dir) return await run();
+
+  // The exact tree pins all tracked inputs. The invocation pins the selected
+  // generator and capture scope, and the installation pins borrowed tools.
+  // Include policy and loader inputs, which can vary independently of the tree.
+  const file = join(dir, createHash('sha256').update(JSON.stringify([
+    git(['rev-parse', '--verify', `${tree}^{tree}`]).toString().trim(),
+    [...new Set(capturePaths)].sort(), graph.entry, graph.conditions, args, installation,
+    process.execPath, process.versions, process.platform, process.arch,
+    env.HAPPIER_REQUIRE_FEATURE_POLICY, env.HAPPIER_EMBEDDED_POLICY_ENV,
+    env.NODE_ENV, env.NODE_OPTIONS, env.NODE_PATH, env.TSX_TSCONFIG_PATH,
+  ])).update(readFileSync(new URL('apps/stack/scripts/build/source_revision.mjs', tooling))).digest('hex'));
+  const read = () => {
+    const raw = readFileIfPresent(file);
+    if (raw === null) return null;
+    try {
+      const verdict = JSON.parse(raw);
+      if (isBundledManifestVerdict(verdict)) return verdict;
+    } catch { /* An incomplete cache record is no verdict. */ }
+    console.error('bundled manifest parent verdict cache contains an invalid record');
+    return null;
+  };
+  const hit = async () => {
+    const verdict = read();
+    if (verdict === null || await installed() !== installation) return null;
+    reportParentCacheHit?.();
+    return verdict;
+  };
+  const cached = await hit();
+  if (cached !== null) return cached;
+
+  let readingParent = false;
+  try {
+    // Keep the generator deadline owned by the containing preparation. A
+    // departed owner is reclaimed by the lock, and other keys run concurrently.
+    return await withJsonOwnerFileLock(async () => {
+      const cached = await hit();
+      if (cached !== null) return cached;
+      readingParent = true;
+      const verdict = await run();
+      if (!isBundledManifestVerdict(verdict) || await installed() !== installation) return verdict;
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, JSON.stringify(verdict), { mode: 0o600 });
+        renameSync(temporary, file);
+      } catch (error) {
+        console.error(`bundled manifest parent verdict cache write failed (${error.code ?? error.name})`);
+        await rm(temporary, { force: true }).catch(() => {});
+      }
+      return verdict;
+    }, { lockPath: `${file}.lock`, timeoutMs: Infinity, errorLabel: 'bundled manifest parent verdict' });
+  } catch (error) {
+    if (readingParent) throw error;
+    console.error(`bundled manifest parent verdict cache unavailable (${error.code ?? error.name})`);
+    return await run();
+  }
+}
+
+const WEBSITE_ACTION_CATALOG_ENTRY = 'apps/website/scripts/generate-actions-catalog.mjs';
+const WEBSITE_ACTION_CATALOG_PATHS = [WEBSITE_ACTION_CATALOG_ENTRY, 'apps/website/scripts/writeChangedFile.mjs',
+  'apps/website/src/r11/generated/actions-catalog.js', 'apps/website/src/r11/generated/actions-catalog-entries.js',
+  'apps/website/src/r11/generated/bundled-plugins.ts', 'apps/ui/sources/keyboard', 'apps/ui/sources/text/translations',
+  'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+  'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
+  'apps/cli/assets/bundled-plugin-manifests'];
+
+const SDK_ROOT = 'packages/plugin-sdk';
+const SDK_TOOLCHAIN_ENTRY = `${SDK_ROOT}/scripts/generatePublicToolchainCompatibility.mjs`;
+const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
+const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json',
+  'packages/plugin-ui/package.json', `${SDK_ROOT}/package.json`, 'package.json', 'pnpm-lock.yaml'];
+const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
+
+const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
+const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
+const DTO_REPLAY_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
+
+function generatedOutputProducer(path) {
+  if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';
+  if (CLI_REPLAY_OUTPUT.test(path)) return 'cli';
+  if (DTO_REPLAY_OUTPUT.test(path)) return 'dto';
+}
+
+export function isCommitRegenerableOutput(path) {
+  return generatedOutputProducer(path) !== undefined;
+}
+
+function sourceSnapshot(root) {
+  const snapshot = new Map();
+  function visit(parent) {
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const file = join(parent, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+        continue;
+      }
+      const info = lstatSync(file, { bigint: true });
+      snapshot.set(relative(root, file).split('\\').join('/'), {
+        stamp: [info.ino, info.size, info.mode, info.mtimeNs, info.ctimeNs].join(':'),
+        mode: info.isFile() ? (info.mode & 0o111n ? '100755' : '100644') : null,
+      });
+    }
+  }
+  visit(root);
+  return snapshot;
+}
+
+function verifyRendererWrites(before, after, owns) {
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(path)?.stamp !== after.get(path)?.stamp && (!owns(path) || after.get(path)?.mode === null)) {
+      throw new Error(`generator wrote an unexpected path: ${path}`);
+    }
+  }
+}
+
+/** Render only the families the frozen packet carries. The caller publishes
+ * only the named, producer-owned files from this disposable source capture. */
+export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs }) {
+  const git = gitAt(repo);
+  const families = new Set(outputs.map(generatedOutputProducer));
+  const website = families.has('website');
+  const cli = families.has('cli');
+  const dto = families.has('dto');
+  const workspaces = treeWorkspacePackages(git, tree);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
+    ...(dto ? ['@happier-dev/plugin-sdk'] : []),
+    ...(cli ? [...workspaces].filter(([, { root }]) => root === 'apps/cli'
+      || BUNDLED_MANIFEST_GRAPH.commitInputs.workspaceRoots.test(root)).map(([name]) => name) : [])];
+  const closure = [...workspaceSourcePackageClosure(workspaces, roots)].map(name => workspaces.get(name).root);
+  const inputs = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, ...outputs,
+    'packages/cli-common/registerSourceRuntime.mjs', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
+    'tsconfig.json', 'patches',
+    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
+    ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
+  recordInputs(inputs);
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},
+    waitForDependencies: false, paths: inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+  }, async ({ dir }) => {
+    const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
+      const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
+        nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+        args, cwd, env: runnerEnv });
+      if (result.status !== 'passed') {
+        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${result.loadError?.message ?? result.status}`);
+      }
+    };
+    let before = sourceSnapshot(dir);
+    const { writeEmbeddedFeaturePolicies, EMBEDDED_FEATURE_POLICIES_OUTPUT } =
+      await import(pathToFileURL(join(dir, PROTOCOL_POLICY_INPUTS[0])).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+    verifyRendererWrites(before, sourceSnapshot(dir), path => path === EMBEDDED_FEATURE_POLICIES_OUTPUT);
+    const results = new Map();
+    const retain = (family, root, files) => {
+      for (const path of outputs.filter(path => generatedOutputProducer(path) === family)) {
+        const mode = files.get(path)?.mode;
+        results.set(path, mode ? { mode, blob: git(['hash-object', '-w', '--stdin'], readFileSync(join(root, path))).toString().trim() } : null);
+      }
+    };
+    if (dto) {
+      before = sourceSnapshot(dir);
+      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      await run(graph.entry, ['--write'], { cwd: join(dir, graph.cwd),
+        runnerEnv: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) });
+      const after = sourceSnapshot(dir);
+      verifyRendererWrites(before, after, path => DTO_REPLAY_OUTPUT.test(path));
+      retain('dto', dir, after);
+    }
+    if (cli) {
+      const staging = await mkdtemp(join(dirname(dir), 'generated-cli-'));
+      try {
+        before = sourceSnapshot(dir);
+        const graph = BUNDLED_MANIFEST_GRAPH;
+        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging]);
+        verifyRendererWrites(before, sourceSnapshot(dir), () => false);
+        const { parseBundledPluginPublicationFailures } =
+          await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
+        const { resolveBundledPluginPublicationFailuresPath } = await import('./bundledPluginPublicationFailure.mjs');
+        const report = resolveBundledPluginPublicationFailuresPath(staging);
+        const failurePath = relative(staging, report).split('\\').join('/');
+        const staged = sourceSnapshot(staging);
+        verifyRendererWrites(new Map(), staged, path => CLI_REPLAY_OUTPUT.test(path) || path === failurePath
+          || /^packages\/plugins\/[a-z0-9-]+\/\.happier-plugin\/plugin\.json$/u.test(path));
+        const failures = parseBundledPluginPublicationFailures(readFileSync(report, 'utf8'));
+        if (failures.length) {
+          const diagnostics = failures.map(({ packageName, diagnostic }) => {
+            const detail = diagnostic.message.replaceAll(`${dir}/`, '');
+            return `${packageName}: ${isPublicRuntimeImportDiagnostic(detail) ? detail : diagnostic.code}`;
+          });
+          throw new Error(`bundled plugin generator failed:\n- ${diagnostics.join('\n- ')}`);
+        }
+        retain('cli', staging, staged);
+        if (website) {
+          for (const [path, entry] of results) {
+            if (!CLI_REPLAY_OUTPUT.test(path)) continue;
+            const target = join(dir, path);
+            if (entry) {
+              await mkdir(dirname(target), { recursive: true });
+              writeFileSync(target, readFileSync(join(staging, path)));
+            } else {
+              await rm(target, { force: true });
+            }
+          }
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+    }
+    if (website) {
+      before = sourceSnapshot(dir);
+      await run(WEBSITE_ACTION_CATALOG_ENTRY, []);
+      const after = sourceSnapshot(dir);
+      verifyRendererWrites(before, after, path => WEBSITE_REPLAY_OUTPUTS.has(path));
+      retain('website', dir, after);
+    }
+    return [...results];
+  });
+}
+
+
+function sdkGeneratedOutputFindings(result, dir) {
+  const { name, message = 'No producer diagnostic' } = result.loadError ?? {};
+  if (name === 'SdkGeneratedOutputDriftError' && result.exitCode === 1 && !result.signal
+    && /^(?:[0-9a-f]{2})+(?:,(?:[0-9a-f]{2})+)*$/u.test(message)) {
+    const paths = message.split(',').map(path => Buffer.from(path, 'hex').toString('utf8'));
+    if (paths.every(path => path === SDK_TOOLCHAIN_OUTPUT || path === `${SDK_ROOT}/API.md`
+      || path === `${SDK_ROOT}/src/index.browser.ts`)) return paths;
+  }
+  throw new Error(`SDK projection writer did not complete (${result.signal ?? result.exitCode}): ${message.replaceAll(`${dir}/`, '')}`);
+}
+
+/** Run the owning renderers against the same captured tree the commit gate judges. */
+function selectGeneratedOutputChecks(paths, hasWorkspace) {
+  const touched = inputs => paths.some(path => inputs.some(input => path === input || path.startsWith(`${input}/`)));
+  const sourceTouched = inputs => paths.some(path => !TEST_OR_DOC.test(path)
+    && inputs.some(input => path === input || path.startsWith(`${input}/`)));
+  const protocolSource = 'packages/protocol/src';
+  const sdkSourceTouched = paths.some(path => path.startsWith(`${SDK_ROOT}/src/`)
+    && path !== SDK_TOOLCHAIN_OUTPUT && !TEST_OR_DOC.test(path));
+  const website = sourceTouched([...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
+    protocolSource, ...PROTOCOL_POLICY_INPUTS, 'packages/deployment-protocol/src', 'packages/brand/src'])
+    && hasWorkspace('apps/website/package.json');
+  const api = (sdkSourceTouched || touched([`${SDK_ROOT}/API.md`, `${SDK_ROOT}/package.json`])
+    || paths.some(path => !TEST_OR_DOC.test(path) && /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path)))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  const toolchain = (touched([...SDK_TOOLCHAIN_MANIFESTS, SDK_TOOLCHAIN_ENTRY, SDK_TOOLCHAIN_OUTPUT])
+    || sourceTouched(['packages/protocol/src/plugins/publicToolchainFactsV1.ts', 'packages/protocol/src/plugins/manifest',
+      'packages/protocol/src/plugins/ui']))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  // The canonical DTO compiler reads the authored SDK source for support aliases.
+  const dto = (sdkSourceTouched || sourceTouched([protocolSource, ...PROTOCOL_POLICY_INPUTS,
+    `${SDK_ROOT}/scripts/generateActionTypeMap.mjs`, `${SDK_ROOT}/scripts/deriveActionDtos.mjs`,
+    `${SDK_ROOT}/scripts/projectCatalogMetadata.mjs`, `${SDK_ROOT}/scripts/readActionCatalog.mjs`,
+    `${SDK_ROOT}/scripts/shareActionDtoStructures.mjs`, `${SDK_ROOT}/scripts/shareWorkflowDtoStructures.mjs`,
+    `${SDK_ROOT}/package.json`, 'packages/protocol/package.json', 'pnpm-lock.yaml']))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  return { website, api, toolchain, dto };
+}
+
+export function isLightCommitPreparation(paths) {
+  if (touchesBundledPluginCompilerInputs(paths)) return false;
+  const names = paths.map(({ path }) => path);
+  const manifests = selectBundledManifestChecks(names);
+  return !manifests.protocolChanged && !manifests.selected.size && !names.some(isCommitRegenerableOutput)
+    && !Object.values(selectGeneratedOutputChecks(names, () => true)).some(Boolean);
+}
+
+export async function checkCommitGeneratedOutputFreshness(options) {
+  return await (await prepareCommitGeneratedOutputFreshness(options))();
+}
+
+export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs }) {
+  const git = gitAt(repo);
+  const { website, api, toolchain, dto } = selectGeneratedOutputChecks(paths, path => {
+    recordInputs?.([path]);
+    return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
+  });
+  if (!website && !api && !toolchain && !dto) return () => [];
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const packages = treeWorkspacePackages(git, tree);
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
+    ...(api || toolchain || dto ? ['@happier-dev/plugin-sdk'] : [])];
+  const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
+  const capturePaths = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
+    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
+    ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
+    ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : [])])];
+  recordInputs?.(capturePaths);
+  // Some candidate fixture trees lack optional root config. An absent checked output
+  // is different: its producer must see the absence and return a drift finding.
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
+  const context = { repo, tree, installDir: repo, root: defaultRoot(), env, timings: {}, waitForDependencies: false };
+  return () => withMountedCommitTree({ ...context,
+    paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+  }, async ({ dir }) => {
+    const featurePolicyWriter = join(dir, PROTOCOL_POLICY_INPUTS[0]);
+    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(featurePolicyWriter).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+    const run = (entry, args, options = {}) => probeRuntimeImport({ entrypoint: join(dir, entry),
+      nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+      args, cwd: dir, env: treeEnvironment(dir, env), ...options,
+    });
+    const findings = [];
+    if (website) {
+      const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
+      if (result.status !== 'passed') {
+        const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
+        const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
+        if (!stale || result.exitCode !== 1 || result.signal) {
+          throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+        }
+        findings.push(...stale.split(', ').map(path => `apps/website/${path}`));
+      }
+    }
+    if (api) {
+      const result = await run(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`, ['--check-source-projections']);
+      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+    }
+    if (toolchain) {
+      const result = await run(SDK_TOOLCHAIN_ENTRY, ['--check-source-output']);
+      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+    }
+    if (dto && findings.length === 0) {
+      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      const checked = await loadWithActionDtoVerdict(context, [graph.id], async () => {
+        const now = performance.now();
+        const result = await run(graph.entry, graph.args, { cwd: join(dir, graph.cwd),
+          env: { ...pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)), HAPPIER_ACTION_DTO_PROBE: '1' } });
+        const failure = result.status === 'passed' ? null : actionDtoFailure(result, dir);
+        return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
+          elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
+      });
+      findings.push(...checked.failures.map(failure => failure.key));
+    }
+    return findings;
+  });
+}
+
+/* A passing group needs one disposable source tree for its selected entry loads. */
+async function withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies, paths }, run) {
+  const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
+  const { extractRevision } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
+  const { mountCapturedWorkspaceDependencies } = await import(new URL('scripts/workspaces/buildInputConvergence.mjs', tooling).href);
+  const { readWorkspacePackages } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const { withDependencyConsumption } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
+  assertCommitGateDisk(env, root);
+  return await withDependencyConsumption({ installDir, env, signal, wait: waitForDependencies }, async () => {
+    assertCommitGateDisk(env, root);
+    const trees = join(commitGateScratchRoot(env), 'happier-commit-tree-scratch');
+    await mkdir(trees, { recursive: true });
+    const dir = await mkdtemp(join(trees, 'tree-'));
+    let at = performance.now();
+    const report = name => {
+      timings[name] = Math.round(performance.now() - at);
+      at = performance.now();
+    };
+    try {
+      await extractRevision({ repoDir: repo, revision: tree, outputDir: dir, paths });
+      signal?.throwIfAborted();
+      report('extractMs');
+      const workspaceDirs = [...(await readWorkspacePackages(dir)).values()].map(workspace => relative(dir, workspace.root)).filter(Boolean);
+      const mount = () => mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: dir, workspaceDirs, capturedOnly: true });
+      await mount();
+      report('mountMs');
+      return await run({ dir, mount, report });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+/** One tree: derive its generated inputs, then load the graphs. */
+async function actionDtoInstalledInputs({ installDir, env }) {
+  const { readDependencyPublicationState } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
+  const state = await readDependencyPublicationState({ installDir, env });
+  if (!state.identity || state.writerActive || state.generation !== state.completedGeneration) return null;
+  return JSON.stringify([state.identity, state.completedGeneration]);
+}
+
+/** The Action producer reads the Protocol schema graph and authored SDK declarations.
+ * Include the whole source and workspace-resolution closure so new paths and changes
+ * to indirect schema imports are visible before any generator or compiler starts.
+ */
+async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {
+  const dir = verifiedGraphCacheDirectory(root, 'action-dtos-v1');
+  if (!dir) return null;
+  const git = gitAt(repo);
+  const packages = treeWorkspacePackages(git, tree);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const roots = ['packages/plugin-sdk', 'packages/protocol', 'packages/cli-common'];
+  const names = [...packages].filter(([, { root }]) => roots.includes(root)).map(([name]) => name);
+  const closure = [...workspaceSourcePackageClosure(packages, names)].map(name => packages.get(name).root);
+  // Directory entries are Git Merkle nodes, so their IDs include every path,
+  // mode and blob under them, including all checked generated outputs.
+  const records = git(['ls-tree', '-z', tree, '--', ...new Set([...roots, ...closure]),
+    'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.github/feature-policy', 'patches',
+    'apps/stack/scripts/build', 'apps/stack/scripts/utils/proc', ENTRY_LOAD_PATH, ENTRY_GRAPHS_PATH,
+    'scripts/workspaces/workspaceBundleLock.mjs', 'scripts/workspaces/commitWriterLock.mjs',
+    'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs']);
+  const rootResolution = git(['ls-tree', '-z', tree]).toString().split('\0').filter(line => {
+    const [header, path] = line.split('\t');
+    return header.includes(' blob ') && /(?:\.json$|\.d\.[cm]?ts$)/u.test(path);
+  });
+  const key = createHash('sha256').update(records).update(JSON.stringify([
+    rootResolution, installed, process.versions, process.platform, process.arch,
+    env.HAPPIER_REQUIRE_FEATURE_POLICY, env.HAPPIER_EMBEDDED_POLICY_ENV,
+    pluginSdkPreparedScriptEnv({}).NODE_OPTIONS,
+  ])).digest('hex');
+  return join(dir, key);
+}
+
+function readActionDtoVerdict(file) {
+  const previous = readFileIfPresent(file);
+  if (previous === null) return null;
+  let record;
+  try { record = JSON.parse(previous); }
+  catch { /* An unreadable record is not a verdict. */ }
+  if (record?.result?.graph === ACTION_DTO_GRAPH && (record.result.status === 'passed'
+    || (record.result.status === 'failed' && record.failure?.graph === ACTION_DTO_GRAPH))) return record;
+  console.error('Action DTO verdict cache contains an invalid record');
+  return null;
+}
+
+function actionDtoFailure(result, dir) {
+  const diagnostic = result.loadError?.message ?? '';
+  const { code, name } = result.loadError ?? {};
+  const typed = name === 'ActionDtoDriftError'
+    ? /^(is stale|is missing output|has obsolete output) ((?:[0-9a-f]{2})+)$/u.exec(diagnostic) : null;
+  // Older archived producers reported drift with the original error text.
+  const legacy = code === 'ENOENT'
+    ? /^ENOENT: no such file or directory, open '(.+?\.generated\.ts)'$/u.exec(diagnostic)?.[1]
+    : name === 'Error'
+      ? /^Generated Action type map (?:is stale|has obsolete output): (.+?\.generated\.ts)(?: \(.*|$)/u.exec(diagnostic)?.[1]
+      : null;
+  const output = typed ? Buffer.from(typed[2], 'hex').toString('utf8') : legacy;
+  const module = output ? relative(dir, resolve(dir, output)) : '';
+  if (result.signal || result.exitCode !== 1 || !/^packages\/(?:plugin-sdk|protocol)\/src\/[\w./-]+\.generated\.ts$/u.test(module)) {
+    throw new Error(`Action DTO check INCOMPLETE (${result.signal ?? result.exitCode ?? 'no exit'}): ${diagnostic.split('\n')[0]}`);
+  }
+  const message = typed ? `Generated Action type map ${typed[1]}` : diagnostic.replaceAll(`${dir}/`, '').slice(0, 300);
+  return { graph: ACTION_DTO_GRAPH, key: module, finding: `${ACTION_DTO_GRAPH}: ${module}: ${message}` };
+}
+
+async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, timings, waitForDependencies, phase }) {
+  const rollingAction = phase === 'deferred' && ids.includes(ACTION_DTO_GRAPH);
+  const context = { repo, tree, installDir, root, env, signal, timings, waitForDependencies };
+  const load = selected => loadUnverifiedTreeGraphs(context, selected, rollingAction);
+  return rollingAction ? await loadWithActionDtoVerdict(context, ids, load) : await load(ids);
+}
+
+async function loadWithActionDtoVerdict(context, ids, load) {
+  const installed = await actionDtoInstalledInputs(context);
+  const file = installed ? await actionDtoVerdictFile(context, installed) : null;
+  const cached = file && await actionDtoInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
+  const missing = cached ? ids.filter(id => id !== ACTION_DTO_GRAPH) : ids;
+  const loaded = missing.length ? await load(missing) : { failures: [], results: [] };
+  if (cached) {
+    context.timings.actionDtoCacheHit = true;
+    loaded.results.push({ ...cached.result, elapsedMs: 0 });
+    if (cached.failure) loaded.failures.push(cached.failure);
+  } else if (file && installed === await actionDtoInstalledInputs(context)) {
+    const result = loaded.results.find(row => row.graph === ACTION_DTO_GRAPH);
+    const failure = loaded.failures.find(row => row.graph === ACTION_DTO_GRAPH);
+    const temporary = `${file}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ result, failure }), { mode: 0o600 });
+      renameSync(temporary, file);
+    } catch (error) {
+      console.error(`Action DTO verdict cache write failed (${error.code ?? error.name})`);
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+  return loaded;
+}
+
+async function loadUnverifiedTreeGraphs(context, ids, rollingAction) {
+  const { repo, tree, installDir, root, env, signal, timings } = context;
+  return await withMountedCommitTree(context, async ({ dir, mount, report }) => {
+    const generatedKey = await prepareGeneratedInputs({ git: gitAt(repo), tree, dir, installDir, root, env, signal });
+    timings.generatedKey = generatedKey.slice(0, 12);
+    // Prisma generation releases borrowed tool links; rebind them before loading entries.
+    await mount();
+    report('generatedMs');
+    const harnessIds = ids.filter(id => id !== SERVER_ROUTES_GRAPH);
+    const results = harnessIds.length ? await runTreeHarness({ dir, selected: harnessIds, env, signal, rollingAction }) : [];
+    if (ids.includes(SERVER_ROUTES_GRAPH)) results.push(await runServerRoutes({ dir, env, signal }));
+    report('loadsMs');
+    const reported = new Set(results.map(result => result?.graph));
+    if (results.length !== ids.length || ids.some(id => !reported.has(id))
+      || results.some(result => !['passed', 'failed'].includes(result?.status) || !Number.isFinite(result.elapsedMs))) {
+      throw new Error(`entry-load harness did not return one valid result for each selected graph: ${ids.join(', ')}`);
+    }
+    const failures = results.filter(result => result.status === 'failed').map(result => {
+      if (rollingAction && result.graph === ACTION_DTO_GRAPH) return actionDtoFailure(result, dir);
+      const module = result.firstFailingModule ? relative(dir, resolve(dir, result.firstFailingModule)) : result.entry;
+      // A historical tree can return diagnostics from its older probe.
+      const diagnostic = String(result.loadError?.message ?? '').split(/\r?\n/u)
+        .find(line => line.trim() && !isRuntimeImportProgressLine(line));
+      const message = (diagnostic ?? 'failed without a public diagnostic').trim()
+        .replaceAll(`${dir}/`, '').slice(0, 300);
+      const phase = /(?:^|\s)phase=([a-z][\w-]*)\b/u.exec(message)?.[1] ?? null;
+      return { graph: result.graph, key: JSON.stringify([result.graph, module, phase]),
+        finding: `${result.graph}: ${module}: ${message}` };
+    });
+    return { failures, results: results.map(({ graph, status, elapsedMs }) => ({
+      graph, status, elapsedMs: Math.round(elapsedMs),
+      ...(rollingAction && graph === ACTION_DTO_GRAPH && status === 'failed'
+        ? { failureKey: failures.find(failure => failure.graph === graph).key } : {}),
+    })) };
+  });
+}
+
+// AbortSignal emits an error before the subprocess exits. The tree stays until its reader closes.
+function waitForTreeChild(child) {
+  return new Promise((resolvePromise, reject) => {
+    let failure;
+    child.once('error', error => { failure = error; });
+    child.once('close', code => { if (failure) reject(failure); else resolvePromise(code); });
+  });
+}
+
+const treeEnvironment = (dir, env) => ({ ...env, HAPPIER_STACK_REPO_DIR: dir, HAPPIER_STACK_TOOLING_PACKAGES: 'live' });
+
+/** Load preparation through the judged tree's loader and workspace packages. */
+async function deriveTreeGeneratedInputs({ dir, installDir, env, signal }) {
+  const entry = pathToFileURL(join(dir, 'apps/stack/scripts/build/source_revision.mjs')).href;
+  const generator = join(dir, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  // Some imports of the revision preparation module already load Protocol.
+  // Materialize its exact policy input before loading that wider graph.
+  const primePolicy = existsSync(generator) ? `
+    const { writeEmbeddedFeaturePolicies } = await import(${JSON.stringify(pathToFileURL(generator).href)});
+    if (writeEmbeddedFeaturePolicies) await writeEmbeddedFeaturePolicies({ repoRoot: process.cwd() });
+  ` : '';
+  const code = `${primePolicy}
+const { deriveRevisionGeneratedInputs } = await import(${JSON.stringify(entry)});
+await deriveRevisionGeneratedInputs({ captureDir: process.cwd(), sourceDir: process.argv[1] });`;
+  const child = spawn(process.execPath, ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
+    '--input-type=module', '-e', code, installDir],
+  { cwd: dir, env: treeEnvironment(dir, env), signal, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1600); });
+  const status = await waitForTreeChild(child);
+  if (status !== 0) throw new Error(`tree generated inputs exited ${status}: ${stderr.trim()}`);
+}
+
+async function runTreeHarness({ dir, selected, env, signal, rollingAction }) {
+  // Only overlap the measured independent probes when the broker grants two
+  // cores and the full entry-load memory floor. Other graphs remain serial.
+  const coreGraphs = [DAEMON_GRAPH, CLI_GRAPH];
+  let overlapCore = false;
+  if (coreGraphs.every(id => selected.includes(id)) && Number(env.HAPPIER_ADMISSION_WORKERS) >= coreGraphs.length) {
+    const { HEAVYWEIGHT_COMMAND_RESOURCES } = await import(new URL('apps/stack/scripts/utils/dev_targets/command_resources.mjs', tooling).href);
+    overlapCore = Number(env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB) >= HEAVYWEIGHT_COMMAND_RESOURCES[ENTRY_LOAD_ADMISSION_CLASS].memoryKiB;
+  }
+  const initialOoms = readProcessJobScopeOomCount();
+  const code = `import { writeSync } from 'node:fs';
+import { readProcessJobScopeOomCount } from ${JSON.stringify(new URL(
+    'apps/stack/scripts/utils/proc/admission_memory.mjs', tooling).href)};
+const reportActive = graphs => writeSync(1, ${JSON.stringify(ENTRY_ACTIVE)} + JSON.stringify(graphs) + '\\n');
+const stopAfterOom = () => {
+  if (${initialOoms} !== null && readProcessJobScopeOomCount() > ${initialOoms}) throw new Error('cgroup memory exhausted');
+};
+const { ENTRY_GRAPHS, loadEntryGraph } = await import(${JSON.stringify(pathToFileURL(join(dir, ENTRY_LOAD_PATH)).href)});
+const ids = ${JSON.stringify(selected)};
+const graphs = ENTRY_GRAPHS.filter(graph => ids.includes(graph.id));
+const results = new Map();
+if (${overlapCore}) {
+  const core = graphs.filter(graph => ${JSON.stringify(coreGraphs)}.includes(graph.id));
+  const env = { ...process.env, GOMAXPROCS: '1', UV_THREADPOOL_SIZE: '1', HAPPIER_ADMISSION_WORKERS: '1' };
+  reportActive(core.map(graph => graph.id));
+  const settled = await Promise.allSettled(core.map(graph => loadEntryGraph(graph, { env })));
+  stopAfterOom();
+  for (const [i, result] of settled.entries()) {
+    if (result.status === 'rejected') throw result.reason;
+    results.set(core[i].id, result.value);
+  }
+}
+for (const graph of graphs) {
+  if (!results.has(graph.id)) {
+    reportActive([graph.id]);
+    const options = graph.id === ${JSON.stringify(rollingAction ? ACTION_DTO_GRAPH : null)}
+      ? { env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(pluginSdkPreparedScriptEnv({}).NODE_OPTIONS)}, HAPPIER_ACTION_DTO_PROBE: '1' } } : undefined;
+    results.set(graph.id, await loadEntryGraph(graph, options));
+    stopAfterOom();
+  }
+  console.log('ENTRY_RESULT ' + JSON.stringify(results.get(graph.id)));
+}`;
+  // The tree is the commit: its packages load as they are, never through the checkout's HEAD pin.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: dir, env: treeEnvironment(dir, env), signal, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = ''; let stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  let code_;
+  try {
+    code_ = await waitForTreeChild(child);
+  } finally {
+    if (scopeOomIncreased(initialOoms)) {
+      const active = stdout.split('\n').findLast(line => line.startsWith(ENTRY_ACTIVE));
+      throw new EntryLoadMemoryLimitExceeded(active ? JSON.parse(active.slice(ENTRY_ACTIVE.length)) : selected);
+    }
+  }
+  const results = stdout.split('\n').filter(line => line.startsWith('ENTRY_RESULT ')).map(line => JSON.parse(line.slice('ENTRY_RESULT '.length)));
+  if (code_ !== 0 || results.length !== selected.length) {
+    throw new Error(`tree entry-load harness exited ${code_} with ${results.length}/${selected.length} results: ${stderr.slice(-400)}`);
+  }
+  return results;
+}
+
+const SERVER_ROUTES_PROBE = `const [dir] = process.argv.slice(2);
+const { createRequire } = await import('node:module');
+const { join } = await import('node:path');
+const requireFromServer = createRequire(join(dir, 'apps/server/package.json'));
+const started = performance.now();
+const result = { graph: '${SERVER_ROUTES_GRAPH}', entry: '${SERVER_ROUTES_ENTRY}' };
+try {
+  await import(join(dir, 'apps/server/sources/configureZodLocale.ts'));
+  await import(join(dir, 'apps/server/sources/flavors/full/main.ts'));
+  const { runLightServerMain } = await import(join(dir, 'apps/server/sources/flavors/light/main.ts'));
+  await runLightServerMain(['--probe-runtime-import']);
+  const { default: fastify } = await import(requireFromServer.resolve('fastify'));
+  const { default: rateLimit } = await import(requireFromServer.resolve('@fastify/rate-limit'));
+  const { registerApiRoutes } = await import(join(dir, '${SERVER_ROUTES_ENTRY}'));
+  const { enableSchemaValidation } = await import(join(dir, 'apps/server/sources/app/api/utils/enableSchemaValidation.ts'));
+  const { resolveApiRateLimitPluginOptions } = await import(join(dir, 'apps/server/sources/app/api/utils/apiRateLimitPolicy.ts'));
+  const app = fastify({ logger: false });
+  try {
+    await app.register(rateLimit, resolveApiRateLimitPluginOptions(process.env));
+    app.decorate('authenticate', async () => {});
+    enableSchemaValidation(app);
+    registerApiRoutes(app);
+    await app.ready();
+    Object.assign(result, { status: 'passed' });
+  } finally { await app.close(); }
+} catch (error) {
+  Object.assign(result, { status: 'failed', firstFailingModule: '${SERVER_ROUTES_ENTRY}',
+    loadError: { name: error?.name ?? 'Error', message: String(error?.message ?? error) } });
+}
+console.log('ENTRY_RESULT ' + JSON.stringify({ ...result, elapsedMs: performance.now() - started }));
+process.exit(0);`;
+
+/** Composes the tree server's routes with the tree's own source runtime; the probe file lives inside the tree. */
+async function runServerRoutes({ dir, env, signal }) {
+  const { mkdtemp: makeTemp, writeFile } = await import('node:fs/promises');
+  const home = await makeTemp(join(tmpdir(), 'commit-tree-routes-'));
+  const probe = join(dir, 'apps/server/.commit-tree-route-probe.mjs');
+  try {
+    const prepareRenderers = join(dir, 'apps/server/scripts/preparePublicRendererAssets.mjs');
+    const source = existsSync(prepareRenderers)
+      ? `const { preparePublicRendererAssets } = await import(${JSON.stringify(pathToFileURL(prepareRenderers).href)});
+await preparePublicRendererAssets();
+${SERVER_ROUTES_PROBE}`
+      : SERVER_ROUTES_PROBE;
+    await writeFile(probe, source);
+    const child = spawn(process.execPath, ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'), probe, dir], {
+      cwd: join(dir, 'apps/server'), signal, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...treeEnvironment(dir, env), TSX_TSCONFIG_PATH: join(dir, 'apps/server/tsconfig.json'), TSX_DISABLE_CACHE: '1',
+        HAPPIER_HOME_DIR: home, HAPPIER_SERVER_LIGHT_DATA_DIR: home, HAPPIER_STACK_CLI_HOME_DIR: home } });
+    let stdout = ''; let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const code = await waitForTreeChild(child);
+    const line = stdout.split('\n').find(entry => entry.startsWith('ENTRY_RESULT '));
+    // A probe that dies before reporting failed to load the server's startup graph; the stderr names the cause.
+    if (!line) {
+      return { graph: SERVER_ROUTES_GRAPH, entry: SERVER_ROUTES_ENTRY, status: 'failed', elapsedMs: 0, firstFailingModule: SERVER_ROUTES_ENTRY,
+        loadError: { name: 'Error', message: `route composition probe exited ${code}: ${stderr.trim().split('\n').filter(entry => !/^\s+at /.test(entry)).slice(-3).join(' | ')}` } };
+    }
+    return JSON.parse(line.slice('ENTRY_RESULT '.length));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+/** Where standalone reports write a verdict, one JSON line per candidate. */
+export function defaultCommitTreeLedger(repo) {
+  return join(repo, '.project/tmp/commit-tree-gate/ledger.jsonl');
+}
+
+/**
+ * A standalone diagnostic can run detached and write its verdict to the ledger. Trees without the
+ * entry-load harness have nothing to load.
+ */
+function startCommitTreeEntryLoadReport({ repo, base, tree, label, ledger = defaultCommitTreeLedger(repo), env = process.env }) {
+  try { gitAt(repo)(['cat-file', '-e', `${tree}:${ENTRY_GRAPHS_PATH}`]); } catch { return null; }
+  mkdirSync(dirname(ledger), { recursive: true });
+  const log = openSync(`${ledger}.log`, 'a');
+  // A detached report owns its tree and can outlive the packet that launched it.
+  const { P03_COMMIT_TREE_WORK_DIR: packetWork, P03_COMMIT_TREE_HOST_TMP: hostTmp, ...reportEnv } = env;
+  if (packetWork) reportEnv.TMPDIR = hostTmp || '/tmp';
+  const child = spawn(process.execPath, [self, '--report', '--repo', repo, '--base', base, '--tree', tree, '--label', label, '--ledger', ledger],
+    { cwd: repo, env: reportEnv, detached: true, stdio: ['ignore', log, log] });
+  closeSync(log);
+  child.unref();
+  return child.pid;
+}
+
+// Under `node -e '<importer>' <args>` argv[1] is an argument, not a path: compare only an existing file (a throw here
+// broke every importer's load, gate.sh's textual step included).
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(self)) {
+  const args = process.argv.slice(2);
+  const stop = new AbortController();
+  const interrupt = () => stop.abort();
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+  if (args.includes('--entry-load-admitted')) {
+    let selected;
+    const initialOoms = readProcessJobScopeOomCount();
+    try {
+      const request = JSON.parse(process.env.HAPPIER_COMMIT_ENTRY_LOAD_REQUEST);
+      selected = request.selected;
+      const result = await compareSelectedEntryLoads(request, process.env, stop.signal);
+      if (scopeOomIncreased(initialOoms)) throw new EntryLoadMemoryLimitExceeded(selected);
+      process.stdout.write(`${ENTRY_LOAD_RESULT}${JSON.stringify(result)}\n`);
+    } catch (error) {
+      const activeGraphs = error instanceof EntryLoadMemoryLimitExceeded ? error.graphs
+        : scopeOomIncreased(initialOoms) ? selected : undefined;
+      if (activeGraphs) process.stdout.write(`${ENTRY_LOAD_OOM}${JSON.stringify(activeGraphs)}\n`);
+      const detail = activeGraphs ? new EntryLoadMemoryLimitExceeded(activeGraphs) : error;
+      console.error(`commit tree entry loads unavailable: ${detail.message}`);
+      process.exitCode = 75;
+    }
+  } else {
+    const option = name => { const index = args.indexOf(`--${name}`); return index < 0 ? undefined : args[index + 1]; };
+    const repo = resolve(option('repo') ?? process.cwd());
+    const git = gitAt(repo);
+    const base = git(['rev-parse', option('base') ?? 'HEAD']).toString().trim();
+    const tree = git(['rev-parse', option('tree')]).toString().trim();
+    if (args.includes('--select')) {
+      const { selected } = await selectCommitTreeEntryGraphs({ repo, base, tree });
+      if (selected.length) console.log(selected.join('\n'));
+      process.exit(0);
+    }
+    const ledger = option('ledger') ?? defaultCommitTreeLedger(repo);
+    const label = option('label') ?? 'manual';
+    if (args.includes('--detach')) {
+      const pid = startCommitTreeEntryLoadReport({ repo, base, tree, label, ledger });
+      console.log(pid ? `commit tree entry loads: report started (pid ${pid}; ledger ${ledger})` : 'commit tree entry loads: the tree has no entry-load harness; nothing to report');
+      process.exit(0);
+    }
+    const record = entry => { if (ledger) appendFileSync(ledger, `${JSON.stringify({ at: new Date().toISOString(), label, base, tree, ...entry })}\n`); };
+    try {
+      const rolling = args.includes('--rolling-runtime');
+      const graphIds = rolling && option('graphs') ? JSON.parse(option('graphs')) : undefined;
+      if (graphIds !== undefined && (!Array.isArray(graphIds) || !graphIds.every(graph => typeof graph === 'string'))) {
+        throw new Error('rolling entry-load graphs must be an array of graph ids');
+      }
+      const result = await commitTreeEntryLoads({ repo, base, tree,
+        phase: rolling ? option('phase') ?? 'commit' : args.includes('--post-commit') ? 'deferred' : 'report',
+        graphIds, installDir: resolve(option('install-dir') ?? repo), signal: stop.signal });
+      if (rolling) {
+        console.log(ROLLING_ENTRY_LOAD_RESULT + JSON.stringify(result));
+        process.exit(0); // The controller attributes runtime failures from the structured result.
+      }
+      for (const finding of result.findings) console.error(`tree entry load: ${finding}`);
+      if (args.includes('--post-commit')) {
+        for (const { graph, status, failureKey } of result.results) {
+          if (status === 'passed' || status === 'failed') {
+            console.log(`HAPPIER_POST_COMMIT_CHECK\tEntry load (${graph})${status === 'failed' ? `\t${failureKey ?? 'failed'}` : ''}`);
+          }
+        }
+      }
+      if (args.includes('--post-commit') && result.findings.length) {
+        const [, graph, path] = /^([^:]+): (.*?): /u.exec(result.findings[0]) ?? [];
+        const key = result.results.find(row => row.graph === graph)?.failureKey;
+        console.log(`HAPPIER_POST_COMMIT_FAILURE\tEntry load (${graph})\t${path ?? ''}${key ? `\t${key}` : ''}`);
+      }
+      for (const finding of result.preexisting) console.error(`tree entry load (also fails at the base): ${finding}`);
+      console.log(`commit tree entry loads: ${result.selected.length}/${result.graphs} graph(s), ${result.findings.length} failure(s), ${JSON.stringify(result.timings)}`);
+      record({ verdict: result.findings.length ? 'would-refuse' : 'pass', selected: result.selected, findings: result.findings, preexisting: result.preexisting, results: result.results, timings: result.timings });
+      process.exitCode = result.findings.length ? (args.includes('--post-commit') ? 10 : 1) : 0;
+    } catch (error) {
+      console.error(`commit tree entry loads unavailable: ${String(error?.stack ?? error).slice(0, 800)}`);
+      if (args.includes('--rolling-runtime')) reportRollingEntryLoadDiskRefusal(error);
+      else record({ verdict: 'unavailable', error: String(error?.message ?? error).slice(0, 400) });
+      process.exitCode = 75;
+    }
+  }
+  process.off('SIGINT', interrupt);
+  process.off('SIGTERM', interrupt);
+}

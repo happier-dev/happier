@@ -8,7 +8,9 @@ import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import type { z } from 'zod/mini';
+import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { ToolCall } from '../messages/messageTypes.js';
+import { z } from 'zod/mini';
 
 import type { MessageMeta } from "../messages/messageMetaTypes.js";
 import { markUnsupportedContentMeta } from "../messages/unsupportedContentMeta.js";
@@ -43,6 +45,7 @@ type NormalizedAgentContent =
         id: string;
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
         name: string;
         input: any;
         description: string | null;
@@ -60,7 +63,7 @@ type NormalizedAgentContent =
         parentUUID: string | null;
         permissions?: {
             date: number;
-            result: 'approved' | 'denied';
+            result: 'approved' | 'denied' | 'canceled';
             mode?: string;
             allowedTools?: string[];
             decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
@@ -107,6 +110,8 @@ export type NormalizedMessage = ({
     structuredPresentation?: MessageStructuredPresentationV1,
     /** Set only by canonical ACK and socket readers for a server-declared durable row update. */
     isAuthoritativeUpdate?: true,
+    /** Committed tool result revision from the admitted row reader. */
+    rowUpdatedAt?: number,
 } & TranscriptObservationMetadata & TranscriptAccountActorMetadata;
 
 export type RawMessageNormalizationInput = Readonly<{
@@ -359,6 +364,23 @@ function normalizeRawMessageFromRaw(
             meta: raw?.meta as MessageMeta | undefined });
     }
     const raw = parsed.data as RawRecord;
+    if (raw.role === 'agent' && (raw.content.type === 'codex' || raw.content.type === 'acp')) {
+        const data = raw.content.data;
+        if (data.type === 'task_complete' || data.type === 'turn_cancelled'
+            || data.type === 'turn_failed' || data.type === 'turn_aborted') {
+            return {
+                id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
+                role: 'event', isSidechain: false,
+                ...(typeof data.sidechainId === 'string' ? { sidechainId: data.sidechainId } : {}),
+                content: { type: 'task-lifecycle', event: data.type,
+                    ...(typeof data.id === 'string' ? { id: data.id } : {}),
+                    ...(typeof data.cause === 'string' ? { cause: data.cause } : {}),
+                },
+                meta: raw.meta,
+            } satisfies NormalizedMessage;
+        }
+    }
+
     if (raw.role === 'user' && isSessionToolAnswerDeliveryMeta(raw.meta)) return null;
 
     const toolResultContentToText = (content: unknown): string => {
@@ -391,7 +413,8 @@ function normalizeRawMessageFromRaw(
         if (!rawPermissions || typeof rawPermissions !== 'object') return undefined;
         const record = rawPermissions as Record<string, unknown>;
         const date = typeof record.date === 'number' ? record.date : undefined;
-        const result = record.result === 'approved' || record.result === 'denied' ? record.result : undefined;
+        const result = record.result === 'approved' || record.result === 'denied' || record.result === 'canceled'
+            ? record.result : undefined;
         const mode = typeof record.mode === 'string' ? record.mode : undefined;
         const allowedTools = Array.isArray(record.allowedTools)
             ? record.allowedTools.filter((tool): tool is string => typeof tool === 'string')
@@ -496,6 +519,21 @@ function normalizeRawMessageFromRaw(
                 isSidechain: Boolean(sidechainId) || legacyIsSidechain || metaIsSidechain,
             };
         };
+
+        // Retained reasoning and live thinking share one presentation channel.
+        // Preserve the content for transcript readers without making it an assistant reply.
+        if ((raw.content.type === 'codex' || raw.content.type === 'acp') && raw.content.data.type === 'reasoning') {
+            const data = raw.content.data;
+            const structuredSidechain = resolveStructuredContentSidechain(data);
+            return {
+                id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
+                role: 'agent',
+                isSidechain: structuredSidechain.isSidechain,
+                ...(structuredSidechain.sidechainId ? { sidechainId: structuredSidechain.sidechainId } : {}),
+                content: [{ type: 'thinking', thinking: typeof data.message === 'string' ? data.message : '', uuid: id, parentUUID: null }],
+                meta: raw.meta,
+            } satisfies NormalizedMessage;
+        }
 
         type OutputAssistantData = {
             type: 'assistant';
@@ -802,25 +840,6 @@ function normalizeRawMessageFromRaw(
                     meta: raw.meta
                 };
             }
-              if (raw.content.data.type === 'reasoning') {
-                  // Cast codex messages to agent text messages
-                  return {
-                      id,
-                      ...(seq !== undefined ? { seq } : {}),
-                      localId,
-                      createdAt,
-                      role: 'agent',
-                      isSidechain: structuredSidechain.isSidechain,
-                    ...(structuredSidechain.sidechainId ? { sidechainId: structuredSidechain.sidechainId } : {}),
-                    content: [{
-                        type: 'text',
-                        text: raw.content.data.message,
-                        uuid: id,
-                        parentUUID: null
-                    }],
-                    meta: raw.meta
-                } satisfies NormalizedMessage;
-            }
               if (raw.content.data.type === 'tool-call') {
                   const toolName = raw.content.data.name || 'unknown';
                   if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
@@ -972,29 +991,22 @@ function normalizeRawMessageFromRaw(
                     meta: raw.meta
                 } satisfies NormalizedMessage;
             }
-              if (raw.content.data.type === 'reasoning') {
-                  const messageText = typeof acpDataRecord.message === 'string' ? acpDataRecord.message : '';
-                  return {
-                      id,
-                      ...(seq !== undefined ? { seq } : {}),
-                      localId,
-                      createdAt,
-                      role: 'agent',
-                      isSidechain: structuredSidechain.isSidechain,
-                    ...(structuredSidechain.sidechainId ? { sidechainId: structuredSidechain.sidechainId } : {}),
-                    content: [{
-                        type: 'text',
-                        text: messageText,
-                        uuid: id,
-                        parentUUID: null
-                    }],
-                    meta: raw.meta
-                } satisfies NormalizedMessage;
-            }
               if (raw.content.data.type === 'tool-call') {
                   let description: string | null = null;
                   const parsedInput = maybeParseJsonString(raw.content.data.input);
                 const toolName = typeof acpDataRecord.name === 'string' ? acpDataRecord.name : 'unknown';
+                const callId = typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '';
+                const rawPermission = acpDataRecord.permission;
+                const pending = isPlainRecord(rawPermission) && rawPermission.status === 'pending'
+                    && rawPermission.id === callId && callId ? rawPermission : null;
+                const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
+                const availability = pending ? z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(pending.nativeChoiceAvailability) : null;
+                const permission = pending && choices?.success ? {
+                    ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
+                    ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
+                    nativeChoices: choices.data,
+                    ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
+                } : undefined;
                 if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
                     toolName,
                     input: parsedInput,
@@ -1020,9 +1032,10 @@ function normalizeRawMessageFromRaw(
                     ...(structuredSidechain.sidechainId ? { sidechainId: structuredSidechain.sidechainId } : {}),
                     content: [{
                         type: 'tool-call',
-                        id: typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '',
+                        id: callId,
                         name: toolName,
                         input: parsedInput,
+                        ...(permission ? { permission } : {}),
                         description,
                         uuid: typeof acpDataRecord.id === 'string' ? acpDataRecord.id : id,
                         parentUUID: null
@@ -1032,6 +1045,7 @@ function normalizeRawMessageFromRaw(
             }
               if (raw.content.data.type === 'tool-result') {
                   const parsedOutput = maybeParseJsonString(raw.content.data.output);
+                  const permissions = normalizeToolResultPermissions(acpDataRecord.permissions);
                   return {
                       id,
                       ...(seq !== undefined ? { seq } : {}),
@@ -1044,6 +1058,7 @@ function normalizeRawMessageFromRaw(
                         type: 'tool-result',
                         tool_use_id: typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '',
                         content: parsedOutput,
+                        ...(permissions ? { permissions } : {}),
                         is_error: typeof acpDataRecord.isError === 'boolean' ? acpDataRecord.isError : false,
                         uuid: typeof acpDataRecord.id === 'string' ? acpDataRecord.id : id,
                         parentUUID: null
@@ -1197,8 +1212,8 @@ function normalizeRawMessageFromRaw(
                     usage,
                 } satisfies NormalizedMessage;
             }
-            // Task lifecycle events (including canonical turn terminal markers)
-            // are status/metrics - skip normalization, they don't need UI rendering
+            // Terminal lifecycle markers were retained above for read activity.
+            // Remaining status/metrics records have no transcript presentation.
         }
     }
     // Status/metrics and unknown future presentation records have no visible transcript row.

@@ -1,15 +1,31 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope } from './refs';
+import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope, isRepositoryCheckpointRollbackBackupRef } from './refs';
+import { buildGitRollbackBackupRef } from './rollback/gitCheckpointRollbackScope';
 import { gitCheckpointAdapter } from './gitCheckpointAdapter';
 import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpointBranchEvidence, readRepositoryCheckpointCommitEvidence, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointTurnEvidence, retainRepositoryCheckpointTurnEvidence } from './sessionEvidence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createTestGitRpcManager } from '../rpc/__tests__/testRpcHarness';
 
 describe('checkpoint/commit correspondence', () => {
+  it('reports non-repository Usage work as unsupported while preserving actual Session refusals', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'happier-usage-non-repository-'));
+    try {
+      const { call } = createTestGitRpcManager({ workingDirectory: cwd });
+      const request = { sessions: [{ sessionId: 'non-repository-session', cwd, turnIds: ['turn'] }] };
+      expect(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, request, {
+        kind: 'scm.workEvidence.admitted', admissions: [{ kind: 'session.write', sessionId: 'non-repository-session' }],
+      })).toEqual({ sessions: [{ sessionId: 'non-repository-session', status: 'unsupported', evidence: [], branchEvidence: [] }] });
+      // Removing the transport's authenticated Session proof must still quarantine.
+      expect(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, request)).toEqual({ sessions: [{
+        sessionId: 'non-repository-session', status: 'error', errorCode: 'INVALID_REQUEST', evidence: [], branchEvidence: [],
+      }] });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it('uses only server-stamped exact Session proof at the encrypted SCM ingress', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'happier-work-ingress-'));
     try {
@@ -43,22 +59,29 @@ describe('checkpoint/commit correspondence', () => {
       }
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
-  it('witnesses exact trees, preserves shared-writer scope and rejects another Session/repository or rebased different content', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'happier-work-evidence-'));
+  it.each(['short', 'long'] as const)('witnesses exact trees in a %s repository path, preserves shared-writer scope and rejects another Session/repository or rebased different content', async pathLength => {
+    const temporaryRoot = mkdtempSync(join(tmpdir(), 'happier-work-evidence-'));
+    const cwd = pathLength === 'long' ? join(temporaryRoot, 'managed-project-'.repeat(12)) : temporaryRoot;
+    mkdirSync(cwd, { recursive: true });
     const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     try {
       git(['init']); git(['config', 'user.name', 'Evidence test']); git(['config', 'user.email', 'test@example.invalid']);
       writeFileSync(join(cwd, 'a'), 'before\n'); git(['add', 'a']); git(['commit', '-m', 'initial']);
       const baseSha = git(['rev-parse', 'HEAD']);
       const scopeId = `session:${cwd}`;
+      expect(await readRepositoryCheckpointBranchEvidence({ cwd, sessionId: 'session' })).toEqual([]);
       const refs = buildRepositoryCheckpointRefs({ scopeId, messageId: 'message', turnId: 'turn' });
       const context = { cwd, projectKey: 'repo', detection: { isRepo: true, rootPath: cwd, mode: '.git' as const } };
       const before = await gitCheckpointAdapter.capture({ context, checkpointRef: refs.messageStart! });
+      expect(before).toMatchObject({ success: true });
       const startAlias = await gitCheckpointAdapter.alias({ context, sourceRef: refs.messageStart!, targetRef: refs.turnStart! });
       if (!startAlias.success) throw new Error('Checkpoint alias failed');
       writeFileSync(join(cwd, 'a'), 'after\n');
       const after = await gitCheckpointAdapter.capture({ context, checkpointRef: refs.turnFinal! });
       if (!before.success || !after.success) throw new Error('Checkpoint capture failed');
+      const rollbackBackupRef = buildGitRollbackBackupRef({ scopeId, rollbackId: 'rollback' });
+      git(['update-ref', rollbackBackupRef, before.commitSha]);
+      expect(isRepositoryCheckpointRollbackBackupRef({ scopeId, ref: rollbackBackupRef })).toBe(true);
       const turnChangeSet = {
         sessionId: 'session', turnId: 'turn', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 }, status: 'completed',
         files: [], provider: 'agent', derivedAt: 1, repositoryCheckpoint: { version: 1, scopeId,
@@ -91,6 +114,35 @@ describe('checkpoint/commit correspondence', () => {
       expect(await call(RPC_METHODS.SCM_BRANCH_LIST, { workEvidence: { sessionId: 'session' } },
         { kind: 'session.write', sessionId: 'session' })).toMatchObject({ success: true, branchEvidenceStatus: 'partial',
           branchEvidence: [{ turnId: 'turn', commitSha, branch: { ref: branchRef, headSha: commitSha } }] });
+      const batchRequest = { sessions: [
+        { sessionId: 'session', cwd, turnIds: ['turn'] },
+        { sessionId: 'refused-session', cwd, turnIds: ['turn'] },
+        { sessionId: 'unlisted-session', cwd, turnIds: ['turn'] },
+      ] };
+      const batch = await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, batchRequest, {
+        kind: 'scm.workEvidence.admitted', admissions: [
+          { kind: 'session.write', sessionId: 'session' },
+          { kind: 'refused', sessionId: 'refused-session', errorCode: 'forbidden' },
+        ],
+      });
+      expect(batch).toMatchObject({ sessions: [
+        { sessionId: 'session', status: 'partial', branchEvidence: [{ turnId: 'turn', commitSha }] },
+        { sessionId: 'refused-session', status: 'error', errorCode: 'forbidden', evidence: [], branchEvidence: [] },
+        { sessionId: 'unlisted-session', status: 'error', errorCode: 'INVALID_REQUEST', evidence: [], branchEvidence: [] },
+      ] });
+      expect(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, { ...batchRequest,
+        authorization: { kind: 'scm.workEvidence.admitted', admissions: [{ kind: 'session.write', sessionId: 'session' }] },
+      })).toMatchObject({ success: false, errorCode: 'INVALID_REQUEST' });
+      // A singleton proof cannot stand in for the batch's server-stamped decisions.
+      expect(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, { sessions: [batchRequest.sessions[0]] },
+        { kind: 'session.write', sessionId: 'session' })).toMatchObject({ sessions: [
+          { sessionId: 'session', status: 'error', evidence: [], branchEvidence: [] },
+        ] });
+      // The stamp selects Sessions; requested turns still constrain their disclosed witnesses.
+      expect(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ,
+        { sessions: [{ sessionId: 'session', cwd, turnIds: ['another-turn'] }] },
+        { kind: 'scm.workEvidence.admitted', admissions: [{ kind: 'session.write', sessionId: 'session' }] }))
+        .toMatchObject({ sessions: [{ sessionId: 'session', status: 'partial', evidence: [], branchEvidence: [] }] });
       git(['branch', 'same-graph']);
       expect((await readRepositoryCheckpointBranchEvidence({ cwd, sessionId: 'session' }))
         .map(row => row.branch.ref).sort()).toEqual([branchRef, 'refs/heads/same-graph'].sort());
@@ -153,6 +205,6 @@ describe('checkpoint/commit correspondence', () => {
       expect(await readRepositoryCheckpointCommitEvidence({ ...input, commitShas: [git(['rev-parse', 'HEAD'])] })).toEqual([]);
       git(['update-ref', refs.turnFinal!.ref, git(['rev-parse', 'HEAD'])]);
       expect(await readRepositoryCheckpointCommitEvidence(input)).toEqual([]);
-    } finally { rmSync(cwd, { recursive: true, force: true }); }
+    } finally { rmSync(temporaryRoot, { recursive: true, force: true }); }
   });
 });

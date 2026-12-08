@@ -118,7 +118,6 @@ test('validateRpcActionCoverage rejects direct route policies for unknown method
         scope: {
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         },
       },
@@ -289,44 +288,76 @@ test('validateRpcActionCoverage does not infer generic coverage from arbitrary A
   );
 });
 
-test('validateRpcActionCoverage classifies prompt transfer control RPCs as internal transport', () => {
+test('validateRpcActionCoverage keeps retired prompt transfer control RPCs out of registration and classification', () => {
   const result = validateRpcActionCoverage();
-  const promptTransferMethods = [
+  const retiredPromptTransferMethods = [
     'daemon.promptAssets.upload.init',
     'daemon.promptAssets.upload.chunk',
     'daemon.promptAssets.upload.finalize',
     'daemon.promptAssets.upload.abort',
-    'daemon.promptAssets.download.init',
-    'daemon.promptAssets.download.chunk',
-    'daemon.promptAssets.download.finalize',
-    'daemon.promptAssets.download.abort',
     'daemon.promptRegistry.download.init',
     'daemon.promptRegistry.download.chunk',
     'daemon.promptRegistry.download.finalize',
     'daemon.promptRegistry.download.abort',
   ];
 
-  for (const method of promptTransferMethods) {
+  for (const method of retiredPromptTransferMethods) {
+    assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
+    assert.equal(result.registeredRpcMethods.includes(method), false, method);
+    assert.equal(result.internalOnlyRpcMethods.includes(method), false, method);
+    assert.equal(result.actionBoundRpcMethods.includes(method), false, method);
+  }
+});
+
+test('validateRpcActionCoverage classifies retained prompt asset downloads as internal transport', () => {
+  const result = validateRpcActionCoverage();
+  for (const method of [
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_FINALIZE,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_ABORT,
+  ]) {
+    assert.equal(result.registeredRpcMethods.includes(method), true, method);
     assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
     assert.equal(result.internalOnlyRpcMethods.includes(method), true, method);
   }
 });
 
+test('validateRpcActionCoverage classifies the machine-local memory ABI by its canonical Actions', () => {
+  const result = validateRpcActionCoverage();
+  for (const method of [
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET,
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+    RPC_METHODS.DAEMON_MEMORY_STATUS,
+    RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX,
+  ]) {
+    assert.equal(result.actionBoundRpcMethods.includes(method), true, method);
+    assert.equal(result.internalOnlyRpcMethods.includes(method), false, method);
+    assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
+    assert.deepEqual(result.errors.filter((error) => error.method === method), [], method);
+  }
+});
+
+test('validateRpcActionCoverage requires a matching custom handler for a non-generic memory binding', () => {
+  const method = RPC_METHODS.DAEMON_MEMORY_STATUS;
+  const result = validateRpcActionCoverage({
+    actionSpecRpcExceptions: ACTION_SPEC_RPC_EXCEPTIONS.map((exception) => exception.method === method
+      ? { ...exception, actionId: 'memory.clear_index' }
+      : exception),
+  });
+  assert.equal(result.actionBoundRpcMethods.includes(method), false);
+  assert.equal(result.errors.some((error) => error.method === method && error.code === 'route-policy-governance-mismatch'), true);
+});
+
 test('validateRpcActionCoverage classifies A.12 voice cleanup RPCs as bounded internal transport or targeted status', () => {
   const result = validateRpcActionCoverage();
   const voiceCleanupMethods = [
-    RPC_METHODS.DAEMON_MEMORY_STATUS,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE,
@@ -346,16 +377,11 @@ test('A.12 voice cleanup RPCs outside ActionSpec registration have typed excepti
   const expected = [
     RPC_METHODS.DAEMON_MEMORY_STATUS,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE,

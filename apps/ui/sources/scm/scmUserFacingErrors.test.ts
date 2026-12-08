@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 
 import { getScmUserFacingError, isRecoverableGitIndexLockError } from './scmUserFacingErrors';
+import { t } from '@/text';
 
 describe('getScmUserFacingError', () => {
+    it.each(['machine_manage_required', 'credential_scope_denied'])('presents %s as a permission refusal rather than backend unavailability', (actionErrorCode) => {
+        const refusal = {
+            success: false,
+            errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
+            actionErrorCode,
+            error: 'Source control command failed. Refresh repository status and try again.',
+        };
+        expect(getScmUserFacingError({ ...refusal, fallback: 'Failed operation' }))
+            .toBe(t('errors.permissionDenied'));
+    });
     it('explains a missing root without blaming the source control tool', () => {
         expect(getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.parse('ROOT_NOT_FOUND'), fallback: 'Git unavailable' }))
             .toContain('folder');
@@ -177,7 +188,7 @@ describe('getScmUserFacingError', () => {
                 error: 'Sapling binary missing',
                 fallback: 'Failed operation',
             })
-        ).toContain('unavailable');
+        ).toBe('The active source control backend is unavailable.');
     });
 
     it('maps unsupported feature errors to deterministic copy', () => {
@@ -188,5 +199,18 @@ describe('getScmUserFacingError', () => {
                 fallback: 'Failed operation',
             })
         ).toContain('not supported');
+    });
+    it('says an unconfirmed outcome could not be confirmed instead of echoing the raw code', () => {
+        const code = SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN;
+        const message = getScmUserFacingError({ errorCode: code, error: code, fallback: code });
+        expect(message).not.toContain(code);
+        expect(message).toBe(t('errors.scmOutcomeUnknown'));
+        expect(getScmUserFacingError({ errorCode: code, error: code, fallback: code, subject: 'message' })).toBe(t('errors.scmMessageOutcomeUnknown'));
+    });
+    it('says a missing pull request is missing, not a missing remote, and never echoes the adapter text', () => {
+        const message = getScmUserFacingError({ errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND,
+            error: 'GitHub pull request resource was not found', fallback: 'Read failed', subject: 'pullRequest' });
+        expect(message).toBe(t('errors.scmPullRequestNotFound'));
+        expect(message).not.toBe(getScmUserFacingError({ errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, fallback: 'Read failed' }));
     });
 });

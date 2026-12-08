@@ -78,6 +78,10 @@ export const BitbucketMergeStrategyV1Schema = defineProtocolUnion([
 ]);
 export type BitbucketMergeStrategyV1 = ReturnType<typeof BitbucketMergeStrategyV1Schema.parse>;
 
+export function bitbucketMergeControlsMessageV1(strategy: BitbucketMergeStrategyV1, message: string | undefined): message is string {
+  return strategy !== 'fast_forward' && message !== undefined && message.trim() !== '';
+}
+
 /**
  * `bitbucket/pull-request/merge`.
  *
@@ -101,6 +105,7 @@ export const BitbucketMergeInputV1Schema = defineProtocolObject({
   mergeStrategy: BitbucketMergeStrategyV1Schema,
   /** The merge commit message. Absent leaves Bitbucket's own generated message in place. */
   message: MergeMessageSchema.optional(),
+  stripAgentCoAuthorTrailers: BooleanSchema.optional(),
 }, { policy: 'closed' });
 export type BitbucketMergeInputV1 = ReturnType<typeof BitbucketMergeInputV1Schema.parse>;
 

@@ -104,10 +104,11 @@ describe('ActionIdSchema', () => {
    */
   it('registers the Account Security family and the single API-token create intent', () => {
     expect(ACTION_ID_FAMILIES_V1.account_security).toEqual([
+      'account.terminals.approve',
+      'account.devices.approve',
       'account.encryption.historicalKey.forget',
       'account.encryption.automationTemplates.recover',
       'account.security.get',
-      'account.security.terminalPresentUser.set',
       'account.password.enroll',
       'account.password.change',
       'account.password.remove',

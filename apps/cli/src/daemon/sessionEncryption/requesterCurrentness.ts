@@ -1,25 +1,98 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { parseActionExecuteFailure, readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import { delayUnrefAbortable } from '@/utils/time';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
-import type { WebLatencyTracePoint } from '../externalActions/webLatencyTrace';
+const REQUESTER_SESSION_CUSTODY_REFUSAL_CODES = [
+  // Prior daemons reported all binding and Home refusals under this code.
+  'requester_session_custody_binding_mismatch',
+  'requester_session_custody_server_profile_mismatch',
+  'requester_session_custody_account_mismatch',
+  'requester_session_custody_machine_mismatch',
+  'requester_session_custody_installation_mismatch',
+  'requester_session_custody_installation_unavailable',
+  'requester_session_custody_session_mismatch',
+  'requester_session_custody_scope_mismatch',
+  'requester_session_custody_credential_mismatch',
+  'requester_session_custody_bootstrap_mismatch',
+  'requester_session_custody_home_mismatch',
+  'requester_session_custody_home_unavailable',
+  'requester_session_custody_record_read_failed',
+  'requester_session_custody_runtime_unavailable',
+] as const;
+export type RequesterSessionCustodyRefusalCode = typeof REQUESTER_SESSION_CUSTODY_REFUSAL_CODES[number];
 
-/** Unavailable Home evidence is not a rejected requester. Keep the existing
- * runner failure/respawn policy's retryable disposition and expose only a safe code. */
-export function rethrowRequesterHomeReadFailure(error: unknown): void {
-  if (isPluginError(error) && error.code === 'project_requester_home_unavailable') throw error;
+export function readRequesterSessionCustodyRefusalCode(value: unknown): RequesterSessionCustodyRefusalCode | undefined {
+  return REQUESTER_SESSION_CUSTODY_REFUSAL_CODES.find(code => code === value);
+}
+
+/** Labels for existing local decisions, never credentials or another admission check. */
+export const REQUESTER_CURRENTNESS_REFUSAL_BRANCHES = [
+  'local_abort_signal', 'installation_custody', 'observed_account_encryption_currentness', 'currentness_exception',
+  // The admitted carrier declined a purpose it cannot spend.
+  'forwarded_child_purpose', 'native_incumbent_source',
+  ...REQUESTER_SESSION_CUSTODY_REFUSAL_CODES,
+] as const;
+export type RequesterCurrentnessRefusalBranch = typeof REQUESTER_CURRENTNESS_REFUSAL_BRANCHES[number];
+const currentnessRefusal = new AsyncLocalStorage<{ branch?: RequesterCurrentnessRefusalBranch }>();
+
+export function recordRequesterCurrentnessRefusal(branch: RequesterCurrentnessRefusalBranch): false {
+  const diagnostic = currentnessRefusal.getStore();
+  if (diagnostic && diagnostic.branch === undefined) diagnostic.branch = branch;
+  return false;
+}
+
+/** Scope diagnostics to one request while the underlying owner keeps its existing result contract. */
+export async function captureRequesterCurrentnessRefusal<T>(read: () => Promise<T>): Promise<Readonly<{
+  value: T; branch?: RequesterCurrentnessRefusalBranch;
+}>> {
+  const diagnostic: { branch?: RequesterCurrentnessRefusalBranch } = {};
+  const value = await currentnessRefusal.run(diagnostic, read);
+  return { value, ...(diagnostic.branch ? { branch: diagnostic.branch } : {}) };
+}
+
+/** Keep named Home refusals typed; unavailable evidence retains the existing
+ * runner failure/respawn policy's retryable disposition and safe code. */
+export function projectRequesterHomeReadFailure(error: unknown): unknown {
+  if (error instanceof SignedHomeAuthorizationHttpError) return error;
+  const failure = parseActionExecuteFailure(error);
+  if (failure?.errorCode === 'credential_scope_denied' || failure?.errorCode === 'invalid_token') return error;
+  if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error;
   const unavailableActionRead = error !== null && typeof error === 'object'
     && 'ok' in error && error.ok === false
     && 'errorCode' in error && error.errorCode === 'server_unreachable';
-  if (unavailableActionRead || classifyServerEndpointError(error).retryable) {
-    throw new PluginError({ code: 'project_requester_home_unavailable',
-      retryable: true,
-      message: 'Requester Home is temporarily unavailable. Retry when it is available.' });
+  const classification = classifyServerEndpointError(error);
+  if (unavailableActionRead || classification.retryable) {
+    const code = 'project_requester_home_unavailable';
+    return new PluginError({ code, retryable: true,
+      message: 'Requester Home is temporarily unavailable. Retry when it is available.',
+      failureCause: failure?.failureCause ?? {
+        phase: 'requester.home_read', errorClass: 'Error', errorCode: code,
+        httpStatus: classification.statusCode ?? null,
+        nativeErrorReason: unavailableActionRead && classification.kind === 'protocol_error'
+          ? 'server_unreachable' : classification.kind,
+      } });
   }
+  return undefined;
 }
 
+/** Project the authored cause through the existing Action failure envelope. */
+export function readRequesterHomeActionFailure(error: unknown): (ActionExecuteFailure & Readonly<{
+  errorCode: 'project_requester_home_unavailable';
+}>) | undefined {
+  if (!isPluginError(error) || error.code !== 'project_requester_home_unavailable') return undefined;
+  const cause = error.data.failureCause;
+  return { ok: false, errorCode: error.code, error: error.code,
+    ...(cause === undefined ? {} : { failureCause: readActionFailureCauseV1(cause) }) };
+}
+
+export function rethrowRequesterHomeReadFailure(error: unknown): void {
+  const failure = projectRequesterHomeReadFailure(error);
+  if (failure !== undefined) throw failure;
+}
 /** Only preparation reads may re-enter here, never an admitted Action effect.
  * The accepted Action owns the lifetime; the shared backoff supplies pacing,
  * without adding a competing request deadline or attempt ceiling. Callers
@@ -43,50 +116,4 @@ export async function readRequesterHomeWithinActionLifetime<T>(read: () => Promi
       throw error;
     }
   }
-}
-
-export type RequesterCurrentnessObservation = Readonly<{ pending: Promise<boolean>; trace?: WebLatencyTracePoint }>;
-
-export const requesterCurrentnessCheckpoint = new AsyncLocalStorage<{
-  active: boolean;
-  observations: Map<object, RequesterCurrentnessObservation>;
-}>();
-
-/** Preparation's nested readers prove the same requester fact. Share
- * that observation only until this checkpoint ends; each effect checkpoint
- * starts fresh, including when it interrupts a preparation for setup/review.
- * Local retirement and encryption-observation fences are still checked by
- * every reader. This does not retain authority between preparations or later
- * credential requests.
- */
-export async function runWithRequesterSessionCurrentnessCheckpoint<T>(
-  work: () => Promise<T>,
-  options?: Readonly<{ readOnly: true }>,
-): Promise<T> {
-  const parent = requesterCurrentnessCheckpoint.getStore();
-  // A nested read-only catalog preparation belongs to the containing bounded
-  // observation. Effects still open fresh checkpoints by default, or leave
-  // preparation explicitly; neither may inherit a settled read observation.
-  if (options?.readOnly && parent?.active) return await work();
-  parent?.observations.clear();
-  const checkpoint = { active: true, observations: new Map<object, RequesterCurrentnessObservation>() };
-  return await requesterCurrentnessCheckpoint.run(checkpoint, async () => {
-    try { return await work(); }
-    finally {
-      checkpoint.active = false;
-      checkpoint.observations.clear();
-      parent?.observations.clear();
-    }
-  });
-}
-
-/** Catalog transfer can promote Secrets or write source rows while satisfying
- * a read. Its incumbent effect checks must remain fresh, outside preparation
- * reuse; returning to preparation must not resurrect the earlier observation.
- */
-export async function runWithoutRequesterSessionCurrentnessCheckpoint<T>(work: () => Promise<T>): Promise<T> {
-  const parent = requesterCurrentnessCheckpoint.getStore();
-  parent?.observations.clear();
-  try { return await requesterCurrentnessCheckpoint.exit(work); }
-  finally { parent?.observations.clear(); }
 }

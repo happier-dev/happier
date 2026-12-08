@@ -4,6 +4,25 @@ export type WorkspaceBuildResult = {
   skipped: string[];
 };
 
+type DependencyAdmissionOptions = {
+  quiet?: boolean;
+  env?: NodeJS.ProcessEnv;
+  refreshExisting?: boolean;
+  prepareComponentOutputs?: boolean;
+  onDependenciesReady?: ((ready: { env: NodeJS.ProcessEnv }) => void | Promise<void>) | null;
+  signal?: AbortSignal;
+};
+
+type PrepareDependencies = (dir: string, label: string, options?: DependencyAdmissionOptions) => Promise<unknown>;
+
+export function createCommandDependencyAdmission(options?: {
+  ensureDepsInstalledImpl?: PrepareDependencies;
+  ensureComponentPrerequisitesImpl?: PrepareDependencies;
+}): (dir: string, label: string, options?: DependencyAdmissionOptions) => Promise<{
+  admitted: boolean;
+  installRoot: string;
+}>;
+
 export function ensureWorkspacePackagesBuiltByName(
   monorepoPath: string,
   packageNames: string[],

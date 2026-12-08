@@ -43,12 +43,15 @@ function mergeCurrentWithCachedPaths(
 export function useStableRecentPathsForMachine(params: Readonly<{
     machineId: string | null | undefined;
     recentMachinePaths: ReadonlyArray<RecentMachinePath>;
-    sessions: RecentPathSessionsInput;
+    sessions?: RecentPathSessionsInput;
+    /** Pre-projected recent paths for `machineId`, newest first, or `null` while session data is not ready. */
+    sessionPaths?: ReadonlyArray<string> | null;
     cacheScopeKey?: string | null;
 }>): ReadonlyArray<string> {
     const resolveRecentPathsForMachine = useStableRecentPathsResolver({
         recentMachinePaths: params.recentMachinePaths,
         sessions: params.sessions,
+        sessionPaths: params.sessionPaths,
         cacheScopeKey: params.cacheScopeKey,
     });
 
@@ -59,7 +62,8 @@ export function useStableRecentPathsForMachine(params: Readonly<{
 
 export function useStableRecentPathsResolver(params: Readonly<{
     recentMachinePaths: ReadonlyArray<RecentMachinePath>;
-    sessions: RecentPathSessionsInput;
+    sessions?: RecentPathSessionsInput;
+    sessionPaths?: ReadonlyArray<string> | null;
     cacheScopeKey?: string | null;
 }>): (machineId: string | null | undefined) => ReadonlyArray<string> {
     const pathsByScopeAndMachineRef = React.useRef<Map<string, string[]>>(new Map());
@@ -68,23 +72,29 @@ export function useStableRecentPathsResolver(params: Readonly<{
         const machineId = typeof rawMachineId === 'string' ? rawMachineId.trim() : '';
         if (!machineId) return [];
 
-        const sessions = typeof params.sessions === 'function' ? params.sessions() : params.sessions;
+        const hasPreprojectedPaths = params.sessionPaths !== undefined;
+        const sessions = hasPreprojectedPaths
+            ? undefined
+            : (typeof params.sessions === 'function' ? params.sessions() : params.sessions);
         const currentPaths = getRecentPathsForMachine({
             machineId,
             recentMachinePaths: params.recentMachinePaths,
-            sessions,
+            ...(hasPreprojectedPaths ? { sessionPaths: params.sessionPaths } : { sessions }),
         });
         const cacheKey = buildCacheKey({
             cacheScopeKey: params.cacheScopeKey,
             machineId,
         });
 
-        if (sessions === null || sessions === undefined) {
+        const isUnavailable = hasPreprojectedPaths
+            ? params.sessionPaths === null
+            : (sessions === null || sessions === undefined);
+        if (isUnavailable) {
             const cachedPaths = pathsByScopeAndMachineRef.current.get(cacheKey);
             return cachedPaths ? mergeCurrentWithCachedPaths(currentPaths, cachedPaths) : currentPaths;
         }
 
         pathsByScopeAndMachineRef.current.set(cacheKey, currentPaths);
         return currentPaths;
-    }, [params.cacheScopeKey, params.recentMachinePaths, params.sessions]);
+    }, [params.cacheScopeKey, params.recentMachinePaths, params.sessionPaths, params.sessions]);
 }

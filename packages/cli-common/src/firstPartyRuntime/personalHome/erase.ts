@@ -52,7 +52,7 @@ export function resolvePersonalHomeEraseTargets(layout: PersonalHomeRuntimeLayou
   const artifacts = resolvePersonalHomeRuntimeArtifactPaths(layout);
   return [...new Set([
     layout.databasePath, `${layout.databasePath}-wal`, `${layout.databasePath}-shm`, layout.publicFilesDir,
-    layout.privateFilesDir, layout.masterSecretPath, layout.backupsDir, layout.derivedDataDir,
+    layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath, layout.backupsDir, layout.derivedDataDir,
     layout.irohEndpointKeyPath, artifacts.irohEndpointDescriptorPath, artifacts.homeConnectionDescriptorPath,
     artifacts.startupReceiptPath, artifacts.updateRecoveryPath, artifacts.restoreJournalPath,
     artifacts.relocationSourcePath, artifacts.relocationDestinationPath,

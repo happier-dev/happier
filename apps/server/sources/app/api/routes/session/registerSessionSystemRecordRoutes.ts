@@ -15,14 +15,18 @@ import {
     readPermissionMediationRecord,
     upsertSessionSystemRecord,
     upsertSessionSystemRecordV1,
+    upsertUsageSessionFactsBatchV1,
     writePermissionMediationRecord,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
 import { isSessionSystemRecordsProtocolV1Active } from "@/app/session/systemRecords/sessionSystemRecordProtocolContract";
-import { toPublicSessionSystemRecord } from "@/app/session/systemRecords/sessionSystemRecordSerialization";
+import { sessionSystemRecordV1ErrorStatus, toPublicSessionSystemRecord } from "@/app/session/systemRecords/sessionSystemRecordSerialization";
 import { LegacyHostSessionSystemRecordLatestQuerySchema, LegacyHostSessionSystemRecordLatestResponseSchema, LegacyHostSessionSystemRecordListQuerySchema, LegacyHostSessionSystemRecordLookupQuerySchema, LegacyHostSessionSystemRecordLookupResponseSchema, LegacyHostSessionSystemRecordPageResponseSchema, LegacyHostSessionSystemRecordUpsertRequestSchema, LegacyHostSessionSystemRecordUpsertResponseSchema, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, SessionSystemRecordErrorResponseSchema, SessionSystemRecordDeleteRequestSchema, SessionSystemRecordDeleteResponseSchema, SessionSystemRecordListQuerySchema, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, SessionSystemRecordStoredUpsertRequestSchema, SessionSystemRecordStoredUpsertResponseSchema, SessionPermissionMediationRecordListQuerySchema, SessionPermissionMediationRecordListResponseSchema, SessionPermissionMediationRecordReadResponseSchema, SessionPermissionMediationRecordPruneRequestSchema, SessionPermissionMediationRecordPruneResponseSchema, SessionPermissionMediationRecordWriteRequestSchema, SessionPermissionMediationRecordWriteResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { SessionSystemRecordCountQuerySchema, SessionSystemRecordCountResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsertRequestSchema,
+    SessionSystemRecordStoredBatchUpsertResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { SessionPermissionMediationRecordIdentityV1Schema } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -69,19 +73,7 @@ function sendPluginRecordError(
         code: result.code,
         ...(result.currentRevision ? { currentRevision: result.currentRevision } : {}),
     };
-    if (result.code === "plugin_session_records_unavailable") return reply.code(503).send(payload);
-    if (result.code === "plugin_session_record_feature_disabled") return reply.code(404).send(payload);
-    if (result.code === "plugin_session_record_invalid_query") return reply.code(400).send(payload);
-    if (result.code === "plugin_session_record_forbidden") return reply.code(403).send(payload);
-    if (result.code === "plugin_session_not_found") return reply.code(404).send(payload);
-    if (
-        result.code === "plugin_session_record_address_collision"
-        || result.code === "plugin_session_record_kind_conflict"
-        || result.code === "plugin_session_record_revision_conflict"
-        || result.code === "plugin_session_record_revision_exhausted"
-        || result.code === "plugin_session_record_storage_mode_mismatch"
-    ) return reply.code(409).send(payload);
-    return reply.code(500).send(payload);
+    return reply.code(sessionSystemRecordV1ErrorStatus(result.code)).send(payload);
 }
 
 function handleSystemRecordRouteError(
@@ -450,6 +442,20 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
         return reply.send(LegacyHostSessionSystemRecordLatestResponseSchema.parse({
             record: result.record ? toPublicSessionSystemRecord(result.record) : null,
         }));
+    });
+
+    app.put(SESSION_SYSTEM_RECORDS_BATCH_PATH, {
+        preHandler: app.authenticate,
+        errorHandler: handleSystemRecordRouteError,
+        bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+        schema: { body: SessionSystemRecordStoredBatchUpsertRequestSchema,
+            response: { 200: SessionSystemRecordStoredBatchUpsertResponseSchema } },
+    }, async (request, reply) => {
+        if (!isSystemRecordV1Request(request)) return sendPluginRecordError(reply, { code: 'plugin_session_record_invalid_query' });
+        const result = await upsertUsageSessionFactsBatchV1({ ...request.body, actorUserId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) });
+        if (!result.ok) return sendPluginRecordError(reply, result);
+        return reply.send({ ok: true });
     });
 
     app.put("/v2/sessions/:sessionId/system-records", {

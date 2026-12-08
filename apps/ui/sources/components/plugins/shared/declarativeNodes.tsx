@@ -5,15 +5,21 @@ import { renderDeclarativeNode as renderPortableDeclarativeNode, projectDeclarat
 import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginDeclarativeNodeV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import { readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
-import type { PluginDeclarativeActionVariantV2, PluginDeclarativeToneV2 } from '@happier-dev/protocol';
+import type { PluginDeclarativeActionVariantV2, PluginDeclarativeToneV2 } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { Theme } from '@/theme';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { MarkdownRenderingProfile } from '@/components/markdown/rendering/MarkdownRenderingProfile';
+
+const LazyMarkdownView = retryableLazy(() =>
+    import('@/components/markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })),
+);
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { t } from '@/text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { useUnistyles } from 'react-native-unistyles';
+import { SeriesPlotLens, type SeriesLensPlot } from '@/components/settings/usage/usageSeriesPresentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 export { readDeclarativeRecord, readDeclarativeText, createDeclarativeTextResolver, DECLARATIVE_TONE_TO_HAPPIER_TONE, DECLARATIVE_STATE_PRESENTATION, resolveDeclarativePresentationTone, resolveDeclarativeToneColor } from '@happier-dev/plugin-ui/declarative';
 export type { DeclarativeTextResolver, DeclarativeFindTextBlock, DeclarativeActionAffordance } from '@happier-dev/plugin-ui/declarative';
@@ -50,7 +56,7 @@ export const DECLARATIVE_ACTION_VARIANT_COLORS: Readonly<Record<
     destructive: (colors) => ({
         background: colors.state.danger.background,
         border: colors.state.danger.border,
-        label: colors.state.danger.foreground,
+        label: colors.state.danger.textForeground,
     }),
 });
 
@@ -133,12 +139,23 @@ export function projectDeclarativeStructuredFindText(root: unknown) {
     return projectPortableFindText(root, (action) => readDeclarativeActionSelection(action) !== null);
 }
 
+/** Agent-made charts read through the same all-series lens as Usage, in the chart's own ink and reading. */
+function DeclarativeSeriesLens(props: Readonly<{ plot: SeriesLensPlot }>) {
+    const { theme } = useUnistyles();
+    return <SeriesPlotLens plot={props.plot} accentColor={theme.colors.text.primary} testID="plugin-declarative-chart-lens" />;
+}
+const renderSeriesLens = (plot: SeriesLensPlot) => <DeclarativeSeriesLens plot={plot} />;
+
 /** App leaves bind the one portable vocabulary to current theme, text, icons, Markdown and motion. */
 export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRenderContext, fallbackPath = 'root'): React.ReactNode {
     const host: DeclarativeRenderingHost = {
         Text,
         renderIcon: (token, size, color, direction) => <Icon name={resolvePluginUiIconName(token, direction)} size={size === 'small' ? ICON_SIZE.sm : ICON_SIZE.lg} color={color} />,
-        renderMarkdown: (input) => <MarkdownView markdown={input.value} selectable={input.selectable} testID={input.testID} profile={context.markdownProfile} />,
+        renderMarkdown: (input) => (
+            <React.Suspense fallback={null}>
+                <LazyMarkdownView markdown={input.value} selectable={input.selectable} testID={input.testID} profile={context.markdownProfile} />
+            </React.Suspense>
+        ),
         renderSpinner: () => <Spinner />,
         toneAccessibilityLabel: (tone) => {
             const resolver = typeof tone === 'string' ? DECLARATIVE_TONE_ACCESSIBILITY_LABELS[tone as PluginDeclarativeToneV2] : undefined;
@@ -149,6 +166,7 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
         readDataField: readPluginDeclarativeDataFieldV1,
         readDataRows: readPluginDeclarativeDataRowsV1,
         renderAction: (value, affordance, portable, label) => renderActionAffordance(value, affordance, { ...context, nodePath: portable.nodePath }, label),
+        renderSeriesLens,
     };
     return renderPortableDeclarativeNode(node, { ...context, host }, fallbackPath);
 }

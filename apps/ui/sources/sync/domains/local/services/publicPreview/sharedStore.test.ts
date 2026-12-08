@@ -1,7 +1,7 @@
 import type {
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/local/services/public/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { expectNoWallClockPolling } from '../noPollingTestHelpers';
@@ -25,6 +25,7 @@ import {
     subscribeLocalServicePublicPreviewStore,
 } from './sharedStore';
 import { selectLocalServicePublicPreviewRows } from './store';
+import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
 
 const exposure = {
     exposureId: 'public_preview_1',
@@ -75,6 +76,95 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('shared local-service public-preview store', () => {
+    it('keeps exposure snapshots separate for two Accounts using the same Home and Machine', async () => {
+        const first = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1' };
+        const second = { ...first, accountId: 'account_2' };
+        rpc.machine.mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot() })
+            .mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ exposures: [] }) });
+        const releaseFirst = subscribeLocalServicePublicPreviewStore(first, () => {});
+        await flushMicrotasks();
+        const releaseSecond = subscribeLocalServicePublicPreviewStore(second, () => {});
+        try {
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(first))).toEqual([exposure]);
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(second))).toEqual([]);
+        } finally { releaseFirst(); releaseSecond(); }
+    });
+    it('reconciles an external revoke push once for the active Home and Account without reading unrelated scopes', async () => {
+        const key = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1',
+            previewId: exposure.previewId, exposureId: exposure.exposureId };
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ previewId: key.previewId }) });
+        const release = subscribeLocalServicePublicPreviewStore(key, () => {});
+        await flushMicrotasks();
+        const initialReads = rpc.machine.mock.calls.length;
+        const push = (update: unknown, sourceServerId = key.serverId, sourceAccountId = key.accountId) =>
+            handleEphemeralSocketUpdate({ update, sourceServerId, sourceAccountId,
+                addActivityUpdate: () => {}, addMachineActivityUpdate: () => {}, getSessionEncryption: () => null,
+                getSession: () => undefined, applyMessages: () => {} });
+        const change = { type: 'local-service-public-preview-changed', machineId: key.machineId,
+            previewId: exposure.previewId, exposureId: exposure.exposureId };
+        try {
+            for (let index = 0; index < 10; index++) {
+                await push({ ...change, machineId: 'other_machine' });
+                await push(change, 'other_home');
+                await push(change, key.serverId, 'other_account');
+                await push({ ...change, previewId: 'other_preview' });
+                await push({ ...change, exposureId: 'other_exposure' });
+            }
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(initialReads);
+            rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ generatedAt: 3_000, previewId: key.previewId,
+                exposures: [{ ...exposure, state: 'revoked', revokedAt: 3_000 }] }) });
+            await push(change);
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))[0]?.state).toBe('revoked');
+            expect(rpc.machine).toHaveBeenCalledTimes(initialReads + 1);
+        } finally { release(); }
+        await push(change);
+        await flushMicrotasks();
+        expect(rpc.machine).toHaveBeenCalledTimes(initialReads + 1);
+    });
+    it('publishes nothing for equal receipts and retains unchanged collections when policy or expiry changes', async () => {
+        const initial = snapshot();
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: initial });
+        const key = { machineId: 'machine_1' };
+        const listener = vi.fn();
+        const release = subscribeLocalServicePublicPreviewStore(key, listener);
+        try {
+            await flushMicrotasks();
+            const ready = getLocalServicePublicPreviewState(key);
+            listener.mockClear();
+            for (let receipt = 0; receipt < 10; receipt++) {
+                publishLocalServicePublicPreviewSnapshot(key, structuredClone(initial));
+            }
+            expect(listener).toHaveBeenCalledTimes(0);
+            expect(getLocalServicePublicPreviewState(key)).toBe(ready);
+
+            publishLocalServicePublicPreviewSnapshot(key, { ...initial, generatedAt: 3_000 });
+            const newer = getLocalServicePublicPreviewState(key);
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(newer.generatedAt).toBe(3_000);
+            expect(newer.exposureIds).toBe(ready.exposureIds);
+            expect(newer.exposuresById).toBe(ready.exposuresById);
+            expect(newer.policy).toBe(ready.policy);
+            expect(newer.diagnostics).toBe(ready.diagnostics);
+
+            publishLocalServicePublicPreviewSnapshot(key, { ...initial, generatedAt: 3_000,
+                exposures: [{ ...exposure, expiresAt: 900_000 }] });
+            const changed = getLocalServicePublicPreviewState(key);
+            expect(listener).toHaveBeenCalledTimes(2);
+            expect(changed.exposureIds).toBe(ready.exposureIds);
+            expect(changed.exposuresById.get(exposure.exposureId)?.expiresAt).toBe(900_000);
+            expect(changed.policy).toBe(ready.policy);
+
+            publishLocalServicePublicPreviewSnapshot(key, { ...initial, generatedAt: 4_000,
+                refreshState: 'error', policy: { ...initial.policy!, enabled: false },
+                diagnostics: [{ v: 1, code: 'public_preview_expired', severity: 'warning', scope: 'publicPreview', details: {} }] });
+            expect(listener).toHaveBeenCalledTimes(3);
+            expect(getLocalServicePublicPreviewState(key)).toMatchObject({ refreshState: 'error',
+                policy: { enabled: false }, diagnostics: [expect.objectContaining({ code: 'public_preview_expired' })] });
+        } finally { release(); }
+    });
     it.each(['snapshot', 'failure', 'rejection'] as const)('preserves a newer publication when an older read settles with %s', async (outcome) => {
         const pending = createDeferred<unknown>();
         rpc.machine.mockImplementation(async () => {
@@ -226,5 +316,30 @@ describe('shared local-service public-preview store', () => {
             subscribe: () => subscribeLocalServicePublicPreviewStore(key, () => {}),
             fetchSpy: statusClient,
         });
+    });
+
+    it('registers Home connection demand only when serverId is present and skips dead unscoped subscriptions', async () => {
+        const homeAccountChange = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { subscribeLocalServicePublicPreviewChanges } = await import('./changes');
+        const subscribeSpy = vi.spyOn(homeAccountChange, 'subscribeHomeAccountChange');
+        try {
+            const releaseUnscoped = subscribeLocalServicePublicPreviewChanges({ machineId: 'machine_1' }, () => {});
+            try {
+                expect(subscribeSpy).not.toHaveBeenCalled();
+            } finally {
+                releaseUnscoped();
+            }
+
+            const releaseScoped = subscribeLocalServicePublicPreviewChanges({ machineId: 'machine_1', serverId: 'preview-demand-home' }, () => {});
+            try {
+                expect(subscribeSpy).toHaveBeenCalledTimes(1);
+                expect(homeAccountChange.getHomeAccountChangeDemandedServerIds()).toContain('preview-demand-home');
+            } finally {
+                releaseScoped();
+            }
+            expect(homeAccountChange.getHomeAccountChangeDemandedServerIds()).not.toContain('preview-demand-home');
+        } finally {
+            subscribeSpy.mockRestore();
+        }
     });
 });

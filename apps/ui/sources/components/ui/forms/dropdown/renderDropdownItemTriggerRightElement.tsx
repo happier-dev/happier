@@ -1,4 +1,4 @@
-import { HappierFieldBoxTrigger, HappierSkeletonBlock, resolveHappierFieldBoxLabel, type HappierFieldBoxColors } from '@happier-dev/plugin-ui/presentation';
+import { HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierSkeletonBlock, resolveHappierFieldBoxLabel, type HappierFieldBoxColors } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
 
@@ -6,6 +6,11 @@ import {
     ITEM_CHEVRON_SIZE,
     ITEM_TITLE_TEXT_METRICS,
 } from '@/components/ui/lists/itemDensityMetrics';
+import { useUnistyles } from 'react-native-unistyles';
+
+import { resolveFieldBoxHoverColors } from '@/components/ui/forms/fieldBox';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
+import { useItemRowHovered } from '@/components/ui/lists/ItemRowHover';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -36,14 +41,23 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
     quietValue?: boolean;
     /** Field only: colour of the quieter second half. */
     secondaryColor?: string;
+    /** Field only: `end` sets the second half at the field's end, before the chevron (a Machine's state). */
+    secondaryAlign?: 'after' | 'end';
     /** Field only: colour of a quiet value. */
     quietValueColor?: string;
     /** Field only: the value is not known yet. A quiet bar keeps its place instead of any text. */
     loading?: boolean;
     /** Field only: `row` when the field is stacked under its label, so it spans the row. */
     fieldSpan?: 'content' | 'column' | 'row' | 'intrinsic';
+    /** Field only: the drawn box, which the select's choices hang from and match in width. */
+    boxRef?: React.Ref<unknown>;
     /** Field only: `chip` draws the compact borderless pill (pair it with soft `field` colours). */
     fieldDensity?: 'field' | 'chip';
+    /**
+     * Field only: the chosen value drawn as its own element (a workflow reference token) in place of the `detail`
+     * words, which still name it for its trigger's accessible name.
+     */
+    value?: React.ReactNode;
 }>) {
     const resolvedDensity = params.detailDensity ?? 'comfortable';
     const chevron = (
@@ -64,11 +78,20 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
             colors: params.field,
         });
         return (
-            <HappierFieldBoxTrigger colors={params.field} leading={params.leading} trailing={chevron}
+            // The field's caret is the shared field box's, so every select on a sheet draws one chevron.
+            <FieldCardHoverColors colors={params.field}>{(colors) => (
+            <HappierFieldBoxTrigger colors={colors} leading={params.leading} boxRef={params.boxRef}
+                trailing={<HappierFieldBoxChevron open={params.open} color={params.chevronColor} />}
                 {...(params.fieldSpan === undefined ? {} : { span: params.fieldSpan })}
                 {...(params.fieldDensity === undefined ? {} : { density: params.fieldDensity })}>
                 {params.loading ? (
-                    <HappierSkeletonBlock width={72} height={14} radius={5} color={params.field.placeholderColor} />
+                    // The bar stands in the value's slot, which grows like the value does, so the chevron keeps its
+                    // place at the field's end when the value lands.
+                    <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 }}>
+                        <HappierSkeletonBlock width={72} height={14} radius={5} color={colors.placeholderColor} />
+                    </View>
+                ) :params.value != null && !label.placeholder ? (
+                    <View style={{ flexShrink: 1, minWidth: 0 }}>{params.value}</View>
                 ) : <Text
                     style={[label.style, params.secondary ? { flexGrow: 0, flexShrink: 1, flexBasis: 'auto' } : null, params.quietValue && !label.placeholder && params.quietValueColor ? { color: params.quietValueColor } : null]}
                     numberOfLines={1}
@@ -76,11 +99,13 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
                     {label.text}
                 </Text>}
                 {params.secondary && !label.placeholder && !params.loading ? (
-                    <Text style={[label.style, { flexGrow: 1, flexShrink: 1000, flexBasis: 'auto', marginLeft: 6, color: params.secondaryColor ?? label.style.color }]} numberOfLines={1}>
+                    <Text style={[label.style, { flexGrow: 1, flexShrink: 1000, flexBasis: 'auto', marginLeft: 6, color: params.secondaryColor ?? label.style.color },
+                        params.secondaryAlign === 'end' ? { textAlign: 'right' } : null]} numberOfLines={1}>
                         {params.secondary}
                     </Text>
                 ) : null}
             </HappierFieldBoxTrigger>
+            )}</FieldCardHoverColors>
         );
     }
 
@@ -103,4 +128,18 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
             {chevron}
         </View>
     );
+}
+
+/** In a form card's field row the field carries the row's hover; anywhere else the row paints it and the box stays idle. */
+function FieldCardHoverColors(props: Readonly<{
+    colors: HappierFieldBoxColors;
+    children: (colors: HappierFieldBoxColors) => React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const fieldCardRow = React.useContext(FieldCardRowsContext);
+    const rowHovered = useItemRowHovered();
+    const hovered = fieldCardRow && rowHovered;
+    const colors = React.useMemo(() => hovered ? resolveFieldBoxHoverColors(theme, props.colors) : props.colors,
+        [hovered, props.colors, theme]);
+    return <>{props.children(colors)}</>;
 }

@@ -9,10 +9,14 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createPluginReloadController } from './reload/controller';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
@@ -25,6 +29,7 @@ import { registerDaemonContributionRegistryProjectionHandler, invalidateDaemonCo
 import type { StoredCredentials } from '@/persistence';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { notificationSettingsFixture, notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
 
 import {
     type AccountPluginDataStorageHostDependencies,
@@ -47,7 +52,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-import { resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 // These Account boundary fixtures serve the installed test declarations, not
 // every bundled plugin's distinct Account/service requirements. Discovery,
@@ -68,6 +73,15 @@ const accountDataBoundary = vi.hoisted(() => ({
     get: vi.fn(),
     post: vi.fn(),
 }));
+const nativePushBoundary = vi.hoisted(() => ({ messages: [] as Readonly<Record<string, unknown>>[] }));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: Readonly<Record<string, unknown>>[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: Readonly<Record<string, unknown>>[]) {
+        nativePushBoundary.messages.push(...messages);
+        return messages.map(() => ({ status: 'ok' as const }));
+    }
+} }));
 
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
@@ -171,6 +185,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
     pluginId?: string;
     includeAvailability?: boolean;
     includeNestedAction?: boolean;
+    sharedRowOwner?: string;
     providerPluginId?: string;
     contributeToPluginId?: string;
 }>): Promise<void> {
@@ -190,7 +205,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
         id: params.pluginId ?? PLUGIN_ID,
         version: '1.0.0',
         displayName: 'Account Collections fixture',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs', ...(params.includePage ? { development: './daemon.mjs' } : {}) },
         hostAccess: params.declareAccountStorage === false
@@ -223,7 +238,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
                 id: 'read-channel-state',
                 title: 'Read channel state',
                 scopes: ['global'],
-                surfaces: params.includeNestedAction ? ['cli', 'plugin'] : ['cli'],
+                surfaces: params.includeNestedAction ? ['cli', 'plugin'] : params.sharedRowOwner ? ['cli', 'agent'] : ['cli'],
                 execution: { target: 'daemon' },
                 placementBindings: ['primary'],
                 dangerLevel: 'safe',
@@ -270,45 +285,62 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
             );
         } finally { observation.dispose(); }
     }
+    async function readChannelState(context, _input = {}) {
+        const accountStorage = context.services.storage.account;
+        if (!accountStorage) return { marker: null, accountStorage: 'absent' };
+        const collection = accountStorage.collection({
+            id: '${COLLECTION_ID}',
+            schemaVersion: 1,
+            schema: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', maxLength: 256 },
+                    marker: { type: 'string', maxLength: 256 },
+                },
+                required: ['id', 'marker'],
+                additionalProperties: false,
+            },
+            rowIdField: 'id',
+            serverReadable: ['id', 'marker'],
+            indexes: [],
+        });
+        const row = ${params.sharedRowOwner
+            ? `_input.edit
+                ? await collection.sharing.put({ ownerAccountId: ${JSON.stringify(params.sharedRowOwner)},
+                    expectedRevision: 1, value: { id: 'connection-1', marker: 'edited' } })
+                : await collection.sharing.get({ ownerAccountId: ${JSON.stringify(params.sharedRowOwner)}, rowId: 'connection-1' })`
+            : `await collection.get('connection-1')`};
+        return { marker: row?.value?.marker ?? null${params.sharedRowOwner ? ', requesterAccountId: context.requesterAccount?.accountId ?? null' : ''} };
+    }
     export function activate(api) {
         ${params.includeNestedAction ? `api.actions.register('poll-provider', async (input, context) => {
             if (input.background) return backgroundOutcome;
-            if (input.wake) { backgroundOutcome = null; wakeBackground?.(); return {}; }
+            if (input.wake) {
+                backgroundOutcome = null;
+                const ready = wakeBackground !== undefined;
+                wakeBackground?.();
+                return { ready };
+            }
             return await poll(context, input.routingOverride);
         });
         api.backgroundServices.register('poll-source', async context => {
             while (!context.signal.aborted) {
+                let resume;
                 await new Promise(resolve => {
+                    resume = resolve;
                     wakeBackground = resolve;
                     context.signal.addEventListener('abort', resolve, { once: true });
                 });
-                context.signal.removeEventListener('abort', wakeBackground);
+                wakeBackground = undefined;
+                context.signal.removeEventListener('abort', resume);
                 if (context.signal.aborted) break;
-                try { backgroundOutcome = await poll(context); }
+                try { backgroundOutcome = { state: await readChannelState(context), ...await poll(context) }; }
                 catch (error) { backgroundOutcome = { code: error.code, message: error.message }; }
             }
         });` : ''}
         api.actions.register('read-channel-state', async (_input, context) => {
             ${params.includeNestedAction ? 'if (_input.nest) return (await poll(context)).result;' : ''}
-            const accountStorage = context.services.storage.account;
-            if (!accountStorage) return { marker: null, accountStorage: 'absent' };
-            const row = await accountStorage.collection({
-                id: '${COLLECTION_ID}',
-                schemaVersion: 1,
-                schema: {
-                    type: 'object',
-                    properties: {
-                        id: { type: 'string', maxLength: 256 },
-                        marker: { type: 'string', maxLength: 256 },
-                    },
-                    required: ['id', 'marker'],
-                    additionalProperties: false,
-                },
-                rowIdField: 'id',
-                serverReadable: ['id', 'marker'],
-                indexes: [],
-            }).get('connection-1');
-            return { marker: row?.value?.marker ?? null };
+            return await readChannelState(context, _input);
         });
     }`, 'utf8');
     await seedCurrentLocalPathPluginFixture({
@@ -464,7 +496,7 @@ async function seedAccountNotificationChannelFixture(params: Readonly<{
         id: PLUGIN_ID,
         version: '1.0.0',
         displayName: 'Account notification fixture',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         hostAccess: params.hostAccess === 'required'
@@ -524,7 +556,7 @@ async function seedAccountNotificationChannelFixture(params: Readonly<{
                 clientRequestId: input.clientRequestId,
                 categoryId: '${NOTIFICATION_CATEGORY_ID}',
                 title: 'Account state',
-                ...(input.itemId ? { itemId: input.itemId, type: 'update', channelIds: [] } : {}),
+                ...(input.itemId ? { itemId: input.itemId, type: input.type ?? 'update', ...(input.native ? {} : { channelIds: [] }) } : {}),
             })
         ));
         api.notifications.registerChannel('${NOTIFICATION_CHANNEL_ID}', async (request, context) => {
@@ -562,7 +594,7 @@ describe('executable plugin Account Collections binding', () => {
         const pluginRoots = await Promise.all([0, 1].map(() => mkdtemp(join(tmpdir(), 'happier-publication-refusals-plugin-'))));
         const pluginIds = [PLUGIN_ID, 'acme.publication-peer'];
         const attempted: string[] = [];
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let controller: ReturnType<typeof createPluginReloadController> | null = null;
         let owner: ReturnType<typeof createDaemonPluginRuntimeOwner> | null = null;
         const debug = vi.spyOn(logger, 'debug');
@@ -630,12 +662,18 @@ describe('executable plugin Account Collections binding', () => {
         const providerRoot = await mkdtemp(join(tmpdir(), 'happier-release-less-provider-plugin-'));
         const providerPluginId = 'acme.email-transport';
         let originMachineId = 'machine-page';
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         const controller = createPluginReloadController();
         try {
             await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot, includePage: true, includeNestedAction: true, providerPluginId });
             await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot: providerRoot, pluginId: providerPluginId, includePage: true, includeNestedAction: true, contributeToPluginId: PLUGIN_ID });
             accountDataBoundary.readStoredCredentials.mockResolvedValue({ token: 'fixture-account-token', encryption: null });
+            const accountSettings = {
+                source: 'network' as const, settings: accountSettingsParse({}),
+                scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-account-token', encryption: null }),
+                loadedAtMs: 1,
+            };
+            setActiveAccountSettingsSnapshot({ ...accountSettings, settingsVersion: 1, settingsSecretsReadKeys: [] });
             const loaded = await resolvePluginContributes({ happyHomeDir, existingAgentIds: new Set() });
             const target = loaded.activationTargets?.find((entry) => entry.pluginId === PLUGIN_ID);
             if (!target?.devDaemonEntryPath) throw new Error('Expected the fixture development entry');
@@ -709,15 +747,25 @@ describe('executable plugin Account Collections binding', () => {
                     pluginId: PLUGIN_ID, localId: 'poll-provider', input: { routingOverride: override }, surface: 'cli',
                 })).resolves.toMatchObject({ status: 'failed', code: 'plugin_action_execution_origin_mismatch' });
             }
-            runtime.startAdoptedBackgroundServices?.();
-            await runtime.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: { wake: true }, surface: 'cli' });
-            await vi.waitFor(async () => {
-                const background = await runtime?.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: { background: true }, surface: 'cli' });
-                expect(background).toEqual({ status: 'executed', value: {
-                    result: { marker: HOST_MARKER },
-                    executionOrigin: { serverIdentityId: 'srv_page', sourceRef: { pluginId: providerPluginId, machineId: 'machine-page', sourceCustody: runtime?.readPluginSourceCustody?.(providerPluginId) } },
-                } });
-            });
+            const expectBackgroundPoll = async (phase: string) => {
+                await vi.waitFor(async () => {
+                    const wake = await runtime?.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: { wake: true }, surface: 'cli' });
+                    expect(wake).toEqual({ status: 'executed', value: { ready: true } });
+                });
+                await vi.waitFor(async () => {
+                    const background = await runtime?.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: { background: true }, surface: 'cli' });
+                    expect(background, phase).toEqual({ status: 'executed', value: {
+                        state: { marker: HOST_MARKER },
+                        result: { marker: HOST_MARKER },
+                        executionOrigin: { serverIdentityId: 'srv_page', sourceRef: { pluginId: providerPluginId, machineId: 'machine-page', sourceCustody: runtime?.readPluginSourceCustody?.(providerPluginId) } },
+                    } });
+                });
+            };
+            await expectBackgroundPoll('before Account lifetime change');
+            // A new Settings key advances the Account lifetime even when the
+            // authenticated Account and plugin activation are retained.
+            setActiveAccountSettingsSnapshot({ ...accountSettings, settingsVersion: 2, settingsSecretsReadKeys: [new Uint8Array(32).fill(1)] });
+            await expectBackgroundPoll('after Account lifetime change');
             originMachineId = 'different-machine';
             await expect(runtime.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: {}, surface: 'cli' }))
                 .resolves.toMatchObject({ status: 'failed', code: 'plugin_action_caller_unavailable' });
@@ -737,7 +785,7 @@ describe('executable plugin Account Collections binding', () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-collections-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-collections-plugin-'));
         const credentials = { token: 'fixture-account-token', encryption: null } satisfies StoredCredentials;
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot });
@@ -772,10 +820,139 @@ describe('executable plugin Account Collections binding', () => {
         }
     }, 60_000);
 
+    it('uses the same admitted requester for daemon Actions and shared Collection access', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-collection-requester-home-'));
+        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-collection-requester-plugin-'));
+        const credentialsFor = (accountId: string): StoredCredentials => ({
+            token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            encryption: null,
+        });
+        const installed = credentialsFor('installed');
+        const requester = credentialsFor('requester');
+        const requesterHome = 'https://requester.example.test';
+        const installedHome = 'https://data.example.test';
+        const collectionRequests: Array<{ url: string; principal: string; ceiling: string | undefined }> = [];
+        const { get: getPath, put: putPath } = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+        const requestId = 'collection-requester';
+        const machineId = 'machine';
+        const installationId = 'installation';
+        const serverIdentityId = 'home';
+        const sessionId = 'requester-session';
+        const sessionActionOrigin = {
+            v: 1 as const, caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn', callerPermissionMode: null, requestId,
+        };
+        const authorizationFor = (surface: 'cli' | 'agent') => ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'home-admitted', binding: {
+                accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+                serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain',
+                actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+                ...(surface === 'agent' ? { sessionActionOrigin, sessionActionSource: { machineId, installationId } } : {}),
+            },
+        });
+        let homeRefuses = false;
+        const currentness = {
+            mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+        } as const;
+        accountDataBoundary.get.mockResolvedValue({ status: 200, data: currentness });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot, sharedRowOwner: 'collection-owner' });
+            const installedDependencies = createFixtureAccountStorageDependencies(installed);
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                accountStorageDependencies: {
+                    ...installedDependencies,
+                    http: {
+                        get: installedDependencies.http!.get,
+                        async post(url, _body, config) {
+                            const put = url.endsWith(putPath);
+                            if (!url.endsWith(getPath) && !put) throw new Error(`Unexpected request ${url}`);
+                            const headers = config.headers as Record<string, string | undefined>;
+                            const auth = headers.Authorization;
+                            const principal = auth === `Bearer ${requester.token}`
+                                ? 'requester'
+                                : auth === `Bearer ${installed.token}` ? 'installed' : 'unknown';
+                            collectionRequests.push({ url, principal, ceiling: headers[AUTHORITY_CEILING_HEADER_V1] });
+                            if (homeRefuses && principal === 'requester') {
+                                return { status: 403, data: { error: 'collection_access_forbidden' } };
+                            }
+                            return { status: 200, data: {
+                                ownerAccountId: 'collection-owner', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                                rowId: 'connection-1', access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+                                row: { rowId: 'connection-1', revision: put ? 2 : 1, content: { t: 'plain', v: {} },
+                                    projection: { id: 'connection-1',
+                                        marker: put ? 'edited' : url.startsWith(installedHome) ? 'installed-row' : 'requester-row' } },
+                            } };
+                        },
+                    },
+                },
+            });
+            await expect(runtime.activateContributionsOnDemand([{ pluginId: PLUGIN_ID, family: 'actions', localId: 'read-channel-state' }]))
+                .resolves.toEqual([expect.objectContaining({ pluginId: PLUGIN_ID, diagnostics: [] })]);
+            const invocations = runtime.targetActionInvocations;
+            if (!invocations) throw new Error('Expected daemon Action invocations');
+            const invoke = async (surface: 'cli' | 'agent', edit: boolean, custody: 'projected' | 'signed' | 'missing') => {
+                const authorization = custody === 'projected' ? await projectRequesterAccountActionAuthorization({
+                    authorization: authorizationFor(surface), serverIdentityId, bootstrap: {
+                        credentials: requester, serverHttpBaseUrl: requesterHome,
+                        attribution: { serverId: 'requester-profile', accountId: 'requester', machineId, installationId },
+                        getBoundSessionId: () => sessionId, isCurrent: async () => true,
+                    },
+                }) : custody === 'signed' ? authorizationFor(surface) : undefined;
+                if (custody === 'projected' && !authorization) throw new Error('Expected the admitted requester transport');
+                const result = await invocations.invoke({
+                    pluginId: PLUGIN_ID, localId: 'read-channel-state', input: { edit }, surface,
+                    ...(surface === 'agent' ? { sessionId } : {}),
+                    approvalContext: { surface,
+                        ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
+                        ...(surface === 'agent' ? { sessionActionOrigin } : {}),
+                    },
+                });
+                return { result, requests: collectionRequests.splice(0) };
+            };
+            const personRead = await invoke('cli', false, 'projected');
+            const personWrite = await invoke('cli', true, 'projected');
+            const sessionRead = await invoke('agent', false, 'projected');
+            const sessionWrite = await invoke('agent', true, 'projected');
+            homeRefuses = true;
+            const ungrantedRead = await invoke('cli', false, 'projected');
+            const noCustody = await invoke('agent', true, 'signed');
+            const unknown = await invoke('agent', true, 'missing');
+            // A background wake carries no requester (here: the runtime's own call with no
+            // approval context). It reaches only the installed Account's own Collection,
+            // so every binding it can act on is that Account's.
+            const backgroundWake = { result: await invocations.invoke({ pluginId: PLUGIN_ID, localId: 'read-channel-state',
+                input: { edit: false }, surface: 'cli' }), requests: collectionRequests.splice(0) };
+
+            const request = (path: string, ceiling?: string) => ({ url: requesterHome + path, principal: 'requester', ceiling });
+            const executed = (marker: string) => ({ status: 'executed', value: { marker, requesterAccountId: 'requester' } });
+            expect(personRead).toEqual({ result: executed('requester-row'), requests: [request(getPath)] });
+            expect(personWrite).toEqual({ result: executed('edited'), requests: [request(getPath), request(putPath)] });
+            expect(sessionRead).toEqual({ result: executed('requester-row'), requests: [request(getPath, 'account_automation')] });
+            expect(sessionWrite).toEqual({ result: executed('edited'), requests: [request(getPath, 'account_automation'), request(putPath, 'account_automation')] });
+            expect(ungrantedRead).toMatchObject({
+                result: { status: 'failed', code: 'collection_access_forbidden' }, requests: [request(getPath)],
+            });
+            expect(backgroundWake).toMatchObject({ result: { status: 'executed', value: { marker: 'installed-row' } },
+                requests: [{ url: installedHome + getPath, principal: 'installed' }] });
+            for (const refusal of [noCustody, unknown]) {
+                expect(refusal).toMatchObject({
+                    result: { status: 'failed', code: 'plugin_account_storage_unavailable' }, requests: [],
+                });
+            }
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it('omits Account Data from an activated action that omits its HostAccess declaration', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-collections-undeclared-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-collections-undeclared-plugin-'));
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             await seedAccountCollectionsActionFixture({
@@ -819,7 +996,7 @@ describe('executable plugin Account Collections binding', () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-collections-live-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-collections-live-plugin-'));
         const credentials = { token: 'live-account-token', encryption: null } satisfies StoredCredentials;
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         accountDataBoundary.readStoredCredentials.mockResolvedValue(credentials);
         accountDataBoundary.get.mockImplementation(async (url: string) => {
@@ -949,7 +1126,7 @@ describe('executable plugin Account Collections binding', () => {
         for (const scenario of scenarios) {
             const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-notification-home-'));
             const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-notification-plugin-'));
-            let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+            let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
             try {
                 await seedAccountNotificationChannelFixture({
@@ -1011,8 +1188,11 @@ describe('executable plugin Account Collections binding', () => {
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-notice-plugin-'));
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'notice-owner' })).toString('base64url')}.signature`, encryption: null };
         accountDataBoundary.readStoredCredentials.mockResolvedValue(credentials);
+        nativePushBoundary.messages.length = 0;
         const written: Array<{ header: unknown; body: unknown }> = [];
         accountDataBoundary.get.mockImplementation(async (url: string) => {
+            if (url.endsWith('/v1/push-tokens')) return { status: 200, data: { tokens: [{ id: 'device', token: 'ExponentPushToken[installed]' }] } };
+            if (url.endsWith('/v1/account/activity/badge-snapshot')) return { status: 200, data: { badgeCount: 1 } };
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
@@ -1025,9 +1205,11 @@ describe('executable plugin Account Collections binding', () => {
             written.push({ header: decodePlainArtifactStoredContent(input.header), body: decodePlainArtifactStoredContent(input.body) });
             return { status: 200, data: { id: input.id, headerVersion: 1, bodyVersion: 1 } };
         });
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        const settings = notificationSettingsFixture({});
+        setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+            notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             await seedAccountNotificationChannelFixture({ happyHomeDir, pluginRoot, hostAccess: 'optional' });
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
@@ -1040,6 +1222,14 @@ describe('executable plugin Account Collections binding', () => {
             expect(readAccountNoticeArtifactV1({ header: value.header,
                 body: value.body && typeof value.body === 'object' && 'body' in value.body ? value.body.body : null }))
                 .toMatchObject({ source: { kind: 'plugin', pluginId: PLUGIN_ID, itemId: 'work-1' }, type: 'update', status: 'open' });
+            await expect(runtime.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: NOTIFICATION_ACTION_ID,
+                input: { clientRequestId: 'native-notice-request', itemId: 'work-native', type: 'blocked', native: true }, surface: 'cli' }))
+                .resolves.toMatchObject({ status: 'executed', value: { deliveries: expect.arrayContaining([
+                    expect.objectContaining({ channelId: 'expo_push', status: 'accepted' }),
+                ]) } });
+            expect(nativePushBoundary.messages).toEqual([expect.objectContaining({ categoryId: undefined,
+                data: expect.objectContaining({ topic: 'account_notice', accountId: 'notice-owner',
+                    source: { kind: 'plugin', pluginId: PLUGIN_ID, itemId: 'work-native' } }) })]);
         } finally {
             await runtime?.dispose();
             await rm(happyHomeDir, { recursive: true, force: true });
@@ -1054,7 +1244,7 @@ describe('executable plugin Account Collections binding', () => {
         const credentialsReadStarted = deferred<void>();
         const releaseCredentials = deferred<StoredCredentials>();
         let holdCredentials = false;
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         accountDataBoundary.readStoredCredentials.mockImplementation(async () => {
             if (!holdCredentials) return credentials;

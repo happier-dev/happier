@@ -48,14 +48,17 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
     };
 });
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => {
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => {
     const actual = await importOriginal<
-        typeof import('@/api/client/connectedServiceCredentialApi')
+        typeof import('@/api/client/accountEncryptionCurrentness')
     >();
     return {
         ...actual,
         fetchAccountEncryptionCurrentness: (
             ...args: Parameters<typeof actual.fetchAccountEncryptionCurrentness>
+        ) => fetchAccountEncryptionCurrentnessMock(...args),
+        fetchAccountEncryptionCurrentnessFromServer: (
+            ...args: Parameters<typeof actual.fetchAccountEncryptionCurrentnessFromServer>
         ) => fetchAccountEncryptionCurrentnessMock(...args),
     };
 });
@@ -595,7 +598,7 @@ describe('host-synthesized external session candidate deletion', () => {
             agentId: 'kimi',
             source,
             remoteSessionId: ' provider\nsession-1 ',
-        })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
+        })).resolves.toMatchObject({ ok: false, errorCode: 'agent_error', error: 'agent_error' });
     });
 
     it('refuses deletion for an Agent whose source has no host-synthesized lifecycle', async () => {
@@ -608,6 +611,20 @@ describe('host-synthesized external session candidate deletion', () => {
             remoteSessionId: ' provider\nsession-1 ',
         })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
     });
+
+    it.each(['local_history_session_in_use', 'local_history_session_activity_unavailable'])(
+        'preserves database delete refusal %s', async reason => {
+            resolveSourceWith(candidateLifecycleDouble({
+                negotiatedDeleteSupport: true,
+                deleteCandidate: async () => { throw new ExternalSessionProviderFailureError({
+                    code: 'unavailable', message: reason, operation: 'localHistory', retryable: true,
+                }); },
+            }));
+            await expect(executeExternalSessionCandidateDeleteAction({
+                machineId: 'machine-1', agentId: 'kimi', source, remoteSessionId: 'session-1',
+            })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable', error: reason });
+        },
+    );
 
     it('rejects a malformed deletion request before resolving any Agent source', async () => {
         resolveSourceWith(candidateLifecycleDouble({ negotiatedDeleteSupport: true, deleteCandidate: vi.fn() }));

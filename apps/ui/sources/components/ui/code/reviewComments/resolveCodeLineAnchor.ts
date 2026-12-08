@@ -1,4 +1,4 @@
-import type { WorkspaceAnchorResolutionStatusV1 } from '@happier-dev/protocol';
+import type { WorkspaceAnchorResolutionStatusV1 } from '@happier-dev/protocol/workspace/anchors/v1';
 
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -65,7 +65,7 @@ export function resolveCodeLineAnchor(params: Readonly<{
             ? selected : null;
     };
 
-    const exact = candidates.find((line) => lineNumber(line) === target);
+    const exact = lineByNumber.get(target);
     if (exact) {
         const selected = matchSelection(exact);
         if (selected) {

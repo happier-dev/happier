@@ -1,4 +1,5 @@
 /** Pure projection rendering; filesystem, preparation and publication stay in the generator. */
+import { createSourceFile, isIdentifier, isVariableStatement, ScriptTarget } from 'typescript';
 import {
   renderJsonLiteral,
 } from './literals.ts';
@@ -9,23 +10,29 @@ import type {
   JsonValue,
 } from './projectionFacts.ts';
 
+type BundledVoiceDeclarationSource = Pick<BundledFirstPartyVoiceProjectionSource, 'manifest' | 'pluginPackageId' | 'presentations'>
+  & Partial<BundledFirstPartyVoiceProjectionSource>;
+
 function toBundledVoiceImportPrefix(packageId: BundledFirstPartyVoicePackageId): string {
   return packageId.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 }
 
 function renderBundledVoiceManifestProjectionConstant(
-  source: BundledFirstPartyVoiceProjectionSource,
+  source: Pick<BundledFirstPartyVoiceProjectionSource, 'manifest' | 'pluginPackageId'>,
 ): readonly string[] {
   const prefix = toBundledVoiceImportPrefix(source.pluginPackageId);
+  const projection = { id: source.manifest.id,
+    contributes: { voiceProviders: source.manifest.contributes.voiceProviders } };
   return [
-    `const ${prefix}_BUNDLED_PLUGIN_MANIFEST = Object.freeze(`,
-    `${renderJsonLiteral(source.manifest as unknown as JsonValue)} as const,`,
-    ');',
+    `export const ${prefix}_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProjectionInput>(`,
+    `${renderJsonLiteral(projection as unknown as JsonValue)} satisfies BundledVoiceManifestProjectionInput,`,
+    // Admission already established the output brands; JSON preserves their values, not their types.
+    ') as BundledVoiceManifestProjection;',
   ];
 }
 
 export function renderBundledVoiceEntriesTs(
-  sources: readonly BundledFirstPartyVoiceProjectionSource[],
+  sources: readonly BundledVoiceDeclarationSource[],
 ): string {
   const lines: string[] = [];
   lines.push('/**');
@@ -39,7 +46,7 @@ export function renderBundledVoiceEntriesTs(
   lines.push(' */');
   lines.push('');
   lines.push("import { projectBundledVoiceManifestContributions } from './bundledVoiceManifestProjection';");
-  lines.push("import type { BundledVoiceManifestContribution } from './bundledVoiceManifestProjection';");
+  lines.push("import type { BundledVoiceManifestContribution, BundledVoiceManifestProjection, BundledVoiceManifestProjectionInput } from './bundledVoiceManifestProjection';");
   lines.push("import type { VoiceProviderPresentation } from './voiceProviderPresentation';");
   lines.push("import { createBundledVoiceProviderPresentations } from './bundledVoiceManifestProjection';");
   lines.push("import { BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS } from '@happier-dev/protocol/voice/settings/generatedBundledVoiceSelectionOptions';");
@@ -53,7 +60,7 @@ export function renderBundledVoiceEntriesTs(
   }
   lines.push('export const BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS = Object.freeze([');
   for (const source of sources) {
-    lines.push(`  ...projectBundledVoiceManifestContributions(${toBundledVoiceImportPrefix(source.pluginPackageId)}_BUNDLED_PLUGIN_MANIFEST),`);
+    lines.push(`  ...projectBundledVoiceManifestContributions(${toBundledVoiceImportPrefix(source.pluginPackageId)}_BUNDLED_VOICE_MANIFEST),`);
   }
   lines.push(']) satisfies readonly BundledVoiceManifestContribution[];');
   lines.push('');
@@ -68,6 +75,30 @@ export function renderBundledVoiceEntriesTs(
   lines.push('})) satisfies readonly VoiceProviderPresentation[];');
   lines.push('');
   return lines.join('\n');
+}
+
+/**
+ * Scoped/aggregate publication refreshes admitted declarations, including new
+ * membership, without reopening authored presentation leaves. Full publication
+ * owns presentation and selection-option preparation; keep those published facts.
+ */
+export function renderRetainedBundledVoiceEntriesTs(
+  source: string,
+  sources: readonly BundledVoiceDeclarationSource[],
+  outPath: string,
+): string {
+  const presentationStatement = (text: string) => {
+    const parsed = createSourceFile(outPath, text, ScriptTarget.Latest);
+    const statement = parsed.statements.find(statement => isVariableStatement(statement)
+      && statement.declarationList.declarations.some(declaration => isIdentifier(declaration.name)
+        && declaration.name.text === 'BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS'));
+    if (!statement) throw new Error(`Missing published Voice presentations: ${outPath}`);
+    return { start: statement.getStart(parsed), end: statement.end, text: statement.getText(parsed) };
+  };
+  const retained = presentationStatement(source);
+  const rendered = renderBundledVoiceEntriesTs(sources);
+  const current = presentationStatement(rendered);
+  return rendered.slice(0, current.start) + retained.text + rendered.slice(current.end);
 }
 
 /** Published selection semantics are the same data for UI controls and headless Actions. */
@@ -116,20 +147,14 @@ export function renderBundledVoiceRuntimeEntriesTs(
   for (const source of applicableSources) {
     const prefix = toBundledVoiceImportPrefix(source.pluginPackageId);
     lines.push(
-      `import { ${source.conversationClient.exportName} as ${prefix}_BUNDLED_VOICE_ACTIVATE } from '${source.packageName}/happier-plugin-ui/${source.conversationClient.artifactId}';`,
+      `const ${prefix}_BUNDLED_VOICE_ACTIVATE = async () => (await import('${source.packageName}/happier-plugin-ui/${source.conversationClient.artifactId}')).${source.conversationClient.exportName};`,
     );
   }
-  if (applicableSources.length > 0) {
-    lines.push('');
-    for (const source of applicableSources) {
-      lines.push(...renderBundledVoiceManifestProjectionConstant(source));
-      lines.push('');
-    }
-  }
+  if (applicableSources.length > 0) lines.push(`import { ${applicableSources.map(source => `${toBundledVoiceImportPrefix(source.pluginPackageId)}_BUNDLED_VOICE_MANIFEST`).join(', ')} } from './generatedBundledVoiceEntries';`);
   for (const source of applicableSources) {
     const prefix = toBundledVoiceImportPrefix(source.pluginPackageId);
     lines.push(`const ${prefix}_BUNDLED_PUBLIC_VOICE_ACTIVATIONS = createBundledConversationRuntimeEntries(`);
-    lines.push(`  ${prefix}_BUNDLED_PLUGIN_MANIFEST,`);
+    lines.push(`  ${prefix}_BUNDLED_VOICE_MANIFEST,`);
     lines.push(`  ${prefix}_BUNDLED_VOICE_ACTIVATE,`);
     lines.push(');');
   }
@@ -140,19 +165,10 @@ export function renderBundledVoiceRuntimeEntriesTs(
   }
   lines.push(']) satisfies readonly BundledConversationRuntimeEntry[];');
   lines.push('');
-  lines.push('/**');
-  lines.push(' * Exact generated first-party entry identities admitted to the hosted');
-  lines.push(' * conversation service. This is intentionally separate from provider ids and');
-  lines.push(' * manifest metadata so copied or colliding external entries fail closed.');
-  lines.push(' */');
-  lines.push('export const BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES = Object.freeze([');
-  const elevenLabsSource = applicableSources.find(
-    (candidate) => candidate.pluginPackageId === 'elevenlabs',
-  );
-  if (elevenLabsSource) {
-    lines.push(`  ...${toBundledVoiceImportPrefix(elevenLabsSource.pluginPackageId)}_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,`);
-  }
-  lines.push(']) satisfies readonly BundledConversationRuntimeEntry[];');
+  const hostedSource = applicableSources.find(candidate => candidate.pluginPackageId === 'openai');
+  lines.push(hostedSource
+    ? `export const loadHappierHostedVoiceActivate = async () => (await import('${hostedSource.packageName}/happier-plugin-ui/${hostedSource.conversationClient.artifactId}')).activateHappierHostedVoice;`
+    : 'export const loadHappierHostedVoiceActivate = null;');
   lines.push('');
   return lines.join('\n');
 }

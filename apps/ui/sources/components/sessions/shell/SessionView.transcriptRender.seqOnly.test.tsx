@@ -20,12 +20,14 @@ import type { Socket } from 'socket.io-client';
 import type { StorageState } from '@/sync/store/types';
 import { shallow } from 'zustand/vanilla/shallow';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearSessionSurfaceVisibilityForServerScopeReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } from '@/utils/system/versionUtils';
 import { DiscussionSelectionSourceV1Schema } from '@happier-dev/protocol/discussions/content';
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import type { ChatListInternalProps } from '@/components/sessions/transcript/chatListTypes';
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 
 
 // Static pane/runtime imports use the same Socket boundary as the restored Home.
@@ -72,7 +74,6 @@ const createReactiveRouteState = vi.hoisted(() => <TValue,>(initialValue: TValue
 });
 const sessionScreenFocusState = vi.hoisted(() => createReactiveRouteState(true));
 const sessionSubagentsHookSpy = vi.hoisted(() => vi.fn());
-const sessionExecutionRunsSupportedHookSpy = vi.hoisted(() => vi.fn());
 const selectSyncErrorForServerSpy = vi.hoisted(() => vi.fn((_syncError: unknown, _serverId: string | null | undefined) => null));
 const approvalArtifactsSpy = vi.hoisted(() => vi.fn());
 const pendingOutboundSendPromises = vi.hoisted(() => [] as Promise<unknown>[]);
@@ -126,6 +127,8 @@ let messageFixtureIds: readonly string[] | null = null;
 let messageFixtureLoaded: boolean | null = null;
 let messageFixture = createSessionMessagesFixture();
 let pendingFixtureInput: readonly unknown[] | null = null;
+let pendingLoadedState = true;
+let pendingFixtureLoaded: boolean | null = null;
 let pendingFixture: StorageState['sessionPending'][string] = { messages: [], discarded: [], isLoaded: true };
 
 function getStorageStateForTest() {
@@ -145,12 +148,13 @@ function getStorageStateForTest() {
             messagesVersion: messageFixture.messagesVersion + 1,
         });
     }
-    if (pendingFixtureInput !== pendingMessagesState) {
+    if (pendingFixtureInput !== pendingMessagesState || pendingFixtureLoaded !== pendingLoadedState) {
         pendingFixtureInput = pendingMessagesState;
+        pendingFixtureLoaded = pendingLoadedState;
         pendingFixture = {
             messages: pendingMessagesState.map((message) => createPendingMessageFixture(message)),
             discarded: [],
-            isLoaded: true,
+            isLoaded: pendingLoadedState,
         };
     }
     return {
@@ -311,8 +315,8 @@ vi.mock('@/components/sessions/panes/useRegisterSessionPaneDriver', () => ({
 vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
     useSessionPaneUrlSync: () => {},
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-    ChatHeaderView: React.memo((props: any) => {
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+    SessionPaneHeader: React.memo((props: any) => {
         chatHeaderRenderSpy(props);
         return null;
     }),
@@ -342,9 +346,7 @@ vi.mock('@/components/ui/empty/EmptyMessages', () => ({
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
     SessionHeaderActionMenu: () => null,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-    VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
     AttachmentFilePicker: () => null,
 }));
@@ -415,12 +417,6 @@ vi.mock('posthog-react-native', () => ({
 }));
 vi.mock('@/hooks/server/useAutomationsSupport', () => ({
     useAutomationsSupport: () => ({ enabled: false }),
-}));
-vi.mock('@/hooks/server/useSessionExecutionRunsSupported', () => ({
-    useSessionExecutionRunsSupported: (sessionId: string) => {
-        sessionExecutionRunsSupportedHookSpy(sessionId);
-        return false;
-    },
 }));
 vi.mock('@/hooks/session/useSessionSubagents', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/hooks/session/useSessionSubagents')>();
@@ -506,6 +502,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
 });
 const shellStorageModule = await import('@/sync/domains/state/storage');
 const { storage: shellStorage } = shellStorageModule;
+const executionSupportModule = await import('@/hooks/server/useSessionExecutionRunsSupported');
+const sessionExecutionRunsSupportedHookSpy = vi.spyOn(executionSupportModule, 'useSessionExecutionRunsSupported');
 // Observe subscription placement without replacing the owners' behavior.
 const pendingMessagesHookSpy = vi.spyOn(shellStorageModule, 'useSessionPendingMessages');
 const transcriptIdsHookSpy = vi.spyOn(shellStorageModule, 'useSessionTranscriptIds');
@@ -617,6 +615,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         });
         committedMessagesState = [];
         pendingMessagesState = [];
+        pendingLoadedState = true;
         committedMessagesLoadedState = true;
         transcriptIdsState = [];
         transcriptIdsLoadedState = true;
@@ -662,6 +661,57 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await act(async () => { transcriptReadGate?.resolve(); });
         vi.clearAllMocks();
         (globalThis as { __DEV__?: boolean }).__DEV__ = previousDev;
+    });
+
+    it('does not rerender an ordinary SessionView for unrelated Voice settings changes', async () => {
+        const screen = await renderSessionView();
+        await flushHookEffects();
+        // This real hook runs once in SessionView's render; child commits do not count.
+        expect(sessionExecutionRunsSupportedHookSpy).toHaveBeenCalled();
+        sessionExecutionRunsSupportedHookSpy.mockClear();
+        for (let change = 0; change < 3; change++) {
+            await act(async () => {
+                const settings = shellStorage.getState().settings;
+                const voice = settings.voice;
+                shellStorage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: {
+                    ...voice,
+                    privacy: { ...voice.privacy, recentMessagesCount: voice.privacy.recentMessagesCount + 1 },
+                } }, settings));
+                expect(shellStorage.getState().settings.voice.privacy.recentMessagesCount).toBe(voice.privacy.recentMessagesCount + 1);
+            });
+        }
+        expect(sessionExecutionRunsSupportedHookSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('updates a Voice carrier service subtitle separately from an ordinary SessionView', async () => {
+        const { useVoiceConversationHeaderSubtitle } = await import('@/voice/presence/useVoiceConversationHeaderSubtitle');
+        const { buildSystemSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/systemSessionV1');
+        const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@happier-dev/protocol/voice/sessionBinding');
+        const { t } = await import('@/text');
+        const selectProvider = async (providerId: 'off' | 'local_direct') => act(async () => {
+            const settings = shellStorage.getState().settings;
+            shellStorage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+                voice: { ...settings.voice, providerId },
+            }, settings));
+        });
+        await selectProvider('off');
+        let metadata: unknown = {};
+        const hook = await renderHook(() => useVoiceConversationHeaderSubtitle(metadata), { wrapper: runtime.Wrapper });
+        expect(hook.getCurrent()).toBeUndefined();
+        metadata = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
+        await hook.rerender();
+        const where = t('voiceMoments.globalVoice');
+        expect(hook.getCurrent()).toBe(where);
+        await selectProvider('local_direct');
+        expect(hook.getCurrent()?.startsWith(`${where} · `)).toBe(true);
+        expect(hook.getCurrent()!.length).toBeGreaterThan(`${where} · `.length);
+        await selectProvider('off');
+        expect(hook.getCurrent()).toBe(where);
+        metadata = {};
+        await hook.rerender();
+        expect(hook.getCurrent()).toBeUndefined();
+        await hook.unmount();
     });
 
     it('renders ChatList when session.seq > 0 even if visible committed messages are empty', async () => {
@@ -864,6 +914,24 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         }
     });
 
+    it('keeps loading, not "No messages yet", until a cold open has read the queued input', async () => {
+        sessionState.seq = 0;
+        committedMessagesState = [];
+        transcriptIdsState = [];
+        transcriptIdsLoadedState = true;
+        pendingLoadedState = false;
+
+        const loading = await renderSessionView();
+        expect(loading.findAllByType('EmptyMessages')).toHaveLength(0);
+        expect(loading.tree.root.findAllByProps({ accessibilityRole: 'progressbar' })).toHaveLength(1);
+        await loading.unmount();
+
+        pendingLoadedState = true;
+        const settled = await renderSessionView();
+        expect(settled.findAllByType('EmptyMessages')).toHaveLength(1);
+        await settled.unmount();
+    });
+
     it('settles a seq-only transcript read failure on the retry banner instead of a second spinner', async () => {
         committedMessagesLoadedState = false;
         transcriptIdsLoadedState = false;
@@ -879,7 +947,15 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         expect(screen.findAllByType('ChatList')).toHaveLength(0);
         expect(screen.tree.root.findAllByType(WarningActionBanner)
             .find((banner) => banner.props.testID === 'session.externalTranscript.loadIssue')?.props.title
-        ).toBe('externalSessions.sharingTranscriptUnavailableTitle');
+        ).toBe('externalSessions.transcriptLoadFailedFrom');
+        // A Session-wide failure is a Session notice: it stands in the composer banner seat, never in the
+        // transcript body, with or without a timeline behind it (PATTERN-AUDIT-UI-1111 E, owner 2026-11-11).
+        const placed = screen.tree.root.findAllByType(WarningActionBanner)
+            .filter((banner) => banner.props.testID === 'session.externalTranscript.loadIssue');
+        expect(placed).toHaveLength(1);
+        let ancestor = placed[0]!.parent;
+        while (ancestor && ancestor.props?.testID !== 'session-notice-seat') ancestor = ancestor.parent;
+        expect(ancestor?.props?.testID).toBe('session-notice-seat');
 
         await screen.unmount();
     });
@@ -897,7 +973,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
 
         expect(screen.tree.root.findAllByType(WarningActionBanner)
             .find((banner) => banner.props.testID === 'session.externalTranscript.loadIssue')?.props.title
-        ).toBe('externalSessions.sharingTranscriptUnavailableTitle');
+        ).toBe('externalSessions.transcriptLoadFailedFrom');
 
         await screen.unmount();
     });
@@ -1537,6 +1613,75 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await screen.unmount();
     });
 
+    it('keeps the real shell support reader stable while an admitted transcript tail streams', async () => {
+        const screen = await renderSessionView();
+        await act(async () => {
+            shellStorage.getState().applyMessages('s1', Array.from({ length: 1_000 }, (_, index): NormalizedMessage => ({
+                id: `prefix-${index}`, seq: 1, localId: null, createdAt: 1,
+                role: 'agent', isSidechain: false,
+                content: [{ type: 'text', text: `Earlier paragraph ${index}`, uuid: `prefix-${index}`, parentUUID: null }],
+            })));
+        });
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        appPaneScopeHostRenderSpy.mockClear();
+        chatHeaderRenderSpy.mockClear();
+        agentInputRenderSpy.mockClear();
+        chatListRenderSpy.mockClear();
+        const version = shellStorage.getState().sessionMessages.s1!.messagesVersion;
+        for (let index = 0; index < 5; index += 1) {
+            await act(async () => {
+                shellStorage.getState().applyMessages('s1', [{
+                    id: 'stream-tail', seq: 2, localId: 'stream-tail', createdAt: 2,
+                    role: 'agent', isSidechain: false,
+                    content: [{ type: 'text', text: `Streaming tail ${index}`, uuid: 'stream-tail', parentUUID: null }],
+                    meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'stream-tail',
+                        segmentState: 'streaming', startedAtMs: 2, updatedAtMs: index + 3 } },
+                }]);
+            });
+        }
+        await flushHookEffects({ cycles: 2, turns: 1 });
+        expect(shellStorage.getState().sessionMessages.s1!.messagesVersion).toBe(version + 5);
+        expect(appPaneScopeHostRenderSpy).not.toHaveBeenCalled();
+        expect(chatHeaderRenderSpy).not.toHaveBeenCalled();
+        expect(agentInputRenderSpy).not.toHaveBeenCalled();
+        expect(chatListRenderSpy).toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('re-renders neither the layout nor the composer for new messages arriving in a non-empty transcript', async () => {
+        const screen = await renderSessionView();
+        await act(async () => {
+            shellStorage.getState().applyMessages('s1', Array.from({ length: 1_000 }, (_, index): NormalizedMessage => ({
+                id: `history-${index}`, seq: 1, localId: null, createdAt: 1,
+                role: 'agent', isSidechain: false,
+                content: [{ type: 'text', text: `Earlier paragraph ${index}`, uuid: `history-${index}`, parentUUID: null }],
+            })));
+        });
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        const { SessionViewLayout } = await import('./view/SessionViewLayout');
+        // The layout's props are rebuilt only when its owner renders: equal identity means no layout render.
+        const layoutProps = screen.root.findByType(SessionViewLayout).props;
+        appPaneScopeHostRenderSpy.mockClear();
+        agentInputRenderSpy.mockClear();
+        chatListRenderSpy.mockClear();
+        for (let index = 0; index < 5; index += 1) {
+            await act(async () => {
+                shellStorage.getState().applyMessages('s1', [{
+                    id: `arrival-${index}`, seq: 2 + index, localId: null, createdAt: 2 + index,
+                    role: 'agent', isSidechain: false,
+                    content: [{ type: 'text', text: `Arrival ${index}`, uuid: `arrival-${index}`, parentUUID: null }],
+                }]);
+            });
+        }
+        await flushHookEffects({ cycles: 2, turns: 1 });
+        expect(shellStorage.getState().sessionMessages.s1!.messageIdsOldestFirst).toHaveLength(1_005);
+        expect(chatListRenderSpy).toHaveBeenCalled();
+        expect(screen.root.findByType(SessionViewLayout).props).toBe(layoutProps);
+        expect(appPaneScopeHostRenderSpy).not.toHaveBeenCalled();
+        expect(agentInputRenderSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('uses the supplied activity Session without subscribing to an unused live Session', async () => {
         const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
         let suppliedSession: ReturnType<typeof readMountedSessionForTest> | null | undefined = readMountedSessionForTest();
@@ -1646,7 +1791,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await flushHookEffects({ cycles: 5, turns: 5 });
 
         expect(chatListRenderSpy).not.toHaveBeenCalled();
-        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1');
+        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, { reason: 'session_open' });
 
         await screen.unmount();
     });

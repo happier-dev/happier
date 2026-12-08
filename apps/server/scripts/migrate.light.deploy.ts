@@ -1,19 +1,13 @@
+import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
 import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { requireLightDataDir } from './migrate.light.deployPlan';
 import { PGlite } from '@electric-sql/pglite';
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { FramedPgliteSocketServer } from '../sources/storage/pgliteFramedSocketServer.mjs';
 import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
 import { applyPostgresMigrations } from './prismaMigrations';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { join } from 'node:path';
-import {
-    hasSessionSystemRecordContractMigration,
-    runSessionSystemRecordFinalContractBackfill,
-} from '../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution';
-import {
-    runSessionSystemRecordMigrationDeployment,
-} from '../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
 
 async function main() {
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -31,13 +25,13 @@ async function main() {
 
     let releaseLock: (() => Promise<void>) | undefined;
     let pglite: PGlite | undefined;
-    let server: PGLiteSocketServer | undefined;
+    let server: FramedPgliteSocketServer | undefined;
     try {
         releaseLock = await acquirePgliteDirLock(dbDir, { purpose: 'script:migrate.light.deploy' });
         pglite = new PGlite(dbDir);
         // Ensure pglite is ready before starting the socket server.
         await pglite.waitReady;
-        server = new PGLiteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
+        server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 
         const url = (() => {
@@ -52,22 +46,12 @@ async function main() {
         env.DATABASE_URL = url.toString();
 
         const migrationsDir = join(serverRoot, 'prisma', 'migrations');
-        await runSessionSystemRecordMigrationDeployment({
+        await deployServerMigrations({
             migrationsDir,
-            isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-                provider: 'pglite',
-                databaseUrl: env.DATABASE_URL,
-            }),
-            deploy: async (stage) => await applyPostgresMigrations({
-                db: pglite!,
-                migrationsDir: stage.migrationsDir,
-            }),
-            runFinalContractBackfill: async () => {
-                await runSessionSystemRecordFinalContractBackfill({
-                    provider: 'pglite',
-                    databaseUrl: env.DATABASE_URL,
-                });
-            },
+            provider: "pglite",
+            databaseUrl: env.DATABASE_URL,
+            env,
+            deploy: stage => applyPostgresMigrations({ db: pglite!, migrationsDir: stage.migrationsDir }),
         });
     } finally {
         await server?.stop().catch(() => {});

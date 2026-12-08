@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-    PluginContributesV2Schema,
+    PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import {
+    buildDeferredDaemonProjectionSections,
+    DaemonContributionRegistryProjectionDescribeRequestSchema,
     PluginProjectionV2Schema,
-    type PluginProjectionV2,
+    type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
     type VoiceProviderContribution,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/voice';
 import { PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1, type PluginMachineMaterializationExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -22,11 +26,16 @@ import {
     normalizePluginUiSettingsPageBindingV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRenderCommitCounter, flushHookEffects, renderScreen, standardCleanup,
+    useRenderCommitCounter } from '@/dev/testkit';
 import * as projectionCurrentness from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { forgetPluginUiProjectionAdmissionSnapshots, pluginUiProjectionAdmissionTargetKey,
+    readPluginUiProjectionAdmissionSnapshot, savePluginUiProjectionAdmissionSnapshot } from '@/sync/domains/plugins/ui/projectionWarmCache';
+import { prepareWarmCacheEncryptionKey } from '@/sync/domains/state/warmCacheEncryptionKey';
 import * as executionOriginSelection from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
+import * as translationRuntime from '@/sync/domains/plugins/ui/i18n';
+import * as translationBytes from '@/sync/domains/plugins/availability/translationResourceBytes';
 import {
-    selectCurrentAppShellPluginUiCurrentness,
     isAppShellPluginClientExecutableAvailable,
     settleAppShellPluginRuntimeUpdate,
     resolveAppShellPluginProjectionTargets,
@@ -36,13 +45,14 @@ import {
     AppShellPluginUiProjectionValueProvider,
     type AppShellPluginUiProjectionValue,
 } from './AppShellPluginUiProjection';
-import { EMPTY_PLUGIN_UI_PROJECTION, createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
-import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection,
-    subscribeCommittedAppShellPluginUiProjection } from './committedPluginUiProjection';
+import { EMPTY_PLUGIN_UI_PROJECTION, createPluginUiProjectedActionResolver, normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
+import { getCurrentAppShellVoiceProviderActivation, publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection,
+    subscribeCommittedAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiProjection } from './committedPluginUiProjection';
 import { createAppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
+import * as appShellProjectionPublication from './appShellPluginUiProjectionPublication';
 import { selectPluginSurfacePlacementsForBinding } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { resolveAdmittedPluginSettingsPage } from '@/components/settings/catalog/runtime/pluginSettingsPageCatalog';
-import { resolvePluginAppPages, selectPluginAppPagePlacements } from './pluginAppPages';
+import { resolvePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
 import { readPluginUiContributionOrigin, readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 import {
     getQualifiedConnectedServiceRegistryEntry,
@@ -103,12 +113,16 @@ import {
 } from '@/components/plugins/reactNative/executableModuleHost';
 import type { PluginReactNativeLoaderBackend } from '@/components/plugins/reactNative/loader';
 import type { PluginSurfaceLaunchAuthority } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
-import { PluginAppPageHeaderActions } from './pluginAppPageHeaderActions';
-import type { PluginAppPage } from './pluginAppPages';
-import { publishMachineContributionRegistryProjectionReconnect } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { PluginPageHeaderActions as PluginAppPageHeaderActions } from '@/components/plugins/pages/pluginPageHeaderActions';
+import type { PluginPage } from '@/components/plugins/pages/pluginPages';
+import { publishMachineContributionRegistryProjectionInvalidation, publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
+import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 describe('app-shell projection bootstrap targets', () => {
     it('restores retained presentation targets before live machine inventory arrives', () => {
@@ -124,6 +138,49 @@ describe('app-shell projection bootstrap targets', () => {
 });
 
 describe('AppShell declaration subscriptions', () => {
+    it('retains one translation runtime across same-Account layout reconnections and unrelated renders', async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Account fixture must establish a lifetime');
+        const create = vi.spyOn(translationRuntime, 'createPluginUiTranslationRuntime');
+        onTestFinished(() => create.mockRestore());
+        const createReader = vi.spyOn(translationBytes, 'createPluginUiTranslationResourceByteReader');
+        onTestFinished(() => createReader.mockRestore());
+        const value: AppShellPluginUiProjectionValue = {
+            pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null,
+            platform: 'web', accountLifetime: lifetime, connectedAccountProjectionRevision: 1,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {},
+        };
+        let suspended = false;
+        let pending = createDeferred<void>();
+        function RetainedDestination() {
+            if (suspended) throw pending.promise;
+            return null;
+        }
+        const element = (revision: number) => <React.Suspense fallback={null}>
+            <AppShellPluginUiProjectionValueProvider value={{ ...value, connectedAccountProjectionRevision: revision }}>
+                <RetainedDestination />
+            </AppShellPluginUiProjectionValueProvider>
+        </React.Suspense>;
+        const screen = await renderScreen(element(1));
+        onTestFinished(() => screen.unmount());
+        expect(create).toHaveBeenCalledTimes(1);
+        const readersAfterMount = createReader.mock.calls.length;
+        expect(readersAfterMount).toBeGreaterThan(0);
+        for (let revision = 2; revision <= 21; revision++) {
+            suspended = true;
+            pending = createDeferred<void>();
+            await screen.update(element(revision));
+            suspended = false;
+            await act(async () => pending.resolve());
+            await screen.update(element(revision));
+        }
+        // Layout reconnection is presentation, not a new translation source.
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(createReader).toHaveBeenCalledTimes(readersAfterMount);
+    });
+
     it('does not relabel a retained declaration with the newly active Account lifetime', async () => {
         const accountA = captureActiveServerAccountScopeLifetime();
         if (!accountA) throw new Error('Account fixture must establish a lifetime');
@@ -150,19 +207,65 @@ describe('AppShell declaration subscriptions', () => {
         expect(readCurrentAppShellPluginUiProjection({ scope: accountB!.scope, declarationsOnly: true })).toBeNull();
     });
 
-    it('updates declared plugin text when the ready locale changes without a new projection', async () => {
+    it('keeps unmigrated inline plugin copy visible until I18NRES step 4 removes its producer', async () => {
         const previousLanguage = getPreferredLanguage();
         onTestFinished(() => commitPreferredLanguage(previousLanguage));
         commitPreferredLanguage('en');
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: {
+            'acme.review': { id: 'translations:acme.review', pluginId: 'acme.review', contributionKind: 'translations' as const,
+                locales: ['en', 'fr'], bundles: { en: { title: 'Review' }, fr: { title: 'Revue' } } },
+        } };
+        let title = '';
+        function Probe() {
+            title = useProjectedPluginLocalizedTextResolver()('acme.review', { key: 'title', fallback: 'Fallback' });
+            return null;
+        }
+        const value: AppShellPluginUiProjectionValue = {
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        };
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={value}><Probe /></AppShellPluginUiProjectionValueProvider>);
+        onTestFinished(() => screen.unmount());
+        expect(title).toBe('Review');
+        await act(async () => commitPreferredLanguage('fr'));
+        expect(title).toBe('Revue');
+        expect(uiResourceRead).not.toHaveBeenCalled();
+    });
+
+    it('loads visible plugin copy through Resource RPC and retains it until the selected locale is ready', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => commitPreferredLanguage(previousLanguage));
+        commitPreferredLanguage('en');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Account fixture must establish a lifetime');
+        const hostOrigin = { machineId: 'machine-copy', serverId: lifetime.scope.serverId,
+            interactionEnabled: true, phase: 'current' as const, executionOrigin: null };
         const projection = {
             ...EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: { 'acme.review': { id: 'acme.review', displayName: 'Review', version: '1.0.0',
+                enabled: true, source: { kind: 'localPath' as const, locator: 'review-root' },
+                occurrenceId: 'review-occurrence', hostOrigin } },
+            resourcesById: Object.fromEntries(['en', 'fr', 'de'].map(locale => [`acme.review/i18n/${locale}`, {
+                id: `i18n/${locale}`, pluginId: 'acme.review', resourceKind: 'asset' as const,
+                path: `assets/i18n/${locale}.json`, contentType: 'application/json',
+                occurrenceId: 'review-occurrence', hostOrigin,
+            }])),
             translationsByPluginId: {
                 'acme.review': {
                     id: 'translations:acme.review', pluginId: 'acme.review', contributionKind: 'translations' as const,
-                    locales: ['en', 'fr'], bundles: { en: { title: 'Review' }, fr: { title: 'Revue' } },
+                    locales: ['en', 'fr', 'de'], resourceIdsByLocale: { en: 'i18n/en', fr: 'i18n/fr', de: 'i18n/de' },
                 },
             },
         };
+        const french = createDeferred<unknown>();
+        uiResourceRead.mockImplementation(async params => {
+            const payload = params.payload as { resource: { localId: string; pluginId: string } };
+            if (payload.resource.localId === 'i18n/fr') return french.promise;
+            return { ok: true, resource: payload.resource, kind: 'asset', contentType: 'application/json',
+                digest: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode('{"title":"Review"}')),
+                bytesBase64: Buffer.from('{"title":"Review"}').toString('base64') };
+        });
         let title = '';
         function Probe() {
             title = useProjectedPluginLocalizedTextResolver()('acme.review', { key: 'title', fallback: 'Fallback' });
@@ -171,15 +274,40 @@ describe('AppShell declaration subscriptions', () => {
         const value: AppShellPluginUiProjectionValue = {
             pluginUiProjection: projection, pluginBrowserProjection: null,
             phase: 'current', interactionEnabled: true, machineId: null, serverId: null,
-            platform: 'web', accountLifetime: null, connectedAccountProjectionRevision: 1,
+            platform: 'web', accountLifetime: lifetime, connectedAccountProjectionRevision: 1,
             reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' },
             reloadClientExecutables: () => {},
         };
-        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={value}><Probe /></AppShellPluginUiProjectionValueProvider>);
+        let suspended = false;
+        const pending = createDeferred<void>();
+        function ResourceDestination() {
+            if (suspended) throw pending.promise;
+            return <Probe />;
+        }
+        const element = () => <React.Suspense fallback={null}>
+            <AppShellPluginUiProjectionValueProvider value={value}><ResourceDestination /></AppShellPluginUiProjectionValueProvider>
+        </React.Suspense>;
+        const screen = await renderScreen(element());
         onTestFinished(() => screen.unmount());
+        await flushHookEffects();
         expect(title).toBe('Review');
+        expect(uiResourceRead).toHaveBeenCalledTimes(1);
+        suspended = true;
+        await screen.update(element());
+        suspended = false;
+        await act(async () => pending.resolve());
+        await screen.update(element());
+        expect(title).toBe('Review');
+        expect(uiResourceRead).toHaveBeenCalledTimes(1);
         await act(async () => commitPreferredLanguage('fr'));
+        expect(title).toBe('Review');
+        await act(async () => french.resolve({ ok: true,
+            resource: { pluginId: 'acme.review', localId: 'i18n/fr' }, kind: 'asset', contentType: 'application/json',
+            digest: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode('{"title":"Revue"}')),
+            bytesBase64: Buffer.from('{"title":"Revue"}').toString('base64') }));
+        await flushHookEffects();
         expect(title).toBe('Revue');
+        expect(uiResourceRead).toHaveBeenCalledTimes(2);
     });
 
     it('keeps declaration-only consumers renderless across executable diagnostics and publishes changed declarations', async () => {
@@ -192,7 +320,7 @@ describe('AppShell declaration subscriptions', () => {
             return null;
         });
         function ExecutableProbe() {
-            executableRevision = useAppShellPluginUiProjection().connectedAccountProjectionRevision;
+            executableRevision = useAppShellPluginUiProjection(value => value.connectedAccountProjectionRevision);
             return null;
         }
         const value: AppShellPluginUiProjectionValue = {
@@ -236,9 +364,11 @@ type SupportedMachineContributionRegistryProjectionDescribeResult = Extract<
 const projectionDescribeSpy = vi.hoisted(() => vi.fn<
     MachineContributionRegistryProjectionModule['machineContributionRegistryProjectionDescribe']
 >());
+const deferredProjectionDescribe = vi.hoisted(() => vi.fn<(params: ServerScopedMachineRpcParams<unknown>) => unknown>());
 const artifactByteRead = vi.hoisted(() => vi.fn<(
     params: ServerScopedMachineRpcParams<unknown>,
 ) => Promise<DaemonPluginUiArtifactBytesReadResponse>>());
+const uiResourceRead = vi.hoisted(() => vi.fn<(params: ServerScopedMachineRpcParams<unknown>) => Promise<unknown>>());
 const targetedProjectionRead = vi.hoisted(() => vi.fn<(
     params: ServerScopedMachineRpcParams<unknown>,
 ) => Promise<unknown>>());
@@ -262,6 +392,7 @@ const storageState = {
             return { ...machine, ...input, metadata: input.metadata === null
                 ? null : { ...machine.metadata, ...input.metadata } };
         });
+        publishMachineActivityForTest(machines);
         const serverId = this.activeServer.serverId;
         persistentStorage.setState((state) => ({
             machines: Object.fromEntries(machines.map((machine) => [machine.id, machine])),
@@ -291,7 +422,7 @@ const storageState = {
 const localServicePreviewPlatformState = vi.hoisted(() => ({
     platform: 'web' as 'web' | 'ios' | 'android' | 'desktop',
 }));
-const projectionRefreshState = { publish: publishMachineContributionRegistryProjectionReconnect };
+const projectionRefreshState = { publish: publishMachineContributionRegistryProjectionRefresh };
 
 
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -300,16 +431,22 @@ import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContribut
 // projection/currentness owner beneath it remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
+    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const artifacts = createPluginArtifactTransferBoundary(params => artifactByteRead(params));
     const describe = answerMachineProjectionDescribeAtRpcBoundary(
         (machineId, options) => projectionDescribeSpy(machineId, options),
     );
     return {
         machineRpcWithServerScope: (params: ServerScopedMachineRpcParams<unknown>) => (
-            params.method === RPC_METHODS.DAEMON_PLUGIN_UI_ARTIFACT_BYTES_READ
-                ? artifactByteRead(params)
+            artifacts.handles(params.method)
+                ? artifacts.request(params)
+                : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
+                    ? uiResourceRead(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ
                     ? targetedProjectionRead(params)
-                : describe(params)
+                    : deferredProjectionDescribe.getMockImplementation()
+                        ? deferredProjectionDescribe(params)
+                        : describe(params)
         ),
     };
 });
@@ -337,6 +474,9 @@ vi.mock('@/sync/domains/local/services/preview/platform', () => ({
 const initialPersistentStorageState = persistentStorage.getState();
 
 beforeEach(async () => {
+    setRuntimeFetch(async input => new URL(String(input)).pathname.startsWith('/v1/features')
+        ? Response.json(createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }))
+        : Response.json({ error: 'not_found' }, { status: 404 }));
     resetServerProfilesRuntimeForTests();
     // Routed credential hooks normalize through the real configured-Home owner,
     // not the scheduling fixture's presentation-only profile list.
@@ -370,7 +510,9 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     persistentStorage.setState(initialPersistentStorageState, true);
     projectionDescribeSpy.mockReset();
+    deferredProjectionDescribe.mockReset();
     artifactByteRead.mockReset();
+    uiResourceRead.mockReset();
     targetedProjectionRead.mockReset();
     pluginExecutableHostState.override = null;
     appShellClientExecutableRuntimeState.loaderBackend = null;
@@ -398,8 +540,6 @@ function projection(entriesById: Record<string, unknown>): PluginProjectionV2 {
         installedPackagesById: {},
         agentsById: {},
         actionsById: {},
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {
@@ -431,7 +571,7 @@ type AppScopeArtifactFixture = Readonly<{
 }>;
 
 function createLiveMachine(machineId: string): Machine {
-    return createMachineFixture({ id: machineId, activeAt: Date.now() });
+    return createMachineFixture({ id: machineId, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
 }
 
 /**
@@ -657,13 +797,35 @@ function requireConversationDeclaration(
     return declaration;
 }
 
+// These composed cases present the fixture's Machine-bound surfaces. Demand
+// belongs to those surfaces, never to the AppShell census observer itself.
+function PresentedFixtureMachineTargets() {
+    const machines = persistentStorage(state => state.machines);
+    return <>{Object.keys(machines).map(machineId => (
+        <PresentedFixtureMachineTarget key={machineId} machineId={machineId} serverId={storageState.activeServer.serverId} />
+    ))}</>;
+}
+
+const PresentedFixtureMachineTarget = React.memo(function PresentedFixtureMachineTarget({ machineId, serverId }: Readonly<{
+    machineId: string;
+    serverId: string;
+}>) {
+    projectionCurrentness.usePluginUiProjectionCurrentness({ machineId, serverId });
+    return null;
+});
+
+function PresentedFixturePluginOrigin({ pluginId }: Readonly<{ pluginId: string }>) {
+    React.useEffect(() => subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId, () => {}), [pluginId]);
+    return null;
+}
+
 function ProjectionProbe() {
-    const value = useAppShellPluginUiProjection();
+    const value = useAppShellPluginUiProjection(value => value);
     return React.createElement('ProjectionProbe', { value });
 }
 
 function SourceExecutionProbe(props: Readonly<{ pluginId: string }>) {
-    const { pluginUiProjection } = useAppShellPluginUiProjection();
+    const { pluginUiProjection } = useAppShellPluginUiProjection(value => value);
     const execution = usePluginSurfaceExecutionOrigin({ pluginId: props.pluginId, projection: pluginUiProjection,
         entry: Object.values<PluginUiPhysicalSurfacePlacementProjection>(pluginUiProjection?.surfacePlacementsById ?? {})
             .find(entry => entry.pluginId === props.pluginId), enabled: true });
@@ -671,7 +833,7 @@ function SourceExecutionProbe(props: Readonly<{ pluginId: string }>) {
 }
 
 function PendingSourceExecutionProbe(props: Readonly<{ pluginId: string }>) {
-    const { pluginUiProjection, accountLifetime } = useAppShellPluginUiProjection();
+    const { pluginUiProjection, accountLifetime } = useAppShellPluginUiProjection(value => value);
     const execution = usePluginSurfaceExecutionOrigin({ pluginId: props.pluginId, projection: pluginUiProjection,
         entry: Object.values(pluginUiProjection?.surfacePlacementsById ?? {})
             .find(entry => entry.pluginId === props.pluginId), enabled: true });
@@ -686,10 +848,10 @@ function PendingSourceExecutionProbe(props: Readonly<{ pluginId: string }>) {
 
 function ClientActionHeaderPresentationProbe(props: Readonly<{
     action: PluginUiPageHeaderActionProjection;
-    page: PluginAppPage;
+    page: PluginPage;
     actionAuthority: PluginSurfaceLaunchAuthority;
 }>) {
-    const { pluginUiProjection } = useAppShellPluginUiProjection();
+    const { pluginUiProjection } = useAppShellPluginUiProjection(value => value);
     return (
         <PluginAppPageHeaderActions
             actions={[props.action]}
@@ -742,10 +904,11 @@ function pluginUiProjectionWithAppTab(input: Readonly<{
     origin?: PluginMachineExecutionOriginV1;
     container?: 'rightSidebarTab' | 'appPage';
     title?: string;
+    contributes?: ReturnType<typeof PluginContributesV2Schema.parse>;
 }>): PluginProjectionV2 {
     const manifest = PluginPortableReleaseManifestV1Schema.parse({
         schemaVersion: 2, id: input.pluginId, version: '1.0.0', displayName: input.pluginId,
-        runtime: { apiVersion: 1 }, contributes: appTabContributes(input),
+        runtime: { apiVersion: 1 }, contributes: input.contributes ?? appTabContributes(input),
     });
     const declarations = projectPluginPortableUiDeclarationsV1(manifest);
     const occurrenceId = (input.origin && 'materializationRef' in input.origin ? input.origin.materializationRef.materializationId : undefined)
@@ -756,8 +919,6 @@ function pluginUiProjectionWithAppTab(input: Readonly<{
         installedPackagesById: {},
         agentsById: {},
         actionsById: {},
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {
@@ -960,6 +1121,297 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it('reads only the Voice catalog at boot when a contributed provider is selected', async () => {
+        const machineId = 'machine-voice';
+        storageState.machines = [createLiveMachine(machineId)];
+        storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
+        persistentStorage.setState(state => ({ settings: { ...state.settings,
+            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: 'acme.voice/conversation' },
+        } }));
+        const raw = projection({});
+        const snapshot = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                ...raw,
+                familiesById: { ...raw.familiesById, voiceProviders: { family: 'voiceProviders', entriesById: {} } },
+                resourcesById: Object.fromEntries(Array.from({ length: 512 }, (_, index) => [
+                    `acme.review/unused-${index}`,
+                    { id: `unused-${index}`, pluginId: 'acme.review', resourceKind: 'config' as const, scope: 'global' as const, contentType: 'application/json' },
+                ])),
+            },
+        });
+        let manifestCount = 0;
+        const readDigests = new Set<string>();
+        deferredProjectionDescribe.mockImplementation(params => {
+            expect(params.machineId).toBe(machineId);
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            if (!('sectionRead' in request) || !request.sectionRead) {
+                manifestCount += 1;
+                return snapshot.manifest;
+            }
+            const { digest, offset, includeDigests } = request.sectionRead;
+            readDigests.add(digest);
+            for (const included of includeDigests ?? []) readDigests.add(included);
+            return snapshot.read(digest, offset, includeDigests);
+        });
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await vi.waitFor(() => expect(readObservedDaemonMergedProjectionCacheEntry({
+            machineId, serverId: storageState.activeServer.serverId, sections: ['familiesById.voiceProviders'],
+        })?.kind).toBe('ready'));
+        const demanded = Object.entries(snapshot.manifest.sections).filter(([, digest]) => readDigests.has(digest)).map(([section]) => section);
+        expect(deferredProjectionDescribe, `Sections read: ${demanded.sort().join(', ')}`).toHaveBeenCalledTimes(2);
+        expect(demanded.sort()).toEqual(['base', 'familiesById.voiceProviders', 'installedPackagesById']);
+        expect(manifestCount).toBe(1);
+    });
+
+    it('keeps large boot Machine report-only publications from committing the App Shell', async () => {
+        const machineIds = Array.from({ length: 370 }, (_, index) => `machine-census-${index}`);
+        storageState.machines = machineIds.map(createLiveMachine);
+        storageState.voiceExecutionMachine = { mode: 'fixed', machineId: machineIds[0]! };
+        const factory = vi.spyOn(appShellProjectionPublication, 'createAppShellPluginUiProjectionPublication');
+        onTestFinished(() => factory.mockRestore());
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_BROWSER_PROJECTION } = await import('@/sync/domains/plugins/browser/targets');
+        const browserProjection = { ...EMPTY_PLUGIN_BROWSER_PROJECTION, generation: 123 };
+        let commits = 0;
+        const screen = await renderScreen(
+            <React.Profiler id="machine-census" onRender={() => { commits++; }}>
+                <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            </React.Profiler>
+        );
+        onTestFinished(() => screen.unmount());
+        await flushHookEffects({ cycles: 8 });
+
+        const publication = factory.mock.results.find(result => result.type === 'return')!.value;
+        const before = publication.getSnapshot();
+        const peers = machineIds.slice(1);
+        expect(before.projectionTargets).toHaveLength(machineIds.length);
+        expect(before.projectionUnion.machineId).toBeNull();
+        const baseline = commits;
+        await act(async () => {
+            for (const peer of peers) {
+                const report = before.currentnessForActiveAccountByMachineId.get(peer)!;
+                expect(report.machineId).toBe(peer);
+                publication.publishMachineCurrentness(peer, before.accountLifetime, { ...report, pluginBrowserProjection: browserProjection });
+            }
+        });
+        const after = publication.getSnapshot();
+        expect(after.currentnessForActiveAccountByMachineId).not.toBe(before.currentnessForActiveAccountByMachineId);
+        expect(after.projectionUnion).toBe(before.projectionUnion);
+        expect(commits - baseline).toBe(0);
+
+        const selectedMachineId = machineIds[0]!;
+        const selectedReport = before.currentnessForActiveAccountByMachineId.get(selectedMachineId)!;
+        await act(async () => {
+            publication.publishMachineCurrentness(selectedMachineId, before.accountLifetime, {
+                ...selectedReport, pluginBrowserProjection: browserProjection,
+            });
+        });
+        expect(commits).toBeGreaterThan(baseline);
+    });
+
+    it('publishes selected Account authentication metadata without a Machine descriptor', async () => {
+        const pluginId = 'acme.account-auth-metadata';
+        installSelectedAppScopePluginFixture({ machineId: 'removed-machine', pluginId,
+            contributes: PluginContributesV2Schema.parse({ connectedAccountDescriptors: [{
+                id: 'subscription', title: 'Account subscription', authentication: {
+                    account: { artifactId: 'authentication', exportName: 'activate' },
+                    defaultModeId: 'device', modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }],
+                },
+            }] }),
+        });
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const availability = readPluginAccountAvailability(scope).readMaterializations();
+        if (availability.kind !== 'available') throw new Error('Account release fixture must be admitted');
+        storageState.machines = [];
+        persistentStorage.setState({ machines: {}, machineListByServerId: {
+            [scope.serverId]: [], [APP_SCOPE_FIXTURE.serverIdentityId]: [],
+        } });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: availability.availabilityCursor + 1,
+            intentReads: availability.intentReads, materializations: [], snapshots: [],
+        } });
+        expect(readPluginAccountAvailability(scope).readAccountUiProjection()?.connectedAccountDescriptorsById?.[`${pluginId}/subscription`])
+            .toMatchObject({ definition: { title: 'Account subscription' }, hostAccountOrigin: scope });
+        const { AppShellPluginUiProjectionProvider, useProjectedConnectedServicesRegistry } = await import('./AppShellPluginUiProjection');
+        let displayedTitle: unknown;
+        function Catalog() {
+            const registry = useProjectedConnectedServicesRegistry();
+            displayedTitle = registry.entries.find(entry => entry.service?.pluginId === pluginId)?.projectedTitle;
+            return null;
+        }
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><Catalog /></AppShellPluginUiProjectionProvider>);
+        onTestFinished(() => screen.unmount());
+        await vi.waitFor(() => expect(getQualifiedConnectedServiceRegistryEntry({ pluginId, localId: 'subscription' }))
+            .toMatchObject({ projectedTitle: 'Account subscription', projectionStatus: 'ready', executable: false }));
+        await vi.waitFor(() => expect(displayedTitle).toBe('Account subscription'));
+        const intent = availability.intentReads.find(entry => entry.pluginId === pluginId)!;
+        const release = intent.response.release!;
+        await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: availability.availabilityCursor + 2, materializations: [], snapshots: [],
+            intentReads: [{ ...intent, response: { ...intent.response,
+                intent: { ...intent.response.intent!, desiredVersion: '1.0.1', revision: 'fixture-2' },
+                release: { ...release, ref: { ...release.ref, version: '1.0.1' },
+                archiveDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode('updated-account-release')),
+                normalizedManifest: { ...release.normalizedManifest, version: '1.0.1', contributes: PluginContributesV2Schema.parse({
+                    connectedAccountDescriptors: release.normalizedManifest.contributes.connectedAccountDescriptors?.map(descriptor => ({
+                        ...descriptor, title: 'Updated Account subscription',
+                    })),
+                }) },
+            } } }],
+        } }));
+        expect(readPluginAccountAvailability(scope).readAccountUiProjection()?.connectedAccountDescriptorsById?.[`${pluginId}/subscription`]
+            ?.definition.title).toBe('Updated Account subscription');
+        await vi.waitFor(() => expect(getQualifiedConnectedServiceRegistryEntry({ pluginId, localId: 'subscription' })
+            ?.projectedTitle).toBe('Updated Account subscription'));
+        await vi.waitFor(() => expect(displayedTitle).toBe('Updated Account subscription'));
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        expect(artifactByteRead).not.toHaveBeenCalled();
+    });
+
+    it('reports origins for presented plugins only and scopes a real candidate change', async () => {
+        const pluginIds = Array.from({ length: 20 }, (_, index) => `acme.origin-fanout-${index}`);
+        const presentedIds = pluginIds.slice(0, 2);
+        const machineId = 'origin-fanout-supplier';
+        const unrelatedId = 'origin-fanout-unrelated';
+        storageState.machines = [createLiveMachine(machineId), createLiveMachine(unrelatedId)];
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        persistentStorage.setState({ settingsScope: scope });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+        } });
+        const makeOrigin = (pluginId: string, replacement = false) => PluginMachineExecutionOriginV1Schema.parse({
+            serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
+            sourceRef: { machineId, pluginId, sourceCustody: { kind: 'development',
+                registeredRootId: replacement ? `${pluginId}-replacement` : pluginId } },
+        });
+        const makeProjection = (replacement = false) => {
+            const models = pluginIds.map(pluginId => {
+                const executionOrigin = makeOrigin(pluginId, replacement && pluginId === pluginIds[0]);
+                const sourceCustody = 'sourceRef' in executionOrigin ? executionOrigin.sourceRef.sourceCustody : undefined;
+                const model = pluginUiProjectionWithAppTab({ generation: 1, pluginId, origin: executionOrigin });
+                return PluginProjectionV2Schema.parse({ ...model, installedPackagesById: { [pluginId]: {
+                    id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+                    source: { kind: 'localPath', locator: pluginId }, sourceCustody, executionOrigin,
+                    occurrenceId: `${pluginId}:panel:occurrence`,
+                } } });
+            });
+            return PluginProjectionV2Schema.parse({ ...models[0],
+                generation: 1,
+                installedPackagesById: Object.assign({}, ...models.map(model => model.installedPackagesById)),
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById:
+                    Object.assign({}, ...models.map(model => model.familiesById.pluginUi!.entriesById)) } },
+            });
+        };
+        const supplied = makeProjection();
+        projectionDescribeSpy.mockImplementation(async requestedMachineId => ({ supported: true,
+            projection: requestedMachineId === machineId ? supplied : projection({}),
+        }));
+        // Spy-only measurement: every call executes the real Administration hook.
+        // Each renderless AppShell reporter invokes it exactly once per render.
+        const selectionReads = vi.spyOn(executionOriginSelection, 'usePluginMachineExecutionOriginSelection');
+        const publications = vi.spyOn(appShellProjectionPublication, 'createAppShellPluginUiProjectionPublication');
+        onTestFinished(() => { selectionReads.mockRestore(); publications.mockRestore(); });
+        const reporterCalls = () => selectionReads.mock.calls.filter(([input]) =>
+            input.includeMachineCandidates === false && pluginIds.includes(input.pluginId));
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        let commits = 0;
+        const render = (open: boolean) => <React.Profiler id="app-shell-projections" onRender={() => { commits++; }}>
+            <AppShellPluginUiProjectionProvider>
+                <PresentedFixtureMachineTargets />
+                <ProjectionProbe />
+                {open && presentedIds.map(id => <PresentedFixturePluginOrigin key={id} pluginId={id} />)}
+            </AppShellPluginUiProjectionProvider>
+        </React.Profiler>;
+        const screen = await renderScreen(render(false));
+        onTestFinished(() => screen.unmount());
+        await flushHookEffects({ cycles: 8 });
+        const readProjection = () => screen.tree.findByType('ProjectionProbe' as never).props.value
+            .pluginUiProjection as AppShellPluginUiProjectionValue['pluginUiProjection'];
+        const selected = (pluginId: string) => Object.values(readProjection()!.surfacePlacementsById)
+            .find(entry => entry.pluginId === pluginId);
+        expect(pluginIds.filter(id => selected(id))).toEqual(pluginIds);
+        expect(reporterCalls()).toHaveLength(0);
+        await screen.update(render(true));
+        await flushHookEffects({ cycles: 8 });
+        expect(new Set(reporterCalls().map(([input]) => input.pluginId))).toEqual(new Set(presentedIds));
+        for (const pluginId of presentedIds) expect(readPluginUiContributionOrigin(selected(pluginId)))
+            .toMatchObject({ machineId, executionOrigin: makeOrigin(pluginId) });
+        const initialSelection = selectionReads.mock.results.flatMap((result, index) => result.type === 'return'
+            && selectionReads.mock.calls[index]?.[0].pluginId === pluginIds[0] ? [result.value] : []).at(-1)!;
+        expect(initialSelection.resolveExecutionOrigin({ recordUse: false })?.origin).toEqual(makeOrigin(pluginIds[0]!));
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const initialPlacements = pluginIds.map(selected);
+        selectionReads.mockClear();
+        await act(async () => {
+            storageState.machines = storageState.machines.map(machine => machine.id === unrelatedId
+                ? { ...machine, daemonStateVersion: (machine.daemonStateVersion ?? 0) + 1 } : machine);
+        });
+        await flushHookEffects({ cycles: 3 });
+        expect(reporterCalls()).toHaveLength(0);
+
+        // Drive the real producer that receives the Machine reporter's result.
+        // A Machine-wide invalidation would withdraw all 20 suppliers and is
+        // deliberately a different contract from one changed plugin fact.
+        const publication = publications.mock.results.find(result => result.type === 'return')!.value;
+        await act(async () => {
+            storageState.machines = storageState.machines.map(machine => machine.id === machineId
+                ? { ...machine, activeAt: machine.activeAt + 1 } : machine);
+        });
+        await flushHookEffects({ cycles: 3 });
+        expect(reporterCalls()).toHaveLength(0);
+        const before = publication.getSnapshot();
+        const currentness = before.currentnessForActiveAccountByMachineId.get(machineId)!;
+        const admittedProjection = currentness.pluginUiProjection!;
+        const commitsBeforeReplay = commits;
+        for (let replay = 0; replay < 3; replay++) {
+            const rebuiltProjection = { ...admittedProjection };
+            expect(rebuiltProjection).toEqual(admittedProjection);
+            await act(async () => { publication.publishMachineCurrentness(machineId, lifetime, {
+                ...currentness, pluginUiProjection: rebuiltProjection,
+            }); });
+        }
+        await flushHookEffects({ cycles: 5 });
+        expect.soft(commits - commitsBeforeReplay).toBe(0);
+        expect.soft(publication.getSnapshot()).toBe(before);
+        expect(reporterCalls()).toHaveLength(0);
+        const changedCurrentness = { ...currentness, pluginUiProjection: normalizePluginUiProjection(makeProjection(true)) };
+        await act(async () => { publication.publishMachineCurrentness(machineId, lifetime, changedCurrentness); });
+        await flushHookEffects({ cycles: 5 });
+        // Candidate props change first; Administration's layout effect then
+        // publishes the new semantic selection. The same facts reach both
+        // renders, while selectedOrigin advances only on the second one.
+        expect(reporterCalls().map(([input]) => input.pluginId)).toEqual([pluginIds[0], pluginIds[0]]);
+        const changedReads = selectionReads.mock.results.flatMap((result, index) => result.type === 'return'
+            && selectionReads.mock.calls[index]?.[0].pluginId === pluginIds[0] ? [result.value] : []);
+        expect(changedReads.map(result => result.selectedOrigin)).toEqual([
+            makeOrigin(pluginIds[0]!), makeOrigin(pluginIds[0]!, true),
+        ]);
+        const [firstInput, secondInput] = reporterCalls().map(([input]) => input);
+        expect(firstInput!.sourceCandidates).toBe(secondInput!.sourceCandidates);
+        expect(firstInput!.sourceCandidates).not.toBe(before.candidateFactsByPluginId.get(pluginIds[0]!)!.sourceCandidates);
+        expect(readPluginUiContributionOrigin(selected(pluginIds[0]!)))
+            .toMatchObject({ executionOrigin: makeOrigin(pluginIds[0]!, true) });
+        for (const pluginId of pluginIds.slice(1)) {
+            expect(publication.getSnapshot().candidateFactsByPluginId.get(pluginId))
+                .toBe(before.candidateFactsByPluginId.get(pluginId));
+        }
+        const after = publication.getSnapshot();
+        selectionReads.mockClear();
+        await act(async () => { publication.publishMachineCurrentness(machineId, lifetime, changedCurrentness); });
+        await flushHookEffects({ cycles: 3 });
+        expect(publication.getSnapshot()).toBe(after);
+        expect(reporterCalls()).toHaveLength(0);
+        expect(pluginIds.slice(1).map(selected)).toEqual(initialPlacements.slice(1));
+        expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
+        await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
+            voice: { ...state.settings.voice, executionMachine: { mode: 'fixed', machineId: unrelatedId } },
+        } })); });
+        await flushHookEffects({ cycles: 3 });
+        expect(reporterCalls()).toHaveLength(0);
+    });
+
     it('does not rerender retained origin consumers for unchanged parent inputs', async () => {
         // Publication factories call their pure algorithms within the owning
         // module, so exported-function spies would miss those actual calls.
@@ -991,7 +1443,10 @@ describe('AppShellPluginUiProjectionProvider', () => {
         // Observe the real hook without replacing Administration's decisions.
         const selection = vi.spyOn(executionOriginSelection, 'usePluginMachineExecutionOriginSelection');
         onTestFinished(() => selection.mockRestore());
-        const screen = await renderScreen(<AppShellPluginUiProjectionProvider>{null}</AppShellPluginUiProjectionProvider>);
+        const render = () => <AppShellPluginUiProjectionProvider>
+            <PresentedFixtureMachineTargets /><PresentedFixturePluginOrigin pluginId={pluginId} />
+        </AppShellPluginUiProjectionProvider>;
+        const screen = await renderScreen(render());
         await flushHookEffects({ cycles: 5 });
         const reads = () => selection.mock.calls.filter(([input]) => input.pluginId === pluginId).length;
         expect(reads()).toBeGreaterThan(0);
@@ -999,7 +1454,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const settledTraversals = sourceTraversals();
         expect(settledTraversals).toBeGreaterThan(0);
         for (let index = 0; index < 3; index++) {
-            await screen.update(<AppShellPluginUiProjectionProvider>{null}</AppShellPluginUiProjectionProvider>);
+            await screen.update(render());
         }
         expect(reads()).toBe(settled);
         console.info('R-C AppShell unchanged parent renders', { renders: 3,
@@ -1133,29 +1588,30 @@ describe('AppShellPluginUiProjectionProvider', () => {
     it('withholds same-server currentness reports from the retired Account', () => {
         const accountA = accountLifetimeFixture({ accountId: 'account-a' });
         const accountB = accountLifetimeFixture({ accountId: 'account-b' });
-        const currentnessA = {
+        const machineId = 'machine-a';
+        const serverId = accountA.scope.serverId;
+        const currentnessA: projectionCurrentness.PluginUiProjectionCurrentness = {
+            machineId, serverId, platform: 'web', accountLifetime: accountA, phase: 'current',
             pluginUiProjection: null,
             pluginBrowserProjection: null,
+            connectedAccountProjection: null,
             interactionEnabled: true,
-        } as never;
-        const currentnessReports = new Map([[
-            'machine-a',
-            { accountLifetime: accountA, currentness: currentnessA },
-        ]]);
-
-        // Control: Account A can read its own Machine report.
-        expect(selectCurrentAppShellPluginUiCurrentness({
-            reports: currentnessReports,
-            accountLifetime: accountA,
-        })).toEqual(new Map([['machine-a', currentnessA]]));
-
-        // Same server and same plugin id are deliberately insufficient. Before
-        // the Account-B children publish, these old reports must be invisible
-        // synchronously rather than surviving one render as a stale union.
-        expect(selectCurrentAppShellPluginUiCurrentness({
-            reports: currentnessReports,
-            accountLifetime: accountB,
-        })).toEqual(new Map());
+        };
+        const sources = { availabilityInputs: null, hostBundledUiEnabled: false, activeServerId: serverId,
+            serverProfilesGeneration: 0, activeInventoryLoaded: true, onlineMachineIds: [machineId], selectableMachineIds: [machineId] };
+        const owner = createAppShellPluginUiProjectionPublication();
+        try {
+            owner.publishSources({ ...sources, accountLifetime: accountA });
+            owner.publishMachineCurrentness(machineId, accountA, currentnessA);
+            expect(owner.getSnapshot().currentnessForActiveAccountByMachineId.get(machineId)).toBe(currentnessA);
+            owner.publishSources({ ...sources, accountLifetime: accountB });
+            expect(owner.getSnapshot().currentnessForActiveAccountByMachineId.size).toBe(0);
+            owner.publishMachineCurrentness(machineId, accountA, currentnessA);
+            expect(owner.getSnapshot().currentnessForActiveAccountByMachineId.size).toBe(0);
+            const currentnessB = { ...currentnessA, accountLifetime: accountB };
+            owner.publishMachineCurrentness(machineId, accountB, currentnessB);
+            expect(owner.getSnapshot().currentnessForActiveAccountByMachineId.get(machineId)).toBe(currentnessB);
+        } finally { owner.dispose(); }
     });
 
     it('contains activation rejections and cancellation from the React effect', async () => {
@@ -1257,7 +1713,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         // owner it writes selection through.
         const screen = await renderScreen(
             <AppPaneProvider>
-                <AppShellPluginUiProjectionProvider>
+                <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                     <AppTargetBindingProbe />
                 </AppShellPluginUiProjectionProvider>
             </AppPaneProvider>,
@@ -1293,16 +1749,16 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const session: { binding: ReturnType<typeof usePluginSurfaceDestinationNavigationBinding> } = { binding: null };
         function SessionResolver() {
             const enclosing = usePluginSurfaceDestinationNavigationBinding();
-            const projection = useAppShellPluginUiProjection();
+            const projection = useAppShellPluginUiProjection(value => value);
             session.binding = usePluginSurfaceDestinationNavigationBindingForScope({
-                targetKind: 'session', placements: selectPluginAppPagePlacements(projection.pluginUiProjection),
+                targetKind: 'session', placements: selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }),
                 accountLifetime: captureActiveServerAccountScopeLifetime(),
                 scopedLaunchFacts: { serverId: storageState.activeServer.serverId, machineId: 'machine-1', interactionEnabled: true },
                 enclosingOpenSurface: enclosing?.openSurface,
             });
             return null;
         }
-        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
             <SessionResolver />
         </AppShellPluginUiProjectionProvider></AppPaneProvider>);
         await flushHookEffects({ cycles: 2 });
@@ -1315,6 +1771,79 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await expect(retainedBinding!.openSurface({ destination: { pluginId, localId: 'triage' } })).resolves.toEqual({ ok: true });
         });
         expect(push).toHaveBeenCalledWith(`/plugins/${pluginId}/triage`);
+        await screen.unmount();
+    });
+
+    it('opens an unmounted localized page from a Session without reading its visible copy', async () => {
+        const machineId = 'machine-1';
+        storageState.machines = [createLiveMachine(machineId)];
+        const pluginId = 'acme.localized-browse';
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => commitPreferredLanguage(previousLanguage));
+        commitPreferredLanguage('en');
+        const resource = { id: 'copy-en', kind: 'asset' as const, path: 'assets/i18n/en.json', contentType: 'application/json' };
+        const page = appTabContributes({ localId: 'triage', container: 'appPage' });
+        const contributes = PluginContributesV2Schema.parse({ resources: [resource], ui: {
+            ...page.ui,
+            views: page.ui?.views?.map(view => ({ ...view, title: { key: 'page.title', fallback: 'Browse' } })),
+            translations: [{ locale: 'en', resourceId: resource.id }],
+        } });
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'localized-browse' };
+        const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
+            sourceRef: { machineId, pluginId, sourceCustody } });
+        const occurrenceId = `${pluginId}:triage:occurrence`;
+        const copy = '{"page.title":"Browse translated"}';
+        const digest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(copy));
+        uiResourceRead.mockResolvedValue({ ok: true, resource: { pluginId, localId: resource.id }, kind: 'asset',
+            contentType: resource.contentType, digest, bytesBase64: Buffer.from(copy).toString('base64') });
+        const raw = pluginUiProjectionWithAppTab({ generation: 3, pluginId, localId: 'triage', origin, contributes });
+        projectionDescribeSpy.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({ ...raw,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Browse', version: '1.0.0', enabled: true,
+                source: { kind: 'localPath', locator: sourceCustody.registeredRootId }, sourceCustody, occurrenceId, executionOrigin: origin } },
+            resourcesById: { [`${pluginId}/${resource.id}`]: { id: resource.id, pluginId, resourceKind: resource.kind,
+                path: resource.path, contentType: resource.contentType, digest, occurrenceId, executionOrigin: origin } },
+        }) });
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { usePluginSurfaceDestinationNavigationBinding, usePluginSurfaceDestinationNavigationBindingForScope } = await import(
+            '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation'
+        );
+        const { router } = await import('expo-router');
+        const push = vi.spyOn(router, 'push').mockImplementation(() => {});
+        const session: { binding: ReturnType<typeof usePluginSurfaceDestinationNavigationBinding> } = { binding: null };
+        function SessionResolver() {
+            const enclosing = usePluginSurfaceDestinationNavigationBinding();
+            const projection = useAppShellPluginUiProjection(value => value);
+            session.binding = usePluginSurfaceDestinationNavigationBindingForScope({
+                targetKind: 'session', placements: selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }),
+                accountLifetime: captureActiveServerAccountScopeLifetime(),
+                scopedLaunchFacts: { serverId: storageState.activeServer.serverId, machineId: 'machine-1', interactionEnabled: true },
+                enclosingOpenSurface: enclosing?.openSurface,
+            });
+            return null;
+        }
+        let visibleTitle = '';
+        function VisibleTitle() {
+            visibleTitle = useProjectedPluginLocalizedTextResolver()(pluginId, { key: 'page.title', fallback: 'Browse' });
+            return null;
+        }
+        const render = (showTitle: boolean) => <AppPaneProvider><AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
+            <PresentedFixturePluginOrigin pluginId={pluginId} />
+            <SessionResolver />{showTitle && <VisibleTitle />}
+        </AppShellPluginUiProjectionProvider></AppPaneProvider>;
+        const screen = await renderScreen(render(false));
+        await flushHookEffects({ cycles: 10 });
+        expect(session.binding).not.toBeNull();
+        expect(uiResourceRead).not.toHaveBeenCalled();
+        await act(async () => {
+            await expect(session.binding!.openSurface({ destination: { pluginId, localId: 'triage' } })).resolves.toEqual({ ok: true });
+        });
+        expect(push).toHaveBeenCalledWith(`/plugins/${pluginId}/triage`);
+        expect(uiResourceRead).not.toHaveBeenCalled();
+        await screen.update(render(true));
+        await flushHookEffects();
+        expect(uiResourceRead).toHaveBeenCalledTimes(1);
+        expect(visibleTitle).toBe('Browse translated');
         await screen.unmount();
     });
 
@@ -1338,18 +1867,18 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const { router } = await import('expo-router');
         const push = vi.spyOn(router, 'push').mockImplementation(() => {});
         const session: { binding: ReturnType<typeof usePluginSurfaceDestinationNavigationBinding> } = { binding: null };
-        let browsePlacements: ReturnType<typeof selectPluginAppPagePlacements> = [];
+        let browsePlacements: ReturnType<typeof selectPluginPagePlacements> = [];
         function SessionResolver() {
             const enclosing = usePluginSurfaceDestinationNavigationBinding();
-            const projection = useAppShellPluginUiProjection();
-            browsePlacements = selectPluginAppPagePlacements(projection.pluginUiProjection);
+            const projection = useAppShellPluginUiProjection(value => value);
+            browsePlacements = selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' });
             session.binding = usePluginSurfaceDestinationNavigationBindingForScope({
                 targetKind: 'session', placements: browsePlacements,
                 accountLifetime: captureActiveServerAccountScopeLifetime(), enclosingOpenSurface: enclosing?.openSurface,
             });
             return null;
         }
-        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
             <SessionResolver />
         </AppShellPluginUiProjectionProvider></AppPaneProvider>);
         await flushHookEffects({ cycles: 10 });
@@ -1381,7 +1910,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 2 });
 
@@ -1411,8 +1940,6 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 installedPackagesById: {},
                 agentsById: {},
                 actionsById: {},
-                toolsById: {},
-                commandsById: {},
                 resourcesById: {},
                 settingsById: {},
                 familiesById: {},
@@ -1422,7 +1949,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
             </AppShellPluginUiProjectionProvider>,
         );
@@ -1480,7 +2007,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const clientActionHeaderPage = Object.freeze({
             id: `plugin:${pluginId}:client-action`,
             pluginId,
-        }) as unknown as PluginAppPage;
+        }) as unknown as PluginPage;
         const clientActionHeaderAuthority = Object.freeze({
             machineId: 'machine-a',
             serverId: storageState.activeServer.serverId,
@@ -1537,8 +2064,6 @@ describe('AppShellPluginUiProjectionProvider', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {},
@@ -1548,7 +2073,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
                 <ClientActionHeaderPresentationProbe
                     action={clientActionHeaderAction}
@@ -1656,7 +2181,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             ...machine, activeAt: Date.now() + 1_000,
         }));
         await screen.update(
-            <AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
                 <ClientActionHeaderPresentationProbe
                     action={clientActionHeaderAction}
@@ -1712,7 +2237,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await publishActiveAccountCredentials();
         });
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 6 });
 
@@ -1743,7 +2268,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         pluginExecutableHostState.override = executableHost;
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
         );
         const screen = await renderScreen(renderApp());
         await vi.waitFor(() => expect(artifactByteRead).toHaveBeenCalledTimes(1));
@@ -1798,7 +2323,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             const accountA = captureActiveServerAccountScopeLifetime();
             const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
             const renderApp = () => (
-                <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+                <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
             );
             const first = await renderScreen(renderApp());
             await vi.waitFor(() => expect(loadInstalledBundle).toHaveBeenCalledTimes(1));
@@ -1847,7 +2372,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
     it('does not load a projection when the app shell has no active machine scope', async () => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
             </AppShellPluginUiProjectionProvider>,
         );
@@ -1888,7 +2413,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
         );
         const screen = await renderScreen(renderApp());
         await flushHookEffects({ cycles: 5 });
@@ -1920,7 +2445,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const reDescription = createDeferred<SupportedMachineContributionRegistryProjectionDescribeResult>();
         projectionDescribeSpy.mockReturnValueOnce(reDescription.promise);
         // A socket reconnect advances every machine's projection revision
-        // (`publishMachineContributionRegistryProjectionReconnect`), which is
+        // (`publishMachineContributionRegistryProjectionRefresh`), which is
         // what makes the one per-machine owner re-describe.
         await act(async () => {
             persistentStorage.setState({ endpointStatus: 'online' });
@@ -1950,7 +2475,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         }));
     });
 
-    it('normalizes Tauri originless Voice preparation to web, then unwinds it offline until fresh re-description', async () => {
+    it.each(['originless', 'development'] as const)('keeps selected %s Voice descriptor-only until Start, then unwinds it offline until fresh re-description', async (custody) => {
         const consoleErrors = vi.spyOn(console, 'error');
         onTestFinished(() => consoleErrors.mockRestore());
         // Two live machines deliberately disagree with the fixed Voice choice.
@@ -2013,14 +2538,21 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 hostUiApiRange: '^1.0.0',
             }],
         });
+        const executionOrigin = custody === 'development' ? PluginMachineExecutionOriginV1Schema.parse({
+            serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
+            sourceRef: { machineId: 'machine-voice', pluginId,
+                sourceCustody: { kind: 'development', registeredRootId: pluginId } },
+        }) : null;
         const rawProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation,
-            installedPackagesById: {},
+            installedPackagesById: executionOrigin ? { [pluginId]: {
+                id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+                source: { kind: 'localPath', locator: pluginId }, executionOrigin,
+                occurrenceId: origin.materializationRef.materializationId,
+            } } : {},
             agentsById: {},
             actionsById: {},
-            toolsById: {},
-            commandsById: {},
             resourcesById: {},
             settingsById: {},
             familiesById: {
@@ -2047,6 +2579,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                             contributionKind: 'reactNativeBundle',
                             contributionId: declaration.id,
                             generatedOwnerKind: 'voiceProvider',
+                            ...(executionOrigin ? { executionOrigin } : {}),
                             artifactGraph,
                             runtime: {
                                 decision: { state: 'load' },
@@ -2064,6 +2597,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         localServicePreviewPlatformState.platform = 'desktop';
         storageState.machines = [createLiveMachine('machine-newer'), createLiveMachine('machine-voice')];
         storageState.voiceExecutionMachine = { mode: 'fixed', machineId: 'machine-voice' };
+        persistentStorage.setState(state => ({ settings: { ...state.settings,
+            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: `${pluginId}/${declaration.id}` },
+        } }));
         artifactByteRead.mockResolvedValue({
             ok: true,
             artifactFamily: 'reactNative',
@@ -2096,30 +2632,40 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 microphoneMode: 'provider_managed' as const, setInputMuted: () => {},
             });
         });
+        const releaseActivation = createDeferred<void>();
+        const activationEntered = createDeferred<void>();
         appShellClientExecutableRuntimeState.loaderBackend = {
-            backendId: 'commonJs', available: true, loadInstalledBundle: vi.fn(async () => activate),
+            backendId: 'commonJs', available: true, loadInstalledBundle: vi.fn(async () => {
+                activationEntered.resolve(undefined);
+                await releaseActivation.promise;
+                return activate;
+            }),
         };
         const host = getInstalledPluginUiExecutableModuleHost();
         pluginExecutableHostState.override = host;
-        // This is the existing direct-machine Voice flow. Raw Voice declarations
-        // have no execution-origin fields; their matching bundle must likewise
-        // be originless, as emitted for bundled/development daemon contributions.
+        // The live daemon leaves Voice declarations unstamped while stamping
+        // the installed development package and its executable bundle.
         const registration = () => getPluginUiClientExecutableComposition(host).read({
             family: 'voiceProviders', pluginId, localId: declaration.id,
             occurrenceId: origin.materializationRef.materializationId,
-            executionOrigin: null,
+            executionOrigin,
             target: { artifactId: declaration.client.artifactId, exportName: 'activate', platform: 'web' },
         });
         let reconnectDescription: ReturnType<typeof createDeferred<{
             supported: true;
             projection: typeof rawProjection;
         }>> | null = null;
+        const initialDescription = createDeferred<{ supported: true; projection: typeof rawProjection }>();
+        onTestFinished(() => {
+            initialDescription.resolve({ supported: true, projection: rawProjection });
+            releaseActivation.resolve();
+        });
         projectionDescribeSpy.mockImplementation((machineId) => (
             machineId === 'machine-newer'
                 ? Promise.resolve({ supported: true as const, projection: projection({}) })
                 : reconnectDescription
                 ? reconnectDescription.promise
-                : Promise.resolve({ supported: true as const, projection: rawProjection })
+                : initialDescription.promise
         ));
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
@@ -2128,6 +2674,35 @@ describe('AppShellPluginUiProjectionProvider', () => {
         );
         const screen = await renderScreen(renderApp());
         await flushHookEffects({ cycles: 8 });
+        expect(appShellClientExecutableRuntimeState.loaderBackend.loadInstalledBundle).not.toHaveBeenCalled();
+        expect(getCurrentAppShellVoiceProviderActivation(providerId)).toBeNull();
+        const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+        let starting!: Promise<void>;
+        await act(async () => { starting = voiceSessionManager.toggle(null); });
+        onTestFinished(async () => {
+            await voiceSessionManager.stop('');
+            await starting;
+        });
+        await flushHookEffects({ cycles: 8 });
+        const acquisition = getCurrentAppShellVoiceProviderActivation(providerId);
+        expect(acquisition).not.toBeNull();
+        let acquisitionSettled = false;
+        void acquisition?.then(() => { acquisitionSettled = true; });
+        await flushHookEffects({ cycles: 3 });
+        // Public Start borrows this completion before reading adapter capabilities.
+        // A catalog still being described has not finished provider activation.
+        expect(acquisitionSettled).toBe(false);
+        expect(screen.findByType('ProjectionProbe' as never).props.value.clientExecutableActivation.status).toBe('establishing');
+        await act(async () => initialDescription.resolve({ supported: true, projection: rawProjection }));
+        await activationEntered.promise;
+        const completion = getCurrentAppShellVoiceProviderActivation(providerId);
+        expect(completion).not.toBeNull();
+        expect(getVoiceAdapterRegistry().get(providerId)).toBeNull();
+        await act(async () => {
+            releaseActivation.resolve(undefined);
+            await completion;
+            await acquisition;
+        });
         await vi.waitFor(() => {
             expect(screen.findByType('ProjectionProbe' as never).props.value.clientExecutableActivation)
                 .toEqual({ status: 'ready' });
@@ -2135,8 +2710,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         expect(activate).toHaveBeenCalledTimes(1);
         expect(getVoiceAdapterRegistry().get(providerId)).not.toBeNull();
+        expect(projectionDescribeSpy.mock.calls.every(([machineId]) => machineId === 'machine-voice')).toBe(true);
         expect(screen.findByType('ProjectionProbe' as never).props.value.machineId).toBeNull();
-        expect(registration()?.executionOrigin).toBeNull();
+        expect(registration()?.executionOrigin).toEqual(executionOrigin);
         expect(registration()?.authority).toEqual({
             serverId: APP_SCOPE_FIXTURE.serverId, machineId: 'machine-voice',
         });
@@ -2159,19 +2735,27 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(getVoiceAdapterRegistry().get(providerId)).toBeNull();
 
         reconnectDescription = createDeferred();
-        // apiSocket's onConnected callback publishes status and reconnect
-        // invalidation synchronously, before yielding to a render.
+        // A replaced daemon reconnects under fresh projection authority.
         await act(async () => {
             persistentStorage.setState({ endpointStatus: 'online' });
-            projectionRefreshState.publish();
+            publishMachineContributionRegistryProjectionInvalidation({
+                machineId: 'machine-voice', serverId: APP_SCOPE_FIXTURE.serverId,
+            }, 'authority');
         });
         await screen.update(renderApp());
         await flushHookEffects({ cycles: 3 });
         expect(registration()).toBeNull();
         expect(activate).toHaveBeenCalledTimes(2);
+        const reconnectActivation = getCurrentAppShellVoiceProviderActivation(providerId);
+        expect(reconnectActivation).not.toBeNull();
+        let reconnectSettled = false;
+        void reconnectActivation?.then(() => { reconnectSettled = true; });
+        await flushHookEffects({ cycles: 3 });
+        expect(reconnectSettled).toBe(false);
 
         reconnectDescription.resolve({ supported: true, projection: rawProjection });
         await flushHookEffects({ cycles: 8 });
+        await reconnectActivation;
         await vi.waitFor(() => expect(registration()).not.toBeNull());
         expect(activate).toHaveBeenCalledTimes(3);
         expect(getVoiceAdapterRegistry().get(providerId)).not.toBeNull();
@@ -2250,7 +2834,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
         );
         const screen = await renderScreen(renderApp());
         await flushHookEffects({ cycles: 3 });
@@ -2324,7 +2908,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         const describesBeforeInvalidation = projectionDescribeSpy.mock.calls.length;
@@ -2353,7 +2937,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             }),
         }));
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 5 });
         await act(async () => recordMachineRequestFailed({ serverId: storageState.activeServer.serverId,
             accountId: APP_SCOPE_FIXTURE.accountId, machineId: 'machine-b' }));
@@ -2376,7 +2960,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             supported: true, projection: projectionWithConnectedAccount({ serviceId: 'bitbucket', pluginId: 'acme.same' }),
         });
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 5 });
         expect(getConnectedServiceRegistrySnapshot()).toMatchObject({ status: 'stale', errorReason: 'partial_machine_failure' });
         expect(getProjectedEntry('acme.same')).toMatchObject({ executable: true, projectionStatus: 'ready',
@@ -2396,7 +2980,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             }),
         }));
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 8 });
         expect(getProjectedEntry('acme.same')).toMatchObject({
             projectionStatus: 'ready', executable: true,
@@ -2412,7 +2996,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             serviceId: 'email-imap-smtp', pluginId, title: 'Email IMAP + SMTP',
         }) });
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 8 });
         expect(getConnectedServiceRegistrySnapshot()).toMatchObject({ status: 'ready', errorReason: null });
         expect(getProjectedEntry(pluginId)).toMatchObject({
@@ -2440,7 +3024,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             } } },
         }) });
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 8 });
         expect(getConnectedServiceRegistrySnapshot()).toMatchObject({ status: 'ready', errorReason: null });
         expect(getProjectedEntry(pluginId)).toMatchObject({ projectionStatus: 'ready', executable: true });
@@ -2462,7 +3046,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
 
@@ -2491,7 +3075,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
 
@@ -2520,7 +3104,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ supportsToken: true });
@@ -2537,7 +3121,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         storageState.machines = [];
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 4 });
         expect(getProjectedEntry('acme.plugin.a')).toBeNull();
@@ -2554,7 +3138,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
 
@@ -2562,6 +3146,75 @@ describe('AppShellPluginUiProjectionProvider', () => {
             machineId: 'machine-orphan',
             interactionEnabled: false,
         });
+    });
+
+    it('does not mount a projection reader for every Machine on idle shell startup', async () => {
+        const activeAt = Date.now();
+        storageState.machines = Array.from({ length: 326 }, (_, index) => ({
+            id: `machine-idle-${index}`, active: true, activeAt, metadata: { host: `idle-${index}` },
+        }));
+        const machineId = storageState.machines[0]!.id;
+        const pluginId = 'acme.one-live-projection';
+        projectionDescribeSpy.mockImplementation(async () => ({
+            supported: true,
+            projection: projectionWithConnectedAccount({ serviceId: 'bitbucket', pluginId }),
+        }));
+        const reads = vi.spyOn(projectionCurrentness, 'usePluginUiProjectionCurrentness');
+        onTestFinished(() => reads.mockRestore());
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+
+        const passiveMachines = () => [...new Set(reads.mock.calls
+            .flatMap(([input]) => input.load === false && input.machineId ? [input.machineId] : []))];
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        expect(passiveMachines(), 'Machine projection readers mounted during idle startup').toEqual([]);
+
+        function MachineDemand() {
+            projectionCurrentness.usePluginUiProjectionCurrentness({ machineId, serverId: storageState.activeServer.serverId });
+            return null;
+        }
+        await screen.update(<AppShellPluginUiProjectionProvider><ProjectionProbe /><MachineDemand /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 6 });
+        expect(getProjectedEntry(pluginId)).toMatchObject({ supportsToken: true });
+        expect(projectionDescribeSpy).toHaveBeenCalledTimes(1);
+        expect(passiveMachines()).toEqual([machineId]);
+    });
+
+    it('keeps retained Machine presentation read-only without mounting a passive reader for every warm Machine', async () => {
+        const { serverId } = storageState.activeServer;
+        const scope = { serverId, accountId: APP_SCOPE_FIXTURE.accountId };
+        const machineIds = Array.from({ length: 32 }, (_, index) => `machine-warm-${index}`);
+        const machineId = machineIds[0]!;
+        const pluginId = 'acme.retained-fleet';
+        const placementId = `surfacePlacement:${pluginId}:panel`;
+        const origin = installSelectedAppScopePluginFixture({ machineId, pluginId,
+            replicaMachineIds: machineIds.slice(1), contributes: appTabContributes() });
+        await prepareWarmCacheEncryptionKey();
+        onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+        for (const id of machineIds) {
+            const machineOrigin = id === machineId ? origin : unselectedAppScopeOrigin({ machineId: id, pluginId });
+            const projection = pluginUiProjectionWithAppTab({ generation: 7, pluginId, origin: machineOrigin });
+            savePluginUiProjectionAdmissionSnapshot({ scope, machineId: id,
+                targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId: id }), projection });
+        }
+        expect(readPluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }) })?.surfacePlacementsById[placementId]).toBeDefined();
+        storageState.machines = [];
+        const reads = vi.spyOn(projectionCurrentness, 'usePluginUiProjectionCurrentness');
+        onTestFinished(() => reads.mockRestore());
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+
+        expect(screen.findByType('ProjectionProbe' as never).props.value).toMatchObject({
+            interactionEnabled: false,
+            pluginUiProjection: { surfacePlacementsById: { [placementId]: { display: { title: 'Panel' } } } },
+        });
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        const passiveMachines = new Set(reads.mock.calls.flatMap(([input]) =>
+            input.load === false && input.machineId ? [input.machineId] : []));
+        expect(passiveMachines.size).toBe(0);
     });
 
     it('does not render unchanged machine owners when the app shell rerenders, but still refreshes invalidated projections', async () => {
@@ -2581,7 +3234,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const renders = vi.spyOn(projectionCurrentness, 'usePluginUiProjectionCurrentness');
         onTestFinished(() => renders.mockRestore());
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        const element = () => <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>;
+        const element = () => <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>;
         const screen = await renderScreen(element());
         await flushHookEffects({ cycles: 5 });
         const initialProjection = screen.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
@@ -2614,12 +3267,12 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const projectionRenders = vi.fn();
         function MeasuredProjectionProbe() {
-            const value = useAppShellPluginUiProjection();
+            const value = useAppShellPluginUiProjection(value => value);
             projectionRenders();
             return React.createElement('ProjectionProbe', { value });
         }
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><MeasuredProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><MeasuredProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(screen.findByType('ProjectionProbe' as never).props.value.clientExecutableActivation).toMatchObject({ status: 'ready' });
@@ -2653,12 +3306,18 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         await act(async () => { await vi.advanceTimersByTimeAsync(50_000); });
         await flushHookEffects({ cycles: 5 });
+        expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ executable: true, supportsToken: true });
+        expect(projectionRenders).not.toHaveBeenCalled();
+        // Presence is pushed; an old heartbeat timestamp cannot withdraw it.
+        await act(async () => { persistentStorage.getState().applyMachineActivityUpdates([{ id: 'machine-a', active: false, activeAt: Date.now() }]); });
+        await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.plugin.a')).toBeNull();
         expect(projectionRenders).toHaveBeenCalled();
 
         await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
             const machine = persistentStorage.getState().machines['machine-a']!;
-            persistentStorage.getState().applyMachines([{ ...machine, activeAt: Date.now() }], false, {
+            persistentStorage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now() }], false, {
                 sourceServerId: storageState.activeServer.serverId,
             });
         });
@@ -2685,7 +3344,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ supportsToken: true });
@@ -2710,7 +3369,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getConnectedServiceRegistrySnapshot()).toMatchObject({ status: 'ready' });
@@ -2745,7 +3404,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
 
@@ -2777,7 +3436,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.server.one')?.projectedDescriptor).toEqual(expect.objectContaining({ pluginId: 'acme.server.one' }));
@@ -2788,7 +3447,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await publishActiveAccountCredentials();
         });
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
 
@@ -2812,7 +3471,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 2 });
 
@@ -2822,7 +3481,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await publishActiveAccountCredentials();
         });
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.server.two')?.projectedDescriptor).toEqual(expect.objectContaining({ pluginId: 'acme.server.two' }));
@@ -2861,7 +3520,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.account.a')?.projectedDescriptor).toEqual(
@@ -2871,7 +3530,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const valueA = readValue();
         expect(valueA.accountLifetime).toBe(lifetimeA);
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         expect(captureActiveServerAccountScopeLifetime()).toBe(lifetimeA);
         expect(readValue()).toBe(valueA);
@@ -2885,16 +3544,27 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(lifetimeB?.isCurrent()).toBe(true);
         expect(lifetimeB).not.toBe(lifetimeA);
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
 
         expect(getConnectedServiceRegistrySnapshot()).toMatchObject({
             scopeKey: 'srv_app_shell_fixture',
             status: 'loading',
-            entries: [],
         });
+        // Bundled Account declarations remain valid while the Machine census
+        // loads; only the retired Account's exact descriptor must disappear.
         expect(getProjectedEntry('acme.account.a')).toBeNull();
         expect(readValue().accountLifetime).toBe(lifetimeB);
+        accountB.resolve({
+            supported: true,
+            projection: projectionWithConnectedAccount({ serviceId: 'bitbucket', pluginId: 'acme.account.b' }),
+        });
+        await flushHookEffects({ cycles: 4 });
+        expect(getConnectedServiceRegistrySnapshot()).toMatchObject({ status: 'ready' });
+        expect(getProjectedEntry('acme.account.b')?.projectedDescriptor).toEqual(
+            expect.objectContaining({ pluginId: 'acme.account.b' }),
+        );
+        expect(getProjectedEntry('acme.account.a')).toBeNull();
     });
 
     it('does not commit a late same-server descriptor from the retired Account', async () => {
@@ -2913,14 +3583,14 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 2 });
 
         installActiveAccountScope('account-b');
         await act(publishActiveAccountCredentials);
         await screen.update(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 2 });
         expect(descriptorDescribes).toBe(2);
@@ -2950,7 +3620,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(getProjectedEntry('acme.account.a')).toBeNull();
     });
 
-    it('removes a descriptor when its machine ages out of the online grace period', async () => {
+    it('removes a descriptor on pushed offline presence, not heartbeat age', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-07-13T00:00:00Z'));
         storageState.machines = [
@@ -2963,12 +3633,15 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ supportsToken: true });
 
         await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+        await flushHookEffects({ cycles: 4 });
+        expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ executable: true, supportsToken: true });
+        await act(async () => { persistentStorage.getState().applyMachineActivityUpdates([{ id: 'machine-a', active: false, activeAt: Date.now() }]); });
         await flushHookEffects({ cycles: 4 });
         expect(getProjectedEntry('acme.plugin.a')).toBeNull();
     });
@@ -2997,8 +3670,6 @@ describe('AppShellPluginUiProjectionProvider', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {},
@@ -3008,7 +3679,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
             </AppShellPluginUiProjectionProvider>,
         );
@@ -3032,125 +3703,174 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(value.machineId).toBeNull();
     });
 
-    it('binds the union of strict machine projections to app pages and Settings before selection across heartbeats', async () => {
-        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-        await loadSyncSingletonForTests();
-        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-        const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
-        const { PluginSettingsPageScreen } = await import('@/components/settings/plugins/PluginSettingsPageScreen');
-        const { PluginSettingsPageHost } = await import('@/components/plugins/surfaces');
-        const renderApp = () => (
-            <AppPaneProvider>
-                <AppShellPluginUiProjectionProvider>
-                    <ProjectionProbe />
-                    <PluginAppPageScreen pluginId="acme.alpha" localId="panel" subPath="" />
-                    <PluginAppPageScreen pluginId="acme.beta" localId="panel" subPath="" />
-                    <PluginSettingsPageScreen pluginId="acme.alpha" pageId="preferences" />
-                    <PluginSettingsPageScreen pluginId="acme.beta" pageId="preferences" />
-                </AppShellPluginUiProjectionProvider>
-            </AppPaneProvider>
-        );
-        storageState.machines = [
-            { id: 'machine-a', active: true, activeAt: Date.now(), metadata: { host: 'a' } },
-            { id: 'machine-b', active: true, activeAt: Date.now() - 20_000, metadata: { host: 'b' } },
-        ];
-        const machinePage = (input: Readonly<{
-            generation: number; machineId: string; pluginId: string; title: string;
-        }>) => {
-            const settingsBinding = normalizePluginUiSettingsPageBindingV1({
-                pluginId: input.pluginId, pageId: 'preferences', rendererId: 'settings-renderer',
-            });
-            if (!settingsBinding) throw new Error('The Registry must admit the settings fixture binding');
-            const appPage = pluginUiProjectionWithAppTab({
-                generation: input.generation, pluginId: input.pluginId, container: 'appPage',
-                title: `${input.title} panel`,
-                origin: unselectedAppScopeOrigin({ machineId: input.machineId, pluginId: input.pluginId }),
-            });
-            const projection = PluginProjectionV2Schema.parse({
-                ...appPage,
-                familiesById: { ...appPage.familiesById, pluginUi: {
-                    family: 'pluginUi', entriesById: {
-                        ...appPage.familiesById.pluginUi?.entriesById,
-                        [`settingsPage:${input.pluginId}:preferences`]: {
-                            id: `settingsPage:${input.pluginId}:preferences`, pluginId: input.pluginId,
-                            occurrenceId: `${input.pluginId}:preferences:occurrence`,
-                            contributionKind: 'settingsPage', descriptorId: 'preferences',
-                            page: {
-                                id: { pluginId: input.pluginId, localId: 'preferences' },
-                                group: { kind: 'plugin', id: { pluginId: input.pluginId, localId: 'general' } },
-                                title: `${input.title} preferences`,
+    describe('strict machine page union', () => {
+        let AppPaneProvider: typeof import('@/components/appShell/panes/AppPaneProvider')['AppPaneProvider'];
+        let PluginAppPageScreen: typeof import('./PluginAppPageScreen')['PluginAppPageScreen'];
+        let PluginSettingsPageScreen: typeof import('@/components/settings/plugins/PluginSettingsPageScreen')['PluginSettingsPageScreen'];
+        let PluginSettingsPageHost: typeof import('@/components/plugins/surfaces')['PluginSettingsPageHost'];
+        // The real runtime precedes its pages, after module/mocking setup has
+        // completed. Cold graph transformation is not heartbeat convergence.
+        beforeAll(async () => {
+            const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+            await loadSyncSingletonForTests();
+        });
+        beforeAll(async () => {
+            ({ AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider'));
+        });
+        beforeAll(async () => {
+            ({ PluginAppPageScreen } = await import('./PluginAppPageScreen'));
+        });
+        beforeAll(async () => {
+            ({ PluginSettingsPageScreen } = await import('@/components/settings/plugins/PluginSettingsPageScreen'));
+            ({ PluginSettingsPageHost } = await import('@/components/plugins/surfaces'));
+        });
+        it('binds the union of strict machine projections to app pages and Settings before selection across heartbeats', async () => {
+            const renders = createRenderCommitCounter();
+            const counts = { commits: 0, publications: 0 };
+            const createRuntime = vi.spyOn(translationRuntime, 'createPluginUiTranslationRuntime');
+            // Root and scoped runtimes both allocate through the real byte-reader
+            // factory. Observe those allocations without replacing internal logic.
+            const createReader = vi.spyOn(translationBytes, 'createPluginUiTranslationResourceByteReader');
+            const unsubscribe = subscribeCommittedAppShellPluginUiProjection(() => { counts.publications++; });
+            onTestFinished(() => { unsubscribe(); createRuntime.mockRestore(); createReader.mockRestore(); });
+            function MeasuredProjectionProbe() {
+                useRenderCommitCounter(renders);
+                const value = useAppShellPluginUiProjection(value => value);
+                return React.createElement('ProjectionProbe', { value });
+            }
+            const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+            const renderApp = () => (
+                <React.Profiler id="union" onRender={() => { counts.commits++; }}>
+                    <AppPaneProvider>
+                        <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
+                            <MeasuredProjectionProbe />
+                            <PluginAppPageScreen pluginId="acme.alpha" localId="panel" subPath="" />
+                            <PluginAppPageScreen pluginId="acme.beta" localId="panel" subPath="" />
+                            <PluginSettingsPageScreen pluginId="acme.alpha" pageId="preferences" />
+                            <PluginSettingsPageScreen pluginId="acme.beta" pageId="preferences" />
+                        </AppShellPluginUiProjectionProvider>
+                    </AppPaneProvider>
+                </React.Profiler>
+            );
+            storageState.machines = [
+                { id: 'machine-a', active: true, activeAt: Date.now(), metadata: { host: 'a' } },
+                { id: 'machine-b', active: true, activeAt: Date.now() - 20_000, metadata: { host: 'b' } },
+            ];
+            const machinePage = (input: Readonly<{
+                generation: number; machineId: string; pluginId: string; title: string;
+            }>) => {
+                const settingsBinding = normalizePluginUiSettingsPageBindingV1({
+                    pluginId: input.pluginId, pageId: 'preferences', rendererId: 'settings-renderer',
+                });
+                if (!settingsBinding) throw new Error('The Registry must admit the settings fixture binding');
+                const appPage = pluginUiProjectionWithAppTab({
+                    generation: input.generation, pluginId: input.pluginId, container: 'appPage',
+                    title: `${input.title} panel`,
+                    origin: unselectedAppScopeOrigin({ machineId: input.machineId, pluginId: input.pluginId }),
+                });
+                const projection = PluginProjectionV2Schema.parse({
+                    ...appPage,
+                    familiesById: { ...appPage.familiesById, pluginUi: {
+                        family: 'pluginUi', entriesById: {
+                            ...appPage.familiesById.pluginUi?.entriesById,
+                            [`settingsPage:${input.pluginId}:preferences`]: {
+                                id: `settingsPage:${input.pluginId}:preferences`, pluginId: input.pluginId,
+                                occurrenceId: `${input.pluginId}:preferences:occurrence`,
+                                contributionKind: 'settingsPage', descriptorId: 'preferences',
+                                page: {
+                                    id: { pluginId: input.pluginId, localId: 'preferences' },
+                                    group: { kind: 'plugin', id: { pluginId: input.pluginId, localId: 'general' } },
+                                    title: `${input.title} preferences`,
+                                },
+                                binding: settingsBinding,
+                                renderer: { kind: 'declarative', contributionId: 'settings-renderer' },
+                                availability: { state: 'available', reason: 'available', diagnostics: [] },
                             },
-                            binding: settingsBinding,
-                            renderer: { kind: 'declarative', contributionId: 'settings-renderer' },
-                            availability: { state: 'available', reason: 'available', diagnostics: [] },
                         },
-                    },
-                } },
-            });
-            return { projection, settingsBinding };
-        };
-        const alpha = machinePage({ generation: 3, machineId: 'machine-a', pluginId: 'acme.alpha', title: 'Alpha' });
-        const beta = machinePage({ generation: 4, machineId: 'machine-b', pluginId: 'acme.beta', title: 'Beta' });
-        projectionDescribeSpy.mockImplementation(async (machineId: string) => ({
-            supported: true,
-            projection: machineId === 'machine-a' ? alpha.projection : beta.projection,
-        }));
-        const screen = await renderScreen(renderApp());
-        await flushHookEffects({ cycles: 6 });
-
-        const assertScreenRoutes = () => {
-            const appPageScreens = screen.tree.findAllByType(PluginAppPageScreen);
-            expect(appPageScreens.map(page => page.findByType('StackScreen' as never).props.options.headerTitle))
-                .toEqual(['Alpha panel', 'Beta panel']);
-            for (const page of appPageScreens) {
-                expect(page.findAllByProps({ testID: 'plugin-app-page-host' })).not.toHaveLength(0);
-                expect(page.findAllByProps({ testID: 'plugin-app-page-unavailable' })).toHaveLength(0);
-            }
-            const settingsPageScreens = screen.tree.findAllByType(PluginSettingsPageScreen);
-            expect(settingsPageScreens.map(page => page.findByType('StackScreen' as never).props.options.headerTitle))
-                .toEqual(['Alpha preferences', 'Beta preferences']);
-            expect(settingsPageScreens.map(page => page.findByType(PluginSettingsPageHost).props.page))
-                .toEqual([
-                    expect.objectContaining({ pluginId: 'acme.alpha', descriptorId: 'preferences', binding: alpha.settingsBinding }),
-                    expect.objectContaining({ pluginId: 'acme.beta', descriptorId: 'preferences', binding: beta.settingsBinding }),
-                ]);
-            for (const page of settingsPageScreens) {
-                expect(page.findAllByProps({ testID: 'plugin-settings-page-unavailable' })).toHaveLength(0);
-            }
-        };
-        assertScreenRoutes();
-
-        const readCatalogs = () => {
-            const projection = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
-            return {
-                appPages: resolvePluginAppPages({ placements: selectPluginAppPagePlacements(projection) }),
-                settingsPage: resolveAdmittedPluginSettingsPage({
-                    projection, pluginId: 'acme.beta', pageId: 'preferences', locale: 'en',
-                }),
+                    } },
+                });
+                return { projection, settingsBinding };
             };
-        };
-        expect(readCatalogs().appPages.map(page => page.routePath)).toEqual([
-            '/plugins/acme.alpha/panel', '/plugins/acme.beta/panel',
-        ]);
-        expect(readCatalogs().settingsPage?.title).toBe('Beta preferences');
-        expect(readCatalogs().settingsPage?.page.binding).toEqual(beta.settingsBinding);
-        const projectionBeforeHeartbeat = screen.tree.findByType('ProjectionProbe' as never)
-            .props.value.pluginUiProjection;
+            const alpha = machinePage({ generation: 3, machineId: 'machine-a', pluginId: 'acme.alpha', title: 'Alpha' });
+            const beta = machinePage({ generation: 4, machineId: 'machine-b', pluginId: 'acme.beta', title: 'Beta' });
+            projectionDescribeSpy.mockImplementation(async (machineId: string) => ({
+                supported: true,
+                projection: machineId === 'machine-a' ? alpha.projection : beta.projection,
+            }));
+            const screen = await renderScreen(renderApp());
+            await flushHookEffects({ cycles: 6 });
 
-        // A presence-only republish that reverses the heartbeat order changes
-        // nothing: the union is not ordered by, or selected on, `activeAt`.
-        storageState.machines = [
-            { id: 'machine-a', active: true, activeAt: Date.now() - 40_000, metadata: { host: 'a' } },
-            { id: 'machine-b', active: true, activeAt: Date.now() + 1_000, metadata: { host: 'b' } },
-        ];
-        await screen.update(renderApp());
-        await flushHookEffects({ cycles: 4 });
+            const assertScreenRoutes = () => {
+                const appPageScreens = screen.tree.findAllByType(PluginAppPageScreen);
+                expect(appPageScreens.map(page => page.findByType('StackScreen' as never).props.options.headerTitle))
+                    .toEqual(['Alpha panel', 'Beta panel']);
+                for (const page of appPageScreens) {
+                    expect(page.findAllByProps({ testID: 'plugin-app-page-host' })).not.toHaveLength(0);
+                    expect(page.findAllByProps({ testID: 'plugin-app-page-unavailable' })).toHaveLength(0);
+                }
+                const settingsPageScreens = screen.tree.findAllByType(PluginSettingsPageScreen);
+                expect(settingsPageScreens.map(page => page.findByType('StackScreen' as never).props.options.headerTitle))
+                    .toEqual(['Alpha preferences', 'Beta preferences']);
+                expect(settingsPageScreens.map(page => page.findByType(PluginSettingsPageHost).props.page))
+                    .toEqual([
+                        expect.objectContaining({ pluginId: 'acme.alpha', descriptorId: 'preferences', binding: alpha.settingsBinding }),
+                        expect.objectContaining({ pluginId: 'acme.beta', descriptorId: 'preferences', binding: beta.settingsBinding }),
+                    ]);
+                for (const page of settingsPageScreens) {
+                    expect(page.findAllByProps({ testID: 'plugin-settings-page-unavailable' })).toHaveLength(0);
+                }
+            };
+            assertScreenRoutes();
 
-        expect(screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection)
-            .toBe(projectionBeforeHeartbeat);
-        expect(readCatalogs().settingsPage?.title).toBe('Beta preferences');
-        assertScreenRoutes();
+            const readCatalogs = () => {
+                const projection = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
+                return {
+                    appPages: resolvePluginPages({ target: { kind: 'app' }, placements: selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'app' }) }),
+                    settingsPage: resolveAdmittedPluginSettingsPage({
+                        projection, pluginId: 'acme.beta', pageId: 'preferences', locale: 'en',
+                    }),
+                };
+            };
+            expect(readCatalogs().appPages.map(page => page.routePath)).toEqual([
+                '/plugins/acme.alpha/panel', '/plugins/acme.beta/panel',
+            ]);
+            expect(readCatalogs().settingsPage?.title).toBe('Beta preferences');
+            expect(readCatalogs().settingsPage?.page.binding).toEqual(beta.settingsBinding);
+            const projectionBeforeHeartbeat = screen.tree.findByType('ProjectionProbe' as never)
+                .props.value.pluginUiProjection;
+
+            // A presence-only republish that reverses the heartbeat order changes
+            // nothing: the union is not ordered by, or selected on, `activeAt`.
+            expect(createRuntime).toHaveBeenCalledTimes(1);
+            expect(createReader.mock.calls.length).toBeGreaterThan(0);
+            createRuntime.mockClear();
+            createReader.mockClear();
+            for (let heartbeat = 0; heartbeat < 4; heartbeat++) {
+                renders.reset();
+                counts.commits = 0;
+                counts.publications = 0;
+                await act(async () => {
+                    storageState.machines = [
+                        { id: 'machine-a', active: true, activeAt: Date.now() - 40_000 - heartbeat, metadata: { host: 'a' } },
+                        { id: 'machine-b', active: true, activeAt: Date.now() + 1_000 + heartbeat, metadata: { host: 'b' } },
+                    ];
+                    await screen.update(renderApp());
+                });
+                await flushHookEffects({ cycles: 4 });
+
+                // One explicit parent render; no feedback commits, publications,
+                // or replacement of the same Account's translation owner.
+                expect(renders.read()).toEqual({ renders: 1, commits: 1 });
+                expect(counts).toEqual({ commits: 1, publications: 0 });
+                expect(createRuntime).not.toHaveBeenCalled();
+                expect(createReader).not.toHaveBeenCalled();
+                expect(screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection)
+                    .toBe(projectionBeforeHeartbeat);
+                expect(readCatalogs().settingsPage?.title).toBe('Beta preferences');
+                assertScreenRoutes();
+            }
+        });
+
     });
 
     it('keeps divergent originless UI visible without inventing an execution conflict when the Administration machine changes', async () => {
@@ -3192,7 +3912,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             }),
         }));
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
         );
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(renderApp());
@@ -3263,7 +3983,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         encryption?.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const dataKey = new Uint8Array(32).fill(23);
         const dataEncryptionKey = encryption
-            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
+            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
         if (encryption) await encryption.initializeMachines(new Map([[machineId, dataKey]]));
         persistentStorage.getState().applyMachines([{ ...machine, daemonState, daemonStateVersion: 2,
             storageMode: encryption ? 'e2ee' : 'plain', dataEncryptionKey,
@@ -3298,7 +4018,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             finally { signal.removeEventListener('abort', cancel); }
         });
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
             <PendingSourceExecutionProbe pluginId={pluginId} />
         </AppShellPluginUiProjectionProvider>);
         const read = () => screen.tree.findByType('PendingSourceExecutionProbe' as never).props as {
@@ -3344,10 +4064,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
                     encryption, machineDataKeys: new Map(), request: async () => Response.json([row]),
                     getExistingMachine: id => persistentStorage.getState().machines[id],
                     getMachineSnapshot: () => persistentStorage.getState().machines,
-                    applyMachines: (machines, replace) => persistentStorage.getState().applyMachines(machines, replace,
-                        { sourceServerId: storageState.activeServer.serverId }),
-                    applyMachineDisplayEntries: (machines, options) => persistentStorage.getState().replaceMachineDisplays(machines,
-                        { ...options, sourceServerId: storageState.activeServer.serverId }),
+                    applyMachines: (machines, replace, _rows, warmDisplays) => persistentStorage.getState().applyMachines(machines, replace,
+                        { sourceServerId: storageState.activeServer.serverId, warmDisplays }),
+                    displayFirst: true,
                 });
             }
         });
@@ -3424,7 +4143,6 @@ describe('AppShellPluginUiProjectionProvider', () => {
             retainedSettings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId],
         );
         await act(async () => { persistentStorage.setState(state => ({ settingsScope: accountLifetime.scope, settings: { ...state.settings,
-            machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} },
             machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId),
         } })); });
         projectionDescribeSpy.mockImplementation(async (machineId: string) => {
@@ -3439,7 +4157,40 @@ describe('AppShellPluginUiProjectionProvider', () => {
             }) };
         });
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { buildPluginSurfacePaneLaunchKey, usePluginSurfaceDestinationNavigationBinding, usePluginSurfacePaneLaunchScope } =
+            await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        const navigation: {
+            binding?: ReturnType<typeof usePluginSurfaceDestinationNavigationBinding>;
+            launch?: ReturnType<typeof usePluginSurfacePaneLaunchScope>;
+        } = {};
+        function NavigationProbe() {
+            navigation.binding = usePluginSurfaceDestinationNavigationBinding();
+            navigation.launch = usePluginSurfacePaneLaunchScope();
+            return null;
+        }
+        const render = (mounted: boolean) => <AppPaneProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /><NavigationProbe />
+                {mounted ? <SourceExecutionProbe pluginId={pluginId} /> : null}
+            </AppShellPluginUiProjectionProvider>
+        </AppPaneProvider>;
+        const screen = await renderScreen(render(false));
+        await flushHookEffects({ cycles: 8 });
+        const destination = { pluginId, localId: 'panel' };
+        const launchInput = { request: 'first-open' };
+        const firstOpen = navigation.binding!.openSurface({ destination, input: launchInput });
+        await flushHookEffects({ cycles: 8 });
+        await expect(firstOpen).resolves.toEqual({ ok: true });
+        const automaticExecutionOrigin = PluginMachineExecutionOriginV1Schema.parse({
+            serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
+            sourceRef: { machineId: 'machine-a', pluginId, sourceCustody },
+        });
+        expect(navigation.launch!.store.peek({
+            authority: { serverId: accountLifetime.scope.serverId, machineId: 'machine-a', accountLifetime,
+                executionOrigin: automaticExecutionOrigin, occurrenceId: `${pluginId}:panel:occurrence` },
+            handoffKey: buildPluginSurfacePaneLaunchKey({ container: 'rightSidebarTab', destination }),
+        })?.input).toEqual(launchInput);
+        await screen.update(render(true));
         await flushHookEffects({ cycles: 8 });
         const readPlacements = () => selectPluginSurfacePlacementsForBinding(
             screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection,
@@ -3470,7 +4221,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             .toEqual({ serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId, machineId: 'machine-b' });
         await screen.unmount();
         await act(async () => { storageState.machines = [createLiveMachine('machine-a')]; });
-        const coldScreen = await renderScreen(<AppShellPluginUiProjectionProvider>
+        const coldScreen = await renderScreen(<AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
             <ProjectionProbe /><SourceExecutionProbe pluginId={pluginId} />
         </AppShellPluginUiProjectionProvider>);
         await flushHookEffects({ cycles: 8 });
@@ -3490,8 +4241,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(readExecution().selection.canExecute).toBe(false);
         expect(readExecution().selection.resolveExecutionOrigin()).toBeNull();
         expect(readExecution().isExecutionOriginCurrent()).toBe(false);
-        expect(persistentStorage.getState().settings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId])
-            .toEqual(retainedSettings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId]);
+        expect(persistentStorage.getState().settings).not.toHaveProperty('machineAdministrationSelectionsV1');
         await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
             machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId),
         } })); });
@@ -3524,6 +4274,10 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(readExecution().selection.canExecute).toBe(true);
         expect(readExecution().selection.resolveExecutionOrigin()?.origin)
             .toEqual(retainedSettings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId]);
+        expect(readExecution().selectedSupply).toMatchObject({ phase: 'current', interactionEnabled: true,
+            occurrenceId: `${pluginId}:panel:occurrence`, executionOrigin: selectedSource });
+        expect(readCurrentAppShellPluginUiProjection({ scope: accountLifetime.scope, declarationsOnly: true })
+            ?.surfacePlacementsById[readColdPlacement()!.id]).toBe(readColdPlacement());
         expect(readExecution().isExecutionOriginCurrent()).toBe(true);
         await coldScreen.unmount();
     });
@@ -3539,7 +4293,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const screen = await renderScreen(
-            <AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>,
         );
         await flushHookEffects({ cycles: 5 });
         expect(getProjectedEntry('acme.plugin.a')).toMatchObject({ supportsToken: true });

@@ -4,9 +4,7 @@ import { resolvePromptStackSystemAppendBlocksV1 } from '@/sync/ops/promptLibrary
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { readProfileCatalogProjectionInContext } from '@/sync/api/account/apiProfileCatalog';
-import { readAuthoringMemoryLastUsedProfileInContext } from '@/sync/api/account/apiAuthoringMemory';
-import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
@@ -104,21 +102,7 @@ export async function resolveUiVoicePromptStackPreparation(args?: UiVoicePromptS
     let profileEntries: NonNullable<PromptStackSystemAppendInputV1['profileEntries']> = [];
     const profileId = target ? metadata?.profileId : args?.profileId;
     if (profileId) {
-      const profile = await readProfileCatalogProjectionInContext(context, args?.signal);
-      assertCurrent();
-      let rawSettings = await context.readRawSettings();
-      assertCurrent();
-      let admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile: null });
-      if (!admitted.available || admitted.unreadableCount > 0) throw new PromptStackPreparationError('unavailable');
-      let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
-      // Entity, favorite, enablement and binding evidence already suffice. Read memory only for an otherwise hidden selection.
-      if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
-        const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, args?.signal);
-        rawSettings = await context.readRawSettings();
-        assertCurrent();
-        admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile });
-        selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
-      }
+      const selected = await readSelectedProfileCatalogProfileInContext(context, profileId, { signal: args?.signal, assertCurrent });
       if (!selected) throw new PromptStackPreparationError('unavailable');
       profileEntries = selected.promptStack ?? [];
     }

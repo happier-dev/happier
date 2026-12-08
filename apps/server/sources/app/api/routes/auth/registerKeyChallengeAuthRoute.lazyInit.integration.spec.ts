@@ -1,3 +1,4 @@
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -6,7 +7,6 @@ import tweetnacl from "tweetnacl";
 import crypto from "node:crypto";
 import {
     signAccountContentKeyBindingV1,
-    createKeyChallengeV2SigningInput,
     createExpectedAccountKeyChallengeSigningInputV1,
 } from "@happier-dev/protocol";
 
@@ -101,14 +101,18 @@ function createKeyChallengeV2LoginPayload(params: Readonly<{
     requireExistingAccount?: true;
 }>): Readonly<Record<string, string | true>> {
     return {
+        proofSuite: "ed25519",
         challengeId: params.challenge.challengeId,
         publicKey: privacyKit.encodeBase64(ownedBytes(params.signing.publicKey)),
         signature: privacyKit.encodeBase64(
             ownedBytes(
                 tweetnacl.sign.detached(
-                createKeyChallengeV2SigningInput({
-                    ...params.challenge,
-                    ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+                createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: params.signing.publicKey,
+                    challenge: {
+                        ...params.challenge,
+                        ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+                    },
                 }),
                 ownedBytes(params.signing.secretKey),
                 ),

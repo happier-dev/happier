@@ -1,4 +1,5 @@
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
+import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, predecessorTransferEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
   resolveDirectPeerTransferChunkBytes,
@@ -12,9 +13,9 @@ import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf
 import { isSafeDirectTransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
-import { z } from 'zod/mini';
 
 import {
+  DirectPeerTransferResponseSchema,
   DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER,
   extractDirectPeerRequestAuth,
 } from './protocol';
@@ -28,13 +29,6 @@ const DIRECT_PEER_OPEN_BODY_STREAMING_THRESHOLD_BYTES = 8 * 1024;
 const DIRECT_PEER_REQUEST_RETRY_ATTEMPTS = 3;
 const DIRECT_PEER_REQUEST_RETRY_DELAY_MS = 150;
 
-const DirectPeerTransferResponseSchema = z.strictObject({
-    transferId: z.string().check(z.minLength(1)),
-    manifestHash: z.string().check(z.minLength(1)),
-    totalChunks: z.number().check(z.int(), z.positive()),
-    sizeBytes: z.optional(z.number().check(z.int(), z.nonnegative())),
-    name: z.optional(z.string().check(z.minLength(1))),
-  });
 
 function readDirectPeerChunkBytes(): number {
   return resolveDirectPeerTransferChunkBytes();
@@ -79,6 +73,10 @@ function isRetryableDirectPeerTransferRequestError(error: unknown): boolean {
     return true;
   }
   if (error.message.includes('status 503')) {
+    return true;
+  }
+  // Native fetch reports a connection closed during body consumption this way.
+  if (error.cause instanceof Error && 'code' in error.cause && error.cause.code === 'UND_ERR_SOCKET') {
     return true;
   }
   return error.message.includes('fetch failed');
@@ -279,7 +277,8 @@ function resolveDirectPeerJsonBodyMaxBytes(maxInMemoryPayloadBytes: number): num
   const maxBytes = Math.floor(maxInMemoryPayloadBytes);
   const maxEncryptedBytes = maxBytes + ENCRYPTED_TRANSFER_CHUNK_OVERHEAD_BYTES;
   const maxEncodedChars = Math.ceil(maxEncryptedBytes / 3) * 4;
-  const maxDataKeyEnvelopeBase64Chars = 4 * 1024;
+  const maxDataKeyEnvelopeBase64Chars = Math.max(FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH,
+    Math.ceil(ENCRYPTED_TRANSFER_DATA_KEY_ENVELOPE_HARD_MAX_BYTES / 3) * 4);
   const jsonOverheadBytes = 4 * 1024;
   return maxEncodedChars + maxDataKeyEnvelopeBase64Chars + jsonOverheadBytes;
 }
@@ -512,6 +511,7 @@ function createDirectPeerOpenRequestBodyTransmission(params: Readonly<{
 
 async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   transferId: string;
+  envelope: TransferEnvelope;
   endpointCandidates: readonly TransferEndpointCandidate[];
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
@@ -558,7 +558,14 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   const now = params.now ?? Date.now;
   const expirySkewMs = readDirectPeerExpirySkewMs();
   const requestTimeoutMs = resolveDirectPeerRequestTimeoutOverrideMs(params.timeoutMs);
-  const recipientKeyPair = createTransferRecipientKeyPair();
+  const finite = params.envelope.format === 'finite_manifest_v1' ? {
+    context: { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const },
+    recipient: await createFiniteTransferRecipient(),
+  } : null;
+  const legacyRecipient = finite ? null : createTransferRecipientKeyPair();
+  const recipientPublicKeyBase64 = finite?.recipient.recipientPublicKeyBase64 ?? legacyRecipient?.recipientPublicKeyBase64;
+  if (!recipientPublicKeyBase64) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+  let finiteReader: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
   let openBodyTransmission: DirectPeerOpenRequestBodyTransmission | undefined;
   const resolveOpenBodyTransmission = (): DirectPeerOpenRequestBodyTransmission | undefined => {
     if (openBodyTransmission !== undefined) {
@@ -591,7 +598,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
       continue;
     }
     const headers: Record<string, string> = {
-      [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: recipientKeyPair.recipientPublicKeyBase64,
+      [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: recipientPublicKeyBase64,
     };
     if (auth.authorizationHeader) {
       headers.authorization = auth.authorizationHeader;
@@ -658,13 +665,22 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
         ) {
           throw createInvalidDirectPeerTransferResponseError(params.transferId);
         }
+        const { sizeBytes, encryptedDataKeyEnvelopeBase64: manifestEnvelope } = parsed.data;
+        if (finite) {
+          if (sizeBytes === undefined || !manifestEnvelope) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+          const manifest = { ...parsed.data, sizeBytes, encryptedDataKeyEnvelopeBase64: manifestEnvelope };
+          if (finiteReader && !finiteReader.matchesManifest(manifest)) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+          finiteReader ??= await openFiniteTransfer({ ...finite, manifest });
+        } else if (manifestEnvelope !== undefined) {
+          throw createInvalidDirectPeerTransferResponseError(params.transferId);
+        }
         for (let sequence = 0; sequence < parsed.data.totalChunks; sequence += 1) {
           params.signal?.throwIfAborted();
           const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
           const chunkResponse = await fetchFn(`${auth.requestUrl}/chunks/${sequence}`, {
             method: 'GET',
             headers: {
-              ...headers,
+              ...(finite ? {} : headers),
               ...(auth.authorizationHeader ? { authorization: auth.authorizationHeader } : {}),
             },
             signal: params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal,
@@ -688,12 +704,14 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
             !parsedChunk.success
             || parsedChunk.data.transferId !== params.transferId
             || parsedChunk.data.sequence !== sequence
-            || !parsedChunk.data.encryptedDataKeyEnvelopeBase64
           ) {
             throw createInvalidDirectPeerTransferResponseError(params.transferId);
           }
           const payloadBase64 = parsedChunk.data.payloadBase64;
-          const encryptedDataKeyEnvelopeBase64 = parsedChunk.data.encryptedDataKeyEnvelopeBase64;
+          const encryptedDataKeyEnvelopeBase64 = parsedChunk.data.encryptedDataKeyEnvelopeBase64 ?? '';
+          if (finiteReader ? encryptedDataKeyEnvelopeBase64 : !encryptedDataKeyEnvelopeBase64) {
+            throw createInvalidDirectPeerTransferResponseError(params.transferId);
+          }
           const payloadBase64TrimmedLength = resolveBase64TrimmedLength(payloadBase64);
           const encryptedDataKeyEnvelopeBase64TrimmedLength = resolveBase64TrimmedLength(encryptedDataKeyEnvelopeBase64);
           const estimatedEncryptedPayloadBytes = estimateBase64DecodedBytes(payloadBase64);
@@ -710,13 +728,16 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
           ) {
             throw new Error(`${IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR}:${params.maxInMemoryPayloadBytes}`);
           }
-          const chunk = decryptEncryptedTransferChunkEnvelope({
-            transferId: params.transferId,
-            sequence,
-            payloadBase64,
-            encryptedDataKeyEnvelopeBase64,
-            recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-          });
+          let chunk: Buffer;
+          if (finiteReader) {
+            chunk = Buffer.from(await finiteReader.openChunk(sequence, payloadBase64));
+          } else {
+            if (!legacyRecipient) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+            chunk = decryptEncryptedTransferChunkEnvelope({
+              transferId: params.transferId, sequence, payloadBase64, encryptedDataKeyEnvelopeBase64,
+              recipientSecretKeySeed: legacyRecipient.recipientSecretKeySeed,
+            });
+          }
           const nextReceivedSizeBytes = receivedSizeBytes + chunk.byteLength;
           if (
             !Number.isSafeInteger(nextReceivedSizeBytes)
@@ -765,6 +786,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
 
 export async function requestDirectPeerTransferToFile(params: Readonly<{
   transferId: string;
+  envelope?: TransferEnvelope;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
@@ -794,6 +816,7 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
   try {
     return await requestDirectPeerTransfer({
       ...params,
+      envelope: params.envelope ?? predecessorTransferEnvelope,
       maxInMemoryPayloadBytes: readDirectPeerChunkBytes(),
       onChunk: async (chunk) => {
         await sink.appendChunk(chunk);

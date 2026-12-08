@@ -1,0 +1,190 @@
+/**
+ * Where visits come from: Organic search (Google and Bing, as each engine reports them), AI referrals and Social
+ * referrals side by side, then Social referrals by post with Open post. Every number keeps its source; one that a
+ * missing plugin or unconnected source cannot supply says so in place and is never drawn as 0.
+ */
+import {
+  Button,
+  Item,
+  ItemGroup,
+  Row,
+  Stack,
+  Text,
+} from '@happier-dev/plugin-ui';
+import {
+  SOURCE_SETUP,
+  formatPercent,
+  measureText,
+  rate,
+  type SeoMeasure,
+} from './sources.js';
+
+export type SeoReferralColumn = Readonly<{
+  id: 'organic' | 'ai' | 'social';
+  title: string;
+  line: string;
+  total: SeoMeasure;
+  unit: string;
+  rows: readonly Readonly<{ name: string; value: SeoMeasure }>[];
+  signups: SeoMeasure;
+}>;
+
+export type SeoReferralPost = Readonly<{
+  /** Social's publication key; null for network visits with no tagged link. */
+  targetKey: string | null;
+  title: string;
+  when: string | null;
+  visits: SeoMeasure;
+  signups: SeoMeasure;
+}>;
+
+export type SeoReferralsProps = Readonly<{
+  columns: readonly SeoReferralColumn[];
+  /** Null until a grouped per-post attribution read is available for this site. */
+  posts: readonly SeoReferralPost[] | null;
+  /** False when runtime discovery reports Social unavailable: totals stay, post links go. */
+  socialAvailable: boolean;
+  analyticsMissing: boolean;
+  onOpenPost: (targetKey: string) => void;
+  onAddAnalytics: () => void;
+}>;
+
+function Column(
+  props: Readonly<{ column: SeoReferralColumn; onAddAnalytics: () => void }>,
+) {
+  const { column } = props;
+  const conversion = rate(column.signups, column.total);
+  return (
+    <Stack
+      grow
+      gap="small"
+      style={{ flexBasis: 0, minWidth: 220 }}
+      testID={`seo-referrals-${column.id}`}
+    >
+      <Stack gap="none">
+        <Text variant="label" emphasis="semiBold" value={column.title} />
+        <Text variant="meta" tone="secondary" value={column.line} />
+      </Stack>
+      <Row gap="xsmall" align="baseline">
+        <Text
+          variant="title"
+          value={measureText(column.total)}
+          testID={`seo-referrals-${column.id}-total`}
+        />
+        {column.total.kind === 'measured' ? (
+          <Text variant="meta" tone="secondary" value={column.unit} />
+        ) : null}
+      </Row>
+      {column.total.kind === 'unknown' &&
+      column.total.reason === 'notInstalled' ? (
+        <Stack gap="xsmall" align="flex-start">
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={SOURCE_SETUP.analytics.line}
+          />
+          <Button
+            title={SOURCE_SETUP.analytics.action}
+            variant="plain"
+            size="small"
+            onPress={props.onAddAnalytics}
+          />
+        </Stack>
+      ) : (
+        column.rows.map((row) => (
+          <Row key={row.name} gap="medium">
+            <Stack grow>
+              <Text variant="meta" value={row.name} />
+            </Stack>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={measureText(row.value)}
+            />
+          </Row>
+        ))
+      )}
+      <Text
+        variant="meta"
+        tone="secondary"
+        value={
+          column.signups.kind === 'measured'
+            ? `${measureText(column.signups)} sign-ups${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
+            : `Sign-ups ${measureText(column.signups)}`
+        }
+      />
+    </Stack>
+  );
+}
+
+export function SeoReferrals(props: SeoReferralsProps) {
+  return (
+    <Stack gap="large" testID="seo-referrals">
+      <ItemGroup
+        title="Where visits come from"
+        description="Search, AI answers and social, side by side. Each number keeps its source."
+      >
+        <Row gap="large" wrap align="flex-start">
+          {props.columns.map((column) => (
+            <Column
+              key={column.id}
+              column={column}
+              onAddAnalytics={props.onAddAnalytics}
+            />
+          ))}
+        </Row>
+      </ItemGroup>
+      <ItemGroup
+        title="Social referrals by post"
+        description={
+          props.analyticsMissing
+            ? SOURCE_SETUP.analytics.line
+            : props.socialAvailable
+              ? 'Visits and sign-ups that started from one of your posts.'
+              : SOURCE_SETUP.social.line
+        }
+        testID="seo-referral-posts"
+      >
+        {props.posts === null ? (
+          <Text variant="meta" tone="secondary" value="Visits by post appear once Social shares its publication links with Analytics." />
+        ) : props.posts.length === 0 ? (
+          <Text
+            variant="meta"
+            tone="secondary"
+            value="No tagged post has sent a visit in this window."
+          />
+        ) : (
+          props.posts.map((post) => (
+            <Item
+              key={post.targetKey ?? 'unlinked'}
+              title={post.targetKey ? post.title : 'Not linked to a post'}
+              subtitle={
+                post.targetKey
+                  ? [
+                      post.when,
+                      `${measureText(post.visits)} visits`,
+                      `${measureText(post.signups)} sign-ups`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'A network sent them, but no tagged link says which post'
+              }
+              {...(post.targetKey && props.socialAvailable
+                ? {
+                    accessory: (
+                      <Button
+                        title="Open post"
+                        variant="secondary"
+                        size="small"
+                        onPress={() => props.onOpenPost(post.targetKey!)}
+                      />
+                    ),
+                  }
+                : {})}
+            />
+          ))
+        )}
+      </ItemGroup>
+    </Stack>
+  );
+}

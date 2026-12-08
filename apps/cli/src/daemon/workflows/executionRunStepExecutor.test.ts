@@ -1,7 +1,14 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import { buildBackendTargetKeyV2, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
+import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
   projectWorkflowRetainedRuntimeSelectionV1,
@@ -12,6 +19,9 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
@@ -146,6 +156,424 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it.each([
+    { approvalProfileId: 'builtin:full-trust', decision: 'approve', fallback: false },
+    { approvalProfileId: null, decision: 'approve', fallback: false },
+    { approvalProfileId: null, decision: 'reject', fallback: false },
+    { approvalProfileId: 'builtin:full-trust', decision: 'approve', fallback: true },
+    { approvalProfileId: null, decision: 'unknown', fallback: false },
+  ] as const)('retains native start approval and its returned Run identity ($approvalProfileId, $decision, fallback=$fallback)', async ({ approvalProfileId, decision, fallback }) => {
+    let approvals = 0;
+    let starts = 0;
+    let approval: ApprovalRequestV2 | undefined;
+    let localInputId = '';
+    let createdRunId = '';
+    const origin = { kind: 'direct' as const, originSessionId: 'origin',
+      actionRequestAttributionV1: { requestRef: 'request', requester: { serverId: 'home', accountId: 'account-1' },
+        persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+      actionPolicy: { authority: 'account_automation' as const, approvalProfileId: fallback ? 'builtin:full-trust' : 'builtin:apply-safe' } };
+    const params = baseParams({ origin, originSessionId: 'origin', execution: { agentTarget: CLAUDE_TARGET,
+      permissionMode: 'default', approvalProfileId, conversation: { kind: fallback ? 'shared_run' : 'fresh' } } });
+    const providerResumeIdentity = { kind: 'provider_session.v1' as const,
+      backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const }, providerSessionId: 'vanished-provider' };
+    const actionExecutor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { approvals++; approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'detached-profile-review' }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, input, options) => {
+        starts++; localInputId = String(input.localInputId);
+        if (fallback) expect(input.resumeHandle).toEqual(providerResumeIdentity);
+        createdRunId = deriveExecutionRunIdFromActionRequestId(String(options?.actionRequestId));
+        return { runId: createdRunId, callId: 'call', sidechainId: 'side' };
+      },
+      detachedExecutionRunSend: async () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'gone' }),
+      executionRunGet: async (_sessionId, input) => {
+        expect(input.runId).toBe(createdRunId);
+        return completedRun(createdRunId, localInputId, { done: true });
+      },
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution),
+        serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: 'origin',
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        ...(fallback ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+          actions: { 'execution.run.start': { approvalRequiredSurfaces: ['agent'] } }, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) } : {}) }),
+      resolveSharedRunConversation: async () => fallback ? { runId: 'vanished', machineId: 'machine-1', directory: '/repo',
+        runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution), providerResumeIdentity } : null,
+      resolveProducerConversation: async () => null });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
+    expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'waiting_for_approval',
+      execution: { kind: 'action', actionId: 'execution.run.start', output: { kind: 'approval_request_created' } } });
+    expect(approvals).toBe(1);
+    expect(starts).toBe(0);
+    expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    expect(approvals).toBe(1);
+    if (decision === 'unknown') {
+      if (!approval) throw new Error('Expected retained native start Approval');
+      approval = ApprovalRequestV2Schema.parse({ ...approval, status: 'outcome_unknown',
+        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() },
+        execution: { executedAtMs: Date.now(), ok: false, effectAttempted: true,
+          errorCode: 'approval_execution_outcome_unknown', error: 'Acknowledgement lost' } });
+      expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted', reason: 'approval_execution_outcome_unknown' });
+      expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted', reason: 'approval_execution_outcome_unknown' });
+      expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'outcome_uncertain' });
+      expect(approvals).toBe(1);
+      expect(starts).toBe(0);
+      return;
+    }
+    expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'detached-profile-review', decision },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+        actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
+    expect(approval).toMatchObject(decision === 'approve' ? { status: 'executed', execution: { ok: true } } : { status: 'rejected' });
+    expect(await makeCoordinator().run(input)).toMatchObject(decision === 'approve'
+      ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
+      ? { lifecycle: 'completed', result: { done: true } } : { lifecycle: 'failed', reason: 'approval_rejected' });
+    expect(starts).toBe(decision === 'approve' ? 1 : 0);
+    if (fallback) expect(store.list().find(row => row.blockId === params.step.id)?.execution)
+      .toMatchObject({ kind: 'detached_run', providerResumeIdentity });
+    expect(approvals).toBe(1);
+  });
+  it.each([
+    { approvalProfileId: 'builtin:full-trust', decision: 'approve' },
+    { approvalProfileId: null, decision: 'approve' },
+    { approvalProfileId: null, decision: 'reject' },
+    { approvalProfileId: null, decision: 'approve', refusal: true },
+  ] as const)('retains a shared Run send approval across coordinator reclaim (%j)', async (scenario) => {
+    const { approvalProfileId, decision } = scenario;
+    const refusal = 'refusal' in scenario;
+    const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    let approvals = 0;
+    let sends = 0;
+    let starts = 0;
+    let approval: ApprovalRequestV2 | undefined;
+    let localInputId = '';
+    const origin = { kind: 'direct' as const, originSessionId: 'origin',
+      actionRequestAttributionV1: { requestRef: 'retained-request', requester: { serverId: 'home', accountId: 'account-1' },
+        persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+      actionPolicy: { authority: 'account_automation' as const, approvalProfileId: 'builtin:apply-safe' } };
+    const params = baseParams({ origin, originSessionId: 'origin', execution: { agentTarget: CLAUDE_TARGET,
+      permissionMode: 'default', approvalProfileId, conversation: { kind: 'shared_run' } } });
+    const providerResumeIdentity = { kind: 'provider_session.v1' as const,
+      backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const }, providerSessionId: 'retained-provider' };
+    const actionExecutor = createActionExecutor({
+      // Artifact persistence and native Run transport are the process boundaries.
+      approvalsCreate: async ({ request }) => {
+        approvals++; approval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'retained-send-review' };
+      },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async () => {
+        starts++;
+        return { runId: 'unexpected-new-run', callId: 'call', sidechainId: 'side' };
+      },
+      detachedExecutionRunSend: async (_sessionId, request) => {
+        expect(request.runId).toBe('retained');
+        sends++; localInputId = String(request.localInputId);
+        if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
+          error: 'Target unavailable', failureCause });
+        return { ok: true };
+      },
+      executionRunGet: async (_sessionId, request) => {
+        expect(request.runId).toBe('retained');
+        return completedRun('retained', localInputId, { done: true });
+      },
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution),
+        serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: 'origin',
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) }),
+      resolveSharedRunConversation: async () => ({ runId: 'retained', machineId: 'machine-1', directory: '/repo',
+        runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution), providerResumeIdentity }),
+      resolveProducerConversation: async () => null });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
+    expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'waiting_for_approval',
+      execution: { kind: 'action', actionId: 'execution.run.send', output: { kind: 'approval_request_created' } } });
+    expect(sends).toBe(0);
+    expect(starts).toBe(0);
+    expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
+    expect(approvals).toBe(1);
+    expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+        actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
+    expect(await makeCoordinator().run(input)).toMatchObject(refusal ? { state: 'interrupted', reason: 'target_unavailable' }
+      : decision === 'approve' ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
+      ? refusal ? { lifecycle: 'failed', reason: 'target_unavailable', failureCause } : { lifecycle: 'completed', result: { done: true } }
+      : { lifecycle: 'failed', reason: 'approval_rejected' });
+    if (decision === 'approve' && !refusal) expect(store.list().find(row => row.blockId === params.step.id)?.execution)
+      .toMatchObject({ kind: 'detached_run', runId: 'retained', providerResumeIdentity });
+    expect(sends).toBe(decision === 'approve' ? 1 : 0);
+    expect(starts).toBe(0);
+    expect(approvals).toBe(1);
+  });
+
+  it.each(['builtin:full-trust', null] as const)('retains the accepted starter and step approval reference through detached Action admission (%s)', async approvalProfileId => {
+    const origin = { kind: 'direct' as const, authenticatedStarterV1: {
+      requestRef: 'starter', requester: { serverId: 'home', accountId: 'account-1' },
+    }, actionPolicy: { authority: 'account_automation' as const, approvalProfileId: 'builtin:read-propose' } };
+    const params = baseParams({ origin, execution: { agentTarget: CLAUDE_TARGET,
+      permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } } });
+    let localInputId = '';
+    const requests: Array<ReturnType<typeof resolveApprovalRequesterConfirmationV1>> = [];
+    // Native transport is the boundary. Its admission consumer uses the real
+    // requester owner, rather than treating the daemon Account as the starter.
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request, options) => {
+        expect(request).toHaveProperty('approvalProfileId', approvalProfileId);
+        localInputId = String(request.localInputId);
+        const requester = resolveApprovalRequesterConfirmationV1({ actionId: 'execution.run.start', input: request,
+          required: false, context: { ...options, surface: 'agent', serverId: 'home', runtimeAccountId: 'account-1' } });
+        requests.push(requester);
+        if (!requester.ok) return { ...requester, code: requester.errorCode,
+          details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } };
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => buildWorkflowActionContext(execution),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const result = await execute(params);
+    expect(requests).toMatchObject([{ ok: true }]);
+    expect(result).toMatchObject({ kind: 'completed', result: { done: true } });
+  });
+
+  it('settles a detached requester refusal as a visible typed failed step without re-polling', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    let localInputId = '';
+    let reads = 0;
+    // Only native Run start/read transport is substituted. Action admission,
+    // exact-turn observation and the Workflow failure writer stay real.
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        return { runId: 'detached-requester-refusal', callId: 'call', sidechainId: 'sidechain' };
+      },
+      executionRunGet: async () => {
+        reads++;
+        const { run } = completedRun('detached-requester-refusal', localInputId, 'unused');
+        return { run: { ...run, status: 'failed', error: { code: 'approval_requester_unavailable',
+          message: 'The detached request has no bindable Session requester.' },
+          inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
+            turnId: `turn-${localInputId}`, inputIds: [localInputId], state: 'failed',
+          } },
+        } };
+      },
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: 'approval_requester_unavailable' });
+    expect(store.list().find(row => row.blockId === params.step.id))
+      .toMatchObject({ lifecycle: 'failed', reason: 'approval_requester_unavailable' });
+    expect(reads).toBe(1);
+  });
+
+  it.each(['invalid_selection', 'unexpected_error', 'storage_unavailable'] as const)(
+    'settles or reclaims detached preparation according to the failure (%s)',
+    async (failure) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const params = baseParams();
+      const projectContext = ProjectSessionDefaultsContextSelectionV1Schema.parse({
+        projectRef: { serverId: 'project-home', projectKey: 'project-1' },
+      });
+      const storageError = new Error('conversation read failed', {
+        cause: Object.assign(new Error('storage unavailable'), { status: 503 }),
+      });
+      const executeAction = vi.fn(async () => { throw new Error('No native Action should run in this fixture'); });
+      const reads = vi.fn(async () => {
+        if (failure === 'storage_unavailable') throw storageError;
+        if (failure === 'unexpected_error') throw new TypeError('timeout is not valid here');
+        return null;
+      });
+      const deps = {
+        actionExecutor: { execute: executeAction },
+        workDepth: 0,
+        buildActionContext,
+        resolveSharedRunConversation: reads,
+        resolveProducerConversation: async () => null,
+      };
+      const prepareStep = vi.fn(async (input: Parameters<typeof prepareWorkflowDetachedExecutionRunStep>[1]) => {
+        // Feed a retained selection that the current reader cannot parse. The
+        // cut-replay harness instead loads the old reader and passes valid data.
+        const execution = failure === 'invalid_selection' && !process.env.HAPPIER_TEST_READY311_SELECTION
+          ? { ...input.execution, projectContext: { ...projectContext, oldProjectField: true } }
+          : input.execution;
+        return { preparedStep: await prepareWorkflowDetachedExecutionRunStep(deps, { ...input, execution }) };
+      });
+      const run = () => createWorkflowCoordinator({
+        store,
+        prepareStep,
+        executeStep: createWorkflowDetachedExecutionRunStepExecutor(deps),
+        resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }),
+      }).run({
+        runId: params.runId,
+        definition: { version: 1, inputs: [], defaults: { ...params.execution, projectContext }, blocks: [params.step] },
+        inputs: {},
+        executionTarget: { kind: 'detached_run' },
+        authorization: params.authorization,
+      });
+      const first = await run().catch((error: unknown) => error);
+      const leaf = () => store.list().find(row => row.blockId === params.step.id);
+      const firstRows = store.list();
+      const replay = await run().catch((error: unknown) => error);
+      expect(prepareStep.mock.calls[0]?.[0].execution.projectContext).toEqual(projectContext);
+      expect(executeAction).not.toHaveBeenCalled();
+      if (failure === 'storage_unavailable') {
+        expect(first).toBe(storageError);
+        expect(replay).toBe(storageError);
+        expect(prepareStep).toHaveBeenCalledTimes(2);
+        expect(leaf()).toMatchObject({ lifecycle: 'pending' });
+        expect(leaf()?.reason).toBeUndefined();
+      } else {
+        // Under the old boundary both claims prepare the same pending leaf.
+        expect(prepareStep).toHaveBeenCalledTimes(1);
+        expect(first).toEqual({ state: 'failed', reason: 'workflow_step_preparation_failed' });
+        expect(replay).toEqual(first);
+        expect(leaf()).toMatchObject({
+          lifecycle: 'failed',
+          reason: 'workflow_step_preparation_failed',
+          failureCause: { phase: 'workflow.step.prepare', errorClass: failure === 'invalid_selection' ? '$ZodError' : 'TypeError' },
+        });
+        expect(leaf()?.execution).toBeUndefined();
+        expect(store.list()).toEqual(firstRows);
+      }
+    },
+  );
+
+  it('retains the classified detached startup failure cause on the Workflow invocation', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const failureCause = { phase: 'execution.run.start', errorClass: 'Error',
+      errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const executionRunGet = vi.fn(async () => completedRun('unexpected-run', 'unexpected-input', {}));
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async () => ({
+        ok: false, errorCode: 'target_unavailable', error: 'Target unavailable', failureCause,
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      }),
+      executionRunGet,
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: 'target_unavailable' });
+    expect(store.list().find(row => row.blockId === params.step.id))
+      .toMatchObject({ lifecycle: 'failed', reason: 'target_unavailable', failureCause });
+    expect(executionRunGet).not.toHaveBeenCalled();
+  });
+
+  it('stores the exact Team offer refusal on a failed detached Workflow invocation', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const refusal = new SessionTeamCredentialBindingRejectedError('access_removed');
+    let localInputId = '';
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        return { runId: 'team-refusal-child', callId: 'call', sidechainId: 'sidechain' };
+      },
+      executionRunGet: async () => {
+        const { run } = completedRun('team-refusal-child', localInputId, 'unused');
+        return { run: { ...run, status: 'failed', error: projectExecutionRunError(refusal),
+          inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
+            turnId: `turn-${localInputId}`, inputIds: [localInputId], state: 'failed',
+          } },
+        } };
+      },
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: refusal.code });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+      lifecycle: 'failed', reason: refusal.code,
+      failureCause: { errorCode: refusal.code, nativeErrorReason: refusal.reason },
+    });
+  });
+
+  it.each([1_794_340_800_000, null])('settles a detached refusal with quota attention and its reported reset (%s)', async resetAtMs => {
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'claude.usage_limit', source: 'usage_limit', occurredAt: 100,
+      usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+    } as const;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    let localInputId = '';
+    let reads = 0;
+    // Only the native Run transport is substituted; observation and step projection are real.
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        return { runId: 'quota-child', callId: 'call', sidechainId: 'sidechain' };
+      },
+      executionRunGet: async () => {
+        reads++;
+        const { run } = completedRun('quota-child', localInputId, 'unused');
+        return { run: { ...run, status: 'failed', error: { code: runtimeIssueV1.code,
+          message: 'Weekly usage limit reached', runtimeIssueV1 },
+          inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
+            turnId: `turn-${localInputId}`, inputIds: [localInputId], state: 'failed',
+          } },
+        } };
+      },
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: runtimeIssueV1.code });
+    expect(store.list().find(row => row.blockId === params.step.id))
+      .toMatchObject({ lifecycle: 'needs_attention', reason: runtimeIssueV1.code, runtimeIssueV1 });
+    expect(reads).toBe(1);
+  });
+
   it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported'] as const)(
     'retains the typed prelaunch refusal %s through Action admission and Workflow persistence', async errorCode => {
       const store = createInMemoryWorkflowCoordinatorStore();
@@ -155,13 +583,13 @@ describe('workflow detached Execution Run step executor', () => {
       // Exact-Machine capability discovery is a transport boundary. Keep the
       // Action executor, noRunCreated evidence and Workflow coordinator real.
       const actionExecutor = createActionExecutor({ executionRunStart,
+        executionRunGet: async () => { throw new Error('refused target must not be read'); },
         executionRunCheckProtocolV2: async () => ({ ok: false, errorCode, error: errorCode }),
       } as unknown as ActionExecutorDeps);
       const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
         buildActionContext, resolveSharedRunConversation: async () => null,
         resolveProducerConversation: async () => null });
       const coordinator = createWorkflowCoordinator({ store, executeStep,
-        isAcceptedAuthorizationCurrent: async () => true,
         resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
 
       await expect(coordinator.run({ runId: params.runId,
@@ -214,7 +642,6 @@ describe('workflow detached Execution Run step executor', () => {
       } },
     });
     const coordinator = createWorkflowCoordinator({ store, executeStep,
-      isAcceptedAuthorizationCurrent: async () => true,
       resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: params.workspace,
         scm }) });
     const running = coordinator.run({ runId: params.runId, definition: { version: 1, inputs: [], defaults: params.execution,
@@ -268,7 +695,6 @@ describe('workflow detached Execution Run step executor', () => {
       });
       const coordinator = createWorkflowCoordinator({ store, executeStep,
         resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }),
-        isAcceptedAuthorizationCurrent: async () => true,
         prepareStep: async () => { await vi.advanceTimersByTimeAsync(8_000); return {}; },
       });
       let settled = false;
@@ -319,8 +745,7 @@ describe('workflow detached Execution Run step executor', () => {
           throw new Error(`unexpected ${actionId}`);
         } },
       });
-      const deps = { store, executeStep, resolveWorkspace: async () => ({ ok: true as const, workspace: params.workspace }),
-        isAcceptedAuthorizationCurrent: async () => true };
+      const deps = { store, executeStep, resolveWorkspace: async () => ({ ok: true as const, workspace: params.workspace }) };
       const run = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution,
         blocks: [{ ...params.step, timeoutMs: 500, pauseForReview: true, result: { kind: 'text' as const } }] },
         inputs: {}, executionTarget: params.executionTarget, authorization: params.authorization };
@@ -447,9 +872,14 @@ describe('workflow detached Execution Run step executor', () => {
       invocation: { ...baseParams().invocation, execution: { kind: 'detached_run', runId: 'exact-native', localInputId: 'exact-input' } },
       execution: { ...baseParams().execution, conversation: { kind: 'fresh' }, terminal: { mode: 'integrated' } },
     });
-    // Coordinator preparation is also on the rejoin path, before execution.
-    await expect(prepareWorkflowDetachedExecutionRunStep(deps, params)).resolves.toMatchObject({ kind: 'workflow_detached_execution_run' });
-    await expect(execute(params)).resolves.toMatchObject({ kind: 'completed', result: 'original-result' });
+    const evaluatePermission = vi.spyOn(permissionPrivilege, 'assertNonEscalatingPermissionMode');
+    try {
+      const preparedStep = await prepareWorkflowDetachedExecutionRunStep(deps, params);
+      await expect(execute({ ...params, preparedStep })).resolves.toMatchObject({ kind: 'completed', result: 'original-result' });
+      expect(evaluatePermission).toHaveBeenCalledTimes(0);
+    } finally {
+      evaluatePermission.mockRestore();
+    }
     expect(actions).toEqual(['execution.run.get']);
   });
 
@@ -488,7 +918,7 @@ describe('workflow detached Execution Run step executor', () => {
     expect(actionExecutor.execute).not.toHaveBeenCalled();
   });
 
-  it('uses the contextual default rather than widening an omitted step to the Run ceiling', async () => {
+  it.each(['prepared', 'unprepared'] as const)('evaluates the Workflow permission ceiling once for a fresh %s step', async (path) => {
     let localInputId = '';
     const actionExecutor = {
       execute: vi.fn(async (actionId: string, value: unknown) => {
@@ -503,18 +933,28 @@ describe('workflow detached Execution Run step executor', () => {
         throw new Error(`unexpected action ${actionId}`);
       }),
     };
-    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+    const deps = {
       actionExecutor,
       workDepth: 0, buildActionContext,
       resolveSharedRunConversation: async () => null,
       resolveProducerConversation: async () => null,
-    });
-
-    await expect(execute(baseParams({
+    } satisfies Parameters<typeof createWorkflowDetachedExecutionRunStepExecutor>[0];
+    const execute = createWorkflowDetachedExecutionRunStepExecutor(deps);
+    const params = baseParams({
       execution: { ...baseParams().execution, permissionMode: undefined },
       authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
-    }) as never)).resolves.toMatchObject({ kind: 'completed' });
-    expect(actionExecutor.execute.mock.calls[0]?.[1]).toMatchObject({ permissionMode: 'default' });
+    });
+    const evaluatePermission = vi.spyOn(permissionPrivilege, 'assertNonEscalatingPermissionMode');
+    try {
+      const preparedStep = path === 'prepared'
+        ? await prepareWorkflowDetachedExecutionRunStep(deps, params)
+        : undefined;
+      await expect(execute({ ...params, preparedStep })).resolves.toMatchObject({ kind: 'completed' });
+      expect(actionExecutor.execute.mock.calls[0]?.[1]).toMatchObject({ permissionMode: 'default' });
+      expect(evaluatePermission).toHaveBeenCalledTimes(1);
+    } finally {
+      evaluatePermission.mockRestore();
+    }
   });
 
   it.each(['shared_run', 'fresh'] as const)('starts a resumable %s native Agent Run with exact selections and commits correspondence before observation', async (conversation) => {
@@ -600,7 +1040,7 @@ describe('workflow detached Execution Run step executor', () => {
         agent: { backendMode: 'acp' },
       },
     }), expect.objectContaining({
-      surface: 'rpc',
+      surface: 'ui',
       agentStartWorkDepth: 1,
       authority: 'present_user',
       actionCaller: {
@@ -624,10 +1064,15 @@ describe('workflow detached Execution Run step executor', () => {
     }
   });
 
-  it('uses the portable Launch Profile selection and frozen role without execution-profile custody', async () => {
+  it.each([
+    { retained: false, source: 'v1' },
+    { retained: true, source: 'native' },
+    { retained: false, source: 'account_provider_connection' },
+    { retained: true, source: 'team_resource' },
+  ] as const)('uses the portable Launch Profile and preserves $source selection with frozen input=$retained and qualified Project context', async ({ retained, source }) => {
     let localInputId = '';
     // Native daemon transport is the boundary; the Action executor remains real.
-    const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async (_sessionId, value: unknown) => {
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
       localInputId = String(requireActionInput(value).localInputId);
       return { runId: 'run-profile', callId: 'call-profile', sidechainId: 'sidechain-profile' };
     });
@@ -648,19 +1093,49 @@ describe('workflow detached Execution Run step executor', () => {
       resolveProducerConversation: async () => null,
     });
 
+    const frozenText = 'Original role\n\n<happier_forge_evidence v="1">Original PR comment</happier_forge_evidence>';
+    const projectContext = ProjectSessionDefaultsContextSelectionV1Schema.parse({
+      projectRef: { serverId: 'project-home', projectKey: 'project-1' },
+      sourceRef: { serverId: 'source-home', sourceId: 'source-1' },
+    });
+    const beforeInputAdmission = vi.fn(async (_renderedText?: string) => {});
+    const legacyRef = baseParams().execution.modelSelection.ref;
+    const { providerConnectionId: _providerConnectionId, ...nativeRef } = legacyRef;
+    const teamRef = { ...nativeRef, resourceId: 'team-resource', teamId: 'team-1',
+      expectedResourceRevision: 1, deliveryMode: 'brokered' as const };
+    const modelSelection = source === 'v1' ? baseParams().execution.modelSelection
+      : { v: 2, updatedAt: 1, ref: source === 'native' ? { ...nativeRef, source }
+        : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1' }
+          : { ...teamRef, source } };
     const result = await execute(baseParams({
-      execution: { ...baseParams().execution, profileId: 'launch-profile-1' },
+      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
+      beforeInputAdmission,
+      ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
-      instructions: expect.stringContaining('Frozen reviewer instructions'),
-      modelSelection: baseParams().execution.modelSelection.ref,
+      projectContext,
+      instructions: retained ? frozenText : expect.stringContaining('Frozen reviewer instructions'),
+      ...(source === 'team_resource'
+        ? { teamCredentialModel: { kind: 'team_credential_provider_model', ...teamRef } }
+        : { modelSelection: { ...legacyRef, providerConnectionId: source === 'account_provider_connection' ? 'provider-1' : null } }),
+      sessionConfigOptionOverrides: baseParams().execution.sessionConfigOptionOverrides,
     }), expect.objectContaining({ workDepth: 3, workspaceWrites: 'deny', exactMachineId: 'machine-1',
       actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: baseParams().authorization },
     }));
     const start = requireActionInput(executionRunStart.mock.calls[0]![1]);
+    expect(beforeInputAdmission).toHaveBeenCalledWith(start.instructions);
     expect(start).not.toHaveProperty('profileId');
     expect(start).not.toHaveProperty('profileSourceCustody');
+    if (source === 'v1') {
+      // Malformed qualified context is refused at the same real Action boundary before native transport.
+      const startInput = { ...start, sessionId: null };
+      expect(ExecutionRunStartActionRequestSchema.safeParse(startInput).success).toBe(true);
+      await expect(actionExecutor.execute('execution.run.start', {
+        ...startInput,
+        projectContext: { sourceRef: { sourceId: 'source-1' } },
+      }, buildActionContext())).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    }
     await expect(execute(baseParams({ authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } } })))
       .resolves.toMatchObject({ kind: 'failed', code: 'workflow_permission_escalation_denied' });
     expect(executionRunStart).toHaveBeenCalledOnce();
@@ -697,6 +1172,21 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts[2]).toHaveProperty('permissionMode', 'default');
   });
 
+  it('starts a background Run with the step\'s saved-secret bindings and launch Profile', async () => {
+    const starts: Record<string, unknown>[] = [];
+    const actionExecutor = { execute: vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId !== 'execution.run.start') throw new Error(`unexpected action ${actionId}`);
+      starts.push(requireActionInput(value));
+      return { ok: false as const, errorCode: 'execution_run_failed', error: 'execution_run_failed',
+        details: { runCreation: 'noRunCreated' } };
+    }) };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0, buildActionContext,
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const secretReferenceOverlay = { v: 1 as const, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } } };
+    await execute(baseParams({ execution: { ...baseParams().execution, profileId: 'chosen-profile', secretReferenceOverlay } }) as never);
+    expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
+  });
+
   it('rejects Session-only launch fields that a detached Run cannot consume', async () => {
     const actionExecutor = { execute: vi.fn() };
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
@@ -712,6 +1202,8 @@ describe('workflow detached Execution Run step executor', () => {
       { execution: { ...baseParams().execution, windowsRemoteSessionLaunchMode: null } },
       { execution: { ...baseParams().execution, windowsRemoteSessionConsole: null } },
       { execution: { ...baseParams().execution, windowsTerminalWindowName: null } },
+      { execution: { ...baseParams().execution, title: 'Nightly review' } },
+      { execution: { ...baseParams().execution, memoryEnabled: false } },
     ];
     for (const entry of cases) {
       await expect(execute(baseParams(entry) as never)).resolves.toEqual({

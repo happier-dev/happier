@@ -1,22 +1,35 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { readSelectedDeclarationManifestsTx } from './declarationReadRows';
+import { materializationInputFromRow, storedMaterializationRowSelect, type StoredMaterializationRow } from './claimableMaterializations';
+import { readIntentRows, decodeIntentReadRow, readIntentListDeclarations } from './intentReadRows';
+import { updateIntentRow } from './intentWriteRows';
+import { trimNativeHeap } from '@/utils/runtime/nativeHeapTrim';
 import type { Prisma } from "@prisma/client";
 import type { z } from "zod/mini";
 import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { type ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginMachineMaterializationSnapshotV1Schema, PluginMachineMaterializationV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, pluginReleaseFactsEqualV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
-import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema, PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginAvailabilityMaterializationsReportActionInputV1Schema, PluginAvailabilityReleaseReadActionInputV1Schema, PluginAvailabilityReleaseReadActionOutputV1Schema, PluginAvailabilityReleasePublishActionInputV1Schema, PluginAvailabilityPackageAssetPublishActionInputV1Schema, PluginAvailabilityPackageAssetReadActionInputV1Schema, PluginAvailabilityPackageAssetRemoveActionInputV1Schema, PluginAvailabilityUiArtifactPublishActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema, PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactRemoveActionInputV1Schema, type PluginAvailabilityArtifactReadEnvelopeV1, type PluginAvailabilityIntentReadActionOutputV1, type PluginAvailabilityIntentsListActionOutputV1, type PluginAvailabilityIntentSetActionOutputV1, type PluginAvailabilityCollectionWritersClaimActionOutputV1, type PluginAvailabilityMaterializationsReadActionOutputV1, type PluginAvailabilityMaterializationsReportActionOutputV1, type PluginAvailabilityReleaseReadActionOutputV1, type PluginAvailabilityReleasePublishActionOutputV1, type PluginAvailabilityPackageAssetPublishActionOutputV1, type PluginAvailabilityPackageAssetReadActionOutputV1, type PluginAvailabilityPackageAssetRemoveActionOutputV1, type PluginAvailabilityUiArtifactPublishActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1, type PluginAvailabilityUiArtifactReadActionOutputV1, type PluginAvailabilityUiArtifactRemoveActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { normalizePluginProjectScopeV1, PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginMachineMaterializationV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, mergePluginReleaseUiSlotsV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import {
+    parseDecodedPluginAvailabilityCollectionWritersClaimV1,
+    parsePluginAvailabilityCollectionWritersClaimBatchV1,
+    type PluginAvailabilityCollectionWritersClaimActionInputV1,
+    type PluginAvailabilityCollectionWritersClaimBatchOutputV1,
+} from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginAvailabilityMaterializationsReportActionInputV1Schema, PluginAvailabilityReleaseReadActionInputV1Schema, PluginAvailabilityReleasePublishActionInputV1Schema, PluginAvailabilityPackageAssetPublishActionInputV1Schema, PluginAvailabilityPackageAssetReadActionInputV1Schema, PluginAvailabilityPackageAssetRemoveActionInputV1Schema, PluginAvailabilityUiArtifactPublishActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema, PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactRemoveActionInputV1Schema, type PluginAvailabilityArtifactReadEnvelopeV1, type PluginAvailabilityIntentReadActionOutputV1, type PluginAvailabilityIntentsListActionOutputV1, type PluginAvailabilityIntentSetActionOutputV1, type PluginAvailabilityCollectionWritersClaimActionOutputV1, type PluginAvailabilityMaterializationsReadActionOutputV1, type PluginAvailabilityMaterializationsReportActionOutputV1, type PluginAvailabilityReleaseReadActionOutputV1, type PluginAvailabilityReleasePublishActionOutputV1, type PluginAvailabilityPackageAssetPublishActionOutputV1, type PluginAvailabilityPackageAssetReadActionOutputV1, type PluginAvailabilityPackageAssetRemoveActionOutputV1, type PluginAvailabilityUiArtifactPublishActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1, type PluginAvailabilityUiArtifactReadActionOutputV1, type PluginAvailabilityUiArtifactRemoveActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { PluginAvailabilityUiArtifactReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { isPluginCollectionSchemaWideningV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { supportsMachineOperationProtocolCapabilityV1, type MachineOperationProtocolCapabilityNameV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { type ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1, PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
 import * as privacyKit from "privacy-kit";
-import semver from "semver";
+import type { VerifiedPluginInstallationPublisher } from "@/app/plugins/installations/publisherProof";
 
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged, markSqlitePluginAvailabilityChanges } from "@/app/changes/markAccountChanged";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { resolvePluginUiArtifactHostingCapability } from "@/app/features/pluginsFeature";
@@ -35,21 +48,26 @@ import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@
 import {
     PluginCollectionContractMaterializationError,
     PluginCollectionWriterReadinessError,
-    materializePluginCollectionContractsFromManifestTx,
+    createSqliteCollectionWriterContractPreparer,
     materializePluginCollectionContractsTx,
+    type MaterializedPluginCollectionContract,
     preparePluginCollectionWritableContractsTx,
     readMaterializedPluginCollectionDeclaration,
     readMaterializedPluginCollectionContract,
 } from "@/app/plugins/data/collections/contracts";
 import { promotePluginCollectionCandidatePreparationInTx } from "@/app/plugins/data/collections/candidatePreparation";
-import { retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
+import { readCollectionSharingAudienceInTx, readCollectionSharingAudiencesInTx } from "@/app/plugins/data/collections/sharingStorage";
+import { readStagedCollectionPreparationPluginIdsTx, retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { requireManagedControllerInTx } from "@/app/machines/managed/managedRows";
-import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { hasWebLatencyDriverStatements, recordWebLatencyPhase, timeWebLatencyPhase, withWebLatencyDriverStatements } from "@/utils/webLatencyTrace";
+import { storageSql } from "@/storage/storageSql";
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 
 import {
     createBrowserArtifactCapabilityUrl,
@@ -58,11 +76,20 @@ import {
     resolveBrowserArtifactCapabilityConfig,
     verifyBrowserArtifactCapability,
 } from "./browserArtifactCapability";
+import { applyPluginDeclarationWritesTx, type PluginDeclarationWrite } from "./declarationWriteRows";
 import {
     createReleaseLessDeclarationV1,
-    readCurrentReleaseLessDeclarationV1,
-    readStoredPluginManifestV2,
+    isSplitReleaseLessDeclaration,
+    planPluginDeclarationChange,
+    type PluginDeclarationChange,
     type ReleaseLessDeclarationV1,
+    readCurrentReleaseLessDeclarationV1,
+    findReleaseLessDeclarationByDigest,
+    readCurrentPluginDeclarationV1,
+    readCurrentMachinePluginDeclarationsV1,
+    readReleaseLessDeclarationBodiesTx,
+    mergeReleaseLessDeclarationV2,
+    readStoredPluginManifestV2,
 } from "./currentDeclaration";
 
 type Awaitable<T> = T | Promise<T>;
@@ -76,6 +103,7 @@ export type PluginAvailabilityOperationErrorCode =
     | "plugin_release_content_conflict"
     | "plugin_release_collection_contract_mismatch"
     | "plugin_release_not_found"
+    | "plugin_declaration_not_found"
     | "plugin_intent_revision_conflict"
     | "plugin_intent_writable_collections_not_ready"
     | "plugin_intent_release_selected"
@@ -102,10 +130,11 @@ export class PluginAvailabilityOperationError extends Error {
     readonly code: PluginAvailabilityOperationErrorCode;
     readonly dimension: PluginCollectionQuotaDimensionV1 | undefined;
     readonly effectiveMaximum: number | undefined;
+    readonly collectionId: string | undefined;
 
     constructor(
         code: PluginAvailabilityOperationErrorCode,
-        quota?: Readonly<{
+        details?: Readonly<{ collectionId: string }> | Readonly<{
             dimension: PluginCollectionQuotaDimensionV1;
             effectiveMaximum: number;
         }>,
@@ -114,6 +143,8 @@ export class PluginAvailabilityOperationError extends Error {
         super(code);
         this.name = "PluginAvailabilityOperationError";
         this.code = code;
+        const quota = details && "dimension" in details ? details : undefined;
+        this.collectionId = details && "collectionId" in details ? details.collectionId : undefined;
         this.dimension = quota?.dimension;
         this.effectiveMaximum = quota?.effectiveMaximum;
         this.resources = resources;
@@ -139,9 +170,83 @@ type CurrentPlainBrowserArtifactFrame = Readonly<{
     hostedWebPolicy: GeneratedHostedWebAssetPolicyV1;
 }>;
 
-type StoredReleaseRow = Readonly<{
-    id: string;
-    accountId: string;
+const BROWSER_ARTIFACT_FRAME_CACHE_MAX_ENTRIES = 32;
+const BROWSER_ARTIFACT_FRAME_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+type CachedPlainBrowserArtifactFrame = Readonly<{
+    pluginId: string;
+    archive: PluginUiArtifactArchiveOpenedV1;
+    hostedWebPolicy: GeneratedHostedWebAssetPolicyV1;
+    byteLength: number;
+}>;
+
+type BrowserArtifactFrameMetadataRawRow = Readonly<{
+    account_encryption_mode: string;
+    release_id: string | null;
+    release_account_id: string | null;
+    release_plugin_id: string | null;
+    release_version: string | null;
+    release_archive_digest_sha256: string | null;
+    release_normalized_manifest: unknown;
+    release_collection_contracts: unknown;
+    release_ui_slots: unknown;
+    release_package_asset_archive: unknown;
+    intent_desired_version: string | null;
+    intent_enabled: boolean | number | bigint | null;
+    intent_offline_ui_hosting: string | null;
+    link_contribution_id: string | null;
+    link_tier: string | null;
+    link_platform: string | null;
+    link_artifact_id: string | null;
+    link_artifact_digest: string | null;
+    link_compatibility: unknown;
+    artifact_account_id: string | null;
+}>;
+
+function parseRawJsonIfString(value: unknown): unknown {
+    if (typeof value !== "string") return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return value;
+    }
+}
+
+function createBrowserArtifactFrameLru(maxEntries: number, maxBytes: number) {
+    const entries = new Map<string, CachedPlainBrowserArtifactFrame>();
+    let totalBytes = 0;
+    return {
+        get(key: string): CachedPlainBrowserArtifactFrame | null {
+            const entry = entries.get(key);
+            if (!entry) return null;
+            entries.delete(key);
+            entries.set(key, entry);
+            return entry;
+        },
+        set(key: string, entry: CachedPlainBrowserArtifactFrame): void {
+            if (entry.byteLength > maxBytes) return;
+            const existing = entries.get(key);
+            if (existing) {
+                totalBytes -= existing.byteLength;
+                entries.delete(key);
+            }
+            while (
+                entries.size >= maxEntries
+                || (totalBytes + entry.byteLength > maxBytes && entries.size > 0)
+            ) {
+                const oldestKey = entries.keys().next().value;
+                if (oldestKey === undefined) break;
+                const oldest = entries.get(oldestKey)!;
+                entries.delete(oldestKey);
+                totalBytes -= oldest.byteLength;
+            }
+            entries.set(key, entry);
+            totalBytes += entry.byteLength;
+        },
+    };
+}
+
+type StoredReleaseFactsRow = Readonly<{
     pluginId: string;
     version: string;
     archiveDigestSha256: string;
@@ -150,6 +255,8 @@ type StoredReleaseRow = Readonly<{
     uiSlots: unknown;
     packageAssetArchive: unknown | null;
 }>;
+
+type StoredReleaseRow = StoredReleaseFactsRow & Readonly<{ id: string; accountId: string }>;
 
 type StoredUiArtifactLinkRow = Readonly<{
     contributionId: string;
@@ -193,6 +300,7 @@ type StoredIntentRow = Readonly<{
     pluginId: string;
     desiredVersion: string | null;
     enabled: boolean;
+    projectScope: unknown;
     offlineUiHosting: string;
     writableCollections: unknown;
     releaseLessDeclaration: unknown;
@@ -263,7 +371,7 @@ function toPrismaJson(value: unknown): Prisma.InputJsonValue {
     return JSON.parse(serialized) as Prisma.InputJsonValue;
 }
 
-function releaseFactsFromRow(row: StoredReleaseRow): PluginReleaseFactsV1 {
+function releaseFactsFromRow(row: StoredReleaseFactsRow): PluginReleaseFactsV1 {
     const manifest = readStoredPluginManifestV2(row.normalizedManifest, row.pluginId);
     const digest = PluginUiArtifactDigestV1Schema.safeParse(row.archiveDigestSha256);
     if (!manifest || manifest.version !== row.version || !digest.success
@@ -293,6 +401,7 @@ function intentFromRow(row: Omit<StoredIntentRow, "releaseLessDeclaration">) {
         pluginId: row.pluginId,
         desiredVersion: row.desiredVersion,
         enabled: row.enabled,
+        ...(row.projectScope == null ? {} : { projectScope: row.projectScope }),
         offlineUiHosting: row.offlineUiHosting,
         writableCollections: row.writableCollections,
         revision: row.revision.toString(),
@@ -301,8 +410,8 @@ function intentFromRow(row: Omit<StoredIntentRow, "releaseLessDeclaration">) {
 
 /**
  * The release normalizer orders collection refs by this same qualified key.
- * Availability uses it only to compare its selected release with the requested
- * writer set; Data remains the sole validator and readiness owner.
+ * Availability compares requested writers with the selected release or the
+ * existing claim. Data owns contract validation and readiness.
  */
 function collectionContractsEqual(
     left: readonly Readonly<{
@@ -359,24 +468,22 @@ async function retainSelectedPluginReleaseArchivesTx(input: Readonly<{
         ...release.uiArtifacts.map((link) => link.artifactId),
     ]).filter((artifactId): artifactId is string => artifactId !== null);
     if (artifactIdsToPrune.length === 0) return;
-    const [account, artifacts] = await Promise.all([
-        input.tx.account.findUnique({
-            where: { id: input.accountId },
-            select: {
-                encryptionMode: true,
-                publicKey: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        }),
-        input.tx.artifact.findMany({
-            where: {
-                accountId: input.accountId,
-                id: { in: artifactIdsToPrune },
-            },
-            select: { id: true, dataEncryptionKey: true },
-        }),
-    ]);
+    const account = await input.tx.account.findUnique({
+        where: { id: input.accountId },
+        select: {
+            encryptionMode: true,
+            publicKey: true,
+            contentPublicKey: true,
+            contentPublicKeySig: true,
+        },
+    });
+    const artifacts = await input.tx.artifact.findMany({
+        where: {
+            accountId: input.accountId,
+            id: { in: artifactIdsToPrune },
+        },
+        select: { id: true, dataEncryptionKey: true },
+    });
     const currentness = account
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;
@@ -454,12 +561,13 @@ async function materializeReleaseCollectionContractsTx(
     facts: PluginReleaseFactsV1,
 ): Promise<void> {
     try {
-        const materialized = await materializePluginCollectionContractsFromManifestTx({
+        const materialized = await materializePluginCollectionContractsTx({
             tx,
-            manifest: facts.normalizedManifest,
+            pluginId: facts.ref.pluginId,
+            contributions: facts.normalizedManifest.contributes.accountCollections,
         });
         if (
-            createCanonicalJsonSigningInput(materialized)
+            createCanonicalJsonSigningInput(materialized.map(({ ref }) => ref))
             !== createCanonicalJsonSigningInput(facts.collectionContracts)
         ) {
             throw new PluginAvailabilityOperationError(
@@ -477,15 +585,72 @@ async function materializeReleaseCollectionContractsTx(
     }
 }
 
-const INTENT_ROW_SELECT = {
+const INTENT_METADATA_SELECT = {
     pluginId: true,
     desiredVersion: true,
     enabled: true,
+    projectScope: true,
     offlineUiHosting: true,
     writableCollections: true,
-    releaseLessDeclaration: true,
     revision: true,
 } as const;
+
+const INTENT_ROW_SELECT = { ...INTENT_METADATA_SELECT, releaseLessDeclaration: true } as const;
+
+type SqliteClaimBatch = Readonly<{
+    declarationWrites: PluginDeclarationWrite[];
+    changedPluginIds: string[];
+    fencedAccountIds: Set<string>;
+    prepareContracts: ReturnType<typeof createSqliteCollectionWriterContractPreparer>;
+    readAudience(pluginId: string): Promise<readonly string[]>;
+    readCleanupCandidates(): Promise<{
+        staged: ReadonlySet<string>;
+        archives: ReadonlySet<string>;
+    }>;
+}>;
+
+function createSqliteClaimBatch(tx: Tx, accountId: string, pluginIds: readonly string[]): SqliteClaimBatch {
+    // All admitted claim IDs are distinct. A claim can promote or retire its
+    // own stages and archives, but cannot create them for another claim.
+    const readCleanupCandidates = async () => {
+        const staged = new Set<string>();
+        const archives = new Set<string>();
+        for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const stageRows = await readStagedCollectionPreparationPluginIdsTx({ tx, accountId, pluginIds: values });
+            for (const row of stageRows) staged.add(row.pluginId);
+            const releaseRows = await tx.accountPluginRelease.findMany({
+                where: {
+                    accountId, pluginId: { in: [...values] },
+                    OR: [{ packageAssetArtifactId: { not: null } }, { uiArtifacts: { some: {} } }],
+                },
+                select: { pluginId: true },
+                distinct: ["pluginId"],
+            });
+            for (const row of releaseRows) archives.add(row.pluginId);
+        }
+        return { staged, archives };
+    };
+    let cleanup: ReturnType<typeof readCleanupCandidates> | undefined;
+    const readAudiences = async () => {
+        const audiences = new Map<string, string[]>();
+        for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await readCollectionSharingAudiencesInTx(tx, { accountId, pluginId: { in: [...values] } });
+            for (const [pluginId, audience] of rows) audiences.set(pluginId, audience);
+        }
+        return audiences;
+    };
+    let audiences: ReturnType<typeof readAudiences> | undefined;
+    return {
+        declarationWrites: [],
+        changedPluginIds: [],
+        fencedAccountIds: new Set(),
+        prepareContracts: createSqliteCollectionWriterContractPreparer(tx, accountId),
+        async readAudience(pluginId) {
+            return (await (audiences ??= readAudiences())).get(pluginId) ?? [];
+        },
+        readCleanupCandidates: () => cleanup ??= readCleanupCandidates(),
+    };
+}
 
 /**
  * The one intent transition body shared by the present-user release
@@ -499,20 +664,25 @@ async function transitionIntentTx(input: Readonly<{
     accountId: string;
     pluginId: string;
     current: StoredIntentRow | null;
+    sqliteBatch?: SqliteClaimBatch;
+    declarationWrites?: PluginDeclarationWrite[];
+    materialized?: readonly MaterializedPluginCollectionContract[];
     next: Readonly<{
         desiredVersion: string | null;
         enabled: boolean;
+        projectScope?: PluginAvailabilityIntentSetActionOutputV1['intent']['projectScope'] | null;
         offlineUiHosting: "disabled" | "enabled";
         writableCollections: readonly PluginCollectionContractRefV1[];
-        /** Only a release-less intent carries a claimed declaration. */
         releaseLessDeclaration: ReleaseLessDeclarationV1 | null;
+        declarationChange?: PluginDeclarationChange;
     }>;
 }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
-    const { tx, accountId, pluginId, current, next } = input;
+    const { tx, accountId, pluginId, current, next, sqliteBatch, materialized } = input;
     if (next.desiredVersion !== null && next.releaseLessDeclaration !== null) {
         throw new TypeError("A selected release cannot carry a release-less declaration");
     }
-    await promotePluginCollectionCandidatePreparationInTx({
+    const cleanup = await sqliteBatch?.readCleanupCandidates();
+    const promotion = await promotePluginCollectionCandidatePreparationInTx({
         tx,
         accountId,
         pluginId,
@@ -520,57 +690,69 @@ async function transitionIntentTx(input: Readonly<{
         targetReleaseVersion: next.desiredVersion,
         targetReleaseLessDeclaration: next.releaseLessDeclaration,
         targetContracts: next.writableCollections,
+        materialized,
     });
-    const prepared = await preparePluginCollectionWritableContractsTx({
-        tx,
-        accountId,
-        pluginId,
-        contracts: next.writableCollections,
-    });
+    const resolvedContracts = promotion?.contracts ?? materialized;
+    const prepared = sqliteBatch
+        ? await sqliteBatch.prepareContracts(pluginId, next.writableCollections, resolvedContracts, promotion?.promoted === true)
+        : await preparePluginCollectionWritableContractsTx({
+            tx, accountId, pluginId, contracts: next.writableCollections, materialized: resolvedContracts,
+        });
     // Any successful intent transition retires residual candidate outputs.
     // Promotion removed its exact source stages above; this broad lifecycle
     // cleanup covers cancelled/replaced and no-row bindings without making
     // stages an activation owner.
-    await retirePluginCollectionCandidatePreparationStagesTx({ tx, accountId, pluginId });
+    if (!cleanup || cleanup.staged.has(pluginId)) {
+        await retirePluginCollectionCandidatePreparationStagesTx({ tx, accountId, pluginId });
+    }
+    const keepsDeclaration = current?.desiredVersion === null && next.desiredVersion === null;
+    const releaseLessDeclarationText = next.declarationChange?.referenceText ?? (keepsDeclaration ? undefined : null);
+    const clearsSplitDeclaration = releaseLessDeclarationText === null && isSplitReleaseLessDeclaration(current?.releaseLessDeclaration);
+    const persistDeclaration = async () => {
+        if (!next.declarationChange && !clearsSplitDeclaration) return;
+        const write = { pluginId, change: next.declarationChange, clear: clearsSplitDeclaration };
+        const declarationWrites = input.declarationWrites ?? sqliteBatch?.declarationWrites;
+        if (declarationWrites) declarationWrites.push(write);
+        else await applyPluginDeclarationWritesTx(tx, accountId, [write]);
+    };
     const data = {
         desiredVersion: next.desiredVersion,
         enabled: next.enabled,
         offlineUiHosting: next.offlineUiHosting,
         writableCollections: toPrismaJson(prepared.contracts),
-        releaseLessDeclaration: next.releaseLessDeclaration === null
-            ? getActivePrismaRuntime().DbNull
-            : toPrismaJson(next.releaseLessDeclaration),
     };
+    const projectScope = next.projectScope === undefined
+        ? (current ? intentFromRow(current).projectScope : undefined)
+        : (next.projectScope ?? undefined);
     if (!current) {
         const created = await tx.accountPluginIntent.create({
-            data: { accountId, pluginId, ...data, revision: BigInt(0) },
-            select: INTENT_ROW_SELECT,
+            data: { accountId, pluginId, ...data, revision: BigInt(0),
+                projectScope: projectScope === undefined ? getActivePrismaRuntime().DbNull : toPrismaJson(projectScope),
+                releaseLessDeclaration: releaseLessDeclarationText == null ? getActivePrismaRuntime().DbNull
+                    : JSON.parse(releaseLessDeclarationText) as Prisma.InputJsonValue },
+            select: INTENT_METADATA_SELECT,
         });
-        await retainSelectedPluginReleaseArchivesTx({
-            tx,
-            accountId,
-            pluginId,
-            selectedVersion: next.desiredVersion,
-            priorSelectedVersion: null,
-        });
-        await markAvailabilityChangedTx(tx, accountId, pluginId);
+        await persistDeclaration();
+        if (!cleanup || cleanup.archives.has(pluginId)) {
+            await retainSelectedPluginReleaseArchivesTx({
+                tx, accountId, pluginId, selectedVersion: next.desiredVersion, priorSelectedVersion: null,
+            });
+        }
+        if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+        else await markAvailabilityChangedTx(tx, accountId, pluginId);
         return { intent: intentFromRow(created) };
     }
-    const updated = await tx.accountPluginIntent.updateMany({
-        where: { accountId, pluginId, revision: current.revision },
-        data: { ...data, revision: { increment: BigInt(1) } },
+    const updated = await updateIntentRow(tx, {
+        accountId, pluginId, revision: current.revision, ...next,
+        projectScope,
+        writableCollections: prepared.contracts,
+        releaseLessDeclarationText,
     });
-    if (updated.count !== 1) {
+    if (updated !== 1) {
         throw new PluginAvailabilityOperationError("plugin_intent_revision_conflict");
     }
-    const stored = await tx.accountPluginIntent.findUnique({
-        where: { accountId_pluginId: { accountId, pluginId } },
-        select: INTENT_ROW_SELECT,
-    });
-    if (!stored) {
-        throw new PluginAvailabilityOperationError("plugin_intent_revision_conflict");
-    }
-    if (next.desiredVersion !== current.desiredVersion) {
+    await persistDeclaration();
+    if (next.desiredVersion !== current.desiredVersion && (!cleanup || cleanup.archives.has(pluginId))) {
         await retainSelectedPluginReleaseArchivesTx({
             tx,
             accountId,
@@ -579,8 +761,9 @@ async function transitionIntentTx(input: Readonly<{
             priorSelectedVersion: current.desiredVersion,
         });
     }
-    await markAvailabilityChangedTx(tx, accountId, pluginId);
-    return { intent: intentFromRow(stored) };
+    if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+    else await markAvailabilityChangedTx(tx, accountId, pluginId);
+    return { intent: intentFromRow({ ...current, ...data, projectScope, revision: current.revision + BigInt(1) }) };
 }
 
 /** Maps Data readiness and CAS races to the typed Availability contract. */
@@ -646,7 +829,9 @@ function packageAssetFactsFromRow(row: StoredReleaseRow): PluginReleaseFactsV1 {
 }
 
 function packageAssetLinkFromRow(
-    row: StoredPackageAssetLinkRow,
+    row: Omit<StoredPackageAssetLinkRow, "packageAssetArtifact"> & Readonly<{
+        packageAssetArtifact: Pick<StoredPackageAssetArtifactRow, "id" | "accountId"> | null;
+    }>,
     descriptor: PluginReleaseFactsV1["packageAssetArchive"],
 ): PluginAccountPluginPackageAssetLinkV1 | null {
     if (
@@ -676,7 +861,9 @@ function slotsEqual(
     );
 }
 
-function slotCoordinates(slot: PluginUiReleaseSlotV1) {
+type UiArtifactSlotCoordinates = Pick<PluginUiReleaseSlotV1, "contributionId" | "tier" | "platform">;
+
+function slotCoordinates(slot: UiArtifactSlotCoordinates) {
     return {
         contributionId: slot.contributionId,
         tier: slot.tier,
@@ -880,6 +1067,22 @@ function artifactEnvelopeByteLength(input: Readonly<{
         + input.dataEncryptionKey.byteLength;
 }
 
+const storedReleaseFactsSelect = {
+    pluginId: true,
+    version: true,
+    archiveDigestSha256: true,
+    normalizedManifest: true,
+    collectionContracts: true,
+    uiSlots: true,
+    packageAssetArchive: true,
+} as const satisfies Record<keyof StoredReleaseFactsRow, true>;
+
+const storedReleaseSelect = {
+    id: true,
+    accountId: true,
+    ...storedReleaseFactsSelect,
+} as const satisfies Record<keyof StoredReleaseRow, true>;
+
 async function resolveReleaseTx(
     tx: Tx,
     accountId: string,
@@ -893,24 +1096,14 @@ async function resolveReleaseTx(
                 version: ref.version,
             },
         },
-        select: {
-            id: true,
-            accountId: true,
-            pluginId: true,
-            version: true,
-            archiveDigestSha256: true,
-            normalizedManifest: true,
-            collectionContracts: true,
-            uiSlots: true,
-            packageAssetArchive: true,
-        },
+        select: storedReleaseSelect,
     });
 }
 
 async function resolveStoredSlotLinkTx(
     tx: Tx,
     releaseId: string,
-    slot: PluginUiReleaseSlotV1,
+    slot: UiArtifactSlotCoordinates,
 ): Promise<StoredUiArtifactLinkWithArtifactRow | null> {
     return await tx.accountPluginUiArtifact.findUnique({
         where: {
@@ -1098,90 +1291,98 @@ async function assertHostingCapacityTx(params: Readonly<{
             hostedArtifactPolicyError(params.kind, "limitExceeded"),
         );
     }
-    const [uiArtifacts, packageAssetReleases] = await Promise.all([
-        params.tx.accountPluginUiArtifact.findMany({
-            where: { release: { accountId: params.accountId } },
-            select: {
-                artifact: {
-                    select: {
-                        header: true,
-                        body: true,
-                        dataEncryptionKey: true,
-                    },
-                },
-            },
-        }),
-        params.tx.accountPluginRelease.findMany({
-            where: {
-                accountId: params.accountId,
-                packageAssetArtifactId: { not: null },
-            },
-            select: {
-                packageAssetArtifact: {
-                    select: {
-                        header: true,
-                        body: true,
-                        dataEncryptionKey: true,
-                    },
-                },
-            },
-        }),
-    ]);
-    const existing = [
-        ...uiArtifacts.map((link) => link.artifact),
-        ...packageAssetReleases.flatMap((release) => (
-            release.packageAssetArtifact ? [release.packageAssetArtifact] : []
-        )),
-    ];
-    const usedBytes = existing.reduce((total, artifact) => (
-        total
-        + artifact.header.byteLength
-        + artifact.body.byteLength
-        + artifact.dataEncryptionKey.byteLength
-    ), 0);
-    if (usedBytes + params.candidateBytes > params.capability.maxAccountBytes) {
+    const { sql, identifier, bytes } = storageSql();
+    const artifactBytes = sql.sql`${bytes("header")} + ${bytes("body")} + ${bytes("dataEncryptionKey")}`;
+    const release = identifier("AccountPluginRelease");
+    const artifact = identifier("Artifact");
+    const [capacity] = await params.tx.$queryRaw<Array<{ used_bytes: unknown }>>(sql.sql`
+        SELECT
+            COALESCE((
+                SELECT SUM(${artifactBytes})
+                FROM ${release} AS release_row
+                JOIN ${identifier("AccountPluginUiArtifact")} AS link
+                    ON link.${identifier("releaseId")} = release_row.${identifier("id")}
+                JOIN ${artifact} AS artifact_row ON artifact_row.${identifier("id")} = link.${identifier("artifactId")}
+                WHERE release_row.${identifier("accountId")} = ${params.accountId}
+            ), 0) + COALESCE((
+                SELECT SUM(${artifactBytes})
+                FROM ${release} AS release_row
+                JOIN ${artifact} AS artifact_row ON artifact_row.${identifier("id")} = release_row.${identifier("packageAssetArtifactId")}
+                WHERE release_row.${identifier("accountId")} = ${params.accountId}
+            ), 0) AS used_bytes
+    `);
+    if (BigInt(String(capacity.used_bytes)) + BigInt(params.candidateBytes) > BigInt(params.capability.maxAccountBytes)) {
         throw new PluginAvailabilityOperationError(
             hostedArtifactPolicyError(params.kind, "limitExceeded"),
         );
     }
 }
 
-type StoredMaterializationRow = Readonly<{
-    serverIdentityId: string;
-    machineId: string;
-    materializationId: string;
-    pluginId: string;
-    version: string;
-    sourceClass: string;
-    portableRelease: boolean;
-    archiveDigestSha256: string | null;
-    uiArtifacts: unknown;
-    enabled: boolean;
-    trustState: string;
-    observedAt: Date;
-}>;
+const INVENTORY_TRANSACTION_CLASS = "plugin-availability.inventory";
 
-function materializationInputFromRow(row: StoredMaterializationRow) {
-    return {
-        serverIdentityId: row.serverIdentityId,
-        machineId: row.machineId,
-        materializationId: row.materializationId,
-        pluginId: row.pluginId,
-        version: row.version,
-        sourceClass: row.sourceClass,
-        portableRelease: row.portableRelease,
-        ...(row.archiveDigestSha256 === null
-            ? {}
-            : { archiveDigestSha256: row.archiveDigestSha256 }),
-        uiArtifacts: row.uiArtifacts,
-        enabled: row.enabled,
-        trustState: row.trustState,
-        observedAt: row.observedAt.getTime(),
-    };
+function readInventoryStatement<T>(
+    statement: "account" | "machines" | "packed-installations" | "installations" | "releases",
+    read: () => Promise<T>,
+    count: (rows: T) => number,
+): Promise<T> {
+    return hasWebLatencyDriverStatements()
+        ? timeWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.${statement}`, read, undefined, undefined, rows => ({ rowCount: count(rows) }))
+        : read();
 }
 
-function materializationFromRow(row: StoredMaterializationRow) {
-    return PluginMachineMaterializationV1Schema.parse(materializationInputFromRow(row));
+// Transport identical JSONB slot sets once through the PostgreSQL driver. Every
+// Machine still has its exact scalar row, with the original database ordering.
+async function readPackedPostgresMaterializationRows(
+    tx: Tx,
+    accountId: string,
+    machineIds: readonly string[],
+): Promise<StoredMaterializationRow[]> {
+    const { sql, identifier } = storageSql();
+    const columns = Object.keys(storedMaterializationRowSelect);
+    const facts = columns.filter(field => field !== "uiArtifacts" && field !== "observedAt");
+    type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & { ordinal: number; observedAt: string };
+    const groups = await readInventoryStatement("packed-installations", () => tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(sql.sql`
+        SELECT m."uiArtifacts", json_agg(row_to_json(facts))::text AS facts
+        FROM (
+            SELECT ${sql.join(columns.map(field => identifier(field)))},
+                row_number() OVER (ORDER BY "pluginId", "materializationId") AS ordinal
+            FROM "PluginMachineMaterialization"
+            WHERE "accountId" = ${accountId} AND "machineId" = ANY(${machineIds})
+        ) AS m
+        CROSS JOIN LATERAL (
+            SELECT ${sql.join(facts.map(field => sql.sql`m.${identifier(field)}`))},
+                m.ordinal, m."observedAt" AT TIME ZONE 'UTC' AS "observedAt"
+        ) AS facts
+        GROUP BY m."uiArtifacts"
+    `), groups => groups.length);
+    const unpackStarted = hasWebLatencyDriverStatements() ? performance.now() : undefined;
+    const rows: StoredMaterializationRow[] = [];
+    for (const group of groups) {
+        const entries: RowFacts[] = JSON.parse(group.facts);
+        for (const { ordinal, observedAt, ...facts } of entries) {
+            rows[ordinal - 1] = { ...facts, uiArtifacts: group.uiArtifacts, observedAt: new Date(observedAt) };
+        }
+    }
+    if (unpackStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.unpack`,
+        performance.now() - unpackStarted, undefined, { rowCount: rows.length });
+    return rows;
+}
+
+/** Project the output of the authenticated report writer. Detect retained pre-slot rows by their old envelope. */
+function projectStoredMaterialization(row: StoredMaterializationRow): PluginMachineMaterializationV1 | null {
+    if (
+        (row.portableRelease && !PluginAvailabilityPortableReleaseSourceClassV1Schema.safeParse(row.sourceClass).success)
+        || !Array.isArray(row.uiArtifacts)
+        || row.uiArtifacts.some((artifact: unknown) => (
+            artifact === null || typeof artifact !== "object"
+            || !("artifactId" in artifact) || typeof artifact.artifactId !== "string"
+            || !("hostUiApiRange" in artifact) || typeof artifact.hostUiApiRange !== "string"
+        ))
+    ) {
+        return null;
+    }
+    // All other fields come from the validated replacement writer and typed database columns.
+    return materializationInputFromRow(row) as PluginMachineMaterializationV1;
 }
 
 function safeMaterializationFromRow(row: StoredMaterializationRow) {
@@ -1209,13 +1410,10 @@ function reconcileMaterializationReplacement(input: Readonly<{
     snapshot: PluginMachineMaterializationSnapshotV1;
     changedPluginIds: readonly string[];
 }> {
-    const current = normalizePluginMachineMaterializationSnapshotV1({
-        serverIdentityId: input.next.serverIdentityId,
-        machineId: input.next.machineId,
-        materializations: input.current,
-    });
+    // Stored rows came from a normalized report and carry the Home that
+    // accepted it. Compare that Home as a fact when the Machine reports again.
     const currentByMaterializationId = new Map(
-        current.materializations.map((row) => [row.materializationId, row]),
+        input.current.map((row) => [row.materializationId, row]),
     );
     const nextByMaterializationId = new Map(
         input.next.materializations.map((row) => [row.materializationId, row]),
@@ -1250,318 +1448,9 @@ function reconcileMaterializationReplacement(input: Readonly<{
         }
     }
     return {
-        snapshot: normalizePluginMachineMaterializationSnapshotV1({
-            ...input.next,
-            materializations: reconciledMaterializations,
-        }),
+        snapshot: { ...input.next, materializations: reconciledMaterializations },
         changedPluginIds: [...changedPluginIds].sort(comparePluginIds),
     };
-}
-
-/**
- * Availability keeps immutable release facts at the Account release owner.
- * A portable machine report becomes claimable only when its exact installed
- * coordinate and UI slots correspond to the immutable Account release.
- */
-async function hasExactAccountReleaseCorrespondenceTx(input: Readonly<{
-    tx: Tx;
-    accountId: string;
-    materialization: PluginMachineMaterializationV1;
-}>): Promise<boolean> {
-    if (!input.materialization.portableRelease) {
-        return false;
-    }
-    const release = await resolveReleaseTx(
-        input.tx,
-        input.accountId,
-        {
-            pluginId: input.materialization.pluginId,
-            version: input.materialization.version,
-        },
-    );
-    if (!release) return false;
-    try {
-        return isExactPluginMachineMaterializationReleaseCorrespondenceV1(
-            input.materialization,
-            releaseFactsFromRow(release),
-        );
-    } catch {
-        return false;
-    }
-}
-
-export type CurrentClaimablePluginMachineMaterialization =
-    | Readonly<{
-        kind: "current";
-        materialization: PluginMachineMaterializationV1;
-        /**
-         * Identity of the declaration this materialization executes: the
-         * portable release archive digest, or the claimed manifest digest of
-         * a release-less intent.
-         */
-        declarationDigestSha256: PluginUiArtifactDigestV1;
-    }>
-    | Readonly<{ kind: "notCurrent" }>;
-
-/**
- * A daemon-selected (bundled/development) materialization has no portable
- * release. It is claimable only while the Account intent is a release-less
- * claim whose declaration names this exact version; a present-user release
- * selection displaces the claim.
- */
-function releaseLessDeclarationDigestForMaterialization(
-    materialization: PluginMachineMaterializationV1,
-    intent: Readonly<{ desiredVersion: string | null; releaseLessDeclaration: unknown }> | null | undefined,
-): PluginUiArtifactDigestV1 | null {
-    if (materialization.portableRelease) return null;
-    const declaration = readCurrentReleaseLessDeclarationV1(intent, materialization.pluginId);
-    return declaration?.manifest.version === materialization.version
-        ? declaration.manifestDigestSha256
-        : null;
-}
-
-type ClaimableMachineRowV1 = Readonly<{
-    pluginMaterializationRevision: bigint | null;
-    operationProtocolCapabilities: unknown;
-    operationProtocolCapabilitiesRevision: number | null;
-    revokedAt: Date | null;
-    replacedByMachineId: string | null;
-}>;
-
-function isClaimableMachineRowV1(
-    machine: ClaimableMachineRowV1 | null,
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1,
-): machine is ClaimableMachineRowV1 {
-    return machine !== null
-        && machine.pluginMaterializationRevision !== null
-        && classifyMachineAvailabilityState(machine) === "available"
-        && (
-            requiredMachineOperationCapability === undefined
-            || (
-                typeof machine.operationProtocolCapabilitiesRevision === "number"
-                && machine.operationProtocolCapabilitiesRevision >= 1
-                && supportsMachineOperationProtocolCapabilityV1(
-                    machine.operationProtocolCapabilities,
-                    requiredMachineOperationCapability,
-                )
-            )
-        );
-}
-
-/**
- * Classifies every current materialization for one authenticated machine
- * installation with a fixed number of database queries. Consumers that select
- * work across materializations use this projection instead of re-running the
- * exact currentness reader once per candidate. A consumer of one plugin scopes
- * the database read before loading or parsing other plugins' declarations.
- */
-export async function resolveCurrentClaimablePluginMachineMaterializationsTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    serverIdentityId: string;
-    machineId: string;
-    machineInstallationId: string;
-    pluginId?: string;
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
-}>): Promise<readonly PluginMachineMaterializationV1[]> {
-    const machine = await params.tx.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: params.machineId,
-            installationId: params.machineInstallationId,
-        },
-        select: {
-            pluginMaterializationRevision: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-        },
-    });
-    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability)) return [];
-
-    const rows = await params.tx.pluginMachineMaterialization.findMany({
-        where: {
-            accountId: params.accountId,
-            serverIdentityId: params.serverIdentityId,
-            machineId: params.machineId,
-            ...(params.pluginId === undefined ? {} : { pluginId: params.pluginId }),
-            enabled: true,
-            trustState: "trusted",
-        },
-        select: {
-            serverIdentityId: true,
-            machineId: true,
-            materializationId: true,
-            pluginId: true,
-            version: true,
-            sourceClass: true,
-            portableRelease: true,
-            archiveDigestSha256: true,
-            uiArtifacts: true,
-            enabled: true,
-            trustState: true,
-            observedAt: true,
-        },
-    });
-    if (rows.length === 0) return [];
-
-    const portableRows = rows.filter((row) => row.portableRelease);
-    const nonPortablePluginIds = [...new Set(rows.flatMap((row) => (
-        row.portableRelease ? [] : [row.pluginId]
-    )))];
-    const intents = nonPortablePluginIds.length === 0
-        ? []
-        : await params.tx.accountPluginIntent.findMany({
-            where: { accountId: params.accountId, pluginId: { in: nonPortablePluginIds } },
-            select: { pluginId: true, desiredVersion: true, releaseLessDeclaration: true },
-        });
-    const intentsByPluginId = new Map(intents.map((intent) => [intent.pluginId, intent] as const));
-    const releases = portableRows.length === 0 ? [] : await params.tx.accountPluginRelease.findMany({
-        where: {
-            accountId: params.accountId,
-            OR: portableRows.map((row) => ({ pluginId: row.pluginId, version: row.version })),
-        },
-        select: {
-            id: true,
-            accountId: true,
-            pluginId: true,
-            version: true,
-            archiveDigestSha256: true,
-            normalizedManifest: true,
-            collectionContracts: true,
-            uiSlots: true,
-            packageAssetArchive: true,
-        },
-    });
-    const releasesByRef = new Map(
-        releases.map((release) => [`${release.pluginId}\0${release.version}`, release] as const),
-    );
-    return rows.flatMap((row) => {
-        try {
-            const materialization = materializationFromRow(row);
-            if (!materialization.portableRelease) {
-                return releaseLessDeclarationDigestForMaterialization(
-                    materialization,
-                    intentsByPluginId.get(materialization.pluginId),
-                ) === null ? [] : [materialization];
-            }
-            const release = releasesByRef.get(`${row.pluginId}\0${row.version}`);
-            return release
-                && isExactPluginMachineMaterializationReleaseCorrespondenceV1(
-                    materialization,
-                    releaseFactsFromRow(release),
-                )
-                ? [materialization]
-                : [];
-        } catch {
-            return [];
-        }
-    });
-}
-
-/**
- * Revalidates the machine installation and its exact current Availability row
- * within the caller's transaction. Consumers use this for admission only;
- * this owner deliberately does not choose an execution source or target.
- */
-export async function resolveCurrentClaimablePluginMachineMaterializationTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    serverIdentityId: string;
-    machineId: string;
-    machineInstallationId: string;
-    materializationId: string;
-    pluginId: string;
-    version: string;
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
-}>): Promise<CurrentClaimablePluginMachineMaterialization> {
-    const machine = await params.tx.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: params.machineId,
-            installationId: params.machineInstallationId,
-        },
-        select: {
-            pluginMaterializationRevision: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-        },
-    });
-    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability)) {
-        return { kind: "notCurrent" };
-    }
-
-    const row = await params.tx.pluginMachineMaterialization.findFirst({
-        where: {
-            accountId: params.accountId,
-            serverIdentityId: params.serverIdentityId,
-            machineId: params.machineId,
-            materializationId: params.materializationId,
-            pluginId: params.pluginId,
-            version: params.version,
-        },
-        select: {
-            serverIdentityId: true,
-            machineId: true,
-            materializationId: true,
-            pluginId: true,
-            version: true,
-            sourceClass: true,
-            portableRelease: true,
-            archiveDigestSha256: true,
-            uiArtifacts: true,
-                    enabled: true,
-            trustState: true,
-            observedAt: true,
-        },
-    });
-    if (!row) return { kind: "notCurrent" };
-
-    let materialization: PluginMachineMaterializationV1;
-    try {
-        materialization = materializationFromRow(row);
-    } catch {
-        return { kind: "notCurrent" };
-    }
-    if (!materialization.enabled || materialization.trustState !== "trusted") {
-        return { kind: "notCurrent" };
-    }
-    if (!materialization.portableRelease) {
-        const intent = await params.tx.accountPluginIntent.findUnique({
-            where: {
-                accountId_pluginId: {
-                    accountId: params.accountId,
-                    pluginId: materialization.pluginId,
-                },
-            },
-            select: { desiredVersion: true, releaseLessDeclaration: true },
-        });
-        const declarationDigestSha256 = releaseLessDeclarationDigestForMaterialization(
-            materialization,
-            intent,
-        );
-        return declarationDigestSha256 === null
-            ? { kind: "notCurrent" }
-            : { kind: "current", materialization, declarationDigestSha256 };
-    }
-    if (
-        materialization.archiveDigestSha256 !== undefined
-        && await hasExactAccountReleaseCorrespondenceTx({
-            tx: params.tx,
-            accountId: params.accountId,
-            materialization,
-        })
-    ) {
-        return {
-            kind: "current",
-            materialization,
-            declarationDigestSha256: materialization.archiveDigestSha256,
-        };
-    }
-    return { kind: "notCurrent" };
 }
 
 export type PluginAvailabilityOperations = Readonly<{
@@ -1597,7 +1486,15 @@ export type PluginAvailabilityOperations = Readonly<{
     claimCollectionWriters(input: Readonly<{
         accountId: string;
         input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
+    claimCollectionWritersBatch(input: Readonly<{
+        accountId: string;
+        input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
+    }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1>;
     publishUiArtifact(input: Readonly<{
         accountId: string;
         input: unknown;
@@ -1636,6 +1533,9 @@ export type PluginAvailabilityOperations = Readonly<{
     }>): Promise<PluginAvailabilityUiArtifactRemoveActionOutputV1>;
 }>;
 
+/** Manifest-carrying writer claims in flight in this process (see claimCollectionWriters). */
+let manifestClaimsInFlight = 0;
+
 export function createPluginAvailabilityOperations(options: Readonly<{
     resolveHostingCapability?: () => Awaitable<PluginUiArtifactHostingCapabilityV1>;
     resolveServerIdentityId?: () => Promise<string>;
@@ -1649,33 +1549,41 @@ export function createPluginAvailabilityOperations(options: Readonly<{
     );
     const resolveServerIdentityId =
         options.resolveServerIdentityId ?? getOrCreateServerIdentityId;
+    // Content-addressed LRU keyed strictly by immutable (accountArtifactId, artifactDigest).
+    // No time TTL: every readBrowserArtifactFrame still executes the live metadata-only
+    // inReadSnapshot check first so revocation/removal/mode-change takes effect immediately.
+    const browserArtifactFrameCache = createBrowserArtifactFrameLru(
+        BROWSER_ARTIFACT_FRAME_CACHE_MAX_ENTRIES,
+        BROWSER_ARTIFACT_FRAME_CACHE_MAX_BYTES,
+    );
 
     async function readRelease(params: Readonly<{
         accountId: string;
         input: unknown;
     }>): Promise<PluginAvailabilityReleaseReadActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityReleaseReadActionInputV1Schema, params.input);
+        const { sql, identifier } = storageSql();
         return await inReadSnapshot(async (tx) => {
-            // The target coordinate and cursor share one committed snapshot;
-            // selection intent has no role in this immutable release read.
-            const [account, release] = await Promise.all([
-                tx.account.findUnique({
-                    where: { id: params.accountId },
-                    select: { seq: true },
-                }),
-                resolveReleaseTx(tx, params.accountId, input.release),
-            ]);
-            if (!account) {
-                throw new PluginAvailabilityOperationError("plugin_account_not_found");
-            }
-            if (!release) {
-                throw new PluginAvailabilityOperationError("plugin_release_not_found");
-            }
-            return PluginAvailabilityReleaseReadActionOutputV1Schema.parse({
-                availabilityCursor: account.seq,
-                facts: releaseFactsFromRow(release),
-            });
-        });
+            // One committed statement gives both the cursor and the optional release.
+            const [row] = await tx.$queryRaw<Array<
+                { availability_cursor: bigint | number } & (StoredReleaseRow | { id: null })
+            >>(sql.sql`
+                SELECT account_row.seq AS availability_cursor,
+                    ${sql.join(Object.keys(storedReleaseSelect).map(field => sql.sql`release_row.${identifier(field)}`))}
+                FROM ${identifier("Account")} AS account_row
+                LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
+                    ON release_row.${identifier("accountId")} = account_row.id
+                   AND release_row.${identifier("pluginId")} = ${input.release.pluginId}
+                   AND release_row.version = ${input.release.version}
+                WHERE account_row.id = ${params.accountId}
+            `);
+            if (!row) throw new PluginAvailabilityOperationError("plugin_account_not_found");
+            if (row.id === null) throw new PluginAvailabilityOperationError("plugin_release_not_found");
+            return {
+                availabilityCursor: Number(row.availability_cursor),
+                facts: releaseFactsFromRow(row),
+            };
+        }, { singleStatementRead: true });
     }
 
     async function publishRelease(params: Readonly<{
@@ -1689,12 +1597,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             await materializeReleaseCollectionContractsTx(tx, facts);
             const existing = await resolveReleaseTx(tx, params.accountId, facts.ref);
             if (existing) {
-                if (!pluginReleaseFactsEqualV1(releaseFactsFromRow(existing), facts)) {
+                const stored = releaseFactsFromRow(existing);
+                const uiSlots = mergePluginReleaseUiSlotsV1(stored, facts);
+                if (!uiSlots) {
                     throw new PluginAvailabilityOperationError(
                         "plugin_release_content_conflict",
                     );
                 }
-                return { facts, outcome: "rejoined" };
+                if (uiSlots.some((slot, index) => slot !== stored.uiSlots[index])) {
+                    await tx.accountPluginRelease.update({
+                        where: { id: existing.id },
+                        data: { uiSlots: toPrismaJson(uiSlots) },
+                    });
+                    await markAvailabilityChangedTx(tx, params.accountId, facts.ref.pluginId);
+                }
+                return { facts: snapshotPluginReleaseFactsV1({ ...facts, uiSlots }), outcome: "rejoined" };
             }
 
             await tx.accountPluginRelease.create({
@@ -1717,33 +1634,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             return await inTx(publish);
         } catch (error) {
             if (!isPrismaErrorCode(error, "P2002")) throw error;
-            const existing = await db.accountPluginRelease.findUnique({
-                where: {
-                    accountId_pluginId_version: {
-                        accountId: params.accountId,
-                        pluginId: facts.ref.pluginId,
-                        version: facts.ref.version,
-                    },
-                },
-                select: {
-                    id: true,
-                    accountId: true,
-                    pluginId: true,
-                    version: true,
-                    archiveDigestSha256: true,
-                    normalizedManifest: true,
-                    collectionContracts: true,
-                    uiSlots: true,
-                    packageAssetArchive: true,
-                },
-            });
-            if (!existing) throw error;
-            if (!pluginReleaseFactsEqualV1(releaseFactsFromRow(existing), facts)) {
-                throw new PluginAvailabilityOperationError(
-                    "plugin_release_content_conflict",
-                );
-            }
-            return { facts, outcome: "rejoined" };
+            // The concurrent first publication won; rejoin it through the one decision.
+            return await inTx(publish);
         }
     }
 
@@ -1766,7 +1658,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
 
-        return await inTx(async (tx) => {
+        const result = await inTx(async (tx) => {
             const readRevision = async () => {
                 const machine = await tx.machine.findFirst({
                     where: {
@@ -1913,109 +1805,111 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 ...replacement.changedPluginIds,
                 ...unreadablePluginIds,
             ]);
-            for (const pluginId of [...changedPluginIds].sort(comparePluginIds)) {
-                await markAvailabilityChangedTx(tx, params.accountId, pluginId);
+            const orderedChanges = [...changedPluginIds].sort(comparePluginIds);
+            if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
+                await yieldToEventLoop();
+                markSqlitePluginAvailabilityChanges(tx, params.accountId, orderedChanges.map(availabilityChangeHint));
+            } else {
+                for (const pluginId of orderedChanges) await markAvailabilityChangedTx(tx, params.accountId, pluginId);
             }
             return { revision: nextRevision, outcome: "replaced" };
         });
+        if (result.outcome === 'replaced') emitHostedPresetWake({ kind: 'machine', machineId: params.publisherMachineId });
+        return result;
     }
 
     async function readMaterializations(params: Readonly<{
         accountId: string;
         input: unknown;
     }>): Promise<PluginAvailabilityMaterializationsReadActionOutputV1> {
-        parseOperationInput(PluginAvailabilityMaterializationsReadActionInputV1Schema, params.input);
+        const input = parseOperationInput(PluginAvailabilityMaterializationsReadActionInputV1Schema, params.input);
+        const coordinate = ({ pluginId, version }: Pick<PluginMachineMaterializationV1, 'pluginId' | 'version'>) => `${pluginId}\0${version}`;
+        // A reader naming its plugins gets only their rows: Session start needs a few
+        // supplying plugins, not every installation on every Account Machine.
+        const pluginFilter = input.pluginIds ? { pluginId: { in: [...input.pluginIds] } } : {};
         const serverIdentityId = await resolveServerIdentityId();
         // The cursor fences the whole UI projection, so it and its inventory
         // must come from one committed snapshot.
-        const { availabilityCursor, machines, releaseRows } = await inReadSnapshot(async (tx) => {
-            const [account, machines] = await Promise.all([
-                tx.account.findUnique({
-                    where: { id: params.accountId },
-                    select: { seq: true },
-                }),
-                tx.machine.findMany({
-                    // Only machines the claim path would accept (`isClaimableMachineRowV1`):
-                    // a revoked or replaced machine's retained rows are not current availability.
-                    where: {
-                        accountId: params.accountId,
-                        pluginMaterializationRevision: { not: null },
-                        revokedAt: null,
-                        replacedByMachineId: null,
-                    },
-                    select: {
-                        id: true,
-                        pluginMaterializationRevision: true,
-                        pluginMaterializations: {
-                            select: {
-                                serverIdentityId: true,
-                                machineId: true,
-                                materializationId: true,
-                                pluginId: true,
-                                version: true,
-                                sourceClass: true,
-                                portableRelease: true,
-                                archiveDigestSha256: true,
-                                uiArtifacts: true,
-                                enabled: true,
-                                trustState: true,
-                                observedAt: true,
-                            },
-                            orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
-                        },
-                    },
-                    orderBy: { id: "asc" },
-                }),
-            ]);
+        const { availabilityCursor, machines, releaseRows } = await withWebLatencyDriverStatements(() => inReadSnapshot(async (tx) => {
+            const account = await readInventoryStatement("account", () => tx.account.findUnique({
+                where: { id: params.accountId },
+                select: { seq: true },
+            }), account => account ? 1 : 0);
             if (!account) {
                 throw new PluginAvailabilityOperationError("plugin_account_not_found");
             }
-            const portableRows = machines.flatMap(machine => machine.pluginMaterializations)
-                .filter(row => row.portableRelease);
-            const coordinates = new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, {
+            const currentMachines = await readInventoryStatement("machines", () => tx.machine.findMany({
+                // Only machines the claim path would accept (`isClaimableMachineRowV1`).
+                where: {
+                    accountId: params.accountId,
+                    pluginMaterializationRevision: { not: null },
+                    revokedAt: null,
+                    replacedByMachineId: null,
+                },
+                select: { id: true },
+                orderBy: { id: "asc" },
+            }), machines => machines.length);
+            // Every admitted Machine belongs to this Account. Bind it once so
+            // PostgreSQL can use the Account/plugin order of the existing index.
+            const machineIds = currentMachines.map(machine => machine.id);
+            let materializationRows: readonly StoredMaterializationRow[] = [];
+            if (machineIds.length > 0) {
+                materializationRows = !input.pluginIds && getDbProviderFromEnv(process.env, "postgres") === "postgres"
+                    ? await readPackedPostgresMaterializationRows(tx, params.accountId, machineIds)
+                    : await readInventoryStatement("installations", () => tx.pluginMachineMaterialization.findMany({
+                        where: { accountId: params.accountId, machineId: { in: machineIds }, ...pluginFilter },
+                        select: storedMaterializationRowSelect,
+                        orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
+                    }), rows => rows.length);
+            }
+            const groupStarted = hasWebLatencyDriverStatements() ? performance.now() : undefined;
+            const materializationsByMachine = new Map<string, StoredMaterializationRow[]>(currentMachines.map(({ id }) => [id, []]));
+            for (const row of materializationRows) materializationsByMachine.get(row.machineId)!.push(row);
+            const machines = currentMachines.map(({ id }) => ({ id, pluginMaterializations: materializationsByMachine.get(id)! }));
+            const portableRows = materializationRows.filter(row => row.portableRelease);
+            const coordinates = new Map(portableRows.map(row => [coordinate(row), {
                 pluginId: row.pluginId, version: row.version,
             }]));
-            const releaseRows = coordinates.size === 0 ? [] : await tx.accountPluginRelease.findMany({
+            if (groupStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.group`,
+                performance.now() - groupStarted, undefined, { rowCount: materializationRows.length });
+            const releaseRows = coordinates.size === 0 ? [] : await readInventoryStatement("releases", () => tx.accountPluginRelease.findMany({
                 where: { accountId: params.accountId, OR: [...coordinates.values()] },
-                select: {
-                    id: true, accountId: true, pluginId: true, version: true,
-                    archiveDigestSha256: true, normalizedManifest: true, collectionContracts: true,
-                    uiSlots: true, packageAssetArchive: true,
-                },
-            });
+                select: storedReleaseFactsSelect,
+            }), releases => releases.length);
             return { availabilityCursor: account.seq, machines, releaseRows };
-        });
+        }, { transactionClass: INVENTORY_TRANSACTION_CLASS }));
+        const admissionStarted = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? performance.now() : undefined;
         const unreadableMachines: Array<Readonly<{
             machineId: string;
             materializationCount: number;
             pluginIds: readonly string[];
         }>> = [];
         const snapshots = machines.flatMap((machine) => {
-            const parsedRows = machine.pluginMaterializations.map((row) => ({
-                row,
-                parsed: safeMaterializationFromRow(row),
-            }));
-            const unreadableRows = parsedRows.filter((entry) => !entry.parsed.success);
+            // A retained complete snapshot can have been reported by a prior Home.
+            const reportedServerIdentityId = machine.pluginMaterializations[0]?.serverIdentityId ?? serverIdentityId;
+            const materializations: PluginMachineMaterializationV1[] = [];
+            const unreadableRows: StoredMaterializationRow[] = [];
+            for (const row of machine.pluginMaterializations) {
+                const projected = projectStoredMaterialization(row);
+                if (projected === null || row.serverIdentityId !== reportedServerIdentityId) unreadableRows.push(row);
+                else materializations.push(projected);
+            }
             if (unreadableRows.length > 0) {
                 unreadableMachines.push({
                     machineId: machine.id,
                     materializationCount: unreadableRows.length,
-                    pluginIds: [...new Set(unreadableRows.map((entry) => entry.row.pluginId))]
+                    pluginIds: [...new Set(unreadableRows.map((row) => row.pluginId))]
                         .sort(comparePluginIds),
                 });
                 // A partial machine body is not an exact removal observation.
                 // Retain that machine's prior accepted body on clients instead.
                 return [];
             }
-            const materializations = parsedRows.flatMap((entry) => (
-                entry.parsed.success ? [entry.parsed.data] : []
-            ));
-            if (materializations.length === 0 && unreadableRows.length > 0) return [];
-            return [PluginMachineMaterializationSnapshotV1Schema.parse({
-                serverIdentityId: materializations[0]?.serverIdentityId ?? serverIdentityId,
+            return [{
+                serverIdentityId: reportedServerIdentityId,
                 machineId: machine.id,
                 materializations,
-            })];
+            }];
         });
         if (unreadableMachines.length > 0) {
             warn({
@@ -2023,10 +1917,27 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 unreadableMachines,
             }, "Unreadable refreshable plugin materializations were omitted from Account availability");
         }
-        const materializations = snapshots.flatMap(snapshot => snapshot.materializations);
-        const releases = releaseRows.map(releaseFactsFromRow).filter(release => materializations.some(
-            materialization => isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, release),
-        ));
+        const portableMaterializationsByCoordinate = new Map<string, PluginMachineMaterializationV1[]>();
+        let materializationCount = 0;
+        for (const snapshot of snapshots) {
+            materializationCount += snapshot.materializations.length;
+            for (const row of snapshot.materializations) {
+                if (!row.portableRelease) continue;
+                const key = coordinate(row);
+                const rows = portableMaterializationsByCoordinate.get(key);
+                if (rows) rows.push(row);
+                else portableMaterializationsByCoordinate.set(key, [row]);
+            }
+        }
+        const releases = releaseRows.flatMap(row => {
+            const candidates = portableMaterializationsByCoordinate.get(coordinate(row));
+            if (!candidates) return [];
+            const release = releaseFactsFromRow(row);
+            return candidates.some(candidate => isExactPluginMachineMaterializationReleaseCorrespondenceV1(candidate, release))
+                ? [release] : [];
+        });
+        if (admissionStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.admit`,
+            performance.now() - admissionStarted, undefined, { rowCount: materializationCount });
         return { availabilityCursor, snapshots, releases, inventoryComplete: unreadableMachines.length === 0 };
     }
 
@@ -2035,55 +1946,14 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: unknown;
     }>): Promise<PluginAvailabilityIntentsListActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityIntentsListActionInputV1Schema, params.input);
-        const discovery = await inReadSnapshot(async (tx) => {
-            const [account, rows] = await Promise.all([
-                tx.account.findUnique({
-                    where: { id: params.accountId },
-                    select: { seq: true },
-                }),
-                // Release-less claims are intents too: their Collection writer
-                // pointers must be discoverable without a machine hint.
-                tx.accountPluginIntent.findMany({
-                    where: { accountId: params.accountId,
-                        ...(input.cursor ? { pluginId: { gt: input.cursor } } : {}),
-                    },
-                    select: { pluginId: true },
-                    orderBy: { pluginId: "asc" },
-                    take: PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1,
-                }),
-            ]);
-            if (!account) {
-                throw new PluginAvailabilityOperationError("plugin_account_not_found");
-            }
-            const candidates = [...new Set([
-                ...rows.map((row) => row.pluginId),
-                ...(input.knownPluginIds ?? []).filter(pluginId => !input.cursor || pluginId > input.cursor),
-            ])].sort(comparePluginIds);
-            const readPluginIds = candidates.slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE);
-            const pageIds = new Set(readPluginIds);
-            return {
-                availabilityCursor: account.seq,
-                pluginIds: rows.map(row => row.pluginId).filter(pluginId => pageIds.has(pluginId)),
-                readPluginIds,
-                ...(candidates.length > readPluginIds.length
-                    ? { nextCursor: readPluginIds.at(-1)! } : {}),
-            };
+        const { results, readPluginIds, ...page } = await readIntentBatch({
+            accountId: params.accountId, selection: { kind: "list", input },
         });
-        // The caller supplies materialized and previously observed identities.
-        // Keep release/link/hosting decisions at the exact read owner rather
-        // than building a second projection for Account bootstrap.
-        const { readPluginIds: pluginIds, ...page } = discovery;
-        const results = await Promise.allSettled(pluginIds.map(async (pluginId) => ({
-            pluginId,
-            response: PluginAvailabilityIntentReadActionOutputV1Schema.parse(
-                await readIntent({ accountId: params.accountId, input: { pluginId } }),
-            ),
-        })));
-        return PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+        return {
             ...page,
             intentReads: results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []),
-            failedPluginIds: results.flatMap((result, index) => result.status === "rejected" ? [pluginIds[index]!] : []),
-        });
+            failedPluginIds: results.flatMap((result, index) => result.status === "rejected" ? [readPluginIds[index]!] : []),
+        };
     }
 
     async function readIntent(params: Readonly<{
@@ -2091,12 +1961,32 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: unknown;
     }>): Promise<PluginAvailabilityIntentReadActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityIntentReadActionInputV1Schema, params.input);
+        const batch = await readIntentBatch({ accountId: params.accountId, selection: { kind: "read", input } });
+        const result = batch.results[0]!;
+        if (result.status === "rejected") throw result.reason;
+        return result.value.response;
+    }
+
+    async function readIntentBatch(params: Readonly<{
+        accountId: string;
+        selection:
+            | Readonly<{ kind: "list"; input: z.infer<typeof PluginAvailabilityIntentsListActionInputV1Schema> }>
+            | Readonly<{ kind: "read"; input: z.infer<typeof PluginAvailabilityIntentReadActionInputV1Schema> }>;
+    }>) {
+        const input = params.selection.kind === "read" ? params.selection.input : undefined;
+        const list = params.selection.kind === "list" ? params.selection.input : undefined;
+        const omitDeclarations = input?.omitDeclarations === true || list?.omitDeclarations === true;
+        // Declarations are content-addressed: reads project digests from the
+        // body-free storage summary; only named digests read the stored bodies.
+        const bodyDigests = input?.declarationDigests;
         const [capability, current] = await Promise.all([
-            resolveHostingCapability(),
+            // A hosting failure still refuses each selected plugin without
+            // preventing an empty list or hiding the Account-not-found error.
+            Promise.allSettled([resolveHostingCapability()]),
             // The cursor fences the whole UI projection, so it and the selected
             // intent/release facts must come from one committed snapshot.
             inReadSnapshot(async (tx) => {
-                if (input.controller) {
+                if (input?.controller) {
                     try {
                         const homeId = await readCurrentServerIdentityId(process.env, tx);
                         if (!homeId || (input.homeId !== undefined && input.homeId !== homeId)) throw new Error('home_changed');
@@ -2105,40 +1995,33 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         throw new PluginAvailabilityOperationError('plugin_availability_invalid_request');
                     }
                 }
-                const [account, intentRow] = await Promise.all([
-                    tx.account.findUnique({
-                        where: { id: params.accountId },
-                        select: { seq: true },
-                    }),
-                    tx.accountPluginIntent.findUnique({
-                        where: {
-                            accountId_pluginId: {
-                                accountId: params.accountId,
-                                pluginId: input.pluginId,
-                            },
-                        },
-                        select: {
-                            pluginId: true,
-                            desiredVersion: true,
-                            enabled: true,
-                            offlineUiHosting: true,
-                            writableCollections: true,
-                            revision: true,
-                        },
-                    }),
-                ]);
-                if (!account) {
-                    throw new PluginAvailabilityOperationError("plugin_account_not_found");
-                }
-                const release = intentRow?.desiredVersion
-                    ? await tx.accountPluginRelease.findUnique({
-                        where: {
-                            accountId_pluginId_version: {
-                                accountId: params.accountId,
-                                pluginId: input.pluginId,
-                                version: intentRow.desiredVersion,
-                            },
-                        },
+                // An exact named read selects only its plugins: no census page.
+                const named = list?.pluginIds;
+                const capturedRows = await readIntentRows(tx, {
+                    accountId: params.accountId,
+                    ...(input ? { pluginId: input.pluginId } : {}),
+                    ...(named ? { pluginIds: named } : {}),
+                    ...(list?.cursor ? { after: list.cursor } : {}),
+                    ...(list && !named ? { take: PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1 } : {}),
+                    list: true,
+                    ...(omitDeclarations ? { omitDeclarations: true } : {}),
+                });
+                const account = capturedRows[0];
+                if (!account) throw new PluginAvailabilityOperationError('plugin_account_not_found');
+                const rows = capturedRows.filter((row): row is typeof row & { pluginId: string } => row.pluginId !== null);
+                const candidates = [...new Set([
+                    ...rows.map(row => row.pluginId),
+                    ...(input ? [input.pluginId] : named
+                        ?? (list?.knownPluginIds ?? []).filter(pluginId => !list?.cursor || pluginId > list.cursor)),
+                ])].sort(comparePluginIds);
+                const readPluginIds = list ? candidates.slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE) : candidates;
+                const pageIds = new Set(readPluginIds);
+                const intentRows = rows.filter(row => pageIds.has(row.pluginId));
+                const coordinates = intentRows.flatMap(row => row.desiredVersion
+                    ? [{ pluginId: row.pluginId, version: row.desiredVersion }] : []);
+                const releases = coordinates.length > 0
+                    ? await tx.accountPluginRelease.findMany({
+                        where: { accountId: params.accountId, OR: coordinates },
                         select: {
                             id: true,
                             accountId: true,
@@ -2149,6 +2032,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             collectionContracts: true,
                             uiSlots: true,
                             packageAssetArchive: true,
+                            packageAssetArtifactId: true,
+                            packageAssetArtifact: { select: { id: true, accountId: true } },
                             uiArtifacts: {
                                 select: {
                                     contributionId: true,
@@ -2169,51 +2054,86 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             },
                         },
                     })
-                    : null;
-                const packageAsset = release
-                    ? await resolveStoredPackageAssetLinkTx(tx, release.id)
-                    : null;
-                const managedResources = input.includeManagedResources === true
+                    : [];
+                const managedResources = input?.includeManagedResources === true
                     ? await readManagedResourceDependenciesInTx(tx, { kind: 'plugin', accountId: params.accountId, pluginId: input.pluginId,
                         ...(input.controller ? { controller: input.controller } : {}) })
                     : undefined;
-                return { availabilityCursor: account.seq, intentRow, release, packageAsset,
+                const exact = intentRows[0];
+                const declarationBodies = input && bodyDigests
+                    ? await readReleaseLessDeclarationBodiesTx(tx, params.accountId, exact ? {
+                        enabled: exact.enabled === true || exact.enabled === 1,
+                        desiredVersion: exact.desiredVersion,
+                        releaseLessDeclaration: exact.releaseLessDeclarationSummaryText
+                            ? JSON.parse(exact.releaseLessDeclarationSummaryText) as unknown : null,
+                    } : null, input.pluginId, bodyDigests)
+                    : undefined;
+                return { availabilityCursor: account.availabilityCursor, intentRows, releases, readPluginIds, declarationBodies,
+                    pluginIds: intentRows.map(row => row.pluginId),
+                    ...(candidates.length > readPluginIds.length ? { nextCursor: readPluginIds.at(-1)! } : {}),
                     ...(managedResources !== undefined ? { managedResources,
-                        managedResourcesReviewed: acceptsManagedResourceDispositions(managedResources, input.managedResourceDispositions) } : {}) };
+                        managedResourcesReviewed: acceptsManagedResourceDispositions(managedResources, input?.managedResourceDispositions) } : {}) };
             }),
         ]);
-        const intent = current.intentRow ? intentFromRow(current.intentRow) : null;
-        // Releases written before package assets have no immutable descriptor.
-        // They are intentionally unavailable to the current release-facts ABI
-        // rather than being populated with a guessed empty archive.
-        const facts = current.release?.packageAssetArchive === null
-            ? null
-            : current.release
-                ? releaseFactsFromRow(current.release)
-                : null;
-        return {
-            availabilityCursor: current.availabilityCursor,
-            ...(current.managedResources !== undefined ? { managedResources: current.managedResources,
-                managedResourcesReviewed: current.managedResourcesReviewed } : {}),
-            hostingCapability: capability,
-            intent,
-            release: facts,
-            uiArtifacts: facts ? current.release!.uiArtifacts.map((row) => {
-                const slot = facts.uiSlots.find((candidate) => (
-                    candidate.contributionId === row.contributionId
-                    && candidate.tier === row.tier
-                    && candidate.platform === row.platform
-                ));
-                if (!slot || !isStoredLinkForDeclaredSlot(row, slot)) {
-                    throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
-                }
-                return linkFromRow(row, slot);
-            }) : [],
-            packageAssets: facts && current.packageAsset
-                ? [packageAssetLinkFromRow(current.packageAsset, facts.packageAssetArchive)]
-                    .filter((link): link is PluginAccountPluginPackageAssetLinkV1 => link !== null)
-                : [],
-        };
+        const intents = new Map(current.intentRows.map(row => [row.pluginId, decodeIntentReadRow(row)]));
+        const listDeclarations: ReturnType<typeof readIntentListDeclarations> = omitDeclarations
+            ? new Map() : readIntentListDeclarations(current.intentRows);
+        const releases = new Map(current.releases.map(row => [row.pluginId, row]));
+        const results = await Promise.allSettled(current.readPluginIds.map(async pluginId => {
+            const hosting = capability[0]!;
+            if (hosting.status === "rejected") throw hosting.reason;
+            const intentRow = intents.get(pluginId);
+            const release = releases.get(pluginId);
+            const intent = intentRow ? intentFromRow(intentRow) : null;
+            const listDeclaration = listDeclarations.get(pluginId);
+            const machineDeclarations = omitDeclarations ? []
+                : listDeclaration?.machineDeclarations ?? readCurrentMachinePluginDeclarationsV1(intentRow, pluginId).map(entry => ({
+                    machineId: entry.machineId, machineInstallationId: entry.machineInstallationId,
+                    declaration: { declarationDigestSha256: entry.declaration.declarationDigestSha256 } }));
+            const currentDeclaration = omitDeclarations ? null
+                : listDeclaration ? listDeclaration.currentDeclaration
+                    : readCurrentPluginDeclarationV1({ pluginId, intent: intentRow, release });
+            // Releases written before package assets have no immutable descriptor.
+            // They are intentionally unavailable to the current release-facts ABI
+            // rather than being populated with a guessed empty archive.
+            const facts = release?.packageAssetArchive === null
+                ? null
+                : release
+                    ? releaseFactsFromRow(release)
+                    : null;
+            const response: PluginAvailabilityIntentReadActionOutputV1 = {
+                availabilityCursor: current.availabilityCursor,
+                ...(current.managedResources !== undefined ? { managedResources: current.managedResources,
+                    managedResourcesReviewed: current.managedResourcesReviewed } : {}),
+                hostingCapability: hosting.value,
+                intent,
+                release: facts,
+                ...(omitDeclarations ? {} : {
+                    currentDeclaration: currentDeclaration
+                        ? { declarationDigestSha256: currentDeclaration.declarationDigestSha256 } : null,
+                }),
+                ...(machineDeclarations.length > 0 ? { machineDeclarations } : {}),
+                ...(current.declarationBodies ? { declarationBodies: current.declarationBodies } : {}),
+                uiArtifacts: facts ? release!.uiArtifacts.map((row) => {
+                    const slot = facts.uiSlots.find((candidate) => (
+                        candidate.contributionId === row.contributionId
+                        && candidate.tier === row.tier
+                        && candidate.platform === row.platform
+                    ));
+                    if (!slot || !isStoredLinkForDeclaredSlot(row, slot)) {
+                        throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+                    }
+                    return linkFromRow(row, slot);
+                }) : [],
+                packageAssets: facts && release
+                    ? [packageAssetLinkFromRow(release, facts.packageAssetArchive)]
+                        .filter((link): link is PluginAccountPluginPackageAssetLinkV1 => link !== null)
+                    : [],
+            };
+            return { pluginId, response };
+        }));
+        return { availabilityCursor: current.availabilityCursor, pluginIds: current.pluginIds,
+            readPluginIds: current.readPluginIds, ...(current.nextCursor ? { nextCursor: current.nextCursor } : {}), results };
     }
 
     async function setIntent(params: Readonly<{
@@ -2222,10 +2142,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
     }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityIntentSetActionInputV1Schema, params.input);
         const expectedRevision = parseExpectedIntentRevision(input.expectedRevision);
+        const projectScope = input.projectScope ? normalizePluginProjectScopeV1(input.projectScope) : input.projectScope;
 
         try {
             const outcome = await inTx(async (tx) => {
-                await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { includeSingleAccount: true, intent: "serializing" });
+                const collectionAudience = await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId: input.pluginId });
+                await acquireAccountChangePublicationLocksInTx(tx, [params.accountId, ...collectionAudience], { includeSingleAccount: true, intent: "serializing" });
                 const release = input.desiredVersion === null
                     ? null
                     : await resolveReleaseTx(tx, params.accountId, {
@@ -2235,17 +2157,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 if (input.desiredVersion !== null && !release) {
                     throw new PluginAvailabilityOperationError(
                         "plugin_release_not_found",
-                    );
-                }
-                if (
-                    (release === null && input.writableCollections.length > 0)
-                    || (release !== null && !collectionContractsEqual(
-                        releaseFactsFromRow(release).collectionContracts,
-                        input.writableCollections,
-                    ))
-                ) {
-                    throw new PluginAvailabilityOperationError(
-                        "plugin_release_collection_contract_mismatch",
                     );
                 }
                 const current = await tx.accountPluginIntent.findUnique({
@@ -2271,14 +2182,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         "plugin_intent_revision_conflict",
                     );
                 }
+                const currentIntent = current ? intentFromRow(current) : null;
+                const expectedContracts = release
+                    ? releaseFactsFromRow(release).collectionContracts
+                    : currentIntent?.desiredVersion === null ? currentIntent.writableCollections : [];
+                if (!collectionContractsEqual(expectedContracts, input.writableCollections)) {
+                    throw new PluginAvailabilityOperationError("plugin_release_collection_contract_mismatch");
+                }
                 // An identical body is an idempotent rejoin: it is not a
                 // semantic change, so it writes nothing, keeps the revision,
                 // and does not advance Account.seq.
-                if (current !== null) {
-                    const currentIntent = intentFromRow(current);
+                if (currentIntent !== null) {
                     if (
                         currentIntent.desiredVersion === input.desiredVersion
                         && currentIntent.enabled === input.enabled
+                        && (projectScope === undefined || JSON.stringify(currentIntent.projectScope ?? null) === JSON.stringify(projectScope))
                         && currentIntent.offlineUiHosting === input.offlineUiHosting
                         && collectionContractsEqual(currentIntent.writableCollections, input.writableCollections)
                     ) {
@@ -2297,11 +2215,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     next: {
                         desiredVersion: input.desiredVersion,
                         enabled: input.enabled,
+                        projectScope,
                         offlineUiHosting: input.offlineUiHosting,
                         writableCollections: input.writableCollections,
-                        // A present-user release selection displaces the
-                        // claim; staying release-less keeps what the host
-                        // claimed.
                         releaseLessDeclaration: input.desiredVersion === null
                             ? readCurrentReleaseLessDeclarationV1(current, input.pluginId)
                             : null,
@@ -2324,128 +2240,503 @@ export function createPluginAvailabilityOperations(options: Readonly<{
      * The release-less arm of the intent owner. A daemon-selected plugin
      * (bundled, trusted development, drop-in) has no portable release, so its
      * host claims the Account intent with its own admitted manifest. The server
-     * rebuilds every Collection contract and digest from that manifest and
-     * stores it as the release-less declaration webhook and Event currentness
-     * read. Both merge monotonically inside the transaction: Collections keep
-     * the higher schemaVersion per collection, and a lower declaration version
-     * never replaces the stored one, so a lagging machine never flips the
-     * pointer back. An equal claim is an idempotent rejoin, and a present-user
-     * release selection is never overridden.
+     * digests that manifest at ingestion and stores the body by digest. Later
+     * claims can resolve that digest in the Account without admitting the body
+     * again. Each authenticated Machine/installation retains its own reference.
+     * Collections retain their Account-scoped schema merge; declarations have
+     * no competing version heuristic. An equal claim is an idempotent rejoin,
+     * same-Machine development edits replace its entry, and a present-user
+     * release selection is never overridden. Old unsigned claims remain
+     * unattributed and cannot overwrite any Machine's declaration.
      */
     async function claimCollectionWriters(params: Readonly<{
         accountId: string;
         input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
-        const { manifest, prepare } = parseOperationInput(PluginAvailabilityCollectionWritersClaimActionInputV1Schema, params.input);
-        const pluginId = manifest.id;
+        const readClaimManifestDigest = params.decodedJson ? params.publisher?.readClaimManifestDigest : undefined;
+        if (!readClaimManifestDigest) {
+            const input = parseOperationInput(PluginAvailabilityCollectionWritersClaimActionInputV1Schema, params.input);
+            return claimAdmittedCollectionWriters({ ...params, input });
+        }
+        const input = await parseDecodedPluginAvailabilityCollectionWritersClaimV1(params.input, yieldToEventLoop);
+        if (!input) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
+        let digest: PluginUiArtifactDigestV1 | undefined;
+        if ("manifest" in input && params.input !== null && typeof params.input === "object" && "manifest" in params.input) {
+            await yieldToEventLoop();
+            digest = readClaimManifestDigest(params.input.manifest, input.manifest);
+        }
+        return claimAdmittedCollectionWriters({ ...params, input }, digest);
+    }
+
+    async function claimCollectionWritersBatch(params: Readonly<{
+        accountId: string;
+        input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
+    }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1> {
+        const digests = new Map<PluginAvailabilityCollectionWritersClaimActionInputV1, PluginUiArtifactDigestV1>();
+        const readClaimManifestDigest = params.publisher?.readClaimManifestDigest;
+        const batch = await parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop,
+            params.decodedJson ? {
+                decodedJson: true,
+                ...(readClaimManifestDigest ? {
+                    onManifestAdmitted(wireManifest, claim) {
+                        const digest = readClaimManifestDigest(wireManifest, claim.manifest);
+                        if (digest) digests.set(claim, digest);
+                    },
+                } : {}),
+            } : undefined);
+        if (!batch) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
+        const complete = (results: ClaimBatchResult[]): PluginAvailabilityCollectionWritersClaimBatchOutputV1 => {
+            if (results.length === batch.claims.length) return { results };
+            const admitted = new Map(results.map(result => [result.pluginId, result]));
+            return { results: batch.claims.map(({ pluginId, input }) => input
+                ? admitted.get(pluginId)!
+                : { pluginId, error: "plugin_availability_invalid_request" }) };
+        };
+        const carriesBodies = batch.claims.some(({ input }) => input !== null && "manifest" in input);
+        if (carriesBodies) manifestClaimsInFlight += 1;
         try {
-            return await inTx(async (tx) => {
-                let claimed: readonly PluginCollectionContractRefV1[];
+            // Complete identity preparation before SQLite takes the writer. Retry
+            // and mixed-result recovery share these exact admitted inputs.
+            const claims: AdmittedCollectionWriterClaim[] = [];
+            for (const { input } of batch.claims) {
+                if (!input) continue;
+                await yieldToEventLoop();
+                claims.push(admitCollectionWriterClaim(input, digests.get(input)));
+            }
+            const provider = getDbProviderFromEnv(process.env, "postgres");
+            const sqlite = provider === "sqlite";
+            const postgresPublicationBatch = provider === "postgres" && claims.every(({ input }) => !input.prepare);
+            let failedClaim: { claim: AdmittedCollectionWriterClaim; error: unknown } | undefined;
+            if ((sqlite || postgresPublicationBatch) && claims.length > 1) {
                 try {
-                    claimed = await materializePluginCollectionContractsTx({
-                        tx,
-                        pluginId,
-                        contributions: manifest.contributes.accountCollections,
-                    });
-                } catch (error) {
-                    if (
-                        error instanceof PluginCollectionContractMaterializationError
-                        && error.code === "collection_contract_invalid"
-                    ) {
-                        throw new PluginAvailabilityOperationError(
-                            "plugin_availability_invalid_request",
-                        );
-                    }
-                    throw error;
-                }
-                const claimedDeclaration = createReleaseLessDeclarationV1(manifest);
-                const readCurrent = () => tx.accountPluginIntent.findUnique({
-                    where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
-                    select: INTENT_ROW_SELECT,
-                });
-                const resolveClaim = async (current: StoredIntentRow | null) => {
-                    const currentIntent = current ? intentFromRow(current) : null;
-                    if (prepare && currentIntent === null) {
-                        throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
-                    }
-                    if (currentIntent !== null && currentIntent.desiredVersion !== null) {
-                        throw new PluginAvailabilityOperationError("plugin_intent_release_selected");
-                    }
-                    const writers = new Map(
-                        (currentIntent?.writableCollections ?? []).map((ref) => [ref.collectionId, ref]),
-                    );
-                    for (const ref of claimed) {
-                        const incumbent = writers.get(ref.collectionId);
-                        if (!incumbent || incumbent.schemaVersion < ref.schemaVersion) {
-                            writers.set(ref.collectionId, ref);
-                        } else if (
-                            incumbent.schemaVersion === ref.schemaVersion
-                            && incumbent.contractDigest !== ref.contractDigest
-                        ) {
-                            const contracts = await tx.pluginCollectionContract.findMany({
-                                where: { pluginId, collectionId: ref.collectionId,
-                                    contractDigest: { in: [incumbent.contractDigest, ref.contractDigest] } },
+                    const results = await inTx(async tx => {
+                        failedClaim = undefined;
+                        if (postgresPublicationBatch) {
+                            return publishPostgresCollectionWriterClaimsTx(tx, params, claims, (claim, error) => {
+                                failedClaim = { claim, error };
                             });
-                            const source = contracts.find(contract => contract.contractDigest === incumbent.contractDigest);
-                            const target = contracts.find(contract => contract.contractDigest === ref.contractDigest);
-                            if (!source || !target || !isPluginCollectionSchemaWideningV1({
-                                source: readMaterializedPluginCollectionContract(source),
-                                target: readMaterializedPluginCollectionContract(target),
-                            })) {
-                                // A compatible schema change needs no version ceremony.
-                                // A narrowing never replaces the current writer or declaration.
-                                throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict");
+                        }
+                        const currentRows = new Map<string, StoredIntentRow>();
+                        for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
+                            const rows = await readIntentRows(tx, {
+                                accountId: params.accountId, pluginIds: chunk.map(claim => claim.pluginId),
+                                list: true, includeDisabled: true,
+                            });
+                            for (const row of rows) {
+                                if (row.pluginId) currentRows.set(row.pluginId, decodeClaimIntentRow(row));
                             }
-                            writers.set(ref.collectionId, ref);
                         }
+                        const results: ClaimBatchResult[] = [];
+                        const batch = createSqliteClaimBatch(tx, params.accountId, claims.map(claim => claim.pluginId));
+                        for (const claim of claims) {
+                            // Fast synchronous statements still starve I/O when
+                            // only Prisma's promise continuations run between them.
+                            await yieldToEventLoop();
+                            try {
+                                await claimCollectionWritersTx(tx, params, claim, {
+                                    current: currentRows.get(claim.pluginId) ?? null,
+                                    batch,
+                                });
+                                results.push({ pluginId: claim.pluginId });
+                            } catch (error) {
+                                failedClaim = { claim, error };
+                                throw error;
+                            }
+                        }
+                        await applyPluginDeclarationWritesTx(tx, params.accountId, batch.declarationWrites);
+                        markSqlitePluginAvailabilityChanges(tx, params.accountId, batch.changedPluginIds.map(availabilityChangeHint));
+                        // Let unrelated requests run between SQLite's synchronous
+                        // declaration insert and the transaction's durable commit.
+                        if (batch.declarationWrites.length > 0) await yieldToEventLoop();
+                        return results;
+                    }, {
+                        transactionClass: "plugin-availability.collection-writers-claim-batch",
+                        ...(postgresPublicationBatch ? { isolationLevel: "ReadCommitted" as const } : {}),
+                    });
+                    return complete(results);
+                } catch (error) {
+                    // Only a failure inside a claim is attributable. Let the
+                    // transaction roll back before preserving independent results.
+                    // A begin/flush/commit failure belongs to the whole attempt.
+                    if (failedClaim?.error !== error) {
+                        return complete(claims.map(claim => collectionWriterClaimFailure(claim.pluginId, error)));
                     }
-                    const writableCollections = [...writers.values()];
-                    const currentDeclaration = readCurrentReleaseLessDeclarationV1(current, pluginId);
-                    const releaseLessDeclaration = currentDeclaration !== null
-                        && semver.lt(manifest.version, currentDeclaration.manifest.version)
-                        ? currentDeclaration
-                        : claimedDeclaration;
-                    return {
-                        currentIntent,
-                        writableCollections,
-                        releaseLessDeclaration,
-                        unchanged: currentIntent !== null
-                            && collectionContractsEqual(currentIntent.writableCollections, writableCollections)
-                            && currentDeclaration?.manifestDigestSha256 === releaseLessDeclaration.manifestDigestSha256,
-                    };
-                };
-                const observed = await resolveClaim(await readCurrent());
-                // Exact and lagging monotonic rejoins linearize at this read.
-                // They perform no quota, promotion or Account mutation; use the
-                // same merge decision again after admission for changed claims.
-                if (observed.unchanged && observed.currentIntent) {
-                    return { intent: observed.currentIntent, ...(prepare ? { preparation: [] } : {}) };
                 }
-                // Immutable contracts are global, not Account state. Prepare
-                // them before occupying this Account's publication fence, in
-                // the same Contract→Account order as release publication.
-                // Preparation only reads the incumbent. Actual intent/quota
-                // promotion retains self-serializing admission; failed admission
-                // still rolls materialization back atomically.
-                await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], {
-                    includeSingleAccount: true, intent: prepare ? "content" : "serializing",
+            }
+
+            const settle = async (claim: AdmittedCollectionWriterClaim): Promise<ClaimBatchResult> => {
+                try {
+                    if (failedClaim?.claim === claim) throw failedClaim.error;
+                    await runCollectionWritersClaim(params, claim, sqlite ? undefined : { fromBatch: true });
+                    return { pluginId: claim.pluginId };
+                } catch (error) {
+                    return collectionWriterClaimFailure(claim.pluginId, error);
+                }
+            };
+            if (!sqlite) return complete(await Promise.all(claims.map(settle)));
+            const results: ClaimBatchResult[] = [];
+            for (const claim of claims) {
+                await yieldToEventLoop();
+                results.push(await settle(claim));
+            }
+            return complete(results);
+        } finally {
+            if (carriesBodies && --manifestClaimsInFlight === 0) trimNativeHeap();
+        }
+    }
+
+    type ClaimBatchResult = PluginAvailabilityCollectionWritersClaimBatchOutputV1["results"][number];
+    type CollectionWriterClaimAccount = Readonly<{
+        accountId: string;
+        publisher?: VerifiedPluginInstallationPublisher;
+    }>;
+
+    type AdmittedCollectionWriterClaim = Readonly<{
+        input: PluginAvailabilityCollectionWritersClaimActionInputV1;
+        pluginId: string;
+        ingested: ReleaseLessDeclarationV1 | null;
+    }>;
+
+    type PreparedCollectionWriterClaim = Readonly<{
+        audience: readonly string[];
+        apply(declarationWrites?: PluginDeclarationWrite[]): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
+    }>;
+
+    async function publishPostgresCollectionWriterClaimsTx(
+        tx: Tx,
+        params: CollectionWriterClaimAccount,
+        claims: readonly AdmittedCollectionWriterClaim[],
+        onFailure: (claim: AdmittedCollectionWriterClaim, error: unknown) => void,
+    ): Promise<ClaimBatchResult[]> {
+        const settled = new Map<string, ClaimBatchResult>();
+        const changed: { claim: AdmittedCollectionWriterClaim; preparation: PreparedCollectionWriterClaim }[] = [];
+        let currentClaim: AdmittedCollectionWriterClaim | undefined;
+        try {
+            // Materialize immutable contracts in one order before taking any Account lock.
+            for (const claim of [...claims].sort((a, b) => comparePluginIds(a.pluginId, b.pluginId))) {
+                currentClaim = claim;
+                await yieldToEventLoop();
+                const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, { fromBatch: true });
+                if ("apply" in preparation) changed.push({ claim, preparation });
+                else settled.set(claim.pluginId, preparation instanceof PluginAvailabilityOperationError
+                    ? collectionWriterClaimFailure(claim.pluginId, preparation) : { pluginId: claim.pluginId });
+            }
+            currentClaim = undefined;
+            if (changed.length > 0) {
+                await acquireAccountChangePublicationLocksInTx(tx, changed.flatMap(({ preparation }) => preparation.audience), {
+                    includeSingleAccount: true, intent: "serializing",
                 });
-                const current = await readCurrent();
-                const resolved = await resolveClaim(current);
-                const { currentIntent, writableCollections, releaseLessDeclaration } = resolved;
-                if (prepare && currentIntent) {
-                    // Preparation reads the incumbent and materializes the target,
-                    // but never publishes a declaration or writer before promotion.
-                    const preparation: NonNullable<PluginAvailabilityCollectionWritersClaimActionOutputV1['preparation']> = [];
-                    for (const target of claimed) {
-                        const source = currentIntent.writableCollections.find((ref) => ref.collectionId === target.collectionId);
-                        if (!source || source.schemaVersion >= target.schemaVersion) continue;
-                        if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
-                            throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict");
-                        }
-                        const stored = await tx.pluginCollectionContract.findFirst({
-                            where: { pluginId, collectionId: source.collectionId, schemaVersion: source.schemaVersion, contractDigest: source.contractDigest },
-                        });
+                const declarationWrites: PluginDeclarationWrite[] = [];
+                for (const { claim, preparation } of changed) {
+                    currentClaim = claim;
+                    await preparation.apply(declarationWrites);
+                    settled.set(claim.pluginId, { pluginId: claim.pluginId });
+                }
+                currentClaim = undefined;
+                await applyPluginDeclarationWritesTx(tx, params.accountId, declarationWrites);
+            }
+            return claims.map(({ pluginId }) => settled.get(pluginId)!);
+        } catch (error) {
+            if (currentClaim) onFailure(currentClaim, error);
+            throw error;
+        }
+    }
+
+    function admitCollectionWriterClaim(
+        input: PluginAvailabilityCollectionWritersClaimActionInputV1,
+        verifiedDigest?: PluginUiArtifactDigestV1,
+    ): AdmittedCollectionWriterClaim {
+        return "manifest" in input
+            ? { input, pluginId: input.manifest.id, ingested: verifiedDigest
+                ? { manifest: input.manifest, manifestDigestSha256: verifiedDigest }
+                : createReleaseLessDeclarationV1(input.manifest) }
+            : { input, pluginId: input.pluginId, ingested: null };
+    }
+
+    function collectionWriterClaimFailure(pluginId: string, error: unknown): ClaimBatchResult {
+        const refusal = intentTransitionError(error);
+        if (refusal instanceof PluginAvailabilityOperationError) {
+            return { pluginId, error: refusal.code,
+                ...(refusal.collectionId === undefined ? {} : { collectionId: refusal.collectionId }) };
+        }
+        warn({ module: "plugin-availability", pluginId }, "Account Collection writer publication failed");
+        return { pluginId, error: "plugin_account_storage_unavailable", retryable: true };
+    }
+
+    function decodeClaimIntentRow(row: Awaited<ReturnType<typeof readIntentRows>>[number]): StoredIntentRow {
+        return {
+            ...decodeIntentReadRow(row),
+            ...(row.releaseLessDeclarationSummaryText !== undefined ? {
+                releaseLessDeclaration: row.releaseLessDeclarationSummaryText === null ? null
+                    : JSON.parse(row.releaseLessDeclarationSummaryText) as unknown,
+            } : {}),
+        };
+    }
+
+    async function claimAdmittedCollectionWriters(params: CollectionWriterClaimAccount & Readonly<{
+        input: PluginAvailabilityCollectionWritersClaimActionInputV1;
+    }>, digest?: PluginUiArtifactDigestV1): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+        const carriesBody = "manifest" in params.input;
+        if (carriesBody) manifestClaimsInFlight += 1;
+        try {
+            return await runCollectionWritersClaim(params, admitCollectionWriterClaim(params.input, digest));
+        } finally {
+            if (carriesBody && --manifestClaimsInFlight === 0) trimNativeHeap();
+        }
+    }
+
+    async function runCollectionWritersClaim(
+        params: CollectionWriterClaimAccount,
+        claim: AdmittedCollectionWriterClaim,
+        options?: Readonly<{ fromBatch: true }>,
+    ) {
+        try {
+            return await inTx(tx => claimCollectionWritersTx(tx, params, claim, options),
+                { isolationLevel: "ReadCommitted", transactionClass: "plugin-availability.collection-writers-claim" });
+        } catch (error) {
+            throw intentTransitionError(error);
+        }
+    }
+
+    async function claimCollectionWritersTx(
+        tx: Tx,
+        params: CollectionWriterClaimAccount,
+        claim: AdmittedCollectionWriterClaim,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
+    ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+        const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, batchContext);
+        if (preparation instanceof PluginAvailabilityOperationError) throw preparation;
+        if (!("apply" in preparation)) return preparation;
+        const batch = batchContext && "batch" in batchContext ? batchContext.batch : undefined;
+        const unfenced = batch ? preparation.audience.filter(id => !batch.fencedAccountIds.has(id)) : preparation.audience;
+        if (unfenced.length > 0) {
+            await acquireAccountChangePublicationLocksInTx(tx, unfenced, {
+                includeSingleAccount: true, intent: claim.input.prepare ? "content" : "serializing",
+            });
+            for (const id of unfenced) batch?.fencedAccountIds.add(id);
+        }
+        return preparation.apply();
+    }
+
+    async function prepareCollectionWriterClaimTx(
+        tx: Tx,
+        params: CollectionWriterClaimAccount,
+        { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
+    ): Promise<PreparedCollectionWriterClaim | PluginAvailabilityCollectionWritersClaimActionOutputV1 | PluginAvailabilityOperationError> {
+        const sqliteBatch = batchContext && "batch" in batchContext ? batchContext : undefined;
+        const { prepare } = input;
+        const carriesBody = "manifest" in input;
+        // A grouped SQLite writer already holds the snapshot for all
+        // distinct plugins. Otherwise read the exact body-free incumbent here.
+        let current: StoredIntentRow | null;
+        if (sqliteBatch) {
+            current = sqliteBatch.current;
+        } else {
+            const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, list: true, includeDisabled: true });
+            current = row?.pluginId ? decodeClaimIntentRow(row) : null;
+        }
+        // A digest names only a previously admitted body in this Account.
+        // Reuse the same declaration/Collection admission below; it is not
+        // an authorization grant and never reads another Account's row.
+        // Its identity and accountCollections are read without the body.
+        const held = carriesBody ? null
+            : findReleaseLessDeclarationByDigest(current?.releaseLessDeclaration, pluginId, input.manifestDigestSha256);
+        const initialDeclaration = ingested ?? held?.declaration;
+        if (!initialDeclaration) return new PluginAvailabilityOperationError('plugin_declaration_not_found');
+        let claimedDeclaration = initialDeclaration;
+        const claimedDigest = claimedDeclaration.manifestDigestSha256;
+        const readClaimedBody = async (stored: StoredIntentRow | null) => {
+            if (ingested) return ingested;
+            const body = findReleaseLessDeclarationByDigest(stored?.releaseLessDeclaration, pluginId, claimedDigest);
+            if (!body) throw new PluginAvailabilityOperationError('plugin_declaration_not_found');
+            // A changed digest-only claim reuses the held row. Only preparation consumes its full manifest.
+            if (!prepare || !isSplitReleaseLessDeclaration(stored?.releaseLessDeclaration)) return body.declaration;
+            const selected = await readSelectedDeclarationManifestsTx(tx, params.accountId, [{ key: 'claimed', pluginId,
+                path: body.manifestPath, declarationDigestSha256: claimedDigest }]);
+            const manifest = readStoredPluginManifestV2(selected.get('claimed'), pluginId);
+            if (!manifest) throw new PluginAvailabilityOperationError('plugin_declaration_not_found');
+            return { manifestDigestSha256: claimedDigest, manifest };
+        };
+        let accountCollections = claimedDeclaration.manifest.contributes.accountCollections;
+        if (held) {
+            const selected = await readSelectedDeclarationManifestsTx(tx, params.accountId, [{ key: 'claimed', pluginId,
+                path: held.manifestPath, declarationDigestSha256: claimedDigest }], ['contributes', 'accountCollections']);
+            if (!selected.has('claimed')) throw new PluginAvailabilityOperationError('plugin_declaration_not_found');
+            // The server-normalized body of the validated producer (see readStoredPluginManifestV2).
+            accountCollections = (selected.get('claimed') ?? undefined) as typeof accountCollections;
+        }
+        let materialized: readonly MaterializedPluginCollectionContract[];
+        try {
+            materialized = await materializePluginCollectionContractsTx({
+                tx,
+                pluginId,
+                contributions: accountCollections,
+            });
+        } catch (error) {
+            if (
+                error instanceof PluginCollectionContractMaterializationError
+                && error.code === "collection_contract_invalid"
+            ) {
+                throw new PluginAvailabilityOperationError(
+                    "plugin_availability_invalid_request",
+                );
+            }
+            throw error;
+        }
+        const claimed = materialized.map(({ ref }) => ref);
+        const readCurrent = () => tx.accountPluginIntent.findUnique({
+            where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
+            select: INTENT_ROW_SELECT,
+        });
+        const resolveClaim = async (current: StoredIntentRow | null) => {
+            const currentIntent = current ? intentFromRow(current) : null;
+            if (prepare && currentIntent === null) {
+                throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
+            }
+            if (currentIntent !== null && currentIntent.desiredVersion !== null) {
+                throw new PluginAvailabilityOperationError("plugin_intent_release_selected");
+            }
+            const writers = new Map(
+                (currentIntent?.writableCollections ?? []).map((ref) => [ref.collectionId, ref]),
+            );
+            const wideningChecks: Array<{
+                target: MaterializedPluginCollectionContract;
+                incumbent: (typeof claimed)[number];
+            }> = [];
+            for (const target of materialized) {
+                const { ref } = target;
+                const incumbent = writers.get(ref.collectionId);
+                if (!incumbent || incumbent.schemaVersion < ref.schemaVersion) {
+                    writers.set(ref.collectionId, ref);
+                } else if (
+                    incumbent.schemaVersion === ref.schemaVersion
+                    && incumbent.contractDigest !== ref.contractDigest
+                ) {
+                    wideningChecks.push({ target, incumbent });
+                }
+            }
+            if (wideningChecks.length > 0) {
+                const collectionIds = wideningChecks.map(({ incumbent }) => incumbent.collectionId);
+                const contractDigests = [...new Set(wideningChecks.map(({ incumbent }) => incumbent.contractDigest))];
+                const contracts = await tx.pluginCollectionContract.findMany({
+                    where: {
+                        pluginId,
+                        collectionId: { in: collectionIds },
+                        contractDigest: { in: contractDigests },
+                    },
+                });
+                const contractsByKey = new Map(
+                    contracts.map((contract) => [`${contract.collectionId}\0${contract.contractDigest}`, contract]),
+                );
+                for (const { target, incumbent } of wideningChecks) {
+                    const { ref } = target;
+                    const source = contractsByKey.get(`${ref.collectionId}\0${incumbent.contractDigest}`);
+                    if (!source || !isPluginCollectionSchemaWideningV1({
+                        source: readMaterializedPluginCollectionContract(source),
+                        target: target.contract,
+                    })) {
+                        // A compatible schema change needs no version ceremony.
+                        // A narrowing never replaces the current writer or declaration.
+                        throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: ref.collectionId });
+                    }
+                    writers.set(ref.collectionId, ref);
+                }
+            }
+            const writableCollections = [...writers.values()];
+            const merged = mergeReleaseLessDeclarationV2({ stored: current?.releaseLessDeclaration,
+                declaration: claimedDeclaration, ...(params.publisher ? { publisher: params.publisher } : {}) });
+            return {
+                currentIntent,
+                writableCollections,
+                releaseLessDeclaration: claimedDeclaration,
+                storedReleaseLessDeclaration: merged.stored,
+                unchanged: currentIntent !== null
+                    && collectionContractsEqual(currentIntent.writableCollections, writableCollections)
+                    && merged.unchanged,
+            };
+        };
+        let resolved = await resolveClaim(current);
+        // Identical declaration and writer rejoins linearize at this read.
+        // They perform no quota, promotion or Account mutation. Changed
+        // claims capture the complete store before admission below.
+        if (resolved.unchanged && resolved.currentIntent) {
+            return { intent: resolved.currentIntent, ...(prepare ? { preparation: [] } : {}) };
+        }
+        // A cold batch claim has no declaration body to reload. Independent
+        // batch transactions still check for a first writer under the Account fence.
+        if ((!prepare || held) && (!batchContext || current !== null)) {
+            current = await readCurrent();
+            claimedDeclaration = await readClaimedBody(current);
+            resolved = await resolveClaim(current);
+            if (!prepare && resolved.unchanged && resolved.currentIntent) return { intent: resolved.currentIntent };
+        }
+        const { manifest } = claimedDeclaration;
+        const declarationChange = prepare ? undefined : planPluginDeclarationChange(
+            current?.releaseLessDeclaration, resolved.storedReleaseLessDeclaration, claimedDeclaration);
+        // Immutable contracts are global, not Account state. Prepare
+        // them before occupying this Account's publication fence, in
+        // the same Contract→Account order as release publication.
+        // Preparation only reads the incumbent. Actual intent/quota
+        // promotion retains self-serializing admission; failed admission
+        // still rolls materialization back atomically.
+        const collectionAudience = prepare ? []
+            : sqliteBatch ? await sqliteBatch.batch.readAudience(pluginId)
+                : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
+        const audience = [params.accountId, ...collectionAudience];
+        const apply: PreparedCollectionWriterClaim["apply"] = async declarationWrites => {
+            if (!sqliteBatch) {
+                // Preserve the admission/CAS contract without fetching or
+                // decoding manifests while holding the Account lock. A changed
+                // incumbent replays through the existing transaction owner.
+                const admitted = await tx.accountPluginIntent.findUnique({
+                    where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
+                    select: { revision: true },
+                });
+                if (admitted?.revision !== current?.revision) {
+                    throw new TransactionReplayRequiredError("plugin-intent-changed");
+                }
+            }
+            const { currentIntent, writableCollections, releaseLessDeclaration } = resolved;
+            if (prepare && currentIntent) {
+                // Preparation reads the incumbent and materializes the target,
+                // but never publishes a declaration or writer before promotion.
+                const preparation: NonNullable<PluginAvailabilityCollectionWritersClaimActionOutputV1['preparation']> = [];
+                const currentWritableById = new Map(
+                    currentIntent.writableCollections.map((ref) => [ref.collectionId, ref]),
+                );
+                const pendingPreparations: Array<{
+                    source: (typeof currentIntent.writableCollections)[number];
+                    target: (typeof claimed)[number];
+                }> = [];
+                for (const target of claimed) {
+                    const source = currentWritableById.get(target.collectionId);
+                    if (!source || source.schemaVersion >= target.schemaVersion) continue;
+                    if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
+                        throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: target.collectionId });
+                    }
+                    pendingPreparations.push({ source, target });
+                }
+                if (pendingPreparations.length > 0) {
+                    const storedContracts = await tx.pluginCollectionContract.findMany({
+                        where: {
+                            pluginId,
+                            collectionId: { in: [...new Set(pendingPreparations.map((item) => item.source.collectionId))] },
+                            contractDigest: { in: [...new Set(pendingPreparations.map((item) => item.source.contractDigest))] },
+                        },
+                    });
+                    const storedByKey = new Map(
+                        storedContracts.map((contract) => [
+                            `${contract.collectionId}\0${contract.schemaVersion}\0${contract.contractDigest}`,
+                            contract,
+                        ]),
+                    );
+                    for (const { source, target } of pendingPreparations) {
+                        const stored = storedByKey.get(`${source.collectionId}\0${source.schemaVersion}\0${source.contractDigest}`);
                         if (!stored) throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
                         preparation.push({
                             source: readMaterializedPluginCollectionDeclaration(stored),
@@ -2460,28 +2751,31 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             },
                         });
                     }
-                    return { intent: currentIntent, preparation };
                 }
-                if (resolved.unchanged && currentIntent) {
-                    return { intent: currentIntent };
-                }
-                return await transitionIntentTx({
-                    tx,
-                    accountId: params.accountId,
-                    pluginId,
-                    current,
-                    next: {
-                        desiredVersion: null,
-                        enabled: currentIntent?.enabled ?? true,
-                        offlineUiHosting: currentIntent?.offlineUiHosting ?? "disabled",
-                        writableCollections,
-                        releaseLessDeclaration,
-                    },
-                });
-            }, { isolationLevel: "ReadCommitted", transactionClass: "plugin-availability.collection-writers-claim" });
-        } catch (error) {
-            throw intentTransitionError(error);
-        }
+                return { intent: currentIntent, preparation };
+            }
+            if (resolved.unchanged && currentIntent) {
+                return { intent: currentIntent };
+            }
+            return await transitionIntentTx({
+                tx,
+                accountId: params.accountId,
+                pluginId,
+                current,
+                ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
+                declarationWrites,
+                materialized,
+                next: {
+                    desiredVersion: null,
+                    enabled: currentIntent?.enabled ?? true,
+                    offlineUiHosting: currentIntent?.offlineUiHosting ?? "disabled",
+                    writableCollections,
+                    releaseLessDeclaration,
+                    declarationChange,
+                },
+            });
+        };
+        return { audience, apply };
     }
 
     async function publishUiArtifact(params: Readonly<{
@@ -2632,11 +2926,23 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         }
     }
 
-    async function readUiArtifact(params: Readonly<{
+    async function openQualifiedUiArtifact(params: Readonly<{
         accountId: string;
-        input: unknown;
-    }>): Promise<PluginAvailabilityUiArtifactReadActionOutputV1> {
-        const input = parseOperationInput(PluginAvailabilityUiArtifactReadActionInputV1Schema, params.input);
+        input: PluginAvailabilityUiArtifactReadActionInputV1;
+        browserExpectedDigest?: PluginUiArtifactDigestV1;
+    }>) {
+        const input = params.input;
+        const readAccountMode = () => db.account.findUnique({
+            where: { id: params.accountId },
+            select: { encryptionMode: true },
+        });
+        const browserAccount = params.browserExpectedDigest === undefined ? undefined : await readAccountMode();
+        if (browserAccount === null) {
+            throw new PluginAvailabilityOperationError("plugin_account_not_found");
+        }
+        if (browserAccount && browserAccount.encryptionMode !== "plain") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_browser_e2ee_unavailable");
+        }
         const capability = await resolveHostingCapability();
         if (!capability.enabled) {
             throw new PluginAvailabilityOperationError(
@@ -2644,30 +2950,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
         const [release, account] = await Promise.all([
-            db.accountPluginRelease.findUnique({
-            where: {
-                accountId_pluginId_version: {
-                    accountId: params.accountId,
-                    pluginId: input.release.pluginId,
-                    version: input.release.version,
-                },
-            },
-            select: {
-                id: true,
-                accountId: true,
-                pluginId: true,
-                version: true,
-                archiveDigestSha256: true,
-                normalizedManifest: true,
-                collectionContracts: true,
-                uiSlots: true,
-                packageAssetArchive: true,
-            },
-            }),
-            db.account.findUnique({
-                where: { id: params.accountId },
-                select: { encryptionMode: true },
-            }),
+            resolveReleaseTx(db, params.accountId, input.release),
+            browserAccount ?? readAccountMode(),
         ]);
         if (!release) {
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
@@ -2679,53 +2963,15 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
         }
         if (!("purpose" in input)) {
-            await inTx(async (tx) => {
-                await assertHostingIntentTx({
-                    tx,
-                    accountId: params.accountId,
-                    pluginId: release.pluginId,
-                    version: release.version,
-                    kind: "ui",
-                });
-            }, { /* This subtransaction reads only the current hosting-intent row. */ isolationLevel: "ReadCommitted", readOnly: true });
+            await inReadSnapshot(tx => assertHostingIntentTx({
+                tx,
+                accountId: params.accountId,
+                pluginId: release.pluginId,
+                version: release.version,
+                kind: "ui",
+            }), { singleStatementRead: true });
         }
-        const link = await db.accountPluginUiArtifact.findUnique({
-            where: {
-                releaseId_contributionId_tier_platform: {
-                    releaseId: release.id,
-                    contributionId: input.contributionId,
-                    tier: input.tier,
-                    platform: input.platform,
-                },
-            },
-            select: {
-                contributionId: true,
-                tier: true,
-                platform: true,
-                artifactId: true,
-                artifactDigest: true,
-                compatibility: true,
-                release: {
-                    select: {
-                        accountId: true,
-                        pluginId: true,
-                        version: true,
-                    },
-                },
-                artifact: {
-                    select: {
-                        id: true,
-                        accountId: true,
-                        header: true,
-                        headerVersion: true,
-                        body: true,
-                        bodyVersion: true,
-                        dataEncryptionKey: true,
-                        seq: true,
-                    },
-                },
-            },
-        });
+        const link = await resolveStoredSlotLinkTx(db, release.id, input);
         if (!link || link.artifact.accountId !== params.accountId) {
             throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
         }
@@ -2761,15 +3007,27 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 "plugin_ui_artifact_invalid_content",
             );
         }
+        if (params.browserExpectedDigest !== undefined && params.browserExpectedDigest !== link.artifactDigest) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        return { link: linkFromRow(link, declaredSlot), row: link.artifact, opened };
+    }
+
+    async function readUiArtifact(params: Readonly<{
+        accountId: string;
+        input: unknown;
+    }>): Promise<PluginAvailabilityUiArtifactReadActionOutputV1> {
+        const input = parseOperationInput(PluginAvailabilityUiArtifactReadActionInputV1Schema, params.input);
+        const { link, row, opened } = await openQualifiedUiArtifact({ accountId: params.accountId, input });
         const artifact: PluginAvailabilityArtifactReadEnvelopeV1 = {
             header: privacyKit.encodeBase64(opened.header),
-            headerVersion: link.artifact.headerVersion,
+            headerVersion: row.headerVersion,
             body: privacyKit.encodeBase64(opened.body),
-            bodyVersion: link.artifact.bodyVersion,
-            dataEncryptionKey: privacyKit.encodeBase64(link.artifact.dataEncryptionKey),
-            seq: link.artifact.seq,
+            bodyVersion: row.bodyVersion,
+            dataEncryptionKey: privacyKit.encodeBase64(row.dataEncryptionKey),
+            seq: row.seq,
         };
-        return { link: linkFromRow(link, declaredSlot), artifact };
+        return { link, artifact };
     }
 
     /**
@@ -3044,49 +3302,175 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1;
     }>): Promise<CurrentPlainBrowserArtifactFrame> {
         const input = params.input;
-        const account = await db.account.findUnique({
-            where: { id: params.accountId },
-            select: { encryptionMode: true },
-        });
-        if (!account) {
+        const { sql, identifier } = storageSql();
+        const coords = slotCoordinates(input);
+        // Single-statement metadata-only snapshot check preserves instant revocation
+        // (Account mode, release, hosting intent, slot link & digest) without reading BLOBs.
+        const [row] = await inReadSnapshot(async (tx) => (
+            await tx.$queryRaw<Array<BrowserArtifactFrameMetadataRawRow>>(sql.sql`
+                SELECT
+                    account_row.${identifier("encryptionMode")} AS account_encryption_mode,
+                    release_row.id AS release_id,
+                    release_row.${identifier("accountId")} AS release_account_id,
+                    release_row.${identifier("pluginId")} AS release_plugin_id,
+                    release_row.version AS release_version,
+                    release_row.${identifier("archiveDigestSha256")} AS release_archive_digest_sha256,
+                    release_row.${identifier("normalizedManifest")} AS release_normalized_manifest,
+                    release_row.${identifier("collectionContracts")} AS release_collection_contracts,
+                    release_row.${identifier("uiSlots")} AS release_ui_slots,
+                    release_row.${identifier("packageAssetArchive")} AS release_package_asset_archive,
+                    intent_row.${identifier("desiredVersion")} AS intent_desired_version,
+                    intent_row.enabled AS intent_enabled,
+                    intent_row.${identifier("offlineUiHosting")} AS intent_offline_ui_hosting,
+                    link_row.${identifier("contributionId")} AS link_contribution_id,
+                    link_row.tier AS link_tier,
+                    link_row.platform AS link_platform,
+                    link_row.${identifier("artifactId")} AS link_artifact_id,
+                    link_row.${identifier("artifactDigest")} AS link_artifact_digest,
+                    link_row.compatibility AS link_compatibility,
+                    artifact_row.${identifier("accountId")} AS artifact_account_id
+                FROM ${identifier("Account")} AS account_row
+                LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
+                    ON release_row.${identifier("accountId")} = account_row.id
+                   AND release_row.${identifier("pluginId")} = ${input.release.pluginId}
+                   AND release_row.version = ${input.release.version}
+                LEFT JOIN ${identifier("AccountPluginIntent")} AS intent_row
+                    ON intent_row.${identifier("accountId")} = account_row.id
+                   AND intent_row.${identifier("pluginId")} = ${input.release.pluginId}
+                LEFT JOIN ${identifier("AccountPluginUiArtifact")} AS link_row
+                    ON link_row.${identifier("releaseId")} = release_row.id
+                   AND link_row.${identifier("contributionId")} = ${coords.contributionId}
+                   AND link_row.tier = ${coords.tier}
+                   AND link_row.platform = ${coords.platform}
+                LEFT JOIN ${identifier("Artifact")} AS artifact_row
+                    ON artifact_row.id = link_row.${identifier("artifactId")}
+                WHERE account_row.id = ${params.accountId}
+            `)
+        ), { singleStatementRead: true });
+        if (!row) {
             throw new PluginAvailabilityOperationError("plugin_account_not_found");
         }
-        if (account.encryptionMode !== "plain") {
-            throw new PluginAvailabilityOperationError(
-                "plugin_ui_artifact_browser_e2ee_unavailable",
-            );
+        if (row.account_encryption_mode !== "plain") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_browser_e2ee_unavailable");
+        }
+        const capability = await resolveHostingCapability();
+        if (!capability.enabled) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_hosting_unsupported");
+        }
+        if (
+            row.release_id === null
+            || row.release_account_id === null
+            || row.release_plugin_id === null
+            || row.release_version === null
+            || row.release_archive_digest_sha256 === null
+        ) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
+        }
+        const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow({
+            encryptionMode: row.account_encryption_mode,
+        });
+        if (accountMode.status !== "ready") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
+        }
+        if (
+            row.intent_desired_version !== row.release_version
+            || !row.intent_enabled
+            || row.intent_offline_ui_hosting !== "enabled"
+        ) {
+            throw new PluginAvailabilityOperationError(hostedArtifactPolicyError("ui", "notOptedIn"));
+        }
+        if (
+            row.link_contribution_id === null
+            || row.link_tier === null
+            || row.link_platform === null
+            || row.link_artifact_id === null
+            || row.link_artifact_digest === null
+            || row.artifact_account_id !== params.accountId
+        ) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
+        }
+        const releaseRow: StoredReleaseRow = {
+            id: row.release_id,
+            accountId: row.release_account_id,
+            pluginId: row.release_plugin_id,
+            version: row.release_version,
+            archiveDigestSha256: row.release_archive_digest_sha256,
+            normalizedManifest: parseRawJsonIfString(row.release_normalized_manifest),
+            collectionContracts: parseRawJsonIfString(row.release_collection_contracts),
+            uiSlots: parseRawJsonIfString(row.release_ui_slots),
+            packageAssetArchive: row.release_package_asset_archive === null
+                ? null
+                : parseRawJsonIfString(row.release_package_asset_archive),
+        };
+        const linkRow: StoredUiArtifactLinkRow = {
+            contributionId: row.link_contribution_id,
+            tier: row.link_tier,
+            platform: row.link_platform,
+            artifactId: row.link_artifact_id,
+            artifactDigest: row.link_artifact_digest,
+            compatibility: parseRawJsonIfString(row.link_compatibility),
+            release: {
+                accountId: row.release_account_id,
+                pluginId: row.release_plugin_id,
+                version: row.release_version,
+            },
+        };
+        const declaredSlot = releaseFactsFromRow(releaseRow).uiSlots.find((slot) => (
+            slot.contributionId === input.contributionId
+            && slot.artifactId === input.artifactId
+            && slot.tier === input.tier
+            && slot.platform === input.platform
+        ));
+        if (!declaredSlot || !isStoredLinkForDeclaredSlot(linkRow, declaredSlot)) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        if (input.expectedArtifactDigest !== linkRow.artifactDigest) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        const link = linkFromRow(linkRow, declaredSlot);
+        const cacheKey = `${link.accountArtifactId}:${link.artifactDigest}`;
+        const cached = browserArtifactFrameCache.get(cacheKey);
+        if (
+            cached
+            && cached.pluginId === input.release.pluginId
+            && cached.archive.artifactGraph.artifactId === input.artifactId
+            && cached.archive.artifactGraph.tier === input.tier
+            && cached.archive.artifactGraph.hostUiApiRange === link.hostUiApiRange
+            && cached.hostedWebPolicy.digest === input.expectedArtifactDigest
+        ) {
+            return {
+                link,
+                archive: cached.archive,
+                hostedWebPolicy: cached.hostedWebPolicy,
+            };
         }
 
-        const read = await readUiArtifact({
-            accountId: params.accountId,
-            input: {
-                release: input.release,
-                contributionId: input.contributionId,
-                artifactId: input.artifactId,
-                tier: input.tier,
-                platform: input.platform,
+        const artifactRow = await db.artifact.findUnique({
+            where: { id: link.accountArtifactId },
+            select: {
+                id: true,
+                accountId: true,
+                header: true,
+                body: true,
+                dataEncryptionKey: true,
             },
         });
-        if (read.link.artifactDigest !== input.expectedArtifactDigest) {
-            throw new PluginAvailabilityOperationError(
-                "plugin_release_content_conflict",
-            );
+        if (!artifactRow || artifactRow.accountId !== params.accountId) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
         }
-
-        const envelope = decodeArtifactEnvelope(read.artifact);
-        if (!artifactStoredContentMatchesAccountMode({
-            mode: "plain",
-            header: envelope.header,
-            body: envelope.body,
-            dataEncryptionKey: envelope.dataEncryptionKey,
-        })) {
-            throw new PluginAvailabilityOperationError(
-                "plugin_ui_artifact_invalid_content",
-            );
+        const opened = openArtifactStoredContentPair({
+            accountId: params.accountId,
+            artifactId: artifactRow.id,
+            mode: accountMode.mode,
+            dataEncryptionKey: artifactRow.dataEncryptionKey,
+            header: artifactRow.header,
+            body: artifactRow.body,
+        });
+        if (!opened) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
         }
-
-        const archiveHeader = decodePlainArtifactStoredContent(read.artifact.header);
-        const archiveBodyEnvelope = decodePlainArtifactStoredContent(read.artifact.body);
+        const archiveHeader = decodePlainArtifactStoredContent(opened.header);
+        const archiveBodyEnvelope = decodePlainArtifactStoredContent(opened.body);
         const archiveBodyEncoded = readArtifactArchiveBodyString(archiveBodyEnvelope);
         const archiveBody = archiveBodyEncoded
             ? decodePluginUiArtifactArchiveBodyV1(archiveBodyEncoded)
@@ -3096,19 +3480,17 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 "plugin_ui_artifact_invalid_content",
             );
         }
-        const archive = archiveBody
-            ? openPluginUiArtifactArchiveV1({
-                pluginId: input.release.pluginId,
-                expectedArtifactDigest: input.expectedArtifactDigest,
-                header: archiveHeader,
-                body: archiveBody,
-            })
-            : null;
+        const archive = openPluginUiArtifactArchiveV1({
+            pluginId: input.release.pluginId,
+            expectedArtifactDigest: input.expectedArtifactDigest,
+            header: archiveHeader,
+            body: archiveBody,
+        });
         if (
             !archive
             || archive.artifactGraph.artifactId !== input.artifactId
             || archive.artifactGraph.tier !== input.tier
-            || archive.artifactGraph.hostUiApiRange !== read.link.hostUiApiRange
+            || archive.artifactGraph.hostUiApiRange !== link.hostUiApiRange
         ) {
             throw new PluginAvailabilityOperationError(
                 "plugin_ui_artifact_invalid_content",
@@ -3126,8 +3508,19 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
 
+        let byteLength = 0;
+        for (const bytes of archive.files.values()) {
+            byteLength += bytes.byteLength;
+        }
+        browserArtifactFrameCache.set(cacheKey, {
+            pluginId: input.release.pluginId,
+            archive,
+            hostedWebPolicy,
+            byteLength,
+        });
+
         return {
-            link: read.link,
+            link,
             archive,
             hostedWebPolicy,
         };
@@ -3390,6 +3783,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         readIntent,
         setIntent,
         claimCollectionWriters,
+        claimCollectionWritersBatch,
         publishUiArtifact,
         readUiArtifact,
         publishPackageAsset,

@@ -1,20 +1,26 @@
 import * as React from 'react';
+import { UsageChartInteractions } from '../usageChartInteractions';
+import { UsageAgentColorProvider, useUsageAgentColor } from '../usageAccent';
 import { useUsageModelPricesAction } from './UsageModelPrices';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { t } from '@/text';
-import { UsageBodyReading, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { useUsageWidgetModel } from './usageWidgetBatch';
+import { UsageBodyReadFailed, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
+import { UsageExactHistoryDemandContext } from './usageMountedControls';
+import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
+import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
-import { UsageDailyWidget, resolveUsageDailyChartShape } from './UsageDailyWidget';
-import { useDeviceType } from '@/utils/platform/responsive';
+import { UsageDailyReading, UsageDailyWidget } from './UsageDailyWidget';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
+import { UsageWidgetFirstRead } from './usageWidgetFirstRead';
 import { UsageCostFactsWidget } from './UsageCostFactsWidget';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
@@ -26,8 +32,8 @@ import { UsagePlanFitWidget } from './UsagePlanFitWidget';
 import { UsageProjectLedgerWidget } from './UsageProjectLedgerWidget';
 import { UsageSessionValueWidget } from './UsageSessionValueWidget';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
-import { UsageCoachWidget, isUsageCoachStrip } from './UsageCoachWidget';
-import { UsageRhythmWidget } from './UsageRhythmWidget';
+import { UsageCoachWidget } from './UsageCoachWidget';
+import { UsageRhythmStyleIdentity, UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageNightShiftWidget } from './UsageNightShiftWidget';
@@ -37,6 +43,9 @@ import { UsageSourcesWidget } from './UsageSourcesWidget';
 import { UsageSourceCoverageWidget, UsageUnpricedWidget } from './UsageSourcePanels';
 import { UsageConstellationBody, UsagePlanetBody, UsageRunLengthBody, UsageScoreBody } from './UsageChartStyleBodies';
 import { UsageAtmosphereBody, UsageMachinesBody, UsageOrbitStyleBody, UsageProjectsBody } from './UsagePlanetFamilyBodies';
+import { readUsageQueryBodyReadState, UsageBodyReadingPlaceholderContext, UsageBodySettledReportContext, usageBodyOccurrence, useReportUsageBodySettled, useUsageBodyHeightMemory, type UsageBodyReadState } from './usageBodyHeightMemory';
+
+const NOT_READ: UsageBodyReadState = Object.freeze({ facts: false, settled: false });
 
 /** The one body per builtin Usage definition; all share the descriptor owner's ids. */
 const USAGE_QUERY_BODIES: Readonly<
@@ -77,11 +86,20 @@ const USAGE_QUERY_BODIES: Readonly<
   usage_atmosphere: UsageAtmosphereBody,
 };
 
-export function isUsageBuiltinWidgetId(
-  id: string,
-): id is UsageBuiltinWidgetIdV1 {
-  return id === 'usage_sources' || Object.hasOwn(USAGE_QUERY_BODIES, id);
-}
+
+/**
+ * Facts a host already holds and admitted (an Environment's own App calls read, priced by the viewer's Usage prices),
+ * drawn through the same bodies and lifecycle states instead of the page's query Resource.
+ */
+export type UsageWidgetSuppliedFacts = Readonly<{
+  /** The Account the facts were read for. */
+  authority: ServerAccountScope;
+  query: UsageQuery;
+  slice: UsageQueryResultSlice | null;
+  pending: boolean;
+  error: UsageWidgetBodyModel['error'];
+  refresh: () => Promise<void>;
+}>;
 
 export type UsageWidgetBodyInput = Readonly<{
   id: UsageBuiltinWidgetIdV1;
@@ -89,93 +107,159 @@ export type UsageWidgetBodyInput = Readonly<{
   input: Readonly<Record<string, JsonValue>>;
   serverId: string;
   testID: string;
+  /** The host supplies the facts; the body reads no Usage query Resource of its own. */
+  facts?: UsageWidgetSuppliedFacts;
+  coveragePresentation?: UsageBodyProps['coveragePresentation'];
 }>;
 
 /**
  * Mounted by the generic builtin dispatch for every Usage occurrence (Usage page, Home, Project,
  * Session Usage). Lifecycle states live here once; bodies render admitted facts only.
  */
-export function UsageWidgetBody(
-  props: UsageWidgetBodyInput,
+export const UsageWidgetBody = React.memo(function UsageWidgetBody(
+  props: UsageWidgetBodyInput & Readonly<{ queryDemand?: UsageWidgetDemand }>,
 ): React.ReactElement {
-  if (props.id === 'usage_sources')
-    return (
-      <UsageSourcesWidget input={props.input} serverId={props.serverId} testID={props.testID} />
-    );
-  return <UsageQueryWidgetBody {...props} id={props.id} />;
+  // Cold-load geometry is decided here once for every Usage body: until a body's reads settle it holds the
+  // height it last settled at on this device (same occurrence and width), so arrivals land inside that room.
+  const [readState, setReadState] = React.useState<UsageBodyReadState>(NOT_READ);
+  const report = React.useCallback((next: UsageBodyReadState) => setReadState(current =>
+    current.facts === next.facts && current.settled === next.settled ? current : next), []);
+  const [placeholders, setPlaceholders] = React.useState(0);
+  const registerPlaceholder = React.useCallback(() => {
+    setPlaceholders(count => count + 1);
+    return () => setPlaceholders(count => count - 1);
+  }, []);
+  const shown = React.useMemo((): UsageBodyReadState => placeholders > 0 && readState.facts
+    ? { facts: false, settled: readState.settled } : readState, [placeholders, readState]);
+  const memory = useUsageBodyHeightMemory(usageBodyOccurrence(props.serverId, props.testID), shown);
+  return <UsageChartInteractions>
+    <UsageBodyReadingPlaceholderContext.Provider value={registerPlaceholder}>
+    <UsageBodySettledReportContext.Provider value={report}>
+      <View style={memory.style === undefined ? styles.body : [styles.body, memory.style]} onLayout={memory.onLayout}>
+        {props.id === 'usage_sources'
+          ? <UsageSourcesWidget input={props.input} serverId={props.serverId} testID={props.testID} />
+          : props.facts ? <UsageSuppliedWidgetBody {...props} id={props.id} facts={props.facts} />
+          : props.queryDemand ? <UsageAdmittedQueryWidgetBody {...props} id={props.id} demand={props.queryDemand} />
+          : <UsageQueryWidgetBody {...props} id={props.id} />}
+      </View>
+    </UsageBodySettledReportContext.Provider>
+    </UsageBodyReadingPlaceholderContext.Provider>
+  </UsageChartInteractions>;
+});
+
+type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
+
+// The outer body reports settled geometry. Its local layout update need not rerun
+// the query subscriber when the body's inputs and selected facts are unchanged.
+const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
+  const read = useUsageWidgetModel(props.input, props.id);
+  return <UsageQueryWidgetPresentation {...props} {...read} />;
+});
+
+const UsageAdmittedQueryWidgetBody = React.memo(function UsageAdmittedQueryWidgetBody(props: UsageQueryWidgetBodyInput & Readonly<{ demand: UsageWidgetDemand }>) {
+  const model = useUsageWidgetDemandModel(props.demand);
+  const { registration, acquireExactHistory } = props.demand;
+  return <UsageQueryWidgetPresentation {...props} model={model} query={registration?.query ?? null} acquireExactHistory={acquireExactHistory} />;
+});
+
+const UsageQueryWidgetPresentation = React.memo(function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
+  const { model, query, acquireExactHistory } = props;
+  return <UsageExactHistoryDemandContext.Provider value={acquireExactHistory}>
+    <UsageQueryWidgetActions {...props} query={model.slice?.shownQuery ?? query} slice={model.slice} />
+    <UsageQueryWidgetContent {...props} model={model} query={query} />
+  </UsageExactHistoryDemandContext.Provider>;
+});
+
+const NO_EXACT_HISTORY = () => () => {};
+
+/** Host-supplied facts take the same content path; there is no query Resource, period change or frame command. */
+function UsageSuppliedWidgetBody(
+  props: UsageWidgetBodyInput &
+    Readonly<{ id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>; facts: UsageWidgetSuppliedFacts }>,
+) {
+  const { authority, query, slice, pending, error, refresh } = props.facts;
+  const model = React.useMemo((): UsageWidgetBodyModel => {
+    const identity = { query, authority };
+    return { requestedQuery: identity, shownQuery: identity, slice, pending, error, freshness: 'fresh',
+      updatingPreviousPeriod: false, refreshing: false, refresh: async () => { await refresh(); } };
+  }, [authority, query, slice, pending, error, refresh]);
+  return <UsageExactHistoryDemandContext.Provider value={NO_EXACT_HISTORY}>
+    <UsageQueryWidgetContent {...props} model={model} query={query} />
+  </UsageExactHistoryDemandContext.Provider>;
 }
 
-function UsageQueryWidgetBody(
-  props: UsageWidgetBodyInput &
-    Readonly<{ id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'> }>,
-) {
-  const { model, query } = useUsageWidgetModel(props.input, props.id);
+/** Command credential resolution updates the frame's actions, independently of its facts. */
+const UsageQueryWidgetActions = React.memo(function UsageQueryWidgetActions(props: UsageWidgetBodyInput & Readonly<{
+  query: UsageQuery | null;
+  slice: UsageWidgetBodyModel['slice'];
+}>) {
+  const pricesAction = useUsageModelPricesAction(props.id === 'usage_cost_facts' || props.id === 'usage_unpriced' ? props.slice : null, props.serverId, props.testID);
+  useUsageQueryActions(props.id, props.query, pricesAction);
+  return null;
+});
+
+const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
+  id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
+  model: UsageWidgetBodyModel;
+  query: UsageQuery | null;
+}>) {
+  const { model, query } = props;
   const slice = model.slice;
+  const agentColor = useUsageAgentColor(slice);
   // Dim only facts that are being replaced: a previous period held while the new one arrives. A
   // re-read of the shown facts keeps them at full strength and says "Refreshing" in the frame's meta
   // slot; a source that is still outstanding is said by the body's own coverage line.
   const replacing = slice !== null && model.updatingPreviousPeriod;
   useWidgetFrameResourceActivity(replacing || model.refreshing);
-  // Ask and Copy act on the query the body is showing (the held one while a new period arrives).
-  const pricesAction = useUsageModelPricesAction(props.id === 'usage_cost_facts' || props.id === 'usage_unpriced' ? slice : null, props.serverId, props.testID);
-  useUsageQueryActions(props.id, slice?.shownQuery ?? query, pricesAction);
+  const readState = readUsageQueryBodyReadState(query, model);
+  useReportUsageBodySettled(readState.settled, readState.facts);
   const Body = USAGE_QUERY_BODIES[props.id];
   const style = props.input.style, colourBy = props.input.colourBy, day = props.input.day;
   // Keyed on the three scalars so an unrelated input change keeps the body's props stable.
   const ownInputs = React.useMemo(() => readUsagePresentationInputs({ ...(style !== undefined ? { style } : {}), ...(colourBy !== undefined ? { colourBy } : {}), ...(day !== undefined ? { day } : {}) }), [style, colourBy, day]);
-  // A first read holds the room of the shape that lands (Period summary's figures, the Coach's strip), so the
-  // widgets below it do not move when the facts arrive; every other body holds three list rows.
-  const presentation = useWidgetPresentation();
-  const phone = useDeviceType() === 'phone';
-  const readingShape = props.id === 'usage_period_summary' ? { kind: 'summary' as const }
-    : props.id === 'usage_capacity' ? { kind: 'capacity' as const }
-    : props.id === 'usage_coach' && isUsageCoachStrip(presentation) ? { kind: 'strip' as const }
-    : props.id === 'usage_daily' ? resolveUsageDailyChartShape(presentation, phone) : undefined;
+  // Frame activity and batch registration do not change admitted facts. Bodies
+  // consume only the refresh command from the Resource model; keep that narrow
+  // contract at the dispatch boundary while loading and frame meta still update.
+  const factBody = React.useMemo(() => slice ? <Body
+    id={props.id}
+    model={{ refresh: model.refresh }}
+    slice={slice}
+    query={slice.shownQuery}
+    serverId={props.serverId}
+    testID={props.testID}
+    presentation={ownInputs}
+    coveragePresentation={props.coveragePresentation}
+  /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, ownInputs]);
   if (!query)
     return (
       <SurfaceStateCard
         testID={`${props.testID}.invalid`}
         kind="unavailable"
-        layout="inline"
-        size="line"
+        replacesContent
         title={t('usage.board.page.queryInvalidTitle')}
         reason={t('usage.board.page.queryInvalidReason')}
       />
     );
   if (!slice) {
     if (model.error && !model.pending)
-      return (
-        <SurfaceStateCard
-          testID={`${props.testID}.error`}
-          kind="error"
-          layout="inline"
-          title={t('usage.board.page.readFailedTitle')}
-          reason={t('usage.board.page.readFailedReason')}
-          diagnosticCode={model.error.code}
-          action={{ label: t('common.retry'), onPress: model.refresh }}
-        />
-      );
+      return <UsageBodyReadFailed errorCode={model.error.code} testID={props.testID} onRetry={model.refresh} />;
     if (!model.requestedQuery && !model.pending)
       return (
         <SurfaceStateCard
           testID={`${props.testID}.unavailable`}
           kind="unavailable"
-          layout="inline"
-          size="line"
+          replacesContent
           title={t('usage.board.page.signedOutTitle')}
         />
       );
     // Pending is never zero: the rows' space is held until the first facts arrive.
-    if (readingShape) return <UsageBodyReading testID={`${props.testID}.loading`} shape={readingShape} />;
+    // Daily holds its chart's room under the name its bars will have, so neither moves when the facts arrive.
+    if (props.id === 'usage_daily') return <UsageDailyReading query={query} testID={`${props.testID}.loading`} />;
     return (
-      <ItemLoadStateRows
-        testID={`${props.testID}.loading`}
-        state={{ kind: 'loading' }}
-        rows={3}
-        lines={2}
-        shape="list"
-        accessibilityLabel={t('usage.board.page.loading')}
-      />
+      <>
+        {props.id === 'usage_rhythm' ? <UsageRhythmStyleIdentity style={style} /> : null}
+        <UsageWidgetFirstRead id={props.id} input={props.input} query={query} testID={`${props.testID}.loading`} />
+      </>
     );
   }
   return (
@@ -184,18 +268,10 @@ function UsageQueryWidgetBody(
       style={[styles.body, replacing ? styles.replacing : null]}
       accessibilityState={{ busy: replacing }}
     >
-      <Body
-        id={props.id}
-        model={model}
-        slice={slice}
-        query={slice.shownQuery}
-        serverId={props.serverId}
-        testID={props.testID}
-        presentation={ownInputs}
-      />
+      <UsageAgentColorProvider value={agentColor}>{factBody}</UsageAgentColorProvider>
     </View>
   );
-}
+});
 
 /** The widget's own presentation inputs, read once from the binder's resolved input. */
 function readUsagePresentationInputs(input: Readonly<Record<string, JsonValue>>): UsageWidgetPresentationInputs {

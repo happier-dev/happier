@@ -1,13 +1,26 @@
-import type { PendingMessage } from '@/sync/domains/state/storageTypes';
-import type { TranslationKeyNoParams } from '@/text';
+import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
+import { t, type TranslationKeyNoParams } from '@/text';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { followInputNeedsYou, isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { presentSessionActivationFailure, presentSessionContinuationFailure, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 
 export type PendingMessageVisualStateKind =
+    /** A new Session's launch owns this first message and has not confirmed it. */
+    | 'starting'
+    /** That launch ended without the agent accepting the message. */
+    | 'launch_failed'
+    /** That launch's outcome is unknown: the message may already have reached the agent. */
+    | 'launch_unresolved'
     | 'saving'
     | 'send_unconfirmed'
     | 'send_failed'
@@ -16,7 +29,9 @@ export type PendingMessageVisualStateKind =
     | 'queued'
     | 'delivering'
     | 'materializing'
-    | 'blocked';
+    | 'blocked'
+    /** The Session's Machine access was withdrawn: the message waits, editable, and cannot be sent. */
+    | 'held';
 
 export type PendingMessageVisualState = Readonly<{
     kind: PendingMessageVisualStateKind;
@@ -36,6 +51,9 @@ export type PendingMessageVisualState = Readonly<{
 }>;
 
 export type PendingMessageQueuedStateOptions = Readonly<{
+    session?: Pick<Session, 'activeAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>
+        & Partial<Pick<Session, 'active' | 'lastRuntimeIssue'>> | null;
+    machineAccessRemoved?: boolean;
     hasEarlierRow?: boolean;
     /** An earlier row in this queue is itself blocked, so this one waits behind it. */
     hasBlockedEarlierRow?: boolean;
@@ -49,42 +67,38 @@ export type PendingMessageQueuedStateOptions = Readonly<{
 export type PendingDeliveryBlockedReasonPresentation = Readonly<{
     labelKey: TranslationKeyNoParams;
     isUnknown: boolean;
+    /** An owner-localized cause that replaces the generic delivery label. */
+    message?: string;
+    /**
+     * The block is the Session's account, not this message: the Session says it once with this
+     * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
+     */
+    recovery?: 'choose_account' | 'new_session';
+    /** The cause is the Session's withdrawn Machine access: the row says "Held", as a row held before any claim does. */
+    heldByWithdrawal?: true;
+    /**
+     * The block is the Session's failed start: its start-failure banner states the one cause (and `message` carries
+     * that same sentence for readers without the banner); the row's line says only its state.
+     */
+    statedByStartFailure?: true;
 }>;
 
 /**
- * The IN-FLOW chrome a pending row paints for its current delivery state — i.e. the only part of its
- * delivery presentation that can change the row's HEIGHT.
- *
- * F-P2 (2026-08-10). The status chip (`PendingMessagesTranscriptBlock` `pendingAffordanceChip`) paints
- * one constant line on the action band, so every state that only swaps the chip's icon/spinner/label — including
- * the whole `queuedReason` vocabulary, which this block paints INSIDE that chip — leaves the row's
- * box byte-identical. `blockedDeliveryNotice` is the single in-flow status notice this block paints.
- * This matters because `ChatListInternal` wires Legend's vendored `getItemSizeVersion` to
- * `transcriptRowShellSignature`, and `validateItemSizeVersion` DELETES `sizesKnown` + `sizes`
- * whenever that version moves: keying the pending row on `visualState.kind` threw away its measured
- * height on every step of a send while the painted box never changed.
- *
- * The block SELECTS its notice from this descriptor, so there is one decision-maker rather than a
- * mapping restated in the renderer, the size key and the estimator. Counterpart of
- * `groupedToolCallRowPaintDependsOnGroupExpansion` for the pending row.
+ * Whether a pending row states its own blocked reason. The block paints it as one line of meta on the
+ * row's status line ("Blocked · reason", CALM-1110), so no delivery state changes the row's height.
+ * Read off the presentation the block renders the reason from, not off a list of kinds. A block the
+ * Session owns (its account) is said once by the Session, never on the row.
  */
-export type PendingMessageHeightBearingChrome =
-    /** Chip only — one constant line, cannot move the row. */
-    | 'none'
-    /** `blockedDeliveryNotice`. */
-    | 'blocked-notice';
-
-export function resolvePendingMessageHeightBearingChrome(
-    visualState: PendingMessageVisualState,
-): PendingMessageHeightBearingChrome {
-    // Read off the presentation the block itself renders the notice from, not off a list of kinds,
-    // so a state that starts carrying a blocked presentation cannot drop out of the size version.
-    return visualState.deliveryBlockedPresentation !== undefined ? 'blocked-notice' : 'none';
+export function pendingMessageStatesBlockedReason(visualState: PendingMessageVisualState): boolean {
+    return visualState.deliveryBlockedPresentation !== undefined && visualState.deliveryBlockedPresentation.recovery === undefined
+        && visualState.deliveryBlockedPresentation.statedByStartFailure === undefined;
 }
 
 /** The actual pending paint, shared by the presenter, reorder binding and transcript measurement. */
 export type PendingMessageContentPresentation = Readonly<{
     isHostInput: boolean;
+    /** A new Bot's first-run seed: a quiet host line the person cannot copy, edit or resend; its delivery fails at the Session, not here. */
+    hostOnboarding: boolean;
     followInput: SessionFollowInputV1 | null;
     followSourceKey: string | null;
     needsYou: boolean;
@@ -98,22 +112,39 @@ export type PendingMessagePresentation = PendingMessageContentPresentation & Rea
     aggregate: boolean;
     count: number;
     opensSourceSession: boolean;
-    heightBearingChrome: PendingMessageHeightBearingChrome;
+    /** `pendingMessageStatesBlockedReason`, except a new Bot's first-run seed, which never states one. */
+    statesBlockedReason: boolean;
     canMutate: boolean;
     canReorder: boolean;
+    queueLength: number;
+    hasEarlierRow: boolean;
+    hasBlockedEarlierRow: boolean;
 }>;
 
 export type PendingMessagesPresentation = Readonly<{
+    messages: readonly PendingMessage[];
     rows: readonly PendingMessagePresentation[];
+    rowsById: ReadonlyMap<string, PendingMessagePresentation>;
     shownRows: readonly PendingMessagePresentation[];
     foldKey: string;
+    reorderableIds: ReadonlySet<string>;
+    blockedMessage: PendingMessage | null;
+    hasProviderDeliveryInFlight: boolean;
+    latestLocalOutboundPendingUserMessageAt: number | null;
 }>;
+
+export type PendingMessagesPresentationByRecipient = ReadonlyMap<string | undefined, PendingMessagesPresentation>;
 
 export function resolvePendingMessageContentPresentation(message: PendingMessage): PendingMessageContentPresentation {
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
     const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
+    const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
     return {
-        isHostInput: contentOpen && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput),
+        // A decided approval's result is host input too: its pending record carries host provenance before any
+        // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
+        isHostInput: hostOnboarding || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
+            || readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null)),
+        hostOnboarding,
         followInput,
         followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,
         needsYou: followInput !== null && followInputNeedsYou(followInput),
@@ -122,8 +153,30 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
 
 export function resolvePendingMessagesPresentation(
     messages: readonly PendingMessage[],
-    options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }>,
+    options?: Readonly<{ materializingLocalIds?: ReadonlySet<string>; visibleMessageIds?: ReadonlySet<string>;
+        /** The complete queue resolved once by the transcript projection, shared across its row hosts. */
+        queueContext?: PendingMessagesPresentation;
+    }> & Pick<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved'>,
 ): PendingMessagesPresentation {
+    if (options?.queueContext) {
+        // A local action can unfold Follow notices. Recompute the containing queue only for that
+        // action; ordinary row renders and measurement consume the existing record-derived result.
+        const queue = options.materializingLocalIds?.size
+            ? resolvePendingMessagesPresentation(messages, { ...options, queueContext: undefined, visibleMessageIds: undefined })
+            : options.queueContext;
+        const selectedRows = options.visibleMessageIds
+            ? Array.from(options.visibleMessageIds, (id) => queue.rowsById.get(id)).filter((row): row is PendingMessagePresentation => row !== undefined)
+            : queue.rows;
+        const rows = selectedRows.map((row) => {
+            const visualState = getPendingMessageVisualState(row.message, { ...options,
+                hasProviderDeliveryInFlight: queue.hasProviderDeliveryInFlight });
+            return { ...row, visualState,
+                statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(visualState) };
+        });
+        return { ...queue, rows, rowsById: new Map(rows.map((row) => [row.message.id, row])),
+            shownRows: rows.filter((row) => !row.folded),
+            foldKey: rows.map((row) => `${row.message.id}:${row.folded}:${row.count}`).join('|') };
+    }
     const hasProviderDeliveryInFlight = messages.some(isPendingMessageProviderDeliveryInFlight);
     const inputs = messages.map((message, index) => {
         const visualState = getPendingMessageVisualState(message, { ...options, hasProviderDeliveryInFlight });
@@ -131,23 +184,61 @@ export function resolvePendingMessagesPresentation(
     });
     const groups = groupFollowNoticesBySource(inputs.map(row => ({ id: row.message.id, followInput: row.followInput,
         foldable: row.visualState.kind === 'queued' || row.visualState.kind === 'delivering' })));
+    const blockedIndex = inputs.findIndex((row) => row.visualState.kind === 'blocked');
+    let hasEarlierRow = false;
     const rows = inputs.map(row => {
         const group = groups.get(row.message.id);
         const folded = group?.kind === 'folded';
         const aggregate = group?.kind === 'lead';
         const followInput = aggregate ? group.followInput : row.followInput;
         const needsYou = followInput !== null && followInputNeedsYou(followInput);
-        return { ...row, followInput, folded, aggregate,
+        const presentation = { ...row, followInput, folded, aggregate, hasEarlierRow, queueLength: messages.length,
+            hasBlockedEarlierRow: blockedIndex >= 0 && blockedIndex < row.index,
             followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,
             count: aggregate ? group.count : 1,
             needsYou,
             opensSourceSession: needsYou && followInput !== null && 'sourceSessionId' in followInput.original,
-            heightBearingChrome: resolvePendingMessageHeightBearingChrome(row.visualState),
+            statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState),
             canMutate: !folded && !aggregate,
-            canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible' };
+            canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
+                && !isLaunchOwnedPendingMessage(row.message) };
+        hasEarlierRow ||= row.message.source !== 'local_outbound' || row.message.deliveryStatus === 'accepted';
+        return presentation;
     });
-    return { rows, shownRows: rows.filter(row => !row.folded),
-        foldKey: rows.map(row => `${row.message.id}:${row.folded}:${row.count}`).join('|') };
+    const visibleRows = options?.visibleMessageIds ? rows.filter(row => options.visibleMessageIds!.has(row.message.id)) : rows;
+    return { messages, rows, rowsById: new Map(rows.map((row) => [row.message.id, row])),
+        reorderableIds: new Set(rows.filter((row) => row.canReorder).map((row) => row.message.localId ?? row.message.id)),
+        blockedMessage: blockedIndex >= 0 ? messages[blockedIndex]! : null,
+        hasProviderDeliveryInFlight,
+        latestLocalOutboundPendingUserMessageAt: readLatestLocalOutboundPendingUserMessageAt(messages),
+        shownRows: visibleRows.filter(row => !row.folded),
+        foldKey: visibleRows.map(row => `${row.message.id}:${row.folded}:${row.count}`).join('|') };
+}
+
+/** Main and execution-run queues have independent predecessors and reorder scopes. */
+export function resolvePendingMessagesPresentationByRecipient(
+    messages: readonly PendingMessage[],
+): PendingMessagesPresentationByRecipient {
+    const queues = new Map<string | undefined, PendingMessage[]>();
+    for (const message of messages) {
+        const key = message.recipient?.runId;
+        const queue = queues.get(key);
+        if (queue) queue.push(message);
+        else queues.set(key, [message]);
+    }
+    return new Map(Array.from(queues, ([key, queue]) => [key, resolvePendingMessagesPresentation(queue)]));
+}
+
+/** The record-derived paint for measurement, without resolving the queue again at each slot. */
+export function resolvePendingMessageRowsForTranscript(
+    messages: readonly PendingMessage[],
+    queueContexts?: PendingMessagesPresentationByRecipient,
+): readonly PendingMessagePresentation[] {
+    if (!queueContexts) return resolvePendingMessagesPresentation(messages).shownRows;
+    return messages.flatMap((message) => {
+        const row = queueContexts.get(message.recipient?.runId)?.rowsById.get(message.id);
+        return row && !row.folded ? [row] : [];
+    });
 }
 
 const blockedReasonLabelKeys = {
@@ -158,6 +249,7 @@ const blockedReasonLabelKeys = {
     ambiguous_terminal_delivery: 'session.pendingMessages.deliveryBlockedReasons.ambiguousTerminalDelivery',
     // An effect may already have started: this row must not read like the "nothing was sent" case.
     delivery_outcome_uncertain: 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
+    team_access_removed: 'errors.permissionDenied',
     terminal_host_unreachable: 'session.pendingMessages.deliveryBlockedReasons.terminalHostUnreachable',
     runtime_disposed_before_delivery: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
     host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
@@ -194,9 +286,14 @@ const sessionInputFailureLabelKeys = {
     session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
     model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
     permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
+    session_model_transition_apply_failed: 'modelTransitionFailure.title',
+    team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
+    attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',
     session_input_unauthorized: 'session.pendingMessages.admissionRejected.unauthorized',
+    session_access_forbidden: 'session.pendingMessages.admissionRejected.steerAccessRequired',
     session_input_target_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    session_input_machine_binding_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
     session_input_storage_unavailable: 'session.pendingMessages.admissionRejected.storageUnavailable',
     session_input_target_update_required: 'session.pendingMessages.admissionRejected.targetUpdateRequired',
     session_input_cancelled: 'session.pendingMessages.admissionRejected.cancelled',
@@ -234,15 +331,56 @@ function getDeliveryMutationPolicy(
 
 export function getPendingDeliveryBlockedReasonPresentation(
     message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw'>,
+    machineAccessRemoved = false,
+    session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
+    const continuation = reason === 'provider_rejected_before_acceptance' && session?.active === false
+        ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
+    // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
+    // and a held queued row do, instead of the generic block.
+    const cause = machineAccessRemoved && (reason === 'runtime_config_blocked' || reason === 'session_input_target_unavailable')
+        ? t('session.accessWithdrawn') : null;
+    // A provider that never took the message because the Session's start failed: the start-failure banner's typed
+    // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
+    const startFailure = !cause && reason === 'provider_unavailable_before_acceptance' && session
+        ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
+            queuedInputDeliverable: true }) : null;
     return {
         labelKey: blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
+        ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
+        ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
+        ...(continuation ? { recovery: 'new_session' as const }
+            : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         isUnknown:
             reason === 'unknown'
             || typeof message.pendingDeliveryBlockedReasonRaw === 'string'
             || typeof message.pendingDeliveryStatusRaw === 'string',
     };
+}
+
+/**
+ * The one Session-level delivery failure: a queued message blocked by the Session's runtime
+ * configuration (its Agent account). Every surface reads this answer — the composer line says it
+ * with its recovery; the row and the activation line do not add their own words for it.
+ */
+export function resolveSessionDeliveryFailure(
+    messages: readonly PendingMessage[],
+    session: PendingMessageQueuedStateOptions['session'],
+    machineAccessRemoved: boolean,
+): SessionActivationFailurePresentation | null {
+    for (const message of messages) {
+        if (message.pendingDeliveryStatus !== 'blocked') continue;
+        const recovery = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery;
+        if (!recovery) continue;
+        if (recovery === 'new_session') return presentSessionContinuationFailure(session?.lastRuntimeIssue);
+        // The typed cause belongs to this input's own failed start, never another input or a later retry.
+        const activation = session?.pendingActivationAuthorization;
+        const ownFailedStart = session != null && activation?.status === 'failed'
+            && activation.requestId === (message.localId ?? message.id) && activation.requestedAt > session.activeAt;
+        return presentSessionActivationFailure(ownFailedStart ? session?.pendingActivationFailureDetails : null);
+    }
+    return null;
 }
 
 /**
@@ -282,6 +420,32 @@ export function getPendingMessageVisualState(
     }
 
     const hasDurableServerPendingTruth = message.source === 'server_pending';
+    // The Session's start-failure banner is the one voice for a start that failed: the launch row stops
+    // saying "starting" and carries no second cause.
+    if (!hasDurableServerPendingTruth && (message.pendingLaunch?.state === 'starting' || message.pendingLaunch?.state === 'failed')
+        && options?.session && resolveSessionStartFailureNotice({
+            issue: options.session.lastRuntimeIssue, sessionActive: options.session.active === true }) !== null) {
+        return { kind: 'launch_failed', showSpinner: false, iconName: 'warning-circle' };
+    }
+    if (!hasDurableServerPendingTruth && message.pendingLaunch?.state === 'starting') {
+        return { kind: 'starting', showSpinner: true, iconName: 'cloud-arrow-up' };
+    }
+    if (!hasDurableServerPendingTruth && message.pendingLaunch?.state === 'unresolved') {
+        // Said once, on the row's own status line; no notice repeats the unknown outcome.
+        return { kind: 'launch_unresolved', showSpinner: false, iconName: 'warning-circle' };
+    }
+    if (!hasDurableServerPendingTruth && message.pendingLaunch?.state === 'failed') {
+        return {
+            kind: 'launch_failed',
+            showSpinner: false,
+            iconName: 'warning-circle',
+            deliveryBlockedPresentation: {
+                labelKey: 'session.pendingMessages.deliveryStatus.notStarted',
+                isUnknown: false,
+                message: message.pendingLaunch.message,
+            },
+        };
+    }
     if (!hasDurableServerPendingTruth && message.pendingOutboxOperation === 'cancel') {
         return message.sendState === 'failed'
             ? { kind: 'cancel_failed', showSpinner: false, iconName: 'warning-circle' }
@@ -319,7 +483,7 @@ export function getPendingMessageVisualState(
             kind: 'blocked',
             showSpinner: false,
             iconName: 'warning-circle',
-            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(message),
+            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(message, options?.machineAccessRemoved, options?.session),
             ...(deliveryMutationPolicy ? { deliveryMutationPolicy } : {}),
         };
     }
@@ -339,6 +503,17 @@ export function getPendingMessageVisualState(
             showSpinner: true,
             iconName: 'navigation-arrow',
             deliveryMutationPolicy: getDeliveryMutationPolicy({ status: 'delivering' }),
+        };
+    }
+
+    // A withdrawal the Session already carries holds its queued words: say so with the Session's own reason,
+    // before any later claim reaches the Machine check. The text stays the person's to edit.
+    if (options?.machineAccessRemoved) {
+        return {
+            kind: 'held',
+            showSpinner: false,
+            iconName: 'clock',
+            deliveryBlockedPresentation: { labelKey: 'session.accessWithdrawn', isUnknown: false },
         };
     }
 
@@ -369,7 +544,7 @@ export function getPendingMessageVisualState(
 
 function derivePendingMessageQueuedReason(
     message: PendingMessage,
-    context: Required<PendingMessageQueuedStateOptions>,
+    context: Required<Omit<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved'>>,
 ): PendingMessageVisualState['queuedReason'] {
     if (message.pendingRequestedActionMalformed === true) return 'unsupported_action';
     if (!context.runtimeReachable) return 'waiting_for_runtime';
@@ -400,14 +575,29 @@ export function isNextTurnHostInput(message: PendingMessage): boolean {
         && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput);
 }
 
+/** The launch of a new Session owns this row; Message writers never act on it (one writer per input). */
+export function isLaunchOwnedPendingMessage(message: PendingMessage): boolean {
+    return message.source !== 'server_pending' && message.pendingLaunch !== undefined;
+}
+
 export function isAcceptedLocalPendingProjection(message: PendingMessage): boolean {
     return message.deliveryStatus === 'accepted' && message.source !== 'server_pending';
 }
 
-/** Shared by row actions and the empty-composer shortcut; in-flight custody stays with its sender. */
-export function canUseDirectPendingDeliveryActions(message: PendingMessage, visualState = getPendingMessageVisualState(message)): boolean {
+/**
+ * Shared by row actions and the empty-composer shortcut; in-flight custody stays with its sender. Nothing is
+ * sent while the Session carries the person's withdrawn Machine access.
+ */
+export function canUseDirectPendingDeliveryActions(
+    message: PendingMessage,
+    visualState = getPendingMessageVisualState(message),
+    session?: Pick<Session, 'active' | 'pendingActivationAuthorization' | 'metadata'> | null,
+): boolean {
     const deliveryState = visualState.kind === 'materializing' ? getPendingMessageVisualState(message) : visualState;
-    return message.source !== 'local_outbound'
+    return !isManagedPendingInputAwaitingWake(message, session)
+        && !isSessionMachineAccessRemoved({ session })
+        && !isLaunchOwnedPendingMessage(message)
+        && message.source !== 'local_outbound'
         && !isAcceptedLocalPendingProjection(message)
         && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
         && message.pendingDecryption?.kind !== 'loading'
@@ -415,4 +605,45 @@ export function canUseDirectPendingDeliveryActions(message: PendingMessage, visu
         && deliveryState.kind !== 'cancelling'
         && deliveryState.kind !== 'cancel_failed'
         && deliveryState.deliveryMutationPolicy !== 'effect_possible';
+}
+
+/**
+ * Whether a queued row offers its own Deliver step, for the start-failure banner's step. `null` while the queue is
+ * not read yet or a queued message is still decrypting: the banner waits for that answer instead of saying one step
+ * on a cold load and another once the message has decrypted.
+ */
+export function readQueuedInputDeliverable(
+    messages: readonly PendingMessage[],
+    session: Parameters<typeof canUseDirectPendingDeliveryActions>[2],
+    queueSettled: boolean,
+): boolean | null {
+    if (!queueSettled || messages.some(message => message.pendingDecryption?.kind === 'loading')) return null;
+    return messages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session));
+}
+
+type HeldDeliverySession = Pick<Session, 'active' | 'access' | 'archivedAt' | 'metadata' | 'metadataLayoutVersion'
+    | 'ownerMetadataView' | 'pendingActivationAuthorization'>;
+
+/**
+ * On a Session a person stopped, a held original is delivered by resuming the Session for it (the composer's
+ * Resume owner takes the exact original), so "Send now" is not a second way to do the same thing.
+ */
+export function sessionDeliversHeldInputByResume(session: HeldDeliverySession | null | undefined): boolean {
+    return session != null && session.active !== true && isSessionHeldByPersonStop(session);
+}
+
+/** Anyone who may send to the Session may wake it for a held original (owner ruling 2026-11-23); nobody else. */
+export function canDeliverHeldInputByResume(session: HeldDeliverySession | null | undefined): boolean {
+    return sessionDeliversHeldInputByResume(session) && session?.access?.capabilities.submitAgentInput === true;
+}
+
+/**
+ * A queued row offers "Deliver and resume": the one next step on that stopped Session (PF1). The start-failure
+ * banner's Retry runs the same Resume without the message, so it stands down while this holds.
+ */
+export function offersPendingDeliverAndResume(
+    messages: readonly PendingMessage[],
+    session: HeldDeliverySession | null | undefined,
+): boolean {
+    return canDeliverHeldInputByResume(session) && messages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session));
 }

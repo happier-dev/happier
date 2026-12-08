@@ -1,4 +1,46 @@
-import { CLIPROXYAPI_STATIC_MODELS, CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './staticModels.generated.js';
+import { GROK_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+
+type AvailableManagedGatewayFamily = Readonly<{
+  availability: 'available';
+  purpose: string;
+  title: Readonly<{ key: string; fallback: string }>;
+  authEntry: Readonly<{ id: string; provider: string }>;
+  origins: readonly string[];
+  protocols: readonly ProviderContribution['endpointTemplates'][number]['protocol'][];
+  connectedAccount: Readonly<{
+    service: Readonly<{ pluginId: string; localId: string }>;
+    required: false;
+    materializationKinds: readonly ['httpHeaders'];
+    catalogObservation?: NonNullable<ProviderContribution['connectedAccounts']>[number]['catalogObservation'];
+    operationRestriction?: NonNullable<ProviderContribution['connectedAccounts']>[number]['operationRestriction'];
+  }>;
+  requestAuth: Readonly<{ materialization: Readonly<{
+    kind: 'httpHeaders'; origin: string; headerNames: readonly string[];
+  }> }>;
+  sdk: Readonly<{
+    catalog: Readonly<{ getter: string; staticOnly?: true }>;
+    stripHeaderNames: readonly string[];
+    seed: Readonly<{
+      attributes: Readonly<Record<string, string>>;
+      metadata: Readonly<Record<string, string | boolean>>;
+    }>;
+    factAttributes?: Readonly<Record<string, string>>;
+    factMetadata?: Readonly<Record<string, string>>;
+  }>;
+}>;
+
+type UnavailableManagedGatewayFamily = Readonly<{
+  availability: 'unavailable';
+  purpose: string;
+  title: Readonly<{ key: string; fallback: string }>;
+  connectedAccount: Readonly<{
+    service: Readonly<{ pluginId: string; localId: string }>;
+  }>;
+  unavailableReason: Readonly<{ key: string; fallback: string }>;
+}>;
+
+export type ManagedGatewayFamily = AvailableManagedGatewayFamily | UnavailableManagedGatewayFamily;
 
 export const CLIPROXYAPI_MANAGED_ENV = Object.freeze({
   downstreamBearer: 'HAPPIER_CLIPROXYAPI_DOWNSTREAM_BEARER',
@@ -7,6 +49,14 @@ export const CLIPROXYAPI_MANAGED_ENV = Object.freeze({
   consumerAccessPath: 'HAPPIER_CLIPROXYAPI_CONSUMER_ACCESS_PATH',
   purposeConfiguration:
     'HAPPIER_CLIPROXYAPI_MANAGED_PURPOSE_CONFIGURATION',
+});
+
+// The managed service and its public declaration share the downstream auth fact.
+export const CLIPROXYAPI_MANAGED_CLIENT_ACCESS = Object.freeze({
+  kind: 'hostBearer' as const,
+  injectEnvironmentKey: CLIPROXYAPI_MANAGED_ENV.downstreamBearer,
+  headerName: 'authorization',
+  scheme: 'Bearer' as const,
 });
 
 export const CLIPROXYAPI_MANAGED_SERVICE = Object.freeze({
@@ -21,37 +71,31 @@ export const CLIPROXYAPI_MANAGED_SERVICE = Object.freeze({
   healthPath: '/healthz',
 });
 
-export const CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED = true;
-
-export const CLIPROXYAPI_MANAGED_HEALTH_IDENTITY = Object.freeze({
-  responseMaxBytes: 16 * 1024,
-  v: 1,
-  contractVersion: 'happier.cliproxyapi-managed/v2',
-  sdkVersion: CLIPROXYAPI_STATIC_MODEL_SDK_VERSION,
-  wrapperBuildVersionMaxBytes: 128,
-  modelListEnabled: CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
-});
-
-// The managed catalog is projected from the pinned CLIProxyAPI SDK registry.
-// Version the adapter as well as the SDK: retain exact Thinking.Levels and
-// unsupported tool-round-trip facts for upstream image builtins. Older cached
-// descriptors must refresh; process restarts and credentials do not change facts.
-export const CLIPROXYAPI_MANAGED_CATALOG_SOURCE_REGISTRY_VERSION =
-  `${CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.sdkVersion}:reasoning-image-capabilities-v2`;
-
 /**
  * CLIProxyAPI's one private managed-family owner. The manifest projection,
  * managed runtime launch snapshot, and Go wrapper process configuration all
  * derive from these selected rows; none keeps a purpose-specific shadow map.
  */
-export const CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES = Object.freeze([
+const SDK_REGISTRATION_UNAVAILABLE_REASON = Object.freeze({
+  key: 'managedPurpose.unavailable.sdkRegistration',
+  fallback: 'The gateway can’t use these accounts yet. Use them with their own agent instead.',
+});
+
+export const CLIPROXYAPI_MANAGED_FAMILIES = Object.freeze([
   Object.freeze({
+    availability: 'available',
     purpose: 'openai-upstream',
+    sdk: {
+      catalog: { getter: 'GetCodexProModels' },
+      stripHeaderNames: ['authorization', 'chatgpt-account-id'],
+      seed: { attributes: { plan_type: 'pro', websockets: 'false' }, metadata: { access_token: 'happier-registration-sentinel' } },
+    },
     title: Object.freeze({
       key: 'managedPurpose.openai.title',
       fallback: 'ChatGPT account or pool',
     }),
     authEntry: Object.freeze({ id: 'codex', provider: 'codex' }),
+    origins: Object.freeze(['https://chatgpt.com']),
     // Proven downstream translations, independent of upstream authorization.
     protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
     connectedAccount: Object.freeze({
@@ -59,8 +103,8 @@ export const CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES = Object.freeze([
         pluginId: 'happier.agent.codex',
         localId: 'openai-codex',
       }),
+      catalogObservation: Object.freeze({ agent: Object.freeze({ pluginId: 'happier.agent.codex', localId: 'codex' }) }),
       required: false,
-      staticModels: CLIPROXYAPI_STATIC_MODELS.codex,
       materializationKinds: Object.freeze(['httpHeaders'] as const),
     }),
     requestAuth: Object.freeze({
@@ -75,20 +119,27 @@ export const CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES = Object.freeze([
     }),
   }),
   Object.freeze({
+    availability: 'available',
     purpose: 'anthropic-upstream',
+    sdk: {
+      catalog: { getter: 'GetClaudeModels' },
+      stripHeaderNames: ['authorization', 'x-api-key', 'x-claude-code-session-id'],
+      seed: { attributes: { websockets: 'false' }, metadata: { access_token: 'sk-ant-oat01-happier-registration-sentinel', skip_account_profile: true } },
+    },
     title: Object.freeze({
       key: 'managedPurpose.anthropic.title',
       fallback: 'Claude account or pool',
     }),
     authEntry: Object.freeze({ id: 'claude', provider: 'claude' }),
+    origins: Object.freeze(['https://api.anthropic.com']),
     protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
     connectedAccount: Object.freeze({
       service: Object.freeze({
         pluginId: 'happier.agent.claude',
         localId: 'claude-subscription',
       }),
+      catalogObservation: Object.freeze({ provider: Object.freeze({ pluginId: 'happier.agent.claude', localId: 'anthropic' }) }),
       required: false,
-      staticModels: CLIPROXYAPI_STATIC_MODELS.claude,
       materializationKinds: Object.freeze(['httpHeaders'] as const),
     }),
     requestAuth: Object.freeze({
@@ -99,97 +150,140 @@ export const CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES = Object.freeze([
       }),
     }),
   }),
-]);
+  Object.freeze({
+    availability: 'available',
+    purpose: 'meta-upstream',
+    title: Object.freeze({ key: 'managedPurpose.meta.title', fallback: 'Muse account or pool' }),
+    authEntry: Object.freeze({ id: 'meta', provider: 'meta' }),
+    origins: Object.freeze(['https://api.meta.ai']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: Object.freeze({ pluginId: 'happier.agent.muse', localId: 'muse-account' }),
+      // Native Muse owns account-specific observation through `model/list`,
+      // rather than the managed gateway compatibility catalog.
+      catalogObservation: Object.freeze({ agent: Object.freeze({ pluginId: 'happier.agent.muse', localId: 'muse' }),
+        modelIdPrefix: 'meta/' }),
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://api.meta.ai',
+      headerNames: Object.freeze(['authorization', 'x-api-version']),
+    }) }),
+    sdk: {
+      catalog: { getter: 'GetMetaModels' },
+      stripHeaderNames: ['authorization', 'x-api-version'],
+      seed: { attributes: { api_key: 'happier-registration-sentinel', websockets: 'false' }, metadata: {} },
+    },
+  }),
+  Object.freeze({
+    availability: 'available',
+    purpose: 'gemini-upstream',
+    title: Object.freeze({ key: 'managedPurpose.gemini.title', fallback: 'Gemini API key account or pool' }),
+    authEntry: Object.freeze({ id: 'gemini', provider: 'gemini' }),
+    origins: Object.freeze(['https://generativelanguage.googleapis.com']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: Object.freeze({ pluginId: 'happier.agent.gemini', localId: 'gemini-account' }),
+      catalogObservation: Object.freeze({ agent: Object.freeze({ pluginId: 'happier.agent.gemini', localId: 'gemini' }) }),
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://generativelanguage.googleapis.com',
+      headerNames: Object.freeze(['x-goog-api-key']),
+    }) }),
+    sdk: {
+      catalog: { getter: 'GetGeminiModels' },
+      stripHeaderNames: ['authorization', 'x-goog-api-key'],
+      seed: { attributes: { api_key: 'happier-registration-sentinel', websockets: 'false' }, metadata: {} },
+    },
+  }),
+  Object.freeze({
+    availability: 'available',
+    purpose: 'antigravity-upstream',
+    title: Object.freeze({ key: 'managedPurpose.antigravity.title', fallback: 'Antigravity account or pool' }),
+    authEntry: Object.freeze({ id: 'antigravity', provider: 'antigravity' }),
+    origins: Object.freeze(['https://daily-cloudcode-pa.googleapis.com', 'https://cloudcode-pa.googleapis.com', 'https://daily-cloudcode-pa.sandbox.googleapis.com']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: Object.freeze({ pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }),
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://daily-cloudcode-pa.googleapis.com',
+      headerNames: Object.freeze(['authorization']),
+    }) }),
+    sdk: {
+      catalog: { getter: 'GetAntigravityModels', staticOnly: true as const },
+      stripHeaderNames: ['authorization', 'x-api-key'],
+      seed: { attributes: { websockets: 'false' }, metadata: { access_token: 'happier-registration-sentinel', expires_at: '9999-12-31T23:59:59Z' } },
+      factMetadata: { projectId: 'project_id' },
+    },
+  }),
+  Object.freeze({
+    availability: 'available',
+    purpose: 'kimi-upstream',
+    title: Object.freeze({ key: 'managedPurpose.kimi.title', fallback: 'Kimi Code account or pool' }),
+    authEntry: Object.freeze({ id: 'kimi', provider: 'kimi' }),
+    origins: Object.freeze(['https://api.kimi.com', 'https://api.kimi.ai']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: Object.freeze({ pluginId: 'happier.agent.kimi', localId: 'kimi-code' }),
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://api.kimi.com',
+      headerNames: Object.freeze(['authorization', 'x-msh-device-id']),
+    }) }),
+    sdk: {
+      catalog: { getter: 'GetKimiModels' },
+      stripHeaderNames: ['authorization', 'x-msh-device-id', 'x-api-key'],
+      seed: { attributes: { websockets: 'false' }, metadata: { access_token: 'happier-registration-sentinel' } },
+      factMetadata: { deviceId: 'device_id', domain: 'domain' },
+      factAttributes: { deviceId: 'header:X-Msh-Device-Id' },
+    },
+  }),
+  Object.freeze({
+    availability: 'available',
+    purpose: 'xai-upstream',
+    title: Object.freeze({ key: 'managedPurpose.xai.title', fallback: 'xAI account or pool' }),
+    authEntry: Object.freeze({ id: 'xai', provider: 'xai' }),
+    origins: Object.freeze(['https://api.x.ai', 'https://cli-chat-proxy.grok.com']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: GROK_CONNECTED_ACCOUNT_SERVICE,
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://api.x.ai',
+      headerNames: Object.freeze(['authorization', 'x-xai-token-auth']),
+    }) }),
+    sdk: {
+      catalog: { getter: 'GetXAIModels' },
+      stripHeaderNames: ['authorization', 'x-xai-token-auth', 'x-api-key'],
+      seed: { attributes: { websockets: 'false' }, metadata: { access_token: 'happier-registration-sentinel' } },
+      factMetadata: { usingApi: 'using_api' },
+      factAttributes: { base: 'base_url' },
+    },
+  }),
+  Object.freeze({
+    availability: 'unavailable',
+    purpose: 'devin-upstream',
+    title: Object.freeze({ key: 'managedPurpose.devin.title', fallback: 'Devin account or pool' }),
+    connectedAccount: Object.freeze({ service: Object.freeze({ pluginId: 'happier.agent.devin', localId: 'devin-account' }) }),
+    unavailableReason: SDK_REGISTRATION_UNAVAILABLE_REASON,
+  }),
+] as const satisfies readonly ManagedGatewayFamily[]);
 
-export const CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS = Object.freeze(
-  CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => Object.freeze({
-    purpose: family.purpose,
-    title: family.title,
-    endpointTemplateIds: family.protocols.map((protocol) => resolveManagedEndpointTemplateId(protocol)!),
-    ...family.connectedAccount,
-  })),
+export const CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES = Object.freeze(
+  CLIPROXYAPI_MANAGED_FAMILIES.filter((family) => family.availability === 'available'),
 );
-
-export const CLIPROXYAPI_MANAGED_REQUEST_AUTH_USES = Object.freeze(
-  CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => Object.freeze({
-    purpose: family.purpose,
-    ...family.requestAuth,
-  })),
-);
-
-export const CLIPROXYAPI_MANAGED_ENDPOINT_TEMPLATE_IDS = Object.freeze(
-  [...new Set(CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.flatMap((family) =>
-    family.protocols.map((protocol) => resolveManagedEndpointTemplateId(protocol)!)))],
-);
-
-function resolveManagedEndpointTemplateId(protocol: string) {
-  const supported = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.some((family) => (
-    family.protocols.some((candidate) => candidate === protocol)
-  ));
-  if (!supported) return null;
-  return protocol === 'openai-chat'
-    ? 'cliproxyapi-openai-chat'
-    : protocol === 'openai-responses' ? 'cliproxyapi-openai-responses' : 'cliproxyapi-anthropic';
-}
-
-/** Source-qualified upstream purpose with exact downstream endpoint/protocol admission. */
-export function resolveCLIProxyAPIManagedPurposeFamily(input: Readonly<{
-  endpointTemplateId: string;
-  protocol: string;
-  service: Readonly<{ pluginId: string; localId: string }>;
-}>): typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number] | null {
-  if (resolveManagedEndpointTemplateId(input.protocol) !== input.endpointTemplateId) return null;
-  return CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.find((family) => (
-    family.connectedAccount.service.pluginId === input.service.pluginId
-    && family.connectedAccount.service.localId === input.service.localId
-    && family.protocols.some((candidate) => candidate === input.protocol)
-  )) ?? null;
-}
-
-/** Projects the one executable CLIProxyAPI application used when an external
- * Provider Connection is carried through the managed gateway. The source
- * Provider still owns endpoint, catalog and credential currentness; this
- * projection names only the process and route that actually execute on the
- * broker Machine. */
-export function projectCLIProxyAPIProviderConnectionApplication(input: Readonly<{
-  agentTargetKey: string;
-  protocol: string;
-}>): Readonly<{
-  agentTargetKey: string;
-  implementationIdentity: Readonly<{ pluginId: 'happier.provider.cliproxyapi'; localId: 'cliproxyapi' }>;
-  endpointTemplateId: string;
-  protocol: 'openai-chat' | 'openai-responses' | 'anthropic';
-}> | null {
-  const endpointTemplateId = resolveManagedEndpointTemplateId(input.protocol);
-  if (!endpointTemplateId) return null;
-  const protocol = input.protocol as 'openai-chat' | 'openai-responses' | 'anthropic';
-  return Object.freeze({
-    agentTargetKey: input.agentTargetKey,
-    implementationIdentity: Object.freeze({ pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }),
-    endpointTemplateId,
-    protocol,
-  });
-}
-
-/** Reverse lookup for the public broker arm. The connected-service source and
- * requested wire protocol select the same immutable managed family used by
- * launch; callers cannot nominate an implementation or endpoint. */
-export function resolveCLIProxyAPIManagedBrokerApplication(input: Readonly<{
-  service: Readonly<{ pluginId: string; localId: string }>;
-  protocol: string;
-}>): Readonly<{
-  agentTargetKey: string;
-  implementationIdentity: Readonly<{ pluginId: 'happier.provider.cliproxyapi'; localId: 'cliproxyapi' }>;
-  endpointTemplateId: string;
-  protocol: 'openai-chat' | 'openai-responses' | 'anthropic';
-}> | null {
-  const application = projectCLIProxyAPIProviderConnectionApplication({
-    agentTargetKey: input.protocol === 'anthropic'
-      ? 'agent:happier.agent.claude/claude'
-      : 'agent:happier.agent.codex/codex',
-    protocol: input.protocol,
-  });
-  return application && resolveCLIProxyAPIManagedPurposeFamily({ ...application, service: input.service })
-    ? application
-    : null;
-}

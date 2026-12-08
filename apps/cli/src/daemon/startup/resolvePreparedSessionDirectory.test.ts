@@ -1,8 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol';
 import { resolvePreparedSessionDirectory } from './resolvePreparedSessionDirectory';
 
 describe('prepared session directory authority', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each(['~', '~/projects\\child', '~\\projects/child'])(
+        'preserves the stored home intent until execution identity selection (%s)', path => {
+            vi.stubEnv('HOME', '/home/happier');
+            vi.stubEnv('USERPROFILE', '/home/happier');
+            expect(resolvePreparedSessionDirectory({
+                options: { directory: '/home/happier' },
+                normalizedExistingSessionId: 'copied-child',
+                existingSessionWorkspacePath: path,
+                ownerMetadata: { v: 1, workspace: { path } },
+            }).directory).toBe(path);
+        },
+    );
+
+    it('preserves a fresh home intent until execution identity selection', () => {
+        vi.stubEnv('HOME', '/home/happier');
+        vi.stubEnv('USERPROFILE', '/home/happier');
+        expect(resolvePreparedSessionDirectory({ options: { directory: '~' },
+            normalizedExistingSessionId: '', existingSessionWorkspacePath: null, ownerMetadata: null,
+        }).directory).toBe('~');
+    });
+
     it('routes managed resume from the persisted owner marker, not caller classification', () => {
         expect(resolvePreparedSessionDirectory({
             options: { directory: '/untrusted', directoryKind: 'path' },

@@ -27,8 +27,9 @@ describe('Project worker Actions', () => {
       expect(spec.surfaces[surface]).toBe(true);
       expect(resolveActionApprovalRouting({ actionId, spec, context: { surface } }).required).toBe(mutates);
       if (surface === 'ui') {
-        expect(resolveActionApprovalRouting({ actionId, spec, context: { surface, authority: 'present_user' } }).required)
-          .toBe(mutates && id === 'projects.worker.copy.retire');
+        const nativeReview = resolveActionApprovalRouting({ actionId, spec, context: { surface, authority: 'present_user' } });
+        expect(nativeReview.required).toBe(false);
+        expect(nativeReview.uiConfirmationRequired === true).toBe(mutates && id === 'projects.worker.copy.retire');
       }
       expect(resolveActionApprovalRouting({ actionId, spec, context: { surface },
         settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [id]: [surface] } } }).required).toBe(false);
@@ -89,6 +90,7 @@ describe('Project worker Actions', () => {
     expect(spec.inputSchema.safeParse({ ...input, removeTargetCopy: { ...removeTargetCopy, workspaceRefId: 'unrelated' } }).success).toBe(false);
     expect(spec.inputSchema.safeParse({ ...input, expectedRelationship: undefined }).success).toBe(false);
     expect(spec.outputSchema?.safeParse({ status: 'retired' }).success).toBe(true);
+    expect(spec.outputSchema?.safeParse({ status: 'retired', uncheckedMachineIds: ['worker-a'] }).success).toBe(true);
     expect(spec.outputSchema?.safeParse({ status: 'retired', dependencies: [] }).success).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkspaceWorkerPreferenceV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -8,6 +8,7 @@ import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 export const ProjectWorkerNoAcceptanceReasonV1Schema = lazyZodSchema(() => z.enum([
   'empty', 'no_available_machine', 'not_accepting', 'draining', 'unsupported', 'forbidden',
   'workspace_unavailable', 'memory_insufficient', 'worker_copy_missing',
+  'workspace_sync_paused', 'workspace_sync_conflicted',
 ]));
 export type ProjectWorkerNoAcceptanceReasonV1 = z.infer<typeof ProjectWorkerNoAcceptanceReasonV1Schema>;
 

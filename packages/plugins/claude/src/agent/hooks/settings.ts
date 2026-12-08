@@ -1,7 +1,12 @@
 import { buildShellCommand } from '@happier-dev/plugin-sdk/agents/runtime';
 import { listHappierToolAutoApprovedNameSpellingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { CLAUDE_NATIVE_EDIT_TOOLS } from '../permissions/permissionChoices.js';
 import { resolveClaudePermissionHookTimeoutSeconds } from './permissionHookTimeout.js';
+
+// Accept Edits can also auto-approve file-changing Bash commands. Claude owns
+// that command classification, so the ceiling hook handles Bash as a tool.
+export const CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS: readonly string[] = [...CLAUDE_NATIVE_EDIT_TOOLS, 'Bash'];
 
 export type ClaudeSessionHookEventName =
     | 'SessionStart'
@@ -53,6 +58,8 @@ export type ClaudeHookPluginManifest = Readonly<{
 }>;
 
 export type BuildClaudeHookPluginHooksParams = Readonly<{
+    /** SDK lifecycle hooks use stdio after startup; SessionStart precedes initialization. */
+    transport?: 'sdk' | 'terminal';
     port: number;
     platform?: NodeJS.Platform;
     nodeExecutable: string;
@@ -60,8 +67,12 @@ export type BuildClaudeHookPluginHooksParams = Readonly<{
     sessionHookSecretFile?: string;
     permissionForwarderScript?: string;
     enableLocalPermissionBridge?: boolean;
+    /** The admitted host requires a Home witness before the accepted prompt generates. */
+    awaitTurnPublication?: boolean;
     /** Observe exact native tool-use identities through the authenticated session endpoint. */
     observeNativeToolPrompts?: boolean;
+    /** A Machine ceiling requires confirmation before Claude can auto-accept an edit. */
+    askBeforeNativeEdits?: boolean;
     unlistedTools?: 'ask' | 'deny';
     permissionHookSecretFile?: string;
     /**
@@ -86,6 +97,14 @@ const CLAUDE_SESSION_HOOK_EVENTS: readonly ClaudeSessionHookEventName[] = [
     'SubagentStart',
     'SubagentStop',
 ];
+
+export const CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID = 'happier-session-hook';
+
+export function buildClaudeSdkSessionHooks(): Readonly<Record<string, readonly Readonly<{ hookCallbackIds: readonly string[] }>[]>> {
+    return Object.fromEntries(CLAUDE_SESSION_HOOK_EVENTS.filter(eventName => eventName !== 'SessionStart').map(eventName => [eventName, [{
+        hookCallbackIds: [CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID],
+    }]]));
+}
 
 export function buildClaudeHookSettingsOverlay(): ClaudeHookSettingsOverlay {
     return {
@@ -112,7 +131,9 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
             : {}),
         env: process.env,
     });
-    for (const eventName of CLAUDE_SESSION_HOOK_EVENTS) {
+    // Claude emits startup before the initialize request can register SDK callbacks.
+    // Keep this fact on the authenticated command carrier, with no duplicate SDK owner.
+    for (const eventName of params.transport === 'sdk' ? ['SessionStart'] as const : CLAUDE_SESSION_HOOK_EVENTS) {
         hooks[eventName] = [buildCommandHook({
             command: buildForwarderCommand({
                 platform: params.platform,
@@ -124,6 +145,16 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
             }),
             matcher: '',
         })];
+    }
+
+    if (params.awaitTurnPublication === true) {
+        if (!params.permissionForwarderScript) throw new TypeError('permissionForwarderScript is required for accepted Turn publication');
+        hooks.UserPromptSubmit = [buildCommandHook({ matcher: '', timeout: permissionHookTimeoutSeconds, command: buildForwarderCommand({
+            platform: params.platform, nodeExecutable: params.nodeExecutable,
+            scriptPath: params.permissionForwarderScript, port: params.port,
+            hookEventName: 'UserPromptSubmit', secretFile: params.permissionHookSecretFile,
+            denyOnUnavailable: true,
+        }) })];
     }
 
     if (params.enableLocalPermissionBridge === true) {
@@ -159,6 +190,21 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
             matcher: params.unlistedTools === 'deny' ? '*' : 'AskUserQuestion',
             timeout: permissionHookTimeoutSeconds,
         })];
+        if (params.askBeforeNativeEdits === true && params.unlistedTools !== 'deny') {
+            hooks.PreToolUse = [...hooks.PreToolUse, buildCommandHook({
+                command: buildForwarderCommand({
+                    platform: params.platform,
+                    nodeExecutable: params.nodeExecutable,
+                    scriptPath: params.permissionForwarderScript,
+                    port: params.port,
+                    hookEventName: 'PreToolUse',
+                    secretFile: params.permissionHookSecretFile,
+                    askOnUnavailable: true,
+                }),
+                matcher: `^(${CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS.join('|')})$`,
+                timeout: permissionHookTimeoutSeconds,
+            })];
+        }
     }
 
     if (params.observeNativeToolPrompts === true) {
@@ -203,6 +249,7 @@ function buildForwarderCommand(params: Readonly<{
     hookEventName: ClaudeSessionHookEventName | ClaudePermissionHookEventName;
     secretFile?: string;
     denyOnUnavailable?: boolean;
+    askOnUnavailable?: boolean;
 }>): string {
     const parts = [
         params.nodeExecutable,
@@ -214,6 +261,7 @@ function buildForwarderCommand(params: Readonly<{
         parts.push('--secret-file', params.secretFile);
     }
     if (params.denyOnUnavailable) parts.push('--deny-on-unavailable');
+    if (params.askOnUnavailable) parts.push('--ask-on-unavailable');
     if ((params.platform ?? process.platform) === 'win32') {
         return buildShellCommand(parts, 'powershell_encoded');
     }

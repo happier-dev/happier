@@ -10,15 +10,16 @@ import { detectOpenCodeCliAuthStatus } from './agent/cli/auth.js';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { readOpenCodeMcpConfigServers } from './agent/mcp/discovery.js';
 import {
-  OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID,
-  OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
-  OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID,
-  OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID,
+  OPEN_CODE_CONNECTED_ACCOUNT_DECLARATIONS,
+  OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS,
+  OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS,
+  OPEN_CODE_REQUEST_AUTH_USES,
 } from './agent/auth/services/purposes.js';
 import {
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 } from './agent/auth/services/requestAuth/env.js';
 import { OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR } from './agent/auth/services/stateSharing.js';
+import { verifyOpenCodeResumeReachable } from './agent/auth/services/resumeReachability.js';
 import {
   OPENCODE_PROVIDER_BINDING_ADAPTER_V1,
   OPENCODE_PROVIDER_OWNED_ENV_KEYS,
@@ -49,8 +50,7 @@ const {
 export const OPENCODE_PLUGIN = definePlugin({
   id: 'happier.agent.opencode',
   version: '0.0.0',
-  displayName: 'OpenCode',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  displayName: 'OpenCode', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'opencode-workspace',
@@ -73,6 +73,7 @@ export const OPENCODE_PLUGIN = definePlugin({
         envKeys: [
           ...OPENCODE_PROVIDER_OWNED_ENV_KEYS,
           'XDG_CONFIG_HOME',
+          'XDG_DATA_HOME',
           OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
           'OPENCODE_PERMISSION',
           'OPENCODE_DISABLE_PRUNE',
@@ -97,13 +98,14 @@ export const OPENCODE_PLUGIN = definePlugin({
           install: {
             managed: {
               kind: 'managed_package',
-              packageName: 'opencode-ai',
+              packageName: '@opencode/cli',
               binaryName: 'opencode',
-              packageBinarySetup: { kind: 'opencode_platform_binary' },
+              allowBuild: true,
             },
+            npmPackageName: 'opencode-ai',
             manual: { kind: 'command' },
             recommendationOrder: 40,
-            guideUrl: 'https://opencode.ai/docs',
+            guideUrl: 'https://dev.opencode.ai/v2/docs/',
             docsUrl: 'https://opencode.ai',
             // https://opencode.ai/docs/cli/ (`opencode upgrade`); the official install script uses
             // INSTALL_DIR=$HOME/.opencode/bin.
@@ -118,45 +120,18 @@ export const OPENCODE_PLUGIN = definePlugin({
             loginLaunches: [{ kind: 'primary', args: ['auth', 'login'] }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
           agentCliSystemTool: { toolId: OPEN_CODE_SYSTEM_TOOL_ID },
         },
-        connectedAccounts: [{
-          purpose: OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
-          service: {
-            pluginId: 'happier.agent.claude',
-            localId: 'claude-subscription',
-          },
-          materializationKinds: ['environment', 'httpHeaders'],
-          credentialKinds: ['oauth', 'token'],
-        }, {
-          purpose: OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID,
-          service: {
-            pluginId: 'happier.agent.codex',
-            localId: 'openai-codex',
-          },
-          materializationKinds: ['httpHeaders'],
-          credentialKinds: ['oauth'],
-        }, {
-          purpose: OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID,
-          service: {
-            pluginId: 'happier.voice.openai',
-            localId: 'openai',
-          },
-          materializationKinds: ['environment'],
-          credentialKinds: ['token'],
-        }, {
-          purpose: OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID,
-          service: {
-            pluginId: 'happier.agent.claude',
-            localId: 'anthropic',
-          },
-          materializationKinds: ['environment'],
-          credentialKinds: ['token'],
-        }],
+        connectedAccounts: OPEN_CODE_CONNECTED_ACCOUNT_DECLARATIONS.map(row => ({
+          ...row,
+          materializationKinds: [...row.materializationKinds],
+          credentialKinds: [...row.credentialKinds],
+        })),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
             nativeRoots: {
@@ -171,7 +146,7 @@ export const OPENCODE_PLUGIN = definePlugin({
             delivery: ['newTurn', 'steer', 'followUp'],
             cancel: true,
             configuration: true,
-            compaction: { events: true },
+            workspaceWrites: 'deny',
             catalog: { active: ['skills'] },
             workStateSources: [{ id: 'opencode-todos', itemKinds: ['todo'] }],
           },
@@ -189,7 +164,7 @@ export const OPENCODE_PLUGIN = definePlugin({
             apiKeyTransports: [
               {
                 protocol: 'openai-responses',
-                destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },
+                destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
               },
               {
                 protocol: 'openai-chat',
@@ -198,12 +173,13 @@ export const OPENCODE_PLUGIN = definePlugin({
             ],
           },
           authIsolation: {
-            suppressConnectedServiceIds: ['openai-codex', 'openai', 'claude-subscription', 'anthropic'],
+            suppressConnectedServiceIds: [...OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS],
             ownedEnvKeys: [...OPENCODE_PROVIDER_OWNED_ENV_KEYS],
           },
-          materialization: 'configFile',
+          materialization: 'spawnEnv',
           applyPolicy: 'restart_session',
           supportsFreeformModelIds: true,
+          supportsReasoningEffort: true,
         },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },
@@ -241,25 +217,16 @@ export const OPENCODE_PLUGIN = definePlugin({
       },
       factory: createOpenCodeAgentRuntime,
       connectedAccountLaunch: {
+        environmentUses: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row =>
+          row.requestAuthOrigin === null ? row.environmentKeys.map(environmentKey => ({
+            purpose: row.declaration.purpose, environmentKey,
+          })) : []),
+        continuity: { verifyResumeReachable: verifyOpenCodeResumeReachable },
         switchContinuity: {
           continuityMode: 'restart_same_home',
           supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'],
         },
-        requestAuthUses: [{
-          purpose: OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://api.anthropic.com',
-            headerNames: ['authorization'],
-          },
-        }, {
-          purpose: OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID,
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://chatgpt.com',
-            headerNames: ['authorization', 'chatgpt-account-id'],
-          },
-        }],
+        requestAuthUses: OPEN_CODE_REQUEST_AUTH_USES,
         stateSharingDescriptor: OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR,
       },
       preflightSessionControls: OPENCODE_PREFLIGHT_SESSION_CONTROLS,
@@ -323,8 +290,9 @@ export const OPENCODE_PLUGIN = definePlugin({
     discoverySources: {
       config: {
         declaration: { title: 'OpenCode MCP configuration', loadedInHappierSessions: true, metadata: { agentId: 'opencode' } },
-        discover: async (input) => {
+        discover: async (input, context) => {
           const detected = await readOpenCodeMcpConfigServers({
+            exec: context.services.exec,
             directory: input?.directory ?? null,
           });
           return {

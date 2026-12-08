@@ -1,7 +1,8 @@
 import * as React from 'react';
+import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { useHomeSetupDismissals } from '@/components/hub/layout/useHomeSetupDismissals';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -13,9 +14,14 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { t } from '@/text';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { getConnectedServiceSetupPresentation } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { presentConnectSheet } from './ConnectedServiceSetupModal';
+import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
 
 import { homeConnectServiceStepId } from '../home/selectHomeConnectInvitations';
 import { ConnectedServiceMark, formatAgentNames } from '../ConnectedServiceMark';
@@ -24,21 +30,12 @@ import { buildConnectedServiceSetupCatalog } from './buildConnectedServiceSetupC
 import { ConnectedServiceCatalogBlock } from './ConnectedServiceCatalogBlock';
 import {
     CONNECT_MORE_BROWSE_ID,
-    resolveConnectMoreBlockForRequest,
     selectConnectMoreOffer,
     signsInWithAnAccount,
-    buildConnectedServiceSetupRoute,
 } from './connectMoreBlocks';
-import {
-    ConnectedServiceSetupPanel,
-    type ConnectedServiceSetupCatalogEntry,
-    type ConnectedServiceSetupPanelProps,
-    type ConnectedServiceSetupTarget,
-} from './ConnectedServiceSetupPanel';
+import type { ConnectedServiceSetupPanelProps, ConnectedServiceSetupTarget } from './ConnectedServiceSetupPanel';
 
 const CONNECTED_SERVICES_DOCS_URL = 'https://docs.happier.dev/accounts/connected-services';
-/** First-run marks: the subscriptions most people already pay for (built-in brand marks). */
-const FIRST_RUN_MARK_SERVICE_IDS = ['claude-subscription', 'openai-codex', 'gemini'] as const;
 
 export type ConnectedServicesConnectMoreProps = Readonly<{
     model: ConnectedServicesIndexModel;
@@ -47,126 +44,72 @@ export type ConnectedServicesConnectMoreProps = Readonly<{
     /** The rail's "+" (catalog), a service's "Add account" (its flow), a row's "Sign in again" (reconnect). */
     request: ConnectedServiceSetupTarget | null;
     onRequestHandled: () => void;
-    /** The panel has closed on a new or re-signed account: its row settles (A5). */
-    onConnected: (account: QualifiedConnectedAccountRef, serviceKey: string) => void;
-    /** A panel is open: rows step their own fix down to secondary. */
-    onOpenChange?: (open: boolean) => void;
+    /** The sheet has closed on a new or re-signed account: its row settles (A5). */
+    onConnected: (account: QualifiedConnectedAccountRef, serviceKey: string, facts?: ConnectedAccountSetupFacts) => void;
     /** First run only: services are still arriving. */
     loading?: boolean;
-    /** Preview only: the fixture frames draw a flow without a machine. */
-    renderServiceFlow?: ConnectedServiceSetupPanelProps['renderServiceFlow'];
+    /** The machine a sign-in runs on, when the host already holds a selection (dev frames pass a fixture). */
     targetSelection?: ConnectedServiceSetupPanelProps['targetSelection'];
     testID?: string;
 }>;
 
 /**
  * Connect more (lab `csvc` A1–A4, P0): a row of set-up blocks for what the agents on your machines
- * accept but you haven't connected, and "More services" to browse everything. A block grows in place
- * into the set-up panel (a service's flow, or the catalog, whose own blocks grow again into theirs);
- * when an account connects the panel closes and its row settles (A5, `ConnectedAccountSettled`).
- * The page's rail "+", "Add account" and "Sign in again" arrive as a `request` and open here.
+ * accept, including services with connected accounts, and "More services" to browse everything. A block opens the
+ * one Connect sheet (`presentConnectSheet`; coherence-map-r2-1203: one presentation everywhere, the tile only opens
+ * it); when an account connects the sheet closes and its row settles (A5, `ConnectedAccountSettled`).
+ * A `request` (the dev frames' "+", "Add account" and "Sign in again") opens the same sheet.
  * "Not now" is the Home set-up dismissal (`connect:<service>`), so the page and Home agree.
  */
 export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMoreProps) {
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const phone = useDeviceType() === 'phone';
-    const router = useRouter();
+    const scope = useActiveServerAccountScope();
     const { hidden, dismiss } = useHomeSetupDismissals();
     const catalog = React.useMemo(() => buildConnectedServiceSetupCatalog(props.model), [props.model]);
     const addable = catalog.filter((entry) => entry.canAdd);
-    const connectableKeys = React.useMemo(
-        () => new Set(props.model.connectable.map((service) => service.serviceKey)),
-        [props.model.connectable],
-    );
     const tools = addable.filter((entry) => entry.section === 'tools');
-    const { offered, browse: hasBrowse } = selectConnectMoreOffer({ layout: props.layout, catalog, connectableKeys, hidden });
+    const { offered, browse: hasBrowse } = selectConnectMoreOffer({ layout: props.layout, catalog, hidden });
 
-    const [openId, setOpenId] = React.useState<string | null>(null);
-    const liveOpenOffer = offered.find(entry => entry.serviceKey === openId) ?? null;
-    const [openOffer, setOpenOffer] = React.useState<ConnectedServiceSetupCatalogEntry | null>(null);
-    React.useLayoutEffect(() => {
-        setOpenOffer(current => !openId || openId === CONNECT_MORE_BROWSE_ID ? null
-            : liveOpenOffer ?? (current?.serviceKey === openId ? current : null));
-    }, [liveOpenOffer, openId]);
-    // An open invitation is the flow's mounting slot until the person closes it;
-    // catalog refresh must not remove that ancestor while setup is in progress.
-    const visibleOffers = !liveOpenOffer && openOffer !== null && openOffer.serviceKey === openId ? [...offered, openOffer] : offered;
-    const [target, setTarget] = React.useState<ConnectedServiceSetupTarget>({ kind: 'catalog' });
-    const rootRef = React.useRef<View>(null);
-    const { onOpenChange, onRequestHandled, onConnected, request } = props;
+    const { onRequestHandled, onConnected, request } = props;
 
-    React.useEffect(() => {
-        onOpenChange?.(openId !== null);
-    }, [onOpenChange, openId]);
+    const openSheet = React.useCallback((target: ConnectedServiceSetupTarget) => {
+        const service = target.kind === 'catalog' ? undefined : parseQualifiedPluginContributionKey(target.serviceKey) ?? undefined;
+        fireAndForget(presentConnectSheet({ scope, service, intent: 'add', ...(props.targetSelection ? { targetSelection: props.targetSelection } : {}), ...(target.kind === 'reconnect' && service
+            ? { intent: 'reconnect', account: { service, accountId: target.accountId } } : {}) }).then(result => {
+            if (result.kind !== 'dismissed') onConnected(result.account, buildQualifiedPluginContributionKey(result.account.service), result);
+        }), { tag: 'ConnectedServicesConnectMore.connect' });
+    }, [onConnected, props.targetSelection, scope]);
 
-    // Read by the request below without re-running it on every render.
-    const placesRef = React.useRef({ offered, hasBrowse });
-    placesRef.current = { offered, hasBrowse };
     React.useEffect(() => {
         if (!request) return;
-        if (phone && !props.renderServiceFlow) {
-            router.push(buildConnectedServiceSetupRoute(request));
-            onRequestHandled();
-            return;
-        }
-        const places = placesRef.current;
-        setTarget(request);
-        setOpenId((current) => resolveConnectMoreBlockForRequest({
-            request,
-            offered: places.offered,
-            browse: places.hasBrowse,
-            openId: current,
-        }));
-        // Where the request came from may be far above: bring the panel into view (web).
-        const node = rootRef.current as unknown as { scrollIntoView?: (options: Readonly<{ block: string; behavior: string }>) => void } | null;
-        node?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        openSheet(request);
         onRequestHandled();
-    }, [onRequestHandled, phone, props.renderServiceFlow, request, router]);
+    }, [onRequestHandled, openSheet, request]);
 
-    const settle = React.useCallback((account: QualifiedConnectedAccountRef, serviceKey: string) => {
-        setOpenId(null);
-        onConnected(account, serviceKey);
-    }, [onConnected]);
-
-    const renderPanel = ({ close }: Readonly<{ close: () => void }>) => (
-        <ConnectedServiceSetupPanel
-            testID="connected-services-connect-more:setup"
-            target={target}
-            catalog={catalog}
-            onTargetChange={setTarget}
-            onClose={close}
-            onConnected={settle}
-            renderServiceFlow={props.renderServiceFlow}
-            targetSelection={props.targetSelection}
-            chrome="frame"
-        />
-    );
-
-    const items: SetupBlockItem[] = visibleOffers.map((entry) => ({
+    const items: SetupBlockItem[] = offered.map((entry) => ({
         id: entry.serviceKey,
-        renderTile: ({ open }) => {
-            const start = () => {
-                if (phone && !props.renderServiceFlow) {
-                    router.push(buildConnectedServiceSetupRoute({ kind: 'service', serviceKey: entry.serviceKey }));
-                    return;
-                }
-                setTarget({ kind: 'service', serviceKey: entry.serviceKey });
-                open();
-            };
+        renderTile: () => {
+            const start = () => openSheet({ kind: 'service', serviceKey: entry.serviceKey });
             if (props.layout === 'firstRun') {
-                return <ConnectedServiceCatalogBlock entry={entry} layout={phone ? 'row' : 'card'} showCount={false} onConnect={start} />;
+                return <ConnectedServiceCatalogBlock entry={entry} localizePluginText={localizePluginText} layout={phone ? 'row' : 'card'} showCount={false} onConnect={start} />;
             }
             const agents = formatAgentNames(entry.usedBy);
+            // A service you already use stays here for another account (owner #29): its count, and Add account.
+            const connected = entry.connectedCount > 0;
             return (
                 <SetupBlockTile
                     testID={`connected-services-connect-more:${entry.serviceKey}`}
-                    layout={phone ? 'row' : 'card'}
-                    glyph={<ConnectedServiceMark legacyServiceId={entry.legacyServiceId} size="inline" />}
+                    layout={phone ? 'row' : 'wide'}
+                    glyph={<ConnectedServiceMark legacyServiceId={entry.legacyServiceId} service={entry.service} size="inline" />}
                     title={entry.label}
-                    subtitle={signsInWithAnAccount(entry)
-                        ? t('connectedServicesSetup.serviceSignInInstead', { agents })
-                        : t('connectedServicesSetup.serviceCanUse', { agents })}
+                    subtitle={connected
+                        ? [agents, t('connectedServicesSettings.setupConnectedCount', { count: entry.connectedCount })].filter(Boolean).join(' · ')
+                        : signsInWithAnAccount(entry)
+                            ? t('connectedServicesSetup.serviceSignInInstead', { agents })
+                            : t('connectedServicesSetup.serviceCanUse', { agents })}
                     action={{
-                        label: t('connectedServicesSettings.connect'),
+                        label: connected ? t('connectedServicesSettings.addAccount') : t('connectedServicesSettings.connect'),
                         testID: `connected-services-connect-more:${entry.serviceKey}.action`,
                         onPress: start,
                     }}
@@ -178,34 +121,26 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
                 />
             );
         },
-        renderPanel,
     }));
-    if (hasBrowse || openId === CONNECT_MORE_BROWSE_ID) {
+    if (hasBrowse) {
         const rest = addable.filter((entry) => !offered.includes(entry));
         const marked = (props.layout === 'firstRun' ? rest : tools.length > 0 ? tools : rest).slice(0, 3);
-        const browse = (open: () => void) => () => {
-            if (phone && !props.renderServiceFlow) {
-                router.push(buildConnectedServiceSetupRoute({ kind: 'catalog' }));
-                return;
-            }
-            setTarget({ kind: 'catalog' });
-            open();
-        };
+        const browse = () => openSheet({ kind: 'catalog' });
         items.push(props.layout === 'firstRun' ? {
             id: CONNECT_MORE_BROWSE_ID,
             span: 'row',
-            renderTile: ({ open }) => (
+            renderTile: () => (
                 <Pressable
                     testID="connected-services-connect-more:browse.action"
                     accessibilityRole="button"
-                    onPress={browse(open)}
+                    onPress={browse}
                 >
                     {({ pressed }) => (
                         <SetupBlockPaper testID="connected-services-connect-more:browse" layout="wide">
                             <Text style={styles.moreTitle}>{t('connectedServicesSetup.firstRunMore')}</Text>
                             <View style={styles.marks}>
                                 {marked.map((entry) => (
-                                    <ConnectedServiceMark key={entry.serviceKey} legacyServiceId={entry.legacyServiceId} size="inline" />
+                                    <ConnectedServiceMark key={entry.serviceKey} legacyServiceId={entry.legacyServiceId} service={entry.service} size="inline" />
                                 ))}
                             </View>
                             <View style={styles.grow} />
@@ -216,17 +151,16 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
                     )}
                 </Pressable>
             ),
-            renderPanel,
         } : {
             id: CONNECT_MORE_BROWSE_ID,
-            renderTile: ({ open }) => (
+            renderTile: () => (
                 <SetupBlockTile
                     testID="connected-services-connect-more:browse"
-                    layout={phone ? 'row' : 'card'}
+                    layout={phone ? 'row' : 'wide'}
                     glyph={(
                         <View style={styles.marks}>
                             {marked.map((entry) => (
-                                <ConnectedServiceMark key={entry.serviceKey} legacyServiceId={entry.legacyServiceId} size="inline" />
+                                <ConnectedServiceMark key={entry.serviceKey} legacyServiceId={entry.legacyServiceId} service={entry.service} size="inline" />
                             ))}
                         </View>
                     )}
@@ -237,37 +171,34 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
                     action={{
                         label: t('connectedServicesSetup.browse'),
                         testID: 'connected-services-connect-more:browse.action',
-                        onPress: browse(open),
+                        onPress: browse,
                     }}
                 />
             ),
-            renderPanel,
         });
     }
 
     const grid = items.length > 0 ? (
         <SetupBlockGrid
             testID={`${props.testID ?? 'connected-services-connect-more'}.grid`}
-            columns={phone ? 1 : 3}
+            // Beside the other sections, Connect more is one list of rows like theirs (lab crHome-a); only the
+            // first run, which owns the page, lays its blocks out as cards.
+            columns={phone || props.layout === 'section' ? 1 : 3}
             items={items}
-            openId={openId}
-            onOpenChange={setOpenId}
         />
     ) : null;
 
-    // A flow opened inline keeps its grid ancestry across resize; new phone opens still push
-    // the dedicated connect route above. Moving an existing flow into that page loses its draft.
     if (props.layout === 'firstRun') {
         return (
-            <View ref={rootRef} testID={props.testID ?? 'connected-services-connect-more'} style={styles.firstRun}>
+            <View testID={props.testID ?? 'connected-services-connect-more'} style={styles.firstRun}>
                 <SurfaceStateCard
                     testID="connected-services-first-run"
                     kind="empty"
                     size="pane"
                     icon={(
                         <View style={styles.firstRunMarks}>
-                            {FIRST_RUN_MARK_SERVICE_IDS.map((serviceId) => (
-                                <ConnectedServiceMark key={serviceId} legacyServiceId={serviceId} size="page" />
+                            {catalog.filter(entry => getConnectedServiceSetupPresentation(entry.service, entry.entry)?.firstRun === true).slice(0, 3).map((entry) => (
+                                <ConnectedServiceMark key={entry.serviceKey} legacyServiceId={entry.legacyServiceId} service={entry.service} size="page" />
                             ))}
                         </View>
                     )}
@@ -286,7 +217,7 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
     }
     if (!grid) return null;
     return (
-        <View ref={rootRef} testID={props.testID ?? 'connected-services-connect-more'}>
+        <View testID={props.testID ?? 'connected-services-connect-more'}>
             <ItemGroup
                 surface="none"
                 title={t('connectedServicesSetup.connectMoreTitle')}

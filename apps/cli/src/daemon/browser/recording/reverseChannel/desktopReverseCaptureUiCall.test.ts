@@ -20,7 +20,6 @@ function captureRequest(): DesktopBrowserRecordingFrameCaptureRequest {
       navigationGeneration: 1,
       captureRequestId: 'capture_1',
       outputPath: 'rec.capture_1.native-view.png',
-      maxBytes: 16_000_000,
     };
   }
 
@@ -49,12 +48,12 @@ describe('createDesktopReverseBrowserRecordingCaptureUiCall', () => {
     const invoke = createReverseDesktopBrowserRecordingNativeViewCaptureInvoke({
       callUi: createDesktopReverseBrowserRecordingCaptureUiCall({ getMachineClient: () => client }),
     });
-    const result = await invoke(captureRequest());
+    const result = await invoke(captureRequest(), 'owner');
 
     expect(callConnectedClientRpc).toHaveBeenCalledWith(
       RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME,
-      expect.objectContaining({ outputPath: captureRequest().outputPath, maxBytes: 16_000_000 }),
-      undefined,
+      expect.objectContaining({ outputPath: captureRequest().outputPath }),
+      { principalAccountId: 'owner' },
     );
     expect(result).toMatchObject({ ok: true, frame: { path: captureRequest().outputPath } });
   });

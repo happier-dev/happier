@@ -2,30 +2,29 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema, type RuntimeActionExecute } from '@happier-dev/protocol';
-import { DaemonLocalServiceActionExecuteResponseV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+type RuntimeActionExecute = FrontDoorRuntimeActionExecute;
 
-const daemon = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
-    (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(daemon.rpc));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 installDisconnectedServerSocketBoundary();
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storage');
+const { Modal } = await import('@/modal');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { areServerProfileIdentifiersEquivalent, removeServerProfile, resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { createFrontDoorRuntimeActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { useActionApprovalContinuation } = await import('@/components/approvals/useActionApprovalContinuation');
+const { readLocalServiceActionOutcome } = await import('./localServiceActionOutcome');
 const {
     buildDetectedLocalServiceTerminateRequest,
     buildLocalServiceCopyUrlRequest,
@@ -47,7 +46,38 @@ function managedCopyTarget(): LocalServiceLaunchTarget {
 
 describe('local service lifecycle action helpers', () => {
     beforeEach(async () => { await home.reset(); });
-    afterEach(async () => { standardCleanup(); retirePresentationNotice(); daemon.rpc.mockReset(); await home.reset(); });
+    afterEach(async () => { standardCleanup(); retirePresentationNotice(); await home.reset(); });
+
+    it('preserves unsupported and uncertain canonical control outcomes in the shared result owner', () => {
+        expect(readLocalServiceActionOutcome({ kind: 'unsupported', reason: 'unsupported' }))
+            .toEqual({ kind: 'failed', reasonCode: 'unsupported' });
+        expect(readLocalServiceActionOutcome({ kind: 'outcome_unknown', operation: { operationId: 'control' } }))
+            .toEqual({ kind: 'outcome_unknown', reasonCode: 'action_outcome_unknown' });
+        expect(readLocalServiceActionOutcome({ kind: 'observed', serviceId: 'instance/web', generation: 'generation',
+            state: 'stopped', operation: { operationId: 'control' } })).toEqual({ kind: 'succeeded' });
+    });
+
+    it('controls an Environment occurrence through the canonical service Action without Workspace review', async () => {
+        const target: LocalServiceLaunchTarget = { id: 'instance/web', source: 'managed_service',
+            sourceClass: { kind: 'managed_service', managedServiceId: 'native-generation' }, machineId: 'machine-a',
+            environment: { environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'deployment', composeService: 'web' },
+            lifecyclePurpose: 'deployment', title: 'Web', confidence: 'high', state: 'available', actions: ['manage'] };
+        const requests: Parameters<FrontDoorRuntimeActionExecute>[0][] = [];
+        const runtimeActionExecute: FrontDoorRuntimeActionExecute = async request => {
+            requests.push(request);
+            return { kind: 'observed', serviceId: target.id, generation: 'native-generation', state: 'running', operation: { operationId: 'control' } };
+        };
+        const reviewEffect = vi.fn(async () => true);
+        const reviewSetupConsent = vi.fn(async () => true);
+        const hook = await renderHook(() => useManagedLocalServiceControlAction({ runtimeActionExecute,
+            serverId: 'home-a', expectedAccountId: 'account', reviewEffect, reviewSetupConsent }));
+        expect(await hook.getCurrent()!(target, 'localServices.actions.restartManaged')).toMatchObject({ kind: 'observed' });
+        expect(requests).toEqual([{ actionId: 'machines.services.control', input: { serverId: 'home-a', machineId: 'machine-a',
+            serviceId: 'instance/web', expectedGeneration: 'native-generation', operation: 'restart' },
+            context: { serverId: 'home-a', surface: 'ui', expectedAccountId: 'account' } }]);
+        expect(reviewEffect).not.toHaveBeenCalled();
+        expect(reviewSetupConsent).not.toHaveBeenCalled();
+    });
 
     it.each(['accept', 'decline', 'retire'] as const)('joins Setup consent before Restart effect review without disrupting its occurrence (%s)', async decision => {
         const target = managedCopyTarget();
@@ -151,6 +181,35 @@ describe('local service lifecycle action helpers', () => {
         expect(LocalServiceActionRequestV1Schema.parse(requests[0]!.input).target).not.toHaveProperty('sessionId');
     });
 
+    it('copies the admitted private destination instead of the displayed local listener', async () => {
+        const destinationUrl = 'https://home.test/browser/local-service?targetId=project-web';
+        const runtimeActionExecute: RuntimeActionExecute = async request => ({
+            v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
+            action: 'copy_url', status: 'succeeded', auditEvents: [], destinationUrl,
+        });
+        const clipboard = vi.fn(async () => true);
+        const hook = await renderHook(() => useLocalServiceCopyUrlAction({
+            runtimeActionExecute, copyToClipboard: clipboard, serverId: 'home-a',
+        }));
+        const target = managedCopyTarget();
+        expect(await hook.getCurrent()(target, target.endpointUrl!)).toBe(true);
+        expect(clipboard).toHaveBeenCalledExactlyOnceWith(destinationUrl);
+    });
+
+    it('leaves the clipboard untouched when an older Machine omits the declaration destination', async () => {
+        const runtimeActionExecute: RuntimeActionExecute = async request => ({
+            v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
+            action: 'copy_url', status: 'succeeded', auditEvents: [],
+        });
+        const clipboard = vi.fn(async () => true);
+        const hook = await renderHook(() => useLocalServiceCopyUrlAction({
+            runtimeActionExecute, copyToClipboard: clipboard, serverId: 'home-a',
+        }));
+        const target = managedCopyTarget();
+        expect(await hook.getCurrent()(target, target.endpointUrl!)).toBe(false);
+        expect(clipboard).not.toHaveBeenCalled();
+    });
+
     it('hides a managed occurrence through Forget while retaining exact source and avoiding Stop', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const runtimeActionExecute: RuntimeActionExecute = async request => {
@@ -202,7 +261,8 @@ describe('local service lifecycle action helpers', () => {
             const runtimeActionExecute: RuntimeActionExecute = async request => {
                 requests.push(request);
                 const parsed = LocalServiceActionRequestV1Schema.parse(request.input);
-                return { v: 1, requestId: parsed.requestId, action: parsed.action, status: 'succeeded', auditEvents: [] };
+                return { v: 1, requestId: parsed.requestId, action: parsed.action, status: 'succeeded', auditEvents: [],
+                    ...(parsed.action === 'copy_url' ? { destinationUrl: 'https://managed-service-alias.test/browser/local-service?targetId=web' } : {}) };
             };
             const clipboard = vi.fn(async () => true);
             const context = { runtimeActionExecute, serverId: home.id };
@@ -296,24 +356,25 @@ describe('local service lifecycle action helpers', () => {
         });
     });
 
-    it.each(['reject', 'cancel', 'refused'] as const)('keeps declined Undo quiet and a real refusal visible through the notice owner (%s)', async decision => {
-        const serverId = await home.addHome({ name: 'Services', serverUrl: 'https://services-undo.test', accountId: 'owner', currentAccount: true });
-        // The mounted continuation observes this signed-in Account's Artifact store,
-        // just as the Services page does; merely saving Home credentials does not activate it.
+    it.each(['cancel', 'refused'] as const)('keeps native Undo cancellation quiet and a real refusal visible through the notice owner (%s)', async decision => {
+        const serverId = await home.addHome({ name: 'Services', serverUrl: 'https://services-undo.test', accountId: 'owner',
+            serverIdentityId: 'srv_services_undo', currentAccount: true });
+        // Restore the signed-in Account scope used by the mounted Services page.
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
         storage.setState({ profileScope: scope, settingsScope: scope });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        // Only daemon IO is replaced: Action policy, persisted approval, continuation and notice owner stay real.
-        daemon.rpc.mockImplementation(async (rpc: Readonly<{ method: string; payload: unknown }>) => {
-            expect(rpc.method).toBe(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE);
-            const request = LocalServiceActionRequestV1Schema.parse(rpc.payload);
-            const refused = decision === 'refused' && request.undoKey !== undefined;
-            return DaemonLocalServiceActionExecuteResponseV1Schema.parse({ protocolVersion: 1,
-                result: { v: 1, requestId: request.requestId, action: request.action,
+        // The installed Machine's HTTP carrier and native presentation are boundaries; Action policy and notices stay real.
+        const requests: ReturnType<typeof LocalServiceActionRequestV1Schema.parse>[] = [];
+        await answerExternalActionAccountForHome(home, serverId, { machineId: 'machine-a', installationId: 'installation-a',
+            actionId: 'localServices.actions.forget', tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
+                const request = LocalServiceActionRequestV1Schema.parse(input);
+                requests.push(request);
+                const refused = decision === 'refused' && request.undoKey !== undefined;
+                return { v: 1, requestId: request.requestId, action: request.action,
                     status: refused ? 'denied' : 'succeeded', ...(refused ? { reasonCode: 'wrong_machine' } : { undoKey: 'suppression' }),
                     auditEvents: [{ v: 1, eventId: `event:${request.requestId}`, requestId: request.requestId,
-                        machineId: request.target.machineId, action: request.action, result: refused ? 'denied' : 'succeeded', recordedAt: 1 }] } });
-        });
+                        machineId: request.target.machineId, action: request.action, result: refused ? 'denied' : 'succeeded', recordedAt: 1 }] };
+            } });
         const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
         let forget: ReturnType<typeof useDetectedLocalServiceForgetAction>;
         function Harness() {
@@ -323,15 +384,17 @@ describe('local service lifecycle action helpers', () => {
             return React.createElement('View');
         }
         await renderScreen(React.createElement(Harness));
+        let forgetResult: unknown;
         await act(async () => {
-            await forget?.({ id: 'inventory:entry-a', source: 'inventory_entry', title: 'Web',
+            forgetResult = await forget?.({ id: 'inventory:entry-a', source: 'inventory_entry', title: 'Web',
                 sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-a' },
                 machineId: 'machine-a', confidence: 'high', state: 'available', actions: [] });
         });
         const notice = readPresentationNotice();
-        expect(notice?.undo).toBeDefined();
+        expect(notice?.undo, JSON.stringify(forgetResult)).toBeDefined();
         if (decision === 'refused') {
             await act(async () => { await notice?.undo?.run(); });
+            expect(requests[1]?.undoKey).toBe('suppression');
             const failure = readPresentationNotice();
             expect(failure?.severity).toBe('error');
             // The host retires the clicked notice, not the newer remote-failure notice.
@@ -339,19 +402,12 @@ describe('local service lifecycle action helpers', () => {
             expect(readPresentationNotice()).toBe(failure);
         } else {
             await home.requireUiApproval(serverId, 'localServices.actions.forget');
-            let undo: Promise<unknown> | undefined;
-            let settled = false;
-            await act(async () => {
-                undo = Promise.resolve(notice?.undo?.run()).finally(() => { settled = true; });
-            });
-            await vi.waitFor(() => expect(home.artifacts(serverId).list()).toHaveLength(1));
-            expect(await decideApprovalAsInbox(serverId, home.artifacts(serverId).list()[0]!.id, decision)).toMatchObject({ ok: true });
-            // The mounted continuation delivers in a React effect: let that commit
-            // before awaiting the promise it settles, rather than holding act open.
-            await vi.waitFor(() => expect(settled).toBe(true));
-            await undo;
+            vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+            await act(async () => { await notice?.undo?.run(); });
+            expect(Modal.confirm).toHaveBeenCalledTimes(1);
+            expect(home.artifacts(serverId).list()).toHaveLength(0);
             expect(readPresentationNotice()).toBe(notice);
-            expect(daemon.rpc).toHaveBeenCalledTimes(1);
+            expect(requests).toHaveLength(1);
         }
     });
 

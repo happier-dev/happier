@@ -31,6 +31,7 @@ import {
 import {
   refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority,
 } from './refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const attachRunnerRetainedPluginGenerations = async (
   input: Readonly<{ attach: () => Promise<boolean> }>,
@@ -70,7 +71,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
       );
       await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), declaration);
       await writeFile(declarationPath, declaration);
-      return { runtimeRoot, pluginRoot };
+      return { runtimeRoot, pluginRoot, declarationPath, declaration };
     };
     try {
       const runner = await publishSourceBundle('runner-a');
@@ -90,6 +91,12 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
         normalizedModulePath: 'agent-daemon-b.mjs', loadMode: 'immutable-js',
       });
       const runnerIdentity = `path:${runner.runtimeRoot}`;
+      await expect(attestFreshRunnerAgentBinding({
+        binding, paths: resolvePluginStorePaths({ happyHomeDir }), runnerSnapshotIdentity: runnerIdentity,
+      })).resolves.toEqual(binding);
+      // A regenerated projection can name a different export even while the
+      // daemon and this source tree still provide the originally admitted one.
+      await writeFile(runner.declarationPath, runner.declaration.replace('createRunnerA', 'createUnadmittedRuntime'));
       await expect(attestFreshRunnerAgentBinding({
         binding, paths: resolvePluginStorePaths({ happyHomeDir }), runnerSnapshotIdentity: runnerIdentity,
       })).resolves.toEqual(binding);
@@ -271,7 +278,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
       });
       const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir, publicReleaseRing: 'stable' });
       const tracked: TrackedSession = {
-        startedBy: 'daemon', pid: 4201, sessionRunnerPid: 4202,
+        trackingKey: legacyPidSessionTrackingKey(4201), startedBy: 'daemon', pid: 4201, sessionRunnerPid: 4202,
         runnerProcessIdentity: { pid: 4202, processStartTimeMs: 12_346, processCommandHash },
         happySessionId: 'session-a', processCommandHash, processStartTimeMs: 12_346,
         agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
@@ -283,8 +290,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
         resolveCurrentRetainedAgent: async () => retainedAgent,
         readProcessIdentityByPidFn: async (pid) => ({ pid, command, processStartTimeMs: 12_346 }),
         readPluginHardRevocationRevision: async () => 0,
-        persistRunnerAgentSourceCustody: async () => true,
-        persistRunnerManagedDependencyRetention: async () => true,
+        persistRunnerAgentCustody: async () => true,
         attachRunnerRetainedPluginGenerations: async ({ attach }) => await attach(),
         bundledAttestationModuleUrl: pathToFileURL(join(daemonSnapshot.root, 'package-dist', 'daemon.mjs')).href,
       });
@@ -397,7 +403,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
           httpPort: 3210,
           sessionId: 'session-mismatch',
           tracked: {
-            startedBy: 'daemon',
+            trackingKey: legacyPidSessionTrackingKey(4201), startedBy: 'daemon',
             pid: 4201,
             sessionRunnerPid: 4202,
             runnerProcessIdentity: { pid: 4202, processStartTimeMs: 12_346, processCommandHash: commandHash },

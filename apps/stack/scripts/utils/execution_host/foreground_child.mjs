@@ -1,10 +1,37 @@
 import { spawn } from 'node:child_process';
 
-function defaultBoundary() {
+export const LAUNCHER_RELEASE = 'happier:launcher-release';
+
+const launcherLifeline = new URL('./launcher_lifeline.mjs', import.meta.url).href;
+
+// A detached Node child is outside the launcher's process group, so it cannot
+// see the launcher being SIGKILLed. Give it an IPC lifeline that closes with the
+// launcher; launcher_lifeline.mjs turns that close into the child's hangup.
+function withLauncherLifeline(command, args, options = {}) {
+  if (command !== process.execPath) return { args, options };
+  const stdio = options.stdio ?? 'pipe';
   return {
-    spawn(command, args, options) {
-      return spawn(command, args, options);
-    },
+    args: [`--import=${launcherLifeline}`, ...args],
+    options: { ...options, stdio: [...(Array.isArray(stdio) ? stdio : [stdio, stdio, stdio]), 'ipc'] },
+  };
+}
+
+export function spawnChildWithLauncherLifeline(command, args, options) {
+  const launched = withLauncherLifeline(command, args, options);
+  return spawn(command, launched.args, launched.options);
+}
+
+export function releaseChildFromLauncher(child) {
+  if (!child.connected) return;
+  child.send(LAUNCHER_RELEASE, error => {
+    if (error && child.connected) console.error('[stack] background runner handoff failed:', error.message);
+  });
+  child.channel?.unref();
+}
+
+export function defaultForegroundChildBoundary() {
+  return {
+    spawn: spawnChildWithLauncherLifeline,
     onSignal(handler) {
       const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
       for (const signal of signals) process.on(signal, handler);
@@ -15,7 +42,7 @@ function defaultBoundary() {
   };
 }
 
-export async function runForegroundChild({ command, args, options, boundary = defaultBoundary() }) {
+export async function runForegroundChild({ command, args, options, boundary = defaultForegroundChildBoundary() }) {
   const child = boundary.spawn(command, args, options);
   let interruptionSignal = null;
   const removeSignalHandlers = boundary.onSignal((signal) => {

@@ -1,0 +1,87 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { preloadTranslations, t } from '@/text';
+import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
+  resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } =
+    await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock();
+});
+
+describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH2)', () => {
+  it('retains the redacted launch refusal inside a signed Action error envelope', async () => {
+    await preloadTranslations('en');
+    const refusal = { type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'workspace_preparation_failed',
+        message: 'The workspace could not be prepared',
+        failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'spawn_failed',
+      error: 'spawn_failed', details: refusal });
+    expect(message).toContain(refusal.launchError.message);
+    expect(message).toContain(refusal.launchError.code);
+    expect(message).not.toContain(t('newSession.failedToStart'));
+  });
+  it('retains the typed sandbox placement reason for direct and operation failures', async () => {
+    await preloadTranslations('en');
+    const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'target_unavailable',
+      nativeErrorReason: 'not_available_in_sandbox_type', httpStatus: null } as const;
+    const messages = [
+      resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'target_unavailable', retryable: false, failureCause }),
+      resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', failureCause }),
+      resolveSessionSpawnNewOperationFailureMessage({ errorCode: 'target_unavailable', error: 'target_unavailable', failureCause }),
+    ];
+    for (const message of messages) expect(message).toContain(failureCause.nativeErrorReason);
+  });
+  it('asks for an accepted Workspace when native managed placement is ambiguous', async () => {
+    await preloadTranslations('en');
+    const result = {
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'agent_isolation_unavailable',
+        message: 'Choose an accepted Workspace or path for this Session',
+        agentIsolationRefusal: { reason: 'workspace_not_ready', phase: 'native_execution_preparation' } },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewResultFailureMessage(result);
+    expect(message).toContain(t('errors.agentIsolationWorkspaceUnavailable'));
+    expect(message).not.toContain(t('errors.agentIsolationUnavailable'));
+  });
+  it('presents a typed Machine admission refusal through the existing launch failure', async () => {
+    await preloadTranslations('en');
+    const result = {
+      type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: 'machine_target_not_current', message: 'root_target_mismatch' },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewResultFailureMessage(result);
+    expect(message).toContain(t('session.startFailure.cause.admission_unavailable'));
+    expect(message).toContain(result.launchError.code);
+    expect(message).not.toContain(t('newSession.failedToStart'));
+  });
+  for (const code of [
+    'agent_isolation_unavailable',
+    'filesystem_identity_custody_unavailable',
+    'session_launch_material_missing',
+    'managed_binary_missing',
+    'session_mcp_context_missing',
+  ] as const) {
+    it(`says the real reason for ${code}, not the generic start failure`, async () => {
+      await preloadTranslations('en');
+      const result = {
+        type: 'error',
+        code: 'spawn_failed',
+        retryable: false,
+        launchError: { kind: 'launch_error', code, message: code },
+      } satisfies SessionSpawnNewResultV1;
+      const message = resolveSessionSpawnNewResultFailureMessage(result);
+      expect(message).toContain(t('errors.agentIsolationUnavailable'));
+      expect(message).toContain(code);
+      expect(message).not.toContain(t('newSession.failedToStart'));
+      const banner = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code,
+        source: 'agent_session_error', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'unknown', code } });
+      expect(banner.message).toContain(t('errors.agentIsolationUnavailable'));
+      expect(banner.details).toContain(code);
+    });
+  }
+});

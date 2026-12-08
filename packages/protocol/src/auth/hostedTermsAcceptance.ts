@@ -1,0 +1,20 @@
+import { z } from '../zodRuntimePolicy.js';
+
+/** Version of the published Happier Cloud Terms of Service accepted during signup. */
+export const HAPPIER_CLOUD_TERMS_VERSION = '2026-12-06' as const;
+
+export const HostedTermsAcceptanceSchema = z.strictObject({
+  version: z.literal(HAPPIER_CLOUD_TERMS_VERSION),
+});
+
+export type HostedTermsAcceptance = z.infer<typeof HostedTermsAcceptanceSchema>;
+
+export const HostedTermsOptInContextSchema = z.enum([
+    'hosted_secret_delegation', 'always_on', 'cloud_machine', 'provider_key_attachment', 'backup_vault', 'team_creation',
+]);
+export type HostedTermsOptInContext = z.infer<typeof HostedTermsOptInContextSchema>;
+export const HostedTermsOptInInputSchema = z.strictObject({
+    context: HostedTermsOptInContextSchema,
+    termsAcceptance: HostedTermsAcceptanceSchema,
+});
+export const HostedTermsOptInStatusSchema = z.strictObject({ accepted: z.boolean() });

@@ -1,14 +1,16 @@
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { isSessionContentReadable, readSessionContentAvailability, type SessionContentAvailabilitySubject } from './encryptedContentAvailability';
 import { SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataProjection } from './readSessionOwnerMetadataView';
-import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { compareSessionMetadataRevisions, readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 
 /** Memory-only custody of decrypted Session/display documents. Never serialized as authority. */
 export const SESSION_LIST_DOCUMENT_ADMISSION = Symbol('sessionListDocumentAdmission');
+export const SESSION_LIST_OPENED_OWNER_DISPLAY = Symbol('sessionListOpenedOwnerDisplay');
 
 export type SessionListDocumentAdmission = Readonly<{
     scope: string;
@@ -20,7 +22,10 @@ export type SessionListDocumentAdmission = Readonly<{
     openedMetadataVersion?: number;
     openedAgentStateVersion?: number;
     observedMetadataVersion?: number;
+    observedMetadataLayoutVersion?: number;
     observedAgentStateVersion?: number;
+    /** A validated Account-scoped sidecar can survive a read that has no demand for the shared leaf. */
+    [SESSION_LIST_OPENED_OWNER_DISPLAY]?: Readonly<{ ciphertext: string; display: SessionOwnerDisplayV1 }>;
 }>;
 
 const DISPLAY_ADMISSION_FINGERPRINT = Symbol('displayAdmissionFingerprint');
@@ -54,6 +59,8 @@ export function hasCurrentSessionListDisplayMetadata(value: DisplayMetadata): bo
 function withOpenedSessionListDisplayVersion(
     admission: SessionListDocumentAdmission, openedMetadataVersion: number,
 ): SessionListDocumentAdmission {
+    if (admission.openedMetadataVersion === openedMetadataVersion
+        && (admission as FingerprintedAdmission)[DISPLAY_ADMISSION_FINGERPRINT]) return admission;
     const opened: FingerprintedAdmission = { ...admission, openedMetadataVersion };
     // The fingerprint is derived once per admitted document, not per unchanged cache save.
     // Non-enumerability prevents copying it onto a changed scope/key/audience by object spread.
@@ -87,20 +94,46 @@ export function admitOpenedSessionListAgentState(admission: SessionListDocumentA
 export function mergeSessionListDocumentObservations(admission: SessionListDocumentAdmission,
     previous: SessionListDocumentAdmission | undefined): SessionListDocumentAdmission {
     if (!previous || !areSessionListDocumentAdmissionsEqual(previous, admission)) return admission;
-    const observedMetadataVersion = Math.max(previous.observedMetadataVersion ?? 0, admission.observedMetadataVersion ?? 0);
+    const usePreviousMetadata = compareSessionMetadataRevisions({
+        incomingLayoutVersion: previous.observedMetadataLayoutVersion ?? previous.metadataLayoutVersion,
+        incomingMetadataVersion: previous.observedMetadataVersion,
+        storedLayoutVersion: admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion,
+        storedMetadataVersion: admission.observedMetadataVersion,
+    }) > 0;
+    const observedMetadataVersion = usePreviousMetadata ? previous.observedMetadataVersion : admission.observedMetadataVersion;
+    const observedMetadataLayoutVersion = usePreviousMetadata
+        ? previous.observedMetadataLayoutVersion : admission.observedMetadataLayoutVersion;
     const observedAgentStateVersion = Math.max(previous.observedAgentStateVersion ?? 0, admission.observedAgentStateVersion ?? 0);
-    if (observedMetadataVersion === admission.observedMetadataVersion && observedAgentStateVersion === admission.observedAgentStateVersion) return admission;
-    const merged = { ...admission, observedMetadataVersion, observedAgentStateVersion };
+    if (observedMetadataVersion === admission.observedMetadataVersion
+        && observedMetadataLayoutVersion === admission.observedMetadataLayoutVersion
+        && observedAgentStateVersion === admission.observedAgentStateVersion) return admission;
+    const merged = { ...admission, observedMetadataVersion, observedMetadataLayoutVersion, observedAgentStateVersion };
     return admission.openedMetadataVersion === undefined ? Object.freeze(merged)
         : restoreSessionListCachedDisplayAdmission(merged, admission.openedMetadataVersion);
 }
 
 export function observeSessionListDocumentVersions(admission: SessionListDocumentAdmission | undefined,
-    descriptor: Readonly<{ metadataVersion?: number; agentStateVersion?: number }>): SessionListDocumentAdmission | undefined {
+    descriptor: Readonly<{ metadataVersion?: number; metadataLayoutVersion?: number; agentStateVersion?: number }>): SessionListDocumentAdmission | undefined {
     if (!admission) return undefined;
     return mergeSessionListDocumentObservations(admission, { ...admission,
         observedMetadataVersion: descriptor.metadataVersion ?? admission.observedMetadataVersion,
+        observedMetadataLayoutVersion: descriptor.metadataVersion === undefined ? admission.observedMetadataLayoutVersion
+            : descriptor.metadataLayoutVersion ?? admission.metadataLayoutVersion,
         observedAgentStateVersion: descriptor.agentStateVersion ?? admission.observedAgentStateVersion });
+}
+
+/** Layout transitions can reset the numeric revision; neither observation opens a document. */
+export function hasNewerObservedSessionMetadata(value: Readonly<{
+    metadataVersion?: number; metadataLayoutVersion?: number;
+    [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
+}>): boolean {
+    const admission = value[SESSION_LIST_DOCUMENT_ADMISSION];
+    return !!admission && compareSessionMetadataRevisions({
+        incomingLayoutVersion: admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion,
+        incomingMetadataVersion: admission.observedMetadataVersion,
+        storedLayoutVersion: value.metadataLayoutVersion,
+        storedMetadataVersion: value.metadataVersion,
+    }) > 0;
 }
 
 /** Only a successful readable open can issue actual display-version custody. */
@@ -114,11 +147,16 @@ export function admitOpenedSessionListDisplayMetadata(
         ? withOpenedSessionListDisplayVersion(admission, value.metadataVersion) : admission;
 }
 
-export function resolveSessionListDocumentAdmissionScope(serverId: string | null | undefined, credentials: AuthCredentials,
-    accountCurrentness: AccountEncryptionIdentity | undefined): string {
-    return JSON.stringify([serverId ?? null, resolveAuthCredentialsScopeKey(credentials),
+export type SessionListDocumentAdmissionScopes = Readonly<{ owner: string; shared: string }>;
+
+export function resolveSessionListDocumentAdmissionScopes(serverId: string | null | undefined, credentials: AuthCredentials,
+    accountCurrentness: AccountEncryptionIdentity | undefined): SessionListDocumentAdmissionScopes {
+    const home = [serverId ?? null, resolveAuthCredentialsScopeKey(credentials)];
+    // A recipient's display uses the Session key, independently of whether this
+    // page also opened Account-owned content. Layout-1 owner displays additionally bind it.
+    return { shared: JSON.stringify(home), owner: JSON.stringify([...home,
         accountCurrentness?.mode ?? null, accountCurrentness?.signingKeyFingerprint ?? null,
-        accountCurrentness?.contentKeyFingerprint ?? null, accountCurrentness?.updatedAt ?? null]);
+        accountCurrentness?.contentKeyFingerprint ?? null, accountCurrentness?.updatedAt ?? null]) };
 }
 
 /** Nonsecret comparison material for a device-local display derivation, never document authority. */

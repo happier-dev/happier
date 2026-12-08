@@ -1,8 +1,32 @@
+import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import {
   HomeAccountDeleteResultV1Schema,
   HomeAccountDetailV1Schema,
   HomeAccountListInputV1Schema,
   HomeAccountListResultV1Schema,
+  HomeBillingPeopleListInputV1Schema,
+  HomeBillingPeopleListResultV1Schema,
+  HomeBillingQueueListInputV1Schema,
+  HomeBillingQueueListResultV1Schema,
+  HomeBillingPersonGetInputV1Schema,
+  HomeBillingPersonGetResultV1Schema,
+  HomeBillingPlanSetInputV1Schema,
+  HomeBillingPlanSetResultV1Schema,
+  HomeBillingPlanCancelInputV1Schema,
+  HomeBillingPlanCancelResultV1Schema,
+  HomeBillingCreditsAdjustInputV1Schema,
+  HomeBillingCreditsAdjustResultV1Schema,
+  HomeBillingResyncInputV1Schema,
+  HomeBillingResyncResultV1Schema,
+  HomeBillingResetGrantInputV1Schema,
+  HomeBillingResetGrantResultV1Schema,
+  HomeBillingResetTokenIssueInputV1Schema,
+  HomeBillingResetTokenIssueResultV1Schema,
+  HomeBillingBulkInputV1Schema,
+  HomeBillingBulkApplyInputV1Schema,
+  HomeBillingBulkPreviewResultV1Schema,
+  HomeBillingBulkApplyResultV1Schema,
   HomeAccountRoleSetInputV1Schema,
   HomeAccountRowV1Schema,
   HomeAccountSearchInputV1Schema,
@@ -17,7 +41,7 @@ import {
   HomeGovernanceGetInputV1Schema,
   HomeEmptinessGetInputV1Schema,
 } from '../../home/governance/actionsV1.js';
-import { HomeGovernancePolicySetInputV1Schema } from '../../home/governance/policy.js';
+import { HomeGovernancePolicySetInputV1Schema, MANAGED_IDENTITY_PROVIDER_KIND_LABELS } from '../../home/governance/policy.js';
 import {
   HomeGovernanceClaimInputV1Schema,
   HomeGovernanceClaimResultV1Schema,
@@ -25,7 +49,7 @@ import {
 import {
   HomeGovernancePolicyProjectionV1Schema,
   HomeGovernanceEligibilityV1Schema,
-  HomeGovernanceProjectionV1Schema,
+  HomeGovernanceReadResultV1Schema,
   HomeEmptinessV1Schema,
 } from '../../home/governance/projection.js';
 import {
@@ -51,12 +75,42 @@ import {
   HomeReachabilityV1Schema,
 } from '../../home/governance/reachability.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
+import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
+import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
+  HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '../../home/economics.js';
+import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
+  HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
+import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
+import { redactObservationInputPaths } from './observationRedaction.js';
+import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
 
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
+const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
+const TEAM_PROVIDER_KINDS_PATH = 'teamProviderPolicy.allowedTeamProviderKinds';
+const HOME_POLICY_FIELDS = [
+  approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+  approvalField('teamCreationPolicy', 'Team creation policy'),
+  approvalField('teamsVisibleToMembers', 'Show Teams to members', { widget: 'boolean' }),
+  approvalField('authenticationPolicy.enabledMethodIds', 'Enabled sign-in methods', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('authenticationPolicy.permittedAccountModes', 'Permitted Account modes', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('authenticationPolicy.recommendedProvisioningMode', 'Recommended Account mode'),
+  approvalField('authenticationPolicy.admission', 'Account admission'),
+  approvalField('authenticationPolicy.signInService.mode', 'Sign-in service'),
+  approvalField(TEAM_PROVIDER_KINDS_PATH, 'Allowed Team provider kinds', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('teamProviderPolicy.teamJitAllowed', 'Team JIT allowed', { widget: 'boolean' }),
+  approvalField('teamProviderPolicy.approvedGitHubEnterpriseOrigins', 'Approved GitHub Enterprise origins', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('identityNetworkPolicy.mode', 'Identity network mode'),
+  approvalField('identityNetworkPolicy.hostnames', 'Allowed hostnames', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('identityNetworkPolicy.cidrs', 'Allowed CIDRs', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('identityNetworkPolicy.ports', 'Allowed ports', { widget: 'text_list', listSeparator: 'comma' }),
+  approvalField('sessionDefaults', 'Home Session defaults', { widget: 'json' }),
+  approvalField('authenticationPolicy.anonymousSignup', 'Anonymous sign-up', { widget: 'boolean' }),
+  approvalField('authenticationPolicy.storagePolicy', 'Storage policy'),
+  approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean' }),
+];
 
 /**
  * Home Administration rows.
@@ -69,9 +123,11 @@ const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: tr
  * a same-state mutation reports the unchanged current Account rather than an
  * acknowledgement the caller would have to re-read to trust.
  */
-export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
+function createHomeGovernanceActionSpecs() {
+  return Object.freeze([
   homeDomainActionRow({
     id: 'home.public_profiles.restrict', approval: { result: 'required', flow: 'deferred' },
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Restrict a public profile',
     description: 'Remove one Account’s public profile from this Home with an audited reason. The Home rechecks the operator’s authority.',
     safety: 'danger', sideEffectClass: 'danger',
@@ -83,6 +139,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.public_profiles.restore', approval: { result: 'required', flow: 'deferred' },
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Restore a public profile',
     description: 'Lift one Account’s public-profile restriction with an audited reason. Deleted disclosure is not republished; the Home rechecks the operator’s authority.',
     safety: 'danger', sideEffectClass: 'danger',
@@ -94,6 +151,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.public_profiles.handle_reclaim', approval: { result: 'required', flow: 'deferred' },
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     irreversible: true,
     title: 'Reclaim a public-profile handle',
     description: 'Reclaim the reviewed Account username with an audited reason and owner notice. Any publication restriction remains.',
@@ -113,7 +171,8 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
       approvalPolicy: { uiConfirmation: 'direct' },
       description: 'Rebuild this Personal Home’s derived search index from its canonical transcript rows.',
       safety: 'danger', sideEffectClass: 'danger', cliPath: ['home', 'search', 'rebuild'],
-      path: '/v1/home/search/rebuild', inputSchema: HomeGovernanceGetInputV1Schema,
+      path: '/v1/home/search/rebuild',
+      inputSchema: lazyZodSchema(() => z.strictObject({ projection: z.optional(z.literal('session_defaults')) })),
       outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })),
     }),
     // The existing server search owner requires present-user admission.
@@ -128,7 +187,11 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     cliPath: ['home', 'governance', 'get'],
     path: '/v1/home/governance/get',
     inputSchema: HomeGovernanceGetInputV1Schema,
-    outputSchema: HomeGovernanceProjectionV1Schema,
+    outputSchema: HomeGovernanceReadResultV1Schema,
+    approvalPresentation: { inputHints: { fields: [{
+      path: 'projection', title: 'Projection', widget: 'select',
+      options: [{ value: 'session_defaults', label: 'Session defaults', labelKey: 'teams.settings.sessionDefaultsSection' }],
+    }] } },
   }),
   homeDomainActionRow({
     id: 'home.governance.eligibility.get', approval: {result: 'required'},
@@ -163,6 +226,8 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/governance/claim',
     inputSchema: HomeGovernanceClaimInputV1Schema,
     outputSchema: HomeGovernanceClaimResultV1Schema,
+    projectObservationInput: redactObservationInputPaths('code'),
+    approvalPresentation: { inputHints: { fields: [] } },
     inputHints: { fields: [approvalField('code', 'Claim code', { required: true })] },
   }),
   homeDomainActionRow({
@@ -175,6 +240,134 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/accounts/list',
     inputSchema: HomeAccountListInputV1Schema,
     outputSchema: HomeAccountListResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.people.list', approval: {result: 'required'},
+    title: 'List Billing People',
+    description: 'Page owner-visible people by their effective plan and source.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'billing', 'people', 'list'],
+    path: '/v1/home/billing/people/list',
+    inputSchema: HomeBillingPeopleListInputV1Schema,
+    outputSchema: HomeBillingPeopleListResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.people.get', approval: {result: 'required'},
+    title: 'Get Billing Person', description: 'Read one person’s effective plan, verified payer facts and quota.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'billing', 'people', 'get'], path: '/v1/home/billing/people/get',
+    inputSchema: HomeBillingPersonGetInputV1Schema, outputSchema: HomeBillingPersonGetResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.period.read', approval: { result: 'required' },
+    title: 'Read Home Economics period',
+    description: 'Read owner-only revenue and cost totals for a selected period and optional Account. The Home checks owner access.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'period', 'read'], path: '/v1/home/economics/period',
+    inputSchema: HomeEconomicsPeriodInputV1Schema, outputSchema: HomeEconomicsPeriodV1Schema,
+    inputHints: { fields: [
+      { path: 'fromDay', title: 'From day', widget: 'text', required: true },
+      { path: 'toDay', title: 'To day', widget: 'text', required: true },
+      { path: 'accountId', title: 'Account ID', widget: 'text' },
+    ] },
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.rates.read', approval: { result: 'required' },
+    title: 'Read Home cost rates', description: 'Read the Home’s cost rate card and its previous versions.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'rates', 'read'], path: '/v1/home/economics/rates/read',
+    inputSchema: HomeEconomicsRatesReadInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.rates.apply', approval: { result: 'required' },
+    title: 'Save Home cost rates', description: 'Append a new cost rate card after checking its previous version.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'economics', 'rates', 'apply'], path: '/v1/home/economics/rates/apply',
+    inputSchema: HomeEconomicsRatesApplyInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.read', approval: { result: 'required' },
+    title: 'Read Home Plans editor', description: 'Read catalog defaults and live Home plan limits.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'plans', 'editor', 'read'], path: '/v1/home/plans/editor/read',
+    inputSchema: HomePlansEditorReadInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.preview', approval: { result: 'required' },
+    title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
+    inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.plans.editor.apply', approval: { result: 'required' },
+    title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
+    inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.queue.list', approval: {result: 'required'},
+    title: 'List Billing Queue', description: 'Review billing issues and provider recovery for Home Accounts.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'billing', 'queue', 'list'], path: '/v1/home/billing/queue/list',
+    inputSchema: HomeBillingQueueListInputV1Schema, outputSchema: HomeBillingQueueListResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.plan.set', approval: {result: 'required'},
+    title: 'Set Billing Plan', description: 'Change one person’s plan through its payer or a Home grant.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'plan', 'set'], path: '/v1/home/billing/plan/set',
+    inputSchema: HomeBillingPlanSetInputV1Schema, outputSchema: HomeBillingPlanSetResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.plan.cancel', approval: {result: 'required'},
+    title: 'Cancel Billing Plan', description: 'Cancel one person’s Polar subscription or revoke a Home grant.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'plan', 'cancel'], path: '/v1/home/billing/plan/cancel',
+    inputSchema: HomeBillingPlanCancelInputV1Schema, outputSchema: HomeBillingPlanCancelResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.credits.adjust', approval: {result: 'required'},
+    title: 'Adjust Purchased Credits', description: 'Correct one person’s purchased Voice or Sandbox balance.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'credits', 'adjust'], path: '/v1/home/billing/credits/adjust',
+    inputSchema: HomeBillingCreditsAdjustInputV1Schema, outputSchema: HomeBillingCreditsAdjustResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.resync', approval: {result: 'required'},
+    title: 'Resync Billing', description: 'Refresh one person’s plan from configured billing providers.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'resync'], path: '/v1/home/billing/resync',
+    inputSchema: HomeBillingResyncInputV1Schema, outputSchema: HomeBillingResyncResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.reset.grant', approval: {result: 'required'},
+    title: 'Grant Usage Reset', description: 'Extend one person’s current period allowance.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'reset', 'grant'], path: '/v1/home/billing/reset/grant',
+    inputSchema: HomeBillingResetGrantInputV1Schema, outputSchema: HomeBillingResetGrantResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.reset.token.issue', approval: {result: 'required'},
+    title: 'Issue Usage Reset Token', description: 'Issue a reset token for one person to redeem.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'reset', 'token', 'issue'], path: '/v1/home/billing/reset/token/issue',
+    inputSchema: HomeBillingResetTokenIssueInputV1Schema, outputSchema: HomeBillingResetTokenIssueResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.bulk.preview', approval: {result: 'required'},
+    title: 'Preview Billing Bulk Grant', description: 'Count everyone matching a billing filter.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'billing', 'bulk', 'preview'], path: '/v1/home/billing/bulk/preview',
+    inputSchema: HomeBillingBulkInputV1Schema, outputSchema: HomeBillingBulkPreviewResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.billing.bulk.apply', approval: {result: 'required'},
+    title: 'Apply Billing Bulk Grant', description: 'Grant allowance to the whole filtered selection.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'billing', 'bulk', 'apply'], path: '/v1/home/billing/bulk/apply',
+    inputSchema: HomeBillingBulkApplyInputV1Schema, outputSchema: HomeBillingBulkApplyResultV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.accounts.search', approval: {result: 'required'},
@@ -194,6 +387,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.accounts.get', approval: {result: 'required'},
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Get Home Account',
     description: 'Read one person as Home administration sees them: role, status, sign-in facts, Teams, counts and recent administration events.',
     safety: 'safe',
@@ -206,6 +400,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.accounts.role.set', approval: {result: 'required'},
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Set Home role',
     description: 'Change one Account\'s Home role. The Home enforces its last-owner invariant.',
@@ -222,6 +417,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.accounts.disable', approval: {result: 'required'},
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Disable Home Account',
     description: 'Place one Account on a reversible hold, ending its access to this Home.',
@@ -235,6 +431,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.accounts.enable', approval: {result: 'required'},
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Re-enable Home Account',
     description: 'Lift a reversible hold and restore one Account\'s access to this Home.',
@@ -247,7 +444,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     inputHints: { fields: [ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'home.accounts.delete', approval: {result: 'required'},
+    id: HOME_ACCOUNTS_DELETE_ACTION_ID_V1, approval: {result: 'required'},
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
     title: 'Delete Home Account',
     description: 'Erase one Account through the Home\'s single erasure owner. Incomplete cleanup is reported explicitly.',
@@ -257,10 +454,22 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/accounts/delete',
     inputSchema: HomeAccountDeleteInputV1Schema,
     outputSchema: HomeAccountDeleteResultV1Schema,
+    accountAuthorityRetirementStatuses: ['deleted', 'disabled_pending_completion'],
     inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    approvalPresentation: {
+      summary: () => null,
+      referenceForField: (path, value) => path === 'managedResourceDispositions.[].managedId' && typeof value === 'string'
+        ? { kind: 'managedMachine', id: value, unavailableWithoutName: true }
+        : HOME_ACCOUNT_APPROVAL.referenceForField(path, value, undefined),
+      inputHints: { fields: [
+        ACCOUNT_ID_FIELD,
+        approvalField('managedResourceDispositions', 'Managed resource dispositions', { widget: 'json' }),
+      ] },
+    },
   }),
   homeDomainActionRow({
     id: 'home.accounts.signOutEverywhere', approval: {result: 'required'},
+    approvalPresentation: HOME_ACCOUNT_APPROVAL,
     irreversible: true,
     title: 'Sign a Home Account out everywhere',
     description: 'End every signed-in session of one Account. API tokens stay valid until the Account is disabled.',
@@ -274,10 +483,17 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.policy.set', approval: {result: 'required'},
+    mcp: true,
+    voiceClientToolName: 'home_policy_set',
     approvalPolicy: {
       uiConfirmation: 'direct',
       // Governance edits are reversible; sign-in widening retains its inline review.
       uiConfirmationForInput: (input) => !HomeGovernancePolicySetInputV1Schema.safeParse(input).success,
+      // An Agent's sign-in widening is the person's decision (TH owner 2026-11-20): a request that
+      // carries the widening confirmation always asks a person, whatever standing consent says.
+      // Whether the change widens stays with the Home policy owner, which refuses an unconfirmed one.
+      deciderRequirementForInput: (input) => typeof input === 'object' && input !== null
+        && 'confirmWidening' in input && input.confirmWidening === true ? 'person' as const : undefined,
     },
     title: 'Set Home policy',
     description: 'Update this Home\'s governance policy against the revision the caller last read.',
@@ -287,26 +503,22 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/policy/set',
     inputSchema: HomeGovernancePolicySetInputV1Schema,
     outputSchema: HomeGovernancePolicyProjectionV1Schema,
-    inputHints: { fields: [
-      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
-      approvalField('teamCreationPolicy', 'Team creation policy'),
-      approvalField('teamsVisibleToMembers', 'Show Teams to members', { widget: 'boolean' }),
-      approvalField('authenticationPolicy.enabledMethodIds', 'Enabled sign-in methods', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('authenticationPolicy.permittedAccountModes', 'Permitted Account modes', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('authenticationPolicy.recommendedProvisioningMode', 'Recommended Account mode'),
-      approvalField('authenticationPolicy.admission', 'Account admission'),
-      approvalField('authenticationPolicy.signInService.mode', 'Sign-in service'),
-      approvalField('teamProviderPolicy.allowedTeamProviderKinds', 'Allowed Team provider kinds', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('teamProviderPolicy.teamJitAllowed', 'Team JIT allowed', { widget: 'boolean' }),
-      approvalField('teamProviderPolicy.approvedGitHubEnterpriseOrigins', 'Approved GitHub Enterprise origins', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('identityNetworkPolicy.mode', 'Identity network mode'),
-      approvalField('identityNetworkPolicy.hostnames', 'Allowed hostnames', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('identityNetworkPolicy.cidrs', 'Allowed CIDRs', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('identityNetworkPolicy.ports', 'Allowed ports', { widget: 'text_list', listSeparator: 'comma' }),
-      approvalField('authenticationPolicy.anonymousSignup', 'Anonymous sign-up', { widget: 'boolean' }),
-      approvalField('authenticationPolicy.storagePolicy', 'Storage policy'),
-      approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean' }),
-    ] },
+    inputHints: { fields: HOME_POLICY_FIELDS },
+    approvalPresentation: {
+      summary: () => null,
+      inputHints: { fields: HOME_POLICY_FIELDS.map(field => {
+        if (field.path !== TEAM_PROVIDER_KINDS_PATH) return field;
+        const { listSeparator: _listSeparator, ...reviewField } = field;
+        return { ...reviewField, widget: 'multiselect', options: Object.entries(MANAGED_IDENTITY_PROVIDER_KIND_LABELS)
+          .map(([value, label]) => ({ value, label })) };
+      }) },
+      referenceForField: (path, value, _input, parent) => {
+        if (path === 'sessionDefaults.approvalProfileId' && (value === null || typeof value === 'string' && value.trim())) {
+          return { kind: 'approvalProfile', id: value };
+        }
+        return readDefaultsPlacementApprovalReference(path, value, parent);
+      },
+    },
   }),
   homeDomainActionRow({
     id: 'home.settings.get', approval: {result: 'required'},
@@ -321,6 +533,7 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'home.settings.set', approval: {result: 'required'},
+    mcp: true,
     approvalPolicy: {
       uiConfirmation: 'direct',
       // Ordinary values are reversible. Write-only secrets and discarded
@@ -343,8 +556,22 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/settings/set',
     inputSchema: HomeSettingsSetInputV1Schema,
     outputSchema: HomeSettingsProjectionV1Schema,
+    approvalInputCustody: 'live_only',
+    projectObservationInput: redactObservationInputPaths('secrets'),
+    approvalPresentation: { summary: () => null,
+      homeSettingMapInputPaths: ['values'],
+      inputSchema: lazyZodSchema(() => z.omit(HomeSettingsSetInputV1Schema, { secrets: true })),
+      projectInput: redactObservationInputPaths('secrets'),
+    },
     inputHints: { fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      ...Object.values(SERVER_CONFIG_REGISTRY_BASE).filter(entry => entry.sensitivity === 'secret' && entry.editable === 'home')
+        .map(entry => ({ path: `secrets.${entry.key}.replace`, title: entry.key, widget: 'secret' as const, required: true,
+          visibleWhen: { op: 'and' as const, all: [
+            { op: 'truthy' as const, path: `secrets.${entry.key}` },
+            { op: 'not' as const, predicate: { op: 'truthy' as const, path: `secrets.${entry.key}.clear` } },
+          ] },
+        })),
     ] },
   }),
   homeDomainActionRow({
@@ -382,6 +609,8 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     path: '/v1/home/audit/list',
     inputSchema: HomeAuditListInputV1Schema,
     outputSchema: HomeAuditListResultV1Schema,
+    // Audit filters accept identifiers across target kinds without naming a kind.
+    approvalPresentation: { technicalInputPaths: ['targetId', 'cursor'] },
   }),
   homeDomainActionRow({
     id: 'home.reachability.get', approval: {result: 'required'},
@@ -426,3 +655,6 @@ export const HOME_GOVERNANCE_ACTION_SPECS = Object.freeze([
     outputSchema: HomeRetentionDryRunResultV1Schema,
   }),
 ]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const HOME_GOVERNANCE_ACTION_SPECS: ReturnType<typeof createHomeGovernanceActionSpecs> = lazyActionSpecArray(createHomeGovernanceActionSpecs);

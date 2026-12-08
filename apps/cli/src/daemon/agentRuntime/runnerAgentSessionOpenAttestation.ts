@@ -3,8 +3,10 @@ import { processIdentityMatches } from '@happier-dev/cli-common/processInstance'
 
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { readSessionPreparationFailureCode, type SessionPreparationFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureCode, readSessionPreparationFailureCode, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
 
 import {
   AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema,
@@ -27,29 +29,9 @@ import {
 import type {
   AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
 } from './sessionBridgeAuthorization';
+import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 
 const DEFAULT_OPEN_ATTESTATION_TIMEOUT_MS = 15_000;
-const OPEN_ATTESTATION_POLL_MS = 25;
-
-function waitForOpenAttestationPoll(ms: number, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  if (!signal) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-}
 
 function hasObservedRunnerExited(tracked: TrackedSession): boolean {
   const exitCode = tracked.childProcess?.exitCode;
@@ -68,10 +50,12 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     retainedAgent: AgentSessionRunnerBindingV1;
     runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
     phase?: SessionOpenAttestationPhase;
+    failure?: AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure'];
     request: AgentSessionOpenRequest;
     providerSessionId: string | null;
     updateMarker?:
       typeof updateSessionMarkerAgentRuntimeSessionOpenAttestation;
+    onRecorded?: () => void;
   }>,
 ): Promise<AgentRuntimeDaemonServiceSessionOpenAttestationV1 | null> {
   const request =
@@ -79,8 +63,6 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
       input.request,
     );
   const sessionId = input.tracked.happySessionId?.trim() ?? '';
-  const runnerPid =
-    input.tracked.sessionRunnerPid ?? input.tracked.pid;
   const runnerIdentity = resolveTrackedSessionRunnerIdentity(input.tracked);
   const authorityFilePath =
     input.tracked
@@ -113,14 +95,16 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
       .parse({
         request,
         providerSessionId,
-        ...(input.phase === 'refused' ? { refusal: { code: 'native_agent_session_mode_unavailable' } } : {}),
+        ...(input.phase === 'refused'
+          ? input.failure ? { failure: input.failure } : { refusal: { code: 'native_agent_session_mode_unavailable' } }
+          : {}),
       });
   if (input.phase === 'prepare') return attestation;
   const markerUpdated = await (
     input.updateMarker
     ?? updateSessionMarkerAgentRuntimeSessionOpenAttestation
   )({
-    pid: runnerPid,
+    trackingKey: input.tracked.trackingKey,
     sessionId,
     authorityFilePath,
     attestation,
@@ -130,12 +114,14 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     .agentRuntimeDaemonServiceSessionOpenAttestation =
       attestation;
   delete input.tracked.projectSetupOperation;
+  input.onRecorded?.();
   return attestation;
 }
 
 export async function awaitTrackedRunnerAgentSessionOpen(
   input: Readonly<{
     getTrackedSessions(): readonly TrackedSession[];
+    subscribeChanges(listener: () => void): () => void;
     readStartupFailure?: (tracked: TrackedSession) => Promise<SessionRuntimeIssueV1 | null>;
     sessionId: string;
     /** `null` retains provider-owned completion custody without a generic deadline. */
@@ -148,12 +134,16 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       request: AgentSessionOpenRequest;
     }>
   /** A runner that had registered this child exited before committing its open. */
-  | Readonly<{ status: 'runner_exited'; code?: SessionPreparationFailureCode }>
+  | Readonly<{ status: 'runner_exited'; code?: string;
+      failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   | Readonly<{
       status: 'refused';
       code: 'native_agent_session_mode_unavailable';
       expectedTrackedRunner: ExactTrackedRunnerStopWitness;
     }>
+  | Readonly<{ status: 'construction_failed';
+      expectedTrackedRunner: ExactTrackedRunnerStopWitness;
+      failure: NonNullable<AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure']> }>
   | Readonly<{ status: 'timeout' }>
 > {
   const sessionId = input.sessionId.trim();
@@ -168,20 +158,38 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       : DEFAULT_OPEN_ATTESTATION_TIMEOUT_MS;
   const deadlineMs = timeoutMs === null ? null : Date.now() + timeoutMs;
   let observedTrackedSession: TrackedSession | null = null;
-  const exited = async (): Promise<Readonly<{ status: 'runner_exited'; code?: SessionPreparationFailureCode }>> => {
+  const exited = async (): Promise<Readonly<{ status: 'runner_exited'; code?: string;
+    failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
     const tracked = observedTrackedSession;
+    const detail = tracked?.spawnStartupReadinessFailure?.errorDetail;
+    const failureCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+    // The exit owner already correlated and validated this runner's stderr.
+    // Consume its typed result even if the same outage prevents Home reads.
+    if (tracked?.happySessionId === sessionId && failureCause?.code) {
+      return Object.freeze({ status: 'runner_exited' as const, code: failureCause.code, failureCause });
+    }
     try {
       const issue = tracked ? await input.readStartupFailure?.(tracked) : null;
       input.signal?.throwIfAborted();
-      const code = readSessionPreparationFailureCode(issue?.code);
+      const nativeAuthCode = issue && readSessionRuntimeIssueNativeAuthAgentId(issue) !== null ? issue.code : null;
+      const runtimeStartupCode = issue?.source === 'agent_session_error' && issue.failureCause?.phase === 'client_start'
+        ? issue.code : null;
+      const code = readTeamCredentialLaunchFailureCode(issue?.code) ?? readAgentStartupFailureCode(issue?.code)
+        ?? nativeAuthCode ?? runtimeStartupCode;
+      const isBrokerFailure = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(code).success;
+      const sourceMatches = nativeAuthCode !== null || (issue?.source === 'agent_session_error'
+        ? !isBrokerFailure || ProviderErrorCodeV1Schema.safeParse(code).success
+        : issue?.source === 'team_credential' && isBrokerFailure
+          || issue?.source === 'dependency_failure' && !isBrokerFailure
+            && readSessionPreparationFailureCode(code) !== null);
       const runnerStartTimeMs = tracked ? resolveTrackedSessionRunnerIdentity(tracked)?.processStartTimeMs : undefined;
       // A retained failure from an older runner cannot explain this launch.
       if (code && tracked?.happySessionId === sessionId && issue?.scope === 'primary_session'
-        && issue.status === 'failed' && (ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(code).success
-          ? issue.source === 'team_credential' : issue.source === 'agent_session_error')
+        && issue.status === 'failed' && sourceMatches
         && typeof runnerStartTimeMs === 'number' && Number.isFinite(runnerStartTimeMs)
         && issue.occurredAt >= runnerStartTimeMs) {
-        return Object.freeze({ status: 'runner_exited' as const, code });
+        return Object.freeze({ status: 'runner_exited' as const, code,
+          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) });
       }
     } catch {
       input.signal?.throwIfAborted();
@@ -189,60 +197,76 @@ export async function awaitTrackedRunnerAgentSessionOpen(
     }
     return Object.freeze({ status: 'runner_exited' as const });
   };
-  while (sessionId) {
-    input.signal?.throwIfAborted();
-    const matches = input.getTrackedSessions().filter(
-      (tracked) => tracked.happySessionId === sessionId,
-    );
-    if (matches.length === 1) {
-      const tracked = matches[0]!;
-      observedTrackedSession = tracked;
-      const attestation =
-        tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
-      if (
-        attestation
-        && attestation.request.sessionId === sessionId
-        && Boolean(
-          tracked.agentRuntimeDaemonServiceAuthorityFilePath,
-        )
-      ) {
-        if (attestation.refusal) return Object.freeze({
-          status: 'refused' as const,
-          code: attestation.refusal.code,
+  // Subscribe before reading custody: a commit between subscription and the
+  // first observation must not leave an unbounded native Fork waiting forever.
+  let changed = false;
+  let wake: (() => void) | undefined;
+  const unsubscribe = input.subscribeChanges(() => { changed = true; wake?.(); });
+  try {
+    while (sessionId) {
+      input.signal?.throwIfAborted();
+      changed = false;
+      const matches = input.getTrackedSessions().filter(
+        (tracked) => tracked.happySessionId === sessionId,
+      );
+      if (matches.length === 1) {
+        const tracked = matches[0]!;
+        observedTrackedSession = tracked;
+        const attestation =
+          tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+        if (
+          attestation
+          && attestation.request.sessionId === sessionId
+          && Boolean(
+            tracked.agentRuntimeDaemonServiceAuthorityFilePath,
+          )
+        ) {
           // Keep the observed generation, including copied birth identity. The
           // tracked object can be replaced or rebound before Stop selects it.
-          expectedTrackedRunner: Object.freeze({
+          const expectedTrackedRunner = Object.freeze({
             tracked,
             sessionRunnerPid: tracked.sessionRunnerPid,
             processStartTimeMs: tracked.processStartTimeMs,
             processCommandHash: tracked.processCommandHash,
-          }),
-        });
-        return Object.freeze({
-          status: 'opened' as const,
-          request: attestation.request,
-        });
-      }
-      if (timeoutMs === null && hasObservedRunnerExited(tracked)) {
+          });
+          if (attestation.failure) return Object.freeze({
+            status: 'construction_failed' as const, failure: attestation.failure, expectedTrackedRunner,
+          });
+          if (attestation.refusal) return Object.freeze({
+            status: 'refused' as const, code: attestation.refusal.code, expectedTrackedRunner,
+          });
+          return Object.freeze({
+            status: 'opened' as const,
+            request: attestation.request,
+          });
+        }
+        if (hasObservedRunnerExited(tracked)) {
+          return await exited();
+        }
+      } else if (
+        observedTrackedSession
+        && matches.length === 0
+      ) {
+        // The daemon removes a tracked runner only after its child-exit owner has
+        // observed a terminal exit. This is terminal evidence, not a clock.
         return await exited();
       }
-    } else if (
-      timeoutMs === null
-      && observedTrackedSession
-      && matches.length === 0
-    ) {
-      // The daemon removes a tracked runner only after its child-exit owner has
-      // observed a terminal exit. This is terminal evidence, not a clock.
-      return await exited();
+      const remainingMs = deadlineMs === null ? null : deadlineMs - Date.now();
+      if (remainingMs !== null && remainingMs <= 0) break;
+      if (changed) continue;
+      await waitForChangeOrDeadline({
+        signal: input.signal,
+        ...(remainingMs === null ? {} : { remainingMs }),
+        waitForChange: signal => new Promise<void>(resolve => {
+          const settle = () => { wake = undefined; signal.removeEventListener('abort', settle); resolve(); };
+          wake = settle;
+          signal.addEventListener('abort', settle, { once: true });
+          if (changed || signal.aborted) settle();
+        }),
+      });
     }
-    const remainingMs = deadlineMs === null ? null : deadlineMs - Date.now();
-    if (remainingMs !== null && remainingMs <= 0) break;
-    await waitForOpenAttestationPoll(
-      remainingMs === null
-        ? OPEN_ATTESTATION_POLL_MS
-        : Math.min(OPEN_ATTESTATION_POLL_MS, remainingMs),
-      input.signal,
-    );
+    return Object.freeze({ status: 'timeout' as const });
+  } finally {
+    unsubscribe();
   }
-  return Object.freeze({ status: 'timeout' as const });
 }

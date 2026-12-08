@@ -42,6 +42,9 @@ export type AgentExternalSessionObservationWatchFileChangesV1 =
 export type AgentExternalSessionObservationDescribeResourceRequest =
     AgentExternalSessionsResolvedIdentity;
 
+/** A native event can change transcript or lifecycle facts without changing accounting. */
+type ObservationRefreshOptions = Readonly<{ accounting?: boolean }>;
+
 export type AgentExternalSessionObservationObserveResourceRequest = Readonly<{
     resourceKey: AgentExternalSessionObservationResourceKeyV1;
     signal: AbortSignal;
@@ -49,10 +52,10 @@ export type AgentExternalSessionObservationObserveResourceRequest = Readonly<{
     emit(batch: AgentExternalSessionObservationLinkEvidenceBatchV1): void;
     /** Optional native Session evidence narrows accounting while host lifecycle
      * reconciliation retains its resource-wide semantics. */
-    requestReconcile(nativeSessionId?: string): void;
+    requestReconcile(nativeSessionId?: string, options?: ObservationRefreshOptions): void;
     /** Native Session evidence also invalidates consented accounting, including
      * Sessions without a Happier link. Omission requests coarse accounting. */
-    requestTranscriptRefresh(linkKey: AgentExternalSessionObservationLinkKeyV1, nativeSessionId?: string): void;
+    requestTranscriptRefresh(linkKey: AgentExternalSessionObservationLinkKeyV1, nativeSessionId?: string, options?: ObservationRefreshOptions): void;
 }>;
 
 export type AgentExternalSessionObservationReconcileLink = Readonly<{

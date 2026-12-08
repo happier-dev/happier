@@ -2,7 +2,8 @@ import type { ACPMessageData, ACPProvider } from './sessionMessageTypes';
 import type { TurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshot';
 import type { SendAgentSessionMediaCommittedRequest } from './client/transcript/sessionMediaBridge';
 import type { EphemeralSendResult } from './client/transcript/ephemeralSendOutcome';
-import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
+import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3 } from '@happier-dev/protocol';
+import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
 export type CommittedTranscriptAdmission = Readonly<{
   signal: AbortSignal;
@@ -39,6 +40,8 @@ export function assertCommittedTranscriptAdmission(
 }
 
 export type CommittedTranscriptMessageOptions = Readonly<{
+  /** Selected runtime provenance; independent of the transcript transport codec. */
+  toolNormalizationSource?: ToolNormalizationSourceV3;
   localId: string;
   meta?: Record<string, unknown>;
   createdAt?: number;
@@ -47,9 +50,28 @@ export type CommittedTranscriptMessageOptions = Readonly<{
   admission?: CommittedTranscriptAdmission;
   /** Observe the existing outbox ACK without delaying local publication. */
   observeCommitSignal?: AbortSignal;
+  /** What changed since this localId's last Home-acknowledged commit; Home still stores `body`. */
+  append?: CommittedTranscriptAppend;
 }>;
 
-export type CommittedTranscriptOriginal = Readonly<{ localId: string; committedSequence: number }>;
+/**
+ * The text appended since the writer's last Home-acknowledged commit of the same localId. Home
+ * relays it to live consumers in place of the whole message when its stored row is that base.
+ */
+export type CommittedTranscriptAppend = Readonly<{
+  /** The full message's record shape carrying only the appended text (and the current meta). */
+  body: ACPMessageData;
+  /** Text length of the acknowledged base commit. */
+  baseLength: number;
+  /** The acknowledged base commit's source `updatedAt` (its segment meta `updatedAtMs`). */
+  baseUpdatedAt: number;
+  /** Text length after the append; sealed with `baseLength` and the localId inside the append. */
+  length: number;
+}>;
+
+export type CommittedTranscriptOriginal = Readonly<{ localId: string; committedSequence: number;
+  /** Home's terminal follow facts from this write's ack; consumed only by the Follow notification of this commit. */
+  followRoutes?: SessionFollowTerminalAckFactsV1 }>;
 
 /** Native child input observations retain their Run's existing transcript sidechain. */
 export type CommittedTranscriptUserMessageOptions = CommittedTranscriptMessageOptions & Readonly<{
@@ -62,6 +84,7 @@ export type TranscriptSessionPort = Readonly<{
     provider: ACPProvider,
     body: ACPMessageData,
     opts: {
+      toolNormalizationSource?: ToolNormalizationSourceV3;
       localId: string;
       meta?: Record<string, unknown>;
       createdAt: number;
@@ -80,12 +103,15 @@ export type TranscriptSessionPort = Readonly<{
     provider: ACPProvider,
     body: ACPMessageData,
     opts: {
+      toolNormalizationSource?: ToolNormalizationSourceV3;
       localId: string;
       tick: number;
       baseLength: number;
       createdAt: number;
       updatedAt?: number;
       meta?: Record<string, unknown>;
+      /** The segment's full current body, observed locally only (never sent). */
+      snapshotBody?: ACPMessageData;
     },
   ) => EphemeralSendResult;
   /**

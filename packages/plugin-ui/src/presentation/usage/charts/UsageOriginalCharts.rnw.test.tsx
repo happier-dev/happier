@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { HappierText } from '../../text/Text.js';
+import { ChartInteractionProvider } from '../../data/ChartDatum.js';
 import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { UsageDailyChart } from './UsageDailyChart.js';
 import { UsageRhythmChart, type UsageRhythmChartProps } from './UsageRhythmChart.js';
+import { UsageChartStaticMarkup } from './chartKit.js';
 
 const levels = ['No activity', 'Quiet', 'Steady', 'Busy', 'Busiest'];
 const cells = [
@@ -15,6 +17,7 @@ const cells = [
 ];
 const series = [{ id: 'levels', label: 'Activity level', color: '#007aff', points: cells.map(cell => ({ id: cell.id, x: cell.label, y: cell.value })) }];
 const rhythm: UsageRhythmChartProps = {
+  label: 'Work rhythm', values: { show: 'Exact values', hide: 'Hide values', valueColumn: 'Activity level' },
   theme, testID: 'rhythm', spacing: { body: 12, blocks: 20, block: 8 },
   headings: { calendar: <HappierText>Active days</HappierText>, weekdayHour: <HappierText>Weekday and hour</HappierText>, byHour: <HappierText>By hour</HappierText> },
   calendar: { label: 'Calendar levels', unknownLabel: 'Not recorded', cells, rows: [{ id: 'day', label: '' }], columns: [{ id: 'one', label: '' }, { id: 'two', label: '' }] },
@@ -23,6 +26,75 @@ const rhythm: UsageRhythmChartProps = {
 };
 
 describe('Original shared Usage forms', () => {
+  it('moves through exact punch-card values with one plot target', () => {
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, renderTrigger) =>
+      renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })
+      ?? <button tabIndex={datum.keyboard === false ? -1 : 0} aria-label={`${datum.label}: ${datum.value}`}>{visual}</button>}>
+      <UsageRhythmChart {...rhythm} calendar={undefined} width={430} />
+    </ChartInteractionProvider>);
+    try {
+      const buttons = mount.container.querySelector('[data-testid="rhythm.punchcard"]')!
+        .querySelectorAll<HTMLElement>('[role="button"], button');
+      expect(buttons).toHaveLength(1);
+      const [plot] = buttons;
+      act(() => plot!.focus());
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      expect(plot?.getAttribute('aria-label')).toContain('Work rhythm · Monday: Busiest');
+      press('ArrowRight');
+      expect(document.activeElement).toBe(plot);
+      expect(plot?.getAttribute('aria-label')).toContain('Work rhythm · Tuesday: Not recorded');
+      expect([...buttons].filter(button => button.tabIndex === 0)).toEqual([plot]);
+      press('ArrowRight');
+      expect(document.activeElement).toBe(plot);
+      press('Home');
+      expect(document.activeElement).toBe(plot);
+      expect(plot?.getAttribute('aria-label')).toContain('Monday');
+    } finally { mount.unmount(); }
+  });
+  it('keeps the narrow hourly strip keyboard-accessible with its original two marks', () => {
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, renderTrigger) =>
+      renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })
+      ?? <button tabIndex={datum.keyboard === false ? -1 : 0} aria-label={`${datum.label}: ${datum.value}`}>{visual}</button>}>
+      <UsageRhythmChart {...rhythm} calendar={undefined} width={320} />
+    </ChartInteractionProvider>);
+    try {
+      const buttons = mount.container.querySelector('[data-testid="rhythm.hours"]')!
+        .querySelectorAll<HTMLElement>('[role="button"], button');
+      expect(buttons).toHaveLength(2);
+      const [monday, tuesday] = buttons;
+      act(() => monday!.focus());
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      press('ArrowRight');
+      expect(document.activeElement).toBe(tuesday);
+      expect(tuesday?.getAttribute('aria-label')).toContain('Tuesday');
+      expect([...buttons].filter(button => button.tabIndex === 0)).toEqual([tuesday]);
+      press('ArrowRight');
+      expect(document.activeElement).toBe(tuesday);
+      press('Home');
+      expect(document.activeElement).toBe(monday);
+    } finally { mount.unmount(); }
+  });
+  it.each([320, 430])('offers one exact-values path for every visible rhythm mark at width %s', width => {
+    const mount = mountThroughReactNativeWeb(<UsageRhythmChart {...rhythm} width={width} />);
+    try {
+      expect(mount.container.querySelectorAll('[data-testid="rhythm.calendar.plot"], [data-testid="rhythm.punchcard.plot"]')).toHaveLength(width < 360 ? 1 : 2);
+      const toggle = mount.container.querySelector<HTMLButtonElement>('[aria-label="Work rhythm · Exact values"]');
+      expect(toggle).not.toBeNull();
+      act(() => toggle!.click());
+      const table = mount.container.querySelector('[role="table"]');
+      expect(table?.textContent).toContain('Monday');
+      expect(table?.textContent).toContain('Busiest');
+      expect(table?.textContent).toContain('Not recorded');
+    } finally { mount.unmount(); }
+  });
+  it('keeps static rhythm grids visual while the existing Values disclosure carries their readings', () => {
+    const mount = mountThroughReactNativeWeb(<UsageChartStaticMarkup.Provider value><UsageRhythmChart {...rhythm} width={430} /></UsageChartStaticMarkup.Provider>);
+    try {
+      expect(mount.container.querySelector('[data-testid="rhythm.calendar.plot"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="rhythm.punchcard.plot"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="rhythm-values"]')?.textContent).toContain('Monday');
+    } finally { mount.unmount(); }
+  });
   it('renders Daily ordinal data without turning unknown into zero or levels into amounts', () => {
     const mount = mountThroughReactNativeWeb(<UsageDailyChart theme={theme} testID="daily" gap={10}
       chart={{ label: 'Daily activity levels', series, size: 'tile', width: 300, valueFormatter: value => levels[value] ?? 'Not recorded' }} />);
@@ -42,9 +114,10 @@ describe('Original shared Usage forms', () => {
       expect(mount.container.querySelector('[data-testid="rhythm.punchcard"]')).not.toBeNull();
       expect(mount.container.querySelector('[data-testid="rhythm.hours"]')).toBeNull();
       expect(mount.container.textContent).toContain('Weekday and hour');
-      const labels = [...mount.container.querySelectorAll('[aria-label]')].map(node => node.getAttribute('aria-label')).join(' ');
-      expect(labels).toContain('Monday: 4 (Busiest)');
-      expect(labels).toContain('Tuesday: Not recorded');
+      act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      const table = mount.container.querySelector('[role="table"]')!;
+      expect(table.textContent).toContain('MondayBusiest');
+      expect(table.textContent).toContain('TuesdayNot recorded');
     } finally { mount.unmount(); }
   });
 

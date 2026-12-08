@@ -1,6 +1,6 @@
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { Metadata } from '@/api/types';
-import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
+import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3 } from '@happier-dev/protocol';
 
 /**
  * Minimal session client surface required by ACP runtimes + replay importers.
@@ -11,6 +11,7 @@ import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/prot
  */
 export type AcpReplaySidechainSessionClient = Readonly<{
   enqueueAgentMessageCommitted: NonNullable<TranscriptSessionPort['enqueueAgentMessageCommitted']>;
+  sendAgentSessionMediaCommitted?: TranscriptSessionPort['sendAgentSessionMediaCommitted'];
 }>;
 
 export type AcpReplayHistorySessionClient = AcpReplaySidechainSessionClient & Readonly<{
@@ -30,5 +31,23 @@ export type AcpRuntimeSessionClient = AcpReplayHistorySessionClient & Readonly<{
   sendAgentMessageEphemeral?: TranscriptSessionPort['sendAgentMessageEphemeral'];
   sendAgentMessageEphemeralDelta?: TranscriptSessionPort['sendAgentMessageEphemeralDelta'];
   getEphemeralStreamConnectionEpoch?: TranscriptSessionPort['getEphemeralStreamConnectionEpoch'];
-  sendAgentSessionMediaCommitted?: TranscriptSessionPort['sendAgentSessionMediaCommitted'];
 }>;
+
+/** Binds the admitted runtime source to replay writes before history is imported. */
+export function bindAcpReplaySessionToolSource(params: Readonly<{
+  session: AcpReplayHistorySessionClient;
+  source: ToolNormalizationSourceV3;
+}>): AcpReplayHistorySessionClient {
+  const { session, source } = params;
+  return {
+    enqueueAgentMessageCommitted: (provider, body, opts) => session.enqueueAgentMessageCommitted(
+      provider, body, { ...opts, toolNormalizationSource: source },
+    ),
+    enqueueUserTextMessageCommitted: (text, opts) => session.enqueueUserTextMessageCommitted(text, opts),
+    updateMetadata: (handler) => session.updateMetadata(handler),
+    fetchRecentTranscriptTextItemsForAcpImport: (opts) => session.fetchRecentTranscriptTextItemsForAcpImport(opts),
+    ...(session.sendAgentSessionMediaCommitted
+      ? { sendAgentSessionMediaCommitted: session.sendAgentSessionMediaCommitted.bind(session) }
+      : {}),
+  };
+}

@@ -1,11 +1,10 @@
-import {
-    buildAgentRequestSemanticSummary,
-    formatPermissionRequestSummary,
-} from "@happier-dev/protocol/activity/agentRequestSummary";
+import { buildAgentRequestSemanticSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
+import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { Session } from "@/sync/domains/state/storageTypes";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { Message } from "@happier-dev/session-core/messages";
 import { storage } from '@/sync/domains/state/storage';
+import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { resolveSessionListPreferredSessionMetadataFromState } from '@/sync/domains/session/listing/sessionListLookupState';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { trimIdent } from "@/utils/strings/trimIdent";
@@ -18,6 +17,9 @@ import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sess
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { voiceSettingsDefaults } from '@/sync/domains/settings/voiceSettings';
+import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { VOICE_PENDING_SESSION_REQUEST_SCOPE_RULE } from '@happier-dev/agents/voice';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 interface SessionMetadata {
     summary?: { text?: string };
     path?: string;
@@ -159,15 +161,10 @@ function resolveToolResultVoiceSummary(
         || resultStatus === 'failed'
         || resultStatus === 'timeout'
         || resultStatus === 'error';
-    const completed = resultStatus === 'succeeded' || resultStatus === 'completed' || toolState === 'completed';
     const toolLabel = resolveVoiceToolLabel(toolName, toolInput);
 
     if (failed) {
         return `${toolLabel} failed: ${summary}`;
-    }
-
-    if (completed) {
-        return `${toolLabel} completed: ${summary}`;
     }
 
     return summary;
@@ -179,16 +176,46 @@ export function summarizeAgentRequestForVoiceHuman(
     toolName: string,
     toolArgs: unknown,
     prefs?: VoiceContextFormatterPrefs,
+    sessionLabel?: string,
+    permissionReadback?: Readonly<{ nativeChoices?: NativePermissionChoicesV1 }>,
 ): string {
     const resolved = resolvePrefs(prefs);
     const sharedToolName = resolved.voiceShareToolNames ? toolName : t('voice.readiness.requestedTool');
 
     if (requestKind === 'permission') {
-        const summarized = formatPermissionRequestSummary({
+        // Confirmation names what the person will approve. Ordinary context
+        // announcements continue to follow argument-sharing preferences.
+        const includeArguments = resolved.voiceShareToolArgs || permissionReadback !== undefined;
+        const sharedInput = !includeArguments ? null
+            : resolved.voiceShareFilePaths ? toolArgs : redactVoicePathLikeData(toolArgs ?? null);
+        const semantic = buildAgentRequestSemanticSummary({
+            kind: 'permission',
             toolName: sharedToolName,
-            toolInput: resolved.voiceShareFilePaths ? toolArgs : redactVoicePathLikeData(toolArgs ?? null),
-        }).replace(/^Permission required:\s*/i, '').trim();
-        return t('voice.readiness.permissionAnnouncement', { summary: summarized });
+            toolInput: sharedInput,
+            // Named as the request card names it, from the same shared operands.
+            ...(resolved.voiceShareToolNames ? { toolLabel: resolveRequestToolLabel({ toolName, toolInput: sharedInput }) } : {}),
+        });
+        const summary = !resolved.voiceShareToolNames ? t('voice.readiness.permissionContinueAction')
+            : semantic.permissionAction === 'run_command' ? t('voice.readiness.permissionRunCommand')
+                : semantic.filePath ? t('voice.readiness.permissionAccessFile', { path: semantic.filePath })
+                    : semantic.permissionAction === 'change_files' ? t('voice.readiness.permissionChangeFiles')
+                        : t('voice.readiness.permissionContinueAction');
+        // The native owner already authored this command preview; do not
+        // reconstruct another command from the offered response payload.
+        const detail = semantic.shellCommand
+            ?? permissionReadback?.nativeChoices?.choices.find(choice => choice.rulePreview)?.rulePreview
+            ?? semantic.permissionTitle;
+        const sharedDetail = detail && (resolved.voiceShareFilePaths ? detail : redactVoicePathLikeString(detail));
+        const describedSummary = resolved.voiceShareToolNames && includeArguments
+            ? `${summary} (${semantic.toolLabel}${sharedDetail ? `: ${sharedDetail}` : ''})`
+            : summary;
+        const sharedSessionLabel = resolved.voiceShareSessionSummary && sessionLabel?.trim();
+        const session = sharedSessionLabel
+            ? t('voice.readiness.permissionNamedSession', {
+                session: resolved.voiceShareFilePaths ? sharedSessionLabel : redactVoicePathLikeString(sharedSessionLabel),
+            })
+            : t('voice.readiness.requestingSession');
+        return t('voice.readiness.permissionAnnouncement', { session, summary: describedSummary });
     }
 
     const summary = collectUserActionSummary(toolName, toolArgs, resolved);
@@ -212,12 +239,23 @@ export function summarizeAssistantMessagesForVoiceHuman(
     prefs?: VoiceContextFormatterPrefs,
 ): string | null {
     const resolved = resolvePrefs(prefs);
-    const latestAssistantMessage = [...messages]
-        .filter((message): message is Extract<Message, { kind: 'agent-text' }> => message?.kind === 'agent-text' && !message.peer)
-        .sort((left, right) => left.createdAt - right.createdAt)
-        .at(-1);
+    let latestAssistantMessage: Extract<Message, { kind: 'agent-text' }> | undefined;
+    for (const message of messages) {
+        if (message?.kind === 'agent-text' && !message.peer && isAgentThreadTextConversationTurnMeta(message.meta)
+            && (!latestAssistantMessage || message.createdAt >= latestAssistantMessage.createdAt)) {
+            latestAssistantMessage = message;
+        }
+    }
 
     if (!latestAssistantMessage) return null;
+    const latestAssistantCreatedAt = latestAssistantMessage.createdAt;
+    // A Ready observation can contain no new text (for example after Stop).
+    // Earlier progress is not an outcome of the later command or user turn.
+    const hasLaterWork = messages.some(message => isAgentThreadTextConversationTurnMeta(message.meta)
+        && (message.kind === 'user-text' ? message.createdAt > latestAssistantCreatedAt
+            : message.kind === 'tool-call'
+                && Math.max(message.createdAt, message.tool.completedAt ?? message.createdAt) > latestAssistantCreatedAt));
+    if (hasLaterWork) return null;
     return resolved.voiceShareFilePaths
         ? latestAssistantMessage.text
         : redactVoicePathLikeString(latestAssistantMessage.text);
@@ -231,10 +269,12 @@ export function summarizeMessagesForVoiceHuman(
     if (assistantSummary) return assistantSummary;
 
     const resolved = resolvePrefs(prefs);
-    const latestToolCall = [...messages]
-        .filter((message): message is Extract<Message, { kind: 'tool-call' }> => message?.kind === 'tool-call')
-        .sort((left, right) => left.createdAt - right.createdAt)
-        .at(-1);
+    let latestToolCall: Extract<Message, { kind: 'tool-call' }> | undefined;
+    for (const message of messages) {
+        if (message?.kind === 'tool-call' && (!latestToolCall || message.createdAt >= latestToolCall.createdAt)) {
+            latestToolCall = message;
+        }
+    }
     if (!latestToolCall) return null;
 
     return resolveToolResultVoiceSummary(
@@ -252,7 +292,6 @@ export function formatVoiceApprovalGuidance(canApproveRequests: boolean): string
         canApproveRequests
             ? 'Voice approvals are enabled. Read the request aloud within the sharing policy and ask the person. Use the canonical request tools to approve or deny on the person\'s behalf, following their answer.'
             : 'Voice approvals are off. A tap in the request UI is required; do not approve or deny through Voice, and do not bypass a present_user_required refusal.',
-        'Native Codex Realtime cannot decide requests; use a tap or switch to Local Voice when Voice approvals are enabled.',
         'Never claim it was settled until canonical session updates show the result.',
     ].join(' ');
 }
@@ -282,7 +321,7 @@ export function formatPermissionRequest(
         ${args ? `<tool_args>${args}</tool_args>` : '<tool_args_redacted>true</tool_args_redacted>'}
         Interrupt your previous plan and tell the human about this request now.
         ${formatVoiceApprovalGuidance(resolved.voiceCanApproveRequests)}
-        Use only tools needed for this request while it remains pending; do not send new coding-session work.
+        ${VOICE_PENDING_SESSION_REQUEST_SCOPE_RULE}
     `);
 }
 
@@ -330,6 +369,9 @@ export function formatMessage(message: Message, prefs?: VoiceContextFormatterPre
 }
 
 function formatMessageWithPrefs(message: Message, prefs?: VoiceContextFormatterPrefs): string | null {
+    // Startup/reconnect context and live snippets describe the coding thread,
+    // never the Voice conversation persisted alongside it.
+    if (!isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined)) return null;
     const resolved = resolvePrefs(prefs);
 
     // Lines
@@ -338,12 +380,16 @@ function formatMessageWithPrefs(message: Message, prefs?: VoiceContextFormatterP
         const readable = prepareTranscriptMessageBody(message).text ?? '';
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
         lines.push(message.peer
-            ? `${message.peer.handback ? 'Sub-agent report' : 'Agent message'} from ${message.peer.name ?? 'another agent'} to the coding assistant: \n<text>${text}</text>`
-            : `Coding assistant: \n<text>${text}</text>`);
+            ? `${message.peer.handback ? 'Sub-agent report' : 'Agent message'} from ${JSON.stringify(message.peer.name ?? 'another agent')} to the coding assistant: \n${JSON.stringify(text)}`
+            : `Coding assistant: \n${JSON.stringify(text)}`);
     } else if (message.kind === 'user-text') {
         const readable = prepareTranscriptMessageBody(message).text ?? '';
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
-        lines.push(`User sent message: \n<text>${text}</text>`);
+        const author = message.accountActor
+            ? resolveAccountActorPresentation(message.accountActor, storage.getState().settingsScope)
+            : null;
+        const label = author && !author.isSelf ? `Message from ${JSON.stringify(author.name)}:` : 'User sent message:';
+        lines.push(`${label} \n${JSON.stringify(text)}`);
     } else if (message.kind === 'tool-call' && resolved.voiceShareToolNames) {
         const toolDescription = message.tool.description ? ` - ${message.tool.description}` : '';
         lines.push(`Coding assistant is using ${message.tool.name}${toolDescription}`);
@@ -393,7 +439,13 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
     if (!resolved.voiceShareRecentMessages) return null;
     if (resolved.voiceRecentMessagesCount <= 0) return null;
 
-    const sorted = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+    let sorted = messages;
+    for (let index = 1; index < messages.length; index++) {
+        if (messages[index].createdAt < messages[index - 1].createdAt) {
+            sorted = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+            break;
+        }
+    }
     const recent = sorted.slice(Math.max(0, sorted.length - resolved.voiceRecentMessagesCount));
     const formatted = recent.map((m) => formatMessageWithPrefs(m, prefs)).filter(Boolean);
     if (formatted.length === 0) return null;

@@ -1,7 +1,9 @@
-import { access, readFile } from 'node:fs/promises';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { BrowserAutomationActionRequestV1, BrowserCommandV1 } from '@happier-dev/protocol';
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { BrowserAutomationActionResultV1Schema, BrowserAutomationJavaScriptDialogSummaryV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionResultV1Schema, BrowserAutomationJavaScriptDialogSummaryV1Schema, BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BrowserDaemonControlAdapter } from '../../control/types';
@@ -21,12 +23,19 @@ import { BrowserSidecarCdpTransportError, createBrowserSidecarCdpTransport } fro
 import type { LoopbackWebSocketJsonClientV1 } from '@/plugins/runtime/exec/privateContract';
 import { createBrowserContextRoutes } from '../../context/routes';
 import { createCdpBrowserContextSource } from '../../context/cdp/source';
-import { SNAPSHOT_MAX_INTERACTIVE_ELEMENTS, SNAPSHOT_MAX_NAME_CHARS } from '../../context/cdp/snapshotEvaluators';
-import { BrowserContextSnapshotV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { createSnapshotMaskingFixture, createSnapshotCaptureTestRoutes as contextRoutes } from '../../context/cdp/snapshotMasking.testkit';
+import { browserContextSensitiveFieldsExpression } from '@happier-dev/protocol/browser/context/privacy';
+import { BrowserContextSnapshotV1Schema, BrowserFocusedCredentialTargetV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { createSurfaceInputControl } from '../../../surfaces/inputControl';
 import { dispatchRuntimeAction } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
+import { createConfidentialSecretFillExecutor } from '../../../surfaces/confidentialSecretFill';
+import { AccountSettingsSchema, encryptSecretStringV1 } from '@happier-dev/protocol';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 function controlAdapter(overrides: Partial<BrowserDaemonControlAdapter> = {}): BrowserDaemonControlAdapter {
   return {
@@ -58,12 +67,14 @@ async function inputSettlementBoundary(
   let closePeer: () => void = () => undefined;
   const state = { loseAck: false, loseDialogAck: false, holdDialogAck: false, disposedBeforeInput: false, failedRead: false, dialogOnRead: false, dialogRaised: false };
   const effects: string[] = [];
+  const cdpMethods: string[] = [];
   const dialogResponses: Record<string, unknown>[] = [];
   const client: LoopbackWebSocketJsonClientV1 = {
     closed: new Promise<void>(resolve => { closePeer = resolve; }),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async sendJson(message) {
       const command = message as { id: number; method: string; params?: Record<string, unknown> };
+      cdpMethods.push(command.method);
       const mutatingExpression = command.method === 'Runtime.evaluate' && String(command.params?.expression).includes('el.value');
       if (command.method === 'Page.handleJavaScriptDialog') dialogResponses.push(command.params ?? {});
       if (command.method.startsWith('Input.') || command.method === 'Page.navigate'
@@ -81,7 +92,9 @@ async function inputSettlementBoundary(
       if (command.method === 'Page.handleJavaScriptDialog' && state.holdDialogAck) return;
       const result = command.method === 'Target.createTarget' ? { targetId: HANDLE.targetId }
         : command.method === 'Target.attachToTarget' ? { sessionId: HANDLE.sessionId }
-        : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(evaluatePage ? evaluatePage(String(command.params?.expression)) : 'safe page') : {};
+        : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
+        : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
+          ? false : evaluatePage ? evaluatePage(String(command.params?.expression)) : 'safe page') : {};
       if (command.method === 'Runtime.evaluate' && state.failedRead) throw new Error('read unavailable');
       if (command.method === 'Runtime.evaluate' && state.dialogOnRead && !state.dialogRaised) {
         state.dialogRaised = true;
@@ -109,7 +122,7 @@ async function inputSettlementBoundary(
     getNavigationState: adapter.getNavigationState,
     subscribeCdpEvents: transport.subscribeCdpEvents,
   };
-  const bridge = createControlAdapterAutomationTransport({ adapter, contextCapture });
+  const bridge = createControlAdapterAutomationTransport({ adapter, contextCapture, browserContext: contextRoutes(contextCapture) });
   const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: bridge }) });
   const broker = createBrowserDaemonControlBroker();
   broker.registerAdapter(adapter);
@@ -119,7 +132,7 @@ async function inputSettlementBoundary(
     requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
     navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, actionKind, payload, timeoutMs: 10_000,
   });
-  return { state, effects, dialogResponses, service, routes, execute, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
+  return { state, effects, cdpMethods, dialogResponses, service, routes, execute, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
 }
 
 const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
@@ -131,7 +144,7 @@ const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
 function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') {
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const state = { generation: 3, documentId: 'document', origin: 'https://example.test', fieldId: 41,
-    focused: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
+    focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
     empty: false, originalConnected: true,
     beforeCommand: (_method: string, _params?: Record<string, unknown>) => {} };
   // The network boundary executes the actual isolated-world function; no internal target proof
@@ -141,8 +154,11 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     get ownerDocument(): object { return documentValue; }
     getAttribute(name: string) { return name === 'id' ? this.id : null; }
     id = '';
+    tagName = 'INPUT';
+    textContent = '';
   }
   class NativeHTMLElement extends NativeElement {
+    focus() { if (state.allowFocus) state.focused = true; }
     click() { state.submitted = true; }
   }
   class NativeInput extends NativeHTMLElement {
@@ -151,21 +167,25 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     type = 'password';
   }
   class NativeTextarea extends NativeInput {}
-  class NativeButton extends NativeHTMLElement { disabled = false; }
+  class NativeButton extends NativeHTMLElement { disabled = false; tagName = 'BUTTON'; }
   const field = new NativeInput(); field.id = 'password';
   const control = new NativeButton(); control.id = 'submit';
-  const other = new NativeInput();
+  const other = new NativeInput(); other.id = 'other';
+  const body = new NativeHTMLElement(); body.tagName = 'BODY';
   const documentValue = {
-    get activeElement() { return state.focused ? field : other; },
+    get activeElement() { return state.focused ? field : body; },
     hasFocus: () => true,
-    querySelector: (selector: string) => selector === '#password' ? field : selector === '#submit' ? control : null,
-    querySelectorAll: (selector: string) => selector === state.stableLocator ? [field] : selector === '#submit' ? [control] : [],
+    querySelector: (selector: string) => selector === '#password' || selector === 'input[type="password"]'
+      ? field : selector === '#submit' ? control : selector === '#other' ? other : null,
+    querySelectorAll: (selector: string) => selector === state.stableLocator ? [field]
+      : selector === '#submit' ? [control] : selector === '#other' ? [other] : [],
   };
   Object.defineProperty(field, 'value', { get() { throw new Error('Page value getter must not run'); },
     set() { throw new Error('Page value setter must not run'); } });
   Object.defineProperty(field, 'dispatchEvent', { value: () => { throw new Error('Page dispatch hook must not run'); } });
+  Object.defineProperty(field, 'focus', { value: () => { throw new Error('Page focus hook must not run'); } });
   Object.defineProperty(control, 'click', { value: () => { throw new Error('Page click hook must not run'); } });
-  const nodes: Record<string, NativeElement> = { field, control, active: field };
+  const nodes: Record<string, NativeElement> = { field, control, other, active: field };
   function executeFunction(params: Record<string, unknown> | undefined): unknown {
     const args = Array.isArray(params?.arguments) ? params.arguments.map(argument => {
       const entry = argument as { objectId?: string; value?: unknown };
@@ -179,13 +199,25 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
   }
   const { surface, calls } = fakeContextCapture((method, params) => {
     state.beforeCommand(method, params);
+    if (method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture([{ type: 'password', value: state.empty ? '' : 'fixture-password' }]);
     if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', loaderId: state.documentId, securityOrigin: state.origin } } };
     if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
     if (method === 'Runtime.evaluate') {
-      if (String(params?.expression).includes('input[type="password"]')) return cdpEvaluateValue(true);
-      return { result: { type: 'object', subtype: 'node', objectId: String(params?.expression).includes('#submit') ? 'control' : String(params?.expression).includes('document.activeElement') ? 'active' : 'field' } };
+      if (params?.returnByValue === true) {
+        return cdpEvaluateValue(Function('document', `return ${String(params.expression)};`)(documentValue));
+      }
+      const expression = String(params?.expression);
+      const element: unknown = Function('document', `return ${expression};`)(documentValue);
+      nodes.active = documentValue.activeElement;
+      const objectId = expression === 'document.activeElement' ? 'active'
+        : element === field ? 'field' : element === control ? 'control' : element === other ? 'other' : undefined;
+      return { result: objectId ? { type: 'object', subtype: 'node', objectId } : { type: 'object', subtype: 'null', value: null } };
     }
-    if (method === 'DOM.describeNode') return { node: { backendNodeId: params?.objectId === 'control' ? state.controlId : state.fieldId, nodeName: 'INPUT', nodeType: 1 } };
+    if (method === 'DOM.describeNode') {
+      const element = nodes[String(params?.objectId)];
+      return { node: { backendNodeId: element === control ? state.controlId : element === field ? state.fieldId : element === other ? 42 : 43,
+        nodeName: element?.tagName, nodeType: 1 } };
+    }
     if (method === 'Runtime.callFunctionOn') {
       try { return cdpEvaluateValue(executeFunction(params)); }
       catch (error) {
@@ -249,7 +281,9 @@ function fakeContextCapture(
       transport: {
         dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => {
           calls.push({ method: input.method, ...(input.params ? { params: structuredClone(input.params) } : {}) });
-          return responder(input.method, input.params);
+          const result = await responder(input.method, input.params);
+          return input.method === 'DOMSnapshot.captureSnapshot' && result && typeof result === 'object'
+            && Object.keys(result).length === 0 ? createSnapshotMaskingFixture() : result;
         }),
       },
       resolvePageHandle: resolveHandle,
@@ -263,6 +297,7 @@ type FakeBridgeElement = Readonly<{
   children: readonly FakeBridgeElement[];
   getAttribute(name: string): string | null;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
+  getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
   scrollIntoView(): void;
   focus(): void;
 }>;
@@ -283,6 +318,9 @@ function bridgeElement(input: Readonly<{
     },
     getBoundingClientRect() {
       return input.rect;
+    },
+    getClientRects() {
+      return [input.rect];
     },
     scrollIntoView() {
       return undefined;
@@ -403,8 +441,9 @@ describe('control adapter automation transport bridge', () => {
     } finally { boundary.dispose(); }
   });
 
-  it('observes only the verified credential descriptor on a password page through the real context routes', async () => {
+  it.each([true, false])('retains credential proof in the masked snapshot through the real context routes (focused=%s)', async focused => {
     const boundary = confidentialBoundary();
+    boundary.state.focused = focused;
     const control = createSurfaceInputControl();
     let policyAllowed = true;
     const routes = createBrowserContextRoutes({
@@ -425,20 +464,20 @@ describe('control adapter automation transport bridge', () => {
     const query = () => bridge.dispatchPageQuery({ ...view, actionKind: 'semanticSnapshot', navigationGeneration: 3, payload: {},
       signal: controller.signal, deadlineMs: Date.now() + 60_000 });
     const observed = await query();
-    expect(observed).toMatchObject({ ok: true, data: {
-      focusedCredentialTarget: { ...view, tabId: HANDLE.targetId, frameId: 'frame', documentId: 'document',
-        navigationGeneration: 3, origin: 'https://example.test', field: { fieldId: '41', focusId: '41', locator: '#password' } },
-      visibleText: '', axNodes: [], interactiveElements: [], elements: [],
-    } });
+    expect(observed).toMatchObject({ ok: true, data: { visibleText: '', axNodes: [], interactiveElements: [], elements: [] } });
     if (!observed.ok) throw new Error('Missing credential observation');
+    if (focused) expect(observed.data?.focusedCredentialTarget).toEqual({ ...view, tabId: HANDLE.targetId,
+      frameId: 'frame', documentId: 'document', navigationGeneration: 3, origin: 'https://example.test', field: confidentialRequest.field });
+    else expect(observed.data).not.toHaveProperty('focusedCredentialTarget');
     const { elements: _elements, ...snapshot } = observed.data ?? {};
     expect(BrowserContextSnapshotV1Schema.safeParse(snapshot).success).toBe(true);
     expect(snapshot).not.toHaveProperty('media');
     expect(snapshot).not.toHaveProperty('title');
     expect(snapshot).not.toHaveProperty('url');
-    expect(boundary.calls.some(call => call.method === 'Page.captureScreenshot' || call.method.startsWith('Accessibility.'))).toBe(false);
-    expect(boundary.calls.filter(call => call.method === 'Runtime.evaluate' &&
-      /innerText|\.value\b|getBoundingClientRect/u.test(String(call.params?.expression)))).toEqual([]);
+    expect(boundary.calls.some(call => call.method === 'Page.captureScreenshot')).toBe(false);
+    // Admission and egress now use the same census as the two snapshot boundaries.
+    expect(boundary.calls.filter(call => call.method === 'DOMSnapshot.captureSnapshot')).toHaveLength(4);
+    expect(JSON.stringify(observed)).not.toContain('fixture-password');
     policyAllowed = false;
     const count = boundary.calls.length;
     expect(await query()).toMatchObject({ ok: false });
@@ -448,9 +487,125 @@ describe('control adapter automation transport bridge', () => {
     expect(await query()).toMatchObject({ ok: false });
     expect(boundary.calls).toHaveLength(count);
   });
-  it('returns complete daemon query Action results while context snapshots and timelines stay bounded', async () => {
+
+  it.each(['snapshot', 'semanticSnapshot'] as const)('settles unfocused sensitive %s through the real automation service', async actionKind => {
+    const boundary = confidentialBoundary();
+    boundary.state.focused = false;
+    const control = createSurfaceInputControl();
+    const context = createBrowserContextRoutes({ ownerAccountId: 'owner',
+      resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+      resolveInputControl: () => control,
+      source: createCdpBrowserContextSource({ transport: boundary.contextCapture.transport,
+        resolveView: boundary.contextCapture.resolvePageHandle, resolveInputControl: () => control,
+        readFocusedCredentialTarget: view => boundary.bridge.readFocusedCredentialTarget!(view),
+        screenshotMediaWriter: { write: async () => { throw new Error('Sensitive pixels must not be persisted'); } },
+      }),
+    });
+    const bridge = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: boundary.contextCapture, browserContext: context });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: bridge }) });
+    try {
+      const result = await service.execute({ v: 1, ...view, automationRequestId: 'unfocused-observation', requestedBy: 'agent',
+        requesterRef: { kind: 'agent', id: 'agent' }, navigationGeneration: 3, actionKind, payload: {}, timeoutMs: 10_000 });
+      expect(result).toMatchObject({ status: 'succeeded', resultSummary: { visibleText: '', axNodes: [], interactiveElements: [] } });
+      expect(result.resultSummary).not.toHaveProperty('focusedCredentialTarget');
+      expect(boundary.calls.filter(call => call.method === 'Page.captureScreenshot')).toHaveLength(0);
+    } finally { service.dispose(); }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('delivers the private answer to an unfocused queried input through public Actions (%s)', async mode => {
+    const boundary = confidentialBoundary('not_observable');
+    boundary.state.focused = false;
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: boundary.bridge }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'query-fill-scope', loadedAtMs: 1, settingsVersion: 1,
+      settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) });
+    const records = new Map<string, ApprovalRequest>();
+    const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({
+      featureGate: { isEnabled: () => true, refresh: async () => {} }, automation: routes,
+    });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"browser.automation.queryElements": Object.keys(ActionSurfaceSchema.shape), "browser.automation.secret.fill": Object.keys(ActionSurfaceSchema.shape), "approval.request.decide": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), runtimeActionExecute,
+
+      // Host currentness is an external Account/Session observation port; private admission stays real.
+      isApprovalExecutionOriginCurrent: async () => true,
+      approvalsCreate: async ({ request }) => { records.set('approval', request); return { artifactId: 'approval' }; },
+      approvalsGet: async ({ artifactId }) => records.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => { records.set(artifactId, request); return { ok: true }; },
+      confidentialSecretFill: createConfidentialSecretFillExecutor({ expectedScopeKey: 'query-fill-scope', expectedAccountId: 'owner',
+        serverId: 'home', machineId: 'machine', readAccountMode: async () => mode,
+        prepareTarget: ({ request, context }) => routes.prepareConfidentialFill(request, context) }),
+    }));
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+      defaultSessionId: view.browserSessionId, defaultSessionMachineId: 'machine',
+      actionRequestId: 'query-fill', actionCaller: { kind: 'host' } } as const;
+    try {
+      const result = await executor.execute('browser.automation.queryElements', {
+        v: 1, ...view, automationRequestId: 'query-fill', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+        navigationGeneration: 3, actionKind: 'queryElements', payload: { selector: '#password' }, timeoutMs: 10_000,
+      }, context);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      expect(result).toMatchObject({ ok: true, result: { status: 'succeeded', resultSummary: {
+        focusedCredentialTarget: { field: confidentialRequest.field },
+      } } });
+      const observed = BrowserAutomationActionResultV1Schema.parse(result.result);
+      const identity = BrowserFocusedCredentialTargetV1Schema.parse(observed.resultSummary?.focusedCredentialTarget);
+      const request = { ...confidentialRequest, ...identity, sessionId: view.browserSessionId };
+      expect(await executor.execute('browser.automation.secret.fill', request, context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
+      expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'confidential_choice_required' });
+      expect(boundary.state.focused).toBe(false);
+      expect(boundary.state.inserted).toBe(false);
+      expect(await executor.continueConfidentialApprovalRequest({ v: 1, artifactId: 'approval', requestId: 'query-fill',
+        actionId: 'browser.automation.secret.fill', request, accountEncryptionMode: mode,
+        choice: { kind: 'once', value: 'fixture-private-answer' }, submit: false },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'owner' }))
+        .toEqual({ ok: true, result: { status: 'filled', code: 'filled' } });
+      expect(boundary.state.inserted).toBe(true);
+      expect(records.get('approval')).toMatchObject({ status: 'executed', execution: { ok: true,
+        result: { status: 'filled', code: 'filled' } } });
+      expect(JSON.stringify([...records.values()])).not.toContain('fixture-private-answer');
+    } finally { service.dispose(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
+
+  it('publishes exact input identity from a query through the real route and service, then refuses a changed field', async () => {
+    const boundary = confidentialBoundary();
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: boundary.bridge }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    const query = (selector: string) => routes.dispatch('browser.automation.queryElements', {
+      v: 1, ...view, automationRequestId: 'input-identity', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+      navigationGeneration: 3, actionKind: 'queryElements', payload: { selector }, timeoutMs: 10_000,
+    }, { authority: 'account_automation' });
+    try {
+      const observed = await query('#password');
+      expect(observed).toMatchObject({ status: 'succeeded', resultSummary: { count: 1,
+        focusedCredentialTarget: { ...view, tabId: HANDLE.targetId, frameId: 'frame', documentId: 'document',
+          navigationGeneration: 3, origin: 'https://example.test', field: confidentialRequest.field } } });
+      if (!('resultSummary' in observed)) throw new Error('Missing input identity');
+      const unrelated = await query('#other');
+      expect(unrelated).toMatchObject({ status: 'succeeded', resultSummary: { count: 1,
+        focusedCredentialTarget: { field: { fieldId: '42', focusId: '42', locator: '#other' } } } });
+      const identity = BrowserFocusedCredentialTargetV1Schema.parse(observed.resultSummary?.focusedCredentialTarget);
+      const target = BrowserAutomationSecretFillRequestV1Schema.parse({ ...confidentialRequest, ...identity });
+      const prepared = await routes.prepareConfidentialFill(target, { authority: 'present_user' });
+      if ('status' in prepared) throw new Error('Expected verified input');
+      boundary.state.fieldId += 1;
+      expect(await prepared.fill(new TextEncoder().encode('fixture-credential')))
+        .toEqual({ status: 'refused', code: 'target_changed' });
+      await prepared.finish();
+      const different = await query('#submit');
+      expect(different).toMatchObject({ status: 'succeeded', resultSummary: { count: 1 } });
+      if ('resultSummary' in different) expect(different.resultSummary).not.toHaveProperty('focusedCredentialTarget');
+      boundary.state.focused = false;
+      const unfocused = await query('#password');
+      expect(unfocused).toMatchObject({ status: 'succeeded', resultSummary: { count: 1,
+        focusedCredentialTarget: { field: { fieldId: String(boundary.state.fieldId) } } } });
+      expect(boundary.calls.some(call => call.method === 'Input.insertText')).toBe(false);
+    } finally { service.dispose(); }
+  });
+  it('returns complete daemon query and context Action results while timelines stay compact', async () => {
     const name = 'Accessible label '.repeat(30).trim();
-    const nodes = Array.from({ length: SNAPSHOT_MAX_INTERACTIVE_ELEMENTS + 1 }, (_, index) => ({
+    const nodes = Array.from({ length: 513 }, (_, index) => ({
       ...bridgeElement({ tagName: 'button', textContent: name, attributes: { 'aria-label': name },
         rect: { left: 0, top: 0, width: 40, height: 20 } }),
       id: `button-${index}`, nodeType: 1, parentElement: null,
@@ -465,6 +620,7 @@ describe('control adapter automation transport bridge', () => {
       actionKind: 'queryElements', payload: { selector }, timeoutMs: 10_000,
     }, { authority: 'account_automation' });
     try {
+      const queryStart = boundary.cdpMethods.length;
       const full = await query('button', 'full-query');
       expect(full).toMatchObject({ status: 'succeeded', resultSummary: { count: nodes.length, truncated: false } });
       expect('resultSummary' in full && full.resultSummary?.elements).toHaveLength(nodes.length);
@@ -472,16 +628,21 @@ describe('control adapter automation transport bridge', () => {
       const semantic = await query(`role=button[name="${name}"]`, 'semantic-query');
       expect(semantic).toMatchObject({ status: 'succeeded', resultSummary: { count: nodes.length, truncated: false } });
       expect('resultSummary' in semantic && semantic.resultSummary?.elements).toEqual(nodes.map(() => ({ tag: 'button', name })));
+      // A large non-input query needs no per-element identity/currentness CDP reads.
+      expect(boundary.cdpMethods.slice(queryStart).filter(method => method === 'Page.getFrameTree' || method === 'DOM.describeNode')).toHaveLength(0);
       const snapshot = await boundary.execute('semanticSnapshot');
-      expect(snapshot).toMatchObject({ status: 'succeeded', resultSummary: { truncated: true } });
-      expect(snapshot.resultSummary?.elements).toHaveLength(SNAPSHOT_MAX_INTERACTIVE_ELEMENTS);
-      expect(snapshot.resultSummary?.elements).toEqual(expect.arrayContaining([expect.objectContaining({ name: name.slice(0, SNAPSHOT_MAX_NAME_CHARS) })]));
+      expect(snapshot).toMatchObject({ status: 'succeeded', resultSummary: { interactiveElementsTruncated: false } });
+      expect(snapshot.resultSummary?.elements).toHaveLength(nodes.length);
+      expect(snapshot.resultSummary?.elements).toEqual(expect.arrayContaining([expect.objectContaining({ name })]));
       const timeline = boundary.service.getTimeline(view).entries.find(entry => entry.automationRequestId === 'full-query');
       expect(timeline).toMatchObject({ status: 'succeeded', resultSummary: { truncated: true } });
       const timelineElements = timeline?.resultSummary?.elements;
       expect(Array.isArray(timelineElements)).toBe(true);
       if (Array.isArray(timelineElements)) expect(timelineElements.length).toBeLessThan(nodes.length);
-      expect(timelineElements).toEqual(expect.arrayContaining([expect.objectContaining({ name: name.slice(0, SNAPSHOT_MAX_NAME_CHARS) })]));
+      if (Array.isArray(timelineElements)) {
+        expect(timelineElements.every(element => typeof element === 'object' && element !== null
+          && typeof element.name === 'string' && element.name.length < name.length)).toBe(true);
+      }
     } finally { boundary.dispose(); }
   });
   it.each([
@@ -644,29 +805,94 @@ describe('control adapter automation transport bridge', () => {
     await target.finish();
   });
 
-  it.each(['tab', 'frame', 'document', 'origin', 'field', 'focus', 'navigation'] as const)('refuses changed %s before confidential delivery', async changed => {
+  it.each(['plain', 'e2ee'] as const)('admits one fill in %s mode with zero downstream authority decisions and proves the target at delivery', async mode => {
+    const boundary = confidentialBoundary('not_observable');
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: boundary.bridge }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    const key = new Uint8Array(32).fill(7);
+    const value = 'fixture-acquired-material';
+    const publish = (version: number, material: string) => setActiveAccountSettingsSnapshot({
+      source: 'network', scopeKey: 'd26-scope', loadedAtMs: 1, settingsVersion: version,
+      settingsSecretsReadKeys: mode === 'plain' ? [] : [key],
+      settings: AccountSettingsSchema.parse({ secrets: [{ id: 'personal', name: 'Password', kind: 'password', createdAt: 1, updatedAt: version,
+        encryptedValue: mode === 'plain' ? { _isSecretValue: true, value: material }
+          : { _isSecretValue: true, encryptedValue: encryptSecretStringV1(material, key, length => new Uint8Array(length).fill(3)) },
+      }] }),
+    });
+    publish(1, value);
+    let admissions = 0;
+    let authorityRechecks = 0;
+    let modeReads = 0;
+    let prepared = false;
+    const execute = createConfidentialSecretFillExecutor({ expectedScopeKey: 'd26-scope', expectedAccountId: 'owner', serverId: 'home', machineId: 'machine',
+      readAccountMode: async () => { modeReads += 1; return mode; },
+      prepareTarget: async ({ request, context }) => {
+        const target = await routes.prepareConfidentialFill(request, context);
+        prepared = true;
+        return target;
+      },
+    });
+    boundary.state.beforeCommand = method => {
+      if (prepared && method === 'Page.createIsolatedWorld') {
+        // Publication changes after acquisition must affect the next fill, not
+        // re-admit this one while the bridge is proving its physical target.
+        publish(2, 'fixture-next-material');
+      }
+    };
+    const args = { actionId: 'browser.automation.secret.fill' as const, request: confidentialRequest,
+      choice: { kind: 'saved' as const, ref: 'personal', fingerprint: 'personal:personal:1', revision: null }, submit: false,
+      accountEncryptionMode: mode, context: {
+        // This private operand has already passed human-choice admission. Count any
+        // downstream attempt to decide that same authority again.
+        get authority() { authorityRechecks += 1; return 'present_user' as const; },
+        runtimeAccountId: 'owner',
+      },
+      isCurrent: async () => { admissions += 1; return true; },
+    };
+    try {
+      expect(await execute(args)).toEqual({ status: 'filled', code: 'filled' });
+      expect({ admissions, authorityRechecks, modeReads }).toEqual({ admissions: 1, authorityRechecks: 0, modeReads: 1 });
+      expect(boundary.calls.filter(call => call.method === 'Page.createIsolatedWorld')).toHaveLength(1);
+      const inserts = boundary.calls.filter(call => call.method === 'Input.insertText');
+      expect(inserts).toEqual([{ method: 'Input.insertText', params: { text: value } }]);
+      const index = boundary.calls.findIndex(call => call.method === 'Input.insertText');
+      expect(boundary.calls[index - 1]).toMatchObject({ method: 'Runtime.callFunctionOn', params: { objectId: 'field' } });
+      expect(service.getStatus(view).confidentialityHeld).toBe(true);
+      expect(await execute(args)).toEqual({ status: 'refused', code: 'saved_secret_changed' });
+      expect(boundary.calls.filter(call => call.method === 'Input.insertText')).toHaveLength(1);
+    } finally { service.dispose(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
+
+  it.each(['tab', 'frame', 'document', 'origin', 'field', 'unfocusable', 'navigation'] as const)('refuses changed %s before confidential delivery', async changed => {
     const { bridge, calls, state } = confidentialBoundary();
     const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
     expect(target).toBeDefined();
     if (!target || 'status' in target) throw new Error('Expected supported confidential target');
     if (changed === 'field') state.fieldId = 42;
-    if (changed === 'focus') state.focused = false;
+    if (changed === 'unfocusable') { state.focused = false; state.allowFocus = false; }
     if (changed === 'document') state.documentId = 'replacement';
     if (changed === 'origin') state.origin = 'https://other.test';
     if (changed === 'navigation') state.generation += 1;
     const request = changed === 'tab' ? { ...confidentialRequest, tabId: 'wrong' }
       : changed === 'frame' ? { ...confidentialRequest, frameId: 'wrong' } : undefined;
-    if (request) expect(await bridge.prepareConfidentialFill?.(request)).toEqual({ status: 'refused', code: 'target_changed' });
-    else expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'refused', code: 'target_changed' });
+    const deliveryTarget = request ? await bridge.prepareConfidentialFill?.(request) : target;
+    if (!deliveryTarget || 'status' in deliveryTarget) throw new Error('Expected prepared target');
+    expect(await deliveryTarget.fill(new TextEncoder().encode('fixture-credential-unique')))
+      .toEqual({ status: 'refused', code: 'target_changed' });
     expect(calls.some(call => call.method === 'Input.insertText')).toBe(false);
     await target.finish();
+    if (deliveryTarget !== target) await deliveryTarget.finish();
   });
 
   it('rechecks navigation during proof and never retries ambiguous confidential delivery', async () => {
     const { bridge, calls, state } = confidentialBoundary();
     state.beforeCommand = method => { if (method === 'DOM.describeNode') state.generation += 1; };
-    expect(await bridge.prepareConfidentialFill?.(confidentialRequest)).toEqual({ status: 'refused', code: 'target_changed' });
+    const changed = await bridge.prepareConfidentialFill?.(confidentialRequest);
+    if (!changed || 'status' in changed) throw new Error('Expected prepared target');
+    expect(await changed.fill(new TextEncoder().encode('fixture-credential-unique')))
+      .toEqual({ status: 'refused', code: 'target_changed' });
     expect(calls.some(call => call.method === 'Input.insertText')).toBe(false);
+    await changed.finish();
     state.beforeCommand = () => {};
     state.generation = 3;
     state.failInsert = true;
@@ -747,42 +973,57 @@ describe('control adapter automation transport bridge', () => {
     await target.finish();
   });
 
-  it('reverifies focus after the human authority callback and before inserting text', async () => {
+  it('proves focus after awaited node resolution and before inserting text', async () => {
     const { bridge, state, calls } = confidentialBoundary();
     const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
     if (!target || 'status' in target) throw new Error('Expected supported confidential target');
-    expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'), undefined, async () => {
-      state.focused = false; return true;
-    })).toEqual({ status: 'refused', code: 'target_changed' });
+    state.beforeCommand = method => { if (method === 'DOM.describeNode') state.focused = false; };
+    expect(await target.fill(new TextEncoder().encode('fixture-credential-unique')))
+      .toEqual({ status: 'refused', code: 'target_changed' });
     expect(calls.some(call => call.method === 'Input.insertText')).toBe(false);
     await target.finish();
   });
 
-  it('refuses confidential delivery when the authority callback before fresh target proof rejects it', async () => {
-    const { bridge, calls, state } = confidentialBoundary();
-    const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
-    if (!target || 'status' in target) throw new Error('Expected supported confidential target');
-    expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'), undefined, async () => false))
-      .toEqual({ status: 'refused', code: 'approval_changed' });
-    expect(state.inserted).toBe(false);
-    expect(calls.some(call => call.method === 'Input.insertText')).toBe(false);
-    await target.finish();
-  });
 
-  it('refuses confidential delivery when authority is withdrawn during awaited field identity resolution', async () => {
-    const { bridge, calls, state } = confidentialBoundary();
-    const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
-    if (!target || 'status' in target) throw new Error('Expected supported confidential target');
-    let approved = true;
-    // Revoke at the CDP network boundary after preparation, while fill awaits its identity proof.
-    state.beforeCommand = method => { if (method === 'DOM.describeNode') approved = false; };
-    const value = new TextEncoder().encode('fixture-credential-unique');
-    expect(await target.fill(value, undefined, async () => approved))
-      .toEqual({ status: 'refused', code: 'approval_changed' });
-    expect(state.inserted).toBe(false);
-    expect(calls.some(call => call.method === 'Input.insertText')).toBe(false);
-    expect(value.every(byte => byte === 0)).toBe(true);
-    await target.finish();
+  it('refuses confidential delivery when the reviewed field cannot regain focus after prior agent input drains', async () => {
+    const { bridge, state, calls } = confidentialBoundary();
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: bridge }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    const inputControl = service.getInputControl(view);
+    let releaseInput: () => void = () => undefined;
+    const heldInput = new Promise<void>(resolve => { releaseInput = resolve; });
+    let inputInterrupted: () => void = () => undefined;
+    const interrupted = new Promise<void>(resolve => { inputInterrupted = resolve; });
+    // execute refuses busy input; preparation waits for the real confidentiality
+    // drain. Keep that owner real rather than inventing a test-only input queue.
+    const priorInput = inputControl.execute({ requestedBy: 'agent',
+      effect: async signal => {
+        signal.addEventListener('abort', inputInterrupted, { once: true });
+        await heldInput;
+        return 'settled';
+      }, classifyCompletion: () => 'known',
+    });
+    const preparing = routes.prepareConfidentialFill(confidentialRequest, { authority: 'present_user' });
+    let prepared: Awaited<typeof preparing> | undefined;
+    try {
+      await interrupted;
+      expect(inputControl.getStatus()).toMatchObject({ controller: 'agent', stopping: true });
+      state.focused = false;
+      state.allowFocus = false;
+      releaseInput();
+      expect(await priorInput).toMatchObject({ ok: true, interrupted: true, completion: 'known' });
+      prepared = await preparing;
+      if ('status' in prepared) throw new Error('Expected prepared confidential target');
+      expect(await prepared.fill(new TextEncoder().encode('fixture-credential-unique')))
+        .toEqual({ status: 'refused', code: 'target_changed' });
+      expect(calls.filter(call => call.method === 'Input.insertText')).toHaveLength(0);
+    } finally {
+      releaseInput();
+      await priorInput;
+      prepared ??= await preparing;
+      if (!('status' in prepared)) await prepared.finish();
+      service.dispose();
+    }
   });
 
   it.each([false, true])('composes confidential delivery and observation hold through the real route/service/CDP owners (ambiguous=%s)', async ambiguous => {
@@ -862,29 +1103,29 @@ describe('control adapter automation transport bridge', () => {
     expect(state.submitted).toBe(true);
     await next.finish();
   });
-  it('rechecks human authority at the separate submit boundary and never clicks after approval withdrawal', async () => {
+  it('cancels separate submit without erasing the known fill', async () => {
     const { bridge, state } = confidentialBoundary();
     const request = { ...confidentialRequest, submit: { controlId: '51', locator: '#submit', label: 'Sign in', consequence: 'Send credential' } };
     const target = await bridge.prepareConfidentialFill?.(request);
     if (!target || 'status' in target) throw new Error('Expected supported confidential target');
     expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'filled', code: 'filled' });
-    expect(await target.submit?.(undefined, async () => false)).toEqual({ status: 'refused', code: 'submit_refused' });
+    const abort = new AbortController(); abort.abort();
+    expect(await target.submit?.(abort.signal)).toEqual({ status: 'refused', code: 'submit_refused' });
     expect(state.submitted).toBe(false);
     await target.finish();
   });
 
-  it('retains known fill and refuses submit when authority is withdrawn during awaited control identity resolution', async () => {
+  it('retains known fill and refuses submit when focus changes during awaited control identity resolution', async () => {
     const { bridge, state } = confidentialBoundary();
     const request = { ...confidentialRequest, submit: { controlId: '51', locator: '#submit', label: 'Sign in', consequence: 'Send credential' } };
     const target = await bridge.prepareConfidentialFill?.(request);
     if (!target || 'status' in target) throw new Error('Expected supported confidential target');
     expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'filled', code: 'filled' });
-    let approved = true;
-    // The separate approved action can be withdrawn while its exact control is resolved.
+    // The final physical proof follows the awaited exact-control resolution.
     state.beforeCommand = (method, params) => {
-      if (method === 'DOM.describeNode' && params?.objectId === 'control') approved = false;
+      if (method === 'DOM.describeNode' && params?.objectId === 'control') state.focused = false;
     };
-    expect(await target.submit?.(undefined, async () => approved)).toEqual({ status: 'refused', code: 'submit_refused' });
+    expect(await target.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
     expect(state.inserted).toBe(true);
     expect(state.submitted).toBe(false);
     await target.finish();
@@ -898,11 +1139,45 @@ describe('control adapter automation transport bridge', () => {
       target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
     const bridge = createControlAdapterAutomationTransport({ adapter,
       contextCapture: { transport, resolvePageHandle: adapter.resolvePageHandle } });
-    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'tap', navigationGeneration: 0, payload: { x: 200, y: 100 } })).toEqual({ ok: true });
-    expect(calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ method: 'Input.dispatchMouseEvent', params: expect.objectContaining({ type: 'mousePressed', x: 200, y: 100 }) }),
-      expect.objectContaining({ method: 'Input.dispatchMouseEvent', params: expect.objectContaining({ type: 'mouseReleased', x: 200, y: 100 }) }),
-    ]));
+    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'tap', navigationGeneration: 0,
+      payload: { x: 200, y: 100, button: 'right', clickCount: 2, modifiers: ['control', 'shift'] } })).toEqual({ ok: true });
+    expect(calls.filter(call => call.method === 'Input.dispatchMouseEvent' && call.params?.type !== 'mouseMoved').map(call => call.params))
+      .toEqual([1, 2].flatMap(clickCount => ['mousePressed', 'mouseReleased'].map(type => ({ type, x: 200, y: 100, button: 'right', clickCount, modifiers: 10 }))));
+    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0,
+      payload: { from: '#missing', to: '#also-missing' } })).toEqual({ ok: false, errorCode: 'selector_not_found' });
+    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0,
+      payload: { from: { x: 20, y: 30 }, to: { x: 60, y: 80 } } })).toEqual({ ok: true });
+    expect(calls.at(-1)).toMatchObject({ method: 'Input.dispatchDragEvent', params: { type: 'drop', x: 60, y: 80 } });
+    adapter.dispose();
+  });
+  it('holds the streamed pointer across commands and releases on cancel or owner cleanup', async () => {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let refuseRelease = false;
+    const transport = { openPage: async () => HANDLE, dispatchBrowserCommand: async () => ({}),
+      dispatchPageCommand: async (command: (typeof calls)[number]) => {
+        calls.push(command);
+        if (refuseRelease && command.params?.type === 'mouseReleased') throw new Error('release failed');
+        return {};
+      } };
+    const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport });
+    await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true, ...view, platform: 'web',
+      target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+    const bridge = createControlAdapterAutomationTransport({ adapter,
+      contextCapture: { transport, resolvePageHandle: adapter.resolvePageHandle } });
+    const pointer = (phase: string, x: number) => bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0,
+      payload: { phase, x, y: 100 } });
+    expect(await pointer('down', 20)).toEqual({ ok: true });
+    expect(calls.filter(call => call.params?.type === 'mouseReleased')).toHaveLength(0);
+    expect(await pointer('move', 80)).toEqual({ ok: true });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseMoved', x: 80, buttons: 1 });
+    expect(await pointer('cancel', 80)).toEqual({ ok: true });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 80, buttons: 0 });
+    expect(await pointer('down', 30)).toEqual({ ok: true });
+    refuseRelease = true;
+    await expect(bridge.releaseInput?.(view)).rejects.toThrow('release failed');
+    refuseRelease = false;
+    await bridge.releaseInput?.(view);
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 30, buttons: 0 });
     adapter.dispose();
   });
   it('auto-dismisses navigation dialogs for the whole adapter operation', async () => {
@@ -1055,54 +1330,16 @@ describe('control adapter automation transport bridge', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('uploads file descriptors to the resolved DOM file input and cleans request-owned bytes', async () => {
-    let uploadedFiles: string[] = [];
-    const { surface } = fakeContextCapture(async (method, params) => {
-      if (method === 'Runtime.evaluate') return { result: { objectId: 'file-input' } };
-      if (method === 'DOM.setFileInputFiles') {
-        uploadedFiles = params?.files as string[];
-        expect(params?.objectId).toBe('file-input');
-        expect(await readFile(uploadedFiles[0], 'utf8')).toBe('Hello upload');
-      }
-      return {};
-    });
-    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
-    const result = await transport.dispatchInputCommand?.({ ...view, actionKind: 'upload', navigationGeneration: 1, payload: { selector: '#files', files: [{ name: 'example.txt', mimeType: 'text/plain', text: 'Hello upload' }] } });
-    expect(result).toMatchObject({ ok: true, data: { fileCount: 1 } });
-    expect(uploadedFiles).toHaveLength(1);
-    await expect(access(uploadedFiles[0])).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('drags between locator centres through trusted mouse events', async () => {
+  it('drags between locator centres through the page drag-event owner', async () => {
     const { surface, calls } = fakeContextCapture((method, params) => method === 'Runtime.evaluate' ? cdpEvaluateValue(String(params?.expression).includes('#target') ? { x: 100, y: 200 } : { x: 10, y: 20 }) : {});
     const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
     const result = await transport.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 1, payload: { from: '#source', to: '#target' } });
     expect(result).toMatchObject({ ok: true });
-    expect(calls.filter(c => c.method === 'Input.dispatchMouseEvent').map(c => c.params)).toEqual([
-      { type: 'mouseMoved', x: 10, y: 20 },
-      { type: 'mousePressed', x: 10, y: 20, button: 'left', buttons: 1, clickCount: 1 },
-      { type: 'mouseMoved', x: 100, y: 200, button: 'left', buttons: 1 },
-      { type: 'mouseReleased', x: 100, y: 200, button: 'left', buttons: 0, clickCount: 1 },
+    expect(calls.filter(c => c.method === 'Input.dispatchDragEvent').map(c => c.params)).toEqual([
+      { type: 'dragEnter', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
+      { type: 'dragOver', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
+      { type: 'drop', x: 100, y: 200, data: { items: [], dragOperationsMask: 1 } },
     ]);
-  });
-  it('cleans duplicate-name binary uploads even when Chromium rejects selection', async () => {
-    let uploadedFiles: string[] = [];
-    const bytes = Buffer.from([0, 255, 128, 10]);
-    const { surface } = fakeContextCapture(async (method, params) => {
-      if (method === 'Runtime.evaluate') return { result: { objectId: 'file-input' } };
-      if (method === 'DOM.setFileInputFiles') {
-        uploadedFiles = params?.files as string[];
-        expect(uploadedFiles[0]).not.toBe(uploadedFiles[1]);
-        for (const file of uploadedFiles) expect(await readFile(file)).toEqual(bytes);
-        throw new Error('CDP selection rejected');
-      }
-      return {};
-    });
-    const descriptor = { name: 'same.bin', mimeType: 'application/octet-stream', text: bytes.toString('base64'), base64: true };
-    const result = await createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }).dispatchInputCommand?.({ ...view, actionKind: 'upload', navigationGeneration: 1, payload: { selector: '#files', files: [descriptor, descriptor] } });
-    expect(result).toMatchObject({ ok: false, errorCode: 'runtime_unavailable' });
-    expect(uploadedFiles).toHaveLength(2);
-    for (const file of uploadedFiles) await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it.each(['click', 'press', 'drag'] as const)('drains canceled %s and releases held input before the route acknowledges', async (actionKind) => {
     let entered!: () => void;
@@ -1111,7 +1348,7 @@ describe('control adapter automation transport bridge', () => {
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 60, y: 40 });
-      if (params?.type === 'mousePressed' || params?.type === 'keyDown') {
+      if (params?.type === 'mousePressed' || params?.type === 'keyDown' || params?.type === 'dragEnter') {
         entered();
         return blocked;
       }
@@ -1142,7 +1379,8 @@ describe('control adapter automation transport bridge', () => {
     const effectsAtAck = calls.length;
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(calls).toHaveLength(effectsAtAck);
-    expect(calls.at(-1)?.params?.type).toBe(actionKind === 'press' ? 'keyUp' : 'mouseReleased');
+    expect(calls.at(-1)?.params?.type).toBe(actionKind === 'press' ? 'keyUp' : actionKind === 'drag' ? 'dragEnter' : 'mouseReleased');
+    if (actionKind === 'drag') expect(calls.some(call => call.params?.type === 'drop')).toBe(false);
     expect(service.getStatus(view).controller).toBe('human');
   });
 
@@ -1181,9 +1419,10 @@ describe('control adapter automation transport bridge', () => {
     }, { signal: controller.signal })).toMatchObject({ status: 'canceled', interruptionCompletion: 'uncertain' });
   });
   it('requires explicit hand back and a fresh observation before agent input resumes', async () => {
-    const { surface } = fakeContextCapture((method) => method === 'Runtime.evaluate' ? cdpEvaluateValue({ x: 10, y: 10 }) : {});
+    const { surface } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'
+      ? cdpEvaluateValue(params?.expression === browserContextSensitiveFieldsExpression ? false : { x: 10, y: 10 }) : {});
     const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
-      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface, browserContext: contextRoutes(surface) }),
     }) });
     const action = { v: 1 as const, ...view, automationRequestId: 'held', actionKind: 'click' as const,
       navigationGeneration: 0, timeoutMs: 5000, requestedBy: 'agent' as const,
@@ -1191,7 +1430,7 @@ describe('control adapter automation transport bridge', () => {
     await service.cancelActive({ ...view, authority: 'present_user' });
     expect(service.getStatus(view).controller).toBe('human');
     expect(await service.execute(action)).toMatchObject({ errorCode: 'human_interrupted' });
-    service.handBack({ ...view, authority: 'present_user' });
+    await service.handBack({ ...view, authority: 'present_user' });
     expect(await service.execute(action)).toMatchObject({ errorCode: 'stale_navigation' });
     expect(await service.execute({ ...action, actionKind: 'snapshot', payload: {} })).toMatchObject({ status: 'succeeded' });
     expect(await service.execute(action)).toMatchObject({ status: 'succeeded' });
@@ -1219,10 +1458,11 @@ describe('control adapter automation transport bridge', () => {
   });
 
   // MCH-3: read-only page queries ride the live CDP transport the control adapter opened.
-  it('runs a snapshot query over the live CDP transport when a context-capture surface is present', async () => {
+  it.each(['snapshot', 'semanticSnapshot'] as const)('refuses %s without the canonical context owner rather than exposing raw page text', async actionKind => {
+    const text = `Hello ${'page '.repeat(4_000)}`.trim();
     const { surface, calls } = fakeContextCapture((method) => {
       if (method === 'Runtime.evaluate') {
-        return { result: { type: 'string', value: '  Hello   page  ' } };
+        return { result: { type: 'string', value: `  ${text}  ` } };
       }
       return {};
     });
@@ -1230,15 +1470,13 @@ describe('control adapter automation transport bridge', () => {
 
     const result = await transport.dispatchPageQuery({
       ...view,
-      actionKind: 'snapshot',
+      actionKind,
       navigationGeneration: 1,
       payload: {},
     });
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect((result.data as { text?: string })?.text).toContain('Hello page');
-    expect(calls.some((c) => c.method === 'Runtime.evaluate')).toBe(true);
+    expect(result).toMatchObject({ ok: false, errorCode: 'runtime_unavailable' });
+    expect(calls).toEqual([]);
   });
 
   it('routes the production snapshot verb through the rich browser-context snapshot producer', async () => {
@@ -1306,14 +1544,13 @@ describe('control adapter automation transport bridge', () => {
     const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') {
         const expression = typeof params?.expression === 'string' ? params.expression : '';
-        // The evaluator must synthesize selectors + rects in-page, not just role/name/tag.
-        expect(expression).toContain('getBoundingClientRect');
-        expect(expression).toContain('data-testid');
+        if (expression === browserContextSensitiveFieldsExpression) return cdpEvaluateValue(false);
+        if (expression.includes('innerText')) return cdpEvaluateValue('');
         return { result: { type: 'object', value: elements } };
       }
       return {};
     });
-    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface, browserContext: contextRoutes(surface) });
 
     const result = await transport.dispatchPageQuery({
       ...view,
@@ -1330,6 +1567,32 @@ describe('control adapter automation transport bridge', () => {
     expect(data.elements?.[0]?.rect).toMatchObject({ x: 10, y: 20, width: 80, height: 30 });
     expect(data.elements?.[1]?.selector).toBe('[data-testid="email"]');
     expect(calls.some((c) => c.method === 'Runtime.evaluate')).toBe(true);
+  });
+
+  it.each([
+    { url: 'https://example.test/reset-password?token=8f3a#access_token=private', expectedUrl: 'https://example.test/reset-password' },
+    { url: 'https://example.test/search?q=private#private', expectedUrl: 'https://example.test/search?q' },
+    { url: 'https://example.test/welcome', expectedUrl: 'https://example.test/welcome' },
+    { url: 'not a URL?token=private', expectedUrl: undefined },
+    { url: undefined, expectedUrl: undefined },
+  ])('redacts secrets from the getStatus URL while preserving public status ($url)', async ({ url, expectedUrl }) => {
+    const { surface } = fakeContextCapture(method => method === 'Page.getNavigationHistory'
+      ? { currentIndex: 1, entries: [{ id: 1, url: 'https://example.test/previous' }, { id: 2, url, title: 'Current page' }] }
+      : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+
+    const result = await transport.dispatchPageQuery({
+      ...view,
+      actionKind: 'getStatus',
+      navigationGeneration: 7,
+      payload: {},
+    });
+
+    expect(result).toEqual({ ok: true, data: {
+      ...(expectedUrl ? { url: expectedUrl } : {}),
+      title: 'Current page',
+      navigationGeneration: 7,
+    } });
   });
 
   it('fails a query view_closed when the page handle cannot be resolved', async () => {

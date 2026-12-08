@@ -14,8 +14,10 @@ import {
     type ResolveSessionResourceAccess,
     type StablePluginResourcesOwner,
 } from './resources';
-import { STABLE_PLUGIN_EVENT_QUEUE_LIMITS } from './events';
-import { createStablePluginUiResourceWatchOwner } from './uiResourceWatch';
+import { createStablePluginUiResourceWatchOwner, UI_RESOURCE_WATCH_DELIVERY_LIMITS, type HostResourceWatchError } from './uiResourceWatch';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 /**
  * The daemon half of the EU-4b invalidation transport.
@@ -29,6 +31,203 @@ import { createStablePluginUiResourceWatchOwner } from './uiResourceWatch';
 const GENERATION = 'registry:eu4b';
 
 const roots: string[] = [];
+
+describe('native host Resource binding', () => {
+    it('holds an admitted observer across idle time, publishes a changed digest once and releases it on cancellation', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const lifetime = new AbortController();
+        const baseline = digest(Buffer.from('initial'));
+        const changed = digest(Buffer.from('changed'));
+        const admit = vi.fn();
+        const send = vi.fn();
+        const dispose = vi.fn();
+        let publish: (value: string) => void = () => {};
+        vi.useFakeTimers();
+        try {
+            const observing = owner.followHost({
+                accountId: 'requester', subscriptionId: 'services', resource: {
+                    hostRead: 'machines.services.list', input: { serverId: 'home', machineId: 'machine' },
+                },
+                async bind(_signal, emit) {
+                    admit();
+                    publish = emit;
+                    return { digest: baseline, dispose };
+                },
+                signal: lifetime.signal,
+                onOpen: async () => {},
+                onEvent: async (event) => { send(event); },
+            });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(admit).toHaveBeenCalledTimes(1);
+            expect(send).toHaveBeenCalledTimes(0);
+            publish(changed);
+            publish(changed);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send.mock.calls).toEqual([[{ version: 1, subscriptionId: 'services', kind: 'invalidated', digest: changed }]]);
+            lifetime.abort();
+            await observing;
+            expect(dispose).toHaveBeenCalledTimes(1);
+        } finally {
+            lifetime.abort();
+            owner.retire();
+            vi.useRealTimers();
+        }
+    });
+    it('delivers every finite page to its exact watch with acknowledgement backpressure', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.logs' as const,
+            input: { serverId: 'home', machineId: 'machine', serviceId: 'service' },
+            expectedGeneration: 'generation', sourceRevision: 'source' };
+        const page = (text: string) => {
+            const bytes = Buffer.from(JSON.stringify({ kind: 'page', page: {
+                sourceRevision: 'source', text, nextCursor: null, truncated: true } }));
+            return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest: digest(bytes) };
+        };
+        const pages = [page('first\n'), page('second\n')];
+        let emit!: (digest: string, delivered?: typeof pages) => void | Promise<void>;
+        let disposed = 0;
+        await owner.openHost({ accountId: 'account', subscriptionId: 'pages', resource,
+            async bind(_signal, publish) { emit = publish; return { digest: digest(Buffer.from('initial')),
+                dispose() { disposed++; } }; } });
+        const demand = { hostAccountId: 'account', subscriptionId: 'pages', resource };
+        let acknowledged = false;
+        const delivered = Promise.resolve(emit(pages[1]!.digest, pages)).then(() => { acknowledged = true; });
+        try {
+            await Promise.resolve();
+            expect(acknowledged).toBe(false);
+            expect(await owner.next(demand)).toEqual({ status: 'event', event: {
+                version: 1, subscriptionId: 'pages', kind: 'pages', pages } });
+            await delivered;
+            // Equal text/digest can be a second real log line, unlike an equal invalidation.
+            const repeated = Promise.resolve(emit(pages[1]!.digest, [pages[1]!]));
+            expect(await owner.next(demand)).toMatchObject({ status: 'event', event: { kind: 'pages', pages: [pages[1]!] } });
+            await repeated;
+            const pending = Promise.resolve(emit(pages[0]!.digest, [pages[0]!]));
+            expect(await owner.close(demand)).toBe(true);
+            await pending;
+            expect(disposed).toBe(1);
+        } finally { owner.retire(); }
+    });
+    it('releases only the withdrawn requester host watches and retains their terminal signal', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.logs' as const,
+            input: { serverId: 'home', machineId: 'machine', serviceId: 'service' },
+            expectedGeneration: 'generation', sourceRevision: 'source' };
+        const disposed: string[] = [];
+        const signals = new Map<string, AbortSignal>();
+        try {
+            for (const accountId of ['requester', 'custodian']) {
+                await owner.openHost({ accountId, subscriptionId: 'logs', resource,
+                    async bind(signal) {
+                        signals.set(accountId, signal);
+                        return { digest: digest(Buffer.from('logs')), async dispose() { disposed.push(accountId); } };
+                    } });
+            }
+            await owner.retireHostAccount('requester');
+            expect(disposed).toEqual(['requester']);
+            expect(signals.get('requester')?.aborted).toBe(true);
+            expect(signals.get('custodian')?.aborted).toBe(false);
+            expect(await owner.next({ hostAccountId: 'requester', subscriptionId: 'logs', resource }))
+                .toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
+            await owner.retireHostAccount('requester');
+            expect(disposed).toEqual(['requester']);
+            expect(await owner.close({ hostAccountId: 'custodian', subscriptionId: 'logs', resource })).toBe(true);
+            expect(disposed).toEqual(['requester', 'custodian']);
+        } finally { owner.retire(); }
+    });
+    it('distinguishes an unavailable observer from actual read-authority retirement', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.logs' as const,
+            input: { serverId: 'home', machineId: 'machine', serviceId: 'service' },
+            expectedGeneration: 'generation', sourceRevision: 'source' };
+        let end: (error?: HostResourceWatchError) => void = () => {};
+        let disposals = 0;
+        const request = { hostAccountId: 'account', subscriptionId: 'observer-failure', resource };
+        const open = () => owner.openHost({ accountId: request.hostAccountId, subscriptionId: request.subscriptionId, resource,
+            async bind(_signal, _emit, finish) {
+                end = finish;
+                return { digest: digest(Buffer.from('admitted')), dispose() { disposals++; } };
+            },
+        });
+        try {
+            await open();
+            end({ code: 'unavailable', diagnostics: ['home_unreachable'] });
+            expect(await owner.next(request)).toMatchObject({ status: 'event', event: {
+                kind: 'error', code: 'unavailable', diagnostics: ['home_unreachable'],
+            } });
+            expect(disposals).toBe(1);
+            await open();
+            end();
+            expect(await owner.next(request)).toMatchObject({ status: 'event', event: {
+                kind: 'error', code: 'expired_resource',
+            } });
+            expect(disposals).toBe(2);
+        } finally { owner.retire(); }
+    });
+    it('binds follow and close to the full admitted native reference', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.logs' as const,
+            input: { serverId: 'home', machineId: 'machine', serviceId: 'service' },
+            expectedGeneration: 'generation', sourceRevision: 'source' };
+        let emit: (digest: string) => void = () => {};
+        let bindingSignal: AbortSignal | undefined;
+        let disposals = 0;
+        const opened = { accountId: 'account', subscriptionId: 'native', resource,
+            // The existing slot consumes the already-admitted native observer.
+            bind: async (signal: AbortSignal, notify: (digest: string) => void) => {
+                bindingSignal = signal;
+                emit = notify;
+                notify(digest(Buffer.from('native')));
+                return { digest: digest(Buffer.from('native')), dispose() { disposals++; } };
+            } };
+        await owner.openHost(opened);
+        const substituted = { ...resource, sourceRevision: 'another-source' };
+        const wrongClose = { hostAccountId: 'account', subscriptionId: 'native', resource: substituted };
+        expect(await owner.close(wrongClose)).toBe(false);
+        expect(disposals).toBe(0);
+        const exactNext = { hostAccountId: 'account', subscriptionId: 'native', resource,
+            waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS };
+        emit(digest(Buffer.from('native')));
+        expect(await owner.next(exactNext)).toEqual({ status: 'idle' });
+        emit(digest(Buffer.from('changed')));
+        const wrongNext = { hostAccountId: 'account', subscriptionId: 'native', resource: substituted };
+        await expect(owner.next(wrongNext)).rejects.toMatchObject({ code: 'plugin_resource_subscription_unknown' });
+        expect(await owner.next(exactNext)).toMatchObject({ status: 'event', event: {
+            kind: 'invalidated', digest: digest(Buffer.from('changed')),
+        } });
+        emit(digest(Buffer.from('changed')));
+        expect(await owner.next(exactNext)).toEqual({ status: 'idle' });
+        emit(digest(Buffer.from('native')));
+        expect(await owner.next(exactNext)).toMatchObject({ status: 'event', event: {
+            kind: 'invalidated', digest: digest(Buffer.from('native')),
+        } });
+        expect(await owner.close(exactNext)).toBe(true);
+        expect(disposals).toBe(1);
+        expect(bindingSignal?.aborted).toBe(true);
+        // An observation that differs from the returned admission baseline must
+        // survive binding; equality suppression cannot discard this change.
+        await owner.openHost({ ...opened, async bind(_signal, notify) {
+            notify(digest(Buffer.from('changed-during-bind')));
+            return { digest: digest(Buffer.from('native')), dispose() { disposals++; } };
+        } });
+        expect(await owner.next(exactNext)).toMatchObject({ status: 'event', event: {
+            kind: 'invalidated', digest: digest(Buffer.from('changed-during-bind')),
+        } });
+        expect(await owner.close(exactNext)).toBe(true);
+        expect(disposals).toBe(2);
+        owner.retire();
+    });
+});
 
 afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -188,6 +387,46 @@ function deferred<T>(): Readonly<{
 const CALLER = 'acme.alpha';
 
 describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
+    it('delivers authority expiry before a pending replacement read even when no poll was waiting', async () => {
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a' });
+        let retireAuthority = () => {};
+        let pending: ReturnType<typeof deferred<string>> | undefined;
+        const resources = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution(CALLER, 'live')]), generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: new Map([[CALLER, 'alpha-1']]),
+            bindDynamicResourceActions(binding) {
+                return { async readAction() { throw new Error('No native read during observer attachment'); },
+                    async observeAction() {
+                        // Retain the actual live observer's authority, not the
+                        // baseline snapshot read's already-settled lifetime.
+                        if (binding.retireObservation) retireAuthority = binding.retireObservation;
+                        return { dispose() {} };
+                    } };
+            },
+            dynamicProducers: [{ pluginId: CALLER, localId: 'live', runtime: {
+                read() { return pending?.promise ?? 'admitted-native-bytes'; },
+                observe(_invalidate, options) {
+                    return options.observeAction({ pluginId: CALLER, localId: 'read-ci' }, {}, () => {}, { signal: options.signal });
+                },
+            } }],
+        });
+        const watches = createWatchOwner(resources);
+        try {
+            await watches.open({ subscriptionId: 'authority-watch', callerPluginId: CALLER, resourceId: 'live' });
+            pending = deferred<string>();
+            retireAuthority();
+            expect(await watches.next({ callerPluginId: CALLER, subscriptionId: 'authority-watch', waitMs: 1 }))
+                .toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource',
+                    diagnostics: ['plugin_read_authority_retired'] } });
+            await expect(watches.next({ callerPluginId: CALLER, subscriptionId: 'authority-watch', waitMs: 1 }))
+                .rejects.toMatchObject({ code: 'plugin_resource_subscription_unknown' });
+        } finally {
+            pending?.resolve('replacement');
+            watches.retire();
+            resetActiveAccountSettingsSnapshotForTests();
+        }
+    });
     it('retires only watches owned by changed plugin occurrences', async () => {
         const listeners = new Map<string, () => void>();
         const values = new Map([
@@ -619,7 +858,7 @@ describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
         const watches = createWatchOwner(live.owner, { record: (sample) => { samples.push(sample); } });
         await watches.open({ subscriptionId: 'sub-4', callerPluginId: CALLER, resourceId: 'live' });
 
-        const flood = STABLE_PLUGIN_EVENT_QUEUE_LIMITS.pendingDeliveriesPerSubscription + 64;
+        const flood = UI_RESOURCE_WATCH_DELIVERY_LIMITS.pendingDeliveriesPerSubscription + 64;
         for (let index = 0; index < flood; index += 1) {
             live.set(`payload-${index}`);
             live.notify();
@@ -638,7 +877,7 @@ describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
             .filter((sample) => !sample.backpressured)
             .map((sample) => sample.queuedItems));
         expect(admittedHighWater).toBeLessThanOrEqual(
-            STABLE_PLUGIN_EVENT_QUEUE_LIMITS.pendingDeliveriesPerSubscription,
+            UI_RESOURCE_WATCH_DELIVERY_LIMITS.pendingDeliveriesPerSubscription,
         );
         // …because the broker REFUSED the overflow rather than growing for it.
         expect(queueSamples.some((sample) => sample.backpressured)).toBe(true);

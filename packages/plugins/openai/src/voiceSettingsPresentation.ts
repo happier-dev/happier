@@ -1,9 +1,10 @@
 /** Curated controls over the OpenAI plugin's canonical configuration. */
 import { OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL, OPENAI_REALTIME_DEFAULT_SETTINGS } from './protocol/voice/settings.js';
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 export const OPENAI_REALTIME_SETTINGS_SECTION = Object.freeze({
   kind: 'voice.provider-settings.v1' as const,
-  modes: ['byo'],
+  modes: ['byo', 'custom'],
   language: { kind: 'automatic_recognition' as const },
   titleKey: 'settingsVoice.realtimeProviders.setup.title',
   footerKey: 'settingsVoice.realtimeProviders.authentication.footer',
@@ -15,6 +16,11 @@ export const OPENAI_REALTIME_SETTINGS_SECTION = Object.freeze({
   },
   links: { account: 'https://platform.openai.com', apiKeys: 'https://platform.openai.com/api-keys', privacy: 'https://openai.com/policies/privacy-policy/' },
   fields: [
+    {
+      kind: 'provider_connection', path: 'providerConnectionId', providerProtocol: OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1,
+      titleKey: 'settingsVoice.mode.openaiRealtimeConnection',
+      subtitleKey: 'settingsVoice.mode.openaiRealtimeConnectionHint',
+    },
     {
       kind: 'model', path: 'model', movingAliasRequiresOptIn: true, customIdAllowed: true,
       titleKey: 'settingsVoice.realtimeProviders.fields.model.title',

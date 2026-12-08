@@ -8,17 +8,15 @@
  * different rule than the read the user acted on could write to a project the
  * reference was never keyed against.
  *
- * The collision scope is re-validated only as origin-bound identity evidence;
- * it is never decoded into a route. Every provider request instead uses the
- * canonical repository locator the source minted for the row. The account is
- * rematerialized on every invocation and grants no standing authority.
+ * Detail and mutation routes use the repository locator minted for the row.
+ * An identity-only `get` uses the same origin-bound identity codec and reads
+ * the immutable project directly. Each invocation materializes its account.
  *
  * Action entry points carry the host-stamped invocation signal through this
  * admission rule and every later request. This source adds no second timer.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { authorizeGitlabConfiguredInstance } from './configuredInstance.js';
 import { readGitlabTriageKindId } from './contribution.js';
@@ -28,13 +26,13 @@ import {
   isGitlabIdentityWithinOrigin,
   readGitlabRepositoryRoutingToken,
 } from './identity.js';
-import { createGitlabHttpFetcher, readGitlabConnectedAccounts } from './invocation.js';
+import { createGitlabHttpFetcher, readGitlabConnectedAccounts, type GitlabHostReadContext } from './invocation.js';
 import { projectGitlabSourceFailure } from './sourceFailure.js';
 import type { GitlabKindId } from './types.js';
 
 export const GITLAB_SCOPE_OUTSIDE_BINDING_FAILURE: TriageSourceFailureV1 = Object.freeze({
   class: 'unsupportedContract',
-  code: 'scope-outside-binding',
+  code: TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1,
   detail: 'The requested entry was not keyed against this configured deployment.',
 });
 
@@ -146,12 +144,13 @@ export async function admitGitlabItemInvocation(
     /** The kinds this caller can answer for at all. */
     admissibleKinds: readonly GitlabKindId[];
   }>,
-  context: PluginInvocationContext,
+  context: GitlabHostReadContext,
 ): Promise<GitlabAdmittedInvocation> {
   const identity = admitGitlabItemIdentity(input);
   if (!identity.ok) return identity;
 
   const authorized = await authorizeGitlabConfiguredInstance({
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     instance: input.instance,
     connectedAccounts: readGitlabConnectedAccounts(context),
     signal: context.signal,

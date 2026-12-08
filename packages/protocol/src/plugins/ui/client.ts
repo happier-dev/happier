@@ -1,4 +1,8 @@
+export * from './actionFailurePresentation.js';
 export {
+  PLUGIN_UI_HOST_API_BASE_VERSION_V1,
+  PLUGIN_UI_HOST_API_VERSIONS_V1,
+  isPluginUiHostMethodSupportedInVersionV1,
   PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
   PLUGIN_UI_HOST_API_VERSION_V1,
   PLUGIN_UI_HOST_METHODS_V1,
@@ -12,7 +16,14 @@ export {
   type PluginUiHostSubscriptionMethodV1,
   type PluginUiHostTransportOperationV1,
 } from './hostApiDefinition.js';
+export { resolvePluginUiHostApiVersionV1 } from './hostApi.js';
+export { projectPluginUiRenderContextForHostApiVersionV1 } from './hostApiPresentation.js';
+export { PluginUiSetPageNavigationRequestV1Schema } from './pageNavigation.js';
+export type { PluginUiPageNavigationV1, PluginUiPageNavigationItemV1, PluginUiPageNavigationProjectionV1 } from './pageNavigation.js';
 export * from './storedImage.js';
+export { PluginUiSetUnsavedChangesRequestV1Schema } from './hostApiRequests.js';
+export { PluginUiOpenSideChatRequestV1Schema, type PluginUiOpenSideChatRequestV1 } from './hostApiRequests.js';
+export type { PluginUiOpenSurfaceRequestV1, PluginUiNewSessionActionDefaultV1, PluginUiMountedActionReferenceV1 } from './hostApiRequests.js';
 export * from './entityDragDrop.js';
 export * from './entityDragDropHost.js';
 export * from './actionControl.js';
@@ -20,9 +31,13 @@ export {
   PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
   PluginUiHostApiWireEnvelopeV1Schema,
   PluginUiHostApiWireIdentityV1Schema,
+  PluginUiPresenceLocationV1Schema,
+  PluginUiPresenceSnapshotV1Schema,
   pluginUiHostApiWireIdentitiesEqual,
   type PluginUiHostApiWireEnvelopeV1,
   type PluginUiHostApiWireIdentityV1,
+  type PluginUiPresenceLocationV1,
+  type PluginUiPresenceSnapshotV1,
 } from './hostApiWire.js';
 /**
  * The browser-safe client validates arbitrary host-wire values with the same
@@ -48,11 +63,18 @@ export type {
   PluginUiContextEnrichmentV1,
 } from './currentUiContext.js';
 export { PluginUiActionAdmissionResultV1Schema } from './hostApiRequests.js';
+export { PluginUiDownloadFileRequestV1Schema, type PluginUiDownloadFileRequestV1 } from './hostApiRequests.js';
+export { FilesystemDownloadOutputSchema } from '../../actions/filesystemActionFamily.js';
 export {
   PluginUiDisposeHostResourceRequestV1Schema,
   PluginUiResourceSubscriptionEventV1Schema,
   PluginUiResourceSubscriptionTargetV1Schema,
   PluginUiHostReadReferenceV1Schema,
+  PluginUiReadAuthorityReferenceV1Schema,
+  type PluginUiReadAuthorityReferenceV1,
+  PluginUiActionOperationHostReadResultV1Schema,
+  PluginUiActionOperationHostReadResultV1ProtocolSchema,
+  type PluginUiActionOperationHostReadResultV1,
   type PluginUiHostReadReferenceV1,
   type PluginUiDisposeHostResourceRequestV1,
   type PluginUiResourceSubscriptionEventV1,
@@ -172,7 +194,16 @@ export {
   PluginUiInspectComposerContentResultV1Schema,
   PluginUiJsonObjectV1Schema,
   PluginUiOpenNewSessionRequestV1Schema,
+  PluginUiOpenAutomationEventRequestV1Schema,
+  type PluginUiOpenAutomationEventRequestV1,
+  PluginUiPickWorkspaceFileRequestV1Schema,
+  PluginUiPickWorkspaceFileResultV1Schema,
   PluginUiOpenConnectedAccountsRequestV1Schema,
+  PluginUiOpenConnectedAccountsResultV1Schema,
+  PluginUiOpenManagedMachineConfigurationRequestV1Schema,
+  type PluginUiOpenManagedMachineConfigurationRequestV1,
+  PluginUiOpenDeploymentRequestV1Schema,
+  type PluginUiOpenDeploymentRequestV1,
   PluginUiPreparedReviewWorkspaceResultV1Schema,
   PluginUiPickComposerMediaRequestV1Schema,
   PluginUiPickComposerMediaResultV1Schema,
@@ -180,6 +211,9 @@ export {
   PluginUiReadComposerRequestV1Schema,
   PluginUiReadComposerResultV1Schema,
   PluginUiReadSessionRequestV1Schema,
+  PluginUiReadMachineDisplayNameRequestV1Schema,
+  PluginUiReadMachineDisplayNameResultV1Schema,
+  PluginUiRevealSessionInputRequestV1Schema,
   PluginUiReadSessionResultV1Schema,
   PluginUiReleaseComposerContentRequestV1Schema,
   PluginUiRespondToSessionPermissionRequestV1Schema,
@@ -192,6 +226,7 @@ export {
   PluginUiSelectActionInputHostActionV1Schema,
   PluginUiSelectActionInputHostRequestV1Schema,
   PluginUiSelectActionInputRequestV1Schema,
+  describePluginUiSelectActionInputRefusalV1,
   PluginUiSelectActionInputResultV1Schema,
   PluginUiEphemeralInputSettlementV1Schema,
   PluginUiSelectActionInputServerStartDraftV1Schema,
@@ -216,7 +251,9 @@ export type {
   PluginUiInspectComposerContentResultV1,
   PluginUiJsonObjectV1,
   PluginUiOpenNewSessionRequestV1,
+  PluginUiPickWorkspaceFileResultV1,
   PluginUiOpenConnectedAccountsRequestV1,
+  PluginUiOpenConnectedAccountsResultV1,
   PluginUiPreparedReviewWorkspaceResultV1,
   PluginUiPickComposerMediaRequestV1,
   PluginUiPickComposerMediaResultV1,
@@ -224,6 +261,9 @@ export type {
   PluginUiReadComposerRequestV1,
   PluginUiReadComposerResultV1,
   PluginUiReadSessionRequestV1,
+  PluginUiReadMachineDisplayNameRequestV1,
+  PluginUiReadMachineDisplayNameResultV1,
+  PluginUiRevealSessionInputRequestV1,
   PluginUiReadSessionResultV1,
   PluginUiReleaseComposerContentRequestV1,
   PluginUiRespondToSessionPermissionRequestV1,
@@ -338,3 +378,7 @@ export type {
 } from './surfaceContext.js';
 export * from './liveStream.js';
 export * from './widgetArea.js';
+
+export { PluginUiResourceContentV1Schema, type PluginUiResourceContentV1 } from './resourceContent.js';
+
+export * from './deviceState.js';

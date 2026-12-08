@@ -1,7 +1,8 @@
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createPluginRegistrationScope } from '../host/registration/index.js';
+import { createPluginRegistrationScope } from '../registration/scope.js';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 
 /**
  * Composed EU-4b proof: the manifest contribution catalog is the only place the
@@ -49,7 +50,7 @@ describe('dynamic resource producer registration', () => {
         });
     });
 
-    it('captures dynamic Resource callbacks at commit, including prototype receivers', () => {
+    it('captures dynamic Resource callbacks at commit, including prototype receivers', async () => {
         class MutableRuntime {
             reads = 0;
             observations = 0;
@@ -64,14 +65,25 @@ describe('dynamic resource producer registration', () => {
                 invalidate();
                 return { dispose() {} };
             }
+
+            createProducer() {
+                return {
+                    read: () => `producer:${this.reads}`,
+                    observe: () => ({ dispose() {} }),
+                    dispose() {},
+                };
+            }
         }
 
         const registrationScope = scope();
         const value = new MutableRuntime();
         registrationScope.api.resources.registerDynamicResource('live-status', value);
 
-        const committedRead = vi.fn(() => 'committed');
-        const committedObserve = vi.fn((invalidate: () => void) => {
+        const committedRead = vi.fn(function (this: MutableRuntime) {
+            return `committed:${++this.reads}`;
+        });
+        const committedObserve = vi.fn(function (this: MutableRuntime, invalidate: () => void) {
+            this.observations += 1;
             invalidate();
             return { dispose() {} };
         });
@@ -82,25 +94,29 @@ describe('dynamic resource producer registration', () => {
         if (registration?.family !== 'resources') {
             throw new Error('Expected the committed dynamic Resource registration');
         }
-        const snapshot = registration.value;
-        expect(snapshot).not.toBe(value);
-        expect(Object.isFrozen(snapshot)).toBe(true);
+        const { read, observe, createProducer } = registration.value;
 
+        value.reads = 2;
         value.read = () => 'replacement';
         value.observe = () => ({ dispose() { throw new Error('replacement observe'); } });
+        value.createProducer = () => { throw new Error('replacement producer'); };
 
-        const options = Object.freeze({
+        const options = createTestResourceInvocationContext({
             signal: new AbortController().signal,
-            context: Object.freeze({ kind: 'global' as const }),
+            context: { kind: 'global' },
         });
-        expect(snapshot.read(options)).toBe('committed');
+        expect(read(options)).toBe('committed:3');
+        if (!createProducer) throw new Error('Expected the committed context producer factory');
+        const producer = await createProducer(options);
+        expect(await producer.read(options)).toBe('producer:3');
+        await producer.dispose();
         let invalidations = 0;
-        snapshot.observe(() => { invalidations += 1; }, options).dispose();
+        await (await observe(() => { invalidations += 1; }, options)).dispose();
 
         expect(committedRead).toHaveBeenCalledOnce();
         expect(committedObserve).toHaveBeenCalledOnce();
-        expect(value.reads).toBe(0);
-        expect(value.observations).toBe(0);
+        expect(value.reads).toBe(3);
+        expect(value.observations).toBe(1);
         expect(invalidations).toBe(1);
     });
 

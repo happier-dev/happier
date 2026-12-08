@@ -1,9 +1,14 @@
-import { appendFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { readAgentAccountingJsonlSource } from './accountingJsonl.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem, lstat: vi.fn(filesystem.lstat), realpath: vi.fn(filesystem.realpath), stat: vi.fn(filesystem.stat) };
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -14,13 +19,19 @@ async function setup(failProjection?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-frontier-')); roots.push(root);
   const file = join(root, 'native.jsonl');
   await writeFile(file, line('first', 10));
-  const read = (cursor?: string) => readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
+  const read = (cursor?: string, changedFiles?: readonly string[], maxSerializedBytes?: number) => {
+    const observation = changedFiles === undefined ? {} : { changedFiles };
+    return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
     invocation: {
+      ...observation,
+      ...(maxSerializedBytes === undefined ? {} : { maxSerializedBytes }),
       signal: new AbortController().signal,
       managedEndpointRead: unavailableService,
       exec: {
         agentCli: { checkReadiness: unavailableService },
         systemTools: { resolve: unavailableService },
+        prepareNativeSocketDirectory: unavailableService,
+        withSpawnAdmission: unavailableService,
         run: unavailableService,
         spawn: unavailableService,
         clients: { spawn: unavailableService, connectJsonRpc: unavailableService },
@@ -38,8 +49,9 @@ async function setup(failProjection?: () => boolean) {
           tokens: { input: record.total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: record.total }, cost: null,
           contextUsedTokens: null, contextWindowTokens: null } }] };
     },
-  });
-  return { file, read };
+    });
+  };
+  return { root, file, read };
 }
 it('retries a transient projection failure without acknowledging or losing an appended Usage record', async () => {
   let fail = false;
@@ -85,4 +97,156 @@ it('conserves ordinary append and a completed partial tail without replaying ret
   ] } });
   if (!appended.ok || appended.value.outcome !== 'advanced') return;
   expect(await read(appended.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+it('does not open a new hinted JSONL file outside the admitted inventory', async () => {
+  const { root, read } = await setup();
+  const sibling = root + '-sibling';
+  await mkdir(sibling); roots.push(sibling);
+  const outside = join(sibling, 'outside.jsonl');
+  await writeFile(outside, line('outside', 20));
+  const link = join(root, 'linked');
+  await symlink(sibling, link, 'junction');
+  const nonJsonl = join(root, 'unrelated.txt');
+  await writeFile(nonJsonl, line('unrelated', 30));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  for (const hint of [outside, nonJsonl, join(link, 'outside.jsonl')]) {
+    expect(await read(initial.value.nextCursor, [hint])).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  }
+});
+it.each(['append', 'create'] as const)('stats only the witnessed JSONL %s after an initial inventory census', async kind => {
+  const { root, file, read } = await setup();
+  await Promise.all(Array.from({ length: 499 }, (_, index) =>
+    writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10))));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const changedFile = kind === 'create' ? join(root, 'session.jsonl') : file;
+  await appendFile(changedFile, line('live', 20));
+  vi.mocked(stat).mockClear();
+  vi.mocked(lstat).mockClear();
+  vi.mocked(realpath).mockClear();
+  const actual = await read(initial.value.nextCursor, [changedFile]);
+  const hintedStats = vi.mocked(stat).mock.calls.length + vi.mocked(lstat).mock.calls.length;
+  const canonicalizationReads = vi.mocked(realpath).mock.calls.length;
+  const full = await read(initial.value.nextCursor);
+  expect(actual).toEqual(full);
+  expect(actual).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'live' }] } });
+  expect(hintedStats).toBe(2);
+  expect(canonicalizationReads).toBe(kind === 'create' ? 2 : 0);
+
+  if (!actual.ok || actual.value.outcome !== 'advanced') throw new Error('Named change was not captured');
+  await rm(changedFile);
+  const removed = await read(actual.value.nextCursor, [changedFile]);
+  expect(removed).toEqual(await read(actual.value.nextCursor));
+  expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: {
+    complete: false, reason: 'native_source_history_unavailable',
+  } } });
+});
+
+it('sizes bounded appends without re-encoding the retained inventory for each record', async () => {
+  const { root, file, read } = await setup();
+  await Promise.all(Array.from({ length: 499 }, (_, index) =>
+    writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10))));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const ids = Array.from({ length: 20 }, (_, index) => `append-${index}`);
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+
+  const stringify = JSON.stringify;
+  let serializedBytes = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    const serialized = stringify(value);
+    if (serialized !== undefined) serializedBytes += Buffer.byteLength(serialized);
+    return serialized;
+  });
+  const result = await read(initial.value.nextCursor, [file], 1024 * 1024).finally(() => spy.mockRestore());
+
+  expect(result).toEqual(await read(initial.value.nextCursor, [file]));
+  expect(result.ok && result.value.outcome === 'advanced' && result.value.observations.map(row => row.inferenceId)).toEqual(ids);
+  // One census and a constant number of result encodes are allowed per page.
+  expect(serializedBytes).toBeLessThan(4 * Buffer.byteLength(stringify(result)));
+});
+
+it('fits bounded pages and resumes exactly at the first unread multibyte observation', async () => {
+  const { file, read } = await setup();
+  const ids = Array.from({ length: 12 }, (_, index) => `append-${index}-発行-🗃`);
+  await appendFile(file, ids.map(id => line(id, 20)).join(''));
+  const all = await read();
+  if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const budget = Buffer.byteLength(JSON.stringify(all)) - 1;
+  const first = await read(undefined, undefined, budget);
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected a bounded accounting page');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(first.value.observations).toHaveLength(all.value.observations.length - 1);
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(budget);
+  const resumed = await read(first.value.nextCursor, undefined, budget);
+  expect(resumed).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', coverage: { complete: true }, observations: [{ inferenceId: ids.at(-1) }],
+  } });
+  if (resumed.ok && resumed.value.outcome === 'advanced') {
+    expect([...first.value.observations, ...resumed.value.observations]).toEqual(all.value.observations);
+    expect(resumed.value.nextCursor).toBe(all.value.nextCursor);
+  }
+  expect(await read(undefined, undefined, 1)).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
+});
+
+it('avoids per-line envelope serialization across non-usage records and multi-chunk lines while preserving last-record witness checks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-accounting-line-cost-')); roots.push(root);
+  const file = join(root, 'session.jsonl');
+  const lines: string[] = [];
+  for (let i = 0; i < 200; i += 1) lines.push(JSON.stringify({ kind: 'progress', index: i, text: 'x'.repeat(120) }));
+  lines.push(JSON.stringify({ kind: 'tool_result', content: 'y'.repeat(150_000) }));
+  for (let i = 0; i < 10; i += 1) lines.push(JSON.stringify({ kind: 'usage', id: `u-${i}`, total: 10 + i }));
+  await writeFile(file, `${lines.join('\n')}\n`);
+
+  const readFile = (cursor?: string, maxSerializedBytes?: number) => readAgentAccountingJsonlSource({
+    roots: [root], sourceKey: root,
+    invocation: {
+      ...(maxSerializedBytes === undefined ? {} : { maxSerializedBytes }),
+      signal: new AbortController().signal,
+      managedEndpointRead: unavailableService,
+      exec: {
+        agentCli: { checkReadiness: unavailableService },
+        systemTools: { resolve: unavailableService },
+        prepareNativeSocketDirectory: unavailableService,
+        withSpawnAdmission: unavailableService,
+        run: unavailableService,
+        spawn: unavailableService,
+        clients: { spawn: unavailableService, connectJsonRpc: unavailableService },
+      },
+      ripgrep: { run: unavailableService },
+    },
+    ...(cursor ? { cursor } : {}),
+    projectRecord(record, state) {
+      if (record && typeof record === 'object' && 'kind' in record && record.kind === 'usage'
+        && 'id' in record && typeof record.id === 'string' && 'total' in record && typeof record.total === 'number') {
+        return { state, observations: [{ nativeSessionId: 'native-session', observedAt: 1000,
+          inferenceId: record.id, observation: { provider: 'fixture', source: 'native-jsonl', scope: 'turn_delta' as const,
+            key: record.id, modelId: null,
+            tokens: { input: record.total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: record.total }, cost: null,
+            contextUsedTokens: null, contextWindowTokens: null } }] };
+      }
+      return { state, observations: [] };
+    },
+  });
+
+  const stringify = JSON.stringify;
+  let stringifyCalls = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    stringifyCalls += 1;
+    return stringify(value);
+  });
+  const first = await readFile(undefined, 1024 * 1024).finally(() => spy.mockRestore());
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected advanced accounting page');
+  expect(first.value.observations.map(row => row.inferenceId)).toEqual(Array.from({ length: 10 }, (_, i) => `u-${i}`));
+  // Serialization count scales with emitted observations + constant envelope overhead, not total JSONL lines (211).
+  expect(stringifyCalls).toBeLessThan(60);
+
+  // Verify the deferred last-record witness still accepts appends and rejects same-inode rewrites.
+  await appendFile(file, `${JSON.stringify({ kind: 'usage', id: 'u-10', total: 20 })}\n`);
+  const appended = await readFile(first.value.nextCursor, 1024 * 1024);
+  expect(appended).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'u-10' }] } });
+  if (!appended.ok || appended.value.outcome !== 'advanced') throw new Error('Expected appended observation');
+  await writeFile(file, `${lines.join('\n')}\n${JSON.stringify({ kind: 'usage', id: 'rewritten', total: 99 })}\n${JSON.stringify({ kind: 'usage', id: 'extra', total: 1 })}\n`);
+  expect(await readFile(appended.value.nextCursor, 1024 * 1024)).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
 });

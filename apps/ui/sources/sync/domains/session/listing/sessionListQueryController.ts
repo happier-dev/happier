@@ -1,12 +1,24 @@
-import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListFetchResult, fetchAndApplySessions } from '@/sync/engine/sessions/sessionSnapshot';
 import type { SessionListPageSource } from '@/sync/engine/sessions/sessionHttpCompat';
-import { HappyError } from '@/utils/errors/errors';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { classifySessionListFailure, type SessionListQueryFailureReason } from './sessionListFailure';
+export type { SessionListQueryFailureReason } from './sessionListFailure';
 
 import { buildSessionListQueryKey } from './sessionListQueryKey';
+import {
+    canRowWriteChangeSessionListMembership,
+    canSessionListOrdinaryPageAnswerQuery,
+    isSessionListQueryRowPlaceable,
+    resolveSessionListQueryRowMembership,
+    type SessionListRowMembershipFacets,
+    type SessionListRowPlacementFacts,
+} from './sessionListQuerySelection';
+export { canSessionListOrdinaryPageAnswerQuery };
+import type { SessionListHomeObservation } from './sessionListHomeObservation';
 
 /** One strict-query corpus's applied membership as the store holds it. */
 export type SessionListQueryMembership = Readonly<{
@@ -21,12 +33,12 @@ export type SessionListQueryMembership = Readonly<{
     lastKnown?: true;
 }>;
 
-export type SessionListQueryFailureReason =
-    | 'unsupported'
-    | 'invalid_query'
-    | 'access_denied'
-    | 'cursor_not_advancing'
-    | 'network';
+export type SessionListRowPlacement = Readonly<{ sessionId: string; facts: SessionListRowPlacementFacts }>;
+
+export type CompleteSessionListQueryCoverage = Readonly<{
+    sessionIds?: readonly string[];
+    save(sessionIds: readonly string[]): Promise<void>;
+}>;
 
 export type SessionListQueryHomeState = Readonly<{
     requestedQueryKey: string;
@@ -38,6 +50,8 @@ export type SessionListQueryHomeState = Readonly<{
     attentionHasNext: boolean;
     phase: 'idle' | 'loading' | 'refreshing' | 'ready' | 'offline' | 'error' | 'not_selected';
     freshnessAt: number | null;
+    /** Admitted Home currentness; membership/cursor changes retain this projection. */
+    homeObservation: SessionListHomeObservation;
     failureReason: SessionListQueryFailureReason | null;
     failureCode: string | null;
     /** The admitted request that failed; retained cursors do not identify that request. */
@@ -54,6 +68,8 @@ export type SessionListQueryHomeState = Readonly<{
      * non-zero count are a read-to-the-end corpus that is still not whole.
      */
     metadataUpgradeRequiredCount?: number;
+    membershipUnavailableReason?: SessionListFetchResult['membershipUnavailableReason'];
+    selectionUnavailable?: boolean;
 }>;
 
 /**
@@ -77,8 +93,10 @@ export type SessionListOrdinaryPageAdapter = Readonly<{
 export type SessionListQueryPageRequest = Readonly<{
     source: SessionListPageSource;
     membership: SessionListPageMembership;
-    /** Predicate consumers need settled summaries, not just structural membership. */
-    hydration?: 'required';
+    /** Settle summaries from the page alone, or allow exact reads when the predicate requires them. */
+    hydration?: 'inline' | 'required';
+    /** Client-only selection: null is unreadable; metadata_required demands the existing full owner loader. */
+    selectSession?: SessionListPageSelection;
     candidateStartedBy?: Parameters<typeof fetchAndApplySessions>[0]['candidateStartedBy'];
     limit?: number;
     cursor?: string | null;
@@ -86,20 +104,7 @@ export type SessionListQueryPageRequest = Readonly<{
     signal: AbortSignal;
 }>;
 
-/**
- * Whether one released owner/direct GET corpus can answer the structural part
- * of this query. Source and text search remain local row projections, so their
- * pagination may reuse this adapter; Team/Group/tag/attention selections may
- * not silently broaden to the ordinary corpus.
- */
-export function canSessionListOrdinaryPageAnswerQuery(query: SessionListQueryV1): boolean {
-    return query.audiences.length === 0
-        && query.underSessionId === undefined
-        && query.coordinator === undefined
-        && query.tagIds.length === 0
-        && query.attention === 'any'
-        && query.scope === 'my_work';
-}
+export type SessionListPageSelection = (sessionId: string, serverId: string) => boolean | null | 'metadata_required';
 
 export type SessionListQueryHomeController = Readonly<{
     getSnapshot(): SessionListQueryHomeState;
@@ -110,23 +115,40 @@ export type SessionListQueryHomeController = Readonly<{
     retry(): Promise<void>;
     /**
      * Re-read page one after an Account change. `'structural'` (a row-level Session
-     * write) skips a corpus the ordinary list can answer: its membership is decided by
-     * ownership and archive state, which the exact row refresh already reconciles.
+     * write) replaces only a corpus whose selection can change with that row.
+     * Exact row refresh already reconciles content and escalates archive/access changes.
+     * `rowFacets` narrows that to the membership inputs the writes can move.
      */
-    invalidate(scope?: 'structural'): Promise<void>;
+    /**
+     * `'structural'` re-reads only a corpus a row write can move; `'recover'` (a transport reconnect)
+     * re-reads only a corpus left without a current answer, since the changes catch-up owns the rest.
+     */
+    invalidate(scope?: 'structural' | 'recover', rowFacets?: SessionListRowMembershipFacets): Promise<void>;
     /**
      * Removes one committed-retired (deleted/revoked) Session from this Home's
      * applied membership. A response already in flight is fenced at the list reader,
      * so the address cannot return until a later read admits it again.
      */
     retire(sessionId: string): void;
+    /**
+     * Applies freshly read rows in place: inserts a member at its sort position,
+     * removes a non-member, and leaves an older row below an unread frontier to
+     * paging. Returns false when this query's selection is not decided by row facts.
+     */
+    place(rows: readonly SessionListRowPlacement[], readSortKey: (sessionId: string) => number | null): boolean;
+    /** Incumbent ordinary success remains the fallback until this query has succeeded. */
+    observeOrdinaryLastSuccessAt(lastSuccessAt: number | null): void;
     loadNext(): Promise<void>;
     dispose(): void;
 }>;
 
 type ControllerInput = Readonly<{
     query: SessionListQueryV1;
+    /** Exhaustive consumers apply one exhausted relation; omission preserves progressive pages. */
+    readMode?: 'complete';
+    selectSession?: SessionListPageSelection;
     selected: boolean;
+    deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
     online: boolean | null;
     supported?: boolean | null;
@@ -141,6 +163,15 @@ type ControllerInput = Readonly<{
 }>;
 
 type RequestFamily = 'replace' | 'ordinary' | 'attention';
+
+/** The pagination owner's existing non-advancing continuation rule. */
+export function isSessionListCursorRepeated(
+    requestedCursor: string | null | undefined,
+    nextCursor: string | null,
+    hasNext: boolean,
+): boolean {
+    return hasNext && Boolean(requestedCursor) && nextCursor === requestedCursor;
+}
 
 type PageRequestPlan = Readonly<{
     source: SessionListPageSource;
@@ -157,7 +188,7 @@ type PageRequestPlan = Readonly<{
  * is chosen from the Home's feature decision before any request is issued.
  */
 function resolvePageRequestPlan(input: ControllerInput | null): PageRequestPlan | null {
-    if (!input || !input.selected || !input.online) return null;
+    if (!input || !input.selected || input.deferRead || !input.online) return null;
     if (input.supported === true) {
         return {
             source: { kind: 'query', body: stripCursorState(input.query), allowV1Fallback: false },
@@ -172,7 +203,7 @@ function resolvePageRequestPlan(input: ControllerInput | null): PageRequestPlan 
                 path: input.ordinaryAdapter.path,
                 allowV1Fallback: input.ordinaryAdapter.allowV1Fallback,
             },
-            membership: input.ordinaryAdapter.membership,
+            membership: input.queryMembership === 'rowOnly' ? 'rowOnly' : input.ordinaryAdapter.membership,
             supportsAttentionContinuation: false,
         };
     }
@@ -181,9 +212,9 @@ function resolvePageRequestPlan(input: ControllerInput | null): PageRequestPlan 
 
 /**
  * Normalization removes only the cursor fields: this controller owns which page
- * of the corpus is being requested. The caller's validated `limit` is page policy
- * and stays on every initial, ordinary-continuation and attention-continuation
- * request, so a filter builder asking for a non-default page size gets it.
+ * of the corpus is being requested. The caller's validated `limit` owns the
+ * visible page size; a short-page continuation asks for its remaining rows
+ * without changing the corpus identity or the caller's page policy.
  */
 function stripCursorState(query: SessionListQueryV1): SessionListQueryV1 {
     const { cursor: _cursor, attentionCursor: _attentionCursor, ...base } = query;
@@ -194,57 +225,33 @@ function appendAddresses(
     current: readonly SessionAddress[],
     serverId: string,
     sessionIds: readonly string[],
+    previous?: readonly SessionAddress[],
 ): readonly SessionAddress[] {
     const next = [...current];
     const seen = new Set(current.map(sessionAddressKey));
+    const previousByKey = previous ? new Map(previous.map(address => [sessionAddressKey(address), address])) : null;
     for (const sessionId of sessionIds) {
         const address = normalizeSessionAddress(serverId, sessionId);
         if (!address) continue;
         const key = sessionAddressKey(address);
         if (seen.has(key)) continue;
         seen.add(key);
-        next.push(address);
+        next.push(previousByKey?.get(key) ?? address);
     }
+    if (previous && previous.length === next.length && next.every((address, index) => address === previous[index])) return previous;
     return next.length === current.length ? current : next;
-}
-
-function readFailureCode(error: unknown): string | null {
-    if (error instanceof HappyError) return error.code?.trim() || null;
-    if (!error || typeof error !== 'object' || !('code' in error)) return null;
-    return typeof error.code === 'string' && error.code.trim() ? error.code.trim() : null;
-}
-
-function readFailureStatus(error: unknown): number | null {
-    if (error instanceof HappyError) return error.status ?? null;
-    if (!error || typeof error !== 'object' || !('status' in error)) return null;
-    return typeof error.status === 'number' && Number.isFinite(error.status) ? error.status : null;
-}
-
-function classifyFailure(error: unknown): Readonly<{
-    reason: Exclude<SessionListQueryFailureReason, 'cursor_not_advancing'>;
-    code: string | null;
-}> {
-    const code = readFailureCode(error);
-    const status = readFailureStatus(error);
-    if (
-        code === 'operation_not_supported'
-        || code === 'feature_not_supported'
-        || code === 'filtered_session_listing_unavailable'
-    ) {
-        return { reason: 'unsupported', code };
-    }
-    if (code === 'invalid_query' || code === 'invalid_request' || status === 400 || status === 422) {
-        return { reason: 'invalid_query', code };
-    }
-    if (code === 'access_denied' || code === 'not_authenticated' || status === 401 || status === 403) {
-        return { reason: 'access_denied', code };
-    }
-    return { reason: 'network', code };
 }
 
 export function createSessionListQueryHomeController(params: Readonly<{
     serverId: string;
     fetchPage(request: SessionListQueryPageRequest): Promise<SessionListFetchResult>;
+    readCorpusRevision?(): string;
+    openCompleteQueryCoverage?(input: Readonly<{
+        query: SessionListQueryV1;
+        queryKey: string;
+        restore: boolean;
+        signal: AbortSignal;
+    }>): Promise<CompleteSessionListQueryCoverage | null>;
     /**
      * Receives every change of the applied membership (`null` when access denial
      * withdraws it). The store is the rendered owner; this controller keeps only the
@@ -265,6 +272,20 @@ export function createSessionListQueryHomeController(params: Readonly<{
     let activeAbortController: AbortController | null = null;
     let inFlight: Promise<void> | null = null;
     let refreshQueued = false;
+    let ordinaryLastSuccessAt: number | null = null;
+    let coveredCorpus: Readonly<{ revision: string; membership: PageRequestPlan['membership'] }> | null = null;
+    /**
+     * A corpus that was current when its transport dropped. The changes catch-up and
+     * presence placement deliver what changed while away, so a reconnect re-reads the
+     * corpus only when a change reached it while it could not read (`missed`).
+     */
+    let offlineHold: { queryKey: string; membership: PageRequestPlan['membership']; missed: boolean } | null = null;
+    /**
+     * Row placements that landed while a page read was in flight. The read may have been
+     * answered before those rows changed, so its published membership re-applies them
+     * (latest placement per Session wins) instead of resurrecting a row that already left.
+     */
+    let placementsDuringRead: Map<string, Readonly<{ facts: SessionListRowPlacementFacts; readSortKey: (sessionId: string) => number | null }>> | null = null;
     let state: SessionListQueryHomeState = {
         requestedQueryKey: '',
         appliedQueryKey: null,
@@ -275,6 +296,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
         attentionHasNext: false,
         phase: 'idle',
         freshnessAt: null,
+        homeObservation: { phase: 'idle', lastSuccessAt: null },
         failureReason: null,
         failureCode: null,
         appliedSourceKind: null,
@@ -289,9 +311,18 @@ export function createSessionListQueryHomeController(params: Readonly<{
     );
 
     const publish = (next: SessionListQueryHomeState): void => {
-        if (disposed || next === state) return;
+        if (disposed) return;
+        const lastSuccessAt = typeof next.freshnessAt === 'number' && Number.isFinite(next.freshnessAt)
+            ? next.freshnessAt : ordinaryLastSuccessAt;
+        // Membership and lifecycle have distinct consumers. Admit a new currentness
+        // fact only when its producing phase or success time actually changes.
+        const homeObservation = state.homeObservation.phase === next.phase
+            && state.homeObservation.lastSuccessAt === lastSuccessAt
+            ? state.homeObservation
+            : { phase: next.phase, lastSuccessAt };
+        if (next === state && homeObservation === state.homeObservation) return;
         const previous = state;
-        state = next;
+        state = next.homeObservation === homeObservation ? next : { ...next, homeObservation };
         if (input?.queryMembership !== 'rowOnly') {
             if (next.appliedQueryKey && (next.appliedQueryKey !== previous.appliedQueryKey || next.addresses !== previous.addresses)) {
                 params.commitMembership?.(next.appliedQueryKey, next.addresses.map((address) => address.sessionId));
@@ -331,6 +362,47 @@ export function createSessionListQueryHomeController(params: Readonly<{
         && resolvePageRequestPlan(input) !== null
     );
 
+    /** Place decided rows into `addresses` by server order; cursors say which pages are unread. */
+    const placeRows = (
+        query: SessionListQueryV1,
+        current: readonly SessionAddress[],
+        rows: readonly SessionListRowPlacement[],
+        readSortKey: (sessionId: string) => number | null,
+        cursors: Readonly<{ hasNext: boolean; attentionHasNext: boolean }>,
+    ): readonly SessionAddress[] => {
+        const placementBySessionId = new Map(rows.map(row => [row.sessionId, row.facts]));
+        const sortKeyOf = (sessionId: string) => placementBySessionId.get(sessionId)?.sortKey ?? readSortKey(sessionId);
+        let addresses = current;
+        for (const { sessionId, facts } of rows) {
+            const member = resolveSessionListQueryRowMembership(query, facts);
+            const index = addresses.findIndex(address => address.sessionId === sessionId);
+            const loaded = index >= 0;
+            if (loaded) addresses = addresses.filter(address => address.sessionId !== sessionId);
+            if (!member || (input?.selectSession && input.selectSession(sessionId, serverId) !== true)) continue;
+            const address = loaded ? current.find(other => other.sessionId === sessionId)! : normalizeSessionAddress(serverId, sessionId);
+            if (!address) continue;
+            // Server order: sort key descending, then id descending.
+            const position = addresses.findIndex(other => {
+                const otherKey = sortKeyOf(other.sessionId);
+                return otherKey === null || otherKey < facts.sortKey
+                    || (otherKey === facts.sortKey && other.sessionId < sessionId);
+            });
+            if (position >= 0) addresses = [...addresses.slice(0, position), address, ...addresses.slice(position)];
+            // Older than every loaded row: a loaded member stays last; an unloaded
+            // one belongs to an unread page. An active-storage first page carries
+            // every pinned member, and an includeAttention one every attention row
+            // (while its attention partition is fully read), ahead of the window.
+            else if (loaded || (!cursors.hasNext && !cursors.attentionHasNext)
+                || (query.storage === 'active' && facts.pinned)
+                || (query.includeAttention === true && facts.needsAttention && !cursors.attentionHasNext)) {
+                addresses = [...addresses, address];
+            }
+        }
+        const unchanged = addresses.length === current.length
+            && addresses.every((address, index) => address === current[index]);
+        return unchanged ? current : addresses;
+    };
+
     const startPage = (family: RequestFamily): Promise<void> => {
         if (disposed) return Promise.resolve();
         const plan = resolvePageRequestPlan(input);
@@ -346,8 +418,15 @@ export function createSessionListQueryHomeController(params: Readonly<{
         }
         const abortController = new AbortController();
         activeAbortController = abortController;
-        const requestedCursor = family === 'ordinary' ? state.nextCursor : null;
-        const requestedAttentionCursor = family === 'attention' ? state.attentionNextCursor : null;
+        const placements: NonNullable<typeof placementsDuringRead> = new Map();
+        placementsDuringRead = placements;
+        let operation = family;
+        let requestedCursor = family === 'ordinary' ? state.nextCursor : null;
+        let requestedAttentionCursor = family === 'attention' ? state.attentionNextCursor : null;
+        const complete = requestInput.readMode === 'complete' && family === 'replace';
+        // An exhaustive compact read must cross every cursor before it can publish.
+        const requestedLimit = requestInput.query.limit
+            ?? (complete && plan.source.kind === 'query' && !requestInput.selectSession ? SESSION_LIST_PAGE_MAX_LIMIT : undefined);
 
         publish({
             ...state,
@@ -363,77 +442,170 @@ export function createSessionListQueryHomeController(params: Readonly<{
         let promise: Promise<void> | undefined;
         promise = (async () => {
             try {
-                const result = await params.fetchPage({
-                    source: plan.source,
-                    membership: plan.membership,
-                    ...(typeof requestInput.query.limit === 'number'
-                        ? { limit: requestInput.query.limit }
-                        : {}),
-                    ...(family === 'ordinary' ? { cursor: requestedCursor } : {}),
-                    ...(family === 'attention' ? { attentionCursor: requestedAttentionCursor } : {}),
-                    signal: abortController.signal,
-                });
+                const followCoverage = complete && plan.source.kind === 'query' && plan.membership === 'rowOnly'
+                    && requestInput.query.accountFollowCandidates === true && isSessionListQueryRowPlaceable(requestInput.query);
+                const coverage = followCoverage
+                    ? await params.openCompleteQueryCoverage?.({
+                        query: requestInput.query,
+                        queryKey: requestQueryKey,
+                        restore: state.appliedQueryKey !== requestQueryKey,
+                        signal: abortController.signal,
+                    })
+                    : null;
                 if (!isRequestCurrent(requestRevision, abortController.signal)) return;
-                if (!result.current) {
-                    publish({ ...state, phase: 'offline', failureReason: null, failureCode: null });
+                if (coverage?.sessionIds) {
+                    const addresses = appendAddresses([], serverId, coverage.sessionIds, state.addresses);
+                    publish({ ...state, addresses, appliedQueryKey: requestQueryKey, appliedSourceKind: 'query',
+                        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                        metadataUpgradeRequiredCount: 0, membershipUnavailableReason: undefined, selectionUnavailable: false,
+                        phase: 'ready', freshnessAt: now(), failureReason: null, failureCode: null, failedOperation: undefined });
+                    await coverage.save(addresses.map(address => address.sessionId));
                     return;
                 }
+                const completePages: Pick<SessionListFetchResult, 'sessionIds' | 'isSessionCurrent'>[] = [];
+                const pageIds = new Set<string>();
+                let metadataUpgradeRequiredCount = 0;
+                let membershipUnavailableReason: SessionListFetchResult['membershipUnavailableReason'];
+                let selectionUnavailable = false;
+                let nextCursor: string | null = null;
+                let hasNext = false;
+                let attentionNextCursor: string | null = null;
+                let attentionHasNext = false;
+                let readOrdinary = false;
+                let readAttention = false;
+                const pageLimit = requestedLimit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT;
+                if (followCoverage) {
+                    console.warn('[sync] Coverage miss → full read.', { owner: 'activity-follow' });
+                    syncPerformanceTelemetry.recordAppPhase('session-follow-coverage-miss');
+                    syncPerformanceTelemetry.recordAppPhase('session-follow-full-walk');
+                }
+                while (true) {
+                    if (!isRequestCurrent(requestRevision, abortController.signal)) return;
+                    const result = await params.fetchPage({
+                        source: plan.source,
+                        membership: plan.membership,
+                        ...(requestInput.selectSession ? { selectSession: requestInput.selectSession, hydration: 'required' as const } : {}),
+                        ...(!complete && plan.source.kind === 'query'
+                            ? { limit: pageLimit - pageIds.size }
+                            : requestedLimit !== undefined
+                            ? { limit: requestedLimit }
+                            : {}),
+                        ...(operation === 'ordinary' ? { cursor: requestedCursor } : {}),
+                        ...(operation === 'attention' ? { attentionCursor: requestedAttentionCursor } : {}),
+                        signal: abortController.signal,
+                    });
+                    if (!isRequestCurrent(requestRevision, abortController.signal)) return;
+                    if (!result.current) {
+                        publish({ ...state, phase: 'offline', failureReason: null, failureCode: null });
+                        return;
+                    }
 
-                const repeatedOrdinaryCursor = family === 'ordinary'
-                    && result.hasNext
-                    && Boolean(requestedCursor)
-                    && result.nextCursor === requestedCursor;
-                const repeatedAttentionCursor = family === 'attention'
-                    && result.attentionHasNext
-                    && Boolean(requestedAttentionCursor)
-                    && result.attentionNextCursor === requestedAttentionCursor;
-                const addresses = appendAddresses(
-                    family === 'replace' ? [] : state.addresses,
-                    serverId,
-                    result.sessionIds.filter((sessionId) => result.isSessionCurrent?.(sessionId) !== false),
-                );
+                    const repeatedOrdinaryCursor = operation === 'ordinary'
+                        && isSessionListCursorRepeated(requestedCursor, result.nextCursor, result.hasNext);
+                    const repeatedAttentionCursor = operation === 'attention'
+                        && isSessionListCursorRepeated(requestedAttentionCursor, result.attentionNextCursor, result.attentionHasNext);
+                    const missingCompleteCursor = complete && ((operation !== 'attention' && result.hasNext && !result.nextCursor)
+                        || (operation !== 'ordinary' && plan.supportsAttentionContinuation && result.attentionHasNext && !result.attentionNextCursor));
 
-                if (repeatedOrdinaryCursor || repeatedAttentionCursor) {
+                    if (repeatedOrdinaryCursor || repeatedAttentionCursor || missingCompleteCursor) {
+                        publish({
+                            ...state,
+                            ...(!complete ? {
+                                appliedQueryKey: requestQueryKey,
+                                appliedSourceKind: plan.source.kind,
+                                addresses: appendAddresses(family === 'replace' ? [] : state.addresses, serverId,
+                                    result.sessionIds.filter(sessionId => result.isSessionCurrent?.(sessionId) !== false)),
+                                ...(repeatedOrdinaryCursor ? { nextCursor: null, hasNext: false } : {}),
+                                ...(repeatedAttentionCursor ? { attentionNextCursor: null, attentionHasNext: false } : {}),
+                            } : {}),
+                            phase: 'error',
+                            failureReason: 'cursor_not_advancing',
+                            failureCode: 'cursor_not_advancing',
+                            // The non-advancing cursor was withdrawn; only a replacement can recover.
+                            failedOperation: undefined,
+                        });
+                        return;
+                    }
+
+                    if (operation !== 'attention') {
+                        readOrdinary = true;
+                        nextCursor = result.nextCursor;
+                        hasNext = result.hasNext;
+                    }
+                    if (operation !== 'ordinary') {
+                        readAttention = true;
+                        attentionNextCursor = result.attentionNextCursor;
+                        attentionHasNext = complete ? plan.supportsAttentionContinuation && result.attentionHasNext : result.attentionHasNext;
+                    }
+                    completePages.push({ sessionIds: result.sessionIds, isSessionCurrent: result.isSessionCurrent });
+                    for (const id of result.sessionIds) {
+                        if (result.isSessionCurrent?.(id) !== false) pageIds.add(id);
+                    }
+                    metadataUpgradeRequiredCount += result.metadataUpgradeRequiredCount ?? 0;
+                    membershipUnavailableReason ??= result.membershipUnavailableReason;
+                    selectionUnavailable ||= result.selectionUnavailable === true;
+                    if (complete) {
+                        if (hasNext && nextCursor) {
+                            operation = 'ordinary';
+                            requestedCursor = nextCursor;
+                            continue;
+                        }
+                        if (attentionHasNext && attentionNextCursor) {
+                            operation = 'attention';
+                            requestedAttentionCursor = attentionNextCursor;
+                            continue;
+                        }
+                    }
+                    // A progressive read is one candidate window per demand (P03 ORCH ruling 2026-12-01). Server
+                    // admission may leave a window short or empty; both cursors are retained, so the surface
+                    // offers more (scroll, Load more, Search older) instead of walking the corpus to fill a page.
+                    // Each page's retirement fence stays live until the whole relation commits.
+                    // An equal replacement keeps the published membership identity, so a background
+                    // refetch never re-publishes unchanged membership to its consumers.
+                    const readAddresses = appendAddresses(family === 'replace' ? [] : state.addresses, serverId,
+                        completePages.flatMap(page => page.sessionIds.filter(
+                            sessionId => page.isSessionCurrent?.(sessionId) !== false)), family === 'replace' ? state.addresses : undefined);
+                    const placedRows = [...placements].map(([sessionId, { facts }]) => ({ sessionId, facts }));
+                    const lastReadSortKey = [...placements.values()].at(-1)?.readSortKey;
+                    const addresses = placedRows.length && lastReadSortKey && isSessionListQueryRowPlaceable(requestInput.query)
+                        ? placeRows(requestInput.query, readAddresses, placedRows, lastReadSortKey, {
+                            hasNext: readOrdinary ? hasNext : state.hasNext,
+                            attentionHasNext: readAttention ? attentionHasNext : state.attentionHasNext,
+                        })
+                        : readAddresses;
                     publish({
                         ...state,
                         appliedQueryKey: requestQueryKey,
                         appliedSourceKind: plan.source.kind,
                         addresses,
-                        ...(repeatedOrdinaryCursor ? { nextCursor: null, hasNext: false } : {}),
-                        ...(repeatedAttentionCursor ? { attentionNextCursor: null, attentionHasNext: false } : {}),
-                        phase: 'error',
-                        failureReason: 'cursor_not_advancing',
-                        failureCode: 'cursor_not_advancing',
-                        // The non-advancing cursor was withdrawn; only a replacement can recover.
+                        metadataUpgradeRequiredCount: complete ? metadataUpgradeRequiredCount
+                            : (family === 'replace' ? 0 : state.metadataUpgradeRequiredCount ?? 0) + metadataUpgradeRequiredCount,
+                        membershipUnavailableReason: complete ? membershipUnavailableReason
+                            : membershipUnavailableReason ?? (family === 'replace' ? undefined : state.membershipUnavailableReason),
+                        selectionUnavailable: selectionUnavailable || (family !== 'replace' && state.selectionUnavailable === true),
+                        ...(readOrdinary ? {
+                            nextCursor,
+                            hasNext,
+                        } : {}),
+                        ...(readAttention ? {
+                            attentionNextCursor,
+                            attentionHasNext,
+                        } : {}),
+                        phase: 'ready',
+                        freshnessAt: now(),
+                        failureReason: null,
+                        failureCode: null,
                         failedOperation: undefined,
                     });
+                    if (coverage && metadataUpgradeRequiredCount === 0 && !membershipUnavailableReason && !selectionUnavailable) {
+                        await coverage.save(addresses.map(address => address.sessionId));
+                    }
                     return;
                 }
-
-                publish({
-                    ...state,
-                    appliedQueryKey: requestQueryKey,
-                    appliedSourceKind: plan.source.kind,
-                    addresses,
-                    metadataUpgradeRequiredCount: (family === 'replace' ? 0 : state.metadataUpgradeRequiredCount ?? 0)
-                        + (result.metadataUpgradeRequiredCount ?? 0),
-                    ...(family !== 'attention' ? {
-                        nextCursor: result.nextCursor,
-                        hasNext: result.hasNext,
-                    } : {}),
-                    ...(family !== 'ordinary' ? {
-                        attentionNextCursor: result.attentionNextCursor,
-                        attentionHasNext: result.attentionHasNext,
-                    } : {}),
-                    phase: 'ready',
-                    freshnessAt: now(),
-                    failureReason: null,
-                    failureCode: null,
-                    failedOperation: undefined,
-                });
             } catch (error) {
+                // fallback: a superseded request cannot publish, and a current failure surfaces as an error state.
                 if (!isRequestCurrent(requestRevision, abortController.signal)) return;
-                const failure = classifyFailure(error);
+                const failure = classifySessionListFailure(error);
                 publish({
                     ...state,
                     ...(failure.reason === 'access_denied' ? {
@@ -446,6 +618,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
                         attentionHasNext: false,
                         freshnessAt: null,
                         metadataUpgradeRequiredCount: 0,
+                        membershipUnavailableReason: undefined,
+                        selectionUnavailable: false,
                     } : {}),
                     phase: 'error',
                     failureReason: failure.reason,
@@ -453,6 +627,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
                     failedOperation: family,
                 });
             } finally {
+                if (placementsDuringRead === placements) placementsDuringRead = null;
                 if (activeAbortController === abortController) {
                     activeAbortController = null;
                 }
@@ -495,17 +670,49 @@ export function createSessionListQueryHomeController(params: Readonly<{
             const previousInput = input;
             const previousQueryKey = previousInput ? deriveQueryKey(previousInput) : null;
             const nextQueryKey = deriveQueryKey(nextInput);
+            const readModeChanged = previousInput !== null && (previousInput.readMode !== nextInput.readMode
+                || previousInput.selectSession !== nextInput.selectSession);
             input = nextInput;
-            if (!nextInput.selected) {
+            if (readModeChanged && nextInput.readMode === 'complete') {
+                // A progressive prefix cannot become a complete answer merely by changing policy.
+                publish({ ...state, addresses: [], appliedQueryKey: null, appliedSourceKind: null,
+                    nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                    freshnessAt: null, metadataUpgradeRequiredCount: 0, membershipUnavailableReason: undefined });
+            }
+            if (previousQueryKey !== nextQueryKey || readModeChanged || nextInput.online !== true) {
+                coveredCorpus = null;
+            }
+            if (!nextInput.selected || nextInput.deferRead) {
+                if (previousInput?.selected) {
+                    const previousPlan = resolvePageRequestPlan(previousInput);
+                    const corpusRevision = params.readCorpusRevision?.();
+                    // Keep the settled strict corpus across cover. No request or
+                    // network demand stays active, and a wake can stale the answer.
+                    coveredCorpus = previousPlan?.source.kind === 'query' && corpusRevision !== undefined
+                        && nextInput.online === true && !nextInput.selectSession
+                        && inFlight === null && !refreshQueued && state.phase === 'ready'
+                        && state.appliedQueryKey === nextQueryKey && !readModeChanged
+                        ? { revision: corpusRevision, membership: previousPlan.membership }
+                        : null;
+                }
                 revision += 1;
-                activeAbortController?.abort('session-list-query-home-not-selected');
+                activeAbortController?.abort(nextInput.deferRead ? 'session-list-query-deferred' : 'session-list-query-home-not-selected');
                 activeAbortController = null;
                 inFlight = null;
                 refreshQueued = false;
-                publishPhase(nextQueryKey, 'not_selected');
+                publishPhase(nextQueryKey, nextInput.deferRead ? 'idle' : 'not_selected');
                 return;
             }
             if (nextInput.online === false) {
+                const previousPlan = resolvePageRequestPlan(previousInput);
+                if (previousPlan) {
+                    offlineHold = inFlight === null && !refreshQueued && state.phase === 'ready'
+                        && state.appliedQueryKey === nextQueryKey && previousQueryKey === nextQueryKey
+                        ? { queryKey: nextQueryKey, membership: previousPlan.membership, missed: false }
+                        : null;
+                } else if (offlineHold && offlineHold.queryKey !== nextQueryKey) {
+                    offlineHold = null;
+                }
                 revision += 1;
                 activeAbortController?.abort('session-list-query-home-offline');
                 activeAbortController = null;
@@ -531,6 +738,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
             // adapter configured up front, in which case that adapter is the request
             // source — never a post-failure substitution.
             if (nextInput.supported !== true && !nextInput.ordinaryAdapter) {
+                coveredCorpus = null;
                 revision += 1;
                 activeAbortController?.abort('session-list-query-unsupported');
                 activeAbortController = null;
@@ -548,10 +756,27 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, state.appliedQueryKey === nextQueryKey ? 'refreshing' : 'loading');
                 return;
             }
-            const queryChanged = previousQueryKey !== nextQueryKey
-                || state.appliedQueryKey !== nextQueryKey;
+            // An unapplied query may already have settled with a visible failure.
+            // Reapplying the same input is not a recovery trigger.
+            const queryChanged = previousQueryKey !== nextQueryKey;
             const previousPlan = resolvePageRequestPlan(previousInput);
             const nextPlan = resolvePageRequestPlan(input);
+            const covered = coveredCorpus;
+            coveredCorpus = null;
+            if (covered && nextPlan?.source.kind === 'query'
+                && nextPlan.membership === covered.membership
+                && params.readCorpusRevision?.() === covered.revision) {
+                publishPhase(nextQueryKey, 'ready');
+                return;
+            }
+            const hold = offlineHold;
+            offlineHold = null;
+            if (hold && previousInput?.online === false && !hold.missed && !queryChanged && !readModeChanged
+                && state.appliedQueryKey === nextQueryKey && hold.queryKey === nextQueryKey
+                && nextPlan?.membership === hold.membership) {
+                publishPhase(nextQueryKey, 'ready');
+                return;
+            }
             const membershipChanged = previousPlan === null
                 || previousPlan.membership !== nextPlan?.membership;
             // The same query re-applied while its page is still in flight is not a new request:
@@ -560,12 +785,13 @@ export function createSessionListQueryHomeController(params: Readonly<{
             const requestAlreadyInFlight = inFlight !== null
                 && previousQueryKey === nextQueryKey
                 && state.requestedQueryKey === nextQueryKey
-                && !membershipChanged;
+                && !membershipChanged
+                && !readModeChanged;
             if (requestAlreadyInFlight) {
                 await inFlight;
                 return;
             }
-            if (queryChanged || membershipChanged) {
+            if (queryChanged || membershipChanged || readModeChanged) {
                 await startPage('replace');
             }
         },
@@ -578,19 +804,60 @@ export function createSessionListQueryHomeController(params: Readonly<{
             }
             return refresh();
         },
-        invalidate: (scope) => {
-            if (disposed || !input?.selected || !input.online) return Promise.resolve();
-            if (scope === 'structural' && canSessionListOrdinaryPageAnswerQuery(input.query)) return Promise.resolve();
-            if (inFlight) {
-                refreshQueued = true;
-                const currentRequest = inFlight;
-                // Coalesce onto the same completion contract as refresh: the
-                // queued replacement is installed synchronously from the
-                // current request's `finally`, so chain to it rather than
-                // reporting completion after only the stale request.
-                return currentRequest.then(() => inFlight ?? Promise.resolve());
+        invalidate: (scope, rowFacets) => {
+            if (disposed || !input) return Promise.resolve();
+            if (!input.selected || input.deferRead) {
+                if (scope !== 'recover') coveredCorpus = null;
+                return Promise.resolve();
             }
-            return startPage('replace');
+            // An unread page may hold a member a row write reorders into view, so only a
+            // fully read corpus narrows the re-read to the inputs the writes can move.
+            const fullyRead = !state.hasNext && !state.attentionHasNext;
+            if (scope === 'structural'
+                && !canRowWriteChangeSessionListMembership(input.query, fullyRead ? rowFacets : undefined)) return Promise.resolve();
+            // Row-decided selections are placed from the batch-read row instead (`place`).
+            if (scope === 'structural' && isSessionListQueryRowPlaceable(input.query)) return Promise.resolve();
+            if (!input.online) {
+                // The held corpus could not read this change: the reconnect re-reads it.
+                if (offlineHold && scope !== 'recover' && input.online === false) offlineHold.missed = true;
+                return Promise.resolve();
+            }
+            if (scope === 'recover') {
+                // A read already replacing the corpus (the online transition starts one) is the recovery.
+                if (inFlight) return inFlight;
+                if (state.phase === 'ready' && state.appliedQueryKey === state.requestedQueryKey) return Promise.resolve();
+            }
+            return refresh();
+        },
+        place: (rows, readSortKey) => {
+            // A held offline corpus still takes rows read over HTTP (presence recovery).
+            if (disposed || !input) return true;
+            if (!input.selected || input.deferRead) {
+                coveredCorpus = null;
+                return true;
+            }
+            if (!input.online && !(offlineHold && input.online === false)) return true;
+            const { query } = input;
+            if (!isSessionListQueryRowPlaceable(query)) return false;
+            // A row the facts cannot decide (a Space's manual branch) takes the Home's answer.
+            if (rows.some(({ facts }) => resolveSessionListQueryRowMembership(query, facts) === null)) {
+                if (!state.appliedQueryKey) return true;
+                // A held offline corpus re-reads on reconnect, as for any change it could not read.
+                if (!input.online) { if (offlineHold) offlineHold.missed = true; }
+                else void refresh();
+                return true;
+            }
+            if (placementsDuringRead) for (const { sessionId, facts } of rows) {
+                placementsDuringRead.delete(sessionId);
+                placementsDuringRead.set(sessionId, { facts, readSortKey });
+            }
+            if (!state.appliedQueryKey) return true;
+            if (input.selectSession && rows.some(row => input?.selectSession?.(row.sessionId, serverId) === null)) {
+                publish({ ...state, selectionUnavailable: true });
+            }
+            const addresses = placeRows(query, state.addresses, rows, readSortKey, state);
+            if (addresses !== state.addresses) publish({ ...state, addresses });
+            return true;
         },
         retire: (sessionIdRaw) => {
             const sessionId = String(sessionIdRaw ?? '').trim();
@@ -598,6 +865,11 @@ export function createSessionListQueryHomeController(params: Readonly<{
             const addresses = state.addresses.filter((address) => address.sessionId !== sessionId);
             if (addresses.length === state.addresses.length) return;
             publish({ ...state, addresses });
+        },
+        observeOrdinaryLastSuccessAt: (lastSuccessAt) => {
+            ordinaryLastSuccessAt = typeof lastSuccessAt === 'number' && Number.isFinite(lastSuccessAt)
+                ? lastSuccessAt : null;
+            publish(state);
         },
         loadNext: () => {
             if (inFlight) return inFlight;

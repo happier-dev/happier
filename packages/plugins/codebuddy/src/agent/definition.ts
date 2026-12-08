@@ -13,6 +13,7 @@ export const AGENT_DEFINITION = Object.freeze({
     connectedServices: null,
     resume: { vendorResume: 'supported' as const, vendorResumeIdField: 'codebuddySessionId' },
     sessionStorage: { direct: false, persisted: true },
+    nativeSandbox: { off: true as const },
     sessionCapabilities: {
       sessionListing: 'unsupported',
       sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
@@ -31,11 +32,11 @@ export const AGENT_DEFINITION = Object.freeze({
       nativeImageGeneration: 'unsupported',
     },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' },
+  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' } as const,
   sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,
-    supportsFreeform: false,
+    supportsFreeform: true,
     nonAcpApplyScope: 'next_prompt',
     acpApplyBehavior: 'set_model',
     acpModelConfigOptionId: 'model',

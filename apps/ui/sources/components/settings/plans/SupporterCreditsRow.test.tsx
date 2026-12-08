@@ -1,0 +1,69 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { renderScreen } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
+// The Home's HTTP and the Account credential are the boundary; the supporter profile Actions, the
+// account binding and the row stay real.
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { SupporterCreditsRow } = await import('./SupporterCreditsRow');
+
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+describe('SupporterCreditsRow', () => {
+    beforeEach(async () => { await homes.reset(); });
+    afterEach(() => standardCleanup());
+
+    it('lets a supporter appear in the credits and on the wall under a name they choose, and leave again', async () => {
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: 'https://supporter-home.test', accountId: 'supporter-account',
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        // The plan page is open on this signed-in Account.
+        const binding = await activateStorageAccountScope({ serverId, accountId: 'supporter-account' });
+        // The supporter's own record carries the name they chose.
+        let publicName: string | null = null;
+        homes.answer(serverId, '/v1/account/supporter', { select: () => ({ body: {
+            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName },
+        } }) });
+        const patches: unknown[] = [];
+        homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: (input) => {
+            patches.push(input);
+            return { body: { ok: true } };
+        } });
+
+        const screen = await renderScreen(<SupporterCreditsRow />);
+        await flush();
+        const toggle = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function');
+        await vi.waitFor(() => expect(toggle().props.disabled).toBe(false));
+        expect(toggle().props.value).toBe(false);
+        expect(screen.findAllByTestId('plan-supporter-credits-name')).toHaveLength(0);
+
+        await act(async () => { toggle().props.onValueChange(true); });
+        const input = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function');
+        await act(async () => { input().props.onChangeText('  Ada Lovelace  '); });
+        await act(async () => { input().props.onSubmitEditing(); });
+        // A name only: links on the wall are kept for company sponsorships, so any old one is cleared.
+        await vi.waitFor(() => expect(patches).toEqual([{ publicName: 'Ada Lovelace', publicLink: null }]));
+
+        await act(async () => { toggle().props.onValueChange(false); });
+        await vi.waitFor(() => expect(patches.at(-1)).toEqual({ publicName: null, publicLink: null }));
+        await screen.unmount();
+
+        // Someone already on the wall opens the row with their name in place.
+        publicName = 'Ada Lovelace';
+        const again = await renderScreen(<SupporterCreditsRow />);
+        await vi.waitFor(() => expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function').props.value).toBe(true));
+        expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
+        await again.unmount();
+        binding.dispose();
+    });
+});

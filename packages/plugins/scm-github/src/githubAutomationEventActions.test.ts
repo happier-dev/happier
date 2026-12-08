@@ -1,3 +1,5 @@
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
@@ -13,12 +15,16 @@ import {
   resetGithubRepositoryEventHistoryGap,
   setupGithubRepositoryEventSource,
   setupGithubPullRequestChecksSource,
+  setupGithubDeploymentReviewEventSource,
 } from './githubAutomationEventActions.js';
 import {
+  GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID,
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_PLUGIN_ID,
 } from './observations/githubProviderContracts.js';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
+import { PLUGIN_MANIFEST } from './manifest.js';
+import { parseGithubAutomationRepositoryEventSourceConfig } from './observations/githubAutomationEventObserver.js';
 
 const GITHUB_ACCOUNT = {
   service: {
@@ -26,6 +32,9 @@ const GITHUB_ACCOUNT = {
     localId: 'github-account',
   },
   accountId: 'account-github-primary',
+} as const;
+const TEAM_SELECTION = {
+  teamId: 'fixture-team', selection: { source: 'team_resource', resourceId: 'fixture-resource', deliveryMode: 'brokered' },
 } as const;
 
 function jsonResponse(value: unknown, status = 200) {
@@ -37,7 +46,7 @@ function jsonResponse(value: unknown, status = 200) {
 }
 
 function automationContext(params: Readonly<{
-  connectedAccounts: Readonly<{ materialize: ReturnType<typeof vi.fn> }>;
+  connectedAccounts: Readonly<{ materialize: ReturnType<typeof vi.fn>; getBinding?: ReturnType<typeof vi.fn> }>;
   http: Readonly<{ request: ReturnType<typeof vi.fn> }>;
   signal?: AbortSignal;
 }>): PluginInvocationContext {
@@ -53,12 +62,184 @@ function automationContext(params: Readonly<{
     // Boundary fixture intentionally supplies only the Action services exercised here.
     services: {
       connectedAccounts: params.connectedAccounts,
-      http: params.http,
+      http: createPluginHttpFixture({ request: params.http.request }),
     } as unknown as PluginInvocationContext['services'],
   };
 }
 
 describe('GitHub Automation Event source setup', () => {
+  it('admits exact Team and personal refs in the repository setup declaration', () => {
+    const action = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID);
+    if (!action?.inputSchema) throw new Error('GitHub repository setup has no input schema');
+    const validate = compilePluginJsonSchema(action.inputSchema);
+    expect(validate({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT })).toBe(true);
+    expect(validate({ repository: 'acme/widgets', credentialRef: TEAM_SELECTION })).toBe(true);
+    expect(validate({ repository: 'acme/widgets', credentialRef: { teamId: TEAM_SELECTION.teamId } })).toBe(false);
+  });
+
+  it('uses the admitted account for setup and retains the selected Team resource in the observer definition', async () => {
+    const connectedAccounts = {
+      getBinding: vi.fn(async () => ({ account: GITHUB_ACCOUNT })),
+      materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer test-fixture' } })),
+    };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const setup = await setupGithubRepositoryEventSource({ repository: 'acme/widgets', credentialRef: TEAM_SELECTION },
+      automationContext({ connectedAccounts, http }));
+    expect(parseGithubAutomationRepositoryEventSourceConfig(setup.sourceConfig)).toMatchObject({
+      credentialRef: TEAM_SELECTION, repository: { repositoryId: '77' },
+    });
+    expect(connectedAccounts.materialize).toHaveBeenCalledWith(GITHUB_CONNECTED_ACCOUNT_PURPOSE, expect.anything(),
+      expect.objectContaining({ expectedAccount: GITHUB_ACCOUNT }));
+  });
+
+  it('uses exactly the selected purpose binding when repository-only enrollment omits the account', async () => {
+    const connectedAccounts = { getBinding: vi.fn(async () => ({ account: GITHUB_ACCOUNT })),
+      materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected' } })) };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const result = await setupGithubRepositoryEventSource({ repository: 'acme/widgets' }, automationContext({ connectedAccounts, http }));
+    expect(result.sourceConfig).toMatchObject({ credentialRef: GITHUB_ACCOUNT, repository: { repositoryId: '77' } });
+    expect(connectedAccounts.getBinding).toHaveBeenCalledWith(GITHUB_CONNECTED_ACCOUNT_PURPOSE, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(connectedAccounts.materialize).toHaveBeenCalledWith(GITHUB_CONNECTED_ACCOUNT_PURPOSE, expect.anything(), expect.objectContaining({ expectedAccount: GITHUB_ACCOUNT }));
+  });
+  it('refuses repository-only enrollment without a selected account before acquisition', async () => {
+    const connectedAccounts = { getBinding: vi.fn(async () => null), materialize: vi.fn() };
+    const http = { request: vi.fn() };
+    await expect(setupGithubRepositoryEventSource({ repository: 'acme/widgets' }, automationContext({ connectedAccounts, http })))
+      .rejects.toMatchObject({ code: 'github_setup_credential_invalid' });
+    expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+  it('enrolls the selected Machine native login without fabricating an Account or execution recipe', async () => {
+    const service = { pluginId: GITHUB_PLUGIN_ID, localId: 'github-account' };
+    const materialize = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer native-login' } }));
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const base = automationContext({ connectedAccounts: { materialize }, http });
+    const context = { ...base, services: { ...base.services, connectedAccounts: { ...base.services.connectedAccounts, getBinding: async () => null },
+      actions: { ...base.services.actions, getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'native-machine', pluginId: GITHUB_PLUGIN_ID }) } } };
+    const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', nativeService: service }, context);
+    expect(result).toMatchObject({ observationOnly: { kind: 'observationOnly' }, webhookDelivery: 'automatic',
+      sourceConfig: { credentialRef: null, deploymentReview: { monitoringMachineId: 'native-machine' } } });
+    expect(materialize).toHaveBeenCalledWith(GITHUB_CONNECTED_ACCOUNT_PURPOSE, expect.anything(), expect.objectContaining({ nativeService: service }));
+  });
+  it('retains enrollment delivery preferences through the selected-Machine setup', async () => {
+    const connectedAccounts = { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected-account' } })) };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const base = automationContext({ connectedAccounts, http });
+    const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
+      getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID }),
+    } } };
+    const selection = { monitoringMachineId: 'selected-watcher', deliveryMode: 'polling', pollingIntervalMs: 150000 };
+    const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT,
+      deploymentReview: selection }, context);
+    expect(result.sourceConfig).toMatchObject({ deploymentReview: selection });
+    expect(http.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps deployment setup at the monitoring Machine and sends only the Team repository lookup to its child Action', async () => {
+    const connectedAccounts = { materialize: vi.fn(), getBinding: vi.fn() };
+    const http = { request: vi.fn() };
+    const base = automationContext({ connectedAccounts, http });
+    const execute = vi.fn(async () => ({ v: 1, sourceInstanceId: 'github:repository:77', sourceContractVersion: 1,
+      displayLabel: 'acme/widgets', sourceConfig: { v: 1, credentialRef: TEAM_SELECTION,
+        repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } } }));
+    const context = { ...base, services: { ...base.services, actions: { ...base.services.actions, execute,
+      getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'monitoring-machine', pluginId: GITHUB_PLUGIN_ID }),
+    } } };
+    const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: TEAM_SELECTION }, context);
+    expect(result.sourceConfig).toMatchObject({ credentialRef: TEAM_SELECTION, deploymentReview: { monitoringMachineId: 'monitoring-machine' } });
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID },
+      { repository: 'acme/widgets', credentialRef: TEAM_SELECTION }, expect.objectContaining({ signal: context.signal }));
+    expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+  it('derives deployment monitoring placement only from the current explicitly selected setup executor', async () => {
+    const connectedAccounts = { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected-account' } })) };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const base = automationContext({ connectedAccounts, http });
+    const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
+      getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID }),
+    } } };
+    const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context);
+    expect(result).toMatchObject({ sourceConfig: { credentialRef: GITHUB_ACCOUNT,
+      deploymentReview: { monitoringMachineId: 'selected-watcher' } } });
+    expect(http.request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, { serverIdentityId: 'home-1', machineId: 'retired-machine', pluginId: 'other.plugin' }])(
+    'refuses unavailable setup placement before account materialization: %j', async routing => {
+      const connectedAccounts = { materialize: vi.fn() };
+      const http = { request: vi.fn() };
+      const base = automationContext({ connectedAccounts, http });
+      const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
+        getCurrentExecutionRouting: async () => routing,
+      } } };
+      await expect(setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context))
+        .rejects.toMatchObject({ code: 'github_deployment_monitoring_placement_unavailable' });
+      expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+      expect(http.request).not.toHaveBeenCalled();
+    });
+
+  it('refuses an explicit monitoring Machine that differs from the selected setup executor', async () => {
+    const connectedAccounts = { materialize: vi.fn() };
+    const http = { request: vi.fn() };
+    const base = automationContext({ connectedAccounts, http });
+    const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
+      getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID }),
+    } } };
+    await expect(setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT,
+      deploymentReview: { monitoringMachineId: 'other-machine' } }, context))
+      .rejects.toMatchObject({ code: 'github_deployment_monitoring_placement_unavailable' });
+    expect(http.request).not.toHaveBeenCalled();
+    expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+  });
+
+  it('does not return enrollment facts when the selected watcher retires during repository resolution', async () => {
+    const connectedAccounts = { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected-account' } })) };
+    let current = true;
+    const http = { request: vi.fn(async () => {
+      current = false;
+      return jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } });
+    }) };
+    const base = automationContext({ connectedAccounts, http });
+    const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
+      getCurrentExecutionRouting: async () => current
+        ? { serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID } : null,
+    } } };
+    await expect(setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context))
+      .rejects.toMatchObject({ code: 'github_deployment_monitoring_placement_unavailable' });
+    expect(http.request).toHaveBeenCalledTimes(1);
+  });
+  it('retains explicit deployment monitoring placement through the existing source setup without starting observation', async () => {
+    const connectedAccounts = { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected-account' } })) };
+    const http = { request: vi.fn(async (_request: Readonly<{ url: string }>) => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    const result = await setupGithubRepositoryEventSource({
+      credentialRef: GITHUB_ACCOUNT,
+      repository: 'acme/widgets',
+      deploymentReview: { monitoringMachineId: 'machine-1' },
+    }, automationContext({ connectedAccounts, http }));
+    expect(PluginEventAutomationSetupResultV1Schema.parse(result)).toMatchObject({
+      sourceInstanceId: 'github:repository:77:deployment-review',
+      sourceConfig: { deploymentReview: { monitoringMachineId: 'machine-1' } },
+    });
+    // Enrollment preparation resolves only this repository. The definition
+    // writer acknowledges placement before the observer may read waiting runs.
+    expect(http.request).toHaveBeenCalledTimes(1);
+    expect(http.request.mock.calls[0]?.[0]).toMatchObject({ url: 'https://api.github.com/repos/acme/widgets' });
+  });
+
+  it.each([null, {}, { monitoringMachineId: '' }, { monitoringMachineId: 'machine-1', failover: true },
+    // Endpoint identity belongs to the canonical observation transport, not a second private input.
+    { monitoringMachineId: 'machine-1', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw' },
+  ])('rejects malformed deployment monitoring before materialization or HTTP: %j', async (deploymentReview) => {
+    const connectedAccounts = { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const,
+      headers: { Authorization: 'Bearer selected-account' } })) };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } })) };
+    await expect(setupGithubRepositoryEventSource({ credentialRef: GITHUB_ACCOUNT, repository: 'acme/widgets', deploymentReview },
+      automationContext({ connectedAccounts, http }))).rejects.toMatchObject({ code: 'github_setup_input_invalid' });
+    expect(connectedAccounts.materialize).not.toHaveBeenCalled();
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
   it.each(['repository', 'checks'] as const)('resolves the %s source through the exact selected account without returning materialized credentials', async (kind) => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({
@@ -312,7 +493,7 @@ describe('GitHub Automation Event source setup', () => {
 });
 
 describe('GitHub Automation Event history-gap reset', () => {
-  it('exhausts opaque source cursors beyond the former page ceiling without overriding the Action page size', async () => {
+  it('looks up one exact definition and confirms its revision around provider I/O and checkpoint CAS', async () => {
     const source = {
       automationId: 'automation-a',
       triggerId: 'trigger-a',
@@ -386,13 +567,29 @@ describe('GitHub Automation Event history-gap reset', () => {
           sourceSelectorId: `00000000-0000-4000-8000-${String(index + 2).padStart(12, '0')}`,
         }
     ));
+    const selector = {
+      automationId: source.automationId,
+      triggerId: source.triggerId,
+      triggerRevision: source.triggerRevision,
+      sourceSelectorId: source.sourceSelectorId,
+    };
     const sourceListInputs: unknown[] = [];
+    let catalogRevision = '7';
+    let hasSource = true;
     let sourcePageCalls = 0;
     const actions = {
       execute: vi.fn(async (actionId: string, actionInput: unknown) => {
         if (actionId === 'automation.event.sources.list') {
           sourceListInputs.push(actionInput);
-          const request = actionInput as Readonly<{ knownRevision?: string }>;
+          const request = actionInput as Readonly<{ knownRevision?: string; definition?: typeof selector }>;
+          if (request.definition !== undefined) {
+            const matches = hasSource && Object.keys(selector).every((key) => (
+              request.definition?.[key as keyof typeof selector] === selector[key as keyof typeof selector]
+            ));
+            return matches && request.knownRevision === catalogRevision
+              ? { kind: 'unchanged' as const, revision: catalogRevision }
+              : { kind: 'page' as const, revision: catalogRevision, definitions: matches ? [source] : [], nextCursor: null };
+          }
           return request.knownRevision === undefined
             ? {
               kind: 'page' as const,
@@ -406,6 +603,15 @@ describe('GitHub Automation Event history-gap reset', () => {
         throw new Error(`unexpected Action ${actionId}`);
       }),
     };
+    const withNext = (body: unknown, url: string) => ({ ...jsonResponse(body), headers: { link: `<${url}>; rel="next"` } });
+    const nextPage = 'https://api.github.com/repositories/77/events?per_page=100&page=2';
+    const httpRequest = vi.fn(async (request: { url: string }) => new URL(request.url).searchParams.has('page')
+      ? jsonResponse([])
+      : withNext([{
+        id: '100', created_at: '2026-11-13T22:00:00Z',
+        repo: { id: 77, name: 'acme/widgets' }, type: 'PullRequestEvent',
+        payload: { action: 'opened', number: 1, pull_request: { id: 1, number: 1, url: 'https://api.github.com/repos/acme/widgets/pulls/1', base: {}, head: {} } },
+      }], nextPage));
     const context = {
       plugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
       contribution: {
@@ -422,9 +628,7 @@ describe('GitHub Automation Event history-gap reset', () => {
             headers: { Authorization: 'Bearer exact-account-token' },
           })),
         },
-        http: {
-          request: vi.fn(async () => jsonResponse([])),
-        },
+        http: createPluginHttpFixture({ request: httpRequest }),
         storage: { account: { collection: vi.fn(() => collection) } },
       },
     } as unknown as PluginInvocationContext;
@@ -435,6 +639,10 @@ describe('GitHub Automation Event history-gap reset', () => {
       triggerRevision: source.triggerRevision,
       sourceSelectorId: source.sourceSelectorId,
     }, context)).resolves.toEqual({ kind: 'baselined' });
+    expect(httpRequest.mock.calls.map(([request]) => request.url)).toEqual([
+      'https://api.github.com/repos/acme/widgets/events?per_page=100',
+      nextPage,
+    ]);
 
     // The provider consumes the persisted source ref through ordinary exact
     // materialization. It never substitutes a listed account or a caller
@@ -449,15 +657,47 @@ describe('GitHub Automation Event history-gap reset', () => {
       { signal: context.signal, expectedAccount: GITHUB_ACCOUNT },
     );
 
+    const exactRead = { transport: { kind: 'checkpointedPull' }, definition: selector };
     expect(sourceListInputs).toEqual([
-      ...pages.map((_, index) => (
-        index === 0
-          ? { transport: { kind: 'checkpointedPull' } }
-          : { transport: { kind: 'checkpointedPull' }, cursor: `page-${index}` }
-      )),
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
+      exactRead,
+      { ...exactRead, knownRevision: '7' },
+      { ...exactRead, knownRevision: '7' },
     ]);
+    expect(collection.put).toHaveBeenCalledWith(expect.anything(), { expectedRevision: 1, signal: context.signal });
+
+    collection.put.mockClear();
+    httpRequest.mockClear().mockImplementationOnce(async () => {
+      catalogRevision = '8';
+      return jsonResponse([]);
+    });
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+    expect(collection.put).not.toHaveBeenCalled();
+
+    collection.put.mockRejectedValueOnce(new PluginError({ code: 'plugin_collection_conflict', message: 'Checklist changed' }));
+    httpRequest.mockResolvedValueOnce(jsonResponse([]));
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+
+    httpRequest.mockClear();
+    await expect(resetGithubRepositoryEventHistoryGap({ ...selector, triggerRevision: 2 }, context)).resolves.toEqual({ kind: 'stale' });
+    hasSource = false;
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+    expect(httpRequest).not.toHaveBeenCalled();
+    hasSource = true;
+
+    sourcePageCalls = 0;
+    httpRequest.mockClear().mockResolvedValueOnce(withNext([], 'https://api.github.com/repositories/78/events?per_page=100&page=2'));
+    await expect(resetGithubRepositoryEventHistoryGap({
+      automationId: source.automationId, triggerId: source.triggerId,
+      triggerRevision: source.triggerRevision, sourceSelectorId: source.sourceSelectorId,
+    }, context)).rejects.toMatchObject({ data: { failureCause: { phase: 'github.automation.baseline' } } });
+    expect(httpRequest).toHaveBeenCalledTimes(1);
+
+    sourcePageCalls = 0;
+    httpRequest.mockResolvedValueOnce(jsonResponse({ invalid: true }));
+    await expect(resetGithubRepositoryEventHistoryGap({
+      automationId: source.automationId, triggerId: source.triggerId,
+      triggerRevision: source.triggerRevision, sourceSelectorId: source.sourceSelectorId,
+    }, context)).rejects.toMatchObject({ data: { failureCause: { phase: 'github.automation.baseline', errorClass: 'Error' } } });
+
   });
 });

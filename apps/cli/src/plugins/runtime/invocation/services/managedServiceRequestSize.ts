@@ -6,20 +6,11 @@ import type { ManagedServiceErrorCode } from '@happier-dev/plugin-sdk/managed-se
 export const MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 export const MANAGED_SERVICE_REQUEST_SIZE_ERROR_CODE = 'plugin_managed_service_request_too_large' satisfies ManagedServiceErrorCode;
 
-export function failManagedServiceRequestSize(
-    resource: 'body_bytes' | 'header_count' | 'header_value' | 'header_bytes',
-    limit: number,
-    actual: number,
-): never {
+export function assertManagedServiceRequestBodySize(body: Uint8Array | undefined): void {
+    if (body === undefined || body.byteLength <= MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES) return;
     throw new PluginError({
         code: MANAGED_SERVICE_REQUEST_SIZE_ERROR_CODE,
-        message: `Managed-service request ${resource} exceeds carrier limit ${limit}`,
-        details: { resource, limit, actual },
+        message: `Managed-service request body_bytes exceeds carrier limit ${MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES}`,
+        details: { resource: 'body_bytes', limit: MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES, actual: body.byteLength },
     });
-}
-
-export function assertManagedServiceRequestBodySize(body: Uint8Array | undefined): void {
-    if (body !== undefined && body.byteLength > MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES) {
-        failManagedServiceRequestSize('body_bytes', MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES, body.byteLength);
-    }
 }

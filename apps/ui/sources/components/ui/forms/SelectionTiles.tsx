@@ -10,14 +10,14 @@ import {
     type HappierSelectionTileFooterRenderer,
     type HappierActionSelectionTilesProps,
 } from '@happier-dev/plugin-ui/presentation';
-import { HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { useListPresentation } from '@/components/ui/lists/listPresentation';
-import { projectPluginUiHostPalette, projectPluginUiTheme, readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PageFrameWidthsContext, useListPresentation } from '@/components/ui/lists/listPresentation';
+import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
+import { projectPluginUiHostPalette, projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensity';
 import { resolvePageRowDensityInput, resolvePageRowMetrics } from '@/components/ui/lists/pageRowMetrics';
@@ -47,6 +47,14 @@ export interface SelectionTile<T extends string> {
     mark?: React.ReactNode;
     disabled?: boolean;
     badge?: string;
+    /** Card tiles: a quiet fact about the option right now ("Showing now"), one quiet line under its description. */
+    status?: string;
+    /** Card tiles: a quiet word at the end of the title line, before the selection mark ("Last used"). */
+    note?: string;
+    /** Card tiles: `middle` keeps an address, path or id description on one line that gives up its middle. */
+    subtitleTruncation?: 'middle';
+    /** Card tiles: what the option's footer says, in words, for the tile's accessible name. */
+    footerLabel?: string;
     /**
      * A small rendering of what this option looks like (visual tiles or compact card rows). Pass the real component at
      * static props — not a drawn replica — so the preview cannot drift from the product.
@@ -56,6 +64,10 @@ export interface SelectionTile<T extends string> {
     previewEdge?: 'solid' | 'dashed';
     /** Overrides the `testIdPrefix:id` test id of this tile. */
     testID?: string;
+    /** Card tiles: take the whole row (the choice a group leads with); the others keep the grid beneath it. */
+    span?: 'row';
+    /** A tile that does something rather than being chosen: a button among the choices, never selected (shared owner). */
+    action?: () => void;
 }
 
 export type SelectionTileFooterRenderer<T extends string> = (params: Readonly<{
@@ -77,8 +89,11 @@ type SelectionTilesBaseProps<T extends string> = {
      * decision (theme mode).
      */
     tileSizing?: 'natural' | 'fill';
-    /** Visual `fill` only: the preview's width ÷ height (a picture or swatch picker's own proportions). */
+    /** Visual `fill`: the preview's width ÷ height (a picture or swatch picker's own proportions); a regular card
+     *  with `descriptionPlacement="below"` uses it for the preview it leads with. */
     previewAspectRatio?: number;
+    /** Compact card: the preview's width beside the text; its height follows `previewAspectRatio`. */
+    previewWidth?: number;
     /** Visual only: `hidden` drops the captions of previews that speak for themselves; tiles keep their names. */
     labels?: 'shown' | 'hidden';
     /** Visual only: lines a caption may take before it ellipsizes (default 2); the tile announces its whole name. */
@@ -86,16 +101,28 @@ type SelectionTilesBaseProps<T extends string> = {
     /** The group's accessible name (the setting it chooses). */
     accessibilityLabel?: string;
     testIdPrefix?: string;
+    /** Card variant: `outline` marks the chosen card by its ink outline alone (cards that picture their option). */
+    selectionMark?: 'check' | 'outline';
     density?: 'regular' | 'compact';
     minimumColumns?: number;
     maximumColumns?: number;
-    /** Card variant: the narrowest tile before the grid drops a column. */
+    /** Cards and visual `fill` tiles: the narrowest tile before the grid drops a column. */
     minimumTileWidth?: number;
     /** Card variant: description lines before it ellipsizes (default 4); the tile announces all of it. */
     subtitleLines?: number;
     /** Card variant: `sheet` draws the options as cells of the section sheet they sit on, not as separate tiles. */
     surface?: 'tiles' | 'sheet';
+    /** Card variant: `below` sets each description, and the footer, under the title row at the card's full width. */
+    descriptionPlacement?: 'beside' | 'below';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
+    /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
+    footerPlacement?: 'below' | 'trailing';
+    /** Visual only: a tile's own quiet operations (its "…"), over the preview's corner; `revealed` on hover or when chosen. */
+    renderOptionAccessory?: (params: Readonly<{ option: SelectionTile<T>; selected: boolean; revealed: boolean }>) => React.ReactNode;
+    /** Visual and card: `page` draws only the lines of tiles near the page's window (options that scale with the person's data). */
+    scroll?: 'page';
+    /** Card variant: the space between tiles by role; `tight` for phone option rows. */
+    tileGap?: 'regular' | 'tight';
 };
 
 type SingleSelectionTilesProps<T extends string> = SelectionTilesBaseProps<T> & {
@@ -151,14 +178,13 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
         divider: theme.colors.border.subtle,
     }), [theme]);
 
-    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, alignment }) => (
+    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode }) => (
         <Text style={[
             textStyle(styles, role, selected, compact),
-            alignment ? { textAlign: alignment } : null,
             // Tile text wraps at word boundaries and is never auto-hyphenated ("ac-count"); RNW's break-word
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
-        ]} numberOfLines={numberOfLines}>{text}</Text>
+        ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>
     ), [styles]);
 
     const options = props.options;
@@ -170,27 +196,33 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
         const option = props.options.find((candidate) => candidate.id === params.option.id);
         return option && footer ? footer({ ...params, option }) : null;
     }, [props.options, footer]);
+    const accessory = props.variant === 'action' ? undefined : props.renderOptionAccessory;
+    const renderOptionAccessory = React.useCallback((params: Readonly<{ option: { id: T }; selected: boolean; revealed: boolean }>) => {
+        const option = props.options.find((candidate) => candidate.id === params.option.id);
+        return option && accessory ? accessory({ ...params, option }) : null;
+    }, [props.options, accessory]);
 
     const listPresentation = useListPresentation();
     const pageTheme = React.useMemo(() => props.variant === 'action' ? projectPluginUiTheme(theme) : undefined, [props.variant, theme]);
     const pageColors = React.useMemo(() => props.variant === 'action' ? projectPluginUiHostPalette(theme) : undefined, [props.variant, theme]);
     if (props.variant === 'action') {
         return <AppActionSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph}
-            renderOptionFooter={footer ? renderOptionFooter : undefined} listPresentation={listPresentation} theme={pageTheme} pageColors={pageColors} />;
+                renderOptionFooter={footer ? renderOptionFooter : undefined} listPresentation={listPresentation} theme={pageTheme} pageColors={pageColors} />;
     }
-    return <HappierSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph} renderOptionFooter={footer ? renderOptionFooter : undefined} />;
+    return <HappierSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph} renderOptionFooter={footer ? renderOptionFooter : undefined}
+        renderMaterialSurface={renderThemeMaterialSurface}
+        renderOptionAccessory={accessory ? renderOptionAccessory : undefined} />;
 }
 
 /** Bind app-owned preferences to the shared action owner without another layout decision. */
 function AppActionSelectionTiles<T extends string>(props: HappierActionSelectionTilesProps<T, IconName>) {
+    const columnWidthPx = React.useContext(PageFrameWidthsContext)?.column;
     const uiFontScale = useLocalSetting('uiFontScale');
     const density = useItemDensityInputs();
     const pageDensity = resolvePageRowDensityInput({ preferred: density.preferred, requested: density.resolved, requestedExplicitly: density.requested });
     const pageRowMetrics = resolvePageRowMetrics({ ...pageDensity });
     return (
-        <HappierUiTypographyProvider typography={readPluginUiHostTypography()}>
-            <HappierSelectionTiles {...props} pageRowMetrics={pageRowMetrics} textScale={Platform.OS === 'web' ? 1 : uiFontScale} />
-        </HappierUiTypographyProvider>
+        <HappierSelectionTiles {...props} {...(columnWidthPx === undefined ? {} : { columnWidthPx })} pageRowMetrics={pageRowMetrics} textScale={Platform.OS === 'web' ? 1 : uiFontScale} />
     );
 }
 
@@ -240,7 +272,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...tileVariant('visualSublabel'),
         textAlign: 'center',
         color: theme.colors.text.tertiary,
-        marginTop: -4,
     },
     title: {
         ...tileVariant('cardTitle'),
@@ -255,7 +286,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     subtitleCompact: {
         ...tileVariant('cardSubtitle', { compact: true }),
-        marginTop: theme.space.s2,
     },
     badgeText: {
         ...tileVariant('badge'),

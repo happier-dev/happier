@@ -1,6 +1,10 @@
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import * as React from 'react';
+import { useEmbeddedBrowserKeyboard, normalizeKeyboardEvent, readKeyboardContextFromEventTarget } from '@/keyboard';
+import { parseBrowserGuestKeyboardEvent } from '@/sync/domains/browser/adapters/guestKeyboard';
 import { createPortal } from 'react-dom';
 import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { ARTIFACT_HTML_SHELL_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 
 import { browserFrameStyles } from '../styles';
@@ -8,7 +12,7 @@ import { BrowserFrameUnavailable } from '../BrowserFrameUnavailable';
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
-    BrowserEndedPreviewRecovery,
+    BrowserFrameRecovery,
     BrowserFrameMessageReceipt,
     BrowserFrameNavigationCommand,
     BrowserFrameNavigationState,
@@ -28,10 +32,11 @@ import {
     COOPERATIVE_COLLECTOR_STATE_QUERY, buildCooperativeCollectorNavigationUrl, buildCooperativeNavigationCommandMessage,
     cooperativeCollectorIdentity, isCooperativeCollectorMessage, parseCooperativeCollectorConfig, parseCooperativeNavigationState,
     isCooperativeNavigationBindRequest, buildCooperativeNavigationBindMessage,
+    buildCooperativeKeyboardConfiguration, parseCooperativeKeyboardEvent,
     type CooperativeNavigationCommand,
 } from '@happier-dev/peer-mediation/browser/collector/cooperative';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
-import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
+import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
 
 const iframeStyle: React.CSSProperties = {
     border: 0,
@@ -39,6 +44,19 @@ const iframeStyle: React.CSSProperties = {
     height: '100%',
     width: '100%',
 };
+/**
+ * A hosted document declares `color-scheme: light dark` (`buildArtifactHtmlDocumentV1`), so its scheme is the
+ * viewer's. Its frame (and the navigation shell between) declares the same, so the two always agree and the
+ * browser keeps the page transparent over its card instead of painting an opaque canvas behind it.
+ */
+const hostedDocumentIframeStyle: React.CSSProperties = { ...iframeStyle, colorScheme: 'light dark' };
+/**
+ * A web page's frame carries the app's scheme, as a browser tab carries the browser's: a page that supports it
+ * draws dark, and a page without a scheme (most local previews) gets its own opaque white canvas instead of
+ * showing black text through to the dark card behind it.
+ */
+const pageIframeStyleLight: React.CSSProperties = { ...iframeStyle, colorScheme: 'light' };
+const pageIframeStyleDark: React.CSSProperties = { ...iframeStyle, colorScheme: 'dark' };
 
 function normalizePostMessageOrigin(origin: string | undefined): string | null {
     if (!origin) {
@@ -102,7 +120,7 @@ type WebIframeEngineProps = Readonly<{
     /** Reported only by a relay preview, whose documents carry the navigation reporter. */
     onNavigationStateChange?: (navigationState: BrowserFrameNavigationState) => void;
     onPreviewRefused?: (reasonCode: BrowserPreviewRefusalReasonCode) => void;
-    endedPreview?: BrowserEndedPreviewRecovery;
+    recovery?: BrowserFrameRecovery;
     revokeOnUnexpectedNavigation?: boolean;
     onUnexpectedNavigation?: () => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
@@ -114,7 +132,7 @@ type WebIframeEngineProps = Readonly<{
 // opaque guest's srcdoc, never executed in the shell. Its frame-src policy
 // prevents the opaque guest's own navigation before a request can leave; a
 // policy inside the guest or an iframe csp attribute cannot do that.
-const navigationShellDocument = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_SHELL_CSP_V1.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"><style>html,body,body>div{height:100%;margin:0;overflow:hidden}</style></head><body></body></html>`;
+const navigationShellDocument = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_SHELL_CSP_V1.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"><meta name="color-scheme" content="light dark"><style>html,body,body>div{height:100%;margin:0;overflow:hidden}</style></head><body></body></html>`;
 
 export function WebIframeEngine(props: WebIframeEngineProps): React.ReactElement {
     return props.html !== undefined && props.revokeOnUnexpectedNavigation
@@ -126,7 +144,7 @@ function NavigationContainedIframe(props: WebIframeEngineProps): React.ReactElem
     const [shellDocument, setShellDocument] = React.useState<Document | null>(null);
     return <View testID={`${props.testID}-shell-container`} style={browserFrameStyles.root}>
         <iframe title={props.title} data-testid={`${props.testID}-navigation-shell`}
-            srcDoc={navigationShellDocument} referrerPolicy="no-referrer" style={iframeStyle}
+            srcDoc={navigationShellDocument} referrerPolicy="no-referrer" style={hostedDocumentIframeStyle}
             onError={props.onError}
             onLoad={event => setShellDocument(event.currentTarget.contentDocument)} />
         {shellDocument?.body ? createPortal(<WebIframeGuest {...props} />, shellDocument.body) : null}
@@ -134,7 +152,11 @@ function NavigationContainedIframe(props: WebIframeEngineProps): React.ReactElem
 }
 
 function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
+    const { theme } = useUnistyles();
     const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
+    const guestKeyboard = useEmbeddedBrowserKeyboard();
+    const guestKeyboardRef = React.useRef(guestKeyboard);
+    guestKeyboardRef.current = guestKeyboard;
     // The host derives the reload key from its latest effect only, so the command after a Reload (Stop, Back)
     // arrives without it. The frame keeps the key of its last reload: dropping it would remount the frame
     // and load the opening page instead of the one the preview is on.
@@ -144,7 +166,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const hasLoadedCurrentNavigationRef = React.useRef(false);
     const [loadedDocumentRevision, setLoadedDocumentRevision] = React.useState(0);
     const [cooperativeReadyUrl, setCooperativeReadyUrl] = React.useState<string | null>(null);
-    const [previewRefusal, setPreviewRefusal] = React.useState<BrowserPreviewRefusalReasonCode | null>(null);
+    const [previewRefusal, setPreviewRefusal] = React.useState<BrowserPreviewRefusal | null>(null);
     const onPreviewRefusedRef = React.useRef(props.onPreviewRefused);
     onPreviewRefusedRef.current = props.onPreviewRefused;
     const cooperativeDocumentRetiredRef = React.useRef(false);
@@ -213,7 +235,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         const sourceOrigin = normalizePostMessageOrigin(diagnostics?.sourceOrigin);
         const parentOrigin = normalizePostMessageOrigin(diagnostics?.webPostMessageTargetOrigin);
         const sandbox = props.sandbox.split(/\s+/);
-        if (!navigationUrl || !diagnostics || props.automation?.adapterKind !== 'localPreview'
+        if (!navigationUrl || !diagnostics || props.localPreview !== true
             || !sourceOrigin || !parentOrigin || sourceOrigin === parentOrigin
             || !sandbox.includes('allow-scripts') || !sandbox.includes('allow-same-origin')) return null;
         try {
@@ -230,7 +252,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (!config) return null;
             return { url: buildCooperativeCollectorNavigationUrl(url.href, config), config, sourceOrigin };
         } catch { return null; }
-    }, [navigationUrl, props.sandbox, props.automation?.adapterKind, collectorScript, props.diagnostics?.sourceOrigin]);
+    }, [navigationUrl, props.sandbox, props.localPreview, collectorScript, props.diagnostics?.sourceOrigin]);
 
     const previewProbeUrl = React.useMemo(() => {
         const href = cooperativeNavigation?.url ?? (props.localPreview ? navigationUrl : undefined);
@@ -254,6 +276,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         cooperativeDocumentRetiredRef.current = false;
         setCooperativeReadyUrl(null);
         setPreviewRefusal(null);
+        diagnosticsRef.current?.onAvailability?.({ status: 'pending' });
     }, [navigationKey, navigationUrl, props.html, cooperativeNavigation?.url, reloadCommandId]);
 
     React.useLayoutEffect(() => {
@@ -268,6 +291,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             } else if (isCooperativeCollectorMessage(message, 'browser.collector.retire', cooperativeNavigation.config)) {
                 cooperativeDocumentRetiredRef.current = true;
                 setCooperativeReadyUrl(null);
+                diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
             }
         };
         window.addEventListener('message', listener);
@@ -285,8 +309,11 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             try { message = JSON.parse(event.data); } catch { return; }
             if (isCooperativeNavigationBindRequest(message)) {
                 iframeRef.current.contentWindow.postMessage(buildCooperativeNavigationBindMessage(cooperativeNavigation.config), cooperativeNavigation.sourceOrigin);
+                iframeRef.current.contentWindow.postMessage(buildCooperativeKeyboardConfiguration(cooperativeNavigation.config, guestKeyboardRef.current.signatures), cooperativeNavigation.sourceOrigin);
                 return;
             }
+            const keyboardEvent = parseBrowserGuestKeyboardEvent(parseCooperativeKeyboardEvent(message, cooperativeNavigation.config));
+            if (keyboardEvent) { guestKeyboardRef.current.dispatch(keyboardEvent); return; }
             const state = parseCooperativeNavigationState(message, cooperativeNavigation.config);
             if (!state || normalizePostMessageOrigin(state.url) !== cooperativeNavigation.sourceOrigin) return;
             frameUrlRef.current = state.url;
@@ -297,6 +324,29 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         window.addEventListener('message', listener);
         return () => window.removeEventListener('message', listener);
     }, [cooperativeNavigation]);
+
+    React.useEffect(() => {
+        const target = iframeRef.current?.contentWindow;
+        if (!target || !hasLoadedCurrentNavigationRef.current) return;
+        if (cooperativeNavigation) {
+            target.postMessage(buildCooperativeKeyboardConfiguration(cooperativeNavigation.config, guestKeyboard.signatures), cooperativeNavigation.sourceOrigin);
+            return () => target.postMessage(buildCooperativeKeyboardConfiguration(cooperativeNavigation.config, []), cooperativeNavigation.sourceOrigin);
+        }
+        let guestDocument: Document;
+        try { guestDocument = target.document; } catch { return; }
+        const listener = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.isComposing) return;
+            const normalized = normalizeKeyboardEvent(event);
+            if (!guestKeyboardRef.current.dispatch({ key: normalized.key, code: normalized.code, repeat: normalized.repeat,
+                isEditableTarget: readKeyboardContextFromEventTarget(event.target).isEditableTarget,
+                modifiers: { shift: normalized.shiftKey, ctrl: normalized.ctrlKey, meta: normalized.metaKey, alt: normalized.altKey } })) return;
+            window.focus();
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        };
+        guestDocument.addEventListener('keydown', listener, true);
+        return () => guestDocument.removeEventListener('keydown', listener, true);
+    }, [cooperativeNavigation, guestKeyboard.signatures, loadedDocumentRevision]);
 
     React.useLayoutEffect(() => {
         frameUrlRef.current = null;
@@ -310,15 +360,18 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         // With script-src 'none' the guest cannot report its own refusal. The same authorized
         // proxy returns its CSP decision or typed transport refusal without exposing page content.
         const rejectUnavailable = () => {
-            if (!controller.signal.aborted) automationRef.current?.onRegistrationRejected?.('runtime_unavailable');
+            if (!controller.signal.aborted) {
+                automationRef.current?.onRegistrationRejected?.('runtime_unavailable');
+                diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
+            }
         };
-        void fetch(url.href, { credentials: 'include', signal: controller.signal }).then(async (response) => {
+        void fetchWithCredentialRedirectRefusal(url.href, { credentials: 'include', signal: controller.signal }).then(async (response) => {
             if (new URL(response.url).origin !== url.origin) { rejectUnavailable(); return; }
             const result: unknown = await response.json();
             const refusal = resolveBrowserPreviewRefusal(response.status, result);
             if (!controller.signal.aborted && refusal) {
                 setPreviewRefusal(refusal);
-                onPreviewRefusedRef.current?.(refusal);
+                onPreviewRefusedRef.current?.(refusal.reasonCode);
                 rejectUnavailable();
                 return;
             }
@@ -326,6 +379,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (!controller.signal.aborted && result && typeof result === 'object' && 'state' in result
                 && result.state === 'collector_blocked_by_csp') {
                 automationRef.current?.onRegistrationRejected?.('collector_blocked_by_csp');
+                diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_blocked_by_csp' });
             } else if (!controller.signal.aborted && result && typeof result === 'object' && 'state' in result
                 && result.state === 'runtime_unavailable') {
                 rejectUnavailable();
@@ -343,6 +397,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
 
         if (!webPostMessageTargetOrigin) {
             diagnostics.onRejectedMessage?.('unsupported_web_post_message');
+            diagnostics.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
             return;
         }
 
@@ -371,7 +426,8 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                     if (isCooperativeCollectorMessage(message, 'browser.collector.ready', cooperativeNavigation.config)
                         || isCooperativeCollectorMessage(message, 'browser.collector.retire', cooperativeNavigation.config)
                         || isCooperativeNavigationBindRequest(message)
-                        || parseCooperativeNavigationState(message, cooperativeNavigation.config)) return;
+                        || parseCooperativeNavigationState(message, cooperativeNavigation.config)
+                        || parseCooperativeKeyboardEvent(message, cooperativeNavigation.config)) return;
                 } catch { /* The diagnostics parser reports malformed messages below. */ }
             }
 
@@ -427,6 +483,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         const automation = automationRef.current;
         if (!diagnostics || !collectorScript) {
             automation?.onRegistrationRejected?.('runtime_unavailable');
+            diagnostics?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
             return;
         }
         const sourceOrigin = normalizePostMessageOrigin(diagnostics.sourceOrigin);
@@ -436,6 +493,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         const sandboxTokens = props.sandbox.split(/\s+/);
         if (!sourceOrigin || !targetWindow || !sandboxTokens.includes('allow-scripts') || !sandboxTokens.includes('allow-same-origin')) {
             automation?.onRegistrationRejected?.('cross_origin_frame_unavailable');
+            diagnostics.onAvailability?.({ status: 'unavailable', reasonCode: 'cross_origin_frame_unavailable' });
             return;
         }
         let targetDocument: Document | undefined;
@@ -446,6 +504,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             previousRuntime = Reflect.get(targetWindow, '__happierBrowserRuntime');
         } catch {
             automation?.onRegistrationRejected?.('cross_origin_frame_unavailable');
+            diagnostics.onAvailability?.({ status: 'unavailable', reasonCode: 'cross_origin_frame_unavailable' });
             return;
         }
         let runtime: unknown;
@@ -461,6 +520,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             runtime = Reflect.get(targetWindow, '__happierBrowserRuntime');
         } catch {
             automation?.onRegistrationRejected?.('runtime_unavailable');
+            diagnostics.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
             return;
         }
         if (!cooperative && (!runtime || runtime === previousRuntime || typeof runtime !== 'object'
@@ -472,8 +532,10 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             || !('automation' in runtime.modules) || !runtime.modules.automation || typeof runtime.modules.automation !== 'object'
             || !('execute' in runtime.modules.automation) || typeof runtime.modules.automation.execute !== 'function')) {
             automation?.onRegistrationRejected?.('runtime_unavailable');
+            diagnostics.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
             return;
         }
+        diagnostics.onAvailability?.({ status: 'available' });
         const teardownRuntime = runtime && typeof runtime === 'object' && 'teardown' in runtime && typeof runtime.teardown === 'function' ? runtime.teardown : null;
         const retireRuntime = () => {
             try {
@@ -502,6 +564,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         ].join(':');
         const owner = createWebIframeAutomationOwner({
             ownerId,
+            hostFrame: iframeRef.current ?? undefined,
             browserSessionId: automation.browserSessionId,
             viewId: automation.viewId,
             navigationGeneration: automation.navigationGeneration,
@@ -805,6 +868,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         if (cooperativeNavigation && hasLoadedCurrentNavigationRef.current) {
             cooperativeDocumentRetiredRef.current = true;
             setCooperativeReadyUrl(null);
+            diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
         }
         if (props.revokeOnUnexpectedNavigation && hasLoadedCurrentNavigationRef.current) {
             bridgeDocumentRetiredRef.current = true;
@@ -817,8 +881,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     }, [props.onLoad, props.onUnexpectedNavigation, props.revokeOnUnexpectedNavigation, cooperativeNavigation]);
 
     if (previewRefusal) {
-        return <BrowserFrameUnavailable testID={props.testID} reasonCode={previewRefusal}
-            {...(previewRefusal === 'preview_ended' && props.endedPreview ? { endedPreview: props.endedPreview } : {})} />;
+        return <BrowserFrameUnavailable testID={props.testID} reasonCode={previewRefusal.reasonCode} port={previewRefusal.port} recovery={props.recovery} />;
     }
 
     return (
@@ -834,7 +897,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 ...(props.csp ? { csp: props.csp } : {}),
                 sandbox: props.sandbox,
                 ...(props.html === undefined ? { src: cooperativeNavigation?.url ?? navigationUrl } : { srcDoc: props.html }),
-                style: iframeStyle,
+                style: props.html === undefined ? (theme.dark ? pageIframeStyleDark : pageIframeStyleLight) : hostedDocumentIframeStyle,
                 title: props.title,
             })}
         </View>

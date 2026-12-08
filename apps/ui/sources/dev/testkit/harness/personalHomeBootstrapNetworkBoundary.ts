@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { createKeyChallengeV2SigningInput, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { ServerCredentialLookupOptions } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -8,7 +8,7 @@ import { installBrowserRuntimeForTests } from './browserRuntimeHarness';
 
 type FeatureProbe = Readonly<{
     status: 'ready';
-    serverIdentityId: string;
+    serverIdentityId: string | null;
     features: Readonly<{
         capabilities: Readonly<{
             auth: Readonly<{ signup: Readonly<{ methods: readonly Readonly<{ id: string; enabled: boolean }>[] }> }>;
@@ -35,7 +35,8 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
     seedWriteFails?: () => boolean;
     seedReadbackFails?: () => boolean;
 }>) {
-    const browser = await installBrowserRuntimeForTests({ url: 'https://personal-home-bootstrap.test/' });
+    // Model the desktop webview's local origin so HTTPS mixed-content rules do not reject the loopback Home.
+    const browser = await installBrowserRuntimeForTests({ url: 'http://tauri.localhost/' });
     const secureStorage = new Map<string, string>();
     const nativeBridge = {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -99,7 +100,7 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
                 capabilities: {
                     ...base.capabilities,
                     ...probe.features.capabilities,
-                    serverIdentity: { serverIdentityId: probe.serverIdentityId },
+                    serverIdentity: probe.serverIdentityId ? { serverIdentityId: probe.serverIdentityId } : undefined,
                     auth: {
                         ...base.capabilities.auth,
                         ...probe.features.capabilities.auth,
@@ -120,10 +121,14 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
         if (path === '/v1/auth') {
             const body = KeyChallengeV2AuthRequestSchema.parse(JSON.parse(String(init?.body)));
             const { default: sodium } = await import('@/encryption/libsodium.lib');
-            const signingInput = createKeyChallengeV2SigningInput({
+            const signingInput = createKeyChallengeProofSigningInputV3({
+                proofSuite: body.proofSuite, purpose: 'account', credentialKind: body.credentialKind ?? 'account',
+                locator: decodeBase64(body.publicKey),
+                challenge: {
                 ...challenge,
                 ...(body.expectedAccountId ? { expectedAccountId: body.expectedAccountId } : {}),
                 ...(body.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
+                },
             });
             if (body.challengeId !== challenge.challengeId || !sodium.crypto_sign_verify_detached(
                 decodeBase64(body.signature), signingInput, decodeBase64(body.publicKey),
@@ -156,7 +161,7 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
             const result = await options.authPing({ endpoint: options.serverUrl, token: authorization?.replace(/^Bearer /u, '') ?? '' });
             return Response.json({}, { status: result.status === 'ready' ? 200 : 401 });
         }
-        if (path === '/v1/account/encryption') return Response.json({ encryptionMode: 'plain' });
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
         return await options.request?.({ endpointUrl: options.serverUrl, serverId: options.serverIdentityId, path, authorization })
             ?? new Response(null, { status: 404 });

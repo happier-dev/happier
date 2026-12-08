@@ -43,6 +43,88 @@ the same Actions. Consult the generated [host Action catalog](/plugins/api/host-
 for current argument schemas and approval requirements. CLI and Agent callers
 ask by default; browsing does not grant installation or token disclosure.
 
+## App templates in development
+
+The built-in Dokploy source lists its published catalog and reads only the
+selected app's Compose and TOML files. Review includes the Compose document and
+any public supporting files. Contained relative binds keep their native Compose
+behavior, including writable directories; host mounts remain visible for review.
+Happier preserves vendor file paths and contents. An upstream template's file,
+directory or unused environment mismatch is not silently repaired.
+
+In unreleased 0.3 source, routed app-template Domains can declare an HTTP health
+path and exact expected status. A supported Compose HTTP status assertion can
+supply them. A template without these operands still installs through ordinary
+reviewed approval; health remains **Not checked**. Happier does not substitute
+`/` and HTTP 200, run an invented probe, or exempt an unprobed route from
+authentication. Supplied health declarations must be valid.
+
+Installing a template with a required Domain creates its Environment, runs the
+reviewed deployment, then adds the Domain. If deployment is refused or fails,
+the Environment remains and no Domain is added. Retry uses that retained
+Environment for a new deploy attempt before adding the Domain.
+
+## Coder server and Docker workspaces in development
+
+The unreleased 0.3 Machine recipes include **Coder** for Debian/Ubuntu Linux
+with systemd. It installs Coder 2.39.0 through the official installer. Install
+**Docker Engine** first if this server will provision Docker workspaces. Supply
+your credential-free external HTTPS URL; the recipe listens on
+`127.0.0.1:3000`. Configure your HTTPS reverse proxy before connecting clients
+or workspace agents. Coder uses its built-in PostgreSQL database for this
+starter installation; preserve the service user's data directory.
+
+For a container deployment, choose **Coder** from the Store's app templates.
+It includes PostgreSQL 17 with a generated database password managed by the
+ordinary deployment secret owner, a persistent database volume, and a required
+HTTP Domain. Set **Docker socket group ID** to the numeric group owning
+`/var/run/docker.sock` on the Linux Machine (`stat -c %g /var/run/docker.sock`).
+The reviewed Docker socket mount lets Coder provision sibling containers on
+that host. Complete Coder's first-user setup privately in its web UI; neither
+recipe creates or prints an administrator password.
+
+The **Coder Docker workspaces** project starter uses Coder's official repository.
+Its build instructions select the `v2.39.0` Docker example under
+`examples/templates/docker`. Import that directory as a template in Coder,
+including its `build` directory. The example keeps the workspace home in a
+Docker volume across Stop and Start. Workspace agents must reach your external
+Coder URL; a loopback-only URL cannot serve containers on the Docker network.
+Do not put Happier enrollment keys or your Coder account token in Terraform,
+images, startup scripts, or template parameters.
+
+After first-user setup, follow the [Coder connected-account and workspace
+flow](/apps/control-panel#coder-workspaces-unreleased-development). Use the deployment
+URL and your personal Coder token in the existing Connected Account form.
+The installer does not sign in the controller or create a Happier Machine.
+
+Removal of the Machine recipe stops and disables Coder while retaining its
+binary, database, workspaces and configuration. Delete workspaces in Coder
+before deliberately removing their volumes. For a failed install, inspect the
+Machine setup result and retry after correcting the reported prerequisite or
+network failure. Back up PostgreSQL before an upgrade; Coder does not support
+rolling its database back by installing an older binary.
+
+The vendor basis is Coder's [Docker installation guide](https://coder.com/docs/install/server/docker),
+[official v2.39.0 installer](https://github.com/coder/coder/blob/v2.39.0/install.sh),
+[Docker template](https://github.com/coder/coder/tree/v2.39.0/examples/templates/docker),
+and [upgrade guidance](https://coder.com/docs/install/operate/upgrade/), checked
+on November 13, 2026. This development entry does not establish release certification.
+
+## Browser extensions in development
+
+The development `browserExtension` catalog kind supplies Chrome Web Store IDs
+to the managed Chromium browser. Packages and enablement belong to a persistent
+profile on the selected Machine. Load-unpacked uses a directory on that Machine.
+Installing, updating, enabling or removing an extension needs Machine Manage
+access. Package changes apply when the browser restarts; an active profile asks
+for confirmation first.
+
+Extension updates use the existing Store update check and review flow. An update
+that adds permissions needs another permission review. Action popups and options
+pages run as managed browser views. Native webviews use the “available in the
+managed browser” presentation state. The Store screens for these contracts are
+still being integrated and reviewed in 0.3 development source.
+
 ## Private sources
 
 Create a private Saved Secret, then select it when adding a source:
@@ -78,6 +160,33 @@ An explicit refresh retries the current request. Last-known items are not a
 substitute for current source authority: disabling/removing a source or retiring
 its supplier withdraws its old results. If a skill write succeeded but a later
 reach step failed, repair that step rather than install another copy.
+
+In 0.3 development source, `registries.updates.check` returns each failed
+check's source ID and, when available, its source title alongside the existing
+reason. Plugin authors can present those facts from the typed Action result:
+
+```ts
+import type { RegistriesActionResultById } from '@happier-dev/plugin-sdk/actions';
+
+function failedSources(check: RegistriesActionResultById['registries.updates.check']) {
+  return check.results.flatMap(item => item.upstream.state === 'unchecked'
+    ? [{ source: item.sourceTitle ?? item.sourceId, reason: item.upstream.reason }]
+    : []);
+}
+```
+
+Older results may omit the source labels; their reason remains usable. These
+labels do not grant permission to read or install from a source. Store Updates
+uses reported App, Skill, MCP server, Agent, browser extension and Plugin
+observations in 0.3 development source. App checks review the installed
+Environment's template; Plugin observations retain their Machine placement.
+Plugin updates keep their existing installation and access review. Applied Machine
+recipes have no separate upstream-update observation; their provider Plugin
+uses the Plugin update flow.
+
+### Chrome Web Store (development)
+
+The built-in Chrome Web Store source uses the store’s unofficial search and detail endpoints. Browse shows featured extensions, the Google collection and the Extensions category. These endpoints are not an official Google API and can become unavailable when the store changes. The source then shows the registry’s unavailable state; paste-link or extension-ID installation remains available. Download, CRX3 verification, update checks and permission review use the managed browser extension flow.
 
 ## Related
 

@@ -1,7 +1,8 @@
 import type { AccountSettings } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isUsageQuotaNotificationEnabled, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
-import { deriveProviderAccountUsagePace, hasProviderAccountUsageWitnessedReset, resolveProviderAccountUsagePaceWindow } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { deriveProviderAccountUsagePace, hasProviderAccountUsageWitnessedReset,
+  providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { ConnectedServiceUsageNotificationV1Schema, type ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 
@@ -11,7 +12,7 @@ import type { AutomaticQuotaResetConsumedEvent, ConnectedServiceQuotaLifecycleTr
 import { resolveConnectedServiceNotificationDisplayName } from './connectedServiceNotificationLabels';
 
 type NotificationDeliveryContext = Pick<Parameters<typeof dispatchActivityNotificationAsync>[0],
-  'notificationChannelCatalog' | 'savedSecretMaterializer' | 'isCurrent' | 'pluginNotifications' | 'usageNoticeArtifactStore'>;
+  'notificationChannelCatalog' | 'savedSecretMaterializer' | 'operationContext' | 'secretSources' | 'isCurrent' | 'pluginNotifications' | 'usageNoticeArtifactStore' | 'signal'>;
 
 /** Live accepted B observations supply both sides; absent history is hydration, never a crossing. */
 function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTransition & Readonly<{ preferences: UsageQuotaNotificationsV1 }>, nowMs: number): ConnectedServiceUsageNotificationV1[] {
@@ -21,15 +22,13 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
     || !isConnectedServiceQuotaObservationFresh({ observedAtMs: snapshot.observedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs })) return [];
   const events: ConnectedServiceUsageNotificationV1[] = [];
   for (const meter of snapshot.meters) {
-    const next = deriveProviderAccountUsagePace({ snapshot, meterId: meter.meterId, nowMs });
     const prior = deriveProviderAccountUsagePace({ snapshot: previous, meterId: meter.meterId, nowMs: previous.observedAtMs });
     const nextWindow = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId);
     const priorWindow = resolveProviderAccountUsagePaceWindow(previous, meter.meterId);
     if (!nextWindow || !priorWindow) continue;
-    const sameWindow = nextWindow.resetAtMs === priorWindow.resetAtMs && nextWindow.windowDurationMs === priorWindow.windowDurationMs;
+    const windowIdentity = providerAccountUsagePaceWindowIdentityKey(nextWindow);
     const witnessedReset = hasProviderAccountUsageWitnessedReset({ previous, current: snapshot, meterId: meter.meterId, nowMs });
-    const fingerprint = (kind: ConnectedServiceUsageNotificationV1['kind']) => JSON.stringify([
-      snapshot.recordId, meter.meterId, nextWindow.resetAtMs, nextWindow.windowDurationMs, kind]);
+    const fingerprint = (kind: ConnectedServiceUsageNotificationV1['kind']) => JSON.stringify([windowIdentity, kind]);
     if (witnessedReset) {
       events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind: 'reset',
         serviceId: transition.serviceId, profileId: transition.profileId, issueFingerprint: fingerprint('reset'),
@@ -44,19 +43,19 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
           sampleCount: prior.sampleCount } }));
       continue;
     }
-    if (next.status !== 'available' || prior.status !== 'available') continue;
-    const comparable = deriveProviderAccountUsagePace({ snapshot, meterId: meter.meterId, nowMs, history: [previous] });
-    const emit = (kind: ConnectedServiceUsageNotificationV1['kind'], pace = next) => {
+    if (prior.status !== 'available' || windowIdentity !== providerAccountUsagePaceWindowIdentityKey(priorWindow)) continue;
+    const next = deriveProviderAccountUsagePace({ snapshot, meterId: meter.meterId, nowMs, history: [previous] });
+    if (next.status !== 'available') continue;
+    const emit = (kind: ConnectedServiceUsageNotificationV1['kind']) => {
       events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind,
         serviceId: transition.serviceId, profileId: transition.profileId,
         issueFingerprint: fingerprint(kind),
-        evidence: { ...pace.window, observedAtMs: kind === 'unused' ? previous.observedAtMs : snapshot.observedAtMs,
+        evidence: { ...next.window, observedAtMs: snapshot.observedAtMs,
           previousObservedAtMs: previous.observedAtMs, witnessedAtMs: snapshot.observedAtMs,
-          usedFraction: pace.usedFraction, elapsedFraction: pace.elapsedFraction, pace: pace.pace,
-          projectedResetUtilizationFraction: pace.projectedResetUtilizationFraction,
-          qualification: pace.qualification, sampleCount: sameWindow && comparable.status === 'available' ? comparable.sampleCount : pace.sampleCount } }));
+          usedFraction: next.usedFraction, elapsedFraction: next.elapsedFraction, pace: next.pace,
+          projectedResetUtilizationFraction: next.projectedResetUtilizationFraction,
+          qualification: next.qualification, sampleCount: next.sampleCount } }));
     };
-    if (!sameWindow || comparable.status !== 'available') continue;
     if (prior.pace <= 1 && next.pace > 1) emit('pace');
     if (prior.projectedResetUtilizationFraction <= 1 && next.projectedResetUtilizationFraction > 1) emit('depletion');
     const remainingThreshold = transition.preferences.almostOutRemainingFraction;
@@ -95,7 +94,7 @@ export async function dispatchConnectedServiceAutomaticQuotaResetNotificationAsy
   event: AutomaticQuotaResetConsumedEvent;
   nowMs?: () => number;
   dedupeWindowMs?: number;
-}>): Promise<void> {
+}> & NotificationDeliveryContext): Promise<void> {
   const { event } = params;
   await dispatchActivityNotificationAsync({
     ...params,
@@ -139,8 +138,11 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
 
   for (const sessionId of transition.sessionIds) {
     await dispatchActivityNotificationAsync({
+      signal: params.signal,
       notificationChannelCatalog: params.notificationChannelCatalog,
       savedSecretMaterializer: params.savedSecretMaterializer,
+      operationContext: params.operationContext,
+      secretSources: params.secretSources,
       isCurrent: params.isCurrent,
       pluginNotifications: params.pluginNotifications,
       settings: params.settings,

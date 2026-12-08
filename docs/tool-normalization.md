@@ -14,7 +14,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 ## Goals
 
 - Provide stable, renderer-friendly tool shapes across providers and protocols.
-- Preserve raw provider payloads for debugging without leaking provider-specific shapes into the UI.
+- Preserve unique provider details for debugging without leaking provider-specific shapes into the UI.
 - Make provider drift visible and easy to update via trace + fixture-driven regression tests.
 - Keep tool rendering configurable (title/summary/full + optional debug/raw view) without branching per provider.
 
@@ -25,7 +25,7 @@ It is written for developers working on **tool reliability and UX** (not for his
 - **Tool call**: a request from the model to run a tool (e.g. `Read`, `Bash`, `Patch`).
 - **Tool result**: the output from running that tool.
 - **Canonical tool name**: the UI renderer key (e.g. `Read`, `Bash`, `Patch`, `TodoWrite`).
-- **V2 tool payload**: a normalized tool input/result that includes stable tool metadata under `_happier` (and `_raw`).
+- **V2 tool payload**: a normalized tool input/result with stable metadata under `_happier` and optional `_raw` details.
 - **Legacy session**: sessions created before V2 tool normalization was emitted by the CLI.
 - **Claude local-control**: sessions where the app mirrors a local terminal transcript and reconstructs tool events client-side.
 - **Codex local-control**: sessions where the CLI mirrors Codex rollout JSONL (`~/.codex/sessions`) into the session as V2-normalized tool calls/results.
@@ -61,7 +61,26 @@ At the **CLI boundary** (before events become “session messages”), tool call
 
 - tool name is canonicalized (`canonicalToolName`)
 - tool input/result is normalized into a stable shape suitable for rendering
-- `_raw` is preserved for debugging
+- `_raw` retains only provider details absent from the canonical fields, within its existing bounds
+
+In 0.3 development, MCP results retain their original `content` (including non-text
+blocks and annotations) without manufacturing a `text` copy. Exact text aliases,
+JSON-equivalent `structuredContent`, and identical fields in Claude's
+`tool_use_result` wrapper are omitted from new transcript results. Distinct fields
+remain. The MCP renderer reads previews from the retained content or stdout and
+still accepts historical `text` fields; Action readers accept the content JSON.
+Full Action schemas remain available in the tool's full result view. This storage
+projection does not alter the result delivered to the agent or rewrite history.
+
+SCM execution-run results in 0.3 development retain the complete captured
+comparison in the tool-result body. When `meta.happier.payload` exactly repeats
+that body, the committed transcript publisher keeps only its structured kind
+marker; the transcript reader obtains the payload from the result body. Existing
+metadata payloads retain precedence when reading history. Sidechain messages
+retain their payload because they do not carry a tool-result body, and execution
+run state retains the full output for saved comparisons and later turns.
+The matching development CLI and UI readers load together; an older UI needs
+the updated reader to render a kind-only SCM marker.
 
 This is the **preferred** normalization path.
 
@@ -138,25 +157,51 @@ Important design choices:
   - `apps/cli/src/agent/tools/normalization/index.ts`
   - `apps/cli/src/agent/tools/normalization/families/*`
 - Entry points where tool events are normalized before sending/storing:
-  - `apps/cli/src/api/apiSession.ts` (ACP + Codex MCP paths)
+  - `apps/cli/src/api/session/sessionOutboundMessageNormalization.ts`
+  - `apps/cli/src/api/session/outbound/transcriptDispatch.ts`
 
 ### Canonical tool metadata (`_happier` + `_raw`)
 
 Normalized tool input/results are wrapped with:
 
 - `_happier`: stable metadata used for routing/rendering and debugging
-- `_raw`: original provider payload (truncated for safety)
+- `_raw`: optional bounded provider details that are not already represented in the canonical input/result
 
-The on-the-wire field name is `_happier`. Older *development* sessions may contain `_happy`; the app treats `_happy` as a legacy alias
-for routing and detail-level decisions.
+In current development source, normalization omits redundant `_raw` copies.
+Renderers consume canonical fields; the historical `_raw.output` fallback remains
+readable for retained Edit results. This changes new writes only and does not
+rewrite existing transcripts.
 
-Example `_happier` fields (non-exhaustive):
+Claude stores an exact repeated command/report body once when plain tool text
+matches native `stdout`, `stderr` or `content`: the full native result becomes
+the canonical tool content, including task/status/diff facts. Distinct text,
+annotations and ambiguous associations remain intact. Historical wrappers remain
+readable.
 
-- `v`: `2`
-- `protocol`: `acp | codex | claude`
-- `provider`: provider id string (e.g. `gemini`, `codex`, `opencode`, `claude`, `auggie`)
+The on-the-wire field name is `_happier`. Released V2 metadata and its `_happy`
+alias remain readable through the same metadata owner.
+
+In **0.3 development source**, new tool inputs/results carry provenance V3
+inside the existing V2 tool envelope:
+
+- `v`: `3`
+- `protocol`: `native | acp`
+- `agent`: the closed qualified contribution identity `{ pluginId, localId }`
 - `rawToolName`: provider tool name
 - `canonicalToolName`: canonical renderer key
+
+The admitted runtime supplies `ToolNormalizationSourceV3` to the normalizer.
+An ACP message envelope can transport a native tool, so its envelope format
+does not determine provenance. Raw tool input cannot override that source.
+Loose metadata adjuncts such as `sessionMode: 'local_control'` remain intact.
+Canonical Diff metadata also retains `provider`, `sessionId` and `turnId` for
+change correlation. These adjuncts do not replace V3 `agent` provenance.
+
+`tools/v2/meta.ts#resolveToolEnvelopeMeta` decodes both metadata epochs.
+It maps historical native protocol tags to `native`, preserving the historical
+provider in an explicit legacy arm without inventing a qualified identity.
+`ToolHappierMetaV2Schema` and `resolveToolEnvelopeMetaV2` retain their released
+closed vocabulary; V3 does not widen those released contracts.
 
 ### Canonical tool names
 
@@ -165,6 +210,22 @@ Canonical tool names are selected so UI renderers can be provider-agnostic. The 
 - `canonicalizeToolNameV2(...)` in `apps/cli/src/agent/tools/normalization/index.ts`
 
 Per-tool normalization is implemented in `families/*` (intention-based groupings like search/tools, file edits, etc.).
+Agent-owned aliases and native wrappers are decoded by the Agent's plugin before
+shared semantic normalization. ACP wrapper decoding uses observed transport
+provenance; a user-shaped input alone cannot authorize unwrapping.
+
+In **0.3 development source**, Muse's plugin decodes MSP `toolCall` and
+`userShell` items before this boundary. Native `bash` and `userShell` use `Bash`;
+`userShell.commandText` supplies its command. Other native tool names, including
+MCP names, are preserved with their arguments. Incomplete argument JSON remains
+readable text. The native call/item identity stays stable across revisions, and
+a newer terminal output updates that same tool result. Muse may add a denial
+notice after a tool has already reported a structured approval rejection. When the
+status, failure kind and reason are unchanged, the original rejection is the
+terminal result. Native failure status is preserved independently of its visible
+output. These mappings are characterized against Muse 1.4.14 recordings. File,
+patch and search arguments are preserved as supplied. The shared normalizer and
+renderers remain the semantic owners.
 
 ---
 
@@ -186,6 +247,11 @@ Optional overrides:
 Implementation:
 
 - `apps/cli/src/agent/tools/trace/toolTrace.ts`
+- `apps/cli/src/agent/tools/trace/toolTraceEvent.ts` owns the trace format and reader.
+
+Current development trace writers emit V2 JSONL with the same qualified source
+facts. Fixture readers retain released V1 JSONL without manufacturing a plugin
+identity for its provider tag.
 
 ### Curated fixtures (v1)
 
@@ -374,6 +440,8 @@ Current state:
 
 This keeps the pipeline coherent (everything renders through one tool registry) while leaving room to introduce a future, universal Task model if needed.
 
+In development source, ACP approval inputs use the same canonical command and file fields as tool calls. The permission extractor reads the full command and working directory from Kimi's approval display blocks. ACP file locations and diffs supply paths and edit previews when the request lacks those fields. The forwarding bridge preserves the extracted input for the shared approval renderers.
+
 ---
 
 ## Updating normalization when providers drift
@@ -397,11 +465,22 @@ The canonical rule:
 
 ## Inline tool-result media in 0.3 development
 
+Tool-result previews and unavailable-media items mount inside the existing tool
+disclosure only while that call is expanded. Collapsed text summaries do not load
+media. Cards and activity-feed rows reuse their existing expansion state; user
+message attachments retain their inline presentation. Rendering and transcript
+search use the same display decision to retain the disclosure for structured
+results that also carry media.
+
 Claude SDK messages and accepted terminal transcript items use the Session media
 service to publish inline tool-result images. The Claude transcript owner reads
 raw image blocks before its bounded semantic projection removes image bytes and
 duplicate native Read metadata. Both readers derive media local ids from the
 existing provider-fact identity and tool-call id.
+
+Failed terminal media materialization leaves the native row and image bytes
+intact. The existing import reports unavailable and retries that source before
+advancing its semantic checkpoint.
 
 The host media adapter reuses the ACP content extractor and the central
 `sendAgentSessionMediaCommitted` storage bridge. The existing workspace persister

@@ -1,28 +1,28 @@
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { VoiceConversationActionInputSchemas, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { Linking, Platform } from 'react-native';
 import { readMicrophonePermissionState, requestMicrophonePermission, type MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import { storage } from '@/sync/domains/state/storage';
 import { voiceSettingsParse, readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { getFocusedDesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
+import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveVoiceIdleTarget, useVoiceTargetStore, type VoiceStartIntent, type VoiceIdleTarget } from '@/voice/runtime/voiceTargetStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
-import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
+import { canVoiceAdapterStartNewConversation, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
-import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
-import { canDismissVoiceSessionFailedAttempt, dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
+import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
     getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform } from '@/components/voice/surface/resolveVoiceStartAdmission';
-import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
-import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
-import { resolveVoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { resolveVoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
-import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
+import { projectVoiceAttemptControlSnapshot } from '@/components/voice/attempt/projectVoiceAttemptControlSnapshot';
 import { projectVoiceAttemptPresentation } from '@/components/voice/attempt/projectVoiceAttemptPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
@@ -35,21 +35,37 @@ import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceCo
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { resolveVoiceConversationNavigationAddress } from '@/voice/binding/resolveVoiceConversationNavigationAddress';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { hasVoiceTranscriptPresentation, revealVoiceCompanionSection, setVoiceGlanceOpen, setVoiceSetupOpen, setVoicePresencePosition } from '@/components/voice/presence/voiceCompanionSectionReveal';
+import { revealVoiceCompanionSection, setVoiceGlanceOpen, setVoiceSetupOpen, setVoicePresencePosition } from '@/components/voice/presence/voiceCompanionSectionReveal';
 import { setVoiceActivityFeedExpanded } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
+import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
+import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { isVoiceConversationCustodySessionMetadata, isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
+import { isVoiceTranscriptHistorySession } from '@/voice/persistence/voiceTranscriptHistorySession';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { sync } from '@/sync/sync';
+import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 const registry = createDefaultVoiceProviderRegistry();
 
 async function readConversation(target: VoiceStartIntent = { kind: 'default' }): Promise<Readonly<{
+    ownsVoiceRuntime: boolean;
     voice: VoiceConversationStatus;
     idleTarget: VoiceIdleTarget;
     context: VoiceAttemptRecoveryContext;
     recoveryAction: VoiceMachineRecoveryAction | null;
+    errorReason: string | null | undefined;
     setupIncomplete: boolean;
     capabilities: VoiceAdapterSurfaceCapabilities | null;
     navigation: Readonly<{ href: unknown }> | null;
 }>> {
+    const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     let state = storage.getState();
     let voiceSettings = voiceSettingsParse(state.settings.voice);
     let snapshot = voiceSessionManager.getSnapshot();
@@ -78,11 +94,15 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
     const idleTarget = resolveVoiceIdleTarget({ intent: target, scopeDefault: voiceSettings.ui.scopeDefault,
         restartTarget: getVoiceSessionRestartTarget(providerId, state.profileScope),
         allowsGlobalStart: capabilities?.allowsGlobalStart === true, focusedSessionAddress: getFocusedSessionAddress(),
+        focusedWindowSurface: getFocusedDesktopAppWindowSurface(), currentAccountId: state.profileScope?.accountId,
         lastFocusedSessionAddress: useVoiceTargetStore.getState().lastFocusedSessionAddress });
     const admission = resolveVoiceStartAdmission({ bindingScope: idleTarget.kind,
         daemonLocalVoiceUnavailable: !voiceAgentEnabled, globalStartAuthorized: idleTarget.kind === 'global' && capabilities?.allowsGlobalStart === true,
         providerId, platform: resolveCurrentVoiceRuntimePlatform(Platform.OS), providerSettings: registry.get(providerId)?.providerSettings ?? null,
-        registry, startSessionId: idleTarget.kind === 'session' ? idleTarget.sessionAddress?.sessionId ?? null : null, voiceSettings });
+        registry, startSessionId: idleTarget.kind === 'session' ? idleTarget.sessionAddress?.sessionId ?? null : null, voiceSettings,
+        credentialContext: { settings: state.settings,
+            connectedPurposes: getConnectedAccountCatalogValue(state.profileScope, 'purposes').value,
+            resolveSavedSecret: ref => resolveSavedSecretReference(state.profileScope, state.settings.secrets, ref, { includeMaterial: false }) } });
     // Feature probes can await: read the incumbent again before any command is offered or dispatched.
     snapshot = voiceSessionManager.getSnapshot();
     const attemptId = getVoiceSessionPresentedAttemptId();
@@ -106,22 +126,21 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
             : bindingScope === 'session' ? recoveryAddress?.serverId : state.profileScope?.serverId });
     const entry = registry.get(providerId);
     const context = { attemptSessionId: snapshot.sessionId, startSessionId: startAddress?.sessionId ?? null,
+        providerError: snapshot.errorProviderError,
         globalStartAuthorized: bindingScope === 'global', runtimeRecoveryTarget,
-        connectRecoveryTarget: resolveVoiceConnectRecoveryTarget({ agentRuntime: agent ?? null, bindingScope, runtimeTarget: runtimeRecoveryTarget,
+        connectRecoveryTarget: resolveVoiceConnectRecoveryTarget({ uxDiagnostic: snapshot.errorConnectedServiceDiagnostic,
+            agentRuntime: agent ?? null, bindingScope, runtimeTarget: runtimeRecoveryTarget,
             provider: entry ? { sourcePluginId: entry.source.kind === 'bundled' || entry.source.kind === 'external' ? entry.source.pluginId : null,
                 connectedServicesBinding: entry.providerSettings?.connectedServicesBinding ?? null } : null,
             providerConfig: bindingScope === 'session' ? null : readVoiceProviderSettingsConfig(voiceSettings, providerId),
             sessionMetadata: metadata, connectedServiceEntries: getConnectedServiceRegistrySnapshot().entries }) };
-    const recoveryAction = snapshot.errorRecoveryAction ?? (snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable ? 'retry' : null);
+    const recoveryAction = resolveVoiceSnapshotRecoveryAction(snapshot);
     const recovery = resolveVoiceSurfaceRecovery(recoveryAction);
-    const setupIncomplete = !admission.connectedServicesBindingReady;
-    const surfaceState = resolveVoiceSurfaceState(snapshot);
-    const control = resolveVoiceAttemptControl({ surfaceState, tone: resolveVoiceSurfaceStatusPresentation(surfaceState).tone,
-        status: snapshot.status, sessionId: snapshot.sessionId, canStop: snapshot.canStop,
-        canCommitInput: snapshot.canCommitInput, muted: snapshot.micMuted === true, capturing: false,
-        startAdmitted: voiceEnabled && admission.canStart && getVoiceSessionLifecycleController() !== null,
-        hasRecovery: resolveVoiceAttemptRecoveryAvailable(recovery, context) || setupIncomplete,
-        canDismissFailedAttempt: canDismissVoiceSessionFailedAttempt(snapshot), setupOffered: idleTarget.kind === 'global' || startAddress !== null });
+    const setupIncomplete = !admission.connectedServicesBindingReady || !admission.credentialReady;
+    const control = projectVoiceAttemptControlSnapshot({ snapshot, capturing: false,
+        startAdmitted: ownsVoiceRuntime && voiceEnabled && admission.canStart,
+        hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && (resolveVoiceAttemptRecoveryAvailable(recovery, context) || setupIncomplete),
+        setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null) });
     const voice: VoiceConversationStatus = { attemptId, adapterId: snapshot.adapterId, sessionId: snapshot.sessionId,
         status: snapshot.status, mode: snapshot.mode, target: attemptId
             ? (visibleEnded?.targetSessionAddress ?? capturedTarget) ? { kind: 'session', sessionAddress: visibleEnded?.targetSessionAddress ?? capturedTarget } : { kind: 'global' }
@@ -138,6 +157,11 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
         inUseVoice: snapshot.status === 'connected' ? snapshot.inUseVoice ?? null : null,
         presentation: projectVoiceAttemptPresentation({
             control, attemptId, ended: visibleEnded !== null, errorCode: snapshot.errorCode, errorMessage: snapshot.errorMessage,
+            errorConnectedServiceDiagnostic: snapshot.errorConnectedServiceDiagnostic,
+            errorProviderMessage: snapshot.errorProviderMessage,
+            errorProviderError: snapshot.errorProviderError,
+            errorUsageLimit: snapshot.errorUsageLimit,
+            errorFailureCause: snapshot.errorFailureCause,
             recoveryAction, recoveryContext: context,
             serviceTitle: entry ? resolveVoiceServiceTitle(entry, tLoose, createPluginLocalizedTextResolver({ projection: null })) : t('voicePresence.title'),
             agentTitle: agent ? resolveAgentCatalogTitle(agent.localId) : null,
@@ -150,11 +174,11 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
     const navigation = navigationBinding ? { href: navigationAddress
         ? buildScopedSessionRouteHref({ sessionId: navigationAddress.sessionId, serverId: navigationAddress.serverId })
         : SETTINGS_ROUTES.voiceHistory } : null;
-    return { voice, idleTarget, context, recoveryAction, setupIncomplete, capabilities, navigation };
+    return { ownsVoiceRuntime, voice, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation };
 }
 
 export async function executeVoiceConversationAction(
-    actionId: VoiceConversationActionId,
+    actionId: Exclude<VoiceConversationActionId, 'ui.voice_global.conversations.list'>,
     input: unknown,
     deps: Readonly<{ navigate: (href: unknown) => void | Promise<void>; isCurrent?: () => boolean; signal?: AbortSignal }>,
 ): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>
@@ -165,7 +189,33 @@ export async function executeVoiceConversationAction(
         ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
     if (!parsed.success) return unavailable('invalid_voice_action_input');
+    // History is ordinary local navigation. The retained primary owns every Voice runtime effect.
+    if (!current.ownsVoiceRuntime && actionId !== 'ui.voice_global.conversations.open') return unavailable('voice_presentation_unavailable');
     const value = parsed.data;
+    let conversationSelection: VoiceConversationSelection | undefined;
+    let continuedTarget: import('@/sync/domains/session/sessionAddress').SessionAddress | null | undefined;
+    if (actionId === 'ui.voice_global.continue_conversation' || actionId === 'ui.voice_global.conversations.open') {
+        if (!('conversationSessionAddress' in value) || !value.conversationSessionAddress) return unavailable('invalid_voice_action_input');
+        const address = value.conversationSessionAddress;
+        if (!areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)) return unavailable('voice_conversation_home_not_mounted');
+        await sync.ensureSessionVisibleForMessageRoute(address.sessionId, { serverId: address.serverId, hydrateMessages: false });
+        if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
+        const state = storage.getState();
+        const metadata = readVoiceSessionOwnerMetadataFromState(state, address);
+        const isConversation = isVoiceConversationCustodySessionMetadata(metadata);
+        if (actionId === 'ui.voice_global.conversations.open') {
+            if (!isConversation && !isVoiceTranscriptHistorySession({
+                active: state.sessions[address.sessionId]?.active, metadata,
+            })) return unavailable('session_unavailable');
+            await deps.navigate(buildScopedSessionRouteHref({ sessionId: address.sessionId, serverId: address.serverId }));
+            return { status: 'completed', voice: current.voice };
+        }
+        if (!isConversation) return unavailable('session_unavailable');
+        if (!isVoiceConversationSystemSessionMetadata(metadata)) return unavailable('voice_conversation_retired');
+        const binding = voiceConversationBindingResolver.resolveByConversationSessionId({ conversationSessionId: address.sessionId });
+        continuedTarget = binding?.targetSessionAddress ?? null;
+        conversationSelection = { kind: 'continue', conversationSessionAddress: address };
+    }
     if (actionId === 'ui.voice_global.get') return { status: 'completed', voice: current.voice };
     if (actionId === 'ui.voice_global.setup.microphone.permission.request') {
         const permission = readMicrophonePermissionState(await requestMicrophonePermission());
@@ -179,20 +229,31 @@ export async function executeVoiceConversationAction(
         catch { return unavailable('voice_system_settings_unavailable'); }
         return { status: 'completed', voice: current.voice };
     }
+    const openCompanion = async () => {
+        const address = getFocusedSessionAddress() ?? current.voice.targetSessionAddress ?? current.voice.conversationSessionAddress;
+        if (!address) return false;
+        await deps.navigate(resolveSessionRoutePathForSurface(address.sessionId, 'companion', { serverId: address.serverId }));
+        return true;
+    };
     let presented: boolean | null = null;
     switch (actionId) {
         case 'ui.voice_global.glance.open': presented = setVoiceGlanceOpen(true); break;
         case 'ui.voice_global.glance.close': presented = setVoiceGlanceOpen(false); break;
-        case 'ui.voice_global.companion.reveal': presented = revealVoiceCompanionSection(); break;
+        case 'ui.voice_global.companion.reveal': presented = revealVoiceCompanionSection() || await openCompanion(); break;
         case 'ui.voice_global.setup.open': presented = setVoiceSetupOpen(true); break;
         case 'ui.voice_global.setup.close': presented = setVoiceSetupOpen(false); break;
         case 'ui.voice_global.position.set':
             presented = 'x' in value && 'y' in value && setVoicePresencePosition({ x: value.x, y: value.y }); break;
         case 'ui.voice_global.transcript.set_visible':
             if (!('visible' in value)) return unavailable('invalid_voice_action_input');
-            if (!hasVoiceTranscriptPresentation()) return unavailable('voice_presentation_unavailable');
-            if (value.visible && !voiceSettingsParse(storage.getState().settings.voice).ui.activityFeedEnabled) return unavailable('voice_transcript_unavailable');
-            presented = !value.visible || revealVoiceCompanionSection() || setVoiceGlanceOpen(true);
+            if (value.visible && current.voice.canDismissEnded) {
+                if (!current.navigation) return unavailable('voice_conversation_navigation_unavailable');
+                await deps.navigate(current.navigation.href);
+                presented = true;
+            } else {
+                if (value.visible && !voiceSettingsParse(storage.getState().settings.voice).ui.activityFeedEnabled) return unavailable('voice_transcript_unavailable');
+                presented = !value.visible || revealVoiceCompanionSection() || setVoiceGlanceOpen(true) || await openCompanion();
+            }
             if (presented) setVoiceActivityFeedExpanded(value.visible);
             break;
     }
@@ -200,10 +261,24 @@ export async function executeVoiceConversationAction(
     // Preparation can await feature availability. A start admitted at rest must never become
     // toggle's End command for an attempt another surface started while this caller was waiting.
     if (!voiceSessionManager.matchesAttempt(current.voice.attemptId)) return unavailable('stale_voice_attempt');
-    if (actionId === 'ui.voice_global.start') {
+    let startFailureCode: string | null = null;
+    if (actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation') {
         const latest = voiceSessionManager.getSnapshot();
         if (!current.voice.canStart || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_start_unavailable');
-        await voiceSessionManager.toggle(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null);
+        if (actionId === 'ui.voice_global.new_conversation') {
+            if (!canVoiceAdapterStartNewConversation(current.capabilities, current.idleTarget.kind)) {
+                return unavailable('voice_new_conversation_unavailable');
+            }
+            conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
+        }
+        try {
+            await voiceSessionManager.toggle(continuedTarget !== undefined ? continuedTarget
+                : current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null, conversationSelection);
+        } catch (error) {
+            if (isPluginError(error)) throw error;
+            startFailureCode = readSafeVoiceRuntimeFailureCode(error);
+            if (!startFailureCode) throw error;
+        }
     } else {
         if (!('expectedAttempt' in value) || typeof value.expectedAttempt !== 'string'
             || !voiceSessionManager.matchesAttempt(value.expectedAttempt)) return unavailable('stale_voice_attempt');
@@ -225,7 +300,9 @@ export async function executeVoiceConversationAction(
                 else return unavailable('voice_dismiss_unavailable');
                 break;
             case 'ui.voice_global.recover':
-                if (!await executeVoiceAttemptRecovery({ ...current, expectedAttempt: value.expectedAttempt, isCurrent: deps.isCurrent, navigate: deps.navigate })) return unavailable('voice_recovery_unavailable');
+                if (!await executeVoiceAttemptRecovery({ ...current, expectedAttempt: value.expectedAttempt,
+                    ...('choice' in value ? { choice: value.choice } : {}),
+                    isCurrent: deps.isCurrent, navigate: deps.navigate })) return unavailable('voice_recovery_unavailable');
                 break;
             case 'ui.voice_global.turn_control':
                 if (!sessionId || !('control' in value)) return unavailable('voice_turn_control_unavailable');
@@ -267,5 +344,7 @@ export async function executeVoiceConversationAction(
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
     const resultVoice = (await readConversation(current.idleTarget)).voice;
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
-    return { status: 'completed', voice: resultVoice };
+    return startFailureCode
+        ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }
+        : { status: 'completed', voice: resultVoice };
 }

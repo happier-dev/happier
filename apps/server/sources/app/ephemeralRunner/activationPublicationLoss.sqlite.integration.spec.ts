@@ -51,20 +51,24 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
     });
 
     it.each([
-        ["dev", "runner-dev"],
-        ["preview", "runner-preview"],
-    ] as const)("reads the Home %s release ring through the registered artifact route", async (channel, expectedTag) => {
+        ["dev", "runner-dev", 404],
+        ["preview", "runner-preview", 404],
+        ["stable", "runner-stable", 403],
+    ] as const)("reads the Home %s release ring through the registered artifact route", async (channel, expectedTag, upstreamStatus) => {
         const account = await db.account.create({
             data: { encryptionMode: "plain", publicKey: `runner-release-ring-${channel}-${randomUUID()}` },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
         const requests: string[] = [];
-        vi.stubGlobal("fetch", vi.fn(async (input) => {
+        const configured = randomUUID();
+        const authenticated: boolean[] = [];
+        vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+            authenticated.push(new Headers(init?.headers).get("authorization") === ["Bearer", configured].join(" "));
             requests.push(String(input));
-            return new Response("", { status: 404 });
+            return new Response("", { status: upstreamStatus, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1793788116" } });
         }));
 
         const app = Fastify({ logger: false });
@@ -78,6 +82,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
             ...process.env,
             HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: "1",
             HAPPIER_PUBLIC_RELEASE_CHANNEL: channel,
+            HAPPIER_GITHUB_TOKEN: configured,
         });
         await app.ready();
         try {
@@ -86,6 +91,12 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 url: EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1,
                 headers: { authorization: `Bearer ${token}` },
             });
+            expect(authenticated.every(Boolean)).toBe(true);
+            if (upstreamStatus === 403) {
+                expect(response.statusCode).toBe(503);
+                expect(response.json()).toEqual({ error: "runner_artifact_publication_unavailable", publicationFailure: { reason: "rate_limited", resetAtMs: 1793788116000 } });
+                return;
+            }
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual({ status: "available", artifacts: [] });
             expect(requests.length).toBeGreaterThan(0);
@@ -97,7 +108,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
         }
     });
 
-    it("keeps an observed activation inspectable, cancelable, and its exact artifact recoverable while current publication is unavailable", async () => {
+    it.each(["publication_unavailable", "feature_opt_out"] as const)("keeps an observed activation inspectable and cancelable during %s", async recovery => {
         const account = await db.account.create({
             data: { encryptionMode: "plain", publicKey: `runner-publication-loss-${randomUUID()}` },
         });
@@ -126,7 +137,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 endpointFactsRecipient: { mode: "plain", creatorAccountId: account.id },
             },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -141,10 +152,11 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
         const typed = app.withTypeProvider<ZodTypeProvider>();
         enableAuthentication(typed);
         enableErrorHandlers(typed);
-        registerEphemeralRunnerRoutes(typed, {
+        const homeEnv = {
             ...process.env,
             HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: "1",
-        });
+        };
+        registerEphemeralRunnerRoutes(typed, homeEnv);
         await app.ready();
 
         const headers = { authorization: `Bearer ${token}` };
@@ -158,7 +170,10 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 headers,
             });
             expect(publication.statusCode).toBe(503);
-            expect(publication.json()).toEqual({ error: "runner_artifact_publication_unavailable" });
+            expect(publication.json()).toEqual({
+                error: "runner_artifact_publication_unavailable",
+                publicationFailure: { reason: "network", status: 500 },
+            });
             expect(errorLog).toHaveBeenCalledWith(expect.objectContaining({
                 module: "ephemeral-runner",
                 level: "error",
@@ -190,6 +205,20 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 artifacts: [{ identity: { version: "0.3.0", sha256: "a".repeat(64) } }],
             });
 
+            if (recovery === "feature_opt_out") {
+                expect((await app.inject({ method: "GET", url: activationUrl, headers })).statusCode).toBe(200);
+                // The same registered Home now refuses new work; the activation was already admitted.
+                homeEnv.HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED = "0";
+                const create = await app.inject({ method: "POST", url: "/v1/ephemeral-runners/activations", headers,
+                    payload: { v: 1, activationId: randomUUID(), draftId,
+                        homeServerIdentityId: "srv_runner_publication_loss",
+                        activationSigningPublicKey: encodeBase64(new Uint8Array(32).fill(1), "base64url"),
+                        activationExpiresAt: null, workspace: { kind: "choose_on_endpoint" },
+                        authoringCommitment: encodeBase64(new Uint8Array(32).fill(2), "base64url"),
+                        artifact: { product: "happier-runner", version: "0.3.0", target: "linux-x64", sha256: "a".repeat(64) },
+                        endpointFactsRecipient: { mode: "plain", creatorAccountId: account.id } } });
+                expect(create.statusCode).toBe(404);
+            }
             await expect(app.inject({ method: "GET", url: activationUrl, headers }))
                 .resolves.toMatchObject({ statusCode: 200 });
             await expect(app.inject({
@@ -198,6 +227,14 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 headers,
             })).resolves.toMatchObject({ statusCode: 200 });
 
+            if (recovery === "feature_opt_out") {
+                const other = await db.account.create({ data: { encryptionMode: "plain", publicKey: `runner-other-${randomUUID()}` } });
+                const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+                for (const method of ["GET", "DELETE"] as const) {
+                    expect((await app.inject({ method, url: activationUrl, headers: { authorization: `Bearer ${otherToken}` } })).statusCode).toBe(404);
+                    expect((await app.inject({ method, url: activationUrl })).statusCode).toBe(401);
+                }
+            }
             const canceled = await app.inject({ method: "DELETE", url: activationUrl, headers });
             expect(canceled.statusCode).toBe(200);
             expect(canceled.json()).toMatchObject({

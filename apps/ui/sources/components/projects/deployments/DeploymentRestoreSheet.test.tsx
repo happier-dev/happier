@@ -1,0 +1,809 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import {
+  createDeploymentEnvironmentHeaderV1,
+  createDeploymentReceiptHeaderV1,
+} from '@happier-dev/deployment-protocol/testing/v1';
+import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ACTION_OPERATION_RPC_METHODS_V2, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionExecuteFailureSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import {
+  act,
+  renderScreen,
+  standardCleanup,
+  waitForTestEvent,
+} from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+const router = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
+);
+vi.mock('expo-router', () => router.module);
+vi.mock(
+  '@/modal',
+  async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+      renderCustomModals: true,
+    }).module,
+);
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const uploadBoundary = vi.hoisted(() => ({ pick: vi.fn(), rpc: vi.fn() }));
+// Device selection and encrypted Machine RPC are the two external upload boundaries.
+vi.mock('expo-document-picker', () => ({ getDocumentAsync: uploadBoundary.pick }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => ({
+  callGuardedMachineRpcWithPolicy: uploadBoundary.rpc,
+}));
+const { DeploymentDatabasePage } = await import('./DeploymentDatabasePage');
+const { createDeploymentActions } = await import('./deploymentActions');
+const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+
+const snapshotId = 'c'.repeat(64);
+const safetyId = 'e'.repeat(64);
+const snapshotTime = '2026-11-01T12:00:00Z';
+const shown = { mounted: true, visible: true, focused: true };
+const restoreOpener = 'project-deployments.database.restore';
+
+function manifest(environmentId: string, id: string, time: string) {
+  return {
+    schemaVersion: 1,
+    environmentId,
+    sourceId: 'database',
+    kind: 'dump',
+    configRevision: 1,
+    repositoryId: 'a'.repeat(64),
+    producerChecksumSha256: 'b'.repeat(64),
+    totalBytesProcessed: 42,
+    totalFilesProcessed: 1,
+    snapshot: {
+      snapshotId: id,
+      treeId: 'd'.repeat(64),
+      hostname: 'runtime',
+      time,
+      paths: ['dump'],
+      tags: [],
+    },
+  };
+}
+
+const restoreInputSchema = DeploymentActionInputSchemasV1[DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1];
+const restoreOutputSchema = DeploymentActionOutputSchemasV1[DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1];
+type RestoreInput = ReturnType<typeof restoreInputSchema.parse>;
+
+type Answer = (
+  input: RestoreInput,
+) =>
+  | Readonly<{ ok: true; result: unknown }>
+  | Readonly<{ ok: false; errorCode: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
+
+/** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
+async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres') {
+  const homeId = `srv_${'a'.repeat(32)}`;
+  const serverId = await homes.addHome({
+    name: 'Restore',
+    serverUrl: 'https://restore-backup.test',
+    serverIdentityId: homeId,
+    accountId: 'account-owner',
+    currentAccount: true,
+  });
+  const account = await captureLazyActionAccountContext(serverId);
+  const scope = {
+    serverId,
+    accountId: 'account-owner',
+    projectSourceId: 'source-app',
+  };
+  const detail = createDeploymentEnvironmentDetailV1({
+    environment: createDeploymentEnvironmentHeaderV1({
+      serverId: homeId,
+      revision: 7,
+      runtimeTargetLinkId: 'target-link',
+    }),
+  });
+  const environmentId = detail.environment.id;
+  const backupConfiguration = {
+    configRevision: 1,
+    destinationRef: {
+      pluginId: 'happier.backup.destinations',
+      localId: 'open',
+    },
+    occurrenceId: 'destination',
+    config: {},
+    credentialBindings: [],
+    sources: [
+      {
+        kind: 'dump',
+        sourceId: 'database',
+        service: engine,
+        consistency: 'logical',
+      },
+    ],
+    ownership: { environmentId, prefix: 'app' },
+    retention: { kind: 'keepEverything' },
+  } satisfies NonNullable<DeploymentEnvironmentContentV1['backup']>;
+  const baseHeader = createDeploymentReceiptHeaderV1({
+    id: 'deployment-a', environmentId, targetLinkId: 'target-link',
+    contentArtifactId: 'restore-serving-receipt-content', state: 'succeeded',
+  });
+  const base = createDeploymentReceiptDetailV1({ deployment: { ...baseHeader, contentArtifactId: 'restore-serving-receipt-content' } });
+  const content = DeploymentOwnServerContentV1Schema.parse({
+    ...base.content,
+    ownServer: {
+      approvedInputBasis: {
+        v: 1, environmentId, environmentRevision: 1, targetLinkId: base.deployment.targetLinkId,
+        targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
+        configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app', engine], profiles: [],
+        members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [],
+        ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration: { service: 'app', argv: ['migrate'] },
+          migrationFailurePolicy: 'ask', backupBeforeMigration: true },
+      },
+      ...(engine === 'postgres' ? { preMigrationBackup: {
+        sourceFormat: 'postgresCustom',
+        target: {
+          service: 'postgres',
+          adapter: 'postgres-v1',
+          database: 'shop',
+        },
+        repository: { repository: 's3:https://backup.test/bucket' },
+        configuration: backupConfiguration,
+        source: manifest(environmentId, snapshotId, '2026-11-01T12:00:00Z'),
+      } } : {}),
+    },
+  });
+  const receipt = createDeploymentReceiptDetailV1({
+    deployment: base.deployment,
+    content,
+  });
+  const targetLink = createDeploymentTargetLinkHeaderV1({
+    id: base.deployment.targetLinkId, environmentId, activeDeploymentId: base.deployment.id,
+  });
+  const withBackup = {
+    ...detail, targetLinks: [{ targetLink, content: detail.targetLinks[0]!.content }],
+    content: { ...detail.content, backup: backupConfiguration,
+      template: { templateRef: { sourceId: 'apps', itemId: engine, version: engine === 'mysql' ? '8.4' : '17',
+        ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
+        definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
+        services: [engine], data: [{ engine, service: engine, ...(engine === 'mysql' ? { port: 3306 } : {}) }] } },
+  };
+  homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: {
+    ok: true, environment: withBackup.environment, targetLinks: withBackup.targetLinks.map(row => row.targetLink),
+  } });
+  await account.createArtifactDocument({
+    artifactId: withBackup.environment.contentArtifactId,
+    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Database with a kept backup' },
+    body: JSON.stringify(withBackup.content),
+  });
+  homes.answer(serverId, `/v1/deployments/receipts/${receipt.deployment.id}`, {
+    body: { ok: true, deployment: receipt.deployment, cancellable: false },
+  });
+  await account.createArtifactDocument({
+    artifactId: receipt.deployment.contentArtifactId,
+    header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Serving database', steps: content.steps },
+    body: JSON.stringify(content),
+  });
+  const controller = createDeploymentReadControllerV1({
+    scope: { ...scope, serverId: homeId },
+    transport: createDeploymentReadTransport(account.accountLifetime),
+  });
+  const observed: RestoreInput[] = [];
+  if (engine === 'mysql') {
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1,
+      machineId: targetLink.members[0]!.machineId,
+      installationId: targetLink.members[0]!.installationId,
+      tokenEpoch: 0,
+      execute: createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
+    });
+  }
+  await answerExternalActionAccountForHome(homes, serverId, {
+    actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+    machineId: targetLink.members[0]!.machineId,
+    installationId: targetLink.members[0]!.installationId,
+    tokenEpoch: 0,
+    execute(raw) {
+      const input = restoreInputSchema.parse(raw);
+      observed.push(input);
+      const outcome = answer(input);
+      return outcome.ok ? restoreOutputSchema.parse(outcome.result) : { ...outcome, error: outcome.errorCode };
+    },
+    failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+  });
+  const { restore } = createDeploymentActions(account.accountLifetime, scope.projectSourceId);
+  const { ModalProvider } = await import('@/modal');
+  const screen = await renderScreen(
+    <ModalProvider>
+    <DeploymentDatabasePage
+      controller={controller}
+      lifetime={account.accountLifetime}
+      environmentId={environmentId}
+      database={engine}
+      demand={shown}
+      phone={false}
+      review={{ pendingId: null, request() {}, open() {} }}
+      setBindings={null}
+      onBack={() => {}}
+      onNavigate={() => {}}
+      restore={restore}
+    />
+    </ModalProvider>,
+  );
+  const until = async (testID: string) =>
+    act(async () => {
+      await Promise.race([
+        waitForTestEvent(
+          screen.subscribe,
+          () => screen.findByTestId(testID),
+          (node) => node !== null,
+        ),
+        new Promise((resolve) => setTimeout(resolve, 5_000)),
+      ]);
+    });
+  return {
+    screen,
+    observed,
+    until,
+    environmentId,
+    dispose: () => { controller.retire(); account.dispose(); },
+  };
+}
+
+const prepared = (environmentId: string, withSafety: boolean) => ({
+  kind: 'prepared',
+  operationId: 'prepare-op-1',
+  evidence: {
+    input: {},
+    native: {
+      prepared: {
+        kind: 'prepared',
+        operationId: 'prepare-op-1',
+        source: manifest(environmentId, snapshotId, '2026-11-01T12:00:00Z'),
+        sourceFormat: 'postgresCustom',
+        destination: {
+          service: 'postgres',
+          adapter: 'postgres-v1',
+          database: 'shop',
+          environmentId,
+          revision: 1,
+          stagingDatabase: 'shop_staging',
+          recoveryDatabase: 'shop_recovery',
+          databaseExists: true,
+          hasMeaningfulData: withSafety,
+          writerServices: ['app'],
+        },
+        repository: { repository: 's3:https://backup.test/bucket' },
+        ...(withSafety
+          ? {
+              safetyBackup: {
+                kind: 'verified',
+                manifests: [
+                  manifest(environmentId, safetyId, '2026-11-02T09:30:00Z'),
+                ],
+              },
+            }
+          : {}),
+      },
+      configuration: {
+        configRevision: 1,
+        destinationRef: {
+          pluginId: 'happier.backup.destinations',
+          localId: 'open',
+        },
+        occurrenceId: 'destination',
+        config: {},
+        credentialBindings: [],
+        sources: [
+          {
+            kind: 'dump',
+            sourceId: 'database',
+            service: 'postgres',
+            consistency: 'logical',
+          },
+        ],
+        ownership: { environmentId, prefix: 'app' },
+        retention: { kind: 'keepEverything' },
+      },
+    },
+  },
+});
+
+describe('Environment → Database → Restore: restore a backup (L3B)', () => {
+  beforeEach(() => homes.reset());
+  afterEach(async () => {
+    const { Modal } = await import('@/modal');
+    Modal.hideAll();
+    standardCleanup();
+  });
+
+  it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {
+    const bytes = new TextEncoder().encode('PGDMP-local-backup');
+    const file = Object.assign(new Blob([bytes]), { name: 'backup.dump', lastModified: 0, webkitRelativePath: '' });
+    uploadBoundary.pick.mockResolvedValue({ canceled: false, assets: [{ file }] });
+    const recipient = createTransferRecipientKeyPair();
+    const uploaded: number[] = [];
+    const methods: string[] = [];
+    uploadBoundary.rpc.mockImplementation(async (request: { method: string; payload: Record<string, unknown> }) => {
+      methods.push(request.method);
+      if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
+        expect(request.payload).toMatchObject({ t: 'deployment_restore_upload_v1', sizeBytes: bytes.length });
+        expect(request.payload).not.toHaveProperty('path');
+        return { success: true, uploadId: 'upload-backup', chunkSizeBytes: 4,
+          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+      }
+      if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+        const chunk = request.payload;
+        uploaded.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: String(chunk.uploadId),
+          sequence: Number(chunk.index), payloadBase64: String(chunk.payloadBase64),
+          encryptedDataKeyEnvelopeBase64: String(chunk.encryptedDataKeyEnvelopeBase64),
+          recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+        return { success: true };
+      }
+      if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) return {
+        success: true, transferId: 'retained-upload', sizeBytes: bytes.length, sha256: 'f'.repeat(64),
+      };
+      throw new Error(`Unexpected Machine upload method: ${request.method}`);
+    });
+    const view = await renderRestore(input => {
+      if (input.mode !== 'prepare') return { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } };
+      const result = prepared(String(input.environmentId), true);
+      const { repository: _repository, ...native } = result.evidence.native.prepared;
+      return { ok: true, result: { ...result, evidence: { input: {}, native: { prepared: { ...native,
+        source: { kind: 'upload', transferId: 'retained-upload', sizeBytes: bytes.length, sha256: 'f'.repeat(64) },
+      } } } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.upload');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.upload');
+      await view.until('project-deployments.restore.uploaded');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      expect(view.observed[0]).toMatchObject({ source: { kind: 'upload', transferId: 'retained-upload' },
+        destination: { kind: 'database', service: 'postgres', database: 'shop' } });
+      expect(uploaded).toEqual([...bytes]);
+      expect(methods).not.toContain(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT);
+      expect(JSON.stringify(view.observed)).not.toContain('backup.dump');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.observed[1]).toMatchObject({ source: view.observed[0]!.source,
+        destination: view.observed[0]!.destination, prepareOperationId: 'prepare-op-1' });
+    } finally { view.dispose(); }
+  });
+
+  it('reviews the SQLite destination path through the shared restore preparation owner', async () => {
+    const view = await renderRestore(input => {
+      const result = prepared(String(input.environmentId), true);
+      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: {
+        ...result.evidence.native, prepared: { ...result.evidence.native.prepared, sourceFormat: 'sqlite',
+          destination: { adapter: 'sqlite-v1', service: 'embedded', path: '/data/shop.sqlite',
+            environmentId: input.environmentId, revision: 1, stagingVolume: 'shop_restore',
+            hasMeaningfulData: true, writerServices: ['app'] },
+        },
+      } } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      expect(view.screen.getTextContent()).toContain('/data/shop.sqlite on embedded');
+      expect(view.screen.findByTestId('project-deployments.restore.fact.volume')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('reviews the native named volume destination without relabeling it as a database', async () => {
+    const view = await renderRestore(input => {
+      const result = prepared(String(input.environmentId), true);
+      return { ok: true, result: { ...result, evidence: { ...result.evidence, native: {
+        ...result.evidence.native, prepared: { ...result.evidence.native.prepared,
+          source: { ...result.evidence.native.prepared.source, kind: 'volume' }, sourceFormat: 'volume',
+          destination: { adapter: 'volume-v1', service: 'app', volume: 'data', currentVolume: 'app_data',
+            stagingVolume: 'app_data_restore', environmentId: input.environmentId, revision: 1,
+            hasMeaningfulData: true, writerServices: ['app'], runningServices: ['app'] },
+        },
+      } } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      expect(view.screen.findByTestId('project-deployments.restore.fact.volume')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.restore.fact.database')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('explains native snapshot unavailability for a remote Engine while ordinary restore stays available', async () => {
+    const view = await renderRestore(input => input.mode === 'prepare'
+      ? { ok: true, result: { ...prepared(String(input.environmentId), true), evidence: {
+          ...prepared(String(input.environmentId), true).evidence,
+          snapshotUnavailable: { code: 'restore_snapshot_remote_engine' },
+        } } }
+      : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      expect(view.screen.findByTestId('project-deployments.restore.snapshotUnavailable')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.restore.snapshot')).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.observed[1]).not.toHaveProperty('snapshot');
+    } finally { view.dispose(); }
+  });
+
+  it.each([
+    { kind: 'unknown', code: 'restore_snapshot_not_confirmed', continueFails: false },
+    { kind: 'failed', code: 'restore_snapshot_not_confirmed', continueFails: false },
+    { kind: 'unknown', code: 'native_failed', continueFails: false },
+    { kind: 'unknown', code: 'native_failed', continueFails: true },
+  ] as const)('reviews $kind snapshot failure $code and its fresh continue choice (fails=$continueFails)', async ({ kind, code, continueFails }) => {
+    const offer = {
+      managedId: 'managed-database', intentRevision: 1,
+      controller: { machineId: 'controller', installationId: 'controller-installation' },
+      resource: { contributionRef: { pluginId: 'happier.machine.digitalocean', localId: 'droplet' }, schemaVersion: 1, value: { id: 123 } },
+      contribution: { pluginId: 'happier.machine.digitalocean', localId: 'droplet' },
+      coverage: { rootDisk: true, attachedVolumes: false },
+      cost: { kind: 'billed', source: 'https://docs.digitalocean.com/products/snapshots/details/pricing/' },
+      consistency: 'running',
+    };
+    const view = await renderRestore(input => {
+      if (input.mode === 'prepare') {
+        const result = prepared(String(input.environmentId), true);
+        return { ok: true, result: { ...result, evidence: { ...result.evidence, snapshot: offer } } };
+      }
+      return input.mode === 'confirm' && input.snapshot === false
+        ? continueFails
+          ? { ok: false, errorCode: 'restore_failed', details: { snapshot: { kind, code: 'provider_unconfirmed' } } }
+          : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } }
+        : { ok: false, errorCode: code, details: { snapshot: { kind, code: 'provider_unconfirmed' } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.snapshot');
+      expect(view.screen.findByTestId('project-deployments.restore.fact.snapshotCoverage')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.restore.fact.snapshotCost')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.snapshotStopped');
+      expect(view.observed).toHaveLength(2);
+      expect(view.observed[1]).toMatchObject({ mode: 'confirm', snapshot: true });
+      expect(view.screen.findByTestId('project-deployments.restore.result.restored')).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.restore.continueWithoutSnapshot');
+      await view.until(continueFails ? 'project-deployments.restore.refused' : 'project-deployments.restore.result.restored');
+      expect(view.observed).toHaveLength(3);
+      expect(view.observed[2]).toEqual({ ...view.observed[1], snapshot: false });
+      expect(view.screen.findByTestId('project-deployments.restore.continueWithoutSnapshot')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('shows restored data with an unavailable integrity warning and administrator remedy', async () => {
+    const view = await renderRestore(input => input.mode === 'prepare'
+      ? { ok: true, result: prepared(String(input.environmentId), true) }
+      : { ok: true, result: { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
+        integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' }, evidence: {} } });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.fact.safety');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const card = view.screen.findAllByType(SurfaceStateCard)
+        .find(item => item.props.testID === 'project-deployments.restore.result.restored');
+      expect(card?.props.kind).toBe('warning');
+      expect(card?.props.reason).toContain('amcheck');
+      expect(card?.props.reason).toContain('administrator');
+    } finally { view.dispose(); }
+  });
+
+  it('checks the kept backup first, then replaces data with exactly that check and says the code is unchanged', async () => {
+    const view = await renderRestore((input) =>
+      input.mode === 'prepare'
+        ? { ok: true, result: prepared(String(input.environmentId), true) }
+        : {
+            ok: true,
+            result: {
+              kind: 'restored',
+              verified: true,
+              nextAction: 'none',
+              evidence: {},
+            },
+          },
+    );
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore');
+      // Nothing runs until the person asks for the check.
+      expect(view.observed).toHaveLength(0);
+      expect(
+        view.screen.findByTestId('project-deployments.restore.confirm'),
+      ).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.fact.safety');
+      const operands = {
+        environmentId: view.environmentId,
+        expectedRevision: 7,
+        machineId: 'machine-a',
+        installationId: 'installation-a',
+        targetLinkId: 'target-link',
+        deploymentId: 'deployment-a',
+        source: { kind: 'repository', snapshotId },
+      };
+      expect(view.observed[0]).toEqual({
+        ...operands,
+        serverId: expect.any(String),
+        mode: 'prepare',
+      });
+      await view.screen.pressByTestIdAsync(
+        'project-deployments.restore.confirm',
+      );
+      await view.until('project-deployments.restore.result.restored');
+      // The confirm names the prepared operation and repeats the same operands.
+      expect(view.observed).toHaveLength(2);
+      expect(view.observed[1]).toEqual({
+        ...operands,
+        serverId: view.observed[0]!.serverId,
+        mode: 'confirm',
+        prepareOperationId: 'prepare-op-1',
+      });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('presents a superseded restore as a warning without requesting data recovery', async () => {
+    const view = await renderRestore(input => input.mode === 'prepare'
+      ? { ok: true, result: prepared(String(input.environmentId), true) }
+      : { ok: true, result: { kind: 'superseded', verified: false, nextAction: 'none',
+          newerActivation: { deploymentId: 'newer-deployment', revision: 2 }, evidence: {} } });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.superseded');
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const result = view.screen.findAllByType(SurfaceStateCard)
+        .find(card => card.props.testID === 'project-deployments.restore.result.superseded');
+      expect(result?.props.kind).toBe('warning');
+      expect(view.screen.getTextContent()).not.toContain('the data needs recovery');
+      expect(view.screen.findByTestId('project-deployments.restore.done')).not.toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('shows the restore steps the owner reported once the restore settles', async () => {
+    const view = await renderRestore((input) =>
+      input.mode === 'prepare'
+        ? { ok: true, result: prepared(String(input.environmentId), true) }
+        : {
+            ok: true,
+            result: {
+              kind: 'rolledBack',
+              verified: false,
+              nextAction: 'none',
+              evidence: { code: 'restore_failed', nativeFailure: { exitCode: 1,
+                stderr: 'pg_restore: native import failed [REDACTED]', stderrTruncated: false } },
+              steps: [
+                { id: 'safety', status: 'completed' },
+                { id: 'stop', status: 'completed' },
+                { id: 'restore', status: 'failed' },
+                { id: 'start', status: 'completed' },
+              ],
+            },
+          },
+    );
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      // Before anything runs there are no steps to show.
+      expect(view.screen.findByTestId('project-deployments.restore.steps')).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.rolledBack');
+      expect(view.screen.getTextContent()).not.toContain('pg_restore: native import failed');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.result.rolledBack-details-toggle');
+      expect(view.screen.getTextContent()).toContain('restore_failed');
+      expect(view.screen.getTextContent()).toContain('pg_restore: native import failed [REDACTED]');
+      expect(['safety', 'stop', 'restore', 'start'].map((id) =>
+        view.screen.findByTestId(`project-deployments.restore.step.${id}`) !== null)).toEqual([true, true, true, true]);
+      expect(view.screen.findByTestId('project-deployments.restore.step.health')).toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('shows why the archived amcheck extension could not be installed from the retained restore Receipt', async () => {
+    const { getActionOperation } = await import('@/sync/ops/actionOperations');
+    const { ModalProvider } = await import('@/modal');
+    const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
+    const screen = await renderScreen(<ModalProvider><></></ModalProvider>);
+    const serverId = 'home';
+    const machineId = 'machine-a';
+    const environmentId = 'environment-staging';
+    const actionId = DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1;
+    const outputSchema = DeploymentActionOutputSchemasV1[actionId];
+    let confirmReceipt: Promise<unknown> | undefined;
+
+    await act(async () => showDeploymentRestoreSheet({
+      serverId, name: 'Staging', machine: 'Data Machine',
+      backup: { deploymentId: 'deployment-a', restoreBackupId: snapshotId, takenAtMs: Date.parse('2026-11-01T12:00:00Z'),
+        service: 'postgres', database: 'shop', versionLabel: null },
+      operands: { environmentId, expectedRevision: 7, machineId, installationId: 'installation-a',
+        targetLinkId: 'target-link', deploymentId: 'deployment-a', source: { kind: 'repository', snapshotId } },
+      restore: async (input, context) => {
+        if (input.mode === 'prepare') return outputSchema.parse(prepared(environmentId, true));
+        const requestId = readDeploymentActionOperationRequestIdV1(actionId, { ...input, serverId })
+          ?? context?.actionRequestId ?? 'retained-restore-request';
+        const receipt = getActionOperation({
+          serverId, machineId, operationId: 'retained-restore', waitForTerminal: true,
+          // The Machine wire response is the only substituted part of the Receipt read.
+          rpc: (async ({ method, payload }) => {
+            expect(method).toBe(ACTION_OPERATION_RPC_METHODS_V2.get);
+            expect(payload).toEqual({ operationId: 'retained-restore', waitForTerminal: true });
+            return { kind: 'found', operation: {
+              version: 1, operationId: 'retained-restore', revision: 2, actionId, requestId,
+              state: 'succeeded', scope: { accountId: 'account-owner', machineId }, title: 'Restore database',
+              createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
+              result: { kind: 'notActivated', verified: false, nextAction: 'none', steps: [{ id: 'restore', status: 'failed' }],
+                evidence: { code: 'restore_failed', failureCause: { phase: 'restore.import', errorClass: 'Error',
+                  errorCode: 'restore_failed', httpStatus: null, nativeErrorReason: 'postgresql_amcheck_create_denied' },
+                  nativeFailure: { exitCode: 1, stderr: 'pg_restore: rejected CREATE EXTENSION amcheck', stderrTruncated: false } },
+              },
+            } };
+          }) as import('@/sync/ops/actionOperations').ActionOperationRpc,
+        }).then(read => {
+          const terminal = read.kind === 'found' ? readActionOperationTerminalResultV1(read.operation) : null;
+          if (!terminal?.ok) throw new Error('Expected the retained restore result');
+          return outputSchema.parse(terminal.result);
+        });
+        confirmReceipt = receipt;
+        return receipt;
+      },
+      onApproval: () => {},
+    }));
+    await screen.pressByTestIdAsync('project-deployments.restore.check');
+    await vi.waitFor(() => expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull(), { timeout: 5000 });
+    await screen.pressByTestIdAsync('project-deployments.restore.confirm');
+    expect(confirmReceipt).toBeDefined();
+    await act(async () => { await confirmReceipt; });
+    expect(screen.findByTestId('project-deployments.restore.result.notActivated')?.props.accessibilityRole).toBe('alert');
+
+    const summary = screen.getTextContent();
+    const reason = 'The backup includes the PostgreSQL extension amcheck, which this database’s role cannot create.';
+    expect(summary).toContain('Restore failed. Your data is unchanged.');
+    expect(summary).not.toContain('the data needs recovery');
+    expect(summary.split(reason)).toHaveLength(2);
+    expect(summary).toContain('Restore to a PostgreSQL destination where an administrator can install amcheck');
+    expect(summary).toContain('ask your administrator to grant the required access');
+    expect(summary).not.toContain('pg_restore:');
+  });
+
+  it.each(['restore_prepare_required', 'artifact_read_unavailable'])(
+    'checks again after %s instead of replaying the failed confirmation', async (errorCode) => {
+    let preparation = 0;
+    const view = await renderRestore((input) => {
+      if (input.mode === 'prepare') {
+        preparation += 1;
+        return { ok: true, result: { ...prepared(String(input.environmentId), false), operationId: `prepare-op-${preparation}` } };
+      }
+      return preparation === 1 ? { ok: false, errorCode,
+        ...(errorCode === 'artifact_read_unavailable' ? { failureCause: {
+          phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+          errorCode: 'database_connection_unavailable', httpStatus: 503,
+        } } : {}) }
+        : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      await view.screen.pressByTestIdAsync(
+        'project-deployments.restore.confirm',
+      );
+      await view.until('project-deployments.restore.refused');
+      expect(
+        view.screen.findByTestId('project-deployments.restore.confirm'),
+      ).toBeNull();
+      expect(
+        view.screen.findByTestId('project-deployments.restore.check'),
+      ).not.toBeNull();
+      if (errorCode === 'artifact_read_unavailable') {
+        await view.screen.pressByTestIdAsync('project-deployments.restore.refused-details-toggle');
+        expect(view.screen.getTextContent()).toContain('home.database.transaction');
+        expect(view.screen.getTextContent()).toContain('database_connection_unavailable');
+      }
+      expect(view.observed.map((input) => input.mode)).toEqual([
+        'prepare',
+        'confirm',
+      ]);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.observed.map((input) => input.mode)).toEqual(['prepare', 'confirm', 'prepare', 'confirm']);
+      expect(view.observed[1]).toMatchObject({ prepareOperationId: 'prepare-op-1' });
+      expect(view.observed[3]).toMatchObject({ prepareOperationId: 'prepare-op-2' });
+    } finally {
+      view.dispose();
+    }
+  });
+  it('restores the selected MySQL Run into a fresh private database and shows the recovered target', async () => {
+    const view = await renderRestore(input => {
+      const fixture = createDeploymentMysqlRestoreFixture(input.environmentId, snapshotId, snapshotTime);
+      return { ok: true, result: input.mode === 'prepare' ? fixture.prepared() : fixture.restored() };
+    }, 'mysql');
+    try {
+      await view.until(restoreOpener);
+      expect(view.screen.findByTestId(restoreOpener), view.screen.getTextContent()).not.toBeNull();
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${snapshotId}`;
+      await view.until(choice);
+      expect(view.screen.findByTestId('project-deployments.restore.upload')).toBeNull();
+      await view.screen.pressByTestIdAsync(choice);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      const selected = {
+        source: { kind: 'repository', snapshotId, backupOperationId: 'mysql-backup-run' },
+        destination: { kind: 'freshDatabase', service: 'mysql', database: 'shop' },
+      };
+      expect(view.observed[0]).toMatchObject({ mode: 'prepare', ...selected });
+      expect(view.screen.findByTestId('project-deployments.restore.fact.safety')).toBeNull();
+      expect(view.screen.getTextContent()).toContain('shop-recovery');
+      expect(view.screen.getTextContent()).toContain('Restore backup');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.observed[1]).toMatchObject({ mode: 'confirm', prepareOperationId: 'prepare-op-1', ...selected });
+      expect(view.screen.getTextContent()).toContain('shop-recovery');
+    } finally {
+      view.dispose();
+    }
+  });
+});

@@ -4,60 +4,21 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
-import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import { VoiceNeedsYouPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
-import { VoiceStatusLine } from '@/components/voice/presence/VoiceStatusLine';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { InboxModelBoundary } from '@/hooks/inbox/useInboxModel';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { getVoiceSessionPresentedAttemptId } from '@/voice/session/voiceSessionStore';
 import { type VoiceBrief, type VoiceBriefItem } from '@/voice/context/buildVoiceBrief';
 import { useVoiceBriefRequest } from './useVoiceBriefRequest';
-
-/**
- * Home's quiet "Brief me" (lab `voice-moments` B0): one press turns the greeting into the brief.
- * Closed, it costs nothing — no Inbox subscription, no Voice start.
- */
-export const VoiceBriefButton = React.memo(function VoiceBriefButton(props: Readonly<{
-    open: boolean;
-    /** Phone (lab B0p): the button spans the page under the greeting instead of sitting beside it. */
-    block?: boolean;
-}>): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
-    const { execute, ready } = useMountedActionExecution(getActiveServerAccountScope(), { openOnRequest: true });
-    const request = React.useCallback(() => {
-        const expectedAttemptId = getVoiceSessionPresentedAttemptId();
-        return execute('ui.voice_global.brief.request', expectedAttemptId ? { expectedAttemptId } : {});
-    }, [execute]);
-    if (voiceEnabled !== true || props.open) return null;
-    return <VoiceBriefButtonView onOpen={request} block={props.block} disabled={!ready} />;
-});
-
-/** The button as drawn (the dev Home fixture draws it without the server's feature decision). */
-export const VoiceBriefButtonView = React.memo(function VoiceBriefButtonView(props: Readonly<{ onOpen: () => void; block?: boolean; disabled?: boolean }>) {
-    return (
-        <RoundButton
-            style={props.block ? stylesheet.block : undefined}
-            testID="home-brief-me"
-            disabled={props.disabled}
-            size="small"
-            display="secondary"
-            title={t('voiceMoments.briefMe')}
-            accessibilityLabel={t('voiceMoments.briefMeA11y')}
-            leading={<VoiceMarkArt pose="ready" size={16} still />}
-            onPress={props.onOpen}
-        />
-    );
-});
 
 /**
  * The brief, in place (lab B1): what the Inbox already knows — needs you, failed, ready — read aloud
@@ -70,7 +31,7 @@ export const VoiceBriefButtonView = React.memo(function VoiceBriefButtonView(pro
  */
 export const VoiceBriefBlock = React.memo(function VoiceBriefBlock(props: Readonly<{ onClose: () => void }>) {
     return (
-        <InboxModelBoundary>
+        <InboxModelBoundary readAutomationEventTitles>
             <VoiceBriefContent onClose={props.onClose} />
         </InboxModelBoundary>
     );
@@ -99,50 +60,45 @@ function VoiceBriefContent(props: Readonly<{ onClose: () => void }>) {
     }, [router]);
 
     const setupAction = voice.primaryAction === 'setup' || voice.primaryAction === 'recover';
+    // The call's own status lives in the presence (pill, island, Orb); the head carries only what the
+    // brief adds: why it is silent, its one next action, Stop and close — one row, never a lone ×.
+    const notSpoken = waitingUnavailable || delivery === 'refused';
 
     return (
         <View testID="voice-brief" style={styles.root}>
             <VoiceBriefList brief={brief} onOpen={open} head={(
-                <>
-                    <View style={styles.head}>
-                        {voice.live ? <VoiceStatusLine voice={voice} size="island" /> : <View style={styles.grow} />}
-                        <View style={styles.grow} />
-                        {canStopReply && stopReply ? (
-                            <RoundButton testID="voice-brief.stop" size="small" display="secondary" title={t('voiceMoments.briefStop')} onPress={stopReply} disabled={!actionReady} />
-                        ) : null}
-                        <IconButton
-                            testID="voice-brief.close"
-                            iconName="x"
-                            variant="plain"
-                            size={24}
-                            iconSize={13}
-                            accessibilityLabel={t('common.close')}
-                            tooltip={t('common.close')}
-                            onPress={closeBrief}
+                <View testID={waitingUnavailable ? 'voice-brief.unavailable' : undefined} style={styles.head}>
+                    {notSpoken ? <Text style={styles.headNote}>{t('voiceMoments.briefNotSpoken')}</Text> : <View style={styles.grow} />}
+                    {waitingUnavailable && (voice.recoveryAvailable || setupAction) ? (
+                        <RoundButton
+                            testID="voice-brief.recover"
+                            size="small"
+                            // The presence states the same failure with its own filled recovery; here it is quiet (lab B1 Failed).
+                            display="secondary"
+                            title={(voice.recoveryAvailable ? voice.recoveryLabel : voice.primaryActionLabel) ?? t('common.retry')}
+                            // The hint is for assistive technology: what the button opens, not body copy.
+                            accessibilityHint={voice.primaryActionHint ?? undefined}
+                            onPress={retry}
                             disabled={!actionReady}
                         />
-                    </View>
-                    {delivery === 'refused' && !waitingUnavailable ? <Text style={styles.note}>{t('voiceMoments.briefNotSpoken')}</Text> : null}
-                    {waitingUnavailable ? (
-                        <View testID="voice-brief.unavailable" style={styles.unavailable}>
-                            <Text style={styles.noteText}>{t('voiceMoments.briefNotSpoken')}</Text>
-                            {voice.recoveryAvailable || setupAction ? (
-                                <RoundButton
-                                    testID="voice-brief.recover"
-                                    size="small"
-                                    display="secondary"
-                                    title={(voice.recoveryAvailable ? voice.recoveryLabel : voice.primaryActionLabel) ?? t('common.retry')}
-                                    // The hint is for assistive technology: what the button opens, not body copy.
-                                    accessibilityHint={voice.primaryActionHint ?? undefined}
-                                    onPress={retry}
-                                    disabled={!actionReady}
-                                />
-                            ) : voice.primaryAction === 'start' ? (
-                                <RoundButton testID="voice-brief.retry" size="small" display="secondary" title={t('common.retry')} onPress={retry} disabled={!actionReady} />
-                            ) : null}
-                        </View>
+                    ) : waitingUnavailable && voice.primaryAction === 'start' ? (
+                        <RoundButton testID="voice-brief.retry" size="small" display="secondary" title={t('common.retry')} onPress={retry} disabled={!actionReady} />
                     ) : null}
-                </>
+                    {canStopReply && stopReply ? (
+                        <RoundButton testID="voice-brief.stop" size="small" display="secondary" title={t('voiceMoments.briefStop')} onPress={stopReply} disabled={!actionReady} />
+                    ) : null}
+                    <IconButton
+                        testID="voice-brief.close"
+                        iconName="x"
+                        variant="plain"
+                        size={24}
+                        iconSize={13}
+                        accessibilityLabel={t('common.close')}
+                        tooltip={t('common.close')}
+                        onPress={closeBrief}
+                        disabled={!actionReady}
+                    />
+                </View>
             )} />
         </View>
     );
@@ -161,23 +117,39 @@ export const VoiceBriefList = React.memo(function VoiceBriefList(props: Readonly
 }>) {
     const styles = stylesheet;
     const { brief } = props;
-    const groups = React.useMemo(() => ([
-        ['needs_you', t('voiceMoments.briefNeedsYou')],
-        ['failed', t('voiceMoments.briefFailed')],
-        ['ready', t('voiceMoments.briefReady')],
-    ] as const).map(([category, title]) => ({
-        category,
-        title,
-        items: brief.items.filter((item) => item.category === category),
-    })).filter((group) => group.items.length > 0), [brief.items]);
+    const groups = React.useMemo(() => {
+        let rowIndex = 0;
+        return ([
+            ['needs_you', t('voiceMoments.briefNeedsYou')],
+            ['failed', t('voiceMoments.briefFailed')],
+            ['ready', t('voiceMoments.briefReady')],
+        ] as const).map(([category, title]) => ({
+            category,
+            title,
+            items: brief.items.filter((item) => item.category === category),
+        })).filter((group) => group.items.length > 0).map((group) => {
+            // Occurrences keep their individual destinations. Identical presentation
+            // belongs in one counted fold, using the list owner's lazy disclosure.
+            const occurrences = new Map<string, VoiceBriefItem[]>();
+            for (const item of group.items) {
+                const key = JSON.stringify([item.destination.kind, item.title, item.place ?? null, item.subtitle ?? null]);
+                const rows = occurrences.get(key);
+                if (rows) rows.push(item);
+                else occurrences.set(key, [item]);
+            }
+            return { ...group, occurrences: [...occurrences.values()].map(items => ({
+                items,
+                estimatedTop: rowIndex++ * PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+            })) };
+        });
+    }, [brief.items]);
     return (
         <>
             {/* The head and its notes read in Home's column, on the same edge as the sheet below (lab B1). */}
-            {props.head || brief.incomplete || brief.caughtUp ? (
+            {props.head || brief.caughtUp ? (
                 <ItemGroup surface="none">
                     <View style={styles.root}>
                         {props.head}
-                        {brief.incomplete ? <Text style={styles.note}>{t('voiceMoments.briefIncomplete')}</Text> : null}
                         {brief.caughtUp ? <Text style={styles.note}>{t('voiceMoments.briefCaughtUp')}</Text> : null}
                     </View>
                 </ItemGroup>
@@ -191,16 +163,59 @@ export const VoiceBriefList = React.memo(function VoiceBriefList(props: Readonly
                             <Text testID={`voice-brief.group.${group.category}`} accessibilityRole="header" style={styles.groupTitle}>
                                 {group.title}
                             </Text>
-                            {group.items.map((item) => (
-                                <VoiceBriefRow key={item.key} item={item} fallbackTitle={group.title} onOpen={props.onOpen} />
+                            {group.occurrences.map(({ items, estimatedTop }) => items.length === 1 ? (
+                                <VoiceBriefWindowRow key={items[0].key} item={items[0]} estimatedTop={estimatedTop}
+                                    fallbackTitle={group.title} onOpen={props.onOpen} />
+                            ) : (
+                                <VoiceBriefOccurrence key={items[0].key} items={items} estimatedTop={estimatedTop}
+                                    fallbackTitle={group.title} onOpen={props.onOpen} />
                             ))}
                         </React.Fragment>
                     ))}
                 </ItemGroup>
             ) : null}
+            {/* What may be missing is on-demand detail: a quiet line at the foot, not the brief's lead. */}
+            {brief.incomplete ? (
+                <ItemGroup surface="none">
+                    <Text testID="voice-brief.incomplete" style={styles.footNote}>{t('voiceMoments.briefIncomplete')}</Text>
+                </ItemGroup>
+            ) : null}
         </>
     );
 });
+
+/** The fold state belongs to the retained shell; only nearby row bodies are built. */
+const VoiceBriefOccurrence = React.memo(function VoiceBriefOccurrence(props: Readonly<{
+    items: readonly VoiceBriefItem[];
+    estimatedTop: number;
+    fallbackTitle: string;
+    onOpen: (item: VoiceBriefItem) => void;
+}>) {
+    const [expanded, setExpanded] = React.useState(false);
+    const first = props.items[0];
+    return <NearViewportWindow id={`voice-brief.occurrences.${first.key}`} testID={`voice-brief.occurrences.window.${first.key}`}
+        pinned={expanded} estimatedTop={props.estimatedTop} estimatedHeight={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}>
+        <CountedDisclosureItem testID={`voice-brief.occurrences.${first.key}`}
+            title={first.title} subtitle={first.subtitle} count={props.items.length}
+            expanded={expanded} onExpandedChange={setExpanded}>
+            {props.items.map((item, index) => <VoiceBriefWindowRow key={item.key} item={item}
+                estimatedTop={props.estimatedTop + (index + 1) * PAGE_ROW_TOUCH_MIN_HEIGHT_PX}
+                fallbackTitle={props.fallbackTitle} onOpen={props.onOpen} />)}
+        </CountedDisclosureItem>
+    </NearViewportWindow>;
+});
+
+function VoiceBriefWindowRow(props: Readonly<{
+    item: VoiceBriefItem;
+    estimatedTop: number;
+    fallbackTitle: string;
+    onOpen: (item: VoiceBriefItem) => void;
+}>) {
+    return <NearViewportWindow id={`voice-brief.item.${props.item.key}`} testID={`voice-brief.window.${props.item.key}`}
+        pinned={false} estimatedTop={props.estimatedTop} estimatedHeight={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}>
+        <VoiceBriefRow item={props.item} fallbackTitle={props.fallbackTitle} onOpen={props.onOpen} />
+    </NearViewportWindow>;
+}
 
 const VoiceBriefRow = React.memo(function VoiceBriefRow(props: Readonly<{
     item: VoiceBriefItem;
@@ -224,12 +239,13 @@ const VoiceBriefRow = React.memo(function VoiceBriefRow(props: Readonly<{
             <Item
                 testID={`voice-brief.item.${item.key}`}
                 title={item.title || props.fallbackTitle}
+                titleQualifier={item.place}
                 titleLines={1}
                 subtitle={item.subtitle}
                 icon={glyph}
                 onPress={() => props.onOpen(item)}
             />
-            {item.category === 'needs_you' && item.destination.kind === 'session' ? (
+            {item.hasRequestControls === true && item.destination.kind === 'session' ? (
                 <View style={stylesheet.prompts}>
                     <VoiceNeedsYouPrompts address={item.destination.address} testID={`voice-brief.prompts.${item.key}`} />
                 </View>
@@ -242,12 +258,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     root: {
         gap: theme.space.s8,
     },
-    // The recovery button keeps its own width under the notes; it never stretches across the column.
-    unavailable: {
-        gap: theme.space.s8,
-        alignItems: 'flex-start',
-        paddingHorizontal: theme.space.s4,
-    },
     head: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -257,17 +267,22 @@ const stylesheet = StyleSheet.create((theme) => ({
     grow: {
         flexGrow: 1,
     },
-    noteText: {
+    // Why the brief is silent, on the head's own line; its action keeps its width beside it.
+    headNote: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
+        flex: 1,
+        minWidth: 0,
     },
     note: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
         paddingHorizontal: theme.space.s4,
     },
-    block: {
-        alignSelf: 'stretch',
+    footNote: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.tertiary,
+        paddingHorizontal: theme.space.s4,
     },
     groupTitle: {
         ...Typography.variant('meta', 'semiBold'),

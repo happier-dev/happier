@@ -1,4 +1,5 @@
 import tweetnacl from 'tweetnacl';
+import { readTeamCredentialActionHttpPurposeV1 } from './actionHttpPurposeV1.js';
 import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { sealBoxBundle } from '../../crypto/boxBundle.js';
@@ -57,7 +58,7 @@ function payload(): TeamCredentialDirectMaterialPayloadV1 {
 }
 
 describe('Team credential direct material v1', () => {
-  it('accepts an omitted admission label while validating bounded metadata when present', () => {
+  it('accepts an admission without a server-readable resource label', () => {
     const value = payload();
     const response = {
       status: 'ready' as const,
@@ -71,11 +72,11 @@ describe('Team credential direct material v1', () => {
       },
     };
     expect(TeamCredentialDirectMaterialMineResponseV1Schema.parse(response)).toEqual(response);
-    const admittedResource = { displayName: 'Acme service', teamId: value.teamId };
+    const admittedResource = { teamId: value.teamId };
     expect(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ ...response, admittedResource }))
       .toEqual({ ...response, admittedResource });
     expect(TeamCredentialDirectMaterialMineResponseV1Schema.safeParse({
-      ...response, admittedResource: { ...admittedResource, displayName: '' },
+      ...response, admittedResource: { ...admittedResource, displayName: 'Acme service' },
     }).success).toBe(false);
   });
 
@@ -134,7 +135,7 @@ describe('Team credential direct material v1', () => {
     expect(matchesTeamCredentialSourceVersionBasisV1('v1:["basis"]', 'basis')).toBe(false);
   });
 
-  it('requires an exact Session or Execution Run consumer and connected-service purpose to open material', () => {
+  it('requires an exact admitted consumer and connected-service purpose to open material', () => {
     const common = {
       resourceId: 'resource-1',
       slot: { kind: 'connected_service_purpose' as const, purpose: {
@@ -145,6 +146,24 @@ describe('Team credential direct material v1', () => {
         accountId: 'account-1',
       },
     } as const;
+    const actionConsumer = { kind: 'action_operation' as const, operationId: 'action-request-1',
+      actionId: 'happier.agent/actions/search', pluginVersion: '1.0.0', purpose: common.slot.purpose };
+    const body = { ...common, consumer: actionConsumer };
+    expect(TeamCredentialDirectMaterialOpenRequestV1Schema.parse(body).consumer).toEqual(actionConsumer);
+    const request = { method: 'POST', path: '/v2/teams/team-1/credential-resources/resource-1/direct-material', body };
+    expect(readTeamCredentialActionHttpPurposeV1(request)).toMatchObject({ kind: 'direct_material',
+      teamId: 'team-1', resourceId: 'resource-1', consumer: actionConsumer });
+    expect(readTeamCredentialActionHttpPurposeV1({ ...request, method: 'GET' })).toBeNull();
+    expect(readTeamCredentialActionHttpPurposeV1({ ...request, path: request.path + '?extra=true' })).toBeNull();
+    expect(readTeamCredentialActionHttpPurposeV1({ ...request,
+      path: request.path.replace('resource-1', '%72esource-1') })).toBeNull();
+    expect(readTeamCredentialActionHttpPurposeV1({ ...request, body: { ...body, resourceId: 'other' } })).toBeNull();
+    expect(readTeamCredentialActionHttpPurposeV1({ ...request,
+      body: { ...body, consumer: { kind: 'session', sessionId: 'session-1' } } })).toBeNull();
+    expect(TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse({ ...common,
+      consumer: { ...actionConsumer, purpose: { ...actionConsumer.purpose, purpose: 'undeclared' } } }).success).toBe(false);
+    expect(TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse({ resourceId: common.resourceId,
+      slot: { kind: 'provider_model' }, sourceMemberKey: 'provider-member', consumer: actionConsumer }).success).toBe(false);
     expect(TeamCredentialDirectMaterialOpenRequestV1Schema.parse({
       ...common,
       consumer: { kind: 'session', sessionId: 'session-1' },
@@ -160,6 +179,12 @@ describe('Team credential direct material v1', () => {
       consumer: { kind: 'session', sessionId: 'session-provider' },
     })).toMatchObject({ slot: { kind: 'provider_model' }, sourceMemberKey: 'provider-member-key' });
     expect(TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(common).success).toBe(false);
+    expect(TeamCredentialDirectMaterialOpenRequestV1Schema.parse({
+      ...common, consumer: { kind: 'platform_operation', deploymentId: 'receipt-1', environmentId: 'environment-1', operationId: 'deploy-1' },
+    }).consumer).toEqual({ kind: 'platform_operation', deploymentId: 'receipt-1', environmentId: 'environment-1', operationId: 'deploy-1' });
+    expect(TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse({
+      ...common, consumer: { kind: 'platform_operation', operationId: 'deploy-1' },
+    }).success).toBe(false);
   });
 
   it('keeps Provider runtime binding inside the strict recipient-private payload', () => {

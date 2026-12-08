@@ -5,7 +5,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-import { OpenableContentStatResultV1Schema } from '@happier-dev/protocol';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import {
     cleanupWorkspaceFileDetailsActionBoundary,
     getWorkspaceFileDetailsActionBoundary,
@@ -84,12 +84,23 @@ describe('plugin surface openable content', () => {
         ['media/clip.mp4', 'binary', 'video/mp4'],
         ['assets/logo.svg', 'image', 'image/svg+xml'],
         ['notes/README.md', 'text', 'text/markdown'],
+        ['reports/index.html', 'text', 'text/html'],
         ['src/app.ts', 'text', 'text/plain'],
     ])('exposes canonical viewer metadata for %s', async (filePath, contentClass, mimeType) => {
         const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath });
         const result = await binding.stat();
         expect(result).toMatchObject({ status: 'ready', contentClass, mimeType });
         expect(OpenableContentStatResultV1Schema.safeParse(result).success).toBe(true);
+    });
+
+    it('returns a typed refusal for a mounted file whose daemon omits the oversized revision', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'workbook.xlsx' });
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
+        const sizeBytes = HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1;
+        workspaceStatFileMock.mockResolvedValue({ success: true, exists: true, kind: 'file', sizeBytes, modifiedMs: 100 });
+        const result = await handlers.statOpenableContent!(request('statOpenableContent', { ref: binding.ref }));
+        expect(OpenableContentStatResultV1Schema.parse(result)).toEqual({ status: 'tooLarge', sizeBytes });
+        expect(workspaceReadFileMock).not.toHaveBeenCalled();
     });
 
     it('uses bytes already read by the classification probe for precise binary metadata', async () => {
@@ -193,6 +204,19 @@ describe('plugin surface openable content', () => {
             expectedRevision: `workspace-file:5:${HELLO_HASH}`,
             maxBytes: 1024,
         })).resolves.toEqual({ status: 'changed' });
+    });
+
+    it('uses the size from the revision stat to route a small file under a large preview ceiling', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+
+        await expect(binding.read({
+            ref: binding.ref,
+            expectedRevision: `workspace-file:5:${HELLO_HASH}`,
+            maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        })).resolves.toEqual({ status: 'ready', revision: `workspace-file:5:${HELLO_HASH}`,
+            content: { kind: 'utf8', text: 'hello' } });
+        expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(2);
     });
 
     it('does not memoize unknown-extension classification for probe bytes that disagree with the stat digest', async () => {
@@ -533,52 +557,35 @@ describe('plugin surface openable content', () => {
         expect(workspaceReadFileMock).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps filename-decided classes ready and refuses undecidable content above the probe ceiling', async () => {
-        const imageBinding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'notes/preview.png',
-        });
-        await expect(createPluginSurfaceOpenableContentHandlers({ binding: imageBinding })
-            .statOpenableContent!(request('statOpenableContent', { ref: imageBinding.ref })))
-            .resolves.toMatchObject({ contentClass: 'image', mimeType: 'image/png' });
-
-        const archiveBinding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'notes/bundle.zip',
-        });
-        await expect(createPluginSurfaceOpenableContentHandlers({ binding: archiveBinding })
-            .statOpenableContent!(request('statOpenableContent', { ref: archiveBinding.ref })))
-            .resolves.toMatchObject({ contentClass: 'binary' });
-
-        const sizeBytes = 300 * 1024;
-        workspaceStatFileMock.mockResolvedValue({
+    it('keeps filename-decided classes ready at the hard maximum and refuses every larger file before reading bytes', async () => {
+        const atCap = {
             success: true,
             exists: true,
             kind: 'file',
-            sizeBytes,
+            sizeBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
             modifiedMs: 100,
             changedMs: 100,
             contentHash: HELLO_HASH,
-        });
-        const largeUnknownBinding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'artifacts/large.qtz',
-        });
-        await expect(createPluginSurfaceOpenableContentHandlers({ binding: largeUnknownBinding })
-            .statOpenableContent!(request('statOpenableContent', { ref: largeUnknownBinding.ref })))
-            .resolves.toEqual({ status: 'unsupported' });
+        };
+        workspaceStatFileMock.mockResolvedValue(atCap);
+        const stat = (filePath: string) => {
+            const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath });
+            return createPluginSurfaceOpenableContentHandlers({ binding })
+                .statOpenableContent!(request('statOpenableContent', { ref: binding.ref }));
+        };
 
-        // A familiar text extension is still undecided by path: the filename
-        // cannot prove that the bytes are UTF-8, and this file is too large for
-        // the bounded classifier to inspect.
-        const largeTextNamedBinding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'notes/large.md',
+        await expect(stat('notes/preview.png')).resolves.toMatchObject({
+            status: 'ready', contentClass: 'image', mimeType: 'image/png', sizeBytes: atCap.sizeBytes,
         });
-        await expect(createPluginSurfaceOpenableContentHandlers({ binding: largeTextNamedBinding })
-            .statOpenableContent!(request('statOpenableContent', { ref: largeTextNamedBinding.ref })))
-            .resolves.toEqual({ status: 'unsupported' });
+        await expect(stat('notes/bundle.zip')).resolves.toMatchObject({
+            status: 'ready', contentClass: 'binary', revision: `workspace-file:${atCap.sizeBytes}:${HELLO_HASH}`,
+        });
 
+        const sizeBytes = HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1;
+        workspaceStatFileMock.mockResolvedValue({ ...atCap, sizeBytes });
+        for (const filePath of ['notes/bundle.zip', 'artifacts/large.qtz', 'notes/large.md']) {
+            await expect(stat(filePath)).resolves.toEqual({ status: 'tooLarge', sizeBytes });
+        }
         expect(workspaceReadFileMock).not.toHaveBeenCalled();
     });
 

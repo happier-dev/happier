@@ -3,9 +3,12 @@ import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit
 import { getMachineCapabilitiesCacheState, prefetchMachineCapabilitiesIfStale } from '@/hooks/server/useMachineCapabilitiesCache';
 import { resolveDaemonCapabilitiesCacheKeySalt } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
-import { isMachineOnline } from '@/utils/sessions/machineUtils';
+import { isMachineOnline as readMachinePresenceOnline } from '@/utils/sessions/machineUtils';
 import { useNewSessionCapabilitiesPrefetch } from './useNewSessionCapabilitiesPrefetch';
 import { act } from 'react-test-renderer';
+
+// The hook's reachability predicate is answered presence: an unanswered presence (null) is not online.
+const isMachineOnline = (machine: Parameters<typeof readMachinePresenceOnline>[0]) => readMachinePresenceOnline(machine) === true;
 
 // Exercise real scheduling/cache logic beneath the machine RPC transport boundary.
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -133,7 +136,7 @@ describe('new-session capability prefetch', () => {
         await hook.rerender({ version: 2 });
         expect(read()).toBe(ready);
         expect(machineRpc).not.toHaveBeenCalled();
-        publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId: machine.id });
+        publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId: machine.id }, 'authority');
         await hook.rerender({ version: 3 });
         await vi.waitFor(() => expect(read()).toMatchObject({ status: 'loaded', snapshot: {
             response: { results: { 'tool.tmux': { data: { available: false } } } },

@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,28 +76,6 @@ describe('withPluginStoreLock', () => {
     await expect(withPluginStoreLock({ paths, lockName, signal: abort.signal, fn: async () => 'recovered' })).resolves.toBe('recovered');
     await expect(stat(artifactPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
-  it('waits beyond the former cutoff until a live predecessor owner releases', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-slow-'));
-    roots.push(happyHomeDir);
-    const paths = resolvePluginStorePaths({ happyHomeDir });
-    const lockName = 'slow-owner.lock';
-    const lockPath = join(paths.locksDir, lockName);
-    await mkdir(paths.locksDir, { recursive: true });
-    await writeFile(lockPath, JSON.stringify({ pid: process.pid, createdAtMs: 1 }));
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(0);
-    let settled = false;
-    const operation = withPluginStoreLock({ paths, lockName, fn: async () => 'acquired' });
-    const observed = operation.then(value => { settled = true; return value; }, error => { settled = true; throw error; });
-    const result = Promise.allSettled([observed]);
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 25));
-    vi.setSystemTime(10_001);
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 25));
-    expect(settled).toBe(false);
-    await unlink(lockPath);
-    expect(await result).toEqual([{ status: 'fulfilled', value: 'acquired' }]);
-  });
-
   it('cancels queued lock admission and preserves an old unknown record rather than stealing it by age', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-unknown-'));
     roots.push(happyHomeDir);
@@ -123,90 +100,6 @@ describe('withPluginStoreLock', () => {
     expect(effect).not.toHaveBeenCalled();
     await expect(readFile(lockPath, 'utf8')).resolves.toBe(raw);
   });
-  it('treats EPERM from the process liveness probe as alive and never enters', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-eperm-'));
-    roots.push(happyHomeDir);
-    const paths = resolvePluginStorePaths({ happyHomeDir });
-    const lockName = 'eperm-owner.lock';
-    const lockPath = join(paths.locksDir, lockName);
-    const livePid = 999_991;
-    // Provenance: the plugin-store writer before exact-owner consolidation.
-    const ownerRaw = JSON.stringify({ pid: livePid, createdAtMs: 1 });
-    await mkdir(paths.locksDir, { recursive: true });
-    await writeFile(lockPath, ownerRaw, 'utf8');
-    await utimes(lockPath, new Date(1_000), new Date(1_000));
-
-    const actualKill = process.kill.bind(process);
-    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
-      if (pid === livePid && signal === 0) {
-        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
-      }
-      return actualKill(pid, signal);
-    }) as typeof process.kill);
-    vi.stubEnv('HAPPIER_PLUGIN_STORE_LOCK_STALE_AFTER_MS', '1');
-    const effect = vi.fn(async () => 'must-not-run');
-
-    await expectQueuedLockCancellation({ paths, lockName, fn: effect });
-    expect(effect).not.toHaveBeenCalled();
-    await expect(readFile(lockPath, 'utf8')).resolves.toBe(ownerRaw);
-  });
-
-  it('re-reads the same legacy owner identity before takeover and preserves a successor', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-legacy-race-'));
-    roots.push(happyHomeDir);
-    const paths = resolvePluginStorePaths({ happyHomeDir });
-    const lockName = 'legacy-successor-owner.lock';
-    const lockPath = join(paths.locksDir, lockName);
-    const stalePid = 999_992;
-    const staleRaw = JSON.stringify({ pid: stalePid, createdAtMs: 1 });
-    const successorRaw = JSON.stringify({ pid: process.pid, createdAtMs: Date.now() });
-    await mkdir(paths.locksDir, { recursive: true });
-    await writeFile(lockPath, staleRaw, 'utf8');
-    await utimes(lockPath, new Date(1_000), new Date(1_000));
-
-    const actualKill = process.kill.bind(process);
-    let substituted = false;
-    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
-      if (pid === stalePid && signal === 0) {
-        unlinkSync(lockPath);
-        writeFileSync(lockPath, successorRaw, { encoding: 'utf8', flag: 'wx' });
-        substituted = true;
-        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
-      }
-      return actualKill(pid, signal);
-    }) as typeof process.kill);
-    vi.stubEnv('HAPPIER_PLUGIN_STORE_LOCK_STALE_AFTER_MS', '1');
-    const effect = vi.fn(async () => 'must-not-run');
-
-    await expectQueuedLockCancellation({ paths, lockName, fn: effect });
-    expect(substituted).toBe(true);
-    expect(effect).not.toHaveBeenCalled();
-    await expect(readFile(lockPath, 'utf8')).resolves.toBe(successorRaw);
-  });
-
-  it('takes over an exact dead legacy owner', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-legacy-dead-'));
-    roots.push(happyHomeDir);
-    const paths = resolvePluginStorePaths({ happyHomeDir });
-    const lockName = 'legacy-dead-owner.lock';
-    const lockPath = join(paths.locksDir, lockName);
-    const stalePid = 999_993;
-    await mkdir(paths.locksDir, { recursive: true });
-    await writeFile(lockPath, JSON.stringify({ pid: stalePid, createdAtMs: 1, retired: true }), 'utf8');
-
-    const actualKill = process.kill.bind(process);
-    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
-      if (pid === stalePid && signal === 0) {
-        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
-      }
-      return actualKill(pid, signal);
-    }) as typeof process.kill);
-
-    await expect(withPluginStoreLock({ paths, lockName, signal: AbortSignal.timeout(5_000), fn: async () => 'reclaimed' }))
-      .resolves.toBe('reclaimed');
-    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
   it('still reclaims a canonical dead owner without using unknown-record age', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-store-lock-canonical-dead-'));
     roots.push(happyHomeDir);

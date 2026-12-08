@@ -1,18 +1,23 @@
 import React from 'react';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { act } from 'react-test-renderer';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen as renderCanonicalScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { HappyError } from '@/utils/errors/errors';
+import type { IModal } from '@/modal';
 import {
     createModelBackedSessionItemTestComponent,
     type ModelBackedSessionItemTestProps,
@@ -20,50 +25,40 @@ import {
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import {
     SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_MARK_READ_ID,
     SESSION_ACTION_MARK_UNREAD_ID,
     SESSION_ACTION_MOVE_TO_FOLDER_ID,
+    SESSION_ACTION_RENAME_ID,
     SESSION_ACTION_STOP_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 
-vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-    DropdownMenu: (props: any) => React.createElement('DropdownMenu', props),
-}));
 
-vi.mock('@/components/ui/forms/dropdown/ContextMenu', () => ({
-    ContextMenu: (props: any) => React.createElement('ContextMenu', props),
-}));
 
 vi.mock('react-native-gesture-handler', () => ({
     Swipeable: (props: any) => React.createElement('Swipeable', props),
 }));
 
-vi.mock('@/components/ui/text/Text', () => ({
-    Text: 'Text',
-    TextInput: 'TextInput',
-}));
 
-vi.mock('@/components/ui/avatar/Avatar', () => ({
-    Avatar: 'Avatar',
-}));
 
-vi.mock('@/components/ui/status/StatusDot', () => ({
-    StatusDot: 'StatusDot',
-}));
 
-vi.mock('@/hooks/session/useNavigateToSession', () => ({
-    useNavigateToSession: () => vi.fn(),
-}));
 
-const modalConfirmSpy = vi.fn(async () => true);
+const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => true));
 let hideInactiveSessions = false;
 let rejectFirstArchive = false;
 
-const modalAlertSpy = vi.fn();
+const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ confirmResult: true,
+        spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
+    }).module;
+});
 
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
@@ -78,16 +73,6 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
     },
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            confirmResult: true,
-            spies: {
-                alert: modalAlertSpy,
-                confirm: modalConfirmSpy,
-            },
-        }).module;
-    },
     storage: async (importOriginal) => importOriginal(),
 });
 
@@ -95,38 +80,68 @@ installSessionShellCommonModuleMocks({
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
+// Real menu dependencies retain Socket consumers, so install the SDK boundary first.
 const network = await installSessionOpsNetworkBoundary();
 const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
+const { AuthProvider } = await import('@/auth/context/AuthContext');
 let previousState: ReturnType<typeof storage.getState>;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let rowMachine: ReturnType<typeof createMachineFixture>;
+const deleteReplies: Response[] = [];
 const mutationRequests: Array<{ url: string; method: string; token: string | null; body: unknown }> = [];
+const metadataPatchRequests: Array<{ url: string; token: string | null }> = [];
 const mutationOrder: string[] = [];
 afterAll(() => network.dispose());
 
-async function renderScreen(element: React.ReactElement<ModelBackedSessionItemTestProps>) {
+async function renderScreen(
+    element: React.ReactElement<ModelBackedSessionItemTestProps>,
+    options: {
+        machineBound?: boolean;
+        machineOnline?: boolean;
+        metadataPatchRefusal?: () => Response;
+        nativeDelete?: { serverIdentityId: string; boundary: ExternalActionAccountHttpBoundary };
+    } = {},
+) {
+    const { machineBound = true, machineOnline = true, metadataPatchRefusal, nativeDelete } = options;
     const props = element.props;
     if (props.session && props.serverId) {
         const homeUrl = `https://${props.serverId.replaceAll('_', '-')}.test`;
-        const home = await network.addHome(homeUrl, 'row-account');
+        const home = await network.addHome(homeUrl, 'row-account', { serverIdentityId: nativeDelete?.serverIdentityId });
+        rowMachine = createMachineFixture({
+            id: 'machine-row',
+            active: machineOnline,
+            activeAt: machineOnline ? Date.now() : 1,
+            access: createPlainMachineRowFixture({ id: 'machine-row', accountId: 'row-account' }).access,
+        });
         const session = createSessionFixture({ ...props.session, serverId: home.id,
-            metadata: { ...('agentState' in props.session ? props.session.metadata : undefined), path: '/repo', host: 'tester.local', machineId: 'machine-row', name: 'Scoped row' },
+            metadata: {
+                path: '/repo', host: 'tester.local', name: 'Scoped row',
+                ...('agentState' in props.session ? props.session.metadata : undefined),
+                ...(machineBound ? { machineId: 'machine-row' } : {}),
+            },
         });
         const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
-        account = await restoreServerAccountForTest({ serverUrl: homeUrl, accountId: 'row-account', request: createSessionReadBatchFetchBoundary(async (input, init) => {
+        account = await restoreServerAccountForTest({ serverUrl: homeUrl, accountId: 'row-account',
+            ...(nativeDelete ? { serverIdentityId: nativeDelete.serverIdentityId, credentials: { token: home.token } } : {}),
+            request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
             const method = init?.method ?? 'GET';
+            if (url.pathname === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'row-account' }));
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            if (url.pathname === '/v1/machines/read-batch' && method === 'POST') return createMachineReadBatchResponseFixture(init?.body,
-                id => id === 'machine-row' ? createPlainMachineRowFixture({ id, accountId: 'row-account' }) : null);
-            if (url.pathname.startsWith('/v1/machines/')) return Response.json({ machine: { id: 'machine-row', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+            const nativeResponse = await nativeDelete?.boundary.handle(url, init);
+            if (nativeResponse) return nativeResponse;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(url.pathname, init, 'row-account', rowMachine);
+            if (machineResponse) return machineResponse;
+            if (url.pathname === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'machine-row', accountId: 'row-account', machine: rowMachine })]);
             if (method === 'DELETE' && url.pathname === `/v1/sessions/${session.id}`) {
                 mutationRequests.push({ url: url.href, method, token: new Headers(init?.headers).get('authorization'), body: null });
-                return Response.json({ success: true });
+                mutationOrder.push('delete');
+                return deleteReplies.shift() ?? Response.json({ success: true });
             }
             if (method === 'POST' && (url.pathname.endsWith('/archive') || url.pathname.endsWith('/read-state'))) {
                 mutationRequests.push({ url: url.href, method, token: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -137,21 +152,56 @@ async function renderScreen(element: React.ReactElement<ModelBackedSessionItemTe
                 }
                 return Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 0, didChange: true });
             }
-            return sessionHttp.handle(input, init) ?? Response.json({}, { status: 404 });
+            if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && metadataPatchRefusal) {
+                const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init?.body)));
+                const ownerMetadata = patch.mode === 'owner_migration' ? patch.target.ownerMetadata
+                    : patch.mode === 'owner' ? patch.ownerMetadata : undefined;
+                // Refuse the Clear status write, leaving background metadata projection repairs alone.
+                if (ownerMetadata?.t === 'plain' && !readSessionAuthoredDisplayV1(ownerMetadata.v.work)?.statusReason) {
+                    return metadataPatchRefusal();
+                }
+            }
+            const sessionResponse = sessionHttp.handle(input, init);
+            if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && sessionResponse?.ok) {
+                metadataPatchRequests.push({ url: url.href, token: new Headers(init?.headers).get('authorization') });
+            }
+            return sessionResponse ?? Response.json({}, { status: 404 });
         }) });
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-row' })], true, { sourceServerId: home.id });
-        observeMachinePresenceForTest({ serverId: home.id, accountId: 'row-account' }, ['machine-row']);
+        storage.getState().applyMachines([rowMachine], true, { sourceServerId: home.id });
+        await publishMachineInventoryForTest({ serverId: home.id, accountId: 'row-account' }, [rowMachine]);
         storage.getState().applySessions([session]);
-        return renderCanonicalScreen(React.cloneElement(element, { ...props, session, serverId: home.id }));
+        return renderCanonicalScreen(<AuthProvider initialCredentials={account.credentials}>
+            {React.cloneElement(element, { ...props, session, serverId: home.id })}
+        </AuthProvider>, {
+            createNodeMock: (element) => element.type === 'Swipeable' ? { close() {} } : {
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) =>
+                    callback(16, 32, 280, 48),
+            },
+        });
     }
     return renderCanonicalScreen(element);
+}
+
+function menuOptionTestId(actionId: string): string {
+    return `dropdown-option-${actionId.replaceAll('.', '_')}`;
+}
+
+async function openRowMenu(screen: Awaited<ReturnType<typeof renderScreen>>, sessionId: string) {
+    const rowId = `session-list-item-${sessionId}`;
+    await act(async () => { screen.findHostByTestId(rowId)!.props.onLongPress(); });
+}
+
+async function pressRowMenuAction(screen: Awaited<ReturnType<typeof renderScreen>>, actionId: string) {
+    const testId = menuOptionTestId(actionId);
+    await vi.waitFor(() => expect(screen.findHostByTestId(testId)).toBeTruthy());
+    await screen.pressByTestIdAsync(testId);
 }
 
 async function expectStopRequest(sessionId: string) {
     await vi.waitFor(() => expect({
         requests: network.requests.filter((request) => request.method === RPC_METHODS.STOP_SESSION),
         alerts: modalAlertSpy.mock.calls,
-    }).toEqual({
+    }, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({
         requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId }, token: account!.credentials.token })],
         alerts: [],
     }));
@@ -174,17 +224,84 @@ async function importSessionItem() {
 }
 
 describe('SessionItem server-scoped mutations', () => {
+    it('clears the authored note and progress through the row menu on their owning Home', async () => {
+        const SessionItem = await importSessionItem();
+        const sessionId = 'sess_clear_status';
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, metadata: {
+                path: '/repo', host: 'tester.local',
+                work: { statusReason: 'Check Session rows', statusReasonSetAt: 12,
+                    statusProgress: { label: 'QA', done: 1, total: 24 } },
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false });
+        const readStatus = () => readSessionAuthoredDisplayV1(
+            readSessionOwnerMetadataView(storage.getState().sessions[sessionId])?.work,
+        );
+        expect(readStatus()).toMatchObject({
+            statusReason: 'Check Session rows', statusProgress: { label: 'QA', done: 1, total: 24 },
+        });
+
+        await openRowMenu(screen, sessionId);
+        await pressRowMenuAction(screen, SESSION_ACTION_CLEAR_STATUS_ID);
+
+        await vi.waitFor(() => {
+            expect(readStatus()?.statusReason ?? null).toBeNull();
+            expect(readStatus()?.statusProgress ?? null).toBeNull();
+        });
+        expect(metadataPatchRequests).toEqual([{
+            url: `${account!.home.serverUrl}/v2/sessions/${sessionId}`,
+            token: `Bearer ${account!.credentials.token}`,
+        }]);
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['context', 'more'] as const)('shows technical details for an exact-Home Clear status refusal from the %s row menu', async entry => {
+        const { useSessionRowActionMenu } = await import('./row/actionMenu/useSessionRowActionMenu');
+        const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
+        const sessionId = 'sess_clear_status_refused';
+        const refuseMetadataPatch = vi.fn(() => Response.json({ error: 'Forbidden' }, { status: 403 }));
+        let menu: ReturnType<typeof useSessionRowActionMenu>;
+        function RowMenu({ session, serverId }: ModelBackedSessionItemTestProps) {
+            const target = createSessionActionTarget({ session, serverId, isConnected: true, currentUserId: 'row-account' });
+            menu = useSessionRowActionMenu({ target, sessionName: 'Scoped row', hideInactiveSessions: false, iconColor: '#000000',
+                activeTags: [], knownTags: [], tagsEnabled: false, touchPrimaryPointer: entry === 'context',
+                setContextMenuOpen: () => {}, openTagsMenuFromContext: () => {},
+            });
+            return null;
+        }
+        await renderScreen(<RowMenu
+            session={createSessionFixture({ id: sessionId, metadata: {
+                path: '/repo', host: 'tester.local',
+                work: { statusReason: 'Check Session rows', statusReasonSetAt: 12,
+                    statusProgress: { label: 'QA', done: 1, total: 24 } },
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false, metadataPatchRefusal: refuseMetadataPatch });
+
+        const items = entry === 'context' ? menu!.contextMenuItems : menu!.moreMenuItems;
+        expect(items.map(item => item.id)).toContain(SESSION_ACTION_CLEAR_STATUS_ID);
+        const select = entry === 'context' ? menu!.handleContextMenuSelect : menu!.handleMoreMenuSelect;
+        await act(async () => { await select(SESSION_ACTION_CLEAR_STATUS_ID); });
+        await vi.waitFor(() => expect(refuseMetadataPatch).toHaveBeenCalledOnce());
+
+        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+            expect.arrayContaining([expect.objectContaining({ quiet: true, onPress: expect.any(Function) })])));
+        const details = modalAlertSpy.mock.lastCall?.[2]?.find(button => button.quiet === true);
+        details?.onPress?.();
+        expect(modalAlertSpy).toHaveBeenLastCalledWith(details?.text, expect.stringContaining('forbidden'));
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId])?.work?.statusReason).toBe('Check Session rows');
+    });
+
     it('deletes an archived row through its native menu, confirmation and exact-Home Action transport', async () => {
         const SessionItem = await importSessionItem();
         const screen = await renderScreen(<SessionItem
             session={createSessionFixture({ id: 'sess_archived_delete', active: false, activeAt: 0, presence: 0, archivedAt: 42,
                 metadata: { path: '/repo', host: 'tester.local' } })}
-            serverId="server_a" selected={false} variant="default" compact={false}
-        />);
-        const menu = screen.root.findAll(node => String(node.type) === 'ContextMenu').find(node =>
-            Array.isArray(node.props.items) && node.props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_DELETE_ID));
-        expect(menu).toBeTruthy();
-        await act(async () => { menu!.props.onSelect(SESSION_ACTION_DELETE_ID); });
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false });
+        await openRowMenu(screen, 'sess_archived_delete');
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
         await vi.waitFor(() => expect(mutationRequests.filter(request => request.method === 'DELETE')).toEqual([{
             url: `${account!.home.serverUrl}/v1/sessions/sess_archived_delete`, method: 'DELETE',
             token: `Bearer ${account!.credentials.token}`, body: null,
@@ -193,55 +310,121 @@ describe('SessionItem server-scoped mutations', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });
 
-    it.each(['active', 'preserved terminal', 'lost access'] as const)(
-        'does not delete when the current row changes to %s while confirmation is open', async (change) => {
-            const SessionItem = await importSessionItem();
-            const sessionId = 'sess_archived_changed';
-            const screen = await renderScreen(<SessionItem
-                session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42 })}
-                serverId="server_a" selected={false} variant="default" compact={false}
-            />);
-            const menu = screen.root.findAll(node => String(node.type) === 'ContextMenu').find(node =>
-                Array.isArray(node.props.items) && node.props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_DELETE_ID));
-            expect(menu).toBeTruthy();
-            modalConfirmSpy.mockImplementationOnce(async () => {
-                const current = storage.getState().sessions[sessionId]!;
-                const changed = createSessionFixture({ ...current,
-                    metadataVersion: current.metadataVersion + 1,
-                    ...(change === 'active' ? { active: true, activeAt: Date.now(), presence: 'online' } : {}),
-                    ...(change === 'preserved terminal' ? { metadata: { ...current.metadata,
-                        path: '/repo', host: 'tester.local', terminal: { controlServiceabilityV1: {
-                            v: 1, state: 'recoverable_unservable', observedAt: Date.now(), retired: false,
-                        } },
-                    } } : {}),
-                    ...(change === 'lost access' ? { access: null } : {}),
-                });
-                storage.getState().applyServerScopedSessionListRows(account!.home.id,
-                    [buildSessionListRenderableFromSession(changed)], { source: 'archived', mode: 'append' });
-                expect(storage.getState().sessions[sessionId]!.active).toBe(false);
-                return true;
-            });
-            await act(async () => { menu!.props.onSelect(SESSION_ACTION_DELETE_ID); });
-            await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalled());
-            expect(mutationRequests.filter(request => request.method === 'DELETE')).toEqual([]);
-        },
-    );
+    it('sends a confirmed archived Session Delete to its owning Machine', async () => {
+        const SessionItem = await importSessionItem();
+        const sessionId = 'sess_archived_native_delete';
+        const serverIdentityId = 'srv_row_delete_home';
+        const received = vi.fn();
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://server-native-delete.test', serverIdentityId, accountId: 'row-account',
+            machineId: 'machine-row', actionId: 'session.delete', tokenEpoch: 0,
+            execute(input, { target, invocation, requestHeaders }) {
+                received(input, target, invocation.presentUserConfirmation, requestHeaders.get('authorization'));
+                return { success: true };
+            },
+        });
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42 })}
+            serverId="server_native_delete" selected={false} compact={false}
+        />, { nativeDelete: { serverIdentityId, boundary } });
+
+        await openRowMenu(screen, sessionId);
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(received).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionId }),
+            { kind: 'machine', machineId: 'machine-row' },
+            expect.objectContaining({ actionId: 'session.delete' }),
+            `Bearer ${account!.credentials.token}`,
+        ));
+        expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
+        expect(mutationRequests).toEqual([]);
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['document', 'account'] as const)('ART-CREATE-QUOTA explains the %s budget with ordered size and limit in the lifecycle alert message and retains the Session after native Delete fails', async budget => {
+        const SessionItem = await importSessionItem();
+        const sessionId = `sess_quota_${budget}`;
+        const serverIdentityId = 'srv_row_delete_quota';
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://server-native-delete.test', serverIdentityId, accountId: 'row-account',
+            machineId: 'machine-row', actionId: 'session.delete', tokenEpoch: 0,
+            execute: () => null,
+            failure: () => ({ errorCode: 'quota_exceeded', error: 'quota_exceeded',
+                details: { budget, limitBytes: 1024, usedBytes: 2048 } }),
+        });
+        await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42 })}
+            serverId="server_native_delete" selected={false} compact={false}
+        />, { nativeDelete: { serverIdentityId, boundary } });
+        // The current row's native menu fixture cannot expose Delete. Exercise the real shared
+        // owner and HTTP boundary; header, row and Info display this exact HappyError.message.
+        const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
+        const { executeSessionAction } = await import('@/components/sessions/actions/sessionActionExecution');
+        const session = storage.getState().sessions[sessionId]!;
+        const target = createSessionActionTarget({ session, serverId: account!.home.id, isConnected: false });
+        expect(target.canDelete).toBe(true);
+        const failure = await executeSessionAction({ actionId: SESSION_ACTION_DELETE_ID, target,
+            context: { confirmed: true } }).then(() => null, error => error);
+        expect(failure).toBeInstanceOf(HappyError);
+        expect(failure.code).toBe('quota_exceeded');
+        expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Artifact storage is full');
+        expect(failure.message).toContain(budget === 'document' ? 'each artifact can hold up to' : 'versions included');
+        expect(failure.message).toContain(budget === 'document'
+            ? 'This would be 2.05 KB; each artifact can hold up to 1.02 KB.'
+            : '2.05 KB of 1.02 KB used');
+        expect(failure.message).not.toContain('Your edits are still here');
+        if (budget === 'document') {
+            const { describeArtifactQuota } = await import('@/components/artifacts/ArtifactQuotaNotice');
+            expect(describeArtifactQuota({ budget, limitBytes: 1024, usedBytes: 2048 }).description)
+                .toContain('Your edits are still here');
+        }
+        expect(storage.getState().sessions[sessionId]).toBeDefined();
+        expect(mutationRequests).toEqual([]);
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a Home delete conflict after confirmation', async () => {
+        const SessionItem = await importSessionItem();
+        const sessionId = 'sess_archived_changed';
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42, metadata: { path: '/repo', host: 'tester.local' } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false });
+        const error = 'Session delete condition was lost';
+        deleteReplies.push(Response.json({ error }, { status: 409 }));
+
+        await openRowMenu(screen, sessionId);
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', error, expect.any(Array)));
+        expect(mutationOrder).toEqual(['delete']);
+        expect(storage.getState().sessions[sessionId]).toBeDefined();
+    });
+
+    it('accepts a Home response that the archived Session is already absent', async () => {
+        const SessionItem = await importSessionItem();
+        const sessionId = 'sess_archived_missing';
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, archivedAt: 42, metadata: { path: '/repo', host: 'tester.local' } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false });
+        deleteReplies.push(Response.json({ error: 'Session not found or not owned by user' }, { status: 404 }));
+
+        await openRowMenu(screen, sessionId);
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(mutationOrder).toEqual(['delete']));
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+    });
 
     it('warns that an offline managed archived row keeps its machine folder', async () => {
         const SessionItem = await importSessionItem();
         const screen = await renderScreen(<SessionItem
             session={createSessionFixture({ id: 'sess_archived_managed', active: false, activeAt: 0, presence: 0, archivedAt: 42,
                 metadata: { path: '/managed', host: 'tester.local', machineId: 'machine-row', sessionDirectoryV1: { v: 1, kind: 'managed' } } })}
-            serverId="server_a" selected={false} variant="default" compact={false}
-        />);
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-row', active: false, activeAt: 0 })], true,
-            { sourceServerId: account!.home.id });
-        observeMachinePresenceForTest({ serverId: account!.home.id, accountId: 'row-account' }, ['machine-row']);
-        const menu = screen.root.findAll(node => String(node.type) === 'ContextMenu').find(node =>
-            Array.isArray(node.props.items) && node.props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_DELETE_ID));
-        expect(menu).toBeTruthy();
+            serverId="server_a" selected={false} compact={false}
+        />, { machineOnline: false });
         modalConfirmSpy.mockResolvedValueOnce(false);
-        await act(async () => { menu!.props.onSelect(SESSION_ACTION_DELETE_ID); });
+        await openRowMenu(screen, 'sess_archived_managed');
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
         await vi.waitFor(() => expect(modalConfirmSpy).toHaveBeenCalledWith('sessionInfo.deleteSession',
             expect.stringContaining('sessionDirectoryRecovery.offlineDelete'), expect.objectContaining({ destructive: true })));
         expect(mutationRequests.filter(request => request.method === 'DELETE')).toEqual([]);
@@ -251,14 +434,12 @@ describe('SessionItem server-scoped mutations', () => {
         const SessionItem = await importSessionItem();
         const screen = await renderScreen(<SessionItem
             session={createSessionFixture({ id: 'sess_archived_cancel', active: false, activeAt: 0, presence: 0, archivedAt: 42 })}
-            serverId="server_a" selected={false} variant="default" compact={false}
+            serverId="server_a" selected={false} compact={false}
         />);
-        const menu = screen.root.findAll(node => String(node.type) === 'ContextMenu').find(node =>
-            Array.isArray(node.props.items) && node.props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_DELETE_ID));
-        expect(menu).toBeTruthy();
         modalConfirmSpy.mockResolvedValueOnce(false);
-        await act(async () => { menu!.props.onSelect(SESSION_ACTION_DELETE_ID); });
-        expect(modalConfirmSpy).toHaveBeenCalled();
+        await openRowMenu(screen, 'sess_archived_cancel');
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(modalConfirmSpy).toHaveBeenCalled());
         expect(mutationRequests.filter(request => request.method === 'DELETE')).toEqual([]);
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });
@@ -268,13 +449,11 @@ describe('SessionItem server-scoped mutations', () => {
         const screen = await renderScreen(<SessionItem
             session={createSessionFixture({ id: 'sess_direct_stop', active: true })}
             serverId="server_a" serverName="Server A" showServerBadge={true}
-            selected={false} isFirst={true} isLast={true} isSingle={true}
-            variant="default" compact={false}
+            selected={false}
+            compact={false}
         />);
-        const menu = screen.root.findAll(node => String(node.type) === 'ContextMenu').find(node =>
-            Array.isArray(node.props.items) && node.props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_STOP_ID));
-        expect(menu).toBeTruthy();
-        await act(async () => { await menu!.props.onSelect(SESSION_ACTION_STOP_ID); });
+        await openRowMenu(screen, 'sess_direct_stop');
+        await pressRowMenuAction(screen, SESSION_ACTION_STOP_ID);
         await expectStopRequest('sess_direct_stop');
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(modalAlertSpy).not.toHaveBeenCalled();
@@ -289,14 +468,16 @@ describe('SessionItem server-scoped mutations', () => {
             return { status: 'stopped' };
         });
         mutationRequests.length = 0;
+        metadataPatchRequests.length = 0;
         mutationOrder.length = 0;
+        deleteReplies.length = 0;
         rejectFirstArchive = false;
         modalConfirmSpy.mockReset().mockResolvedValue(true);
         modalAlertSpy.mockClear();
         storage.setState({ sessions: {}, sessionListRowsByServerId: {}, machines: {}, machineListByServerId: {} });
     });
     afterEach(async () => {
-        standardCleanup();
+        await standardCleanup();
         await account?.dispose();
         account = undefined;
         storage.setState(previousState, true);
@@ -304,6 +485,7 @@ describe('SessionItem server-scoped mutations', () => {
     });
 
     it('archives active sessions from the swipe action using server scope when serverId is provided', async () => {
+        rejectFirstArchive = true;
         modalAlertSpy.mockClear();
 
         const SessionItem = await importSessionItem();
@@ -331,10 +513,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server A"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
@@ -353,8 +531,8 @@ describe('SessionItem server-scoped mutations', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
 
         await expectStopRequest('sess_1');
-        await expectArchiveRequests('sess_1');
-        expect(mutationOrder).toEqual(['stop', 'archive']);
+        await expectArchiveRequests('sess_1', 2);
+        expect(mutationOrder).toEqual(['archive', 'stop', 'archive']);
     });
 
     it('archives inactive sessions using server scope when serverId is provided', async () => {
@@ -386,10 +564,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server B"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
@@ -442,10 +616,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server B"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
@@ -468,6 +638,7 @@ describe('SessionItem server-scoped mutations', () => {
     });
 
     it('archives active sessions from the swipe action when hidden inactive sessions are enabled', async () => {
+        rejectFirstArchive = true;
         hideInactiveSessions = true;
         modalAlertSpy.mockClear();
         modalConfirmSpy.mockClear();
@@ -497,10 +668,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server C"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
@@ -519,11 +686,12 @@ describe('SessionItem server-scoped mutations', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
 
         await expectStopRequest('sess_3');
-        await expectArchiveRequests('sess_3');
-        expect(mutationOrder).toEqual(['stop', 'archive']);
+        await expectArchiveRequests('sess_3', 2);
+        expect(mutationOrder).toEqual(['archive', 'stop', 'archive']);
     });
 
     it('offers an archive action for active sessions in the more menu and stops before archiving', async () => {
+        rejectFirstArchive = true;
         hideInactiveSessions = false;
         modalAlertSpy.mockClear();
         modalConfirmSpy.mockClear();
@@ -553,34 +721,23 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server D"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
 
-        const contextMenus = screen.root.findAll((node: any) => node.type === 'ContextMenu');
-        const moreMenu = contextMenus.find((node: any) =>
-            Array.isArray(node.props?.items) && node.props.items.some((item: any) => item?.id === SESSION_ACTION_ARCHIVE_ID),
-        );
-        expect(moreMenu).toBeTruthy();
-        expect(moreMenu!.props.items.some((item: any) => item?.id === SESSION_ACTION_STOP_ID)).toBe(true);
-
-        await act(async () => {
-            moreMenu!.props.onSelect(SESSION_ACTION_ARCHIVE_ID);
-        });
-
+        await openRowMenu(screen, 'sess_active_archive');
+        await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_STOP_ID))).toBeTruthy());
+        await pressRowMenuAction(screen, SESSION_ACTION_ARCHIVE_ID);
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(modalAlertSpy).not.toHaveBeenCalled();
 
         await expectStopRequest('sess_active_archive');
-        await expectArchiveRequests('sess_active_archive');
-        expect(mutationOrder).toEqual(['stop', 'archive']);
+        await expectArchiveRequests('sess_active_archive', 2);
+        expect(mutationOrder).toEqual(['archive', 'stop', 'archive']);
     });
 
     it('archives pinned active sessions from the swipe action when hidden inactive sessions are enabled', async () => {
+        rejectFirstArchive = true;
         hideInactiveSessions = true;
         modalAlertSpy.mockClear();
         modalConfirmSpy.mockClear();
@@ -610,10 +767,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server D"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 pinned={true}
             />,
@@ -633,8 +786,8 @@ describe('SessionItem server-scoped mutations', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
 
         await expectStopRequest('sess_4');
-        await expectArchiveRequests('sess_4');
-        expect(mutationOrder).toEqual(['stop', 'archive']);
+        await expectArchiveRequests('sess_4', 2);
+        expect(mutationOrder).toEqual(['archive', 'stop', 'archive']);
     });
 
     it('offers manual mark-unread in the context menu and uses server scope', async () => {
@@ -665,23 +818,13 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server Read"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
 
-        const contextMenu = screen.root.findAll((node: any) => node.type === 'ContextMenu').find((node: any) =>
-            Array.isArray(node.props?.items) && node.props.items.some((item: any) => item?.id === SESSION_ACTION_MARK_UNREAD_ID),
-        );
-        expect(contextMenu).toBeTruthy();
-
-        await act(async () => {
-            contextMenu!.props.onSelect(SESSION_ACTION_MARK_UNREAD_ID);
-        });
-
+        await openRowMenu(screen, 'sess_read');
+        await pressRowMenuAction(screen, SESSION_ACTION_MARK_UNREAD_ID);
+        await vi.waitFor(() => expect(mutationRequests).toHaveLength(1));
         expect(mutationRequests).toEqual([{ url: `${account!.home.serverUrl}/v2/sessions/sess_read/read-state`, method: 'POST', token: `Bearer ${account!.credentials.token}`, body: { state: 'unread' } }]);
         expect(storage.getState().sessions.sess_read.lastViewedSessionSeq).toBe(0);
         expect(modalAlertSpy).not.toHaveBeenCalled();
@@ -715,18 +858,14 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server Raw"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
 
-        const contextMenus = screen.root.findAll((node: any) => node.type === 'ContextMenu');
-        expect(contextMenus.some((node: any) =>
-            Array.isArray(node.props?.items) && node.props.items.some((item: any) => item?.id === SESSION_ACTION_MARK_UNREAD_ID || item?.id === SESSION_ACTION_MARK_READ_ID),
-        )).toBe(false);
+        await openRowMenu(screen, 'sess_raw_seq');
+        await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_RENAME_ID))).toBeTruthy());
+        expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_MARK_READ_ID))).toBeNull();
+        expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_MARK_UNREAD_ID))).toBeNull();
     });
 
     it('routes the move-to-folder menu item and accessibility actions through the accessible move callbacks', async () => {
@@ -759,10 +898,6 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server Folder"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 onMoveToFolder={onMoveToFolder}
                 onMoveToWorkspaceRoot={onMoveToWorkspaceRoot}
@@ -771,17 +906,9 @@ describe('SessionItem server-scoped mutations', () => {
             />,
         );
 
-        const contextMenu = screen.root.findAll((node: any) => node.type === 'ContextMenu').find((node: any) =>
-            Array.isArray(node.props?.items) && node.props.items.some((item: any) => item?.id === SESSION_ACTION_MOVE_TO_FOLDER_ID),
-        );
-        expect(contextMenu).toBeTruthy();
-        const moveToFolderItem = contextMenu!.props.items.find((item: any) => item?.id === SESSION_ACTION_MOVE_TO_FOLDER_ID);
-        expect(moveToFolderItem.submenu).toBeUndefined();
-
-        await act(async () => {
-            contextMenu!.props.onSelect(SESSION_ACTION_MOVE_TO_FOLDER_ID);
-        });
-        expect(onMoveToFolder).toHaveBeenCalledTimes(1);
+        await openRowMenu(screen, 'sess_accessible_move');
+        await pressRowMenuAction(screen, SESSION_ACTION_MOVE_TO_FOLDER_ID);
+        await vi.waitFor(() => expect(onMoveToFolder).toHaveBeenCalledTimes(1));
 
         const row = screen.findByProps({ testID: 'session-list-item-sess_accessible_move' });
         expect(row.props.accessibilityActions).toEqual(expect.arrayContaining([
@@ -832,17 +959,13 @@ describe('SessionItem server-scoped mutations', () => {
                 serverName="Server Archived"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
 
-        const contextMenus = screen.root.findAll((node: any) => node.type === 'ContextMenu');
-        expect(contextMenus.some((node: any) =>
-            Array.isArray(node.props?.items) && node.props.items.some((item: any) => item?.id === SESSION_ACTION_MARK_UNREAD_ID || item?.id === SESSION_ACTION_MARK_READ_ID),
-        )).toBe(false);
+        await openRowMenu(screen, 'sess_archived_read');
+        await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_RENAME_ID))).toBeTruthy());
+        expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_MARK_READ_ID))).toBeNull();
+        expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_MARK_UNREAD_ID))).toBeNull();
     });
 });

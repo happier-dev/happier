@@ -1,6 +1,5 @@
 import * as React from 'react';
-import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 
 import type { ProjectSetupScope } from '@/components/projects/projectSetup/ProjectSetupReview';
@@ -10,7 +9,9 @@ import { describeActionOperationStatusLabel, resolveActionOperationStatus } from
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { Item } from '@/components/ui/lists/Item';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -31,7 +32,7 @@ const NO_CHANGE = () => {};
 export function LocalServiceSetupConsentContinuation(props: Readonly<{
     review: LocalServiceSetupConsentReview;
     binding: ServerCredentialAccountScopeBinding;
-    runtimeActionExecute: FrontDoorRuntimeActionExecute;
+    runtimeActionExecute: FrontDoorRuntimeActionExecutor;
     onComplete: (accepted: boolean) => void;
     testID: string;
 }>): React.ReactElement | null {
@@ -46,15 +47,9 @@ export function LocalServiceSetupConsentContinuation(props: Readonly<{
 function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupConsentContinuation>[0] & Readonly<{
     workspace: NonNullable<LocalServiceSetupConsentReview['target']['workspace']>;
 }>): React.ReactElement | null {
-    // The supplied dispatcher is already the host's Action front door. Preserve its typed failure
-    // envelope while adapting its unwrapped success to the established Project Action client.
-    const execute = React.useMemo<NonNullable<Parameters<typeof useProjectScriptsController>[3]>['execute']>(() =>
-        async (actionId, input, context) => {
-            const value = await props.runtimeActionExecute({ actionId, input, context: context ?? {} });
-            const failure = ActionExecuteFailureSchema.safeParse(value);
-            return failure.success ? failure.data : { ok: true, result: value };
-        }, [props.runtimeActionExecute]);
-    const controller = useProjectScriptsController(props.workspace, NO_CHANGE, props.binding, { execute });
+    const router = useRouter();
+    const controller = useProjectScriptsController(props.workspace, NO_CHANGE, props.binding,
+        { execute: props.runtimeActionExecute.actionExecute });
     const [operationId, setOperationId] = React.useState<string | null>(null);
     const started = React.useRef(false);
     const decline = React.useCallback(() => props.onComplete(false), [props.onComplete]);
@@ -112,11 +107,14 @@ function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupCon
         if (settled.success) props.onComplete(settled.data.kind !== 'skippedForInvocation');
         else Modal.alert(t('common.error'), t('approvals.decisionError'));
     }, [controller.prepare, props.binding, props.onComplete, props.review.signal]);
-    if (controller.approvalId) return <AttentionBanner
+    // What waits on the person, with its one way in: the shared approval-pending notice the Service entry's own
+    // approvals use (PATTERN-AUDIT-UI-1111 E), not a local banner.
+    if (controller.approvalId) return <ActionApprovalPendingNotice
+        presentation="line"
         testID={`${props.testID}-setup-approval`}
-        tone="neutral"
-        title={t('approvals.title')}
-        description={t('approvals.status.open')}
+        message={t('approvals.waitingForYou')}
+        summary={controller.approvalSummary}
+        onOpenApproval={() => router.push(buildApprovalHref(controller.approvalId!, props.workspace.serverId))}
     />;
     if (!operation) return null;
     const review = operation.snapshot.setupReview;

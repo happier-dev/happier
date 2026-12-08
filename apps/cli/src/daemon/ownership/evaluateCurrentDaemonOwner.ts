@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 import {
@@ -26,7 +26,7 @@ export type CurrentDaemonOwner = Readonly<{
   source: 'state' | 'process';
   state: DaemonLocallyPersistedState;
   currentCliVersion: string;
-  currentPublicReleaseChannel: 'stable' | 'preview' | 'dev';
+  currentPublicReleaseChannel: PublicReleaseRingLabel;
   versionMatches: boolean;
   releaseChannelMatches: boolean;
   serviceManaged: boolean | null;

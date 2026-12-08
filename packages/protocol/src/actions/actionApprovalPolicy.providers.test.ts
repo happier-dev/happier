@@ -1,7 +1,124 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionId } from './actionIds.js';
+import { resolveSocketRpcSessionAuthorization } from '../rpc/index.js';
 
 describe('Provider Settings present-user approval policy', () => {
+  it('separates a destructive UI product confirmation from an agent approval request', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const actionId = 'mcp.servers.delete';
+    const decision = resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+    expect(decision).toMatchObject({ required: false, uiConfirmationRequired: true });
+  }, 60_000);
+  it('honors declared local confirmation for every Provider, connected-service, pool and Saved Secret UI family', async () => {
+    const { PROVIDER_ACTION_IDS_V1 } = await import('../providers/providerActionIdsV1.js');
+    const { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 } = await import('../connect/configurationActionIdsV1.js');
+    const { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } = await import('../account/settings/personalSavedSecretActionIdsV1.js');
+    const { SHARED_SAVED_SECRET_ACTION_IDS_V1 } = await import('../account/settings/savedSecretResourceActionIdsV1.js');
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const family = new Set<ActionId>([...PROVIDER_ACTION_IDS_V1, ...CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1,
+      ...PERSONAL_SAVED_SECRET_ACTION_IDS_V1, ...SHARED_SAVED_SECRET_ACTION_IDS_V1]);
+    const reached = [...family].filter(actionId => getActionSpec(actionId).surfaces.ui);
+    expect(reached.length).toBeGreaterThan(0);
+    for (const actionId of reached) {
+      const spec = getActionSpec(actionId);
+      const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      const declaredConfirmation = spec.approvalPolicy?.uiConfirmationForInput?.(undefined)
+        ?? (spec.approvalPolicy?.uiConfirmation === 'policy'
+          || spec.approvalPolicy?.uiConfirmation !== 'direct' && spec.irreversible === true);
+      const decision = resolveActionApprovalRouting({ actionId, spec, context });
+      expect(decision.required, actionId).toBe(false);
+      expect(decision.uiConfirmationRequired === true, actionId).toBe(declaredConfirmation);
+      const confirmed = resolveActionApprovalRouting({ actionId, spec, context: {
+        ...context, presentUserConfirmation: { actionId },
+      } });
+      expect(confirmed.required, actionId).toBe(false);
+      expect(confirmed.uiConfirmationRequired, actionId).toBeUndefined();
+    }
+  }, 60_000);
+  it.each(['providers.connections.enable_detected', 'providers.connections.endpoint.set', 'teams.credentials.delete'] as const)(
+    'retains the designed local confirmation for %s until that exact confirmation completes', async actionId => {
+      const { getActionSpec } = await import('./actionSpecs.js');
+      const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+      const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      const args = { actionId, spec: getActionSpec(actionId), context };
+      expect(resolveActionApprovalRouting(args)).toMatchObject({ required: false, uiConfirmationRequired: true });
+      const confirmed = resolveActionApprovalRouting({ ...args, context: {
+        ...context, presentUserConfirmation: { actionId },
+      } });
+      expect(confirmed.required).toBe(false);
+      expect(confirmed.uiConfirmationRequired).toBeUndefined();
+    }, 60_000,
+  );
+  it.each(['providers.connections.create_custom', 'providers.probe'] as const)(
+    'admits the person’s direct %s while retaining agent and MCP approval', async actionId => {
+      const { getActionSpec } = await import('./actionSpecs.js');
+      const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+      const spec = getActionSpec(actionId);
+      expect(resolveActionApprovalRouting({ actionId, spec,
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
+      for (const surface of ['agent', 'mcp'] as const) {
+        expect(resolveActionApprovalRouting({ actionId, spec,
+          context: { surface, authority: 'account_automation' } }).required).toBe(true);
+      }
+    }, 60_000,
+  );
+  it('does not promote Session RPC authority into the person’s direct UI decision', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const actionId = 'providers.connections.create_custom';
+    const rpcSessionAuthorization = resolveSocketRpcSessionAuthorization('session:abort');
+    expect(rpcSessionAuthorization).toBeTruthy();
+    expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, rpcSessionAuthorization,
+    } }).required).toBe(true);
+  }, 60_000);
+  it.each(['providers.connections.create_contribution', 'providers.connections.create_custom',
+    'providers.connections.enable_detected', 'providers.connections.start_local', 'providers.connections.update',
+    'providers.connections.endpoint.set', 'providers.connections.duplicate', 'providers.connections.enabled.set',
+    'providers.connections.secrets.bind', 'providers.models.load', 'providers.models.cancel_load',
+    'providers.probe', 'providers.legacy.prepare', 'providers.connections.delete',
+    'providers.models.experimental.confirm', 'connectedServices.configuration.replace',
+    'connectedServices.accounts.revoke', 'secrets.delete'] as const)(
+    'admits the person’s direct %s under Ask while retaining automation approval', async actionId => {
+      const { getActionSpec } = await import('./actionSpecs.js');
+      const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+      const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
+      const spec = getActionSpec(actionId);
+      const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+      expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required).toBe(false);
+      for (const surface of ['agent', 'mcp', 'cli', 'ui'] as const) {
+        expect(resolveActionApprovalRouting({ actionId, spec,
+          context: { surface, authority: 'account_automation' } }).required, surface).toBe(true);
+      }
+      expect(resolveActionApprovalRouting({ actionId, spec, context: { ...context,
+        actionCaller: { kind: 'plugin', pluginId: 'unrelated-plugin' } } }).required).toBe(true);
+    }, 60_000,
+  );
+  it('admits first writes and attempt drafts while retaining established replacement and automation review', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const actionId = 'connectedServices.configuration.replace';
+    const spec = getActionSpec(actionId);
+    for (const { target, established } of [
+      { target: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, modeId: 'token' }, established: true },
+      { target: { target: { kind: 'attempt', attemptId: 'attempt' } }, established: false },
+    ]) {
+      const input = { ...target, expectedRevision: null, values: {}, secretValues: {} };
+      expect(spec.inputSchema.safeParse(input).success).toBe(true);
+      const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      const firstWrite = resolveActionApprovalRouting({ actionId, spec, input, context });
+      expect(firstWrite.required).toBe(false);
+      expect(firstWrite.uiConfirmationRequired).toBeUndefined();
+      const savedWrite = resolveActionApprovalRouting({ actionId, spec, input: { ...input, expectedRevision: 'existing' }, context });
+      expect(savedWrite.required).toBe(false);
+      expect(savedWrite.uiConfirmationRequired === true).toBe(established);
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    }
+  }, 60_000);
   it('uses the same safe label-write approval floor for connected-account rename and labels.set', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
@@ -12,7 +129,7 @@ describe('Provider Settings present-user approval policy', () => {
         const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const };
         expect(resolveActionApprovalRouting({ actionId, spec, context }).required, `${actionId}/${surface}`).toBe(false);
         const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
-        expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required).toBe(surface !== 'ui');
       }
     }
   }, 60_000);
@@ -25,10 +142,13 @@ describe('Provider Settings present-user approval policy', () => {
       for (const surface of ['ui', 'agent', 'mcp', 'cli'] as const) {
         const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const };
         const spec = getActionSpec(actionId);
+        const input = actionId === 'settings.set' ? { anchor: 'appearance.themeMode', value: 'dark' } : undefined;
         const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-        expect(resolveActionApprovalRouting({ actionId, spec, context, settings: waived }).required, `${actionId}/${surface}`).toBe(false);
+        const waivedDecision = resolveActionApprovalRouting({ actionId, spec, input, context, settings: waived });
+        expect(waivedDecision.required, `${actionId}/${surface}`).toBe(false);
+        expect(waivedDecision.uiConfirmationRequired, `${actionId}/${surface}`).toBeUndefined();
         const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
-        expect(resolveActionApprovalRouting({ actionId, spec, context, settings: ask }).required, `${actionId}/${surface}`).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings: ask }).required, `${actionId}/${surface}`).toBe(surface !== 'ui');
       }
     }
   }, 60_000);
@@ -41,7 +161,7 @@ describe('Provider Settings present-user approval policy', () => {
     for (const surface of ['agent', 'ui', 'cli', 'mcp'] as const) {
       const context = { surface, authority: 'account_automation' } as const;
       expect(resolveActionApprovalRouting({ actionId, spec, input: rename, context }).required).toBe(false);
-      for (const input of [undefined, { ...rename, gatewayPlacement: null }, { ...rename, claudeHelperModels: {} },
+      for (const input of [undefined, { ...rename, gatewayPlacement: null }, { ...rename, roleModels: {} },
         { ...rename, template: {} }, { ...rename, unexpected: true }]) {
         expect(resolveActionApprovalRouting({ actionId, spec, input, context }).required).toBe(true);
       }
@@ -73,9 +193,6 @@ describe('Provider Settings present-user approval policy', () => {
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
         context: { surface: 'agent', authority: 'account_automation' } }), id)
         .toMatchObject({ required: true });
-      expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
-        context: { surface: 'ui', authority: 'present_user' } }), id)
-        .toMatchObject({ required: true });
     }
     for (const id of preferencesAndReads) {
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
@@ -93,23 +210,22 @@ describe('Provider Settings present-user approval policy', () => {
     const input = spec.inputSchema.parse({ action: 'update', connectionId: 'pc_gateway', expectedRevision: 2,
       deployment: { kind: 'managedLocal', purposeBindingDefaults: {
         upstream: { kind: 'group', service: { pluginId: 'example.auth', localId: 'subscription' }, groupId: 'pool' },
-      } }, gatewayPlacement: { kind: 'machine', machineId: 'hub' }, claudeHelperModels: { fast: 'fast-model' } });
+      } }, gatewayPlacement: { kind: 'machine', machineId: 'hub' }, roleModels: { fast: 'fast-model' } });
     const context = { surface: 'agent', authority: 'account_automation' } as const;
     expect(resolveActionApprovalRouting({ actionId, spec, input, context }).required).toBe(true);
     expect(resolveActionApprovalRouting({ actionId, spec, input,
-      context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: true, flow: 'deferred' });
+      context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false });
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
     expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings }).required).toBe(false);
   }, 60_000);
 
-  it('routes dangerous Provider operations through the canonical UI approval owner', async () => {
+  it('retains declared local confirmation for irreversible and explicit Provider operations', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
-    for (const id of ['providers.connections.enabled.set', 'providers.connections.delete', 'providers.probe',
-      'providers.connections.start_local', 'providers.models.load', 'providers.models.experimental.confirm',
+    for (const id of ['providers.connections.delete', 'providers.models.experimental.confirm',
       'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const satisfies readonly ActionId[]) {
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
-        context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: true, flow: 'deferred' });
+        context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false, uiConfirmationRequired: true });
     }
   }, 60_000);
 });

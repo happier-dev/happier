@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
+import { eventRouter } from "@/app/events/eventRouter";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import * as lifecycleAdmission from "@/app/automations/automationSessionLifecycleAdmission";
-import { applySessionTurnMutation, updateSessionAgentState, updateSessionMetadataEnvelopeTuple } from "./sessionWriteService";
+import { applySessionTurnMutation, updateSessionAgentState, updateSessionMetadataEnvelopeTuple, updateSessionRuntimeActivityProjection } from "./sessionWriteService";
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { setAccountSessionFollow } from './follow/accountFollowService';
+import { sourceKeyForSessionFollowSourceV1 } from './follow/sessionFollowSourceIdentity';
 import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
 function holdPostCommitSessionReads() {
@@ -43,6 +45,32 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
     }, 120_000);
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('advances Session recency when a nonlatest turn settles after the latest turn', async () => {
+        const suffix = randomUUID();
+        const before = new Date('2020-01-01T00:00:00Z');
+        const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: suffix, metadata: '{}', encryptionMode: 'plain',
+            updatedAt: before, lastActiveAt: before, latestTurnId: 'newer', latestTurnStatus: 'completed',
+        } });
+        await db.sessionTurn.createMany({ data: [
+            { sessionId: session.id, turnId: 'older', status: 'in_progress', startedAt: 100n,
+                updatedAt: 100n, lastMutationId: `begin-old-${suffix}` },
+            { sessionId: session.id, turnId: 'newer', status: 'completed', startedAt: 200n,
+                updatedAt: 300n, terminalAt: 300n, lastMutationId: `end-new-${suffix}` },
+        ] });
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+            v: 1, sessionId: session.id, turnId: 'older', action: 'complete',
+            mutationId: `late-end-${suffix}`, observedAt: 400,
+        } })).toMatchObject({ ok: true, didApply: true });
+        const current = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(current.updatedAt.getTime()).toBeGreaterThan(before.getTime());
+        expect(current).toMatchObject({ latestTurnId: 'newer', latestTurnStatus: 'completed', lastActiveAt: before });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where: {
+            sessionId_turnId: { sessionId: session.id, turnId: 'older' },
+        } })).toMatchObject({ status: 'completed', terminalAt: 400n });
+    });
 
     it('settles a yielded question as waiting without a finished or stopped occurrence', async () => {
         const suffix = randomUUID();
@@ -164,8 +192,88 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
+    it.each(['jobs', 'workers', 'wake', 'failed_lead'] as const)(
+        'gates the Everything Finished one-shot at the Home turn publisher (%s)',
+        async scenario => {
+            vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', daemonState: '{}' } });
+            const fence = new Date();
+            const sessionData = { accountId: account.id, metadata: '{}', encryptionMode: 'plain' as const, active: true,
+                lastActiveAt: fence, publisherGenerationLastActiveAt: fence };
+            const session = await db.session.create({ data: { ...sessionData, tag: randomUUID() } });
+            const idle = { accountId: account.id, machineId: machine.id, sessionId: session.id,
+                boundCommittedFence: fence, state: 'idle', activeCount: 0 };
+            if (scenario === 'jobs' || scenario === 'wake') {
+                expect(await updateSessionRuntimeActivityProjection(scenario === 'jobs'
+                    ? { ...idle, state: 'active', activeCount: 1 }
+                    : { ...idle, scheduledWake: { pendingUntil: Date.now() + 120_000 } }))
+                    .toMatchObject({ status: 'applied' });
+            }
+            const now = Date.now();
+            const mutate = (mutation: Parameters<typeof applySessionTurnMutation>[0]['mutation']) =>
+                applySessionTurnMutation({ actorUserId: account.id, authentication, mutation });
+            const workers: Array<{ sessionId: string; turnId: string }> = [];
+            if (scenario === 'workers' || scenario === 'failed_lead') {
+                for (const workerIndex of [1, 2, 3]) {
+                    const worker = await db.session.create({ data: { ...sessionData, tag: randomUUID() } });
+                    await db.sessionFollowEdge.create({ data: {
+                        sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
+                        sourceSessionId: worker.id, managerSourceSessionId: worker.id,
+                        destinationSessionId: session.id, relation: 'manager', policyJson: '{"preset":"important"}',
+                    } });
+                    const report = { sessionId: worker.id, turnId: `worker-${workerIndex}` };
+                    workers.push(report);
+                    expect(await mutate({ v: 1, ...report, action: 'begin',
+                        mutationId: randomUUID(), observedAt: now })).toMatchObject({ ok: true, didApply: true });
+                }
+            }
+
+            const turn = { v: 1 as const, sessionId: session.id, turnId: 'lead-turn' };
+            expect(await mutate({ ...turn, action: 'begin', mutationId: randomUUID(), observedAt: now }))
+                .toMatchObject({ ok: true, didApply: true });
+            await setAccountSessionFollow({ accountId: account.id, sessionId: session.id, authentication,
+                preferences: { policy: { preset: 'everything' }, once: { kind: 'turn_finished', sourceTurnId: turn.turnId } } });
+            const where = { accountId_sessionId: { accountId: account.id, sessionId: session.id } };
+            const readOnce = async () => parsePersistedPersonalFollowOnceV1(
+                (await db.accountSessionFollow.findUniqueOrThrow({ where })).notifyOnce);
+            expect(await readOnce()).toMatchObject({ state: 'armed' });
+
+            const publish = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+            const terminal = { ...turn, mutationId: randomUUID(), observedAt: now + 1 };
+            expect(await mutate(scenario === 'failed_lead'
+                ? { ...terminal, action: 'fail', issue: { v: 1, scope: 'primary_session', status: 'failed',
+                    code: 'test_failure', source: 'unknown', occurredAt: now + 1 } }
+                : { ...terminal, action: 'complete' })).toMatchObject({ ok: true, didApply: true });
+
+            const completedPublicationCount = () => publish.mock.calls.filter(([publication]) =>
+                publication.sessionId === session.id && publication.payload.body.t === 'session-finished').length;
+            const fulfilled = (event: 'ready' | 'failed') => ({ state: 'fulfilled', occurrence: { event, turnId: turn.turnId } });
+            const held = scenario === 'failed_lead' ? fulfilled('failed') : { state: 'armed' };
+            expect(await readOnce()).toMatchObject(held);
+            expect(completedPublicationCount()).toBe(0);
+            for (const [index, worker] of workers.entries()) {
+                expect(await mutate({ v: 1, ...worker, action: 'complete',
+                    mutationId: randomUUID(), observedAt: now + index + 2 })).toMatchObject({ ok: true, didApply: true });
+                if (index < workers.length - 1) {
+                    expect(await readOnce()).toMatchObject(held);
+                    expect(completedPublicationCount()).toBe(0);
+                }
+            }
+            if (scenario === 'jobs' || scenario === 'wake') {
+                expect(await updateSessionRuntimeActivityProjection(idle)).toMatchObject({ status: 'applied' });
+                const receipt = await readOnce();
+                expect(receipt).toMatchObject(fulfilled('ready'));
+                expect(await updateSessionRuntimeActivityProjection(idle)).toMatchObject({ status: 'unchanged' });
+                expect(await readOnce()).toEqual(receipt);
+            }
+            expect(await readOnce()).toMatchObject(fulfilled(scenario === 'failed_lead' ? 'failed' : 'ready'));
+            expect(completedPublicationCount()).toBe(scenario === 'failed_lead' ? 0 : 1);
+        },
+    );
+
     it.each(["user", "agent_session", "host", "workflow"] as const)(
-        "persists %s facts unchanged and exposes them to both lifecycle admissions",
+        "persists %s facts unchanged and exposes them to parent-turn settlement admission",
         async (initiator) => {
             const suffix = randomUUID();
             const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: "plain" } });
@@ -188,19 +296,6 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
             expect(await db.sessionTurn.findUniqueOrThrow({ where: { id: stored.id } }))
                 .toMatchObject({ initiator, workDepth: 29, workflowInvocationJson: stored.workflowInvocationJson });
 
-            // A newer begin can reopen a failed turn only with matching native
-            // context. That recovery is still not a new fact-establishment.
-            expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
-                mutation: { v: 1, sessionId: session.id, turnId, action: "fail", mutationId: `fail-${suffix}`, observedAt: 120,
-                    issue: { v: 1, scope: "primary_session", status: "failed", code: "test_failure", source: "unknown", occurredAt: 120 } } }))
-                .toMatchObject({ ok: true, didApply: true });
-            expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
-                mutation: { ...begin, mutationId: `recover-${suffix}`, observedAt: 130,
-                    initiator: "user", workDepth: 0, workflowInvocation: undefined } }))
-                .toMatchObject({ ok: true, didApply: true });
-            expect(await db.sessionTurn.findUniqueOrThrow({ where: { id: stored.id } }))
-                .toMatchObject({ initiator, workDepth: 29, workflowInvocationJson: stored.workflowInvocationJson });
-
             // Observation only: the spy calls the real admission owner, including
             // its real DB reads/writes. No internal domain behavior is replaced.
             const admission = vi.spyOn(lifecycleAdmission, "admitSessionLifecycleAutomationRunsTx");
@@ -208,8 +303,6 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
                 expectedVersion: 0, agentStateCiphertext: "{}", userActionRequiredOccurrences: [{
                     sourceTurnId: turnId, requestId: `request-${suffix}`, requestKind: "permission", occurredAt: 150,
                 }] })).toMatchObject({ ok: true });
-            expect(admission.mock.calls.find(([input]) => input.occurrence.event === "userActionRequired")?.[0])
-                .toMatchObject({ sourceTurnFacts: facts });
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
                 mutation: { v: 1, sessionId: session.id, turnId, action: "complete", mutationId: `complete-${suffix}`, observedAt: 200 } }))
                 .toMatchObject({ ok: true, didApply: true });
@@ -219,4 +312,40 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
                 .toMatchObject({ initiator, workDepth: 29, workflowInvocationJson: stored.workflowInvocationJson });
         },
     );
+
+    it.each(['begin', 'complete'] as const)('keeps a failed turn terminal after newer matching native %s evidence while allowing a new turn', async action => {
+        const suffix = randomUUID();
+        const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: suffix, metadata: '{}', encryptionMode: 'plain' } });
+        const turnId = `failed-${suffix}`;
+        const base = { v: 1, sessionId: session.id, turnId, agentId: 'codex', agentTurnId: `native-${suffix}` } as const;
+        const apply = (mutation: unknown) => applySessionTurnMutation({ actorUserId: account.id, authentication, mutation });
+        expect(await apply({ ...base, action: 'begin', mutationId: `begin-${suffix}`, observedAt: 100 }))
+            .toMatchObject({ ok: true, didApply: true });
+        expect(await apply({ ...base, action: 'fail', mutationId: `fail-${suffix}`, observedAt: 200,
+            issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'test_failure', source: 'unknown', occurredAt: 200,
+                agentId: base.agentId, agentTurnId: base.agentTurnId } }))
+            .toMatchObject({ ok: true, didApply: true });
+        const where = { sessionId_turnId: { sessionId: session.id, turnId } };
+        const failedTurn = await db.sessionTurn.findUniqueOrThrow({ where });
+        const failedSession = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        // MMD-58: matching ids and a later timestamp are not native recovery authority.
+        const late = { ...base, action, mutationId: `late-${suffix}`, observedAt: 300 };
+        const result = await apply(late);
+        expect(result).toMatchObject({ ok: true, didApply: false, reason: 'terminal-turn', latestTurnStatus: 'failed',
+            receipt: { mutationId: late.mutationId, turnId, action, decision: 'stale-terminal' } });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where })).toEqual(failedTurn);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(failedSession);
+        expect(await apply(late)).toMatchObject({ ok: true, didApply: false, reason: 'duplicate-mutation', receipt: result.ok ? result.receipt : undefined });
+        expect(await db.sessionTurnMutationReceipt.count({ where: { sessionId: session.id, mutationId: late.mutationId } })).toBe(1);
+
+        const next = { ...base, turnId: `next-${suffix}`, agentTurnId: `next-native-${suffix}` };
+        expect(await apply({ ...next, action: 'begin', mutationId: `next-begin-${suffix}`, observedAt: 400 }))
+            .toMatchObject({ ok: true, didApply: true, latestTurnId: next.turnId, latestTurnStatus: 'in_progress', lastRuntimeIssue: null });
+        expect(await apply({ ...next, action: 'complete', mutationId: `next-complete-${suffix}`, observedAt: 500 }))
+            .toMatchObject({ ok: true, didApply: true, latestTurnId: next.turnId, latestTurnStatus: 'completed', lastRuntimeIssue: null });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where })).toEqual(failedTurn);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+            .toMatchObject({ latestTurnId: next.turnId, latestTurnStatus: 'completed', thinking: false, lastRuntimeIssue: null });
+    });
 });

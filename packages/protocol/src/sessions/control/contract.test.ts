@@ -5,6 +5,7 @@ import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema
 
 import * as protocol from '../../index.js';
 import {
+  SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2,
   SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema,
   V2SessionByIdNotFoundSchema,
@@ -162,6 +163,9 @@ describe('sessionControl contract exports', () => {
     expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: [] }).success).toBe(false);
     expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: ['same', 'same'] }).success).toBe(false);
     expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: ['one', 'two', 'three', 'four', 'five'] }).success).toBe(false);
+    const browseTags = Array.from({ length: SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 }, (_, index) => `tag-${index}`);
+    expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: browseTags, matchExternalIdentity: true }).success).toBe(true);
+    expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: [...browseTags, 'extra-tag'], matchExternalIdentity: true }).success).toBe(false);
     expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: [''] }).success).toBe(false);
     expect(SessionLookupByTagsRequestV2Schema.safeParse({ tags: ['x'.repeat(257)] }).success).toBe(false);
     expect(SessionLookupByTagsRequestV2Schema.safeParse({

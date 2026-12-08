@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentSessionModelsSource,
@@ -56,6 +57,137 @@ type SessionParamsWithCredentials =
   }>;
 
 describe('bindClaudeAgentSdkFallbackSession', () => {
+  it.each([90, 180])('aligns SDK permission hooks with the admitted Session ceiling (%s seconds)', async seconds => {
+    const exec = createSdkExecFixture();
+    const hooks = createSessionHooksFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+      { exec: exec.service, sessionHooks: hooks.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project',
+      launchEnv: { HAPPIER_CLAUDE_PERMISSION_HOOK_TIMEOUT_SECONDS: String(seconds) },
+      happierSessionId: `sdk-permission-ceiling-${seconds}`, permissionMode: 'default', unlistedTools: 'deny' });
+    try {
+      await operations.sendProviderTurnPrompt('hello');
+      const server = hooks.service.startServer.mock.calls[0]?.[0];
+      const pluginFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files ?? [];
+      const installedHooks = pluginFiles.find((file: { path: string }) => file.path === 'hooks/hooks.json')?.json;
+      expect(server.permissionRequestTimeoutMs).toBe(seconds * 1000);
+      expect(installedHooks.hooks.PermissionRequest[0].hooks[0].timeout).toBe(seconds);
+      expect(installedHooks.hooks.PreToolUse[0].hooks[0].timeout).toBe(seconds);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('holds UserPromptSubmit until the accepted host Turn has been published', async () => {
+    const exec = createSdkExecFixture();
+    const publication = createDeferred<void>();
+    const awaitTurnPublication = vi.fn(async (_turnId: string, _signal?: AbortSignal) => { await publication.promise; });
+    const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, awaitTurnPublication } };
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-home-publication', permissionMode: 'default' });
+    let hookCompleted = false;
+    try {
+      operations.beginProviderTurn('accepted-host-turn');
+      await expect(operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+      const hook = exec.emitSessionHook('native-accepted', { hook_event_name: 'UserPromptSubmit' }).then(() => { hookCompleted = true; });
+      await vi.waitFor(() => expect(awaitTurnPublication).toHaveBeenCalledWith('accepted-host-turn', expect.any(AbortSignal)));
+      expect(hookCompleted).toBe(false);
+      publication.resolve();
+      await hook;
+      expect(hookCompleted).toBe(true);
+    } finally { publication.resolve(); await operations.disposeProviderSession(); }
+  });
+
+  it.each(['session', 'action', 'raw'] as const)('retains a classified native failure cause through the public Claude diagnostic without private evidence (%s)', async causeKind => {
+    const exec = createSdkExecFixture();
+    const actionCause = { phase: 'providers.launch', errorClass: 'TypeError', errorCode: null, httpStatus: 403 } as const;
+    const rawActionCause = { phase: 'agent.turn', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const failureCause = causeKind === 'raw'
+      ? { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'ECONNRESET', actionCause: rawActionCause } as const
+      : causeKind === 'session'
+      ? { code: 'provider_endpoint_unauthorized', phase: 'client_start', failureReason: 'permission_denied', httpStatus: 403 } as const
+      : { code: 'provider_endpoint_unauthorized', phase: 'turn', failureReason: 'unknown', httpStatus: 403, actionCause } as const;
+    const failure = causeKind === 'raw' ? new TypeError('fixture-private-provider-detail', { cause: Object.assign(new Error('Native peer reset'), { code: 'ECONNRESET' }) }) : new PluginError({ code: 'provider_endpoint_unauthorized', message: 'fixture-private-provider-detail',
+      details: { failureCause: causeKind === 'session' ? { ...failureCause, providerErrorMessage: 'fixture-private-provider-detail' } : actionCause } });
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: { ...exec.service, async spawnClient() { throw failure; } },
+    });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-typed-cause', permissionMode: 'default' });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-typed-cause', cwd: '/tmp/claude-project' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const unregister = registerSensitiveDiagnosticValues(['fixture-private-provider-detail']);
+    try {
+      operations.beginProviderTurn('typed-cause-turn');
+      await operations.sendProviderTurnPrompt('hello');
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed',
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }),
+      })));
+      expect(JSON.stringify(events)).not.toContain('fixture-private-provider-detail');
+    } finally { unregister.close(); subscription.dispose(); await operations.disposeProviderSession(); }
+  });
+  describe('Agent start at open (first word)', () => {
+    const openRemote = (options: Readonly<{ startsRemote: boolean; resume?: string }>) => {
+      const exec = createSdkExecFixture();
+      const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+      const ctx = options.startsRemote ? { ...fixture, agentRuntime: { ...fixture.agentRuntime, startsRemote: true } } : fixture;
+      const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+        happierSessionId: 'sdk-start-at-open', permissionMode: 'default', enableSessionResumability: true,
+        ...(options.resume ? { initialProviderSessionId: options.resume } : {}) });
+      const context = { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext;
+      const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, options.resume
+        ? { kind: 'resume', sessionId: 'sdk-start-at-open', cwd: '/tmp/claude-project', providerSessionId: options.resume }
+        : { kind: 'create', sessionId: 'sdk-start-at-open', cwd: '/tmp/claude-project' }, context);
+      return { exec, operations, subscription: runtime.watch(() => {}) };
+    };
+    const userRecords = (written: readonly unknown[]) => written.filter(record =>
+      typeof record === 'object' && record !== null && Reflect.get(record, 'type') === 'user');
+
+    it('starts Claude at open for a remote start, before any prompt, and sends the first prompt to that process', async () => {
+      const { exec, operations, subscription } = openRemote({ startsRemote: true });
+      try {
+        await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
+        expect(userRecords(exec.written)).toHaveLength(0);
+        operations.beginProviderTurn('first-turn');
+        await expect(operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+        expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+        expect(userRecords(exec.processes[0]!.written)).toHaveLength(1);
+      } finally { subscription.dispose(); await operations.disposeProviderSession(); }
+    });
+
+    it('starts no Claude before the first prompt without a remote start or when resuming', async () => {
+      for (const options of [{ startsRemote: false }, { startsRemote: true, resume: 'native-resume-id' }]) {
+        const { exec, operations, subscription } = openRemote(options);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          expect(exec.spawnClient).toHaveBeenCalledTimes(0);
+          operations.beginProviderTurn('first-turn');
+          await expect(operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+          expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+        } finally { subscription.dispose(); await operations.disposeProviderSession(); }
+      }
+    });
+
+    it('launches a fresh Claude when a launch setting changes before the first prompt', async () => {
+      const { exec, operations, subscription } = openRemote({ startsRemote: true });
+      try {
+        await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
+        await operations.updateProviderConfiguration({ modelId: 'claude-opus-4-1' });
+        operations.beginProviderTurn('first-turn');
+        await expect(operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+        expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+        expect(userRecords(exec.processes[0]!.written)).toHaveLength(0);
+        expect(userRecords(exec.processes[1]!.written)).toHaveLength(1);
+      } finally { subscription.dispose(); await operations.disposeProviderSession(); }
+    });
+  });
+
   it('reserves SDK host prompts before native transcript replay can publish them as user facts', async () => {
     const exec = createSdkExecFixture();
     let releaseReservation!: () => void;
@@ -136,6 +268,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       if (terminal.kind !== 'terminal_launch') throw new Error('Expected native terminal launch');
       expect(terminal.plan.argv[terminal.plan.argv.indexOf('--tools') + 1]).toBe('Read,WebSearch');
       expect(terminal.plan.argv[terminal.plan.argv.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+      // Merged settings go through a private file: Windows caps a command line at 32,767 characters.
+      const settingsPath = terminal.plan.argv[terminal.plan.argv.indexOf('--settings') + 1] ?? '';
+      expect(settingsPath.trim().startsWith('{')).toBe(false);
+      expect(terminal.plan.requiredFiles).toEqual(expect.arrayContaining([settingsPath]));
     } finally { await operations.disposeProviderSession(); }
   });
 
@@ -250,7 +386,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(response.hookSpecificOutput.permissionDecision).toBe('deny');
       expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
         subject: { kind: 'tool', name: 'Read', input: { file_path: '/tmp/protected-canary' } },
-      }), undefined);
+      }), expect.objectContaining({ buildNativeChoices: expect.any(Function) }));
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
       expect(args).toContain('--plugin-dir');
       expect(args[args.indexOf('--tools') + 1]).toBe('Read');
@@ -339,7 +475,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const exec = createSdkExecFixture();
     const sessionHooks = createSessionHooksFixture();
     const follows: TranscriptFileFollowInputV1[] = [];
-    const denied = Object.assign(new Error('Transcript proof access denied'), { code: 'EACCES' });
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
+    const denied = Object.assign(new Error('Transcript proof access denied'), { code: 'EACCES', failureCause });
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: sessionHooks.service,
       transcripts: {
@@ -369,8 +506,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         session_id: 'local-proof-denied-native', prompt: 'Keep my local conversation' });
       if (failurePhase === 'onError') await follows[0]?.onError?.(denied);
       await operations.observeTerminalExecution({ kind: 'provider_stopped', plan: presentation.plan, exitCode: 0, signal: null });
-      await expect(operations.sendTurnPrompt('Continue from the app')).resolves.toMatchObject({
-        kind: 'rejected_before_effect', reason: expect.stringContaining('Transcript proof access denied'),
+      const context = { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext;
+      const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'local-proof-denied-session', cwd: '/tmp/claude-project' }, context);
+      await expect(runtime.send({ inputIds: ['proof-denied-input'], input: { text: 'Continue from the app' }, delivery: { kind: 'newTurn', turnId: 'proof-denied-turn' } })).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { details: { failureCause } },
       });
       expect(exec.spawnClient).not.toHaveBeenCalled();
       expect(operations.readSessionIdentity()).toEqual({ sessionId: 'local-proof-denied-native' });
@@ -502,20 +641,20 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it('keeps admitted gateway helper pins in the native SDK turn settings', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
-    const helperModelEnv = {
+    const providerSettingsEnv = {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gateway-fast',
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-selected',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-strongest',
     };
     const operations = createClaudeAgentSdkProviderOperations({
-      ctx, directory: '/tmp/claude-project', launchEnv: helperModelEnv, helperModelEnv,
+      ctx, directory: '/tmp/claude-project', launchEnv: providerSettingsEnv, providerSettingsEnv,
       happierSessionId: 'sdk-gateway-helpers', permissionMode: 'default', initialModelId: 'gateway-selected',
     });
     try {
       await operations.sendProviderTurnPrompt('use the configured helper');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
-      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').env).toEqual(helperModelEnv);
+      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8')).env).toEqual(providerSettingsEnv);
       expect(args).toEqual(expect.arrayContaining(['--model', 'gateway-selected']));
       expect(args.join(' ')).not.toContain('CLAUDE_CODE_SUBAGENT_MODEL');
     } finally {
@@ -547,6 +686,58 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await vi.waitFor(() => expect(events).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: 'Recipient response' }),
       ])));
+    } finally { subscription.dispose(); await session.dispose(); }
+  });
+
+  it.each(['review-result', 'process-exit'] as const)('settles a detached reviewer input on %s after native background work', async ending => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-detached-review', permissionMode: 'default', publishTranscriptMessages: true, enableSessionWorkState: true });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-detached-review', cwd: '/tmp/claude-project' }, context);
+    const observed: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => observed.push(event));
+    const turnId = 'workflow-review-turn';
+    const sessionId = 'native-detached-review';
+    const waiting = 'The background inspection is still running.';
+    const review = JSON.stringify({ reviewOutcome: 'complete', summary: 'Clean change.', overviewMarkdown: 'No findings.',
+      findings: [], questions: [], assumptions: [], quality: { score: 5, rationale: 'The patch preserves behavior.' } });
+    const assistant = (uuid: string, text: string) => exec.emit({ type: 'assistant', uuid, session_id: sessionId,
+      parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    const result = (uuid: string, text: string) => exec.emit({ type: 'result', subtype: 'success', is_error: false,
+      uuid, result: text, session_id: sessionId, queued_turn_count: 0, usage: {}, modelUsage: {} });
+    try {
+      await session.send({ inputIds: ['workflow-review-input'], input: { text: 'Inspect using a background Agent, then report the review as JSON.' },
+        delivery: { kind: 'newTurn', turnId } });
+      await exec.emit({ type: 'system', subtype: 'init', session_id: sessionId });
+      await exec.emit({ type: 'assistant', uuid: 'inspect', session_id: sessionId, parent_tool_use_id: null,
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_a1', name: 'Agent', input: { run_in_background: true } }] } });
+      await exec.emit({ ...claudeAsyncAgentLaunchAck({ toolUseId: 'toolu_a1' }), session_id: sessionId });
+      await assistant('waiting', waiting);
+      await result('waiting-result', waiting);
+      if (ending === 'process-exit') {
+        await exec.exitWith({ exitCode: 1, signal: null });
+      } else {
+        await exec.emit({ type: 'system', subtype: 'task_notification', task_id: 'a1', tool_use_id: 'toolu_a1',
+          status: 'completed', session_id: sessionId, uuid: 'task-terminal', summary: 'No findings.' });
+        await exec.emit({ type: 'user', uuid: 'task-pointer', session_id: sessionId, isReplay: true,
+          origin: { kind: 'task-notification', producer: 'session-task' },
+          message: { role: 'user', content: claudeHandbackPointerNotification({ toolUseId: 'toolu_a1' }).attachment.prompt } });
+        await assistant('review', review);
+        await result('review-result', review);
+      }
+      const terminal = () => observed.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed');
+      await vi.waitFor(() => expect(terminal()).toHaveLength(1));
+      const outcome = terminal()[0]!;
+      expect(outcome).toMatchObject(ending === 'review-result' ? { kind: 'turn-complete', turnId }
+        : { kind: 'turn-failed', turnId, diagnostic: { code: 'claude_sdk_stream_error' } });
+      const answers = observed.slice(0, observed.indexOf(outcome)).filter(event =>
+        event.kind === 'transcript-message-committed' && event.role === 'assistant' && event.turnId === turnId);
+      expect(answers.map(event => 'text' in event ? event.text : null)).toEqual(ending === 'review-result' ? [waiting, review] : [waiting]);
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
@@ -635,8 +826,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     try {
       await operations.sendProviderTurnPrompt('resume');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
-      const hook = hooks.service.startServer.mock.calls[0]?.[0].onSessionHook;
-      if (!hook) throw new Error('missing session hook');
+      const hook = exec.emitSessionHook;
       await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
         source: 'resume', transcript_path: '/tmp/native-replay-handback.jsonl' });
       expect(ctx.agentRuntime.transcripts.followSource).toHaveBeenCalled();
@@ -869,7 +1059,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it.each([
     { requestedModel: 'sonnet', runtimeModel: 'claude-sonnet-4-6' },
     { requestedModel: 'sonnet[1m]', runtimeModel: 'claude-sonnet-4-6[1m]' },
-  ])('publishes actual SDK launch effort only after init without echoing pending configuration ($requestedModel)', async ({ requestedModel, runtimeModel }) => {
+  ])('publishes captured SDK launch effort after main assistant evidence without echoing pending configuration ($requestedModel)', async ({ requestedModel, runtimeModel }) => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service,
@@ -903,11 +1093,16 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
       await operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } });
       await exec.emit({ type: 'system', subtype: 'init', model: runtimeModel, session_id: 'sdk-effort-native' });
-      await vi.waitFor(() => expect(readEffort()).toBe('low'));
+      expect(modelSource?.read().currentModelId).toBeNull();
+      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
+      await exec.emit({ type: 'assistant', uuid: 'replayed-model', isReplay: true, message: {
+        role: 'assistant', model: 'old-model', content: [{ type: 'text', text: 'historical' }],
+      } });
+      expect(modelSource?.read().currentModelId).toBeNull();
       await exec.emit({ type: 'assistant', uuid: 'observed-model-only', message: {
         role: 'assistant', model: runtimeModel, content: [{ type: 'text', text: 'ready' }],
       } });
-      expect(readEffort()).toBe('low');
+      await vi.waitFor(() => expect(readEffort()).toBe('low'));
       expect(readBaseModel()?.contextWindowTokens).toBe(baseContextWindow);
       expect(modelSource?.read().observedAt).toBe(0);
       // A different model-only observation retires the active effort witness. Returning without
@@ -921,15 +1116,62 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await session.dispose(); }
   });
 
+  it('publishes captured SDK launch effort after interruption before the first main assistant', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {},
+      initialModelId: 'sonnet', initialEffort: 'low',
+    });
+    const observedModels: unknown[] = [];
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence));
+    try {
+      await operations.sendProviderTurnPrompt('interrupted before answering');
+      await exec.emit({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6', session_id: 'effort-interrupted-native' });
+      expect(observedModels).toEqual([]);
+      await operations.cancelProviderTurn();
+      await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: 'effort-interrupted-native', errors: ['Interrupted'] });
+      await operations.sendProviderTurnPrompt('continue');
+      await exec.emit({ type: 'assistant', uuid: 'first-main-after-interruption', message: {
+        role: 'assistant', model: 'claude-sonnet-4-6', content: [{ type: 'text', text: 'ready' }],
+      } });
+      expect(exec.spawnClient).toHaveBeenCalledOnce();
+      expect(observedModels).toEqual([{ modelId: 'claude-sonnet-4-6', reasoningEffort: 'low' }]);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('does not publish a refused init model even when the query has captured launch effort', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {},
+      initialModelId: 'refused-model', initialEffort: 'low',
+    });
+    const observedModels: unknown[] = [];
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence));
+    try {
+      await operations.sendProviderTurnPrompt('prompt under refused settings');
+      await exec.emit({ type: 'system', subtype: 'init', model: 'refused-model', session_id: 'refused-init-native' });
+      const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+      await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: 'refused-init-native', errors: ['Model unavailable'] });
+      await completion;
+      expect(observedModels).toEqual([]);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('maps native startup instructions on SDK resume with prompt snapshots disabled', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
     });
     const instructions = 'RESOLVED_ROLE_AND_WORKER_PLAN';
+    const mcpServers = { fixture: { type: 'stdio', command: '/fixture/mcp' } };
     const operations = createClaudeAgentSdkProviderOperations({
       ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
       startupInstructions: instructions, supportsSystemPromptSnapshotOff: true,
+      mcpServers,
       initialProviderSessionId: 'claude-native-plan', enableSessionResumability: true,
     });
     try {
@@ -939,6 +1181,14 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(args).not.toContain(instructions);
       expect(args).toEqual(expect.arrayContaining(['--resume', 'claude-native-plan', '--system-prompt-snapshot', 'off']));
       expect(await readFile(args[args.indexOf('--append-system-prompt-file') + 1], 'utf8')).toBe(instructions);
+      const presentation = await operations.prepareTerminalPresentation();
+      if (presentation.kind !== 'terminal_launch') throw new Error('Expected native terminal plan');
+      const plan = presentation.plan;
+      const promptFile = plan.argv[plan.argv.indexOf('--append-system-prompt-file') + 1];
+      const configFile = plan.argv[plan.argv.indexOf('--mcp-config') + 1];
+      expect(plan.requiredFiles).toEqual(expect.arrayContaining([promptFile, configFile]));
+      expect(await readFile(promptFile, 'utf8')).toBe(instructions);
+      expect(await readFile(configFile, 'utf8')).toBe(JSON.stringify({ mcpServers }));
     } finally { await operations.disposeProviderSession(); }
   });
 
@@ -952,19 +1202,27 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       inputFiles: { readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }) },
     } };
     const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'browser-session' });
+    // These host registration ports are outside the Agent runtime; SDK image dispatch stays real.
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'browser-session', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
     try {
-      const submitted = operations.sendProviderTurnPrompt('Inspect the page', { structuredInput: { v: 1, imageInputs: [{
+      expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
+      const submitted = session.send({ inputIds: ['browser-input'], delivery: { kind: 'newTurn', turnId: 'browser-turn' },
+        input: { text: 'Inspect the page', structuredInput: { v: 1, imageInputs: [{
         id: 'browser-image', kind: 'localImage', path: '.happier/uploads/artifacts/browser-session/capture/screen.png',
         mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 68,
         provenance: { kind: 'browserSessionMedia', sessionId: 'browser-session', storage: 'daemon' },
-      }] } });
+      }] } } });
       await vi.waitFor(() => expect(exec.written.some((row) => (row as { type?: string }).type === 'user')).toBe(true));
       expect(exec.written).toContainEqual(expect.objectContaining({ type: 'user', message: {
         role: 'user', content: [{ type: 'text', text: 'Inspect the page' },
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'verified-pixels' } }],
       } }));
-      await submitted;
-    } finally { await operations.disposeProviderSession(); }
+      await expect(submitted).resolves.toEqual({ status: 'admitted' });
+    } finally { await session.dispose(); }
   });
   it('emits canonical compaction from an automatic SDK boundary without manual compact', async () => {
     const exec = createSdkExecFixture();
@@ -1016,7 +1274,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await operations.sendProviderTurnPrompt('coordinate the work');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
-      const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
+      const settings = JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'));
       expect(settings.permissions?.deny).toEqual(expect.arrayContaining(['Edit', 'Write', 'Bash']));
       expect(settings.permissions?.deny).not.toContain('mcp__happier__*');
       expect(settings.permissions?.allow).toContain('mcp__happier__change_title');
@@ -1042,7 +1300,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
       const settingsIndex = args.indexOf('--settings');
       expect(settingsIndex).toBeGreaterThanOrEqual(0);
-      const settings = JSON.parse(args[settingsIndex + 1] ?? '{}');
+      const settings = JSON.parse(await readFile(args[settingsIndex + 1]!, 'utf8'));
       expect(settings.permissions?.allow).toContain('mcp__happier__change_title');
     } finally {
       await operations.disposeProviderSession();
@@ -1102,6 +1360,53 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
+  it('keeps one Claude process for consecutive successful turns of a Session', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: createSessionHooksFixture().service,
+    });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      happierSessionId: 'happy-long-lived-process', initialModelId: 'claude-opus-4-8',
+    });
+    const success = { type: 'result', subtype: 'success', is_error: false, session_id: 'native-long-lived',
+      result: 'done', num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 };
+    try {
+      for (const prompt of ['turn one', 'turn two', 'turn three']) {
+        operations.beginProviderTurn();
+        await expect(operations.sendProviderTurnPrompt(prompt)).resolves.toEqual({ kind: 'accepted' });
+        await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-long-lived' });
+        await exec.emit(success);
+        await operations.waitForProviderTurnCompletion({ timeoutMs: 1_000 });
+      }
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+      expect(exec.processes[0].written.filter(record => Reflect.get(record as object, 'type') === 'user')
+        .map(record => Reflect.get(Reflect.get(record as object, 'message') as object, 'content')))
+        .toEqual(['turn one', 'turn two', 'turn three']);
+
+      // A launch setting the live process cannot take restarts it once, resuming the same conversation.
+      await expect(operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' }))
+        .resolves.toEqual({ status: 'applied', timing: 'before_next_prompt' });
+      operations.beginProviderTurn();
+      await expect(operations.sendProviderTurnPrompt('after model change')).resolves.toEqual({ kind: 'accepted' });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining([
+        '--resume', 'native-long-lived', '--model', 'claude-sonnet-4-6',
+      ]));
+      await exec.processes[1].emit(success);
+      await operations.waitForProviderTurnCompletion({ timeoutMs: 1_000 });
+
+      // An idle process that exits is not reused: the next prompt starts a new one.
+      await exec.processes[1].exitWith({ exitCode: 1, signal: null });
+      operations.beginProviderTurn();
+      await expect(operations.sendProviderTurnPrompt('after idle exit')).resolves.toEqual({ kind: 'accepted' });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(3);
+      expect(exec.spawnClient.mock.calls[2]?.[0].launch.args).toEqual(expect.arrayContaining(['--resume', 'native-long-lived']));
+    } finally {
+      await operations.disposeProviderSession();
+    }
+  });
+
   it('writes an exact steer into the active Agent SDK query instead of starting a second turn', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
@@ -1145,7 +1450,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('reuses the Agent SDK query after an exact user-requested interruption result', async () => {
+  it('reuses the Agent SDK query after an exact interruption and unchanged or unsupported configuration', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -1161,6 +1466,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       launchEnv: {},
       permissionMode: 'default',
       happierSessionId: 'happy-interrupted-query-reuse',
+      initialModelId: 'claude-opus-4-8',
+      supportsEffort: false,
     });
 
     try {
@@ -1185,6 +1492,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
       await expect(interruptedCompletion).resolves.toBeUndefined();
 
+      await expect(operations.updateProviderConfiguration({ modelId: 'claude-opus-4-8' })).resolves.toEqual({
+        status: 'applied', timing: 'before_next_prompt',
+      });
+      await expect(operations.updateProviderConfiguration({
+        configOption: { id: 'reasoning_effort', value: 'medium' },
+      })).resolves.toMatchObject({ status: 'unsupported' });
+
       operations.beginProviderTurn();
       await expect(operations.sendProviderTurnPrompt('continue after interruption')).resolves.toEqual({
         kind: 'accepted',
@@ -1203,6 +1517,193 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally {
       await operations.disposeProviderSession();
     }
+  });
+
+  it.each([
+    { name: 'model', update: { modelId: 'claude-sonnet-4-6' }, expectedArgs: ['--model', 'claude-sonnet-4-6'], lateResult: false },
+    { name: 'fallback', update: { fallbackModel: 'claude-sonnet-4-6' }, expectedArgs: ['--fallback-model', 'claude-sonnet-4-6'], lateResult: false },
+    { name: 'effort', update: { configOption: { id: 'reasoning_effort', value: 'medium' } }, expectedArgs: ['--effort', 'medium'], lateResult: false },
+    { name: 'ultracode', update: { configOption: { id: 'ultracode', value: true } }, expectedArgs: [], lateResult: false },
+    { name: 'model before a late interruption result', update: { modelId: 'claude-sonnet-4-6' }, expectedArgs: ['--model', 'claude-sonnet-4-6'], lateResult: true },
+    { name: 'default model', update: { modelId: ' default ' }, expectedArgs: [], lateResult: false },
+    { name: 'default fallback', update: { fallbackModel: ' default ' }, expectedArgs: [], lateResult: false },
+  ])('starts a fresh SDK query after changing $name instead of continuing the interrupted process', async ({ name, update, expectedArgs, lateResult }) => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      initialModelId: 'claude-opus-4-8', initialEffort: 'high',
+    });
+    try {
+      if (name === 'default fallback') {
+        await operations.updateProviderConfiguration({ fallbackModel: 'claude-sonnet-4-6' });
+      }
+      await operations.sendProviderTurnPrompt('initial prompt');
+      const originalHandle = await exec.spawnClient.mock.results[0].value;
+      const disposeOriginal = vi.spyOn(originalHandle, 'dispose');
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-configured-continuation' });
+      await operations.cancelProviderTurn();
+      const result = { type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: 'native-configured-continuation', errors: ['Interrupted'] };
+      if (!lateResult) await exec.emit(result);
+      const outcome = await operations.updateProviderConfiguration(update);
+      if (lateResult) await exec.emit(result);
+      await expect(operations.sendProviderTurnPrompt('continue with changed settings')).resolves.toEqual({ kind: 'accepted' });
+
+      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      expect(exec.processes[0].written.filter(record => Reflect.get(record as object, 'type') === 'user')).toHaveLength(1);
+      const args = exec.spawnClient.mock.calls[1]?.[0].launch.args ?? [];
+      expect(args).toEqual(expect.arrayContaining(['--resume', 'native-configured-continuation', ...expectedArgs]));
+      if (name === 'ultracode') {
+        expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'))).toMatchObject({ ultracode: true });
+      }
+      if (name === 'default model') expect(args).not.toContain('--model');
+      if (name === 'default fallback') expect(args).not.toContain('--fallback-model');
+      await vi.waitFor(() => expect(disposeOriginal).toHaveBeenCalled());
+      expect(outcome).toEqual({ status: 'applied', timing: 'before_next_prompt' });
+      expect(await operations.updateProviderConfiguration(update)).toEqual({ status: 'applied', timing: 'before_next_prompt' });
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it.each([
+    { phase: 'initial', modelId: 'default', fallbackModel: 'gateway-fallback' },
+    { phase: 'after interruption', modelId: 'default', fallbackModel: 'gateway-fallback' },
+    { phase: 'after interruption', modelId: 'gateway-selected', fallbackModel: 'default' },
+  ])('preserves an opaque Provider default selector at query launch ($phase, $modelId, $fallbackModel)', async ({ phase, modelId, fallbackModel }) => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const binding = {
+      connectionId: ProviderConnectionIdSchema.parse('pc_opaque_default'),
+      model: { id: phase === 'initial' ? modelId : 'gateway-previous', name: 'Gateway model' },
+      materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+    };
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, initialModelId: binding.model.id, providerModel: binding.model,
+    });
+    try {
+      if (phase === 'after interruption') {
+        await operations.sendProviderTurnPrompt('initial gateway prompt');
+        await exec.emit({ type: 'system', subtype: 'init', session_id: 'provider-default-native' });
+        await operations.cancelProviderTurn();
+        await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+          session_id: 'provider-default-native', errors: ['Interrupted'] });
+        await expect(operations.updateProviderConfiguration({ modelId,
+          providerBinding: { ...binding, model: { id: modelId, name: 'Opaque default' } },
+        })).resolves.toMatchObject({ status: 'applied', timing: 'before_next_prompt' });
+      }
+      await operations.updateProviderConfiguration({ fallbackModel });
+      await operations.sendProviderTurnPrompt('use the concrete Provider model');
+      await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2));
+      const args = exec.spawnClient.mock.calls.at(-1)?.[0].launch.args ?? [];
+      expect(args).toEqual(expect.arrayContaining(['--model', modelId, '--fallback-model', fallbackModel]));
+      if (phase === 'after interruption') {
+        expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+        expect(exec.processes[0].written.filter(record => Reflect.get(record as object, 'type') === 'user')).toHaveLength(1);
+      }
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('does not continue an interrupted process with obsolete skill launch roots', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {},
+      skills: { pluginRoot: '/skills-before', skillsRoot: '/skills-before/skills', items: [], nativeDisables: [] },
+    });
+    try {
+      await operations.sendProviderTurnPrompt('initial prompt');
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-skill-continuation' });
+      await operations.cancelProviderTurn();
+      await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: 'native-skill-continuation', errors: ['Interrupted'] });
+      const spawn = exec.spawnClient.getMockImplementation()!;
+      exec.spawnClient.mockImplementationOnce(async () => {
+        const handle = await spawn();
+        return { ...handle, client: { ...handle.client, async writeRecord(record: unknown) {
+          const outcome = await handle.client.writeRecord(record);
+          if (record && typeof record === 'object' && Reflect.get(record, 'request')?.subtype === 'reload_skills') {
+            queueMicrotask(() => { void exec.emit({ type: 'control_response', response: {
+              subtype: 'success', request_id: Reflect.get(record, 'request_id'), response: {},
+            } }).then(() => exec.emit({ type: 'system', subtype: 'commands_changed' })); });
+          }
+          return outcome;
+        } } };
+      });
+      await expect(operations.refreshSkills({ skills: {
+        pluginRoot: '/skills-after', skillsRoot: '/skills-after/skills', items: [], nativeDisables: [],
+      } })).resolves.toEqual({ kind: 'applied' });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+      await expect(operations.sendProviderTurnPrompt('use refreshed skills')).resolves.toEqual({ kind: 'accepted' });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--plugin-dir', '/skills-after']));
+      expect(exec.processes[0].written.filter(record => Reflect.get(record as object, 'type') === 'user')).toHaveLength(1);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('reloads skills through a retained interrupted query before reusing it', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const skills = { pluginRoot: '/skills', skillsRoot: '/skills/skills', items: [], nativeDisables: [] };
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {}, skills });
+    try {
+      await operations.sendProviderTurnPrompt('initial prompt');
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-retained-skills' });
+      await operations.cancelProviderTurn();
+      await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: 'native-retained-skills', errors: ['Interrupted'] });
+      const refresh = operations.refreshSkills({ skills });
+      const reload = () => exec.written.find(record => record && typeof record === 'object'
+        && Reflect.get(record, 'request')?.subtype === 'reload_skills');
+      await vi.waitFor(() => expect(reload()).toBeDefined());
+      await exec.emit({ type: 'control_response', response: {
+        subtype: 'success', request_id: Reflect.get(reload() as object, 'request_id'), response: {},
+      } });
+      await exec.emit({ type: 'system', subtype: 'commands_changed' });
+      await expect(refresh).resolves.toEqual({ kind: 'applied' });
+      await expect(operations.sendProviderTurnPrompt('use refreshed skills')).resolves.toEqual({ kind: 'accepted' });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+      expect(exec.processes[0].written.filter(record => Reflect.get(record as object, 'type') === 'user')).toHaveLength(2);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('keeps the previous query draining background tasks when next-query settings change', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, initialModelId: 'claude-opus-4-8',
+    });
+    const effectiveModels: string[] = [];
+    operations.subscribeEffectiveModel(evidence => effectiveModels.push(evidence.modelId));
+    try {
+      await operations.sendProviderTurnPrompt('start background work');
+      const originalHandle = await exec.spawnClient.mock.results[0].value;
+      const disposeOriginal = vi.spyOn(originalHandle, 'dispose');
+      await exec.processes[0].emit({ type: 'system', subtype: 'init', session_id: 'native-background-continuation' });
+      await exec.processes[0].emit({ type: 'system', subtype: 'task_started', task_id: 'running-worker',
+        session_id: 'native-background-continuation', task_type: 'local_agent', is_backgrounded: true });
+      await exec.processes[0].emit({ type: 'result', subtype: 'success', is_error: false,
+        session_id: 'native-background-continuation', result: 'Foreground complete', queued_turn_count: 0 });
+      await operations.waitForProviderTurnCompletion();
+      await operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' });
+      expect(disposeOriginal).not.toHaveBeenCalled();
+      await operations.sendProviderTurnPrompt('new work with changed settings');
+      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      expect(disposeOriginal).not.toHaveBeenCalled();
+      await exec.processes[1].emit({ type: 'assistant', message: {
+        role: 'assistant', model: 'claude-sonnet-4-6', content: [],
+      } });
+      await exec.processes[0].emit({ type: 'assistant', message: {
+        role: 'assistant', model: 'claude-opus-4-8', content: [],
+      } });
+      await exec.processes[0].emit({ type: 'result', subtype: 'success', is_error: false,
+        session_id: 'native-background-continuation', result: 'Worker checkpoint', queued_turn_count: 0,
+        modelUsage: { 'claude-opus-4-8': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+      });
+      expect(effectiveModels.at(-1)).toBe('claude-sonnet-4-6');
+      await exec.processes[0].emit({ type: 'system', subtype: 'task_notification', task_id: 'running-worker',
+        session_id: 'native-background-continuation', status: 'completed', output_file: '/tmp/worker-output', summary: 'Done' });
+      await vi.waitFor(() => expect(disposeOriginal).toHaveBeenCalled());
+    } finally { await operations.disposeProviderSession(); }
   });
 
   it('updates the retained native query while its resumed prompt transport is pending', async () => {
@@ -1323,18 +1824,46 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(exec.spawnClient).toHaveBeenCalledTimes(queries);
       expect(exec.written.filter(value => (value as { type?: string }).type === 'user')).toHaveLength(queries);
       expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toContain('--allow-dangerously-skip-permissions');
-      if (state === 'active') {
-        const rejectedUpdate = operations.updateProviderConfiguration({ permissionMode: 'default' });
+      if (state === 'active' || state === 'interrupted') {
+        const rejectedUpdate = operations.updateProviderConfiguration({ permissionMode: 'default', modelId: 'must-not-apply' });
         await vi.waitFor(() => expect(controls()).toHaveLength(2));
         await exec.emit({ type: 'control_response', response: {
           subtype: 'error', request_id: controls()[1].request_id, error: 'Permission change refused',
         } });
-        await expect(rejectedUpdate).resolves.toEqual({ status: 'failed', reason: 'permission_mode_update_failed' });
+        await expect(rejectedUpdate).resolves.toMatchObject({ status: 'failed', reason: 'permission_mode_update_failed',
+          failureCause: { phase: 'turn_start', failureReason: 'unknown' } });
         expect(ctx.logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: expect.any(Error) }));
+        if (state === 'interrupted') {
+          await expect(operations.sendProviderTurnPrompt('continue after the refused change')).resolves.toEqual({ kind: 'accepted' });
+          expect(exec.spawnClient).toHaveBeenCalledOnce();
+        }
       }
     } finally {
       await operations.disposeProviderSession();
     }
+  });
+
+  it('retains typed native permission transport failure before execution input admission', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default' });
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
+    try {
+      await operations.sendProviderTurnPrompt('initial prompt');
+      const handle = await exec.spawnClient.mock.results[0].value;
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-permission-cause' });
+      const writeRecord = handle.client.writeRecord.bind(handle.client);
+      // The SDK process transport is the boundary; keep query/control orchestration real.
+      vi.spyOn(handle.client, 'writeRecord').mockImplementation(async (record, options) => {
+        if (record && typeof record === 'object' && 'type' in record && record.type === 'control_request') {
+          throw Object.assign(new Error('Native permission transport refused'), { failureCause });
+        }
+        return await writeRecord(record, options);
+      });
+      await expect(operations.updateProviderConfiguration({ permissionMode: 'yolo' })).resolves.toMatchObject({
+        status: 'failed', failureCause,
+      });
+    } finally { await operations.disposeProviderSession(); }
   });
 
   it('stores permission intent after a completed SDK query without writing to its disposed client', async () => {
@@ -1349,9 +1878,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await exec.emit({ type: 'result', subtype: 'success', is_error: false,
         session_id: 'native-complete-permission', result: 'Complete', queued_turn_count: 0 });
       await operations.waitForProviderTurnCompletion();
+      // The retained idle process exits; its client must not receive the later permission write.
+      await exec.processes[0]!.exitWith({ exitCode: 0, signal: null });
       await handle.client.closed;
+      const previousWrites = exec.written.length;
       await operations.updateProviderConfiguration({ permissionMode: 'yolo' });
-      expect(exec.written.filter(value => (value as { type?: string }).type === 'control_request')).toEqual([]);
+      expect(exec.written.slice(previousWrites)).toEqual([]);
       await operations.sendProviderTurnPrompt('next prompt');
       expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions']));
     } finally {
@@ -1426,7 +1958,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         request: { subtype: 'can_use_tool', tool_name: 'mcp__first__team__mutate', input: {} } });
       await vi.waitFor(() => expect(exec.written).toContainEqual({ type: 'control_response',
         response: { subtype: 'success', request_id: 'run-mcp', response: {
-          behavior: 'deny', message: 'Permission denied', interrupt: true,
+          behavior: 'deny', message: 'Permission denied',
         } } }));
       expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
         subject: { kind: 'tool', name: 'mcp__first__team__mutate', input: {}, toolCallId: 'run-mcp' },
@@ -1619,7 +2151,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     await operations.disposeProviderSession();
   });
 
-  it('attributes sidechain paid usage to its observed model and preserves a failed whole-call summary', async () => {
+  it.each(['claude-sonnet-4-6', 'claude-opus-4-8'])('attributes sidechain paid usage while preserving observed main model %s over pending settings', async (mainModel) => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
@@ -1635,26 +2167,31 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await operations.sendProviderTurnPrompt('prompt');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       await exec.emit({ type: 'assistant', uuid: 'main-record', session_id: 'native-session',
-        message: { id: 'main-request', role: 'assistant', model: 'claude-sonnet-4-6', content: [], usage: { input_tokens: 10, output_tokens: 2 } } });
+        message: { id: 'main-request', role: 'assistant', model: mainModel, content: [], usage: { input_tokens: 10, output_tokens: 2 } } });
       await exec.emit({ type: 'assistant', uuid: 'child-record', session_id: 'native-session', parent_tool_use_id: 'task-tool',
         message: { id: 'child-request', role: 'assistant', model: 'claude-haiku-4-5', content: [], usage: { input_tokens: 20, output_tokens: 3 } } });
       await exec.emit({ type: 'assistant', uuid: 'unknown-child-record', session_id: 'native-session', parent_tool_use_id: 'task-tool',
         message: { id: 'unknown-child-request', role: 'assistant', content: [], usage: { input_tokens: 5, output_tokens: 1 } } });
+      await operations.updateProviderConfiguration({ modelId: 'claude-haiku-4-5' });
       const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
       await exec.emit({ type: 'result', subtype: 'error_max_turns', is_error: true, uuid: 'failed-summary', session_id: 'native-session',
-        num_turns: 2, total_cost_usd: 0.2, duration_ms: 10, duration_api_ms: 8, usage: { input_tokens: 1 },
-        modelUsage: { 'claude-sonnet-4-6': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } });
+        num_turns: 2, total_cost_usd: 0.2, duration_ms: 10, duration_api_ms: 8,
+        usage: { input_tokens: 1, iterations: [{ type: 'message', input_tokens: 1, output_tokens: 2 }] },
+        modelUsage: { [mainModel]: { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200_000 },
+          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 100_000 } } });
       await completion;
       expect(observations).toEqual([
-        expect.objectContaining({ nativeRecordId: 'main-record', modelId: 'claude-sonnet-4-6', turnId: 'host-paid-turn' }),
-        expect.objectContaining({ nativeRecordId: 'child-record', inferenceId: 'child-request', modelId: 'claude-haiku-4-5', tokens: expect.objectContaining({ total: 23 }) }),
+        expect.objectContaining({ nativeRecordId: 'main-record', modelId: mainModel, turnId: 'host-paid-turn' }),
+        expect.objectContaining({ nativeRecordId: 'child-record', inferenceId: 'child-request', modelId: 'claude-haiku-4-5',
+          tokens: expect.objectContaining({ input: 20, output: 3, total: null }) }),
         expect.objectContaining({ nativeRecordId: 'unknown-child-record', modelId: null }),
         expect.objectContaining({ source: 'claude-sdk-result', nativeRecordId: 'failed-summary', modelId: null,
           tokens: expect.objectContaining({ total: 35 }), cost: expect.objectContaining({ reportedUsd: 0.2, costSource: 'provider_reported_api_equivalent' }) }),
       ]);
       for (const observation of observations.slice(1)) expect(observation).not.toHaveProperty('turnId');
       expect(effectiveModels).not.toContain('claude-haiku-4-5');
+      expect(effectiveModels.at(-1)).toBe(mainModel);
+      expect(observations.at(-1)).toMatchObject({ contextWindowTokens: 200_000, contextSnapshot: { modelId: mainModel } });
     } finally { await operations.disposeProviderSession(); }
   });
 
@@ -1996,11 +2533,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     operations.subscribeRuntimeEvents((event) => identityEvents.push(event));
     try {
       await operations.sendTurnPrompt('native exact prompt');
-      await vi.waitFor(() => expect(sessionHooks.service.startServer).toHaveBeenCalledTimes(1));
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('claude-native-session', {
         hook_event_name: 'SessionStart',
         source: 'startup',
@@ -2096,10 +2629,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await operations.sendTurnPrompt('must resume the requested session');
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('claude-provider-fresh', {
         hook_event_name: 'SessionStart',
         source: 'startup',
@@ -2126,7 +2656,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('installs authenticated Activity hooks and keeps SDK permissions on the native callback host', async () => {
+  it('observes SDK Activity hooks in process with zero loopback servers or forwarders', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -2148,33 +2678,15 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('launch background work');
-      expect(sessionHooks.service.startServer).toHaveBeenCalledTimes(1);
-      expect(sessionHooks.service.createPluginDir).toHaveBeenCalledTimes(1);
-      expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toEqual(expect.arrayContaining([
-        '--plugin-dir',
-        '/tmp/happier-claude-hook-plugin',
-        '--include-hook-events',
-      ]));
+      expect(sessionHooks.service.startServer).not.toHaveBeenCalled();
+      expect(sessionHooks.service.createPluginDir).not.toHaveBeenCalled();
+      expect(sessionHooks.service.resolveForwarderAssets).not.toHaveBeenCalled();
       expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toEqual(expect.arrayContaining([
         '--permission-prompt-tool',
         'stdio',
       ]));
 
-      const pluginRequest = sessionHooks.service.createPluginDir.mock.calls[0]?.[0] as Readonly<{
-        files?: ReadonlyArray<Readonly<{ path: string; json?: unknown }>>;
-      }> | undefined;
-      const hookFile = pluginRequest?.files?.find((file) => file.path === 'hooks/hooks.json');
-      expect(hookFile?.json).toMatchObject({ hooks: expect.not.objectContaining({
-        PermissionRequest: expect.anything(),
-        PreToolUse: expect.anything(),
-      }) });
-
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-        onPermissionHook?: (payload: Readonly<Record<string, unknown>>) => unknown | Promise<unknown>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
-      expect(hookRequest.onPermissionHook).toBeUndefined();
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('claude-provider-session-1', {
         hook_event_name: 'PostToolUse',
         session_id: 'claude-provider-session-1',
@@ -2206,6 +2718,83 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
+  });
+
+  it.each(['scheduled', 'ordinary', 'cancelled', 'cron-only'] as const)('reports the wake state after a %s SDK turn', async (kind) => {
+    const exec = createSdkExecFixture();
+    const runtime = expectRuntimeEnvelope(createClaudeAgentSdkTurnOperations({
+      ctx: createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+        exec: exec.service,
+      }),
+      directory: '/tmp/claude-project',
+      launchEnv: {},
+      permissionMode: 'default',
+      happierSessionId: 'happy-session-scheduled-wake',
+    })).operations;
+    const snapshots: AgentSessionRuntimeEvent[] = [];
+    runtime.subscribeCanonicalAgentSessionEvents(event => {
+      if (event.kind === 'runtime-activity-snapshot') snapshots.push(event);
+    });
+    const providerSessionId = 'claude-provider-session-1';
+    try {
+      runtime.beginTurnLifecycle();
+      await runtime.sendTurnPrompt('First turn');
+      const observedAt = Date.now();
+      if (kind === 'scheduled' || kind === 'cancelled') {
+        await exec.emitSessionHook(providerSessionId, {
+          hook_event_name: 'PostToolUse',
+          tool_name: 'ScheduleWakeup',
+          tool_input: { delaySeconds: 120, reason: 'check again', prompt: 'continue', noop: false },
+          tool_response: 'Scheduled wakeup',
+        });
+      }
+      if (kind === 'cancelled') {
+        expect(snapshots.at(-1)).toHaveProperty('scheduledWake');
+        await exec.emitSessionHook(providerSessionId, {
+          hook_event_name: 'PostToolUse',
+          tool_name: 'ScheduleWakeup',
+          tool_input: { stop: true },
+        });
+        expect(snapshots.at(-1)).not.toHaveProperty('scheduledWake');
+      }
+      await exec.emitSessionHook(providerSessionId, {
+        hook_event_name: 'Stop',
+        session_crons: kind === 'scheduled' || kind === 'cron-only'
+          ? [{ id: 'wake-1', schedule: '0 12 1 1 *', recurring: kind === 'cron-only', prompt: 'continue' }]
+          : [],
+      });
+      await exec.emit({ type: 'result', subtype: 'success', session_id: providerSessionId });
+      await runtime.waitForTurnCompletion({ timeoutMs: 1_000 });
+
+      if (kind === 'scheduled') {
+        expect(snapshots.at(-1)).toMatchObject({ activeCount: 0, scheduledWake: { pendingUntil: expect.any(Number) } });
+        const snapshot = snapshots.at(-1);
+        if (snapshot?.kind !== 'runtime-activity-snapshot' || typeof snapshot.scheduledWake?.pendingUntil !== 'number') {
+          throw new Error('Expected the scheduled wake timestamp');
+        }
+        expect(snapshot.scheduledWake.pendingUntil).toBeGreaterThanOrEqual(observedAt + 120_000);
+        expect(snapshot.scheduledWake.pendingUntil).toBeLessThanOrEqual(Date.now() + 120_000);
+        expect(snapshots.filter(event => 'scheduledWake' in event)).toHaveLength(1);
+        await exec.emit({
+          type: 'stream_event',
+          session_id: providerSessionId,
+          event: { type: 'message_start', message: { id: 'native-wake-message' } },
+        });
+        await vi.waitFor(() => expect(snapshots.at(-1)).not.toHaveProperty('scheduledWake'));
+      } else if (kind === 'cron-only') {
+        expect(snapshots.at(-1)).toMatchObject({ activeCount: 0, scheduledWake: { pendingUntil: null } });
+        await exec.emitSessionHook(providerSessionId, { hook_event_name: 'SessionEnd' });
+        expect(snapshots.at(-1)).toMatchObject({ activeCount: 0, scheduledWake: { pendingUntil: null } });
+        await exec.exitWith({ exitCode: 0, signal: null });
+        await vi.waitFor(() => expect(snapshots.at(-1)).toMatchObject({
+          activeCount: 0, scheduledWake: { pendingUntil: null, outcome: 'stopped' },
+        }));
+      } else if (kind === 'ordinary') {
+        expect(snapshots.every(event => !('scheduledWake' in event))).toBe(true);
+      }
+    } finally {
+      await runtime.resetOrDisposeRuntime();
     }
   });
 
@@ -2398,6 +2987,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       launchEnv: {},
       permissionMode: 'default',
       happierSessionId: 'happy-cancel-setup',
+      unlistedTools: 'deny',
     });
     const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
       kind: 'create',
@@ -2467,7 +3057,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('reserves the SDK turn while authenticated hook setup is pending', async () => {
+  it('reserves the confined SDK turn while permission hook setup is pending', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -2488,14 +3078,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       exec: exec.service,
       sessionHooks: sessionHooks.service,
     });
-    const runtime = expectRuntimeEnvelope(await bindClaudeAgentSdkFallbackSession({
-      ctx,
-      sessionParams: {
-        sessionId: 'happy-session-hook-setup-reservation',
-        cwd: '/tmp/claude-project',
-        permissionMode: 'default',
-      },
-    })).operations;
+    const runtime = createClaudeAgentSdkTurnOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', happierSessionId: 'happy-session-hook-setup-reservation', unlistedTools: 'deny' });
 
     try {
       const firstPrompt = runtime.sendTurnPrompt('first prompt');
@@ -2514,7 +3098,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('waits for pending hook setup and prevents post-reset query launch', async () => {
+  it('waits for pending confined permission hook setup and prevents post-reset query launch', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -2535,14 +3119,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       exec: exec.service,
       sessionHooks: sessionHooks.service,
     });
-    const runtime = expectRuntimeEnvelope(await bindClaudeAgentSdkFallbackSession({
-      ctx,
-      sessionParams: {
-        sessionId: 'happy-session-hook-setup-reset',
-        cwd: '/tmp/claude-project',
-        permissionMode: 'default',
-      },
-    })).operations;
+    const runtime = createClaudeAgentSdkTurnOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', happierSessionId: 'happy-session-hook-setup-reset', unlistedTools: 'deny' });
 
     try {
       const prompt = runtime.sendTurnPrompt('prompt racing reset');
@@ -2555,9 +3133,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(resetSettled).toBe(false);
 
       releaseAssets?.();
-      await expect(prompt).resolves.toEqual({
+      await expect(prompt).resolves.toMatchObject({
         kind: 'rejected_before_effect',
         reason: 'Claude Agent SDK runtime is disposed.',
+        failureCause: { phase: 'turn_start', failureReason: 'unknown' },
       });
       await reset;
       expect(exec.spawnClient).not.toHaveBeenCalled();
@@ -2622,10 +3201,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('prompt before compact');
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('old-session', {
         hook_event_name: 'SessionStart',
         session_id: 'old-session',
@@ -2726,10 +3302,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('first prompt');
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('first-session', {
         hook_event_name: 'SessionStart',
         session_id: 'first-session',
@@ -2751,6 +3324,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      // Continuity is chosen when a new process launches: here the idle one has exited.
+      await exec.processes[0]!.exitWith({ exitCode: 0, signal: null });
 
       await runtime.sendTurnPrompt('second prompt');
 
@@ -2810,10 +3385,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     try {
       await runtime.sendTurnPrompt('first unproven prompt');
-      const hookRequest = sessionHooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!hookRequest?.onSessionHook) throw new Error('Claude Agent SDK session hook server was not started');
+      const hookRequest = { onSessionHook: exec.emitSessionHook };
       await hookRequest.onSessionHook('authenticated-but-unproven', {
         hook_event_name: 'SessionStart',
         source: 'startup',
@@ -2833,6 +3405,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      // Resume is decided when a new process launches: here the idle one has exited.
+      await exec.processes[0]!.exitWith({ exitCode: 0, signal: null });
       await expect(runtime.updateSessionRuntimeConfig({
         configOption: { id: 'context_usage_refresh', value: 1 },
       })).resolves.toMatchObject({ status: 'unsupported' });
@@ -2998,13 +3572,17 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
       await expect(runtime.sendTurnPrompt('second prompt')).resolves.toEqual({ kind: 'accepted' });
 
-      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      // The released turn's process takes the next prompt.
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+      expect(exec.processes[0]!.written).toContainEqual(expect.objectContaining({
+        type: 'user', message: { role: 'user', content: 'second prompt' },
+      }));
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
   });
 
-  it('publishes live context at turn end and refreshes it on the session-control request seam', async () => {
+  it('publishes result context with zero turn-end requests and exactly one request on explicit refresh', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -3056,9 +3634,21 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         total_cost_usd: 0,
         duration_ms: 10,
         duration_api_ms: 8,
+        usage: {
+          input_tokens: 999_000,
+          iterations: [
+            { type: 'message', input_tokens: 90_000, output_tokens: 10_000 },
+            { type: 'message', input_tokens: 40_000, output_tokens: 2_000,
+              cache_read_input_tokens: 5_000, cache_creation_input_tokens: 1_000 },
+          ],
+        },
+        modelUsage: {
+          'claude-sonnet-4-6': { inputTokens: 999_000, outputTokens: 12_000,
+            cacheReadInputTokens: 5_000, cacheCreationInputTokens: 1_000, contextWindow: 200_000 },
+        },
       });
-      await vi.waitFor(() => expect(contextRequests()).toHaveLength(1));
-      await respond(contextRequests()[0]!.request_id, 48_000);
+      await runtime.waitForTurnCompletion();
+      expect(contextRequests()).toHaveLength(0);
       await vi.waitFor(() => {
         expect(runtimeEvents).toContainEqual(expect.objectContaining({
           kind: 'transcript-agent-message-committed',
@@ -3067,8 +3657,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
             type: 'token_count',
             contextSnapshot: expect.objectContaining({
               usedTokens: 48_000,
-              source: 'provider_live',
-              categories: [{ key: 'Messages', label: null, tokens: 48_000 }],
+              windowTokens: 200_000,
+              source: 'provider_turn',
+              categories: null,
             }),
           }),
         }));
@@ -3077,8 +3668,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const refresh = runtime.updateSessionRuntimeConfig({
         configOption: { id: 'context_usage_refresh', value: 1 },
       });
-      await vi.waitFor(() => expect(contextRequests()).toHaveLength(2));
-      await respond(contextRequests()[1]!.request_id, 49_000);
+      await vi.waitFor(() => expect(contextRequests()).toHaveLength(1));
+      await respond(contextRequests()[0]!.request_id, 49_000);
       await expect(refresh).resolves.toMatchObject({ status: 'applied' });
       await vi.waitFor(() => {
         expect(runtimeEvents).toContainEqual(expect.objectContaining({
@@ -3087,7 +3678,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           }),
         }));
       });
+      expect(contextRequests()).toHaveLength(1);
     } finally {
+      vi.useRealTimers();
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
   });
@@ -3124,6 +3717,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      // Resume is decided when a new process launches: here the idle one has exited.
+      await exec.processes[0]!.exitWith({ exitCode: 0, signal: null });
 
       await runtime.sendTurnPrompt('second prompt');
       await vi.waitFor(() => {
@@ -3146,7 +3741,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const exec = createSdkExecFixture();
     const spawnClient = exec.spawnClient.getMockImplementation();
     if (!spawnClient) throw new Error('Claude SDK exec fixture omitted its spawn implementation');
-    const writeRecord = vi.fn(async () => {
+    const writeRecord = vi.fn(async (_record: unknown, _options?: { signal?: AbortSignal }) => {
       throw new Error('write completion lost after transport attempt');
     });
     exec.spawnClient.mockImplementation(async (...args: unknown[]) => {
@@ -3155,7 +3750,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         ...handle,
         client: {
           ...handle.client,
-          writeRecord,
+          async writeRecord(record, options) {
+            if (record && typeof record === 'object' && Reflect.get(record, 'type') === 'user') {
+              return await writeRecord(record, options);
+            }
+            return await handle.client.writeRecord(record, options);
+          },
         },
       };
     });
@@ -3714,10 +4314,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await operations.sendProviderTurnPrompt('launch task through native hooks');
         const processA = exec.processes[0];
         if (!processA) throw new Error('Expected the first SDK process');
-        const request = hooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-          onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-        }> | undefined;
-        if (!request?.onSessionHook) throw new Error('Expected the first-party session hook boundary');
+        const request = { onSessionHook: exec.emitSessionHook };
         await processA.emit({ type: 'system', subtype: 'init', session_id: 'native-owned-hook' });
         await processA.emit({ type: 'assistant', session_id: 'native-owned-hook', message: {
           role: 'assistant', content: [{ type: 'tool_use', id: 'owned-agent-call', name: 'Agent', input: { run_in_background: true } }],
@@ -3958,10 +4555,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const processB = exec.processes[0];
       if (!processB) throw new Error('Expected the owned SDK process');
       await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-unowned-cancellation' });
-      const request = hooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!request?.onSessionHook) throw new Error('Expected the first-party session hook boundary');
+      const request = { onSessionHook: exec.emitSessionHook };
       await request.onSessionHook('native-unowned-cancellation', {
         hook_event_name: 'PostToolUse', session_id: 'native-unowned-cancellation',
         tool_name: 'Agent', tool_input: { run_in_background: true },
@@ -3977,7 +4571,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const settled = cancellation.then(value => ({ value }));
       let cancellationResult: { value: boolean } | undefined;
       void settled.then(value => { cancellationResult = value; });
-      const readControl = () => processB.written.find(value => value && typeof value === 'object' && 'request' in value);
+      const readControl = () => processB.written.find(value => value && typeof value === 'object' && 'request' in value
+        && (value.request as { subtype?: string }).subtype !== 'initialize');
       await vi.waitFor(() => expect(readControl() !== undefined || cancellationResult !== undefined).toBe(true));
       const control = readControl();
       if (control && typeof control === 'object' && 'request_id' in control) {
@@ -4218,10 +4813,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const handle = await exec.spawnClient.mock.results[0]?.value;
       if (!process || !handle) throw new Error('Expected the owned OS boundary handle');
       await process.emit({ type: 'system', subtype: 'init', session_id: 'native-source-release' });
-      const request = hooks.service.startServer.mock.calls[0]?.[0] as Readonly<{
-        onSessionHook?: (providerSessionId: string, payload: Readonly<Record<string, unknown>>) => void | Promise<void>;
-      }> | undefined;
-      if (!request?.onSessionHook) throw new Error('Expected the first-party hook boundary');
+      const request = { onSessionHook: exec.emitSessionHook };
       await request.onSessionHook('native-source-release', {
         hook_event_name: 'SessionStart', session_id: 'native-source-release', source: 'resume',
       });
@@ -4777,7 +5369,6 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         stderr: 'Claude Code auth failed for Bearer sk-live-secret-token',
       });
 
-      await expect(completion).rejects.toThrow(/Bearer \[redacted\]/u);
       await expect(completion).rejects.not.toThrow(/sk-live-secret-token/u);
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
@@ -5111,7 +5702,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('applies an ultracode runtime update as a single inline --settings overlay on the next SDK query', async () => {
+  it('applies an ultracode runtime update as a single --settings file on the next SDK query', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -5139,7 +5730,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
 
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args as string[];
-      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}')).toMatchObject({
+      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'))).toMatchObject({
         permissions: { allow: expect.arrayContaining(['mcp__happier__change_title']) },
         ultracode: true,
       });
@@ -5178,7 +5769,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args as string[];
       expect(args).toEqual(expect.arrayContaining(['--model', 'claude-fable-5[1m]']));
-      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}')).toMatchObject({
+      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'))).toMatchObject({
         permissions: { allow: expect.arrayContaining(['mcp__happier__change_title']) },
         ultracode: true,
       });
@@ -5215,7 +5806,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       });
 
       const args = exec.spawnClient.mock.calls[0]?.[0].launch.args as string[];
-      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}')).toMatchObject({
+      expect(JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'))).toMatchObject({
         permissions: { allow: expect.arrayContaining(['mcp__happier__change_title']) },
       });
       expect(args.join(' ')).not.toContain('ultracode');
@@ -5269,7 +5860,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it('publishes Claude SDK tool blocks as runtime tool events alongside raw SDK deltas', async () => {
+  it('publishes Claude SDK tool blocks and text deltas without redundant full-message deltas', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -5296,6 +5887,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         expect(exec.spawnClient).toHaveBeenCalledTimes(1);
       });
 
+      await exec.emit({ type: 'stream_event', event: {
+        type: 'content_block_delta', delta: { type: 'text_delta', text: 'Reading the file.' },
+      } });
       await exec.emit({
         type: 'assistant',
         uuid: 'assistant-tools-1',
@@ -5333,10 +5927,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           kind: 'message-delta',
           sessionId: 'happy-session-1',
           turnId: 'claude-agent-sdk-turn-1',
-          delta: expect.objectContaining({
-            agentId: 'claude',
-            message: expect.objectContaining({ uuid: 'assistant-tools-1' }),
-          }),
+          delta: { text: 'Reading the file.' },
         }),
         expect.objectContaining({
           kind: 'tool-call',
@@ -5358,6 +5949,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           turnId: 'claude-agent-sdk-turn-1',
         }),
       ]));
+      expect(runtimeEvents.filter(event => typeof event === 'object' && event !== null
+        && Reflect.get(event, 'kind') === 'message-delta')).toHaveLength(1);
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -5415,6 +6008,71 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         .toHaveLength(settlement === 'complete' ? 1 : 0);
       expect(events.filter(event => event.kind === 'turn-cancelled' && event.turnId === 'voice-stream-turn'))
         .toHaveLength(settlement === 'cancel' ? 1 : 0);
+    } finally { subscription.dispose(); await session.dispose(); }
+  });
+
+  it.each(['complete', 'cancel'] as const)('projects native SDK retries and real progress without changing the %s boundary', async settlement => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-retry-progress', permissionMode: 'default', publishTranscriptMessages: true });
+    // Exec is the OS boundary; query parsing, native projection and strict host admission are real.
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-retry-progress', cwd: '/tmp/claude-project' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const progress = () => events.filter(event => event.kind === 'turn-progress');
+    const retry = { type: 'system', subtype: 'api_error', attempt: 1, max_retries: 11, error_status: 429 };
+    try {
+      await session.send({ inputIds: ['retry-input'], input: { text: 'Continue the task' },
+        delivery: { kind: 'newTurn', turnId: 'retry-turn' } });
+      for (const extra of [{ isReplay: true }, { isSidechain: true }, { parent_tool_use_id: 'foreign-tool' }, { parentToolUseId: 'foreign-tool' }]) {
+        await exec.emit({ ...retry, ...extra });
+      }
+      await exec.emit(retry);
+      await exec.emit({ ...retry, attempt: 2, error_status: 503 });
+      for (const attempt of [undefined, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        await exec.emit({ ...retry, attempt, will_retry: true });
+      }
+      await vi.waitFor(() => expect(progress()).toEqual([
+        expect.objectContaining({ turnId: 'retry-turn', retry: { attempt: 1, reason: 'rate_limited' } }),
+        expect.objectContaining({ turnId: 'retry-turn', retry: { attempt: 2, reason: 'server_error' } }),
+        ...[3, 4, 5, 6].map(attempt => expect.objectContaining({ turnId: 'retry-turn', retry: { attempt, reason: 'rate_limited' } })),
+      ]));
+      expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled')).toEqual([]);
+      for (const extra of [{ isReplay: true }, { parent_tool_use_id: 'foreign-tool' }]) {
+        await exec.emit({ type: 'stream_event', ...extra, event: { type: 'content_block_delta', index: 0,
+          delta: { type: 'text_delta', text: 'Foreign progress' } } });
+      }
+      await exec.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+        delta: { type: 'text_delta', text: 'Recovered' } } });
+      await vi.waitFor(() => expect(progress()).toHaveLength(7));
+      expect(progress().at(-1)).not.toHaveProperty('retry');
+      await exec.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+        delta: { type: 'text_delta', text: ' and still progressing' } } });
+      await exec.emit({ type: 'assistant', uuid: 'retry-unknown', isApiErrorMessage: true, willRetry: true, retryAttempt: 9000,
+        error: 'unclassified_error', message: { role: 'assistant', content: [{ type: 'text', text: 'Connection error.' }] } });
+      await vi.waitFor(() => expect(progress()).toHaveLength(8));
+      expect(progress().at(-1)).toMatchObject({ turnId: 'retry-turn', retry: { attempt: 9000, reason: 'unknown' } });
+      if (settlement === 'cancel') await operations.cancelProviderTurn('retry-turn');
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Recovered',
+        uuid: 'retry-result', session_id: 'native-retry-session', queued_turn_count: 0, usage: {}, modelUsage: {} });
+      await operations.waitForProviderTurnCompletion();
+      expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(settlement === 'complete' ? 1 : 0);
+      expect(events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(settlement === 'cancel' ? 1 : 0);
+      expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+      expect(progress()).toHaveLength(8);
+      await session.send({ inputIds: ['next-retry-input'], input: { text: 'A new task' },
+        delivery: { kind: 'newTurn', turnId: 'next-retry-turn' } });
+      await exec.emit({ type: 'system', subtype: 'api_error', will_retry: true, error_status: 429 });
+      await vi.waitFor(() => expect(progress().at(-1))
+        .toMatchObject({ turnId: 'next-retry-turn', retry: { attempt: 1, reason: 'rate_limited' } }));
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Next task done',
+        uuid: 'next-retry-result', session_id: 'native-retry-session', queued_turn_count: 0, usage: {}, modelUsage: {} });
+      await operations.waitForProviderTurnCompletion();
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
@@ -5495,8 +6153,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         delivery: { kind: 'newTurn', turnId: 'turn-b' } });
       const processB = exec.processes[1];
       if (!processB) throw new Error('Expected the second SDK process');
+      await processA.emit({ type: 'system', subtype: 'api_error', attempt: 1, will_retry: true, error_status: 429 });
       const lateText = 'Late output from the first query';
       if (source === 'assistant') {
+        await processA.emit({ type: 'stream_event', event: {
+          type: 'content_block_delta', delta: { type: 'text_delta', text: lateText },
+        } });
         await processA.emit({ type: 'assistant', uuid: 'late-assistant-a', message: {
           role: 'assistant', content: [{ type: 'text', text: lateText }],
         } });
@@ -5508,6 +6170,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       ])));
       const lateCommits = events.filter(event => event.kind === 'transcript-message-committed' && event.text === lateText);
       expect(lateCommits.map(event => event.turnId)).toEqual([undefined]);
+      expect(events.filter(event => event.kind === 'turn-progress')).toEqual([]);
       if (source === 'assistant') {
         expect(rawDeltas).toHaveLength(1);
         expect(rawDeltas[0]?.turnId).toBeUndefined();

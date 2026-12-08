@@ -1,12 +1,13 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
-import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { listPendingPermissionRequests } from '@/utils/sessions/sessionUtils';
+import { formatPermissionRequestDisplaySummary } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import {
     resolveSessionPermissionAnswerPolicy,
@@ -23,13 +24,17 @@ import {
  * The plugin UI Host API and the Companion's needs-you block both read this one
  * projection and answer through `answerSessionPermission`, so "Allow" means the
  * same provider decision wherever it is pressed. The transcript footer keeps its
- * richer, footer-only grants and is not replaced by this list.
+ * richer choices (shared with the notch) and is not replaced by this list.
  */
 export type SessionPendingPermission = Readonly<{
     requestId: string;
     toolName: string;
     turnId?: string;
     source?: string;
+    nativeChoices?: NativePermissionChoicesV1;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
+    permissionOwnerLabel?: string;
+    canApprove: boolean;
     /** The canonical one-line summary of the ask ("Run yarn test:ui"). */
     summary: string;
     command?: string;
@@ -50,7 +55,8 @@ export function listSessionPendingPermissions(
     }).canApprovePermissions;
     const metadata = session.metadata as Readonly<{ flavor?: string | null }> | null | undefined;
     return permissionRequests.map((request): SessionPendingPermission => {
-        const policy = resolveSessionPermissionAnswerPolicy({
+        const hasNativeChoices = request.nativeChoices !== undefined;
+        const policy: SessionPermissionAnswerPolicy = hasNativeChoices ? { protocol: 'unavailable', usePermissionUpdates: false } : resolveSessionPermissionAnswerPolicy({
             permissionBehavior: resolveSessionPermissionBehavior({
                 agentId: resolveAgentIdForPermissionUi({
                     metadata: session.metadata,
@@ -68,13 +74,17 @@ export function listSessionPendingPermissions(
             toolName: request.tool,
             ...(request.turnId ? { turnId: request.turnId } : {}),
             ...(request.source ? { source: request.source } : {}),
-            summary: formatPermissionRequestSummary({ toolName: request.tool, toolInput: request.arguments }),
+            ...(hasNativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+            ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
+            ...(request.permissionOwnerLabel ? { permissionOwnerLabel: request.permissionOwnerLabel } : {}),
+            canApprove,
+            summary: formatPermissionRequestDisplaySummary({ toolName: request.tool, toolInput: request.arguments, mcpTool: request.mcpTool }),
             ...(command ? { command } : {}),
             ...(typeof request.createdAt === 'number' && request.createdAt >= 0
                 ? { createdAtMs: Math.trunc(request.createdAt) }
                 : {}),
             policy,
-            answers: canApprove
+            answers: canApprove && !hasNativeChoices
                 ? resolveSessionPermissionAnswers({ toolName: request.tool, protocol: policy.protocol, source: request.source })
                 : [],
         });

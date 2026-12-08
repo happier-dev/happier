@@ -7,7 +7,6 @@ import {
     captureMemorySearchSessionReadAuthority,
     authorizeMemorySearchResult,
     readMemorySearchSessionHydrationConcurrencyLimit,
-    readMemorySearchSessionForServerScope,
 } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
 import { normalizeMemorySearchSessionId } from '@/sync/domains/memory/applyMemorySearchSessionEligibility';
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
@@ -268,7 +267,6 @@ export function useSessionListMemorySearchAugmentationForContext(
                 accountId: accountBinding.accountId,
                 authority,
                 accountLifetime: accountBinding,
-                readSessionForServerScope: readMemorySearchSessionForServerScope,
                 concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(),
                 signal,
             });

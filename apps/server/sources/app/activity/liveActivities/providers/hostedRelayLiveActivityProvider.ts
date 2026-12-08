@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type { LiveActivityApnsDeliveryClassification } from '@happier-dev/protocol/activity/live/apnsDelivery';
 import type { LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { AccountLiveActivityTarget, Prisma } from "@prisma/client";
@@ -36,10 +34,6 @@ type HostedRelayResponseBody = Readonly<{
     duplicate?: boolean;
     code?: string;
 }>;
-
-function payloadHash(value: unknown): string {
-    return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
 
 function hostedRelayUrl(baseUrl: string): string {
     return new URL("/v1/live-activity-hosted-relay", baseUrl).toString();
@@ -157,10 +151,6 @@ export async function sendHostedRelayLiveActivityUpdate(
         activityKitUpdateToken,
         update: params.request,
     };
-    const hash = payloadHash({
-        ...relayRequest,
-        activityKitUpdateToken: payloadHash(activityKitUpdateToken),
-    });
     const fetchImpl = params.fetchImpl ?? globalThis.fetch;
     const headers: Record<string, string> = {
         "content-type": "application/json",

@@ -10,6 +10,7 @@ import type {
     VirtualizedListProps,
     VirtualizedListRenderItem,
 } from './virtualizedListTypes';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * Props shared verbatim by every backend. Names come from the FlatList family,
@@ -19,6 +20,8 @@ export type NormalizedSharedListProps<T> = Readonly<{
     data: readonly T[];
     renderItem: VirtualizedListRenderItem<T>;
     keyExtractor: (item: T, index: number) => string;
+    retainedItemKeys?: readonly string[];
+    itemsRole?: VirtualizedListProps<T>['itemsRole'];
     testID?: string;
     nativeID?: string;
     style?: StyleProp<ViewStyle>;
@@ -30,6 +33,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
     keyboardShouldPersistTaps?: VirtualizedListProps<T>['keyboardShouldPersistTaps'];
     keyboardDismissMode?: VirtualizedListProps<T>['keyboardDismissMode'];
     horizontal?: boolean;
+    nestedScrollEnabled?: boolean;
     showsVerticalScrollIndicator?: boolean;
     showsHorizontalScrollIndicator?: boolean;
     scrollEventThrottle?: number;
@@ -47,6 +51,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
     onEndReached?: VirtualizedListProps<T>['onEndReached'];
     onEndReachedThreshold?: number;
     initialScrollIndex?: number;
+    initialScrollOffset?: number;
     initialNumToRender?: number;
     maxToRenderPerBatch?: number;
     disableVirtualization?: boolean;
@@ -70,6 +75,7 @@ export type NormalizedVirtualizationProps<T> = Readonly<{
     estimatedItemSize?: number;
     getItemType?: (item: T, index: number) => string | number | undefined;
     getFixedItemSize?: VirtualizedListProps<T>['getFixedItemSize'];
+    getEstimatedItemSize?: VirtualizedListProps<T>['getEstimatedItemSize'];
     drawDistance?: number;
     recycleItems?: boolean;
     onStartReached?: (info?: { distanceFromStart: number }) => void;
@@ -94,6 +100,8 @@ export function normalizeVirtualizedListProps<T>(
             data: props.data ?? [],
             renderItem: props.renderItem,
             keyExtractor: props.keyExtractor,
+            retainedItemKeys: props.retainedItemKeys,
+            itemsRole: props.itemsRole,
             testID: props.testID,
             nativeID: props.nativeID,
             style: props.style,
@@ -102,9 +110,10 @@ export function normalizeVirtualizedListProps<T>(
             ListFooterComponent: props.ListFooterComponent,
             ListEmptyComponent: props.ListEmptyComponent,
             ItemSeparatorComponent: props.ItemSeparatorComponent,
-            keyboardShouldPersistTaps: props.keyboardShouldPersistTaps,
+            keyboardShouldPersistTaps: props.keyboardShouldPersistTaps ?? 'handled',
             keyboardDismissMode: props.keyboardDismissMode,
             horizontal: props.horizontal,
+            nestedScrollEnabled: props.nestedScrollEnabled,
             showsVerticalScrollIndicator: props.showsVerticalScrollIndicator,
             showsHorizontalScrollIndicator: props.showsHorizontalScrollIndicator,
             scrollEventThrottle: props.scrollEventThrottle,
@@ -122,6 +131,7 @@ export function normalizeVirtualizedListProps<T>(
             onEndReached: props.onEndReached,
             onEndReachedThreshold: props.onEndReachedThreshold,
             initialScrollIndex: props.initialScrollIndex,
+            initialScrollOffset: props.initialScrollOffset,
             initialNumToRender: props.initialNumToRender,
             maxToRenderPerBatch: props.maxToRenderPerBatch,
             disableVirtualization: props.disableVirtualization,
@@ -136,9 +146,12 @@ export function normalizeVirtualizedListProps<T>(
             extraData: props.extraData,
         },
         virtualization: {
-            estimatedItemSize: props.estimatedItemSize,
+            // Where a backend places a cell it has not measured yet. Legend's own default (100) left arriving
+            // rows in tall empty slots until they measured; a list that knows its rows passes their size.
+            estimatedItemSize: props.estimatedItemSize ?? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight,
             getItemType: props.getItemType,
             getFixedItemSize: props.getFixedItemSize,
+            getEstimatedItemSize: props.getEstimatedItemSize,
             drawDistance: props.drawDistance,
             recycleItems: props.recycleItems,
             onStartReached: props.onStartReached,

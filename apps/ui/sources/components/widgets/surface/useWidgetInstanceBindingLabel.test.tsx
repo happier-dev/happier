@@ -6,11 +6,34 @@ import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { isWidgetFollowingSurfaceSlot, useWidgetInstanceBindingLabel } from './useWidgetInstanceBindingLabel';
 import { useWidgetBindingValueLabels } from './useWidgetBindingValueLabels';
-import { describeWidgetGroupContext, readWidgetGroupFollowedValue, widgetGroupSurfaceContext } from '../group/widgetGroupInputs';
+import { readWidgetGroupHeaderBinding } from '../group/widgetGroupInputs';
+import { widgetGroupSurfaceContext } from './widgetSurfaceSetup';
+import { useWidgetGroupCardSource } from '../group/widgetGroupFollowedInputs';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
 vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary() }));
 
 afterEach(() => standardCleanup());
+
+it('redacts private Session pin labels on sharing push without changing the binding and restores them', async () => {
+  const previous = storage.getState();
+  const session = createSessionFixture({ id: 'private-pin', serverId: 'home', metadata: { name: 'Secret invoices', path: '/private', host: 'host' } });
+  const bindings = { selected: { kind: 'value' as const, value: { serverId: 'home', sessionId: session.id } } };
+  storage.setState({ sessions: { [session.id]: session }, settings: { ...previous.settings,
+    sessionListHiddenTagIdsWhileRecording: { home: ['secret'] } }, sessionOrganizationTagAssignmentsBySessionKey: {
+      [buildSessionOrganizationSessionKey('home', session.id)]: { sessionId: session.id, tagIds: ['secret'] },
+    } });
+  const hook = await renderHook(() => useWidgetBindingValueLabels(bindings, { sessionInputPath: 'selected' }));
+  try {
+    expect(hook.getCurrent().selected).toBe('Secret invoices');
+    await act(async () => setScreenSharingPrivacyActive(true));
+    expect(hook.getCurrent().selected).toBeNull();
+    expect(bindings.selected.value.sessionId).toBe(session.id);
+    await act(async () => setScreenSharingPrivacyActive(false));
+    expect(hook.getCurrent().selected).toBe('Secret invoices');
+  } finally { await hook.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous, true); }
+});
 
 it('names machine pins from the exact Home inventory and updates their live display name', async () => {
   const previous = storage.getState();
@@ -46,14 +69,19 @@ it('names declared Session pins and group followers by their exact Home-qualifie
   const groupLabels = await renderHook(() => useWidgetBindingValueLabels(context, { inputs: { fields } }));
   const labels = groupLabels.getCurrent();
   expect(labels).toEqual({ session: 'Review invoices', checkout: 'happier' });
-  expect(describeWidgetGroupContext(context, labels)).toBe('Review invoices');
-  expect(readWidgetGroupFollowedValue({ bindings: { session: { kind: 'context', slot: 'session' } } }, context, labels)).toBe('Review invoices');
-  expect(widgetGroupSurfaceContext({}, context, labels).slots?.checkout?.value?.label).toBe('happier');
+  const declarations = fields.map(field => ({ field, slot: field.path, sessionTarget: field.path === 'session' }));
+  const readings = { fields: declarations, labels, byChild: new Map([['child', [declarations[0]!]]]) };
+  expect(readWidgetGroupHeaderBinding(context, readings)?.value).toBe('Review invoices');
+  const follower = await renderHook(() => useWidgetGroupCardSource({
+    v: 1, id: 'child', definition: { kind: 'builtin', id: 'fixture' }, bindings: { session: { kind: 'context', slot: 'session' } },
+  }, native, {}, { kind: 'home' }, context, readings));
+  expect(follower.getCurrent()?.value).toBe('Review invoices');
+  expect(widgetGroupSurfaceContext({}, context, readings).slots?.checkout?.value?.label).toBe('happier');
   await act(async () => storage.setState({ sessions: { ...storage.getState().sessions, B: { ...session, serverId: 'other', metadata: { ...session.metadata!, name: 'Other Home' } } } }));
   await hook.rerender();
   expect(hook.getCurrent()).toBeNull();
   await groupLabels.rerender();
-  expect(describeWidgetGroupContext(context, groupLabels.getCurrent())).toBe('happier');
+  expect(readWidgetGroupHeaderBinding(context, { ...readings, labels: groupLabels.getCurrent() })?.value).toBe('happier');
 });
 
 it('retains an installed descriptor explicit Session target even without field hints', async () => {

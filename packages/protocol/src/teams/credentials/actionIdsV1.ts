@@ -1,3 +1,15 @@
+export const TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 = 'teams.credentials.create';
+export const TEAM_CREDENTIAL_GET_ACTION_ID_V1 = 'teams.credentials.get';
+export const TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 = 'teams.credentials.entitled.list';
+export const TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 = 'teams.credentials.update';
+export const TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 = 'teams.credentials.usage.query';
+export const TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 = 'teams.credentials.externalKeys.create';
+
+export function isTeamCredentialRetainedLabelActionIdV1(actionId: string):
+  actionId is typeof TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 | typeof TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 {
+  return actionId === TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 || actionId === TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1;
+}
+
 /** Reachable Team credential-resource intents. Additional plan vocabulary is
  * intentionally not registered until its domain producer and result contract
  * exist. */
@@ -6,10 +18,10 @@ export const TEAM_CREDENTIAL_HOME_ACTION_IDS_V1 = [
   'teams.credentials.sources.list',
   'teams.credentials.requestPolicySupport.get',
   'teams.credentials.sourceResources.list',
-  'teams.credentials.get',
-  'teams.credentials.entitled.list',
-  'teams.credentials.create',
-  'teams.credentials.update',
+  TEAM_CREDENTIAL_GET_ACTION_ID_V1,
+  TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1,
+  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
   'teams.credentials.audience.set',
   'teams.credentials.delete',
   'teams.credentials.test',
@@ -18,8 +30,8 @@ export const TEAM_CREDENTIAL_HOME_ACTION_IDS_V1 = [
   'teams.credentials.limits.list',
   'teams.credentials.limits.upsert',
   'teams.credentials.limits.delete',
-  'teams.credentials.usage.query',
-  'teams.credentials.externalKeys.create',
+  TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1,
+  TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
   'teams.credentials.externalKeys.authorize',
   'teams.credentials.externalKeys.list',
   'teams.credentials.externalKeys.revoke',
@@ -35,3 +47,39 @@ export const TEAM_CREDENTIAL_ACTION_IDS_V1 = [
   ...TEAM_CREDENTIAL_HOST_ACTION_IDS_V1,
 ] as const;
 export type TeamCredentialActionIdV1 = typeof TEAM_CREDENTIAL_ACTION_IDS_V1[number];
+
+const TEAM_CREDENTIAL_DEFERRED_APPROVAL_ACTION_IDS_V1: ReadonlySet<TeamCredentialHomeActionIdV1> = new Set([
+  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
+  'teams.credentials.audience.set',
+  'teams.credentials.delete',
+  'teams.credentials.limits.upsert',
+  'teams.credentials.limits.delete',
+  'teams.credentials.externalKeys.revoke',
+  'teams.credentials.externalKeys.revokeAll',
+]);
+
+const TEAM_CREDENTIAL_DIRECT_CONFIRMATION_ACTION_IDS_V1: ReadonlySet<TeamCredentialHomeActionIdV1> = new Set([
+  'teams.credentials.limits.upsert',
+  'teams.credentials.limits.delete',
+  'teams.credentials.test',
+  'teams.credentials.externalKeys.authorize',
+]);
+
+const TEAM_CREDENTIAL_NATIVE_DISCLOSURE_ACTION_IDS_V1: ReadonlySet<TeamCredentialHomeActionIdV1> = new Set([
+  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
+  'teams.credentials.audience.set',
+]);
+
+export function isTeamCredentialDeferredApprovalActionIdV1(id: TeamCredentialHomeActionIdV1): boolean {
+  return TEAM_CREDENTIAL_DEFERRED_APPROVAL_ACTION_IDS_V1.has(id);
+}
+
+export function isTeamCredentialDirectConfirmationActionIdV1(id: TeamCredentialHomeActionIdV1): boolean {
+  return TEAM_CREDENTIAL_DIRECT_CONFIRMATION_ACTION_IDS_V1.has(id);
+}
+
+export function isTeamCredentialNativeDisclosureActionIdV1(id: TeamCredentialHomeActionIdV1): boolean {
+  return TEAM_CREDENTIAL_NATIVE_DISCLOSURE_ACTION_IDS_V1.has(id);
+}

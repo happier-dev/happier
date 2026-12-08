@@ -14,9 +14,6 @@ import {
 
 import type { RecordedHttpProxyRequest } from './httpRequestRecordingProxy';
 
-const EXTERNAL_SESSION_OPERATION_TERMINAL_RECEIPT_RETENTION_MS =
-  24 * 60 * 60 * 1_000;
-
 function parseJson(value: string): unknown {
   try {
     return JSON.parse(value) as unknown;
@@ -50,9 +47,9 @@ export function readExternalSessionOperationTerminalReceipt(
     'idempotencyIntentDigest',
     'authorIntent',
     'terminalAtMs',
-    'expiresAtMs',
   ]);
   const persistedKeys = Object.keys(value).sort();
+  const digest = value.idempotencyIntentDigest;
   if (
     value.v !== 1
     || value.recordKind !== 'terminal_receipt'
@@ -61,18 +58,12 @@ export function readExternalSessionOperationTerminalReceipt(
     || value.durableIdempotencyKey.length < 1
     || value.durableIdempotencyKey.length > 256
     || value.durableIdempotencyKey !== value.durableIdempotencyKey.trim()
-    || typeof value.idempotencyIntentDigest !== 'string'
-    || !/^[a-f0-9]{64}$/u.test(value.idempotencyIntentDigest)
+    || (digest === undefined
+      ? value.authorIntent === undefined
+      : typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest))
     || typeof value.terminalAtMs !== 'number'
     || !Number.isSafeInteger(value.terminalAtMs)
     || value.terminalAtMs < 0
-    || typeof value.expiresAtMs !== 'number'
-    || !Number.isSafeInteger(value.expiresAtMs)
-    || value.expiresAtMs < 0
-    || value.terminalAtMs > Number.MAX_SAFE_INTEGER
-      - EXTERNAL_SESSION_OPERATION_TERMINAL_RECEIPT_RETENTION_MS
-    || value.expiresAtMs !== value.terminalAtMs
-      + EXTERNAL_SESSION_OPERATION_TERMINAL_RECEIPT_RETENTION_MS
   ) {
     invalidTerminalReceipt();
   }

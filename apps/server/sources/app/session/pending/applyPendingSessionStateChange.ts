@@ -1,9 +1,76 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import type { Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+
+type PostgresPendingSessionStateRow = Readonly<{
+    accountId: string;
+    seq: number | string;
+    currentStorageState: string;
+    acceptedThroughServerSeq: number | string | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | string | null;
+    beforePendingCount: number | string;
+    beforePendingBlockedCount: number | string;
+    pendingPermissionRequestCount: number | string;
+    pendingUserActionRequestCount: number | string;
+    active: boolean;
+    archivedAt: Date | string | null;
+    pendingCount: number | string;
+    pendingBlockedCount: number | string;
+    pendingVersion: number | string;
+}>;
+
+const POSTGRES_APPLY_PENDING_STATE_SQL = `UPDATE "public"."Session" AS s
+SET
+    "pendingVersion" = s."pendingVersion" + 1,
+    "pendingCount" = GREATEST(0, s."pendingCount" + $2::integer),
+    "pendingBlockedCount" = GREATEST(0, s."pendingBlockedCount" + $3::integer),
+    "meaningfulActivityAt" = COALESCE(CAST($4 AS timestamp), s."meaningfulActivityAt"),
+    "updatedAt" = CAST($5 AS timestamp)
+FROM (
+    SELECT
+        "id",
+        "accountId",
+        "seq",
+        "currentStorageState",
+        "acceptedThroughServerSeq",
+        "materializationPublicationId",
+        "materializedThroughSourceAt",
+        "publishedThroughServerSeq",
+        "pendingCount",
+        "pendingBlockedCount",
+        "pendingPermissionRequestCount",
+        "pendingUserActionRequestCount",
+        "active",
+        "archivedAt"
+    FROM "public"."Session"
+    WHERE "id" = $1
+) AS prev
+WHERE s."id" = prev."id"
+RETURNING
+    prev."accountId",
+    prev."seq",
+    prev."currentStorageState",
+    prev."acceptedThroughServerSeq",
+    prev."materializationPublicationId",
+    prev."materializedThroughSourceAt",
+    prev."publishedThroughServerSeq",
+    prev."pendingCount" AS "beforePendingCount",
+    prev."pendingBlockedCount" AS "beforePendingBlockedCount",
+    prev."pendingPermissionRequestCount",
+    prev."pendingUserActionRequestCount",
+    prev."active",
+    prev."archivedAt",
+    s."pendingCount",
+    s."pendingBlockedCount",
+    s."pendingVersion"`;
 
 export async function applyPendingSessionStateChange(params: {
     tx: Tx;
@@ -21,17 +88,93 @@ export async function applyPendingSessionStateChange(params: {
     meaningfulActivityAt?: Date;
 }> {
     const { tx, sessionId, meaningfulActivityAt } = params;
-    await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+    // Queue state bookkeeping adds no audience of its own: reuse an enclosing
+    // transaction's held Session scope (e.g. `inPendingQueuePositionTx`) without
+    // repeating the multi-table audience census.
+    await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { reuseHeldAudience: true });
     const pendingCountDelta = typeof params.pendingCountDelta === "number" && Number.isInteger(params.pendingCountDelta)
         ? params.pendingCountDelta
         : 0;
     const pendingBlockedCountDelta = typeof params.pendingBlockedCountDelta === "number" && Number.isInteger(params.pendingBlockedCountDelta)
         ? params.pendingBlockedCountDelta
         : 0;
+    const hasMeaningfulActivityAt = meaningfulActivityAt instanceof Date && Number.isFinite(meaningfulActivityAt.getTime());
+
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function"
+    ) {
+        const rows = await tx.$queryRawUnsafe<PostgresPendingSessionStateRow[]>(
+            POSTGRES_APPLY_PENDING_STATE_SQL,
+            sessionId,
+            pendingCountDelta,
+            pendingBlockedCountDelta,
+            hasMeaningfulActivityAt ? meaningfulActivityAt.toISOString() : null,
+            new Date().toISOString(),
+        );
+        const row = Array.isArray(rows) ? rows[0] : undefined;
+        if (row && typeof row.accountId === "string" && row.pendingVersion !== undefined) {
+            const before = {
+                accountId: row.accountId,
+                seq: Number(row.seq),
+                currentStorageState: row.currentStorageState,
+                acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+                materializationPublicationId: row.materializationPublicationId,
+                materializedThroughSourceAt: row.materializedThroughSourceAt === null
+                    ? null
+                    : typeof row.materializedThroughSourceAt === "bigint"
+                        ? row.materializedThroughSourceAt
+                        : BigInt(row.materializedThroughSourceAt),
+                publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+                pendingCount: Number(row.beforePendingCount),
+                pendingBlockedCount: Number(row.beforePendingBlockedCount),
+                pendingPermissionRequestCount: Number(row.pendingPermissionRequestCount),
+                pendingUserActionRequestCount: Number(row.pendingUserActionRequestCount),
+                active: row.active,
+                archivedAt: row.archivedAt === null
+                    ? null
+                    : row.archivedAt instanceof Date
+                        ? row.archivedAt
+                        : new Date(row.archivedAt),
+            };
+            const session = {
+                pendingCount: Number(row.pendingCount),
+                pendingBlockedCount: Number(row.pendingBlockedCount),
+                pendingVersion: Number(row.pendingVersion),
+            };
+            const recipientCursors = await markPendingStateChangedRecipients({
+                tx,
+                sessionId,
+                pendingVersion: session.pendingVersion,
+                pendingCount: session.pendingCount,
+                pendingBlockedCount: session.pendingBlockedCount,
+                meaningfulActivityAt,
+                activationTarget: params.activationTarget,
+            });
+            return {
+                pendingCount: session.pendingCount,
+                pendingBlockedCount: session.pendingBlockedCount,
+                pendingVersion: session.pendingVersion,
+                recipientCursors,
+                badgeAttentionChanged: didSessionActivityBadgeSignalChange(before, {
+                    ...before,
+                    pendingCount: session.pendingCount,
+                    pendingBlockedCount: session.pendingBlockedCount,
+                }),
+                ...(hasMeaningfulActivityAt ? { meaningfulActivityAt } : {}),
+            };
+        }
+    }
+
+    // SQLite keeps owner status stable across the write; row-locking providers
+    // keep the existing post-update Account status read in the audience census.
+    const reuseAudienceSession = !sessionAccountCursorLocksHoldSessionRows();
     const before = await tx.session.findUniqueOrThrow({
         where: { id: sessionId },
-        select: {
+        select: withSessionContentSelect({
+            id: reuseAudienceSession,
             ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+            account: reuseAudienceSession ? { select: { status: true } } : false,
             pendingCount: true,
             pendingBlockedCount: true,
             pendingVersion: true,
@@ -39,34 +182,34 @@ export async function applyPendingSessionStateChange(params: {
             pendingUserActionRequestCount: true,
             active: true,
             archivedAt: true,
-        },
-    });
+        }),
+    }).then(decodeSessionStoredContent);
     const baseData: {
         pendingVersion: { increment: 1 };
         meaningfulActivityAt?: Date;
     } = {
         pendingVersion: { increment: 1 },
     };
-    if (meaningfulActivityAt instanceof Date && Number.isFinite(meaningfulActivityAt.getTime())) {
+    if (hasMeaningfulActivityAt) {
         baseData.meaningfulActivityAt = meaningfulActivityAt;
     }
 
-    const session = await applyPendingCounterUpdate({
-        tx,
-        sessionId,
-        pendingCountDelta,
-        pendingBlockedCountDelta,
-        data: baseData,
-        initialState: {
-            pendingCount: before.pendingCount,
-            pendingBlockedCount: before.pendingBlockedCount,
-            pendingVersion: before.pendingVersion,
+    // The Session resource lock above (SQLite: the single writer) holds this row
+    // from the read through the write, so the counters are written from `before`.
+    const session = await tx.session.update({
+        where: { id: sessionId },
+        data: {
+            ...baseData,
+            pendingCount: Math.max(0, before.pendingCount + pendingCountDelta),
+            pendingBlockedCount: Math.max(0, before.pendingBlockedCount + pendingBlockedCountDelta),
         },
+        select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
     });
 
     const recipientCursors = await markPendingStateChangedRecipients({
         tx,
         sessionId,
+        ...(reuseAudienceSession ? { session: before } : {}),
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
@@ -84,78 +227,6 @@ export async function applyPendingSessionStateChange(params: {
             pendingCount: session.pendingCount,
             pendingBlockedCount: session.pendingBlockedCount,
         }),
-        ...(meaningfulActivityAt instanceof Date && Number.isFinite(meaningfulActivityAt.getTime())
-            ? { meaningfulActivityAt }
-            : {}),
+        ...(hasMeaningfulActivityAt ? { meaningfulActivityAt } : {}),
     };
-}
-
-type PendingCounterState = {
-    pendingCount: number;
-    pendingBlockedCount: number;
-    pendingVersion: number;
-};
-
-async function applyPendingCounterUpdate(params: {
-    tx: Tx;
-    sessionId: string;
-    pendingCountDelta: number;
-    pendingBlockedCountDelta: number;
-    data: {
-        pendingVersion: { increment: 1 };
-        meaningfulActivityAt?: Date;
-    };
-    initialState: PendingCounterState;
-}): Promise<PendingCounterState> {
-    let current = params.initialState;
-    let pendingCountDelta = params.pendingCountDelta;
-    let pendingBlockedCountDelta = params.pendingBlockedCountDelta;
-
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-        const nextPendingCount = Math.max(0, current.pendingCount + pendingCountDelta);
-        const nextPendingBlockedCount = Math.max(0, current.pendingBlockedCount + pendingBlockedCountDelta);
-        const updated = await params.tx.session.updateMany({
-            where: {
-                id: params.sessionId,
-                pendingCount: current.pendingCount,
-                pendingBlockedCount: current.pendingBlockedCount,
-                pendingVersion: current.pendingVersion,
-            },
-            data: {
-                ...params.data,
-                pendingCount: nextPendingCount,
-                pendingBlockedCount: nextPendingBlockedCount,
-            },
-        });
-
-        if (updated.count > 0) {
-            return params.tx.session.findUniqueOrThrow({
-                where: { id: params.sessionId },
-                select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
-            });
-        }
-
-        current = await params.tx.session.findUniqueOrThrow({
-            where: { id: params.sessionId },
-            select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
-        });
-        if (params.initialState.pendingCount <= 0 && params.pendingCountDelta < 0) {
-            pendingCountDelta = 0;
-        }
-        if (params.initialState.pendingBlockedCount <= 0 && params.pendingBlockedCountDelta < 0) {
-            pendingBlockedCountDelta = 0;
-        }
-    }
-
-    const nextPendingCount = Math.max(0, current.pendingCount + pendingCountDelta);
-    const nextPendingBlockedCount = Math.max(0, current.pendingBlockedCount + pendingBlockedCountDelta);
-    return params.tx.session.update({
-        where: { id: params.sessionId },
-        data: {
-            ...params.data,
-            pendingCount: nextPendingCount,
-            pendingBlockedCount: nextPendingBlockedCount,
-        },
-        select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
-    });
 }

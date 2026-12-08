@@ -6,10 +6,11 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import type { ParameterFreeRouteProjection } from '@/track/parameterFreeRouteProjection';
 import type { CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import type { PluginExecutionOriginContextualSelection } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
+import type { PluginExecutionOriginContextualSelection, PluginExecutionOriginUnavailableResult } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 import type { VoiceDictationActionResult, VoiceDictationOperation } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -22,13 +23,30 @@ import type {
     CurrentUiCommandDescriptorV1,
     CurrentUiContextSnapshotV1,
     PluginUiResolvedSemanticCommandV1,
+    PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
 export type CurrentUiNavigation = CurrentUiContextSnapshotV1['navigation'];
 
+/** Only an available page may lend a mounted control to current-context Actions. */
+export function canActivateCurrentUiContextMount(snapshot: CurrentUiContextSnapshotV1 | null): boolean {
+    return snapshot !== null && snapshot.navigation.area !== 'modal' && snapshot.navigation.area !== 'workspace'
+        && snapshot.detail !== CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1;
+}
+
 /** Trusted host-local state only; outward effects retain their ordinary Action owner. */
 export type CurrentUiContextHostCommand = Readonly<{
     kind: 'hostLocal';
+    /** Stable first-party command identity; never serialized with the opaque descriptor. */
+    key?: string;
+    /** The existing presenter's lifetime scope; private and never serialized. */
+    contextKey?: string;
+    /** Presentation demand stays with the mounted menu that owns these commands. */
+    setCommandPalettePresented?: (presented: boolean, modalId?: string | null) => void;
+    /** Reports definition retirement even while an overlay withholds its descriptor. */
+    isMounted?: () => boolean;
+    /** Host-private Settings alias of this exact mounted command, never serialized. */
+    setting?: Readonly<{ anchor: string; scope: ServerAccountScope }>;
     /** Host-private Settings cancellation target; the public snapshot keeps only the opaque command id. */
     voiceModelCancellation?: Readonly<{
         packId: string;
@@ -37,7 +55,7 @@ export type CurrentUiContextHostCommand = Readonly<{
         account: ServerAccountScopeLifetime;
         isCurrent(): boolean;
     }>;
-    invoke(input: Readonly<{ signal: AbortSignal }>): CurrentUiContextVoiceInvocationOutcome | Promise<CurrentUiContextVoiceInvocationOutcome>;
+    invoke(input: Readonly<{ signal: AbortSignal; input?: PluginUiJsonValueV1; context: ActionExecutorContext }>): CurrentUiContextVoiceInvocationOutcome | Promise<CurrentUiContextVoiceInvocationOutcome>;
 }>;
 
 /** A mounted outward effect is executed only by its typed human-decided Action. */
@@ -54,7 +72,7 @@ export type CurrentUiContextVoiceDictationCommand = Readonly<{
     kind: 'voiceDictation';
     operation: VoiceDictationOperation;
     account: ServerAccountScopeLifetime;
-    invoke(input: Readonly<{ signal: AbortSignal }>): Promise<VoiceDictationActionResult>;
+    invoke(input: Readonly<{ signal: AbortSignal; context: ActionExecutorContext }>): Promise<VoiceDictationActionResult>;
 }>;
 
 /** Parameterized contextual choices retain the mounted Administration owner. */
@@ -63,7 +81,7 @@ export type CurrentUiContextPluginExecutionOriginCommand = Readonly<{
     pluginId: string;
     account: ServerAccountScopeLifetime;
     target: Readonly<{ serverIdentityId: string; machineId: string }>;
-    read(): PluginExecutionOriginContextualSelection | Readonly<{ status: 'unavailable' }>;
+    read(): PluginExecutionOriginContextualSelection | PluginExecutionOriginUnavailableResult;
     apply(origin: PluginMachineExecutionOriginV1 | null): Readonly<{ status: 'applied' | 'unavailable' }>;
 }>;
 
@@ -84,18 +102,33 @@ type CurrentUiContextFrameworkPrivacy = Readonly<{
  * composer receives the projection below, never these executable command
  * payloads.
  */
+export type CurrentUiContextRecordRef = NonNullable<SideChatCurrentUiRouteV1['recordPin']>;
+
 export type CurrentUiContextMountedEnrichment = Readonly<{
+    onActionResult?: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
+    /** Exact durable record identity, host-private and scoped to the current Home. */
+    recordRef?: CurrentUiContextRecordRef;
+    sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands?: readonly Readonly<{
         title: string;
         description?: string;
         command: CurrentUiContextMountedCommand;
+        actionInputKeys?: readonly string[];
+        /** Foreground overlay membership is supplied by the Modal presentation owner, never serialized. */
+        foreground?: Readonly<{ modalId: string | null }>;
+        /** Supplied by the Details workspace boundary, never serialized. */
+        workspaceHosted?: true;
     }>[];
 }>;
 
-/** The safe, descriptor-only projection admitted into the current snapshot. */
+/** Host projection; the snapshot composer explicitly omits private selected identities. */
 export type CurrentUiContextMountProjection = Readonly<{
+    recordRef?: CurrentUiContextRecordRef;
+    sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];

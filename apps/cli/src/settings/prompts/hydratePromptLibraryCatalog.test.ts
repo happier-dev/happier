@@ -14,7 +14,7 @@ import { createCliPromptLibraryStore } from './promptLibraryStore';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import * as persistence from '@/persistence';
 import { refreshDemandedActivePromptLibraryCatalog } from './hydratePromptLibraryCatalog';
 
@@ -106,15 +106,14 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
         libraryServerIdentityId: 'a'.repeat(64) } })).toEqual([]);
   });
 
-  it('admits captured invocation Role reads before optional retained-source maintenance', async () => {
+  it('admits captured invocation Role reads without retained-source maintenance', async () => {
     const credentials = seedAccount('captured-role-read');
     const snapshot = getActiveAccountSettingsSnapshot()!;
     let current = true;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       snapshot: { ...snapshot, promptLibraryCatalog: { status: 'loading' } },
       serverHttpBaseUrl: 'https://captured-role.test', isCurrent: async () => current });
-    const source = createDeferred<void>();
-    const sourceIssued = createDeferred<void>();
+    const sourceReads: string[] = [];
     const rows = createDeferred<void>();
     let rowReads = 0;
     let rowRevision = 1;
@@ -123,10 +122,7 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path === '/v1/account/entity-rows/prompt-library') { rowReads++; await rows.promise; return { status: 200, data: listed(rowRevision) }; }
-      if (path === '/v2/account/settings') { sourceIssued.resolve(); await source.promise;
-        return { status: 200, data: { content: { t: 'plain', v: {} }, version: 7 } }; }
-      if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
-      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (path.startsWith('/v2/account/settings')) sourceReads.push(path);
       throw new Error(`Unexpected captured Role boundary: ${path}`);
     });
     let admitted = false;
@@ -137,11 +133,10 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       scopeKey: snapshot.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
     try {
       rows.resolve();
-      await sourceIssued.promise;
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(admitted).toBe(true);
       expect(await preparation).toMatchObject({ status: 'ready', overrides: { builder: { workspaceWrites: 'allow' } } });
       expect(await coding).toMatchObject({ status: 'ready' });
+      expect(admitted).toBe(true);
+      expect(sourceReads).toEqual([]);
       expect(rowReads).toBe(1);
       expect(await prepareActiveAccountRoleOverrides({ credentials, operationContext,
         scopeKey: snapshot.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() })).toMatchObject({ status: 'ready' });
@@ -155,7 +150,7 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       await expect(prepareActiveAccountRoleOverrides({ credentials, operationContext,
         scopeKey: snapshot.scopeKey!, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() }))
         .resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
-    } finally { rows.resolve(); source.resolve(); await Promise.allSettled([preparation, coding]); }
+    } finally { rows.resolve(); await Promise.allSettled([preparation, coding]); }
   });
   it('sends current private-resource proofs only for a token-bearing registry row',async()=>{
     const base='https://registry-proof-home.example.invalid';
@@ -166,10 +161,9 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     vi.spyOn(axios,'get').mockImplementation(async url=>{
       const path=new URL(String(url)).pathname;
       if(path==='/v1/account/encryption/currentness')return {status:200,data:{mode:'plain',version:1,settingsVersion:7,signingKeyFingerprint:null,contentKeyFingerprint:null,updatedAt:1}};
-      expect(String(url)).toBe(base+'/v1/account/saved-secrets/resources/materials');
-      return {status:200,data:{resources:[{resourceId:'proof-secret',encryptionMode:'plain',recipientEnvelope:null,
-        entry:{ref,source:'shared_resource',relationship:'owner',name:'Proof',kind:'token',revision:7,materialStatus:'ready',capabilities:{use:true,rename:true,rotate:true,manageAccess:true,delete:true}},
-        storedContent:sealSavedSecretResourceStoredContentV1({resourceId:'proof-secret',mode:'plain',content:{v:1,name:'Proof',kind:'token',value:'private-proof-value'}})}]}};
+      expect(String(url)).toBe(base+'/v1/account/saved-secrets/resources');
+      return {status:200,data:SharedSavedSecretListOutputV1Schema.parse({resources:[{
+        ref,source:'shared_resource',relationship:'owner',name:'Proof',kind:'token',revision:7,materialStatus:'ready',capabilities:{use:true,rename:true,rotate:true,manageAccess:true,delete:true}}]})};
     });
     vi.spyOn(axios,'post').mockImplementation(async(url,body)=>{
       expect(String(url)).toBe(base+'/v1/account/entity-rows/prompt-library/registry-sources');
@@ -180,7 +174,6 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     const store=createCliPromptLibraryStore({credentials,operationContext});
     await store.writeRecord({expectedRevision:1,record:{key:'registry-sources',value:{v:2,disabledSourceIds:[],sources:[{id:'proof-source',title:'Proof',format:'git',kinds:['skill'],url:'https://github.com/a/b',enabled:true,addedAt:0,token:{secretRef:ref}}]}}});
     expect(sent[0]).toMatchObject({referencedSavedSecretIds:[ref],savedSecretRevisions:[{resourceId:'proof-secret',expectedRevision:7}]});
-    expect(JSON.stringify(sent)).not.toContain('private-proof-value');
     await store.writeRecord({expectedRevision:2,record:{key:'registry-sources',value:{v:2,disabledSourceIds:[],sources:[]}}});
     expect(sent[1]).not.toHaveProperty('referencedSavedSecretIds');expect(sent[1]).not.toHaveProperty('savedSecretRevisions');
   });
@@ -237,19 +230,19 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(7);
     } finally { source.resolve(); await recovery; await maintenance; }
   });
-  it.each([false, true])('makes observed Role overrides available without awaiting source/history maintenance (equal-row refresh=%s)', async equalRowRefresh => {
+  it.each([false, true])('reads Role overrides without history maintenance (equal-row refresh=%s)', async equalRowRefresh => {
     const credentials = seedAccount('prompt-admission-maintenance');
     // Retain the Account lifetime, but demand its previously unobserved catalog.
     const incumbent = getActiveAccountSettingsSnapshot()!;
     setActiveAccountSettingsSnapshot({ ...incumbent, settingsVersion: 8, promptLibraryCatalog: { status: 'loading' } });
     const source = createDeferred<void>();
-    const sourceIssued = createDeferred<void>();
+    let sourceReads = 0;
     vi.spyOn(axios, 'get').mockImplementation(async input => {
       const path = new URL(String(input)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 8, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: listed(1) };
-      if (path === '/v2/account/settings') { sourceIssued.resolve(); await source.promise;
+      if (path === '/v2/account/settings') { sourceReads += 1; await source.promise;
         return { status: 200, data: { content: { t: 'plain', v: {} }, version: 8 } }; }
       if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
@@ -267,9 +260,9 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     const preparation = prepareActiveAccountRoleOverrides({ credentials, scopeKey: incumbent.scopeKey!,
       lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
     try {
-      await sourceIssued.promise;
-      expect(readPublishedRole()).toMatchObject({ status: 'ready', revision: 1 });
       expect(await preparation).toMatchObject({ status: 'ready', overrides: { builder: { workspaceWrites: 'allow' } } });
+      if (!equalRowRefresh) expect(sourceReads).toBe(0);
+      expect(readPublishedRole()).toMatchObject({ status: 'ready', revision: 1 });
       if (equalRowRefresh) expect(notification).not.toHaveBeenCalled();
     } finally { unsubscribe(); source.resolve(); await preparation; await maintenance; await refreshActivePromptLibraryCatalog({ credentials }); }
   });

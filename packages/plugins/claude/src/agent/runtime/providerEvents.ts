@@ -44,7 +44,10 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('context-compaction'),
     compactionId: z.string().check(z.trim(), z.minLength(1)),
     phase: z.literal('completed'),
-    trigger: z.enum(['manual', 'automatic', 'unknown']),
+    trigger: z.enum(['manual', 'automatic', 'idle', 'unknown']),
+    tokenCountBefore: z.optional(z.number().check(z.int(), z.nonnegative())),
+    tokenCountAfter: z.optional(z.number().check(z.int(), z.nonnegative())),
+    tokenCountSource: z.optional(z.literal('providerReported')),
     turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
   z.extend(ProviderTurnEventBaseSchema, {
@@ -53,6 +56,10 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
   }),
   z.extend(ProviderTurnEventBaseSchema, {
     kind: z.literal('turn-progress'),
+    retry: z.optional(z.strictObject({
+      attempt: z.number().check(z.int(), z.positive()),
+      reason: z.enum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
+    })),
   }),
   z.extend(ProviderTurnEventBaseSchema, {
     kind: z.literal('turn-agent-id-observed'),
@@ -129,11 +136,6 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
      * machine and never writes it to a server record.
      */
     nativeSessionLogPath: z.optional(z.string().check(z.maxLength(4_096), z.trim(), z.minLength(1))),
-  }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('session-ended'),
-    agentSessionId: z.optional(providerIdentity()),
-    reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
   z.extend(ProviderEventBaseSchema, {
     kind: z.literal('backend-error'),

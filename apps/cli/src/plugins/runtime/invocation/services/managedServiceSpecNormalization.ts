@@ -1,3 +1,4 @@
+import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { ManagedServiceLocalIdSchema, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { normalizeProviderPublicHeaders } from '@happier-dev/protocol/providers/credential-headers';
@@ -14,22 +15,18 @@ export const MANAGED_SERVICE_NUMERIC_CONTRACT = Object.freeze({
     healthTimeoutMs: Object.freeze({
         defaultValue: 5_000,
         minimum: 1,
-        maximum: 60_000,
     }),
     healthIntervalMs: Object.freeze({
         defaultValue: 5_000,
-        minimum: 250,
-        maximum: 300_000,
+        minimum: 1,
     }),
     consecutiveFailures: Object.freeze({
         defaultValue: 2,
         minimum: 1,
-        maximum: 20,
     }),
     durableLogKeepCount: Object.freeze({
         defaultValue: 50,
         minimum: 1,
-        maximum: 50,
     }),
 });
 
@@ -103,12 +100,11 @@ function specInvalid(message: string): never {
     });
 }
 
-function validatedBoundedInteger(
+function validatedPositiveInteger(
     value: number | undefined,
     fallback: number,
     bounds: Readonly<{
         minimum: number;
-        maximum: number;
     }>,
     label: string,
 ): number {
@@ -116,11 +112,8 @@ function validatedBoundedInteger(
     if (
         !Number.isSafeInteger(resolved)
         || resolved < bounds.minimum
-        || resolved > bounds.maximum
     ) {
-        return specInvalid(
-            `${label} must be an integer between ${bounds.minimum} and ${bounds.maximum}`,
-        );
+        return specInvalid(`${label} must be a positive safe integer`);
     }
     return resolved;
 }
@@ -247,7 +240,7 @@ export function normalizeManagedServiceSpec(
         }
     }
     if (spec.mode.kind === 'spawn' && spec.mode.endpoint.kind === 'none' && spec.healthCheck?.kind === 'http') {
-        throw new PluginError({ code: 'plugin_managed_service_unavailable', message: 'URL-less service has no HTTP health capability' });
+        throw managedServiceUnavailable('http_health_requires_endpoint', 'URL-less service has no HTTP health capability', { serviceId: spec.id });
     }
     if (spec.mode.kind === 'attach' && spec.durableLog !== undefined) {
         return specInvalid(
@@ -259,13 +252,13 @@ export function normalizeManagedServiceSpec(
         'Managed-service startup timeout',
     );
     const healthPolicy = Object.freeze({
-        intervalMs: validatedBoundedInteger(
+        intervalMs: validatedPositiveInteger(
             spec.healthPolicy?.intervalMs,
             MANAGED_SERVICE_NUMERIC_CONTRACT.healthIntervalMs.defaultValue,
             MANAGED_SERVICE_NUMERIC_CONTRACT.healthIntervalMs,
             'Managed-service health interval',
         ),
-        consecutiveFailures: validatedBoundedInteger(
+        consecutiveFailures: validatedPositiveInteger(
             spec.healthPolicy?.consecutiveFailures,
             MANAGED_SERVICE_NUMERIC_CONTRACT.consecutiveFailures.defaultValue,
             MANAGED_SERVICE_NUMERIC_CONTRACT.consecutiveFailures,
@@ -293,7 +286,7 @@ export function normalizeManagedServiceSpec(
                     ),
                 }
                 : {}),
-            timeoutMs: validatedBoundedInteger(
+            timeoutMs: validatedPositiveInteger(
                 spec.healthCheck.timeoutMs,
                 MANAGED_SERVICE_NUMERIC_CONTRACT.healthTimeoutMs.defaultValue,
                 MANAGED_SERVICE_NUMERIC_CONTRACT.healthTimeoutMs,
@@ -326,7 +319,7 @@ export function normalizeManagedServiceSpec(
     const durableLog = spec.durableLog
         ? Object.freeze({
             ...spec.durableLog,
-            keepCount: validatedBoundedInteger(
+            keepCount: validatedPositiveInteger(
                 spec.durableLog.keepCount,
                 MANAGED_SERVICE_NUMERIC_CONTRACT
                     .durableLogKeepCount.defaultValue,

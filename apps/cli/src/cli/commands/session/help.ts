@@ -1,7 +1,6 @@
 import { SESSION_NESTED_SUBCOMMAND_HELP_LINES, SESSION_SUBCOMMAND_HELP_LINES, SESSION_TOP_LEVEL_HELP_LINES } from './shared/sessionCommandUsage';
 import { emitSessionHelp, inferSessionKind } from './shared/sessionHelpOutput';
 import { wantsJson } from '@/cli/output/jsonEnvelope';
-import { printPublishedActionCliHelp } from '@/cli/actions/publishedHelp';
 
 export function normalizeHelpSubcommand(value: string): string {
   return value === 'voice_agent' ? 'voice-agent' : value;
@@ -45,6 +44,7 @@ export async function printSessionFamilyHelp(args: readonly string[]): Promise<v
     await emitSessionHelp({ help: await buildSessionTopLevelHelpLines(), json, kind: 'session_help' });
     return;
   }
+  const { printPublishedActionCliHelp } = await import('@/cli/actions/publishedHelp');
   if (await printPublishedActionCliHelp(['session', ...argv], { exactOnly: true })) return;
   const dedicatedHelp = readSessionSubcommandHelp(argv);
   const compiledHelp = await readCompiledSessionSubcommandHelp(normalizeHelpSubcommand(subcommand));

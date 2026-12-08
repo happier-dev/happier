@@ -1,0 +1,166 @@
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import type { WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
+import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import postcss from 'postcss';
+import valueParser from 'postcss-value-parser';
+import { z } from 'zod/v4';
+
+import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
+import { importDesignSvg } from './designMarkup.js';
+import { serializeDesignMarkup } from './designCode.js';
+
+export const DESIGN_RASTER_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export const DESIGN_IMAGE_MIME_TYPES = [...DESIGN_RASTER_MIME_TYPES, 'image/svg+xml'] as const;
+export const DesignUploadedImageV1Schema = z.strictObject({
+    mime: z.enum(DESIGN_IMAGE_MIME_TYPES), data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+});
+
+export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
+    try {
+        const tree = importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        return new TextEncoder().encode(serializeDesignMarkup(tree, { syntax: 'xml' }));
+    } catch {
+        throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
+    }
+}
+
+export function isRasterImage(mime: string, bytes: Uint8Array): boolean {
+    const matches = (signature: readonly number[], offset = 0) => signature.every((byte, index) => bytes[index + offset] === byte);
+    switch (mime) {
+        case 'image/png': return matches([137, 80, 78, 71, 13, 10, 26, 10]);
+        case 'image/jpeg': return matches([255, 216, 255]);
+        case 'image/webp': return matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8);
+        case 'image/gif': return matches([71, 73, 70, 56, 55, 97]) || matches([71, 73, 70, 56, 57, 97]);
+        default: return false;
+    }
+}
+
+type DesignImageMime = (typeof DESIGN_IMAGE_MIME_TYPES)[number];
+
+function createDesignImageAsset(mime: DesignImageMime, bytes: Uint8Array): DesignPackageAssetV1 {
+    if (mime === 'image/svg+xml') return createDesignPackageAssetV1(mime, sanitizeDesignSvgBytes(bytes));
+    if (!isRasterImage(mime, bytes)) {
+        throw new PluginError({ code: 'design_package_invalid', message: 'The image does not match its file type.' });
+    }
+    return createDesignPackageAssetV1(mime, bytes);
+}
+
+export function decodeDesignImageAsset(input: z.infer<typeof DesignUploadedImageV1Schema>): DesignPackageAssetV1 {
+    return createDesignImageAsset(input.mime, decodeBase64(input.data));
+}
+
+const imageMimeByExtension = new Map<string, DesignImageMime>([
+    ['png', 'image/png'], ['jpeg', 'image/jpeg'], ['jpg', 'image/jpeg'],
+    ['webp', 'image/webp'], ['gif', 'image/gif'], ['svg', 'image/svg+xml'],
+]);
+
+type WorktreeEnvironment = NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>;
+type Checkout = NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironment['admitCheckout']>>>>;
+
+export async function readDesignWorkspaceImageFolder(checkout: Pick<Checkout, 'listDirectory' | 'readFiles'>, path: string) {
+    const entries = await checkout.listDirectory(path);
+    if (!entries) throw new PluginError({ code: 'design_source_unavailable', message: 'The selected image folder is unavailable.' });
+    const files = entries.flatMap(entry => {
+        const extension = /\.([^.]+)$/u.exec(entry.name)?.[1]?.toLowerCase();
+        const mime = extension && imageMimeByExtension.get(extension);
+        return entry.kind === 'file' && mime ? [{ mime, path: path === '.' ? entry.name : `${path}/${entry.name}` }] : [];
+    });
+    if (files.length === 0) {
+        throw new PluginError({ code: 'design_package_invalid', message: 'The selected folder has no supported images.' });
+    }
+    const contents = await checkout.readFiles(files.map(file => file.path));
+    return files.map((file, index) => {
+        const bytes = contents[index];
+        if (!bytes) throw new PluginError({ code: 'design_source_unavailable', message: 'An image in the selected folder is unavailable.',
+            details: { path: file.path } });
+        return createDesignImageAsset(file.mime, bytes);
+    });
+}
+
+export async function readDesignWorkspaceImage(
+    services: Pick<PluginInvocationContext['services'], 'fs' | 'worktreeEnvironment'>,
+    input: Readonly<{ path: string; mime: string; checkout?: { projectKey: string; workspace: WorkspaceAddressV1 } }>,
+    signal?: AbortSignal,
+): Promise<DesignPackageAssetV1> {
+    if (!input.mime.startsWith('image/')) {
+        throw new PluginError({ code: 'design_package_invalid', message: 'Design image imports require an image MIME type.' });
+    }
+    const bytes = input.checkout
+        ? (await services.worktreeEnvironment?.readFiles?.({ ...input.checkout, paths: [input.path] }))?.[0]
+        : await services.fs.readFile({ root: 'workspace', relativePath: input.path }, signal ? { signal } : undefined);
+    if (bytes === undefined) {
+        throw new PluginError({ code: 'design_source_unavailable', message: 'Select an image in a checkout available to this Project and Machine.' });
+    }
+    return createDesignPackageAssetV1(input.mime, input.mime === 'image/svg+xml' ? sanitizeDesignSvgBytes(bytes) : bytes);
+}
+
+type FontFaceSource = Omit<DesignPackageFontFaceV1, 'assetId' | 'family'> & Readonly<{ url: string }>;
+
+function fontUnavailable(): never {
+    throw new PluginError({ code: 'design_google_font_unavailable', message: 'Google Fonts did not provide the requested WOFF2 faces.' });
+}
+
+function parseFontFaces(css: Uint8Array): FontFaceSource[] {
+    const faces: FontFaceSource[] = [];
+    try {
+        const sheet = postcss.parse(new TextDecoder('utf-8', { fatal: true }).decode(css));
+        sheet.walkAtRules('font-face', rule => {
+            const descriptors = new Map<string, string>();
+            rule.each(node => {
+                if (node.type === 'decl') descriptors.set(node.prop, node.value);
+            });
+            const source = descriptors.get('src');
+            if (source === undefined) fontUnavailable();
+            const [location, format, ...rest] = valueParser(source).nodes.filter(node => node.type !== 'space');
+            if (location?.type !== 'function' || location.value !== 'url' || location.nodes.length !== 1
+                || format?.type !== 'function' || format.value !== 'format' || format.nodes.length !== 1
+                || format.nodes[0]?.value !== 'woff2' || rest.length !== 0) fontUnavailable();
+            const url = new URL(location.nodes[0]!.value);
+            if (url.origin !== 'https://fonts.gstatic.com' || url.username || url.password) fontUnavailable();
+            const style = descriptors.get('font-style');
+            const weight = descriptors.get('font-weight');
+            const unicodeRange = descriptors.get('unicode-range');
+            faces.push({
+                url: url.href,
+                ...(style === undefined ? {} : { style }),
+                ...(weight === undefined ? {} : { weight }),
+                ...(unicodeRange === undefined ? {} : { unicodeRange }),
+            });
+        });
+    } catch {
+        fontUnavailable();
+    }
+    if (faces.length === 0) fontUnavailable();
+    return faces;
+}
+
+export async function readGoogleFontAssets(
+    http: Pick<HttpService, 'request'>,
+    input: Readonly<{ family: string }>,
+    signal?: AbortSignal,
+): Promise<Readonly<{ faces: readonly DesignPackageFontFaceV1[]; assets: readonly DesignPackageAssetV1[] }>> {
+    const family = input.family.trim();
+    // This operand is the family name. CSS2 reserves the colon for its axis syntax.
+    if (!family || family.includes(':')) fontUnavailable();
+    const stylesheet = new URL('https://fonts.googleapis.com/css2');
+    stylesheet.searchParams.set('family', family);
+    const options = signal === undefined ? undefined : { signal };
+    const response = await http.request({
+        url: stylesheet.href,
+        redirect: 'error',
+        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0' },
+    }, options);
+    if (response.status !== 200) fontUnavailable();
+    const sources = parseFontFaces(response.body);
+    const urls = [...new Set(sources.map(source => source.url))];
+    const byUrl = new Map(await Promise.all(urls.map(async url => {
+        const font = await http.request({ url, redirect: 'error' }, options);
+        if (font.status !== 200) fontUnavailable();
+        return [url, createDesignPackageAssetV1('font/woff2', font.body)] as const;
+    })));
+    const assets = new Map([...byUrl.values()].map(asset => [asset.assetId, asset] as const));
+    const faces = sources.map(({ url, ...descriptors }) => ({ assetId: byUrl.get(url)!.assetId, family, ...descriptors }));
+    return { faces, assets: [...assets.values()] };
+}

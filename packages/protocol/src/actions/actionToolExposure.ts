@@ -1,16 +1,14 @@
 import type { ActionId } from './actionIds.js';
 import type { ActionsSettingsV1 } from './actionSettings.js';
-import type { ActionSpec, ActionToolExposureMode, ActionToolExposureSurface } from './actionSpecs.js';
-import { SignedRootActionIdSchema } from './actionSpecs.js';
+import type { ActionSpec, ActionSurfaces, ActionToolExposureMode, ActionToolExposureSurface } from './actionSpecs.js';
+import { findActionSpec, SignedRootActionIdSchema } from './actionSpecs.js';
 import {
   ACTION_TOOL_EXPOSURE_SURFACES,
-  getDefaultActionToolExposureMode,
   resolveActionSurfaceAvailability,
   resolveActionToolExposureModeForSurface,
-  AGENT_DIRECT_ACTION_TOOL_ALLOW_LIST,
 } from './actionSurfaceAvailability.js';
 
-export { ACTION_TOOL_EXPOSURE_SURFACES, AGENT_DIRECT_ACTION_TOOL_ALLOW_LIST };
+export { ACTION_TOOL_EXPOSURE_SURFACES };
 
 /** Unbound hosts cannot supply the provenance of a Session-only, non-root command. */
 export function isActionExecutableFromStandaloneMcp(spec: ActionSpec): boolean {
@@ -33,19 +31,20 @@ export function resolveActionToolExposureMode(
 
 export function isActionDirectToolExposedOn(
   spec: ActionSpec,
-  surface: ActionToolExposureSurface,
+  surface: keyof ActionSurfaces,
   context?: ActionToolExposureResolutionContext | null,
 ): boolean {
-  const availability = resolveActionSurfaceAvailability({
-    actionId: spec.id as ActionId,
+  const canonical = findActionSpec(spec.id);
+  const settings = context?.settings ?? null;
+  if (!canonical || resolveActionToolExposureModeForSurface(canonical, surface, settings) !== 'direct') return false;
+  return resolveActionSurfaceAvailability({
+    actionId: canonical.id,
     surface,
-    settings: context?.settings ?? null,
+    settings,
     isActionEnabled: context?.isActionEnabled ?? null,
     sessionMemoryEnabled: context?.sessionMemoryEnabled,
     requireToolBinding: true,
-  });
-  return availability.available
-    && (availability.effectiveToolExposureMode ?? getDefaultActionToolExposureMode(spec, surface)) === 'direct';
+  }).available;
 }
 
 export function isActionDiscoverableOnToolSurface(

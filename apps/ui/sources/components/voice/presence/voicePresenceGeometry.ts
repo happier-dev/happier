@@ -68,14 +68,20 @@ function nonNegative(value: number): number {
  * re-derive it.
  */
 export function resolveVoiceOrbRestingBottomInset(chrome: VoiceOrbBottomChrome): number {
-    // The stacked bands are a floor: they stay right while the keyboard lifts the composer past
-    // its last measured top. The measured top wins wherever the band sits higher than the stack.
+    return resolveVoicePresenceContentBottom(chrome) + VOICE_ORB_CHROME_GAP + nonNegative(chrome.petOffset);
+}
+
+/**
+ * Where the content above the bottom chrome ends (the transcript's bottom edge, the composer's top), as
+ * a distance up from the host's bottom edge. The stacked bands are a floor: they stay right while the
+ * keyboard lifts the composer past its last measured top. The measured top wins wherever the band sits
+ * higher than the stack.
+ */
+export function resolveVoicePresenceContentBottom(chrome: VoiceOrbBottomChrome): number {
     const stacked = nonNegative(chrome.safeAreaBottom)
         + Math.max(nonNegative(chrome.bottomChromeHeight), nonNegative(chrome.keyboardHeight))
         + nonNegative(chrome.composerChromeHeight);
-    return Math.max(stacked, nonNegative(chrome.composerTopFromBottom ?? 0))
-        + VOICE_ORB_CHROME_GAP
-        + nonNegative(chrome.petOffset);
+    return Math.max(stacked, nonNegative(chrome.composerTopFromBottom ?? 0));
 }
 
 /** Shared measured shell space for a presence; chrome custody stays in the shell. */
@@ -86,8 +92,10 @@ export function resolveVoicePresenceAvailableRect(input: Readonly<{
     edgeInset: number;
     minimumTop: number;
     bottomMargin?: number;
+    /** Where the session column ends, in from the host's right edge (see `resolveVoicePresenceGeometry`). */
+    columnRightInset?: number;
 }>): FrameRect {
-    const right = Math.max(0, input.hostWidth - nonNegative(input.edgeInset));
+    const right = Math.max(0, input.hostWidth - nonNegative(input.columnRightInset ?? 0) - nonNegative(input.edgeInset));
     const bottom = Math.max(0, input.hostHeight - nonNegative(input.restingBottomInset) - nonNegative(input.bottomMargin ?? 0));
     const x = Math.min(right, nonNegative(input.edgeInset));
     const y = Math.min(bottom, nonNegative(input.minimumTop));
@@ -104,11 +112,19 @@ export function resolveVoicePresenceGeometry(input: Readonly<{
     edgeInset?: number;
     minimumTop?: number;
     bottomMargin?: number;
+    /**
+     * Where the session column ends, as a distance in from the host's right edge: the composer's right
+     * edge (lab: the capsule aligns to the composer, never over a pane). A pane docked beside the column
+     * (Info, Files) moves it in, and the float moves with the column instead of resting on that pane.
+     * `0` (unmeasured, or no column on screen) is the window edge.
+     */
+    columnRightInset?: number;
     /** Other current shell companions, including a floating Island or pet. */
     avoidRects?: readonly FrameRect[];
     restCentred?: boolean;
 }>): Readonly<{ restingPoint: CompanionPoint; dragBounds: CompanionDragBounds; availableRect: FrameRect; fits: boolean }> {
-    const maxX = Math.max(0, input.hostWidth - nonNegative(input.edgeInset ?? VOICE_ORB_EDGE) - nonNegative(input.containerWidth));
+    const maxX = Math.max(0, input.hostWidth - nonNegative(input.columnRightInset ?? 0)
+        - nonNegative(input.edgeInset ?? VOICE_ORB_EDGE) - nonNegative(input.containerWidth));
     const maxY = Math.max(0, input.hostHeight - nonNegative(input.restingBottomInset)
         - nonNegative(input.bottomMargin ?? VOICE_ORB_BOTTOM) - nonNegative(input.containerHeight));
     const minX = Math.min(maxX, nonNegative(input.edgeInset ?? VOICE_ORB_EDGE));
@@ -218,7 +234,11 @@ export function resolveVoicePresenceReleaseTarget(input: Readonly<{
     return { x: placement.rect.x, y: placement.rect.y };
 }
 
-/** Additional composer clearance from the measured Island rect above the shell's bottom band. */
+/**
+ * How far the docked float reaches above a bottom edge: above the shell's bar it is the composer
+ * clearance (phone Island under the composer); above the content's bottom edge it is the transcript
+ * clearance (a float resting above the composer).
+ */
 export function resolveVoicePresenceBottomReservation(input: Readonly<{
     hostHeight: number;
     point: CompanionPoint;

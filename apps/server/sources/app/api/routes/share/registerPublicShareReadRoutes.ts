@@ -1,3 +1,5 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
@@ -27,9 +29,10 @@ import {
 } from "./publicShareMessageAccessGrant";
 import {
     createSessionMetadataPrivacyUpgradeRequiredResponse,
+    deriveSessionMetadataOwnerAccountMode,
     isSessionMetadataPrivacyUpgradeRequiredError,
     projectSessionMetadataForRecipient,
-    readSessionMetadataOwnerAccountMode,
+    sessionMetadataOwnerAccountCurrentnessSelect,
     SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
     SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_MESSAGE,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
@@ -175,7 +178,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
 
             const session = await tx.session.findUnique({
                 where: { id: publicShare.sessionId },
-                select: {
+                select: withSessionContentSelect({
                     id: true,
                     encryptionMode: true,
                     createdAt: true,
@@ -190,11 +193,11 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     active: true,
                     lastActiveAt: true,
                     account: {
-                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                        select: { ...ACCOUNT_DISPLAY_PROFILE_SELECT, ...sessionMetadataOwnerAccountCurrentnessSelect },
                     },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                },
-            });
+                }),
+            }).then(decodeSessionStoredContent);
             if (!session) {
                 return { error: 'Public share not found or expired' };
             }
@@ -218,10 +221,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
             try {
                 const ownerAccountMode = session.metadataLayoutVersion
                     === SESSION_METADATA_LAYOUT_VERSION_V1
-                    ? await readSessionMetadataOwnerAccountMode(
-                        tx,
-                        session.accountId,
-                    )
+                    ? deriveSessionMetadataOwnerAccountMode(session.account)
                     : undefined;
                 metadataProjection = projectSessionMetadataForRecipient({
                     session,
@@ -422,14 +422,11 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
 
             const session = await tx.session.findUnique({
                 where: { id: publicShare.sessionId },
-                select: {
+                select: withSessionContentSelect({
                     encryptionMode: true,
-                    account: {
-                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-                    },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                },
-            });
+                }),
+            }).then(decodeSessionStoredContent);
             if (!session) {
                 return { error: 'Public share not found or expired' };
             }
@@ -442,11 +439,15 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
 
             // Check consent requirement
             if (publicShare.isConsentRequired && !consent) {
+                const owner = await tx.account.findUniqueOrThrow({
+                    where: { id: session.accountId },
+                    select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                });
                 return {
                     error: 'Consent required',
                     requiresConsent: true,
                     sessionId: publicShare.sessionId,
-                    owner: toShareUserProfile(session.account),
+                    owner: toShareUserProfile(owner),
                 };
             }
             const useLimit = resolvePublicShareUseLimit(publicShare.maxUses);
@@ -486,7 +487,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 orderBy: { seq: 'desc' },
                 // One extra row so `hasMore` is observed rather than guessed.
                 take: limit + 1,
-                select: {
+                select: { contentBytes: true,
                     id: true,
                     seq: true,
                     localId: true,
@@ -495,7 +496,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     createdAt: true,
                     updatedAt: true
                 }
-            });
+            }).then(row => decodeStoredSessionMessages(row));
             const hasMore = fetchedMessages.length > limit;
             const messages = hasMore ? fetchedMessages.slice(0, limit) : fetchedMessages;
             if (!publicShareMessagesMatchSessionMode(messages, sessionEncryptionMode)) return { error: 'Public share not found or expired' };

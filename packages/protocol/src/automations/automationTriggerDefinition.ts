@@ -1,11 +1,15 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { AutomationSubjectV1Schema, AutomationSubjectStructuralV1Schema, checkAutomationSubjectStructuralV1 } from './automationSubjectV1.js';
+import { z } from '../zodRuntimePolicy.js';
+import { AutomationPullRequestTriggerSchema } from './pullRequestTrigger.js';
+export { AutomationPullRequestTriggerSchema } from './pullRequestTrigger.js';
+export type { AutomationPullRequestTrigger } from './pullRequestTrigger.js';
 
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 import {
   PluginWebhookEndpointIdV1Schema,
-  PluginWebhookEndpointSetupV1Schema,
+  PluginWebhookEventEndpointSetupV1Schema,
 } from '../plugins/webhooks/endpointV1.js';
 import {
   AutomationQualifiedPluginContributionRefV1Schema,
@@ -18,30 +22,22 @@ import {
   AutomationEventSourceInstanceIdV1Schema,
 } from './automationEventJsonBoundsV1.js';
 import { AutomationEventFilterV1Schema } from './automationEventFilterV1.js';
+import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 import {
   ENCRYPTED_STORED_CONTENT_SCHEMA,
+  AutomationStoredContentEnvelopeV1Schema,
   addAutomationStoredEnvelopeUtf8LimitIssue,
 } from './automationStoredContentEnvelopeV1.js';
-import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, AutomationSessionLifecycleConfigurationSchema, AutomationSessionLifecycleEventSchema, type AutomationSessionLifecycleEvent } from './automationSessionLifecycle.js';
+import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, AutomationSessionLifecycleConfigurationSchema, AutomationSessionLifecycleStructuralConfigurationSchema, projectAutomationSessionLifecycleStructuralConfiguration, AutomationSessionLifecycleEventSchema, type AutomationSessionLifecycleEvent } from './automationSessionLifecycle.js';
 import { FOLLOW_EVENT_KINDS_V1, type FollowEventKindV1 } from '../sessions/follow/sessionFollowPolicyV1.js';
 import { SessionPersonalEventKindV1Schema, resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '../sessions/personal/eventEligibility.js';
 import { AutomationRunLifecycleTriggerSchema, AutomationRunLifecycleTriggerInputSchema } from './automationRunLifecycle.js';
+import { AutomationActionTriggerSchema, AutomationActionEncryptedTriggerSchema, AutomationActionConsentTriggerSchema, AutomationActionTriggerInputSchema } from './automationActionTriggerV1.js';
+export * from './automationActionTriggerV1.js';
 export * from './automationRunLifecycle.js';
 
-const AutomationScheduleSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('cron'),
-    scheduleExpr: z.string(),
-    everyMs: z.null(),
-    timezone: z.nullable(z.string()),
-  }),
-  z.strictObject({
-    kind: z.literal('interval'),
-    scheduleExpr: z.null(),
-    everyMs: z.number().check(z.int()),
-    timezone: z.nullable(z.string()),
-  }),
-]));
+import { AutomationOnceScheduleSchema, AutomationScheduleSchema } from './automationSchedule.js';
+export { AutomationOnceScheduleSchema } from './automationSchedule.js';
 
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
@@ -54,19 +50,43 @@ export const AutomationScheduleTriggerInputSchema = lazyZodSchema(() => (<T exte
 })));
 export type AutomationScheduleTriggerInput = z.infer<typeof AutomationScheduleTriggerInputSchema>;
 
-export const AutomationSessionLifecycleTriggerSchema =
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationSessionLifecycleConfigurationSchema, {
+export const AutomationSessionLifecycleTriggerSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationSessionLifecycleConfigurationSchema.shape,
     kind: z.literal('sessionLifecycle'),
-  })));
-export type AutomationSessionLifecycleTrigger = z.infer<
-  typeof AutomationSessionLifecycleTriggerSchema
->;
+}));
+export type AutomationSessionLifecycleTrigger = z.infer<typeof AutomationSessionLifecycleTriggerSchema>;
 
-export const AutomationSessionLifecycleTriggerInputSchema =
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationSessionLifecycleTriggerSchema, { enabled: z.boolean() })));
-export type AutomationSessionLifecycleTriggerInput = z.infer<
-  typeof AutomationSessionLifecycleTriggerInputSchema
->;
+export const AutomationSessionLifecycleStructuralTriggerSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationSessionLifecycleStructuralConfigurationSchema.shape,
+    kind: z.literal('sessionLifecycle'),
+}).check(z.superRefine(checkAutomationSubjectStructuralV1)));
+export type AutomationSessionLifecycleStructuralTrigger = z.infer<typeof AutomationSessionLifecycleStructuralTriggerSchema>;
+
+export const AutomationSessionLifecycleEncryptedTriggerSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationSessionLifecycleStructuralTriggerSchema.shape,
+    triggerDefinitionEnvelope: AutomationStoredContentEnvelopeV1Schema,
+}).check(z.superRefine(checkAutomationSubjectStructuralV1)));
+export type AutomationSessionLifecycleEncryptedTrigger = z.infer<typeof AutomationSessionLifecycleEncryptedTriggerSchema>;
+
+/** Initial-Session DTOs consume this named authored arm before binding birth. */
+export const AutomationSessionLifecycleAuthoredTriggerInputSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationSessionLifecycleTriggerSchema.shape,
+    enabled: z.boolean(),
+}));
+export const AutomationSessionLifecycleTriggerInputSchema = lazyZodSchema(() => z.union([
+    AutomationSessionLifecycleAuthoredTriggerInputSchema,
+    z.strictObject({ ...AutomationSessionLifecycleEncryptedTriggerSchema.shape, enabled: z.boolean() })
+        .check(z.superRefine(checkAutomationSubjectStructuralV1)),
+]));
+export type AutomationSessionLifecycleTriggerInput = z.infer<typeof AutomationSessionLifecycleTriggerInputSchema>;
+
+export function projectAutomationSessionLifecycleStructuralTrigger(
+    trigger: AutomationSessionLifecycleTrigger,
+): AutomationSessionLifecycleStructuralTrigger {
+    return AutomationSessionLifecycleStructuralTriggerSchema.parse({
+        kind: 'sessionLifecycle', ...projectAutomationSessionLifecycleStructuralConfiguration(trigger),
+    });
+}
 
 /** Stable exact-turn registration refusals derived by the Session owner. */
 export const AutomationSessionLifecycleRegistrationErrorCodeSchema = lazyZodSchema(() => z.enum([
@@ -77,6 +97,7 @@ export const AutomationSessionLifecycleRegistrationErrorCodeSchema = lazyZodSche
   'executionTargetInequalityUnproven',
   'sourceMatchesExecutionTarget',
   'session_already_started',
+  'session_trigger_current_turn_requires_session',
 ]));
 export type AutomationSessionLifecycleRegistrationErrorCode = z.infer<
   typeof AutomationSessionLifecycleRegistrationErrorCodeSchema
@@ -97,7 +118,7 @@ export const AutomationPluginEventObservationTransportInputSchema = lazyZodSchem
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
     endpointMaterializationRef: PluginMachineMaterializationRefV1Schema,
     webhookRoutingSourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
-    setup: PluginWebhookEndpointSetupV1Schema,
+    setup: PluginWebhookEventEndpointSetupV1Schema,
   }),
 ]));
 export type AutomationPluginEventObservationTransportInput = z.infer<
@@ -106,6 +127,9 @@ export type AutomationPluginEventObservationTransportInput = z.infer<
 
 export const AutomationPluginEventDefinitionTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('pluginEvent'),
+  /** Account-private Automation label carried by the incumbent Event definition envelope. */
+  automationDisplay: z.optional(AutomationDefinitionDisplayV1Schema),
+  subject: z.optional(AutomationSubjectV1Schema),
   eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
   sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
@@ -119,6 +143,14 @@ export type AutomationPluginEventDefinitionTrigger = z.infer<
   typeof AutomationPluginEventDefinitionTriggerSchema
 >;
 
+/** Retained Events can have a descriptive declaration name even when the catalog is unavailable. */
+export function readOfflineAutomationEventName(event: AutomationPluginEventDefinitionTrigger['eventRef'], locale?: string): string | null {
+  const label = event.localId.split('/').at(-1)?.replace(/[-_.]v[0-9]+$/iu, '');
+  if (!label || !/^\p{L}+(?:[-_.]\p{L}+)+$/u.test(label)) return null;
+  const words = label.replace(/[-_.]/gu, ' ');
+  return words[0]!.toLocaleUpperCase(locale) + words.slice(1);
+}
+
 export const AutomationEncryptedTriggerDefinitionEnvelopeV1Schema =
   ENCRYPTED_STORED_CONTENT_SCHEMA.check(z.superRefine((value, context) => {
     addAutomationStoredEnvelopeUtf8LimitIssue(
@@ -131,23 +163,20 @@ export type AutomationEncryptedTriggerDefinitionEnvelopeV1 = z.infer<
   typeof AutomationEncryptedTriggerDefinitionEnvelopeV1Schema
 >;
 
-/** The private PR selector shared by comment and failed-check triggers. */
-export const AutomationPullRequestTriggerSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['prComment', 'ciFailed']),
-  pullRequest: z.strictObject({
-    repository: z.string().check(z.minLength(1)),
-    number: z.number().check(z.int(), z.positive(), z.int()),
-  }),
+/** The optional deadline is scheduler routing, separate from the private PR selector. */
+export const AutomationAuthoredPullRequestTriggerSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationPullRequestTriggerSchema.shape,
+  deadline: z.optional(AutomationOnceScheduleSchema),
 }));
-export type AutomationPullRequestTrigger = z.infer<typeof AutomationPullRequestTriggerSchema>;
 
 export const AutomationPullRequestEncryptedTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['prComment', 'ciFailed']),
   triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
+  deadline: AutomationAuthoredPullRequestTriggerSchema.shape.deadline,
 }));
 
 export const AutomationPullRequestTriggerInputSchema = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPullRequestTriggerSchema, { enabled: z.boolean() })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationAuthoredPullRequestTriggerSchema, { enabled: z.boolean() })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPullRequestEncryptedTriggerSchema, { enabled: z.boolean() })),
 ]));
 export type AutomationPullRequestTriggerInput = z.infer<typeof AutomationPullRequestTriggerInputSchema>;
@@ -159,13 +188,14 @@ export type AutomationPullRequestTriggerInput = z.infer<typeof AutomationPullReq
  * stored-content envelope.
  */
 export const AutomationPluginEventEncryptedDefinitionTriggerSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationSubjectStructuralV1Schema.shape,
   kind: z.literal('pluginEvent'),
   eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
   triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
-}));
+}).check(z.superRefine(checkAutomationSubjectStructuralV1)));
 export type AutomationPluginEventEncryptedDefinitionTrigger = z.infer<
   typeof AutomationPluginEventEncryptedDefinitionTriggerSchema
 >;
@@ -184,9 +214,13 @@ export const AutomationTriggerDefinitionSchema = lazyZodSchema(() => z.union([
   AutomationPluginEventDefinitionTriggerSchema,
   AutomationPluginEventEncryptedDefinitionTriggerSchema,
   AutomationSessionLifecycleTriggerSchema,
+  AutomationSessionLifecycleEncryptedTriggerSchema,
   AutomationRunLifecycleTriggerSchema,
-  AutomationPullRequestTriggerSchema,
+  AutomationAuthoredPullRequestTriggerSchema,
   AutomationPullRequestEncryptedTriggerSchema,
+  AutomationActionTriggerSchema,
+  AutomationActionEncryptedTriggerSchema,
+  AutomationActionConsentTriggerSchema,
 ]));
 export type AutomationTriggerDefinition = z.infer<typeof AutomationTriggerDefinitionSchema>;
 
@@ -196,6 +230,7 @@ export const AutomationTriggerDefinitionInputSchema = lazyZodSchema(() => z.unio
   AutomationSessionLifecycleTriggerInputSchema,
   AutomationRunLifecycleTriggerInputSchema,
   AutomationPullRequestTriggerInputSchema,
+  AutomationActionTriggerInputSchema,
 ]));
 export type AutomationTriggerDefinitionInput = z.infer<
   typeof AutomationTriggerDefinitionInputSchema
@@ -237,7 +272,7 @@ export function projectFollowEventConditionPickerV1(input: Readonly<{
     .filter(event => event === 'sessionStarted' || event === 'sessionArchived')
     .flatMap((event): FollowEventConditionChoiceV1[] => input.supportedTriggerKinds && !input.supportedTriggerKinds.includes('sessionLifecycle')
       ? [] : [{ condition: { kind: event }, followEligible: false, lifecycleEvents: [event] }]);
-  const otherKinds = ['schedule', 'pluginEvent', 'prComment', 'ciFailed', 'runLifecycle'] as const satisfies readonly AutomationTriggerDefinition['kind'][];
+  const otherKinds = ['schedule', 'pluginEvent', 'prComment', 'ciFailed', 'runLifecycle', 'action'] as const satisfies readonly AutomationTriggerDefinition['kind'][];
   return [...follows, ...lifecycleOnly, ...otherKinds.filter(kind => !input.supportedTriggerKinds || input.supportedTriggerKinds.includes(kind))
     .map(kind => ({ condition: { kind }, followEligible: false }))];
 }

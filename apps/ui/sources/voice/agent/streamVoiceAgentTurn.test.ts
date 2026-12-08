@@ -1,10 +1,15 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
+import { presentVoiceAgentFailure } from './presentVoiceAgentFailure.testSupport';
 
-import { VOICE_OUTPUT_INCOMPLETE_TEXT, SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol';
+import { VOICE_OUTPUT_INCOMPLETE_TEXT} from '@happier-dev/protocol/voice/outputEvents';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunTurnStreamReadRequestSchema, type ExecutionRunTurnStreamReadRequest } from '@happier-dev/protocol/execution/runs/streaming';
 import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import {
     readVoiceAgentActionEffectId,
     type VoiceAgentAcceptedOutputV1,
@@ -21,12 +26,12 @@ const { DaemonVoiceAgentClient } = await import('./daemonVoiceAgentClient');
 // response decoding, output sequencing/redaction and transcript custody stay real.
 function serveVoiceStream(reply: Readonly<{
     start: () => Promise<unknown>;
-    read: () => Promise<unknown>;
+    read: (request: ExecutionRunTurnStreamReadRequest) => Promise<unknown>;
     cancel: () => Promise<unknown>;
 }>) {
     network.setRpcResponder(async request => {
         if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) return reply.start();
-        if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) return reply.read();
+        if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) return reply.read(ExecutionRunTurnStreamReadRequestSchema.parse(request.payload));
         if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) return reply.cancel();
         throw new Error(`Unexpected Voice stream RPC: ${request.method}`);
     });
@@ -52,6 +57,114 @@ beforeEach(async () => {
 afterAll(() => network.dispose());
 
 describe('streamVoiceAgentTurn', () => {
+    it('retains the native HTTP status and redacted vendor message through the Voice failure', async () => {
+        const failureCause = { code: 'codex_app_server_turn_failed', phase: 'turn',
+            failureReason: 'unclassified_provider_error', httpStatus: 429,
+            providerErrorMessage: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer [REDACTED]' };
+        const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            source: 'agent_session_error', code: 'codex_app_server_turn_failed', failureCause };
+        const client = serveVoiceStream({ start: async () => ({ streamId: 'failed-stream' }),
+            read: async () => ({ streamId: 'failed-stream', events: [{ t: 'error',
+                error: 'Codex app-server turn failed.', errorCode: 'codex_app_server_turn_failed', runtimeIssueV1 }],
+                nextCursor: 1, done: true }), cancel: async () => ({ ok: true }) });
+        const failure = await streamVoiceAgentTurn({ sessionId: 'sys_voice',
+            handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
+            userText: 'brief me', displayUserText: 'brief me' }).then(() => null, error => error);
+        expect(failure).toMatchObject({ rpcErrorCode: 'codex_app_server_turn_failed', runtimeIssueV1 });
+        expect(readSafeVoiceRuntimeFailureFacts(failure)).toEqual({ failureCause });
+        expect(presentVoiceAgentFailure(failure).failureMessage).toContain('429 Too Many Requests');
+    });
+
+    it('keeps an unclassified stream failure on generic copy without raw response text', async () => {
+        const client = serveVoiceStream({ start: async () => ({ streamId: 'failed-stream' }),
+            read: async () => ({ streamId: 'failed-stream', events: [{ t: 'error', error: 'PRIVATE_DAEMON_BODY' }],
+                nextCursor: 1, done: true }), cancel: async () => ({ ok: true }) });
+        const failure: unknown = await streamVoiceAgentTurn({ sessionId: 'sys_voice',
+            handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
+            userText: 'brief me', displayUserText: 'brief me' }).then(() => null, error => error);
+        expect(failure).toBeInstanceOf(Error);
+        expect(presentVoiceAgentFailure(failure).failureMessage).toBe(t('settingsVoice.local.machineErrors.provider_error'));
+    });
+
+    it('delivers an instruction receipt from the blocking read without another client delay', async () => {
+        const receipt = { serverId: home.id, sessionId: 'target' };
+        const entered = createDeferred<void>();
+        const response = createDeferred<void>();
+        let reads = 0;
+        const client = serveVoiceStream({ start: async () => ({ streamId: 'old-stream' }),
+            read: async () => {
+                reads += 1;
+                entered.resolve();
+                await response.promise;
+                return { streamId: 'old-stream', events: [], nextCursor: 0, done: false, preparedInstructionsFor: receipt };
+            }, cancel: async () => ({ ok: true }) });
+        await client.startTurnStream({ sessionId: 'sys_voice', voiceAgentId: 'run', userText: 'hello' });
+        const caller = new AbortController();
+        let settled = false;
+        const read = client.readTurnStream({ sessionId: 'sys_voice', voiceAgentId: 'run', streamId: 'old-stream',
+            cursor: 0, waitForEvents: true, signal: caller.signal });
+        void read.then(() => { settled = true; }, () => { settled = true; });
+        try {
+            await entered.promise;
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            response.resolve();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(reads).toBe(1);
+            expect(settled).toBe(true);
+            await expect(read).resolves.toMatchObject({ events: [], nextCursor: 0, done: false, preparedInstructionsFor: receipt });
+        } finally {
+            response.resolve();
+            caller.abort();
+            await read.catch(() => {});
+            vi.useRealTimers();
+        }
+    });
+
+    it('finishes valid work beyond the former total-turn deadline', async () => {
+        const clock = vi.spyOn(Date, 'now');
+        const initialTime = Date.now();
+        let reads = 0;
+        const client = serveVoiceStream({ start: async () => ({ streamId: 'long-turn' }),
+            read: async () => {
+                reads += 1;
+                clock.mockReturnValue(initialTime + 31 * 60 * 1000);
+                return { streamId: 'long-turn', events: reads === 1
+                    ? [{ t: 'delta', textDelta: 'Still working. ' }]
+                    : [{ t: 'done', assistantText: 'Finished.' }], nextCursor: reads, done: reads === 2 };
+            }, cancel: async () => ({ ok: true }) });
+        try {
+            await expect(streamVoiceAgentTurn({ sessionId: 'sys_voice',
+                handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
+                userText: 'hello', displayUserText: 'hello' })).resolves.toMatchObject({ assistantText: 'Finished.' });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('holds one event wait while quiet and wakes for output', async () => {
+        const entered = createDeferred<void>();
+        const output = createDeferred<unknown>();
+        const reads: ExecutionRunTurnStreamReadRequest[] = [];
+        const caller = new AbortController();
+        const client = serveVoiceStream({ start: async () => ({ streamId: 'held-stream' }),
+            read: async request => { reads.push(request); entered.resolve(); return output.promise; },
+            cancel: async () => ({ ok: true }) });
+        const handle = { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' };
+        const work = streamVoiceAgentTurn({ sessionId: 'sys_voice', handle, userText: 'hello', displayUserText: 'hello',
+            options: { signal: caller.signal } });
+        void work.catch(() => {});
+        try {
+            await entered.promise;
+            expect(reads).toEqual([expect.objectContaining({ waitForEvents: true, cursor: 0 })]);
+            output.resolve({ streamId: 'held-stream', events: [{ t: 'done', assistantText: 'Awake' }], nextCursor: 1, done: true });
+            await expect(work).resolves.toMatchObject({ assistantText: 'Awake' });
+            expect(reads).toHaveLength(1);
+        } finally {
+            caller.abort();
+            await work.catch(() => {});
+        }
+    });
+
     it('carries a delivered instruction receipt through the daemon strict reader once per stream', async () => {
         const receipt = { serverId: home.id, sessionId: 'target' };
         const receipts: unknown[] = [];
@@ -101,7 +214,7 @@ describe('streamVoiceAgentTurn', () => {
             .resolves.toMatchObject({ assistantText: 'ready' });
     });
     it('returns the useful incomplete predecessor reply through the real consumer without cancelling it', async () => {
-        const text = '你好🙂'.repeat(15_000);
+        const text = '你好🙂'.repeat(25_000);
         const accepted: VoiceAgentAcceptedOutputV1[] = [];
         const handle = {
             transcriptEpoch: 0,
@@ -126,7 +239,7 @@ describe('streamVoiceAgentTurn', () => {
         const spoken = accepted.flatMap((output) => output.effects).filter((effect) => effect.kind === 'speak').map((effect) => effect.text).join('');
         expect(result.assistantText.startsWith(spoken)).toBe(true);
         expect(result.assistantText.endsWith(VOICE_OUTPUT_INCOMPLETE_TEXT)).toBe(true);
-        expect(result.actions).toEqual([]);
+        expect(result.actions).toEqual([{ t: 'teleportVoiceAgentToSessionRoot', args: { sessionId: 's1' } }]);
         expect(accepted.at(-1)?.effects).toEqual([{ kind: 'persist_final', text: result.assistantText }]);
         expect(network.requests.some(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL)).toBe(false);
     });
@@ -249,9 +362,9 @@ describe('streamVoiceAgentTurn', () => {
         expect(readVoiceAgentActionEffectId(result.actions[0])).toBe('effect-stable');
     });
 
-    it('enforces the canonical payload budget before display-status redaction', async () => {
+    it('delivers all wire-valid status output beyond the retired payload quota with display redaction', async () => {
         const onOutputEvent = vi.fn(async (_output: VoiceAgentAcceptedOutputV1) => {});
-        const events = Array.from({ length: 240 }, (_, seq) => ({
+        const events = [...Array.from({ length: 240 }, (_, seq) => ({
             t: 'voice_output' as const,
             output: {
                 v: 1 as const,
@@ -261,7 +374,8 @@ describe('streamVoiceAgentTurn', () => {
                 statusId: `status-${seq}`,
                 text: `/Users/a/${'x'.repeat(1_015)}`,
             },
-        }));
+        })), { t: 'voice_output' as const, output: { v: 1 as const, kind: 'turn_final' as const,
+            turnId: 'stream-budget', seq: 240, text: 'Complete.' } }];
         const handle = {
             transcriptEpoch: 0,
             backend: 'daemon',
@@ -286,8 +400,8 @@ describe('streamVoiceAgentTurn', () => {
             userText: 'status',
             displayUserText: 'status',
             options: { onOutputEvent },
-        })).rejects.toThrow('voice_output_budget_exceeded');
-        expect(onOutputEvent).toHaveBeenCalled();
+        })).resolves.toMatchObject({ assistantText: 'Complete.' });
+        expect(onOutputEvent).toHaveBeenCalledTimes(events.length);
         expect(onOutputEvent.mock.calls[0]?.[0].event).toMatchObject({
             kind: 'display_status',
             text: '<path_redacted>',

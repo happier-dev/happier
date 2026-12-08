@@ -3,13 +3,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readContributedProviderCatalogParserIds } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
+import { readContributedProviderUsageParserIds } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 
 import type {
     ResolvedActivationTarget,
     ResolvedManagedProviderRuntime,
     ResolvedProviderCatalogParsers,
+    ResolvedProviderUsageParsers,
+    ResolvedProviderRequestCostParser,
     ResolvedProviderContribution,
 } from '@/plugins/projection/registry/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
@@ -65,6 +68,8 @@ export function projectTargetProviderRuntimes(input: Readonly<{
     const activationTargets = input.activationTargets ?? [];
     const runtimesByKey = new Map<string, ResolvedManagedProviderRuntime>();
     const catalogParsersByKey = new Map<string, ResolvedProviderCatalogParsers>();
+    const usageParsersByKey = new Map<string, ResolvedProviderUsageParsers>();
+    const costParsersByKey = new Map<string, ResolvedProviderRequestCostParser>();
     const refusedKeys = new Set<string>();
     const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
 
@@ -126,6 +131,20 @@ export function projectTargetProviderRuntimes(input: Readonly<{
             continue;
         }
         const registered = entry.registration.value;
+        if (registered.requestCostParser !== undefined || provider.definition.requestCost !== undefined) {
+            if (!registered.requestCostParser || !provider.definition.requestCost
+                || !isDeepStrictEqual(provider.definition.requestCost, targetProvider.requestCost)
+                || costParsersByKey.has(key)) {
+                refuse(key, identity, `Provider request cost parser registration '${key}' does not match its current declaration`);
+                continue;
+            }
+            costParsersByKey.set(key, Object.freeze({
+                parse: registered.requestCostParser,
+                endpointTemplateIds: provider.definition.requestCost.endpointTemplateIds,
+                activationOccurrenceId: entry.occurrenceId, sourceCustody,
+                isCurrent: () => input.isRegistrationCurrent(entry),
+            }));
+        }
 
         if (registered.managedRuntime !== undefined) {
             if (provider.definition.managedRuntime?.kind !== 'managed') {
@@ -136,13 +155,14 @@ export function projectTargetProviderRuntimes(input: Readonly<{
                 refuse(key, identity, `Managed Provider runtime registration '${key}' has no matching current activation target declaration`);
                 continue;
             }
-            const declaration = resolveProviderManagedRuntimeDeclarationV1({
+            const declaration = resolveProviderManagedRuntimeFromContributionV1({
                 implementationIdentity: provider.identity,
-                managedRuntime: provider.definition.managedRuntime,
+                definition: { ...provider.definition, managedRuntime: provider.definition.managedRuntime },
+                connectedAccountDeclarations: provider.connectedAccountDeclarations,
             });
-            const targetDeclaration = resolveProviderManagedRuntimeDeclarationV1({
+            const targetDeclaration = resolveProviderManagedRuntimeFromContributionV1({
                 implementationIdentity: provider.identity,
-                managedRuntime: targetProvider.managedRuntime,
+                definition: { ...targetProvider, managedRuntime: targetProvider.managedRuntime },
             });
             if (!isDeepStrictEqual(declaration, targetDeclaration)) {
                 refuse(key, identity, `Managed Provider runtime registration '${key}' does not match the current activation target declaration`);
@@ -161,6 +181,19 @@ export function projectTargetProviderRuntimes(input: Readonly<{
         }
 
         const registeredFormats = Object.keys(registered.catalogParsers ?? {}).sort();
+        const registeredUsage = Object.keys(registered.usageParsers ?? {}).sort();
+        const declaredUsage = readContributedProviderUsageParserIds(provider.definition as unknown as Readonly<Record<string, unknown>>);
+        if (registeredUsage.length > 0 || declaredUsage.length > 0) {
+            if (!isDeepStrictEqual(provider.definition.usageSources, targetProvider.usageSources)
+                || !isDeepStrictEqual(registeredUsage, [...declaredUsage]) || usageParsersByKey.has(key)) {
+                refuse(key, identity, `Provider usage parser registration '${key}' does not match its current declared usage sources`);
+                continue;
+            }
+            usageParsersByKey.set(key, Object.freeze({
+                parsersByFormat: registered.usageParsers!, activationOccurrenceId: entry.occurrenceId,
+                sourceCustody, isCurrent: () => input.isRegistrationCurrent(entry),
+            }));
+        }
         if (registeredFormats.length > 0) {
             const declaredFormats = declaredContributedCatalogParserIds(provider.definition);
             const targetFormats = declaredContributedCatalogParserIds(
@@ -195,10 +228,12 @@ export function projectTargetProviderRuntimes(input: Readonly<{
     for (const key of refusedKeys) {
         runtimesByKey.delete(key);
         catalogParsersByKey.delete(key);
+        usageParsersByKey.delete(key);
+        costParsersByKey.delete(key);
     }
 
     const diagnostics = Object.freeze({ ...diagnosticsByPluginId });
-    if (runtimesByKey.size === 0 && catalogParsersByKey.size === 0) {
+    if (runtimesByKey.size === 0 && catalogParsersByKey.size === 0 && usageParsersByKey.size === 0 && costParsersByKey.size === 0) {
         return Object.freeze({ providers: input.providers, diagnosticsByPluginId: diagnostics });
     }
 
@@ -207,11 +242,15 @@ export function projectTargetProviderRuntimes(input: Readonly<{
             const key = buildQualifiedPluginContributionKey(provider.identity);
             const managedRuntime = runtimesByKey.get(key);
             const catalogParsers = catalogParsersByKey.get(key);
-            if (!managedRuntime && !catalogParsers) return provider;
+            const usageParsers = usageParsersByKey.get(key);
+            const requestCostParser = costParsersByKey.get(key);
+            if (!managedRuntime && !catalogParsers && !usageParsers && !requestCostParser) return provider;
             return Object.freeze({
                 ...provider,
                 ...(managedRuntime ? { managedRuntime } : {}),
                 ...(catalogParsers ? { catalogParsers } : {}),
+                ...(usageParsers ? { usageParsers } : {}),
+                ...(requestCostParser ? { requestCostParser } : {}),
             });
         })),
         diagnosticsByPluginId: diagnostics,

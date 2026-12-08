@@ -1,13 +1,17 @@
 import * as React from 'react';
-import type { ConnectedServiceBindingsV2, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 
 import {
     resolveNewSessionCapabilityProbeContext,
     resolveNewSessionModelCapabilityProbeContext,
     resolveNewSessionOperationalBackendTarget,
+    withNewSessionConfigOptionOverrides,
 } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { useSettingsSelector } from '@/sync/store/hooks';
+import { getAgentUiSettingsKeys } from '@/agents/catalog/useAgentUiSettings';
+import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type {
     AgentPluginSettingsReadiness,
     AgentPluginSettingsSnapshot,
@@ -23,13 +27,11 @@ type AcpSessionModeProbeState = Readonly<{
     onRefresh?: () => void;
 }>;
 
-type AcpConfigOptionsProbeState = Readonly<{
-    phase: 'idle' | 'loading' | 'refreshing';
-    onRefresh: () => void;
-}>;
+type AcpConfigOptionsProbeState = ReturnType<typeof useNewSessionPreflightConfigOptionsState>['probe'];
 
 export function useNewSessionScreenPreflightState(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
+    modelId?: string | null;
     runtimeCarrierAgentId?: string | null;
     selectedProfileId?: string | null;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
@@ -37,6 +39,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     selectedMachineId: string | null;
     capabilityServerId: string;
     cwd: string | null;
+    includeConfiguredDefaultModel?: boolean;
     connectedServicesBindingsPayload?: ConnectedServiceBindingsV2 | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     connectedServicesModelProbeCacheIdentity?: string | null;
@@ -48,15 +51,20 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
      * that start on intent land in the same entries.
      */
     machineProbesEnabled?: boolean;
+    configOptionOverrides?: Readonly<Record<string, string>> | null;
 }>): Readonly<{
+    connectedAccountSelected: boolean;
     preflightModels: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModels'];
     preflightModelsTargetKey: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModelsTargetKey'];
+    unavailableConfiguredDefaultModel: ReturnType<typeof useNewSessionPreflightModelsState>['unavailableConfiguredDefaultModel'];
     modelOptions: ReturnType<typeof useNewSessionPreflightModelsState>['modelOptions'];
     modelOptionsProbeState: ModelOptionsProbeState;
     preflightSessionModes: ReturnType<typeof useNewSessionPreflightSessionModesState>['preflightModes'];
     acpSessionModeOptions: ReturnType<typeof useNewSessionPreflightSessionModesState>['modeOptions'];
     acpSessionModeProbeState: AcpSessionModeProbeState;
     acpConfigOptions: ReturnType<typeof useNewSessionPreflightConfigOptionsState>['configOptions'];
+    acpConfigOptionsUnavailable: boolean;
+    acpModelConfigOptionId: ReturnType<typeof useNewSessionPreflightConfigOptionsState>['modelConfigOptionId'];
     acpConfigOptionsProbeState: AcpConfigOptionsProbeState;
 }> {
     const pluginSettingsReady = params.pluginSettingsReadiness === null
@@ -69,21 +77,30 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         backendTarget: params.backendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,
     }), [params.backendTarget, params.runtimeCarrierAgentId]);
+    const behaviorAgentId = params.runtimeCarrierAgentId?.trim()
+        || resolveCatalogAgentIdForBackendTarget(operationalBackendTarget);
+    const runtimeSettingsKeys = getAgentUiSettingsKeys({
+        agentIds: behaviorAgentId ? [behaviorAgentId] : [],
+        machineId: params.selectedMachineId,
+        domain: 'runtime',
+    });
     const capabilityProbeContext = useSettingsSelector(React.useCallback((settings) => {
         if (!probesEnabled) return null;
         return resolveNewSessionCapabilityProbeContext({
             backendTarget: params.backendTarget,
+            modelId: params.modelId,
             settings,
             selectedProfileId: params.selectedProfileId,
             runtimeCarrierAgentId: params.runtimeCarrierAgentId,
             machineId: params.selectedMachineId,
             pluginSettings: effectivePluginSettings,
         });
-    }, [effectivePluginSettings, params.backendTarget, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]));
+    }, [effectivePluginSettings, params.backendTarget, params.modelId, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
     const modelCapabilityProbeContext = useSettingsSelector(React.useCallback((settings) => {
         if (!probesEnabled) return null;
         return resolveNewSessionModelCapabilityProbeContext({
             backendTarget: params.backendTarget,
+            modelId: params.modelId,
             settings,
             selectedProfileId: params.selectedProfileId,
             runtimeCarrierAgentId: params.runtimeCarrierAgentId,
@@ -92,15 +109,19 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             connectedServices: params.connectedServicesBindingsPayload,
             connectedServicesCacheIdentity: params.connectedServicesModelProbeCacheIdentity,
         });
-    }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]));
+    }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.modelId, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
 
-    const { preflightModels, preflightModelsTargetKey, modelOptions, probe: modelOptionsProbe } = useNewSessionPreflightModelsState({
+    const {
+        usesNativeCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel, modelOptions, probe: modelOptionsProbe,
+    } = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
-        probeContext: modelCapabilityProbeContext,
+        includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
+        probeContext: withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
     });
@@ -111,22 +132,24 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             selectedMachineId: params.selectedMachineId,
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
-            probeContext: capabilityProbeContext,
+            probeContext: withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
             enabled: machineProbesEnabled,
         });
-    const { configOptions: acpConfigOptions, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
+    const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
-        probeContext: capabilityProbeContext,
-        enabled: machineProbesEnabled,
+        probeContext: withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
+        enabled: machineProbesEnabled && usesNativeCatalog,
     });
 
     return {
+        connectedAccountSelected,
         preflightModels,
         preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState: modelOptionsProbe,
         preflightSessionModes,
@@ -136,9 +159,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             onRefresh: acpSessionModeProbe.onRefresh,
         },
         acpConfigOptions,
-        acpConfigOptionsProbeState: {
-            phase: acpConfigOptionsProbe.phase,
-            onRefresh: acpConfigOptionsProbe.onRefresh,
-        },
+        acpConfigOptionsUnavailable,
+        acpModelConfigOptionId,
+        acpConfigOptionsProbeState: acpConfigOptionsProbe,
     };
 }

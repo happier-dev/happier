@@ -11,7 +11,6 @@ import {
   type TerminalInputInjectionResult,
   type TerminalInputState,
   type TerminalPromptInput,
-  type TerminalSpecialKey,
 } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { encodeTerminalPasteInput } from '@happier-dev/protocol/terminal/inputEncoding';
@@ -21,38 +20,37 @@ import {
   remainingTerminalHostDeadlineMs,
 } from '@/integrations/terminalHost/deadline';
 import {
-  resolveTerminalPromptSubmissionFailureReason,
+  resolveTerminalPromptSubmissionFailure,
   runTerminalPromptSubmission,
   type TerminalPromptSubmitVerificationPolicy,
 } from '@/integrations/terminalHost/promptSubmitVerification';
 
-import { buildTerminalControlCapture } from '@/integrations/terminalHost/controlCapture';
-import { TERMINAL_SHIFT_TAB_SEQUENCE } from '@/integrations/terminalHost/controlTypes';
+import { buildTerminalControlCapture, normalizeCapturedScreen } from '@/integrations/terminalHost/controlCapture';
+import { captureTerminalInputState, TERMINAL_INPUT_STABILITY_DELAY_MS } from '@/integrations/terminalHost/inputStability';
+import { TERMINAL_SPECIAL_KEY_RAW_SEQUENCES } from '@/integrations/terminalHost/controlTypes';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-import type { Disposable, PtyProcess, PtyProvider } from './provider';
-import { createNodePtyProvider } from './provider';
+import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { PtyProvider } from './provider';
 import { delay } from '@/utils/time';
-import { createVirtualTerminalScreen, type VirtualTerminalScreen } from './virtualTerminalScreen';
+import { createTerminalScreen, loadTerminalScreenModel, type TerminalScreen } from './terminalScreen';
+import { resolveSessionProcessPtyTarget, type SessionProcessPtyTarget } from '@/subprocess/supervision/sessionHolder';
+import { startHeldAgentPtyProcess } from './holderProcess';
+import { readDaemonTerminalPtyConfig } from './config';
+import { createTerminalPtySessionManager, type TerminalPtySessionManager } from './sessions';
+import { getAgentTerminalSessionManager } from './agentTerminals';
 
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 40;
-const INPUT_STABILITY_DELAY_MS = 50;
 const POST_WRITE_LIVENESS_DELAY_MS = 25;
 
+/** The host's view of one Agent terminal: its screen and exit. The PTY itself is the manager's. */
 type PtyTerminalHostSession = {
-  pty: PtyProcess;
-  disposables: Disposable[];
-  screen: VirtualTerminalScreen;
+  terminalId: string;
+  screen: TerminalScreen;
   ended: boolean;
-  disposed: boolean;
   exitCode?: number;
   signal?: number;
 };
-
-type PtyTerminalHostEndedSession = Readonly<{
-  exitCode?: number;
-  signal?: number;
-}>;
 
 function handleFields(handle: TerminalHostHandle): Pick<
   Extract<TerminalInputInjectionResult, { status: 'failed' | 'injected' }>,
@@ -100,28 +98,8 @@ function failedInjectionResult(params: Readonly<{
   };
 }
 
-function resolveSpecialKeyBytes(key: TerminalSpecialKey): string {
-  switch (key) {
-    case 'Enter':
-      return '\r';
-    case 'Escape':
-      return '\u001b';
-    case 'ArrowUp':
-      return '\u001b[A';
-    case 'ArrowDown':
-      return '\u001b[B';
-    case 'Tab':
-      return '\t';
-    case 'ShiftTab':
-      return TERMINAL_SHIFT_TAB_SEQUENCE;
-    case 'CtrlC':
-      return '\u0003';
-    case 'Backspace':
-      return '\u007f';
-  }
-}
-
 export function createPtyTerminalHostAdapter(params?: Readonly<{
+  /** Tests: spawn Agents with this provider (in a private manager) instead of the Session holder. */
   ptyProvider?: PtyProvider;
   cols?: number;
   rows?: number;
@@ -129,71 +107,52 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   postWriteLivenessDelayMs?: number;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy;
   now?: () => number;
+  /** The terminal service retains the canonical lazy placement selected for this Session. */
+  sessionTarget?: SessionProcessPtyTarget | null;
+  /** This process's Agent terminal owner; tests that simulate two runners in one process give each its own. */
+  terminals?: TerminalPtySessionManager;
 }>): TerminalHostAdapter {
-  const ptyProvider = params?.ptyProvider ?? createNodePtyProvider();
+  const environment = sessionProcessEnvironment();
+  const sessionTarget = params?.sessionTarget === undefined ? resolveSessionProcessPtyTarget() : params.sessionTarget;
+  // The Agent is the Session holder's held primary Agent in a terminal (a POSIX pty, or the
+  // Windows pseudoconsole), so it survives this runner.
+  const heldAgent = sessionTarget !== null || !params?.ptyProvider;
+  // Launches may run outside the registering Session's scope (its environment, placement, identity).
+  const startHeldAgent = bindToHostedSessionScope(startHeldAgentPtyProcess);
+  // Attach viewers find the Agent terminal by the Session it belongs to.
+  const registeringScope = readHostedSessionScope();
+  // One owner of PTY sessions per process (spawn or adopt, ring, readers, input, resize).
+  const terminals: TerminalPtySessionManager = params?.terminals ?? (params?.ptyProvider
+    ? createTerminalPtySessionManager({ ptyProvider: params.ptyProvider, config: readDaemonTerminalPtyConfig(process.env).sessionManager })
+    : getAgentTerminalSessionManager());
   const cols = Math.max(2, Math.trunc(params?.cols ?? DEFAULT_COLS));
   const rows = Math.max(2, Math.trunc(params?.rows ?? DEFAULT_ROWS));
-  const inputStabilityDelayMs = Math.max(0, Math.trunc(params?.inputStabilityDelayMs ?? INPUT_STABILITY_DELAY_MS));
+  const inputStabilityDelayMs = Math.max(0, Math.trunc(params?.inputStabilityDelayMs ?? TERMINAL_INPUT_STABILITY_DELAY_MS));
   const postWriteLivenessDelayMs = Math.max(0, Math.trunc(params?.postWriteLivenessDelayMs ?? POST_WRITE_LIVENESS_DELAY_MS));
   const promptSubmitVerification = params?.promptSubmitVerification;
   const now = params?.now ?? (() => Date.now());
   const sessions = new Map<string, PtyTerminalHostSession>();
-  const endedSessions = new Map<string, PtyTerminalHostEndedSession>();
 
   function readSession(handle: TerminalHostHandle): PtyTerminalHostSession | null {
-    return sessions.get(handle.sessionName) ?? null;
+    const session = sessions.get(handle.sessionName);
+    return session && !session.ended ? session : null;
   }
 
-  function readEndedSession(handle: TerminalHostHandle): PtyTerminalHostEndedSession | null {
-    return endedSessions.get(handle.sessionName) ?? null;
+  function readEndedSession(handle: TerminalHostHandle): PtyTerminalHostSession | null {
+    const session = sessions.get(handle.sessionName);
+    return session?.ended ? session : null;
   }
 
-  function cleanupSession(
-    sessionName: string,
-    session: PtyTerminalHostSession,
-    options: Readonly<{
-      kill: boolean;
-      retainExitState: boolean;
-    }>,
-  ): void {
-    if (session.disposed) return;
-    session.disposed = true;
-    if (sessions.get(sessionName) === session) {
-      sessions.delete(sessionName);
-    }
-    if (options.retainExitState) {
-      endedSessions.set(sessionName, {
-        ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
-        ...(session.signal !== undefined ? { signal: session.signal } : {}),
-      });
-    } else {
-      endedSessions.delete(sessionName);
-    }
-    if (options.kill && !session.ended) {
-      try {
-        session.pty.kill();
-      } catch {
-        // best-effort
-      }
-    }
-    for (const disposable of session.disposables) {
-      try {
-        disposable.dispose();
-      } catch {
-        // best-effort
-      }
-    }
-    session.disposables = [];
+  /** Ends the host's view and the manager's terminal (its retained output and exit go with it). */
+  function closeSession(sessionName: string, session: PtyTerminalHostSession): void {
+    if (sessions.get(sessionName) === session) sessions.delete(sessionName);
+    terminals.close({ terminalId: session.terminalId });
+    session.screen.dispose();
   }
 
-  function writeToSession(session: PtyTerminalHostSession, data: string): boolean {
-    if (session.ended || session.disposed) return false;
-    try {
-      session.pty.write(data);
-      return true;
-    } catch {
-      return false;
-    }
+  async function writeToSession(session: PtyTerminalHostSession, data: string): Promise<boolean> {
+    if (session.ended) return false;
+    return (await terminals.input({ terminalId: session.terminalId, data })).ok;
   }
 
   async function waitForPostWriteLiveness(session: PtyTerminalHostSession): Promise<boolean> {
@@ -210,54 +169,52 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
     if (!session || session.ended) {
       throw new Error('PTY terminal host is not alive');
     }
-    const firstInput = session.screen.capture();
-    await delay(inputStabilityDelayMs);
-    const currentInput = session.screen.capture();
-    return {
-      stable: firstInput.text === currentInput.text
-        && firstInput.cursor.x === currentInput.cursor.x
-        && firstInput.cursor.y === currentInput.cursor.y,
-      currentInput: currentInput.text,
-      cursor: currentInput.cursor,
-      observedAt: now(),
-    };
+    return await captureTerminalInputState({
+      sample: async () => {
+        const screen = await session.screen.capture();
+        return { text: screen.text, cursor: screen.cursor };
+      },
+      wait: delay,
+      delayMs: inputStabilityDelayMs,
+      now,
+    });
   }
 
   function createControlPort(handle: TerminalHostHandle): TerminalControlPort {
     return {
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       async sendLiteralText(text) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return writeToSession(session, text)
+        return await writeToSession(session, text)
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
       async sendRawSequence(sequence) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return writeToSession(session, sequence)
+        return await writeToSession(session, sequence)
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
       async sendSpecialKey(key) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return writeToSession(session, resolveSpecialKeyBytes(key))
+        return await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES[key])
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
       async captureScreen() {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        if (session.ended) return { status: 'host_dead', recoverable: false };
-        const screen = session.screen.capture();
+        const screen = await session.screen.capture();
         return {
           status: 'captured',
           capture: buildTerminalControlCapture({
-            rawText: screen.text,
+            // The styled rows when any cell carries an attribute (SGR dim tells Claude's placeholder from a draft).
+            rawText: screen.styledText ?? screen.text,
             cursor: screen.cursor,
-            hostKind: 'windows_console',
+            hostKind: 'pty',
             capturedAtMs: now(),
           }),
         };
@@ -266,12 +223,14 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   }
 
   return {
-    kind: 'windows_console',
+    kind: 'pty',
+    nativePreambleTransport: 'pty',
+    interruptSendsEscape: true,
     async createOrAttachHost(opts) {
       const existing = sessions.get(opts.sessionName);
       if (existing && !existing.ended) {
         return {
-          kind: 'windows_console',
+          kind: 'pty',
           sessionName: opts.sessionName,
           paneId: opts.sessionName,
           attachMetadata: {
@@ -284,62 +243,63 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
           },
         };
       }
-      if (opts.prepareLaunch) opts = { ...opts, ...await opts.prepareLaunch() };
-      if (existing) {
-        cleanupSession(opts.sessionName, existing, { kill: false, retainExitState: true });
+      let stdinPreamble: Uint8Array | undefined;
+      if (opts.prepareLaunch) {
+        const launch = await opts.prepareLaunch();
+        opts = { ...opts, ...launch };
+        stdinPreamble = launch.stdinPreamble;
       }
-      endedSessions.delete(opts.sessionName);
+      if (existing) closeSession(opts.sessionName, existing);
 
       const command = opts.spawnArgv[0];
       if (!command) {
         throw new Error('PTY terminal host requires a command to spawn');
       }
-      const inheritedEnv = opts.isolatedEnv ? {} : process.env;
+      const inheritedEnv = opts.isolatedEnv ? {} : environment;
       const spawnEnv = buildScopedProcessEnv({
         baseEnv: inheritedEnv,
         explicitEnv: opts.spawnEnv,
         unsetEnvKeys: opts.unsetEnvKeys,
       });
       const term = spawnEnv.TERM ?? 'xterm-256color';
-      const screen = createVirtualTerminalScreen({ cols, rows });
-      await ptyProvider.prepare?.();
-      const pty = ptyProvider.spawn({
-        file: command,
-        args: process.platform === 'win32' && opts.windowsVerbatimArguments
-          ? opts.spawnArgv.slice(1).join(' ')
-          : [...opts.spawnArgv.slice(1)],
-        options: {
-          name: 'xterm-256color',
-          cols,
-          rows,
-          cwd: opts.workingDirectory,
-          env: {
-            ...spawnEnv,
-            TERM: term,
+      const screen = createTerminalScreen(await loadTerminalScreenModel(), { cols, rows });
+      const session: PtyTerminalHostSession = { terminalId: '', screen, ended: false };
+      const sessionId = readHostedSessionScope()?.sessionId ?? registeringScope?.sessionId;
+      const opened = await terminals.ensure({
+        terminalKey: opts.sessionName,
+        ...(sessionId ? { sessionId } : {}),
+        cwd: opts.workingDirectory,
+        cols,
+        rows,
+        launchProcess: {
+          file: command,
+          args: opts.spawnArgv.slice(1),
+          env: { ...spawnEnv, TERM: term },
+          ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        agent: {
+          ...(heldAgent ? { startHeld: startHeldAgent } : {}),
+          ...(opts.requiredFiles ? { requiredFiles: opts.requiredFiles } : {}),
+          ...(stdinPreamble ? { stdinPreamble } : {}),
+          // Bytes: the screen model decodes UTF-8 itself, across chunk boundaries.
+          onOutput: bytes => screen.write(bytes),
+          onResize: (newCols, newRows) => screen.resize(newCols, newRows),
+          onExit: (exit) => {
+            session.ended = true;
+            if (exit.exitCode !== null) session.exitCode = exit.exitCode;
+            if (exit.signal !== null) session.signal = exit.signal;
           },
-          encoding: 'utf8',
         },
       });
-      const session: PtyTerminalHostSession = {
-        pty,
-        disposables: [],
-        screen,
-        ended: false,
-        disposed: false,
-      };
-      session.disposables.push(pty.onData((data) => {
-        screen.write(String(data ?? ''));
-      }));
-      session.disposables.push(pty.onExit((event) => {
-        session.ended = true;
-        session.exitCode = event.exitCode;
-        if (typeof event.signal === 'number') session.signal = event.signal;
-        cleanupSession(opts.sessionName, session, { kill: false, retainExitState: true });
-      }));
+      if (!opened.ok) {
+        screen.dispose();
+        throw new Error(`PTY terminal host could not start the Agent: ${opened.error}`);
+      }
+      session.terminalId = opened.terminalId;
       sessions.set(opts.sessionName, session);
 
       return {
-        kind: 'windows_console',
+        kind: 'pty',
         sessionName: opts.sessionName,
         paneId: opts.sessionName,
         attachMetadata: {
@@ -402,7 +362,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       }
       const shouldVerifyPrompt = promptSubmitVerification?.shouldVerifyAfterSubmit(input.text) === true;
       if (!shouldVerifyPrompt) {
-        if (!writeToSession(session, `${input.text}\r`)) {
+        if (!await writeToSession(session, `${input.text}\r`)) {
           return failedInjectionResult({
             handle,
             reason: 'host_unreachable',
@@ -436,7 +396,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       const textToWrite = input.multiline && shouldStagePrompt
         ? encodeTerminalPasteInput(input.text, true)
         : input.text;
-      if (!writeToSession(session, textToWrite)) {
+      if (!await writeToSession(session, textToWrite)) {
         return failedInjectionResult({
           handle,
           reason: 'host_unreachable',
@@ -460,17 +420,17 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
               ?? promptSubmitVerification.verifyAfterSubmit
             )({
               promptText,
-              screenText: session.screen.capture().text,
+              screenText: normalizeCapturedScreen((await session.screen.capture()).text),
             }),
             verifyAfterSubmit: async ({ promptText }) => promptSubmitVerification.verifyAfterSubmit({
               promptText,
-              screenText: session.screen.capture().text,
+              screenText: normalizeCapturedScreen((await session.screen.capture()).text),
             }),
           }
           : {}),
         submitEnter: async ({ remainingTimeoutMs }) => {
           if (remainingTimeoutMs === 0) return 'timeout';
-          if (!writeToSession(session, '\r')) return 'failed';
+          if (!await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES.Enter)) return 'failed';
           return await waitForPostWriteLiveness(session) ? 'success' : 'failed';
         },
         remainingTimeoutMs: () => remainingTerminalHostDeadlineMs(submissionDeadline),
@@ -478,10 +438,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       if (!submission.success) {
         return failedInjectionResult({
           handle,
-          reason: resolveTerminalPromptSubmissionFailureReason(submission.reason),
-          phase: submission.phase,
-          duplicateRisk: submission.duplicateRisk,
-          recoverable: submission.reason !== 'submit_failed',
+          ...resolveTerminalPromptSubmissionFailure(submission),
           observedAt: now(),
         });
       }
@@ -494,39 +451,28 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
     },
     async interruptTurn(handle) {
       const session = readSession(handle);
-      if (!session || !writeToSession(session, '\u001b')) {
+      if (!session || !await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES.Escape)) {
         throw new Error('Failed to interrupt PTY terminal host');
       }
     },
     async evaluateLiveness(handle): Promise<TerminalHostLivenessV1> {
-      const session = readSession(handle);
-      if (session) {
-        return {
-          paneAlive: !session.ended,
-          paneDead: session.ended,
-          ...(session.exitCode !== undefined ? { paneExitStatus: session.exitCode } : {}),
-          observedAt: now(),
-        };
-      }
-      const endedSession = readEndedSession(handle);
-      if (!endedSession) {
-        return { paneAlive: false, paneDead: true, observedAt: now() };
-      }
+      const session = sessions.get(handle.sessionName);
+      if (!session) return { paneAlive: false, paneDead: true, observedAt: now() };
       return {
-        paneAlive: false,
-        paneDead: true,
-        ...(endedSession.exitCode !== undefined ? { paneExitStatus: endedSession.exitCode } : {}),
+        paneAlive: !session.ended,
+        paneDead: session.ended,
+        ...(session.exitCode !== undefined ? { paneExitStatus: session.exitCode } : {}),
         observedAt: now(),
       };
     },
     captureInputState,
     createControlPort,
     async dispose(handle) {
-      const session = readSession(handle);
-      if (session) {
-        cleanupSession(handle.sessionName, session, { kill: true, retainExitState: false });
-      }
-      endedSessions.delete(handle.sessionName);
+      const session = sessions.get(handle.sessionName);
+      if (!session) return;
+      // The Agent's tree (through its holder), then the terminal.
+      if (!session.ended) await terminals.requestStop({ terminalId: session.terminalId });
+      closeSession(handle.sessionName, session);
     },
   };
 }

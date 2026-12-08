@@ -28,6 +28,13 @@ export function useVoiceAttempt(): VoiceAttemptPresentation | null {
   return useOptionalPluginUiPresentationHost()?.useVoiceAttempt?.() ?? null;
 }
 
+export type VoiceReadAloudPhase = 'idle' | 'preparing' | 'speaking';
+
+/** The existing host playback phase; null outside a supported VoicePresence. */
+export function useVoiceReadAloudPhase(): VoiceReadAloudPhase | null {
+  return useOptionalPluginUiPresentationHost()?.useVoiceReadAloudPhase?.() ?? null;
+}
+
 export type VoiceMarkProps = Readonly<{ size: number; testID?: string; fallback?: ReactNode }>;
 export function VoiceMark({ fallback, ...input }: VoiceMarkProps): ReactElement {
   return <>{useOptionalPluginUiPresentationHost()?.renderVoiceMark?.(input) ?? fallback}</>;
@@ -41,6 +48,12 @@ export function VoiceStatusLine({ fallback, ...input }: VoiceStatusLineProps): R
 export type VoiceTransportProps = Readonly<{ size: 'pill' | 'island' | 'touch'; testID?: string; fallback?: ReactNode }>;
 export function VoiceTransport({ fallback, ...input }: VoiceTransportProps): ReactElement {
   return <>{useOptionalPluginUiPresentationHost()?.renderVoiceTransport?.(input) ?? fallback}</>;
+}
+
+export type VoiceCompactTranscriptProps = Readonly<{ testID?: string; fallback?: ReactNode }>;
+/** The host's compact caption and latest words from the nearest VoicePresence. */
+export function VoiceCompactTranscript({ fallback, ...input }: VoiceCompactTranscriptProps): ReactElement {
+  return <>{useOptionalPluginUiPresentationHost()?.renderVoiceCompactTranscript?.(input) ?? fallback}</>;
 }
 
 export type VoiceMarkArtProps = Readonly<{

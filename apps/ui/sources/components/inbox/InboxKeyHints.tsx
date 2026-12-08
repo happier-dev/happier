@@ -7,7 +7,7 @@ import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKe
 import { Text } from '@/components/ui/text/Text';
 import {
   splitKeybindingLabel,
-  KeyboardShortcutLabelsContext,
+  useKeyboardShortcutLabels,
 } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 
@@ -29,12 +29,10 @@ export const InboxKeyHints = React.memo(function InboxKeyHints(
   props: Readonly<{
     /** An item is open beside the list: Return and Escape act on it. */
     itemOpen: boolean;
-    /** Needs you advances to the next item once one is answered. */
-    advancesOnAnswer: boolean;
   }>,
 ) {
   const keyboard = useHardwareKeyboard();
-  const labels = React.useContext(KeyboardShortcutLabelsContext);
+  const labels = useKeyboardShortcutLabels();
   const previous = labels['inbox.item.previous'];
   const next = labels['inbox.item.next'];
   const open = labels['inbox.item.open'];
@@ -58,9 +56,6 @@ export const InboxKeyHints = React.memo(function InboxKeyHints(
           <Keys label={close} />
           <Text variant="meta" style={styles.word}>{t('inbox.work.keyHints.close')}</Text>
         </View>
-      ) : null}
-      {props.advancesOnAnswer ? (
-        <Text variant="meta" style={styles.word}>{t('inbox.work.keyHints.answering')}</Text>
       ) : null}
     </View>
   );

@@ -1,14 +1,19 @@
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachinePublicFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
+import * as sandboxInventory from '../managed/hostMachineSandboxes';
 
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import {
+    buildMachineAddHref,
     buildMachineCollection,
     partitionMachineCollectionRailRows,
     machineCollectionHref,
@@ -22,24 +27,27 @@ import {
     managedMachineConsentKey,
 } from './machineCollectionModel';
 
-function managed(id: string, overrides: Partial<ManagedMachineV1> = {}): ManagedMachineV1 {
-    return { id, homeId: 'home-a', custodianAccountId: 'owner',
+function managed(id: string, overrides: Partial<ManagedMachinePublicFullV1> = {}): ManagedMachinePublicFullV1 {
+    return ManagedMachinePublicFullV1Schema.parse({ id, homeId: 'home-a', custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
         controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
         resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { nativeId: 'resource' } },
-        desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...overrides };
+        desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...overrides });
 }
 
 function machine(id: string, overrides: Partial<Machine> & { displayName?: string; host?: string; platform?: string } = {}): Machine {
     const { displayName, host, platform, ...rest } = overrides;
     const fixture = createMachineFixture({ id });
-    return {
+    const published = {
         ...fixture,
         active: false,
         activeAt: 0,
         metadata: { ...fixture.metadata!, displayName, host: host ?? `${id}.local`, platform: platform ?? 'linux' },
         ...rest,
     };
+    // These are answered census facts, including when the builder links a held projection.
+    publishMachineActivity(published, published, []);
+    return published;
 }
 
 function group(serverId: string, machines: Machine[], overrides: Partial<ActiveSelectionMachineGroup> = {}): ActiveSelectionMachineGroup {
@@ -48,21 +56,152 @@ function group(serverId: string, machines: Machine[], overrides: Partial<ActiveS
 
 afterEach(() => clearMachineRequestReachabilityForTest());
 
+it('keeps an explicit Home when the cloud entry opens outside the Machines collection', () => {
+    expect(buildMachineAddHref({ path: 'create', serverId: 'notice/home' }))
+        .toBe('/settings/machines/add?path=create&serverId=notice%2Fhome');
+});
+
 describe('machine collection rail partition', () => {
-    it('keeps withdrawn unknown machines out of the offline fold and restores only observed machines', () => {
+    it('counts only current preset allocations, scoped to the exact sandbox host installation', () => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const preset = { id: 'preset-a', revision: 1, contentEncryptionMode: 'plain' } as const;
+        const stopped = { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' } as const;
+        const running = { ...stopped, power: 'running' } as const;
+        const rows = [
+            managed('cloud', { preset, observation: stopped }),
+            managed('canceled', { preset, creationState: 'canceled' }),
+            managed('archived', { preset, archivedAt: 1 }),
+            managed('removed', { preset, allocation: 'confirmed-absent', resource: undefined }),
+            managed('running', { preset, acquisitionMode: 'resource-bound', controller, observation: running }),
+            managed('kept', { preset, acquisitionMode: 'resource-bound', controller, observation: stopped }),
+            managed('unobserved', { preset, acquisitionMode: 'resource-bound', controller }),
+            managed('old-host', { preset, acquisitionMode: 'resource-bound',
+                controller: { ...controller, installationId: 'previous' }, observation: running }),
+        ];
+        expect(sandboxInventory.projectManagedPresetAllocationCounts(rows).get(preset.id))
+            .toEqual({ allocated: 1, running: 0, powerUnknown: false });
+        expect(sandboxInventory.projectManagedPresetAllocationCounts(rows, controller).get(preset.id))
+            .toEqual({ allocated: 3, running: 1, powerUnknown: true });
+    });
+    it('keeps policy sandboxes under their host rather than in the fleet regardless of retention or enrollment', () => {
+        const sandbox = { ...managed('kept-sandbox'), acquisitionMode: 'resource-bound' as const };
+        const scoped = { ...managed('session-sandbox', { creationScopeRetention: { effect: 'delete' }, enrolledMachineId: 'session-enrollment' }),
+            acquisitionMode: 'resource-bound' as const };
+        const enrolled = managed('enrolled-sandbox', { acquisitionMode: 'resource-bound', enrolledMachineId: 'sandbox-enrollment' });
+        const archived = managed('archived-sandbox', { acquisitionMode: 'resource-bound', enrolledMachineId: 'archived-enrollment', archivedAt: 1 });
+        const collection = buildMachineCollection({ groups: [group('a', [
+            machine('controller', { displayName: 'Workstation', installationId: 'installation' }), machine('session-enrollment'),
+            machine('sandbox-enrollment'), machine('archived-enrollment'),
+        ])],
+            groupedByHome: false, managedByServerId: { a: [sandbox, scoped, enrolled, archived, managed('created')] } });
+        expect(collection.sections.flatMap(section => section.rows).map(row => row.managedId ?? row.machineId).sort())
+            .toEqual(['controller', 'created']);
+        expect(collection.count).toBe(2);
+        expect(collection.machineCount).toBe(2);
+    });
+    it('publishes nonarchived sandbox counts for the exact host installation without fleet sandbox rows', () => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const sandbox = (id: string, overrides: Partial<ManagedMachinePublicFullV1> = {}) => managed(id, {
+            acquisitionMode: 'resource-bound', controller, ...overrides,
+        });
+        const collection = buildMachineCollection({ groups: [group('a', [
+            machine('controller', { installationId: 'installation' }), machine('other', { installationId: 'other-installation' }),
+        ])], groupedByHome: false, managedByServerId: { a: [
+            sandbox('kept'), sandbox('session', { creationScopeRetention: { effect: 'delete' } }),
+            sandbox('archived', { archivedAt: 1 }), sandbox('replaced-host', { controller: { ...controller, installationId: 'previous' } }),
+            sandbox('other-host', { controller: { machineId: 'other', installationId: 'other-installation' } }),
+            managed('regular-computer'),
+        ] } });
+        const rows = collection.sections.flatMap(section => section.rows);
+        expect(rows.find(row => row.machineId === 'controller')).toMatchObject({ sandboxCount: 2 });
+        expect(rows.find(row => row.machineId === 'other')).toMatchObject({ sandboxCount: 1 });
+        expect(rows.map(row => row.managedId).filter(Boolean)).toEqual(['regular-computer']);
+    });
+    it('counts active collection members while keeping ended enrollments in Archive', () => {
+        const roster = [machine('offline'), machine('shared', { isShared: true }),
+            machine('guest'), machine('archived-enrollment'), machine('ended-enrollment'),
+            machine('revoked', { revokedAt: 1 }),
+            machine('runner', { kind: 'ephemeral_session_runner' })];
+        const collection = buildMachineCollection({ groups: [group('a', roster.filter(isMachineVisibleForSelection))], groupedByHome: false,
+            managedByServerId: { a: [
+                managed('archived', { enrolledMachineId: 'archived-enrollment', archivedAt: 1 }),
+                managed('ended', { enrolledMachineId: 'ended-enrollment', allocation: 'confirmed-absent' }),
+            ] } });
+        const rows = collection.sections.filter(section => !section.archived).flatMap(section => section.rows);
+        expect(rows.map(row => row.machineId).sort()).toEqual(['guest', 'offline', 'shared']);
+        expect(collection.machineCount).toBe(rows.length);
+    });
+    it('keeps history and session runners outside the current fleet offline fold', () => {
+        const collection = buildMachineCollection({ groups: [group('a', [
+            machine('current', { active: false }),
+            machine('previous-install', { active: false, replacedByMachineId: 'current' }),
+            machine('revoked', { active: false, revokedAt: 1 }),
+            machine('session-runner', { active: false, kind: 'ephemeral_session_runner' }),
+        ])], groupedByHome: false });
+        const rows = collection.sections.flatMap(section => section.rows);
+        expect(rows).toHaveLength(4);
+        expect(partitionMachineCollectionRailRows(rows, true).offline.map(row => row.machineId)).toEqual(['current']);
+    });
+    it('keeps a shared managed guest with its custodian alongside shared ordinary Machines', () => {
+        const access = { custodian: { accountId: 'alice', displayName: 'Alice' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
+        const collection = buildMachineCollection({ groups: [group('a', [
+            machine('shared-guest', { isShared: true, access }),
+            machine('shared-host', { isShared: true, access }), machine('own-guest'),
+        ])], groupedByHome: false, managedByServerId: { a: [
+            managed('shared-created', { enrolledMachineId: 'shared-guest', custodianAccountId: 'alice' }),
+            managed('own-created', { enrolledMachineId: 'own-guest' }),
+        ] } });
+        const shared = collection.sections.find(section => section.title === t('machines.destinations.shared', { team: 'Alice' }));
+        expect(shared?.rows.map(row => row.machineId).sort()).toEqual(['shared-guest', 'shared-host']);
+        const created = collection.sections.find(section => section.title === t('machines.destinations.created'));
+        expect(created?.rows.map(row => row.machineId)).toEqual(['own-guest']);
+        expect(machineCollectionHref(shared!.rows.find(row => row.machineId === 'shared-guest')!))
+            .toBe('/settings/machines/shared-guest?serverId=a');
+        expect(collection.machineCount).toBe(3);
+    });
+    it('keeps enrolled creations in Created by Happier with their live presence and own name', () => {
         const nowMs = Date.now();
-        const scope = { serverId: 'a', accountId: 'collection-account' };
-        const machines = [machine('studio', { active: true, activeAt: nowMs }), machine('sleeping')];
-        withdrawMachinePresenceForScope(scope);
-        captureMachinePresenceObservation(scope)(['sleeping']);
-        const rows = buildMachineCollection({ groups: [group('a', machines)], groupedByHome: false, nowMs }).sections[0]!.rows;
+        captureMachinePresenceObservation({ serverId: 'a', accountId: 'collection-account' })(['joined']);
+        const collection = buildMachineCollection({ groups: [group('a', [machine('joined', {
+            displayName: 'Build box', host: 'lima-generated-host', active: true, activeAt: nowMs,
+        })])], groupedByHome: false, nowMs,
+            managedByServerId: { a: [managed('created', { enrolledMachineId: 'joined' })] } });
+        const created = collection.sections.find(section => section.title === t('machines.destinations.created'));
+        expect(created?.rows).toEqual([expect.objectContaining({ title: 'Build box', online: true, host: null })]);
+        expect(collection.count).toBe(1);
+        expect(machineCollectionHref(created!.rows[0]!)).toBe('/settings/machines/joined?serverId=a');
+    });
+    it('reserves an unread arrival slot in the group its presence already decides, so it does not move once its name is read', () => {
+        const nowMs = 1_000_000_000;
+        const rows = buildMachineCollection({ groups: [group('a', [machine('known'),
+            machine('arrival', { metadata: null, availability: undefined }),
+            machine('live-arrival', { metadata: null, availability: undefined, active: true, activeAt: nowMs })])],
+            groupedByHome: false, nowMs }).sections[0]!.rows;
+        expect(rows.find(row => row.machineId === 'arrival')?.hydrating).toBe(true);
         const partition = partitionMachineCollectionRailRows(rows, true);
-        expect(partition.inline.map(row => row.machineId)).toEqual(['studio']);
-        expect(partition.inline[0]).toMatchObject({ online: false, status: 'unknown', presence: t('common.unknown') });
-        expect(partition.offline.map(row => row.machineId)).toEqual(['sleeping']);
-        captureMachinePresenceObservation(scope)(['studio']);
-        const restored = buildMachineCollection({ groups: [group('a', machines)], groupedByHome: false, nowMs }).sections[0]!.rows;
-        expect(restored.find(row => row.machineId === 'studio')).toMatchObject({ online: true, status: 'online' });
+        expect(partition.inline.map(row => row.machineId)).toEqual(['live-arrival']);
+        expect(partition.offline.map(row => row.machineId).sort()).toEqual(['arrival', 'known']);
+    });
+    it('lands every row in its final group before the Account scope resolves: offline records fold as Offline, live ones stay up top', () => {
+        const nowMs = 1_000_000_000;
+        const machines = [
+            machine('alpha-offline', { active: true, activeAt: 1 }),
+            machine('beta-live', { active: true, activeAt: nowMs }),
+            machine('gamma-offline'),
+        ];
+        const rows = buildMachineCollection({ groups: [group('a', machines, { accountScope: null })], groupedByHome: false, nowMs }).sections[0]!.rows;
+        expect(rows.map(row => row.machineId)).toEqual(['beta-live', 'alpha-offline', 'gamma-offline']);
+        expect(rows.map(row => row.status)).toEqual(['unknown', 'offline', 'offline']);
+        expect(rows.some(row => row.presence === t('common.unknown'))).toBe(false);
+        const partition = partitionMachineCollectionRailRows(rows, true);
+        expect(partition.inline.map(row => row.machineId)).toEqual(['beta-live']);
+        expect(partition.offline.map(row => row.machineId)).toEqual(['alpha-offline', 'gamma-offline']);
+
+        const resolved = buildMachineCollection({ groups: [group('a', machines)], groupedByHome: false, nowMs }).sections[0]!.rows;
+        expect(resolved.map(row => [row.machineId, row.status])).toEqual([
+            ['beta-live', 'online'], ['alpha-offline', 'offline'], ['gamma-offline', 'offline'],
+        ]);
     });
     it('keeps long-offline machines folded when the last online machine expires', () => {
         const nowMs = 1_000_000_000;
@@ -108,7 +247,9 @@ describe('machine collection rail partition', () => {
             groups: [group('a', [machine('offline')])], groupedByHome: false,
         }).sections[0]!.rows;
         expect(partitionMachineCollectionRailRows(rows, false)).toEqual({ inline: rows, offline: [] });
-        const online = [{ ...rows[0]!, online: true, status: 'online' as const }];
+        const online = buildMachineCollection({
+            groups: [group('a', [machine('online', { active: true, activeAt: Date.now() })])], groupedByHome: false,
+        }).sections[0]!.rows;
         expect(partitionMachineCollectionRailRows(online, true)).toEqual({ inline: online, offline: [] });
         expect(partitionMachineCollectionRailRows([], true)).toEqual({ inline: [], offline: [] });
     });
@@ -129,13 +270,27 @@ describe('buildMachineCollection', () => {
     it('contracts enrolled managed rows without discarding observed retained sleep or borrowing another Home power', () => {
         const stopped = managed('retained', { enrolledMachineId: 'guest', wakeOnAcceptedMessage: true,
             retention: { kind: 'unused', afterMs: 3600000, effect: 'stop' },
-            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained', daemon: 'disconnected' } });
-        const collection = buildMachineCollection({ groups: [group('a', [machine('guest')]), group('b', [machine('guest')])], groupedByHome: true,
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' } });
+        const guest = machine('guest', { managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' } });
+        const collection = buildMachineCollection({ groups: [group('a', [guest]), group('b', [machine('guest')])], groupedByHome: true,
             managedByServerId: { a: [stopped] } });
         const rows = collection.sections.flatMap(section => section.rows);
         expect(rows).toHaveLength(2);
         expect(rows[0]).toMatchObject({ kind: 'machine', machineId: 'guest', online: false, presence: t('managedPower.asleep') });
         expect(rows[1]?.presence).not.toBe(t('managedPower.asleep'));
+        expect(partitionMachineCollectionRailRows(rows, true).offline.map(row => row.serverId)).toEqual(['b']);
+        expect(partitionMachineCollectionRailRows(rows, true).inline).toContain(rows[0]);
+    });
+    it('keeps recipient-safe native status inline without requiring the private managed inventory', () => {
+        const collection = buildMachineCollection({ groups: [group('a', [
+            machine('sleeping', { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } }),
+            machine('starting', { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'starting' } }),
+            machine('offline'),
+        ])], groupedByHome: false });
+        const rows = collection.sections.flatMap(section => section.rows);
+        const partition = partitionMachineCollectionRailRows(rows, true);
+        expect(partition.offline.map(row => row.machineId)).toEqual(['offline']);
+        expect(partition.inline.map(row => row.machineId).sort()).toEqual(['sleeping', 'starting']);
     });
     it('reopens archived recovery from its retained managed id even after enrollment', () => {
         const collection = buildMachineCollection({ groups: [group('a', [machine('joined')])], groupedByHome: false,
@@ -145,21 +300,86 @@ describe('buildMachineCollection', () => {
         expect(row).toMatchObject({ kind: 'managed', managedId: 'retired', serverId: 'a' });
         expect(collection.sections.find(section => section.rows.includes(row!))?.archived).toBe(true);
         expect(machineCollectionHref(row!)).toBe('/settings/machines/managed/retired?serverId=a');
+        expect(collection.machineCount).toBe(0);
+        expect(collection.count).toBe(1);
     });
-    it('counts machines, never recipes or retired created machines, so the header agrees with its groups', () => {
-        const preset: ManagedMachinePresetV1 = { id: 'recipe', homeId: 'home-a', revision: 1, name: 'Build recipe',
-            owner: { kind: 'account', accountId: 'owner' }, recipe: managed('m').launch, controller: managed('m').controller };
+    it.each([false, true])('opens a confirmed-absent enrolled resource at its retained receipt (Machine retained: %s)', retained => {
+        const collection = buildMachineCollection({ groups: [group('a', retained ? [machine('deleted-guest')] : [])], groupedByHome: false,
+            managedByServerId: { a: [managed('removed', { allocation: 'confirmed-absent', enrolledMachineId: 'deleted-guest',
+                desired: 'delete', observation: { observedAt: 20, availability: 'absent' } })] } });
+        const row = collection.sections.flatMap(section => section.rows)[0]!;
+        expect(row).toMatchObject({ kind: 'managed', managedId: 'removed', presence: t('managedPower.ended') });
+        expect(machineCollectionHref(row)).toBe('/settings/machines/managed/removed?serverId=a');
+        expect(machineCollectionHref(row, 'rail')).toBe('/machines/managed/removed?serverId=a');
+    });
+    it.each([false, true])('names an opaque cleanup-pending creation without private launch data (enrollment retained: %s)', retained => {
+        const opaque = ManagedOpaquePresetMachineV1Schema.parse({
+            id: 'opaque-creation', homeId: 'home-a', custodianAccountId: 'owner',
+            preset: { id: 'sealed-preset', revision: 1, contentEncryptionMode: 'e2ee' },
+            enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active',
+            desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 20, availability: 'present', power: 'stopped' },
+            cleanup: { disposition: 'pending', reason: 'cleanup_pending' },
+        });
+        const guest = machine('guest');
+        const collection = buildMachineCollection({ groups: [group('a', retained ? [guest] : [])], groupedByHome: false,
+            managedByServerId: { a: [opaque] } });
+        const rows = collection.sections.flatMap(section => section.rows);
+        expect(rows).toHaveLength(1);
+        const name = getMachineDisplayName(retained ? guest : { id: opaque.id });
+        expect(rows[0]).toMatchObject({ ...(retained ? { kind: 'machine', machineId: guest.id } : { kind: 'managed', managedId: opaque.id }), title: name,
+            titleParts: { name, hint: null } });
+        expect(machineCollectionHref(rows[0]!)).toBe(retained ? '/settings/machines/guest?serverId=a'
+            : '/settings/machines/managed/opaque-creation?serverId=a');
+    });
+    it('moves ended created machines into Archive, but keeps one whose cleanup is still open in the live list', () => {
+        const collection = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false,
+            managedByServerId: { a: [managed('live'),
+                managed('gone', { allocation: 'confirmed-absent', desired: 'delete', observation: { observedAt: 20, availability: 'absent' } }),
+                managed('never', { creationState: 'canceled', allocation: 'confirmed-absent', resource: undefined, desired: 'delete' }),
+                managed('cleaning', { desired: 'delete', observation: { observedAt: 20, availability: 'absent' },
+                    cleanup: { disposition: 'unavailable', reason: 'plugin_removed' } })] } });
+        const ids = (archived: boolean) => collection.sections.filter(section => Boolean(section.archived) === archived)
+            .flatMap(section => section.rows).map(row => row.kind === 'managed' ? row.managedId : row.machineId).sort();
+        expect(ids(false)).toEqual(['cleaning', 'live']);
+        expect(ids(true)).toEqual(['gone', 'never']);
+        expect(collection.machineCount).toBe(2);
+    });
+    it('tells same-named created Machines apart across enrolled, pending and ended rows', () => {
+        const collection = buildMachineCollection({ groups: [group('a', [machine('guest-1234', { host: 'provider-generated' })])],
+            groupedByHome: false, managedByServerId: { a: [
+                managed('created-joined', { enrolledMachineId: 'guest-1234' }),
+                managed('cua1-pending'),
+                managed('cua2-ended', { allocation: 'confirmed-absent', desired: 'delete' }),
+            ] } });
+        const active = collection.sections.filter(section => !section.archived).flatMap(section => section.rows);
+        const archived = collection.sections.filter(section => section.archived).flatMap(section => section.rows);
+        expect(active.map(row => row.title).sort()).toEqual(['Build box · cua1', 'Build box · gues']);
+        expect(archived.map(row => row.title)).toEqual(['Build box · cua2']);
+        expect(collection.machineCount).toBe(2);
+        expect(buildMachineCollection({ groups: [group('a', [machine('guest-1234')])], groupedByHome: false,
+            managedByServerId: { a: [managed('created-joined', { enrolledMachineId: 'guest-1234' }), managed('cua1-pending'),
+                managed('cua2-ended', { allocation: 'confirmed-absent' })] }, query: 'cua2' }).sections.flatMap(section => section.rows))
+            .toEqual([expect.objectContaining({ managedId: 'cua2-ended', title: 'Build box · cua2' })]);
+    });
+    it('counts active creations without enrollments and excludes presets and Archive', () => {
+        const preset = createPlainManagedMachinePresetFixture({ id: 'recipe', homeId: 'home-a', revision: 1, name: 'Build recipe',
+            owner: { kind: 'account', accountId: 'owner' }, launch: managed('m').launch, controller: managed('m').controller }).opened;
         const collection = buildMachineCollection({ groups: [group('a', [machine('mine'), machine('other')])], groupedByHome: false,
             managedByServerId: { a: [managed('pending'), managed('retired', { archivedAt: 0 })] }, presetsByServerId: { a: [preset] } });
         const liveRows = collection.sections.filter(section => !section.archived).flatMap(section => section.rows);
         expect(liveRows).toHaveLength(3);
         expect(collection.machineCount).toBe(3);
     });
-    it('says the list is still settling while a machine has not yet read its name, instead of naming it "Loading…"', () => {
+    it('reserves only the unread row when a name arrives beside hydrated machines', () => {
         const ready = buildMachineCollection({ groups: [group('a', [machine('mine')])], groupedByHome: false });
-        expect(ready.namesPending).toBe(false);
+        expect(ready.firstAnswerPending).toBe(false);
         const hydrating = buildMachineCollection({ groups: [group('a', [machine('mine'), machine('new', { metadata: null, availability: undefined })])], groupedByHome: false });
-        expect(hydrating.namesPending).toBe(true);
+        expect(hydrating.firstAnswerPending).toBe(false);
+        expect(hydrating.sections.flatMap(section => section.rows).filter(row => row.hydrating)).toHaveLength(1);
+        const pending = buildMachineCollection({ groups: [group('a', [machine('new', { metadata: null, availability: undefined })])], groupedByHome: false });
+        expect(pending.firstAnswerPending).toBe(true);
     });
     it('titles the machines Happier created, beside your own machines', () => {
         const collection = buildMachineCollection({ groups: [group('a', [machine('mine')])], groupedByHome: false,
@@ -175,16 +395,32 @@ describe('buildMachineCollection', () => {
         expect(waiting.other).toBe(presence(buildMachineCollection(input)).other);
         expect(presence(buildMachineCollection(input)).pending).not.toBe(t('approvals.waitingForYou'));
     });
-    it('gives an ended created machine one short rail word while its full line stays the presence (UIR5c)', () => {
+    // UI-FINAL-1116: the rail said "May exist" while the machine's own page said its creation was in progress.
+    it('says Creating on the row while its acquire runs, and May exist without one', () => {
+        const submitted = managed('creating', { allocation: 'may-exist', resource: undefined });
+        const acquiring = { serverId: 'a', observation: 'available' as const, isUnavailableProjection: false,
+            snapshot: { version: 1 as const, operationId: 'acquire', revision: 1, actionId: 'machines.managed.acquire' as const,
+                state: 'running' as const, scope: { accountId: 'owner', machineId: 'controller' }, title: 'Create machine',
+                createdAt: 10, startedAt: 10, cancellation: 'supported' as const, domainRef: { kind: 'managedMachine' as const, id: 'creating' } } };
+        const input = { groups: [group('a', [])], groupedByHome: false, managedByServerId: { a: [submitted] } };
+        const row = (collection: ReturnType<typeof buildMachineCollection>) => collection.sections.flatMap(section => section.rows)
+            .find(candidate => candidate.managedId === 'creating');
+        expect(row(buildMachineCollection({ ...input,
+            creationOperations: new Map([[managedMachineConsentKey('a', 'creating'), acquiring]]) })))
+            .toMatchObject({ presence: t('managedMachines.creation.creatingShort'), presenceWord: t('managedMachines.creation.creatingShort') });
+        expect(row(buildMachineCollection(input))).toMatchObject({ presenceWord: t('managedMachines.creation.mayExistShort') });
+    });
+    // TH D3 (11-15) supersedes UIR5c's full line: a row's status cell is the state's one word on every width.
+    it('gives an ended created machine one short word as its presence and rail word', () => {
         const collection = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false,
             managedByServerId: { a: [managed('ended', { allocation: 'confirmed-absent', creationState: 'canceled' }), managed('live')] } });
         const rows = collection.sections.flatMap(section => section.rows);
-        expect(rows.find(row => row.managedId === 'ended')).toMatchObject({ presence: t('managedPower.resourceAbsent'), presenceWord: t('managedPower.ended') });
+        expect(rows.find(row => row.managedId === 'ended')).toMatchObject({ presence: t('managedPower.ended'), presenceWord: t('managedPower.ended') });
         expect(rows.find(row => row.managedId === 'live')).not.toHaveProperty('presenceWord');
     });
     it('names preset audiences from the exact Home and owner rather than the operation label', () => {
-        const preset: ManagedMachinePresetV1 = { id: 'recipe', homeId: 'home-a', revision: 1, name: 'Build recipe',
-            owner: { kind: 'team', teamId: 'same-id' }, recipe: managed('m').launch, controller: managed('m').controller };
+        const preset = createPlainManagedMachinePresetFixture({ id: 'recipe', homeId: 'home-a', revision: 1, name: 'Build recipe',
+            owner: { kind: 'team', teamId: 'same-id' }, launch: managed('m').launch, controller: managed('m').controller }).opened;
         const collection = buildMachineCollection({ groups: [group('a', []), group('b', [])], groupedByHome: true,
             presetsByServerId: { a: [preset, { ...preset, id: 'personal', owner: { kind: 'account', accountId: 'owner' } }], b: [preset] },
             teamNamesByServerId: { a: { 'same-id': 'Design' }, b: { 'same-id': 'Engineering' } } });
@@ -196,18 +432,33 @@ describe('buildMachineCollection', () => {
         const collection = buildMachineCollection({ groups: [group('a', [machine('shared', { isShared: true })])], groupedByHome: false });
         expect(collection.sections[0]?.title).toBe(t('machines.destinations.sharedWithoutOwner'));
     });
-    it('keeps accessible recipes separate from actual machines and scopes archive/search navigation to their Home', () => {
-        const preset: ManagedMachinePresetV1 = { id: 'recipe /', homeId: 'home-a', revision: 2, name: 'Build recipe',
-            owner: { kind: 'account', accountId: 'owner' }, recipe: managed('m').launch, controller: managed('m').controller };
+    it('lists a search that matches only presets instead of reserving a first read (TH MB-1)', () => {
+        const preset = createPlainManagedMachinePresetFixture({ id: 'fixed', homeId: 'home-a', revision: 1, name: 'g1-fixed',
+            owner: { kind: 'account', accountId: 'owner' }, launch: managed('m').launch, controller: managed('m').controller }).opened;
+        const collection = buildMachineCollection({ groups: [group('a', [machine('m1', { displayName: 'Builder' })])], groupedByHome: false,
+            presetsByServerId: { a: [preset, { ...preset, id: 'old', name: 'g1-fixed old', archivedAt: 0 }] }, query: 'g1-fixed' });
+        expect(collection.firstAnswerPending).toBe(false);
+        expect(collection.presetSections[0]?.rows.map(row => row.presetId)).toEqual(['fixed']);
+        expect(collection.presetSections[0]?.archivedRows.map(row => row.presetId)).toEqual(['old']);
+    });
+    it('keeps accessible presets separate from actual machines and scopes archive/search navigation to their Home', () => {
+        const preset = createPlainManagedMachinePresetFixture({ id: 'recipe /', homeId: 'home-a', revision: 2, name: 'Build recipe',
+            owner: { kind: 'account', accountId: 'owner' }, launch: managed('m').launch, controller: managed('m').controller }).opened;
         const collection = buildMachineCollection({ groups: [group('a', []), group('b', [])], groupedByHome: true,
             presetsByServerId: { a: [preset, { ...preset, id: 'archived', archivedAt: 0 }], b: [{ ...preset, homeId: 'home-b' }] }, query: 'BUILD' });
         expect(collection.sections.flatMap(section => section.rows)).toEqual([]);
+        // Archived presets fold under the section's Archive, as retired Machines do (TH D-G); search still reaches them.
         expect(collection.presetSections.map(section => section.rows.map(machinePresetCollectionRowKey))).toEqual([
-            ['preset:a:recipe /', 'preset:a:archived'], ['preset:b:recipe /'],
+            ['preset:a:recipe /'], ['preset:b:recipe /'],
+        ]);
+        expect(collection.presetSections.map(section => section.archivedRows.map(machinePresetCollectionRowKey))).toEqual([
+            ['preset:a:archived'], [],
         ]);
         expect(machinePresetCollectionHref(collection.presetSections[0]!.rows[0]!)).toBe('/settings/machines/presets/recipe%20%2F?serverId=a');
         expect(resolveSelectedMachineCollectionKey('/settings/machines/presets/recipe%20%2F', { serverId: 'a' })).toBe('preset:a:recipe /');
         expect(resolveSelectedMachineCollectionKey('/settings/machines/presets/new', { serverId: 'a' })).toBe('presetDraft:a');
+        // The Presets table is its own page, never read as a machine named "presets".
+        expect(resolveSelectedMachineCollectionKey('/machines/presets', {})).toBe('presets');
         expect(buildMachineCollection({ groups: [group('a', [])], groupedByHome: false, presetsByServerId: { a: [preset] }, query: 'missing' }).presetSections[0]?.rows).toEqual([]);
     });
     it('keeps a paid pending resource reopenable without a Machine id, including unavailable cleanup', () => {
@@ -232,7 +483,17 @@ describe('buildMachineCollection', () => {
         expect(collection.sections.flatMap(section => section.rows.map(row => machineCollectionHref(row)))).toEqual(['/settings/machines/joined?serverId=a']);
         const waitingForMachine = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false,
             managedByServerId: { a: [managed('pending', { enrolledMachineId: 'joined' })] } });
-        expect(machineCollectionHref(waitingForMachine.sections[0]!.rows[0]!)).toBe('/settings/machines/joined?serverId=a');
+        expect(machineCollectionHref(waitingForMachine.sections[0]!.rows[0]!)).toBe('/settings/machines/managed/pending?serverId=a');
+        expect(machineCollectionHref(waitingForMachine.sections[0]!.rows[0]!, 'rail')).toBe('/machines/managed/pending?serverId=a');
+    });
+    it('drops the groups a typed query leaves empty, but keeps them all when nothing matches', () => {
+        const input = { groups: [group('a', [machine('own', { displayName: 'Studio' })])], groupedByHome: false,
+            managedByServerId: { a: [managed('pending', { launch: { ...managed('pending').launch, name: 'Build box' } })] } };
+        const matched = buildMachineCollection({ ...input, query: 'build' });
+        expect(matched.sections.map(section => section.rows.length)).toEqual([1]);
+        // With no match anywhere, each group stays so the list can say so, instead of vanishing.
+        expect(buildMachineCollection({ ...input, query: 'zzz' }).sections.length).toBeGreaterThan(1);
+        expect(buildMachineCollection(input).sections.length).toBeGreaterThan(1);
     });
     it('groups accessible shared Machines under their real custodian without changing exact Home navigation', () => {
         const collection = buildMachineCollection({
@@ -396,7 +657,7 @@ describe('machine collection navigation', () => {
         expect(machineCollectionHref({ machineId: 'm1', serverId: 'a' }, 'rail')).toBe('/machines/m1?serverId=a');
         expect(machineCollectionHref({ kind: 'managed', managedId: 'p', serverId: 'a' }, 'rail')).toBe('/machines/managed/p?serverId=a');
         expect(machineCollectionHref({ kind: 'managed', managedId: 'p', enrolledMachineId: 'm1', serverId: 'a' }, 'rail')).toBe('/machines/m1?serverId=a');
-        // Configuration (recipes) has one home: the Settings door.
+        // Configuration (presets) has one home: the Settings door.
         expect(machineCollectionHref({ kind: 'preset', presetId: 'r', serverId: 'a' }, 'rail')).toBe('/settings/machines/presets/r?serverId=a');
     });
 

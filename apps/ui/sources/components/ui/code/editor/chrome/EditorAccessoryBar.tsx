@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
-import { useFloatingChromeClearance, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
+import { useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { Text } from '@/components/ui/text/Text';
@@ -11,6 +11,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { Typography } from '@/constants/Typography';
 import { CODE_EDITOR_BASE_FONT_SIZE, CODE_EDITOR_BASE_LINE_HEIGHT } from '../codeEditorFontMetrics';
+import { HappierPressable, type HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 
 export type EditorAccessoryBarProps = Readonly<{
     children: React.ReactNode;
@@ -19,17 +20,38 @@ export type EditorAccessoryBarProps = Readonly<{
     leading?: React.ReactNode;
     /** Panel only: the pinned end of the bar (Undo and the editor's Save stay in reach while the keys scroll). */
     trailing?: React.ReactNode;
+    /** Panel only: a strip that rides the keyboard with the row, above it (parameter help). */
+    above?: React.ReactNode;
     accessibilityLabel?: string;
     testID?: string;
 }>;
+
+/** The gap between keys: in the scrolling row and in each pinned group alike. */
+const KEY_GAP = 6;
+/** One key's drawn size; the inline row is exactly one key tall, so a host row that holds it reserves this height. */
+export const EDITOR_ACCESSORY_KEY_SIZE = 34;
+/** The panel row's own vertical room above and below its keys (the inline row has none: its scroll viewport is one key tall). */
+const PANEL_ROOM_Y = 8;
+
+type KeyReach = NonNullable<HappierPressableProps['hitReach']>;
+
+/**
+ * The bar declares the real gaps of its keys. Each key's hit area takes half of the gap to its neighbour so
+ * neighbours meet and never overlap; the inline row's scroll viewport is exactly one key tall and clips
+ * anything past it, so its keys reach no further vertically.
+ */
+const PANEL_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: PANEL_ROOM_Y, bottom: PANEL_ROOM_Y };
+const INLINE_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: 0, bottom: 0 };
+
+const EditorAccessoryReachContext = React.createContext<KeyReach>(PANEL_KEY_REACH);
+/** An inline row (a field's header toolbar) draws glyph keys; the keyboard panel keeps key tiles. */
+const EditorAccessoryInlineContext = React.createContext(false);
 
 /** Shared editor row chrome; native panels keep the existing keyboard-sticky owner. */
 export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
     const isInline = props.variant === 'inline';
-    // A page under the phone's floating tab bar: the key row sits above it, the band beneath stays the row's paint.
-    const chromeClearance = useFloatingChromeClearance();
     // The panel row is in flow at the page's bottom and cannot step aside, so floating companions sit above it.
     const onSeatLayout = useReportPageBottomBar(!isInline, 0);
     const content = <HorizontalScrollableRow
@@ -37,24 +59,45 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
         contentTestID={props.testID ? `${props.testID}:scroll-content` : undefined}
         fadeColor={isInline ? theme.colors.surface.base : theme.colors.surface.inset}
         indicatorColor={theme.colors.text.secondary}
+        // Inline, the scroll viewport is the host's slot: keys past its edge scroll into view instead of being cut off.
+        containerStyle={isInline ? stylesheet.inlineScrollViewport : undefined}
         contentStyle={isInline ? stylesheet.scrollContentInline : stylesheet.scrollContent}
     >
         {props.children}
     </HorizontalScrollableRow>;
 
     if (isInline) return <View testID={props.testID} accessibilityRole="toolbar" style={stylesheet.inlineRoot}>
-        {content}
+        <EditorAccessoryInlineContext.Provider value={true}>
+            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{content}</EditorAccessoryReachContext.Provider>
+        </EditorAccessoryInlineContext.Provider>
     </View>;
 
-    const bar = <View testID={props.testID} accessibilityRole="toolbar" accessibilityLabel={props.accessibilityLabel} onLayout={onSeatLayout}
-        style={[stylesheet.bar, props.leading || props.trailing ? stylesheet.pinnedBar : null,
-            { backgroundColor: paintColor(theme.colors.surface.inset, 'transparent') },
-            chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
-        {props.leading ? <View style={[stylesheet.pinned, stylesheet.pinnedLeading]}>{props.leading}</View> : null}
-        <View style={stylesheet.scrollSlot}>{content}</View>
-        {props.trailing ? <View style={[stylesheet.pinned, stylesheet.pinnedTrailing]}>{props.trailing}</View> : null}
+    // One topology whatever rides above the row: the strip comes and goes while typing, and the row's
+    // scroll position and held keys must survive it.
+    const backgroundColor = paintColor(theme.colors.surface.inset, 'transparent');
+    const bar = <View testID={props.testID} accessibilityRole="toolbar" accessibilityLabel={props.accessibilityLabel}
+        style={[stylesheet.bar, { backgroundColor }]}>
+        {props.above ?? null}
+        <View style={stylesheet.pinnedBar}>
+            {props.leading ? <View style={[stylesheet.pinned, stylesheet.pinnedLeading]}>{props.leading}</View> : null}
+            <View style={stylesheet.scrollSlot}>{content}</View>
+            {props.trailing ? <View style={[stylesheet.pinned, stylesheet.pinnedTrailing]}>{props.trailing}</View> : null}
+        </View>
     </View>;
-    return Platform.OS === 'web' ? bar : <KeyboardStickyFooter>{bar}</KeyboardStickyFooter>;
+    const provided = <EditorAccessoryReachContext.Provider value={PANEL_KEY_REACH}>{bar}</EditorAccessoryReachContext.Provider>;
+    return <KeyboardStickyFooter onLayout={onSeatLayout} style={{ backgroundColor }}>{provided}</KeyboardStickyFooter>;
+}
+
+/**
+ * Keys on a floating surface (the Markdown selection bubble): the inline row's glyph keys, in a row that
+ * sizes to them and never scrolls.
+ */
+export function EditorAccessoryKeyRow(props: Readonly<{ children: React.ReactNode; accessibilityLabel?: string; testID?: string }>) {
+    return <View testID={props.testID} accessibilityRole="toolbar" accessibilityLabel={props.accessibilityLabel} style={stylesheet.keyRow}>
+        <EditorAccessoryInlineContext.Provider value={true}>
+            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{props.children}</EditorAccessoryReachContext.Provider>
+        </EditorAccessoryInlineContext.Provider>
+    </View>;
 }
 
 export type EditorAccessoryChipProps = Readonly<{
@@ -77,34 +120,34 @@ export function EditorAccessoryChip(props: EditorAccessoryChipProps) {
     const paintColor = useHappierMaterialColorResolver();
     const selected = props.selected === true;
     const foreground = selected ? theme.colors.state.active.foreground : theme.colors.text.secondary;
+    const textForeground = selected ? theme.colors.state.active.textForeground : theme.colors.text.secondary;
     const repeatHandlers = useHeldKeyRepeat(props.repeat === true && !props.disabled, props.onPress);
-    return <Pressable
+    const hitReach = React.useContext(EditorAccessoryReachContext);
+    // Inline, an idle key is the glyph alone (no tile); the active one keeps its selection fill and edge.
+    const glyphOnly = React.useContext(EditorAccessoryInlineContext) && !selected;
+    return <HappierPressable
         testID={props.testID}
+        hitReach={hitReach}
         accessibilityRole="button"
         accessibilityLabel={props.label}
-        accessibilityState={props.selected === undefined && props.disabled === undefined ? undefined : {
-            ...(props.selected === undefined ? {} : { selected }),
-            ...(props.disabled === undefined ? {} : { disabled: props.disabled }),
-        }}
-        aria-pressed={props.selected}
+        selected={props.selected}
         disabled={props.disabled}
-        hitSlop={6}
         onPress={repeatHandlers?.onPress ?? props.onPress}
         onPressIn={repeatHandlers?.onPressIn}
         onPressOut={repeatHandlers?.onPressOut}
         style={({ pressed }) => [stylesheet.chip, props.text !== undefined ? stylesheet.textChip : null, props.disabled ? stylesheet.disabledChip : null, {
-            backgroundColor: paintColor(selected ? theme.colors.state.active.background : theme.colors.surface.base),
-            borderColor: selected ? theme.colors.state.active.border : theme.colors.border.default,
+            backgroundColor: glyphOnly ? 'transparent' : paintColor(selected ? theme.colors.state.active.background : theme.colors.surface.base),
+            borderColor: glyphOnly ? 'transparent' : selected ? theme.colors.state.active.border : theme.colors.border.default,
             opacity: pressed ? motionTokens.press.opacity : 1,
         }]}
     >
         {props.text !== undefined
-            ? <Text style={[props.text.length <= 2 ? stylesheet.symbolKeyText : stylesheet.keyText, { color: foreground }]} allowFontScaling={false}>{props.text}</Text>
+            ? <Text style={[props.text.length <= 2 ? stylesheet.symbolKeyText : stylesheet.keyText, { color: textForeground }]} allowFontScaling={false}>{props.text}</Text>
             : props.icon ? <Icon name={props.icon} size={16} color={foreground} /> : null}
-        {props.badge ? <Text style={[stylesheet.badge, { color: foreground }]} allowFontScaling={false}>
+        {props.badge ? <Text style={[stylesheet.badge, { color: textForeground }]} allowFontScaling={false}>
             {props.badge}
         </Text> : null}
-    </Pressable>;
+    </HappierPressable>;
 }
 
 /**
@@ -147,9 +190,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     scrollContent: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
+        gap: KEY_GAP,
         paddingHorizontal: 12,
-        paddingVertical: 8,
+        paddingVertical: PANEL_ROOM_Y,
     },
     pinnedBar: {
         flexDirection: 'row',
@@ -162,8 +205,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     pinned: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingVertical: 8,
+        gap: KEY_GAP,
+        paddingVertical: PANEL_ROOM_Y,
     },
     pinnedLeading: {
         paddingLeft: 12,
@@ -195,19 +238,30 @@ const stylesheet = StyleSheet.create((theme) => ({
     scrollContentInline: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
+        gap: KEY_GAP,
         paddingHorizontal: 0,
         paddingVertical: 0,
     },
+    // Exactly one key tall and as wide as its host slot. A vertical flex here took the host row's height
+    // (24 pt beside the Rich/Raw switch on iOS) and cut the keys to their side borders.
     inlineRoot: {
-        flex: 1,
+        height: EDITOR_ACCESSORY_KEY_SIZE,
         minWidth: 0,
         flexDirection: 'row',
+        alignItems: 'stretch',
+    },
+    inlineScrollViewport: {
+        flex: 1,
+        minWidth: 0,
+    },
+    keyRow: {
+        flexDirection: 'row',
         alignItems: 'center',
+        gap: KEY_GAP,
     },
     chip: {
-        width: 34,
-        height: 34,
+        width: EDITOR_ACCESSORY_KEY_SIZE,
+        height: EDITOR_ACCESSORY_KEY_SIZE,
         borderRadius: 9,
         borderWidth: 1,
         alignItems: 'center',

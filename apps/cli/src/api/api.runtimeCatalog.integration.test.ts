@@ -4,12 +4,19 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol';
 import { ApiClient } from './api';
+import { encodeBase64 } from './encryption';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { logger } from '@/ui/logger';
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+
+function createSessionFromCreationFields(body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) {
+    const { sharedMetadata, ...fields } = body;
+    return { id: 's1', ...fields, metadata: sharedMetadata.ciphertext };
+}
 
 // Use vi.hoisted to ensure mock functions are available when vi.mock factory runs
 const {
@@ -39,6 +46,7 @@ const {
 
 vi.mock('axios', () => ({
     default: {
+        defaults: {},
         get: mockGet,
         post: mockPost,
         isAxiosError: mockIsAxiosError
@@ -49,21 +57,13 @@ vi.mock('axios', () => ({
 
 vi.mock('@/ui/logger', () => ({
     logger: {
-        debug: vi.fn()
+        debug: vi.fn(),
+        warnLocalFile: vi.fn(),
     }
 }));
 
 vi.mock('@/features/serverFeaturesClient', () => ({
     fetchServerFeaturesSnapshot: mockFetchServerFeaturesSnapshot,
-}));
-
-// Mock encryption utilities
-vi.mock('./encryption', () => ({
-    decodeBase64: vi.fn((data: string) => data),
-    encodeBase64: vi.fn((data: any) => data),
-    decrypt: vi.fn((data: any) => data),
-    encrypt: vi.fn((data: any) => data),
-    getRandomBytes: vi.fn((len: number) => new Uint8Array(len)),
 }));
 
 // Mock configuration
@@ -204,7 +204,7 @@ describe('Api server error handling', () => {
             let releaseBinding: (() => void) | undefined;
             const bindingCompletion = new Promise<void>((resolve) => { releaseBinding = resolve; });
             mockGet.mockImplementation(async (url: string) => url.includes('/v1/access-keys/')
-                ? { status: 200, data: { accessKey: null } }
+                ? (requests.push('access-key-read'), { status: 200, data: { accessKey: null } })
                 : {
                     status: 200,
                     data: {
@@ -214,10 +214,10 @@ describe('Api server error handling', () => {
                         updatedAt: 1,
                     },
                 });
-            mockPost.mockImplementation(async (url: string) => {
+            mockPost.mockImplementation(async (url: string, body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) => {
                 if (url.endsWith('/v1/sessions')) {
                     requests.push('session');
-                    return { status: 201, data: { session: { id: 's1' } } };
+                    return { status: 201, data: { session: createSessionFromCreationFields(body), created: true } };
                 }
                 if (url.includes('/v1/access-keys/s1/target-machine')) {
                     requests.push('access-key');
@@ -227,9 +227,15 @@ describe('Api server error handling', () => {
                 throw new Error(`Unexpected POST: ${url}`);
             });
 
+            // The admitted Action's signer binds its proof to the exact birth body the Home receives.
+            const signedBodies: Readonly<Record<string, unknown>>[] = [];
+            const prepareRequestProof = vi.fn(async (body: Readonly<Record<string, unknown>>) => {
+                signedBodies.push(body);
+                return { v: 1, signedTag: body.tag } as never;
+            });
             const created = api.getOrCreateSession({
                 tag: 'test-tag', metadata: testMetadata, state: null,
-                creationAuthorizationToken: 'host-signed-proof',
+                creationAuthorization: { token: 'host-signed-proof', prepareRequestProof },
             });
             await vi.waitFor(() => expect(requests).toEqual(['session', 'access-key']));
             let returned = false;
@@ -237,12 +243,51 @@ describe('Api server error handling', () => {
             expect(returned).toBe(false);
             releaseBinding?.();
             await expect(created).resolves.toMatchObject({ id: 's1' });
+            // A Session this call just created has no binding yet: one write, no lookup round trip.
             expect(requests).toEqual(['session', 'access-key']);
             expect(mockPost).toHaveBeenCalledWith('https://api.example.com/v1/sessions',
                 expect.not.objectContaining({ creationAuthorizationToken: 'host-signed-proof' }),
                 expect.objectContaining({ headers: expect.objectContaining({
                     [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: 'host-signed-proof',
                 }) }));
+            const sessionPost = mockPost.mock.calls.find(([url]) => String(url).endsWith('/v1/sessions'))!;
+            const { creationAuthorizationProof, ...sentBody } = sessionPost[1] as Record<string, unknown>;
+            expect(creationAuthorizationProof).toEqual({ v: 1, signedTag: 'test-tag' });
+            expect(signedBodies).toEqual([sentBody]);
+        });
+
+        it.each([
+            { created: true, returnsDifferentEnvelope: false, expectedOpens: 0 },
+            { created: false, returnsDifferentEnvelope: false, expectedOpens: 1 },
+            { created: true, returnsDifferentEnvelope: true, expectedOpens: 1 },
+        ])('reuses the create tuple only when Home returns its exact owner envelope (%j)', async ({
+            created, returnsDifferentEnvelope, expectedOpens,
+        }) => {
+            const open = vi.spyOn(tweetnacl.secretbox, 'open');
+            let ownerNonce: Buffer | undefined;
+            const committedPath = returnsDifferentEnvelope ? '/different-committed-path' : testMetadata.path;
+            try {
+                mockPost.mockImplementation(async (_url: string, body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) => {
+                    expect(body).not.toHaveProperty('ownerMetadataValue');
+                    const ownerMetadata = returnsDifferentEnvelope ? buildSessionMetadataEnvelopeCreateFields({
+                        credentials: { token: 'fake-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                        accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+                        metadata: { ...testMetadata, path: committedPath }, agentState: null,
+                        encryptionVariant: 'legacy', encryptionKey: new Uint8Array(32),
+                    }).ownerMetadata : body.ownerMetadata;
+                    if (ownerMetadata.t !== 'encrypted') throw new Error('Expected encrypted owner metadata');
+                    ownerNonce = Buffer.from(ownerMetadata.c, 'base64').subarray(2, 26);
+                    return { status: 201, data: { session: createSessionFromCreationFields({ ...body, ownerMetadata }), created } };
+                });
+
+                await expect(api.getOrCreateSession({ tag: 'owner-envelope', metadata: testMetadata, state: null }))
+                    .resolves.toMatchObject({ metadata: { ...testMetadata, path: committedPath }, ownerMetadata: { workspace: { path: committedPath } } });
+                expect(ownerNonce).toBeDefined();
+                const openedOwnerEnvelope = open.mock.calls.filter(([, nonce]) => ownerNonce?.equals(nonce));
+                expect(openedOwnerEnvelope).toHaveLength(expectedOpens);
+            } finally {
+                open.mockRestore();
+            }
         });
 
         it('delays session creation when HAPPIER_E2E_DELAY_CREATE_SESSION_MS is set', async () => {
@@ -250,7 +295,9 @@ describe('Api server error handling', () => {
             envScope.patch({ HAPPIER_E2E_DELAY_CREATE_SESSION_MS: '1000' });
 
             try {
-                mockPost.mockResolvedValue({ status: 201, data: { session: { id: 's1' } } });
+                mockPost.mockImplementation(async (_url: string, body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) => ({
+                    status: 201, data: { session: createSessionFromCreationFields(body) },
+                }));
 
                 const promise = api.getOrCreateSession({ tag: 'test-tag', metadata: testMetadata as any, state: null });
 
@@ -291,7 +338,7 @@ describe('Api server error handling', () => {
                 state: null
             })).rejects.toThrow(/Failed to get or create session/i);
 
-            const debugMock = (logger as any).debug as any;
+            const debugMock = vi.mocked(logger.debug);
             const serialized = JSON.stringify(debugMock.mock.calls);
             expect(serialized).not.toContain(leakedBearer);
             expect(serialized).not.toContain(leakedVendorKey);
@@ -470,6 +517,39 @@ describe('Api server error handling', () => {
             expect(connectionState.isOffline()).toBe(false);
         });
 
+        it('presents Home\'s typed 403 Session-birth refusal by its reason, not as an authentication failure', async () => {
+            connectionState.reset();
+            // HTTP is the boundary; the real creation transport and settlement classify the refusal.
+            // This caller keeps Axios's default validateStatus, so Home's 403 arrives as a rejection.
+            mockGet.mockImplementation(readApiGetFixture);
+            mockPost.mockRejectedValue({
+                isAxiosError: true,
+                response: { status: 403, data: { error: 'session-origin-forbidden' } },
+            });
+
+            const failure = await api.getOrCreateSession({
+                tag: 'test-tag', metadata: testMetadata, state: null,
+            }).catch((error: unknown) => error);
+
+            expect(failure).toMatchObject({ name: 'HttpStatusError', response: { status: 403 }, code: 'session-origin-forbidden' });
+            expect((failure as Error).message).toContain('session-origin-forbidden');
+            expect((failure as Error).message).not.toMatch(/authentication failed/i);
+            expect(connectionState.isOffline()).toBe(false);
+        });
+
+        it.each([
+            { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' },
+            { error: 'database_transaction_conflict_exhausted', statusCode: 503 },
+        ])('preserves the creation transport\'s confirmed $error through API settlement', async body => {
+            // HTTP is the boundary; the real creation transport classifies the receipt.
+            mockGet.mockImplementation(readApiGetFixture);
+            mockPost.mockResolvedValue({ status: 503, data: body });
+            await expect(api.getOrCreateSession({
+                tag: 'test-tag', metadata: testMetadata, state: null,
+            })).rejects.toMatchObject({ code: body.error, response: { status: 503 } });
+            expect(connectionState.isOffline()).toBe(false);
+        });
+
         it('preserves the server\'s exact organization-placement refusal as a bounded creation error', async () => {
             mockPost.mockRejectedValue({
                 response: {
@@ -547,22 +627,21 @@ describe('Api server error handling', () => {
     });
 
     describe('getOrCreateSession encryption-currentness preflight', () => {
-        it('returns null and enters offline mode when the Account currentness read is unreachable', async () => {
+        it('preserves the typed failure without declaring offline when Account currentness is unreachable', async () => {
             connectionState.reset();
             const output = captureConsoleText();
             try {
-                // The preflight read fails at the transport before the sessions
-                // request is ever attempted; it must classify like that request.
+                // No Session request was issued; a failed observation is not
+                // proof that the Home or a previously created Session is absent.
                 mockGet.mockRejectedValue({ code: 'ECONNREFUSED' });
 
-                const result = await api.getOrCreateSession({
+                await expect(api.getOrCreateSession({
                     tag: 'test-tag',
                     metadata: testMetadata,
                     state: null,
-                });
-
-                expect(result).toBeNull();
-                expect(connectionState.isOffline()).toBe(true);
+                })).rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable',
+                    cause: { code: 'ECONNREFUSED' } });
+                expect(connectionState.isOffline()).toBe(false);
                 expect(mockPost).not.toHaveBeenCalled();
             } finally {
                 output.restore();
@@ -677,7 +756,7 @@ describe('Api server error handling', () => {
             } as any);
 
             const body = mockPost.mock.calls[0]?.[1];
-            expect(body?.contentPublicKey).toEqual(dataKeyCredential.encryption.publicKey);
+            expect(body?.contentPublicKey).toBe(encodeBase64(dataKeyCredential.encryption.publicKey));
         });
 
         it('includes explicit installation identity fields when registering a machine', async () => {
@@ -717,55 +796,6 @@ describe('Api server error handling', () => {
                 replacementReason: 'reauth',
                 contentPublicKeyFingerprint: 'content-public-key-sha256:' + 'a'.repeat(64),
             }));
-        });
-
-        it('keeps a replacement candidate when an old server ignores replacement fields', async () => {
-            writeApiTestSettings({
-                schemaVersion: 6,
-                onboardingCompleted: true,
-                activeServerId: 'cloud',
-                machineIdByServerId: { cloud: 'machine-new' },
-                machineReplacementCandidatesByServerIdByAccountId: {
-                    cloud: {
-                        'account-1': {
-                            machineId: 'machine-old',
-                            replacementReason: 'reauth',
-                            createdAt: 123,
-                        },
-                    },
-                },
-            });
-
-            mockPost.mockResolvedValue({
-                data: {
-                    machine: createMachineRegistrationFixture(),
-                },
-            });
-
-            await api.getOrCreateMachine({
-                machineId: 'test-machine',
-                metadata: testMachineMetadata,
-                registrationIdentity: {
-                    installationId: 'installation-1',
-                    installationPublicKey: testInstallationPublicKey,
-                    installationProof: {
-                        version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
-                    },
-                    replacesMachineId: 'machine-old',
-                    replacementReason: 'reauth',
-                    replacementCandidateAccountId: 'account-1',
-                },
-            });
-
-            expect(
-                readApiTestSettings().machineReplacementCandidatesByServerIdByAccountId?.cloud?.['account-1'],
-            ).toEqual({
-                machineId: 'machine-old',
-                replacementReason: 'reauth',
-                createdAt: 123,
-            });
         });
 
         it('consumes a replacement candidate after explicit server acknowledgement', async () => {

@@ -1,6 +1,7 @@
 import { Redis } from "ioredis";
 
 import { instrumentRedisClient } from "@/app/monitoring/metrics/instrumentRedisClient";
+import { REDIS_SOCKET_STALL_TIMEOUT_MS, REDIS_SOCKET_STALE_TIMER_GRACE_MS } from "@/config/socketClusterRedis";
 import { warn } from "@/utils/logging/log";
 
 let _redis: Redis | null = null;
@@ -12,8 +13,6 @@ let _socketClusterRedisUrl: string | null = null;
 let _socketClusterAdapterRedis: Redis | null = null;
 let _socketClusterAdapterDuplicateCount = 0;
 
-const REDIS_SOCKET_STALL_TIMEOUT_MS = 5_000;
-const REDIS_SOCKET_STALE_TIMER_GRACE_MS = 50;
 const REDIS_SOCKET_ERROR_DIAGNOSTIC_INTERVAL_MS = 60_000;
 
 type RedisSocketErrorClass = "connection" | "dns" | "timeout" | "unknown";
@@ -242,6 +241,73 @@ export function getRedisSocketClusterClient(): Redis {
     return _instrumentedSocketClusterRedis!;
 }
 
+const socketClusterAdapterResubscribedListeners = new Set<() => void>();
+
+/**
+ * The adapter sends `serverSideEmit`, `fetchSockets` and broadcast-ack traffic over Redis
+ * Pub/Sub, which is at-most-once: a message published while this node's subscriber is down is
+ * never resent. Owners whose correctness depends on such a push subscribe here and reconcile
+ * once when the subscriber connection is ready again (not at its first ready).
+ */
+export function onSocketClusterAdapterResubscribed(listener: () => void): () => void {
+    socketClusterAdapterResubscribedListeners.add(listener);
+    return () => { socketClusterAdapterResubscribedListeners.delete(listener); };
+}
+
+function watchAdapterSubscriberResubscription(redis: Redis): void {
+    let subscriptionLost = false;
+    // `close` is emitted before ioredis replaces the connection condition, so `mode` still
+    // tells whether the lost connection was the Pub/Sub subscriber (not the Stream reader).
+    const onClose = (): void => {
+        if (redis.mode === "subscriber") subscriptionLost = true;
+    };
+    // ioredis has already written SUBSCRIBE when it emits `ready` (not yet acknowledged), so a
+    // listener's reads start after the resubscription is on the wire.
+    const onReady = (): void => {
+        if (!subscriptionLost) return;
+        subscriptionLost = false;
+        for (const listener of [...socketClusterAdapterResubscribedListeners]) listener();
+    };
+    const detach = (): void => {
+        redis.off("close", onClose);
+        redis.off("ready", onReady);
+    };
+    redis.on("close", onClose);
+    redis.on("ready", onReady);
+    redis.once("end", detach);
+}
+
+const socketClusterAdapterPublishLostListeners = new Set<() => void>();
+let socketClusterAdapterPublishLossPending = false;
+// Adapter commands that carry a cluster message to the other nodes (Pub/Sub and Stream writes).
+const SOCKET_CLUSTER_MESSAGE_WRITES = new Set<PropertyKey>(["publish", "spublish", "xadd"]);
+
+/**
+ * The adapter drops its PUBLISH/XADD promises. When this node's own root link fails, ioredis
+ * rejects the queued writes after its retries, and the message never reaches the peers, whose
+ * subscribers may have stayed up (so they never resubscribe). Owners subscribe here to announce,
+ * once this node's root is ready again, that peers must reconcile.
+ */
+export function onSocketClusterAdapterPublishLost(listener: () => void): () => void {
+    socketClusterAdapterPublishLostListeners.add(listener);
+    return () => { socketClusterAdapterPublishLostListeners.delete(listener); };
+}
+
+function noteSocketClusterAdapterPublishLost(root: Redis, command: string, error: unknown): void {
+    // Only an outage loses a write this way; an error reply on a ready link (OOM, READONLY) is a
+    // Redis command error, already counted by the command metrics, and no `ready` would follow it.
+    if (root.status === "ready" || socketClusterAdapterPublishLossPending) return;
+    socketClusterAdapterPublishLossPending = true;
+    warn({ module: "redis-socket-cluster", event: "adapter_publish_lost", command,
+        errorName: error instanceof Error ? error.name : typeof error },
+    "A cluster message this node published was lost; peers reconcile when this node's Redis link is ready again");
+    // Announce only at the next ready: the announcement is itself a publish over this link.
+    root.once("ready", () => {
+        socketClusterAdapterPublishLossPending = false;
+        for (const listener of [...socketClusterAdapterPublishLostListeners]) listener();
+    });
+}
+
 /**
  * Adapter-facing view of the same instrumented root client.
  *
@@ -261,30 +327,51 @@ export function getRedisSocketClusterAdapterClient(): Redis {
         const url = _socketClusterRedisUrl ?? undefined;
         const createAdapterDuplicate = (): Redis => {
             _socketClusterAdapterDuplicateCount += 1;
-            return createSocketClusterRedisConnection({
+            const connection = createSocketClusterRedisConnection({
                 kind: "adapter-duplicate",
                 diagnosticOrdinal: _socketClusterAdapterDuplicateCount,
                 maxRetriesPerRequest: null,
                 url,
-            }).client;
+            });
+            watchAdapterSubscriberResubscription(connection.rawClient);
+            return connection.client;
         };
+        const noopRejection = () => {};
+        const wrappedAdapterMethods = new Map<PropertyKey, unknown>();
         _socketClusterAdapterRedis = new Proxy(root, {
             get(target, property) {
                 if (property === "duplicate") return createAdapterDuplicate;
+                const cached = wrappedAdapterMethods.get(property);
+                if (cached !== undefined) return cached;
                 const value = Reflect.get(target, property);
                 if (typeof value !== "function") return value;
-                return (...args: unknown[]) => {
-                    const result = Reflect.apply(value, target, args);
+                const fn = value as (...args: unknown[]) => unknown;
+                const isMessageWrite = SOCKET_CLUSTER_MESSAGE_WRITES.has(property);
+                const commandName = isMessageWrite ? String(property) : "";
+                const onRejected = isMessageWrite
+                    ? (error: unknown) => {
+                        if (_socketClusterRedis) {
+                            noteSocketClusterAdapterPublishLost(_socketClusterRedis, commandName, error);
+                        }
+                    }
+                    : noopRejection;
+                const wrapped = function (this: unknown) {
+                    const result = fn.apply(target, arguments as unknown as unknown[]);
                     // The upstream adapter intentionally drops some command
                     // promises (PUBLISH, XADD, and session SET) while it does
                     // await others. Keep every returned promise unchanged for
                     // callers that do await it, while marking an outage failure
-                    // handled when the adapter drops it.
-                    if (result && typeof (result as { then?: unknown }).then === "function") {
-                        void Promise.resolve(result).catch(() => undefined);
+                    // handled when the adapter drops it. A lost cluster message write is
+                    // reported to the publish-loss owners.
+                    if (result instanceof Promise) {
+                        void result.then(undefined, onRejected);
+                    } else if (result && typeof (result as { then?: unknown }).then === "function") {
+                        void Promise.resolve(result).then(undefined, onRejected);
                     }
                     return result;
                 };
+                wrappedAdapterMethods.set(property, wrapped);
+                return wrapped;
             },
         }) as Redis;
     }
@@ -303,6 +390,7 @@ export function closeRedisSocketClusterClient(): void {
     _socketClusterAdapterRedis = null;
     _socketClusterAdapterDuplicateCount = 0;
     _socketClusterRedisUrl = null;
+    socketClusterAdapterPublishLossPending = false;
 
     if (!redis) return;
     try {

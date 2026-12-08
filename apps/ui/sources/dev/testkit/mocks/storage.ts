@@ -10,6 +10,7 @@ import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 
 import {
     createStorageModuleStub as createStorageModuleRuntimeStub,
+    createStorageMockHook,
     createLiveStorageStoreMock as createLiveStorageRuntimeStoreMock,
     createStorageStoreMock as createStorageRuntimeStoreMock,
     createUseCurrentSecretBindingsByProfileIdMutableMock,
@@ -57,6 +58,16 @@ function extendModuleMock<TModule extends object>(module: TModule, extra: Partia
     return out as TModule;
 }
 
+function storageHookOverrides(
+    overrides: Partial<StorageStoreModule>,
+    storage = overrides.storage,
+): Pick<Partial<StorageStoreModule>, 'useStorage'> {
+    if (overrides.useStorage) return {};
+    if (typeof storage === 'function') return { useStorage: storage };
+    if (typeof overrides.getStorage === 'function') return { useStorage: createStorageMockHook(overrides.getStorage) };
+    return {};
+}
+
 export async function createStorageModuleMock(options: CreateStorageModuleMockOptions): Promise<StorageModule> {
     const module = await mergeModuleMock<StorageModule>(options);
     const overrides = options.overrides as Partial<StorageModule>;
@@ -84,6 +95,7 @@ export async function createStorageModuleMock(options: CreateStorageModuleMockOp
         return extendModuleMock(moduleWithCurrentSecretBindings, {
             storage,
             getStorage: () => storage,
+            ...storageHookOverrides(overrides, storage),
             ...createProjectAccountRowHookMocks(storage, overrides),
             ...(!Object.prototype.hasOwnProperty.call(overrides, 'useAuthoringMemoryField') ? {
                 useAuthoringMemoryField: ((name: keyof typeof authoringMemoryDefaults) =>
@@ -92,10 +104,11 @@ export async function createStorageModuleMock(options: CreateStorageModuleMockOp
         });
     }
     if (typeof (options.overrides as { getStorage?: unknown }).getStorage === 'function') {
-        return moduleWithCurrentSecretBindings;
+        return extendModuleMock(moduleWithCurrentSecretBindings, storageHookOverrides(overrides));
     }
     return extendModuleMock(moduleWithCurrentSecretBindings, {
         getStorage: () => moduleWithCurrentSecretBindings.storage,
+        ...storageHookOverrides(overrides),
     });
 }
 
@@ -114,9 +127,9 @@ export async function createStorageStoreModuleMock(
 ): Promise<StorageStoreModule> {
     const module = await mergeModuleMock<StorageStoreModule>(options);
     const storageOverride = (options.overrides as { storage?: unknown }).storage;
-    if (!isStorageStoreLike(storageOverride)) return module;
+    if (!isStorageStoreLike(storageOverride)) return extendModuleMock(module, storageHookOverrides(options.overrides));
     const storage = adaptStorageStoreLike(storageOverride);
-    return extendModuleMock(module, { storage, getStorage: () => storage });
+    return extendModuleMock(module, { storage, getStorage: () => storage, ...storageHookOverrides(options.overrides, storage) });
 }
 
 export function createStorageModuleStub<TOverrides extends object>(overrides: TOverrides): StorageModule {

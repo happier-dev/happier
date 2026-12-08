@@ -11,12 +11,13 @@ import {
 } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import {
-  resolveTerminalPromptSubmissionFailureReason,
+  resolveTerminalPromptSubmissionFailure,
   type TerminalPromptSubmitVerificationPolicy,
 } from '../terminalHost/promptSubmitVerification';
 
+import { captureTerminalInputState } from '../terminalHost/inputStability';
 import { createTmuxTerminalControlPort } from './control';
-import { resolveTmuxPromptSubmitDelayMs } from './env';
+import { resolveTmuxPromptSubmitDelayMs, resolveTmuxSendKeysChunkSize } from './env';
 import { evaluateTmuxPaneLiveness } from './paneLiveness';
 import { TmuxUtilities, type TmuxSpawnOptions, type TmuxSpawnResult } from './TmuxUtilities';
 import { TerminalHostCreationError } from '../terminal/host/errors';
@@ -24,6 +25,7 @@ import { pasteTextViaTmuxBuffer } from './typeText';
 import type { TmuxCommandResult, TmuxControlSequence } from './types';
 import { createTmuxTerminalHostHandle } from './hostHandle';
 import { formatTmuxSessionIdentifier } from './identifiers';
+import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
   normalizeCapturedScreen,
 } from '../terminalHost/controlCapture';
@@ -122,29 +124,20 @@ function failedInjectionResult(params: Readonly<{
   };
 }
 
-const DEFAULT_INPUT_STABILITY_DELAY_MS = 50;
-
-function cursorPositionsEqual(
-  left: Readonly<{ x: number; y: number }> | null,
-  right: Readonly<{ x: number; y: number }> | null,
-): boolean {
-  if (left === null || right === null) return left === right;
-  return left.x === right.x && left.y === right.y;
-}
-
 export function createTmuxTerminalHostAdapter(params?: Readonly<{
   tmux?: TmuxTerminalHostUtility;
   now?: () => number;
   wait?: (delayMs: number) => Promise<void>;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy;
 }>): TerminalHostAdapter {
+  const environment = sessionProcessEnvironment();
   const tmux = params?.tmux ?? new TmuxUtilities();
   const now = params?.now ?? Date.now;
   const wait = params?.wait ?? ((delayMs: number) => (delayMs <= 0 ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, delayMs))));
-  const tmuxForEnvironment = (environment: Record<string, string> | undefined): TmuxTerminalHostUtility => {
+  const tmuxForEnvironment = bindToHostedSessionScope((environment: Record<string, string> | undefined): TmuxTerminalHostUtility => {
     if (params?.tmux) return params.tmux;
     return environment ? new TmuxUtilities(undefined, environment) : tmux;
-  };
+  });
   const tmuxForHandle = (handle: TerminalHostHandle): TmuxTerminalHostUtility =>
     tmuxForEnvironment(resolveTmuxCommandEnvironmentForHostHandle(handle));
 
@@ -176,22 +169,19 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
     // the old captureCurrentInput + isUserTyping(50,2) path that did three captures and fed a
     // single line into the parser.
     try {
-      const before = await handleTmux.captureCurrentInput(target);
-      const beforeCursor = await handleTmux.captureCursorPosition(target);
-      await wait(DEFAULT_INPUT_STABILITY_DELAY_MS);
-      const after = await handleTmux.captureCurrentInput(target);
-      const cursor = await handleTmux.captureCursorPosition(target);
-      const result = {
-        stable: before === after && cursorPositionsEqual(beforeCursor, cursor),
-        currentInput: after,
-        ...(cursor !== null ? { cursor } : {}),
-        observedAt: now(),
-      };
+      const result = await captureTerminalInputState({
+        sample: async () => ({
+          text: await handleTmux.captureCurrentInput(target),
+          cursor: await handleTmux.captureCursorPosition(target),
+        }),
+        wait,
+        now,
+      });
       logTmuxDebug('[TMUX] Input capture completed', {
         target,
         stable: result.stable,
         textLength: result.currentInput.length,
-        hasCursor: cursor !== null,
+        hasCursor: result.cursor !== undefined,
       });
       return result;
     } catch {
@@ -206,6 +196,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
 
   return {
     kind: 'tmux',
+    interruptSendsEscape: true,
     async createOrAttachHost(opts) {
       // requireNewSession below never attaches to an existing native process.
       if (opts.prepareLaunch) opts = { ...opts, ...await opts.prepareLaunch() };
@@ -219,7 +210,10 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         requireNewSession: true,
       }, { ...opts.spawnEnv });
       if (!result.success) {
-        const error = new Error(result.error ?? 'Failed to create tmux terminal host');
+        const error = Object.assign(
+          new Error(result.error ?? 'Failed to create tmux terminal host'),
+          result.spawnFailure?.errno ? { code: result.spawnFailure.errno } : {},
+        );
         throw new TerminalHostCreationError([error], error.message, {
           creationDisposition: result.creationDisposition,
           cleanupIncomplete: result.cleanupIncomplete === true,
@@ -290,8 +284,8 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         signal: input.signal,
         resolveDeliveryState: input.resolveDeliveryState,
         bufferName: createTmuxPromptBufferName(),
-        submitDelayMs: resolveTmuxPromptSubmitDelayMs(),
-        postSubmitSettleMs: resolveTmuxPromptSubmitDelayMs(),
+        submitDelayMs: resolveTmuxPromptSubmitDelayMs(environment),
+        postSubmitSettleMs: resolveTmuxPromptSubmitDelayMs(environment),
         timeoutMs: input.scheduling.timeoutMs ?? resolveTerminalPromptWriteTimeoutMs(input.text),
         wait,
         ...(params?.promptSubmitVerification?.shouldVerifyAfterSubmit(input.text)
@@ -321,19 +315,12 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
       });
 
       if (!typed.success) {
-        const reason = typed.reason === 'verification_failed'
-          ? resolveTerminalPromptSubmissionFailureReason(typed.reason)
-          : typed.reason === 'submit_failed'
-            ? 'submit_failed'
-            : typed.reason === 'timeout'
-              ? 'timeout'
-              : 'write_failed';
+        const reason = typed.reason === 'verification_failed' || typed.reason === 'submit_failed' || typed.reason === 'timeout'
+          ? typed.reason
+          : 'write_failed';
         return failedInjectionResult({
           handle,
-          reason,
-          phase: typed.phase,
-          duplicateRisk: typed.duplicateRisk,
-          recoverable: typed.duplicateRisk !== 'likely',
+          ...resolveTerminalPromptSubmissionFailure({ reason, phase: typed.phase, duplicateRisk: typed.duplicateRisk }),
           observedAt: now(),
         });
       }
@@ -354,6 +341,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
     createControlPort(handle) {
       const handleTmux = tmuxForHandle(handle);
       return createTmuxTerminalControlPort({
+        chunkSize: resolveTmuxSendKeysChunkSize(environment),
         target: targetFromHandle(handle),
         executor: (args, options) => handleTmux.executeTmuxCommand(
           [...args],

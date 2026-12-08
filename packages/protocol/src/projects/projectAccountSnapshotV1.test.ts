@@ -1,8 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, getWorkspaceSyncWorkerCopyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1, ProjectAccountSnapshotV1Schema } from './projectAccountSnapshotV1.js';
 
 describe('ProjectAccountSnapshotV1', () => {
+  it('retains the full managed target identity across metadata edits and forbids rebinding it', () => {
+    const native = { v: 2 as const, kind: 'managed' as const, id: 'native', serverId: 'home', managedId: 'guest',
+      controller: { machineId: 'host', installationId: 'current' }, rootPath: '/repo', createdAtMs: 1 };
+    const previous = { workspaceRefs: [native], relationships: [] };
+    expect(parseProjectAccountSnapshotV1(previous)).toEqual(previous);
+    expect(() => assertProjectAccountSnapshotTransition(previous, { ...previous, workspaceRefs: [{ ...native, label: 'Renamed' }] }))
+      .not.toThrow();
+    for (const replacement of [
+      { ...native, managedId: 'other-guest' },
+      { ...native, controller: { ...native.controller, machineId: 'other-host' } },
+      { ...native, controller: { ...native.controller, installationId: 'replaced' } },
+      { ...native, rootPath: '/other' },
+      { id: native.id, serverId: native.serverId, machineId: 'host', rootPath: native.rootPath, createdAtMs: 1 },
+    ]) {
+      expect(() => assertProjectAccountSnapshotTransition(previous, { ...previous, workspaceRefs: [replacement] }))
+        .toThrow(expect.objectContaining({ code: 'workspace_ref_in_use' }));
+    }
+  });
+
   it('preserves bound worker-copy provenance while older or unknown provenance remains ordinary Sync', () => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const relationship = {
@@ -144,11 +163,12 @@ describe('ProjectAccountSnapshotV1', () => {
         ...ref, source: { sourceId: 'saved-source', revision: 1 },
       })),
     })).not.toThrow();
+    // A checkout's Project may change (the person's Group/Separate, or its repository first arriving; owner 11-08).
     expect(() => assertProjectAccountSnapshotTransition(anchored, {
       ...anchored,
       workspaceRefs: anchored.workspaceRefs.map((ref) => ref.id === 'alpha'
         ? { ...ref, projectKey: 'another-project' } : ref),
-    })).toThrow(expect.objectContaining({ code: 'workspace_ref_in_use' }));
+    })).not.toThrow();
     expect(() => assertProjectAccountSnapshotTransition(anchored, {
       ...anchored,
       workspaceRefs: anchored.workspaceRefs.map((ref) => ref.id === 'alpha'
@@ -217,6 +237,34 @@ describe('ProjectAccountSnapshotV1', () => {
     expect(() => parseProjectAccountSnapshotV1({
       relationships: [{ relationshipId: 'malformed' }],
     })).toThrow();
+  });
+
+  it.each([100, 1000])('admits a changed edge with linear reference work at %i refs', refCount => {
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+    const workspaceRefs = Array.from({ length: refCount }, (_, index) => ({
+      id: `cost-ref-${index}`, serverId: 'home', machineId: `machine-${index}`, rootPath: `/workspace-${index}`, createdAtMs: 1,
+    }));
+    const relationships = Array.from({ length: refCount / 2 }, (_, index) => ({
+      v: 1 as const, relationshipId: `edge-${index}`, controllerMachineId: workspaceRefs[index * 2]!.machineId,
+      alphaWorkspaceRefId: workspaceRefs[index * 2]!.id, betaWorkspaceRefId: workspaceRefs[index * 2 + 1]!.id,
+      mode: 'keep_synced' as const, enabled: index !== 0, contentPolicy, createdAtMs: 1, updatedAtMs: 1,
+    }));
+    const base = { workspaceRefs, relationships };
+    const next = { workspaceRefs, relationships: [{ ...relationships[0]!, enabled: true, updatedAtMs: 2 }, ...relationships.slice(1)] };
+
+    let refIdReads = 0;
+    const trim = String.prototype.trim;
+    const instrument = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      if (this.startsWith('cost-ref-')) refIdReads += 1;
+      return trim.call(this);
+    });
+    try {
+      assertProjectAccountSnapshotTransition(base, next);
+    } finally {
+      instrument.mockRestore();
+    }
+    expect(refIdReads).toBeLessThanOrEqual(24 * (workspaceRefs.length + relationships.length));
   });
 
   it('validates workspace identity, scope, relationship references, and endpoint-pair ownership together', () => {

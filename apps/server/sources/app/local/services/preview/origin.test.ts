@@ -9,15 +9,16 @@ async function loadPreviewOriginModule(): Promise<PreviewOriginModule | null> {
 describe("local service preview origin policy", () => {
     it.each([
         { publicBaseUrl: "http://localhost:8181", hostOriginBaseDomain: "localhost", origin: "http://preview-123.localhost:8181" },
+        { publicBaseUrl: "http://127.0.0.1:8181", hostOriginBaseDomain: "localhost", origin: "http://preview-123.localhost:8181" },
         { publicBaseUrl: "http://home.localhost:8181", hostOriginBaseDomain: "preview.localhost", origin: "http://preview-123.preview.localhost:8181" },
-        { publicBaseUrl: "https://home.example.test:8443", hostOriginBaseDomain: "preview.example.test", origin: "https://preview-123.preview.example.test:8443" },
+        { publicBaseUrl: "https://home.example.test:8443", hostOriginBaseDomain: "preview.other.test", origin: "https://preview-123.preview.other.test:8443" },
     ])("preserves the admitted Home scheme and port ($publicBaseUrl)", async ({ publicBaseUrl, hostOriginBaseDomain, origin }) => {
         const mod = await loadPreviewOriginModule();
         expect(mod?.resolveLocalServiceHostOrigin({ publicBaseUrl, hostOriginBaseDomain, resourceId: "preview_123" }))
             .toEqual({ ok: true, origin });
     });
 
-    it.each(["http://127.0.0.1:8181", "http://[::1]:8181", "http://home.local:8181", "http://localhost.example.test:8181", "http://notlocalhost:8181"])(
+    it.each(["http://[::1]:8181", "http://home.local:8181", "http://localhost.example.test:8181", "http://notlocalhost:8181"])(
         "keeps HTTPS required outside localhost names (%s)", async (publicBaseUrl) => {
             const mod = await loadPreviewOriginModule();
             expect(mod?.resolveLocalServiceHostOrigin({ publicBaseUrl, hostOriginBaseDomain: "preview.localhost", resourceId: "preview_123" }))
@@ -27,7 +28,7 @@ describe("local service preview origin policy", () => {
 
     it("refuses an HTTP preview domain outside localhost even on a loopback Home", async () => {
         const mod = await loadPreviewOriginModule();
-        expect(mod?.resolveLocalServiceHostOrigin({ publicBaseUrl: "http://home.localhost:8181", hostOriginBaseDomain: "preview.example.test", resourceId: "preview_123" }))
+        expect(mod?.resolveLocalServiceHostOrigin({ publicBaseUrl: "http://home.localhost:8181", hostOriginBaseDomain: "preview.other.test", resourceId: "preview_123" }))
             .toEqual({ ok: false, reasonCode: "https_required" });
     });
 
@@ -37,7 +38,7 @@ describe("local service preview origin policy", () => {
         const result = mod?.resolveLocalServicePreviewUrl({
             originMode: "host",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             previewId: "preview_123",
             initialPath: { pathname: "/dashboard", search: "?tab=preview" },
             token: "token_123",
@@ -45,8 +46,8 @@ describe("local service preview origin policy", () => {
 
         expect(result).toEqual({
             ok: true,
-            url: "https://preview-123.preview.happier.test/dashboard?tab=preview&previewToken=token_123",
-            origin: "https://preview-123.preview.happier.test",
+            url: "https://preview-123.preview.other.test/dashboard?tab=preview&previewToken=token_123",
+            origin: "https://preview-123.preview.other.test",
         });
     });
 
@@ -66,12 +67,21 @@ describe("local service preview origin policy", () => {
         expect(result).toEqual({ ok: false, reasonCode: "host_origin_unavailable" });
     });
 
+    it.each(["preview.example.co.uk", "nested.preview.example.co.uk", "co.uk"])(
+        "refuses preview domains without independent site ownership (%s)", async (hostOriginBaseDomain) => {
+            const mod = await loadPreviewOriginModule();
+            expect(mod?.resolveLocalServiceHostOrigin({
+                publicBaseUrl: "https://home.example.co.uk", hostOriginBaseDomain, resourceId: "preview_123",
+            })).toEqual({ ok: false, reasonCode: "host_origin_unavailable" });
+        },
+    );
+
     it("refuses a configured preview hostname that equals the API origin", async () => {
         const mod = await loadPreviewOriginModule();
         expect(mod?.resolveLocalServicePreviewUrl({
             originMode: "host",
-            publicBaseUrl: "https://preview-123.preview.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            publicBaseUrl: "https://preview-123.preview.other.test",
+            hostOriginBaseDomain: "preview.other.test",
             previewId: "preview_123",
             initialPath: { pathname: "/", search: "" },
             token: "token_123",
@@ -107,7 +117,7 @@ describe("local service preview origin policy", () => {
         expect(mod?.resolveLocalServicePreviewUrl({
             originMode: "host",
             publicBaseUrl: "http://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             previewId: "preview_123",
             initialPath: { pathname: "/", search: "" },
             token: "token_123",
@@ -118,10 +128,10 @@ describe("local service preview origin policy", () => {
         const mod = await loadPreviewOriginModule();
 
         for (const hostOriginBaseDomain of [
-            "https://preview.happier.test",
-            "preview.happier.test/path",
-            "preview.happier.test:8443",
-            "-preview.happier.test",
+            "https://preview.other.test",
+            "preview.other.test/path",
+            "preview.other.test:8443",
+            "-preview.other.test",
         ]) {
             expect(mod?.resolveLocalServicePreviewUrl({
                 originMode: "host",

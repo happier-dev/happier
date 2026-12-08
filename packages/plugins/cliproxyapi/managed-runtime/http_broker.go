@@ -69,7 +69,7 @@ func (e *BrokerHTTPError) providerResponse(request *http.Request) *http.Response
 	if e.Code == "request_auth_unauthorized" || e.Code == "request_auth_purpose_forbidden" || e.Code == "request_auth_not_active" {
 		status, code = http.StatusForbidden, "source_unavailable"
 	}
-	// v7.2.95 carries the serving Gin context under this key into executor
+	// v8.0.61 carries the serving Gin context under this key into executor
 	// requests. Stamp the existing private refusal header before its Claude
 	// codec drops error.code; Happier's application owns the final body.
 	if serving, ok := request.Context().Value("gin").(*gin.Context); ok && serving != nil {
@@ -99,19 +99,19 @@ func NewHTTPBroker(config HTTPBrokerConfig) (*HTTPBroker, error) {
 	}, nil
 }
 
-func (b *HTTPBroker) LookupRequestAuth(ctx context.Context, purpose QualifiedPurpose) (OAuthBearerLease, error) {
+func (b *HTTPBroker) LookupRequestAuth(ctx context.Context, purpose QualifiedPurpose) (RequestAuthHeaders, error) {
 	if err := purpose.validate(); err != nil {
-		return OAuthBearerLease{}, fmt.Errorf("request-auth purpose is invalid: %w", err)
+		return RequestAuthHeaders{}, fmt.Errorf("request-auth purpose is invalid: %w", err)
 	}
-	var lease OAuthBearerLease
+	var lease RequestAuthHeaders
 	err := b.post(ctx, ConnectedAccountRequestAuthLookupPath, struct {
 		Purpose QualifiedPurpose `json:"purpose"`
 	}{Purpose: purpose}, &lease, 0)
 	if err != nil {
-		return OAuthBearerLease{}, err
+		return RequestAuthHeaders{}, err
 	}
-	if err := validateLease(lease, time.Now()); err != nil {
-		return OAuthBearerLease{}, fmt.Errorf("request-auth broker returned an invalid lease: %w", err)
+	if err := validateRequestAuthHeaders(lease, time.Now()); err != nil {
+		return RequestAuthHeaders{}, fmt.Errorf("request-auth broker returned an invalid lease: %w", err)
 	}
 	return lease, nil
 }
@@ -204,11 +204,7 @@ func (b *HTTPBroker) readTransportTuple(ctx context.Context) (requestAuthTranspo
 		if !ok || scope.path != b.config.ConsumerAccessPath {
 			return requestAuthTransportTuple{}, &BrokerHTTPError{StatusCode: http.StatusServiceUnavailable, Code: "request_auth_unavailable"}
 		}
-		access, err := scope.current()
-		if err != nil {
-			return requestAuthTransportTuple{}, &BrokerHTTPError{StatusCode: http.StatusServiceUnavailable, Code: "request_auth_unavailable"}
-		}
-		path = access.CapabilityPath
+		path = scope.access.CapabilityPath
 	}
 	transport, err := readScopedCapability(path)
 	if err != nil {
@@ -332,21 +328,41 @@ func readBoundedPrivateFile(path string, limit int64) ([]byte, error) {
 
 // A zero limit is used for the host-owned consumer census: no capacity policy
 // exists for its admitted subjects. Capability documents retain their own bound.
-func readPrivateFile(path string, limit int64) ([]byte, error) {
+type privateFileSnapshot struct {
+	path   os.FileInfo
+	parent os.FileInfo
+}
+
+func inspectPrivateFile(path string) (privateFileSnapshot, error) {
 	parentInfo, err := os.Lstat(filepath.Dir(path))
 	if err != nil {
-		return nil, err
+		return privateFileSnapshot{}, err
 	}
 	if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.Mode().IsDir() {
-		return nil, fmt.Errorf("private file parent is unsafe")
+		return privateFileSnapshot{}, fmt.Errorf("private file parent is unsafe")
 	}
 	pathInfo, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return privateFileSnapshot{}, err
 	}
 	if pathInfo.Mode()&os.ModeSymlink != 0 || !pathInfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("private file path is unsafe")
+		return privateFileSnapshot{}, fmt.Errorf("private file path is unsafe")
 	}
+	if runtime.GOOS != "windows" && pathInfo.Mode().Perm()&0o077 != 0 {
+		return privateFileSnapshot{}, fmt.Errorf("private file permissions are too broad")
+	}
+	return privateFileSnapshot{path: pathInfo, parent: parentInfo}, nil
+}
+
+func readPrivateFile(path string, limit int64) ([]byte, error) {
+	snapshot, err := inspectPrivateFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return readInspectedPrivateFile(path, snapshot, limit)
+}
+
+func readInspectedPrivateFile(path string, snapshot privateFileSnapshot, limit int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -356,7 +372,7 @@ func readPrivateFile(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fileInfo.Mode().IsRegular() || !os.SameFile(pathInfo, fileInfo) {
+	if !fileInfo.Mode().IsRegular() || !os.SameFile(snapshot.path, fileInfo) {
 		return nil, fmt.Errorf("private file changed during open")
 	}
 	if runtime.GOOS != "windows" {
@@ -390,7 +406,7 @@ func readPrivateFile(path string, limit int64) ([]byte, error) {
 	}
 	if finalParentInfo.Mode()&os.ModeSymlink != 0 ||
 		!finalParentInfo.Mode().IsDir() ||
-		!os.SameFile(parentInfo, finalParentInfo) {
+		!os.SameFile(snapshot.parent, finalParentInfo) {
 		return nil, fmt.Errorf("private file parent changed during read")
 	}
 	return data, nil

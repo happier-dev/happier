@@ -6,7 +6,9 @@ import {
     type HomeGovernancePolicyRecord,
 } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
-import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
+import { buildHomeConfigEnvFromRecord, readHomeSettingsInTx } from "@/app/home/settings/homeSettings";
 import {
     resolveTeamWorkosConnectionRuntimeInTx,
     resolveTeamWorkosProviderInstanceInTx,
@@ -76,10 +78,18 @@ export async function isDirectorySourceKindAllowedInTx(
     tx: Tx,
     kind: TeamDirectoryBindingConfigV1["kind"],
 ): Promise<boolean> {
-    if (!await isServerFeatureEnabledForHome("teams", { tx })) return false;
-    const policy = await readHomeGovernancePolicyInTx(tx);
-    const providerKind = resolveDirectorySourceProviderKind(kind);
-    return resolveTeamProviderKindPolicy(policy, providerKind) === "allowed";
+    return (await readAllowedDirectorySourceKindsInTx(tx, [kind])).length !== 0;
+}
+
+/** Capture the Home policy once for all source kinds in a selection. */
+export async function readAllowedDirectorySourceKindsInTx(
+    tx: Tx,
+    kinds: readonly TeamDirectoryBindingConfigV1["kind"][],
+): Promise<TeamDirectoryBindingConfigV1["kind"][]> {
+    const [settings, policy] = await Promise.all([readHomeSettingsInTx(tx), readHomeGovernancePolicyInTx(tx)]);
+    const env = buildHomeConfigEnvFromRecord(process.env, settings, undefined, homeAuthenticationPolicyConfigValues(policy.authentication));
+    if (!isServerFeatureEnabledForRequest("teams", env)) return [];
+    return kinds.filter(kind => resolveTeamProviderKindPolicy(policy, resolveDirectorySourceProviderKind(kind)) === "allowed");
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import * as React from 'react';
 import {
     getStorage,
@@ -9,7 +10,7 @@ import { useCallback } from 'react';
 import { buildMessageRouteId, type Message } from "@happier-dev/session-core/messages";
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
-import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSessionScreenFocusSignal, useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
 import {
@@ -54,6 +55,7 @@ import {
 } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHost';
 import { useTranscriptNativeViewportLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeViewportLifecycle';
 import { useTranscriptNativeMountSettleLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeMountSettleLifecycle';
+import { resolveTranscriptPaneFit } from '@/components/sessions/transcript/viewport/lifecycle/transcriptPaneFit';
 import type {
     BottomFollowAutomaticWriter,
 } from '@/components/sessions/transcript/viewport/bottomFollow/writeScheduler';
@@ -118,6 +120,8 @@ import type {
 import {
     useOptionalTranscriptSelectionState,
 } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { MessageSelectionMarkPlacementHost } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
+import { useSessionCockpitTranscriptBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import {
     isWebTranscriptScrollable,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
@@ -143,7 +147,7 @@ import {
 import { waitForNextTranscriptVisualUpdate } from '@/components/sessions/transcript/pagination/waitForNextTranscriptVisualUpdate';
 import { TranscriptFirstPaintPlaceholder } from '@/components/sessions/transcript/TranscriptFirstPaintPlaceholder';
 import { JumpToBottomButton } from '@/components/sessions/transcript/scroll/JumpToBottomButton';
-import { ComposerKeyboardFloatingInset } from '@/components/sessions/keyboardAvoidance';
+import { ComposerKeyboardFloatingInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset';
 import { TranscriptNavigationRail } from '@/components/sessions/transcript/navigation/TranscriptNavigationRail';
 import { TranscriptNavigationReturnPill } from '@/components/sessions/transcript/navigation/TranscriptNavigationReturnPill';
 import {
@@ -157,6 +161,10 @@ import {
     type TranscriptNavigationRuntimeAnchor,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationRuntimeAnchors';
 import { clearTranscriptNavigationVisibilityStore } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
+import { clearTranscriptLeadingRowStore } from '@/components/sessions/transcript/viewport/visibility/transcriptLeadingRowStore';
+import { TranscriptPlanStepPin } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepPin';
+import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
+import type { TranscriptPlanStepUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { TranscriptContentDemandProvider } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useTranscriptPrependHost } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptPrependHost';
@@ -199,6 +207,7 @@ import {
     estimateTranscriptRowHeightFromContent,
     resolveCommittedUtteranceIdentityForEstimate,
 } from '@/components/sessions/transcript/measurement/estimateTranscriptRowHeightFromCache';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveToolCallsGroupChromeVariant } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { buildTranscriptItemHeightSignatureKey } from '@/components/sessions/transcript/measurement/transcriptItemHeightCache';
 import { useTranscriptMeasurementHostWiring } from '@/components/sessions/transcript/measurement/useTranscriptMeasurementHostWiring';
@@ -217,28 +226,40 @@ import { stampViewportAnchorForEmit as stampViewportAnchorForEmitState } from '@
 import { readSessionViewportForEntry } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreAnchorUtilities';
 import { resolveTranscriptMountSettleTuning } from '@/components/sessions/transcript/viewport/lifecycle/mountSettleTuning';
 import { useTranscriptFirstPaintState, useTranscriptItemsPipeline, useTranscriptToolAutoExpandEffect } from '@/components/sessions/transcript/items/useTranscriptItemsPipeline';
-import { useSessionActionFieldOptionsForRowHeight } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { useTranscriptItemRenderer, useTranscriptItemsEdgeSlots } from '@/components/sessions/transcript/rowHost/useTranscriptRowHost';
 import { useTranscriptExpansionState } from '@/components/sessions/transcript/rowHost/useTranscriptExpansionState';
+import { TranscriptMessageCursorHost } from './messageCursor/TranscriptMessageCursorHost';
 import { TranscriptPendingNavigationLanding } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { TranscriptFindSurface } from '@/components/sessions/transcript/find/TranscriptFindSurface';
 import { useTranscriptFind, type TranscriptFindCorpus } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { revealTranscriptFindMatch } from '@/components/sessions/transcript/find/revealTranscriptFindMatch';
+import { closeTranscriptRowTouchActions } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
 export type { TranscriptViewportChangeState } from '@/components/sessions/transcript/chatListTypes';
 type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['explicitJumpTakeoverEffects'][number];
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
 const TRANSCRIPT_SCROLL_USER_INTENT_RECENT_MS = 500;
-export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
+/** Rows demand their content while this Session's screen is focused; only this provider follows focus. */
+function TranscriptScreenContentDemand(props: Readonly<{ children: React.ReactNode }>) {
+    return <TranscriptContentDemandProvider enabled={useSessionScreenIsFocused()}>{props.children}</TranscriptContentDemandProvider>;
+}
+
+export const ChatListInternal = React.memo(function ChatListInternal(props: ChatListInternalProps) {
     const transcriptSource = useSessionTranscriptSource();
     // Historical Agent attribution, resolved once for the whole transcript.
     // A Session can change Agent without changing identity, and every tool row
     // below this point needs to know which Agent produced it. Rows look the
     // answer up; they never rebuild the index.
-    const agentAttributionIndex = useSessionTranscriptAgentAttributionIndexForMessages(props.messagesById);
+    const agentAttributionIndex = useSessionTranscriptAgentAttributionIndexForMessages(
+        props.messagesById,
+        props.messageIdsOldestFirst,
+    );
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const transcriptContentMaxWidth = useLayoutMaxWidth();
+    // What floats over the transcript's end (the selection bar, a desktop Voice companion): the list keeps that
+    // much room after its last row, so a short scroll brings the newest row clear without moving any row.
+    const floatingClearancePx = useSessionCockpitTranscriptBottomClearance();
     const [isLoadingOlder, setIsLoadingOlder] = React.useState(false);
     const [listLayoutHeight, setListLayoutHeight] = React.useState(0);
     const [listLayoutWidthPx, setListLayoutWidthPx] = React.useState(() => {
@@ -517,6 +538,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         resolveWebViewportTelemetryDiagnostics,
     } = useTranscriptWebViewportTelemetryDiagnostics({
         chatListNativeId,
+        listRef,
         listContentHeightRef,
         listLayoutHeightRef,
         olderPaginationSnapshotRef,
@@ -538,15 +560,6 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     const transcriptScrollPinEnabled = useSetting('transcriptScrollPinEnabled');
     const transcriptScrollPinOffsetThresholdPx = useSetting('transcriptScrollPinOffsetThresholdPx');
     const transcriptToolCallsCollapsedPreviewCountSetting = props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount;
-    // F-4 (2026-08-11): the height-bearing half of the action-draft option resolution, so an
-    // `action-draft` row's size key moves when a synced settings push or a capabilities snapshot adds
-    // or removes one of its option rows while the row is offscreen. This hook is deliberately the
-    // narrow variant: it is inert until this session actually has a draft, and its result identity
-    // moves only when a painted option row does, so it does not churn the transcript.
-    const resolveActionDraftFieldOptions = useSessionActionFieldOptionsForRowHeight(
-        props.sessionId,
-        props.sessionServerId,
-    );
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
         isPinned: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).shouldFollowBottom,
         newActivityCount: 0,
@@ -683,8 +696,11 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     const {
         applyToolCallsGroupExpanded,
         expandedToolCallsAnchorMessageIds,
+        resolvePlanStepDisclosure,
         resolveThinkingExpanded,
+        resolveThinkingFolded,
         setExpandedToolCallsAnchorMessageIds,
+        setPlanStepExpanded,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
     } = useTranscriptExpansionState({
@@ -966,6 +982,8 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // The Session-surface key remounts this owner. A passive reset would erase
     // readiness already published by the warm renderer's child layout effects.
     const [firstListPaintObserved, setFirstListPaintObserved] = React.useState(false);
+    const firstListPaintObservedRef = React.useRef(false);
+    useCommittedTranscriptRef(firstListPaintObservedRef, firstListPaintObserved);
     const [nativeViewportPaintObserved, setNativeViewportPaintObservedState] = React.useState(false);
     const nativeViewportPaintObservedRef = React.useRef(false);
     const updateNativeViewportPaintObserved = React.useCallback((observed: boolean) => {
@@ -1005,8 +1023,10 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         () => resolveToolCallsGroupChromeVariant(props.toolChromeCommon),
         [props.toolChromeCommon],
     );
+    const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const itemsPipeline = useTranscriptItemsPipeline({
         showToolCalls: props.toolChromeCommon.showToolCalls,
+        toolRowsAreRuns: toolCallsGroupChromeVariant !== 'cards',
         activeTargetWindowTargetRef,
         activeThinkingMessageId: props.activeThinkingMessageId,
         canonicalWindowedItemsRef,
@@ -1024,8 +1044,9 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         messagesById: props.messagesById,
         preDecompositionItemsRef,
         renderWindowIndexMapRef,
-        resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
+        resolveThinkingFolded,
         rowFontScaleKey: resolveFontScaleKey(),
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
@@ -1034,6 +1055,9 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         tailContiguousBoundary,
         targetWindowActiveRef,
         transcriptToolCallsCollapsedPreviewCountSetting,
+        transcriptMarkers: props.transcriptMarkers,
+        planSteps: props.planSteps,
+        resolvePlanStepDisclosure,
     });
     const {
         buildRowShellSignature,
@@ -1047,10 +1071,12 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         listData,
         renderWindowProjection,
         resolveEntryRestoreOwnerAnchor,
-        resolveKindForMessageId,
         resolveNearestSurvivingViewportAnchorIndex,
         resolveNearestSurvivingViewportAnchorIndexFromItems,
         resolveRestoreAnchorRendererTargetFromLoadedItems,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
+        runPitchPx,
         resolveSeqForMessageId,
         resolveSeqForViewportAnchor,
         resolveTargetWindowItemSeq,
@@ -1090,6 +1116,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         return () => {
             clearStreamingSessionUiTelemetryMarks(props.sessionId);
             clearTranscriptNavigationVisibilityStore(props.sessionId);
+            clearTranscriptLeadingRowStore(props.sessionId);
         };
     }, [props.sessionId]);
     const applyBlankRecoveryEffects = React.useCallback((effects: readonly TranscriptBlankRecoveryEffect[]): void => {
@@ -1166,6 +1193,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // exact measurement beats the renderer's average-size learning for rows it has
     // not mounted yet (legend-list#492; live reopen/switch-back oscillation captures
     // 2026-07-22/23). Unknown rows return undefined and keep the renderer fallback.
+    const transcriptTextLineHeightPx = useTranscriptMarkdownTextStyle().lineHeight;
     const getEstimatedItemSize = React.useCallback((item: ChatTranscriptListItem): number | undefined => (
         estimateTranscriptRowHeightFromCache({
             reconciler: measurementReconciler,
@@ -1179,8 +1207,11 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
             item,
             toolCallsGroupChromeVariant,
             platformIsWeb: Platform.OS === 'web',
+            runPitchPx,
+            runRowTrailingGapPx: resolveRunRowTrailingGapPx(item.id),
+            textLineHeightPx: transcriptTextLineHeightPx,
         })
-    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, toolCallsGroupChromeVariant]);
+    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, resolveRunRowTrailingGapPx, runPitchPx, toolCallsGroupChromeVariant, transcriptTextLineHeightPx]);
     const getItemSizeVersion = React.useCallback((item: ChatTranscriptListItem): React.Key => (
         buildTranscriptItemHeightSignatureKey(buildRowShellSignature(item))
     ), [buildRowShellSignature]);
@@ -1300,12 +1331,17 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         props.sessionId,
         resolveViewportCommand,
     ]);
+    // Mirrors the Find model's open state for the content-height commit policy; the host itself
+    // does not render on Find open (only the Find surface subscribes).
+    const transcriptFindOpenRef = React.useRef(false);
     const {
         observeMountSettleMetrics,
         recordLayoutCommitObserved,
         shouldCommitContentHeightState,
     } = useTranscriptNativeMountSettleLifecycle({
+        committedListContentHeight: listContentHeight,
         composerInsetHeightRef,
+        entryRestoreOwner,
         jumpToSeqActive: props.jumpToSeq != null,
         lastPinOffsetForIntentRef,
         lifecycleHost,
@@ -1318,6 +1354,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         sessionOpenLatch,
         setNativeMountSettleDeadlineReached,
         setNativeMountSettleStable,
+        transcriptFindOpenRef,
     });
     const paintTelemetry = useTranscriptPaintTelemetry({
         clearWebStablePaintRetry,
@@ -1358,7 +1395,6 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         platformOS: Platform.OS,
         sessionEntryShouldFollowBottom: entryShouldFollowBottomForRender,
     });
-    const toolTimelineChromeMode = useSetting('toolViewTimelineChromeMode');
     const initialRichContentPresentationEnabled =
         Platform.OS === 'web' &&
         props.isLoaded &&
@@ -1487,17 +1523,21 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // persistent blank region only the user's first swipe healed. On focus-return, ask the
     // renderer to re-observe the natively displayed offset (Legend-only seam; FlashList and
     // web never implement it).
-    const sessionScreenFocused = useSessionScreenIsFocused();
-    const sessionScreenWasBlurredRef = React.useRef(false);
+    // Focus only starts this re-observation, so the list follows it by subscription: a tab switch
+    // does not render the list (its focus-drawn leaves read focus themselves).
+    const sessionScreenFocus = useSessionScreenFocusSignal();
     React.useEffect(() => {
-        if (!sessionScreenFocused) {
-            sessionScreenWasBlurredRef.current = true;
-            return;
-        }
-        if (!sessionScreenWasBlurredRef.current) return;
-        sessionScreenWasBlurredRef.current = false;
-        revalidateViewportAfterReveal();
-    }, [revalidateViewportAfterReveal, sessionScreenFocused]);
+        let wasBlurred = !sessionScreenFocus.get();
+        return sessionScreenFocus.subscribe(() => {
+            if (!sessionScreenFocus.get()) {
+                wasBlurred = true;
+                return;
+            }
+            if (!wasBlurred) return;
+            wasBlurred = false;
+            revalidateViewportAfterReveal();
+        });
+    }, [revalidateViewportAfterReveal, sessionScreenFocus]);
     // Row-local toggles (tool ROW inline expand/collapse, thinking) commit giant in-viewport
     // height changes without passing the group-toggle choke point. Under renderer-owned
     // local height restore (default Legend) this notification is the pre-commit seam that
@@ -1536,24 +1576,25 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         getMessageRevisionById: getTurnMessageRevisionById,
         handleRowLayoutMutation: handleRowLayoutMutationWithViewportOwnership,
         handleRowShellMeasured,
-        itemsRef,
         listData,
-        listOrientation,
         measurementReconciler,
         props,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
         resolveThinkingExpanded,
         returnFocusToTranscriptViewport,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded,
         toolRouteCommon: props.toolRouteCommon,
-        toolTimelineChromeMode,
     });
     const { renderItem, renderTranscriptItemAtIndex } = itemRenderer;
+    // The row renderer reaches mounted cells through the renderer's per-cell subscription; only the selection
+    // version is list-wide. (An array, not the bare number, which the renderer would read as a data version.)
     const transcriptListExtraData = React.useMemo(
-        () => [renderItem, transcriptMessageSelection.selectionVersion] as const,
-        [renderItem, transcriptMessageSelection.selectionVersion],
+        () => [transcriptMessageSelection.selectionVersion] as const,
+        [transcriptMessageSelection.selectionVersion],
     );
     const viewportAnchorCaptureHost = useTranscriptViewportAnchorCaptureHost({
         cancelScheduledViewportAnchorCapture,
@@ -1696,7 +1737,20 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // inline arrow here would churn the entry host's session-open effect deps on every render.
     const isScrollableRef = React.useRef<() => boolean>(() => false);
     const isScrollableForEntryHost = React.useCallback((): boolean => isScrollableRef.current(), []);
+    // The open-time fill asks the pager's own threshold predicate rather than keeping a second
+    // "enough history" rule. Web-only: native never reports DOM scroll metrics, so its fill and
+    // latch keep the scrollability rule.
+    const isOlderPaginationNearEdge = olderPagination.isNearOlderEdge;
+    const isViewportNearOlderEdge = React.useCallback((): boolean => {
+        const metrics = resolveWebScrollMetrics();
+        if (!metrics) return false;
+        return isOlderPaginationNearEdge({
+            offsetY: metrics.scrollTop,
+            scrollable: isWebTranscriptScrollable(metrics, 1),
+        });
+    }, [isOlderPaginationNearEdge, resolveWebScrollMetrics]);
     const entryHost = useTranscriptEntryHost({
+        firstListPaintObservedRef,
         activeTargetWindowTargetRef,
         anchorLookupExhaustedRef,
         anchorLookupInFlightRef,
@@ -1722,6 +1776,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         isLoaded: props.isLoaded,
         isScrollable: isScrollableForEntryHost,
         isViewportAnchorSeqLoaded,
+        isViewportNearOlderEdge,
         jumpToSeq: props.jumpToSeq,
         lastScrollOffsetForIntentRef,
         lastUserScrollIntentAtMsRef,
@@ -1862,6 +1917,10 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
             seqHint: message.seq ?? null }, { align: { kind: 'top-with-item-offset', itemOffsetPx: placement.itemOffsetPx } }),
         { tag: 'ChatList.revealNativeItem' });
     }, [jumpToTranscriptTarget, props.messagesById]);
+    // Rows key the message cursor by this same address (MessageView's transcript-source address).
+    const messageCursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
+        ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null,
+    [props.sessionId, transcriptSource.serverId, transcriptSource.sessionId]);
     const findLoadedMessages = React.useMemo(() => {
         const ids = new Set(props.items.flatMap(collectTranscriptNavigationMessageIdsForItem));
         return [...ids].flatMap((id) => props.messagesById[id] ? [props.messagesById[id]] : []);
@@ -1895,11 +1954,23 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         afterLoad: waitForNextTranscriptVisualUpdate,
         jumpToTarget: (target, context) => jumpToTranscriptTarget(target, { preferTargetWindow: true, signal: context.signal }),
         reveal: (match, context) => revealTranscriptFindMatch(match, {
-            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded,
+            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
             waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
             readClearancePx: () => findClearanceRef.current,
         }, context),
     });
+    React.useEffect(() => {
+        // Opening Find hands its ruler the current content height; while it stays open the
+        // commit policy commits every measured height.
+        const syncFindOpen = () => {
+            const open = transcriptFind.getSnapshot().open;
+            if (open === transcriptFindOpenRef.current) return;
+            transcriptFindOpenRef.current = open;
+            if (open) setListContentHeight(listContentHeightRef.current);
+        };
+        syncFindOpen();
+        return transcriptFind.subscribe(syncFindOpen);
+    }, [transcriptFind]);
     useCommittedTranscriptRef(
         shouldSuppressGenericViewportStateForProtectedJumpSeqRef,
         shouldSuppressGenericViewportStateForProtectedJumpSeq,
@@ -1928,11 +1999,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                 // fall through to measurement-based heuristic
             }
         }
-        const layout = listLayoutHeight;
-        const content = listContentHeight;
-        if (!Number.isFinite(layout) || layout <= 0) return false;
-        if (!Number.isFinite(content) || content <= 0) return false;
-        return content > layout + 16;
+        return resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
     }, [listContentHeight, listLayoutHeight, resolveWebScrollMetrics]);
     useCommittedTranscriptRef(isScrollableRef, isScrollable);
     // Initial fill has already advanced the sole older cursor and reported that more rows
@@ -1974,14 +2041,26 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         // and stays inert for a genuinely detached viewport.
         listRef.current?.notifyViewportGeometryChanged?.();
     }, [observeMountSettleMetrics]);
+    // The pinned step title shares the transcript's one top banner slot; an older-page banner takes it first.
+    const { activePlanStepPin } = itemsPipeline;
+    const onPressPlanStepPin = React.useCallback((step: TranscriptPlanStepUnitItem) => {
+        if (step.seq === null) return;
+        fireAndForget(jumpToTranscriptTarget({ kind: 'seq', seq: step.seq }, {
+            align: { kind: 'top-with-item-offset', itemOffsetPx: itemsPipeline.runPitchPx + TRANSCRIPT_TOP_GUTTER_PX },
+        }), { tag: 'TranscriptPlanStepPin.jumpToHeader' });
+    }, [itemsPipeline.runPitchPx, jumpToTranscriptTarget]);
+    const planStepPinOverlay = React.useMemo(() => (
+        <TranscriptPlanStepPin
+            sessionId={props.sessionId}
+            step={activePlanStepPin.step}
+            sourceIndex={activePlanStepPin.sourceIndex}
+            onPress={onPressPlanStepPin}
+        />
+    ), [activePlanStepPin, onPressPlanStepPin, props.sessionId]);
     const transcriptItemsEdgeSlots = useTranscriptItemsEdgeSlots({
         serverId: props.sessionServerId,
         showToolCalls: props.toolChromeCommon.showToolCalls,
-        bottomNotice: props.bottomNotice,
         composerInsetHeight,
-        controlSwitchTo: props.controlSwitchTo,
-        controlledByUserOverride: props.controlledByUserOverride,
-        externalControlFooter: props.externalControlFooter,
         handleComposerInsetHeightChange,
         isLoadingOlder,
         mainTranscriptListShellFrame,
@@ -1990,7 +2069,6 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         olderPaginationCanContinue: canContinueOlderPagination,
         onRetryOlderPagination: olderPagination.retryLoad,
         onContinueOlderPagination: olderPagination.continueOlderLoad,
-        onRequestSwitchToRemote: props.onRequestSwitchToRemote,
         renderTranscriptItemAtIndex,
         sessionId: props.sessionId,
         showCatchUpOverlay: isCatchingUpNewer,
@@ -2057,6 +2135,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         pinThresholdPx,
         pinThresholdPxRef,
         platformOS: Platform.OS,
+        observeUncommittedContentHeight: jumpHost.observeUncommittedContentHeight,
         preemptExplicitJumpForUserTakeover: jumpHost.preemptExplicitJumpForUserTakeover,
         preemptEntryRestoreTransaction,
         prependHost,
@@ -2110,6 +2189,12 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         setListContentHeight,
         setListLayoutHeight,
     });
+    // A drag on the transcript closes a message's touch-opened actions (web closes them on the document's touchmove).
+    const scrollBeginDrag = scrollObservationHost.onScrollBeginDrag;
+    const onScrollBeginDrag = React.useCallback(() => {
+        closeTranscriptRowTouchActions();
+        scrollBeginDrag();
+    }, [scrollBeginDrag]);
     useCommittedTranscriptRef(
         observeCommittedProjectionLayoutRef,
         scrollObservationHost.observeCommittedProjectionLayout,
@@ -2134,7 +2219,6 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
             <TranscriptPendingNavigationLanding
                 address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
                 isLoaded={props.isLoaded}
-                focused={sessionScreenFocused}
                 hasOlder={hasMoreOlderRef.current !== false}
                 loadOlder={transcriptSource.history.loadOlder}
                 messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
@@ -2143,18 +2227,22 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                 waitForVisualUpdate={waitForNextTranscriptVisualUpdate}
                 jumpToTarget={jumpToTranscriptTarget}
             />
+            <TranscriptMessageCursorHost address={messageCursorAddress} items={props.items}
+                messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
+                jumpToTarget={jumpToTranscriptTarget} />
             <InitialPresentationReadinessProvider value={initialRichContentPresentationController.boundary}>
               <View
                 ref={transcriptViewportFocusRef}
                 style={{ flex: 1 }}
               >
                 <TranscriptFindSurface model={transcriptFind} source={transcriptSource} sessionId={props.sessionId}
-                    serverId={props.sessionServerId ?? transcriptSource.serverId} focused={sessionScreenFocused}
+                    serverId={props.sessionServerId ?? transcriptSource.serverId}
                     viewportRef={transcriptViewportFocusRef} items={props.items} loadedMessages={findLoadedMessages} publishCorpus={publishFindCorpus}
                     measureMessage={measureFindMessage} contentHeight={listContentHeight}
                     onClearanceChange={handleFindClearanceChange}
                     olderLoadFailed={olderPagination.loadFailed} onRetryOlderLoad={olderPagination.retryLoad}>
-                <TranscriptContentDemandProvider enabled={sessionScreenFocused}>
+                <TranscriptScreenContentDemand>
+                <MessageSelectionMarkPlacementHost listWidthPx={listLayoutWidthPx}>
                 <TranscriptListShell<ChatTranscriptListItem>
                     ref={commitListRef}
                     onRevealNativeItem={handleRevealNativeItem}
@@ -2176,7 +2264,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                     onLayout={scrollObservationHost.onLayout}
                     onContentSizeChange={scrollObservationHost.onContentSizeChange}
                     onScroll={scrollObservationHost.onScroll}
-                    onScrollBeginDrag={scrollObservationHost.onScrollBeginDrag}
+                    onScrollBeginDrag={onScrollBeginDrag}
                     onScrollEndDrag={scrollObservationHost.onScrollEndDrag}
                     onMomentumScrollBegin={scrollObservationHost.onMomentumScrollBegin}
                     onMomentumScrollEnd={scrollObservationHost.onMomentumScrollEnd}
@@ -2190,18 +2278,22 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                     onScrollToIndexFailed={onScrollToIndexFailed}
                     header={transcriptItemsEdgeSlots.edgeSlots.listHeaderNode}
                     footer={transcriptItemsEdgeSlots.edgeSlots.listFooterNode}
-                    olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay}
+                    olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay ?? planStepPinOverlay}
                     catchUpOverlay={transcriptItemsEdgeSlots.catchUpOverlay}
                     jumpToBottom={jumpToBottomAffordanceSlot}
+                    endRoomPx={floatingClearancePx}
                 />
+                </MessageSelectionMarkPlacementHost>
                 <TranscriptNavigationRail
                     entries={props.transcriptNavigationEntries}
+                    onHistoryDemandChange={props.onRailHistoryDemandChange}
                     onJumpToEntry={handleTranscriptNavigationRailJump}
                     paneHeightPx={listLayoutHeight}
                     paneWidthPx={listLayoutWidthPx}
                     reducedMotion={reducedMotionPreferred}
                     sessionId={props.sessionId}
                     transcriptContentWidthPx={Math.min(listLayoutWidthPx, transcriptContentMaxWidth)}
+                    transcriptFitsPane={resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'fits'}
                     transcriptMaxWidthPx={transcriptContentMaxWidth}
                 />
                 <TranscriptNavigationReturnPill
@@ -2212,7 +2304,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
                 {showFirstPaintPlaceholder ? (
                     <TranscriptFirstPaintPlaceholder reducedMotion={reducedMotionPreferred} />
                 ) : null}
-                </TranscriptContentDemandProvider>
+                </TranscriptScreenContentDemand>
                 </TranscriptFindSurface>
               </View>
             </InitialPresentationReadinessProvider>

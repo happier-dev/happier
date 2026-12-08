@@ -1,12 +1,14 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { ExternalSessionAttachRequestSchema, ExternalSessionAttachResponseSchema, ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionDetachRequestSchema, ExternalSessionDetachResponseSchema, ExternalSessionFollowPolicySetRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionLinkEnsureResponseSchema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionCandidateDeleteResponseSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema, ExternalSessionStatusGetRequestSchema, ExternalSessionStatusActionInputV1Schema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema, ExternalSessionViewerFollowActionInputV1Schema, ExternalSessionViewerFollowActionResultV1Schema, ExternalSessionViewerUnfollowActionInputV1Schema, ExternalSessionViewerUnfollowActionResultV1Schema } from '../../../sessions/external/daemonRpcV1.js';
 import { ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } from '../../../sessions/external/secureRefreshV1.js';
 import { ExternalSessionTakeoverInputV1Schema, ExternalSessionTakeoverResultV1Schema } from '../../../sessions/external/takeoverV1.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { type ActionInputHints } from '../../metadata.js';
 import { ExternalSessionBackgroundFollowActionResultV1Schema, ExternalSessionFollowPolicySetResponseSchema, ExternalSessionStatusGetResponseSchema, ExternalSessionStatusActionResultV1Schema } from '../../../sessions/external/daemonRpcV1.js';
-import { ExternalSessionMaterializeStartInputV1Schema, ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeActionResultV1Schema, ExternalSessionOperationActionResultV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationDiscardInputV1Schema, ExternalSessionOperationResumeInputV1Schema, ExternalSessionOperationRetryInputV1Schema, ExternalSessionOperationStatusInputV1Schema, ExternalSessionOperationTransportReferenceV1Schema, ExternalSessionTakeoverStartInputV1Schema, projectExternalSessionMaterializeActionResultV1, projectExternalSessionOperationActionResultV1 } from '../../../sessions/external/operationActionSchemasV1.js';
+import { ExternalSessionMaterializeStartInputV1Schema, ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeActionResultV1Schema, ExternalSessionOperationActionResultV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationDiscardInputV1Schema, ExternalSessionOperationResumeInputV1Schema, ExternalSessionOperationRetryInputV1Schema, ExternalSessionOperationStatusInputV1Schema, ExternalSessionOperationTransportReferenceV1Schema, ExternalSessionTakeoverStartInputV1Schema, ExternalSessionTakeoverActionInputV1Schema, projectExternalSessionMaterializeActionResultV1, projectExternalSessionOperationActionResultV1 } from '../../../sessions/external/operationActionSchemasV1.js';
+import { ExternalSessionOperationStatusResponseV1Schema } from '../../../sessions/external/operationActionSchemasV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
 
 
@@ -24,7 +26,6 @@ export function projectExternalSessionOperationResult(
   value: unknown,
   context: ActionSurfaceBindingContext,
 ): unknown {
-  const semantic = ExternalSessionOperationActionResultV1Schema.safeParse(value);
   const materialize = ExternalSessionMaterializeActionInputV1Schema.safeParse(
     context.input,
   );
@@ -37,15 +38,6 @@ export function projectExternalSessionOperationResult(
       ? reference.data.sessionId
       : null;
   if (!sessionId) throw new Error('external_session_operation_input_required');
-  if (semantic.success) {
-    if (
-      semantic.data.ok
-      && semantic.data.operation.sessionId !== sessionId
-    ) {
-      throw new Error('external_session_operation_session_mismatch');
-    }
-    return semantic.data;
-  }
   return projectExternalSessionOperationActionResultV1(value, sessionId);
 }
 
@@ -97,14 +89,17 @@ export function projectExternalSessionBackgroundFollowResult(value: unknown): un
         ok: false,
         errorCode: response.errorCode,
         error: response.error,
+        ...(response.retryable === undefined ? {} : { retryable: response.retryable }),
       });
 }
 
-export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
+function createExternalSessionOperationActionSpecsV1() {
+  const discardSummary = 'Throw away an unfinished import of an outside session and the partial copy it made.';
+  return [
   {
     id: 'sessions.external.materialize.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     title: 'Materialize external session',
-    description: 'Start or converge on the canonical external-session materialization operation.',
+    description: 'Start or converge on the canonical external-session materialization operation. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app\'s "Continue in a new session").',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START, mcpToolName: 'sessions_external_materialize_start' },
@@ -125,7 +120,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'write',
@@ -143,7 +138,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
     description: 'Start or converge on the canonical external-session takeover operation.',
     safety: 'danger',
     placements: [],
-    bindings: { rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START },
+    bindings: { rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, mcpToolName: 'sessions_external_takeover_start' },
     surfaceBindings: {
       rpc: {
         inputSchema: ExternalSessionTakeoverStartInputV1Schema,
@@ -153,16 +148,16 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       },
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
-      cli: false,
+      agent: true,
+      mcp: true,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'danger',
-    outputSchema: ExternalSessionOperationActionResponseV1Schema,
-    inputSchema: ExternalSessionTakeoverStartInputV1Schema,
+    outputSchema: ExternalSessionOperationActionResultV1Schema,
+    inputSchema: ExternalSessionTakeoverActionInputV1Schema,
     inputHints: {
       description: 'Start moving a session you began outside Happier into Happier, so you can steer it here.',
       title: 'Start external session takeover',
@@ -180,7 +175,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       rpc: {
         inputSchema: ExternalSessionOperationTransportReferenceV1Schema,
         decodeInput: identityActionSurfaceValue,
-        outputSchema: ExternalSessionOperationActionResponseV1Schema,
+        outputSchema: ExternalSessionOperationStatusResponseV1Schema,
         encodeOutput: identityActionSurfaceValue,
       },
       plugin: {
@@ -193,7 +188,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'read',
@@ -229,7 +224,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'write',
@@ -265,7 +260,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'write',
@@ -301,7 +296,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'write',
@@ -337,7 +332,7 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'danger',
@@ -350,11 +345,15 @@ export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 = [
     },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1: ReturnType<typeof createExternalSessionOperationActionSpecsV1> = lazyActionSpecArray(createExternalSessionOperationActionSpecsV1);
 
 
-export const ExternalSessionTakeoverActionInputSchema = ExternalSessionTakeoverInputV1Schema;
+export const ExternalSessionTakeoverActionInputSchema = lazyZodSchema(() => ExternalSessionTakeoverInputV1Schema);
 
-export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
+function createExternalSessionActionSpecs() {
+  return Object.freeze([
   {
     id: 'sessions.external.candidates.list', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List external session candidates',
@@ -419,7 +418,7 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'danger',
@@ -558,7 +557,10 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
     },
     surfaceBindings: {
       rpc: {
-        inputSchema: ExternalSessionFollowPolicySetRequestSchema,
+        inputSchema: lazyZodSchema(() => z.union([
+          ExternalSessionBackgroundFollowActionInputV1Schema,
+          ExternalSessionFollowPolicySetRequestSchema,
+        ])),
         decodeInput: identityActionSurfaceValue,
         outputSchema: ExternalSessionFollowPolicySetResponseSchema,
         encodeOutput: identityActionSurfaceValue,
@@ -597,6 +599,7 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
     placements: [],
     bindings: {
       rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET,
+      mcpToolName: 'sessions_external_status_get',
       rpcMethodAliases: [RPC_METHODS.DAEMON_DIRECT_SESSION_STATUS_GET_LEGACY],
     },
     surfaceBindings: {
@@ -612,11 +615,11 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
       },
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
-      cli: false,
+      agent: true,
+      mcp: true,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'read',
@@ -673,6 +676,7 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.transcript.readAfter', executionPlacement: 'session', approval: {result: 'required'},
+    originalExecution: { sessionReceiver: 'linked_source_machine' },
     title: 'Read external session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor for an external provider session.',
     safety: 'safe',
@@ -681,24 +685,27 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
       rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER,
       rpcMethodAliases: [RPC_METHODS.DAEMON_DIRECT_SESSION_TRANSCRIPT_READ_AFTER_LEGACY],
       sdkMethod: 'sessions.external.readAfterTranscript',
+      mcpToolName: 'sessions_external_transcript_read_after',
+    },
+    surfaceBindings: {
+      rpc: {
+        inputSchema: lazyZodSchema(() => z.union([ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptRefreshReadAfterRequestV1Schema])),
+        decodeInput: identityActionSurfaceValue,
+        outputSchema: lazyZodSchema(() => z.union([ExternalSessionTranscriptReadAfterResponseSchema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema])),
+        encodeOutput: identityActionSurfaceValue,
+      },
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
-      cli: false,
+      agent: true,
+      mcp: true,
+      cli: true,
       rpc: true,
     },
     sideEffectClass: 'read',
-    outputSchema: lazyZodSchema(() => z.union([
-      ExternalSessionTranscriptReadAfterResponseSchema,
-      ExternalSessionTranscriptRefreshReadAfterResponseV1Schema,
-    ])),
-    inputSchema: lazyZodSchema(() => z.union([
-      ExternalSessionTranscriptReadAfterRequestSchema,
-      ExternalSessionTranscriptRefreshReadAfterRequestV1Schema,
-    ])),
+    outputSchema: ExternalSessionTranscriptReadAfterResponseSchema,
+    inputSchema: ExternalSessionTranscriptReadAfterRequestSchema,
     inputHints: {
       description: 'Read what an outside session has said since a point in its conversation.',
       title: 'Read external session transcript after cursor',
@@ -755,4 +762,7 @@ export const EXTERNAL_SESSION_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const EXTERNAL_SESSION_ACTION_SPECS: ReturnType<typeof createExternalSessionActionSpecs> = lazyActionSpecArray(createExternalSessionActionSpecs);
 

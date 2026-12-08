@@ -24,7 +24,7 @@ export function prepareSessionOrganizationDisplayEnvelopeForAccountModeV1(params
   if (!params.envelope) return null;
   if (params.envelope.t === 'encrypted' || params.accountMode === 'plain') return params.envelope;
   if (!params.material) throw new SessionOrganizationContentUnavailableError();
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_organization_display',
     material: params.material, payload: params.envelope.v, randomBytes: params.randomBytes }) };
 }
 

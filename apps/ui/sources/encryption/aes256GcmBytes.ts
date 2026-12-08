@@ -32,8 +32,22 @@ function toWebCryptoArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     return copy.buffer;
 }
 
-async function importKey(subtle: SubtleCrypto, key: Uint8Array): Promise<CryptoKey> {
-    return await subtle.importKey('raw', toWebCryptoArrayBuffer(key), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+const importedKeyCacheBySubtle = new WeakMap<SubtleCrypto, WeakMap<Uint8Array, Promise<CryptoKey>>>();
+
+function importKey(subtle: SubtleCrypto, key: Uint8Array): Promise<CryptoKey> {
+    let byKey = importedKeyCacheBySubtle.get(subtle);
+    if (!byKey) {
+        byKey = new WeakMap<Uint8Array, Promise<CryptoKey>>();
+        importedKeyCacheBySubtle.set(subtle, byKey);
+    }
+    const cached = byKey.get(key);
+    if (cached) return cached;
+    const imported = subtle.importKey('raw', toWebCryptoArrayBuffer(key), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    byKey.set(key, imported);
+    void imported.catch(() => {
+        if (byKey!.get(key) === imported) byKey!.delete(key);
+    });
+    return imported;
 }
 
 export async function sealAes256GcmBytes(input: Readonly<{

@@ -3,17 +3,74 @@ import { describe, expect, it } from 'vitest';
 import { ScopeActionInputSchemas } from '../../actions/scopeActionFamily.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../listing/query.js';
 import { projectSessionListFilterAfterHomeQueryV1, projectSessionListFilterHomeQueriesV1 } from './sessionListFilterQueryV1.js';
-import { canSessionListFilterIncludeRunsV1, matchSessionBotFilterV1, matchSessionProjectFilterV1, matchSessionListFilterV1, normalizeSessionListFilterV1, readSessionListStartedByV1, SessionListFilterV1Schema } from './sessionListFilterV1.js';
+import { canSessionListFilterIncludeRunsV1, matchSessionBotFilterV1, matchSessionProjectFilterV1, matchSessionProjectScopeV1, matchSessionListFilterV1, normalizeSessionListFilterV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, SessionListFilterStoredReadV1Schema, SessionListFilterV1Schema, type SessionListFilterV1 } from './sessionListFilterV1.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { listSessionPresentationStatesForWorkStatusFilterV1 } from '../awareness/presentationV1.js';
 
 const CODEX_TARGET = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
 
 describe('SessionListFilterV1', () => {
-    it('does not turn an explicit empty Home selection into a structural-query proof', () => {
+    // UI refinements 2026-11-19 (b): in a list view a selection that describes nothing narrows nothing. An empty Home
+    // selection is no selection and an opaque key narrows no list. Stored reads keep the key ("never silently
+    // discarded") and follow rules keep failing closed.
+    it('narrows no list by an empty Home selection or an opaque key, while a follow rule stays closed', () => {
+        const facts = { serverId: 'home', kind: 'session' as const, startedBy: 'you' as const };
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        expect(matchSessionListFilterV1(base, facts, 'list')).toBe('match');
+        const emptyHomes: SessionListFilterV1 = { ...base, homeServerIds: [] };
+        const opaque = { ...base, retiredField: true } as SessionListFilterV1;
+        expect(matchSessionListFilterV1(emptyHomes, facts, 'list')).toBe('match');
+        expect(matchSessionListFilterV1(opaque, facts, 'list')).toBe('match');
+        expect(matchSessionListFilterV1(emptyHomes, facts, 'daemonRule')).toBe('miss');
+        expect(matchSessionListFilterV1(opaque, facts, 'daemonRule')).toBe('unavailable');
+        expect(SessionListFilterStoredReadV1Schema.parse(opaque)).toHaveProperty('retiredField', true);
+    });
+    it('queries every mounted Home for an empty Home selection in a list, and none for a follow rule', () => {
+        const filter: SessionListFilterV1 = { ...normalizeSessionListFilterV1({ scope: 'all_accessible' }), homeServerIds: [] };
+        const options = { storage: 'active' as const, includeInactive: true, mountedHomeServerIds: ['a', 'b'] };
+        expect(projectSessionListFilterHomeQueriesV1(filter, options).map(({ serverId }) => serverId)).toEqual(['a', 'b']);
+        expect(projectSessionListFilterHomeQueriesV1(filter, { ...options, evaluator: 'daemonRule' })).toEqual([]);
+    });
+    it('applies complete existing Work choices to canonical Run presentation without rewriting raw state selections', () => {
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const run = { serverId: 'home', kind: 'run' as const, startedBy: 'you' as const, status: 'running' as const };
+        const working = { ...base, statuses: { include: listSessionPresentationStatesForWorkStatusFilterV1('working'), exclude: [] } };
+        expect(matchSessionListFilterV1(working, { ...run, workStatus: { bucket: 'working', tone: 'neutral' } })).toBe('match');
+        expect(matchSessionListFilterV1(working, run)).toBe('unavailable');
+        expect(matchSessionListFilterV1({ ...base, statuses: { include: ['thinking'], exclude: [] } },
+            { ...run, workStatus: { bucket: 'working', tone: 'neutral' } })).toBe('miss');
+        const needsYou = listSessionPresentationStatesForWorkStatusFilterV1('needs_you');
+        expect(matchSessionListFilterV1({ ...base, statuses: { include: needsYou, exclude: [] } },
+            { ...run, workStatus: { bucket: 'needs_you', tone: 'attention' } })).toBe('match');
+        expect(matchSessionListFilterV1({ ...base, statuses: { include: [], exclude: needsYou } },
+            { ...run, workStatus: { bucket: 'needs_you', tone: 'attention' } })).toBe('miss');
+        expect(matchSessionListFilterV1({ ...base, statuses: { include: ['failed'], exclude: [] } },
+            { ...run, status: 'dispatch_failed', workStatus: { bucket: 'finished', tone: 'neutral' } })).toBe('match');
+    });
+    it('matches canonical Session and Run presentation states without treating Status as Session-only', () => {
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const failing = SessionListFilterV1Schema.parse({ ...base, statuses: { include: ['failed'], exclude: [] } });
+        const run = { serverId: 'home', kind: 'run' as const, startedBy: 'you' as const };
+        expect(canSessionListFilterIncludeRunsV1(failing)).toBe(true);
+        expect(matchSessionListFilterV1(failing, { ...run, status: 'failed' })).toBe('match');
+        expect(matchSessionListFilterV1(failing, run)).toBe('unavailable');
+        const running = SessionListFilterV1Schema.parse({ ...base, statuses: { include: ['running', 'stopping'], exclude: [] } });
+        expect(matchSessionListFilterV1(running, { ...run, status: 'running' })).toBe('match');
+        expect(matchSessionListFilterV1(running, { ...run, status: 'stopping' })).toBe('match');
+        expect(matchSessionListFilterV1(running, { ...run, status: 'disconnected' })).toBe('miss');
+        const excluded = SessionListFilterV1Schema.parse({ ...base, statuses: { include: [], exclude: ['failed'] } });
+        expect(matchSessionListFilterV1(excluded, { ...run, status: 'failed' })).toBe('miss');
+        expect(matchSessionListFilterV1(excluded, run)).toBe('unavailable');
+        expect(SessionListFilterV1Schema.safeParse({ ...base, statuses: { include: ['invented_state'], exclude: [] } }).success).toBe(false);
+    });
+    // UI refinements 2026-11-19 (b) supersedes "an explicit empty Home selection matches nothing" for list views: it is
+    // no selection there; a follow rule still reads it closed.
+    it('keeps an explicit empty Home selection out of structural-query proof: no list narrowing, a closed rule', () => {
         const filter = normalizeSessionListFilterV1({ homeServerIds: [], scope: 'all_accessible', startedBy: ['you'] });
         const local = projectSessionListFilterAfterHomeQueryV1(filter, 'home');
         expect(local.homeServerIds).toEqual([]);
-        expect(matchSessionListFilterV1(local, { serverId: 'home', kind: 'session', startedBy: 'you' })).toBe('miss');
+        expect(matchSessionListFilterV1(local, { serverId: 'home', kind: 'session', startedBy: 'you' })).toBe('match');
+        expect(matchSessionListFilterV1(local, { serverId: 'home', kind: 'session', startedBy: 'you' }, 'daemonRule')).toBe('miss');
     });
     it('admits canonical qualified Agent targets, not display names or unqualified routing ids', () => {
         const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
@@ -74,6 +131,35 @@ describe('SessionListFilterV1', () => {
             expect(SessionListFilterV1Schema.safeParse({ ...filter, updated }).success).toBe(false);
         }
     });
+    it('qualifies accepted Project preselection by Home while retaining canonical local evaluation for unpublished identities', () => {
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['a', 'b', 'c'], scope: 'all_accessible', projects: {
+            include: [{ serverId: 'a', projectKey: 'payments' }, { serverId: 'b', projectKey: 'other' }],
+            exclude: [{ serverId: 'a', projectKey: 'excluded' }],
+        } });
+        const options = { storage: 'active' as const, includeInactive: true, mountedHomeServerIds: ['a', 'b', 'c'] };
+        const queries = projectSessionListFilterHomeQueriesV1(filter, { ...options, projectFacet: 'query' });
+        expect(queries.map(({ serverId, query }) => [serverId, query.projectKeys])).toEqual([
+            ['a', { include: ['payments'], exclude: ['excluded'] }], ['b', { include: ['other'], exclude: [] }],
+        ]);
+        expect(projectSessionListFilterAfterHomeQueryV1(filter, 'a').projects).toEqual(filter.projects);
+        expect(projectSessionListFilterHomeQueriesV1(filter, options).every(({ query }) => !('projectKeys' in query))).toBe(true);
+    });
+
+    it('asks the Home for every key a saved Project\'s Sessions may carry, and matches them locally (owner 11-08)', () => {
+        // "nldw6" joined "payments" after its Sessions were stamped with its own id.
+        const workspaceRefs = [
+            { id: 'payments', serverId: 'a', machineId: 'm3', rootPath: '/pay', projectKey: 'payments', createdAtMs: 1 },
+            { id: 'nldw6', serverId: 'a', machineId: 'm6', rootPath: '/pay', projectKey: 'payments', createdAtMs: 2 },
+        ];
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['a'], scope: 'all_accessible', projects: {
+            include: [{ serverId: 'a', projectKey: 'payments' }], exclude: [] } });
+        const [home] = projectSessionListFilterHomeQueriesV1(filter, { storage: 'active', includeInactive: true,
+            mountedHomeServerIds: ['a'], projectFacet: 'query', workspaceRefs });
+        expect([...(home?.query.projectKeys?.include ?? [])].sort()).toEqual(['nldw6', 'payments']);
+        // The saved facet value (the anchor) matches a Session stamped with the joined checkout's own id.
+        expect(matchSessionProjectFilterV1({}, 'a', { serverId: 'a', projectKey: 'payments' }, workspaceRefs, { projectKey: 'nldw6' })).toBe('match');
+    });
+
     it('lets exhaustive previews omit attention promotion while preserving the structural corpus and transport page bound', () => {
         const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible',
             projects: { include: [{ serverId: 'home', projectKey: 'private-project' }], exclude: [] } });
@@ -81,13 +167,15 @@ describe('SessionListFilterV1', () => {
             limit: SESSION_LIST_PAGE_MAX_LIMIT, includeAttention: false };
         const [preview] = projectSessionListFilterHomeQueriesV1(filter, options);
         expect(preview?.query).toEqual({ v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
-            attention: 'any', audiences: [], tagIds: [], includeAttention: false, limit: SESSION_LIST_PAGE_MAX_LIMIT });
+            attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false, limit: SESSION_LIST_PAGE_MAX_LIMIT });
         expect(projectSessionListFilterHomeQueriesV1(filter, { ...options, includeAttention: undefined })[0]?.query.includeAttention).toBe(true);
     });
     it('never uses list attention promotion as proof that a Run matches the selected starter', () => {
         const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you'] });
         expect(matchSessionListFilterV1(filter, { serverId: 'home', kind: 'run', startedBy: 'triggers', attentionRequired: true })).toBe('miss');
-        expect(matchSessionListFilterV1({ ...filter, startedBy: [] }, { serverId: 'home', kind: 'run', startedBy: 'you', attentionRequired: true })).toBe('miss');
+        // An empty starter selection is no list selection (UI refinements 2026-11-19); a follow rule still misses.
+        expect(matchSessionListFilterV1({ ...filter, startedBy: [] }, { serverId: 'home', kind: 'run', startedBy: 'you', attentionRequired: true })).toBe('match');
+        expect(matchSessionListFilterV1({ ...filter, startedBy: [] }, { serverId: 'home', kind: 'run', startedBy: 'you', attentionRequired: true }, 'daemonRule')).toBe('miss');
         expect(matchSessionListFilterV1({ ...filter, startedBy: ['you', 'you', 'you'] },
             { serverId: 'home', kind: 'run', startedBy: 'triggers', attentionRequired: false })).toBe('miss');
     });
@@ -126,17 +214,17 @@ describe('SessionListFilterV1', () => {
     it('round trips qualified include/exclude projects, canonical status and producer-owned subtree selection', () => {
         const filter = normalizeSessionListFilterV1({
             projects: { include: [{ serverId: ' home-a ', projectKey: ' payments ' }, { serverId: 'home-a', projectKey: 'payments' }], exclude: [{ serverId: 'home-b', projectKey: 'payments' }] },
-            statuses: ['failed', 'thinking', 'failed'], underSessionId: ' manager ',
+            statuses: { include: ['failed', 'thinking', 'failed'], exclude: [] }, underSessionId: ' manager ',
         });
-        expect(filter).toMatchObject({ projects: { include: [{ serverId: 'home-a', projectKey: 'payments' }], exclude: [{ serverId: 'home-b', projectKey: 'payments' }] }, statuses: ['failed', 'thinking'], underSessionId: 'manager' });
+        expect(filter).toMatchObject({ projects: { include: [{ serverId: 'home-a', projectKey: 'payments' }], exclude: [{ serverId: 'home-b', projectKey: 'payments' }] }, statuses: { include: ['failed', 'thinking'], exclude: [] }, underSessionId: 'manager' });
         expect(SessionListFilterV1Schema.parse(JSON.parse(JSON.stringify(filter)))).toEqual(filter);
-        expect(SessionListFilterV1Schema.safeParse({ ...filter, statuses: ['done'] }).success).toBe(false);
-        expect(ScopeActionInputSchemas['session.list.view.set'].parse({ filters: { projects: filter.projects, statuses: ['failed'], underSessionId: 'manager' } }).filters).toMatchObject({ statuses: ['failed'], underSessionId: 'manager' });
+        expect(SessionListFilterV1Schema.safeParse({ ...filter, statuses: { include: ['done'], exclude: [] } }).success).toBe(false);
+        expect(ScopeActionInputSchemas['session.list.view.set'].parse({ filters: { projects: filter.projects, statuses: { include: ['failed'], exclude: [] }, underSessionId: 'manager' } }).filters).toMatchObject({ statuses: { include: ['failed'], exclude: [] }, underSessionId: 'manager' });
     });
 
     it('uses one authorized tri-state predicate and never treats unavailable projects as satisfying exclusions', () => {
         const project = { serverId: 'home-a', projectKey: 'payments' };
-        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home-a'], projects: { include: [], exclude: [project] }, statuses: ['failed'] });
+        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home-a'], projects: { include: [], exclude: [project] }, statuses: { include: ['failed'], exclude: [] } });
         const facts = { serverId: 'home-a', kind: 'session' as const, startedBy: 'you' as const, source: 'persisted' as const, status: 'failed' as const };
         expect(matchSessionListFilterV1(filter, { ...facts, metadata: null })).toBe('unavailable');
         expect(matchSessionListFilterV1(filter, { ...facts, metadata: { projectId: 'payments' } })).toBe('unavailable');
@@ -152,7 +240,7 @@ describe('SessionListFilterV1', () => {
 
     it('requires producer evidence for scope and qualified facets and keeps person-started sessions distinct from agent work', () => {
         const filter = normalizeSessionListFilterV1({ homeServerIds: ['home-a'], scope: 'following', attention: 'needs_my_attention',
-            audiences: [{ serverId: 'home-a', kind: 'group', teamId: 'team', groupId: 'group' }], tagIds: [{ serverId: 'home-a', tagId: 'urgent' }], source: 'persisted' });
+            audiences: { include: [{ serverId: 'home-a', kind: 'group', teamId: 'team', groupId: 'group' }], exclude: [] }, tagIds: { include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] }, source: 'persisted' });
         const facts = { serverId: 'home-a', kind: 'session' as const, startedBy: 'you' as const, attentionRequired: true,
             scopeMatches: { following: true }, audiences: [{ kind: 'group' as const, teamId: 'team', groupId: 'group' }], tagIds: ['urgent'], source: 'persisted' as const };
         expect(matchSessionListFilterV1(filter, facts)).toBe('match');
@@ -183,6 +271,23 @@ describe('SessionListFilterV1', () => {
         expect(matchSessionProjectFilterV1({ workspaceId: 'checkout' }, 'home-a', project)).toBe('unavailable');
         expect(match({ projectId: '', workspaceId: 'checkout' })).toBe('unavailable');
         expect(matchSessionProjectFilterV1({ workspaceId: 'checkout' }, 'home-a', project, [...refs, { ...refs[0]!, projectKey: 'other' }])).toBe('unavailable');
+    });
+    it("scopes a Project to its anchor plus each member's own key, so a joined checkout keeps its stamped Sessions", () => {
+        const project = { serverId: 'home-a', projectKey: 'anchor' };
+        const ref = (id: string, projectKey?: string) => ({ id, serverId: 'home-a', ...(projectKey ? { projectKey } : {}),
+            machineId: 'machine', rootPath: `/${id}`, createdAtMs: 1 });
+        const refs = [ref('anchor', 'anchor'), ref('joined', 'anchor'), ref('standalone')];
+        const scope = resolveSessionProjectScopeV1(project, refs);
+        expect([...scope.projectKeys].sort()).toEqual(['anchor', 'joined']);
+        // A Session stamped before its checkout joined carries the checkout's own key.
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'joined' })).toBe('match');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'anchor' })).toBe('match');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'standalone' })).toBe('miss');
+        expect(matchSessionProjectScopeV1(null, 'home-b', scope, undefined, { projectKey: 'joined' })).toBe('miss');
+        expect(matchSessionProjectScopeV1({ workspaceId: 'joined' }, 'home-a', scope, refs)).toBe('match');
+        // Without a census member the scope is the anchor alone.
+        expect([...resolveSessionProjectScopeV1(project, undefined).projectKeys]).toEqual(['anchor']);
+        expect([...resolveSessionProjectScopeV1(project, [ref('joined', 'anchor')].map(r => ({ ...r, serverId: 'home-b' }))).projectKeys]).toEqual(['anchor']);
     });
     it('matches Bot identity only from authorized canonical metadata and distinguishes unavailable metadata', () => {
         expect(matchSessionBotFilterV1({ bot: { kind: 'bot', future: true } }, 'bot')).toBe('match');
@@ -217,7 +322,7 @@ describe('SessionListFilterV1', () => {
 
     it('requires the current closed filter shape and rejects unknown run facets', () => {
         expect(SessionListFilterV1Schema.safeParse({
-            scope: 'my_work', attention: 'any', source: 'all', homeServerIds: [], audiences: [], tagIds: [],
+            scope: 'my_work', attention: 'any', source: 'all', homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         }).success).toBe(false);
         expect(SessionListFilterV1Schema.safeParse({ ...normalizeSessionListFilterV1(), show: 'everything' }).success).toBe(false);
         expect(SessionListFilterV1Schema.safeParse({ ...normalizeSessionListFilterV1(), startedBy: ['host'] }).success).toBe(false);
@@ -233,29 +338,29 @@ describe('SessionListFilterV1', () => {
         const normalized = normalizeSessionListFilterV1({
             scope: 'all_accessible',
             homeServerIds: [' home-b ', '', 'home-a', 'home-b'],
-            audiences: [
+            audiences: { include: [
                 { serverId: ' home-a ', kind: 'team', teamId: ' team-a ' },
                 { serverId: 'home-a', kind: 'team', teamId: 'team-a' },
                 { serverId: 'home-b', kind: 'team', teamId: 'team-a' },
                 { serverId: '', kind: 'outside_teams' },
                 { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: ' group-a ' },
-            ],
-            tagIds: [
+            ], exclude: [] },
+            tagIds: { include: [
                 { serverId: 'home-b', tagId: ' urgent ' },
                 { serverId: 'home-b', tagId: 'urgent' },
                 { serverId: 'home-a', tagId: 'urgent' },
                 { serverId: 'home-a', tagId: '' },
-            ],
+            ], exclude: [] },
         });
         expect(normalized).toEqual({
             scope: 'all_accessible', attention: 'any', source: 'all', show: 'both', startedBy: ['you'],
             homeServerIds: ['home-b', 'home-a'],
-            audiences: [
+            audiences: { include: [
                 { serverId: 'home-a', kind: 'team', teamId: 'team-a' },
                 { serverId: 'home-b', kind: 'team', teamId: 'team-a' },
                 { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'group-a' },
-            ],
-            tagIds: [{ serverId: 'home-b', tagId: 'urgent' }, { serverId: 'home-a', tagId: 'urgent' }],
+            ], exclude: [] },
+            tagIds: { include: [{ serverId: 'home-b', tagId: 'urgent' }, { serverId: 'home-a', tagId: 'urgent' }], exclude: [] },
         });
         expect(normalizeSessionListFilterV1(normalized)).toEqual(normalized);
     });
@@ -270,23 +375,23 @@ describe('SessionListFilterV1', () => {
         const filters = normalizeSessionListFilterV1();
         expect(SessionListFilterV1Schema.safeParse({ ...filters, searchQuery: 'draft search' }).success).toBe(false);
         expect(SessionListFilterV1Schema.safeParse({
-            ...filters, audiences: [{ serverId: 'home-a', kind: 'team', teamId: 'team-a', access: 'admin' }],
+            ...filters, audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'team-a', access: 'admin' }], exclude: [] },
         }).success).toBe(false);
         expect(SessionListFilterV1Schema.safeParse({ ...filters, source: 'unknown' }).success).toBe(false);
     });
 
-    it('treats Project and status as Session facts, so they select no Runs instead of an unavailable Run corpus', () => {
+    it('treats Project as a Session fact without excluding Runs from a Status selection', () => {
         const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], show: 'both' });
         const run = { serverId: 'home', kind: 'run' as const, startedBy: 'you' as const, attentionRequired: false };
         expect(canSessionListFilterIncludeRunsV1(filter)).toBe(true);
         expect(matchSessionListFilterV1(filter, run)).toBe('match');
-        const failing = { ...filter, statuses: ['failed' as const] };
+        const failing = { ...filter, statuses: { include: ['failed' as const], exclude: [] } };
         const inPayments = { ...filter, projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] } };
-        for (const sessionOnly of [failing, inPayments]) {
-            expect(canSessionListFilterIncludeRunsV1(sessionOnly)).toBe(false);
-            expect(matchSessionListFilterV1(sessionOnly, run)).toBe('miss');
-        }
+        expect(canSessionListFilterIncludeRunsV1(failing)).toBe(true);
+        expect(matchSessionListFilterV1(failing, run)).toBe('unavailable');
+        expect(canSessionListFilterIncludeRunsV1(inPayments)).toBe(false);
+        expect(matchSessionListFilterV1(inPayments, run)).toBe('miss');
         // An emptied facet narrows nothing and keeps Runs in the corpus.
-        expect(canSessionListFilterIncludeRunsV1({ ...filter, statuses: [], projects: { include: [], exclude: [] } })).toBe(true);
+        expect(canSessionListFilterIncludeRunsV1({ ...filter, statuses: { include: [], exclude: [] }, projects: { include: [], exclude: [] } })).toBe(true);
     });
 });

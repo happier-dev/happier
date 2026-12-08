@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { describe, expect, it } from 'vitest';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { resolveProcessOwnerRequester } from '../ownership/resolveProcessOwnerRequester';
@@ -13,6 +14,22 @@ import { createDisconnectedTerminalHostResumeLifecycle } from '../../startup/dis
 import { createSessionRunnerRespawnManager } from '../../processSupervision/sessionRunnerRespawn';
 import { createStopSession } from '../../sessions/stopSession';
 import type { TrackedSession } from '../../types';
+import { localServiceProcfsFixture } from '@/daemon/local/services/inventory/platform/censusFixture.testkit';
+import { listHappierProcessRoots } from '../roots/listHappierProcessRoots';
+import { createLeftBehindPass } from '../leftBehind/leftBehindPass';
+import { createMachineProcessesView } from '../view/createMachineProcessesView';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { MachineProcessesStartAgainInputV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const scope = '123456789abc';
 const principal = { kind: 'uid', value: '501' } as const;
@@ -27,6 +44,7 @@ function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | '
     let visible = false;
     const partial: { pid: number; missing: string[] }[] = [];
     const censusRows: number[] = [];
+    const censusArgs: string[][] = [];
     const owner = { kind: 'session', sessionId: 'guest-session' } as const;
     const row = (pid: number, ppid: number, ownerTag?: string): ProcessCensusRow => ({
         pid, ppid, pgid: pid, start: { startTimeMs: pid * 10, native: `darwin-proc:${pid}:0:${pid}` },
@@ -47,8 +65,9 @@ function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | '
     // Native helper reads, clock and signals are the only substituted system boundaries.
     const censusDependencies: ProcessCensusDependencies = { platform: 'darwin', selfPid: process.pid,
         helperExecutablePath: '/fixture/helper', now: () => now,
-        async execFile() {
+        async execFile(_file, args) {
             if (!available) throw new Error('native read unavailable');
+            censusArgs.push([...args]);
             censusRows.push(rows.size);
             native?.onCensusRead?.();
             return { stdout: JSON.stringify({ v: 1, capturedAtMs: now, logicalCpus: 4, rows: [...rows.values()], partial }) };
@@ -66,35 +85,105 @@ function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | '
             async wait() { if (native) { await native.beforeVerification(); for (const pid of signals) rows.delete(pid); } } }, ...ports,
     });
     const target = (pid: number) => ({ ref: processRef(pid, rows.get(pid)!.start), expect: { level: 'proven' as const, owner } });
-    return { executor, rows, roots, ownership, tracker, signals, target, row, owner, partial, censusRows,
+    return { executor, rows, roots, ownership, tracker, signals, target, row, owner, partial, censusRows, censusArgs,
         advance: (ms: number) => { now += ms; }, setVisible: (value: boolean) => { visible = value; },
         setAvailable: (value: boolean) => { available = value; } };
 }
 
 describe('process Actions through the canonical ownership and tree owners', () => {
+    it('settles Kill tree from native absence while terminal PIDs await reaping', async () => {
+        const f = fixture({ closeTerminal: async () => {
+            for (const pid of [30, 20, 21]) f.rows.set(pid, { ...f.rows.get(pid)!, state: 'zombie', ownerTag: undefined });
+            f.roots.splice(1, 1);
+            return { ok: true };
+        } });
+        const owner = { kind: 'terminal', terminalId: 'terminal' } as const;
+        f.roots[1] = { ...f.roots[1]!, owner };
+        for (const pid of [30, 20, 21]) f.rows.set(pid, { ...f.rows.get(pid)!, ownerTag: `v1.${scope}.terminal.terminal` });
+        expect(await f.executor.executeKill({ machineId: 'machine', tree: true,
+            targets: [{ ref: f.target(30).ref, expect: { level: 'proven', owner } }] }, custodian))
+            .toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: 7100 }] });
+        expect(f.signals).toEqual([]);
+    });
+
+    it('refuses an ordinary process tree containing an admitted native service before any signal', async () => {
+        const containerId = 'a'.repeat(64);
+        const killed = new Set<number>();
+        const signals: number[] = [];
+        const procfs = () => localServiceProcfsFixture([
+            { pid: 30 },
+            { pid: 20, ppid: 30, cgroup: `0::/system.slice/docker-${containerId}.scope` },
+            { pid: 21, ppid: 20, cgroup: `0::/system.slice/docker-${containerId}.scope` },
+        ].filter(row => !killed.has(row.pid)));
+        const censusDependencies: ProcessCensusDependencies = { platform: 'linux', linuxBoundary: {
+            readdir: path => procfs().readdir(path), readFile: path => procfs().readFile(path), readlink: path => procfs().readlink(path),
+        } };
+        const ownership = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: scope, censusDependencies,
+            listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux',
+                trackedSessions: [{ pid: 30, happySessionId: 'ordinary',
+                    processStartTimeMs: snapshot.rows.find(row => row.pid === 30)?.start.startTimeMs }],
+                nativeContainers: [{ pid: 20, owner: { kind: 'container', serverId: 'home', machineId: 'machine',
+                    serviceId: 'production/web', containerId, composeProject: 'production', composeService: 'web', environmentId: 'environment' } }] }) });
+        const read = await ownership.readOwners({ freshness: 'fresh' });
+        if (read.status !== 'ok') throw new Error('Expected readable native process identities');
+        expect(read.rows.find(row => row.pid === 20)?.owner?.kind).toBe('container');
+        const session = read.rows.find(row => row.pid === 30)!;
+        const executor = createProcessActionExecutor({ ownership, leftBehind: createLeftBehindTracker(), platform: 'linux',
+            requesterForOwner: () => null, allProcessesVisible: () => true,
+            systemBoundary: { platform: 'linux', censusDependencies, kill(pid) { signals.push(pid); killed.add(pid); }, wait: async () => {} } });
+        expect(await executor.executeKill({ machineId: 'machine', tree: true, targets: [{ ref: processRef(session.pid, session.start),
+            expect: { level: 'proven', owner: { kind: 'session', sessionId: 'ordinary' } } }] }, custodian))
+            .toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'native_service_control_required' }] });
+        const native = read.rows.find(row => row.pid === 20)!;
+        const nativeTarget = { ref: processRef(native.pid, native.start), expect: { level: 'proven' as const, owner: native.owner! } };
+        expect(await executor.executeStop({ machineId: 'machine', targets: [nativeTarget] }, custodian))
+            .toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'native_service_control_required' }] });
+        expect(await executor.executeKill({ machineId: 'machine', tree: false, targets: [nativeTarget] }, custodian))
+            .toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'native_service_control_required' }] });
+        expect(await executor.executeStop({ machineId: 'machine', targets: [{ ref: processRef(session.pid, session.start),
+            expect: { level: 'proven', owner: { kind: 'session', sessionId: 'ordinary' } } }] }, custodian))
+            .toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'native_service_control_required' }] });
+        expect(signals).toEqual([]);
+    });
+
+    it('answers Session Start again from identity-only custody while retaining requester and generation checks', async () => {
+        const f = fixture();
+        const ref = f.target(30).ref;
+        expect(await f.executor.startAgain({ machineId: 'machine', ref }, guest)).toEqual({ status: 'already_wakes_on_next_message' });
+        // A Session no-op needs neither commands/environment nor resource observations.
+        expect(f.censusArgs).toHaveLength(1);
+        expect(f.censusArgs[0]).toContain('--identity-only=true');
+        expect(await f.executor.startAgain({ machineId: 'machine', ref }, { accountId: 'peer', isCustodian: false }))
+            .toMatchObject({ status: 'refused', reasonCode: 'access_denied' });
+        f.roots[1] = { ...f.roots[1], start: { startTimeMs: 999 } };
+        expect(await f.executor.startAgain({ machineId: 'machine', ref }, guest))
+            .toMatchObject({ status: 'refused', reasonCode: 'access_denied' });
+        expect(f.signals).toEqual([]);
+    });
+
     it('keeps Resume behind native kill verification and gives concurrent Stop callers their real coalesced acknowledgement', async () => {
         const signalled = createDeferred();
         const releaseNative = createDeferred();
-        const sessions = new Map<number, TrackedSession>();
+        const sessions = new Map<SessionTrackingKey, TrackedSession>();
         const barrier = createDisconnectedTerminalHostResumeLifecycle({ unresolvedTerminalHostSessionIds: new Set(),
             clearUnresolvedTerminalHostSession() {}, findDisconnectedCandidate: () => null,
             resolveResumeGateForCandidate: async () => { throw new Error('No disconnected host in this fixture'); }, retireCandidate() {} });
         const respawn = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: 2, baseDelayMs: 0, maxDelayMs: 0,
             jitterMs: 0, random: () => 0, isSessionAlreadyRunning: () => false,
             spawnSession: async () => { throw new Error('Intentional kill must not respawn'); }, logDebug() {}, logWarn() {} });
-        const stopCore = createStopSession({ pidToTrackedSession: sessions,
+        const stopCore = createStopSession({ trackedSessionsByKey: sessions,
             readHostAttachmentState: async () => ({ status: 'absent' }), readTerminalAttachmentInfo: async () => null });
         let writes = 0;
-        const lifecycle = createSessionProcessActionLifecycle({ pidToTrackedSession: sessions,
+        const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
             markStopRequested: respawn.markStopRequested,
             // Metadata transport is outside the process owner; exact binding and lifecycle stay real.
-            recordExplicitStopIntent: async () => { writes++; }, stopSession: stopCore,
+            prepareStopIntent: async () => { writes++; }, stopSession: stopCore,
             registerPhysicalStopEffect: (sessionId, completion) => barrier.registerPhysicalStopEffect(sessionId, completion),
         });
         const f = fixture({ prepareKill: input => lifecycle.prepareKill(input) }, { beforeVerification: async () => {
-            signalled.resolve(); await releaseNative.promise; sessions.delete(30);
+            signalled.resolve(); await releaseNative.promise; sessions.delete(legacyPidSessionTrackingKey(30));
         } });
-        sessions.set(30, { pid: 30, processStartTimeMs: 300, startedBy: 'daemon', happySessionId: 'guest-session',
+        sessions.set(legacyPidSessionTrackingKey(30), { trackingKey: legacyPidSessionTrackingKey(30), pid: 30, processStartTimeMs: 300, startedBy: 'daemon', happySessionId: 'guest-session',
             vendorResumeId: 'guest-vendor', spawnOptions: { directory: '/repo' } });
         const killing = f.executor.executeKill({ machineId: 'machine', targets: [f.target(30)], tree: false }, guest,
             { actionContext: { surface: 'cli', authority: 'present_user', actionRequestId: 'intentional-kill' } });
@@ -188,13 +277,14 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(f.rows.has(22)).toBe(true);
     });
 
-    it('reports read and withdrawn admission as refusal rather than success or signals', async () => {
+    it('reports unreadable facts and local cancellation as refusal rather than success or signals', async () => {
         const f = fixture();
         const input = { machineId: 'machine', targets: [f.target(20)], tree: true };
         f.setAvailable(false);
         expect((await f.executor.executeKill(input, custodian)).status).toBe('refused');
         f.setAvailable(true); f.advance(60_000);
-        expect((await f.executor.executeKill(input, custodian, { verifyCurrent: async () => false })).status).toBe('refused');
+        const controller = new AbortController(); controller.abort();
+        expect((await f.executor.executeKill(input, custodian, { signal: controller.signal })).status).toBe('refused');
         expect(f.signals).toEqual([]);
     });
 
@@ -260,9 +350,8 @@ describe('process Actions through the canonical ownership and tree owners', () =
         called = false;
         const g = fixture({ stopOwner: async () => { called = true; return true; } });
         const old = g.target(30);
-        let admissions = 0;
+        g.rows.set(30, { ...g.rows.get(30)!, start: { startTimeMs: 999 } });
         const response = await g.executor.executeStop({ machineId: 'machine', targets: [old] }, guest, {
-            verifyCurrent: async () => { if (++admissions === 2) g.rows.set(30, { ...g.rows.get(30)!, start: { startTimeMs: 999 } }); return true; },
         });
         expect(response.status).toBe('refused');
         expect(called).toBe(false);
@@ -306,20 +395,44 @@ describe('process Actions through the canonical ownership and tree owners', () =
             .toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: 3000 }] });
         expect(f.signals).toEqual([]);
         const cost = { inventoryPasses: f.censusRows.length, cumulativeRows: f.censusRows.reduce((sum, count) => sum + count, 0) };
+        console.info(JSON.stringify({ phase: 'owner_stop_census', processCount, ...cost }));
         expect(cost).toEqual({ inventoryPasses: 2, cumulativeRows: processCount * 2 - 1 });
     });
 
-    it('refuses Stop when requester admission is withdrawn during its fresh census', async () => {
+    it('finishes admitted Stop with one authorization after revoke during census and refuses the next request', async () => {
         let current = true;
         let stopped = false;
+        let verifications = 0;
         const f = fixture(createProcessActionOwnerAdapters({}), {
             beforeVerification: async () => {}, onCensusRead: () => { current = false; },
         });
         f.roots[1] = { ...f.roots[1]!, stop: async () => { stopped = true; f.rows.delete(30); return true; } };
-        expect(await f.executor.executeStop({ machineId: 'machine', targets: [f.target(30)] }, guest,
-            { verifyCurrent: async () => current })).toMatchObject({ status: 'refused' });
-        expect(stopped).toBe(false);
-        expect(f.rows.has(30)).toBe(true);
+        const pass = createLeftBehindPass({ processOwnershipRuntime: f.ownership });
+        const sampler = createMachineVitalsSampler({ readers: { read: async () => ({ state: 'unavailable', reason: 'helper_missing' }) },
+            historyStore });
+        const view = createMachineProcessesView({ processOwnershipRuntime: f.ownership, leftBehind: pass, machineVitals: sampler,
+            platform: 'darwin', allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: guest.accountId }) });
+        const manager = new RpcHandlerManager({ scopePrefix: machineTarget.machineId, localMachineId: machineTarget.machineId,
+            encryptionMode: 'plain', logger: () => {}, authorizeRequest: request => authorizeMachineRpcRequest(request, {
+                machineId: machineTarget.machineId, resolveCustodianAccountId: async () => custodian.accountId,
+                resolveInstallationId: () => machineTarget.installationId,
+                // Home currentness and the fixture's native census/stop are system boundaries.
+                verifyMachineAdmission: async () => { verifications++; return current; },
+            }) });
+        registerDaemonProcessesRpcHandlers(manager, { view, actions: f.executor,
+            target: () => ({ ...machineTarget, custodianAccountId: custodian.accountId }) });
+        const request = { method: `${machineTarget.machineId}:${RPC_METHODS.MACHINES_PROCESSES_STOP}`,
+            params: { machineId: machineTarget.machineId, targets: [f.target(30)] }, callerAuthority: 'present_user' as const,
+            machineAdmission: { machineId: machineTarget.machineId, installationId: machineTarget.installationId, custodianAccountId: custodian.accountId,
+                actorAccountId: guest.accountId, role: 'use' as const, encryptionMode: 'plain' as const } };
+        try {
+            expect(await manager.handleRequest(request)).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: 3000 }] });
+            expect(stopped).toBe(true);
+            expect(f.rows.has(30)).toBe(false);
+            expect(verifications).toBe(1);
+            expect(await manager.handleRequest(request)).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+            expect(verifications).toBe(2);
+        } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
     });
 
     it('counts ended owned members in a Stop receipt while excluding a surviving child', async () => {
@@ -347,6 +460,64 @@ describe('process Actions through the canonical ownership and tree owners', () =
             .toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: state === 'restarted' ? 5000 : 3000 }] });
         expect(f.rows.has(21)).toBe(true);
         expect(f.signals).toEqual([]);
+    });
+
+    it('asks before starting the retained service for a Session agent, then starts the same target once', async () => {
+        const request = { machineId: 'machine', targetId: 'managed:svc' };
+        const starts: (typeof request)[] = [];
+        const adapters = createProcessActionOwnerAdapters({
+            // The native service host is the effect boundary of this composition.
+            startService: async saved => {
+                starts.push(saved);
+                return { protocolVersion: 1, ...saved, status: 'succeeded',
+                    snapshot: { v: 1, machineId: saved.machineId, updatedAt: 1000, targets: [] } };
+            },
+        });
+        const f = fixture(adapters);
+        const endedService: HappierProcessRoot = { ...f.roots[1]!, owner: { kind: 'service', serviceId: 'svc' }, live: false };
+        const savedService = adapters.captureServiceRoot({ root: endedService, wayBack: [
+            { label: 'start_again', actionId: 'localServices.launcher.start', input: request },
+        ] });
+        f.roots[1] = { ...endedService, startAgain: savedService.startAgain };
+        f.rows.delete(30);
+        const input = { machineId: 'machine', ref: processRef(endedService.pid, endedService.start) };
+        let artifact: ApprovalRequest | null = null;
+        const settings = normalizeActionsSettingsV1({ v: 1 });
+        const actions = createActionExecutor({
+            readActionsSettings: () => settings,
+            // Approval storage and the Home's original-admission verification are boundaries.
+            approvalsCreate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { artifactId: 'start-approval' }; },
+            approvalsGet: async () => artifact,
+            approvalsUpdate: async ({ request }) => {
+                if (!artifact) throw new Error('Expected the retained approval');
+                const transition = decideApprovalRequestTransition(artifact, request);
+                if (!transition.ok) return transition;
+                artifact = ApprovalRequestV2Schema.parse(request);
+                return { ok: true };
+            },
+            isApprovalExecutionOriginCurrent: async () => true,
+            sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+            machineProcessesAction: ({ input, context, signal }) =>
+                f.executor.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input), guest, {
+                    signal, actionContext: context, rpcContext: { signal: signal ?? new AbortController().signal },
+                }),
+        });
+        const proposed = await actions.execute('machines.processes.startAgain', input, {
+            surface: 'agent', authority: 'account_automation', serverId: 'server', serverIdentityId: 'server',
+            runtimeAccountId: 'guest', actionRequestId: 'start-request', defaultSessionId: 'guest-session',
+            defaultSessionMachineId: 'machine', actionCaller: { kind: 'session', sessionId: 'guest-session', starterDepth: 0, turnDepth: 0 },
+        });
+        expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'start-approval' } });
+        expect(starts).toEqual([]);
+
+        const accept = () => actions.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: 'server', serverIdentityId: 'server', runtimeAccountId: 'guest', defaultSessionMachineId: 'machine',
+        });
+        const accepted = await accept();
+        expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(await accept()).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(starts).toEqual([request]);
     });
 
     it('retains an ended root only after successful Stop and fresh exact-generation absence, preserving its Start declaration', async () => {

@@ -1,11 +1,13 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
+import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '../messages/sessionTranscriptPageLimits.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema, type DiscussionAddressingV1 } from '../../discussions/references.js';
 import { DiscussionMessageRefV1Schema } from '../../discussions/messageRefs.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { SessionInputMachineTargetV1Schema } from '../messages/sessionInputAdmission.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -14,7 +16,7 @@ import { FollowEventV1Schema, FollowPolicyV1Schema, serializeFollowPolicyV1 } fr
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
 import { SessionFollowPublisherGenerationV1Schema, SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema, SessionFollowSourceTurnV1Schema, SessionFollowStalledOccurrenceV1Schema } from './sessionFollowSourceOccurrenceV1.js';
 import { SessionMetadataPublisherPreconditionV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
-import { SessionFollowDefaultRelationshipsV1Schema } from './accountFollow.js';
+import { SessionFollowCurrentAccountFactsV1Schema } from './accountFollow.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { WorkerUpdateV1Schema, classifyWorkerUpdateEventV1 } from '../relations/workerUpdateV1.js';
 import {
@@ -224,17 +226,24 @@ export const SessionFollowSourceOccurrenceRoutesResponseV1Schema = lazyZodSchema
 ]));
 export type SessionFollowSourceOccurrenceRoutesResponseV1 = z.infer<typeof SessionFollowSourceOccurrenceRoutesResponseV1Schema>;
 
-/** One original's ordinary source routes; private rule witnesses never cross this read boundary. */
+export const SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1 = SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1;
+
+const AccountSourceOriginalV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ sourceMessage: SessionFollowSourceMessageV1Schema }),
+  z.strictObject({ sourceTurn: SessionFollowSourceTurnV1Schema }),
+  z.strictObject({ sourceRequests: SessionFollowSourceRequestsV1Schema }),
+]));
+
+export const SessionFollowObserveAccountSourceRoutesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), receiver: z.strictObject({ kind: z.literal('account') }), production: z.enum(['source', 'recovery']),
+  originals: z.array(AccountSourceOriginalV1Schema).check(z.minLength(1), z.maxLength(SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1)),
+  sourcePublisher: z.optional(z.never()), destinationSessionId: z.optional(z.never()),
+  sourceMessage: z.optional(z.never()), sourceTurn: z.optional(z.never()), sourceRequests: z.optional(z.never()),
+}));
+
+/** Source route admission; private rule witnesses are never part of this request. */
 export const SessionFollowObserveSourceRoutesRequestV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ v: z.literal(1), receiver: z.strictObject({ kind: z.literal('account') }),
-    production: z.enum(['source', 'recovery']), sourcePublisher: z.optional(z.never()), destinationSessionId: z.optional(z.never()),
-    sourceMessage: SessionFollowSourceMessageV1Schema, sourceTurn: z.optional(z.never()), sourceRequests: z.optional(z.never()) }),
-  z.strictObject({ v: z.literal(1), receiver: z.strictObject({ kind: z.literal('account') }),
-    production: z.enum(['source', 'recovery']), sourcePublisher: z.optional(z.never()), destinationSessionId: z.optional(z.never()),
-    sourceTurn: SessionFollowSourceTurnV1Schema, sourceMessage: z.optional(z.never()), sourceRequests: z.optional(z.never()) }),
-  z.strictObject({ v: z.literal(1), receiver: z.strictObject({ kind: z.literal('account') }),
-    production: z.enum(['source', 'recovery']), sourcePublisher: z.optional(z.never()), destinationSessionId: z.optional(z.never()),
-    sourceRequests: SessionFollowSourceRequestsV1Schema, sourceTurn: z.optional(z.never()), sourceMessage: z.optional(z.never()) }),
+  SessionFollowObserveAccountSourceRoutesRequestV1Schema,
   z.strictObject({ v: z.literal(1), sourcePublisher: SessionMetadataPublisherPreconditionV1Schema,
     destinationSessionId: z.optional(z.never()), sourceTurn: SessionFollowSourceTurnV1Schema,
     sourceMessage: z.optional(z.never()), sourceRequests: z.optional(z.never()) }),
@@ -253,17 +262,39 @@ export const SessionFollowObserveSourceRoutesRequestV1Schema = lazyZodSchema(() 
     sourcePublisher: z.optional(z.never()), sourceRequests: SessionFollowSourceRequestsV1Schema, sourceMessage: z.optional(z.never()), sourceTurn: z.optional(z.never()) }),
 ]));
 export type SessionFollowObserveSourceRoutesRequestV1 = z.infer<typeof SessionFollowObserveSourceRoutesRequestV1Schema>;
+const SourceRoutesRefusalV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), v: z.literal(1),
+  error: z.enum(['forbidden', 'invalid_request', 'other_evaluator', 'recovery_unverified']) }));
+
+export const SessionFollowObserveAccountSourceRoutesResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), v: z.literal(1), sourceSessionId: SessionIdZodSchema,
+    receiverEvaluation: z.strictObject({ ownerAccountId: NonBlankStringSchema, production: z.literal('source') }),
+    // Positional prefix admitted in this source snapshot. A shorter prefix stops traversal.
+    originals: z.array(z.strictObject({ originalCreatedAt: z.number().check(z.int(), z.gte(0)) }))
+      .check(z.maxLength(SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1)),
+  }),
+  SourceRoutesRefusalV1Schema,
+]));
+export type SessionFollowObserveAccountSourceRoutesResponseV1 = z.infer<typeof SessionFollowObserveAccountSourceRoutesResponseV1Schema>;
+
+export const SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  sources: z.array(z.strictObject({ sourceSessionId: SessionIdZodSchema,
+    observation: SessionFollowObserveAccountSourceRoutesRequestV1Schema })).check(z.minLength(1)),
+}).check(z.refine(({ sources }) => new Set(sources.map(source => source.sourceSessionId)).size === sources.length,
+  { message: 'A batch admits one observation per source' })));
+export const SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  results: z.array(z.strictObject({ sourceSessionId: SessionIdZodSchema,
+    observation: SessionFollowObserveAccountSourceRoutesResponseV1Schema })),
+}));
+
 export const SessionFollowObserveSourceRoutesResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), v: z.literal(1), sourceSessionId: SessionIdZodSchema,
     routes: z.array(SessionFollowSessionPendingObservationV1Schema),
-    receiverEvaluation: z.optional(z.strictObject({ ownerAccountId: NonBlankStringSchema, production: z.literal('source') })),
     /** Missing original time cannot establish a rule's inception boundary. */
     originalCreatedAt: z.optional(z.number().check(z.int(), z.gte(0))),
     /** Existing Pending/Message custody for this exact handler-bound question original. */
     representedQuestionHandlerSessionId: z.optional(SessionIdZodSchema),
     /** Private to this current Account read, never copied into the original or native input. */
-    currentAccountFacts: z.optional(z.strictObject({ defaultRelationships: SessionFollowDefaultRelationshipsV1Schema,
-      personalFollowSuppressed: z.boolean(), hasPersistentFollow: z.optional(z.boolean()) })),
+    currentAccountFacts: z.optional(SessionFollowCurrentAccountFactsV1Schema),
   }).check(z.superRefine((value, context) => {
     const identities = new Set<string>();
     for (const [index, route] of value.routes.entries()) {
@@ -273,7 +304,7 @@ export const SessionFollowObserveSourceRoutesResponseV1Schema = lazyZodSchema(()
       identities.add(identity);
     }
   })),
-  z.strictObject({ ok: z.literal(false), v: z.literal(1), error: z.enum(['forbidden', 'invalid_request', 'other_evaluator', 'recovery_unverified']) }),
+  SourceRoutesRefusalV1Schema,
 ]));
 export type SessionFollowObserveSourceRoutesResponseV1 = z.infer<typeof SessionFollowObserveSourceRoutesResponseV1Schema>;
 
@@ -373,7 +404,8 @@ export const SessionFollowObservePendingResponseV1Schema = lazyZodSchema(() => z
         originatingDiscussion: z.optional(z.nullable(DiscussionAddressV1Schema)) }),
       z.strictObject({ status: z.literal('held'), code: z.enum([
         'autonomous_check_in', 'session_input_target_unavailable', 'session_input_cancelled',
-      ]), originatingDiscussion: z.optional(z.nullable(DiscussionAddressV1Schema)) }),
+      ]), originatingDiscussion: z.optional(z.nullable(DiscussionAddressV1Schema)),
+        failureCause: z.optional(ActionFailureCauseV1Schema) }),
     ])),
   }),
   z.strictObject({
@@ -391,6 +423,13 @@ export const SessionFollowObserveInactiveRequestV1Schema = lazyZodSchema(() => z
   installationId: NonBlankStringSchema,
 }));
 export type SessionFollowObserveInactiveRequestV1 = z.infer<typeof SessionFollowObserveInactiveRequestV1Schema>;
+
+/** Account recovery discovers work, rather than observing every retained Session. */
+export const SessionFollowPendingReceiversResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), v: z.literal(1), sessionIds: z.array(SessionIdZodSchema) }),
+  z.strictObject({ ok: z.literal(false), v: z.literal(1), error: z.enum(['invalid_request', 'forbidden', 'unsupported', 'internal']) }),
+]));
+export type SessionFollowPendingReceiversResponseV1 = z.infer<typeof SessionFollowPendingReceiversResponseV1Schema>;
 
 export const SessionFollowObserveInactiveResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({

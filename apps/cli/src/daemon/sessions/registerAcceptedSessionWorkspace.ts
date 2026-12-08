@@ -1,23 +1,45 @@
 import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { supportsSessionListCheckoutWorkspaceSelectionV1 } from '@happier-dev/protocol/sessions/listing/query';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import { resolveSessionProjectKeyV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { normalizeWorkspaceRootPathV1, resolveSessionProjectKeyV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { hasSameSessionCheckout } from '@/session/metadata/sessionCheckoutIdentity';
-import { createProjectAccountSnapshotMutation, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { publishAcceptedSessionProject, publishSessionCheckoutWorkspaceId, publishSessionWithoutProject } from '@/session/metadata/publishAcceptedSessionProject';
+import { createProjectAccountSnapshotMutation, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 export type AcceptedSessionWorkspaceCustody = Pick<AdmittedRequesterSessionBootstrap,
   'credentials' | 'attribution' | 'serverHttpBaseUrl' | 'getBoundSessionId' | 'isCurrent'> & Readonly<{ release(): Promise<void> }>;
+
+const pendingBySessionId = new Map<string, Promise<void>>();
+
+/** Wait for this process's current registration before reading the accepted rows. */
+export function waitForPendingAcceptedSessionWorkspace(sessionId: string, signal?: AbortSignal): Promise<void> | undefined {
+  const pending = pendingBySessionId.get(sessionId);
+  if (!pending) return undefined;
+  // The writer owns failure reporting. The reader consumes the rows after settlement.
+  const settled = pending.then(() => undefined, () => undefined);
+  if (!signal) return settled;
+  return new Promise<void>((resolve, reject) => {
+    const abort = addAbortListener(signal, () => reject(signal.reason));
+    void settled.then(() => {
+      abort[Symbol.dispose]();
+      resolve();
+    });
+  });
+}
 
 /** Accepted Session facts enrich the private checkout library through its existing row writer. */
 export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
@@ -29,13 +51,16 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   requesterSessionCustody?: Readonly<{
     resolve(sessionId: string): Promise<AcceptedSessionWorkspaceCustody | null>;
   }>;
+  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
 }>): (metadata: Metadata, sessionId: string) => Promise<void> {
-  return async (metadata, sessionId) => {
-    // Session-private managed folders never become Account Projects, even if an Agent initializes SCM there.
-    if (readSessionDirectoryKind(metadata) === 'managed') return;
+  const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
+    // Managed folders stay private unless reviewed Project Open retained an exact Git checkout.
+    const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
     const serverId = await resolveServerProfileHomeIdentityId(input.serverId);
     if (!serverId) throw Object.assign(new Error('workspace_registration_home_unavailable'), { code: 'workspace_registration_home_unavailable' });
+    const features = input.resolveServerFeaturesSnapshot?.();
+    const checkoutSelectionSupported = features ? supportsSessionListCheckoutWorkspaceSelectionV1(features) : false;
     const custody = await input.requesterSessionCustody?.resolve(sessionId) ?? null;
     try {
       if (custody && (custody.getBoundSessionId() !== sessionId || custody.attribution.serverId !== input.serverId
@@ -44,7 +69,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       }
       const credentials = custody?.credentials ?? input.credentials;
       const serverHttpBaseUrl = custody?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-      const session = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => fetchSessionByIdCompat({
+      const session = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => fetchSessionByIdCompat({ reason: 'session-control',
         token: credentials.token, sessionId, signal: input.signal,
       }));
       // Custodian credentials cannot register a foreign Session. Admitted
@@ -58,6 +83,54 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       const authority: ProjectAccountRowsInput = { credentials, serverId: input.serverId,
         ...(custody ? { sessionCustody: { serverId: custody.attribution.serverId, accountId: custody.attribution.accountId,
           serverHttpBaseUrl: custody.serverHttpBaseUrl, isCurrent: custody.isCurrent } } : {}) };
+      const currentness = { signal: input.signal, ...(custody ? { verifyCurrent: custody.isCurrent } : {}) };
+      // An unkeyed Session the canonical resolver proves is in no Project is published as such once,
+      // so Project selections stop paging it as a candidate.
+      const publishWithoutProject = (workspaceRefs: Parameters<typeof publishSessionWithoutProject>[0]['workspaceRefs'], checkoutWorkspaceId: string | null = null) =>
+        runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishSessionWithoutProject({
+          credentials, sessionId, rawSession: session, observedMetadata: observedPlacement, serverId, workspaceRefs, currentness,
+          ...(checkoutSelectionSupported ? { checkoutWorkspaceId } : {}),
+        }));
+      const publishUnclassifiedCheckoutHint = async (checkoutWorkspaceId: string | null): Promise<void> => {
+        if (!checkoutSelectionSupported || session.workspaceId === checkoutWorkspaceId) return;
+        await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishSessionCheckoutWorkspaceId({
+          credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
+          workspaceId: checkoutWorkspaceId, currentness,
+        }));
+      };
+      const checkout = managed ? readSessionCreationCorrespondence(metadata)?.recipe.managedGitCheckout : undefined;
+      if (checkout) {
+        let checkoutWorkspaceId: string | null = null;
+        const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
+          candidatePath: metadata.path }).machinePath;
+        if (checkout.targetWorkspace.kind === 'managed'
+          && normalizeWorkspaceRootPathV1(currentRoot) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)
+          && normalizeWorkspaceRootPathV1(checkout.targetWorkspace.rootPath) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)) {
+          const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+            ...authority, selection: { kinds: ['workspace-ref'], serverId },
+          }));
+          const accepted = resolveWorkspaceRefV1(snapshot.workspaceRefs, checkout.targetWorkspace);
+          if (accepted.kind !== 'resolved' || accepted.ref.rootPath !== checkout.checkoutPath
+            || !accepted.ref.repositoryIdentity || !sameScmHostingRepositoryIdentity(accepted.ref.repositoryIdentity, checkout.repository)) {
+            throw Object.assign(new Error('workspace_registration_checkout_unavailable'), { code: 'workspace_registration_checkout_unavailable' });
+          }
+          checkoutWorkspaceId = accepted.ref.id;
+          await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
+            credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
+            serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+          }));
+          return;
+        }
+        const classified = await publishWithoutProject([], checkoutWorkspaceId);
+        if (!classified) await publishUnclassifiedCheckoutHint(checkoutWorkspaceId);
+        return;
+      }
+      if (managed) {
+        const classified = await publishWithoutProject([]);
+        if (!classified) await publishUnclassifiedCheckoutHint(null);
+        return;
+      }
       const mutate = createProjectAccountSnapshotMutation(authority);
       const inspected = await (input.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({
         candidatePath: resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
@@ -65,8 +138,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
         includeRepositoryIdentity: true, signal: input.signal,
       });
       // Automatic Projects come from positive SCM evidence, not arbitrary folders.
-      // An explicit accepted checkout is already authoritative, including in a sandbox.
-      if (!inspected && metadata.workspaceId == null) return;
+      // An already accepted exact checkout also remains authoritative without SCM.
       for (;;) {
         let acceptedWorkspaceId: string | null = null;
         const result = await mutate(snapshot => {
@@ -79,12 +151,17 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
             if (!inspected || resolveWorkspaceRefV1([existing.ref], { serverId, machineId: input.machineId,
               rootPath: inspected.inspection.rootPath }).kind !== 'resolved') return snapshot;
           }
-          if (!inspected) return snapshot;
+          if (!inspected) {
+            const existing = resolveSessionProjectKeyV1(observedPlacement, serverId, snapshot.workspaceRefs);
+            if (existing.kind === 'resolved' && existing.ref) acceptedWorkspaceId = existing.ref.id;
+            return snapshot;
+          }
           const accepted = materializeWorkspaceRefForMachineRoot(snapshot.workspaceRefs, {
             serverId,
             machineId: input.machineId,
             rootPath: inspected.inspection.rootPath,
             ...(inspected.repositoryIdentity ? { repositoryIdentity: inspected.repositoryIdentity } : {}),
+            ...(inspected.parentRootPath ? { parentRootPath: inspected.parentRootPath } : {}),
             nowMs: Date.now(),
             createId: randomUUID,
           });
@@ -92,30 +169,17 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           return { ...snapshot, workspaceRefs: accepted.workspaceRefs };
         }, input.signal);
         if (result.status === 'applied' || result.status === 'unchanged') {
-          if (!acceptedWorkspaceId) return;
-          const accepted = resolveSessionProjectKeyV1({ workspaceId: acceptedWorkspaceId }, serverId, result.snapshot.workspaceRefs);
-          if (accepted.kind !== 'resolved' || !accepted.ref) return;
-          const projectKey = accepted.projectKey.projectKey;
-          const keyChanged = session.projectKey !== projectKey;
-          if (!keyChanged && metadata.workspaceId === accepted.ref.id && metadata.projectId === projectKey) return;
-          const workspaceId = accepted.ref.id;
-          await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => updateSessionMetadataWithRetry({
-            token: credentials.token, credentials, sessionId, rawSession: session,
-            ...(keyChanged ? { projectKey } : {}),
-            updater: current => {
-              const currentAssociation = current.workspaceId != null
-                ? resolveSessionProjectKeyV1(current, serverId, result.snapshot.workspaceRefs) : null;
-              const stillAccepted = current.workspaceId != null
-                ? currentAssociation?.kind === 'resolved' && currentAssociation.ref?.id === workspaceId
-                : hasSameSessionCheckout(current, observedPlacement);
-              if (!stillAccepted) {
-                throw Object.assign(new Error('Session checkout changed before Project publication'), {
-                  code: 'session_publisher_authority_lost' as const, retryable: false as const,
-                });
-              }
-              return { ...current, workspaceId, projectId: projectKey };
-            },
-            currentness: { signal: input.signal, ...(custody ? { verifyCurrent: custody.isCurrent } : {}) },
+          // Assigned inside the mutation callback, so read it once as its declared type.
+          const workspaceId = acceptedWorkspaceId as string | null;
+          if (!workspaceId) {
+            const classified = await publishWithoutProject(result.snapshot.workspaceRefs);
+            if (!classified) await publishUnclassifiedCheckoutHint(null);
+            return;
+          }
+          await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
+            credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
+            serverId, workspaceRefs: result.snapshot.workspaceRefs, workspaceId, currentness,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported,
           }));
           return;
         }
@@ -125,5 +189,12 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
         throw Object.assign(new Error(code), { code });
       }
     } finally { await custody?.release(); }
+  };
+  return (metadata, sessionId) => {
+    const pending = register(metadata, sessionId).finally(() => {
+      if (pendingBySessionId.get(sessionId) === pending) pendingBySessionId.delete(sessionId);
+    });
+    pendingBySessionId.set(sessionId, pending);
+    return pending;
   };
 }

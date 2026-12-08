@@ -1,3 +1,4 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { CompactSessionListPageV1 } from '@/session/transport/http/sessionsHttp';
 
 export type SessionInventoryScope = 'active' | 'archived';
@@ -14,6 +15,11 @@ export type SessionInventoryVisibilityPageFetcher = (args: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<SessionInventoryVisibilityPage>;
 
+const RETAINED_SESSION_INVENTORY_ORIGIN = {
+  owner: 'daemon-session-inventory', purpose: 'check-retained-session-visibility',
+  callSite: 'daemon/sessions/sessionInventoryVisibility.ts#fetchSessionInventoryPage',
+} satisfies RequestOriginDeclaration;
+
 export async function fetchSessionInventoryPage(args: Readonly<{
   token: string;
   scope: SessionInventoryScope;
@@ -25,6 +31,7 @@ export async function fetchSessionInventoryPage(args: Readonly<{
   const { scope, ...request } = args;
   return await fetchSessionListPage({
     ...request,
+    requestOrigin: RETAINED_SESSION_INVENTORY_ORIGIN,
     ...(scope === 'archived' ? { archivedOnly: true } : { activeOnly: false }),
   });
 }

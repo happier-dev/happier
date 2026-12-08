@@ -1,4 +1,8 @@
-import { buildAgentRequestSemanticSummary, classifyPermissionRequestRisk, formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { t } from '@/text';
+import { classifyPermissionRequestRisk, type AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { formatPermissionRequestDisplaySummary } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
+import { readActivityRequestSemanticSummary } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfaceCandidatePrivacyModeResolver } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -9,8 +13,16 @@ import {
     listPendingUserActionRequestsFromSession,
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
-import type { DesktopActivityOverlayRequestSnapshot } from './desktopActivityOverlaySnapshotTypes';
-import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
+import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
+import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
+import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
+import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+
+import type { DesktopActivityOverlayRequestSnapshot, DesktopActivityOverlayRequestSubject } from './desktopActivityOverlaySnapshotTypes';
+import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests, readSessionListPresentationOwnerMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 
 function buildRequestActivityInstanceId(params: Readonly<{
     serverId: string | null;
@@ -70,9 +82,42 @@ function buildAskUserQuestionDirectOptions(request: {
     }));
 }
 
+function readInputString(input: unknown, keys: readonly string[]): string | null {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    for (const key of keys) {
+        const value = (input as Record<string, unknown>)[key];
+        if (typeof value === 'string') return value;
+    }
+    return null;
+}
+
+/** The file or command a permission request acts on, from the shared request summary (never the raw tool name). */
+function readPermissionRequestSubject(
+    semantic: AgentRequestSemanticSummary,
+    toolInput: unknown,
+): DesktopActivityOverlayRequestSubject | null {
+    const tool = semantic.normalizedToolLabel.toLowerCase();
+    if (semantic.shellCommand && (tool === 'bash' || tool === 'execute' || tool === 'shell')) {
+        return { kind: 'command', text: semantic.shellCommand, additions: null, deletions: null };
+    }
+    if (!semantic.filePath) return null;
+    if (tool === 'read') return { kind: 'read', text: semantic.filePath, additions: null, deletions: null };
+    if (tool === 'write') {
+        const content = readInputString(toolInput, ['content', 'newText', 'new_string']);
+        const stats = content === null ? null : getDiffStats('', content);
+        return { kind: 'write', text: semantic.filePath, additions: stats?.additions ?? null, deletions: stats ? 0 : null };
+    }
+    if (tool !== 'edit' && tool !== 'multiedit') return null;
+    const oldText = readInputString(toolInput, ['oldText', 'old_string']);
+    const newText = readInputString(toolInput, ['newText', 'new_string']);
+    const stats = oldText !== null && newText !== null ? getDiffStats(oldText, newText) : null;
+    return { kind: 'edit', text: semantic.filePath, additions: stats?.additions ?? null, deletions: stats?.deletions ?? null };
+}
+
 export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
     candidates: readonly SessionActivityAttention[];
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
 }>): Readonly<{
     permissionRequests: readonly DesktopActivityOverlayRequestSnapshot[];
     userQuestions: readonly DesktopActivityOverlayRequestSnapshot[];
@@ -83,7 +128,8 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
     for (const candidate of params.candidates) {
         // A Home whose Account only permits runtime status withholds request content
         // here for the same reason the viewer's own status-only presentation does.
-        if (params.resolveCandidatePrivacyMode?.(candidate) === 'status_only') continue;
+        const ceiling = params.resolveCandidatePrivacyMode?.(candidate) ?? 'include_preview';
+        if (ceiling === 'status_only') continue;
         if (candidate.session.viewer?.attention.presentation === 'status_only'
             || !isSessionAwarenessContentReadableV1(candidate.awareness.encryption)) continue;
         const sessionId = candidate.sessionId;
@@ -93,11 +139,21 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
 
         for (const request of candidate.presentationSource ? listSessionListPresentationPermissionRequests(candidate.presentationSource)
             : 'agentState' in candidate.session ? listPendingPermissionRequestsFromSession(candidate.session) : []) {
-            const semantic = buildAgentRequestSemanticSummary({
-                kind: 'permission',
-                toolName: request.tool,
-                toolInput: request.arguments,
+            const semantic = ceiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
+            const summary = semantic ? formatPermissionRequestDisplaySummary({
+                toolName: request.tool, toolInput: request.arguments, toolLabel: semantic.toolLabel,
+            }) : null;
+            const session = candidate.session;
+            const metadata = candidate.presentationSource
+                ? readSessionListPresentationOwnerMetadata(candidate.presentationSource)
+                : readSessionOwnerMetadataView(session);
+            const flavor = metadata && typeof metadata === 'object' && 'flavor' in metadata && typeof metadata.flavor === 'string' ? metadata.flavor : null;
+            const permissionBehavior = resolveSessionPermissionBehavior({
+                agentId: resolveAgentIdForPermissionUi({ metadata, flavor, toolName: request.tool }),
+                metadata, accountScope: serverId ? params.audienceScopes?.get(serverId) ?? null : undefined,
             });
+            const canApprove = deriveTranscriptInteractionFromSession({ access: session.access, active: session.active }).canApprovePermissions;
+            const askFacts = projectLocalActivityAskFacts({ sinceMs: request.createdAt, semanticSummary: semantic }, ceiling, canApprove);
 
             permissionRequests.push({
                 kind: 'permission_request',
@@ -111,35 +167,34 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
                 ...(request.turnId ? { turnId: request.turnId } : {}),
                 sessionId,
                 serverId,
-                title: semantic.permissionTitle ?? formatPermissionRequestSummary({
-                    toolName: request.tool,
-                    toolInput: request.arguments,
-                }),
-                summary: formatPermissionRequestSummary({
-                    toolName: request.tool,
-                    toolInput: request.arguments,
-                }),
-                toolLabel: semantic.normalizedToolLabel,
-                questionText: semantic.firstQuestionText,
+                ...askFacts,
+                title: summary ?? candidate.title,
+                summary,
+                toolLabel: semantic?.toolLabel ?? '',
+                questionText: semantic?.firstQuestionText ?? null,
                 count: 1,
                 openActionIdentifier: createActivitySurfaceSessionTarget(sessionId, serverId),
-                allowActionIdentifier: 'session.permission.respond',
-                denyActionIdentifier: 'session.permission.respond',
-                risk: classifyPermissionRequestRisk({
+                ...(askFacts.decisionsAllowed && {
+                    allowActionIdentifier: 'session.permission.respond',
+                    denyActionIdentifier: 'session.permission.respond',
+                }),
+                permissionChoices: askFacts.decisionsAllowed ? resolveSessionPermissionChoices({ toolName: request.tool, toolInput: request.arguments,
+                    nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
+                    source: request.source, suggestions: request.permissionSuggestions, permissionBehavior,
+                    mcpTool: request.mcpTool, canWriteCatalog: Boolean(serverId && params.audienceScopes?.has(serverId)) }) : [],
+                ...(semantic && { risk: classifyPermissionRequestRisk({
                     toolName: request.tool,
                     toolInput: request.arguments,
-                }),
+                }) }),
+                subject: semantic ? readPermissionRequestSubject(semantic, request.arguments) : null,
                 directOptions: [],
             });
         }
 
         for (const request of candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource)
             : 'agentState' in candidate.session ? listPendingUserActionRequestsFromSession(candidate.session) : []) {
-            const semantic = buildAgentRequestSemanticSummary({
-                kind: 'user_action',
-                toolName: request.tool,
-                toolInput: request.arguments,
-            });
+            const semantic = ceiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
+            const directOptions = semantic ? buildAskUserQuestionDirectOptions(request) : [];
 
             userQuestions.push({
                 kind: 'user_question',
@@ -152,15 +207,16 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
                 requestId: request.id,
                 sessionId,
                 serverId,
-                title: semantic.firstQuestionText ?? semantic.permissionTitle ?? semantic.normalizedToolLabel,
-                summary: semantic.questionCount > 1
-                    ? `${semantic.questionCount} questions`
-                    : semantic.firstQuestionText,
-                toolLabel: semantic.normalizedToolLabel,
-                questionText: semantic.firstQuestionText,
-                count: Math.max(semantic.questionCount, 1),
+                ...projectLocalActivityAskFacts({ sinceMs: request.createdAt, semanticSummary: semantic }, ceiling, directOptions.length > 0),
+                title: semantic?.firstQuestionText ?? semantic?.permissionTitle ?? semantic?.toolLabel ?? candidate.title,
+                summary: semantic && semantic.questionCount > 1
+                    ? t('tools.askUserQuestion.multipleQuestions', { count: semantic.questionCount })
+                    : semantic?.firstQuestionText ?? null,
+                toolLabel: semantic?.toolLabel ?? '',
+                questionText: semantic?.firstQuestionText ?? null,
+                count: Math.max(semantic?.questionCount ?? 0, 1),
                 openActionIdentifier: createActivitySurfaceSessionTarget(sessionId, serverId),
-                directOptions: buildAskUserQuestionDirectOptions(request),
+                directOptions,
             });
         }
     }

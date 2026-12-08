@@ -64,10 +64,13 @@ test('release shell steps receive GitHub inputs and outputs only through environ
 
 test('top-level release planning keeps dispatch data out of shell source and uses read-only permissions', () => {
   const release = workflow('release.yml');
-  assert.deepEqual(release.jobs?.release_actor_guard?.needs, ['trusted_ref_guard']);
-  assert.doesNotMatch(JSON.stringify(release.jobs?.trusted_ref_guard), /secrets\./);
-  assert.equal(release.jobs?.trusted_ref_guard?.environment, undefined, 'trusted admission must not request environment credentials');
-  assert.match(JSON.stringify(release.jobs?.trusted_ref_guard), /job\.workflow_ref/);
+  const admission = release.jobs.release_preflight;
+  const actorIndex = admission.steps.findIndex((candidate) => candidate.uses === './.github/actions/release-actor-guard');
+  const trustIndex = admission.steps.findIndex((candidate) => candidate.env?.WORKFLOW_REF);
+  assert.ok(trustIndex >= 0 && trustIndex < actorIndex, 'root workflow trust must be admitted before actor credentials');
+  assert.doesNotMatch(JSON.stringify(admission.steps.slice(0, actorIndex)), /secrets\./);
+  assert.equal(admission.environment, undefined, 'trusted admission must not request environment credentials');
+  assert.match(workflow('release-channel.yml').jobs.plan.if, /github\.workflow_ref/);
   const plan = workflow('release-channel.yml').jobs?.plan;
   assert.ok(plan, 'missing release plan job');
   assert.equal(plan.permissions?.contents, 'read');
@@ -103,11 +106,12 @@ function renderExpressions(run, replacements) {
   return rendered;
 }
 
-function assertMaliciousInputRemainsData({ run, replacements, env }) {
+function assertMaliciousInputRemainsData({ run, replacements, env, command, expectedArgs }) {
   const scratch = mkdtempSync(join(tmpdir(), 'happier-release-shell-trust-'));
   const marker = join(scratch, 'injected');
   const fakeNode = join(scratch, 'node');
-  writeFileSync(fakeNode, '#!/bin/sh\nexit 0\n');
+  const argvPath = join(scratch, 'argv');
+  writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\0\' "$@" > "$ARGV_LOG"\n');
   chmodSync(fakeNode, 0o755);
 
   try {
@@ -119,11 +123,20 @@ function assertMaliciousInputRemainsData({ run, replacements, env }) {
         ...env,
         PATH: `${scratch}:${process.env.PATH ?? ''}`,
         INJECTION_MARKER: marker,
+        ARGV_LOG: argvPath,
+        GITHUB_STEP_SUMMARY: join(scratch, 'summary'),
       },
       encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(existsSync(marker), false, 'caller-controlled input executed as shell source');
+    const argv = readFileSync(argvPath, 'utf8').split('\0').slice(0, -1);
+    assert.deepEqual(argv.slice(0, 2), ['scripts/pipeline/run.mjs', command]);
+    for (const [flag, expected] of Object.entries(expectedArgs)) {
+      const index = argv.indexOf(flag);
+      assert.notEqual(index, -1, `missing publisher argument: ${flag}`);
+      assert.equal(argv[index + 1], expected, `${flag} must remain one opaque argument`);
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -228,6 +241,8 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
   const promoteRun = step(workflow('promote-branch.yml').jobs.promote, 'Promote branch (pipeline)').run;
   assertMaliciousInputRemainsData({
     run: promoteRun,
+    command: 'promote-branch',
+    expectedArgs: { '--source': injection, '--target': 'main' },
     replacements: {
       'inputs.source': injection,
       'inputs.target': 'main',
@@ -244,13 +259,15 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
       INPUT_ALLOW_RESET: 'false',
       INPUT_CONFIRM: 'promote main from safe',
       INPUT_DRY_RUN: 'true',
-      GITHUB_STEP_SUMMARY: join(tmpdir(), 'unused-release-summary'),
+      INPUT_PRESERVE_TARGET_DESCENDANT: 'false',
     },
   });
 
   const publishRun = step(workflow('publish-github-release.yml').jobs.publish, 'Publish GitHub release (pipeline)').run;
   assertMaliciousInputRemainsData({
     run: publishRun,
+    command: 'github-publish-release',
+    expectedArgs: { '--tag': injection, '--title': 'Release title' },
     replacements: {
       'inputs.tag': injection,
       'inputs.title': 'Release title',
@@ -276,4 +293,30 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
       release_message: '',
     },
   });
+});
+
+
+test('release decision steps use workflow control bytes while the candidate remains their data context', () => {
+  const source = workflow('release-source-validation.yml').jobs;
+  const decisions = [
+    [source.source_plan, 'compute-changed-components.mjs'],
+    [source.ci, 'verify-existing-ci.mjs'],
+  ];
+  const proof = source.source_contracts.steps.find((candidate) => candidate.run?.includes('--source-contract-reuse'));
+  if (proof) decisions.push([source.source_contracts, 'classify-source-ci-paths.mjs']);
+  decisions.push([workflow('build-ui-mobile-local.yml').jobs.ota_update, 'ota-update.mjs']);
+  for (const [job, script] of decisions) {
+    const execution = job.steps.find((candidate) => candidate.run?.includes(script));
+    assert.ok(execution, `missing decision script ${script}`);
+    const prefix = job.steps.slice(0, job.steps.indexOf(execution));
+    const control = prefix.findLast((candidate) => candidate.uses?.startsWith('actions/checkout@')
+      && candidate.with?.ref === '${{ job.workflow_sha }}');
+    assert.ok(control, `${script} must execute workflow control, not candidate bytes`);
+    assert.equal(control.with?.repository, '${{ job.workflow_repository }}');
+    assert.equal(control.with?.['persist-credentials'], false);
+    const location = control.with?.path;
+    if (location) assert.ok(execution.run.includes(`${location}/scripts/`), `${script} must run from the control checkout`);
+    else assert.ok(!prefix.some((candidate) => candidate.uses?.startsWith('actions/checkout@')
+      && !candidate.with?.path && prefix.indexOf(candidate) > prefix.indexOf(control)), 'candidate must not replace control');
+  }
 });

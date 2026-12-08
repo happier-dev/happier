@@ -1,4 +1,6 @@
+import type { SttCaptureRecovery } from '@/voice/input/sttController';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
+import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import { voiceConversationRuntimeMachine } from './VoiceConversationRuntimeMachine';
 import { createVoiceMachineError, resolveVoiceMachineErrorKind } from './voiceMachineError';
@@ -31,6 +33,8 @@ export function transitionVoiceRuntimeToIdle(params: Readonly<{
     const error = createVoiceMachineError({
         kind: resolveVoiceMachineErrorKind(reason, params.kind),
         reason,
+        uxDiagnostic: readConnectedServiceUxDiagnosticFromError(params.cause) ?? undefined,
+        cause: params.cause,
     });
     if (params.cause !== undefined) {
         Object.defineProperty(error, 'cause', { value: params.cause, enumerable: false });
@@ -49,6 +53,16 @@ export function confirmVoiceCaptureStarted(controlSessionId: string): void {
 
     voiceConversationRuntimeMachine.confirmListeningStarted({
         controlSessionId: normalizedControlSessionId,
+    });
+}
+
+export function presentVoiceCaptureRecovery(controlSessionId: string, state: SttCaptureRecovery): void {
+    voiceConversationRuntimeMachine.setReconnecting({
+        controlSessionId,
+        reconnecting: state === 'reconnecting',
+        recoveryNotice: state === 'recovered'
+            ? createVoiceMachineError({ kind: 'transport_disconnect', reason: 'voice_capture_recovered' })
+            : null,
     });
 }
 

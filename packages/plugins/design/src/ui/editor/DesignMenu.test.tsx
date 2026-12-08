@@ -1,0 +1,116 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DesignMenu } from './DesignMenu.js';
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+// jsdom has no layout engine: element boxes are the boundary, stubbed by class.
+const boxes: Record<
+  string,
+  { left: number; top: number; width: number; height: number }
+> = {};
+const rect = ({ left, top, width, height }: (typeof boxes)[string]) =>
+  ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  }) as DOMRect;
+
+function mount(side?: 'below' | 'beside') {
+  const host = document.createElement('div');
+  host.innerHTML = '<div class="dce-rail r"></div>';
+  document.body.append(host);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const box = Object.entries(boxes).find(([selector]) =>
+        this.matches(selector),
+      );
+      return rect(box?.[1] ?? { left: 0, top: 0, width: 0, height: 0 });
+    },
+  );
+  vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(
+    1440,
+  );
+  vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(
+    900,
+  );
+  const root = createRoot(host.firstElementChild!);
+  act(() =>
+    root.render(
+      <DesignMenu
+        label="Shadow"
+        role="dialog"
+        trigger="Edit"
+        triggerClassName="t"
+        menuClassName="m"
+        align="end"
+        side={side}
+      >
+        {() => <p>body</p>}
+      </DesignMenu>,
+    ),
+  );
+  act(() => host.querySelector<HTMLButtonElement>('button.t')!.click());
+  const menu = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  return {
+    menu,
+    done: () => {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const key of Object.keys(boxes)) delete boxes[key];
+});
+
+describe('DesignMenu placement', () => {
+  it('opens beside the inspector rail, level with its trigger', () => {
+    boxes['.dce-rail'] = { left: 1144, top: 0, width: 296, height: 900 };
+    boxes['button.t'] = { left: 1380, top: 390, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 248, height: 300 };
+    const { menu, done } = mount('beside');
+    expect(menu.style.position).toBe('fixed');
+    expect(menu.style.right).toBe(`${1440 - 1144 + 8}px`);
+    expect(menu.style.top).toBe('390px');
+    done();
+  });
+
+  it('a menu that would run off the bottom of the window opens above its trigger instead', () => {
+    boxes['button.t'] = { left: 1380, top: 650, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 232, height: 290 };
+    const { menu, done } = mount();
+    expect(menu.style.top).toBe(`${650 - 4 - 290}px`);
+    done();
+  });
+
+  it('beside the rail, a tall menu slides up to stay inside the window', () => {
+    boxes['.dce-rail'] = { left: 1144, top: 0, width: 296, height: 900 };
+    boxes['button.t'] = { left: 1380, top: 700, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 248, height: 300 };
+    const { menu, done } = mount('beside');
+    expect(menu.style.top).toBe(`${900 - 8 - 300}px`);
+    done();
+  });
+
+  it('beside falls back to below when the rail leaves no room on its left (phone)', () => {
+    boxes['.dce-rail'] = { left: 0, top: 400, width: 390, height: 444 };
+    boxes['button.t'] = { left: 340, top: 450, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 248, height: 200 };
+    const { menu, done } = mount('beside');
+    expect(menu.style.top).toBe(`${450 + 24 + 4}px`);
+    expect(menu.style.right).toBe(`${1440 - 364}px`);
+    done();
+  });
+});

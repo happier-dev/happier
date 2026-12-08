@@ -19,9 +19,16 @@ describe('Session-list verdicts through the one outcome presenter', () => {
         expect(outcome).toEqual({
             tone: 'allowed',
             glyph: 'nest',
-            title: 'Put under Fix settings modal remount',
+            title: 'Report to Fix settings modal remount',
             detail: 'Reports to it · both keep running',
         });
+    });
+
+    it('words section filing in section terms: into a section it keeps running; back, it leaves its section (lab clsections:drag)', () => {
+        const into = describeSessionListDropPreview({ kind: 'folder', folderName: 'Launch 0.3' });
+        expect([into.verb, into.consequence]).toEqual(['Move to Launch 0.3', 'Keeps running where it is']);
+        const back = describeSessionListDropPreview({ kind: 'project' });
+        expect([back.verb, back.consequence]).toEqual(['Back to project', 'Leaves its section']);
     });
 
     it('marks a refusal as refused with the owner reason, never as the effect it would have had', () => {
@@ -31,7 +38,7 @@ describe('Session-list verdicts through the one outcome presenter', () => {
                 preview: describeSessionListRefusedPutUnder('Docs search index') },
         });
         expect(outcome?.tone).toBe('refused');
-        expect(outcome?.title).toBe('Can’t put under Docs search index');
+        expect(outcome?.title).toBe('Can’t report to Docs search index');
         expect(outcome?.detail).toBe(describeSessionListDropReason('read').message);
     });
 
@@ -41,11 +48,11 @@ describe('Session-list verdicts through the one outcome presenter', () => {
             admission: { status: 'allowed', effect: {
                 actionId: 'session.manager.set',
                 input: {},
-                preview: { verb: 'Put under Lead', target: 'Lead', consequence: 'Reports to it · both keep running' },
+                preview: { verb: 'Report to Lead', target: 'Lead', consequence: 'Reports to it · both keep running' },
             } },
         });
         expect(outcome?.tone).toBe('pending');
-        expect(outcome?.title).not.toBe('Put under Lead');
+        expect(outcome?.title).not.toBe('Report to Lead');
     });
 
     it('draws the order or folder mark for organization moves', () => {

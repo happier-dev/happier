@@ -3,71 +3,215 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
+import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
+import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
+import { projectWelcomeEntryViewModel } from '@/components/onboarding/preAuth/welcomeEntryViewModel';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HomeMark } from '@/components/homes/HomeMark';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { useHasCompletedAuthOnce, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
+import { isServerProfilePersonalHomeBootstrapCompleted, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
 
-import { PaneConfirmed, PaneHeader, PaneIdentityRow } from './journeyPaneKit';
+const NO_RETURNING_GREETING = { title: '', subtitle: '' };
 
 /**
- * Path (c), second step (lab K1d): the Home answered and is saved on this device; the person signs
- * in with the methods that Home offers — read from that exact Home (`useExactSavedHomeAuthenticationCatalog`),
- * never from the Home in focus — through the Home sign-in owner (`HomeAuthenticationFlow`).
+ * Path (c), second step: the Home answered and is saved on this device. It shows that Home's own
+ * welcome — the one welcome decider (`composeWelcomeEntryModel`) and view (`WelcomeEntryView`) over
+ * the methods read from that exact Home (`useExactSavedHomeAuthenticationCatalog`), never from the Home
+ * in focus. A chosen way opens in the Home sign-in owner (`HomeAuthenticationFlow`).
  */
 export function HomeSignInPane(props: Readonly<{
     profile: ServerProfile;
     onBack: () => void;
-    onDone: () => void;
+    /** Signed in; in the Add a Home sheet with the name of the way used ("Recovery key"). */
+    onDone: (signedInWith?: string) => void;
+    /** `host`: the hosting page's back control returns to the previous pane, so the pane draws none. */
+    backControl?: 'pane' | 'host';
+    /** The Add a Home sheet's footer: the chosen way's primary and its quiet line (lab home-signin-1204). */
+    onPrimaryChange?: (primary: JourneyPanePrimary | null) => void;
 }>) {
     const { theme } = useUnistyles();
     const { profile } = props;
     const catalog = useExactSavedHomeAuthenticationCatalog(profile);
     const label = resolveHomeDisplayLabel(profile, profile.id);
+    const address = toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl);
+    const paneBack = props.backControl !== 'host';
+    // In the Add a Home sheet the head says "Sign in" for this Home; the view draws no greeting of its own.
+    const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
+    const compact = useViewportClass() === 'compact';
+    const returning = useHasCompletedAuthOnce();
+    const lastSignInMethodId = useLastSignInMethod();
+    const [chosen, setChosen] = React.useState<HomeAuthenticationAction | null>(null);
+    // "I already use Happier" opens the same Home's ways in (the welcome's restore context), not a second list.
+    const [showWays, setShowWays] = React.useState(false);
+    const target = React.useMemo(() => ({ kind: 'saved_profile' as const, profileRef: profile.id }), [profile.id]);
+    const isPersonalHome = isServerProfilePersonalHomeBootstrapCompleted(profile);
+    const serverAvailability = catalog.state === 'ready' ? 'ready' as const
+        : catalog.state === 'loading' ? 'loading' as const
+            : catalog.incompatible ? 'incompatible' as const : 'unavailable' as const;
+    // The sheet lists the Home's ways in as choice rows (lab home-signin-1204 layout A); the page keeps its doors.
+    const waysList = inSheet && props.onPrimaryChange !== undefined;
+    const model = composeWelcomeEntryModel({
+        target: { kind: 'explicit_home', home: target, label },
+        homeMethods: catalog.actions.map(({ method, action, execution }) => ({
+            method, action, execution, authority: { purpose: 'home' as const, target }, intendedHome: target,
+        })),
+        catalogFirstLoad: catalog.state === 'loading',
+        ...(profile.serverIdentityId ? { observedHomeServerIdentityId: profile.serverIdentityId } : {}),
+        homePairingAvailable: true,
+        context: { kind: waysList ? 'ways' : showWays ? 'restore' : 'home' },
+        // This step is one Home's own welcome: choosing another Home or service is the previous step. A pairing link
+        // is pasted on the sheet's Where step, so its ways list offers none (owner 2026-12-04).
+        allowedNavigation: { changeHome: false, selectService: false, scanOrPasteHome: !waysList, createPersonalHome: false },
+        serviceCatalogState: { kind: 'not_offered' },
+        userHistory: returning ? 'returning' : 'first_time',
+        placement: { hasHome: true, canConnectDirectly: false, platform: compact ? 'phone' : 'computer', canScanQr: false, canShowQr: false },
+        lastSignInMethodId,
+    });
+    const viewModel = projectWelcomeEntryViewModel(model, {
+        options: {
+            homeLabel: label,
+            serverAvailability,
+            showAuthActions: true,
+            authenticationActions: catalog.actions,
+            ...(isPersonalHome ? { isPersonalHome: true as const } : {}),
+            retentionDisclosure: undefined,
+            authEntryUnavailable: false,
+            authEntryRefusal: catalog.refusal,
+        },
+        place: { address, label: label === address ? undefined : label },
+        showGreeting: !inSheet,
+        terminalWaiting: false,
+        returningGreeting: NO_RETURNING_GREETING,
+        hasHome: true,
+        serviceName: null,
+        canRetryService: false,
+        canChooseService: false,
+    });
+    const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
+    const admission = React.useMemo<WelcomeActionAdmission>(() => ({
+        pendingActionId,
+        run: async (actionId, action) => {
+            setPendingActionId(actionId);
+            try { await action(); } finally { setPendingActionId(null); }
+        },
+    }), [pendingActionId]);
+    const keyAction = catalog.actions.find((candidate) => candidate.execution.kind === 'key_entry');
+    const leave = chosen ? () => setChosen(null) : showWays ? () => setShowWays(false) : props.onBack;
+    const catalogActionAt = (index: number) => {
+        const action = model.actions[index]?.action;
+        if (action?.kind !== 'authenticate') return undefined;
+        const request = action.request;
+        return catalog.actions.find((candidate) => candidate.method.id === request.method.id
+            && candidate.action.id === request.action.id && candidate.action.mode === request.action.mode);
+    };
+    const choose = (index: number) => {
+        const action = model.actions[index]?.action;
+        if (action?.kind === 'scan_or_paste_home') {
+            setShowWays(true);
+            return;
+        }
+        const match = catalogActionAt(index);
+        if (match) setChosen(match);
+    };
+
+    // The ways list: the chosen row (the model's first until the person picks another) holds its way in its own
+    // owner (`HomeAuthenticationFlow`), whose form or run is the sheet's primary.
+    const [chosenWayIndex, setChosenWayIndex] = React.useState<number | null>(null);
+    const ways = viewModel.ways ?? [];
+    const way = ways.find(({ index }) => index === chosenWayIndex) ?? ways[0];
+    const wayAction = way && catalog.state === 'ready' ? catalogActionAt(way.index) : undefined;
+    const { onPrimaryChange } = props;
+    const wayNote = way?.note;
+    // While the chosen way is signing in, the other ways hold still (lab s6: the rest dimmed).
+    const [wayBusy, setWayBusy] = React.useState(false);
+    const publishWayPrimary = React.useCallback((primary: JourneyPanePrimary | null) => {
+        setWayBusy(primary?.loading === true);
+        onPrimaryChange?.(primary ? { ...primary, ...(wayNote ? { note: wayNote } : {}) } : null);
+    }, [onPrimaryChange, wayNote]);
+    React.useLayoutEffect(() => {
+        if (waysList && !wayAction) onPrimaryChange?.(null);
+    }, [onPrimaryChange, wayAction, waysList]);
+    if (waysList) {
+        const wayIsForm = wayAction?.execution.kind === 'key_entry' || wayAction?.execution.kind === 'email_password';
+        const wayTitle = way?.display.title;
+        const wayFlow = wayAction && way ? (
+            <HomeAuthenticationFlow
+                key={`${wayAction.method.id}:${wayAction.action.id}:${wayAction.action.mode}`}
+                target={target}
+                actions={[wayAction]}
+                openChosenAction
+                transport={catalog.transport ?? undefined}
+                keyChallengeV2Available={catalog.keyChallengeV2Available}
+                homeLabel={label}
+                returnTo="/"
+                onAuthenticated={() => props.onDone(wayTitle)}
+                onBack={props.onBack}
+                showBackAction={false}
+                onPrimaryChange={publishWayPrimary}
+                primaryLabel={way.submit}
+            />
+        ) : null;
+        return (
+            <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
+                <WelcomeEntryView model={viewModel} compact={compact}
+                    chosenWay={way ? { index: way.index, detail: wayIsForm ? wayFlow : undefined } : undefined}
+                    interaction={{
+                        admission: wayBusy ? { ...admission, pendingActionId: way?.display.testID ?? 'way' } : admission,
+                        getActionId: (index) => model.actions[index]?.id,
+                        onAction: setChosenWayIndex,
+                        onNoticeAction: () => catalog.retry(),
+                        onSelfHosting: () => {},
+                    }} />
+                {/* A one-tap way draws nothing in its row; its browser wait or problem stands under the list. */}
+                {wayIsForm ? null : wayFlow}
+            </View>
+        );
+    }
+
     return (
         <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
-            <HappierPressable testID="already-use-happier.another-way" accessibilityRole="button" onPress={props.onBack} style={styles.back}>
-                <Icon name="caret-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-                <Text style={styles.backText}>{t('homesJourneys.anotherWay')}</Text>
-            </HappierPressable>
-            <PaneIdentityRow
-                testID="already-use-happier.home-identity"
-                mark={<HomeMark serverUrl={profile.canonicalServerUrl ?? profile.serverUrl} />}
-                title={label}
-                subtitle={`${toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl)} · ${t('homesJourneys.homeReachable')}`}
-                trailing={<PaneConfirmed label={t('homesJourneys.connected')} />}
-            />
-            <PaneHeader title={t('homesJourneys.signInToHomeTitle')} lead={t('homesJourneys.signInToHomeLead')} />
-            {catalog.state === 'ready' ? (
+            {paneBack ? (
+                <HappierPressable testID="already-use-happier.another-way" accessibilityRole="button"
+                    onPress={leave} style={styles.back}>
+                    <Icon name="caret-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                    <Text style={styles.backText}>{t('homesJourneys.anotherWay')}</Text>
+                </HappierPressable>
+            ) : null}
+            {chosen && catalog.state === 'ready' ? (
                 <HomeAuthenticationFlow
-                    target={{ kind: 'saved_profile', profileRef: profile.id }}
-                    actions={catalog.actions}
+                    target={target}
+                    actions={[chosen]}
+                    openChosenAction
                     transport={catalog.transport ?? undefined}
                     keyChallengeV2Available={catalog.keyChallengeV2Available}
                     homeLabel={label}
                     returnTo="/"
-                    onAuthenticated={props.onDone}
-                    onBack={props.onBack}
+                    onAuthenticated={() => props.onDone()}
+                    onBack={() => setChosen(null)}
+                    showBackAction={false}
                 />
-            ) : catalog.state === 'loading' ? (
-                <SurfaceStateCard testID="already-use-happier.home-methods-loading" kind="loading"
-                    title={t('homesJourneys.signInToHomeTitle')} accessibilitySemantics="status" />
             ) : (
-                <SurfaceStateCard
-                    testID="already-use-happier.home-methods-unavailable"
-                    kind="error"
-                    title={t('welcome.serverUnavailableTitle')}
-                    reason={t('errors.operationFailed')}
-                    accessibilitySemantics="alert"
-                    action={{ label: t('common.retry'), onPress: catalog.retry }}
-                />
+                <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? (
+                    <WelcomeWayButton testID="welcome-home-key" iconName="key" title={t('welcome.continueWithKey')}
+                        onPress={() => setChosen(keyAction)} />
+                ) : undefined} interaction={{
+                    admission,
+                    getActionId: (index) => model.actions[index]?.id,
+                    onAction: choose,
+                    onNoticeAction: () => catalog.retry(),
+                    onSelfHosting: () => {},
+                }} />
             )}
         </View>
     );

@@ -1,36 +1,39 @@
 import * as React from 'react';
-import { patchExternalSessionsSettingsV1, readExternalSessionsSettingsV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
+import { readExternalSessionsSettingsV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 import { readExternalSessionFollowStatusV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { EXTERNAL_SESSIONS_SETTINGS } from '@/components/settings/externalSessions/externalSessionsSettings';
 import { Modal } from '@/modal';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import {
     readExternalSessionFollowPolicy,
 } from '@/sync/domains/session/external/externalSessionFollowMetadata';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { setExternalSessionFollowPolicy } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveExternalSessionFollowFailureMessageKey, setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
     useMachineAdministrationTargetSelection,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
-import { useActiveServerAccountScope, useAllMachines, useAllSessions, useSetting } from '@/sync/domains/state/storage';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useActiveServerAccountScope, useAllSessions, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { sync } from '@/sync/sync';
-import { useSettingsVersion } from '@/sync/store/hooks';
-import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
@@ -44,6 +47,7 @@ import {
 } from './ExternalSessionsIntegrationSection';
 import { useExternalSessionsIntegrationController } from './externalSessionsIntegrationController';
 import { useExternalSessionsAutoLinkSources } from './useExternalSessionsAutoLinkSources';
+import { useRestartFollowSetting } from './useRestartFollowSetting';
 import type {
     ExternalSessionsAutoLinkSourceDescriptor,
     ExternalSessionsIntegrationDescriptor,
@@ -90,6 +94,7 @@ function resolveFollowStatusSubtitle(status: FollowRow['status']): string {
 function buildFollowRows(
     sessions: readonly Session[],
     machinePresenceById: ReadonlyMap<string, Readonly<{ presence: MachinePickerPresence; canChange: boolean }>>,
+    isRecordingVisible: SessionRecordingVisibility,
 ): FollowRow[] {
     const rows: FollowRow[] = [];
     for (const session of sessions) {
@@ -102,7 +107,7 @@ function buildFollowRows(
             ? 'machine_offline'
             : machine?.presence.status !== 'online' ? 'unknown'
                 : readExternalSessionFollowStatusV1(link.followStatusV1)?.status ?? 'unknown';
-        const title = getSessionName(session);
+        const title = isRecordingVisible({ sessionId: session.id, serverId: session.serverId }) ? getSessionName(session) : t('session.untitled');
         rows.push({
             session,
             title,
@@ -116,7 +121,6 @@ function buildFollowRows(
 
 const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(props: Readonly<{
     row: FollowRow;
-    pending: boolean;
     mutationStatus: 'error' | 'unsupported' | undefined;
     onSetEnabled: (row: FollowRow, enabled: boolean) => Promise<void>;
     /**
@@ -128,10 +132,13 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
     showDivider?: boolean;
 }>) {
     const link = readExternalSessionLink(readSessionOwnerMetadataView(props.row.session));
+    const desiredPolicy = useExternalSessionFollowPolicyIntent(props.row.session.serverId ?? null, link);
+    const enabled = desiredPolicy === null ? props.row.enabled : desiredPolicy === 'background_follow';
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
         machineId: link?.machineId ?? null,
         serverId: props.row.session.serverId ?? null,
         enabled: link !== null,
+        sections: DAEMON_AGENT_CATALOG_SECTIONS,
     });
     const capabilityPhase = daemonMergedProjection.phase;
     const supportsBackgroundFollow = link !== null
@@ -142,7 +149,7 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
             projection: daemonMergedProjection.inputs?.pluginProjectionV2,
         });
 
-    if (capabilityPhase === 'ready' && !supportsBackgroundFollow) {
+    if (!enabled && capabilityPhase === 'ready' && !supportsBackgroundFollow) {
         return (
             <Item
                 testID={`settings-external-sessions-follow-item-${props.row.session.id}`}
@@ -163,25 +170,22 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
     // status cannot be verified instead of leaving an enabled-looking control.
     const capabilityPending = capabilityPhase === 'loading' || capabilityPhase === 'idle';
     const capabilityUnavailable = capabilityPhase === 'error' || capabilityPhase === 'unsupported';
-    const disabled = props.pending
-        || capabilityPending
-        || capabilityUnavailable
-        || !props.row.canChange
-        || (!props.row.enabled && props.mutationStatus === 'unsupported');
+    const disabled = !props.row.canChange
+        || (!enabled && (capabilityPending || capabilityUnavailable || props.mutationStatus === 'unsupported'));
     return (
         <Item
             testID={`settings-external-sessions-follow-item-${props.row.session.id}`}
             {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
             title={props.row.title}
             subtitle={capabilityUnavailable ? resolveFollowStatusSubtitle('unknown') : resolveFollowStatusSubtitle(status)}
-            loading={props.pending || capabilityPending}
+            loading={!enabled && capabilityPending}
             disabled={disabled}
             rightElement={(
                 <Switch
                     testID={`settings-external-sessions-follow-toggle-${props.row.session.id}`}
                     accessibilityLabel={props.row.title}
                     accessibilityHint={t('externalSessions.settingsFollowToggleHint')}
-                    value={props.row.enabled}
+                    value={enabled}
                     disabled={disabled}
                     onValueChange={(enabled) => {
                         if (disabled) return;
@@ -193,7 +197,7 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
             showChevron={false}
             onPress={() => {
                 if (disabled) return;
-                void props.onSetEnabled(props.row, !props.row.enabled);
+                void props.onSetEnabled(props.row, !enabled);
             }}
         />
     );
@@ -209,14 +213,18 @@ export type ExternalSessionsSettingsViewProps = Readonly<{
 export const ExternalSessionsSettingsView = React.memo(function ExternalSessionsSettingsView(
     props: ExternalSessionsSettingsViewProps,
 ) {
-    const machines = useAllMachines();
+    const machines = useActiveMachineFacts();
     const accountScope = useActiveServerAccountScope();
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const followApproval = useActionApprovalContinuation({
+        scopeKey: JSON.stringify([accountScope?.serverId ?? null, accountScope?.accountId ?? null]),
+        serverId: accountScope?.serverId ?? '', onExecuted: () => {},
+    });
+    const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const nowMs = useMachinePresenceNowMs(machines);
     const sessions = useAllSessions();
+    const isRecordingVisible = useSessionRecordingVisibility();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const rawSettings = useSetting('externalSessionsSettingsV1');
-    const settingsVersion = useSettingsVersion();
     const expectedSettingsScope = useAccountSettingsScope();
     const settings = readExternalSessionsSettingsV1(rawSettings) ?? {
         v: 1 as const,
@@ -231,13 +239,21 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         [machines, accountScope, reachabilityRevision, nowMs],
     );
     const rows = React.useMemo(
-        () => buildFollowRows(sessions, machinePresenceById),
-        [machinePresenceById, sessions],
+        () => buildFollowRows(sessions, machinePresenceById, isRecordingVisible),
+        [machinePresenceById, sessions, isRecordingVisible],
     );
     const administrationTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
     );
     const executionTarget = administrationTargetSelection.resolveExecutionTarget();
+    const router = useRouter();
+    const localHistoryHref = executionTarget && canManageMachine(executionTarget.machine)
+        ? machinePageHref({
+            door: 'rail',
+            target: { machineId: executionTarget.machine.id, serverId: executionTarget.serverId },
+            tab: { id: 'storage', page: 'agentSessions' },
+        })
+        : null;
     const isExecutionTargetCurrent = React.useCallback(() => {
         if (!executionTarget) return false;
         return isMachineAdministrationExecutionTargetCurrent({
@@ -249,6 +265,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         machineId: executionTarget?.machine.id ?? null,
         serverId: executionTarget?.serverId ?? null,
         enabled: executionTarget !== null,
+        sections: DAEMON_AGENT_CATALOG_SECTIONS,
     });
     const daemonMergedProjectionInputs = daemonMergedProjection.phase === 'ready'
         ? daemonMergedProjection.inputs
@@ -284,6 +301,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     const persistedAutoLinkSources = useExternalSessionsAutoLinkSources({
         rawSettings,
         knownAgents: projectedExternalSessionAgents,
+        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
     });
     const integrationController = useExternalSessionsIntegrationController({
         machineId: executionTarget?.machine.id ?? null,
@@ -303,61 +321,31 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         isExecutionTargetCurrent,
     });
     const hasActiveFollowPolicy = rows.some((row) => row.enabled);
-    const pendingSessionIdsRef = React.useRef(new Set<string>());
-    const presentationActive = useLayoutPresentationActive();
+    const presentationActiveSignal = useLayoutPresentationSignal();
     const followControllerRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
-        const controller = new AbortController();
-        followControllerRef.current = controller;
-        if (!presentationActive) controller.abort();
-        pendingSessionIdsRef.current.clear();
-        setPendingSessionIds(new Set());
-        return () => controller.abort();
-    }, [presentationActive, expectedSettingsScope]);
-    const [pendingSessionIds, setPendingSessionIds] = React.useState<ReadonlySet<string>>(
-        () => new Set(),
-    );
+        // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
+        const start = (presentationActive: boolean): (() => void) | void => {
+            const controller = new AbortController();
+            followControllerRef.current = controller;
+            if (!presentationActive) controller.abort();
+            return () => controller.abort();
+        };
+        let current = presentationActiveSignal.get();
+        let stop = start(current);
+        const unsubscribe = presentationActiveSignal.subscribe(() => {
+            if (presentationActiveSignal.get() === current) return;
+            current = presentationActiveSignal.get();
+            stop?.();
+            stop = start(current);
+        });
+        return () => { unsubscribe(); stop?.(); };
+    }, [expectedSettingsScope, presentationActiveSignal]);
     const [mutationStatusBySessionId, setMutationStatusBySessionId] = React.useState<
         ReadonlyMap<string, 'error' | 'unsupported'>
     >(() => new Map());
-    const restartFollowMutationPendingRef = React.useRef(false);
-    const [restartFollowMutationPending, setRestartFollowMutationPending] = React.useState(false);
-
-    const setRestartFollowEnabled = React.useCallback(async (enabled: boolean) => {
-        if (restartFollowMutationPendingRef.current) return;
-
-        restartFollowMutationPendingRef.current = true;
-        setRestartFollowMutationPending(true);
-        try {
-            if (settingsVersion === null) throw new Error('Account settings version is unavailable');
-            requireOneShotAccountSettingsMutationApplied(
-                await sync.mutateAccountSettingsOnce({
-                    expectedSettingsScope,
-                    expectedSettingsVersion: settingsVersion,
-                    // One field's explicit value: it applies over whichever settings version won meanwhile.
-                    rebaseOnConflict: true,
-                    mutate: (raw) => ({
-                        settings: {
-                            ...raw,
-                            externalSessionsSettingsV1: patchExternalSessionsSettingsV1(
-                                raw.externalSessionsSettingsV1,
-                                { keepPassivelyFollowingAfterRestart: enabled },
-                            ),
-                        },
-                        value: undefined,
-                    }),
-                }),
-            );
-        } catch {
-            await Modal.alertAsync(
-                t('common.error'),
-                t('externalSessions.settingsRestoreUpdateFailed'),
-            );
-        } finally {
-            restartFollowMutationPendingRef.current = false;
-            setRestartFollowMutationPending(false);
-        }
-    }, [expectedSettingsScope, settingsVersion]);
+    const { enabled: restartFollowEnabled, setEnabled: setRestartFollowEnabled } =
+        useRestartFollowSetting(settings.keepPassivelyFollowingAfterRestart);
 
     const setSessionFollowEnabled = React.useCallback(async (row: FollowRow, enabled: boolean) => {
         const signal = followControllerRef.current?.signal;
@@ -367,61 +355,44 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             !link
             || !row.canChange
             || (!row.enabled && mutationStatusBySessionId.get(row.session.id) === 'unsupported')
-            || pendingSessionIdsRef.current.has(row.session.id)
         ) return;
 
-        pendingSessionIdsRef.current.add(row.session.id);
-        setPendingSessionIds((current) => {
-            const next = new Set(current);
-            next.add(row.session.id);
+        // One shared operation owner with the session header action. It
+        // fences the settlement on the exact link identity and the active
+        // Account lifetime, so a stale settlement never publishes into a
+        // successor Account or a relinked session; only a current outcome
+        // is allowed to touch this surface's state.
+        const outcome = await setExternalSessionFollowPolicy({
+            sessionId: row.session.id,
+            serverId: row.session.serverId ?? null,
+            link,
+            policy: enabled ? 'background_follow' : 'attached_only',
+            registerApproval: followApproval.requestApproval,
+            signal,
+        });
+        if (outcome.kind === 'stale') return;
+        if (outcome.kind !== 'applied') {
+            const mutationStatus = outcome.kind === 'refused' && outcome.reason === 'unsupported'
+                ? 'unsupported'
+                : 'error';
+            setMutationStatusBySessionId((current) => {
+                const next = new Map(current);
+                next.set(row.session.id, mutationStatus);
+                return next;
+            });
+            await Modal.alert(
+                t('common.error'),
+                t(resolveExternalSessionFollowFailureMessageKey(outcome)),
+            );
+            return;
+        }
+        setMutationStatusBySessionId((current) => {
+            if (!current.has(row.session.id)) return current;
+            const next = new Map(current);
+            next.delete(row.session.id);
             return next;
         });
-        try {
-            // One shared operation owner with the session header action. It
-            // fences the settlement on the exact link identity and the active
-            // Account lifetime, so a stale settlement never publishes into a
-            // successor Account or a relinked session; only a current outcome
-            // is allowed to touch this surface's state.
-            const outcome = await setExternalSessionFollowPolicy({
-                sessionId: row.session.id,
-                serverId: row.session.serverId ?? null,
-                link,
-                policy: enabled ? 'background_follow' : 'attached_only',
-                signal,
-            });
-            if (outcome.kind === 'stale') return;
-            if (outcome.kind !== 'applied') {
-                const mutationStatus = outcome.kind === 'refused' && outcome.reason === 'unsupported'
-                    ? 'unsupported'
-                    : 'error';
-                setMutationStatusBySessionId((current) => {
-                    const next = new Map(current);
-                    next.set(row.session.id, mutationStatus);
-                    return next;
-                });
-                await Modal.alert(
-                    t('common.error'),
-                    t('externalSessions.followUpdateFailed'),
-                );
-                return;
-            }
-            setMutationStatusBySessionId((current) => {
-                if (!current.has(row.session.id)) return current;
-                const next = new Map(current);
-                next.delete(row.session.id);
-                return next;
-            });
-        } finally {
-            if (signal.aborted) return;
-            pendingSessionIdsRef.current.delete(row.session.id);
-            setPendingSessionIds((current) => {
-                if (!current.has(row.session.id)) return current;
-                const next = new Set(current);
-                next.delete(row.session.id);
-                return next;
-            });
-        }
-    }, [mutationStatusBySessionId]);
+    }, [followApproval.requestApproval, mutationStatusBySessionId]);
 
     const supplementalRows = React.useMemo<readonly ExternalSessionsSettingsSupplementalRow[]>(() => {
         const result: ExternalSessionsSettingsSupplementalRow[] = [{
@@ -434,23 +405,20 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                     <SettingRow
                         testID="settings-external-sessions-restore-item"
                         setting={EXTERNAL_SESSIONS_SETTINGS.settings.keepFollowingAfterRestart}
-                        subtitle={settings.keepPassivelyFollowingAfterRestart
+                        subtitle={restartFollowEnabled
                             ? t('externalSessions.settingsRestoreEnabledSubtitle')
                             : t('externalSessions.settingsRestoreDisabledSubtitle')}
                         rightElement={(
                             <Switch
                                 testID="settings-external-sessions-restore-toggle"
                                 accessibilityLabel={t('externalSessions.settingsRestoreTitle')}
-                                value={settings.keepPassivelyFollowingAfterRestart}
-                                disabled={restartFollowMutationPending}
+                                value={restartFollowEnabled}
                                 onValueChange={setRestartFollowEnabled}
                             />
                         )}
                         rightElementOutsidePressable
-                        loading={restartFollowMutationPending}
-                        disabled={restartFollowMutationPending}
                         showChevron={false}
-                        onPress={() => setRestartFollowEnabled(!settings.keepPassivelyFollowingAfterRestart)}
+                        onPress={() => setRestartFollowEnabled(!restartFollowEnabled)}
                     />
                     <Item
                         testID="settings-external-sessions-notifications-info"
@@ -490,7 +458,6 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                             <ExternalSessionFollowItem
                                 key={row.session.id}
                                 row={row}
-                                pending={pendingSessionIds.has(row.session.id)}
                                 mutationStatus={mutationStatusBySessionId.get(row.session.id)}
                                 onSetEnabled={setSessionFollowEnabled}
                             />
@@ -514,21 +481,30 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 </ItemGroup>
             ),
         });
+        if (localHistoryHref) result.push({
+            key: 'local-history',
+            render: () => (
+                <ItemGroup>
+                    <Item testID="settings-external-sessions-local-history"
+                        title={t('machineStorage.localHistory.title')}
+                        subtitle={t('machineStorage.localHistory.entryDescription')}
+                        onPress={() => router.push(localHistoryHref)} />
+                </ItemGroup>
+            ),
+        });
         return result;
     }, [
         hasActiveFollowPolicy,
+        localHistoryHref,
         mutationStatusBySessionId,
-        pendingSessionIds,
-        restartFollowMutationPending,
+        router,
         rows,
         setRestartFollowEnabled,
         setSessionFollowEnabled,
-        settings.keepPassivelyFollowingAfterRestart,
+        restartFollowEnabled,
     ]);
 
     return (
-        // A virtualized page: the list is not an `ItemList`, so it takes the page anatomy here.
-        <ListPresentationProvider value="page">
         <ExternalSessionsIntegrationSection
             virtualized
             virtualizedHeader={(
@@ -549,7 +525,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             autoLinkSources={props.autoLinkSources === undefined
                 ? persistedAutoLinkSources
                 : props.autoLinkSources}
-            machineId={executionTarget?.machine.id ?? null}
+            machineId={administrationTargetSelection.selectedTarget?.machineId ?? null}
             agent={null}
             operations={props.integrationOperations === undefined
                 ? integrationController.operations
@@ -571,7 +547,6 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 : null}
             supplementalRows={supplementalRows}
         />
-        </ListPresentationProvider>
     );
 });
 

@@ -1,4 +1,6 @@
-import axios, { type AxiosRequestConfig } from 'axios';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import axios from '@/api/client/credentialAxios';
+import { type AxiosRequestConfig } from 'axios';
 import { randomBytes } from 'node:crypto';
 import {
   AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, AUTHORING_MEMORY_ROUTE_V1,
@@ -10,14 +12,13 @@ import {
   type AuthoringMemoryReadResponseV1, type AuthoringMemoryListResponseV1, type AuthoringMemoryMutationResponseV1,
 } from '@happier-dev/protocol/account/authoringMemory';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import type { StoredCredentials } from '@/persistence';
 import {
   AccountSettingsEncryptionMaterialUnavailableError,
   hasUsableAccountSettingsEncryptionMaterial,
-  requireAccountSettingsEncryptionCredentials,
 } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -40,7 +41,7 @@ export type AuthoringMemoryClient = Readonly<{
 
 /** The incumbent Account-mode codec, also usable by already-admitted private custody. */
 export function createAuthoringMemoryRowCipher(input: Readonly<{
-  accountMode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  accountMode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null;
 }>): Pick<AuthoringMemoryClient, 'open' | 'seal'> {
   return {
     open: (key, raw) => {
@@ -59,6 +60,7 @@ export function createAuthoringMemoryRowCipher(input: Readonly<{
       if (input.accountMode === 'plain') return { t: 'plain', v: validated };
       if (!input.material) throw new AuthoringMemoryReadUnavailableError();
       return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
         payload: { key, value: validated }, randomBytes: length => new Uint8Array(randomBytes(length)),
       }) };
@@ -89,16 +91,15 @@ export async function createAuthoringMemoryClient(input: AuthoringMemoryClientIn
     ...(input.signal ? { signal: input.signal } : {}),
   };
   const mode = account ? { kind: 'resolved' as const, mode: account.accountEncryptionMode }
-    : await readAccountEncryptionModeOnce({ request: () => axios.get(`${baseUrl}/v1/account/encryption`, options) });
-  if (mode.kind !== 'resolved') throw new AuthoringMemoryReadUnavailableError();
+    : input.credentials ? await readAccountEncryptionModeOnce({ credentials: input.credentials,
+      request: () => axios.get(`${baseUrl}/v1/account/encryption`, options) }) : null;
+  if (mode?.kind !== 'resolved') throw new AuthoringMemoryReadUnavailableError();
   const accountMode = mode.mode;
   if (!input.authorization && accountMode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) {
     throw new AccountSettingsEncryptionMaterialUnavailableError();
   }
-  const encryption = !input.authorization && accountMode === 'e2ee' ? requireAccountSettingsEncryptionCredentials(input.credentials).encryption : null;
-  const material = encryption === null ? null : encryption.type === 'legacy'
-    ? { type: 'legacy' as const, secret: encryption.secret }
-    : { type: 'dataKey' as const, machineKey: encryption.machineKey };
+  const material = !input.authorization && accountMode === 'e2ee'
+    ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
   const cipher = account?.authoringMemoryRowCipher ?? createAuthoringMemoryRowCipher({ accountMode, material });
   const requestOptions = async (method: string, path: string, body?: unknown): Promise<AxiosRequestConfig> => {
     await assertCurrent();

@@ -1,6 +1,6 @@
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedAppManifest";
-import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListInputV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
+import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListHttpBodyV1Schema, ManagedGitHubAppsListQueryV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, ManagedGitHubAppCloneSourcesInputV1Schema, ManagedGitHubAppCloneSourcesOutputV1Schema, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
 import { TeamIdentityErrorV1Schema, type TeamIdentityErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { randomBytes } from "node:crypto";
 import { z } from "zod/mini";
@@ -17,6 +17,7 @@ import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDoma
 import {
     createGitHubAppRegistration,
     listGitHubAppRegistrations,
+    listGitHubAppCloneSources,
     removeGitHubAppInstallation,
     beginGitHubAppInstallationVerification,
     updateGitHubAppRegistration,
@@ -24,6 +25,9 @@ import {
     type GitHubAppRegistrationView,
 } from "./githubManagedAppLifecycle";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
+import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { oauthExternalRateLimitConnectParamsPerUser } from "@/app/api/routes/connect/oauthExternal/oauthExternalRateLimits";
 
 /**
  * GitHub App administration is Team identity administration when the App is
@@ -40,6 +44,36 @@ const ERROR_RESPONSES = {
     502: ManagedGitHubAppRouteErrorV1Schema,
     503: ManagedGitHubAppRouteErrorV1Schema,
 } as const;
+
+const CloneSourcesErrorSchema = z.strictObject({ error: z.enum([
+    'github_installation_unavailable', 'github_installation_suspended', 'team_seat_required', 'github_credential_unavailable',
+]) });
+
+/** Code requester directory; registered with its first picker consumer. */
+export function registerGitHubAppCloneSourcesRoute(app: Fastify): void {
+    app.post(homeDomainActionPathForMethod(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, 'POST'), {
+        preHandler: [app.authenticate],
+        schema: { body: ManagedGitHubAppCloneSourcesInputV1Schema, response: {
+            200: ManagedGitHubAppCloneSourcesOutputV1Schema, 403: CloneSourcesErrorSchema, 503: CloneSourcesErrorSchema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const abort = new AbortController();
+        const cancel = () => abort.abort();
+        request.raw.once('aborted', cancel);
+        reply.raw.once('close', cancel);
+        try {
+            const result = await listGitHubAppCloneSources({ requesterAccountId: request.userId, input: request.body,
+                signal: abort.signal });
+            if ('ok' in result && !result.ok) return reply.code(result.code === 'github_credential_unavailable' ? 503 : 403)
+                .send({ error: result.code });
+            return reply.send(result);
+        } finally {
+            request.raw.off('aborted', cancel);
+            reply.raw.off('close', cancel);
+        }
+    });
+}
 
 /**
  * The safe registration projection plus the callback URL an administrator
@@ -103,6 +137,28 @@ function errorStatus(code: ManagedGitHubAppRouteErrorCode): 403 | 404 | 409 | 50
 }
 
 export function registerManagedGitHubAppRoutes(app: Fastify): void {
+    app.post("/v1/plugins/webhooks/github/install", {
+        preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler("plugins.webhooks", process.env)],
+        config: { rateLimit: oauthExternalRateLimitConnectParamsPerUser() },
+        schema: { body: z.strictObject({
+            installationId: z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)),
+            organizationId: z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)),
+        }) },
+    }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const env = await readRequestHomeEnv(request);
+        const registrationId = env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID?.trim();
+        if (!registrationId) return reply.code(404).send({ error: "route_unavailable" });
+        const result = await beginGitHubAppInstallationVerification({
+            actorAccountId: request.userId, owner: { kind: "home" }, env, registrationId,
+            githubInstallationId: BigInt(request.body.installationId),
+            githubOrganizationId: BigInt(request.body.organizationId),
+            expectedInstallationRevision: 0,
+            forSharedWebhook: true,
+        });
+        if (result.status !== "ready") return reply.code(404).send({ error: result.status });
+        return reply.send({ authorizeUrl: result.authorizeUrl });
+    });
     app.get(
         "/v1/identity/github-apps/manifest-setup/submit",
         { schema: { querystring: z.strictObject({ handle: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)) }) } },
@@ -131,16 +187,19 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
         {
             schema: {
                 querystring: z.strictObject({
-                    state: z.string().check(z.minLength(1)),
+                    state: z.optional(z.string().check(z.minLength(1))),
+                    registration_id: z.optional(z.uuid()),
                     installation_id: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
                     setup_action: z.optional(z.string()),
                 }),
             },
         },
         async (request, reply) => {
+            reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
             const requestHomeEnv = await readRequestHomeEnv(request);
             const result = await completeGitHubAppManifestInstallationSetup({
                 state: request.query.state,
+                registrationId: request.query.registration_id,
                 githubInstallationId: BigInt(request.query.installation_id),
                 env: requestHomeEnv,
             });
@@ -156,7 +215,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
         homeDomainActionPathForMethod("identity.githubApps.list", "POST"),
         {
             preHandler: [app.authenticate],
-            schema: { body: ManagedGitHubAppsListInputV1Schema, response: { 200: ManagedGitHubAppsListOutputV1Schema, ...ERROR_RESPONSES } },
+            schema: { body: ManagedGitHubAppsListHttpBodyV1Schema, querystring: ManagedGitHubAppsListQueryV1Schema, response: { 200: ManagedGitHubAppsListOutputV1Schema, ...ERROR_RESPONSES } },
         },
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
@@ -164,6 +223,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
                 ...readTeamOperationAuthenticationFromRequest(request),
                 actorAccountId: request.userId,
                 owner: request.body.owner,
+                registrationId: request.query.registrationId,
             });
             if (result.status !== "ready") {
                 const error = managedGitHubAppRefusalCode(result.status);

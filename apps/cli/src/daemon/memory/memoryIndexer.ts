@@ -14,11 +14,15 @@ import { openSummaryShardIndexDb, type SummaryShardIndexDbHandle } from './summa
 import { openDeepIndexDb, type DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
+  tryDecryptSessionMetadata,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { logger } from '@/ui/logger';
@@ -31,7 +35,7 @@ import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
 import { logServerEndpointFailure } from '@/api/client/serverEndpointFailureLog';
 import { syncDeepIndexForSessionsOnce } from './deepIndex/syncDeepIndexForSessionsOnce';
-import { createEmbeddingsProviderCache, resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
+import { resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
 import { ensurePrivateInferenceDirectory, resolveInferenceCacheDir } from '@/daemon/inference/inferencePaths';
 import {
   buildUnavailableMemoryEmbeddingsDiagnostics,
@@ -53,7 +57,6 @@ import { enforceMemoryDiskBudgets } from './enforceMemoryDiskBudgets';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import type { EmbeddingsProviderResolution } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
-import { isLegacyUnclassifiedTranscriptRow } from './transcript/legacyUnclassifiedTranscriptRows';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 import {
@@ -160,14 +163,10 @@ export async function createMemoryIndexer(params: Readonly<{
     onChange: refreshSources => { externalSourcesNeedRefresh ||= refreshSources; } });
   let externalSourcesNeedRefresh = true;
   let externalSyncPromise: Promise<void> | null = null;
-  const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext>();
+  const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext & { agentTargetKey: string | null }>();
   const sessionLocality = createMemorySessionLocalityReader(params);
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
-  const embeddingsProviderCache = createEmbeddingsProviderCache();
-  let embeddingsResolutionEpoch: Readonly<{
-    settings: MemorySettingsV1;
-    promise: Promise<EmbeddingsProviderResolution | null>;
-  }> | null = null;
+  let embeddingsResolution: Promise<EmbeddingsProviderResolution | null> | null = null;
   let embeddingsDiagnostics: OperationalMemoryEmbeddingsDiagnostics =
     buildUnavailableMemoryEmbeddingsDiagnostics(DEFAULT_MEMORY_SETTINGS.embeddings);
   let workerStatus: MemoryWorkerStatusV1 = {
@@ -188,42 +187,47 @@ export async function createMemoryIndexer(params: Readonly<{
   const resolveSessionCryptoContext = async (
     sessionId: string,
     signal?: AbortSignal,
+    cryptoInputs?: MemorySessionInventoryObservation['cryptoInputs'],
   ): Promise<SessionStoredContentCryptoContext | null> => {
     signal?.throwIfAborted();
     const cached = sessionCryptoContextCache.get(sessionId);
     if (cached) return cached;
 
-    const raw = await fetchSessionById({ reason: 'memory-change', token: params.credentials.token, sessionId, signal });
+    const raw = cryptoInputs ?? await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId, signal });
     signal?.throwIfAborted();
     if (!raw) return null;
+    const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: raw });
+    const agentTarget = metadata ? resolveAgentExecutionTargetFromSessionMetadata(metadata) : null;
+    const agentTargetKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
 
     const mode = resolveSessionStoredContentEncryptionMode(raw);
     if (mode === 'plain') {
-      const resolved = { mode, ctx: null } as const;
+      const resolved = { mode, ctx: null, agentTargetKey } as const;
       sessionCryptoContextCache.set(sessionId, resolved);
       return resolved;
     }
 
     const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
     if (!ctx) {
+      // The ordinary read path owns reporting unavailable material. A failed
+      // prefill leaves the cache empty and the path can fetch current inputs.
+      if (cryptoInputs) return null;
       throw new AccountEncryptionMaterialUnavailableError();
     }
-    const resolved = { mode, ctx } as const;
+    const resolved = { mode, ctx, agentTargetKey } as const;
     sessionCryptoContextCache.set(sessionId, resolved);
     return resolved;
   };
 
-  const resolveEmbeddingsDiagnosticsForSettings = async (
+  const loadEmbeddingsProviderForSettings = async (
     requestedSettings: MemorySettingsV1,
   ): Promise<EmbeddingsProviderResolution | null> => {
+    if (!requestedSettings.enabled) return null;
     const embeddings = resolveOperationalMemoryEmbeddingsSettings(requestedSettings.embeddings);
-    if (!embeddings?.enabled || !embeddings.providerConfig || !embeddings.providerKind || !embeddings.modelId) {
-      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(requestedSettings.embeddings);
-      publishSnapshot();
-      return null;
-    }
+    if (!embeddings) return null;
 
-    if (embeddings.providerKind === 'local_transformers') {
+    const usesCustomLocalModel = embeddings.mode === 'custom' && embeddings.providerKind === 'local_transformers';
+    if (usesCustomLocalModel) {
       embeddingsDiagnostics = {
         mode: embeddings.mode,
         presetId: embeddings.presetId,
@@ -240,48 +244,52 @@ export async function createMemoryIndexer(params: Readonly<{
       modelsRootDir: paths.modelsDir,
       runtimeId: 'transformers',
     });
-    ensurePrivateInferenceDirectory(cacheDir);
-
-    const resolution = await resolveEmbeddingsProvider({
+    if (usesCustomLocalModel) ensurePrivateInferenceDirectory(cacheDir);
+    return await resolveEmbeddingsProvider({
       settings: embeddings,
       cacheDir,
       settingsSecretsReadKeys,
-      cache: embeddingsProviderCache,
+      acquireEmbeddingPack: params.host.acquireEmbeddingPack,
     });
-    if (stopped) return null;
-    if (settings !== requestedSettings) {
-      // Model initialization can finish writing after disable removed its cache.
-      // Reuse disabled-settings cleanup without restoring obsolete diagnostics.
-      if (!settings.enabled && settings.deleteOnDisable) await applySettings(settings);
-      return null;
-    }
-    embeddingsDiagnostics = {
-      mode: resolution.mode,
-      presetId: resolution.presetId,
-      providerKind: resolution.providerKind,
-      modelId: resolution.modelId,
-      runtimeState: resolution.runtimeState,
-      usingFallback: resolution.usingFallback,
-      lastError: resolution.lastError,
-    };
-    publishSnapshot();
-    return resolution;
   };
 
   const refreshEmbeddingsDiagnostics = (
     signal?: AbortSignal,
   ): Promise<EmbeddingsProviderResolution | null> => {
-    const requestedSettings = settings;
-    // A loaded memory-settings object is one provider-resolution epoch. Periodic
-    // indexing reuses its settled failure; explicit refresh and owner events
-    // below are the deliberate retry boundaries.
-    if (embeddingsResolutionEpoch?.settings !== requestedSettings) {
-      embeddingsResolutionEpoch = {
-        settings: requestedSettings,
-        promise: resolveEmbeddingsDiagnosticsForSettings(requestedSettings),
-      };
+    if (!embeddingsResolution) {
+      const requestedSettings = settings;
+      const pending: Promise<EmbeddingsProviderResolution | null> = loadEmbeddingsProviderForSettings(requestedSettings)
+        .then(async resolution => {
+          if (stopped) return null;
+          if (embeddingsResolution !== pending) {
+            // A custom hub load can finish writing after disable removed its cache.
+            if (!settings.enabled && settings.deleteOnDisable) await applySettings(settings);
+            return null;
+          }
+          if (resolution) {
+            const { provider: _provider, ...diagnostics } = resolution;
+            embeddingsDiagnostics = diagnostics;
+          } else {
+            embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(requestedSettings.embeddings);
+          }
+          publishSnapshot();
+          return resolution;
+        });
+      embeddingsResolution = pending;
     }
-    return awaitEmbeddingsResolutionEpoch(embeddingsResolutionEpoch.promise, signal);
+    return awaitEmbeddingsResolutionEpoch(embeddingsResolution, signal);
+  };
+
+  const retryEmbeddings = async (signal?: AbortSignal): Promise<void> => {
+    const previous = embeddingsResolution;
+    if (previous) {
+      const resolution = await awaitEmbeddingsResolutionEpoch(previous, signal);
+      if (embeddingsResolution === previous) {
+        if (resolution?.provider) return;
+        embeddingsResolution = null;
+      }
+    }
+    await refreshEmbeddingsDiagnostics(signal);
   };
 
   const deps: NonNullable<typeof params.deps> =
@@ -304,24 +312,14 @@ export async function createMemoryIndexer(params: Readonly<{
             scope: 'main',
             ...(args.signal ? { signal: args.signal } : {}),
           });
-          const legacy = await fetchEncryptedTranscriptMessagesPage({
-            token: params.credentials.token,
-            sessionId: args.sessionId,
-            afterSeq: args.afterSeq,
-            limit: args.limit,
-            scope: 'main',
-            ...(args.signal ? { signal: args.signal } : {}),
-          });
           args.signal?.throwIfAborted();
 
           return decryptTranscriptRows({
             // The whole crypto context, not just the key: memory ingests only rows
             // the Session's established mode can authenticate.
             crypto: cryptoContext,
-            rows: [
-              ...roleFiltered.messages,
-              ...legacy.messages.filter(isLegacyUnclassifiedTranscriptRow),
-            ],
+            // Home includes legacy unclassified (null-role) rows in a `user` role filter.
+            rows: roleFiltered.messages,
           });
         } catch (error) {
           if (!(error instanceof AccountEncryptionMaterialUnavailableError)) {
@@ -364,8 +362,7 @@ export async function createMemoryIndexer(params: Readonly<{
         // best-effort
       }
       deep = null;
-      embeddingsProviderCache.clear();
-      embeddingsResolutionEpoch = null;
+      embeddingsResolution = null;
     })();
     return stopPromise;
   };
@@ -397,9 +394,10 @@ export async function createMemoryIndexer(params: Readonly<{
   const observeSessions = async (sessionIds: readonly string[], signal?: AbortSignal): Promise<void> => {
     const newlyObserved = await params.host.observeSessions(sessionIds);
     signal?.throwIfAborted();
-    // Revalidate retained content on first observation after startup. Subsequent
-    // edits come from the durable transcript-change feed, not Session updatedAt
-    // (which also changes for metadata without any transcript change).
+    // Revalidate retained content the host reports as possibly holding an unapplied
+    // revision on first observation. Subsequent edits come from the durable
+    // transcript-change feed, not Session updatedAt (which also changes for
+    // metadata without any transcript change).
     for (const sessionId of newlyObserved) {
       const cursors = tier1?.getSessionCursors({ sessionId, nowMs: Date.now(), readOnly: true });
       if ((cursors?.lastHintedSeq ?? 0) > 0 || (cursors?.lastDeepIndexedSeq ?? 0) > 0) {
@@ -650,13 +648,13 @@ export async function createMemoryIndexer(params: Readonly<{
     }
   };
 
-  const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal): Promise<DecryptedTranscriptRow[]> => {
+  const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal, afterSeq?: number): Promise<DecryptedTranscriptRow[]> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
     if (!cryptoContext) return [];
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
     const rows: DecryptedTranscriptRow[] = [];
-    let beforeSeq: number | undefined;
-    const seenCursors = new Set<number>();
+    const direction = afterSeq === undefined ? 'before' : 'after';
+    let cursor = afterSeq;
     const coverageCutoffMs = resolveMemoryCoverageCreatedAtCutoffMs({
       policy: settings.coveragePolicy,
       nowMs: Date.now(),
@@ -673,8 +671,8 @@ export async function createMemoryIndexer(params: Readonly<{
         limit: rawPageLimit,
         rawPageLimit,
         maxRawRowsToScan: rawPageLimit * 4,
-        direction: 'before',
-        ...(typeof beforeSeq === 'number' ? { beforeSeq } : {}),
+        direction,
+        ...(direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
         contentPolicy: settings.contentPolicy,
         ...(signal ? { signal } : {}),
       }).catch((error: unknown) => {
@@ -695,12 +693,14 @@ export async function createMemoryIndexer(params: Readonly<{
         settings.coveragePolicy.type === 'latest_messages'
         && rows.length >= settings.coveragePolicy.maxSemanticMessagesPerSession
       ) break;
-      if (effectiveCutoffMs !== null && page.items.some((item) => item.createdAtMs < effectiveCutoffMs)) break;
-      if (!page.hasMore || !page.nextCursor) break;
-      const nextBeforeSeq = Number.parseInt(page.nextCursor, 10);
-      if (!Number.isFinite(nextBeforeSeq) || seenCursors.has(nextBeforeSeq)) break;
-      seenCursors.add(nextBeforeSeq);
-      beforeSeq = nextBeforeSeq;
+      if (direction === 'before' && effectiveCutoffMs !== null && page.items.some((item) => item.createdAtMs < effectiveCutoffMs)) break;
+      if (!page.hasMore) break;
+      const nextCursor = page.nextCursor === null ? NaN : Number(page.nextCursor);
+      if (!Number.isSafeInteger(nextCursor) || (cursor !== undefined &&
+        (direction === 'after' ? nextCursor <= cursor : nextCursor >= cursor))) {
+        throw new Error('Memory transcript cursor did not advance');
+      }
+      cursor = nextCursor;
     }
     return rows.sort((a, b) => a.seq - b.seq);
   };
@@ -720,6 +720,8 @@ export async function createMemoryIndexer(params: Readonly<{
     if (sessionIds.length === 0) return;
 
     for (const sessionId of sessionIds) hintWorkAtBySessionId.delete(sessionId);
+    const choice = settings.hints.summarizerRunner;
+    if (choice === null) return;
 
     await syncMemoryHintsForSessionsOnce({
       sessionIds,
@@ -760,8 +762,9 @@ export async function createMemoryIndexer(params: Readonly<{
           Math.min(hintWorkAtBySessionId.get(sessionId) ?? atMs, atMs));
       },
       runSummarizer: (prompt, sessionId, signal) => params.host.runHint({
-        prompt, sessionId, backendId: settings.hints.summarizerBackendId,
-        modelId: settings.hints.summarizerModelId, permissionMode: settings.hints.summarizerPermissionMode,
+        prompt, sessionId, choice,
+        // Reuse the source Agent read with the transcript to break Auto's cost ties.
+        sessionAgentTargetKey: sessionCryptoContextCache.get(sessionId)?.agentTargetKey ?? null,
       }, signal),
       commitArtifacts: (request, signal) => params.host.commitHint(request, signal),
       ...(options?.signal ? { signal: options.signal } : {}),
@@ -772,8 +775,7 @@ export async function createMemoryIndexer(params: Readonly<{
     observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>): Promise<ReadonlySet<string>> => {
     if (stopped || !settings.enabled || settings.indexMode !== 'deep' || !tier1 || !deep || sessionIds.length === 0) return new Set();
 
-    const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-    const embeddingsResolution = await refreshEmbeddingsDiagnostics(signal);
+    const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
 
     return await syncDeepIndexForSessionsOnce({
       sessionIds,
@@ -797,13 +799,12 @@ export async function createMemoryIndexer(params: Readonly<{
           ? { ...settings.contentPolicy, includeToolOutputs: true }
           : settings.contentPolicy,
         forceSnapshot,
-        ...(embeddings ? { embeddings } : {}),
       },
       now: () => Date.now(),
       fetchDecryptedTranscriptPageAfterSeq: deps.fetchDecryptedTranscriptPageAfterSeq,
       fetchRecentDecryptedRows,
       observedSnapshotSeqBySessionId,
-      ...(embeddingsResolution?.provider ? { embedDocuments: embeddingsResolution.provider.embedDocuments } : {}),
+      ...(embeddings ? { embeddings } : {}),
       ...(signal ? { signal } : {}),
     });
   };
@@ -991,8 +992,9 @@ export async function createMemoryIndexer(params: Readonly<{
       await Promise.allSettled([...activeIndexOperations].map((operation) => operation.promise));
       signal?.throwIfAborted();
     }
-    if (JSON.stringify(settings.embeddings) !== JSON.stringify(next.embeddings)) {
-      embeddingsProviderCache.clear();
+    if (settings.enabled !== next.enabled || JSON.stringify(settings.embeddings) !== JSON.stringify(next.embeddings)) {
+      embeddingsResolution = null;
+      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(next.embeddings);
     }
     settings = next;
     if (externalPolicyChanged) externalSourcesNeedRefresh = true;
@@ -1000,8 +1002,6 @@ export async function createMemoryIndexer(params: Readonly<{
 
     if (!settings.enabled) {
       indexesQualified = false;
-      embeddingsProviderCache.clear();
-      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(settings.embeddings);
       // Nothing is searchable while memory is disabled, so no exclusion is
       // outstanding.
       archivedExclusionPending = false;
@@ -1167,9 +1167,9 @@ export async function createMemoryIndexer(params: Readonly<{
       }
     }
 
-    // Provider resolution shares initialization through the worker-owned cache.
-    // Daemon RPC registration and settings responses must not wait for downloads.
-    void refreshEmbeddingsDiagnostics().catch((error: unknown) => {
+    // Custom models retain their initialization diagnostics. Presets acquire a
+    // daemon pack only when indexing or search calls for an embedding.
+    if (settings.embeddings.mode === 'custom') void refreshEmbeddingsDiagnostics().catch((error: unknown) => {
       if (stopped || settings !== next) return;
       const message = error instanceof Error ? error.message : String(error);
       embeddingsDiagnostics = { ...embeddingsDiagnostics, runtimeState: 'error', usingFallback: true, lastError: message };
@@ -1229,6 +1229,11 @@ export async function createMemoryIndexer(params: Readonly<{
       const sessionIds = [...observedSeqBySessionId.keys()].filter(id => included.has(id));
       await observeSessions(sessionIds, operationSignal);
       operationSignal.throwIfAborted();
+      for (const { sessionId, eligibility, cryptoInputs } of observations) {
+        if (eligibility && cryptoInputs && included.has(sessionId) && observedSeqBySessionId.has(sessionId)) {
+          await resolveSessionCryptoContext(sessionId, operationSignal, cryptoInputs);
+        }
+      }
       await syncEligibleSessions({ sessionIds, indexingSessionIds: included, observedSeqBySessionId,
         allowInitialBackfillSessionIds, signal: operationSignal });
     };
@@ -1350,17 +1355,16 @@ export async function createMemoryIndexer(params: Readonly<{
       }
     }
     if (maxSources === 0) return;
-    const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-    const resolution = embeddings?.enabled ? await refreshEmbeddingsDiagnostics(signal) : null;
-    await syncExternalMemoryTranscriptsBatch({ candidates: externalSources.take(maxSources), db: deep, tier1, settings, nowMs: Date.now(), signal,
+    const candidates = externalSources.take(maxSources);
+    if (candidates.length === 0) return;
+    const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
+    await syncExternalMemoryTranscriptsBatch({ candidates, db: deep, tier1, settings, nowMs: Date.now(), signal,
         onSourceResult: (source, state, failure) => {
           externalSources.noteSyncResult(source, state, failure);
           externalPublicationPending = true;
           deadlinePublicationPending = true;
         },
-        ...(resolution?.provider ? { embedDocuments: resolution.provider.embedDocuments } : {}),
-        ...(embeddings?.enabled && embeddings.providerKind && embeddings.modelId
-          ? { embeddings: { providerKind: embeddings.providerKind, modelId: embeddings.modelId } } : {}) });
+        ...(embeddings ? { embeddings } : {}) });
   };
 
   const syncExternalSources = async (signal: AbortSignal, maxSources = Math.max(1, Math.trunc(settings.worker.maxSessionsPerTick))): Promise<void> => {
@@ -1395,10 +1399,10 @@ export async function createMemoryIndexer(params: Readonly<{
       // Removal must own the complete exact operation, including authorized
       // reads and observer transport, not just its eventual transcript writes.
       await runTrackedSessionOperation({ sessionIds: [_sessionId], signal }, async (included, operationSignal) => {
-        embeddingsResolutionEpoch = null;
-        await refreshEmbeddingsDiagnostics(operationSignal);
+        const preset = settings.embeddings.mode === 'preset';
+        if (!preset) await retryEmbeddings(operationSignal);
         operationSignal.throwIfAborted();
-        const session = await fetchSessionById({ reason: 'memory-change', token: params.credentials.token, sessionId: _sessionId, signal: operationSignal });
+        const session = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: _sessionId, signal: operationSignal });
         const accountEncryptionMode = (await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: operationSignal })).mode;
         operationSignal.throwIfAborted();
         const eligibility = session && sessionLocality.isOnMachine(session, accountEncryptionMode)
@@ -1406,6 +1410,7 @@ export async function createMemoryIndexer(params: Readonly<{
             includeArchivedSessions: settings.includeArchivedSessions, enabledAtMs: settings.enabledAtMs ?? 0, nowMs: Date.now() })
           : null;
         if (!eligibility) { excluded = true; return; }
+        if (preset && settings.indexMode === 'deep') await retryEmbeddings(operationSignal);
         await applySessionObservations([{ sessionId: _sessionId, eligibility }], operationSignal, included);
       });
       // Do not make an operation join its own removal. An ineligible read owns
@@ -1415,8 +1420,7 @@ export async function createMemoryIndexer(params: Readonly<{
     }
     // Explicit refresh is a deliberate retry boundary, unlike a background
     // scheduler turn or an unchanged settings read.
-    embeddingsResolutionEpoch = null;
-    await refreshEmbeddingsDiagnostics(signal);
+    if (settings.embeddings.mode !== 'preset' || settings.indexMode === 'deep') await retryEmbeddings(signal);
     externalSources.retryIncompleteInventory();
     await syncExternalSources(signal ?? new AbortController().signal);
     // Same eligibility/inventory owner as the background loop, so an
@@ -1436,12 +1440,24 @@ export async function createMemoryIndexer(params: Readonly<{
     applySettings,
     inventory,
     tick,
-    awaitModelInitialization: async () => { await embeddingsResolutionEpoch?.promise.catch(() => {}); },
+    awaitModelInitialization: async () => { await embeddingsResolution?.catch(() => {}); },
     runUntilSettled: async signal => {
       if (!schedulerAdmitted) return;
       while (!stopped && settings.enabled && tier1 && indexesQualified) {
         signal.throwIfAborted();
         for (const sessionId of [...editedSessionIds]) {
+          const observedSeq = candidateObservedSeqBySessionId.get(sessionId);
+          // A transcript revision changes no eligibility input (seq, owner locality, archive,
+          // access): the admission already supplied for this Session stays current, and its own
+          // carriers (worker re-read without the locality proof, removal, archive) replace it.
+          // Only a Session without a held admission re-reads its source.
+          if (candidateSessionIds.includes(sessionId) && observedSeq !== undefined) {
+            await runTrackedSessionOperation({ sessionIds: [sessionId], signal }, async (included, operationSignal) => {
+              await applySessionObservations([{ sessionId, eligibility: { sessionId, observedSeq,
+                allowInitialBackfill: candidateAllowInitialBackfillSessionIds.has(sessionId) } }], operationSignal, included);
+            });
+            continue;
+          }
           await ensureUpToDate(sessionId, signal);
         }
         if (inventoryAdmitted && settings.backfillPolicy !== 'new_only'
@@ -1472,7 +1488,7 @@ export async function createMemoryIndexer(params: Readonly<{
       for (const document of update.documents) deep.replaceDocumentIndexData(document);
       if (update.prune) deep.pruneDocumentIndexData({ eligibleDocuments: update.documents });
     },
-    retryEmbeddings: async signal => { embeddingsResolutionEpoch = null; await refreshEmbeddingsDiagnostics(signal); },
+    retryEmbeddings,
     ensureUpToDate,
     noteSessionTranscriptRevised: async ({ sessionId }) => {
       if (stopped) return;

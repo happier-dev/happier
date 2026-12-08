@@ -1,0 +1,153 @@
+import { z } from "zod/mini";
+
+import { db } from "@/storage/db";
+import type { Tx } from "@/storage/inTx";
+import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
+
+import type { DerivedPlanFacts } from "./reconcileBilling";
+
+const keyFor = (accountId: string) => `billing.provider-plan-candidates.v1:${accountId}`;
+const teamGraceKeyFor = (accountId: string) => `billing.team-plan-grace.v1:${accountId}`;
+
+const CandidateSchema = z.object({
+    planId: z.string(),
+    source: z.string(),
+    endsAtMs: z.nullable(z.number()),
+    renews: z.boolean(),
+    voiceBillingBlocked: z.boolean(),
+});
+
+const QueueProviderHealthSchema = z.object({
+    lastVerifiedAt: z.string(),
+    statuses: z.nullable(z.array(z.string())),
+    livePlanSubscriptionCount: z.nullable(z.number()),
+    pastDue: z.nullable(z.boolean()),
+    cancelling: z.nullable(z.boolean()),
+    cancelAt: z.nullable(z.string()),
+});
+export type QueueProviderHealth = z.infer<typeof QueueProviderHealthSchema>;
+export type QueueProviderFacts = Readonly<{ polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null }>;
+const QueueProviderFactsSchema = z.object({ polar: z.nullable(QueueProviderHealthSchema), revenueCat: z.nullable(QueueProviderHealthSchema) });
+
+const SnapshotSchema = z.object({ v: z.literal(1), verified: z.boolean(), candidates: z.array(CandidateSchema),
+    queue: z.optional(QueueProviderFactsSchema) });
+
+function parseProviderPlanSnapshot(value: string | undefined) {
+    if (!value) return null;
+    try {
+        const snapshot = SnapshotSchema.safeParse(JSON.parse(value));
+        if (!snapshot.success || snapshot.data.candidates.some(({ endsAtMs }) =>
+            endsAtMs !== null && !Number.isFinite(new Date(endsAtMs).getTime()))) return null;
+        return snapshot.data;
+    } catch {
+        return null;
+    }
+}
+
+// Each selected Account needs one key binding for the candidate snapshot read.
+export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
+
+/** Re-read provider facts when a known plan needs recovery or a provider period has elapsed. */
+export async function readDueAccountBillingPage(afterId: string | undefined, now: Date) {
+    const accounts = await db.account.findMany({
+        where: {
+            ...(afterId ? { id: { gt: afterId } } : {}),
+            OR: [{ plan: { not: null } }, { planGrants: { some: {} } }],
+        },
+        orderBy: { id: "asc" },
+        select: { id: true },
+        take: BILLING_RECONCILE_PAGE_SIZE,
+    });
+    if (accounts.length === 0) return { accountIds: [], nextAfterId: undefined };
+    const rows = await db.simpleCache.findMany({
+        where: { key: { in: accounts.map(({ id }) => keyFor(id)) } },
+        select: { key: true, value: true },
+    });
+    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    const nowMs = now.getTime();
+    const accountIds = accounts.filter(({ id }) => {
+        const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
+        return !snapshot?.verified || snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
+    }).map(({ id }) => id);
+    return {
+        accountIds,
+        nextAfterId: accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined,
+    };
+}
+
+/** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
+export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
+    queue?: QueueProviderFacts): Promise<void> {
+    const key = keyFor(accountId);
+    const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}), candidates: candidates.map(candidate => ({
+        planId: candidate.planId,
+        source: candidate.source,
+        endsAtMs: candidate.endsAt?.getTime() ?? null,
+        renews: candidate.renews,
+        voiceBillingBlocked: candidate.voiceBillingBlocked,
+    })) });
+    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (previous?.value === value) return;
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
+export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, Readonly<{
+    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean;
+}>>> {
+    const ids = [...new Set(accountIds)];
+    const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(keyFor) } }, select: { key: true, value: true } });
+    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    const result = new Map<string, Readonly<{ state: "verified" | "recovery_needed";
+        polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean }>>();
+    for (const accountId of ids) {
+        const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(accountId)));
+        const queue = snapshot?.verified && snapshot.queue
+            && (snapshot.queue.polar || snapshot.queue.revenueCat) ? snapshot.queue : null;
+        const hasCandidate = !!snapshot?.candidates.length;
+        result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
+            : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate });
+    }
+    return result;
+}
+
+/** Null means the provider snapshot has never been verified or cannot be read safely. */
+export async function readProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<
+    Readonly<{ verified: true; candidates: DerivedPlanFacts[] }> | Readonly<{ verified: false; fallback: DerivedPlanFacts[] }> | null
+> {
+    const row = await tx.simpleCache.findUnique({ where: { key: keyFor(accountId) }, select: { value: true } });
+    const snapshot = parseProviderPlanSnapshot(row?.value);
+    if (!snapshot) return null;
+    const candidates = snapshot.candidates.map((candidate): DerivedPlanFacts => {
+        // This cache is written only from typed provider facts in this module.
+        return { ...candidate, source: candidate.source as DerivedPlanFacts["source"],
+            endsAt: candidate.endsAtMs === null ? null : new Date(candidate.endsAtMs) };
+    });
+    return snapshot.verified ? { verified: true, candidates } : { verified: false, fallback: candidates };
+}
+
+export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: { in: [keyFor(accountId), teamGraceKeyFor(accountId)] } } });
+}
+
+const TeamGraceSchema = z.object({ planId: z.string(), endsAtMs: z.number(), voiceBillingBlocked: z.boolean() });
+
+export async function rememberTeamGraceInTx(tx: Tx, accountId: string, value: Readonly<{
+    planId: string; endsAt: Date; voiceBillingBlocked: boolean;
+}>): Promise<void> {
+    const key = teamGraceKeyFor(accountId);
+    const serialized = JSON.stringify({ planId: value.planId, endsAtMs: value.endsAt.getTime(), voiceBillingBlocked: value.voiceBillingBlocked });
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value: serialized }, update: { value: serialized } });
+}
+
+export async function readTeamGraceInTx(tx: Tx, accountId: string): Promise<Readonly<{
+    planId: string; endsAt: Date; voiceBillingBlocked: boolean;
+}> | null> {
+    const row = await tx.simpleCache.findUnique({ where: { key: teamGraceKeyFor(accountId) }, select: { value: true } });
+    if (!row) return null;
+    let parsed: unknown;
+    try { parsed = JSON.parse(row.value); } catch { return null; }
+    const value = TeamGraceSchema.safeParse(parsed);
+    if (!value.success) return null;
+    const endsAt = new Date(value.data.endsAtMs);
+    return Number.isFinite(endsAt.getTime()) ? { planId: value.data.planId, endsAt, voiceBillingBlocked: value.data.voiceBillingBlocked } : null;
+}

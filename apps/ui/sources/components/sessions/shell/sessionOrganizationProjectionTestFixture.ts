@@ -3,10 +3,10 @@ import type {
     UiSessionOrganizationFolder,
     UiSessionOrganizationTag,
 } from '@/sync/domains/session/organization';
+import type { SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions';
 import type {
-    SessionOrganizationContentEnvelope,
     SessionOrganizationOrderEntry,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/organization/ordering';
 import { SessionOrganizationSnapshotSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
 type SessionOrganizationJsonValue = Extract<
@@ -148,6 +148,9 @@ export function buildSessionOrganizationProjectionFromLegacyTestSettings(
                 }),
         ),
         attentionStandingsBySessionId: {},
+        appearancesBySessionId: {},
+        sessionAppearancesBySessionId: {},
+        sessionAppearancesSupported: false,
         orderEntriesByScopeKey: Object.fromEntries(
             Object.entries(fixture.sessionListGroupOrderV1 ?? {}).map(([scopeKey, itemKeys]) => [
                 normalizeOrderScopeKey(fixture.serverId, scopeKey),
@@ -163,13 +166,12 @@ export function buildSessionOrganizationProjectionFromLegacyTestSettings(
     };
 }
 
-/** Enroll the fixture through the store's canonical snapshot publisher and selectors. */
-export async function applySessionOrganizationLegacyTestSettings(
+/** The same source snapshot serves the HTTP boundary and the store publisher. */
+export function buildSessionOrganizationSnapshotFromLegacyTestSettings(
     fixture: LegacySessionOrganizationProjectionFixture,
-): Promise<void> {
+) {
     const projection = buildSessionOrganizationProjectionFromLegacyTestSettings(fixture);
-    const { storage } = await import('@/sync/domains/state/storageStore');
-    storage.getState().applySessionOrganizationSnapshot(fixture.serverId, SessionOrganizationSnapshotSchema.parse({
+    return SessionOrganizationSnapshotSchema.parse({
         schemaVersion: projection.schemaVersion,
         version: projection.version,
         pins: Object.values(projection.pinsBySessionId),
@@ -187,5 +189,13 @@ export async function applySessionOrganizationLegacyTestSettings(
         })),
         orderEntries: Object.values(projection.orderEntriesByScopeKey).flat(),
         labels: Object.values(projection.labelsByLabelKey).map(({ displayState: _displayState, ...label }) => label),
-    }));
+    });
+}
+
+/** Enroll the fixture through the store's canonical snapshot publisher and selectors. */
+export async function applySessionOrganizationLegacyTestSettings(
+    fixture: LegacySessionOrganizationProjectionFixture,
+): Promise<void> {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.getState().applySessionOrganizationSnapshot(fixture.serverId, buildSessionOrganizationSnapshotFromLegacyTestSettings(fixture));
 }

@@ -70,6 +70,6 @@ export function resolvePreferredPublicReleaseRingLabelForCurrentApp(): PublicRel
     });
 }
 
-export function resolveCliInvokerNameForCurrentApp(): 'happier' | 'hprev' | 'hdev' {
+export function resolveCliInvokerNameForCurrentApp(): ReturnType<typeof resolveCliInvokerNameForPublicRing> {
     return resolveCliInvokerNameForPublicRing(resolvePreferredPublicReleaseRingIdForCurrentApp());
 }

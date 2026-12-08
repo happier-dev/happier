@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { View } from 'react-native';
+
+import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 /**
  * The phone tab shell's line for a column that is the whole page (calm-shell `clviews:recentP`): instead of
@@ -12,6 +16,9 @@ export type PhoneTabNavRow = Readonly<{
 }>;
 
 const PhoneTabNavRowContext = React.createContext<PhoneTabNavRow | null>(null);
+
+/** The head's left edge in the phone tab shell: the page edge, where every tab's large title stands. */
+const PHONE_TAB_HEAD_EDGE_STYLE = { paddingLeft: PAGE_LIST_METRICS.pageTextInsetPx } as const;
 
 export function PhoneTabNavRowProvider(
   props: Readonly<PhoneTabNavRow & { children: React.ReactNode }>,
@@ -30,4 +37,22 @@ export function PhoneTabNavRowProvider(
 
 export function usePhoneTabNavRow(): PhoneTabNavRow | null {
   return React.useContext(PhoneTabNavRowContext);
+}
+
+/**
+ * The one nav row a whole-page column draws for the phone tab shell: the Home line, the column's own
+ * controls, then the shell glyphs. Null outside the phone tab shell.
+ */
+export function PhoneTabNavRowLine(props: Readonly<{ testID: string; controls?: React.ReactNode }>) {
+  const navRow = usePhoneTabNavRow();
+  if (!navRow) return null;
+  return (
+    <View style={[sessionListStyles.searchChrome, PHONE_TAB_HEAD_EDGE_STYLE]}>
+      <View testID={props.testID} style={sessionListStyles.searchChromeControlsRow}>
+        <View style={sessionListStyles.searchChromeTitleSlot}>{navRow.leading}</View>
+        {props.controls}
+        {navRow.trailing}
+      </View>
+    </View>
+  );
 }

@@ -1,12 +1,20 @@
-import type { Tx } from '@/storage/inTx';
+import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
+import { afterTx, type Tx } from '@/storage/inTx';
+import { eventRouter } from '@/app/events/eventRouter';
 import type { Prisma } from '@prisma/client';
+import { notifySessionHumanPresenceAccessChanged } from '../humanPresence/sessionHumanPresenceService';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { invalidateSessionFollowDestinationsForSessionDeleteInTx } from '@/app/session/follow/sessionFollowEdgeService';
+import { markWorkflowFollowReceiversChangedInTx } from '@/app/session/follow/changes';
 import { invalidateSessionManagerForSessionDeleteInTx } from '@/app/session/follow/sessionManagerService';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
+import { deleteSessionApprovalConsentsInTx } from '@/app/artifacts/sessionApprovalConsentWriteAdmission';
 
 export class SessionDeleteConditionLostError extends Error {
     constructor() {
@@ -21,7 +29,7 @@ export async function deleteSessionTree(
         sessionId: string;
         sessionUpdatedAt: Date;
         actorAccountId: string;
-        reason: 'user_request' | 'retention_policy';
+        reason: 'user_request' | 'retention_policy' | 'account_erasure';
         sessionDeleteWhere?: Prisma.SessionWhereInput;
         afterSessionWriteBoundary?: () => Promise<void>;
     },
@@ -45,14 +53,17 @@ export async function deleteSessionTree(
         params.sessionId,
         ...followEdges.map(edge => edge.destinationSessionId),
         ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]),
-    ], grantedAccountIds);
-    const sessionWhere = params.sessionDeleteWhere
-        ? {
-            AND: [
-                { id: params.sessionId },
-                params.sessionDeleteWhere,
-            ],
-        }
+    ], grantedAccountIds, { includeLifecyclePublications: true });
+    // PostgreSQL's ordinary Session lock is NO KEY UPDATE, compatible with a
+    // new binding's FK KEY SHARE. Upgrade this exact parent before the native
+    // policy publication so an already-accepted row cannot hide until cascade.
+    // MySQL admission already holds FOR UPDATE; SQLite serializes writers.
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Session" WHERE "id" = $1 FOR UPDATE', params.sessionId);
+    }
+    await publishNativeCredentialPolicyChangesInTx(tx, { sessionIds: [params.sessionId] });
+    const sessionWhere: Prisma.SessionWhereInput = params.sessionDeleteWhere
+        ? { AND: [{ id: params.sessionId }, params.sessionDeleteWhere] }
         : { id: params.sessionId };
 
     // Transcript writers allocate Session.seq before inserting their child row. Crossing the same
@@ -71,17 +82,65 @@ export async function deleteSessionTree(
     }
     await params.afterSessionWriteBoundary?.();
 
+    const counts = await deleteSessionTranscriptChildren(tx, params.sessionId);
+
+    await invalidateSessionFollowDestinationsForSessionDeleteInTx(tx, {
+        sessionId: params.sessionId,
+    });
+    await invalidateSessionManagerForSessionDeleteInTx(tx, { sessionId: params.sessionId });
+    // "Allow for this Session" ends with its Session.
+    await deleteSessionApprovalConsentsInTx(tx, { sessionId: params.sessionId });
+
+    const usageResources = await tx.usageEvent.groupBy({
+        by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
+        where: { sessionId: params.sessionId, teamCredentialResourceId: { not: null } },
+    });
+    const [workflowEdge] = await tx.sessionFollowEdge.findMany({
+        where: { destinationSessionId: params.sessionId, relation: 'follower', sourceWorkflowRunId: { not: null } },
+        select: { destinationSessionId: true },
+        take: 1,
+    });
+    const deletedSession = await tx.session.deleteMany({
+        where: sessionWhere,
+    });
+    if (deletedSession.count !== 1) {
+        throw new SessionDeleteConditionLostError();
+    }
+    if (workflowEdge) await markWorkflowFollowReceiversChangedInTx(tx, [params.actorAccountId]);
+
+    await refreshTeamCredentialUsageCountersInTx(tx, {
+        resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
+        changedObservedAts: usageResources.flatMap(row => [
+            ...(row._min.observedAt ? [row._min.observedAt] : []),
+            ...(row._max.observedAt ? [row._max.observedAt] : []),
+        ]),
+    });
+    notifySessionTranscriptMutationAfterCommit(tx, {
+        kind: 'remove-session',
+        sessionId: params.sessionId,
+    });
+    afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId: params.sessionId }));
+
+    return counts;
+}
+
+/** Remove persisted transcripts and the exact Machine sockets that could publish their content. */
+export async function deleteSessionTranscriptChildren(tx: Tx, sessionId: string): Promise<{
+    deletedMessages: number;
+    deletedReports: number;
+    deletedAccessKeys: number;
+}> {
     const runnerActivation = await tx.ephemeralRunnerActivation.findFirst({
-        where: { sessionId: params.sessionId, state: 'materialized' },
+        where: { sessionId: sessionId, state: 'materialized' },
         select: { id: true, creatorAccountId: true, machineId: true },
     });
 
     const deletedMessages = await tx.sessionMessage.deleteMany({
-        where: { sessionId: params.sessionId },
+        where: { sessionId: sessionId },
     });
 
     const deletedReports = await tx.usageReport.deleteMany({
-        where: { sessionId: params.sessionId },
+        where: { sessionId: sessionId },
     });
 
     let revokedRunnerAccessKeys = 0;
@@ -106,26 +165,20 @@ export async function deleteSessionTree(
         } });
     }
 
+    // Session-scoped sockets hold their connect-time Machine access; the deleted Session's bound
+    // sockets are evicted after commit instead of being refused per RPC.
+    const boundAccessKeys = await tx.accessKey.findMany({
+        where: { sessionId: sessionId },
+        select: { accountId: true, machineId: true },
+    });
     const deletedAccessKeys = await tx.accessKey.deleteMany({
-        where: { sessionId: params.sessionId },
+        where: { sessionId: sessionId },
     });
-
-    await invalidateSessionFollowDestinationsForSessionDeleteInTx(tx, {
-        sessionId: params.sessionId,
-    });
-    await invalidateSessionManagerForSessionDeleteInTx(tx, { sessionId: params.sessionId });
-
-    const deletedSession = await tx.session.deleteMany({
-        where: sessionWhere,
-    });
-    if (deletedSession.count !== 1) {
-        throw new SessionDeleteConditionLostError();
+    if (boundAccessKeys.length > 0) {
+        afterTx(tx, () => eventRouter.disconnectSessionBoundSockets(boundAccessKeys.map(key => ({
+            accountId: key.accountId, machineId: key.machineId, sessionId: sessionId,
+        }))));
     }
-
-    notifySessionTranscriptMutationAfterCommit(tx, {
-        kind: 'remove-session',
-        sessionId: params.sessionId,
-    });
 
     return {
         deletedMessages: deletedMessages.count,

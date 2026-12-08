@@ -1,3 +1,6 @@
+import { BotFacesLayoutSchema, BotMotionSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { useThemeLibrarySummary, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -12,13 +15,19 @@ import { useGlassAppearanceSummary } from '@/components/settings/appearance/Glas
 import { useAtmosphereMomentsSummary } from '@/components/settings/appearance/AtmosphereAppearanceRows';
 import { useMotionAppearanceSummary, useWidgetsAppearanceSummary } from '@/components/settings/appearance/AppearanceSubpageScreens';
 import { AppearanceLivePreview } from '@/components/settings/appearance/AppearanceLivePreview';
+import { CustomThemeCssSection } from '@/components/settings/appearance/themeProfiles/CustomThemeCssSection';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { requestHomeCustomize } from '@/components/hub/header/homeCustomizeRequest';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { machineSummaryStyleTitle } from '@/components/machines/summary/MachineSummaryStyleTiles';
 import { AvatarStylePreview } from '@/components/settings/appearance/AvatarStylePreview';
+import { BotFaceStylePreview } from '@/components/settings/appearance/BotFaceStylePreview';
+import { NeedsYouHighlightPreview, WorkingIndicatorPreview } from '@/components/settings/appearance/NeedsYouHighlightPreview';
+import { HAPPIER_NEEDS_YOU_HIGHLIGHTS, HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
+import { BOT_FACE_STYLES } from '@/components/sessions/bots/face/botFaceIdentity';
+import { AvatarStyleSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearanceSettings';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import React from 'react';
@@ -27,7 +36,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { storage, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { useStorage, useSetting, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
@@ -37,29 +46,27 @@ import * as Localization from 'expo-localization';
 import { Switch } from '@/components/ui/forms/Switch';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Slider } from '@/components/ui/forms/Slider';
+import { useLocalSettingPreview } from '@/sync/store/settingsPreview';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ItemDensityChoiceRow } from '@/components/settings/appearance/ItemDensityPreview';
-import { buildThemePresetSourceOptions } from '@/components/settings/appearance/themeProfiles/themeProfilePresetOptions';
+import { CANONICAL_BASE_THEME_IDS } from '@/theme/profiles/baseThemeCatalog';
+import { BUILT_IN_THEME_PROFILES, getBuiltInThemeProfileDefinition } from '@/theme/profiles/builtInThemeProfiles';
 import { Modal } from '@/modal';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t, getLanguageNativeName, SUPPORTED_LANGUAGES } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveThemeMode, useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
-import {
-    DEFAULT_THEME_PROFILES_LOCAL_STATE,
-} from '@/theme/profiles/themeProfilePersistence';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
-// Define known avatar styles for this version of the app
-type KnownAvatarStyle = 'pixelated' | 'gradient' | 'brutalist';
+type AvatarStyle = Settings['avatarStyle'];
 
 type UiFontScalePresetId = keyof typeof UI_FONT_SCALE_PRESETS;
-const UI_FONT_SCALE_PRESET_IDS = Object.keys(UI_FONT_SCALE_PRESETS) as UiFontScalePresetId[];
 type UiItemDensity = LocalSettings['uiItemDensity'];
 type DetailsPaneTabsBehavior = LocalSettings['detailsPaneTabsBehavior'];
 
@@ -71,9 +78,10 @@ const isDetailsPaneTabsBehavior = (value: string): value is DetailsPaneTabsBehav
     value === 'preview' || value === 'persistent'
 );
 
-const isKnownAvatarStyle = (style: string): style is KnownAvatarStyle => {
-    return style === 'pixelated' || style === 'gradient' || style === 'brutalist';
-};
+// Read inside functions: a route module evaluates at app start on native, before anyone opens it.
+const readAvatarStyles = (): readonly AvatarStyle[] => AvatarStyleSchema.options;
+const readUiFontScalePresetIds = (): UiFontScalePresetId[] => Object.keys(UI_FONT_SCALE_PRESETS) as UiFontScalePresetId[];
+const isKnownAvatarStyle = (style: string): style is AvatarStyle => (readAvatarStyles() as readonly string[]).includes(style);
 
 export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen() {
     const router = useRouter();
@@ -81,19 +89,30 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const { theme } = useUnistyles();
     // On a phone the theme counts would be squeezed beside the summary, so they join it instead.
     const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
-    const scope = storage(state => state.settingsScope);
-    const resetAction = useMountedActionExecution(scope, { openOnRequest: true, retainInvocation: true });
+    const scope = useStorage(state => state.settingsScope);
+    const resetAction = useMountedActionExecution(scope, { retainInvocation: true });
     const deviceType = useDeviceType();
+    const foldMetrics = useWindowFoldMetrics();
+    const [systemTabBarEnabled, setSystemTabBarEnabled] = useLocalSettingMutable('systemTabBarEnabled');
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
     const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
+    const botFacesLayout = useSetting('botFacesLayout');
+    const { setSetting } = useSettingActionFeedback();
+    const [botFaceStyle, setBotFaceStyle] = useSettingMutable('botFaceStyle');
+    const [botMotion, setBotMotion] = useSettingMutable('botMotion');
+    const [needsYouHighlight, setNeedsYouHighlight] = useLocalSettingMutable('sessionListNeedsYouHighlight');
+    const [workingIndicator, setWorkingIndicator] = useSettingMutable('sessionListNarrowWorkingIndicatorStyle');
+    const [playfulWorkingWords, setPlayfulWorkingWords] = useSettingMutable('sessionListWorkingStatusAnimatedTextEnabled');
     const [showFlavorIcons, setShowFlavorIcons] = useSettingMutable('showFlavorIcons');
     const [showChatCodeBlockWrapControls, setShowChatCodeBlockWrapControls] = useSettingMutable('showChatCodeBlockWrapControls');
     const [wrapChatCodeBlocks, setWrapChatCodeBlocks] = useSettingMutable('wrapChatCodeBlocks');
     const [themePreference] = useLocalSettingMutable('themePreference');
-    const [themeProfiles] = useLocalSettingMutable('themeProfiles');
+    const selection = useThemeProfileReferenceSelection();
+    const { customCount, lightName, darkName } = useThemeLibrarySummary(selection);
     const [uiFontScale, setUiFontScale] = useLocalSettingMutable('uiFontScale');
+    const previewUiFontScale = useLocalSettingPreview('uiFontScale');
     const [uiContentWidthMode, setUiContentWidthMode] = useLocalSettingMutable('uiContentWidthMode');
     const [uiItemDensity, setUiItemDensity] = useLocalSettingMutable('uiItemDensity');
     const [uiMultiPanePanelsEnabled, setUiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
@@ -118,25 +137,24 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const widgetsSummary = useWidgetsAppearanceSummary();
     const motionSummary = useMotionAppearanceSummary();
     const machineSummaryStyle = useMachineSummarySettingValue().style;
-    const safeThemeProfiles = themeProfiles ?? DEFAULT_THEME_PROFILES_LOCAL_STATE;
     // The Themes row summarizes the library: which theme each mode uses and how many there are. The
     // library screen owns choosing them.
     const themesSummary = React.useMemo(() => {
-        const options = buildThemePresetSourceOptions(safeThemeProfiles);
-        const nameFor = (profileId: string | null) => {
-            const option = profileId ? options.find((candidate) => candidate.id === profileId) : null;
-            return option?.title ?? t('common.default');
+        const nameFor = (mode: 'light' | 'dark') => {
+            const reference = selection[mode];
+            const builtIn = reference?.kind === 'built-in' ? getBuiltInThemeProfileDefinition(reference.presetId) : undefined;
+            const customName = mode === 'light' ? lightName : darkName;
+            return builtIn ? t(builtIn.translationKey) : customName ?? t('common.default');
         };
-        const custom = options.filter((option) => option.kind === 'custom').length;
         return {
             slots: <Text style={styles.themesSummary}>{t('settingsAppearance.themesSummary', {
                 light: '{light}', dark: '{dark}',
             }).split(/(\{light\}|\{dark\})/).map((part, index) => part === '{light}' || part === '{dark}'
-                ? <Text key={index} style={styles.themeName}>{nameFor(safeThemeProfiles.activeProfileIds[part === '{light}' ? 'light' : 'dark'])}</Text>
+                ? <Text key={index} style={styles.themeName}>{nameFor(part === '{light}' ? 'light' : 'dark')}</Text>
                 : part)}</Text>,
-            count: t('settingsAppearance.themesCount', { builtIn: options.length - custom, custom }),
+            count: t('settingsAppearance.themesCount', { builtIn: BUILT_IN_THEME_PROFILES.length + CANONICAL_BASE_THEME_IDS.length, custom: customCount }),
         };
-    }, [safeThemeProfiles]);
+    }, [customCount, darkName, lightName, selection]);
     const gitBadgeMenuItems = React.useMemo((): readonly DropdownMenuItem[] => {
         return [
             { id: 'changedFiles', title: t('settingsAppearance.tabBarBadges.gitChangedFiles') },
@@ -235,7 +253,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     }, [uiFontScale]);
 
     const selectUiFontSizeIndex = React.useCallback((index: number) => {
-        const presetId = UI_FONT_SCALE_PRESET_IDS[index];
+        const presetId = readUiFontScalePresetIds()[index];
         if (presetId) setUiFontScale(UI_FONT_SCALE_PRESETS[presetId]);
     }, [setUiFontScale]);
     const textSizeLabels = React.useMemo(
@@ -258,7 +276,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     }, [resetAction.execute, resetAction.isCurrent]);
 
     // Ensure we have a valid style for display, defaulting to gradient for unknown values
-    const displayStyle: KnownAvatarStyle = isKnownAvatarStyle(avatarStyle) ? avatarStyle : 'gradient';
+    const displayStyle: AvatarStyle = isKnownAvatarStyle(avatarStyle) ? avatarStyle : 'gradient';
     
     // Language display
     const getLanguageDisplayText = () => {
@@ -286,6 +304,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     ].filter(Boolean).join(' · ');
 
     return (
+        <HappierThemeSurfaceScope enabled={false}>
         <ItemList style={{ paddingTop: 0 }} pageColumn={deviceType === 'phone' ? 'reading' : 'wide'}>
             <SettingsPageHeader
                 description={t('settingsAppearance.pageDescription')}
@@ -293,7 +312,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.reset}>
                     <RoundButton
                         testID="settings-appearance-reset"
-                        size="small"
                         display="inverted"
                         title={t('common.reset')}
                         leading={<Icon name="arrow-arc-left" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
@@ -322,9 +340,9 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         value={themeModeValue}
                         onChange={(next) => {
                             if (next === 'adaptive') {
-                                return applyThemeSelection('adaptive', safeThemeProfiles);
+                                return applyThemeSelection('adaptive');
                             } else if (next === 'light' || next === 'dark') {
-                                return applyThemeSelection(next, safeThemeProfiles);
+                                return applyThemeSelection(next);
                             }
                         }}
                         options={[
@@ -363,6 +381,9 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                 ) : null}
             </ItemGroup>
 
+            {/* Custom CSS: the person's own styles over any theme (#1077). */}
+            <CustomThemeCssSection />
+
             {/* Text & density */}
             <ItemGroup title={t('settingsAppearance.text')}>
                 <SettingAnchor setting={APPEARANCE_SETTINGS.settings.textSize}>
@@ -374,15 +395,16 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         rightElement={
                             <Slider
                                 testID="settings-appearance-textSize-slider"
-                                value={UI_FONT_SCALE_PRESET_IDS.indexOf(selectedTextSizeId)}
+                                value={readUiFontScalePresetIds().indexOf(selectedTextSizeId)}
                                 min={0}
-                                max={UI_FONT_SCALE_PRESET_IDS.length - 1}
+                                max={readUiFontScalePresetIds().length - 1}
                                 step={1}
                                 trackWidth={180}
-                                formatValueText={(index) => textSizeLabels.get(UI_FONT_SCALE_PRESET_IDS[index] ?? 'default') ?? ''}
+                                formatValueText={(index) => textSizeLabels.get(readUiFontScalePresetIds()[index] ?? 'default') ?? ''}
                                 leading={<Text style={[styles.textSizeGlyph, styles.textSizeGlyphSmall]}>{t('settingsAppearance.textSizeGlyph')}</Text>}
                                 trailing={<Text style={[styles.textSizeGlyph, styles.textSizeGlyphLarge]}>{t('settingsAppearance.textSizeGlyph')}</Text>}
                                 onValueChange={selectUiFontSizeIndex}
+                                onValuePreview={index => previewUiFontScale(index === undefined ? undefined : UI_FONT_SCALE_PRESETS[readUiFontScalePresetIds()[index]])}
                             />
                         }
                     />
@@ -435,6 +457,12 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
             {/* The pane rows exist on web and tablets only; on a phone the section answers for them. */}
             <SettingSection section={APPEARANCE_SETTINGS.sectionRefs.display}>
             <ItemGroup title={t('settingsAppearance.display')}>
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.collectionDisplay}>
+                    <Item title={t(APPEARANCE_SETTINGS.settings.collectionDisplay.titleKey)} onPress={async () => {
+                        const { showSessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
+                        showSessionRowLayoutEditor();
+                    }} />
+                </SettingAnchor>
                 <SettingAnchor setting={APPEARANCE_SETTINGS.settings.contentWidth}>
                     <SegmentedChoiceItem
                         title={t(APPEARANCE_SETTINGS.settings.contentWidth.titleKey)}
@@ -480,7 +508,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         />
                     </SettingAnchor>
                 ) : null}
-                {/* Where the right panels stand, beside the arrangement it shapes (calm-shell R4-2). */}
+                {/* How the right panel stands against the page, beside the arrangement it shapes (calm-shell R4-2, R11-3). */}
                 {panelsSupported && deviceType !== 'phone' ? (
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.rightPanelPlacement}>
                         <Item
@@ -496,10 +524,11 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                                     accessibilityLabel={t(APPEARANCE_SETTINGS.settings.rightPanelPlacement.titleKey)}
                                     testIdPrefix="settings-appearance-rightPanelPlacement"
                                     value={rightPanelPlacement}
-                                    onChange={(next) => { if (next === 'canvas' || next === 'sheet') setRightPanelPlacement(next); }}
+                                    onChange={(next) => { if (next === 'separate' || next === 'line' || next === 'shadow') setRightPanelPlacement(next); }}
                                     options={[
-                                        { id: 'canvas', title: t('settingsAppearance.rightPanelPlacementCanvas'), subtitle: t('settingsAppearance.rightPanelPlacementCanvasCaption'), preview: <PaneArrangementPreview arrangement="session" rightPanel="canvas" /> },
-                                        { id: 'sheet', title: t('settingsAppearance.rightPanelPlacementSheet'), subtitle: t('settingsAppearance.rightPanelPlacementSheetCaption'), preview: <PaneArrangementPreview arrangement="session" rightPanel="sheet" /> },
+                                        { id: 'separate', title: t('settingsAppearance.rightPanelPlacementSeparate'), subtitle: t('settingsAppearance.rightPanelPlacementSeparateCaption'), preview: <PaneArrangementPreview arrangement="session" rightPanel="separate" /> },
+                                        { id: 'line', title: t('settingsAppearance.rightPanelPlacementLine'), subtitle: t('settingsAppearance.rightPanelPlacementLineCaption'), preview: <PaneArrangementPreview arrangement="session" rightPanel="line" /> },
+                                        { id: 'shadow', title: t('settingsAppearance.rightPanelPlacementShadow'), subtitle: t('settingsAppearance.rightPanelPlacementShadowCaption'), preview: <PaneArrangementPreview arrangement="session" rightPanel="shadow" /> },
                                     ]}
                                 />
                             }
@@ -547,14 +576,25 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                             router.push('/home');
                         }}
                     />
+                    <SettingAnchor setting={APPEARANCE_SETTINGS.settings.homeBotFaces}>
+                        <SegmentedChoiceItem
+                            title={t('settingsAppearance.homeBotFaces')}
+                            subtitle={t('settingsAppearance.homeBotFacesDescription')}
+                            subtitleLines={0}
+                            value={botFacesLayout}
+                            onChange={next => { if (next !== botFacesLayout) void setSetting(APPEARANCE_SETTINGS.settings.homeBotFaces, next); }}
+                            options={BotFacesLayoutSchema.options.map(id => ({ id, label: t(`settingsAppearance.botFacesLayoutOptions.${id}`) }))}
+                            testIDPrefix="settings-appearance-homeBotFaces"
+                        />
+                    </SettingAnchor>
                 </SettingSection>
-                {/* The Machine summary's look lives with the machines it summarizes. */}
+                {/* The Machine summary is a look like the others here, set on its own page. */}
                 <Item
                     testID="settings-appearance-machine-summary"
                     title={t('machineSummary.settingTitle')}
                     icon={<Icon name="hard-drives" />}
                     detail={machineSummaryStyleTitle(machineSummaryStyle)}
-                    onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.machineDefaults, APPEARANCE_SETTINGS.settings.machineSummaryStyle))}
+                    onPress={() => router.push(SETTINGS_ROUTES.appearanceMachineSummary)}
                 />
             </ItemGroup>
             </SettingSection>
@@ -577,15 +617,101 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                                 onChange={(next) => {
                                     if (next && isKnownAvatarStyle(next)) setAvatarStyle(next);
                                 }}
-                                options={[
-                                    { id: 'pixelated', title: t('settingsAppearance.avatarOptions.pixelated'), preview: <AvatarStylePreview style="pixelated" /> },
-                                    { id: 'gradient', title: t('settingsAppearance.avatarOptions.gradient'), preview: <AvatarStylePreview style="gradient" /> },
-                                    { id: 'brutalist', title: t('settingsAppearance.avatarOptions.brutalist'), preview: <AvatarStylePreview style="brutalist" /> },
-                                ]}
+                                options={readAvatarStyles().map((id) => ({
+                                    id, title: t(`settingsAppearance.avatarOptions.${id}`), preview: <AvatarStylePreview style={id} />,
+                                }))}
                             />
                         }
                     />
                 </SettingAnchor>
+                {/* The Bots' default face (an explicit per-Bot style still wins); the real face in each style. */}
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.botFaceStyle}>
+                    <Item
+                        title={t(APPEARANCE_SETTINGS.settings.botFaceStyle.titleKey)}
+                        subtitle={t('settingsAppearance.botFaceStyleDescription')}
+                        subtitleLines={0}
+                        accessoryLayout="stacked"
+                        showChevron={false}
+                        rightElement={
+                            <SelectionTiles
+                                variant="visual"
+                                tileSizing="fill"
+                                accessibilityLabel={t('settingsAppearance.botFaceStyle')}
+                                testIdPrefix="settings-appearance-botFaceStyle"
+                                value={botFaceStyle}
+                                onChange={(next) => { if (next && next !== botFaceStyle) setBotFaceStyle(next); }}
+                                options={BOT_FACE_STYLES.map((id) => ({
+                                    id, title: t(`bots.face.styles.${id}`), preview: <BotFaceStylePreview style={id} />,
+                                }))}
+                            />
+                        }
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.botMotion}>
+                    <SegmentedChoiceItem
+                        title={t('settingsAppearance.botMotion')}
+                        subtitle={t(`settingsAppearance.botMotionDescriptions.${botMotion}`)}
+                        value={botMotion}
+                        onChange={next => { if (next !== botMotion) setBotMotion(next); }}
+                        options={BotMotionSchema.options.map(id => ({ id, label: t(`settingsAppearance.botMotionOptions.${id}`) }))}
+                        testIDPrefix="settings-appearance-botMotion"
+                    />
+                </SettingAnchor>
+                {/* How a session that needs you stands out mid-list (owner ruling 2026-11-01); the real row in each style. */}
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.sessionListNeedsYouHighlight}>
+                    <Item
+                        title={t('settingsAppearance.needsYouHighlight.title')}
+                        subtitle={t('settingsAppearance.needsYouHighlight.description')}
+                        subtitleLines={0}
+                        accessoryLayout="stacked"
+                        showChevron={false}
+                        rightElement={
+                            <SelectionTiles
+                                variant="visual"
+                                tileSizing="fill"
+                                accessibilityLabel={t('settingsAppearance.needsYouHighlight.title')}
+                                testIdPrefix="settings-appearance-needsYouHighlight"
+                                value={needsYouHighlight}
+                                onChange={(next) => {
+                                    const choice = HAPPIER_NEEDS_YOU_HIGHLIGHTS.find((id) => id === next);
+                                    if (choice && choice !== needsYouHighlight) setNeedsYouHighlight(choice);
+                                }}
+                                options={HAPPIER_NEEDS_YOU_HIGHLIGHTS.map((id) => ({
+                                    id, title: t(`settingsAppearance.needsYouHighlight.${id}`), preview: <NeedsYouHighlightPreview highlight={id} />,
+                                }))}
+                            />
+                        }
+                    />
+                </SettingAnchor>
+                {/* The restored 0.2 working mark and playful working words (owner amendment 2026-11-01). */}
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.sessionListWorkingIndicator}>
+                    <Item
+                        title={t('settingsAppearance.workingIndicator.title')}
+                        subtitle={t('settingsAppearance.workingIndicator.description')}
+                        subtitleLines={0}
+                        accessoryLayout="stacked"
+                        showChevron={false}
+                        rightElement={
+                            <SelectionTiles
+                                variant="visual"
+                                accessibilityLabel={t('settingsAppearance.workingIndicator.title')}
+                                testIdPrefix="settings-appearance-workingIndicator"
+                                value={workingIndicator}
+                                onChange={(next) => { if ((next === 'spinner' || next === 'pulse') && next !== workingIndicator) setWorkingIndicator(next); }}
+                                options={(['spinner', 'pulse'] as const).map((id) => ({
+                                    id, title: t(`settingsAppearance.workingIndicator.${id}`), preview: <WorkingIndicatorPreview style={id} />,
+                                }))}
+                            />
+                        }
+                    />
+                </SettingAnchor>
+                <SettingRow
+                    setting={APPEARANCE_SETTINGS.settings.sessionListWorkingStatusAnimatedText}
+                    subtitleLines={0}
+                    rightElement={<Switch testID="settings-appearance-playfulWorkingWords-switch" value={playfulWorkingWords !== false}
+                        onValueChange={setPlayfulWorkingWords} />}
+                    showChevron={false}
+                />
                 <SettingRow
                     setting={APPEARANCE_SETTINGS.settings.agentIcons}
                     subtitleLines={0}
@@ -652,6 +778,19 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
 
             {/* Tab bar (phones and tablets) */}
             <ItemGroup title={t('settingsAppearance.tabBarAppearance.title')} description={t('settingsAppearance.tabBarAppearance.footer')}>
+                {Platform.OS === 'ios' && foldMetrics?.verticalBarEdge != null && (
+                    <SettingRow
+                        setting={APPEARANCE_SETTINGS.settings.systemTabBar}
+                        rightElement={
+                            <Switch
+                                testID="settings-appearance-systemTabBar-switch"
+                                value={systemTabBarEnabled}
+                                onValueChange={setSystemTabBarEnabled}
+                            />
+                        }
+                        showChevron={false}
+                    />
+                )}
                 <SettingAnchor setting={APPEARANCE_SETTINGS.settings.tabBarSize}>
                     <SegmentedChoiceItem
                         title={t(APPEARANCE_SETTINGS.settings.tabBarSize.titleKey)}
@@ -776,6 +915,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
             </>)}
             </PageAsideColumns>
         </ItemList>
+        </HappierThemeSurfaceScope>
     );
 });
 

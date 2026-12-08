@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto';
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+import { registerDiscordSharedInstallationOAuthRoutes } from './registerDiscordSharedInstallationOAuthRoutes';
+import { registerSlackSharedInstallationOAuthRoutes } from './registerSlackSharedInstallationOAuthRoutes';
+
+const plans = JSON.stringify({
+    v: 1, graceDays: 0, teams: null, supporter: null,
+    plans: [{ id: 'pro', name: 'Pro', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }], limits: {
+        sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+        artifactStorageBytes: null, includedManagedServers: 3, includedServerMonitors: 25,
+    } }],
+    alwaysOn: { planId: 'pro', managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+        serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 } },
+});
+
+describe('shared app installation eligibility', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-shared-install-plans-', initEncrypt: true });
+        harness.resetEnv();
+    }, 120_000);
+
+    afterAll(async () => { await harness?.close(); });
+
+    it.each(['slack', 'discord'] as const)('checks the Home entitlement before creating a %s OAuth attempt', async (provider) => {
+        const free = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const paid = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+        const defaults = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://happier.example',
+            HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: '123456789012345678', HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: 'fixture-token',
+            HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: 'fixture-secret',
+            HAPPIER_ALWAYS_ON_SLACK_APP_ID: 'A123ABC456', HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: 'fixture-client',
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: 'fixture-secret', HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES: 'chat:write',
+            HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: 'wh_route_shared_plan', HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: 'fixture-signing-secret',
+        };
+        const install = async (accountId: string, planConfig?: string) => {
+            const app = createAuthenticatedTestApp();
+            const env = { ...defaults, HAPPIER_PLANS__CONFIG: planConfig };
+            if (provider === 'slack') registerSlackSharedInstallationOAuthRoutes(app, { env });
+            else registerDiscordSharedInstallationOAuthRoutes(app, { env });
+            try {
+                return await app.inject({ method: 'POST', url: `/v1/plugins/webhooks/${provider}/install`,
+                    headers: { 'x-test-user-id': accountId }, ...(provider === 'discord' && { payload: { kind: 'directMessage' } }) });
+            } finally {
+                await app.close();
+            }
+        };
+        // Establish that the fixture can complete an install start through the real route.
+        const selfHosted = await install(free.id);
+        expect(selfHosted.statusCode).toBe(200);
+        expect(new URL(selfHosted.json().authorizeUrl).searchParams.get('state')).toBeTruthy();
+        const previousAttempts = await db.repeatKey.count();
+        const refused = await install(free.id, plans);
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: 'always_on_required' });
+        const invalid = await install(paid.id, '{');
+        expect(invalid.statusCode).toBe(503);
+        expect(invalid.json()).toEqual({ error: 'plan_config_unavailable' });
+        expect(await db.repeatKey.count()).toBe(previousAttempts);
+        const admitted = await install(paid.id, plans);
+        expect(admitted.statusCode).toBe(200);
+        expect(new URL(admitted.json().authorizeUrl).searchParams.get('state')).toBeTruthy();
+        expect(await db.repeatKey.count()).toBe(previousAttempts + 1);
+    });
+});

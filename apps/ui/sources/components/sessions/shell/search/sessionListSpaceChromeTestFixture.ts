@@ -7,7 +7,7 @@ import type { SessionListSpaceChrome } from './useSessionListSpaceChrome';
 export function createSessionListSpaceChromeFixture(overrides: Partial<SessionListSpaceChrome> = {}): SessionListSpaceChrome {
     return {
         navigation: {
-            selectSpace: vi.fn(async () => true),
+            selectSpace: vi.fn(() => true),
             selectOrdinal: vi.fn(() => true),
             selectRelative: vi.fn(() => true),
             filterOpenRequested: false,
@@ -17,6 +17,7 @@ export function createSessionListSpaceChromeFixture(overrides: Partial<SessionLi
         filterOpen: false,
         setFilterOpen: vi.fn(),
         activeCount: 0,
+        filterMenu: null,
         strip: null,
         filterTokens: null,
         overlays: React.createElement(React.Fragment),

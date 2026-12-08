@@ -1,20 +1,15 @@
-import { showAutomationHelp } from './automationHelp';
+import { showAutomationHelp, WATCH_PR_COMMAND_USAGE } from './automationHelp';
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
-import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 
-import { listAutomationDefinitions } from '@/api/automations';
-import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AutomationDefinitionListResponse } from '@happier-dev/protocol';
+import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
-import { readCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { fail } from '@happier-dev/cli-common/output';
 
 type AutomationCommandDeps = Readonly<{
@@ -27,13 +22,23 @@ type AutomationCommandDeps = Readonly<{
   createExecutorFn: (params: Parameters<typeof createCliActionExecutorFromCredentials>[0]) =>
     Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'> |
     Promise<Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>>;
+  /** The existing credential/currentness owner; tests may substitute its HTTP boundary. */
+  resolveAutomationEncryptionFn?: (credentials: StoredCredentials) => Promise<AvailableAutomationAccountEncryptionV1>;
 }>;
 
 const DEFAULT_DEPS: AutomationCommandDeps = {
-  readCredentialsFn: (serverId) => serverId ? readStoredCredentialsForServerId(serverId) : readCredentials(),
-  listAutomationDefinitionsFn: listAutomationDefinitions,
+  readCredentialsFn: async (serverId) => {
+    const persistence = await import('@/persistence');
+    return serverId ? await persistence.readStoredCredentialsForServerId(serverId) : await persistence.readCredentials();
+  },
+  listAutomationDefinitionsFn: async (params) => (
+    await import('@/api/automations')
+  ).listAutomationDefinitions(params),
   createExecutorFn: async (params) => (await import('@/session/actions/createCliActionExecutorFromCredentials'))
     .createCliActionExecutorFromCredentials(params),
+  resolveAutomationEncryptionFn: async (credentials) => (
+    await import('@/session/actions/workflowTriggers')
+  ).createCliAutomationEncryptionResolver({ credentials })(),
 };
 
 
@@ -53,10 +58,10 @@ function parseListArgs(args: readonly string[]): Readonly<{ cursor: string | nul
   return { cursor };
 }
 
-function parseRunArgs(args: readonly string[]): Readonly<{
+async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
   automationId: string;
   idempotencyKey: string | null;
-}> {
+}>> {
   const positionals: string[] = [];
   let idempotencyKey: string | null = null;
   for (let index = 1; index < args.length; index += 1) {
@@ -81,6 +86,7 @@ function parseRunArgs(args: readonly string[]): Readonly<{
     throw new Error('Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]');
   }
   if (idempotencyKey) {
+    const { AutomationManualIdempotencyKeyV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
     const parsedKey = AutomationManualIdempotencyKeyV1Schema.safeParse(idempotencyKey);
     if (!parsedKey.success) {
       throw new Error('--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
@@ -88,6 +94,56 @@ function parseRunArgs(args: readonly string[]): Readonly<{
     idempotencyKey = parsedKey.data;
   }
   return { automationId: positionals[0], idempotencyKey };
+}
+
+async function parseWatchPrArgs(args: readonly string[]) {
+  const usage = `Usage: ${WATCH_PR_COMMAND_USAGE}`;
+  assertCommandArguments(args, {
+    usage, startIndex: 1, booleanFlags: ['--json', '--once'],
+    valueFlags: ['--session', '--workflow', '--on', '--by'], inlineValueFlags: [], maxPositionals: 0,
+  });
+  const date = readRawFlagValue(args, '--by');
+  if (!args.includes('--once') || date === null || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(date)) {
+    throw new Error(usage);
+  }
+  const { WorkflowTriggerAddRequestV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+  const parsed = WorkflowTriggerAddRequestV1Schema.safeParse({
+    lifetimeSession: { sessionId: readRawFlagValue(args, '--session') },
+    workflow: readRawFlagValue(args, '--workflow'),
+    trigger: { kind: readRawFlagValue(args, '--on'), enabled: true,
+      deadline: { kind: 'once', scheduledAt: Date.parse(date) } },
+  });
+  if (!parsed.success) throw new Error(usage);
+  return parsed.data;
+}
+
+async function materializeAutomationListDisplays(
+  result: AutomationDefinitionListResponse,
+  resolveEncryption: (credentials: StoredCredentials) => Promise<AvailableAutomationAccountEncryptionV1>,
+  credentials: StoredCredentials,
+): Promise<AutomationDefinitionListResponse> {
+  const [
+    { hasPrivateAutomationDefinitionDisplayCarrierV1, readAutomationDefinitionDisplayV1 },
+    { sameAutomationAccountContentIdentityV1 },
+  ] = await Promise.all([
+    import('@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1'),
+    import('@happier-dev/protocol/automations/automationAccountCurrentnessV1'),
+  ]);
+  if (!result.automations.some(hasPrivateAutomationDefinitionDisplayCarrierV1)) return result;
+  const opened = await resolveEncryption(credentials);
+  const automations = result.automations.map(automation => {
+    if (!hasPrivateAutomationDefinitionDisplayCarrierV1(automation)) return automation;
+    const display = readAutomationDefinitionDisplayV1({ definition: automation, encryption: opened });
+    if (display.kind !== 'available') {
+      throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
+    }
+    return { ...automation, name: display.display.name, description: display.display.description };
+  });
+  const current = await resolveEncryption(credentials);
+  if (!sameAutomationAccountContentIdentityV1(opened.witness, current.witness)) {
+    throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
+  }
+  return { ...result, automations };
 }
 
 export async function handleAutomationCommand(
@@ -99,7 +155,7 @@ export async function handleAutomationCommand(
     showAutomationHelp();
     return;
   }
-  if (subcommand !== 'list' && subcommand !== 'run') {
+  if (subcommand !== 'list' && subcommand !== 'run' && subcommand !== 'watch-pr') {
     throw new Error(`Unknown automation subcommand: ${subcommand}`);
   }
 
@@ -111,10 +167,12 @@ export async function handleAutomationCommand(
       (error as Error & { code?: string }).code = 'not_authenticated';
       throw error;
     }
-    const result = await deps.listAutomationDefinitionsFn({
+    const listed = await deps.listAutomationDefinitionsFn({
       token: credentials.token,
       ...(parsed.cursor !== null ? { cursor: parsed.cursor } : {}),
     });
+    const result = await materializeAutomationListDisplays(listed,
+      deps.resolveAutomationEncryptionFn ?? DEFAULT_DEPS.resolveAutomationEncryptionFn!, credentials);
     if (wantsJson(args)) {
       await printJsonEnvelope({ ok: true, kind: 'automation_list', data: result });
       return;
@@ -135,7 +193,13 @@ export async function handleAutomationCommand(
     return;
   }
 
-  const parsed = parseRunArgs(args);
+  const invocation = subcommand === 'watch-pr'
+    ? { action: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: await parseWatchPrArgs(args), kind: 'automation_watch_pr' as const }
+    : { action: 'workflow.trigger.run_now' as const, input: await parseRunArgs(args), kind: 'automation_run' as const };
+  const [{ configuration }, { resolveServerHttpBaseUrl }] = await Promise.all([
+    import('@/configuration'),
+    import('@/api/client/serverHttpBaseUrl'),
+  ]);
   const serverId = configuration.activeServerId;
   const serverApiUrl = resolveServerHttpBaseUrl();
   const credentials = await deps.readCredentialsFn(serverId);
@@ -145,15 +209,28 @@ export async function handleAutomationCommand(
     throw error;
   }
   const executor = await deps.createExecutorFn({ credentials, serverId, serverApiUrl });
-  const outcome = await executor.execute('workflow.trigger.run_now', {
-    automationId: parsed.automationId,
-    ...(parsed.idempotencyKey ? { idempotencyKey: parsed.idempotencyKey } : {}),
+  const outcome = await executor.execute(invocation.action, invocation.kind === 'automation_watch_pr' ? invocation.input : {
+    automationId: invocation.input.automationId,
+    ...(invocation.input.idempotencyKey ? { idempotencyKey: invocation.input.idempotencyKey } : {}),
   }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, actionRequestId: randomUUID() });
   if (!outcome.ok) {
     throw Object.assign(new Error(outcome.error), { code: outcome.errorCode, actionFailure: true,
       ...(outcome.details === undefined ? {} : { details: outcome.details }) });
   }
-  if (await tryHandleApprovalRequestCreated({ envelopeKind: 'automation_run', json: wantsJson(args), result: outcome.result })) return;
+  const [{ tryHandleApprovalRequestCreated }, { WorkflowActionOutputSchemasV1 }] = await Promise.all([
+    import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated'),
+    import('@happier-dev/protocol/workflows/actionsV1'),
+  ]);
+  if (await tryHandleApprovalRequestCreated({ envelopeKind: invocation.kind, json: wantsJson(args), result: outcome.result })) return;
+  if (invocation.kind === 'automation_watch_pr') {
+    const receipt = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(outcome.result);
+    if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: invocation.kind, data: receipt });
+    else {
+      console.log(chalk.green(`Saved PR watch ${receipt.triggerId ?? receipt.set.automationId}`));
+      if (receipt.postWriteFailure) console.log(chalk.yellow(`PR binding needs attention (${receipt.postWriteFailure.errorCode}).`));
+    }
+    return;
+  }
   const receipt = WorkflowActionOutputSchemasV1['workflow.trigger.run_now'].parse(outcome.result);
   if (wantsJson(args)) {
     await printJsonEnvelope({ ok: true, kind: 'automation_run', data: receipt });
@@ -168,12 +245,13 @@ export async function handleAutomationCliCommand(context: CommandContext): Promi
     await handleAutomationCommand(args);
   } catch (error) {
     if (wantsJson(args)) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       const failure = error !== null && typeof error === 'object' && 'actionFailure' in error && error.actionFailure === true
         && 'code' in error && typeof error.code === 'string' ? error : null;
       await printJsonEnvelope({
         ok: false,
-        kind: args[0] === 'list' ? 'automation_list' : 'automation_run',
+        kind: args[0] === 'list' ? 'automation_list' : args[0] === 'watch-pr' ? 'automation_watch_pr' : 'automation_run',
         error: { code: failure?.code ?? mapped.code, ...(mapped.message ? { message: mapped.message } : {}),
           ...(failure && 'details' in failure ? { details: failure.details } : {}) },
       }, { exitCode: failure ? 1 : mapped.unexpected ? 2 : 1 });

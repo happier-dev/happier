@@ -1,6 +1,15 @@
-import type { z } from 'zod/mini';
+import type { z } from '../../zodRuntimePolicy.js';
+import type { ActionServerTransport } from './definition.js';
 
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
+
+type ApprovalReferenceForField = NonNullable<NonNullable<PreNormalizedActionSpec['approvalPresentation']>['referenceForField']>;
+
+export function homeAccountApprovalReferenceForField(accountPath: string): ApprovalReferenceForField {
+  return (path, value) => path === accountPath && typeof value === 'string' && value.trim()
+    ? { kind: 'homeAccount', id: value.trim() }
+    : undefined;
+}
 
 export function homeDomainApprovalField(
   path: string,
@@ -42,13 +51,15 @@ type HomeDomainActionRowInput<
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
   cliPath: readonly string[];
   inputSchema: TInputSchema;
+  /** Sealed effect grammar when the Action input describes authored plaintext. */
+  wireInputSchema?: z.ZodMiniType;
   outputSchema: TOutputSchema;
   /**
    * The REST verb this row travels on. POST is the default because the Home
    * families are intent-shaped; the directory family is resource-shaped and
    * declares its own verb per row.
    */
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: ActionServerTransport['method'];
   preservePathFieldsInBody?: true;
   path: string;
   /**
@@ -66,11 +77,13 @@ type HomeDomainActionRowInput<
    */
   agent?: boolean;
   mcp?: boolean;
+  voiceClientToolName?: string;
   inputHints?: PreNormalizedActionSpec['inputHints'];
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
   projectObservationOutput?: PreNormalizedActionSpec['projectObservationOutput'];
   approvalInputCustody?: PreNormalizedActionSpec['approvalInputCustody'];
   approvalResultCustody?: PreNormalizedActionSpec['approvalResultCustody'];
+  accountAuthorityRetirementStatuses?: PreNormalizedActionSpec['accountAuthorityRetirementStatuses'];
 }>;
 
 export type HomeDomainActionRow<
@@ -96,10 +109,22 @@ export function homeDomainActionRow<
   TOutputSchema,
   'account_automation'
 > {
+  // Authored fields describe the domain's safe approval reading. Schema
+  // completion is input grammar, not a demand to disclose bearers, versions,
+  // pagination or retry keys in that reading.
+  const review = spec.approvalPresentation;
+  const authoredHints = spec.inputHints;
+  const approvalPresentation = authoredHints?.fields.length && !review?.inputHints && !review?.inputSchema && !review?.projectInput
+    ? {
+      summary: () => null,
+      ...review,
+      inputHints: { ...authoredHints, fields: authoredHints.fields.filter(field => field.widget !== 'secret') },
+    }
+    : review;
   return {
     id: spec.id, approval: spec.approval,
     ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
-    ...(spec.approvalPresentation ? { approvalPresentation: spec.approvalPresentation } : {}),
+    ...(approvalPresentation ? { approvalPresentation } : {}),
     title: spec.title,
     ...(spec.confirmVerb === undefined ? {} : { confirmVerb: spec.confirmVerb }),
     ...(spec.irreversible === undefined ? {} : { irreversible: spec.irreversible }),
@@ -115,9 +140,12 @@ export function homeDomainActionRow<
       acceptsServerId: true,
       requiresServerId: true,
     },
-    ...(spec.sdkMethod ? { bindings: { sdkMethod: spec.sdkMethod } } : {}),
+    ...(spec.sdkMethod || spec.voiceClientToolName ? { bindings: {
+      ...(spec.sdkMethod ? { sdkMethod: spec.sdkMethod } : {}),
+      ...(spec.voiceClientToolName ? { voiceClientToolName: spec.voiceClientToolName } : {}),
+    } } : {}),
     placements: [],
-    surfaces: { ui: true, voice: false, agent: spec.agent ?? true, mcp: spec.mcp ?? false, cli: true, rpc: false },
+    surfaces: { ui: true, voice: Boolean(spec.voiceClientToolName), agent: spec.agent ?? true, mcp: spec.mcp ?? false, cli: true, rpc: false },
     sideEffectClass: spec.sideEffectClass,
     inputHints: spec.inputHints ?? { fields: [] },
     inputSchema: spec.inputSchema,
@@ -126,7 +154,9 @@ export function homeDomainActionRow<
     ...(spec.projectObservationOutput ? { projectObservationOutput: spec.projectObservationOutput } : {}),
     ...(spec.approvalInputCustody ? { approvalInputCustody: spec.approvalInputCustody } : {}),
     ...(spec.approvalResultCustody ? { approvalResultCustody: spec.approvalResultCustody } : {}),
+    ...(spec.accountAuthorityRetirementStatuses ? { accountAuthorityRetirementStatuses: spec.accountAuthorityRetirementStatuses } : {}),
     serverTransport: { method: spec.method ?? 'POST', path: spec.path,
+      ...(spec.wireInputSchema ? { inputSchema: spec.wireInputSchema } : {}),
       ...(spec.preservePathFieldsInBody ? { preservePathFieldsInBody: true as const } : {}) },
   };
 }

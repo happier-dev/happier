@@ -1,0 +1,662 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import * as privacyKit from 'privacy-kit';
+
+import { ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { buildE2eeAccountPasswordChangeRequestV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
+import {
+    createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
+    type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
+} from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import {
+    ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+    AccountRecoveryRotationResponseV1Schema,
+    computeAccountRecoveryHistoryDigestV1,
+    computeAccountRecoveryPasswordEnvelopeDigestV1,
+    createAccountRecoveryRotationContinuationV1,
+    createAccountRecoveryRotationPossessionSigningInputV1,
+    type AccountRecoveryRotationFactsV1,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
+import { NativeEmailPasswordUnlockResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import {
+    buildMachineContentRootUpgradePathV1,
+    computeMachineContentRootRequestIdV1,
+    createMachineContentRootDirectAcknowledgementInputV1,
+    signMachineContentRootRequestV1,
+    type MachineContentRootUpgradeDirectAckV1,
+    type MachineContentRootUpgradeRequestV1,
+} from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { auth } from '@/app/auth/auth';
+import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
+import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
+import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
+import { registerNativeEmailPasswordRoutes } from '../auth/registerNativeEmailPasswordRoutes';
+import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthRoute';
+import { machinesRoutes } from '../machines/machinesRoutes';
+import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    pqcWriterActivationEnabled: true,
+}));
+
+const rotationPath = '/v1/account/encryption/recovery/rotation';
+const homeId = 'srv_recovery_rotation';
+
+const toWire = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
+
+async function createRotationAccountFixture(withPassword = true) {
+    const recoverySecret = new Uint8Array(randomBytes(32));
+    const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+    const legacySecret = new Uint8Array(32).fill(42);
+    const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+    const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey });
+    const account = await db.account.create({ data: {
+        publicKey: privacyKit.encodeHex(new Uint8Array(incumbent.publicKey)), encryptionMode: 'e2ee',
+        contentPublicKey: new Uint8Array(contentPublicKey), contentPublicKeySig,
+    } });
+    const accountId = account.id;
+    const accountSigningPublicKey = toWire(incumbent.publicKey);
+    const passwordAuthKey = new Uint8Array(32).fill(43);
+    const wrappingKey = new Uint8Array(32).fill(44);
+    const nonce = new Uint8Array(12).fill(45);
+    const encryption = createCipheriv('aes-256-gcm', wrappingKey, nonce);
+    const envelope = { v: 1 as const, accountSigningPublicKey,
+        kdf: { algorithm: 'argon2id13' as const, salt: toWire(new Uint8Array(16).fill(46)), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 as const },
+        cipher: { algorithm: 'aes256gcm' as const, nonce: toWire(nonce) },
+    };
+    encryption.setAAD(createPasswordEnvelopeAadV1(envelope));
+    const ciphertext = Buffer.concat([encryption.update(recoverySecret), encryption.final(), encryption.getAuthTag()]);
+    const passwordEnvelope = { ...envelope, cipher: { ...envelope.cipher, ciphertext: toWire(ciphertext) } };
+    const email = `rotation-${accountId}@example.test`;
+    if (withPassword) {
+        await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email, profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId, credential: {
+            v: 1, kind: 'e2ee_password_envelope', authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordAuthKey) },
+            envelope: passwordEnvelope,
+        } } });
+    }
+    const seed = deriveAccountSigningSeedV2(recoverySecret);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const binding = { v: 1 as const, homeId, accountId, ed25519Pk: accountSigningPublicKey, predecessorInstallations: [],
+        mlDsa65Pk: toWire(await deriveAccountMlDsa65PublicKey(seed)), xWingDraft11Pk: toWire(recipient.publicKey) };
+    const enrollment = { operation: 'enroll_pq' as const, mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+        incumbentSignature: toWire(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
+        possessionSignature: toWire(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), seed, randomBytes)),
+    };
+    const token = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    return { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret, passwordAuthKey, passwordEnvelope, wrappingKey, email, kdf: envelope.kdf };
+}
+
+describe('Account recovery key rotation', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'account-recovery-rotation-', initAuth: true, env: {
+            HAPPIER_SERVER_IDENTITY_ID: homeId,
+            HAPPIER_PUBLIC_SERVER_URL: 'https://rotation.example.test',
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
+            AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+        } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it('prepares exact rotation for a signed-in password-backed E2EE Account', async () => {
+        const { accountId, accountSigningPublicKey, token, enrollment } = await createRotationAccountFixture();
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp(app => {
+            registerAccountEncryptionRoutes(app);
+            registerKeyChallengeAuthRoute(app);
+        }, async app => {
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            const read = await app.inject({ method: 'POST', url: rotationPath, headers, payload: { operation: 'read' } });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ status: 'ready', homeId, accountId, locator: accountSigningPublicKey,
+                passwordRevision: 1, historyCapsule: null });
+        }, { authentication: 'real' });
+    });
+
+    it('allows rotation with just the recovery key on an Account without a password', async () => {
+        const fixture = await createRotationAccountFixture(false);
+        const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
+        const locator = decodeBase64(accountSigningPublicKey, 'base64url');
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp(app => {
+            registerAccountEncryptionRoutes(app);
+            registerKeyChallengeAuthRoute(app);
+        }, async app => {
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            const postRotation = (payload: object) => app.inject({ method: 'POST', url: rotationPath, headers, payload });
+            const read = await postRotation({ operation: 'read' });
+            expect(read.statusCode, read.body).toBe(200);
+            const prepared = AccountRecoveryRotationResponseV1Schema.parse(read.json());
+            if (prepared.status !== 'ready') throw new Error('Expected rotation preparation');
+            expect(prepared.passwordRevision).toBeNull();
+
+            const replacement = new Uint8Array(randomBytes(32));
+            const seed = deriveAccountSigningSeedV2(replacement);
+            const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(replacement)));
+            const history = sealAccountRecoveryHistoryV1({
+                scope: { homeId, accountId, locator }, recoverySecret: replacement, legacyContentKey: legacySecret,
+                legacySecretboxKey: recoverySecret, predecessorContentRoots: [contentRoot], randomBytes,
+            });
+            const facts: AccountRecoveryRotationFactsV1 = {
+                v: 2, homeId, accountId, ed25519Pk: accountSigningPublicKey,
+                mlDsa65Pk: toWire(await deriveAccountMlDsa65PublicKey(seed)), xWingDraft11Pk: toWire(recipient.publicKey),
+                previousBindingDigest: prepared.bindingDigest, historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+                expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+            };
+            const issued = await postRotation({ operation: 'challenge', facts });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
+            const operation = createAccountRecoveryRotationContinuationV1(facts);
+            const signingInput = createKeyChallengeProofSigningInputV3({
+                proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
+                continuation: operation.digest, challenge: { ...challenge, expectedAccountId: accountId },
+            });
+            const committed = await postRotation({
+                operation: 'commit', binding: facts, challengeId: challenge.challengeId,
+                historyCapsule: toWire(history), passwordEnvelope: null,
+                signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(recoverySecret), randomBytes)),
+                possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), seed, randomBytes)),
+            });
+            expect(committed.statusCode, committed.body).toBe(200);
+            expect(committed.json()).toEqual({ status: 'rotated' });
+        }, { authentication: 'real' });
+    });
+
+    it('rotates twice, invalidates the outgoing proof, and recovers the latest backup and earlier content', async () => {
+        const fixture = await createRotationAccountFixture();
+        const { accountId, accountSigningPublicKey, legacySecret, contentRoot, recoverySecret, wrappingKey } = fixture;
+        const locator = decodeBase64(accountSigningPublicKey, 'base64url');
+        const legacyPublicLocator = privacyKit.encodeHex(locator);
+        const scope = { homeId, accountId, locator };
+        const headers = (token: string) => ({ authorization: `Bearer ${token}` });
+
+        await withAuthenticatedTestApp(app => {
+            registerAccountEncryptionRoutes(app);
+            registerKeyChallengeAuthRoute(app);
+            machinesRoutes(app);
+            registerTerminalAuthRequestRoutes(app, {
+                terminalAuthPolicy: resolveTerminalAuthRequestPolicyFromEnv(process.env),
+                isTerminalAuthExpired: () => false,
+            });
+            registerNativeEmailPasswordRoutes(app, { isEmailDeliveryReady: () => true });
+        }, async app => {
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption',
+                headers: headers(fixture.token), payload: fixture.enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+
+            const signIn = async (challenge: KeyChallengeV2IssueResponse, secret: Uint8Array, credentialKind: 'account' | 'terminal' = 'account') => {
+                const signature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+                    proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind, locator,
+                    challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true },
+                }), deriveAccountSigningSeedV2(secret), randomBytes);
+                return app.inject({ method: 'POST', url: '/v1/auth', payload: {
+                    challengeId: challenge.challengeId, expectedAccountId: accountId, requireExistingAccount: true,
+                    ...(credentialKind === 'terminal' ? { credentialKind } : {}),
+                    proofSuite: 'ml-dsa-65', publicKey: privacyKit.encodeBase64(locator), signature: privacyKit.encodeBase64(signature),
+                } });
+            };
+            const issue = async () => {
+                const response = await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: { expectedAccountId: accountId } });
+                expect(response.statusCode, response.body).toBe(200);
+                return KeyChallengeV2IssueResponseSchema.parse(response.json());
+            };
+            const prepare = async (token: string) => {
+                const response = await app.inject({ method: 'POST', url: rotationPath, headers: headers(token), payload: { operation: 'read' } });
+                expect(response.statusCode, response.body).toBe(200);
+                const prepared = AccountRecoveryRotationResponseV1Schema.parse(response.json());
+                if (prepared.status !== 'ready') throw new Error('Expected rotation preparation');
+                return prepared;
+            };
+            const postRotation = (token: string, payload: object) => app.inject({
+                method: 'POST', url: rotationPath, headers: headers(token), payload,
+            });
+
+            const rotate = async (args: {
+                token: string; currentSecret: Uint8Array; newSecret: Uint8Array;
+                roots: Uint8Array[]; expectedRevision: number; beforeCommit?: () => Promise<void>;
+            }) => {
+                const prepared = await prepare(args.token);
+                expect(prepared).toMatchObject({ locator: accountSigningPublicKey, passwordRevision: args.expectedRevision });
+                const newSeed = deriveAccountSigningSeedV2(args.newSecret);
+                const newRoot = deriveAccountContentRootV2(args.newSecret);
+                const mlDsa65Pk = toWire(await deriveAccountMlDsa65PublicKey(newSeed));
+                const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(newRoot));
+                const nonce = new Uint8Array(randomBytes(12));
+                const nextEnvelope = { v: 2 as const, homeId, accountId, mlDsa65Pk,
+                    accountSigningPublicKey, kdf: fixture.kdf, cipher: { algorithm: 'aes256gcm' as const, nonce: toWire(nonce) } };
+                const encrypt = createCipheriv('aes-256-gcm', wrappingKey, nonce);
+                encrypt.setAAD(createPasswordEnvelopeAadV2(nextEnvelope));
+                const passwordEnvelope = { ...nextEnvelope, cipher: { ...nextEnvelope.cipher,
+                    ciphertext: toWire(Buffer.concat([encrypt.update(args.newSecret), encrypt.final(), encrypt.getAuthTag()])) } };
+
+                const history = sealAccountRecoveryHistoryV1({ scope, recoverySecret: args.newSecret,
+                    legacyContentKey: legacySecret, legacySecretboxKey: recoverySecret, predecessorContentRoots: args.roots, randomBytes });
+                const facts: AccountRecoveryRotationFactsV1 = { v: 2, homeId, accountId, ed25519Pk: accountSigningPublicKey,
+                    mlDsa65Pk, xWingDraft11Pk: toWire(recipient.publicKey), previousBindingDigest: prepared.bindingDigest,
+                    historyDigest: computeAccountRecoveryHistoryDigestV1(history), expectedPasswordRevision: args.expectedRevision,
+                    passwordEnvelopeDigest: computeAccountRecoveryPasswordEnvelopeDigestV1(passwordEnvelope) };
+                const staleRevision = await postRotation(args.token, { operation: 'challenge', facts: {
+                    ...facts, expectedPasswordRevision: args.expectedRevision + 1,
+                } });
+                expect(staleRevision.statusCode, staleRevision.body).toBe(409);
+                const missingPassword = await postRotation(args.token, { operation: 'challenge', facts });
+                expect(missingPassword.statusCode, missingPassword.body).toBe(403);
+                expect(missingPassword.json()).toEqual({ error: 'rotation_password_required' });
+                const wrongPassword = await postRotation(args.token, {
+                    operation: 'challenge', facts, passwordAuthKey: toWire(new Uint8Array(32)),
+                });
+                expect(wrongPassword.statusCode, wrongPassword.body).toBe(403);
+                expect(wrongPassword.json()).toEqual({ error: 'rotation_password_required' });
+                const issued = await postRotation(args.token, {
+                    operation: 'challenge', facts, passwordAuthKey: toWire(fixture.passwordAuthKey),
+                });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
+                const operation = createAccountRecoveryRotationContinuationV1(facts);
+                const signingInput = createKeyChallengeProofSigningInputV3({ proofSuite: 'ml-dsa-65',
+                    purpose: operation.kind, credentialKind: 'account', locator, continuation: operation.digest,
+                    challenge: { ...challenge, expectedAccountId: accountId } });
+                const commit = { operation: 'commit', binding: facts, challengeId: challenge.challengeId, historyCapsule: toWire(history),
+                    passwordEnvelope, signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(args.currentSecret), randomBytes)),
+                    possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), newSeed, randomBytes)) };
+                // A challenge the public issuer minted for the same exact replacement carries no password confirmation.
+                const publicIssue = await app.inject({ method: 'POST', url: '/v1/auth/challenge',
+                    payload: { expectedAccountId: accountId, continuation: operation } });
+                expect(publicIssue.statusCode, publicIssue.body).toBe(200);
+                const unconfirmed = KeyChallengeV2IssueResponseSchema.parse(publicIssue.json());
+                const unconfirmedSignature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({ proofSuite: 'ml-dsa-65',
+                    purpose: operation.kind, credentialKind: 'account', locator, continuation: operation.digest,
+                    challenge: { ...unconfirmed, expectedAccountId: accountId } }), deriveAccountSigningSeedV2(args.currentSecret), randomBytes);
+                const skipped = await postRotation(args.token, { ...commit, challengeId: unconfirmed.challengeId,
+                    signature: toWire(unconfirmedSignature) });
+                expect(skipped.statusCode, skipped.body).toBe(403);
+                expect(skipped.json()).toEqual({ error: 'rotation_password_required' });
+                const forged = await postRotation(args.token, { ...commit, possessionSignature: commit.signature });
+                expect(forged.statusCode, forged.body).toBe(403);
+                if (args.beforeCommit) {
+                    await args.beforeCommit();
+                    const refused = await postRotation(args.token, commit);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: 'credential_revision_conflict' });
+                    expect(await prepare(args.token)).toMatchObject({ bindingDigest: prepared.bindingDigest,
+                        passwordRevision: args.expectedRevision + 1, historyCapsule: prepared.historyCapsule });
+                    return { newRoot, history, mlDsa65Pk, xWingDraft11Pk: facts.xWingDraft11Pk };
+                }
+                const committed = await postRotation(args.token, commit);
+                expect(committed.statusCode, committed.body).toBe(200);
+                expect(committed.json()).toEqual({ status: 'rotated' });
+                // Losing the success response cannot prevent the already-saved backup from signing in normally.
+                const replay = await postRotation(args.token, commit);
+                expect(replay.statusCode, replay.body).toBe(401);
+                return { newRoot, history, mlDsa65Pk, xWingDraft11Pk: facts.xWingDraft11Pk };
+            };
+
+            const stableLabel = { entity: 'account_directory_home', field: 'label', id: 'srv_existing' } as const;
+            const labelValue = 'Existing Directory Home';
+            const publicLabelKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+            const labelDataKey = randomBytes(32);
+            const oldLabel = sealPrivateLabelV1({ mode: 'e2ee', binding: stableLabel, value: labelValue, dataKey: labelDataKey,
+                recipients: [{ accountId, envelope: {
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: labelDataKey,
+                        recipientPublicKey: publicLabelKey, randomBytes })),
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicLabelKey),
+                } }], randomBytes });
+            labelDataKey.fill(0);
+
+            const apiTokenId = randomUUID();
+            const apiToken = await auth.createApiToken({
+                accountId, tokenId: apiTokenId,
+                label: await prepareE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
+            });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
+            const pendingBeforeRotation = await issue();
+            // Machine key conversions prepared for the pre-rotation key, one Machine per attempt so that
+            // each credential class gets its own verdict.
+            const retiredContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+            const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+            const prepareRetiredKeyConversion = async (name: string, nextKey?: Uint8Array) => {
+                const sealForRetiredKey = () => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: randomBytes(32),
+                    recipientPublicKey: retiredContentPublicKey, randomBytes });
+                const machine = await db.machine.create({ data: { id: `${name}-${accountId}`, accountId,
+                    metadata: 'encrypted-metadata', dataEncryptionKey: sealForRetiredKey() } });
+                const input = { machineId: machine.id,
+                    expected: { dataEncryptionKey: wire(machine.dataEncryptionKey!),
+                        metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
+                    next: { dataEncryptionKey: wire(nextKey ?? sealForRetiredKey()), metadata: 'encrypted-metadata-next', daemonState: null } };
+                return { machine, input, post: (token: string) => app.inject({ method: 'POST',
+                    url: `/v1/machines/${machine.id}/content-key/transition`, headers: headers(token), payload: input }) };
+            };
+            const conversions = {
+                revoked: await prepareRetiredKeyConversion('revoked-credentials'),
+                inFlight: await prepareRetiredKeyConversion('in-flight-request'),
+                reissuedDevice: await prepareRetiredKeyConversion('reissued-device'),
+                reissuedTerminal: await prepareRetiredKeyConversion('reissued-terminal'),
+                retiredRoot: await prepareRetiredKeyConversion('retired-root',
+                    createMachineDataEncryptionKeyV1({ contentRoot, randomBytes }).dataEncryptionKey),
+            };
+            const preRotationTerminalToken = await auth.createToken(accountId, undefined,
+                { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            // Before the commit both pre-rotation credentials reach the owner (a mismatched basis is a conflict, never a 401).
+            const probe = { ...conversions.revoked.input, expected: { ...conversions.revoked.input.expected, metadataVersion: 99 } };
+            for (const token of [fixture.token, preRotationTerminalToken]) {
+                const reached = await app.inject({ method: 'POST', url: `/v1/machines/${conversions.revoked.machine.id}/content-key/transition`,
+                    headers: headers(token), payload: probe });
+                expect(reached.statusCode, reached.body).toBe(200);
+                expect(reached.json().kind).toBe('conflict');
+            }
+            const nextSecret = new Uint8Array(32).fill(58);
+            await rotate({ token: fixture.token, currentSecret: recoverySecret,
+                newSecret: nextSecret, roots: [contentRoot], expectedRevision: 1, beforeCommit: async () => {
+                    const preparePassword = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
+                        headers: headers(fixture.token), payload: { v: 1, action: 'change', expectedCredentialRevision: 1,
+                            normalizedNativeEmail: fixture.email, newE2eePassword: { authKey: toWire(fixture.passwordAuthKey), envelope: fixture.passwordEnvelope } } });
+                    expect(preparePassword.statusCode, preparePassword.body).toBe(200);
+                    const change = await buildE2eeAccountPasswordChangeRequestV1({ randomBytes: randomBytes, action: 'change', accountId,
+                        normalizedNativeEmail: fixture.email, expectedCredentialRevision: 1, recoverySecret,
+                        expectedAudience: { origin: 'https://rotation.example.test', serverIdentityId: homeId },
+                        expectedEnvelope: fixture.passwordEnvelope, preparation: preparePassword.json() });
+                    const edited = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_CHANGE_PATH_V1,
+                        headers: headers(fixture.token), payload: change });
+                    expect(edited.statusCode, edited.body).toBe(200);
+                } });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
+            const first = await rotate({ token: fixture.token, currentSecret: recoverySecret,
+                newSecret: nextSecret, roots: [contentRoot], expectedRevision: 2 });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(false);
+            const staleProof = await signIn(pendingBeforeRotation, recoverySecret);
+            expect(staleProof.statusCode, staleProof.body).toBe(401);
+
+            const loginAfterFirst = await signIn(await issue(), nextSecret);
+            expect(loginAfterFirst.statusCode, loginAfterFirst.body).toBe(200);
+            const activeAfterFirst = loginAfterFirst.json().token;
+            // After the commit, no credential may have a write accepted that was prepared for the retired key.
+            const terminalAfterFirst = await signIn(await issue(), nextSecret, 'terminal');
+            expect(terminalAfterFirst.statusCode, terminalAfterFirst.body).toBe(200);
+            const verdict = async (response: Awaited<ReturnType<typeof conversions.revoked.post>>) =>
+                response.statusCode === 200 ? response.json().kind : response.statusCode;
+            const outcomes = {
+                revokedDeviceToken: await verdict(await conversions.revoked.post(fixture.token)),
+                revokedTerminalToken: await verdict(await conversions.revoked.post(preRotationTerminalToken)),
+                revokedApiToken: await verdict(await conversions.revoked.post(apiToken.token)),
+                // Authenticated before the commit, applied after it: the route has nothing left to check but its owner.
+                requestInFlightAcrossCommit: (await inTx(tx => transitionMachineContentKeyInTx({
+                    tx, accountId, input: conversions.inFlight.input }))).kind,
+                reissuedDeviceToken: await verdict(await conversions.reissuedDevice.post(activeAfterFirst)),
+                reissuedTerminalToken: await verdict(await conversions.reissuedTerminal.post(terminalAfterFirst.json().token)),
+                reissuedDeviceTokenRetiredRoot: await verdict(await conversions.retiredRoot.post(activeAfterFirst)),
+            };
+            expect(outcomes).toEqual({
+                revokedDeviceToken: 401, revokedTerminalToken: 401, revokedApiToken: 401,
+                requestInFlightAcrossCommit: 'refused', reissuedDeviceToken: 'refused',
+                reissuedTerminalToken: 'refused', reissuedDeviceTokenRetiredRoot: 'refused',
+            });
+            for (const { machine } of Object.values(conversions)) {
+                expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
+            }
+            expect((await prepare(activeAfterFirst)).historyCapsule).toBe(toWire(first.history));
+
+            const newestSecret = new Uint8Array(32).fill(59);
+            const second = await rotate({ token: activeAfterFirst, currentSecret: nextSecret,
+                newSecret: newestSecret, roots: [contentRoot, first.newRoot], expectedRevision: 3 });
+            const stored = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: {
+                publicKey: true, tokenEpoch: true, pqSigningPublicKey: true, accountScopedWriteV2At: true, legacySignInsRevoked: true,
+            } });
+            expect(stored).toMatchObject({ publicKey: legacyPublicLocator, tokenEpoch: 2,
+                pqSigningPublicKey: decodeBase64(second.mlDsa65Pk, 'base64url'), legacySignInsRevoked: true });
+            expect(stored.accountScopedWriteV2At).toBeInstanceOf(Date);
+            const parsed = parseRecoveryKey(formatRecoveryKey(newestSecret, locator));
+            if (!parsed.ok || !parsed.locator) throw new Error('Expected tagged recovery backup');
+            const currentSignIn = await signIn(await issue(), parsed.bytes);
+            expect(currentSignIn.statusCode, currentSignIn.body).toBe(200);
+            const currentToken = currentSignIn.json().token;
+            const prepareOldWrapper = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
+                headers: headers(currentToken), payload: { v: 1, action: 'change', expectedCredentialRevision: 4,
+                    normalizedNativeEmail: fixture.email, newE2eePassword: { authKey: toWire(fixture.passwordAuthKey), envelope: fixture.passwordEnvelope } } });
+            expect(prepareOldWrapper.statusCode, prepareOldWrapper.body).toBe(409);
+            expect(prepareOldWrapper.json()).toEqual({ error: 'credential_inconsistent' });
+
+            // The test runner loads the CLI fixture with its own aliases. The Server
+            // compiler sees only the parity contracts at this process boundary.
+            const cliTestkitPath = '../../../../../../cli/src/auth/accountService/testkit/recoveryRotationParity';
+            const cli = await import(cliTestkitPath) as {
+                readDirectoryLabelAfterRecoveryRotation(input: {
+                    endpoint: string;
+                    homeId: string;
+                    recoveryKey: string;
+                    binding: PrivateLabelBindingV1;
+                    label: PrivateLabelReadV1 | null;
+                    request: (path: string, init?: RequestInit) => Promise<Response>;
+                }): Promise<{ token: string; label: string | null }>;
+                createReplacementPasswordAfterRecoveryRotation(input: {
+                    password: string;
+                    secret: Uint8Array;
+                    homeId: string;
+                    accountId: string;
+                    locator: Uint8Array;
+                }): Promise<{ authKey: string; envelope: PasswordWrappedRecoverySecret }>;
+                openPasswordAfterRecoveryRotation(password: string, envelope: PasswordWrappedRecoverySecretV2): Promise<Uint8Array>;
+            };
+            const directory = await cli.readDirectoryLabelAfterRecoveryRotation({
+                endpoint: 'https://rotation.example.test', homeId,
+                recoveryKey: formatRecoveryKey(newestSecret, locator), binding: stableLabel,
+                label: projectPrivateLabelForRecipientV1({ stored: oldLabel, recipientAccountId: accountId }),
+                request: async (url, init) => {
+                    const response = await app.inject({ method: 'POST', url,
+                        headers: Object.fromEntries(new Headers(init?.headers).entries()), payload: String(init?.body) });
+                    return new Response(response.body, { status: response.statusCode });
+                },
+            });
+            expect(directory.label).toBe(labelValue);
+            const directoryRead = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+                headers: headers(directory.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
+            expect(directoryRead.statusCode, directoryRead.body).toBe(403);
+
+            const pairedTerminal = tweetnacl.box.keyPair();
+            const claimSecret = randomBytes(32);
+            const pairedPublicKey = encodeBase64(pairedTerminal.publicKey);
+            const pairingStart = await app.inject({ method: 'POST', url: '/v1/auth/request', payload: {
+                publicKey: pairedPublicKey, supportsV2: true,
+                claimSecretHash: createHash('sha256').update(claimSecret).digest('base64url'),
+            } });
+            expect(pairingStart.statusCode, pairingStart.body).toBe(200);
+            const pairing = { terminalEphemeralPublicKey: pairedTerminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
+                createdAtMs: 1, expiresAtMs: 100, randomBytes };
+            const oldProfile = terminalProvisioning.sealTerminalProvisioningV3Payload({
+                ...pairing, contentPrivateKey: legacySecret, contentRoot: second.newRoot,
+            });
+            const approve = async (response: Uint8Array, responseKind: 'rotatedContent' | 'dataKey') => await app.inject({
+                method: 'POST', url: '/v1/auth/response', headers: headers(currentToken),
+                payload: { publicKey: pairedPublicKey, response: encodeBase64(response), responseKind },
+            });
+            const staleProfile = await approve(oldProfile, 'dataKey');
+            expect(staleProfile.statusCode, staleProfile.body).toBe(409);
+            const currentProfile = terminalProvisioning.sealTerminalProvisioningV3Response(pairing, {
+                type: 'rotatedContent', contentRoot: second.newRoot, recoveryLocator: locator,
+            });
+            const approvedProfile = await approve(currentProfile, 'rotatedContent');
+            expect(approvedProfile.statusCode, approvedProfile.body).toBe(200);
+            const pairedClaim = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: {
+                publicKey: pairedPublicKey, claimSecret: toWire(claimSecret),
+            } });
+            expect(pairedClaim.statusCode, pairedClaim.body).toBe(200);
+            const pairedWire = pairedClaim.json<{ token: string; response: string }>();
+            const openedPairing = terminalProvisioning.claimTerminalProvisioningV3Response({
+                ...pairing, recipientSecretKey: pairedTerminal.secretKey,
+                payload: decodeBase64(pairedWire.response), nowMs: 2,
+            });
+            expect(openedPairing).toEqual({ ok: true, material: {
+                type: 'rotatedContent', contentRoot: second.newRoot, recoveryLocator: locator,
+            } });
+            expect((await auth.verifyTokenForRoute(pairedWire.token))?.extras)
+                .toMatchObject({ terminalPairingClaimConsumedV1: true });
+            const pairedHistory = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+                headers: headers(pairedWire.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
+            expect(pairedHistory.statusCode, pairedHistory.body).toBe(200);
+            const pairedCapsule = decodeBase64(pairedHistory.json<{ historyCapsule: string }>().historyCapsule, 'base64url');
+            expect(openAccountRecoveryHistoryV1({ scope, contentRoot: second.newRoot, capsule: pairedCapsule }))
+                .toEqual({ legacyContentKey: legacySecret, predecessorContentRoots: [contentRoot, first.newRoot] });
+            expect(openAccountRecoveryHistoryLegacySecretV1({ scope, recoverySecret: second.newRoot, capsule: pairedCapsule })).toBeNull();
+
+            const terminalLogin = await signIn(await issue(), parsed.bytes, 'terminal');
+            expect(terminalLogin.statusCode, terminalLogin.body).toBe(200);
+            const terminalToken = terminalLogin.json().token;
+            const signInId = (await auth.verifyToken(terminalToken))?.signIn?.id;
+            if (!signInId) throw new Error('Expected fresh terminal sign-in provenance');
+            const installation = tweetnacl.sign.keyPair();
+            const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const { id: machineId, installationId } = await db.machine.create({ data: {
+                id: `rotated-machine-${accountId}`, accountId, signInId, metadata: 'encrypted-metadata',
+                installationId: `rotated-installation-${accountId}`, installationPublicKey: installation.publicKey,
+            } });
+            if (!installationId) throw new Error('Expected registered installation');
+            const request: MachineContentRootUpgradeRequestV1 = { v: 1, homeId, accountId, machineId, installationId, signInId,
+                installationEd25519Pk: toWire(installation.publicKey), xwingPk: toWire(installationRecipient.publicKey) };
+            const ack: MachineContentRootUpgradeDirectAckV1 = { v: 1, requestId: computeMachineContentRootRequestIdV1(request),
+                accountXWingPk: second.xWingDraft11Pk, source: 'local-recovery' };
+            const ackInput = createMachineContentRootDirectAcknowledgementInputV1(ack);
+            const acknowledge = async (signingSecret: Uint8Array) => app.inject({
+                method: 'POST', url: buildMachineContentRootUpgradePathV1(machineId), headers: headers(terminalToken), payload: {
+                    op: 'acknowledge', request: { op: 'request', request,
+                        installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },
+                    ack, installationSignature: toWire(tweetnacl.sign.detached(ackInput, installation.secretKey)),
+                    accountSignature: toWire(await signAccountMlDsa65(ackInput, deriveAccountSigningSeedV2(signingSecret), randomBytes)),
+                },
+            });
+            const oldAcknowledgement = await acknowledge(nextSecret);
+            expect(oldAcknowledgement.statusCode, oldAcknowledgement.body).toBe(403);
+            const currentAcknowledgement = await acknowledge(parsed.bytes);
+            expect(currentAcknowledgement.statusCode, currentAcknowledgement.body).toBe(200);
+            expect(currentAcknowledgement.json()).toEqual({ phase: 'ready' });
+            const pairedSignInId = (await auth.verifyToken(pairedWire.token))?.signIn?.id;
+            if (!pairedSignInId) throw new Error('Expected claimed terminal sign-in provenance');
+            const pairedMachineId = `paired-rotated-machine-${accountId}`;
+            const pairedInstallationId = `paired-rotated-installation-${accountId}`;
+            const pairedInstallation = tweetnacl.sign.keyPair();
+            const pairedInstallationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const installationXWingPublicKey = toWire(pairedInstallationRecipient.publicKey);
+            pairedInstallationRecipient.secretKey.fill(0);
+            const installationEd25519Pk = toWire(pairedInstallation.publicKey);
+            const machineKey = createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes });
+            const registerPairedMachine = async (xwingPk: string) => {
+                const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(xwingPk, 'base64url'));
+                const installationProof = signMachineInstallationProof({
+                    payload: { version: 1, accountId, machineId: pairedMachineId, installationId: pairedInstallationId,
+                        installationXWingPublicKey, contentPublicKeyFingerprint },
+                    privateKey: toWire(pairedInstallation.secretKey),
+                });
+                return await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(pairedWire.token), payload: {
+                    id: pairedMachineId, metadata: 'encrypted-metadata', dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey),
+                    installationId: pairedInstallationId, installationPublicKey: installationEd25519Pk,
+                    installationXWingPublicKey, installationProof, contentPublicKeyFingerprint,
+                } });
+            };
+            const staleRegistration = await registerPairedMachine(first.xWingDraft11Pk);
+            expect(staleRegistration.statusCode, staleRegistration.body).toBe(400);
+            const pairedRegistration = await registerPairedMachine(second.xWingDraft11Pk);
+            expect(pairedRegistration.statusCode, pairedRegistration.body).toBe(200);
+            // A wrap under the current root is admitted only once this installation acknowledged the current binding.
+            const convertPairedMachineKey = async () => {
+                const row = await db.machine.findUniqueOrThrow({ where: { id: pairedMachineId } });
+                const response = await app.inject({ method: 'POST', url: `/v1/machines/${pairedMachineId}/content-key/transition`,
+                    headers: headers(pairedWire.token), payload: { machineId: pairedMachineId,
+                        expected: { dataEncryptionKey: wire(row.dataEncryptionKey!),
+                            metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
+                        next: { dataEncryptionKey: wire(createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes }).dataEncryptionKey),
+                            metadata: 'encrypted-metadata-next', daemonState: null } } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().kind;
+            };
+            expect(await convertPairedMachineKey()).toBe('refused');
+            const pairedRequest = { ...request, machineId: pairedMachineId, installationId: pairedInstallationId,
+                installationEd25519Pk, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
+            const pairedAck = { ...ack, requestId: computeMachineContentRootRequestIdV1(pairedRequest), source: 'paired' as const };
+            const pairedAcknowledgement = await app.inject({
+                method: 'POST', url: buildMachineContentRootUpgradePathV1(pairedMachineId),
+                headers: headers(pairedWire.token), payload: {
+                    op: 'acknowledge', request: { op: 'request', request: pairedRequest,
+                        installationSignature: signMachineContentRootRequestV1(pairedRequest, pairedInstallation.secretKey) },
+                    ack: pairedAck, installationSignature: toWire(tweetnacl.sign.detached(
+                        createMachineContentRootDirectAcknowledgementInputV1(pairedAck), pairedInstallation.secretKey)),
+                },
+            });
+            expect(pairedAcknowledgement.statusCode, pairedAcknowledgement.body).toBe(200);
+            expect(pairedAcknowledgement.json()).toEqual({ phase: 'ready' });
+            expect(await convertPairedMachineKey()).toBe('committed');
+
+
+            const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
+                v: 1, email: fixture.email, authKey: toWire(fixture.passwordAuthKey),
+            } });
+            expect(unlocked.statusCode, unlocked.body).toBe(200);
+            const password = NativeEmailPasswordUnlockResponseV1Schema.parse(unlocked.json());
+            if (password.envelope.v !== 2) throw new Error('Expected rotated password envelope');
+            expect(password.envelope).toMatchObject({ accountSigningPublicKey, mlDsa65Pk: second.mlDsa65Pk });
+            const wrapped = decodeBase64(password.envelope.cipher.ciphertext, 'base64url');
+            const unwrap = createDecipheriv('aes-256-gcm', wrappingKey, decodeBase64(password.envelope.cipher.nonce, 'base64url'));
+            unwrap.setAAD(createPasswordEnvelopeAadV2(password.envelope));
+            unwrap.setAuthTag(wrapped.subarray(-16));
+            const unwrapped = new Uint8Array(Buffer.concat([unwrap.update(wrapped.subarray(0, -16)), unwrap.final()]));
+            expect(unwrapped).toEqual(newestSecret);
+            expect(await signIn(password.challenge, unwrapped)).toMatchObject({ statusCode: 200 });
+
+            const replacementPassword = 'new password after recovery rotation';
+            const replacement = await cli.createReplacementPasswordAfterRecoveryRotation({
+                password: replacementPassword, secret: parsed.bytes, homeId, accountId, locator: parsed.locator,
+            });
+            const preparedReplacement = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
+                headers: headers(currentToken), payload: { v: 1, action: 'recover', expectedCredentialRevision: 4,
+                    normalizedNativeEmail: fixture.email, newE2eePassword: replacement } });
+            expect(preparedReplacement.statusCode, preparedReplacement.body).toBe(200);
+            const recoverPassword = await buildE2eeAccountPasswordChangeRequestV1({ randomBytes: randomBytes, action: 'recover', accountId,
+                normalizedNativeEmail: fixture.email, expectedCredentialRevision: 4,
+                recoverySecret: parsed.bytes, recoveryLocator: parsed.locator,
+                expectedAudience: { origin: 'https://rotation.example.test', serverIdentityId: homeId },
+                expectedEnvelope: replacement.envelope, preparation: preparedReplacement.json() });
+            const recoveredPassword = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_CHANGE_PATH_V1,
+                headers: headers(currentToken), payload: recoverPassword });
+            expect(recoveredPassword.statusCode, recoveredPassword.body).toBe(200);
+            const freshPasswordUnlock = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
+                v: 1, email: fixture.email, authKey: replacement.authKey,
+            } });
+            expect(freshPasswordUnlock.statusCode, freshPasswordUnlock.body).toBe(200);
+            const updated = NativeEmailPasswordUnlockResponseV1Schema.parse(freshPasswordUnlock.json());
+            if (updated.envelope.v !== 2) throw new Error('Expected the current binding after password recovery');
+            const unlockedRecovery = await cli.openPasswordAfterRecoveryRotation(replacementPassword, updated.envelope);
+            expect(unlockedRecovery).toEqual(newestSecret);
+            expect(await signIn(updated.challenge, unlockedRecovery)).toMatchObject({ statusCode: 200 });
+
+            const history = openAccountRecoveryHistoryV1({ scope, contentRoot: second.newRoot, capsule: second.history });
+            expect(history).toEqual({ legacyContentKey: legacySecret, predecessorContentRoots: [contentRoot, first.newRoot] });
+            expect(openAccountRecoveryHistoryV1({ scope, contentRoot: first.newRoot, capsule: second.history })).toBeNull();
+            expect(openAccountRecoveryHistoryLegacySecretV1({ scope, recoverySecret: second.newRoot, capsule: second.history })).toBeNull();
+            expect(openAccountRecoveryHistoryLegacySecretV1({ scope, recoverySecret: newestSecret, capsule: second.history })).toEqual(recoverySecret);
+        }, { authentication: 'real' });
+    });
+});

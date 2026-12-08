@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
-import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1, normalizeAutomationEventSourcesListSourceInstanceIdsV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -12,11 +14,16 @@ import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/acti
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { AutomationEventSourceDefinitionV1, AutomationEventActionHttpCallerV1, AutomationEventAdmitEncryptedDefinitionEvidenceV1, AutomationEventAdmitHttpRequestV1, AutomationEventAdmitInputV1, AutomationAccountCurrentnessWitnessV1, AutomationEventDeclarationReleaseV1, AutomationEventStoredDefinitionProjectionV1, AutomationEventStoredDefinitionsReadResultV1, AutomationEventCheckpointRetirementCandidateV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListResultV1, AutomationEventSourcesListTransportV1, PluginJsonSchemaValidator, PluginMachineMaterializationRefV1, PluginEventAutomationHistoryGapResetActionInputV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
+import { logger } from '@/ui/logger';
+
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
   type AvailableAutomationAccountEncryptionV1,
 } from './automationAccountCurrentness';
 import { readCurrentPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
+
+/** HTTP transport marks the parsed object without extending the strict JSON result. */
+export const automationEventWorkflowSubjectIndexSupport = Symbol('automationEventWorkflowSubjectIndexSupport');
 
 export type AutomationEventAdoptedDefinitionSetRefreshResultV1 =
   | Readonly<{ kind: 'adopted'; revision: string }>
@@ -24,6 +31,11 @@ export type AutomationEventAdoptedDefinitionSetRefreshResultV1 =
   | Readonly<{
       kind: 'discarded';
       reason: 'cursorStale' | 'invalidPage' | 'notCurrent' | 'unavailable';
+    }>
+  | Readonly<{
+      kind: 'discarded';
+      reason: 'conflict';
+      conflictCode: string;
     }>;
 
 /**
@@ -43,6 +55,7 @@ export type AutomationEventAdoptedDefinitionV1 = AutomationEventSourceDefinition
 export type AutomationEventAdoptedDefinitionForAdmissionV1 = Readonly<{
   definition: AutomationEventAdoptedDefinitionV1;
   payloadValidator: PluginJsonSchemaValidator;
+  subjectDeclaration?: Pick<AutomationEventStoredDefinitionProjectionV1, 'subjectServerId' | 'subjectProjections' | 'subjectKinds'>;
   /** Immutable release that supplied this compiled Event payload validator. */
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
 }>;
@@ -50,6 +63,7 @@ export type AutomationEventAdoptedDefinitionForAdmissionV1 = Readonly<{
 type AutomationEventAdoptedDefinitionSnapshotRecordV1 = Readonly<{
   definition: AutomationEventAdoptedDefinitionV1;
   payloadValidator: PluginJsonSchemaValidator | null;
+  subjectDeclaration?: AutomationEventAdoptedDefinitionForAdmissionV1['subjectDeclaration'];
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1 | null;
 }>;
 
@@ -61,19 +75,72 @@ function isDefinitionPreparedForAdmission(
 
 export type AutomationEventAdoptedDefinitionPublicProjectionResultV1 =
   | AutomationEventSourcesListResultV1
-  | Readonly<{ kind: 'unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; retryable?: false; conflictCode?: string }>;
+
+export class AutomationEventStoredDefinitionsConflictError extends Error {
+  readonly status = 409 as const;
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.name = 'AutomationEventStoredDefinitionsConflictError';
+    this.code = code;
+  }
+}
+
+export function isCallerScopedStoredDefinitionsConflictCode(conflictCode: string): boolean {
+  return conflictCode === 'caller_materialization_not_current'
+    || conflictCode === 'event_contribution_not_current';
+}
+
+export function extractStoredDefinitionsConflictCode(data: unknown): string {
+  const rawError = data && typeof data === 'object' && !Array.isArray(data) && 'error' in data
+    ? (data as Readonly<{ error?: unknown }>).error
+    : undefined;
+  return typeof rawError === 'string' && rawError.trim().length > 0
+    ? rawError.trim()
+    : 'stored_definitions_conflict';
+}
+
+function readStoredDefinitionsConflictCode(error: unknown): string | null {
+  if (error instanceof AutomationEventStoredDefinitionsConflictError) {
+    return error.code;
+  }
+  if (!error || typeof error !== 'object') return null;
+  const record = error as Readonly<{
+    status?: unknown;
+    code?: unknown;
+    response?: Readonly<{ status?: unknown; data?: unknown }>;
+  }>;
+  if (record.response?.status === 409) {
+    return extractStoredDefinitionsConflictCode(record.response.data);
+  }
+  if (record.status === 409) {
+    return typeof record.code === 'string' && record.code.trim().length > 0
+      ? record.code.trim()
+      : 'stored_definitions_conflict';
+  }
+  return null;
+}
 
 /** Pre-schema request shape; the canonical Action/HTTP schema owns the page-size default. */
 /** One private E3-to-E2 sequence of complete bounded admission requests. */
 export type AutomationEventAdmitPreparedRequestSequenceV1 = AsyncIterableIterator<
   AutomationEventAdmitHttpRequestV1,
   void,
-  AutomationAccountCurrentnessWitnessV1 | undefined
+  void
 >;
 
+export type AutomationEventAdoptedDefinitionSetInvalidateOptionsV1 = Readonly<{
+  preserveCallerConflict?: boolean;
+}>;
+
 export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
+  invalidate?(options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1): void;
   refresh(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
-  readPublicProjection():
+  readPublicProjection(request?: Readonly<{
+    definitions: readonly AutomationEventAdmitInputV1['definitions'][number][];
+  }>):
     | Readonly<{ kind: 'initializing' }>
     | Readonly<{
         kind: 'available';
@@ -101,11 +168,7 @@ export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
   }>): Promise<AutomationEventAdmitPreparedRequestSequenceV1 | null>;
 }>;
 
-/**
- * Host-only extension of the ordinary adopted-set reader. It stays separate
- * from public Event Action consumers so recovery binding does not widen their
- * source-reading authority.
- */
+/** Host credential recovery binding uses the same exact reader as the source-list Action. */
 export type AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 = Readonly<{
   readCurrentCheckpointedPullSource(params: Readonly<{
     reset: unknown;
@@ -114,10 +177,14 @@ export type AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 = Readonly<{
 }>;
 
 export type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 =
-  AutomationEventAdoptedDefinitionSetV1 & AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1;
+  AutomationEventAdoptedDefinitionSetV1 & AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 & Readonly<{
+    invalidate(options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1): void;
+    reconcileCatalog(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
+  }>;
 
 type AdoptedSnapshot = Readonly<{
   revision: string;
+  supportsWorkflowSubjectIndex: boolean;
   storedDefinitionScope: string | undefined;
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
   /**
@@ -128,6 +195,7 @@ type AdoptedSnapshot = Readonly<{
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   definitions: readonly AutomationEventAdoptedDefinitionV1[];
   definitionsByAdmissionKey: ReadonlyMap<string, AutomationEventAdoptedDefinitionSnapshotRecordV1>;
+  definitionsBySource: ReadonlyMap<string, readonly AutomationEventAdoptedDefinitionV1[]>;
 }>;
 
 type PublicProjectionCursor = Readonly<{
@@ -141,6 +209,7 @@ type AdoptedSnapshotRefresh = {
   controller: AbortController;
   promise: Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
   waiters: number;
+  expedite(): void;
 };
 
 function createEmptySignal(): AbortSignal {
@@ -195,6 +264,7 @@ function createPublicProjectionScopeFingerprint(params: Readonly<{
   caller: PluginMachineMaterializationRefV1;
   transport: AutomationEventSourcesListTransportV1;
   storedDefinitionScope?: string;
+  source?: AutomationEventSourcesListInputV1['source'];
   webhookInvocationScope?: Readonly<{
     webhookEndpointId: string;
     endpointRevision: number;
@@ -212,6 +282,47 @@ function publicProjectionDefinitionKeyDigest(
   return createHash('sha256')
     .update(definitionStableKey(definition), 'utf8')
     .digest('base64url');
+}
+
+function observationSourceKey(source: Readonly<{
+  eventRef: Readonly<{ pluginId: string; localId: string }>;
+  sourceInstanceId: string;
+  sourceContractVersion: number;
+}>): string {
+  return JSON.stringify([source.eventRef.pluginId, source.eventRef.localId,
+    source.sourceInstanceId, source.sourceContractVersion]);
+}
+
+function selectSourceDefinitions(
+  snapshot: AdoptedSnapshot,
+  source: NonNullable<AutomationEventSourcesListInputV1['source']>,
+): readonly AutomationEventAdoptedDefinitionV1[] {
+  const sourceInstanceIds = normalizeAutomationEventSourcesListSourceInstanceIdsV1(source);
+  if (sourceInstanceIds.length === 0) return [];
+  if (sourceInstanceIds.length === 1) {
+    return snapshot.definitionsBySource.get(observationSourceKey({
+      eventRef: source.eventRef,
+      sourceInstanceId: sourceInstanceIds[0]!,
+      sourceContractVersion: source.sourceContractVersion,
+    })) ?? [];
+  }
+  const selected: AutomationEventAdoptedDefinitionV1[] = [];
+  const seenStableKeys = new Set<string>();
+  for (const sourceInstanceId of sourceInstanceIds) {
+    const definitions = snapshot.definitionsBySource.get(observationSourceKey({
+      eventRef: source.eventRef,
+      sourceInstanceId,
+      sourceContractVersion: source.sourceContractVersion,
+    }));
+    if (definitions === undefined) continue;
+    for (const definition of definitions) {
+      const stableKey = definitionStableKey(definition);
+      if (seenStableKeys.has(stableKey)) continue;
+      seenStableKeys.add(stableKey);
+      selected.push(definition);
+    }
+  }
+  return selected;
 }
 
 function encodePublicProjectionCursor(cursor: PublicProjectionCursor): string {
@@ -363,6 +474,9 @@ function projectionMatchesStoredDefinition(
     || definition.eventRef.localId !== storedDefinition.eventRef.localId
     || definition.sourceSelectorId !== storedDefinition.sourceSelectorId
     || definition.sourceContractVersion !== storedDefinition.sourceContractVersion
+    || definition.observationOnly?.kind !== storedDefinition.observationOnly?.kind
+    || definition.deploymentPreview?.serverId !== storedDefinition.deploymentPreview?.serverId
+    || definition.deploymentPreview?.environmentId !== storedDefinition.deploymentPreview?.environmentId
   ) {
     return false;
   }
@@ -408,6 +522,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   pageSize?: number;
   occurrenceSignal: AbortSignal;
   isOccurrenceCurrent(): boolean;
+  onAdopted?(): void;
   revalidateCallerMaterialization(
     caller: PluginMachineMaterializationRefV1,
     signal?: AbortSignal,
@@ -418,6 +533,15 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
    * resolves a fresh one at its own boundary.
    */
   resolveAccountEncryption(
+    signal?: AbortSignal,
+  ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
+  /**
+   * Event admission uses the Account content identity fenced by the server.
+   * Sending plaintext requires a fresh pre-send check in the host.
+   * Defaults to `resolveAccountEncryption`.
+   */
+  resolveAdmissionAccountEncryption?(
+    mode: AutomationAccountCurrentnessWitnessV1['mode'],
     signal?: AbortSignal,
   ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
   readStoredDefinitions(params: Readonly<{
@@ -440,6 +564,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   // Joins only same-cycle currentness reads; `adopted` remains the one
   // retained definition snapshot.
   let adoptedSnapshotRefresh: AdoptedSnapshotRefresh | null = null;
+  let catalogInvalidated = true;
+  let catalogRefreshFailed = false;
+  let catalogRefreshConflictCode: string | null = null;
+  let consumedCatalogRetryAt: number | undefined;
 
   function isOccurrenceCurrent(signal: AbortSignal): boolean {
     return !signal.aborted && !params.occurrenceSignal.aborted && params.isOccurrenceCurrent();
@@ -477,11 +605,12 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   async function readCurrentAccountEncryption(
     signal: AbortSignal,
     expected?: AutomationAccountCurrentnessWitnessV1,
+    resolve: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1 | null> = params.resolveAccountEncryption,
   ): Promise<AvailableAutomationAccountEncryptionV1 | null> {
     if (!await isCallerCurrent(signal)) return null;
     let encryption: AvailableAutomationAccountEncryptionV1 | null;
     try {
-      encryption = await params.resolveAccountEncryption(signal);
+      encryption = await resolve(signal);
     } catch {
       return null;
     }
@@ -511,6 +640,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   function buildSnapshot(
     revision: string,
     storedDefinitionScope: string | undefined,
+    supportsWorkflowSubjectIndex: boolean,
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
     definitions: readonly (
@@ -519,6 +649,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   ): AdoptedSnapshot | null {
     if (params.transport.kind === 'durablePush' && storedDefinitionScope === undefined) return null;
     const definitionsByAdmissionKey = new Map<string, AutomationEventAdoptedDefinitionSnapshotRecordV1>();
+    const definitionsBySource = new Map<string, AutomationEventAdoptedDefinitionV1[]>();
     const immutableDefinitions = definitions.map((candidate) => cloneDefinition(
       isDefinitionPreparedForAdmission(candidate) ? candidate.definition : candidate,
     ));
@@ -539,24 +670,35 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         payloadValidator: isDefinitionPreparedForAdmission(privateDefinition)
           ? privateDefinition.payloadValidator
           : null,
+        ...(isDefinitionPreparedForAdmission(privateDefinition) ? { subjectDeclaration: privateDefinition.subjectDeclaration } : {}),
         eventDeclarationRelease: declarationRelease,
       });
+      const sourceKey = observationSourceKey(definition);
+      const sourceDefinitions = definitionsBySource.get(sourceKey);
+      if (sourceDefinitions === undefined) definitionsBySource.set(sourceKey, [definition]);
+      else sourceDefinitions.push(definition);
     }
     return {
       revision,
       storedDefinitionScope,
+      supportsWorkflowSubjectIndex,
       eventDeclarationRelease,
       accountCurrentness,
       definitions: immutableDefinitions,
       definitionsByAdmissionKey,
+      definitionsBySource,
     };
   }
 
-  async function refresh(
+  async function readSnapshot(
     callerSignal = createEmptySignal(),
   ): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
     const signal = AbortSignal.any([params.occurrenceSignal, callerSignal]);
     if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
+    // Consume the pending push at read admission. A push during the read stays
+    // dirty for the next consumer instead of being erased by its completion.
+    catalogInvalidated = false;
+    catalogRefreshConflictCode = null;
     // Resolve material only when changed rows need opening. One immutable
     // snapshot covers every page; nothing becomes observable before the final
     // fresh Account check admits the complete candidate.
@@ -566,6 +708,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let expectedRevision: string | undefined;
     let expectedEventDeclarationRelease: AutomationEventDeclarationReleaseV1 | undefined;
     let expectedStoredDefinitionScope: string | undefined;
+    let expectedWorkflowSubjectSupport: boolean | undefined;
     let hasExpectedStoredDefinitionScope = false;
     let firstPage = true;
     const seenCursors = new Set<string>();
@@ -577,25 +720,38 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let useAuthoritativeRead = false;
     while (true) {
       let result: AutomationEventStoredDefinitionsReadResultV1;
+      let supportsWorkflowSubjectIndex: boolean;
       try {
-        const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(
-          await params.readStoredDefinitions({
-            caller: params.caller,
-            input: listInput({
-              ...(cursor === undefined && adopted !== null && !useAuthoritativeRead
-                ? { knownRevision: adopted.revision }
-                : {}),
-              ...(cursor === undefined ? {} : { cursor }),
-            }),
-            signal,
+        const raw = await params.readStoredDefinitions({
+          caller: params.caller,
+          input: listInput({
+            ...(cursor === undefined && adopted !== null && !useAuthoritativeRead
+              ? { knownRevision: adopted.revision }
+              : {}),
+            ...(cursor === undefined ? {} : { cursor }),
           }),
-        );
+          signal,
+        });
+        supportsWorkflowSubjectIndex = typeof raw === 'object' && raw !== null
+          && automationEventWorkflowSubjectIndexSupport in raw;
+        const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'discarded', reason: 'invalidPage' };
         result = parsed.data;
-      } catch {
-        return signal.aborted
-          ? { kind: 'discarded', reason: 'notCurrent' }
-          : { kind: 'discarded', reason: 'unavailable' };
+      } catch (error) {
+        if (signal.aborted) return { kind: 'discarded', reason: 'notCurrent' };
+        const conflictCode = readStoredDefinitionsConflictCode(error);
+        if (conflictCode !== null) {
+          if (!catalogInvalidated) {
+            if (catalogRefreshConflictCode === null) {
+              logger.warnLocalFile('Automation Event stored definitions read conflict; parking until invalidation', {
+                conflictCode,
+              });
+            }
+            catalogRefreshConflictCode = conflictCode;
+          }
+          return { kind: 'discarded', reason: 'conflict', conflictCode };
+        }
+        return { kind: 'discarded', reason: 'unavailable' };
       }
       if (!await isCallerCurrent(signal)) {
         return { kind: 'discarded', reason: 'notCurrent' };
@@ -611,10 +767,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           || !isCanonicalUnsignedRevision(result.revision)) {
           return { kind: 'discarded', reason: 'invalidPage' };
         }
-        if (!isSameAutomationEventDeclarationReleaseV1(
-          result.eventDeclarationRelease,
-          adopted.eventDeclarationRelease,
-        )) {
+        if (supportsWorkflowSubjectIndex !== adopted.supportsWorkflowSubjectIndex
+          || !isSameAutomationEventDeclarationReleaseV1(result.eventDeclarationRelease, adopted.eventDeclarationRelease)) {
           if (useAuthoritativeRead) return { kind: 'discarded', reason: 'invalidPage' };
           // The Event catalog revision intentionally does not change for a
           // release-only declaration update. Re-adopt one complete snapshot so
@@ -639,6 +793,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         if (!await isCurrent(signal, adopted.accountCurrentness)) {
           return { kind: 'discarded', reason: 'notCurrent' };
         }
+        catalogRefreshFailed = false;
+        catalogRefreshConflictCode = null;
         return { kind: 'unchanged', revision: result.revision };
       }
       if (!isCanonicalUnsignedRevision(result.revision)
@@ -647,6 +803,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         return { kind: 'discarded', reason: 'invalidPage' };
       }
       expectedRevision ??= result.revision;
+      expectedWorkflowSubjectSupport ??= supportsWorkflowSubjectIndex;
+      if (expectedWorkflowSubjectSupport !== supportsWorkflowSubjectIndex) {
+        return { kind: 'discarded', reason: 'invalidPage' };
+      }
       if (
         expectedEventDeclarationRelease !== undefined
         && !isSameAutomationEventDeclarationReleaseV1(
@@ -688,7 +848,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         } catch {
           return { kind: 'discarded', reason: 'unavailable' };
         }
-        if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
+        if (signal.aborted || !params.isOccurrenceCurrent()) return { kind: 'discarded', reason: 'notCurrent' };
         if (projected === null) return { kind: 'discarded', reason: 'invalidPage' };
         const projectedDefinition = isDefinitionPreparedForAdmission(projected)
           ? projected.definition
@@ -720,6 +880,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           ? {
             definition,
             payloadValidator: projected.payloadValidator,
+            subjectDeclaration: projected.subjectDeclaration,
             eventDeclarationRelease: projected.eventDeclarationRelease,
           }
           : definition);
@@ -734,6 +895,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         const snapshot = buildSnapshot(
           expectedRevision,
           expectedStoredDefinitionScope,
+          expectedWorkflowSubjectSupport,
           expectedEventDeclarationRelease!,
           attemptAccountCurrentness,
           candidate,
@@ -746,11 +908,15 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           return { kind: 'discarded', reason: 'cursorStale' };
         }
         adopted = snapshot;
+        catalogRefreshFailed = false;
+        catalogRefreshConflictCode = null;
+        params.onAdopted?.();
         return { kind: 'adopted', revision: expectedRevision };
       }
       if (seenCursors.has(result.nextCursor)) {
         return { kind: 'discarded', reason: 'invalidPage' };
       }
+      if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
       seenCursors.add(result.nextCursor);
       cursor = result.nextCursor;
       firstPage = false;
@@ -841,16 +1007,46 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     };
   }
 
-  function acquireAdoptedSnapshotRefresh(): AdoptedSnapshotRefresh {
-    if (adoptedSnapshotRefresh !== null) {
+  async function refresh(signal = createEmptySignal()): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
+    const result = await readSnapshot(signal);
+    catalogRefreshFailed = result.kind === 'discarded' && result.reason !== 'notCurrent';
+    return result;
+  }
+
+  function acquireAdoptedSnapshotRefresh(intent?: AutomationEventSourcesListInputV1['catalogRefresh']): AdoptedSnapshotRefresh {
+    if (adoptedSnapshotRefresh !== null && !adoptedSnapshotRefresh.controller.signal.aborted) {
+      if (intent === undefined) adoptedSnapshotRefresh.expedite();
       adoptedSnapshotRefresh.waiters += 1;
       return adoptedSnapshotRefresh;
     }
     const controller = new AbortController();
+    const signal = AbortSignal.any([params.occurrenceSignal, controller.signal]);
+    let retryAt = intent?.kind === 'retry' && !catalogInvalidated ? intent.retryAt : undefined;
+    let releaseWait: (() => void) | undefined;
+    const execute = async () => {
+      while (retryAt !== undefined && retryAt > Date.now() && !signal.aborted) {
+        const delay = Math.min(retryAt - Date.now(), 2_147_483_647);
+        await new Promise<void>(resolve => {
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            releaseWait = undefined;
+            resolve();
+          };
+          const timer = setTimeout(done, delay);
+          releaseWait = done;
+          signal.addEventListener('abort', done, { once: true });
+          if (signal.aborted) done();
+        });
+      }
+      if (intent?.kind === 'retry') consumedCatalogRetryAt = intent.retryAt;
+      return refresh(signal);
+    };
     const inFlight: AdoptedSnapshotRefresh = {
       controller,
-      promise: refresh(controller.signal),
+      promise: execute(),
       waiters: 1,
+      expedite() { retryAt = undefined; releaseWait?.(); },
     };
     adoptedSnapshotRefresh = inFlight;
     void inFlight.promise.then(
@@ -870,9 +1066,21 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
   async function joinAdoptedSnapshotRefresh(
     signal: AbortSignal,
+    intent?: AutomationEventSourcesListInputV1['catalogRefresh'],
   ): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
     if (signal.aborted) return { kind: 'discarded', reason: 'notCurrent' };
-    const inFlight = acquireAdoptedSnapshotRefresh();
+    if (catalogRefreshConflictCode !== null && !catalogInvalidated && adoptedSnapshotRefresh === null) {
+      return { kind: 'discarded', reason: 'conflict', conflictCode: catalogRefreshConflictCode };
+    }
+    if (intent !== undefined && adoptedSnapshotRefresh === null) {
+      if (!catalogInvalidated && !catalogRefreshFailed && adopted !== null) return { kind: 'unchanged', revision: adopted.revision };
+      if (intent.kind === 'refresh' && catalogRefreshFailed && !catalogInvalidated) return { kind: 'discarded', reason: 'unavailable' };
+      // Observer waits may settle in separate timer turns. A completed failed
+      // retry still belongs to every subscriber of that deadline.
+      if (intent.kind === 'retry' && catalogRefreshFailed && !catalogInvalidated
+        && consumedCatalogRetryAt !== undefined && intent.retryAt <= consumedCatalogRetryAt) return { kind: 'discarded', reason: 'unavailable' };
+    }
+    const inFlight = acquireAdoptedSnapshotRefresh(intent);
     try {
       return await new Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>((resolve) => {
         let settled = false;
@@ -900,6 +1108,19 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     }
   }
 
+  async function reconcileCatalog(signal = createEmptySignal()): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
+    // Host reconciliation follows the definition invalidation feed. An
+    // explicit refresh or delivery/retirement proof still reads the server.
+    if (!isOccurrenceCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
+    if (!catalogInvalidated && !catalogRefreshFailed && adoptedSnapshotRefresh === null && adopted !== null) {
+      return { kind: 'unchanged', revision: adopted.revision };
+    }
+    const result = await joinAdoptedSnapshotRefresh(signal);
+    if (result.kind === 'discarded' || !catalogInvalidated) return result;
+    // An invalidation delivered during the shared read still owns its scan.
+    return joinAdoptedSnapshotRefresh(signal);
+  }
+
   /**
    * The occurrence-local owner exists before its first catalog read can
    * succeed, and a transient first read must not strand the plugin for the
@@ -915,47 +1136,76 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     return adopted;
   }
 
+  async function readExactCheckpointedPullProjection(
+    selector: NonNullable<AutomationEventSourcesListInputV1['definition']>,
+    signal: AbortSignal,
+    knownRevision?: string,
+  ): Promise<AutomationEventAdoptedDefinitionPublicProjectionResultV1> {
+    if (params.transport.kind !== 'checkpointedPull') return { kind: 'unavailable' };
+    const refreshed = await joinAdoptedSnapshotRefresh(signal);
+    if (refreshed.kind === 'discarded') {
+      return refreshed.reason === 'conflict'
+        ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+        : { kind: 'unavailable' };
+    }
+    const snapshot = adopted;
+    if (snapshot === null) return { kind: 'unavailable' };
+
+    const { definition } = snapshot.definitionsByAdmissionKey.get(admissionKey(selector)) ?? {};
+    const transport = definition?.observationTransport;
+    const selected = definition !== undefined && transport?.kind === 'checkpointedPull'
+      && sameMaterialization(transport.watcherMaterializationRef, params.caller) ? definition : undefined;
+    if (!await isCurrent(signal, snapshot.accountCurrentness)) return { kind: 'unavailable' };
+    if (selected !== undefined && knownRevision === snapshot.revision && refreshed.kind === 'unchanged') {
+      return { kind: 'unchanged', revision: snapshot.revision };
+    }
+    return {
+      kind: 'page',
+      revision: snapshot.revision,
+      definitions: selected === undefined ? [] : [projectPublicDefinition(selected)],
+      nextCursor: null,
+    };
+  }
+
   const definitionSet: AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 = {
-    refresh,
-    readPublicProjection() {
+    invalidate(options) {
       if (
-        adopted === null
+        options?.preserveCallerConflict === true
+        && catalogRefreshConflictCode !== null
+        && isCallerScopedStoredDefinitionsConflictCode(catalogRefreshConflictCode)
+      ) {
+        return;
+      }
+      catalogInvalidated = true;
+      catalogRefreshFailed = false;
+      catalogRefreshConflictCode = null;
+      consumedCatalogRetryAt = undefined;
+      adoptedSnapshotRefresh?.expedite();
+    },
+    refresh,
+    reconcileCatalog,
+    readPublicProjection(request) {
+      const snapshot = adopted;
+      if (
+        snapshot === null
         || params.occurrenceSignal.aborted
         || !params.isOccurrenceCurrent()
       ) return { kind: 'initializing' };
       return {
         kind: 'available',
-        revision: adopted.revision,
-        definitions: adopted.definitions.map((definition) => projectPublicDefinition(definition)),
+        revision: snapshot.revision,
+        definitions: (request === undefined ? snapshot.definitions : request.definitions.flatMap((selector) => {
+          const selected = snapshot.definitionsByAdmissionKey.get(admissionKey(selector));
+          return selected === undefined ? [] : [selected.definition];
+        })).map((definition) => projectPublicDefinition(definition)),
       };
     },
     async readCurrentCheckpointedPullSource(request) {
       const reset = PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse(request.reset);
+      if (!reset.success) return null;
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
-      if (
-        !reset.success
-        || params.transport.kind !== 'checkpointedPull'
-        || !await isCurrent(signal)
-      ) return null;
-
-      // A history-gap operation must bind only the Account in the current
-      // persisted source. Joining the adopted owner's currentness read avoids
-      // a second source registry while fencing selection to this occurrence.
-      const refreshed = await joinAdoptedSnapshotRefresh(signal);
-      if (refreshed.kind === 'discarded' || !await isCurrent(signal)) return null;
-      const snapshot = adopted;
-      if (snapshot === null) return null;
-      const selected = snapshot.definitionsByAdmissionKey.get(admissionKey(reset.data));
-      if (
-        selected === undefined
-        || selected.definition.observationTransport.kind !== 'checkpointedPull'
-        || !sameMaterialization(
-          selected.definition.observationTransport.watcherMaterializationRef,
-          params.caller,
-        )
-        || !await isCurrent(signal)
-      ) return null;
-      return projectPublicDefinition(selected.definition);
+      const projection = await readExactCheckpointedPullProjection(reset.data, signal);
+      return projection.kind === 'page' ? projection.definitions[0] ?? null : null;
     },
     async listPublicProjection(request) {
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
@@ -964,28 +1214,57 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         !request.accountId.trim()
         || !sameTransport(request.input.transport, params.transport)
       ) return { kind: 'unavailable' };
+      if (request.input.definition !== undefined) {
+        return readExactCheckpointedPullProjection(request.input.definition, signal, request.input.knownRevision);
+      }
       let snapshot: AdoptedSnapshot | null;
-      if (
-        params.transport.kind === 'checkpointedPull'
+      let sourceSetReadopted = false;
+      const exactPullSource = params.transport.kind === 'checkpointedPull'
         && request.input.cursor === undefined
-        && request.input.knownRevision !== undefined
-      ) {
-        // A revision-confirming observer read must refresh the one adopted
-        // owner before it can publish an unchanged result. Cursor pages stay
-        // bound to their already-adopted snapshot.
-        const refreshed = await joinAdoptedSnapshotRefresh(signal);
-        if (refreshed.kind === 'discarded' || !await isCallerCurrent(signal)) {
+        && request.input.source !== undefined;
+      if (exactPullSource && request.input.catalogRefresh === undefined
+          && request.input.knownRevision === undefined
+          && (adopted === null || catalogInvalidated || adoptedSnapshotRefresh !== null || catalogRefreshFailed)) {
+        // A one-shot observation has no prior catalog revision to confirm.
+        // Join the host's refresh before deciding whether the source is armed.
+        const refreshed = await reconcileCatalog(signal);
+        if (refreshed.kind === 'discarded') {
+          if (refreshed.reason === 'conflict') {
+            return { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode };
+          }
+          if (!signal.aborted) logger.warnLocalFile('Automation Event source catalog unavailable', { reason: refreshed.reason });
           return { kind: 'unavailable' };
         }
         snapshot = adopted;
+      } else if (
+        request.input.catalogRefresh !== undefined
+        || (params.transport.kind === 'checkpointedPull'
+          && request.input.cursor === undefined
+          && request.input.knownRevision !== undefined)
+        || (params.transport.kind === 'durablePush' && request.webhookInvocationReference === undefined)
+      ) {
+        // Pull revision confirmation and every background durable disclosure
+        // use the same adopted owner. Endpoint target moves can change durable
+        // membership without a catalog revision, including between cursor pages.
+        const refreshed = await joinAdoptedSnapshotRefresh(signal, request.input.catalogRefresh);
+        if (refreshed.kind === 'discarded' || !await isCallerCurrent(signal)) {
+          return refreshed.kind === 'discarded' && refreshed.reason === 'conflict'
+            ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+            : { kind: 'unavailable' };
+        }
+        snapshot = adopted;
+        sourceSetReadopted = refreshed.kind === 'adopted';
       } else {
         snapshot = await requireAdoptedSnapshot(signal);
       }
-      if (snapshot === null) return { kind: 'unavailable' };
+      if (snapshot === null) {
+        return catalogRefreshConflictCode !== null && !catalogInvalidated
+          ? { kind: 'unavailable', retryable: false, conflictCode: catalogRefreshConflictCode }
+          : { kind: 'unavailable' };
+      }
 
-      if (params.transport.kind === 'durablePush') {
+      if (params.transport.kind === 'durablePush' && request.webhookInvocationReference !== undefined) {
         const reference = request.webhookInvocationReference;
-        if (reference === undefined) return { kind: 'unavailable' };
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const currentness = await validateDurableWebhookInvocation({
             snapshot,
@@ -999,7 +1278,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           // moved catalog revision is rebuilt from the canonical all-target
           // reader before this delivery may receive a public projection.
           const refreshed = await refresh(signal);
-          if (refreshed.kind === 'discarded') return { kind: 'unavailable' };
+          if (refreshed.kind === 'discarded') {
+            return refreshed.reason === 'conflict'
+              ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+              : { kind: 'unavailable' };
+          }
           snapshot = adopted;
           if (snapshot === null) return { kind: 'unavailable' };
         }
@@ -1012,13 +1295,15 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         await isCurrent(signal, accountCurrentness) ? projection : { kind: 'unavailable' }
       );
 
-      const projectionDefinitions = params.transport.kind === 'durablePush'
-        ? snapshot.definitions.filter((definition) => matchesDurableWebhookInvocation({
+      const sourceDefinitions = request.input.source === undefined ? snapshot.definitions
+        : selectSourceDefinitions(snapshot, request.input.source);
+      const projectionDefinitions = params.transport.kind === 'durablePush' && request.webhookInvocationReference !== undefined
+        ? sourceDefinitions.filter((definition) => matchesDurableWebhookInvocation({
           definition,
           reference: request.webhookInvocationReference!,
           caller: params.caller,
         }))
-        : snapshot.definitions;
+        : sourceDefinitions;
 
       if (
         request.input.checkpointRetirementCandidates !== undefined
@@ -1030,7 +1315,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           currentRevision: snapshot.revision,
         });
       }
-      if (request.input.cursor === undefined && request.input.knownRevision === snapshot.revision) {
+      if (request.input.cursor === undefined && request.input.knownRevision === snapshot.revision && !sourceSetReadopted) {
         if (request.input.checkpointRetirementCandidates !== undefined) {
           const classification = await classifyCheckpointRetirements({
             snapshot,
@@ -1057,10 +1342,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         accountId: request.accountId,
         caller: params.caller,
         transport: params.transport,
+        ...(request.input.source === undefined ? {} : { source: request.input.source }),
         ...(snapshot.storedDefinitionScope === undefined
           ? {}
           : { storedDefinitionScope: snapshot.storedDefinitionScope }),
-        ...(params.transport.kind === 'durablePush'
+        ...(params.transport.kind === 'durablePush' && request.webhookInvocationReference !== undefined
           ? {
             webhookInvocationScope: {
               webhookEndpointId: request.webhookInvocationReference!.endpoint.webhookEndpointId,
@@ -1117,7 +1403,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     async prepareAdmission(request) {
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
       const input = AutomationEventAdmitInputV1Schema.safeParse(request.input);
-      if (!input.success || !await isCurrent(signal)) return null;
+      if (!input.success || !await isCallerCurrent(signal)) return null;
       const admissionInput = input.data;
       const snapshot = await requireAdoptedSnapshot(signal);
       if (snapshot === null) return null;
@@ -1154,17 +1440,18 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         : null;
       if (params.transport.kind === 'durablePush' && webhookInvocationReference === null) return null;
 
-      // A fresh exact server witness for this admission request, admitted only
-      // while it still names the Account content identity this snapshot's
-      // definitions were adopted under.
+      // Confirm the mode and key under which this snapshot opened its definitions.
+      const resolveAdmissionAccountEncryption = params.resolveAdmissionAccountEncryption;
       const accountEncryption = await readCurrentAccountEncryption(
         signal,
         snapshot.accountCurrentness,
+        resolveAdmissionAccountEncryption
+          && ((admissionSignal) => resolveAdmissionAccountEncryption(snapshot.accountCurrentness.mode, admissionSignal)),
       );
       if (accountEncryption === null) return null;
 
       if (accountEncryption.witness.mode === 'plain') {
-        const initialAccountCurrentness = accountEncryption.witness;
+        const accountCurrentness = accountEncryption.witness;
         const hostEvidenceBase = {
           v: 1 as const,
           t: 'plain' as const,
@@ -1172,7 +1459,6 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         };
         async function* preparePlainRequests(): AutomationEventAdmitPreparedRequestSequenceV1 {
           let definitionIndex = 0;
-          let accountCurrentness = initialAccountCurrentness;
           while (definitionIndex < admissionInput.definitions.length) {
             signal.throwIfAborted();
             if (!await isCurrent(signal)) return;
@@ -1207,31 +1493,33 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             });
             if (!candidate.success) return;
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
-            const successorAccountCurrentness = yield candidate.data;
+            if (!await isCurrent(signal, accountCurrentness)) return;
+            yield candidate.data;
             definitionIndex += run.items.length;
-            // A following request is safe only after E2 returns the
-            // server-owned successor from this request's ready continuation.
-            if (definitionIndex >= admissionInput.definitions.length) return;
-            if (
-              successorAccountCurrentness === undefined
-              || successorAccountCurrentness.mode !== 'plain'
-              || successorAccountCurrentness.contentKeyFingerprint !== null
-            ) return;
-            accountCurrentness = {
-              mode: 'plain',
-              version: successorAccountCurrentness.version,
-              contentKeyFingerprint: null,
-            };
           }
         }
         return preparePlainRequests();
       }
       if (!isAvailableE2eeAutomationAccountEncryptionV1(accountEncryption)) return null;
       const accountMaterial = accountEncryption.material.material;
+      const subjectDeclaration = selected[0]?.subjectDeclaration;
+      const projectedSubjects = projectPluginAutomationSubjectsV1({
+        serverId: subjectDeclaration?.subjectServerId ?? '', pluginId: admissionInput.eventRef.pluginId,
+        value: admissionInput.payload, projections: subjectDeclaration?.subjectProjections ?? [],
+        subjectKinds: (subjectDeclaration?.subjectKinds ?? []).map(definition => ({ pluginId: admissionInput.eventRef.pluginId, definition })),
+      });
+      const subjectContexts = [
+        ...(admissionInput.subjectContexts ?? []).filter(context => context.subject.kind !== 'plugin'),
+        ...(projectedSubjects.ok ? projectedSubjects.subjects : []),
+      ];
 
+      const serverId = subjectDeclaration?.subjectServerId;
+      const workflowSubject = snapshot.supportsWorkflowSubjectIndex && serverId && projectedSubjects.ok ? projectAdmittedEventWorkflowSubjectV1({
+        serverId, pluginId: admissionInput.eventRef.pluginId, payload: admissionInput.payload,
+        subjects: projectedSubjects.subjects,
+      }) : undefined;
       try {
-        const initialAccountCurrentness = accountEncryption.witness;
+        const accountCurrentness = accountEncryption.witness;
         const encryptedHostEvidenceBase = {
           v: 1,
           t: 'encrypted',
@@ -1293,10 +1581,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           })) {
             return { ...base, outcome: { kind: 'skipped', reason: 'outsideFreshness' } };
           }
-          if (!isValidPluginJsonSchemaValue(selectedDefinition.payloadValidator!, admissionInput.payload)) {
+          if (!isValidPluginJsonSchemaValue(selectedDefinition.payloadValidator!, admissionInput.payload) || !projectedSubjects.ok) {
             return { ...base, outcome: { kind: 'skipped', reason: 'occurrenceRejected' } };
           }
-          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
+          if (!automationSubjectMatchesV1(definition.subject, subjectContexts)
+            || !evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
             return { ...base, outcome: { kind: 'skipped', reason: 'filtered' } };
           }
 
@@ -1305,6 +1594,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             randomBytes: request.randomBytes,
             evidence: {
               ...evidence,
+              ...(subjectContexts.length ? { subjectContexts } : {}),
               sourceInstanceId: definition.sourceInstanceId,
               sourceContractVersion: definition.sourceContractVersion,
               observationReceivedAt: admissionInput.observationReceivedAt,
@@ -1317,13 +1607,13 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           return {
             ...base,
             triggerEvidenceEnvelope: triggerEvidence,
+            ...(workflowSubject === undefined ? {} : { workflowSubject }),
             outcome: { kind: 'matched' },
           };
         };
         async function* prepareEncryptedRequests(): AutomationEventAdmitPreparedRequestSequenceV1 {
           let definitionIndex = 0;
           let carriedEvidence: AutomationEventAdmitEncryptedDefinitionEvidenceV1 | null = null;
-          let accountCurrentness = initialAccountCurrentness;
           while (definitionIndex < selected.length || carriedEvidence !== null) {
             signal.throwIfAborted();
             if (!await isCurrent(signal)) return;
@@ -1367,22 +1657,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             });
             if (!parsed.success) return;
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
-            const successorAccountCurrentness = yield parsed.data;
-            // Do not let iterator advancement substitute for the server's
-            // successor witness; preserve the frozen E2EE key identity too.
-            if (definitionIndex >= selected.length && carriedEvidence === null) return;
-            if (
-              successorAccountCurrentness === undefined
-              || successorAccountCurrentness.mode !== 'e2ee'
-              || successorAccountCurrentness.contentKeyFingerprint
-                !== initialAccountCurrentness.contentKeyFingerprint
-            ) return;
-            accountCurrentness = {
-              mode: 'e2ee',
-              version: successorAccountCurrentness.version,
-              contentKeyFingerprint: initialAccountCurrentness.contentKeyFingerprint,
-            };
+            if (!await isCurrent(signal, accountCurrentness)) return;
+            yield parsed.data;
           }
         }
         return prepareEncryptedRequests();

@@ -1,9 +1,15 @@
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { executeContributedAction } from './executeContributedAction';
 
@@ -78,6 +84,30 @@ function surfacesRegistry(
 }
 
 describe('executeContributedAction invocation-authority derivation', () => {
+    it('forwards admitted requester Account custody into the target invocation seed', async () => {
+        const requesterAccount = { marker: 'requester-account' } as unknown as import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+        const requesterContext = { savedSecretOperationContext: requesterAccount };
+        const projection = Object.create(null);
+        Object.defineProperty(projection, requesterActionContext, { value: requesterContext, enumerable: false });
+        const authorization = { requesterAccountProjection: projection };
+        let captured: Record<string, unknown> | undefined;
+        const action = { pluginId: 'acme.target', definition: { id: 'commit', surfaces: { cli: true }, execution: { target: 'daemon' } } } as unknown as ResolvedActionContribution;
+        const registry = {
+            contributes: { actionsById: new Map([['acme.target/commit', action]]) },
+            targetActionInvocations: {
+                expects: () => true,
+                has: () => true,
+                invoke: async (invocation: Record<string, unknown>) => { captured = invocation; return { status: 'executed' as const, value: { committed: true } }; },
+            },
+        } as unknown as ResolvedExecutablePluginRuntimeRegistry;
+        await expect(executeContributedAction({
+            runtimeRegistry: registry, actionId: 'acme.target/commit', input: {},
+            approvalContext: { externalActionExecutionAuthorization: authorization } as never,
+            context: { surface: 'cli' },
+        })).resolves.toEqual({ matched: true, result: { ok: true, result: { committed: true } } });
+        expect(captured?.requesterAccount).toBe(requesterAccount);
+    });
+
     it('admits a mounted Plugin UI user press on a UI-declared target as UI authority', async () => {
         const registry = surfacesRegistry({ ui: true });
         await expect(executeContributedAction({
@@ -178,12 +208,33 @@ describe('executeContributedAction invocation-authority derivation', () => {
 });
 
 describe('executeContributedAction lazy activation failures', () => {
+    it('preserves the real authored activation native cause through the terminal Action failure', async () => {
+        const plugin = definePlugin({ id: 'example.activation-cause', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+            actions: { run: { title: 'Run', dangerLevel: 'safe', surfaces: ['cli'], scopes: ['global'],
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                resultSchema: { type: 'object', properties: {}, additionalProperties: false }, run: async () => ({}) } } });
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ coldStart: true,
+            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs':
+                "export function activate() { throw Object.assign(new Error('ambient native activation'), { code: 'EACCES' }); }" } }],
+            runtimeOptions: { scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() } },
+        });
+        try {
+            const attempt = await executeContributedAction({ runtimeRegistry: fixture.registry,
+                actionId: 'example.activation-cause/run', context: { surface: 'cli' }, input: {} });
+            expect(attempt).toMatchObject({ matched: true, result: { ok: false, errorCode: 'plugin_activation_failed',
+                actionHandlerInvocation: 'notStarted', data: { failureCause: { errorCode: 'EACCES' } } } });
+        } finally { await fixture.dispose(); }
+    });
+
     it('captures the exact prepared target without invoking it during contributed admission', async () => {
         const action = {
             pluginId: 'acme.target',
             definition: {
                 id: 'commit',
                 surfaces: { cli: true },
+                title: 'Commit',
+                execution: { target: 'daemon' },
+                operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
             },
         } as unknown as ResolvedActionContribution;
         const run = vi.fn(async () => ({
@@ -203,16 +254,17 @@ describe('executeContributedAction lazy activation failures', () => {
                 invoke,
             },
         } as unknown as ResolvedExecutablePluginRuntimeRegistry;
-        let captured: Readonly<{
-            run(operationProgress?: Readonly<{ update(progress: unknown): void }>): Promise<unknown>;
-        }> | undefined;
+        let captured: Parameters<HostActionOperationRuntime['observePluginExecution']>[0]['execute'] | undefined;
 
         await expect(executeContributedAction({
             runtimeRegistry: registry,
             actionId: 'acme.target/commit',
             context: {
                 surface: 'cli',
-                capturePreparedInvocation: (invocation) => { captured = invocation; },
+                observePluginExecution: async ({ execute }) => {
+                    captured = execute;
+                    return { ok: true, result: null };
+                },
             },
         })).resolves.toEqual({
             matched: true,
@@ -221,7 +273,8 @@ describe('executeContributedAction lazy activation failures', () => {
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(invoke).not.toHaveBeenCalled();
         expect(run).not.toHaveBeenCalled();
-        await expect(captured?.run()).resolves.toEqual({ ok: true, result: { committed: true } });
+        await expect(captured?.({ signal: new AbortController().signal, operationProgress: { update() {} } }))
+            .resolves.toEqual({ ok: true, result: { committed: true } });
         expect(run).toHaveBeenCalledTimes(1);
     });
 
@@ -346,81 +399,40 @@ describe('executeContributedAction lazy activation failures', () => {
         });
     });
 
-    it('emits outcome-unknown only when cancellation wins after target handler entry', async () => {
-        const action = {
-            pluginId: 'acme.target',
-            definition: {
-                id: 'commit',
-                surfaces: { cli: true },
-            },
-        } as unknown as ResolvedActionContribution;
-        const targetResults = [
-            {
-                status: 'unavailable' as const,
-                code: 'plugin_action_aborted',
-                message: 'caller cancelled after handler entry',
-            },
-            {
-                status: 'unavailable' as const,
-                code: 'plugin_action_aborted',
-                message: 'caller cancelled before handler entry',
-                actionHandlerInvocation: 'notStarted' as const,
-            },
-            {
-                status: 'failed' as const,
-                code: 'plugin_action_aborted',
-                message: 'target settled a known failure with this code',
-            },
-        ];
-        const registry = {
-            contributes: {
-                actionsById: new Map([['acme.target/commit', action]]),
-            },
-            targetActionInvocations: {
-                expects: () => true,
-                has: () => true,
-                invoke: async () => targetResults.shift(),
-            },
-        } as unknown as ResolvedExecutablePluginRuntimeRegistry;
-
-        await expect(executeContributedAction({
-            runtimeRegistry: registry,
-            actionId: 'acme.target/commit',
-            context: { surface: 'cli' },
-        })).resolves.toEqual({
-            matched: true,
-            result: {
-                ok: false,
-                errorCode: 'plugin_action_outcome_unknown',
-                error: 'caller cancelled after handler entry',
-            },
-        });
-
-        await expect(executeContributedAction({
-            runtimeRegistry: registry,
-            actionId: 'acme.target/commit',
-            context: { surface: 'cli' },
-        })).resolves.toEqual({
-            matched: true,
-            result: {
-                ok: false,
-                errorCode: 'plugin_action_aborted',
-                error: 'caller cancelled before handler entry',
-                actionHandlerInvocation: 'notStarted',
-            },
-        });
-
-        await expect(executeContributedAction({
-            runtimeRegistry: registry,
-            actionId: 'acme.target/commit',
-            context: { surface: 'cli' },
-        })).resolves.toEqual({
-            matched: true,
-            result: {
-                ok: false,
-                errorCode: 'plugin_action_aborted',
-                error: 'target settled a known failure with this code',
-            },
-        });
+    it('retains real handler settlement after cancellation and refuses cancellation before entry', async () => {
+        let entered = createDeferred<void>();
+        let settlement = createDeferred<void>();
+        const effects: string[] = [];
+        const plugin = definePlugin({ id: 'example.cancellation-settlement', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+            actions: { commit: { title: 'Commit', dangerLevel: 'safe', surfaces: ['cli'], scopes: ['global'],
+                inputSchema: { type: 'string' }, run: async input => {
+                    entered.resolve();
+                    await settlement.promise;
+                    if (input === 'fail') throw new PluginError({ code: 'plugin_action_aborted',
+                        message: 'target settled a known failure with this code', retryable: false });
+                    effects.push(String(input));
+                    return { committed: true };
+                } } } });
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
+            files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) }] });
+        const invoke = (input: string, signal: AbortSignal) => executeContributedAction({ runtimeRegistry: fixture.registry,
+            actionId: 'example.cancellation-settlement/commit', input, context: { surface: 'cli', signal } });
+        try {
+            for (const input of ['commit', 'fail']) {
+                entered = createDeferred<void>();
+                settlement = createDeferred<void>();
+                const controller = new AbortController();
+                const attempt = invoke(input, controller.signal);
+                await entered.promise;
+                controller.abort();
+                settlement.resolve();
+                expect(await attempt).toMatchObject({ matched: true, result: input === 'commit'
+                    ? { ok: true, result: { committed: true } }
+                    : { ok: false, errorCode: 'plugin_action_aborted', error: 'target settled a known failure with this code' } });
+            }
+            expect(await invoke('never-started', AbortSignal.abort())).toMatchObject({ matched: true,
+                result: { ok: false, errorCode: 'plugin_action_aborted', actionHandlerInvocation: 'notStarted' } });
+            expect(effects).toEqual(['commit']);
+        } finally { settlement.resolve(); await fixture.dispose(); }
     });
 });

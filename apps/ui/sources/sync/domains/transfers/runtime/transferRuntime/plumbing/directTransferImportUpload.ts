@@ -1,11 +1,12 @@
 import type { BulkTransferFailureResponse, BulkTransferFileReader } from './uploadBulkPayloadFromFile';
-import { uploadInChunks } from './chunkTransferClient';
+import { uploadInChunks } from '@happier-dev/transfers';
 import {
     createDirectTransferFinalizeRecovery,
     type TransferFinalizeRecoveryFailure,
 } from './directTransferFinalizeRecovery';
 import {
     abortOwnedDirectImportSession,
+    createDirectImportChunkWriter,
     DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE,
     DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
     finalizeDirectImportSession,
@@ -75,6 +76,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
     let lastFailure: BulkTransferFailureResponse | null = null;
     let didFinalizeSession = false;
     let nextChunkIndex = 0;
+    const writer = createDirectImportChunkWriter(prepared.session);
     try {
         for (const [candidateIndex, baseUrl] of prepared.session.baseUrls.entries()) {
             const hasMoreCandidates = candidateIndex + 1 < prepared.session.baseUrls.length;
@@ -90,7 +92,8 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
                         expiresAt: number;
                     }>,
                     Readonly<{ success: boolean; error?: string }>,
-                    Readonly<{ success: true; parsedResponse: TResponse }> | BulkTransferFailureResponse
+                    Readonly<{ success: true; parsedResponse: TResponse }> | BulkTransferFailureResponse,
+                    Readonly<{ index: number; payloadBase64: string; encryptedDataKeyEnvelopeBase64?: string }>
                 >({
                     totalBytes: params.fileReader.sizeBytes,
                     initialChunkIndex: nextChunkIndex,
@@ -105,6 +108,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
                         recipientPublicKeyBase64: prepared.session.recipientPublicKeyBase64,
                         expiresAt: prepared.session.expiresAt,
                     }),
+                    prepareChunk: async ({ index, bytes }) => ({ index, ...await writer.prepareChunk(index, bytes) }),
                     sendChunk: async (request) => {
                         requestingPeer = true;
                         const response = await sendDirectImportChunk({
@@ -115,6 +119,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
                             timeoutMs: params.timeoutMs ?? null,
                             signal: params.signal ?? null,
                             request: prepared.session.request,
+                            carrierKind: prepared.session.carrierKind,
                         });
                         requestingPeer = false;
                         if (response.success === true) {
@@ -123,12 +128,15 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
                         return response;
                     },
                     finalize: async () => {
+                        const start = await writer.prepareFinalize();
                         requestingPeer = true;
                         const finalizeResponse = await finalizeDirectImportSession({
                             baseUrl,
+                            ...(start ? { start } : {}),
                             timeoutMs: params.timeoutMs ?? null,
                             signal: params.signal ?? null,
                             request: prepared.session.request,
+                            carrierKind: prepared.session.carrierKind,
                         });
                         requestingPeer = false;
                         if (finalizeResponse.success !== true) {

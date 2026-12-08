@@ -22,6 +22,23 @@ vi.mock('./SelectableRow', async (importOriginal) => {
 });
 
 describe('ActionListSection', () => {
+    it('keeps a disabled action recovery explanation readable without truncating it to one menu line', async () => {
+        const { ActionListSection } = await import('./ActionListSection');
+        const reason = 'File transfer is unavailable. Reconnect this session or ask its owner to check the machine.';
+        const screen = await renderScreen(<ActionListSection actions={[
+            { id: 'attach', label: 'Attach', subtitle: reason, disabled: true },
+            { id: 'available', label: 'Other action', subtitle: 'Ordinary summary' },
+        ]} />);
+        const reasonText = screen.tree.root.findAll(node => typeof node.type === 'string' && node.props.children === reason);
+        expect(reasonText.length).toBeGreaterThan(0);
+        // React Native's zero line count means no truncation; undefined uses
+        // the shared OptionRow's ordinary two-line default.
+        expect(reasonText.every(node => node.props.numberOfLines === 0)).toBe(true);
+        // An enabled choice's description wraps too: a menu has no other place to read the rest of it.
+        expect(screen.tree.root.findAll(node => typeof node.type === 'string' && node.props.children === 'Ordinary summary')
+            .every(node => node.props.numberOfLines === 0)).toBe(true);
+    });
+
     it('labels its section through the shared popover section-header owner, in the title\'s own case', async () => {
         const { ActionListSection } = await import('./ActionListSection');
         const { SelectionListSectionHeader } = await import('@/components/ui/selectionList/SelectionListSectionHeader');
@@ -114,9 +131,8 @@ describe('ActionListSection', () => {
         }));
     });
 
-    it('draws menu rows across the full content width at the shared inset, with a fill highlight and no outline', async () => {
+    it('draws menu rows edge to edge, with a fill and no outline', async () => {
         const { ActionListSection } = await import('./ActionListSection');
-        const { MENU_ROW_METRICS } = await import('./itemDensityMetrics');
         const { flattenTestStyle } = await import('@/dev/testkit/harness/popoverHarness');
 
         const screen = await renderScreen(
@@ -132,8 +148,9 @@ describe('ActionListSection', () => {
         for (const testID of ['row-current', 'row-other']) {
             const style = rowStyle(testID);
             expect(style.alignSelf).toBe('stretch');
-            expect(style.marginHorizontal).toBe(MENU_ROW_METRICS.insetPx);
-            expect(style.borderRadius).toBe(MENU_ROW_METRICS.radiusPx);
+            // Edge to edge (owner 2026-11-08, restated 2026-11-16): the fill spans the menu's full width, no pill.
+            expect(style.marginHorizontal ?? 0).toBe(0);
+            expect(style.borderRadius ?? 0).toBe(0);
             expect(style.borderWidth).toBe(0);
         }
         // The current choice is a fill; the other row has none.

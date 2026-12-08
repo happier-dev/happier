@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 import { renderHook } from '@/dev/testkit';
 
@@ -25,7 +24,13 @@ vi.mock('@/agents/catalog/catalog', async (importOriginal) => ({
     }),
 }));
 
-import { useNewSessionAgentSelectionModelModeReconciliation } from './useNewSessionAgentSelectionModelModeReconciliation';
+import { useNewSessionAgentSelectionModelModeReconciliation as useActualNewSessionAgentSelectionModelModeReconciliation } from './useNewSessionAgentSelectionModelModeReconciliation';
+import { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
+
+function useNewSessionAgentSelectionModelModeReconciliation(params: Omit<Parameters<typeof useActualNewSessionAgentSelectionModelModeReconciliation >[0], 'engineSelectionState'>) {
+    const engineSelectionState = useNewSessionAgentPickerEngineSelectionState({ modelSelectionIsExplicit: true, ...params });
+    return useActualNewSessionAgentSelectionModelModeReconciliation({ ...params, engineSelectionState });
+}
 
 type ReconciliationParams = Parameters<typeof useNewSessionAgentSelectionModelModeReconciliation>[0];
 
@@ -59,7 +64,6 @@ describe('useNewSessionAgentSelectionModelModeReconciliation', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         };
 
         await renderHook(() => useNewSessionAgentSelectionModelModeReconciliation(params));
@@ -96,7 +100,6 @@ describe('useNewSessionAgentSelectionModelModeReconciliation', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         };
 
         await renderHook(() => useNewSessionAgentSelectionModelModeReconciliation(params));

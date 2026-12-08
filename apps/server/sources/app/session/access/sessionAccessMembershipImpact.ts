@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Tx } from "@/storage/inTx";
 import { resolveStructuralSessionAccessForSessionsInTx, type EffectiveSessionAccess } from "./sessionAccess";
 import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx, resolveAccessTransitionProjectionSessionIdsInTx } from "./sessionAccessTransitionEffects";
@@ -20,31 +20,51 @@ export interface SessionAccessMembershipImpact {
 }
 
 
-function buildAffectedSessionPredicates(
-    changes: readonly SessionAccessMembershipChange[],
-): Prisma.SessionWhereInput[] {
-    return changes.map(change => {
-        if (change.kind === "teamGroupMembership") return {
-            groupGrants: { some: { teamGroupId: { in: [...change.teamGroupIds] }, teamGroup: { teamId: change.teamId } } },
-        };
-        const teamGrant = { teamGrants: { some: { teamId: change.teamId } } };
-        // Team currentness also qualifies every containing Group membership;
-        // a role change alone cannot change an exact Group grant's eligibility.
-        return change.kind === "teamRole" ? teamGrant : { OR: [
-            teamGrant,
-            { groupGrants: { some: { teamGroup: { teamId: change.teamId } } } },
-        ] };
-    });
+/** Seek the grant indexes first; correlated OR predicates on Session scan the Home. */
+export async function readSessionAccessMembershipChangeSessionIdsInTx(
+    tx: Tx, changes: readonly SessionAccessMembershipChange[],
+): Promise<string[]> {
+    const sessionIds = new Set<string>();
+    for (const change of changes) {
+        if (change.kind !== "teamGroupMembership") {
+            const grants = await tx.sessionGrant.findMany({ where: { principalKind: 'team', teamId: change.teamId }, select: { sessionId: true } });
+            for (const grant of grants) sessionIds.add(grant.sessionId);
+        }
+        if (change.kind === "teamRole") continue;
+        const groups = await tx.teamGroup.findMany({ where: { teamId: change.teamId,
+            ...(change.kind === "teamGroupMembership" ? { id: { in: [...change.teamGroupIds] } } : {}) }, select: { id: true } });
+        if (groups.length === 0) continue;
+        for (const ids of portableQueryChunks({ values: groups.map(group => group.id), bindingsPerValue: 1 })) {
+            const grants = await tx.sessionGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { sessionId: true } });
+            for (const grant of grants) sessionIds.add(grant.sessionId);
+        }
+    }
+    return [...sessionIds];
+}
+
+/** Grant-index candidates for an Account's existing Team and Group relationships. */
+export async function readCollectiveSessionGrantIdsForAccountInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const memberships = await tx.teamMembership.findMany({ where: { accountId }, select: { id: true, teamId: true } });
+    const changes: SessionAccessMembershipChange[] = memberships.map(member => ({ kind: "teamRole", teamId: member.teamId }));
+    const groupsByTeam = new Map<string, string[]>();
+    for (const ids of portableQueryChunks({ values: memberships.map(member => member.id), bindingsPerValue: 1 })) {
+        const groups = await tx.teamGroupMembership.findMany({ where: { teamMembershipId: { in: [...ids] } },
+            select: { teamId: true, teamGroupId: true } });
+        for (const { teamId, teamGroupId } of groups) {
+            const groupIds = groupsByTeam.get(teamId) ?? [];
+            groupIds.push(teamGroupId);
+            groupsByTeam.set(teamId, groupIds);
+        }
+    }
+    for (const [teamId, teamGroupIds] of groupsByTeam) changes.push({ kind: "teamGroupMembership", teamId, teamGroupIds });
+    return await readSessionAccessMembershipChangeSessionIdsInTx(tx, changes);
 }
 
 async function readAffectedSessionIdsInTx(tx: Tx, input: Readonly<{
     accountIds: readonly string[];
     changes: readonly SessionAccessMembershipChange[];
 }>): Promise<string[]> {
-    const predicates = buildAffectedSessionPredicates(input.changes);
-    return predicates.length === 0 || input.accountIds.length === 0
-        ? []
-        : (await tx.session.findMany({ where: { OR: predicates }, select: { id: true } })).map(row => row.id);
+    return input.accountIds.length === 0 ? [] : readSessionAccessMembershipChangeSessionIdsInTx(tx, input.changes);
 }
 
 /** Pure admission census before a Team writer takes actor or Team resource locks. */

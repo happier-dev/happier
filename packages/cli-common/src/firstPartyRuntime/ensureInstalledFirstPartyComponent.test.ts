@@ -47,12 +47,14 @@ describe('ensureInstalledFirstPartyComponent', () => {
         validatePayload: (root) => {
           validationRoots.push(root);
           accessSync(join(root, entry));
+          return 'verified exact runtime';
         },
       });
       const expectedVersionRoot = resolveFirstPartyVersionInstallPath({
         componentId, versionId: '1.0.0', channel: 'stable', processEnv,
       });
       expect(validationRoots).toEqual([expectedVersionRoot]);
+      expect(result.validatedPayload).toEqual({ root: expectedVersionRoot, result: 'verified exact runtime' });
       expect(result.resolvedCurrentPath).toBe(resolveFirstPartyVersionInstallPath({
         componentId, versionId: '2.0.0', channel: 'stable', processEnv,
       }));
@@ -86,6 +88,11 @@ describe('ensureInstalledFirstPartyComponent', () => {
     ));
     const validatePayload = vi.fn((payloadRoot: string) => {
       if (!payloadRoot.endsWith('/0.18.1')) throw new Error('missing desired version');
+      return { payloadRoot, verifiedBy: 'first caller' };
+    });
+    const validateSecondPayload = vi.fn(async (payloadRoot: string) => {
+      if (!payloadRoot.endsWith('/0.18.1')) throw new Error('missing desired version');
+      return { payloadRoot, verifiedBy: 'second caller' };
     });
     const params = {
       componentId: 'mutagen-engine' as const,
@@ -97,11 +104,16 @@ describe('ensureInstalledFirstPartyComponent', () => {
 
     const [first, second] = await Promise.all([
       ensureInstalledFirstPartyComponent(params, deps),
-      ensureInstalledFirstPartyComponent(params, deps),
+      ensureInstalledFirstPartyComponent({ ...params, validatePayload: validateSecondPayload }, deps),
     ]);
 
-    expect(first.resolvedCurrentPath).toBe('/managed/mutagen-engine/versions/0.18.1');
-    expect(second.resolvedCurrentPath).toBe('/managed/mutagen-engine/versions/0.18.1');
+    const winner = '/managed/mutagen-engine/versions/0.18.1';
+    expect(first.resolvedCurrentPath).toBe(winner);
+    expect(second.resolvedCurrentPath).toBe(winner);
+    expect(first.validatedPayload).toEqual({ root: winner, result: { payloadRoot: winner, verifiedBy: 'first caller' } });
+    expect(second.validatedPayload).toEqual({ root: winner, result: { payloadRoot: winner, verifiedBy: 'second caller' } });
+    expect(validatePayload.mock.calls).toEqual([['/managed/mutagen-engine/current'], ['/prepared/0.18.1'], [winner]]);
+    expect(validateSecondPayload.mock.calls).toEqual([['/managed/mutagen-engine/current'], [winner]]);
     expect(preparePayload).toHaveBeenCalledTimes(1);
     expect(installPayload).toHaveBeenCalledTimes(1);
     expect(cleanup).toHaveBeenCalledTimes(1);

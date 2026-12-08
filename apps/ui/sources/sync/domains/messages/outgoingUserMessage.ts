@@ -14,9 +14,10 @@ import type { TranscriptAccountActor } from "@happier-dev/session-core/messages"
 import { nowServerMs } from '@/sync/runtime/time';
 import type { RawRecord } from "@happier-dev/session-core/raw";
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
-import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, stripSessionInputProtectedMeta } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { projectSessionMessageModelSelectionToLegacyModelV1, withSessionMessageModelSelectionV1, type ProviderBoundModelRef, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import { resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, stripSessionInputProtectedMeta } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionMessageModelSelectionToLegacyModelV1, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
@@ -47,7 +48,7 @@ export function buildLocalOutboundAccountActor(scope: ServerAccountScope): Trans
 export function resolveOutgoingUserMessageModel(params: Readonly<{
     agentId: string | null;
     modelMode?: ModelMode | null;
-    structuredModelSelection?: SessionModelSelectionV1 | null;
+    structuredModelSelection?: SessionModelSelection | null;
 }>): MessageMeta['model'] | undefined {
     if (!params.agentId || !isBundledAgentId(params.agentId)) return undefined;
     const model = getAgentModelConfig(params.agentId);
@@ -69,7 +70,7 @@ function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: str
     const agentTargetKey = defaultTarget ? resolveBackendTargetKeyV2(defaultTarget)
         : agentId ? buildAgentUniverseBackendTargetKey(agentId) : null;
     const modelOverride = session && agentTargetKey ? getModelOverrideForSpawn(session, agentTargetKey) : null;
-    return { agentTargetKey, selection: modelOverride?.modelSelection ?? null };
+    return { agentId, agentTargetKey, selection: modelOverride?.modelSelection ?? null };
 }
 
 /**
@@ -79,21 +80,17 @@ function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: str
  * (`resolveEffectiveApiTokenModelRefV1`); with no list the Session's choice, Automatic included, stands.
  */
 function constrainOutgoingModelSelection(
-    selection: SessionModelSelectionV1 | null,
+    selection: SessionModelSelection | null,
     allowedModels: readonly ProviderBoundModelRef[] | null | undefined,
     agentTargetKey: string | null,
-): SessionModelSelectionV1 | null {
+): SessionModelSelection | null {
     if (!allowedModels) return selection;
-    const effective = resolveEffectiveApiTokenModelRefV1({ models: [...allowedModels] }, selection?.ref ?? 'automatic', agentTargetKey ?? undefined);
+    const models = [...allowedModels];
+    if (selection && selection.ref.agentTargetKey === agentTargetKey
+        && isModelRefGrantedV1({ models, permissionModes: null }, selection.ref)) return selection;
+    const effective = resolveEffectiveApiTokenModelRefV1({ models }, 'automatic', agentTargetKey ?? undefined);
     if (effective === null || effective === 'automatic') return selection;
-    if (selection && sameModelRef(selection.ref, effective)) return selection;
     return { v: 1, updatedAt: nowServerMs(), ref: effective };
-}
-
-function sameModelRef(left: ProviderBoundModelRef, right: ProviderBoundModelRef): boolean {
-    return left.agentTargetKey === right.agentTargetKey
-        && left.providerConnectionId === right.providerConnectionId
-        && left.modelId === right.modelId;
 }
 
 function stripOutgoingUserMessageProtectedMeta(
@@ -128,6 +125,11 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     /** Per-input permission grant; absent/null retains the unrestricted sender's policy. */
     allowedPermissionModes?: readonly PermissionMode[] | null;
 }>): RawRecord {
+    if (typeof params.hostAdmissionOrigin === 'object') {
+        return buildProtectedSessionInputTextRecordV1({ text: params.text,
+            admission: params.hostAdmissionOrigin.admission,
+            meta: stripOutgoingUserMessageProtectedMeta(params.metaOverrides) });
+    }
     const modelContext = resolveOutgoingModelContext(params.session, params.agentId);
     const structuredModelSelection = constrainOutgoingModelSelection(
         modelContext.selection,
@@ -139,12 +141,12 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
         sentFrom: params.sentFrom ?? resolveSentFrom(),
         permissionMode: params.permissionMode || 'default',
         model: resolveOutgoingUserMessageModel({
-            agentId: params.agentId,
+            agentId: modelContext.agentId,
             modelMode: params.modelMode,
             structuredModelSelection,
         }),
         displayText: params.displayText,
-        agentId: params.agentId,
+        agentId: modelContext.agentId,
         settings: params.settings,
         session: params.session,
         metaOverrides: callerMeta as Partial<MessageMeta>,
@@ -183,6 +185,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
     updatedAt?: number;
     pendingOutboxScope?: ServerAccountScope;
     pendingOutboxOperation?: 'enqueue' | 'cancel';
+    pendingLaunch?: PendingMessage['pendingLaunch'];
 }>): PendingMessage {
     const createdAt = typeof params.createdAt === 'number' && Number.isFinite(params.createdAt)
         ? params.createdAt
@@ -205,18 +208,8 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
         text: params.text,
         displayText: params.displayText,
         rawRecord: params.rawRecord,
+        ...(params.pendingLaunch ? { pendingLaunch: params.pendingLaunch } : {}),
     };
-}
-
-export function readLatestLocalOutboundPendingUserMessageAt(messages: ReadonlyArray<PendingMessage>): number | null {
-    let latest: number | null = null;
-    for (const message of messages) {
-        if (message.source !== 'local_outbound') continue;
-        const createdAt = message.createdAt;
-        if (typeof createdAt !== 'number' || !Number.isFinite(createdAt) || createdAt <= 0) continue;
-        latest = latest === null ? createdAt : Math.max(latest, createdAt);
-    }
-    return latest;
 }
 
 export function projectLocalOutboundUserMessage(params: Readonly<{
@@ -228,6 +221,7 @@ export function projectLocalOutboundUserMessage(params: Readonly<{
     deliveryStatus?: LocalOutboundDeliveryStatus;
     createdAt?: number;
     updatedAt?: number;
+    pendingLaunch?: PendingMessage['pendingLaunch'];
 }>): void {
     storage.getState().upsertPendingMessage(params.sessionId, buildLocalOutboundPendingUserMessage(params));
 }

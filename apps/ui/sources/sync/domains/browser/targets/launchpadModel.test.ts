@@ -1,4 +1,5 @@
-import type { BrowserViewTargetV1, LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol';
+import type { BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type { LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { describe, expect, it } from 'vitest';
 
 const previewTarget = {
@@ -16,14 +17,15 @@ const launcherSnapshot = {
     updatedAt: 1_000,
     targets: [{
         id: 'preview:preview_vite',
-        source: 'registered_preview',
+        source: 'inventory_entry',
+        sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry_vite' },
         machineId: 'machine_1',
         sessionId: 'session_1',
         title: 'Vite app',
         subtitle: 'localhost:5173',
         confidence: 'high',
         state: 'available',
-        actions: ['open_preview'],
+        actions: ['register_preview'],
         browserTarget: previewTarget,
     }, {
         id: 'inventory:old',
@@ -57,5 +59,17 @@ describe('buildBrowserLaunchpadModel', () => {
         expect(running[0]?.serviceRow?.primaryAction?.kind).toBe('open');
         // A stale service is not a preview anyone can open here: no dead row for it either.
         expect(model.rows.some((row) => row.title === 'Old service')).toBe(false);
+    });
+
+    /** Before the first Services read lands there is no inventory: the launchpad loads, it never says nothing is running. */
+    it('reports the first Services read as loading, then as a failure, but not later refreshes over known rows', async () => {
+        const { buildBrowserLaunchpadModel } = await import('./launchpadModel');
+
+        expect(buildBrowserLaunchpadModel({ launcherSnapshot: null, launcherRefresh: { status: 'refreshing', error: null } }).refreshStatus)
+            .toBe('refreshing');
+        const failed = buildBrowserLaunchpadModel({ launcherSnapshot: null, launcherRefresh: { status: 'error', error: 'request_failed' } });
+        expect([failed.refreshStatus, failed.refreshError]).toEqual(['error', 'request_failed']);
+        expect(buildBrowserLaunchpadModel({ launcherSnapshot, launcherRefresh: { status: 'refreshing', error: null }, nowMs: 2_000 }).refreshStatus)
+            .toBe('idle');
     });
 });

@@ -11,6 +11,12 @@ export const CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION = {
   cancel: 'connectedServices.authentication.cancel',
   read: 'connectedServices.authentication.read',
 } as const;
+export const CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1 = 'connectedServices.subscription.price.set' as const;
+export const CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 = 'connectedServices.accounts.list' as const;
+
+export const CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 = 'connectedServices.quota.get' as const;
+export const CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 = 'connectedServices.catalog.list' as const;
+
 /** Closed configuration vocabulary, independent of payload and Account encryption schemas. */
 export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   ...Object.values(CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION),
@@ -18,14 +24,17 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   'connectedServices.configuration.get',
   'connectedServices.configuration.replace',
   'connectedServices.billing.open',
-  'connectedServices.subscription.price.set',
-  'connectedServices.accounts.list',
-  'connectedServices.catalog.list',
+  CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1,
+  CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1,
+  'connectedServices.accounts.credentials.save',
+  CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1,
+  'connectedServices.accounts.testConnection',
   'connectedServices.accounts.rename',
   'connectedServices.accounts.revoke',
   'connectedServices.accounts.default.set',
   'connectedServices.accounts.purposeDefault.set',
   'connectedServices.purposes.default.set',
+  'connectedServices.pools.get',
   'connectedServices.pools.create',
   'connectedServices.pools.patch',
   'connectedServices.pools.delete',
@@ -37,13 +46,11 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   'connectedServices.pools.default.set',
   'connectedServices.quota.reset',
   'connectedServices.quota.refresh',
-  'connectedServices.quota.get',
+  CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1,
   'connectedServices.pools.selection.get',
   'connectedServices.identityPrivacy.set',
   'connectedServices.acknowledgements.set',
   'connectedServices.labels.set',
   'connectedServices.labels.reset',
   'connectedServices.acknowledgements.reset',
-  'connectedServices.disclosure.set',
-  'connectedServices.disclosure.reset',
 ] as const;

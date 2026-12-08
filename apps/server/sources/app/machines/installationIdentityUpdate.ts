@@ -1,0 +1,174 @@
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { getActivePrismaRuntime } from "@/storage/db";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { eventRouter } from "@/app/events/eventRouter";
+import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
+import { invalidateManagedMachinesInTx, readManagedAdmissionState } from "./managed/managedRows";
+import { invalidatePresetInTx, readStoredPresetPublicationAudienceInTx } from "./managed/machinePresetService";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+
+/** Normalize persistence only; callers must verify the complete signed proof first. */
+export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
+    dataEncryptionKey: string | Uint8Array | null | undefined;
+    contentPublicKeyFingerprint: string | null;
+}>): string | null {
+    return isPlainMachineDataKeyMarker(params.dataEncryptionKey) ? null : params.contentPublicKeyFingerprint;
+}
+
+type InstallationIdentityWrites = Extract<InstallationIdentityUpdateResolution, { ok: true }>["data"];
+
+export function changesMachineInstallationKey(data: InstallationIdentityWrites): boolean {
+    return data.installationId !== undefined || data.installationPublicKey !== undefined;
+}
+
+type ExistingMachineInstallationIdentity = Readonly<{
+    dataEncryptionKey: Uint8Array | null;
+    installationId?: string | null;
+    installationPublicKey?: Uint8Array | null;
+    installationXWingPublicKey?: Uint8Array | null;
+    installationBinding?: unknown;
+    contentPublicKeyFingerprint?: string | null;
+}>;
+
+export type InstallationIdentityUpdateResolution =
+    | Readonly<{
+        ok: true;
+        data: {
+            installationId?: string;
+            installationPublicKey?: Uint8Array<ArrayBuffer>;
+            installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
+            installationBinding?: MachineInstallationBindingV1 | null;
+            contentPublicKeyFingerprint?: string | null;
+        };
+    }>
+    | Readonly<{ ok: false; reason: string }>;
+
+export function resolveInstallationIdentityUpdate(
+    machine: ExistingMachineInstallationIdentity,
+    identity: VerifiedMachineInstallationIdentity | null,
+): InstallationIdentityUpdateResolution {
+    if (!identity) {
+        return { ok: true, data: {} };
+    }
+
+    const currentFingerprint = resolveMachineContentPublicKeyFingerprintForStorage({
+        dataEncryptionKey: machine.dataEncryptionKey,
+        contentPublicKeyFingerprint: machine.contentPublicKeyFingerprint ?? null,
+    });
+    const incomingFingerprint = resolveMachineContentPublicKeyFingerprintForStorage({
+        dataEncryptionKey: machine.dataEncryptionKey,
+        contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint,
+    });
+    if (
+        currentFingerprint
+        && incomingFingerprint
+        && currentFingerprint !== incomingFingerprint
+    ) {
+        return { ok: false, reason: "content_public_key_fingerprint_mismatch" };
+    }
+
+    const changesInstallationId = machine.installationId !== identity.installationId;
+    const changesSigningKey = !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
+    const replacingInstallation = changesInstallationId || changesSigningKey;
+    if (!replacingInstallation && machine.installationXWingPublicKey && identity.installationXWingPublicKey
+        && !machineInstallationPublicKeysEqual(machine.installationXWingPublicKey, identity.installationXWingPublicKey)) {
+        return { ok: false, reason: "installation_xwing_recipient_conflict" };
+    }
+    const writesRecipient = replacingInstallation || (!machine.installationXWingPublicKey && !!identity.installationXWingPublicKey);
+    // The signed binding names exactly these keys: a new signature replaces it,
+    // and a replaced installation without one leaves no binding to accept.
+    const storedBinding = machine.installationBinding ?? null;
+    const nextBinding = identity.installationBinding ?? (replacingInstallation ? null : storedBinding);
+    const writesBinding = nextBinding === null
+        ? storedBinding !== null
+        : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);
+
+    return {
+        ok: true,
+        data: {
+            ...(changesInstallationId ? { installationId: identity.installationId } : {}),
+            ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
+            ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
+            ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationBindingV1 | null } : {}),
+            ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
+                ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
+                : {}),
+        },
+    };
+}
+
+function installationReplacementFilter(accountId: string, machineId: string, installationId: string) {
+    return { custodianAccountId: accountId, controllerMachineId: machineId,
+        controllerInstallationId: { not: installationId } };
+}
+
+function readReplacedPresetOwnersInTx(tx: Tx, where: ReturnType<typeof installationReplacementFilter>) {
+    return tx.managedMachinePreset.findMany({ where,
+        select: { teamId: true, custodianAccountId: true }, distinct: ['teamId', 'custodianAccountId'] });
+}
+
+/** All possible resource and guest recipients join the existing registration cohort before its first lock. */
+export async function readInstallationReplacementPublicationAccountIdsInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; installationId: string;
+}>): Promise<string[]> {
+    const machine = await tx.machine.findUnique({ where: { accountId_id: { accountId: input.accountId, id: input.machineId } },
+        select: { installationId: true } });
+    if (!machine || machine.installationId === input.installationId) return [];
+    const where = installationReplacementFilter(input.accountId, input.machineId, input.installationId);
+    const rows = await tx.managedMachine.findMany({ where, select: { enrolledMachineId: true, admittedInput: true } });
+    const accounts = new Set<string>();
+    if (rows.length) {
+        const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [input.machineId,
+            ...rows.flatMap(row => row.enrolledMachineId ? [row.enrolledMachineId] : [])]);
+        for (const ids of audiences.values()) for (const id of ids) accounts.add(id);
+        for (const row of rows) {
+            const creator = readManagedAdmissionState(row.admittedInput).enrollmentAccountId;
+            if (creator) accounts.add(creator);
+        }
+    }
+    for (const owner of await readReplacedPresetOwnersInTx(tx, where)) {
+        for (const id of await readStoredPresetPublicationAudienceInTx(tx, owner)) accounts.add(id);
+    }
+    return [...accounts];
+}
+
+/** Registration has admitted the Account and signature; keep managed controllers on that Machine. */
+export async function updateMachineInstallationIdentityInTx(
+    tx: Tx,
+    machine: ExistingMachineInstallationIdentity & Readonly<{ id: string; accountId: string }>,
+    data: InstallationIdentityWrites,
+) {
+    const changesKey = changesMachineInstallationKey(data);
+    const { installationBinding, ...keys } = data;
+    const updated = await tx.machine.update({
+        where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
+        data: {
+            ...keys,
+            ...(installationBinding === undefined ? {} : { installationBinding: installationBinding ?? getActivePrismaRuntime().DbNull }),
+            ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
+        },
+    }).then(decodeMachineStoredContent);
+    if (data.installationId && data.installationId !== machine.installationId) {
+        const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);
+        const managed = await tx.managedMachine.findMany({ where });
+        for (const ids of portableQueryChunks({ values: managed.map(row => row.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.managedMachine.updateMany({ where: { id: { in: [...ids] } }, data: { controllerInstallationId: data.installationId } });
+        }
+        await invalidateManagedMachinesInTx(tx, managed);
+        const owners = await readReplacedPresetOwnersInTx(tx, where);
+        if (owners.length) {
+            await tx.managedMachinePreset.updateMany({ where, data: { controllerInstallationId: data.installationId } });
+            for (const owner of owners) await invalidatePresetInTx(tx, owner);
+        }
+    }
+    if (changesKey) {
+        afterTx(tx, () => eventRouter.disconnectMachineAndSessionSockets({
+            accountId: machine.accountId, machineId: machine.id, sessionBindings: [],
+        }));
+    }
+    return updated;
+}

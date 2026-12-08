@@ -5,11 +5,11 @@ import { createDiscussionClient } from '@/sync/api/discussions/discussionActions
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepositoryAttentionSnapshot } from '@/sync/ops/discussions/discussionRepository';
 import type { InboxDiscussionSource, InboxItem } from '@/components/inbox/inboxItems';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 
 const emptySnapshot = () => null;
 const emptySubscribe = () => () => {};
@@ -30,11 +30,9 @@ export function useInboxDiscussionAttention(serverId: string | null) {
         repository?.subscribe ?? emptySubscribe, getAttention, emptySnapshot);
     React.useEffect(() => {
         if (!repository || !binding?.isCurrent()) return;
-        const controller = new AbortController();
-        const retirement = binding.onRetire(() => controller.abort());
-        const unmount = repository.mount({ attention: true });
-        fireAndForget(repository.refreshAttention(controller.signal), { tag: 'Inbox.discussions.refresh' });
-        return () => { controller.abort(); retirement.dispose(); unmount(); };
+        const release = repository.acquireAttention();
+        const retirement = binding.onRetire(release);
+        return () => { retirement.dispose(); release(); };
     }, [binding, repository]);
     const source = React.useMemo<InboxDiscussionSource | null>(() => binding?.isCurrent() && attention
         ? { scope: binding.scope, entries: attention.discussions } : null, [binding, attention?.discussions]);
@@ -54,8 +52,13 @@ export function useInboxDiscussionSource(serverId: string | null) {
     const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, readableSessionDisplayTitle);
     const sessionDisplayNames = React.useMemo(() => new Map(sessionAddresses.map((address, index) =>
         [address.sessionId, sessionTitles[index] ?? null] as const)), [sessionAddresses, sessionTitles]);
+    const docIds = React.useMemo(() => [...new Set((attention?.discussions ?? []).flatMap(({ discussion }) =>
+        discussion.anchor?.kind === 'doc' ? [discussion.anchor.doc.ref.artifactId] : []))], [attention?.discussions]);
+    const docTitles = useArtifactTitleProjections(binding?.scope ?? null, docIds);
+    const docDisplayNames = React.useMemo(() => new Map(docIds.map((id, index) =>
+        [id, docTitles[index] ?? null] as const)), [docIds, docTitles]);
     const source = React.useMemo<InboxDiscussionSource | null>(() => attentionSource
-        ? { ...attentionSource, sessionDisplayNames } : null, [attentionSource, sessionDisplayNames]);
+        ? { ...attentionSource, sessionDisplayNames, docDisplayNames } : null, [attentionSource, sessionDisplayNames, docDisplayNames]);
     const coverage = !available || !binding || !attention ? 'unavailable' : attention.status !== 'ready' || attention.incomplete || attention.nextCursor !== null
         ? 'partial' : 'complete';
     const markOpened = React.useCallback(async (item: InboxItem) => {

@@ -12,8 +12,8 @@ import {
 
 const connectTerminalSpy = vi.fn();
 const promptSpy = vi.fn(async (_title?: string): Promise<string | null> => null);
-const requestReviewMockState = vi.hoisted(() => ({
-    canRequestReview: vi.fn(async () => false),
+const storeReview = vi.hoisted(() => ({
+    isAvailableAsync: vi.fn(async () => false),
     requestReview: vi.fn(async () => {}),
 }));
 const interactionManagerMockState = vi.hoisted(() => ({
@@ -32,7 +32,6 @@ installSettingsViewCommonModuleMocks({
             Dimensions: {
                 get: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }),
             },
-            useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }),
             Platform: {
                 OS: 'ios',
                 select: (options: any) => (options && 'default' in options ? options.default : undefined),
@@ -86,6 +85,15 @@ vi.mock('expo-constants', () => ({
     default: { expoConfig: { version: '0.0.0-test' } },
 }));
 
+vi.mock('expo-application', () => ({
+    nativeApplicationVersion: '0.3.4', nativeBuildVersion: '42', applicationId: 'dev.happier.app',
+}));
+
+vi.mock('expo-updates', async () => ({
+    ...(await import('@/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock(),
+    runtimeVersion: '0.9.8-native',
+}));
+
 vi.mock('@/constants/Typography', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/constants/Typography')>();
     return {
@@ -117,6 +125,7 @@ vi.mock('@/sync/sync', () => ({
 vi.mock('@/track', () => ({
     trackPaywallButtonClicked: vi.fn(),
     trackWhatsNewClicked: vi.fn(),
+    trackReviewStoreShown: vi.fn(),
 }));
 
 vi.mock('@/hooks/ui/useMultiClick', () => ({
@@ -140,18 +149,11 @@ vi.mock('@/components/sessions/new/components/MachineCliGlyphs', () => ({
     MachineCliGlyphs: 'MachineCliGlyphs',
 }));
 
-vi.mock('@/components/settings/supportUsBehavior', () => ({
-    resolveSupportUsAction: () => 'github',
-}));
-
 vi.mock('@/utils/system/bugReportActionTrail', () => ({
     recordBugReportUserAction: vi.fn(),
 }));
 
-vi.mock('@/utils/system/requestReview', () => ({
-    canRequestReview: requestReviewMockState.canRequestReview,
-    requestReview: requestReviewMockState.requestReview,
-}));
+vi.mock('expo-store-review', () => storeReview);
 
 vi.mock('@/hooks/server/useAutomationsSupport', () => ({
     useAutomationsSupport: () => ({ enabled: false }),
@@ -210,6 +212,13 @@ beforeEach(() => {
 });
 
 describe('SettingsView (native connect terminal)', () => {
+    it('shows the installed native app version rather than the JavaScript config version', async () => {
+        const { SettingsView } = await import('./SettingsView');
+        const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>);
+        for (let stage = 0; stage < 5; stage++) await flushDeferredSettingsDelay(25);
+        expect(screen.getTextContent()).toContain('0.3.4');
+    });
+
     it('shows terminal connect actions on native platforms', async () => {
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -281,42 +290,62 @@ describe('SettingsView (native connect terminal)', () => {
         }
     });
 
-    it('defers below-fold settings sections until after interactions settle', async () => {
+    it('skips the Store Review inquiry if Settings closes before About mounts', async () => {
+        let releaseInteractions: (() => void) | null = null;
+        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
+            releaseInteractions = fn;
+            return { cancel: () => {} };
+        });
+        storeReview.isAvailableAsync.mockClear();
+        const { SettingsView } = await import('./SettingsView');
+        const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
+
+        await act(async () => {
+            screen.tree.unmount();
+            releaseInteractions?.();
+        });
+
+        expect(storeReview.isAvailableAsync).not.toHaveBeenCalled();
+    });
+
+    it('defers every below-fold settings section to one step after interactions settle', async () => {
+        let releaseInteractions: (() => void) | null = null;
+        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
+            releaseInteractions = fn;
+            return { cancel: () => {} };
+        });
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
+        storeReview.isAvailableAsync.mockClear();
+        storeReview.isAvailableAsync.mockResolvedValueOnce(true);
         vi.useFakeTimers();
         try {
             const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
 
-            expect(screen.findByTestId('settings-overview-account')).toBeTruthy();
+            expect(screen.findByTestId('settings-overview-identity')).toBeTruthy();
             expect(screen.findByTestId('settings-overview-theme')).toBeTruthy();
             expect(Boolean(findItemByTitle(screen.tree, 'settingsAgents.title'))).toBe(false);
             expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
+            expect(findItemByTitle(screen.tree, 'settings.github')).toBeUndefined();
+            const availabilityCallsBeforeAbout = storeReview.isAvailableAsync.mock.calls.length;
 
+            // One deferred step, no timer cascade: releasing interactions with zero elapsed time reveals every section.
+            await act(async () => {
+                releaseInteractions?.();
+            });
             await flushDeferredSettingsDelay();
 
             expect(findItemByTitle(screen.tree, 'settingsAgents.title')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.servers'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(screen.findByTestId('settings-plugin-marketplace-item')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.servers'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(findItemByTitle(screen.tree, 'settings.sessions')).toBeTruthy();
             expect(findItemByTitle(screen.tree, 'settings.servers')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(findItemByTitle(screen.tree, 'settings.github')).toBeTruthy();
+            expect(findItemByTitle(screen.tree, 'settings.rateUs')).toBeTruthy();
+            expect({
+                beforeAbout: availabilityCallsBeforeAbout,
+                withAbout: storeReview.isAvailableAsync.mock.calls.length,
+            }).toEqual({ beforeAbout: 0, withAbout: 1 });
         } finally {
             vi.useRealTimers();
         }

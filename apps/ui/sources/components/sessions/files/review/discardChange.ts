@@ -1,13 +1,18 @@
 import type { ScmComparisonDiscardEntry, ScmChangeDiscardResultEntry } from '@happier-dev/protocol/scm';
-import { applyInverseEdits } from '@happier-dev/protocol/diff/hunks';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { decodeBase64 } from '@/encryption/base64';
 import { machineScmChangeDiscard, type MachineScmCallOptions } from '@/sync/ops/scm/machineScm';
 import { workspaceWriteFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
-import type { WorkspaceFileSystemTarget } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
-import { downloadBulkPayloadViaDirectExportToDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { machineWorkspaceFileReplaceApply } from '@/sync/ops/machineWorkspaceFileReplace';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import {
+  createBufferedTransferDestination,
+  downloadDaemonWorkspaceFileToDestination,
+} from '@/sync/domains/transfers/runtime/transferRuntime';
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice, subscribePresentationNotices,
   type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sendFileReviewNote } from './sendFileReviewNote';
+import { t } from '@/text';
 
 type FailureReason = 'moved_on' | 'update_required' | 'unsupported' | 'unavailable' | 'unknown';
 export type DiscardChangeMessages = Readonly<Record<FailureReason | 'discarded' | 'restored' | 'kept_edited' | 'undone' | 'undo_conflict' | 'undo' | 'note_failed' | 'undo_unavailable', string>>;
@@ -16,11 +21,9 @@ export type DiscardChangeResult =
   | Readonly<{ ok: true; entry: ScmChangeDiscardResultEntry; fileReplaced: boolean; undo?: () => Promise<DiscardUndoResult>; undoUnavailable?: true; retire: () => void; refreshFailed: boolean; noteDelivery?: 'queued' | 'failed' }>
   | Readonly<{ ok: false; reason: FailureReason }>;
 export type DiscardChangeParams = Readonly<{
-  target: WorkspaceFileSystemTarget;
+  target: Parameters<typeof workspaceFileSystemTargetFromScope>[0];
   entry: Omit<ScmComparisonDiscardEntry, 'includeUndo'>;
   messages: DiscardChangeMessages;
-  /** Current File-page text, loaded only when an inverse is invoked. */
-  readCurrentText: () => Promise<string>;
   refresh: () => Promise<void>;
   options?: MachineScmCallOptions;
   sessionTarget?: Readonly<{ sessionId: string; serverId?: string | null }>;
@@ -28,28 +31,24 @@ export type DiscardChangeParams = Readonly<{
 
 async function readPreviousBytes(params: DiscardChangeParams, previous: NonNullable<ScmChangeDiscardResultEntry['previous']>): Promise<Uint8Array> {
   if ('inlineBase64' in previous) return decodeBase64(previous.inlineBase64);
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  const result = await downloadBulkPayloadViaDirectExportToDestination({ machineId: params.target.machineId,
-    serverId: params.target.serverId, preparedExport: previous.export, releasePreparedExport: true,
-    request: { t: 'workspace_file_download_v1', workingDirectory: params.target.rootPath, path: params.entry.path, asZip: false },
-    destination: { writeBytes: async bytes => { parts.push(bytes.slice()); length += bytes.length; }, close: async () => {} } });
+  const { machineId, serverId, rootPath } = params.target;
+  const { path } = params.entry;
+  const buffered = createBufferedTransferDestination(previous.export.sizeBytes);
+  const target = { machineId, serverId, preparedExport: previous.export, destination: buffered.destination };
+  const result = await downloadDaemonWorkspaceFileToDestination({ ...target, rootPath, request: { path, asZip: false } });
   if (!result.ok) throw new Error(result.error);
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-  return bytes;
+  return buffered.toBytes();
 }
 
 function failureReason(errorCode?: string): FailureReason {
   if (errorCode === 'CHANGE_MOVED_ON' || errorCode === 'FILE_CHANGED') return 'moved_on';
   if (errorCode === 'INVALID_REQUEST') return 'update_required';
-  if (errorCode === 'DISCARD_UNSUPPORTED') return 'unsupported';
+  if (errorCode === 'DISCARD_UNSUPPORTED' || errorCode === SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED) return 'unsupported';
   if (errorCode === 'COMPARISON_UNAVAILABLE') return 'unavailable';
   return 'unknown';
 }
 
-/** One present-user facade over scm.change.discard; Undo uses the same guarded byte writer as Save. */
+/** One present-user facade over scm.change.discard; selected-hunk Undo uses the restore Action. */
 export async function discardChange(params: DiscardChangeParams): Promise<DiscardChangeResult> {
   const key = `file-review:${params.target.serverId ?? ''}:${params.target.machineId}:${params.target.rootPath}:${params.entry.path}`;
   let previousBytes: Uint8Array | undefined;
@@ -70,6 +69,7 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
   try {
     response = await machineScmChangeDiscard(params.target.machineId, { cwd: params.target.rootPath,
       entries: [{ ...params.entry, includeUndo: true }] }, { ...params.options, serverId: params.target.serverId,
+      workspace: params.target.workspace,
       ...(params.sessionTarget ? { authorization: { kind: 'session.write', sessionId: params.sessionTarget.sessionId } } : {}) });
   } catch {
     notice(params.messages.unknown, 'error');
@@ -104,26 +104,36 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
       if (retired) return { success: false };
       const retainedPrevious = previousBytes;
       retire();
-      let bytes: Uint8Array;
       try {
         if (entry.inverseEdits) {
-          const result = applyInverseEdits(await params.readCurrentText(), entry.inverseEdits);
-          if (!result.ok) { notice(params.messages.undo_conflict, 'error'); await refresh(); return { success: false }; }
-          bytes = new TextEncoder().encode(result.text);
+          if (entry.hashAfter === null) { notice(params.messages.undo_unavailable, 'error'); return { success: false }; }
+          const result = await machineWorkspaceFileReplaceApply(params.target.machineId, {
+            rootPath: params.target.rootPath,
+            operation: { kind: 'restore', files: [{ path: params.entry.path, expectedHash: entry.hashAfter, edits: entry.inverseEdits }] },
+          }, { serverId: params.target.serverId, onApprovalPending: approval => {
+            publishPresentationNotice({ key, message: t('approvals.waitingForYou'), severity: 'info', sticky: true, approval });
+          } });
+          const restored = result.ok ? result.results.find(file => file.path === params.entry.path) : undefined;
+          if (restored?.status !== 'restored') {
+            notice(restored?.status === 'changed' ? params.messages.undo_conflict : params.messages.unknown, 'error');
+            await refresh();
+            return { success: false };
+          }
         } else {
           if (!retainedPrevious) { notice(params.messages.undo_unavailable, 'error'); return { success: false }; }
-          bytes = retainedPrevious;
+          const result = await workspaceWriteFile(workspaceFileSystemTargetFromScope(params.target), params.entry.path, retainedPrevious, entry.hashAfter, {
+            onApprovalPending: approval => {
+              publishPresentationNotice({ key, message: t('approvals.waitingForYou'), severity: 'info', sticky: true, approval });
+            },
+          });
+          if (!result.success) {
+            notice(['hash_mismatch', 'expected_file_absent', 'expected_file_missing'].includes(result.errorCode ?? '')
+              ? params.messages.undo_conflict : params.messages.unknown, 'error');
+            await refresh();
+            return { success: false };
+          }
         }
-      } catch { notice(params.messages.unknown, 'error'); return { success: false }; }
-      let result: Awaited<ReturnType<typeof workspaceWriteFile>>;
-      try { result = await workspaceWriteFile(params.target, params.entry.path, bytes, entry.hashAfter); }
-      catch { notice(params.messages.unknown, 'error'); await refresh(); return { success: false }; }
-      if (!result.success) {
-        notice(['hash_mismatch', 'expected_file_absent', 'expected_file_missing'].includes(result.errorCode ?? '')
-          ? params.messages.undo_conflict : params.messages.unknown, 'error');
-        await refresh();
-        return { success: false };
-      }
+      } catch { notice(params.messages.unknown, 'error'); await refresh(); return { success: false }; }
       notice(params.messages.undone);
       await refresh();
       if (params.sessionTarget) {

@@ -1,4 +1,5 @@
-import Fastify, { type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import type { ServerOptions as HttpsServerOptions } from 'node:https';
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import { captureAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
@@ -11,17 +12,18 @@ import {
 } from "../utils/apiTokenRouteAdmission";
 
 export function createAuthenticatedTestApp(
-    options: Readonly<{ bodyLimit?: number; authentication?: 'fixture' | 'real'; trustProxy?: FastifyServerOptions['trustProxy'] }> = {},
+    options: Readonly<{ bodyLimit?: number; authentication?: 'fixture' | 'real'; trustProxy?: FastifyServerOptions['trustProxy']; https?: HttpsServerOptions }> = {},
 ) {
     // Fastify's own 1 MiB default would answer 413 for a route that relies on
     // the application transport limit, so a body-limit test must be able to
     // reproduce the production application limit explicitly.
     const app = Fastify({
+        ...(options.https === undefined ? {} : { https: options.https }),
         ...(options.bodyLimit === undefined ? {} : { bodyLimit: options.bodyLimit }),
         ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
     });
     enableSchemaValidation(app);
-    const typed = app.withTypeProvider<ZodTypeProvider>() as any;
+    const typed = app.withTypeProvider<ZodTypeProvider>();
     // Route validation failures use the same public error contract as startApi.
     enableErrorHandlers(typed);
 
@@ -30,7 +32,7 @@ export function createAuthenticatedTestApp(
         return typed;
     }
 
-    typed.decorate("authenticate", async (request: any, reply: any) => {
+    typed.decorate("authenticate", async (request: FastifyRequest, reply: FastifyReply) => {
         const userId = request.headers["x-test-user-id"];
         if (typeof userId !== "string" || !userId) {
             return reply.code(401).send({ error: "Unauthorized" });
@@ -69,6 +71,8 @@ export function createAuthenticatedTestApp(
                     authority: "account_automation",
                     expiresAt: null,
                     grant: API_TOKEN_FULL_GRANT_V1,
+                    parentTokenId: null,
+                    embedConfig: null,
                 };
             }
         }
@@ -82,8 +86,8 @@ export function createAuthenticatedTestApp(
 }
 
 export async function withAuthenticatedTestApp(
-    registerRoutes: (app: any) => void,
-    run: (app: any) => Promise<void>,
+    registerRoutes: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
+    run: (app: ReturnType<typeof createAuthenticatedTestApp>) => Promise<void>,
     options: Parameters<typeof createAuthenticatedTestApp>[0] = {},
 ): Promise<void> {
     const app = createAuthenticatedTestApp(options);

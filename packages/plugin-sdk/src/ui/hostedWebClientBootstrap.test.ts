@@ -6,7 +6,7 @@ import type {
     PluginUiHostApiWireIdentityV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
-import { PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_VERSION_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
 import {
     awaitHostedWebPluginUiHostApiClientBootstrap,
@@ -15,6 +15,7 @@ import {
     type HostedWebPluginUiClientRealm,
 } from './hostedWebClientBootstrap.js';
 import { createSurfaceContextFixture } from './surfaceContext.fixture.js';
+import { isRecord } from '../identity.js';
 
 // Load the second real SDK graph during collection. Cold graph loading is
 // setup, rather than part of the timed guest-lifecycle behavior below.
@@ -100,7 +101,147 @@ function readyAcknowledgementMessage(input: Readonly<{
         } };
 }
 
+function createStylesheetDocument() {
+    const styles = new Set<{ textContent: string | null; remove(): void }>();
+    let writes = 0;
+    return {
+        styles,
+        get writes() { return writes; },
+        document: {
+            head: { append: (style: { textContent: string | null; remove(): void }) => styles.add(style) },
+            createElement: () => {
+                let text: string | null = null;
+                const style = {
+                    get textContent() { return text; },
+                    set textContent(value: string | null) { text = value; writes += 1; },
+                    remove() { styles.delete(style); },
+                };
+                return style;
+            },
+        },
+    };
+}
+
 describe('hosted-web UI client bootstrap', () => {
+    it('applies the host stylesheet for authored clients without adding context reads or watches', async () => {
+        const harness = createRealm();
+        const sheets = createStylesheetDocument();
+        Object.defineProperty(harness.realm, 'document', { value: sheets.document });
+        installHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        const { transport } = await awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        transport.subscribe(() => {});
+        transport.send({ wireVersion: 1, identity, kind: 'negotiate', apiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}` });
+        const request = PluginHostedWebBridgeEnvelopeV1Schema.parse(harness.posted.at(-1)?.message);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: {
+            version: 1, identity, sequence: request.sequence, requestSequence: request.sequence, kind: 'result',
+            payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext'] },
+        } });
+        transport.send({ wireVersion: 1, identity, kind: 'request', method: 'context', requestId: 'author-context' });
+        const sent = harness.posted.length;
+        const surface = createSurfaceContextFixture();
+        const css = '[data-surface="composer"] { border-radius: 3px; }';
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: {
+            version: 1, identity, direction: 'hostToFrame', sequence: 4, kind: 'hostApi',
+            payload: { wireVersion: 1, identity, kind: 'result', method: 'context', requestId: 'author-context',
+                result: { surface: { ...surface, theme: { ...surface.theme, sanitizedCss: css } }, activity: { active: true } } },
+        } });
+        expect([...sheets.styles].map(style => style.textContent)).toEqual([css]);
+        expect(harness.posted).toHaveLength(sent);
+    });
+    it('isolates old and current SDK negotiations while sharing the same document lifecycle', async () => {
+        const harness = createRealm();
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        const bootstrap = await awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        const legacy = vi.fn();
+        const current = vi.fn();
+        bootstrap.transport.subscribe(legacy);
+        bootstrap.transport.send({ wireVersion: 1, identity, kind: 'negotiate', apiRange: '^1.0.0' });
+        bootstrap.transport.subscribe(current);
+        expect(() => bootstrap.transport.send({ wireVersion: 1, identity, kind: 'negotiate', apiRange: '^1.1.0' })).not.toThrow();
+        const answer = (apiVersion: string, methods: string[]) => {
+            const request = harness.posted.map(item => PluginHostedWebBridgeEnvelopeV1Schema.parse(item.message))
+                .find(envelope => envelope.kind === 'hostApi' && isRecord(envelope.payload)
+                    && Reflect.get(envelope.payload, 'apiRange') === `^${apiVersion}`);
+            if (!request) throw new Error('Missing client negotiation');
+            harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: {
+                version: 1, identity, sequence: 7, requestSequence: request.sequence, kind: 'result',
+                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion, methods },
+            },
+            });
+        };
+        answer('1.1.0', ['context', 'actionControl']);
+        expect(current).toHaveBeenCalledWith(expect.objectContaining({ apiVersion: '1.1.0', methods: ['context', 'actionControl'] }));
+        expect(legacy).not.toHaveBeenCalled();
+        answer('1.0.0', ['context']);
+        expect(legacy).toHaveBeenCalledWith(expect.objectContaining({ apiVersion: '1.0.0', methods: ['context'] }));
+        expect(legacy).toHaveBeenCalledTimes(1);
+        const lateLegacy = vi.fn();
+        bootstrap.transport.subscribe(lateLegacy);
+        bootstrap.transport.send({ wireVersion: 1, identity, kind: 'negotiate', apiRange: '^1.0.0' });
+        expect(lateLegacy).toHaveBeenCalledWith(expect.objectContaining({ apiVersion: '1.0.0', methods: ['context'] }));
+        const requests = harness.posted.map(item => PluginHostedWebBridgeEnvelopeV1Schema.parse(item.message))
+            .filter(envelope => envelope.kind === 'hostApi' && isRecord(envelope.payload)
+                && Reflect.get(envelope.payload, 'kind') === 'negotiate');
+        expect(requests).toHaveLength(2);
+    });
+
+    it('projects only semantic 1.0 context presentation, including observed context updates', async () => {
+        // The installed generation's strict theme reader rejects statusTint:
+        // ownerfix-iteration2-old-context-admission.json pins the real refusal.
+        const harness = createRealm();
+        installHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        const { transport } = await awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        const legacy = vi.fn();
+        const current = vi.fn();
+        const receive = (payload: unknown, requestSequence?: number) => harness.dispatch({
+            source: harness.parent, origin: 'https://host.test', data: requestSequence === undefined
+                ? { version: 1, identity, direction: 'hostToFrame', sequence: 20, kind: 'hostApi', payload }
+                : { version: 1, identity, sequence: 20, requestSequence, kind: 'result', payload },
+        });
+        for (const [apiVersion, listener] of [['1.0.0', legacy], ['1.1.0', current]] as const) {
+            transport.subscribe(listener);
+            transport.send({ wireVersion: 1, identity, kind: 'negotiate', apiRange: `^${apiVersion}` });
+            const request = PluginHostedWebBridgeEnvelopeV1Schema.parse(harness.posted.at(-1)?.message);
+            receive({ wireVersion: 1, identity, kind: 'negotiated', apiVersion, methods: ['context', 'watchContext', 'readResource', 'watchResource'] }, request.sequence);
+        }
+        const surface = createSurfaceContextFixture({
+            mountId: 'retained-mount',
+            accountScope: { serverId: 'home-1', accountId: 'account-1' },
+            requesterExecutionReady: false,
+            machineExecutionReady: true,
+        });
+        const theme = { ...surface.theme, statusTint: { success: '#111', warning: '#222', attention: '#333', danger: '#444', info: '#555', neutral: '#666' } };
+        const snapshot = { surface: { ...surface, theme }, activity: { active: true } };
+        const base = { wireVersion: 1, identity } as const;
+        transport.send({ ...base, kind: 'subscribe', method: 'watchContext', requestId: 'watch-context', subscriptionId: 'context-events' });
+        transport.send({ ...base, kind: 'subscribe', method: 'watchResource', requestId: 'watch-resource', subscriptionId: 'resource-events' });
+        receive({ ...base, kind: 'result', method: 'context', requestId: 'context', result: snapshot });
+        expect(legacy.mock.lastCall?.[0].result).toEqual({ ...snapshot, surface });
+        expect(current.mock.lastCall?.[0].result).toEqual(snapshot);
+        receive({ ...base, kind: 'subscription', subscriptionId: 'context-events', event: snapshot });
+        expect(legacy.mock.lastCall?.[0].event).toEqual({ ...snapshot, surface });
+        expect(current.mock.lastCall?.[0].event).toEqual(snapshot);
+        receive({ ...base, kind: 'result', method: 'readResource', requestId: 'resource', result: snapshot });
+        expect(legacy.mock.lastCall?.[0].result).toEqual(snapshot);
+        receive({ ...base, kind: 'subscription', subscriptionId: 'resource-events', event: snapshot });
+        expect(legacy.mock.lastCall?.[0].event).toEqual(snapshot);
+        expect(current.mock.lastCall?.[0].event).toEqual(snapshot);
+        transport.send({ ...base, kind: 'disposeHostResource', requestId: 'dispose-context', subscriptionId: 'context-events' });
+        transport.send({ ...base, kind: 'subscribe', method: 'watchResource', requestId: 'reuse-resource', subscriptionId: 'context-events' });
+        receive({ ...base, kind: 'subscription', subscriptionId: 'context-events', event: snapshot });
+        expect(legacy.mock.lastCall?.[0].event).toEqual(snapshot);
+        transport.send({ ...base, kind: 'subscribe', method: 'watchContext', requestId: 'rejected-context', subscriptionId: 'rejected-events' });
+        receive({ ...base, kind: 'error', method: 'watchContext', requestId: 'rejected-context', error: { name: 'PluginError', code: 'unavailable' } });
+        transport.send({ ...base, kind: 'subscribe', method: 'watchResource', requestId: 'resource-after-rejection', subscriptionId: 'rejected-events' });
+        receive({ ...base, kind: 'subscription', subscriptionId: 'rejected-events', event: snapshot });
+        expect(legacy.mock.lastCall?.[0].event).toEqual(snapshot);
+        // Projection and delivery themselves never send an additional request.
+        expect(harness.posted).toHaveLength(9);
+    });
+
     it.each([false, true])('shares one guest lifecycle across independent SDK copies (Account Data: %s)', async (accountData) => {
         // The realm and ports model browser boundaries; both SDK module graphs
         // and the public RenderContext factory execute their real logic.
@@ -128,8 +269,8 @@ describe('hosted-web UI client bootstrap', () => {
             const wire = PluginUiHostApiWireEnvelopeV1Schema.parse(envelope.payload);
             wireMessages.push(wire);
             if (wire.kind === 'negotiate') hostPort.postMessage({
-                version: 1, direction: 'hostToFrame', sequence: envelope.sequence, identity, kind: 'hostApi',
-                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: '1.0.0', methods: ['context', 'watchContext'],  },
+                version: 1, sequence: envelope.sequence, requestSequence: envelope.sequence, identity, kind: 'result',
+                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext'],  },
             });
             if (wire.kind === 'request' && wire.method === 'context') hostPort.postMessage({
                 version: 1, direction: 'hostToFrame', sequence: envelope.sequence, identity, kind: 'hostApi',
@@ -199,14 +340,24 @@ describe('hosted-web UI client bootstrap', () => {
 
     it('caller presentation applies context themes, reports resizing and retires native observers and links', async () => {
         const harness = createRealm();
-        const surface = createSurfaceContextFixture();
+        const baseSurface = createSurfaceContextFixture();
+        const css = '[data-surface="composer"] { border-radius: 3px; }';
+        const surface = { ...baseSurface, theme: { ...baseSurface.theme, sanitizedCss: css } };
         const properties = new Map<string, string>();
         const clicks = new Set<(event: unknown) => void>();
+        const sheets = createStylesheetDocument();
+        const { styles } = sheets;
         let height = 137;
+        let darkMode = false;
         let resized = () => {};
         const observer = { observe: vi.fn(), disconnect: vi.fn() };
         Object.defineProperty(harness.realm, 'document', { value: {
-            documentElement: { style: { setProperty: (key: string, value: string) => properties.set(key, value) }, getBoundingClientRect: () => ({ height }) },
+            ...sheets.document,
+            documentElement: {
+                style: { setProperty: (key: string, value: string) => properties.set(key, value) },
+                getBoundingClientRect: () => ({ height }),
+                classList: { toggle: (_token: string, force: boolean) => { darkMode = force; return force; } },
+            },
             body: { get scrollHeight() { return height; } },
             addEventListener: (_type: string, listener: (event: unknown) => void) => clicks.add(listener),
             removeEventListener: (_type: string, listener: (event: unknown) => void) => clicks.delete(listener),
@@ -222,7 +373,9 @@ describe('hosted-web UI client bootstrap', () => {
                 if (envelope.kind === 'ready') { push('bootstrap', bootstrapMessage().payload); return; }
                 if (envelope.kind !== 'hostApi') return;
                 const wire = envelope.payload;
-                if (wire.kind === 'negotiate') push('hostApi', { wireVersion: 1, identity, kind: 'negotiated', apiVersion: '1.0.0', methods: ['context', 'watchContext'],  });
+                if (wire.kind === 'negotiate') harness.dispatch({ data: { version: 1, identity,
+                    sequence: envelope.sequence, requestSequence: envelope.sequence, kind: 'result',
+                    payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext'] } } });
                 else if (wire.kind === 'request' || wire.kind === 'subscribe') {
                     if (wire.kind === 'subscribe') subscriptionId = wire.subscriptionId;
                     push('hostApi', { wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: wire.method, ...(wire.method === 'context' ? { result: { surface, activity: { active: true } } } : {}) });
@@ -233,8 +386,25 @@ describe('hosted-web UI client bootstrap', () => {
         await vi.waitFor(() => expect(properties.get('--happier-plugin-color-text')).toBe('#f0f0f0'));
         // Unstyled caller HTML inherits the theme's text colour rather than the browser's black.
         expect(properties.get('color')).toBe('#f0f0f0');
+        expect(darkMode).toBe(true);
         await vi.waitFor(() => expect(subscriptionId).not.toBe(''));
         expect(sent).toContainEqual(expect.objectContaining({ kind: 'heightChanged', payload: { height: 137 } }));
+        const themed = { surface: { ...surface, theme: { ...surface.theme, sanitizedCss: css } }, activity: { active: true } };
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: themed });
+        expect([...styles].map(style => style.textContent)).toEqual([css]);
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: themed });
+        expect(sheets.writes).toBe(1);
+        const replacementCss = '[data-surface="composer"] { border-radius: 7px; }';
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId,
+            event: { ...themed, surface: { ...surface, colorScheme: 'light', theme: { ...surface.theme, sanitizedCss: replacementCss } } } });
+        expect([...styles].map(style => style.textContent)).toEqual([replacementCss]);
+        expect(sheets.writes).toBe(2);
+        expect(darkMode).toBe(false);
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: themed });
+        expect(darkMode).toBe(true);
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: baseSurface, activity: { active: true } } });
+        expect(styles.size).toBe(0);
+        expect(darkMode).toBe(false);
         push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: { ...surface, theme: { ...surface.theme, colors: { ...surface.theme.colors, text: '#123456' } } }, activity: { active: true } } });
         expect(properties.get('--happier-plugin-color-text')).toBe('#123456');
         expect(properties.get('color')).toBe('#123456');
@@ -250,6 +420,7 @@ describe('hosted-web UI client bootstrap', () => {
         expect(preventNativeNavigation).toHaveBeenCalledOnce();
         push('hostApi', { wireVersion: 1, identity, kind: 'disconnected', reason: 'retired' });
         expect(observer.disconnect).toHaveBeenCalled();
+        expect(styles.size).toBe(0);
         expect(clicks.size).toBe(0);
         const before = sent.length; height = 333; resized();
         expect(sent.length).toBe(before);
@@ -370,7 +541,7 @@ describe('hosted-web UI client bootstrap', () => {
         const { guestPort, hostPort } = installDocumentChannel(harness.realm);
         expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
         expect(harness.posted[0]?.message).toEqual({
-            version: 1, identity: opaqueIdentity, sequence: 1, kind: 'ready', payload: { ready: true },
+            version: 1, identity: opaqueIdentity, sequence: 1, kind: 'ready', payload: { ready: true, mountedRenderV1: true },
         });
         const readiness = awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
         hostPort.postMessage({
@@ -625,6 +796,30 @@ describe('hosted-web UI client bootstrap', () => {
         await expect(cancelled).rejects.toMatchObject({ code: 'ui_host_bridge_aborted' });
         changes.dispose();
         expect(harness.listenerCount()).toBe(1);
+    });
+
+    it('adds fresh Account KV intent while preserving the unchanged ordinary read', async () => {
+        const harness = createRealm();
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        const readiness = awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test',
+            data: readyAcknowledgementMessage({ accountData: true }) });
+        const transport = readHostedWebAccountDataTransport(await readiness);
+        if (!transport) throw new Error('Hosted Account Data transport was not installed.');
+        const operation = { kind: 'data', operation: 'accountKv.get', arguments: ['cursor'] } as const;
+        const first = new AbortController();
+        const ordinary = transport.request({ ...operation, arguments: ['cursor'] }, { signal: first.signal });
+        expect(harness.posted.at(-1)?.message).toMatchObject({ payload: { kind: 'request', operation } });
+        const next = new AbortController();
+        const nextOptions = { signal: next.signal, fresh: true };
+        const retry = transport.request({ ...operation, arguments: ['cursor'] }, nextOptions);
+        const posted = harness.posted.at(-1)?.message;
+        first.abort();
+        next.abort();
+        await expect(ordinary).rejects.toMatchObject({ code: 'ui_host_bridge_aborted' });
+        await expect(retry).rejects.toMatchObject({ code: 'ui_host_bridge_aborted' });
+        expect(posted).toMatchObject({ payload: { kind: 'request', operation: { ...operation, fresh: true } } });
     });
 
     it('withholds Collection UI-query transport when the existing ready acknowledgement has no mounted capability', async () => {

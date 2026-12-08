@@ -4,8 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": [
-      "es2020",
-      "es2022"
+      "es2024"
     ],
     "jsx": "react",
     "rootDir": "../..",
@@ -38,8 +37,7 @@
       "@/*": [
         "./src/*"
       ],
-      // Packaging and author examples can contain installed SDK/UI copies.
-      // The authored host graph uses one prepared workspace declaration identity.
+      // Packaging and author examples can contain installed SDK copies.
       // Extensionless SDK targets retain adjacent declarations for compilation
       // while source runtimes resolve executable JS rather than loading .d.ts.
       "@happier-dev/plugin-sdk": [
@@ -48,19 +46,15 @@
       "@happier-dev/plugin-sdk/*": [
         "../../packages/plugin-sdk/dist/*/index",
         "../../packages/plugin-sdk/dist/*"
-      ],
-      "@happier-dev/plugin-ui": [
-        "../../packages/plugin-ui/dist/index.d.ts"
-      ],
-      "@happier-dev/plugin-ui/*": [
-        "../../packages/plugin-ui/dist/*/index.d.ts",
-        "../../packages/plugin-ui/dist/*.d.ts"
       ]
     }
   },
   "exclude": [
     "node_modules",
     "**/*.composed.*",
+    // These suites compose real UI owners and are checked in tsconfig.test-ui.json.
+    "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
     // Self-declared temporary measurement scratch. Files named `*.tmp.test.ts` are written
     // to record a number and deleted afterwards, and while they exist they may import
     // directly across package boundaries, which pulls foreign sources into this program and

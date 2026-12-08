@@ -3,6 +3,29 @@ import { createExecutionRunPermissionHandler, resolveExecutionRunInputAuthority 
 import { createRunScopedExecutionPermissionHandler } from './runScopedExecutionPermissionHandler';
 
 describe('execution-run hands-off permission ceiling', () => {
+  it('uses the workspace read policy for Runs while refusing the compound Morning command', async () => {
+    const admitted = resolveExecutionRunInputAuthority({ permissionMode: 'read_only' });
+    if (!admitted.ok) throw new Error(admitted.error);
+    const handler = createExecutionRunPermissionHandler({
+      permissionMode: 'read_only', backendId: 'muse', workspaceWrites: 'deny',
+    });
+    const context = { causalPermissionAuthority: admitted.causalPermissionAuthority,
+      callerPermissionMode: admitted.effectiveCallerPermissionMode };
+    for (const command of ['ls -la', 'git log', 'ls -la && cat README.md']) {
+      await expect(handler.handleToolCall(command, 'bash', { command }, context))
+        .resolves.toEqual({ decision: 'approved' });
+    }
+    for (const command of [
+      'ls -la; git log --since="1 day ago" --oneline 2>&1 | head -n 50; echo ---; git remote -v 2>&1 | head',
+      'git status > changed.txt',
+    ]) {
+      await expect(handler.handleToolCall(command, 'bash', { command }, context))
+        .resolves.toEqual({ decision: 'denied' });
+    }
+    await expect(handler.handleToolCall('read-file', 'read_file', { path: '/repo/README.md' }, context))
+      .resolves.toEqual({ decision: 'approved' });
+  });
+
   it('admits public inputs from Run policy and refuses missing private authority', () => {
     const publicInput = resolveExecutionRunInputAuthority({ permissionMode: 'read_only' });
     if (!publicInput.ok) throw new Error(publicInput.error);
@@ -11,7 +34,8 @@ describe('execution-run hands-off permission ceiling', () => {
       callerPermissionMode: publicInput.effectiveCallerPermissionMode };
     expect(handler.getImmediateDecision('public-read', 'Read', { file_path: '/repo/a' }, context)).toEqual({ decision: 'approved' });
     expect(handler.getImmediateDecision('public-write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied' });
-    expect(handler.getImmediateDecision('idle-read', 'Read', { file_path: '/repo/a' }, { causalPermissionAuthority: null })).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('idle-read', 'Read', { file_path: '/repo/a' }, { causalPermissionAuthority: null }))
+      .toMatchObject({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
     expect(resolveExecutionRunInputAuthority({ permissionMode: 'yolo', effectiveCallerPermissionMode: 'read-only' }))
       .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'causal_permission_authority_invalid' });
     expect(resolveExecutionRunInputAuthority({ permissionMode: 'yolo', causalPermissionAuthority: null }))
@@ -70,7 +94,7 @@ describe('execution-run hands-off permission ceiling', () => {
       { actionId: 'settings.get', input: { anchor: 'voiceConversations.minSpeechMs' } })).toEqual({ decision: 'approved' });
     expect(handler.getImmediateDecision('write', 'Write', { path: '/repo/a' })).toEqual({ decision: 'denied' });
     expect(handler.getImmediateDecision('invalid', 'mcp__happier__session_stop', { sessionId: 'other-session' },
-      { causalPermissionAuthority: null })).toEqual({ decision: 'denied' });
+      { causalPermissionAuthority: null })).toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
 
   it('uses the attached Run policy ahead of parent grants and preserves parent denial', async () => {
@@ -85,7 +109,7 @@ describe('execution-run hands-off permission ceiling', () => {
     await expect(run.handler.handleToolCall('listed', 'Read', { file_path: '/repo/a' })).resolves.toEqual({ decision: 'approved_for_session' });
     await expect(run.handler.handleToolCall('parent-deny', 'Write', { path: '/repo/a' })).resolves.toEqual({ decision: 'denied' });
     await expect(run.handler.handleToolCall('causal-deny', 'Read', { file_path: '/repo/a' },
-      { causalPermissionAuthority: null })).resolves.toEqual({ decision: 'denied' });
+      { causalPermissionAuthority: null })).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
     await run.dispose('test completed');
   });
 
@@ -104,9 +128,11 @@ describe('execution-run hands-off permission ceiling', () => {
     expect(handler.getImmediateDecision('other', 'mcp__other__save_brief', {})).toBeNull();
   });
 
-  it('denies writes and unsafe shell before YOLO while preserving coordination', async () => {
-    const handler = createExecutionRunPermissionHandler({ permissionMode: 'yolo', backendId: 'codex', workspaceWrites: 'deny' });
+  it.each(['codex', 'opencode'])('denies %s writes and unsafe shell before YOLO while preserving coordination', async backendId => {
+    const handler = createExecutionRunPermissionHandler({ permissionMode: 'yolo', backendId, workspaceWrites: 'deny' });
     await expect(handler.handleToolCall('write', 'Write', { path: '/repo/a' })).resolves.toEqual({ decision: 'denied' });
+    await expect(handler.handleToolCall('native-write', 'write', { filePath: '/repo/a', content: 'changed' }))
+      .resolves.toEqual({ decision: 'denied' });
     expect(handler.getImmediateDecision('shell', 'Bash', { command: 'git status > changed.txt' })).toEqual({ decision: 'denied' });
     expect(handler.getImmediateDecision('read', 'Bash', { command: 'git status' })).not.toEqual({ decision: 'denied' });
     expect(handler.getImmediateDecision('spawn', 'mcp__happier__session_spawn_new', {})).not.toEqual({ decision: 'denied' });

@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { CapabilitiesDescribeResponse, CapabilitiesInvokeRequest, CapabilitiesInvokeResponse } from '@/capabilities/types';
 import { probeAgentCatalogs } from '@/capabilities/probes/agentCatalogsProbe';
 import { reloadConfiguration } from '@/configuration';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -180,6 +180,12 @@ describe('capabilities.invoke native preflight catalogs', () => {
   it('rejects an invalid value-free secret overlay before launching the native process', async () => {
     expect(await invoke({secretReferenceOverlay:{v:1,bindings:{TOKEN:{ref:'invalid',value:'forbidden'}}}}))
       .toMatchObject({ok:false,error:{code:'profile-preflight-failed'}});
+    expect(existsSync(capture)).toBe(false);
+  });
+  it('rejects malformed configuration override ids and values at the capability boundary', async () => {
+    for (const configOptionOverrides of [{ ' ': 'value' }, { provider: { value: 'gateway' } }]) {
+      expect(await invoke({ configOptionOverrides })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    }
     expect(existsSync(capture)).toBe(false);
   });
 });

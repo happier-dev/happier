@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { createSessionFollowOccurrenceDispatcher } from './sessionFollowOccurrenceDispatcher';
+import { createSessionFollowOccurrenceDispatcher as createProductionDispatcher } from './sessionFollowOccurrenceDispatcher';
+import { createSessionFollowOccurrenceDispatcher } from './sessionFollowOccurrenceDispatcher.testkit';
 import { createAccountSessionFollowRuleCache } from './accountSessionFollowRuleCache';
 import { SessionFollowRuleSourceOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { SessionFollowPersonalProgressRequestV1Schema, type SessionFollowPersonalProgressRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -35,7 +36,93 @@ let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>
 beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
 afterEach(async () => { await channel.close(); vi.restoreAllMocks(); });
 
-it('reads filter facts and Project encryption once for 32 originals in one source pass, then refreshes the next pass', async () => {
+/** An enabled Runs-only rule for an unrelated receiver: matching it needs current source facts. */
+const unrelatedFactsRule = { ruleId: 'unrelated-home-rule', version: 1, receiver: { kind: 'session' as const, sessionId: 'c999999999999999999999999' },
+  content: { t: 'plain' as const, v: { v: 1 as const, enabled: true,
+    filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', show: 'runs' }), policy: { preset: 'everything' as const } } } };
+
+it.each([
+  ['follower', { preset: 'quiet' }, 'next_turn'],
+  ['manager', { preset: 'important' }, 'wake'],
+] as const)('admits one source Turn to its %s when publication overlaps recovery and duplicate delivery',
+  async (relation, policy, delivery) => {
+  const sourceSessionId = 'c111111111111111111111111';
+  const destinationSessionId = 'c222222222222222222222222';
+  const sourceTurn = { id: 'one-native-turn', status: 'completed' as const };
+  let currentTurn = sourceTurn;
+  const observation = SessionFollowSessionPendingObservationV1Schema.parse({ sourceSessionId, destinationSessionId,
+    relation, policy, ...(relation === 'manager' ? { attachedAt: 1 } : {}), delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+    observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: sourceTurn } });
+  const occurrence = { sourceSessionId, sourceTurn,
+    sourcePublisher: { publisherGeneration: '1', machineId: 'machine', committedFenceMs: 1 },
+    evidence: { v: 1 as const, ownerAccountId: 'account-1', event: { kind: 'finished' as const },
+      facts: { serverId: 'home', kind: 'session' as const, startedBy: 'you' as const } } };
+  const rows = new Map<string, unknown>();
+  let admissions = 0;
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    if (path === '/v2/account/session-follow-preferences') return { status: 200,
+      data: { assigned: false, direct: false, team: false, group: false } };
+    if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    for (const id of [sourceSessionId, destinationSessionId]) if (path === `/v2/sessions/${id}`) return { status: 200,
+      data: { session: { ...createSessionNotificationContextFixture(id), ...createSessionRecordFixture({ id,
+        ownerAccountId: 'account-1', encryptionMode: 'plain', dataEncryptionKey: null, active: true, archivedAt: null,
+        metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: { kind: 'none' }, seq: 0,
+        ...(id === sourceSessionId ? { latestTurnId: currentTurn.id, latestTurnStatus: currentTurn.status } : {}) }) } } };
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  // HTTP is the system boundary: exercise real selection, scheduling and
+  // sendSessionMessage above an idempotent Pending store.
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/follows/occurrence-routes')) return { status: 200,
+      data: { ok: true, v: 1, sourceSessionId, routes: [observation] } };
+    expect(path).toBe(`/v2/sessions/${destinationSessionId}/pending`);
+    if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
+      throw new Error('Expected Pending original identity');
+    }
+    admissions++;
+    const existing = rows.has(body.localId);
+    rows.set(body.localId, body);
+    return { status: 200, data: existing ? { didWrite: false, terminal: true, message: { localId: body.localId } }
+      : { didWrite: true } };
+  });
+  const input = { accountId: 'account-1', credentials: {
+    token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null }, serverId: 'home',
+    serverHttpBaseUrl: 'http://follow-one-owner.test', machineId: 'machine', installationId: 'installation',
+    signal: new AbortController().signal, isCurrent: async () => true, subscribeInvalidation: () => () => {},
+    resolveSourceKeyContext: async () => null, isPersonalCurrent: () => false, dispatchPersonal: async () => {} };
+  // Real daemon requesters have independent source and receiver lifetimes.
+  const receiver = createSessionFollowOccurrenceDispatcher(input);
+  const dispatchReceiverRange = async (...args: Parameters<typeof receiver.dispatchReceiverRange>) => { await receiver.dispatchReceiverRange(...args); };
+  let source = createProductionDispatcher({ ...input, dispatchReceiverRange });
+  const recover = () => receiver.dispatchReceiverRange({ destinationSessionId, sourceSessionId, observations: [observation] });
+  try {
+    await Promise.all([source.dispatch(occurrence), recover()]);
+    expect(rows.size, 'idempotent transport must retain exactly one receiver input').toBe(1);
+    expect(admissions, 'one original must cross Pending admission once across both producers').toBe(1);
+    expect([...rows.values()]).toEqual([expect.objectContaining({
+      followDeliveryV1: expect.objectContaining({ delivery, original: { sourceSessionId, sourceTurn }, event: { kind: 'finished' } }),
+    })]);
+    source.dispose();
+    source = createProductionDispatcher({ ...input, dispatchReceiverRange });
+    await Promise.all([source.dispatch(occurrence), recover(), recover()]);
+    expect(rows.size).toBe(1);
+    expect(admissions, 'duplicate delivery must reuse receiver scheduling custody').toBe(1);
+    currentTurn = { ...sourceTurn, id: 'next-native-turn' };
+    const nextObservation = { ...observation, observed: { ...observation.observed, turn: currentTurn } };
+    await Promise.all([source.dispatch({ ...occurrence, sourceTurn: currentTurn }), receiver.dispatchReceiverRange({
+      destinationSessionId, sourceSessionId, observations: [nextObservation],
+    })]);
+    expect(rows.size, 'a distinct Turn must still reach the receiving Session').toBe(2);
+    expect(admissions).toBe(2);
+  } finally { source.dispose(); receiver.dispose(); }
+});
+
+it.each([undefined, 'checkout'])('reads filter facts and Project encryption once for 32 originals in one source pass, then refreshes the next pass (stamp %s)', async stampedProjectKey => {
   await withConfiguredDaemonTestHome({ prefix: 'follow-pass-facts-' }, async () => {
     const sourceSessionId = 'c111111111111111111111111';
     const destinationSessionId = 'c222222222222222222222222';
@@ -47,7 +134,7 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
       executionAuthority: 'present_user', requestId: 'held-receiver', requestedAtMs: 1 });
     if (stop.kind !== 'hold') throw new Error('Expected receiver Stop');
     const source = createSessionRecordFixture({ id: sourceSessionId, ownerAccountId: 'account-1',
-      encryptionMode: 'plain', dataEncryptionKey: null, metadata, seq: 32, archivedAt: null, origin: { kind: 'none' },
+      encryptionMode: 'plain', dataEncryptionKey: null, metadata, projectKey: stampedProjectKey, seq: 32, archivedAt: null, origin: { kind: 'none' },
       effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
     const destination = { ...createSessionNotificationContextFixture(destinationSessionId),
@@ -59,6 +146,8 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
       content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: `goal-${index}`, data: { type: 'goal-changed' } } } } }));
     let projectKey = 'payments';
     let addTagAtOriginal17 = false;
+    const projectFacet = { include: [{ serverId, projectKey: 'payments' }],
+      exclude: [{ serverId, projectKey: 'blocked-project' }] };
     let holdAdmission = false;
     let invalidate: ((change?: SessionFollowRuleInvalidation) => void) | undefined;
     const gets: string[] = [], posts: string[] = [];
@@ -66,7 +155,7 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
     const rule = { ruleId: 'project-rule', version: 1, receiver: { kind: 'session', sessionId: destinationSessionId },
       content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [serverId],
         scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
-        projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } }), policy: { preset: 'quiet' } } } };
+        projects: projectFacet }), policy: { preset: 'quiet' } } } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       gets.push(path);
@@ -94,7 +183,7 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
         if (addTagAtOriginal17 && SessionFollowObserveSourceRoutesRequestV1Schema.parse(body).sourceMessage?.seq === 49) {
           addTagAtOriginal17 = false;
           rule.version++;
-          rule.content.v.filter = normalizeSessionListFilterV1({ ...rule.content.v.filter, tagIds: [{ serverId, tagId: 'pass-tag' }] });
+          rule.content.v.filter = normalizeSessionListFilterV1({ ...rule.content.v.filter, tagIds: { include: [{ serverId, tagId: 'pass-tag' }], exclude: [] } });
           invalidate?.({ full: true });
         }
         return { status: 200, data: { ok: true, v: 1, sourceSessionId, originalCreatedAt: 200, routes: [] } };
@@ -119,7 +208,8 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
       expect(pending, 'all selected originals still reach Pending admission').toHaveLength(32);
       expect(posts.filter(path => path.endsWith('/occurrence-routes'))).toHaveLength(32);
       expect(posts.filter(path => path === '/v1/account/project-rows/list')).toHaveLength(1);
-      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(1);
+      // P03 R3: Project row reads borrow the held Account observation (0 mode reads).
+      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(0);
       const settledPosts = posts.length;
       for (let index = 0; index < 10; index++) await pass();
       expect(posts.length - settledPosts, 'idle passes cannot re-probe or re-admit settled originals').toBe(0);
@@ -129,25 +219,33 @@ it('reads filter facts and Project encryption once for 32 originals in one sourc
       expect(posts).toHaveLength(settledPosts);
       // A new pass must observe real Project changes instead of retaining its
       // predecessor's positive match or borrowing an installed Account's facts.
-      projectKey = 'other-project';
+      if (stampedProjectKey) {
+        rule.version++;
+        rule.content.v.filter = normalizeSessionListFilterV1({ ...rule.content.v.filter,
+          projects: { ...projectFacet, exclude: [{ serverId, projectKey: 'payments' }] } });
+      } else projectKey = 'other-project';
       rows.push(...rows.map(row => ({ ...row, id: `${row.id}-next`, localId: `${row.localId}-next`, seq: row.seq + 32 })));
       source.seq = 64;
       invalidate?.({ full: true });
       await pass();
       expect(pending).toHaveLength(32);
       expect(posts.filter(path => path === '/v1/account/project-rows/list')).toHaveLength(2);
-      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
+      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(0);
       const missedPosts = posts.length;
       for (let index = 0; index < 10; index++) await pass();
       expect(posts.length - missedPosts, 'zero candidates settle this original for this receiver').toBe(0);
       projectKey = 'payments';
+      if (stampedProjectKey) {
+        rule.version++;
+        rule.content.v.filter = normalizeSessionListFilterV1({ ...rule.content.v.filter, projects: projectFacet });
+      }
       invalidate?.({ full: true });
       addTagAtOriginal17 = true;
       await pass();
       expect(pending, 'a changed rule snapshot must prepare its new tag facts before continuing').toHaveLength(64);
       expect(gets.filter(path => path === '/v2/session-organization')).toHaveLength(1);
       expect(posts.filter(path => path === '/v1/account/project-rows/list')).toHaveLength(4);
-      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(4);
+      expect(gets.filter(path => path === '/v1/account/encryption')).toHaveLength(0);
       // A distinct committed original is real demand even while older Pending
       // originals remain unconsumed. Admission failure then waits for push.
       const row = { ...rows[0]!, id: 'held-original', localId: 'held-original', seq: 65 };
@@ -206,7 +304,8 @@ it('prepares only the affected source among 1000 equal or unrelated Follow arriv
     if (path.endsWith('/follows/sessions')) return { status: 200, data: { sources: [] } };
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    // Source facts are prepared only for a rule that matches against them.
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [unrelatedFactsRule] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path.endsWith('/messages')) return { status: 200, data: { messages: [{ id: 'original', seq: 1,
@@ -276,7 +375,8 @@ it('prepares no private rule or source facts for refused occurrences and reads f
     reads.push(path);
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    // Source facts are prepared only for a rule that matches against them.
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [unrelatedFactsRule] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: source } };
@@ -331,7 +431,8 @@ it('prepares no private rule or source facts for refused occurrences and reads f
         requestEvidence: [{ requestId: 'question', evidence: { v: 1, ownerAccountId: 'account-1',
           event: { kind: 'needs_you', type: 'decision' }, facts: { serverId: 'home', kind: 'session' } } }] }));
       expect(reads.slice(readsBeforeQuestion).sort(), 'request freshness needs one exact source, but no refused rule/fact preparation')
-        .toEqual(['/v1/account/encryption/currentness', `/v2/sessions/${sourceSessionId}`].sort());
+        // P03 R3: the encryption witness is borrowed from the held Account observation.
+        .toEqual([`/v2/sessions/${sourceSessionId}`]);
     } finally { store.dispose(); }
     lifetime.abort();
     await dispatcher.dispatch(occurrence(23));
@@ -461,7 +562,7 @@ it('does no rule inventory reads for 50 manager source arrivals without receiver
       currentness: reads.filter(path => path === '/v1/account/encryption/currentness').length,
       sourceDetails: reads.filter(path => path.startsWith('/v2/sessions/') && !path.endsWith('/messages')).length,
       transcriptPages: reads.filter(path => path.endsWith('/messages')).length,
-    }).toEqual({ rules: 0, preferences: 0, currentness: 50, sourceDetails: 50, transcriptPages: 50 });
+    }).toEqual({ rules: 0, preferences: 0, currentness: 0, sourceDetails: 50, transcriptPages: 50 });
     expect(writes).not.toHaveBeenCalled();
   } finally { lifetime.abort(); dispatcher.dispose(); }
 });
@@ -830,25 +931,40 @@ it.each([
   { entry: 'source', restriction: 'section' }, { entry: 'source', restriction: 'other-home-section' },
   { entry: 'source', restriction: 'section-moved' },
   { entry: 'source', restriction: 'missing-section' }, { entry: 'source', restriction: 'future-core' },
-  { entry: 'source', restriction: 'future-extension' },
+  { entry: 'source', restriction: 'future-extension' }, { entry: 'source', restriction: 'encrypted-under' },
 ] as const)('admits only freshly matching rule originals while retaining discovery candidates ($entry, $restriction)', async ({ entry, restriction }) => {
   const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
   const authoredLocalId = 'private-authored-follow-source-id';
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
   const token = 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
-  const rule = { ruleId: 'new-rule', version: 0, receiver: { kind: 'session' as const, sessionId: destinationSessionId },
-    inception: { accountChangeCursor: 5, createdAt: 100 },
-    content: { t: 'plain' as const, v: { v: 1 as const, enabled: true, filter: {
+  const underSessionId = 'c333333333333333333333333';
+  const unrelatedRoot = 'c444444444444444444444444';
+  const encrypted = restriction === 'encrypted-under';
+  const material = encrypted ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } : null;
+  const credentials = { token, encryption: material };
+  const keySnapshot = createAutomationAccountEncryptionMaterialSnapshotV1(credentials);
+  const receiver = { kind: 'session' as const, sessionId: destinationSessionId };
+  const definition = { v: 1 as const, enabled: true, filter: {
       ...normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' }),
       ...(restriction.includes('section') ? { sections: { include: [{ serverId: restriction === 'other-home-section' ? 'other-home' : 'home', sectionId: 'section-a' }], exclude: [] } } : {}),
       ...(restriction === 'future-core' ? { futureCore: { value: 'narrow' } } : {}),
       ...(restriction === 'future-extension' ? { extensions: { 'acme.future': { kind: 'future', value: true } } } : {}),
-    },
-      policy: { preset: 'important' as const } } } };
-  const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: 'plain', dataEncryptionKey: null,
-    metadata: JSON.stringify({ path: '/work', host: 'host', machineId: 'source-machine' }), ownerAccountId: 'account-1',
-    archivedAt: null, active: true, seq: 2, origin: { kind: 'none' as const } };
+      ...(encrypted ? { underSessionId } : {}),
+    }, policy: { preset: 'important' as const } };
+  const rule = { ruleId: 'new-rule', version: 0, receiver, inception: { accountChangeCursor: 5, createdAt: 100 },
+    content: material ? sealSessionFollowRuleContentV1({ ruleId: 'new-rule', receiver, definition, mode: 'e2ee', material })
+      : { t: 'plain' as const, v: definition } };
+  const otherRuleId = 'unrelated-subtree-rule';
+  const privateRules = material ? [rule, { ...rule, ruleId: otherRuleId,
+    content: sealSessionFollowRuleContentV1({ ruleId: otherRuleId, receiver, mode: 'e2ee', material,
+      definition: { ...definition, filter: { ...definition.filter, underSessionId: unrelatedRoot } } }) }] : [rule];
+  const sourceTurn = { id: 'child-native-turn', status: 'completed' as const };
+  const metadata = { path: '/work', host: 'host', machineId: 'source-machine' };
+  const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: encrypted ? 'e2ee' : 'plain',
+    dataEncryptionKey: null, metadata: material ? encodeBase64(encryptLegacy(metadata, material.secret)) : JSON.stringify(metadata),
+    ownerAccountId: 'account-1', archivedAt: null, active: true, seq: encrypted ? 1 : 2, origin: { kind: 'none' as const },
+    ...(encrypted ? { latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status } : {}) };
   const destination = { ...source, id: destinationSessionId, seq: 0 };
   let readable = false;
   let releaseSource!: () => void;
@@ -865,7 +981,9 @@ it.each([
     const path = parsed.pathname;
     if (path.endsWith('/follows/sessions')) { sourceLists++; return { status: 200, data: { sources: [] } }; }
     if (path === '/v1/account/encryption/currentness') return { status: 200,
-      data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      data: createAccountEncryptionCurrentnessFixture({ mode: encrypted ? 'e2ee' : 'plain',
+        contentKeyFingerprint: keySnapshot ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+          keySnapshot.contentPublicKeyFingerprint) : null }) };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (path === '/v2/session-organization') {
       placementReads++;
@@ -881,7 +999,7 @@ it.each([
       if (!options?.params?.destinationSessionId) configurationReads++;
       if (entry === 'overlapping-receiver') return { status: 200, data: { rules: [] } };
       const demanded = options?.params?.destinationSessionId;
-      return { status: 200, data: { rules: [rule], ...(demanded ? { sourceRanges: { status: 'available', sources: [{
+      return { status: 200, data: { rules: privateRules, ...(demanded ? { sourceRanges: { status: 'available', sources: [{
         sourceSessionId, delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 1 }, throughSeq: 2,
       }] } } : {}) } };
     }
@@ -908,6 +1026,14 @@ it.each([
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+    if (path === '/v2/sessions/read-batch' && encrypted) {
+      expect(body).toMatchObject({ sessionIds: [sourceSessionId], includeTurns: false });
+      const root = (body as { underSessionId: string }).underSessionId;
+      expect([underSessionId, unrelatedRoot]).toContain(root);
+      const detail = root === underSessionId ? { status: 200, body: { session: source } }
+        : { status: 404, body: { error: 'not_found' } };
+      return { status: 200, data: { results: [{ sessionId: sourceSessionId, detail }] } };
+    }
     if (path.endsWith('/follows/occurrence-routes')) return { status: 200,
       data: { ok: true, v: 1, sourceSessionId, originalCreatedAt: 200, routes: entry === 'overlapping-receiver' ? [{
         sourceSessionId, destinationSessionId, relation: 'follower', policy: { preset: 'important' },
@@ -917,7 +1043,7 @@ it.each([
       data: { didWrite: true, message: { localId: 'accepted-original', seq: 1 } } }; }
     throw new Error(`Unexpected POST ${path}`);
   });
-  const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials: { token, encryption: null },
+  const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials,
     serverId: 'home', serverHttpBaseUrl: 'http://home.test', machineId: entry === 'source' ? 'source-machine' : 'receiver-machine', installationId: 'installation',
     signal: new AbortController().signal, isCurrent: async () => true, subscribeInvalidation: () => () => {},
     resolveSourceKeyContext: async () => null, isPersonalCurrent: () => false, dispatchPersonal: async () => {} });
@@ -933,8 +1059,9 @@ it.each([
         observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 2 } }] : [] })
       : dispatcher.dispatch(SessionFollowRuleSourceOccurrenceV1Schema.parse({ sourceSessionId,
           sourcePublisher: { machineId: 'source-machine', publisherGeneration: '1', committedFenceMs: 1 },
-          sourceMessage: { localId: authoredLocalId, seq: 2 }, evidence: { v: 1, ownerAccountId: 'account-1',
-            event: { kind: 'goal_changed' }, facts: { serverId: 'home', kind: 'session', source: 'persisted' } } }));
+          ...(encrypted ? { sourceTurn } : { sourceMessage: { localId: authoredLocalId, seq: 2 } }),
+          evidence: { v: 1, ownerAccountId: 'account-1',
+            event: { kind: encrypted ? 'finished' : 'goal_changed' }, facts: { serverId: 'home', kind: 'session', source: 'persisted' } } }));
     await dispatch();
     expect(pending).toEqual([]);
     readable = true;
@@ -958,6 +1085,13 @@ it.each([
     })();
     if (entry === 'source') expect({ configurationReads, preferenceReads },
       'proved source originals reuse push-owned configuration').toEqual({ configurationReads: 0, preferenceReads: 0 });
+    if (encrypted) {
+      expect(pending).toEqual([expect.objectContaining({
+        localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId, original: { sourceSessionId, sourceTurn } }),
+        followSources: [expect.objectContaining({ sourceSessionId, sourceTurn, rule: { ruleId: 'new-rule', ruleVersion: 0 } })],
+      })]);
+      return;
+    }
     const refuses = ['other-home-section', 'missing-section', 'section-moved', 'future-core', 'future-extension'].includes(restriction);
     if (refuses) {
       expect(pending).toEqual([]);
@@ -999,7 +1133,7 @@ it.each([
   const receiver = { kind: 'account' as const };
   const definition = { v: 1 as const, enabled: true,
     filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], scope: 'all_accessible',
-      tagIds: [{ serverId: homeId, tagId: 'source-tag' }] }), policy: { preset: 'everything' as const } };
+      tagIds: { include: [{ serverId: homeId, tagId: 'source-tag' }], exclude: [] } }), policy: { preset: 'everything' as const } };
   const rule = { ruleId: 'personal-rule', version: 0, receiver: { kind: 'account' as const },
     inception: { createdAt: 100 }, content: sealSessionFollowRuleContentV1({ ruleId: 'personal-rule', receiver, definition, mode, material }) };
   const stored = (value: unknown) => material ? encodeBase64(encryptLegacy(value, material.secret)) : JSON.stringify(value);

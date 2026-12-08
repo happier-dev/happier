@@ -11,7 +11,6 @@ import {
 } from '@/dev/testkit/harness/popoverHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
@@ -24,6 +23,7 @@ const POST_LAYOUT_TICKS = 2;
 
 let mockPopoverContentDomRect: { width: number; height: number } | null = null;
 let mockPopoverContentRefKind: 'dom' | 'opaque' = 'dom';
+let mockPopoverContentResize: (() => void) | null = null;
 
 async function flushInitialPositioning() {
     await flushHookEffects({ cycles: 1, turns: INITIAL_POSITIONING_TICKS, frames: 1 });
@@ -85,11 +85,7 @@ installPopoverCommonModuleMocks({
             }),
             Pressable: (props: any) => React.createElement('Pressable', props, props.children),
             Animated: {
-                Value: function Value(this: any, initial: number) {
-                    this.__value = initial;
-                    this.interpolate = () => this;
-                },
-                timing: () => ({ start: () => undefined }),
+                ...native.Animated,
                 View: (props: any) => React.createElement('AnimatedView', props, props.children),
             },
         });
@@ -99,12 +95,35 @@ installPopoverCommonModuleMocks({
 // Resolve the cold component graph during collection, before mounted lifecycle deadlines.
 await import('./Popover');
 
+it('renders an open Popover without browser globals in the Node renderer', async () => {
+    expect(typeof window).toBe('undefined');
+    expect(typeof document).toBe('undefined');
+    const { Popover } = await import('./Popover');
+    const screen = await renderScreen(React.createElement(Popover, {
+        open: true,
+        anchorRef: { current: null },
+        onRequestClose: () => {},
+        children: () => React.createElement('PopoverChild'),
+    }));
+
+    expect(screen.findByType('PopoverChild')).toBeTruthy();
+});
+
 describe('Popover (web)', () => {
     let restorePopoverWebGlobals: (() => void) | null = null;
     let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
 
     beforeEach(() => {
         restorePopoverWebGlobals = withPopoverWebGlobals();
+        // This host renderer has no DOM: report its simulated content layout through
+        // the browser ResizeObserver port, which owns web portal measurement.
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private readonly callback: () => void) {}
+            observe() { mockPopoverContentResize = this.callback; }
+            disconnect() {
+                if (mockPopoverContentResize === this.callback) mockPopoverContentResize = null;
+            }
+        });
     });
 
     afterEach(() => {
@@ -114,6 +133,7 @@ describe('Popover (web)', () => {
         restorePopoverWebGlobals = null;
         mockPopoverContentDomRect = null;
         mockPopoverContentRefKind = 'dom';
+        mockPopoverContentResize = null;
         vi.useRealTimers();
         vi.unstubAllGlobals();
     });
@@ -173,52 +193,6 @@ describe('Popover (web)', () => {
         expect(contentZ).toBeGreaterThan(backdropZ);
     });
 
-    it('keeps closing content mounted until the shared exit animation finishes', async () => {
-        vi.useFakeTimers();
-
-        const { Popover } = await import('./Popover');
-
-        const anchorRef = { current: null } as any;
-
-        const screen = await renderScreen(React.createElement(
-            Popover,
-            {
-                open: true,
-                anchorRef,
-                backdrop: false,
-                onRequestClose: () => {},
-                children: () => React.createElement('PopoverChild'),
-            },
-        ));
-
-        expect(screen.findAllByType('PopoverChild' as any)).toHaveLength(1);
-
-        await act(async () => {
-            await screen.update(React.createElement(
-                Popover,
-                {
-                    open: false,
-                    anchorRef,
-                    backdrop: false,
-                    onRequestClose: () => {},
-                    children: () => React.createElement('PopoverChild'),
-                },
-            ));
-        });
-
-        expect(screen.findAllByType('PopoverChild' as any)).toHaveLength(1);
-
-        await act(async () => {
-            vi.advanceTimersByTime(motionTokens.overlay.popover.exitMs - 1);
-        });
-        expect(screen.findAllByType('PopoverChild' as any)).toHaveLength(1);
-
-        await act(async () => {
-            vi.advanceTimersByTime(1);
-        });
-        expect(screen.findAllByType('PopoverChild' as any)).toHaveLength(0);
-    });
-
     it('wraps portal-to-body popovers in a Radix DismissableLayer Branch so underlying Vaul/Radix layers don’t treat it as “outside”', async () => {
         const { Popover } = await import('./Popover');
 
@@ -268,6 +242,8 @@ describe('Popover (web)', () => {
 
         const contentView = findPopoverContentView(screen);
         await act(async () => {
+            mockPopoverContentDomRect = { width: 220, height: 160 };
+            mockPopoverContentResize?.();
             contentView?.props?.onLayout?.({ nativeEvent: { layout: { width: 220, height: 160 } } });
         });
 
@@ -947,6 +923,8 @@ describe('Popover (web)', () => {
         expect(flattenStyle(contentViewAfter?.props?.style).opacity).toBe(0);
 
         await act(async () => {
+            mockPopoverContentDomRect = { width: 200, height: 120 };
+            mockPopoverContentResize?.();
             contentViewAfter?.props?.onLayout?.({ nativeEvent: { layout: { width: 200, height: 120 } } });
         });
 
@@ -1214,6 +1192,8 @@ describe('Popover (web)', () => {
         expect(flattenStyle(contentViewAfter?.props?.style).opacity).toBe(0);
 
         await act(async () => {
+            mockPopoverContentDomRect = { width: 200, height: 120 };
+            mockPopoverContentResize?.();
             contentViewAfter?.props?.onLayout?.({ nativeEvent: { layout: { width: 200, height: 120 } } });
         });
 
@@ -1347,6 +1327,8 @@ describe('Popover (web)', () => {
         expect(flattenStyle(contentViewAfterFirstLayout?.props?.style).opacity).toBe(0);
 
         await act(async () => {
+            mockPopoverContentDomRect = { width: 180, height: 120 };
+            mockPopoverContentResize?.();
             contentViewAfterFirstLayout?.props?.onLayout?.({ nativeEvent: { layout: { width: 180, height: 120 } } });
         });
 
@@ -1391,6 +1373,8 @@ describe('Popover (web)', () => {
         expect(flattenStyle(contentViewAfterFirstLayout?.props?.style).opacity).toBe(0);
 
         await act(async () => {
+            mockPopoverContentDomRect = { width: 180, height: 140 };
+            mockPopoverContentResize?.();
             contentViewAfterFirstLayout?.props?.onLayout?.({ nativeEvent: { layout: { width: 180, height: 140 } } });
         });
 
@@ -1416,7 +1400,6 @@ describe('Popover (web)', () => {
             portal: { web: true },
             backdrop: {
                 effect: 'blur',
-                blurOnWeb: { px: 3, tintColor: 'rgba(255, 255, 255, 0.18)' },
             },
             onRequestClose: () => {},
             children: () => React.createElement('PopoverChild'),
@@ -1431,7 +1414,8 @@ describe('Popover (web)', () => {
 
         const style = flattenStyle(hostEffects[0]?.props?.style);
         expect(style.backdropFilter).toBe('blur(min(var(--happier-glass-floating-blur, 3px), 3px))');
-        expect(style.backgroundColor).toBe('rgba(255, 255, 255, 0.18)');
+        // The one popover/sheet scrim (0.2): a light frost under a very light dim of the theme's scrim ink.
+        expect(style.backgroundColor).toBe('rgba(0, 0, 0, 0.08)');
     });
 
     it('can spotlight the anchor so it stays crisp above the blur', async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -60,12 +60,6 @@ const diagnosticsDocPath = fileURLToPath(
 );
 const hostRuntimeExternalsSourcePath = fileURLToPath(
   new URL('../../../packages/protocol/src/plugins/ui/hostRuntimeExternals.ts', import.meta.url),
-);
-const packagingIndexDocPath = fileURLToPath(
-  new URL('../content/docs/plugins/packaging/index.mdx', import.meta.url),
-);
-const installTrustDocPath = fileURLToPath(
-  new URL('../content/docs/plugins/packaging/install-trust.mdx', import.meta.url),
 );
 const externalSessionsDocPath = fileURLToPath(
   new URL('../content/docs/plugins/surfaces/external-sessions.mdx', import.meta.url),
@@ -137,7 +131,6 @@ test('keeps final UI author contracts scoped to the one public owner', () => {
   const glossary = normalizedSource(glossaryDocPath);
 
   for (const requiredSource of [
-    'Host API 1.0.0',
     '`search` and `selection` props',
     'do not create, filter, or paginate a Data query',
   ]) {
@@ -151,7 +144,7 @@ test('keeps final UI author contracts scoped to the one public owner', () => {
   ]) {
     assert.match(crossPlugin, new RegExp(requiredSource.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'));
   }
-  assert.doesNotMatch(crossPlugin, /\b(?:Triage|workItemSourcesV1)\b/u);
+  assert.doesNotMatch(crossPlugin, /\bworkItemSourcesV1\b/u);
   assert.match(crossPlugin, /`TargetedSurface`/u);
   assert.match(crossPlugin, /symbolic `targetedSurface` node/u);
   assert.doesNotMatch(normalizedSource(pluginUiIndexDocPath), /## Cross-plugin surface roles/u);
@@ -192,23 +185,13 @@ test('keeps final UI author contracts scoped to the one public owner', () => {
   assert.match(uiArtifacts, /entry\.cjs\.bundle/u);
 });
 
-test('documents the canonical same-realm host map exactly', () => {
-  const canonicalSource = readFileSync(hostRuntimeExternalsSourcePath, 'utf8');
-  const canonicalBlock = canonicalSource.match(
-    /PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS = Object\.freeze\(\[([\s\S]*?)\] as const\)/u,
-  );
-  assert.ok(canonicalBlock, 'canonical host-runtime external list must remain parseable');
-  const canonicalSpecifiers = [...canonicalBlock[1].matchAll(/'([^']+)'/gu)]
-    .map((match) => match[1]);
-
+test('routes the same-realm host map reference to its canonical source', () => {
   const documentationSource = readFileSync(uiArtifactsDocPath, 'utf8');
-  const documentationBlock = documentationSource.match(
-    /The same-realm host map supplies only these exact specifiers:\s*```text\n([\s\S]*?)\n```/u,
-  );
-  assert.ok(documentationBlock, 'UI artifact docs must publish the exact host map');
-  const documentedSpecifiers = documentationBlock[1].split('\n').map((line) => line.trim());
-
-  assert.deepEqual(documentedSpecifiers, canonicalSpecifiers);
+  const repositoryPath = relative(repoRoot, hostRuntimeExternalsSourcePath).replaceAll('\\', '/');
+  const linkedRepositoryPaths = [...documentationSource.matchAll(/\[[^\]]+\]\((https:\/\/github\.com\/happier-dev\/happier\/blob\/[^)]+)\)/gu)]
+    .map(([, href]) => new URL(href).pathname.split('/').slice(5).join('/'));
+  assert.ok(existsSync(hostRuntimeExternalsSourcePath), 'canonical host map must exist');
+  assert.ok(linkedRepositoryPaths.includes(repositoryPath), 'UI artifact docs must link the canonical host map');
 });
 
 test('keeps development observation and renderer failure recovery with their current owners', () => {
@@ -237,7 +220,7 @@ test('keeps development observation and renderer failure recovery with their cur
   assert.doesNotMatch(diagnostics, /crash_threshold_reached|crash_reset_context|daemon-owned crash watchdog/u);
 });
 
-test('keeps live runtime currentness and install decisions on their simplified contracts', () => {
+test('keeps live runtime currentness with the current plugin occurrence', () => {
   const pluginUiIndex = normalizedSource(pluginUiIndexDocPath);
   assert.match(pluginUiIndex, /host owns process-local occurrence currentness/u);
   assert.doesNotMatch(pluginUiIndex, /generation replacement|revalidates generation/u);
@@ -245,10 +228,6 @@ test('keeps live runtime currentness and install decisions on their simplified c
   const externalSessions = normalizedSource(externalSessionsDocPath);
   assert.match(externalSessions, /current plugin occurrence/u);
   assert.doesNotMatch(externalSessions, /current plugin generation|generation fencing|exact-generation/u);
-
-  for (const path of [packagingIndexDocPath, installTrustDocPath]) {
-    assert.doesNotMatch(normalizedSource(path), /Install & Trust/u);
-  }
 });
 
 test('keeps the default scaffold manifest projection aligned with the action declaration', () => {

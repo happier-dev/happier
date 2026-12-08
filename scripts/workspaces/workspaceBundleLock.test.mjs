@@ -10,12 +10,183 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS,
+  WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE,
   WORKSPACE_BUNDLE_LOCK_TIMEOUT_ERROR_CODE,
+  createWorkspaceBundleLockPriorityScope,
+  observeWorkspaceBundleLockPriority,
   withWorkspaceBundleLock,
   withWorkspaceBundleLockSync,
 } from './workspaceBundleLock.mjs';
 import { withOptionalCliSharedDepsBuildLock } from '../../apps/cli/scripts/optionalWorkspaceBundleLock.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
+import { createWorkspaceBuildResourceObservation } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
+
+for (const mode of ['async', 'sync']) for (const ownerKind of ['lock', 'priority-claim']) {
+  test(`workspace bundle ${mode} retires ${ownerKind} history without growing quarantine names`, () => {
+    const script = `
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+const root = fs.mkdtempSync(join(tmpdir(), 'workspace-reclaim-name-'));
+const lockPath = join(root, 'publication.lock');
+const ownerPath = lockPath + ${JSON.stringify(ownerKind === 'priority-claim' ? '.priority-claim' : '')};
+const nativeRename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  assert.equal((String(to).match(/\\.reclaim-/g) ?? []).length, 1,
+    'retiring retained history must not append another quarantine suffix');
+  return nativeRename(from, to);
+};
+syncBuiltinESMExports();
+try {
+  const owner = await import(${JSON.stringify(new URL('./workspaceBundleLock.mjs', import.meta.url).href)});
+  for (let cleanup = 0; cleanup < 2; cleanup++) {
+    // Include legacy nested history: retiring it must return to the base name.
+    fs.writeFileSync(ownerPath + '.reclaim-history'.repeat(cleanup + 1), JSON.stringify({
+      pid: 2147483000, createdAtMs: 1, updatedAtMs: 1,
+    }));
+    const result = ${mode === 'async' ? 'await owner.withWorkspaceBundleLock' : 'owner.withWorkspaceBundleLockSync'}(({ assertOwned }) => {
+      assertOwned(); return 'published';
+    }, { lockPath, wait: false });
+    assert.equal(result, 'published');
+    assert.deepEqual(fs.readdirSync(root), []);
+  }
+} finally {
+  fs.renameSync = nativeRename;
+  fs.rmSync(root, { recursive: true, force: true });
+}
+`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  });
+}
+
+for (const mode of ['async', 'sync']) {
+  test(`${mode} joint priority yields free resources while blocked and retains its age when ready`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'workspace-priority-convoy-'));
+    const first = join(root, 'first.lock');
+    const second = join(root, 'second.lock');
+    const acquire = mode === 'async' ? withWorkspaceBundleLock : withWorkspaceBundleLockSync;
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => ++now);
+    let joint;
+    let blockedSnapshot;
+    const contenders = [];
+    const options = lockPath => {
+      const priorityScope = createWorkspaceBundleLockPriorityScope({ resources: [{ path: lockPath }] });
+      contenders.push(priorityScope);
+      return { lockPath, wait: false, priorityScope };
+    };
+    const expectPriority = attempt => mode === 'async'
+      ? assert.rejects(attempt, { code: 'EWORKSPACEBUNDLELOCKBUSY' })
+      : assert.throws(attempt, { code: 'EWORKSPACEBUNDLELOCKBUSY' });
+    try {
+      // The holder is a different operation even though this controlled fixture
+      // runs in one process. Only the clock is mocked; all leases are real.
+      await withWorkspaceBundleLock(async () => {
+        joint = createWorkspaceBundleLockPriorityScope({ resources: [{ path: first }, { path: second }] });
+        joint.activate();
+        blockedSnapshot = observeWorkspaceBundleLockPriority(second);
+        assert.equal(await acquire(() => 'newer completed before first released', options(second)),
+          'newer completed before first released');
+      }, { lockPath: first, wait: false });
+
+      assert.notEqual(observeWorkspaceBundleLockPriority(second), blockedSnapshot,
+        'the existing observation must expose the sibling release that restores eligibility');
+      // A stream of newer arrivals cannot erase the joint scope's original age.
+      for (let arrival = 0; arrival < 3; arrival++) {
+        await expectPriority(() => acquire(() => assert.fail('newer arrival passed a ready joint scope'), options(second)));
+      }
+      const runJoint = () => acquire(() => 'joint admitted', { lockPath: second, wait: false, priorityScope: joint });
+      if (mode === 'async') {
+        assert.equal(await acquire(async () => {
+          await expectPriority(() => acquire(() => assert.fail('newer arrival passed a partially acquired joint scope'), options(second)));
+          return runJoint();
+        }, { lockPath: first, wait: false, priorityScope: joint }), 'joint admitted');
+      } else {
+        assert.equal(acquire(() => {
+          assert.throws(() => acquire(() => assert.fail('newer arrival passed a partially acquired joint scope'), options(second)),
+            { code: 'EWORKSPACEBUNDLELOCKBUSY' });
+          return runJoint();
+        }, { lockPath: first, wait: false, priorityScope: joint }), 'joint admitted');
+      }
+    } finally {
+      for (const contender of contenders) contender.dispose();
+      joint?.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const mode of ['async', 'sync']) for (const blocker of ['priority scope', 'priority claim']) {
+  test(`workspace bundle ${mode} busy diagnostic identifies the ${blocker} with no base lease`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'workspace-busy-owner-'));
+    const lockPath = join(root, 'publication.lock');
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now++);
+    const predecessor = createWorkspaceBundleLockPriorityScope({ resources: [{ path: lockPath }] });
+    const contender = createWorkspaceBundleLockPriorityScope({ resources: [{ path: lockPath }] });
+    try {
+      if (blocker === 'priority scope') predecessor.activate();
+      else {
+        let owner;
+        withWorkspaceBundleLockSync(() => { owner = readFileSync(lockPath, 'utf8'); }, { lockPath });
+        writeFileSync(`${lockPath}.priority-claim`, owner);
+      }
+      assert.equal(existsSync(lockPath), false);
+      const options = { lockPath, wait: false, priorityScope: contender };
+      const checkError = error => {
+        assert.equal(error.code, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE);
+        assert.ok(error.message.includes(`pid=${process.pid}`), 'busy diagnostic must name the actual priority blocker');
+        return true;
+      };
+      const publish = () => assert.fail('a live priority blocker must prevent publication');
+      if (mode === 'async') await assert.rejects(withWorkspaceBundleLock(publish, options), checkError);
+      else assert.throws(() => withWorkspaceBundleLockSync(publish, options), checkError);
+    } finally {
+      contender.dispose();
+      predecessor.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('workspace admission observes a same-host owner dying with a fresh heartbeat and unchanged lock bytes', {
+  timeout: 10_000,
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-dead-holder-observation-'));
+  const lockPath = join(root, 'publication.lock');
+  const source = `import {withWorkspaceBundleLock} from ${JSON.stringify(new URL('./workspaceBundleLock.mjs', import.meta.url).href)};
+    await withWorkspaceBundleLock(async () => {
+      process.stdin.once('data', () => process.exit(0));
+      process.stdout.write('held');
+      await new Promise(() => {});
+    }, {lockPath: process.argv[1], startWorkspaceLockHeartbeatImpl: () => null});`;
+  const owner = spawn(process.execPath, ['--input-type=module', '-e', source, lockPath], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(owner, 'close');
+  try {
+    await once(owner.stdout, 'data');
+    const observation = createWorkspaceBuildResourceObservation({ locks: [{ path: lockPath }] });
+    const liveSnapshot = observation.readSnapshot();
+    const ownerValue = JSON.parse(readFileSync(lockPath, 'utf8'));
+    writeFileSync(lockPath, JSON.stringify({ ...ownerValue, updatedAtMs: Date.now() + 1 }));
+    assert.equal(observation.readSnapshot(), liveSnapshot, 'heartbeat writes do not retry admission');
+    const rawBeforeDeath = readFileSync(lockPath, 'utf8');
+    owner.stdin.end('exit');
+    assert.equal((await exited)[0], 0);
+    assert.equal(readFileSync(lockPath, 'utf8'), rawBeforeDeath, 'death leaves the fresh lease untouched');
+    const deadSnapshot = observation.readSnapshot();
+    assert.equal(await withWorkspaceBundleLock(() => 'reclaimed', { lockPath, wait: false }), 'reclaimed');
+    assert.notEqual(deadSnapshot, liveSnapshot, 'the admission observer must expose canonical dead-owner reclamation');
+  } finally {
+    if (owner.exitCode === null) owner.stdin.end('exit');
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 // These temporary-lock fixtures exercise standalone contention. The routed
 // runner's charged-payload restriction belongs to its real workspace leases,
@@ -292,7 +463,9 @@ for (const mode of ['async', 'sync']) {
             assert.equal(waited, true);
             assertOwned();
             if (${JSON.stringify(race)} === 'restored-by-reaper-with-successor') {
-              fs.unlinkSync(claimPath);
+              // Cleanup may already have retired the restored own claim;
+              // the successor must survive either publication-time state.
+              fs.rmSync(claimPath, { force: true });
               fs.writeFileSync(claimPath, successorRaw);
             }
             return 'published';
@@ -672,7 +845,7 @@ void result;
       ],
       { cwd: cliCommonDir, encoding: 'utf8' },
     );
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.status, 0, [result.stderr, result.stdout].filter(Boolean).join('\n'));
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true });
   }
@@ -1109,6 +1282,65 @@ for (const testCase of cases.values()) {
     });
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+for (const mode of ['async', 'sync']) {
+  for (const ownerKind of ['lock', 'priority-claim']) {
+    test(`workspace bundle ${mode} reobserves ${ownerKind} cleanup after a peer recoverer retires its quarantine`, () => {
+      // Interleave real recoverers at the native rename boundary, before the
+      // first contender can read its newly quarantined stale snapshot.
+      const script = `
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+const root = fs.mkdtempSync(join(tmpdir(), 'workspace-peer-reclaim-'));
+const lockPath = join(root, 'publication.lock');
+const ownerPath = lockPath + ${JSON.stringify(ownerKind === 'priority-claim' ? '.priority-claim' : '')};
+const retainedPath = ownerPath + '.reclaim-history';
+fs.writeFileSync(retainedPath, JSON.stringify({
+  pid: 2147483000, createdAtMs: 1, updatedAtMs: 1,
+}));
+const nativeRename = fs.renameSync;
+const events = [];
+let peerRan = false;
+let withWorkspaceBundleLockSync;
+const options = { lockPath, pollIntervalMs: 1, startWorkspaceLockHeartbeatImpl: () => null };
+fs.renameSync = (from, to) => {
+  const result = nativeRename(from, to);
+  if (from === retainedPath && !peerRan) {
+    peerRan = true;
+    assert.equal(fs.existsSync(to), true);
+    withWorkspaceBundleLockSync(({ assertOwned }) => {
+      assertOwned(); events.push('peer');
+    }, options);
+    assert.equal(fs.existsSync(to), false, 'peer must retire the first recoverer quarantine');
+  }
+  return result;
+};
+syncBuiltinESMExports();
+try {
+  const owner = await import(${JSON.stringify(new URL('./workspaceBundleLock.mjs', import.meta.url).href)});
+  withWorkspaceBundleLockSync = owner.withWorkspaceBundleLockSync;
+  const result = ${mode === 'async' ? 'await owner.withWorkspaceBundleLock' : 'owner.withWorkspaceBundleLockSync'}(({ assertOwned }) => {
+    assertOwned(); events.push('contender'); return 'published';
+  }, options);
+  assert.equal(result, 'published');
+  assert.equal(peerRan, true);
+  assert.deepEqual(events, ['peer', 'contender']);
+  assert.deepEqual(fs.readdirSync(root), []);
+} finally {
+  fs.renameSync = nativeRename;
+  fs.rmSync(root, { recursive: true, force: true });
+}
+`;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+        encoding: 'utf8', timeout: 5_000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+    });
   }
 }
 

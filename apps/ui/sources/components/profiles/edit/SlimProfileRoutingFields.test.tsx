@@ -3,19 +3,23 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import {
-    createProviderErrorV1,
-    DEFAULT_PROVIDER_SETTINGS_V1,
-    ProviderConnectionIdSchema,
+    createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import {
+    DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
+import {
+    ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import {
     serializeModelVisibilityRefV1,
     type ProviderBoundModelRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/providers/selection/v1';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import type { OptionPickerOverlayProps } from '@/components/sessions/pickers/OptionPickerOverlay';
+import { Item } from '@/components/ui/lists/Item';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
-import { renderScreen } from '@/dev/testkit';
+import { findTestInstanceByTypeWithProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -24,7 +28,6 @@ import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connect
 
 import {
     installProfileEditFormModuleMocks,
-    profileEditFormTestState,
     resetProfileEditFormTestState,
 } from './profileEditFormTestHelpers';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
@@ -36,7 +39,6 @@ let providersFeatureEnabled = true;
 let optionPickerOverlayProps: Array<OptionPickerOverlayProps<ProviderBoundModelRef | null>> = [];
 let providerProjectionGroups: SessionModelProjectionGroup[] = [];
 let providerCurrentSelectionRecovery: DaemonProviderCurrentSelectionRecoveryV1 | null = null;
-let providerProjectionError: unknown = null;
 const providerProjectionRefresh = vi.fn(async () => {});
 const confirmExperimental = vi.fn(async (_confirmation: unknown, commitSelection: () => void) => {
     commitSelection();
@@ -83,7 +85,7 @@ vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
             groups: providerProjectionGroups,
             currentSelectionRecovery: providerCurrentSelectionRecovery,
         },
-        error: providerProjectionError,
+        error: null,
         loading: false,
         status: 'success',
         refresh: providerProjectionRefresh,
@@ -113,6 +115,16 @@ vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
         return React.createElement('OptionPickerOverlay');
     },
 }));
+
+const { Modal, ModalProvider } = await vi.importActual<typeof import('@/modal')>('@/modal');
+
+function renderProfileRouting(fields: React.ReactElement) {
+    return renderScreen(<ModalProvider>{fields}</ModalProvider>);
+}
+
+function preferredModelRow(screen: Awaited<ReturnType<typeof renderProfileRouting>>) {
+    return findTestInstanceByTypeWithProps(screen, Item, { title: 'profiles.preferredModel.title' });
+}
 
 function claudeEntry(): ResolvedBackendCatalogEntry {
     return {
@@ -228,13 +240,11 @@ function sameModelProviderGroup(input: Readonly<{
 describe('SlimProfileRoutingFields model visibility', () => {
     const previousScope = getStorage().getState().settingsScope;
     beforeEach(() => {
-        profileEditFormTestState.modalShowSpy.mockReset();
         settingsState = settingsParse({});
         providersFeatureEnabled = true;
         optionPickerOverlayProps = [];
         providerProjectionGroups = [];
         providerCurrentSelectionRecovery = null;
-        providerProjectionError = null;
         providerProjectionRefresh.mockClear();
         confirmExperimental.mockClear();
         clearExperimentalFailure.mockClear();
@@ -242,7 +252,8 @@ describe('SlimProfileRoutingFields model visibility', () => {
         getStorage().setState({ settingsScope: { serverId: 'server-profile', accountId: 'profile-routing-fixture' } });
         resetProviderCatalogSnapshotsForTests();
     });
-    afterEach(() => {
+    afterEach(async () => {
+        await act(async () => { Modal.hideAll(); });
         resetProviderCatalogSnapshotsForTests();
         getStorage().setState({ settingsScope: previousScope });
     });
@@ -278,7 +289,7 @@ describe('SlimProfileRoutingFields model visibility', () => {
             }).catalog,
         }, true);
         const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
+        const screen = await renderProfileRouting(<SlimProfileRoutingFields
             entries={[entry]}
             machineId={null}
             serverId="server-profile"
@@ -296,26 +307,10 @@ describe('SlimProfileRoutingFields model visibility', () => {
             onPreferredModelChange={vi.fn()}
         />);
 
-        const preferredModelRow = screen.findAll((row) => (
-            typeof row.props.onPress === 'function'
-            && row.props.title === 'profiles.preferredModel.title'
-        )).at(-1);
-        expect(preferredModelRow).toBeTruthy();
-        expect(preferredModelRow?.props.subtitle).toBe(current.name);
-        expect(preferredModelRow?.props.detail).toBeUndefined();
-        await act(async () => {
-            preferredModelRow?.props.onPress?.();
-        });
-
-        const modalRequest = profileEditFormTestState.modalShowSpy.mock.calls.at(-1)?.[0] as Readonly<{
-            component: React.ComponentType<Record<string, unknown>>;
-            props: Record<string, unknown>;
-        }>;
-        expect(modalRequest).toBeTruthy();
-        await renderScreen(React.createElement(modalRequest.component, {
-            ...modalRequest.props,
-            onClose: vi.fn(),
-        }));
+        const row = preferredModelRow(screen);
+        expect(row.props.subtitle).toBe(current.name);
+        expect(row.props.detail).toBeUndefined();
+        await pressTestInstanceAsync(row);
 
         const options = optionPickerOverlayProps.at(-1)?.sections?.flatMap((section) => section.options) ?? [];
         expect(options.find((option) => option.value?.modelId === current.id)).toMatchObject({
@@ -422,7 +417,7 @@ describe('SlimProfileRoutingFields model visibility', () => {
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
         const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
+        const screen = await renderProfileRouting(<SlimProfileRoutingFields
             entries={[entry]}
             machineId="machine-profile"
             serverId="server-profile"
@@ -435,35 +430,20 @@ describe('SlimProfileRoutingFields model visibility', () => {
             onPreferredModelChange={vi.fn()}
         />);
 
-        const preferredModelRow = screen.findAll((row) => (
-            typeof row.props.onPress === 'function'
-            && row.props.title === 'profiles.preferredModel.title'
-        )).at(-1);
-        expect(preferredModelRow).toBeTruthy();
-        await act(async () => {
-            preferredModelRow?.props.onPress?.();
-        });
+        await pressTestInstanceAsync(preferredModelRow(screen));
 
-        const modalRequest = profileEditFormTestState.modalShowSpy.mock.calls.at(-1)?.[0] as Readonly<{
-            component: React.ComponentType<Record<string, unknown>>;
-            props: Record<string, unknown>;
-        }>;
-        await renderScreen(React.createElement(modalRequest.component, {
-            ...modalRequest.props,
-            onClose: vi.fn(),
-        }));
-
+        expect(optionPickerOverlayProps.at(-1)).toBeDefined();
         const options = optionPickerOverlayProps.at(-1)?.sections?.flatMap((section) => section.options) ?? [];
         expect(options.some((option) => option.value?.providerConnectionId === 'pc_stale')).toBe(false);
     });
 
-    it('confirms an experimental Provider model in the exact Profile scope before persisting it', async () => {
+    it('saves an experimental Profile preference without granting execution consent', async () => {
         providerProjectionGroups = [experimentalProviderGroup()];
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
         const onPreferredModelChange = vi.fn();
         const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
+        const screen = await renderProfileRouting(<SlimProfileRoutingFields
             entries={[entry]}
             machineId="machine-profile"
             serverId="server-profile"
@@ -477,27 +457,12 @@ describe('SlimProfileRoutingFields model visibility', () => {
         />);
 
         expect(confirmationHookInputs.at(-1)).toMatchObject({
-            enabled: true,
+            enabled: false,
             machineId: 'machine-profile',
             serverId: 'server-profile',
             agentTargetKey,
         });
-        const preferredModelRow = screen.findAll((row) => (
-            typeof row.props.onPress === 'function'
-            && row.props.title === 'profiles.preferredModel.title'
-        )).at(-1);
-        await act(async () => {
-            preferredModelRow?.props.onPress?.();
-        });
-        const modalRequest = profileEditFormTestState.modalShowSpy.mock.calls.at(-1)?.[0] as Readonly<{
-            component: React.ComponentType<Record<string, unknown>>;
-            props: Record<string, unknown>;
-        }>;
-        await renderScreen(React.createElement(modalRequest.component, {
-            ...modalRequest.props,
-            onClose: vi.fn(),
-        }));
-
+        await pressTestInstanceAsync(preferredModelRow(screen));
         const experimentalRef = experimentalProviderGroup().rows[0]!.ref;
         const experimentalOption = optionPickerOverlayProps.at(-1)?.sections
             ?.flatMap((section) => section.options)
@@ -508,42 +473,13 @@ describe('SlimProfileRoutingFields model visibility', () => {
             await Promise.resolve();
         });
 
-        expect(confirmExperimental).toHaveBeenCalledWith(expect.objectContaining({
-            connectionId: experimentalRef.providerConnectionId,
-            expectedConnectionRevision: 7,
-            agentTargetKey,
-            modelId: experimentalRef.modelId,
-        }), expect.any(Function));
+        expect(confirmExperimental).not.toHaveBeenCalled();
         expect(onPreferredModelChange).toHaveBeenCalledWith(expect.objectContaining({
             v: 1,
             ref: experimentalRef,
         }));
     });
 
-    it('renders typed Provider projection recovery and retries through the projection owner', async () => {
-        providerProjectionError = createProviderErrorV1('provider_endpoint_unavailable', {
-            machineId: 'machine-profile',
-        });
-        const entry = claudeEntry();
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
-            entries={[entry]}
-            machineId="machine-profile"
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={resolveProfileBackendTargetKeyForEntry(entry)}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
-        />);
-
-        expect(screen.findByTestId('provider-error:provider_endpoint_unavailable')).toBeTruthy();
-        expect(screen.findByTestId('provider-error-action:provider_endpoint_unavailable')).toBeTruthy();
-        await screen.pressByTestIdAsync('provider-error-action:provider_endpoint_unavailable');
-        expect(providerProjectionRefresh).toHaveBeenCalledOnce();
-    });
 });
 
 describe('SlimProfileRoutingFields per-agent defaults', () => {

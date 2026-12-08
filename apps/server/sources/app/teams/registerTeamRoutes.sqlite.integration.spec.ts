@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import sharp from "sharp";
 import type { FastifyRequest } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,9 +7,12 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import { createServiceAccountTokenIdentityFields } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
-import { NO_TEAM_CAPABILITIES_V1 } from "@happier-dev/protocol";
+import { NO_TEAM_CAPABILITIES_V1, TeamUsageResponseV1Schema } from "@happier-dev/protocol";
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 } from "@happier-dev/protocol/teams";
+import { readPublicFile } from "@/storage/blob/files";
 import { db } from "@/storage/db";
+import { inTx } from '@/storage/inTx';
+import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerTeamRoutes } from "./registerTeamRoutes";
@@ -75,6 +79,132 @@ describe("Team routes (SQLite integration)", () => {
         expect(unauthenticated.statusCode).toBe(401);
     });
 
+    it("records a distinct current Terms assent when a Cloud Account first creates a Team", async () => {
+        const owner = await account();
+        const cloudApp = createAuthenticatedTestApp();
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        try {
+            const requestKey = crypto.randomUUID();
+            const create = (termsAcceptance?: { version: "2026-12-06" }) => cloudApp.inject({
+                method: "POST", url: "/v1/teams/create", headers: { "x-test-user-id": owner.id },
+                payload: { v: 1, name: "Cloud team", requestKey, ...(termsAcceptance ? { termsAcceptance } : {}) },
+            });
+            const missing = await create();
+            expect(missing.statusCode).toBe(403);
+            expect(missing.json()).toEqual({ error: "terms_acceptance_required" });
+            expect(await db.team.count({ where: { name: "Cloud team" } })).toBe(0);
+
+            const forged = await cloudApp.inject({ method: "POST", url: "/v1/teams/create",
+                headers: { "x-test-user-id": owner.id, "x-test-auth-token-kind": "api_token" },
+                payload: { v: 1, name: "Cloud team", requestKey: crypto.randomUUID(),
+                    termsAcceptance: { version: "2026-12-06" } },
+            });
+            expect(forged.statusCode).toBe(403);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(await db.team.count({ where: { name: "Cloud team" } })).toBe(0);
+
+            const accepted = await create({ version: "2026-12-06" });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
+                expect.objectContaining({ accountId: owner.id, termsVersion: "2026-12-06",
+                    acceptedAt: expect.any(Date), context: "team_creation" }),
+            ]);
+            const another = await create();
+            expect(another.statusCode).toBe(200);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(1);
+        } finally { await cloudApp.close(); }
+    });
+
+    it("returns the Team's current usage and member attribution to its admins only", async () => {
+        const owner = await account();
+        const member = await account();
+        const stranger = await account();
+        const team = await db.team.create({ data: { name: `Usage ${crypto.randomUUID()}`, paidSeats: 2,
+            memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } },
+        select: { id: true } });
+        const cloudApp = createAuthenticatedTestApp();
+        const priorPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' });
+        try {
+            const key = { ownerKind: 'team' as const, ownerId: team.id, accountId: owner.id,
+                metric: 'growth_social_jobs' as const };
+            const reserved = await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 2, limit: 3 }));
+            expect(reserved.ok).toBe(true);
+            await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 2, settledDelta: 1 }));
+            const read = (actor: string) => cloudApp.inject({ method: 'POST', url: '/v1/teams/usage',
+                headers: { 'x-test-user-id': actor }, payload: { v: 1, teamId: team.id } });
+            expect((await read(stranger.id)).statusCode).toBe(404);
+            const refused = await read(member.id);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toMatchObject({ error: 'team_forbidden' });
+            const response = await read(owner.id);
+            expect(response.statusCode, response.body).toBe(200);
+            const body = TeamUsageResponseV1Schema.parse(response.json());
+            expect(body.quota.period).toMatch(/^\d{4}-\d{2}$/);
+            expect(body.members).toEqual([{ accountId: owner.id, meters: [{
+                metric: 'growth_social_jobs', reserved: 0, settled: 1,
+            }] }]);
+        } finally {
+            await cloudApp.close();
+            if (priorPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = priorPlansConfig;
+        }
+    });
+
+    it("allows one active Team Free workspace per owner on Cloud", async () => {
+        const owner = await account();
+        const cloudApp = createAuthenticatedTestApp();
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_PLANS__CONFIG: "cloud" });
+        try {
+            const create = (name: string) => cloudApp.inject({ method: "POST", url: "/v1/teams/create",
+                headers: { "x-test-user-id": owner.id }, payload: { v: 1, name, requestKey: crypto.randomUUID() } });
+            const first = await create("First free workspace");
+            expect(first.statusCode, first.body).toBe(200);
+            const second = await create("Second free workspace");
+            expect(second.statusCode).toBe(409);
+            expect(second.json()).toMatchObject({ error: "team_conflict" });
+            expect(await db.team.count({ where: { memberships: { some: { accountId: owner.id, role: "owner" } }, archivedAt: null } })).toBe(1);
+        } finally { await cloudApp.close(); }
+    });
+
+    it("writes independent Review policy through the Team Action transport and refuses a member", async () => {
+        const owner = await account();
+        const member = await account();
+        const created = await post("/v1/teams/create", owner.id, { v: 1, name: "Review audience", requestKey: crypto.randomUUID() });
+        expect(created.statusCode, created.body).toBe(200);
+        const teamId: string = created.json().id;
+        await db.teamMembership.create({ data: { teamId, accountId: member.id, role: "member" } });
+        const updated = await post("/v1/teams/policy/set", owner.id, { v: 1, teamId, reviewCreationPolicy: "team_required" });
+        expect(updated.statusCode, updated.body).toBe(200);
+        expect(updated.json().policy).toMatchObject({ reviewCreationPolicy: "team_required", sessionCreationPolicy: "private_default" });
+        const read = await post("/v1/teams/get", owner.id, { v: 1, teamId });
+        expect(read.json().policy.reviewCreationPolicy).toBe("team_required");
+        const refused = await post("/v1/teams/policy/set", member.id, { v: 1, teamId, reviewCreationPolicy: "private_default" });
+        expect(refused.statusCode).toBe(403);
+        expect((await post("/v1/teams/get", owner.id, { v: 1, teamId })).json().policy.reviewCreationPolicy).toBe("team_required");
+    });
+
+    it("writes and reads typed managed defaults through the existing Team policy transport", async () => {
+        const owner = await account();
+        const created = await post("/v1/teams/create", owner.id, { v: 1, name: "Managed defaults", requestKey: crypto.randomUUID() });
+        expect(created.statusCode, created.body).toBe(200);
+        const teamId: string = created.json().id;
+        const managedDefaults = { team: { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" } }, groups: {} };
+        const updated = await post("/v1/teams/policy/set", owner.id, { v: 1, teamId, managedDefaults });
+        expect(updated.statusCode, updated.body).toBe(200);
+        expect(updated.json().policy.managedDefaults).toEqual(managedDefaults);
+        const read = await post("/v1/teams/get", owner.id, { v: 1, teamId });
+        expect(read.statusCode, read.body).toBe(200);
+        expect(read.json().policy).toMatchObject({ managedDefaults, managedDefaultsStatus: "available" });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual(managedDefaults);
+        const invalid = await post("/v1/teams/policy/set", owner.id, {
+            v: 1, teamId, managedDefaults: { team: { permissionModeByAgentTargetKey: { "agent:example.agent/example": "invalid" } }, groups: {} },
+        });
+        expect(invalid.statusCode).toBe(400);
+        expect(invalid.json().error).toBe("invalid_team_input");
+    });
+
     it("serves the credential-resource lifecycle through the Team transport", async () => {
         const owner = await account();
         const created = await post("/v1/teams/create", owner.id, { v: 1, name: "Credentials", requestKey: crypto.randomUUID() });
@@ -105,11 +235,11 @@ describe("Team routes (SQLite integration)", () => {
             resourceId: "route-resource",
             displayName: "Shared subscription",
             source,
-            disclosureCeiling: "direct_allowed",
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
             sessionUsePolicy: "personal_allowed",
             brokerPlacement: null,
             requestPolicy: null,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
             memberGrants: [],
             usageLimits: [],
@@ -126,15 +256,15 @@ describe("Team routes (SQLite integration)", () => {
 
         const memberAccount = await account();
         await db.teamMembership.create({ data: { teamId, accountId: memberAccount.id, role: "member" } });
-        const group = await db.teamGroup.create({ data: { teamId, name: "Developers", nameKey: "developers-route" } });
+        const group = await db.teamGroup.create({ data: { teamId, name: storedPlainPrivateLabel("Developers") } });
         const memberMembership = await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: memberAccount.id } });
         const audience = await post("/v1/teams/credential-resources/audience/set", owner.id, {
             resourceId: "route-resource", expectedRevision: 0,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             // Direct delivery needs no broker Machine, so this case exercises
             // the projection rather than the placement rule that has its own.
-            groupGrants: [{ teamGroupId: group.id, deliveryMode: "direct" }],
-            memberGrants: [{ teamMembershipId: memberMembership.id, deliveryMode: "direct" }],
+            groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["direct"] }],
+            memberGrants: [{ teamMembershipId: memberMembership.id, allowedRoutes: ["direct"] }],
         });
         // Mutation answers remain value-free. The canonical administration
         // projection below proves the whole-audience replacement persisted;
@@ -143,8 +273,8 @@ describe("Team routes (SQLite integration)", () => {
         expect(audience.json()).toEqual({ resourceId: "route-resource", revision: 1 });
         const managerPage = await post("/v1/teams/credential-resources/list", owner.id, { teamId });
         expect(managerPage.json().resources[0]).toMatchObject({
-            groupGrants: [{ teamGroupId: group.id, deliveryMode: "direct" }],
-            memberGrants: [{ teamMembershipId: memberMembership.id, deliveryMode: "direct" }],
+            groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["direct"] }],
+            memberGrants: [{ teamMembershipId: memberMembership.id, allowedRoutes: ["direct"] }],
         });
 
         await db.teamCredentialResource.create({
@@ -179,12 +309,15 @@ describe("Team routes (SQLite integration)", () => {
         expect(memberCatalog.json().resources).toEqual([{
             id: "route-resource",
             teamId,
+            sourceOwnerDisplayName: null,
             displayName: "Shared subscription",
             resourceRevision: 1,
             readiness: { kind: "available" },
             recoveryAction: null,
             mayBroker: false,
             mayReceiveDirect: true,
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
+            allowedRoutes: ["direct"],
             directMaterialState: "never_delivered",
             sessionUsePolicy: "personal_allowed",
             usageCapabilities: {
@@ -248,11 +381,11 @@ describe("Team routes (SQLite integration)", () => {
         const deniedCreate = await post("/v1/teams/credential-resources/create", owner.id, {
             teamId, resourceId: "restricted-route-resource", displayName: "Restricted subscription",
             source,
-            disclosureCeiling: "direct_allowed",
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
             sessionUsePolicy: "personal_allowed",
             brokerPlacement: null,
             requestPolicy: null,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
             memberGrants: [],
             usageLimits: [],
@@ -268,11 +401,11 @@ describe("Team routes (SQLite integration)", () => {
             {
                 teamId, resourceId: "restricted-route-resource", displayName: "Restricted subscription",
                 source,
-                disclosureCeiling: "direct_allowed",
+                deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
                 sessionUsePolicy: "personal_allowed",
                 brokerPlacement: null,
                 requestPolicy: null,
-                allMembersDeliveryMode: null,
+                allMembersAllowedRoutes: null,
                 groupGrants: [],
                 memberGrants: [],
                 usageLimits: [],
@@ -431,13 +564,20 @@ describe("Team routes (SQLite integration)", () => {
                 }).jpeg().toBuffer()).toString("base64"),
             },
         });
-        expect(logo.statusCode).toBe(200);
+        expect(logo.statusCode, logo.body).toBe(200);
         expect(logo.json().logo.width).toBe(480);
-        expect(logo.json().logo.url).toContain(`public/teams/${team.id}/logo/`);
+        const prefix = `public/teams/${team.id}/logo/`;
+        const logoFile = logo.json().logo.url.split(prefix)[1];
+        expect(logoFile).toBeTruthy();
+        const storedLogo = await readPublicFile(prefix + logoFile);
+        const persistedLogo = await db.team.findUniqueOrThrow({ where: { id: team.id }, select: { logoStoredSizeBytes: true } });
+        expect(persistedLogo.logoStoredSizeBytes).toBe(BigInt(storedLogo.byteLength));
 
         const removed = await post("/v1/teams/logo/remove", owner.id, { v: 1, teamId: team.id });
-        expect(removed.statusCode).toBe(200);
+        expect(removed.statusCode, removed.body).toBe(200);
         expect(removed.json().logo).toBeNull();
+        expect(await db.team.findUniqueOrThrow({ where: { id: team.id }, select: { logoStoredSizeBytes: true } }))
+            .toEqual({ logoStoredSizeBytes: null });
 
         const archived = await post("/v1/teams/archive", owner.id, { v: 1, teamId: team.id });
         expect(archived.statusCode).toBe(200);
@@ -715,11 +855,32 @@ describe("Team routes (SQLite integration)", () => {
         expect(hidden.json()).toEqual({ error: "team_not_found" });
         expect(missing.json()).toEqual(hidden.json());
 
+        const selectedIds = [teamId, "no-such-team"];
+        const ownTeam = await post("/v1/teams/get", owner.id, { v: 1, teamId });
+        const ownerBatch = await post("/v1/teams/read-batch", owner.id, { v: 1, teamIds: selectedIds });
+        expect(ownerBatch.statusCode).toBe(200);
+        expect(ownerBatch.json()).toEqual({ v: 1, results: [
+            ownTeam.json(),
+            { teamId: "no-such-team", error: "team_not_found" },
+        ] });
+        const strangerBatch = await post("/v1/teams/read-batch", stranger.id, { v: 1, teamIds: selectedIds });
+        expect(strangerBatch.statusCode).toBe(200);
+        expect(strangerBatch.json()).toEqual({ v: 1, results: selectedIds.map(id => ({
+            teamId: id, error: "team_not_found",
+        })) });
+        const terminalBatch = await app.inject({ method: "POST", url: "/v1/teams/read-batch",
+            headers: { "x-test-user-id": owner.id, "x-test-auth-token-kind": "terminal" },
+            payload: { v: 1, teamIds: selectedIds },
+        });
+        expect({ status: terminalBatch.statusCode, body: terminalBatch.json() }).toEqual({
+            status: 403, body: { error: "team_forbidden" },
+        });
+
         const badInput = await post("/v1/teams/create", owner.id, {
             v: 1, name: "   ", requestKey: crypto.randomUUID(),
         });
         expect(badInput.statusCode).toBe(400);
-        expect(badInput.json()).toEqual({ error: "invalid_team_input" });
+        expect(badInput.json()).toEqual({ error: "invalid_team_input", details: { field: "name", reason: "empty" } });
 
         const badCursor = await post("/v1/teams/list", owner.id, {
             v: 1, scope: "member", archived: "active", cursor: "not-a-cursor",

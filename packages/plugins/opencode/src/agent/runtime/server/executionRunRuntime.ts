@@ -6,17 +6,10 @@ import type {
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
-import { projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 
-function diagnostic(code: string, message?: string | null) {
-  return {
-    code,
-    severity: 'error' as const,
-    ...(message ? { message } : {}),
-  };
-}
 
 /** Scope-neutral projection of the one OpenCode provider conversation owner. */
 export function createOpenCodeExecutionRunConversation(params: Readonly<{
@@ -48,6 +41,11 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     if (event.kind === 'turn-start') {
       activeTurnId = event.turnId;
       publish({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs });
+      return;
+    }
+    if (event.kind === 'turn-progress') {
+      publish({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs,
+        ...(event.retry ? { retry: event.retry } : {}) });
       return;
     }
     if (event.kind === 'transcript-agent-message-committed') {
@@ -133,6 +131,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
               ? error.code
               : 'opencode_input_rejected',
             error instanceof Error ? error.message : String(error),
+            error,
           ),
         };
       }
@@ -148,6 +147,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
           diagnostic: diagnostic(
             'opencode_cancellation_unavailable',
             error instanceof Error ? error.message : String(error),
+            error,
           ),
         };
       }

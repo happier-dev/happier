@@ -10,14 +10,18 @@ import {
     resolveAuthMethodIdForAccountIdentityProvider,
 } from "@/app/auth/methods/registry";
 import { captureHomeAuthenticationAvailabilityInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
-import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import {
+    captureTeamAuthenticationPolicyFactsInTx,
+    evaluateCapturedTeamAuthenticationPolicy,
+} from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { listProviderDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import {
     readIdentityProviderInstancePresentationsByIdsInTx,
     type IdentityProviderInstanceView,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import type { Tx } from "@/storage/inTx";
-import { listTeamIdentityConnectionsInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
+import { listTeamIdentityConnectionsForTeamsInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 
 function normalizeProviderId(value: string): string {
     return value.trim().toLowerCase();
@@ -28,6 +32,14 @@ function managedIconHint(instance: IdentityProviderInstanceView): string | null 
     return instance.kind === "github_app_identity" ? "github" : null;
 }
 
+export type PreloadedLinkedIdentityAccountRow = Readonly<{
+    status: string;
+    publicKey: string | null;
+    encryptionMode: string;
+    AccountPasswordCredential?: Readonly<{ accountId: string }> | null;
+    AccountIdentity: readonly Readonly<{ provider: string; eligibilityStatus: "unknown" | "eligible" | "ineligible" }>[];
+}>;
+
 /**
  * Builds the current, viewer-authorized management sibling for Account linked identities.
  * Every policy and login decision is read in the caller's transaction; this projection is also
@@ -35,9 +47,15 @@ function managedIconHint(instance: IdentityProviderInstanceView): string | null 
  */
 export async function buildLinkedIdentityManagementProjectionInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string; env: NodeJS.ProcessEnv }>,
+    input: Readonly<{
+        accountId: string;
+        env: NodeJS.ProcessEnv;
+        /** Already loaded in the caller's snapshot, avoiding duplicate Account/AccountIdentity reads. */
+        preloadedAccount?: PreloadedLinkedIdentityAccountRow;
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
+    }>,
 ): Promise<readonly LinkedIdentityManagementV1[]> {
-    const account = await tx.account.findUnique({
+    const account = input.preloadedAccount ?? await tx.account.findUnique({
         where: { id: input.accountId },
         select: {
             status: true,
@@ -60,6 +78,13 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         isAccountIdentityEligibleForGenericPresentation(input.env, identity.provider));
     if (identities.length === 0) return [];
 
+    const hasPasswordCredential = account.AccountPasswordCredential !== undefined
+        ? account.AccountPasswordCredential !== null
+        : (await tx.accountPasswordCredential.findUnique({
+            where: { accountId: input.accountId },
+            select: { accountId: true },
+        })) !== null;
+
     const memberships = await tx.teamMembership.findMany({
         where: { accountId: input.accountId, status: "active" },
         select: {
@@ -68,14 +93,17 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         orderBy: { teamId: "asc" },
     });
     const teamPresentations = new Map(memberships.map(({ team }) => [team.id, { id: team.id, name: team.name }]));
-    const [managed, homeAvailability, connectionLists] = await Promise.all([
+    const [managed, homeAvailability, connectionsByTeam] = await Promise.all([
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: identities.map(({ provider }) => provider) }),
-        captureHomeAuthenticationAvailabilityInTx(tx, { env: input.env }),
-        Promise.all(memberships.map(({ team }) => listTeamIdentityConnectionsInTx(tx, { teamId: team.id }))),
+        captureHomeAuthenticationAvailabilityInTx(tx, {
+            env: input.env,
+            ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
+        }),
+        listTeamIdentityConnectionsForTeamsInTx(tx, { teamIds: memberships.map(({ team }) => team.id) }),
     ]);
     const effectiveHome = homeAvailability.effectiveHome;
     const descriptors = effectiveHome.status === "ready" ? homeAvailability.providerDescriptors
-        : await listProviderDescriptorsInTx(tx, input.env);
+        : await listProviderDescriptorsInTx(tx, input.env, undefined, input.homeGovernancePolicy);
     const descriptorById = new Map(descriptors.map((entry) => [normalizeProviderId(entry.reference.id), entry]));
     const effectiveDecisions = effectiveHome.status === "ready" ? effectiveHome.decisions : null;
     const authMethodIdByIdentityProvider = new Map(allIdentities.map(({ provider }) => [
@@ -86,7 +114,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         status: account.status,
         publicKey: account.publicKey,
         encryptionMode: account.encryptionMode,
-        hasPasswordCredential: account.AccountPasswordCredential !== null,
+        hasPasswordCredential,
         identities: allIdentities,
     };
     const accountAuthenticationFactsWithout = (excludedProviderId: string | null) =>
@@ -103,9 +131,9 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             effectiveDecisions,
             accountAuthenticationFactsWithout(null),
         ));
-    const teamContexts = memberships.map(({ team }, index) => ({
+    const teamContexts = memberships.map(({ team }) => ({
         team,
-        connections: connectionLists[index] ?? [],
+        connections: connectionsByTeam.get(team.id) ?? [],
     }));
     const usableConnectionIdsWithout = (
         connections: (typeof teamContexts)[number]["connections"],
@@ -114,21 +142,27 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         .filter((connection) => allIdentities.some(({ provider }) =>
             provider !== excludedProviderId && provider === connection.providerInstanceId))
         .map((connection) => connection.id);
-    const currentTeamPolicies = currentAuthenticationMethodIds === null
+    // Capture each active Team's DB-backed policy facts once per snapshot instead
+    // of repeating O(identities x teams) policy queries across removal checks.
+    const capturedTeamPolicies = currentAuthenticationMethodIds === null
         ? null
-        : await Promise.all(teamContexts.map(({ team, connections }) =>
-            resolveTeamAuthenticationPolicyInTx(tx, {
+        : await Promise.all(teamContexts.map(({ team }) =>
+            captureTeamAuthenticationPolicyFactsInTx(tx, {
                 env: input.env,
                 teamId: team.id,
                 policy: team.authenticationPolicy,
                 homeAvailability,
-                accountFacts: {
-                    usableHomeMethodIds: [...currentAuthenticationMethodIds],
-                    usableTeamConnectionIds: usableConnectionIdsWithout(connections, null),
-                },
+                ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
             })));
+    const currentTeamPolicies = capturedTeamPolicies === null || currentAuthenticationMethodIds === null
+        ? null
+        : capturedTeamPolicies.map((captured, index) =>
+            evaluateCapturedTeamAuthenticationPolicy(captured, {
+                usableHomeMethodIds: [...currentAuthenticationMethodIds],
+                usableTeamConnectionIds: usableConnectionIdsWithout(teamContexts[index]!.connections, null),
+            }));
 
-    return await Promise.all(identities.map(async (identity): Promise<LinkedIdentityManagementV1> => {
+    return identities.map((identity): LinkedIdentityManagementV1 => {
         const managedRead = managed.get(identity.provider);
         const instance = managedRead?.status === "ready" ? managedRead.instance : null;
         const descriptor = descriptorById.get(identity.provider);
@@ -145,19 +179,14 @@ export async function buildLinkedIdentityManagementProjectionInTx(
                 effectiveDecisions,
                 accountAuthenticationFactsWithout(identity.provider),
             ));
-        const requiredByTeams = (await Promise.all(teamContexts.map(async ({ team, connections }, index) => {
+        const requiredByTeams = teamContexts.flatMap(({ team, connections }, index) => {
             const current = currentTeamPolicies?.[index]?.resolution;
-            if (!current || postRemovalAuthenticationMethodIds === null) return [];
-            const afterRemoval = (await resolveTeamAuthenticationPolicyInTx(tx, {
-                env: input.env,
-                teamId: team.id,
-                policy: team.authenticationPolicy,
-                homeAvailability,
-                accountFacts: {
-                    usableHomeMethodIds: [...postRemovalAuthenticationMethodIds],
-                    usableTeamConnectionIds: usableConnectionIdsWithout(connections, identity.provider),
-                },
-            })).resolution;
+            const captured = capturedTeamPolicies?.[index];
+            if (!current || !captured || postRemovalAuthenticationMethodIds === null) return [];
+            const afterRemoval = evaluateCapturedTeamAuthenticationPolicy(captured, {
+                usableHomeMethodIds: [...postRemovalAuthenticationMethodIds],
+                usableTeamConnectionIds: usableConnectionIdsWithout(connections, identity.provider),
+            }).resolution;
             if (current.status === "unavailable" || afterRemoval.status === "unavailable") {
                 teamPolicyUnreadable = true;
                 return [];
@@ -167,7 +196,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             const usableAfterRemoval = afterRemoval.choices.some((choice) => choice.availability === "usable");
             const presentation = teamPresentations.get(team.id);
             return currentlyUsable && !usableAfterRemoval && presentation ? [presentation] : [];
-        }))).flat();
+        });
         const uniqueRequiredTeams = [...new Map(requiredByTeams.map((team) => [team.id, team])).values()]
             .sort((left, right) => left.id.localeCompare(right.id));
 
@@ -184,7 +213,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             const verdict = checkAccountRetainsLoginRouteForDecisions(effectiveDecisions, {
                 encryptionMode: account.encryptionMode === "plain" ? "plain" : "e2ee",
                 accountActive: account.status === "active",
-                hasPasswordCredential: account.AccountPasswordCredential !== null,
+                hasPasswordCredential,
                 hasNativeEmailIdentity: allIdentities.some(({ provider }) =>
                     provider !== identity.provider
                     && authMethodIdByIdentityProvider.get(provider) === "email_password"),
@@ -231,5 +260,5 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             canPublishProfile: publicationReason === null,
             publishProfileReason: publicationReason,
         };
-    }));
+    });
 }

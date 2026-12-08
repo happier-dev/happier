@@ -1,53 +1,86 @@
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol';
 import { useRouter, type Href } from 'expo-router';
 import { approvalArtifactBodyMatchesHeaderV1, type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { isSessionDiscussionApprovalPublicationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DiscussionDraftAnswer, readDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
+import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { Text } from '@/components/ui/text/Text';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { useArtifact, useSessionDisplayNameProjections } from '@/sync/store/hooks';
-import { discussionWaitingSessionName } from './discussionSessionLabel';
+import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 
 /**
  * A private draft or request waiting on this viewer, decided in the Discussion thread the way a Session
- * decides its own: the shared inline decision core, with the request page one tap away. Null when the
- * request needs its own page (a specialized review, an unavailable approval) or its body is not loaded;
- * the Discussion's waiting line then leads to the page as before.
+ * decides its own: the shared inline decision core, with the request page one tap away. Specialized
+ * or unavailable requests keep the caller's recovery surface, or open the shared review in place.
  */
 export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaitingApprovalCard(props: Readonly<{
   approvalId: string;
   serverId: string;
-  returnHref: string;
+  returnHref?: string;
   /** Rendered when the request cannot be decided here. */
-  fallback: React.ReactElement;
+  fallback?: React.ReactElement;
 }>) {
   const artifact = useArtifact(props.approvalId);
+  useOpenApprovalArtifactBodyDemand(artifact, props.serverId);
   const parsed = React.useMemo(
     () => (artifact && typeof artifact.body === 'string'
       ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null),
     [artifact],
   );
   const request = parsed?.family === 'built_in' && parsed.request.v === 2 && parsed.request.status === 'open' ? parsed.request : null;
-  if (!artifact || !parsed || !request) return props.fallback;
-  return <Card {...props} artifact={artifact} parsed={parsed as BuiltInApproval} request={request} />;
+  const failure = parsed?.family === 'built_in' ? readApprovalExecutionFailure(parsed.request) : null;
+  const { dismissed, dismiss } = useFailedApprovalDismissal();
+  const dismissFailure = React.useCallback(() => dismiss(props.approvalId), [dismiss, props.approvalId]);
+  if (failure && dismissed[props.approvalId] !== undefined) return null;
+  const fallback = props.fallback ?? <WaitingApprovalReview approvalId={props.approvalId} serverId={props.serverId}
+    onDismiss={failure ? dismissFailure : undefined}
+    title={parsed && parsed.request.status !== 'open'
+      ? formatApprovalStatusLabel(parsed.family === 'built_in'
+        ? resolveApprovalDisplayStatus(parsed.request) : parsed.request.status) : undefined} />;
+  if (!artifact || !parsed || !request) return fallback;
+  return <Card {...props} fallback={fallback} artifact={artifact} parsed={parsed as BuiltInApproval} request={request} />;
 });
 
-/** The answer a private draft would post, read from the request's reply content; null when it carries no text. */
-function readDraftAnswerText(actionArgs: unknown): string | null {
-  const content = typeof actionArgs === 'object' && actionArgs !== null && 'content' in actionArgs
-    ? DiscussionTextMessageContentV1Schema.safeParse(actionArgs.content) : null;
-  const text = content?.success
-    ? content.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('').trim() : '';
-  return text.length > 0 ? text : null;
+/** Specialized requests retain the same full review in place as requester-bound thread cards. */
+function WaitingApprovalReview(props: Readonly<{ approvalId: string; serverId: string; title?: string; onDismiss?: () => void }>) {
+  const [reviewRequested, setReviewRequested] = React.useState(false);
+  const review = useInPlaceApprovalReview({ approvalId: props.approvalId, serverId: props.serverId, approvalPending: reviewRequested });
+  const openReview = React.useCallback(() => {
+    setReviewRequested(true);
+    review.reopen();
+  }, [review.reopen]);
+  return <View><DiscussionWaitingApprovalNotice
+    title={props.title ?? t('session.collaboration.discussion.home.approvalPending')}
+    onReview={openReview}
+  />{props.onDismiss ? <ApprovalDecisionFooter isDeciding={false}
+    testIDPrefix="session-discussion-waiting-approval" onDismiss={props.onDismiss} /> : null}</View>;
+}
+
+/** Only the mounted fallback publishes Review; an inline decision never mounts this notice. */
+export function DiscussionWaitingApprovalNotice(props: Readonly<{ title: string; onReview: () => void }>) {
+  useCurrentUiContextLocalCommands([{ key: 'approval.review', title: t('approvals.review'), invoke: props.onReview }]);
+  return <SurfaceStateCard
+    testID="session-discussion-waiting-approval"
+    size="line"
+    kind="warning"
+    accessibilitySemantics="status"
+    title={props.title}
+    action={{ testID: 'session-discussion-waiting-approval-review', label: t('approvals.review'), onPress: props.onReview }}
+  />;
 }
 
 type BuiltInApproval = Extract<ParsedApprovalArtifactBodyV1, { family: 'built_in' }>;
@@ -58,7 +91,7 @@ function Card(props: Readonly<{
   parsed: BuiltInApproval;
   request: BuiltInApproval['request'];
   serverId: string;
-  returnHref: string;
+  returnHref?: string;
   fallback: React.ReactElement;
 }>) {
   const router = useRouter();
@@ -68,16 +101,17 @@ function Card(props: Readonly<{
   const decision = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
-  const draft = isSessionDiscussionApprovalPublicationV1(request);
+  const draftApproval = readDiscussionDraftApproval(request);
+  const draft = draftApproval !== null;
   // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
   // Action's own title with the generic line.
   const waitingName = useSessionDisplayNameProjections(
-    sessionId ? [{ serverId: props.serverId, sessionId }] : [], discussionWaitingSessionName)[0]?.trim() || null;
+    sessionId ? [{ serverId: props.serverId, sessionId }] : [], useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
     : requestTitle;
   // A draft is read as the answer it would post; the Action's operands wait behind Details.
-  const draftAnswer = draft ? readDraftAnswerText(request.actionArgs) : null;
+  const draftAnswer = draftApproval?.answer ?? null;
   const openPage = React.useCallback(() => {
     router.push(buildApprovalHref(artifact.id, props.serverId, props.returnHref) as Href);
   }, [artifact.id, props.returnHref, props.serverId, router]);
@@ -99,26 +133,18 @@ function Card(props: Readonly<{
             layout={phone ? 'stacked' : 'inline'}
             onOpenPage={openPage}
             openPageLabel={t('approvals.review')}
-            approveLabel={draft ? t('session.collaboration.discussion.draftReview.post') : undefined}
-            declineLabel={draft ? t('session.collaboration.discussion.draftReview.decline') : undefined}
+            approveLabel={draftApproval?.postLabel}
+            declineLabel={draftApproval?.declineLabel}
           />
         </View>
       }
     >
-      {draftAnswer !== null ? (
-        <View style={styles.draft}>
-          <Text testID="session-discussion-waiting-approval-draft" variant="reading" style={styles.answer} selectable>{draftAnswer}</Text>
-          <Text variant="meta" style={styles.private}>{t('session.collaboration.discussion.draftReview.onlyYou')}</Text>
-        </View>
-      ) : null}
+      {draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
       <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} />
     </ApprovalPromptChrome>
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create(() => ({
   stacked: { width: '100%' },
-  draft: { gap: theme.space.s8, paddingBottom: theme.space.s8 },
-  answer: { color: theme.colors.text.primary },
-  private: { color: theme.colors.text.secondary },
 }));

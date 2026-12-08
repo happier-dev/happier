@@ -5,6 +5,7 @@ import {
   ActionDefinitionV1Schema,
   createActionExecutor,
   SessionSpawnNewInputV2Schema,
+  projectSessionSpawnNewActionInputV2,
 } from '@happier-dev/protocol';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -65,9 +66,9 @@ describe('built-in Happier tools', () => {
     expect(names).toContain('change_title');
     expect(names).toContain('action_spec_search');
     expect(names).toContain('action_spec_get');
-    expect(names).toContain('action_options_resolve');
+    expect(names).not.toContain('action_options_resolve');
     expect(names).toContain('action_execute');
-    expect(names).toContain('plugins_reload');
+    expect(names).not.toContain('plugins_reload');
     expect(names).not.toContain('review_start');
     expect(names).not.toContain('subagents_plan_start');
     expect(names).not.toContain('subagents_delegate_start');
@@ -157,7 +158,7 @@ describe('built-in Happier tools', () => {
     expect(changeTitle).not.toHaveBeenCalled();
   });
 
-  it('uses canonical Action executor discovery and projects Session-bound schemas', async () => {
+  it.each(['template.draft', 'subagents.plan.start', 'session.spawn_new'] as const)('uses canonical Action executor discovery and projects Session-bound schemas (%s)', async (actionId) => {
     const { executeActionByToolName } = createActionToolExecutorBridge({
       surface: 'agent',
       executor: createActionExecutor(createUnavailableActionTransportDeps()),
@@ -170,7 +171,7 @@ describe('built-in Happier tools', () => {
       const definitions: Record<string, unknown> = {};
       for (const section of (root.schemaSections ?? []).filter(section => section.path.startsWith('/inputSchema/'))) {
         const fetched = await dispatchBuiltInHappierTool({ toolName: 'action_spec_get',
-          args: { id: definition.id, schemaPath: section.path }, sessionId: 'sess-1',
+          args: { id: definition.id, schemaPath: section.path, includeOutputSchema: false }, sessionId: 'sess-1',
           deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
         if (!fetched.ok) throw new Error(`Action section unavailable: ${fetched.errorCode}`);
         const response = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(fetched.result);
@@ -181,44 +182,67 @@ describe('built-in Happier tools', () => {
       }
       return { ...definition.inputSchema, ...(Object.keys(definitions).length ? { definitions } : {}) };
     };
-    const listResult = await dispatchBuiltInHappierTool({
-      toolName: 'action_spec_search',
-      args: { query: 'review' },
-      sessionId: 'sess-1',
-      deps: {
-        changeTitle: async () => ({ success: true }),
-        executeActionByToolName,
-      },
-    });
+    if (actionId === 'template.draft') {
+      const draftResult = await dispatchBuiltInHappierTool({ toolName: 'action_spec_get',
+        args: { id: 'template.draft' }, sessionId: 'sess-1',
+        deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
+      expect(draftResult.ok, JSON.stringify(draftResult)).toBe(true);
+      if (!draftResult.ok) throw new Error(`Expected draft discovery: ${draftResult.errorCode}`);
+      const draftDefinition = ActionDefinitionV1Schema.parse(
+        PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(draftResult.result).actionSpec);
+      const validateDraft = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(draftResult.result));
+      const draftInput = { sourceSessionRef: { serverId: 'home', sessionId: 'sess-1' },
+        content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' },
+          instructions: { markdown: 'Help with work.' }, memoryRules: [], skills: [],
+          needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+      expect(validateDraft(draftInput), JSON.stringify(validateDraft.errors)).toBe(true);
+      expect(validateDraft({ ...draftInput, expectedRevision: { headerVersion: 1, bodyVersion: 1 } })).toBe(false);
+      expect(draftDefinition.inputHints?.fields.some(field => field.path.startsWith('expectedRevision'))).toBe(false);
 
-    expect(listResult.ok, JSON.stringify(listResult)).toBe(true);
-    if (!listResult.ok) {
-      throw new Error(`expected action_spec_search to succeed: ${listResult.errorCode}`);
+      const listResult = await dispatchBuiltInHappierTool({
+        toolName: 'action_spec_search',
+        args: { query: 'review' },
+        sessionId: 'sess-1',
+        deps: {
+          changeTitle: async () => ({ success: true }),
+          executeActionByToolName,
+        },
+      });
+
+      expect(listResult.ok, JSON.stringify(listResult)).toBe(true);
+      if (!listResult.ok) {
+        throw new Error(`expected action_spec_search to succeed: ${listResult.errorCode}`);
+      }
+      expect(Array.isArray((listResult.result as { actionSpecs?: unknown }).actionSpecs)).toBe(true);
+      expect((listResult.result as { actionSpecs: Array<{ id: string }> }).actionSpecs.some((spec) => spec.id === 'session.mode.set')).toBe(false);
+
+      return;
     }
-    expect(Array.isArray((listResult.result as { actionSpecs?: unknown }).actionSpecs)).toBe(true);
-    expect((listResult.result as { actionSpecs: Array<{ id: string }> }).actionSpecs.some((spec) => spec.id === 'session.mode.set')).toBe(false);
+    if (actionId === 'subagents.plan.start') {
+      const getResult = await dispatchBuiltInHappierTool({
+        toolName: 'action_spec_get',
+        args: { id: 'subagents.plan.start' },
+        sessionId: 'sess-1',
+        deps: {
+          changeTitle: async () => ({ success: true }),
+          executeActionByToolName,
+        },
+      });
 
-    const getResult = await dispatchBuiltInHappierTool({
-      toolName: 'action_spec_get',
-      args: { id: 'subagents.plan.start' },
-      sessionId: 'sess-1',
-      deps: {
-        changeTitle: async () => ({ success: true }),
-        executeActionByToolName,
-      },
-    });
+      if (!getResult.ok) throw new Error('Expected plan Action discovery');
+      const planDefinition = ActionDefinitionV1Schema.parse((getResult.result as { actionSpec: unknown }).actionSpec);
+      expect(planDefinition.outputSchema).toBeDefined();
+      expect(planDefinition).toMatchObject({ id: 'subagents.plan.start', kindVersion: 1 });
+      if (!planDefinition.inputSchema) throw new Error('Expected plan input schema');
+      const validatePlan = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(getResult.result));
+      const planInput = { backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' })],
+        instructions: 'Plan the workspace change.' };
+      expect(validatePlan(planInput), JSON.stringify(validatePlan.errors)).toBe(true);
+      expect(validatePlan({ ...planInput, backendTargetKeys: [] })).toBe(false);
+      expect(validatePlan({ ...planInput, backendTargetKeys: [42] })).toBe(false);
 
-    if (!getResult.ok) throw new Error('Expected plan Action discovery');
-    const planDefinition = ActionDefinitionV1Schema.parse((getResult.result as { actionSpec: unknown }).actionSpec);
-    expect(planDefinition).toMatchObject({ id: 'subagents.plan.start', kindVersion: 1 });
-    if (!planDefinition.inputSchema) throw new Error('Expected plan input schema');
-    const validatePlan = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(getResult.result));
-    const planInput = { backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' })],
-      instructions: 'Plan the workspace change.' };
-    expect(validatePlan(planInput), JSON.stringify(validatePlan.errors)).toBe(true);
-    expect(validatePlan({ ...planInput, backendTargetKeys: [] })).toBe(false);
-    expect(validatePlan({ ...planInput, backendTargetKeys: [42] })).toBe(false);
-
+      return;
+    }
     const spawnGetResult = await dispatchBuiltInHappierTool({
       toolName: 'action_spec_get',
       args: { id: 'session.spawn_new' },
@@ -236,16 +260,16 @@ describe('built-in Happier tools', () => {
     if (!definition.inputSchema) throw new Error('Expected spawn input schema');
     // Exercise the published schema, including references, rather than requiring inline serialization.
     const validate = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(spawnGetResult.result));
-    const input = SessionSpawnNewInputV2Schema.parse({
+    const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
       executionTarget: { serverId: 'active', machineId: 'machine-1' },
       directory: { kind: 'path', path: '/workspace/project' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       organizationPlacement: { folderId: null, tagIds: [] },
       agentSessionStartupInstructionsV1: { v: 1, id: 'fixture.instructions', revision: 1, instructions: 'Inspect the workspace.' },
-    });
+    }));
     expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
     expect(validate({ ...input, executionTarget: { ...input.executionTarget, serverId: 'x'.repeat(192) } })).toBe(false);
-    expect(validate({ ...input, organizationPlacement: { folderId: null, tagIds: Array.from({ length: 501 }, (_, i) => `tag-${i}`) } })).toBe(false);
+    expect(validate({ ...input, organizationPlacement: { sectionId: null, tagIds: Array.from({ length: 501 }, (_, i) => `tag-${i}`) } })).toBe(false);
     for (const revision of [0, 2_147_483_648]) {
       expect(validate({ ...input, agentSessionStartupInstructionsV1: { ...input.agentSessionStartupInstructionsV1, revision } })).toBe(false);
     }
@@ -294,6 +318,9 @@ describe('built-in Happier tools', () => {
     }));
     const result = await dispatchBuiltInHappierTool({
       toolName: 'action_options_resolve',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'action.options.resolve': { toolExposureModes: { agent: 'direct' } },
+      } }),
       args: { actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys' },
       sessionId: 'sess-1',
       deps: {
@@ -341,6 +368,9 @@ describe('built-in Happier tools', () => {
 
     const result = await dispatchBuiltInHappierTool({
       toolName: 'action_options_resolve',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'action.options.resolve': { toolExposureModes: { agent: 'direct' } },
+      } }),
       args: {
         actionId: 'session.spawn_new',
         fieldPath: 'modelSelection',
@@ -382,6 +412,9 @@ describe('built-in Happier tools', () => {
     }));
     const result = await dispatchBuiltInHappierTool({
       toolName: 'action_options_resolve',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'action.options.resolve': { toolExposureModes: { agent: 'direct' } },
+      } }),
       args: { optionsSourceId: 'session.modes.available' },
       sessionId: 'sess-1',
       surface: 'cli',
@@ -416,6 +449,9 @@ describe('built-in Happier tools', () => {
     }));
     const result = await dispatchBuiltInHappierTool({
       toolName: 'action_options_resolve',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'action.options.resolve': { toolExposureModes: { agent: 'direct' } },
+      } }),
       args: { optionsSourceId: 'session.modes.available' },
       sessionId: 'sess-1',
       deps: {
@@ -558,78 +594,51 @@ describe('built-in Happier tools', () => {
     expect(executeActionByToolName).not.toHaveBeenCalled();
   });
 
-  it('rejects disabled action_execute calls before execution', async () => {
-    const executeActionByToolName = vi.fn(async () => ok({ unreachable: true }));
+  describe('action_execute through the real tool bridge', () => {
+    const composed = (input: Readonly<{ isActionEnabled?: (id: string) => boolean; surface?: 'cli' | 'agent';
+      actionsSettings?: ReturnType<typeof ActionsSettingsV1Schema.parse> }> = {}) => {
+      const execute = vi.fn(async () => ({ ok: true as const, result: { executed: true } }));
+      const bridge = createActionToolExecutorBridge({ executor: { execute } as never, surface: input.surface ?? 'agent',
+        isActionEnabled: input.isActionEnabled, getActionsSettings: () => input.actionsSettings ?? null });
+      const dispatch = (actionId: string, actionInput: unknown) => dispatchBuiltInHappierTool({
+        toolName: 'action_execute', args: { actionId, input: actionInput }, sessionId: 'sess-1',
+        surface: input.surface, actionsSettings: input.actionsSettings,
+        deps: { changeTitle: async () => ({ success: true }), isActionEnabled: input.isActionEnabled,
+          executeActionByToolName: bridge.executeActionByToolName },
+      });
+      return { execute, dispatch };
+    };
 
-    const result = await dispatchBuiltInHappierTool({
-      toolName: 'action_execute',
-      args: { actionId: 'review.start', input: { sessionId: 'sess-1' } },
-      sessionId: 'sess-1',
-      deps: {
-        changeTitle: async () => ({ success: true }),
-        executeActionByToolName,
-        isActionEnabled: (id) => id !== 'review.start',
-      },
+    it('admits an enabled target with one availability decision', async () => {
+      const isActionEnabled = vi.fn((_id: string) => true);
+      const { execute, dispatch } = composed({ isActionEnabled });
+      isActionEnabled.mockClear();
+      await expect(dispatch('review.start', { sessionId: 'sess-1' })).resolves.toMatchObject({ ok: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(isActionEnabled.mock.calls.filter(([id]) => id === 'review.start')).toHaveLength(1);
     });
 
-    expectActionDisabled(result);
-    expect(executeActionByToolName).not.toHaveBeenCalled();
-  });
-
-  it('rejects action_execute when the action is unavailable on the current surface', async () => {
-    const executeActionByToolName = vi.fn(async () => ok({ unreachable: true }));
-
-    const result = await dispatchBuiltInHappierTool({
-      toolName: 'action_execute',
-      args: { actionId: 'account.plugins.data.erase', input: { pluginId: 'example.plugin' } },
-      sessionId: 'sess-1',
-      surface: 'cli',
-      deps: {
-        changeTitle: async () => ({ success: true }),
-        executeActionByToolName,
-      },
+    it('refuses a disabled target before execution', async () => {
+      const { execute, dispatch } = composed({ isActionEnabled: (id) => id !== 'review.start' });
+      expectActionDisabled(await dispatch('review.start', { sessionId: 'sess-1' }));
+      expect(execute).not.toHaveBeenCalled();
     });
 
-    expect(result).toMatchObject({
-      ok: false,
-      errorCode: 'action_disabled',
-      error: 'Action is disabled',
-      details: {
-        actionId: 'account.plugins.data.erase',
-        surface: 'cli',
-        reason: 'unsupported_surface',
-      },
-    });
-    expect(executeActionByToolName).not.toHaveBeenCalled();
-  });
-
-  it('rejects action_execute when explicit action settings disable the target action', async () => {
-    const executeActionByToolName = vi.fn(async () => ok({ unreachable: true }));
-    const actionsSettings = ActionsSettingsV1Schema.parse({
-      v: 1,
-      actions: {
-        'subagents.plan.start': {
-          disabledSurfaces: ['agent'],
-        },
-      },
+    it('refuses a target unavailable on the current surface', async () => {
+      const { execute, dispatch } = composed({ surface: 'cli' });
+      await expect(dispatch('account.plugins.data.erase', { pluginId: 'example.plugin' })).resolves.toMatchObject({
+        ok: false, errorCode: 'action_disabled', error: 'Action is disabled',
+        details: { actionId: 'account.plugins.data.erase', surface: 'cli', reason: 'unsupported_surface' },
+      });
+      expect(execute).not.toHaveBeenCalled();
     });
 
-    const result = await dispatchBuiltInHappierTool({
-      toolName: 'action_execute',
-      args: {
-        actionId: 'subagents.plan.start',
-        input: { backendTargetKeys: ['agent:codex'], instructions: 'Plan.' },
-      },
-      sessionId: 'sess-1',
-      actionsSettings,
-      deps: {
-        changeTitle: async () => ({ success: true }),
-        executeActionByToolName,
-      },
+    it('refuses a target disabled by explicit action settings', async () => {
+      const { execute, dispatch } = composed({ actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'subagents.plan.start': { disabledSurfaces: ['agent'] } } }) });
+      expectActionDisabled(await dispatch('subagents.plan.start', { backendTargetKeys: ['agent:codex'], instructions: 'Plan.' }));
+      expect(execute).not.toHaveBeenCalled();
     });
-
-    expectActionDisabled(result);
-    expect(executeActionByToolName).not.toHaveBeenCalled();
   });
 
   it('dispatches action_execute through the shared action executor hook', async () => {
@@ -835,7 +844,7 @@ describe('built-in Happier tools', () => {
       instructions: 'Start voice agent.',
       backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
       intent: 'voice_agent',
-      permissionMode: 'read_only',
+      permissionMode: 'default',
       retentionPolicy: 'ephemeral',
       runClass: 'long_lived',
       ioMode: 'streaming',

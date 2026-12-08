@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
-import type { HostProjectNativeLaunchAdmission } from '@/plugins/runtime/invocation/services/exec';
+import type { HostAgentNativeLaunchPreparation, HostProjectNativeLaunchAdmission } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
 import { prepareProjectAgentLaunch, type ProjectAgentLaunchPreparation, type ProjectAgentLaunchPreparationInput } from './projectAgentLaunch';
 import { createProjectNativeInvocationCustody, createProjectNativeLaunchAdmission, executeProjectSetup,
@@ -9,12 +9,18 @@ import { createProjectNativeInvocationCustody, createProjectNativeLaunchAdmissio
 import { admitReviewedProjectSetup, type ProjectSetupPreparationInput, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
 import type { ActionOperationSetupDecision } from '@/daemon/actionOperations/actionOperationTypes';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { confineWorkspaceTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { createProjectDotenvPreparation, type ProjectDotenvPreparation } from './projectDotenv';
+import { createProjectRuntimeDotenvPreparation, withProjectMemberWorkspaceSource } from './projectSetupReadiness';
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
-import { ProjectNativeEnvironmentUncertainError } from '@/workspaces/environment/produceProjectNativeEnvironment';
-import { runWithRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
+import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+import { startProjectSetupAutostartServices, type ProjectSetupAutostartContext } from './projectSetupAutostart';
+import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
+
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */
 export function createProjectAgentNativeLaunchOwner(input: Readonly<{
@@ -23,6 +29,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     cwd: string;
     sessionId?: string;
     operation?: ProjectSetupOperationContext;
+    setupAutostart?: ProjectSetupAutostartContext;
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
 }>) {
     const { runtime, ingress } = input;
@@ -54,19 +61,59 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 abortReason: reason instanceof Error ? reason.name === 'AbortError' ? 'abort'
                     : reason.name === 'TimeoutError' ? 'timeout' : 'error' : 'other' } : {}) };
         },
-        async prepare(signal: AbortSignal, cwd?: string, environment?: Readonly<Record<string, string>>) {
+        async prepare(signal: AbortSignal, cwd?: string, environment?: Readonly<Record<string, string>>,
+            prepareMemberProjectAccess?: Parameters<HostAgentNativeLaunchPreparation>[3]) {
+            const dotenvPreparations = new Map<string, ProjectDotenvPreparation>();
+            const runtimeEnvironments = new Map<string, Readonly<Record<string, string>>>();
+            const originalEnvironment = Object.freeze({ ...(environment ?? runtime.hostEnvironment ?? process.env) });
             launchSignal = signal;
             signal = AbortSignal.any([signal, ingress.signal, ...(input.operation ? [input.operation.signal] : [])]);
             preparationSignal = signal;
             await assertCurrent(signal);
+            let memberAccess: ReturnType<NonNullable<typeof prepareMemberProjectAccess>> | undefined;
+            const member = prepareMemberProjectAccess ? () => memberAccess ??= prepareMemberProjectAccess(signal) : undefined;
+            const withMemberWorkspace = member ? async <T>(workspace: WorkspaceRefV1, read: () => Promise<T>) =>
+                await withProjectMemberWorkspaceSource({ runtime, ingress, workspace: workspaceAddressFromRefV1(workspace),
+                    context: { signal }, accepted: workspace, native: await member(), read }) : undefined;
             // The host invocation selects the Project. A native child may use a
             // contained cwd, but cannot select another Project by changing cwd.
-            if (cwd && !validatePath(cwd.replaceAll('\\', '/'), input.cwd).valid) fail('outside_root');
+            if (cwd) {
+                const targetPath = cwd.replaceAll('\\', '/');
+                const validation = member
+                    ? await confineWorkspaceTargetPath({ targetPath, rootPath: input.cwd, platform: process.platform,
+                        resolvePaths: async (target, root) => (await member()).resolvePaths(target, root) })
+                    : validatePath(targetPath, input.cwd);
+                signal.throwIfAborted();
+                if (!validation.valid) fail('outside_root');
+            }
             const read = (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => prepareProjectAgentLaunch({
                 onPhase: phase => { pendingPhase = phase; },
                 cwd: input.cwd, machineId: runtime.machineId, serverId: runtime.serverId,
+                requesterIdentity: runtime.requesterIdentity,
                 serverHttpBaseUrl: runtime.serverHttpBaseUrl, account: projectRuntimeAccountRowsInput(runtime),
                 nativeIo: runtime.nativeIo, plugins: runtime.plugins, successHomeDir: runtime.successHomeDir,
+                originalEnvironment,
+                withProjectWorkspaceSource: withMemberWorkspace,
+                async readRuntimeEnvironment(workspace, manifest) {
+                    let selected = runtimeEnvironments.get(workspace.rootPath);
+                    if (!selected) {
+                        const bindings = await prepareProjectWorktreeRuntime({ workspace, manifest, signal });
+                        if (bindings.kind !== 'ready') return fail(bindings.code, { reason: bindings.reason });
+                        selected = bindings.runtimeEnvironment;
+                        runtimeEnvironments.set(workspace.rootPath, selected);
+                    }
+                    return selected;
+                },
+                readDotenvPreparation(workspace) {
+                    let selected = dotenvPreparations.get(workspace.rootPath);
+                    if (!selected) {
+                        selected = withMemberWorkspace
+                            ? createProjectDotenvPreparation(workspace.rootPath, originalEnvironment, read => withMemberWorkspace(workspace, read))
+                            : createProjectRuntimeDotenvPreparation({ runtime, ingress, workspace, context: { signal }, originalEnvironment });
+                        dotenvPreparations.set(workspace.rootPath, selected);
+                    }
+                    return selected;
+                },
                 platform: { os: (runtime.platform ?? process.platform) === 'win32' ? 'windows' : runtime.platform ?? process.platform,
                     arch: runtime.arch ?? process.arch },
                 ...(environment ? { configEnvironment: environment } : runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
@@ -87,7 +134,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 if (prepared.kind !== 'prepared') return fail('project_workspace_changed');
                 return { ...prepared.preparation, signal, retainNativeInvocation: custody.retain,
                     ...(decision ? { expectedEffectDigest: decision.reviewedEffectDigest, skipForInvocation: decision.skipForInvocation,
-                        ...(!decision.skipForInvocation ? { effectDecision: { authority: 'present_user' as const,
+                        ...(!decision.skipForInvocation ? { effectDecision: {
                             project: prepared.outcome.plan.project, reviewedEffectDigest: decision.reviewedEffectDigest } } : {}) } : {}) };
             };
             const refresh = async (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => {
@@ -116,12 +163,13 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     sourceWorkspace: workspaceAddressFromRefV1(baseline.workspace), requesterAccountId: runtime.accountId, operation });
                 publish();
                 pendingPhase = 'worker_admission';
+                const setupState: { outcome?: ProjectSetupExecutionOutcome } = {};
                 const result = await runtime.workerAdmission.execute({ operationId: operationId!, workspaceRefId: baseline.workspace.id,
                     requesterAccountId: runtime.accountId, signal, accept() {},
                     onQueue: queueAhead => operation.operationProgress.update({ phase: 'queued', queueAhead }),
                     onReserved: () => operation.operationProgress.update({ phase: 'setup' }),
                     onUnknown: () => operation.operationOwnerUpdate.update({ observation: { kind: 'outcome_uncertain', code: 'outcome_uncertain' } }),
-                    run: reservation => runWithRequesterSessionCurrentnessCheckpoint<ProjectSetupExecutionOutcome>(async () => {
+                    run: reservation => (async () : Promise<ProjectSetupExecutionOutcome> => {
                         let kind: ProjectSetupExecutionOutcome['kind'] = 'no_launch';
                         try {
                             reservation.phase('setup');
@@ -130,7 +178,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                 if (current.kind !== 'pendingApproval') break;
                                 if (!operation.operationReview) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
                                 pendingPhase = 'setup_review';
-                                await operation.operationReview.waitForResume(pending(current), { review: selected => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+                                await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
                                     const reviewed = await refresh();
                                     if (reviewed.kind !== 'pendingApproval') return null;
                                     if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
@@ -138,41 +186,61 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                         return null;
                                     }
                                     return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);
-                                }) });
-                                await runWithRequesterSessionCurrentnessCheckpoint(() => assertCurrent(signal));
+                                })() });
+                                await (() => assertCurrent(signal))();
                                 if (decision) break;
                             }
                             pendingPhase = 'setup_execution';
-                            const executed = await executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId,
+                            const native = await member?.();
+                            const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId,
                                 operation, terminalSessions: runtime.terminalSessions, environmentIo: runtime.environmentIo,
-                                deferEnvironmentToLaunch: true, beforeNativeEffect: async () => {
-                                    await runWithRequesterSessionCurrentnessCheckpoint(() => assertCurrent(signal));
+                                deferToolchainToLaunch: true, beforeNativeEffect: async () => {
+                                    await (() => assertCurrent(signal))();
                                     pendingPhase = 'setup_execution';
                                 },
+                                ...(native ? { agentIsolation: native.agentIsolation, nativeExecutionIdentity: native.memberIdentity,
+                                    requesterIdentity: runtime.requesterIdentity } : {}),
                                 ...(runtime.platform ? { platform: runtime.platform } : {}),
-                                ...(environment ?? runtime.hostEnvironment ? { hostEnvironment: environment ?? runtime.hostEnvironment } : {}) });
+                                hostEnvironment: originalEnvironment });
+                            const executed = await (withMemberWorkspace?.(baseline.workspace, execute) ?? execute());
+                            if (executed.setupSettlement) runtime.publishSetupSettlement?.(executed.setupSettlement);
                             kind = executed.kind;
+                            setupState.outcome = executed;
                             return executed;
                         } catch (error) {
                             const code = signal.aborted ? 'cancelled' : error && typeof error === 'object' && 'code' in error
                                 && typeof error.code === 'string' ? error.code : 'project_setup_launch_refused';
                             // A failed passive remeasurement started no process. Only
                             // native custody's explicit uncertainty retains the slot.
-                            return { kind: isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError
+                            return { kind: isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError
                                 ? 'outcome_uncertain' : kind, result: { ok: false, errorCode: code, error: code } };
                         }
-                    }) });
+                    })() });
                 await assertCurrent(signal);
-                if (!result.ok) return fail(result.errorCode);
+                if (!result.ok) {
+                    const outcome = prepared.outcome;
+                    return fail(result.errorCode, outcome.kind === 'pendingApproval' && result.errorCode === outcome.code
+                        ? pending(outcome) : undefined);
+                }
                 if (result.result && typeof result.result === 'object' && 'kind' in result.result && result.result.kind === 'not_accepted') {
                     return fail('project_worker_not_accepted');
+                }
+                if (setupState.outcome?.setupSettlement?.outcome === 'finished') {
+                    const autostart = input.setupAutostart ?? operation.setupAutostart;
+                    if (autostart) {
+                        const refusal = await startProjectSetupAutostartServices({ outcome: setupState.outcome, manifest: baseline.manifest, ...autostart,
+                            callerInputAuthorization: autostart.callerInputAuthorization ?? ingress.callerInputAuthorization });
+                        if (refusal) return fail(refusal.errorCode);
+                    } else if (Object.values(baseline.manifest?.services ?? {}).some(service => service.runtime?.autostart === true)) {
+                        return fail('project_service_action_context_unavailable');
+                    }
                 }
                 await refresh();
             }
             const final = prepared.outcome;
             if (final.kind === 'pendingApproval') return fail(final.code, pending(final));
             const plan = final.plan;
-            const verifyCurrent = () => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+            const verifyCurrent = () => (async () => {
                 await assertCurrent(signal);
                 const current = await refresh({ provenance: plan.reviewedEffect.presentation.provenance });
                 await assertCurrent(signal);
@@ -181,11 +249,18 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     || currentPlan.project.projectId !== plan.project.projectId) return fail('project_workspace_changed');
                 if (currentPlan.reviewedEffectDigest !== plan.reviewedEffectDigest) return fail('project_setup_effect_changed');
                 if (current.kind === 'pendingApproval') fail(current.code);
-            });
-            const projectLaunch = { ...createProjectNativeLaunchAdmission({
-                preparation: preparation(), environmentIo: runtime.environmentIo, hostEnvironment: environment ?? runtime.hostEnvironment,
-                platform: runtime.platform, operation: { signal },
-            }, plan), verifyCurrent } satisfies HostProjectNativeLaunchAdmission;
+            })();
+            const native = await member?.();
+            const admission = createProjectNativeLaunchAdmission({
+                preparation: preparation(), environmentIo: runtime.environmentIo, hostEnvironment: originalEnvironment,
+                platform: runtime.platform, requesterIdentity: runtime.requesterIdentity, operation: { signal },
+                ...(native ? { agentIsolation: native.agentIsolation } : {}),
+            }, plan);
+            const projectLaunch = { ...admission, verifyCurrent,
+                toolchain: native && plan.toolchain.kind === 'toolchain'
+                    ? { ...admission.toolchain, configurationContent: plan.toolchainReviewInputs[0]?.content }
+                    : admission.toolchain,
+            } satisfies HostProjectNativeLaunchAdmission;
             return { projectLaunch, ...(projectLaunch.nativeAdapter
                 ? { nativeExecutableOwner: projectLaunch.nativeAdapter.lease.exec } : {}) };
         },

@@ -10,6 +10,11 @@ window — so a theme is not just the chat background.
 
 Find them under **Settings → Appearance**.
 
+In the **0.3 development client**, open **Settings → Appearance → Themes** for
+your library. Themes can also carry corner shape, typeface and CSS. The workflows
+below marked 0.3 describe development source; they do not establish availability
+in a released client.
+
 ## Layout (0.3 development)
 
 The unreleased 0.3 client adds **Session first** and **Editor first** under
@@ -53,15 +58,148 @@ Two things worth knowing while editing:
 A theme also declares whether it uses light or dark app assets, which is what
 keeps icons and images legible against the palette you chose.
 
+In 0.3, **Add theme → New theme** opens the editor. Start from an existing
+theme, adjust its canvas and accent seeds or individual colours, and choose
+corner shape and typeface under **Style**. **Save and use** saves your theme
+and selects it on this device. Density, text size, glass and motion remain
+separate Appearance preferences.
+
+The **CSS** view lets a theme reshape app surfaces as well as recolour them.
+Target the app's stable `data-surface`, `data-part` and `data-state` hooks so
+supported rules can work on native too.
+Web and desktop use the sanitized stylesheet; phones apply the supported native
+subset. The coverage fact and **Which …?** link identify web-only rules and
+reveal their lines. Shareable themes strip external resource requests before
+painting. If a theme hides an app area, the library's warning offers
+**Use a built-in theme** to recover.
+
+### App shell hooks (0.3 development)
+
+On web and desktop, the app shell exposes `navigation` (`root` and
+`destinations`), `sidebar` (`section`), `app-content`, `main-pane`,
+`detail-pane`, `side-pane`, and `page-header` (`root` and `title-row`).
+Configuration pages expose `settings-page`, `settings-section`, and
+`settings-row`. The configuration row can be `default`, `selected`, or
+`disabled`. A disabled row uses `disabled` even when it is also selected.
+
+Use `file-tree` for the workspace file listing and `file-editor` for the
+editor region. `terminal` exposes its `root`, `toolbar`, and `output` frame.
+`store` targets Discover and full-page listings, `theme-library` targets the
+Themes library, and `toast` exposes `root` for each message and `stack` for
+the group. Hooks with no part listed use `root`. These shell hooks are
+web and desktop only. The CSS editor’s surface reference lists the supported
+parts and states, and its picker identifies the hook under the pointer.
+
+```css
+[data-surface="settings-row"][data-part="root"][data-state="selected"] {
+  border-radius: 12px;
+}
+```
+
+## Personal Custom CSS (0.3 development)
+
+Custom CSS follows your account and applies after the CSS of whichever theme
+you use. Turning it off keeps your saved CSS for later. Theme exports, shares,
+and installs carry their own CSS separately.
+
+Web and desktop allow personal CSS to load external stylesheets, fonts, and
+images. Phones apply the supported native subset. In the command palette,
+**Edit custom CSS** opens the Appearance control and **Turn off custom CSS**
+disables the personal layer. Agent and MCP writes ask for approval by default.
+
+If CSS hides the app controls, choose **View → Reload without custom CSS** in
+the Electron desktop menu, or open the app in a browser with
+`?noCustomCss=1` in the URL. This launch skips both theme and personal CSS.
+The Themes library shows the recovery notice and offers **Use a built-in theme**.
+
+## Finding and trying themes (0.3 development)
+
+The library shares its **Adaptive · Light · Dark** choice with Appearance.
+Light and dark themes have separate sections; a theme authored for both modes
+appears once with both previews. Adaptive shows both in-use slots; Light or Dark
+shows the slot for that mode. Press a tile to try it in its own mode.
+**Revert** restores the previous theme and mode without saving anything.
+
+In **Adaptive**, **Keep** fills the theme's Light or Dark slot and leaves Adaptive
+on. In **Light** or **Dark**, keeping a theme of the other mode switches the app
+to that mode too; the try bar explains this before you keep it. One **Undo**
+restores both the prior selection and mode. The in-use slots' **Use on other
+devices…** menu lets you choose other connected clients. Devices that are
+disconnected are not listed, and changes are not queued for them.
+
+Choose **Add theme → From the Store**, or open the **Store** link below the
+library, to browse themes, including Open VSX
+editor themes. Store cards show theme miniatures as their package colours load
+near the visible part of the page. Filter by source or light/dark mode,
+then open a listing for its
+included themes, changes, platform coverage and licence. **Try on** previews a
+theme on this device without saving it. For registry themes, **Install** adds the
+listing's themes to your library and selects the one you tried; **Revert** returns
+to the previous selection. Closing a listing leaves the try-on bar available while
+you browse the Store. Leaving the Store reverts the preview.
+
+Installed Store themes offer an update check and **Update** when a newer version
+is available. If a listing cannot load, choose **Retry**. A failed install or
+update names the affected themes and offers **Try again**. **Duplicate theme**
+opens an editable copy in the editor.
+
+Themes supplied by installed plugins show the plugin's name as their source.
+Their Store listings use **Apply** to select the theme while keeping its plugin
+source. **Manage plugin** opens the contributing plugin's settings.
+Built-in, Store and plugin themes are read-only: duplicate one to make an
+editable copy. Removing a contributing plugin removes its themes; a selected
+theme that is no longer available falls back to the built-in theme. Your own
+duplicate stays in the library.
+
+An agent can also propose a theme or several options. Its result card tries
+the draft here before saving it. Choose an option to preview it, then **Keep**
+the one you want or undo the preview. After Keep, the card offers the same
+connected-device picker. In 0.3 development, Agent and MCP requests to try on,
+save or import a theme ask for approval by default when the theme carries CSS.
+Applying a theme already in your library is direct by default.
+
+Theme choices repaint the app with a reveal transition where supported. With
+reduced motion enabled, the theme changes without that animation.
+
+The command palette includes **Change theme**, a built-in-theme recovery
+choice, **Undo last theme change** and **Edit current CSS**.
+
 ## Moving themes around
+
+In the unreleased 0.3 development client, custom themes synchronize through your
+account. Creating, importing or editing a theme makes it available on your other
+devices. Your light/dark selections stay on each device. Released clients that
+keep custom themes locally need a release containing this change to synchronize.
+
+Existing local themes migrate when account settings synchronize. Conflicting
+profiles are preserved separately, and an interrupted migration keeps the local
+originals for retry.
 
 Export a theme to JSON and import it on another device, or share it. The export
 is versioned, so a file made today keeps working as the token set grows.
+In 0.3 development, the import screen adds CSS-carrying theme files directly.
+The same shareable CSS policy applies when you use them. Agent and MCP imports
+that carry CSS still ask by default.
 
 Import also accepts **VS Code themes**, which is usually the fastest way to make
 Happier match the editor you already stare at all day. Imports are validated
 rather than trusted: a malformed file is rejected with a reason instead of
 producing a half-applied palette.
+
+The unreleased 0.3 client resolves local VS Code `include` files before importing.
+In a browser, select the parent JSON files together with the main theme; the first
+selected file is imported as the main theme. Native imports read accessible files
+relative to the chosen theme. A missing parent or an include cycle stops the
+import with an error, leaving your library unchanged.
+
+### Share as a plugin (0.3 development)
+
+Save your editable theme, then choose **Share as plugin** from its library or
+editor menu. Choose a connected machine and a new project path. Happier creates
+editable plugin source and packs it on that machine; the result gives you the
+project path, archive path and digest. Sharing does not install or publish the
+plugin. Those are separate choices through the ordinary
+[plugin development tools](/plugins/packaging/authoring-cli).
 
 ## Surface finish (0.3 development)
 
@@ -183,11 +321,10 @@ default speed and pause.
 
 ## Limits
 
+These limits describe the 0.3 development client.
+
 | Thing | Limit |
 | --- | --- |
-| Custom theme profiles | 50 |
-| Size of an imported file | 64 KB |
-| Colour overrides per mode | 300 |
 | Theme name length | 64 characters |
 
 ## Related

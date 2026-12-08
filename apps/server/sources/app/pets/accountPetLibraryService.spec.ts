@@ -1,13 +1,20 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
+import { initFilesLocalFromEnv, initFilesS3FromEnv, loadFiles } from "@/storage/blob/files";
+import { ACCOUNT_PET_DISK_PRIVATE_FILE_PREFIX } from "@/storage/privateFiles/privateFileKeys";
 import { createLocalPrivateFilesBackend } from "@/storage/privateFiles/privateFilesLocal";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { validateAccountPetCreateRequestV1 } from "@happier-dev/protocol/pets/accountPetCreateValidation";
+import { openAccountPetSpritesheetV1, openAccountPetStoredEntryForModeV1, sealAccountPetPackageV1 } from "@happier-dev/protocol/pets/accountPetEncryptionV1";
+import { PET_ATLAS_V1, PET_ATLAS_V2 } from "@happier-dev/protocol/pets/constants";
 
 import {
     createPrismaAccountPetLibraryPersistence,
@@ -15,24 +22,27 @@ import {
     type PrismaAccountPetLibraryPersistenceOptions,
     type PersistedAccountPet,
 } from "./accountPetLibraryPersistence";
-import { createAccountPetLibraryServices } from "./accountPetLibraryService";
+import { createAccountPetLibraryServices as createServices, type AccountPetLibraryServiceOptions } from "./accountPetLibraryService";
+import { deleteDefaultAccountPetPrivateObject, getDefaultAccountPetLibraryServices } from "./accountPetLibraryRuntime";
+import { webpAtlasHeader } from "./accountPetAtlas.testkit";
 
-const WEBP_BYTES = Uint8Array.from([
-    0x52, 0x49, 0x46, 0x46,
-    0x18, 0x00, 0x00, 0x00,
-    0x57, 0x45, 0x42, 0x50,
-    0x56, 0x50, 0x38, 0x20,
-    0x00,
-]);
+const WEBP_BYTES = webpAtlasHeader(PET_ATLAS_V1);
+
+function createAccountPetLibraryServices(options: Omit<AccountPetLibraryServiceOptions, "createPrivateFileKey">) {
+    return createServices({
+        ...options,
+        createPrivateFileKey: path => `${ACCOUNT_PET_DISK_PRIVATE_FILE_PREFIX}${path}`,
+    });
+}
 
 function digest(bytes: Uint8Array): string {
     return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-function requestFor(bytes: Uint8Array) {
+function requestFor(bytes: Uint8Array, id = "blink") {
     return {
         manifest: {
-            id: "blink",
+            id,
             displayName: "Blink",
             description: "Happier companion pet",
             spritesheetPath: "spritesheet.webp" as const,
@@ -127,15 +137,12 @@ function createPrismaQuotaReadPauseHooks(): {
 function createPersistenceThatPausesFirstPersist(): {
     persistence: AccountPetLibraryPersistence;
     waitForFirstPersistStart: Promise<void>;
-    waitForSecondListCall: Promise<void>;
     releaseFirstPersist(): void;
 } {
     const recordsByPetId = new Map<string, PersistedAccountPet>();
     const firstPersistStarted = createDeferred<void>();
-    const secondListCalled = createDeferred<void>();
     const releaseFirstPersist = createDeferred<void>();
     let shouldPauseFirstPersist = true;
-    let listCallCount = 0;
 
     function listAccountPets(accountId: string): PersistedAccountPet[] {
         return Array.from(recordsByPetId.values()).filter((record) => record.accountId === accountId);
@@ -143,7 +150,6 @@ function createPersistenceThatPausesFirstPersist(): {
 
     return {
         waitForFirstPersistStart: firstPersistStarted.promise,
-        waitForSecondListCall: secondListCalled.promise,
         releaseFirstPersist() {
             releaseFirstPersist.resolve();
         },
@@ -181,10 +187,6 @@ function createPersistenceThatPausesFirstPersist(): {
                 return { ok: true };
             },
             async listAccountPets(accountId) {
-                listCallCount += 1;
-                if (listCallCount === 2) {
-                    secondListCalled.resolve();
-                }
                 return listAccountPets(accountId);
             },
             async readAccountPet(accountId, petId) {
@@ -193,6 +195,9 @@ function createPersistenceThatPausesFirstPersist(): {
                     return null;
                 }
                 return record;
+            },
+            async readAccountPetByDigest(accountId, digest) {
+                return listAccountPets(accountId).find(record => record.entry?.digest === digest) ?? null;
             },
             async deleteAccountPet(accountId, petId) {
                 const record = recordsByPetId.get(petId);
@@ -208,15 +213,6 @@ function createPersistenceThatPausesFirstPersist(): {
             },
         },
     };
-}
-
-async function waitForSecondQuotaReadOrTimeout(waitForSecondListCall: Promise<void>, timeoutMs = 50): Promise<void> {
-    await Promise.race([
-        waitForSecondListCall,
-        new Promise<void>((resolve) => {
-            setTimeout(resolve, timeoutMs);
-        }),
-    ]);
 }
 
 function createInMemoryPrivateFilesThatCanFailDelete(): {
@@ -295,6 +291,103 @@ describe("account pet library services", () => {
         });
     }
 
+    it("keeps Pets on their original backend when an existing Home switches from local to S3", async () => {
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-backend-"));
+        tempDirs.push(rootDir);
+        const localEnv = harness.resetEnv({ HAPPIER_FILES_BACKEND: 'local', HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: rootDir });
+        const s3Env = { ...localEnv, HAPPIER_FILES_BACKEND: 's3',
+            S3_HOST: 'example.com', S3_PUBLIC_URL: 'https://cdn.example.com', S3_BUCKET: 'public',
+            S3_PRIVATE_BUCKET: 'private-pets', S3_ACCESS_KEY: 'key', S3_SECRET_KEY: 'secret' };
+        const objects = new Map<string, Buffer>();
+        const putObject = vi.fn(async (bucket: string, key: string, bytes: Buffer) => { objects.set(`${bucket}/${key}`, bytes); });
+        const getObject = vi.fn(async (bucket: string, key: string) => {
+            const bytes = objects.get(`${bucket}/${key}`);
+            if (!bytes) throw Object.assign(new Error('S3 object is missing'), { code: 'NoSuchKey' });
+            return Readable.from([bytes]);
+        });
+        const removeObject = vi.fn(async (bucket: string, key: string) => { objects.delete(`${bucket}/${key}`); });
+        // S3 admission writes, reads anonymously and removes one privacy probe object.
+        vi.stubGlobal('fetch', async () => new Response(null, { status: 403 }));
+        const petCalls = (spy: typeof putObject | typeof removeObject) =>
+            spy.mock.calls.filter(([, key]) => !key.startsWith('.happier-privacy-probe/'));
+        let bucketsAvailable = true;
+        vi.doMock('minio', () => ({ Client: class {
+            bucketExists = async () => bucketsAvailable;
+            getBucketPolicy = async () => '{"Statement":[]}';
+            putObject = putObject;
+            getObject = getObject;
+            removeObject = removeObject;
+        } }));
+        const services = getDefaultAccountPetLibraryServices();
+        const disk = createLocalPrivateFilesBackend({ rootDir });
+        const importPet = async (accountId: string) => {
+            await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+            const validated = await validateAccountPetCreateRequestV1(requestFor(WEBP_BYTES), {
+                inspectAtlas: async () => ({ width: PET_ATLAS_V1.width, height: PET_ATLAS_V1.height, hasAlpha: true }),
+            });
+            if (!validated.ok) throw new Error(validated.reason);
+            const sealed = sealAccountPetPackageV1({ validated, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(5) },
+                randomBytes: length => new Uint8Array(randomBytes(length)) });
+            if (!sealed.ok) throw new Error(sealed.reason);
+            const created = await services.createAccountPetForAccount({ accountId, accountEncryptionMode: 'e2ee',
+                storagePolicy: 'optional', request: sealed.request });
+            if (!created.ok) throw new Error(created.errorCode);
+            const petId = created.pet.accountPetId;
+            const row = await db.accountPetAsset.findFirstOrThrow({ where: { accountId, petPackageId: petId } });
+            return { objectKey: row.objectKey, request: sealed.request,
+                read: () => services.readAccountPetAssetForAccount({ accountId, accountEncryptionMode: 'e2ee', petId, assetId: null }),
+                remove: () => services.deleteAccountPetForAccount({ accountId, petId }) };
+        };
+        try {
+            initFilesLocalFromEnv(localEnv);
+            await loadFiles();
+            const localOnly = await importPet('account-local-pets');
+            const localBytes = await disk.readPrivateFile(localOnly.objectKey);
+            expect(await localOnly.read()).toMatchObject({ ok: true, bytes: localBytes });
+            expect(await localOnly.remove()).toMatchObject({ ok: true });
+            await expect(disk.readPrivateFile(localOnly.objectKey)).rejects.toMatchObject({ code: 'ENOENT' });
+
+            const retained = await importPet('account-transition-pets');
+            const retainedAsset = await retained.read();
+            expect(retainedAsset).toMatchObject({ ok: true, bytes: await disk.readPrivateFile(retained.objectKey) });
+            await initFilesS3FromEnv(s3Env);
+            await loadFiles();
+            await expect(retained.read()).resolves.toEqual(retainedAsset);
+            expect(await retained.remove()).toMatchObject({ ok: true });
+            await expect(disk.readPrivateFile(retained.objectKey)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(getObject).not.toHaveBeenCalled();
+            expect(petCalls(removeObject)).toEqual([]);
+
+            const remote = await importPet('account-s3-pets');
+            const remoteKey = `private-pets/${remote.objectKey}`;
+            expect([...objects.keys()]).toEqual([remoteKey]);
+            expect(petCalls(putObject)).toHaveLength(1);
+            expect(await remote.read()).toMatchObject({ ok: true, bytes: new Uint8Array(objects.get(remoteKey)!) });
+            expect(getObject).toHaveBeenCalledTimes(1);
+
+            bucketsAvailable = false;
+            await initFilesS3FromEnv(s3Env);
+            await loadFiles();
+            const unavailable = { ok: false, errorCode: 'custom_pet_sync_unavailable', error: 'custom_pet_sync_unavailable' };
+            await db.account.create({ data: { id: 'account-unavailable-pets', encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+            await expect(services.createAccountPetForAccount({ accountId: 'account-unavailable-pets', accountEncryptionMode: 'e2ee',
+                storagePolicy: 'optional', request: remote.request })).resolves.toEqual(unavailable);
+            await expect(remote.read()).resolves.toEqual(unavailable);
+            expect(await db.accountPetAsset.count({ where: { accountId: 'account-unavailable-pets' } })).toBe(0);
+            expect(petCalls(putObject)).toHaveLength(1);
+            bucketsAvailable = true;
+            await initFilesS3FromEnv(s3Env);
+            await loadFiles();
+            await deleteDefaultAccountPetPrivateObject(remote.objectKey);
+            expect(objects.size).toBe(0);
+            expect(petCalls(removeObject)).toHaveLength(1);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.doUnmock('minio');
+            initFilesLocalFromEnv(localEnv);
+        }
+    });
+
     it.each([
         {
             name: "the persisted Account is E2EE",
@@ -339,6 +432,9 @@ describe("account pet library services", () => {
                     return [record];
                 },
                 async readAccountPet() {
+                    return record;
+                },
+                async readAccountPetByDigest() {
                     return record;
                 },
                 async deleteAccountPet() {
@@ -413,6 +509,9 @@ describe("account pet library services", () => {
                 async readAccountPet() {
                     return record as unknown as PersistedAccountPet;
                 },
+                async readAccountPetByDigest() {
+                    return record as unknown as PersistedAccountPet;
+                },
                 async deleteAccountPet() {
                     return { ok: false, error: "not-found" };
                 },
@@ -458,6 +557,8 @@ describe("account pet library services", () => {
 
         expect(created.ok).toBe(true);
         if (!created.ok) throw new Error("expected account pet creation to succeed");
+        expect(created.pet.digest).toBe(`sha256:${createHash('sha256')
+            .update(stableManifestJson(requestFor(WEBP_BYTES).manifest)).update('\n').update(WEBP_BYTES).digest('hex')}`);
         expect(JSON.stringify(created.pet)).not.toContain("spritesheetBytes");
 
         const listedForOwner = await services.listAccountPetsForAccount({
@@ -489,12 +590,14 @@ describe("account pet library services", () => {
     });
 
     it("removes deleted account pet metadata and private asset bytes", async () => {
+        await createAccount("account-1");
         const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
         tempDirs.push(rootDir);
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
         const services = createAccountPetLibraryServices({
             privateFiles,
+            persistence: createPrismaAccountPetLibraryPersistence(),
             inspectAtlas: async () => ({
                 width: 1536,
                 height: 1872,
@@ -508,6 +611,7 @@ describe("account pet library services", () => {
         });
         expect(created.ok).toBe(true);
         if (!created.ok) throw new Error("expected account pet creation to succeed");
+        const assetRow = await db.accountPetAsset.findFirstOrThrow({ where: { petPackageId: created.pet.accountPetId } });
 
         const deleted = await services.deleteAccountPetForAccount({
             accountId: "account-1",
@@ -529,6 +633,8 @@ describe("account pet library services", () => {
             petId: created.pet.accountPetId,
             assetId: created.pet.spritesheetAssetRef.assetId,
         })).resolves.toBeNull();
+        await expect(privateFiles.readPrivateFile(assetRow.objectKey)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await db.accountPetPackage.findUniqueOrThrow({ where: { id: created.pet.accountPetId } })).deletedAt).not.toBeNull();
     });
 
     it("returns an internal error when create cleanup cannot delete the written private file", async () => {
@@ -545,6 +651,9 @@ describe("account pet library services", () => {
                     return [];
                 },
                 async readAccountPet() {
+                    return null;
+                },
+                async readAccountPetByDigest() {
                     return null;
                 },
                 async deleteAccountPet() {
@@ -570,11 +679,15 @@ describe("account pet library services", () => {
         });
     });
 
-    it("keeps delete retriable when private file cleanup fails", async () => {
-        const privateFiles = createInMemoryPrivateFilesThatCanFailDelete();
-        await privateFiles.privateFiles.init();
+    it("keeps the pet tombstoned when private file cleanup fails", async () => {
+        await createAccount("account-1");
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
+        tempDirs.push(rootDir);
+        const privateFiles = createLocalPrivateFilesBackend({ rootDir });
+        await privateFiles.init();
         const services = createAccountPetLibraryServices({
-            privateFiles: privateFiles.privateFiles,
+            privateFiles,
+            persistence: createPrismaAccountPetLibraryPersistence(),
             inspectAtlas: async () => ({
                 width: 1536,
                 height: 1872,
@@ -591,7 +704,11 @@ describe("account pet library services", () => {
             throw new Error("expected account pet creation to succeed");
         }
 
-        privateFiles.failNextDelete();
+        const assetRow = await db.accountPetAsset.findFirstOrThrow({ where: { petPackageId: created.pet.accountPetId } });
+        // Inject the unavailable filesystem boundary; metadata and private bytes are real.
+        const removeBytes = privateFiles.deletePrivateFile;
+        if (!removeBytes) throw new Error("expected local private-file deletion support");
+        privateFiles.deletePrivateFile = vi.fn(removeBytes).mockRejectedValueOnce(new Error("private storage unavailable"));
         const firstDelete = await services.deleteAccountPetForAccount({
             accountId: "account-1",
             petId: created.pet.accountPetId,
@@ -605,18 +722,16 @@ describe("account pet library services", () => {
         await expect(services.listAccountPetsForAccount({
             accountId: "account-1",
             accountEncryptionMode: "plain",
-        })).resolves.toEqual({ ok: true, pets: [created.pet] });
+        })).resolves.toEqual({ ok: true, pets: [] });
         await expect(services.readAccountPetAssetForAccount({
             accountId: "account-1",
             accountEncryptionMode: "plain",
             petId: created.pet.accountPetId,
             assetId: created.pet.spritesheetAssetRef.assetId,
-        })).resolves.toEqual({
-            ok: true,
-            mediaType: "image/webp",
-            bytes: WEBP_BYTES,
-            digest: digest(WEBP_BYTES),
-        });
+        })).resolves.toBeNull();
+        expect((await db.accountPetPackage.findUniqueOrThrow({ where: { id: created.pet.accountPetId } })).deletedAt).not.toBeNull();
+        await expect(privateFiles.readPrivateFile(assetRow.objectKey)).resolves.toEqual(WEBP_BYTES);
+        privateFiles.deletePrivateFile = removeBytes;
 
         const secondDelete = await services.deleteAccountPetForAccount({
             accountId: "account-1",
@@ -624,9 +739,9 @@ describe("account pet library services", () => {
         });
 
         expect(secondDelete).toEqual({
-            ok: true,
-            accountPetId: created.pet.accountPetId,
-            deletedAt: expect.any(Number),
+            ok: false,
+            errorCode: "not_found",
+            error: "not_found",
         });
         await expect(services.listAccountPetsForAccount({
             accountId: "account-1",
@@ -634,38 +749,89 @@ describe("account pet library services", () => {
         })).resolves.toEqual({ ok: true, pets: [] });
     });
 
-    it("persists account pet metadata across service recreation", async () => {
+    it("preserves private bytes and live metadata when the database rejects the tombstone", async () => {
+        await createAccount("account-1");
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
+        tempDirs.push(rootDir);
+        const privateFiles = createLocalPrivateFilesBackend({ rootDir });
+        await privateFiles.init();
+        const services = createAccountPetLibraryServices({
+            privateFiles,
+            persistence: createPrismaAccountPetLibraryPersistence(),
+            inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
+        });
+        const created = await services.createAccountPetForAccount({ accountId: "account-1", request: requestFor(WEBP_BYTES) });
+        if (!created.ok) throw new Error("expected account pet creation to succeed");
+        // The disposable SQLite database itself refuses the update, exercising real rollback.
+        await db.$executeRawUnsafe(`CREATE TRIGGER refuse_pet_tombstone BEFORE UPDATE OF "deletedAt" ON "AccountPetPackage"
+            WHEN NEW."deletedAt" IS NOT NULL BEGIN SELECT RAISE(ABORT, 'pet tombstone unavailable'); END`);
+        try {
+            await expect(services.deleteAccountPetForAccount({ accountId: "account-1", petId: created.pet.accountPetId }))
+                .resolves.toMatchObject({ ok: false, errorCode: "internal_error" });
+            await expect(services.listAccountPetsForAccount({ accountId: "account-1", accountEncryptionMode: "plain" }))
+                .resolves.toEqual({ ok: true, pets: [created.pet] });
+            await expect(services.readAccountPetAssetForAccount({
+                accountId: "account-1", accountEncryptionMode: "plain", petId: created.pet.accountPetId, assetId: null,
+            })).resolves.toMatchObject({ ok: true, bytes: WEBP_BYTES });
+        } finally {
+            await db.$executeRawUnsafe('DROP TRIGGER refuse_pet_tombstone');
+        }
+        await expect(services.deleteAccountPetForAccount({ accountId: "account-1", petId: created.pet.accountPetId }))
+            .resolves.toMatchObject({ ok: true });
+    });
+
+    it("reuses a normalized package across service recreation before quota admission or another asset write", async () => {
+        const request = requestFor(webpAtlasHeader(PET_ATLAS_V2));
         const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
         tempDirs.push(rootDir);
         await createAccount("account-1");
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
+        const privateWrites = vi.spyOn(privateFiles, "writePrivateFile");
         const firstServices = createAccountPetLibraryServices({
             privateFiles,
             persistence: createPrismaAccountPetLibraryPersistence(),
             inspectAtlas: async () => ({
                 width: 1536,
-                height: 1872,
+                height: 2288,
                 hasAlpha: true,
+                opaqueBounds: { x: 15, y: 20, width: 130, height: 170 },
+                hasNeutralLookCell: false,
             }),
         });
 
         const created = await firstServices.createAccountPetForAccount({
             accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
+            request,
         });
         expect(created.ok).toBe(true);
         if (!created.ok) throw new Error("expected account pet creation to succeed");
 
+        expect(created.pet.opaqueBounds).toEqual({ x: 15, y: 20, width: 130, height: 170 });
+        expect(created.pet.manifest).toEqual({ ...request.manifest, spriteVersionNumber: 2 });
+        expect(created.pet.hasNeutralLookCell).toBe(false);
+
         const secondServices = createAccountPetLibraryServices({
             privateFiles,
             persistence: createPrismaAccountPetLibraryPersistence(),
+            maxImportedPetsPerAccount: 1,
             inspectAtlas: async () => ({
                 width: 1536,
-                height: 1872,
+                height: 2288,
                 hasAlpha: true,
             }),
         });
+
+        await expect(secondServices.createAccountPetForAccount({ accountId: "account-1", request }))
+            .resolves.toEqual({ ok: true, pet: created.pet, reused: true });
+        expect(privateWrites).toHaveBeenCalledTimes(1);
+        await createAccount("account-2");
+        const other = await secondServices.createAccountPetForAccount({ accountId: "account-2", request });
+        expect(other.ok).toBe(true);
+        if (!other.ok) throw new Error("expected the other Account to create its own pet");
+        expect(other.pet.accountPetId).not.toBe(created.pet.accountPetId);
+        expect(other.pet.digest).toBe(created.pet.digest);
+        expect(privateWrites).toHaveBeenCalledTimes(2);
 
         await expect(secondServices.listAccountPetsForAccount({
             accountId: "account-1",
@@ -688,6 +854,47 @@ describe("account pet library services", () => {
                 accountPetId: created.pet.accountPetId,
             }),
         });
+    });
+
+    it("enforces persisted quotas without reading the full library during creation", async () => {
+        await createAccount("account-1");
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
+        tempDirs.push(rootDir);
+        const privateFiles = createLocalPrivateFilesBackend({ rootDir });
+        await privateFiles.init();
+        const persistence = createPrismaAccountPetLibraryPersistence();
+        // Observe the real database boundary without replacing its reads or quota admission.
+        const libraryReads = vi.spyOn(persistence, "listAccountPets");
+        const privateWrites = vi.spyOn(privateFiles, "writePrivateFile");
+        const ids = ["pet-1", "asset-1", "pet-2", "asset-2", "pet-3", "asset-3"];
+        const services = createAccountPetLibraryServices({
+            privateFiles,
+            persistence,
+            maxImportedPetsPerAccount: 2,
+            createId: () => ids.shift() ?? "unexpected-id",
+            inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
+        });
+        let createdPackages = 0;
+        const create = () => services.createAccountPetForAccount({
+            accountId: "account-1",
+            request: requestFor(WEBP_BYTES, `pet-${createdPackages++}`),
+        });
+
+        expect((await create()).ok).toBe(true);
+        libraryReads.mockClear();
+
+        expect((await create()).ok).toBe(true);
+        expect(await create()).toMatchObject({ ok: false, errorCode: "quota_exceeded" });
+        expect(libraryReads).not.toHaveBeenCalled();
+        const refusedObjectKey = privateWrites.mock.calls.at(-1)?.[0];
+        if (!refusedObjectKey) throw new Error("expected the quota-refused private file write");
+        await expect(privateFiles.readPrivateFile(refusedObjectKey)).rejects.toMatchObject({ code: "ENOENT" });
+
+        const listed = await services.listAccountPetsForAccount({
+            accountId: "account-1",
+            accountEncryptionMode: "plain",
+        });
+        expect(listed.ok && listed.pets.map((pet) => pet.accountPetId).sort()).toEqual(["pet-1", "pet-2"]);
     });
 
     it("rejects account pet creation after the configured per-account count limit", async () => {
@@ -713,7 +920,7 @@ describe("account pet library services", () => {
         });
         const second = await services.createAccountPetForAccount({
             accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
+            request: requestFor(WEBP_BYTES, "other"),
         });
 
         expect(first.ok).toBe(true);
@@ -728,11 +935,13 @@ describe("account pet library services", () => {
         })).resolves.toEqual({ ok: true, pets: [expect.any(Object)] });
     });
 
-    it("serializes concurrent account pet creation against the per-account count quota", async () => {
+    it("reuses a normalized package admitted concurrently before the per-account count quota", async () => {
+        const request = requestFor(webpAtlasHeader(PET_ATLAS_V2));
         const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
         tempDirs.push(rootDir);
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
+        const privateWrites = vi.spyOn(privateFiles, "writePrivateFile");
         const pausedPersistence = createPersistenceThatPausesFirstPersist();
         const ids = ["pet-1", "asset-1", "pet-2", "asset-2"];
         const services = createAccountPetLibraryServices({
@@ -742,88 +951,29 @@ describe("account pet library services", () => {
             createId: () => ids.shift() ?? "unexpected-id",
             inspectAtlas: async () => ({
                 width: 1536,
-                height: 1872,
+                height: 2288,
                 hasAlpha: true,
             }),
         });
 
         const firstCreate = services.createAccountPetForAccount({
             accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
+            request,
         });
         await pausedPersistence.waitForFirstPersistStart;
         const secondCreate = services.createAccountPetForAccount({
             accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
+            request,
         });
-        await waitForSecondQuotaReadOrTimeout(pausedPersistence.waitForSecondListCall);
         pausedPersistence.releaseFirstPersist();
 
         const [first, second] = await Promise.all([firstCreate, secondCreate]);
 
         expect(first.ok).toBe(true);
-        expect(second).toEqual({
-            ok: false,
-            errorCode: "quota_exceeded",
-            error: "quota_exceeded",
-        });
+        if (!first.ok) throw new Error("expected the first normalized package import to succeed");
+        expect(second).toEqual({ ok: true, pet: first.pet, reused: true });
+        expect(privateWrites).toHaveBeenCalledTimes(1);
         await expect(services.listAccountPetsForAccount({
-            accountId: "account-1",
-            accountEncryptionMode: "plain",
-        })).resolves.toEqual({ ok: true, pets: [expect.any(Object)] });
-    });
-
-    it("enforces the per-account count quota at the persistence boundary across service instances", async () => {
-        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
-        tempDirs.push(rootDir);
-        const privateFiles = createLocalPrivateFilesBackend({ rootDir });
-        await privateFiles.init();
-        const pausedPersistence = createPersistenceThatPausesFirstPersist();
-        const firstIds = ["pet-1", "asset-1"];
-        const secondIds = ["pet-2", "asset-2"];
-        const firstServices = createAccountPetLibraryServices({
-            privateFiles,
-            persistence: pausedPersistence.persistence,
-            maxImportedPetsPerAccount: 1,
-            createId: () => firstIds.shift() ?? "unexpected-first-id",
-            inspectAtlas: async () => ({
-                width: 1536,
-                height: 1872,
-                hasAlpha: true,
-            }),
-        });
-        const secondServices = createAccountPetLibraryServices({
-            privateFiles,
-            persistence: pausedPersistence.persistence,
-            maxImportedPetsPerAccount: 1,
-            createId: () => secondIds.shift() ?? "unexpected-second-id",
-            inspectAtlas: async () => ({
-                width: 1536,
-                height: 1872,
-                hasAlpha: true,
-            }),
-        });
-
-        const firstCreate = firstServices.createAccountPetForAccount({
-            accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
-        });
-        await pausedPersistence.waitForFirstPersistStart;
-        const secondCreate = secondServices.createAccountPetForAccount({
-            accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
-        });
-        await waitForSecondQuotaReadOrTimeout(pausedPersistence.waitForSecondListCall);
-        pausedPersistence.releaseFirstPersist();
-
-        const [first, second] = await Promise.all([firstCreate, secondCreate]);
-        const results = [first, second];
-        const successCount = results.filter((result) => result.ok).length;
-        const quotaFailures = results.filter((result) => !result.ok && result.errorCode === "quota_exceeded");
-
-        expect(successCount).toBe(1);
-        expect(quotaFailures).toHaveLength(1);
-        await expect(firstServices.listAccountPetsForAccount({
             accountId: "account-1",
             accountEncryptionMode: "plain",
         })).resolves.toEqual({ ok: true, pets: [expect.any(Object)] });
@@ -888,7 +1038,7 @@ describe("account pet library services", () => {
             await quotaHooks.waitForFirstQuotaRead;
             secondCreate = secondServices.createAccountPetForAccount({
                 accountId: "account-1",
-                request: requestFor(WEBP_BYTES),
+                request: requestFor(WEBP_BYTES, "other"),
             });
             await secondAdmissionAttempt.promise;
             quotaHooks.releaseQuotaReads();
@@ -941,37 +1091,98 @@ describe("account pet library services", () => {
         })).resolves.toEqual({ ok: true, pets: [] });
     });
 
-    it("denies custom pet sync for e2ee accounts before writing private bytes", async () => {
+    it("stores an E2EE Account's sealed package as ciphertext only and serves it back for opening", async () => {
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
+        tempDirs.push(rootDir);
+        const privateFiles = createLocalPrivateFilesBackend({ rootDir });
+        await privateFiles.init();
+        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(5) } as const;
+        await db.account.create({ data: { id: "account-e2ee", encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const services = createAccountPetLibraryServices({
+            privateFiles,
+            persistence: createPrismaAccountPetLibraryPersistence(),
+        });
+        const validated = await validateAccountPetCreateRequestV1(requestFor(WEBP_BYTES, "tide"), {
+            inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
+        });
+        if (!validated.ok) throw new Error(validated.reason);
+        const sealed = sealAccountPetPackageV1({ validated, material, randomBytes: (length) => new Uint8Array(randomBytes(length)) });
+        if (!sealed.ok) throw new Error(sealed.reason);
+
+        const limitedServices = createAccountPetLibraryServices({
+            privateFiles,
+            persistence: createPrismaAccountPetLibraryPersistence(),
+            maxSpritesheetBytes: WEBP_BYTES.byteLength - 3,
+        });
+        await expect(limitedServices.createAccountPetForAccount({
+            accountId: "account-e2ee", accountEncryptionMode: "e2ee", storagePolicy: "optional", request: sealed.request,
+        })).resolves.toMatchObject({ ok: false, errorCode: "invalid_request" });
+
+        const created = await services.createAccountPetForAccount({
+            accountId: "account-e2ee", accountEncryptionMode: "e2ee", storagePolicy: "optional", request: sealed.request,
+        });
+        expect(created).toMatchObject({ ok: true, pet: { content: sealed.request.content,
+            spritesheetAssetRef: { digest: sealed.request.spritesheet.digest, sizeBytes: sealed.request.spritesheet.sizeBytes } } });
+        if (!created.ok) throw new Error(created.errorCode);
+
+        const row = await db.accountPetPackage.findFirstOrThrow({ where: { accountId: "account-e2ee" }, include: { assets: true } });
+        expect(row.contentMode).toBe("encrypted");
+        expect(row.assets[0]?.contentMode).toBe("encrypted");
+        expect(JSON.stringify(row)).not.toContain("tide");
+        expect(JSON.stringify(row)).not.toContain("Blink");
+
+        const listed = await services.listAccountPetsForAccount({ accountId: "account-e2ee", accountEncryptionMode: "e2ee" });
+        if (!listed.ok) throw new Error(listed.errorCode);
+        const opened = openAccountPetStoredEntryForModeV1(listed.pets[0]!, { mode: "e2ee", material });
+        expect(opened).toMatchObject({ manifest: { id: "tide" }, origin: { kind: "manualImport" } });
+
+        const asset = await services.readAccountPetAssetForAccount({
+            accountId: "account-e2ee", accountEncryptionMode: "e2ee", petId: created.pet.accountPetId, assetId: null,
+        });
+        if (!asset?.ok) throw new Error("asset unavailable");
+        expect(asset.mediaType).toBe("application/octet-stream");
+        const sheet = openAccountPetSpritesheetV1({ ciphertext: asset.bytes, material,
+            expected: { mediaType: "image/webp", digest: opened!.spritesheetAssetRef.digest } });
+        expect(sheet && Array.from(sheet)).toEqual(Array.from(WEBP_BYTES));
+        // The Plain reader never discloses sealed rows.
+        await expect(services.listAccountPetsForAccount({ accountId: "account-e2ee", accountEncryptionMode: "plain" }))
+            .resolves.toMatchObject({ ok: false, errorCode: "custom_pet_sync_unavailable" });
+    });
+
+    it.each([
+        { name: "a plaintext package for an E2EE Account", accountEncryptionMode: "e2ee", sealed: false },
+        { name: "a sealed package for a Plain Account", accountEncryptionMode: "plain", sealed: true },
+    ] as const)("refuses $name with a typed mismatch before writing private bytes", async ({ accountEncryptionMode, sealed }) => {
         const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
         tempDirs.push(rootDir);
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
         const services = createAccountPetLibraryServices({
             privateFiles,
-            inspectAtlas: async () => ({
-                width: 1536,
-                height: 1872,
-                hasAlpha: true,
-            }),
+            inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
         });
+        const plainRequest = requestFor(WEBP_BYTES);
+        let request: unknown = plainRequest;
+        if (sealed) {
+            const validated = await validateAccountPetCreateRequestV1(plainRequest, {
+                inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
+            });
+            if (!validated.ok) throw new Error(validated.reason);
+            const result = sealAccountPetPackageV1({ validated, material: { type: "dataKey", machineKey: new Uint8Array(32).fill(5) },
+                randomBytes: (length) => new Uint8Array(randomBytes(length)) });
+            if (!result.ok) throw new Error(result.reason);
+            request = result.request;
+        }
 
-        const createParams = {
-            accountId: "account-1",
-            accountEncryptionMode: "e2ee",
-            storagePolicy: "optional",
-            request: requestFor(WEBP_BYTES),
-        } as const;
-        const created = await services.createAccountPetForAccount(createParams);
+        const created = await services.createAccountPetForAccount({
+            accountId: "account-1", accountEncryptionMode, storagePolicy: "optional", request,
+        });
 
         expect(created).toEqual({
             ok: false,
-            errorCode: "custom_pet_sync_requires_plaintext",
-            error: "custom_pet_sync_requires_plaintext",
+            errorCode: "account_encryption_mode_mismatch",
+            error: "account_encryption_mode_mismatch",
         });
-        await expect(services.listAccountPetsForAccount({
-            accountId: "account-1",
-            accountEncryptionMode: "plain",
-        })).resolves.toEqual({ ok: true, pets: [] });
         await expect(readdir(rootDir)).resolves.toEqual([]);
     });
 
@@ -1033,9 +1244,8 @@ describe("account pet library services", () => {
         await pausedPersistence.waitForFirstPersistStart;
         const secondCreate = services.createAccountPetForAccount({
             accountId: "account-1",
-            request: requestFor(WEBP_BYTES),
+            request: requestFor(WEBP_BYTES, "other"),
         });
-        await waitForSecondQuotaReadOrTimeout(pausedPersistence.waitForSecondListCall);
         pausedPersistence.releaseFirstPersist();
 
         const [first, second] = await Promise.all([firstCreate, secondCreate]);

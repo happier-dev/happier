@@ -13,6 +13,7 @@ import { computeProviderAccountUsageSnapshotMaterialRevision } from './fingerpri
 
 export type ProviderAccountUsageObservation = Readonly<{
     sources?: readonly ConnectedServiceUsageSourceV1[];
+    live?: boolean;
 }>;
 
 export type ProviderAccountUsageStoreMutationStatus =
@@ -49,13 +50,20 @@ export type PreparedProviderAccountUsageAdoption = Readonly<{
     commit(): ProviderAccountUsageAdoptionResult;
 }>;
 
+type SnapshotAdvancedListener = (
+    previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1,
+) => void;
+
 export type ProviderAccountUsageStore = Readonly<{
     recordSnapshot(
         snapshot: ProviderAccountUsageSnapshotV1,
         observation?: ProviderAccountUsageObservation,
     ): ProviderAccountUsageStoreMutationResult;
     resolveRecordId(recordId: string): ProviderAccountUsageSnapshotV1 | null;
+    subscribeToAdvancedSnapshots(listener: SnapshotAdvancedListener): () => void;
+    publishAdvancedSnapshot(previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1): void;
     resolveBySource(source: ConnectedServiceUsageSourceV1): ProviderAccountUsageSnapshotV1 | null;
+    removeSource(source: ConnectedServiceUsageSourceV1): void;
     listSnapshots(): readonly ProviderAccountUsageSnapshotV1[];
     retainSourcesForProfile(input: Readonly<{
         serviceId: ConnectedServiceUsageSourceV1['serviceId'];
@@ -98,6 +106,7 @@ function normalizeObservation(
 }
 
 export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
+    const snapshotAdvancedListeners = new Set<SnapshotAdvancedListener>();
     const snapshotsByRecordId = new Map<string, ProviderAccountUsageSnapshotV1>();
     const redirectsByRecordId = new Map<string, string>();
     const stableRecordKeysByRecordId = new Map<string, ProviderAccountUsageRecordKeyV1>();
@@ -225,6 +234,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
             snapshotsByRecordId.delete(parsed.recordId);
             sourcesByRecordId.delete(parsed.recordId);
         }
+        if (snapshotAdvanced && observation?.live) publishAdvancedSnapshot(existing ?? null, next);
         return {
             status: snapshotAdvanced ? 'snapshot_advanced' : sourceLinked ? 'source_linked' : 'duplicate',
             recordId: targetRecordId as ProviderAccountUsageRecordId,
@@ -430,10 +440,30 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         }
     }
 
+    function removeSource(source: ConnectedServiceUsageSourceV1): void {
+        const key = sourceKey(source);
+        const recordId = sourceRecordIdsByKey.get(key);
+        if (!recordId) return;
+        sourceRecordIdsByKey.delete(key);
+        const sources = sourcesByRecordId.get(recordId) ?? [];
+        sourcesByRecordId.set(recordId, sources.filter(candidate => sourceKey(candidate) !== key));
+    }
+
+    function publishAdvancedSnapshot(previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1): void {
+        if (snapshotsByRecordId.get(snapshot.recordId) !== snapshot) return;
+        for (const listener of snapshotAdvancedListeners) listener(previous, snapshot);
+    }
+
     return {
         recordSnapshot,
+        subscribeToAdvancedSnapshots(listener) {
+            snapshotAdvancedListeners.add(listener);
+            return () => { snapshotAdvancedListeners.delete(listener); };
+        },
+        publishAdvancedSnapshot,
         resolveRecordId,
         resolveBySource,
+        removeSource,
         listSnapshots,
         retainSourcesForProfile,
         prepareAdoption,

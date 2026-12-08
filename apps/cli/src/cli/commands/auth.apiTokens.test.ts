@@ -1,8 +1,17 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, computeAccountEncryptionMigrateKeyFingerprintV1, deriveAccountMachineKeyFromRecoverySecret, formatAccountApiTokenCredentialV1, openApiTokenEncryptionAccessV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, type AccountPqEnrollmentBindingV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -12,9 +21,20 @@ import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { writeCredentialsTokenOnly, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { handleAuthCommand } from './auth';
+// The public auth dispatcher loads this leaf dynamically. Preload it here so
+// the first command test exercises behavior rather than compiler startup.
+import './auth/apiTokens';
 import { addServerProfile } from '@/server/serverProfiles';
 import { resolveServerSelectionFromArgs } from '@/server/serverSelection';
 import * as persistence from '@/persistence';
+
+function storedPlainLabel(value: string) {
+  return { content: { t: 'plain' as const, v: value }, recipients: [] };
+}
+
+function readPlainLabel(value: string) {
+  return { content: { t: 'plain' as const, v: value }, recipientEnvelope: null };
+}
 
 const TOKEN_SCOPE_FIELDS = {
   grant: API_TOKEN_FULL_GRANT_V1,
@@ -52,6 +72,7 @@ describe('trusted auth api-tokens commands', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     env.restore();
     reloadConfiguration();
     process.exitCode = 0;
@@ -73,7 +94,7 @@ describe('trusted auth api-tokens commands', () => {
       const apiToken = {
         ...TOKEN_SCOPE_FIELDS,
         tokenId,
-        label: 'build',
+        label: readPlainLabel('build'),
         displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`,
         createdAt: '2026-09-05T00:00:00Z',
         expiresAt: null,
@@ -82,6 +103,23 @@ describe('trusted auth api-tokens commands', () => {
         hasUnattendedTeamAccess: authorizeUnattendedTeamAccess,
       };
       return { token, apiToken };
+    });
+    app.get('/v1/account/profile', async () => ({ id: 'account-one' }));
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'plain',
+      version: 1,
+      updatedAt: 1,
+      signingKeyFingerprint: null,
+      contentKeyFingerprint: null,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    }));
+    app.post('/v1/account/private-labels/recipient-census', async () => ({ contentEncryptionMode: 'plain', recipients: [] }));
+    vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+      const href = url instanceof Request ? url.url : String(url);
+      if (href.endsWith('/v1/features')) {
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+      }
+      throw new Error(`Unexpected fetch ${href}`);
     });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://runtime.account.test' });
     const output = captureConsoleText();
@@ -95,6 +133,7 @@ describe('trusted auth api-tokens commands', () => {
       ]);
       expect(capturedRequest).not.toBeNull();
       const result = JSON.parse(output.text());
+      if (json) expect(result).toMatchObject({ ok: true });
       const data = json ? result.data : result;
       expect(data).toMatchObject({ apiToken: { hasUnattendedTeamAccess: authorizeUnattendedTeamAccess } });
       expect(data.token).toEqual(expect.stringMatching(/^hap_v1_[0-9a-f-]{36}_/));
@@ -103,7 +142,7 @@ describe('trusted auth api-tokens commands', () => {
         authorization: 'Bearer interactive',
         body: {
           tokenId: expect.stringMatching(/^[0-9a-f-]{36}$/),
-          label: 'build',
+          label: storedPlainLabel('build'),
           ...(authorizeUnattendedTeamAccess ? { authorizeUnattendedTeamAccess: true } : {}),
         },
       });
@@ -118,16 +157,37 @@ describe('trusted auth api-tokens commands', () => {
   it('does not invent token recovery when settings admission fails before the create request', async () => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'blocking' });
     const app = fastify();
+    const key = tweetnacl.box.keyPair();
     const requests: string[] = [];
     app.addHook('onRequest', async (request) => { requests.push(request.url); });
+    app.get('/v1/account/profile', async () => ({ id: 'account-one' }));
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'e2ee',
+      version: 1,
+      updatedAt: 1,
+      signingKeyFingerprint: 'signing',
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(key.publicKey),
+      recipientEnvelopeReadiness: { status: 'available' },
+    }));
     app.get('/v2/account/settings', async () => ({
       content: { t: 'encrypted', c: 'corrupt-e2ee-settings' }, version: 15,
     }));
     app.post('/v1/auth/api-tokens/create', async () => ({}));
+    app.post('/v1/account/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: {
+          status: 'available',
+          contentPublicKey: encodeBase64(key.publicKey),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key.publicKey),
+        },
+        envelopeStatus: 'missing',
+      }],
+    }));
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
-      const key = tweetnacl.box.keyPair();
       await writeCredentialsDataKey({ token: 'interactive', machineKey: key.secretKey, publicKey: key.publicKey });
       await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--yes', '--json']);
 
@@ -150,6 +210,14 @@ describe('trusted auth api-tokens commands', () => {
       authorization = request.headers.authorization;
       return { tokens: [] };
     });
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'plain',
+      version: 1,
+      updatedAt: 1,
+      signingKeyFingerprint: null,
+      contentKeyFingerprint: null,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    }));
     const restore = installAxiosFastifyAdapter({ app, origin: 'https://company.test' });
     const output = captureConsoleText();
     try {
@@ -184,10 +252,11 @@ describe('trusted auth api-tokens commands', () => {
   it('manages the single strict list and both revocation intents without accepting a supplied PAT', async () => {
     const app = fastify();
     const requests: string[] = [];
+    let currentnessReads = 0;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
     const baseSummary = {
       ...TOKEN_SCOPE_FIELDS,
-      label: 'build',
+      label: readPlainLabel('build'),
       displayPrefix: 'hap_v1_12345678',
       createdAt: '2026-09-05T00:00:00Z',
       expiresAt: null,
@@ -215,6 +284,17 @@ describe('trusted auth api-tokens commands', () => {
       requests.push('revoke'); expect(request.body).toEqual({ tokenId }); return { revoked: true };
     });
     app.post('/v1/auth/api-tokens/revoke-all', async () => { requests.push('revoke-all'); return { revokedCount: 1 }; });
+    app.get('/v1/account/encryption/currentness', async () => {
+      currentnessReads += 1;
+      return {
+        mode: 'plain',
+        version: 1,
+        updatedAt: 1,
+        signingKeyFingerprint: null,
+        contentKeyFingerprint: null,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+      };
+    });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
@@ -251,14 +331,77 @@ describe('trusted auth api-tokens commands', () => {
       await handleAuthCommand(['api-tokens', 'list', '--json']);
       expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
       expect(requests).toEqual(['list', 'revoke', 'revoke-all', 'list']);
+      expect(currentnessReads).toBe(2);
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'plain', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const rotated = kind === 'reissueAfterRotation' || kind === 'reissueStaleRotation' || kind === 'rootOnlyAfterRotation';
+    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || rotated;
+    const incumbent = tweetnacl.sign.keyPair.fromSeed(secret);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const serverIdentityId = 'srv_cli_token_home';
+    const currentSecret = new Uint8Array(32).fill(13);
+    const currentRoot = deriveAccountContentRootV2(currentSecret);
+    let rotatedContentKeyFingerprint: string | undefined;
+    let historyReads = 0;
+    if (rotated) {
+      const { publicKey: recipient } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(currentRoot));
+      const locator = encodeBase64(incumbent.publicKey, 'base64url');
+      const scope = { homeId: serverIdentityId, accountId: 'account-one' };
+      const history = sealAccountRecoveryHistoryV1({
+        scope: { ...scope, locator: incumbent.publicKey },
+        recoverySecret: currentSecret, legacyContentKey: machineKey, legacySecretboxKey: secret,
+        predecessorContentRoots: [contentRoot], randomBytes: tweetnacl.randomBytes,
+      });
+      const seed = deriveAccountSigningSeedV2(currentSecret);
+      const binding = {
+        v: 2 as const, ...scope, ed25519Pk: locator,
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(recipient, 'base64url'),
+        previousBindingDigest: computeAccountRecoveryHistoryDigestV1(contentRoot),
+        historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+        expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+      };
+      const possessionSignature = encodeBase64(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, tweetnacl.randomBytes,
+      ), 'base64url');
+      rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+        kind === 'reissueStaleRotation' ? new Uint8Array(recipient.length).fill(17) : recipient,
+      );
+      app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+        historyReads++;
+        expect(request.headers.authorization).toBe('Bearer interactive');
+        expect(request.body).toEqual({ ...scope, locator });
+        return { binding, possessionSignature, historyCapsule: encodeBase64(history, 'base64url') };
+      });
+    }
+    let enrollmentReads = 0;
+    app.patch('/v1/account/encryption', async (request, reply) => {
+      enrollmentReads++;
+      expect(request.body).toEqual({ operation: 'prepare_pq_enrollment' });
+      if (rotated) return reply.code(409).send({ error: 'account_pq_enrollment_conflict' });
+      const accountSigningSeed = deriveAccountSigningSeedV2(secret);
+      const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+      const binding: AccountPqEnrollmentBindingV1 = {
+        v: 1,
+        homeId: kind === 'reissueWrongHome' ? 'srv_cli_different_home' : serverIdentityId,
+        accountId: 'account-one',
+        ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url'),
+        predecessorInstallations: [],
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(accountSigningSeed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
+      };
+      return { status: 'enrolled', enrollment: {
+        binding,
+        incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed, randomBytes), 'base64url'),
+      } };
+    });
     let captured: { tokenId: string; encryptionAccess: unknown } | undefined;
     const controller = new AbortController();
     let createCount = 0;
@@ -269,7 +412,10 @@ describe('trusted auth api-tokens commands', () => {
       mode: kind === 'plain' ? 'plain' : 'e2ee',
       version: 1,
       updatedAt: 1,
-      signingKeyFingerprint: kind === 'plain' ? null : 'signing',
+      ...(reissuing ? { accountScopedWriteV2At: 12 } : {}),
+      ...(rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint } : {}),
+      signingKeyFingerprint: kind === 'plain' ? null : reissuing
+        ? computeAccountEncryptionMigrateKeyFingerprintV1(incumbent.publicKey) : 'signing',
       contentKeyFingerprint: kind === 'plain'
         ? null
         : kind === 'stale'
@@ -281,7 +427,14 @@ describe('trusted auth api-tokens commands', () => {
     }));
     app.post('/v1/auth/api-tokens/create', async (request, reply) => {
       createCount++;
-      const body = request.body as { tokenId: string; encryption?: { access: unknown } };
+      const body = request.body as {
+        tokenId: string;
+        label: ReturnType<typeof storedPlainLabel> | {
+          content: { t: 'encrypted'; c: string };
+          recipients: Array<{ accountId: string; envelope: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string } }>;
+        };
+        encryption?: { access: unknown };
+      };
       captured = body.encryption ? { tokenId: body.tokenId, encryptionAccess: body.encryption.access } : undefined;
       if (kind === 'conflict') return reply.code(409).send({ error: 'api_token_id_conflict' });
       if (kind === 'evidenceLimit') {
@@ -300,8 +453,36 @@ describe('trusted auth api-tokens commands', () => {
       }
       if (kind === 'malformed') return { accepted: true };
       const tokenId = kind === 'mismatch' ? '12345678-1234-4234-8234-123456789abc' : captured!.tokenId;
-      return { token: `hap_v1_${tokenId}_${'A'.repeat(43)}`, apiToken: { ...TOKEN_SCOPE_FIELDS, tokenId, label: 'build', displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`, createdAt: '2026-09-05T00:00:00Z', expiresAt: null, lastUsedAt: null, hasEncryptionAccess: true, hasUnattendedTeamAccess: false } };
+      return {
+        token: `hap_v1_${tokenId}_${'A'.repeat(43)}`,
+        apiToken: {
+          ...TOKEN_SCOPE_FIELDS,
+          tokenId,
+          label: {
+            content: body.label.content,
+            recipientEnvelope: body.label.content.t === 'plain' ? null : body.label.recipients[0]!.envelope,
+          },
+          displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`,
+          createdAt: '2026-09-05T00:00:00Z',
+          expiresAt: null,
+          lastUsedAt: null,
+          hasEncryptionAccess: true,
+          hasUnattendedTeamAccess: false,
+        },
+      };
     });
+    app.post('/v1/account/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: kind === 'plain' || kind === 'censusModeMismatch' ? 'plain' : 'e2ee',
+      recipients: kind === 'plain' || kind === 'censusModeMismatch' ? [] : [{
+        account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: {
+          status: 'available',
+          contentPublicKey: encodeBase64(publicKey),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
+        },
+        envelopeStatus: 'missing',
+      }],
+    }));
     // Features fetch is a network boundary; retain its actual response parser
     // without intercepting unrelated runtime fetches such as Yoga's WASM load.
     const nativeFetch = globalThis.fetch;
@@ -330,11 +511,33 @@ describe('trusted auth api-tokens commands', () => {
     }
     const output = captureConsoleText();
     try {
-      if (kind === 'legacy') await persistence.writeCredentialsLegacy({ token: 'interactive', secret });
-      else await persistence.writeCredentialsDataKey({ token: 'interactive', machineKey, publicKey: kind === 'wrongPair' ? new Uint8Array(32).fill(9) : publicKey });
+      if (kind === 'rootOnlyAfterRotation') {
+        await persistence.writeRotatedTerminalCredentials('interactive', {
+          type: 'rotatedContent', contentRoot: currentRoot, recoveryLocator: incumbent.publicKey,
+        });
+        expect((await persistence.readStoredCredentials())?.encryption?.type).toBe('rotatedContent');
+      } else if (rotated) await persistence.writeCredentialsLegacy({ token: 'interactive', secret: currentSecret, recoveryLocator: incumbent.publicKey });
+      else if (kind === 'legacy') await persistence.writeCredentialsLegacy({ token: 'interactive', secret });
+      else await persistence.writeCredentialsDataKey({
+        token: 'interactive', machineKey, publicKey: kind === 'wrongPair' ? new Uint8Array(32).fill(9) : publicKey,
+        ...(reissuing ? { contentRoot } : {}),
+      });
+      if (kind === 'reissue') {
+        await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--encryption', '--json']);
+        expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'confirmation_declined' } });
+        expect(enrollmentReads).toBe(0);
+        expect(createCount).toBe(0);
+        output.lines.length = 0;
+      }
       if (kind === 'cancelled') controller.abort();
       await handleAuthCommand(['api-tokens', 'create', '--label', 'build', '--encryption', '--yes', '--json'], controller.signal);
       const result = JSON.parse(output.text());
+      if (kind === 'censusModeMismatch') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'private_label_unavailable' } });
+        expect(createCount).toBe(0);
+        expect(output.text()).not.toContain('build');
+        return;
+      }
       if (kind === 'plain' || kind === 'stale' || kind === 'wrongPair') {
         expect(result).toMatchObject({ ok: false, error: { code: kind === 'plain' ? 'api_token_encryption_not_ready' : 'api_token_encryption_stale' } });
         expect(createCount).toBe(0); return;
@@ -363,10 +566,43 @@ describe('trusted auth api-tokens commands', () => {
         expect(output.text()).not.toMatch(/hapc_v1|hap_v1|DO_NOT_DISCLOSE/);
         return;
       }
-      expect(result.ok).toBe(true);
+      if (kind === 'rootOnlyAfterRotation') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_not_ready' } });
+        expect(enrollmentReads).toBe(0);
+        expect(historyReads).toBe(0);
+        expect(createCount).toBe(0);
+        return;
+      }
+      if (kind === 'reissueStaleRotation') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
+        expect(enrollmentReads).toBe(0);
+        expect(historyReads).toBe(1);
+        expect(createCount).toBe(0);
+        return;
+      }
+      if (kind === 'reissueWrongHome') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
+        expect(enrollmentReads).toBe(1);
+        expect(createCount).toBe(0);
+        return;
+      }
+      expect(result).toMatchObject({ ok: true, data: { apiToken: { label: 'build' } } });
       const credential = parseAccountApiTokenCredentialV1(result.data.token);
       expect(credential).not.toBeNull();
-      expect(openApiTokenEncryptionAccessV1({ context: { ...credential!, tokenId: captured!.tokenId }, wrappingSecret: decodeBase64(credential!.wrappingSecret, 'base64url'), encryptionAccess: captured!.encryptionAccess })).toEqual(machineKey);
+      if (!credential || !captured) throw new Error('Expected the credential and its exact issued wrapper');
+      const context = { ...credential, tokenId: captured.tokenId };
+      const wrappingSecret = decodeBase64(credential.wrappingSecret, 'base64url');
+      if (reissuing) {
+        expect(enrollmentReads).toBe(rotated ? 0 : 1);
+        expect(historyReads).toBe(rotated ? 1 : 0);
+        const accountXWingPublicKey = credential.accountXWingPublicKey;
+        if (!accountXWingPublicKey) throw new Error('Expected the reissued Account X-Wing pin');
+        expect(await openApiTokenEncryptionAccessV2({ context: { ...context, accountXWingPublicKey },
+          wrappingSecret, encryptionAccess: captured.encryptionAccess })).toEqual({ contentPrivateKey: machineKey, contentRoot: rotated ? currentRoot : contentRoot });
+      } else {
+        expect(enrollmentReads).toBe(0);
+        expect(openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess: captured.encryptionAccess })).toEqual(machineKey);
+      }
       expect(JSON.stringify(captured)).not.toContain(credential!.wrappingSecret);
     } finally {
       vi.unstubAllGlobals();

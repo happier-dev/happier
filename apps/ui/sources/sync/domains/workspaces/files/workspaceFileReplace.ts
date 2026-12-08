@@ -1,3 +1,4 @@
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import { buildWorkspaceFileRestoreOperation, computeFileReplacement } from '@happier-dev/protocol/machines/workspaceFilesReplace';
 import type {
@@ -12,7 +13,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { normalizeLocalPathForComparison } from '@/utils/path/resolvePathRelativeToRoot';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
   machineWorkspaceFileReplaceApply,
   machineWorkspaceFileReplacePreview,
@@ -81,13 +82,16 @@ export type WorkspaceReplaceErrorCode =
   | 'root_not_allowed'
   | 'root_not_found'
   | 'unavailable'
+  | 'target_unavailable'
   | 'update_required'
   | 'failed'
   | 'approval_required'
   /** The approval was declined or withdrawn; nothing ran. */
   | 'declined'
   /** The apply request left but its answer never came back: what was written is unknown. */
-  | 'outcome_unknown';
+  | 'outcome_unknown'
+  /** Definite pre-dispatch Action refusal code preserved from the Action envelope. */
+  | (string & {});
 
 export function replaceMatchKey(
   match: Readonly<{ line: number; column16: number }>,
@@ -333,7 +337,7 @@ type ApplySettlement = Readonly<{
 export type WorkspaceReplaceCloseOutcome = ApplySettlement & Readonly<{
   machineId: string;
   results: readonly WorkspaceReplaceFileResult[];
-  undo: (() => Promise<WorkspaceReplaceUndoOutcome | null>) | null;
+  undo: ((onApprovalPending: (registration: ActionApprovalContinuation) => void) => Promise<WorkspaceReplaceUndoOutcome | null>) | null;
 }>;
 
 export type WorkspaceReplaceModel = Readonly<{
@@ -386,15 +390,40 @@ export type WorkspaceReplaceModel = Readonly<{
 const NO_EXCLUSIONS: WorkspaceReplaceExclusions = new Map();
 const NO_FILES: readonly WorkspaceReplacePreviewFile[] = [];
 
-/** The person said no (or withdrew) at the approval this Machine write waited on: nothing ran. */
-export function isDeclinedApproval(errorCode: string): boolean {
-  return errorCode === 'approval_rejected' || errorCode === 'approval_canceled';
-}
+const DEFINITE_PRE_DISPATCH_ACTION_REFUSALS: ReadonlySet<string> = new Set([
+  'admission_unavailable',
+  'action_forbidden',
+  'action_disabled',
+  'action_not_admitted',
+  'action_home_not_found',
+  'action_interception_rejected',
+  'action_account_scope_changed',
+  'update_required',
+  'invalid_input',
+  'invalid_parameters',
+  'server_scope_mismatch',
+  'content_unavailable',
+  'requester_account_material_unavailable',
+  'credential_scope_denied',
+  'approval_stale',
+  'not_authenticated',
+  'forbidden',
+]);
 
-function replaceWriteActionError(errorCode: string): WorkspaceReplaceErrorCode {
-  // This family's native target refusal precedes operation acceptance and all
-  // filesystem effects. Other failures do not establish that nothing was written.
-  return errorCode === 'target_unavailable' ? 'unavailable' : 'outcome_unknown';
+function replaceWriteActionError(
+  response: Readonly<{ errorCode: string; effectAttempted?: boolean }>,
+): WorkspaceReplaceErrorCode {
+  if (response.errorCode === 'target_unavailable') return 'unavailable';
+  if (isActionApprovalDeclinedErrorCode(response.errorCode)) return 'declined';
+  if (isActionOutcomeUnknownErrorCodeV1(response.errorCode) || response.effectAttempted === true) {
+    return 'outcome_unknown';
+  }
+  // Definite pre-dispatch refusals precede operation acceptance and all filesystem
+  // effects; preserve their typed code instead of collapsing into outcome_unknown.
+  if (response.effectAttempted === false || DEFINITE_PRE_DISPATCH_ACTION_REFUSALS.has(response.errorCode)) {
+    return response.errorCode;
+  }
+  return 'outcome_unknown';
 }
 
 function createdApproval(registration: ActionApprovalContinuation, actionId: string): ActionApprovalRequestCreatedResult {
@@ -420,9 +449,9 @@ function previewError(
 ): WorkspaceReplaceErrorCode | null {
   if (response.ok) return null;
   if ('errorCode' in response)
-    return response.errorCode === 'method_unavailable' || response.errorCode === 'update_required'
-      ? 'update_required'
-      : isDeclinedApproval(response.errorCode) ? 'declined' : 'unavailable';
+    return response.errorCode === 'target_unavailable' || response.errorCode === 'update_required'
+      ? response.errorCode
+      : isActionApprovalDeclinedErrorCode(response.errorCode) ? 'declined' : 'unavailable';
   if (
     response.code === 'invalid_pattern' ||
     response.code === 'root_not_allowed' ||
@@ -457,15 +486,12 @@ export function useWorkspaceReplace(
   authorRef.current = author;
   const targetKey =
     scope && accountId
-      ? JSON.stringify([scope.serverId, scope.machineId, scope.rootPath, accountId])
+      ? JSON.stringify([tryBuildWorkspaceCacheKey(scope), accountId])
       : null;
   const key =
-    scope && accountLifetime && matcher && matcher.query.length > 0
+    targetKey && accountLifetime && matcher && matcher.query.length > 0
       ? JSON.stringify([
-          scope.serverId,
-          scope.machineId,
-          scope.rootPath,
-          accountId,
+          targetKey,
           matcher.query,
           matcher.replacement,
           matcher.matchCase,
@@ -561,6 +587,7 @@ export function useWorkspaceReplace(
       scope.machineId,
       {
         rootPath: scope.rootPath,
+        ...(scope.workspace ? { workspace: scope.workspace } : {}),
         query: matcher.query,
         replacement: matcher.replacement,
         matchCase: matcher.matchCase,
@@ -635,6 +662,7 @@ export function useWorkspaceReplace(
       scope.machineId,
       {
         rootPath: scope.rootPath,
+        ...(scope.workspace ? { workspace: scope.workspace } : {}),
         query: reviewed.query,
         replacement: reviewed.replacement,
         matchCase: reviewed.matchCase,
@@ -778,6 +806,7 @@ export function useWorkspaceReplace(
         scope.machineId,
         {
           rootPath: scope.rootPath,
+          ...(scope.workspace ? { workspace: scope.workspace } : {}),
           operation: {
             kind: 'replace',
             matcher: preview.matcher,
@@ -804,7 +833,7 @@ export function useWorkspaceReplace(
           return { error: null, approval };
         }
         if (settled && 'errorCode' in response) {
-          if (isDeclinedApproval(response.errorCode)) {
+          if (isActionApprovalDeclinedErrorCode(response.errorCode)) {
             setApplyFailure({ key: preview.key, code: 'declined' });
             return { error: 'declined', approval: null };
           }
@@ -813,7 +842,7 @@ export function useWorkspaceReplace(
         }
         // A known native refusal differs from an unconfirmed Machine outcome; never replay either.
         const code: WorkspaceReplaceErrorCode = 'errorCode' in response
-            ? replaceWriteActionError(response.errorCode)
+            ? replaceWriteActionError(response)
             : response.code === 'invalid_pattern'
               ? 'invalid_pattern'
               : response.code === 'root_not_allowed'
@@ -823,6 +852,7 @@ export function useWorkspaceReplace(
         return { error: code, approval: null };
       }
       const cancelled = new Set(response.cancelled ?? []);
+      const answered = new Set(response.results.map(result => result.path));
       setResultState({ key: preview.key, scope, options, results: [
         ...response.results.map((result): WorkspaceReplaceFileResult => ({
           ...result,
@@ -830,13 +860,12 @@ export function useWorkspaceReplace(
         ...selection
           .filter(
             (file) =>
-              cancelled.has(file.path) &&
-              !response.results.some((result) => result.path === file.path),
+              !answered.has(file.path) &&
+              (cancelled.has(file.path) || response.truncated),
           )
-          .map((file): WorkspaceReplaceFileResult => ({
-            path: file.path,
-            status: 'cancelled',
-          })),
+          .map((file): WorkspaceReplaceFileResult => cancelled.has(file.path)
+            ? { path: file.path, status: 'cancelled' }
+            : { path: file.path, status: 'failed', reason: 'transport_ceiling' }),
         ...unsavedFiles.map((file): WorkspaceReplaceFileResult => ({
           path: file.path,
           status: 'skipped',
@@ -867,7 +896,7 @@ export function useWorkspaceReplace(
   const canRestore = undoable.length > 0 && !undoing && !applying && !approval && resultAccountIsCurrent;
   const canUndo = results !== null && canRestore;
   const restore = React.useCallback(
-    async (path?: string, inSurface = false): Promise<WorkspaceReplaceUndoOutcome | null> => {
+    async (path?: string, inSurface = false, onApprovalPending?: (registration: ActionApprovalContinuation) => void): Promise<WorkspaceReplaceUndoOutcome | null> => {
       const resultState = retainedResult.current;
       const account = currentAccount.current;
       if (!resultState || restoring.current || applyController.current || pendingRestoreApproval.current === resultState.key
@@ -880,18 +909,21 @@ export function useWorkspaceReplace(
       restoring.current = true;
       setUndoing(true);
       setApplyFailure(null);
-      // Only the open surface waits on an approval; after close the notice's Undo leaves it to the Inbox.
+      const requestApproval = inSurface && authorRef.current.isCurrent()
+        ? authorRef.current.approval.requestApproval : onApprovalPending;
       const awaited = { approval: null as WorkspaceReplaceApproval | null };
       try {
         const response = await machineWorkspaceFileReplaceApply(
           resultState.scope.machineId,
           {
             rootPath: resultState.scope.rootPath,
+            ...(resultState.scope.workspace ? { workspace: resultState.scope.workspace } : {}),
             operation: buildWorkspaceFileRestoreOperation(targets),
           },
-          inSurface && authorRef.current.isCurrent() ? { ...resultState.options, continuationSignal: authorRef.current.getSignal(),
+          requestApproval ? { ...resultState.options,
+            ...(inSurface ? { continuationSignal: authorRef.current.getSignal() } : {}),
             onApprovalPending: (registration) => {
-              authorRef.current.approval.requestApproval(registration);
+              requestApproval(registration);
               pendingRestoreApproval.current = resultState.key;
               awaited.approval = { operation: 'restore', serverId: resultState.options.serverId, status: 'waiting',
                 request: createdApproval(registration, 'workspace.files.replace') };
@@ -913,14 +945,14 @@ export function useWorkspaceReplace(
             return { restored: 0, changed: 0, error: 'approval_required', approval: pendingApproval };
           }
           if (settled && 'errorCode' in response) {
-            if (isDeclinedApproval(response.errorCode)) {
+            if (isActionApprovalDeclinedErrorCode(response.errorCode)) {
               setApplyFailure({ key: resultState.key, code: 'declined' });
               return { restored: 0, changed: 0, error: 'declined' };
             }
             if (response.errorCode === 'action_account_scope_changed')
               return { restored: 0, changed: 0, error: 'approval_required', approval: settled.request };
           }
-          const error = 'errorCode' in response ? replaceWriteActionError(response.errorCode) : 'failed';
+          const error = 'errorCode' in response ? replaceWriteActionError(response) : 'failed';
           setApplyFailure({ key: resultState.key, code: error });
           return { restored: 0, changed: 0, error };
         }
@@ -929,7 +961,9 @@ export function useWorkspaceReplace(
         );
         let restoredCount = 0;
         let changedCount = 0;
-        let failedCount = 0;
+        let failedCount = response.truncated
+          ? targets.filter(target => !outcome.has(target.path)).length
+          : 0;
         for (const restored of response.results) {
           if (restored.status === 'restored') restoredCount += 1;
           else if (restored.status === 'changed') changedCount += 1;
@@ -997,7 +1031,7 @@ export function useWorkspaceReplace(
     const results = retained?.key === target.key ? retained.results : [];
     return { ...settlement, machineId: target.scope.machineId, results,
       undo: !restoring.current && pendingRestoreApproval.current !== target.key && undoableResults(results).length > 0
-        ? () => restore() : null };
+        ? onApprovalPending => restore(undefined, false, onApprovalPending) : null };
   }, [restore]);
 
   const resetResults = React.useCallback(() => {

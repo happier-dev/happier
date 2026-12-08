@@ -1,11 +1,11 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { UsageQuerySchema } from '../inputs/usageQuery.js';
+import { UsageQuerySchema, UsageRelativePeriodSchema } from '../inputs/usageQuery.js';
 import { ScmCredentialFreeRepositorySelectorV1Schema } from '../scm/repositoryClone.js';
 import { WidgetSnapshotDocumentV1Schema } from '../sessions/board/declarative/snapshot.js';
 import { WidgetGridSizeV1Schema, WidgetGroupWidthV1Schema } from '../widgets/widgetPresentationV1.js';
 import { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
-import { BuiltinUsagePublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
+import { BuiltinPublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { PublicProfileAtmosphereV1Schema, PublicProfilePreparedAtmosphereV1Schema } from './publicProfileAtmosphere.js';
 import { PublicProfileIdentityV1Schema, PublicProfileLinkV1Schema,
@@ -14,6 +14,8 @@ import { normalizePublicProfileReportUrlV1 } from './publicProfileReportUrl.js';
 
 export { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
 export type { PublicProfileLayoutV1 } from '../widgets/widgetPublicSnapshotV1.js';
+export { PUBLIC_PROFILE_PAGE_COPY_EN, PUBLIC_PROFILE_FIELD_COPY_EN, PUBLIC_USAGE_CHART_COPY_EN,
+  PUBLIC_USAGE_PLANET_COPY_EN, PUBLIC_USAGE_ORIGINAL_COPY_EN } from './publicProfilePresentationCopy.js';
 const theme = z.enum(['auto', 'light', 'dark']);
 const serviceUrl = z.string().check(z.url(), z.refine(value => {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; } catch { return false; }
@@ -23,7 +25,7 @@ export const PublicProfilePreparedAppearanceV1Schema = lazyZodSchema(() => z.str
 export type PublicProfileAppearanceV1 = z.infer<typeof PublicProfileAppearanceV1Schema>;
 export type PublicProfilePreparedAppearanceV1 = z.infer<typeof PublicProfilePreparedAppearanceV1Schema>;
 export const DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1: PublicProfileAppearanceV1 = { atmosphere: { source: 'planet',
-  planet: { placement: 'rise', style: 'balanced', digits: false } }, theme: 'auto' };
+  planet: { intensity: 'quiet', digits: false } }, theme: 'auto' };
 export const DEFAULT_PUBLIC_PROFILE_LAYOUT_V1 = { v: 1, items: [] } as const;
 export const PublicProfileServiceV1Schema = lazyZodSchema(() => z.strictObject({ displayName: z.string(), publicBaseUrl: serviceUrl }));
 export const PublicProfileUrlsV1Schema = lazyZodSchema(() => z.strictObject({ page: serviceUrl,
@@ -38,7 +40,7 @@ const id = z.string().check(z.minLength(1));
 const frameStyle = z.enum(['card', 'plain']);
 export const PublicProfileViewWidgetV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('widget'), id,
   size: WidgetGridSizeV1Schema, frameStyle, title: WidgetInstanceV1Schema.shape.displayName,
-  presentation: z.union([z.strictObject({ kind: z.literal('declarative'), document: WidgetSnapshotDocumentV1Schema }), BuiltinUsagePublicPresentationV1Schema]),
+  presentation: z.union([z.strictObject({ kind: z.literal('declarative'), document: WidgetSnapshotDocumentV1Schema }), BuiltinPublicPresentationV1Schema]),
 }));
 export const PublicProfileViewLayoutV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1),
   items: z.array(z.discriminatedUnion('kind', [PublicProfileViewWidgetV1Schema,
@@ -48,6 +50,7 @@ export const PublicProfileViewLayoutV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export const PublicProfileViewV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), handle: z.string(),
   indexable: z.boolean(),
+  relativePeriod: z.optional(UsageRelativePeriodSchema),
   service: PublicProfileServiceV1Schema, state: z.literal('published'), identity: PublicProfileIdentityV1Schema,
   metadata: PublicProfileMetadataV1Schema, snapshot: PublicProfileSnapshotV1Schema, layout: PublicProfileViewLayoutV1Schema,
   appearance: PublicProfileAppearanceV1Schema, urls: PublicProfileUrlsV1Schema,
@@ -63,7 +66,7 @@ export const PublicProfileLocalPreviewViewV1Schema = lazyZodSchema(() => z.stric
 export type PublicProfileLocalPreviewViewV1 = z.infer<typeof PublicProfileLocalPreviewViewV1Schema>;
 export const PublicProfileReadResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('published'), view: PublicProfileViewV1Schema }),
-  z.strictObject({ kind: z.literal('paused'), handle: z.string(), identity: PublicProfileIdentityV1Schema }),
+  z.strictObject({ kind: z.literal('paused'), handle: z.string(), identity: z.omit(PublicProfileIdentityV1Schema, { supporter: true }) }),
   z.strictObject({ kind: z.literal('unavailable') }),
 ]));
 export type PublicProfileReadResultV1 = z.infer<typeof PublicProfileReadResultV1Schema>;
@@ -94,7 +97,8 @@ export const PublicProfilePublishBodyV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export const PublicProfileUpdateBodyV1Schema = lazyZodSchema(() => z.strictObject({
   policy: z.optional(PublicProfilePolicyV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
-  query: z.optional(preparedQuery), layout: z.optional(PublicProfileLayoutV1Schema), appearance: z.optional(PublicProfilePreparedAppearanceV1Schema),
+  query: z.optional(preparedQuery), snapshot: z.optional(PublicProfileSnapshotV1Schema),
+  layout: z.optional(PublicProfileLayoutV1Schema), appearance: z.optional(PublicProfilePreparedAppearanceV1Schema),
 }).check(z.refine(value => Object.values(value).some(value => value !== undefined))));
 export const PublicProfileRefreshBodyV1Schema = lazyZodSchema(() => z.strictObject({
   query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema, projectLinks: z.optional(z.array(PublicProfileLinkV1Schema)),

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { decodeHex } from '@/encryption/hex';
-import { CRYPTO_GOLDEN_VECTORS, parseSerializedJsonValue } from '@happier-dev/protocol';
+import { CRYPTO_GOLDEN_VECTORS} from '@happier-dev/protocol/crypto/cryptoGoldenVectors';
+import { parseSerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 
 import { UI_CRYPTO_GOLDEN_VECTORS } from './cryptoGoldenVectors';
 import { createFakeCryptoWorker } from './fakeCryptoWorker';
@@ -39,8 +40,8 @@ describe('createFakeCryptoWorker', () => {
             scope,
             items: [{
                 envelopeBase64: withWhitespace(base64FromHex(direct.envelope.hex)),
-                recipientSecretKeyOrSeedBase64: withoutPadding(base64FromHex(direct.recipientSecretKeyOrSeed.hex)),
             }],
+            material: { recipientSecretKeyOrSeedBase64: withoutPadding(base64FromHex(direct.recipientSecretKeyOrSeed.hex)) },
         });
 
         expect(result).toEqual({
@@ -61,17 +62,15 @@ describe('createFakeCryptoWorker', () => {
             items: [
                 {
                     envelopeBase64: base64FromHex(undersized.envelope.hex),
-                    recipientSecretKeyOrSeedBase64: base64FromHex(undersized.recipientSecretKeyOrSeed.hex),
                 },
                 {
                     envelopeBase64: base64FromHex(direct.envelope.hex),
-                    recipientSecretKeyOrSeedBase64: base64FromHex(direct.recipientSecretKeyOrSeed.hex),
                 },
                 {
                     envelopeBase64: base64FromHex(oversized.envelope.hex),
-                    recipientSecretKeyOrSeedBase64: base64FromHex(oversized.recipientSecretKeyOrSeed.hex),
                 },
             ],
+            material: { recipientSecretKeyOrSeedBase64: base64FromHex(direct.recipientSecretKeyOrSeed.hex) },
         });
 
         expect(result.items).toEqual([null, base64FromHex(direct.dataKey.hex), null]);

@@ -1,27 +1,60 @@
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { Session as InspectorSession } from 'node:inspector/promises';
+import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { SelectionList } from '@/components/ui/selectionList';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { router } from 'expo-router';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { Modal } from '@/modal';
 
-import { createMachineFixture, createSessionFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, createSessionAccessFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
-import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_STOP_ID } from './sessionActionIds';
+import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
+import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID } from './sessionActionIds';
+import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
+import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from './pluginHeaderActions';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resetVoiceSessionStoreForTests } from '@/voice/session/voiceSessionStore';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineControlTarget, useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
+import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
+import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { executeSessionTriage } from './sessionTriage';
 
 vi.hoisted(async () => {
     const { mkdirSync, realpathSync } = await import('node:fs');
@@ -32,39 +65,53 @@ vi.hoisted(async () => {
 });
 
 const ioSpy = vi.hoisted(() => vi.fn());
-const modalShow = vi.hoisted(() => vi.fn(() => 'modal-id'));
+const modalShow = vi.hoisted(() => vi.fn((_config: unknown) => 'modal-id'));
 const modalAlert = vi.hoisted(() => vi.fn());
+const modalPrompt = vi.hoisted(() => vi.fn<(...args: Parameters<typeof Modal.prompt>) => Promise<string | null>>(async () => null));
+let organizationEditorsEnabled = false;
 
 // Native UI adapters and HTTP/Socket.IO are external boundaries. The menu,
 // projection, Home/store readers, ask-first policy and scoped RPC remain real.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    segments: ['(app)', 'session', '[id]'], pathname: '/session/sess_1', params: { id: 'sess_1' },
+}).module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-    spies: { show: modalShow, alert: modalAlert },
+    spies: { show: modalShow, alert: modalAlert, prompt: modalPrompt },
 }).module);
 vi.mock('socket.io-client', () => ({ io: (...args: unknown[]) => ioSpy(...args) }));
+// Native role/event delivery is external; the shared menu and host-role decision stay real.
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 
 const MACHINE_ID = 'machine-projection';
+const SERVER_IDENTITY_ID = 'srv_header_projection_home';
 const OCCURRENCE_ID = 'acme-preview-occurrence-7';
 const MENU_ID = 'plugin-ui:sessionHeaderAction:acme.preview:run-preview';
 
-function createProjection() {
-    return normalizePluginUiProjection({
+function createProjection(serverIdentityId: string) {
+    const executionOrigin = { serverIdentityId,
+        materializationRef: { pluginId: 'acme.preview', machineId: MACHINE_ID, materializationId: 'preview-installation' } };
+    return publishDaemonMergedProjectionInputs({ projection: {
         v: 2,
         generation: 7,
-        installedPackagesById: {},
+        installedPackagesById: { 'acme.preview': {
+            id: 'acme.preview', displayName: 'Preview', version: '1.0.0', enabled: true,
+            source: { kind: 'localPath', locator: '/plugins/acme.preview' },
+            occurrenceId: OCCURRENCE_ID, executionOrigin,
+        } },
         agentsById: {},
         actionsById: {
             'acme.preview/run': {
                 id: 'run', pluginId: 'acme.preview', occurrenceId: OCCURRENCE_ID,
                 title: 'Preview', scopes: ['session'], surfaces: ['ui'],
                 execution: { target: 'daemon' }, placementBindings: ['detailsPanel'],
+                executionOrigin,
                 dangerLevel: 'safe', available: true,
             },
         },
-        toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {},
+        resourcesById: {}, settingsById: {},
         familiesById: {
             pluginUi: {
                 family: 'pluginUi',
@@ -83,7 +130,15 @@ function createProjection() {
             },
         },
         diagnostics: [],
-    });
+    } }).pluginUiProjection;
+}
+
+/** Rows exist only on an open menu: open the ⋯ the way its trigger does, then read them. */
+async function renderOpenMenu(element: React.ReactElement) {
+    const screen = await renderScreen(element);
+    await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
+    await flushHookEffects();
+    return screen;
 }
 
 describe('SessionHeaderActionMenu real runtime boundaries', () => {
@@ -91,10 +146,27 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     let boundary: ReturnType<typeof createSocketIoBoundaryStub>;
     let previousState: ReturnType<typeof storage.getState>;
     let readStateReply: (() => Response) | null;
+    let deleteReply: (() => Response) | null;
+    let setAppearanceReply: ((body: unknown) => Response) | null;
+    let externalAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null;
+
+    let restorePopoverGlobals: () => void = () => {};
 
     beforeEach(async () => {
+        restorePopoverGlobals = withPopoverWebGlobals();
+        // A renderer has one host for its lifetime, including before menu owners subscribe.
+        const secureStorage = createDesktopSecureStorageBoundary();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_host_get_availability') return {
+                activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
+            };
+            return await secureStorage.invoke(command, args);
+        } });
         previousState = storage.getState();
         readStateReply = null;
+        deleteReply = null;
+        setAppearanceReply = null;
+        externalAction = null;
         voiceSessionBindingStore.setState({
             bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {},
         });
@@ -104,12 +176,30 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         boundary.socket.emitWithAck.mockResolvedValue({ ok: true, result: { ok: true, result: { opened: true } } });
         homes = await serveActionHomes({
             homes: [
-                { key: 'projection', serverUrl: 'https://projection.home.test', accountId: 'header-account' },
+                { key: 'projection', serverUrl: 'https://projection.home.test', accountId: 'header-account',
+                    currentAccount: true, serverIdentityId: SERVER_IDENTITY_ID },
                 { key: 'focused', serverUrl: 'https://focused.home.test', accountId: 'header-account' },
             ],
-            route: ({ path, body }) => {
-                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            route: async ({ path, body, url, method, headers }) => {
+                const actionResponse = await externalAction?.handle(url, { method, headers,
+                    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+                if (actionResponse) return actionResponse;
+                if (path === '/v1/features') {
+                    const features = createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
+                    });
+                    tryWriteServerEnabledBitInPlace(features, 'sessions.folders', organizationEditorsEnabled);
+                    return Response.json(features);
+                }
                 if (path === '/v2/sessions/sess_1/read-state' && readStateReply) return readStateReply();
+                if (path === '/v1/sessions/sess_1' && method === 'DELETE' && deleteReply) return deleteReply();
+                if (path === '/v2/sessions/sess_1' && method === 'GET' && deleteReply) return Response.json({
+                    session: createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: true,
+                        metadata: storage.getState().sessions.sess_1!.metadata! }),
+                });
+                if (path === '/v2/session-organization/appearances/sess_1' && method === 'PUT' && setAppearanceReply) {
+                    return setAppearanceReply(body);
+                }
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(body,
                     id => id === MACHINE_ID ? createPlainMachineRowFixture({ id, accountId: 'header-account' }) : null);
                 if (path === `/v1/machines/${MACHINE_ID}`) return Response.json({
@@ -119,7 +209,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             },
         });
         const homeId = homes.homes.projection!.id;
-        const machine = createMachineFixture({ id: MACHINE_ID });
+        const machine = createMachineFixture({ id: MACHINE_ID, activeAt: Date.now(), presenceProtocolVersion: 1 });
         const session = createSessionFixture({
             id: 'sess_1', serverId: homeId,
             metadata: { machineId: MACHINE_ID, path: '/workspace', host: 'projection.local' },
@@ -136,11 +226,13 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
 
     afterEach(async () => {
         standardCleanup();
+        restorePopoverGlobals();
         await serverScopedRpcSocketPool.stopAll();
         serverScopedRpcSocketPool.resetForTests();
         resetScopedMachineTransportCacheForTests();
         resetServerFeaturesClientForTests();
         await homes?.dispose();
+        vi.unstubAllGlobals();
         storage.setState(previousState, true);
         voiceSessionBindingStore.setState({
             bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {},
@@ -149,12 +241,466 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         ioSpy.mockReset();
         modalShow.mockClear();
         modalAlert.mockClear();
+        modalPrompt.mockClear();
+        organizationEditorsEnabled = false;
+    });
+
+    it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
+        const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
+            { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
+        const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+        const pending = executeSessionTriage({ verb: 'snooze', targets, execute });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+        const shown = modalShow.mock.calls[0]![0] as { props: {
+            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+        }; onRequestClose(): void };
+        const form = shown.props.form;
+        expect(form.getFields().map(field => field.path)).toEqual(['remindAt']);
+        expect(execute).not.toHaveBeenCalled();
+        form.replaceInput({ ...form.getInput(), remindAt: 2_000_000_000_000 });
+        await form.submit();
+        expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
+        expect(execute.mock.calls).toEqual([
+            ['session.attention.set', { sessionId: 'one', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
+            ['session.attention.set', { sessionId: 'two', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
+        ]);
+        execute.mockClear();
+        modalShow.mockClear();
+        const canceled = executeSessionTriage({ verb: 'snooze', targets, execute });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+        (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
+        expect(await canceled).toEqual([]);
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('waits for the current selected Session rename dialog before opening the next row dialog', async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        const first = storage.getState().sessions.sess_1!;
+        const second = { ...first, id: 'sess_2' };
+        storage.setState({ sessions: { [first.id]: first, [second.id]: second } });
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() { runtime = useUniversalSearchRuntime(); return null; }
+        const answers: ((answer: string | null) => void)[] = [];
+        modalPrompt.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={first.id} session={first} commandsOnly />
+                        <SessionHeaderActionMenu sessionId={second.id} session={second} commandsOnly />
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const pending = runtime!.buildCommands().find(command => command.id === `session.action:${SESSION_ACTION_RENAME_ID}`)!.action();
+        await flushHookEffects();
+        expect(answers).toHaveLength(1);
+        await act(async () => { answers[0]!(null); });
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        await act(async () => { answers[1]!(null); await pending; });
+        await screen.unmount();
+        modalPrompt.mockImplementation(async () => null);
+    });
+
+    it.each([false, true])('publishes the Session menu through the real palette provider and runs its bound rename (commandsOnly=%s)', async (commandsOnly) => {
+        organizationEditorsEnabled = true;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        let reader: CurrentUiContextReader | null = null;
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() {
+            reader = useOptionalCurrentUiContextReader();
+            runtime = useUniversalSearchRuntime();
+            return null;
+        }
+        const session = storage.getState().sessions.sess_1!;
+        const serverId = homes.homes.projection!.id;
+        const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
+        storage.setState({
+            sessionOrganizationTagsByTagKey: { [buildSessionOrganizationServerKey(serverId, 'urgent')]: {
+                tagId: 'urgent', tagKey: 'urgent', sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
+                display: { t: 'plain', v: { label: 'Urgent' } }, displayState: { status: 'available', value: null },
+            } },
+            sessionOrganizationTagAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, tagIds: ['urgent'] } },
+            sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={session.id} session={session} commandsOnly={commandsOnly} />
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const current = reader!;
+        const source = current.readCurrentUiContext()!.commands.find(descriptor => {
+            const command = current.resolveCurrentUiCommand(descriptor.id)?.command;
+            return command?.kind === 'hostLocal' && 'key' in command
+                && command.key === (commandsOnly ? 'session.list.menu.open' : 'session.menu.open');
+        });
+        expect(source).toBeDefined();
+        const { executeCommandPaletteKeyboardCommand } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+        const invocationScope = { ...captureActiveServerAccountScopeLifetime()!.scope, serverId, sessionId: session.id,
+            machineId: null, rootPath: null };
+        const commands = runtime!.buildCommands(session.id, invocationScope);
+        expect(commands).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: `session.action:${SESSION_ACTION_RENAME_ID}` }),
+            expect.objectContaining({ id: 'session.action:header.reportIssue' }),
+            expect.objectContaining({ id: 'session.action:session.copySessionId' }),
+            expect.objectContaining({ id: 'session.action:ui.session.tags.edit' }),
+            expect.objectContaining({ id: 'session.action:ui.session.move-to-folder' }),
+        ]));
+        const { buildCommandPaletteSelectionListSections } = await import('@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections');
+        const sections = buildCommandPaletteSelectionListSections(commands);
+        expect(sections[0]?.kind === 'static' ? sections[0].options[0]?.id : null).toContain('session.action:');
+        const cursor = await import('@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore');
+        cursor.setTranscriptMessageCursor({ sessionAddress: { serverId, sessionId: session.id }, messageId: 'focused', routeMessageId: 'focused' });
+        const releaseCursor = cursor.registerTranscriptMessageCursorActions('focused', { list: () => [{
+            id: 'copy', commandId: cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy, title: 'Copy', run: () => {},
+        }] });
+        try {
+            const focusedSections = buildCommandPaletteSelectionListSections(runtime!.buildCommands());
+            expect(focusedSections[0]?.kind === 'static' ? focusedSections[0].options[0]?.id : null)
+                .toContain(cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy);
+        } finally { releaseCursor(); cursor.clearTranscriptMessageCursor(); }
+        if (commandsOnly) expect(screen.findAllByType(DropdownMenu)).toHaveLength(0);
+        else expect(screen.findByType(DropdownMenu).props.open).toBe(false);
+        await act(async () => {
+            expect(executeCommandPaletteKeyboardCommand(`session.action:${SESSION_ACTION_RENAME_ID}`)).toBe('handled');
+        });
+        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ defaultValue: expect.any(String) }));
+        const editingTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
+        await flushHookEffects();
+        const tagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const editor = await renderScreen(React.createElement(tagsModal.component, tagsModal.props));
+        expect(editor.findByType(SelectionList).props.rootStep.sections[0].options).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'urgent', label: 'Urgent', rightAccessory: expect.anything() }),
+        ]));
+        await editor.unmount();
+        (tagsModal.props.onRequestClose as () => void)();
+        await editingTags;
+        const movingFolder = commands.find(command => command.id === 'session.action:ui.session.move-to-folder')!.action();
+        await flushHookEffects();
+        const folderModal = modalShow.mock.calls.at(-1)![0] as { props: { value: unknown; onCancel(): void } };
+        expect(folderModal.props.value).toEqual({ serverId, sectionId: 'work' });
+        await act(async () => { folderModal.props.onCancel(); });
+        await movingFolder;
+        const retainedTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
+        await flushHookEffects();
+        const retainedTagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        await act(async () => { await homes.switchAccount('projection', 'replacement-account'); });
+        const retiredEditor = await renderScreen(React.createElement(retainedTagsModal.component, retainedTagsModal.props));
+        await flushHookEffects();
+        expect(retiredEditor.findAllByType(SelectionList).length).toBe(0);
+        await retiredEditor.unmount();
+        await retainedTags;
+        await screen.unmount();
+    });
+
+    it('keeps a typed Home refusal behind Technical details in the real header action catch', async () => {
+        const session = { ...storage.getState().sessions.sess_1!, active: true,
+            metadata: { ...storage.getState().sessions.sess_1!.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
+        storage.setState({ sessions: { [session.id]: session } });
+        const machine = { ...storage.getState().machines[MACHINE_ID]!, active: false };
+        storage.getState().applyMachines([machine], true, { sourceServerId: homes.homes.projection!.id });
+        vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+        deleteReply = () => Response.json({ error: 'Forbidden' }, { status: 403 });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        try {
+            expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: SESSION_ACTION_DELETE_ID }),
+            ]));
+            await act(async () => {
+                screen.findByType(DropdownMenu).props.onSelect(SESSION_ACTION_DELETE_ID);
+            });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(modalAlert).toHaveBeenCalled(), { timeout: 10_000 });
+            const { t } = await import('@/text');
+            expect(modalAlert).toHaveBeenLastCalledWith(t('common.error'), expect.any(String),
+                expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
+            const buttons = modalAlert.mock.calls.at(-1)?.[2];
+            const technical = buttons?.find((button: { text?: string }) => button.text === t('approvals.technicalDetails'));
+            technical?.onPress?.();
+            const details = String(modalAlert.mock.calls.at(-1)?.[1]);
+            expect(details).toContain(`${t('common.error')}: home_forbidden`);
+            expect(details).not.toContain('[object Object]');
+        } finally { await screen.unmount(); }
+    });
+
+    it('offers a labelled reset in the session header for an override and clears back to the project colour', async () => {
+        const serverId = homes.homes.projection!.id;
+        const session = storage.getState().sessions.sess_1!;
+        const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
+        const workspaceKey = 'workspace';
+        const workspaceLabelKey = buildSessionOrganizationLabelKey({ serverId, labelKind: 'workspace', scopeKey: workspaceKey });
+        const projectColor = { kind: 'accent', key: 'blue' } as const;
+        const ownColor = { kind: 'accent', key: 'green' } as const;
+        const resetId = `${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:remove`;
+        const target = { sessionId: session.id, serverId, workspaceKey };
+        const handleWrite = vi.fn(() => Response.json({ appearance: null }));
+        setAppearanceReply = handleWrite;
+
+        storage.setState({
+            sessionOrganizationSessionAppearancesSupportedByServerId: { [serverId]: true },
+            sessionOrganizationAppearancesBySessionKey: {},
+            sessionOrganizationLabelsByLabelKey: {},
+        });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const menu = (): DropdownMenuProps => screen.findByType<typeof DropdownMenu>(DropdownMenu).props;
+        const resetItem = () => menu().items.find(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID)
+            ?.submenu?.items.find(row => row.id === resetId);
+
+        expect(menu().items.some(row => row.id === SESSION_ACTION_SET_APPEARANCE_COLOR_ID)).toBe(true);
+        expect(resetItem()).toBeUndefined();
+        await act(async () => {
+            storage.setState({ sessionOrganizationLabelsByLabelKey: {
+                [workspaceLabelKey]: {
+                    labelKind: 'workspace', scopeKey: workspaceKey, createdAt: 1, updatedAt: 1, archivedAt: null,
+                    display: { t: 'plain', v: { color: projectColor } }, displayState: { status: 'available', value: null },
+                },
+            } });
+        });
+        expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(projectColor);
+        expect(resetItem()).toBeUndefined();
+
+        await act(async () => {
+            storage.setState({ sessionOrganizationAppearancesBySessionKey: {
+                [sessionKey]: {
+                    sessionId: session.id, updatedAt: 1,
+                    display: { t: 'plain', v: { color: ownColor } }, displayState: { status: 'available', value: null },
+                },
+            } });
+        });
+        expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(ownColor);
+        expect(resetItem()?.title).toBeTruthy();
+        expect(resetItem()?.swatch).toBeUndefined();
+        await act(async () => { menu().onSelect(resetId); });
+        await vi.waitFor(() => expect(handleWrite).toHaveBeenCalledWith({ display: null }));
+        expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(projectColor);
+        await act(async () => { menu().onOpenChange(true); });
+        expect(resetItem()).toBeUndefined();
+    });
+
+    it.each([
+        [{ sessionCapabilities: { ...UNSUPPORTED_AGENT_SESSION_CAPABILITIES, compaction: { events: true, manual: true } } }, false],
+        [{ sessionCapabilities: UNSUPPORTED_AGENT_SESSION_CAPABILITIES }, true],
+        [undefined, true],
+    ] as const)('keeps Compact in the incumbent menu with the owner availability and accessible disabled reason: %s', async (publication, disabled) => {
+        const base = storage.getState().sessions.sess_1!;
+        const session = createSessionFixture({ ...base, active: true, metadata: { ...base.metadata!, flavor: 'external/agent',
+            runtimeDescriptorV1: { v: 1, agentId: 'external/agent', agent: {} },
+            ...(publication ? { agentRuntimeCapabilitiesV1: publication } : {}) } });
+        storage.getState().applySessions([session]);
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const item = screen.findByType(DropdownMenu).props.items.find((row: { id: string }) => row.id === 'session.compact');
+        expect(item).toBeTruthy();
+        expect(item.disabled === true).toBe(disabled);
+        expect(item.icon).toBeTruthy();
+        if (disabled) {
+            // The reason names the Agent ("Muse can't compact a session yet"), never a bare "Unavailable".
+            expect(item.subtitle).toMatch(/^(External\/agent can’t compact a session yet|Checking whether External\/agent can compact)$/);
+            expect(item.accessibilityLabel).toContain(item.subtitle);
+        }
+    });
+
+    // F-JOURNEY-UI live (390): Share pushed ?mobileSurface=collaboration but the mounted phone cockpit stayed on chat,
+    // because the menu opened People through its own pane-less opener. The host Session owns that opener.
+    it('keeps Share beside Give a copy and hands it to the host Session, which owns the Access destination', async () => {
+        const serverId = homes.homes.projection!.id;
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!,
+            metadata: { machineId: MACHINE_ID, path: '/workspace', host: 'projection.local', bot: { kind: 'bot' } },
+        });
+        storage.setState({ sessions: { [session.id]: session } });
+        const target = { serverId, sessionId: session.id };
+        const selectedByHost: string[] = [];
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session}
+            collaborationHeader={{ target }} destinationsInMenu
+            onSelectExtraItem={(actionId) => { selectedByHost.push(actionId); return actionId === 'header.share'; }} />);
+        const menu = screen.findByType(DropdownMenu);
+        const rows: ReadonlyArray<{ id: string; category?: string; subtitle?: string }> = menu.props.items;
+        const shareIndex = rows.findIndex(row => row.id === 'header.share');
+        expect(shareIndex).toBeGreaterThanOrEqual(0);
+        expect(rows[shareIndex + 1]?.id).toBe('header.giveBotCopy');
+        expect(rows[shareIndex + 1]?.category).toBe(rows[shareIndex]?.category);
+        expect(rows[shareIndex + 1]?.subtitle).toBeTruthy();
+        expect(rows.some(row => row.id === 'header.openCollaboration')).toBe(true);
+        await act(async () => { menu.props.onSelect('header.share'); });
+        expect(selectedByHost).toEqual(['header.share']);
+        expect(vi.mocked(router.push)).not.toHaveBeenCalled();
+    });
+
+    // REAL-USER-PASS-2 G9: Give a copy… closed the menu and showed nothing for 5–10 s while the draft was made.
+    it('keeps Give a copy… open with its pending row until the template draft settles', async () => {
+        const serverId = homes.homes.projection!.id;
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!,
+            metadata: { machineId: MACHINE_ID, path: '/workspace', host: 'projection.local', bot: { kind: 'bot' } },
+        });
+        storage.setState({ sessions: { [session.id]: session } });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session}
+            collaborationHeader={{ target: { serverId, sessionId: session.id } }} destinationsInMenu />);
+        const giveCopy = () => (screen.findByType(DropdownMenu).props.items as ReadonlyArray<{ id: string; loading?: boolean;
+            keepMenuOpen?: boolean }>).find(row => row.id === 'header.giveBotCopy');
+        expect(giveCopy()?.keepMenuOpen).toBe(true);
+        act(() => { screen.findByType(DropdownMenu).props.onSelect('header.giveBotCopy'); });
+        expect(giveCopy()?.loading).toBe(true);
+        await vi.waitFor(() => expect(giveCopy()?.loading).toBeUndefined());
+        await screen.unmount();
+    });
+
+    // transcript-follow-1128 round 2 (#996): the transcript's density sits directly under Show tool calls, the two
+    // rows of how this transcript reads, leading the menu as its own untitled group.
+    it('leads with Show tool calls and the transcript density directly under it, in one display group', async () => {
+        const session = storage.getState().sessions.sess_1!;
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const rows: ReadonlyArray<{ id: string; category?: string }> = screen.findByType(DropdownMenu).props.items;
+        const toolCallsIndex = rows.findIndex((row) => row.id === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID);
+        expect(toolCallsIndex).toBe(0);
+        expect(rows[toolCallsIndex + 1]?.id).toBe(TRANSCRIPT_DENSITY_MENU_ID);
+        expect(rows[toolCallsIndex + 1]?.category).toBe(rows[toolCallsIndex]?.category);
+        expect(rows[toolCallsIndex]?.category).toBe(SESSION_HEADER_DISPLAY_CATEGORY);
+    });
+
+    it('offers the shared window presentation from the Session header menu', async () => {
+        const session = storage.getState().sessions.sess_1!;
+        const state = createWorkspaceState({ id: 'session-tab', target: { kind: 'session', params: { id: session.id } }, pinned: false, preview: false });
+        const workspace = {
+            active: true, state, canGoBack: false, canGoForward: false,
+            desktopPresentation: { serverId: homes.homes.projection!.id, accountId: 'header-account', layoutId: 'main' },
+            openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        const screen = await renderOpenMenu(<WorkspaceNavigationProvider value={workspace}>
+            <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </WorkspaceNavigationProvider>);
+        await vi.waitFor(() => {
+            expect(screen.findByType(DropdownMenu).props.items.map((item: { id: string }) => item.id)).toContain('workspace.open.window');
+        });
+    });
+
+    it('updates mounted Machine controls through presence alone without replacing inventory', async () => {
+        const serverId = homes.homes.projection!.id;
+        const machine = storage.getState().machines[MACHINE_ID]!;
+        const session = storage.getState().sessions.sess_1!;
+        storage.setState({
+            sessionListRowsByServerId: { [serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [session.id] },
+        });
+        publishMachineActivityForTest([machine]);
+        const before = storage.getState();
+        let renders = 0;
+        const targets = await renderHook(() => {
+            renders += 1;
+            return { control: useSessionMachineControlTarget(session.id, serverId),
+                state: useSessionMachineControlTargetState(session.id, serverId) };
+        });
+        try {
+            expect(targets.getCurrent().control).toMatchObject({
+                machineId: machine.id, basePath: '/workspace', confidence: 'reachable',
+            });
+            const mountedRenders = renders;
+            const other = createMachineFixture({ id: 'unrelated-presence-machine' });
+            for (let beat = 1; beat <= 5; beat += 1) {
+                await act(async () => {
+                    publishMachineActivity(machine, { active: true, activeAt: machine.activeAt + beat }, []);
+                    publishMachineActivity(other, { active: false, activeAt: other.activeAt + beat }, []);
+                });
+            }
+            expect(renders).toBe(mountedRenders);
+            await act(async () => {
+                const root = storage.getState();
+                publishMachineActivity(machine, { active: false, activeAt: machine.activeAt + 6 }, []);
+                expect(storage.getState()).toBe(root);
+            });
+            // The Home still needs the exact Machine identity to admit a wake.
+            expect(targets.getCurrent()).toMatchObject({
+                control: { machineId: machine.id, basePath: '/workspace', confidence: 'metadata_direct' },
+                state: { status: 'ready', confidence: 'metadata_direct' },
+            });
+            expect(storage.getState().machines).toBe(before.machines);
+            await act(async () => {
+                const root = storage.getState();
+                publishMachineActivity(machine, { active: true, activeAt: machine.activeAt + 7 }, []);
+                expect(storage.getState()).toBe(root);
+            });
+            expect(targets.getCurrent().control).toMatchObject({
+                machineId: machine.id, basePath: '/workspace', confidence: 'reachable',
+            });
+            expect(storage.getState().machines).toBe(before.machines);
+        } finally { await targets.unmount(); }
+    });
+
+    it('loads the routed Session machine when the focused Home has the same Session id', async () => {
+        const serverId = homes.homes.projection!.id;
+        const focusedServerId = homes.homes.focused!.id;
+        const machine = storage.getState().machines[MACHINE_ID]!;
+        const focusedMachine = createMachineFixture({ id: 'focused-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, active: false,
+            metadata: { machineId: MACHINE_ID, path: '/projection', host: 'projection.local', flavor: 'codex' } });
+        const focusedSession = createSessionFixture({ id: session.id, serverId: focusedServerId, active: false,
+            metadata: { machineId: focusedMachine.id, path: '/focused', host: 'focused.local', flavor: 'codex' } });
+        storage.setState({ sessions: { [session.id]: focusedSession }, machines: { [focusedMachine.id]: focusedMachine },
+            machineListByServerId: { [serverId]: [machine], [focusedServerId]: [focusedMachine] },
+            ordinarySessionListMembershipByServerId: { [serverId]: [session.id], [focusedServerId]: [session.id] },
+            sessionListRowsByServerId: {
+                [serverId]: { [session.id]: buildSessionListRenderableFromSession(session) },
+                [focusedServerId]: { [session.id]: buildSessionListRenderableFromSession(focusedSession) },
+            } });
+        publishMachineActivityForTest([machine, focusedMachine]);
+        const targets = await renderHook(() => ({ bare: useSessionReachableMachineTarget(session.id),
+            routed: useSessionReachableMachineTarget(session.id, serverId),
+            control: useSessionMachineControlTarget(session.id, serverId) }));
+        expect(targets.getCurrent()).toMatchObject({ bare: { machineId: focusedMachine.id, basePath: '/focused' },
+            routed: { machineId: machine.id, basePath: '/projection' }, control: { machineId: machine.id, basePath: '/projection' } });
+        await targets.unmount();
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        try {
+            const reads = () => boundary.socket.emitWithAck.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+            await vi.waitFor(() => expect(reads().length).toBeGreaterThan(0));
+            expect(reads().map(([, request]) => request)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ method: expect.stringMatching(new RegExp(`^${MACHINE_ID}:`)) }),
+            ]));
+            expect(reads().map(([, request]) => request)).not.toEqual(expect.arrayContaining([
+                expect.objectContaining({ method: expect.stringMatching(new RegExp(`^${focusedMachine.id}:`)) }),
+            ]));
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens reports for read-only offline sessions with their scoped account and no public prefill', async () => {
+        const serverId = homes.homes.projection!.id;
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!,
+            active: false, presence: 0, access: createSessionAccessFixture('view'),
+        });
+        storage.setState({ sessions: { [session.id]: session } });
+        vi.mocked(router.push).mockClear();
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const dropdown = screen.findByType(DropdownMenu);
+        expect(dropdown.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'header.reportIssue' })]));
+        await act(async () => { dropdown.props.onSelect('header.reportIssue'); });
+        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith({
+            pathname: '/settings/report-issue', params: { sessionId: session.id, serverId, accountId: 'header-account' },
+        }));
     });
 
     // Moved from the legacy handoff suite: one normalized descriptor must have
     // the same admitted occurrence and omitted input through both UI arms.
     it('dispatches one normalized executeAction descriptor through both overflow and direct header arms', async () => {
-        const projection = createProjection();
+        const calls: Array<{ input: unknown; defaultSessionId?: string }> = [];
+        const account = await captureLazyActionAccountContext(homes.homes.projection!.id);
+        try {
+            externalAction = await createExternalActionAccountHttpBoundary({
+                serverUrl: account.endpointUrl, serverIdentityId: account.serverIdentityId!,
+                accountId: account.accountId, machineId: MACHINE_ID, installationId: 'preview-installation',
+                actionId: 'action.invoke', tokenEpoch: 0,
+                execute: (input, { invocation }) => {
+                    calls.push({ input, defaultSessionId: invocation.defaultSessionId });
+                    return { opened: true };
+                },
+            });
+        } finally { account.dispose(); }
+        const projection = createProjection(SERVER_IDENTITY_ID);
         const scopedLaunchFacts = {
             serverId: homes.homes.projection!.id, machineId: MACHINE_ID,
             generation: 7, interactionEnabled: true,
@@ -170,26 +716,22 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             pluginHeaderActions={presentations} pluginHeaderActionPlacement={placement}
             pluginUiScopedLaunchFacts={scopedLaunchFacts}
         />;
-        const screen = await renderScreen(renderMenu('overflow'));
+        const screen = await renderOpenMenu(renderMenu('overflow'));
         const dropdown = screen.findByType(DropdownMenu);
         expect(dropdown.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: MENU_ID, title: 'Preview' })]));
 
-        const actionRequests = () => boundary.socket.emitWithAck.mock.calls.filter(([event, request]) => (
-            event === SOCKET_RPC_EVENTS.CALL && typeof request === 'object' && request !== null
-            && 'method' in request && request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE}`
-        ));
+        const actionRequests = () => calls;
         const expectRequest = () => {
-            const request = actionRequests().at(-1)?.[1];
+            const request = actionRequests().at(-1);
             expect(request).toMatchObject({
-                method: `${MACHINE_ID}:${RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE}`,
-                params: {
-                    machineId: MACHINE_ID, expectedContributorOccurrenceId: OCCURRENCE_ID,
-                    qualifiedActionId: 'acme.preview/run', sessionId: session.id, executionSurface: 'ui',
+                defaultSessionId: session.id,
+                input: {
+                    expectedContributorOccurrenceId: OCCURRENCE_ID,
+                    action: { pluginId: 'acme.preview', localId: 'run' }, sessionId: session.id,
                 },
             });
-            if (!request || typeof request !== 'object' || !('params' in request)
-                || !request.params || typeof request.params !== 'object') throw new Error('Missing Action transport payload');
-            expect(Object.hasOwn(request.params, 'input')).toBe(false);
+            if (!request?.input || typeof request.input !== 'object') throw new Error('Missing Action transport payload');
+            expect(Object.hasOwn(request.input, 'input')).toBe(false);
         };
         await act(async () => {
             dropdown.props.onSelect(MENU_ID);
@@ -214,9 +756,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             home: 'projection', accountId: 'header-account', path: '/v1/machines/read-batch',
             body: expect.objectContaining({ machineIds: expect.arrayContaining([MACHINE_ID]) }),
         })]));
-        expect(ioSpy).toHaveBeenCalledWith(homes.homes.projection!.serverUrl, expect.objectContaining({
-            auth: expect.objectContaining({ token: expect.any(String), clientType: 'user-scoped', clientPurpose: 'scoped-rpc' }),
-        }));
+        expect(homes.requests.filter(request => request.path === '/v1/actions/action.invoke')).toEqual([
+            expect.objectContaining({ home: 'projection', accountId: 'header-account', method: 'POST' }),
+            expect.objectContaining({ home: 'projection', accountId: 'header-account', method: 'POST' }),
+        ]);
         expect(modalAlert).not.toHaveBeenCalled();
         expect(modalShow).not.toHaveBeenCalled();
     });
@@ -275,9 +818,14 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             <SessionHeaderActionMenu sessionId={session.id} session={session} />
         </React.Profiler>);
         await flushHookEffects({ cycles: 5, turns: 2 });
-        const hasAction = (id: string) => screen.findByType(DropdownMenu).props.items
-            .some((item: { id: string }) => item.id === id);
-        expect(hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
+        // Each check is what a person sees when they open the ⋯: open, read the rows, close.
+        const hasAction = async (id: string) => {
+            await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
+            await flushHookEffects();
+            const present = screen.findByType(DropdownMenu).props.items.some((item: { id: string }) => item.id === id);
+            await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(false); });
+            return present;
+        };
         const initialVersion = storage.getState().sessionMessages[session.id]!.messagesVersion;
         commits = 0;
         for (let index = 0; index < 5; index += 1) {
@@ -285,23 +833,25 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         }
         expect(storage.getState().sessionMessages[session.id]!.messagesVersion).toBe(initialVersion + 5);
         expect(commits).toBe(0);
-        expect(hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
 
+        // Shut again (its rows stay mounted after the first open): a real read change commits.
+        commits = 0;
         await act(async () => { storage.getState().applyMessages(session.id, [chunk('A genuinely new unread answer', 2)]); });
         expect(commits).toBeGreaterThan(0);
-        expect(hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(true);
         await act(async () => { storage.getState().applySessions([{ ...session, seq: 2, lastViewedSessionSeq: 2 }]); });
-        expect(hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
-        expect(hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(false);
+        expect(await hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(false);
 
-        expect(hasAction(SESSION_ACTION_STOP_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_STOP_ID)).toBe(true);
         await act(async () => { storage.getState().applySessions([{ ...session, seq: 2, lastViewedSessionSeq: 2,
             access: { ...session.access!, capabilities: { ...session.access!.capabilities, stopSession: false } },
         }]); });
-        expect(hasAction(SESSION_ACTION_STOP_ID)).toBe(false);
+        expect(await hasAction(SESSION_ACTION_STOP_ID)).toBe(false);
 
         await act(async () => { storage.getState().applyMessages(session.id, [chunk('Another unread answer', 3)]); });
-        expect(hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(true);
         // The Home's cursor has advanced again by invocation time; the Action
         // must use that fresh result rather than sending the rendered cursor.
         readStateReply = () => Response.json({ success: true, ...SessionReadStateSetResultV1Schema.parse({
@@ -319,8 +869,93 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             home: 'projection', accountId: 'header-account', body: { state: 'read' },
         });
         expect(storage.getState().sessionListRowsByServerId[homes.homes.projection!.id]?.[session.id]?.lastViewedSessionSeq).toBe(4);
-        expect(hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
-        expect(hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(false);
+        expect(await hasAction(SESSION_ACTION_MARK_UNREAD_ID)).toBe(true);
+        expect(await hasAction(SESSION_ACTION_MARK_READ_ID)).toBe(false);
+    });
+
+    it('keeps the closed header uncommitted while a streaming turn rewrites its Session row', async () => {
+        const session = createSessionFixture({
+            ...storage.getState().sessions.sess_1!, active: true, thinking: true, seq: 1, lastViewedSessionSeq: 1,
+        });
+        storage.getState().applySessions([session]);
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="header" onRender={() => { commits += 1; }}>
+            <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </React.Profiler>);
+        await flushHookEffects({ cycles: 5, turns: 2 });
+        const hasAction = (id: string) => screen.findByType(DropdownMenu).props.items
+            .some((item: { id: string }) => item.id === id);
+        expect(storage.getState().sessionListRowsByServerId[homes.homes.projection!.id]?.[session.id]).toBeDefined();
+        commits = 0;
+        // Each streamed checkpoint advances the row's activity facts without changing any Action.
+        for (let index = 2; index <= 6; index += 1) {
+            await act(async () => {
+                storage.getState().applySessions([{ ...session, thinking: index % 2 === 0, thinkingAt: index, activeAt: index, updatedAt: index }]);
+            });
+        }
+        expect(commits).toBe(0);
+        await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
+        await flushHookEffects();
+        expect(hasAction(SESSION_ACTION_STOP_ID)).toBe(true);
+        await act(async () => { storage.getState().applySessions([{ ...session, updatedAt: 7,
+            access: { ...session.access!, capabilities: { ...session.access!.capabilities, stopSession: false } },
+        }]); });
+        expect(hasAction(SESSION_ACTION_STOP_ID)).toBe(false);
+        await screen.unmount();
+    });
+
+    it('builds demanded menu rows without scanning the full Action catalog', async () => {
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+            const session = storage.getState().sessions.sess_1!;
+            const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+            expect(screen.findByType(DropdownMenu).props.items.map((row: { id: string }) => row.id)).toContain('session.compact');
+            const coverage = await inspector.post('Profiler.takePreciseCoverage');
+            const scans = (result: typeof coverage) => result.result
+                .filter(script => script.url.includes('/actions/actionSpecs.'))
+                .flatMap(script => script.functions)
+                .filter(fn => fn.functionName === 'listActionSpecs')
+                .reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0);
+            const fullCatalogScans = scans(coverage);
+            // Prove the V8 detector observes a real catalog scan; no internal owner is mocked.
+            expect(listActionSpecs().length).toBeGreaterThan(0);
+            const control = await inspector.post('Profiler.takePreciseCoverage');
+            expect(scans(control)).toBeGreaterThan(0);
+            await screen.unmount();
+            console.info('SESSION_MENU_CATALOG_COST', { fullCatalogScans });
+            expect(fullCatalogScans).toBe(0);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
+    });
+
+    it('builds and follows no menu rows until the shut menu is first opened', async () => {
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, active: true, seq: 1, lastViewedSessionSeq: 1 });
+        storage.getState().applySessions([session]);
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="header" onRender={() => { commits += 1; }}>
+            <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </React.Profiler>);
+        await flushHookEffects({ cycles: 5, turns: 2 });
+        commits = 0;
+        // Facts that only rows read: the row's Stop capability and the tool-call display setting.
+        await act(async () => { storage.getState().applySessions([{ ...session, updatedAt: 2,
+            access: { ...session.access!, capabilities: { ...session.access!.capabilities, stopSession: false } },
+        }]); });
+        await act(async () => { storage.getState().applySettingsLocal({ transcriptShowToolCalls: !storage.getState().settings.transcriptShowToolCalls }); });
+        await flushHookEffects();
+        expect({ commits, rows: screen.findByType(DropdownMenu).props.items.length }).toEqual({ commits: 0, rows: 0 });
+
+        await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
+        await flushHookEffects();
+        const ids = () => screen.findByType(DropdownMenu).props.items.map((item: { id: string }) => item.id);
+        expect(ids()).toEqual(expect.arrayContaining(['header.findChat', 'header.reportIssue']));
+        expect(ids()).not.toContain(SESSION_ACTION_STOP_ID);
+        await screen.unmount();
     });
 
     it('does not infer a global voice conversation from a local binding alone', async () => {
@@ -356,14 +991,25 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             transcriptMode: 'synthetic',
             targetSessionAddress: { serverId: session.serverId!, sessionId: session.id }, updatedAt: 1,
         });
-        const screen = await renderScreen(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
         const teleportItem = () => screen.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === 'voice.teleport');
         expect(teleportItem()).toBeUndefined();
 
-        // Sensitivity: the same settings and binding must permit discoverability
-        // once the real persisted carrier becomes eligible for global reuse.
+        // A reusable carrier alone is not the retained global conversation.
         await act(async () => {
             storage.setState({ sessions: { [session.id]: session, [carrier.id]: { ...carrier, active: true } } });
+        });
+        await flushHookEffects();
+        expect(teleportItem()).toBeUndefined();
+        // The exact retained global admission owns teleport discoverability.
+        await act(async () => {
+            voiceSessionBindingStore.getState().bind({
+                adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                conversationSessionId: carrier.id,
+                conversationSessionAddress: { serverId: carrierHome, sessionId: carrier.id },
+                transcriptMode: 'synthetic',
+                targetSessionAddress: { serverId: session.serverId!, sessionId: session.id }, updatedAt: 2,
+            });
         });
         await flushHookEffects();
         expect(teleportItem()).toBeDefined();

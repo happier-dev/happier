@@ -14,12 +14,14 @@ import { registerApiRoutes } from '@/app/api/api';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { db } from '@/storage/db';
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { encrypt } from '../../../../../../cli/src/api/encryption';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
 import { machineUpdateHandler } from '../../socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../socket/machineSocketInstallationProof';
+import { prepareE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -36,7 +38,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const account = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
         const dataKey = tweetnacl.randomBytes(32);
         const encryptionVariant = mode === 'resource-envelope' ? 'dataKey' : 'legacy';
-        const envelope = mode === 'resource-envelope' ? sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = mode === 'resource-envelope' ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
             recipientPublicKey: content.publicKey, randomBytes: tweetnacl.randomBytes }) : null;
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -45,7 +47,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const metadata = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { host: 'paired-host', platform: 'linux', happyCliVersion: '0.3.0',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' })));
         const daemonState = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { status: 'running', pid: 1000, httpPort: 4000 })));
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
         const payload = { id: machineId, metadata, daemonState,
             dataEncryptionKey: envelope ? encodeBase64(new Uint8Array(envelope)) : null,
@@ -69,7 +71,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
                 expect(registered.statusCode, routeError?.stack ?? registered.body).toBe(200);
                 expect(registered.json()).toMatchObject({ machine: { id: machineId, metadata } });
             }
-            expect(await db.machineAccountGrant.count({ where: { machineId } })).toBe(0);
+            expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId } })).toBe(0);
             expect(await db.machineKeyEnvelope.count({ where: { machineId } })).toBe(0);
             // A retained/disconnected Machine must remain discoverable before daemon reactivation.
             // The shared dev Machine also predates a persisted content-key fingerprint.
@@ -87,7 +89,12 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             const reRegistered = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
             expect(reRegistered.statusCode, routeError?.stack ?? reRegistered.body).toBe(200);
             expect(reRegistered.json()).toMatchObject({ machine: { id: machineId, metadata, daemonState } });
-            const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: 'Pairing bootstrap' });
+            const apiTokenId = randomUUID();
+            const pat = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: apiTokenId,
+                label: await prepareE2eeAccountApiTokenLabel(account.id, apiTokenId, 'Pairing bootstrap'),
+            });
             const bootstrap = await app.inject({ method: 'GET', url: '/v1/machines', headers: { ...headers, authorization: `Bearer ${pat.token}` } });
             expect(bootstrap.statusCode, routeError?.stack ?? bootstrap.body).toBe(200);
             expect(bootstrap.json()).toContainEqual(expect.objectContaining({ id: machineId }));
@@ -111,7 +118,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             expect(await publish(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId, capabilities: {
                 sessionSpawn: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
             const persisted = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
-            expect(persisted).toMatchObject({ active: true, daemonState: updatedState,
+            expect(decodeMachineStoredContent(persisted)).toMatchObject({ active: true, daemonState: updatedState,
                 operationProtocolCapabilities: expect.objectContaining({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) });
         } finally { await app.close(); }
     });

@@ -3,11 +3,14 @@ import { readTrimmedString as readString } from '@happier-dev/plugin-sdk';
 
 import { createBitbucketInvalidRequestError } from '../operations/errors.js';
 import { BITBUCKET_CLOUD_API_BASE_URL } from '../triage/apiUrl.js';
-import { BITBUCKET_FORGE_HOST_ID } from '../triage/identity.js';
+import { BITBUCKET_FORGE_HOST_ID, BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1, readBitbucketRepositoryKey } from '../triage/identity.js';
 
-export type BitbucketRepositoryCoordinates = Readonly<{
+export type BitbucketOriginCoordinates = Readonly<{
   host: string;
   apiBaseUrl: string;
+}>;
+
+export type BitbucketRepositoryCoordinates = BitbucketOriginCoordinates & Readonly<{
   workspace: string;
   repository: string;
   nameWithOwner: string;
@@ -44,9 +47,9 @@ function readApiBaseUrl(provider: ScmHostingProviderRef): string {
   return BITBUCKET_CLOUD_API_BASE_URL;
 }
 
-export function readBitbucketRepositoryCoordinates(
+export function readBitbucketOriginCoordinates(
   provider: ScmHostingProviderRef,
-): BitbucketRepositoryCoordinates {
+): BitbucketOriginCoordinates {
   if (provider.kind !== 'bitbucket') {
     throw createBitbucketInvalidRequestError('Provider is not Bitbucket');
   }
@@ -58,6 +61,13 @@ export function readBitbucketRepositoryCoordinates(
   if (host !== BITBUCKET_CLOUD_HOST || parsedBase.origin !== `https://${BITBUCKET_CLOUD_HOST}`) {
     throw createBitbucketInvalidRequestError('Bitbucket base URL must be the Bitbucket Cloud origin');
   }
+  return { host, apiBaseUrl: readApiBaseUrl(provider) };
+}
+
+export function readBitbucketRepositoryCoordinates(
+  provider: ScmHostingProviderRef,
+): BitbucketRepositoryCoordinates {
+  const origin = readBitbucketOriginCoordinates(provider);
   const nameWithOwner = readString(provider.nameWithOwner);
   if (!nameWithOwner) {
     throw createBitbucketInvalidRequestError('Bitbucket repository owner/name is unavailable');
@@ -68,8 +78,7 @@ export function readBitbucketRepositoryCoordinates(
   }
   const [workspace, repository] = segments as [string, string];
   return {
-    host,
-    apiBaseUrl: readApiBaseUrl(provider),
+    ...origin,
     workspace,
     repository,
     nameWithOwner: `${workspace}/${repository}`,
@@ -81,18 +90,24 @@ export function encodeBitbucketPathSegment(value: string): string {
 }
 
 export function bitbucketRepositoryApiUrl(input: Readonly<{
-  coordinates: BitbucketRepositoryCoordinates;
-  workspace?: string;
-  repository?: string;
+  coordinates: Pick<BitbucketRepositoryCoordinates, 'apiBaseUrl' | 'workspace' | 'repository'>;
 }>): string {
-  const workspace = input.workspace ?? input.coordinates.workspace;
-  const repository = input.repository ?? input.coordinates.repository;
   return [
     input.coordinates.apiBaseUrl,
     'repositories',
-    encodeBitbucketPathSegment(workspace),
-    encodeBitbucketPathSegment(repository),
+    encodeBitbucketPathSegment(input.coordinates.workspace),
+    encodeBitbucketPathSegment(input.coordinates.repository),
   ].join('/');
+}
+
+export function readBitbucketPullRequestUrl(url: string) {
+  let parsed: URL;
+  try { parsed = normalizeRootHttpsUrl(url, 'pull request URL'); } catch { return null; }
+  if (parsed.origin !== BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1) return null;
+  const [workspace, repository, kind, entryId] = parsed.pathname.split('/').filter(Boolean);
+  if (kind !== 'pull-requests' || entryId === undefined || !/^[1-9][0-9]*$/u.test(entryId)) return null;
+  const route = readBitbucketRepositoryKey(`${workspace}/${repository}`);
+  return route === null ? null : { ...route, entryId };
 }
 
 export function parseBitbucketPullRequestNumberFromUrl(
@@ -100,38 +115,11 @@ export function parseBitbucketPullRequestNumberFromUrl(
   url: string,
 ): number | null {
   let coordinates: BitbucketRepositoryCoordinates;
-  try {
-    coordinates = readBitbucketRepositoryCoordinates(provider);
-  } catch {
-    return null;
-  }
-  try {
-    const parsed = new URL(url);
-    if (
-      parsed.protocol !== 'https:'
-      || parsed.username
-      || parsed.password
-      || parsed.port
-      || parsed.search
-      || parsed.hash
-      || parsed.hostname.toLowerCase() !== coordinates.host
-    ) {
-      return null;
-    }
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length < 4) return null;
-    if (
-      segments[0]?.toLowerCase() !== coordinates.workspace.toLowerCase()
-      || segments[1]?.toLowerCase() !== coordinates.repository.toLowerCase()
-      || segments[2] !== 'pull-requests'
-    ) {
-      return null;
-    }
-    const number = Number(segments[3]);
-    return Number.isInteger(number) && number > 0 ? number : null;
-  } catch {
-    return null;
-  }
+  try { coordinates = readBitbucketRepositoryCoordinates(provider); } catch { return null; }
+  const route = readBitbucketPullRequestUrl(url);
+  if (route === null || route.repositoryKey !== coordinates.nameWithOwner.toLowerCase()) return null;
+  const number = Number(route.entryId);
+  return Number.isSafeInteger(number) ? number : null;
 }
 
 export function buildBitbucketRepositoryWebUrl(input: Readonly<{

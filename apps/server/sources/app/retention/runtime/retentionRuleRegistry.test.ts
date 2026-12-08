@@ -5,17 +5,18 @@ import { readRetentionDomainDefinitions } from '@/app/retention/config/retention
 import { createRetentionRuleRegistry } from './retentionRuleRegistry';
 
 describe('retention/createRetentionRuleRegistry', () => {
-    it('registers one rule per supported v1 retention domain', () => {
+    it('registers one rule per supported v1 retention domain, then the intrinsic expiry passes', () => {
         const registry = createRetentionRuleRegistry();
 
         expect(registry.map((rule) => rule.id)).toEqual([
             'sessions',
             'sessionSidechainMessages',
+            'toolOutputs',
             'accountChanges',
             'usageEvents',
+            'providerAccountUsageHistory',
             'voiceSessionLeases',
             'userFeedItems',
-            'sessionShareAccessLogs',
             'publicShareAccessLogs',
             'terminalAuthRequests',
             'accountAuthRequests',
@@ -25,6 +26,12 @@ describe('retention/createRetentionRuleRegistry', () => {
             'automationRuns',
             'automationRunEvents',
             'homeAdministrationEvents',
+            'reviews',
+            'pluginWebhookClaimRecovery',
+            'pluginWebhookDeliveryAging',
+            'pluginWebhookCredentialRetirement',
+            'pluginWebhookDeliveryPurge',
+            'accountEncryptionTransitionExpiry',
         ]);
     });
 
@@ -39,6 +46,7 @@ describe('retention/createRetentionRuleRegistry', () => {
             .filter((definition) => definition.runsWhenGlobalPolicyIsDisabled)
             .map((definition) => definition.id))
             .toEqual([
+                'publicShareAccessLogs',
                 'authPairingSessions',
                 'repeatKeys',
                 'automationRuns',

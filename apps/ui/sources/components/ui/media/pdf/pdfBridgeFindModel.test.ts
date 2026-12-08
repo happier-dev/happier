@@ -7,7 +7,7 @@ describe('native PDF Find projection', () => {
         const calls: unknown[] = [];
         const page = { __pdfFind: (query: string, matchCase: boolean) => {
             calls.push([query, matchCase]);
-            const result = parsePdfWebViewMessage(JSON.stringify({ type: 'find', current: 3, total: 9, complete: false }));
+            const result = parsePdfWebViewMessage(JSON.stringify({ documentId: 'active', type: 'find', current: 3, total: 9, complete: false }), 'active');
             if (result) model.acceptMessage(result);
         }, __pdfStep: (direction: number) => calls.push(direction) };
         const model = createPdfBridgeFindModel(script => { Function('window', script)(page); });

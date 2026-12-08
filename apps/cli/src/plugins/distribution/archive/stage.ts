@@ -496,16 +496,18 @@ async function createStagedPackageAssetArchive(input: Readonly<{
   if (!declaredAssets) {
     return reject('package_asset_invalid', 'Manifest package asset declarations are not archive-safe');
   }
-  const files: Array<Readonly<{ path: string; bytes: Uint8Array }>> = [];
-  for (const asset of declaredAssets) {
-    const inventory = findInventoryFile(input.inventoryByPath, asset.path, 'declared_file_missing');
+  const declaredEntries = declaredAssets.map((asset) => ({
+    asset,
+    inventory: findInventoryFile(input.inventoryByPath, asset.path, 'declared_file_missing'),
+  }));
+  const files = await Promise.all(declaredEntries.map(async ({ asset, inventory }) => {
     const bytes = await readFile(join(input.rootPath, ...asset.path.split('/')), { signal: input.signal });
     assertStagingNotAborted(input.signal);
     if (bytes.byteLength !== inventory.byteLength) {
       return reject('package_asset_invalid', `Package asset bytes changed during staging: ${describeUntrustedPath(asset.path)}`);
     }
-    files.push({ path: asset.path, bytes });
-  }
+    return { path: asset.path, bytes };
+  }));
   const archive = createPackageAssetArchiveV1({ manifest: input.manifest, files });
   if (!archive) return reject('package_asset_invalid', 'Package asset bytes do not match the declared archive contract');
   return archive;
@@ -601,12 +603,13 @@ export async function stageNpmCompatiblePluginArchive(
       // Staging only ever expands a published package or archive, which is
       // exactly what the registry-lifecycle rules describe.
       sourceProvenance: 'registryCustodied',
+      registryPackageName: params.expectedPackage?.name,
     });
     assertStagingNotAborted(params.signal);
     if (!manifestResult.ok) {
       // General ingestion messages can echo unverified manifest keys/values.
-      // Only the Settings owner's identity/code projection is value-free.
-      const diagnostics = manifestResult.diagnostics.map(diagnostic => diagnostic.contribution
+      // Settings attribution and the host-authored engine reason are value-free.
+      const diagnostics = manifestResult.diagnostics.map(diagnostic => diagnostic.contribution || diagnostic.code === 'plugin_manifest_engine_incompatible'
         ? diagnostic
         : { code: diagnostic.code, message: 'Plugin manifest failed strict ingestion and semantic validation' });
       throw new CandidateRejected('manifest_invalid', diagnostics.map(diagnostic => diagnostic.message).join('\n'), diagnostics);

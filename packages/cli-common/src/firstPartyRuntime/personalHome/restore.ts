@@ -63,7 +63,7 @@ const exists = async (path: string): Promise<boolean> => lstat(path).then(() => 
   if (error.code === 'ENOENT') return false;
   throw error;
 });
-export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath]) if (await exists(path)) return true; return false; }
+export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) if (await exists(path)) return true; return false; }
 function assertPlausiblePersonalHomeDataCounts(counts: Readonly<{ accountCount: number; sessionCount: number }>): void {
   if (!Number.isSafeInteger(counts.accountCount) || counts.accountCount < 1) {
     throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account count is not plausible.');
@@ -85,6 +85,8 @@ function targetEntries(layout: PersonalHomeRuntimeLayout, stage: string, id: str
   return [
     [layout.databasePath, join(stage, 'database/home.sqlite')], [layout.publicFilesDir, join(stage, 'files/public')],
     [layout.privateFilesDir, join(stage, 'files/private')], [layout.masterSecretPath, join(stage, 'secrets/handy-master-secret.txt')],
+    [layout.storageKeyringPath, join(stage, 'secrets/server-storage-keyring.json')],
+    [layout.authKeyringPath, join(stage, 'secrets/server-auth-keyring.json')],
     [layout.derivedDataDir, join(stage, 'derived')],
   ].map(([target, source]) => ({ target: target!, source: source!, rollback: `${target}.restore-rollback-${id}`, hadTarget: false, state: 'untouched' }));
 }
@@ -587,11 +589,13 @@ async function defaultReadFilesystemCapacity(path: string): Promise<FilesystemCa
   const [info, usage] = await Promise.all([stat(probe), statfs(probe)]);
   return { deviceId: String(info.dev), availableBytes: usage.bavail * usage.bsize, availableEntries: usage.ffree };
 }
-function bytesForTarget(manifest: PersonalHomeRestoreResult['manifest'], target: 'database' | 'public' | 'private' | 'secret'): number {
+function bytesForTarget(manifest: PersonalHomeRestoreResult['manifest'], target: 'database' | 'public' | 'private' | 'secret' | 'storageKeyring' | 'authKeyring'): number {
   const matches = target === 'database' ? (path: string) => path === 'database/home.sqlite'
     : target === 'public' ? (path: string) => path.startsWith('files/public/')
       : target === 'private' ? (path: string) => path.startsWith('files/private/')
-        : (path: string) => path === 'secrets/handy-master-secret.txt';
+        : target === 'secret' ? (path: string) => path === 'secrets/handy-master-secret.txt'
+          : target === 'storageKeyring' ? (path: string) => path === 'secrets/server-storage-keyring.json'
+            : (path: string) => path === 'secrets/server-auth-keyring.json';
   return manifest.entries.filter((entry) => matches(entry.path)).reduce((total, entry) => total + entry.size, 0);
 }
 async function ownedBytes(path: string): Promise<number> {
@@ -619,6 +623,8 @@ async function assertRestoreTargetFilesystemCapacity(
     { path: layout.publicFilesDir, bytes: bytesForTarget(manifest, 'public') },
     { path: layout.privateFilesDir, bytes: bytesForTarget(manifest, 'private') },
     { path: layout.masterSecretPath, bytes: bytesForTarget(manifest, 'secret') },
+    { path: layout.storageKeyringPath, bytes: bytesForTarget(manifest, 'storageKeyring') },
+    { path: layout.authKeyringPath, bytes: bytesForTarget(manifest, 'authKeyring') },
     { path: layout.derivedDataDir, bytes: 0 },
   ];
   for (const target of targets) {
@@ -636,6 +642,8 @@ async function assertRestoreTargetFilesystemCapacity(
 function restoredPath(layout: PersonalHomeRuntimeLayout, archivePath: string): string {
   if (archivePath === 'database/home.sqlite') return layout.databasePath;
   if (archivePath === 'secrets/handy-master-secret.txt') return layout.masterSecretPath;
+  if (archivePath === 'secrets/server-storage-keyring.json') return layout.storageKeyringPath;
+  if (archivePath === 'secrets/server-auth-keyring.json') return layout.authKeyringPath;
   if (archivePath.startsWith('files/public/')) return join(layout.publicFilesDir, relative('files/public', archivePath));
   if (archivePath.startsWith('files/private/')) return join(layout.privateFilesDir, relative('files/private', archivePath));
   throw new PersonalHomeRestoreError('restore_failed', `Unsupported restored path: ${archivePath}`);

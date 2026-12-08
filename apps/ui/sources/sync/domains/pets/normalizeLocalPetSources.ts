@@ -1,7 +1,7 @@
 import type {
     DiscoveredPetPackageV1,
     ImportedLocalPetPackageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/pets/daemonRpc';
 
 import type { LocalPetDaemonTarget, LocalPetSourceMetadata } from './localPetSourceTypes';
 
@@ -9,8 +9,8 @@ type LocalPetSourceCandidate = DiscoveredPetPackageV1 | ImportedLocalPetPackageV
 
 function isLocalPetSourceCandidate(
     pet: LocalPetSourceCandidate,
-): pet is LocalPetSourceCandidate & { source: LocalPetSourceMetadata['source'] } {
-    return pet.source.kind === 'detectedCodexHome' || pet.source.kind === 'happierManagedLocal';
+): pet is LocalPetSourceCandidate & { kind: LocalPetSourceMetadata['kind'] } {
+    return pet.kind === 'detectedCodexHome' || pet.kind === 'happierManagedLocal';
 }
 
 export function normalizeLocalPetSourceMetadata(
@@ -21,10 +21,11 @@ export function normalizeLocalPetSourceMetadata(
         .filter(isLocalPetSourceCandidate)
         .map((pet) => ({
             sourceKey: pet.sourceKey,
-            source: pet.source,
+            kind: pet.kind,
             displayName: pet.displayName,
-            manifest: pet.manifest,
+            petId: pet.petId,
             mediaType: pet.mediaType,
+            spriteVersionNumber: pet.manifest.spriteVersionNumber,
             digest: pet.digest ?? null,
             sizeBytes: pet.sizeBytes ?? null,
             daemonTarget,

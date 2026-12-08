@@ -1,3 +1,4 @@
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -5,7 +6,10 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
     HomeGovernanceErrorCodeV1Schema,
     homeGovernanceErrorHttpStatusV1,
@@ -18,8 +22,11 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { TeamRefInputV1Schema } from '@happier-dev/protocol/teams';
 
-import { homeDomainFailureKindForHttpStatus, requestHomeDomain, type HomeDomainFailure } from './homeServerActionTransport';
+import { homeDomainFailureKindForHttpStatus, requestHomeDomain, type HomeDomainFailure, type HomeDomainResult } from './homeServerActionTransport';
 
 /**
  * The UI's Home family port.
@@ -42,32 +49,22 @@ export type HomeDomainActionExecutor = NonNullable<ActionExecutorDeps['homeDomai
  * post-dispatch uncertainty is the canonical unprefixed `outcome_unknown`, and
  * failures proven not to have reached the Home retain the Home-unreachable code.
  */
-function toActionFailure(actionId: string, failure: HomeDomainFailure<string>): ActionExecuteFailure {
+export function homeDomainActionFailureFromDomainFailure(actionId: string, failure: HomeDomainFailure<string>): ActionExecuteFailure {
     const details = failure.httpStatus === undefined ? failure.details : {
         ...(typeof failure.details === 'object' && failure.details !== null ? failure.details : {}),
         httpStatus: failure.httpStatus,
     };
-    if (failure.code) {
-        return {
-            ok: false,
-            errorCode: failure.code,
-            error: failure.code,
-            ...(details === undefined ? {} : { details }),
-        };
-    }
-    if (failure.kind === 'unsupported') {
-        return {
-            ok: false,
-            errorCode: 'unsupported_action',
-            error: `unsupported_action:${actionId}`,
-            ...(details === undefined ? {} : { details }),
-        };
-    }
-    if (failure.kind === 'outcome_unknown') {
-        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
-    }
-    const code = `home_${failure.kind}`;
-    return { ok: false, errorCode: code, error: code, ...(details === undefined ? {} : { details }) };
+    const code = failure.code || (failure.kind === 'unsupported' ? 'unsupported_action'
+        : failure.kind === 'outcome_unknown' ? 'outcome_unknown' : `home_${failure.kind}`);
+    return {
+        ok: false,
+        errorCode: code,
+        error: !failure.code && failure.kind === 'unsupported' ? `unsupported_action:${actionId}` : code,
+        ...(details === undefined ? {} : { details }),
+        ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+        ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+        ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+    };
 }
 
 const HOME_DOMAIN_FAILURE_KINDS = [
@@ -91,18 +88,25 @@ const HOME_DOMAIN_FAILURE_KINDS = [
  * may additionally carry schema-validated retryability and recovery details.
  */
 export function homeDomainFailureFromActionFailure(
-    failure: Readonly<{ errorCode?: string | undefined; details?: unknown }>,
+    failure: Readonly<{ errorCode?: string | undefined; details?: unknown }
+        & Pick<ActionExecuteFailure, 'requestId' | 'effectAttempted' | 'failureCause'>>,
     actionId?: ActionId,
 ): HomeDomainFailure<string> {
     const code = failure.errorCode ?? '';
+    const evidence = {
+        ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+        ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+        ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+    };
+
     // Consent ended before dispatch. Preserve its exact Action disposition as
     // a refusal rather than describing it as an unknown Home/network failure.
-    if (code === 'approval_rejected' || code === 'approval_canceled') {
-        return Object.freeze({ kind: 'forbidden' as const, retryable: false, code });
+    if (isActionApprovalDeclinedErrorCode(code)) {
+        return Object.freeze({ kind: 'forbidden' as const, retryable: false, code, ...evidence });
     }
     if (code === 'approval_stale') {
         const details = ApprovalStaleFailureDetailsSchema.safeParse(failure.details);
-        return Object.freeze({ kind: 'forbidden' as const, retryable: false, code,
+        return Object.freeze({ kind: 'forbidden' as const, retryable: false, code, ...evidence,
             ...(details.success ? { details: details.data } : {}) });
     }
     // The shared Action executor emits this only after its mutation dependency
@@ -110,7 +114,7 @@ export function homeDomainFailureFromActionFailure(
     // uncertainty: presenting it as a definite offline refusal invites a
     // second, non-idempotent mutation.
     if (code === 'outcome_unknown') {
-        return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code: null });
+        return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence });
     }
     const rawDetails = failure.details;
     const status = typeof rawDetails === 'object' && rawDetails !== null && 'httpStatus' in rawDetails
@@ -122,11 +126,17 @@ export function homeDomainFailureFromActionFailure(
     })();
     const parsedDetails = readHomeDomainActionErrorV1(domainDetails);
     const externalDetails = ExternalActionHttpErrorSchema.safeParse(domainDetails);
+    const controllerDetails = ManagedControllerRequestFailureDetailsV1Schema.safeParse(domainDetails);
+    const availability = code === 'target_unavailable' ? MachineAvailabilityDiagnosticV1Schema.safeParse(domainDetails) : null;
+    const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
+        ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
     const details = parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
-            ? externalDetails.data : undefined;
+            ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
+                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : undefined;
     const withDetails = (value: HomeDomainFailure<string>): HomeDomainFailure<string> => Object.freeze({
         ...value,
+        ...evidence,
         ...(details === undefined ? {} : { details }),
         ...(httpStatus === undefined ? {} : { httpStatus }),
         ...(httpStatus !== undefined && (httpStatus >= 500 || httpStatus === 408 || httpStatus === 429) ? { retryable: true } : {}),
@@ -135,7 +145,9 @@ export function homeDomainFailureFromActionFailure(
         return withDetails({ kind: 'unsupported' as const, retryable: false, code: null });
     }
     const transportKind = HOME_DOMAIN_FAILURE_KINDS.find((kind) => code === `home_${kind}`);
-    if (transportKind) {
+    // The Home's typed `home_forbidden` overlaps the synthesized transport spelling.
+    // Validated wire details identify the Home's own refusal.
+    if (transportKind && parsedDetails?.code !== code) {
         return withDetails({
             kind: transportKind,
             retryable: transportKind === 'unreachable' || transportKind === 'unknown',
@@ -173,9 +185,10 @@ export function homeDomainFailureFromActionFailure(
         });
     }
     const savedSecret = SavedSecretResourceActionErrorV1Schema.safeParse(details);
-    if (savedSecret.success && savedSecret.data.error === code && code === 'settings_conflict') {
-        // Saved Secret promotion's source Settings CAS is a canonical HTTP 409.
-        // Other resource endpoints retain their own refusal/status semantics.
+    if (savedSecret.success && savedSecret.data.error === code
+        && (code === 'backup_rekey_required' || code === 'settings_conflict' || code === 'references_conflict' && httpStatus === 409)) {
+        // Resource replacement recovery, Settings CAS and reference census refusals
+        // retain the Home owner's classification through the Action envelope.
         return withDetails({ kind: 'conflict', retryable: false, code });
     }
     if (parsedDetails?.code === code) {
@@ -184,7 +197,7 @@ export function homeDomainFailureFromActionFailure(
             && 'retryable' in parsedDetails.details
             && parsedDetails.details.retryable === true;
         return withDetails({
-            kind: 'unknown' as const,
+            kind: httpStatus === undefined ? 'unknown' : homeDomainFailureKindForHttpStatus(httpStatus, code),
             retryable,
             code: parsedDetails.code,
             details: parsedDetails.details,
@@ -218,24 +231,41 @@ export function createHomeDomainActionExecutorForScope(
         safeParse: (value: unknown) => { success: true; data: string } | { success: false };
     }>,
     readCurrentness?: () => boolean,
+    requestAuthority?: Parameters<typeof requestHomeDomain>[0]['requestAuthority'],
 ): HomeDomainActionExecutor {
-    return async ({ actionId, input, preparedRequest, signal }) => {
+    return async ({ actionId, input, preparedRequest, context, signal }) => {
         const spec = getActionSpec(actionId);
         const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
             : bindHomeDomainActionHttpRequestV1(actionId, input);
         // A snapshot's demand can end while Account settings/approval admit the
         // read. Recheck its owner immediately before issuing the transport.
         if (readCurrentness?.() === false) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        const retiredSessionId = actionId === 'session.delete' && typeof input === 'object' && input !== null
+            && 'sessionId' in input && typeof input.sessionId === 'string' ? input.sessionId : null;
+        const features = actionId === 'teams.get' && context?.surface === 'ui'
+            && context.authority === 'present_user' && !preparedRequest
+            ? readKnownServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
+        const teamRef = features?.status === 'ready' && features.features.capabilities.teams?.summariesReadBatchVersion === 1
+            ? TeamRefInputV1Schema.safeParse(input) : null;
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,
             path: request.path,
             input: request.body,
             schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
+            ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
+            ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
+            // The host-stamped caller authority travels to the Home, as on every other Account transport.
+            ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
             ...(errorSchema ? { errorSchema } : {}),
             ...(signal ? { signal } : {}),
+            ...(retiredSessionId ? { projectCurrentAccountResult: (settled: HomeDomainResult<unknown, string>) => {
+                if (settled.ok || settled.failure.code === 'session_absent') {
+                    getSyncSingleton().retireLocalSession(retiredSessionId, scope.serverId);
+                }
+            } } : {}),
         });
-        return result.ok ? result.value : toActionFailure(actionId, result.failure);
+        return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
     };
 }

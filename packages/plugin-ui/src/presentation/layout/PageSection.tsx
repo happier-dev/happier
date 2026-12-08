@@ -11,16 +11,18 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
+import { useHappierCollectionDetailWidth } from '../collection/collectionLayout.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_PAGE_METRICS, isHappierSectionActionStacked } from './pageMetrics.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from './pageText.js';
-import { HappierMaterialSurface, type HappierMaterialSurfaceRender } from './Surface.js';
+import { HappierMaterialSurface, useContainingHappierMaterialPlane, type HappierMaterialSurfaceRender } from './Surface.js';
 import type { HappierSurfaceGradient } from './material.js';
 import { HappierBodyEdgeContext } from './columnEdge.js';
+import { HappierTextActionEdgeContext } from '../interaction/textActionEdge.js';
 import { happierRaisedEdgeStyle, type HappierRaisedEdge } from './raisedEdge.js';
 
 /**
@@ -35,6 +37,25 @@ export function happierPageSheetShape(): Readonly<{ borderRadius: number; border
   return { borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, borderWidth: StyleSheet.hairlineWidth };
 }
 
+/**
+ * A page section's sheet as drawn: its shape, ground, edge and host lip. A Collection inside the section
+ * inherits this frame. Standalone page tables lie flat on the page (owner 2026-11-30).
+ */
+export function useHappierPageSheetFrameStyle(colors: HappierPageSheetColors | null): HappierPortableStyle | null {
+  const plane = useContainingHappierMaterialPlane();
+  const paint = plane?.openedOver ? null : plane?.sheetPaint;
+  return useMemo(() => {
+    if (colors === null) return null;
+    const edge = paint && colors.sheetEdge ? { ...colors.sheetEdge, color: paint.lip } : colors.sheetEdge;
+    return {
+      ...happierPageSheetShape(),
+      borderColor: paint?.border ?? colors.sheetBorder,
+      backgroundColor: paint?.fill ?? colors.sheet,
+      ...happierRaisedEdgeStyle(edge),
+    };
+  }, [colors, paint]);
+}
+
 /** The hairline between the rows of a page section's sheet. */
 export function happierPageRowDividerWidth(): number {
   return StyleSheet.hairlineWidth;
@@ -43,16 +64,20 @@ export function happierPageRowDividerWidth(): number {
 /**
  * Where a row's hairline runs (P7-R2, the W3 frames): from the row's text edge — its inset plus, when the
  * row or its section reserves one, the leading column and its gap — to the sheet's trailing edge, so a
- * group separator (content width) still reads lighter than a row seam. Logical start and end, so a
- * right-to-left page mirrors it. Core page rows and the public list rows both take it here.
+ * group separator (content width) still reads lighter than a row seam. A flat sheet (`framed: false`) has
+ * no edge to run to: its hairline ends where the row's values and chevron end, its inset from the trailing
+ * side. Logical start and end, so a right-to-left page mirrors it. Core page rows and the public list rows
+ * both take it here.
  */
 export function happierPageRowDividerInset(input: Readonly<{
   /** The row's own inset from the sheet's edge (`HappierPageSection.rowInsetPx`). */
   rowInsetPx: number;
   /** The leading column plus its gap before the text, or 0 when the row's text starts at its inset. */
   leadingPx?: number;
+  /** `HappierPageSection.framed`: `false` for a flat sheet laid on the page or a pane. */
+  framed?: boolean;
 }>): Readonly<{ marginStart: number; marginEnd: number }> {
-  return { marginStart: input.rowInsetPx + (input.leadingPx ?? 0), marginEnd: 0 };
+  return { marginStart: input.rowInsetPx + (input.leadingPx ?? 0), marginEnd: input.framed === false ? input.rowInsetPx : 0 };
 }
 
 export type HappierPageSectionTextRender = (input: Readonly<{
@@ -68,12 +93,20 @@ export type HappierPageSectionHeaderProps = Readonly<{
   /** A compact section-level action ("Check now", "Add"), aligned with the title. */
   action?: ReactNode;
   /**
-   * `inline` (default) stays beside the text while its minimum label column fits.
-   * `adaptive` also moves beneath on narrow page widths, preserving the full explanation column.
+   * `inline` (default) stacks under a description at narrow column widths.
+   * `adaptive` also stacks under a title-only heading at narrow widths when the action is labelled.
    * `trailing` never moves: a quiet icon cluster (ⓘ, +) stays at the title line's end in a narrow
    * pane, and the title gives way.
    */
   actionLayout?: 'inline' | 'adaptive' | 'trailing';
+  /** The enclosing page column's width, before this heading draws its own insets. */
+  columnWidthPx?: number;
+  /**
+   * `page` (default): a page section's air above its title and before its sheet. `column`: a section of a
+   * column or side pane (Session Info, Work, People), where headings stand close to their rows
+   * (`sectionHeadingGapAbovePx` above, `sectionHeadingGapBelowPx` below), as a sidebar's section labels do.
+   */
+  rhythm?: 'page' | 'column';
   /**
    * From the section's own edge to its title — the sheet's inset plus the
    * heading's optical inset — so the title sits on the page title's line.
@@ -125,24 +158,19 @@ function renderSectionText(
 /** Between a section's text and its action. */
 const SECTION_ACTION_GAP_PX = 12;
 
-/**
- * True while a section's action sits on its own line beneath the text (a narrow page). A button with
- * no resting fill (`plain`) reads it to put its label on the section's text edge instead of insetting
- * the label by its own padding.
- */
-export const HappierSectionActionStackedContext = createContext(false);
 
 /**
  * A page section's heading: a sentence-case title with its description above
  * the rows, and an optional section action aligned with the title. The action
- * defaults to staying beside the text while the page label column fits
- * (`isHappierSectionActionStacked`). An adaptive action also follows the wide
- * page-control rule on narrow pages, keeping the explanation's full column.
+ * uses the enclosing column to place described sections on the first frame.
+ * Title-only sections can fit the action against their measured title.
  *
  * Happier core's `ItemGroup` (page presentation) and the public plugin
  * `ItemGroup` both render it.
  */
 export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
+  const detailWidthPx = useHappierCollectionDetailWidth();
+  const { width: windowWidthPx } = useWindowDimensions();
   const [headerWidthPx, setHeaderWidthPx] = useState<number | null>(null);
   const [actionWidthPx, setActionWidthPx] = useState<number | null>(null);
   const [titleWidthPx, setTitleWidthPx] = useState<number | null>(null);
@@ -161,27 +189,32 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
   }, []);
   const renderText = props.renderText ?? renderDefaultSectionText;
   const hasTitle = props.title !== null && props.title !== undefined && props.title !== false && props.title !== '';
+  const description = renderSectionText(props.description, 'sectionDescription', renderText);
+  const hasDescription = description !== null;
+  const measureFit = !hasDescription && props.actionLayout !== 'trailing';
+  const widthPx = hasDescription
+    ? props.columnWidthPx ?? detailWidthPx ?? windowWidthPx
+    : headerWidthPx;
   const stacked = hasAction && isHappierSectionActionStacked({
-    headerWidthPx: headerWidthPx === null ? null : headerWidthPx - props.insetPx * 2,
+    headerWidthPx: widthPx === null ? null : widthPx - props.insetPx * 2,
     actionWidthPx,
     actionLayout: props.actionLayout,
     gapPx: SECTION_ACTION_GAP_PX,
-    hasDescription: props.description !== null && props.description !== undefined && props.description !== false && props.description !== '',
+    hasDescription,
     titleWidthPx,
   });
   return (
     <View
       testID={props.testID}
-      // Always attached: React Native Web decides whether to observe a view only when it mounts, and a
-      // section's action can arrive after that (a directory's "+ Add source" once its sources load).
-      onLayout={handleLayout}
+      // Title-only headings measure even when the action will arrive later.
+      onLayout={measureFit ? handleLayout : undefined}
       style={[
         {
           flexDirection: 'row',
           alignItems: 'flex-start',
           gap: SECTION_ACTION_GAP_PX,
-          paddingTop: HAPPIER_PAGE_METRICS.sectionGapPx,
-          paddingBottom: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+          paddingTop: props.rhythm === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx : HAPPIER_PAGE_METRICS.sectionGapPx,
+          paddingBottom: props.rhythm === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx : HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
           paddingHorizontal: props.insetPx,
         },
         stacked ? { flexDirection: 'column', alignItems: 'flex-start', gap: 8 } : null,
@@ -196,20 +229,21 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
       >
         {hasTitle ? (
           // Sized to the title (up to the text column), so a short title is measured at its own width.
-          <View onLayout={handleTitleLayout} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>
+          <View onLayout={measureFit ? handleTitleLayout : undefined} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>
             {renderSectionText(props.title, 'sectionTitle', renderText)}
           </View>
         ) : null}
-        {renderSectionText(props.description, 'sectionDescription', renderText)}
+        {description}
       </View>
       {hasAction ? (
         <View
-          onLayout={handleActionLayout}
+          onLayout={measureFit ? handleActionLayout : undefined}
           // Beside the text the action is centred on the title's line, so its label reads on the
           // title's line whatever the description below; its own box may reach past that line.
           style={stacked || !hasTitle ? null : { height: HAPPIER_PAGE_TEXT.sectionTitle.lineHeight, justifyContent: 'center' }}
         >
-          <HappierSectionActionStackedContext.Provider value={stacked}>{props.action}</HappierSectionActionStackedContext.Provider>
+          {/* Stacked beneath the text, a plain action puts its label on the text's edge. */}
+          <HappierTextActionEdgeContext.Provider value={stacked ? 'start' : null}>{props.action}</HappierTextActionEdgeContext.Provider>
         </View>
       ) : null}
     </View>
@@ -295,6 +329,26 @@ export type HappierPageSheetGroupProps = Readonly<{
   testID?: string;
 }>;
 
+/**
+ * The light, content-width pause between two {@link HappierPageSheetGroup}s on one sheet. A windowed page list draws
+ * it before a group's sub-heading itself, so the pause is measured with the group it opens.
+ */
+export function HappierPageSheetGroupSeparator(props: Readonly<{ color: string; insetPx: number }>): ReactElement {
+  return (
+    <View
+      role="separator"
+      style={{
+        height: happierPageRowDividerWidth(),
+        backgroundColor: props.color,
+        marginLeft: props.insetPx,
+        marginRight: props.insetPx,
+        marginTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
+        marginBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
+      }}
+    />
+  );
+}
+
 function isSheetGroup(element: ReactElement): element is ReactElement<HappierPageSheetGroupProps> {
   return element.type === HappierPageSheetGroup;
 }
@@ -339,14 +393,7 @@ export type HappierPageSheetProps = Readonly<{
  * then sits between groups.
  */
 export function HappierPageSheet(props: HappierPageSheetProps) {
-  const sheetStyle: HappierPortableStyle | null = props.surface === 'none'
-    ? null
-    : {
-        ...happierPageSheetShape(),
-        borderColor: props.colors.sheetBorder,
-        backgroundColor: props.colors.sheet,
-        ...happierRaisedEdgeStyle(props.colors.sheetEdge),
-      };
+  const sheetStyle = useHappierPageSheetFrameStyle(props.surface === 'none' ? null : props.colors);
   const rowDividerColor = props.colors.rowDivider;
   const rowInsetPx = props.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   const framed = props.surface !== 'none';
@@ -360,26 +407,16 @@ export function HappierPageSheet(props: HappierPageSheetProps) {
       {/* A sheet inside a widget body draws its rows' own edge again. */}
       <HappierBodyEdgeContext.Provider value={false}>
       <HappierMaterialSurface testID={props.testID} materialRole={props.surface === 'none' ? undefined : 'card'} gradient={props.surface === 'none' ? null : props.gradient} renderMaterialSurface={props.renderMaterialSurface} style={[sheetStyle, props.style]}>
-        {grouped
-          ? children.map((child, index) => (isSheetGroup(child) ? (
+        {/* Normalize row keys once, whether or not a peer group is present. */}
+        {children.map((child, index) => (isSheetGroup(child) ? (
               <Fragment key={child.key ?? `page-sheet-group-${index}`}>
-                {index > 0 ? (
-                  <View
-                    role="separator"
-                    style={{
-                      height: happierPageRowDividerWidth(),
-                      backgroundColor: props.colors.groupDivider,
-                      marginLeft: rowInsetPx,
-                      marginRight: rowInsetPx,
-                      marginTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
-                      marginBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
-                    }}
-                  />
-                ) : null}
+                {index > 0 ? <HappierPageSheetGroupSeparator color={props.colors.groupDivider} insetPx={rowInsetPx} /> : null}
                 {cloneElement(child, { children: withRowDividers(child.props.children) })}
               </Fragment>
-            ) : cloneElement(child, { key: child.key ?? `page-sheet-row-${index}`, showDivider: false } as DividerChildProps & { key: string })))
-          : withRowDividers(children)}
+            ) : cloneElement(child, {
+              key: child.key ?? `page-sheet-row-${index}`,
+              showDivider: !grouped && rowDividers && index < children.length - 1 && child.props.showDivider !== false,
+            } as DividerChildProps & { key: string })))}
       </HappierMaterialSurface>
       </HappierBodyEdgeContext.Provider>
     </HappierPageSectionContext.Provider>

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { resolveHappierRovingSelection } from './semantics.js';
 import type { HappierWorkStatusTone } from '../work/workStatus.js';
+import type { DropTargetProps } from '../../components/EntityDragDrop.js';
 
 /**
  * The Collection's pure model rules (COLLECTION.md §2). `useHappierCollection` composes them; they
@@ -41,6 +42,8 @@ export function resolveHappierCollectionGridRows<Item>(input: Readonly<{
 export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   key: string;
   from: string;
+  /** Viewport position supplied by the active presentation; navigation eligibility stays here. */
+  pageTargetKey?: string;
   sections: readonly (readonly string[])[];
   presentation: 'table' | 'list' | 'board' | 'grid';
   columns?: number;
@@ -74,6 +77,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
     }
     const section = input.sections[column]!;
     const next = resolveHappierRovingSelection({ entries: section.map(key => ({ disabled: !enabled(key) })), currentIndex: row,
+      ...(input.pageTargetKey === undefined ? {} : { pageTargetIndex: section.indexOf(input.pageTargetKey) }),
       key: input.key, rtl: input.rtl, listNavigationKeys: input.listNavigationKeys !== false });
     return next === null ? null : section[next] ?? input.from;
   }
@@ -91,6 +95,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
     return input.from;
   }
   const next = resolveHappierRovingSelection({ entries: keys.map(key => ({ disabled: !enabled(key) })), currentIndex: index,
+    ...(input.pageTargetKey === undefined ? {} : { pageTargetIndex: keys.indexOf(input.pageTargetKey) }),
     key: input.key, rtl: input.rtl, listNavigationKeys: input.listNavigationKeys !== false });
   return next === null ? null : keys[next] ?? input.from;
 }
@@ -99,9 +104,38 @@ export type HappierCollectionGroup = Readonly<{
   key: string;
   /** The group's visible and semantic name. An empty title groups the rows without a label. */
   title: string;
+  /**
+   * How many items the group holds when the caller shows only some of them (a compact Browse section with "See all"):
+   * its header count says the total, never the number of cards on screen. Omitted, the header counts its rows.
+   */
+  count?: number;
   description?: string;
+  /** Derived by default; assignable Board columns reuse a declared DnD target and its existing Action. */
+  membership?: Readonly<{ kind: 'derived' }> | Readonly<{
+    kind: 'assignable';
+    target: Pick<DropTargetProps, 'targetId' | 'input'>;
+  }>;
   /** Work groups may announce attention with the same semantic tone as their rows. */
   tone?: HappierWorkStatusTone;
+  /**
+   * What the group says when it has no rows ("Nothing needs you right now."), in a list or table: the group keeps its
+   * band, counted 0, over this one quiet line instead of disappearing. The caller sets it only while the claim is
+   * true (the read is complete and nothing narrows it). Board columns keep their empty lanes through `retainEmpty`.
+   */
+  emptyStatement?: string;
+  /**
+   * The page section this group is one part of, when groups nest one level ("Deployed by Happier · 3 environments"
+   * › "shop · Production"). In a page list, consecutive groups naming one section share its heading and one sheet,
+   * each group under its own sub-heading; other presentations draw the groups as usual.
+   */
+  section?: HappierCollectionGroupSection;
+}>;
+
+export type HappierCollectionGroupSection = Readonly<{
+  key: string;
+  title: string;
+  /** A quiet fact beside the title ("3 environments"). */
+  detail?: string;
 }>;
 
 /**
@@ -112,8 +146,12 @@ export type HappierCollectionWindow =
   | Readonly<{ kind: 'complete' }>
   | Readonly<{
       kind: 'partial';
-      /** Each way to read more; `busy` while the read it asked for runs. */
-      continuations: readonly Readonly<{ key: string; label: string; load: () => void; busy?: boolean }>[];
+      /**
+       * Each way to read more; `busy` while the read it asked for runs. `whenVisible` also reads
+       * the next window when its control reaches the viewport at the end of page-scrolled rows,
+       * and again only after rows were appended (never as a retry of a failed read).
+       */
+      continuations: readonly Readonly<{ key: string; label: string; load: () => void; busy?: boolean; whenVisible?: boolean }>[];
     }>
   | Readonly<{ kind: 'unavailable'; reason: string }>;
 
@@ -339,11 +377,14 @@ function deriveFlatSections<Item>(
   }
   const sections = input.groups.axis.map((group): HappierCollectionSection<Item> => ({ group, items: arrange(byGroup.get(group.key) ?? []) }));
   if (input.groups.retainEmpty) return sections;
-  return narrowHappierCollectionGroups(
+  const narrowed = narrowHappierCollectionGroups(
     sections,
     (section) => section.items,
     (section, items) => ({ ...section, items }),
   );
+  // An empty group with something to say keeps its place in the axis order.
+  if (narrowed.length === sections.length || !input.groups.axis.some((group) => group.emptyStatement !== undefined)) return narrowed;
+  return sections.filter((section) => section.items.length > 0 || section.group?.emptyStatement !== undefined);
 }
 
 /**

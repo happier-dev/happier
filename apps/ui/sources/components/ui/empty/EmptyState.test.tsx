@@ -2,7 +2,8 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds, renderScreen } from '@/dev/testkit';
-import { HAPPIER_MENU_ROW_METRICS, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_MENU_ROW_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { CollectionShellColumnScope } from '@/components/ui/lists/collection/CollectionList';
 import { EmptyState } from './EmptyState';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -47,6 +48,26 @@ describe('EmptyState', () => {
         expect(title?.props.children).toBe('No accounts yet');
         const subtitle = screen.findByTestId('empty-subtitle');
         expect(subtitle?.props.children).toBe('Connect an account to get started');
+    });
+
+    it('names a page it stands alone on with a level-one heading, and stays a section heading under a page header', async () => {
+        // C77: /projects with no project drew only "No projects yet", and the page had no heading at all.
+        const state = <EmptyState layout="page" title="No projects yet" subtitle="Add one to start" titleTestID="empty-title" />;
+        const heading = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const title = screen.findHostByTestId('empty-title')!;
+            return [title.props.accessibilityRole, title.props['aria-level']];
+        };
+        const alone = await renderScreen(state);
+        expect(heading(alone)).toEqual(['header', 1]);
+        const underHeader = await renderScreen(<ListPresentationProvider value="page">{state}</ListPresentationProvider>);
+        expect(heading(underHeader)).toEqual(['header', 2]);
+        // C77 (Workflows first visit, 11-17): a page column with no header of its own is named by its state.
+        const headerless = await renderScreen(<ListPresentationProvider value="page">
+            <EmptyState layout="page" namesPage title="Save prompts that work" titleTestID="empty-title" />
+        </ListPresentationProvider>);
+        expect(heading(headerless)).toEqual(['header', 1]);
+        const centered = await renderScreen(<EmptyState title="Nothing here" titleTestID="empty-title" />);
+        expect(heading(centered)).toEqual([undefined, undefined]);
     });
 
     it('renders the action when provided', async () => {
@@ -134,6 +155,23 @@ describe('EmptyState', () => {
         expect(collectRenderedTestIds(withoutPrimary.tree.toJSON())).not.toContain('lonely-secondary');
     });
 
+    it('offers a question-led second door beneath the action row, after the primary (journey-deploy empty)', async () => {
+        const describe = vi.fn();
+        const screen = await renderScreen(
+            <EmptyState
+                layout="page"
+                title="Nothing deployed yet"
+                primaryAction={{ label: 'Deploy an app', onPress: vi.fn(), testID: 'empty-deploy' }}
+                prompt={{ question: 'Not sure where to start?', action: { label: 'Describe your app', onPress: describe, testID: 'empty-describe' } }}
+            />,
+        );
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.filter((id) => id === 'empty-deploy' || id === 'empty-describe')).toEqual(['empty-deploy', 'empty-describe']);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Not sure where to start?');
+        await screen.pressByTestIdAsync('empty-describe');
+        expect(describe).toHaveBeenCalledTimes(1);
+    });
+
     it('says a list line\'s ways forward as quiet inline links, in order', async () => {
         const showAll = vi.fn();
         const archived = vi.fn();
@@ -176,6 +214,15 @@ describe('EmptyState', () => {
         // Among menu rows the line keeps the menu's density.
         const menu = await renderScreen(<EmptyState layout="line" testID="menu-line" lineDensity="menu" title="No matches" />);
         expect(hostStyle(menu, 'menu-line').minHeight).toBe(HAPPIER_MENU_ROW_METRICS.minHeightPx);
+
+        // LABPARITY-ACCEPT-F-1118 fix 7: in the shell's column (an empty Sessions column, whose list is not a
+        // CollectionList) the line starts on the column rows' edge under the title, not a loose page's text inset.
+        const loose = await renderScreen(<EmptyState layout="line" testID="loose-line" title="Sessions you start appear here." />);
+        expect(hostStyle(loose, 'loose-line').paddingHorizontal).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+        const column = await renderScreen(<CollectionShellColumnScope>
+            <EmptyState layout="line" testID="column-line" title="Sessions you start appear here." />
+        </CollectionShellColumnScope>);
+        expect(hostStyle(column, 'column-line').paddingHorizontal).toBe(HAPPIER_COLLECTION_LIST_METRICS.contentInset);
     });
 
     it('keeps a list line\'s explanation whole instead of cutting it to one line', async () => {

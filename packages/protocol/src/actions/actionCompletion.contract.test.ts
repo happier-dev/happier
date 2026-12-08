@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
+import { getActionSpec } from './actionSpecs.js';
 import {
   freezeActionCompletionContractV1, prepareActionCompletionV1, resumeActionCompletionV1,
   projectCommandActionCompletionV1,
@@ -18,6 +19,35 @@ const declaration: ActionCompletionDeclaration = {
 };
 
 describe('generic Action completion seam', () => {
+  it.each(['machines.setup.apply', 'machines.setup.remove', 'machines.setup.updates.apply', 'machines.setup.updates.rollout'] as const)
+    ('joins %s through its retained Machine target on recovery', async actionId => {
+      const target = { homeId: 'home', machineId: 'worker', scope: 'security', plan: { v: 1,
+        basis: { kind: 'updates', machineId: 'worker', scope: 'security' }, steps: [], nativeFacts: [], planDigest: 'a'.repeat(64) } };
+      const input = actionId === 'machines.setup.apply'
+        ? { homeId: 'home', machineId: 'worker', targets: [{ homeId: 'home', machineId: 'worker', sources: [{ kind: 'direct', setup: {} }], desiredRevision: 0, recipePlans: [] }] }
+        : actionId === 'machines.setup.remove'
+          ? { homeId: 'home', machineId: 'worker', sources: [{ kind: 'direct', setup: {} }], desiredRevision: 0, removeItemKeys: ['software:docker'], removalPlans: [] }
+          : actionId === 'machines.setup.updates.apply' ? target
+            : { homeId: 'home', machineId: 'controller', batches: [[target]], failurePolicy: 'fail_stop' };
+      const completion = getActionSpec(actionId).completion;
+      if (!completion) throw new Error('Missing finite Machine setup completion');
+      const phase = prepareActionCompletionV1(completion, { ok: true, result: { status: 'accepted', operationId: 'finite', machineId: input.machineId } },
+        { serverId: 'home', input });
+      if (phase.kind !== 'awaiting') throw new Error('Machine setup acceptance must remain pending');
+      let observations = 0;
+      const operation = { version: 1, operationId: 'finite', revision: 2, actionId, state: 'failed',
+        scope: { accountId: 'requester', machineId: input.machineId }, title: 'Update', cancellation: 'unsupported',
+        createdAt: 1, startedAt: 1, settledAt: 2, error: { errorCode: 'native_failed', error: 'native_failed' } };
+      const resume = (retainedInput?: unknown) => resumeActionCompletionV1({ actionId,
+        completion: freezeActionCompletionContractV1(completion), state: phase.state, context: { input: retainedInput },
+        resolveDeclaration: () => completion, observeOperation: async () => { observations++; return operation; } });
+      expect(await resume()).toMatchObject({ kind: 'outcome_uncertain' });
+      expect(await resume({ ...input, machineId: 'another-machine' })).toMatchObject({ kind: 'outcome_uncertain' });
+      expect(observations).toBe(0);
+      expect(await resume(input)).toMatchObject({ kind: 'failed', errorCode: 'native_failed', value: { operation: {
+        operationId: 'finite', state: 'failed', scope: { accountId: 'requester', machineId: input.machineId },
+      } } });
+    });
   it('projects a live no-effect setup review through the existing FIN consent hold without terminal failure', async () => {
     const operation = { version: 1, operationId: 'finite', revision: 1, actionId: 'projects.script.run', state: 'accepted',
       scope: { accountId: 'account', machineId: 'machine' }, title: 'Script', cancellation: 'supported', createdAt: 1,
@@ -112,8 +142,9 @@ describe('generic Action completion seam', () => {
     if (prepared.kind !== 'awaiting') throw new Error('Missing finite acceptance correspondence');
     let release!: () => void;
     const exit = new Promise<void>(resolve => { release = resolve; });
+    const failureCause = { phase: 'projects.script.run', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } as const;
     const failedOperation = { ...operation, revision: 2, state: 'failed', startedAt: 2, settledAt: 3,
-      error: { errorCode: 'process_exit_nonzero', error: 'Process failed' } };
+      error: { errorCode: 'process_exit_nonzero', error: 'Process failed', failureCause } };
     const completing = resumeActionCompletionV1({ actionId: 'projects.script.run', completion: freezeActionCompletionContractV1(finite),
       state: prepared.state, resolveDeclaration: () => finite,
       observeRun: async () => { throw new Error('Finite command must not create an Execution Run'); },
@@ -124,7 +155,7 @@ describe('generic Action completion seam', () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     release();
-    expect(await completing).toMatchObject({ kind: 'failed', errorCode: 'process_exit_nonzero', value: { operation: failedOperation } });
+    expect(await completing).toMatchObject({ kind: 'failed', errorCode: 'process_exit_nonzero', failureCause, value: { operation: failedOperation } });
     expect(await resumeActionCompletionV1({ actionId: 'projects.script.run', completion: freezeActionCompletionContractV1(finite),
       state: prepared.state, resolveDeclaration: () => finite,
       observeRun: async () => { throw new Error('No Execution Run'); },
@@ -172,7 +203,7 @@ describe('generic Action completion seam', () => {
     expect(prepareActionCompletionV1(undefined, { ok: true, result: 'immediate' }))
       .toEqual({ kind: 'completed', value: 'immediate' });
     expect(prepareActionCompletionV1(declaration, { ok: false, errorCode: 'denied', error: 'denied' }))
-      .toEqual({ kind: 'failed', errorCode: 'denied' });
+      .toEqual({ kind: 'failed', errorCode: 'denied', error: 'denied' });
   });
 
   it('does not manufacture a terminal value when the observation transport cannot establish an outcome', async () => {
@@ -185,7 +216,6 @@ describe('generic Action completion seam', () => {
   });
 
   it('keeps a partially acknowledged review launch uncertain after valid known-run completion', async () => {
-    const { getActionSpec } = await import('./actionSpecs.js');
     const review = getActionSpec('review.start').completion;
     if (!review) throw new Error('Review completion declaration missing');
     const prepared = prepareActionCompletionV1(review, { ok: true, result: {

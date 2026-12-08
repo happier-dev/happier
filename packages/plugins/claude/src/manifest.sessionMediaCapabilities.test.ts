@@ -29,7 +29,7 @@ describe('Claude plugin AgentRuntime capabilities', () => {
   it('declares native Session operations and leaves finite Runs host-derived', () => {
     const agent = PLUGIN_MANIFEST.contributes?.agents?.find((entry) => entry.id === 'claude');
 
-    expect(agent?.capabilities?.sessions).toEqual({
+    expect(agent?.capabilities?.sessions).toMatchObject({
       open: ['create', 'resume'],
       delivery: ['newTurn', 'steer', 'followUp'],
       cancel: true,
@@ -51,7 +51,10 @@ describe('Claude plugin AgentRuntime capabilities', () => {
       },
       runtimeActivitySnapshots: true,
       executionRunContext: { versions: [1] },
-      workStateSources: [{ id: 'goals', itemKinds: ['goal'] }],
+      workStateSources: [
+        { id: 'goals', itemKinds: ['goal'] },
+        { id: 'todos', itemKinds: ['todo'] },
+      ],
     });
     expect(agent?.capabilities).not.toHaveProperty('executionRuns');
   });

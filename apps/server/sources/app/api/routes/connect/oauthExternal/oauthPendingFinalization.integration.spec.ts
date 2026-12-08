@@ -2,6 +2,9 @@ import Fastify from "fastify";
 import type { Fastify as ServerApp } from "../../../types";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// The GitHub endpoints and avatar host are faked through the global fetch stub below.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
@@ -39,7 +42,6 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.identityProviderInstance.deleteMany();
         await db.team.deleteMany();
         await db.repeatKey.deleteMany();
-        await db.releasedUsername.deleteMany();
         await db.account.deleteMany();
     });
     afterAll(async () => { await harness?.close(); });
@@ -243,18 +245,6 @@ describe("OAuth pending finalization mutation boundary", () => {
         },
     );
 
-    it.each(['connect', 'keyed', 'keyless'] as const)(
-        'refuses a held username during %s finalization before consuming the continuation', async mode => {
-            const { account, pending, submit } = await fixture(mode, { username: 'held-name', freshKeyless: true });
-            await db.releasedUsername.create({ data: { username: 'held-name', expiresAt: new Date(Date.now() + 86_400_000) } });
-            const response = await submit();
-            expect(response.statusCode).toBe(409);
-            expect(response.json()).toEqual({ error: 'username-taken' });
-            expect(await db.repeatKey.findUnique({ where: { key: pending } })).not.toBeNull();
-            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).username).toBeNull();
-        },
-    );
-
     it.each(["connect", "keyed"] as const)(
         "finalizes a %s continuation that retains no access token",
         async (mode) => {
@@ -325,14 +315,20 @@ describe("OAuth pending finalization mutation boundary", () => {
             accountId: administrator.id,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ cursor: administrator.seq + 1, hint: null });
+        } } })).toMatchObject({
+            cursor: administrator.seq + 1,
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+        });
         // The replacement also receives its canonical username publication;
         // its Home change need not be the first item in that Account's feed.
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: replacement.id,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ cursor: expect.any(Number), hint: null });
+        } } })).toMatchObject({
+            cursor: expect.any(Number),
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+        });
     });
 
     it("refuses a provider reset of a suspended Account after complete proof", async () => {
@@ -377,6 +373,42 @@ describe("OAuth pending finalization mutation boundary", () => {
         expect(response.json()).toEqual({ error: "provider-already-linked", provider: "github" });
         await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.not.toBeNull();
         await expect(db.account.count()).resolves.toBe(0);
+    });
+
+    it("rolls back a provider reset when retirement refuses to remove the last active Home owner", async () => {
+        const { account: replaced, pending, submit } = await fixture("keyed", { providerReset: true });
+        const owner = await db.account.update({
+            where: { id: replaced.id },
+            data: { homeRole: "owner", username: "octocat" },
+        });
+        const team = await db.team.create({ data: { name: "Owner's Team" } });
+        const membership = await db.teamMembership.create({
+            data: { accountId: owner.id, teamId: team.id, role: "owner" },
+        });
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+
+        // Construct the otherwise unreachable refusal with the real storage
+        // engine: the replacement exists, but it cannot be the surviving owner.
+        await db.$executeRaw`CREATE TRIGGER demote_oauth_replacement_owner
+            AFTER INSERT ON Account WHEN NEW.homeRole = 'owner'
+            BEGIN UPDATE Account SET homeRole = 'member' WHERE id = NEW.id; END`;
+        let response: Awaited<ReturnType<typeof submit>>;
+        try {
+            response = await submit();
+        } finally {
+            await db.$executeRaw`DROP TRIGGER demote_oauth_replacement_owner`;
+        }
+
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "home_owner_transfer_required" });
+        await expect(db.account.findMany()).resolves.toEqual([owner]);
+        await expect(db.teamMembership.findUnique({ where: { id: membership.id } })).resolves.toEqual(membership);
+        await expect(db.accountIdentity.findFirst({ where: { provider: "github", providerUserId: "987" } }))
+            .resolves.toMatchObject({ accountId: owner.id });
+        await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.not.toBeNull();
+
+        const retry = await submit();
+        expect(retry.statusCode, retry.body).toBe(200);
     });
 
     it("rolls back provider replacement when the replacement credential cannot be minted", async () => {

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -14,20 +13,19 @@ import type {
   DaemonVoiceInferenceTtsStreamNextResponse,
   DaemonVoiceInferenceTtsStreamStartRequest,
   DaemonVoiceInferenceTtsStreamStartResponse,
-  DaemonVoiceInferenceTtsStreamStatusRequest,
-  DaemonVoiceInferenceTtsStreamStatusResponse,
 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
 import { toVoiceInferenceError } from '@/api/machine/voiceInferenceRpcResponses';
 import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
+import { createVoiceLatencyTrace } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
 import { segmentTextForDaemonTts, type VoiceInferenceTtsTextSegment } from './voiceInferenceTtsSegmenter';
 
 type WorkerSynthesizeTtsResult = Readonly<{
   requestId: string;
   output: DaemonVoiceInferenceAudioOutput;
-  filePath: string;
+  bytes: Uint8Array;
   sizeBytes: number;
   name: string;
 }>;
@@ -41,6 +39,7 @@ export type VoiceInferenceTtsSegmentWorker = Readonly<{
     speed: number | null;
     output: DaemonVoiceInferenceAudioOutput;
     signal?: AbortSignal | null;
+    trace?: ReturnType<typeof createVoiceLatencyTrace>;
   }>) => Promise<WorkerSynthesizeTtsResult>;
   cancelTts: (requestId: string) => Promise<void>;
 }>;
@@ -56,7 +55,6 @@ export type VoiceInferenceTtsSegmentManager = Readonly<{
   next: (input: DaemonVoiceInferenceTtsStreamNextRequest) => Promise<DaemonVoiceInferenceTtsStreamNextResponse>;
   ack: (input: DaemonVoiceInferenceTtsStreamAckRequest) => Promise<DaemonVoiceInferenceTtsStreamAckResponse>;
   cancel: (input: DaemonVoiceInferenceTtsStreamCancelRequest) => Promise<DaemonVoiceInferenceTtsStreamCancelResponse>;
-  status: (input: DaemonVoiceInferenceTtsStreamStatusRequest) => Promise<DaemonVoiceInferenceTtsStreamStatusResponse>;
   dispose: () => Promise<void>;
 }>;
 
@@ -182,7 +180,11 @@ export function createVoiceInferenceTtsSegmentManager(
     }
     session.abandonTimer = setTimeout(() => {
       session.abandonTimer = null;
-      void closeSession(session, { cancelWorker: true, outcome: 'discarded' });
+      // A pending next() is active demand, even when native synthesis is slow.
+      // Delivery starts the existing ACK deadline; cancellation still closes now.
+      if (session.waiters.length === 0) {
+        void closeSession(session, { cancelWorker: true, outcome: 'discarded' });
+      }
     }, ackTimeoutMs);
     (session.abandonTimer as { unref?: () => void }).unref?.();
   }
@@ -233,6 +235,7 @@ export function createVoiceInferenceTtsSegmentManager(
       segmentIndex: segment.textSegment.index,
       errorCode: normalizedError.errorCode,
       error: normalizedError.error,
+      failureCause: normalizedError.failureCause,
       retryable: normalizedError.errorCode !== 'cancelled',
     };
     notify(session);
@@ -252,7 +255,11 @@ export function createVoiceInferenceTtsSegmentManager(
       segment.status = 'synthesizing';
       const controller = new AbortController();
       segment.controller = controller;
+      const trace = segment.textSegment.index === 0
+        ? createVoiceLatencyTrace({ streamId: session.streamId, requestId: session.requestId })
+        : undefined;
       const synthesizePromise = options.voiceInferenceWorker.synthesizeTts({
+        ...(trace ? { trace } : {}),
         requestId: segment.requestId,
         text: segment.textSegment.text,
         packId: session.packId,
@@ -260,9 +267,8 @@ export function createVoiceInferenceTtsSegmentManager(
         speed: session.speed,
         output: session.output,
         signal: controller.signal,
-      }).then(async (result) => {
-        const bytes = await readFile(result.filePath).catch(() => Buffer.alloc(0));
-        await rm(result.filePath, { force: true }).catch(() => undefined);
+      }).then((result) => {
+        const bytes = result.bytes;
         const activeSession = getSession(session.streamId, session.generation);
         if (!activeSession || activeSession.state !== 'open' || controller.signal.aborted) {
           return;
@@ -294,7 +300,7 @@ export function createVoiceInferenceTtsSegmentManager(
           textHash: segment.textSegment.textHash,
           output: result.output,
           audio: {
-            contentBase64: Buffer.from(bytes).toString('base64'),
+            contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
             sizeBytes: bytes.byteLength,
           },
           isLastSegment: segment.textSegment.isLastSegment,
@@ -476,27 +482,6 @@ export function createVoiceInferenceTtsSegmentManager(
         ok: true,
         streamId: input.streamId,
         generation: input.generation,
-      };
-    },
-    status: async (input) => {
-      const session = getSession(input.streamId, input.generation);
-      if (!session) {
-        return streamError('stream_not_found', 'daemon_voice_inference_tts_stream_not_found');
-      }
-      const ackedSegmentCount = session.segments.filter((segment) => segment.status === 'acked').length;
-      const deliveredSegmentCount = session.segments.filter((segment) => segment.delivered).length;
-      const outstandingSegmentCount = session.segments.filter((segment) =>
-        segment.status === 'synthesizing' || segment.status === 'ready',
-      ).length;
-      return {
-        ok: true,
-        streamId: session.streamId,
-        generation: session.generation,
-        state: session.state,
-        segmentCount: session.segments.length,
-        deliveredSegmentCount,
-        ackedSegmentCount,
-        outstandingSegmentCount,
       };
     },
     dispose: async () => {

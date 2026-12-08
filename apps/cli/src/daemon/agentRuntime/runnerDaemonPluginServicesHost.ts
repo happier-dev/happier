@@ -1,8 +1,17 @@
+import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { readAgentIsolationLaunchMaterialFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
+import { closeSync, openSync, writeSync } from 'node:fs';
+import { createHostScmCommandRunner } from '@/scm/runtime';
+import { repositoryCheckpointPhaseUnavailable, runRepositoryCheckpointPhaseHere } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { isDeepStrictEqual } from 'node:util';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from '../connectedServices/purposeBindings/bindingDiagnostics';
 import { readAccountConnectionProviderBrokerFailureDiagnostic } from '@/providers/broker/accountConnectionClient';
 import { logger } from '@/ui/logger';
+import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
+import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 
 import {
     isPluginError,
@@ -15,6 +24,8 @@ import type {
     PluginCancellationOptions,
     PluginServices } from '@happier-dev/plugin-sdk';
 import type {
+    HttpPreparedReadInput,
+    PreparedHttpRead,
     PluginFetchCredentialBinding } from '@happier-dev/plugin-sdk/http';
 import type {
     PluginInvocableActionId } from '@happier-dev/plugin-sdk/actions';
@@ -35,6 +46,7 @@ import type {
     ProviderProfileMigrationConfirmRequest,
     ProviderProfileMigrationConflictConfirmRequest,
     ProviderProfileMigrationPreviewRequest,
+    ProviderUsageRefreshRequest,
 } from '@happier-dev/plugin-sdk/providers';
 import type {
     RunnerDaemonManagedProviderBootstrapV1,
@@ -53,13 +65,20 @@ import {
 import {
     authorizePluginExecLaunchForHost,
     authorizeResolvedProjectExecLaunchForHost,
+    issueAgentNativeLaunchQualifierForHost,
+    resolveNativeExecutableForHost,
+    resolvePluginExecSystemToolForHost,
+    type HostResolvedSystemToolExecutable,
     type HostAgentNativeLaunchPreparation,
     type HostAuthorizedPluginExecLaunch,
 } from '@/plugins/runtime/invocation/services/exec';
+import { assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch,
+    type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type {
     AgentInvocationTurnAdmissionWitness,
 } from '@/plugins/runtime/invocation/services/types';
 import type {
+    AgentExecutionRunRunnerBindingV1,
     AgentSessionRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type {
@@ -94,21 +113,30 @@ export function projectRunnerDaemonPluginServicesFailure(
         isPluginError(error) && isRecord(error.details) ? error.details.cause : undefined,
     );
     const admissionReasonCode = readAccountConnectionProviderBrokerFailureDiagnostic(error)?.admissionReasonCode;
-    const causeCode = RunnerDaemonPluginServicesPreparationCauseV1Schema.shape.code.safeParse(admissionReasonCode ?? candidateCode);
-    const exceptionName = !preparationStage
-        ? error instanceof TypeError ? 'TypeError'
-            : error instanceof RangeError ? 'RangeError'
-                : error instanceof SyntaxError ? 'SyntaxError'
-                    : undefined
-        : undefined;
+    // Provider materialization already projects its original exception at the
+    // adapter boundary. Consume that sanitized owner result through wrappers.
+    const materialFailure = readAgentIsolationLaunchMaterialFailureCode(error);
+    const actionCause = materialFailure
+        ? { ...projectActionFailureCauseV1(error, 'agent_isolation.native_execution_preparation'), errorCode: materialFailure }
+        : projectActionFailureCauseV1(error);
+    const causeCode = RunnerDaemonPluginServicesPreparationCauseV1Schema.shape.code.safeParse(
+        materialFailure ?? admissionReasonCode ?? actionCause.errorCode ?? candidateCode
+        ?? (actionCause.errorClass === 'TypeError' || actionCause.errorClass === 'RangeError'
+            || actionCause.errorClass === 'SyntaxError' ? actionCause.errorClass : undefined),
+    );
     const cause: RunnerDaemonPluginServicesPreparationCauseV1 = retainedCause.success
         ? retainedCause.data
-        : { code: causeCode.success ? causeCode.data : exceptionName ?? code,
+        : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
+    const retryable = isPluginError(error)
+        ? error.retryable
+        : ProviderErrorV1Schema.safeParse(error).data?.retryable;
     return {
         code,
         message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
+        failureCause: actionCause,
+        ...(retryable === undefined ? {} : { retryable }),
     };
 }
 
@@ -120,7 +148,10 @@ export function createRunnerDaemonPluginServicesPreparationError(
     return new PluginError({
         code: failure.code,
         message: failure.message,
-        details: { cause: { code: failure.cause?.code ?? failure.code, stage } },
+        retryable: failure.retryable ?? true,
+        details: { cause: { code: failure.cause?.code ?? failure.code, stage },
+            ...readManagedProviderAuthorityRefusalSite(error) },
+        failureCause: failure.failureCause,
     });
 }
 
@@ -128,7 +159,9 @@ export function createRunnerDaemonPluginServicesPreparationError(
 export function projectRunnerDaemonPluginServicesFailureDiagnostic(error: unknown) {
     return {
         cause: projectRunnerDaemonPluginServicesFailure(error).cause,
+        ...readManagedProviderAuthorityRefusalSite(error),
         ...readAccountConnectionProviderBrokerFailureDiagnostic(error),
+        ...readNativeStartupFailureDetail(error),
     };
 }
 
@@ -136,11 +169,15 @@ type Invocation = {
     readonly key: string;
     readonly sessionId: string;
     readonly runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-    readonly retainedAgent: AgentSessionRunnerBindingV1;
+    readonly retainedAgent: AgentExecutionRunRunnerBindingV1;
     readonly executionRunSnapshotId?: string;
     readonly runnerRetainedAgent?: AgentSessionRunnerBindingV1;
     readonly services: PluginServices;
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
+        launchEnvironment?: Readonly<Record<string, string>>) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
+    readonly readMemberTranscriptFilesystem?: () => Promise<import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystemWithNativeHome | undefined>;
+    readonly agentIsolation?: HostAgentIsolationLaunchContext;
     readonly managedProvider: ManagedProviderInvocation | null;
     managedProviderStart: Promise<void> | null;
     managedProviderMaterialization: Readonly<{
@@ -151,11 +188,12 @@ type Invocation = {
     readonly disposeOwner: () => void | Promise<void>;
     readonly controller: AbortController;
     readonly mcpClients: Map<string, PluginMcpClient>;
+    readonly preparedHttpReads: Map<string, PreparedHttpRead>;
+    readonly memberTranscriptChannels: Map<string, import('@/rpc/handlers/fileSystem/filesystemEffectChannel').FilesystemEffectChannel>;
     readonly subscriptions: Map<string, Subscription>;
     readonly storageTransactions:
         Map<string, StorageTransactionState>;
-    readonly systemToolResolutions:
-        Map<string, ManagedExecutableRef>;
+    readonly systemToolResolutions: Map<string, HostResolvedSystemToolExecutable>;
     readonly execAuthorizations:
         Map<string, HostAuthorizedPluginExecLaunch>;
     readonly authorizeOperation: (
@@ -184,6 +222,7 @@ type ManagedProviderInvocation = Readonly<{
         serverId: string,
     ): RunnerManagedProviderServerLaunchAuthority | null;
     start(): void | Promise<void>;
+    reportSharedGatewayOutage?(report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport): boolean;
     readSharedGatewayAccess?(signal?: AbortSignal): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
     materializeAgentBinding(input: Readonly<{
         endpointUrl: string;
@@ -372,7 +411,7 @@ function hasExactInvocationAuthority(
     invocation: Invocation,
     sessionId: string,
     runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
-    retainedAgent: AgentSessionRunnerBindingV1,
+    retainedAgent: AgentExecutionRunRunnerBindingV1,
 ): boolean {
     return invocation.sessionId === sessionId
         && isDeepStrictEqual(invocation.runner, runner)
@@ -400,11 +439,18 @@ function result(
     };
 }
 
+type ManagedAgentServiceSupervisionAuthority = Readonly<{
+        sessionId: string; runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
+        retainedAgent: AgentExecutionRunRunnerBindingV1; invocationId: string;
+        executionRunSnapshotId?: string; runnerRetainedAgent?: AgentSessionRunnerBindingV1; signal?: AbortSignal;
+}>;
+
 export type RunnerDaemonPluginServicesHost = Readonly<{
+    authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority): Promise<void>;
     readManagedProviderSupervisionAuthority(input: Readonly<{
         sessionId: string;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-        retainedAgent: AgentSessionRunnerBindingV1;
+        retainedAgent: AgentExecutionRunRunnerBindingV1;
         contributionId: string;
         operationClaimId: string;
         serverId?: string;
@@ -418,7 +464,7 @@ export type RunnerDaemonPluginServicesHost = Readonly<{
         executionRunSnapshotId?: string;
         runnerRetainedAgent?: AgentSessionRunnerBindingV1;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-        retainedAgent: AgentSessionRunnerBindingV1;
+        retainedAgent: AgentExecutionRunRunnerBindingV1;
         operation: RunnerDaemonPluginServiceOperationV1;
         signal?: AbortSignal;
     }>): Promise<RunnerDaemonPluginServiceResultV1>;
@@ -455,7 +501,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         executionRunSnapshotId?: string;
         runnerRetainedAgent?: AgentSessionRunnerBindingV1;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-        retainedAgent: AgentSessionRunnerBindingV1;
+        retainedAgent: AgentExecutionRunRunnerBindingV1;
         invocationId: string;
         executionRunCwd?: string;
         witness: AgentInvocationTurnAdmissionWitness | undefined;
@@ -465,6 +511,9 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     }>): Promise<Readonly<{
         services: PluginServices;
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+        prepareNativeOperation?: Invocation['prepareNativeOperation'];
+        readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
+        agentIsolation?: HostAgentIsolationLaunchContext;
         managedProvider?: ManagedProviderInvocation | null;
         resourceDescriptors: Readonly<Record<
             string,
@@ -506,8 +555,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     const requireInvocation = (
         sessionId: string,
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
-        retainedAgent: AgentSessionRunnerBindingV1,
-        operation: RunnerDaemonPluginServiceOperationV1,
+        retainedAgent: AgentExecutionRunRunnerBindingV1,
+        operation: Readonly<{ kind: RunnerDaemonPluginServiceOperationV1['kind']; invocationId: string }>,
         runAuthority: Readonly<{
             executionRunSnapshotId?: string;
             runnerRetainedAgent?: AgentSessionRunnerBindingV1;
@@ -594,6 +643,17 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         subscription: Subscription,
         event: SubscriptionEvent,
     ): Promise<void> => {
+        const pendingEvent = subscription.queue[0]?.event;
+        if (
+            subscription.queueMode === 'latest'
+            && event.kind === 'plugin_connected_accounts.watch.event_v1'
+            && !event.event.authorityChanged
+            && pendingEvent?.kind === 'plugin_connected_accounts.watch.event_v1'
+            && pendingEvent.event.authorityChanged
+        ) {
+            // Coalescing must retain an authority change until the runner observes it.
+            event = { ...event, event: { ...event.event, authorityChanged: true } };
+        }
         const settlement: SubscriptionDeliverySettlement | null =
             subscription.awaitDeliverySettlement
                 ? (() => {
@@ -665,7 +725,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         subscriptionId: string,
         register: (
             publish: (event: SubscriptionEvent) => Promise<void>,
-        ) => Readonly<{ dispose(): void | Promise<void> }> | null,
+        ) => Readonly<{ dispose(): void | Promise<void> }> | Promise<Readonly<{ dispose(): void | Promise<void> }>> | null,
         queueMode: Subscription['queueMode'],
         authorityScope: Subscription['authorityScope'] = 'agent',
         awaitDeliverySettlement = false,
@@ -693,8 +753,16 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             subscription,
         );
         try {
-            subscription.disposable = register((event) =>
+            const registered = register((event) =>
                 enqueueSubscriptionEvent(subscription, event));
+            if (registered && 'then' in registered) {
+                subscription.acquisition = Promise.resolve(registered).then(disposable => {
+                    subscription.disposable = disposable;
+                }).catch(error => {
+                    if (invocation.subscriptions.get(subscriptionId) === subscription) invocation.subscriptions.delete(subscriptionId);
+                    throw error;
+                });
+            } else subscription.disposable = registered;
         } catch (error) {
             invocation.subscriptions.delete(subscriptionId);
             throw error;
@@ -774,6 +842,16 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         ? [result.reason]
                         : []),
             );
+            const httpCleanupResults = await Promise.allSettled(
+                [...invocation.preparedHttpReads.values()].map(read => read.dispose()),
+            );
+            invocation.preparedHttpReads.clear();
+            cleanupFailures.push(...httpCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
+            const transcriptCleanupResults = await Promise.allSettled(
+                [...invocation.memberTranscriptChannels.values()].map(channel => channel.dispose()),
+            );
+            invocation.memberTranscriptChannels.clear();
+            cleanupFailures.push(...transcriptCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
             for (
                 const authorization
                 of invocation.execAuthorizations.values()
@@ -829,13 +907,29 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         return await invocation.disposal;
     };
 
+    const admitInvocationNativeLaunch = async (invocation: Invocation, kind: HostAgentIsolationLaunchKind,
+        signal: AbortSignal | undefined, recheck: () => void) => {
+        const assertCurrent = async () => {
+            recheck();
+            if (disposed || invocation.disposed || invocation.controller.signal.aborted || signal?.aborted
+                || !await invocation.authorizeOperation(undefined)) {
+                return fail('plugin_services_invocation_unavailable', 'Runner PluginServices invocation is unavailable');
+            }
+        };
+        await assertCurrent();
+        const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: invocation.agentIsolation, signal });
+        await assertCurrent();
+        assertHostRequesterExecutionAdmissionForHost({ identity: identity ?? { kind: 'unknown', reason: 'requester_authority_unavailable' },
+            snapshot: invocation.agentIsolation?.read(), agentLaunchKind: kind });
+    };
+
     const dispatchOperation = async (
         dispatchInput: Readonly<{
             sessionId: string;
             executionRunSnapshotId?: string;
             runnerRetainedAgent?: AgentSessionRunnerBindingV1;
             runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-            retainedAgent: AgentSessionRunnerBindingV1;
+            retainedAgent: AgentExecutionRunRunnerBindingV1;
             operation: RunnerDaemonPluginServiceOperationV1;
             signal?: AbortSignal;
         }>,
@@ -922,13 +1016,21 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 completePendingCreation();
                 throw error;
             }
-            if (disposed) {
+            const disposeRejectedCreation = async (): Promise<void> => {
+                controller.abort();
                 try {
-                    controller.abort();
                     await created.dispose();
+                } catch {
+                    try {
+                        logger.warnLocalFile(JSON.stringify({ kind: 'runner_plugin_services_cleanup_failed',
+                            stage: 'prepare', resource: 'rejected_invocation' }));
+                    } catch { /* Diagnostics must preserve the preparation result. */ }
                 } finally {
                     completePendingCreation();
                 }
+            };
+            if (disposed) {
+                await disposeRejectedCreation();
                 return fail(
                     'plugin_services_host_disposed',
                     'Runner PluginServices host is disposed',
@@ -944,26 +1046,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     ...created.managedProvider,
                     bootstrap: RunnerDaemonManagedProviderBootstrapV1Schema.parse(created.managedProvider.bootstrap),
                 } : null;
-            } catch (error) {
-                controller.abort();
-                try { await created.dispose(); }
-                finally { completePendingCreation(); }
-                throw error;
-            }
-            if (
-                managedProvider
-                && !await managedProvider.isCurrent()
-            ) {
-                controller.abort();
-                try {
-                    await created.dispose();
-                } finally {
-                    completePendingCreation();
+                if (managedProvider && !await managedProvider.isCurrent()) {
+                    throw createManagedProviderAuthorityError('host_initial_currentness');
                 }
-                return fail(
-                    'plugin_services_managed_provider_authority_unavailable',
-                    'Runner managed Provider PluginServices authority is unavailable',
-                );
+            } catch (error) {
+                await disposeRejectedCreation();
+                throw error;
             }
             // Creation positively validates the new snapshot before retiring the old Run.
             // A rejected preparation must leave the existing invocation available for cleanup.
@@ -971,19 +1059,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 try {
                     await disposeInvocation(existing);
                 } catch (error) {
-                    controller.abort();
-                    try { await created.dispose(); }
-                    finally { completePendingCreation(); }
+                    await disposeRejectedCreation();
                     throw error;
                 }
             }
             if (disposed) {
-                try {
-                    controller.abort();
-                    await created.dispose();
-                } finally {
-                    completePendingCreation();
-                }
+                await disposeRejectedCreation();
                 return fail(
                     'plugin_services_host_disposed',
                     'Runner PluginServices host is disposed',
@@ -1000,12 +1081,17 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 } : {}),
                 services: created.services,
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
+                ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
+                ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
+                ...(created.agentIsolation ? { agentIsolation: created.agentIsolation } : {}),
                 managedProvider,
                 managedProviderStart: null,
                 managedProviderMaterialization: null,
                 disposeOwner: created.dispose,
                 controller,
                 mcpClients: new Map(),
+                preparedHttpReads: new Map(),
+                memberTranscriptChannels: new Map(),
                 subscriptions: new Map(),
                 storageTransactions: new Map(),
                 systemToolResolutions: new Map(),
@@ -1117,6 +1203,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             && operation.kind
                 !== 'plugin_services.subscription.close_v1'
             && operation.kind !== 'plugin_mcp.client.close_v1'
+            && operation.kind !== 'plugin_fetch.prepared_read.dispose_v1'
+            && operation.kind !== 'host_member_transcript.close_v1'
             && operation.kind !== 'plugin_exec.launch.release_v1'
             && operation.kind !== 'plugin_sessions.external.close_list_v1'
             && operation.kind
@@ -1159,10 +1247,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 !managedProvider
                 || !await managedProvider.isCurrent()
             ) {
-                return fail(
-                    'plugin_services_managed_provider_authority_unavailable',
-                    'Runner managed Provider PluginServices authority is unavailable',
-                );
+                throw createManagedProviderAuthorityError('host_invocation_currentness');
             }
             return managedProvider;
         };
@@ -1185,7 +1270,86 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             scope: 'ephemeral' | 'daemonSession' | 'daemon',
         ) => services.storage[scope];
 
+        const createInvocationScmCommandRunner = (
+            agentIsolation: NonNullable<typeof invocation.agentIsolation>,
+            witness: AgentInvocationTurnAdmissionWitness | undefined,
+            cancellation: AbortSignal,
+        ) => createHostScmCommandRunner({ agentIsolation,
+            isCurrent: () => !invocation.disposed && !cancellation.aborted,
+            async assertLaunchCurrent(launchSignal) {
+                if (invocation.disposed || launchSignal.aborted
+                    || !await invocation.authorizeOperation(witness, { requireActiveTurn: false })
+                    || invocation.disposed || launchSignal.aborted) {
+                    return fail('scm_exec_unavailable', 'Host SCM invocation authority is unavailable');
+                }
+            },
+        });
+
         switch (operation.kind) {
+            case 'host_member_transcript.describe_v1': {
+                const member = await invocation.readMemberTranscriptFilesystem?.();
+                return result(operation, member ? { home: member.home, nativeHome: member.nativeHome } : null);
+            }
+            case 'host_member_transcript.open_v1': {
+                const member = await invocation.readMemberTranscriptFilesystem?.();
+                if (!member) return fail('agent_isolation_unavailable', 'Run member journal is unavailable');
+                const channel = await member.open({ workingDirectory: member.nativeHome,
+                    accessPolicy: { kind: 'restrictedRoots', roots: [member.nativeHome] },
+                    memberTranscript: { home: member.nativeHome, path: operation.path } }, invocation.controller.signal);
+                if (invocation.disposed) {
+                    await channel.dispose();
+                    return fail('plugin_services_invocation_unavailable', 'Runner PluginServices invocation is unavailable');
+                }
+                const channelId = randomUUID();
+                invocation.memberTranscriptChannels.set(channelId, channel);
+                return result(operation, { channelId });
+            }
+            case 'host_member_transcript.request_v1': {
+                const channel = invocation.memberTranscriptChannels.get(operation.channelId);
+                if (!channel) return fail('plugin_services_invocation_unavailable', 'Run member journal channel is unavailable');
+                return result(operation, await channel.request(decodeRunnerDaemonPluginServiceWireValueV1(operation.request)));
+            }
+            case 'host_member_transcript.close_v1': {
+                const channel = invocation.memberTranscriptChannels.get(operation.channelId);
+                invocation.memberTranscriptChannels.delete(operation.channelId);
+                await channel?.dispose();
+                return result(operation, null);
+            }
+            case 'host_scm.checkpoint_v1': {
+                if (!invocation.agentIsolation) return result(operation, repositoryCheckpointPhaseUnavailable());
+                const cancellation = AbortSignal.any([invocation.controller.signal, ...(signal ? [signal] : [])]);
+                // The whole phase runs here: each Git launch keeps its own authorization, without a round trip.
+                const phase = await runRepositoryCheckpointPhaseHere(operation.checkpoint, {
+                    scmCommandRunner: createInvocationScmCommandRunner(invocation.agentIsolation, operation.witness, cancellation),
+                    signal: cancellation,
+                });
+                // The wire carries no `undefined`; the result is plain JSON data.
+                return result(operation, JSON.parse(JSON.stringify(phase)));
+            }
+            case 'host_scm.run_v1': {
+                if (!invocation.agentIsolation) return result(operation, {
+                    success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1,
+                });
+                const command = operation.command;
+                const cancellation = AbortSignal.any([invocation.controller.signal, ...(signal ? [signal] : [])]);
+                const run = createInvocationScmCommandRunner(invocation.agentIsolation, operation.witness, cancellation);
+                let descriptor: number | undefined;
+                try {
+                    if (command.output?.kind === 'batch') descriptor = openSync(command.output.path, 'wx', 0o600);
+                    return result(operation, await run({
+                        bin: command.bin, cwd: command.cwd, args: command.args,
+                        stdin: command.stdin, timeoutMs: command.timeoutMs, maxOutputBytes: command.maxOutputBytes,
+                        ...(command.env ? { env: Object.fromEntries(Object.entries(command.env).map(([key, value]) => [key, value ?? undefined])) } : {}),
+                        signal: cancellation,
+                        ...(command.output?.kind === 'file' ? { stdoutFilePath: command.output.path } : {}),
+                        ...(descriptor === undefined ? {} : { stdoutConsumer: chunk => {
+                            let offset = 0;
+                            while (offset < chunk.length) offset += writeSync(descriptor!, chunk.subarray(offset));
+                            return 'continue';
+                        } }),
+                    }));
+                } finally { if (descriptor !== undefined) closeSync(descriptor); }
+            }
             case 'plugin_services.close_v1':
                 await disposeInvocation(invocation);
                 return result(operation, null);
@@ -1229,10 +1393,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     invocation.managedProviderStart ??= Promise.resolve(managedProvider.start());
                     await invocation.managedProviderStart;
                     if (!await managedProvider.isCurrent()) {
-                        return fail(
-                            'plugin_services_managed_provider_authority_unavailable',
-                            'Runner managed Provider authority changed during start',
-                        );
+                        throw createManagedProviderAuthorityError('host_started_currentness');
                     }
                     return result(operation, null);
                 } catch (error) {
@@ -1257,10 +1418,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 }
                 await invocation.managedProviderStart;
                 if (!await managedProvider.isCurrent()) {
-                    return fail(
-                        'plugin_services_managed_provider_authority_unavailable',
-                        'Runner managed Provider authority changed before Agent materialization',
-                    );
+                    throw createManagedProviderAuthorityError('host_before_materialization');
                 }
                 const prior = invocation
                     .managedProviderMaterialization;
@@ -1285,10 +1443,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                             .credentialPlaceholder,
                                 });
                             if (!await managedProvider.isCurrent()) {
-                                return fail(
-                                    'plugin_services_managed_provider_authority_unavailable',
-                                    'Runner managed Provider authority changed during Agent materialization',
-                                );
+                                throw createManagedProviderAuthorityError('host_after_materialization');
                             }
                             return value;
                         })(),
@@ -1296,22 +1451,27 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 return result(
                     operation,
                     await invocation
-                        .managedProviderMaterialization.promise,
+                        .managedProviderMaterialization.promise.catch(error => {
+                            throw createRunnerDaemonPluginServicesPreparationError(error, 'managed_provider');
+                        }),
                 );
             }
             case 'plugin_services.managed_provider.read_shared_gateway_access_v1': {
                 const managedProvider = await requireManagedProvider();
                 assertManagedProviderRetention(operation.retained, managedProvider.bootstrap);
                 if (managedProvider.bootstrap.custody !== 'daemonShared' || !managedProvider.readSharedGatewayAccess) {
-                    return fail('plugin_services_managed_provider_authority_unavailable', 'Shared Provider access is unavailable');
+                    throw createManagedProviderAuthorityError('host_shared_access_custody');
                 }
                 if (!invocation.managedProviderStart) {
                     return fail('plugin_services_managed_provider_start_required', 'Shared Provider must start before access');
                 }
                 await invocation.managedProviderStart;
+                if (operation.outage) {
+                    return result(operation, managedProvider.reportSharedGatewayOutage?.(operation.outage) ?? false);
+                }
                 const access = await managedProvider.readSharedGatewayAccess(operationOptions.signal);
                 if (!await managedProvider.isCurrent()) {
-                    return fail('plugin_services_managed_provider_authority_unavailable', 'Shared Provider authority changed during access');
+                    throw createManagedProviderAuthorityError('host_shared_access_currentness');
                 }
                 return result(operation, access);
             }
@@ -1323,6 +1483,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operationOptions,
                     ),
                 );
+            case 'plugin_storage.get_many_v1':
+                return result(operation, await services.storage.daemon.getMany(operation.keys, operationOptions));
             case 'plugin_storage.set_v1':
                 await storageScope(operation.scope).set(
                     operation.key,
@@ -1591,7 +1753,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                     ),
                                 },
                             });
-                        }),
+                        }, operation.keys === undefined ? undefined : { keys: operation.keys }),
                     'fifo',
                 );
                 return result(operation, null);
@@ -1604,12 +1766,26 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 return result(
                     operation,
                     await services.secrets.get(operation.id, {
+                        ...(operation.sourceKind ? { sourceKind: operation.sourceKind } : {}),
                         ...(operation.reason
                             ? { reason: operation.reason }
                             : {}),
                         ...operationOptions,
                     }),
                 );
+            case 'plugin_secrets.read_saved_secret_v1':
+                return result(operation, await services.secrets.readSavedSecret(operation.ref, {
+                    ...(operation.resourceRevision === undefined ? {} : { resourceRevision: operation.resourceRevision }),
+                    ...operationOptions,
+                }));
+            case 'plugin_secrets.save_shared_v1': {
+                const bytes = Buffer.from(operation.input.bytes, 'base64');
+                try {
+                    return result(operation, await services.secrets.saveShared(operation.id, {
+                        label: operation.input.label, bytes, audience: operation.input.audience,
+                    }, operationOptions));
+                } finally { bytes.fill(0); }
+            }
             case 'plugin_secrets.set_v1':
                 return result(
                     operation,
@@ -1727,6 +1903,39 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     true,
                 );
                 return result(operation, null);
+            case 'plugin_fetch.prepare_read_v1': {
+                const { body, ...request } = operation.request;
+                // The canonical HTTP producer owns intent/method admission;
+                // the private wire deliberately accepts all HTTP methods.
+                const input = { ...request, ...(body === undefined ? {} : { body: new Uint8Array(Buffer.from(body, 'base64')) }) } as HttpPreparedReadInput;
+                const read = await services.http.prepareRead(input, operationOptions);
+                if (invocation.disposed || signal?.aborted) {
+                    await read.dispose();
+                    if (signal?.aborted) throw signal.reason;
+                    return fail('plugin_services_invocation_unavailable', 'Runner PluginServices invocation is unavailable');
+                }
+                const readId = randomUUID();
+                invocation.preparedHttpReads.set(readId, read);
+                return result(operation, { readId });
+            }
+            case 'plugin_fetch.prepared_read.request_v1': {
+                const read = invocation.preparedHttpReads.get(operation.readId);
+                if (!read) return fail('plugin_fetch_prepared_read_unavailable', 'Prepared HTTP read is unavailable');
+                try {
+                    return result(operation, await read.request({ signal: signal ?? invocation.controller.signal }));
+                } finally {
+                    invocation.preparedHttpReads.delete(operation.readId);
+                    await read.dispose();
+                }
+            }
+            case 'plugin_fetch.prepared_read.dispose_v1': {
+                const read = invocation.preparedHttpReads.get(operation.readId);
+                if (read) {
+                    invocation.preparedHttpReads.delete(operation.readId);
+                    await read.dispose();
+                }
+                return result(operation, null);
+            }
             case 'plugin_fetch.request_v1':
                 {
                 const {
@@ -1766,6 +1975,11 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 // parses the Protocol request before dispatch.
                 const request = decodeJsonValue(operation.request);
                 switch (operation.operation) {
+                    case 'usage.refresh':
+                        return result(operation, await services.providers.usage.refresh(
+                            request as ProviderUsageRefreshRequest,
+                            operationOptions,
+                        ));
                     case 'connections.describe':
                         return result(operation, await services.providers.connections.describe(
                             request as ProviderConnectionsDescribeRequest,
@@ -2056,6 +2270,25 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operationOptions,
                     ),
                 );
+            case 'plugin_fs.get_plugin_data_directory_v1':
+                return result(
+                    operation,
+                    await services.fs.getPluginDataDirectory({
+                        ...(operation.relativePath !== undefined
+                            ? { relativePath: operation.relativePath }
+                            : {}),
+                        ...operationOptions,
+                    }),
+                );
+            case 'plugin_fs.prepare_download_v1':
+                return result(
+                    operation,
+                    await services.fs.prepareDownload({
+                        name: operation.name,
+                        bytes: new Uint8Array(Buffer.from(operation.bytes, 'base64')),
+                        destination: operation.destination,
+                    }, operationOptions),
+                );
             case 'plugin_fs.read_file_v1':
                 return result(
                     operation,
@@ -2119,8 +2352,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         ...operationOptions,
                     }),
                 );
-            case 'plugin_resources.watch.open_v1':
-                openSubscription(
+            case 'plugin_resources.watch.open_v1': {
+                const subscription = openSubscription(
                     invocation,
                     operation.subscriptionId,
                     (publish) =>
@@ -2140,7 +2373,33 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         ),
                     'latest',
                 );
-                return result(operation, null);
+                try {
+                    await new Promise<void>((resolve, reject) => {
+                        const cancel = () => {
+                            void closeSubscription(invocation, operation.subscriptionId).catch(() => undefined);
+                            reject(signal?.reason);
+                        };
+                        signal?.addEventListener('abort', cancel, { once: true });
+                        void Promise.resolve(subscription.acquisition).then(() => {
+                            signal?.removeEventListener('abort', cancel);
+                            resolve();
+                        }, error => {
+                            signal?.removeEventListener('abort', cancel);
+                            reject(error);
+                        });
+                        if (signal?.aborted) cancel();
+                    });
+                    if (subscription.closing) {
+                        await closeSubscription(invocation, operation.subscriptionId);
+                        return fail('plugin_service_subscription_closed', 'Plugin service subscription is closed');
+                    }
+                    return result(operation, null);
+                } catch (error) {
+                    // A canceled request can settle before attachment; its existing close owns late cleanup.
+                    if (!subscription.closing) await closeSubscription(invocation, operation.subscriptionId).catch(() => undefined);
+                    throw error;
+                }
+            }
             case 'plugin_mcp.list_v1':
                 return result(
                     operation,
@@ -2335,14 +2594,13 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     operation,
                     await services.notifications.send({
                         ...operation.request,
-                        ...(operation.request.data
-                            ? {
-                                data:
-                                    decodeJsonValue(
-                                        operation.request.data,
-                                    ),
-                            }
-                            : {}),
+                        attachments: operation.request.attachments?.map(attachment => ({
+                            ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                            filename: attachment.filename,
+                            mime: attachment.mime,
+                            bytes: Buffer.from(attachment.bytesBase64, 'base64'),
+                        })),
+                        data: operation.request.data === undefined ? undefined : decodeJsonValue(operation.request.data),
                     }, operationOptions),
                 );
             case 'plugin_notifications.list_channels_v1':
@@ -2417,6 +2675,13 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operationOptions,
                     ),
                 );
+            case 'plugin_connected_accounts.resolve_selection_v1': {
+                const accounts = await connectedAccountsFor(operation.serviceScope);
+                if (!accounts.resolveSelection) {
+                    return fail('plugin_service_unavailable', 'Runner Connected Account selection service is unavailable');
+                }
+                return result(operation, await accounts.resolveSelection(operation.purpose, operationOptions));
+            }
             case 'plugin_connected_accounts.request_selection_v1':
                 return result(
                     operation,
@@ -2477,7 +2742,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     (publish) =>
                         connectedAccounts.watch(
                             operation.purpose,
-                            () => {
+                            (bindingEvent) => {
                                 const event: SubscriptionEvent = {
                                     kind:
                                         'plugin_connected_accounts.watch.event_v1',
@@ -2485,7 +2750,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                         operation.invocationId,
                                     subscriptionId:
                                         operation.subscriptionId,
-                                    event: { kind: 'resync' },
+                                    event: bindingEvent,
                                 };
                                 publish(event);
                             },
@@ -2609,42 +2874,90 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 );
             case 'plugin_exec.system_tools.resolve_v1': {
                 const resolved =
-                    await services.exec.systemTools.resolve({
+                    await resolvePluginExecSystemToolForHost(services.exec, {
                         ...operation.request,
                         ...operationOptions,
                     });
                 const resolutionId = randomUUID();
-                invocation.systemToolResolutions.set(
-                    resolutionId,
-                    resolved.executable,
-                );
+                invocation.systemToolResolutions.set(resolutionId, resolved);
+                const { command, args, env, readGithubCliFallback: _readGithubCliFallback, requiresNativeSystemToolGrant, ...publicResult } = resolved;
                 return result(operation, {
                     resolutionId,
-                    result: resolved,
+                    ...(requiresNativeSystemToolGrant ? { requiresNativeSystemToolGrant } : {}),
+                    result: publicResult,
+                    launch: { command, args: args ?? [], env: env ?? {} },
                 });
+            }
+            case 'plugin_exec.executable.resolve_v1': {
+                const resolved = await resolveNativeExecutableForHost(services.exec, operation.executable,
+                    signal ?? invocation.controller.signal);
+                const authorizationId = randomUUID();
+                invocation.execAuthorizations.set(authorizationId, { ...resolved,
+                    args: resolved.args ?? [], env: resolved.env ?? {}, release: resolved.release ?? (() => undefined) });
+                return result(operation, { authorizationId, launch: {
+                    command: resolved.command, args: resolved.args ?? [], env: resolved.env ?? {},
+                    ...(resolved.allowedArguments ? { allowedArguments: resolved.allowedArguments } : {}),
+                } });
             }
             case 'plugin_exec.launch.authorize_v1':
             case 'plugin_exec.resolved_agent_launch.authorize_v1': {
+                if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' && operation.phase === 'admit') {
+                    await admitInvocationNativeLaunch(invocation, operation.agentLaunchKind, signal,
+                        () => { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); });
+                    return result(operation, null);
+                }
                 const nativeLaunch = operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-                    || operation.agentNativeLaunch === true;
+                    ? !operation.mcpLaunchMaterial || operation.sessionMcpContext !== undefined
+                    : operation.agentNativeLaunch === true;
                 if (nativeLaunch && !invocation.prepareAgentNativeLaunch) {
                     return fail('plugin_exec_native_launch_unavailable', 'Native Agent launch preparation is unavailable');
                 }
                 const preparationSignal = signal
                     ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal;
+                const finiteRun = invocation.prepareNativeOperation !== undefined;
+                if (finiteRun && (operation.sessionMcpContext || operation.mcpLaunchMaterial)) {
+                    return fail('plugin_exec_native_launch_unavailable', 'Session MCP material is unavailable for this Run');
+                }
+                // Attached Runs own finite native material independently of a
+                // Session's MCP transport. The host-only producer captures the
+                // admitted Run requester; the runner supplies no new authority.
+                const nativeOperation = await invocation.prepareNativeOperation?.(preparationSignal,
+                        operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+                            ? operation.launch?.cwd : operation.request.cwd,
+                        operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+                            ? operation.launch?.env : operation.request.env);
+                const agentIsolation = nativeOperation?.agentIsolation ?? invocation.agentIsolation;
                 const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation | undefined = nativeLaunch
-                    ? async (nativeSignal, nativeCwd, nativeEnvironment) => {
-                        const prepared = await invocation.prepareAgentNativeLaunch?.(nativeSignal, nativeCwd, nativeEnvironment);
+                    ? async (...args) => {
+                        const [nativeSignal] = args;
+                        const prepared = await invocation.prepareAgentNativeLaunch?.(...args);
                         requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput);
                         if (nativeSignal.aborted) return fail('plugin_exec_aborted', 'Process operation was aborted');
                         return prepared;
                     } : undefined;
                 let launch: HostAuthorizedPluginExecLaunch;
                 if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
+                    // The strict schema owns the cross-field phase refinement;
+                    // this guard narrows its optional tuple at the consumer.
+                    if (!operation.launch) return fail('plugin_exec_native_launch_unavailable', 'Resolved native launch tuple is unavailable');
                     const { stdin, ...resolved } = operation.launch;
+                    let githubCliFallback: ReturnType<NonNullable<HostResolvedSystemToolExecutable['readGithubCliFallback']>>;
+                    if (operation.systemToolResolutionId) {
+                        const tool = invocation.systemToolResolutions.get(operation.systemToolResolutionId);
+                        if (!tool?.readGithubCliFallback) {
+                            return fail('plugin_exec_system_tool_resolution_invalid', 'System-tool resolution is unavailable or does not match the launch');
+                        }
+                        githubCliFallback = tool.readGithubCliFallback(resolved);
+                    }
                     launch = await authorizeResolvedProjectExecLaunchForHost({
-                        launch: { ...resolved, ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
+                        launch: { ...resolved, githubCliFallback,
+                            ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
                         prepareAgentNativeLaunch, signal: preparationSignal,
+                        agentIsolation,
+                        agentNativeLaunch: nativeLaunch && !finiteRun,
+                        sessionMcpContext: operation.sessionMcpContext,
+                        mcpLaunchMaterial: operation.mcpLaunchMaterial,
+                        agentLaunchKind: operation.agentLaunchKind,
                         assertCurrent() { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); },
                     });
                 } else {
@@ -2656,7 +2969,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         );
                     if (
                         !resolved
-                        || !sameExecutable(resolved, executable)
+                        || !sameExecutable(resolved.executable, executable)
                     ) {
                         return fail(
                             'plugin_exec_system_tool_resolution_invalid',
@@ -2665,7 +2978,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     }
                     // A resolution is scoped to this invocation and cleared with it. The
                     // same exact tool may legitimately serve probes and the eventual launch.
-                    executable = resolved;
+                    executable = resolved.executable;
                 }
                 const {
                     stdin,
@@ -2687,7 +3000,14 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                 }
                                 : {}),
                         },
-                        { ...operationOptions, ...(prepareAgentNativeLaunch ? { prepareAgentNativeLaunch } : {}) },
+                        {
+                            ...operationOptions,
+                            ...(nativeLaunch ? { nativeLaunch: issueAgentNativeLaunchQualifierForHost(services.exec,
+                                () => operation.sessionMcpContext, () => operation.mcpLaunchMaterial,
+                                finiteRun ? agentIsolation : undefined) } : {}),
+                            ...(prepareAgentNativeLaunch ? { prepareAgentNativeLaunch } : {}),
+                            agentIsolation: agentIsolation ?? null,
+                        },
                     );
                 }
                 const authorizationId = randomUUID();
@@ -2695,13 +3015,18 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     authorizationId,
                     launch,
                 );
+                const secretValues = launch.secretRedactionLease?.values() ?? [];
                 return result(operation, {
                     authorizationId,
+                    // The runner spawns this launch and writes the Session transcript; it
+                    // registers these values with its transcript redactor until release.
+                    ...(secretValues.length ? { secretValues: [...secretValues] } : {}),
                     launch: {
                         command: launch.command,
                         args: [...launch.args],
                         env: { ...launch.env },
                         ...(launch.cwd ? { cwd: launch.cwd } : {}),
+                        ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
                         ...(launch.stdin
                             ? {
                                 stdin:
@@ -2709,6 +3034,9 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                         .toString('base64'),
                             }
                             : {}),
+                        ...(launch.stdinPreamble === undefined ? {} : {
+                            stdinPreamble: Buffer.from(launch.stdinPreamble).toString('base64'),
+                        }),
                         ...(launch.timeoutMs !== undefined
                             ? { timeoutMs: launch.timeoutMs }
                             : {}),
@@ -2758,7 +3086,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         authorityInput: Readonly<{
             sessionId: string;
             runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-            retainedAgent: AgentSessionRunnerBindingV1;
+            retainedAgent: AgentExecutionRunRunnerBindingV1;
             contributionId: string;
             operationClaimId: string;
             serverId?: string;
@@ -2811,16 +3139,27 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
 
     return Object.freeze({
         readManagedProviderSupervisionAuthority,
+        async authorizeManagedAgentServiceSupervision(authorityInput: ManagedAgentServiceSupervisionAuthority) {
+            const invocation = requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
+                { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput);
+            await admitInvocationNativeLaunch(invocation, 'managedService', authorityInput.signal,
+                () => { requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
+                    { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput); });
+        },
         dispatch(input: Parameters<typeof dispatchOperation>[0]) {
             const operation = input.operation;
+            if (operation.kind === 'plugin_sessions.external.follow_transcript.open_v1') {
+                return withExternalSessionFollowRequestId(operation.requestId, () => dispatchOperation(input));
+            }
             if (operation.kind !== 'plugin_connected_accounts.get_binding_v1'
+                && operation.kind !== 'plugin_connected_accounts.resolve_selection_v1'
                 && operation.kind !== 'plugin_connected_accounts.watch.open_v1'
                 && operation.kind !== 'plugin_connected_accounts.watch.next_v1') return dispatchOperation(input);
             return withConnectedAccountBindingDiagnostic({
                 sessionId: input.sessionId, invocationId: operation.invocationId, requestId: operation.requestId,
                 pluginId: input.retainedAgent.pluginId, localId: input.retainedAgent.localAgentId,
-                operation: operation.kind === 'plugin_connected_accounts.get_binding_v1' ? 'get_binding'
-                    : operation.kind === 'plugin_connected_accounts.watch.open_v1' ? 'watch_open' : 'watch_next',
+                operation: operation.kind === 'plugin_connected_accounts.watch.open_v1' ? 'watch_open'
+                    : operation.kind === 'plugin_connected_accounts.watch.next_v1' ? 'watch_next' : 'get_binding',
                 // The SDK scope owner adds the declared purpose after authorization;
                 // this raw wire argument may contain arbitrary plugin input.
                 ...('subscriptionId' in operation ? { subscriptionId: operation.subscriptionId } : {}),

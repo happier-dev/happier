@@ -18,10 +18,11 @@ import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import {
   appendMissingTriageDefaultActionsV1,
   type TriageActionMutableTargetV1,
+  type TriageActionsDepsV1,
   type TriageActionV1,
   type TriageActionsReadV1,
 } from '../../settings/actions.js';
-import type { TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
 
 /**
  * The surface's path to the `triage.actions` CAS owner.
@@ -30,7 +31,7 @@ import type { TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.
  * directly drives `actions/actionsCatalog.ts` over its own Account KV
  * scope, so the configured actions stay readable and editable with no daemon
  * reachable — a configured action is Account state, not provider data. A mount
- * that cannot invokes the same two published Actions through a daemon. The module owns no state and makes no decision:
+ * that cannot invokes the same two published Account Actions. The module owns no state and makes no decision:
  * `settings/actions.ts` still mints the action id, validates every bound and
  * closed vocabulary, decides the conflict verdict and refuses a reorder that is
  * not an exact permutation. This is transport plus the one conversion a caller
@@ -56,7 +57,7 @@ export type TriageActionsHostV1 = Readonly<{
  * transport.
  */
 export type TriageActionsTransportV1 = Readonly<{
-  read(options?: PluginCancellationOptions): Promise<TriageReadActionsResultV1>;
+  read(options?: TriageCatalogReadOptionsV1): Promise<TriageReadActionsResultV1>;
   administer(
     input: TriageAdministerActionInputV1,
     options?: PluginCancellationOptions,
@@ -65,22 +66,26 @@ export type TriageActionsTransportV1 = Readonly<{
 
 /**
  * The direct transport: this mount's own Account KV catalog, handed to the
- * same projection the daemon handler calls. It restates no bound, no CAS rule
+ * same projection the Account Action handler calls. It restates no bound, no CAS rule
  * and no id-minting decision.
  */
 export function createDirectTriageActionsTransport(
   catalog: TriageCatalogStoreV1,
   host: Pick<PluginUiHostApi, 'admitAction'>,
+  /** What plugins contribute in this mount's admitted snapshot; the Account Action reads its own. */
+  contributed: TriageActionsDepsV1['contributed'] = [],
 ): TriageActionsTransportV1 {
   return Object.freeze({
-    read: async (options) => await readTriageActionsForSurface({ v: 1 }, {
+    read: async (options) => await readTriageActionsForSurface({ v: 1, fresh: options?.fresh }, {
       catalog,
+      contributed,
       ...(options?.signal ? { signal: options.signal } : {}),
     }),
     administer: async (input, options) => {
       if (!await host.admitAction(TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1, input as unknown as JsonValue, options)) return null;
       return await administerTriageAction(input, {
         catalog,
+        contributed,
         // Minted at the writer, which for this transport is this mount.
         mintActionId: mintTriageOpaqueIdV1,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -89,7 +94,7 @@ export function createDirectTriageActionsTransport(
   });
 }
 
-/** The daemon transport: the same owner, reached through the published Actions. */
+/** The same catalog owner, reached through the published Account Actions. */
 export function createActionTriageActionsTransport(
   host: TriageActionsHostV1,
 ): TriageActionsTransportV1 {
@@ -103,11 +108,11 @@ export function createActionTriageActionsTransport(
 
 export async function readTriageActionsFromSurface(
   host: TriageActionsHostV1,
-  options?: PluginCancellationOptions,
+  options?: TriageCatalogReadOptionsV1,
 ): Promise<TriageReadActionsResultV1> {
   const result = await host.executeAction(
     TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1,
-    { v: 1 },
+    { v: 1, ...(options?.fresh ? { fresh: options.fresh } : {}) },
     options,
   );
   // The Action crosses a JSON transport, so its own published result schema —

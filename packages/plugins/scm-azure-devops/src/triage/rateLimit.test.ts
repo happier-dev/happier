@@ -20,8 +20,7 @@ describe('readAzureDevOpsRateLimitEvidence', () => {
       'X-RateLimit-Resource': 'Git',
     });
     expect(evidence).toEqual({
-      retryAfterSeconds: 30,
-      retryAfterAtEpochMs: null,
+      retryAfter: '30',
       resetEpochSeconds: 1_700_000_000,
       remaining: 0,
       limit: 200,
@@ -32,13 +31,14 @@ describe('readAzureDevOpsRateLimitEvidence', () => {
 
   it('reports no evidence when Azure sent no rate-limit headers', () => {
     const evidence = readAzureDevOpsRateLimitEvidence({ 'content-type': 'application/json' });
-    expect(evidence.retryAfterSeconds).toBeNull();
+    expect(evidence.retryAfter).toBeNull();
     expect(evidence.resetEpochSeconds).toBeNull();
     expect(evidence.remaining).toBeNull();
   });
 
   it('ignores a non-numeric Retry-After rather than coercing it to zero', () => {
-    expect(readAzureDevOpsRateLimitEvidence({ 'retry-after': 'soon' }).retryAfterSeconds).toBeNull();
+    const evidence = readAzureDevOpsRateLimitEvidence({ 'retry-after': 'soon' });
+    expect(resolveAzureDevOpsRetryNotBeforeMs(evidence, NOW_MS)).toBeNull();
   });
 });
 
@@ -97,11 +97,15 @@ describe('resolveAzureDevOpsRetryNotBeforeMs', () => {
     expect(resolveAzureDevOpsRetryNotBeforeMs(evidence, NOW_MS)).toBe(statedMs);
   });
 
-  it('emits a whole millisecond even when the provider sent a fractional delta', () => {
-    // `TriageSourceFailureV1.retryNotBeforeMs` is declared integer, and the header is
-    // provider text rather than a validated integer.
-    const evidence = readAzureDevOpsRateLimitEvidence({ 'retry-after': '1.5005' });
-    expect(resolveAzureDevOpsRetryNotBeforeMs(evidence, NOW_MS)).toBe(NOW_MS + 1_501);
+  it('rejects non-integer Retry-After values per RFC 9110 and falls back to a valid reset', () => {
+    const fractionalOnly = readAzureDevOpsRateLimitEvidence({ 'retry-after': '1.5005' });
+    expect(resolveAzureDevOpsRetryNotBeforeMs(fractionalOnly, NOW_MS)).toBeNull();
+
+    const withReset = readAzureDevOpsRateLimitEvidence({
+      'retry-after': '1.5005',
+      'x-ratelimit-reset': String((NOW_MS + 120_000) / 1000),
+    });
+    expect(resolveAzureDevOpsRetryNotBeforeMs(withReset, NOW_MS)).toBe(NOW_MS + 120_000);
   });
 });
 

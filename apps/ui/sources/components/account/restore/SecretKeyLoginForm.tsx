@@ -1,19 +1,26 @@
+import { encodeBase64 } from '@/encryption/base64';
 import * as React from 'react';
+import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useRouter } from 'expo-router';
 
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useAuth } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { t } from '@/text';
 import { trackAccountRestored } from '@/track';
+import { recordRecoveryKeyEntered } from '@/components/account/useRecoveryKeyReminder';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { SecretKeyEntryForm, type SecretKeyEntrySubmitResult } from './SecretKeyEntryForm';
 import {
     presentFirstKeyCredentialLifecycle,
@@ -22,6 +29,7 @@ import {
     guardAccountEncryptionFirstKeyCredentialMutation,
 } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
     'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'signal' | 'requireKeyChallengeV2' | 'expectedAccountId' | 'admission'
@@ -29,8 +37,15 @@ export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
 
 export type SecretKeyLoginFormProps = Readonly<{
     embedded?: boolean;
+    returnTo?: string;
     onSuccess?: () => void;
     submitTitle?: string;
+    /** Focus the key field on arrival (default); off when it is not the first way on the screen. */
+    autoFocus?: boolean;
+    /** The quiet way on under Sign in (Lost your key?). */
+    secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    /** A host draws Sign in in its own footer (`SecretKeyEntryForm`'s hosted presentation). */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
 } & (
     | { target: SecretKeyLoginTarget; onAuthenticated: (credentials: AuthCredentials) => void | Promise<void> }
     | { target?: undefined; onAuthenticated?: undefined }
@@ -44,6 +59,12 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 export const SecretKeyLoginForm = React.memo(function SecretKeyLoginForm(props: SecretKeyLoginFormProps) {
+    return <AccountCredentialJourney request={props.target?.expectedAccountId ? null : {
+        kind: 'home', profileRef: props.target?.serverId ?? getActiveServerSnapshot().serverId, returnTo: props.returnTo ?? '/',
+    }}><SecretKeyLoginFormBody {...props} /></AccountCredentialJourney>;
+});
+
+const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props: SecretKeyLoginFormProps) {
     const styles = stylesheet;
     const auth = useAuth();
     const router = useRouter();
@@ -77,12 +98,13 @@ export const SecretKeyLoginForm = React.memo(function SecretKeyLoginForm(props: 
             props.onSuccess();
             return;
         }
-        router.dismissTo('/');
-    }, [props.onSuccess, router]);
+        resolvePostAuthLanding({ replace: router.dismissTo, returnTo: props.returnTo });
+    }, [props.onSuccess, props.returnTo, router]);
 
     const handleLogin = React.useCallback(async (input: Readonly<{
         normalizedKey: string;
         secret: Uint8Array;
+        locator?: Uint8Array;
     }>): Promise<SecretKeyEntrySubmitResult> => {
         let home = props.target?.canonicalServerUrl;
         const controller = new AbortController();
@@ -104,6 +126,7 @@ export const SecretKeyLoginForm = React.memo(function SecretKeyLoginForm(props: 
                 homeCarrier: getActiveServerHomeCarrier() ?? undefined,
                 requireKeyChallengeV2: false,
             };
+            if (!target.endpointUrl) return { kind: 'home_required' };
             home = target.canonicalServerUrl;
             const persistenceTarget = { serverUrl: home, serverId: target.serverId ?? target.serverIdentityId };
             let allowed = false;
@@ -116,28 +139,66 @@ export const SecretKeyLoginForm = React.memo(function SecretKeyLoginForm(props: 
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
-            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, signal: cancellation.signal, isCurrent });
+            let incumbentHomeId: string | undefined;
+            let rotatedHomeId: string | undefined;
+            const authenticated = await authGetTokenAtEndpoint({
+                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
+                onRedeemedKeyProof: proof => {
+                    if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId;
+                    if (input.locator && proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
+                },
+            });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const { mode } = await fetchAccountEncryptionMode(authenticated, {
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
             });
-            const credentials: AuthCredentials = mode === 'plain'
-                ? { token: authenticated.token }
-                : { token: authenticated.token, secret: input.normalizedKey };
+            let legacyContentKey: string | undefined;
+            if (input.locator && mode === 'e2ee') {
+                if (!rotatedHomeId) throw new Error('Authenticated Home is unavailable');
+                const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
+                const assertCurrent = () => {
+                    cancellation.signal.throwIfAborted();
+                    if (!isCurrent()) throw Object.assign(new Error('Authentication cancelled'), { name: 'AbortError' });
+                };
+                legacyContentKey = await readOriginalRecoveryContentKey({
+                    request: createServerFetchAtEndpoint({ ...target, credentials: authenticated, signal: cancellation.signal }),
+                    homeId: rotatedHomeId, accountId: parseToken(authenticated.token),
+                    locator: input.locator, secret: input.secret, assertCurrent,
+                });
+            }
+            const credentials = withAccountE2eeCustody(
+                { token: authenticated.token, secret: input.normalizedKey,
+                    ...(input.locator ? { recoveryLocator: encodeBase64(input.locator, 'base64url') } : {}),
+                    ...(legacyContentKey ? { legacyContentKey } : {}) },
+                mode === 'plain' ? 'historical' : 'active',
+            );
             if (mode === 'e2ee') await createEncryptionFromAuthCredentials(credentials);
             if (!isCurrent()) return { kind: 'cancelled' };
 
             let completed = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => isCurrent()
-                    ? await auth.loginWithCredentials(credentials, { target: persistenceTarget })
+                    ? await auth.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: 'key_challenge' })
                     : { kind: 'recovery_failed' },
                 onCompleted: () => {
                     completed = true;
                 },
             });
             if (!completed || !isCurrent()) return { kind: 'cancelled' };
+            if (mode === 'e2ee' && !input.locator && incumbentHomeId) {
+                scheduleCreatedAccountPqEnrollment({
+                    endpointUrl: target.endpointUrl,
+                    canonicalServerUrl: home,
+                    serverId: persistenceTarget.serverId ?? incumbentHomeId,
+                    serverIdentityId: incumbentHomeId,
+                    runtimeOrigin: target.runtimeOrigin,
+                    homeCarrier: target.homeCarrier,
+                }, credentials.token);
+            }
+            // The key was just entered here, which is evidence the person holds it: its reminder is done. It
+            // never holds the sign-in's own return.
+            fireAndForget(recordRecoveryKeyEntered(persistenceTarget), { tag: 'SecretKeyLoginForm.recoveryKeyEntered' });
             trackAccountRestored();
             if (props.onAuthenticated) await props.onAuthenticated(credentials);
             else handleSuccess();
@@ -154,9 +215,11 @@ export const SecretKeyLoginForm = React.memo(function SecretKeyLoginForm(props: 
     return (
         <View style={styles.container}>
             <SecretKeyEntryForm
-                description={t('connect.restoreWithSecretKeyDescription')}
                 submitTitle={props.submitTitle ?? t('connect.signInWithKeySubmit')}
                 onSubmit={handleLogin}
+                autoFocus={props.autoFocus}
+                secondaryAction={props.secondaryAction}
+                onPrimaryChange={props.onPrimaryChange}
             />
         </View>
     );

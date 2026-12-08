@@ -1,17 +1,24 @@
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { PluginContributionIdentityV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
-import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ProviderOperationAbandonedError } from '../operationLifetime';
+import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 
 /** Binding absence requires repair; an unreadable Home cannot establish absence. */
 export function providerManagedPurposeBindingError(error: unknown, context: Readonly<{ connectionId?: string; machineId: string }>): ProviderErrorV1 {
+  if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
+  if (isConnectedAccountSourceReconnectRequiredError(error)) return providerErrorFromRpcFailure(error, context);
   const typed = ProviderErrorV1Schema.safeParse(error);
   if (typed.success) return typed.data;
   try { rethrowRequesterHomeReadFailure(error); }
-  catch { return createProviderErrorV1('provider_catalog_unavailable', context); }
-  return createProviderErrorV1(error instanceof ProviderOperationAbandonedError
-    ? 'provider_catalog_unavailable' : 'provider_connection_invalid', context);
+  catch {
+    return createProviderErrorV1('provider_catalog_unavailable', { ...context,
+      failureCause: projectActionFailureCauseV1(error, 'providers.purpose_binding.home_read'),
+    });
+  }
+  return createProviderErrorV1('provider_connection_invalid', context, error);
 }
 
 export type ResolveManagedProviderPurposeBindingIntent = (
@@ -62,7 +69,10 @@ export async function resolveManagedProviderPurposeBindingSnapshot(input: Readon
   }
 
   const seenPurposes = new Set<string>();
-  const bindings: QualifiedConnectedAccountPurposeBindingV1[] = [];
+  const validatedIntents: Array<Readonly<{
+    intent: QualifiedConnectedAccountPurposeBindingV1;
+    serviceRef: PluginContributionIdentityV1;
+  }>> = [];
   for (const intent of intents.bindings) {
     if (
       intent.purpose.consumer.pluginId !== input.implementationIdentity.pluginId
@@ -85,26 +95,31 @@ export async function resolveManagedProviderPurposeBindingSnapshot(input: Readon
     ) {
       throw new Error('managed_provider_purpose_binding_service_invalid');
     }
-    const resolved = await input.resolveBindingIntent({
-      purpose: intent.purpose,
-      target: intent.target,
-      serviceRefs: [declaration.service],
-      signal,
-    });
-    signal.throwIfAborted();
-    if (bindingKey(resolved) !== bindingKey(intent)) {
-      throw new Error('managed_provider_purpose_binding_owner_mismatch');
-    }
-    bindings.push(resolved);
+    validatedIntents.push({ intent, serviceRef: declaration.service });
   }
+  const bindings = await Promise.all(
+    validatedIntents.map(async ({ intent, serviceRef }) => {
+      const resolved = await input.resolveBindingIntent({
+        purpose: intent.purpose,
+        target: intent.target,
+        serviceRefs: [serviceRef],
+        signal,
+      });
+      signal.throwIfAborted();
+      if (bindingKey(resolved) !== bindingKey(intent)) {
+        throw new Error('managed_provider_purpose_binding_owner_mismatch');
+      }
+      return resolved;
+    }),
+  );
   if (connectedAccounts.some((declaration) => (
     declaration.required === true
     && !bindings.some((binding) => binding.purpose.purpose === declaration.purpose)
   ))) {
     throw new Error('managed_provider_required_purpose_binding_missing');
   }
-  return QualifiedConnectedAccountPurposeBindingsV1Schema.parse({
+  return {
     v: 1,
     bindings,
-  });
+  };
 }

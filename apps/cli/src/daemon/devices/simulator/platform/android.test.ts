@@ -79,12 +79,14 @@ describe('Android emulator platform adapter', () => {
             }],
         });
 
-        await expect(adapter.listResources()).resolves.toEqual([{
+        await expect(adapter.listResources().then((result) => result.resources)).resolves.toMatchObject([{
             v: 1,
             simulatorId: 'android:emulator:emulator-5554',
             platform: 'android',
             deviceId: 'emulator-5554',
             displayName: 'Pixel 9 API 35',
+            state: 'running',
+            runtimeId: 'emulator-5554',
             capture: {
                 status: 'available',
                 sourceId: 'simulator:android:emulator-5554:screen',
@@ -161,7 +163,7 @@ describe('Android emulator platform adapter', () => {
             },
         })).resolves.toMatchObject({
             status: 'unavailable',
-            reasonCode: 'android_simulator_sideband_logs_unsupported',
+            reasonCode: 'simulator_logs_not_started',
         });
     });
 
@@ -181,12 +183,15 @@ describe('Android emulator platform adapter', () => {
             }],
         });
 
-        await expect(adapter.listResources()).resolves.toEqual([{
+        await expect(adapter.listResources().then((result) => result.resources)).resolves.toMatchObject([{
             v: 1,
             simulatorId: 'android:physical:R5CT123456A',
             platform: 'android',
             deviceId: 'R5CT123456A',
             displayName: 'Galaxy S25',
+            state: 'unavailable',
+            supportedDeviceOperations: [],
+            supportedHardwareButtons: [],
             capture: {
                 status: 'unavailable',
                 sourceId: 'simulator:android:R5CT123456A:screen',
@@ -204,6 +209,7 @@ describe('Android emulator platform adapter', () => {
 
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [{
                     v: 1,
                     simulatorId: 'android:emulator:emulator-5554',
@@ -235,7 +241,7 @@ describe('Android emulator platform adapter', () => {
             status: 'unavailable',
             reasonCode: 'android_emulator_bridge_unavailable',
         });
-        await expect(adapter.listResources()).resolves.toEqual([expect.objectContaining({
+        await expect(adapter.listResources().then((result) => result.resources)).resolves.toEqual([expect.objectContaining({
             simulatorId: 'android:emulator:emulator-5554',
         })]);
         await expect(adapter.listDiagnostics()).resolves.toEqual([expect.objectContaining({
@@ -251,6 +257,7 @@ describe('Android emulator platform adapter', () => {
 
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [{
                     v: 1,
                     simulatorId: 'android:emulator:emulator-5554',
@@ -293,6 +300,7 @@ describe('Android emulator platform adapter', () => {
         const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [androidControlResource],
                 diagnostics: [],
                 health: {
@@ -343,6 +351,7 @@ describe('Android emulator platform adapter', () => {
         const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [androidControlResource],
                 diagnostics: [],
                 health: {
@@ -390,6 +399,7 @@ describe('Android emulator platform adapter', () => {
         const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [],
                 diagnostics: [],
                 health: {
@@ -438,6 +448,7 @@ describe('Android emulator platform adapter', () => {
         const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [androidControlResource],
                 diagnostics: [],
                 health: {
@@ -485,6 +496,7 @@ describe('Android emulator platform adapter', () => {
         const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [androidControlResource],
                 diagnostics: [],
                 health: {
@@ -693,6 +705,7 @@ describe('Android emulator platform adapter', () => {
 
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [],
                 diagnostics: [],
                 health: {
@@ -727,6 +740,7 @@ describe('Android emulator platform adapter', () => {
 
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [],
                 diagnostics: [],
                 health: {
@@ -756,6 +770,7 @@ describe('Android emulator platform adapter', () => {
 
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [{
                     ...androidControlResource,
                     capture: {
@@ -777,7 +792,7 @@ describe('Android emulator platform adapter', () => {
             }),
         });
 
-        await expect(adapter.listResources()).resolves.toEqual([expect.objectContaining({
+        await expect(adapter.listResources().then((result) => result.resources)).resolves.toEqual([expect.objectContaining({
             capture: expect.objectContaining({
                 supportedInputKinds: ['tap'],
             }),
@@ -805,6 +820,7 @@ describe('Android emulator platform adapter', () => {
         };
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
+                refreshState: 'idle',
                 resources: [androidControlResource, otherResource],
                 diagnostics: [],
                 health: {
@@ -826,7 +842,7 @@ describe('Android emulator platform adapter', () => {
                 : null,
         });
 
-        await expect(adapter.listResources()).resolves.toEqual([
+        await expect(adapter.listResources().then((result) => result.resources)).resolves.toEqual([
             expect.objectContaining({
                 deviceId: 'emulator-5554',
                 capture: expect.objectContaining({

@@ -7,7 +7,9 @@ import { expect, it, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -19,14 +21,41 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
-import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap,
+import { bindRequesterSessionMachineControl, bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap,
   verifyRequesterSessionCredentialBinding, verifyRequesterSessionMachineAdmissionCurrent } from './requesterSessionCredentials';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 
 // The socket transport is unavailable in this HTTP custody composition.
 vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Socket unavailable'); } }));
 
-it('opens owner metadata only for creation correspondence while retaining fresh requester authorization', async () => {
+it('uses the existing binding POST directly after a proven fresh requester birth', async () => {
+  const app = fastify();
+  const origin = 'http://fresh-requester-access-key.test';
+  const endpoint = '/v1/access-keys/fresh-session/machine';
+  const calls: string[] = [];
+  app.get(endpoint, async request => { calls.push(request.method); return { accessKey: null }; });
+  app.post(endpoint, async request => { calls.push(request.method); return { success: true }; });
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  try {
+    await bindRequesterSessionMachineControl({
+      credentials: { token: 'requester', encryption: null },
+      sessionId: 'fresh-session',
+      attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
+      serverHttpBaseUrl: origin,
+      sessionCreatedByCaller: true,
+    });
+    expect(calls).toEqual(['POST']);
+  } finally {
+    restore();
+    await app.close();
+  }
+});
+
+it.each([
+  { name: 'opens owner metadata only for creation correspondence', checkBirth: false },
+  { name: 'reuses the exact birth owner envelope', checkBirth: true },
+])('$name while retaining fresh requester authorization', async ({ checkBirth }) => {
   const app = fastify();
   const origin = 'http://requester-binding.test';
   const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
@@ -52,6 +81,7 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
       agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
   const metadata = encodeBase64(encryptLegacy({ machineId: 'machine', path: '/workspace',
     sessionCreationCorrespondenceV1: correspondence }, secret));
+  let layout1Tuple: ReturnType<typeof buildSessionMetadataEnvelopeFields> | undefined;
   app.addHook('onRequest', async request => { requests.push(request.url);
     if (request.url === '/v2/sessions/session') await heldSession?.(); });
   app.addHook('onResponse', async (request, reply) => { responses.push(`${request.url} ${reply.statusCode}`); });
@@ -60,11 +90,10 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
     signingKeyFingerprint: null, contentKeyFingerprint: null }));
   app.get('/v2/account/settings', async () => ({ content: null, version: 1 }));
   app.get('/v1/access-keys/session/machine', async () => ({ accessKey: { id: 'existing' } }));
-  app.get('/v1/machines/machine/access', async (_request, reply) => access ? {
-    machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Custodian' },
+  app.get('/v1/machines/machine', async (_request, reply) => access ? { machine: {
+    id: 'machine', installationId: 'installation', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
     access: { custodian: { accountId: 'alice', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
-    canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
-  } : reply.code(403).send({ kind: 'refused', code: 'access_denied' }));
+  } } : reply.code(403).send({ kind: 'refused', code: 'access_denied' }));
   app.post('/v1/machines/machine/admission/verify', async (request, reply) => {
     // The Home HTTP service is the boundary; signing and verification stay real.
     const body = request.body as { context: SocketRpcMachineAdmissionContextV1;
@@ -79,6 +108,11 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
   app.get('/v2/sessions/session', async (_request, reply) => sessionStatus !== 200
     ? reply.code(sessionStatus).send({ error: 'private-response-body' }) : ({ session: createSessionRecordFixture({ id: 'session',
     encryptionMode: 'e2ee', metadata, dataEncryptionKey: null,
+    ...(layout1Tuple ? {
+      metadataLayoutVersion: 1,
+      metadata: layout1Tuple.sharedMetadata.ciphertext,
+      ownerMetadata: layout1Tuple.ownerMetadata,
+    } : {}),
     share: role === 'owner' ? null : { accessLevel: 'view', canApprovePermissions: false },
   }) }));
   await app.ready();
@@ -91,12 +125,38 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
         sessionId: 'session', serverHttpBaseUrl: origin, boundary: { machineId: 'machine', daemonToken: 'alice-daemon',
           isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: installation.secretKey }) },
       }) };
+    if (checkBirth) {
+      const layout1Metadata = { machineId: 'machine', path: '/workspace', sessionCreationCorrespondenceV1: correspondence };
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+        storedContentMode: 'e2ee', metadata: layout1Metadata, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });
+      const ownerMetadata = createSessionOwnerMetadataV1({ metadata: layout1Metadata });
+      if (!ownerMetadata.ok) throw new Error('Expected the committed owner metadata');
+      const exactBirth = { accountEncryptionMode: 'e2ee' as const, sessionKeyEnvelope: null,
+        sharedMetadataCiphertext: layout1Tuple.sharedMetadata.ciphertext,
+        ownerMetadata: ownerMetadata.ownerMetadata, ownerMetadataEnvelope: layout1Tuple.ownerMetadata };
+      const exactBinding = { ...binding, expectedSessionCreationTag: correspondence.sessionCreationTag, openedBirthMetadata: exactBirth };
+      materialReads = 0;
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(true);
+      expect(materialReads).toBe(0);
+      role = 'view';
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      role = 'owner';
+      // Valid private facts cannot cover unreadable shared state when its bytes changed.
+      layout1Tuple = { ...layout1Tuple, sharedMetadata: { ...layout1Tuple.sharedMetadata, ciphertext: 'invalid' } };
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+        storedContentMode: 'e2ee', metadata: { ...layout1Metadata, sessionCreationCorrespondenceV1: {
+          ...correspondence, sessionCreationTag: `create:v1:${'b'.repeat(43)}`,
+        } }, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      return;
+    }
     expect(await verifyRequesterSessionCredentialBinding(binding), JSON.stringify(responses)).toBe(true);
     console.info('single binding HTTP reads', { profile: requests.filter(path => path === '/v1/account/profile').length,
-      access: requests.filter(path => path === '/v1/machines/machine/access').length,
+      access: requests.filter(path => path === '/v1/machines/machine').length,
       signed: requests.filter(path => path === '/v1/machines/machine/admission/verify').length });
     expect(requests.filter(path => path === '/v1/account/profile')).toHaveLength(1);
-    expect(requests.filter(path => path === '/v1/machines/machine/access')).toHaveLength(1);
+    expect(requests.filter(path => path === '/v1/machines/machine')).toHaveLength(1);
     expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(2);
     expect(materialReads).toBe(0);
     const phaseLog = vi.spyOn(logger, 'debug').mockImplementation(() => {});
@@ -123,7 +183,7 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
     expect(await pendingBinding).toBe(false);
     // Revocation must be decided by the fresh second signed proof, even though
     // its unchanged discovery context came from the admitted first proof.
-    expect(requests.filter(path => path === '/v1/machines/machine/access')).toHaveLength(1);
+    expect(requests.filter(path => path === '/v1/machines/machine')).toHaveLength(1);
     expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(2);
     access = true;
     expect(requests).toEqual(expect.arrayContaining(['/v1/account/profile', '/v1/account/encryption/currentness',
@@ -198,11 +258,10 @@ it.each([
   app.get('/v1/account/profile', async () => ({ id: 'bob' }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, updatedAt: 1,
     signingKeyFingerprint: null, contentKeyFingerprint: null }));
-  app.get('/v1/machines/machine/access', async (_request, reply) => current ? {
-    machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Custodian' },
+  app.get('/v1/machines/machine', async (_request, reply) => current ? { machine: {
+    id: 'machine', installationId: 'installation', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
     access: { custodian: { accountId: 'alice', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
-    canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
-  } : reply.code(403).send({ kind: 'refused', code: 'access_denied' }));
+  } } : reply.code(403).send({ kind: 'refused', code: 'access_denied' }));
   app.post('/v1/machines/machine/admission/verify', async (request, reply) => {
     const body = request.body as { context: SocketRpcMachineAdmissionContextV1;
       purpose: { kind: 'requester_session_currentness'; sessionId: string };
@@ -276,13 +335,13 @@ it.each([
         const verificationReads = sessionReads();
         console.info('requester preparation HTTP reads', { scenario, invocation, session: verificationReads,
           profile: requests.filter(path => path === 'GET /v1/account/profile').length,
-          access: requests.filter(path => path === 'GET /v1/machines/machine/access').length,
+          access: requests.filter(path => path === 'GET /v1/machines/machine').length,
           signed: requests.filter(path => path === 'POST /v1/machines/machine/admission/verify').length,
           encryption: requests.filter(path => path === 'GET /v1/account/encryption/currentness').length });
         expect(verificationReads).toBeGreaterThan(0);
         expect(requests.filter(path => !path.startsWith('GET ') && path !== 'POST /v1/machines/machine/admission/verify')).toEqual([]);
         expect(requests.filter(path => path === 'GET /v1/account/profile')).toHaveLength(verificationReads);
-        expect(requests.filter(path => path === 'GET /v1/machines/machine/access')).toHaveLength(verificationReads);
+        expect(requests.filter(path => path === 'GET /v1/machines/machine')).toHaveLength(verificationReads);
         expect(requests.filter(path => path === 'POST /v1/machines/machine/admission/verify')).toHaveLength(2 * verificationReads);
         if (scenario === 'spawn preparation' && invocation === 1) {
           // Built-in Role sources only read Artifacts and captured Settings. No

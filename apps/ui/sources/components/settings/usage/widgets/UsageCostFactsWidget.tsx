@@ -1,23 +1,31 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol';
-import { HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { isMonetaryUsageFact, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
-import { t } from '@/text';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { getPreferredLanguage, t } from '@/text';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
   usagePartialHistoryLabel,
+  useUsageAnalyticsView,
+  UsageBodyNote,
+  joinUsageCaption, useUsageCardCaptionFacts,
+  useUsageCostBasisChipRepeatsPage,
 } from './usageBodyKit';
-import { UsageModelPricesLine } from './UsageModelPrices';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
+import { UsageCostBasisChip, UsageModelPricesLine } from './UsageModelPrices';
+import { usageCostKindPhrase } from '../usageCostPresentation';
+import { readUsageSelectedCostFact } from '@/sync/api/account/usageAnalytics';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 
 /** Each kind of money is its own fact; they are never summed into one figure. */
 const KIND_ORDER: readonly UsageAnalyticsCostFactKind[] = [
@@ -30,20 +38,49 @@ const KIND_ORDER: readonly UsageAnalyticsCostFactKind[] = [
 
 const KIND_TITLE: Readonly<
   Record<
-    UsageAnalyticsCostFactKind,
+    Exclude<UsageAnalyticsCostFactKind, 'reported'>,
     | 'usage.board.page.factApiEquivalent'
     | 'usage.board.page.factInvoice'
-    | 'usage.board.page.factReported'
     | 'usage.board.page.factEstimated'
     | 'usage.board.page.factUnpriced'
   >
 > = {
   api_equivalent: 'usage.board.page.factApiEquivalent',
   invoice: 'usage.board.page.factInvoice',
-  reported: 'usage.board.page.factReported',
   estimated: 'usage.board.page.factEstimated',
   unpriced: 'usage.board.page.factUnpriced',
 };
+
+/** A fact's name: App calls have no agents, so what the provider reported says who reported it. */
+type CostFact = NonNullable<UsageBodyProps['slice']['costFactTotals']>[number];
+
+/** The tokens a money fact was counted on, as its caption says them; null for money with no counted tokens. */
+function costFactTokensCaption(fact: CostFact, tokens: string | null): string | null {
+  if (fact.amountUsd === null || tokens === null) return null;
+  // The tokens on the rows that carried this money, not every token of the Agents that reported it.
+  return fact.kind === 'api_equivalent' && !fact.sources.includes(vendorApiEquivalentUsageCostSource)
+    ? t('usage.board.page.factApiTokens', { tokens })
+    : t('usage.board.page.factCostTokens', { tokens });
+}
+
+/** The exact value and the population used to calculate it, shared by both basis disclosures. */
+function readCostFactBasis(fact: CostFact, appCalls: boolean, unpricedNote: string | null) {
+  const tokens = resolveUsageMeasuredTokens(fact.tokens);
+  const exactTokens = formatHappierDataValue(tokens.total, getPreferredLanguage());
+  const exactAmount = fact.amountUsd === null ? null : formatHappierDataValue(fact.amountUsd, getPreferredLanguage());
+  return {
+    label: costFactTitle(fact, appCalls),
+    value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
+    subtitle: [fact.amountUsd === null ? unpricedNote : costFactTokensCaption(fact, exactTokens),
+      tokens.fromParts ? t('usage.board.page.tokensFromParts') : null,
+      fact.complete ? null : t('usage.board.page.factIncomplete')].filter(Boolean).join(' · '),
+  };
+}
+
+function costFactTitle(fact: CostFact, appCalls: boolean): string {
+  if (fact.sources.includes(vendorApiEquivalentUsageCostSource)) return t('usage.board.page.basisApiEquivalent');
+  return fact.kind === 'reported' ? usageCostKindPhrase(fact.kind, appCalls, 'title') : t(KIND_TITLE[fact.kind]);
+}
 
 /**
  * "What the money means": up to five separate facts — worth at API prices, invoiced, reported,
@@ -51,19 +88,89 @@ const KIND_TITLE: Readonly<
  */
 export function UsageCostFactsWidget(props: UsageBodyProps) {
   const chartTheme = useUsagePluginTheme();
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  // The one answer leads: the page cost Overview, Agents and the Period summary show, from the same owner decision.
+  const pageCost = useUsageAnalyticsView(props.slice, props.query)?.pageCost ?? null;
+  // Unknown never leads: without a known amount the facts stand on their own.
+  const total = pageCost?.amountUsd != null && pageCost.selection ? { amountUsd: pageCost.amountUsd, selection: pageCost.selection } : null;
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
+  const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   const facts = KIND_ORDER.flatMap((kind) => (props.slice.costFactTotals ?? []).filter((fact) => fact.kind === kind &&
       (fact.kind === 'unpriced'
-        ? fact.tokens.total > 0
-        : fact.eventCount > 0 || (fact.amountUsd ?? 0) > 0)
+        ? fact.eventCount > 0 || (resolveUsageMeasuredTokens(fact.tokens).total ?? 0) > 0
+        // A zero-token tariff is no price: it never reads as API money (lab fidelity D15).
+        : isMonetaryUsageFact(fact) && (fact.eventCount > 0 || fact.amountUsd !== null && fact.amountUsd > 0))
   ));
+  // The lead is the page cost. When exactly one displayed fact is that same money (its kind, its currency and its
+  // amount), the lead says it once and carries that fact's token basis; the fact is not said again beneath it (design
+  // review D2, Usage ruling 11-26, J-B76). Two figures that only print alike are never the same fact.
+  const leadFact = pageCost ? readUsageSelectedCostFact(pageCost, facts) : undefined;
+  const leadKind = leadFact?.sources.includes(vendorApiEquivalentUsageCostSource)
+    ? vendorApiEquivalentUsageCostSource : total?.selection.kind ?? null;
+  const basisOnPage = useUsageCostBasisChipRepeatsPage(leadKind, appCalls);
+  const shownFacts = leadFact ? facts.filter((fact) => fact !== leadFact) : facts;
   // One qualifier, said once: when every fact is partial the band says so once, not under each figure (R9).
   const partialOnce = facts.length > 1 && facts.every((fact) => !fact.complete);
+  // On a page the header already says "Partial history" once, with its Details.
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!props.slice.accounting)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
+  // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
+  // be off either way keeps "Partial history" and makes no exact claim (design clarity 1203 §3.3).
+  const { coverage, totals } = props.slice.accounting;
+  const bound = readUsageCoverageTotalBound(coverage, 'cost');
+  const tokens = resolveUsageMeasuredTokens(totals.tokens).total;
+  const tokenFloor = tokens !== null && readUsageCoverageTotalBound(coverage, 'tokens') === 'at_least'
+    ? t('usage.board.recap.tokensValue', { value: `${t('usage.board.page.atLeast')} ${formatTokenCount(tokens)}` }) : null;
+  const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+  const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
+  // The basis chip under the lead says what the money is, which prices made it and what they left out: it leads the
+  // prices line, in place of its words, beside the editor.
+  const basisChip = total && !basisOnPage ? (() => {
+    const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens) : null;
+    const pricedTokens = leadFact && leadTokens ? [costFactTokensCaption(leadFact, leadTokens.total === null ? null
+      : formatHappierDataValue(leadTokens.total, getPreferredLanguage())),
+      leadTokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') : null;
+    // The row's caveats are read on demand, under the basis (81 R10, clarity §3): the figures count overlapping
+    // populations, unpriced tokens may still carry recorded money, and API money names its prices.
+    const notes = shownFacts.map(fact => {
+      const { label, value, subtitle } = readCostFactBasis(fact, appCalls, null);
+      return [label, value, subtitle].filter(Boolean).join(' · ');
+    });
+    // A total that may be off either way says so in the chip's disclosure, not as a second line beside the chip (82F).
+    if (bound === 'partial') notes.unshift(usagePartialHistoryLabel());
+    if (shownFacts.length > 0) notes.push(t('usage.board.page.factsOverlap'));
+    if (shownFacts.some(fact => fact.kind === 'unpriced')) notes.push(t('usage.board.page.factUnpricedOverlap'));
+    return <UsageCostBasisChip slice={props.slice} kind={leadKind ?? total.selection.kind}
+      appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
+      pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent'
+        && !fact.sources.includes(vendorApiEquivalentUsageCostSource))} notes={notes}
+      testID={`${props.testID}.total.basis`} />;
+  })() : null;
   // The prices behind API-equivalent money live with the money they make (U10); unpriced models
   // are exactly the case where there are no money facts yet.
-  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
+  // With a lead, its chip says the prices' date and what they left out, and the ⋯ menu opens the editor: no line repeats it.
+  const prices = basisChip ? null : <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
+  // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
+  // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
+  const leadCaption = joinUsageCaption(bound === 'partial' && !basisChip ? usagePartialHistoryLabel() : null, tokenFloor) || undefined;
+  // Alone at rest, the lead is what the card's title names, so it takes no "Cost" label above it (82F); beside other
+  // facts its label tells it from them.
+  const leadAlone = basisChip !== null || facts.length === 0;
+  // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
+  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
+    label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
+    valueFormatter={formatLead} basis={basisChip} /> : null;
+  // One figure at rest (82E "Cost facts"): with a lead and its basis chip, the other facts are read in the chip's
+  // disclosure, which already lists each with its value and basis (ddace6b7fd0). Without a chip they stay in view.
+  if (lead && leadAlone)
+    return (
+      <View style={styles.body} testID={`${props.testID}.costFacts`}>
+        <View style={styles.grid}><View style={styles.cell}>{lead}</View></View>
+        {prices}
+        <UsageCoverageLine slice={props.slice} sources={['accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
+      </View>
+    );
   if (facts.length === 0)
     return (
       <View style={styles.body}>
@@ -71,7 +178,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
           testID={`${props.testID}.noMoney`}
           replacesContent={false}
           title={t('usage.board.page.noCostFactsTitle')}
-          reason={t('usage.board.page.noCostFactsReason')}
+          reason={t(appCalls ? 'usage.board.page.noAppCallCostFactsReason' : 'usage.board.page.noCostFactsReason')}
         />
         {prices}
       </View>
@@ -79,15 +186,17 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   return (
     <View style={styles.body} testID={`${props.testID}.costFacts`}>
       <View style={styles.grid}>
-        {facts.map((fact) => (
-          <View key={`${fact.kind}:${fact.currency}`} style={styles.cell}>
-            <HappierDataMetric
-              testID={`${props.testID}.fact.${fact.kind}`}
+        {lead ? <View style={styles.cell}>{lead}</View> : null}
+        {shownFacts.map((fact) => {
+          const tokens = resolveUsageMeasuredTokens(fact.tokens);
+          const factId = fact.sources.includes(vendorApiEquivalentUsageCostSource) ? vendorApiEquivalentUsageCostSource : fact.kind;
+          const figure = <HappierDataMetric
+              testID={`${props.testID}.fact.${factId}`}
               theme={chartTheme}
               size="stat"
               showLabel
-              label={t(KIND_TITLE[fact.kind])}
-              value={fact.amountUsd ?? fact.tokens.total}
+              label={costFactTitle(fact, appCalls)}
+              value={fact.amountUsd ?? tokens.total ?? '—'}
               {...(fact.amountUsd === null
                 ? { unit: t('usage.board.page.tokensUnit') }
                 : {})}
@@ -96,22 +205,26 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
                   ? formatTokenCount
                   : (value) => formatUsageCost(value, fact.currency)
               }
-              caption={[
-                fact.amountUsd === null
-                  ? t('usage.board.page.unpricedCaption')
-                  : t('usage.board.page.factTokens', {
-                      tokens: formatTokenCount(fact.tokens.total),
-                    }),
-                fact.complete || partialOnce ? null : t('usage.board.page.factIncomplete'),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            />
-          </View>
-        ))}
+              // Off the page a partial fact keeps its qualifier in view, where the number would otherwise mislead; on
+              // the page the header says it once. Its token basis is read on press.
+              caption={fact.complete || partialOnce || pageHasDetail ? undefined : t('usage.board.page.factIncomplete')}
+            />;
+          return <View key={`${factId}:${fact.currency}`} style={styles.cell}>
+            {/* Whether recorded money still covers unpriced tokens is the basis chip's caveat when there is one (81 R10). */}
+            <ChartDatum testID={`${props.testID}.fact.${factId}.detail`}
+              datum={readCostFactBasis(fact, appCalls, basisChip ? null : t('usage.board.page.factUnpricedOverlap'))}>
+              {figure}
+            </ChartDatum>
+          </View>;
+        })}
       </View>
-      {partialOnce ? (
-        <Text style={styles.partial} testID={`${props.testID}.partial`}>{usagePartialHistoryLabel()}</Text>
+      {/* The figures count overlapping populations, so they never present as parts of one sum. */}
+      {/* With a lead, "don't add them" is read under its basis chip; the band keeps only a shared "partial history". */}
+      {facts.length > 1 && (partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail || !basisChip) ? (
+        <UsageBodyNote testID={`${props.testID}.partial`}>
+          {[partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail ? usagePartialHistoryLabel() : null,
+            basisChip ? null : t('usage.board.page.factsOverlap')].filter(Boolean).join(' · ')}
+        </UsageBodyNote>
       ) : null}
       {prices}
       <UsageCoverageLine
@@ -125,8 +238,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  partial: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
   body: { gap: 16 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 18 },
-  cell: { flexGrow: 1, flexBasis: 150, minWidth: 0 },
+  // One row of facts (lab d2views-COST); two share a phone row (lab d2views P, 2×2): two bases and the gap fit a 390 px column.
+  cell: { flexGrow: 1, flexBasis: 128, minWidth: 0 },
 }));

@@ -1,15 +1,14 @@
 import chalk from 'chalk';
-import { HappierActionError } from '@happier-dev/sdk';
 import { randomUUID } from 'node:crypto';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
-
+import {
+  readSessionSpawnNewActionResultV1,
+  SessionSpawnNewActionResultV1Schema,
+} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { parseSessionCreateSpawnOptions } from './create/parseSessionCreateSpawnOptions';
@@ -19,8 +18,6 @@ import {
   printSessionWaitSuccess,
   readSessionWaitTimeoutSecondsFlag,
 } from './shared/sessionWaitAction';
-import { resolveConnectedServicesLaunchAuthWithInventory } from '@/cli/connectedServicesLaunchAuth';
-import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
 
@@ -31,40 +28,6 @@ function hasSpawnNonce(details: unknown): boolean {
     && (details as { accepted?: unknown }).accepted === true
     && typeof (details as { spawnNonce?: unknown }).spawnNonce === 'string'
     && (details as { spawnNonce: string }).spawnNonce.trim());
-}
-
-async function resolveSessionCreateConnectedServices(params: Readonly<{
-  executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
-  parsedOptions: ReturnType<typeof parseSessionCreateSpawnOptions>;
-  input: SessionSpawnNewInputV2;
-  agentId: string;
-}>): Promise<SessionSpawnNewInputV2> {
-  const intent = params.parsedOptions.connectedServicesAuthIntent;
-  if (!intent || intent.kind === 'default') return params.input;
-
-  const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(params.agentId);
-  if (supportedServiceIds.length === 0) {
-    throw new Error('connected_service_auth_unsupported');
-  }
-  const connectedServices = await resolveConnectedServicesLaunchAuthWithInventory({
-    intent,
-    supportedServiceIds,
-    listInventory: async () => {
-      const inventoryResult = normalizeActionExecuteResult(await params.executor.execute(
-        'sessions.spawn.connected_services.list',
-        { agentId: params.agentId, includeUnavailable: false },
-        { surface: 'cli', defaultSessionId: null },
-      ));
-      if (!inventoryResult.ok) {
-        throw new HappierActionError(inventoryResult.errorCode,
-          inventoryResult.errorMessage ?? inventoryResult.errorCode, inventoryResult.details);
-      }
-      return inventoryResult.data ?? null;
-    },
-  });
-  return connectedServices
-    ? { ...params.input, connectedServices }
-    : params.input;
 }
 
 export async function cmdSessionCreate(
@@ -92,7 +55,7 @@ export async function cmdSessionCreate(
   const effectiveSpawnAttemptId = spawnAttemptId ?? randomUUID();
   const startupStartedAt = performance.now();
   let startupPhaseStartedAt = startupStartedAt;
-  const recordStartupPhase = (phase: 'entered' | 'credentials' | 'normalization' | 'connected_services' | 'spawn_dispatch'): void => {
+  const recordStartupPhase = (phase: 'entered' | 'credentials' | 'normalization' | 'spawn_dispatch'): void => {
     const now = performance.now();
     try {
       logger.infoFile('[session-create] Startup phase', { phase, spawnAttemptId: effectiveSpawnAttemptId,
@@ -124,7 +87,7 @@ export async function cmdSessionCreate(
     externalActionClient: true,
     ...(spawnRequest.machineId ? { machineId: spawnRequest.machineId } : {}),
   });
-  if (credentials.credentialProvenance === 'api_token' && !spawnRequest.machineId) {
+  if (!spawnRequest.machineId) {
     const machineTarget = await executor.resolveMachineTarget();
     if (!machineTarget.ok) {
       if (structuredCreationOutput) {
@@ -134,6 +97,7 @@ export async function cmdSessionCreate(
           error: {
             code: machineTarget.code,
             ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
+            ...(machineTarget.details ? { details: machineTarget.details } : {}),
           },
         });
         return;
@@ -141,6 +105,7 @@ export async function cmdSessionCreate(
       throw Object.assign(new Error(machineTarget.code), {
         code: machineTarget.code,
         ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
+        ...(machineTarget.details ? { details: machineTarget.details } : {}),
       });
     }
     spawnRequest.machineId = machineTarget.machineId;
@@ -149,16 +114,9 @@ export async function cmdSessionCreate(
   try {
     const normalizedSpawn = await normalizeSessionCreateSpawnRequest(spawnRequest);
     recordStartupPhase('normalization');
-    const resolvedActionInput = await resolveSessionCreateConnectedServices({
-      executor,
-      parsedOptions,
-      input: normalizedSpawn.input,
-      agentId: normalizedSpawn.agentId,
-    });
-    recordStartupPhase('connected_services');
     actionRes = await executor.execute(
       'session.spawn_new',
-      resolvedActionInput,
+      normalizedSpawn.input,
       {
         surface: 'cli',
         defaultSessionId: null,
@@ -168,36 +126,30 @@ export async function cmdSessionCreate(
     );
     recordStartupPhase('spawn_dispatch');
   } catch (error) {
-    const mapped = mapUnknownErrorToControlError(error);
+    const actionFailure = normalizeCliActionThrownError(error).failure;
+    const failure = projectCliActionFailure(actionFailure);
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,
         kind: 'session_create',
-        error: {
-          code: mapped.code,
-          ...(mapped.message ? { message: mapped.message } : {}),
-          ...(((error as { details?: unknown })?.details !== undefined) ? { details: (error as { details?: unknown }).details } : {}),
-        },
+        error: failure,
       });
       return;
     }
-    throw Object.assign(new Error(mapped.message ?? (error instanceof Error ? error.message : 'Failed to create session')), {
-      code: mapped.code,
-    });
+    const { message, ...failureMetadata } = failure;
+    throw Object.assign(new Error(formatCliActionFailureText(message, actionFailure)), failureMetadata);
   }
 
   const result = normalizeActionExecuteResult(actionRes);
   if (!result.ok) {
     const isAmbiguousSpawn = hasSpawnNonce(result.details);
+    const failure = projectCliActionFailure(result);
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,
         kind: 'session_create',
         error: {
-          code: result.errorCode,
-          ...(result.errorMessage ? { message: result.errorMessage } : {}),
-          ...(result.candidates ? { candidates: result.candidates } : {}),
-          ...(result.details !== undefined ? { details: result.details } : {}),
+          ...failure,
           ...(isAmbiguousSpawn ? { spawnAttemptId: effectiveSpawnAttemptId } : {}),
         },
       });
@@ -206,10 +158,8 @@ export async function cmdSessionCreate(
     const retryHint = isAmbiguousSpawn
       ? ` Retry with --spawn-attempt-id ${effectiveSpawnAttemptId} --resume-spawn-attempt.`
       : '';
-    throw Object.assign(new Error(`${result.errorMessage ?? result.errorCode}${retryHint}`), {
-      code: result.errorCode,
-      ...(result.details !== undefined ? { details: result.details } : {}),
-    });
+    const { message, ...failureMetadata } = failure;
+    throw Object.assign(new Error(formatCliActionFailureText(message, result, { suffix: retryHint.trim() })), failureMetadata);
   }
   const rawCreated = result.data;
   if (await tryHandleApprovalRequestCreated({
@@ -219,11 +169,11 @@ export async function cmdSessionCreate(
   })) {
     return;
   }
-  const parsedCreated = SessionSpawnNewResultV1Schema.safeParse(rawCreated);
+  const parsedCreated = SessionSpawnNewActionResultV1Schema.safeParse(rawCreated);
   if (!parsedCreated.success) {
     throw new Error('session_create_failed');
   }
-  const created = parsedCreated.data;
+  const created = readSessionSpawnNewActionResultV1(parsedCreated.data);
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
     const error = { code, ...(retryable ? { retryable: true } : {}), ...cause };
@@ -235,7 +185,16 @@ export async function cmdSessionCreate(
       });
       return;
     }
-    throw Object.assign(new Error(code === 'agent_signed_out' ? created.launchError?.message ?? code : code), error);
+    const launchError = 'launchError' in created ? created.launchError : undefined;
+    const launchMessage = code === 'agent_signed_out'
+      || (launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && launchError.childExit)
+      ? launchError?.message ?? code : code;
+    const message = code === 'session_access_authentication_required'
+      ? 'Sign in with a method accepted by this Team, then try again.'
+      : code === 'session_access_authentication_unavailable'
+        ? 'This Team’s required sign-in methods are unavailable. Contact your Home administrator.'
+        : launchMessage;
+    throw Object.assign(new Error(formatCliActionFailureText(message, { errorCode: code, errorMessage: message, ...cause })), error);
   }
   if (created.type === 'pending') {
     if (structuredCreationOutput) {
@@ -275,21 +234,19 @@ export async function cmdSessionCreate(
       executor,
       sessionId: created.sessionId,
       timeoutSeconds: readSessionWaitTimeoutSecondsFlag(argv),
-    });
+    }).catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
     if (!waitResult.ok) {
+      const failure = projectCliActionFailure(waitResult);
       if (json) {
         await printJsonEnvelope({
           ok: false,
           kind: 'session_create',
-          error: {
-            code: waitResult.errorCode,
-            ...(waitResult.candidates ? { candidates: waitResult.candidates } : {}),
-            ...(waitResult.errorMessage ? { message: waitResult.errorMessage } : {}),
-          },
+          error: failure,
         });
         return;
       }
-      throw new Error(waitResult.errorMessage ?? waitResult.errorCode);
+      const { message, ...failureMetadata } = failure;
+      throw Object.assign(new Error(formatCliActionFailureText(message, waitResult)), failureMetadata);
     }
     if (await tryHandleApprovalRequestCreated({
       envelopeKind: 'session_create',

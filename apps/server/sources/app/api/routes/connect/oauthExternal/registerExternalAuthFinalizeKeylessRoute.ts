@@ -27,10 +27,11 @@ import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveK
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { isCurrentAccountDirectoryOAuthTarget } from "./accountDirectoryOAuthTarget";
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
 import {
     isTeamOwnedConnectionAdmission,
@@ -64,6 +65,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 pending: z.string().check(z.minLength(1)),
                 proof: z.string().check(z.minLength(1)),
                 username: z.optional(z.string().check(z.minLength(1))),
+                termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
             }),
             response: {
                 200: ExternalOAuthFinalizeAuthSuccessResponseSchema,
@@ -75,6 +77,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     "keyed-authentication-required",
                     "signup-provider-disabled",
                     "team_authentication_required",
+                    "terms_acceptance_required",
                 ]) })]),
                 404: z.object({ error: z.literal("unsupported-provider") }),
                 409: z.union([AccountDirectoryRouteErrorResponseV1Schema, z.object({ error: z.enum(["restore-required", "username-taken", "auth_provider_configuration_changed"]) })]),
@@ -377,7 +380,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     tx,
                     identity.accountId,
                     undefined,
-                    {
+                    { signIn: "new", signInMethod: providerId,
                         kind: isAccountDirectory
                             ? "account_directory"
                             : "account",
@@ -441,7 +444,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
 
         if (desiredUsername) {
             const proposedUsername = desiredUsername;
-            const availability = await inTx(tx => readUsernameAvailabilityInTx(tx, '', proposedUsername, requestHomeEnv));
+            const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx, '', proposedUsername, requestHomeEnv));
             if (availability.availability === 'invalid' || availability.availability === 'reserved') {
                 if (usernameProvidedRaw) return reply.code(400).send({ error: 'invalid-username' });
                 desiredUsername = null;
@@ -502,6 +505,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     insertSemantics: { kind: "must_create", accountId },
                     publicKey: null,
                     encryptionMode: currentEligibility.encryptionMode,
+                    termsAcceptance: request.body.termsAcceptance,
                     usernameChange: desiredUsername ? (usernameProvidedRaw
                         ? { kind: 'manual_set', username: desiredUsername }
                         : { kind: 'identity_fill', suggestion: desiredUsername }) : undefined,
@@ -534,7 +538,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                         })
                         : undefined;
                 if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
-                const token = await auth.createTokenInTx(tx, account.id, undefined, {
+                const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: providerId,
                     kind: "account",
                     authority: "present_user",
                     authenticationEvidence,

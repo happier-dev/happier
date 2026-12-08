@@ -1,4 +1,6 @@
 import type { Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     AccountStatus,
     TeamMembershipStatus,
@@ -67,8 +69,34 @@ export async function resolveEffectiveTeamGroupIdsForAccountInTx(
     tx: Tx,
     params: Readonly<{ teamId: string; accountId: string }>,
 ): Promise<readonly string[]> {
-    return (await resolveTeamGroupMembershipsForAccountInTx(tx, params))
-        .filter(membership => membership.effective).map(membership => membership.teamGroupId).sort();
+    return (await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
+        teamIds: [params.teamId], accountId: params.accountId,
+    })).get(params.teamId) ?? [];
+}
+
+/** Resolve a directory page as one indexed membership set, never one read per Team. */
+export async function resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(
+    tx: Tx,
+    params: Readonly<{ teamIds: readonly string[]; accountId: string }>,
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const byTeam = new Map<string, string[]>();
+    for (const teamIds of portableQueryChunks({ values: [...new Set(params.teamIds)], bindingsPerValue: 1, fixedBindings: 4 })) {
+        const rows = await tx.teamGroupMembership.findMany({
+            where: {
+                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+                teamMembership: { ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE.teamMembership,
+                    accountId: params.accountId, teamId: { in: [...teamIds] } },
+            },
+            select: { teamId: true, teamGroupId: true },
+            orderBy: { teamGroupId: "asc" },
+        });
+        for (const row of rows) {
+            const ids = byTeam.get(row.teamId);
+            if (ids) ids.push(row.teamGroupId);
+            else byTeam.set(row.teamId, [row.teamGroupId]);
+        }
+    }
+    return byTeam;
 }
 
 /** Read only this Account's current lifetime memberships, optionally for one credential audience. */
@@ -76,24 +104,50 @@ export async function resolveTeamGroupMembershipsForAccountInTx(
     tx: Tx,
     params: Readonly<{ teamId: string; accountId: string; credentialResourceId?: string }>,
 ): Promise<readonly TeamGroupMembershipLifetimeContext[]> {
-    const memberships = await tx.teamGroupMembership.findMany({
-        where: {
-            teamMembership: { teamId: params.teamId, accountId: params.accountId },
-            group: {
-                teamId: params.teamId,
-                ...(params.credentialResourceId ? { credentialGrants: { some: { resourceId: params.credentialResourceId } } } : {}),
+    return resolveTeamGroupMembershipsForAccountsInTx(tx, { ...params, accountIds: [params.accountId] });
+}
+
+/** Resolve one recipient set through the same Group lifetime projection owner. */
+export async function resolveTeamGroupMembershipsForAccountsInTx(
+    tx: Tx,
+    params: Readonly<{ teamId: string; accountIds: readonly string[]; credentialResourceId?: string }>,
+): Promise<readonly TeamGroupMembershipLifetimeContext[]> {
+    const contexts: TeamGroupMembershipLifetimeContext[] = [];
+    for (const accountIds of portableQueryChunks({
+        values: [...new Set(params.accountIds)], bindingsPerValue: 1,
+        // Two Team predicates, optional resource equality, and Prisma's OFFSET bind.
+        fixedBindings: params.credentialResourceId ? 4 : 3,
+    })) {
+        contexts.push(...await resolveTeamGroupMembershipContextsInTx(tx, {
+            where: {
+                teamMembership: { teamId: params.teamId, accountId: { in: [...accountIds] } },
+                group: {
+                    teamId: params.teamId,
+                    ...(params.credentialResourceId ? { credentialGrants: { some: { resourceId: params.credentialResourceId } } } : {}),
+                },
             },
-        },
+        }));
+    }
+    return contexts;
+}
+
+/** Load current Group membership lifetimes for an exact, transaction-scoped audience. */
+export async function resolveTeamGroupMembershipContextsInTx(
+    tx: Tx,
+    input: Readonly<{ where: Prisma.TeamGroupMembershipWhereInput }>,
+): Promise<readonly TeamGroupMembershipLifetimeContext[]> {
+    const rows = await tx.teamGroupMembership.findMany({
+        where: input.where,
         select: {
             nativeContribution: true, sessionAccessStartsAt: true,
             group: { select: { id: true, teamId: true, archivedAt: true } },
             teamMembership: {
-                select: { id: true, status: true, account: { select: { status: true } }, team: { select: { archivedAt: true } } },
+                select: { id: true, accountId: true, status: true, account: { select: { status: true } }, team: { select: { archivedAt: true } } },
             },
         },
     });
-    return memberships.map(row => projectTeamGroupMembershipLifetime({
-        ...row, membership: row.teamMembership, accountId: params.accountId,
+    return rows.map(row => projectTeamGroupMembershipLifetime({
+        ...row, membership: row.teamMembership, accountId: row.teamMembership.accountId,
     }));
 }
 

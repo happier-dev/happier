@@ -1,23 +1,197 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { configuration } from '@/configuration';
 import { createScmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
-import { applyScmReviewedMarkIntent, isScmSelectionReviewed } from '@happier-dev/protocol/scm/reviewedMarks';
-import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { applyScmReviewedMarkIntent } from '@happier-dev/protocol/scm/reviewedMarks';
+import { buildScmChangeKeys, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { resolveReviewComparisonSourceV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { retainRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
-import { encodeRepositoryCheckpointScope } from '../checkpoints/refs';
+import { runWithScmAccountScope } from '../accountScope';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { captureScmComparison, deleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation, readCapturedScmComparison } from './captureScmComparison';
+import { readStoredScmComparison, writeStoredScmComparison, resolveStoredScmComparisonPath } from './comparisonStorage';
 
 describe('captured SCM comparison storage', () => {
   const directories: string[] = [];
   afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
-  it('captures exact immutable endpoints and their net diff without substituting a merge base or HEAD', async () => {
+  it('retains all comparison endpoints and retires the temporary checkpoint in two Git subprocesses', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-batched-retention-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'included change\n');
+    git('add', fixture.trackedPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'pending change\n');
+    const commands: Array<readonly string[]> = [];
+    // Observe the OS boundary while the comparison, checkpoint and Git paths stay real.
+    const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+      const args = request.args.filter(arg => arg !== '--no-optional-locks');
+      if ((args[0] === 'rev-parse' && args.some(arg => arg.startsWith('refs/happier/comparisons/')))
+        || (args[0] === 'for-each-ref' && args.some(arg => arg.startsWith('refs/happier/comparisons/')))
+        || (args[0] === 'update-ref' && (args.includes('--stdin') || args.includes('-d')
+          || args.some(arg => arg.startsWith('refs/happier/comparisons/'))))) commands.push(args);
+      return localWorkspaceSource.spawn(request);
+    } };
+    const scope = { cwd: fixture.rootPath, sessionId: randomUUID() };
+    const capture = () => runWithWorkspaceSource(source, () => captureScmComparison({ ...scope, source: { kind: 'workingTree' } }));
+    const captured = await capture();
+    try {
+      expect(captured.comparison.inventory.state).toBe('complete');
+      expect(captured.comparison.inventory.files[0]?.evidence.unifiedDiff).toContain('+pending change');
+      expect(commands).toHaveLength(2);
+      expect(commands.filter(args => args[0] === 'update-ref')).toEqual([['update-ref', '--stdin']]);
+      const stored = await readStoredScmComparison(resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
+        sessionId: scope.sessionId, comparisonId: captured.comparison.id }));
+      expect(stored.retainedRefs).toHaveLength(3);
+      for (const retained of stored.retainedRefs) expect(git('rev-parse', retained.ref)).toBe(retained.oid);
+      expect(git('for-each-ref', '--format=%(refname)', 'refs/happier/').split('\n').sort())
+        .toEqual(stored.retainedRefs.map(retained => retained.ref).sort());
+      commands.length = 0;
+      expect((await capture()).comparison).toEqual(captured.comparison);
+      expect(commands).toHaveLength(2);
+      const retained = stored.retainedRefs.find(ref => ref.ref.endsWith('/after'))!;
+      git('update-ref', retained.ref, fixture.headCommit);
+      await expect(capture()).rejects.toThrow('Retained comparison endpoint conflicts with its exact identity');
+      expect(git('rev-parse', retained.ref)).toBe(fixture.headCommit);
+      git('update-ref', retained.ref, retained.oid);
+    } finally { await deleteCapturedScmComparison({ ...scope, comparisonId: captured.comparison.id }); }
+  }));
+
+  it('retains ownership when a temporary checkpoint cannot be deleted by the transaction', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-batched-cleanup-' });
+    directories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'pending change\n');
+    let temporaryRef: string | undefined;
+    let lockPath: string | undefined;
+    const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+      const args = request.args.filter(arg => arg !== '--no-optional-locks');
+      if (args[0] === 'update-ref' && args[1]?.startsWith('refs/happier/checkpoints/')) temporaryRef = args[1];
+      if (args[0] === 'update-ref' && args[1] === '--stdin' && temporaryRef && !lockPath) {
+        lockPath = join(fixture.rootPath, '.git', `${temporaryRef}.lock`);
+        writeFileSync(lockPath, 'owned fixture lock');
+      }
+      return localWorkspaceSource.spawn(request);
+    } };
+    const scope = { cwd: fixture.rootPath, sessionId: randomUUID() };
+    let captured: Awaited<ReturnType<typeof captureScmComparison>> | undefined;
+    try {
+      captured = await runWithWorkspaceSource(source, () => captureScmComparison({ ...scope, source: { kind: 'workingTree' } }));
+      expect(lockPath).toBeDefined();
+      expect(captured.comparison.inventory.state).toBe('complete');
+      const stored = await readStoredScmComparison(resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
+        sessionId: scope.sessionId, comparisonId: captured.comparison.id }));
+      expect(stored.retainedRefs).toHaveLength(4);
+      expect(stored.retainedRefs.some(retained => retained.ref === temporaryRef)).toBe(true);
+      for (const retained of stored.retainedRefs) expect(execFileSync('git', ['rev-parse', retained.ref],
+        { cwd: fixture.rootPath, encoding: 'utf8' }).trim()).toBe(retained.oid);
+    } finally {
+      if (lockPath) await rm(lockPath, { force: true });
+      if (captured) await deleteCapturedScmComparison({ ...scope, comparisonId: captured.comparison.id });
+    }
+  }));
+
+  it('leaves no partial endpoint pins when one transaction ref is locked', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-batched-ref-failure-' });
+    directories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'pending change\n');
+    let lockPath: string | undefined;
+    const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+      const args = request.args.filter(arg => arg !== '--no-optional-locks');
+      const prefix = args[0] === 'for-each-ref' ? args.find(arg => arg.startsWith('refs/happier/comparisons/')) : undefined;
+      if (prefix && !lockPath) {
+        lockPath = join(fixture.rootPath, '.git', prefix, 'index.lock');
+        mkdirSync(dirname(lockPath), { recursive: true });
+        writeFileSync(lockPath, 'owned fixture lock');
+      }
+      return localWorkspaceSource.spawn(request);
+    } };
+    try {
+      await expect(runWithWorkspaceSource(source, () => captureScmComparison({ cwd: fixture.rootPath,
+        sessionId: randomUUID(), source: { kind: 'workingTree' } }))).rejects.toThrow('cannot lock ref');
+      expect(lockPath).toBeDefined();
+      expect(execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/happier/'],
+        { cwd: fixture.rootPath, encoding: 'utf8' }).trim()).toBe('');
+    } finally { if (lockPath) await rm(lockPath, { force: true }); }
+  }));
+
+  it('reviews committed changes on an explicit branch without including the checkout or index', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-branch-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    const base = fixture.headCommit;
+    // Independent branch histories are fixture Git plumbing; the checkout never changes branches.
+    const branchCommit = (name: string, path: string, text: string) => {
+      const env = { ...process.env, GIT_INDEX_FILE: join(fixture.rootPath, `${name}.index`) };
+      const indexedGit = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, env, encoding: 'utf8' }).trim();
+      const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: fixture.rootPath, input: text, encoding: 'utf8' }).trim();
+      indexedGit('read-tree', base);
+      indexedGit('update-index', '--add', '--cacheinfo', `100644,${blob},${path}`);
+      const commit = git('commit-tree', indexedGit('write-tree'), '-p', base, '-m', name);
+      git('update-ref', `refs/heads/${name}`, commit);
+      return commit;
+    };
+    branchCommit('review-base', 'base-only.txt', 'base advanced independently\n');
+    const head = branchCommit('review-head', 'branch-only.txt', 'selected branch evidence\n');
+    await writeFile(join(fixture.rootPath, 'checkout-only.txt'), 'unrelated checked-out branch\n');
+    git('add', 'checkout-only.txt'); git('commit', '-m', 'checkout branch');
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'staged content\n');
+    git('add', fixture.trackedPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'unstaged content\n');
+    const before = { head: git('rev-parse', 'HEAD'), status: git('status', '--porcelain'), index: git('write-tree') };
+    const control = await captureScmComparison({ cwd: fixture.rootPath,
+      source: { kind: 'branch', base: 'review-base', head: 'review-head' } });
+    expect(control.comparison.endpoints).toEqual({ before: base, after: head });
+    expect(control.comparison.inventory.files.map(file => file.path)).toEqual(['branch-only.txt']);
+    const input = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: 'claude' }],
+      instructions: 'Review the selected branch.', changeType: 'committed',
+      base: { kind: 'branch', baseBranch: 'review-base' }, headRef: ' review-head ' });
+    const source = await resolveReviewComparisonSourceV1(input);
+    expect(source).toEqual({ kind: 'branch', base: 'review-base', head: 'review-head' });
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, source: source! });
+    expect(captured.comparison.endpoints).toEqual({ before: base, after: head });
+    expect(captured.comparison.inventory.state).toBe('complete');
+    expect(captured.comparison.inventory.files.map(file => file.path)).toEqual(['branch-only.txt']);
+    expect(captured.comparison.inventory.files[0]?.evidence).toMatchObject({ state: 'available',
+      unifiedDiff: expect.stringContaining('+selected branch evidence') });
+    const defaultSource = await resolveReviewComparisonSourceV1({ ...input, headRef: undefined });
+    expect(defaultSource).toEqual({ kind: 'branch', base: 'review-base', head: 'HEAD' });
+    const defaultCaptured = await captureScmComparison({ cwd: fixture.rootPath, source: defaultSource! });
+    expect(defaultCaptured.comparison.endpoints).toEqual({ before: base, after: before.head });
+    expect(defaultCaptured.comparison.inventory.files.map(file => file.path)).toEqual(['checkout-only.txt']);
+    expect({ head: git('rev-parse', 'HEAD'), status: git('status', '--porcelain'), index: git('write-tree') }).toEqual(before);
+  }));
+
+  it('captures only the selected working-tree area with matching retained endpoints', async () => runWithScmAccountScope('capture-comparison-test', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-area-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'included contents\n');
+    await writeFile(join(fixture.rootPath, 'included.txt'), 'included only\n');
+    git('add', fixture.trackedPath, 'included.txt');
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'pending contents\n');
+    await writeFile(join(fixture.rootPath, 'pending.txt'), 'pending only\n');
+    const included = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree', area: 'included' } });
+    const pending = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree', area: 'pending' } });
+    expect(included.comparison.inventory.state).toBe('complete');
+    expect(pending.comparison.inventory.state).toBe('complete');
+    expect(included.comparison.inventory.files.map(file => file.path).sort()).toEqual([fixture.trackedPath, 'included.txt'].sort());
+    expect(pending.comparison.inventory.files.map(file => file.path).sort()).toEqual([fixture.trackedPath, 'pending.txt'].sort());
+    expect(git('show', `${included.comparison.endpoints.after}:${fixture.trackedPath}`)).toBe('included contents');
+    expect(git('show', `${pending.comparison.endpoints.before}:${fixture.trackedPath}`)).toBe('included contents');
+    expect(git('show', `${pending.comparison.endpoints.after}:${fixture.trackedPath}`)).toBe('pending contents');
+    await expect(readCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: included.comparison.id,
+      source: { kind: 'workingTree', area: 'pending' } })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+  }));
+
+  it('captures exact immutable endpoints and their net diff without substituting a merge base or HEAD', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-exact-range-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -40,9 +214,9 @@ describe('captured SCM comparison storage', () => {
       expect(captured.comparison.inventory.files.map(file => file.path).sort()).toEqual(['after-only.txt', 'before-only.txt']);
       expect(captured.comparison.inventory.files.find(file => file.path === 'before-only.txt')?.changeKind).toBe('deleted');
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('does not claim complete range coverage when an immutable endpoint is missing', async () => {
+  it('does not claim complete range coverage when an immutable endpoint is missing', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-missing-range-' });
     directories.push(fixture.rootPath);
     const captured = await captureScmComparison({ cwd: fixture.rootPath,
@@ -52,9 +226,9 @@ describe('captured SCM comparison storage', () => {
       expect(captured.comparison.inventory.files).toEqual([]);
       expect(captured.comparison.inventory.reasons.length).toBeGreaterThan(0);
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('does not demand-fetch missing promisor blobs while capturing an exact revision range', async () => {
+  it('does not demand-fetch missing promisor blobs while capturing an exact revision range', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-range-no-fetch-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -78,9 +252,9 @@ describe('captured SCM comparison storage', () => {
         .toEqual({ complete: false, blobAcquired: false });
       expect(captured.comparison.inventory.reasons.length).toBeGreaterThan(0);
     } finally { await deleteCapturedScmComparison({ cwd: checkout, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('returns typed unavailable for a missing Session baseline instead of capturing the current worktree', async () => {
+  it('returns typed unavailable for a missing Session baseline instead of capturing the current worktree', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-session-no-baseline-' });
     directories.push(fixture.rootPath);
     const sessionId = randomUUID();
@@ -97,9 +271,9 @@ describe('captured SCM comparison storage', () => {
       await writeFile(join(fixture.rootPath, fixture.trackedPath), 'another current edit\n');
       expect(await readCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: captured.comparison.id })).toEqual(captured);
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('lets a Session investigate a Machine capture without exposing another Session capture', async () => {
+  it('lets a Session investigate a Machine capture without exposing another Session capture', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-machine-review-' });
     directories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Machine change\n');
@@ -118,13 +292,12 @@ describe('captured SCM comparison storage', () => {
         .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
       const scoped = await captureScmComparison({ cwd: fixture.rootPath, sessionId, source: { kind: 'workingTree' } });
       expect(scoped.comparison.id).toBe(machine.comparison.id);
-      const scopedPath = join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons',
-        encodeRepositoryCheckpointScope(sessionId), `${scoped.comparison.id}.json`);
-      const content = await readFile(scopedPath, 'utf8');
+      const scopedPath = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
+        sessionId, comparisonId: scoped.comparison.id });
+      const content = await readFile(scopedPath);
       try {
-        const stored = JSON.parse(content) as Record<string, unknown>;
-        delete stored.sessionId;
-        await writeFile(scopedPath, JSON.stringify(stored));
+        const { sessionId: _removed, ...stored } = await readStoredScmComparison(scopedPath);
+        await writeStoredScmComparison(scopedPath, stored);
         await expect(readCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: scoped.comparison.id }))
           .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
         await writeFile(scopedPath, '{');
@@ -141,9 +314,9 @@ describe('captured SCM comparison storage', () => {
           comparisonId: privateCapture.comparison.id })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
       } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: privateCapture.comparison.id }); }
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: machine.comparison.id }); }
-  });
+  }));
 
-  it('isolates reviewed content by resolved turn selectors in new and retained captures', async () => {
+  it('isolates reviewed content by resolved turn selectors in new and retained captures', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-review-turn-scope-' });
     directories.push(fixture.rootPath);
     const captures = [];
@@ -166,21 +339,20 @@ describe('captured SCM comparison storage', () => {
       const record = applyScmReviewedMarkIntent(first.comparison, null, refs, true);
       expect(new Set(captures.map(capture => scope(capture.comparison))).size).toBe(4);
       for (const captured of captures.slice(1)) {
-        expect(isScmSelectionReviewed(record, captured.comparison,
-          captured.comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id)))).toBe(false);
+        expect(record.scopeId).not.toBe(scope(captured.comparison));
       }
       // A pre-normalization retained capture stores selectors in metadata/session, not source.
-      const path = join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons',
-        encodeRepositoryCheckpointScope(first.sessionId), `${first.comparison.id}.json`);
-      const stored = JSON.parse(await readFile(path, 'utf8')) as { comparison: typeof first.comparison; metadata: typeof first.metadata };
+      const path = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
+        sessionId: first.sessionId, comparisonId: first.comparison.id });
+      const stored = await readStoredScmComparison(path);
       stored.comparison.source = { kind: 'turnCheckpoint' };
       stored.metadata.source = { kind: 'turnCheckpoint' };
-      await writeFile(path, JSON.stringify(stored));
+      await writeStoredScmComparison(path, stored);
       const retained = await readCapturedScmComparison({ cwd: fixture.rootPath, sessionId: first.sessionId, comparisonId: first.comparison.id });
       expect(retained.comparison.id).toBe(first.comparison.id);
       expect(retained.comparison.inventory).toEqual(first.comparison.inventory);
       expect(scope(retained.comparison)).toBe(scope(first.comparison));
-      expect(isScmSelectionReviewed(record, retained.comparison, refs)).toBe(true);
+      expect(record.reviewedChangeKeys).toEqual(refs.flatMap(ref => buildScmChangeKeys(retained.comparison).get(ref) ?? []));
       await expect(readCapturedScmComparison({ cwd: fixture.rootPath, sessionId: first.sessionId,
         comparisonId: first.comparison.id, source: { kind: 'turnCheckpoint', sessionId: 'foreign-session' } }))
         .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
@@ -208,15 +380,15 @@ describe('captured SCM comparison storage', () => {
         if (!result.success) throw new Error(result.error);
         expect(result.result.output.comparison?.id).toBe(first.comparison.id);
         expect(result.result.output.comparison?.source).toEqual(first.comparison.source);
-        expect(isScmSelectionReviewed(record, result.result.output.comparison!, refs)).toBe(true);
+        expect(record.reviewedChangeKeys).toEqual(refs.flatMap(ref => buildScmChangeKeys(result.result.output.comparison!).get(ref) ?? []));
       }
     } finally {
       await Promise.all(captures.map(capture => deleteCapturedScmComparison({ cwd: fixture.rootPath,
         sessionId: capture.sessionId, comparisonId: capture.comparison.id })));
     }
-  });
+  }));
 
-  it('preserves legacy occurrence ids byte for byte on real Git multi-hunk and metadata evidence', async () => {
+  it('preserves legacy occurrence ids byte for byte on real Git multi-hunk and metadata evidence', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-hunk-id-vectors-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' });
@@ -242,9 +414,9 @@ describe('captured SCM comparison storage', () => {
         }));
       }
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('captures and materializes the same raw endpoint when replacement refs predate capture', async () => {
+  it('captures and materializes the same raw endpoint when replacement refs predate capture', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-raw-capture-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -262,9 +434,9 @@ describe('captured SCM comparison storage', () => {
         comparisonId: captured.comparison.id, directory: join(fixture.rootPath, 'investigation') });
       expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toBe('Actual endpoint\n');
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('refuses a redirected investigation root before materializing captured objects', async () => {
+  it('refuses a redirected investigation root before materializing captured objects', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-pinned-root-' });
     directories.push(fixture.rootPath);
     const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
@@ -277,9 +449,9 @@ describe('captured SCM comparison storage', () => {
         comparisonId: captured.comparison.id, directory: root })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
       expect(await readdir(outside)).toEqual([]);
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('refuses retained replacement-influenced evidence rather than combining it with raw endpoint files', async () => {
+  it('refuses retained replacement-influenced evidence rather than combining it with raw endpoint files', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-retained-replacement-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -295,13 +467,12 @@ describe('captured SCM comparison storage', () => {
       '--find-renames', '--find-copies', '--patch', '--binary', '--full-index', captured.comparison.endpoints.before!,
       captured.comparison.endpoints.after!, '--', `:(literal)${fixture.trackedPath}`) + '\n';
     expect(legacyPatch).toContain('+Forged endpoint');
-    const directory = join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons', encodeRepositoryCheckpointScope(sessionId));
-    directories.push(directory);
-    const path = join(directory, `${captured.comparison.id}.json`);
-    const stored = JSON.parse(await readFile(path, 'utf8')) as { comparison: typeof captured.comparison };
+    const path = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, sessionId, comparisonId: captured.comparison.id });
+    directories.push(dirname(path));
+    const stored = await readStoredScmComparison(path);
     const legacy = stored.comparison.inventory.files.find(file => file.path === fixture.trackedPath)!;
     legacy.evidence = { state: 'available', unifiedDiff: legacyPatch.slice(legacyPatch.indexOf('diff --git ')) };
-    await writeFile(path, JSON.stringify(stored));
+    await writeStoredScmComparison(path, stored);
     git('replace', '-d', git('rev-parse', `HEAD:${fixture.trackedPath}`));
     try {
       expect((await readCapturedScmComparison({ ...scope, comparisonId: captured.comparison.id })).files[0]?.unifiedDiff)
@@ -309,9 +480,9 @@ describe('captured SCM comparison storage', () => {
       await expect(prepareCapturedScmComparisonInvestigation({ ...scope, comparisonId: captured.comparison.id,
         directory: join(fixture.rootPath, 'investigation') })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
     } finally { await deleteCapturedScmComparison({ ...scope, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it.each(['before', 'after'] as const)('investigates a valid retained capture with native zero diff context set %s capture', async when => {
+  it.each(['before', 'after'] as const)('investigates a valid retained capture with native zero diff context set %s capture', async when => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-retained-diff-context-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -322,14 +493,15 @@ describe('captured SCM comparison storage', () => {
     const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
     if (when === 'after') git('config', 'diff.context', '0');
     try {
+      expect(git('show', `${captured.comparison.endpoints.after}:${fixture.trackedPath}`)).toBe('First\nNew\nLast');
       const pinned = await prepareCapturedScmComparisonInvestigation({ cwd: fixture.rootPath,
         comparisonId: captured.comparison.id, directory: join(fixture.rootPath, 'investigation') });
       expect(await readFile(join(pinned.beforeDirectory, fixture.trackedPath), 'utf8')).toBe('First\nOld\nLast\n');
       expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toBe('First\nNew\nLast\n');
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('investigates a captured copy whose source also changes in the same staged endpoint', async () => {
+  it('investigates a captured copy whose source also changes in the same staged endpoint', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-retained-copy-' });
     directories.push(fixture.rootPath);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
@@ -347,41 +519,100 @@ describe('captured SCM comparison storage', () => {
       expect(await readFile(join(pinned.afterDirectory, 'copy.txt'), 'utf8')).toBe(original);
       expect(await readFile(join(pinned.afterDirectory, fixture.trackedPath), 'utf8')).toContain('Changed');
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
-  });
+  }));
 
-  it('reads recursive stored extras, preserves identity constraints and canonically rewrites before owned pin deletion', async () => {
+  it('reads recursive stored extras, preserves identity constraints and canonically rewrites before owned pin deletion', async () => runWithScmAccountScope('capture-comparison-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-stored-comparison-' });
     directories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Changed\n');
     const sessionId = randomUUID();
     const captured = await captureScmComparison({ cwd: fixture.rootPath, sessionId, source: { kind: 'workingTree' } });
     const scope = { cwd: fixture.rootPath, sessionId, comparisonId: captured.comparison.id };
-    const directory = join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons', encodeRepositoryCheckpointScope(sessionId));
-    directories.push(directory);
-    const path = join(directory, `${scope.comparisonId}.json`);
-    const original = JSON.parse(await readFile(path, 'utf8')) as { retainedRefs: { ref: string; oid: string }[] };
+    const path = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, sessionId, comparisonId: scope.comparisonId });
+    directories.push(dirname(path));
+    const original = await readStoredScmComparison(path);
     const stored = { ...original, sessionId, future: true,
       metadata: { ...captured.metadata, future: true, source: { ...captured.metadata.source, future: true } },
       comparison: { ...captured.comparison, future: true, repository: { ...captured.comparison.repository, future: true },
         inventory: { ...captured.comparison.inventory, future: true, files: captured.comparison.inventory.files.map(file => ({ ...file,
           evidence: { ...file.evidence, future: true }, occurrences: file.occurrences.map(occurrence => ({ ...occurrence,
-            future: true, before: { ...occurrence.before, future: true } })),
+            future: true, ...(occurrence.before ? { before: { ...occurrence.before, future: true } } : {}) })),
         })) } },
       retainedRefs: original.retainedRefs.map(ref => ({ ...ref, future: true })),
     };
-    await writeFile(path, JSON.stringify(stored));
+    await writeStoredScmComparison(path, stored);
     expect(await readCapturedScmComparison(scope)).toEqual(captured);
     await expect(readCapturedScmComparison({ ...scope, cwd: '/another-repository' })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
     await expect(readCapturedScmComparison({ ...scope, source: { kind: 'commit', commit: 'HEAD' } })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
-    await writeFile(path, JSON.stringify({ ...stored, sessionId: 'another-session' }));
+    await writeStoredScmComparison(path, { ...stored, sessionId: 'another-session' });
     await expect(readCapturedScmComparison(scope)).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
-    await writeFile(path, JSON.stringify({ ...stored, comparison: { ...stored.comparison, endpoints: { before: 1 } } }));
+    // @ts-expect-error Deliberately corrupt persisted endpoints at the filesystem boundary.
+    await writeStoredScmComparison(path, { ...stored, comparison: { ...stored.comparison, endpoints: { before: 1 } } });
     await expect(readCapturedScmComparison(scope)).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
-    await writeFile(path, JSON.stringify(stored));
+    await writeStoredScmComparison(path, stored);
     await captureScmComparison({ cwd: fixture.rootPath, sessionId, source: { kind: 'workingTree' } });
     expect(await readFile(path, 'utf8')).not.toContain('"future"');
-    await writeFile(path, JSON.stringify(stored));
+    await writeStoredScmComparison(path, stored);
     await deleteCapturedScmComparison(scope);
     await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+
+  it('reads a detached Workflow Run origin Session capture only inside that Run scope', async () => {
+    const accountId = `workflow-origin-${randomUUID()}`;
+    const originSessionId = randomUUID();
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-workflow-origin-' });
+    directories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Origin Session change\n');
+    const captured = await runWithScmAccountScope(accountId, () => captureScmComparison({ cwd: fixture.rootPath,
+      sessionId: originSessionId, source: { kind: 'workingTree' } }));
+    const read = { cwd: fixture.rootPath, comparisonId: captured.comparison.id };
+    try {
+      // The Run's admitted origin is the starter's own direct-read selector.
+      await expect(runWithScmAccountScope(accountId, () => readCapturedScmComparison(read), undefined, originSessionId))
+        .resolves.toEqual(captured);
+      // Direct callers keep their own selector, and a nested direct SCM scope does not inherit the Run's origin.
+      await expect(runWithScmAccountScope(accountId, () => readCapturedScmComparison(read)))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(runWithScmAccountScope(accountId, () => runWithScmAccountScope(accountId,
+        () => readCapturedScmComparison(read)), undefined, originSessionId)).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(runWithScmAccountScope(accountId, () => readCapturedScmComparison(read), undefined, randomUUID()))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+    } finally {
+      await runWithScmAccountScope(accountId, () => deleteCapturedScmComparison({ ...read, sessionId: originSessionId }));
+    }
   });
+
+  it('qualifies comparisons across linked git worktrees of the same repository while failing closed for unrelated repositories', async () => runWithScmAccountScope('capture-comparison-worktree-test', async () => {
+    const mainFixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-worktree-main-' });
+    const otherFixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-worktree-other-' });
+    directories.push(mainFixture.rootPath, otherFixture.rootPath);
+    const worktreePath = join(mainFixture.rootPath, '.dev', 'worktree', 'qa-332');
+    const siblingWorktreePath = join(mainFixture.rootPath, '.dev', 'worktree', 'qa-332-sibling');
+    const nestedRepoPath = join(mainFixture.rootPath, 'nested-independent-repo');
+    await mkdir(dirname(worktreePath), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '-b', 'qa-332', worktreePath, 'HEAD'], { cwd: mainFixture.rootPath, encoding: 'utf8' });
+    execFileSync('git', ['worktree', 'add', '-b', 'qa-332-sibling', siblingWorktreePath, 'HEAD'], { cwd: mainFixture.rootPath, encoding: 'utf8' });
+    await mkdir(nestedRepoPath, { recursive: true });
+    execFileSync('git', ['init'], { cwd: nestedRepoPath, encoding: 'utf8' });
+
+    await writeFile(join(worktreePath, mainFixture.trackedPath), 'Worktree PR change\n');
+    execFileSync('git', ['add', mainFixture.trackedPath], { cwd: worktreePath, encoding: 'utf8' });
+    execFileSync('git', ['commit', '-m', 'Worktree PR commit'], { cwd: worktreePath, encoding: 'utf8' });
+
+    const sessionId = randomUUID();
+    const captured = await captureScmComparison({ cwd: worktreePath, sessionId, source: { kind: 'commit', commit: 'HEAD' } });
+    try {
+      expect(captured.comparison.repository.rootPath).toBe(worktreePath);
+      expect(await readCapturedScmComparison({ cwd: mainFixture.rootPath, sessionId, comparisonId: captured.comparison.id })).toEqual(captured);
+      expect(await readCapturedScmComparison({ cwd: siblingWorktreePath, sessionId, comparisonId: captured.comparison.id })).toEqual(captured);
+      await expect(readCapturedScmComparison({ cwd: otherFixture.rootPath, sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(readCapturedScmComparison({ cwd: nestedRepoPath, sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(readCapturedScmComparison({ cwd: '/tmp', sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+    } finally {
+      await deleteCapturedScmComparison({ cwd: worktreePath, sessionId, comparisonId: captured.comparison.id });
+    }
+  }));
 });

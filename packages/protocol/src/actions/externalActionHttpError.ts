@@ -1,13 +1,15 @@
-import { z } from 'zod/mini';
+import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { maxCodeUnits } from '../strings/maxCodeUnits.js';
-import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrant.js';
-import { UNEXPECTED_ACTION_FAILURE_CODES_V1 } from './actionExecutionResult.js';
-import { EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1 } from './externalActionLimits.js';
+import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
+import { ClientActionRpcFailureCodeV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, UNEXPECTED_ACTION_FAILURE_CODES_V1, projectUnexpectedActionFailureV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from './actionExecutionResult.js';
+import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
+import { ExternalActionRequestIdV1Schema } from './externalActionRequestId.js';
 
-export const ExternalActionRequestIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1), z.refine((value) => value.trim() === value, 'requestId must not have outer whitespace')));
+export { ExternalActionRequestIdV1Schema };
 
-const EXTERNAL_ACTION_HTTP_ERROR_CODES_V1 = [
+const ExternalActionHttpErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_action',
   'invalid_envelope',
   'request_too_large',
@@ -20,17 +22,20 @@ const EXTERNAL_ACTION_HTTP_ERROR_CODES_V1 = [
   'project_requester_home_unavailable',
   'invalid_encrypted_envelope',
   'encrypted_action_unsupported',
-] as const;
-const ExternalActionHttpErrorCodeV1Schema = lazyZodSchema(() => z.enum(EXTERNAL_ACTION_HTTP_ERROR_CODES_V1));
+] as const));
 export type ExternalActionHttpErrorCodeV1 = z.infer<typeof ExternalActionHttpErrorCodeV1Schema>;
 
 const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'credential_scope_denied',
+  'source_access_denied',
+  'source_changed',
   'present_user_required',
   'target_required',
   'target_not_local',
   'target_unavailable',
   'session_input_target_update_required',
+  // The owner's typed cap refusal: the requester was admitted to ask, and the answer is about their own Preset.
+  'preset_limit_reached',
 ] as const;
 const EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES = [
   'invalid_token',
@@ -43,7 +48,8 @@ const EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES = [
  * input, execution detail, target metadata, or daemon diagnostics.
  */
 export const ExternalActionHttpErrorCodeSchema = lazyZodSchema(() => z.enum([
-  ...EXTERNAL_ACTION_HTTP_ERROR_CODES_V1,
+  ...ExternalActionHttpErrorCodeV1Schema.options,
+  ...ClientActionRpcFailureCodeV1Schema.options,
   ...EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES,
   ...EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES,
 ]));
@@ -52,9 +58,10 @@ export type ExternalActionHttpErrorCode = z.infer<typeof ExternalActionHttpError
 /**
  * One bounded vocabulary for failures that occur before a protected Action
  * request has been opened. HTTP adapters and the reserved daemon relay project
- * the same codes; authentication-only failures remain at their HTTP boundary.
+ * the same codes, including a refused root proof's invalid_token. Authentication
+ * service availability failures remain at their HTTP boundary.
  */
-export const ExternalActionPreOpenFailureCodeSchema = lazyZodSchema(() => (<const Values extends readonly string[], const Excluded extends readonly Values[number][]>(values: Values, excluded: Excluded) => { for (const value of excluded) if (!values.includes(value)) throw new Error(`Key ${value} not found in enum`); return z.enum(values.filter((value): value is Exclude<Values[number], Excluded[number]> => !excluded.some(item => item === value))); })(ExternalActionHttpErrorCodeSchema.options, EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES));
+export const ExternalActionPreOpenFailureCodeSchema = lazyZodSchema(() => (<const Values extends readonly string[], const Excluded extends readonly Values[number][]>(values: Values, excluded: Excluded) => { for (const value of excluded) if (!values.includes(value)) throw new Error(`Key ${value} not found in enum`); return z.enum(values.filter((value): value is Exclude<Values[number], Excluded[number]> => !excluded.some(item => item === value))); })(ExternalActionHttpErrorCodeSchema.options, EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES.filter(code => code !== 'invalid_token')));
 export type ExternalActionPreOpenFailureCode = z.infer<
   typeof ExternalActionPreOpenFailureCodeSchema
 >;
@@ -66,35 +73,76 @@ export const ExternalActionHttpErrorV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type ExternalActionHttpErrorV1 = z.infer<typeof ExternalActionHttpErrorV1Schema>;
 
+/** Content-free refusal location supplied by the target admission owner. */
+export const ExternalActionTargetRefusalPhaseSchema = lazyZodSchema(() => z.enum([
+  'target_placement', 'target_cancelled', 'target_custodian', 'target_installation', 'target_requester_context',
+]));
+export type ExternalActionTargetRefusalPhase = z.infer<typeof ExternalActionTargetRefusalPhaseSchema>;
+
 const ExternalActionInvalidRequestHttpErrorSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('invalid_request'),
   code: ExternalActionPreOpenFailureCodeSchema,
   requestId: z.optional(ExternalActionRequestIdV1Schema),
+  failureCause: z.optional(ActionFailureCauseV1Schema),
+}));
+const ExternalActionTargetRefusalHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+  ...ExternalActionInvalidRequestHttpErrorSchema.shape,
+  code: z.literal('target_not_local'),
+  phase: z.optional(ExternalActionTargetRefusalPhaseSchema),
 }));
 export const ExternalActionManagedAdmissionReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   managedId: z.string().check(z.minLength(1), z.refine(value => value.trim() === value)),
 }));
 export type ExternalActionManagedAdmissionReceiptV1 = z.infer<typeof ExternalActionManagedAdmissionReceiptV1Schema>;
-const ExternalActionManagedWaitingHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+const ExternalActionTargetUnavailableHttpErrorSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('invalid_request'), code: z.literal('target_unavailable'),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
-  managedAdmission: ExternalActionManagedAdmissionReceiptV1Schema,
+  managedAdmission: z.optional(ExternalActionManagedAdmissionReceiptV1Schema),
+  diagnostic: z.optional(MachineAvailabilityDiagnosticV1Schema),
+  failureCause: ActionExecuteFailureSchema.shape.failureCause,
 }));
+
+export { ExternalActionAuthorizationRefusalPhaseSchema, type ExternalActionAuthorizationRefusalPhase } from './externalActionAuthorizationRefusalPhase.js';
 
 const ExternalActionAuthenticationHttpErrorSchema = lazyZodSchema(() => z.strictObject({
   error: z.enum(EXTERNAL_ACTION_HTTP_AUTHENTICATION_ERROR_CODES),
+  authorizationRefusal: z.optional(ExternalActionAuthorizationRefusalPhaseSchema),
+  details: ActionExecuteFailureSchema.shape.details,
+  failureCause: ActionExecuteFailureSchema.shape.failureCause,
 }));
-export const ExternalActionCredentialScopeDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
-  admissionStage: z.literal('execution_authorization'),
-  grantReason: ApiTokenGrantDenialReasonV1Schema,
-}));
+export const ExternalActionCredentialScopeDiagnosticV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    admissionStage: z.literal('execution_authorization'),
+    grantReason: ApiTokenGrantDenialReasonV1Schema,
+  }),
+  z.strictObject({
+    admissionStage: z.literal('daemon_rpc'),
+    errorCode: z.literal(RPC_ERROR_CODES.FORBIDDEN),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+  }),
+]));
 export type ExternalActionCredentialScopeDiagnosticV1 = z.infer<typeof ExternalActionCredentialScopeDiagnosticV1Schema>;
 const ExternalActionCredentialScopeHttpErrorSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('credential_scope_denied'),
+  requestId: z.optional(ExternalActionRequestIdV1Schema),
   diagnostic: z.optional(ExternalActionCredentialScopeDiagnosticV1Schema),
+  authorizationRefusal: z.optional(ExternalActionAuthorizationRefusalPhaseSchema),
+  details: ActionExecuteFailureSchema.shape.details,
+  failureCause: ActionExecuteFailureSchema.shape.failureCause,
 }));
 
-export type ActionCredentialScopeDeniedFailureV1 = Readonly<{
+/** Transport evidence only: an RPC refusal is not an authenticated Action settlement. */
+export const ExternalActionSubmittedUnknownCauseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ reason: z.literal('daemon_rpc_refused'), errorCode: z.enum(Object.values(RPC_ERROR_CODES)) }),
+  z.strictObject({ reason: z.enum(['daemon_acknowledgement_lost', 'daemon_response_invalid', 'managed_wake_unconfirmed']) }),
+]));
+export type ExternalActionSubmittedUnknownCauseV1 = z.infer<typeof ExternalActionSubmittedUnknownCauseV1Schema>;
+const ExternalActionSubmittedUnknownHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('invalid_request'), code: z.literal('action_outcome_unknown'),
+  requestId: z.optional(ExternalActionRequestIdV1Schema), diagnostic: ExternalActionSubmittedUnknownCauseV1Schema,
+}));
+
+export type ActionCredentialScopeDeniedFailureV1 = Pick<ActionExecuteFailure, 'details' | 'failureCause' | 'requestId'> & Readonly<{
   ok: false;
   errorCode: 'credential_scope_denied';
   error: 'credential_scope_denied';
@@ -105,19 +153,45 @@ export function readActionCredentialScopeDeniedHttpFailureV1(
   status: number,
   payload: unknown,
 ): ActionCredentialScopeDeniedFailureV1 | null {
-  if (status !== 403 || !ExternalActionCredentialScopeHttpErrorSchema.safeParse(payload).success) return null;
-  return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+  if (status !== 403) return null;
+  const parsed = ExternalActionCredentialScopeHttpErrorSchema.safeParse(payload);
+  if (!parsed.success) return null;
+  return { ...projectExternalActionHttpFailureV1(parsed.data), errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
 }
 
 /** One strict redacted outer error union shared by both Action HTTP origins. */
 export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
+  ExternalActionSubmittedUnknownHttpErrorSchema,
   ExternalActionInvalidRequestHttpErrorSchema,
-  ExternalActionManagedWaitingHttpErrorSchema,
+  ExternalActionTargetRefusalHttpErrorSchema,
+  ExternalActionTargetUnavailableHttpErrorSchema,
   ExternalActionAuthenticationHttpErrorSchema,
   ExternalActionCredentialScopeHttpErrorSchema,
   z.strictObject({ error: z.literal('present_user_required') }),
 ]));
 export type ExternalActionHttpError = z.infer<typeof ExternalActionHttpErrorSchema>;
+
+/** Projects only the validated, closed HTTP refusal metadata onto an Action failure. */
+export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpError): ActionExecuteFailure {
+  const code = 'code' in refusal ? refusal.code : refusal.error;
+  const requestId = 'requestId' in refusal ? refusal.requestId : undefined;
+  const failureCause = 'failureCause' in refusal && refusal.failureCause !== undefined ? refusal.failureCause
+    : 'diagnostic' in refusal && refusal.diagnostic !== undefined && 'failureCause' in refusal.diagnostic
+      ? refusal.diagnostic.failureCause : undefined;
+  const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
+    ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
+    : { ok: false, errorCode: code, error: code };
+  const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
+    : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
+      ? refusal.diagnostic
+      : 'phase' in refusal || 'managedAdmission' in refusal || 'diagnostic' in refusal || 'authorizationRefusal' in refusal
+        ? refusal : failure.details;
+  return { ...failure,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(failureCause === undefined ? {} : { failureCause }),
+    ...(details === undefined ? {} : { details }),
+  };
+}
 
 function isExternalActionHttpAuthenticationErrorCode(
   code: ExternalActionHttpErrorCode,
@@ -127,7 +201,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
-  if (code === 'credential_scope_denied' || code === 'present_user_required') return 403;
+  if (code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required') return 403;
   if (code === 'invalid_token') return 401;
   if (code === 'auth_unavailable' || code === 'server_unavailable'
     || code === 'database_transaction_conflict_exhausted' || code === 'database_transaction_timeout' || code === 'database_connection_unavailable'
@@ -136,9 +210,11 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
   if (code === 'internal_error' || UNEXPECTED_ACTION_FAILURE_CODES_V1.some(value => value === code)) return 500;
   if (
     code === 'encrypted_action_unsupported'
+    || code === 'source_changed'
     || code === 'target_not_local'
     || code === 'target_unavailable'
     || code === 'session_input_target_update_required'
+    || code === 'preset_limit_reached'
   ) return 409;
   return 400;
 }
@@ -159,35 +235,69 @@ export function projectExternalActionHttpError(
   requestId?: string,
   managedAdmission?: ExternalActionManagedAdmissionReceiptV1,
   credentialScopeDiagnostic?: ExternalActionCredentialScopeDiagnosticV1,
+  phase?: ExternalActionTargetRefusalPhase,
+  machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1,
+  failureCause?: ActionFailureCauseV1,
+  origin: 'home' | 'daemon' = 'home',
 ): Readonly<{
   statusCode: 400 | 401 | 403 | 409 | 413 | 500 | 503;
   payload: ExternalActionHttpError;
 }> {
-  if (managedAdmission !== undefined) {
-    if (code !== 'target_unavailable') throw new TypeError('Managed admission receipt requires target unavailability');
-    return { statusCode: 409, payload: ExternalActionManagedWaitingHttpErrorSchema.parse({
-      error: 'invalid_request', code, ...(requestId === undefined ? {} : { requestId }), managedAdmission,
-    }) };
+  if (phase !== undefined && code !== 'target_not_local') {
+    throw new TypeError('Target refusal phase requires target locality refusal');
+  }
+  if (managedAdmission !== undefined && code !== 'target_unavailable') {
+    throw new TypeError('Managed admission receipt requires target unavailability');
+  }
+  if (machineAvailabilityDiagnostic !== undefined && code !== 'target_unavailable') {
+    throw new TypeError('Machine availability diagnostic requires target unavailability');
   }
   if (credentialScopeDiagnostic !== undefined && code !== 'credential_scope_denied') {
     throw new TypeError('Credential scope diagnostic requires credential scope denial');
   }
+  // Home has already authenticated and admitted the requester before relay.
+  // A target's refusal cannot describe that requester's Home credential or grant.
+  const statusCode = externalActionHttpErrorStatus(code);
+  const daemonAuthorizationRefusal = (origin === 'daemon' || credentialScopeDiagnostic?.admissionStage === 'daemon_rpc')
+    && (statusCode === 401 || statusCode === 403);
+  if (daemonAuthorizationRefusal && credentialScopeDiagnostic === undefined) {
+    return { statusCode: 400, payload: ExternalActionInvalidRequestHttpErrorSchema.parse({
+      error: 'invalid_request', code,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(failureCause === undefined ? {} : { failureCause }),
+    }) };
+  }
+  if (code === 'target_unavailable') return { statusCode: 409, payload: ExternalActionTargetUnavailableHttpErrorSchema.parse({
+    error: 'invalid_request', code, ...(requestId === undefined ? {} : { requestId }),
+    ...(managedAdmission === undefined ? {} : { managedAdmission }),
+    ...(machineAvailabilityDiagnostic === undefined ? {} : { diagnostic: machineAvailabilityDiagnostic }),
+    ...(failureCause === undefined ? {} : { failureCause }),
+  }) };
+  if (phase !== undefined) return { statusCode: 409, payload: ExternalActionTargetRefusalHttpErrorSchema.parse({
+    error: 'invalid_request', code, ...(requestId === undefined ? {} : { requestId }), phase,
+    ...(failureCause === undefined ? {} : { failureCause }),
+  }) };
   if (code === 'present_user_required') return { statusCode: 403, payload: { error: code } };
   if (code === 'credential_scope_denied') return {
-    statusCode: 403,
+    statusCode: daemonAuthorizationRefusal ? 400 : 403,
     payload: ExternalActionCredentialScopeHttpErrorSchema.parse({
       error: code,
+      ...(requestId === undefined ? {} : { requestId }),
       ...(credentialScopeDiagnostic === undefined ? {} : { diagnostic: credentialScopeDiagnostic }),
+      ...(failureCause === undefined ? {} : { failureCause }),
     }),
   };
   return isExternalActionHttpAuthenticationErrorCode(code)
-    ? { statusCode: externalActionHttpErrorStatus(code), payload: { error: code } }
+    ? { statusCode: externalActionHttpErrorStatus(code), payload: {
+        error: code, ...(failureCause === undefined ? {} : { failureCause }),
+      } }
     : {
         statusCode: externalActionHttpErrorStatus(code),
         payload: {
           error: 'invalid_request',
           code,
           ...(requestId === undefined ? {} : { requestId }),
+          ...(failureCause === undefined ? {} : { failureCause: ActionFailureCauseV1Schema.parse(failureCause) }),
         },
       };
 }

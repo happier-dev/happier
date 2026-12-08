@@ -1,4 +1,4 @@
-import { AGY_OAUTH_ALLOW_RAW_AUTHORIZATION_CODE, AGY_OAUTH_AUTHORIZE_URL, AGY_OAUTH_CALLBACK_URL, AGY_OAUTH_CLIENT_ID, AGY_OAUTH_CLIENT_SECRET, AGY_OAUTH_SCOPES, AGY_OAUTH_TOKEN_URL, AGY_OAUTH_USERINFO_URL } from '@happier-dev/protocol/providers/agy/oauth';
+export { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
 /**
  * Connected Account authoring, binding, materialization, usage, and runtime
  * contracts. This module is a projection only: canonical Protocol-owned
@@ -8,10 +8,10 @@ import { AGY_OAUTH_ALLOW_RAW_AUTHORIZATION_CODE, AGY_OAUTH_AUTHORIZE_URL, AGY_OA
  * single package-local boundary.
  */
 
-import { CLAUDE_OAUTH_AUTHORIZE_URL, CLAUDE_OAUTH_CALLBACK_URL, CLAUDE_OAUTH_CLIENT_ID, CLAUDE_OAUTH_TOKEN_URL } from '@happier-dev/protocol/providers/claude/oauth-profile';
-import { CODEX_NATIVE_HOME as canonicalCodexNativeHome, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME as canonicalCodexConnectedServiceHomeDirectoryName } from '@happier-dev/protocol/agents/codex/native-home-policy';
-import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 as canonicalClaudeSubscriptionMaterializationContractV1, CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1 as canonicalClaudeSubscriptionSetupTokenEnvironmentRequestV1 } from '@happier-dev/protocol/connect/claude-subscription-materialization';
-import { OPENAI_CODEX_AUTH_BASE_URL, OPENAI_CODEX_AUTHORIZE_URL, OPENAI_CODEX_CLIENT_ID, OPENAI_CODEX_DEVICE_REDIRECT_URI, OPENAI_CODEX_DEVICE_TOKEN_URL, OPENAI_CODEX_DEVICE_USER_CODE_URL, OPENAI_CODEX_DEVICE_VERIFICATION_URL, OPENAI_CODEX_SCOPE, OPENAI_CODEX_SCOPES, OPENAI_CODEX_TOKEN_URL } from '@happier-dev/protocol/providers/codex/oauth';
+export { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from '@happier-dev/protocol/agents/claude/oauth-profile';
+export { CODEX_NATIVE_HOME, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME } from '@happier-dev/protocol/agents/codex/native-home-policy';
+export { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1, CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1 } from '@happier-dev/protocol/agents/claude/connected-account-materialization';
+export { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
 import { buildConnectedServiceCredentialRecord as buildProtocolConnectedServiceCredentialRecord } from '@happier-dev/protocol/connect/build-connected-service-credential-record';
 import type {
     ConnectedAccountHttpHeadersRequest,
@@ -29,18 +29,23 @@ import type {
 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type {
     ConnectedServiceCredentialRecordV1,
+    ConnectedServiceCredentialRevisionV1,
 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 export type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
+export type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
+export type { ConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
+export { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 export { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 export type {
     PluginConnectedAccountAuthenticationModeV2,
+    PluginConnectedAccountAccessOnlyExportV1,
     PluginConnectedAccountAuthenticationV2,
     PluginConnectedAccountConfigurationFieldV2,
     PluginConnectedAccountConfigurationV2,
     PluginConnectedAccountDescriptorContributionV2,
 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-export { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+export { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 
 import {
     ConnectedServiceQuotaFetchError as QuotaFetchError,
@@ -68,8 +73,15 @@ import type {
 import type { JsonValue, PluginContributionRef } from './identity.js';
 import type { AgentAccountUsageMeter } from './agentRuntime/accountUsage.js';
 import type { Disposable } from './lifecycle.js';
+import type { PluginInvocationContext } from './invocation.js';
+import type { HttpService } from './services/io.js';
+import type { ConnectedAccountAuthenticationModeRuntime as CommonAuthenticationModeRuntime } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
+import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
+import type { PluginConnectedAccountPortableAuthenticationContext } from './services/connectedAccounts.js';
 import type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
 export type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
+import type { ConnectedAccountConnectionTestResult } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+export type { ConnectedAccountConnectionTestResult } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 
 export {
     addSafeEpochMilliseconds,
@@ -77,106 +89,18 @@ export {
     parseCompactDurationMs,
     parseProviderTimestampMs,
     parseRetryAfterHeader,
+    parseRetryAfterValue,
     type ProviderResetTiming,
 } from './cloud/quotaTiming.js';
 export { parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
 
-/** Nonsecret native-home facts shared by the bundled Codex declaration and materialization. */
-export const CODEX_NATIVE_HOME: Readonly<{
-    environmentKey: 'CODEX_HOME';
-    defaultRelativePath: '.codex';
-}> = canonicalCodexNativeHome;
-export const CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME: 'codex-home' =
-    canonicalCodexConnectedServiceHomeDirectoryName;
 
-/** Public, nonsecret OAuth metadata shared by Claude Subscription authors. */
-export const CLAUDE_SUBSCRIPTION_OAUTH_PROFILE: Readonly<{
-    authorizeUrl: string;
-    callbackUrl: string;
-    clientId: string;
-    tokenUrl: string;
-}> = Object.freeze({
-    authorizeUrl: CLAUDE_OAUTH_AUTHORIZE_URL,
-    callbackUrl: CLAUDE_OAUTH_CALLBACK_URL,
-    clientId: CLAUDE_OAUTH_CLIENT_ID,
-    tokenUrl: CLAUDE_OAUTH_TOKEN_URL,
-});
+export type ClaudeSubscriptionMaterializationContractV1 =
+    typeof import('@happier-dev/protocol/agents/claude/connected-account-materialization').CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1;
 
-/** Registered installed-app facts shared by Antigravity personal OAuth and native materialization. */
-export const ANTIGRAVITY_OAUTH_PROFILE: Readonly<{
-    allowRawAuthorizationCode: true;
-    authorizeUrl: string;
-    callbackUrl: string;
-    clientId: string;
-    clientSecret: string;
-    tokenUrl: string;
-    userinfoUrl: string;
-    scopes: readonly string[];
-}> = Object.freeze({
-    allowRawAuthorizationCode: AGY_OAUTH_ALLOW_RAW_AUTHORIZATION_CODE,
-    authorizeUrl: AGY_OAUTH_AUTHORIZE_URL,
-    callbackUrl: AGY_OAUTH_CALLBACK_URL,
-    clientId: AGY_OAUTH_CLIENT_ID,
-    clientSecret: AGY_OAUTH_CLIENT_SECRET,
-    tokenUrl: AGY_OAUTH_TOKEN_URL,
-    userinfoUrl: AGY_OAUTH_USERINFO_URL,
-    scopes: AGY_OAUTH_SCOPES,
-});
+export type ClaudeSubscriptionSetupTokenEnvironmentRequestV1 =
+    typeof import('@happier-dev/protocol/agents/claude/connected-account-materialization').CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1;
 
-export type ClaudeSubscriptionMaterializationContractV1 = Readonly<{
-    service: Readonly<{
-        pluginId: string;
-        localId: string;
-    }>;
-    setupToken: Readonly<{
-        authenticationModeId: string;
-        environmentKey: string;
-    }>;
-    oauth: Readonly<{
-        authenticationModeId: string;
-        requestAuthRequiredErrorCode: string;
-    }>;
-    unsupportedEnvironmentRequestErrorCode: string;
-}>;
-
-export type ClaudeSubscriptionSetupTokenEnvironmentRequestV1 = Readonly<{
-    kind: 'environment';
-    keys: readonly string[];
-}>;
-
-export const CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1:
-ClaudeSubscriptionMaterializationContractV1 = canonicalClaudeSubscriptionMaterializationContractV1;
-export const CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1:
-ClaudeSubscriptionSetupTokenEnvironmentRequestV1 = canonicalClaudeSubscriptionSetupTokenEnvironmentRequestV1;
-
-/** Public, nonsecret OAuth and device-flow metadata shared by Codex authors. */
-export const OPENAI_CODEX_OAUTH_PROFILE: Readonly<{
-    authBaseUrl: string;
-    authorizeUrl: string;
-    clientId: string;
-    scope: string;
-    scopes: readonly string[];
-    tokenUrl: string;
-    device: Readonly<{
-        redirectUri: string;
-        tokenUrl: string;
-        userCodeUrl: string;
-        verificationUrl: string;
-    }>;
-}> = Object.freeze({
-    authBaseUrl: OPENAI_CODEX_AUTH_BASE_URL,
-    authorizeUrl: OPENAI_CODEX_AUTHORIZE_URL,
-    clientId: OPENAI_CODEX_CLIENT_ID,
-    scope: OPENAI_CODEX_SCOPE,
-    scopes: OPENAI_CODEX_SCOPES,
-    tokenUrl: OPENAI_CODEX_TOKEN_URL,
-    device: Object.freeze({
-        redirectUri: OPENAI_CODEX_DEVICE_REDIRECT_URI,
-        tokenUrl: OPENAI_CODEX_DEVICE_TOKEN_URL,
-        userCodeUrl: OPENAI_CODEX_DEVICE_USER_CODE_URL,
-        verificationUrl: OPENAI_CODEX_DEVICE_VERIFICATION_URL,
-    }),
-});
 
 export { ConnectedAccountPurposeDeclarationsV1Schema } from '@happier-dev/protocol/connect/connected-account-purposes';
 export { ConnectedAccountAuthFailureRequestV1Schema, ConnectedAccountQuotaFailureRequestV1Schema, ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
@@ -185,6 +109,12 @@ export { ConnectedServiceAuthGroupIdSchema, ConnectedServiceBindingsV1Schema, Co
 /** @realm daemon */
 export { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 export { QualifiedConnectedAccountRefJsonSchema, QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+export { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+export {
+    ConnectedAccountActionFormSelectionProtocolV1Schema as ConnectedAccountActionFormSelectionV1Schema,
+    connectedAccountActionFormSelectionV1JsonSchema,
+    type ConnectedAccountActionFormSelectionV1,
+} from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 /** @realm daemon */
 export { QualifiedConnectedAccountPurposeBindingV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 export type {
@@ -199,7 +129,10 @@ export type {
 export type {
     ConnectedAccountAuthFailureRequestV1,
     ConnectedAccountQuotaFailureRequestV1,
-    OAuthBearerLeaseV1,
+    RequestAuthHeadersV1,
+    RequestAuthFactsV1,
+    RequestAuthHeaderMapV1,
+    RequestAuthCredentialContextV1,
     RequestAuthFailureOutcomeV1,
     ConnectedAccountRequestAuthMaterializationV1 as ConnectedAccountRequestAuthMaterialization,
     ConnectedAccountRequestAuthUseV1 as ConnectedAccountRequestAuthUse,
@@ -285,7 +218,6 @@ export type {
     ProviderLimitCategory,
     ProviderLimitEvidenceClassification,
     ProviderLimitEvidenceConfidence,
-    ProviderLimitEvidenceContext,
     ProviderLimitEvidenceProvenance,
 } from './cloud/providerLimitEvidence.js';
 
@@ -304,14 +236,34 @@ export {
 
 /** @realm daemon */
 export type {
+    PluginConnectedAccountHealthResult as ConnectedAccountHealthResult,
+    PluginConnectedAccountRegistrationApi,
+} from './services/connectedAccounts.js';
+
+/** @realm any */
+export type {
     PluginConnectedAccountAuthenticationContext as ConnectedAccountAuthenticationContext,
+    PluginConnectedAccountPortableAuthenticationContext as ConnectedAccountPortableAuthenticationContext,
     PluginConnectedAccountAuthenticationModeRuntime as ConnectedAccountAuthenticationModeRuntime,
     PluginConnectedAccountCredentialStore as ConnectedAccountCredentialStore,
-    PluginConnectedAccountHealthResult as ConnectedAccountHealthResult,
     PluginConnectedAccountManualCompletion as ConnectedAccountManualCompletion,
-    PluginConnectedAccountRegistrationApi,
     PluginConnectedAccountRuntimeConfiguration as ConnectedAccountRuntimeConfiguration,
 } from './services/connectedAccounts.js';
+
+/** Established Account reads receive selected credentials and portable HTTP only. @realm any */
+export type ConnectedAccountPortableReadContext = ConnectedAccountEstablishedReadContext
+    & Pick<PluginInvocationContext, 'plugin' | 'contribution' | 'surface' | 'caller'>
+    & Readonly<{ services: Readonly<{ http: HttpService }> }>;
+
+/** Portable callbacks registered through the ordinary Account artifact. @realm any */
+export type ConnectedAccountPortableRuntime = Readonly<{
+    authentication: Readonly<{
+        modes: Readonly<Record<string, CommonAuthenticationModeRuntime<PluginConnectedAccountPortableAuthenticationContext>>>;
+    }>;
+}> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection' | 'prepareScopeChange'>>;
+
+/** Authentication-only registrations remain valid portable runtimes. @realm any */
+export type ConnectedAccountAuthenticationRuntime = ConnectedAccountPortableRuntime;
 
 type ConnectedServiceCredentialRawMetadataV1 = Readonly<{
     claudeAiOauth?: Readonly<{
@@ -405,7 +357,11 @@ export type ConnectedAccountMaterializationOptions = Readonly<{
     /** An observed account reference is only a currentness precondition. */
     expectedAccount?: ConnectedAccountRef;
 }>;
-export type ConnectedAccountBindingEvent = Readonly<{ kind: 'resync' }>;
+export type ConnectedAccountBindingEvent = Readonly<{
+    kind: 'resync';
+    /** False for initial delivery or presentation-only changes; true when the selected authority changes. */
+    authorityChanged: boolean;
+}>;
 export type ConnectedAccountBindingSummary = Readonly<{
     purpose: string;
     service: PluginContributionRef;
@@ -415,6 +371,11 @@ export type ConnectedAccountBindingSummary = Readonly<{
         kind: 'account' | 'group';
         displayName: string;
     }>;
+    /** Nonsecret metadata included only when observation is requested. */
+    credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    configurationRevision?: string | null;
+    /** Recorded selected Pool identity; observing never selects or rotates a member. */
+    group?: Readonly<{ groupId: string; generation: number }>;
 }>;
 /** Host-owned connection state of one listed Connected Account. */
 export type ConnectedAccountListedState =
@@ -445,8 +406,9 @@ export type ConnectedAccountListedAccount = Readonly<{
     connectedAccountBases: readonly string[];
 }>;
 /**
- * A bounded metadata listing. `complete` is the only complete result: any
- * elision — the clamped request limit or a storage cap — reports `truncated`.
+ * An authorized metadata listing. `complete` means no accounts were elided.
+ * Elision from an explicit caller limit or an owning storage boundary reports
+ * `truncated`.
  * There is no resumable cursor.
  */
 export type ConnectedAccountMetadataList = Readonly<{
@@ -455,12 +417,12 @@ export type ConnectedAccountMetadataList = Readonly<{
 }>;
 export type ConnectedAccountListRequest = Readonly<{
     purpose: string;
-    /** Host-clamped upper bound on returned accounts. */
+    /** Explicit caller demand; omission requests the full authorized inventory. */
     limit?: number;
 }>;
 export type ConnectedAccountListedMaterializationRequest = Readonly<{
     purpose: string;
-    /** An exact account from the current bounded listing; never a selector. */
+    /** An exact account from the current metadata listing; never a selector. */
     account: ConnectedAccountRef;
     materialization: ConnectedAccountMaterializationRequest;
 }>;
@@ -469,15 +431,16 @@ export type QualifiedConnectedAccountServiceRef = PluginContributionRef;
 /** @realm daemon */
 export const classifyProviderLimitEvidence: (
     value: unknown,
-    context?: Readonly<{
-        kind: 'piTerminalProviderError';
-        producerVersion: string;
-        provider: string;
-    }>,
 ) => ProviderLimitEvidenceClassification = canonicalClassifyProviderLimitEvidence;
 
 /** Runtime contract for one admitted connected-account implementation. */
 export interface ConnectedAccountRuntime {
+    /** Optional daemon-only native login; no saved Account is implied or imported. */
+    materializeNative?(
+        request: ConnectedAccountMaterializationRequest,
+        context: Omit<PluginInvocationContext, 'operation'> & Readonly<{ service: PluginContributionRef }>,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<ConnectedAccountMaterialization>;
     /** Optional effectful capability; hosts never emulate it for older plugins. */
     readonly recoveryCredits?: Readonly<{
         read(
@@ -526,6 +489,13 @@ export interface ConnectedAccountRuntime {
         }>
         | Readonly<{ status: 'outcomeUnknown'; diagnostic: import('./diagnostics.js').PluginDiagnosticData }>
     >;
+    /** Explicit no-usage provider check. Local credential status never substitutes this capability. */
+    testConnection?(
+        context: PluginConnectedAccountReadContext,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<ConnectedAccountConnectionTestResult>;
+    /** Admit a replacement for the declared Account scope using the currently saved credential. */
+    prepareScopeChange?(request: ConnectedAccountScopeChangeRequest, context: ConnectedAccountPortableReadContext): Promise<ConnectedAccountScopeChangeResult>;
     status(
         context: PluginConnectedAccountReadContext,
         options?: Readonly<{ signal?: AbortSignal }>,
@@ -549,17 +519,7 @@ export interface ConnectedAccountRuntime {
             resetsAtMs?: number | null;
         }> & Partial<Pick<AgentAccountUsageMeter, 'label' | 'limit' | 'remainingPct' | 'utilizationPct' | 'unit' | 'status' | 'isExhausted' | 'details' | 'confidence' | 'windowDurationMs' | 'modelId' | 'scope' | 'limitScope'>>)[];
     }>>;
-    materialize(
-        request: ConnectedAccountMaterializationRequest,
-        context: PluginConnectedAccountReadContext,
-        options?: Readonly<{
-            signal?: AbortSignal;
-            /** Host snapshot of declared files in this materialization's selected native home.
-             * Absent outside native-home materialization; missing files have no entry.
-             * Reconcile integration-owned fields without discarding retained private state. */
-            existingFiles?: Readonly<Record<string, Uint8Array>>;
-        }>,
-    ): Promise<ConnectedAccountMaterialization>;
+    materialize: ConnectedAccountEstablishedRuntime<PluginConnectedAccountReadContext>['materialize'];
     readonly authentication: Readonly<{
         modes: Readonly<Record<string, PluginConnectedAccountAuthenticationModeRuntime>>;
     }>;
@@ -567,9 +527,26 @@ export interface ConnectedAccountRuntime {
 
 /** The host-owned selection and materialization service exposed to a plugin. */
 export interface ConnectedAccountsService {
-    getBinding(
+    /**
+     * Resolves the host's credential source for this purpose. Only an
+     * intentionally unselected purpose permits Machine login; unavailable or
+     * unauthorized selections fail with the host's typed binding error.
+     * Hosts predating this additive operation may omit it.
+     */
+    resolveSelection?(
         purpose: string,
         options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<Readonly<
+        | { credentialSource: 'connectedAccount'; binding: ConnectedAccountBindingSummary }
+        | { credentialSource: 'machineLogin' }
+    >>;
+    /**
+     * Session and Run services read the request's admitted selection for this
+     * purpose. Plugins consume this binding rather than copying request selections.
+     */
+    getBinding(
+        purpose: string,
+        options?: Readonly<{ signal?: AbortSignal; observation?: true }>,
     ): Promise<ConnectedAccountBindingSummary | null>;
     requestSelection(
         request: Readonly<{ purpose: string; reason: string }>,
@@ -593,8 +570,9 @@ export interface ConnectedAccountsService {
     ): Promise<ConnectedAccountMetadataList>;
     /**
      * Materializes one account admitted by the exact current target of the
-     * declared purpose. The host re-verifies target membership and currentness
-     * before and after materialization; the selected binding is not changed.
+     * declared purpose. The host verifies target membership and currentness at
+     * credential acquisition, then retains local cancellation and the selected
+     * materializer's lifecycle; the selected binding is not changed.
      */
     materializeListedAccount(
         request: ConnectedAccountListedMaterializationRequest,
@@ -638,3 +616,7 @@ export const buildConnectedServiceCredentialRecord: (
             }>;
         }>,
 ) => ConnectedServiceCredentialRecordV1 = buildProtocolConnectedServiceCredentialRecord;
+
+export { resolveConnectedAccountPlanLabel } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+export { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/protocol/connect/connectedServiceLimitCategory';
+export type { ConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';

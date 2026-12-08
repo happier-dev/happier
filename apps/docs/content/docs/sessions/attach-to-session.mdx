@@ -75,7 +75,11 @@ Requirements:
 
 The host keeps the interactive process available so Happier can reconnect later. Herdr requires a stable release, version `0.9.2` or newer.
 
-In the 0.2 development line, supported Codex/OpenCode server-backed sessions can have
+Current 0.3 development builds also keep PTY-hosted Agent sessions in the Session holder on macOS, Linux, and Windows. The same `happier attach <session-id>` command opens that held terminal. This holder path is not a stable 0.2 feature; stable 0.2 terminal hosts keep their existing attach behavior.
+
+Press **Ctrl+]** to close the held terminal viewer and leave the Agent running, even if the viewer is still connecting. Use **Stop** in Happier to end the session.
+
+In stable 0.2, supported Codex/OpenCode server-backed sessions can have
 an optional hosted native TUI. Closing that presenter leaves the session remotely usable
 and does not automatically reopen it; **Detach terminal** releases only that managed local
 client, while **Stop** ends the session. This optional-presenter lifecycle is not yet

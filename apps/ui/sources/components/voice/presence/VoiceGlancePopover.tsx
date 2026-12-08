@@ -6,9 +6,14 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { useVoiceSurfaceModel, type VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 
-import { VoiceGlance } from './VoiceGlance';
+import { useVoiceReadAloud } from './VoiceReadAloud';
+
+const LazyVoiceGlance = retryableLazy<React.ComponentProps<typeof import('./VoiceGlance')['VoiceGlance']>>(
+    () => import('./VoiceGlance').then((module) => ({ default: module.VoiceGlance })),
+);
 
 /** The lab popover's width; it narrows to the window on a phone. */
 const VOICE_GLANCE_POPOVER_WIDTH = 340;
@@ -36,6 +41,11 @@ export const VoiceGlancePopover = React.memo(function VoiceGlancePopover(props: 
     open: boolean;
     anchorRef: React.RefObject<View | null>;
     placement: 'bottom' | 'top';
+    /**
+     * Distance from the anchor (default 8). A container the glance replaces passes minus its own
+     * height, so the glance's edge lands on the container's far edge instead of floating beyond it.
+     */
+    gap?: number;
     onRequestClose: () => void;
     testID?: string;
 }>): React.ReactElement | null {
@@ -46,6 +56,7 @@ export const VoiceGlancePopover = React.memo(function VoiceGlancePopover(props: 
 type VoiceGlanceOverlayProps = Readonly<{
     anchorRef: React.RefObject<View | null>;
     placement: 'bottom' | 'top';
+    gap?: number;
     onRequestClose: () => void;
     testID?: string;
 }>;
@@ -59,6 +70,7 @@ function OpenVoiceGlancePopover(props: VoiceGlanceOverlayProps): React.ReactElem
 /** The overlay that hosts the glance for an open surface model: anchored popover, or phone sheet. */
 export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ model: VoiceSurfaceViewModel }>): React.ReactElement {
     const { model } = props;
+    const readAloud = useVoiceReadAloud();
     const testID = props.testID ?? 'voice-glance-popover';
     return (
         <Popover
@@ -72,7 +84,7 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
             focusReturnRef={props.anchorRef}
             boundaryRef={null}
             placement={props.placement}
-            gap={8}
+            gap={props.gap ?? 8}
             edgePadding={{ horizontal: GLANCE_EDGE, vertical: GLANCE_EDGE }}
             portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false, anchorAlign: 'end' }}
             maxWidthCap={VOICE_GLANCE_POPOVER_WIDTH + 2 * GLANCE_EDGE}
@@ -82,20 +94,23 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
         >
             {({ maxHeight, maxWidth, presentation, requestClose }) => presentation === 'sheet' ? (
                 <View style={styles.sheetInset}>
-                    <VoiceGlance
-                        model={model}
-                        presentation="sheet"
-                        testID={testID}
-                        menu={(
-                            <IconButton
-                                testID={`${testID}-collapse`}
-                                accessibilityLabel={t('common.collapse')}
-                                iconName="caret-down"
-                                variant="plain"
-                                onPress={() => requestClose('dismiss')}
-                            />
-                        )}
-                    />
+                    <React.Suspense fallback={null}>
+                        <LazyVoiceGlance
+                            model={model}
+                            presentation="sheet"
+                            readAloud={readAloud}
+                            testID={testID}
+                            menu={(
+                                <IconButton
+                                    testID={`${testID}-collapse`}
+                                    accessibilityLabel={t('common.collapse')}
+                                    iconName="caret-down"
+                                    variant="plain"
+                                    onPress={() => requestClose('dismiss')}
+                                />
+                            )}
+                        />
+                    </React.Suspense>
                 </View>
             ) : (
                 <FloatingOverlay
@@ -105,7 +120,9 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
                     keyboardShouldPersistTaps="always"
                 >
                     <View style={styles.inset}>
-                        <VoiceGlance model={model} presentation="popover" testID={testID} />
+                        <React.Suspense fallback={null}>
+                            <LazyVoiceGlance model={model} presentation="popover" readAloud={readAloud} testID={testID} />
+                        </React.Suspense>
                     </View>
                 </FloatingOverlay>
             )}

@@ -3,6 +3,21 @@ import { describe, expect, it } from 'vitest';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
 
 describe('resolveConnectionHealth', () => {
+    it('re-decides from recovered transport despite an unrelated or retained non-auth sync failure', () => {
+        const facts = {
+            hasSyncError: true,
+            syncErrorKind: 'unknown' as const,
+            machineGroups: [{ machineCount: 1, onlineCount: 1, status: 'idle' as const }],
+        };
+        expect(resolveConnectionHealth({ ...facts, endpointStatus: 'offline', socketStatus: 'disconnected' }).kind)
+            .toBe('server_unreachable');
+        expect(resolveConnectionHealth({ ...facts, endpointStatus: 'online', socketStatus: 'connected' }).kind)
+            .toBe('healthy');
+        // A failed authenticated read remains actionable; transport recovery is not re-authentication.
+        expect(resolveConnectionHealth({ ...facts, syncErrorKind: 'auth', endpointStatus: 'online', socketStatus: 'connected' }).kind)
+            .toBe('auth_required');
+    });
+
     it('keeps a failed Home read unhealthy despite a connected socket and retained online machines, then recovers', () => {
         const retainedMachines = { machineCount: 2, onlineCount: 2, readyCount: 2 };
         const connection = { endpointStatus: 'online' as const, socketStatus: 'connected' as const };
@@ -64,6 +79,19 @@ describe('resolveConnectionHealth', () => {
             socketStatus: 'disconnected',
             machineGroups: [{ machineCount: 2, onlineCount: 2, status: 'idle' }],
         }).kind).toBe('connecting');
+    });
+
+    it('keeps Home startup resolving when an online endpoint and a connecting socket have a generic sync error', () => {
+        const startup = {
+            endpointStatus: 'online' as const,
+            endpointReason: 'initial_connect',
+            hasSyncError: true,
+            syncErrorKind: 'unknown' as const,
+            machineGroups: [{ machineCount: null, onlineCount: null, status: 'loading' as const }],
+        };
+
+        expect(resolveConnectionHealth({ ...startup, socketStatus: 'connecting' }).kind).toBe('connecting');
+        expect(resolveConnectionHealth({ ...startup, socketStatus: 'error' }).kind).toBe('server_error');
     });
 
     it('returns no_machine when the server is connected and there are no machines', () => {

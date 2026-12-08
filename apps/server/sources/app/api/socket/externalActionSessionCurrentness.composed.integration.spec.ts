@@ -1,3 +1,4 @@
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -64,6 +65,7 @@ import { createMemoryDocInLibrary } from '@happier-dev/protocol/prompts/library/
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe('original external Session Action currentness composition', () => {
     let harness: LightSqliteHarness;
@@ -122,15 +124,15 @@ describe('original external Session Action currentness composition', () => {
             })), active: true, lastActiveAt: new Date(),
         } });
         if (sessionMode === 'e2ee') await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id,
-            recipientAccountId: account.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
+            recipientAccountId: account.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
                 recipientPublicKey: contentKey, randomBytes: length => new Uint8Array(length).fill(25) }),
         } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { kind,
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' });
         // The installed daemon bearer differs from the external caller. Signed
         // effect reads below must never carry this ambient credential.
-        const daemonToken = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const daemonToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token: daemonToken, encryption: accountMode === 'plain' ? null : { ...material, publicKey: contentKey } };
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -304,9 +306,9 @@ describe('original external Session Action currentness composition', () => {
             authentication: { kind, tokenEpoch: account.tokenEpoch }, actionId: 'session.message.send',
             requestId: 'qa8-send', target: publisherGap ? { kind: 'session' as const, sessionId: session.id }
                 : { kind: 'machine' as const, machineId } };
-        const input = { sessionId: session.id, message: 'QA8', localId: 'qa8-input', permissionModeOverride: 'read_only', wait: false };
+        const input = { sessionId: session.id, message: 'QA8', localId: 'qa8-input', permissionModeOverride: 'read_only', reply: 'none' };
         const envelope = accountMode === 'e2ee'
-            ? sealExternalActionRequestV2({ binding, material, randomBytes: length => new Uint8Array(length).fill(21), input })
+            ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(21), input })
             : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId,
                 target: { kind: 'session', sessionId: session.id }, input });
         const relay = () => app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
@@ -350,8 +352,10 @@ describe('original external Session Action currentness composition', () => {
                 const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
                 const sink = vi.spyOn(stream, 'write').mockImplementation(chunk => { records.push(JSON.parse(String(chunk))); });
                 try {
-                    expect(await verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: actionId,
-                        target, installationId, privateKey: installation.secretKey, serverHttpBaseUrl })).toBe(false);
+                    // 0a84ccdfc6b preserves the Home's definitive proof refusal.
+                    await expect(verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: actionId,
+                        target, installationId, privateKey: installation.secretKey, serverHttpBaseUrl }))
+                        .rejects.toMatchObject({ ok: false, errorCode: 'invalid_token' });
                     const refusals = records.filter(record => record && typeof record === 'object'
                         && 'module' in record && record.module === 'external-action-authorization-refusal');
                     expect(refusals).toEqual([expect.objectContaining({ phase: 'source_before_principal' })]);
@@ -376,7 +380,7 @@ describe('original external Session Action currentness composition', () => {
                             expectedRevision: { headerVersion: 1, bodyVersion: 1 }, text: 'Proposed fact' },
                         summary: 'Remember a fact', createdBy: { surface: 'agent' } };
                 const proposalTarget = { kind: 'machine' as const, machineId };
-                const proposal = accountMode === 'e2ee' ? sealExternalActionRequestV2({ material, randomBytes: nacl.randomBytes,
+                const proposal = accountMode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes,
                     binding: { serverIdentityId: homeId, accountId: account.id, actionId, requestId: origin.requestId,
                         target: proposalTarget, authentication: { kind, tokenEpoch: account.tokenEpoch } }, input: proposalInput })
                     : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
@@ -453,10 +457,18 @@ describe('original external Session Action currentness composition', () => {
                 }
                 expect((await signed(`/v1/machines/${machineId}`)).statusCode).toBe(200);
                 expect((await signed('/v1/machines/another-machine')).statusCode).toBe(401);
-                expect((await signed('/v2/sessions/foreign-session?accessProjectionVersion=1')).statusCode).toBe(401);
-                expect((await signed(`/v2/sessions/${session.id}/qa8-unbound`)).statusCode).toBe(401);
                 const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-                const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+                const foreignSession = await db.session.create({ data: { accountId: foreign.id, tag: randomUUID(),
+                    encryptionMode: 'plain', metadata: JSON.stringify({ private: 'foreign-session-content' }) } });
+                // Selector preparation signs operand reads; the Session access
+                // owner must deny inaccessible and missing operands identically.
+                for (const sessionId of [foreignSession.id, `missing-${randomUUID()}`]) {
+                    const denied = await signed(`/v2/sessions/${sessionId}?accessProjectionVersion=1`);
+                    expect(denied.statusCode).toBe(404);
+                    expect(denied.json()).toEqual({ error: 'Session not found' });
+                }
+                expect((await signed(`/v2/sessions/${session.id}/qa8-unbound`)).statusCode).toBe(401);
+                const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const foreignResponse = await app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
                     headers: { authorization: `Bearer ${foreignToken}` }, payload: ExternalActionRequestEnvelopeV1Schema.parse({
                         v: 1, requestId: 'qa8-foreign', target: binding.target, input,
@@ -501,7 +513,7 @@ describe('original external Session Action currentness composition', () => {
                 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',
                     document: { text: 'Wait for QA', references: [], attachments: [] } }] });
                 const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
-                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material,
+                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload', material,
                         randomBytes: nacl.randomBytes,
                         payload: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' }, inlineDefinition: definition } }) },
                     triggerEvidence: null });
@@ -511,12 +523,12 @@ describe('original external Session Action currentness composition', () => {
                 const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: ['workflow.trigger.run_now'] },
                     targets: { machines: [machineId], sessions: [] }, automationIds: [automationIds[0]] });
-                const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: 'QA exact wait', grant });
+                const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'QA exact wait'), grant });
                 const prepareRun = (automationId: string | undefined, idempotencyKey?: string,
                     signedKey = idempotencyKey, credential = pat) => {
                     const root = { serverIdentityId: homeId, accountId: account.id, credentialId: credential.tokenId,
                         actionId: 'workflow.trigger.run_now', requestId: randomUUID(), target: { kind: 'machine' as const, machineId } };
-                    const sealed = sealExternalActionRequestV2({ binding: root, material, randomBytes: nacl.randomBytes,
+                    const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: root, material, randomBytes: nacl.randomBytes,
                         input: { ...(automationId === undefined ? {} : { automationId }),
                             ...(idempotencyKey === undefined ? {} : { idempotencyKey }) } });
                     const request = { ...sealed, ...(signedKey === undefined ? {} : { idempotencyKey: signedKey }) };
@@ -579,7 +591,7 @@ describe('original external Session Action currentness composition', () => {
                 expect(runReceipt(keyedExecution).run.id).not.toBe(runReceipt(originalExecution).run.id);
                 const differentKey = await approveRun(await sendRun(prepareRun(automationIds[0], 'qa-different-key')));
                 expect(runReceipt(differentKey).run.id).not.toBe(runReceipt(keyedExecution).run.id);
-                const secondPat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: 'QA second', grant });
+                const secondPat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'QA second'), grant });
                 try {
                     const separate = await sendRun(prepareRun(automationIds[0], 'qa-manual-key', 'qa-manual-key', secondPat));
                     const separateExecution = await approveRun(separate);

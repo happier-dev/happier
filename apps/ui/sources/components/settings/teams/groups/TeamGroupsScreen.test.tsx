@@ -1,8 +1,12 @@
 import * as React from 'react';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamGroupFixture, teamSummaryFixture } from '@/dev/testkit';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -14,19 +18,14 @@ const virtualizedBoundary = vi.hoisted(() => ({
     mountLimit: Number.POSITIVE_INFINITY,
 }));
 
-vi.mock('@/components/ui/lists/virtualized', () => ({
-    VirtualizedList: (props: Record<string, unknown>) => {
-        virtualizedBoundary.props = props;
-        const data = ((props.data as readonly unknown[] | undefined) ?? []).slice(0, virtualizedBoundary.mountLimit);
-        const renderItem = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
-        return React.createElement(
-            'VirtualizedList',
-            props,
-            props.ListHeaderComponent as React.ReactNode,
-            ...data.map((item, index) => renderItem({ item, index })),
-        );
-    },
-}));
+// Native recycling is the boundary; keep the app's list normalization and adapters real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({
+        get renderItemLimit() { return virtualizedBoundary.mountLimit; },
+        onCommit: props => { virtualizedBoundary.props = props; },
+    });
+});
 
 installSettingsViewCommonModuleMocks({
     router: async () => ({
@@ -40,16 +39,18 @@ installSettingsViewCommonModuleMocks({
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Load the real screen after its boundaries are installed, outside any case's deadline.
+const { TeamGroupsScreen } = await import('./TeamGroupsScreen');
+const { Item } = await import('@/components/ui/lists/Item');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const GROUPS_LIST_PATH = '/v1/teams/groups/list';
 
 async function renderGroups(serverId: string) {
-    const { TeamGroupsScreen } = await import('./TeamGroupsScreen');
     return renderScreen(<TeamGroupsScreen serverId={serverId} teamId="team-1" />);
 }
 
-async function addManagedHome(archivedGroups = 1): Promise<string> {
+async function addManagedHome(archivedGroups = 1, groups = 1): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
@@ -60,7 +61,7 @@ async function addManagedHome(archivedGroups = 1): Promise<string> {
     harness.answer(serverId, TEAM_GET_PATH, {
         body: teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageGroups: true }),
-            counts: { members: 1, suspendedMembers: 0, groups: 1, archivedGroups, waitingInvitations: 0 },
+            counts: { members: 1, suspendedMembers: 0, groups, archivedGroups, waitingInvitations: 0 },
         }),
     });
     return serverId;
@@ -92,6 +93,20 @@ afterEach(() => {
 });
 
 describe('TeamGroupsScreen', () => {
+    it('reads one Team and the active Groups sequence on cold open and zero on return', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, GROUPS_LIST_PATH, {
+            body: { items: [teamGroupFixture()], nextCursor: null },
+        });
+        const page = <TeamGroupsScreen serverId={serverId} teamId="team-1" />;
+        const reads = { [TEAM_GET_PATH]: 1, [GROUPS_LIST_PATH]: 1 };
+        await expectHomePageReadCosts({
+            home: harness, mount: () => renderGroups(serverId), leave: <></>, returnTo: page,
+            settled: screen => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('team-groups-row:group-1'),
+            cold: reads, returning: { [TEAM_GET_PATH]: 0, [GROUPS_LIST_PATH]: 0 },
+        });
+    });
+
     it('offers the archived sequence only when the Team summary reports archived Groups', async () => {
         const serverId = await addManagedHome(0);
         harness.answer(serverId, GROUPS_LIST_PATH, {
@@ -100,6 +115,31 @@ describe('TeamGroupsScreen', () => {
         const screen = await renderGroups(serverId);
         await waitForTestId(screen, 'team-groups-row:group-1');
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-groups-toggle-archived');
+    });
+
+    it.each([
+        { groups: 2, reserved: 2 },
+        { groups: 0, reserved: 0 },
+        { groups: null, reserved: 0 },
+    ])('reserves as many Group rows as the Team summary counts ($groups) while they are read', async ({ groups, reserved }) => {
+        const serverId = await addManagedHome(0);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({
+                capabilities: teamCapabilitiesFixture({ manageGroups: true }),
+                counts: { members: 1, suspendedMembers: 0, groups, archivedGroups: 0, waitingInvitations: 0 },
+            }),
+        });
+        harness.answer(serverId, GROUPS_LIST_PATH, {
+            body: { items: [], nextCursor: null },
+            respondAfter: new Promise<void>(() => {}),
+        });
+        const screen = await renderGroups(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(GROUPS_LIST_PATH).length).toBeGreaterThan(0));
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.filter((id) => /^team-groups-loading-skeleton:\d+$/.test(id))).toHaveLength(reserved);
+        // A Team that has no Groups says so at once, instead of reserving rows that never arrive.
+        if (groups === 0) expect(ids).toContain('team-groups-empty');
+        else expect(ids).not.toContain('team-groups-empty');
     });
 
     it('shows the summary count before loading any archived Group rows', async () => {
@@ -114,33 +154,36 @@ describe('TeamGroupsScreen', () => {
             .some((call) => (call.input as { archived?: string }).archived === 'archived')).toBe(false);
     });
 
-    it('renders a large Group directory as stable chunks in the canonical virtualized list', async () => {
+    it('bounds a full Groups page and updates only the affected mounted row on a Team change', async () => {
         virtualizedBoundary.mountLimit = 2;
-        const serverId = await addManagedHome();
-        harness.answer(serverId, GROUPS_LIST_PATH, {
-            body: {
-                items: Array.from({ length: 25 }, (_, index) => teamGroupFixture({
-                    id: `group-${index}`,
-                    name: `Group ${index}`,
-                })),
-                nextCursor: null,
-            },
-        });
+        const serverId = await addManagedHome(1, TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1);
+        const items = Array.from({ length: TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1 }, (_, index) => teamGroupFixture({
+            id: `group-${index}`,
+            name: `Group ${String(index).padStart(2, '0')}`,
+        }));
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: { items, nextCursor: null } });
 
         const screen = await renderGroups(serverId);
-        await waitForTestId(screen, 'team-groups-row:group-0');
+        const mountedRows = () => new Map(screen.findAllByType(Item)
+            .filter(node => node.props.testID?.startsWith('team-groups-row:'))
+            .map(node => [node.props.testID, node.props] as const));
+        const changedId = 'team-groups-row:group-0';
+        await vi.waitFor(() => expect(mountedRows().get(changedId)?.title).toBe('Group 00'));
 
-        expect(virtualizedBoundary.props?.testID).toBe('team-groups-virtualized-list');
+        expect(virtualizedBoundary.props?.['data-testid']).toBe('team-groups-virtualized-list');
         expect(virtualizedBoundary.props?.maintainVisibleContentPosition).toBe(true);
-        const data = virtualizedBoundary.props?.data as readonly unknown[];
-        expect(data.length).toBeLessThan(25);
-        const keyExtractor = virtualizedBoundary.props?.keyExtractor as (item: unknown) => string;
-        expect(data.map(keyExtractor)).toEqual(expect.arrayContaining([
-            'active:group-0',
-            'active:group-12',
-            'active:group-24',
-        ]));
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-groups-row:group-24');
+        const baseline = mountedRows();
+        expect(baseline.size).toBe(24);
+        expect(baseline.has('team-groups-row:group-24')).toBe(false);
+
+        const next = items.map((row, index) => index === 0 ? { ...row, memberCount: 2 } : row);
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: { items: next, nextCursor: null } });
+        await React.act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await vi.waitFor(() => expect(mountedRows().get(changedId)?.subtitle).toBe('teams.groups.memberCount(count=2)'));
+        const updated = mountedRows();
+        expect(updated.size).toBe(baseline.size);
+        expect([...updated].filter(([id, props]) => props !== baseline.get(id)).map(([id]) => id)).toEqual([changedId]);
+        expect(harness.requestsFor(GROUPS_LIST_PATH)).toHaveLength(2);
     });
 
     it('asks its own Home for active Groups and opens one by its exact address', async () => {
@@ -208,6 +251,30 @@ describe('TeamGroupsScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-groups-archived-empty');
     });
 
+    it('offers search only while the Team has active Groups', async () => {
+        const serverId = await addManagedHome(2);
+        harness.answer(serverId, GROUPS_LIST_PATH, {
+            body: { items: [], nextCursor: null },
+        });
+
+        const screen = await renderGroups(serverId);
+        await waitForTestId(screen, 'team-groups-toggle-archived');
+
+        harness.answer(serverId, GROUPS_LIST_PATH, {
+            body: {
+                items: [
+                    teamGroupFixture({ id: 'group-a', name: 'Platform on-call', archivedAt: 1 }),
+                    teamGroupFixture({ id: 'group-b', name: 'Release engineers', archivedAt: 1 }),
+                ],
+                nextCursor: null,
+            },
+        });
+        await screen.pressByTestIdAsync('team-groups-toggle-archived');
+        await waitForTestId(screen, 'team-groups-archived-row:group-b');
+
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-groups-search');
+    });
+
     it('names the source that owns a directory-created Group without hiding its roster', async () => {
         const serverId = await addManagedHome();
         harness.answer(serverId, GROUPS_LIST_PATH, {
@@ -257,7 +324,38 @@ describe('TeamGroupsScreen', () => {
         await waitForTestId(screen, 'team-groups-unavailable');
 
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-groups-retry');
-        expect(screen.getTextContent()).toContain('teams.errors.forbidden');
+        expect(screen.getTextContent()).toContain('errors.permissionDenied');
+    });
+
+    it.each([
+        ['invalid_team_cursor', 400, 'teams.errors.listCursorExpired', 'reload'],
+        ['team_authentication_required', 403, 'session.access.authenticationRequired', 'sign-in'],
+        ['team_authentication_unavailable', 503, 'teams.credentials.externalApi.authenticationUnavailable', null],
+    ] as const)('shows %s once and offers the Groups recovery that can work', async (code, status, label, recovery) => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: { items: [teamGroupFixture()], nextCursor: 'cursor-2' } });
+        const screen = await renderGroups(serverId);
+        await waitForTestId(screen, 'team-groups-load-more');
+
+        harness.answer(serverId, GROUPS_LIST_PATH, { status, body: { error: code } });
+        await screen.pressByTestIdAsync('team-groups-load-more');
+        await waitForTestId(screen, 'team-groups-unavailable');
+
+        expect(screen.getTextContent().split(label)).toHaveLength(2);
+        expect(screen.findByTestId('team-groups-retry')).toBeNull();
+        expect(screen.findByTestId('team-groups-load-more')).toBeNull();
+        if (recovery === 'reload') {
+            harness.answer(serverId, GROUPS_LIST_PATH, { body: { items: [teamGroupFixture()], nextCursor: null } });
+            await screen.pressByTestIdAsync('team-groups-reload');
+            await vi.waitFor(() => expect(screen.findByTestId('team-groups-unavailable')).toBeNull());
+            expect(harness.requestsFor(GROUPS_LIST_PATH).at(-1)?.input).not.toHaveProperty('cursor');
+        } else if (recovery === 'sign-in') {
+            await screen.pressByTestIdAsync('team-groups-sign-in');
+            expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(`/teams/team-1/sign-in?serverId=${encodeURIComponent(serverId)}`));
+        } else {
+            expect(screen.findByTestId('team-groups-reload')).toBeNull();
+            expect(screen.findByTestId('team-groups-sign-in')).toBeNull();
+        }
     });
 
     it('says the Groups read is turned off in Settings and leads there, with no retry', async () => {

@@ -1,3 +1,4 @@
+import { materializeCapturedAgentProviderBinding } from '@/plugins/runtime/providerBindings/adapter';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -36,9 +37,20 @@ import {
     createPluginActionCallerMaterializationFixture,
 } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import {
+    authorizeResolvedAgentNativeExecLaunchForHost,
     createStablePluginExecService,
+    issueAgentNativeLaunchQualifierForHost,
+    resolveNativeExecutableForHost,
 } from '@/plugins/runtime/invocation/services/exec';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
+import { createPublicAcpManagedDependencies, createPublicAcpSystemTools, resolveAcpTransportLaunch } from '@/agent/acp/runtime/launch/acpTransportLaunch';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { ghBinPath } from '@happier-dev/cli-common/agents';
 import {
+    createPluginInvocationServicesFromDescriptors,
     createUnavailablePluginServices,
 } from '@/plugins/runtime/invocation/services/unavailable';
 import {
@@ -48,14 +60,36 @@ import {
     createRunnerDaemonPluginServicesHost,
     createRunnerDaemonPluginServicesPreparationError,
     projectRunnerDaemonPluginServicesFailure,
+    projectRunnerDaemonPluginServicesFailureDiagnostic,
     type RunnerDaemonCurrentGlobalExternalSessionsOwner,
     type RunnerDaemonCurrentGlobalMcpOwner,
 } from './runnerDaemonPluginServicesHost';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
-import { createServer, type Server } from 'node:http';
+import { createServer, request as requestHttp, type Server } from 'node:http';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
-import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
+import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from './sessionBridgeAuthorization';
+import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createCurrentRuntimeProviderOperationsSource } from '@/providers/runtimeServices';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+
+import { accountSettingsParse, applyAccountSettingsSavedSecretMutation, formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol';
+import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
+import { createDeclaredPluginSecretsService } from '@/plugins/runtime/context/secrets';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 
 const binding = createAgentSessionRunnerFactoryBinding({
     v: 1,
@@ -93,6 +127,118 @@ const fixturePluginMaterialization = createPluginActionCallerMaterializationFixt
     'fixture.plugin',
 );
 
+it('preserves coalesced binding authority changes through the real daemon and runner bridge', async () => {
+    const unavailable = createUnavailablePluginServices();
+    const lifetime = new AbortController();
+    let publish: Parameters<PluginServices['connectedAccounts']['watch']>[1] = () => {};
+    const services = {
+        ...unavailable,
+        connectedAccounts: {
+            ...unavailable.connectedAccounts,
+            watch(_purpose: string, listener: typeof publish) {
+                publish = listener;
+                // Model producer arrivals before the runner begins its next wait.
+                listener({ kind: 'resync', authorityChanged: false });
+                listener({ kind: 'resync', authorityChanged: true });
+                listener({ kind: 'resync', authorityChanged: false });
+                return { dispose() {} };
+            },
+        },
+        availability: (id: PluginServiceId) => id === 'connectedAccounts'
+            ? { status: 'available' as const }
+            : unavailable.availability(id),
+    };
+    const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+        return {
+            services,
+            resourceDescriptors: {},
+            subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+            dispose() {},
+            authorizeOperation: () => true,
+            executeCurrentGlobalAction: services.actions.execute,
+            currentGlobalMcp: services.mcp,
+            currentGlobalExternalSessions: services.sessions.external,
+        };
+    } });
+    try {
+        const runnerServices = await prepareRunnerDaemonPluginServices({
+            invocationId: 'binding-authority',
+            signal: lifetime.signal,
+            local: unavailable,
+            readActiveTurnAdmissionWitness: () => witness,
+            dispatch: async (operation, options) => {
+                const response = await host.dispatch({ ...direct,
+                    operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation),
+                    ...options,
+                });
+                return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+            },
+        });
+        const events: Array<{ kind: 'resync'; authorityChanged: boolean }> = [];
+        const subscription = runnerServices.connectedAccounts.watch('upstream', event => events.push(event));
+        await vi.waitFor(() => expect(events).toEqual([
+            { kind: 'resync', authorityChanged: true },
+        ]));
+        publish({ kind: 'resync', authorityChanged: false });
+        await vi.waitFor(() => expect(events).toEqual([
+            { kind: 'resync', authorityChanged: true },
+            { kind: 'resync', authorityChanged: false },
+        ]));
+        subscription.dispose();
+    } finally {
+        lifetime.abort();
+        await host.dispose();
+    }
+});
+
+it('preserves the canonical Provider usage refusal through the real runner and daemon bridge', async () => {
+    const unavailable = createUnavailablePluginServices();
+    const lifetime = new AbortController();
+    const providers = createCurrentRuntimeProviderOperationsSource(() => null).bind({
+        signal: lifetime.signal,
+        isCurrent: () => true,
+    });
+    const services = {
+        ...unavailable,
+        providers,
+        availability: (id: PluginServiceId) => id === 'providers'
+            ? { status: 'available' as const }
+            : unavailable.availability(id),
+    };
+    const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+        return {
+            services,
+            resourceDescriptors: {},
+            subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+            dispose() {},
+            authorizeOperation: () => true,
+            executeCurrentGlobalAction: services.actions.execute,
+            currentGlobalMcp: services.mcp,
+            currentGlobalExternalSessions: services.sessions.external,
+        };
+    } });
+    try {
+        const runnerServices = await prepareRunnerDaemonPluginServices({
+            invocationId: 'provider-usage',
+            signal: lifetime.signal,
+            local: unavailable,
+            dispatch: async (operation, options) => {
+                const response = await host.dispatch({ ...direct,
+                    operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation),
+                    ...options,
+                });
+                return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+            },
+        });
+        // Deferred Provider bootstrap owns this refusal; the bridge preserves it.
+        await expect(runnerServices.providers.usage.refresh({ connectionId: ProviderConnectionIdSchema.parse('pc_usage') }))
+            .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    } finally {
+        lifetime.abort();
+        await host.dispose();
+    }
+});
+
 const witness = Object.freeze({
     inputId: 'input-1',
     turnId: 'turn-1',
@@ -100,9 +246,131 @@ const witness = Object.freeze({
     userMessageSeqs: [1],
 });
 
+it('reopens native plugin data through the runner bridge as the same logical filesystem bytes', async () => {
+    await withTempDir('runner-plugin-data-', async directory => {
+        await mkdir(join(directory, 'fixture.plugin'));
+        const unavailable = createUnavailablePluginServices();
+        const lifetime = new AbortController();
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            const services = createPluginInvocationServicesFromDescriptors({
+                plugin: { id: 'fixture.plugin', version: '1.0.0' },
+                contribution: { id: 'review', qualifiedId: 'fixture.plugin/actions/review' },
+                occurrenceId: 'runner-plugin-data', correlationId: 'runner-plugin-data', surface: 'agent',
+                signal, isOccurrenceCurrent: () => true,
+            }, createPluginInvocationServiceBinding('runner-plugin-data', 'runner-plugin-data-binding'), {
+                loggerSink: { write() {} },
+                filesystemRoots: { pluginData: join(directory, 'fixture.plugin'), projects: new Map() },
+            });
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        const prepare = (invocationId: string) => prepareRunnerDaemonPluginServices({ invocationId,
+            signal: lifetime.signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+            dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
+                ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal,
+            })).value),
+        });
+        try {
+            const services = await prepare('runner-plugin-data-first');
+            // Control: the same bridge reaches the real filesystem before exercising the missing operation.
+            const bytes = new Uint8Array([0, 255, 128, 10]);
+            const path = { root: 'pluginData' as const, relativePath: 'config-one/native-state/run.bin' };
+            await services.fs.writeFile(path, bytes);
+            await expect(services.fs.readFile(path)).resolves.toEqual(bytes);
+            const root = await services.fs.getPluginDataDirectory();
+            const nativePath = await services.fs.getPluginDataDirectory({ relativePath: 'config-one/native-state' });
+            expect(nativePath).toBe(join(root, 'config-one', 'native-state'));
+            expect(new Uint8Array(await readFile(join(nativePath, 'run.bin')))).toEqual(bytes);
+            const reopened = await prepare('runner-plugin-data-second');
+            await expect(reopened.fs.getPluginDataDirectory({ relativePath: 'config-one/native-state' })).resolves.toBe(nativePath);
+            await expect(services.fs.getPluginDataDirectory({ relativePath: '../outside' }))
+                .rejects.toMatchObject({ code: 'plugin_fs_path_denied' });
+            const cancellation = new AbortController();
+            cancellation.abort();
+            await expect(services.fs.getPluginDataDirectory({ relativePath: 'cancelled', signal: cancellation.signal }))
+                .rejects.toMatchObject({ code: 'plugin_fs_aborted' });
+        } finally {
+            lifetime.abort();
+            await host.dispose();
+        }
+    });
+});
+
+it('delivers admitted download bytes through the runner bridge and preserves custody refusal and cancellation', async () => {
+    await withTempDir('runner-download-', async directory => {
+        const unavailable = createUnavailablePluginServices();
+        const destination = { destinationId: 'receiver-issued-destination' };
+        let finishDelivery: (() => void) | undefined;
+        let cancelDeliverySignal: AbortSignal | undefined;
+        // The native receiver is the system boundary; service binding, custody and runner transport stay real.
+        const publish: NonNullable<PluginInvocationServicesSeed['fileDownload']>['publish'] = async (input, options) => {
+            if (input.name === 'cancel.bin') {
+                cancelDeliverySignal = options?.signal;
+                await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+                return { success: false, status: 'cancelled', errorCode: 'cancelled', error: 'Receiver cancelled.' };
+            }
+            await new Promise<void>(resolve => { finishDelivery = resolve; });
+            await writeFile(join(directory, input.name), input.bytes);
+            return { success: true, status: 'completed', transferId: 'transfer-1',
+                destinationId: input.destination.destinationId, name: input.name, sizeBytes: input.bytes.length,
+                sha256: createHash('sha256').update(input.bytes).digest('hex') };
+        };
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            const services = createPluginInvocationServicesFromDescriptors({
+                plugin: { id: 'fixture.plugin', version: '1.0.0' },
+                contribution: { id: 'download', qualifiedId: 'fixture.plugin/actions/download' },
+                occurrenceId: 'runner-download', correlationId: 'runner-download', surface: 'agent',
+                signal, isOccurrenceCurrent: () => true,
+                fileDownload: { ...destination, retirementSignal: signal, publish },
+            }, createPluginInvocationServiceBinding('runner-download', 'runner-download-binding'), {
+                loggerSink: { write() {} },
+            });
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'runner-download',
+                signal: new AbortController().signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
+                    ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal,
+                })).value),
+            });
+            const bytes = new Uint8Array([0, 255, 128, 10]);
+            await expect(services.fs.prepareDownload({ name: 'denied.bin', bytes,
+                destination: { destinationId: 'unadmitted-destination' } })).resolves.toMatchObject({
+                success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required',
+            });
+            expect(finishDelivery).toBeUndefined();
+            let settled = false;
+            const download = services.fs.prepareDownload({ name: 'download.bin', bytes, destination })
+                .then(result => { settled = true; return result; });
+            await vi.waitFor(() => expect(finishDelivery).toBeDefined());
+            expect(settled).toBe(false);
+            finishDelivery?.();
+            await expect(download).resolves.toMatchObject({ success: true, status: 'completed',
+                destinationId: destination.destinationId, name: 'download.bin', sizeBytes: bytes.length,
+                sha256: createHash('sha256').update(bytes).digest('hex') });
+            expect(new Uint8Array(await readFile(join(directory, 'download.bin')))).toEqual(bytes);
+            const cancellation = new AbortController();
+            const cancelled = services.fs.prepareDownload({ name: 'cancel.bin', bytes, destination }, { signal: cancellation.signal });
+            await vi.waitFor(() => expect(cancelDeliverySignal).toBeDefined());
+            cancellation.abort();
+            await expect(cancelled).resolves.toMatchObject({ success: false, status: 'cancelled' });
+            expect(cancelDeliverySignal?.aborted).toBe(true);
+        } finally { await host.dispose(); }
+    });
+});
+
 function unavailableDaemonDatabaseScope(scope: StorageScopeService): DaemonDatabaseStorageScope {
     return Object.freeze({
         ...scope,
+        async getMany(): Promise<never> {
+            throw new Error('daemon snapshot reads were not expected by this runner service fixture');
+        },
         async database(): Promise<never> {
             throw new Error('daemon database was not expected by this runner service fixture');
         },
@@ -199,6 +467,235 @@ function isWireRecord(
 }
 
 describe('runner daemon PluginServices host', () => {
+    it('serves exact daemon KV snapshot reads from the runner through the bound store', async () => withTempDir('runner-daemon-kv-', async happyHomeDir => {
+        const unavailable = createUnavailablePluginServices();
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            const storage = createStablePluginStorageService({
+                paths, pluginId: 'fixture.plugin', occurrenceId: 'generation-1', signal, isOccurrenceCurrent: () => true,
+            });
+            const services = { ...unavailable, storage, availability: (id: PluginServiceId) => id === 'storage'
+                ? { status: 'available' as const } : unavailable.availability(id) };
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1',
+                signal: new AbortController().signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            await services.storage.daemon.set('dismissed', true);
+            await expect(services.storage.daemon.getMany(['neighbor', 'dismissed', 'dismissed'])).resolves.toEqual([null, true, true]);
+            await expect(services.storage.daemon.getMany(['@happier/reserved']))
+                .rejects.toMatchObject({ code: 'plugin_storage_reserved_key' });
+        } finally { await host.dispose(); }
+    }));
+
+    it('keeps saved-secret reads, inline intent and shared-save refusal in captured Account custody', async () => {
+        let nativeReads = 0;
+        const source = await createSecretSourceHostFixture({ runtime: { async acquire() {
+            nativeReads += 1;
+            return { ok: true, value: 'external-material' };
+        } } });
+        const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'external-field' });
+        let snapshot: ActiveAccountSettingsSnapshot = {
+            source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-token'), settingsVersion: 1, loadedAtMs: 1,
+            settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+            settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({ secrets: [{
+                id: 'personal-secret', name: 'Personal', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+                encryptedValue: { _isSecretValue: true, value: 'personal-material' },
+            }] }, { kind: 'replacePluginSecret', target: { pluginId: 'fixture.plugin', localId: 'token' },
+                expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings),
+            savedSecretResources: [{ resourceId: 'external-field', ownerAccountId: 'owner', relationship: 'owner',
+                displayName: 'External field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+                storedContent: { t: 'plain', v: { v: 2, name: 'External field', kind: 'password', source: {
+                    kind: 'external', contribution: source.contribution, account: 'owner', reference: 'op://vault/item/field',
+                } } } }],
+        };
+        // Only persistence is replaced; Account binding, acquisition and SDK admission remain real.
+        const write = vi.fn(async (): Promise<never> => { throw new Error('No resource write was admitted'); });
+        const router = createAccountPluginSecretCustodyRouter({
+            owner: { readSnapshot: () => snapshot, updateOnce: write, async admitSharedSecretForOperation() {} },
+            resources: { create: write, createShared: write, delete: write },
+            operationContext: createInvocationSavedSecretOperationContextV1({ snapshot,
+                credentials: { token: 'fixture-token', encryption: null }, serverHttpBaseUrl: 'https://home.example',
+                machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'manage' },
+                isCurrent: async () => true, secretSources: source.host }),
+        });
+        const unavailable = createUnavailablePluginServices();
+        const redacted: string[] = [];
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            const secrets = createDeclaredPluginSecretsService({ pluginId: 'fixture.plugin', declarations: [],
+                resolveCustody: router.resolve, signal, isOccurrenceCurrent: () => true,
+                registerRawForRedaction: value => { redacted.push(value); } });
+            const services = { ...unavailable, secrets, availability: (id: PluginServiceId) => id === 'secrets'
+                ? { status: 'available' as const } : unavailable.availability(id) };
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1',
+                signal: new AbortController().signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            await expect(services.secrets.readSavedSecret('personal-secret')).resolves.toBe('personal-material');
+            expect(redacted).toContain('personal-material');
+            // A resource revision cannot silently turn into an unversioned personal read.
+            await expect(services.secrets.readSavedSecret('personal-secret', { resourceRevision: 7 }))
+                .rejects.toMatchObject({ code: 'secret_missing' });
+            await expect(services.secrets.get('token', { sourceKind: 'inline' }))
+                .rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
+            expect(nativeReads).toBe(0);
+            await expect(services.secrets.get('token')).resolves.toBe('external-material');
+            expect(nativeReads).toBe(1);
+            const bytes = new Uint8Array([0, 255, 195, 169]);
+            await expect(services.secrets.saveShared('token', { label: 'Shared', bytes, audience: { teamGrants: ['team-1'] } }))
+                .rejects.toMatchObject({ code: 'plugin_secret_save_not_admitted' });
+            expect(write).not.toHaveBeenCalled();
+            expect(bytes).toEqual(new Uint8Array([0, 255, 195, 169]));
+            await expect(services.secrets.readSavedSecret('missing-secret')).rejects.toMatchObject({ code: 'secret_missing' });
+            snapshot = { ...snapshot, scopeKey: 'account:other' };
+            await expect(services.secrets.readSavedSecret('personal-secret'))
+                .rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
+        } finally { await host.dispose(); await source.dispose(); }
+    });
+    it.each(['acp', 'terminal', 'exec'] as const)('keeps the daemon isolation authority on a forwarded %s launch', async agentLaunchKind => withTempDir('runner-other-workspace-', async otherWorkspace => {
+        const unavailable = createUnavailablePluginServices();
+        const signal = new AbortController().signal;
+        const cwd = process.cwd();
+        const release = vi.fn();
+        const executable = { kind: 'systemTool', id: 'fixture-native-agent' } as const;
+        const agentIsolation = { read: () => ({ enabled: true,
+            status: { kind: 'applying' as const, phase: 'runtime_replacement' as const },
+            workspaceRoots: [agentLaunchKind === 'exec' ? otherWorkspace : cwd] }) };
+        const exec = createStablePluginExecService({ signal, agentIsolation,
+            isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: process.execPath, release }),
+            resolvePath: async () => cwd });
+        const services: PluginServices = { ...unavailable, exec,
+            availability: id => id === 'exec' ? { status: 'available' } : unavailable.availability(id) };
+        const host = createRunnerDaemonPluginServicesHost({
+            async createInvocation() { return { services, prepareAgentNativeLaunch: async () => undefined,
+                agentIsolation,
+                resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: unavailable.actions.execute,
+                currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
+            }; },
+        });
+        const runnerServices = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1', signal,
+            local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+            dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
+                ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal,
+            })).value),
+        });
+        try {
+            const launch = agentLaunchKind === 'exec'
+                ? runnerServices.exec.run({ executable, args: ['--version'], cwd },
+                    { nativeLaunch: issueAgentNativeLaunchQualifierForHost(runnerServices.exec) })
+                : authorizeResolvedAgentNativeExecLaunchForHost(runnerServices.exec,
+                    { command: process.execPath, args: ['--version'], env: {}, cwd, release }, undefined, undefined, agentLaunchKind);
+            await expect(launch)
+                .rejects.toMatchObject({ code: 'agent_isolation_unavailable', execLaunch: 'notStarted', retryable: false,
+                    data: { details: { reason: process.platform === 'linux' ? 'isolation_not_ready' : 'unsupported_platform', launchKind: agentLaunchKind } } });
+            expect(release).toHaveBeenCalledOnce();
+            if (agentLaunchKind === 'exec') {
+                const trusted = await runnerServices.exec.run({ executable, args: ['--version'], cwd });
+                expect(trusted.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+                expect(release).toHaveBeenCalledTimes(2);
+            }
+        } finally { await host.dispose(); }
+    }));
+
+    it('prepares Session HTTP reads once through the canonical host before executing and preserves typed refusals', async () => {
+        const unavailable = createUnavailablePluginServices();
+        let transportSignal: AbortSignal | undefined;
+        const transport = vi.fn(async (request: Parameters<PluginServices['http']['request']>[0], options?: { signal?: AbortSignal }) => {
+            if (request.url.endsWith('/blocked')) {
+                const signal = options?.signal;
+                if (!signal) throw new Error('Prepared transport requires its request owner signal');
+                transportSignal = signal;
+                await new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+            }
+            return { status: 200, finalUrl: request.url, headers: {}, body: request.body ?? new Uint8Array() };
+        });
+        const httpHost = createStablePluginHttpHost({ adapter: { request: transport,
+            async openWebSocket() { throw new Error('Session read must not open a socket'); } } });
+        const httpBinding = createPluginInvocationServiceBinding('runner-http', 'runner-http-binding');
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) { return {
+            services: { ...unavailable, availability: id => id === 'http' ? { status: 'available' } : unavailable.availability(id),
+                http: httpHost.bind({ plugin: { id: 'fixture.plugin', version: '1.0.0' },
+                    contribution: { id: 'read', qualifiedId: 'fixture.plugin/actions/read' },
+                    occurrenceId: 'runner-http', correlationId: 'runner-http', surface: 'agent', signal,
+                    isOccurrenceCurrent: () => true }, httpBinding) },
+            resourceDescriptors: {},
+            subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+            dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: unavailable.actions.execute,
+            currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
+        }; } });
+        const operations: string[] = [];
+        const services = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1',
+            signal: new AbortController().signal, local: unavailable,
+            readActiveTurnAdmissionWitness: () => witness,
+            dispatch: async (operation, options) => {
+                operations.push(operation.kind);
+                const response = await host.dispatch({ ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation),
+                    signal: options?.signal });
+                return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+            },
+        });
+        try {
+            const body = new TextEncoder().encode('query { viewer { login } }');
+            const preparation = new AbortController();
+            const read = await services.http.prepareRead({ intent: 'graphqlQuery', method: 'POST',
+                url: 'https://api.example.test/graphql', redirect: 'error', body }, { signal: preparation.signal });
+            expect(transport).not.toHaveBeenCalled();
+            expect(operations.filter(kind => kind === 'plugin_fetch.prepare_read_v1')).toHaveLength(1);
+            body.fill(0);
+            preparation.abort();
+            await expect(read.request({ signal: new AbortController().signal })).resolves.toMatchObject({
+                status: 200, body: new TextEncoder().encode('query { viewer { login } }'),
+            });
+            expect(transport).toHaveBeenCalledOnce();
+            await expect(read.request({ signal: new AbortController().signal })).rejects.toMatchObject({
+                code: 'plugin_fetch_prepared_read_consumed',
+            });
+            await read.dispose();
+            const mutation = { intent: 'get' as const, method: 'DELETE' as const,
+                url: 'https://api.example.test/read', redirect: 'error' as const };
+            // @ts-expect-error JavaScript callers still receive the canonical preparation refusal.
+            await expect(services.http.prepareRead(mutation)).rejects.toMatchObject({ code: 'plugin_fetch_prepared_read_invalid' });
+            const blocked = await services.http.prepareRead({ intent: 'get', url: 'https://api.example.test/blocked', redirect: 'error' });
+            const pending = blocked.request({ signal: new AbortController().signal });
+            const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            await vi.waitFor(() => expect(transportSignal).toBeDefined());
+            await blocked.dispose();
+            await aborted;
+            expect(transportSignal?.aborted).toBe(true);
+            const unused = await services.http.prepareRead({ intent: 'get', url: 'https://api.example.test/unused', redirect: 'error' });
+            await unused.dispose();
+            await expect(unused.request({ signal: new AbortController().signal })).rejects.toMatchObject({ code: 'plugin_fetch_prepared_read_unavailable' });
+            expect(transport).toHaveBeenCalledTimes(2);
+            const closing = await services.http.prepareRead({ intent: 'get', url: 'https://api.example.test/blocked', redirect: 'error' });
+            const stopped = expect(closing.request({ signal: new AbortController().signal })).rejects.toMatchObject({ name: 'AbortError' });
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(3));
+            await host.dispose();
+            await stopped;
+            expect(transportSignal?.aborted).toBe(true);
+        } finally { await host.dispose(); }
+    });
+
     it('retires a resumed Run snapshot before preparation and rejects stale or foreign cleanup', async () => {
         const services = createUnavailablePluginServices();
         const disposed: string[] = [];
@@ -275,11 +772,11 @@ describe('runner daemon PluginServices host', () => {
 
     it('projects only bounded preparation codes and owner stages through the strict refusal consumer', () => {
         const privateText = 'Bearer private-df43-secret /private/df43/path';
-        for (const error of [
-            new Error(privateText),
-            Object.assign(new Error(privateText), { code: `invalid\n${privateText}` }),
-            new PluginError({ code: 'a'.repeat(129), message: privateText, details: { privateText } }),
-        ]) {
+        for (const [error, retryable] of [
+            [new Error(privateText), true],
+            [Object.assign(new Error(privateText), { code: `invalid\n${privateText}` }), true],
+            [new PluginError({ code: 'a'.repeat(129), message: privateText, retryable: false, details: { privateText } }), false],
+        ] as const) {
             const preparedError = createRunnerDaemonPluginServicesPreparationError(error, 'registry_acquisition');
             const refusal = AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
                 error: projectRunnerDaemonPluginServicesFailure(preparedError, 'dispatch') });
@@ -287,6 +784,8 @@ describe('runner daemon PluginServices host', () => {
                 code: 'runner_plugin_services_unavailable',
                 message: 'Runner PluginServices preparation failed (registry_acquisition: runner_plugin_services_unavailable)',
                 cause: { code: 'runner_plugin_services_unavailable', stage: 'registry_acquisition' },
+                failureCause: expect.objectContaining({ phase: 'dispatch' }),
+                retryable,
             } });
             expect(JSON.stringify(preparedError.data)).not.toContain(privateText);
         }
@@ -304,7 +803,8 @@ describe('runner daemon PluginServices host', () => {
         expect(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
             error: projectRunnerDaemonPluginServicesFailure(typed) })).toEqual({ ok: false,
             error: { code, message: `Runner PluginServices operation failed (dispatch: ${code})`,
-                cause: { code, stage: 'dispatch' } } });
+                cause: { code, stage: 'dispatch' },
+                failureCause: expect.objectContaining({ phase: 'dispatch', errorCode: code }), retryable: false } });
         // Filesystem/loader failures use uppercase machine codes. Keep the
         // underlying code in the diagnostic, without exposing their path text.
         const missingFile = Object.assign(new Error(privateText), { code: 'ENOENT', path: privateText });
@@ -313,9 +813,151 @@ describe('runner daemon PluginServices host', () => {
             error: projectRunnerDaemonPluginServicesFailure(missingFileError, 'dispatch') });
         expect(missingFileRefusal).toMatchObject({ ok: false, error: {
             code: 'runner_plugin_services_unavailable', cause: { code: 'ENOENT', stage: 'registry_acquisition' },
+            failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ENOENT', httpStatus: null },
         } });
         expect(missingFileError.details).toEqual({ cause: { code: 'ENOENT', stage: 'registry_acquisition' } });
         expect(JSON.stringify(missingFileRefusal)).not.toContain(privateText);
+    });
+
+    it('keeps an unknown preparation exception transient while retaining a definitive source refusal', () => {
+        expect(createRunnerDaemonPluginServicesPreparationError(new TypeError('PRIVATE_SOURCE_CONTENT'), 'registry_acquisition'))
+            .toMatchObject({ retryable: true });
+        expect(createRunnerDaemonPluginServicesPreparationError(new PluginError({
+            code: 'github_credential_unavailable', message: 'PRIVATE_SOURCE_CONTENT', retryable: false,
+        }), 'invocation_context')).toMatchObject({ retryable: false });
+    });
+
+    it.each([true, false])('retains source refusal retryability %s through the strict daemon envelope', (retryable) => {
+        const projected = projectRunnerDaemonPluginServicesFailure(new PluginError({
+            code: 'github_credential_unavailable', message: 'PRIVATE_SOURCE_CONTENT', retryable,
+        }), 'dispatch');
+        expect(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false, error: projected }))
+            .toMatchObject({ ok: false, error: { retryable } });
+    });
+
+    it('retains a source identifier through the strict daemon refusal without private exception text', () => {
+        const projected = projectRunnerDaemonPluginServicesFailure(new PluginError({
+            code: 'provider-busy', message: 'PRIVATE_SOURCE_CONTENT', retryable: true,
+        }), 'dispatch');
+        const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false, error: projected });
+        expect(response).toMatchObject({ ok: false,
+            error: { cause: { code: 'provider-busy', stage: 'dispatch' } } });
+        expect(JSON.stringify(response)).not.toContain('PRIVATE_SOURCE_CONTENT');
+    });
+
+    it.each([Object.assign(new Error('PRIVATE_BODY'), { code: 'ECONNREFUSED' }), new TypeError('PRIVATE_BODY')])(
+        'retains the materialization producer cause through daemon dispatch (%s)', async source => {
+            const services = createUnavailablePluginServices();
+            const bootstrap = managedProviderBootstrap();
+            const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+                return { services, resourceDescriptors: {},
+                    subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                    dispose() {}, authorizeOperation: () => true, authorizeManagedProviderMaterialization: () => true,
+                    executeCurrentGlobalAction: services.actions.execute, currentGlobalMcp: services.mcp,
+                    currentGlobalExternalSessions: services.sessions.external,
+                    managedProvider: { bootstrap, connectedAccounts: services.connectedAccounts,
+                        isCurrent: () => true, start: async () => {}, readSupervisionLaunchAuthority: () => null,
+                        async materializeAgentBinding() {
+                            // The plugin adapter is the external boundary; keep the real
+                            // materialization producer and its sanitized cause projection.
+                            return await materializeCapturedAgentProviderBinding({
+                                resolved: {
+                                    pluginId: 'fixture.plugin', isCurrent: () => true,
+                                    adapter: { v: 1, adapterVersion: 1,
+                                        prepare: () => ({ v: 1, materialization: 'engineConfig' }),
+                                        materialize: async () => { throw source; } },
+                                    support: { acceptsProtocols: ['openai-responses'],
+                                        required: { streaming: true, toolRoundTrips: true },
+                                        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+                                        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+                                        materialization: 'engineConfig', applyPolicy: 'restart_session',
+                                        supportsFreeformModelIds: true },
+                                },
+                                binding: { v: 1, agentTargetKey: 'fixture.agent',
+                                    selection: { connectionId: ProviderConnectionIdSchema.parse('pc_gateway'), model: { id: 'model-1', name: 'Model 1' } },
+                                    contributionKey: 'fixture.gateway/main',
+                                    endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://gateway.example/v1', protocol: 'openai-responses', publicHeaders: {} },
+                                    runtimeCredentialTransport: null,
+                                    compatibilityFingerprint: 'provider-fingerprint:v1:compatibility:abc' },
+                                prepared: { v: 1, materialization: 'engineConfig' },
+                                credential: { kind: 'none' },
+                            });
+                        } },
+                };
+            } });
+            const retained = { v: 1 as const, scope: bootstrap.scope,
+                providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission };
+            try {
+                await host.dispatch({ ...direct, operation: { kind: 'plugin_services.prepare_v1', ...requestBase() } });
+                await host.dispatch({ ...direct, operation: { kind: 'plugin_services.managed_provider.start_v1', ...requestBase(), retained } });
+                const error = await host.dispatch({ ...direct, operation: {
+                    kind: 'plugin_services.managed_provider.materialize_agent_binding_v1', ...requestBase(), retained,
+                    endpointUrl: 'http://127.0.0.1:4312', credentialPlaceholder: null,
+                } }).catch((error: unknown) => error);
+                const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
+                    error: projectRunnerDaemonPluginServicesFailure(error) });
+                expect(response).toMatchObject({ ok: false, error: { cause: {
+                    stage: 'managed_provider', code: source instanceof TypeError ? 'TypeError' : 'ECONNREFUSED',
+                } } });
+                expect(JSON.stringify(response)).not.toContain('PRIVATE_BODY');
+            } finally { await host.dispose(); }
+        });
+
+    it('keeps a closed managed-provider refusal site through preparation wrappers only in file diagnostics', () => {
+        const source = new PluginError({ code: 'plugin_services_managed_provider_authority_unavailable',
+            message: 'PRIVATE_TOKEN_AND_PATH', details: { refusalSite: 'gateway_execution_identity', private: 'PRIVATE_TOKEN_AND_PATH' } });
+        const wrapped = createRunnerDaemonPluginServicesPreparationError(
+            createRunnerDaemonPluginServicesPreparationError(source, 'managed_provider'), 'managed_provider');
+        const diagnostic = projectRunnerDaemonPluginServicesFailureDiagnostic(wrapped);
+        expect(diagnostic).toMatchObject({ refusalSite: 'gateway_execution_identity',
+            cause: { code: source.code, stage: 'managed_provider' } });
+        expect(JSON.stringify(diagnostic)).not.toContain('PRIVATE_TOKEN_AND_PATH');
+        expect(JSON.stringify(projectRunnerDaemonPluginServicesFailure(wrapped))).not.toContain('gateway_execution_identity');
+        const untrusted = new PluginError({ code: source.code, message: 'PRIVATE_TOKEN_AND_PATH',
+            details: { refusalSite: 'PRIVATE_TOKEN_AND_PATH' } });
+        expect(projectRunnerDaemonPluginServicesFailureDiagnostic(untrusted)).not.toHaveProperty('refusalSite');
+    });
+
+    it('keeps the retained Provider currentness refusal when preparation cleanup fails', async () => {
+        const services = createUnavailablePluginServices();
+        const bootstrap = { ...managedProviderBootstrap(), custody: 'daemonShared' as const };
+        const host = createRunnerDaemonPluginServicesHost({
+            async createInvocation() {
+                return {
+                    services, resourceDescriptors: {},
+                    subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                    authorizeOperation: () => true, authorizeManagedProviderMaterialization: () => true,
+                    executeCurrentGlobalAction: services.actions.execute, currentGlobalMcp: services.mcp,
+                    currentGlobalExternalSessions: services.sessions.external,
+                    managedProvider: {
+                        bootstrap, connectedAccounts: null, start: async () => {},
+                        readSupervisionLaunchAuthority: () => null, isCurrent: async () => false,
+                        materializeAgentBinding() { throw new Error('Unexpected Provider materialization'); },
+                    },
+                    async dispose() { throw new Error('Provider cleanup failed'); },
+                };
+            },
+        });
+        try {
+            await expect(host.dispatch({ ...direct, operation: {
+                kind: 'plugin_services.prepare_v1', ...requestBase(),
+                managedProviderRetention: { v: 1, custody: bootstrap.custody, scope: bootstrap.scope,
+                    providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission },
+            } })).rejects.toMatchObject({
+                code: 'plugin_services_managed_provider_authority_unavailable',
+                details: { refusalSite: 'host_initial_currentness' },
+            });
+        } finally {
+            await host.dispose();
+        }
+    });
+
+    it('retains redacted native materialization details in file diagnostics while keeping RPC failures private', () => {
+        const error = new Error('Provider binding refused token=synthetic-private-token\nPRIVATE_STDERR');
+        const diagnostic = projectRunnerDaemonPluginServicesFailureDiagnostic(error);
+        expect(diagnostic).toMatchObject({ providerErrorMessage: expect.stringContaining('Provider binding refused') });
+        expect(JSON.stringify(diagnostic)).not.toMatch(/synthetic-private-token|PRIVATE_STDERR/);
+        expect(JSON.stringify(projectRunnerDaemonPluginServicesFailure(error))).not.toContain('Provider binding refused');
     });
 
     it('retains bounded dispatch failure codes and exception types without exposing private exception text', () => {
@@ -337,7 +979,7 @@ describe('runner daemon PluginServices host', () => {
         }
     });
 
-    it('refreshes private shared access after daemon replacement without rematerializing or replaying an Agent request', async () => {
+    it('refreshes private shared access after daemon replacement without rematerializing or replaying an Agent request', async () => withTempDir('runner-shared-access-', async happyHomeDir => {
         const unavailable = createUnavailablePluginServices();
         const bootstrap = { ...managedProviderBootstrap(), custody: 'daemonShared' as const };
         const lifetime = new AbortController();
@@ -346,6 +988,28 @@ describe('runner daemon PluginServices host', () => {
         let materializations = 0;
         let effects = 0;
         let failUpstream = false;
+        let hangUpstream = false;
+        let upstreamStatus = 200;
+        let observeHangingRequest = () => {};
+        const outageReports: string[] = [];
+        let activeTurnId: string | null = null;
+        const evidence = createSessionBrokerApplicationEvidence({
+            sessionId: direct.sessionId, pid: process.pid,
+            readActiveTurnId: () => activeTurnId, isCurrent: () => !lifetime.signal.aborted,
+        });
+        const mutations: RuntimeSessionTurnMutationV1[] = [];
+        const turnLifecycle = createSessionTurnLifecycle({
+            session: { sessionId: direct.sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+            agentId: 'claude', readTeamCredentialFailureEvidence: turnId => evidence.readFailureEvidence(turnId),
+        });
+        let sequence = 0;
+        const observeTurn = (turnId: string, failed: boolean) => {
+            turnLifecycle.observeRuntimeEvent({
+                sessionId: direct.sessionId, turnId, emittedAtMs: ++sequence, sequence,
+                ...(failed ? { kind: 'turn-failed', diagnostic: { code: 'claude_server_error', severity: 'error' } }
+                    : { kind: 'turn-start', startedBy: 'host' }),
+            });
+        };
         const upstreams: Server[] = [];
         const ports: number[] = [];
         for (const upstreamGeneration of [1, 2]) {
@@ -354,6 +1018,8 @@ describe('runner daemon PluginServices host', () => {
                 expect(request.headers.authorization).toBe(`Bearer daemon-${upstreamGeneration}`);
                 expect(request.headers['x-api-key']).toBeUndefined();
                 if (failUpstream) { request.socket.destroy(); return; }
+                if (hangUpstream) { observeHangingRequest(); return; }
+                response.statusCode = upstreamStatus;
                 response.end(`daemon-${upstreamGeneration}:${request.url}`);
             });
             await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
@@ -382,6 +1048,7 @@ describe('runner daemon PluginServices host', () => {
                                 { name: 'PROVIDER_TOKEN', value: credentialPlaceholder, source: 'provider' },
                             ] }; },
                             async readSharedGatewayAccess() { return { endpointUrl: `http://127.0.0.1:${ports[generation - 1]}/v1`, headers: { authorization: `Bearer daemon-${generation}` } }; },
+                            reportSharedGatewayOutage({ reason }) { outageReports.push(reason); return true; },
                         },
                     };
                 },
@@ -390,29 +1057,54 @@ describe('runner daemon PluginServices host', () => {
             return host;
         };
         let host = makeHost();
-        let consumer: Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>> | null = null;
-        await prepareRunnerDaemonPluginServices({
-            invocationId: 'shared-access', signal: lifetime.signal,
-            dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
-                ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), ...(options?.signal ? { signal: options.signal } : {}),
-            })).value),
-            bindManagedServices: () => unavailable.managedServices,
-            onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess }) => {
-                consumer = await createRunnerManagedProviderConsumerAccess({
-                    signal: lifetime.signal,
-                    credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
-                    readAccess: readSharedGatewayAccess, materialize,
-                });
-            },
-            local: unavailable,
+        const daemonFailures: { code: string; causeCode: string | undefined }[] = [];
+        // Keep the real daemon response projection and runner RPC reader: raw
+        // host exceptions do not carry the wire cause consumed by the gateway.
+        const daemon = createServer(async (request, response) => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            try {
+                const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+                const result = await host.dispatch({ ...direct,
+                    operation: RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation),
+                    signal: lifetime.signal });
+                response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result })));
+            } catch (error) {
+                const failure = projectRunnerDaemonPluginServicesFailure(error, 'dispatch');
+                daemonFailures.push({ code: failure.code, causeCode: failure.cause?.code });
+                response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
+                    error: failure })));
+            }
         });
-        if (!consumer) throw new Error('Expected runner consumer access');
-        const retainedConsumer = consumer as Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>>;
-        const publicEnvironment = Object.fromEntries(retainedConsumer.materialization.env.flatMap((entry) => entry.value === null ? [] : [[entry.name, entry.value]]));
-        const environment = retainedConsumer.transformLaunchEnvironment(publicEnvironment);
-        const agentUrl = `${environment.PROVIDER_URL}/messages`;
-        const agentRequest = () => fetch(agentUrl, { method: 'POST', headers: { authorization: `Bearer ${environment.PROVIDER_TOKEN}`, 'x-api-key': 'must-not-forward' }, body: '{}' });
+        await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+        const daemonAddress = daemon.address();
+        if (!daemonAddress || typeof daemonAddress === 'string') throw new Error('Expected loopback daemon');
+        let consumer: Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>> | null = null;
         try {
+            const authority = { ...direct, happyHomeDir, publicReleaseRing: 'stable' as const,
+                path: await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir, publicReleaseRing: 'stable' }) };
+            await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: daemonAddress.port });
+            await prepareRunnerDaemonPluginServices({
+                invocationId: 'shared-access', signal: lifetime.signal,
+                dispatch: (operation, options) => dispatchCurrentRunnerDaemonPluginService({ authority, operation, ...options }),
+                bindManagedServices: () => unavailable.managedServices,
+                onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess, reportSharedGatewayOutage }) => {
+                    consumer = await createRunnerManagedProviderConsumerAccess({
+                        signal: lifetime.signal,
+                        credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+                        readAccess: readSharedGatewayAccess, reportOutage: reportSharedGatewayOutage, materialize,
+                        beginRequest: evidence.beginManagedGatewayRequest,
+                    });
+                },
+                local: unavailable,
+            });
+            if (!consumer) throw new Error('Expected runner consumer access');
+            const retainedConsumer = consumer as Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>>;
+            const publicEnvironment = Object.fromEntries(retainedConsumer.materialization.env.flatMap((entry) => entry.value === null ? [] : [[entry.name, entry.value]]));
+            const environment = retainedConsumer.transformLaunchEnvironment(publicEnvironment);
+            const agentUrl = `${environment.PROVIDER_URL}/messages`;
+            const headers = { authorization: `Bearer ${environment.PROVIDER_TOKEN}`, 'x-api-key': 'must-not-forward', connection: 'close' };
+            const agentRequest = () => fetch(agentUrl, { method: 'POST', headers, body: '{}' });
             expect(await (await agentRequest()).text()).toBe('daemon-1:/v1/messages');
             await host.dispose();
             generation = 2;
@@ -420,18 +1112,77 @@ describe('runner daemon PluginServices host', () => {
             expect(await (await agentRequest()).text()).toBe('daemon-2:/v1/messages');
             expect(materializations).toBe(1);
             failUpstream = true;
-            expect((await agentRequest()).status).toBe(403);
+            const upstreamUnavailable = await agentRequest();
+            expect(upstreamUnavailable.status).toBe(503);
+            expect(await upstreamUnavailable.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
             expect(effects).toBe(3);
+            expect(outageReports).toEqual(['plugin_managed_server_connection_lost']);
             current = false;
-            expect((await agentRequest()).status).toBe(403);
+            activeTurnId = 'binding-unavailable';
+            observeTurn(activeTurnId, false);
+            const retiredAuthority = await agentRequest();
+            expect(retiredAuthority.status, JSON.stringify(daemonFailures)).toBe(503);
+            expect(await retiredAuthority.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
             expect(effects).toBe(3);
+            observeTurn(activeTurnId, true);
+            activeTurnId = null;
+            await turnLifecycle.drainAcceptedLifecycle();
+            expect(mutations.at(-1)).toMatchObject({
+                action: 'fail', turnId: 'binding-unavailable', issue: {
+                    code: 'provider_endpoint_unavailable', failureCause: { phase: 'turn', code: 'broker_unavailable' },
+                },
+            });
+
+            current = true;
+            failUpstream = false;
+            upstreamStatus = 503;
+            activeTurnId = 'upstream-unavailable';
+            observeTurn(activeTurnId, false);
+            const upstream503 = await agentRequest();
+            expect(upstream503.status).toBe(503);
+            expect(await upstream503.text()).toBe('daemon-2:/v1/messages');
+            expect(effects).toBe(4);
+            expect(outageReports).toEqual(['plugin_managed_server_connection_lost']);
+            observeTurn(activeTurnId, true);
+            activeTurnId = null;
+            await turnLifecycle.drainAcceptedLifecycle();
+            expect(mutations.at(-1)).toMatchObject({
+                action: 'fail', turnId: 'upstream-unavailable', issue: {
+                    code: 'claude_server_error', failureCause: { failureReason: 'unclassified_provider_error' },
+                },
+            });
+            hangUpstream = true;
+            const received = new Promise<void>(resolve => { observeHangingRequest = resolve; });
+            const stop = new AbortController();
+            const request = new Promise<number | undefined>((resolve, reject) => {
+                const downstream = requestHttp(agentUrl, {
+                    method: 'POST', headers: { ...headers, 'content-type': 'text/plain', 'content-length': 2 },
+                    agent: false, signal: stop.signal,
+                }, response => { response.resume(); resolve(response.statusCode); });
+                downstream.once('error', reject);
+                downstream.end('{}');
+            });
+            await Promise.race([received, request.then(status => { throw new Error(`The stalled upstream replied with ${status}`); })]);
+            expect(outageReports).toHaveLength(1);
+            stop.abort();
+            await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+            await vi.waitFor(() => expect(outageReports).toEqual([
+                'plugin_managed_server_connection_lost', 'plugin_managed_server_request_cancelled',
+            ]));
+            expect(effects).toBe(5);
         } finally {
+            turnLifecycle.dispose();
             lifetime.abort();
-            await retainedConsumer.cleanup();
+            for (const upstream of upstreams) upstream.closeAllConnections();
+            await (consumer as Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>> | null)?.cleanup();
             await Promise.all(hosts.map((owner) => owner.dispose()));
-            await Promise.all(upstreams.map((upstream) => new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()))));
+            await new Promise<void>((resolve, reject) => daemon.close(error => error ? reject(error) : resolve()));
+            await Promise.all(upstreams.map(upstream => new Promise<void>((resolve, reject) => {
+                upstream.close(error => error ? reject(error) : resolve());
+                upstream.closeAllConnections();
+            })));
         }
-    });
+    }));
 
     it('retains and closes serializable list query demand through the real runner and daemon owners', async () => {
         const unavailable = createUnavailablePluginServices();
@@ -496,7 +1247,7 @@ describe('runner daemon PluginServices host', () => {
             local: { availability: unavailable.availability, logger: unavailable.logger, sessions: unavailable.sessions,
                 managedServices: unavailable.managedServices, machineProvisioners: unavailable.machineProvisioners,
                 exec: unavailable.exec, interactions: unavailable.interactions,
-                targetedContributions: unavailable.targetedContributions, composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices },
+                targetedContributions: unavailable.targetedContributions, composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices, deploymentSource: unavailable.deploymentSource },
         });
         try {
             const first = await services.sessions.external.list({ limit: 1 });
@@ -1134,6 +1885,57 @@ describe('runner daemon PluginServices host', () => {
         expect(disposeRetry).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['ready', 'failed', 'cancelled', 'closed'] as const)('keeps Resource watch attachment in host custody until admission settles (%s)', async state => {
+        const unavailable = createUnavailablePluginServices();
+        let attach!: (value: { dispose(): Promise<void> }) => void;
+        let rejectAttach!: (error: unknown) => void;
+        const installed = vi.fn(async () => undefined);
+        const failure = new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Observer cannot attach' });
+        const watch = vi.fn(async () => await new Promise<{ dispose(): Promise<void> }>((resolve, reject) => {
+            attach = resolve; rejectAttach = reject;
+        }));
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation() { return {
+            services: { ...unavailable, resources: { ...unavailable.resources, watch } }, resourceDescriptors: {},
+            subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: ['prompt'], notificationPreferencesWatch: false },
+            dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
+            currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
+        }; } });
+        await host.dispatch({ ...direct, operation: { kind: 'plugin_services.prepare_v1', ...requestBase() } });
+        const controller = new AbortController();
+        let settled = false;
+        const opening = host.dispatch({ ...direct, signal: controller.signal, operation: {
+            kind: 'plugin_resources.watch.open_v1', ...requestBase(), subscriptionId: 'async-resource', id: 'prompt',
+        } });
+        void opening.then(() => { settled = true; }, () => { settled = true; });
+        await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+        expect(settled).toBe(false);
+        if (state === 'failed') {
+            rejectAttach(failure);
+            await expect(opening).rejects.toBe(failure);
+        } else if (state === 'cancelled') {
+            controller.abort(failure);
+            attach({ dispose: installed });
+            await expect(opening).rejects.toBe(failure);
+            await vi.waitFor(() => expect(installed).toHaveBeenCalledOnce());
+        } else if (state === 'closed') {
+            const closing = host.dispatch({ ...direct, operation: { kind: 'plugin_services.subscription.close_v1',
+                ...requestBase({ lifecycle: true }), subscriptionId: 'async-resource' } });
+            attach({ dispose: installed });
+            await expect(closing).resolves.toMatchObject({ kind: 'plugin_services.result_v1' });
+            await expect(opening).rejects.toMatchObject({ code: 'plugin_service_subscription_closed' });
+            expect(installed).toHaveBeenCalledOnce();
+        } else {
+            attach({ dispose: installed });
+            await expect(opening).resolves.toMatchObject({ kind: 'plugin_services.result_v1' });
+            expect(installed).not.toHaveBeenCalled();
+            await host.dispatch({ ...direct, operation: { kind: 'plugin_services.subscription.close_v1',
+                ...requestBase({ lifecycle: true }), subscriptionId: 'async-resource' } });
+            expect(installed).toHaveBeenCalledOnce();
+        }
+        await host.dispose();
+        expect(installed).toHaveBeenCalledTimes(state === 'failed' ? 0 : 1);
+    });
+
     it('routes MCP lookup through the current-global owner and keeps the selected client for later requests', async () => {
         const services = createUnavailablePluginServices();
         const list = vi.fn(async () => ({ items: [] }));
@@ -1361,6 +2163,184 @@ describe('runner daemon PluginServices host', () => {
         expect(disposeInvocationOwner).toHaveBeenCalledOnce();
     });
 
+    it('resolves runner ACP launches through the daemon exact system-tool tuple', async () => {
+        const unavailable = createUnavailablePluginServices();
+        const lifetime = new AbortController();
+        const resolveSystemTool = vi.fn(async () => ({
+            grantId: 'native-cli-grant', toolId: 'native-cli', displayName: 'Native CLI', source: 'system' as const,
+            executablePath: '/selected/native-cli',
+            launch: { kind: 'binary' as const, executablePath: '/daemon/native-wrapper',
+                args: ['--selected', '/selected/native-cli'], env: { RESOLVED_NATIVE_HOME: '/daemon/native-home' } },
+        }));
+        const exec = createStablePluginExecService({
+            signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => { throw new Error('Runner launch must retain the daemon grant'); },
+            resolvePath: async () => { throw new Error('Resolution must not authorize a launch'); },
+            systemTools: { resolve: resolveSystemTool },
+        });
+        const services: PluginServices = { ...unavailable, exec,
+            availability: id => id === 'exec' ? { status: 'available' } : unavailable.availability(id) };
+        const operations: RunnerDaemonPluginServiceOperationV1['kind'][] = [];
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const runnerServices = await prepareRunnerDaemonPluginServices({
+                invocationId: 'runner-acp-launch', signal: lifetime.signal, local: unavailable,
+                readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    operations.push(operation.kind);
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), ...options });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            const launch = await resolveAcpTransportLaunch({
+                pluginId: 'fixture.plugin', purpose: 'Open native ACP Session', cwd: '/workspace/session',
+                transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'native-cli' },
+                    args: ['--acp'], env: { TRANSPORT_MODE: 'acp' }, preferredPath: '/selected/native-cli' },
+                signal: lifetime.signal, systemTools: createPublicAcpSystemTools(runnerServices.exec, 'fixture.plugin'),
+            });
+            expect(launch).toMatchObject({ kind: 'stdio', command: '/daemon/native-wrapper',
+                args: ['--selected', '/selected/native-cli', '--acp'],
+                env: { RESOLVED_NATIVE_HOME: '/daemon/native-home', TRANSPORT_MODE: 'acp' } });
+            expect(resolveSystemTool).toHaveBeenCalledOnce();
+            expect(resolveSystemTool).toHaveBeenCalledWith(expect.objectContaining({
+                toolId: 'native-cli', cwd: '/workspace/session', preferredPath: '/selected/native-cli' }));
+            expect(operations).toEqual(['plugin_services.prepare_v1', 'plugin_exec.system_tools.resolve_v1']);
+        } finally { lifetime.abort(); await host.dispose(); }
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps managed GitHub CLI reachable in a runner ACP Project session', async () => {
+        await withTempDir('runner-acp-managed-gh-', async cwd => {
+            const projectPath = join(cwd, 'project-bin');
+            const managedRoot = join(cwd, 'managed');
+            const gh = ghBinPath({ HAPPIER_MANAGED_TOOLS_ROOT: managedRoot });
+            await mkdir(dirname(gh), { recursive: true });
+            await mkdir(projectPath);
+            await writeFile(gh, '#!/bin/sh\nprintf "fixture-token\\n"\n', { mode: 0o755 });
+            const capture = join(cwd, 'github-token');
+            const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agent.mjs', source: `
+                import { spawnSync } from 'node:child_process';
+                import { writeFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const call = JSON.parse(line);
+                    if (call.id === undefined) continue;
+                    if (call.method === 'session/new') {
+                        const gh = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8' });
+                        writeFileSync(${JSON.stringify(capture)}, gh.stdout ?? String(gh.error?.code));
+                    }
+                    const result = call.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+                        : call.method === 'session/new' ? { sessionId: 'native-session' } : {};
+                    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: call.id, result }) + '\\n');
+                }
+            ` });
+            const unavailable = createUnavailablePluginServices();
+            const lifetime = new AbortController();
+            const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => { throw new Error('Expected the Agent CLI grant'); }, resolvePath: async () => cwd,
+                systemTools: { async resolve() { return {
+                    grantId: 'copilot-cli-grant', toolId: 'copilot-cli', displayName: 'Copilot CLI', source: 'system',
+                    executablePath: process.execPath, githubCliFallback: {},
+                    launch: { kind: 'binary', executablePath: process.execPath, args: [script] },
+                }; } },
+            });
+            const services: PluginServices = { ...unavailable, exec,
+                availability: id => id === 'exec' ? { status: 'available' } : unavailable.availability(id) };
+            const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+                return { services, resourceDescriptors: {},
+                    prepareAgentNativeLaunch: async () => ({ projectLaunch: { status: 'ready', reviewedEffectDigest: 'fixture',
+                        launchEnvironment: { PATH: projectPath }, toolchain: { selection: { kind: 'host' }, platform: process.platform,
+                            io: { resolveTool: async () => null, run: async () => { throw new Error('Expected the host toolchain'); } } } } }),
+                    subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                    dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                    currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+            } });
+            vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedRoot);
+            try {
+                const runner = await prepareRunnerDaemonPluginServices({ invocationId: 'runner-copilot-acp', signal: lifetime.signal,
+                    local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                    dispatch: async (operation, options) => decodeRunnerDaemonPluginServiceWireValueV1((await host.dispatch({
+                        ...direct, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal,
+                    })).value),
+                });
+                const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd },
+                    { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'copilot-cli' } } }, {
+                        pluginId: 'fixture.plugin', agentId: 'copilot', signal: lifetime.signal, isCurrent: () => true, exec: runner.exec,
+                        systemTools: createPublicAcpSystemTools(runner.exec, 'fixture.plugin'),
+                        interactions: { async request() { throw new Error('Unexpected interaction'); } },
+                        media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+                        models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+                    });
+                try { expect(await readFile(capture, 'utf8')).toBe('fixture-token\n'); }
+                finally { await runtime.dispose(); }
+            } finally { vi.unstubAllEnvs(); lifetime.abort(); await host.dispose(); }
+        });
+    });
+
+    it.each(['transport', 'invocation', 'native-wrapper'] as const)('releases runner ACP and native executable resolutions with their owning %s', async owner => {
+        const unavailable = createUnavailablePluginServices();
+        const lifetime = new AbortController();
+        const release = vi.fn();
+        const resolveExecutable = vi.fn(async () => ({ command: '/daemon/managed-runtime',
+            args: ['--adapter', '/daemon/codex-acp'], env: { MANAGED_HOME: '/daemon/managed-home' },
+            allowedArguments: ['--stdio'], release }));
+        const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable, resolvePath: async () => { throw new Error('Resolution must not authorize a launch'); } });
+        const services: PluginServices = { ...unavailable, exec,
+            availability: id => id === 'exec' ? { status: 'available' } : unavailable.availability(id) };
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        try {
+            const runnerServices = await prepareRunnerDaemonPluginServices({
+                invocationId: 'runner-managed-acp-launch', signal: lifetime.signal, local: unavailable,
+                readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), ...options });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            if (owner === 'native-wrapper') {
+                const executable = { kind: 'packaged-runtime-binary' as const,
+                    directorySegments: ['fixture'], executableBaseName: 'command' };
+                const resolved = await resolveNativeExecutableForHost(runnerServices.exec, executable, lifetime.signal);
+                expect(resolved).toMatchObject({ command: '/daemon/managed-runtime',
+                    args: ['--adapter', '/daemon/codex-acp'], env: { MANAGED_HOME: '/daemon/managed-home' },
+                    allowedArguments: ['--stdio'] });
+                expect(resolveExecutable).toHaveBeenCalledWith(executable);
+                resolved.release?.();
+                await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+            } else {
+                const launch = await resolveAcpTransportLaunch({
+                    pluginId: 'fixture.plugin', purpose: 'Open managed ACP Session',
+                    transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'codex-acp' }, args: ['--stdio'] },
+                    signal: lifetime.signal, systemTools: createPublicAcpSystemTools(runnerServices.exec, 'fixture.plugin'),
+                    managedDependencies: createPublicAcpManagedDependencies(runnerServices.exec, 'fixture.plugin'),
+                });
+                expect(launch).toMatchObject({ kind: 'stdio', command: '/daemon/managed-runtime',
+                    args: ['--adapter', '/daemon/codex-acp', '--stdio'], env: { MANAGED_HOME: '/daemon/managed-home' } });
+                expect(resolveExecutable).toHaveBeenCalledWith({ kind: 'managedDependency', id: 'codex-acp' });
+                expect(release).not.toHaveBeenCalled();
+                if (owner === 'transport' && launch.kind === 'stdio') {
+                    launch.release?.();
+                    launch.release?.();
+                    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+                }
+            }
+            await host.dispose();
+            expect(release).toHaveBeenCalledOnce();
+        } finally { lifetime.abort(); await host.dispose(); }
+    });
+
     it('retains an exact system-tool resolution across multiple launches in one invocation', async () => {
         const unavailable = createUnavailablePluginServices();
         const executable = Object.freeze({
@@ -1381,7 +2361,6 @@ describe('runner daemon PluginServices host', () => {
             },
         }));
         const exec = createStablePluginExecService({
-            allowedExecutables: [executable],
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
             resolveExecutable: async () => {
@@ -1508,11 +2487,6 @@ describe('runner daemon PluginServices host', () => {
             release,
         }));
         const exec = createStablePluginExecService({
-            allowedExecutables: [{
-                kind: 'managedDependency',
-                id: 'fixture.adapter',
-            }],
-            allowedEnvKeys: ['SAFE_ENV'],
             environment: { SAFE_ENV: 'host' },
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
@@ -1733,7 +2707,7 @@ describe('runner daemon PluginServices host', () => {
                         bytes: new Uint8Array([111, 107]),
                     };
                 },
-                watch(
+                async watch(
                     _id: Parameters<
                         PluginServices['resources']['watch']
                     >[0],
@@ -1842,7 +2816,11 @@ describe('runner daemon PluginServices host', () => {
                         ]['watch']
                     >[1],
                 ) {
-                    queueMicrotask(() => listener({ kind: 'resync' }));
+                    queueMicrotask(() => {
+                        listener({ kind: 'resync', authorityChanged: false });
+                        listener({ kind: 'resync', authorityChanged: true });
+                        listener({ kind: 'resync', authorityChanged: false });
+                    });
                     return { dispose: vi.fn() };
                 },
             },
@@ -2144,7 +3122,7 @@ describe('runner daemon PluginServices host', () => {
                 'plugin_connected_accounts.watch.event_v1',
             invocationId: 'invocation-1',
             subscriptionId: 'watch-1',
-            event: { kind: 'resync' },
+            event: { kind: 'resync', authorityChanged: true },
         });
 
         const watchCases = [
@@ -2931,6 +3909,7 @@ describe('runner daemon PluginServices host', () => {
                 targetedContributions: unavailable.targetedContributions,
                 composerContent: unavailable.composerContent,
                 backgroundServices: unavailable.backgroundServices,
+                deploymentSource: unavailable.deploymentSource,
             },
         });
 

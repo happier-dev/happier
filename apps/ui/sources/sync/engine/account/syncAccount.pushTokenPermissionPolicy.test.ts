@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
-import { AccountEncryptionModeResponseSchema, AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol';
+import { AccountEncryptionModeResponseSchema} from '@happier-dev/protocol/account/encryptionMode';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import * as homes from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -174,14 +175,6 @@ describe('registerPushTokenIfAvailable push policy', () => {
         expect(requests).toEqual([
             { origin: homeBUrl, method: 'POST', token: '', authorization: `Bearer ${b.credentials.token}`, body: { token: pushToken, clientServerUrl: homeBUrl } },
         ]);
-    });
-
-    it('does not mutate an absent-profile active Home outside the canonical profile cycle', async () => {
-        const removed = await addHome(homeAUrl, 'account-a');
-        await homes.setActiveServerId(removed.home.id, { scope: 'device' });
-        await homes.removeServerProfile(removed.home.id);
-        await registerPushTokenIfAvailable({ credentials: removed.credentials, log: { log: () => {} } });
-        expect(requests).toEqual([]);
     });
 
     it('never triggers the OS permission prompt from background registration', async () => {

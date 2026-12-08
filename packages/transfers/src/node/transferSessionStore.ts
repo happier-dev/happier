@@ -68,10 +68,37 @@ export type TransferSessionStoreDeps = Readonly<{
   expiryTrigger?: 'owner' | 'self';
 }>;
 
+/** Private process custody supplied by the owning host after admission. The
+ * store retains it like a local descriptor; it never chooses an identity. */
+export type NativeTransferDownloadDescription = Readonly<{
+  nextIndex: number; sizeBytes: number; recipientPublicKeyBase64?: string; manifestHash?: string;
+}>;
+/** Complete bytes retained by the finite owner; destination tools own their format. */
+export type CompletedUploadArtifact = Readonly<{
+  uploadId: string; filePath: string; sizeBytes: number; sha256: string;
+  scopeFingerprint: string;
+}>;
+export type NativeTransferSessionOwner = Readonly<{
+  invoke: (method: string, input: unknown) => Promise<unknown>;
+  verifyInvocation: (context: unknown) => Promise<void>;
+  /** Atomically detach the initializer's short request lifetime after admission. */
+  promote: () => void;
+  readExpiry?: () => number | undefined;
+  /** Native descriptor metadata for the incumbent relay data plane. */
+  describeDownload?: (downloadId: string, includeManifest: boolean) => Promise<NativeTransferDownloadDescription>;
+  readCompletedUpload?: () => CompletedUploadArtifact | null;
+  readCompletedUploadChunk?: (uploadId: string, input: Readonly<{ offset: number; length: number }>) => Promise<Buffer>;
+  dispose: () => Promise<void>;
+}>;
+type NativeTransferSession = { nativeOwner: NativeTransferSessionOwner; expiresAt: number; activeOperationCount: number };
+
 export class TransferSessionStore {
-  private readonly uploads = new Map<string, UploadSession>();
-  private readonly downloads = new Map<string, DownloadSession>();
+  private readonly uploads = new Map<string, UploadSession | NativeTransferSession>();
+  private readonly downloads = new Map<string, DownloadSession | NativeTransferSession>();
   private readonly attachments = new Map<string, IssuedAttachment>();
+  private readonly completedUploads = new Map<string, {
+    artifact: CompletedUploadArtifact; expiresAt: number; activeOperationCount: number; nativeOwner?: NativeTransferSessionOwner;
+  }>();
   private readonly baseTempRoot: string;
   private readonly tempRoot: string;
   private readonly ttlMs: number;
@@ -176,10 +203,18 @@ export class TransferSessionStore {
     if (this.disposed) return [];
     const closures: Promise<void>[] = [];
 
+    for (const [uploadId, completed] of this.completedUploads) {
+      if (completed.expiresAt > now || completed.activeOperationCount > 0) continue;
+      this.completedUploads.delete(uploadId);
+      closures.push(this.trackClosure(() => completed.nativeOwner ? completed.nativeOwner.dispose()
+        : rm(completed.artifact.filePath, { force: true })));
+    }
+
     for (const [uploadId, session] of this.uploads) {
       if (session.expiresAt > now || session.activeOperationCount > 0) continue;
       this.uploads.delete(uploadId);
       closures.push(this.trackClosure(async () => {
+        if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return; }
         await session.file.close().catch(() => undefined);
         await rm(session.tempPath, { force: true }).catch(() => undefined);
       }));
@@ -189,6 +224,7 @@ export class TransferSessionStore {
       if (session.expiresAt > now || session.activeOperationCount > 0) continue;
       this.downloads.delete(downloadId);
       closures.push(this.trackClosure(async () => {
+        if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return; }
         await session.file.close().catch(() => undefined);
         if (session.deleteFileOnClose) {
           await rm(session.filePath, { force: true }).catch(() => undefined);
@@ -244,6 +280,10 @@ export class TransferSessionStore {
     if (this.disposed) return null;
 
     let nextExpiryAt: number | null = null;
+    for (const completed of this.completedUploads.values()) {
+      if (completed.activeOperationCount > 0) continue;
+      nextExpiryAt = nextExpiryAt === null ? completed.expiresAt : Math.min(nextExpiryAt, completed.expiresAt);
+    }
     for (const session of this.uploads.values()) {
       if (session.activeOperationCount > 0) continue;
       nextExpiryAt = nextExpiryAt === null
@@ -302,7 +342,31 @@ export class TransferSessionStore {
   }
 
   getUploadSession(uploadId: string): UploadSession | null {
-    return this.uploads.get(uploadId) ?? null;
+    const session = this.uploads.get(uploadId);
+    return session && !('nativeOwner' in session) ? session : null;
+  }
+
+  /** A transferred native descriptor lives in the existing directional record. */
+  retainNativeSession(direction: 'upload' | 'download', sessionId: string, owner: NativeTransferSessionOwner): void {
+    this.assertOpen();
+    const sessions = direction === 'upload' ? this.uploads : this.downloads;
+    if (!sessionId || sessions.has(sessionId)) throw new Error('Transfer session already exists');
+    owner.promote();
+    sessions.set(sessionId, { nativeOwner: owner, expiresAt: owner.readExpiry?.() ?? Date.now() + this.ttlMs, activeOperationCount: 0 });
+    this.scheduleExpirySweep();
+  }
+
+  beginNativeSessionOperation(direction: 'upload' | 'download', sessionId: string):
+    Readonly<{ owner: NativeTransferSessionOwner; release(): void }> | null {
+    const session = (direction === 'upload' ? this.uploads : this.downloads).get(sessionId);
+    if (!session || !('nativeOwner' in session)) return null;
+    const operation = this.beginSessionOperation(session);
+    return operation ? { owner: session.nativeOwner, release: operation.release } : null;
+  }
+
+  hasNativeSession(direction: 'upload' | 'download', sessionId: string): boolean {
+    const session = (direction === 'upload' ? this.uploads : this.downloads).get(sessionId);
+    return Boolean(session && 'nativeOwner' in session);
   }
 
   issueAttachment(input: Readonly<{ uploadId: string; sessionId: string; filePath: string; name: string;
@@ -338,7 +402,7 @@ export class TransferSessionStore {
   beginUploadSessionOperation(
     uploadId: string,
   ): Readonly<{ session: UploadSession; release(): void }> | null {
-    return this.beginSessionOperation(this.uploads.get(uploadId));
+    return this.beginSessionOperation(this.getUploadSession(uploadId) ?? undefined);
   }
 
   countUploadSessions(): number {
@@ -348,7 +412,7 @@ export class TransferSessionStore {
   refreshUploadExpiry(uploadId: string): void {
     const session = this.uploads.get(uploadId);
     if (session) {
-      session.expiresAt = Date.now() + this.ttlMs;
+      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
     }
   }
 
@@ -359,6 +423,7 @@ export class TransferSessionStore {
     const session = this.uploads.get(uploadId);
     if (!session) return null;
     this.uploads.delete(uploadId);
+    if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return null; }
     await session.file.close().catch(() => undefined);
     if (opts?.deleteTempFile === true) {
       await rm(session.tempPath, { force: true }).catch(() => undefined);
@@ -367,7 +432,55 @@ export class TransferSessionStore {
   }
 
   async abortUploadSession(uploadId: string): Promise<void> {
+    const completed = this.completedUploads.get(uploadId);
+    if (completed) {
+      completed.expiresAt = 0;
+      await Promise.all(this.collectExpiredClosures(Date.now()));
+    }
     await this.closeUploadSession(uploadId, { deleteTempFile: true });
+  }
+
+  /** Finalization transfers scratch custody rather than publishing a caller path. */
+  retainCompletedUpload(artifact: CompletedUploadArtifact, nativeOwner?: NativeTransferSessionOwner): void {
+    this.assertOpen();
+    if (nativeOwner) this.uploads.delete(artifact.uploadId);
+    this.completedUploads.set(artifact.uploadId, { artifact, expiresAt: Date.now() + this.ttlMs,
+      activeOperationCount: 0, ...(nativeOwner ? { nativeOwner } : {}) });
+    this.scheduleExpirySweep();
+  }
+
+  readCompletedUpload(uploadId: string): CompletedUploadArtifact | null {
+    return this.completedUploads.get(uploadId)?.artifact ?? null;
+  }
+
+  /** Completed native custody keeps the initializer's actor check for later control calls. */
+  async verifyCompletedUploadInvocation(uploadId: string, context: unknown): Promise<boolean> {
+    const owner = this.completedUploads.get(uploadId)?.nativeOwner;
+    if (!owner) return false;
+    await owner.verifyInvocation(context);
+    return true;
+  }
+
+  /** Scope is checked once at acquisition; admitted readers pin existing cleanup. */
+  beginCompletedUploadOperation(uploadId: string, scopeFingerprint: string):
+    Readonly<{ artifact: CompletedUploadArtifact; readChunk?: (input: Readonly<{ offset: number; length: number }>) => Promise<Buffer>;
+      release(): void }> | null {
+    this.cleanupExpiredBestEffort();
+    const completed = this.completedUploads.get(uploadId);
+    if (!completed || completed.expiresAt <= Date.now() || completed.artifact.scopeFingerprint !== scopeFingerprint) return null;
+    const nativeRead = completed.nativeOwner?.readCompletedUploadChunk;
+    if (completed.nativeOwner && !nativeRead) return null;
+    completed.activeOperationCount++;
+    this.scheduleExpirySweep();
+    let released = false;
+    return { artifact: completed.artifact,
+      ...(nativeRead ? { readChunk: (input: Readonly<{ offset: number; length: number }>) => nativeRead(uploadId, input) } : {}),
+      release: () => {
+      if (released) return;
+      released = true;
+      completed.activeOperationCount--;
+      this.scheduleExpirySweep();
+    } };
   }
 
   async finalizeUploadSession(uploadId: string): Promise<UploadSession | null> {
@@ -421,13 +534,14 @@ export class TransferSessionStore {
   }
 
   getDownloadSession(downloadId: string): DownloadSession | null {
-    return this.downloads.get(downloadId) ?? null;
+    const session = this.downloads.get(downloadId);
+    return session && !('nativeOwner' in session) ? session : null;
   }
 
   beginDownloadSessionOperation(
     downloadId: string,
   ): Readonly<{ session: DownloadSession; release(): void }> | null {
-    return this.beginSessionOperation(this.downloads.get(downloadId));
+    return this.beginSessionOperation(this.getDownloadSession(downloadId) ?? undefined);
   }
 
   listDownloadSessionIds(): readonly string[] {
@@ -437,7 +551,7 @@ export class TransferSessionStore {
   refreshDownloadExpiry(downloadId: string): void {
     const session = this.downloads.get(downloadId);
     if (session) {
-      session.expiresAt = Date.now() + this.ttlMs;
+      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
     }
   }
 
@@ -445,6 +559,7 @@ export class TransferSessionStore {
     const session = this.downloads.get(downloadId);
     if (!session) return;
     this.downloads.delete(downloadId);
+    if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return; }
     await session.file.close().catch(() => undefined);
     if (session.deleteFileOnClose) {
       await rm(session.filePath, { force: true }).catch(() => undefined);
@@ -460,19 +575,25 @@ export class TransferSessionStore {
     this.clearExpiryTimer();
     const uploads = [...this.uploads.values()];
     const downloads = [...this.downloads.values()];
+    const completedUploads = [...this.completedUploads.values()];
     this.uploads.clear();
     this.downloads.clear();
+    this.completedUploads.clear();
     // Retire preview authority, not the successfully finalized attachment files.
     this.attachments.clear();
 
     this.disposePromise = (async () => {
       await this.settleClosures();
       await Promise.all([
+        ...completedUploads.map(completed => completed.nativeOwner ? completed.nativeOwner.dispose()
+          : rm(completed.artifact.filePath, { force: true })),
         ...uploads.map(async (session) => {
+          if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return; }
           await session.file.close().catch(() => undefined);
           await rm(session.tempPath, { force: true }).catch(() => undefined);
         }),
         ...downloads.map(async (session) => {
+          if ('nativeOwner' in session) { await session.nativeOwner.dispose(); return; }
           await session.file.close().catch(() => undefined);
           if (session.deleteFileOnClose) {
             await rm(session.filePath, { force: true }).catch(() => undefined);

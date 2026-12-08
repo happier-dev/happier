@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { shallow } from 'zustand/shallow';
 import type { MachineKind } from '@happier-dev/protocol/machines/machineKind';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { resolveRuntimeFeatureDecisionFromSnapshot, useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
     useServerCredentialAccountScopeResolutions,
@@ -17,8 +17,13 @@ import {
     useMachinePoolListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import type { MachinePoolListStatus } from '@/sync/store/domains/machinePools';
+import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
-import { useMachinePoolProjectionSync } from './machinePoolSyncRuntime';
+import {
+    readCanonicalMachinePoolLifecycleSnapshot,
+    readCanonicalMachinePoolMachines,
+    useMachinePoolProjectionSync,
+} from './machinePoolSyncRuntime';
 
 /**
  * The Machine lifecycle facts a Home uses to recompute Pool availability. Presentation, metadata and
@@ -27,7 +32,7 @@ import { useMachinePoolProjectionSync } from './machinePoolSyncRuntime';
 export type MachinePoolProjectionMachine = Readonly<{
     id: string;
     kind?: MachineKind;
-    active?: boolean;
+    active: boolean;
     activeAt?: number;
     updatedAt?: number;
     revokedAt?: number | null;
@@ -47,7 +52,7 @@ export type MachinePoolProjection = Readonly<{
     accountId: string | null;
     /** Current feature-discovery state; consumers render loading/error without inventing a fetcher. */
     featureStatus: MachinePoolFeatureStatus;
-    /** The Home's own `machines.pools` decision; a missing or malformed bit is disabled. */
+    /** The canonical Pool decision, including this build and the Home's support. */
     featureEnabled: boolean;
     /** Last known Pool rows, retained across refresh. Empty while the feature is off. */
     pools: readonly MachinePoolViewV1[];
@@ -68,16 +73,6 @@ const MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE: ServerCredentialAccountScopeProje
         storage.getState().beginMachinePoolAccountScope(binding.serverId, binding.accountId);
     },
 };
-
-function buildMachineLifecycleRevisionKey(scope: MachinePoolProjectionScope): string {
-    return scope.machines.map((machine) => [
-            machine.id,
-            machine.kind ?? '',
-            machine.active === true ? '1' : '0',
-            machine.revokedAt ?? '',
-            machine.replacedByMachineId ?? '',
-        ].join(':')).join('|');
-}
 
 /**
  * The single owner of a Home's Machine Pool projection: its feature decision, its refresh
@@ -104,6 +99,20 @@ export function useMachinePoolProjections(
         scopeIds,
         MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE,
     );
+    const readMachines = React.useCallback(
+        () => scopeIds.flatMap((scopeId) => readCanonicalMachinePoolMachines(scopeId)),
+        [scopeIds],
+    );
+    const readLifecycleKeys = React.useCallback(
+        () => scopeIds.map((scopeId) => readCanonicalMachinePoolLifecycleSnapshot(scopeId).token),
+        // Re-seed pool member activity when hydrated pool membership changes.
+        [scopeIds, poolListByServerId],
+    );
+    const presenceTargets = React.useMemo(
+        () => scopeIds.map((serverId) => ({ serverId })),
+        [scopeIds],
+    );
+    const lifecycleKeys = useMachinePresenceSnapshot(readMachines, readLifecycleKeys, presenceTargets, shallow);
 
     const projections = React.useMemo<readonly MachinePoolProjection[]>(() => scopes.map((scope, index) => {
         const scopeId = scopeIds[index] ?? scope.serverId;
@@ -113,7 +122,9 @@ export function useMachinePoolProjections(
             : snapshot.status === 'error'
                 ? 'error'
                 : snapshot.status === 'ready'
-                    ? readServerEnabledBit(snapshot.features, 'machines.pools') === true ? 'enabled' : 'disabled'
+                    ? resolveRuntimeFeatureDecisionFromSnapshot({
+                        featureId: 'machines.pools', settings: storage.getState().settings, snapshot,
+                    })?.state === 'enabled' ? 'enabled' : 'disabled'
                     : 'disabled';
         const featureEnabled = featureStatus === 'enabled';
         const featureKnownDisabled = featureStatus === 'disabled';
@@ -121,7 +132,7 @@ export function useMachinePoolProjections(
         // evidence that a real list arrived.
         const cached = poolListByServerId[scopeId];
         const hydrated = Array.isArray(cached);
-        const storedStatus = poolListStatusByServerId[scopeId] ?? 'idle';
+        const storedStatus = poolListStatusByServerId[scopeId] ?? 'loading';
         const accountScope = accountScopes.get(scopeId);
         const cachedAccountId = poolAccountIdByServerId[scopeId];
         const cachedAccountIsCurrent = accountScope?.kind === 'signed_out'
@@ -166,7 +177,7 @@ export function useMachinePoolProjections(
         const accountScope = accountScopes.get(scopeId);
         return {
             serverId: scopeId,
-            machineRevisionKey: buildMachineLifecycleRevisionKey(scopes[index]!),
+            machineRevisionKey: lifecycleKeys[index]!,
             transportEnabled: projection.featureEnabled,
             // A signed-out or failed Home keeps its last-known rows visible but inert. Those states
             // recover from the canonical credential/Home-change lifecycle, not from a render-driven
@@ -179,11 +190,32 @@ export function useMachinePoolProjections(
                 )
                 && (poolListStatusByServerId[scopeId] ?? 'idle') === 'idle',
         };
-    }), [accountScopes, poolAccountIdByServerId, poolListByServerId, projections, scopeIds, scopes]);
+    }), [accountScopes, lifecycleKeys, poolAccountIdByServerId, poolListByServerId, projections, scopeIds]);
     // Every visible Home participates in the shared feature/currentness wake, while Pool transport
     // itself is admitted only after the Home positively advertises it. This lets a live Home move
     // from unsupported/disabled to enabled without a remount or an unsupported speculative Action.
     useMachinePoolProjectionSync(projectionDemands);
 
     return projections;
+}
+
+const NO_POOL_SCOPES: readonly MachinePoolProjectionScope[] = [];
+
+/**
+ * The one pool view a surface talks about, from the shared projection. Without a pool id it
+ * demands nothing; `null` until this Account's rows name the pool.
+ */
+export function useMachinePoolView(serverId: string, poolId: string | null | undefined): MachinePoolViewV1 | null {
+    const scopes = React.useMemo<readonly MachinePoolProjectionScope[]>(
+        () => poolId ? [{ serverId, machines: [] }] : NO_POOL_SCOPES, [serverId, poolId]);
+    const projection = useMachinePoolProjections(scopes)[0];
+    return projection?.pools.find((view) => view.pool.id === poolId) ?? null;
+}
+
+/**
+ * The name of the one pool a surface talks about (a pool-backed preset), from the same projection.
+ * Without a pool id it demands nothing; `null` until this Account's rows name the pool.
+ */
+export function useMachinePoolName(serverId: string, poolId: string | null | undefined): string | null {
+    return useMachinePoolView(serverId, poolId)?.pool.name ?? null;
 }

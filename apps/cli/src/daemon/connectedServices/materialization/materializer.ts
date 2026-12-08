@@ -1,7 +1,9 @@
 import { rm } from 'node:fs/promises';
 import type { AgentSessionConnectedAccountSelection } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 
 import type {
+  ConnectedServiceCredentialRefreshFailureKindV1,
   ConnectedServiceCredentialRevisionV1,
   ConnectedAccountServiceKey,
   QualifiedConnectedAccountPurposeBindingV1,
@@ -41,6 +43,8 @@ export type ConnectedServiceResolvedSelection =
 
 export type ConnectedServicesMaterialization = Readonly<{
   env: Record<string, string>;
+  producedConnectedAccountPurposes?: readonly string[];
+  agentLaunchMaterials?: AgentLaunchMaterialization;
   sessionConnectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
   unsetEnvKeys?: readonly string[];
   targetMaterializedRoot?: string | null;
@@ -49,18 +53,16 @@ export type ConnectedServicesMaterialization = Readonly<{
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
   diagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
+  /**
+   * Secret values this materialization injected into the Agent's env or wrote into its runtime
+   * home (decided by the Connected Account credential owner). The launch owner adds them to its
+   * redaction lease, which the runner registers for the Session transcript.
+   */
+  secretValues?: readonly string[];
 }>;
 
 export type ConnectedServiceMaterializationCredentialRefreshFailureCategory =
-  | 'invalid_grant'
-  | 'invalid_client'
-  | 'provider_401'
-  | 'provider_403'
-  | 'network_error'
-  | 'malformed_response'
-  | 'missing_access_token'
-  | 'missing_refresh_token'
-  | 'unknown';
+  ConnectedServiceCredentialRefreshFailureKindV1;
 
 export type ConnectedServicesMaterializationDiagnostic = Readonly<{
   code: string;

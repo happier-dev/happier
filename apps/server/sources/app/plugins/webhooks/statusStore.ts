@@ -1,23 +1,121 @@
-import { PluginWebhookAccountStatusResultV1Schema, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
+import { AutomationRunResultStoredV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
+import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { PluginWebhookAccountStatusResultV1Schema, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1, type PluginWebhookDeliveryWakeReadResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
+import { readManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
+import { decodeStoredText } from "@/storage/storedContent";
 
+import { ageOverduePluginWebhookDeliveriesV1, recoverExpiredPluginWebhookClaimsV1 } from "./claimStore";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { formatPluginWebhookEndpointPublicUrlV1 } from "./endpointStore";
+import { readHostedTelegramNoticeReceipt } from "./hostedTelegramStatusNotice";
+import { validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1 } from "./storedEnvelope";
+
+export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
+    accountId: string;
+    deliveryId: string;
+}>): Promise<PluginWebhookDeliveryWakeReadResultV1 | null> {
+    return await inReadSnapshot(async (tx) => {
+        const row = await tx.pluginWebhookDelivery.findFirst({
+            where: { id: input.deliveryId, accountId: input.accountId },
+            select: {
+                endpointId: true, targetMachineId: true, executionTarget: true, state: true, payload: true,
+                statusNoticeSentAt: true, statusNoticeOutcome: true, automationRunId: true, repliedAt: true,
+                account: { select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } },
+            },
+        });
+        if (!row) return null;
+        const wake = row.targetMachineId ? await readManagedWebhookDeliveryWakeInTx(tx, {
+            ...input, machineId: row.targetMachineId, endpointId: row.endpointId,
+        }) : null;
+        const presetAcquiring = !row.targetMachineId
+            && ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind === "managedPreset";
+        const currentness = deriveAccountEncryptionCurrentnessFromRow(row.account);
+        const incoming = currentness.status === "inconsistent" ? null
+            : validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1({ currentness: currentness.currentness, envelope: row.payload });
+        const notice = readHostedTelegramNoticeReceipt(row.statusNoticeOutcome);
+        const run = row.automationRunId ? await tx.automationRun.findFirst({
+            where: { accountId: input.accountId, id: row.automationRunId },
+            select: {
+                id: true, startedAt: true, resultEnvelope: true, resultEnvelopeBytes: true,
+                ...(!incoming?.ok ? { triggerEvidenceEnvelope: true } : {}),
+            },
+        }) : null;
+        const mode = currentness.status === "inconsistent" ? null : currentness.currentness.encryptionMode;
+        const conversation = mode && run?.triggerEvidenceEnvelope
+            ? validateAutomationStoredContentEnvelopeOuterForMode({ raw: run.triggerEvidenceEnvelope, mode }) : null;
+        const incomingConversation = conversation?.kind === "available"
+            && (conversation.envelope.t === "plain" || isAutomationTriggerEvidenceCiphertextV1(conversation.envelope.c))
+            ? conversation.envelope : null;
+        const stages: PluginWebhookDeliveryWakeReadResultV1['stages'] = ['received'];
+        if (row.statusNoticeSentAt) stages.push('statusNoteSent');
+        if (notice || (row.state === 'queued' && (wake?.eligibleForWake || presetAcquiring))) stages.push('wakingMachine');
+        if (run?.startedAt) stages.push('agentWorking');
+        if (row.repliedAt) stages.push('replied');
+        const noticeText = notice
+            ? (await import('@happier-dev/plugins-channel-telegram/hosted')).describeTelegramHostedStatusNotice(notice.status) : null;
+        return {
+            deliveryId: input.deliveryId,
+            stages,
+            machine: { machineId: row.targetMachineId, managedId: wake?.managedId ?? null, power: wake?.power ?? null },
+            incoming: incoming?.ok ? incoming.envelope : null,
+            incomingConversation,
+            statusNotice: notice && noticeText !== null ? {
+                outcome: notice.outcome,
+                sentAt: notice.outcome === 'delivered' ? row.statusNoticeSentAt?.getTime() ?? null : null,
+                text: noticeText,
+            } : null,
+            automationRunId: run?.id ?? null,
+            repliedAt: row.repliedAt?.getTime() ?? null,
+            reply: row.repliedAt && run && mode ? projectWakeReplyEnvelope(run, mode) : null,
+        };
+    });
+}
+
+function projectWakeReplyEnvelope(run: Readonly<{
+    resultEnvelope: string | null;
+    resultEnvelopeBytes: Uint8Array | null;
+}>, mode: 'plain' | 'e2ee'): PluginWebhookDeliveryWakeReadResultV1['reply'] {
+    try {
+        const serialized = decodeStoredText(run.resultEnvelope, run.resultEnvelopeBytes);
+        const parsed = AutomationRunResultStoredV1Schema.safeParse(serialized && JSON.parse(serialized));
+        return parsed.success && parsed.data.t === (mode === 'e2ee' ? 'encrypted' : 'plain') ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
 
 export async function readPluginWebhookAccountStatusV1(params: Readonly<{
     accountId: string;
     input: PluginWebhookAccountStatusRequestV1;
+    now?: Date;
 }>): Promise<PluginWebhookAccountStatusResultV1> {
     const input = params.input;
+    const now = params.now ?? new Date();
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     const publicBaseUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnv());
     if (!publicBaseUrl) throw new Error("Plugin webhook public URL is unavailable");
-    return await inTx(async (tx) => {
+    // Deadlines are decided at read time: this Account's lapsed leases get the one
+    // lapsed-lease transition and its past-deadline queued work is dead-lettered before
+    // anything is counted, so no background pass has to run first.
+    const batchSize = 500;
+    for (;;) {
+        const recovered = await recoverExpiredPluginWebhookClaimsV1({ accountId: params.accountId, batchSize, now });
+        if (recovered.requeued + recovered.deadLettered < batchSize) break;
+    }
+    for (;;) {
+        const aged = await ageOverduePluginWebhookDeliveriesV1({ accountId: params.accountId, batchSize, now });
+        if (aged.deadLettered < batchSize) break;
+    }
+    return await inReadSnapshot(async (tx) => {
         const rows = await tx.pluginWebhookEndpoint.findMany({
             where: {
                 accountId: params.accountId,
@@ -35,11 +133,13 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 enabled: true,
                 revokedAt: true,
                 providerConfirmedAt: true,
+                setupKind: true,
                 createdAt: true,
                 targetMachineId: true,
                 targetMachineInstallationId: true,
                 targetMaterializationId: true,
                 targetPluginVersion: true,
+                executionTarget: true,
                 route: {
                     select: {
                         opaqueRouteId: true,
@@ -77,8 +177,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             },
             _count: { _all: true },
         });
-        const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
-        for (const row of page) {
+        const configuredEndpoints = page.flatMap((row) => {
             if (
                 row.pluginId === null
                 || row.webhookContributionId === null
@@ -88,18 +187,36 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 || row.targetMaterializationId === null
                 || row.targetPluginVersion === null
                 || (row.routingKind !== "accountEndpoint" && row.routingKind !== "providerInstallation")
-            ) continue;
-            const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
-                tx,
-                accountId: params.accountId,
-                serverIdentityId,
-                machineId: row.targetMachineId,
-                machineInstallationId: row.targetMachineInstallationId,
-                materializationId: row.targetMaterializationId,
+            ) return [];
+            return [{
+                ...row,
                 pluginId: row.pluginId,
-                version: row.targetPluginVersion,
-                requiredMachineOperationCapability: "pluginWebhookClaim",
-            });
+                webhookContributionId: row.webhookContributionId,
+                sourceInstanceId: row.sourceInstanceId,
+                routingKind: row.routingKind,
+                target: {
+                    machineId: row.targetMachineId,
+                    machineInstallationId: row.targetMachineInstallationId,
+                    materializationId: row.targetMaterializationId,
+                    pluginId: row.pluginId,
+                    version: row.targetPluginVersion,
+                },
+            } as const];
+        });
+        const current = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+            tx,
+            accountId: params.accountId,
+            serverIdentityId,
+            requiredMachineOperationCapability: "pluginWebhookClaim",
+            targets: configuredEndpoints.map(({ target }) => target),
+        });
+        const targetKey = ({ machineId, machineInstallationId, materializationId, pluginId, version }:
+            (typeof configuredEndpoints)[number]["target"]) =>
+            JSON.stringify([machineId, machineInstallationId, materializationId, pluginId, version]);
+        const currentKeys = new Set(current.map(targetKey));
+        const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
+        for (const row of configuredEndpoints) {
+            const targetStatus = currentKeys.has(targetKey(row.target)) ? "current" : "unavailable";
             const endpointCounts = counts.filter((count) => count.endpointId === row.id);
             const oldest = endpointCounts
                 .filter((count) => count.state === "queued" || count.state === "claimed")
@@ -113,7 +230,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             // delivers, aggregated across however many times the target moved.
             // `delivery.movePending` moves all of them, so counting only the
             // immediately prior target would under-report the offered work.
-            const eligibleTransferCount = transferCounts
+            const eligibleTransferCount = ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind === "managedPreset" ? 0 : transferCounts
                 .filter((item) => (
                     item.endpointId === row.id
                     && !(
@@ -130,8 +247,8 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 revision: row.revision,
                 contribution: { pluginId: row.pluginId, localId: row.webhookContributionId },
                 targetMaterialization: {
-                    machineId: row.targetMachineId,
-                    materializationId: row.targetMaterializationId,
+                    machineId: row.target.machineId,
+                    materializationId: row.target.materializationId,
                     pluginId: row.pluginId,
                 },
                 sourceInstanceId: row.sourceInstanceId,
@@ -141,11 +258,12 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                     endpointRevokedAt: row.revokedAt,
                     routeEnabled: row.route.enabled,
                     routeRevokedAt: row.route.revokedAt,
-                    targetStatus: current.kind === "current" ? "current" : "unavailable",
+                    targetStatus,
                     providerConfirmedAt: row.providerConfirmedAt,
                     oneTimeCredentialDisclosureLost: false,
+                    receiptOnly: row.setupKind === "capabilityUrlV1",
                 }),
-                targetStatus: current.kind === "current" ? "current" as const : "unavailable" as const,
+                targetStatus,
                 publicUrl: formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl, row.route.opaqueRouteId),
                 createdAt: row.createdAt.getTime(),
                 ...(row.revokedAt ? { revokedAt: row.revokedAt.getTime() } : {}),
@@ -159,7 +277,10 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 ...(eligibleTransferCount > 0 ? {
                     pendingTargetTransfer: { eligibleDeliveryCount: eligibleTransferCount },
                 } : {}),
-                ...(row.routingKind === "accountEndpoint" && row.route.previousCredential?.acceptUntil ? {
+                // `acceptUntil` is authoritative at verification; a lapsed previous credential is
+                // shown as gone even before the hourly retention pass retires its row.
+                ...(row.routingKind === "accountEndpoint" && row.route.previousCredential?.acceptUntil
+                    && row.route.previousCredential.acceptUntil.getTime() > now.getTime() ? {
                     credentialRotation: {
                         previousCredentialVersionId: row.route.previousCredential.credentialVersionId,
                         previousAcceptUntilMs: row.route.previousCredential.acceptUntil.getTime(),
@@ -168,7 +289,8 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             });
         }
         const deadLetters = input.deadLetterPageSize === 0 ? [] : await tx.pluginWebhookDelivery.findMany({
-            where: { accountId: params.accountId, state: "dead_letter", deadLetteredAt: { not: null } },
+            where: { accountId: params.accountId, state: "dead_letter", deadLetteredAt: { not: null },
+                targetMachineId: { not: null }, targetMaterializationId: { not: null } },
             orderBy: [{ deadLetteredAt: "desc" }, { id: "asc" }],
             take: input.deadLetterPageSize,
             select: {
@@ -190,7 +312,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
         return PluginWebhookAccountStatusResultV1Schema.parse({
             endpoints,
             nextEndpointCursor: rows.length > input.pageSize ? page.at(-1)?.id ?? null : null,
-            deadLetters: deadLetters.flatMap((row) => row.deadLetteredAt ? [{
+            deadLetters: deadLetters.flatMap((row) => row.deadLetteredAt && row.targetMachineId && row.targetMaterializationId ? [{
                 deliveryId: row.id,
                 webhookEndpointId: row.endpointId,
                 revision: row.revision,

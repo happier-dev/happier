@@ -4,13 +4,22 @@ import type {
   RuntimeCapabilities,
   TerminalHostHandle,
 } from '@happier-dev/agents';
-import type { $brand } from 'zod/mini';
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
+import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
+export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
-import type { JsonValue } from '../identity.js';
+import type { AgentSessionRuntimeEventV1 as ProtocolAgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { JsonValue, PluginJsonSchema } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { AgentSessionConversationRollbackControl, AgentSessionGoalControl, AgentSessionUsageLimitRecoveryControl } from './controls.js';
+import type { AgentSessionModelOption } from './context.js';
+
+export type {
+  AgentSessionCompactionCapability,
+  AgentSessionCompactionIdleCapability,
+  PluginAgentSessionCompactionCapabilityV2,
+} from './sessionProtocolTypes.js';
 
 /** Agent-owned runtime identity carried across host-owned session lifecycle. */
 export type RuntimeDescriptorV1 = Readonly<{
@@ -23,6 +32,11 @@ export type AgentSessionConnectedAccountSelection = Readonly<{
   purpose: string;
   /** Credential-free service classification from successful admitted materialization. */
   usageAccountScope?: 'personal' | 'workspace' | 'unknown';
+  /**
+   * Host admission's consent to read the selected account's provider status for
+   * a service that declares `accountStatusConsent`. Absent means no consent.
+   */
+  accountStatusConsented?: true;
   account: Readonly<{
     service: Readonly<{
       pluginId: string;
@@ -135,6 +149,9 @@ export type AgentSessionProviderBinding = Readonly<{
         kind: 'team_resource';
         resourceId: string;
         resourceRevision: number;
+      }> | Readonly<{ kind: 'connected_account';
+        purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }>; purpose: string }>;
+        account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
       }>;
     }>
 );
@@ -158,6 +175,24 @@ export type AgentSessionRuntimeCapabilities = RuntimeCapabilities;
  * the host-private Protocol package.
  */
 export type AgentSessionRuntimeEvent =
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      kind: 'connected-account-identity-observed';
+      service: Readonly<{ pluginId: string; localId: string }>;
+      nativeSessionId: string;
+      providerOrganizationId: string | null;
+      observedAtMs: number;
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      kind: 'config-options';
+      configOptions: readonly AgentSessionModelOption[];
+      modelConfigOptionId?: string;
+    }>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -206,6 +241,7 @@ export type AgentSessionRuntimeEvent =
       providerSessionId: string;
       nativeSessionLogPath?: string;
     }>
+  | Readonly<AgentSessionCatalogChangedEventV1>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -220,11 +256,38 @@ export type AgentSessionRuntimeEvent =
       sequence: number;
       sessionId: string;
       emittedAtMs: number;
+      kind: 'provider-continuation-registered';
+      continuationId: string;
+      parentTurnId: string;
+      parentToolCallId: string;
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      kind: 'provider-continuation-released';
+      continuationId: string;
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      kind: 'provider-tool-contexts-released';
+      parentTurnId: string;
+      toolCallIds: string[];
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
       turnId: string;
       agentTurnId?: string;
       kind: 'turn-start';
       startedBy: 'host' | 'provider';
       causedByTurnId?: string;
+      /** Host-stamped Queue localId; native Agent declarations cannot supply this proof. */
+      startingInputId?: string;
+      continuationId?: string;
     }>
   | Readonly<{
       sequence: number;
@@ -233,6 +296,12 @@ export type AgentSessionRuntimeEvent =
       turnId: string;
       agentTurnId?: string;
       kind: 'turn-progress';
+      /** Correlated nonterminal retry evidence; omission denotes real progress. */
+      retry?: Readonly<{
+        /** Positive count of retry notifications observed for this active turn. */
+        attempt: number;
+        reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
+      }>;
     }>
   | (Readonly<{
       sequence: number;
@@ -329,6 +398,8 @@ export type AgentSessionRuntimeEvent =
       messageId?: string;
       channel: 'assistant' | 'reasoning';
       text: string;
+      /** Agent-provided assistant message phase. Settlement is reported by the turn lifecycle. */
+      phase?: AssistantMessagePhaseV1;
       /** Sidechain output is Session scoped, even when an originating host turn is known. */
       sidechainId?: string;
     }>
@@ -378,6 +449,8 @@ export type AgentSessionRuntimeEvent =
       messageId: string;
       role: 'user' | 'assistant' | 'reasoning';
       text: string;
+      /** User-only opaque native content. Retained as data, never host authority or rendered markup. */
+      nativeContent?: JsonValue[];
       /**
        * The host-admitted turn proven to own this output. Omit for Session-scoped,
        * historical, replayed or late output; never infer it from the current turn.
@@ -408,78 +481,10 @@ export type AgentSessionRuntimeEvent =
       newContent?: string;
       sidechainId?: string;
     }>
-  | Readonly<{
+  | Readonly<AgentUsageObservedPayloadV1 & {
       sequence: number;
       sessionId: string;
       emittedAtMs: number;
-      kind: 'usage-observed';
-      observationId: string;
-      /** Native request evidence; the host validates it against the accepted source and matching turn. */
-      attribution?: Readonly<{
-        v: 1; turnId: string;
-        source: Readonly<{
-          kind: 'native';
-          connectedAccount: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }> | null;
-          /** Prospective native request fact; absent or invalidated evidence remains unknown. */
-          accountScope?: 'personal' | 'workspace';
-        }>
-          | Readonly<{ kind: 'provider'; providerId: string | null; providerConnectionId: string & $brand<'ProviderConnectionId'> }>;
-      }>;
-      /** Witnessed accounting identity and counter semantics, never an inferred host turn identity. */
-      accounting?: Readonly<{
-        nativeSessionId?: string;
-        inferenceId?: string;
-        inputIncludesCache?: boolean;
-        outputIncludesReasoning?: boolean;
-        historyComplete?: boolean;
-      }>;
-      turnId?: string;
-      source: string;
-      scope: 'turn_delta' | 'session_cumulative' | 'session_final';
-      modelId?: string;
-      tokens?: Readonly<{
-        input: number;
-        output: number;
-        reasoning: number;
-        cacheRead: number;
-        cacheWrite: number;
-        total: number;
-      }>;
-      cost?: Readonly<{
-        reportedUsd: number;
-        estimatedUsd: number;
-        invoiceUsd?: number;
-        billingContext?:
-          | 'api_usage'
-          | 'subscription_included'
-          | 'subscription_with_possible_overage'
-          | 'unknown';
-        costSource?:
-          | 'provider_reported'
-          | 'provider_reported_api_equivalent'
-          | 'pricing_estimate'
-          | 'invoice'
-          | 'none';
-        currency: string;
-        breakdown?: Record<string, number>;
-        effectiveUsd?: number;
-      }>;
-      context?: Readonly<{
-        v: 1;
-        modelId: string | null;
-        usedTokens: number;
-        windowTokens: number | null;
-        totalProcessedTokens: number | null;
-        baselineTokens: number | null;
-        isAutoCompactEnabled: boolean | null;
-        categories: Array<Readonly<{
-          key: string;
-          label: string | null;
-          tokens: number;
-        }>> | null;
-        observedAtMs: number;
-        source: 'provider_live' | 'provider_turn' | 'derived_estimate';
-      }>;
     }>
   | Readonly<{
       sequence: number;
@@ -491,14 +496,7 @@ export type AgentSessionRuntimeEvent =
       agentRollbackOrdinal?: number;
       providerCheckpoint?: AgentSessionProviderCheckpoint;
     }>
-  | Readonly<{
-      sequence: number;
-      sessionId: string;
-      emittedAtMs: number;
-      kind: 'runtime-activity-snapshot';
-      state: 'active' | 'idle' | 'unknown';
-      activeCount: number;
-    }>
+  | Readonly<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'runtime-activity-snapshot' }>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -506,7 +504,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'started';
       tokenCountBefore?: number;
@@ -519,7 +517,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'progress';
     }>
@@ -530,7 +528,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'completed';
       tokenCountBefore?: number;
@@ -546,7 +544,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'failed';
       diagnostic: PluginDiagnosticData;
@@ -558,7 +556,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'cancelled';
       diagnostic?: PluginDiagnosticData;
@@ -570,7 +568,7 @@ export type AgentSessionRuntimeEvent =
       kind: 'context-compaction';
       compactionId: string;
       turnId?: string;
-      trigger: 'manual' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
+      trigger: 'manual' | 'idle' | 'automatic' | 'threshold' | 'overflow' | 'unknown';
       retryAttempt?: number;
       phase: 'outcomeUnknown';
       diagnostic: PluginDiagnosticData;
@@ -703,10 +701,15 @@ export type AgentSessionConfigurationSnapshot = Readonly<{
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
   mode: TimestampedAgentValue<string | null>;
-  model: TimestampedAgentValue<string | null>;
+  model: TimestampedAgentValue<string | null> & Readonly<{
+    /** Omission is unqualified inherited state, never evidence of an explicit choice. */
+    selectionSource?: 'explicit' | 'inherited';
+  }>;
   permissionIntent: TimestampedAgentValue<AgentPermissionIntent | null>;
   /** Host-resolved role restriction. An Agent that cannot enforce deny must refuse before effects. */
   workspaceWrites?: 'allow' | 'deny';
+  /** Resolved native sandbox choice, independent of permission intent and approval policy. */
+  nativeSandbox?: 'on' | 'off';
   options: Readonly<Record<string, TimestampedAgentValue<AgentConfigurationScalar>>>;
 }>;
 
@@ -742,15 +745,29 @@ export type AgentSessionOpenRequest =
     cwd: string;
     /** Informational host directory classification; absence means path, not filesystem authority. */
     sessionDirectoryKind?: 'path' | 'managed';
+    /** Conversation carriers omit project instructions and automatic skill catalogs.
+     * Advisory prompt delivery only; omission preserves the Agent's coding defaults. */
+    promptProfile?: 'conversation';
     launchEnvironment?: AgentLaunchEnvironment;
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;
     configuration?: AgentSessionConfigurationSnapshot;
+    /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
+    machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
+    /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
+    idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
     mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
     /** Host-resolved startup failure policy; optional servers may be skipped. */
     mcpServersStrictMode?: boolean;
     mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
+    /** In-process host functions; transport delivery grants no Action admission or authority. */
+    functionTools?: readonly Readonly<{
+      name: string;
+      description: string;
+      inputSchema: JsonValue;
+      call(input: JsonValue, context?: Readonly<{ callId: string }>): Promise<JsonValue>;
+    }>[];
     skills?: AgentSessionSkillDelivery;
     providerBinding?: AgentSessionProviderBinding;
     /**
@@ -795,6 +812,8 @@ export type AgentSessionOpenRequest =
 export type AgentSessionInput = Readonly<{
   text: string;
   structuredInput?: JsonValue;
+  /** Optional native response shaping; unsupported transports retain prompt-based output. */
+  outputSchema?: PluginJsonSchema;
 }>;
 
 export type AgentSessionSendRequest = {
@@ -802,6 +821,7 @@ export type AgentSessionSendRequest = {
   input: {
     text: string;
     structuredInput?: JsonValue;
+    outputSchema?: PluginJsonSchema;
   };
   delivery:
     | { kind: 'newTurn'; turnId: string }
@@ -850,7 +870,7 @@ export type AgentSessionConfigurationResult =
 
 export type AgentSessionCompactRequest = {
   compactionId: string;
-  trigger: 'manual';
+  trigger: 'manual' | 'idle';
   instructions?: string;
 };
 
@@ -885,6 +905,8 @@ export interface AgentSessionRuntime extends Disposable {
   readonly usageLimitRecovery?: AgentSessionUsageLimitRecoveryControl;
   /** False when this opened launch path cannot honor the requested skills. */
   readonly skillsDelivered?: boolean;
+  /** True only when this opened runtime delivered the requested host functions to its native tool catalog. */
+  readonly functionToolsDelivered?: boolean;
   /** Invoked by the host only for declared liveReload support. */
   refreshSkills?(
     request: Readonly<{ skills: AgentSessionSkillDelivery }>,

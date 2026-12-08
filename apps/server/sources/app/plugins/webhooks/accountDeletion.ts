@@ -1,6 +1,8 @@
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
 
+import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
+
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const SHARED_ROUTE_TOMBSTONE_RETENTION_MS_V1 = 7 * DAY_MS;
 
@@ -31,15 +33,13 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
             routeId: true,
             routingKind: true,
             providerInstallationId: true,
+            setupKind: true,
         },
     });
     const accountEndpoints = endpoints.filter((endpoint) => endpoint.routingKind === "accountEndpoint");
     const sharedEndpoints = endpoints.filter((endpoint) => endpoint.routingKind === "providerInstallation");
     if (accountEndpoints.length + sharedEndpoints.length !== endpoints.length) {
         throw new Error("Plugin webhook Account deletion found an unknown endpoint routing kind");
-    }
-    if (sharedEndpoints.some((endpoint) => endpoint.providerInstallationId === null)) {
-        throw new Error("Plugin webhook shared endpoint is missing canonical installation identity");
     }
 
     const deliveriesDeleted = (await tx.pluginWebhookDelivery.deleteMany({
@@ -63,7 +63,17 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
         throw new Error("Plugin webhook Account endpoint cleanup lost endpoint currentness");
     }
 
-    const sharedEndpointIds = sharedEndpoints.map((endpoint) => endpoint.id);
+    const releasedSharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId === null).map((endpoint) => endpoint.id);
+    if (releasedSharedEndpointIds.length > 0) {
+        const released = await tx.pluginWebhookEndpoint.deleteMany({
+            where: { id: { in: releasedSharedEndpointIds }, accountId: params.accountId, providerInstallationId: null },
+        });
+        if (released.count !== releasedSharedEndpointIds.length) {
+            throw new Error("Plugin webhook released endpoint cleanup lost endpoint currentness");
+        }
+    }
+
+    const sharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId !== null).map((endpoint) => endpoint.id);
     const sharedEndpointsScrubbed = sharedEndpointIds.length === 0
         ? 0
         : (await tx.pluginWebhookEndpoint.updateMany({
@@ -102,6 +112,7 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
     if (sharedEndpointsScrubbed !== sharedEndpointIds.length) {
         throw new Error("Plugin webhook shared endpoint cleanup lost endpoint currentness");
     }
+    publishHomeDiscordBindingChangeAfterCommit(tx, sharedEndpoints.map(endpoint => endpoint.setupKind));
 
     const accountRouteIds = [...new Set(accountEndpoints.map((endpoint) => endpoint.routeId))];
     const accountRouteCredentialPointersCleared = accountRouteIds.length === 0

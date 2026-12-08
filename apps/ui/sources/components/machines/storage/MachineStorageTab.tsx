@@ -20,26 +20,36 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
+import { useAgentSessionsStorageDemand } from '@/sync/domains/machines/storage/useMachineStorage';
+import { useMachineKeptReviewDate } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { getVersionSupportState } from '@/utils/system/versionUtils';
 
 import { StorageBreakdown } from './StorageBreakdown';
+import { StorageAgentSessionsBlock, StorageKeptReviewDate } from './StorageAgentSessionsBlock';
+import { StorageAgentSessionsPage } from './StorageAgentSessionsPage';
 import { StorageCategoryPage } from './StorageCategoryPage';
+import { StorageDockerCleanup } from './StorageDockerCleanup';
 import { useStorageCollect } from './StorageCollectToggle';
 import { StorageItemRow } from './StorageItemRow';
-import { StorageSaySection } from './StoragePageHead';
+import { StorageSaySection } from '@/components/storage/StorageSayLine';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePolicyNotice } from './StoragePolicyNotice';
+import { StorageReadNotice } from './StorageReadNotice';
 import { formatStorageDay } from './storageCategoryText';
 import { StorageProtectedFoldersPage } from './StorageProtectedFoldersPage';
 import {
@@ -56,9 +66,17 @@ import { StorageVolumes } from './StorageVolumes';
 import { StorageWholeDiskView } from './StorageWholeDiskView';
 import { StorageWorktreesPage } from './StorageWorktreesPage';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
+import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
+import {
+  describeMachineAttentionWord,
+  readMachinePublishedResources,
+  resolveMachineReasonAction,
+} from '@/components/machines/summary/machineResourceSentences';
 import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import {
   describeStorageSentence,
+  describeStorageFailure,
+  describeStorageVolumeCleanupRefusal,
   readStorageCanGoBytes,
   selectStorageTabView,
   storageVolumeName,
@@ -81,9 +99,11 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
   const openCategory = React.useCallback(
     (categoryId: HappierStorageCategoryIdV1) => {
       setParams(
-        categoryId === 'worktrees'
-          ? { id: 'storage', page: 'worktrees' }
-          : { id: 'storage', page: 'category', categoryId },
+        categoryId === 'agentSessions'
+          ? { id: 'storage', page: 'agentSessions' }
+          : categoryId === 'worktrees'
+            ? { id: 'storage', page: 'worktrees' }
+            : { id: 'storage', page: 'category', categoryId },
       );
     },
     [setParams],
@@ -92,13 +112,25 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
     () => setParams({ id: 'storage' }),
     [setParams],
   );
+  // A read the owner could not finish names its remedy: admin access, set in the Security tab by whoever manages the Machine.
+  const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
+  const managesLocalHistory = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+  const openAdminAccess = React.useCallback(
+    () => setParams({ id: 'security' }),
+    [setParams],
+  );
   const page = {
     serverId: props.serverId,
     machineId: props.machineId,
     machineName: props.machineName,
     onBack: back,
+    onOpenAdminAccess: recipient ? undefined : openAdminAccess,
   };
-  if (params.page === 'category' && params.categoryId)
+  const agentSessions = params.page === 'agentSessions' || (params.page === 'category' && params.categoryId === 'agentSessions');
+  const localHistoryShown = agentSessions || (!params.page && !params.prepare && params.view !== 'disk');
+  useAgentSessionsStorageDemand({ machineId: props.machineId, serverId: props.serverId, enabled: managesLocalHistory && localHistoryShown });
+  if (agentSessions && managesLocalHistory) return <StorageAgentSessionsPage {...page} />;
+  if (!agentSessions && params.page === 'category' && params.categoryId)
     return <StorageCategoryPage {...page} categoryId={params.categoryId} />;
   if (params.page === 'worktrees') return <StorageWorktreesPage {...page} />;
   if (params.page === 'suggestions')
@@ -113,6 +145,7 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
       params={params}
       setParams={setParams}
       onOpenCategory={openCategory}
+      onOpenAdminAccess={page.onOpenAdminAccess}
       barAccessoryShown={props.barAccessoryShown === true}
     />
   );
@@ -179,6 +212,7 @@ function StorageTabControls(
           sizedAt={storage.summary.sizedAt}
           offline={storage.offline}
           stale={storage.status === 'error' && !storage.offline}
+          failure={storage.failure}
           sizing={sizing}
           onSizeAgain={storage.offline ? null : onSizeAgain}
         />
@@ -224,7 +258,8 @@ function ScanFreshness(
     machineId: props.machineId,
     serverId: props.serverId,
   });
-  if (!scan || scan.status === 'running' || !scan.finishedAt) return null;
+  // Only a finished scan has an age; a stopped one is said, with Resume, by the view itself.
+  if (!scan || scan.status !== 'complete' || !scan.finishedAt) return null;
   return (
     <SurfaceFreshnessLine
       testID="machine-storage-scan-freshness"
@@ -253,24 +288,38 @@ function StorageMainView(
     params: StorageParams;
     setParams: (next: MachinePageTabParams) => void;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
+    onOpenAdminAccess: (() => void) | undefined;
     barAccessoryShown: boolean;
   }>,
 ) {
   const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
+  const cliVersion = useMachineField(props.machineId, 'metadata', 'happyCliVersion', { serverId: props.serverId });
   const storage = useMachineStorageSummary({
     machineId: props.machineId,
     serverId: props.serverId,
   });
   const view = selectStorageTabView({
     status: storage.status,
+    enabled: storage.enabled,
     summary: storage.summary,
     offline: storage.offline,
     recipient,
+    failure: storage.failure,
   });
   const layout = useMachineTabCompactLayout();
   const { retry } = storage;
+  const keptReviewDate = useMachineKeptReviewDate(props);
 
-  if (view.kind === 'not_reported' || view.kind === 'offline_empty') {
+  // The page header says it is offline; with nothing read yet, the tab says what that means here (one notice per tab).
+  if (view.kind === 'offline_empty') {
+    return (
+      <>
+        <MachineOfflineNotice testID="machine-storage-offline_empty" title={t('machineStorage.states.offlineReason')} />
+        <StorageKeptReviewDate dueAt={keptReviewDate} />
+      </>
+    );
+  }
+  if (view.kind === 'not_reported' || view.kind === 'waiting') {
     return (
       // The page's tab strip already leaves the gap before a tab's first block.
       <ItemGroup header="none">
@@ -278,25 +327,26 @@ function StorageMainView(
           testID={`machine-storage-${view.kind}`}
           kind="unavailable"
           size="line"
-          title={t(
-            view.kind === 'not_reported'
-              ? 'machineStorage.states.notReported'
-              : 'machineStorage.states.offlineTitle',
-            { machine: props.machineName },
-          )}
-          {...(view.kind === 'offline_empty' ? { reason: t('machineStorage.states.offlineReason') } : {})}
+          title={t(view.kind === 'not_reported' ? 'machineStorage.states.notReported' : 'projects.checkouts.waiting',
+            { machine: props.machineName })}
         />
       </ItemGroup>
     );
   }
   if (view.kind === 'policy_unavailable') return <StoragePolicyNotice onRetry={retry} />;
   if (view.kind === 'error') {
+    const failure = describeStorageFailure(view.failure);
+    const reason = view.failure?.error && getVersionSupportState(cliVersion ?? undefined) === 'unsupported'
+      ? `${failure.reason} ${t('sessionInfo.updateCliInstructions')}`
+      : failure.reason;
     return (
       <ItemGroup header="none">
         <SurfaceStateCard
           testID="machine-storage-error"
           kind="error"
           size="line"
+          {...failure}
+          reason={reason}
           title={t('machineStorage.states.error', {
             machine: props.machineName,
           })}
@@ -324,8 +374,10 @@ function StorageMainView(
           />
         </ItemGroup>
       ) : null}
+      {storage.offline && !disk ? <StorageKeptReviewDate dueAt={keptReviewDate} /> : null}
+      {view.kind === 'ready' && !disk ? <StorageReadNotice issues={view.summary.incomplete} onRetry={retry} onOpenRemedy={props.onOpenAdminAccess} /> : null}
       {view.kind === 'loading' ? (
-        <StorageLoading />
+        <StorageLoading serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} setParams={props.setParams} />
       ) : disk ? (
         <StorageWholeDiskView
           serverId={props.serverId}
@@ -335,6 +387,7 @@ function StorageMainView(
           offline={view.offline}
           params={props.params}
           setParams={props.setParams}
+          onOpenAdminAccess={props.onOpenAdminAccess}
           sentence={
             <StorageSentence
               facts={describeStorageSentence(view.summary, {
@@ -356,6 +409,7 @@ function StorageMainView(
           recipient={view.recipient}
           policyUnavailable={view.policyUnavailable}
           onRetry={retry}
+          onSizeAgain={storage.sizeAgain}
           compact={layout.compact}
           lowDiskVolumeId={
             props.params.prepare === 'lowDisk'
@@ -375,7 +429,7 @@ function isStorageNothingToClear(
   summary: StorageSummary,
   scope: Readonly<{ recipient: boolean; policyUnavailable: boolean }>,
 ): boolean {
-  return !scope.recipient && !scope.policyUnavailable && readStorageCanGoBytes(summary) === 0 && summary.suggestionsTop.length === 0;
+  return !scope.recipient && !scope.policyUnavailable && !summary.incomplete?.length && readStorageCanGoBytes(summary) === 0 && summary.suggestionsTop.length === 0;
 }
 
 /** The Happier view (lab `rs` H / Hp / HR / RD / LD): what Happier keeps, what can go, and the pile. */
@@ -390,6 +444,7 @@ function StorageHappierView(
     /** Protection and cleanup await the machine's resources policy: sizes only, nothing that offers to clear. */
     policyUnavailable: boolean;
     onRetry: () => void;
+    onSizeAgain: () => Promise<unknown>;
     compact: boolean;
     lowDiskVolumeId: string | null;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
@@ -416,6 +471,16 @@ function StorageHappierView(
         />
       )}
       {props.policyUnavailable ? <StoragePolicyNotice onRetry={props.onRetry} /> : null}
+      {custodian && !lowDisk ? (
+        <StorageDiskAttention
+          serverId={props.serverId}
+          machineId={props.machineId}
+          machineName={props.machineName}
+          summary={props.summary}
+          offline={props.offline}
+          setParams={props.setParams}
+        />
+      ) : null}
       {lowDisk && custodian ? (
         <StorageLowDisk
           serverId={props.serverId}
@@ -449,6 +514,22 @@ function StorageHappierView(
             cleanupHidden={props.policyUnavailable}
             onOpenCategory={props.onOpenCategory}
           />
+          {!lowDisk && props.summary.agentSessionsAvailable ? (
+            <StorageAgentSessionsBlock serverId={props.serverId} machineId={props.machineId}
+              revision={props.summary.itemsRevision ?? props.summary.revision}
+              onOpen={() => props.onOpenCategory('agentSessions')} />
+          ) : null}
+          {props.summary.docker && !props.policyUnavailable ? (
+            <StorageDockerCleanup
+              serverId={props.serverId}
+              machineId={props.machineId}
+              machineName={props.machineName}
+              docker={props.summary.docker}
+              offline={props.offline}
+              onSizeAgain={props.onSizeAgain}
+              compact={props.compact}
+            />
+          ) : null}
           {nothingToClear ? (
             <ItemGroup>
               <SurfaceStateCard
@@ -511,7 +592,7 @@ function StorageHappierView(
               {...(lowDisk
                 ? {
                     readyNote: t('machineStorage.lowDisk.pileNote', {
-                      volume: storageVolumeName(lowDisk),
+                      volume: storageVolumeName(lowDisk, 'sentence'),
                     }),
                   }
                 : {})}
@@ -520,6 +601,68 @@ function StorageHappierView(
         </>
       )}
     </>
+  );
+}
+
+/**
+ * A disk the machine says is nearly full (or full), in amber, with its one way out: the published attention
+ * reason and its action (`resolveMachineReasonAction`) are the same ones the Inbox and the page header use,
+ * so "Free up space" here opens the same prepared low-disk view.
+ */
+function StorageDiskAttention(
+  props: Readonly<{
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    summary: StorageSummary;
+    offline: boolean;
+    setParams: (next: MachinePageTabParams) => void;
+  }>,
+) {
+  const resources = useMachineField(props.machineId, 'daemonState', 'resources', { serverId: props.serverId });
+  const reason = React.useMemo(
+    () => readMachinePublishedResources({ resources })?.attention.reasons.find(
+      (entry) => entry.kind === 'disk_nearly_full' || entry.kind === 'disk_full',
+    ) ?? null,
+    [resources],
+  );
+  if (!reason || (reason.kind !== 'disk_nearly_full' && reason.kind !== 'disk_full')) return null;
+  const volume = props.summary.volumes.find((entry) => entry.volume.volumeId === reason.volumeId);
+  // A disk the owner says Happier cannot clean says why, and offers no clean action.
+  const refusal = volume ? describeStorageVolumeCleanupRefusal(volume) : null;
+  const action = props.offline || refusal ? null : resolveMachineReasonAction(reason);
+  const usedPct = volume && volume.totalBytes > 0
+    ? Math.round((1 - volume.freeBytes / volume.totalBytes) * 100)
+    : null;
+  const detail = reason.kind === 'disk_full'
+    ? t('machines.widgets.body.storage.fullDetail', { machine: props.machineName })
+    : volume && usedPct !== null
+      ? t('machines.widgets.body.storage.nearlyFullDetail', {
+          percent: usedPct,
+          total: formatMachineBytes(volume.totalBytes, 'storage'),
+          happier: formatMachineBytes(volume.happierBytes, 'storage'),
+        })
+      : undefined;
+  return (
+    <ItemGroup header="none">
+      <SurfaceStateCard
+        testID="machine-storage-disk-attention"
+        kind="warning"
+        size="line"
+        title={describeMachineAttentionWord(reason)}
+        {...(detail || refusal ? { reason: [detail, refusal].filter(Boolean).join(' ') } : {})}
+        {...(action ? {
+          action: {
+            label: action.label,
+            testID: 'machine-storage-disk-attention-action',
+            onPress: () => {
+              beginMachinePageTabIntent({ serverId: props.serverId, machineId: props.machineId }, action.tab);
+              props.setParams(action.tab);
+            },
+          },
+        } : {})}
+      />
+    </ItemGroup>
   );
 }
 
@@ -838,6 +981,7 @@ function StorageFreshnessLine(
     sizedAt: number;
     offline: boolean;
     stale: boolean;
+    failure?: ReturnType<typeof useMachineStorageSummary>['failure'];
     sizing: boolean;
     onSizeAgain: (() => void) | null;
   }>,
@@ -849,6 +993,7 @@ function StorageFreshnessLine(
       ? t('machineStorage.offlineAsOf', { time })
       : t('machineStorage.sized', { time });
   const failed = props.stale && !props.sizing;
+  const failure = describeStorageFailure(props.failure);
   return (
     <SurfaceFreshnessLine
       testID="machine-storage-freshness"
@@ -856,7 +1001,7 @@ function StorageFreshnessLine(
       busy={props.sizing}
       signal={props.offline ? 'quiet' : undefined}
       tone={failed ? 'warning' : 'neutral'}
-      reason={failed ? `${label} · ${t('machineStorage.sizeAgainFailed')}` : label}
+      reason={failed ? `${label} · ${failure.reason ?? t('machineStorage.sizeAgainFailed')}` : label}
       action={props.onSizeAgain && !props.sizing ? {
         label: props.stale ? t('machineStorage.tryAgain') : t('machineStorage.sizeAgain'),
         testID: 'machine-storage-size-again',
@@ -924,8 +1069,26 @@ function StorageSentence(
   );
 }
 
-/** The first sizing (never sized): the sentence, a disk and the breakdown rows at their final size. */
-function StorageLoading() {
+/**
+ * The first sizing (never sized): what is running, in words, with a way to read it again, then a disk and
+ * the breakdown rows at their final size. A busy machine can take minutes; the tab never waits wordlessly.
+ */
+function StorageLoading(props: Readonly<{
+  serverId: string;
+  machineId: string;
+  machineName: string;
+  setParams: (next: MachinePageTabParams) => void;
+}>) {
+  // Reading again would only join the machine's running measurement; the one step that helps a busy
+  // machine is its own published attention action (a swapping machine: Review processes).
+  const resources = useMachineField(props.machineId, 'daemonState', 'resources', { serverId: props.serverId });
+  const action = React.useMemo(() => {
+    for (const reason of readMachinePublishedResources({ resources })?.attention.reasons ?? []) {
+      const resolved = reason.kind === 'memory_pressure' ? resolveMachineReasonAction(reason) : null;
+      if (resolved) return resolved;
+    }
+    return null;
+  }, [resources]);
   const { theme } = useUnistyles();
   const color = theme.colors.surface.skeleton;
   return (
@@ -934,13 +1097,21 @@ function StorageLoading() {
       accessibilityLabel={t('machineStorage.states.loading')}
       accessibilityRole="progressbar"
     >
-      <ItemGroup surface="none" header="none">
-        <View style={styles.freshness}>
-          <HappierSkeletonBlock color={color} width={96} height={14} />
-        </View>
-        <View style={styles.sentenceSkeleton}>
-          <HappierSkeletonBlock color={color} width="70%" height={16} />
-        </View>
+      <ItemGroup header="none">
+        <SurfaceStateCard
+          testID="machine-storage-sizing"
+          kind="loading"
+          size="line"
+          title={t('machineStorage.states.sizingOn', { machine: props.machineName })}
+          reason={t('machineStorage.states.sizingReason')}
+          {...(action ? {
+            action: {
+              label: action.label,
+              testID: 'machine-storage-sizing-action',
+              onPress: () => props.setParams(action.tab),
+            },
+          } : {})}
+        />
       </ItemGroup>
       <ItemGroup>
         <View style={styles.skeletonVolume}>
@@ -974,29 +1145,11 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     marginLeft: 0,
   },
-  freshness: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    columnGap: theme.space.s6,
-    rowGap: theme.space.s2,
-    minHeight: 24,
-  },
-  freshnessText: {
-    ...Typography.default(),
-    ...happierPageTextMetrics('meta'),
-    color: theme.colors.text.secondary,
-    fontVariant: ['tabular-nums'],
-  },
   accessory: {
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],
-  },
-  sentenceSkeleton: {
-    marginTop: theme.space.s10,
-    minHeight: 20,
   },
   skeletonVolume: {
     gap: theme.space.s12,

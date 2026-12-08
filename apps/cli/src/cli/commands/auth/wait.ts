@@ -1,10 +1,12 @@
+import { recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
-import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { decodeBase64 } from '@/api/encryption';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -45,13 +47,13 @@ type PendingAuthState = Readonly<{
   supportsTokenOnly: true;
   pairingRequirement: 'v3';
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
-  managedEnrollment?: ManagedEnrollmentCorrelationV1;
+  managedEnrollment?: MachineEnrollmentCorrelationV1;
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  deploymentAppBinding?: DeploymentAppMachineBindingV1;
   remoteProfileId?: string;
   createdAt: string;
 }>;
-
-const V3_REQUIRED_ERROR =
-  'Authenticated terminal pairing v3 is required. Update the Happier mobile app and scan a new QR code.';
 
 class AuthWaitError extends Error {
   constructor(readonly code: 'AUTH_WAIT_INVALID_ARGUMENT' | 'AUTH_WAIT_INVALID_STATE' | 'AUTH_WAIT_TRANSPORT_UNAVAILABLE'
@@ -153,7 +155,7 @@ function parsePendingAuthState(raw: string): PendingAuthState {
     throw new Error('Invalid auth state (homeConnectionDescriptor identity)');
   }
   const managedEnrollment = parsed.managedEnrollment === undefined ? undefined
-    : ManagedEnrollmentCorrelationV1Schema.parse(parsed.managedEnrollment);
+    : MachineEnrollmentCorrelationV1Schema.parse(parsed.managedEnrollment);
   if (managedEnrollment && (!parsedDescriptor?.success || managedEnrollment.homeId !== normalizedServerIdentityId)) {
     throw new Error('Invalid auth state (managed enrollment Home)');
   }
@@ -189,6 +191,11 @@ function parsePendingAuthState(raw: string): PendingAuthState {
     pairingRequirement: 'v3',
     ...(parsedDescriptor?.success ? { homeConnectionDescriptor: parsedDescriptor.data } : {}),
     ...(managedEnrollment ? { managedEnrollment } : {}),
+    ...(parsed.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(parsed.deploymentAppBinding) } : {}),
+    ...(parsed.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(parsed.initialMachineMetadata) } : {}),
+    ...(parsed.machineDisplayName !== undefined ? {
+      machineDisplayName: MachinePublishedMetadataV1Schema.shape.displayName.parse(parsed.machineDisplayName),
+    } : {}),
     ...(typeof remoteProfileId === 'string' ? { remoteProfileId } : {}),
   };
 }
@@ -268,7 +275,8 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
     target.descriptor ?? target, target.preferredTransport, signal,
   );
-  if (!acquired.ok) throw new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier');
+  if (!acquired.ok) throw Object.assign(new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier'),
+    { cause: acquired.error, carrierFailure: acquired.carrierFailure });
   const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
   const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : TERMINAL_AUTH_POLL_INTERVAL_MS;
   const homeRetry = { deadlineMs: state.pairingExpiresAtMs, pollIntervalMs, signal };
@@ -276,7 +284,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
   try {
     if (target.descriptor) {
       const initialSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
-      verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: initialSnapshot });
+      verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: initialSnapshot, phase: 'first_contact' });
     }
     while (true) {
     signal?.throwIfAborted();
@@ -327,7 +335,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
             timeoutMs: Math.max(1, homeRetry.deadlineMs - Date.now()),
             ...(signal ? { signal } : {}),
           });
-          verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: authenticatedSnapshot });
+          verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: authenticatedSnapshot, phase: 'post_claim' });
         });
       }
 
@@ -343,23 +351,31 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         nowMs: Date.now(),
         supportsTokenOnly: true,
       });
-      if (!opened) {
-        throw new AuthWaitError('AUTH_PAIRING_V3_REQUIRED', V3_REQUIRED_ERROR);
+      if (opened.type === 'failure') {
+        throw new AuthWaitError(opened.code, opened.message);
       }
+      await recordPairedInstallationBinding({
+        binding: claimData.installationBinding, token, homeServerIdentityId: state.serverIdentityId,
+      });
 
       signal?.throwIfAborted();
       let machineId: string;
+      let encryptionType: 'dataKey' | 'tokenOnly';
       if (state.managedEnrollment) {
         // The normal server registration atomically validates the retained
         // admission and links this machine. Never persist its Account bearer
         // when the managed row was canceled, replaced or otherwise retired.
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
-        ({ machineId } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
+        ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
           runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment: state.managedEnrollment,
+          machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
           assertCurrent: () => signal?.throwIfAborted() }));
       } else {
-        const persisted = await persistTerminalEnrollmentCredential({ token, opened });
+        const persisted = await persistTerminalEnrollmentCredential({
+          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, signal,
+        });
+        encryptionType = persisted.encryptionType;
         machineId = await completeClaimedCredentialHandoff({
           credentials: persisted.credentials, statePath, runtimeOrigin: acquired.runtime.runtimeOrigin, homeRetry,
         });
@@ -370,12 +386,12 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         signal?.throwIfAborted();
         await writeJsonStdout({ kind: 'remote_home_enrollment_result', protocolVersion: 1,
           success: true, homeServerIdentityId: state.serverIdentityId, machineId,
-          encryptionType: opened.type, pairingAuthentication: 'v3', remoteProfileId: state.remoteProfileId });
+          encryptionType, pairingAuthentication: 'v3', remoteProfileId: state.remoteProfileId });
         return;
       }
       await writeJsonStdout({
         success: true,
-        encryptionType: opened.type,
+        encryptionType,
         pairingAuthentication: 'v3' as const,
         machineId,
       });

@@ -1,25 +1,38 @@
-import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource } from '@/dev/testkit';
+import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestSchema, ApprovalRequestV2Schema, ARTIFACT_PLAIN_DATA_KEY_MARKER, API_TOKEN_FULL_GRANT_V1, StrictJsonValueSchema, buildApprovalRequestArtifactHeaderV1, computeExternalActionRequestEnvelopeDigestV1, encodePlainArtifactStoredContent, signExternalActionApprovalInputV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '@happier-dev/protocol';
+import { ApprovalRequestSchema, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
+import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
-import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from './transcriptSettledApprovalPresentations';
+import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from './transcriptSettledApprovalPresentations';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
+import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { t } from '@/text';
+import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -33,7 +46,7 @@ let webLocks: ReturnType<typeof installWebLockManagerMock> | undefined;
 const daemonRpc = vi.hoisted(() => vi.fn<Parameters<typeof createServerScopedMachineRpcBoundaryMock>[0]>());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => createServerScopedMachineRpcBoundaryMock(daemonRpc));
 const runtimePermissionDecisionSpy = vi.fn(async () => {});
-const routerPushSpy = vi.fn();
+const routerPushSpy = vi.hoisted(() => vi.fn());
 function createApprovalTestSource() {
     return createTestSessionTranscriptSource({
         sessionId: 'session-1', navigate: routerPushSpy,
@@ -67,7 +80,12 @@ vi.mock('expo-router', async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
+        if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
+        if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
+        return key;
+    } });
 });
 
 vi.mock('@/components/ui/text/Text', () => ({
@@ -81,6 +99,7 @@ vi.mock('@/modal', async () => {
 
 await loadSyncSingletonForTests();
 const { ApprovalPromptCard } = await import('./ApprovalPromptCard');
+const { ApprovalPromptRoomContext } = await import('./ApprovalPromptChrome');
 const { storage } = await import('@/sync/domains/state/storage');
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const initialState = storage.getState();
@@ -121,18 +140,51 @@ function approvalRequest(): ApprovalRequestV1 {
     };
 }
 
-function invitationApprovalRequest(preview?: ApprovalRequestV2['preview']): ApprovalRequestV2 {
+async function invitationApprovalRequest(includePreview = true): Promise<ApprovalRequestV2> {
+    let prepared: ApprovalRequest | null = null;
+    const bearer = 'a'.repeat(43);
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        // The authenticated Home owns exchanging the bearer for deferred custody.
+        homeDomainAction: async ({ actionId, input }) => {
+            expect(actionId).toBe('teams.invitations.accept.prepareApproval');
+            expect(input).toEqual({ v: 1, token: bearer });
+            return {
+                outcome: 'ok', continuation: {
+                    v: 1, kind: 'post_auth_invitation', reference: 'prepared-invitation-reference', teamId: 'team-acme',
+                },
+                preview: {
+                    home: { serverId: 'srv-home-acme', displayName: 'Acme Home', storageMode: 'encrypted' },
+                    team: { teamId: 'team-acme', name: 'Acme Platform', logo: null, accentSeed: 'team-acme' },
+                    role: 'member', historyAccess: 'from_membership', state: 'active',
+                    expiresAt: 1234, recipientEmailMask: 'a•••@example.com',
+                },
+            };
+        },
+        approvalsCreate: async ({ request }) => {
+            prepared = request;
+            return { artifactId: 'approval-1' };
+        },
+    }));
+    expect(await executor.execute('approval.request.create', {
+        actionId: 'teams.invitations.accept', actionArgs: { v: 1, token: bearer },
+        summary: 'Accept invitation', createdBy: { surface: 'system' },
+    }, { surface: 'mcp', authority: 'present_user', serverId: homeId,
+        runtimeAccountId: 'account-1', actionRequestId: 'request-invitation-1', actionCaller: { kind: 'host' },
+    })).toMatchObject({ ok: true, result: { artifactId: 'approval-1' } });
+    const invitation = ApprovalRequestV2Schema.parse(prepared);
+    expect(JSON.stringify(invitation)).not.toContain(bearer);
     const request = daemonApprovalRequest();
     return withApiAdmission({
         ...request,
         actionId: 'teams.invitations.accept',
-        actionArgs: { v: 1, token: 'a'.repeat(43) },
+        // Missing stored presentation models an incomplete bearer-only request.
+        actionArgs: includePreview ? invitation.actionArgs : { v: 1, token: bearer },
         summary: 'Accept invitation',
         executionOriginV1: {
             ...request.executionOriginV1,
             actionId: 'teams.invitations.accept',
         },
-        ...(preview === undefined ? {} : { preview }),
+        ...(includePreview ? { preview: invitation.preview } : {}),
     });
 }
 
@@ -157,12 +209,13 @@ function daemonApprovalRequest(): ApprovalRequestV2 {
             sessionId: 'session-1',
             machineId: 'machine-exact',
             target: { kind: 'session', sessionId: 'session-1' },
-            actionId: 'session.title.set',
+            actionId: 'session.archive',
             requestId: 'request-1',
         },
-        actionId: 'session.title.set',
-        actionArgs: { sessionId: 'session-1', title: 'Current title' },
-        summary: 'Set session title',
+        // Title writes are Account-placed; this fixture exercises Session-daemon replay.
+        actionId: 'session.archive',
+        actionArgs: { sessionId: 'session-1' },
+        summary: 'Archive session',
     });
 }
 
@@ -208,6 +261,9 @@ function localUiApprovalRequest(serverId = homeId): ApprovalRequestV2 {
     const approval = daemonApprovalRequest();
     return {
         ...approval,
+        actionId: 'session.title.set',
+        actionArgs: { sessionId: 'session-1', title: 'Current title' },
+        summary: 'Set session title',
         requestedSurface: 'ui',
         executionOriginV1: {
             v: 1,
@@ -265,16 +321,90 @@ describe('ApprovalPromptCard', () => {
 
     async function renderCard(approval: ApprovalRequest, options: Readonly<{
         serverId?: string; header?: boolean; chrome?: 'inline'; location?: { kind: 'top'; messageId: string; seq: number };
-        toolOutput?: string;
+        toolOutput?: string; settledPresentation?: 'line';
     }> = {}) {
         const serverId = options.serverId ?? homeId;
         await seedApproval(approval, serverId);
         return renderWithSessionTranscriptSource(<ApprovalPromptCard
             artifact={approvalArtifact(options.header === false ? undefined : serverId)}
             approval={approval} sessionId="session-1" canApprove chrome={options.chrome} location={options.location}
-            toolOutput={options.toolOutput}
+            toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
+
+    function preparedMachinePetApproval(): ApprovalRequest {
+        return ApprovalRequestSchema.parse({
+            ...approvalRequest(),
+            actionId: 'pet.import',
+            actionArgs: { source: { kind: 'machine', machineId: 'machine-exact', sourceKey: 'pet:prepared-rust-logo' } },
+            summary: 'Add to my pets',
+            preview: {
+                validation: {
+                    ok: true, packageFormat: 'codex-compatible-atlas-v1',
+                    manifest: { id: 'rust-logo', displayName: 'Rust Logo', description: 'Rust gear', spritesheetPath: 'spritesheet.webp' },
+                    spritesheetPath: '/home/happier/pet-runs/preview/spritesheet.webp', mediaType: 'image/webp',
+                    width: 1536, height: 1872, digest: `sha256:${'a'.repeat(64)}`, sizeBytes: 518400,
+                },
+                previewHandle: { kind: 'daemonSourceKey', sourceKey: 'pet:prepared-rust-logo' },
+            },
+        });
+    }
+
+    it('titles and summarises a Home group request in the tray exactly as its approval page does', async () => {
+        // Design owner ruling: the tray card reads the page's title, its summary line, then the first fact.
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { resolveApprovalRequestTitle } = await import('@/components/approvals/approvalRequestTitle');
+        const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
+        const actionId = 'home.hub.layout.update';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({ intent: { kind: 'group_create', groupId: 'group-1',
+            instanceIds: ['widget-1'], title: 'W28 label group' } });
+        const base = localUiApprovalRequest();
+        const approval = ApprovalRequestSchema.parse({ ...base, actionId, actionArgs, summary: 'Customize Home',
+            preview: { summary: 'Customize Home.' },
+            executionOriginV1: { ...base.executionOriginV1, actionId } });
+        const pageTitle = resolveApprovalRequestTitle({ storedTitle: 'Customize Home', actionId, actionArgs,
+            status: 'open', preview: approval.preview }).title;
+        const pageSummary = readApprovalPreviewSummary(approval.preview, approval, undefined, [t('common.unavailable')]);
+        expect(pageTitle).not.toBe(getActionSpec(actionId).title);
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        expect(screen.getTextContent()).toContain(pageTitle);
+        expect(screen.getTextContent()).toContain(pageSummary);
+    });
+
+    it('shows the prepared Machine pet in the Session approval before allowing Add', async () => {
+        const screen = await renderCard(preparedMachinePetApproval(), { chrome: 'inline' });
+        expect(screen.getTextContent()).toContain('Rust Logo');
+        expect(screen.getTextContent()).toContain('settingsPets.store.checkedAll');
+        expect(screen.getTextContent()).toContain('settingsPets.store.add');
+        expect(screen.findByTestId('approval-prompt-card-facts')).toBeNull();
+    });
+
+    it('keeps a Machine pet refusal in the composer attention owner without a second transcript card', () => {
+        const approval = ApprovalRequestSchema.parse({
+            ...preparedMachinePetApproval(),
+            status: 'failed',
+            decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: false, errorCode: 'feature_disabled', error: 'feature_disabled' },
+        });
+        expect(COMPOSER_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(true);
+        expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(false);
+    });
+
+    it('shows the immutable proposed passage and reason before posting a document suggestion', async () => {
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const screen = await renderCard({ ...approvalRequest(), actionId: 'doc.edit.propose', actionArgs: {
+            target: { ref: { kind: 'doc', artifactId: 'doc-private', serverId: homeId }, revision,
+                range: { start: 0, end: 8 }, quote: 'Old text' },
+            baseRevision: revision, before: 'Old text', after: 'Revised passage', reason: 'Clarify the opening hours',
+            discussionRef: { serverId: homeId, discussionId: 'thread-private' }, localId: 'suggestion-private',
+        } });
+        expect(screen.findByTestId('approval-prompt-doc-edit-proposal.diff')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Clarify the opening hours');
+        expect(screen.getTextContent()).toContain('Revised passage');
+        expect(screen.getTextContent()).not.toContain('thread-private');
+        expect(screen.getTextContent()).not.toContain('suggestion-private');
+        expect(screen.findByTestId('approval-prompt-reject')).not.toBeNull();
+    });
 
     it('denies decisions when the source withholds actions even if interaction props permit approval', async () => {
         const approval = localUiApprovalRequest();
@@ -290,11 +420,294 @@ describe('ApprovalPromptCard', () => {
         expect(daemonRpc).not.toHaveBeenCalled();
     });
 
+    describe('the settled receipt of where an approved call\'s result went', () => {
+        /** The real executor creates, decides, executes and stores the delivery receipt; only storage and Session IO are boundaries. */
+        async function producerSettledApproval(status: 'held' | 'rejected' | 'outcomeUnknown' | 'accepted'): Promise<ApprovalRequestV2> {
+            const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+            const { materializeActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
+            const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
+            let stored: ApprovalRequestV2 | null = null;
+            const executor = createActionExecutor({
+                approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approval-1' }; },
+                approvalsGet: async () => stored,
+                approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+                isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => isApprovalExecutionOriginCurrentForAccountContext({
+                    origin, accountServerId: homeId, accountId: 'account-1', reportStale }),
+                sessionStateFieldSet: async () => ({ ok: true }),
+                sessionSendMessage: async ({ localId }) => status === 'held'
+                    ? { status, localId: localId!, code: 'session_input_target_unavailable', failureCause: {
+                        phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }
+                    : status === 'rejected' ? { status, code: 'session_input_target_unavailable', effectAttempted: false }
+                        : status === 'outcomeUnknown' ? { status, localId: localId!, code: 'session_input_settlement_outcome_unknown' }
+                            : { status, localId: localId! },
+            });
+            const context = { serverId: homeId, runtimeAccountId: 'account-1' };
+            expect(await executor.execute('session.title.set', { title: 'Review the API' }, {
+                ...context, surface: 'agent', authority: 'account_automation', actionRequestId: `card-delivery-${status}`,
+                defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-exact',
+                actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'person-input',
+                    requester: { serverId: homeId, accountId: 'account-1' },
+                    persona: { serverId: homeId, sessionId: 'session-1' }, origin: null }),
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                    'session.title.set': { approvalRequiredSurfaces: ['agent'] } } }),
+            })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(await executor.execute('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' }, {
+                ...context, surface: 'ui', authority: 'present_user',
+            })).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status } } });
+            // The asking call's position in its Session's transcript, as an Agent's tool call records it.
+            return ApprovalRequestV2Schema.parse({ ...stored!, origin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'call-1' } });
+        }
+
+        it.each([
+            ['held', 'session.askRecord.waitsForResume', 'errors.sessionHeldByPerson'],
+            ['rejected', 'session.askRecord.notSent', null],
+            ['outcomeUnknown', 'session.askRecord.unsure', 'session.askRecord.unsureHint'],
+        ] as const)('keeps a %s result\'s receipt on the card at its call, saying where it went', async (status, detail, reason) => {
+            const approval = await producerSettledApproval(status);
+            expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(true);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const receipt = screen.findByTestId('approval-prompt-delivery');
+            expect(receipt?.props.accessibilityLabel).toBe(t(detail));
+            if (reason) expect(screen.getTextContent()).toContain(t(reason));
+            else expect(screen.findByTestId('approval-prompt-delivery-reason')).not.toBeNull();
+            expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+            await screen.unmount();
+        });
+
+        it('stays quiet once the result reached its Session', async () => {
+            const approval = await producerSettledApproval('accepted');
+            expect(TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS.some(presents => presents(approval))).toBe(false);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-delivery')).toBeNull();
+            expect(screen.findByTestId('approval-prompt-delivery-reason')).toBeNull();
+            await screen.unmount();
+        });
+    });
+
+    describe('an Agent visual at Ask', () => {
+        const visualArgs = {
+            sessionId: 'session-1', itemId: 'visual-1', expectedItemRevision: null, destination: 'transcript' as const,
+            item: { v: 1 as const, title: 'Release checklist', frame: 'frameless' as const,
+                height: { mode: 'auto' as const, fallback: 'regular' as const },
+                source: { kind: 'declarative' as const, document: createSessionSurfaceNoteDocumentV1('- ship it') } },
+        };
+        function visualApproval(overrides: Record<string, unknown> = {}): ApprovalRequest {
+            return ApprovalRequestV2Schema.parse({
+                v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                origin: { kind: 'transcript_tool_call', sessionId: 'session-1', messageId: 'message-1', toolCallId: 'tool-1',
+                    toolName: 'session_board_item_upsert', toolInput: visualArgs },
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                    caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                    serverId: homeId, sessionId: 'session-1', machineId: 'machine-1',
+                    actionId: 'session.board.item.upsert', requestId: 'request-1' },
+                actionId: 'session.board.item.upsert', actionArgs: visualArgs, summary: 'Show Release checklist?',
+                ...overrides,
+            });
+        }
+
+        it('becomes the visual itself once approved: the live occurrence at the request, not a card around it', async () => {
+            const approved = visualApproval({ status: 'executed', updatedAtMs: 3, decision: { kind: 'approve', decidedAtMs: 2 },
+                execution: { executedAtMs: 3, effectAttempted: true, ok: true, result: {
+                    v: 1, serverId: homeId, sessionId: 'session-1', itemDestination: 'transcript', destination: null,
+                    result: { operation: 'upsert_item', itemId: 'visual-1', outcome: 'created', itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' },
+                } } });
+            const screen = await renderCard(approved, { chrome: 'inline' });
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).toContain('transcript-board-item-visual-1');
+            expect(ids).not.toContain('approval-prompt-card');
+        });
+
+        it('keeps the request at its call while it waits, with its decision', async () => {
+            const screen = await renderCard(visualApproval(), { chrome: 'inline' });
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).toContain('approval-prompt-card');
+            expect(ids).toContain('approval-prompt-approve');
+            expect(ids).not.toContain('transcript-board-item-visual-1');
+        });
+    });
+
+    describe('a first Computer click at Ask (lab computer CS)', () => {
+        function computerClickApproval(captureMedia: boolean): ApprovalRequestV1 {
+            return {
+                ...approvalRequest(),
+                actionId: 'computer.input',
+                actionArgs: { machineId: 'machine-exact', captureId: 'capture-1', operation: { kind: 'click', x: 412, y: 318 } },
+                summary: 'Click Sign in',
+                preview: { computerApprovalDisplay: {
+                    machineDisplayName: 'MacBook Pro', requiresTargetSelection: false, appName: 'Safari',
+                    target: { kind: 'window', title: 'Sign in to Lumen' },
+                    ...(captureMedia ? { captureMedia: { mediaId: 'media-1', mediaKind: 'image', width: 1280, height: 800, sizeBytes: 48_213,
+                        file: { sessionId: 'session-1', storage: 'session', path: '.happier/media/sign-in.png',
+                            sha256: 'a'.repeat(64), mimeType: 'image/png' } } } : {}),
+                } },
+            };
+        }
+
+        it('shows the shared window as the owner last captured it, in the chat card itself', async () => {
+            const screen = await renderCard(computerClickApproval(true), { chrome: 'inline' });
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).toContain('approval-prompt-computer-action');
+            expect(ids.some((id) => id.startsWith('approval-prompt-computer-action-capture'))).toBe(true);
+        });
+
+        it('reads a daemon-stored capture from the Machine the Home lists under its stable identity', async () => {
+            const approval = computerClickApproval(true);
+            const display = (approval.preview as { computerApprovalDisplay: { captureMedia: { file: { storage: string } } } }).computerApprovalDisplay;
+            display.captureMedia.file.storage = 'daemon';
+            // Machine inventories may be keyed by the Home's portable identity rather than this device's profile id.
+            const machine = createMachineFixture({ id: 'machine-exact' });
+            storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'srv_stable-home-a': [machine] } });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids.some((id) => id.startsWith('approval-prompt-computer-action-capture'))).toBe(true);
+        });
+
+        it('asks for a window with the card as its only facts, like the approval page', async () => {
+            const screen = await renderCard({ ...computerClickApproval(false), actionId: 'computer.target.select',
+                actionArgs: { machineId: 'machine-exact', requestedTarget: 'Lumen', access: 'see' },
+                preview: { computerApprovalDisplay: { machineDisplayName: 'MacBook Pro', requiresTargetSelection: true } } }, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-computer-action-choose')).not.toBeNull();
+            expect(screen.findByTestId('approvals.fields-table')).toBeNull();
+        });
+
+        it('leaves the picture out when the owner has no capture yet', async () => {
+            const screen = await renderCard(computerClickApproval(false), { chrome: 'inline' });
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).toContain('approval-prompt-computer-action');
+            expect(ids.some((id) => id.startsWith('approval-prompt-computer-action-capture'))).toBe(false);
+        });
+    });
+
     it('renders the action approval summary in inline chrome', async () => {
         const screen = await renderCard(approvalRequest(), { chrome: 'inline' });
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
         expect(screen.getTextContent()).toContain('List sessions before continuing');
         expect(screen.getTextContent()).toContain('Agent wants to inspect active sessions');
+    });
+
+    it('keeps the named check, its author, and Review steps together in the Session approval tray', async () => {
+        const author = UserProfileSchema.parse({ id: 'author-1', name: 'Mara', firstName: 'Mara', lastName: null,
+            username: 'mara', avatar: null, bio: null, status: 'friend', publicKey: null });
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        storage.getState().applyFriends([author]);
+        const request = daemonApprovalRequest();
+        const trigger = { automationId: 'automation-release', triggerId: 'trigger-release' };
+        const approval = ApprovalRequestV2Schema.parse({ ...request, automaticChecks: {
+            phase: 'consent', humanApprovalRequired: false, subjects: [], selectionStatus: 'ready', notices: [],
+            selected: [{ ...trigger, phase: 'before', actionIds: [request.actionId], mode: 'wait', onFailure: 'ask',
+                triggerRevision: 1, workflowId: 'builtin:open-a-pull-request', workflowRevision: 1, ownerAccountId: author.id }],
+            consents: [{ ...trigger, decision: 'pending' }], runs: [], results: [],
+        } });
+        await seedApproval(approval);
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        try {
+            const screen = await renderWithSessionTranscriptSource(
+                <ApprovalPromptRoomContext.Provider value={{ boundFor: () => 90, report: () => undefined }}>
+                    <ApprovalPromptCard artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+                </ApprovalPromptRoomContext.Provider>, createApprovalTestSource());
+
+            const facts = screen.findByTestId('approval-prompt-card-facts');
+            expect(facts).not.toBeNull();
+            expect(facts?.findAll(node => node.props.testID === 'approval-prompt-automatic-checks:consent')).toHaveLength(0);
+            expect(facts?.findAll(node => node.props.testID === 'approval-prompt-consent-approve')).toHaveLength(0);
+            expect(screen.findByTestId('approval-prompt-consent-approve')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('workflows.builtins.openAPullRequest.title');
+            expect(screen.getTextContent()).toContain('Set up by Mara');
+            expect(screen.findByTestId('approval-prompt-automatic-checks:review')).not.toBeNull();
+            await screen.unmount();
+        } finally {
+            publishAppliedActiveServerSnapshot(previous, available);
+        }
+    });
+
+    it('withholds requester-bound decisions from the Bot Session owner', async () => {
+        const artifact = buildDiscussionRequesterApprovalArtifact({
+            id: 'approval-1', serverId: homeId, serverIdentityId: 'srv_stable-home-a',
+            botSessionId: 'session-1', executionAccountId: 'account-1', requesterAccountId: 'account-2',
+            summary: 'Update document',
+        });
+        if (typeof artifact.body !== 'string') throw new Error('Expected requester approval body');
+        const approval = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+        await seedApproval(approval);
+
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+
+        expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+        expect(screen.findByTestId('approval-prompt-reject')).toBeNull();
+        expect(screen.findByTestId('approval-prompt-requester-waiting')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('detailPages.approval.requester.thread.waiting');
+        expect(readApproval().status).toBe('open');
+        expect(home.requestsFor('/v1/artifacts/approval-1').filter(request => request.input !== null)).toEqual([]);
+    });
+
+    it('offers requester-bound decisions after the requester restores the Home under another local profile id', async () => {
+        const artifact = buildDiscussionRequesterApprovalArtifact({
+            id: 'approval-1', serverId: 'creator-local-home-profile', serverIdentityId: 'srv_stable-home-a',
+            botSessionId: 'session-1', executionAccountId: 'bot-owner', requesterAccountId: 'account-1',
+            summary: 'Update document',
+        });
+        if (typeof artifact.body !== 'string') throw new Error('Expected requester approval body');
+        const approval = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+        await seedApproval(approval);
+
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('approval-prompt-approve')).toBeTruthy();
+            expect(screen.findByTestId('approval-prompt-reject')).toBeTruthy();
+            expect(screen.findByTestId('approval-prompt-requester-waiting')).toBeNull();
+        });
+    });
+
+    it.each(['open', 'failed', 'detached UI'] as const)('renders a contributed Action approval for %s', async (scenario) => {
+        const status = scenario === 'failed' ? 'failed' : 'open';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: 'dev.leads-fixture/actions/update-stage', input: { leadId: 'verdant', stage: 'qualified' },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Update this lead’s stage?',
+            ...(scenario === 'detached UI' ? {
+                requestedSurface: 'ui',
+                replayPlacement: { serverId: homeId, machineId: 'machine-1' },
+                executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                    machineId: 'machine-1', serverId: homeId, actionId: 'action.invoke', requestId: 'request-1' },
+            } : {}),
+            ...(status === 'failed' ? {
+                decision: { kind: 'approve', decidedAtMs: 2 },
+                execution: { executedAtMs: 3, ok: false, errorCode: 'approval_execution_failed' },
+            } : {}),
+        });
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+                approvalStatus: status, sessionId: 'session-1', serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+        expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Update this lead’s stage?');
+        if (scenario === 'detached UI') {
+            expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+            expect(screen.getTextContent()).toContain('approvals.cannotRun');
+        } else if (status === 'open') {
+            expect(screen.findByTestId('approval-prompt-approve')).toBeTruthy();
+            expect(screen.findByTestId('approval-prompt-reject')).toBeTruthy();
+        } else {
+            expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+            expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
+            expect(screen.getTextContent()).not.toContain('approval_execution_failed');
+        }
     });
 
     function declinedSignIn(status: 'rejected' | 'canceled'): ApprovalRequest {
@@ -319,16 +732,18 @@ describe('ApprovalPromptCard', () => {
         // Its real disposition, and the request's own review fields.
         expect(text).toContain(`approvals.status.${status}`);
         expect(text).toContain('design-reference-public');
-        // The title says the action once; the preview that only repeats it is not a second line.
-        expect(text.match(/Sign in to MCP server/g)).toHaveLength(1);
+        // The title (the page's own rule) says the action once; a summary that only repeats it is not a second line.
+        const { resolveApprovalRequestTitle } = await import('@/components/approvals/approvalRequestTitle');
+        const title = resolveApprovalRequestTitle({ storedTitle: approval.summary, actionId: approval.actionId,
+            actionArgs: approval.actionArgs, status, preview: approval.preview }).title;
+        expect(text.split(title).length - 1).toBe(1);
     });
 
     it('keeps a declined call\'s raw output reachable behind Technical details, never beside the review', async () => {
         const output = '{"status":"failed","code":"approval_rejected"}';
         const screen = await renderCard(declinedSignIn('rejected'), { chrome: 'inline', toolOutput: output });
         expect(screen.getTextContent()).not.toContain('approval_rejected');
-        const node = screen.findAllByTestId('approvals.technical-details').find(candidate => typeof candidate.props.onExpandedChange === 'function');
-        await act(async () => { node?.props.onExpandedChange(true); });
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
         expect(screen.getTextContent()).toContain('approval_rejected');
         // An open request has no declined output to keep.
         const open = await renderCard({ ...declinedSignIn('rejected'), status: 'open', decision: undefined } as ApprovalRequest, { chrome: 'inline', toolOutput: output });
@@ -363,19 +778,77 @@ describe('ApprovalPromptCard', () => {
         expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
         const text = screen.getTextContent();
         expect(text).toContain('approvals.failureFileWrite');
-        // The effect summary reads once, as the subtitle.
-        expect(text.match(/Write \. in mqa2-c14-clone\./g)).toHaveLength(1);
+        // A failure is one compact row: the request's own summary is not repeated under it.
+        expect(text).not.toContain('Write . in mqa2-c14-clone.');
         // The executor's own words and its code wait in Details, collapsed.
         expect(text).not.toContain('EISDIR');
         expect(text).not.toContain('filesystem_operation_failed');
-        const expand = async (testID: string) => {
-            const node = screen.findAllByTestId(testID).find(candidate => typeof candidate.props.onExpandedChange === 'function');
-            await act(async () => { node?.props.onExpandedChange(true); });
-        };
+        const expand = async (testID: string) => expandDisclosureAsync(screen.findAllByTestId(testID), testID);
         await expand('approvals.details-disclosure');
         await expand('approvals.technical-details');
         expect(screen.getTextContent()).toContain('EISDIR: illegal operation on a directory');
         expect(screen.getTextContent()).toContain('filesystem_operation_failed');
+    });
+
+    function executedConfidentialFill(result: unknown, submit?: Readonly<{ label: string; consequence: string }>): ApprovalRequest {
+        const submitControl = submit ? { controlId: 'control-submit', locator: '#submit', ...submit } : undefined;
+        return ApprovalRequestSchema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'ui',
+            actionId: 'browser.automation.secret.fill', summary: 'Sign in to App Store Connect',
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', sessionId: 'session-1', machineId: 'machine-exact',
+                target: { kind: 'session', sessionId: 'session-1' }, actionId: 'browser.automation.secret.fill', requestId: 'fill-1' },
+            actionArgs: { serverId: homeId, sessionId: 'session-1', machineId: 'machine-exact', purpose: 'Sign in',
+                browserSessionId: 'browser-1', viewId: 'view-1', tabId: 'tab-1', frameId: 'frame-1',
+                documentId: 'document-1', navigationGeneration: 1, origin: 'https://appstoreconnect.apple.com',
+                field: { fieldId: 'password', focusId: 'focus-1', locator: '#password' }, ...(submitControl ? { submit: submitControl } : {}) },
+            decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: true, result },
+        });
+    }
+
+    it('reads a settled confidential fill as what was entered and what is still held for the person (lab b-secret F)', async () => {
+        const held = await renderCard(executedConfidentialFill({ status: 'filled', code: 'filled' },
+            { label: 'Continue', consequence: 'submits' }), { chrome: 'inline' });
+        expect(held.findByTestId('approval-prompt-approve')).toBeNull();
+        const outcome = held.findByTestId('approval-prompt-confidential-outcome');
+        expect(outcome).toBeTruthy();
+        const text = held.getTextContent();
+        expect(text).toContain('approvals.confidential.filled');
+        expect(text).toContain('approvals.confidential.submitHeld');
+    });
+
+    it('reads a refused confidential fill as nothing entered, with no held submit', async () => {
+        const refused = await renderCard(executedConfidentialFill({ status: 'refused', code: 'target_changed' }), { chrome: 'inline' });
+        const refusedText = refused.getTextContent();
+        expect(refusedText).toContain('approvals.confidential.targetChanged');
+        expect(refusedText).toContain('approvals.confidential.nothingEntered');
+        expect(refusedText).not.toContain('approvals.confidential.submitHeld');
+    });
+
+    it('says why a Service start failed and offers the same output disclosure as the Service row', async () => {
+        const { DaemonLocalServiceLauncherStartResponseV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');
+        const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse({
+            protocolVersion: 1, machineId: 'machine', targetId: 'declared:lumen', status: 'failed',
+            reasonCode: 'plugin_managed_service_establishment_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 1, lastStderrLine: 'Unable to bind listener' },
+            snapshot: { v: 1, machineId: 'machine', updatedAt: 10, targets: [{
+                id: 'declared:lumen', source: 'managed_service', machineId: 'machine', title: 'Lumen web',
+                confidence: 'high', state: 'available', serviceState: 'failed', actions: ['manage'],
+                sourceClass: { kind: 'managed_service', managedServiceId: 'lumen' },
+                diagnostics: [{ code: 'native_service_output', severity: 'info', message: 'Unable to bind listener' }],
+            }] },
+        });
+        const approval = ApprovalRequestSchema.parse({ ...failedWriteFile(),
+            actionId: 'localServices.launcher.start', summary: 'Start Lumen web',
+            actionArgs: { machineId: 'machine', targetId: 'declared:lumen',
+                declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Lumen web' } } },
+            execution: { executedAtMs: 3, ok: true, result } });
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        expect(screen.getTextContent()).toContain('localServices.actions.failure.namedStartFailed');
+        expect(screen.findByTestId('approval-prompt-service-start-output-toggle')).toBeTruthy();
+        // The output stays closed until asked for.
+        expect(screen.getTextContent()).not.toContain('Unable to bind listener');
     });
 
     it('names the failed action for a failure with no typed copy', async () => {
@@ -402,9 +875,47 @@ describe('ApprovalPromptCard', () => {
             execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' } });
         const screen = await renderCard(approval, { chrome: 'inline' });
         const text = screen.getTextContent();
-        expect(text).toContain('approvals.failureNotRun');
+        // Like its sibling "Couldn't finish: <Action>", the not-run headline names the Action it did not run.
+        const { resolveApprovalActionTitle } = await import('./approvalFailureOutcome');
+        expect(text).toContain(`approvals.failureNotRun:${resolveApprovalActionTitle(approval)}`);
         expect(text).not.toContain('approvals.failureFileWrite');
         expect(text).toContain('approvals.staleFailure');
+    });
+
+    it('reads a settled failure as its outcome, then why and what to do in full, no repeated description, Dismiss at its head', async () => {
+        const approval = ApprovalRequestSchema.parse({ ...failedWriteFile(), status: 'failed',
+            execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' } });
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        // The outcome heads the card on its own line; the reason is never cut into that truncating line (DESIGN-ACCEPT-152 #5).
+        const headline = screen.findAll((node) => node.props?.numberOfLines === 1 && typeof node.props.children === 'string'
+            && node.props.children.includes('approvals.failureNotRun'));
+        expect(headline.at(0)?.props.children).not.toContain('approvals.staleFailure');
+        const reason = screen.findByTestId('approval-prompt-execution-failure');
+        expect(reason).toBeTruthy();
+        expect(reason?.findAll((node) => typeof node.props?.numberOfLines === 'number')).toHaveLength(0);
+        // The live request already says what the Action does; the failure does not repeat it, and says its reason once.
+        expect(screen.getTextContent()).not.toContain('Write . in mqa2-c14-clone.');
+        expect(screen.getTextContent().match(/approvals\.staleFailure/g)).toHaveLength(1);
+        expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
+    });
+
+    it('lists a later settled failure as its head line alone; Open keeps its full cause and recovery one press away', async () => {
+        const approval = ApprovalRequestSchema.parse({ ...failedWriteFile(), status: 'failed',
+            execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' } });
+        const screen = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line',
+            location: { kind: 'top', messageId: 'tool:tool-1', seq: 10 } });
+        try {
+            // What failed, Open and Dismiss: the cause stays in the transcript card Open goes to.
+            expect(screen.getTextContent()).toContain('approvals.failureNotRun');
+            expect(screen.findByTestId('approval-prompt-execution-failure')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('approvals.staleFailure');
+            expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
+            await screen.pressByTestIdAsync('approval-prompt-view-tool');
+            expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+        } finally { await screen.unmount(); }
+        // With nowhere to open, a line would hide the cause: the failure reads in full.
+        const unplaced = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line' });
+        expect(unplaced.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
     });
 
     it('heads a non-stale pre-effect failure as not run', async () => {
@@ -433,9 +944,12 @@ describe('ApprovalPromptCard', () => {
     });
 
     it('dismisses a settled failure on this device only, and keeps open approvals undismissable', async () => {
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
         const screen = await renderCard(failedWriteFile(), { chrome: 'inline' });
         await screen.pressByTestIdAsync('approval-prompt-dismiss');
-        expect(typeof storage.getState().localSettings.dismissedFailedApprovalsV1['approval-1']).toBe('number');
+        const { failedApprovalDismissalsState, failedApprovalDismissalScopeKey } = await import('@/sync/domains/state/failedApprovalUiState');
+        expect(failedApprovalDismissalsState.read(failedApprovalDismissalScopeKey(storage.getState().profileScope!))?.['approval-1'])
+            .toEqual(expect.any(Number));
         expect(readApproval().status).toBe('executed');
         const open = await renderCard(approvalRequest(), { chrome: 'inline' });
         expect(open.findByTestId('approval-prompt-dismiss')).toBeNull();
@@ -465,6 +979,22 @@ describe('ApprovalPromptCard', () => {
         }
     });
 
+    it('reads an agent\'s Discussion draft in a Session as the answer it would post, with Post and Decline', async () => {
+        const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
+        const approval = ApprovalRequestSchema.parse(JSON.parse(createWorkflowPublicationApprovalArtifact({
+            id: 'approval-1', runId: 'run-1', scope: { serverId: homeId, accountId: 'account-1' },
+        }).body));
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        // The same presentation the Discussion's own waiting card draws: the answer, who sees it, then the decision.
+        expect(screen.findByTestId('approval-prompt-discussion-draft')).toBeTruthy();
+        const text = screen.getTextContent();
+        expect(text).toContain('session.collaboration.discussion.draftReview.onlyYou');
+        expect(text).toContain('session.collaboration.discussion.draftReview.post');
+        expect(text).toContain('session.collaboration.discussion.draftReview.decline');
+        // The Action's operands wait behind Details instead of leading the card.
+        expect(text).not.toContain('Durable message identity');
+    });
+
     it('reads a summary that only repeats the Action title once', async () => {
         const repeated = await renderCard({ ...approvalRequest(), actionId: 'browser.view.open', actionArgs: {}, summary: 'Open browser view', preview: undefined });
         expect(repeated.getTextContent().match(/browser\.view\.open|Open browser view/g)).toHaveLength(1);
@@ -476,14 +1006,15 @@ describe('ApprovalPromptCard', () => {
     it('names a declared Session reference on the same Home used by the approval decision', async () => {
         const fixture = createSessionFixture();
         if (!fixture.metadata) throw new Error('Missing Session metadata fixture');
+        // Another Session than the one asking: the card sits in the asking Session, which it never names again.
         storage.getState().applySessions([createSessionFixture({
-            id: 'session-1', serverId: homeId,
+            id: 'session-2', serverId: homeId,
             metadata: { ...fixture.metadata, name: 'Release captain' },
         })]);
         const screen = await renderCard({ ...approvalRequest(), actionId: 'session.turn.cancel',
-            actionArgs: { sessionId: 'session-1' } });
+            actionArgs: { sessionId: 'session-2' } });
         expect(screen.getTextContent()).toContain('Release captain');
-        expect(screen.getTextContent()).not.toContain('session-1');
+        expect(screen.getTextContent()).not.toContain('session-2');
     });
 
     it('shows an Agent instructions edit as its proposed document diff, not raw Action fields', async () => {
@@ -491,6 +1022,49 @@ describe('ApprovalPromptCard', () => {
             actionArgs: { artifactId: 'instructions-doc', title: 'Release captain', markdown: 'Check prerelease versions first.' } });
         expect(screen.findByTestId('approval-prompt-prompt-doc-diff')).toBeTruthy();
         expect(screen.getTextContent()).toContain('sessionInstructions.nextBoundary');
+    });
+
+    describe('an Agent instructions edit that has settled', () => {
+        const proposed = { actionId: 'prompt_doc.update', summary: 'Update its instructions',
+            actionArgs: { artifactId: 'instructions-doc', title: 'Release captain', markdown: 'Check prerelease versions first.',
+                expectedRevision: { headerVersion: 1, bodyVersion: 1 } } };
+        const settledText = async (patch: Record<string, unknown>) => {
+            const screen = await renderCard(ApprovalRequestSchema.parse({ ...approvalRequest(), ...proposed, ...patch }), { chrome: 'inline' });
+            return screen.getTextContent();
+        };
+
+        it('says the previous instructions were kept when it was denied or canceled, with no promise to apply', async () => {
+            for (const status of ['rejected', 'canceled'] as const) {
+                const text = await settledText(status === 'rejected' ? { status, decision: { kind: 'reject', decidedAtMs: 2 } } : { status });
+                expect(text).toContain('sessionInstructions.saveDenied');
+                expect(text).not.toContain('sessionInstructions.nextBoundary');
+            }
+        });
+
+        it('says a denied edit\'s outcome once: the kept instructions, not a second generic Rejected line', async () => {
+            const screen = await renderCard(ApprovalRequestSchema.parse({ ...approvalRequest(), ...proposed,
+                status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } }), { chrome: 'inline' });
+            expect(screen.getTextContent()).toContain('sessionInstructions.saveDenied');
+            expect(screen.findAllByTestId('approval-prompt-declined')).toHaveLength(0);
+        });
+
+        it('says it updated, and when it applies, once the write executed', async () => {
+            const text = await settledText({ status: 'executed', decision: { kind: 'approve', decidedAtMs: 2 },
+                execution: { executedAtMs: 3, ok: true } });
+            expect(text).toContain('sessionInstructions.updated');
+            expect(text).toContain('sessionInstructions.nextBoundary');
+            expect(text).not.toContain('sessionInstructions.saveConflict');
+        });
+
+        it('reports a revision mismatch as the conflict it is, and still-pending as waiting', async () => {
+            expect(await settledText({ status: 'failed', decision: { kind: 'approve', decidedAtMs: 2 },
+                execution: { executedAtMs: 3, ok: false, errorCode: 'version_mismatch', error: 'version_mismatch' } }))
+                .toContain('sessionInstructions.saveConflict');
+            const pending = await settledText({});
+            expect(pending).toContain('sessionInstructions.nextBoundary');
+            expect(pending).not.toContain('sessionInstructions.updated');
+            expect(pending).not.toContain('sessionInstructions.saveDenied');
+        });
     });
 
     it('keeps the failure code behind Technical details when a specialized body replaces the Details card', async () => {
@@ -502,16 +1076,17 @@ describe('ApprovalPromptCard', () => {
         // The specialized body is shown in place of the generic fields card.
         expect(screen.findByTestId('approval-prompt-prompt-doc-diff')).toBeTruthy();
         expect(screen.getTextContent()).not.toContain('prompt_doc_unavailable');
-        const disclosure = screen.findAllByTestId('approvals.technical-details').find(node => typeof node.props.onExpandedChange === 'function');
-        expect(disclosure).toBeTruthy();
-        await act(async () => { disclosure?.props.onExpandedChange(true); });
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
         expect(screen.getTextContent()).toContain('prompt_doc_unavailable');
     });
 
-    it('withholds approve for a released V1 request while preserving rejection', async () => {
+    it('withholds approve for a released V1 request, says why on the card, and keeps rejection', async () => {
         const screen = await renderCard(approvalRequest());
+        // A grey Approve with no visible reason reads as broken: the card names the earlier format in place.
+        expect(screen.findByTestId('approval-prompt-cannot-run')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('approvals.cannotRunLegacy');
         expect(screen.findByTestId('approval-prompt-approve')?.props).toMatchObject({
-            disabled: true, accessibilityHint: 'approvals.approveUnavailableHint',
+            disabled: true, accessibilityHint: 'approvals.cannotRunLegacy',
         });
         expect(screen.findByTestId('approval-prompt-reject')?.props.disabled).toBe(false);
         await screen.pressByTestIdAsync('approval-prompt-approve');
@@ -524,13 +1099,7 @@ describe('ApprovalPromptCard', () => {
 
     it('renders canonical invitation context without revealing its bearer', async () => {
         const bearer = 'a'.repeat(43);
-        const screen = await renderCard(invitationApprovalRequest({
-            actionId: 'teams.invitations.accept', actionArgs: {
-                homeServerId: 'srv-home-acme', continuation: { teamId: 'team-acme' },
-                teamName: 'Acme Platform', role: 'member', historyAccess: 'from_membership',
-                state: 'active', expiresAt: 1234, recipientEmailMask: 'a•••@example.com',
-            },
-        }));
+        const screen = await renderCard(await invitationApprovalRequest());
         expect(screen.getTextContent()).toContain('Acme Platform');
         expect(screen.getTextContent()).toContain('a•••@example.com');
         expect(screen.getTextContent()).not.toContain(bearer);
@@ -538,7 +1107,7 @@ describe('ApprovalPromptCard', () => {
     });
 
     it('withholds approval when required invitation context is unavailable while preserving rejection', async () => {
-        const screen = await renderCard(invitationApprovalRequest());
+        const screen = await renderCard(await invitationApprovalRequest(false));
         expect(screen.findByTestId('approvals.unrepresentable-details')).not.toBeNull();
         expect(screen.getTextContent()).toContain('approvals.unsafeDetailsTitle');
         expect(screen.getTextContent()).not.toContain('a'.repeat(43));
@@ -618,14 +1187,63 @@ describe('ApprovalPromptCard', () => {
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(home.requests.filter(request => request.path.includes('/sessions/'))).toEqual([]);
         const { Modal } = await import('@/modal');
-        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure');
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure'));
     });
 
-    it('fails closed instead of locally replaying an API approval whose daemon placement is missing', async () => {
+    it('settles a recorded stale decision on the card itself, with no modal repeating it', async () => {
+        // Owner ruling C3: the decision was saved and its effect refused as stale, so the card reads
+        // "Request not run" from the settled record; a dialog saying the same thing is a second message.
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                requestId: envelope.requestId, execution: { ok: true, result: { status: 'failed',
+                    execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' } } } }) };
+        } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderCard(daemonApprovalRequest());
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeFalsy());
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
+    it('says on the card that a request whose stored input no longer fits its Action cannot run, and keeps Deny', async () => {
+        // Owner ruling C3: the canonical executor resolver already knows this request can never run
+        // (`invalid_input`), so the card says so in place; Approve is withheld and no modal appears.
+        const request = daemonApprovalRequest();
+        const unrunnable = withApiAdmission({ ...request, actionArgs: { sessionId: 'session-1', retiredOption: true } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderCard(unrunnable);
+        expect(screen.findByTestId('approval-prompt-cannot-run')).toBeTruthy();
+        expect(screen.findByTestId('approval-prompt-approve')?.props).toMatchObject({
+            disabled: true, accessibilityHint: 'approvals.cannotRun',
+        });
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(readApproval().status).toBe('open');
+        await screen.pressByTestIdAsync('approval-prompt-reject');
+        await expectDecision('reject');
+        expect(readApproval().status).toBe('rejected');
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on an API approval whose daemon placement is missing, and says so on the card', async () => {
+        // Owner ruling C3: no Machine is recorded to run it, so the card says so in place and keeps Deny; no modal.
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
         const screen = await renderCard(unplacedApiApprovalRequest());
+        expect(screen.findByTestId('approval-prompt-cannot-run')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('approvals.cannotRunNoMachine');
+        expect(screen.findByTestId('approval-prompt-approve')?.props).toMatchObject({
+            disabled: true, accessibilityHint: 'approvals.cannotRunNoMachine',
+        });
         await screen.pressByTestIdAsync('approval-prompt-approve');
         expect(daemonRpc).not.toHaveBeenCalled();
+        expect(Modal.alert).not.toHaveBeenCalled();
         expect(readApproval().status).toBe('open');
+        expect(screen.findByTestId('approval-prompt-reject')?.props.disabled).toBe(false);
     });
 
     it('fails closed when the immutable Home identity is unavailable even with a saved different Home', async () => {

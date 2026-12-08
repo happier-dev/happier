@@ -1,49 +1,176 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
 import type { ActionRequiredAuthority, ActionSurfaces } from './metadata.js';
-import type { ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import type { ActionSessionAddressV1 } from './sessionTargetV1.js';
+import type { ApprovalExecutionOriginV1 } from '../approvals/approvalRequestV1.js';
+import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind } from '../auth/authToken.js';
 
-export const TerminalPresentUserPolicySchema = lazyZodSchema(() => z.enum(['allowed', 'disallowed']));
-export type TerminalPresentUserPolicy = z.infer<typeof TerminalPresentUserPolicySchema>;
-export const AUTHORITY_CEILING_HEADER_V1 = 'x-happier-authority-ceiling' as const;
+export const AUTHORITY_CEILING_HEADER_V1 =
+  'x-happier-authority-ceiling' as const;
 
-/** A trusted present-person host invocation, never external or Session-supplied authority. */
-export function isPresentUserHostInvocation(ctx: ActionExecutorContext): boolean {
-  return (ctx.surface === 'ui' || ctx.surface === 'cli' || ctx.surface === 'voice')
-    && (ctx.authority ?? 'account_automation') === 'present_user'
-    && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
-    && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
-    && !ctx.rpcSessionAuthorization;
+/** Missing host authority retains the incumbent automation ceiling. */
+export function resolveHostStampedAuthority(ctx: ActionExecutorContext): ActionRequiredAuthority {
+  return ctx.authority ?? 'account_automation';
 }
 
-/** A machine can narrow the Account policy, never widen it. */
-export function combineTerminalPresentUserPolicies(
-  ...values: readonly (TerminalPresentUserPolicy | null | undefined)[]
-): TerminalPresentUserPolicy {
-  return values.includes('disallowed') ? 'disallowed' : 'allowed';
+export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>): boolean {
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  return binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.projectSessionDefaultsAdmission?.primaryTeamId == null;
+}
+
+/** Nested Plugin Actions retain the original host-stamped initiating caller. */
+export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']):
+  ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller'] {
+  while (caller?.kind === 'plugin' && 'initiatingCaller' in caller && caller.initiatingCaller) caller = caller.initiatingCaller;
+  return caller;
+}
+
+/** A trusted present-person host invocation, never external or Session-supplied authority. */
+export function isPresentUserHostInvocation(
+  ctx: ActionExecutorContext,
+): boolean {
+  return (
+    (ctx.surface === 'ui' ||
+      ctx.surface === 'cli' ||
+      ctx.surface === 'voice') &&
+    (ctx.authority ?? 'account_automation') === 'present_user' &&
+    (!ctx.actionCaller || ctx.actionCaller.kind === 'host') &&
+    !ctx.externalActionCredential &&
+    !ctx.externalActionExecutionAuthorization &&
+    !ctx.rpcSessionAuthorization
+  );
+}
+
+/**
+ * The present person's own Account app press for exactly this Action, admitted
+ * once by Home and relayed to its executor. Session, Workflow, terminal and
+ * public-API origins never qualify; the binding is read, not re-decided.
+ */
+export function isHomeAdmittedPresentUserHostInvocation(
+  ctx: ActionExecutorContext,
+  actionId: ActionId,
+): boolean {
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  return (
+    !!binding &&
+    'authentication' in binding &&
+    binding.authentication.kind === 'account' &&
+    binding.actionId === actionId &&
+    !binding.sessionActionOrigin &&
+    !binding.sessionActionSource &&
+    !binding.workflowActionOrigin &&
+    isPresentUserHostInvocation({
+      ...ctx,
+      externalActionExecutionAuthorization: undefined,
+    })
+  );
 }
 
 /** The sole producer of invocation authority from verified credential provenance. */
-export function resolveInvocationAuthority(input: Readonly<{
-  credential: 'account' | 'terminal' | 'api_token' | 'plugin' | 'agent' | 'none';
-  surface: keyof ActionSurfaces;
-  terminalPolicy?: TerminalPresentUserPolicy;
-  /** Trusted host proof of a current built-in device-local UI mutation, never caller input. */
-  localUiInteraction?: boolean;
-  /** The Account host's current Voice preference, never Action input or a caller claim. */
-  voiceCanApproveRequests?: boolean;
-  actionId?: ActionId;
-}>): ActionRequiredAuthority {
-  if (input.credential === 'account' && (input.surface === 'ui' || input.surface === 'rpc')) return 'present_user';
-  // Delegated Voice decisions use the existing person decision/replay authority.
-  // Other Voice effects keep their normal automation policy and confirmation.
-  if (input.credential === 'account' && input.surface === 'voice' && input.voiceCanApproveRequests === true
-    && (input.actionId === 'approval.request.decide' || input.actionId === 'session.permission.respond'
-      || input.actionId === 'session.user_action.answer')) return 'present_user';
-  if (input.credential === 'none' && input.surface === 'ui' && input.localUiInteraction === true) return 'present_user';
-  if (input.credential === 'terminal'
-    && input.terminalPolicy === 'allowed'
-    && (input.surface === 'cli' || input.surface === 'rpc')) return 'present_user';
+export function resolveInvocationAuthority(
+  input: Readonly<{
+    credential:
+      | 'account'
+      | 'terminal'
+      | 'api_token'
+      | 'plugin'
+      | 'agent'
+      | 'none';
+    surface: keyof ActionSurfaces;
+    /** Trusted host proof of a current built-in device-local UI mutation, never caller input. */
+    localUiInteraction?: boolean;
+    /** The Account host's current Voice preference, never Action input or a caller claim. */
+    voiceCanApproveRequests?: boolean;
+    actionId?: ActionId;
+  }>,
+): ActionRequiredAuthority {
+  if (
+    input.credential === 'account' &&
+    (input.surface === 'ui' || input.surface === 'rpc')
+  )
+    return 'present_user';
+  // The enabled Account Voice host represents the person's live request.
+  // Confirmation and read-back still belong to the host's designed in-flow adapter.
+  if (
+    input.credential === 'account' &&
+    input.surface === 'voice' &&
+    input.voiceCanApproveRequests === true
+  )
+    return 'present_user';
+  if (
+    input.credential === 'none' &&
+    input.surface === 'ui' &&
+    input.localUiInteraction === true
+  )
+    return 'present_user';
+  // A terminal (CLI login credential) is the person's own tool. Agent- or
+  // plugin-originated calls carry an explicit per-invocation ceiling instead.
+  if (
+    input.credential === 'terminal' &&
+    (input.surface === 'cli' || input.surface === 'rpc')
+  )
+    return 'present_user';
   return 'account_automation';
+}
+
+/** Spend a host-admitted press on one exact nested Session Send in this invocation. */
+export function createConfirmedSessionSendClaimV1(
+  target: ActionSessionAddressV1,
+  sameHome: (admitted: string, destination: string) => boolean,
+): (sessionId: unknown, serverId: string | undefined) => string | undefined {
+  let pending = true;
+  return (sessionId, serverId) => {
+    if (!pending || sessionId !== target.sessionId || serverId === undefined || !sameHome(target.serverId, serverId)) return undefined;
+    pending = false;
+    return target.sessionId;
+  };
+}
+
+/** Private consent for one Plugin Account relay never raises the caller's authority. */
+export function isPluginActionInvokeConfirmationV1(context: Pick<ActionExecutorContext,
+  'surface' | 'authority' | 'actionCaller' | 'presentUserConfirmation'>): boolean {
+  return pluginActionInvokeConfirmationMismatchV1(context) === null;
+}
+
+/** Same origin decision, with a value-free comparison category for admission diagnostics. */
+export function pluginActionInvokeConfirmationMismatchV1(context: Pick<ActionExecutorContext,
+  'surface' | 'authority' | 'actionCaller' | 'presentUserConfirmation'>): 'child_proof' | 'binding' | 'surface' | null {
+  if (context.actionCaller?.kind !== 'plugin'
+    || context.presentUserConfirmation?.actionId !== ACTION_INVOKE_ACTION_ID_V1) return 'child_proof';
+  if (context.authority !== 'account_automation') return 'binding';
+  return context.surface === 'ui' || context.surface === 'voice' || context.surface === 'plugin' ? null : 'surface';
+}
+
+/**
+ * The signed floor stays unchanged. A terminal (CLI login) is the person's own tool,
+ * so its RPC invocations are person-class; every other kind keeps its minted authority.
+ */
+export function resolveEffectiveCredentialAuthority(input: Readonly<{
+  credentialKind: AuthTokenKind;
+  mintedAuthority: AuthTokenAuthority;
+}>): AuthTokenAuthority {
+  if (input.credentialKind !== 'terminal') return input.mintedAuthority;
+  return resolveInvocationAuthority({ credential: 'terminal', surface: 'rpc' });
+}
+
+/** A caller can lower verified authority; no caller-supplied value can raise it. */
+export function narrowCredentialAuthority(authority: ActionRequiredAuthority, ceiling: unknown): ActionRequiredAuthority;
+export function narrowCredentialAuthority(authority: AuthTokenAuthority, ceiling: unknown): AuthTokenAuthority;
+export function narrowCredentialAuthority(authority: AuthTokenAuthority, ceiling: unknown): AuthTokenAuthority {
+  return authority === 'present_user' && ceiling === 'account_automation' ? 'account_automation' : authority;
+}
+
+/**
+ * The Session RPC caller authority a relay stamps for one credential kind and caller ceiling:
+ * person-class only for a present-user credential that was not lowered, otherwise automation.
+ * An unknown or unreadable credential is automation.
+ */
+export function resolveSocketRpcCallerAuthority(input: Readonly<{
+  credentialKind: AuthTokenKind | null;
+  authorityCeiling?: unknown;
+}>): 'present_user' | 'account_automation' {
+  if (!input.credentialKind) return 'account_automation';
+  const effective = resolveEffectiveCredentialAuthority({ credentialKind: input.credentialKind,
+    mintedAuthority: AUTH_TOKEN_KIND_AUTHORITIES[input.credentialKind] });
+  return narrowCredentialAuthority(effective, input.authorityCeiling) === 'present_user' ? 'present_user' : 'account_automation';
 }

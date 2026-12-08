@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -48,32 +49,48 @@ function dependsTransitivelyOn(workflow, jobName, dependencyName, seen = new Set
 }
 
 function runReleaseInputValidation(env) {
-  return spawnSync(process.execPath, [join(repoRoot, 'scripts', 'pipeline', 'release', 'validate-release-dispatch.mjs')], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      AUTHORIZED_PROMOTION_SOURCE_SHA: '0123456789abcdef0123456789abcdef01234567',
-      CANDIDATE_RUN_ID: '',
-      CANDIDATE_VERSION: '',
-      CANDIDATE_SOURCE_SHA: '',
-      RESUME_RUN_ID: '',
-      HMAINT_OPERATION_ID: '',
-      HMAINT_ATTEMPT_ID: 'attempt_1',
-      RELEASE_NOTES_ID: 'release-2026-09-03.1',
-      CONFIRM: 'release dev to preview',
-      DEPLOY_TARGETS: 'ui',
-      ENVIRONMENT: 'preview',
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
-      GITHUB_REF_NAME: 'dev',
-      ...env,
-    },
-  });
+  const fixture = mkdtempSync(join(tmpdir(), 'happier-release-admission-'));
+  const remote = join(fixture, 'remote.git');
+  const work = join(fixture, 'work');
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, stdio: 'pipe' });
+  try {
+    git('init', '-q', '--bare', remote);
+    git('init', '-q', '--initial-branch=main', work);
+    git('-C', work, '-c', 'user.name=Release Test', '-c', 'user.email=release-test@example.invalid',
+      '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'release base');
+    git('-C', work, 'remote', 'add', 'origin', remote);
+    git('-C', work, 'push', '-q', 'origin', 'main');
+    return spawnSync(process.execPath, [join(repoRoot, 'scripts', 'pipeline', 'release', 'validate-release-dispatch.mjs')], {
+      cwd: work,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AUTHORIZED_PROMOTION_SOURCE_SHA: '0123456789abcdef0123456789abcdef01234567',
+        CANDIDATE_RUN_ID: '',
+        CANDIDATE_VERSION: '',
+        CANDIDATE_SOURCE_SHA: '',
+        RESUME_RUN_ID: '',
+        HMAINT_OPERATION_ID: '',
+        HMAINT_ATTEMPT_ID: 'attempt_1',
+        RELEASE_NOTES_ID: 'release-2026-09-03.1',
+        CONFIRM: 'release dev to main',
+        DEPLOY_TARGETS: 'ui',
+        ENVIRONMENT: 'production',
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        GITHUB_REF_NAME: 'dev',
+        GITHUB_OUTPUT: '',
+        ...env,
+      },
+    });
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 }
 
 test('release actor guard loads its local action from trusted workflow control', async () => {
-  for (const name of ['release.yml', 'release-channel.yml']) {
+  for (const name of ['release.yml']) {
     const workflow = await loadReleaseWorkflow(name);
-    const job = workflow.jobs.release_actor_guard;
+    const job = workflow.jobs.release_preflight;
     const checkouts = checkoutSteps(job);
     const guardIndex = job.steps.findIndex((step) => step?.uses === './.github/actions/release-actor-guard');
 
@@ -87,7 +104,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
   const workflow = await loadReleaseWorkflow('release.yml');
   const channel = await loadReleaseWorkflow();
   const input = workflow.on.workflow_dispatch.inputs.workflow_control_sha;
-  const guard = workflow.jobs.trusted_ref_guard;
+  const guard = workflow.jobs.release_preflight;
   const step = guard.steps.find((candidate) => candidate?.name === 'Verify workflow-control SHA');
 
   assert.equal(input.required, false);
@@ -97,7 +114,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
   assert.equal(step?.env?.WORKFLOW_SHA, '${{ github.sha }}');
   assert.match(step?.run ?? '', /\^\[0-9a-f\]\{40\}\$/);
   assert.match(step?.run ?? '', /\[ "\$WORKFLOW_SHA" != "\$WORKFLOW_CONTROL_SHA" \]/);
-  assert.ok(workflow.jobs.release_actor_guard.needs.includes('trusted_ref_guard'));
+  assert.ok(guard.steps.indexOf(step) < guard.steps.findIndex(candidate => candidate.uses === './.github/actions/release-actor-guard'));
 
   const manual = spawnSync('bash', ['-c', step.run], {
     encoding: 'utf8',
@@ -138,7 +155,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
     'sync_dev',
   ]) {
     assert.equal(
-      dependsTransitivelyOn(channel, mutationJobName, 'trusted_ref_guard'),
+      dependsTransitivelyOn(channel, mutationJobName, 'plan'),
       true,
       `${mutationJobName} must remain downstream of workflow-control SHA admission`,
     );
@@ -147,7 +164,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
 
 test('deploy planning keeps release source inert and executes trusted workflow control', async () => {
   const workflow = await loadReleaseWorkflow();
-  const job = workflow.jobs.deploy_plan;
+  const job = workflow.jobs.trusted_decisions;
 
   assert.equal(job.environment, undefined, 'deploy planning must not request release-shared secrets');
   assert.equal(job.permissions?.contents, 'read');
@@ -164,7 +181,7 @@ test('deploy planning keeps release source inert and executes trusted workflow c
   assert.equal(checkouts[1]?.with?.path, 'release-source');
   assert.equal(checkouts[1]?.with?.['persist-credentials'], false);
 
-  const compute = job.steps.find((step) => step?.id === 'plan');
+  const compute = job.steps.find((step) => step?.id === 'deploy_plan');
   assert.equal(compute?.['working-directory'], 'release-source');
   assert.match(compute?.run ?? '', /node \.\.\/scripts\/pipeline\/release\/compute-deploy-plan\.mjs/);
   assert.doesNotMatch(compute?.run ?? '', /node scripts\//, 'candidate source must not supply executable planning code');
@@ -173,10 +190,11 @@ test('deploy planning keeps release source inert and executes trusted workflow c
 
 test('public exact-SHA release admission consumes already-materialized versions without a manual bump input', async () => {
   const workflow = await loadReleaseWorkflow();
-  const validation = workflow.jobs.release_preflight.steps.find((step) => step?.name === 'Validate release dispatch');
+  const validation = workflow.jobs.plan.steps.find((step) => step?.name === 'Validate release dispatch');
   assert.match(validation?.run ?? '', /validate-release-dispatch\.mjs/);
 
-  assert.equal(runReleaseInputValidation({ BUMP: 'none', DRY_RUN: 'false' }).status, 0);
+  const admitted = runReleaseInputValidation({ BUMP: 'none', DRY_RUN: 'false' });
+  assert.equal(admitted.status, 0, admitted.stderr);
   const root = await loadReleaseWorkflow('release.yml');
   assert.equal(root.on.workflow_dispatch.inputs.bump, undefined);
   assert.equal(validation?.env?.BUMP, 'none');

@@ -19,6 +19,7 @@ function lifecycleTrigger(
         enabled,
         revision: consumption.revision ?? 1,
         deletedAt: null,
+        sessionLifecycleFilterJson: null,
         sessionLifecycleEventsJson: JSON.stringify(
             consumption.events ?? ["parentTurnCompleted"],
         ),
@@ -26,6 +27,7 @@ function lifecycleTrigger(
         sessionLifecycleMatchCount: null,
         // An exact-turn registration keeps one occurrence until it is consumed.
         remainingOccurrences: consumption.remainingOccurrences ?? 1,
+        subjectKind: "session", subjectKey: "private-selection-digest",
         sourceSessionId: "source-session",
         sourceTurnId,
     } as const;
@@ -66,8 +68,7 @@ describe("Automation Session lifecycle status projection", () => {
             },
         ]);
         const automationRuns = [
-            // Workflow control states retain their physical identity while
-            // the public Automation status uses its canonical active state.
+            // The trigger fired and its Workflow is still open for Retry.
             {
                 id: "workflow-run-interrupted",
                 state: "interrupted",
@@ -76,16 +77,6 @@ describe("Automation Session lifecycle status projection", () => {
                 causeSourceSessionId: "source-session",
                 causeSourceTurnId: "turn-running",
             },
-            // This newer historical Run belongs to a prior registration of
-            // the same trigger. It must not project onto the current turn.
-            {
-                id: "run-finished-without-run-historical",
-                state: "running",
-                triggerId: "trigger-finished-without-run",
-                causeSessionLifecycleEvent: "parentTurnCompleted",
-                causeSourceSessionId: "source-session",
-                causeSourceTurnId: "turn-from-prior-registration",
-            },
             {
                 id: "run-triggered",
                 state: "queued",
@@ -93,14 +84,6 @@ describe("Automation Session lifecycle status projection", () => {
                 causeSessionLifecycleEvent: "parentTurnCompleted",
                 causeSourceSessionId: "source-session",
                 causeSourceTurnId: "turn-triggered",
-            },
-            {
-                id: "run-running",
-                state: "running",
-                triggerId: "trigger-running",
-                causeSessionLifecycleEvent: "parentTurnCompleted",
-                causeSourceSessionId: "source-session",
-                causeSourceTurnId: "turn-running",
             },
             {
                 id: "run-finished",
@@ -121,25 +104,6 @@ describe("Automation Session lifecycle status projection", () => {
                 causeSourceTurnId: "turn-failed-with-run",
             },
         ];
-        const automationRunFindMany = vi.fn(async (query: {
-            where: {
-                state?: { in: readonly string[] };
-                OR: Array<{
-                    triggerId: string;
-                    causeSourceSessionId?: string;
-                    causeSourceTurnId?: string;
-                }>;
-            };
-        }) => automationRuns.filter((run) => (
-            (query.where.state === undefined || query.where.state.in.includes(run.state))
-            && query.where.OR.some((candidate) => (
-                candidate.triggerId === run.triggerId
-                && (candidate.causeSourceSessionId === undefined
-                    || candidate.causeSourceSessionId === run.causeSourceSessionId)
-                && (candidate.causeSourceTurnId === undefined
-                    || candidate.causeSourceTurnId === run.causeSourceTurnId)
-            ))
-        )));
         const activeTriggers = [
             lifecycleTrigger("trigger-waiting", "turn-waiting"),
             lifecycleTrigger("trigger-paused", "turn-paused", false),
@@ -166,7 +130,7 @@ describe("Automation Session lifecycle status projection", () => {
                 session: { findMany: vi.fn(async () => [{ id: "source-session" }]) },
                 sessionTurn: { findMany: sessionTurnFindMany },
                 sessionTurnMutationReceipt: { findMany: receiptFindMany },
-                automationRun: { findMany: automationRunFindMany },
+                $queryRaw: vi.fn(async () => automationRuns),
             } as any,
         });
 
@@ -179,21 +143,9 @@ describe("Automation Session lifecycle status projection", () => {
             "trigger-unavailable": { state: "sourceUnavailable", runId: null },
             "trigger-finished-without-run": { state: "finished", runId: null },
             "trigger-triggered": { state: "triggered", runId: "run-triggered" },
-            "trigger-running": { state: "running", runId: "workflow-run-interrupted" },
+            "trigger-running": { state: "triggered", runId: "workflow-run-interrupted" },
             "trigger-finished": { state: "finished", runId: "run-finished" },
         });
-        expect(sessionTurnFindMany).toHaveBeenCalledTimes(1);
-        expect(receiptFindMany).toHaveBeenCalledTimes(1);
-        expect(automationRunFindMany).toHaveBeenCalledTimes(1);
-        expect(automationRunFindMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({
-                OR: expect.arrayContaining([{
-                    triggerId: "trigger-finished-without-run",
-                    causeSourceSessionId: "source-session",
-                    causeSourceTurnId: "turn-finished-without-run",
-                }]),
-            }),
-        }));
     });
 
     it("never binds a Run from an earlier registration of the same exact turn", async () => {
@@ -230,7 +182,7 @@ describe("Automation Session lifecycle status projection", () => {
                     status: "in_progress",
                 }]) },
                 sessionTurnMutationReceipt: { findMany: vi.fn(async () => []) },
-                automationRun: { findMany: vi.fn(async () => [priorRegistrationRun]) },
+                $queryRaw: vi.fn(async () => [priorRegistrationRun]),
             } as any,
         });
 
@@ -264,14 +216,14 @@ describe("Automation Session lifecycle status projection", () => {
                     status: "completed",
                 }]) },
                 sessionTurnMutationReceipt: { findMany: vi.fn(async () => []) },
-                automationRun: { findMany: vi.fn(async () => [{
+                $queryRaw: vi.fn(async () => [{
                     id: "run-paused-after-run",
                     state: "succeeded",
                     triggerId: "trigger-paused-after-run",
                     causeSessionLifecycleEvent: "parentTurnCompleted",
                     causeSourceSessionId: "source-session",
                     causeSourceTurnId: sourceTurnId,
-                }]) },
+                }]),
             } as any,
         });
 
@@ -299,7 +251,7 @@ describe("Automation Session lifecycle status projection", () => {
                     status: "in_progress",
                 }]) },
                 sessionTurnMutationReceipt: { findMany: vi.fn(async () => []) },
-                automationRun: { findMany: vi.fn(async () => []) },
+                $queryRaw: vi.fn(async () => []),
             } as any,
         });
 

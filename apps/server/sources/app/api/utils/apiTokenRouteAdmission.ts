@@ -1,3 +1,5 @@
+import { z } from "zod/mini";
+
 import type {
     RestrictedCredentialRouteBinding,
     RestrictedCredentialRouteMachineField,
@@ -5,18 +7,37 @@ import type {
 } from "../types";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import type { AuthTokenAuthenticationEvidenceV1, AuthTokenAuthority, AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
-import { isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { resolveSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
-import { inTx } from "@/storage/inTx";
+import { readCurrentSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
+import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
+import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;
 export const SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR = "session_runtime_public_auth_forbidden" as const;
+export const SessionRuntimePublicAuthForbiddenResponseSchema = z.strictObject({
+    error: z.literal(SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR),
+});
+
+/**
+ * HTTP ingress keeps the PAT's exact Action/target restriction. Session access
+ * itself is decided once, by the route's Session access owner (which also caps
+ * capabilities at the token ceiling), so the hook does not resolve it a second time.
+ */
+export function isApiTokenSessionRouteGranted(input: Readonly<{
+    principal: VerifiedApiTokenPrincipal;
+    sessionId: string;
+    actionId: ActionId;
+    targetMachineId?: string | null;
+}>): boolean {
+    return evaluateApiTokenGrantV1({ grant: input.principal.grant, actionId: input.actionId,
+        target: { kind: 'session', sessionId: input.sessionId }, targetMachineId: input.targetMachineId }).ok;
+}
 
 /** The same grant, target and effective Session access admission for every direct PAT transport. */
 export async function admitApiTokenSessionOperation(input: Readonly<{
@@ -36,11 +57,11 @@ export async function admitApiTokenSessionOperation(input: Readonly<{
         authenticationEvidence: input.principal.authenticationEvidence,
         apiTokenGrant: grant,
     } satisfies SessionAccessAuthentication;
-    const decision = await inTx(tx => resolveSessionAccessForOperation(tx, {
+    const decision = await readCurrentSessionAccessForOperation({
         accountId: input.principal.accountId, sessionId: input.sessionId, authentication,
         apiTokenAction: { actionId: input.actionId, targetMachineId: input.targetMachineId },
         ...(input.capability ? { capability: input.capability } : {}),
-    }));
+    });
     if (decision.status !== "allowed") return { ok: false, error: "credential_scope_denied" };
     if (input.capability === "approveRuntimePermissions"
         && !canCredentialDecideV1({ authority: authentication.authority, grant })) {
@@ -104,6 +125,7 @@ type AuthenticatedRouteRequest = Readonly<{
     method?: string;
     url?: string;
     authTokenKind?: unknown;
+    authTokenLegacy?: unknown;
     userId?: unknown;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
@@ -120,6 +142,8 @@ type AuthenticatedRouteRequest = Readonly<{
             apiTokenSessionAction?: unknown;
             apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
             allowAccountDirectoryToken?: unknown;
+            allowCommunityIndexPublisherToken?: unknown;
+            allowLegacyHomeToken?: unknown;
             restrictedCredentialBinding?: RestrictedCredentialRouteBinding;
         }>;
     }>;
@@ -151,10 +175,13 @@ export function resolveApiTokenSessionActionForRoute(request: AuthenticatedRoute
 export function isExternalActionSessionRoutePurposeAllowed(
     request: AuthenticatedRouteRequest,
     effectActionId: string,
+    approvalDecisionAdmission?: ExternalActionApprovalDecisionAdmissionV1,
 ): boolean {
     const config = request.routeOptions?.config;
     if (config?.apiTokenSessionAction === undefined && config?.apiTokenSessionActionWhen === undefined) return true;
     const actionId = resolveApiTokenSessionActionForRoute(request);
+    if (actionId === 'session.message.send' && isExternalActionApprovalReplyPurpose({ actionId: effectActionId,
+        method: request.method ?? '', path: request.url ?? '', body: request.body, admission: approvalDecisionAdmission })) return true;
     if (effectActionId === 'session.pending.action.set' && actionId === 'session.message.send') {
         // The incumbent PATCH retains direct message-send credential admission.
         // Its named Action spends only that same catalog-declared operation.
@@ -251,12 +278,28 @@ function isEphemeralSessionRunnerRequestBound(request: AuthenticatedRouteRequest
         return readRestrictedCredentialRouteField(request, binding.session) === principal.sessionId;
     }
     if (binding.allowSessionRuntime === false) return false;
-    const sessionIds = readRestrictedCredentialRouteSessionIds(request, binding);
-    if (sessionIds === null || sessionIds.some(sessionId => sessionId !== principal.sessionId)) return false;
-    if (binding.machine === undefined) return true;
-    const machineId = readRestrictedCredentialRouteField(request, binding.machine);
-    if (binding.machineOptional === true && (machineId === undefined || machineId === null)) return true;
-    return machineId === principal.machineId;
+    return isEphemeralSessionRunnerBoundToSessionTarget({
+        principal,
+        sessionIds: readRestrictedCredentialRouteSessionIds(request, binding),
+        machine: binding.machine === undefined ? { declared: false }
+            : { declared: true, value: readRestrictedCredentialRouteField(request, binding.machine), optional: binding.machineOptional === true },
+    });
+}
+
+/**
+ * The Runner binding rule for a Session-scoped target, shared by HTTP routes
+ * and Session-socket events: every named Session is the credential's own, and
+ * a declared Machine operand (absent only where optional) is its own Machine.
+ */
+export function isEphemeralSessionRunnerBoundToSessionTarget(params: Readonly<{
+    principal: Pick<VerifiedEphemeralSessionRunnerPrincipal, 'sessionId' | 'machineId'>;
+    sessionIds: readonly string[] | null;
+    machine: Readonly<{ declared: false }> | Readonly<{ declared: true; value: unknown; optional: boolean }>;
+}>): boolean {
+    if (params.sessionIds === null || params.sessionIds.some(sessionId => sessionId !== params.principal.sessionId)) return false;
+    if (!params.machine.declared) return true;
+    if (params.machine.optional && (params.machine.value === undefined || params.machine.value === null)) return true;
+    return params.machine.value === params.principal.machineId;
 }
 
 /** Restricted kinds never gain ordinary Home transport capabilities. */
@@ -269,10 +312,26 @@ export function isRestrictedAuthTokenKind(
             return false;
         case "api_token":
         case "account_directory":
+        case "community_index_publisher":
         case "ephemeral_session_runner":
         default:
             return true;
     }
+}
+
+/**
+ * A released pre-marker Home credential stays valid at the Home, so a route
+ * family that opts out of it refuses it as a permission answer (clients retire
+ * stored credentials only on 401). Its refusal names this cause, because only
+ * signing in again fixes it.
+ */
+export function isLegacyHomeCredentialDeniedForRoute(
+    request: AuthenticatedRouteRequest,
+    allowLegacyHomeToken = request.routeOptions?.config?.allowLegacyHomeToken,
+): boolean {
+    return (request.authTokenKind === "account" || request.authTokenKind === "terminal")
+        && request.authTokenLegacy === true
+        && allowLegacyHomeToken === false;
 }
 
 /**
@@ -287,9 +346,9 @@ export function isRestrictedAuthTokenDeniedForRoute(
 ): boolean {
     switch (request.authTokenKind) {
         case "account":
-            return request.routeOptions?.config?.allowAccountDirectoryToken === true;
         case "terminal":
-            return request.routeOptions?.config?.allowAccountDirectoryToken === true;
+            return request.routeOptions?.config?.allowAccountDirectoryToken === true
+                || isLegacyHomeCredentialDeniedForRoute(request);
         case "api_token":
             if (request.externalActionExecutionAuthorized === true) return false;
             if (resolveApiTokenSessionActionForRoute(request) !== undefined
@@ -300,6 +359,8 @@ export function isRestrictedAuthTokenDeniedForRoute(
                 && request.routeOptions.config.allowScopedApiToken !== true;
         case "account_directory":
             return request.routeOptions?.config?.allowAccountDirectoryToken !== true;
+        case "community_index_publisher":
+            return request.routeOptions?.config?.allowCommunityIndexPublisherToken !== true;
         case "ephemeral_session_runner":
             return !isEphemeralSessionRunnerRequestBound(request);
         default:

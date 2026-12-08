@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const sentry = vi.hoisted(() => {
     const replayFlush = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
     return {
+        moduleLoads: vi.fn<() => void>(() => {}),
         init: vi.fn<(...args: unknown[]) => void>(() => {}),
         close: vi.fn(async (..._args: unknown[]) => {}),
+        captureException: vi.fn<(...args: unknown[]) => string>(() => 'sentry-test-exception-id'),
         captureMessage: vi.fn<(...args: unknown[]) => string>(() => 'sentry-test-event-id'),
         addBreadcrumb: vi.fn<(...args: unknown[]) => void>(() => {}),
         setTag: vi.fn((..._args: unknown[]) => {}),
@@ -36,16 +38,20 @@ const appConfig = vi.hoisted(() => ({
     identityVariant: undefined as string | undefined,
 }));
 
-vi.mock('@sentry/react-native', () => ({
-    init: (...args: unknown[]) => sentry.init(...args),
-    close: (...args: unknown[]) => sentry.close(...args),
-    captureMessage: (...args: unknown[]) => sentry.captureMessage(...args),
-    addBreadcrumb: (...args: unknown[]) => sentry.addBreadcrumb(...args),
-    setTag: (...args: unknown[]) => sentry.setTag(...args),
-    setContext: (...args: unknown[]) => sentry.setContext(...args),
-    wrap: (Component: (...args: unknown[]) => unknown) => sentry.wrap(Component),
-    mobileReplayIntegration: () => sentry.mobileReplayIntegration(),
-}));
+vi.mock('@sentry/react-native', () => {
+    sentry.moduleLoads();
+    return {
+        init: (...args: unknown[]) => sentry.init(...args),
+        close: (...args: unknown[]) => sentry.close(...args),
+        captureException: (...args: unknown[]) => sentry.captureException(...args),
+        captureMessage: (...args: unknown[]) => sentry.captureMessage(...args),
+        addBreadcrumb: (...args: unknown[]) => sentry.addBreadcrumb(...args),
+        setTag: (...args: unknown[]) => sentry.setTag(...args),
+        setContext: (...args: unknown[]) => sentry.setContext(...args),
+        wrap: (Component: (...args: unknown[]) => unknown) => sentry.wrap(Component),
+        mobileReplayIntegration: () => sentry.mobileReplayIntegration(),
+    };
+});
 
 vi.mock('react-native', async () => {
     const actual = await vi.importActual<typeof import('react-native')>('react-native');
@@ -93,6 +99,7 @@ const MANAGED_ENV_KEYS = [
     'EXPO_PUBLIC_SENTRY_DSN',
     'EXPO_PUBLIC_SENTRY_DSN_TAURI',
     'EXPO_PUBLIC_SENTRY_RELEASE',
+    'EXPO_PUBLIC_SENTRY_ENVIRONMENT',
     'EXPO_PUBLIC_SENTRY_ENABLE_REPLAY',
     'EXPO_PUBLIC_SENTRY_ALLOW_REPLAY_ON_IOS_26',
     'EXPO_PUBLIC_SENTRY_REPLAYS_SESSION_SAMPLE_RATE',
@@ -119,7 +126,8 @@ beforeEach(() => {
     appConfig.variant = 'preview';
     appConfig.identityVariant = undefined;
     delete hostGlobals.__HAPPIER_SENTRY_INIT__;
-    delete hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__;
+    // Cases start with the Account's choice known and allowing crash reports.
+    hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__ = false;
     for (const key of MANAGED_ENV_KEYS) delete process.env[key];
     process.env.EXPO_PUBLIC_SENTRY_DSN = DEFAULT_DSN;
     vi.resetModules();
@@ -137,6 +145,10 @@ afterEach(() => {
     else hostGlobals.navigator = originalNavigator;
 });
 
+async function flushSentryImport(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe('utils/system/sentry (bug report replay)', () => {
     beforeEach(() => {
         process.env.EXPO_PUBLIC_SENTRY_ENABLE_REPLAY = '1';
@@ -144,18 +156,42 @@ describe('utils/system/sentry (bug report replay)', () => {
         process.env.EXPO_PUBLIC_SENTRY_REPLAYS_ON_ERROR_SAMPLE_RATE = '1';
     });
 
-    it('flushes replay and returns replayId when capturing a bug report Sentry event', async () => {
-        const { initializeSentryOnce, captureBugReportSentryEvent } = await import('./sentry');
+    it('submits only the supplied attachment set without a surprise Sentry event or replay', async () => {
+        const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
-        expect(sentry.init).toHaveBeenCalledTimes(1);
-
-        const captured = await captureBugReportSentryEvent();
-        expect(sentry.captureMessage).toHaveBeenCalledTimes(1);
-        expect(sentry.replayFlush).toHaveBeenCalledTimes(1);
-        expect(captured).toEqual(expect.objectContaining({
-            eventId: 'sentry-test-event-id',
-            replayId: 'replay-id-1',
-        }));
+        await flushSentryImport();
+        const { submitBugReportToService } = await import('@/components/settings/bugReports/bugReportServiceClient');
+        const artifact = { filename: 'reviewed-context.json', sourceKind: 'ui-mobile', contentType: 'application/json', content: '{"reviewed":true}' };
+        const uploaded: string[] = [];
+        let submittedArtifacts: unknown;
+        const fetchSpy = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (init?.method === 'PUT') {
+                uploaded.push(String(init.body));
+                return new Response('', { status: 200 });
+            }
+            if (url.pathname === '/v1/reports/session') {
+                const body = JSON.parse(String(init?.body));
+                submittedArtifacts = body.artifacts;
+                return new Response(JSON.stringify({ reportId: 'report-reviewed', uploadTargets: body.artifacts.map((_entry: unknown, index: number) => ({
+                    artifactId: `artifact-${index}`, objectKey: `object-${index}`, uploadUrl: `https://upload.example.test/${index}`, requiredHeaders: {},
+                })) }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ reportId: 'report-reviewed', issueNumber: 782, issueUrl: 'https://github.com/happier-dev/happier/issues/782' }), { status: 200 });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+        try {
+            await submitBugReportToService({ providerUrl: 'https://reports.example.test', timeoutMs: 10_000,
+                issueOwner: 'happier-dev', issueRepo: 'happier', artifacts: [artifact],
+                form: { title: 'Report after review', summary: 'What happened', environment: { appVersion: 'test', platform: 'ios', deploymentType: 'cloud' },
+                    consent: { includeDiagnostics: true, acceptedPrivacyNotice: true } },
+            });
+            expect(submittedArtifacts).toEqual([{ filename: artifact.filename, contentType: artifact.contentType,
+                sizeBytes: new TextEncoder().encode(artifact.content).byteLength, sourceKind: artifact.sourceKind }]);
+            expect(uploaded).toEqual([artifact.content]);
+            expect(sentry.captureMessage).not.toHaveBeenCalled();
+            expect(sentry.replayFlush).not.toHaveBeenCalled();
+        } finally { vi.unstubAllGlobals(); }
     });
 
     it('adds breadcrumbs when crash reports are enabled', async () => {
@@ -167,11 +203,13 @@ describe('utils/system/sentry (bug report replay)', () => {
             data: { phase: 'update-visual-theme' },
         });
 
-        expect(sentry.init).toHaveBeenCalledTimes(1);
-        expect(sentry.addBreadcrumb).toHaveBeenCalledWith({
-            category: 'theme.runtime',
-            level: 'info',
-            data: { phase: 'update-visual-theme' },
+        await vi.waitFor(() => {
+            expect(sentry.init).toHaveBeenCalledTimes(1);
+            expect(sentry.addBreadcrumb).toHaveBeenCalledWith({
+                category: 'theme.runtime',
+                level: 'info',
+                data: { phase: 'update-visual-theme' },
+            });
         });
     });
 
@@ -179,23 +217,15 @@ describe('utils/system/sentry (bug report replay)', () => {
         platformState.os = 'ios';
         platformState.version = '26.5';
 
-        const { initializeSentryOnce, captureBugReportSentryEvent } = await import('./sentry');
+        const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
 
-        expect(sentry.init).toHaveBeenCalledTimes(1);
         expect(sentry.mobileReplayIntegration).toHaveBeenCalledTimes(0);
         const initOptions = sentry.init.mock.calls[0]?.[0] as Record<string, unknown>;
         expect(initOptions).not.toHaveProperty('replaysSessionSampleRate');
         expect(initOptions).not.toHaveProperty('replaysOnErrorSampleRate');
         expect(initOptions).not.toHaveProperty('integrations');
-
-        const captured = await captureBugReportSentryEvent();
-        expect(sentry.captureMessage).toHaveBeenCalledTimes(1);
-        expect(sentry.replayFlush).toHaveBeenCalledTimes(0);
-        expect(captured).toEqual(expect.objectContaining({
-            eventId: 'sentry-test-event-id',
-        }));
-        expect(captured?.replayId).toBeUndefined();
     });
 
     it('keeps replay enabled on iOS 26 when explicitly allowed', async () => {
@@ -205,8 +235,8 @@ describe('utils/system/sentry (bug report replay)', () => {
 
         const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
 
-        expect(sentry.init).toHaveBeenCalledTimes(1);
         expect(sentry.mobileReplayIntegration).toHaveBeenCalledTimes(1);
         const initOptions = sentry.init.mock.calls[0]?.[0] as Record<string, unknown>;
         expect(initOptions).toEqual(expect.objectContaining({
@@ -227,6 +257,7 @@ describe('utils/system/sentry (desktop host DSN routing)', () => {
     async function initializeAndReadDsn(): Promise<unknown> {
         const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
         return (sentry.init.mock.calls[0]?.[0] as { dsn?: unknown } | undefined)?.dsn;
     }
 
@@ -256,20 +287,61 @@ describe('utils/system/sentry (crash reports opt-out)', () => {
         process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'app.crashReports';
         const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
+        await flushSentryImport();
         expect(sentry.init).toHaveBeenCalledTimes(0);
     });
 
     it('closes Sentry when crash reports are opted out', async () => {
         const { initializeSentryOnce, applyCrashReportsOptOut } = await import('./sentry');
         initializeSentryOnce();
-        expect(sentry.init).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
 
         applyCrashReportsOptOut(true);
         expect(sentry.close).toHaveBeenCalledTimes(1);
 
         // Re-enabling should allow init again (guard cleared on close).
         applyCrashReportsOptOut(false);
-        expect(sentry.init).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(2));
+    });
+
+    async function startWithPersistedAccountSettings(settings: Record<string, unknown> | null) {
+        delete hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__;
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        getPersistenceStorage().clearAll();
+        if (settings) {
+            const { saveActiveAccountSettingsScope, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+            const { settingsParse } = await import('@/sync/domains/settings/settings');
+            const scope = { serverId: 'srv_sentry', accountId: 'acct_sentry' };
+            saveActiveAccountSettingsScope(scope);
+            saveAccountSettings(scope, settingsParse(settings), 2);
+        }
+        return await import('./sentry');
+    }
+
+    it('does not start on a device that does not know the Account settings yet, until they allow it', async () => {
+        const { initializeSentryOnce, wrapWithSentryIfEnabled, applyCrashReportsOptOut } = await startWithPersistedAccountSettings(null);
+        const Root = () => null;
+
+        initializeSentryOnce();
+        expect(wrapWithSentryIfEnabled(Root)).toBe(Root);
+        await flushSentryImport();
+        expect(sentry.init).not.toHaveBeenCalled();
+
+        applyCrashReportsOptOut(false);
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
+    });
+
+    it('starts at launch when the known Account settings allow crash reports', async () => {
+        const { initializeSentryOnce } = await startWithPersistedAccountSettings({ crashReportsOptOut: false });
+        initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
+    });
+
+    it('stays off at launch when the known Account settings opt out', async () => {
+        const { initializeSentryOnce } = await startWithPersistedAccountSettings({ crashReportsOptOut: true });
+        initializeSentryOnce();
+        await flushSentryImport();
+        expect(sentry.init).not.toHaveBeenCalled();
     });
 
     it('wraps components when crash reports are enabled', async () => {
@@ -277,7 +349,63 @@ describe('utils/system/sentry (crash reports opt-out)', () => {
         const Root = () => null;
         const wrapped = wrapWithSentryIfEnabled(Root);
         expect(wrapped).not.toBe(Root);
-        expect(sentry.init).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => {
+            expect(sentry.init).toHaveBeenCalledTimes(1);
+            expect(sentry.wrap).toHaveBeenCalledWith(Root);
+        });
+    });
+});
+
+describe('utils/system/sentry (web runtime config)', () => {
+    // The generic web image reads its DSN at container start (docker/webapp-runtime.sh), so self-hosted
+    // copies report nowhere unless their operator configures it.
+    const RUNTIME_DSN = 'https://runtimeKey@o0.ingest.sentry.io/2';
+
+    async function initializeWithRuntimeConfig(runtimeConfig: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+        vi.stubGlobal('window', { __HAPPIER_WEB_RUNTIME_CONFIG__: { serverUrl: '', ...runtimeConfig } });
+        vi.stubGlobal('document', {});
+        const { initializeSentryOnce } = await import('./sentry');
+        initializeSentryOnce();
+        await flushSentryImport();
+        return sentry.init.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    }
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('prefers the container-start DSN and environment over build-time values', async () => {
+        process.env.EXPO_PUBLIC_SENTRY_ENVIRONMENT = 'build-env';
+        await expect(initializeWithRuntimeConfig({ sentryDsn: ` ${RUNTIME_DSN} `, sentryEnvironment: 'production' }))
+            .resolves.toEqual(expect.objectContaining({ dsn: RUNTIME_DSN, environment: 'production' }));
+    });
+
+    it('starts from the container-start DSN alone when the build sets none', async () => {
+        delete process.env.EXPO_PUBLIC_SENTRY_DSN;
+        await expect(initializeWithRuntimeConfig({ sentryDsn: RUNTIME_DSN }))
+            .resolves.toEqual(expect.objectContaining({ dsn: RUNTIME_DSN, environment: 'preview' }));
+    });
+
+    it('keeps the build-time DSN when the runtime config leaves it empty or malformed', async () => {
+        for (const sentryDsn of ['', 42]) {
+            sentry.init.mockClear();
+            delete hostGlobals.__HAPPIER_SENTRY_INIT__;
+            vi.resetModules();
+            await expect(initializeWithRuntimeConfig({ sentryDsn, sentryEnvironment: '' }))
+                .resolves.toEqual(expect.objectContaining({ dsn: DEFAULT_DSN, environment: 'preview' }));
+        }
+    });
+
+    it('stays off when neither the runtime config nor the build sets a DSN', async () => {
+        delete process.env.EXPO_PUBLIC_SENTRY_DSN;
+        await initializeWithRuntimeConfig({ sentryEnvironment: 'production' });
+        expect(sentry.init).not.toHaveBeenCalled();
+    });
+
+    it('still honours the crash-report opt-out for a container-start DSN', async () => {
+        hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__ = true;
+        await initializeWithRuntimeConfig({ sentryDsn: RUNTIME_DSN });
+        expect(sentry.init).not.toHaveBeenCalled();
     });
 });
 
@@ -286,8 +414,8 @@ describe('utils/system/sentry (release)', () => {
         process.env.EXPO_PUBLIC_SENTRY_RELEASE = 'happier-ui@sha123';
         const { initializeSentryOnce } = await import('./sentry');
         initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
 
-        expect(sentry.init).toHaveBeenCalledTimes(1);
         expect(sentry.init.mock.calls[0]?.[0]).toEqual(
             expect.objectContaining({
                 release: 'happier-ui@sha123',
@@ -304,8 +432,8 @@ describe('utils/system/sentry (runtime context)', () => {
         const { initializeSentryOnce } = await import('./sentry');
 
         initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
 
-        expect(sentry.init).toHaveBeenCalledTimes(1);
         expect(sentry.setTag).toHaveBeenCalledWith('happier.variant', 'publicdev');
         expect(sentry.setTag).toHaveBeenCalledWith('happier.identity_variant', 'publicdev');
         expect(sentry.setTag).toHaveBeenCalledWith('happier.app_ownership', 'expo');
@@ -324,5 +452,93 @@ describe('utils/system/sentry (runtime context)', () => {
             runtimeVersion: 'runtime-1',
             sdkVersion: '54.0.0',
         }));
+    });
+
+    it('closes Sentry and resets crash-report consent to unknown on logout', async () => {
+        const { initializeSentryOnce, resetCrashReportsOnLogout, captureExceptionIfEnabled } = await import('./sentry');
+
+        initializeSentryOnce();
+        await vi.waitFor(() => expect(sentry.init).toHaveBeenCalledTimes(1));
+
+        resetCrashReportsOnLogout();
+        expect(sentry.close).toHaveBeenCalledTimes(1);
+        expect(hostGlobals.__HAPPIER_SENTRY_INIT__).toBeUndefined();
+        expect(hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__).toBeUndefined();
+
+        captureExceptionIfEnabled(new Error('signed-out error'));
+        await flushSentryImport();
+        expect(sentry.init).toHaveBeenCalledTimes(1);
+        expect(sentry.addBreadcrumb).not.toHaveBeenCalled();
+    });
+});
+
+describe('utils/system/sentry (lazy SDK loading)', () => {
+    it('triggers zero imports of @sentry/react-native when disabled (no DSN or opted out)', async () => {
+        delete process.env.EXPO_PUBLIC_SENTRY_DSN;
+        let factoryLoads = 0;
+        vi.resetModules();
+        vi.doMock('@sentry/react-native', () => {
+            factoryLoads += 1;
+            return {
+                init: (...args: unknown[]) => sentry.init(...args),
+                close: (...args: unknown[]) => sentry.close(...args),
+                captureException: (...args: unknown[]) => sentry.captureException(...args),
+                captureMessage: (...args: unknown[]) => sentry.captureMessage(...args),
+                addBreadcrumb: (...args: unknown[]) => sentry.addBreadcrumb(...args),
+                setTag: (...args: unknown[]) => sentry.setTag(...args),
+                setContext: (...args: unknown[]) => sentry.setContext(...args),
+                wrap: (Component: (...args: unknown[]) => unknown) => sentry.wrap(Component),
+                mobileReplayIntegration: () => sentry.mobileReplayIntegration(),
+            };
+        });
+
+        const mod = await import('./sentry');
+        const Root = () => null;
+
+        mod.initializeSentryOnce();
+        mod.captureExceptionIfEnabled(new Error('ignored-no-dsn'));
+        mod.addBreadcrumbIfEnabled({ category: 'test', message: 'ignored' });
+        expect(mod.wrapWithSentryIfEnabled(Root)).toBe(Root);
+        mod.applyCrashReportsOptOut(true);
+        mod.resetCrashReportsOnLogout();
+
+        await flushSentryImport();
+        expect(factoryLoads).toBe(0);
+        expect(sentry.init).toHaveBeenCalledTimes(0);
+        expect(sentry.captureException).toHaveBeenCalledTimes(0);
+        expect(sentry.addBreadcrumb).toHaveBeenCalledTimes(0);
+    });
+
+    it('dynamically imports @sentry/react-native once and delegates when enabled', async () => {
+        let factoryLoads = 0;
+        vi.resetModules();
+        vi.doMock('@sentry/react-native', () => {
+            factoryLoads += 1;
+            return {
+                init: (...args: unknown[]) => sentry.init(...args),
+                close: (...args: unknown[]) => sentry.close(...args),
+                captureException: (...args: unknown[]) => sentry.captureException(...args),
+                captureMessage: (...args: unknown[]) => sentry.captureMessage(...args),
+                addBreadcrumb: (...args: unknown[]) => sentry.addBreadcrumb(...args),
+                setTag: (...args: unknown[]) => sentry.setTag(...args),
+                setContext: (...args: unknown[]) => sentry.setContext(...args),
+                wrap: (Component: (...args: unknown[]) => unknown) => sentry.wrap(Component),
+                mobileReplayIntegration: () => sentry.mobileReplayIntegration(),
+            };
+        });
+
+        const mod = await import('./sentry');
+        expect(factoryLoads).toBe(0);
+
+        const err = new Error('enabled-failure');
+        mod.captureExceptionIfEnabled(err, { tags: { area: 'lazy_test' } });
+        mod.addBreadcrumbIfEnabled({ category: 'lazy_test', message: 'crumb' });
+
+        await vi.waitFor(() => {
+            expect(factoryLoads).toBe(1);
+            expect(sentry.init).toHaveBeenCalledTimes(1);
+            expect(sentry.captureException).toHaveBeenCalledWith(err, { tags: { area: 'lazy_test' } });
+            expect(sentry.addBreadcrumb).toHaveBeenCalledWith({ category: 'lazy_test', message: 'crumb' });
+        });
     });
 });

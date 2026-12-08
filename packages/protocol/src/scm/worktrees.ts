@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   ScmOperationErrorCodeSchema,
@@ -28,6 +28,7 @@ export type ScmWorktreeCreateRequest = z.infer<typeof ScmWorktreeCreateRequestSc
 
 export const ScmWorktreeCreateResponseSchema = lazyZodSchema(() => z.discriminatedUnion('success', [z.object({
   success: z.literal(true),
+  reused: z.boolean(),
   outcome: z.optional(ScmOperationOutcomeSchema),
   worktreePath: z.string(),
   branchName: z.string(),
@@ -47,10 +48,12 @@ export const ScmWorktreeRemoveRequestSchema = lazyZodSchema(() => z.extend(ScmRe
   worktreePath: z.string().check(z.minLength(1)),
   confirmed: z.literal(true),
   authorizationToken: z.literal(SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN),
+  /** Explicit consequential removal choice; never inferred from failed cleanup. */
+  skipCleanup: z.optional(z.boolean()),
 }));
 export type ScmWorktreeRemoveRequest = z.infer<typeof ScmWorktreeRemoveRequestSchema>;
 
-export const ScmWorktreeRemoveResponseSchema = ScmWorktreeCommandResponseSchema;
+export const ScmWorktreeRemoveResponseSchema: typeof ScmWorktreeCommandResponseSchema = ScmWorktreeCommandResponseSchema;
 export type ScmWorktreeRemoveResponse = z.infer<typeof ScmWorktreeRemoveResponseSchema>;
 
 /** Separate advertised operations: an older backend must never ignore a retention request. */
@@ -60,11 +63,11 @@ export const ScmWorktreeRetireRequestSchema = lazyZodSchema(() => (<T extends z.
   entryId: z.string().check(z.minLength(1)),
 })));
 export type ScmWorktreeRetireRequest = z.infer<typeof ScmWorktreeRetireRequestSchema>;
-export const ScmWorktreeReinstateRequestSchema = ScmWorktreeRetireRequestSchema;
+export const ScmWorktreeReinstateRequestSchema: typeof ScmWorktreeRetireRequestSchema = ScmWorktreeRetireRequestSchema;
 export type ScmWorktreeReinstateRequest = ScmWorktreeRetireRequest;
 
-export const ScmWorktreePruneRequestSchema = ScmRequestBaseSchema;
+export const ScmWorktreePruneRequestSchema: typeof ScmRequestBaseSchema = ScmRequestBaseSchema;
 export type ScmWorktreePruneRequest = z.infer<typeof ScmWorktreePruneRequestSchema>;
 
-export const ScmWorktreePruneResponseSchema = ScmWorktreeCommandResponseSchema;
+export const ScmWorktreePruneResponseSchema: typeof ScmWorktreeCommandResponseSchema = ScmWorktreeCommandResponseSchema;
 export type ScmWorktreePruneResponse = z.infer<typeof ScmWorktreePruneResponseSchema>;

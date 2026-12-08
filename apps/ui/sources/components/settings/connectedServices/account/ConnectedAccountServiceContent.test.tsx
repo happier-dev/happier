@@ -4,8 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { ConnectedServiceAuthGroupPolicyV1Schema, type PluginConnectedAccountAuthenticationModeV2, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { ConnectedServiceAuthGroupPolicyV2Schema} from '@happier-dev/protocol/connect/connected-service-schemas';
+import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ConnectedAccountServiceContent } from './ConnectedAccountServiceContent';
+import { QualifiedAccountDetailView } from './QualifiedAccountDetailView';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -13,6 +18,12 @@ import type { UseQualifiedConnectedAccountGroupsResult } from '@/hooks/server/co
 import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storageStore';
+import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import {
+    advanceConnectedAccountDescriptorProjectionState,
+    createConnectedAccountDescriptorProjectionLoadingState,
+} from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 
 const boundary = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), confirm: vi.fn(async () => true) }));
 
@@ -29,32 +40,12 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     spies: { confirm: boundary.confirm },
 }).module);
-// These injected account journeys make no HTTP requests; fail if the transport is reached.
-vi.mock('@/sync/http/client', () => ({
-    serverFetch: () => { throw new Error('Unexpected HTTP request in injected account detail'); },
-}));
-// Session/Team envelope HTTP APIs are unrelated to this injected account journey.
-// Throw if reached instead of replacing any encryption or Account-domain logic.
-vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
-    const unused = () => { throw new Error('Unexpected Session envelope API in account detail'); };
-    return {
-        createSessionDataKeyEnvelopeClient: unused,
-        readSessionDataKeyEnvelopeCollectionPage: unused,
-        prepareSessionDataKeyEnvelopesForScope: unused,
-        prepareSessionDataKeyEnvelopesDetached: unused,
-    };
-});
-vi.mock('@/sync/api/teams/membershipSessionDataKeyEnvelopesApi', () => {
-    const unused = () => { throw new Error('Unexpected Team envelope API in account detail'); };
-    return {
-        createMembershipSessionDataKeyEnvelopeClient: unused,
-        prepareMembershipHistoryEnvelopesForScope: unused,
-        prepareMembershipHistoryEnvelopesDetached: unused,
-        membershipHistoryPreparationScopeKey: unused,
-    };
-});
+// Keep HTTP clients, envelope preparation and domain owners real. The Home harness
+// owns the network boundary and rejects any route this injected journey did not declare.
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 
-afterEach(standardCleanup);
+afterEach(async () => { standardCleanup(); await homes.reset(); });
 
 function renderContent(element: React.ReactElement) {
     return renderScreen(element, {
@@ -63,16 +54,16 @@ function renderContent(element: React.ReactElement) {
 }
 
 const service = { pluginId: 'acme.accounts', localId: 'gateway' };
-const account = {
+const account = QualifiedConnectedAccountProfileV4Schema.parse({
     ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'token',
-    revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
     configurationReady: false, configurationRevision: null, scopes: [],
-} satisfies QualifiedConnectedAccountProfileV4;
+});
 
 function makeGroup(): QualifiedConnectedAccountUiGroup {
     return {
         ref: { service, groupId: 'team' }, displayName: 'Team', activeAccountId: 'work',
-        policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}), state: {},
+        policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), state: {},
         revision: { protocol: 'v4', incarnation: 'group-team', generation: 1, runtimeStateRevision: 1 },
         members: ['work', 'other'].map((accountId, priority) => ({
             ref: { service, accountId }, priority, enabled: true, state: {},
@@ -100,9 +91,46 @@ const modes = [{
     configuration: { scope: 'service', changeBehavior: 'refresh', fields: [
         { id: 'organization', title: 'Organization', schema: { type: 'string' }, secret: false },
     ] },
-}] satisfies PluginConnectedAccountAuthenticationModeV2[];
+}].map(mode => PluginConnectedAccountAuthenticationModeV2Schema.parse(mode));
 
 describe('ConnectedAccountServiceContent focused ownership', () => {
+    it('offers opt-in quota consent on a Connected Account whose service is not used by an Agent', async () => {
+        const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
+            id: service.localId, pluginId: service.pluginId, serviceId: service.localId,
+            provenance: 'external', sourceKind: 'plugin', title: 'HTTP quota source',
+            authentication: { defaultModeId: 'token', modes },
+            capabilities: ['usage'], availability: { state: 'available', reason: 'enabled' }, diagnostics: [],
+            accountStatusConsent: { notice: 'Read usage from the configured endpoint.', learnMoreUrl: 'https://quota.example.test/help' },
+        });
+        const loading = createConnectedAccountDescriptorProjectionLoadingState('quota-consent-test');
+        installConnectedAccountDescriptorProjection(advanceConnectedAccountDescriptorProjectionState(loading,
+            { kind: 'ready', descriptors: [descriptor], conflicts: [] }));
+        try {
+            const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+                title="Acme" service={service} focus={{ kind: 'account', accountId: 'work' }}
+                modes={modes} accounts={[account]} busy={false} />);
+            expect(screen.findByTestId('qualified-account-detail:usage-reads.switch')?.props.value).toBe(false);
+        } finally {
+            installConnectedAccountDescriptorProjection(loading);
+        }
+    });
+
+    it('feeds held sign-in provenance and refresh time to the account detail without a credential read', async () => {
+        const authenticationProvenance = { authenticatedAt: 1_000, machine: { serverId: 'home-a', machineId: 'machine-a' } };
+        const held = { ...account, authenticationProvenance, lastRefreshSuccessAt: 2_000 };
+        const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+            title="Acme" service={service} focus={{ kind: 'account', accountId: 'work' }}
+            modes={modes} accounts={[held]} busy={false} />);
+        const facts = screen.findByType(QualifiedAccountDetailView).props;
+        expect(facts.authenticationProvenance).toBe(authenticationProvenance);
+        expect(facts.lastRefreshSuccessAt).toBe(2_000);
+        const old = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+            title="Acme" service={service} focus={{ kind: 'account', accountId: 'work' }}
+            modes={modes} accounts={[account]} busy={false} />);
+        expect(old.findByType(QualifiedAccountDetailView).props.authenticationProvenance).toBeUndefined();
+        expect(old.findByType(QualifiedAccountDetailView).props.lastRefreshSuccessAt).toBeUndefined();
+    });
+
     beforeEach(() => {
         boundary.push.mockClear();
         boundary.replace.mockClear();
@@ -134,6 +162,25 @@ describe('ConnectedAccountServiceContent focused ownership', () => {
         expect(named.findHostByTestId('qualified-account-detail:rename:input')?.props.value).toBe('provider-account-42');
         expect(onRenameAccount).not.toHaveBeenCalled();
     });
+
+    it.each([{ kind: 'account', accountId: 'work' }, { kind: 'newPool' }] as const)(
+        'hides the provider name in the qualified credential surface $kind', async (focus) => {
+            const previous = storage.getState().localSettings.hideConnectedAccountIdentities;
+            storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }, { source: 'ui' });
+            try {
+                const screen = await renderContent(<ConnectedAccountServiceContent
+                    isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+                    title="Acme" service={service} focus={focus} modes={modes}
+                    accounts={[{ ...account, displayName: 'Provider Person' }]} busy={false}
+                    groups={makeGroups()} />);
+                expect(screen.getTextContent()).toContain('connectedServicesCollection.accountLabel(service=Acme)');
+                expect(screen.getTextContent()).not.toContain('Provider Person');
+                await screen.unmount();
+            } finally {
+                storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: previous }, { source: 'ui' });
+            }
+        },
+    );
 
     it('keeps declared account and service configuration reachable from the Collection account detail', async () => {
         const onConfigureAccount = vi.fn();
@@ -181,7 +228,10 @@ describe('ConnectedAccountServiceContent focused ownership', () => {
             labelsByKey={{ [connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]: 'Personal team' }}
         />);
         expect(screen.getTextContent()).toContain('Personal team');
-        await screen.pressByTestIdAsync('connected-services-pool-detail:member:other:active-radio');
+        // Make active is the first action in the member's ⋯ menu.
+        const member = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:member:other'
+            && typeof node.props?.onMakeActive === 'function')[0]!;
+        await act(async () => { member.props.onMakeActive(); });
         await vi.waitFor(() => expect(setActiveAccount).toHaveBeenLastCalledWith({
             group, account: { service, accountId: 'other' }, overrideRuntimeCooldown: true,
         }));

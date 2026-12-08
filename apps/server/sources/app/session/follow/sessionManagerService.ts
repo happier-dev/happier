@@ -1,20 +1,35 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { inTx, type Tx } from '@/storage/inTx';
-import { readSnapshotWithCurrentAdmission } from '@/storage/readSnapshotWithCurrentAdmission';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
+import { publishPendingManagerNoticesInTx } from './sessionManagerNotice';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { invalidateSessionRelationProjectionsInTx } from '../relations/sessionRelationChanges';
-import { readCurrentSourceSessionFollowFrontier, writeSessionFollowFrontierColumns } from '../relations/sessionEdgeFrontier';
+import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+    writeSessionFollowFrontierColumns } from '../relations/sessionEdgeFrontier';
 import { hasSessionFollowSessionSource, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { readAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
 
 /** Reads the single current manager relation; membership grants no authority. */
 export async function readSessionManagerInTx(tx: Tx, sessionId: string) {
     return tx.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: sessionId, relation: 'manager' } });
+}
+
+/** Uses the committed Session presence verdict for the current reports-to receiver. */
+export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: string) {
+    const edge = await tx.sessionFollowEdge.findUnique({
+        where: { managerSourceSessionId: sessionId, relation: 'manager' },
+        select: { destinationSession: { select: { active: true, archivedAt: true } } },
+    });
+    const manager = edge?.destinationSession;
+    if (!manager) return undefined;
+    return manager.active && manager.archivedAt === null ? 'assigned' : 'offline';
 }
 
 export interface SessionManagerSetInput {
@@ -27,8 +42,7 @@ export interface SessionManagerSetInput {
 export type SessionManagerSetResult = SessionManagerSetResultV1;
 
 const SOURCE_SELECT = {
-    id: true, updatedAt: true, archivedAt: true, seq: true, latestReadyEventSeq: true,
-    agentStateVersion: true, latestTurnId: true, latestTurnStatus: true,
+    ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, id: true, updatedAt: true, archivedAt: true,
 } as const;
 
 function seedCurrentState(source: Parameters<typeof readCurrentSourceSessionFollowFrontier>[0]) {
@@ -135,11 +149,12 @@ async function readManagerCyclesInTx(tx: Tx, sessionId: string, managerSessionId
 export async function getSessionManagerOptions(input: Readonly<{
     accountId: string; sessionId: string; candidateSessionIds: readonly string[]; authentication: SessionAccessAuthentication;
 }>): Promise<SessionManagerOptionsV1> {
-    return readSnapshotWithCurrentAdmission<SessionManagerOptionsV1>(async (tx) => {
+    return captureReadSnapshot<SessionManagerOptionsV1>(async (tx) => {
         const sourceAccess = await resolveEffectiveSessionAccess(tx, input);
         const existing = sourceAccess?.capabilities.readTranscript === true
             ? await readSessionManagerInTx(tx, input.sessionId) : null;
-        const currentManagerSessionId = existing?.destinationSessionId ?? null;
+        const lead = existing ? await resolveEffectiveSessionAccess(tx, { ...input, sessionId: existing.destinationSessionId }) : null;
+        const currentManagerSessionId = existing && lead?.capabilities.readTranscript === true ? existing.destinationSessionId : null;
         const admissions = await readManagerCandidateAdmissionsInTx(tx, input);
         const cycles = await readManagerCyclesInTx(tx, input.sessionId,
             [...admissions].filter(([, admission]) => admission.ok).map(([id]) => id));
@@ -156,23 +171,6 @@ export async function getSessionManagerOptions(input: Readonly<{
             }
         }
         return { sessionId: input.sessionId, currentManagerSessionId, candidates };
-    }, async (tx, captured) => {
-        const source = await resolveEffectiveSessionAccess(tx, input);
-        const canReadSource = source?.capabilities.readTranscript === true;
-        const lead = canReadSource && captured.currentManagerSessionId !== null
-            ? await resolveEffectiveSessionAccess(tx, { ...input, sessionId: captured.currentManagerSessionId }) : null;
-        const currentManagerSessionId = lead?.capabilities.readTranscript === true ? captured.currentManagerSessionId : null;
-        const admissions = await readManagerCandidateAdmissionsInTx(tx, {
-            ...input, candidateSessionIds: captured.candidates.filter(candidate => candidate.allowed).map(candidate => candidate.sessionId),
-        });
-        const candidates: SessionManagerOptionsV1['candidates'] = [];
-        for (const candidate of captured.candidates) {
-            if (!candidate.allowed) { candidates.push(candidate); continue; }
-            const current = admissions.get(candidate.sessionId)!;
-            candidates.push(current.ok ? candidate : { sessionId: candidate.sessionId, allowed: false,
-                reason: current.error === 'manager_forbidden' ? current.reason : 'cycle' });
-        }
-        return { ...captured, currentManagerSessionId, candidates };
     });
 }
 
@@ -182,7 +180,7 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
     await acquireSessionAccountCursorLocksInTx(tx, [input.sessionId,
         ...(input.expectedManagerSessionId ? [input.expectedManagerSessionId] : []),
         ...(input.managerSessionId ? [input.managerSessionId] : [])]);
-    const child = await tx.session.findUnique({ where: { id: input.sessionId }, select: SOURCE_SELECT });
+    const child = await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(SOURCE_SELECT) }).then(decodeSessionStoredContent);
     if (!child) return forbidden('read');
     const existing = await readSessionManagerInTx(tx, input.sessionId);
     const admission = await readManagerAdmissionInTx(tx, input, existing?.destinationSessionId ?? null);
@@ -214,6 +212,7 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
             update: { destinationSessionId: input.managerSessionId, attachedAt: changedAt, policyJson, ...seedCurrentState(child) },
         });
     }
+    await publishPendingManagerNoticesInTx(tx, [input.sessionId]);
     await invalidateSessionRelationProjectionsInTx(tx, [input.sessionId,
         ...(existing ? [existing.destinationSessionId] : []), ...(input.managerSessionId ? [input.managerSessionId] : [])]);
     return input.managerSessionId === null
@@ -236,13 +235,19 @@ export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx,
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
     let removed = 0;
+    const detachedChildren: string[] = [];
     const affected = new Set<string>();
     for (const edge of edges.filter(hasSessionFollowSessionSource)) {
         if ((await evaluateCurrentSessionContextPairInTx(tx, edge)).ok) continue;
         const deleted = await tx.sessionFollowEdge.deleteMany({ where: { ...edge, relation: 'manager' } });
         removed += deleted.count;
-        if (deleted.count > 0) { affected.add(edge.sourceSessionId); affected.add(edge.destinationSessionId); }
+        if (deleted.count > 0) {
+            detachedChildren.push(edge.sourceSessionId);
+            affected.add(edge.sourceSessionId);
+            affected.add(edge.destinationSessionId);
+        }
     }
+    await publishPendingManagerNoticesInTx(tx, detachedChildren);
     await invalidateSessionRelationProjectionsInTx(tx, affected);
     return removed;
 }
@@ -251,21 +256,33 @@ export async function applySessionArchiveTransitionToManagerInTx(tx: Tx, input: 
     if (input.wasArchived === input.isArchived) return;
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true, attachedAt: true } });
-    for (const edge of edges.filter(hasSessionFollowSessionSource)) {
-        if (input.isArchived) continue;
-        const [child, lead] = await Promise.all([
-            tx.session.findUnique({ where: { id: edge.sourceSessionId }, select: SOURCE_SELECT }),
-            tx.session.findUnique({ where: { id: edge.destinationSessionId }, select: { archivedAt: true } }),
-        ]);
-        if (!child || !lead || child.archivedAt !== null || lead.archivedAt !== null) continue;
-        await tx.sessionFollowEdge.updateMany({ where: { relation: 'manager', sourceSessionId: edge.sourceSessionId,
-            destinationSessionId: edge.destinationSessionId, attachedAt: edge.attachedAt }, data: seedCurrentState(child) });
+    const sessionEdges = edges.filter(hasSessionFollowSessionSource);
+    if (!input.isArchived && sessionEdges.length > 0) {
+        const endpointIds = [...new Set(sessionEdges.flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]))];
+        const sessionsById = new Map<string, Parameters<typeof readCurrentSourceSessionFollowFrontier>[0] & { id: string; archivedAt: Date | null }>();
+        for (const ids of portableQueryChunks({ values: endpointIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.session.findMany({
+                where: { id: { in: [...ids] } },
+                select: withSessionContentSelect(SOURCE_SELECT),
+            }).then(decodeSessionStoredContent);
+            for (const row of rows) sessionsById.set(row.id, row);
+        }
+        for (const edge of sessionEdges) {
+            const child = sessionsById.get(edge.sourceSessionId);
+            const lead = sessionsById.get(edge.destinationSessionId);
+            if (!child || !lead || child.archivedAt !== null || lead.archivedAt !== null) continue;
+            await tx.sessionFollowEdge.updateMany({ where: { relation: 'manager', sourceSessionId: edge.sourceSessionId,
+                destinationSessionId: edge.destinationSessionId, attachedAt: edge.attachedAt }, data: seedCurrentState(child) });
+        }
     }
-    await invalidateSessionRelationProjectionsInTx(tx, edges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));
+    await invalidateSessionRelationProjectionsInTx(tx, sessionEdges.flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));
 }
 
 export async function invalidateSessionManagerForSessionDeleteInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<void> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
+    await publishPendingManagerNoticesInTx(tx, edges.filter(hasSessionFollowSessionSource)
+        .filter(edge => edge.destinationSessionId === input.sessionId && edge.sourceSessionId !== input.sessionId)
+        .map(edge => edge.sourceSessionId));
     await invalidateSessionRelationProjectionsInTx(tx, edges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]).filter((id) => id !== input.sessionId));
 }

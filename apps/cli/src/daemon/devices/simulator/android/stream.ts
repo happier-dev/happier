@@ -61,54 +61,30 @@ type StartCode = Readonly<{
     length: 3 | 4;
 }>;
 
-function appendBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
-    if (left.length === 0) return right.slice();
-    if (right.length === 0) return left;
-    const merged = new Uint8Array(left.length + right.length);
-    merged.set(left);
-    merged.set(right, left.length);
-    return merged;
-}
-
-function findStartCode(bytes: Uint8Array, fromIndex: number): StartCode | null {
-    for (let index = Math.max(0, fromIndex); index < bytes.length - 2; index += 1) {
-        if (
-            index < bytes.length - 3
-            && bytes[index] === 0x00
-            && bytes[index + 1] === 0x00
-            && bytes[index + 2] === 0x00
-            && bytes[index + 3] === 0x01
-        ) {
-            return { index, length: 4 };
+function findStartCodeRange(bytes: Uint8Array, fromIndex: number, endIndex: number): StartCode | null {
+    const limit = endIndex - 2;
+    for (let index = Math.max(0, fromIndex); index < limit; index += 1) {
+        if (bytes[index] !== 0x00) continue;
+        if (bytes[index + 1] !== 0x00) {
+            index += 1;
+            continue;
         }
-        if (bytes[index] === 0x00 && bytes[index + 1] === 0x00 && bytes[index + 2] === 0x01) {
+        if (bytes[index + 2] === 0x01) {
             return { index, length: 3 };
+        }
+        if (bytes[index + 2] === 0x00 && index + 3 < endIndex && bytes[index + 3] === 0x01) {
+            return { index, length: 4 };
         }
     }
     return null;
 }
 
-function trailingPotentialStartCodeBytes(bytes: Uint8Array): number {
+function trailingPotentialStartCodeBytesRange(bytes: Uint8Array, startIndex: number, endIndex: number): number {
     let count = 0;
-    for (let index = bytes.length - 1; index >= 0 && bytes[index] === 0x00 && count < 3; index -= 1) {
+    for (let index = endIndex - 1; index >= startIndex && bytes[index] === 0x00 && count < 3; index -= 1) {
         count += 1;
     }
     return count;
-}
-
-function trimNoiseBeforeStartCode(buffer: Uint8Array): Readonly<{ buffer: Uint8Array; droppedBytes: number }> {
-    const start = findStartCode(buffer, 0);
-    if (start) {
-        return start.index > 0
-            ? { buffer: buffer.slice(start.index), droppedBytes: start.index }
-            : { buffer, droppedBytes: 0 };
-    }
-
-    const keep = trailingPotentialStartCodeBytes(buffer);
-    return {
-        buffer: keep > 0 ? buffer.slice(buffer.length - keep) : new Uint8Array(0),
-        droppedBytes: buffer.length - keep,
-    };
 }
 
 function nalUnitFromPayload(payload: Uint8Array): AndroidScrcpyAnnexBNalUnit | null {
@@ -129,53 +105,118 @@ export function createAndroidScrcpyAnnexBParser(input: Readonly<{
     reset: () => void;
 }> {
     const maxBufferedBytes = Math.max(8, Math.floor(input.maxBufferedBytes));
+    const maxRetainedCapacity = Math.max(maxBufferedBytes * 4, 65_536);
     let buffer: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+    let head = 0;
+    let tail = 0;
+    let scanPos = 0;
+    let currentStartLength: 0 | 3 | 4 = 0;
+
+    const appendChunk = (chunk: Uint8Array): void => {
+        if (chunk.length === 0) return;
+        const liveBytes = tail - head;
+        if (tail + chunk.length > buffer.length) {
+            if (head > 0 && liveBytes + chunk.length <= buffer.length) {
+                buffer.copyWithin(0, head, tail);
+                tail = liveBytes;
+                scanPos -= head;
+                head = 0;
+            } else {
+                const needed = liveBytes + chunk.length;
+                const nextCapacity = Math.max(needed, buffer.length * 2, 1024);
+                const nextBuffer = new Uint8Array(nextCapacity);
+                if (liveBytes > 0) nextBuffer.set(buffer.subarray(head, tail), 0);
+                buffer = nextBuffer;
+                tail = liveBytes;
+                scanPos -= head;
+                head = 0;
+            }
+        }
+        buffer.set(chunk, tail);
+        tail += chunk.length;
+    };
 
     return {
         push: (chunk) => {
-            buffer = appendBytes(buffer, chunk);
+            appendChunk(chunk);
             let droppedBytes = 0;
             let reasonCode: AndroidScrcpyAnnexBParserResult['reasonCode'];
             const nalUnits: AndroidScrcpyAnnexBNalUnit[] = [];
 
-            const trimmed = trimNoiseBeforeStartCode(buffer);
-            buffer = trimmed.buffer;
-            droppedBytes += trimmed.droppedBytes;
+            if (currentStartLength === 0) {
+                const searchFrom = Math.max(head, scanPos - 3);
+                const start = findStartCodeRange(buffer, searchFrom, tail);
+                if (start) {
+                    droppedBytes += start.index - head;
+                    head = start.index;
+                    currentStartLength = start.length;
+                    scanPos = head + currentStartLength;
+                } else {
+                    const keep = trailingPotentialStartCodeBytesRange(buffer, head, tail);
+                    droppedBytes += (tail - head) - keep;
+                    if (keep > 0) {
+                        buffer.fill(0, 0, keep);
+                    }
+                    head = 0;
+                    tail = keep;
+                    scanPos = keep;
+                }
+            }
 
-            while (true) {
-                const currentStart = findStartCode(buffer, 0);
-                if (!currentStart || currentStart.index !== 0) {
-                    const nextTrimmed = trimNoiseBeforeStartCode(buffer);
-                    buffer = nextTrimmed.buffer;
-                    droppedBytes += nextTrimmed.droppedBytes;
+            while (currentStartLength > 0) {
+                const payloadStart = head + currentStartLength;
+                const searchFrom = Math.max(payloadStart, scanPos - 3);
+                const nextStart = findStartCodeRange(buffer, searchFrom, tail);
+                if (!nextStart) {
+                    scanPos = tail;
                     break;
                 }
-
-                const payloadStart = currentStart.length;
-                const nextStart = findStartCode(buffer, payloadStart);
-                if (!nextStart) break;
 
                 const payload = buffer.slice(payloadStart, nextStart.index);
                 const nalUnit = nalUnitFromPayload(payload);
                 if (nalUnit) nalUnits.push(nalUnit);
-                buffer = buffer.slice(nextStart.index);
+                head = nextStart.index;
+                currentStartLength = nextStart.length;
+                scanPos = head + currentStartLength;
             }
 
-            if (buffer.length > maxBufferedBytes) {
-                droppedBytes += buffer.length - maxBufferedBytes;
-                buffer = buffer.slice(buffer.length - maxBufferedBytes);
+            let bufferedBytes = tail - head;
+            if (bufferedBytes > maxBufferedBytes) {
+                droppedBytes += bufferedBytes - maxBufferedBytes;
+                head = tail - maxBufferedBytes;
+                currentStartLength = 0;
+                scanPos = head;
+                bufferedBytes = maxBufferedBytes;
                 reasonCode = 'android_scrcpy_raw_stream_buffer_limit_exceeded';
+            }
+
+            if (bufferedBytes === 0) {
+                head = 0;
+                tail = 0;
+                scanPos = 0;
+                currentStartLength = 0;
+            } else if (buffer.length > maxRetainedCapacity && bufferedBytes <= maxBufferedBytes) {
+                const shrunk = new Uint8Array(Math.max(bufferedBytes, 1024));
+                shrunk.set(buffer.subarray(head, tail), 0);
+                buffer = shrunk;
+                scanPos -= head;
+                tail = bufferedBytes;
+                head = 0;
             }
 
             return {
                 nalUnits,
-                bufferedBytes: buffer.length,
+                bufferedBytes,
                 droppedBytes,
                 ...(reasonCode ? { reasonCode } : {}),
             };
         },
         reset: () => {
             buffer = new Uint8Array(0);
+            head = 0;
+            tail = 0;
+            scanPos = 0;
+            currentStartLength = 0;
         },
     };
 }
@@ -209,23 +250,24 @@ function buildAvccDescription(sps: Uint8Array, pps: Uint8Array): Uint8Array {
     return description;
 }
 
-function buildLengthPrefixedNalUnit(nalUnit: Uint8Array): Uint8Array {
-    const payload = new Uint8Array(4 + nalUnit.length);
-    writeUint32(payload, 0, nalUnit.length);
-    payload.set(nalUnit, 4);
-    return payload;
-}
-
-function buildLengthPrefixedNalUnits(nalUnits: readonly AndroidScrcpyAnnexBNalUnit[]): Uint8Array {
-    const totalBytes = nalUnits.reduce((total, nalUnit) => total + 4 + nalUnit.payload.length, 0);
-    const payload = new Uint8Array(totalBytes);
-    let offset = 0;
+function buildAccessUnitEnvelope(
+    type: MachineLiveStreamAvccChunkTypeV1,
+    nalUnits: readonly AndroidScrcpyAnnexBNalUnit[],
+): Uint8Array {
+    let payloadBytes = 0;
     for (const nalUnit of nalUnits) {
-        const framed = buildLengthPrefixedNalUnit(nalUnit.payload);
-        payload.set(framed, offset);
-        offset += framed.length;
+        payloadBytes += 4 + nalUnit.payload.length;
     }
-    return payload;
+    const envelope = new Uint8Array(5 + payloadBytes);
+    writeUint32(envelope, 0, payloadBytes + 1);
+    envelope[4] = MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1[type];
+    let offset = 5;
+    for (const nalUnit of nalUnits) {
+        writeUint32(envelope, offset, nalUnit.payload.length);
+        envelope.set(nalUnit.payload, offset + 4);
+        offset += 4 + nalUnit.payload.length;
+    }
+    return envelope;
 }
 
 function buildEnvelope(type: MachineLiveStreamAvccChunkTypeV1, payload: Uint8Array): Uint8Array {
@@ -240,25 +282,13 @@ function isVideoSlice(nalType: number): boolean {
     return nalType >= 1 && nalType <= 5;
 }
 
-function rbspPayloadBytes(nalUnit: Uint8Array): Uint8Array {
-    const rbsp: number[] = [];
-    let zeroRun = 0;
-    for (let index = 1; index < nalUnit.length; index += 1) {
-        const byte = nalUnit[index]!;
-        if (zeroRun >= 2 && byte === 0x03) {
-            zeroRun = 0;
-            continue;
-        }
-        rbsp.push(byte);
-        zeroRun = byte === 0x00 ? zeroRun + 1 : 0;
-    }
-    return new Uint8Array(rbsp);
-}
+// Exp-Golomb with leadingZeroBits <= 30 consumes at most 30 + 1 + 30 = 61 bits (< 8 RBSP bytes).
+const MAX_FIRST_MB_RBSP_BYTES = 8;
 
 function readBit(bytes: Uint8Array, bitIndex: number): 0 | 1 | null {
-    const byte = bytes[Math.floor(bitIndex / 8)];
+    const byte = bytes[bitIndex >>> 3];
     if (byte === undefined) return null;
-    return ((byte >> (7 - (bitIndex % 8))) & 0x01) as 0 | 1;
+    return ((byte >> (7 - (bitIndex & 7))) & 0x01) as 0 | 1;
 }
 
 function readUnsignedExpGolomb(bytes: Uint8Array): number | null {
@@ -285,7 +315,23 @@ function readUnsignedExpGolomb(bytes: Uint8Array): number | null {
 
 function readFirstMacroblockInSlice(nalUnit: AndroidScrcpyAnnexBNalUnit): number | null {
     if (!isVideoSlice(nalUnit.nalType)) return null;
-    return readUnsignedExpGolomb(rbspPayloadBytes(nalUnit.payload));
+    const bytes = nalUnit.payload;
+    // Fast path: single-slice frames start with first_mb_in_slice = 0 (first RBSP bit = 1).
+    if (bytes.length > 1 && (bytes[1]! & 0x80) !== 0) return 0;
+    const rbsp = new Uint8Array(MAX_FIRST_MB_RBSP_BYTES);
+    let rbspLength = 0;
+    let zeroRun = 0;
+    for (let index = 1; index < bytes.length && rbspLength < MAX_FIRST_MB_RBSP_BYTES; index += 1) {
+        const byte = bytes[index]!;
+        if (zeroRun >= 2 && byte === 0x03) {
+            zeroRun = 0;
+            continue;
+        }
+        rbsp[rbspLength] = byte;
+        rbspLength += 1;
+        zeroRun = byte === 0x00 ? zeroRun + 1 : 0;
+    }
+    return readUnsignedExpGolomb(rbsp.subarray(0, rbspLength));
 }
 
 export function createAndroidScrcpyAvccConverter(input: Readonly<{
@@ -352,7 +398,7 @@ export function createAndroidScrcpyAvccConverter(input: Readonly<{
         const type = accessUnitKeyframe ? 'keyframe' : 'delta';
         chunks.push({
             type,
-            payload: buildEnvelope(type, buildLengthPrefixedNalUnits(videoNalUnits)),
+            payload: buildAccessUnitEnvelope(type, videoNalUnits),
             keyframe: accessUnitKeyframe,
         });
         return { sawKeyframe: accessUnitKeyframe };

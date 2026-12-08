@@ -1,3 +1,5 @@
+import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
+import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,12 +31,15 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { renderScreen } = await import('@/dev/testkit');
+const { renderScreen: renderWithoutAuth } = await import('@/dev/testkit');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { act } = await import('react-test-renderer');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const findSeedHosts = await import('./fileFindSeedHost');
 const { FileFindSeedHost } = findSeedHosts;
+/** The transcript surface is Find-eligible; each host adds its destination's focus. */
+const SURFACE_ELIGIBLE = { get: () => true, subscribe: () => () => {} };
 const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
 const { TranscriptFindSurface } = await import('@/components/sessions/transcript/find/TranscriptFindSurface');
 const { useTranscriptFind } = await import('@/components/sessions/transcript/find/useTranscriptFind');
@@ -45,6 +50,13 @@ const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId = '';
 
+function AccountBoundary({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={connection?.credentials ?? null}>{children}</InjectedAuthProvider>;
+}
+function renderScreen(element: React.ReactElement) {
+    return renderWithoutAuth(element, { wrapper: AccountBoundary });
+}
+
 const destination = { host: 'project' as const, id: 'project-a', path: 'src/a.ts',
     scope: { serverId: '', machineId: 'machine-a', rootPath: '/repo' } };
 const seed = { query: 'needle', options: { matchCase: false, regex: false }, target: { kind: 'file' as const, path: 'src/a.ts' } };
@@ -53,7 +65,7 @@ beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Find Home', serverUrl: 'https://file-find-home.test', accountId: 'account-a' });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://file-find-home.test', accountId: 'account-a', request: homes.request });
     getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
-    getStorage().getState().applyLocalSettings({ appPaneScopesV1: {} });
+    (replacePersistentUiStateForTest(paneUiState, PersistedPaneScopesSchema.parse({})), getStorage().getState().applyLocalSettings({ }));
     destination.scope.serverId = serverId;
 });
 afterEach(async () => {
@@ -105,7 +117,7 @@ describe('file Find destination memory', () => {
             return <AppPaneProvider><StageChat /><React.Suspense fallback={<></>}>
                 <DestinationInstanceHost tabId="selected" ref={{ kind: 'session', params: { id: sessionId, serverId } }}
                     pathname={`/session/${sessionId}`} focused visible navigation={{ push() {}, replace() {}, back() {} }}>
-                    <findSeedHosts.ChatFindSeedHost sessionId={sessionId} serverId={serverId} active>{input => <Content {...input} key={tick} />}</findSeedHosts.ChatFindSeedHost>
+                    <findSeedHosts.ChatFindSeedHost sessionId={sessionId} serverId={serverId} eligible={SURFACE_ELIGIBLE}>{input => <Content {...input} key={tick} />}</findSeedHosts.ChatFindSeedHost>
                 </DestinationInstanceHost>
             </React.Suspense></AppPaneProvider>;
         }
@@ -128,7 +140,6 @@ describe('file Find destination memory', () => {
         { name: 'guarded prelinked reopen', retained: true, synchronous: true, guardDecision: 'discard' },
         { name: 'cancelled guarded reopen', retained: true, synchronous: true, guardDecision: 'keepEditing' },
     ] as const)('seeds $name after destination navigation and keeps Find through transcript hydration', async ({ retained, synchronous, guardDecision }) => {
-        getStorage().setState(state => ({ settings: { ...state.settings, keyboardShortcutsV2Enabled: false } }));
         const realID = makeExternalSessionHistoricalImportLocalId({ agentId: 'claude', remoteSessionId: 'native-chat', directItemId: 'matched-item' });
         const message = { kind: 'user-text' as const, id: 'loaded-row', realID, localId: null, createdAt: 1, seq: 1, text: 'violet harbor lantern' };
         const history = { isLoaded: true, hasOlder: false, isLoadingOlder: false };
@@ -146,7 +157,7 @@ describe('file Find destination memory', () => {
             model = useTranscriptFind({ readCorpus: () => corpus, loadPage: null,
                 jumpToTarget: async target => ({ status: 'scrolled', target }), reveal: async () => {} });
             return <TranscriptFindSurface model={model} source={source} sessionId="linked-chat" serverId={serverId}
-                focused viewportRef={{ current: null }} items={buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] })} loadedMessages={[message]}
+                viewportRef={{ current: null }} items={buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] })} loadedMessages={[message]}
                 publishCorpus={next => { corpus = next; }} measureMessage={() => null} contentHeight={0}>
                 <HydratingRows />
             </TranscriptFindSurface>;
@@ -212,7 +223,7 @@ describe('file Find destination memory', () => {
             await act(async () => { hydration.resolve(); });
             expect(model.getSnapshot()).toMatchObject({ open: true, query: message.text, status: { kind: 'results', current: 1, total: 1 } });
             expect(screen.findByTestId('transcript-find')).not.toBeNull();
-        } finally { await screen.unmount(); model.dispose(); }
+        } finally { await screen.unmount(); model?.dispose(); }
     });
     it.each(['synchronous push', 'asynchronous navigation'])('discards a chat launch when %s fails before the host mounts', async (navigation) => {
         let open!: () => Promise<void>;
@@ -232,7 +243,7 @@ describe('file Find destination memory', () => {
         function ReopenedChat() {
             return <DestinationInstanceHost tabId="reopened" ref={{ kind: 'session', params: { sessionId: 'chat-a' } }}
                 pathname="/session/chat-a" focused visible navigation={{ push() {}, replace() {}, back() {} }}>
-                <findSeedHosts.ChatFindSeedHost sessionId="chat-a" serverId={serverId} active>{(input) => React.createElement('ChatSeedProbe', input)}</findSeedHosts.ChatFindSeedHost>
+                <findSeedHosts.ChatFindSeedHost sessionId="chat-a" serverId={serverId} eligible={SURFACE_ELIGIBLE}>{(input) => React.createElement('ChatSeedProbe', input)}</findSeedHosts.ChatFindSeedHost>
             </DestinationInstanceHost>;
         }
         const screen = await renderScreen(<AppPaneProvider><Launch /></AppPaneProvider>);
@@ -298,7 +309,7 @@ describe('file Find destination memory', () => {
         function ChatHost(props: Readonly<{ tabId: string; serverId: string; focused: boolean }>) {
             return <DestinationInstanceHost tabId={props.tabId} ref={{ kind: 'session', params: { sessionId: 'chat-a' } }}
                 pathname="/session/chat-a" focused={props.focused} visible navigation={{ push() {}, replace() {}, back() {} }}>
-                <findSeedHosts.ChatFindSeedHost sessionId="chat-a" serverId={props.serverId} active>{(input) => React.createElement('ChatSeedProbe', { tabId: props.tabId, ...input })}</findSeedHosts.ChatFindSeedHost>
+                <findSeedHosts.ChatFindSeedHost sessionId="chat-a" serverId={props.serverId} eligible={SURFACE_ELIGIBLE}>{(input) => React.createElement('ChatSeedProbe', { tabId: props.tabId, ...input })}</findSeedHosts.ChatFindSeedHost>
             </DestinationInstanceHost>;
         }
         const screen = await renderScreen(<AppPaneProvider><StageChat /><ChatHost tabId="wrong-home" serverId="home-b" focused /><ChatHost tabId="hidden" serverId={serverId} focused={false} /><ChatHost tabId="selected" serverId={serverId} focused /></AppPaneProvider>);

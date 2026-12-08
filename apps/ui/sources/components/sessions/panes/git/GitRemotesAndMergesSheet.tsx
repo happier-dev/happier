@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 import type { Router } from 'expo-router';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -42,11 +43,11 @@ function GitRemotesAndMergesSheetBody(props: Props) {
     const openMachineInstallables = React.useCallback(() => {
         if (!machineId) return;
         props.onClose();
-        router.push(machinePageHref({ door: 'rail', target: { machineId, serverId: serverId || undefined }, page: 'installables' }) as never);
+        router.push(machinePageHref({ door: 'rail', target: { machineId, serverId: serverId || undefined }, tab: { id: 'setup', page: 'tools' } }) as never);
     }, [machineId, props, router, serverId]);
     const openGitHub = React.useCallback(() => {
         props.onClose();
-        router.push({ pathname: '/(app)/settings/connected-services/[serviceId]', params: { serviceId: 'github' } });
+        router.push(GITHUB_CONNECTED_SERVICE_ROUTE as never);
     }, [props, router]);
     return (
         <ScrollView style={{ maxHeight: 640 }} contentContainerStyle={{ paddingBottom: theme.space.s12 }}>

@@ -1,19 +1,13 @@
+import type { AgentProviderBindingResolvedFactsV1, AgentProviderBindingPrepareInputV1, AgentProviderBindingPreparedV1 } from '@happier-dev/protocol/providers/materialization/v1';
 import type {
-    ProviderConnectionV1,
+    AgentProviderRequirementsV1,
+    ProviderModelDescriptorV1,
     ProviderWireProtocol,
 } from '@happier-dev/protocol';
 
 import type { JsonValue } from '../identity.js';
 
-declare const canonicalProviderModelSettings: NonNullable<ProviderConnectionV1['modelSettings']>[string];
-
-export type AgentProviderBindingModel = Readonly<{
-    id: string;
-    name: string;
-    capabilities?: Readonly<{
-        reasoningControls?: 'supported' | 'unsupported' | 'unknown';
-    }>;
-}>;
+export type AgentProviderBindingModel = ProviderModelDescriptorV1;
 
 export type AgentProviderCredentialTransport = Readonly<{
     id: string;
@@ -30,6 +24,10 @@ export type AgentProviderCredentialTransport = Readonly<{
             name: string;
             format: 'raw' | 'bearer' | Readonly<{ template: string }>;
         }>;
+    additionalCredentials?: readonly Readonly<{
+        slotId: string;
+        destination: AgentProviderCredentialTransport['destination'];
+    }>[];
 }>;
 
 export type AgentProviderBindingEnvironmentEntry = Readonly<{
@@ -50,7 +48,14 @@ export type AgentProviderBindingMaterialization = Readonly<{
     }>
     | Readonly<{
         kind: 'configFile';
-        files: readonly Readonly<{ relativePath: string; utf8: string }>[];
+        /** Project the Agent's declared native home through the host state-sharing owner. */
+        nativeHome?: true;
+        files: readonly Readonly<{
+            relativePath: string;
+            utf8: string;
+            /** Preserve copied native preferences while replacing the supplied top-level keys. */
+            merge?: 'jsonObject';
+        }>[];
     }>
 );
 
@@ -59,24 +64,13 @@ export type AgentProviderBindingSourceKey = Readonly<
     | { connectionId: string; bindingKey?: never }
 >;
 
-export type AgentProviderBindingPrepareInput = Readonly<{
-    v: 1;
-    agentTargetKey: string;
-    model?: AgentProviderBindingModel;
-    claudeHelperModels?: Readonly<{ fast?: string; default?: string; strongest?: string }>;
-    reservedBindingCandidate?: Readonly<{
-        contributionKey: string;
-        endpointTemplateId: string;
-        protocol: ProviderWireProtocol;
-        normalizedUrl: string;
-    }>;
+export type AgentProviderBindingPrepareInput = Readonly<Omit<
+    AgentProviderBindingPrepareInputV1, 'bindingKey' | 'connectionId' | 'reservedBindingCandidate'
+> & {
+    reservedBindingCandidate?: Readonly<NonNullable<AgentProviderBindingPrepareInputV1['reservedBindingCandidate']>>;
 }> & AgentProviderBindingSourceKey;
 
-export type AgentProviderBindingPrepared = Readonly<{
-    v: 1;
-    materialization: 'spawnEnv' | 'engineConfig' | 'configFile';
-    adapterBindingKey?: string;
-}>;
+export type AgentProviderBindingPrepared = Readonly<AgentProviderBindingPreparedV1>;
 
 export type AgentProviderBindingCredential =
     | Readonly<{ kind: 'none' }>
@@ -84,29 +78,18 @@ export type AgentProviderBindingCredential =
         kind: 'apiKey';
         transport: AgentProviderCredentialTransport;
         value: string;
+        additionalCredentials?: readonly Readonly<{ slotId: string; value: string }>[];
     }>;
 
-export type AgentProviderBindingResolvedFacts = Readonly<{
-    v: 1;
-    agentTargetKey: string;
-    selection: Readonly<{
-        model: AgentProviderBindingModel;
-    }> & AgentProviderBindingSourceKey;
-    contributionKey: string | null;
-    endpoint: Readonly<{
-        endpointTemplateId: string;
-        normalizedUrl: string;
-        protocol: ProviderWireProtocol;
-        publicHeaders: Readonly<Record<string, string>>;
+/** Protocol owns the closed DTO; SDK identities remain unbranded and transports immutable. */
+export type AgentProviderBindingResolvedFacts = Readonly<Omit<
+    AgentProviderBindingResolvedFactsV1, 'selection' | 'endpoint' | 'runtimeCredentialTransport'
+> & {
+    selection: Readonly<Pick<AgentProviderBindingResolvedFactsV1['selection'], 'model'>> & AgentProviderBindingSourceKey;
+    endpoint: Readonly<Omit<AgentProviderBindingResolvedFactsV1['endpoint'], 'publicHeaders'> & {
+        publicHeaders: Readonly<AgentProviderBindingResolvedFactsV1['endpoint']['publicHeaders']>;
     }>;
     runtimeCredentialTransport: AgentProviderCredentialTransport | null;
-    /** Settings of the selected model from the canonical Provider connection. */
-    modelSettings?: typeof canonicalProviderModelSettings extends infer TSettings
-        ? { [TKey in keyof TSettings]: TSettings[TKey] }
-        : never;
-    /** Managed-gateway Claude alias configuration; omitted for external connections. */
-    claudeHelperModels?: Readonly<{ fast?: string; default?: string; strongest?: string }>;
-    compatibilityFingerprint: string;
 }>;
 
 export type AgentProviderBindingMaterializeInput = Readonly<{
@@ -119,8 +102,8 @@ export type AgentProviderBindingMaterializeInput = Readonly<{
 export type AgentProviderBindingAdapter = Readonly<{
     v: 1;
     adapterVersion: number;
-    /** Consumes managed connection Claude alias pins; other Agents leave them independent. */
-    supportsClaudeHelperModels?: true;
+    /** Model roles consumed by this adapter, projected from its plugin declaration. */
+    modelRoles?: AgentProviderRequirementsV1['modelRoles'];
     /** Consumes connection-owned selected-model generation settings. */
     supportsModelSettings?: true;
     prepare(input: AgentProviderBindingPrepareInput): AgentProviderBindingPrepared;

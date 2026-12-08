@@ -25,12 +25,17 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { websiteDeployment } from './siteDeployment.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
+const { siteOrigin } = websiteDeployment();
 
 /** The homepage has ~3,100 words. A content route under this is a stub. */
 const MIN_TEXT_CHARS = 2000;
+// These pages serve a single short task. Require prerendered body copy in their main content so shared navigation
+// cannot make a blank page pass (the 0.2 site's rule for /thanks).
+const SHORT_FLOW_PAGES = new Set(['thanks/index.html']);
 
 /** Google truncates a title past ~600px and a description past ~155 chars. */
 const MAX_TITLE = 60;
@@ -42,14 +47,9 @@ const MAX_DESCRIPTION = 155;
  * exists in the world, and repeating the `@id` is how the graph refers back to
  * it rather than a duplication defect.
  */
-const SITE_SCOPED_IDS = new Set([
-    'https://happier.dev/#org',
-    'https://happier.dev/#site',
-    'https://happier.dev/#app',
-    'https://happier.dev/#app-ios',
-    'https://happier.dev/#app-android',
-    'https://happier.dev/#source',
-]);
+const SITE_SCOPED_IDS = new Set(
+    ['org', 'site', 'app', 'app-ios', 'app-android', 'source'].map((id) => `${siteOrigin}/#${id}`),
+);
 
 /** Substrings that must survive into every shipped page. */
 const REQUIRED_MARKERS = [
@@ -155,7 +155,11 @@ for (const page of pages.sort()) {
     const where = `dist/${page}`;
     const text = stripDigitStacks(extractText(html));
 
-    if (text.length < MIN_TEXT_CHARS) {
+    if (SHORT_FLOW_PAGES.has(page)) {
+        const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] ?? '';
+        const paragraph = main.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? '';
+        if (!extractText(paragraph)) failures.push(`${where}: no prerendered body copy in main`);
+    } else if (text.length < MIN_TEXT_CHARS) {
         failures.push(
             `${where}: only ${text.length} chars of crawlable text (need >= ${MIN_TEXT_CHARS}). ` +
                 'The prerender step did not run, or the page is a stub.',
@@ -197,8 +201,8 @@ for (const page of pages.sort()) {
     const canonical = html.match(/<link[^>]+rel=["']canonical["'][^>]*href=["']([^"']+)["']/i);
     const expectedUrl =
         page === 'index.html'
-            ? 'https://happier.dev/'
-            : `https://happier.dev/${page.replace(/\/index\.html$/, '')}`;
+            ? `${siteOrigin}/`
+            : `${siteOrigin}/${page.replace(/\/index\.html$/, '')}`;
     if (canonical && canonical[1] !== expectedUrl) {
         failures.push(
             `${where}: canonical points at ${canonical[1]}, not its own URL ${expectedUrl}.`,

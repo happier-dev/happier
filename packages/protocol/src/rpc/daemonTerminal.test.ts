@@ -10,10 +10,6 @@ describe('RPC_METHODS (daemon terminal)', () => {
     expect(RPC_METHODS.DAEMON_TERMINAL_ENSURE).toBe('daemon.terminal.ensure');
   });
 
-  it('includes daemon.terminal.stream.read', () => {
-    expect(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ).toBe('daemon.terminal.stream.read');
-  });
-
   it('includes byte-stream daemon terminal methods', () => {
     expect(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES).toBe('daemon.terminal.stream.readBytes');
     expect(RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK).toBe('daemon.terminal.stream.ack');

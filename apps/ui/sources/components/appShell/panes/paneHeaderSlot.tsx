@@ -11,7 +11,12 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
  */
 export type PaneHeaderLineSegment =
     | string
-    | Readonly<{ text: string; emphasis: true }>
+    | Readonly<{ text: string; emphasis: true; shrink?: true }>
+    /**
+     * The one fact that gives way when the line is short (a long Session or Machine name): it takes the room
+     * the others leave and ellipsizes, so the facts after it keep their whole words instead of wrapping away.
+     */
+    | Readonly<{ text: string; shrink: true }>
     /** A line count of a change (`+4`, `−2`): the one place colour means added or removed. */
     | Readonly<{ text: string; tone: 'added' | 'removed' }>
     /** The one fact that needs the person ("1 waiting for you"): drawn in the attention colour. */
@@ -25,7 +30,12 @@ export type PaneHeaderLineSegment =
      * A fact led by its glyph (the task a conversation hangs off, "Invited only" behind a lock). With
      * `onPress` it is a way back to that thing: a link that keeps the line's quiet tone until pointed at.
      */
-    | Readonly<{ text: string; icon: IconName; onPress?: () => void; accessibilityLabel?: string; testID?: string }>;
+    | Readonly<{ text: string; icon: IconName; onPress?: () => void; accessibilityLabel?: string; testID?: string; shrink?: true }>
+    /**
+     * A fact that has not arrived yet, in words as long as it will be ("0 changed"): the header keeps its room,
+     * unseen and unannounced, so the fact fills it instead of wrapping the line when it lands.
+     */
+    | Readonly<{ text: string; pending: true }>;
 
 /**
  * The pane header's live line: what this pane is about right now, in real nouns joined by " · "
@@ -33,6 +43,11 @@ export type PaneHeaderLineSegment =
  * it (a branch glyph, a machine glyph, a running dot).
  */
 export type PaneHeaderLine = Readonly<{
+    /**
+     * Why the thing asks for the person, said once before everything else on the line (a detail's "Review
+     * requested"): its dot, then its words in the attention ink, or the danger ink when it failed.
+     */
+    attention?: Readonly<{ text: string; tone: 'attention' | 'danger' }>;
     leading?: React.ReactNode;
     /**
      * The leading leaf is words (a folder crumb, an author) that the line joins to its facts with its own
@@ -51,6 +66,17 @@ export type PaneHeaderSlotContent = Readonly<{
     line?: PaneHeaderLine | null;
     action?: React.ReactNode;
     menuActions?: readonly ItemAction[];
+    /**
+     * The tab's body is a full page with its own chrome right now (an open Browser page, lab Qp): a
+     * phone screen's large header steps aside so the page starts under the Session header. Pane
+     * headers that also carry the pane's own tabs (the desktop sidebar) keep drawing.
+     */
+    immersive?: boolean;
+    /**
+     * The tab's body shows one of its own sub-views (Details › Storage): the band names that view and leads with
+     * Back to the tab, as a pushed page's bar does. The tab clears it when the sub-view closes.
+     */
+    subpage?: Readonly<{ title: string; onBack: () => void }>;
 }>;
 
 type PaneHeaderSlotStore = Readonly<{
@@ -71,13 +97,16 @@ function sameLine(left: PaneHeaderLine | null | undefined, right: PaneHeaderLine
     if (left === right) return true;
     if (!left || !right) return false;
     if (left.leading !== right.leading || left.leadingSeparated !== right.leadingSeparated || left.segments.length !== right.segments.length) return false;
+    if (left.attention?.text !== right.attention?.text || left.attention?.tone !== right.attention?.tone) return false;
     return left.segments.every((segment, index) => sameSegment(segment, right.segments[index]!));
 }
 
 function sameContent(left: PaneHeaderSlotContent | null, right: PaneHeaderSlotContent | null): boolean {
     if (left === right) return true;
     if (!left || !right) return false;
-    return left.action === right.action && left.menuActions === right.menuActions && sameLine(left.line, right.line);
+    return left.action === right.action && left.menuActions === right.menuActions && left.immersive === right.immersive
+        && left.subpage?.title === right.subpage?.title && left.subpage?.onBack === right.subpage?.onBack
+        && sameLine(left.line, right.line);
 }
 
 function createPaneHeaderSlotStore(): PaneHeaderSlotStore {
@@ -133,6 +162,25 @@ export function PaneHeaderSlotScope(props: Readonly<{ slotKey: string; children:
     </PaneHeaderSlotKeyContext.Provider>;
 }
 
+/** The header slot a tab body sits in, captured so a body mounted elsewhere (a retained viewer source) keeps it. */
+export type PaneHeaderSlotHandle = Readonly<{ store: PaneHeaderSlotStore; slotKey: string }> | null;
+
+export function usePaneHeaderSlotHandle(): PaneHeaderSlotHandle {
+    const store = React.useContext(PaneHeaderSlotStoreContext);
+    const slotKey = React.useContext(PaneHeaderSlotKeyContext);
+    return React.useMemo(() => (store && slotKey !== null ? { store, slotKey } : null), [slotKey, store]);
+}
+
+/**
+ * Re-provides a captured slot to a body rendered outside its pane's tree (no scroll channel: the body keeps
+ * its own). A null handle keeps the same element tree, so a presentation switch never remounts the body.
+ */
+export function PaneHeaderSlotHandleProvider(props: Readonly<{ handle: PaneHeaderSlotHandle; children: React.ReactNode }>) {
+    return <PaneHeaderSlotStoreContext.Provider value={props.handle?.store ?? null}>
+        <PaneHeaderSlotKeyContext.Provider value={props.handle?.slotKey ?? null}>{props.children}</PaneHeaderSlotKeyContext.Provider>
+    </PaneHeaderSlotStoreContext.Provider>;
+}
+
 /**
  * A tab declares its header content from wherever its data lives. Outside a header-owning pane (a
  * tab rendered on its own) it does nothing, so tabs never draw a second header of their own.
@@ -156,6 +204,13 @@ export function usePaneHeaderSlotContent(content: PaneHeaderSlotContent): void {
 export type PluginPaneHeaderSlotInput = Readonly<{
     line: readonly PaneHeaderContentLineSegment[] | null;
     actions: React.ReactNode | null;
+    /** A widget frame's title for what the body shows, in place of the widget's generic name; a tab keeps its own. */
+    title?: string | null;
+    /** A widget frame's source line in place of the plugin's name; a tab's pane header has no such slot. */
+    caption?: string | null;
+    /** A widget frame's footer link to the page `caption` names; a tab's pane header has no footer. */
+    open?: (() => void) | null;
+    openAttention?: string | null;
 }>;
 
 function PluginPaneHeaderPublisher(props: Readonly<{ input: PluginPaneHeaderSlotInput }>) {

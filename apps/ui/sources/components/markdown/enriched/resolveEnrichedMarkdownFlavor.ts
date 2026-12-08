@@ -5,23 +5,29 @@ function isClosedSingleLineDisplayMath(trimmedLine: string): boolean {
 }
 
 export function resolveEnrichedMarkdownFlavor(markdown: string): EnrichedMarkdownFlavor {
-    const lines = markdown.split(/\r?\n/);
-    let insideDisplayMath = false;
+    if (!markdown.includes('$$')) return 'commonmark';
 
-    for (const line of lines) {
-        const trimmedLine = line.trim();
+    let insideDisplayMath = false;
+    let cursor = 0;
+    const len = markdown.length;
+
+    while (cursor <= len) {
+        const nextBreak = markdown.indexOf('\n', cursor);
+        const lineEnd = nextBreak === -1 ? len : nextBreak;
+        const rawEnd = lineEnd > cursor && markdown.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+        const trimmedLine = markdown.slice(cursor, rawEnd).trim();
 
         if (!insideDisplayMath) {
             if (isClosedSingleLineDisplayMath(trimmedLine)) return 'github';
             if (trimmedLine === '$$') {
                 insideDisplayMath = true;
             }
-            continue;
-        }
-
-        if (trimmedLine === '$$' || trimmedLine.endsWith('$$')) {
+        } else if (trimmedLine === '$$' || trimmedLine.endsWith('$$')) {
             return 'github';
         }
+
+        if (nextBreak === -1) break;
+        cursor = nextBreak + 1;
     }
 
     return 'commonmark';

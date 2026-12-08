@@ -10,6 +10,10 @@ default for the whole group.
 
 > **Availability:** Teams are in the current unreleased 0.3 checkout. Stable 0.2 has no Teams — check the version of the server binary you are running.
 
+After a new join in the 0.3 development UI, the Joined page lets you continue to
+the Team's setup page on the same Home, or open the Team and set up later.
+Joining does not run Machine setup or open repositories automatically.
+
 ## Availability
 
 Teams are a per-Home capability, offered unless the Home's operator turns them
@@ -24,6 +28,41 @@ already shown you stay in the list, marked **Showing the last known data for thi
 Home** — losing them would throw away real information. It is a Home whose Teams
 have never loaded on this device that contributes no rows; Happier names that Home
 as unavailable instead of pretending the list is complete.
+
+In 0.3 development, Home offers setup for the latest known Team you joined
+that has a Source you can access on each Home. Dismissing that offer keeps older
+Team memberships out of the setup offers. You can still open **Set up for**
+from the Team overview or from a Source shared with the Team. A Home that has
+not supplied a membership join date or setup fact contributes no automatic setup
+offer.
+
+## Set up for a Team in 0.3 development
+
+Choose the Machine where you want to work. Review the Team's Machine preset
+and the repositories you want to open, then choose **Set up**. For a repository
+you already have, use **Find existing clones** and choose the checkout if
+several matches turn up. Happier attaches the checkout with its local changes.
+
+Use the GitHub sign-in row on a Machine with the GitHub CLI installed to
+choose a Connected Account or sign in from the Machine's terminal. When a
+repository lists required environment keys, open its **Environment** settings
+after the checkout is available to set up the bindings. Choose any Session
+credentials you need when you start the Session.
+
+Check each repository's status after setup. You can start a Session in a ready
+checkout while another repository still needs attention. To return to the
+same Team and Home after fixing a problem, use the Home offer or **Set up for**
+on the Team overview. A Team's suggested first task opens in the ordinary
+composer, where you can edit it before sending.
+
+If you manage the Team, open **What new members get** to review the defaults,
+shared repositories, keys and suggested tasks people start with. Use **Preview
+as a member** to check which repositories a new Team member can see. The
+preview leaves setup actions disabled. Share a suggested task with its
+intended audience so members can open the draft.
+
+An agent can request the same setup batch. Review it on an open Happier App
+signed in to your Account before setup starts.
 
 ## Request attribution in 0.3 development
 
@@ -42,6 +81,67 @@ For an outward write, the original Bot's setup and credentials execute after
 the [requester's confirmation](/sessions/inbox-and-approvals#shared-bot-confirmation-in-03-development).
 Team membership alone does not supply that consent or make the Bot ready;
 see [Bot readiness](/organize/session-organization#bot-readiness-in-03-development).
+
+### Shared machines and credentials
+
+Team membership, Machine access and Session sharing are separate grants. A Team
+owner or admin is not automatically the owner of a Machine; that owner is its
+enrolled Account on the Machine's Home. Machine **Can manage** includes trusted
+administration and can defeat operating-system isolation.
+
+In unreleased 0.3 development, Machine **Can use** also permits Workflows and
+schedules. Use your own Connected Account credentials and review the
+[sign-in and trust boundaries for a shared Machine](/accounts/session-sharing).
+
+Shared-machine execution is incomplete, unreleased 0.3 development work. Its
+first isolation step uses one shared Agent operating-system user for members and
+the owner's isolated Agent. Selected credentials, Direct-delivered keys and
+readable Session context remain visible to peers sharing that user; it does not
+establish confidentiality between Accounts. The Machine owner can inspect
+material delivered there even when members have separate users. Separate Linux
+users and private checkouts are now being integrated, not yet verified as a
+complete usable journey. See
+[shared-machine trust](/accounts/session-sharing) and
+[Direct delivery](/accounts/team-credentials#direct-delivery-on-a-shared-machine)
+before choosing a shared target.
+
+### Team pools and presets in 0.3 development
+
+An administrator can make a Machine Pool available to a Team from the existing
+Pool editor. The Pool still belongs to its custodian Account. Team members see its
+public details without its controller list or permission to run directly on those
+controllers.
+
+When editing a Team Machine preset, choose a Pool as the controller location and
+enable **Members may create**. Members can then choose that preset in **New
+Session**. Creating the Machine chooses one eligible, connected Pool controller
+and enrolls a fresh container or VM to the requesting member's Account. The
+preset keeps its creation cap and retention policy.
+
+The member who created a container can delete it from its Machine page with
+**Delete…**: they review what still uses it, confirm, and approve the request,
+the same way the preset's owner does. The owner's controller then removes the
+container. Other members cannot delete it. Starting, stopping, resizing and
+archiving it stay with the preset's owner.
+
+Pool placement is available for provisioners that create a guest through a
+Machine's daemon. Account-hosted provisioners keep their existing creation flow.
+The review shows one recipe common to the Pool's enabled, compatible controllers,
+including any that are offline. If their declared recipes differ, the preset is
+unavailable until the Pool or preset is updated. Only connected controllers can
+be selected for creation. A prerequisite
+that has not been observed is shown as unknown; an executor can refuse creation
+if it is missing. If no eligible controller is available, Happier reports that
+creation is unavailable. It does not wait for capacity or silently try another
+controller after creation starts. Removing a member or withdrawing delegation
+prevents their next creation request. If a Pool or preset controller's custodian
+leaves the Team or loses active membership, remaining members cannot start new
+delegated creations using that custodian's compute or Connected Accounts. Their
+published Pool becomes unavailable to the Team. Work already admitted keeps its
+existing lifecycle, and the custodian retains their own compute access.
+
+These controls are unreleased 0.3 development features. See
+[Machine Pools](/apps/daemon#machine-pools) for availability and exact-target behavior.
 
 ## Create a Team
 
@@ -89,6 +189,17 @@ instead — invite people, choose how members sign in, share a session — until
 someone else joins or is invited. **Invite people** at the top of the page opens
 the invitation for that Team.
 
+In unreleased 0.3 development, open **Shared with this Team** on the Team
+overview and choose a resource kind to see the items you can access. If a count
+is unavailable, you can open the list to see its status and retry. Manage sharing
+from the resource itself.
+
+Open a shared Workflow and choose **History** on a Team-visible
+schedule row to see History filtered to that trigger, with **Edited by**
+attribution on its occurrences. The owner's private Runs stay excluded; a
+personal Workflow share alone does not expose their history. See
+[Workflow Team visibility](/extras/automations#team-visibility).
+
 The **Members** tab lists everybody in the Team with their role and status, and
 filters for owners and admins, members, guests, and suspended people. Opening a
 person keeps the Members list beside them on a wide screen, so you can move from one
@@ -113,6 +224,15 @@ Three lifecycle actions, each with a different blast radius:
 
 Removing someone asks once, in plain sentences: their access ends, the Groups they
 leave by name, and that what they wrote stays.
+
+### Remove several members
+
+In **unreleased 0.3 development source**, the Members list supports selecting
+several people and removing them from the selection bar after confirming the
+count. Focus a row and use **x** or **Space**, **Shift+Arrow** to extend the
+selection, **Cmd/Ctrl+A** for eligible rows, or **Escape** to clear it.
+Each removal keeps the existing Team authorization and last-owner protections.
+If some removals fail, their individual reasons remain visible.
 
 ### Leave a Team
 
@@ -221,10 +341,59 @@ The Team's name, description and logo are saved together: **Cancel** and **Save*
 appear beside the section title while you have changes. People who cannot change
 these settings see the current values and who can change them.
 
-A **Logo** replaces the Team's monogram everywhere the Team appears. Team and
-Group names, descriptions, Group membership, and policy are administration data
-the Home can read, including on an end-to-end encrypted Account, so keep secrets
-out of them.
+A **Logo** replaces the Team's monogram everywhere the Team appears. Team names
+and descriptions, Group membership, and policy are administration data the Home
+can read, including on an end-to-end encrypted Account, so keep secrets out of them.
+
+Group names and descriptions follow the author's Account mode: end-to-end encrypted
+Accounts seal them for the Team's recipients; Plain Accounts keep them readable to
+the Home. Older Group text remains readable until its next ordinary metadata save.
+A Group name supplied by an external directory remains visible to the Home in that
+upstream directory record.
+
+In 0.3 development, a current member's online client automatically makes saved
+encrypted Group labels, shared credential names, API key labels and Team Pool
+names readable to newly joined eligible members. Nobody needs to edit them
+again. If no current member with the label key is online, the
+labels remain unavailable until one reconnects.
+
+Encrypted Saved Secrets shared with a Team or Group work the same way, except that
+only the secret's owner can share it with a new member. The owner's app does this
+when it is online, so a new member sees "Preparing encrypted access" until then.
+
+Encrypted Tasks and documents (including Reviews and Workflows) shared with a
+Team or Group get keys for later eligible members when the owner's app is online. For shared Collection items, an owner or
+editor who already holds the key prepares access when they next read the item.
+Until then, access can remain pending; joining alone does not supply a key.
+
+### Managed Session preferences (0.3 development)
+
+Unreleased development source also lets administrators supply Session preferences
+under **Defaults for members**: in the Team's **Settings** for everyone, and on a
+Group's page for that Group. Each row shows the current default or **None**, and
+people who can't change them see why. Agents can set the same values through the
+existing Team policy action. New Session, in the app and from the CLI, preselects
+the Team's model, Machine placement, connected services and permission mode for
+the selected Agent.
+
+**Approval profile** is also available in Team, Group and project defaults. A
+shared default can only tighten your approvals until you deliberately select a
+profile, even if you select the same one. Project defaults apply to everyone
+admitted to the project; its owner manages them for a personal project, and Team
+administrators manage them for a Team-owned project.
+
+In New Session, check the suggested values before you start. You can choose
+a different value where policy allows it.
+
+Your explicit choice takes priority over Group and Team preferences. An agreeing
+Group preference comes before the Team preference; conflicting Groups fall back
+to the Team. These preferences do not change your Account settings or grant access
+to a Machine, model or credential.
+
+Only a locked [organization policy](/self-hosting/organization-policy) fixes the
+permission value and shows **Managed by** the organization. An unlocked policy
+supplies a fallback below personal, Group and Team choices. The policy file is
+local to the desktop machine; browser and mobile clients do not read it.
 
 ## Archiving a Team
 
@@ -247,6 +416,12 @@ directory sync.
 
 Signing in to a Home never joins a Team by itself. Admission is a separate
 decision the Team's policy makes.
+
+In 0.3 development, you need a sign-in the Team accepts to start a Session in
+that Team, move a Session into its context, or share a Session with the Team.
+If the Home asks you to sign in again, use one of the Team's accepted methods
+before retrying. A terminal paired without transferring sign-in evidence
+cannot attach Sessions to a Team that requires a specific sign-in.
 
 ## When it goes wrong
 

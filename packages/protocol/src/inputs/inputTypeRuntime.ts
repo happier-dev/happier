@@ -1,20 +1,22 @@
-import { z } from 'zod/mini';
+import type { PublicActionInputById } from '../actions/actionSpecs.js';
+import { z } from '../zodRuntimePolicy.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { normalizeStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import type { PluginInputTypeContributionV1 } from '../plugins/contributions/inputTypes.js';
-import { InputOptionSchema, type InputOption, type InputFieldHint } from './inputFields.js';
+import { InputOptionSchema, InputOptionsEmptyActionSchema, type InputOption, type InputFieldHint, type InputOptionsEmptyAction } from './inputFields.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/executor/types.js';
 import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { UsageQuerySchema, normalizeUsageQuery } from './usageQuery.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import type { HostInputTypeReferenceV1, InputTypeReferenceV1 } from './inputTypes.js';
 import { inputTypeOptionsSourceId } from './inputTypes.js';
-import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 
 function isInputOptionAvailable(value: unknown, options: readonly Pick<InputOption, 'value' | 'disabled'>[]): boolean {
   return options.some(option => !option.disabled && pluginJsonValuesEqual(option.value, value));
@@ -24,6 +26,11 @@ function isInputOptionAvailable(value: unknown, options: readonly Pick<InputOpti
 export function validateHostInputTypeValue(reference: HostInputTypeReferenceV1, value: unknown, options?: readonly InputOption[]): ReturnType<typeof validateInputTypeValue> {
   if (options && !isInputOptionAvailable(value, options)) {
     return { status: 'invalid', reasonCode: 'input_type_option_invalid' };
+  }
+  if (reference.hostType === 'savedSecretReference') {
+    const selected = SharedSavedSecretReferenceSelectionV1Schema.safeParse(value);
+    return selected.success ? { status: 'valid', value: selected.data }
+      : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }
   if (reference.hostType === 'usageQuery') {
     if (reference.field) {
@@ -41,12 +48,21 @@ export function validateHostInputTypeValue(reference: HostInputTypeReferenceV1, 
     return participant ? { status: 'valid', value: projectNativeJsonValueForTransport(participant) }
       : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }
+  if (reference.hostType === 'homeId' || reference.hostType === 'savedHealthSourceId') {
+    return typeof value === 'string' && (reference.hostType === 'savedHealthSourceId' || value.length > 0)
+      ? { status: 'valid', value }
+      : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
+  }
   const parsed = reference.hostType === 'session'
     ? VoiceTrackedSessionAddressV1Schema.safeParse(value)
     : reference.hostType === 'machine' ? MachineTargetV1Schema.safeParse(value) : WorkspaceRefV1Schema.safeParse(value);
   return parsed.success ? { status: 'valid', value: projectNativeJsonValueForTransport(parsed.data) }
     : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
 }
+
+/** The existing options request is also the finite Resource query carrier. */
+export type InputTypeOptionsQueryV1 = Readonly<Pick<PublicActionInputById['action.options.resolve'],
+  'draftInput' | 'fieldPath' | 'query' | 'cursor'>>;
 
 export type ResolvedInputTypeV1 = Readonly<{
   identity: PluginContributionIdentityV1;
@@ -56,17 +72,27 @@ export type ResolvedInputTypeV1 = Readonly<{
 
 /** A consuming field narrows the type's values; it owns any explicitly declared source. */
 export function readInputFieldOptionsSourceId(field: Pick<InputFieldHint, 'inputType' | 'optionsSourceId'>): string | undefined {
+  // These host pickers produce a schema-validated value without an inventory.
+  // Explicit field constraints still take precedence over the type's default.
+  const type = field.inputType;
+  if (!field.optionsSourceId && type && 'hostType' in type
+    && (type.hostType === 'agentParticipant' || type.hostType === 'savedSecretReference'
+      || type.hostType === 'usageQuery' && type.field === undefined)) return undefined;
   return field.optionsSourceId ?? (field.inputType ? inputTypeOptionsSourceId(field.inputType) : undefined);
 }
 
 /** Schema-only types and exact native refs do not invent a discovery prerequisite. */
-export function readInputFieldOptionsConstraint(field: InputFieldHint, type?: ResolvedInputTypeV1 | null,
+export function readInputFieldOptionsConstraint(
+  field: Pick<InputFieldHint, 'allowCustomValue' | 'options' | 'optionsSourceId' | 'connectedAccountOptions'> & Partial<Pick<InputFieldHint, 'widget'>>,
+  type?: Pick<ResolvedInputTypeV1, 'definition'> | null,
   viewerPurpose = false, selection: Readonly<{ contextBound?: boolean; value?: JsonValue }> = {}): Readonly<{ kind: 'none' }> | Readonly<{ kind: 'static'; options: readonly InputOption[] }> | Readonly<{ kind: 'dynamic' }> {
   // The binder owns followed values. Choices constrain own selections, and an empty
   // collection selects nothing (Usage's All), so neither needs a choice inventory.
-  if (selection.contextBound || field.widget === 'multiselect' && Array.isArray(selection.value) && selection.value.length === 0)
+  if (selection.contextBound
+    || field.widget === 'multiselect' && Array.isArray(selection.value) && selection.value.length === 0)
     return { kind: 'none' };
   if (type?.definition.options) return { kind: 'dynamic' };
+  if (field.allowCustomValue === true) return { kind: 'none' };
   if (field.options !== undefined) return { kind: 'static', options: field.options };
   if (field.optionsSourceId || field.connectedAccountOptions && !viewerPurpose) return { kind: 'dynamic' };
   return { kind: 'none' };
@@ -77,6 +103,8 @@ export function validateInputFieldSchema(params: Readonly<{
   field: InputFieldHint; value: JsonValue; type?: ResolvedInputTypeV1 | null;
 }>): ReturnType<typeof validateInputTypeValue> | Readonly<{ status: 'unavailable'; reasonCode: string }> {
   const { field, value, type } = params;
+  if (field.allowCustomValue === true && typeof value !== 'string')
+    return { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   const values = field.widget === 'multiselect' && Array.isArray(value) ? value : [value];
   const reference = field.inputType;
   if (reference && 'pluginId' in reference && (!type || type.identity.pluginId !== reference.pluginId
@@ -114,11 +142,12 @@ export function validateInputFieldValue(params: Readonly<{
   if (schema.status !== 'valid') return schema;
   if (params.contextBound) return schema;
   const constraint = readInputFieldOptionsConstraint(params.field, params.type, params.viewerPurpose, params);
+  if (params.field.allowCustomValue === true && constraint.kind === 'none') return schema;
   const options = constraint.kind === 'static' ? constraint.options : params.options;
   if (constraint.kind === 'dynamic' && options === undefined && !params.storedValue)
     return { status: 'unavailable', reasonCode: 'input_type_options_unavailable' };
   const values = readInputFieldSelectedValues(params.field, params.value);
-  const fieldOptions = params.field.options;
+  const fieldOptions = params.field.allowCustomValue === true ? undefined : params.field.options;
   if (fieldOptions && values.some(selected => !isInputOptionAvailable(selected, fieldOptions)))
     return { status: 'invalid', reasonCode: 'input_type_option_invalid' };
   if (options && values.some(selected => !isInputOptionAvailable(selected, options)))
@@ -156,14 +185,27 @@ export function inputTypeResourceReference(type: ResolvedInputTypeV1): PluginCon
     ? qualifyPluginContributionReferenceV1(type.definition.options.resource, type.identity.pluginId) : null;
 }
 
+const InputTypeOptionsPageSchema = z.strictObject({
+  options: z.array(InputOptionSchema),
+  nextCursor: z.optional(z.string()),
+  emptyAction: z.optional(InputOptionsEmptyActionSchema),
+});
+
 /** Shared Resource admission; source selection remains in the single options resolver. */
 export async function resolveInputTypeOptions(params: Readonly<{
   deps: Pick<ActionExecutorDeps, 'resolveInputType' | 'readInputTypeResource'>;
   ctx: ActionExecutorContext;
   identity: InputTypeReferenceV1;
   sessionId?: string;
+  query?: InputTypeOptionsQueryV1;
   readFailure: (result: unknown) => Extract<ActionExecuteResult, { ok: false }> | null;
-}>): Promise<Extract<ActionExecuteResult, { ok: false }> | Readonly<{ ok: true; result: readonly InputOption[]; optionsSourceId?: null }>> {
+}>): Promise<Extract<ActionExecuteResult, { ok: false }> | Readonly<{
+  ok: true;
+  result: readonly InputOption[];
+  optionsSourceId?: null;
+  nextCursor?: string;
+  emptyAction?: InputOptionsEmptyAction;
+}>> {
   const { deps, ctx, identity } = params;
   if ('hostType' in identity) return ctx.signal?.aborted
     ? { ok: false, errorCode: 'input_type_retired', error: 'input_type_retired' }
@@ -179,14 +221,24 @@ export async function resolveInputTypeOptions(params: Readonly<{
   if (!resource) return { ok: true, result: [], optionsSourceId: null };
   if (!deps.readInputTypeResource) return { ok: false, errorCode: 'input_type_options_unavailable', error: 'input_type_options_unavailable' };
   const result = await deps.readInputTypeResource({ type, resource, context: ctx,
-    ...(params.sessionId ? { sessionId: params.sessionId } : {}) });
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+    ...(params.query ? { query: params.query } : {}) });
   const failure = params.readFailure(result);
   if (failure) return failure;
   const current = await deps.resolveInputType(identity, ctx);
   if (ctx.signal?.aborted || !current || current.occurrenceId !== type.occurrenceId) {
     return { ok: false, errorCode: 'input_type_retired', error: 'input_type_retired' };
   }
-  const options = readInputTypeOptions(type, result);
-  return options ? { ok: true, result: options }
-    : { ok: false, errorCode: 'input_type_options_invalid', error: 'input_type_options_invalid' };
+  const page = Array.isArray(result) ? { options: result } : result;
+  const parsedPage = InputTypeOptionsPageSchema.safeParse(page);
+  const options = parsedPage.success ? readInputTypeOptions(type, parsedPage.data.options) : null;
+  if (!parsedPage.success || options === null) {
+    return { ok: false, errorCode: 'input_type_options_invalid', error: 'input_type_options_invalid' };
+  }
+  const { nextCursor, emptyAction } = parsedPage.data;
+  return { ok: true, result: options,
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+    ...(emptyAction !== undefined && parsedPage.data.options.length === 0
+      && nextCursor === undefined && params.query?.cursor === undefined ? { emptyAction } : {}),
+  };
 }

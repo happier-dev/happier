@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 
@@ -15,7 +15,7 @@ const PublicKeyBase64UrlSchema = lazyZodSchema(() => z.string().check(z.regex(AC
     }
   }, 'publicKeyBase64Url must be canonical base64url for 32 bytes')));
 
-export const AccountDirectoryCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryCapabilitiesSchema = lazyZodSchema(() => z.object({
   version: z.literal(1),
   homeDirectory: z.boolean(),
   homeEnrollment: z.boolean(),

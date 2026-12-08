@@ -1,11 +1,15 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionCreationTagV1Schema } from './sessionCreationIdentityV1.js';
+import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
 import type { SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
+import type { SessionSpawnNewResultV1 } from './sessionSpawnNewResultV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 
 /**
@@ -25,9 +29,16 @@ export type SessionCreationDirectoryApprovalV1 = z.infer<
 
 export const SessionCreationTargetPreparationRequestV1Schema = lazyZodSchema(() => z.strictObject({
   directory: SessionDirectoryIntentV1Schema,
+  /** Deliberate Session creation prepares its requester before the native folder read. */
+  prepareAgentIsolationMember: z.optional(z.literal(true)),
   sessionCreationTag: z.optional(SessionCreationTagV1Schema),
   checkoutCreationDraft: z.optional(z.nullable(SessionAuthoringCheckoutCreationDraftV1Schema)),
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
+}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine((request, context) => {
+  if (request.prepareAgentIsolationMember === true && !needsSessionCreationDirectoryApprovalPreflightV1(request)) {
+    context.addIssue({ code: 'custom', path: ['prepareAgentIsolationMember'],
+      message: 'Requester preparation requires a direct directory preflight' });
+  }
+})));
 export type SessionCreationTargetPreparationRequestV1 = z.infer<
   typeof SessionCreationTargetPreparationRequestV1Schema
 >;
@@ -65,12 +76,85 @@ export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() =
       'invalid_directory',
       'checkout_unavailable',
       'checkout_failed',
+      'agent_isolation_unavailable',
     ]),
+    /** The requester's typed isolation refusal and remedy; PluginError RPC replies drop details. */
+    launchError: z.optional(SessionSpawnLaunchErrorV1Schema),
   }),
 ]));
 export type SessionCreationTargetPreparationResultV1 = z.infer<
   typeof SessionCreationTargetPreparationResultV1Schema
 >;
+
+/** One response owner for UI and CLI preparation, including pre-handler RPC refusals.
+ * Only classified preparation causes are exposed; daemon error prose stays private.
+ */
+export function readSessionCreationTargetPreparationResultV1(raw: unknown):
+  | Readonly<{ ok: true; preparedTarget: Extract<SessionCreationTargetPreparationResultV1, { ok: true }> }>
+  | Readonly<{ ok: false; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> {
+  const prepared = SessionCreationTargetPreparationResultV1Schema.safeParse(raw);
+  if (prepared.success) return prepared.data.ok
+    ? { ok: true, preparedTarget: prepared.data }
+    : { ok: false, result: projectSessionCreationTargetPreparationFailureV1(prepared.data) };
+  const refusal = projectSessionCreationTargetPreparationRpcFailureV1(raw);
+  if (refusal) return { ok: false, result: refusal };
+  return { ok: false, result: { type: 'error', code: 'incompatible_target', retryable: false,
+    incompatibleTarget: { reason: 'target_preparation_invalid_result' } } };
+}
+
+/** Raw UI replies and CLI transport exceptions carry the same classified refusal. */
+export function projectSessionCreationTargetPreparationRpcFailureV1(
+  error: unknown,
+): Extract<SessionSpawnNewResultV1, { type: 'error' }> | null {
+  const code = readRpcErrorCode(error) ?? (
+    error !== null && typeof error === 'object' && !('ok' in error)
+      && 'error' in error && typeof error.error === 'string' && 'errorCode' in error
+      ? error.errorCode : undefined
+  );
+  const carriedCause = ActionFailureCauseV1Schema.safeParse(
+    error !== null && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+  );
+  const failureEvidence = {
+    ...(carriedCause.success ? { failureCause: carriedCause.data } : {}),
+    ...(error !== null && typeof error === 'object' && 'effectAttempted' in error
+      && typeof error.effectAttempted === 'boolean' ? { effectAttempted: error.effectAttempted } : {}),
+  };
+  const { httpStatus } = projectActionFailureCauseV1(error);
+  if (code === RPC_ERROR_CODES.FORBIDDEN || httpStatus === 401 || httpStatus === 403) {
+    return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence };
+  }
+  if (code === 'checkout_failed' || code === 'checkout_unavailable') {
+    return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };
+  }
+  return code === 'agent_isolation_unavailable' || code === 'filesystem_identity_custody_unavailable'
+    || code === 'MACHINE_ENCRYPTION_UNAVAILABLE'
+    ? { type: 'error', code: 'spawn_failed', retryable: false, ...failureEvidence,
+      launchError: { kind: 'launch_error', code, message: code } }
+    : null;
+}
+
+/** Creation adapters preserve the target's closed refusal vocabulary identically. */
+export function projectSessionCreationTargetPreparationFailureV1(
+  failure: Extract<SessionCreationTargetPreparationResultV1, { ok: false }>,
+): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
+  switch (failure.code) {
+    case 'invalid_directory':
+      return { type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: failure.launchError?.failureCause?.phase === 'workspace' ? failure.launchError
+          : { kind: 'launch_error', code: failure.code,
+          message: 'The working directory cannot be used. Choose an accessible folder.' } };
+    case 'checkout_unavailable':
+      return { type: 'error', code: 'incompatible_target', retryable: false,
+        incompatibleTarget: { reason: 'checkout_unavailable' } };
+    case 'checkout_failed':
+      return { type: 'error', code: 'spawn_failed', retryable: true,
+        launchError: { kind: 'launch_error', code: failure.code, message: failure.code } };
+    case 'agent_isolation_unavailable':
+      return { type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: failure.launchError?.code === failure.code ? failure.launchError
+          : { kind: 'launch_error', code: failure.code, message: failure.code } };
+  }
+}
 
 /** Worktrees and managed directories retain their separate materialization owner. */
 export function needsSessionCreationDirectoryApprovalPreflightV1(

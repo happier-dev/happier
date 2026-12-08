@@ -11,19 +11,67 @@ import { listVoicePromptHotPathSpecs } from '@happier-dev/protocol/actions/actio
 import { createXaiRealtimeProtocolAdapter, createXaiSessionUpdate, encodeXaiToolResult } from './protocol.js';
 
 describe('xAI Realtime protocol adapter', () => {
+  it('keeps internal items and tool scaffolding out of assistant transcript and playback events', () => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    // Synthetic OpenAI-compatible item vectors, not an xAI native capture.
+    // These also exercise the leaf's handling of unrecognized internal items.
+    const internalItems = [
+      { id: 'reasoning', type: 'reasoning', summary: [{ type: 'summary_text', text: 'private reasoning' }] },
+      { id: 'system', type: 'message', role: 'system', content: [{ type: 'input_text', text: 'private instructions' }] },
+      { id: 'tool', type: 'function_call', call_id: 'call', name: 'readSession', arguments: '{"private":"tool arguments"}' },
+    ] as const;
+    for (const item of internalItems) {
+      expect(adapter.decodeControl({ type: 'response.output_item.added', event_id: `added-${item.id}`, response_id: 'r1', output_index: 0, item })).toEqual([]);
+      expect(adapter.decodeControl({ type: 'response.output_item.done', event_id: `done-${item.id}`, response_id: 'r1', output_index: 0, item })).toEqual([]);
+    }
+    expect(adapter.decodeControl({ type: 'response.function_call_arguments.delta', event_id: 'arguments-delta', item_id: 'tool', delta: 'private tool arguments' })).toEqual([]);
+    expect(adapter.decodeControl({ type: 'response.function_call_arguments.done', event_id: 'arguments-done', response_id: 'r1', call_id: 'call', name: 'readSession', arguments: '{"private":"tool arguments"}' })).toEqual([]);
+    expect(adapter.decodeControl({ type: 'response.done', event_id: 'response-done', response: { id: 'r1', output: internalItems } })).toEqual([
+      { type: 'tool_calls', responseId: 'r1', calls: [{ v: 1, responseId: 'r1', callId: 'call', toolName: 'readSession', order: 0, arguments: { private: 'tool arguments' } }] },
+      { type: 'response_finished', responseId: 'r1' },
+    ]);
+    expect(adapter.decodeControl({ type: 'response.output_audio_transcript.done', event_id: 'answer', item_id: 'assistant', transcript: 'The task is complete.' }))
+      .toContainEqual({ type: 'transcript', event: expect.objectContaining({ role: 'assistant', text: 'The task is complete.' }) });
+    expect(adapter.decodeControl({ type: 'response.output_audio.delta', event_id: 'audio', item_id: 'assistant', delta: 'AA==' }))
+      .toEqual([{ type: 'assistant_output_started', itemId: 'assistant' }]);
+  });
+
+  it('preserves microphone and response identity when transcription finishes after response creation', () => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    expect(adapter.decodeControl({ type: 'input_audio_buffer.committed', event_id: 'audio-committed',
+      item_id: 'person-audio', previous_item_id: null }))
+      .toContainEqual({ type: 'input_audio_committed', itemId: 'person-audio' });
+    expect(adapter.decodeControl({ type: 'response.created', event_id: 'response-created',
+      response: { id: 'person-response', status: 'in_progress' } }))
+      .toContainEqual({ type: 'response_created', responseId: 'person-response' });
+    expect(adapter.decodeControl({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'audio-final',
+      item_id: 'person-audio', transcript: 'Change my setting' }))
+      .toContainEqual({ type: 'input_transcript_finished', itemId: 'person-audio' });
+    expect(adapter.decodeControl({ type: 'response.done', event_id: 'response-done', response: { id: 'person-response' } }))
+      .toContainEqual({ type: 'response_finished', responseId: 'person-response' });
+  });
+
+  it('retains the transport close cause through canonical protocol decoding', () => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const failureCause = { phase: 'xai.websocket.close', errorClass: 'Error', errorCode: null, httpStatus: null,
+      nativeErrorCode: '1008', nativeErrorReason: 'invalid_request_error' };
+    expect(adapter.decodeControl({ type: 'error', event_id: 'xai_websocket_close', error: { code: 'invalid_request_error' }, failureCause }))
+      .toContainEqual(expect.objectContaining({ type: 'provider_error', terminal: true, failureCause }));
+  });
+
   it.each([
-    ['rate_limit_exceeded', { type: 'provider_error', code: 'rate_limited', terminal: false }],
-    ['server_error', { type: 'provider_error', code: 'provider_response_invalid', terminal: false }],
-    ['private-provider-data', { type: 'provider_error', code: 'provider_response_invalid', terminal: false }],
+    ['rate_limit_exceeded', { type: 'provider_error', code: 'rate_limited', providerCode: 'rate_limit_exceeded', terminal: true }],
+    ['server_error', { type: 'provider_error', code: 'provider_response_invalid', providerCode: 'server_error', terminal: true }],
+    ['invalid_request_error', { type: 'provider_error', code: 'provider_response_invalid', providerCode: 'invalid_request_error', terminal: true }],
+    ['private provider message /Users/private', { type: 'provider_error', code: 'provider_response_invalid', terminal: true }],
     ['invalid_token', { type: 'auth_expired' }],
-  ] as const)('projects %s once without exposing provider text', (code, expected) => {
+  ] as const)('projects %s without exposing provider text', (code, expected) => {
     const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
     const frame = { type: 'error', event_id: 'error-1', error: { code, message: 'private-provider-message' } };
     expect(adapter.decodeControl(frame)).toEqual([expected]);
-    expect(adapter.decodeControl(frame)).toEqual([]);
   });
 
-  it('preserves generated session.spawn_new tool metadata without a live-value depth quota', () => {
+  it('preserves the complete spawnSession schema in a JSON argument envelope', () => {
     const spec = getActionSpec('session.spawn_new');
     const parameters = zodSchemaToJsonSchemaObject(spec.inputSchema);
     const tool = {
@@ -38,8 +86,25 @@ describe('xAI Realtime protocol adapter', () => {
       resumptionEnabled: false,
       model: { kind: 'pinned', id: 'grok-voice-think-fast-2.0' },
     }, [tool])).toMatchObject({
-      type: 'session.update', session: { tools: [{ type: 'function', ...tool }] },
+      type: 'session.update', session: { tools: [{ type: 'function', name: tool.name, description: tool.description,
+        parameters: { type: 'object', required: ['arguments_json'], properties: {
+          arguments_json: { type: 'string', description: expect.stringContaining(JSON.stringify(parameters)) },
+        } },
+      }] },
     });
+  });
+
+  it.each([
+    { value: { workflow: { kind: 'parallel', branches: [{ blocks: [{ kind: 'loop', body: [{ kind: 'wait' }] }] }] } } },
+    { arguments_json: '{"literal":"host field"}' },
+  ])('decodes one JSON argument envelope before canonical tool admission: %j', original => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    adapter.decodeControl({ type: 'response.function_call_arguments.done', event_id: 'encoded-call',
+      response_id: 'response-encoded', call_id: 'call-encoded', name: 'spawnSession', output_index: 0,
+      arguments: JSON.stringify({ arguments_json: JSON.stringify(original) }) });
+    expect(adapter.decodeControl({ type: 'response.done', event_id: 'encoded-done', response: { id: 'response-encoded' } }))
+      .toContainEqual({ type: 'tool_calls', responseId: 'response-encoded', calls: [{ v: 1,
+        responseId: 'response-encoded', callId: 'call-encoded', toolName: 'spawnSession', order: 0, arguments: original }] });
   });
 
   it('writes only the documented nested session configuration', () => {
@@ -73,8 +138,9 @@ describe('xAI Realtime protocol adapter', () => {
           description: 'Send a message to the selected coding session.',
           parameters: {
             type: 'object',
-            properties: { message: { type: 'string' } },
-            required: ['message'],
+            properties: { arguments_json: { type: 'string', description:
+              'A JSON-encoded argument object matching this JSON Schema: {"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}' } },
+            required: ['arguments_json'],
           },
         }],
         turn_detection: { type: 'server_vad', threshold: 0.7, silence_duration_ms: 900, prefix_padding_ms: 333 },
@@ -202,22 +268,6 @@ describe('xAI Realtime protocol adapter', () => {
     })).toEqual([]);
   });
 
-  it('deduplicates replayed stable event ids without re-emitting provider payloads', () => {
-    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
-    const delta = {
-      type: 'response.output_audio_transcript.delta', event_id: 'stable-1', response_id: 'assistant-1', delta: 'hello',
-    } as const;
-    expect(adapter.decodeControl(delta)).toContainEqual(expect.objectContaining({
-      type: 'transcript', event: expect.objectContaining({ text: 'hello', revision: 1 }),
-    }));
-    expect(adapter.decodeControl(delta)).toEqual([]);
-    expect(adapter.decodeControl({
-      type: 'response.output_audio_transcript.done', event_id: 'stable-2', response_id: 'assistant-1', transcript: 'hello',
-    })).toContainEqual(expect.objectContaining({
-      type: 'transcript', event: expect.objectContaining({ text: 'hello', revision: 2 }),
-    }));
-  });
-
   it('refuses realtime events that carry no valid provider event identity', () => {
     const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
     // Every documented xAI realtime server message stamps `event_id`, so an
@@ -259,6 +309,7 @@ describe('xAI Realtime protocol adapter', () => {
 
     expect(adapter.decodeControl({
       type: 'future.provider.event',
+      event_id: 'future-event-1',
       token: 'sentinel-secret-token',
       transcript: 'sentinel-private-transcript',
     })).toEqual([]);
@@ -339,20 +390,27 @@ describe('xAI Realtime protocol adapter', () => {
     });
   });
 
-  it('bounds completed response dedupe state for long-running sessions', () => {
-    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
-    for (let index = 0; index < 513; index += 1) {
-      adapter.decodeControl({
-        type: 'response.function_call_arguments.done', event_id: `call-${index}`, response_id: `r${index}`, call_id: `c${index}`, name: 'noop', arguments: '{}',
-      });
-      adapter.decodeControl({ type: 'response.done', event_id: `done-${index}`, response: { id: `r${index}` } });
-    }
-    adapter.decodeControl({
-      type: 'response.function_call_arguments.done', event_id: 'call-new', response_id: 'r0', call_id: 'c-new', name: 'noop', arguments: '{}',
+  it('preserves typed tool failure details in the provider output', () => {
+    const details = { reason: 'inbox_owner_unavailable', retryable: true };
+    const result = {
+      v: 1 as const, responseId: 'r1', callId: 'c1', toolName: 'inbox_get', order: 0,
+      status: 'error' as const, errorCode: 'inbox_unavailable', errorDetails: details,
+    };
+    expect(encodeXaiToolResult(result)).toEqual({
+      type: 'conversation.item.create',
+      item: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ ok: false, errorCode: 'inbox_unavailable', details }) },
     });
-    expect(adapter.decodeControl({ type: 'response.done', event_id: 'done-new', response: { id: 'r0' } })).toContainEqual(
-      expect.objectContaining({ type: 'tool_calls', responseId: 'r0' }),
-    );
+  });
+
+  it('preserves pending calls beyond the removed local response-count cutoff', () => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    for (let index = 0; index < 129; index += 1) {
+      adapter.decodeControl({ type: 'response.function_call_arguments.done', event_id: `call-${index}`,
+        response_id: `r${index}`, call_id: `c${index}`, name: 'noop', arguments: '{}' });
+    }
+    expect(adapter.decodeControl({ type: 'response.done', event_id: 'done', response: { id: 'r0' } }))
+      .toContainEqual(expect.objectContaining({ type: 'tool_calls', responseId: 'r0',
+        calls: [expect.objectContaining({ callId: 'c0' })] }));
   });
 
   it('projects provider wire activity into provider-neutral speech and output edges', () => {
@@ -370,7 +428,7 @@ describe('xAI Realtime protocol adapter', () => {
     })).not.toContainEqual({ type: 'assistant_output_started' });
     expect(adapter.decodeControl({
       type: 'response.output_audio.done', event_id: 'audio-3', response_id: 'response-1', item_id: 'assistant-1',
-    })).toContainEqual({ type: 'assistant_output_stopped' });
+    })).not.toContainEqual({ type: 'assistant_output_stopped' });
     adapter.decodeControl({
       type: 'response.output_audio.delta', event_id: 'audio-4', response_id: 'response-2', item_id: 'assistant-2', delta: 'AA==',
     });
@@ -381,6 +439,8 @@ describe('xAI Realtime protocol adapter', () => {
       type: 'response.output_audio.done', event_id: 'audio-6', response_id: 'response-2', item_id: 'assistant-2',
     })).not.toContainEqual({ type: 'assistant_output_stopped' });
     expect(adapter.decodeControl({ type: 'response.done', event_id: 'audio-7', response: { id: 'response-2' } }))
+      .not.toContainEqual({ type: 'assistant_output_stopped' });
+    expect(adapter.decodeControl({ type: 'output_audio_buffer.stopped', event_id: 'playback-done' }))
       .toContainEqual({ type: 'assistant_output_stopped' });
   });
 

@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Typography } from '@/constants/Typography';
+import { machineIdentifierStyles } from '@/components/machines/details/machineIdentifierStyles';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { Modal } from '@/modal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -16,14 +16,8 @@ import { useMachinePresenceSummary } from '@/components/sessions/model/useMachin
 import { MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-
-const styles = StyleSheet.create((theme) => ({
-    identifier: {
-        ...Typography.mono(),
-        fontSize: 12.5,
-        color: theme.colors.text.secondary,
-    },
-}));
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 
 /** The machine's daemon (Doctor sub-page): whether it runs, stopping it, and its last-known facts. */
 export const MachineDaemonSection = React.memo(function MachineDaemonSection(props: Readonly<{
@@ -33,9 +27,10 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
     const { theme } = useUnistyles();
     const { machine } = props;
     const machineId = machine.id;
+    const canManage = canManageMachine(machine);
     const machineServerId = props.serverId;
     const shouldContinue = useMountedShouldContinue();
-    const stopExecution = useMountedActionExecution(machineServerId, { openOnRequest: true });
+    const stopExecution = useMountedActionExecution(machineServerId);
     const [isStoppingDaemon, setIsStoppingDaemon] = React.useState(false);
     const presence = useMachinePresenceSummary(machineServerId, machineId);
 
@@ -57,8 +52,8 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                 }
                 const result = MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.daemon.stop'].parse(execution.result);
                 Modal.alert(t('machine.daemonStoppedTitle'), result.message);
-                // Refresh to get updated metadata
-                await sync.refreshMachines();
+                // Refresh to get updated metadata for this Machine only
+                await sync.refreshMachines({ serverId: machineServerId, machineId });
             } catch (error) {
                 const shown = tryShowDaemonUnavailableAlertForRpcError({
                     error,
@@ -84,11 +79,11 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
             <Item
                 title={t('machine.status')}
                 detail={daemonStatusLabel}
-                detailStyle={daemonStatus === 'stopped' ? { color: theme.colors.state.warning.foreground } : undefined}
+                detailStyle={daemonStatus === 'stopped' ? { color: theme.colors.state.warning.textForeground } : undefined}
                 mode="info"
                 showChevron={false}
             />
-            <Item
+            {canManage ? <Item
                 testID="machine-detail-stop-daemon"
                 title={t('machine.stopDaemon')}
                 subtitle={t('machineDetailPage.stopDaemonDescription')}
@@ -107,14 +102,14 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         onPress={handleStopDaemon}
                     />
                 )}
-            />
+            /> : null}
             {machine.daemonState && (
                 <>
                     {machine.daemonState.pid && (
                         <Item
                             title={t('machine.lastKnownPid')}
                             detail={String(machine.daemonState.pid)}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />
@@ -123,7 +118,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         <Item
                             title={t('machine.lastKnownHttpPort')}
                             detail={String(machine.daemonState.httpPort)}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />
@@ -131,7 +126,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                     {typeof machine.daemonState.startedAt === 'number' && (
                         <Item
                             title={t('machine.startedAt')}
-                            detail={new Date(machine.daemonState.startedAt).toLocaleString()}
+                            detail={formatAsOfTime(machine.daemonState.startedAt)}
                             mode="info"
                             showChevron={false}
                         />
@@ -140,7 +135,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         <Item
                             title={t('machine.cliVersion')}
                             detail={machine.daemonState.cliVersion}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />

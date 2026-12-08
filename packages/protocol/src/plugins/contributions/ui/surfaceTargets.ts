@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 export const PluginSurfaceSessionTargetV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('session'),
@@ -17,6 +17,19 @@ export const PluginSurfaceProjectTargetV1Schema = lazyZodSchema(() => z.strictOb
 
 export const PluginSurfaceAppTargetV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('app'),
+  /** The existing app page is offered inside the opened Review rather than global navigation. */
+  context: z.optional(z.literal('review')),
+}));
+
+/** Whole Machine pages use an exact Machine identity, separately from Services panels. */
+export const PluginSurfaceMachineTargetV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('machine'),
+  serverIdPath: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  machineIdPath: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
+export const PluginSurfaceDeploymentEnvironmentTargetV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('deploymentEnvironment'),
 }));
 
 export const PluginSurfaceBrowserTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -37,6 +50,8 @@ export const PluginSurfaceTargetV1Schema = lazyZodSchema(() => z.discriminatedUn
   PluginSurfaceSessionTargetV1Schema,
   PluginSurfaceProjectTargetV1Schema,
   PluginSurfaceAppTargetV1Schema,
+  PluginSurfaceMachineTargetV1Schema,
+  PluginSurfaceDeploymentEnvironmentTargetV1Schema,
   PluginSurfaceBrowserTargetV1Schema,
   PluginSurfaceServicesTargetV1Schema,
 ]));

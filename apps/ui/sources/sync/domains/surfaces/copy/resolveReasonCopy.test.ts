@@ -1,13 +1,176 @@
 import { describe, expect, it } from 'vitest';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 
 import {
+  isLocalServiceActionRefusedByPolicy,
+  resolveMachineAvailabilityReasonCopy,
+  resolveMachineTargetUnavailableReasonCopy,
   resolvePluginSurfaceStatePresentation,
   resolveReasonCopy,
 } from './resolveReasonCopy';
+
+describe('Machine availability refusal copy', () => {
+  const diagnostic = (reason: string) => ({ reason, requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+  it.each([
+    ['machine_offline', 'errors.machineNotAnswering', 'errors.machineNotAnsweringNamed'],
+    ['machine_stopped', 'errors.machineStopped', 'errors.machineStoppedNamed'],
+    ['machine_suspended', 'errors.machineSuspended', 'errors.machineSuspendedNamed'],
+  ] as const)('says %s in its own words, naming the Machine when the viewer knows it', (reason, unnamed, named) => {
+    expect(resolveMachineTargetUnavailableReasonCopy(diagnostic(reason))).toBe(t(unnamed));
+    expect(resolveMachineTargetUnavailableReasonCopy({ diagnostic: diagnostic(reason) }, 'Studio Mac'))
+      .toBe(t(named, { machine: 'Studio Mac' }));
+    expect(resolveMachineAvailabilityReasonCopy(reason)).toBe(t(unnamed));
+  });
+  it('keeps stopped and suspended distinct from not answering', () => {
+    const sentences = ['machine_offline', 'machine_stopped', 'machine_suspended'].map(reason => resolveMachineAvailabilityReasonCopy(reason));
+    expect(new Set(sentences).size).toBe(3);
+  });
+  it('adds nothing for a refusal that carries no availability reason (a viewer without access)', () => {
+    expect(resolveMachineTargetUnavailableReasonCopy({})).toBeNull();
+    expect(resolveMachineTargetUnavailableReasonCopy({ reason: 'machine_stopped' }, 'Studio Mac')).toBeNull();
+    expect(resolveMachineAvailabilityReasonCopy('access_denied', 'Studio Mac')).toBeNull();
+  });
+});
+
+it('explains stopped Service history whose current declaration is unavailable', () => {
+  const copy = resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: 'launcher_start_declaration_unavailable' });
+  expect(copy.diagnosticCode).toBe('launcher_start_declaration_unavailable');
+  expect(copy.body).toBe(t('localServices.launcher.unavailableReason.declarationUnavailable'));
+});
+
+it('explains a local native artifact failure through the runtime reason owner', () => {
+  const copy = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'local_artifact_failure' });
+  expect(copy.body).toBe(t('pluginRuntime.localArtifactFailure'));
+  expect(copy.diagnosticCode).toBe('local_artifact_failure');
+  expect(resolvePluginSurfaceStatePresentation({ state: 'failedRetry', reasonCode: 'local_artifact_failure' }).recoveryAction?.kind).toBe('retry');
+});
+
+it.each(['activation_failed', 'plugin_activation_failed'])(
+  'says an Account Action that could not start without naming a Machine; a Machine Action keeps its Machine (%s)', (code) => {
+    const account = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code, executionTarget: 'account' });
+    expect(account.body).toBe(t('pluginRuntime.accountActivationRefused'));
+    expect(account.body).not.toBe(t('pluginSurfaces.originReason.activation_refused'));
+    expect(account.diagnosticCode).toBe(code);
+    expect(resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code, executionTarget: 'daemon' }).body)
+      .toBe(t('pluginSurfaces.originReason.activation_refused'));
+  });
+
+it('says an unreadable Account mode is an unreachable Home, offers Retry and keeps the code for Details', () => {
+  const presentation = resolvePluginSurfaceStatePresentation({
+    state: 'unavailable', reasonCode: 'account_encryption_mode_unavailable', subjectName: 'PRs, Issues & Tasks',
+  });
+  // The cause is the Home, not the plugin: the title names the Home even when the page names its plugin.
+  expect(presentation.card).toMatchObject({
+    kind: 'unavailable',
+    title: t('pluginRuntime.homeUnreachableTitle'),
+    reason: t('pluginRuntime.homeUnreachableReason'),
+  });
+  expect(presentation.recoveryAction?.kind).toBe('retry');
+  expect(presentation.diagnosticCode).toBe('account_encryption_mode_unavailable');
+});
+
+describe('Preview sharing policy refusal copy', () => {
+  it.each(SUPPORTED_LANGUAGE_CODES)('names only the refused port in %s', async language => {
+    await preloadTranslations(language);
+    setPreferredLanguageFromSettings(language);
+    try {
+      const copy = resolveReasonCopy({ kind: 'browserFrame', reasonCode: 'destination_port_not_allowed', port: 5173 });
+      expect(copy.body).toContain('5173');
+      expect(copy.body).not.toContain('destination_port_not_allowed');
+      expect(copy.body).not.toBe(resolveReasonCopy({ kind: 'browserFrame', reasonCode: 'preview_transport_unavailable' }).body);
+      expect(copy.diagnosticCode).toBe('destination_port_not_allowed');
+    } finally { setPreferredLanguageFromSettings('en'); }
+  });
+});
+
+describe('Service refusal recovery copy', () => {
+  it('explains the transport refusal in the launcher without discarding its code', () => {
+    const copy = resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(copy.body).toBe(t('localServices.actions.failure.refused'));
+    expect(copy.diagnosticCode).toBe(RPC_ERROR_CODES.FORBIDDEN);
+  });
+  it('presents an ineligible people audience as a refusal rather than a retryable failure', () => {
+    const copy = resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'audience_not_eligible' });
+    expect(copy.body).toBe(t('localServices.actions.failure.unavailable'));
+    expect(copy.diagnosticCode).toBe('audience_not_eligible');
+  });
+  it.each(SUPPORTED_LANGUAGE_CODES)('presents a named start failure without repeating recovery in %s', async language => {
+    await preloadTranslations(language);
+    setPreferredLanguageFromSettings(language);
+    try {
+      const copy = resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'plugin_managed_service_establishment_failed',
+        serviceName: 'Lumen web', servicesActionOffered: true });
+      const withDetails = resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'plugin_managed_service_establishment_failed',
+        serviceName: 'Lumen web', servicesActionOffered: true,
+        establishmentFailure: { cause: 'process_exited', exitCode: 1 } });
+      expect(withDetails.body).toBe(copy.body);
+      expect(copy.body).toContain('Lumen web');
+      expect(copy.body).not.toContain(t('localServices.row.reviewOutput'));
+      expect(copy.body).not.toContain('plugin_managed_service_establishment_failed');
+      expect(copy.body).not.toContain(':');
+      expect(copy.title).not.toBe(resolveReasonCopy({ kind: 'browserFrame', reasonCode: 'preview_ended' }).title);
+      expect(copy.title).not.toBe(resolveReasonCopy({ kind: 'localServiceAction', reasonCode: null }).title);
+      if (language === 'en') {
+        expect(copy.title).toBe('Service couldn’t start');
+        expect(copy.body).toBe('Lumen web stopped before it was ready.');
+      }
+    } finally { setPreferredLanguageFromSettings('en'); }
+  });
+  it.each(SUPPORTED_LANGUAGE_CODES)('keeps guidance only without a Services action (%s)', async language => {
+    await preloadTranslations(language);
+    setPreferredLanguageFromSettings(language);
+    try {
+      for (const reasonCode of [
+        'service_not_listening', 'unknown_managed_service', 'preview_target_unresolved',
+        'preview_registration_failed', 'preview_hostname_collision', 'preview_server_unavailable',
+        'permission_denied', 'action_outcome_unknown', 'unmapped_preview_failure',
+      ]) {
+        const input = { kind: 'localServiceAction' as const, reasonCode, serviceName: 'Reading desk' };
+        const guided = resolveReasonCopy(input);
+        const card = resolveReasonCopy({ ...input, servicesActionOffered: true });
+        expect(card.body, reasonCode).toContain(input.serviceName);
+        expect(card.body, reasonCode).not.toBe(guided.body);
+        expect(card.body.length, reasonCode).toBeLessThan(guided.body.length);
+        expect(card.diagnosticCode).toBe(reasonCode);
+        expect(resolveReasonCopy({ ...input, servicesActionOffered: false }).body).toBe(guided.body);
+        if (language === 'en') expect(card.body).not.toMatch(/check Services|try again|permissions and/iu);
+      }
+      if (language === 'en') {
+        expect(resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'service_not_listening',
+          serviceName: 'Reading desk', servicesActionOffered: true }).body).toBe('Reading desk isn’t running anymore.');
+      }
+    } finally {
+      setPreferredLanguageFromSettings('en');
+    }
+  });
+});
+
+describe('Service action failure naming', () => {
+  it.each(SUPPORTED_LANGUAGE_CODES)('says the in-app browser view is missing, not the Service or the Machine (%s)', async language => {
+    await preloadTranslations(language);
+    setPreferredLanguageFromSettings(language);
+    try {
+      const view = resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'browser_view_unavailable' });
+      expect(view.body).not.toBe(resolveReasonCopy({ kind: 'localServiceAction', reasonCode: 'browser_adapter_unavailable' }).body);
+      expect(view.body).not.toBe(resolveReasonCopy({ kind: 'localServiceAction', reasonCode: null }).body);
+      expect(view.diagnosticCode).toBe('browser_view_unavailable');
+    } finally { setPreferredLanguageFromSettings('en'); }
+  });
+  it('does not repeat the Service as a prefix under a title that already names it', () => {
+    const input = { kind: 'localServiceAction' as const, reasonCode: 'preview_registration_failed', serviceName: 'Lumen web' };
+    expect(resolveReasonCopy(input).body.startsWith('Lumen web: ')).toBe(true);
+    expect(resolveReasonCopy({ ...input, serviceNamedByTitle: true }).body.startsWith('Lumen web')).toBe(false);
+  });
+  it('treats only a policy the person can change as a refusal', () => {
+    expect(isLocalServiceActionRefusedByPolicy('permission_denied')).toBe(true);
+    expect(isLocalServiceActionRefusedByPolicy('browser_view_unavailable')).toBe(false);
+    expect(isLocalServiceActionRefusedByPolicy(null)).toBe(false);
+  });
+});
 
 // The full BrowserAdapterUnavailableReasonCode enum, restated as a const tuple so
 // this test breaks (typecheck) if the source enum grows and the mapper does not.
@@ -518,6 +681,24 @@ const HOSTED_WEB_LOCAL_TERMINAL_CODES = [
 ] as const;
 
 describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)', () => {
+  it.each(SUPPORTED_LANGUAGE_CODES)('explains a rejected Action request instead of startup in %s', async language => {
+    await preloadTranslations(language);
+    setPreferredLanguageFromSettings(language);
+    try {
+      // Captured from the live Account Action form, not an unavailable host.
+      const copy = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'invalid_parameters' });
+      expect(copy.body).toBe(t('pluginRuntime.invalidParameters'));
+      expect(copy.body).not.toBe(t('pluginRuntime.unavailableGeneric'));
+      expect(copy.diagnosticCode).toBe('invalid_parameters');
+    } finally { setPreferredLanguageFromSettings('en'); }
+  });
+
+  it.each(['timeout', 'plugin_action_outcome_unknown'])('preserves the unsettled Action outcome for %s', reasonCode => {
+    const copy = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode });
+    expect(copy.body).toBe(t('ui.pluginUi.actionNoAnswer'));
+    expect(copy.diagnosticCode).toBe(reasonCode);
+  });
+
   it('tells the user to choose a machine when installed copies of a plugin disagree', () => {
     // The projection blocks a page whose machines carry different plugin versions until
     // one is chosen; the generic "unavailable right now" hides that one press fixes it.
@@ -540,6 +721,12 @@ describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)
     expect(copy.message).toBe(copy.body);
     expect(copy.nextStep).toBeUndefined();
     expect(copy.diagnosticCode).toBe('no_simulator_devices');
+  });
+
+  it('names a browser that cannot decode the device video in the card title, not a generic stream title', () => {
+    const copy = resolveReasonCopy({ reasonCode: 'webcodecs_decoder_unavailable', kind: 'simulatorPreview' });
+    expect(copy.title).toBe(t('simulatorPreview.device.videoUnsupported'));
+    expect(copy.body).toBe(t('simulatorPreview.device.videoUnsupportedBody'));
   });
 
   it('maps known simulator preview codes to their availability copy', () => {

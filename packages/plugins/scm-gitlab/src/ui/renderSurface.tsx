@@ -31,8 +31,12 @@
  */
 
 import * as React from 'react';
+import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
+import { TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
+import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
 import {
   Action,
   Badge,
@@ -40,6 +44,8 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  HappierReviewSummaryHost,
+  type HappierReviewSummaryHandle,
   Item,
   ItemGroup,
   List,
@@ -57,6 +63,7 @@ import {
   useExecutePluginAction,
   useReviewCommentProposalsForEntry,
   useSurfaceContext,
+  useTabPanelActivity,
   type PluginTranslate,
   type ReviewCommentProposalReadV1,
   type MetadataEntry,
@@ -79,7 +86,9 @@ import {
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
+import { GITLAB_MERGE_STATUS_FACT_ID } from '../triage/mapping/gitlabEntry.js';
 import { readGitlabTriageKindId } from '../triage/contribution.js';
+import { projectGitlabApprovalDecision } from '../triage/detail/projection.js';
 import type {
   GitlabProjectedActivityEventRowV1,
   GitlabProjectedChangedFileRowV1,
@@ -102,18 +111,36 @@ import {
   useGitlabOverview,
   useGitlabPipelines,
   useGitlabRawDiff,
+  type GitlabApprovalsControllerV1,
   type GitlabApprovalsViewV1,
+  type GitlabOverviewControllerV1,
+  type GitlabPipelinesControllerV1,
+  type GitlabRawDiffStateV1,
   type GitlabPagedControllerV1,
 } from './detail/panelReaders.js';
 import type { GitlabPagedStateV1, GitlabReadStateV1 } from './detail/panelState.js';
 import {
+  TriageSourcePartialReadBanner,
   TriageActivityTimeline,
+  TriageChangedFileDiff,
+  TriageChangedFilesList,
+  TriageChangedFilesLoading,
+  indexTriageRawDiffFilesV1,
+  type TriageChangedFileV1,
+  type TriageRawDiffFilesV1,
   TriageDetailChangeSummary,
   TriageDetailChecks,
+  TriageDetailInstance,
   TriageDetailPanel,
   TriageDetailStory,
   type TriageActivityEventV1,
   type TriageActivityKindV1,
+  useTriagePageRefresh,
+  useTriageEvidenceDisclosure,
+  type TriageDetailSourceStatusV1,
+  useTriageSourcePanelIntentV1,
+  useTriageSourcePanelPagingV1,
+  type TriageSourcePanelCommandV1,
 } from '@happier-dev/triage-sources/ui';
 import { GitlabDiscussionResolutionControl, GitlabMutationControls } from './detail/mutationControls.js';
 import {
@@ -161,18 +188,8 @@ function PageFailureBanner({
   state,
 }: Readonly<{ state: GitlabPagedStateV1<unknown> }>): React.ReactElement | null {
   const text = usePluginTranslation();
-  if (state.failure === null) return null;
-  return (
-    <Banner
-      tone="warning"
-      title="Showing what was read so far"
-      titleKey="plugins.gitlab.ui.partial"
-      description={failureDescription(
-        state.failure,
-        text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
-      )}
-    />
-  );
+  return <TriageSourcePartialReadBanner failure={state.failure}
+    readFailed={text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.')} />;
 }
 
 /**
@@ -214,14 +231,15 @@ function ReadSummary({
   summaryValues,
 }: Readonly<{
   state: GitlabPagedStateV1<unknown>;
-  summary: string;
-  summaryKey: string;
-  summaryValues: Readonly<Record<string, string | number>>;
+  /** Absent where the section header already carries the count. */
+  summary?: string;
+  summaryKey?: string;
+  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   const incomplete = incompleteDescription(state.incomplete);
   return (
     <Stack gap="small">
-      <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />
+      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
       {state.omittedRowCount === 0 ? null : (
         <Text
           variant="micro"
@@ -257,15 +275,17 @@ function PagedFooter({
   state: GitlabPagedStateV1<unknown>;
   loadMoreTitle: string;
   onLoadMore: () => void;
-  onRefresh: () => void;
-  refreshLabel: string;
-  summary: string;
-  summaryKey: string;
-  summaryValues: Readonly<Record<string, string | number>>;
+  /** Absent where the page's one refresh re-reads this panel (`useTriagePageRefresh`). */
+  onRefresh?: () => void;
+  refreshLabel?: string;
+  summary?: string;
+  summaryKey?: string;
+  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      <ReadSummary state={state} summary={summary} summaryKey={summaryKey} summaryValues={summaryValues} />
+      <ReadSummary state={state}
+        {...(summary === undefined ? {} : { summary, ...(summaryKey === undefined ? {} : { summaryKey }), ...(summaryValues === undefined ? {} : { summaryValues }) })} />
       {state.canLoadMore
         ? (
           <Button
@@ -276,7 +296,8 @@ function PagedFooter({
           />
         )
         : null}
-      <RefreshRow onRefresh={onRefresh} pending={state.pending} accessibilityLabel={refreshLabel} />
+      {onRefresh === undefined || refreshLabel === undefined ? null
+        : <RefreshRow onRefresh={onRefresh} pending={state.pending} accessibilityLabel={refreshLabel} />}
     </Stack>
   );
 }
@@ -315,43 +336,46 @@ function gitlabEffectiveInput(
   };
 }
 
-/** The write controls as the Triage detail header's `actions` panel (r0.42). */
-function GitlabActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement | null {
-  const controller = useGitlabOverview(input);
-  return <GitlabMutationControls input={gitlabEffectiveInput(input, controller.value)} />;
-}
-
 function GitlabStoryChanges({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
   const text = usePluginTranslation();
   const controller = useGitlabChanges(input);
   const { state } = controller;
-  // GitLab's changes read carries no line counts: the shared step lists the files with
-  // GitLab's own word for each change and says the counts are not reported.
-  const rows = React.useMemo(() => state.rows.map((row) => ({ path: row.path, note: changedFileSubtitle(text, row) })), [state.rows, text]);
+  // Line counts where GitLab's patch for a file is whole; elsewhere the shared step lists the file with GitLab's own
+  // word for the change.
+  const rows = React.useMemo(() => state.rows.map((row) => {
+    const note = changedFileSubtitle(text, row);
+    return { path: row.path, ...(row.lines === undefined ? {} : { lines: row.lines }), ...(note === undefined ? {} : { note }) };
+  }), [state.rows, text]);
   return <TriageDetailChangeSummary rows={state.kind === 'ready' ? rows : []}
     more={state.canLoadMore || state.incomplete !== null}>
     {state.kind === 'idle' || state.kind === 'loading' ? <LoadingState title="Reading changed files" titleKey="plugins.gitlab.ui.readingFiles" />
-      : state.kind === 'unavailable' ? <ErrorState title="The changed files are unavailable" titleKey="plugins.gitlab.ui.filesUnavailable"
+      : state.kind === 'unavailable' ? <><ErrorState title="The changed files are unavailable" titleKey="plugins.gitlab.ui.filesUnavailable"
         description={failureDescription(state.failure, text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text)} />
-      : <><PageFailureBanner state={state} />
-        {controller.diffLimitStatus === 'reported' ? null : <Banner tone="warning" title="Diff-limit status unknown" titleKey="plugins.gitlab.ui.diffLimitUnknown"
-          description="This deployment did not say whether it left any file out, so this list is not a claim that the diff is whole." descriptionKey="plugins.gitlab.ui.diffLimitUnknown.description" />}
-      </>}
+        <TriageSourceReadFailureDetails failures={[state.failure]} /></>
+      : <PageFailureBanner state={state} />}
   </TriageDetailChangeSummary>;
 }
 
-function GitlabStoryChecks({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement | null {
-  const { state, rollup } = useGitlabPipelines(input);
+function GitlabStoryChecks({ state, rollup }: GitlabPipelinesControllerV1): React.ReactElement | null {
   return <TriageDetailChecks title="Pipelines" titleKey="plugins.gitlab.ui.tabs.pipelines" rollup={state.kind === 'ready' ? rollup : null}>
     <PageFailureBanner state={state} />
   </TriageDetailChecks>;
+}
+
+function StandaloneOverviewPanel(props: Readonly<{ input: TriageDetailSurfaceInputV1; locale: string; nowMs: number }>): React.ReactElement {
+  const controller = useGitlabOverview(props.input);
+  const input = gitlabEffectiveInput(props.input, controller.value);
+  return <OverviewPanel {...props} input={input} controller={controller} body={projectGitlabDetailBody(input)} />;
 }
 
 function OverviewPanel({
   input,
   locale,
   nowMs,
-  withWrites = true,
+  controller,
+  body,
+  pipelines,
+  headerOwnsStatus,
 }: Readonly<{
   /**
    * The mounted input, carried alongside the projected body for one reason: the
@@ -362,21 +386,22 @@ function OverviewPanel({
   input: TriageDetailSurfaceInputV1;
   locale: string;
   nowMs: number;
-  /** False when the Triage detail places the write controls in its header (r0.42). */
-  withWrites?: boolean;
+  controller: GitlabOverviewControllerV1;
+  body: ReturnType<typeof projectGitlabDetailBody>;
+  pipelines?: GitlabPipelinesControllerV1;
+  headerOwnsStatus?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  // The story rail (r0.42) draws the facts only: no empty-state stand-ins and no Re-read chrome.
-  const story = !withWrites;
-  const controller = useGitlabOverview(input);
-  const effectiveInput = gitlabEffectiveInput(input, controller.value);
-  const body = projectGitlabDetailBody(effectiveInput);
-  const description = controller.value?.description ?? effectiveInput.observation.snapshot.summary;
-  const statusFields = body.fields.filter(
+  // The story draws the facts without standalone write controls or empty-state chrome.
+  const story = pipelines !== undefined;
+  const description = controller.value?.description ?? input.observation.snapshot.summary;
+  const fields = headerOwnsStatus ? body.fields.filter(field =>
+    field.id !== GITLAB_MERGE_STATUS_FACT_ID && field.id !== 'gitlab/checks') : body.fields;
+  const statusFields = fields.filter(
     (field): field is Extract<GitlabDetailFieldV1, { kind: 'status' }> => field.kind === 'status',
   );
-  const pendingFields = body.fields.filter((field) => field.kind === 'pending');
-  const entries: readonly MetadataEntry[] = body.fields.flatMap((field) => {
+  const pendingFields = fields.filter((field) => field.kind === 'pending');
+  const entries: readonly MetadataEntry[] = fields.flatMap((field) => {
     if (field.kind === 'pending' || field.kind === 'status') return [];
     const value = fieldValueText(field, locale, nowMs);
     return value === null ? [] : [{
@@ -386,9 +411,9 @@ function OverviewPanel({
   });
 
   return (
-      <TriageDetailStory kind={withWrites ? undefined : input.observation.entryRef.kindId === 'issue' ? 'report' : 'ask'}
-        changes={withWrites || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChanges input={input} />}
-        checks={withWrites || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChecks input={input} />}>
+      <TriageDetailStory kind={!story ? undefined : input.observation.entryRef.kindId === 'issue' ? 'report' : 'ask'}
+        changes={!story || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChanges input={input} />}
+        checks={pipelines === undefined || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChecks {...pipelines} />}>
         {controller.failure === null ? null : (
           <Banner
             tone="warning"
@@ -404,6 +429,7 @@ function OverviewPanel({
             )}
           />
         )}
+        <TriageSourceReadFailureDetails failures={[controller.failure]} />
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
@@ -446,7 +472,10 @@ function OverviewPanel({
               )}
             </Stack>
           )}
-        {withWrites ? <GitlabMutationControls input={effectiveInput} /> : null}
+        {input.observation.entryRef.kindId === 'merge-request' && input.admittedReview
+          ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} reviewId={input.admittedReview.reviewId} />
+          : null}
+        {story ? null : <GitlabMutationControls input={input} />}
         {story && controller.failure === null ? null : (
           <RefreshRow
             onRefresh={() => { void controller.refresh(); }}
@@ -610,6 +639,7 @@ function GitlabActivityStream({
       header={(
         <Stack gap="small">
           {header}
+          <TriageSourceReadFailureDetails failures={walks.map(({ controller }) => controller.state.failure)} />
           {walks.map(({ key, controller }) => controller.state.kind === 'unavailable'
             ? (
               <Banner
@@ -623,14 +653,14 @@ function GitlabActivityStream({
             : <PageFailureBanner key={key} state={controller.state} />)}
         </Stack>
       )}
-      empty={(
+      empty={walks.every(({ controller }) => controller.state.kind === 'ready') ? (
         <EmptyState
           title="No activity"
           titleKey="plugins.gitlab.ui.noActivity"
           description="GitLab has recorded no activity on this entry yet."
           descriptionKey="plugins.gitlab.ui.noActivity.description"
         />
-      )}
+      ) : null}
       continuations={walks.flatMap((walk) => walk.controller.state.kind === 'ready'
         && walk.controller.state.canLoadMore
         ? [{
@@ -651,13 +681,13 @@ function GitlabActivityStream({
               />
             )
             : null)}
-          <RefreshRow
-            onRefresh={() => { for (const { controller } of walks) controller.refresh(); }}
-            pending={walks.some(({ controller }) => controller.state.kind === 'ready' && controller.state.pending)}
-            accessibilityLabel={text('plugins.gitlab.ui.rereadActivity', 'Re-read activity from GitLab')}
-          />
         </Stack>
       )}
+      refresh={{
+        label: text('plugins.gitlab.ui.rereadActivity', 'Re-read activity from GitLab'),
+        pending: walks.some(({ controller }) => controller.state.kind === 'ready' && controller.state.pending),
+        onRefresh: () => { for (const { controller } of walks) controller.refresh(); },
+      }}
     />
   );
 }
@@ -670,8 +700,9 @@ function useGitlabEventWalks(input: TriageDetailSurfaceInputV1): GitlabEventWalk
   return [state, label, milestone];
 }
 
-function MergeRequestActivityPanel(props: Readonly<{ input: TriageDetailSurfaceInputV1; locale: string; nowMs: number }>): React.ReactElement {
+function MergeRequestActivityPanel(props: Readonly<{ input: TriageDetailSurfaceInputV1; locale: string; nowMs: number; approvals?: GitlabApprovalsControllerV1 }>): React.ReactElement {
   const proposals = useReviewCommentProposalsForEntry({
+    reviewId: props.input.admittedReview?.reviewId,
     linkedSessionIds: props.input.linkedSessions.map((session) => session.sessionId),
     entry: { kind: 'pullRequest', url: props.input.observation.locator.webUrl },
   });
@@ -685,7 +716,7 @@ function MergeRequestActivityPanel(props: Readonly<{ input: TriageDetailSurfaceI
       notes={notes}
       discussions={discussions}
       events={events}
-      header={<MergeRequestReviewHeader input={props.input} proposals={proposals} />}
+      header={<MergeRequestReviewHeader input={props.input} proposals={proposals} approvals={props.approvals} />}
     />
   );
 }
@@ -740,18 +771,13 @@ function CommentsPanel(props: Readonly<{
 
 /* ---------------------------------------------------------------------- Changes */
 
+/** A row's second line speaks only when it says something: a plain modification is one line. */
 function changedFileSubtitle(
   text: PluginTranslate,
   row: GitlabProjectedChangedFileRowV1,
-): string {
+): string | undefined {
   if (row.tooLarge === true) {
     return text('plugins.gitlab.ui.files.tooLarge', 'Too large for GitLab to return a diff.');
-  }
-  if (row.collapsed === true) {
-    return text(
-      'plugins.gitlab.ui.files.collapsed',
-      'GitLab collapsed this file; it can be fetched on request.',
-    );
   }
   if (row.deletedFile) return text('plugins.gitlab.ui.files.deleted', 'Deleted');
   if (row.newFile) return text('plugins.gitlab.ui.files.added', 'Added');
@@ -760,21 +786,115 @@ function changedFileSubtitle(
       previous: row.previousPath,
     });
   }
-  return text('plugins.gitlab.ui.files.modified', 'Modified');
+  return undefined;
 }
+
+/** A GitLab file as the shared Files frame reads it, keeping the GitLab row its diff lookup needs. */
+type GitlabFilesRowV1 = TriageChangedFileV1 & Readonly<{ gitlab: GitlabProjectedChangedFileRowV1 }>;
+
+/**
+ * The merge request's one diff read, shared by every open file: the first file opened reads it, and each file shows
+ * its own part. A file past the end of a shortened diff says the rest is on GitLab.
+ */
+type GitlabFilesDiffV1 = Readonly<{
+  state: GitlabRawDiffStateV1;
+  load: () => void;
+  files: TriageRawDiffFilesV1 | null;
+}>;
+
+const GitlabFilesDiffContext = React.createContext<GitlabFilesDiffV1 | null>(null);
+
+function splitGitlabDiffByFile(state: GitlabRawDiffStateV1): TriageRawDiffFilesV1 | null {
+  if (state.kind !== 'ready') return null;
+  return indexTriageRawDiffFilesV1(
+    splitUnifiedDiffByFile(state.text).map((diff) => ({ diff, paths: parseScmPatchPaths(diff) })), state.truncated);
+}
+
+function GitlabFileBody({ row }: Readonly<{ row: GitlabFilesRowV1 }>): React.ReactElement {
+  const text = usePluginTranslation();
+  const diff = React.useContext(GitlabFilesDiffContext);
+  const kind = diff?.state.kind ?? 'idle';
+  const load = diff?.load;
+  // Opening a file is the request for the diff; every later file reuses that one read.
+  React.useEffect(() => { if (kind === 'idle') load?.(); }, [kind, load]);
+  if (diff?.state.kind === 'unavailable') {
+    return <Stack gap="small">
+      <ErrorState layout="line" title="This file's diff is unavailable" titleKey="plugins.gitlab.ui.fileDiffUnavailable"
+        description={failureDescription(diff.state.failure,
+          text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text)} />
+      <TriageSourceReadFailureDetails failures={[diff.state.failure]} />
+    </Stack>;
+  }
+  if (diff === null || diff.files === null) {
+    return <LoadingState title="Reading this file's diff from GitLab…" titleKey="plugins.gitlab.ui.readingFileDiff" />;
+  }
+  return <TriageChangedFileDiff path={row.path} diff={diff.files}
+    {...(row.gitlab.previousPath === undefined ? {} : { previousPath: row.gitlab.previousPath })}
+    labels={{
+      shortened: text('plugins.gitlab.ui.fileDiffShortened', 'This diff is too long to show here. The rest is on GitLab.'),
+      none: text('plugins.gitlab.ui.fileDiffNone', 'GitLab has no diff for this file.'),
+    }} />;
+}
+
+/** A file GitLab says is too large has no diff to open; every other file opens onto its part of the diff. */
+function gitlabFileOpenable(row: GitlabProjectedChangedFileRowV1): boolean {
+  return row.tooLarge !== true;
+}
+
+const renderGitlabFileBody = (row: GitlabFilesRowV1): React.ReactNode => <GitlabFileBody row={row} />;
 
 function ChangesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
   const text = usePluginTranslation();
   const controller = useGitlabChanges(input);
   const rawDiff = useGitlabRawDiff(input);
   const { state } = controller;
+  const { active } = useTabPanelActivity();
+  const [focusPath, setFocusPath] = React.useState<string | null>(null);
+  const loadMore = useTriageSourcePanelPagingV1('files', text('plugins.gitlab.ui.showMoreFiles', 'Show more files'),
+    state.canLoadMore, state.pending, controller.loadMore);
   const changesUrl = gitlabChangesEvidenceUrlV1(input.observation.locator.webUrl);
+  // The page's one refresh re-reads these files; the panel draws no refresh of its own.
+  useTriagePageRefresh(controller.refresh);
+  // Leaving Files closes its open file (and the diff read is released with the panel).
+  React.useEffect(() => { if (!active) setFocusPath(null); }, [active]);
+  const openCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => state.rows.filter(gitlabFileOpenable)
+    .map(row => ({ title: row.path,
+      operation: { kind: 'setSourceItemExpanded', list: 'files', itemId: row.path, expanded: true } })), [state.rows]);
+  useTriageSourcePanelIntentV1({ kind: 'setSourceItemExpanded', list: 'files' }, async (operation) => {
+    if (operation.kind !== 'setSourceItemExpanded'
+      || !state.rows.some(row => row.path === operation.itemId && gitlabFileOpenable(row))) return { status: 'unavailable' };
+    setFocusPath(operation.expanded ? operation.itemId : null);
+    return { status: 'applied' };
+  }, openCommands);
+  // One frame row per GitLab row, kept while that row is, so a later page does not re-key the rows already drawn.
+  const framed = React.useMemo(() => new WeakMap<GitlabProjectedChangedFileRowV1, GitlabFilesRowV1>(), [text, changesUrl]);
+  const sections = React.useMemo(() => [{ key: 'files', title: '', data: state.rows.map((row) => {
+    const existing = framed.get(row);
+    if (existing !== undefined) return existing;
+    const note = changedFileSubtitle(text, row);
+    const next: GitlabFilesRowV1 = {
+      path: row.path,
+      diffAvailable: gitlabFileOpenable(row),
+      ...(row.lines === undefined ? {} : { lines: row.lines }),
+      ...(note === undefined ? {} : { note }),
+      ...(changesUrl === null ? {} : { webUrl: changesUrl }),
+      gitlab: row,
+    };
+    framed.set(row, next);
+    return next;
+  }) }], [state.rows, framed, text, changesUrl]);
+  useTriageDetailFilesCount(state);
+  const files = React.useMemo(() => splitGitlabDiffByFile(rawDiff.state), [rawDiff.state]);
+  const diff = React.useMemo<GitlabFilesDiffV1>(() => ({ state: rawDiff.state, load: rawDiff.load, files }),
+    [rawDiff.state, rawDiff.load, files]);
 
   if (state.kind === 'idle' || state.kind === 'loading') {
-    return <LoadingState title="Reading the changed files from GitLab" titleKey="plugins.gitlab.ui.readingFiles" />;
+    return <TriageChangedFilesLoading title="Reading the changed files from GitLab" titleKey="plugins.gitlab.ui.readingFiles"
+      progress={false} />;
   }
   if (state.kind === 'unavailable') {
     return (
+      <Stack gap="small">
       <ErrorState
         title="The changed files are unavailable"
         titleKey="plugins.gitlab.ui.filesUnavailable"
@@ -783,131 +903,70 @@ function ChangesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>
           text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
         )}
       />
+        <TriageSourceReadFailureDetails failures={[state.failure]} />
+      </Stack>
+    );
+  }
+  if (state.rows.length === 0) {
+    return (
+      <EmptyState
+        title="No changed files"
+        titleKey="plugins.gitlab.ui.noFiles"
+        description="GitLab reports that this merge request changes no files."
+        descriptionKey="plugins.gitlab.ui.noFiles.description"
+      />
     );
   }
   return (
-    <List
-      accessibilityLabel="Files this GitLab merge request changes"
-      accessibilityLabelKey="plugins.gitlab.ui.filesLabel"
-      items={state.rows}
-      keyForItem={(row) => row.path}
-      header={(
-        <Stack gap="small">
-          <PageFailureBanner state={state} />
-          <Button
-            title="Load raw diff evidence"
-            titleKey="plugins.gitlab.ui.loadRawDiff"
-            variant="secondary"
-            busy={rawDiff.state.kind === 'loading'}
-            onPress={rawDiff.load}
+    <GitlabFilesDiffContext.Provider value={diff}>
+      <TriageChangedFilesList
+        accessibilityLabel="Files this GitLab merge request changes"
+        accessibilityLabelKey="plugins.gitlab.ui.filesLabel"
+        sections={sections}
+        focusPath={focusPath}
+        onFocusPath={setFocusPath}
+        active={active}
+        viewed={null}
+        renderBody={renderGitlabFileBody}
+        header={<PageFailureBanner state={state} />}
+        endContent={(
+          <PagedFooter
+            state={state}
+            loadMoreTitle={text('plugins.gitlab.ui.showMoreFiles', 'Show more files')}
+            onLoadMore={loadMore}
           />
-          {rawDiff.state.kind !== 'unavailable' ? null : (
-            <Banner
-              tone="warning"
-              title="Raw diff evidence is unavailable"
-              titleKey="plugins.gitlab.ui.rawDiffUnavailable"
-              description={failureDescription(
-                rawDiff.state.failure,
-                text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
-              )}
-            />
-          )}
-          {rawDiff.state.kind !== 'ready' ? null : (
-            <Stack gap="small">
-              <Text
-                variant="micro"
-                tone="neutral"
-                valueKey="plugins.gitlab.ui.rawDiffLabel"
-                fallback="Raw diff evidence · returned as text by GitLab"
-              />
-              {rawDiff.state.truncated ? (
-                <Banner
-                  tone="neutral"
-                  title="The raw diff was shortened"
-                  titleKey="plugins.gitlab.ui.rawDiffShortened"
-                  description="The returned prefix fits Happier’s Action-result boundary."
-                  descriptionKey="plugins.gitlab.ui.rawDiffShortened.description"
-                />
-              ) : null}
-              <Text variant="code" value={rawDiff.state.text} />
-            </Stack>
-          )}
-          {controller.diffLimitStatus === 'reported'
-            ? null
-            : (
-              // The prohibition that matters: a diff whose completeness GitLab
-              // did not state is never rendered as a complete one.
-              <Banner
-                tone="warning"
-                title="Diff-limit status unknown"
-                titleKey="plugins.gitlab.ui.diffLimitUnknown"
-                description="This deployment did not say whether it left any file out, so this list is not a claim that the diff is whole."
-                descriptionKey="plugins.gitlab.ui.diffLimitUnknown.description"
-              />
-            )}
-        </Stack>
-      )}
-      empty={(
-        <EmptyState
-          title="No changed files"
-          titleKey="plugins.gitlab.ui.noFiles"
-          description="GitLab reports that this merge request changes no files."
-          descriptionKey="plugins.gitlab.ui.noFiles.description"
-        />
-      )}
-      footer={(
-        <PagedFooter
-          state={state}
-          loadMoreTitle={text('plugins.gitlab.ui.showMoreFiles', 'Show more files')}
-          onLoadMore={controller.loadMore}
-          onRefresh={controller.refresh}
-          refreshLabel={text('plugins.gitlab.ui.rereadFiles', 'Re-read the changed files from GitLab')}
-          summary={`${String(state.rows.length)} file(s) read.`}
-          summaryKey="plugins.gitlab.ui.filesRead"
-          summaryValues={{ count: state.rows.length }}
-        />
-      )}
-      renderItem={(row) => (
-        <Item
-          title={row.path}
-          subtitle={changedFileSubtitle(text, row)}
-          accessoryOutsidePressable
-          accessory={<Row gap="small">
-            <Action.Copy value={row.path} variant="plain" accessibilityLabel={text('plugins.gitlab.ui.copyValue', 'Copy {item}', { item: row.path })} />
-            {row.collapsed !== true || changesUrl === null ? null : (
-              <Action.OpenExternal url={changesUrl} variant="plain" accessibilityLabel={text(
-                'plugins.gitlab.ui.openCollapsedFile',
-                'Open collapsed file evidence for {file} on GitLab',
-                { file: row.path },
-              )} />
-            )}
-          </Row>}
-        />
-      )}
-    />
+        )}
+      />
+    </GitlabFilesDiffContext.Provider>
   );
 }
 
 /* -------------------------------------------------------------------- Pipelines */
 
+function StandalonePipelinesPanel(props: Readonly<{ input: TriageDetailSurfaceInputV1; locale: string; nowMs: number }>): React.ReactElement {
+  return <PipelinesPanel locale={props.locale} nowMs={props.nowMs} controller={useGitlabPipelines(props.input)} />;
+}
+
 function PipelinesPanel({
-  input,
+  controller,
   locale,
   nowMs,
 }: Readonly<{
-  input: TriageDetailSurfaceInputV1;
+  controller: GitlabPipelinesControllerV1;
   locale: string;
   nowMs: number;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useGitlabPipelines(input);
   const { rollup, state } = controller;
+  const loadMore = useTriageSourcePanelPagingV1('pipelines', text('plugins.gitlab.ui.showOlderPipelines', 'Show older pipelines'),
+    state.canLoadMore, state.pending, controller.loadMore);
 
   if (state.kind === 'idle' || state.kind === 'loading') {
     return <LoadingState title="Reading the pipelines from GitLab" titleKey="plugins.gitlab.ui.readingPipelines" />;
   }
   if (state.kind === 'unavailable') {
     return (
+      <Stack gap="small">
       <ErrorState
         title="The pipelines are unavailable"
         titleKey="plugins.gitlab.ui.pipelinesUnavailable"
@@ -916,6 +975,8 @@ function PipelinesPanel({
           text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
         )}
       />
+        <TriageSourceReadFailureDetails failures={[state.failure]} />
+      </Stack>
     );
   }
 
@@ -967,7 +1028,7 @@ function PipelinesPanel({
         <PagedFooter
           state={state}
           loadMoreTitle={text('plugins.gitlab.ui.showOlderPipelines', 'Show older pipelines')}
-          onLoadMore={controller.loadMore}
+          onLoadMore={loadMore}
           onRefresh={controller.refresh}
           refreshLabel={text('plugins.gitlab.ui.rereadPipelines', 'Re-read the pipelines from GitLab')}
           summary={`${String(state.rows.length)} pipeline(s) read.`}
@@ -1013,9 +1074,12 @@ function PipelinesPanel({
  * account sees working approval state with one explanatory line — not a tab that reports the whole
  * feature as unavailable, which is what a coarse "approvals are Premium" reading would produce.
  */
-function ApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+function StandaloneApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+  return <ApprovalsSection controller={useGitlabApprovals(input)} />;
+}
+
+function ApprovalsSection({ controller }: Readonly<{ controller: GitlabApprovalsControllerV1 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useGitlabApprovals(input);
   const state: GitlabReadStateV1<GitlabApprovalsViewV1> = controller.state;
 
   if (state.kind === 'loading') {
@@ -1023,6 +1087,7 @@ function ApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV
   }
   if (state.kind === 'unavailable') {
     return (
+      <Stack gap="small">
       <ErrorState
         title="The approvals are unavailable"
         titleKey="plugins.gitlab.ui.approvalsUnavailable"
@@ -1031,6 +1096,8 @@ function ApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV
           text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
         )}
       />
+        <TriageSourceReadFailureDetails failures={[state.failure]} />
+      </Stack>
     );
   }
 
@@ -1082,7 +1149,7 @@ function ApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV
                 fallback="Approval rules are a paid GitLab tier feature and are not available on this deployment. The approval state above is complete."
               />
           )
-          : (
+          : (<>
             <Banner
               tone="warning"
               title="The approval rules could not be read"
@@ -1092,7 +1159,8 @@ function ApprovalsSection({ input }: Readonly<{ input: TriageDetailSurfaceInputV
           text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
         )}
             />
-          )}
+            <TriageSourceReadFailureDetails failures={[view.rules.failure]} />
+          </>)}
       <RefreshRow
         onRefresh={controller.refresh}
         pending={false}
@@ -1121,6 +1189,18 @@ function DiscussionThread({ input, row, proposals }: Readonly<{
   const earlierCount = earlierGitlabDiscussionReplyCountV1(replies, visibleCount);
   const shown = projectGitlabDiscussionRepliesV1(replies, visibleCount);
   const addedCount = Math.min(GITLAB_DISCUSSION_REPLY_WINDOW_V1, earlierCount);
+  const list = `discussion-replies:${row.id}`;
+  const title = text('plugins.gitlab.ui.discussion.showEarlier', 'Show {count} earlier replies', { count: addedCount });
+  const expand = React.useCallback(() => {
+    setVisibleCount((current) => expandGitlabDiscussionRepliesV1(current, replies.length));
+  }, [replies.length]);
+  const commands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => earlierCount === 0 ? [] : [{ title,
+    operation: { kind: 'setSourceItemExpanded', list, itemId: row.id, expanded: true } }], [earlierCount, list, row.id, title]);
+  useTriageSourcePanelIntentV1({ kind: 'setSourceItemExpanded', list }, async operation => {
+    if (operation.kind !== 'setSourceItemExpanded' || operation.itemId !== row.id || !operation.expanded || earlierCount === 0) return { status: 'unavailable' };
+    expand();
+    return { status: 'applied' };
+  }, commands);
   if (row.individualNote && replies.length === 0 && row.omittedNoteCount === 0) return null;
   return (
     <Stack gap="small">
@@ -1128,15 +1208,9 @@ function DiscussionThread({ input, row, proposals }: Readonly<{
           ones already on screen, which keeps the thread chronological. */}
       {earlierCount === 0 ? null : (
         <Button
-          title={text(
-            'plugins.gitlab.ui.discussion.showEarlier',
-            'Show {count} earlier replies',
-            { count: addedCount },
-          )}
+          title={title}
           variant="plain"
-          onPress={() => {
-            setVisibleCount((current) => expandGitlabDiscussionRepliesV1(current, replies.length));
-          }}
+          onPress={expand}
         />
       )}
       {/* Each reply keeps its own author and body: a thread concatenated into
@@ -1176,16 +1250,28 @@ function DiscussionThread({ input, row, proposals }: Readonly<{
 }
 
 /** The merge request's review state and its publication controls, above its Activity. */
-function MergeRequestReviewHeader({ input, proposals }: Readonly<{
+function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: ReviewCommentProposalReadV1;
+  approvals?: GitlabApprovalsControllerV1;
 }>): React.ReactElement {
+  // Publishing a review is one task: while its step is open, the review summary and approvals step aside.
+  const [publishing, setPublishing] = React.useState(false);
   return (
     <Stack gap="large">
-      <GitlabMergeRequestPublicationControls input={input} proposals={proposals} />
-      <ApprovalsSection input={input} />
+      {input.admittedReview && !publishing ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} reviewId={input.admittedReview.reviewId} /> : null}
+      <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={publishing} onOpenChange={setPublishing} />
+      {publishing ? null : approvals === undefined
+        ? <StandaloneApprovalsSection input={input} /> : <ApprovalsSection controller={approvals} />}
     </Stack>
   );
+}
+
+function AdmittedHappierReviewSummary({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
+  const summary = React.useRef<HappierReviewSummaryHandle>(null);
+  const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
+  useTriagePageRefresh(refresh);
+  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} />;
 }
 
 /** The non-host Reviews tab: the approvals and the discussions walk, on the shared stream. */
@@ -1195,6 +1281,7 @@ function ReviewsPanel({ input, locale, nowMs }: Readonly<{
   nowMs: number;
 }>): React.ReactElement {
   const proposals = useReviewCommentProposalsForEntry({
+    reviewId: input.admittedReview?.reviewId,
     linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),
     entry: { kind: 'pullRequest', url: input.observation.locator.webUrl },
   });
@@ -1298,18 +1385,49 @@ function GitlabDetailBody({
   );
   // One render-time read, passed down as data, so no child owns a hidden clock.
   const nowMs = Date.now();
-  const body = React.useMemo(() => projectGitlabDetailBody(input), [input]);
+  const mountedPanel = input.panel;
+  const offerStatus = useTriageEvidenceDisclosure().primaryWrite?.offerStatus;
+  const publishesStatus = offerStatus !== undefined && kindId === 'merge-request'
+    && mountedPanel !== undefined && mountedPanel !== 'actions';
+  const overview = useGitlabOverview(input, mountedPanel !== undefined);
+  const effectiveInput = React.useMemo(() => gitlabEffectiveInput(input, overview.value), [input, overview.value]);
+  const body = React.useMemo(() => projectGitlabDetailBody(effectiveInput), [effectiveInput]);
+  const pipelines = useGitlabPipelines(input, { active: kindId === 'merge-request'
+    && (publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks') });
+  const merge = body.fields.find((field) => field.kind === 'status' && field.id === GITLAB_MERGE_STATUS_FACT_ID);
+  const mergeValue = merge?.kind === 'status' ? merge.value : undefined;
+  const mergeTone = merge?.kind === 'status' ? merge.tone : undefined;
+  const approvals = useGitlabApprovals(input, { active: publishesStatus });
+  const review = React.useMemo((): TriageDetailSourceStatusV1['review'] => {
+    if (approvals.state.kind === 'loading') return 'reading';
+    if (approvals.state.kind !== 'ready') return undefined;
+    const { value } = approvals.state;
+    const kind = projectGitlabApprovalDecision(value);
+    return kind === null ? undefined : { kind, people: kind === 'approved' ? value.approvedBy : [] };
+  }, [approvals.state]);
+  const { state: pipelineState, rollup } = pipelines;
+  const checksRead = pipelineState.kind;
+  const noPipelines = pipelineState.kind === 'ready' && pipelineState.rows.length === 0
+    && pipelineState.incomplete === null && !pipelineState.canLoadMore && pipelineState.omittedRowCount === 0;
+  React.useLayoutEffect(() => {
+    if (!publishesStatus || offerStatus === undefined) return;
+    const checks: TriageDetailSourceStatusV1['checks'] = checksRead === 'idle' || checksRead === 'loading'
+      ? 'reading' : noPipelines ? 'empty' : checksRead === 'ready' ? { rollup } : null;
+    offerStatus({ kind: 'detail', merge: mergeValue === undefined || mergeTone === undefined ? null
+      : { value: mergeValue, tone: mergeTone }, checks, ...(review === undefined ? {} : { review }) });
+    return () => offerStatus(null);
+  }, [checksRead, mergeTone, mergeValue, noPipelines, offerStatus, publishesStatus, review, rollup]);
 
   const visible = gitlabVisibleDetailTabs(kindId);
   const tab = gitlabResolveSelectedTab(selected, visible);
 
   const panels: Readonly<Record<GitlabDetailTabIdV1, React.ReactNode>> = {
-    overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} />,
+    overview: <StandaloneOverviewPanel input={input} locale={locale} nowMs={nowMs} />,
     activity: kindId === 'merge-request'
       ? <MergeRequestActivityPanel input={input} locale={locale} nowMs={nowMs} />
       : <IssueActivityPanel input={input} locale={locale} nowMs={nowMs} />,
     changes: <ChangesPanel input={input} />,
-    pipelines: <PipelinesPanel input={input} locale={locale} nowMs={nowMs} />,
+    pipelines: <StandalonePipelinesPanel input={input} locale={locale} nowMs={nowMs} />,
     reviews: <ReviewsPanel input={input} locale={locale} nowMs={nowMs} />,
     comments: <CommentsPanel input={input} locale={locale} nowMs={nowMs} />,
     'work-sessions': <WorkSessionsPanel sessions={body.linkedSessions} />,
@@ -1322,16 +1440,18 @@ function GitlabDetailBody({
     return (
       <Screen safeArea>
         <TriageDetailPanel
+          scrollOwner={input.panelScrollOwner}
           panel={input.panel}
           ariaLabel={text('plugins.gitlab.ui.detailLabel', 'GitLab entry detail')}
           retention={Object.fromEntries(visible
             .filter((declaration) => ['overview', 'activity', 'changes', 'pipelines'].includes(declaration.id))
             .map((declaration) => [declaration.id === 'changes' ? 'files' : declaration.id === 'pipelines' ? 'checks' : declaration.id, declaration.retention]))}
           panels={{
-            overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} withWrites={false} />,
-            activity: panels.activity,
-            ...(kindId === 'merge-request' ? { files: panels.changes, checks: panels.pipelines } : {}),
-            actions: <GitlabActionsPanel input={input} />,
+            overview: <OverviewPanel input={effectiveInput} locale={locale} nowMs={nowMs} controller={overview} body={body} pipelines={pipelines} headerOwnsStatus={publishesStatus} />,
+            activity: publishesStatus
+              ? <MergeRequestActivityPanel input={input} locale={locale} nowMs={nowMs} approvals={approvals} /> : panels.activity,
+            ...(kindId === 'merge-request' ? { files: panels.changes, checks: <PipelinesPanel locale={locale} nowMs={nowMs} controller={pipelines} /> } : {}),
+            actions: <GitlabMutationControls input={effectiveInput} />,
           }}
         />
       </Screen>
@@ -1395,7 +1515,9 @@ function GitlabDetailSurface(context: RenderContext): React.ReactElement {
     );
   }
 
-  return <GitlabDetailBody input={admitted.input} kindId={admitted.kindId} />;
+  return <TriageDetailInstance scrollOwner={admitted.input.panelScrollOwner}>
+    <GitlabDetailBody input={admitted.input} kindId={admitted.kindId} />
+  </TriageDetailInstance>;
 }
 
 /**

@@ -87,7 +87,6 @@ describe('startDaemonMachineRegistration', () => {
         emitExternalSessionTranscriptUpdate: vi.fn(),
         executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
         sendMachineTransferEnvelope: vi.fn(),
-        sendTransferRelayV2Envelope: vi.fn(),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
@@ -108,6 +107,7 @@ describe('startDaemonMachineRegistration', () => {
           events.push(`worker-stopped:${attempt}`);
         }),
         refreshAssignments: vi.fn(async () => {}),
+        catchUp: vi.fn(async () => {}),
         pause: vi.fn(),
         resume: vi.fn(),
         handleServerUpdate: vi.fn(),
@@ -127,6 +127,7 @@ describe('startDaemonMachineRegistration', () => {
         stop: vi.fn(() => {
           events.push(`memory-stopped:${attempt}`);
         }),
+        waitForReady: async () => {},
         reloadSettings: vi.fn(async () => {}),
         clearIndex: vi.fn(async () => {}),
         ensureUpToDate: vi.fn(async () => {}),
@@ -143,6 +144,7 @@ describe('startDaemonMachineRegistration', () => {
           currentSessionId: null,
           currentPhase: null,
         })),
+        borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
         getTier1DbPath: vi.fn(() => null),
         getDeepDbPath: vi.fn(() => null),
       };
@@ -287,7 +289,6 @@ describe('startDaemonMachineRegistration', () => {
         emitExternalSessionTranscriptUpdate: vi.fn(),
         executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
         sendMachineTransferEnvelope: vi.fn(),
-        sendTransferRelayV2Envelope: vi.fn(),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
@@ -309,6 +310,7 @@ describe('startDaemonMachineRegistration', () => {
           if (attempt === 1) throw cleanupFailure;
         }),
         refreshAssignments: vi.fn(async () => {}),
+        catchUp: vi.fn(async () => {}),
         pause: vi.fn(),
         resume: vi.fn(),
         handleServerUpdate: vi.fn(),
@@ -325,6 +327,7 @@ describe('startDaemonMachineRegistration', () => {
         stop: vi.fn(() => {
           events.push(`memory-stopped:${attempt}`);
         }),
+        waitForReady: async () => {},
         reloadSettings: vi.fn(async () => {}),
         clearIndex: vi.fn(async () => {}),
         ensureUpToDate: vi.fn(async () => {}),
@@ -341,6 +344,7 @@ describe('startDaemonMachineRegistration', () => {
           currentSessionId: null,
           currentPhase: null,
         })),
+        borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
         getTier1DbPath: vi.fn(() => null),
         getDeepDbPath: vi.fn(() => null),
       };

@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it } from 'vitest';
 
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
@@ -23,7 +24,7 @@ describe('current UI context host ActionSpecs', () => {
       expect(ActionIdSchema.safeParse(id).success, id).toBe(true);
       expect(ActionSpecSchema.safeParse(spec).success, id).toBe(true);
       expect(spec.executionPlacement).toBe('client');
-      expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false, rpc: false });
+      expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true, rpc: false });
       expect(spec.inputSchema.safeParse(JSON.parse(spec.examples?.mcp?.argsExample ?? 'null')).success, id).toBe(true);
       expect(spec.inputSchema.safeParse(JSON.parse(spec.examples?.voice?.argsExample ?? 'null')).success, id).toBe(true);
       expect(clientActionUnavailable(id)).toEqual({ ok: true, result: { status: 'unavailable' } });
@@ -47,17 +48,34 @@ describe('current UI context host ActionSpecs', () => {
     expect(getActionSpec('workflow.authoring.draft.discard').safety).toBe('danger');
     expect(getActionSpec('workflow.authoring.draft.discard').requiredAuthority).toBe('present_user');
   });
-  it('never lets an agent approval waiver bypass human authority for draft Discard', async () => {
+  it('distinguishes review buffer clearing and reading from setting a JSON result value', () => {
+    const schema = getActionSpec('workflow.run.review.draft.set').inputSchema;
+    const address = { scope: { serverId: 'home-a', accountId: 'account-a' }, draftId: 'invocation-a',
+      runId: 'run-a', expectedContentRevision: '7' };
+    expect(schema.safeParse({ ...address, value: null }).success).toBe(true);
+    for (const operation of ['clear', 'show_newer'] as const) {
+      expect(schema.safeParse({ ...address, operation }).success, operation).toBe(true);
+      expect(schema.safeParse({ ...address, operation, value: null }).success).toBe(false);
+      expect(schema.safeParse({ ...address, operation, unexpected: true }).success).toBe(false);
+    }
+    expect(schema.safeParse({ ...address, operation: 'complete' }).success).toBe(false);
+    expect(schema.safeParse(address).success).toBe(false);
+  });
+  it('lets an approved (bypass) agent Discard reach the draft owner; agents ask by default', async () => {
     const actionId = 'workflow.authoring.draft.discard';
+    let reached = 0;
     expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), requiredByPolicy: false,
       context: { surface: 'agent', authority: 'account_automation' } })).toMatchObject({ required: false });
     const executor = createActionExecutor({
-      workflowAuthoringAction: async () => { throw new Error('Unapproved Discard reached the draft'); },
+      workflowAuthoringAction: async () => { reached += 1; return { discarded: true }; },
     } as unknown as ActionExecutorDeps);
+    expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+      context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     expect(await executor.execute('workflow.authoring.draft.discard',
       { scope: { serverId: 'home-a', accountId: 'account-a' }, draftId: 'draft-a' },
       { surface: 'agent', authority: 'account_automation', bypassApprovals: true }))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(reached).toBe(1);
   });
   it('publishes admitted Home layout and pool reorder invocation metadata', () => {
     for (const actionId of ['home.hub.layout.get', 'home.hub.layout.update', 'connectedServices.pools.reorder'] as const) {
@@ -99,7 +117,10 @@ describe('current UI context host ActionSpecs', () => {
       expect(spec.inputSchema.safeParse(JSON.parse(spec.examples?.mcp?.argsExample ?? 'null')).success).toBe(true);
     }
     expect(transactionSpec.inputSchema.safeParse({ scope, ref, transaction }).success).toBe(true);
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'composer.transaction.apply': [context.surface], 'composer.attachments.pick': [context.surface], 'repository.upload.pick': [context.surface] } }),
+      } as unknown as ActionExecutorDeps);
     expect(await executor.execute('composer.transaction.apply' as never, { scope, ref, transaction }, { surface: 'agent', authority: 'account_automation' }))
       .toEqual({ ok: true, result: { status: 'composerUnavailable' } });
     for (const [id, input] of [
@@ -124,8 +145,8 @@ describe('current UI context host ActionSpecs', () => {
     expect(spec.inputSchema.safeParse(input).success).toBe(true);
     expect(spec.inputSchema.safeParse({ ...input, prompt: 'do not submit' }).success).toBe(false);
     expect(spec.inputSchema.safeParse({ ...input, address: { ...input.address, machineId: 'caller-chosen' } }).success).toBe(false);
-    expect(spec.inputHints?.fields.map(field => field.path)).toEqual(['scope', 'draftId', 'stepId', 'address']);
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    expect(spec.inputHints?.fields.map(field => field.path)).toEqual(['scope', 'draftId', 'stepId', 'address', 'clientId']);
+    const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
     expect(await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation' }))
       .toEqual({ ok: true, result: { status: 'unavailable' } });
   });
@@ -133,10 +154,10 @@ describe('current UI context host ActionSpecs', () => {
     const input = { scope: { serverId: 'home-a', accountId: 'account-a' }, sourceId: 'source', position: { anchorId: 'anchor', placement: 'before' } };
     // The client-hosted execution port is the system boundary; real Protocol admission and result handling run below.
     const executor = createActionExecutor({ listReorder: async () => ({ status: 'refused', reason: 'todo_reorder_conflict' }),
-      isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+       } as unknown as ActionExecutorDeps);
     const context = { surface: 'agent' as const, authority: 'account_automation' as const };
     expect(await executor.execute('tasks.internal.reorder', input, context)).toEqual({ ok: true, result: { status: 'refused', reason: 'todo_reorder_conflict' } });
-    const headless = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const headless = createActionExecutor({} as unknown as ActionExecutorDeps);
     expect(await headless.execute('tasks.internal.reorder', input, context)).toEqual({ ok: true, result: { status: 'unavailable' } });
     expect(await executor.execute('tasks.internal.reorder', { ...input, orderedIds: ['source'] }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
@@ -184,7 +205,7 @@ describe('current UI context host ActionSpecs', () => {
   it('admits Find operations only on a mounted client and rejects corpus disclosure', () => {
     const spec = getActionSpec('ui.find' as never);
     expect(spec.executionPlacement).toBe('client');
-    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false, rpc: false });
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true, rpc: false });
     expect(spec.inputSchema.safeParse({ op: 'set', query: 'literal\\query', options: { regex: false, matchCase: true }, target: 'chat:1' }).success).toBe(true);
     expect(spec.inputSchema.safeParse({ op: 'read', query: 'ignored' }).success).toBe(false);
     expect(spec.inputSchema.safeParse({ op: 'step', direction: 0 }).success).toBe(false);

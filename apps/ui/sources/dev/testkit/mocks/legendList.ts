@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { vi } from 'vitest';
+import type { LegendListRef } from '@legendapp/list/react-native';
 
 export type LegendListMockState = {
     contentLength: number;
+    listen: ReturnType<LegendListRef['getState']>['listen'];
     isAtEnd: boolean;
     isNearEnd: boolean;
     isWithinMaintainScrollAtEndThreshold: boolean;
@@ -50,11 +52,31 @@ type CapturingLegendListMockOptions = Readonly<{
     emitViewability?: boolean;
     /** A warm measured recycler may finish its initial layout before its parent's passive effects. */
     emitLoadDuringLayout?: boolean;
-    /** Keep mounted cells until their item or the recycler's dataVersion changes. */
+    /** Keep mounted cells until their item, dataVersion or subscribed extraData changes. */
     memoizeItems?: boolean;
+    /** Observe memoized cell render work, including invalidation through extraData. */
+    onRenderItem?: () => void;
+    /** Observe commits at the external recycler boundary without replacing its owning UI. */
+    onCommit?: (props: Readonly<Record<string, unknown>>) => void;
     /** Stateful geometry feed: merged over the static defaults on every getState() read. */
     resolveState?: () => Partial<LegendListMockState> | null | undefined;
 }>;
+
+/**
+ * Canonical vi.mock factory for the whole package. Replace only the recycler;
+ * retain exports consumed by the real section-list adapter and capture its state
+ * through the callback when a test needs to inspect the native boundary.
+ */
+export async function createLegendListModuleMock(
+    options: Omit<CapturingLegendListMockOptions, 'original'> = {},
+    captureState?: (state: CapturingLegendListMockState) => void,
+): Promise<Omit<typeof import('@legendapp/list/react-native'), 'LegendList'>
+    & ReturnType<typeof createCapturingLegendListMock>['module']> {
+    const original = await vi.importActual<typeof import('@legendapp/list/react-native')>('@legendapp/list/react-native');
+    const captured = createCapturingLegendListMock(options);
+    captureState?.(captured.state);
+    return { ...original, ...captured.module };
+}
 
 export function createCapturingLegendListMock(
     options: CapturingLegendListMockOptions = {},
@@ -71,6 +93,9 @@ export function createCapturingLegendListMock(
         getScrollableNode: vi.fn(() => scrollableNode),
         getState: (): LegendListMockState => ({
             contentLength: 0,
+            // This fixture has static geometry: Legend subscriptions do not emit on registration,
+            // and always return cleanup. A pushed-state fixture can override this via resolveState.
+            listen: () => () => {},
             isAtEnd: true,
             isNearEnd: true,
             isWithinMaintainScrollAtEndThreshold: true,
@@ -98,10 +123,15 @@ export function createCapturingLegendListMock(
         item: unknown;
         index: number;
         dataVersion: unknown;
+        extraData: unknown;
         renderItemRef: React.RefObject<((input: Readonly<{ item: unknown; index: number }>) => React.ReactNode) | undefined>;
-    }>) => React.createElement('LegendListItem', null, itemProps.renderItemRef.current?.({ item: itemProps.item, index: itemProps.index })));
+    }>) => {
+        options.onRenderItem?.();
+        return React.createElement('LegendListItem', null, itemProps.renderItemRef.current?.({ item: itemProps.item, index: itemProps.index }));
+    });
     const LegendList = React.forwardRef<any, any>((nextProps, ref) => {
         props = nextProps;
+        React.useLayoutEffect(() => { options.onCommit?.(nextProps); });
         // Like the recycler, changing renderItem alone updates the callback but does not invalidate a cell.
         const renderItemRef = React.useRef(nextProps.renderItem);
         renderItemRef.current = nextProps.renderItem;
@@ -133,7 +163,7 @@ export function createCapturingLegendListMock(
                 .slice(0, options.renderItemLimit ?? nextProps.data.length)
                 .map((item: any, index: number) => options.memoizeItems ? React.createElement(MemoizedItem, {
                     key: nextProps.keyExtractor?.(item, index) ?? item?.id ?? String(index),
-                    item, index, dataVersion: nextProps.dataVersion, renderItemRef,
+                    item, index, dataVersion: nextProps.dataVersion, extraData: nextProps.extraData, renderItemRef,
                 }) : React.createElement(
                 'LegendListItem',
                 { key: nextProps.keyExtractor?.(item, index) ?? item?.id ?? String(index) },

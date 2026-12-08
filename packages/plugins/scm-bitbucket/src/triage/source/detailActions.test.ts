@@ -1,4 +1,4 @@
-import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
+import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
@@ -210,6 +210,19 @@ describe('Bitbucket builds plane', () => {
     expect(settled.runningCount).toBe(0);
     expect(settled.passingCount).toBe(0);
   });
+
+  it('omits totals when a native status could not be projected', async () => {
+    const seam = harness(url => url.includes('/pullrequests/42/statuses')
+      ? envelope([{ ...STATUS, state: 'SUCCESSFUL' }, { state: 'FAILED' }])
+      : undefined);
+    const settled = BitbucketBuildsResultV1Schema.parse(await listBitbucketBuilds(planeInput(), seam.context));
+    if (settled.kind !== 'builds') throw new Error('the valid status row remains available');
+    expect(settled.rows).toHaveLength(1);
+    expect(settled.omittedRowCount).toBe(1);
+    expect(settled).not.toHaveProperty('failingCount');
+    expect(settled).not.toHaveProperty('runningCount');
+    expect(settled).not.toHaveProperty('passingCount');
+  });
 });
 
 /* ------------------------------------------------------------------ comments */
@@ -326,13 +339,29 @@ describe('Bitbucket comments plane', () => {
   });
 });
 
-describe('Bitbucket detail continuation custody', () => {
-  it('refuses a forged same-origin continuation for another pull request and page geometry', async () => {
+describe('Bitbucket detail continuation admission', () => {
+  it('reads an unsigned versioned position through the admitted comments route', async () => {
+    const nextUrl = `${PULL_REQUEST_URL}/comments?page=2&pagelen=30`;
+    const seam = harness((url) => url === nextUrl
+      ? envelope([{ id: 2, content: { raw: 'continued page' } }])
+      : undefined);
+    // SIMPLIFY-CHALLENGE-1106 #7: the invocation owns credentials; paging is plain data.
+    const settled = BitbucketCommentsResultV1Schema.parse(await listBitbucketComments(
+      planeInput({ continuation: JSON.stringify({ v: 1, nextUrl }) }), seam.context,
+    ));
+    expect(settled.kind).toBe('comments');
+    if (settled.kind !== 'comments') throw new Error('expected the continued comments page');
+    expect(settled.rows.map((comment) => comment.body)).toEqual(['continued page']);
+    expect(seam.requests.map(({ url }) => url)).toEqual([PULL_REQUEST_URL, nextUrl]);
+  });
+
+  it.each([
+    { v: 1, nextUrl: `${PULL_REQUEST_URL.replace('/42', '/99')}/comments?page=7&pagelen=30` },
+    { v: 1, nextUrl: `${PULL_REQUEST_URL}/comments?page=7&pagelen=10` },
+    { v: 2, nextUrl: `${PULL_REQUEST_URL}/comments?page=7&pagelen=30` },
+  ])('refuses an unsupported route, page geometry, or version: %j', async (payload) => {
     const seam = harness(() => undefined);
-    const forged = JSON.stringify({
-      v: 1,
-      nextUrl: 'https://api.bitbucket.org/2.0/repositories/other/repository/pullrequests/99/comments?page=7&pagelen=10',
-    });
+    const forged = JSON.stringify(payload);
     const settled = BitbucketCommentsResultV1Schema.parse(
       await listBitbucketComments(planeInput({ continuation: forged }), seam.context),
     );
@@ -359,7 +388,7 @@ describe('Bitbucket detail continuation custody', () => {
     expect(seam.requests).toHaveLength(0);
   });
 
-  it('refuses a continuation this source did not mint', async () => {
+  it('refuses a malformed continuation', async () => {
     const seam = harness(() => undefined);
     const settled = BitbucketActivityResultV1Schema.parse(
       await listBitbucketActivity(planeInput({ continuation: 'not-a-token' }), seam.context),
@@ -588,8 +617,9 @@ describe('Bitbucket detail entity proof', () => {
     expect(settled.kind).toBe('unavailable');
     if (settled.kind !== 'unavailable') throw new Error('unreachable');
     expect(settled.failure.code).toBe('route-body-mismatch');
-    // The credential never reaches the successor repository's comments at all.
-    expect(seam.requests.map((request) => request.url)).toEqual([PULL_REQUEST_URL]);
+    // The entity proof runs alongside the read-only subresource GET and discards the
+    // successor repository's comments before returning to the caller.
+    expect(seam.requests.map((request) => request.url)).toContain(PULL_REQUEST_URL);
   });
 
   it('proves the entity again before a continued page, not only before the first', async () => {
@@ -622,10 +652,10 @@ describe('Bitbucket detail entity proof', () => {
     expect(second.kind).toBe('unavailable');
     if (second.kind !== 'unavailable') throw new Error('unreachable');
     expect(second.failure.code).toBe('route-body-mismatch');
-    expect(replaced.requests.map((request) => request.url)).toEqual([PULL_REQUEST_URL]);
+    expect(replaced.requests.map((request) => request.url)).toContain(PULL_REQUEST_URL);
   });
 
-  it('spends no provider request proving an entity for a continuation it did not mint', async () => {
+  it('spends no provider request proving an entity for a malformed continuation', async () => {
     const seam = harness(() => undefined);
     const settled = BitbucketCommentsResultV1Schema.parse(
       await listBitbucketComments(planeInput({ continuation: 'not-a-token' }), seam.context),
@@ -637,7 +667,7 @@ describe('Bitbucket detail entity proof', () => {
 
 describe('Bitbucket authoritative Overview and Diff planes', () => {
   it.each([
-    { description: `## Fresh description\n\n${'Useful markdown paragraph.\n\n'.repeat(200)}**Final detail**`, truncated: false },
+    { description: `## Fresh description\n\n${'x'.repeat(MAX_TRIAGE_TEXT_UTF8_BYTES_V1 + 1)}\n\n**Final detail**`, truncated: false },
     { description: `## Large description\n${'"\\\n🚀'.repeat(Math.ceil(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 10))}`, truncated: true },
     { description: '', truncated: false },
   ])('keeps native Overview markdown independently of list-summary bounds ($truncated)', async ({ description, truncated }) => {
@@ -693,7 +723,7 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
       await readBitbucketOverview(planeInput(), seam.context),
     );
     expect(settled.kind).toBe('unavailable');
-    expect(seam.requests).toHaveLength(1);
+    expect(seam.requests).toHaveLength(2);
   });
 
   it('follows the provider raw-diff redirect, keeps diffstat, and truncates the result by Action bytes', async () => {
@@ -701,9 +731,9 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     const oversized = `diff --git a/a.ts b/a.ts\n${'"\\\n'.repeat(4_000_000)}🚀`;
     const seam = harness((url) => {
       if (url.endsWith('/pullrequests/42/diff')) {
-        return { status: 302, headers: { location: redirected } };
+        // HttpService follows the provider redirect and returns its final resource.
+        return { bodyBytes: oversized, finalUrl: redirected };
       }
-      if (url === redirected) return { bodyBytes: oversized };
       if (url.includes('/pullrequests/42/diffstat')) {
         return envelope([{
           status: 'modified',
@@ -732,8 +762,7 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
       raw: { ...settled.raw, text: `${settled.raw.text}${nextCodePoint}` },
     })).toBe(false);
     expect(seam.requests.find((request) => request.url.endsWith('/pullrequests/42/diff'))?.redirect)
-      .toBe('manual');
-    expect(seam.requests.some((request) => request.url === redirected)).toBe(true);
+      .toBe('follow');
   });
 
   it('fits file rows together with Bitbucket 555 raw-result framing', async () => {
@@ -779,21 +808,115 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     expect(isExternalActionResultWithinResponseEnvelopeLimitV1(settled)).toBe(true);
   });
 
-  it('refuses a raw-diff redirect outside the Bitbucket API origin before sending credentials', async () => {
-    const seam = harness((url) => {
-      if (url.endsWith('/pullrequests/42/diff')) {
-        return { status: 302, headers: { location: 'https://example.invalid/stolen.diff' } };
-      }
-      if (url.includes('/pullrequests/42/diffstat')) return envelope([]);
-      return undefined;
+});
+
+describe('Bitbucket detail entity-proof + subresource overlap', () => {
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 12; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
     });
-    const settled = BitbucketDiffResultV1Schema.parse(
-      await readBitbucketDiff(planeInput(), seam.context),
-    );
-    expect(settled.kind).toBe('unavailable');
-    if (settled.kind !== 'unavailable') throw new Error('unreachable');
-    expect(settled.failure.code).toBe('untrusted-diff-redirect');
-    expect(seam.requests.every((request) => request.url.startsWith('https://api.bitbucket.org/')))
-      .toBe(true);
+    return { promise, resolve };
+  }
+
+  function createDeferredHarness(
+    route: (url: string) => Promise<StubReply> | StubReply | undefined,
+  ) {
+    const startedUrls: string[] = [];
+    const http = {
+      async request(input: { url: string }) {
+        startedUrls.push(input.url);
+        const reply = (await route(input.url)) ?? { status: 404, body: { error: { message: 'not routed' } } };
+        return {
+          status: reply.status ?? 200,
+          finalUrl: reply.finalUrl ?? input.url,
+          headers: reply.headers ?? {},
+          body: reply.bodyBytes instanceof Uint8Array
+            ? reply.bodyBytes
+            : new TextEncoder().encode(
+              typeof reply.bodyBytes === 'string'
+                ? reply.bodyBytes
+                : reply.body === undefined ? '' : JSON.stringify(reply.body),
+            ),
+        };
+      },
+    } as unknown as Parameters<typeof createInvocationContext>[1];
+    const { connectedAccounts } = createConnectedAccountsStub({
+      accounts: [{ accountId: 'account-1' }],
+    });
+    return { context: createInvocationContext(connectedAccounts, http), startedUrls };
+  }
+
+  it.each([
+    {
+      name: 'readBitbucketDiff',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => readBitbucketDiff(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/diffstat', '/pullrequests/42/diff'],
+      route: (url: string): StubReply | undefined => {
+        if (url.endsWith('/pullrequests/42/diff')) return { bodyBytes: 'diff --git a/a.ts b/a.ts\n' };
+        if (url.includes('/pullrequests/42/diffstat')) {
+          return envelope([{ status: 'modified', lines_added: 1, lines_removed: 0, old: { path: 'a.ts' }, new: { path: 'a.ts' } }]);
+        }
+        return undefined;
+      },
+      expectedKind: 'diff',
+    },
+    {
+      name: 'listBitbucketActivity',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketActivity(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/activity'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/activity') ? envelope([{ approval: { date: '2026-08-01T00:00:00Z' } }]) : undefined
+      ),
+      expectedKind: 'activity',
+    },
+    {
+      name: 'listBitbucketBuilds',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketBuilds(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/statuses'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/statuses') ? envelope([]) : undefined
+      ),
+      expectedKind: 'builds',
+    },
+    {
+      name: 'listBitbucketComments',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketComments(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/comments'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/comments') ? envelope([]) : undefined
+      ),
+      expectedKind: 'comments',
+    },
+  ])('$name overlaps entity proof with read-only subresource GETs', async ({
+    invoke,
+    expectedSubresourceFragments,
+    route,
+    expectedKind,
+  }) => {
+    const proofGate = createDeferred<StubReply>();
+    const seam = createDeferredHarness((url) => {
+      if (url === PULL_REQUEST_URL) return proofGate.promise;
+      return route(url);
+    });
+
+    const pending = invoke(seam.context);
+    await flushMicrotasks();
+
+    // Proof is still pending, yet the subresource GET(s) must already have been dispatched.
+    expect(seam.startedUrls).toContain(PULL_REQUEST_URL);
+    for (const fragment of expectedSubresourceFragments) {
+      expect(seam.startedUrls.some((url) => url.includes(fragment))).toBe(true);
+    }
+
+    proofGate.resolve({ body: provenPullRequest() });
+    const settled = await pending;
+    expect(settled.kind).toBe(expectedKind);
   });
 });

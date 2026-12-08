@@ -6,9 +6,156 @@ tools, MCP, CLI, Machine RPC, the public HTTP API, and plugins. The point of the
 a new capability is added by declaring a row, not by writing a command, a tool, a route, a
 permission check and a confirmation dialog five times.
 
+In unreleased 0.3 source, bundled UI Actions explicitly declare `agent` and
+`plugin` so agents and plugin callers can invoke the same intent. A UI Action
+with a person-only requirement declares `personOnly: true` and omits `agent`.
+The database row download uses that exception because it needs a person-selected
+file destination. Agents can use `rows/export` to obtain the content.
+`definePlugin` preserves the authored surfaces. All callers go through the
+existing Action availability, settings and approval policy.
+
+In unreleased 0.3 source, `machines.scheduled.list` and
+`machines.scheduled.watch` read native cron, systemd timers, launchd schedules or
+Windows Task Scheduler through the Machine's existing inventory custody and
+protected Action transport. The caller supplies `pageSize` and optional `offset`;
+`nextOffset` requests another page. Sources report read failures independently.
+Readable sources can also report `observation: {kind: 'unavailable', reason}`,
+which retains useful rows while exposing a failed native producer. Reads load on
+page presentation and explicit refresh; push uses existing native producers where
+available, without polling or adding a systemd subscription source. An explicit
+`refresh: true` also reattaches failed observations. Command bodies and executable arguments are never returned or
+stored on the server. The daemon shares one native observation across pages;
+UI data consumers share the existing demand, cancellation and recovery store.
+
 This page describes the platform's owners and its admission vocabulary. The public HTTP wire
 contract lives in [api.md](api.md#external-action-api-developer-preview-source-contract); the CLI
 host is in [cli-architecture.md](cli-architecture.md#action-derived-command-arguments).
+
+In unreleased 0.3 source, `machines.reachability.configure` retains the firewall
+owner's exact prior owned rules, unit, table and boot state in the existing
+encrypted device-local Action receipt. Receipt storage uses the operation owner's
+existing admission failure semantics; progress alone does not rewrite it. The
+scoped V2 operation read and Action detail expose the saved capture without an
+interactive task or an SSH connection. This is recovery material, not evidence
+that restoration occurred. A later publication failure retains the capture
+alongside the actual failure code and diagnostic cause. The existing
+24-hour/50-settled-operation retention applies. There is no Home-side durable
+copy: a fresh reader still needs the
+daemon's outbound Home route.
+
+A Reachability Join whose credential file removal cannot be confirmed carries
+`credentialCleanup: 'recoveryRequired'` in the returned and retained
+`outcome_unknown` result. `errorCode` remains the native stage's typed refusal
+when that stage failed. Confirmed cleanup leaves the disposition absent.
+
+In unreleased 0.3 source, `machines.vitals.summaries.list` can carry the
+per-Machine Action or RPC `errorCode` on an `unavailable` row. It carries only
+the code. Offline Machines and rows without a typed refusal omit the field.
+
+In unreleased 0.3 source, plugin-provenance-only Actions are excluded from
+standalone CLI invocation by the canonical Action spec exposure normalizer.
+`actions get`, generated help and Action context descriptions direct callers to
+the host-mounted import, which supplies the mounted plugin caller. An explicit
+Machine does not supply that provenance. This includes external-session
+materialization and plugin self-revocation; their execution provenance checks
+remain enforced.
+
+In unreleased 0.3, a server-to-daemon transport refusal retains its closed RPC
+code and validated `failureCause` through the existing Action failure projection.
+The request envelope supplies the correlation ID. Plain requests return the
+Action failure; protected requests return the non-content HTTP refusal. RPC
+prose and encrypted result content never enter that projection. Untyped forwards
+retain `target_unavailable`; a lost acknowledgement retains its existing unknown
+outcome. The dispatcher does not retry a refusal.
+
+In unreleased 0.3 source, the plugin dispatcher owns finite-operation admission.
+Before admission, the requesting view's abort signal cancels the request. After
+admission, that signal releases the view's subscriber while the existing finite
+runner completes. Deliberate Stop uses `action.operations.cancel` for the exact
+operation. Transient reads and input forms retain their ordinary abort behavior.
+A prepared New Session handoff stays on the existing device-local operation
+result record while its view is detached. Opening that operation consumes the
+handoff once through the ordinary plugin New Session producer; it neither
+prepares another checkout nor admits another operation. Account retirement still
+withdraws the captured Account's presentation authority.
+
+In unreleased 0.3 source, contextual Run, opinion and Workflow forms open in the
+shared [Start presentation](app-shell-panes.md). Opening, editing, choosing a
+reviewer or recipe, Back and dismissal do not admit work. Explicit Start or Ask
+uses the existing Action executor and that Action's approval policy. An empty
+review, plan or delegate slash command opens the form; the same command with
+instructions executes directly through the existing composer resolution owner.
+Accepted results replace Start in place, and an origin marker opens the accepted
+result without submitting again. Ordinary New Session and prepared composer
+text retain their existing explicit Send flow.
+
+In unreleased 0.3 source, the failed deployment receipt's investigation outcome
+consumes typed Action results from its linked Session and that Session's admitted
+approval Artifacts. It carries produced PR, approval, operation and new receipt
+addresses into the existing outcome rows. An approval request is not approval,
+a command's recorded exit code is validation evidence, and a receipt acknowledgement
+is not observed recovery. Recovery comes only from matching canonical deployment
+health. Agent reports, including skipped checks, remain reported Session output;
+their prose grants no authority. Repair remains an explicit choice under the
+existing Action approval profile, with no automatic merge or redeploy.
+
+Plugin Action input forms and `selectActionInput` use the shared anchored-sheet
+chrome. Session-address, review and Session-recipe selectors return their typed
+selection or cancellation without invoking the effect; `executeAction` remains
+a separate Action invocation. Review selection reuses the Run form's options,
+and recipe selection reuses the Session recipe body. Source disclosure, Account
+scope and approval admission stay with the existing domain and Action owners;
+presentation adds no Action ids or per-step authorization.
+
+In unreleased 0.3 source, `notifications.test` tests an existing saved health
+alert destination. Its input addresses the Home, controller Machine, source,
+channel, saved destination index (from zero) and expected saved-source revision;
+it accepts no message or destination
+override. The shared approval preparation discloses the sending controller,
+exact saved destination and off-app encryption boundary for both UI and agents.
+Several saved destinations may use the same provider; the index identifies the
+exact row within the expected source revision.
+Execution admits the current saved source once and uses the existing notification
+delivery owner. Results distinguish sent, paused, off and unavailable. Quiet
+hours can pause a Test. A paused source or saved Off suppresses off-app delivery
+while committed health notices remain in Inbox.
+
+In unreleased 0.3 source, the prompt picker exposes selection and application
+through `ui.prompts.picker.select` and `ui.prompts.picker.apply` after
+`ui.prompts.picker.open`. Selection addresses a Library document, built-in token,
+or exact sent-message identity in the open picker. Application inserts or sends
+through that mounted composer's existing controller, preserving argument
+selection, submission locks and stale-draft refusal. Explicit composer addresses
+cover Session, Home and New Session inputs; an absent or closed target is reported
+without applying to another composer.
+
+`ui.prompts.history` reads the same open picker's Account-global, device-decrypted
+Sent-before projection. Its `read`, `page`, `stop` and `retry` operations retain
+the history owner's coverage and progress. A page returns the accepted projection;
+it does not imply complete Account history. Closing the picker releases demand.
+Stop releases the invoking consumer's wait without cancelling another consumer's
+shared read. Explicit Retry replaces the obsolete page or Session hydration;
+late retired replies cannot publish its replacement's result or cursor.
+No decrypted history is searched by the server.
+
+`session.messages.pins` reads, pins or unpins through the existing device-local
+pin persistence owner, scoped to the exact Home, Account and Session. These
+Actions act on the answering client device; pins are not synchronized between
+devices. Pin and unpin are idempotent and use the same message/route identity as
+the transcript row. All three Action families use canonical client dispatch,
+admission and Agent/MCP/CLI exposure. The Action catalog remains the authority
+for schemas, approval requirements and surface availability.
+
+In unreleased 0.3 source, `sessions.external.backgroundFollow.set` accepts
+`{ sessionId, enabled }` on UI, Agent, MCP and CLI surfaces. Session placement
+resolves the linked Session's owning daemon without requiring a running Session
+process; the daemon's existing follow-policy owner retains metadata persistence,
+lease reconciliation and recovery. Settings and header toggles use this Action.
+Their mounted invocation retains its exact link and Account lifetime across Ask,
+then rechecks that intent before transport and before local metadata catch-up.
+A predecessor daemon cannot enable the retired raw-delta follow data plane;
+enabling returns the existing typed unsupported result, while disabling retains
+the released provider-named transport adapter.
 
 In unreleased 0.3 source, Agent and external MCP Action tools default to
 `discoverable_only`, with the shared direct allow-list and each Action's explicit
@@ -22,6 +169,23 @@ availability, authority, and approval checks. Settings uses this resolver for
 its default label. `happier mcp serve` captures Account Action settings at
 startup; restart that MCP process after changing its exposure preferences.
 
+In unreleased 0.3 source, advertisement reads the runtime's Account Action
+settings provider, including CLI list/describe, standalone MCP and native Voice
+prompts. The native Voice function carries a generic Action envelope; its
+prompt inventory is filtered, while the protocol decoder retains the full catalog.
+An environment setting is an explicit override for ordinary unscoped CLI use; it does not replace a credential-bound runtime's Account policy.
+Settings predicts confirmation through the execution approval router, including
+its UI confirmation result. For a declaration whose inherited confirmation
+depends on input, both Ask first and Allowed remain explicit saved choices.
+Resetting to Default restores the declaration's input-dependent behavior.
+
+In unreleased 0.3 source, configuring unused retention admits its scheduled
+Stop or Suspend. The managed policy runtime carries that consent to the selected
+effect without a new approval card when the unused window expires. Per-Machine
+Keep running remains available. Manual Stop/Suspend, Delete and absolute-deadline
+effects keep their normal Action review. This follows the 2026-11-06 owner ruling;
+retention still uses the existing live-work and native-effect owners.
+
 In unreleased 0.3 source, an automatic managed-Machine retention wait superseded
 before policy admission or native execution settles as `cancelled`. A successful
 manual Stop or Delete therefore does not turn that obsolete wait into a failed
@@ -30,6 +194,83 @@ explicit Action conflicts, admission failures and issued native effects keep
 their existing settlement semantics. Pending Stop/Suspend recovery uses the
 Home's policy-admission provenance projected in the controller census, rather
 than treating matching desired and submitted intents as policy ownership.
+
+In unreleased 0.3 source, `machines.setup.adminAccess.inspect` returns the saved
+`adminAccess` policy and `metadataVersion` from one metadata snapshot alongside
+the native observation. Supply those values as `expectedAdminAccess` and
+`expectedMetadataVersion` to `machines.setup.adminAccess.set`; observed sudo
+power does not establish the saved policy. Matching Protocol and daemon readers
+reload together for this closed response extension.
+
+In unreleased 0.3 source, `machines.setup.adminAccess.set` writes the reviewed
+desired policy through the target daemon's existing Machine metadata field CAS,
+including plain and E2EE Accounts with every app client offline. The receiving
+daemon rechecks exact Machine admission before each write; field comparison
+preserves unrelated metadata changes, while revision comparison returns contention.
+An acknowledged desired write remains successful if the caller subsequently
+disconnects. A lost acknowledgement is observed without blindly replaying the write.
+The result reports desired policy and metadata version, not administrator power.
+A normal correlated Action invokes the canonical Machine administrator host
+adapter after successful desired settlement; its separate `effect` reports the
+host result without rolling back acknowledged desired intent. The host settles
+an administrator change from exact native verification and a clean interpreter
+exit when the final native result record is lost. Activity displays that settled
+result. An unknown host outcome triggers one observation refresh, never effect
+replay. If reconciliation was not attempted, the optional effect is absent.
+Desired success alone must not be presented as a successful host grant or revocation.
+
+A correlated administrator change uses the existing Action operation and admitted
+system-task owners. Ask publishes a nonsecret `sudo.password` descriptor on that
+same operation and waits for its transient answer; it does not return a successful
+host result while unanswered. The native sudo runner starts first. It asks when
+sudo challenges for the selected administrator, or at root readiness when the
+incumbent native rule already permits root. A sudo exit before either point or
+a first-hop challenge for a different principal reports that the daemon's native
+Ask route is unavailable. Saving Ask does not
+establish that route after native sudo permission has been removed. Restore the
+reviewed Ask sudoers rule through the Machine's console before retrying.
+The shared setup/reboot response validator requires
+the Home-admitted `present_user` authority, original Actor and Custodian, exact
+Machine/installation/encryption mode, and current Manage admission. Ordinary
+Account automation cannot answer it, and no password becomes an Action operand,
+operation record or saved secret. Uncorrelated desired-only writes remain
+metadata-only; tracking must not manufacture physical effect intent.
+
+Composed source tests exercise person answer, cancellation, currentness loss and
+automation refusal. The semantic current-version UI response hook is implemented;
+its rendered secure-answer consumer is still an integration handoff. Installed
+native sudo/PAM and cross-platform interactive validation remain release checks.
+
+Administrator-access approval preferences consume the shared P40 policy owner:
+the admitted target Machine's preference overrides the global Action preference;
+an ambient selected Machine or an Environment preference cannot select this
+Action's policy. The existing settings adapter emits scoped `actions.policy.set`
+intent and the shared permission-changing Allowed notice with an exact-key
+Ask-first revert. Unsupported scoped placement or enablement requests are
+rejected by that semantic schema, never converted into a global write. This is
+the shared data contract; rendered Machine controls and warning composition
+remain with their UI owners.
+
+In 0.3 development source, the managed-Machine Add draft initializes a missing
+enrollment identity from the provisioner's declared `enrollmentRole` and the
+selected native facts' `guestPlatform`. A declared server with a Linux guest
+drafts the dedicated `happier` user-service, Server role and Preauthorized mode.
+The selected options' optional `enrollmentRole` overrides the descriptor role.
+Personal or undeclared roles draft the existing personal user; a sandbox role
+drafts the guest process. A server without guest-platform facts also keeps the
+existing personal user. A declared server with a macOS or Windows guest keeps
+the existing personal-user path and explains
+that dedicated-user enrollment is unsupported there. The controller's platform,
+provisioner id, transport and image name never select this default.
+Explicit identities, including Ask, are preserved. This is one UI draft producer,
+not a Protocol admission fallback; required identity validation remains in place.
+For a dedicated identity, the configurator's "On the machine" section discloses
+the `happier` user and edits administrator access (None, Ask each time,
+Preauthorized) on that same draft. Ask
+stays Ask until its named administrator validates against the identity schema;
+Create stays disabled meanwhile and never falls back to the default. The new
+administrator's password is not collected here: bootstrap asks for it once through
+the managed-bootstrap establish response.
 
 In unreleased 0.3 source, `localServices.inventory.list` accepts
 `projection: 'count'` with its existing target and returns the strict
@@ -52,6 +293,34 @@ replacement restricted credentials retire it. Invocation cancellation remains
 separate from Account-only cleanup. A manual Session launch refused before
 dispatch ends its local attempt and returns the mounted composer to its existing
 failure surface, preserving the draft for another Send.
+
+A signed external Action spends one Home verification per target at ingress, the
+same decision whether it arrived over RPC or the local HTTP route. Effect sites
+then consume local cancellation and the installation pin, so admitted work
+finishes and withdrawal applies at the next signed request. Approval replay is a
+new admission: its requester preparation and signed effect each verify once, then
+replay work stays local. For an Account request, Home verifies the retained root
+Action while the installation signature binds the approved effect, input and
+target. In unreleased 0.3 source, an original Account proposal whose retained
+root is `approval.request.create` spends its reopened requester's ordinary Account
+credential for the witnessed approved effect's HTTP calls. The proposal root stays
+on the approval; it is not an HTTP credential for a different Action. Missing
+requester custody or a mismatched approval refuses without borrowing the daemon's
+Account. Home retains normal credential-epoch and resource authorization. Session
+and Workflow-origin roots keep their existing signed owners; PAT replay checks
+the resolved effect against the captured grant.
+An admitted Workflow leaf retains its exact Run-start authorization root in the
+approval origin and uses its own invocation request ID for correlation. The
+installation signs the leaf input using existing custody; replay resolves the
+admitted Run and invocation without admitting the original principal again.
+Ordinary origins still require the root request ID, and protected original
+envelopes retain exact digest, target and runtime-demand binding.
+A forwarded child keeps its receiving Machine's proof.
+A standalone CLI rejoining a deferred Agent approval's recorded outcome uses the
+original daemon's approved-replay RPC to publish through its authenticated Machine
+input, for both present-person and terminal credentials. Both retain the original
+delivery ID instead of minting another attributed Session input. Terminal credentials
+retain their automation authority and fresh consent restrictions.
 
 The unreleased Files & Editor work adds workspace replace preview/apply and SCM
 blame intents through this same catalog. Preview and blame are safe reads;
@@ -93,12 +362,13 @@ surface projections are separate from these development-source contracts.
 
 In the same development source, `composer.transaction.apply` accepts
 `reviewComment.add` with the canonical review-comment draft (anchor, selected-text
-snapshot, body and inclusion choice). On a mounted editable Session composer,
-the host resolves that Session's workspace and upserts through the workspace
+snapshot, body and inclusion choice). Review-comment-only transactions also
+work before the editable Session composer mounts, through its retained document.
+The host resolves that Session's workspace and upserts through the workspace
 review-draft owner used by editor, diff and Problems Ask. The operation keeps
 unsent text and plugin attachments intact and never sends a message. The safe
 composer Action's existing approval settings apply. The UI's direct use of that
-same draft owner also retains selection context before the composer mounts.
+same draft owner retains the same selection context before the composer mounts.
 
 The unreleased 0.3 editor work adds `file.editor.save` and
 `file.editor.resolve` through the existing scope Action family. They address the
@@ -108,7 +378,8 @@ answering client's mounted editor, optionally by `tabId`; an absent owner is
 `discardDraft` and reports `resolved` or `unavailable`. Automated callers keep
 the normal approval default. The filesystem write Action remains a danger
 Action, with `uiConfirmation: 'direct'` for a present user's Save; explicit
-per-Action approval settings still apply. Inline and upload saves carry the same
+per-Action approval settings still apply. The mounted Save result settles at the
+write receipt; its display refresh cannot hold the editor's write slot. Inline and upload saves carry the same
 raw-byte `expectedHash` to the shared guarded replacement owner. Use mine writes
 against the shown disk hash and Undo is guarded too. These are development
 integration contracts, not a release or live-validation claim; [file editor
@@ -135,7 +406,42 @@ operand and one/many cardinality through `sessionTarget`. The shared
 `sessionTargets` owner resolves authorized qualified addresses before approval.
 `session.message.send` and `session.status.get` consume self, manager, workers
 (direct or recursive), siblings, Followers, Following, Discussion participants,
-and matching filters; `session.open` requires exactly one result.
+matching filters, and explicit `{selector:'sessions', addresses:[{serverId, sessionId}, ...]}`
+selections. `session.open` requires exactly one result. The `sessions` arm is
+appended last to `SessionTargetSelectorV1Schema` for stored Collection schema
+widening. Explicit selections must be nonempty. The schema deduplicates by Home
+and Session, and the exact-reference admission owner resolves every address
+before any effect. The UI Account executor admits addresses from its own Home,
+so callers submitting to several Homes must dispatch separately per Home.
+
+Session settings Actions used by bulk Compose declare `sessionId` with
+`cardinality: 'many'`. They include `session.permission_mode.set`,
+`session.model.set`, `session.mode.set`, `session.config_option.set`,
+`session.connected_services_auth.set`, `session.capabilities.set` and
+`session.agent.transition`. The declaration lets the same executor resolve and
+fan out those operands with the ordinary Action policies. See
+[existing-Session field application](agent-transition.md#existing-session-field-application)
+for how Compose plans those operations.
+
+To retry from an agent, use the failed addresses from the fan-out result as
+the next explicit Session selector, grouped by Home and Action operands. For
+an engine switch, read the current Agent first and send a transition only if
+the target still needs to switch. If message admission was ambiguous, reuse
+the original message identity (`localId`, or the plugin’s `idempotencyKey`).
+
+Fan-out starts all targets on a Home concurrently when each target's Machine
+placement is known, including targets on the same Machine. Placement comes
+from the authorized Session status projection.
+If any target has unknown Machine placement, its whole Home runs sequentially.
+The executor preserves positional child request ids and selection-ordered final
+results. Hosts can pass `context.onSessionTargetResult` to receive the executor's
+per-target progress event `{actionId, position, target, result}` as each target
+settles, including typed failures and cancellations. The in-process callback
+lets hosts update result rows directly and is separate from the Action input
+and plugin Host Event contracts.
+Hosts can observe the assigned child request through the in-process
+`context.onSessionTargetStart` callback. Bulk Compose uses that request to
+display the Home's managed Start operation while it is in flight.
 Plain Session IDs retain their existing result shape. Group sends/status reads
 return each target's outcome. Native participant recipients remain separate
 inside-Session routing identities.
@@ -157,15 +463,28 @@ projections. The picker delegates to this Action; it owns no separate traversal.
 Inspection creates no effect or approval. The eventual operation prepares its
 own current selection once, then retains that concrete list for approval/replay.
 
+In the development composer's To picker, **Matching** edits the shared Session
+list filter and previews it through that inspection Action. **Use these** is
+enabled only for complete, nonempty coverage. It retains the filter as draft
+intent, not the preview's concrete rows. Sending prepares the then-current
+selection; approval and its replay retain that prepared list. Choosing a filter
+neither sends input nor grants access.
+
 In unreleased 0.3 source, the SDK host-Action `execute` overload and UI Action
 execution options accept `sessionAddress: ActionSessionAddressV1` when a caller
 already holds an exact Home/Session result. This is a routing constraint, not a
 selector or grant: the Action's declared operand must contain exactly one plain
 Session-id string matching the address, and canonical resolution must yield
 that same single qualified target before policy or effects. Selector objects,
-reserved selector shorthand and contributed-Action references do not accept
-this option. The host retains its original authorization anchor, captured
-Account, explicit credential fences and retirement cancellation. CLI execution
+reserved selector shorthand do not accept this option. Contributed-Action
+references accept it only for a tuple returned by the host Session picker or
+Session-list read to the same plugin in the captured Account lifetime, or
+inherited from a containing Action's host-admitted `sessionTargetsV1`. A raw
+plugin-authored tuple supplies neither. The canonical resolver binds the Action's
+declared exact operand and checks the caller's authorized Session corpus before
+producing that snapshot; the plugin never supplies the snapshot. The host retains its original
+authorization anchor, captured Account, explicit credential fences and retirement
+cancellation. CLI execution
 cannot use the option to leave its admitted Home. Omitting it preserves existing
 selection and fanout behavior; no qualified-string grammar is introduced.
 
@@ -181,6 +500,21 @@ target in approval custody; changed membership never expands it during replay.
 Preparation reads remain signed under the admitted `action.invoke` or
 `session.targets.resolve` root. Selection grants no additional handler or
 Session mutation authority.
+
+An explicitly read-only contributed Action can declare a nonempty exact ID
+array with `sessionTarget: { field: 'sessionIds.*', cardinality: 'many' }`.
+The Session-target owner deduplicates IDs and admits each one on the request's
+Home. It invokes the handler once with the admitted IDs and their host-issued
+addresses. A Session-stamped Resource can admit only its stamped address.
+The host wraps the authored result as `{ kind: 'sessionReadSet', result, failures }`.
+For a targeted contribution, the operation's result schema validates the
+authored `result` when the handler runs. The host returns the admission failures
+alongside it. Each refused ID has the same `session_target_unavailable` result for missing,
+foreign, and inaccessible Sessions. When every ID is refused, `result` is
+`null` and the handler does not run. An Action schema can also offer another
+selector that omits the array. That call resolves zero Session targets and
+returns the handler's ordinary result. An explicit host-bound Session address
+still requires a matching operand.
 
 For Session-placed Actions with exact targets in 0.3 development, original CLI
 invocation reuses the ingress selector owner and the protected-message Session transport lookup
@@ -206,6 +540,41 @@ marks over retained evidence keep their existing local Home, Session-access and
 saved-scope checks. Live capture, generation, commit-plan application and live
 content-key marks need the daemon's installed backend owner. Machine-wide saved
 inventory still requires an explicit Machine target.
+
+In unreleased 0.3 source, `review.start` accepts an ordered `reviewers` roster.
+Engine entries carry their own model, Role, Profile, credentials and options;
+repeating an engine creates distinct selections. Session and model entries use
+the shared executable-participant contracts, and person entries carry the
+canonical principal and required/optional request. Authored `steps` keep their own
+roster and instructions; `then` selects `report` or one `fix` pass. Native single
+reviewers retain execution-run completion. Mixed and staged starts compose
+ordinary Workflow blocks and return Workflow completion. Each authored stage
+runs once; the optional fix sends one request to the selected Session. The final
+`review.get` reads persisted coverage, finding counts and human verdicts. Execution
+can finish while a requested person's verdict is still pending. The Review record
+owns these facts; callers do not infer them from the number of runs.
+Existing saved and accepted Workflow definitions retain their authored loops
+and effects, with historical engine-list inputs decoded at the Review owner.
+
+The Workflow Review view requests `includeContentArtifact: true` when it needs
+the Review record. Home then includes the exact caller-authorized Artifact in
+that snapshot. Earlier Homes return the same aggregate and the UI opens the
+record with the existing exact Artifact read.
+
+In unreleased 0.3, `review.apply` also accepts a Review id and a destination
+Session. Its existing executor reads the Review's canonical finding pages,
+selects accepted findings through the shared acceptance owner, and sends one
+verification-and-fix request through `session.message.send`. It does not start
+another review. Historical requests carrying raw findings retain their existing
+input contract and consume current persisted acceptance at the same owner.
+The `{ reviewId, destination: 'prompt' }` arm prepares that same fresh prompt
+without a Session or message delivery. Its result is `{ status: 'prepared',
+prompt, commentIds }`; no currently accepted findings returns `unchanged`.
+Clients copy the returned prompt through their existing clipboard owner or open
+an editable draft with `session.authoring.open({ seed: { prompt } })` and the
+ordinary authoring placement fields. Neither consumer formats findings again.
+Agent and MCP requests ask for approval by default; a person's saved surface
+waiver uses the existing Action approval policy.
 Prepared review-workspace materialization remains at the host-stamped source
 plugin owner; it has no public CLI, Agent, MCP or Machine RPC entry point.
 
@@ -218,7 +587,13 @@ and the release-owned live check.
 
 Preparation and the existing approval Artifact retain the concrete address
 list. Replay rechecks each target's current access and input admission without
-expanding changed relations. Missing or incomplete selector backing returns
+expanding changed relations. Explicit `approval.request.create` uses the same
+declared-operand binder as ordinary admission: a one-target scalar selector is
+replaced with its reviewed Session id before custody, including a contributed
+Action's declared field beneath `action.invoke.input`. Indexed operands retain
+their exact reviewed slots. Replay refuses a missing or mismatched binding;
+changing the manager cannot redirect an approved Goal or contributed Action.
+Missing or incomplete selector backing returns
 `session_target_unavailable` before fanout; an empty group and a one-target
 cardinality mismatch have distinct results. Matching consumes the complete,
 authorized Follow preview/filter owner and refuses unavailable candidates or
@@ -255,6 +630,12 @@ Pass, failure, cancellation and a terminal turn without a result are distinct
 outcomes, not inferred from silence. `session.message.reply` fulfills the exact
 named input rather than choosing a new destination; `session.update.post`
 publishes progress through Follow policy and is not an ask or a reply.
+
+An explicit pass is `reply: { kind: 'pass' }` on `session.message.reply`, with
+the receiving Session and original `requestLocalId`; an explicit answer uses
+the same Action's answer arm. Neither is a new `session.message.send`. A
+question raised to the person instead uses `session.user_action.answer` under
+its own authority rules, including the admitted manager exception.
 
 The [original input's reply custody](pending-delivery.md#correlated-session-answers-03-development)
 owns fulfillment and inline-versus-later disposition. Returned answers are
@@ -314,6 +695,24 @@ Handoff availability remains the handoff owner's source-and-target decision, not
 an inference from a ready destination. These source contracts still need the
 coordination program's integrated live repair and handoff validation.
 
+In 0.3 development source, agents, Session MCP and CLI callers can read
+`session.handoff.status.get` and invoke the existing typed
+`session.handoff.prepare_target.resume` on the retained target Machine. Resume
+uses the observed `handoffId`, `jobId` and `expectedRevision`, plus an explicit
+`attemptId`, through the same persisted recovery owner as Inbox Resume. It does
+not start a replacement handoff; preparation, commit and abort remain private
+lifecycle steps. The daemon's typed revision, identity and recovery failures
+remain visible to callers.
+
+For a sandbox preset, first run `machines.managed.acquire` and wait for its
+managed operation to settle. Read the enrolled Machine id with
+`machines.managed.get` and use it as the destination for the independently
+admitted `session.handoff`. A failed acquisition leaves the source running.
+For signed handoff between Machines, the receiving daemon applies the Session
+isolation policy during the existing capability preflight. A bare destination
+that requires a sandbox returns `handoff_target_requires_sandbox_preset` before
+workspace preparation or source cutover.
+
 In 0.3 development source, `actions.policy.get` and `actions.policy.reset` read or
 reset one exact `{ actionId, audience }` preference. `actions.policy.set` accepts
 that target with `mode: 'allowed' | 'ask_first' | 'off' | 'default'`, or a typed
@@ -328,11 +727,86 @@ Changes require human authority: Agent/MCP requests use the ordinary approval fl
 and a saved waiver cannot let an agent approve its own policy relaxation. These
 operations accept no raw settings patch.
 
+In 0.3 development, `session.board.item.upsert` and
+`session.board.layout.update` default to Allow on every exposed surface. The
+existing current-Session admission still refuses an Agent's mutation of another
+Session before approval. `session.presentation.apply` already targets only the
+current Session and defaults to Allow. These are per-Action defaults, not a
+declarative-Note classifier; explicit Actions settings still apply. Existing
+network creation review, network widening, added host Actions and `copySource`
+retain their contextual Ask defaults and ordinary waiver behavior. Hosts pass
+those already-admitted consequence facts through the existing approval-policy
+hook; changing a declaration does not erase them.
+
+In unreleased 0.3 source, `foreign_session_html` is the policy audience for
+authored HTML that someone other than the viewer wrote or can change: HTML in a
+Session the viewer does not own; HTML widgets on a surface whose Account is not
+the viewer, or on the Board or companion of a Session the viewer does not own,
+whatever the widget's target; and, for every viewer including the owner, HTML
+widgets on a widget surface (Project dashboard, Work Board, plugin-page or
+core-page area) or from a saved widget definition that other people can edit
+or have edited. "Other people can edit or have edited" is one server-decided
+fact from the existing Artifact sharing reader (`readArtifactAudienceFactsV1`),
+from the same grant-list read that says the Artifact is shared: an edit or
+admin grant, a recipient's own read, or `writtenByOthers`. The server sets
+`Artifact.writtenByOthers` in `updateArtifactTx` whenever an Account besides the
+owner writes the header or body, never clears it (grant changes, revokes and the
+owner's later writes, including restores, keep it), and returns it with the
+owner's grant list. View-only grants and a public link cannot change the HTML,
+so on those shares the owner's own HTML keeps the owner's ordinary policy unless
+someone else wrote it. A read that cannot say counts as writable by others.
+Two residuals are deliberate: copying someone else's HTML into the owner's own
+new Artifact is the owner's own act and makes it theirs, and content another
+Account wrote before the `writtenByOthers` migration is not marked, because the
+server has no earlier record of who wrote it. The surface's own layout read
+carries the fact (`othersCanWrite` beside `isShared`); a saved definition reads
+it once per revision through the same reader and mounts once it is known.
+Static HTML still renders. The id keeps its existing spelling.
+It is not a transport surface: the mounting host supplies the class once, from
+the Session access projection or the surface it read, never from HTML input.
+The shared Actions policy defaults this audience to Off, returning
+`action_disabled` without creating an approval. Own-Session HTML and HTML on
+the viewer's own surfaces that nobody else can edit keep their ordinary policy. A Session's own
+Board items are not reclassified by Session sharing: an edit recipient of a
+Session can already prompt its owner's agent, which acts with the owner's
+authority. The existing per-target Settings control and
+`actions.policy.set` let the person choose Allowed, Ask first or Off for host
+and contributed Actions; all normal target and authority admission still applies.
+There is no Project override or browser-click requirement.
+When this audience requests an Action with Ask first, the existing durable
+approval origin retains its host-produced caller class. Replay restores that
+fact into the same Actions policy context, so a later Off choice is honored
+just as it is for an ordinary UI request; approving a proposal does not erase
+its originating audience. This adds no separate replay approval check.
+
+Resources use the same policy owner and Settings intents with the qualified
+policy target `<pluginId>/resources/<localId>`. This is a permission target,
+not a runnable Action or another Resource reader. Foreign HTML cannot read or
+watch it by default. Explicit Allowed reaches the existing Resource transport;
+Off or Default refuses it. Resources have no approval continuation, so their
+Settings control does not offer Ask first; an API-authored Ask first returns
+typed `approval_required` without opening a Resource or inventing a prompt.
+The deliberate choices live in the additive
+`actionsSettingsV1.callerSurfacePolicies.foreign_session_html` map. Allowing
+this audience does not override global Off or normal authority admission.
+
 In 0.3 development, choosing Ask first or Allowed in Settings → Actions restores
 inheritance when that answer matches the Action's default for that surface.
 The settings writer reads the shared approval policy, including contributed
 Action declarations and the Source Control confirmation preference; it clears
 only that surface's approval override or waiver and preserves neighbouring settings.
+One exception keeps Allowed explicit: an Action may declare
+`approvalPolicy.agentDefaultForInput`, an Agent/MCP Ask default for inputs with
+one consequence only. `requiresDefaultApprovalFloor` applies it on the surfaces
+that share the Agent default, Settings shows that the default still asks
+(`approvalAskedForInput`), and choosing Allowed writes the surface waiver
+instead of restoring inheritance. `session.spawn_new` declares it for
+`managedTargetPlacement` (owner decision 2026-11-12): an Agent or MCP request
+that places the new Session inside one of the person's managed targets asks
+first, and the person can allow it on the Agent or MCP target of Create
+session. The person's own app and CLI requests keep their surface defaults.
+The daemon's placement owner (`prepareSessionTargetPlacement`) only consumes
+an already-admitted request; it does not decide approval a second time.
 
 The development Account reader normalizes predecessor `session_agent` policy to
 `agent` at the shared Action-settings owner, including explicit Require, disable
@@ -368,6 +842,17 @@ retry with an exact candidate. No client-discovery Action is required for that
 recovery. Unadvertised device labels remain null. No focus timer or polling is
 introduced.
 
+In unreleased 0.3 source, a present-user App can discover and address other
+connected Apps through the same Machine-scoped `answering-client.v1/` carrier
+and target selector. The carrier must belong to its Account; it retains the
+existing Machine-key encryption and does not require daemon execution. Discovery
+includes the calling App and its nullable device label. An explicit `clientId`
+may select that App or another eligible App. Theme Actions map a disconnected
+selection to the typed `client_not_connected` result without fallback or a queue.
+The existing Action executor decides admission and approval once; the receiving
+App consumes that admitted continuation. Other reverse RPC methods retain their
+authenticated daemon source requirement.
+
 Contributed plugin client Actions use the same receiver selection. Invoke the
 host `action.invoke` envelope with optional `clientId` alongside `action` and
 `input`; the selector is not a field in the plugin's business input. The shared
@@ -376,7 +861,14 @@ Supplying `clientId` for a non-client contributed Action returns
 `client_routing_not_applicable` before its handler runs.
 
 Generic client-placed Actions from a bound Session reach an eligible App viewing
-that Session through the existing Session reverse-RPC method. An absent viewer
+that Session through one fixed Session reverse-RPC method per Machine socket.
+The dispatch payload and the answering-client routing envelope carry the target
+Session id without changing the admitted requester context. Each App advertises
+its rendered Session membership through its existing `ui-focus` socket metadata;
+the server selects holders before applying the focus tie-break. An unfocused
+holder remains eligible, and switching Sessions changes one socket metadata
+message rather than registering rooms on every Machine. The App checks its
+current mounted Session at the point of effect. An absent viewer
 returns typed unavailability. Explicit mounted Work, current-context command, Workflow draft,
 Library view and plugin execution-origin addresses keep their routing contracts;
 Library view and execution-origin discovery enumerate the connected clients.
@@ -384,12 +876,36 @@ Standalone CLI destination selectors are not caller Sessions: opening a Session
 uses the answering App even when that destination is not already viewed. Agent
 bridges and explicit Session caller provenance retain their bound routing.
 
+In 0.3 development, an Agent, MCP or CLI terminal Action with a Home-qualified
+Session resource address uses the answering App’s viewed destination for that
+Session. An explicitly addressed pane instance keeps its own workspace. Opening
+a retained terminal returns a pane member and preserves its process and output.
+
 Voice conversation (including History) and client-placed Settings operations use the generic answering-client
 room even for a Session caller, so visiting Home or Settings does not withdraw
 them. They use the same exact-client, sole-client and focus selection rule among
 signed-in clients connected to the target Machine; absence returns `noClient` with
 a `connect_client` recovery instruction. Composer and other view-specific
 operations retain their exact Session routing.
+
+In 0.3 development, workspace controls address the answering client's window,
+not the invoking Agent's viewed Session. An explicit `clientId` still selects
+only that eligible client; it never falls back to another window.
+
+Notch controls, the display inventory, desktop window opens and
+`session.open` with `presentation: 'overlay'` or `'window'` use the desktop
+responder for the authenticated Home and Account. The existing answering-client
+selector applies within that room. A background Agent Session can reach its
+desktop even when a browser has focus. An exact `clientId` must belong to that
+room. When the room is empty, the existing Action-specific absence result
+applies. The mounted overlay and native window owners still settle their own
+availability. Desktop routing requires matching 0.3 development components.
+
+In 0.3 development, client-placed widget Actions route from their qualified
+surface owner. Home, Project, plugin-area and core-page surfaces use the Account
+answering client even when the invoking Agent's Session is in the background.
+Session Board and Companion surfaces use their explicit owner's Session room.
+The existing exact-client selection and typed absence rules still apply.
 
 In 0.3 development, `ui.pet.choose` is the shared UI, Agent and MCP pet-selection
 Action, executed by the answering client through the existing reverse dispatcher.
@@ -400,6 +916,161 @@ effect owner validates the current pet catalog and feature availability. Off,
 Ask first and Allowed use ordinary per-Action policy; rejected or failed choices
 leave selection unchanged. Account settings and device settings retain their
 existing storage shapes.
+
+In unreleased 0.3 source, `pet.import` imports a registry identity
+(`source: { kind: 'registry', sourceId, itemId }`) or a Machine package locator
+(`source: { kind: 'machine', machineId, packagePath }`, or `sourceKey`). Both
+return `{ pet }`, the Account-library entry. Registry acquisition uses the
+existing registry fetch owner; Machine acquisition uses the existing daemon
+importer. The Account endpoint validates the sheet and enforces the library
+quota. Registry origins retain only source and item ids. `pet.delete` takes
+`accountPetId` and uses the existing delete endpoint for Undo. Agent imports
+require ordinary Action approval; Store Add is the person's explicit approval.
+
+The existing approval preview carries `PetImportPreviewV1` (successful daemon
+validation and a daemon source-key preview handle). `readPetImportConfirmationV1`
+projects that pending request for Add as Keep; `readPetImportOutcomeV1` projects
+execution as `added`, `could_not_add`, `library_full` or `pet_sync_off` while
+retaining the owner's error code. An added result supplies the Account entry
+and a `pet.delete` Undo invocation; Undo leaves the original Machine package.
+The existing approval result carrier is `ApprovalRequestV2.execution`; retained
+review facts receive that same `execution`, and consumers read
+`readPetImportOutcomeV1(approval.execution)` or `confirmation.outcome`. No new
+Artifact or outcome store is involved.
+
+The bundled Apache-2.0 `hatch-pet` skill uses `pet.import` for its final import.
+`useCreatePetSession` opens the existing Codex session-authoring flow with its
+ordinary skill inclusion. The skill checks Python, Pillow and WebP
+on the chosen Machine before generating images. No model allowlist or separate
+dependency preflight is added.
+
+Hatch progress uses the existing command-result carrier: the command's final
+stdout line contains `HatchPetProgressV1`, read by
+`readHatchPetProgressFromToolResultV1`. `projectHatchPetProgressPlanV1` derives
+the four checklist steps and the drawn pose count, retaining step and pose
+failures. The shared Create entry uses the existing New Session seed's optional
+`intro: { title, body, scene, suggestions }`. Its `scene` is a built-in
+`HappierSceneId`; Create declares `ideas` and opens the full New Session page
+through the seed navigation owner, including when Docked Composer is selected,
+so its intro and attached hatch skill have their first-screen region. The existing draft presentation
+exposes the intro for the shipped EmptyState, while unseeded Sessions retain
+their existing first screen. This host-only addition does not change the plugin
+New Session seed schema. It adds no Artifact type or Todo schema.
+
+In 0.3 development, `links.openExternal { url, clientId? }` opens an HTTP(S) link
+on the answering app through its existing platform opener. Explicit Provider,
+connected-account, documentation, terminal and content links, including plugin
+`Action.OpenExternal`, share this Action's policy admission. It uses the generic
+answering-client route even when the invoking Agent's Session is in the
+background. Its safe/write declaration uses an explicit configurable `egress`
+agent approval default, shared by MCP, and direct present-user confirmation. MCP and Voice discover
+`links_open_external`; the CLI exposes `links open-external`. Voice explicitly
+requires approval by default through `requiredSurfaces: ['voice']`, because it
+is a non-agent surface and does not inherit `agentDefault: 'egress'`. Explicit
+Require/Waive preferences still apply, and the URL stays in live-only custody. An absent client
+or refused operation opens nothing; there is no
+headless opener or automatic retry. OAuth query and fragment values stay in
+live invocation custody and are omitted from approval Artifacts and Action
+observations. A platform refusal returns `external_link_unavailable`; cancellation
+or denial before opening has no outward effect. A successful open retains its
+status acknowledgement if cancellation arrives during the platform call.
+Automatic continuations of already-admitted authentication
+Actions retain their existing owners. The separate mounted
+`browser.view.openExternal` still opens the current URL of its exact Browser view.
+
+In 0.3 development, a visible Session Browser discovers daemon-owned views through
+one initial `daemon.browser.view.list` and a parked `daemon.browser.view.watch` on
+that Session's native view membership. The broker publishes approval-executed
+opens even when this app has no local Action operation snapshot. Watch uses the
+same Account-scoped Machine transport and discovery projection as list; hiding,
+unmounting or changing scope cancels its wait. Each presented Browser host has one
+wait, independent of its number of native views. Older daemons retain one-shot
+discovery and the existing visible retry path; no polling fallback is introduced.
+
+In 0.3 development, Browser extension Actions choose a Machine before a saved
+profile. `browser.profiles.available` resolves those choices through the existing
+`browser.extensions.list` Action, including saved profiles with no extensions.
+Install also accepts a new profile name; update, enable, disable and remove use
+existing profiles. List can omit the profile to include all saved profiles. A
+daemon reply without profile inventory reports unavailable choices rather than
+an empty inventory.
+
+In 0.3 development, `browser.profile.logins.import` uses one closed `kind`-based
+Action for a selected managed profile. Public operands contain Machine, Session,
+view, profile and source selections; public results contain per-record metadata.
+Cookie values travel only through private Machine RPC, using the existing
+Account-mode transport. E2EE exchanges remain encrypted toward Home; Plain
+exchanges are server-readable and the confirmation must disclose that fact.
+The Session agent and anyone able to drive that browser can use imported logins.
+
+The managed Browser overflow menu exposes this Action as **Import sign-ins…**.
+`BrowserSurfaceHost` supplies the exact destination to `BrowserLoginImportSheet`;
+the sheet chooses cookies from a selected Machine/profile/sites or personal
+passkey references, then invokes the existing confirmed Action. Source and
+destination Machines may differ. Its disclosure states that the Agent and other
+drivers can use imported sign-ins, and explains Home-readable Plain transport
+and same-OS-user access to active software keys. The sheet reports per-record
+outcomes and renders the nonzero-counter refusal as a reason to sign in normally.
+
+Native cookie discovery runs only when the import confirmation opens. Source
+discovery, source reads and destination insertion require Machine Manage through
+the canonical RPC route policy. The standard Firefox profile locations on
+Windows, macOS and Linux are supported for SQLite schemas 10–17. Chrome,
+Chromium, Edge and Brave profiles are listed from each vendor's standard root and
+`Local State`; the chosen profile's `Cookies` database is read from a private
+temporary copy because the running browser locks it. Decryption uses only the
+person's own OS authorization, acquired once per read and only when a selected
+record needs it: macOS Keychain Safe Storage (v10, the OS shows its own
+prompt), Linux `peanuts` (v10) or the secret-service/KWallet key (v11), and the
+Windows DPAPI-protected `Local State` key (v10). Windows app-bound v20 records
+are skipped with `app_bound_encryption`; the existing optional `reason` carries
+the same actionable English copy as the import UI: Chrome locks these cookies
+to Chrome; import from Firefox, or sign in once in Happier's browser, which
+remembers the sign-in. Edge is not offered as an alternative: Microsoft's
+[Windows Edge policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/ApplicationBoundEncryptionEnabled)
+documents app-bound encryption from Edge 127, enabled when unset. Happier does not elevate, call Chrome's
+elevation service or inject into Chrome. A refused or locked key settles as
+`source_locked`. `chromiumCookieSource.ts` owns this adapter; OS tools run
+through `execFileWithDeadline` with argument arrays. Unknown formats and Safari
+source stores return typed unsupported results.
+Partition/container cookies are skipped explicitly. Source stores are never
+modified and only the chosen profile and sites are queried. The destination is
+managed Chromium through CDP; a system WebView is unsupported. Imported data
+shares the existing ephemeral profile's Session-close, logout and explicit-purge
+lifetime. Source logout does not revoke a copied login. Partial/unknown native
+outcomes are visible and never automatically replayed. Real OS/browser and
+cross-Machine login validation remains with RU2's composed QA wave.
+
+The same Action's `kind: 'passkeys'` accepts Saved Secret references. A private
+client read opens those resources through the existing Account-mode owner, then
+sends the actual selected key material only through private Machine RPC. It does
+not return an assertion or put private keys in public operands, results or
+observations. The standard Action approval decision supplies activation consent;
+there is no second import approval owner.
+
+Passkey ingestion currently accepts one Chromium CDP resident `Credential`
+export through `secrets create NAME --passkey-format chromium-cdp`, using the
+existing hidden stdin adapter and `secrets.create` resource writer. It requires
+explicit backup flags and preserves the RP, credential and user identity. Native
+activation validates PKCS#8 ECDSA P-256 keys. Extension payloads, nonresident and
+nonexportable credentials are unsupported. CXF exports omit the required backup
+metadata and are unsupported rather than given invented flags. See the
+[CDP credential contract](https://chromedevtools.github.io/devtools-protocol/tot/WebAuthn/#type-Credential).
+
+Only credentials with a zero counter activate currently; native `-1` counter
+semantics keep assertions at zero. As an accepted limitation, nonzero source
+counters remain in custody and receive `source_format_unsupported` with the
+reason `this passkey tracks a usage counter` before native effects. The person
+keeps normal sign-in for that site; no counter-writeback path is installed.
+Chromium enforces RP/origin binding. Active keys follow the managed profile's
+purge lifetime; closing all native targets also removes activation. A failed
+clone into a newly opened target can require explicit reimport. J4/J5 loaded
+Chromium login, wrong-origin and purge checks remain owed to RU2's shared QA wave.
+
+Scoped exemption: non-HTTP links such as `mailto:`, `tel:`, app deep links and
+`file:` links in Markdown or other UI remain client-local person actions. They
+do not use `links.openExternal`; their existing platform behavior is unchanged,
+without a new scheme policy or another opener.
 
 In 0.3 development, Machine-placed `browser.view.openExternal` keeps its strict
 `{ browserSessionId, viewId, commandId }` input. The daemon forwards it through
@@ -431,12 +1102,16 @@ approval.request.list --input-json '{"status":"open"}' --json`, or MCP's
 `action_execute` with that Action id and input. The read validates each approval's
 Artifact header and body before returning metadata for built-in and plugin
 approvals; it does not hydrate transcripts or return approval bodies.
+The status filter uses the current approval lifecycle schema, including
+`executing` and `outcome_unknown`; these selections do not broaden to all statuses.
 The existing page bound is 1–100 matching entries (default 32). Optional
 `actionId` filters built-in approvals by Action id; plugin Action approvals use
 `action.invoke`. `workflowRunId` selects open requests whose admitted execution
 origin caller is that Run, including participant invitations and external plugin
 Actions, alongside Discussion-result publications correlated by their admitted
-return binding. It defaults the status to `open`. The Run page uses that same
+return binding. This selection uses the authenticated portable Home identity,
+so a request created under another device's local profile id remains discoverable;
+a different Home or Run does not match. It defaults the status to `open`. The Run page uses that same
 approval correlation over the open-request projection;
 unrelated document arrivals do not rescan the Artifact inventory. Discovery
 uses the existing kind/state query and exact body hydration, and ends once
@@ -449,9 +1124,42 @@ nonmatching Artifacts. It grants no access or decision authority.
 `approval.request.get {artifactId}` is available wherever `approval.request.decide`
 is available and returns the request with declared confidential plugin inputs
 redacted. Older plugin requests without disclosure metadata withhold their input.
+In 0.3 development, an untargeted CLI Get or List uses the signed-in Account's
+Artifact store on Home and works without a daemon.
 Both reads are discoverable through Action search. Their
 approval-control admission remains separate from deciding or executing an
 approval; listing pending work grants no decision authority.
+
+Both policy-generated and explicit approval creation resolve the requesting
+Session through one owner: the calling context first, then valid transcript
+origin metadata, then the target Session. Supplied transcript metadata cannot
+replace an already known caller.
+
+Successful plugin-install and Discussion approval creation consumes the Artifact
+returned by the create acknowledgement, including an existing same-id winner;
+a conflict fetches the incumbent. Live-only target settlement uses its admitted
+executing request and the existing transition writer, without an extra pre-settlement
+read. Deployment Environment removal selects its open approvals by the existing
+private subject index before reading their bodies; body admission and the
+open-status compare-and-swap still decide each cancellation.
+
+Restricted API-token reads also enforce the approval subject's granted Session
+or Machine, using private headers to narrow body reads and the admitted body to
+authorize disclosure. A Machine envelope supplies routing, not authority over
+every approval in the Account. Session subjects use the existing authoritative
+Session-to-Machine resolver for both pre-hydration list admission and exact get;
+the recorded execution Machine neither grants nor excludes a Session after it moves.
+Private headers distinguish subject kind from the requesting Session, and strict
+body correspondence checks that hint. Older headers without the hint may describe
+either subject; listing excludes them only when neither possible subject is granted,
+and the admitted body still decides disclosure.
+Unknown or ungranted subjects are withheld, while unrestricted backend reads
+retain their Account scope.
+
+In 0.3 development source, public approval reads retain automatic-check trigger
+and Run references, but omit admitted subjects, including each selected trigger's
+retained subject, and private human-decision custody. Private Artifact reads
+retain those facts for the existing approval continuation.
 
 Daemon plugin approvals retain the host-stamped caller materialization's Machine
 in the existing execution origin and Artifact header when no explicit Machine
@@ -501,8 +1209,9 @@ no retry queue or process-restart guarantee and does not waive current daemon,
 credential, approval-origin or publication admission.
 
 In 0.3 development, open Action approval cards remain available in an inactive,
-resumable Session. The Artifact owns the decision; the approving app replays it
-or the daemon retains custody. `deriveTranscriptInteraction` preserves the access
+resumable Session. The authenticated Action owner accepts the decision; the
+Artifact retains its history. The approving app delivers the decision to the
+execution owner, or the daemon retains custody. `deriveTranscriptInteraction` preserves the access
 grant for these decisions independently of process activity. Tool permission
 prompts still require a live process. Public and read-only transcript surfaces
 continue to withhold decisions.
@@ -516,7 +1225,35 @@ tombstone and attachment-cleanup path. A missing connected app fails the approva
 with `unavailable` / `noClient`; a rejected draft revision reports
 `session_draft_conflict`. A lost deletion response or failed cleanup reports
 `outcome_uncertain`: inspect the exact draft before requesting another deletion.
-Homes without draft synchronization retain local-only deletion.
+Homes without draft synchronization retain local-only deletion. An in-flight
+deletion keeps the Account and draft captured at invocation when the composer
+opens another draft, so the acknowledged tombstone also removes the original
+local copy.
+
+In unreleased 0.3 source, a standalone CLI's blocking Account Action with
+live-only private input retains that input in the original invocation. An
+authenticated `approval.request.decide` sends only the exact approval and Home
+identities through the existing Account RPC relay to its request-id-bound CLI
+endpoint. The endpoint is registered before publication and waits for the
+original blocking waiter before delivering live decision authority. Generic
+Artifact writes, including a stored `approved` label, cannot authorize execution.
+Current credential and immutable-subject checks precede the existing execution
+claim and settlement. Distinct duplicate origins are refused, never selected by
+focus. No private operand travels in the decision transport or durable approval;
+there is no daemon, stored-consent or plaintext-recovery fallback if that CLI
+has exited. This development contract does not claim loaded-runtime validation.
+
+The same rule covers live contributed Actions and Execution Run host Actions:
+stored approval labels never release their waiting execution. Their original
+hosts register the waiter before publishing the Artifact, so an authenticated
+decision can arrive before the creation acknowledgement. `approval.request.decide`
+delivers the live decision through the existing target owner or Session RPC;
+the shared coordinator rejects a substituted subject before releasing custody.
+The host approval page routes that RPC through the Home its Artifact reader
+actually opened, not the creator's device-local profile id in the stored subject.
+The original invocation retains final currentness and requester-confirmation
+checks. Rejection, cancellation and completed execution history can settle
+observations without starting an effect. These are unreleased 0.3 source contracts.
 
 Ordinary public sign-in link Copy, Share, QR and Open, route-only navigation,
 and local draft/result disclosure are client presentation. The public member
@@ -524,15 +1261,56 @@ sign-in URL is already readable through `teams.identity.connections.list`;
 these controls need no additional Team business Actions. Invitation bearers
 retain the separate human-only live-result custody described below.
 
+## Settings column filters (0.3 development)
+
+`settings.column.filter.get/set/clear` address the answering client's presented
+column by exact `{ column, serverId, accountId }`. Protocol's
+`actions/scopeActionFamily.ts` owns the strict input/result schemas;
+`apps/ui/sources/sync/ops/actions/scopeActionFamily.ts` selects exactly one
+current, presented registration from `useSettingsColumnFilter`. Hidden, retired
+or ambiguous owners return `client_surface_unavailable`; invoking a read does
+not open a page or load its corpus.
+
+The current development contract admits `column:'store'` and the Plugins column
+alongside the existing Settings columns. Store binds its held kind, source,
+category and job facts through the same condition registry. Kind/source conditions
+narrow catalog demand before acquisition; query text goes to the native list
+owners. Unfinished pages or failed sources keep coverage partial even when every
+loaded row has known fields. Get returns held conditions, `matchedCount` and
+`coverage`, plus `searchQuery` whenever that mounted owner supports text search,
+including the empty string. A filter-only owner omits the property. There is no
+query opt-in. Set replaces `filters`; omitting `searchQuery` preserves the
+current query. Clear removes conditions only. To clear both, use Set with
+`{ filters: {}, searchQuery: '' }`. An unsupported query is refused with
+`client_control_unavailable` before any conditions change. Inputs and Actions
+write the same transient query/condition owners; these are not Account settings.
+The existing safe client-view Action policy remains authoritative.
+
+MCP Got it and Skills Not now are device-local presentation dismissals through
+`capabilityDismissalState`, not business Actions or synced preferences. Skills
+Turn on still commits `skills.rules.set`; only its successful admitted receipt
+settles the local first-run decision. Empty, refused or failed commits retain
+the offered selection. No `settings.capabilityHome.dismiss` Action is added.
+
+These are unreleased 0.3 client contracts. The inspected immutable UI 0.2.19 and
+CLI 0.2.17 stable/preview source and moving 0.2 predecessor do not expose this
+filter Action family. Unsupported hosts refuse unsupported fields; there is no
+query-less development-reader adapter or fallback writer. See
+[compatibility](compatibility.md#sdk-protocol-evolution) for the direct-cut rule.
+
 ## Canonical owners
 
 In 0.3 development, shared Action input validation returns `invalid_parameters`
-with `details.issues`: each issue identifies its input `path` and validation
-`code`, plus `expected` for type failures or `acceptedValues` for literal,
-enum and discriminator failures. Agent spawn authoring and intercepted inputs
+with `details.issues`: each schema issue identifies its input `path`, validation
+`code` and a safe `message`, plus `expected` for type failures or `acceptedValues`
+for literal, enum and discriminator failures. Bot shape failures additionally expose a closed
+`constraint` fact naming the geometry rule and its fixed threshold or mouth mood;
+the validator owns this vocabulary and the projector rejects input-bearing extras.
+Agent spawn authoring and intercepted inputs
 use the same projection as ordinary Action admission. Diagnostics omit rejected
-values, unknown-key lists and custom validation prose; the existing Action
-failure envelope carries these details through Agent and MCP tools.
+values, unknown-key lists and custom validation prose. Messages use schema-declared
+validation facts; custom refinements retain a generic message alongside any typed repair facts.
+The existing Action failure envelope carries these details through Agent and MCP tools.
 
 Discovery uses the same content-free issue envelope for an unknown Action id
 (`unknown_action` at `id` or `actionId`) and an unknown input hint
@@ -577,64 +1355,275 @@ acquired privately after admission and never become Action input.
 
 Specs also own host-only `approvalPolicy` and `originalExecution` metadata.
 Approval settings consume the declared confirmation defaults, while server
-original-root ingress consumes supported execution placements. Home cannot open
+original-root ingress accepts catalog Account, Machine and client placements by
+default, while an explicit `accountRoot: 'separate'` declaration keeps a separate
+entry point. Signed-root validity, credential policy, surface and target admission
+remain at their existing owners. Session roots retain their declared surface and
+authority requirements. Home cannot open
 encrypted operands: the receiving daemon still resolves the exact placement
 from schema-admitted input. Native-purpose metadata selects the existing strict
 transport checks; it does not grant authority or relax their target binding.
 
-In 0.3 development, `approvalPolicy.uiConfirmation: 'direct'` declares direct
-default admission for a present user on the UI surface. Reversible capability
-settings use this declaration; Agent, CLI and MCP callers retain the dangerous
-default, and unknown surfaces fail closed. Explicit Ask settings still win.
-Present-user UI authority comes from a host-mediated control. A raw plugin
+In 0.3 development, a trusted person's direct app UI press is their decision:
+the shared approval owner does not add a second approval card from the Action's
+automation safety default. Designed local reviews and destructive confirmations
+remain declaration-owned. Account and profile Ask settings govern automation and
+other-person requests; the person's own UI admission answers those settings too.
+Agent, CLI and MCP callers retain their declared defaults, and unknown
+surfaces fail closed. Present-user UI authority comes from a host-mediated control:
+`Action.Control`, or a host-created committing control with a declarative Action
+binding in matching 0.3 development SDK and host source. The bound controls are
+Menu items, PropertyList editors and name tones, RelationList additions and removals, IconButton,
+Form submit and Toggle. They share Action.Control's invocation owner; registering,
+changing props or editing a draft never supplies a gesture. External credentials
+and Session RPC authority remain excluded. A binding declares one Action reference
+or a named map of references, then preparation selects a declared key; the shared
+host owner rejects an undeclared selection as `invalid_action` without execution.
+RNW author fixtures reuse that binding lifecycle through the public semantic
+adapter's explicit `actionBindings` option. Their configured test executor owns
+test decisions; a successful fixture press does not establish runtime UI authority.
+Home may relay that
+exact Account UI press to its Machine with the same present-user default. A raw plugin
 `hostApi.executeAction` call retains plugin/automation authority, including when
 a plugin click handler starts it; declaring a direct UI policy does not upgrade
-that caller or its nested Actions.
-`uiConfirmation: 'policy'` retains the shared confirmation policy. Plugin install
-uses that policy for the first Install & Trust trusted-code disclosure. A host
-confirmation for that exact Action satisfies the default once; explicit Ask
-still applies.
+that caller or its nested Actions. Action declarations retain their local confirmation
+metadata on UI as well as their separate automation defaults. Pressing
+**Install & Trust** on a plugin listing confirms the selected source and
+Machine for a person's first installation. A completed in-flow confirmation consumes the
+default for that exact operation. Saving an ordinary
+document through `artifact.update` is a direct UI edit: Save writes the revision
+without another approval card, while automation retains its Ask default.
+A new consequence discovered at preflight
+still asks in place through the existing inline approval decision. Internal
+steps of the reviewed operation consume its parent admission, rather than asking
+again; predeclared children's explicit Require is included in the parent review.
 
-`uiConfirmationForInput` is evaluated only for a present person's UI request.
-In unreleased 0.3 source, Session visuals use the same Agent approval floor as
-other danger Actions, including a visual authored by its own Session Agent
-with no network or host Actions. Visual preparation retains capability and
-revision checks but cannot waive Agent approval. Ask first creates one request
-before any write; Allowed and Blocked retain their shared policy meanings.
-The same no-network visual remains direct for a present person in the app.
+In unreleased 0.3 source, the executor admits a bound `presentUserConfirmation`
+after normalizing the operation input. Its input digest, request, Account, Home
+and target must match the admitted invocation; the same in-process confirmation
+object cannot approve another execution. A carried confirmation enters the
+existing request/operation owner before review admission and consumes its
+active-join and retained-receipt semantics, not a new durable replay ledger.
+`executor/approvalReview.ts` records the
+same `presentUserApproval` used by an authenticated deferred decision. A native
+review has no Artifact id and does not manufacture an approval Artifact.
+A standalone terminal CLI spends its exact in-flow confirmation through this same
+owner while retaining its automation authority floor. Session, Workflow and native
+credential children retain their automated origin; this does not grant fresh approval
+reviewer eligibility.
+For an own-UI press that still needs review, a receiving executor without a native
+confirmation presenter returns its prepared review and `reviewDigest` with `action_interactive_review_required`.
+The originating UI presents that review and binds a fresh invocation's confirmation
+to its digest. An Action whose review binds a proof to the request id
+(`keepsReviewedRequestOnConfirmV1`: Session creation's sandbox acquire, a Sync
+destination proof's operationId) replays the reviewed request id instead, so the
+proof the person saw is the one that runs. The receiving executor recognizes the press from the existing
+Home-admitted Account binding and rebuilds the review for a digest-bearing confirmation,
+refusing a changed digest with the fresh review before any effect. Existing valid
+input-bound in-flow confirmations without a review digest retain their admission.
+A request still requiring confirmation receives the review-carrying refusal.
+A digest without a readable preview
+keeps the refusal in the UI. This is unreleased 0.3 behavior; no self-approval
+Artifact or caller-asserted presentation marker is required.
+For a compact deployment rollout, the app sends the same intent on confirmation
+and carries the reviewed operands in the private requester invocation. Home
+binds the new request to the first request's signed candidate and exact Artifact
+revisions. The controller opens those revisions and rebuilds the whole review,
+including the compact intent. Changed intent or pins require a fresh review.
+The approval policy owns this disposition for immediate execution, prepared runs,
+native forwarding and contributed Actions. Execution placement does not change a
+person's caller or authority, and preparation does not create a second confirmation
+requirement. A mounted presenter and a headless receiving Machine consume the same
+prepared review; digest-bearing confirmations are checked against that review in
+both cases. Actual missing secret values, target choices and binding choices retain
+their existing input-acquisition flow: a Boolean confirmation cannot supply them.
+The originating UI renders carried reviews through the same family presenters as
+retained approvals, whether the review appears in a step or in a dialog. Host-specific
+annotations supplement those facts instead of replacing them with Action API hints.
+Human consequence copy belongs to the Action's `approvalPresentation.summary`.
+Without a domain summary, the review uses the Action title; agent input instructions
+are never the person's confirmation text.
+In unreleased 0.3 source, approval field presentation consumes declared reference
+names and option labels through the shared Protocol projector and UI card. An
+unreadable reference shows Unavailable; its exact identity stays in the existing
+Technical details disclosure. Home Account references, such as the proposed owner
+of a new Team, use the Home directory read with the viewing approver’s credentials.
+Domains declare explicit null clears in the private, in-process
+`approvalPresentation.clearInputPaths`; an omitted operand has no clear
+row, and a nullable schema alone does not declare a clear. The ordinary field row
+translates “Clears <field>”. These declarations do not change stored approvals or
+the serialized Action catalog. `technicalInputPaths` retains transport and revision
+operands under Technical details. The same declarations, field labels and choices
+apply inside structured operations; reference declarations receive the immediate
+parent alongside the complete input. `homeSettingMapInputPaths` declares maps of
+Home registry entries, including supplied null clears; the viewing Account's
+existing registry reader supplies each entry's label. A technical path can remain
+a string, or carry a variant condition such as
+`{ path: 'intent.groupId', when: { path: 'intent.kind', equals: 'group_create' } }`.
+The condition addresses one discriminant in the complete review input; other
+variants retain their existing reference reading.
+In unreleased 0.3 source, a member's Source clone with an unprepared destination
+returns `workspace_private_checkout_review_required` and the native owner's
+`destinationReview`. Open carries the prepared private path through this same
+review and digest. The UI shows that destination and resubmits the reviewed
+arguments after confirmation, including when an initial Open confirmation
+preceded native preparation. Cancel sends no replacement request; the native
+owner still requires the member's exact prepared path on resubmission.
+Private prepared admission retains the answered review through operation
+dispatch. Internal children consume the existing reviewed-parent issuer without
+another per-step policy read; confirmation does not replace their ordinary
+credential or target admission. Calling those Actions directly remains a new
+operation with its ordinary approval policy.
+
+In unreleased 0.3 source, `actions.policy.get`, `set` and `reset` also accept an
+exact Machine or Environment `scope`. Protocol's `actionSettings.ts` retains
+these deliberate choices in `actionsSettingsV1.scopedApprovalPreferences`, keyed
+by Action id and scope. An exact scoped Ask-first or Allowed choice overrides
+the person's own global confirmation preference. If the effective inherited
+Team, Group, or shared Project approval profile asks on that surface, it still
+asks even when the person has saved Allowed on the Machine or Environment.
+The saved Allowed applies again when the inherited Ask no longer applies.
+The Team profile is a default that the member's Machine applies, and the member
+can choose another approval profile.
+Default removes only the selected audience's scoped choice. Scope comes from
+host admission at effect dispatch. Enablement, authority, currentness, and
+independently required reviews still apply.
+
+The semantic Account Settings merge/CAS owner preserves scoped rows omitted by
+an older writer; current writers clear them explicitly with an empty array.
+The existing 64 KiB serialized Actions Settings boundary applies to the complete
+candidate, including UTF-8 bytes. An oversized choice returns
+`settings_too_large` without changing stored rows. CLI snapshot and UI Settings
+normalization retain unchanged keyed rows; changing one scope does not wake
+exact CLI subscribers for sibling scopes. Explicit orphan-row
+removal uses `actions.policy.set` with `change.kind: 'scoped_approval_remove'`.
+
+Declared `uiConfirmationForInput` retains the designed in-place product review.
+Otherwise `uiConfirmation: 'policy'` retains local confirmation. Irreversibility
+alone does not add an approval card to the person's own UI press. The routing
+owner reports local reviews separately as `uiConfirmationRequired`; the existing
+UI host presents them without creating an approval Artifact. This retains the
+existing irreversible product-confirmation default unless the declaration is
+`direct`. Missing UI presentation refuses the review instead of producing an
+agent-approval card.
+A saved Ask-on-UI preference requests this same local confirmation, including
+when the Action's default is direct. A scoped choice takes precedence over the
+global preference. Prepared children's required reviews fold into the parent's
+confirmation and preview; waiving the parent cannot waive a child's review.
+A completed confirmation for that exact Action consumes this default once.
+A present-user UI press keeps this same default on the executor that Home
+admitted that exact Account press for (the signed binding names the Action and
+carries no Session or Workflow origin). Terminal credentials cannot claim UI;
+other external origins keep the executor's floor.
+A host-discovered consequence uses `defaultUiConfirmation`
+through the shared approval owner and still asks unless that exact consequence
+was already confirmed or the person waived it.
+In 0.3 development (owner ruling 2026-11-15, option A), a bare own-UI press
+admits only the pressed Action and that Action's own host effects (for example
+Triage Save defaults writing a Profile). When its plugin reaches another
+contributed Action, such as the selected Tasks source for Create, Edit or Status,
+that Action's own policy decides as the person's UI press in
+`executeContributedAction`. A Happier-task write is direct by declaration. A
+designed confirmation (Linear, GitHub), an explicit Contextual UI or Trusted
+plugins Ask, all ask. Off on either row refuses before any effect. A review
+admitted before a later Off still finishes; Off applies from the next press.
+A required review never creates a self-approval
+Artifact: the child refuses with `action_interactive_review_required`, the plugin
+passes it up, and the pressed Action's executor returns its own review and
+`reviewDigest`. The digest-bound re-press is a completed review, so the same
+child is admitted once without another policy read. A Machine-placed source
+receives `presentUserIntent: 'confirmed'` only for such a reviewed child. A bare
+press keeps its UI origin there, and the receiving daemon's own policy decides.
+When a mounted host control runs a Machine contribution directly, Home carries
+the physical requester to that daemon. If its policy asks the requester for
+review, the daemon returns the existing in-flow review to the same App. For
+Workbench SQL, the review projects the statement while masking declared bound
+values. The App keeps the original input and binds confirmation to it and the
+carried review before retrying.
+In unreleased 0.3 source, reversible own-Session Board upserts and layout writes
+default to Allow on Agent, MCP and CLI surfaces. A visual with no network or
+host Actions therefore needs no approval by default. Visual preparation retains
+capability and revision checks; explicit Ask or Off preferences still apply. Ask first creates one
+request before any write. A person's reversible app edit also remains direct.
+An own-Session write that widens network reach, adds host Actions, or uses
+`copySource` instead defaults to Ask, including a present-user UI write. The
+existing visual-admission owner compares capability-bearing updates against
+the exact current Item/revision and supplies consequence facts to the shared
+Action policy; it does not decide approval itself. Unchanged or narrower
+capabilities keep the reversible UI default. An explicit per-Action/surface
+waiver remains authoritative. Copying another Session's visual asks because
+the independent copy gains its destination Session's host access.
+In unreleased 0.3 source, a Session agent with `current_session` or `led_subtree`
+access may copy from any Session the Account can read into its own Session.
+The Session-scope owner refuses another destination with the existing
+`current_session_only` cause. Account-wide agents and present-user UI copies
+retain their existing scope; source reads still require ordinary read authority.
+Visual preparation captures the effective content and network policy in the
+approved input. Replay uses those exact operands and the item's domain revision
+check; an unrelated change to the creation setting does not invalidate it.
+
+In 0.3 development source, `widgets.item.network.set` compares the requested
+guest network with the instance's saved override or inherited saved definition at the common Action
+classifier. Equal or narrower access keeps the direct default; adding sites or
+opening access defaults to Ask. With neither saved override, the renderer's
+declaration is the ceiling, so adding an explicit restriction narrows it. The renderer continues
+to intersect the override with its declaration. Explicit per-Action/surface
+Ask or Allow preferences remain authoritative.
+
+For a transcript-origin `session.board.item.upsert` at Ask, that request's
+approval card is also the visual's single transcript occurrence. It stays at
+the original tool-call position and reads the approval Artifact's live status:
+open, approved or executing keeps the request pending; rejected is denied;
+canceled is expired; and an `approval_stale` execution keeps the stale outcome.
+After approved replay reaches `executed`, the card consumes the persisted
+`execution.result` through the same exact Session/id/revision acknowledgement
+recognizer as an Allowed call, then presents the same live occurrence and
+Show here / Open in panel controls. Replay does not append a second transcript
+entry. This in-place transcript presentation supersedes the general deferred
+receipt-only presentation only for this Session-visual surface; the approval
+Artifact remains the decision and replay owner, and the Session record remains
+the visual-content owner.
+
+In 0.3 development source, the successful settlement also enriches the existing
+native result's admitted transcript association. It retains the original receipt
+Artifact id for correspondence, not as a visual read grant. The native transcript
+and Artifact writers retain the binding and settlement independently, covering
+settlement before the native result and cold replay without appending a message.
+Fork seeding and public discovery consume that same settled association; they do
+not add private approval-Artifact readers or make approval decisions themselves.
 
 Present-user Session responsibility and lead assignment, Home restart, local
 runtime restart and remote-host relay restart use the direct UI default because
 they are reversible. Public-link creation also uses that default. Document
-deletion forwards exact `presentUserConfirmation` after the artifact surface's
+deletion uses the shared confirmed dispatch after the artifact surface's
 designed consequence review; its generic default still applies without that
-review. Prompt-library deletion and document-link revocation use the executor's
+review. An explicit document-delete Ask stays with the existing mounted approval
+handle instead of automatically navigating to the Inbox. Prompt-library deletion and document-link revocation use the executor's
 single canonical confirmation. Settings → Actions can require approval on each
 Action and surface in either case; Agent and automation defaults are unchanged.
 
-The host-only `approvalPolicy.nonWaivable` declaration is resolved by
-`actionApprovalPolicy.ts#isActionApprovalWaivable` for both executor admission
-and Settings → Actions. A declared non-waivable confirmation stays Ask first
-despite a saved waiver; Settings offers Off and Ask first for that Action.
-Approved replay retains its existing host-proved bypass. Workflow trigger writes
-and plugin installation remain configurable; they do not declare this restriction.
+There are no non-waivable confirmations (owner ruling 2026-10-29): every
+declared default, including Team credential disclosure widening, is an Ask the
+user can change per Action and surface in Settings → Actions.
 Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
 
-Connected-account authentication declares the same direct present-user UI
-default for starting, continuing, submitting and cancelling an attempt. The
+Connected-account authentication uses the shared direct present-user UI
+rule for starting, continuing, submitting and cancelling an attempt. The
 service's OAuth, device or credential step owns the connection flow. Explicit
 per-Action Ask settings still apply, and Agent, MCP and CLI authentication
 calls retain the danger default.
 
 Connected-account defaults and names, Resource-purpose defaults, pool creation
 and edits, member add/edit/removal, switching and ordering, pool defaults, and
-the user's entered subscription price also declare direct present-user UI
-defaults. These declarations use the same shared approval policy: explicit Ask
+the user's entered subscription price use the same direct present-user UI
+rule: explicit Ask
 still asks, and Agent, MCP and CLI requests retain their approval defaults.
-Credential replacement, account revocation, pool deletion and quota reset
-retain their confirmation defaults.
+Credential replacement, account revocation, pool deletion, quota reset and Saved
+Secret changes follow that same UI rule; their automation confirmation defaults
+remain unchanged. Provider Save and Test likewise execute the person's press
+without creating a default approval Artifact.
 
 In 0.3 development, a New Session seed that names a Machine without a folder
 keeps that folder unresolved through draft hydration. The existing placement
@@ -661,12 +1650,29 @@ than receive new shared authority on its older materializing handler. Home, the
 requesting client and the target daemon must load the new method for shared
 directory preflight to succeed. Admission refusal and caller timeout do not
 establish that the daemon is offline.
+For a separated member, this read runs through the existing native filesystem
+operation owner, so home expansion and directory observation use that member's
+OS identity. It does not inspect the custodian's home on the member's behalf.
 An unconfirmed UI directory-preflight reply is a pre-effect `spawn_failed`
 with launch code `RPC_TRANSPORT_UNAVAILABLE`; an original `RPC_OUTCOME_UNKNOWN`
 remains diagnostic evidence about that read, not about Session creation. The
 preflight issues no create and has no spawn operation to observe. A lost reply
 after the actual create was issued still retains the existing pending/unknown
 settlement and creation key; this classification adds no retry or effect replay.
+In unreleased 0.3, after an uncertain Session creation invocation retires, and
+on a later operation get/wait, the admitted creator observes birth once through
+its existing tag/correspondence and nonce readers. An authenticated Session,
+including an archived or inactive one, settles creation successfully. A missing
+row with a pending or unavailable nonce remains uncertain; only the nonce
+owner's typed refusal settles failure. Observation does not restore, relaunch or
+send input. A later failed turn cannot undo birth. Initial input may remain
+unconfirmed: the person can open the created Session and resend it. Explicit
+same-key resume retains its launch/input completion behavior.
+In 0.3 development, a terminal pre-effect refusal stays in the UI's existing
+local spawn custody under its Home, Account, Machine and request identity. The
+canonical manual-attempt waiter returns that typed outcome in the same browser
+without creating a native operation; the draft keeps its prompt and releases
+the refused launch identity so a new Send can create a fresh attempt.
 
 Creating a checkpoint or a private prompt document, editing an Account role,
 creating a workspace directory, and changing future worker or service placement
@@ -695,9 +1701,11 @@ the administration picker's display state.
 In 0.3 development, `plugins.execution_origin.list/set/clear` operate on the
 answering device's preference for its current Account and Home, for UI, Agent,
 MCP and CLI alike. CLI/MCP inputs accept an optional `clientId` identifying
-the exact answering app socket. List returns `answeringClientId` and eligible
-`answeringClientIds` for follow-up
-calls; socket ids expire on reconnect. All three operations follow the shared
+the exact answering app socket. An available reverse-dispatched list result
+can include `answeringClientId`, eligible `answeringClientIds`, and
+`answeringClients` with each candidate's device label when advertised.
+Use socket ids for follow-up calls before they expire on reconnect. All three
+operations follow the shared
 client-choice rule: exact selector, sole eligible client, or unique latest
 pushed focus transition. Otherwise `client_ambiguous` lists candidates in
 `details.clients` for an exact retry. A missing selected client is unavailable;
@@ -733,29 +1741,36 @@ immediately. `prepare` never dispatches, so it stays for admission without effec
 example a borrowed plugin Resource read) and for callers that hold the invocation to run
 later; a run-now caller that uses it creates an approval Artifact instead of the confirmation.
 Withdrawal before dispatch is the context `signal`. Agent, MCP, CLI and plugin callers never
-receive this confirmation, and an explicit Ask-first setting still forces approval.
+receive this confirmation. Account Ask settings govern requests made for the person;
+the person's own verified UI interaction does not create a self-approval request.
+An explicit Ask-on-UI choice still presents local confirmation before execution.
+Home admission owns cross-person authority; “own UI” skips only self-approval in the invoking Account.
+Explicit `approval.request.create` records the requested approval's deferred flow
+even on own UI; declared live-only result custody retains blocking flow. Its
+recorded invocation authority and origin stay unchanged.
 
 Source-control writes follow the same rule, and the Action policy is the one confirmation owner
-(Settings → Actions can require any Action per person, so a caller-owned dialog would double up).
+(a caller-owned dialog would double up with the executor's designed confirmation).
 Reversible or recoverable writes (stage, unstage, commit, commit revert, undoing the last commit,
 branch create and checkout, remotes add, edit and remove, publishing a branch, worktree create,
 opening a pull request, publishing or initializing a repository, continuing a merge or rebase, stash
 create, apply and pop, fetch, pull, push) declare `approvalPolicy.uiConfirmation: 'direct'` in
-`scmGitActionSpecs.ts` and have no dialog of their own. Irreversible writes (discard, merge, rebase, skipping a
-rebase step, aborting a merge or rebase, stash drop, worktree removal and pruning) keep the single
-in-place confirmation, each with a plain title and an `approvalPresentation` summary so the dialog
-says what will happen instead of repeating the title. UI callers must not add a second dialog in
-front of either kind.
+`scmGitActionSpecs.ts` and have no dialog of their own. The shared direct app-press
+rule also covers irreversible writes (discard, merge, rebase, skipping a rebase
+step, aborting a merge or rebase, stash drop, worktree removal and pruning).
+Approval requests from automation use the Action's plain title and `approvalPresentation`
+summary. UI callers must not add a second dialog in front of the Action.
 
 Remote pull and push are `direct` by default, and two inputs make the executor's one in-place
 confirmation apply. The person's 0.2 `scmRemoteConfirmPolicy` preference (Source Control settings;
 `always`, `pull_only`, `push_only`, `never`) is the UI default confirmation of those two Actions:
-the UI host's approval hook (`isActionApprovalRequiredByAccountSettings` in
-`sync/domains/settings/actionsSettings.ts`, the one resolver for the executor and for UI predictions)
-asks for a present person's UI press unless the Action is set to Allowed or the caller already
-recorded the person's answer to this exact press (`confirmedByPerson` on the SCM facades becomes
-`presentUserConfirmation`; used when a pull choice dialog or a pull-then-push already asked). A force
-push with lease is input-confirmed by the spec (`uiConfirmationForInput`), whatever the preference.
+the UI host projects it into the Actions settings it gives the shared router
+(`resolveExecutorActionsSettingsV1` in `sync/domains/settings/actionsSettings.ts`, also the source of every UI
+prediction), so the router asks for a present person's UI press unless the Action is set to Allowed or the caller already
+recorded the person's answer to this exact press (`confirmedByPerson` on the SCM facades selects
+the shared `.confirmed` dispatch; used when a pull choice dialog or a pull-then-push already asked). A force
+push with lease retains its declaration for automation; a direct UI press follows
+the person's Source Control confirmation preference.
 `executeScmRemoteOperation` and its callers hold no confirmation; a declined press returns
 `declined` and stays silent, and the pane's busy label ("Pushing to origin/main…") starts only when the
 admitted Action reaches the Machine (`onDispatched`, a surface-local notification of the UI SCM terminal),
@@ -765,8 +1780,8 @@ same notification: its operation lock waits `queued` (`deferRunning`) until `onD
 other direct SCM caller (commit, stage, revert, stash, pull-request compose) treats a declined or
 waiting result with `isScmActionNotRun` instead of an alert. Settings → Actions
 reads the same resolver, so a `Default` pull or push row says it asks because of the Source Control
-preference. An explicit Ask first in Settings → Actions is the Action's own approval
-request and replaces, never adds to, the in-place dialog. Not confirmations of the write itself, and so
+preference. Account Ask does not turn the person's own press into an approval
+request; an explicit Ask-on-UI choice uses local confirmation. Not confirmations of the write itself, and so
 not covered: index-lock recovery, the stash-overwrite choice, the push-rejected fetch offer and the
 default-branch remediation are offers or choices the app makes after a failure or before a distinct
 decision.
@@ -801,6 +1816,14 @@ adapter throws a typed `HappyError` for pending custody or a failed Action, pres
 details rather than passing an approval request to a domain-result parser. Neither adapter replays
 an effect; the approval execution owner retains that authority.
 
+In 0.3 development, every `approval_execution_outcome_unknown` result is built by
+`projectApprovalExecutionOutcomeUnknownV1` (`packages/protocol/src/actions/actionExecutionResult.ts`).
+It keeps the producer failure's `failureCause`, `details` and `requestId`, records the
+producer's own code as `details.reasonCode`, and never carries a no-effect fact
+(`effectAttempted` survives only when it is `true`). The protocol executor, the CLI
+target-action receipt settlement and recorded target receipts use it, so the cause a
+person sees after an unknown outcome is the one the effect produced.
+
 In 0.3 development, a lost terminal approval-write acknowledgement triggers one
 read of the original approval receipt. Only an exact persisted terminal request
 settles the live result. An absent, unreadable or different receipt remains
@@ -819,6 +1842,18 @@ its catalog-validated output reports a failed effect. The reader projects the ty
 message for the existing failure formatter without rewriting history or exposing opaque result
 details. Machine conflict and plugin review outcomes retain their family-specific interpretation.
 
+In 0.3 development, an approved agent theme try-on reaches its original
+transcript card through the result message delivered to the originating Session.
+The collector matches the approval Artifact id from the tool result to the
+Session receipt. Grouped proposals share the final tool row, and Keep addresses
+the option currently active in the device's preview owner.
+
+In unreleased 0.3 source, failed or cancelled `machines.command.run` approvals retain the
+command result's exit code, stdout, stderr and optional truncation flags for authorized
+approval reads and resumed callers. The strict command-output schema excludes arbitrary
+detail bags. Safe Action Events and before-check refusal summaries carry outcome codes,
+not this private output; finite setup diagnostics keep their metadata-only contract.
+
 For original Account and terminal Session Actions, an outer Machine target selects the daemon
 that opens the encrypted input. The existing input reconciliation then resolves the Session target,
 and the daemon signs that resolved target for Home verification. Issuance, principal currentness and
@@ -826,6 +1861,14 @@ resolved-effect verification share the Session-target admission owner: explicit 
 still require the current Account/Session/Machine access relationship. A Machine placement alone
 does not grant access to a Session. Offline Machines and mismatched daemon installations remain
 unavailable at the dispatcher.
+
+In 0.3 development, linked external Session transcript reads from the CLI keep that
+exact Session as the signed Action target. Account and terminal credentials use the
+same placement carrier and retain their own Action policy and approval requirements.
+The outer request names the installed Machine that holds the link's native source.
+Home checks current Account ownership of the machine-only Session and the receiving
+installation. The receiving daemon checks the selected Session, Machine and linked
+native record before opening the transcript.
 
 In 0.3 development source, an accepted Session Action retries temporarily unavailable
 requester Home reads while acquiring its requester context, checking Session ownership,
@@ -836,6 +1879,14 @@ reads current authority again. The Action executor runs once after preparation s
 an effect failure is not replayed by this recovery path. Callers without an admitted
 request lifetime retain their existing failure and recovery policy.
 
+In 0.3 development source, a requester Home read that fails before external
+Action input is opened retains `project_requester_home_unavailable` through the
+daemon relay, HTTP 503 response, and UI/CLI/MCP Action failure. It is distinct
+from `storage_unavailable`: no Session input was enqueued or Action effect
+dispatched by this pre-open refusal. A prior successful turn does not establish
+current Home availability. Authentication or revoked-custody refusals retain
+their existing envelope errors; they are not reclassified as a Home outage.
+
 The final requester currentness check before runner launch retains a classified temporary
 Home outage as the bounded `requester_home_unavailable` spawn detail. The Session-spawn
 Action projects that cause as `target_unavailable` with `retryable: true`; it does not
@@ -844,8 +1895,23 @@ daemon capability keeps its existing refusal or incompatible-target result. Canc
 keeps the existing spawn disposition: a submitted request whose outcome is unknown remains
 pending with the same creation key; cancellation is reported when no such custody remains.
 
+In 0.3 development source, `session.activity.get` accepts `view: 'recap'` to read the
+same existing memory-synopsis or latest delivered WorkerUpdate selected for the Work
+digest and Summary card. The closed result carries `view: 'recap'`, the exact
+`sessionId`, and `status: 'ready' | 'loading' | 'empty' | 'unavailable'`; only
+`ready` carries a Recap. Delivered updates retain their optional result body and
+source Session id. This content read keeps ordinary Action approval and current
+Session access, Home, Account and encryption admission. It creates no summary job
+or store and exposes no arbitrary host-record address. An older host that ignores
+the selector is refused as `recap_view_unsupported`; summary and awareness reads
+retain their existing contracts.
+
 The resolved Session transport reads the requester's persisted Account encryption currentness
 under that same signed invocation, without borrowing the daemon's bearer.
+In 0.3 development, the Machine-placed `session.transcript.get` declaration explicitly
+admits this preflight even without a Session origin. Its signed purpose allows only the
+bodyless `GET /v1/account/encryption/currentness` for the admitted requester Account;
+unrelated Account reads and mismatched signatures or targets remain denied.
 
 In 0.3 development, the shared CLI Session transport adapter uses the canonical endpoint-error
 classifier to expose currentness transport/service failures as `server_unreachable` and
@@ -867,17 +1933,85 @@ Ordinary PAT roots cannot substitute unrelated effect ids. Existing composite PA
 (`approval.request.create`, `action.invoke`, or a qualified plugin Action) may resolve a native effect,
 which must still match its canonical transport and authority. Explicit native phases retain their
 named child read effects.
+
+In 0.3 development, the shared daemon Action execution owner projects a verified
+root's `admittedMachineRole` into the ordinary Machine admission context when the
+receiving transport has no separate admission carrier. Identity, installation
+and role come from Home's signed binding; resource encryption mode comes from
+the installed Machine. This applies equally to PAT and Account roots and does
+not re-evaluate Machine access or widen the credential grant. Socket RPC retains
+its existing receiving admission, including reviewed children on another Machine.
+In 0.3 development, an Action spec's `executionChildEffects` declares installed
+child effects that consume its existing admission. Home's signed-child purpose
+owner reads that declaration and retains the root credential ceiling; the child
+route still decides access to the concrete resource. `review.start` declares
+`review.reviewers.set` for its admitted round's requested people. This does not
+grant Review Edit access or admit verdict submission.
+A plugin-composed Review's in-process Machine transport retains its requester's
+private ingress proof through the reviewed-child issuer, including comparison
+capture. It does not classify capture as a local repository read to obtain that
+identity: the receiving Machine's existing SCM authorization still decides access.
+Its selected requester is carried to the native handler for capture as well as
+repository reads, so the handler consumes that decision.
+
+Reviewed Setup children retain their requester's signed root and check their own
+Setup Action grant. They do not mint a new root using the installed Account.
+When Setup materializes its combined Workflow Run, the accepted snapshot carries
+the public signed original authority and reviewed-child identity. This includes
+the ordinary Account spawn's captured Machine admission; ordinary unrelated Runs
+do not retain an Account root. The installed Workflow origin and installation
+proof bind the publisher to that captured grant. Home mints the native leaf for
+the original requester and consumes its admitted Machine role, without requiring
+the shared Machine to be owned by the requester or admitting permission again. Later effects consume the signed leaf
+and existing Run liveness. Approval replay checks the original root before Run
+admission; an already admitted finite Run retains that principal, grant and
+Machine role without reopening credential or Machine permission admission at
+each leaf. Installed Machine identity and the assigned Run/invocation remain
+required. Missing retained authority fails closed.
+Signed Setup storage is limited to the Run derived from that original invocation,
+and Ask storage is limited to the Action's deterministic approval Artifact.
+Account-only requester encryption material is never borrowed for a PAT requester.
+In 0.3 development source, Project execution output read/copy retains its same
+signed Project root for operation lookup and the derived terminal-byte read.
+The operation adapter checks the requested operation, Machine scope and Project
+command attachment before deriving the terminal request; Home verifies each
+exact signed body on that same Machine/installation. This composition does not
+grant general terminal reads or permit cross-Machine attachment substitution.
 In 0.3 development, public-profile preparation retains its signed root while
 reading the captured Account's owner record. Snapshot preparation reads only the
 typed `public_eligible_personal` Usage population, including its preceding-period
 comparison; it receives no quota grant or all-personal-history fallback. Prepared
 publication writes use their existing closed transport schemas and exact paths,
 not the caller-facing intent grammar. Current Account/source admission and the
-ordinary Action approval policy still apply to every operation.
+ordinary Action approval policy still apply to every operation. Preparation
+admits the captured Account once and carries cancellation through subsequent
+work; each server request still validates its actual signed purpose and effect.
+
+Preview, publish and update accept a private `WidgetAreaLayoutV1` selection as
+their `layout`, alongside the existing inert inline layout used by Undo. Shared
+`preparePublicProfileAction` compiles that selection with
+`compileWidgetAreaPublicProfileLayoutV1` before review and retains the exact
+public copy for dispatch. UI, CLI and agent publication use that same owner.
+Selected installed definitions use the host's exact retained descriptor read,
+without loading saved placements or the Account's definition inventory. The
+descriptor's separate availability fact continues to gate input options;
+copying inert public presentation does not grant execution authority. Artifact
+definitions use the existing Account-mode-aware, signed `artifact.get` read-only
+path; this preparation grant permits no audience or recipient-key writes and
+does not apply to facts-only refresh or resume. The raw private layout stays in
+live invocation custody and is removed from durable observations. HTTP and
+persisted publication layouts remain the same closed inert public shape.
 
 Profile editing reuses those existing Actions: preview accepts explicit draft
-field, metadata, period and presentation inputs; update applies reviewed changes;
-publish makes the selected edition public. `settings.get`/`settings.set` with
+field, metadata, period and presentation inputs; update applies explicit changes;
+publish makes the selected edition public after the first-Publish disclosure
+review. Apply and Undo do not open that profile review again. An Update that
+widens fields or changes the query prepares the required snapshot into the same
+write; hiding fields and layout-only changes need no follow-on refresh. Publish
+covers daily facts-only refresh by the native daemon. Refresh defaults to Allowed;
+explicit per-surface Off or Ask still prevents unattended execution. Resume is
+direct in the UI and defaults to Ask for agents because it exposes the page again.
+`settings.get`/`settings.set` with
 `target.kind: 'public_profile_draft'` address the answering client's mounted Look
 draft, not the published record or ordinary Account preferences. Named layouts
 and presets use `widgets.area.layout.*`; selecting or editing a draft is not
@@ -894,32 +2028,66 @@ captured Account-wide resource access. Specialized native-purpose restrictions s
 shared feature discovery. Signed Pending admission uses its exact socket event (including the existing Execution Run epoch), while ordinary RPC effects
 retain the Machine RPC catalog. This is development-source behavior; loaded-runtime validation is separate.
 
-In 0.3 development, Protocol owns the exact empty `502` acknowledgement-loss
-response classification for original-Account HTTP dispatch. The UI reader retains
-its existing `outcome_uncertain` result and the CLI reader its `outcome_unknown`;
-malformed responses and typed pre-dispatch refusals retain their separate results.
+In 0.3 development, Home returns HTTP `502` with `action_outcome_unknown`, the
+request ID, and a closed code-only `diagnostic` when a submitted daemon invocation
+has no authenticated Action response. Protocol owns the diagnostic vocabulary:
+`daemon_rpc_refused` with an existing RPC error code,
+`daemon_acknowledgement_lost`, `daemon_response_invalid`, or the existing finite
+wake owner's `managed_wake_unconfirmed`. The RPC refusal is
+transport evidence; it does not establish an authenticated no-effect settlement.
+UI, CLI and SDK readers retain this cause without forwarding opaque daemon text.
+Protocol also recognizes an exact empty `502` from an older Home: the UI reader
+retains its existing `outcome_uncertain` result and the CLI reader its
+`outcome_unknown`. Malformed responses and typed pre-dispatch refusals retain their separate results.
 Uncertainty does not authorize another invocation. Installed-plugin controls
 retain the exact target for their existing read-back recovery rather than
 reporting an unknown mutation as Done or replaying it.
 
+For `session.spawn_new`, closing the caller’s HTTP connection retires its wait.
+Once the request reaches the daemon, the Session creation operation owns startup
+and first-input settlement. A caller with the operation address can read the
+terminal result through `action.operations.get` on a new connection.
+
+If the daemon socket disconnects during `session.spawn_new`, Home can observe
+the original invocation on a replacement socket from the admitted installation
+while the caller is connected. A configured sandbox uses the paired controller
+for this observation. The daemon reads the Session by the original creation
+identity and checks the signed request digest in owner metadata. A matching
+configured-sandbox birth with an initial input, an inactive Session, and zero
+transcript sequence and runtime activity revision returns an accepted pending
+receipt. It identifies the Session and instructs the caller to retry with the
+same creation key. If the lookup finds no Session, the caller gets a retryable
+`spawn_failed` with `daemon_reconnected_before_session_birth_confirmed`.
+Other matching births return the committed Session with the observed input
+disposition. Observation reads the existing birth. It does not start a runner or
+submit input again.
+The diagnostic is an unreleased 0.3 source-contract correction; load Home and its
+consuming Protocol/UI/CLI/SDK closure together. An older closed reader may refuse
+the richer envelope; this change introduces no compatibility retry or downgrade.
+
 In 0.3 development, the global HTTP error owner also classifies database
-rollback exhaustion and connection unavailability for the external Action route.
+rollback exhaustion, transaction timeout and connection unavailability for the external Action route.
 That route returns HTTP 503 through its strict outer error envelope with
-`database_transaction_conflict_exhausted` or `database_connection_unavailable`;
+`database_transaction_conflict_exhausted`, `database_transaction_timeout` or `database_connection_unavailable`;
 it does not turn these known failures into `internal_error`. Account-placed
 managed Actions retain the confirmed rollback code from their native Home HTTP
 response. This classification adds no retry or replay permission.
+An explicitly expired Prisma transaction (`P2028`) is a timeout, not serialization
+conflict exhaustion. A timeout can retain an earlier uncertain commit and does
+not establish confirmed rollback for callers.
 The failure vocabulary is an unreleased 0.3 source-contract correction; load the
 server and consuming Protocol closure together rather than treating the added
 codes as compatible with an older closed reader.
 
 Unexpected Action exceptions in 0.3 development return the original request ID.
 A managed admission failure returns `action_not_admitted` only when it occurred
-before write submission and the admission lookup confirms no retained allocation. A retained allocation,
-an unavailable admission check, an uncertain transaction completion, or a daemon
-execution exception returns `action_outcome_unknown` instead;
-callers must inspect current state before trying again. The existing server and
-daemon log owners record Action/request correlation, phase, allowlisted error
+before write submission and the admission lookup confirms no retained allocation.
+A retained allocation, an unavailable admission check, an uncertain transaction
+completion, or a daemon execution exception with an uncertain effect returns
+`action_outcome_unknown`. Inspect current state before trying again. A typed
+daemon refusal that establishes the effect never started, such as requester
+custody retirement, keeps its refusal code and `effectAttempted: false`.
+The existing server and daemon log owners record Action/request correlation, phase, allowlisted error
 class/code, and source callsites without exception messages or Action input.
 Source frames are selected only after the complete rendered exception message;
 unrecognized stack headers contribute no frames. The UI and CLI HTTP adapters
@@ -985,9 +2153,10 @@ decision. Agents may request Until it changes through `projects.prepare` with
 checkout, including a worker target, rather than reconstructing it from SOURCE.
 This is a request for a present person's decision in the
 ordinary approval card/Inbox flow, even when invocation approval is waived.
-Approval runs in the approving app and delegates to the same
-`decideProjectSetupConsent` → `rememberReviewedProjectEffect` → approving-Account
-Trust CAS writer as the UI button. It remeasures the retained target review
+Approval runs in the approving client through the shared
+`rememberAdmittedProjectSetupConsentV1` owner and the existing approving-Account
+Trust CAS writer. The CLI consumes that same approval locally; it does not
+re-author a signed `projects.prepare` with a different execution origin. It remeasures the retained target review
 before writing; a changed digest is not covered. Agents cannot approve their own
 request, and rejection, cancellation or an expired/stale request remembers
 nothing. Ordinary preparation, This time and Skip retain their Machine owner;
@@ -1017,6 +2186,63 @@ their own safety, and explicit Settings → Actions approval choices still win.
 defaults do not change setting value validation, surface restrictions or
 execution authority.
 
+Device-local preference edits merge their deliberate delta with current persisted
+values in `settingsPersistence.saveLocalSettingsDelta`. A stale app-window
+snapshot therefore preserves another window's unrelated theme, composer and
+window preferences. The store reconciles unchanged references; external updates
+use `applyLocalSettings(delta, { persist: false })` without persistence or
+settings-analytics echoes. The settings persistence owner subscribes before the
+initial snapshot, accepts storage events for the MMKV local-settings key in
+local storage, and normalizes the old and new documents once each before
+publishing changed keys. It uses browser storage events across app windows;
+there is no competing native broadcast. Startup owners that deliberately
+replace a complete snapshot retain `saveLocalSettings`.
+
+### Idle compaction preferences (0.3 development)
+
+The three host-owned anchors are `agents.idleCompaction`,
+`agents.idleCompaction.minContextTokens`, and
+`agents.idleCompaction.cacheWindowOverrideMs`. Existing `settings.get`,
+`settings.set` and `settings.reset` use their portable per-Agent storage
+binding; plugins do not declare duplicate settings or Actions. The target key
+selects one Agent preference entry. A target-specific reset removes that entry
+and restores the descriptor default without resetting another Agent. Automatic
+for the cache window removes that target's override, allowing detected retention
+to apply. A missing detected lifetime still requires a deliberate window, and a
+window cannot supply a missing request clock.
+
+Enabled, minimum context size and cache window are captured once at Session
+start. Native-mode controls expose only values the selected runtime declares it
+honors; its native scheduler does not consume the host cache window. Host-mode
+windows must be positive integer milliseconds no greater than 2,147,483,647,
+the platform timer boundary. Invalid values remain a visible validation error;
+the person can choose Automatic or a valid duration. These are unreleased 0.3
+preferences; cache observations and scheduler progress remain runtime state.
+
+In 0.3 development, saved-space deletion uses this same approval owner with the
+exact Collection mutation. It asks by default and honors the selected Action
+audience's Off, Ask or Allowed policy; resetting the policy restores its inherited
+default. The approval explains that deleting a space removes its saved filter
+and keeps the work it lists. The Collection hook adds no second confirmation.
+Resetting a built-in default space remains a safe operation.
+
+In 0.3 development, captured UI Account Settings mutations carry their admitted
+raw baseline into `syncSettings`, which takes one fresh encryption-identity witness
+(mode and key fingerprint) per commit attempt before sealing and retains
+server-confirmed CAS publication. A write-owned presentation hold shows the choice
+until settlement or approval parking, without changing the acknowledged store.
+Local Settings normalization runs
+for the consumed projection; raw secret-key admission still precedes a write.
+The baseline response's `x-happier-account-settings-protocols:
+remote-alert-policy-v1` header positively admits the existing remote-policy write
+field without another push-token read. It conveys wire acceptance, not consent,
+Account mode or feature enablement. Servers without that witness retain the
+push-projection negotiation before policy disclosure. Registration views consume
+their policy/enrollment keys and, when supplied, the server's version-bound
+policy-status fact. Without that optional fact, the existing version-bound
+readiness refresh remains. Neither path writes Settings: an empty-pending sync
+never repairs policy through an autonomous Settings CAS.
+
 The development-only `session.list.statusWords` declaration is a safe personal
 Account preference, defaulting to `false`. Sessions/Runs, Workflow and Discussion
 work columns share its `sessionListStatusWords` value; UI readers use the existing
@@ -1037,8 +2263,10 @@ Temporary-computer drafts use the same Action with the captured Account catalogs
 their Machine platform and native skill delivery remain unknown until materialization.
 Preview admits Profile skill seeds through the same Profile reader as fresh
 Session creation; explicit Session exclusions still win.
-When Agent `session.spawn_new` names an explicit launch Profile without a Role
-override, that Profile is checked before Agent-start hydration. A missing Profile
+Fresh `session.spawn_new` validates the final launch Profile after Role and
+target preparation. A missing Profile is refused before Session birth or an
+approval request. Dispatch reads current Profile skill seeds; an early probe
+does not retain seeds across preparation or approval. A missing Profile
 returns `target_unavailable` with
 `details: { code: 'target_unavailable', reason: 'profile_unavailable' }`, including
 through MCP. Authored Profile lookup uses the current catalog and granted
@@ -1094,10 +2322,195 @@ accepted values. Missing or malformed creation evidence remains
 `outcomeUnknown`; callers must reconcile that outcome before considering a
 fresh start.
 
+In 0.3 development source, a fresh attached Voice Run start from the signed
+Voice Action can return `voiceReady` with its admitted policy and provider resume handle. The
+Voice client can use that result immediately. An identity-only start result
+still requires the scoped Run read to resolve readiness or startup failure.
+
+In 0.3 development source, the CLI's Execution Run V2 preflight performs its
+passive `capabilities.describe` read under the admitted signed root's Action
+purpose, retaining its requester and exact Home/target checks. A transport
+refusal preserves its known authentication, Home or RPC code. Content-free
+`details.executionRunPreflight` carries `phase: 'capabilities.describe'` and
+`cause.code` (null when unclassified); public Start classification preserves
+that strict evidence alongside `noRunCreated`. Receiver prose and request
+content are excluded. This diagnostic grants no authority and adds no retry.
+
+In unreleased 0.3 source, the Action registry builds its combined lists,
+normalization, surface projections and lookup indexes on first access. Per-domain
+spec arrays follow the same lifetime, including literal arrays, combined exports
+and mapped row collections. Imports can therefore finish before aggregation reads those exports;
+consumers keep the existing array, schema-map and accessor contracts. Spec
+authors must still avoid reading the catalog while their modules are evaluating,
+and ordinary schema initialization must remain safe independently.
+
+In 0.3 development source, automation operands are declared by the existing
+`sessionTarget` and `approvalScope` owners. Machine and Environment approval
+scopes retain their policy meaning. A domain-owned `approvalScope` projector
+can also return exact resource identities, such as a qualified Project, an App's
+Source, an Environment's backup stream, or the exact database destination of a
+restore. The admission result carries those
+identities to automation selection once. Incidental input ids and an ambient
+`defaultSessionId` do not establish operands. The bound approval profile is
+context. Contextual Project and Machine facts come from the exact admitted
+Session through the existing execution-origin port, loaded only when an Action
+bucket needs them. The CLI's bound Session metadata supplies a Machine; it
+does not infer a Project from a directory or an unrelated id.
+Contributed Actions declare a saved health check with
+`approvalScope: 'healthCheck'`; the host retains its source-instance and check
+identity. A heartbeat endpoint id is not part of that subject. An Action that
+names one saved check carries `sourceInstanceId` and `checkId`. Health setup
+carries the watched `subject` instead: its operands are the checks it saves,
+each under the source instance derived from that subject, and a subject-only
+preview has none. Input with neither shape is refused as an invalid subject
+identity before dispatch.
+Custom plugin subjects use their contribution owner's identity-schema admission.
+Native domain projectors declare their potential `subjectKinds` alongside the
+`project` function in `approvalScope`. Discovery enumerates these kinds without
+running a projector on fabricated input. Admission still supplies the actual
+resource identity and decides its authority.
+
+An Action with an existing `completion` declaration has no immediate
+after-Action bucket. For example, `projects.prepare` can return
+an operation to observe or an immediate no-launch result; neither response
+starts an immediate after-Action Run. An after-Action link remains one Action
+trigger row with one id and revision; ordinary update and removal apply. Its
+matcher consumes the existing terminal Events whose declarations name that
+Action in `completesActionIds`. The producer maps each terminal Event to
+`completionOutcome`; safe Action evidence exposes that value as `outcome`.
+Deployment success, failure, cancellation and unknown outcome keep their
+existing Event identities. Project setup completion maps to `succeeded` or
+`failed`. An Only-when filter on `/outcome` selects, for example, only failure.
+The authored filter stays in the private trigger definition. Deployment
+completion continues to come from the deployment receipt observer; the matcher
+creates neither a combined Event nor a group of trigger rows.
+Accepted operations and deployment receipts retain the admitted Workflow origin
+separately from the eventual approving person. Native terminal observations carry
+that origin into ordinary Run admission, whose existing ancestor rule suppresses
+the firing trigger without disabling later independent Actions. The V1 operation
+read projection omits this V2-only provenance field.
+Synchronous SCM worktree create/remove responses already report the completed
+repository operation and carry no accepted-operation handle. These contracts are
+development source; composed automation validation is still required.
+
+In development source, private Only-when matching uses safe Action evidence for
+both phases. The Account host opens only the selected trigger definitions once
+at admission, including after-only triggers. The same invocation retains that
+snapshot through approval and settlement even if the source changes or is
+removed. Restoring a cold approval Artifact reopens its exact trigger references
+and revisions; unavailable content produces a visible Skip. It does not retain a
+private snapshot across restarts. Saved-Workflow Action checks seal their matching
+definition with that Workflow Artifact's existing associated-content codec. When
+the subject owner admits `reachesOthers`, the authorized Workflow index carries
+that envelope to the same readers as the Workflow. The actor opens it through
+the Workflow's resource key and evaluates the filter locally before Run admission.
+Plain Workflow resources carry plain content; E2EE resources carry ciphertext
+readable through the Workflow's existing recipient grants. Account-private
+Automation context remains outside the shared index.
+
+The Project Overview links checks to the logical Project key. Those checks
+are Account-private. Team ownership and grants belong to the Project Source.
+Its App Link uses the Source ID and the existing Source audience to review
+Workflow access for shared checks.
+
+Development Action discovery summaries expose `automation.before`,
+`automation.after`, `automation.workflowStep`, `automation.subjectKinds`
+and an optional `automation.primarySubject` containing its declared `kind` and
+operand `field`.
+The existing `action.spec.search` and `action.spec.get` Actions return these
+fields. The catalog derives these
+choices from the existing effect, completion and Workflow-step declarations;
+pickers consume the read projection. Completion Actions offer an after choice
+whose admission comes from terminal Events; their executor still suppresses
+immediate after settlement. Read-only Actions cannot be hooked. Subject kinds
+describe potential applicability, including Session-derived Project and Machine
+context and the bound approval profile; they do not promise a subject is present
+on every invocation or grant permission to manage it.
+The trigger block's “This resource / Any kind” selector consumes the declared
+primary subject directly. It does not choose from ambient subjects such as the
+bound approval profile. Matching retains the full `subjectKinds` list. Actions
+without an unconditional existing resource operand, including global and creation
+Actions, omit the primary subject.
+Contributed Actions expose the same subject metadata from their admitted declaration:
+saved Health checks use `checkId`, plugin resource kinds use their declared identity
+field, and Session targets use their declared target field. An Environment approval
+scope advertises applicability to Environments; without a declared unconditional
+input operand it does not invent an `environmentId` primary subject.
+
+In 0.3 development source, the Database Workbench declares a client-placed
+Open Action. The Action supplies a selected database descriptor and a place
+to the Workbench destination. Subsequent database operations use daemon
+Actions under the selected target's admission. Console SQL and SQL-only
+history stay under the editor's device scope, and staged edits remain in
+the mounted Workbench until the reviewed Apply. The Open Action returns
+a location outcome and carries no Console content.
+
+The mounted Connect form submits Saved Secret associations through host
+`Action.Control`. To open an existing SQLite file, the form describes the
+selected Worktree file target through the existing daemon Action, then opens
+the returned descriptor in the shared Workbench.
+
+Saved connections live in the requester-bound `database-connections`
+Collection. It addresses a connection by `ownerAccountId` and `connectionId`.
+The catalog reads one index page for the requested Account or Team and Project.
+The connection migration copies legacy Machine associations before deleting
+their former records. Connect, Verify and migration request approval by default.
+
+Read on `saved-database-queries` addresses one exact
+`{ownerAccountId,rowId,revision}` and returns definition metadata and status.
+SQL is available to admitted definition readers. To execute the revision with
+rows and completeness, use the existing `database.statement.run` read Action
+with `savedQuery` and ordered `parameters`. The Workbench resolves the SQL and
+connection. P3 admits access for the forwarded requester independently of the
+revision's trust status.
+
+Navigate and Draft Read address an existing Database Workbench on the selected
+answering client with its published `mountId`. Navigate uses the same location
+owner as the page controls. Draft Read admits Access Read for the selected
+database under the invoking principal before reading either the current SQL
+draft or SQL-only History from the answering device.
+
+The Workbench publishes Connect, Remove connection, Access Set, finding list and detail,
+Prepare brief, Open, Navigate and Draft Read in CLI and MCP discovery. The
+catalogue carries their declared input and result schemas. Invocation uses the
+same target and approval policy as the other Action surfaces. The client
+Actions still use the answering device.
+
+History Clear (`happier.database/actions/ui/history/clear`) uses the same
+published `mountId` and selected-database read admission. Its Client Action
+asks for confirmation by default and clears that database's SQL history on the
+answering device while preserving the current draft. A missing or closed mount
+returns `unavailable`. To save a row export on the answering App from a
+Session, pass the CSV or JSON text returned by `happier.database/actions/rows/export`
+to `files.save`. The App asks the person to choose the destination.
+
+When a deployment is missing its writer, the Workbench keeps the staged edits.
+The manager configures the writer through `deployments.bindings.set` with the
+selected service or managed data target, then applies the same review again.
+
+In 0.3 development source, the Database Workbench's **Ask for investigation** control
+invokes `happier.database/actions/insights/brief/build` for the selected
+finding. The build reads the selection once and takes its initial baseline
+from that observation. Callers that already hold an earlier baseline can
+pass it to preserve the before numbers. The brief carries the baseline
+and the verification operands into the Composer, where you can edit the brief
+before sending. A submitted investigation anchored to an exact Worktree opens
+the committed Session while its first turn settles.
+
+In 0.3 development source, `action_interception_rejected` is presented as
+a refusal. `readActionFailurePresentationV1` owns that classification and reads
+only the producer's safe `details.message`; absent text uses the surface's
+ordinary translated fallback. Agent, CLI and MCP projections quote a supplied
+reason as untrusted Workflow text and omit opaque diagnostics. UI error and
+tool-result adapters consume the same projection. Presentation never exposes
+raw command output or executes a reason. The Windows tools-call adapter uses
+the same projection; composed refusal/cancellation validation remains in progress.
+
 | Decision or fact | Owner |
 |---|---|
 | The Action registry: every row, its schemas, surfaces, safety and approval | `packages/protocol/src/actions/actionSpecs.ts` |
 | Canonical Action input/result contracts | Runtime schemas reached by `packages/protocol/src/actions/actionSpecs.ts` |
+| Declared domain refusal branches (0.3 development) | Action spec `outputFailures`; `settleActionOutput` validates the declared output before `readActionFailureEnvelope` projects a matching branch |
 | Generated validator-neutral SDK Action DTOs | `packages/plugin-sdk/scripts/generateActionTypeMap.mjs`; SDK family modules and the aggregate are outputs |
 | Explicit schema/DTO type and catalog correspondence gate | `packages/protocol/src/actions/pluginActionDtoCorrespondence.ts` |
 | Portable SDK Action declarations and publication currentness | `packages/plugin-sdk/scripts/generateActionTypeMap.mjs` |
@@ -1109,24 +2522,36 @@ fresh start.
 | Approval result classification and ActionId completeness (development) | `packages/protocol/src/actions/actionApprovalClassification.ts`; independent census in `actionApprovalClassification.test.ts` |
 | Whether an invocation needs approval, and which approval flow | `packages/protocol/src/actions/actionApprovalPolicy.ts` |
 | Approval operand review and typed execution-failure presentation | `packages/protocol/src/actions/actionApprovalPresentation.ts`, `packages/protocol/src/approvals/approvalExecutionFailure.ts` |
-| Effective invocation authority and terminal policy composition | `packages/protocol/src/actions/invocationAuthority.ts` |
+| Effective invocation authority | `packages/protocol/src/actions/invocationAuthority.ts` |
 | Credential decision admission | `packages/protocol/src/actions/decisionAuthority.ts` |
 | API-token action, target, model, mode and origin grant | `packages/protocol/src/auth/apiTokenGrant.ts` |
 | Friendly CLI command projection | `packages/protocol/src/actions/actionCliProjection.ts` |
 | CLI presentation, including demoting an ineffective success | `apps/cli/src/cli/actions/commandPresentation.ts`, `.../executeCommand.ts` |
 | Machine-RPC route class for an Action-bearing method | `packages/protocol/src/machines/peer/mediation/rpc/routePolicyV1.ts` |
 
-In 0.3 development, `action.spec.get` returns input schemas, hints and examples.
-Agent, MCP and CLI discovery expose shared definitions as named `schemaSections`;
+In 0.3 development, ordinary Agent, MCP and Voice `action.spec.search` ranks
+against complete field hints but returns `inputHints: null`; use `action.spec.get`
+for invocation details. Workflow-step and automation searches retain field hints
+for their pickers, as do UI, API and CLI searches.
+`action.spec.get` returns input and output schemas, hints and examples.
+Agent, MCP, CLI and Voice discovery expose shared definitions as named `schemaSections`;
 read a definition with the same Action `id` and its `schemaPath`. The response's
 `schemaSection.schema` contains that definition's root; nested definitions have
 their own advertised sections. Its local references
 still resolve against the original `inputSchema` or `outputSchema` root, rather
 than the section itself. Reattach the listed definitions before compiling the
 schema with a JSON Schema validator. No fields or allowed values are truncated.
-Tools omit outputs by default; `includeOutputSchema: true` includes their section
-index, and a `/outputSchema/...` section read includes outputs automatically.
+Voice preserves these catalog section pointers when file-path sharing is off;
+filesystem values and path examples still pass through the privacy projection.
+MCP tool advertisements omit output schemas; describe includes their section index
+by default. Set `includeOutputSchema: false` for input-only discovery. A
+`/outputSchema/...` section read includes outputs automatically.
 UI/API retain full, self-contained schemas and outputs by default.
+
+The default Agent and MCP core contains search, describe, execute, change title,
+Session list/activity/send, and approval list/decide. Other Actions remain
+discoverable and executable through the same approval routing. Explicit Account
+exposure choices and required Session memory tools retain their existing policy.
 
 Native Agent descriptors and Session MCP discovery also reuse document-local
 references within each complete input schema in 0.3 development. The shared
@@ -1157,19 +2582,73 @@ authority from that Home's credential provenance and supplies an attempt request
 for Account- and terminal-credential UI and Voice calls, preserving an existing request ID or creation key. Both
 execution and preparation use this owner. UI domain clients do not generate approval
 origins; the Protocol executor still validates strict provenance and enforces approval
-policy before any effect. Voice model calls, like Agent and plugin calls, retain
-automation authority even when carried by an Account credential. Dangerous Voice
-effects require the canonical Ask-first approval by default; only a human control
-can decide the request. Managed native Actions relay through the existing Account
-transport with its automation authority ceiling, so their installed native Action
-owner creates the shared approval request and executes its human-approved replay.
-That signed Account approval origin retains `account_automation`; neither the
-carrier's UI ingress nor its Home signature turns the Voice model into a human.
-The server preserves the authenticated lowering ceiling on both direct Account
-origination and re-entry through an already-signed root.
+policy before any effect. The captured Account's existing `voice.canApproveRequests`
+preference controls its Voice host's person-class authority; when off, Voice retains
+automation authority. Agent and plugin requests retain their own authority even
+when an Account credential carries them. Person-class authority alone is not a
+completed confirmation: the shared confirmed front door binds the exact Action,
+normalized input, request, Account, Home and target. It answers a default Ask,
+not an explicit per-surface Ask or an unresolved domain choice.
+Managed native Actions retain their existing Account transport and installed
+native admission owner. An `account_automation` lowering ceiling remains intact
+on direct origination and re-entry through an already-signed root; the carrier's
+UI ingress or Home signature does not itself promote that authority.
+
+The host-local `.prepare(actionId, input, context, {reviewOnly:true})` contract
+projects the canonical safe operation summary and digest before creating approval
+custody. Its ordinary invocation still requires the existing review; preparation
+does not grant confirmation. This is a preview, not an admitted effect: later
+profile, configured-widget and other domain checks can still refuse its run.
+The core owner projects its contextual safety classification into the preview;
+consumers do not classify Actions again. Resolved Session selectors include the target owner's
+captured snapshot in that digest, so unchanged selector text cannot confirm a
+different resolved operation. Normalized inputs and target snapshots remain
+host-local, never raw Voice tool results. A confirmed handoff must pass both the
+prepared normalized input and its captured `sessionTargetsV1` through the full
+Action context; confirmation alone does not retain a selector's earlier target.
+The conventional Voice handler consumes this projection through its live call's
+read-back binding and the existing confirmed front door. The binding keeps the
+normalized operands and resolved Session targets while the host itself speaks
+the canonical operation summary through the existing speech output owner. Only
+that host utterance's completed playback arms the binding; model speech cannot
+arm it. Local and capable realtime callers supply the same host-playback capability;
+the dispatcher resumes the captured Action immediately after that playback completes,
+without requiring a second model tool call. Local settings writes and approval decisions
+report the owner's saved-value or decision result instead of model-authored completion prose.
+End and barge-in cancel playback without completing the binding. A later
+change of selected Session cannot retarget that confirmation.
+With `voice.canApproveRequests` on, the person's requested Action uses this path
+without an approval Artifact, including irreversible Actions after read-back.
+Setting-off and agent-initiated requests retain ordinary approval admission.
+When a Voice tool retains a live wait for a tap-required approval, the host uses
+the call's playback capability to tell the person to use the approval card while
+the action is pending. The call still returns its settled result. The utterance
+contains only the generic tap instruction.
+Contributed Actions and current-UI execute-Action commands prepare at the plugin
+dispatcher after the inner input is normalized. Their read-back uses the same
+localized confirmation and disclosed fields as the tap dialog. The host-local
+binding also retains the exact execution placement and contribution occurrence;
+changed operands or a replaced occurrence refuse the old confirmation. The
+generic `action.invoke` or current-command wrapper summary cannot confirm the
+inner effect. Playback unavailable retains the ordinary tap.
+Ordinary preparation without this option keeps its existing approval timing and
+result shape. This describes development source, not released availability.
+Realtime contributions can supply `playHostText` through the public Voice SDK.
+The host passes the prepared operation summary to that capability and consumes
+the same binding only after its `completed` result. `cancelled` ends this request;
+`unavailable` retains ordinary Ask. PCM drain distinguishes natural completion
+from clear, interruption and teardown. Model speech and generation completion
+alone supply no confirmation. Providers without this capability retain Ask.
+Contributed/current-UI overrides still use their resolved Action's existing tap
+confirmation: their generic wrapper preview does not describe or confirm that
+inner effect. That resolved owner still needs operation-preview/confirmation
+integration. Native provider playback also needs loaded-runtime verification.
 An attempt ID does not upgrade authority: terminal credentials retain automation
-authority on UI, can request policy-required approval, and cannot decide it. The
-approval UI preserves `present_user_required` and directs the person to an Account
+authority on UI, can request policy-required approval, and cannot approve it. In
+0.3 development source, a terminal credential can reject or cancel its own pending
+approval through the signed decision Action. This withdrawal retains automation
+authority and does not authorize approved-effect replay or another Account’s
+approval. The approval UI preserves `present_user_required` and directs the person to an Account
 sign-in on this Home or another device with that sign-in. Content-key custody and
 Home ownership do not supply present-user authority.
 
@@ -1183,9 +2662,24 @@ settings, or override an explicitly narrowed caller or the Action's Off/Ask
 policy.
 
 Original remote paired-terminal approval decisions retain the automation ceiling.
-When that ceiling refuses a decision, Home reports `credential_scope_denied`
-rather than declaring the authenticated credential invalid. Local terminal policy
-and an authenticated Account's approval flow retain their existing authority.
+In 0.3 development source, when an authenticated terminal or lowered Account
+invocation cannot satisfy an Action's authority, both Home Action dispatch and
+execution-authorization issuance return HTTP 403 `present_user_required`.
+The CLI preserves that typed refusal without retrying authorization. Invalid or
+revoked credentials still return HTTP 401 `invalid_token`; grant-scope refusals
+remain `credential_scope_denied`. An authenticated Account's approval flow
+retains its existing authority.
+
+An authenticated credential that cannot supply an Action's original-root,
+installed-source or continuation authority receives HTTP 403
+`credential_scope_denied`, including execution-authorization issuance. This is
+an Action refusal and preserves the client's stored Account session; HTTP 401
+is reserved for credential authentication failures.
+
+When execution-authorization minting finds an unavailable or replaced target
+Machine or a non-current Session target or source, it returns `target_unavailable`:
+HTTP 409 during issuance and retryable placement failure during daemon dispatch.
+These availability failures preserve stored credentials too.
 
 The development CLI executor retains its captured Home endpoint throughout
 preparation, execution and approval continuation or replay. Session lookup,
@@ -1213,6 +2707,12 @@ refuses with `FILESYSTEM_OPERATION_OWNER_REQUIRED`.
 
 In 0.3 development source, an approval whose custody requires its exact daemon
 cannot replay without a Machine in its captured execution origin. The Protocol
+requires that source Machine for dangerous Agent/MCP client proposals even when the
+reviewed effect belongs to the approving app. An open client proposal missing
+that origin refuses with `approval_origin_unavailable` at the Action decision
+owner before recording consent; the UI preflight returns false, the request
+stays open, and no native effect runs. Present-user client actions and admitted
+Machine-bound client replay retain their existing paths. For retained replay, the
 approval executor settles that request as `failed` with
 `approval_origin_unavailable` before any effect or replay dispatch, including a
 request previously left `approved`. The message explains that the origin is
@@ -1222,11 +2722,20 @@ prerequisite before the user approves; JSON retains its pending envelope and
 prints the prerequisite on stderr. Account-owned approvals that the existing
 custody policy permits the approving app to execute retain that path.
 
+For a built-in deferred approval routed through the Account app's
+exact-daemon decision transport, the app sends the decision through Home before
+recording approval. A failure before delivery leaves the request open for
+another review. Once Home accepts dispatch, the daemon can record the
+decision and claim execution on the Artifact even if the deciding screen closes.
+
 Blocking live-only results follow the admitted approval request's flow, including
 the required-result default when the authored spec omits `flow`. They resume the
 original daemon invocation so its caller receives the full typed result; approval
 history and the deciding app retain only the Action's observation projection.
-Deliberately deferred proposals keep their existing deciding-user result path.
+This includes CLI requests with live-only results and ordinary durable input:
+UI approval resumes the existing requester rather than replacing its result
+with a redacted Artifact read. Losing that live invocation makes the private
+result unrecoverable. Already-deferred proposals keep their deciding-user result path.
 
 In 0.3 development source, ordinary results retain their complete typed receipt
 in the existing private approval Artifact so an original caller waiting on another
@@ -1244,6 +2753,10 @@ when one is declared, otherwise from its input schema, and preserves hinted labe
 and typed references. Durable requests still validate the full captured invocation;
 an intentionally omitted observation operand does not waive its replay requirement.
 Declared review hints retain their intentional omissions, including private retry keys.
+Machine Preset create and update save configuration under the Preset owner's
+and selected controller or pool's management authority. Current provisioner,
+credential and pool-candidate availability is decided when acquiring a Machine;
+an unavailable configuration can still be saved and edited.
 In 0.3 development, declared select and multiselect options can carry a `labelKey`
 alongside their portable `label`. The shared approval presenter carries the selected
 labels and keys to every approval surface; the UI resolves known string keys through
@@ -1256,8 +2769,18 @@ for private review operands (such as a saved Profile definition) that its shared
 `projectObservationInput` must omit. In development, `approvalPresentation.inputSchema`
 validates a safe review shape when it differs from executable input, and optional
 private `inputHints` describe that shape without changing Action authoring or CLI
-fields. Approval preparation writes only this validated private projection to its
-preview. Missing review context produces a typed
+fields. Approval preparation writes this domain-declared private projection from
+the normalized, captured Action input to its preview. A review field declared with
+`inputType: { hostType: 'savedSecretReference' }` reads by its Saved Secret name,
+including references nested in JSON objects and arrays (`set.[].source.ref`).
+The containing binding keeps its context; an unreadable reference reads as unavailable.
+Provider credential/model
+references, default-model selections (including explicit clears), initial manual
+models, Saved Secret deletion revisions, and durable Remote Host target
+revisions remain review operands even when shared observations omit them.
+Approve uses the captured operands; it never refreshes a reviewed resource's
+revision. Live-only inputs retain their separate redacted custody contract.
+Missing review context produces a typed
 refusal consumed by both the Approve control and the executor. Settled private history retains the declared
 `approvalPresentation.projectInput` when the spec declares `retainInputOnSettlement`,
 falling back to the observation projection otherwise. Rules and registry source
@@ -1288,8 +2811,14 @@ once-only request without creating or widening a grant.
 
 In 0.3 development source, `session.status.get` also returns `pendingRequests`
 from the shared Session pending-request projector. Each entry exposes `requestId`,
-its optional `turnId`, `kind` and `tool`, without tool arguments. A null list means
-the request content could not be opened; older status producers may omit it.
+its optional `turnId`, `kind`, `tool` and available `arguments`. These operands
+are opened Session content, redacted by the publishing owner, and remain readable
+when a fresh native tool call has no durable transcript message yet. They use the
+existing authorized Session read and Account-mode Action result transport; they
+are not server-visible status metadata. A null list means the request content
+could not be opened; older producers may omit the list or operands. This
+unreleased 0.3 closed projection requires matching development readers when
+operands are emitted; it adds no mixed-development adapter or new authority.
 Answer a `permission` entry with `session.permission.respond`, preserving both
 the exact request id and any published turn id. A current turn-scoped request
 rejects an omitted or stale turn id. Answer a `user_action` entry with
@@ -1328,13 +2857,15 @@ surface default uses Protocol's `pluginActionRequiresPresentUserIntent`, the sam
 owner as the daemon gate; shared Actions policy then applies explicit requirements
 and waivers. **Default** clears the surface override, **Allowed** waives it, and
 reset restores the manifest default. Non-safe Actions require confirmation on
-UI, Agent, MCP, CLI and API by default. `confirmationWhen` is the sole portable
+UI, Agent, MCP and API by default. CLI local writes default to Direct unless an
+applicable `cli`, `default`, or flat input predicate declares confirmation;
+destructive and outward operations retain Ask, as do confidential reads with
+confirmation metadata. `confirmationWhen` is the sole portable
 declaration of conditional confirmation; its canonical owner is shared by
 discovery, Settings and invocation. A flat input predicate applies on every
 surface; `{ presentUserUi: false }` skips the default only for the host-proved
 present user's UI operation, retaining automation defaults. The scoped value
-also accepts an input predicate. `writesLocal` alone does not assert that an
-operation is reversible. Explicit Ask and surface waivers remain user policy;
+also accepts an input predicate. Explicit Ask and surface waivers remain user policy;
 conditional defaults do not grant human authority. Plugin/background defaults
 remain unchanged.
 The scoped form also accepts `default: <input predicate>` for the other
@@ -1369,7 +2900,7 @@ presenter identifies confidential values with their declared labels and keeps
 every public operand as an exact JSON literal, including quoted strings.
 The existing exact-daemon decision path wakes that invocation; replay without
 it returns `approval_stale` and never dispatches redacted input. Non-secret
-plugin inputs return `approval_request_created` with their Artifact id immediately
+replayable plugin inputs return `approval_request_created` with their Artifact id immediately
 on CLI, Agent, MCP and API. The existing exact-daemon replay retains the original
 invocation surface and authority. A caller waiting with live-only input can find
 its open approval through `approval.request.list` and inspect it through
@@ -1405,13 +2936,30 @@ Actions remain off regardless of their saved approval overrides.
 
 In 0.3 development, contributed Action discovery, Settings keys and public Tool
 `actionId` metadata share `pluginId/actions/localId`, formatted from the typed
-contribution identity. Internal registry keys remain `pluginId/localId`; only
-the existing daemon execution adapter translates at that boundary. Generic
+contribution identity. The daemon execution adapter uses the registry key
+`pluginId/localId`. The contributed Action observer records tracked invocations
+under that registry key and the invocation's request ID. CLI JSON exposes this
+pair as `operationRequestIdentity` for `action.operations.list`. The matching
+row supplies the operation ID for `action.operations.get`. Generic
 `action_execute` admits a qualified Action through current `action.spec.get`,
 without requiring a separate Tool declaration. Named Tools still use their
 admitted catalog snapshot and contributor-occurrence fence. Both paths retain
 the shared enabled/surface/approval owners; the external API `action.invoke`
 admission and fixed API approval replay contract are unchanged.
+
+In 0.3 development, Home's signed Machine admission reads the wrapped Database
+Action's declared Machine role. Capture Status declares Use, and the Capture
+handler selects the requester's Worktree partition. Actions without a signed
+role declaration use the wrapper's Manage policy. Raw Machine RPC keeps its
+existing transport policy.
+
+In 0.3 development, built-in Action specs may declare `outputFailures` to name a
+refusal discriminant and its code field. Terminal settlement maps only a matching
+declared branch after output-schema validation. Capability preview/get/set declare
+`ok: false`; language-intelligence Actions declare `status: 'error'` and rejected
+edit results. Other negative answers, including loading/unavailable observations,
+remain successful Action data unless their owner declares otherwise. Projection
+retains the typed refusal details and only producer-supplied effect/cause evidence.
 
 ## SDK Action declarations (0.3 development source)
 
@@ -1536,7 +3084,10 @@ accepts no other Account's id. It requires no Home-administration authority.
 existing Account profile route. Name is one optional free-text value: trim it;
 an empty string or null clears it. This write is available on every Home and
 does not depend on Friends. `account.username.set { username }` reaches the
-existing username route and retains that Home's Friends and username policy.
+existing username route and the Home's canonical username policy. In current
+0.3 source, route eligibility admits username operations when Public profiles
+are enabled, independently of Friends; otherwise the Friends eligibility rules
+apply. This does not enable Friends discovery or relationships.
 Neither input accepts another Account's id. Both are write Actions with required
 result-bearing, deferred approval metadata; the shared approval owner decides admission.
 When approval is required, an Agent call returns the durable approval reference
@@ -1579,8 +3130,31 @@ family's withheld operations available by default.
 
 Review verdict Actions declare the CLI paths `reviews comments list`,
 `reviews comments transition`, and `reviews comments set-disposition`.
+In development source, `reviews.list` and `review.history.list` use the same
+Home-domain transport as other Account Actions. The authenticated Home supplies
+the caller Account to the Artifact query owner. Listing returns one demanded
+metadata page with root-finding counts and a continuation cursor; it reads no
+Review bodies and never follows the cursor automatically. History returns exact
+finding identities across authorized earlier Reviews of the selected workflow,
+with distinct earlier Review/run counts and separate current/previous appearances.
+Without an accessible predecessor, novelty remains unknown. Each Review keeps its
+own decisions; a matching identity never transfers acceptance or dismissal. UI, CLI, MCP and Voice consume the
+canonical Action schemas and the existing Home/Account scope binding.
+
+Team Shared Reviews keeps the Artifact list's order and sharing labels. It
+passes only that page's IDs to the optional `reviewIds` field in `reviews.list`
+for Review facts. Omitting the selection preserves the ordinary Review list.
+The request stays closed, so this unreleased 0.3 selection uses matching client
+and server source.
+
+Public review-comment Actions also project named Voice bindings from their
+canonical declarations; generic Voice `action_execute` reaches the same schemas,
+revision checks and approval policy. The internal publication-dispatch claim
+remains unavailable to Voice.
 In development source, `review.apply` (`actions invoke review.apply` in the CLI,
-`review_apply` on MCP) accepts a one-Session target and reviewed `{runId, findings}` sets. The
+`review_apply` on MCP and Voice) accepts a destination Session with a Review id
+or reviewed `{runId, findings}` sets, or `{ reviewId, destination: 'prompt' }`
+to prepare the same prompt for copying or an editable New Session draft. The
 review card and external plugins invoke that same Action. It reloads the scoped
 ReviewComments, including references reused from earlier rounds, selects current
 accepted groups, and sends the canonical verify-first instructions through
@@ -1589,6 +3163,10 @@ and current comment CAS. Empty acceptance sends nothing; review and delivery
 refusals remain typed. Applying does not itself write dispositions: the verifier
 uses the existing ReviewComment Actions. The public SDK reviews entrypoint exports
 the input schema and canonical verification renderer/instruction texts.
+Triage's `sessions/start-entry-v1` contributed Action admits Voice through the
+same confirmation gate and registered handler as UI, Agent, MCP and CLI. Its
+issue-linked orchestration still creates or rejoins the Session, records the
+entry link, delivers the issue attachment and opens it through that owner.
 `session run ensure` projects `execution.run.ensure`, which is also exposed to
 UI and MCP. Surface exposure alone does not prove that a UI control uses the
 Action front door or that its host has the required dependency: those callers
@@ -1659,6 +3237,32 @@ than retried as a legacy write that would misleadingly report wake success.
 Agent and automation calls retain their private execution authority through
 resume; they cannot acquire present-user provenance by setting a goal.
 
+In 0.3 development source, `homes.connect` checks and saves an address without
+changing device focus. In a signed-in client, the Connect control and automatic
+address entry in the Settings Home draft both use the active Account's Action
+policy. Automatic draft entry uses the ordinary approval path. Insecure HTTP and address
+changes keep their existing local prompts. A confirmed signed-out draft uses the
+same address connection owner without Account admission.
+
+In 0.3 development source, an agent can select a connected App on its Account
+with an exact `clientId`. `homes.switch` focuses a saved `targetHomeId`.
+`homes.connect_and_focus` saves an `address` through the same connection flow
+as `homes.connect` and returns its refusal if the address cannot be saved.
+Both use the receiving client's usual tab or device scope unless the caller
+explicitly sets `scope` to `tab` or `device`.
+
+`homes.forget` asks for the same confirmation as Home Settings on the named
+client before forgetting `targetHomeId`. A declined prompt returns
+`approval_canceled`. Retained first-key custody returns
+`finish_encryption_setup` or `recovery_failed`. An unknown saved Home returns
+`home_unknown`. A client ID outside the eligible connected set returns
+`client_not_available`. Select the client's new ID if it reconnected.
+
+Once the named client accepts a switch, focus, or forget request, it returns
+`{ status: 'accepted', serverId }` with the target Home's ID. The client then
+performs the change and shows the outcome on the device, where the original
+Account connection may close as part of the change.
+
 `homes.reconnect` projects the focused Home's existing single-shot connection
 recovery. It requires that Home to match the Action scope, does not change
 device focus, and refuses a canceled request or a focus change during recovery.
@@ -1671,14 +3275,31 @@ identity matches that active account; missing or mismatched clocks are `null`.
 Observation time and legacy switch timestamps do not stand in for this fact.
 These are 0.3 development-source read projections, not a new selection writer.
 
-`session.draft.append { sessionId, text, sourceSessionId? }` is a client-placed
-intent on the Session's existing initial-prompt handoff owner. It returns
-`{ status: 'appended', sessionId, createdAtMs }` only after the captured Account's
-metadata write, or `{ status: 'unavailable' }` when that owner cannot accept it.
-It appends to the destination composer and never sends a message. The Run-result
-caller applies the existing template first and reveals/focuses the composer only
-after append succeeds. This is a 0.3 development-source contract, not a released
-availability claim.
+With `includeBorrowedQuota: true`, the selector includes the recipient's
+admitted shared windows and their reported freshness. Plans and the existing
+`usage.query` pool slice use this projection from the selected Machine.
+The response carries remaining percentages, window durations and provider
+resets when supplied by the share. Absolute capacity is outside the share.
+
+In 0.3 development source, `connectedServices.pools.get { group }` reads one
+qualified pool through the captured Account's existing group endpoint. Its
+`{ group }` result includes the saved policy, ordered membership and active
+account. The safe Account read requires no approval or Machine and does not
+read credentials, refresh quota or change selection. Missing pools retain the
+existing Action refusal; the input accepts only the qualified group reference.
+
+`session.draft.append { sessionId, text, sourceSessionId?, discussionSource? }` is a client-placed
+intent on the Session's repository-backed composer draft owner. It returns
+`{ status: 'appended', sessionId, createdAtMs }` after appending to the captured
+Home and Account's draft, or `{ status: 'unavailable' }` when that owner cannot
+accept it. It preserves existing text and never sends a message or writes an
+initial-prompt metadata seed. Inactive Homes use the same draft owner without
+changing the visible Home. Transcript, Discussion and Run-result callers apply
+their existing template first and reveal/focus the composer only after append
+succeeds. The predecessor metadata-seed reader remains for retained drafts.
+Discussion selection provenance uses its existing repository field and commits
+with the selected text, so later handoff retains the source relation.
+This is a 0.3 development-source contract, not a released availability claim.
 
 `session.message.send` also accepts the development structured intent
 `{ sessionId, kind: 'sessionSubagentCommand', command }`, where `command` is
@@ -1714,6 +3335,12 @@ completion owner, using the existing `this-computer` item identity rather than
 attributing a cached machine ID from another Home. Disconnect preserves user-owned services and never forgets
 the saved Home. Existing Action approval and native consent policies remain
 in force; these controls do not create another service registry or preference.
+
+The 0.3 Action `machines.local.service.pathExposure.set` uses the same native
+SystemTasks as the Add to PATH and Remove from PATH buttons. It selects a
+desktop in the named Home and changes the desktop user’s PATH entry. By default
+it routes to the Tauri desktop. Pass `clientId` to address a specific desktop
+including Electron. Agent invocations retain the usual approval policy.
 
 In 0.3 development source, coordinator setup prepares Important project-first and Home
 rule suggestions through the shared Session list filter: Sessions started by
@@ -1759,6 +3386,14 @@ only the requested fields against current metadata when replayed. A role-only
 request retains its existing `intent.role` path and workspace-write admission.
 Both use the same Action approval, target authority and receiving role owner;
 the configuration-copy RPC remains the owner of explicit report copies.
+
+In 0.3 development, a worker that refuses a manager's question answer returns
+`present_user_required`. The Session MCP tool result carries the worker's
+`failureCause.phase` under `rpc.handler.manager_question`, with a suffix such
+as `actor_missing` or `admission_refused`. The receiving worker logs the same
+clause at info level with the worker Session ID, question request ID and call
+ID when available.
+
 In 0.3 development, Workflow Action leaves forward Session role and notes edits
 through the installed executor's signed Workflow origin. Home binds the assigned
 Run executor and exact target Session. The assigned executor evaluates accepted
@@ -1783,7 +3418,32 @@ current target metadata after its final awaited authority/relation check, so a
 user's concurrently accepted deny override is not erased by a stale candidate.
 Workers copy the effective role set and notes at birth. Explicit
 `session.roles.apply_to_reports` updates same-Account reporting Sessions; a
-reporting relation itself grants no access or authority. The
+reporting relation itself grants no access or authority. In 0.3 development,
+this Action is unsupported for Workflow callers: it returns the typed
+`unsupported_action` refusal without forwarding or writing any recipient.
+Session-caller Role-copy remains supported. Complete birth and Apply snapshots
+share the canonical role snapshot resolver,
+the lead's admitted effective Agent/model, and its enabled Agent inventory.
+Workflow-step birth does not require a live origin baseline: an origin Session
+may already be stopped. The Workflow daemon explicitly supplies the
+step child's resolved Agent/model as the canonical snapshot resolver's default
+engine for unfrozen Roles. Already frozen Roles retain their stored engines,
+and an accepted frozen Workflow Role overrides only its matching Role. Origin
+model intent never supplies an applied baseline. This Workflow-only input grants
+no live launch configuration or effective baseline for Apply; ordinary live
+Session birth and Apply still require the lead's admitted applied selection.
+A Session runner supplies its existing admitted Agent catalog to the same
+inventory builder; its cold global catalog cannot hide an admitted authored Agent.
+Pending model intent is not an applied baseline. A global source daemon uses
+the exact lead's host-admitted baseline; when that baseline is unavailable it
+refuses the copy before any recipient write. In 0.3 development, Session-origin
+Account Actions read that applied selection from the native Session through the
+owner-only `session.agentStart.selection.read.v1` RPC. The reader binds the exact
+Session, current turn and Agent; missing, mismatched, retired or unsupported hosts
+remain unavailable rather than falling back to requested metadata.
+Identity/subtree-only reads do not
+establish execution configuration. Ordinary nondelegating prompt reads continue
+to acquire only the selected Role body, not the complete snapshot catalog. The
 public Role/notes edit owner likewise reads only current/requested/edited external
 bodies not already complete in the Session snapshot, retaining its post-await
 authority and monotone workspace-policy checks. List, Apply and full-spawn reads
@@ -1815,12 +3475,104 @@ resolver, and policy edits withdraw prepared context before dispatch. Accepted
 progress also checks the exact observed policy alongside publisher, attachment
 and represented-frontier currentness.
 
+In development source, Voice's `spawnSession` / `session.spawn_new` input may
+omit `agentTarget` to use the configured New Session default. The Action's
+`prompting.voiceHotPath` metadata publishes creation and its Voice input hints
+in the local Voice agent's startup action list, including this default option.
+The Voice host reads `agents.backends.list` for the requested Machine and Home and copies the
+complete `agentTarget` from its `defaultTargetKey` row before ordinary Action
+review and admission. The inventory's existing preference owner selects the
+default; the Voice agent does not reconstruct it. Explicit selections remain
+strict: a configured Agent carries `definitionId` beside `identity`, never
+inside it. Deferred approval retains the fully bound target.
+Catalog order does not select a configured Agent: an exact saved target takes
+precedence, followed by the remembered Agent and the available built-in default.
+A Voice creation failure names the bound Agent and carries the existing typed,
+redacted startup cause; it does not copy raw process stderr into the conversation.
+If that default fails during startup, Voice can offer a different enabled Agent
+that the same Account's Machine inventory already knows is ready. The shared
+preference owner selects the offer; it neither changes the saved default nor
+launches a replacement without the person's choice. Stale or unknown readiness
+does not establish a runnable alternative.
+The local Voice spoken Action outcome owner presents creation settlement even
+when the model returns an empty follow-up. It speaks a brief created confirmation
+or the host's failure reason and available alternative; direct and discovered
+Action calls consume the same presentation.
+Local Codex Voice uses the native `happier_voice_action` function with `{t,args}`.
+Its input schema and examples come from the same published Voice Action schemas.
+In 0.3 development source, native calls await the existing client Action binding,
+review and admission path and return its settled result, including the created
+Session id. An approval-required call stays pending until review settles it.
+The native provider's callId is the Action request identity; the canonical Session
+creation materializer derives its creation key from that identity. Resending the
+same call therefore returns the same child, while distinct calls create distinct
+children. The carrier adds no deduplication or retry policy. Assistant text is
+not an Action transport.
+Codex accepts these function definitions on a new thread, so a cold-resumed
+carrier without confirmed function delivery asks for a fresh Voice conversation.
+
+Voice leaves automatic Session naming to the coding Session's `change_title`
+owner unless the person supplies a name. Spoken Session labels use the canonical
+authored title (`summary.text`, then retained `name`); a transient first-message
+list title or folder name is not a spoken title. Creation and send acknowledgments
+stay brief and distinguish accepted work from completed work.
+
+In development source, ordinary `session.spawn_new` accepts optional
+`machineSetupPlanInput` with Home, Machine, sources and exclusions only; removal,
+app execution and software updates retain their separate Actions. The spawn review
+includes the resolved effects Plan, including administrator and root-equivalent
+disclosures, and admits Plan and Apply as host-reviewed children. The selected Machine runs
+setup and joins its native operation before Session birth and Agent startup;
+a typed setup failure stops the spawn. Both children consume the original
+spawn's reviewed consent and Machine admission, without another approval or a
+template credential. Machine admission requires Manage when setup is requested:
+Use is refused before effects with a typed Manage-required diagnostic and remedy.
+The existing public spawn projection binds only the setup-presence fact for
+encrypted requests; the receiving daemon checks it against the decrypted input.
+A shared Machine keeps its custodian, and a foreign Account gains no authority.
+The existing combined setup Run retains the signed Account parent and exact
+reviewed-child identity; unrelated Account Runs keep their previous behavior. Machine admission requires Manage when setup is requested:
+Use is refused before effects with a typed Manage-required diagnostic and remedy.
+The existing public spawn projection binds only the setup-presence fact for
+encrypted requests; the receiving daemon checks it against the decrypted input.
+A shared Machine keeps its custodian, and a foreign Account gains no authority. Template Copy uses the same Plan/Apply/terminal-join owner
+through its existing creation continuation, after Session birth and before Agent
+startup. Template Update joins setup before advancing its accepted version. The
+host's private reviewed-child port carries the reviewed consent. The UI binds
+the exact child through its ordinary present-user confirmation owner. Generic
+reviewed setup children consume Account authentication or the PAT's grant for
+that exact effect and retain its credential floor; spawn-only or template-only
+grants do not install software. The native Setup leaf reuses the installation's
+existing sealed invocation codec with a fresh request/reply key. It carries no
+Account bearer or Account encryption key, including on a shared Machine.
+On another person's Machine the receiving daemon opens the member's own preset
+copies with the dispatching Run's requester custody that this installation
+already retains, the same custody that Run's dispatch spent. When the Run is
+hosted on a different Machine, the leaf stays codec-only and a member's opaque
+preset refuses with `requester_account_context_unavailable`. The custodian's
+key never opens another person's copy.
+No-software Copy and Update retain their token-only transport.
+A daemon that predates the optional
+field rejects the strict input instead of silently starting without setup.
+
+In 0.3 development source, the receiving daemon resolves Machine isolation
+before preparing Project Open review for a captured folder on that Machine.
+Direct folder reuse requires no Project Open child. A sandbox copy, a
+cross-Machine copy, or an explicit Git source still uses Project Open review.
+Fresh launch consumes the isolation decision from Action preparation. The
+Account’s Action approval settings also apply to direct folder reuse.
+
 In development source, a committed `session.spawn_new` returns its successful
 creation result even when reporting-edge key preparation is waiting.
 The optional `sourceKeyPreparation` result records that separate outcome beside
 `initialInput`; neither is a failed Session creation. Persistent destination
 daemons require no standalone source-key transfer. Ephemeral destinations retain
 their existing key requirement and report missing source material as waiting.
+
+A typed Session creation refusal instead settles the Action as a failure. Its
+Session result remains in `details`, including the launch cause, so approval
+execution and clients report the same refusal. Failure phase and attempted-effect
+facts are carried only when the receiving owner supplied them.
 
 While native startup is still pending, the receiving host's existing tracked
 operation is returned as optional `operation: {serverId, machineId, operationId}`.
@@ -1856,19 +3608,23 @@ preflight remains retryable. The existing `launchError` detail carries
 `project_requester_home_unavailable` and guidance to retry when Home is available;
 it does not report a provider credential failure or request profile reconnection.
 
+In 0.3 development, a typed provider refusal during Session startup carries the
+existing `providerError` result, including its recovery action and any retry
+delay. Session creation and Workflow starts receive the same provider cause
+from the shared launch projection.
+
 Hands-off (`workspaceWrites: deny`) is a role ceiling at both native-tool and
 workspace-writing Action admission. Agent invocations can tighten it; relaxation
 requires present-user authority. It is not a permission-mode override. Reviewer's
 automatic allow-once answers also remain within that ceiling. Direct
-`session.approval_reviewer.set` requires a present user for direct configuration.
+`session.approval_reviewer.set` is a person-class Action: Agent/MCP callers Ask by default.
 Its required `enabled` input accepts `true`, `false`, or `null`. A boolean sets
 the Session override; `null` removes it so the permission owner follows the
 Account default again. Clearing an absent override does not publish metadata.
 The stored field remains an optional boolean; `null` is an Action input only.
 An agent may request the session choice or the Account default
-(`settings.set`, anchor `delegation.approvalReviewerEnabled`), but the change
-applies only after present-user approval (approved ORC r0.5-W option b).
-An agent request alone never enables the reviewer.
+(`settings.set`, anchor `delegation.approvalReviewerEnabled`); both default to
+Ask for agents, and a user waiver on that Action and surface lets the agent apply it.
 
 `execution.run.send` addresses detached scope (`sessionId: null`); Session-owned
 Run input uses `session.message.send` with a recipient. Successful send settlement
@@ -1880,6 +3636,12 @@ does not return that id. `execution.run.wait` observes Run terminal/attention
 conditions instead. Stopping or timing out an observation neither stops the Run
 nor supplies a successful result. See [runtime ownership](runtime-core.md) for
 retained input and completion-barrier semantics.
+
+In 0.3 development, `execution.run.start` with `waitForCompletion` returns the
+admitted Run handle even when the observation expires. A client deadline with
+no readable Run snapshot returns `wait.code = observation_timeout`. An owner
+snapshot can report its observed status with `wait.disposition = observation_timeout`.
+Use the same Run ID for a later wait.
 
 The published [Roles](../apps/docs/content/docs/agents/roles.mdx),
 [Work](../apps/docs/content/docs/sessions/work.mdx) and
@@ -1919,6 +3681,80 @@ still apply. The same Action is exposed on UI, CLI, Agent, MCP and voice surface
 This describes 0.3 development source, not a released feature or a separate
 permission for Bot actions.
 
+Optional `expectedBot` makes the same Action conditional: `{ kind: 'bot' }`
+requires the Bot marker, while explicit `null` requires its absence. Omitting
+the field keeps ordinary unconditional promotion or demotion. The common
+registered Session field updater checks the condition against every metadata
+CAS candidate and returns `conflict` without overwriting a later marker change.
+Unrelated metadata changes survive a retry. UI Undo submits its accepted marker
+through this input; CLI, Agent, MCP and voice callers can express the same inverse.
+
+In unreleased 0.3 development source, the separate `session.bot.face.set` Action
+accepts `{ sessionId, face }`. A face contains optional cosmetic overrides owned by
+`SessionBotFaceV1Schema`: style, the full 34-body R6 roster, palette colour,
+seed and an optional version-1 shape. Action hints and schema discovery derive
+choices from these canonical catalogs. Solid is matte; authoring a finish is rejected, while tolerant stored
+reads discard that retired key and retain the other choices. `face: null`
+clears those overrides. The existing field
+registry maps the Action to `display.botFace`, and the Account metadata tuple
+writer saves it without waking an Agent. A supplied seed is the concrete saved
+choice. This write preserves the Bot marker, creation facts, memory and other
+metadata; demotion also preserves the face. The Action uses the same safe,
+no-required-confirmation declaration and UI, CLI, Agent, MCP and voice surfaces
+as the marker Action. Ordinary caller admission and user-changeable Action policy
+still apply.
+
+For a request such as “make me a cat”, a Bot uses the same
+`session_bot_face_set` MCP tool or `session.bot.face.set` Action. CLI callers use
+`happier session bot face set <sessionId> --face '<JSON face>'` with the same
+face input, or the generic command
+`happier actions invoke session.bot.face.set --input-json '<JSON Action input>'`.
+`shape` contains `v: 1`, `fill: string[]` of closed paths and
+`mouth: [x, y, scale]`, plus optional `stroke: [path, width][]`,
+`cut: (path | [path, width])[]` and `origin: 'custom' | 'surprise'`.
+Author mouth-only outlines in 0–100 source units using `M L C Q A Z`
+(either case) and finite numbers. The Action centres the outline at x=45 without
+rescaling, checks the geometry field, body area and mouth placement, and admits
+mouth scale 0.5–1.2 and stroke widths greater than zero through 24. The authored
+body must occupy at least 8% of the sampled 168.75-by-168.75 geometry field after
+cuts. Every sampled point of both the `quiet` and `needsYou` mouths must lie on
+the body (signed distance at most zero). Keep the mouth inside the filled body,
+away from cuts and handle openings. Refusals retain `invalid_parameters` and
+return fixed facts in `details.issues[].constraint`: `body_coverage` includes
+`minimumRatio: 0.08`; `mouth_containment` names the mood and
+`maximumSignedDistance: 0`. These diagnostics never include submitted geometry
+or measured input values, so an agent can correct the named rule and retry in
+the same turn. A supplied
+shape wins over `body` in Dither, Solid, Pixel and Dots; Planet always draws the
+standard planet with the Bot's palette and mouth, ignoring body and shape art.
+Keeping a body supplies the fallback for older renderers.
+For “Surprise me”, use `face.shape: { generate: 'surprise', seed: 17 }`, choosing
+an integer seed for the desired new face. The Action resolves that request through
+the same Protocol generator the picker uses and saves the concrete outline;
+the seed inside this request is distinct from the face's roster-identity `seed`.
+Templates and copies carry the saved outline through the existing face field.
+The shared face-authoring admission normalizes geometry at face Action,
+template authoring/release and birth boundaries; stored reads retain coordinates.
+The complete input uses
+`EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES`; there is no separate path-count or
+path-length cap. The Session metadata PATCH inherits
+`SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1` for its complete encrypted or plain
+request body.
+
+The existing `settings.list/get/set/reset` declarations expose the Account's
+deliberate defaults at `appearance.botFaceStyle` and `appearance.avatarStyle`.
+The unreleased 0.3 `appearance.botMotion` Account preference uses the same safe
+settings Actions: `lively` (default), `reactions`, or `still`. It controls the app
+rail, Bots roster/summary and Home moons, with system Reduce motion taking
+precedence. Playback is local and does not write Session state.
+Bot style options come from `BotFaceStyleSchema`, with Dither as the fallback.
+`AvatarStyleSchema` adds Planet while preserving the brutalist fallback and
+existing saved Session-avatar choices. Both declarations classify the preference
+as a safe cosmetic write, so a present person's UI edit is direct under the
+existing settings policy. A default edit changes only its Account setting;
+per-Session face overrides stay on their Session. See
+[the Session metadata contract](protocol.md) for shared cosmetics and private work.
+
 ### Prompt and skill saves (development)
 
 Prompt document and skill editors submit through their captured Home/Account's
@@ -1938,9 +3774,8 @@ install targets are parsed but do not export.
 Plugin permission administration exposes grant listing and revocation to Agent
 and MCP callers in 0.3 development. Listing and session-hook status inventory
 are reads without default approval. Revocation asks by default and honours the
-user's per-surface waiver. Grant and dismiss operations still require
-`present_user` authority: automation can propose them for human approval, but a
-waiver cannot execute them as a human. Permission requests remain plugin-originated
+user's per-surface waiver. Grant and dismiss operations are person-class:
+automation asks by default and runs them once the user waives that Ask. Permission requests remain plugin-originated
 operations using host-stamped plugin provenance; they are not user UI capabilities.
 
 `prompt_asset.export` retires without an alias: its prompt-document-to-Claude
@@ -1958,6 +3793,24 @@ Reach edits use `skills.rules.set`; Session overrides use
 `session.capabilities.set`. Agent create/install/duplicate/adopt uses Session-only
 reach, with a separate rules Action required to widen it. CLI command declarations
 and exact inputs remain owned by the generated host Action reference.
+
+The `skills.create` observation retains its content-free save acknowledgment,
+including summary and Session inclusion outcome; input file bytes remain private
+to the approval review. Immediate tool results and deferred approval execution
+use one saved-skill acknowledgment parser and card. A deferred result renders
+at the approval's originating transcript call through the existing settled
+Artifact presentation. Older identity-only acknowledgments remain readable
+without claiming inclusion or fetching library content. Saved-card attachment state
+passively consumes the Skills pane's Account-qualified effective-inclusion preview
+and its shared Session-selection overlay. Clearing an override to inherit follows
+that resolved baseline; it does not mean Off. A known current selection supersedes
+an older save-time inclusion refusal. An undemanded preview remains unknown rather
+than triggering a library or Machine read for every transcript card.
+Info counts use that same projection against the pushed Session selection, without
+refreshing the retained preview. The preview retains `reachEnabled` from its rule
+owner separately from `selected`, so resetting an old override to inherit restores
+the rule default even when the Machine is not reread. This applies to skill and
+MCP rows alike; no client-side rule evaluator is introduced.
 
 An editor Save can include an exact `createFolder` operand and the reviewed
 folder catalog revision. The canonical executor admits that child intent and
@@ -2028,6 +3881,13 @@ headless hosts do not report those effects as completed. Move is outside this
 parity slice. These are unreleased source contracts, not package or loaded-runtime
 certification.
 
+In the development UI, inventory diagnostics use the shared surface-reason copy
+owner. **Local service scan needs attention** distinguishes missing/unreadable
+Project roots, unavailable accepted-workspace information, scan deadline
+incompleteness and process enumeration failure. A partial inventory is not a
+service Start failure; lifecycle and preview outcomes keep their own reasons.
+See the published [local service previews guide](../apps/docs/content/docs/self-hosting/local-service-previews.mdx).
+
 ### Remote hosts (development)
 
 `remote_hosts.*` is declared by the Protocol Remote host family and executes
@@ -2066,6 +3926,17 @@ service. Key destruction and tunnel stop use canonical dangerous
 Action admission, with private addresses and tunnel identities redacted from
 observations and exact operands kept in live-only custody.
 
+Development `remote_hosts.ssh.discover` reads the answering desktop device's
+configured SSH hosts through its existing discovery task. Account callers use
+the read Action's disabled and approval policy. Device-local discovery and tunnel
+inventory do not require the Home's Remote host management service.
+UI callers retain the task snapshot; agent and MCP callers
+receive a typed `listed` host result after settlement, or the task's failure
+reason. It accepts no arbitrary configuration path or SSH credentials.
+The Remote host form and pre-sign-in SSH onboarding read the same task directly
+for the local person, sharing its task specification and typed result. Pre-sign-in
+discovery does not require an Account or consume an Account's Action policy.
+
 These are development-source contracts. Collection/editor entry-point cutover,
 retained-source cleanup and composed loaded-runtime validation remain in
 progress; registration does not establish published availability or completed
@@ -2078,14 +3949,25 @@ replacement or undo through its declared Actions. Metadata retains the existing
 versioned client writer, including Windows launch preferences; callers without
 an answering client receive typed `unavailable` / `noClient`, rather than using
 the daemon's metadata lifecycle as a second writer. Revocation uses the shared
-revoke-and-Provider-cleanup owner and reports pending cleanup without disguising
-it as successful completion. Replacement and undo retain the existing Home
-enrollment endpoints and their HTTP refusal results.
+revoke-and-Provider-cleanup owner and reports the Provider cleanup outcome.
+If an acknowledged revocation retires the sign-in that approved it, the live
+Action can return a status-only receipt: `revoked` or `revoked_cleanup_pending`.
+The removed sign-in loses access immediately. A missing revoke acknowledgment
+still returns `revoke_outcome_unknown`. Replacement and undo retain the
+existing Home enrollment endpoints and their HTTP refusal results.
 
 The development “This computer” Add flow uses `machines.add.local.start` on the
-answering desktop App. Its only public input is the focused `serverId`; the
-existing local setup owner captures the Home, signed-in Account and native
-setup prompts privately and retains its task in the ordinary Add draft. It
+answering desktop App. Its inputs are the focused `serverId` and optional
+`reconsiderCli` boolean, which asks the existing native CLI-management question
+again. Settings “Change who manages the command line” uses this same Action.
+The closed alternative `{ serverId, purpose: 'relay_repair' }` admits Settings
+and the relay banner's existing exact-Home repair task, without CLI
+reconsideration or arbitrary native-task inputs.
+The existing local setup owner captures the Home, signed-in Account and native
+setup prompts privately. Enrollment retains its task in the ordinary Add draft;
+repair and CLI reconsideration use the runner-owned setup lifetime and leave
+that draft and its machine-arrival watch untouched. An unrelated pending SSH Add
+does not block either Settings purpose. It
 uses dangerous-Action approval (Ask first by default), preserving the separate
 exact Account-move confirmation and native setup consent. UI and Agent/MCP
 consume that same client-placed Action; an absent answering App is unavailable,
@@ -2108,19 +3990,30 @@ These client-placed Actions are available on UI and through an answering App for
 Agent/MCP; they do not promise headless CLI, RPC or Voice execution.
 
 Managed installation questions use the development client-placed
-`machines.managed.bootstrap.respond` Action through that same answering-App
-placement. Its strict input identifies the Home profile and identity, managed
-resource, creation operation, installer task, exact projected question and explicit approval or refusal.
+`machines.managed.bootstrap.respond` Action through answering-client
+placement. The CLI answers in its own invocation, without an App connection;
+UI and CLI share the installation-response decision owner in Protocol. Its strict input identifies the Home profile and identity, managed
+resource, creation operation and installer task. The `purpose: 'approve'` arm
+contains the exact projected approval question and explicit approval or refusal.
+The `purpose: 'establish'` arm carries only the current administrator-establishment
+`promptId` and a transient password, not a second creation approval.
 The client reads that exact resource and operation, checks the retained native
 resource/controller and current unanswered question, and answers the existing
 `tool.systemTasks` task. The managed prompt union covers SSH host trust, host-key
-replacement, Account sign-in and remote background-service replacement. Trust
+replacement, Account sign-in, remote background-service replacement and an
+administrator-establishment question with its reviewed username. Trust
 questions retain the host and current/new fingerprints for review. The response
 must match the current question, so a stale trust decision cannot approve a later
 sign-in question on the same task. Managed SSH uses its generated unencrypted
-keyfile; password entry remains with the ordinary SSH setup owner.
+keyfile; SSH credential entry remains with the ordinary SSH setup owner.
 The existing task response also carries the expected question kind, which the
-task owner checks synchronously when accepting the answer.
+task owner checks synchronously when accepting the answer. Establishment also
+requires the exact current prompt id at that owner; omitted, stale, answered or
+cancelled questions cannot receive the password. Its Action input is live-only:
+Happier-owned approval previews, retained approval requests and after-execution
+observations receive a redacted projection, while the one pending task receives
+the submitted answer directly. No stored approval body can replay the password.
+These response contracts do not themselves implement guest account creation.
 The Action never accepts a caller-selected controller
 or arbitrary task answer. UI and Agent/MCP use the same executor and configurable
 dangerous-Action approval policy; automation defaults to Ask. Action approval
@@ -2147,6 +4040,65 @@ the current Account settings snapshot rather than replacing other tools' or
 machines' policies.
 These are unreleased source contracts; composed loaded-runtime validation and
 catalog generation belong to the integration boundary.
+
+### Watched Compose adoption (0.3 development source)
+
+`machines.services.adopt` reviews a native watched Compose project on its target
+Machine, then composes Environment creation and binding writes. Both `review`
+and `apply` require an explicit `profiles` array for future use, including `[]`
+when deliberately selected. Review reports `originalProfiles: 'unknown'`; it
+does not infer the original selection from running services. The target's native
+adapter supplies the observed source files and working directory. Callers select
+the watched service and its expected generation, rather than authoring a host
+path or replacement Compose document.
+
+Capture uses the native Compose owner with
+`config --format json --no-interpolate --no-env-resolution`. Review returns a
+value-free document with variable placeholders plus required/default facts. Default values,
+literal environment values and resolved env-file values stay out of the review
+and stored definition. Interpolation variables and environment-backed resources
+retain their binding names. When multiple services declare the same environment
+key, including through an env file, capture gives each service its own binding
+name unless that key already names an interpolation or resource binding. Each
+container keeps its original environment key. Apply requires
+`bindingsConfirmed: true` and an explicit source for every row through the
+existing Environment variable-binding schema. Key names, inherited values and
+defaults never select or confirm a secret. `deployments.bindings.set` remains
+the sole binding-grant writer.
+
+The Machine Services adoption hook owns review, destination and binding drafts,
+then one apply of the reviewed generation and digest. The flow consumes the Store's
+shared Project choice and the Environment variable-bindings editor. Refusals
+preserve the review and entered choices; an identical retry retains its request
+key, while changed choices start a new request. Changing the service generation
+or Account retires the old review before another apply. UI dispatch uses the
+canonical Action front door; the receiving daemon's reviewed-child preparation
+owns adoption rather than the native observation runtime.
+
+Apply uses `deployments.environments.create` to seed stored revision 1 and the
+first target link through the existing Environment owner, then applies the
+confirmed bindings. A successful `adopted` result identifies the Environment,
+current revision and target link. A typed `partial` result retains prepared
+creation and any completed record references; resume the same operation with
+the same `requestKey` to finish its missing step without creating another
+Environment. The reviewed digest must still match the target capture.
+
+Apply is an Environment-creating root. Its signed binding carries Create's
+`deploymentPreparationAdmission` (`operation: 'create'`), bound at issuance from
+the reviewed `destination` and `requestKey`; Home admits it only when the
+requester can manage the destination Project owner. The daemon signs create
+preparation (Project defaults, the existing native target-link lookup, content
+Artifacts) with the adopt root, and Home spends that admission through the same
+create-preparation purpose owner as Create. The native lookup lists only the
+destination owner's target links. The Environment row itself is written only by
+the reviewed `deployments.environments.create` child. Review issues no create
+admission. A Home refusal of the native lookup surfaces as its typed
+authorization refusal, not a list-schema failure.
+
+Adoption performs no native start, stop or Compose up. The existing watch stays
+available until the first normal deploy transfers the native project's custody
+to the Environment. These are unreleased development-source contracts;
+first-deploy handoff and composed live validation remain integration work.
 
 ### Machine-resource guidance and review (0.3 development)
 
@@ -2175,28 +4127,35 @@ and canonical action identifiers back through `useNotificationResponseRouting`.
 `guardStopWarningLifecycle` rechecks the saved Home, current Account and current
 warning before invoking the normal Action executor, and owns withdrawal through
 the same transport interface used by Expo. Rust owns OS handles only; it does
-not decide Guard eligibility or Action approval. Ordinary text notifications
-retain their existing plugin delivery within that same channel.
+not decide Guard eligibility or Action approval. Notifications without interaction
+metadata retain their existing plugin delivery within that same channel.
 
-This is unreleased development implementation, pending loaded desktop validation.
-The native notification retains the original Home, Account and warning occurrence:
+This Guard transport is unreleased development implementation, pending Guard
+desktop validation. The native notification retains the original Home, Account and warning occurrence:
 macOS uses `userInfo`, and Windows uses protocol activation arguments with the
 installed channel's URL scheme. A process-local response queue bridges native
 launch to renderer readiness; there is no notification disk store. Recovered
 responses enter the same parser and Guard currentness checks, refuse an Account
 rebind, and cannot execute permission answers or plugin Actions through this
-Guard-only native route. Delivered macOS/Windows warnings are read from OS history
+native route. Ordinary Activity clicks are admitted separately as default-only
+`openSession` commands with the original saved Account, through the shared
+`navigateWithNotificationAccount` owner. They cannot enter permission or plugin
+Action execution. Browser Activity clicks use that same Account admission. Delivered macOS/Windows warnings are read from OS history
 so the existing withdrawal owner can reconcile them after restart.
 
 Linux requires an action-capable notification daemon and the original sending
 connection: full process exit ends XDG action delivery. Reopen the app to use
 the current in-app warning in that state. macOS requires a real application
 bundle and notification permission. Windows protocol activation requires the
-installed application's AppUserModelID and registered URL scheme; Action Center
-persistence additionally needs the shortcut's `ToastActivatorCLSID`, which the
-current stock installer does not set. Retained Windows cold-start activation
-therefore remains incomplete. Signed/installed native notification journeys are
-release checks; host tests do not establish visible delivery or OS activation.
+application's configured AppUserModelID, matching Start-menu shortcut and
+registered URL scheme. Actual Windows 11 development checks verified ordinary
+Activity banner clicks from minimized/hidden states and retained Notification
+Center clicks from minimized, hidden and fully exited states, preserving the
+original Home, Account and Session. Those checks used a matching shortcut without
+`ToastActivatorCLSID`; they do not establish Windows 10 or signed/installed release
+behavior. Guard button activation remains unvalidated. Signed/installed native
+notification journeys are release checks; host tests alone do not establish
+visible delivery or OS activation.
 
 `machines.list { refresh: true }` runs the existing Home machine inventory
 fetch-and-apply owner before listing, including Overview Retry and page refresh.
@@ -2330,12 +4289,133 @@ to the captured invocation, not the query. Scope and cost-basis fields may
 follow context independently through the general input-field contract; metric
 and breakdown remain own values.
 
+For an admitted API-token invocation that names Environment targets,
+`apiTokenGrant` intersects an explicit usage source selection with the app sources
+in those Environments. An empty selection reads all app sources in the grant.
+The grant projection strips demand for quota, connected-account pools, Work,
+and Session or Activity evidence before the read. The response contains only
+accounting for the admitted app sources.
+The reader and delivery both consume the projected queries. Private recap
+passes its explicit source selection to the same grant projection before the
+read. An Account-wide private recap keeps its existing source selection rules.
+Usage query, accounting export and private recap carry the projected
+Environment selection into the list request. That request consumes Home's
+Environment metadata. Home admits each collector's Environment and Machine
+under the signed parent token, then the relay consumes the issued binding.
+An Account-wide Usage token can select App accounting for any Environment
+its Account can read. An Environment-scoped token also needs the Environment
+and collector Machine in its grant. Model pricing uses the
+same signed Usage request. A grant miss at Home returns
+`credential_scope_denied` with `target_not_granted` or
+`environment_not_granted`. A revoked token returns `invalid_token`.
+Usage query carries Home's code and details in the accounting source status.
+The grant owner refuses Usage Actions that
+cannot scope their Account evidence or effects to app sources, including
+history reads, quota calendar exports and Coach, before dispatch. Those Actions
+and queries that select only sources outside the grant return `credential_scope_denied`
+with reason `environment_not_granted`.
+
+A named All period resolves to an end-only accounting request. Its calendar uses
+the first observed day of the selected population, while retaining every real
+accounting fact. Explicit epoch and custom ranges keep their requested bounds.
+
+The query Action delivers grouped facts rather than its internal accounting
+inputs: tariff inventories are read through `usage.prices.get`, and raw
+contributions accompany only requested Work allocations, whose conservation
+contract consumes them. Comparisons deliver their projected facts without raw
+rows. Explicit `usage.export` section selections still read the complete admitted
+accounting input. Private repricing consumes grouped tariff operands through the
+same exact arithmetic owner as rich pricing, without acquiring event rows.
+Coach retains its explicitly demanded evidence inside the existing read owner
+before delivery. Public-profile preparation consumes bounded
+numeric facts and locally composed private projections. The external Action
+response-size limit is unchanged. The CLI and agent Action acquire all primary
+and comparison accounting slices in one batch request and one server read
+snapshot; a single accounting slice retains the scalar route. There is no scalar
+fan-out fallback. `includeComparison: false` omits an unused
+previous-period read; explicit queries keep comparison enabled by default.
+`workProjection: 'summary'` requests the same
+canonically qualified merged-PR count without allocation rows; detailed Work
+remains the default for explicit Work readers. Period summary uses this bounded
+count, and broad Recap does not prefetch its unmounted Session autopsy. A selected
+Session retains the detailed autopsy. Public-profile preparation shares admitted
+Session/turn membership and bounded numeric/private projections, not full Usage
+event delivery. Rich Work stores full contribution records once in
+`accounting.contributions`. Both allocation lists reference those records by
+contribution ID. Outcome and branch tables list the contributions linked to
+each row. The bounded `workSummary` retains distinct Session, contribution and
+allocated-contribution counts.
+
+The Work owner publishes counts of merged PRs linked by the read, and of
+Sessions with those links, when each Session in the requested Work population
+has PR coverage. That witness covers the checkout's current head. A branch
+merged after the checkout moves away can be missed. An incomplete read keeps
+witnessed links, including undated and outside-period merges, with the
+population counts absent. Public-profile execution lenses use their own
+admitted Work population and can answer independently.
+
+Work reads keep any readable Session evidence and report missing coverage as
+`sources[].unreadSessions` on the `work` source. The counts distinguish an
+unavailable Machine, a refused read, a timeout, and other failures. A mixed read
+has `partial` status and keeps the accounting total, with unwitnessed lineage
+left unallocated. An entirely failed Work read can report
+`work_evidence_failed`. Broad agent delivery keeps the same coverage counts
+along with the Work summary.
+
+In-process Usage filter-option readers call the same typed query port with
+inventory-only demand. They consume distinct accounting ids and labels without
+another result parse or the external Usage response-envelope projection. The
+Resource transport remains the result-validation boundary; external `usage.query`
+still validates and applies its explicit incomplete-response contract.
+
+Agent and MCP delivery defaults to conserved summary facts: accounting totals,
+breakdowns and Work summary counts. The existing delivery owner omits broad
+per-source coverage rows in favor of `accounting.coverage.sourceSummary`:
+the total source count and groups by status, path and capture kind, with source
+and event counts. `coverage.reasons` and the other coverage facts remain intact;
+`coverage.sources` is empty when that summary replaces its rows. Comparison
+accounting uses the same projection. Select one Session to read per-source rows.
+The existing delivery owner also omits broad Work links, branches, allocations
+and transcript autopsy bodies for agent tool budgets.
+It records each omission in `incomplete.omittedSections` with `narrow_query`
+recovery.
+Select exactly one Session with `session` to obtain those detail sections.
+Narrow the period and filters and use the existing include flags or
+`workProjection: 'summary'` to acquire only needed sections. UI Resources and
+widgets use the admitted result. Mounted and standalone Actions share the
+delivery rules below. This is unreleased 0.3 source behavior under the existing
+query path and transport cap.
+
+When requested evidence cannot fit the complete Action envelope, the Usage
+delivery projection can remove Work Session detail while keeping the linked rows. It reports
+`incomplete: { reason: 'response_size_limit', omittedSections, recovery: 'narrow_query' }`
+on each affected slice. `workSessionDetail` leaves PR and branch rows and their
+typed unread counts available. Its allocation arrays are empty and the raw
+accounting contributions are absent. If even compact Work does not fit, `work`
+names the whole omission, including its merged-outcome summary.
+`howYouWork` and `coach` name those evidence sections.
+When Work Session detail is present, each PR or branch allocation row refers
+to exactly one `accounting.contributions` row by `contributionId`. For example,
+join `slice.work.allocations[0].contributionId` to the row with the same
+`id` in `slice.accounting.contributions`. The same join applies to
+`slice.work.branchAllocations`.
+The bounded Work summary, including Session and contribution counts when rich
+Work was acquired, remains available to agents and the CLI. Accounting totals,
+breakdowns, allowance facts, source currentness and exact
+query identities remain unchanged. Smaller sibling slices keep their evidence
+when it fits. Narrow the period or select a Session/filter to read omitted
+evidence; there is no automatic retry, hidden truncation or transport bypass.
+The rich in-process Resource and explicit export inputs are unaffected. Summary
+facts that themselves exceed the envelope remain subject to its existing refusal.
+
 In development source, an installed Session's `usage.query` and `usage.export`
 spend their existing Home-issued Action authorization for the accounting query,
 captured Account mode/settings/profile reads and retained quota reads.
-Coach dismiss/snooze/apply/undo roots consume the same evidence reads without
-gaining mutation authority; their existing approval and mutation-owner policies
-remain in force. `usage.calendar.export` admits only its retained quota read.
+Coach Apply consumes the same evidence reads without gaining mutation authority.
+Undo, dismiss, snooze and restoration do not acquire analytics; they reach their
+existing mutation owners directly. Their approval, target admission and atomic
+receipt/settings-version checks remain in force. `usage.calendar.export` admits
+only its retained quota read.
 The `usage.recap.private.*` roots consume the same query and quota reads for
 private composition. The Home purpose owner admits those exact routes and
 schemas under the original Action root; it
@@ -2347,6 +4427,9 @@ Session filters admit the captured caller's current transcript-read access,
 including a Can-view grant. Accounting totals and message counts remain scoped
 to that caller's Account: sharing a Session does not share its owner's Usage.
 An unrelated or revoked reader is refused by the canonical Session access owner.
+For a Session shared with you, the Session Usage page caption and the Usage Read
+Action description identify the figures as usage from your own account in that
+Session.
 
 Relative periods retain their relative request identity. The shared accounting
 read planner resolves them at one captured read clock; accounting, the preceding
@@ -2395,8 +4478,23 @@ cost basis recomputes it, while independent source progress reuses it.
 retained permission facts. `includeTranscriptEvidence` separately requests
 transcript-derived detail for those admitted Sessions; disabling it keeps the
 interval facts and explicit partial detail without reading message pages.
+Session coverage counts an opened summary as read unless the query also
+requests transcript evidence and that evidence is incomplete. Coach counts a
+Session as read only if its transcript evidence is complete.
 `includeWorkEvidence` controls native SCM outcomes. All three default to true
 for direct Usage Actions, and the accounting HTTP adapter removes all three.
+The optional host-only `includeCoach` clause controls Coach evaluation over
+those facts: omitted preserves direct Action behavior, while builtin widgets
+enable it only for Coach. Accounting and Session-evidence HTTP requests omit
+this projection clause, so it does not change private-evidence admission.
+Mounted Usage Actions that include Coach wait for the requested query’s Coach
+evidence and preferences, and preserve typed failures and Session refusals.
+The optional host-only `includeQuota` clause controls allowance and pool
+acquisition and projection. Omitted preserves direct Action demand; builtin
+Capacity, Projections, Resets, Plan fit and Coach request it explicitly. Capacity
+still reads current allowance without requesting history. Non-quota slices do
+not acquire allowance or replace the Account owner's retained allowance.
+Accounting and Session-evidence HTTP adapters omit this clause as well.
 Builtin accounting widgets and filter inventory request none; outcome and
 Project-ledger widgets request SCM evidence only. Period summary, Parallel work
 and Night shift request Session summaries without transcript detail. General
@@ -2416,6 +4514,20 @@ pages retain partial coverage; repeating the same page is not historical catch-u
 Failed or wholly unopened reads remain retryable, and Account or credential
 retirement clears the private evidence.
 
+Accounting dispatch is acknowledged by the shared read owner before a new
+Resource read publishes or traverses retained Session inputs. This waits for
+request issuance, never its response. A newly acquired view shows its loading
+shell until that issuance before rendering rich retained facts. Unchanged admitted
+accounting can present immediately; later refreshes preserve visible facts.
+Successfully admitted, unchanged Session
+inputs return directly; only pending or changed inputs allocate asynchronous
+read continuations. The same input owner retains invalidation and cancellation.
+
+A selected layout's loading shell withdraws widget Resource demand until its
+document is admitted. Outgoing frame registrations cannot start another batch
+while they are being removed. Same-document refresh and viewport changes retain
+their existing admitted demand.
+
 The Session-evidence read publishes admitted interval facts before requested
 transcript detail finishes. Its existing source states distinguish
 `how_you_work:sessions` from `how_you_work:transcripts`; summary-only demand
@@ -2431,6 +4543,8 @@ its mode/material admission and canonical encryption-invalidation fences.
 The mounted Usage toolbar and current-context commands share the same supported
 Sources, Agents, Machines and Projects filter inventory. Each choice toggles
 that field's selection; its All choice resets that field to unrestricted.
+When Project titles collide, the toolbar and the Action's Project choices use
+the same Machine or checkout place in their titles, where one is available.
 The inventory comes from admitted displayed facts and current selections, not
 guessed ids, and Session-scoped pages do not publish these scope toggles.
 Mounted commands refuse after unmount, cancellation, stale surface or
@@ -2449,11 +4563,12 @@ private detail and allowance sources can still be pending; their status is part
 of the result. Already-admitted private facts remain available for that exact
 query. Releasing the Action's read does not end a mounted page's subscription.
 Resource freshness does not promote retained source evidence to current;
-Coach mutations still require current evidence after a source or settings change.
-Their nested query waits for its requested private evidence and binding-catalog
+Coach Apply still requires current evidence after a source or settings change.
+Its nested query waits for its requested private evidence and binding-catalog
 admission in this same Resource; it does not wait for independent allowance history.
-Ordinary one-shot queries keep returning progressive snapshots. Undo needs the
-authorized query and the owner's conditional receipt, rather than renewed advice.
+Ordinary one-shot queries keep returning progressive snapshots. Undo uses the
+owner's authorized conditional receipt, rather than an analytics query or renewed
+advice; dismiss, snooze and restore likewise go directly to their preference owner.
 
 The existing accounting engine/model timeline can also retain source parts per
 bucket. Capture path and execution placement are separate: a native record
@@ -2510,6 +4625,13 @@ with visible provenance; a usage query does not trigger an outward refresh.
 The bundled offline snapshot carries its upstream revision, timestamp and MIT
 licence. Only standard text-token tariffs are projected; unsupported models or
 missing tariffs remain unpriced.
+Agent and MCP price Actions return the model count and provenance by default.
+Supply `modelIds` to read exact catalog entries; unknown ids remain absent.
+UI and CLI calls without selectors, and the native price HTTP routes, retain
+the full catalog.
+Malformed external entries are skipped individually so valid model prices can
+still refresh. A file with no valid prices remains a failed refresh and retains
+the previous cached or bundled catalog with error provenance.
 
 `settings.get/set` at `usage.modelPrices` reads/writes per-model rates or an
 explicit mapping to another model in the existing private Account settings.
@@ -2548,11 +4670,16 @@ are partial and never filled to now. Sum of agent time, elapsed busy union and
 concurrent elapsed time are separate values. Exact work identity, not a parent
 label alone, controls duplicate representations. An explicit night-hour window
 uses recorded activity and witnessed busy duration, never inferred human presence.
-The optional Account night-hours choice defaults to unset. Changing it invalidates
-the existing Usage Resource and reprojects available recorded activity even
+The optional Account night-hours choice defaults to unset. Changing it reprojects
+the existing Usage Resource's admitted facts and available recorded activity even
 while private Session detail is pending; each query keeps its own fixed-offset
 calendar. Changing or clearing the hours also reprojects retained witnessed
 intervals, without inferring missing busy duration.
+Presentation-only preferences, labels and entered prices likewise reproject those
+admitted facts without reacquiring accounting, quota or private Session evidence.
+The original resolved period and source as-of times remain unchanged. Accounting,
+source, selector/eligibility and authority changes still demand acquisition;
+presentation changes never substitute for fresh admission on those paths.
 
 In 0.3 development source, the same `usage.query` slice additionally exposes
 shared chart facts, not another analytics reader. `howYouWork.runLengths`
@@ -2673,7 +4800,13 @@ mixed-version quietness or released availability from current source tests.
 `usage.coach.apply`, `usage.coach.undo`, `usage.coach.dismiss` and
 `usage.coach.snooze` delegate to the existing settings, Session-model, MCP,
 recovery and prepared-Session Action owners. The current development query also
-admits reversible proposals from real retained evidence. MCP advice witnesses
+admits reversible proposals from real retained evidence. Only Apply queries
+analytics to resolve its evidence key. Undo uses its original mutation receipt;
+dismiss, snooze and restore update the exact preference key without requiring
+it in current analytics. Dismiss/restore and snooze/unsnooze are safe, reversible
+own-Account preferences with no default approval requirement, including for
+terminal credentials. Apply and Undo retain required approval. These operations remain usable during an analytics
+outage, but cannot overwrite an intervening mutation. MCP advice witnesses
 zero per-binding calls in fully observed successful foreground windows; it does
 not measure hidden native schemas or claim causal savings. The observed server
 and binding revisions must still match their canonical Account entries before a
@@ -2753,7 +4886,11 @@ and callers must not automatically retry. Browser download acknowledgement is
 only a handoff, not proof that a file was persisted; native Save retains the
 system sheet's semantics, not a promised photo-library write. Cancellation or
 Account retirement prevents a late render from disclosing bytes. These are
-development-source contracts; source checks do not establish loaded UI or release
+pre-effect checks: after device delivery settles, its acknowledged or explicitly
+unobservable outcome is preserved even if cancellation or Account retirement
+arrived during completion. Departure does not retract the effect or authorize a
+retry; mounted presentation still owns whether a retired view publishes results.
+These are development-source contracts; source checks do not establish loaded UI or release
 availability.
 
 The separate `usage.recap.compose`, `.export` and `.deliver` roots require
@@ -2785,6 +4922,13 @@ the Action does not write a local file or send data. Plugin host-read admission
 does not expose this export Action. These are development-source contracts,
 not evidence of published SDK availability or completed live QA.
 
+Selecting `contributions` in an export explicitly admits ordered accounting detail
+through the same Resource (`includeContributions` in the host query, not an HTTP
+accounting filter). Recap JSON/CSV asks for those rows on the export click; viewing
+the card does not prefetch them. Delivery metadata (`summary`, `sessionIds`,
+`sessionMembership`) is not an export section. Copy summary still selects totals
+only, without admitting contribution or private Session/Work detail.
+
 `usage.calendar.export` similarly returns `.ics` bytes for explicitly selected,
 admitted reset and renewal facts. Unknown renewal dates are not inferred, and
 creating this safe-read file does not create calendar entries. UI and headless calendar
@@ -2801,7 +4945,12 @@ amount and currency for an exact qualified connected account through ordinary
 write approval. Its captured UI/CLI adapter encodes the amount in the Account's
 persisted encryption mode; the Connected personal metadata owner writes only
 the exact-account price facet in its existing Account-row catalog, even before
-any quota observation exists. The quota reader retains it even when the provider
+any quota observation exists. Session Agent/MCP execution retains its admitted
+Home/Account origin: the host signs the finite writer's preparation reads and
+presentation CAS under the same Action root. First use merges the existing legacy
+presentation projection and the price in one source-versioned CAS. Independent
+Settings, acknowledgement and history maintenance remains with catalog hydration.
+The quota reader retains it even when the provider
 reports no subscription facet, using the existing unavailable subscription state.
 Plans displays that monthly amount as “you entered”, separately from provider-paid
 and published list-price facts. Period-qualified value and fit still require their
@@ -2815,7 +4964,11 @@ explicit insufficient basis, never an invented currency loss. The mounted UI
 reader traverses the existing quota-history cursor for its selected range;
 transport batch size is not a history cutoff. For a requested bounded history
 range, a finite CLI or MCP Usage snapshot retains the first canonical page for
-each eligible account. It preserves any non-null `nextCursor`, marking both
+each eligible account. In a batch, each query receives the quota status and
+history for its own admitted range. Equivalent reads can share their result.
+A current-only query receives current allowance without another query's
+history or continuation. Each history result preserves any non-null
+`nextCursor`, marking both
 the account and aggregate quota source partial while continuation remains.
 Consumers that need further recorded history use `connectedServices.quota.get`
 with the same source, requested range and page size plus that cursor. This does
@@ -2836,8 +4989,13 @@ not a complete accounting query. Consent, Stop, root
 changes and native-history deletion execute at the Machine's captured Account
 custodian through the canonical Action approval owner. Consent, root changes
 and deletion retain dangerous-Action approval (Ask first by default); a caller's
-`confirmed` flag cannot grant it. Dismissal is client-local presentation state
-and is unavailable to a headless caller, not a consent mutation.
+`confirmed` flag cannot grant it. After the Machine confirms an eligible found
+source, dismissal records the opaque source ID in Account KV for that Machine.
+The UI, CLI and Agent dispatch the Action to that Account owner. Discovery and
+inventory separate dismissed sources from the normal picker. Agent and MCP
+summaries include their opaque IDs under `summary.dismissedSourceIds`. Pass
+`dismissed: false` with the same source ID to remove its marker. Consent and
+capture remain governed by the Machine.
 
 In development source, each plugin's metadata-only `accountingSource` declares
 the ids emitted by its real codecs: `codex-native-accounting`,
@@ -2863,13 +5021,23 @@ consent/history authority even when the source's reader or ingest is unsupported
 Discovered and stopped rows can change their root through the existing root Action;
 the resulting root still requires fresh capture consent.
 
-Background capture settlement emits a strict, content-free ephemeral
-`usage-sources-invalidated` wake through the existing admitted Machine socket.
-It carries only Machine and installation identity, after the collector releases
-its task. The existing Home invalidation subscriber rereads `usage.sources.get`;
-the event is not source-status authority or durable delivery. Empty captures also
-wake readers, and reconnect uses the existing Home refresh path. No polling or
-second status store is introduced.
+The collector emits a content-free `usage-sources-invalidated` wake through the
+admitted Machine socket when an explicit import starts, when its acknowledged
+Session count or date range changes and more work remains, and when it settles.
+The last batch is included in the settled result. The wake carries Machine and
+installation identity. Mounted Sources and the existing Home reconnect path read
+the current status through `usage.sources.get`. Several transitions can be
+covered by one read when they arrive close together.
+
+In 0.3 development, enable a root with `usage.sources.consent.set` and
+`enabled: true`. The Sources Add control uses this Action. Read the root's
+latest import with `usage.sources.get` and its `sourceId`. Both Actions are
+available through `happier actions invoke`. The import status reports the
+number of distinct outside Sessions whose usage Home acknowledged and the
+earliest and latest acknowledged observation dates. Failed runs carry the
+owner's error code and any acknowledged progress. A batched Machine inventory
+read carries each root's latest import to Sources. Sources shows one line per
+Agent on that Machine and gives an in-progress import priority.
 
 The daemon owns per-root consent and sealed pending accounting. Stop retires
 capture demand but retains pending rows and captured history. A root change
@@ -2895,6 +5063,28 @@ carrier aliases, not a second policy path. Inline writes retain dangerous-Action
 approval and expected-hash enforcement. Bounded reads return their existing
 base64 or metadata-shaped result and do not move transfer bytes into an Action
 receipt.
+
+Machine browser roots, browse-directory reads and filename queries also enter
+this family as `daemon.filesystem.listRoots`,
+`daemon.filesystem.browseDirectory` and `daemon.filesystem.listFiles`. They retain
+the original caller, Account, Machine, request and cancellation context through
+ordinary Action availability and confirmation policy. The existing file-browser
+and workspace-file-list request/response schemas and native handlers own path
+restrictions, partial results and query budgets; their retained RPC methods are
+transport aliases. Opening or retrying a browser does not grant UI authority to
+the agent that opened it.
+
+Filename queries capture the existing machine-RPC execution budget in their
+admitted input before approval. The native scan starts that allowance when its
+effect runs and can return partial results; a competing reply timer does not
+discard those results. Caller cancellation still applies.
+
+Authenticated Session browser continuation after a mounted command returns is
+currently unsupported: the existing child carrier accepts Workflow children
+and retires parent custody on command settlement. The UI refuses an unsupported
+Session or signed-origin carrier with `admission_unavailable` instead of
+borrowing an ambient Account RPC. Extending that continuation requires an
+explicit child-wire and browser-lifetime contract change.
 
 Create-directory, rename, delete and copy reuse the filesystem-policy and
 mutation owners; destructive effects retain configurable dangerous-Action
@@ -2948,6 +5138,17 @@ Save As and clipboard placement remain client-local effects. The Action layer
 admits and references the existing transfer lifecycle, while the requester-owned
 driver keeps byte custody, destination finalization and cleanup.
 
+In 0.3 development, `file.view.preference.set` persists the File viewer chooser's
+selector-sized intent through the answering client's captured Account settings
+CAS. A `select` mutation chooses the built-in viewer or one qualified plugin
+viewer; selecting `builtin` explicitly keeps the built-in viewer preferred.
+A `clear` mutation removes only that selector's preference and restores ordinary
+SDK matching. It does not reset the whole preference map. Temporary **Open as
+text** remains tab-local. Policy refusal, a stale reviewed settings version or
+an unconfirmed write leaves the current viewer and navigation unchanged. The
+Action does not require the original File tab to remain mounted, so a delivered
+plugin viewer uses the same admitted preference writer when returning to Default.
+
 The File page's **Open in default app** is also a present-user, client-local
 effect and is deliberately excluded from Actions. It hands a downloaded file to
 the person's operating-system handler, which can execute that file; an agent
@@ -2985,9 +5186,9 @@ The mounted transfer result uses the existing live-only approval custody mode.
 An actor stamp alone cannot supply another Account's settings or approval
 Artifact authority: until that requester producer is available, the daemon
 refuses foreign-Account filesystem Actions before admission/effects rather than
-borrowing its owner's authority. Explicit UI-required copy approval currently
-lacks forwarded confirmation correlation and can also prompt at the destination
-RPC; it never supplies a client-written waiver. These are development-source
+borrowing its owner's authority. The person's own UI copy uses the shared
+present-user admission and retains its designed confirmation; it never supplies
+a client-written waiver. These are development-source
 contracts, not a completed cross-platform or loaded-runtime certification.
 
 ### Project worker preferences and Machine policy (development)
@@ -3027,6 +5228,10 @@ Status carries the qualified source workspace, exact candidate Machine, purpose
 and optional reviewed memory demand. Its eligibility and load are separate facts;
 eligible unknown load remains unknown. Reading status never starts work or pumps
 the accepted queue, and target acceptance rechecks current authority and policy.
+In 0.3 development, the Account CLI and installed Session agents use the same
+signed requester admission to read status for a shared Worker. A direct or Team
+Use grant is sufficient. The receiving daemon uses the requester's Account to
+read the Project rows.
 
 A too-small refusal can carry `observedMemory` with the total and available bytes
 from the same validated admission sample. The explanation compares the reviewed
@@ -3055,6 +5260,25 @@ long-lived service or reserve its lifetime. Unavailable finite-policy telemetry
 keeps load unknown without inventing a service policy. A genuinely finite setup
 still uses finite admission and releases its reservation before service lifetime.
 
+In 0.3 development source, each reviewed Start admits its requester and Machine
+once and inspects the SOURCE once. Approval preparation is a separate request.
+Copy, setup and passive review retain that admission while preserving exact
+declaration, destination, setup-consent and launch checks. Revocation after Start
+admission does not interrupt it; the next Start refuses, and explicit Stop remains
+available. These owner-test contracts do not certify a loaded service journey.
+
+In unreleased 0.3, refused declared-Service Starts retain the supervisor's
+content-free `failureCause` through the launcher response, retained Start operation and approved Action
+replay. The native Start observer carries the supervisor's same failure facts
+into operation settlement, including when the RPC completes successfully. The Action failure carries it at the top level, alongside `errorCode`;
+`details.establishmentFailure` remains the structured process/bind diagnosis.
+On a bind collision the public code is `project_service_start_unavailable` for
+command and terminal services or `deployment_port_in_use` for Compose. Both
+carry the nested `port_in_use` cause. Setup that autostarts a Service carries the
+same failure details and uses the accepted setup's caller authorization.
+Use matching development Protocol and daemon/client sources for the closed
+launcher response. Earlier responses without a cause remain readable.
+
 Service placement saves a separate next-start intent in that same workspace row;
 it never moves a running service. The placement read returns desired/default
 provenance separately from native custody on the source and its current linked
@@ -3080,8 +5304,11 @@ that original requester's existing private Account ports, never the custodian's
 credential. Controller-routed clean preparation uses the same signed SOURCE
 mechanism as finite work and checks the source ref and reviewed destination.
 The native starter consumes retained admission through the shared approval-policy
-owner while preserving fresh effect-digest checks. The SOURCE rechecks its
-original requester on the post-placement observation before native Stop.
+owner while preserving fresh effect-digest checks. Destination resolution admits
+the original requester's selected destination once before native Stop. Later
+placement observations retain exact Workspace, root and selected-destination
+checks without repeating that requester admission; the fresh Start and native
+Exec retain their own authorization boundaries.
 Approval replay retains the exact original envelope only while needed; terminal
 settlement removes it through the existing approval owner. Package and loaded
 Move validation remain integration obligations, not a release claim.
@@ -3129,14 +5356,15 @@ copied target before effects. Changed execution inputs fail with
 not resume through setup consent or launch a substituted command. Ordinary project
 data is not frozen and still reaches the worker through fresh Sync.
 
-The installed finite runtime keeps local custody checks separate from fresh
-Home effect admission. Local row/manifest/tool preparation uses the admitted
-requester context and its pushed encryption invalidation. Each signed HTTP
-request is still verified by Home at its destination. Worker-copy admission,
-native setup and the final Script/Exec spawn explicitly revalidate the current
-Machine and original root/grant/epoch after preparation. Passive readiness
-retains its current Machine checks before returning private results. These are
-0.3 development contracts; loaded-runtime latency validation remains separate.
+The finite owner checks requester currentness once when its reservation starts,
+then retains that admission through copy, setup and execution. The canonical Exec
+owner still authorizes the exact launch. Stop propagates cancellation and waits
+for physical settlement; revocation refuses the next request or dequeue rather
+than interrupting already-admitted finite work. Exact declaration, effect and
+physical-root checks remain distinct from repeated requester authorization, and
+Home still authorizes each signed HTTP request at its destination. These are
+0.3 development contracts, proven by focused owner tests rather than a claim of
+loaded-runtime certification.
 
 Current queue progress is a phase observation with a nonnegative numeric
 `queueAhead`, not percentage progress or another operation state. The same
@@ -3157,6 +5385,12 @@ clean flush in the current relationship lifetime. Passive checks and recovered
 cycle counters do not advance it; an absent or null value is unknown. It is an
 observation, not permission to skip a worker's next dequeue Sync barrier.
 
+In 0.3 development, Service Move selects a worker using the Service's source
+workspace to find its Sync component. Only enabled links with a usable native
+session are candidates; paused or unavailable retained links do not make the
+selection ambiguous. Two usable copies of that source workspace on the chosen
+Machine still return `workspace_sync_target_ambiguous`.
+
 In 0.3 development, a signed `projects.script.run` or `projects.compute.exec`
 prepares its linked worker copy through the existing Sync `prepareBetween`
 controller route. The original Action remains addressed to the worker. Its
@@ -3166,6 +5400,14 @@ The controller opens purpose-bound requester custody, reads that Account's
 current refs privately, and uses the incumbent relationship and root owners for
 the clean barrier. Preparation does not borrow the custodian's Account sign-in,
 publish the requester's graph as the daemon's graph, or authorize another Run.
+An Agent or MCP tool in the requester's Session can propose a portable Script
+with `selection: { kind: 'named', name: '<declaration>' }` and one exact Worker
+Machine. Use the declaration name even when it wraps a detected Make target.
+A detected native selection with an explicit Worker returns `primary_only`
+before requesting Machine authorization. The requester's answering App presents that
+Script, source checkout and Worker for confirmation. Only the App's confirmed
+invocation can acquire a new Account root and submit the Run. The proposal
+carries no Machine root. An admitted Workflow keeps its accepted Machine.
 Exact-daemon finite approval replay retains the signed original envelope in
 the existing approval origin and restores it with the original requester root;
 it does not reconstruct protected ciphertext from the reviewed input. That
@@ -3201,13 +5443,27 @@ aborting an uncommitted materialization is not committed-copy deletion authority
 
 In development source, readonly personal copy review uses the strict safe/read
 `projects.worker.copy.inspect` Action, including the Fresh copies UI helper.
+Original Account ingress signs this exact read without disclosing requester
+credentials and requires Manage access to the addressed SOURCE. The raw Sync
+inspection RPC remains restricted to the Machine custodian.
 Its binding reaches the incumbent Sync committed-copy inspection owner, which
 refreshes current Home rows around target inspection, checks current Manage
 ingress and installation lifetime, and derives the review fingerprint from the
 genuine committed receipt and physical root. The exact Home, relationship and
 target produce the existing preview/removal identity, including `rootFingerprint`;
 consumers do not calculate it. Not-owned and unavailable remain distinct from an
-empty copy. No caller path, row presence or
+empty copy. For a committed copy on another Account's Machine, the installed
+SOURCE forwards the original requester's exact relationship and target through
+the existing relationship custody carrier. The target accepts only that retained
+copy, original requester and SOURCE installation; this grants no general Machine
+inspection access. A missing retained custody match is refused.
+Preview after a WORKER daemon restart is refused because this custody is
+process-local; use terminate to clean up that copy. A fresh admitted copy can
+be previewed normally. No persisted inspection authorization is reconstructed.
+The UI sends a reviewed retirement to the SOURCE through the same signed Account
+Action as CLI. The controller uses that requester's authority for the selected
+teardown Trust read.
+No caller path, row presence or
 preview result grants deletion authority; removal remains the separately approved
 `projects.worker.copy.retire` Action. Loaded app/headless validation remains an
 integration prerequisite for this development contract.
@@ -3225,6 +5481,16 @@ linking use the parsed Machine selector; operation controls and materialization 
 the linked Session's authenticated owner. Explicit target conflicts are refused, and
 delivery never remaps an exact target to a replacement Machine. Operation results use the
 existing semantic projection rather than exposing private daemon progress.
+
+In 0.3 development, agent, MCP and CLI callers can read linked-session readiness
+with `sessions.external.status.get`, read transcript deltas with
+`sessions.external.transcript.readAfter`, and request
+`sessions.external.takeover.start`. The takeover Action carries the linked Session
+id and destination intent; the host captures the current linked source for the
+existing Machine operation. Readiness excludes private Machine observations,
+and takeover results expose the shared operation reference and presentation.
+Dangerous takeover follows the ordinary surface approval policy. Ephemeral
+viewer leases and the predecessor takeover adapter remain internal.
 
 Client-placed Actions retain the exact Home's signed-root admission and connected-client
 reverse dispatcher. Session-only commands outside the signed-root vocabulary require a
@@ -3256,15 +5522,40 @@ The mounted [entity runtime](../apps/ui/sources/components/ui/treeDragDrop/entit
 
 Client draft, canvas and picker Actions require their exact answering mounted owner and return typed unavailable when it is absent. Repository upload picking requests acquisition through the existing transfer owner; it does not fabricate OS file handles in JSON or promise upload completion. The generated [host Action reference](../apps/docs/content/docs/plugins/api/host-actions.mdx) owns the complete ids, inputs, outputs and execution placements. [Plugin source/target authoring](plugin-platform.md#entity-drag-sources-and-drop-targets-03-development) describes the declaration and Action allowlist seam. This is 0.3 development behavior, pending the composed loaded-platform journey.
 
-In 0.3 development, `workflow.authoring.draft.get` reads the answering client's mounted Workflow editor (omit `draftId` to list drafts in the exact Home/Account scope). It returns the authored definition, block labels, settings, validation issues, dirty state and `draftRevision`. `.edit` accepts the same Protocol edit operations as `workflow.definition.edit` and an optional `settings` patch for description, project target, execution target and trigger drafts, guarded by `expectedDraftRevision`. Supply operations, settings or both; a combined edit is one undoable change and highlights changed blocks. Trigger settings use the desired rows and context returned by `.get`, not a durable trigger write. Native settings controls share this snapshot mutation owner, including on a new unsaved Workflow. Stale revisions, invalid edit operations and unavailable trigger restoration are refused without partial edits. Definition operations and description require document-edit access; a view recipient retains the native editor's personal target and trigger permissions, but not Undo, Redo or Discard authority. `.undo` and `.redo` use the existing editor history. These operations neither save nor run. `.save` is an explicit write through the host's existing validation, saved-revision CAS and trigger Save, and waits for its outcome. Its definition and trigger child Actions retain the admitted caller's surface, authority, identity, provenance and restrictions; parent confirmation or approval bypass is not consent for a child Action. Agent trigger approval can keep Save pending without a trigger effect; native Save retains UI admission. Save preserves its existing sequence rather than becoming transactional: a definition or personal target already saved can remain committed if a later trigger write is refused, with pending trigger edits retained for retry. `.discard` is danger/present-user-authority, requires human approval for automated callers and follows the existing confirmation. Cancel retains the draft; saved-document Discard changes stays undoable. If a route change or import replaces the draft while confirmation is open, the confirmation is refused and the replacement's content and history stay intact. Conversation binding shares this mounted registration. No/ambiguous matching owner is `unavailable`, and a Home/Account mismatch is refused; no Action opens, loads or creates an editor. These client-placed Actions are exposed through Agent/MCP, conventional Voice and the existing answering-client CLI transport; raw RPC exposure remains disabled.
+In 0.3 development, `workflow.authoring.draft.get` reads the answering client's mounted Workflow editor (omit `draftId` to list drafts in the exact Home/Account scope). It returns the authored definition, block labels, settings, validation issues, dirty state and `draftRevision`. `.edit` accepts the same Protocol edit operations as `workflow.definition.edit` and an optional `settings` patch for description, project target, execution target and trigger drafts, guarded by `expectedDraftRevision`. Supply operations, settings or both; a combined edit is one undoable change and highlights changed blocks. Trigger settings use the desired rows and context returned by `.get`, not a durable trigger write. Native settings controls share this snapshot mutation owner, including on a new unsaved Workflow. Stale revisions, invalid edit operations and unavailable trigger restoration are refused without partial edits. Definition operations and description require document-edit access; a view recipient retains the native editor's personal target and trigger permissions, but not Undo, Redo or Discard authority. `.undo` and `.redo` use the existing editor history. These operations neither save nor run. `.save` is an explicit write through the host's existing validation, saved-revision CAS and trigger Save, and waits for its outcome. Remembering the editor's personal project target is best effort: a pending or unavailable Account-memory reader or a failed memory write does not refuse definition Save or skip trigger Save. Its definition and trigger child Actions retain the admitted caller's surface, authority, identity, provenance and restrictions; parent confirmation or approval bypass is not consent for a child Action. Agent trigger approval can keep Save pending without a trigger effect; native Save retains UI admission. Save preserves its existing sequence rather than becoming transactional: a definition or personal target already saved can remain committed if a later trigger write is refused, with pending trigger edits retained for retry. `.discard` follows the Action's approval policy. Saved-document Discard changes applies immediately without another confirmation and stays undoable. Discarding an unsaved draft retains the existing confirmation; Cancel keeps the draft. If a route change or import replaces the unsaved draft while confirmation is open, the confirmation is refused and the replacement's content and history stay intact. Conversation binding shares this mounted registration. No/ambiguous matching owner is `unavailable`, and a Home/Account mismatch is refused; no Action opens, loads or creates an editor. These client-placed Actions are exposed through Agent/MCP, conventional Voice and the existing answering-client CLI transport; raw RPC exposure remains disabled.
 
-The shared edit operations include `upsert_role { role }` and `remove_role { roleId }` for definition-local roles. Upsert adds or replaces the canonical `WorkflowRoleV1` entry by its unchanged id, including inline name/instructions, engine and runs-as or a catalog-role pin. Remove deletes that local entry, restoring catalog inheritance for a referenced role. The native Roles editor dispatches these same operations as one history batch per edit; saved-definition validation and frozen Run role admission keep their existing owners. CLI commands follow the Action ids (`workflow authoring draft get|edit|undo|redo|save|discard`, `workflow run review draft set` and `workflow library view get|set|reset`). Review preparation and Library-view commands still operate only on the answering client's mounted owners, with their existing authority and confirmation rules.
+The shared edit operations include `upsert_role { role }` and `remove_role { roleId }` for definition-local roles. Upsert adds or replaces the canonical `WorkflowRoleV1` entry by its unchanged id, including inline name/instructions, engine and runs-as or a catalog-role pin. Remove deletes that local entry, restoring catalog inheritance for a referenced role. The native Roles editor dispatches these same operations as one history batch per edit; saved-definition validation and frozen Run role admission keep their existing owners. CLI commands follow the Action ids (`workflow authoring draft get|edit|undo|redo|save|discard`, `workflow run review draft set` and `workflow library view get|set|reset`). Friendly mounted-authoring commands exit nonzero for `refused` or `unavailable`, preserving the outcome in the failure details; `applied`, `unchanged` and available draft reads succeed. Review preparation and Library-view commands still operate only on the answering client's mounted owners, with their existing authority and confirmation rules.
+
+The `workflow definition import <file|->` and `workflow definition export <id> [file|-]` adapters use the compiled command's option policy, including Machine and project targeting. Import from stdin consumes the dispatch cancellation signal before invoking the Action; cancellation does not wait for EOF or import a partial document.
 
 The shared saved-definition owner applies `admitAgentStartV1` to agent create, update and edit, including child Actions from mounted draft Save and Save as copy. It checks the materialized permission ceiling even when an Action-only or Wait-only workflow starts no Agents, and resolves nested plugin workflows through the same materializer. The same ceiling governs Run admission: non-Agent leaves contribute declared permissions, including inherited defaults; omission grants no additional authority. Agent steps retain their canonical `default` permission when omitted, and resolved child starts contribute their effective permissions. An excessive ceiling returns `definition_exceeds_authority` with the policy cause before the Artifact write; the stored content and revision stay unchanged. Mounted draft Save retains the canonical failure code in its refusal's `reason` and keeps the local edits. Missing caller context is refused rather than treated as a human edit. Human definition edits remain unrestricted by Agent-start policy. Trigger writes consume that same ceiling and policy; import and capture only prepare unsaved content.
 
 `workflow.run.review.draft.set` sets only the displayed human value buffer for an exact mounted hold (`draftId` is the invocation id, plus `runId` and `expectedContentRevision`). It preserves Keep my edits / Use newer when another result arrives and never publishes or accepts a result. Acceptance remains `workflow.run.invocations.complete_review`. Saved-definition edits and agent result publication keep their separate persisted contracts; mounted-draft Actions do not add another store or channel.
 
+In unreleased 0.3 development source, Keep my edits preserves the person's exact
+draft and advances its acknowledged content revision to the displayed Agent
+publication. Use accepts that draft against the acknowledged revision with
+human Account attribution. A later publication warns again and retains the
+normal revision-CAS refusal until acknowledged; Use newer replaces the draft.
+
+Review completion uses ordinary configurable Action approvals, without a
+present-user floor. Supplied values take their provenance from host-admitted
+caller context, including the original author of an approved replay: agent
+values remain agent-published; human values retain the answering Account for
+“Answered by you” or the person's name. Using the stored result preserves its
+existing provenance. Retry acknowledgement requires the same value and source.
+
 Mounted Workflow Actions use the existing Machine reverse-RPC room with the Home/Account scope and draft id in its address. Only the client that currently mounts that address registers it; another signed-in tab cannot answer through its generic client Action handler. Replacing or closing the draft retires its address. A scope-only Get uses the same room family for the mounted scope, and multiple answering clients are unavailable rather than selected by socket order. The exact installed Machine still authenticates the continuation: installation custody is checked on the sending daemon, not on the receiving App client. The answering client rechecks Account scope and normal Action approvals.
+
+In 0.3 development, a presented new or saved Workflow editor publishes its name and mounted address through the existing current-UI context owner. `ui.current_context.read` returns a `workflow` entity whose `reference` contains `scope` and `draftId` for `workflow.authoring.draft.get`; a saved editor also supplies `workflowId` for saved-definition Actions. This identifies the editor without reading its authored content into the context projection. Draft mutations continue through their ordinary Action admission and approval owners.
+
+Retained workspace destinations inherit the workspace's semantic focus. When Expo
+hosts the route body itself, `WorkspaceRouteEntry` publishes its focused-scene
+eligibility through the same focus owner. Both paths let the mounted editor
+publish its entity; focusing a composer field adds its commands through the
+existing command composition without replacing that entity.
+
+`workflow.authoring.draft.save` and `workflow.definition.update` are safe Actions and do not require an approval card by default, including Agent/MCP requests. Explicit surface Require preferences or a selected approval profile can require review through the existing Action approval owner; draft Save's definition and trigger children keep their own policy. `approval.result: 'required'` describes result custody when review is required, rather than enabling review. The person's own UI admission described below does not exempt an agent request. A mutating reverse-RPC result of `outcome_uncertain` means the effect may have applied without its acknowledgement reaching the caller: read the mounted draft's revision and content before deciding whether to retry.
 
 ### Personal Session pins (development)
 
@@ -3286,6 +5577,13 @@ a mounted surface), steps, stops searching, or closes Find. Results contain
 status, counts and coverage, never transcript or file text. `noMountedSurface`
 is distinct from a mounted surface with zero matches. This client-placed Action
 does not create a headless search engine in the CLI, daemon or Home.
+
+In unreleased 0.3 source, CLI `ui find` uses this same Action and the answering
+app's mounted Find owner. `clientId` selects an answering app and `target`
+selects its mounted surface; omission uses its focused or last-interacted surface.
+An absent app returns `unavailable` with reason `noClient`; an absent Machine
+transport retains its distinct transport failure. Existing Action policy and
+confirmation apply to CLI calls as they do to the other declared surfaces.
 
 Accepted Session/Project file Find navigation uses `workspace.tabs.open` with a private,
 strictly qualified launch seed. The mounted Workspace Action validates the
@@ -3378,15 +5676,18 @@ without semantic symbol identity. See
 for its shared search path and limits. These source contracts do not claim
 released availability or completed UI/live validation.
 
-### Next pending request (development)
+### Next item that needs you (development)
 
 `session.pending.next` takes an empty input and navigates through the mounted
-client's existing pending-request selection and exact-Home detail readers. UI,
+client's existing Inbox Needs-you ordering and exact-Home detail readers. UI,
 Agent and MCP invocations share that client placement; this is navigation, not
 Session resume or an unattended daemon read. Its closed result is
-`{ status: 'opened' | 'none' | 'unavailable' }`: `none` means the checked candidate
-Sessions have no answerable request, while missing client custody or unavailable
-details remain `unavailable`. The app-shell host derives Account bindings from
+`{ status: 'opened' | 'none' | 'unavailable' }`: `none` means the complete Inbox
+queue has no other target, while missing client custody or unavailable
+sources/details remain `unavailable`. Requests use the existing answer landing;
+other items use their Inbox destinations, excluding the exact current Session.
+Successful Settle and answered requests offer the same Next action above the
+composer. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 
@@ -3394,10 +5695,14 @@ The keyboard reference is generated from the same command registry.
 
 `execution.run.permission.respond` answers an exact detached Run request with
 either a permission decision or structured question answers. The Run screen and
-Action share the existing daemon request writer; the Action does not replace its
-request-identity validation or result observation. It requires present-user
-authority. Agents and MCP can discover it, but automation-authority invocations
-receive `present_user_required` without dispatching a response.
+Action share the daemon request writer, including request-identity validation
+and result observation. Agent and MCP requests default to Ask, which the user
+can change. The daemon checks that the Run belongs to the authenticated requester’s
+Account before applying the answer.
+
+The daemon validates structured answers against the outstanding question. An
+invalid answer returns `execution_run_invalid_question_answer` and leaves the
+question open so the user can submit a corrected answer.
 
 ### Notification webhooks and this app’s updates (development)
 
@@ -3406,6 +5711,14 @@ adds, edits, removes or changes their signing secret through the captured Accoun
 The UI and Actions share the channel reducers and attention-policy mirror. Signing-secret input
 uses the Action secret field, is removed from observations, and has live-only approval custody.
 Webhook mutations retain ordinary dangerous-Action confirmation and do not send a notification.
+
+In 0.3 development, `notifications.webhooks.test` sends one fixed diagnostic message to a
+configured channel through the captured Account daemon's existing webhook sender and SavedSecret
+signing owner. It asks first by default, including for agents. The receipt distinguishes
+`delivered` (HTTP acceptance), `refused` with a reason, and `unreachable` with a diagnostic code;
+it contains no response body or signing material. The expanded channel offers **Send test** and
+**Retry** after failure. Each click is a new invocation, with no automatic retry or preference
+change. A successful diagnostic does not validate enabled/topic/quiet-hour or privacy policy.
 
 The Account endpoint-catalog cutover is in progress in 0.3 development. The catalog
 dispatcher requires the captured Account's ready catalog and reports missing or partial
@@ -3462,6 +5775,18 @@ ready/partial/unavailable result keeps known unavailable services and their
 reasons, without starting sign-in or probing a Machine. UI Account browsing uses
 its applied descriptor registry; CLI uses its admitted contribution registry.
 Gateway candidates come from the corresponding provider declaration owner.
+An explicit `{ refresh: true }` retries the UI Home's already-demanded registry
+projections through their existing invalidation owner. This is the same Action
+used by the Connected Services Retry controls; it adds no background demand.
+The immediate result reports held facts while reacquisition completes. The CLI
+reads its current admitted in-process registry directly.
+
+In 0.3 development, give `{ machineId, service: { pluginId, localId } }` to
+describe one service. Select the exact Machine from the Machine inventory and
+copy the qualified service from the Account catalog. The existing custodian-only
+Machine route returns the service descriptor and sign-in modes, peer-operation
+availability and saved account profiles, or the owner's typed refusal.
+The Action excludes opaque daemon diagnostics and credential contents.
 
 `providers.gateways.choose` is a non-mutating declaration choice. An exact
 qualified contribution key selects only a matching candidate; a service/purpose
@@ -3479,8 +5804,18 @@ required. Protocol owns descriptor validation, secret-field normalization and
 the semantic revision check; UI and CLI supply the captured Account's existing
 mode-aware catalog CAS transport. Replacement keeps dangerous-Action approval,
 and new SavedSecret resources plus their references commit in the existing atomic
-promotion transaction. Reads return values, readiness and configured secret field
-ids, never secret material. A conflict leaves the caller's draft intact; an
+promotion transaction. Service replacements can also pass `selectedSecrets`, a
+field-id map of existing `{ ref, resourceRevision }` selections or `null`.
+Omission preserves a field's reference, `null` clears it, and a selection replaces
+it; a field cannot also contain an entered secret value. Required fields still
+must be configured. Selection uses Saved Secret metadata and the existing
+reference-revision admission, without acquiring the secret value. Account and
+attempt replacements do not accept these selections.
+
+Reads return values, readiness, configured secret field ids and service-scoped
+`secretRefs` metadata, never secret material. In 0.3 development, inspecting an Account
+authentication mode that declares no configuration returns `ready` with a null
+revision and empty fields; it does not create a configuration record. A conflict leaves the caller's draft intact; an
 uncertain mutation must be observed with Get rather than automatically replayed.
 
 The acknowledgement means Account configuration was saved. It does not report a
@@ -3555,7 +5890,12 @@ account/pool star Actions retain their exact target semantics. Resource setup us
 purpose and personal target. UI and CLI admission read the selected Machine's
 installed Resource declaration and the existing target resolver; the persisted
 choice remains a preference, not a permission grant. All writes retain the
-ordinary purpose catalog revision check and predecessor-carrier retirement.
+ordinary purpose catalog revision check. During activation, the two retired
+per-Agent Settings maps can seed an absent purpose catalog. An existing ready
+catalog, including an empty or deleted catalog, takes precedence. Once the
+catalog is ready, activation retires the two maps from current Settings and
+retained Settings history. The service-level default account preference
+continues to live in Settings.
 In development source, edits to an active purpose or configuration catalog read
 its admitted row without waiting for retained Settings-history maintenance.
 An absent row still enters the existing catalog initialization path; ordinary
@@ -3565,8 +5905,10 @@ The development Protocol contract separates personal Account/group labels from a
 definition name: `accounts.rename` and `labels.set/reset` share the presentation-row writer,
 while `pools.patch.displayName` still changes the definition. Acknowledgement Actions address
 an exact adoption subject or Account/machine warning; explicit `false`, empty warning ids and
-literal machine ids keep their meaning. Disclosure Actions are client-placed and address the
-current device's existing local disclosure owner, not an Account row.
+literal machine ids keep their meaning. The pool detail menu's Edit label uses `labels.set/reset`
+through the existing inline name editor; Rename continues to edit the pool definition.
+The unused development-only disclosure Actions and their metadata transfer path have been removed;
+service-rail folding remains device-local.
 The mounted Agent pool-adoption dismissal enters `acknowledgements.set` with
 its captured Home and Account before the metadata owner writes its row.
 
@@ -3577,6 +5919,151 @@ Qualification is captured before deletion; unavailable preparation never blocks 
 operation, and missing cleanup support is not evidence of completion. Unknown primary outcomes
 remain unknown. These contracts are still being integrated into the captured UI/CLI producers;
 their package and composed-runtime checks are pending.
+
+### Bot template authoring (0.3 development)
+
+`template.draft` writes an owner-private `bot_template.v1` Artifact and records
+its reserved address in the source Session's owner-private work metadata. Each
+Bot has one private draft: repeated agent requests update that address using the
+current revision acquired by the Action owner. Agent and MCP inputs exclude
+revisions; an editor save retains its explicit observed revision to detect stale
+edits. The Action defaults to Allow for agents; the person's configured Action
+policy still applies. `template.open` opens that draft in the current UI context. The draft
+card returns a projected summary rather than private candidate content.
+
+`template.release` defaults to Ask. Its reviewed operands capture the draft
+revision, full SemVer, notes and selected named recipients. One admission covers
+the release and its Can-copy grants through the existing Artifact sharing owner.
+Grants are view access and confer no source Session access. A changed draft
+returns the existing revision conflict. A retry reuses the release only when
+content, version and notes match; a higher version deliberately creates a new
+release even when content is unchanged. Publication may also capture the reviewed
+`releasedAtMs`, so its package and direct-share release contain identical portable
+bytes. A supplied timestamp must match on retry. Autosaves remain private and do
+not update the released Artifact.
+
+Template Actions admit the person's review once and use the executing host's
+ordinary Account transport. Draft uses owner metadata tuple CAS; release permits
+reviewed Account, Team and Group view grants. A reviewed signed-in link is a
+child of that same host executor's release admission through
+`artifact.public_link.create`. The server's Artifact owner decides the link
+authority without template child-role knowledge. Link management uses the existing public-link Action family with
+`audience:'signed_in'`; anonymous publication remains unavailable for templates.
+Standalone link creation retains the existing present-user authority; scoped
+automation creates a link through that reviewed release child.
+In 0.3 development, public-link placement is selected by the Action spec from
+the caller and surface. Only an absent or host caller on the CLI or UI person
+surface uses Account placement; a person invoking the CLI receives the link in
+their terminal without requiring an App. All other callers and surfaces,
+including standalone MCP agents with waived approval, use the answering
+client's existing approval and reverse-dispatch path. The issuing App receives
+the capability once through `onPublicLinkIssued` and opens its issued-link Share
+sheet with the selected anonymous or signed-in audience. The agent's result and
+observation retain only the redacted creation receipt. A missing answering client
+returns the existing typed client-unavailable refusal. Home and Account custody
+remain bound to the answering client; list, revoke and audit retain their
+Account owners. No capability is persisted for later recovery by Share.
+
+`artifact.public_link.join` consumes a fragment from its transient host port,
+checks the returned recipient against the host's captured Account/key, and
+creates only the caller's ordinary view grant. Its result contains source
+identity and follow availability, without the fragment or opened content.
+Instantiate creates its private accepted base and recipient owner metadata using
+ordinary resource owners. Named children run through the same host executor's
+reviewed-child port, including creation, Instructions, memory and skills. Session
+birth, data-key envelopes and Machine access-key binding use the ordinary bearer for Account credentials;
+the Session owner checks ownership and the selected Machine before onboarding.
+Restricted API tokens retain their signed parent token-only transport for content,
+birth and onboarding, exact template HTTP-purpose checks and existing grants.
+Full credentials have no template route grammar, separate
+effect list or requester authorship authority: the format schema, reviewed
+preview and consent confine template content.
+
+The ordinary creator consumes the admitted requester's full encryption-currentness
+fact through its host-private creation input. Without that fact, the existing
+signed requester reader resolves it once; creation and rejoin reuse the result.
+A Plain requester needs no Account encryption keys, including on an encrypted
+custodian's Machine. A distinct E2EE requester without prepared Account custody
+returns the existing `requester_account_material_unavailable` result before
+template content or Session creation, even when a plugin source is readable.
+
+`template.preview` reads one addressed release, including carried skill files.
+Its optional `presentation` carries the Artifact owner's `ownerDisplayName` and
+admitted `shared` fact from that same read. The existing neutral Account display
+owner resolves the name; portable template bytes never establish authorship.
+Missing names, unknown sharing and plugin sources remain unlabeled. The header
+uses the release's existing version, without another version field or read.
+`template.export_file` returns one exact bundle entry for client download; both
+operations leave the recipient's inventory unchanged. `template.instantiate`
+checks the requested release version and any supplied observed revision once.
+An Agent may omit the revision; preparation retains the resolved revision in the
+existing Action input and captures the release in the same approval preview, so
+replay still refuses a source changed after review. An explicit stale revision refuses
+before the card. The Action has Account placement. The
+requester's host runs the admitted composition so birth can commit while the
+selected Machine's daemon is asleep. Its reviewed children use ordinary Bot creation,
+instruction, memory and skill owners. The host commits those resources and the
+recipient's private accepted base before launching the Agent. Carried skills
+are included only in that Session and keep the admitted instantiator's attribution.
+The nested ordinary creation selection retains initial access, manager, primary
+Team and Team credential bindings. E2EE recipient envelopes are prepared through
+the existing Session envelope owner before copied content and the first Pending
+input are admitted.
+
+Agent and MCP callers may omit `creation.executionTarget` and `creation.agentTarget`.
+The ordinary Session start owner resolves them from the authenticated calling
+Session's current Machine and Agent before review and strict creation admission;
+explicit choices remain unchanged. Directory intent remains explicit. The
+advertised authoring schema and nested input hints describe those omissions and
+the canonical Agent contribution identity. Other callers and reviewed child
+requests retain the full creation schema.
+
+The development setup review carries the recipient's software recipe choices,
+Connected Account references and MCP input references. Required needs must be
+resolved; optional needs can be skipped with their stated consequence. Software
+uses the existing Machine setup plan/apply owners; MCP entries are recipient-owned
+and included only in this Session. Inspecting the release acquires no credentials.
+The ordinary recipient permission mode remains unchanged. One host-onboarding
+input makes the first turn read-only: introduce the Bot and offer the first task.
+The first task remains an offer. Creation-key recovery belongs to ordinary Session
+creation; failures retain the born Session and created resource addresses.
+The selected Machine owns later execution. Its immutable creation recipe carries
+admitted deferred setup, while the content `beforeLaunch` continuation stays
+local to the birth invocation and is never serialized as a callback.
+
+`template.updates.diff` opens the retained accepted release, one addressed offered
+release and the bound recipient instructions and skills. It does not read Memory.
+The shared three-way text and skill owners compare the accepted base, current
+recipient content and offered content. Conflicting text defaults to keeping local
+edits; the person can take the author's text or retain both alternatives and edit
+the result. `template.updates.apply` defaults to Ask and admits the selected
+content and setup effects together. Each resource keeps its existing revision
+check. Only after those writes and the private instance CAS succeed does the
+accepted version/base advance. A partial failure returns applied and remaining
+resources with recovery addresses; it neither rolls back successful writes nor
+announces the offered version as accepted. Memory remains unchanged.
+If Review again selects a newer release after resource creation succeeded but
+Session inclusion failed, Update reuses those addresses and reconciles explicitly
+taken skills and MCP definitions to the newly reviewed content through their
+ordinary revision-checked writers before inclusion and base acceptance.
+Apply ignores unrelated Session metadata changes while retaining the private
+instance CAS and the selected instruction/skill revisions. Software uses ordinary
+`machines.setup.plan` / `machines.setup.apply`; the ordinary setup/spawn admission
+integration and live installer proof remain pending at the Machine setup owner.
+
+`template.updates.skip` suppresses one offered version, while `template.follow.stop`
+withdraws following. Both mutate only the private instance through its targeted
+writer and retain the Bot, accepted base and source. Neither reports adoption.
+Successful direct-copy and update settlement can send a best-effort accepted
+version to the Artifact sharing owner. Existing `artifact.access.grants.list`
+rows expose last-reported version summaries only to the template owner; there is
+no additional recipient-list Action or Store reporting.
+
+A Plain Account opening a signed-in link to an E2EE template receives
+`recipient_key_unavailable` with reason `plain_account` and no copy controls.
+Updates and copies need an encrypted Account; publishing the template to the
+Store lets either Account mode use it. Opened bytes and the link fragment are
+not Action operands.
 
 ### Ordinary Account Artifacts (development)
 
@@ -3602,7 +6089,11 @@ gain producer identity or permission to resolve another plugin's item.
 
 List search, kind filtering and sorting operate on decrypted headers at the
 key-holding host, using the existing paginated server list. The server never
-indexes plaintext titles or provenance for E2EE Accounts. Explicit `kind` or
+indexes plaintext titles or provenance for E2EE Accounts. Public lists without
+an explicit kind use the existing `browserListed=true` selection before paging
+and opening headers on both CLI/daemon and UI hosts. Unknown ordinary kinds and
+readable unclassified documents retain browser membership; classified internal
+inventory does not contribute to public list work. Explicit `kind` or
 `kinds` approval selection also exposes admitted approval headers through
 `artifact.list` for the captured Account's own native Inbox caller;
 `approvalStates` narrows that same server query before paging. API credentials,
@@ -3624,7 +6115,15 @@ path and byte count. It does not expose raw bytes in the transcript or replace A
 access with workspace-path-only filesystem download. These are development-source contracts; Plain/E2EE
 composed live export remains part of the next owner-authorized QA pass.
 
-In the same development source, `artifact.export` also accepts
+In the same development source, `artifact.export` accepts
+`{ artifactId, destination: 'client', fileName? }` for browser download or native
+share/save. Text documents export as UTF-8 Markdown with a `.md` filename and
+`text/markdown` media type. Prompt Library documents use the canonical prompt
+reader to export their Markdown rather than their stored JSON envelope. The
+saved document editor's overflow menu invokes this same Action; unsaved edits
+remain in the editor. Binary documents retain their exact bytes and media type.
+
+`artifact.export` also accepts
 `{ portable: { kind: 'role' | 'launch-profile', document } }`. The document must
 pass its canonical Role or value-free Launch Profile schema. This arm runs on
 the answering client and uses the existing browser download/native share owner
@@ -3640,23 +6139,71 @@ prepares the header through the document-kind owner, keeping embedded Workflow
 revisions and body-derived profile, role and Board projections coherent with
 the restored body. Historical rows are never rewritten. Revision reads use
 the same current grants, Account mode and recipient key as the document.
-`artifact.storage.usage` reports persisted ordinary header, body and revision
-bytes; wrapped keys and row metadata are excluded. Optional document and Account
-budgets default to unlimited. A rejected write returns `quota_exceeded` with
+`storage.inventory.read` defaults to the authenticated Account. To read one
+Discussion, pass `scope: { kind: 'discussion', discussionId }`. Home checks
+current Discussion read access. A participant's Discussion inventory counts
+attachments on messages they can read. The Discussion owner sees all attachments
+billed to them in both Discussion and Account inventories. Discussion scope has
+no Artifact limit.
+
+The summary includes the measured total, per-kind sizes, and the nullable
+Artifact limit. When configured, `artifactBilledBytes` gives the bytes counted
+toward that limit. The physical total includes approval records and their
+retained versions. Paged inventory also reports `kinds[kind].itemCount` for
+the full scope, including items with an unmeasured size. A null size means
+a kind has at least one unmeasured item. Earlier paged responses may omit
+`itemCount`.
+Profile picture, avatar and Team logo uploads record the normalized bytes
+written. Older images remain unknown where their size was never retained.
+Empty kinds count as zero. The optional `kinds` filter selects page items and
+leaves the scope summary intact. Items are sorted largest first, with unknown
+sizes last. Request the next page with the returned cursor. Rows carry an ID,
+kind, size, storage location and date when available. Clients supply names.
+Discussion attachment locations include the exact Discussion, message and
+attachment IDs for the client to resolve names in one batched message read.
+The existing HTTP usage projection remains available without `inventory=true`.
+
+`artifact.list` accepts `sort: 'size_desc'`. Its `storedSizeBytes` covers the
+Artifact's stored header, current body, provenance, retained versions and
+distinct file blobs. Wrapped keys and row metadata are excluded. Shared
+Artifacts contribute to the owner's inventory. `artifact.revisions.list`
+with `projection: 'headers'` gives each retained version's size and date
+without fetching its body. Several versions can refer to the same file. The
+version size includes that file when linked, and the whole Artifact counts it
+once. `artifact.revisions.trim` returns freed bytes and current Artifact
+usage after removing old versions for one owned Artifact. It keeps the
+current version and its file. Agents ask for approval by default.
+
+`discussion.attachment.remove` takes the Discussion ID, message ID and blob ID.
+Home admits the message author or Discussion owner. The message remains, and
+the attachment read returns the blob ID and the Account ID of the person who
+removed it. Agent requests ask for approval by default.
+
+Optional document and Account budgets default to unlimited. A rejected write returns `quota_exceeded` with
 `{budget,limitBytes,usedBytes}` in the canonical Action failure's `details`.
 `usedBytes` is the projected storage after the attempted write. Delete or export
 provides recovery; a rejected write changes neither content nor history.
 
 Operators configure retention with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`
-(default 10, zero disables retention), and optional byte limits with
+(default 10, zero disables ordinary history retention), and optional byte limits with
 `HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES` and
 `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`. These are live policy entries in the
 existing server configuration owner. The document limit covers its current
-stored header, body and retained revisions; the Account limit counts these
-bytes across ordinary documents. Plain
-server-sealing overhead counts toward these storage limits.
+stored header, body, retained revisions and distinct stored blobs. The Account
+limit counts these bytes across ordinary documents. In unreleased 0.3, approval records and their
+retained versions are excluded from Account usage and the Account limit, but
+remain subject to the document limit, which is checked first. Consents, notices
+and deployment receipts still count toward both budgets. Plain server-sealing overhead
+counts toward the billed bytes. In 0.3 development, a live Project Design source preserves
+its exact pinned or published Design System body version through automatic retention and
+manual history trimming. Those versions and their Blobs count toward existing storage budgets.
 
 Sharing remains with `artifact.access.grants.*` and the server grant owner.
+In 0.3 development, grant-list reads consume only the authenticated access
+roster, without opening private Artifact content or preparing recipient keys.
+Session-origin signed reads admit only the existing bodyless
+`GET /v1/artifacts/:id/access/grants` route; listing grants does not authorize
+content reads or grant mutations.
 In 0.3 development, an acknowledged grant set/remove keeps its committed receipt
 if the key-holding host's follow-up preparation fails, including cancellation
 after acknowledgement. The canonical mutation result then includes
@@ -3733,7 +6280,9 @@ Session reads, including the activity read inside `wait`, use the Action executo
 shared Session-scope admission. An Agent may read its own Session or a Session in
 its server-proved led subtree, using the same host-resolved Session caller facts
 as Agent-start admission. Missing caller facts or unproved membership refuse the
-foreign read. In 0.3 development, a restricted `current_session` host can also
+foreign read. One invocation is admitted once, after any Action hook has returned
+its final operands, and dispatch spends that decision; a detached child is refused
+at the next admission. In 0.3 development, a restricted `current_session` host can also
 read its own managed subtree when the Home proves current runtime authority and
 filters membership through ordinary access. SessionTarget previews and read
 admission consume that same paged Under-self proof; an unavailable proof never
@@ -3891,7 +6440,11 @@ declarative UI grammar are derived from their canonical owners by the same produ
 Stable public support exports remain derivation roots even when an Action schema
 inlines their uses; recursive interfaces retain their canonical readonly heritage.
 The same producer loads the normalized runtime catalog once in memory and emits
-`clientRoutedActionIds.generated.ts` as the type-only effective client-capable set.
+`clientRoutedActionIds.generated.ts` as the type-only effective client-capable set,
+plus `tools/autoApprovedNames.generated.ts` for native Agent permission projections.
+The safe-tool leaf contains safe Action MCP bindings, the four Action meta tools,
+and `change_title` when `session_title_set` is safe. Permission consumers import
+that leaf without loading Action schemas; the catalog remains the safety authority.
 Protocol's `WithClientRoutingInput` consumes it for both public input maps and
 schema carriers; widened schema metadata never reclassifies placement. The
 generator's cheap exhaustive parity test checks every plugin-visible client-capable
@@ -3905,7 +6458,7 @@ validated values cross one private declaration-projection seam, retaining canoni
 identity and validation without making SDK compilation depend on DTO freshness.
 
 Use the SDK's `generate:action-type-map` command after editing canonical schemas.
-`check:action-type-map` compares the SDK outputs and generated placement type without
+`check:action-type-map` compares the SDK outputs, generated placement type and safe-tool leaf without
 writing source; the compiler correspondence suite independently verifies their types.
 The authoritative local checkout owns all generated source writes. Its existing
 `.project/tmp/plugin-sdk-action-type-map.lock` covers derivation, every generated
@@ -3913,8 +6466,12 @@ family module, the index and the input cache through publication. Checks use tha
 same lease and retain source fencing. Neither mode acquires the CLI dist publication
 lease: the DTO producer writes SDK source, while CLI builds and declaration emitters
 publish their respective dist outputs under their existing output leases.
-One independently filtered CI drift job checks
-current output; ordinary root typechecking does not run schema derivation.
+One independently filtered CI drift job checks current output. The rolling broad
+verifier also checks landed commits through the same generator. It reuses verdicts
+by the content of the schema producer closure, resolution and installation inputs,
+and checked outputs. It confirms new drift against the introducing commit's parent.
+A crashed check leaves the verdict incomplete. Ordinary root typechecking does not
+run schema derivation.
 Declaration/publication checks enforce current output;
 ordinary internal `build:prepared` dependency compilation does not regenerate or
 reject a stale Action map. This is an internal development representation change,
@@ -3936,6 +6493,27 @@ consuming field; source-id possession alone does not grant discovery. Dynamic
 source refusal remains a typed error rather than a successful empty list or a
 fallback to static choices. UI options reads are demanded by an open form and
 retire with the last consumer.
+
+Session target fields declared by an Action or its current-Session context use
+named suggestions from that same inventory, with Needs you before recent
+Sessions. Exact-ID operands receive the Session ID; scoped Session inputs keep
+their qualified address. Custom IDs and optional targets remain available, and
+structured parent editors retain their own shape.
+
+In 0.3 development, connected-account routing choices use the admitted
+Session's Machine RPC and the Account's connected-account and Team catalogs.
+The read works with a stopped runner. A Machine RPC timeout reaches the form
+as a typed failure with its options request ID. The CLI and Agent surfaces
+submit the chosen route through the same `session.connected_services_auth.set`
+Action and its existing approval policy.
+
+Usage Project choices use the same admitted accounting inventory as the page.
+Omit the period to list all known Projects in the admitted scope. A relative
+period without an offset uses UTC, like `usage.query`. To get the same choices
+as a person's page for a relative period, pass that person's
+`timeZoneOffsetMinutes` in `draftInput`. When a caller supplies `limit`, it can
+pass the returned `nextCursor` back as `cursor` with the same draft and search
+to continue.
 
 Widget `connectedAccountOptions: true` fields use that same
 `action.options.resolve` front door with the admitted widget consumer. Choices
@@ -4026,15 +6604,15 @@ Companion instance payloads, instance input/rename intents and conditional
 instance-removal captures remain host-internal. The author subset reuses the
 host's canonical validators; it is not a second presentation owner or a way
 around widget admission.
-`chat.item.show` is the "Show here" of a transcript reply: it asks that a
-readable Board item run its one live body in its Chat reply, so every Board host
-previews it. The mounted Board controller keeps that request while a reply that
-draws the item is on screen; opening the item on a Board host takes it back, and
-`unavailable` is the typed result when no such reply is visible. It changes only
-this viewer's single-runner election, never the item or its Board placement.
+`chat.item.show` is the "Show here" of a transcript reply: it selects the visible
+occurrence of a readable Session item in this viewer's transcript. Board and
+panel surfaces render independently, with a fresh body when opened. The mounted
+controller keeps the selected occurrence while that reply is demanded;
+`unavailable` is the typed result when no such reply is visible. It changes
+neither the item nor its Board placement.
 The optional `occurrenceId` selects an existing mounted reply occurrence. An
 unknown or retired occurrence returns `unavailable`; omitting it selects the
-reply that has been visible longest. The reply's UI uses this same Action
+latest demanded reply. The reply's UI uses this same Action
 through the Session shell's current-client presentation port.
 
 The same development presentation subset admits `viewer.open` and
@@ -4050,6 +6628,8 @@ Session-scoped RPC, authenticated focused binding and command/ACK owner. The
 mounted port applies the accepted command rather than dispatching another
 Action. Account approval policy still applies. Geometry callbacks stay
 local to the controlled frame.
+Voice invokes this same Action, including the Work List/Map, show-more and
+expand-map intents, and requires that same current Session/client binding.
 When that UI invocation is configured Ask-first, its trusted host UI can settle
 the existing V2 approval using the sealed original Session input. This narrow
 replay does not expose the internal Action to API/plugin callers or permit
@@ -4079,7 +6659,10 @@ projection, package and loaded-platform validation remain separate evidence.
 
 Project dashboards consume the same named-layout Actions and Artifact
 owner. Named documents contain main and aside in one revision; host presets are
-undeletable. Generic Artifact Actions consume the existing internal-kind policy
+protected. An owner may explicitly delete a retained Project Overview only when
+the private Project-row owner finds no current reference; Forget itself never
+deletes its bytes. The dedicated layout owner enforces this exception after
+destructive acknowledgement. Generic Artifact Actions consume the existing internal-kind policy
 and cannot read, manufacture, retag, update, delete or restore dashboard documents;
 their dedicated widget and sharing Actions remain the admitted paths. Shared
 Project and WorkBoard widget writes use actual admitted
@@ -4088,7 +6671,442 @@ Session content, not the surface kind as a personal-write exemption. Optional
 input `paths` select exactly which saved choices to set or reset against the
 owner's current bindings; omitting them retains whole-binding replacement/reset.
 
+## Agent backend readiness (0.3 development source)
+
+`agents.backends.list` and the `agents.backends.enabled` / `execution.backends.enabled`
+option sources share one composer, `listAgentBackendsWithReadinessV1`
+(`packages/protocol/src/actions/executor/agents/agentBackendReadiness.ts`). When a Machine
+is named (`machineId`, or the invoking Session's Machine for `subagents.delegate.start` and
+`subagents.plan.start` options), each row carries `readiness`: the Machine Agent inventory
+facts (`machines.agents.list`: installed, platform, dependencies, native sign-in) decided by
+`resolveMachineAgentExecutionStateV1`, with the Account's connected-service default per Agent
+(`agentsConnectedDefaultRoutesRead`, CLI `readAgentConnectedDefaultRoutes`, the same read the
+background-task runner candidates use) satisfying authentication. A connected default that
+cannot be read leaves sign-in unknown; without that dep only executable prerequisites decide.
+Option sources keep `needsSignIn`, `notInstalled` and `unsupported` rows listed but disabled,
+with the reason as the description; unknown never blocks. Rows are matched to inventory by
+`findMachineAgentInventoryItemForTargetV1`, the same matcher the UI picker facts and the
+default-Agent owner use.
+
+Run start refuses a known not-ready Agent before any Run exists. Every Run start
+(`execution.run.start`, `subagents.delegate.start`, `subagents.plan.start`, `voice_agent.start`,
+`review.start`) passes `startExecutionRunWithSelection`, which calls
+`refuseAgentStartWhenNotReadyV1` with the Machine that will run the Agent (the target Machine,
+else the exact Machine from the V2 preflight, else the start context's baseline Machine, else the
+Session's Machine). It reads the same per-target readiness as the option sources above. A
+blocking state refuses that start with the existing spawn codes: `notInstalled` →
+`agent_cli_missing`, `needsSignIn` → `agent_signed_out`, `unsupported` → `agent_cli_not_ready`,
+in the existing run-start failure envelope (`details.executionRunStart.runCreation: 'noRunCreated'`).
+In a fan-out start only that backend's item
+fails. Unknown, checking or unreadable readiness admits, and launch stays the authority.
+
+## Agent/MCP operation admission (0.3 development source)
+
+An Action whose catalog spec declares `operation` returns to an Agent/MCP caller
+when the receiving host admits it. The acknowledgement contains
+`{ status: 'accepted', operationId, machineId }`; use the original invocation's
+Home when addressing that Machine. This is not the
+Action's completed result. Use the existing `action.operations.get` Action and
+Activity observations to follow that same operation and read its terminal result.
+Do not submit the effect again merely because it is still running. Receiving-host
+execution keeps its existing operation cancellation and requester custody lifetime;
+the MCP call adds no timer or operation state. Approved replay still waits for the
+real terminal result so an approval receipt cannot settle on admission alone.
+UI and CLI retain their existing observation behavior. Native finite Project
+Actions and Project open retain their existing domain admission receipts and
+operation addresses, owned by those domain runtimes.
+
+The operation owner captures private `actor` references at root admission and
+replaces them with the actual approving person at the normal pre-dispatch
+boundary when approval arrives later. An accepted approval without a deciding
+Account records unknown (`null`), so the initiating Agent is not shown as the
+approver. Observation, retries and recovery retain the captured historical fact.
+Current V2 reads carry it; the supported V1 compatibility projection omits it.
+Deployment receipts consume this same accepted fact at their first execution
+transition. `deriveActionActorV1` owns provenance selection, and
+`useDeploymentActorPresentations` resolves names through the existing person,
+Session Agent and Workflow/Automation readers. Qualified `onBehalfOf` references
+keep their own Home; missing historical references stay unknown.
+
+Ordinary replayable Agent/MCP approval requests return
+`approval_request_created` with their existing Artifact handle before a person
+answers. Read `approval.request.get` for their status and settled receipt. This
+includes Account-target plugin Actions with ordinary inputs: execution placement
+alone does not require live-only input custody. Declared secret inputs and explicit
+`approvalInputCustody: 'live_only'` keep their existing live continuation contract;
+a vendor timeout can still end that invocation. No secret is added to durable
+approval storage to avoid that timeout.
+
+Actions without an operation declaration retain their existing result contracts.
+A long arbitrary command, contributed effect, explicit wait or external transport
+may still outlast a vendor's tool timeout. Such paths require an owner decision
+about their existing lifecycle; MCP does not manufacture an operation record.
+
+If a forwarded tool call reaches the Happier MCP bridge deadline, its tool
+result carries `isError: true` and `structuredContent.code` with the MCP
+request-timeout code (`-32001`). The timeout applies to that call. The Session's
+stdio relay can serve the next request while the Agent keeps the connection open.
+
+A newly added runtime Machine can restore the serving own-server release while
+an approved deployment rolls out its replacement. The archive holder uses the
+existing signed Deploy child and checks the exact archive provenance before
+starting the transfer. The deployment approval covers that download.
+
+An own-server deployment reviews its runtime Machines before presenting the
+approval request. When a remote review renders a saved private-service
+reference, its receiving installation signs the Environment read with the
+controller's existing deployment child packet. Home verifies that packet
+against the same request and current placement. The referenced Environment,
+its content, and the Machine reads keep their existing access rules. Deploy
+preparation can read service inventory on a current installed runtime Machine
+of that referenced Environment. The inventory request carries the same signed
+reference and selects that exact Environment and Machine. The receiving Machine
+checks the decoded operands on both plaintext and encrypted calls. Before Home
+accepts a receipt, the signed review still uses requester admission. Afterward,
+inventory calls use the active receipt and the current placement of the
+referenced service.
+
+An explicit Domain Add to reconcile after a restart starts a new Domain
+operation. Home admits it against the current Environment, runtime Link, and
+Domain revisions. Any native work uses the placements captured for that
+pending operation. If the runtime Link revision changes before discovery,
+Home refuses the stale request before creating a pending Domain. The Action
+operation and approval result retain `target_link_revision_mismatch` and
+`expectedTargetLinkRevision`. Refresh the Environment and review the Domain
+action again. The deployment receipt
+describes the incumbent workload. A settled Domain capture cannot authorize
+new native work.
+
+### Transport and header refusals (0.3 development source)
+
+`not_authenticated` means Home answered an authentication refusal (HTTP 401/403).
+Two other cases keep their own typed result:
+
+- A caller with no Session Action transport (a detached native run, a CLI process
+  outside a Session, an Agent call outside Session MCP) gets
+  `action_transport_unavailable` from `sessionActionTransportUnavailable`
+  (`apps/cli/src/mcp/runtime/sessionMcpLocalContext.ts`). Detached runs have no
+  Action transport today; giving them a requester-Account transport is an open
+  owner decision.
+- A local external-Action header refusal (missing signing key or installation id,
+  missing target, Home identity mismatch, an external credential without signed
+  admission, or a port with no signed external carrier) returns the existing
+  `action_failed` carrier with `details.authorizationRefusalReason`, built once by
+  `externalActionHeaderRefusalFailure` (`apps/cli/src/api/externalActionHeaderRefusal.ts`).
+  Ports that return failures call it; null-only adapters throw the same carrier
+  through `requireExternalActionHeaders`.
+
+## Operations outcome links (0.3 development source)
+
+Operations Investigate uses the configured Triage handoff owner for placement:
+receipt/Environment controller plus its Project Source workspace, or the
+Machine's managed workspace when no folder is attached. `projects.list` retains
+accepted workspace `sourceId`; `agents.backends.list` optionally projects the
+ordinary New Session owner's exact `defaultTargetKey`. No new preferences are
+stored. Missing/ambiguous placement or default Agent returns the closed
+`placement_choice_required` presentation result with reason, qualified placement
+candidates and exact Agent inventory keys. UI chooses explicitly through
+`investigateWithPlacement`; it does not resolve placement or redirect to settings.
+
+Investigate and trigger Workflow outcome presentation uses
+`projectOperationsRunOutcome` and `useOperationsRunOutcome`. Callers supply the
+already-opened canonical owners: the exact Triage handoff,
+`useInboxReadySessionResult` projection and optional committed Session message
+reference, or Workflow final result; the SCM pull request or Action
+approval result; the qualified Action operation projection or deployment receipt;
+and the existing deployment controller's live health feed plus its scope's
+`serverId` as `healthServerId`. Missing links remain
+absent. This composition does not parse Session prose to discover effects or
+create a new result store, loader, timer or success flag.
+
+The four fields remain independent: `finding`, `proposal`, `appliedEffect` and
+`recovery`. A composed Session draft is only a handoff, an approval is only a
+proposal, and a settled Action or historical receipt cannot establish recovery.
+The original investigated receipt is passed separately as `subjectReceipt`;
+`appliedEffect.receipt` can name a later remediation. Recovery correlates the same
+Environment and runtime target link, or the exact
+Machine/service row, then preserves the health owner's status and coverage.
+Unknown or partial coverage remains visible. Subjects without a matching live
+health owner expose unavailable recovery rather than borrowing Environment
+health to claim that a backup, Machine setup or certificate recovered.
+
 ## Workflow inputs and complete review reads (0.3 development source)
+
+Wait blocks may bind optional `input` references through the same document and
+value-reference owners as Agent steps. The coordinator captures their values
+before entering the human hold, without preparing a workspace, and publishes
+them in the existing private invocation `progress.input`: `document` retains
+the authored prompt, `input` holds the resolved values, and `renderedText`
+holds the owner-rendered prompt. Readers use that text rather than formatting
+the same facts again. As with Agent steps, absent optional Event references are
+omitted from the resolved-value array; its positions are not a named-fact API.
+An unanswered hold retains its captured input on resume.
+Waits without bindings retain their existing behavior.
+
+The built-in PR setup hold binds the provider's author login/id, association,
+repository, PR number and pinned head, plus the saved Standard composition.
+The Run's existing `acceptedContext.machineId` and `workspaceTarget.project`
+describe Workflow execution placement; they do not assert an optional source
+preparation destination or each reviewer Session's placement. Association is `internal`, `external` or
+`unknown`; it does not establish that someone is a first-time contributor.
+Approval continues the ordinary hold. Denial stops the Run through
+`workflow.run.cancel`, before workspace preparation or review; there is no
+separate PR denial result or approval endpoint.
+
+Workflow and hook pickers use the ordinary admitted `action.spec.search` read.
+Its optional `purpose: 'workflow_step'` selects executable Workflow steps;
+`purpose: 'automation'` includes eligible host-internal effects for before/after
+hooks, independently of their tool exposure. Both retain the Action owner's
+enabled and credential decisions. `limit: null` requests every matching summary;
+omission retains ordinary search paging. The CLI's `actions search` accepts
+`--purpose` and `--limit-json null` through the same schema. These discovery
+choices do not authorize execution. Event pickers use `workflow.events.list`
+rather than interpreting a private daemon projection themselves.
+
+Resource Link reads combine the admitted before/after Action metadata with the
+resource's declared Events through the shared trigger-start owner. Native kinds
+come from `automation.subjectKinds`; plugin kinds match the qualified declaration.
+Completion Actions contribute one After choice; failure is an outcome filter.
+Choices become ready only after both catalogs settle successfully. An Event
+choice carries a setup-required seed for the existing Event editor, rather than
+a fabricated configured source. The resource Link controller binds the selected
+subject to the completed Action or Event trigger before writing, while the
+ordinary trigger owner validates execution Project or Session lifetime.
+Failed catalog reads expose Retry in the section and the open Link form. Both
+retry the demanded reads on the mounted Account lifetime; a retained failed
+reader does not prevent a new read after admission or transport recovers.
+
+An Event-triggered Workflow can bind `trigger_event` references to declared
+Event payload fields. In unreleased 0.3, an Action JSON binding may select an
+object or array subtree; conditions, prompt inputs and Action text still select
+scalar leaves. Save uses the Event schema owner's declared-property resolver,
+and the receiving Action's input contract validates the bound JSON. Admission
+copies only referenced scalar values and explicitly selected Action JSON
+subtrees into the existing private accepted Workflow content envelope;
+unreferenced payload siblings stay out of it. Create and update may supply `intendedTriggers` for draft
+membership; otherwise validation uses stored triggers, without changing save
+ordering. A removed Event produces a non-blocking `missing_reference` warning;
+an invalid declared path blocks with `invalid_input`. Copies retain references
+even when their triggers are not copied.
+Inline definitions supplied to trigger add or update use the same validator
+against the Event being enrolled, including retained inline references.
+
+In unreleased 0.3, Event filters use the same pre-admission evaluator on the server
+and executing host. Alongside `eq` and `in`, `gt`, `gte`, `lt` and `lte` compare numbers
+numerically and decimal strings without losing precision, including signed,
+fractional and exponent forms. Filter operands must match the declared payload
+leaf type; numbers and strings are never coerced into each other. Missing fields
+and non-decimal strings do not match an ordered comparison.
+
+Action triggers use `event: { kind: 'action', phase: 'before' | 'after' }`;
+plugin Events retain their qualified `{ pluginId, localId }` identity. One Action
+phase declaration covers the trigger's whole Action set, and its payload retains
+the actual invoked `actionId`. The declaration projects the canonical safe
+`AutomationActionRunEvidenceV1Schema`: a reference such as `path: ['requestId']`
+reads invocation provenance, while raw input, output and exception text have no
+declared path. After evidence includes its terminal status. An Action that
+settles directly opens private After-trigger content and publishes the After
+event only after it succeeds. Actions with native completion use their own
+terminal event. The trigger owner supplies the same declaration to stored,
+intended and inline validation.
+
+Action admission skips the Action-trigger index when a ready Home feature snapshot
+reports `workflows` disabled or omits its enabled bit. When the snapshot is
+unknown, admission still uses the existing index load. If that index read fails,
+the Action keeps its result and includes
+an `action_automations_not_checked` notice. Its `reason` is `server_unreachable`
+for a classified transport failure without an HTTP response. A Home that responds
+with an error retains its typed code, such as `database_connection_unavailable`
+or `not_found`.
+
+The CLI and daemon retain one Action-trigger index per Account and Home across
+caller credentials. Pushed rows reach every retained consumer; each occurrence
+HTTP request keeps its originating caller's credential and currentness callback.
+If Home cannot acquire a transaction for an index read, the next Action
+admission can seed the index again on the same connection.
+
+In 0.3 development source, the Home derives shared Action-trigger reach when
+the trigger is written, using the subject's existing edit/manage owner. It
+recomputes that decision on later trigger edits; a caller's `reachesOthers`
+claim grants no authority. For encrypted Machine, Session, approval-profile,
+App, Environment and backup subjects, the Home compares the canonical subject
+digest with identities admitted by those owners without opening private
+trigger content. A retained Environment continues to use its Source owner's
+management authority after Source removal. Logical Project rows and saved
+health-check definitions currently have Account-private owners rather than a
+shared management grant. Project keys belong to an Account's private rows, so
+the same Home and Project key in two Accounts does not grant shared authority.
+Plugin-kind subjects also remain owner-only; an embedded core resource id does
+not turn a plugin identity into that resource's management grant. These cases,
+and omitted subjects or view-only authors, mean “Runs only on your own Actions”.
+An encrypted Database subject includes service and database names. Finite
+restore requests can carry those operands, but the Home has no existing full
+target census to bind a trigger digest to their management authority. An
+unproved positive reach claim returns the existing typed
+stored-content refusal; own-only authoring remains available. These remaining
+bindings are not covered by the six-kind router validation.
+
+Database subjects also accept the canonical worktree, manual and managed
+deployment target bindings in unreleased 0.3 development. The deployment
+databases owner supplies the managed identity's Home, Environment, Link and
+logical database name. These bindings remain own-only; their Machine, Project
+or Environment references do not establish a shared Database grant. Private
+paths and Saved Secret references stay in protected authored intent, while the
+structural selector contains only the canonical subject digest.
+
+The Database list, Connect and describe read producers return an optional
+`automationSubject` result on their descriptors. The producer resolves worktree
+and manual bindings directly, and deployment services to the existing Environment,
+service and database tuple. Managed bindings resolve at the deployment databases
+owner to `{serverId, environmentId, targetLinkId, databaseName}`; provider project
+and branch identifiers remain outside Automation identity. Managed bindings remain
+own-only because no full-database shared grant is established by the Environment.
+Deployment data-service reads retain subjects from one target read.
+They retain the existing service-keyed `databaseSubjects` map and all managed
+logical database subjects in `managedDatabaseSubjects[targetLinkId]`. A page must
+select the exact logical database from that collection; a Link can contain several.
+
+Trigger admission seals only referenced leaves in the private accepted snapshot.
+Other Events, Run now, schedules and Session lifecycle admissions leave the value
+absent. Text substitutes an empty string, conditions treat it as unset, and a
+required whole-value Action binding fails with `invalid_input` before execution.
+The editor reads current payload declarations through its trigger-set owner.
+
+`workflow.run.start` also accepts `source: { kind: 'repo_file', path }` against
+its ordinary Project target. The target host reads the file at the observed repository HEAD using
+the existing `happier.workflow` version 1 import/export document format. The
+start owner validates the document and freezes its definition, requested path
+and immutable repository commit in the accepted Run. Local file edits are
+excluded; the recorded commit identifies the document bytes used.
+Repeating the same Run id rejoins the accepted snapshot without rereading the
+file. Starting a new Run id reads the file again. No watcher or saved-definition
+synchronization is involved.
+
+In unreleased 0.3 development, `workflow.run.start` and scheduled occurrences
+accept a shared Machine with a current `use` grant through the canonical Machine
+admission owner. Revocation refuses the next Run; admitted Runs finish. Review
+includes full-sign-in custody and trigger lifetime, with the guest's own Connected
+Account credentials and no custodian-profile or native-login fallback. Machine
+access does not widen private Run readership. Missing custody returns the typed
+re-save/start-again refusal described in [requester custody](encryption.md#access-keys).
+
+In unreleased 0.3 development source, a saved Workflow project target carries
+optional Session placement separately from its portable definition. A saved
+Machine selects the Run and workspace Machine before admission. Its new Sessions
+use that Machine's `automationsWorkflows` policy unless an explicit configured
+Sandbox was saved. That choice retains the qualified provisioner, preset and
+lifecycle and must match the Machine's current configured entry. Workflow births
+reach the same receiving `session.spawn_new` policy owner; an unavailable or
+mismatched configured Sandbox returns `target_unavailable` without a host fallback.
+A policy's own Directly choice applies normally. A per-start Directly override
+requires interactive Manage and cannot come from an unattended Workflow.
+Cloud preset placement is declared in the shared selection contract; admitted
+acquisition and enrolled-guest continuation remain pending integration.
+
+Schedule and reply-handoff workers in each API process wake after committed
+schedule-cursor and ready/retry mutations. Durable rows remain authoritative;
+healthy workers sleep until the next schedule or handoff-lease deadline without
+periodic idle scans. The existing 10-second recovery timer remains only after a
+failed database scan or admission. Startup scans recover persisted work.
+
+Workflow step preparation keeps its pending invocation durable before effects.
+Equal pending facts reuse the persisted progress, including for E2EE Runs.
+Pending allocation and preparation facts do not refresh the Run's Account feed;
+input admission still sends the existing origin-Session delivery hint and wake.
+Running, terminal and attention transitions remain published, as do capacity
+allocation and review replacement. These are 0.3 development-source contracts.
+
+Saved health checks can enroll an ordinary executable Workflow through
+`workflow.trigger.*` with a `pluginEvent` trigger, selecting the Machine-services
+`health-check-failed` or `health-check-recovered` contribution. The same request
+owner still accepts explicit `observationOnly` enrollment without an execution
+target. Event admission returns `observed` for a valid observation-only occurrence,
+allowing its committed notice and checkpoint without a Run. A rejected occurrence
+cannot publish that notice. Executable enrollment still uses Event admission's
+ordinary Run path; neither notices nor health-check ticks launch Workflows. See
+[health Event ownership](plugin-platform.md#health-check-kind-declarations-03-development-source).
+The internal `automation.event.admit` and `automation.conversation.admit` Actions
+do not require confirmation by default. Explicit approval policies still apply.
+
+The same catalog also exposes terminal Deployment receipt Events (failure,
+success, promotion completion, cancellation, unknown outcome and rollback),
+`managed-machine-setup-failed` and `mcp-update-available`. Managed setup reads
+the retained operation settlement; MCP reads the registry tracker's exact
+retained upstream observation. Their setup Actions enroll an observation start,
+and committed Account row hints wake finite reads through existing authorized
+Actions. Payloads contain structural identifiers, states, times and reference
+digests; setup scripts, server configuration and upstream content stay private.
+These are 0.3 development-source contracts.
+
+`machine-offline` and `machine-online` read committed presence through
+`machines.presence.read`, authorized by existing Machine access. Setup records
+the current revision, so enrollment emits no initial-state Event. The existing
+timeout and recovery owner retains the latest offline/online pair; ordinary
+Event admission deduplicates their stable occurrence identities across replay.
+These 0.3 development-source Events require the source stack database owner to
+deploy `20261102101034_add_machine_presence_transitions` before producer/catalog
+reload. Overwritten presence cycles are not a retained history.
+
+Administrative Workflow input hints use the same strict Action schemas and the
+editor's source contracts. Saved-definition mutations retain the complete
+`{headerVersion, bodyVersion}` revision from `workflow.definition.get`; Run
+controls use the numeric `run.revision`; invocation draft/review operations use
+the decimal-string `contentRevision` and exact `{recordId}` invocation reference.
+Discovery keeps these distinctions when eliciting edits, recovery and capture.
+
+In 0.3 development source, unfiltered `workflow.run.invocations.list` accepts
+`knownContentRevisions`, an ID-to-decimal-revision map from the retained invocation
+store. The storage query excludes matching records before keyset pagination;
+continuations bind that same map. Editor Test-run refreshes indexes and opens
+the demanded step's exact progress, including a conditional ancestor when its
+private branch choice is needed. A viewed Discussion opens missing or changed
+round progress through the same reader. Complete outputs remain in the scoped
+fact store; unchanged Run wakes reopen no historical bodies. Requests carry
+the known index, so their input size still grows with retained invocation count.
+Explicit invocation detail reads continue to own private recovery evidence.
+
+Saved-definition authoring reads the authorized root Artifact directly. Plugin
+destination discovery cannot block an edit or turn an acknowledged Save into a
+failure. Mutation receipts project the saved root and report unresolved child
+references; definition reads resolve reachable children and retain unavailable
+references in `destinations.unresolvedWorkflowRefs`. Cancellation still propagates.
+An unchanged normalized definition and metadata keep the current revision and
+perform no Artifact update or sealing. A real edit still uses the complete
+Artifact CAS revision. Only the owner can delete a Workflow definition; stale
+header identity or revision does not prevent removal of the owner's damaged row.
+
+Definition capture enters the same Workflow family feature gate before opening
+selected Discussion messages. It validates the captured graph directly; it does
+not invoke `workflow.validate` merely to discover availability.
+
+Session-trigger Actions admit the caller's Session scope once and carry the
+admitted authority, placement and exact firing claim through that Action's
+reads and effects. Withdrawal applies at the next Action, not through repeated
+post-write checks. Unrelated Sessions remain refused, and executable target
+policy is still materialized separately. Account-wide trigger listing reads
+Account-owned definitions without admitting each row's execution Session.
+Workflow review dispatch likewise consumes the Session scope resolved during
+that Action's host preparation; the next Action resolves a fresh scope.
+
+`workflow.run.cancel` is the one public Run cancel Action for both queued automatic-trigger
+Runs before Workflow custody and started Runs. It carries the displayed `expectedRevision`
+through ordinary Action admission in the captured Home and Account. The server's existing
+Workflow cancel owner selects the lifecycle phase; callers do not select a different Action.
+The unreleased `automation.run.cancel` id is removed, not a compatibility alias. Existing HTTP
+cancel routes delegate to the same owner and retain their established responses.
+Cancellation keeps the Run record and is not declared irreversible. Its UI
+control invokes that Action directly: only an effective Ask policy requests
+approval, with no separate destructive confirmation. A started Run can return
+`cancel_requested` before the daemon finishes stopping its children.
+
+Other occurrence controls remain `automation.run.reply_handoff.retry` and
+`automation.run.result.redeliver`; these are recovery and delivery operations, not cancel aliases.
+Redelivery carries the reviewed occurrence's `expectedRevision` and authorizes
+one further delivery of the retained result. All callers reach the existing V3
+Automation mutation routes for those two operations; the UI publishes their returned bounded Run
+through its captured Account cache. After canonical cancellation, the occurrence detail refreshes
+through its existing reader. Off, Ask and Allowed use the shared Action policy,
+with no caller-owned confirmation floor.
 
 For a Session-agent `workflow.run.start`, the authenticated caller supplies the
 origin Session and its Machine/workspace context. `inputs` contains only the
@@ -4107,10 +7125,24 @@ The Workflow Action census also includes `workflow.definition.import`,
 `workflow.definition.export`, and `workflow.trigger.run_now`. Document import takes
 `{ json }` and delegates the sole `workflowDocumentV1` codec, returning an
 `unsaved_definition` carrier or its typed document failure. It never saves, starts,
-or schedules anything. Export takes `{ definitionId }`, opens the authorized saved
-Artifact at its current revision, and returns canonical `happier.workflow` JSON;
-credentials, staged media, and runtime state are not document fields. File picking
-and delivery stay platform-local. Unsaved mounted draft editing/export remains local.
+or schedules anything. Export accepts `{ definitionId }` for an authorized saved
+Artifact or `{ draft }` for an unsaved definition, such as the `definition` from
+`workflow.authoring.draft.get`. In 0.3 development source it also accepts
+`{ workflow }` for a built-in or plugin reference from the Run start source options.
+The catalog resolver reads the exact current definition and returns
+`content_unavailable` when the reference cannot be resolved. Each input returns
+a portable `happier.workflow` document and its canonical JSON. Only saved Artifact
+exports carry an Artifact id, revision and metadata. The mounted editor uses the
+same Action, with file picking and delivery handled by the platform.
+
+The mounted new-session composer publishes its Workflow chooser through
+`ui.current_context.read` and `ui.current_context.command.invoke`. Read the current
+opaque command ids: `new-session.workflow.open` opens the same chooser, whose
+`new-session.workflow.activate` command accepts `{ id }` for a currently offered
+Workflow. Choosing one arms or changes this composer's selection without starting
+it; `new-session.workflow.remove` clears that selection and retains the prompt.
+The chooser's search and close commands share its existing selection-list owner.
+Commands retire with their mount; execution still belongs to `workflow.run.start`.
 
 Workflow Action failures preserve `cancelled` for native cancellation during
 family preparation or a catalog-declared read. An aborted signal alone does not
@@ -4123,8 +7155,10 @@ development contract at the shared Workflow-family and strict Action boundary.
 With `triggerId`, it removes only that trigger; removing the last one keeps the set
 as Manual. Omitting `triggerId` deletes the whole Account trigger set, including a
 disabled Manual set with no triggers, and returns `{ automationId, deleted: true }`.
-The existing Automation deletion owner retires scheduling and assignments while
-retaining past Runs. The Account lookup refuses foreign and Session-scoped sets,
+The existing Automation deletion owner retires scheduling and assignments. Its
+retention cleanup also deletes past Runs, including Runs set to keep forever.
+The removal confirmation warns about this before deletion.
+The Account lookup refuses foreign and Session-scoped sets,
 and whole-set removal retains the shared, user-waivable Agent approval default.
 
 Manual Run now takes `{ automationId, idempotencyKey? }` through the existing Protocol trigger owner
@@ -4150,8 +7184,10 @@ local preview does not read Account state or admit an occurrence.
 `workflow.starters.list` returns the built-in example catalog, and
 `workflow.starters.resolve` materializes one key with optional explicit Session
 target and timezone. The same Protocol materializer serves the UI. Session-bound
-examples return `requires_session` without a target; ready results are unsaved
-definition/trigger carriers, never a save, attach, schedule or execution effect.
+examples return `requires_session` without a target. Ready results carry an
+unsaved definition and may carry an authored trigger or an `eventSeed` for
+deferred source setup. Resolve prepares the draft without saving, attaching,
+scheduling or running it.
 
 `workflow.events.list { machineId, serverId? }` reads the selected Machine's current
 `automationEligibleEvents` contribution projection: event declarations, observation
@@ -4159,6 +7195,69 @@ transports and setup facts. It returns `{ machineId, events }`, not the private
 configured-sources list. Missing eligibility support is unavailable; an explicitly
 supported empty catalog is valid. This development read neither configures a
 source nor admits an event occurrence.
+
+In 0.3 development, a Machine presence declaration may bind its native transition
+through `automation.source.nativeActivity`. Both Events hosts consume that binding
+from the demanded catalog to open an ordinary, unconfigured Event draft with its
+qualified reference, payload schema and `{ v, serverId, machineId }` setup input.
+The Event setup Action owns the retained cursor, source identity and observation
+transport; the live fact's timestamp is not a presence revision. Both Events hosts
+retain native intent in the ordinary unsaved trigger draft.
+The editor resolves it through its selected Runs-on Machine's existing demanded
+catalog; opening a cold offline Machine fact does not contact the watched Machine.
+A missing catalog or several matching declarations leaves setup unconfigured.
+
+In 0.3 development source, `workflow.activity.list` reads Account-visible retained
+Run membership through the existing Run list owner. It returns `{ retained, live }`;
+`live` is `{ kind: 'unavailable', reason: 'ui_local_only' }` for Action callers.
+Private Session/provenance selectors are not accepted by this read. Open a selected
+Run with `workflow.run.get` for its authorized private content; retained membership
+already carries available immutable admitted trigger causes.
+
+The Runs collection resolves inline Workflow names through the existing Automation
+summary list, selecting IDs from the displayed Run window. Runs views on the same
+Home share held names. Run detail opens with `workflow.run.get` and `includeUsage: false`.
+Usage totals appear when the opened Run history has been summarized. A complete
+history page at the current Run revision also supplies Attention and the selected
+invocation's progress on terminal Runs. A failed step outside that page can still
+be opened through its exact invocation read.
+
+The Events column and editor companion acquire one UI-local source per active
+Home Account. It observes existing Session, Machine and Run sync facts only while
+one host is open, records when listening began, and starts with a baseline rather
+than reconstructing history. Both hosts share the demanded retained Run window
+and local facts; unchanged updates and closed hosts produce no activity reads.
+The source owns Run membership; the projection owns accumulated facts and frame
+application. `workflow.events.list`
+continues to describe eligible declarations, independently of activity.
+
+The UI adapter `useWorkflowActivityFeed({ lifetime, active })` addresses the mounted
+Account explicitly and shares the source, frame rows and retained continuation
+between presented hosts. An inactive host subscribes to neither stream. Releasing
+the last host withdraws live subscriptions; already requested Run membership and
+observed facts remain UI-local for the Account lifetime, including selected-detail
+handoff. Account retirement clears both.
+Reopening starts a new producer baseline without reconstructing missed history.
+Offline or failed reads retain visible data. Retry failure and recovery come from
+the acquisition owner, including recovery whose retained rows did not change;
+the adapter does not add a second retry policy or a persisted Event history.
+First-page refresh merges into the requested window and uses the fresh server
+cursor. Load more can traverse already known rows again; rows merge by Run id.
+
+In unreleased 0.3 source, a Run fact seeds the existing `runLifecycle` trigger
+with its exact Run source and observed condition. Events detail's **Automate
+this…** and the editor companion's Add path share this seed owner;
+Machine presence facts seed the declaration-owned Event setup described above.
+The selected-detail presentation also exposes `runsStarted` from the already
+demanded retained Run page. It compares immutable trigger occurrence keys
+through the canonical occurrence owner, never event proximity. These are known
+positive associations, not an exhaustive history: paging or a newly admitted Run
+absent from the retained page can omit a match. Run lifecycle causes also project
+`retained_cause` Event rows using their exact source tuple, condition and source
+revision. Their receipt time remains available even after source revisions
+coalesce; source history and results are not reconstructed. An exact matching live
+observation keeps its observed state and time. The data intake does not itself render a Started link or
+acquire missing Runs.
 
 Saved Secret MCP sharing is selectively projected for `secrets.shared.promote`
 and `secrets.shared.grants.set`; this is not a Home-family-wide exposure. The
@@ -4176,7 +7275,8 @@ default. Run now starts a cancellable Run; its steps retain their own approval
 rules. Removing one trigger leaves the Habit available for another trigger.
 Deleting a whole Habit, saved Workflow definition, document, or Run history has
 no product restore path and retains confirmation with the localized Delete verb.
-Mounted draft Discard uses the editor's existing confirmation. Explicit per-Action,
+Discard of a saved mounted draft restores the saved version immediately and
+remains undoable; only an unsaved draft retains the editor's discard confirmation. Explicit per-Action,
 per-surface Ask first settings still win; Agent, CLI, MCP and automation defaults
 and scoped Session-trigger admission remain unchanged.
 
@@ -4184,10 +7284,15 @@ In 0.3 development
 source, an Agent, MCP or CLI caller may request retained legacy trigger conversion
 through `workflow.trigger.update` with `confirmLegacyConversion: true` and the
 reviewed inline target, project and `expectedRevision`. This input requires
-present-user execution authority and asks for approval by default. A policy waiver
-suppresses the request without granting that authority; an automated invocation
-then returns `present_user_required`. The existing approval presentation shows the reviewed conversion fields.
+person-class authority: automation asks by default and runs it once the user
+waives that Ask; API tokens receive `present_user_required`. The existing approval presentation shows the reviewed conversion fields.
 Opening retained private content still requires the existing present-user review.
+
+Listing retained 0.2 triggers, including an explicit private-content review,
+does not convert, pause or otherwise rewrite the Automation. Locked content
+stays explicitly unavailable without opening retained keys. Conversion occurs
+only on Save after the conversion warning; until then the original envelope,
+enabled state, placement and trigger identities remain usable by 0.2 machines.
 
 After an authenticated user approves and the approval owner claims execution,
 replay carries a host-only `presentUserApproval` fact bound to the Action id,
@@ -4207,6 +7312,36 @@ Action still determines the rule. The selector is carried through the
 [Automation definition query](api.md#automation-definitions-03-development),
 not an Account-wide trigger census.
 
+In unreleased 0.3 source, `workflow.trigger.list` accepts
+`{ subject, contextSubjects?, limit?, cursor? }` for indexed attachment reads.
+It returns `attached` rows with direct/context relation, safe author attribution,
+available source status and the actor's latest started Run. Workflow visibility
+comes from the existing Artifact header reader, including direct-person grants.
+Unavailable Workflow references contribute only to `skippedNotSharedCount` for
+subjects the viewer can currently read through the resource's existing access owner,
+deduplicated by Trigger across those subjects and independent of pagination.
+Each direct/context subject is admitted independently. Action-wide reads return
+zero for this count because they establish no visible resource scope.
+Private Workflow bodies and other Accounts' authored operands are not returned.
+Omitted-subject applicability still depends on its structural producer.
+
+The resource section controller consumes this selected page directly. Its `rows` contain direct
+attachments; `also` contains admitted context attachments. `read.attachedPage` retains the cursor,
+and `read.loadMore()` reads the next page while the producer's skipped count remains page independent.
+An empty or failed first read keeps Retry available; a failed refresh retains the last page.
+Canonical subjects can be read without execution placement; creation supplies its
+separate `executionContext`. The retained service host adapts to its Machine's canonical subject.
+Mounted resource hosts pass their physical Account as `accountLifetime`; explicit `null`
+keeps the section unavailable without capturing the focused Account. Omission retains
+the legacy host's credential binding.
+
+The read Action `workflow.subjects.list` accepts `kind: 'healthCheck'` and optional
+saved `{ automationId, triggerId }` source locators. It lists saved check identities
+and config-free labels through the existing private source reader, without
+enrolling probes. Source priority and deduplication precede pagination. Other
+subject kinds retain their existing list Actions; plugin kinds use their
+contributed list Action.
+
 `workflow.definition.list` opens saved definitions through the existing batched
 Artifact read. In 0.3 development, saved-definition pages request trigger summary
 facts only for that page's definition IDs. The CLI/UI Automation adapters carry
@@ -4225,6 +7360,21 @@ if plugin discovery fails. In 0.3 development, an exact plugin open supplies
 `workflow: 'plugin:<pluginId>/<localId>'` to the same list Action, without a cursor
 or limit. The shared source resolver returns only that admitted plugin descriptor,
 or an empty plugin list when unavailable, without reading saved Artifact pages.
+The same `workflow` selector accepts a saved-definition UUID. It projects only
+that Artifact and its trigger summary through the existing library owner, without
+listing the inventory or discovering plugins. A missing record returns no row;
+an unreadable record retains the library's typed unavailable projection.
+The exact saved selector `definitionId` accepts the same saved identity vocabulary
+as get, including retained non-UUID ids. New definitions still require UUIDs.
+It is mutually exclusive with `workflow`, `cursor` and `limit`. Board cards
+request their visible saved IDs through the shared library reader without demanding catalog pages; each exact
+read retains the definition owner's content and scheduler projection.
+In 0.3 development, the consumed Account feed owns the library's content-change
+fact. Artifact socket receipts materialize admitted rows, and a local save does
+not publish a second query change. Exact Artifact facts refresh only their named
+saved-definition candidates; source changes and unknown/reconnect recovery retain
+the broad library read. A local deletion receipt retains immediate landing
+feedback without invalidating the library; its feed row owns the refresh.
 Mounted reference and catalog readers reuse an already-admitted library hit.
 A recognized Workflow header with missing or invalid required fields,
 or a readable header with a missing, malformed or
@@ -4259,7 +7409,7 @@ may be referenced by document-local JSON Pointers (`#` or `#/…`), including
 recursive references. The compiler retains these references rather than
 expanding them into cyclic JSON. External references and undeclared schema
 keywords are refused; no schema is fetched from a URL or file. This lets a
-Workflow Action validate the native `session.trigger.remove` output without
+Workflow Action validate native trigger Action output without
 weakening its recursive Workflow definition contract.
 
 Native Action acquisition requests outputs explicitly and uses the Protocol
@@ -4285,12 +7435,33 @@ The daemon's input binder checks occurrence evidence, constants and defaults
 against those choices before launching leaves. Review & converge accepts only
 `fix` or `report` for its `apply` input.
 
+In 0.3 development, Review & converge settles a round with no usable reviewer
+result as failed. The Review retains the typed causes for each reviewer and
+the child Workflow carries the first available cause in reviewer order. The
+parent interrupts before Fix. A review with usable results and no findings
+skips Fix. A partial round with findings can continue and names the reviewers
+who did not finish. An unconfirmed launch still requires its native outcome.
+
+Failed, interrupted and uncertain Workflow exits also settle the current Review
+round from its retained reviewer receipts. Completed reviewers keep their results
+and scores; failed reviewers retain their own typed causes, and reviewers that
+never ran have no score. The round's coverage follows those reviewer outcomes
+even when the containing Workflow failed or was cancelled. Paused Workflows and
+human review holds keep their current round open for the existing continuation.
+
 `reviews.comments.list` retains its paged default. Callers needing the complete
 read can request `allPages: true`: the shared Action executor drains the existing
 ReviewComment transport with the same scope, principal and cancellation signal.
 The flag is Action-only, never sent to the server. A failed later page fails the
 Action rather than returning partial findings. Review & converge uses this read
 for both Judge evidence and its persisted convergence check.
+
+In the 0.3 development implementation, structural filters, ordering and the
+candidate-page limit run in SQL. File, folder, severity and taxonomy filters apply
+within that demanded candidate page after opening its content. A page with no
+displayed matches can still carry a continuation cursor; the next candidate page
+loads only on explicit demand. Cancellation stops that demand, and a failed
+continuation preserves the already loaded comments.
 
 Final-panel fingerprint certification requires every reviewer to complete and
 report complete finding materialization. Missing, partial or failed materialization
@@ -4299,14 +7470,39 @@ available in the reviewer result.
 
 ## Client configuration controls (0.3 development source)
 
-`shell.column.get/set` operate on the answering client's mounted column owners. The optional
+`shell.column.get/set` operate on the answering client's mounted column owners. Their
+CLI commands are `happier shell column get` and `happier shell column set`, compiled from
+these same Action declarations. An explicit `clientId` addresses one connected client;
+an ambiguous target returns the existing client-selection result without an effect. The optional
 `column` selects `navigation` (the existing default), `main` or `side`. Main visibility is the
 inverse of the scope's persisted `mainHidden`; a host must supply its main-column descriptor to
-offer this control. A side-panel set can also supply a registered `tab` id, including plugin tabs,
-which selects and opens that panel. Missing mounted owners and unavailable controls retain their
+offer this control. Main and side sets can supply a registered `tab` id, including plugin tabs:
+main selects a page and side opens its companion. A detail owner can publish optional `items`
+alongside `tabs`, with each item's label, availability/reason, effective placement and stable
+`pageKind`. Reading these descriptors loads no body. Missing mounted owners and unavailable controls retain their
 typed unavailable results. The family remains a reversible view operation with its existing
 default approval policy; user Action settings can still require approval. Arrangement is the
 declared `appearance.paneArrangement` setting through `settings.get/set`, not another Action family.
+When `tab` is supplied, that mounted owner's selection performs the presentation
+effect; the executor does not issue an additional visibility change afterward.
+Machine detail supplies its core and qualified plugin page ids on `main`, with `pageKind: 'machine'`.
+Its UI strip and phone presenters invoke this same mounted selection owner; the existing route parser
+clears the previous tab's nested parameters. Machine has no declared companion column, so `side` is unavailable.
+Navigation reads and More/Customize do not acquire sibling resources or wake the Machine. Machine placement
+edits use `settings.get/set` at `appearance.navigationPlacements`, addressing the existing desktop pages,
+phone items or `pageTabs.machine` branch; they add no Action family or Account setting.
+Workflow editor and run publish `workflowEditor` and `workflowRun` page metadata on `main`.
+The editor's `side` adapter selects the existing Flow and Settings panes independently of the
+Steps/Flow page; repeated companion selection toggles its existing pane. Run invocation inspection
+retains the existing `DetailsPaneHost` owner. Page selection does not save a draft, start a run,
+or change the selected invocation. Their desktop pages/companions and phone items use the same
+`appearance.navigationPlacements` setting and existing mounted Action admission.
+Environment publishes its canonical deployment tab ids on `main`, with `pageKind: 'environment'`;
+`side` is unavailable. Its strip, phone bar/More and header navigation invoke the same mounted
+selection owner. Existing route links retain their Settings section and Variables draft. Environment
+placement edits address its own desktop pages, phone items or `pageTabs.environment` through
+`appearance.navigationPlacements`, preserving Project preferences. Reading navigation and opening
+More/Customize do not acquire secret values or initiate a deployment.
 See [App shell panes](app-shell-panes.md) for visibility and layout ownership.
 
 Client-placed Actions operate on the answering client's current owners, not an
@@ -4332,6 +7528,10 @@ operation scope. No matching view is `noClient`; multiple matching views are
 Unbound calls use the generic client room with the same selection rule.
 Daemon availability advertisements are hints, and the server's current
 registration selection decides absence rather than a daemon-local negative.
+In 0.3 development, the Plugin Execution Origin list and Workflow view reads
+carry `RPC_CLIENT_NOT_AVAILABLE` in the failure cause when reverse delivery
+returns that refusal. A Workflow view refusal of `client_surface_unavailable`
+includes the answering App's ID when the server selected an App that replied.
 Action inputs still address their exact Session, composer or
 mounted surface where supported; client choice does not retarget an absent view.
 Browser automation retains its separate exact-view controller
@@ -4375,6 +7575,135 @@ locations such as command palettes and menus; it does not report connected
 clients. Tool exposure remains a separate policy: removing a transport-gap
 override does not change the default Agent discovery budget.
 
+The matching 0.3 development desktop client accepts `session.open` with
+`presentation: 'window'` to present the resolved Session through the same
+destination-window owner used by generic tabs. Omission preserves ordinary main
+navigation. A successful window result reports `opened` or `focused` with its
+`windowId` and optional rectangle; a cancelled move reports `cancelled` without
+claiming an open. Unsupported addressed clients use the existing
+`unsupported_action` failure envelope. These presentation inputs require a
+matching development client; older strict readers reject them.
+
+`presentation: 'overlay'` is also a development-client input. It calls the main
+renderer’s mounted overlay presentation handler for the resolved Home and
+Session. An absent handler, including a non-desktop client, returns
+`unavailable` without navigating the main workspace. The mounted main owner sets
+the admitted Session target, then calls `desktop.notch.set {state:'pinned'}`.
+An explicit open uses the resolved Home and Account and applies their desktop
+channel and preview policy. Follow preferences and delivery mutes govern
+automatic appearance in the notch.
+The presentation interaction's `target:null` releases that target and its one
+transcript consumer; retargeting, delivery withdrawal and disable also release
+it. Faces and ordinary Session rows use this same action path. The device-local
+`desktop.notchConversationPresentation` setting selects the overlay by default or
+the existing Session window for **Open in Happier**. The previous Bot-only value
+migrates with its destination intact. The existing effective privacy mode covers
+the pinned Session’s recent message excerpts and asks before publication. Pinned-panel UI composition and N4's addressed draft transport have
+separate owners in development source.
+
+The overlay's person-initiated pinned-field edits use the existing draft owner's
+direct transaction path, routed to the presenting window by
+`applyDesktopSessionDraftTransaction`. Typing never creates an approval prompt,
+including with a saved UI Require preference. Agent `composer.transaction.apply`
+still uses ordinary Action admission with required approval; this adds no approval
+mode or bypass flag.
+
+`desktop.windows.open` is the single generic window entry for a qualified
+workspace tab, destination href or pane tab. Its closed `target` includes
+`accountId` and `serverId`; workspace targets name `tabId` and may qualify its
+`layoutId`, destinations name `href`, and pane targets require `layoutId`,
+`scopeId` and `tabKey` (`resourceId` remains optional legacy context). An optional
+`windowId` retargets an existing window. Source tabs move through their existing
+guards; opening the same qualified target reuses its window. Session window
+presentation is documented under `session.open` above. The Action keeps the
+existing safe/reversible approval default. The Action returns the window ID and
+available rectangle when the native open or reuse succeeds. The renderer
+reports readiness separately, and a source tab's transfer finishes only once
+the destination can present it.
+
+In 0.3 development source, the same input accepts `chrome: 'full'` with a
+qualified Session, destination or `{kind: 'home', accountId, serverId}` target.
+Without `windowId`, every full open creates an independent workspace, including
+another view of the same Session. An explicit `windowId` focuses or retargets
+that full window. Full opens do not move source tabs; workspace and pane move
+targets retain destination chrome and reject `chrome: 'full'`. Omitting chrome
+preserves destination-window behavior and approval defaults.
+
+In matching unreleased 0.3 clients, `workspace.tabs.list` includes an `address`
+qualified by Home, Account and layout. Pane rows describe their scope, key and
+pane type rather than inventing a workspace destination. Pass that address to
+`workspace.tabs.activate`, `workspace.tabs.move` or `workspace.tabs.close`.
+These mutations still accept their legacy `tabId` input; send one addressing
+form per call.
+
+In 0.3 development source, the list also includes `windows` with native window,
+Home, Account and layout ids, primary/secondary role, chrome and focus. Empty full
+shells appear here without fabricated tabs. `workspace.tabs.activate` accepts
+`{windowId}` as an alternative to either tab address and reveals that window
+without retargeting it. Full-window tab activate/close operations continue at
+the admitted mounted tab owner; closing a tab keeps its full shell alive.
+To close the shell itself, discover its opaque **Close window** command through
+`ui.current_context.read` and invoke it with `ui.current_context.command.invoke`.
+It requests the same native Close as the window controls: main hides, and an
+extra full window goes through its mounted dirty/draft guard. Acceptance of the
+Close request does not imply that a later dirty prompt was confirmed.
+
+In 0.3 development source, `desktop.notch.set` is a safe client Action on UI,
+Agent and MCP surfaces, discoverable on Agent/MCP without default approval.
+Its closed input is `{state?: 'rest' | 'open' | 'pinned', position?: number | {x,y}}`;
+success returns `{applied:true}` and unsupported hosts return typed `unavailable`.
+State is an input to the notch's renderer-owned presentation reducer: `open`
+expands, `pinned` stays open, and `rest` releases it. Keyboard-initiated opens
+request focus on the first control; native keyboard input is requested separately
+by the composer. The command palette's “Open the notch” uses `{state:'pinned'}`.
+Position uses visible-frame fractions: a number follows the current edge and
+`{x,y}` addresses Floating; the native move owner applies and persists it.
+Pointer movement uses the same native move owner, coalesced to one call per
+animation frame, and commits once on release. Per-display positions live in
+`window-state/notch-position.json`. Legacy local settings infer Dock only when
+it is unset; a legacy bottom anchor or floating mode becomes Floating.
+Native startup reads the current position file once on a best-effort basis.
+Never-shipped pixel-offset files do not carry their former anchor or size, so
+they remain untouched and the notch uses its default position until repositioned.
+The QA fixture feeds the normal model producer and uses this same Action for
+pin/release; it does not write a competing native sync payload.
+
+In 0.3 development source, `desktop.displays.list {}` is a safe client read on
+UI, Agent and MCP surfaces, discoverable on Agent/MCP without default approval
+or capture-result approval. It returns `{displays, automaticResolvesTo}`; each
+display carries `storageKey`, `name`, `builtIn`, `primary`, `connected` and
+`inUse`. `automaticResolvesTo` is a display storage key or `null`. The native
+display-choice owner supplies the same inventory to the Display setting and
+the `desktop.displays.list` option source for `desktop.display`. Options include
+Automatic, a confirmed Built-in display, Display with the Happier window and
+`named:<storageKey>` entries, including remembered disconnected displays. The
+read reports typed `unavailable` when the answering host cannot show the notch.
+
+`desktop.display` stores `automatic`, `built_in`, `main`, or
+`named:<storageKey>` as a device-local string. Automatic uses the connected
+built-in display while the lid is open, otherwise the primary display. Main
+follows the display containing the Happier window. An unplugged named display
+falls back to Automatic while retaining its choice and its last-seen name in
+the native `notch-position.json` record, so reconnecting restores the choice.
+On Wayland without connector facts, built-in status is unknown and Automatic
+uses the primary display.
+
+The desktop's native main-to-destination hop continues the admitted built-in
+client Action at its existing effect dispatcher. The wire owner projects the
+dispatch context; process-local runtime facts and callbacks remain local.
+Admission retains its actual surface and effective authority in the typed client
+context, including for workspace close; transport does not invent those facts.
+Missing or unknown surfaces remain unavailable.
+The trusted native receiver uses `executeAdmittedClientAction`, so the hop does
+not repeat Action settings or approval evaluation. Ordinary entry points still
+use `execute` and its admission policy.
+
+The declaration's host-only `clientPresenter: 'session'` marks mounted Session
+effects: draft append, composer/prompt controls, Session Work and capture
+delivery. Native forwarding and CLI reverse delivery consume that same fact.
+Session navigation, workspace lifecycle and native capture controls keep the
+main client's owner; an invoking Agent's Session does not change that placement.
+
 In 0.3 development source, `projects.pages.list {workspaceRefId,serverId}` is
 the safe client read for an accepted Project's built-in and applicable plugin
 pages. Its closed `{pages}` result carries host-generated `href`, title, icon,
@@ -4404,9 +7733,19 @@ aliases or a headless replacement for a mounted owner.
 
 `ui.command_palette.list` and `ui.command_palette.invoke` use the mounted
 `CommandPaletteProvider`'s current command builder. Removed commands and retired
-mounts cannot retain an executable callback. Entries already governed by an
-Action are excluded from this generic host-command path; use their original
-Action so its caller policy remains intact.
+mounts cannot retain an executable callback. Catalog-backed entries that can
+execute with their current input invoke the original Action through ordinary
+child admission, preserving caller policy. Entries needing interactive input
+are excluded from agent invocation.
+
+In 0.3 development, the palette discovers personally enabled `command_palette`
+placements from the Action catalog. `buildActionDraftInput` consumes the
+canonical contextual binder for the active Session, Machine and root; complete
+input executes through the UI Action executor, while incomplete input opens the
+existing Action input form. Bespoke launchers retain their existing callbacks.
+Empty-query Search puts the current Session's commands first; typed Search
+retains its matching order. Derived `action:<id>` and `session.action:<ui id>`
+keyboard commands have no defaults and dispatch the same mounted palette row.
 
 `workspace.tabs.*`, `workspace.groups.*`, `workspace.split` and
 `workspace.resize` consume the mounted Workspace provider's navigation, reducer
@@ -4414,6 +7753,22 @@ and measured split controls. `session.open` can name a destination `tabId`;
 the client must have that tab in its current workspace. No-tab opening retains
 its existing Session navigation behavior. These controls do not create another
 workspace store or infer layout measurements on headless hosts.
+
+In the current development UI, opening or activating an entity keeps the selected
+app section and its list. A split open requires the mounted canvas measurement
+even when the destination is already open, and moves that existing tab beside
+the requested pane. It does not silently turn an edge request into activation.
+Plugin app pages keep their single instance. Phone opens retain the selected
+main tab; split operations remain unavailable there.
+
+In 0.3 development, Project page and checkout selection enters
+`workspace.tabs.open` through the same UI Action admission. The optional
+`replace` boolean carries replacement of the current navigation-history entry
+to the mounted navigation owner; omission retains ordinary open behavior.
+An exact source `tabId` retains that Project tab, and the existing unsaved-editor
+guard can refuse navigation before any route or remembered selection changes.
+This closed input requires a matching development answering client; older
+strict readers refuse an unsupported operand rather than silently ignoring it.
 
 In 0.3 development, the workspace tab context and overflow menus also expose
 Close others, Close to the left, Close to the right and Close all through the
@@ -4497,7 +7852,9 @@ persistence or cross-window coordination.
 
 Library view inputs accept optional `clientId` (CLI `--client-id`). Run
 `happier workflow library view get --json` to read the selected answering
-client and discover `answeringClientId` plus eligible `answeringClientIds`.
+client and discover `answeringClientId`, eligible `answeringClientIds`, and
+`answeringClients` with device labels when advertised. The Runs view read
+(`workflow.run.view.get`) returns the same answering-client metadata.
 When no unique focus fact can choose among several clients, this read returns
 `client_ambiguous` with `details.clients` instead.
 If that client has no focused Library, the unavailable result retains these
@@ -4509,6 +7866,18 @@ An absent selected client is unavailable; no other app is substituted.
 Socket ids expire on reconnect. The existing `answering-client.v1/` operation
 protects selection on the relay; an unsupported relay returns
 `client_routing_update_required` without unselected delivery.
+
+The safe `workflow.run.view.get/set/reset` Actions address the focused Runs
+view for the same Home and Account. The read returns search, filters, loaded
+matching Run keys, coverage and the selected Space. Set changes search and
+supplied condition fields. Reset clears search and restores the selected
+Space’s filters. All three use the same answering-client selection as the
+Library and report unavailable when the addressed client has no focused Runs
+view. Discover the mounted client with `happier workflow run view get --json`.
+Use `happier workflow run view set` or `happier workflow run view reset` with
+`--client-id` to address it. Voice exposes `workflow_run_view_get`,
+`workflow_run_view_set` and `workflow_run_view_reset` through the same mounted
+controller.
 
 `settings.list/get/set/invoke` discover U4 setting declarations by anchor. Explicit
 declaration bindings name the canonical Account or device preference key or an
@@ -4537,26 +7906,46 @@ write, paired transaction or legacy organization import. Callers that require ap
 valid. Missing preparation is never interpreted as an empty Account document.
 
 In 0.3 development, the Appearance glass section declares `appearance.homeAtmosphere` and
-its source, planet placement/style/digits, picture reference/layout, remembered
-looks, behind-sessions and moments controls (`appearance.atmosphere*`). They use
+its source, planet intensity and digits, picture reference and layout, remembered
+looks, background places and moments controls (`appearance.atmosphere*`). They use
 `settings.get/set/reset`; the Account CAS owner reapplies nested intents to the
-latest document and preserves sibling preferences. Full atmosphere and look-map
+latest document and preserves sibling preferences.
+`appearance.atmospherePlanetIntensity` accepts `quiet`, `calm` and `full`.
+`appearance.atmospherePlanetDigits` accepts a boolean. Stored Account, Project
+and profile planets from before the intensity setting read as Quiet and retain
+their Digits choice and surrounding backdrop settings.
+`appearance.homeBackgroundField` is an Account preference for Home's dot field.
+It defaults to `animated` and also accepts `still` and `off`.
+Full atmosphere and look-map
 writes use the answering client's picture catalog to retain only differences
 from each known picture's release look; an absent catalog entry retains its
 authored overrides. Look entries contain `look`, `strength` (0–1) and `dissolve`.
 The UI's Fade control is that dissolve style, not a separate numeric override.
-The saved picture reference remains the person's choice. Home's hourly idle
-resettle derives the shown built-in picture from that choice and its optional
-`picture.selectedAtMs`; it never writes Account settings. Picking, Shuffle and
-the picture-reference Action record a deliberate selection time, so the chosen
-picture appears first. Full-object Home and Project mutations also anchor a changed
-picture source/reference at the mutation owner; presentation-only edits retain
-the selection time. Home and inheriting readers share one admitted display sample,
-including a Look editor opened later while writing withholds a resettle. The sample
-advances on a deliberate selection, an admitted resettle or a fresh arrival, with
-no polling or automatic Settings writes. Older stored choices without a time use the Unix epoch
-for the same deterministic sequence. Own pictures, contributed pictures and
-explicit Project overrides keep their selected picture. Look's picker shows
+`appearance.atmosphereShowOn` reads and sets `homeAtmosphere.showOn`, an array
+representing a set of `home`, `new-session`, `projects`, `sessions` and `pages`.
+Empty sets are valid; unknown places and duplicate entries are rejected by the
+same strict setting schema used for full-object writes. Stored absent or unknown
+sets recover to the authored layout's default: all five places for Wallpaper,
+Home/New/Projects for Horizon. A layout change follows the new layout's default
+when the place set still equals the previous default; custom sets survive.
+Planet never supplies a backdrop on Sessions or
+other pages. Project-linked Sessions and pages use the Project's override, or
+inherit Home when the override is absent or `home`; membership comes from the
+accepted Session/Project relationship, never a title or inferred path. The
+resolver exposes visibility and the shared shell picture's backing. The shell
+content-plane owner applies Sessions' existing reading coat once for every main
+area while the picture is shown; individual pages do not select another coat.
+This is the development contract; page
+composition and the place picker are integrated by the Home atmosphere UI lane.
+The saved picture reference remains the person's choice. Home and inheriting
+surfaces share a display sample for the signed-in Account. The first display of
+a new built-in choice starts its hourly idle rotation on that device.
+The sample advances on an admitted resettle or a fresh arrival in the same run.
+Relaunching starts with the saved picture again, and devices can show different
+points in the rotation. Stored legacy timestamps are dropped on read. Choosing
+the same picture again and automatic rotation leave Account settings untouched.
+Own pictures, contributed pictures and explicit Project overrides keep their
+selected picture. Look's picker shows
 the saved choice; its per-picture controls and credit describe the shown picture.
 Glass preset and intensity retain their
 existing `appearance.glassPreset` and `appearance.glassIntensity` bindings.
@@ -4608,7 +7997,9 @@ desktop row and Settings Action use the same `daemon.service.autostart.set.v1`
 task and shared status readback; no Account or device preference shadows the
 service fact. Unknown or mixed service modes return `setting_value_unavailable`
 for reads and writes. A write retains its invocation lifetime and reports the
-service fact after the native task settles.
+service fact after the native task settles. Agent requests ask by default
+through both `settings.set` and `machines.local.service.autostart.set`. A person
+can still change the setting directly in the app.
 
 In 0.3 development source, discovery derives `targetKinds` and `targetRequired`
 from each declaration binding. `settings.get/set` accept an optional exact
@@ -4644,6 +8035,15 @@ Account anchors; a disconnected client returns connect-client recovery. They
 never downgrade conditions to ordinary writes. No-flag Account requests retain
 their existing headless owner. All requests retain normal Action admission and approval.
 
+In 0.3 development source, `externalSessions.autoLinkSources` uses the same
+Account Settings owner for source policies. Set a complete policy
+`{machineId, qualifiedIdentity, sourcePolicyId, enabledAtMs}` to enable or update
+that exact source. Set only `{machineId, qualifiedIdentity, sourcePolicyId}` to
+remove it, preserving the existing removal input. Writes merge into the latest
+Account value, retaining sibling policies and other external-session preferences;
+`settings.get` returns the policy list. Both input forms use the existing
+strict source-policy schemas and policy mutation owner.
+
 The same development-only conditional corridor extends the incumbent Session
 model and Account MCP rules Actions. `session.model.set {captureBefore: true}`
 captures the exact provider-bound selection, ordering stamp and Home/Account/
@@ -4669,20 +8069,44 @@ In 0.3 development source, `appearance.navigationPlacements` reads and sets the
 device-local `navigationSurfacePlacementsV1` map through that same declaration
 owner. Its `appRail`, `sessionRail`, `workspaceRail` and `sessionTabBar` entries
 contain ordered contribution ids and `pinned`, `overflow` or `hidden` placements.
+Session desktop pages use `detailPages.session.desktop.pages`; Session companions and phone
+items retain `sessionRail` and `sessionTabBar`. Other missing detail addresses use sparse
+`detailPages[pageKind].desktop.{pages,companions}` or `.phone.items` branches. The existing
+address mapper keeps Project desktop pages/companions on `projectTabBar`/`workspaceRail`.
+Project phone items use `detailPages.project.phone.items`. Settings initialization seeds an absent
+branch once from `projectTabBar`, normalizing `git` to `changes` and `browse`/`files` to `code`.
+An explicit empty branch is initialized; later desktop edits and chrome mounts do not reseed it.
+The mounted Project lends page ids to `shell.column.get/set` on `main` and companion ids on `side`
+(for example, `changes` and `git`). Phone placement metadata comes from that single phone branch.
+`pageTabs[pageKind]` stores the deliberate Cockpit phone Top/Bottom preference (default bottom).
+Sparse writes preserve all other branches and their identities; reset supplies empty preferences
+only for the addressed section. Stable kinds identify a presentation, never an individual record.
 These preferences change only the named navigation surface; hiding an App-rail
 icon does not hide its destination from the launcher, columns or command palette.
 Unknown or temporarily removed item ids remain saved; current catalogs decide
 which items can render. Stored reads drop unknown object fields, while Action
-inputs reject them. The older `sessionCockpitBarSurfaceIds` and
-`compactAppDestinationPreferencesV1` preferences seed only absent surface entries;
-an explicit empty phone pin list stays empty. Mounting a navigation surface does
-not migrate or write either historical preference. Device-local Action placement
+inputs reject them. Absent surface entries use their catalog defaults; mounting a
+navigation surface does not write preferences. Device-local Action placement
 requires the answering client and does not synchronize these preferences to the
 Account or other devices.
 
+In 0.3 development, the Database Workbench plugin declares the Account-scoped
+`activityRefreshIntervalMs` field under plugin ID `happier.database`. Discover
+the field and its current revision with `plugins.settings.list`, then use that
+revision with `plugins.settings.set`. The default is 5,000 ms. A value of 0
+selects manual refresh. The searchable Activity settings page edits the same
+plugin record.
+
 In 0.3 development, `settings.list` reaches the answering client's complete
 declaration registry, including contributed settings. It does not substitute a
-partial headless catalog. The Delegation anchors and Create-session Action policy
+partial headless catalog. Ordinary calls return the complete catalog. Callers may
+provide `maxBytes` to page full declarations within a UTF-8 JSON result budget;
+`total` reports the matching count and `nextCursor` identifies the next offset.
+Continue with that `cursor` and the same `pageId` filter until `nextCursor` is
+absent. Voice supplies a budget derived from its encoded reliable transport
+envelope. A budget too small for one declaration returns
+`settings_discovery_budget_too_small` with `minimumBytes`; descriptors and their
+allowed values are never truncated. The Delegation anchors and Create-session Action policy
 fields share their Account bindings in
 `packages/protocol/src/actions/accountSettingDeclarations.ts`; shared Account
 bindings can be read and written without an answering app. CLI writes use the
@@ -4715,24 +8139,87 @@ seal the original CLI invocation to the admitted installation through the
 existing private requester context, including on an owned Machine. The receiving
 requester-policy owner applies CLI approval settings and binds Ask to the exact
 Home-issued Machine root; a UI waiver cannot replace CLI Ask. Missing installation
-sealing material refuses admission. A supplied host-only Ask that Account policy
-cannot preserve returns `approval_context_unavailable` before dispatch rather
-than creating an unsigned approval.
+sealing material refuses admission. `resolveActionApprovalRouting` answers both
+sides of this deferral: the host's Actions settings with the full invocation, and
+the Account's settings with the context the receiver sees (CLI surface, caller
+authority). A host-only Ask that the Account answer cannot preserve returns
+`approval_context_unavailable` before dispatch rather than creating an unsigned
+approval (`isUnpreservableOriginalCliApproval`, shared by the credentialed CLI and
+the CLI action harness).
 
-Managed controller Actions in 0.3 development use Home-issued Machine admission
-even for the Account's own local controller. Creation, inspection, installation
-retry and managed control all call protected Home endpoints; the private local
+The development UI Account relay projects mounted Plugin caller descriptors
+onto the closed private requester invocation schema before native reads and
+Session input admission. Process-local version, display and initiating-caller
+metadata stays outside that carrier; Plugin identity, occurrence, source custody,
+materialization and the original automation authority remain intact. This same
+projection serves semantic workspace writes. Investigate's retained creation and
+input identities survive an Agent chooser or uncertain send: resuming delivers
+the receipt reference to the known Session through ordinary input admission.
+
+`machines.managed.birth.get` is a 0.3 development Account read available through
+the Action catalog and `machines_managed_birth_get` MCP binding. Given the exact
+`homeId` and `managedId`, it returns `{ source }`: the originating workflow Run,
+Session, or null when no stored relationship is found. Its ordinary server
+transport (`POST /v1/machines/managed/actions/birth.get`) resolves both indexes
+in one Account-scoped snapshot, with workflow birth taking precedence. Keep-scope lookup and
+Retry use this same Action. It reads the existing non-content relationship
+indexes, never a Session or Run inventory; a refused or malformed read fails
+instead of presenting an absent relationship. It neither wakes a controller nor
+changes the Keep rule.
+
+Controller-placed managed Actions in 0.3 development use Home-issued Machine
+admission even for the Account's own local controller. Their creation, inspection,
+installation retry and control call protected Home endpoints; the private local
 daemon control credential cannot supply that admission. The CLI's existing
 `requiresOriginalAccountMachineActionProof` decision selects the same carrier
 for local and remote controllers, without disclosing foreign Account custody
 for an owned Machine.
+
+Account-placed creation and control use those protected Home admissions without
+inventing a controller. The unsigned mutation arm requires a nonlegacy Account
+token with present-user authority; later row mutations require that row's
+custodian and active request. A terminal token alone is not that authority.
+The owning Account can admit Delete and re-attach its controller on a
+controller-free row. The Home checks the new controller's exact installation.
+An immediate Stop on a controller-free row returns `controller_unavailable` and
+asks the owner to re-attach a controller. Managed Exec also returns
+`controller_unavailable` before dispatch when the row has no controller.
+The owner's original Account proof can carry the exact Stop or Delete through
+cleanup on the Account's own daemon, even a shared one. That proof may come from
+the app, the CLI or an approved Agent: the Action's approval default decides
+consent, not a present-user floor. The row owner's API token can also admit
+Delete if its grant allows `machines.managed.delete` on that daemon's Machine.
+Home refuses tokens without that grant and tokens issued to another Account.
+Other signed native follow-ups bind the signer to
+the row's enrolled guest or an unshared custodian daemon. The same route owner
+protects cancellation and setup decisions on paired rows.
+
+For implicit paired-terminal immediate power and resize, the CLI reuses its own
+daemon's existing signed-root ingress and the daemon's Account authority. An
+absent or unreachable signer returns `daemon_unavailable` before changing the
+Home intent or invoking the native role. Ordinary Account present-user foreground
+execution remains daemon-free; explicit Machine placement retains its existing
+Home admission. Controller-free paired-terminal `after-idle` remains an intent-only submission.
+The native control's retained-row read carries its existing admitted control
+root; Home binds that read to the same `homeId` and `managedId`.
+
+The 0.3 development managed-intent result retains `accepted`, `conflict` and
+`refused`. Its `operation` reference is optional: installed asynchronous
+execution returns its real Action operation. Immediate foreground Account power
+returns acceptance only after native execution and inspection complete. A
+controller-bound `after-idle` control keeps that controller as its original
+executor across approval. Its real Action operation retains the admitted intent,
+waits for the guest idle/drain decision, submits the native effect and reports the
+observation. Recording the intent alone does not schedule that work in the
+automatic retention loop. Home admission alone is not immediate native success,
+and a request ID is not an operation ID.
 
 After a managed power intent is acknowledged by Home, a later controller HTTP
 failure does not roll it back. In 0.3 development the controller returns
 `action_outcome_unknown` and retains the same operation with an
 `outcome_uncertain` observation. An unreadable admission acknowledgement also
 retains an unconfirmed outcome, including an admit-control 503 with
-`database_connection_unavailable`: that code alone does not prove the intent
+`database_connection_unavailable` or `database_transaction_timeout`: neither code alone proves the intent
 failed to commit. Home's `database_transaction_conflict_exhausted` refusal
 retains its confirmed-rollback meaning. Explicit unknown native power, delete and rebuild results use
 the same unconfirmed result while retaining the exact native submission;
@@ -4746,8 +8233,10 @@ custody even when it shows that the older desired power did not happen; unknown,
 unavailable or stale observations keep it unresolved. Home then allows the
 still-current newer intent to submit through normal admission. Delete still
 requires observed absence, and Rebuild requires its bound replacement.
-Reconnect refreshes policy census; it is not a universal native inspection timer.
-Read the managed row before retrying; Stop
+When the installed controller reconnects, its existing native observation
+can settle an uncertain Stop on the original operation once Home confirms the
+result for that resource and controller. Check now remains available for an
+immediate observation. Read the managed row before retrying. Stop
 remains available to retract desired Start even while the last observation
 says stopped. Definite native refusals retain their existing failure result.
 The shared `project_requester_home_unavailable` code also applies to Machine
@@ -4772,6 +8261,18 @@ whole edit on its current settings. Agents retain the exact declared field
 operations and their consent rules. This compound host binding is omitted from
 settings search and public discovery; without its mounted intent it has no writer.
 
+In 0.3 development, `voiceConversations.connectedServices` selects the Local
+Voice Agent's connected account or Pool with the same `ConnectedServiceBindingsV2`
+value as New Session. It persists at
+`voice.providers.local_conversation.config.agent.connectedServices`. Absent means
+the Agent's Account default; explicit `null` means native sign-in and launches
+with empty bindings, so an Account Pool default cannot fill it in. Fresh
+Home/Global carriers and fixed-Agent turns consume this choice. Agent from
+Session continues to inherit the coding Session's credentials. Existing saved
+Voice settings need no migration; this preference requires a UI reload only.
+Settings Actions report an absent choice with the existing `unset: true` result;
+an explicit native choice round-trips as `value: null`.
+
 `settings.invoke` accepts a declared anchor and a closed operation input. Voice
 operations identify a model-pack or voice id, diagnostic artifact/session,
 revocation obligation, diagnostic enable choice, or credential-source selection. Discovery advertises the
@@ -4782,6 +8283,45 @@ snapshot and Account-settings CAS owner. Provider-side success alone does not
 mean its patch was saved: the result reports completion only after that owner
 acknowledges the patch. Decline, unavailable prerequisites and uncertain write
 outcomes remain explicit.
+
+In 0.3 development, `settings.invoke` at `pets.desktopOverlayResetPosition`
+resets the answering desktop client's native pet position. It defaults to no
+approval, while explicit Actions approval settings still apply. The Pets reset
+row and palette command use this same operation and preserve notch placement,
+visibility and settings.
+
+In **unreleased 0.3 development**, Desktop app’s **Notch** section uses the
+existing `settings.list/get/set/reset` family. Discovery exposes **Show Bots** at
+`desktop.visibilityMode`; its stored values remain `attention_only`,
+`active_sessions`, and `always_when_enabled`, labelled **When they need you**,
+**While working**, and **Always**. Device preferences use the answering client;
+Account pet enable/selection defaults keep their Account owner and device
+inheritance. Existing Off/Ask/Allowed policy and declaration-specific approval
+continue to apply to both UI and automated writes.
+
+The old trigger, preview, pinned-presentation, auto-hide, and pet activity-mode
+anchors are removed from discovery along with their controls. Writes to retired
+anchors return the existing unknown/unavailable declaration result. Neither old
+pet mode seeds Show Bots; an explicit stored Show Bots value wins, otherwise its
+existing default applies. The removed preview preference never broadens admitted
+Home/device privacy. Dock, Display, When idle, conversation presentation, the
+full-screen preference and the Session window Bot rail (`desktop.windowBotRail`,
+local key `desktopWindowBotRailEnabled`) share these existing Settings Actions; no
+overlay- or window-specific settings Action family is introduced.
+
+On the desktop app, `session.open` with `presentation: 'main'` means the main
+window presents the Session. The window lifecycle owner
+(`apps/ui/sources/desktop/window/appWindowRuntime.ts#presentDesktopSessionInMain`)
+first returns a Session window that shows it (a source tab comes back; a
+no-source Session then opens as a main tab) and shows main. Called inside a
+Session window, the same Action forwards over the existing window-action
+transport to main, which runs it through its own UI admission like the Capture
+window's Open. The Session window Bot rail retargets in place with
+`desktop.windows.open {windowId, target}`; its and the notch's right-click menus
+take Open in window from the shared `useWorkspaceOpenActions` builder and supply
+their second item (Open in Happier, Open in the overlay). Companion position is device-local
+persistent UI state, while pet enable, selection, library and default/override
+preferences remain intact.
 
 The contributed `credentialSource` operation accepts `voice_credential_source`
 with its declared slot, None/SavedSecret/Connected selection and expected Account
@@ -4832,7 +8372,9 @@ retirement withdraws their input admission.
 
 ### Client-local Voice controls (development)
 
-Standalone realtime Voice advertises hot-path Actions directly. Discover other
+Standalone realtime Voice advertises hot-path Actions directly. Planning,
+delegation, and code-review launches retain their Voice bindings and full input
+schemas through discovery rather than occupying the default tool catalog. Discover other
 built-in Actions with `searchActionSpecs` and `getActionSpec`, then call the
 transport tool `action_execute` with `{actionId, input}`. It uses the same Voice
 Action executor, surface availability and approval policy as direct tools;
@@ -4842,6 +8384,15 @@ Voice privacy policy. This gateway cannot execute effects through identity-less
 SDK callbacks or providers without stable effect custody, and is absent from
 attached Agents' current-UI-only surface. Contributed plugin Actions still use
 `action.invoke` through `invokeAction`.
+
+In 0.3 development source, public review-comment operations, accepted-findings
+Apply and current-Session presentation (including Work controls) use this same
+Voice projection and executor. Triage's Orchestrate-this start also admits Voice
+through its existing confirmed contributed Action. Account Role mutations,
+Apply roles to reports, Launch Profile publishing and the Session approval-reviewer
+toggle Action remain excluded from Voice. Session Role/notes edits and Role reads
+retain their declared Voice bindings; surface parity does not waive approval or
+provide a missing mounted presentation owner.
 
 The `ui.voice_global.*` conversation and Brief Actions execute on the answering
 client through its incumbent lifecycle, held-input, recovery and Inbox delivery
@@ -4861,19 +8412,52 @@ dismissal and reads are direct by default. The current attempt read
 reports captured destinations and actual availability, rather than promising
 that an unsupported host can start Voice. Brief delivery remains demand-mounted
 on the ready Home/Inbox surface; missing owners return typed unavailability.
+For a spoken briefing, Voice guidance selects `requestVoiceBrief` rather than
+the broader Account `inbox_get` read. The native Voice tool exposes the existing
+`ui.voice_global.brief.request` Action with its catalog-owned input schema. It
+uses that same approval, mounted Home/Inbox and delivery path. In 0.3 development,
+a request from another surface opens Home and resumes the admitted request when
+its existing Brief producer mounts; it does not build a carrier-local Brief.
+A genuinely unavailable owner retains its public failure phase and a non-retryable
+result so the model can explain the missing owner rather than repeat the call. `invokeAction`
+remains for contributed plugin Actions. A malformed native or legacy text Action
+is refused before execution with a plain spoken explanation, without validator
+field names or diagnostics.
+In 0.3 development, a spoken Brief request uses the Account Inbox's Needs you
+membership and total. Home's **Brief me** uses the retained sidebar shelf with
+its current scope and filters. An unavailable shelf yields an unknown count.
+Missing individual details are reported as incomplete coverage. Spoken groups use the app's disclosed Session labels,
+including its fallback labels. An explicit Brief uses the Account content-sharing
+switches; automatic Follow update levels do not suppress its requested names.
+The snapshot supplies the exact remaining count for “and N more” instead of
+inventing unnamed requests or reasons. Failures and ready work remain known
+projected Inbox entries. An admitted Brief request leaves its spoken answer with the
+mounted Brief delivery owner, including while Home demand-mounts Inbox, so the
+calling Action turn does not race it with another model answer.
+The privacy-projected Brief snapshot and its answering instructions travel as
+per-request provider context. The visible user turn and Pending input contain
+only the person's Brief request, rather than the serialized Inbox snapshot.
+In 0.3 development, `ui.voice_global.companion.reveal` reveals the mounted Voice
+section or opens the focused Session's Companion through its ordinary route.
+Without a focused Session it uses the captured Voice target or conversation.
+`ui.voice_global.transcript.set_visible` expands the mounted transcript, opening
+Companion when needed; after End, showing it opens the same captured conversation
+destination as **Open the conversation**. Hiding the transcript settles even
+without a mounted panel. These presentation Actions never start audio. Missing
+at-rest Session destinations report `voice_presentation_unavailable`; unavailable
+captured post-End navigation reports `voice_conversation_navigation_unavailable`.
+Disabled live transcript presentation reports `voice_transcript_unavailable`.
 In 0.3 development, **Voice agent can approve requests** (`voice.canApproveRequests`)
 defaults on for Local Voice and realtime modes exposing host decision tools. The
 Voice agent may approve or deny any pending request on the person's behalf through
 the existing decision owners, including requests surfaced in a brief.
-Prompt guidance tells it to read the request, ask, and follow the person's answer.
+The person's spoken request is the confirmation; prompt guidance tells the agent
+to read back the request and follow that decision.
 Decisions are attributed to the Voice agent acting for the person. Turning the
-setting off requires a tap in the request UI. The captured Account's current
-preference is checked again when a prepared decision resumes and immediately
-before its decision write or Session response is issued. Revocation returns
-`present_user_required`; it does not undo an already-issued effect or receipt.
-Explicit cancellation of an approved but unclaimed request is still a new
-decision write and revalidates delegation; passive execution claims/results do
-not acquire that check.
+setting off requires a tap for the next decision, including on an ongoing call.
+The Action executor reads the captured Account's current preference at admission.
+A prepared decision retains its admission through execution. Explicit cancellation
+of an approved but unclaimed request is a new decision and uses the current preference.
 Current V2 approval decisions record the host-derived optional
 `decidedVia: 'voice'` for both approval and rejection, alongside the unchanged
 deciding Account and requester provenance. Absence in history is unknown, not
@@ -4901,12 +8485,29 @@ position and setup expansion. An absent owner returns typed unavailability;
 these controls neither start audio nor change saved preferences. Brief Close
 retires pending delivery and closes the mounted list without ending Voice.
 Open conversation uses the captured attempt's exact destination: saved
-conversation, coding target, or Voice History for a targetless runtime attempt.
+conversation, coding target, or retained transcript carrier for a targetless
+direct-media call. Opening that carrier does not make the call executable through
+Voice New or Continue.
 An ended attempt from another Account is unavailable, never redirected to focus.
+The conversation header names the service from its exact binding or the same
+Account's captured ended attempt, never from the provider selected for the next Start.
 Conversation and recovery navigation use the mounted workspace's existing tab
 owner, falling back to Expo navigation only when no workspace is mounted.
 Teleport exposes the existing daemon-backed operation to Agents and MCP under
 the ordinary Account automation policy; it grants no approval authority.
+
+In unreleased 0.3 source, `ui.voice_global.say.start {text}` speaks chosen text
+on the answering client through the configured speech output. It waits for
+completion or cancellation without opening a microphone or sending an Agent
+turn. `ui.voice_global.say.stop {}` stops that read-aloud without ending the
+conversation. Automated Say requests retain the ordinary Ask default; Stop
+uses the existing safe-control policy, including explicit user overrides.
+The output owner publishes preparing/speaking/idle for client controls, and
+results distinguish completed, cancelled and typed unavailable outcomes.
+Provider-owned synthesis boundaries still apply; the Action adds no text cap.
+Say discards active or starting local input before speech; submitted transcription
+and Agent work retain their lifetime. Reading continues through transcript navigation,
+with Stop available in the global Voice control.
 
 Field Dictation has separate `ui.voice_global.dictation.start`, `.finish`,
 `.cancel` and `.dismiss` operations. Focus the actual editable field or its
@@ -4917,24 +8518,37 @@ approval by default for automated callers and existing device microphone consent
 The person's own UI Start is direct unless Settings → Actions requires Ask first. Finish inserts
 editable words through the mounted field's insertion owner without Send;
 cancel inserts nothing. Retired, hidden, disabled or other-Account fields return
-typed unavailability rather than targeting another input. The one current-UI
-mount and existing Dictation controller own this capability; no draft or recorder
-is created by the Action adapter.
+typed unavailability rather than targeting another input. The existing current-UI
+command composition adds the focused field's commands to the page's projection;
+focusing or retiring that field preserves the mounted page's entity and commands.
+Another field's focus retires the preceding field's command addresses. The existing
+Dictation controller retains capture ownership; no draft or recorder is created
+by the Action adapter.
 
 In 0.3 development source, `ui.voice_global.history.search`, `.load_older`,
 `.export` and `.clear` use the answering client's existing History consumer.
 Search filters loaded text and provider names; explicit refresh rediscovers the
-direct-media History carrier. Export streams the loaded or complete history,
+owned Voice conversations through the ordinary active and archived Session-list
+owner. Ordinary user and Agent text belongs to that conversation's history;
+direct-media provenance is not a second membership rule. Export streams the loaded or complete history,
 optionally filtered, to the client's download/share target and returns file
-metadata. Clear retains destructive approval and deletes only that History
-carrier. Session-scoped Voice and executable Voice Agent conversations keep
-their ordinary Session history. The History page uses the same Actions and
-consumer, including Account currentness, pagination and delete-wins retirement.
+metadata. Clear retains destructive approval and deletes the discovered owned
+Voice conversations through ordinary Session deletion. The legacy direct-media
+carrier is no longer a History search/export source. The History page lists
+conversation metadata without starting a global transcript read. Its collection
+search filters titles and text already loaded on this device; opening a
+conversation uses the ordinary Session route to load only that conversation's
+body. Explicit global transcript Actions retain the shared consumer's Account
+currentness, pagination and delete-wins retirement.
 
 The 0.3 development `settings.invoke` operations `voiceConversations.readiness`
 and `voiceDictation.readiness` return the page/setup's semantic readiness and
 recovery, alongside their inspection facts. Conversations include Hear, Think
-and Speak; Dictation includes its recognition readiness. Device speech and
+and Speak. For Local Voice in Agent mode, the answering client refreshes the
+selected Agent through Machine Agent inventory before reporting Think readiness.
+The result distinguishes installation, sign-in, and Machine reachability from a
+check that could not establish runtime readiness. Dictation includes its
+recognition readiness. Device speech and
 machine-free contributed services do not acquire an execution-Machine
 requirement. Only selected machine-backed contributions are probed; inspection
 never opens a microphone or grants credential access. Account retirement or a
@@ -5041,6 +8655,17 @@ launches a Session nor creates a directory, and it preserves the prompt. Browse/
 `sessions.external.*` and the exact Session's Home and Machine operation owners;
 they are not alternate import or takeover implementations.
 
+`session.draft.agent.set` addresses a mounted New Session or Session composer by its
+exact draft reference. It applies the Agent target together with its model, mode and
+configuration through the picker's existing selection writer, without opening
+another draft or sending the prompt. On a Session it arms the next message through
+the existing continuation picker; it does not replace the running Agent.
+`session.draft.model.set` edits that armed continuation, and refuses when none is armed.
+An unmounted or unavailable composer returns the existing unavailable result.
+Mode and individual configuration edits use the same Action and retain the
+authoring owner's typed overrides. These closed development Action inputs
+require matching 0.3 hosts; the existing persisted draft format is unchanged.
+
 The development Channels plugin declares Agent and MCP access for all management
 Actions: connection setup, transfer, policy, deletion, pairing and recovery, plus
 binding read, resolution, creation, update, enable/disable and deletion.
@@ -5049,12 +8674,22 @@ classification. Writes retain their existing confirmation and the canonical
 present-user approval flow before handler execution, along with revision,
 target and lifecycle checks.
 Pairing finalization still requires the proposal authenticated by the external
-human; requesting an Action does not supply that proof. Accepted-loss and
+human; requesting an Action does not supply that proof. A direct destination
+proved in a direct message is enabled at finalization; a shared destination or
+shared proof location stays paused for review. The present person's exact
+in-flow confirmation supplies approval without a second prompt, while explicit
+Ask settings and automated-caller policy still apply. Accepted-loss and
 ambiguous-delivery decisions retain their existing disclosures and never resend
 an uncertain effect. Channels has no literal rename field: the displayed
 endpoint label is not a newly writable preference.
 
 These are development-source contracts, not a released availability claim.
+
+In current development source, an attempted outward send interrupted by runtime
+reload settles as `outcomeUnknown` unless provider reconciliation proves delivery,
+with visible attention for an unknown result and no automatic resend. The retired runtime cannot settle it through a late-completion
+continuation. The existing custody and owner-resolution Actions remain the
+authorities for the result; reload does not prove a known-no-effect failure.
 
 The development `happier.channels/actions/session-pull-request-watch-v1` Action
 owns linked-PR watch reads and configuration in Account placement. Its Account
@@ -5103,7 +8738,19 @@ leaves use the qualified id through the existing contributed-Action executor.
 Its `writesRemote` confirmation remains subject to the shared Action policy.
 An owner-authored Workflow is not a separate sender or an implicit grant to the
 model. The result `{ kind: 'accepted', custodyId }` means ordinary outward custody
-admission; the supervisor owns SMTP outcome and child-binding completion.
+admission; the supervisor owns provider delivery outcome and child-binding completion.
+
+Email starts a mail thread. In unreleased 0.3 development, Telegram starts a
+forum-supergroup topic (`createForumTopic`, administrator `can_manage_topics`)
+and Discord starts a public thread under a text channel (API v10
+`POST /channels/{parent}/threads`, explicit `type: 11`; `CREATE_PUBLIC_THREADS`
+and `SEND_MESSAGES_IN_THREADS` plus parent access). Both use the incumbent text
+sender and ignore HTML. The first native chunk creates the child; the shared
+splitter directs all later chunks there without `newThread`, retaining the
+endpoint and accepted message IDs in the same custody. Creation or post-create
+uncertainty parks in the existing `outcomeUnknown` / `delivery/resolve-v1` flow;
+it never retries creation blindly. GitHub starts remain unsupported. No new
+provider role, custody format, thread registry or Workflow sender is introduced.
 
 Recipients are resolved from the router's principal group, never Action-supplied
 addresses. The named Session must be confirmed to have no attested sender
@@ -5202,7 +8849,13 @@ without exposing them as writable Action input.
 
 `boards.list {}` returns Board documents and qualified references, not live card details.
 `boards.apply {boardId?, intent}` accepts the existing `WorkBoardIntentV1` vocabulary:
-`create`, `delete`, `update`, `add_items`, `remove_item` and `set_positions`.
+`create`, `delete`, `update`, `add_items`, `remove_item`, `set_positions`,
+`board_inputs` and `board_inputs_reset`. The latter two set or reset Board-wide
+widget bindings through the Board's `context`; `paths` narrows a reset or update
+to selected bindings. The Action spec exposes both intents to agents.
+New Boards require `intent.board.id` to satisfy the Artifact creation UUID schema;
+invalid ids return `invalid_parameters` before Artifact access. Retained Board ids
+remain readable and editable, and Session/task references keep their own id grammar.
 An optional outer `boardId` must match the intent target. Results include that id and
 the acknowledged Board, or `null` after deletion.
 Sources contain live sections, an inline Sessions filter and hand-picked refs
@@ -5226,7 +8879,28 @@ Action admission under its captured Home and Account. Live UI membership is supp
 only by the Board adapter, never trusted from agent input. A host without the Board Artifact
 transport reports `unsupported_action`.
 
+`reports.board.digest` is a Machine-placed Action in 0.3 development source.
+It reads one Board revision, captures machine-available declarative Widget
+results under that Board's context, and saves an immutable
+`report-snapshot.v1` Artifact. Each Widget contributes a frozen preview or a
+typed capture failure. Home renders HTML and PNG attachments from the snapshot;
+the notification owner delivers them to the selected channels. For an E2EE
+Account, the caller must explicitly set `discloseSnapshotToHomeForRender` to
+send the frozen snapshot to Home for that render request. Home sees those
+snapshot bytes in transit; the stored Artifact remains encrypted. The Action
+returns the Artifact id and attempted/delivered channel counts.
+
 ## Session-spawn model choices (0.3 development source)
+
+Public browser Session creation forwards the authored recipe to the receiving
+daemon's `session.spawn_new` Action owner. The browser does not prepare another
+local spawn admission, including when its caller uses `prepare`. The receiving
+owner supplies approval refusals to the existing browser confirmation flow.
+Already admitted private birth continuations retain their enclosing Action's
+authority; forwarding a public recipe does not turn it into such a continuation.
+Native Account-plugin remote birth admits once at its initiating Account runtime;
+the selected Machine consumes that admitted child/root through private lifecycle
+transport. The receiving Machine does not admit it again or retarget the child.
 
 Host Voice Session creation uses the ordinary `session.spawn_new` executor and
 approval policy. Its admitted Home and Account supply the opaque creation
@@ -5237,6 +8911,16 @@ authority from the captured credential. An Account credential supplies
 `present_user`; other credential kinds retain `account_automation`. The ordinary
 Action approval policy still applies before creating a hidden conversation.
 
+For 0.3 development builds, Voice can pass an explicitly requested model as
+`spokenModelName` to `spawnSession`. The receiver uses the selected Agent and
+Machine to run the same catalog matcher as `resolveActionOptions`. One match
+becomes the exact model selection in the launch recipe. If the result offers
+candidate labels, Voice reads them in full and submits the label the person
+chooses. A candidate marked `needsModelPicker` requires the person to choose
+the exact credential in the app. When the result has no labels, Voice asks for
+an exact model name. When Voice omits the model, the ordinary launch defaults
+apply.
+
 In current 0.3 development, an explicit same-input retry of `session.spawn_new`
 after a typed retryable creation error starts a new operation receipt while
 retaining the original terminal receipt. The logical creation key and native
@@ -5244,6 +8928,12 @@ nonce remain unchanged: the ordinary creator still creates or rejoins the same
 Session. Pending outcomes remain resume-only; success, nonretryable failure and
 other Actions' terminal results continue to replay. This does not automatically
 retry a failed start or turn a transport acknowledgement into birth success.
+In this development source, a host creation rejoin reconciles its first input
+with the original Pending or transcript admission. Identical authored text,
+structured input and review payload return `alreadyAccepted` across CLI and
+browser while preserving the first admission's attribution. Changed authored
+input retains `session_input_idempotency_conflict`; an unavailable retained-input
+read returns `outcomeUnknown` without another admission.
 
 The retained creation operation owns cancellation through native Session open.
 In 0.3 development source, daemon commitment and seeded creation forward that
@@ -5277,9 +8967,43 @@ the requester's narrow Agent-start policy through the existing Session-capabilit
 daemon channel, and consumes the Session's prepared Role context. The policy
 contains only the work-depth limit, Agent/Role allow-lists and spawn restrictions;
 the restricted runner receives no Account settings document. Missing requester
-authority refuses admission instead of substituting Account defaults or the
-daemon's Account. Session spawn, Workflow leaves and attached Runs consume the
-same requester-owned policy. Literal leaf launch does not hydrate Launch Profiles;
+authority refuses admission. When the Session MCP server cannot read current
+requester policy, it returns `native_agent_privileged_effect_authority_unavailable`
+before forwarding the Action. Session spawn, Workflow leaves and attached Runs consume the
+same requester-owned policy. In unreleased 0.3, its `machineReach` allows any
+available Machine, only the authenticated caller's own Machine, or an explicit
+list of Machine ids. `machineReachByMachineId` selects a caller-Machine override
+before the Account fallback. The resolved target is checked even when it was
+inherited or chosen by placement; a denied target returns `machine_reach_denied`
+with `machineId`. Permission mode does not widen Machine reach. Settings Actions
+address these fields through `actions.createSession.machineReach` and
+`actions.createSession.machineReachByMachineId`.
+Existing-Session drives use the Action's `machineRuntimeDemandForInput`
+declaration rather than a separate Action-id list. Selector sends admit reach
+for each resolved Session; Goal resumes, Workflow Session participants, attached
+Runs, Run ensure-start and Bot Template creation carry resolved Machine placement
+to the same Agent-start policy owner. An allowed Agent `session.message.send`
+into a Session of its own requester hosted on another Machine is admitted by Home's
+original-target owner for both carriers of that root: its signed HTTP reads and
+the signing Machine's Pending admission event. Another Account's Session, a
+hosted requester and a revoked signing Machine stay refused, and a refusal on
+either carrier names Home's refusal phase as a `home.authorization.<phase>`
+failure cause under the published `session_input_unauthorized` code. An Agent
+`session.stop` of such a Session is routed by the calling Session's daemon to
+the Machine that owns the Session's runner before Home signs: Home mints that
+Machine's root with the calling Session as its source, the calling Machine
+records the Stop hold and delivers the root, and the Session's Machine runs the
+Stop. Stop decides no Machine reach, so it also works under This machine; another
+Account's Session stays refused by Home. Role-only
+writes retain subtree admission
+without requiring Machine execution. Permission-changing Actions require a person
+decision for Agent and unresolved surfaces, and no waiver answers it. External MCP
+requests share that default: they also require a person decision unless the
+person's Account settings explicitly waive the MCP row of that Action (owner
+2026-12-04); approval profiles and an Agent waiver do not. Other recognized
+callers (UI, CLI, Voice and the rest) retain their ordinary approval policy.
+`resolveActionApprovalRouting` decides this once.
+Literal leaf launch does not hydrate Launch Profiles;
 only an explicitly selected launch `profileId` requires that catalog. Connected
 Account profile ids do not select a Launch Profile.
 Run-scoped MCP views retain that same Role owner. This in-process
@@ -5315,6 +9039,15 @@ content-free `connectedServices` selection for explicit reuse; a missing field
 means unavailable selection evidence, not native authentication. Pool reads and
 inheritance preserve the pool id without pinning its current member.
 
+In unreleased 0.3, `launch_profiles.create` and `launch_profiles.save` accept the
+same model selection in `profile.preferredModelSelection` that
+`session.spawn_new` accepts in `modelSelection`. For a brokered Team model, use
+`v: 2` with the exact Team model reference, including `source: 'team_resource'`
+and `deliveryMode: 'brokered'`. To use the saved preference, pass the Profile's
+`profileId` to `session.spawn_new` and omit the explicit model choice. Start
+admits the Team selection against the caller's current Team access and the
+chosen Machine. An explicit model choice takes precedence.
+
 A Session `configuration` is an optional full snapshot. Its `mode`, `model` and
 `permissionIntent` each carry `{ value, updatedAtMs }`; unset values are `null`.
 Its `options` map carries `{ value, updatedAtMs }` for each option id. Model values
@@ -5324,6 +9057,17 @@ option values are scalars. Configuration choices name option ids; the Agent's
 inventory does not require an empty snapshot: omit `configuration` when no
 override is needed. The configuration schema sections expose this typed shape
 after the existing strict JSON normalization.
+
+In unreleased 0.3 source, `session.config_option.set` accepts `valueId: null`
+to withdraw one option override through the same Session metadata intent writer.
+The daemon resolves choices and publishes intent under the Session owner's
+Account, including on Machines shared with the owner through a Use grant.
+Withdrawal remains available when the selected model no longer offers the option
+or another control disables it. A non-null value still requires an enabled,
+currently offered choice. Null retains its existing configuration-intent meaning;
+it is never converted to the string `"null"` or replaced with another model or value.
+Use `happier actions invoke session.config_option.set` from the CLI to apply a
+saved model's reasoning-effort option through that same Session owner.
 
 Supply the selected native `modelId` to `agents.config_options.list` to include
 that model's declared `modelOptions` alongside session-wide controls. A model's
@@ -5353,9 +9097,11 @@ For execution Run model/config/Connected option lookup, set
 `draftInput.backendTargetKey` to the selected backend choice's string `value`;
 the start input's `backendTarget` object alone does not select an inventory.
 Execution Run `configOptions` maps option ids directly to scalar values.
-Inline Workflow definitions put model selection and effort on `defaults.engine`
-or a step's `execution.engine`; use `effort`, rather than a
-`reasoning_effort` entry in `sessionConfigOptionOverrides`. Run
+Inline Workflow definitions choose who runs on `defaults` or a step's
+`execution` with the flat `agentTarget` and optional `modelSelection`, or with
+`roleId` for a Role; effort is the `reasoning_effort` entry in
+`sessionConfigOptionOverrides`. `engine` only binds that choice to a declared
+input or the current item and never carries a literal Agent, model or effort. Run
 `workflow.validate` before starting an authored definition. These
 contracts share discovery and admission owners with UI, CLI and external plugins.
 With an origin Session, Workflow leaves resolving to that same Agent inherit
@@ -5405,45 +9151,115 @@ reached through the current plugin runtime owner and activate only when selected
 for delivery. A Workflow caller without an explicit `open` link defaults to its
 own run; explicit links are checked for visibility by the Account host. The Activity
 owner's existing request-id replay suppression applies to Notify me delivery.
+The Notify me Action input carries `{cid?, filename, mime, bytesBase64}`. Its
+host decodes those bytes for the channel attachment contract. Email
+uses CID images; Slack, Telegram and Discord use their channel file transports.
+A selected channel without attachment support returns its typed refusal instead
+of silently dropping the report image. Email delivery uses the configured
+`channel-email` transport, separate from authentication mail.
 Webhook payloads add the `notify_me` topic and, when supplied, Session or run
 navigation metadata. This describes development source, not a released guarantee.
 
 ## Computer target consent (0.3 development source)
 
-Native computer actions are machine-placed, with the Session supplied by the authenticated
-host context. The computer owner retains that Session's user-selected target in the existing
-screen capture registry. Agent calls to `computer.targets.list`, `computer.target.select`,
+Computer recording adds `computer.recording.*` Actions alongside the shipped
+Browser recording family. Both derive their spec from the shared recording
+definition and use the same daemon recording lifecycle, encoder, Session-media
+writer and retention owner. Start uses the existing Computer capture consent
+and approval admission. It requires a Session-bound Computer source and a
+`mediaTarget` in that same Session; Machine-person viewing alone grants no
+authority to write another Session's media. Subsequent operations require the
+original `sourceId`, caller source identity and admitted desktop scope. `listForTarget`, status and attach
+return metadata or a media reference, never inline recording bytes. Stop stores
+the recording through the existing Session-media pipeline. These are current
+development-source contracts; the Computer recording UI is a separate consumer.
+
+Native computer actions are machine-placed. Agent calls use the Session supplied by the
+authenticated host context; a person opening Computer from a Machine uses a Machine-person
+source identified by the verified requester Account, without an agent Session. Both use the
+same computer owner and screen capture registry. Agent calls to `computer.targets.list`, `computer.target.select`,
 `computer.control.interrupt` and `computer.control.handBack` require approval by default,
 with per-action waivers through Actions settings and the existing bypass semantics.
 Window enumeration can disclose other windows' titles, so it has its own approval default.
+The daemon Computer route consumes the canonical Action policy admission without a second
+present-user approval floor. Machine/Session isolation and selected-source consent still apply.
 Approval preserves the agent's `account_automation` authority; it does not turn the caller
 into a present user or grant observation consent merely for selecting or handing back.
+When Happier prepares an agent's Computer proposal, its target lookup uses the existing
+Account Action transport with the caller, Session context and automation authority intact. The
+direct present-user Computer RPC serves only the person's controls.
 User controls relayed through external Actions carry a Session envelope target, which the
 existing locality resolver validates against the executing machine.
 The person's own controls from Happier (choose, look, stop, hand back, privacy pane) reach the
-same computer owner over the owner-scoped machine RPC `daemon.computer.actions.execute`, through
-the UI's one Action front door and runtime chain. The route attaches through the daemon's shared
+same computer owner through the UI's one Action front door and runtime chain. In current 0.3
+development source, the exact Home's shared Machine projection with Use selects
+`daemon.computer.personal.actions.execute`; the existing `daemon.computer.actions.execute`
+retains Manage admission for the host display. The personal route carries the verified RPC
+requester to the same Computer owner, which confines target selection and control to that
+person's desktop. A client-supplied display or Session id cannot change the requester scope.
+Both routes attach through the daemon's shared
 Machine RPC route owner after Machine registration, including transport replacement. Registration
 does not depend on desktop or driver availability; an absent Computer owner returns `computer_unavailable`.
 The route carries verified RPC caller authority and cancellation to the computer owner, defaulting
-omitted authority to automation. It names
-the Session from the request and admits only the control Action set, never agent input, whose
-person-side equivalent travels as live-stream sideband controls. `computer.targets.list` without a
+omitted authority to automation. A Session request names that Session; without one, the owner
+derives the person from authenticated RPC admission, never a payload person id. It admits
+only the control Action set, never agent input, whose
+person-side equivalent travels as live-stream sideband controls. Guest viewing first asks
+the installed Computer owner to admit the exact personal source occurrence. The existing
+grant mint verifies that signed Home/person/source decision and current Machine access once,
+then issues the closed v2 relay carrier with the custodian source and exact guest viewer tab.
+The additive personal relay-start method verifies that Home signature before capture and
+uses the same stream, shared Machine cipher, sideband controls and retirement signal. The
+raw relay-start method requires Manage, preserving host-display authority while refusing
+Use-only host viewing. In unreleased 0.3, a Session participant with Machine Manage
+can open that Session's Computer view through the Home's optional recipient-safe
+`computerMachineBinding` (`homeId`, `machineId`) detail projection (C79, 2026-11-13).
+Other participants receive no binding; owner metadata stays owner-only. This routing
+hint changes no server refusal or Machine authority floor. The raw route still refuses
+Use on older receivers; the v1 grant mint remains custodian-only. On the host route, `computer.targets.list` without a
 `displayId` lists the daemon's own X11 desktop (`DISPLAY`) or macOS's logical `primary` desktop; a machine without one returns
 `computer_display_unavailable` and an unsupported desktop returns a typed `target_unsupported`
 refusal, which the picker explains instead of showing an empty list.
-Computer use targets the Session's own machine (orchestrator ruling, 2026-10-01): the named flow is
+Agent Computer use targets the Session's own machine (orchestrator ruling, 2026-10-01): the named flow is
 computer use on the daemon's desktop, including a remote dev box. The UI lists and selects only on
 the Session's machine, named by its chip; a request that names another machine opens on a typed
 refusal (`computer_machine_mismatch`) and there is no cross-machine path in the UI. The computer
 owner refuses a different machine id (`computer_machine_mismatch`). `daemon.computer.actions.execute`
 remains person-side only; it has no agent variant.
-The registry permits only one Session to own overlapping native input targets at a time:
+The registry permits only one source identity (Session or Machine-person) to own overlapping native input targets at a time:
 a display conflicts with windows on that display, while distinct background windows
 can remain independently selected.
-Another Session's selection returns `computer_target_in_use`, including while the previous
+Another source identity's selection returns `computer_target_in_use`, including while the previous
 owner drains. Confirmed close releases ownership; an unconfirmed close remains quarantined.
-Consent and model media remain Session-scoped rather than shared across those Sessions.
+In development source, successful native process retirement acknowledges Stop sharing
+even when the effect of earlier input remains unknown; that historical uncertainty
+does not keep the retired share selected.
+Consent stays with that source. Agent model media remains Session-scoped. A Session-less
+person capture returns an ephemeral inline PNG instead of creating Session media or a hidden
+Session. Session closure retires only its Session source; Machine-person selection ends on
+Stop sharing or daemon disposal. The Machine viewer uses the existing target picker, stream,
+control and input owners, with projection keys separated by Machine and person.
+Browser and Computer viewing also share the gesture mapper and device-local
+viewer mode owner. Direct input addresses the finger; trackpad input retains an
+accelerated relative cursor. Browser held drag uses CDP press/move/release and
+the existing control lifecycle releases held input when the viewer disconnects,
+yields or closes. Computer drag settles atomically on release, with a local
+cursor/trail rather than live desktop hold feedback, as approved on 2026-11-02.
+Pinch and edge panning transform only the local picture. The viewer action hook
+owns one-shot/locked modifiers and keyboard intent; the clipboard transfer
+helper shares the local OS boundary while each source retains its existing
+authenticated control transport. These describe development-source behavior.
+Computer clipboard transfers use `computer.clipboard.read` and
+`computer.clipboard.write` through that same scoped Computer owner, including
+the personal desktop worker. They require the present person; Agent, MCP,
+Plugin and public API projections exclude them. Clipboard payloads/results are
+live-only and redacted from Action observations. The native driver returns a
+typed unsupported result when clipboard transfer is unavailable; the viewer
+action returns that failure to its caller instead of reporting success.
+The close owner's `dispatched` answer identifies the retired `sourceId`. UI clients clear
+only that matching source from their shared projection, without a confirmation read; a
+replacement source survives an older acknowledgment. Failed or unknown completion keeps
+the release affordance available.
 
 An agent selection request supplies `requestedTarget`, a window-title or app suggestion,
 and may supply an exact native `target`. The approval UI reads the suggestion from
@@ -5473,6 +9289,10 @@ defaults omitted access to `use`; an explicit `see` selection refuses `computer.
 with `computer_access_read_only`, including approved or bypassed agent Actions. This does
 not disable the person's own native stream controls. The selected-target response and
 owner-resolved approval display report access and the native app display name when available.
+The display's optional `captureId` identifies its stored `captureMedia` image, published
+together by the successful daemon capture writer. A click-target ring may use that image
+only when this id matches the input's capture id. A failed newer media write retains the
+earlier image/id pair, so it cannot label an older image with newer coordinates.
 Changing access replaces the selected source and requires fresh observation consent.
 Selection admission excludes overlapping desktop/window controllers, including a
 Wayland desktop and its inherited XWayland connection. Explicit unrelated X11
@@ -5570,17 +9390,37 @@ trusted executor; ordinary typing is not confidential-fill support.
 
 ### Confidential credential entry (0.3 development)
 
+The approved 0.3 simplification targets one admission and one material acquisition, followed by the physical bridge's full target/focus/frame/origin proof
+after the last await. It removes intermediate permission/material re-reads; it retains acquisition-time Account/mode checks, observation hold/drain,
+buffer zeroing, unknown/no replay and separate Submit/Remember. Native confidential fill is deferred after 0.3. This is the approved target contract,
+pending the integrated implementation, live checks and security review; see the repository's 2026-10-29 owner rulings.
+
 `browser.automation.secret.fill` requests an exact-target human choice through the
 existing approval Artifact; its public input contains no credential. The private
 continuation accepts a Saved Secret catalog choice or an ephemeral one-time value.
-Always allow cannot supply that choice. The executor rechecks the deciding human's
-Machine admission separately from the original requester's current origin.
+Always allow cannot supply that choice. Admission binds the deciding human's
+Machine access and the original requester's origin. Secret acquisition consumes that
+admission: before acquiring material it checks only the local cancel signal and that the
+claimed request is still executing with the same exact input; an access change applies at
+the next continuation.
+
+Browser `snapshot` and `semanticSnapshot` retain masked text and structure on
+password-bearing pages while omitting screenshot media. The capture owner is
+described in the [Browser automation matrix](./browser-automation-verb-matrix.md).
+Snapshots expose a credential target only for the focused, verifiable input.
+In 0.3 development, a unique input `queryElements` result also publishes
+`focusedCredentialTarget` for the queried field without moving or requiring focus,
+so an agent can form the exact-target confidential Ask. Its `focusId` identifies
+the field that must be focused at delivery. These paths share the isolated-world producer and the same tab, frame,
+document, origin, locator and backend-node proof used again before confidential
+delivery, which still requires the exact field to be focused. Unsupported field identity produces no fill target; raw typing is not a
+confidential fallback.
 
 The managed Browser producer qualifies only its actual live headless view as
 unobservable by native capture. Other producers refuse confidential entry. Its
 existing input/capture owner retains the confidentiality hold while the document
 can reveal the value; handing control back does not release it. Field, focus and
-document proof bracket fresh approval/access checks immediately before insertion.
+document proof is checked at the final physical delivery boundary.
 The controller status and controller-change event project the existing hold as
 the optional `confidentialityHeld` fact for the viewer. It is advisory, not
 permission to capture or deliver input, and does not create a second hold owner.
@@ -5632,10 +9472,25 @@ durable approval material. The public Action input is strict and contains only
 
 ### Session cancellation and permission intent (0.3 development)
 
+The 0.3 development `session.compact` Action requests manual compaction after
+the current turn. It defaults to the caller's current Session and accepts optional
+instructions when the Agent supports them. Admission returns `admitted`,
+`already_pending`, or `unsupported`; admission is not native completion. Agent
+calls to their own Session are allowed by default; calls to another or unproven
+Session, including standalone MCP calls, ask by default. Existing approval
+preferences can change these defaults. Native refusal remains visible through
+the Session lifecycle. The composer retains its `/compact` text and Pending
+behavior; both routes share the host's manual compaction admission.
+
 In 0.3 development source, `session.turn.cancel` requests cancellation of the
 current turn through the existing `abort` RPC. It keeps the Session process
 available; `session.stop` requests process shutdown. Both the composer Stop
 button and Agent/MCP/CLI requests enter the canonical Action executor.
+For an installed Agent, Home admits a signed turn cancel for its own Session or
+a Session it leads in the same Account, then routes it to that Session's
+current publisher. A current-Session-only caller can cancel its own turn.
+Session Stop is non-consequential and direct by default on UI, Voice and automation
+surfaces; the person can configure Ask through the existing Action settings.
 An embed's Send grant includes current-turn cancellation, and an abort-only
 grant does not authorize sending messages or stopping the Session process.
 Permission decisions continue through `session.permission.respond` and retain
@@ -5648,10 +9503,10 @@ or Allowed policy. Unsupported or retired terminal control returns
 `session_control_unavailable`. Submission's existing composed switch and the
 predecessor `switch` RPC retain that same effect owner and boolean wire reply.
 
-The development `session.permission_mode.set` Action applies immediately;
-`applyTiming`, when supplied, must be `immediate`. A `next_prompt` request returns
-`invalid_parameters` with instructions to use `session.message.send` and its
-`permissionModeOverride` field. The same schema governs CLI, MCP and API calls.
+The development `session.permission_mode.set` Action defaults to `immediate`.
+With `applyTiming: 'next_prompt'`, it stages the permission choice on the existing
+Session draft without sending input, through the same client-hosted draft writer
+as the permission picker. CLI, MCP and API calls use this same Action contract.
 
 The composer's “From the next prompt” choice is retained with its draft. Send
 enters the Send Action with that permission intent; selection alone does not
@@ -5660,13 +9515,25 @@ composers use the same owner. A refused or unconfirmed Send retains the draft;
 accepted Send clears only its captured intent revision, preserving a newer selection.
 Recovered armed Agent-continuation custody performs the same revision-sensitive
 clear after a delayed response or composer remount.
-Agents get the same effect by calling Send with `permissionModeOverride`.
+Agents can stage that intent through `session.permission_mode.set`, or explicitly
+send with `permissionModeOverride`.
 There is no daemon-retained pending permission mode.
 
 ## The three host-stamped facts
 
 Three fields on a spec row are stamped by the host and never accepted from Action input. Together
 they decide who may invoke an Action, where it runs, and how it reaches the Home.
+
+In 0.3 development source, CLI credentials are captured once at Action admission.
+External and Session MCP hosts likewise retain the credentials supplied at host
+construction; later tool calls do not reread the local login file. Session hosts
+retain explicit requester-custody checks and their existing request/turn cancellation.
+Later local credential-file changes do not replace that invocation's bearer or
+trigger another credential read. Local cancellation remains effective, and the
+receiving server authenticates every call: a server-revoked token is refused on
+its next call. Each fan-out recipient retains its own target/access admission.
+UI Account-lifetime checks still prevent an old Account's result from appearing
+in a replacement Account's screen.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent
 of transport: a Personal Access Token and a trusted plugin both carry automation authority, while
@@ -5681,26 +9548,30 @@ eligible, as are the explicit token decision and conversational-input rows;
 editing a surface flag cannot expose an arbitrary present-user Action.
 
 In 0.3 development source, `resolveInvocationAuthority` derives the invocation's
-authority from verified credential kind, surface and the effective terminal
-policy. An account credential is present-user on UI/RPC; a terminal credential
-is present-user on CLI/RPC only when allowed. Voice, plugin, Agent and API-token
+authority from verified credential kind and surface. An account credential is
+present-user on UI/RPC; a terminal credential (the person's CLI login) is
+present-user on CLI/RPC. Voice, plugin, Agent and API-token
 callers remain automation. Server verification owns the corresponding verified
 credential authority; forwarded RPCs use its stamped `callerAuthority`.
 
-The plain Account security projection owns `terminalPresentUserPolicy`, which
-defaults to `allowed`. The CLI/daemon combine it with
-`HAPPIER_CLI_PRESENT_USER=allowed|disallowed`, with the most restrictive value
-winning. An unset override defers to the Account; an invalid value fails
-CLI/daemon startup. `happier auth cli-approvals get` reads the Account policy;
-`happier auth cli-approvals set allowed|disallowed` changes it through
-`account.security.terminalPresentUser.set`. The mutation remains present-user
-and disconnects existing terminal sockets so reconnect applies the new policy.
-A disallowed CLI also sends an authority ceiling, which can only lower authority.
+There is no terminal present-user policy: no Account setting, machine
+environment override or CLI command lowers a terminal login. Agent-, MCP- and
+plugin-originated calls carry an explicit per-invocation `account_automation`
+authority ceiling as caller attribution, which can only lower authority.
 
 **`executionPlacement`** — `account`, `machine`, `session`, or `client`. External ingress resolves
 an Action's execution target from this registry fact rather than from the id's prefix, so a new
-Action cannot silently inherit a Machine route by being added next to one. In 0.3 development,
-`client` executes on the answering app through admitted daemon reverse dispatch where that
+Action cannot silently inherit a Machine route by being added next to one.
+
+In 0.3 development, `session.status.get` and `session.activity.get` retain Session
+target authority while reading the requester's authorized Home projection. Their
+explicit empty `originalExecution.daemonIngressSurfaces` declaration lets original
+CLI reads proceed without the Session publisher, including archived shared Sessions
+without access to the owner's Machine metadata or worker. Omitted ingress declarations retain ordinary Session
+publisher routing. Agent self-Session confirmation and exact Session API-token
+targets remain unchanged; optional live status refresh stays best effort.
+
+In 0.3 development, `client` executes on the answering app through admitted daemon reverse dispatch where that
 host has a machine client; absence is typed unavailable. A client-placed Action with a declared
 CLI command is exposed through that ingress; undeclared client Actions remain closed. A
 standalone CLI without an answering app receives the typed `noClient`/unavailable result
@@ -5739,11 +9610,18 @@ does not rewrite accepted/replay metadata, query a mutable definition, or add
 per-row reads. Opened detail publishes the same display metadata into the
 Account Run store.
 
+Removing a trigger or its source stops future admission and preserves the owner's
+Run history. The existing Account/operator age-retention policy still applies,
+including `keepForever`; deleting a source is not a request to clear history.
+Explicit Run-history deletion remains custody-safe. Removing a Team member
+withdraws that member's access without changing the owner's history.
+
 In 0.3 development, `session.work.get` and `inbox.get` use this same CLI ingress to
 prefer the answering app's mounted canonical projection for the exact Home and
 Account. The mounted Work Session or Inbox advertises its own address on the
-existing reverse-RPC channel, so another connected app without that owner cannot
-answer the read. They never mount or load a second app projection. Work returns
+existing reverse-RPC channel. Once Voice activates, it advertises the same
+Inbox address. An addressed read can use the visible Inbox or acquire its
+canonical model for the duration of the request. Work returns
 `{ status: 'unavailable' }` when its owner is absent. Inbox instead reads the
 captured Account's private notice Artifacts through the existing mode-aware
 host reader and the same notice-item projection as the app. Its `partial`
@@ -5759,12 +9637,31 @@ contracts. `inbox.mark_all_read` reports client absence as the typed
 
 The development `inbox.get` ready or partial result includes the mounted model's canonical
 `items`: type, view, read state, qualified source, exact focus and `pageRoute`.
+The invoking Home and Account select the current mounted owner, not a row filter:
+an admitted Inbox may contain several Homes. Each row retains its originating
+Home in its source, focus and route; a focus change does not rebind that identity.
+Lead group roots likewise carry `{ kind: 'lead', serverId, sessionId }`, including
+when the lead is unreadable. Grouping and duplicate suppression use Home + Session
+identity, so equal Session ids on different Homes remain distinct. Workflow
+origin ancestry and step folding use the Workflow attention window's Home.
+The default headless snapshot reads the captured Account's owned notices and reports
+missing app projections as partial. Use `inbox.get` with `projection: "automation_attention"`
+to read one page of the invoking Home's Automation occurrences that need attention,
+including occurrences without a linked Workflow Run. Follow `nextCursor` with the
+same projection to read another page. Inbox uses this same Action and retained
+Automation query for its attention window.
 Discussion rows retain their exact message reference and Doc proposal disposition;
 `coverage.discussions` reports complete, partial or unavailable source coverage.
 An incomplete private Artifact source preserves other admitted rows in a `partial`
 result, with notice coverage in `coverage.sources`. Pending reads retain
 `isLoading`; failed or unreadable Artifact coverage sets `refreshFailed`. An empty
 incomplete projection still returns `loading` or `unavailable`, never caught up.
+A failed demanded Execution Run source likewise returns `partial` when useful
+rows remain, with `live_items` coverage marked partial/content-unavailable. A
+previously admitted terminal Run notice remains readable during a typed source
+outage, but an access refusal, malformed reply or unknown failure withdraws it.
+This does not create a second persisted notice or synthesize missing Run content
+on a cold read.
 Opening a proposal marks it read without deciding it. The existing grouping and
 source-id fields remain projections of the same mounted model.
 
@@ -5781,6 +9678,18 @@ mutations send the remaining fields; GET encodes the remaining fields as query p
 `POST /v1/actions/:actionId` stays the single generic
 external entry; a per-Action server route is the Home's data operation, never a second way to
 invoke the Action.
+
+Action Workflow triggers in unreleased 0.3 source observe executor invocations.
+An authenticated request sent directly to a Home data route bypasses them (P02
+D6). For example, a direct profile mutation at `/v1/account/profile` does not
+become an `account.name.set` invocation. The UI's
+`createHomeDomainActionExecutorForScope` and the CLI's `homeDomainAction` port in
+`accountServerActionDeps.ts` are transport dependencies beneath the shared
+executor; their HTTP calls do not start another Action or publish another Action
+event. Home route authorization and native domain events still belong to their
+existing owners. External callers that need Action admission and triggers use
+`POST /v1/actions/:actionId`.
+
 
 In 0.3 development, mounted Plugin UI also uses this existing Account root
 carrier to reach its exact admitted daemon and then the canonical domain owner.
@@ -5799,7 +9708,7 @@ in source each class is a combination of existing fields, so there is no `class`
 |---|---|---|
 | **Q** (query) | `safety: 'safe'`, `requiredAuthority: 'account_automation'` | A read. Agent-exposed by default. |
 | **M** (agent may propose) | `safety: 'danger'`, `requiredAuthority: 'account_automation'` | A consequential mutation an Agent may invoke, reaching human consent through the derived approval floor rather than through a refusal. |
-| **H** (human only) | `requiredAuthority: 'present_user'` | Account security, root-token administration, sign-out-everywhere, plugin trust/install/secrets/hooks/grants, Runner activation and declared Team identity/directory administration require present-user authority. Token decisions and conversational input have the explicit admission exceptions below. |
+| **H** (person-class) | `requiredAuthority: 'present_user'` | Account security, root-token administration, sign-out-everywhere, plugin trust/install/secrets/hooks/grants, Runner activation and declared Team identity/directory administration. Scoped credentials (API tokens, embeds) never run or approve them. Host Agent, MCP and plugin callers default to Ask; the user can waive it per Action and surface, and the waived call runs (owner ruling 2026-10-29, no present-user floors). Token decisions and conversational input have the explicit admission exceptions below. |
 
 In 0.3 development, the Account preference **Voice agent can approve requests**
 (`voice.canApproveRequests`, default on) delegates approval and denial of pending
@@ -5810,30 +9719,69 @@ other effects. The original Account and request entitlements still apply. Turnin
 the setting off restores the tap requirement; Agent, MCP, API-token and other
 non-Voice callers keep the authority rules below.
 
+In development source, a local Voice carrier retains the normal permission intent
+for UI Actions. Its native tool configuration disables coding tools, including
+shell, file and patch tools; the structured Voice function remains its Action
+transport. These requests reach the same client Action executor as realtime tools.
+The qualified Codex 0.162.1 runtime still exposes native subagent tools despite
+its multi-agent disable flags. Full carrier confinement is blocked on the Codex
+runtime owner qualifying a release with native subagent-tool removal; 0.167.0
+supports that control but is not the current qualified runtime.
+The Voice binding supplies its exact synthetic carrier address to the Session
+send owner, which refuses that address after target resolution, including selectors.
+An ordinary Session bound through native Session Voice remains a valid target.
+The existing spoken confirmation owner binds any required read-back to the exact operation.
+Native permission prompts and replies use the current Account preference within
+the Voice Run's signed authority. Turning off the preference during a call makes
+the next permission prompt ask the person to use the approval card.
+The shared Action catalog documents the approval-list tool alongside request
+reads and decisions. Settings discovery publishes page ids derived from the
+canonical setting declarations; omit `pageId` to find all displayed settings
+instead of guessing a page id from its title. Local Voice consumes this same
+catalog and executes the returned anchors through `settings.set`. A decision
+refused with `present_user_required` is spoken as a tap requirement, preserving
+the owner’s refusal rather than reporting a failed lookup.
+The UI Action executor projects its resolved Voice authority on open Account
+approval results as `voiceApprovalGuidance`. Voice tools pass `tap_required` or
+`spoken_decision` through the existing request-sharing policy. The reverse RPC
+keeps guidance inside a successful result and carries typed failure causes and
+closed details on refusals. A Memory write refused by the bound Session's policy
+returns `action_disabled` with `details.reason: session_memory_off`. Voice uses
+that reason to explain the Session's setting. A decision Action still goes
+through ordinary admission when invoked.
+The provider privacy projection retains catalog operand names and declaration
+labels while continuing to redact actual file paths and private Session titles.
+An approval already applied by its host keeps its successful receipt if the
+Voice approval preference changes while that receipt is returning. The next
+invocation uses the changed preference.
+
 `resolveCredentialActionAdmissionV1` admits `approval.request.decide` and
 `session.permission.respond` for a present user or an API token with opt-in
 `grant.approve`. In 0.3 development, host Agent/MCP callers may also invoke
 `session.permission.respond`: the shared Action approval policy requires approval
 by default on both surfaces, and the user may explicitly waive it per Action
 and surface. Host Agent/MCP callers may decide ordinary approval requests only
-when the user explicitly waives `approval.request.decide` on that surface.
+when the user explicitly waives `approval.request.decide` on that surface in
+Account settings or an explicitly selected Approval Profile. Inherited Team or
+Group profiles can only tighten policy, and Session consent rows cannot delegate
+approval decisions.
 Without that waiver the decision returns `present_user_required`, without
-creating a recursive approval. The waiver never delegates privileged or public-link
-authority, and never lets an agent decide its own request: the executor compares
-the immutable requesting Session with the deciding Session before forwarding or
-settling a decision, refusing unavailable requester identity. These are development
+creating a recursive approval. The waiver covers person-class and public-link
+requests too, but never lets an agent decide its own request: the executor compares
+the immutable requester provenance with the deciding Session before forwarding or
+settling a decision. A person-created host request has no requesting Session and
+may be decided by an explicitly Allowed agent; Session-origin requests retain the
+same-Session prohibition. Missing immutable origin or deciding Session identity,
+and replay of the request's own invocation id, are refused. These are development
 contracts. API-token authority remains unchanged. A token also needs
 membership in the decided request's target;
 it does not need permission to execute the Action being approved. It may decide
-a request it started itself, except that approving a present-user Action always
-requires a present user. An Approve-scoped token can still reject that request.
-Surface-control approval decisions are a separate human-only contract in 0.3
-development: browser Take control/Hand back, computer list/select/interrupt/Hand
-back, permission-settings recovery and sandbox installation cannot be approved
-or rejected by an automation credential. Their Actions remain Agent-requestable
-and use the existing configurable approval defaults; a waiver does not manufacture
-a human decision. `decisionAuthority.ts` owns both predicates, keeping execution
-admission separate from approval-decision authority.
+a request it started itself, except that a token never approves a person-class
+Action (scoped credentials are never a person); it can still reject that request.
+Browser and computer control/recovery requests (Take control, Hand back, target
+selection, permission-settings recovery, sandbox installation) follow the same
+rules; there is no separate human-only decision list. `decisionAuthority.ts` owns
+credential admission; the executor's decide branch owns the requester rule.
 The UI Browser executor validates non-command Machine Actions against their exact catalog input
 schema and forwards them through the captured Account's exact-Machine transport. Sandbox recovery
 therefore reaches the daemon's existing authority and Machine checks; an unavailable noninteractive
@@ -5851,33 +9799,35 @@ admission with the egress approval default. Missing owners, stale navigation and
 cancellation refuse attachment; they do not select another view or composer.
 
 `session.user_action.answer` is conversational
-input: tokens need the Action grant, rather than `approve`. Other automation
+input: tokens need the exact Action grant or Send (which implies answering),
+rather than `approve`. An answer-only grant does not permit message sending or
+a child grant that adds Send. Other automation
 callers outside those host Agent/MCP decision paths still need present-user
-authority for these rows. In 0.3 development, Voice can propose a question answer
-or rejection through the existing person approval flow. It remains Account
-automation until the person approves; replay reaches the same question answer
-owner and is attributed to the authenticated person. Waiving the prompt grants
+authority for these rows. In 0.3 development, the person's Voice answer uses shared
+spoken confirmation when `voice.canApproveRequests` is on; an approving decision
+receives read-back before execution. OFF and synthetic turns retain the existing
+person approval flow; replay reaches the same question answer owner and is
+attributed to the authenticated person. Waiving the prompt grants
 no execution authority. `disposition: pass_up` remains an authenticated manager
 disposition at that owner and does not use this Voice proposal path.
 Discussion create, rename, archive, restore and private
-read-state writes are Agent/MCP-requestable present-user Actions. They use the
-same deferred approval and replay owner as other present-user Session intents;
-waiving approval cannot grant automation present-user execution authority.
+read-state writes are person-class Actions. Agent/MCP calls use the same deferred
+approval and replay owner by default and run directly once the user waives that Ask.
 Read-state advances only the executing Account's private cursor. Discussion
 reads remain safe automation Actions, and authored message posting retains its
 separate dangerous approval default and visible Agent attribution.
 
-In 0.3 development, Agent, MCP and trusted-plugin calls can request present-user
+In 0.3 development, Agent, MCP and trusted-plugin calls can invoke person-class
 mutations, including
-API-token creation, update (including embed configuration), revocation,
-sign-out-everywhere and terminal-present-user policy changes. Requestability derives
+API-token update (including embed configuration), revocation,
+and sign-out-everywhere. Requestability derives
 from the Action's authority and custody metadata, not a mutation allowlist.
-`resolveCredentialActionAdmissionV1` admits these requests into the existing Ask-first
-flow; it does not grant execution authority. The single approval policy requests a
-deferred approval Artifact by default. A surface waiver or explicit false policy
-suppresses the request; the executor then refuses automation with `present_user_required`
-before preparation or effects. API-token creation explicitly retains its blocking
-invocation so the one-time bearer returns to the requester after human approval.
+`resolveCredentialActionAdmissionV1` admits host automation; only scoped external
+credentials are refused. The single approval policy requests a deferred approval
+Artifact by default. A surface waiver or explicit false policy runs the Action
+directly under ordinary admission (owner ruling 2026-10-29). Creating a PAT remains
+a human-only UI action for 0.3 (owner ruling 2026-11-07); Agent/MCP creation is
+refused before approval or execution.
 The signed-root CLI catalog admits token creation, access updates, inventory
 and revocation. The API-token catalog still excludes token self-management.
 Credential-bearing input is the other custody exception: the admitted
@@ -5886,25 +9836,39 @@ preview. Authenticated approval or exact-daemon replay delivers human authority
 through that existing live continuation, never through an Artifact field. A
 detached raw-input invocation cannot be replayed from durable history.
 Direct API-token mutations remain refused. `account.apiTokens.list`
-and `account.security.get` are ordinary Agent/MCP-exposed reads.
-The decision owner requires present-user authority before recording approval of any
-present-user Action. For the built-in host Agent/MCP Account requests, the deciding app
+and `account.security.get` are ordinary Agent/MCP-exposed reads. Agents and MCP
+clients can request `account.apiTokens.revokeAll` and
+`account.sessions.signOutEverywhere` through the normal approval flow. The
+sign-out approval shows whether the request also revokes all API tokens.
+When these Actions run directly from an installed Session, Home binds the
+signed request to the Action's declared HTTP transport and applies it to the
+Session requester's Account.
+The decision owner refuses an API token's approval of a person-class Action. A
+host agent with a waived decide may approve it, never its own request. Replay of a
+stored approval of a person-class Action still requires authenticated present-user
+RPC authority. For the built-in host Agent/MCP Account requests, the deciding app
 reuses its authenticated Home adapter and existing execution claim, stamping the human
 authority only on that approved replay. Other daemon-owned provenance stays on its
 existing exact-daemon replay path.
-The owner ruling of 2026-10-12 permits signed Agent-Session Account/client-only approvals
-without a Machine/workspace effect to execute in the approving app after validation
-of the original proposal, alongside eligible unsigned host-CLI Account approvals.
-Eligibility uses the Action's input-aware placement, workspace
-effect and input-custody metadata, not an Action-family allowlist. Signed
-Agent-Session ingress remains immutable proposal provenance; its automation
-carrier is neither upgraded nor spent on the effect. The app uses its authenticated
-present-user Home adapter through the existing replay/CAS owner. Machine effects,
-plugin provenance and live-only inputs retain exact-executor/live custody. Invitation
-create/reissue links reach only the approving UI's `liveExecution` and existing
-`TeamLinkDelivery`; Agent-facing results, observations and history retain only
-the material-safe outcome. Repeated decisions read the settled outcome without
-re-executing or revealing the link again.
+If a dispatched replay loses its reply, the deciding app observes the retained
+receipt without settling the daemon's work. The daemon may still be preparing
+admission before its execution claim; an approved request remains available to
+it. Unreadable receipts return uncertainty to the caller without a terminal
+Artifact write. The claiming executor retains effect and receipt settlement.
+In 0.3 development, the approved seven-rule model routes durable Account/client
+effects to the approving app and Machine/Session effects with captured daemon
+custody to that daemon. A direct present-user UI Ask without an originating
+Machine resumes through the built-in app adapter; the reviewed operands still
+select the Machine or Session effect.
+Native deployment roots, including Domain changes and an unprepared target Link,
+retain their controller Machine executor.
+The shared `resolveApprovalExecutor` owns this choice for every requesting surface
+and caller. Signed ingress remains immutable proposal provenance, and ordinary
+admission still controls the effect. Live-only input and show-once results stay
+with their original invocation. Invitation create/reissue links therefore reach
+only that live caller; observations and history keep the material-safe summary.
+Repeated decisions read the settled outcome without re-executing or revealing
+the link again.
 Private replay also requires authenticated present-user RPC authority for every
 human-mandated Action. An approved Artifact or its stored authority field is not
 proof of a human decision.
@@ -5924,13 +9888,55 @@ retry without normal Action admission.
 
 Session Actions include `session.delete` (the existing durable Session deletion;
 the daemon owns managed-folder cleanup), `session.section.set` and `session.tags.set`
-(the existing Session-organization assignment routes). In current 0.3 development,
+(the existing Session-organization assignment routes).
+
+In 0.3 development, the canonical `session.delete` executor owns the bounded
+Stop and Delete operation. It uses the existing Home DELETE first: inactive
+Sessions delete without contacting their computer. Only the Home's typed
+`session_active` refusal invokes the exact reviewed `session.stop` child; a
+confirmed Stop permits one Delete retry. An incomplete Stop, failed Stop hold,
+refusal, deferred review or cancellation prevents that retry. Stop Require is
+included in the Delete review, and Agent requests retain their ordinary Action
+policy. The host-local child declaration supplies the existing reviewed-child
+issuer; it adds no caller operand, discovery field or second approval owner.
+A person's confirmed Delete also confirms that declared Stop child, so the
+operation does not ask again unless an explicit Require policy needs review.
+Session Info and list menus use the same Delete operation; their Stop and Delete
+wording does not decide whether a Stop runs. Inactive deletion, including an
+offline computer, keeps the direct Home path.
+The signed Stop transport retains Delete's original admission and reviewed
+Session operand through the owning Machine's receiver. It uses the same
+reviewed Stop-child owner as Section archive; neither phase becomes a new
+Action admission or a grant over another Account's Session.
+Direct Home DELETE retains its inactive guard and typed absent/active/conflict
+responses. The canonical Delete Action treats typed absence as successful deletion,
+including after its Stop retry. The UI's captured Home adapter retires that Home's
+local Session state after success or typed absence through the same retirement
+owner as cross-device deletion; it does not wait for a socket echo. This projection
+borrows the request authority's credential Account lifetime: changing focus does
+not suppress cleanup, while an old Account's acknowledgement cannot retire a
+replacement Account's local Session. Exact Session
+route reads also retire stale local state when the Home proves Session absence.
+An ambiguous 404 or a failed Stop is not absence evidence. Delete adds no separate
+liveness read.
+
+In 0.3 development, the same `session.delete` Action also accepts
+`{ machineId, runId }` for a terminal detached conversation. This operand reaches
+the exact online Machine through the existing Machine RPC transport. The daemon
+bridge admits only the starting Account's detached record, using its existing
+request scope, and refuses a running conversation. This branch has no Stop child.
+It removes Happier's retained history and visibility marker; it never deletes or
+opens the Agent's native conversation. Detached Run details use the existing
+Delete control and Session confirmation. `{ sessionId }` keeps the Home route
+and Stop and Delete behavior described above.
+
+In current 0.3 development,
 ordinary `session.open` navigates without starting a process. Explicit `intent: 'resume'`
 resumes through the same Action admission and exact-Home Session reader; durable
 approval retains that intent rather than settling it as navigation. It also accepts
 `approvedNewDirectoryCreation: true` as explicit fresh-folder recovery consent;
-that arm requires present-user execution authority and asks for approval by default
-on Agent/MCP. A waiver suppresses the request without granting human authority.
+that arm is person-class: it asks for approval by default on Agent/MCP and runs
+once the user waives that Ask; API tokens receive `present_user_required`.
 Exact-daemon replay accepts human authority only
 from authenticated RPC context, never an Artifact body or caller-authored payload.
 Ordinary open/resume remains safe, automatic wake/resume never infers consent, and
@@ -5983,6 +9989,15 @@ preserves an intervening move. Public spawn placement also uses `sectionId`, map
 at Action admission into the existing internal `folderId` birth placement before
 Session creation; drafts, correspondence and replay retain that internal shape.
 
+Settings → Sessions → Sections (`session.list.sections`, a navigation anchor with no
+stored value) lists the selected Home's sections in `sortKey` order. Its rows
+create, rename, change the icon of, reorder, archive all and remove sections only
+through these section Actions, with the list's one removal confirmation. Folding
+a mounted Sessions-list group is a mounted current-context command
+(`ui.current_context.read` → `ui.current_context.command.invoke`) that writes the
+same context-qualified device-local key as the group's chevron and the
+`session.list.collapsedGroups` setting; it changes that one key only.
+
 Class-H token-management and security rows remain excluded from public API
 execution. Agent and MCP exposure is still authored per row; other class-H rows
 remain off unless explicitly requestable through mandatory human approval. Ordinary
@@ -5998,7 +10013,20 @@ delivery. The Session permission RPC owner still checks authenticated access,
 the current request and turn, and the answers/grants that request offers.
 An unknown or stale request returns `permission_request_not_found`; an
 unoffered response returns `permission_response_invalid` without settling the
-request. No Agent-owned permission policy or decision store is introduced.
+request. For a request with provider-offered native choices, an exact
+`nativeChoice` selects one; a plain `decision` (Allow/Deny, Allow for Session,
+Stop) selects the one offered choice with that decision and scope (Deny falls
+back to an offered Stop when no denial is offered). No match, more than one
+match, or extra grants a native offer cannot carry (mode, tool rules,
+amendments) are unoffered. No Agent-owned permission policy or decision store is introduced.
+
+In unreleased 0.3, the Session host publishes ceiling-aware
+`nativeChoiceAvailability` with pending AgentState native offers. Session-core
+preserves each host refusal and narrows host-allowed choices through the viewer's
+permission relationship using the shared response-authority evaluator. A missing
+host entry uses that relationship evaluator alone. App, desktop, Voice and plugin
+presenters consume this projection; they do not read Organization policy.
+
 
 `session.permission.respond` stays excluded from trusted-plugin discovery and invocation
 (`PLUGIN_SURFACE_EXCLUSION_REASONS`). A plugin's daemon code carries automation provenance, and that
@@ -6022,6 +10050,239 @@ scoped to the mounted Account's own Session store.
 
 ## Approval is decided in one place
 
+In 0.3 development, a trusted creator can record `deciderRequirement: 'person'`
+when creating a built-in approval request. An Action declares the consequence
+of its admitted input through `approvalPolicy.deciderRequirementForInput`.
+Automation and explicit approval requests with this requirement create an Ask
+even with standing Allow or `bypassApprovals`. A present person’s direct
+invocation keeps its existing routing and in-place confirmation. The decision
+executor reads the stored requirement and accepts fresh approval only from
+present-person credentials; reject and cancel retain the existing withdrawal rules.
+The requirement is fixed for the life of the Artifact. Deferred replay consumes
+the accepted decision. Requests created without the field use the existing
+decision rules. Use matching development clients, daemon and SDK declarations
+for the closed request shape.
+
+### Database access in 0.3 development
+
+`database.access.read` describes access for the selected database. Worktree and
+manual database settings are changed through `database.access.set` on the Machine.
+For a deployed database, the read result identifies the Environment policy and
+its revision. Environment managers change that policy through
+`deployments.environments.update`. A Preview uses its template's policy.
+
+Worktree capture status, trace lists, endpoints, logs and costs follow ordinary
+Worktree access. On the trace detail Action, `evidence: "application"` selects
+application spans and correlated logs. On the query detail Action, `kind: "log"`
+selects the body of one retained application log. Agents can use both selections
+with ordinary Worktree access. To list or open queries or open trace details
+with SQL evidence, Agents must supply an exact Worktree database target. A
+generic detail read by an Agent returns `database_target_required`. The selected
+database's own Agent access policy governs scoped reads. People can also read the
+complete retained waterfall under the existing Worktree admission.
+
+The selected target's agent level is **None**, **Read**, **Read and write (asks
+first)** or **Read and write (no approval)**. The person must also have the
+corresponding access to the target. The existing approval resolver applies the
+asks-first floor and retains stricter personal settings. A reviewed ordered
+write runs in one transaction. Parameter values and edited cell values go to
+the live executor. The approval Artifact redacts those inputs, and the result
+body returns to the live caller.
+
+In 0.3 development, `account.plugins.data.erase` is available to Agents and MCP
+through `account_plugins_data_erase`. It defaults to Ask through the ordinary
+approval policy: requesting erasure creates an approval request, and the original
+executor erases the selected plugin’s retained Account data after approval.
+
+In 0.3 development, CLI Actions forwarded to the daemon with live-only results
+return the typed
+`approval_request_created` result and its Artifact id as soon as approval is
+requested. The CLI presents that id and prompts for a decision, or approves with
+`--yes`. The captured executor runs an approved deferred request through the
+ordinary decision-to-execution path, independently of the original CLI
+connection. A later `approval.request.get` collects the observation-safe
+execution receipt; private result fields are returned only to the live person
+deciding. The shared CLI approval consumer preserves the deciding call's typed
+live result when its receipt arrives first. A receipt-only caller receives
+`approval_result_held` for a successful Action with live-only result custody,
+instead of treating that observation as the Action's typed result.
+Actions requiring live-only input keep their existing retained-input
+custody instead of persisting that input for deferred replay.
+Daemon-hosted target-Action approvals retain the daemon's own Machine placement
+when the origin has no Machine, including Account-target UI requests. The existing
+approval decision route delivers consent to that daemon's retained invocation;
+standalone live invocations continue without a daemon placement, even when their
+registry can resolve a Machine. Only the daemon host that holds the waiter supplies
+that private custody fact.
+Retained CLI invocations use the same approval callback regardless of result
+custody: the terminal presents the Artifact id and points to approval in the app
+before prompting, while keeping the original invocation alive. Presented daemon
+requests use the invocation's cancellation signal without a transport deadline.
+Private-input-only requests keep their existing deferred acknowledgement lifetime. In `--json` mode, an `actions_invoke` envelope carrying
+`approval_request_created`, `artifactId` and `actionId` is written to stderr;
+stdout remains the final Action result. A decision from another surface closes
+the pending prompt through the invocation's existing cancellation signal.
+If a child Action needs its own approval, stderr identifies the child and its
+Artifact and directs the requester to the app Inbox. With `--json` the notice
+uses `approval_pending`. The original invocation waits for the child's decision
+and returns its own result.
+
+When a one-shot CLI call leaves a durable deferred approval for the app, it
+returns `approval_request_created` as its final result and closes its approval
+subscription. The app's Inbox can still decide the request. A progress event
+for a blocking Action identifies the approval. The original invocation still
+holds the private input or result.
+
+In 0.3 development, a standalone CLI or saved-profile MCP approval whose live
+invocation owns the operands publishes an Account RPC origin before creating its approval Artifact.
+Another present-user client in that Account sends only the exact Artifact and
+Home identifiers and its decision. The server authenticates that decision; the
+original invocation validates the captured approval subject before its existing
+decision and execution owners resume. Ordinary Artifact writes cannot supply
+consent, and private operands stay in the original invocation, retaining its
+Machine, Session and automation attribution. The origin closes
+with that invocation; an unavailable origin returns a typed refusal.
+
+Retained local Account authentication hosts keep their existing live approval
+lifetime. Their retained client sends the decision and collects its typed result
+on the same host that owns the authentication attempt.
+
+While a CLI approval prompt is open, a remote rejection or recorded execution
+result closes the prompt and settles the caller. Observing approval history does
+not claim the daemon's execution or resubmit the original Action.
+
+The CLI advertises and accepts `--wait` for Actions declaring an operation or
+a terminal operation observer in their canonical spec. It observes the returned
+operation address through the existing operation owner and preserves each
+Action's settled result type. An approval alone does not add a `--wait` flag.
+
+In 0.3 development, deciding an approval does not revalidate its execution origin
+in the deciding app or terminal. The selected executor performs its ordinary
+admission before claiming execution. A refusal before that claim leaves the
+approval approved without an execution receipt, so the origin can execute it
+after admission recovers. A claimed execution keeps its existing settlement and
+unknown-outcome rules. Currentness adapters report a specific failed fact;
+an unclassified refusal is unavailable context, not evidence of a stale origin.
+
+In 0.3 development, a Discussion publication with an unknown outcome remains
+linked to its original request in that Discussion. Its inline status reflects
+the uncertainty and keeps the existing in-place Review recovery.
+Declining a private Discussion draft settles its exact original Session reply
+before recording the terminal approval Artifact. While that settlement is pending,
+the origin card keeps its decision controls busy; a failure stays inline with its
+typed reason and Retry. A lost reply acknowledgement is reconciled through the
+same original reply before retrying the Artifact transition.
+
+The shared approval creation owner validates its proposed body before writing.
+In 0.3 development, an invalid body returns `approval_invalid` with schema issue
+codes, paths and messages. `approval_request_conflict` identifies different
+captured content under the same request identity; a failed body/header read is
+invalid rather than a conflict.
+The built-in creation subject comparison reports `details.mismatches` with fixed field names.
+The approval-read and failure-history owners preserve those names through current
+built-in receipts; operand values and credentials are excluded. Older receipts
+and conflicts from other producers may omit these details.
+
+In 0.3 development, a retained native plugin `discussion.post` or
+`discussion.reply` keeps its open person approval when its executable generation
+retires. The successor reconstructs the native operands from the existing
+retained obligation and rejoins through the approval creation owner. Account,
+Home, Machine, plugin, contribution, `localId` and canonical input must match;
+generation custody and invocation correlation may change. The original consent
+and decision remain unchanged: approval permits one publication, rejection none.
+Explicit caller withdrawal still cancels; changed input cannot rejoin. The
+successor's live factory-bound custody supplies execution, never a new person
+authority or an executable origin reconstructed from an Artifact.
+Attachment-bearing publications keep attempt identity: retirement cancels their
+Ask and the successor asks again with its freshly materialized file paths.
+
+Accepted glitch in 0.3 development: if a retained request retires with no
+successor because the plugin is disabled or uninstalled, or the obligation is
+dropped, its Ask stays open without an executor. Approving it cannot publish
+while there is no matching successor. The stale Ask and absent publication are
+visible and recoverable: the person can reject it or restore the plugin and
+obligation so a matching successor can rejoin. There is no sweeper or timer.
+
+Confidential fill approvals retain the exact value-free Action input. Its Home,
+Session and Machine target need not repeat the requesting origin; the domain
+admits that target when executing the person's private choice. Artifact
+transitions route by the origin's portable Home identity. Retained development
+origins may still contain a local profile name for captured input provenance;
+that name does not establish a second Home authority. Private values remain
+outside the durable approval body and transcript.
+
+In 0.3 development, a missing required secret input on the consuming Action
+opens that same confidential choice. Built-in input hints and plugin manifest
+`widget: 'secret'` fields supply the declaration and their existing required-field
+rules decide whether an absent value needs a choice. An omitted optional secret
+(such as the MCP OAuth client secret) leaves approval to the ordinary Account
+Action policy. Supplied secrets retain private custody. Callers invoke the actual
+Action rather than a separate secret-request Action. The retained request has
+no secret values, and the private continuation supplies one Once or Saved
+choice per prompted path. The existing approval claim binds the exact request,
+Home and Machine, and a repeated completed decision returns its recorded result.
+The direct CLI uses its existing hidden terminal or stdin reader for these
+fields. Remember is a separate Saved Secret write after successful consumption;
+its failure must not replay the consuming Action.
+
+The built-in `secrets.create` Action declares its inline `value` as required
+when no external/passkey source was selected. An agent can submit the name and
+kind, then the person supplies the value in this same confidential approval.
+The private Saved Secret resource writer stores it and returns only the id and
+reference. Metadata-only edits and source links do not ask for an inline value.
+Managed identity provider create/secret replacement declare `clientSecret`;
+Home settings derive their secret replacement fields from the server config
+registry, including WorkOS keys. Identity, WorkOS and directory setup are
+requestable from Agent/MCP with their existing authority and approval policy.
+Directory/WorkOS connection Actions select configured providers or connections;
+they do not introduce a second credential input or storage owner. Deployment
+Variables use this declaration and continuation rather than a separate Ask card.
+
+`ConfidentialSecretApproval` renders both declared Action inputs and exact-field
+Browser entry in the existing approval detail. Each field accepts a masked Once
+value or **Use a Saved Secret**. **Save for next time** is off initially and is
+offered only for a typed value. Generic input requests use **Approve**;
+**Dismiss** cancels without an answer and **Deny** rejects. Both clear the local
+draft. The continuation reports Action execution and per-field save outcomes
+separately, and unknown execution is not replayed. Published instructions live
+with [Saved Secrets and profiles](../apps/docs/content/docs/agents/profiles.mdx#credentials-requested-by-actions-development).
+
+The unreleased deployment-role co-land extends the existing host-child rule
+(R5), not the approval engine. The host binds a declared role invocation to its
+reviewed deployment parent and the receipt's recorded Environment, target link,
+controller, operation, credential principal and native provider scope. Only that
+exact child inherits the parent's reviewed steps and deployment grant;
+an ordinary plugin Action receives no general `action.invoke` permission.
+Missing or changed recorded scope is refused. The child's explicit Ask policy
+is evaluated during receipt-free parent preparation, before reserving a receipt
+or occupying the Environment's deployment slot. A registry lookup failure during
+an own-server Deploy review returns the image selection and a typed cause in the
+Action failure. The selection includes the Compose service and the image reference
+when it is safe to disclose. Native command output stays private. If review
+preparation fails, there is no approval or Receipt. When policy needs a new
+approval, the ordinary approval request names the root deployment; its exact
+approved replay performs normal admission and then creates the receipt. There
+is no `waitingApproval` receipt state or separately replayable child bridge.
+The same Account/daemon placement and credential-purpose owners execute the child; the
+provider plugin does not become an approval or credential authority. The required
+O1 settlement contract retains an accepted receipt's captured requester custody
+after the requester leaves, without substituting daemon credentials. These
+F1/O1 co-lands and full Account-handler integration remain under development
+validation, not released availability.
+
+Plugins are trusted, unsandboxed code. R5's private continuation marker binds
+host admission against serialized claims from another person's token or agent;
+it is not protection against plugin code. Policy evidence omits the captured
+credential context so ordinary diagnostics cannot disclose it. No per-plugin
+egress or capability fence is established by this rule.
+
+An admitted finite deployment is allowed to finish if its plugin registry
+occurrence retires after the provider accepts the send. Settlement still uses
+the captured requester and the signed receipt writer's revision comparison.
+A refused or lost settlement remains `outcome_unknown`; observing or deciding
+the same request again must not resend the provider effect. This is not a grant
+to start a new operation after retirement, nor a substitute for O1 custody.
+
 In unreleased 0.3 Plugin UI source, `Action.Control` binds a host-rendered control
 to an Action reference and controller. Its button is physically owned by the mounted
 host on native and hosted-web, including details panes. A press asks that controller
@@ -6034,15 +10295,19 @@ continue to apply. Allowing a Project preference does not run its command. Settl
 returns the existing Action envelope to the preparing controller; an uncertain
 acceptance is never retried automatically. See [mounted host Action controls](plugin-platform.md#mounted-host-action-controls-03-development).
 
-In 0.3 development, original CLI input requiring Machine admission, including
-E2EE input, carries `actionRequestAttributionV1` in its protected request
+In 0.3 development, original UI, voice and CLI input requiring Machine admission,
+including encrypted Session-creation first input, carries `actionRequestAttributionV1` in its protected request
 before content sealing. The message producer uses the sending Account credential,
 checked against the Home-admitted Account binding on routed sends. Machine
 ownership never supplies the requesting person, including on shared Machines.
+Raw-RPC Session creation carries its authenticated present-person host authority
+through the first-input handoff to this same sender. Automatic host creation
+cannot establish a human requester from the execution credential; inherited
+requester attribution remains unchanged.
 Conflicting requester, input or persona claims are refused before admission.
 The receiver retains this fact in protected input authority for the Agent's
-subsequent Actions; authored message metadata cannot supply it. Ordinary UI and
-plaintext CLI sends keep their authenticated Account-receipt path. A routed
+subsequent Actions; authored message metadata cannot supply it. Sends that do not
+require Machine admission keep their authenticated Account-receipt path. A routed
 plaintext send requiring Machine admission carries the same attribution without
 requiring Account encryption keys. Already-persisted input
 without attribution remains unknown and fails closed when requester confirmation
@@ -6074,6 +10339,17 @@ fallback cannot distinguish repeated calls with identical operands; native call
 identity remains the precise path. Correlation selects presentation only and
 does not authorize a decision or an effect.
 
+In unreleased 0.3 source, the Actions catalog's contextual-default owner assigns
+required top-level `machineId` operands to the invoking Session's Machine when
+omitted. Explicit Machine ids win. Session-bound agent/MCP tools project that
+operand as optional only when the host has the Machine context; standalone
+hosts keep the canonical required input and its typed refusal. The bound input
+then follows ordinary Action admission and authorization. Optional Machine
+filters, branch-specific operands and nested transfer destinations keep their
+existing owner's selection semantics. Authored defaults remain for the optional
+Memory window and Docker-prune Machine operands; workspace root defaults stay
+on the owning Action.
+
 ### Session-local MCP confirmations (0.3 development)
 
 An Agent calling an Action in its own Session can use the existing Session
@@ -6098,6 +10374,10 @@ The CLI invocation is
 `happier actions invoke memory.search --input-json '<input>'`. Session-bound tools
 retain the current Session machine default, and standalone calls use explicit
 machine/Home routing through shared Action admission and settings policy.
+Voice calls asking about the bound Session's Project can omit `query.scope`.
+The App resolves the qualified Project from the opened Account's workspace
+census and returns `target_unavailable` if it cannot establish the association.
+Explicit scopes retain their existing meaning.
 
 Project search uses `scope: {type: 'project', projectRef: {serverId, projectKey}}`
 on that same Action. The exact daemon must advertise `projectSearchSupported: true`;
@@ -6221,9 +10501,8 @@ transport or a promise that the stored body contains only the index.
 An entry's optional `maxChars` budgets complete index fact/topic-summary entries,
 not the source label, and never truncates a memory fact mid-entry. An unset budget
 loads the complete eligible index without an invented default cap. The current
-body shape is `{v: 1, index, topics: [{title, summary, facts}]}`. Its stored adapter
-preserves already-written `facts`/`archive` documents as index/archive-topic content
-and reads index-only documents as having no topics; current writes use index/topics.
+body shape is `{v: 1, index, topics: [{title, summary, facts}]}`. Readers and writers
+use this same shape; stored reads discard additive unknown fields and reject malformed known fields.
 
 Valid empty Markdown succeeds. After current Account admission, optional entries
 skip unavailable, missing, wrong-kind, malformed or locked content and coding
@@ -6241,9 +10520,9 @@ skill, composer-insert or provider-asset entries.
 sets the enabled, required `session.instructions` entry in `work.promptStack`,
 or detaches that entry when `ref` is null. The shared writer preserves other
 entries, Role/Notes and unrelated metadata; detaching never deletes the Artifact.
-Its `expectedMetadataRevision` records the observed Session metadata version,
-separate from the document's header/body revision; unrelated runtime changes
-are rebased by the field-scoped writer described below.
+Its `expectedMetadataRevision` is the caller's exact observed Session metadata
+version, separate from the document's header/body revision. A stale submission
+or approved replay returns typed `conflict` and retains the draft.
 The reserved entry requires a `prompt_doc.v2` header at shared admission and
 preparation. A retained wrong-kind entry returns `attachment_unavailable` for
 repair, including when memory is disabled; ordinary memory entries elsewhere
@@ -6282,21 +10561,23 @@ choices. Retained Sessions without a stored choice use their Session-kind baseli
 
 Registered Session Context, Instructions, memory and voice-preference Actions
 apply their semantic intent through the existing retrying metadata owner. Their
-`expectedMetadataRevision` identifies the caller's observation; it does not pin
-the whole tuple against unrelated runtime updates. The shared registered-field
-updater captures that field's value on its first owner read, reapplies the intent
-to refreshed metadata after a tuple conflict, and returns `conflict` if the same
-field changed during the write. It preserves concurrent values in other fields.
+`expectedMetadataRevision` must match the first exact owner read, including on
+approved replay. A changed or unavailable revision returns typed `conflict`
+before a write; the caller keeps its draft and must review the current Session
+before submitting again. The shared registered-field updater then captures that
+field's value, reapplies the intent to refreshed metadata after a tuple conflict,
+and returns `conflict` if the same field changed during the write. It preserves
+concurrent values in other fields after that first admission.
 Context's basis includes its ordered Session stack and inherited-entry suppression;
 memory and voice each compare their own effective choice. Changes preceding the
-first owner read are part of the current state to which the intent applies.
+first owner read cannot silently become a fresh basis for a stale reviewed edit.
 
 Attachment admission still uses the qualified header/document-kind owner from
 preparation and preserves typed `attachment_unavailable` failures. A refused
 attachment retains a newly created reusable document and the editor's draft.
 The lower-level explicitly revision-pinned tuple API and retained CLI durable
-mutation custody keep their strict revision contract; the semantic Actions do
-not pass that whole-revision precondition. Composed loaded-runtime verification
+mutation custody keep their strict revision contract; semantic Actions compare
+the caller revision once, then retain field-scoped retry checks. Composed loaded-runtime verification
 remains separate from source-level Action tests.
 
 These are landed, unreleased source contracts, not package or loaded-runtime
@@ -6355,8 +10636,7 @@ Each scope's `memory_doc.v1` is one ordinary Account Artifact, using the existin
 encryption, grants, public-link and revision-checked write owners. Its canonical
 body is `{v:1,index,topics}`: key facts in the always-loaded index, plus named
 topics with a title, one-line summary and on-demand facts. Archive is one topic,
-not another Artifact or grant. Stored flat `facts`/`archive` and index-only bodies
-normalize at the canonical reader; writers use only the current shape.
+not another Artifact or grant. Readers and writers use this same sectioned body.
 `memory.read` returns the active index and topic summaries with its header/body
 revision, or only the named section when `topic` is supplied. `memory.list`
 pages the existing Artifact inventory and preserves its coverage and continuation.
@@ -6364,11 +10644,19 @@ Document-targeted `memory.remember`, `memory.update` and `memory.forget` require
 a reviewed Artifact revision and accept optional `topic`. Remember reviews active facts before insertion; update identifies the fact
 by id and names its destination (omission means index); forget selects that
 section (omission means index). Topic detail stays in the same Artifact.
-Updating archives the prior fact and records a supersedes link; forgetting archives
-the fact. Undo uses `memory.update` with `topic: 'archive'`, the original `factId`,
-and `restore: true`; optional `restoreTopic` names its destination (omission means
-index). Restore moves the archived fact unchanged, preserving its identity, text,
-dates and provenance, and refuses a fact still referenced by a replacement.
+Updating archives the prior fact and records a supersedes link. Forgetting
+archives the fact. A committed write returns the Artifact revision and
+`receipt.changes`, which identifies the facts added, changed or removed. When
+the write has a prior body revision, `receipt.undo` contains the input for
+`artifact.revisions.restore`. Call it in the same Home using the receipt's
+`expectedRevision`. A subsequent edit causes `version_mismatch` and leaves that
+edit intact. An initial write has no prior revision to restore.
+
+To bring back an individual archived fact, call `memory.update` with
+`topic: 'archive'`, the original `factId` and `restore: true`. Optional
+`restoreTopic` names the destination and defaults to the index. This preserves
+the fact's identity, text, dates and provenance. A fact still referenced by a
+replacement cannot be restored this way.
 Neither operation erases searchable history. Fact identities, dates and source
 Session references are host-derived, and the existing redaction owner scrubs text
 before approval custody and before persistence.
@@ -6464,14 +10752,19 @@ A failed attachment preserves
 the fact and returns the created document reference. Its retained
 `attachment: 'conflict'` receipt means the document is saved but attachment was
 not confirmed; an optional strict `attachmentFailure.errorCode` distinguishes
-an unavailable or denied attachment from a revision conflict. For example, an
-explicit Home transaction-conflict exhaustion is `source_backend_unavailable`,
-not evidence that the memory document changed. UI receipt classification keeps
-this `saved_unattached` outcome separate from an unsaved write conflict.
-Recovery attaches that
-known reference through the existing scope context writer at a fresh reviewed
-revision, then resumes remember against the actual attachment; it must not blindly
-repeat document creation or replace a competing attachment. Opening,
+an unavailable or denied attachment from a revision conflict. A Home transaction
+that confirms rollback carries its typed code, such as
+`database_transaction_conflict_exhausted`, through the attachment receipt.
+UI receipt classification keeps this `saved_unattached` outcome separate from an
+unsaved write conflict.
+In 0.3 development, an identical `memory.remember` retry with the same Action
+request identity rejoins the acknowledged document and retries attachment while
+the admitted scope is still unattached. The Artifact owner derives its
+Account-scoped identity from the request and destination. E2EE uses the existing
+Account content key derivation. Plain uses the existing keyless derivation.
+Recovery can also attach the saved reference through the existing scope context
+writer at a fresh reviewed revision, then resume against the actual attachment.
+Opening,
 enabling or preparing context does not create memory. Later remembers reuse the
 attached document. `migrateRetainedSessionWorkContextV1` moves a retained
 `sessionRolesV1.memoryDocRef` into the Session stack as
@@ -6499,9 +10792,267 @@ with a newer one. Reviewed prompt-document updates are described above.
 
 ### Shared approval routing
 
+#### Saved approval profiles (0.3 development source)
+
+In unreleased 0.3 source, a saved approval profile is a private
+`approval-profile.v1` Artifact. Its body contains `kind` and `profile`; the
+profile content is `{ name, actions?, approvalWaivedSurfaces? }`, and its id is
+the Artifact id. The Account settings no longer contain profile bodies.
+
+The Artifact/settings migration, held catalogs and overlay applier are unreleased
+0.3 development code. Creation owns profile selection and captures the inherited
+source bit; admission consumes the stored selection. Retained authoring copy paths
+are still being corrected, and composed creation/runtime validation remains incomplete.
+
+A profile is a per-Action overlay of the Account's Approval settings:
+`{ id, name, actions?, approvalWaivedSurfaces? }`, where each `actions` row holds
+only `enabled`, `disabledSurfaces` and `approvalRequiredSurfaces` and only the
+Actions the person changed are stored. Placements and tool exposure stay Account
+settings. There are no built-in profiles; a Blank profile equals Account settings.
+Sessions, execution Runs, Workflow defaults and step execution selections, and
+trigger context retain `approvalProfileId` references. Omission inherits the
+owning invocation's selection; `null` detaches it. Session metadata stores the
+reference privately in its runtime owner. Agent permission modes continue to
+govern Agent tools separately from Action approval.
+
+`actionsSettingsV1.machineApprovalProfiles` maps a Machine id to the person's
+profile for new Sessions on that Machine. In unreleased Team setup source, the
+creation context builder fills an absent member approval choice from this map;
+the shared defaults resolver applies the [one field order](teams.md#managed-session-defaults)
+and birth stores its result. Later Action admissions read only that stored id;
+`null` or absence uses Account settings and never selects a Machine default.
+Changing the map therefore affects new Sessions. An inherited project, Team or
+Group choice also stores `approvalProfileTeamOrGroupDerived: true`, which the
+existing profile applier consumes in tighten-only mode. An explicit choice,
+including accepting the same id, clears the bit and permits full application.
+These source changes still require the composed creation/runtime validation.
+
+Profile rows are written by `actions.policy.set` `profileChange` (`create`,
+`update`, `delete`). Updates and deletes carry the expected Artifact header/body
+revision; a stale revision returns `currentness_conflict`. An unchanged update
+writes and publishes nothing. `machine_default` remains a deliberate Account
+preference. Deleting a profile also clears the Machine defaults that named it.
+Generic Artifact writes cannot edit this internal kind.
+
+Sharing uses the existing Artifact grants and encryption owner, with Account,
+Team and Group principals. Can use maps to view access; Can edit maps to edit.
+`actions.policy.get { profiles: true }` returns readable rows with their access,
+owner and revision. A stamped Session's profile reference and consent rows can
+load concurrently. A failed Session admission read refuses the Action before
+dispatch. For policy enforcement, the UI opens the selected Artifact by id. The
+CLI reuses an already held Account catalog when available and opens only the
+selected Artifact on cold admission. Built-in and contributed Action routing
+consume the same bound value. Consumers that need a catalog, such as the profile
+picker, retain the existing change stream and reconnect lifecycle, including
+kind-filtered Artifact changes. The composed PostgreSQL/daemon journey is still
+unverified.
+
+An Agent or MCP caller changing a child selection to a different profile, including
+explicit `null`, defaults to Ask under `session.approval_profile.set`. Run profile
+controls use this same preference; a broad `execution.run.action` or child-start
+waiver does not waive profile changes. A person can deliberately waive the profile
+control on its own surface. Direct UI and CLI selection keeps its existing policy.
+Workflow selected-reference changes use the same routing owner at their existing
+child Action admission, including stored defaults, nested steps and replayed leaves.
+Deferred approval retains the original invocation's profile reference in
+`executionOriginV1`; approving later does not replace it with the approving
+person's selection or a subsequently changed parent Session selection.
+The same origin producer captures the admitted execution target: an explicit
+target stays exact; otherwise the host's admitted execution Machine owns replay.
+Descriptive Machine provenance alone does not select an execution target.
+A contextual Session id, including a standalone CLI/MCP host's `cli-global`,
+does not select a new target after approval. Existing Machine/Home mismatch
+and explicit Session target refusals remain in the replay currentness owner.
+Fork and Continue preserve an omitted choice, including the source Session's
+inherited-profile provenance, in unreleased 0.3 source. Explicitly selecting the
+same profile accepts its full overlay.
+
+#### "Allow for this Session" (0.3 development source)
+
+In unreleased 0.3 source, a person can answer an Action's Ask for one Session with
+two more rungs on the same approval-preference ladder. The first allows this
+Action in this Session; the second allows this Action on one Machine or
+Environment in this Session. The Session's rows live in one private Account
+Artifact of kind `approval_session_consents.v1`, bound to the Session by the
+server-gated `approvalSessionId`. The body is `{ v, kind, sessionId, rows }`, and
+each row is `{ actionId, audience, scope?, mode: 'allowed' | 'ask_first' }`.
+`actionId` is the policy identity (`profileActionId ?? actionId`), never a carrier
+such as `action.invoke`. Nothing is stored per remembered call, and an approval
+record is never written for one.
+
+The record owners are Protocol `actions/sessionApprovalConsentsV1.ts` (record
+reader and composer) and `actions/sessionApprovalConsentPolicyV1.ts` (writers and
+eligibility). The Artifact kind has the private kind policy: no people sharing,
+recipient or public link.
+
+**Writers.** `createArtifact`/`updateArtifact`
+(`apps/server/sources/app/artifacts/sessionApprovalConsentWriteAdmission.ts`)
+admit a write whenever the current or next stored kind is the consent kind. That
+covers create, re-kind, re-bind, header and body writes. The writer's verified
+credential must be person-class, `account` or `terminal`: the same predicate as
+`requirePresentUser` and the Account rung. The record may bind only to a Session
+that the writer's Account owns. API tokens, Account Directory credentials and
+ephemeral runners are refused, and so is binding to another Account's Session.
+HTTP routes, the query-hint batch and the socket `artifact-create` /
+`artifact-update` handlers pass the credential kind. Internal writers that pass
+none are refused for this kind. Deleting the Session deletes its record.
+
+**Composition.** `resolveProfiledActionsSettingsV1` applies the layers in this
+order: Account settings, the person's full profile, the Session rows, the target
+owner's Ask (database `readWriteAsk`), and the retained Workflow invitation. An
+inherited Team or Group profile is applied tighten-only after the Session rows.
+A Session Action row therefore replaces the Account or profile answer for that
+Action and audience, including their narrower Machine or Environment rows (Q1).
+A Session resource row is the most specific rung. A target owner's Ask, and an
+inherited Team Ask on the Action rung, still win.
+
+A Team, Group or project profile is a default rather than a lock: the
+creation-stamped bit marks it, and the person's own explicit choice clears it.
+An inherited Ask beating a member's own exact-scope Allowed (including a Session
+Machine or Environment row) is Coordination's precedence change
+(COORD-APPROVAL-FLOOR-1120).
+
+**Admission.** The executor binds `context.sessionApprovalConsents` once per
+admission from `deps.readSessionApprovalConsents` and replaces any
+caller-supplied value. Rows apply only for the host-stamped caller
+(`actionCaller.kind === 'session'`) and only when the invocation Account equals
+the credential's Account. A CLI Session host answers only its own bound Session.
+The daemon's Account-Action executor, which runs the Actions a Session runner
+forwards (account-, Machine- and lifecycle-placed ones such as `machines.list`),
+has no bound Session: it stamps the caller only after the turn witness matches
+the Session its runtime capability is bound to, and that caller's rows apply.
+`defaultSessionId`, an origin default or an input `sessionId` never selects rows.
+The owner's Session process and the daemon hold the rows in memory, so an
+admission does one lookup and no network read. A consent Artifact change on the
+Account feed (the runner's, or the daemon's `apiMachine` feed) refreshes the held
+rows, and the next admission waits for that refresh. A requester's Session on
+another person's Machine reads its rows at each admission. A read failure applies
+no rows, so the ordinary Ask returns.
+
+The stored approval request carries `approvalScope` (`{ kind: 'machine', machineId }`
+or `{ kind: 'environment', environmentId }`) when scope admission resolved one for
+the invocation; an inherited Environment template is recorded as the template id
+the preference reader answers on. It is presentation only: the approval sheet
+offers the "on this Machine or Environment in this Session" rung exactly when it is
+present, and replay re-admits its own scope.
+
+The receiving Machine of a signed cross-Machine call runs its daemon-level
+executor with the signed origin's caller. A Session caller's rows apply there
+only under the same Account equality; a receiver-owned Ask is only used for the
+original CLI finite path, which has no Session caller.
+
+**Eligibility (Q6).** Some Actions are decided elsewhere and are never eligible:
+approval controls and decisions, the per-plugin capture waiver, and approval-rule
+changes (`actions.policy.set`, `actions.policy.reset`,
+`session.approval_profile.set`). The router decides an approval-rule change's
+Ask on the person's raw Account settings, so no profile or Session row waives
+it. An explicit Account waiver stays the person's own choice. Writers refuse an
+ineligible row with `session_approval_consent_unsupported`.
+
+**Policy Actions.** These Actions take a `session` target:
+
+- `actions.policy.get { session: { sessionId } }` lists the rows.
+- `actions.policy.get { actionId, audience, session, scope? }` returns that row's mode.
+- `actions.policy.set { actionId, audience, session, scope?, mode }` sets a row:
+  `allowed` or `ask_first` saves it and `default` removes it.
+- `actions.policy.reset { actionId, audience, session, scope? }` removes it.
+- `actions.policy.set { sessionConsentsMove: { fromSessionId, toSessionId } }` moves the rows.
+
+`get` is `account_automation`, so an agent may list and read rows. An agent's
+`set` reaches the ordinary Ask, which is decided on Account settings. After the
+person approves, the replay writes with the host's person-class credential,
+which the gate admits for the Account's own Session. A person's own write from
+their app is direct and has no second confirmation. People a Session is shared
+with cannot add rows in this build. The terminal CLI keeps its existing danger
+Ask for policy changes.
+
+**Lifetime.** Resume and an Agent transition stay on the same Session record, so
+the rows stay. A Continue after a failed resume moves the record (it is never
+copied) through `sessionConsentsMove`. Fork, agent-initiated spawns, Workflows and
+the legacy `session.continueWithReplay` ingress carry none.
+
+
+`resolveActionApprovalRouting` applies the selected profile once, at the top:
+`applyApprovalProfileOverlayV1` replaces the Account row and waiver list of each
+Action the profile names for a member-chosen profile. For a captured Team/Group
+or project default, it only adds Off and Ask requirements and retains the
+member's stricter choices. The applier then consumes any admitted database
+agent level supplied by the target owner: `readWriteAsk` requires Ask, while
+`readWriteNoApproval` can waive the built-in Ask. It preserves the Account's
+Ask or Off and the effective profile's Ask. The existing database type owns
+this value. The applier performs no database access read.
+These are invocation-local `targetApproval` inputs, not profile-body
+fields or creation defaults. The ordinary evaluator decides on the resulting settings.
+A member-chosen profile can therefore ask, allow or turn an Action Off exactly where
+the Account screen could; it has no other waiver authority, and the egress,
+authority and person-class defaults and scoped Machine/Environment preferences
+apply as usual. Exact completed reviews retain the existing admitted-child/replay
+behavior. Changing a profile's rows or a Machine default through `profileChange`
+uses the same `session.approval_profile.set` control as changing a reference,
+decided by the Account settings rather than by the profile being changed.
+A Session-bound MCP host advertises through `createSessionActionSettingsView`,
+the same overlay on its Account settings, so a profile's Off hides the tool.
+
+A deleted, unavailable or inaccessible profile id resolves to Account settings with
+typed `status: 'missing'` and the requested id. Approval metadata and deferred
+results carry that resolution so a caller can show the warning. Deleting a
+profile returns its Sessions to Account settings at their next Action.
+
+In 0.3 development, CLI Action invocations with
+`HAPPIER_SESSION_MCP_CONTEXT_FILE` use the Session's existing local MCP bridge,
+including generated Action commands. The native agent MCP client and CLI use
+the same context, socket and permission handlers. The context the Agent can read
+names the socket only and carries no bearer; the socket admits the CLI, like the
+relay, by kernel peer proof that it runs in this Session's Agent tree. The CLI
+supplies no caller authority: the Session bridge admits the call as its agent and the
+ordinary Action routing owner resolves its approval profile once. Pending
+approval returns `approval_request_created` with its `artifactId` and creates
+the ordinary Inbox approval; `--wait` also returns this pending result.
+A missing, unreadable or retired advertised context fails without consulting
+the person's credentials. Ending the Session retires the transport, including
+for a process holding a captured context. Without a Session context, CLI Actions
+retain the person's existing CLI behavior. The existing local transport supports
+Linux and macOS; this change adds no Windows transport.
+
+The Session bridge selects its Home and execution context. Generic Session
+invocations reject standalone CLI transport selectors such as `--server-id`,
+`--machine-id` and `--project-directory`; resource targets belong in the Action
+input. Local file-transfer flags and CI-step generation require a person CLI.
+The broad runner daemon bearer is never projected into the shell environment.
+
+Approval profiles govern Happier Action admission, not arbitrary shell access.
+Without Agent isolation, an Agent can read the person's stored credentials and
+invoke the CLI separately. Isolation is the hard boundary protecting those
+credentials. Isolated Agents currently share one OS user, so a deliberate Agent
+could read a sibling Session's bridge token and act as that Session. A profile
+does not provide isolation between those sibling Sessions.
+
+The existing Account policy Actions own CRUD: `actions.policy.get` accepts
+`{profiles:true}`, and `actions.policy.set` accepts `profileChange` with `create`,
+`update` or `delete`. Existing Session attachment uses `session.approval_profile.set`
+with its metadata revision; Run attachment uses the native
+`execution.run.action` control `approval_profile.set`. Both accept a nullable
+reference. The existing Workflow-definition and trigger update Actions own
+their respective reference edits. Trigger `actionApproval: automatic|ask`
+remains exact reviewed child consent, so it is distinct from the profile overlay.
+
 `resolveActionApprovalRouting` is the single approval decision. It answers three things —
 whether approval is `required`, which `flow` carries it, and what `result` custody applies — and
-every host consumes that answer rather than re-deriving one.
+every host consumes that answer rather than re-deriving one. Hosts supply facts, never a boolean
+answer (`ActionExecutorDeps`): `readActionsSettings` (the host's current Actions settings; a
+Workflow invitation's retained restrictions are tightened with current ones by
+`tightenActionsSettingsV1`), `readApprovalOwner` (`'receiver'` when a receiving signed root owns the
+Ask, e.g. original CLI finite Project admission) and `readSettingsDeclarationOperation` (an installed
+Settings declaration's operation, classified like the built-ins).
+
+In 0.3 development, signed-root CLI requests with live-only input custody return
+the executor's persisted approval receipt before the person decides. The daemon
+retains the original private input and blocking invocation until decision or
+shutdown; closing the acknowledged terminal request does not withdraw it.
+Disconnecting before that receipt still cancels the request. Actions whose
+results also require live custody keep their original blocking response. A signed
+local CLI invocation of a contributed Action with live-only custody reports the
+persisted approval Artifact ID on its progress stream while awaiting its result.
 
 The required-ness comes from Action Settings when they are present, and otherwise from the
 default floor. `safety: 'danger'` rows are picked up automatically from
@@ -6519,16 +11070,45 @@ is separate from danger and egress classification; it is waivable per Action, wh
 human control routes carry verified RPC authority and request cancellation to the
 existing Browser/Computer owner; omitted authority defaults to automation.
 Browser focus shares navigation's input controller and confidentiality drain.
+In 0.3 development, page-level Browser control commands (navigation, history,
+reload, stop, viewport and target changes) do not require a locator observation:
+an intervening page change cannot invalidate their operands. The input owner still
+enforces human control, confidentiality, settled effects and fresh observation after
+hand back. DOM and coordinate automation retain their observation requirement.
 Already-cancelled Browser commands, including controller transitions, return a
 known no-effect failure before reaching control or CDP effects.
 
-In 0.3 development, a present user's UI invocation consumes the same declaration-owned
-approval policy as other callers. Reversible UI intents declare `uiConfirmation: 'direct'`;
-irreversible effects retain the policy confirmation. A dangerous Action without a direct
-UI declaration also asks by default. The executor owns that decision and its confirmation
-host; a caller must not put another yes/no dialog or two-step button before the same Action.
+In 0.3 development, a trusted present person's own UI interaction supplies their
+admission. Account Ask settings and approval-profile Ask or Require do not create
+a self-approval request. Explicit Ask-on-UI preferences use native confirmation.
+The Action's designed local confirmation and
+host-discovered consequences still apply, including irreversible effects unless
+the declaration chooses direct execution. Agent, Session, plugin and other-person
+requests retain their approval policy. Home's signed admission preserves the
+person's original UI invocation at the receiving executor. The executor owns its
+confirmation host; a caller must not put another yes/no dialog or two-step button before the same Action.
 Dialogs that collect a different scope, choose recovery after a refusal, or discard an unsent
 local draft remain separate decisions.
+
+For a confirmed live-only plugin Action on a mounted page, the receiving
+Machine keeps the invocation active while its admitted Before checks run and
+records their outcome on the existing receipt. A detached native confirmation
+from an older development build cannot be approved from the Inbox. Retry the
+Action from its mounted page.
+
+For plugin installation in unreleased 0.3, the native confirmation and approval
+Artifact paths carry the accepted daemon candidate through the same host-only
+approved replay context. Plugin administration consumes that exact review rather
+than preparing another change or rereading the approval Artifact at dispatch.
+Native confirmation does not create an approval Artifact.
+
+Unreleased 0.3 approval records preserve a signed ordinary Account automation
+caller's descriptive `requestedSurface` (for example, MCP), even when its
+immutable execution origin uses the host's UI/CLI representation. That label
+selects caller-facing presentation; it does not confer present-user authority,
+direct confirmation or replay consent. The strict origin retains the signed
+Home, Account, request, target and input proof. Unsigned surface contradictions,
+present-user relabeling and substituted targets remain invalid.
 
 In unreleased 0.3 source, Action confirmation presentation has two independent
 declaration fields. `confirmVerb` is a short literal phrase or the existing
@@ -6536,17 +11116,201 @@ localized-string shape `{ key, fallback }`; omission uses the host's localized
 “Approve”. `irreversible: true` declares that the effect cannot be undone;
 omission is not irreversible. The confirmation button and its destructive note
 read that fact directly, never infer it from `sideEffectClass` or
-`approvalPolicy.uiConfirmation`. Neither field changes who approves, whether
-approval is required, or the person's approval settings. Plugin Action
+`approvalPolicy.uiConfirmation`. `confirmVerb` changes presentation only. An
+irreversible declaration retains the local UI confirmation unless the declaration
+explicitly chooses direct UI execution. These fields do not change who may approve or
+override execution authority. Plugin Action
 declarations and the strict daemon Action projection carry the same optional
 fields, resolving plugin keys through the plugin's admitted translation bundle.
 
 An actual completed host confirmation can supply `presentUserConfirmation` for that exact
 Action on UI or CLI; opening a form or pressing its ordinary submit button is not a completed
-policy confirmation. Explicit per-surface Ask settings still win, and waivers suppress the
-default for waivable Actions. Contextual safety uses that same policy and preserves these
-overrides; it does not grant execution authority. The executor supplies contextual safety
+policy confirmation. A trusted person's direct UI submit answers the automation
+default, while declared product reviews and contextual host preflight reviews remain.
+Explicit per-surface Ask settings still apply to automation and other-person
+requests, and waivers suppress the default for waivable Actions. Automation Runs
+invoke their Action on the `agent` surface with `account_automation` authority and an
+`automationRun` caller, the same surface as workflow steps (owner decision,
+2026-11-15), so they follow Agent approval routing. A CLI approval prompt decides
+only when a person is at an interactive terminal; otherwise the request stays open
+for another surface to decide. The person's own
+UI interaction retains the designed confirmation without a self-approval request.
+Contextual safety uses that same policy; it does not grant execution authority. The executor supplies contextual safety
 after input admission, never from a caller's assertion that a target is private.
+
+In unreleased 0.3, an exact witnessed `workflow.run.start` approval can retain
+its reviewed child Action ids and materialized inputs in the Run's private
+`approvedOperation` accepted-snapshot field. The existing Run owner prepares
+this value before sealing; ordinary starts and new-Run replay do not inherit
+another Run's consent. The shared preparation seam for composite and CI producers
+is `prepareWorkflowApprovedOperationSnapshot`; it stores no Actions Settings waiver.
+Live-only, confidential or unsupported deferred inputs retain ordinary child approval.
+Contributed Actions can retain exact reviewed operands when the accepted leaf's
+frozen declaration includes its confidential input paths and the operand contains
+no confidential values. Older snapshots without those declaration facts retain
+ordinary child approval. The Run admission reader matches the accepted invocation
+and approver Account before lending its consent through the same child issuer.
+An authored producer-result reference can instead retain its block id, scope and
+field path in that private snapshot. At child admission, the existing Workflow
+owner resolves it from a completed invocation in the same Run and compares the
+entire concrete semantic input before normal Action preparation. A missing result,
+different Run or changed operand supplies no approval; the stored reference alone
+never authorizes a variable input.
+
+Host-reviewed children in unreleased 0.3 use one in-process issuer at the Action
+executor. Host-local declarations may be static or select demanded children from
+the parent's already-normalized input; only their closed resolved plan enters
+the private review, never the selector or declaration itself. Prompt saves declare
+their exact folder creation when requested, and Session Delete declares its exact
+Stop target through this same preparation owner. The parent prepares the exact demanded Actions, roles, normalized
+inputs; the Machine target comes from that input through ordinary Action routing,
+not a second placement tuple. Their explicit Require choices
+are folded into the parent's review. The admitted parent exposes a private
+`hostReviewedChild` invocation port, which admits only an unambiguous exact match
+against the declared plan. Deployment roles whose concrete operand is produced
+by receipt admission declare their Action and role first; their existing domain
+owner supplies the concrete input after admission. Prepared dispatch does not reread the
+parent's policy. A parent demanding a default-Ask child must itself default to Ask,
+and its review must show that demanded child. The private review preview retains
+the role, Action and normalized input containing its target Machine. Deployment receipt admission is a domain
+adapter into this issuer, not another proof owner.
+
+An unreleased 0.3 host declaration can identify explicit runtime work with
+`machineRuntimeDemandForInput`. The generic preparation owner passes its exact
+Session or Machine target to the host's existing reviewed-child preparation;
+passive observation and unresolved group selectors do not imply one Machine's
+runtime demand. Host preparation may return children plus an invocation-private
+`executeAdmittedAction` closure capturing its exact resolved target and operand;
+only children enter the serialized review plan. The executor calls that closure
+after approval and binding the original `hostReviewedChild` port, before operation
+or effect dispatch. Its `execute(context)` continuation retains the same admitted
+facts and child port; an already-admitted child does not discover fresh wake
+demand. The continuation's optional prepared Machine target is retained as the
+host-private `admittedMachineTarget`, not as a replacement for a signed Session
+target or caller defaults. Existing Run exact-target routing refuses a moved
+Session; Resume compares at its fresh Home-scoped target owner before transport,
+instead of silently selecting the new Machine or moving the Session back.
+Default and enqueued Send declare `activation: 'accepted-input'`: admission still
+reviews their paid-wake child, but their accepted-input owner invokes it only after
+enqueue/ACK for local delivery. Forwarding any Send through the public Action
+transport requires the guest runtime before input can be accepted, so the shared
+runtime-demand projection enters Home's existing managed wake before dispatch.
+Explicit `requestedAction.kind: 'send_now'` also declares finite runtime demand
+for local publisher delivery. The port's
+`preparedChildren` projects concrete prepared facts;
+only its existing exact-plan `invoke` grants child consent. These are in-process
+contracts, never transported authority.
+
+Managed Create's enrollment identity declares its demanded isolation children.
+The original Account dispatcher carries an admitted parent through its existing
+private requester invocation; controller dispatch retains the existing creation
+codec. At the receiving managed adapter, the admitted Home and controller bind
+the normalized Create, and the same child port matches its declared plan before
+issuing child consent. An undeclared child retains ordinary Action approval.
+The managed continuation alone is not a confirmation. These are unreleased 0.3
+private host carriers, with no new credential or persisted approval format.
+
+The same issuer can carry an admitted child's value-free Action, role and exact
+input digest through the existing requester HTTP signer or Machine RPC source-execution signer. The installed signature
+binds that projection together with the unchanged root and exact HTTP operands;
+it is not another credential or an independently issuable approval. Home resolves
+the domain's admitted-job scope once and passes its typed result to route
+consumers. For a copied Environment, that scope is the Environment allocated by
+the original create request key, not any Environment the Account can otherwise
+manage. Catalog Domain children use that allocated Environment relation and
+ordinary Domain admission; the root remains the original create. A native Publish
+child likewise retains the original Publish root and exact prepared Deploy operand,
+while its receiving Machine supplies ordinary target admission. Absent child
+projections retain the existing signature format.
+
+A person-confirmed operation can also retain its normalized parent projection
+for trusted internal domain continuations through the same issuer. Dynamic plugin
+`actions.execute` calls supply their concrete Action and input at invocation; they
+need no predeclared child list or separate per-step policy read. The projection
+is data, not a credential or transported proof. Original Account, requester and
+custody admission remain authoritative. Saved triggers do not acquire this
+person-confirmed continuation and still honor current child Require settings.
+Contributed inputs retain their ordinary `action.invoke` envelope, including
+scalar and omitted operands. The existing target owner normalizes the operand
+before dispatch; the parent's consent matches that invocation's semantic input,
+not a second operation inferred from declaration-produced defaults.
+
+A reviewed Service Move keeps its original SOURCE envelope and requester when
+invoking a physical receiving worker. That worker independently admits custody
+and per-member placement before issuing its exact child continuation and entering
+the existing child review. This continuation supplies neither a new local grant
+nor a rewritten root Machine identity; ordinary native authorization and domain
+revision checks still apply.
+
+In development 0.3, an original host Service Stop Ask stays with the original
+Account key-holder. Human CLI approval delivers the exact reviewed Stop through
+the existing signed credential-free native carrier. The original Account keeps
+the approval Artifact; replay does not disclose its sign-in or send a generic
+`approval.request.decide` to the Service's Machine. Already signed native
+approvals keep their originating Machine custody.
+
+Development trigger saves can opt into exact-input consent with
+`workflow.trigger.add { actionApproval: 'automatic', ... }` or the same choice
+in a selected trigger's update patch. The host materializes the child inputs
+and uses `prepareWorkflowApprovedOperation`; callers cannot supply the proof.
+The existing private Automation definition stores `actionApprovals` keyed by
+trigger id, and an authenticated occurrence retains that operation in its
+accepted Run. The receiver reopens that selected enabled trigger before using
+the existing exact Action/input comparison. A changed command or Action,
+withdrawn consent, or stricter current Ask policy follows ordinary approval.
+Choosing `ask` or disabling the trigger removes its saved consent. This writes
+no Action preference and introduces no grant table. A saved Workflow can
+authorize its declared native `workflow.trigger.add` step to add an enabled
+once schedule to itself. The step pins the Workflow and project, and an
+earlier step in the same accepted Run supplies the schedule. A different
+step or Workflow, an edited declaration, or a recurring result needs ordinary
+approval. Action-event checks can retain
+structured `trigger_event` bindings for JSON stdin and declared environment values.
+The saved operation pins the field structure, literal values and command operands;
+the private Run reader resolves the variable fields from that accepted Run's Event
+payload and matches the concrete invocation. Event values never become command
+text or executable arguments. Deployment triggers use that
+same `actionApproval` choice and record a `deployment_sha` binding: only the
+commit SHA and invocation request key vary; the authored Home, Environment,
+target link, source selectors, source method and busy behavior remain exact.
+An Environment edit, including changing protection to Production, does not
+withdraw this saved choice. Domain admission still validates the actual deploy.
+The stored reader translates the former development-only deployment consent
+record into the same operation using its original person proof and saved
+program. It neither reads nor compares an Environment-content basis; new saves
+write only `actionApprovals`.
+
+Development API-token deployment consent is the optional
+`ApiTokenGrantV1.deployApproval: 'automatic'` choice on an exact single-Environment
+grant for `deployments.deploy` and `action.operations.get`, with no approval,
+creation, Session or Machine grant. Direct grant authoring and deployment
+authoring both use the existing person/approval-decider proof owner before
+storage. The shared policy reads this choice after explicit Require; absence
+uses ordinary approval policy. It does not reopen a token consent record or
+read Environment content, and Production changes do not renew consent.
+
+The receiving Action executor reopens the admitted Run and its exact invocation
+at preparation and dispatch. Only an exact Action/input match supplies consent;
+independent authority checks always apply. Ordinary stored consent still honors
+current explicit Ask policy. For a person-reviewed Run, the fresh canonical Run admission
+can instead resume its exact demanded child through the same host issuer,
+without a second Ask. That invocation-scoped continuation is never stored or
+transported with the consent object. Saved-trigger admission uses the same
+issuer without a folded review, so its current explicit Require still applies.
+The child's original Home-bound authorization and credential ceiling stay intact,
+rather than borrowing the Setup parent's grant.
+Missing, revoked, unreadable or mode-inconsistent evidence restores ordinary
+approval policy. Existing Run access and plain/E2EE envelopes own disclosure;
+this field grants no read access and is never public Action input or a
+transported bypass. Same-Run reload retains the stored evidence without replaying
+settled children. A current installed Run publisher can dispatch a reviewed
+managed-Machine child to another Machine of the same Account only when Home
+can open that Run's stored approval and match the exact Action/input, including
+the receiving `machineId`. Home binds the execution authorization to that
+receiver's installation; the publisher never signs as the receiver. The daemon
+still applies its own exact-match/current-policy admission on the Agent surface.
+Team-shared targets, unreadable evidence and retired publishers do not acquire
+this cross-Machine authority; the incumbent assigned-host behavior is unchanged.
 
 In 0.3 development, `workflow.trigger.add`, `workflow.trigger.update` and
 `workflow.trigger.remove` use the shared dangerous-Action approval default on
@@ -6556,14 +11320,38 @@ materialized `trigger_write` policy check; approval never supplies that authorit
 The host-stamped approved continuation executes under that original request rather
 than creating a second approval.
 
-Development FIN placement: the nine `workflow.trigger.*` and `session.trigger.*`
-Actions are Account data on the Automation owner. Every Account host composes the one
+In unreleased 0.3, a committed trigger write returns its saved set revision
+and the selected trigger revision when present. A failed follow-up appears in
+the optional `postWriteFailure` Action failure envelope on that receipt.
+A projection failure can leave the set's private details unavailable. A failed
+Channels binding change leaves the saved trigger revision available for recovery.
+The receipt carries the binding Action’s typed refusal when available. An
+unclassified binding exception returns a generic Action failure. The CLI's
+Account executor uses its contributed Action dispatcher for automatic PR
+attachment. An uncoded attachment exception records the request ID, redacted
+message and top frame in the executing CLI or daemon's local file log.
+Older strict 0.3 readers require matching source for this result field.
+
+Development FIN placement: `workflow.trigger.*` Actions own Account trigger data,
+including triggers attached to a Session. Every Account host composes the one
 Protocol trigger owner through `createAccountWorkflowTriggerActions` (CLI with its
 credentials, the UI front door with its captured Account), so Account-owned trigger data
 does not require a reachable Machine. Host-dependent facts do reach a Machine:
 another caller's write (agent-start policy and materializer) is relayed to the
 authorized host, and Keep going on an opened Session reads native-goal ownership over
-that Session's `session.goal.get`. An unreachable host yields typed `target_unavailable`.
+that Session's `session.goal.get`. An unreachable host yields typed `target_unavailable`
+when native Goal ownership cannot be established. After the Goal-only read
+settles with no native owner, Keep going admission uses a separate non-waiting
+read for the live runtime's selected-surface Role-policy result when needed.
+A proven workspace-write refusal returns `role_policy_unenforceable` before the
+trigger is added. An undecidable or omitted Role-policy result allows arming
+once ordinary Session admission succeeds. The same Role-policy decision protects
+the later Run start.
+
+Before and After Action filters reference only the closed occurrence evidence.
+Terminal outcome fields apply to After Actions. Raw Action input and output
+are unavailable in both phases. Trigger add and update report an invalid
+condition at the field pointer and name the fields available in its phase.
 
 In unreleased 0.3 source, New's managed Workflow continuation acquires and enrolls
 the reviewed Machine through the existing managed-creation owner, then admits the
@@ -6592,8 +11380,12 @@ arms, not generic plugin Events. Their private PR selection uses the existing
 revision-bound Automation definition envelope. Channels owns the Session↔PR link
 and the trigger-specific binding; list and attachment therefore need the Session's
 authorized Machine even when the Session is closed. An unavailable binding reader
-must not fabricate an empty link list. Removing a trigger retires its scoped binding
-without discarding the Session's PR link.
+must not fabricate an empty link list. Disabling a PR trigger uses the same
+exact Automation and trigger cleanup path as removal. Channels checks the
+committed trigger state before disabling its scoped bindings, including
+explicit attachments. Removing a trigger or its set disables bindings
+created automatically by Save. Both operations preserve the Session's
+PR link. A failed detach appears in the committed receipt's `postWriteFailure`.
 
 The GitHub checks source projects one rollup into `checksCompleted`, `checksFailed`
 and `checksPassed` events. The scoped `ciFailed` adapter consumes that same
@@ -6614,12 +11406,12 @@ These are 0.3 development contracts, not evidence of released availability.
 The flow is `deferred` when the caller cannot hold a blocking waiter: the public Action API, which
 reports a created approval artifact to its caller, and the present-user UI, whose mounted
 continuation follows the artifact and consumes the replayed typed result. In 0.3 development,
-CLI invocations also return `approval_request_created` with the Artifact id before exiting;
+replayable CLI invocations also return `approval_request_created` with the Artifact id before exiting;
 they do not silently retain the daemon HTTP request while waiting for a human decision.
 Explicit `approval.request.create` uses the same surface and custody policy for its
 target Action; an ordinary CLI/UI proposal can therefore execute after the requesting
 invocation ends. Live-only input remains ineligible for explicit durable creation,
-and live-only result custody retains its existing continuation requirement.
+and live-only results reach the deciding person through deferred execution.
 The operation has not executed when that result returns. In development source,
 the mounted experimental Provider-model confirmation retains its exact invocation
 through the existing blocking approval owner. Changing its Agent target, Home,
@@ -6628,62 +11420,77 @@ Inbox approval cannot replay the retired field intent; the canonical executor
 returns `approval_stale`. The shared approval policy still owns waivers, and a
 successful live approval writes the confirmation once.
 
-Ordinary approved results stay schema-complete in the private approval Artifact,
-including blocking Session/MCP calls whose effect runs on the approving app.
-The original waiter consumes that private receipt. Public approval reads,
+Ordinary approved results stay schema-complete in the private approval Artifact.
+Durable Session/MCP proposals return deferred approval custody, and their caller
+can read the settled private receipt. In 0.3 development, terminal deferred
+Agent/MCP approvals with a Session caller outside Discussion reply settlement
+deliver an observation-safe result to that original Session through existing host input admission, allowing an
+ended turn to continue. The originating Account owns this delivery; standalone
+CLI clients delegate publication to its origin daemon. A scoped execution proof
+does not authorize the additional input. Result input
+carries Account automation's default permission ceiling and no human permission
+intent. Existing input identity joins repeated delivery attempts; an unavailable
+input target returns its typed refusal while the execution receipt stays recorded.
+Accepted or nested-approval acknowledgements do not publish a terminal result.
+Public approval reads,
 decisions and Action observations independently apply the Action's observation
 projection; those redacted views are not caller receipts. This is a 0.3
 development contract, not a claim about released availability.
 
-The result-custody exception is
-`approvalResultCustody: 'live_only'`, where the exact invocation stays the blocking waiter because
-its raw result must never become durable artifact custody; such a row must declare both a required
-result and a safe observation projection, which the spec schema enforces. Three rows declare it for
-a show-once bearer:
+In 0.3 development, a fresh deferred live-only result reaches the authenticated
+deciding human through both direct approval execution and exact-daemon replay.
+The shared decision-result owner selects that custody once. Repeated decisions
+and recorded reads retain the observation projection; a receipt-only CLI caller
+receives `approval_result_held` rather than an incomplete authentication result.
+All callers of the shared UI approval continuation receive
+`approval_result_held` in place of `invalid_action_output` when a live-only
+Action ran successfully and its recorded observation cannot satisfy the Action
+output schema. The continuation can still
+return an existing schema-valid observation, such as an `awaitingManual` status
+and attempt id. Voice treats `approval_result_held` as an executed operation
+whose result stayed with the approving person and tells the agent to avoid
+repeating the operation.
+
+The result-custody exception is `approvalResultCustody: 'live_only'`: its raw result
+must never become durable Artifact custody. An original present-user invocation
+retains blocking result custody; an automated request with durable input defers
+the result to the deciding person. Explicit proposal creation also defers because
+it has no target invocation to retain. Each such row declares a required result
+and a safe observation projection, which the spec schema enforces. Examples include:
 
 - `teams.credentials.externalKeys.create`. Its result is `{ token, key }`. The bearer token
   reaches only the live caller, and the observation projection keeps just the non-secret `key`
   summary for the artifact.
 - `account.apiTokens.create`. The API token is shown once and stored only as a digest, so like
   the external key it stays on the admitted invocation and never enters approval history.
-  In current 0.3 development, Agent/MCP creation also retains that blocking
-  invocation. The approving app sends its authenticated decision to the existing
-  exact-daemon replay owner, which resumes the original waiter; the bearer goes
-  only to that requesting caller. Approval history, observers and repeat decisions
-  receive only the non-secret summary. For signed Session requests, the exact
-  daemon replay owner privately retains the deciding human's admitted Account
-  context for the approved token effect, bound to the Artifact, original request,
-  reviewed input, Account, Home and Machine. This is a one-shot live continuation,
-  not an upgrade of the Session root or use of the daemon's ambient credentials;
-  cancellation/currentness checks fail closed and release retained custody.
-  Approved execution rechecks current Action availability and policy before
-  invoking that retained native port.
-  Native Session transcript normalization retains the correlated built-in
-  Action's observation projection and applies it before normalization and
-  Account-mode sealing. Both displayed output and `_raw` contain that safe
-  projection; the live native tool response still belongs to the requester.
-  A later read of redacted history cannot recover that one-time receipt.
-  Encryption access remains a trusted-device
-  UI/interactive-CLI operation: automated creation with `encryption` returns
-  `api_token_encryption_not_ready` before an approval or effect. The deciding app
-  cannot prepare a compound credential for this requester using the existing
-  decision-only continuation, so no wrapping secret or new secret store is added.
+  In current 0.3 development, creating a PAT is a human-only UI action.
+  Agent/MCP creation, including Session-origin requests, is refused as
+  `action_disabled` before approval or execution, so a new bearer never enters
+  an agent flow. Agents/MCP may request PAT revocation through the normal
+  approval card; the effect runs after the person approves. The creating
+  person's live UI invocation receives the once-shown bearer, while approval
+  history, observers and repeated decisions retain only the non-secret summary.
 - `plugin.webhook.endpoint.ensure`. In 0.3 development, Agent/MCP can request endpoint
-  setup, with present-user execution authority and a user-waivable approval default.
-  A waived automated request returns `present_user_required` without creating an
-  approval Artifact or endpoint. An ordinary requester receives an approval Artifact reference; only
-  the deciding human's fresh `liveExecution` can contain `oneTimeGeneratedSecret`.
-  Observers, approval history and repeat decisions retain only endpoint id, revision,
-  public URL and readiness. `plugin.webhook.endpoint.read` is also discoverable on
-  Agent/MCP and keeps present-user authority; it never returns a credential.
+  setup as a person-class Action with a user-waivable approval default; a waived
+  automated request runs directly and retains its intentional live result. A
+  detached approval's deciding human can receive the fresh `liveExecution`.
+  The live result can contain `oneTimeGeneratedSecret` and a capability URL.
+  Observers, Session transcripts, approval history and repeat decisions retain
+  endpoint metadata without the public URL or one-time secret.
+  `plugin.webhook.endpoint.read` also keeps present-user authority and live-only
+  result custody: its live URL is available to the caller, while retained
+  observations contain endpoint metadata only.
   Plugin-provenance-only correspondence and target convergence are not Agent/MCP
   operations. Existing direct setup retains its live result; lost disclosure uses
   the existing Webhooks credential-rotation flow, not another endpoint or secret store.
 
 For a present-user invocation, these rows retain the blocking result rather than
-durable raw-result custody. API-token creation explicitly keeps that same custody
-for Agent/MCP requests. Other Agent/MCP present-user requests remain deferred and
+durable raw-result custody. Agent/MCP requests with durable input remain deferred and
 return their Artifact reference; only the deciding human receives fresh live custody.
+Private-input requests still retain their original invocation. In 0.3 development,
+a successful approved effect returns `approval_result_held` to an automated caller
+without live-result custody; the Artifact keeps the observation-safe execution receipt.
+Obtaining a fresh live result uses the feature's existing retry or credential-rotation flow.
 If the live invocation is lost, the secret is intentionally unrecoverable: revoke or
 rotate it through the existing credential owner.
 
@@ -6695,6 +11502,30 @@ the private replay transport. Direct API-token and restricted Session-runner
 credentials cannot use that raw transport. A keyholder who deliberately exports
 or grants access to a private Artifact can still disclose its raw contents.
 
+Signed HTTP requests in 0.3 development carry the existing execution authorization,
+Machine signature, target and optional child proofs in a closed V1 JSON frame
+(an installed controller's managed-policy proof, which embeds the original Action
+authorization, uses the same frame as its only member),
+identified by `x-happier-action-body: v1` for mutations. Signed GET reads use POST
+at the original URL with `x-happier-action-body: get-v1` and the same frame without
+a logical body. Home derives these read routes from the original GET routes,
+preserving their scoped hooks, schema and handler; a routing constraint separates
+them from ordinary POST operations at the same URL. The credential HTTP serializer moves
+these proofs out of headers; Home unwraps the frame before route schema validation
+and authenticates the original method, path and body with the existing verifier.
+Unknown frame members and simultaneous proof headers are refused. The frame is
+transport framing, not a new credential, admission or Action input version.
+Unframed requests retain the existing verifier. Both CLI
+and Home must load this development transport change before sending framed
+requests; an older Home refuses the frame rather than accepting weaker proof.
+A managed-policy proof binds the installed controller, custodian, managed row,
+intent revision, purpose, and HTTP request. Full rows also bind the native
+resource digest. For sealed presets, Home verifies the structural proof and the
+installed controller opens the sealed resource. The controller keeps provider
+coordinates and credentials inside the preset content.
+Read proof bodies cannot follow a cross-origin redirect, under the same credential
+redirect policy as signed mutation bodies. Header and body parser limits are unchanged.
+
 The execution authorization has no fixed expiry. Approval settlement does not
 invalidate its signature: spending it also requires the exact Machine signature,
 current credentials and current source authority. The approval execution claim
@@ -6705,8 +11536,10 @@ copied from a transcript alone cannot supply that Machine proof.
 such as passwords. The artifact carries only the declared input projection from creation, and a
 replay without the live invocation fails closed. CLI rows with either live-only custody declaration
 retain their blocking invocation; Agent and MCP blocking callers are unchanged.
-In 0.3 development, deciding a request whose live input invocation has ended settles
-the Artifact as `failed`, with `approval_stale`, reason `live_invocation_unavailable`
+In 0.3 development, lost private invocation custody uses `approval_origin_unavailable`,
+with reason `live_invocation_unavailable`, for both built-in and target Actions. Actual
+subject or currentness changes retain `approval_stale`. Deciding a target request whose
+live input invocation has ended settles its Artifact as `failed`
 and `effectAttempted: false`. The Approve Action returns that typed refusal, including
 on repeat decisions; the requester and Inbox can read the same terminal receipt.
 Re-run the original Action to supply fresh live inputs. An attached caller instead
@@ -6714,37 +11547,176 @@ executes once with its retained input and receives its terminal result. Approval
 history never acquires the omitted inputs, and durable-input replay is unchanged.
 
 The development personal Saved Secret `secrets.create` and `secrets.update`
-Actions use this live-only input custody when carrying a value. Their observation
-projection omits the value. Present-user UI writes act directly, while Agent,
+Actions use this live-only input custody when carrying a value or source. Their observation
+projection omits both. The same Actions link an external vault descriptor through
+the existing resource writer, using `source` instead of `value`; updates retain
+the resource identity and revision line. The CLI accepts the external descriptor
+with `--source-json` and does not prompt for a scalar value. External resources
+remain personal: creating them with recipients, promoting them, or adding grants
+is refused with `recipient_mode_unsupported` by the client for E2EE and the Home
+for Plain content. Present-user UI writes act directly, while Agent,
 CLI and MCP writes ask through the shared spec-owned policy. `secrets.list`
-returns owned resource metadata only; create returns its canonical resource ref.
+returns owned resource metadata only, including `secretRef`, the canonical reference
+for binding consumers. A Deployment secret source uses that `secretRef` and
+`updatedAt` as its `resourceRevision`; `secretId` remains the lifecycle operand
+for update/delete and is not a binding reference. Create also returns the canonical
+resource ref.
+Supplying `secretId` to `secrets.list` selects one resource and includes `usedBy`,
+the existing value-free Saved Secret reference census (`owner`, diagnostic `path`,
+and optional owner-supplied `referrer: { kind, id, displayName? }`). Ordinary lists
+do not run a census. `usedBy: null` means complete reference coverage is unavailable;
+an empty array means the census found no references. The app reads held Account
+Settings and catalog metadata for the census. The CLI reuses the existing delete
+preparation. In development, the selected Secret's Used by presentation also
+opens Deployment content admitted for the current Account. It shows an
+Environment name when that content confirms the binding, and the generic
+Environment label when the read cannot establish a name. The deletion census
+continues to carry the coarse reference. Paths are diagnostic, never names or
+navigation ids.
 The `updatedAt`/`expectedUpdatedAt` fields on these Actions are aliases for the
 private resource's revision concurrency token, not wall-clock timestamps.
 The existing encrypted/plain private-resource mutation owner remains the writer;
 these Actions do not recreate the retired Account Settings secret writer.
 
-In 0.3 development, `requiresExactDaemonApprovalReplay` is the shared replay-custody
-owner. An unsigned host-CLI request for any Account-placed Action with durable
-(`approvalInputCustody !== 'live_only'`) input and no Machine/workspace effect is replayed by the approving app
-through its authenticated Home adapter, using the exact reviewed input. Placement
-is resolved by the Action spec from that input, not just its default placement. Replay
-preserves the original provenance on the Artifact and rechecks current policy,
-Home/Account identity and access. The approving app executes the reviewed Account
-effect as a fresh present-user invocation. Eligible signed Agent-Session Account
-requests use this same app-owned effect after validating their original
-installation signature, Action id, input and requester. That signed automation
-carrier remains immutable provenance, not effect authority. Profile Actions retain
-their declared authority; this custody rule does not make them mandatory present-user
-Actions. Schema-admitted client effects requested from UI, Voice, Agent or MCP by
-a host or Session also replay in the approving app's mounted owner. This includes
-Voice unmute: the requesting Session's Machine does not own the client's microphone.
-Signed Account-admitted Session proposals for client effects retain the same
-signature verification and human replay authority. Plugin callers,
-Machine/client-placed CLI Actions and live-only inputs retain
-exact-daemon custody.
-The existing host Account-effect eligibility remains with the same owner;
-Home continuation uses the shared client-placement rule. The app does not classify
-families independently.
+The 0.3 development `secrets.shared.repair` Action exposes the Saved Secret
+editor's **Finish sharing** recovery to UI, Agent and MCP callers. Its closed
+input names only the resource and exact revision; its closed result reports
+`complete` or `incomplete` with that identity and revision. The answering app
+uses the existing Account encryption and recipient-envelope repair owner to
+prepare only owed envelopes for the already-approved audience. Neither values,
+data keys nor envelopes enter the public Action input or result. The existing
+recipient-readiness view explains incomplete recovery. Automatic custody sweeps
+and repair after approved writes remain internal owner maintenance.
+
+The 0.3 development `secrets.shared.reveal` Action is a narrower client-only
+person operation: exact shared reference/revision input, resource-management
+admission, and a value-free displayed/hidden/cancelled result. The value is shown
+only in the person's app and never returned to any caller. Agent and MCP callers
+may request it as an ordinary default-Ask Action (owner ruling 2026-10-29): the
+request creates a value-free approval Artifact, agents cannot answer their own
+request, and the person's Allow replays it once in the approving app as that
+person's own display. The requester and the Artifact receive only the value-free
+outcome; a person may change the default to Allow per surface. CLI, RPC, Voice,
+API-token and plugin surfaces are not offered it. Its mounted app controller owns transient display custody. Explicit Copy
+is a gesture/result on that disclosure's metadata entry, not a second Action or an
+automatic side effect. After an Allow the approving app opens a sheet holding the
+same shared value row; the Allow is the only confirmation, and closing the sheet
+before the value opens settles `cancelled`. This is 0.3 development behavior, not
+a claim of released availability.
+
+In 0.3 development, the Saved Secret page's two value-free reads are also
+Actions for UI, Agent and MCP callers (not CLI, RPC or Voice):
+`secrets.shared.disclosures.list { resourceId, cursor? }` pages the disclosure
+history (who, when, which reference and revision, reveal and copy outcome) and
+`secrets.shared.recipients.list { resourceId }` returns the envelope census as
+recipient account, readiness or its unavailable reason, and envelope status,
+with content keys and fingerprints removed. Both are safe, client-placed reads
+with no default Ask: the answering app runs the same reader its screen mounts
+with its own Home request, so the Home's owner-only admission decides both, and
+a refusal arrives as its typed code. Neither returns a value, data key or
+envelope; preparing envelopes stays with `secrets.shared.repair`.
+
+In 0.3 development, `resolveApprovalExecutor` is the single replay-location owner,
+exported through the existing `approvals/approvalRequestV1` entry point. It reads
+the stored request and the Action's input-aware placement. Account and client
+effects run in the approving app, regardless of the requesting surface or signed
+carrier; Machine and Session effects with captured daemon custody run on that
+Machine's daemon. A direct unsigned present-user UI Ask can have no originating
+Machine. It then re-enters the built-in app adapter after approval, which sends
+the effect to the Machine or Session selected by the reviewed operands. This
+does not relocate signed or automated origins, private inputs or retained live
+invocations.
+Native Deploy, Rollback, Promote, Teardown, Domain add/remove/verify and unprepared
+target Link roots return to their retained controller Machine. Domain add/remove replay uses
+that host's operation acceptance; a missing acceptance or request identity keeps
+`operation_unavailable` and names the missing fact in the stored execution error.
+
+In 0.3 development, Rollback follows the same interactive review policy as
+Promote. The controller shows the retained version, the version currently on
+the target, and the effect on data. On an own-server rollback with a selected
+pre-migration backup, confirmation authorizes replacing data from that backup.
+When the UI confirms a review returned by the controller, the receiver rebuilds
+it and compares the full review digest before admitting the effect. Approval
+requests use the fixed prepared input, including when approved from the app,
+the CLI prompt, or CLI `--approve`. Agent requests follow the Account's approval
+policy and use the same prepared input under automatic approval. Preparation
+pins the content Artifact and checks it when reopened. Home's receipt writer
+checks the Environment and target-link revisions, the serving link, and the
+Artifact and rollback operands on replay.
+
+Failed approval executions also retain a validated, code-only cause and any
+producer-authored `effectAttempted` value through settlement, public reads and CLI JSON.
+An older execution without those diagnostics remains readable; a bare transport
+refusal does not establish whether an effect was attempted.
+Project Open retains its finite refusal details, including retry timing and
+remediation, in approval and operation reads. Its materializer supplies the
+effect boundary: a refusal before cloning records `false`; a known checkout
+failure after cloning records `true`.
+Native Domain failures name the failed native step and any known required fact.
+The approved execution retains the existing host operation address, so the
+person can read that operation's failure receipt after the call returns.
+An implicit CLI Environment create with no daemon for its Account and Home
+refuses before dispatch with `daemon_unavailable`, the configured Machine and
+the `--machine-id` remedy. An explicit target uses the existing placement owner.
+A Link with prepared content keeps its
+Account executor. Public approval reads omit private signed authorization;
+the retained Machine target still selects that daemon, which recovers replay
+authorization from the original private Artifact before the effect.
+Link preparation refusals retain their error code and add the failed step and a
+closed reason to the stored execution error, excluding response bodies and keys.
+At issuance, Home captures the Link's admitted Environment and its Account or
+Team owner in the signed binding. Both preparation reads spend those facts:
+target inventory is confined to that owner, and Environment get and the Link
+mutation to that exact Environment on the bound Home. The purpose owner compares
+the signed facts
+without another Environment lookup per read; ordinary resource access remains
+enforced by the receiving routes. Encrypted Link input exposes only its
+Environment routing id, which the opener verifies against the sealed input.
+
+In unreleased 0.3 source, `projects.readiness.read` binds its exact saved Project,
+controller Machine and selected Environment revisions through the existing finite
+read admission. Home admits Project access and selected Environment content at
+issuance. Signed Project, Environment, Domain and content reads then spend that
+scope through the existing custody readers. The encrypted request opener rejects
+a different Project, controller or Environment selection. An empty Environment
+selection still permits the Project's CI and security source facts; it does not
+require a checkout or create a Session.
+
+Session-authored Discussion publication retains its Session publisher. A client
+effect with no available client port returns unavailable rather than moving to a
+daemon. Private input, show-once results and explicitly retained host closures
+stay with the original live invocation. Confidential fills use the person's live
+value or Saved Secret choice. Missing live custody cannot become durable replay.
+Retained native plugin Discussion publications follow the matching-successor
+contract in [Approval is decided in one place](#approval-is-decided-in-one-place).
+Retirement alone does not cancel those person decisions. Attachment-bearing
+publications still need a fresh Ask with the successor's local file sources;
+other live-only requests do not acquire successor custody through this exception.
+For a daemon-owned live invocation the result includes `daemonMachineId`; clients
+relay consent there without reconstructing the effect. Background plugin hosts
+record their stamped Machine in the existing execution-origin target before
+projecting away live materialization context. This routes a Channels Discussion
+publication decision to its original daemon waiter, including retained file
+inputs. A contextual Machine on an app plugin does not select a daemon.
+Otherwise the original app closure or the standalone terminal's published address
+owns the continuation.
+
+CLI and UI adapters dispatch this answer and retain ordinary execution admission,
+requester/credential checks, the execution claim and terminal receipt. Location
+does not grant authority. Signed provenance remains unchanged on the Artifact,
+and app-owned effects use the approving person's authenticated Home adapter.
+New durable approvals use deferred flow; private or explicitly retained
+invocations use blocking flow. Legacy V1 history stays readable and cannot be
+reconstructed as a current executable origin.
+
+In 0.3 development, plugin `discussion.post` and `discussion.reply` retain the
+original invocation through approval and native settlement, including text-only
+publications. Channels keeps the ingress attempt while that decision is pending;
+approval resumes the same publication instead of creating another request.
+An explicit rejection or cancellation settles that ingress as rejected with
+`targetUnavailable` attention and no next due time. The approval Artifact keeps
+the exact decision. Review that decision and repair the target or approval policy
+before submitting a new input; a terminal refused input is not replayed.
 
 In 0.3 development, approval Artifact bodies are private replay custody. A signed
 external request retains `executionOriginV1.externalActionExecutionAuthorization`
@@ -6752,6 +11724,10 @@ and its input signature where required; the Home authorization is bound to the
 original request and requires the selected Machine's signature and current Home
 admission. It is not an Account login bearer. Installation-sealed requester
 context, when present, remains private custody on that carrier.
+The origin also retains the signed original envelope exactly when daemon ingress
+admitted that same root with it; the origin producer keeps no second list of
+roots. Replay therefore reopens the root for its reviewed children, such as a
+Session spawn's setup and Agent readiness children, as the live invocation did.
 
 The shared Artifact kind owner directs all three approval families to the existing
 Inbox presenter. Direct Artifact and edit links use that same destination, with
@@ -6773,15 +11749,17 @@ covers the manifest default and the Account's invoking-surface approval setting)
 the app-shell confirmation, and only then executes. A client-target Action runs through the shared
 present-user gate in the UI. A daemon-target Action is sent with `presentUserIntent: 'confirmed'`
 on `daemon.plugins.structuredMessages.actions.execute`. The daemon's gate admits that carried
-intent and creates no `plugin_target_action` approval artifact. A UI or Voice request without it fails closed
+intent. In 0.3 development, a matching Before Automation uses the existing `plugin_target_action`
+continuation to record its checks before executing the mounted Action. A UI or Voice request
+without required confirmation fails closed
 with `plugin_action_current_intent_unavailable`, so a settings skew between UI and daemon refuses
 rather than executes when approval is required. An explicit waiver is carried as `false`, not
 absence: it overrides the non-safe/declared-confirmation default without changing the Action's
 danger metadata. Explicit Ask-first remains required even for safe Actions; missing settings use
 the manifest default and a failed settings read cannot waive approval. Catalog policy delegates
 to that same requirement rule, with no trusted invocation surface inferred from a catalog read.
-Durable `plugin_target_action` artifacts remain only for requesters that are
-not present in the app: agent, MCP, CLI, the public API and automation ingresses.
+Agent, MCP, CLI, public API and automation ingresses use durable `plugin_target_action`
+artifacts for their approval requests.
 
 In current 0.3 development, confirmation metadata is independent of effect
 classification. A sensitive read can retain `dangerLevel: 'safe'` and declare
@@ -6807,13 +11785,48 @@ use this Action-bound form; their Account writers and encryption/collection owne
 
 A settled artifact keeps only the declared input projection. The admitted `actionArgs` stay
 immutable while the request is `open`, `approved` and `executing`, because deferred replay reads
-them. On the transition into a settled state (`rejected`, `canceled`, `executed` or `failed`, which
+them. On the transition into a settled state (`rejected`, `canceled`, `executed`, `outcome_unknown` or `failed`, which
 includes a failure before execution), they are replaced by the Action's own
 `projectObservationInput`, never by caller-authored arguments. One owner decides this:
 `packages/protocol/src/approvals/approvalRequestTransition.ts` (`decideApprovalRequestTransition`,
 `settleApprovalRequestActionArgs`). Both artifact writers consume it, the CLI/daemon approval store
-and the UI approval writer, and each commits with the revision it read. Only the winner of
-`approved -> executing` performs the effect.
+and the UI approval writer, and each commits with the revision it read. Only the writer that
+commits `executing` can perform the effect. In 0.3 development, the deciding UI or CLI host can
+commit the person's consent and execution claim together from `open` for a local, deferred
+Account Action. If replay preparation refuses before that claim, the host records the decision
+through the ordinary `approved` path.
+
+In 0.3 development, a producer's definitive pre-dispatch refusal can settle the
+approved request as `failed`, preserving its typed reason and
+`execution.effectAttempted: false`. The refusing producer carries that proof as
+the strict Action failure's optional `effectAttempted: false`, including a
+refusal returned across replay RPC. The deciding executor never infers it from
+a reason-code list. The V2 settlement preserves producer `true` and `false`;
+entering replay transport alone supplies neither. The claiming executor settles
+an uncertain effect as `outcome_unknown` and omits `effectAttempted` when the
+producer supplied no evidence. A deciding client that loses an exact-daemon
+replay reply only observes the executor's receipt; it preserves approved inputs
+while daemon admission is pending and never writes a competing terminal outcome.
+Recovery and Workspace readback retain
+that uncertainty without inventing a value. The existing V1 projection is unchanged.
+A transport's explicit not-sent evidence still permits pre-dispatch
+settlement. An already persisted execution receipt wins over a transport error.
+The same settlement writer, input projection and Artifact CAS own both outcomes;
+blocking waiters, public Action reads and mounted continuations consume the
+terminal receipt. Repeating Approve returns that receipt and starts no effect.
+Failure settlement also retains the lifecycle status its owner observed. The
+shared transition writer checks that basis before its existing revision CAS,
+so a pre-dispatch refusal cannot overwrite an execution claim that won meanwhile.
+For a refused transition or revision CAS, the host writer also reports
+`writeCommitted: false` on its private result. An identical executing body is
+then another owner's claim, not proof that this invocation lost a successful
+claim acknowledgement. This fact is neither stored nor added to a public Action
+envelope; an absent fact retains the existing acknowledgement uncertainty.
+
+An exact-daemon replay restores the signed requester's private ports before
+claiming execution. If its Home is unavailable during preparation, the replay
+returns the typed failure with `effectAttempted: false` and leaves the consent
+unclaimed. The existing Artifact transition still selects a single executor.
 
 If the effect runs but its terminal Artifact write throws or is refused, including
 a CAS conflict, ordinary replay returns `approval_execution_outcome_unknown` and
@@ -6844,6 +11857,13 @@ materialization outcomes from the host bridge's observation, never from raw
 findings. Workflow Action-leaf integration is a separate development consumer;
 this declaration does not make every CLI/API invocation blocking.
 
+In 0.3 development, immediate Action failures and failed operation observations
+retain their error message alongside the typed code through completion, Workflow
+invocation settlement and approval replay. Setup retains the native `mode_none`
+refusal for disabled Machine administrator policy, with a readable reason and
+recovery step. This refusal does not describe Account encryption access;
+approval does not enable administrator access or change the Machine's policy.
+
 Workflow `collect_outcomes` collects finished typed failures from immediate
 Actions and from terminal native observation with no failed launches. A launch
 failure alone proves neither that no run was created nor that active work has
@@ -6870,6 +11890,11 @@ currentness after the awaited inventory read. Detached discovery does not enable
 detached walkthrough or explanation narration: those follow-ups remain
 Session-bound until the owning execution-run producer supports them.
 
+Set `includeExecutionRunProfiles: true` on `review.engines.list` to read
+`executionRunProfiles` from the same Machine profile catalog as the launcher.
+Each descriptor carries its full declared `optionsSchema` and any
+`optionsInputHints`. The hints identify the controls the launcher renders.
+
 Detached `review.start` uses `target:{kind:'detached'}` and omits `sessionId`;
 the discovery selector's explicit null is not a valid start input. Its declared
 `cwd` uses the existing Execution Run working-directory schema. The captured
@@ -6877,6 +11902,16 @@ Machine context's Project directory takes precedence when present; otherwise
 the authored detached `cwd` reaches the Run's top-level working location, not
 only its review intent payload. This keeps a checkout review from starting in
 the daemon's default directory.
+
+In 0.3 development, the UI and CLI send `review.start` to the selected
+Machine's requester daemon. An attached start uses the selected Session's
+Machine, and a detached start uses the captured Machine selection. The Home uses
+the same requester-owned work admission as Session start, including Machine
+**Can use** grants. The daemon admits and settles the parent Review Action, so
+its private After hook receives
+the captured PR head and Review round from that settlement. On a shared
+Machine the installed plugin runtime receives the receipt only when it serves
+the invoking Account.
 
 For immediate UI Actions in 0.3 development, caller cancellation does not erase
 a returned effect disposition. The captured invoker retains a received effect
@@ -6891,14 +11926,15 @@ their caller-lifetime and reconnect withdrawal.
 
 For transported RPCs in 0.3 development, the existing `rpc-cancel` follows the
 caller's connection-local correlation through the Home to the exact target.
-The target's `RpcHandlerManager` owns the native acknowledgement: once it has
-observed cancellation, it skips abandoned response encoding and suppresses the
-callback, including cancellation received during asynchronous encoding or
-cleanup. Machine, Session and ephemeral receivers share this owner. Calls with
-`waitForResultOnCancel: true` keep their cooperative result custody; the Home
-forwards that existing policy to the target. Older daemons may still send their
-late result, which an already-cancelled caller discards. Cancellation cannot
-retract bytes emitted before it reaches the target.
+The target's `RpcHandlerManager` owns the native acknowledgement: cancellation
+signals the handler, while the handler's settled success or failure is encoded
+and acknowledged even if cancellation arrived during execution, encoding or
+cleanup. Machine, Session and ephemeral receivers share this owner. The Home
+retires a departed HTTP caller's wait; that connection cannot receive a late
+reply. `waitForResultOnCancel: true` retains the existing cooperative wait for
+callers that can still receive the result. Native deployment callers recover a
+lost reply from their existing Action operation, without repeating the effect.
+Cancellation cannot erase a settled result or retract bytes already emitted.
 
 In 0.3 development, an issued call whose original Socket.IO namespace is
 lost settles as `RPC_OUTCOME_UNKNOWN`, including reads, without waiting for its
@@ -6988,6 +12024,14 @@ analytics field. A cancellation result requires a genuine cancellation signal
 and refreshed repository state; declaring the schema does not establish that
 every process adapter can produce it.
 
+In unreleased 0.3 source, when `scm.pullRequest.openOrReuse` opens or reuses a
+GitHub PR and the Session link cannot be confirmed, the Action returns
+`effect_applied_with_warning` with the existing PR and the link refusal. The
+remaining operation is attaching that PR to the Session. Channels creates or
+rejoins the repository's polling connection during attachment. If the provider's
+connection test refuses, the warning gives the recovery step and the request ID
+recorded in the Channels log. The person can then attach the existing PR.
+
 `scm/operationState.ts` owns the repository operation shape. Git's sequencer
 and unmerged index determine merge, rebase, revert and cherry-pick state,
 unresolved paths and available controls. Stash-apply conflicts do not invent
@@ -7044,6 +12088,11 @@ the head/base query needed to reconcile it.
 
 ## Current mounted UI context (0.3 development)
 
+The phone-preview tools panel, viewer menu, Hide/Show controls and offered stream
+Retry publish through the same mounted inventory. Header and sideband Close use
+the same tools callback; Retry uses the existing relay lifecycle and is absent
+while the tools panel hides the stream.
+
 Home Customize, widget-area Organize and Project widget Expand/Collapse also
 publish through this command owner. They use the human controls' same callbacks
 and remain local to the mounted layout and viewer, without a persistence write.
@@ -7051,6 +12100,10 @@ The AppShell composes these host controls with a plugin page's authored commands
 in its existing current record. Unmount, layout or viewer replacement and native
 background retirement invalidate the old opaque command ids; no answering
 mounted client means typed unavailability.
+
+The Board's visible arrival Dismiss and task-source Retry also use their existing
+local handlers through mounted commands. They update the displayed projection;
+they do not add another Board writer.
 
 The client-placed `clipboard.write { text }` is the shared copy effect for UI and
 Agent/MCP callers, including Usage widgets' Copy query. Its existing safe default
@@ -7060,7 +12113,112 @@ observation projection contain no text, and durable replay cannot reconstruct it
 The answering client must still be available to deliver the copy; approval does
 not supply a clipboard or turn an unavailable delivery into success.
 
-`ui.current_context.read` and `ui.current_context.command.invoke` are client-local host Actions available to UI, Voice, Agent, MCP and CLI callers. In development source, the canonical CLI projections are `happier ui current-context read` and `happier ui current-context command invoke <commandId>`. The read returns the current navigation snapshot and complete opaque command inventory; invocation accepts only a currently published command id. Context data is strict JSON, and executable declarations and descriptors remain closed. The snapshot has no independent command-count or aggregate-byte ceiling: a growing filter or view inventory must not erase its entity or commands. Semantic command launch inputs retain their own operation boundary. The answering AppShell uses the same current-context reader and semantic dispatcher as Voice, retaining mount retirement, current Action availability, declared caller surfaces and approval policy. CLI invocation requires that answering client; headless CLI/RPC hosts have no mounted execution owner and cannot substitute a successful local result.
+The development UI retains two platform/bootstrap exceptions. Browser text Copy
+uses the clipboard owner's synchronous gesture path because WebKit requires the
+write to begin in the click stack; native Copy retains Action admission. The
+root crash fallback and unsupported-WebCrypto startup screen can copy diagnostic
+details before an Account Action runtime is available. These exceptions do not
+grant an Agent another clipboard path.
+
+Pending-field and Session-requirement Saved Secret choices publish listed
+identities or references only. Disabled choices retain their existing reason
+and return typed unavailability. Selection does not return secret material;
+consent, connection grants and persisted defaults retain their existing owners.
+
+In unreleased 0.3 source, `files.save` is the shared client file handoff for native
+and deployment log downloads and Agent/MCP/CLI callers. Its `source` accepts
+`{ kind: 'text', text }` or `{ kind: 'deploymentLog', reference }`; the latter
+walks the finite masked pages of `deployments.logs.read` for the selected build
+or step reference. It refuses changed or unavailable sources without handing off
+a partial file. `fileName` names the download, and ordinary client dispatch selects
+the answering app. The result reports `saved` or chooser `canceled`; an unavailable
+platform returns a typed refusal. File content stays in the live invocation and
+is omitted from approval Artifacts and observations, as with `clipboard.write`.
+
+Mounted approval launchers and enabled Review controls publish navigation to
+their existing review handler. The review's existing Back command closes it.
+These commands do not approve, confirm or repeat the pending operation.
+
+`ui.current_context.read` and `ui.current_context.command.invoke` are client-local host Actions available to UI, Voice, Agent, MCP and CLI callers. In development source, the canonical CLI projections are `happier ui current-context read` and `happier ui current-context command invoke <commandId>`. The read returns the current navigation snapshot and complete opaque command inventory; invocation accepts only a currently published command id. Context data is strict JSON, and executable declarations and descriptors remain closed. The snapshot has no independent command-count or aggregate-byte ceiling: a growing filter or view inventory must not erase its entity or commands. Semantic command launch inputs retain their own operation boundary. The answering AppShell uses the same current-context reader and semantic dispatcher as Voice, retaining mount retirement, current Action availability, declared caller surfaces and approval policy. While a Details workspace is focused, the snapshot's area is `workspace`, and the entity and commands come only from what that workspace hosts, on phone and desktop alike; the page behind it and that page's host controls are withheld. CLI invocation requires that answering client; headless CLI/RPC hosts have no mounted execution owner and cannot substitute a successful local result.
+
+In unreleased 0.3 source, mounted Browser, Computer, Services, Board and phone-preview presentation controls extend this same current-context command inventory. Read the answering app's inventory before invoking a drawer, tab, detail or device choice; command ids retire with their mounted owner. These commands reuse the UI's existing presentation state and do not change Browser interaction enablement, import credentials or disclose capability links. Generic current-context Actions currently refuse plugin-surface calls; their generated SDK DTOs do not establish plugin admission. Plugins retain `context.ui.present` for the supported Session presentation intents.
+
+Browser annotation tool/style choices, diagnostics disclosure, download-bar
+Dismiss and viewer presentation controls use those same mounted handlers.
+Browser and Computer share the viewer tabs, input mode, keyboard panel and reset
+controls. Confidential input, clipboard delivery and diagnostics consent remain
+outside these presentation commands.
+HTTP request expansion remains person-only because it reads selected bodies and
+cookies; after the person opens it, a mounted Collapse command may close it.
+
+The folded Machine row in managed-machine setup publishes an opener for the
+controller chooser. Read the current context again after opening it and invoke
+an enabled Machine's command to update the mounted setup. Its choices retire
+when the chooser closes. The chooser uses the same controller selection as the
+phone menu. To set a saved Machine scope, call `settings.set` with
+`machines.administrationTarget`.
+
+In unreleased 0.3 source, each presented Workspace sync relationship row also
+publishes a Details command through that inventory. It opens the same details
+view as pressing the row and retires when the row leaves the presented surface.
+
+In unreleased 0.3 source, the Handoff picker publishes cancel, open Machine
+picker, individual target Machine/sandbox configuration choices, configuration
+back and the enabled transfer-data draft control. The shared Machine selector
+marks presentation options once; Handoff opts in with its local draft callbacks.
+Acquisition, pool resolution and persisted favourites have no draft command, and
+this picker exposes no all-options activation command. Handoff
+progress publishes conflicts, Details and choose-another when those controls
+are shown. These commands use the same presentation handlers as the controls;
+starting, retrying or resuming a handoff remains with its semantic Actions.
+
+The Fork chooser publishes Configure, replay-settings navigation and technical
+details while offered. Its unknown-outcome Check for Fork refreshes the Session
+projection and finds the original request's child; retry-open uses the existing
+child navigation. Neither command starts or repeats a Fork. Session header, Info,
+Session row and transcript launchers carry the existing mounted-command bridge;
+guarded close remains owned by the modal host.
+
+The mounted Sync conflict view also publishes Back, comparison choices, local source
+and target choices, and Ask Agent through that inventory. Ask Agent opens the
+same authored Session draft as the button. Resolution still uses its existing
+semantic Actions and review controls.
+
+Add machine publishes its visible folder and ignored-content drafts and Cancel.
+Linking still uses its existing semantic Actions and review controls.
+
+Mounted Worker views publish output, capacity-sheet and handoff-settings
+navigation, failure details, Back and a visible Discard draft. Destination choices
+that save a preference remain on `projects.worker.preferences.set`; mounted
+commands do not save preferences or start work.
+
+The Computer picker also publishes pending target and access choices and its visible
+Cancel control through that inventory. These choices update the same local draft
+as the picker; sharing still requires the person's confirmation. Disabled access
+choices preserve the picker's existing reason and refuse invocation.
+The Computer viewer also publishes its offered stream retry and recovery Details
+controls; retry uses the viewer's existing relay recovery handler.
+
+In unreleased 0.3 source, each Usage/Vitals scrub lens publishes a fixed command
+set rather than a command per chart bucket. Its chart-values command returns
+the latest exact bucket titles, totals and rows. Invoke it without input to
+discover available zero-based bucket indices, or with
+`{bucket: 2, mode: 'read' | 'select'}` to read or hold one bucket. The fixed
+row-selection command accepts `{row: '<id from the returned rows>'}` while a
+bucket is held; dismiss releases the lens. New samples update invocation results
+without changing command declarations. Datum tooltip commands likewise return
+their exact value rather than embedding it in the command title. These commands
+retain ordinary mounted admission, opaque ids and answering-client routing.
+
+In unreleased 0.3 source, mounted local-command dispatch binds the original caller
+to the invocation. Effectful handlers pass their existing mounted execution engine
+to `invocation.execute(...)`, including when an existing queued or deferred flow
+retains that invocation. The canonical ordinary-child owner derives the child
+request identity and strips inherited parent consent; the mounted engine retains
+its captured Account, private delivery ports and effect lifetime. Caller
+cancellation remains effective, while an existing successor view can supply its
+own effect signal. This preserves Agent attribution without a per-control caller
+override, and leaves genuine touch confirmation on its existing path.
 
 Plugin pages publish finite `executeAction` or route-owned `openSurface` commands rather than raw UI state. PRs & Issues uses this seam for its [mounted-page operations](triage-sources.md#mounted-page-actions-03-development); the current context carries that page's ephemeral Action address for typed operations requiring entry references or a lens.
 
@@ -7073,6 +12231,23 @@ likewise meaningful only while that exact mount remains available; it does not
 change the unaddressed route's receiving client.
 
 ## Finite Project command observation and output (0.3 development)
+
+Named-task Secret requirements use persistent Project bindings by Saved Secret
+reference. The Scripts page shows these bindings and offers the existing Saved
+Secret picker to bind, replace or remove them. `projects.organization.update`
+accepts `environmentBinding:{name,reference}` with the current Project row's
+`expectedRevision`; `reference:null` clears that name. The existing Account
+Project organization row owns persistence and conflict handling. Shared Secret
+references retain their exact revision; Secret values are never Action operands.
+
+At finite-run admission, UI, CLI and agent callers reach the same Project owner,
+which selects bindings for the manifest's Secret requirements and resolves them
+through the existing Saved Secret materializer on the execution host. A required
+unbound Secret settles with `project_environment_binding_unavailable`; binding it
+allows the next run to proceed. Clearing or changing a binding affects later
+runs. An explicit `projects.compute.exec` invocation overlay overrides Project
+defaults for that invocation. Materialized values remain in the host's launch
+environment, outside Action payloads, operation records and logs.
 
 `projects.compute.exec` accepts an optional `execution: 'primary' | 'portable'`
 constraint. Omission keeps portable placement. `primary` pins admission and
@@ -7089,9 +12264,19 @@ wait for the admitted operation's terminal result without replaying its launch.
 In current 0.3 development source, request-id deduplication holds only while the
 daemon still holds the Account/Machine-scoped Action receipt; changed input is
 rejected with `action_request_input_conflict` while that receipt is retained.
-Receipts are process-local, with settled history limited to 50 entries / 24 h.
-After a daemon restart or receipt eviction, Project commands and prepared
-transfers may run again under the same request id. Finite `projects.prepare`,
+Settled history is limited to 50 entries / 24 h. The installed daemon now retains
+`projects.open` receipts and their request correspondence in device-local encrypted
+files under the existing operation owner. A settled result survives restart;
+an unfinished Open settles once as `action_outcome_unknown` with
+`effectAttempted: true`, and rejoining its request never repeats the effect.
+Unavailable receipt storage refuses a new Open before execution without blocking
+ordinary daemon readiness. This is an unreleased 0.3 development contract; existing
+process-local receipts cannot be recovered retroactively.
+
+Other generic receipts remain process-local.
+After a daemon restart, other process-local Project commands and prepared
+transfers may run again under the same request id; receipt eviction also ends
+request-id deduplication. Finite `projects.prepare`,
 `projects.script.run`, `projects.compute.exec` and prepared filesystem
 copy/upload/download lack a durable request-to-run or request-to-transfer
 settlement record. Re-admitting the same request id after receipt loss can start
@@ -7114,6 +12299,29 @@ They retain the observed Home and Account; Account retirement releases mounted
 interest rather than retargeting a retained operation to the replacement actor.
 An active owner's `stop_unconfirmed` observation permits an explicit Stop retry
 against the same qualified operation; no timer retries it or fabricates settlement.
+
+In unreleased 0.3, Machine setup's current operation snapshot carries ordered
+`domainRef.steps`: `(planIndex, stepId)` identifies a row, `label` is its reviewed
+localized title, and `state` is pending, running, succeeded, failed or cancelled.
+An optional `failureCause` carries the native reason code, never process output
+or script bytes. Apply, removal and updates share this producer; terminal and
+task attachments retain the rows. The existing operation subscription publishes
+only changed snapshots. Released V1 readers omit the Machine setup reference.
+
+Confirming a saved Machine preset Review after its preset revision changes
+returns `plan_changed`. The existing attachment stays in place and a fresh
+Review can show the current revision. An unavailable candidate returns
+`required_fact_unavailable`.
+
+In unreleased 0.3, a failed finite Machine Setup or retained Project command also
+carries closed `finiteCommand` failure details for current V2 operation and
+approval readers: the execution phase, optional zero-based command index, exit
+code and signal. A combined Setup failure can also carry the failed native Setup
+operation's address and its retained terminal ID. Action details shows the
+one-based step and exit code, and **See what ran** opens that terminal when the
+receipt carries it. The existing terminal access rules apply. Command bodies,
+environment values and process output stay outside the diagnostic. Released V1
+operation and approval projections omit these details.
 
 The development completion contract retains the original active operation and
 accepted reservation across a post-copy setup review. Its strict `setupReview`
@@ -7150,8 +12358,11 @@ Live development observations reuse the existing Account operation event. Its
 content is explicitly encrypted or plain, admitted against persisted Account
 encryption mode on the exact Home; absent keys never establish Plain mode.
 The Machine connection cannot publish another requester's snapshot into its
-custodian's channel. The authenticated relay checks current socket credentials
-and Account mode before user-scoped fanout. Clients read the current qualified
+custodian's channel. The authenticated relay consumes the identity admitted at socket connect and
+checks Account mode before user-scoped fanout. In development 0.3, the bearer is
+verified once at connect and never again per RPC; the existing socket eviction
+owner closes revoked credentials and PAT grant changes. A restricted PAT viewer
+sees widened permissions after reconnect. Clients read the current qualified
 V2 record through the original Machine before merging that observation, retaining
 Account retirement throughout the read. Released encrypted notifications use the
 canonical V1 projection; an unavailable newer reader cannot erase retained rich
@@ -7168,9 +12379,34 @@ opening a dismissed result does not restore its Activity entry or replay a run.
 
 Open requires an answering app and reuses operation detail. Copy returns structured
 byte-stream output on headless hosts; an app reports copied only after its clipboard
-writer succeeds. Copied text uses the terminal's existing visible truncation marker
-for retention gaps and its UTF-8 projection decoder; raw frames and cursor/completeness
-metadata remain unchanged. Borrowed output viewers are read-only subscriptions: closing one
+writer succeeds. Without a selection, copied text uses the terminal's existing visible
+truncation marker for retention gaps and its UTF-8 projection decoder; raw frames and
+cursor/completeness metadata remain unchanged.
+
+In development source, `projects.execution.output.copy` also accepts an explicit byte
+selection on that same qualified operation. `byteOffset` is inclusive and
+`selection.endByteOffset` is exclusive; for example:
+
+```json
+{ "serverId": "home", "machineId": "machine", "operationId": "operation",
+  "byteOffset": 4, "selection": { "kind": "bytes", "endByteOffset": 12 } }
+```
+
+The selected-copy result adds `selection: { request, text, coverage: { complete, gaps } }`.
+`request` is the admitted qualified copy request; `text` is the UTF-8 projection of only
+the returned selected bytes. Frames passed to the clipboard are clipped to that interval,
+without inserting text for missing bytes. Each missing interval carries its exact
+`startByteOffset`, exclusive `endByteOffset`, and `evicted` or `not_returned` reason.
+The existing read credit, frame limit and byte budget still apply; incomplete coverage
+does not trigger a read-all or another fetch. UI, Agent, MCP and CLI use this same Action
+and receipt. A rendered selection (`{ kind: 'rendered', startLine, endLine, text }`) without
+a proven byte mapping returns `operation_output_selection_mapping_unavailable` before any
+read or clipboard write. A matching development host must enforce or reject the selection;
+an older strict input reader rejects the new operand. No persistence format or wire epoch
+changes. Binding the borrowed terminal's real selection and the configured evidence handoff
+remains a separate UI integration; this source contract does not establish that journey.
+
+Borrowed output viewers are read-only subscriptions: closing one
 does not ensure, restart or kill the command. These are unreleased source contracts;
 the integrated output view and composed cross-Account app/headless journey remain
 required before claiming that complete journey is available.
@@ -7216,11 +12452,38 @@ Structured Memory uses its own Actions.
 
 `doc.comment.reply` and `doc.edit.propose` use the existing Discussion writer,
 content codec and retry identity. Passage text stays inside the admitted content
-envelope; routing carries only the qualified Doc and complete revision. Thread
-replies inherit the root's Doc anchor.
+envelope; routing carries only the qualified Doc and complete revision. A new
+passage thread includes the Doc's current owner and accessible people through
+the existing initial Discussion grants, including people with Team or Group
+access. Thread replies inherit the root's Doc anchor.
 
 Proposals retain the exact source passage (UTF-16 Markdown offsets and quote),
 before/after text, reason and full base revision. Posting one changes no Doc text.
+`doc.edit.propose` also accepts `discussionRef`, `localId`, `after` and an optional
+`reason`. The shared Doc adapter reads the thread's latest committed passage
+comment (including an explicit reattachment), then reads the current Doc through
+`doc.read`. The shared passage owner places both the margin and the next proposal
+on an accepted suggestion's replacement, including unambiguous relocation in later
+revisions using the original quote-placement rule. A later explicit reattachment
+takes precedence over an older acceptance. When preparing a new suggestion,
+changed paragraph context does not detach an unchanged, unambiguous selection;
+after Undo removes an accepted replacement, the retained selection can locate
+the current paragraph again. Historical margin receipts keep their accepted quote.
+This is development source behavior. The passage owner expands
+the located highlight to its complete containing paragraph(s), then the adapter
+binds that text, range and full revision before approval. A missing or ambiguous
+passage returns `doc_passage_mismatch`. `after` replaces the entire paragraph span
+verbatim; the original comment keeps its selected quote and offsets. Tool guidance
+marks the selected span within the paragraph and asks the agent to preserve all
+other text verbatim unless the person requests otherwise. Discussion intake reads
+the current Doc once and recaptures that marked paragraph through the same passage
+owner, so redo guidance does not reuse the old attachment or proposed replacement.
+The original comment and reviewed suggestions retain their historical basis. The preview tints changed
+words and notes changes outside the selection when that original span can be located
+in the reviewed text. Approval replay keeps that reviewed basis
+without another anchor or Doc read. The explicit `target`, `baseRevision` and
+`before` form remains supported and retains its authored basis. Acceptance still
+checks the exact reviewed revision and quote.
 List previews show the translated suggested-edit label and reason, not the
 reviewed before/after text; full human message reads retain the complete proposal.
 Comment/proposal operations need the Conversations feature and current Doc and
@@ -7237,6 +12500,18 @@ retry, including an opposite decision, returns the settled result without a new
 revision. Decline never writes the Doc body. Whole-catalog SDK projections and
 the loaded cross-client journey remain integration-boundary validation; these
 contracts are not a released availability claim.
+
+The proposal card and accepted notice share the existing UI Doc edit operation
+owner for in-flight operations and immediate Undo acknowledgements. After a cold
+page load, an accepted receipt reads the current Doc's provenance or, after a
+later edit, retained revision history: the revision immediately after acceptance
+must record restoration of the proposal's base body
+version. That durable fact restores the card's Undone state and version, even
+when subsequent edits exist. A later unrelated restore does not establish Undo.
+Concurrent history reads for the same Doc share one in-flight request through
+the Artifact Action client; settled history is not cached. No persisted proposal
+state is added. If retention has removed the restore revision, the receipt cannot
+recover that acknowledgement and retains its existing history guidance.
 
 ## Request attribution and readiness (0.3 development)
 
@@ -7259,6 +12534,24 @@ settlement and publish the same safe admitted-credential facts beside the
 redacted terminal outcome; confidential operands and handler output remain
 with the live invocation. Never infer a settled approval or its credential
 actor from a pending status.
+In 0.3 development source, a target Action whose receipt cannot be persisted
+settles as `outcome_unknown` through the same approval transition writer. If
+that settlement also fails, the next daemon startup selects its own `executing`
+durable approvals, both built-in and target Actions, and settles them through
+their existing transition writers after acquiring the daemon lock, before
+opening ingress. The Account/Home-bound Artifact store owns this one startup
+read; `resolveApprovalExecutor` identifies the claims owned by this daemon.
+Daemon startup does not scan open approvals to repair development-era duplicates
+or backfill list facts, and writes no per-Account migration settlement file.
+Older 0.3 development rows with obsolete headers can be removed through their
+Artifact deletion flow; no startup migration is provided.
+Recovery invokes no Action and adds no polling lifecycle. App and live-invocation
+claims remain with their original executor, whose process may outlive the daemon.
+An unknown outcome means the effect may have happened. Decisions on that
+approval are refused. Repeating the same request identity retains its terminal
+record; requesting the operation again needs a fresh invocation identity, a new
+approval and a fresh authenticated decision. Approval-detail recovery controls
+remain a separate UI integration obligation.
 Attribution grants no authority. Unknown or
 autonomous causes never become the Bot owner, and retained history is not a full
 audit log. Byline rendering is still being integrated.
@@ -7344,6 +12637,9 @@ qualified `credentialTeamSelection` from its setup selection, checked against th
 same purpose, service and entitled resource. Unavailable resources retain their
 owner's failure and recovery facts. The result reports
 `configured:true` and `status:'ready'|'unavailable'|'unknown'` with a cause.
+The CLI and Agent Action use the same readiness reader. An unknown result
+can include a closed `readiness.reason` such as `agent_inventory_unavailable`
+when the reader cannot complete the target Machine's Agent inventory probe.
 Saved configuration alone does not prove readiness; inaccessible or incomplete
 evidence stays unknown. This read performs no repair. Each effect still rechecks
 its own authority and binding. People/Bot readiness rendering remains in progress.
@@ -7354,3 +12650,263 @@ its own authority and binding. People/Bot readiness rendering remains in progres
 - [cli-architecture.md](cli-architecture.md) — how a spec row becomes a CLI command.
 - [peer-mediation.md](peer-mediation.md) — the Machine-RPC route classes and which methods may go direct.
 - [session-collaboration.md](session-collaboration.md) — the Session-side owners many of these Actions call.
+
+## Machine administrator effect prerequisites (0.3 development)
+
+A missing or non-executable managed CLI settles a Machine administrator effect as
+`not_applied` with `reasonCode: managed_cli_unavailable` and
+`recovery: {kind: install_managed_cli, executablePath}`. Install or repair the
+managed CLI at that exact Machine path, then retry the reviewed Action. Desired
+policy success alone does not establish a host grant; selecting a policy never
+installs a CLI. The native process boundary checks this prerequisite before sudo
+starts, without inspecting protected sudoers content.
+
+In Ask mode, the managed sudoers file uses `targetpw` and
+`timestamp_timeout=0`. The effect runner authenticates the named administrator
+with `sudo -k -S -u <administrator>`, then that administrator invokes
+`sudo -k -S -u root` using its own existing sudo permission. The same transient
+answer is supplied separately to each expected administrator prompt and cleared
+when the root interpreter is ready. The private prompt reader accepts both the
+classic prompt and the exact sudo-rs PAM wrapper while retaining the expected
+password principal; see [Ubuntu's prompt differences](https://ubuntu.com/server/docs/reference/other-tools/sudo-rs/). Ask installs no administrator-to-root rule.
+The administrator must differ from the daemon account; otherwise setup and
+effects refuse with a typed recovery. During managed guest creation, the existing
+administrator establishment step selects the local `sudo` or `wheel` group from
+the host’s active conventional full-root sudoers grants, following included files
+and directories, and appends membership only when that APPLY created the account.
+Native sudo then confirms root access for the running CLI interpreter; an effective
+denial remains a typed prerequisite failure. Aliased or otherwise custom grants
+without a recognized direct group rule need native policy configuration or an
+existing administrator. Adopted accounts keep their existing rights. If its own sudo permission or password is
+unavailable, the effect explains that prerequisite before any setup mutation.
+This chain requires fresh authentication for each effect on classic sudo and
+sudo-rs; sudo-rs 0.2.13 does not support `runaspw` or `runas_default`. See its
+[supported defaults](https://github.com/trifectatechfoundation/sudo-rs/blob/v0.2.13/src/defaults/mod.rs)
+and [sudoers manual](https://github.com/trifectatechfoundation/sudo-rs/blob/v0.2.13/docs/man/sudoers.5.md).
+
+For mixed root and daemon-user setup, P10 supplies the observed daemon identity
+in the admitted request. The root interpreter resolves its native non-root UID
+and drops to that account with `runuser` before applying daemon HOME/PATH.
+`SUDO_USER` identifies the authenticating administrator after the two-hop Ask
+chain; it does not select the daemon account.
+Older development Ask drop-ins require native repair or guest recreation before
+using this chain; this is an unreleased 0.3 correction.
+
+Ordinary dedicated-user bootstrap commands run directly in the clean `happier`
+environment when the carrier already has that UID. Other bootstrap principals
+still switch through root into `happier`. Ordinary enrollment does not acquire
+administrator access merely to re-enter the same account.
+
+For native managed Retry, the installer consumes the existing `bootstrapInstalled`
+completion fact to skip completed creation preparation while refreshing the CLI.
+An unfinished bootstrap without that fact still requires privileged preparation.
+
+## Machine reachability inspection (0.3 development)
+
+`machines.reachability.inspect` observes a Machine even before its first posture
+is saved. A general inspection reads unprotected facts without attendance or
+native changes. It returns previously reviewed firewall facts when available.
+If protected firewall facts still need review, `observation.nativeFirewall`
+reports `status: 'unavailable'` and `requiredFact: 'protectedNativeFirewall'`.
+The observed SSH access stays unknown until those facts are available.
+A provider-specific membership review reads only its selected provider.
+
+Request an explicit Network review with `reviewCurrentPosture: true`, or supply
+the proposed posture in `change` to review it. This uses the existing protected
+root CHECK interpreter and the attended elevation prompt in Ask mode.
+Available facts include the observed SSH endpoints and source ranges.
+An unavailable native fact names the fact that review could not read.
+
+While an Ask password question is pending, its operation supports cancellation.
+Cancelling aborts the question and settles the operation as Cancelled before an
+elevated process starts; closing the question view alone does not cancel it.
+
+SSH firewall review and private-workload firewall reconciliation inventory the
+owned Caddy bindings inside that same protected CHECK. The daemon account's
+Docker permissions do not decide whether Ask can inspect them. The native Caddy
+observer remains the binding authority: missing Docker, denied access or malformed
+inventory returns its classified fact and remedy, rather than an empty binding
+list. Only a successful empty native inventory establishes that no owned Caddy
+container exists.
+
+A plain Inspect on a Machine with no saved posture reports
+`initialPostureReview.kind: 'required'`. An explicit current-posture review adds
+`configureInput` when the saved format can represent the observed SSH access.
+Submit that input to `machines.reachability.configure` through normal approval.
+The first unchanged save uses the daemon's reviewed basis. If a newer review
+changes that basis, prepare a new save. If review supplies no Configure input,
+use the native facts to prepare an explicit change. Domain setup preserves the
+live SSH scope without reading or saving the Machine's reachability posture.
+Changes to SSH access still go through the reviewed Configure action.
+
+Reviewing an explicit first posture uses the same native observation as its plan
+basis while `posture` stays null. Configure observes those facts again and rejects
+`plan_changed` before saving if they differ from the reviewed digest. Unavailable
+native facts return `required_fact_unavailable`; no default posture or SSH
+decision is inferred. Existing saved-posture reviews retain their revision basis.
+
+Recovery may carry optional `confirmedAtMs`, the time a person explicitly
+confirmed that recovery path. A console confirmation remains `userAttested`,
+not a native sign-in verification. It is saved in the existing posture through
+the same reviewed configure Action; inspection never creates or refreshes it.
+Older undated recovery values remain readable. This is an unreleased 0.3 closed
+schema extension requiring matching development readers and writers.
+
+The Network field hook projects native SSH endpoints separately from the saved
+SSH policy. Its selected ingress capability describes availability and required
+ports; it does not prove a service or Domain is exposed. Effective Docker
+bindings alone likewise do not establish internet reachability. Joined-service
+exposure must come from the admitted deployment and Domain owners.
+
+Without the required administrator access, inspection returns the elevation
+owner's typed refusal, such as `mode_none` or `not_preauthorized`. A missing
+managed executable returns `managed_cli_unavailable` with the installation
+recovery in `details.recovery: {kind: install_managed_cli, executablePath}`.
+Inspection does not save a posture or change firewall
+rules. The optional native-facts field is an unreleased 0.3 closed Protocol
+extension requiring matching development readers; there is no persisted-format
+migration or released compatibility adapter.
+
+### Worker-link outcome reconciliation (0.3 development source)
+
+An exact `approval.request.get` for an admitted `worker_clean_copy` link whose
+execution is `outcome_unknown` asks the original source controller to observe the
+original operation. The relationship owner matches its immutable definition and
+uses the existing committed-copy custody reader at the target. A committed owned
+copy settles the approval as executed. A missing relationship or owned copy
+settles it as failed with `workspace_sync_relationship_not_committed` or
+`workspace_sync_copy_absent`. An active creation, unreachable target, unavailable
+observation or failed receipt update preserves the unknown outcome. A registered
+WorkspaceRef alone is not evidence of a committed copy.
+
+This read creates no link or copy and does not grant another execution claim.
+It preserves the original approval subject, decision and execution start time,
+and runs after the existing approval visibility admission. Older controllers
+without the observation method leave the outcome unknown. Relationship listing
+and conflict reads use Account placement; their WorkspaceRef or relationship
+selects the controller without requiring a Session execution target.
+
+### Deployment Prepare Session handoff (unreleased 0.3)
+
+Deployment Prepare uses the existing reviewed-child port for its Session handoff.
+The admitted workspace installation issues the derived spawn or message; the
+original Session or Workflow remains the caller's provenance. A new Session uses
+the existing Session-creation body proof, bound to Prepare's exact child,
+workspace and brief. Its existing creation tag rejoins the same child on retry;
+it does not authorize a second Session. The original source installation is never
+impersonated. Workflow-origin integration remains pending with the existing
+Workflow admission and protected-input owners.
+
+## Managed runtime demand (0.3 development)
+
+Standalone Sync flush declares its controller Machine through the Action spec's
+`machineRuntimeDemandForInput`, as Send, Run and Terminal do. Shared wake
+preparation first reads the exact target's Home-owned managed enrollment
+reference. An ordinary Machine returns without managed inventory or a wake
+continuation. Passive reads declare no runtime demand.
+
+Finite CLI/agent Machine forwarding retains its original target and declares
+runtime need through the sealed V2 operand and signed execution binding. Home's
+existing finite-wake custody owner first verifies that the Action spec declares
+finite runtime demand before consuming the sealed flag; native power still
+requires managed access and Action policy. Public Action Send uses this finite
+path for default, enqueued and Send-now delivery; after acceptance, Pending retains
+its existing activation owner. Owner-enabled input wake also permits Use-only
+Send callers; it grants no power authority to other finite Actions. The receiving
+opener checks the declaration against the
+original Action spec. Invocation-private child ports
+never travel to another host.
+
+Finite wake acknowledges the existing host Action operation before waiting for
+approval or native power. Home observes that operation's terminal result before
+dispatching the original input. A controller reconnect repeats only the read of
+the admitted operation; it does not repeat native power or message delivery.
+The operation owns execution cancellation after admission. Scheduler-owned
+wakes retain their scheduler lifetime, and explicit operation cancellation
+continues to stop admitted work.
+
+Concurrent finite Sends for the same managed Machine join its active controller
+wake operation before native preparation or power approval. Each admitted root
+retains its own operation receipt and observes that shared result. A late root
+may join while the wake advances the Machine intent revision; without an active
+wake, the existing revision check still refuses stale input before native work.
+Cancelling a follower stops its observation; explicit cancellation of the shared
+operation still stops that operation. Different Machines remain independent.
+
+**Run a finite command on a retained Machine.** `machines.managed.exec` accepts literal argv and optional guest cwd and environment
+values. Home admits the retained Machine's custodian or a requester with guest
+Manage. The signed controller starts an auto-stopped guest through the shared
+wake owner and executes as the guest identity recorded at enrollment. The guest
+can have its Happier daemon offline. The invocation has no command timeout.
+
+Diagnostics **Run** is direct confirmation. An Ask is recorded in the requester's
+Account. Exit status and bounded stdout and stderr belong to that requester's
+operation. `action.operations.cancel` signals the provider invocation. A provider
+that confirms only transport closure reports an unknown command outcome.
+
+Existing-Session composer Send retains the Session input owner's mode, interrupt
+and draft handling, then delegates delivery to the same Home Action transport.
+Its authored message metadata uses the canonical Session metadata schema;
+protected provenance is stripped before the receiving owner stamps admission.
+The receiving input owner preserves authored `sentFrom` display context;
+legacy CLI authoring retains its `cli` default.
+Effective configuration travels through admitted Action fields. The canonical
+full `modelSelection` preserves Team source and binding revision; it cannot be
+combined with the legacy flat model aliases. Model grants are enforced before
+dispatch, and metadata cannot override that admitted selection. Full selections
+spend model admission in the Action executor. Flat aliases use the same grant
+membership owner after exact receiver Agent and Provider resolution, before
+writing input; both the host/member constraint and credential grant must allow
+that resolved ref. An explicit native reset is refused under a model restriction;
+an omitted override keeps the existing inherited-input contract.
+
+The shared native power owner inspects vendor power before Start or Resume.
+Confirmed-running resources skip native power and retain the existing guest
+daemon startup path. A stored running observation cannot hide a vendor-side stop.
+
+## Project creation from a starter or scratch (0.3 development)
+
+`projects.starters.create` accepts a whole-repository registry starter or
+`source.kind: 'scratch'` and composes the existing filesystem, SCM, Source and
+Project open Actions. The review covers the source, Machine and destination,
+repository forge, owner/name and visibility (private by default). The selected
+target retains its provider identity and deployment base URL through the
+canonical SCM publication owner. Existing
+starter callers may still supply `starterId`; the repository forge defaults to
+GitHub when omitted. Publication reuses an existing repository only when its
+observed visibility matches the requested visibility; a mismatch returns the
+normal SCM refusal before changing a remote or pushing. Agent invocation requires Ask;
+a person's designed review directly confirms the operation. Children execute
+through the existing host-child executor under that admission.
+
+For a starter, the canonical SCM clone owner resolves the latest stable release,
+falling back to the default branch when the repository has no stable release. It establishes
+local `main`, publishes that branch with its original history to the person's
+hosted repository on the selected forge and rebinds `origin`. The resolved SHA is returned as information;
+it is not a catalog pin or another confirmation gate. Subdirectory starters are
+not supported. Scratch creation refuses an existing or unavailable destination,
+creates the directory and initializes an empty local `main`, then creates the
+hosted repository and attaches `origin` without pushing the unborn branch. Its
+result has no commit SHA or starter id; the new Session builds the application.
+The Source owner
+projects hosted discovery into its credential-free selector and saves the normal
+Source. Project open registers the published checkout and associates its Source,
+so the Project takes the new repository's identity rather than the upstream
+starter's. Success
+returns the Project key, Source id, repository URL, workspace and a Session
+handoff. The handoff preserves the description as the first message; the caller
+uses existing Session creation as a separately represented effect.
+
+Disconnected SCM returns `scm_account_required` with the existing SCM connect
+remediation before checkout or publication. A later failure retains completed
+repository/Source/workspace facts in a typed partial result. After publication,
+that result includes an opaque `resume` value. An explicit retry passes it with
+the original reviewed input, reuses the published checkout and skips completed
+SCM effects. If a Source was acknowledged, retry opens the Project against that
+Source instead of creating another one. Before publication completes, recovery
+remains with the existing SCM owners. Never automatically create another
+repository. This is
+development source behavior, not a statement of released UI availability.
+Matching Protocol and SDK readers refresh together; older hosts do not expose
+this new Action. Existing clone, publication, Source and Session contracts remain
+with their current owners; no compatibility adapter or persisted format is added.

@@ -1,4 +1,11 @@
-// Vitest/node stub for `expo-clipboard`.
+// Vitest/node stub for `expo-clipboard`: the platform clipboard boundary, one string held in memory.
 
-export async function setStringAsync(_text: string): Promise<void> {}
+let clipboardText = '';
 
+export async function setStringAsync(text: string): Promise<void> {
+    clipboardText = text;
+}
+
+export async function getStringAsync(): Promise<string> {
+    return clipboardText;
+}

@@ -1,3 +1,4 @@
+import { createXaiRealtimeProtocolAdapter } from '@happier-dev/plugins-xai/ui/voice';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalVoiceTranscriptProjector } from './canonicalProjector';
@@ -19,6 +20,23 @@ function finalEvent(overrides: Record<string, unknown> = {}) {
 }
 
 describe('canonical voice transcript persistence admission', () => {
+  it('persists a textless xAI final with each provider delta applied once', () => {
+    const adapter = createXaiRealtimeProtocolAdapter({
+      prepare: async () => { throw new Error('This replay uses provider events only'); },
+    });
+    const persistFinal = vi.fn();
+    const projector = createCanonicalVoiceTranscriptProjector({ persistFinal });
+    const { epoch } = projector.beginAttempt();
+    const delta = { type: 'response.output_audio_transcript.delta', item_id: 'item-1', event_id: 'e1', delta: 'Hello' };
+    let sequence = 0;
+    for (const raw of [delta, delta, { type: 'response.output_audio_transcript.done', item_id: 'item-1', event_id: 'e2' }]) {
+      for (const mapped of adapter.decodeControl(raw)) {
+        if (mapped.type === 'transcript') projector.project({ ...mapped.event, epoch, sequence: ++sequence });
+      }
+    }
+    expect(persistFinal.mock.calls.map(([item]) => item.text)).toEqual(['Hello']);
+  });
+
   it('admits and commits a corrected final behind its still-pending final in arrival order', () => {
     const persistFinal = vi.fn();
     const projector = createCanonicalVoiceTranscriptProjector({
@@ -254,8 +272,8 @@ describe('canonical voice transcript persistence admission', () => {
     expect(projector.project(correction)).toMatchObject({ status: 'applied' });
   });
 
-  it('keeps evicted finals as correction authority through deferred admission', () => {
-    const projector = createCanonicalVoiceTranscriptProjector({ maxItems: 1 });
+  it('keeps earlier finals as correction authority through deferred admission', () => {
+    const projector = createCanonicalVoiceTranscriptProjector();
     expect(projector.project(finalEvent({
       eventId: 'evicted-final',
       itemId: 'evicted-turn',
@@ -268,7 +286,7 @@ describe('canonical voice transcript persistence admission', () => {
       sequence: 2,
       text: 'newer item',
     }))).toMatchObject({ status: 'applied' });
-    expect(projector.snapshot().map((item) => item.itemId)).toEqual(['retained-turn']);
+    expect(projector.snapshot().map((item) => item.itemId)).toEqual(['evicted-turn', 'retained-turn']);
 
     const firstCorrection = projector.admitPersistenceEvent(finalEvent({
       type: 'voice.transcript.corrected',
@@ -307,6 +325,6 @@ describe('canonical voice transcript persistence admission', () => {
       revision: 4,
       text: 'must not replace a correction',
     }))).toBeNull();
-    expect(projector.snapshot().map((item) => item.itemId)).toEqual(['retained-turn']);
+    expect(projector.snapshot().map((item) => item.itemId)).toEqual(['evicted-turn', 'retained-turn']);
   });
 });

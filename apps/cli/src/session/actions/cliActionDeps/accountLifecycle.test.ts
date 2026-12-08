@@ -1,0 +1,105 @@
+import Fastify from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import type { StoredCredentials } from '@/persistence';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createCliAccountLifecycleAction } from './accountLifecycle';
+import { createCliTerminalClientActionExecutor } from './terminalClientActions';
+
+// Home HTTP is the system boundary; the CLI effect, its admission and the
+// terminal client-action routing stay real.
+const tokenFor = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+const terminalCredentials = (accountId = 'owner'): StoredCredentials => ({
+  token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session',
+} as StoredCredentials);
+const terminal: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+
+async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>) {
+  const app = Fastify();
+  const bodies: unknown[] = [];
+  app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async (request, response) => {
+    bodies.push(request.body);
+    const next = reply(bodies.length);
+    return await response.code(next.status).send(next.body);
+  });
+  const restore = installAxiosFastifyAdapter({ app, origin: 'https://home.test' });
+  return { bodies, close: async () => { restore(); await app.close(); } };
+}
+
+describe('CLI Account self-deletion', () => {
+  const closers: Array<() => Promise<void>> = [];
+  afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+
+  async function setup(options: Readonly<{ credentials?: StoredCredentials;
+    reply?: (attempt: number) => Readonly<{ status: number; body: unknown }>; retire?: () => Promise<void> }> = {}) {
+    const serverId = 'home';
+    const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted' } })));
+    closers.push(server.close);
+    const retireLocalSignIn = vi.fn(options.retire ?? (async () => undefined));
+    const action = createCliAccountLifecycleAction({ credentials: options.credentials ?? terminalCredentials(),
+      serverId, serverHttpBaseUrl: () => 'https://home.test', retireLocalSignIn });
+    return { serverId, server, retireLocalSignIn, action };
+  }
+
+  it('deletes the signed-in person’s own Account and retires this terminal’s sign-in', async () => {
+    const { serverId, server, retireLocalSignIn, action } = await setup();
+    await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
+      .resolves.toEqual({ ok: true, result: { status: 'deleted' } });
+    expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
+    expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {
+    const { serverId, action } = await setup({ retire: async () => { throw new Error('daemon stop incomplete'); } });
+    await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
+      .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending' } });
+  });
+
+  it.each([
+    ['another Account', { input: { accountId: 'someone-else' } }, 'action_account_scope_changed'],
+    ['an API token', { credentials: { ...terminalCredentials(), credentialProvenance: 'api_token' } }, 'present_user_required'],
+    ['Account automation', { context: { ...terminal, authority: 'account_automation' } }, 'present_user_required'],
+    ['an agent surface', { context: { ...terminal, surface: 'agent' } }, 'present_user_required'],
+    ['a signed daemon carrier', { context: { ...terminal, externalActionExecutionAuthorization: {} } }, 'present_user_required'],
+  ] as const)('refuses %s before any erasure request', async (_label, variant, errorCode) => {
+    const { serverId, server, retireLocalSignIn, action } = await setup('credentials' in variant
+      ? { credentials: variant.credentials as StoredCredentials } : {});
+    const input = { serverId, accountId: 'owner', ...('input' in variant ? variant.input : {}) };
+    const context = ('context' in variant ? variant.context : terminal) as ActionExecutorContext;
+    await expect(action({ actionId: 'account.delete', input, context }))
+      .resolves.toMatchObject({ ok: false, errorCode, effectAttempted: false });
+    expect(server.bodies).toEqual([]);
+    expect(retireLocalSignIn).not.toHaveBeenCalled();
+  });
+
+  it('returns a Home review refusal as a typed failure pointing to the app', async () => {
+    const blocker = { error: 'account_erasure_managed_resources_review_required', resources: [] };
+    const { serverId, retireLocalSignIn, action } = await setup({ reply: () => ({ status: 409, body: blocker }) });
+    const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_erasure_managed_resources_review_required',
+      effectAttempted: false, details: { home: blocker, remedy: expect.stringContaining('app') } });
+    expect(retireLocalSignIn).not.toHaveBeenCalled();
+  });
+
+  it('runs terminal-confirmed self-deletion here and leaves every other client Action to its port', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: 'local' }));
+    const fallback = vi.fn(async () => ({ ok: true as const, result: 'fallback' }));
+    const withPort = createCliTerminalClientActionExecutor(fallback, { accountLifecycle: true });
+    const input = { serverId: 'home', accountId: 'owner' };
+    await expect(withPort({ actionId: 'account.delete', input, context: terminal, execute }))
+      .resolves.toEqual({ ok: true, result: 'local' });
+    for (const [executor, actionId, context] of [
+      [withPort, 'account.delete', { ...terminal, authority: 'account_automation' }],
+      [withPort, 'account.signOut', { ...terminal, authority: 'account_automation' }],
+      [withPort, 'account.credentials.forgetAll', { ...terminal, authority: 'account_automation' }],
+      [withPort, 'account.delete', { ...terminal, externalActionExecutionAuthorization: {} }],
+      [withPort, 'account.signOut', { ...terminal, surface: 'ui' }],
+      [createCliTerminalClientActionExecutor(fallback, { accountLifecycle: false }), 'account.delete', terminal],
+    ] as const) {
+      await expect(executor({ actionId, input, context: context as ActionExecutorContext, execute }))
+        .resolves.toEqual({ ok: true, result: 'fallback' });
+    }
+    expect(execute).toHaveBeenCalledOnce();
+  });
+});

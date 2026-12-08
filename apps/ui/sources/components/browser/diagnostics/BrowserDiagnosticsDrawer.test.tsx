@@ -10,7 +10,7 @@ import type {
     BrowserDiagnosticsUiStore,
 } from '@/sync/domains/browser/diagnostics';
 import { applyBrowserDiagnosticEvents, createBrowserDiagnosticsUiStore, selectBrowserDiagnosticsForView } from '@/sync/domains/browser/diagnostics/store';
-import { browserViewKey } from '@happier-dev/protocol';
+import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 
 import type { BrowserDiagnosticsDrawerHandle } from './BrowserDiagnosticsDrawer';
 import type { BrowserDiagnosticsInteractionControls } from './BrowserDiagnosticsInteractionPanel';
@@ -149,7 +149,7 @@ describe('BrowserDiagnosticsDrawer', () => {
             const state = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events: [{
                 v: 1, eventId, ...view, navigationGeneration: 2, capturedAtMs: 2000,
                 family: 'console', kind: 'console.entry', fidelity: 'cdp', trusted: true,
-                data: { level: 'log', text: eventId }, redaction: { level: 'metadataOnly' },
+                data: { level: 'log', text: eventId }, redaction: { level: 'metadataOnly', queryRedacted: true, headersRedacted: true, truncated: false },
             }] });
             const accepted = state.viewsByKey[key]!;
             return { viewsByKey: { ...state.viewsByKey, [key]: { ...accepted, events: accepted.events.map(event => new Proxy(event, {
@@ -176,6 +176,43 @@ describe('BrowserDiagnosticsDrawer', () => {
         expect(screen.findByTestId('scoped-diagnostics-body-console-row-second')).toBeTruthy();
         expect(detailReads).toBeGreaterThan(closedReads);
     });
+    it('selects section detail before mapping and retains Network detail on Console pushes', async () => {
+        const { BrowserDiagnosticsDrawer: Drawer } = await import('./BrowserDiagnosticsDrawer');
+        const handleRef = React.createRef<BrowserDiagnosticsDrawerHandle>();
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_consumed_family' };
+        let consoleReads = 0;
+        let networkReads = 0;
+        const base = { v: 1 as const, ...view, navigationGeneration: 2, capturedAtMs: 2000,
+            fidelity: 'cdp' as const, trusted: true, redaction: { level: 'metadataOnly' as const } };
+        const network = { ...base, eventId: 'network', family: 'network' as const, kind: 'network.finished' as const,
+            data: { requestId: 'r', status: 200, url: '/api', get securityState() { networkReads += 1; return 'secure'; } } };
+        const log = (eventId: string) => ({ ...base, eventId, family: 'console' as const, kind: 'console.entry' as const,
+            data: { level: 'log', get text() { consoleReads += 1; return eventId; } } });
+        const source = createStore<BrowserDiagnosticsUiStore>(() => applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), {
+            events: [network, log('first')],
+        }));
+        const screen = await renderScreen(<Drawer handleRef={handleRef}
+            diagnostics={selectBrowserDiagnosticsForView(createBrowserDiagnosticsUiStore(), view)}
+            eventSource={source} testID="family-diagnostics" />);
+        await act(async () => { handleRef.current?.open(); });
+        await screen.pressByTestIdAsync('family-diagnostics-tab:network');
+        consoleReads = 0;
+        networkReads = 0;
+        await act(async () => { source.setState(state => applyBrowserDiagnosticEvents(state, { events: [log('second')] }), true); });
+        expect(consoleReads).toBe(0);
+        expect(networkReads).toBe(0);
+        expect(screen.findByTestId('family-diagnostics-body-network-panel')).toBeTruthy();
+        await act(async () => { source.setState(state => applyBrowserDiagnosticEvents(state, {
+            events: [{ ...network, data: { ...network.data, status: 503 } }],
+        }), true); });
+        const changedRow = screen.findByTestId('family-diagnostics-body-network-row-network');
+        expect(changedRow?.findAll(node => typeof node.type === 'string' && node.children.includes('503')).length).toBeGreaterThan(0);
+
+        await screen.pressByTestIdAsync('family-diagnostics-tab:console');
+        expect(screen.findByTestId('family-diagnostics-body-console-row-second')).toBeTruthy();
+        expect(consoleReads).toBeGreaterThan(0);
+    });
+
     it('opens from its external handle, resizes, and disappears when closed', async () => {
         const mod = await loadDrawer();
         expect(mod?.BrowserDiagnosticsDrawer).toBeTypeOf('function');
@@ -385,6 +422,7 @@ describe('BrowserDiagnosticsDrawer', () => {
                 objectProperties: {},
                 onSubmitExpression,
                 onExpandObject: vi.fn(() => true),
+                onCancelEval: vi.fn(),
             },
         };
 
@@ -488,7 +526,7 @@ describe('BrowserDiagnosticsDrawer', () => {
         await act(async () => { handleRef.current?.open(); });
 
         expect(screen.findByTestId('browser-diagnostics-drawer-body')).toBeTruthy();
-        expect(screen.findByTestId('browser-diagnostics-drawer-body-fidelity-previewProxy')).toBeTruthy();
+        expect(screen.findByTestId('browser-diagnostics-drawer-body-status')).toBeTruthy();
         expect(screen.findByTestId('browser-diagnostics-drawer-body-flow-tunnel_1')).toBeTruthy();
     });
 
@@ -582,6 +620,6 @@ describe('BrowserDiagnosticsDrawer', () => {
         expect(screen.findByTestId('browser-diagnostics-drawer-container-collapsed')).toBeTruthy();
         expect(screen.findByTestId('browser-diagnostics-drawer-body-performance-panel')).toBeTruthy();
         expect(screen.findByTestId('browser-diagnostics-drawer-body-console-panel')).toBeNull();
-        expect(screen.findByTestId('browser-diagnostics-drawer-body-performance-metric-evt_perf_2-lcpMs')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('980 ms');
     });
 });

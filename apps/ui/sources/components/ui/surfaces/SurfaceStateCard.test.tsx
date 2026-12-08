@@ -3,7 +3,17 @@ import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { collectUnexpectedRawTextNodes, createDeferred, renderScreen } from '@/dev/testkit';
+import { collectRenderedTestIds, collectUnexpectedRawTextNodes, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { CurrentUiContextWorkspaceBoundary, useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { resolveBrowseProjectionFailureCopy } from '@/components/sessions/external/browse/browseProjectionFailureCopy';
 import { lightTheme } from '@/theme';
 import { SurfaceStateCard } from './SurfaceStateCard';
@@ -38,6 +48,68 @@ vi.mock('react-native', async () => {
  * only).
  */
 describe('SurfaceStateCard', () => {
+    it('opens workspace diagnostics through the mounted command while withholding background page controls', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://workspace-details.test', accountId: 'a' }], route: () => undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        let reader: CurrentUiContextReader | null = null;
+        function Page() {
+            reader = useOptionalCurrentUiContextReader();
+            useCurrentUiContextLocalCommands([{ key: 'send', title: 'Send draft', invoke: () => true }]);
+            const dispatch = useAppPaneContext(value => value.dispatch);
+            React.useLayoutEffect(() => {
+                dispatch({ type: 'activateScope', scopeId: 'session:diagnostics' });
+                dispatch({ type: 'openDetailsTab', scopeId: 'session:diagnostics', tab: createSessionBoardDetailsTab(), openAs: 'pinned' });
+            }, [dispatch]);
+            return <CurrentUiContextWorkspaceBoundary>
+                <PluginSurfaceFocusEligibilityProvider active={false}>
+                    <SurfaceStateCard testID="underlay-details" kind="error" title="Underlay unavailable" diagnosticCode="underlay_failure" />
+                </PluginSurfaceFocusEligibilityProvider>
+                <PluginSurfaceFocusEligibilityProvider active>
+                    <SurfaceStateCard testID="workspace-details" kind="error" title="Simulator unavailable" diagnosticCode="helper_artifact_missing" />
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextWorkspaceBoundary>;
+        }
+        try {
+            const screen = await renderMountedCurrentUiContext(<Page />);
+            expect(reader!.readCurrentUiContext()?.navigation.area).toBe('workspace');
+            expect(reader!.readCurrentUiContext()?.commands.some(row => row.title === 'Send draft')).toBe(false);
+            expect(reader!.readCurrentUiContext()?.commands.some(row => row.title.startsWith('Underlay unavailable: '))).toBe(false);
+            await screen.pressByTestIdAsync('workspace-details-details-toggle');
+            expect(screen.findByTestId('workspace-details-details-code')?.props.children).toBe('helper_artifact_missing');
+            const command = reader!.readCurrentUiContext()!.commands.find(row => row.title.startsWith('Simulator unavailable: '));
+            expect(command).toBeDefined();
+            await screen.pressByTestIdAsync('workspace-details-details-toggle');
+            expect(screen.findByTestId('workspace-details-details-code')).toBeNull();
+            await screen.update(<View />);
+            expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
+        } finally { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home.dispose(); }
+    });
+
+    it.each([undefined, 'line'] as const)('shares the %s diagnostic disclosure state with mounted agent commands', async size => {
+        const home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://state-details.test', accountId: 'a' }], route: () => undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        let reader: CurrentUiContextReader | null = null;
+        function Reader() { reader = useOptionalCurrentUiContextReader(); return null; }
+        try {
+            const screen = await renderMountedCurrentUiContext(<><Reader /><SurfaceStateCard testID="agent-details"
+                size={size} kind="error" title="Could not read usage" diagnosticCode="usage_query_failed" diagnosticDetail="request-123" /></>);
+            expect(screen.findByTestId('agent-details-details-code')).toBeNull();
+            const command = reader!.readCurrentUiContext()!.commands.find(row => row.title.startsWith('Could not read usage: '));
+            expect(command).toBeDefined();
+            await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
+            expect(screen.findByTestId('agent-details-details-code')?.props.children).toBe('usage_query_failed\nrequest-123');
+            await screen.pressByTestIdAsync('agent-details-details-toggle');
+            expect(screen.findByTestId('agent-details-details-code')).toBeNull();
+            await screen.update(<Reader />);
+            expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
+        } finally { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home.dispose(); }
+    });
+
     it('renders the Browse projection failure without raw text under a View', async () => {
         const copy = resolveBrowseProjectionFailureCopy({
             phase: 'error', failureReason: 'timeout', machineName: 'Devin box',
@@ -54,7 +126,26 @@ describe('SurfaceStateCard', () => {
             .flatMap((node) => React.Children.toArray(node.props.children))
             .filter((child) => typeof child === 'string')).toEqual([]);
     });
-    it('tints a failed line rose and a warning line amber: rose means failure, amber means it needs you (DESIGN.md)', async () => {
+    // DESIGN: amber needs you, rose failed. A failed line drew a warning-coloured triangle in plugin surfaces (DBW-UI-4 N8);
+    // both hosts take the line glyph's tint from the shared `resolveHappierStateLineGlyphTone`.
+    it('keeps the empty glyph column for a glyphless line among rows that reserve one, so both lines start on the titles', async () => {
+        const { HappierStateLine } = await import('@happier-dev/plugin-ui/presentation');
+        const { SectionLeadingColumnProvider, useSectionLeadingColumn } = await import('@/components/ui/lists/sectionLeadingColumn');
+        function GlyphRow() { useSectionLeadingColumn(true); return null; }
+        const lines = (withGlyphRow: boolean) => (
+            <SectionLeadingColumnProvider>
+                {withGlyphRow ? <GlyphRow /> : null}
+                <SurfaceStateCard size="line" kind="unavailable" title="Workflow starts need their Machine online." />
+                <SurfaceStateCard size="line" kind="empty" title="No workflows run here yet." />
+            </SectionLeadingColumnProvider>
+        );
+        const reserved = await renderScreen(lines(true));
+        expect(reserved.tree.root.findAllByType(HappierStateLine).map(line => line.props.icon != null)).toEqual([true, true]);
+        // With no glyph rows around it the empty line stands on the rows' edge, as before.
+        const bare = await renderScreen(lines(false));
+        expect(bare.tree.root.findAllByType(HappierStateLine).map(line => line.props.icon != null)).toEqual([true, false]);
+    });
+    it('tints a failed line rose and a warning line amber', async () => {
         const glyphColor = async (kind: 'error' | 'warning') => {
             const screen = await renderScreen(<SurfaceStateCard size="line" kind={kind} title="Couldn't update this comment" />);
             return screen.findAll((node) => typeof node.props?.name === 'string' && node.props?.color !== undefined)[0]?.props.color;
@@ -82,6 +173,31 @@ describe('SurfaceStateCard', () => {
         const line = await renderScreen(<SurfaceStateCard size="line" kind="success" title="Ready" body={<span>Current commit</span>} />);
         expect(line.getTextContent()).not.toContain('Current commit');
     });
+    it('keeps an action footer in the one action group, right under the actions (OWNER-UI-1115B B4)', async () => {
+        const { EmptyState } = await import('@/components/ui/empty/EmptyState');
+        const deploy = vi.fn();
+        const screen = await renderScreen(<SurfaceStateCard testID="empty" size="page" kind="empty" title="Nothing here yet"
+            action={{ label: 'Deploy an app here', onPress: deploy }}
+            secondaryAction={{ label: 'Import an app', onPress: vi.fn() }}
+            actionFooter={<View testID="empty-watch" />} />);
+        const tile = screen.tree.findByType(EmptyState);
+        const footer = screen.findHostByTestId('empty-watch');
+        expect(footer).not.toBeNull();
+        // The footer is the next sibling of the region containing both actions, inside the tile.
+        const group = footer!.parent!;
+        expect(group.parent).not.toBeNull();
+        expect(tile.findAll(node => node === group)).toHaveLength(1);
+        const regions = group.children.filter(child => typeof child !== 'string');
+        expect(regions).toHaveLength(2);
+        expect(regions[1]).toBe(footer);
+        const actionIds = ['empty-action', 'empty-secondary-action'];
+        expect(collectRenderedTestIds(screen.tree.toJSON()).filter(id => [...actionIds, 'empty-watch'].includes(id)))
+            .toEqual([...actionIds, 'empty-watch']);
+        expect(regions[0]!.findAll(node => typeof node.type === 'string' && actionIds.includes(node.props.testID)))
+            .toHaveLength(2);
+        await screen.pressByTestIdAsync('empty-action');
+        expect(deploy).toHaveBeenCalledOnce();
+    });
     it('keeps a pending line recovery disabled and preserves its caller test identity', async () => {
         const onRetry = vi.fn();
         const screen = await renderScreen(<SurfaceStateCard testID="error" size="line" kind="error" title="Try again" action={{ testID: 'retry', label: 'Retry', onPress: onRetry, disabled: true, busy: true }} />);
@@ -90,6 +206,28 @@ describe('SurfaceStateCard', () => {
         expect(retry?.props.accessibilityState).toMatchObject({ disabled: true, busy: true });
         await act(async () => { retry?.props.onPress?.(); });
         expect(onRetry).not.toHaveBeenCalled();
+    });
+    // A door-width notice (first-open welcome): the cause over its consequence, and one round recovery named by its label.
+    it('draws a notice as a title over its reason with one round recovery that keeps its name', async () => {
+        const onRetry = vi.fn();
+        const screen = await renderScreen(<SurfaceStateCard testID="notice" size="line" lineLayout="notice" actionGlyph="retry" kind="unavailable"
+            title="Can't reach your sign-in service" reason="You can still use this Home."
+            action={{ testID: 'notice-retry', label: 'Try again', onPress: onRetry }} />);
+        const texts = screen.findAllByType('Text' as never).map((node) => String(node.props.children));
+        expect(texts).toEqual(expect.arrayContaining(["Can't reach your sign-in service", 'You can still use this Home.']));
+        expect(texts.some((text) => text.includes(' · '))).toBe(false);
+        const retry = screen.findByTestId('notice-retry');
+        expect(retry?.props.accessibilityLabel).toBe('Try again');
+        await screen.pressByTestIdAsync('notice-retry');
+        expect(onRetry).toHaveBeenCalledOnce();
+    });
+    // A line's second way forward can open a panel (a recovery strip's Details): it says whether that panel is open.
+    it('announces whether a line recovery that opens a panel has it open', async () => {
+        const screen = await renderScreen(<SurfaceStateCard testID="error" size="line" kind="error" title="Couldn’t start"
+            action={{ testID: 'retry', label: 'Retry', onPress: () => {} }}
+            secondaryAction={{ testID: 'details', label: 'Details', onPress: () => {}, expanded: true }} />);
+        expect(screen.findByTestId('details')?.props.accessibilityState).toMatchObject({ expanded: true });
+        expect(screen.findByTestId('retry')?.props.accessibilityState?.expanded).toBeUndefined();
     });
     beforeEach(() => {
         accessibilityPlatform.os = 'web';
@@ -387,6 +525,28 @@ describe('SurfaceStateCard pane-state composition', () => {
         expect(screen.getTextContent()).toContain('Still waiting · 6 s');
     });
 
+    it('runs no wait clock while its pane is hidden, and reads the true wait once shown again', async () => {
+        vi.useFakeTimers();
+        const { SurfaceStateCard } = await import('./SurfaceStateCard');
+        const { SurfaceStateSizeProvider } = await import('./surfaceStateSize');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const render = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                <SurfaceStateSizeProvider size="pane">
+                    <SurfaceStateCard testID="state-card" kind="loading" title="Scanning local services" />
+                </SurfaceStateSizeProvider>
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(render(false));
+        expect(vi.getTimerCount()).toBe(0);
+        await act(async () => {
+            vi.advanceTimersByTime(6_000);
+        });
+        expect(screen.getTextContent()).not.toContain('Still waiting');
+        await screen.update(render(true));
+        expect(screen.getTextContent()).toContain('Still waiting · 6 s');
+    });
+
     it('a caller live line replaces the automatic wait line', async () => {
         vi.useFakeTimers();
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
@@ -463,6 +623,22 @@ describe('SurfaceStateCard pane-state composition', () => {
         expect(glyph(line, 'globe')).toBe(1);
     });
 
+    it('gives a failure that fills a sized surface the failed scene by default; an unsized, line or inline one keeps its glyph', async () => {
+        const { SurfaceStateCard } = await import('./SurfaceStateCard');
+        const hasScene = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllHostsByTestId('scene-planet').length > 0;
+
+        for (const kind of ['error', 'unavailable'] as const) {
+            for (const size of ['page', 'phone', 'pane', 'details'] as const) {
+                expect(hasScene(await renderScreen(<SurfaceStateCard size={size} kind={kind} title="Triage can’t open" />)), `${kind} ${size}`).toBe(true);
+            }
+            // A local failure (a line among rows, an inline note, a card with no sized container) keeps its glyph.
+            expect(hasScene(await renderScreen(<SurfaceStateCard kind={kind} title="Couldn’t load" />))).toBe(false);
+            expect(hasScene(await renderScreen(<SurfaceStateCard size="pane" layout="inline" kind={kind} title="Couldn’t load" />))).toBe(false);
+            expect(hasScene(await renderScreen(<SurfaceStateCard size="line" kind={kind} title="Couldn’t list files" />))).toBe(false);
+        }
+        expect(hasScene(await renderScreen(<SurfaceStateCard size="page" kind="empty" title="No Teams yet" />))).toBe(false);
+    });
+
     it('in a list it is one quiet line: the kind glyph, the sentence and an inline recovery', async () => {
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
         const retry = vi.fn();
@@ -477,10 +653,12 @@ describe('SurfaceStateCard pane-state composition', () => {
             />,
         );
         expect(screen.getTextContent()).toContain('Couldn’t load who has access.');
-        expect(screen.findAll((node) => node.props?.name === 'warning')).toHaveLength(1);
-        // A line is not a card: no Details disclosure, the code stays on the QA channel.
-        expect(screen.findByTestId('state-line-details-toggle')).toBeFalsy();
-        expect(screen.findByTestId('state-line-diagnostic-rpc_timeout')).toBeTruthy();
+        expect(screen.findAll((node) => node.props?.name === 'warning-circle')).toHaveLength(1);
+        // One row (owner 11-06): a failure line offers its code behind a quiet Details beside its recovery,
+        // and keeps the code out of the tree until it is opened.
+        expect(screen.findByTestId('state-line-details-toggle')).toBeTruthy();
+        expect(screen.findByTestId('state-line-diagnostic-rpc_timeout')).toBeFalsy();
+        expect(screen.findByTestId('state-line-details-code')).toBeFalsy();
         await act(async () => {
             screen.pressByTestId('state-line-action');
         });

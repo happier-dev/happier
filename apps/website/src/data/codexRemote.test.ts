@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { AGENTS } from './agents';
+import { NAMED_AGENTS } from '../r11/agentRoster';
 import { CODEX_COMPARISON_ROWS, CODEX_SCOPE_LIMIT, CODEX_SECTION } from './codexRemote';
 
 /**
@@ -117,11 +117,11 @@ describe('the page does not claim Happier fixes what Happier also suffers', () =
 describe('agent-count claims track the shipped registry', () => {
     // Hardcoding "13" here is how the count goes stale in one file while
     // /agents renders another number. Both strings are generated.
-    it('counts agents from AGENTS rather than from a typed number', () => {
-        expect(CODEX_SCOPE_LIMIT.body).toContain(`${AGENTS.length} vendors’ agents`);
+    it('counts agents from the named roster', () => {
+        expect(CODEX_SCOPE_LIMIT.body).toContain(`${NAMED_AGENTS.length} coding agents`);
         expect(CODEX_COMPARISON_ROWS.find((row) => row.id === 'agents')!.happier).toContain(
-            `${AGENTS.length} agents`,
+            `${NAMED_AGENTS.length} agents`,
         );
-        expect(CODEX_SECTION.turn).toContain(`${AGENTS.length - 1} other agents`);
+        expect(CODEX_SECTION.turn).toContain(`${NAMED_AGENTS.length - 1} other agents`);
     });
 });

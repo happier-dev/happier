@@ -8,9 +8,8 @@
  *   - Wire the path-domain input behavior (filter leaf vs dir-seed split,
  *     walk-up on Backspace, autocomplete suppression on trailing-separator
  *     and root states) via Lane G's `makePathBrowseInputBehavior`.
- *   - Resolve the dynamic-section seed to an absolute path via Lane G's
- *     `resolveAbsolutePath` before calling the RPC, while keeping the display
- *     value in shorthand (`~/Doc` stays `~/Doc` until commit).
+ *   - Preserve authored home intent for the target filesystem to expand after
+ *     selecting its execution identity; Machine home metadata is display-only.
  *   - Expose the tree-browser escape hatch through the `inputSuffix` slot
  *     (NOT the footer — the footer is hint-only). Disabled when no machine
  *     is bound.
@@ -21,7 +20,7 @@
  */
 
 import * as React from 'react';
-import { Pressable, View, type GestureResponderEvent } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -41,6 +40,7 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { InputBrowseButton } from '@/components/ui/buttons/InputBrowseButton';
 import { useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { listMachineFileBrowserDirectoryEntries } from '@/sync/domains/input/machineFileBrowser';
+import { searchWorkspaceFiles } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import { t } from '@/text';
 
 import { FavoriteToggleButton } from '@/components/ui/buttons/FavoriteToggleButton';
@@ -52,6 +52,7 @@ import {
     shouldShowPathSelectionBrowseSuggestions,
     type PathSelectionInitialSuggestionMode,
 } from './createPathSelectionInputBehavior';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 
 export type PathSelectionListFavorite = Readonly<{ path: string; label?: string }>;
@@ -96,20 +97,22 @@ export type PathSelectionListProps = Readonly<{
     favorites: ReadonlyArray<PathSelectionListFavorite>;
     recents: ReadonlyArray<PathSelectionListRecent>;
     machineHomeDir: string;
+    /** Initial tree-browser folder for an empty draft; home still owns tilde expansion. */
+    browseStartPath?: string;
     /**
-     * RUX-3: predicate that decides whether a given absolute path is currently
+     * RUX-3: predicate that decides whether a saved or target-returned path is currently
      * a favorite. When omitted (back-compat), the favorite-toggle accessory is
      * NOT rendered on any row.
      */
-    isFavorite?: (absolutePath: string) => boolean;
+    isFavorite?: (path: string) => boolean;
     /**
      * RUX-3: callback invoked when the user presses the favorite-toggle
-     * accessory on a row. Receives the absolute path. The orchestrator (parent)
+     * accessory on a row. Preserves saved home intent or a target-returned path. The orchestrator (parent)
      * is responsible for persisting the change (e.g. via `useSettingMutable
      * ('favoriteDirectories')`). When omitted (back-compat), the toggle is not
      * rendered.
      */
-    onToggleFavorite?: (absolutePath: string) => void;
+    onToggleFavorite?: (path: string) => void;
     /**
      * `null` when no machine is bound (e.g. unattached new-session draft). When
      * null:
@@ -146,6 +149,8 @@ export type PathSelectionListProps = Readonly<{
      * not a path: `onSelect` runs instead of `onCommit`. `selected` marks it when the draft has no folder.
      */
     noFolderOption?: Readonly<{ selected: boolean; onSelect: () => void }>;
+    /** A caller's own choices for this path (a seeded draft's saved projects), listed before every other row. */
+    leadingSections?: ReadonlyArray<SelectionListSectionDescriptor>;
 }>;
 
 type FavoriteAccessoryFactory = (absolutePath: string, optionTestIdPrefix: string) => React.ReactNode | undefined;
@@ -157,18 +162,18 @@ function PathDrillDownButton(props: Readonly<{
 }>): React.ReactElement {
     const { testID, accessibilityLabel, onPress } = props;
     const { theme } = useUnistyles();
-    const handlePress = React.useCallback((event?: GestureResponderEvent) => {
-        event?.stopPropagation();
+    const handlePress = React.useCallback((event?: Readonly<{ stopPropagation?: () => void }>) => {
+        event?.stopPropagation?.();
         onPress();
     }, [onPress]);
 
     return (
-        <Pressable
+        <HappierPressable
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
             onPress={handlePress}
-            hitSlop={8}
+            hitReach={0}
             style={{
                 width: 28,
                 height: 28,
@@ -178,7 +183,7 @@ function PathDrillDownButton(props: Readonly<{
             }}
         >
             <Icon name="caret-right" size={16} color={theme.colors.text.tertiary} />
-        </Pressable>
+        </HappierPressable>
     );
 }
 
@@ -198,12 +203,12 @@ function buildFavoriteOptions(
             return {
                 id: optionId,
                 label: entry.label ?? formatPathRelativeToHome(absolutePath, machineHomeDir),
-                subtitle: absolutePath,
+                subtitle: formatPathRelativeToHome(absolutePath, machineHomeDir),
                 labelEllipsizeMode: 'head',
                 subtitleEllipsizeMode: 'head',
-                onSelect: () => onCommit(absolutePath),
-                autocompleteValue: absolutePath,
-                rightAccessory: favoriteAccessory(absolutePath, accessoryTestIdPrefix),
+                onSelect: () => onCommit(entry.path),
+                autocompleteValue: entry.path,
+                rightAccessory: favoriteAccessory(entry.path, accessoryTestIdPrefix),
             } satisfies SelectionListOption;
         });
 }
@@ -224,12 +229,12 @@ function buildRecentOptions(
             return {
                 id: optionId,
                 label: formatPathRelativeToHome(absolutePath, machineHomeDir),
-                subtitle: absolutePath,
+                subtitle: formatPathRelativeToHome(absolutePath, machineHomeDir),
                 labelEllipsizeMode: 'head',
                 subtitleEllipsizeMode: 'head',
-                onSelect: () => onCommit(absolutePath),
-                autocompleteValue: absolutePath,
-                rightAccessory: favoriteAccessory(absolutePath, accessoryTestIdPrefix),
+                onSelect: () => onCommit(entry.path),
+                autocompleteValue: entry.path,
+                rightAccessory: favoriteAccessory(entry.path, accessoryTestIdPrefix),
             } satisfies SelectionListOption;
         });
 }
@@ -258,6 +263,13 @@ function resolveSavedPathOptionId(params: Readonly<{
     return null;
 }
 
+/** Joins a capped folder's seed and the typed name into one resolver seed (NUL never occurs in paths). */
+const CAPPED_FOLDER_LOOKUP_SEPARATOR = '\u0000';
+const EMPTY_CAPPED_FOLDERS: ReadonlySet<string> = new Set();
+function buildCappedFolderKey(machineId: string, folderSeed: string): string {
+    return `${machineId}${CAPPED_FOLDER_LOOKUP_SEPARATOR}${folderSeed}`;
+}
+
 export function PathSelectionList(props: PathSelectionListProps): React.ReactElement {
     // Destructure cleanly so memo deps aren't fed `props` itself (which would
     // re-run effects on every parent render).
@@ -267,6 +279,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         favorites,
         recents,
         machineHomeDir,
+        browseStartPath,
         machineId,
         serverId,
         machinePlatform = 'auto',
@@ -278,6 +291,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         onToggleFavorite,
         maxHeight,
         noFolderOption,
+        leadingSections,
     } = props;
     const noFolderSelected = noFolderOption?.selected === true;
     const onSelectNoFolder = noFolderOption?.onSelect;
@@ -288,6 +302,8 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         initialSuggestionMode,
     }));
     const [hasUserEditedInput, setHasUserEditedInput] = React.useState(false);
+    // Folders on this Machine whose listing came back capped; a name typed in one is looked up.
+    const [cappedFolders, setCappedFolders] = React.useState<ReadonlySet<string>>(EMPTY_CAPPED_FOLDERS);
     const handleChangeInputValue = React.useCallback((nextValue: string) => {
         setHasUserEditedInput(true);
         setInputValue(nextValue);
@@ -442,6 +458,10 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         }),
         [hasUserEditedInput, initialSuggestionMode, initialValue, machineHomeDir, machinePlatform],
     );
+    const currentFolderSeed = inputBehavior.getDynamicSectionSeed?.(inputValue) ?? inputValue;
+    // Only a typed name changes what a capped folder resolves; its plain listing stays as fetched.
+    const currentFolderCapped = machineId !== null && (inputBehavior.getFilterQueryFromInput?.(inputValue) ?? '') !== ''
+        && cappedFolders.has(buildCappedFolderKey(machineId, currentFolderSeed.length > 0 ? currentFolderSeed : '~'));
 
     const canBrowseMachine = machineId !== null;
 
@@ -453,16 +473,15 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         const { openMachinePathBrowserModal } = await import('@/components/ui/pathBrowser/openMachinePathBrowserModal');
         const browseStart = inputValue.trim().length > 0
             ? inputValue
-            : resolvePathSelectionEmptyInputPath({
+            : browseStartPath ?? resolvePathSelectionEmptyInputPath({
                 initialValue,
                 initialSuggestionMode,
                 machineHomeDir,
             });
-        const initialPath = resolveAbsolutePath(browseStart, machineHomeDir);
         const selectedPath = await openMachinePathBrowserModal({
             machineId,
             serverId: serverId ?? null,
-            initialPath,
+            initialPath: browseStart,
             webPortalTarget: modalPortalTarget,
         });
         if (selectedPath !== null && selectedPath !== undefined) {
@@ -473,6 +492,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         initialSuggestionMode,
         initialValue,
         machineHomeDir,
+        browseStartPath,
         machineId,
         modalPortalTarget,
         onBeforeBrowseMachinePath,
@@ -486,7 +506,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
     // changes (machine swap → resolverKey changes → cache invalidates), but a
     // plain parent re-render does NOT cause a re-fetch.
     const inThisFolderResolver = React.useCallback(
-        async (seed: string, signal: AbortSignal) => {
+        async (rawSeed: string, signal: AbortSignal) => {
             const currentMachineId = machineIdRef.current;
             const currentMachineHomeDir = machineHomeDirRef.current;
             const currentServerId = serverIdRef.current;
@@ -494,13 +514,41 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             if (currentMachineId === null) {
                 return { options: [] };
             }
-            // Resolve the shorthand seed (`~/`) to an absolute path
-            // before issuing the RPC, but the display value (and
-            // autocompleteValue) stays in shorthand.
-            const directoryPath = resolveAbsolutePath(
-                seed.length > 0 ? seed : currentMachineHomeDir,
-                currentMachineHomeDir,
-            );
+            const [seed, lookupName] = rawSeed.split(CAPPED_FOLDER_LOOKUP_SEPARATOR) as [string, string | undefined];
+            const directoryPath = seed.length > 0 ? seed : '~';
+            const toFolderOption = (name: string, path: string): SelectionListOption => ({
+                // Bug 4b fix: append with `kind: 'directory'` so accepting the autocomplete
+                // yields a value with a trailing separator (e.g. `~/Documents/`), which
+                // re-fires IN THIS FOLDER for the new dir. The user-visible shorthand is
+                // preserved (the seed is in shorthand form); commit on row press resolves
+                // to the absolute path.
+                id: `in-folder:${path}`,
+                label: name,
+                subtitle: formatPathRelativeToHome(path, currentMachineHomeDir),
+                labelEllipsizeMode: 'head',
+                subtitleEllipsizeMode: 'head',
+                autocompleteValue: appendSegment(directoryPath, name, currentMachinePlatform, 'directory'),
+            });
+            if (lookupName !== undefined && currentServerId) {
+                // This folder lists more than one page: ask the Machine for the typed name among its
+                // children (the shared folder-search owner) instead of filtering the capped page.
+                const absoluteDirectory = resolveAbsolutePath(directoryPath, currentMachineHomeDir)
+                    .replace(/(?<=.)[\\/]+$/u, '');
+                const separator = currentMachinePlatform === 'windows' ? '\\' : '/';
+                const page = await searchWorkspaceFiles({
+                    scope: { serverId: currentServerId, machineId: currentMachineId, rootPath: absoluteDirectory },
+                    query: lookupName, mode: 'glob', resultType: 'folder', maxDepth: 1, includeHidden: true,
+                    includeCoverage: true, signal,
+                });
+                return {
+                    options: page.items.map((item) => {
+                        const name = item.fileName.replace(/\/+$/u, '');
+                        return toFolderOption(name, `${absoluteDirectory}${absoluteDirectory.endsWith(separator) ? '' : separator}${name}`);
+                    }),
+                    emptyHint: t('newSession.pathPicker.emptyNewFolder'),
+                    ...(page.hasMore ? { resultHint: t('universalSearch.moreResultsAvailable') } : {}),
+                };
+            }
             const result = await listMachineFileBrowserDirectoryEntries({
                 machineId: currentMachineId,
                 serverId: currentServerId ?? null,
@@ -526,36 +574,19 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 // falls back to the i18n-keyed `selectionList.dynamicSectionError`.
                 throw new Error('');
             }
-            const directorySeed = seed.length > 0 ? seed : currentMachineHomeDir;
             const options: SelectionListOption[] = result.entries
                 .filter((entry) => entry.type === 'directory')
-                .map((entry) => {
-                    // Bug 4b fix: append with `kind: 'directory'` so
-                    // accepting the autocomplete yields a value with
-                    // a trailing separator (e.g. `~/Documents/`),
-                    // which re-fires IN THIS FOLDER for the new dir.
-                    // The user-visible shorthand is preserved (the
-                    // seed is in shorthand form); commit on row press
-                    // resolves to the absolute path.
-                    const drillValue = appendSegment(
-                        directorySeed,
-                        entry.name,
-                        currentMachinePlatform,
-                        'directory',
-                    );
-                    return {
-                        id: `in-folder:${entry.path}`,
-                        label: entry.name,
-                        subtitle: formatPathRelativeToHome(entry.path, currentMachineHomeDir),
-                        labelEllipsizeMode: 'head',
-                        subtitleEllipsizeMode: 'head',
-                        autocompleteValue: drillValue,
-                    };
-                });
+                .map((entry) => toFolderOption(entry.name, entry.path));
+            if (result.truncated) {
+                // The page is capped: typed names in this folder are looked up on the Machine from now on.
+                const cappedKey = buildCappedFolderKey(currentMachineId, directoryPath);
+                setCappedFolders((previous) => previous.has(cappedKey) ? previous : new Set(previous).add(cappedKey));
+            }
             return {
                 options,
                 // Enter commits the typed path whether or not it exists yet; the empty state says so.
                 emptyHint: t('newSession.pathPicker.emptyNewFolder'),
+                ...(result.truncated ? { resultHint: t('universalSearch.moreResultsAvailable') } : {}),
             };
         },
         // Empty deps — the closure is anchored at mount and reads volatile
@@ -576,6 +607,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             }],
         }] : [];
         const sections: ReadonlyArray<SelectionListSectionDescriptor> = [
+            ...(leadingSections ?? []),
             ...noFolderSection,
             {
                 kind: 'dynamic',
@@ -594,7 +626,15 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                     `home:${machineHomeDir ?? ''}`,
                     `platform:${machinePlatform}`,
                     `server:${serverId ?? ''}`,
+                    // A typed name in a folder learned to be capped re-resolves it as a name lookup.
+                    `capped:${currentFolderCapped ? 1 : 0}`,
                 ].join('::'),
+                seedFromInput: (input) => {
+                    const directory = inputBehavior.getDynamicSectionSeed?.(input) ?? input;
+                    const name = inputBehavior.getFilterQueryFromInput?.(input) ?? '';
+                    return name && machineId && cappedFolders.has(buildCappedFolderKey(machineId, directory.length > 0 ? directory : '~'))
+                        ? `${directory}${CAPPED_FOLDER_LOOKUP_SEPARATOR}${name}` : directory;
+                },
                 // Only show when the input shape suggests a path AND a machine
                 // is bound. NEVER infer the target platform from the local
                 // browser — always thread the machine's platform.
@@ -635,9 +675,12 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         ];
         return {
             id: 'path-root',
-            inputPlaceholder: t('newSession.pathPicker.enterPathPlaceholder'),
-            // Nothing matches (a new folder name): Enter still uses the path as typed.
-            emptyStateLabel: t('newSession.pathPicker.emptyNewFolder'),
+            inputPlaceholder: initialSuggestionMode === 'history' && initialValue && !hasUserEditedInput
+                ? formatPathRelativeToHome(initialValue, machineHomeDir)
+                : t('newSession.pathPicker.enterPathPlaceholder'),
+            // Nothing matches (a new folder name): Enter still uses the path as typed. With no machine to
+            // look in (none chosen yet, or one still to be created) nothing was searched, so it says only that.
+            emptyStateLabel: t(canBrowseMachine ? 'newSession.pathPicker.emptyNewFolder' : 'newSession.pathPicker.typedPathOnly'),
             sections,
             footerHints: [
                 { id: 'navigate', label: '↑↓', description: t('newSession.pathPicker.hints.navigate') },
@@ -648,9 +691,13 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         };
     }, [
         canBrowseMachine,
+        cappedFolders,
+        currentFolderCapped,
+        inputBehavior,
         hasUserEditedInput,
         inThisFolderResolver,
         initialSuggestionMode,
+        initialValue,
         machineHomeDir,
         machineId,
         machinePlatform,
@@ -660,6 +707,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         renderFavoriteAccessoryStatic,
         projectDirectoryOptions,
         onSelectNoFolder,
+        leadingSections,
         // FR4-9: the dynamic section's resolverKey reads `serverId` from the
         // current render, so make memoization depend on it too.
         serverId,
@@ -701,9 +749,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             // commit through both paths produced a double-commit on every
             // row press (the popover saw two onCommit calls per tap).
             onSelect={() => {}}
-            // Enter on the input (no row focused): commit the resolved
-            // absolute path. The display value is preserved in shorthand
-            // until this commit; the committed value is always absolute.
+            // The target filesystem owns home expansion after selecting its user.
             onCommitInputValue={(value) => {
                 const commitValue = value.trim().length > 0
                     ? value
@@ -712,7 +758,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                         initialSuggestionMode,
                         machineHomeDir,
                     });
-                onCommit(resolveAbsolutePath(commitValue, machineHomeDir));
+                onCommit(commitValue);
             }}
             onRequestClose={onRequestClose}
             testID="path-selection-list"

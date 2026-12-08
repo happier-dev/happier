@@ -11,7 +11,7 @@ on:
           - preview
           - production
       force_deploy:
-        description: "Deploy — Force deploy webhook trigger even if deploy branch is already up to date"
+        description: "Deploy — Force the exact image deployment even if deploy branch is already up to date"
         required: true
         default: false
         type: boolean
@@ -41,7 +41,7 @@ on:
           - minor
           - major
       deploy_web:
-        description: "Deploy — Promote deploy/<env>/ui (web deploy on push)"
+        description: "Deploy — Promote deploy/<env>/ui and deploy its exact web image"
         required: true
         default: true
         type: boolean
@@ -71,12 +71,17 @@ on:
           - build_and_publish
   workflow_call:
     inputs:
+      source_ci_result:
+        description: Exact-source canonical CI result admitted by the release owner
+        required: false
+        default: ""
+        type: string
       environment:
         description: "Target — Environment (deploy branch)"
         required: true
         type: string
       force_deploy:
-        description: "Deploy — Force deploy webhook trigger even if deploy branch is already up to date"
+        description: "Deploy — Force the exact image deployment even if deploy branch is already up to date"
         required: false
         default: false
         type: boolean
@@ -101,7 +106,7 @@ on:
         default: none
         type: string
       deploy_web:
-        description: "Deploy — Promote deploy/<env>/ui (web deploy on push)"
+        description: "Deploy — Promote deploy/<env>/ui and deploy its exact web image"
         required: false
         default: true
         type: boolean
@@ -168,6 +173,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  HAPPIER_RELEASE_SOURCE_CI_RESULT: ${{ inputs.source_ci_result }}
   EXPO_UNSTABLE_WEB_MODAL: "1"
 
 jobs:
@@ -176,7 +182,7 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Admit trusted workflow control ref
         env:
@@ -188,19 +194,22 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     timeout-minutes: 240
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted workflow control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -216,9 +225,12 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     timeout-minutes: 240
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -245,6 +257,7 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/promote-ui.yml@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-ui.yml@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-ui.yml@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-ui.yml@refs/heads/main") ;;
@@ -283,7 +296,7 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then exit 0; fi
           case "$GITHUB_REF_NAME" in
-            dev|preview|main) ;;
+            v0.3|dev|preview|main) ;;
             *) echo "Refusing workflow_dispatch from untrusted ref '$GITHUB_REF_NAME'." >&2; exit 1 ;;
           esac
       - name: Bind exact authorized source SHA
@@ -295,9 +308,13 @@ jobs:
             --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     timeout-minutes: 240
-    needs: [release_actor_guard, resolve_source]
-    runs-on: ubuntu-latest
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: write
@@ -371,9 +388,10 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
     timeout-minutes: 240
     needs: [apply_bump]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -382,6 +400,12 @@ jobs:
     env:
       EAS_CLI_VERSION: 18.0.1
     steps:
+      # 0.2 run 41640860025 hit ENOSPC installing dependencies in this job.
+      - name: Free runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Checkout exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -481,10 +505,34 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  publish_hosted:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web) }}
+    needs: [apply_bump, validate_candidate]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-docker.yml
+    secrets: inherit
+    with:
+      channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
+      authorized_sha: ${{ needs.apply_bump.outputs.release_sha }}
+      registries: dockerhub,ghcr
+      build_relay: false
+      build_dev_box: false
+      hosted_services: ui
+
   promote:
+    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
     timeout-minutes: 240
-    needs: [release_actor_guard, resolve_source, apply_bump, validate_candidate]
-    runs-on: ubuntu-latest
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - apply_bump
+      - validate_candidate
+      - publish_hosted
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: write
@@ -511,7 +559,7 @@ jobs:
       - name: Install trusted promotion dependencies
         env:
           npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native"
+          HAPPIER_INSTALL_SCOPE: ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
       - name: Download release notes assets
@@ -535,6 +583,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-workflows: write
+          permission-actions: write
       - name: Create release notes asset token
         id: release_notes_assets_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -575,17 +624,6 @@ jobs:
             --phase publish --environment "$DEPLOY_ENVIRONMENT" --platform ios \
             --input-dir "$RUNNER_TEMP/prepared-ota/ios" --expected-source-sha "$RELEASE_SHA" \
             --message "$UPDATE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
-      - name: Resolve deploy branch SHA before promotion
-        if: inputs.deploy_web
-        id: deploy_before
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-        run: |
-          ref="deploy/$DEPLOY_ENVIRONMENT/ui"
-          sha="$(gh api "repos/$GH_REPO/git/ref/heads/$ref" --jq .object.sha 2>/dev/null || true)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Promote exact release SHA to deploy branch
         if: inputs.deploy_web
         env:
@@ -597,83 +635,58 @@ jobs:
           node scripts/pipeline/github/promote-deploy-branch.mjs \
             --deploy-environment "$DEPLOY_ENVIRONMENT" --component ui --sha "$RELEASE_SHA" \
             --summary-file "$GITHUB_STEP_SUMMARY"
-      - name: Resolve deploy branch SHA after promotion
+      - name: Deploy exact hosted images
         if: inputs.deploy_web
-        id: deploy_after
         env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          HOSTED_IMAGES: ${{ needs.publish_hosted.outputs.hosted_images }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          DEPLOY_COMPONENT: ui
           GH_REPO: ${{ github.repository }}
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-        run: |
-          ref="deploy/$DEPLOY_ENVIRONMENT/ui"
-          sha="$(gh api "repos/$GH_REPO/git/ref/heads/$ref" --jq .object.sha 2>/dev/null || true)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - name: Trigger deploy webhooks when forced without branch change
-        if: inputs.deploy_web && inputs.force_deploy && steps.deploy_before.outputs.sha == steps.deploy_after.outputs.sha
-        env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          CF_WEBHOOK_DEPLOY_CLIENT_ID: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_ID }}
-          CF_WEBHOOK_DEPLOY_CLIENT_SECRET: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_SECRET }}
-          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL != '' && vars.DEPLOY_WEBHOOK_URL || secrets.DEPLOY_WEBHOOK_URL }}
-          HAPPIER_UI_DEPLOY_WEBHOOKS: ${{ vars.HAPPIER_UI_DEPLOY_WEBHOOKS != '' && vars.HAPPIER_UI_DEPLOY_WEBHOOKS || secrets.HAPPIER_UI_DEPLOY_WEBHOOKS }}
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          DEPLOY_SHA: ${{ steps.deploy_after.outputs.sha }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          node scripts/pipeline/deploy/trigger-webhooks.mjs \
-            --environment "$DEPLOY_ENVIRONMENT" --component ui --repository "$REPOSITORY" \
-            --ref-name "deploy/$DEPLOY_ENVIRONMENT/ui" --sha "$DEPLOY_SHA"
-      - name: Deploy note
-        if: inputs.deploy_web
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          DEPLOY_SHA: ${{ steps.deploy_after.outputs.sha }}
-        run: |
-          echo "Web deployment is triggered automatically by pushes to deploy/$DEPLOY_ENVIRONMENT/ui." >> "$GITHUB_STEP_SUMMARY"
-          echo "- deploy_branch_sha: $DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/pipeline/deploy/dispatch-hosted-deploy.mjs --images "$HOSTED_IMAGES"
 
   mobile_native:
     name: Mobile native (local runner)
-    if: ${{ needs.promote.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: ${{ inputs.ui_native_ios_complete && 'android' || inputs.ui_native_android_complete && 'ios' || 'all' }}
       profile: auto
       action: ${{ (inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') && 'build_and_submit' || 'build_only' }}
       publish_apk_release: "false"
-      release_message: ${{ needs.promote.outputs.release_notes_expo_message }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   mobile_apk_release:
     name: Mobile APK release (local runner)
-    if: ${{ needs.promote.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: android
       profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
       action: build_only
       publish_apk_release: "true"
-      release_message: ${{ needs.promote.outputs.release_notes_github_markdown }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   desktop:
     name: Desktop bundles (Tauri)
-    if: ${{ inputs.desktop_mode != 'none' }}
-    needs: [promote]
+    if: ${{ !cancelled() && needs.validate_candidate.result == 'success' && inputs.desktop_mode != 'none' }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       contents: write
       actions: read
@@ -681,9 +694,9 @@ jobs:
     secrets: inherit
     with:
       environment: ${{ inputs.environment }}
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       publish_release: ${{ inputs.desktop_mode == 'build_and_publish' }}
-      release_message: ${{ needs.promote.outputs.release_notes_github_markdown }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
       resume_desktop_artifacts: ${{ inputs.resume_desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ inputs.resume_desktop_finalized_artifacts }}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { getActionSpec, type ActionId } from '@happier-dev/protocol';
 
 import {
@@ -6,6 +7,8 @@ import {
     TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1,
     TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
     readTriageLaunchProfilesV1,
+    readTriageActionPlacementV1,
+    readTriageActionProfileV1,
     readTriagePromptInvocationsV1,
     resolveTriageActionInstructionV1,
     resolveTriageActionReferencesV1,
@@ -63,7 +66,65 @@ const PROFILES = {
     coverage: 'complete',
 };
 
+describe('entry placement project reads', () => {
+    it.each([19, 200])('skips all %i unrelated projects for an entry without repository identity', async (count) => {
+        const forge = { kind: 'github', deployment: 'https://github.com', repository: 'example/target' } as const;
+        const unrelated = Array.from({ length: count }, (_, index) => ({
+            projectKey: { id: `other-${index}` }, serverId: 'home', machineId: 'machine',
+            rootPath: `/work/other-${index}`, reachable: true,
+            forge: { ...forge, repository: `example/other-${index}` },
+        }));
+        const target = { ...unrelated[0]!, rootPath: '/work/target', forge };
+        const { host, asked } = createHost({ 'projects.list': { items: [...unrelated, target], truncated: false } });
+        const action = { workspaceMode: 'reference_only' } as const;
+        expect(await readTriageActionPlacementV1(host, action, undefined, undefined)).toMatchObject({
+            kind: 'prefill', reason: 'noForgeIdentity', candidates: [],
+        });
+        expect(asked).toEqual([]);
+        expect(await readTriageActionPlacementV1(host, action, undefined, forge)).toMatchObject({
+            kind: 'launch', candidate: { rootPath: '/work/target' },
+        });
+        expect(asked).toEqual(['projects.list']);
+    });
+});
+
 describe('resolveTriageActionReferencesV1', () => {
+    it.each([
+        ['profile', TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1],
+        ['prompt', TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1],
+    ] as const)('retains the %s owner refusal before an action can start', async (reference, actionId) => {
+        const failure = { codes: ['plugin_action_generation_retired'], requestId: 'reference-request' };
+        const { host, asked } = createHost({
+            [actionId]: () => { throw new PluginError({ code: failure.codes[0], details: { requestId: failure.requestId } }); },
+        });
+        const result = await resolveTriageActionReferencesV1(host, {
+            profileId: reference === 'profile' ? 'reference-id' : null,
+            target: { promptInvocationId: reference === 'prompt' ? 'reference-id' : null },
+        });
+        expect(result).toEqual({ status: 'referenceUnavailable', reference, id: 'reference-id', failure });
+        expect(asked).toEqual([actionId]);
+    });
+
+    it.each([
+        [TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1, readTriageLaunchProfilesV1],
+        [TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1, readTriagePromptInvocationsV1],
+    ] as const)('retains the %s refusal for the editor', async (actionId, read) => {
+        const failure = { codes: ['plugin_action_handler_missing'], requestId: 'catalog-request' };
+        const { host } = createHost({
+            [actionId]: () => { throw new PluginError({ code: failure.codes[0], details: { requestId: failure.requestId } }); },
+        });
+        await expect(read(host)).resolves.toEqual({ status: 'unavailable', failure });
+    });
+
+    it('retains managed directory intent from the Profile catalog boundary', async () => {
+        const placement = { fixed: { serverId: 'server-1', machineId: 'machine-1' }, directoryIntent: { kind: 'managed' } };
+        const { host } = createHost({ [TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1]: {
+            items: [{ id: 'managed-profile', name: 'Managed', placement, checkout: 'reuse_workspace' }], coverage: 'complete',
+        } });
+        expect(await readTriageActionProfileV1(host, 'managed-profile')).toMatchObject({ status: 'read',
+            preferences: { placement, checkout: 'reuse_workspace' } });
+    });
+
     it('passes stored static arguments to the Prompt Library invocation owner', async () => {
         const { host, requests } = createHost({
             [TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1]: {
@@ -149,7 +210,10 @@ describe('resolveTriageActionReferencesV1', () => {
             reference: 'profile',
             id: 'profile-deleted',
         });
-        expect(asked).toEqual([TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1]);
+        expect(asked).toEqual([
+            TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
+            TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
+        ]);
     });
 
     it('separates a catalog that did not answer from one that answered "no"', async () => {
@@ -200,13 +264,7 @@ describe('resolveTriageActionReferencesV1', () => {
 });
 
 describe('the action instruction', () => {
-    it('does not infer instructions from shipped ids or labels', () => {
-        expect(resolveTriageActionInstructionV1({
-            target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
-        }, null)).toBeNull();
-        expect(resolveTriageActionInstructionV1({
-            target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
-        }, null)).toBeNull();
+    it('returns no instruction when neither a prompt nor a fallback is configured', () => {
         expect(resolveTriageActionInstructionV1({
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         }, null)).toBeNull();
@@ -217,12 +275,12 @@ describe('the action instruction', () => {
             target: {
                 kind: 'agent',
                 promptInvocationId: null,
-                seededFallbackInstruction: 'Fix this entry.',
+                seededFallbackInstruction: 'Fix this.',
                 delivery: 'compose',
             },
         } satisfies Pick<TriageActionV1, 'target'>;
 
-        expect(resolveTriageActionInstructionV1(configured, null)).toBe('Fix this entry.');
+        expect(resolveTriageActionInstructionV1(configured, null)).toBe('Fix this.');
     });
 
     it('keeps the Prompt Library body byte-for-byte when one resolved', () => {
@@ -376,6 +434,43 @@ describe('readTriagePromptInvocationsV1', () => {
         expect(await readTriagePromptInvocationsV1(host)).toMatchObject({
             status: 'read',
             coverage: 'truncated',
+        });
+    });
+
+    it('dispatches profile and prompt reference reads concurrently in resolveTriageActionReferencesV1', async () => {
+        const asked: string[] = [];
+        let resolveProfiles!: (value: unknown) => void;
+        let resolvePrompt!: (value: unknown) => void;
+        const host: TriageActionResolutionHostV1 = {
+            executeAction(action) {
+                asked.push(String(action));
+                if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) {
+                    return new Promise((resolve) => { resolveProfiles = resolve; });
+                }
+                if (action === TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1) {
+                    return new Promise((resolve) => { resolvePrompt = resolve; });
+                }
+                throw new Error(`Unexpected action: ${String(action)}`);
+            },
+        };
+
+        const pending = resolveTriageActionReferencesV1(host, {
+            profileId: 'profile-1',
+            target: { promptInvocationId: 'prompt-1', promptArgsText: 'arg' },
+        });
+        await Promise.resolve();
+        // Cost contract (R2-UI-4): both reads must be in flight concurrently before either settles.
+        expect(asked).toEqual([
+            TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
+            TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
+        ]);
+
+        resolveProfiles(PROFILES);
+        resolvePrompt({ status: 'resolved', text: 'Resolved prompt text' });
+        await expect(pending).resolves.toMatchObject({
+            status: 'resolved',
+            profile: { profileId: 'profile-1' },
+            prompt: { text: 'Resolved prompt text' },
         });
     });
 });

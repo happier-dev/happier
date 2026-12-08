@@ -13,8 +13,8 @@ vi.mock('@/text', async () => {
 
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
-vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog', () => ({
-    useResolvedSettingsPageCatalog: () => ({
+vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => ({
+    useResolvedSettingsPageNavigation: () => ({
         tree: [{
             id: 'settings',
             title: 'Settings',
@@ -28,7 +28,6 @@ vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog', 
             }],
         }],
         activePageId: null,
-        search: () => [],
     }),
 }));
 
@@ -45,6 +44,8 @@ vi.mock('@/components/ui/lists/Item', () => ({
     Item: (props: Record<string, unknown>) => React.createElement('Item', props),
 }));
 
+const { SettingsSessionsBehaviorSection } = await import('./SettingsSessionsBehaviorSection');
+
 describe('SettingsSessionsBehaviorSection external sessions entry', () => {
     it('opens the External Sessions page when the resolved catalog admits it', async () => {
         catalogState.pages = [{
@@ -54,7 +55,6 @@ describe('SettingsSessionsBehaviorSection external sessions entry', () => {
             keywords: [],
         }];
         const push = vi.fn();
-        const { SettingsSessionsBehaviorSection } = await import('./SettingsSessionsBehaviorSection');
         const screen = await renderSettingsView(
             <SettingsSessionsBehaviorSection
                 automationsNeedLocalEnablement={false}
@@ -70,7 +70,6 @@ describe('SettingsSessionsBehaviorSection external sessions entry', () => {
 
     it('does not invent the entry when the resolved catalog omits it', async () => {
         catalogState.pages = [];
-        const { SettingsSessionsBehaviorSection } = await import('./SettingsSessionsBehaviorSection');
         const screen = await renderSettingsView(
             <SettingsSessionsBehaviorSection
                 automationsNeedLocalEnablement={false}

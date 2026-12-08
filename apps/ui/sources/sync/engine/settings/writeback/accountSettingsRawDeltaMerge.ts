@@ -1,6 +1,7 @@
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { stripReadOnlyAccountSettingsDelta, stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { migrateAccountSettingsFeaturePreferences, migrateLegacyScmCommitMessageRunner } from '@happier-dev/protocol/account/settings/accountSettings';
 
 type NormalizeForPersistedStorage = (raw: Record<string, unknown>) => {
     value: Record<string, unknown>;
@@ -33,6 +34,7 @@ function toSafePendingRecord(pendingSettings: Partial<Settings>): Record<string,
 export function mergePendingSettingsIntoRawBaseline(params: {
     rawBaseline: Record<string, unknown> | null;
     pendingSettings: Partial<Settings>;
+    removedPersistedKeys?: readonly string[];
     normalizeForPersistedStorage: NormalizeForPersistedStorage;
 }): {
     comparisonRaw: Record<string, unknown>;
@@ -46,7 +48,11 @@ export function mergePendingSettingsIntoRawBaseline(params: {
     // compatibility value (notably legacy `voice`) in isolation can synthesize
     // defaults that would overwrite canonical sibling roots.
     const pendingRaw = toSafePendingRecord(params.pendingSettings);
-    const merged = { ...safeBaseline, ...pendingRaw };
+    // Retire historical seeds before overlaying the person's current choice.
+    const merged = migrateAccountSettingsFeaturePreferences(safeBaseline);
+    migrateLegacyScmCommitMessageRunner(merged);
+    for (const key of params.removedPersistedKeys ?? []) delete merged[key];
+    Object.assign(merged, pendingRaw);
     const comparison = params.normalizeForPersistedStorage(safeBaseline);
     const outgoing = params.normalizeForPersistedStorage(merged);
     return {

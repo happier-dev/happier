@@ -2,6 +2,9 @@ import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { isDevStartupSourceDrift } from '../dev/devReloadCoordinator.mjs';
 import { runWorkspaceBuildAdmission } from './workspace_build_admission.mjs';
+import { sourceBuildNodeArgs } from './sourceBuildNodeArgs.mjs';
+
+export { sourceBuildNodeArgs };
 
 /** Run finite source preparation in the existing host memory-admission tree.
  * Admission classes and measured envelopes, queueing, reservations and pressure
@@ -9,10 +12,11 @@ import { runWorkspaceBuildAdmission } from './workspace_build_admission.mjs';
  * their measured class; preparation-only callers retain validation.
  */
 export async function runSourceBuildCommand({ repoDir, scriptPath, command, cwd = repoDir, args = [], env = process.env,
-  signal, captureStdout = true, captureStderr = false, admissionClass = 'validation', stdoutStream = process.stdout, devStartup = false }) {
+  signal, captureStdout = true, captureStderr = false, admissionClass = 'validation', stdoutStream = process.stdout,
+  stderrStream = process.stderr, devStartup = false }) {
   const launcher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
   const payloadCommand = command ?? process.execPath;
-  const payloadArgs = command ? args : [scriptPath, ...args];
+  const payloadArgs = command ? args : sourceBuildNodeArgs({ repoDir, scriptPath, args });
   let sourceDrift = false;
   const observe = () => {
     const decoder = new StringDecoder('utf8');
@@ -27,10 +31,10 @@ export async function runSourceBuildCommand({ repoDir, scriptPath, command, cwd 
   };
   const observeStdout = observe(), observeStderr = observe();
   const result = await runWorkspaceBuildAdmission({ repoDir, launcherPath: launcher,
-    dependencyInstallDir: repoDir, command: payloadCommand, args: payloadArgs, cwd, env, signal,
+    command: payloadCommand, args: payloadArgs, cwd, env, signal,
     admissionClass, devStartup, stdio: ['ignore', 'pipe', 'pipe'], captureStdout, captureStderr,
     onStdout: value => { observeStdout(value); if (!captureStdout) stdoutStream.write(value); },
-    onStderr: value => { observeStderr(value); process.stderr.write(value); } });
+    onStderr: value => { observeStderr(value); stderrStream.write(value); } });
   if (result.error) throw result.error;
   if (result.status === 0) return captureStdout ? result.stdout : '';
   const stderr = captureStderr ? result.stderr : '';

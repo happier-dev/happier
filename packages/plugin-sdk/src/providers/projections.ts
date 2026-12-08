@@ -23,6 +23,8 @@ import type {
     DaemonProviderModelSettingsMutationResponseV1,
     DaemonProviderProbeRequestV1,
     DaemonProviderProbeResponseV1,
+    DaemonProviderUsageRefreshRequestV1,
+    DaemonProviderUsageRefreshResponseV1,
     DaemonProviderProfileMigrationConfirmRequestV1,
     DaemonProviderProfileMigrationConfirmResponseV1,
     DaemonProviderProfileMigrationConflictConfirmRequestV1,
@@ -31,6 +33,8 @@ import type {
     DaemonProviderProfileMigrationPreviewResponseV1,
 } from '@happier-dev/protocol/rpc';
 import { resolveSessionModelSelectionIntentV1 as canonicalResolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
+export type { DaemonProviderUsageRefreshRequestV1 } from '@happier-dev/protocol/rpc';
+export type { ProviderUsageParseResultV1 } from '@happier-dev/protocol/providers/contributions';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 as canonicalResolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type {
     ResolveProviderBindingCompatibilityInputV1,
@@ -51,9 +55,12 @@ export { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/provid
 export { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 export { normalizeProviderCredentialHeaderName } from '@happier-dev/protocol/providers/credential-headers';
 export {
+    PROVIDER_REASONING_EFFORT_LEVELS_V1,
     PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderReasoningModelOptions,
     readProviderReasoningEffortOption,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+export type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 export { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 export type {
     ProviderConnectionId,
@@ -117,6 +124,7 @@ export type {
     ProviderLegacyProfileMigrationDescriptorV1,
     ProviderManagedRuntimeDeclarationV1 as ProviderManagedRuntimeDeclaration,
     ProviderModelLoadDescriptorV1,
+    ProviderUsageSourceV1,
     ProviderModelLoadStateV1,
     ProviderWireProtocol,
 } from '@happier-dev/protocol/providers';
@@ -131,6 +139,9 @@ export type {
     ProviderCatalogParsedModelLoadState,
     ProviderCatalogParseResult,
     ProviderCatalogParser,
+    ProviderUsageParser,
+    ProviderRequestCostParser,
+    ProviderUsageParseResult,
     ProviderLocalId,
     ProvidersRegistrationApi,
 } from '../managed-services/contract.js';
@@ -198,6 +209,10 @@ export type ProviderProbeRequest =
         : never;
 /** @realm daemon */
 export type ProviderProbeResult = DaemonProviderProbeResponseV1;
+/** @realm daemon */
+export type ProviderUsageRefreshRequest = Pick<Extract<DaemonProviderUsageRefreshRequestV1, { connectionId: string }>, 'connectionId'>;
+/** @realm daemon */
+export type ProviderUsageRefreshResult = DaemonProviderUsageRefreshResponseV1;
 /** @realm daemon */
 export type ProviderModelsRequest =
     typeof canonicalProviderModelsRequest extends infer TRequest
@@ -326,5 +341,19 @@ export interface ProviderMigrationsService {
 export interface ProvidersService {
     readonly connections: ProviderConnectionsService;
     readonly catalog: ProviderCatalogService;
+    readonly usage: ProviderUsageService;
     readonly migrations: ProviderMigrationsService;
 }
+
+/** @realm daemon */
+export interface ProviderUsageService {
+    refresh(request: ProviderUsageRefreshRequest, options?: PluginCancellationOptions): Promise<ProviderUsageRefreshResult>;
+}
+
+export { formatProviderReasoningEffortLevelLabel, formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+export { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+export type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+export { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+
+export { resolveProviderCatalogFormatParser } from '@happier-dev/protocol/providers/catalog/response';
+export type { ProviderCatalogFormatParser } from '@happier-dev/protocol/providers/catalog/response';

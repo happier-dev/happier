@@ -6,8 +6,15 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { createDeferred, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { t } from '@/text';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import {
+    nativeMicRequestPermissionsAsync,
     emitSpeechRecEvent,
     expoSpeechSpeak,
     flushMicrotasks,
@@ -21,6 +28,7 @@ import {
     machineRpcWithServerScope,
     localVoicePendingEnqueue,
     localVoiceSpeechTranscription,
+    localVoiceSpeechOutputBoundary,
     localVoiceRouteState,
     switchLocalVoiceAccount,
     readLocalVoiceMachinePrerequisites,
@@ -29,8 +37,9 @@ import {
 } from './localVoiceEngine.testHarness';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { VOICE_TOOL_RESULTS_JSON_PREFIX, type VoiceAssistantAction } from '@happier-dev/protocol';
-import { ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
+import { VOICE_TOOL_RESULTS_JSON_PREFIX} from '@happier-dev/protocol/voice/toolResultsChannel';
+import { type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { VoiceAssistantActionSchema } from '@happier-dev/protocol/voice/actions';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -65,10 +74,14 @@ function configureSessionRpcObservers() {
         const response = ExecutionRunEnsureOrStartResponseSchema.parse(override);
         // A daemon refusal precedes run creation; do not secretly create a
         // retained run beneath an externally supplied negative wire reply.
-        if (!response.ok) return response;
+        if (!response.ok) return { ...response,
+          details: withExecutionRunStartFailureDetails(response.details, 'noRunCreated') };
       }
       const admitted = await incumbent(request);
-      return override === undefined ? admitted : ExecutionRunEnsureOrStartResponseSchema.parse(override);
+      return override === undefined ? admitted : ExecutionRunEnsureOrStartResponseSchema.parse({
+        ...ExecutionRunEnsureOrStartResponseSchema.parse(admitted),
+        ...ExecutionRunEnsureOrStartResponseSchema.parse(override),
+      });
     }
     if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START
       || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) return startTurnRpc(request);
@@ -100,13 +113,13 @@ type MachineRequest = Parameters<typeof import('@/sync/runtime/orchestration/ser
 function readWarmRequests(): MachineRequest[] {
     return machineRpcWithServerScope.mock.calls
         .map(([request]) => request as MachineRequest)
-        .filter(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM);
+        .filter(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM);
 }
 
 function configureWarmTransport(reply: (request: MachineRequest) => Promise<unknown>) {
     const incumbent = machineRpcWithServerScope.getMockImplementation();
     machineRpcWithServerScope.mockImplementation((request: MachineRequest) => {
-        if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM) return reply(request);
+        if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return reply(request);
         if (!incumbent) throw new Error('Missing local Voice machine RPC fixture');
         return incumbent(request);
     });
@@ -232,6 +245,31 @@ describe('local voice engine agent behavior', () => {
 
 
 
+    it('starts the admitted agent while microphone permission is still pending', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent',
+                stt: { ...config.stt, provider: 'happier.voice.openai-compat/stt' },
+                tts: { ...config.tts, autoSpeakReplies: false },
+            } } },
+        } } });
+        const entered = createDeferred<void>();
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
+        nativeMicRequestPermissionsAsync.mockImplementation(() => { entered.resolve(); return permission.promise; });
+        const starting = localVoiceEngine.toggleLocalVoiceTurn('s1');
+        try {
+            await entered.promise;
+            await vi.waitFor(() => expect(ensureAgentRpc).toHaveBeenCalledTimes(1));
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await starting;
+        }
+    });
+
     it('keeps the selected daemon owner retryable when its execution run is unsupported', async () => {
         const storage = await getStorage();
         const readyMachine = {
@@ -282,15 +320,13 @@ describe('local voice engine agent behavior', () => {
         ensureAgentRpc.mockResolvedValue(unsupported);
         const prewarm = holdNextAgentStartAtDaemon();
 
-        localVoiceSpeechTranscription.mockResolvedValueOnce('hello world');
-
         const { toggleLocalVoiceTurn, getLocalVoiceState } = localVoiceEngine;
         const beforeCapture = await readLocalVoiceMachinePrerequisites();
         try {
             await toggleLocalVoiceTurn('s1');
             await prewarm.reached;
-            // Join the real initializer while its daemon reply is held. The
-            // next user turn must retry a settled failure, not share prewarm.
+            // Join the real initializer while its daemon reply is held, then
+            // observe the explicit Start refusal before the person retries.
             const settlement = expect(voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID))
                 .rejects.toMatchObject({ rpcErrorCode: 'VOICE_AGENT_UNSUPPORTED' });
             prewarm.reply.resolve(unsupported);
@@ -298,13 +334,16 @@ describe('local voice engine agent behavior', () => {
         } finally {
             prewarm.reply.resolve(unsupported);
         }
+        await waitForLocalVoiceState(state => state.status === 'idle' && state.error === 'VOICE_AGENT_UNSUPPORTED');
         const afterCapture = await readLocalVoiceMachinePrerequisites();
-        await expect(toggleLocalVoiceTurn('s1')).rejects.toMatchObject({ code: 'VOICE_AGENT_UNSUPPORTED' });
+        await toggleLocalVoiceTurn('s1');
+        await waitForLocalVoiceState(state => state.status === 'idle' && state.error === 'VOICE_AGENT_UNSUPPORTED');
 
         expect(ensureAgentRpc, JSON.stringify({ beforeCapture, afterCapture,
-            afterTranscription: await readLocalVoiceMachinePrerequisites(), runtime: getLocalVoiceState(),
+            afterRetry: await readLocalVoiceMachinePrerequisites(), runtime: getLocalVoiceState(),
         })).toHaveBeenCalledTimes(2);
-        expect(localVoiceSpeechTranscription).toHaveBeenCalledTimes(1);
+        // Start admission fails before any spoken input is transcribed.
+        expect(localVoiceSpeechTranscription).not.toHaveBeenCalled();
         expect(localVoicePendingEnqueue.mock.calls.filter(([request]) => request.sessionId === 's1')).toEqual([]);
         expect(readLocalConversationVoiceSettings(storage.getState().settings.voice).conversationMode).toBe('agent');
         expect(getLocalVoiceState()).toMatchObject({
@@ -721,7 +760,7 @@ describe('local voice engine agent behavior', () => {
             await prewarm.reached;
             const settlement = expect(voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID))
                 .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-            prewarm.reply.reject(unavailable);
+            prewarm.reply.resolve({ ok: false, error: unavailable.message, errorCode: unavailable.rpcErrorCode });
             await settlement;
         } finally {
             prewarm.reply.resolve(undefined);
@@ -729,12 +768,19 @@ describe('local voice engine agent behavior', () => {
 
         expect(ensureAgentRpc).toHaveBeenCalledTimes(1);
         expect(consoleInfoSpy.mock.calls.filter(([tag]) =>
-            tag === '[fireAndForget] localVoiceEngine.prewarmLocalVoiceAgentOnConnect',
+            tag === '[fireAndForget] localVoiceEngine.startLocalVoiceAgentOnConnect',
         )).toEqual([]);
         expect(getLocalVoiceState().status).toBe('recording');
     });
 
-    it('welcome (immediate) triggers a daemon welcome action during prewarm on connect', async () => {
+    it.each([
+        { mode: 'immediate', prewarmOnConnect: false },
+        { mode: 'immediate', prewarmOnConnect: true },
+        { mode: 'on_first_turn', prewarmOnConnect: false },
+        { mode: 'on_first_turn', prewarmOnConnect: true },
+        { mode: 'off', prewarmOnConnect: false },
+        { mode: 'off', prewarmOnConnect: true },
+    ] as const)('explicit Start acquires one Run and keeps welcome and readiness work opt-in (mode=$mode, prewarm=$prewarmOnConnect)', async ({ mode, prewarmOnConnect }) => {
         const storage = await getStorage();
         storage.__setState({
             settings: {
@@ -742,7 +788,7 @@ describe('local voice engine agent behavior', () => {
                 voice: {
                     ...storage.getState().settings.voice,
                     providerId: 'local_conversation',
-          welcome: { enabled: true, mode: 'immediate', templateId: null },
+                    welcome: { enabled: mode !== 'off', mode: mode === 'on_first_turn' ? mode : 'immediate', templateId: null },
                     providers: {
                         ...storage.getState().settings.voice.providers,
                         local_conversation: { schemaVersion: 1, config: {
@@ -759,8 +805,7 @@ describe('local voice engine agent behavior', () => {
                             },
                             agent: {
                                 ...readLocalConversationVoiceSettings(storage.getState().settings.voice).agent,
-                                prewarmOnConnect: true,
-
+                                prewarmOnConnect,
                             },
                         } },
                     },
@@ -775,16 +820,224 @@ describe('local voice engine agent behavior', () => {
             .toBe('happier.voice.openai-compat/stt');
 
         ensureAgentRpc.mockResolvedValueOnce({ ok: true, runId: 'local-agent-run', created: true });
-        welcomeActionRpc.mockResolvedValueOnce(ExecutionRunActionResponseSchema.parse({ ok: true, result: { assistantText: 'Welcome!' } }));
+        welcomeActionRpc.mockImplementationOnce(async request => {
+            const { buildRealtimeConversationRawRecord } = await import('@/voice/transcript/VoiceTranscriptProjector');
+            const { sync } = await import('@/sync/sync');
+            await sync.persistSessionTranscriptMessage({ sessionId: request.sessionId,
+                localId: 'earlier-native-answer', createdAt: Date.now(), messageRole: 'agent',
+                rawRecord: buildRealtimeConversationRawRecord({ id: 'earlier-native-answer',
+                    role: 'assistant', text: 'Earlier native answer.' }) });
+            return ExecutionRunActionResponseSchema.parse({ ok: true, result: { assistantText: 'Welcome!' } });
+        });
+
+        const currentUi = await mountCurrentUi({ commands: [] });
+        expect(ensureAgentRpc).not.toHaveBeenCalled();
+        expect(startTurnRpc).not.toHaveBeenCalled();
+        expect(welcomeActionRpc).not.toHaveBeenCalled();
 
         const { toggleLocalVoiceTurn } = localVoiceEngine;
-        await toggleLocalVoiceTurn('s1');
+        const welcomePlayback = mode === 'immediate'
+            ? localVoiceSpeechOutputBoundary.holdNextPlayback('device') : null;
+        await act(async () => { await toggleLocalVoiceTurn('s1', currentUi.port); });
 
-        await waitForLocalVoiceBoundaryEvent(`rpc:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`);
+        if (mode === 'immediate') {
+            await welcomePlayback!.started;
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
+            welcomePlayback!();
+            await vi.waitFor(() => expect(localVoiceEngine.getLocalVoiceState().status).toBe('recording'));
+            const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+            const conversationSessionId = welcomeActionRpc.mock.calls[0]?.[0].sessionId;
+            expect(conversationSessionId).toBeTypeOf('string');
+            const messages = readStoredSessionMessages(storage.getState(), conversationSessionId!);
+            expect(messages.filter(message => message.kind === 'agent-text' && message.text === 'Welcome!'))
+                .toEqual([expect.objectContaining({ seq: expect.any(Number) })]);
+            expect(messages.filter(message => message.kind === 'agent-text' && message.text === 'Earlier native answer.'))
+                .toEqual([expect.objectContaining({ seq: expect.any(Number) })]);
+        } else {
+            await waitForLocalVoiceBoundaryEvent('agent-start');
+        }
+        await flushMicrotasks();
 
-        expect(welcomeActionRpc).toHaveBeenCalledTimes(1);
-        await waitForLocalVoiceBoundaryEvent('speech');
-        expect(expoSpeechSpeak).toHaveBeenCalled();
+        expect(ensureAgentRpc).toHaveBeenCalledTimes(1);
+        const acquisition = ExecutionRunEnsureOrStartRequestSchema.parse(ensureAgentRpc.mock.calls[0]?.[0].payload);
+        // Wave 3: prewarm no longer adds a discarded LLM turn before Start.
+        expect(acquisition.start?.bootstrapMode).toBe('none');
+        expect(startTurnRpc).not.toHaveBeenCalled();
+        expect(welcomeActionRpc).toHaveBeenCalledTimes(mode === 'immediate' ? 1 : 0);
+        expect(expoSpeechSpeak).toHaveBeenCalledTimes(mode === 'immediate' ? 1 : 0);
+
+        if (!prewarmOnConnect && mode !== 'immediate') {
+            localVoiceSpeechTranscription.mockResolvedValueOnce('hello world');
+            await act(async () => { await toggleLocalVoiceTurn('s1'); });
+            expect(startTurnRpc).toHaveBeenCalledTimes(1);
+            expect(startTurnRpc.mock.calls[0]?.[0].payload).toMatchObject({
+                runId: 'local-agent-run',
+                message: expect.stringContaining('hello world'),
+            });
+            expect(ensureAgentRpc).toHaveBeenCalledTimes(1);
+        }
+    });
+
+    it.each([
+        { code: 'usage_limit', recovery: 'review_credentials' },
+        { code: 'agent_signed_out', recovery: 'connect_agent' },
+        { code: 'execution_run_failed', recovery: 'retry' },
+    ])('surfaces a $code refusal from the immediate greeting', async ({ code, recovery }) => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation',
+            welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent',
+                tts: { ...config.tts, provider: 'device', autoSpeakReplies: true },
+            } } },
+        } } });
+        welcomeActionRpc.mockResolvedValueOnce(ExecutionRunActionResponseSchema.parse({
+            ok: false, errorCode: code, error: code,
+        }));
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        await vi.waitFor(() => expect(welcomeActionRpc).toHaveBeenCalled());
+
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        await vi.waitFor(() => expect(deriveLocalVoiceSessionSnapshot(
+            'local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot(),
+        )).toMatchObject({ errorMessage: code, errorRecoveryAction: recovery, canStop: false }));
+    });
+
+    it('keeps the first spoken turn in charge when the greeting arrives after early speech', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation',
+            welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent', handsFree: { ...config.handsFree, enabled: false },
+                stt: { ...config.stt, provider: 'device' },
+                tts: { ...config.tts, provider: 'device', autoSpeakReplies: true },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const startup = holdNextAgentStartAtDaemon();
+        const replyEntered = createDeferred<void>();
+        const reply = createDeferred<ReturnType<typeof createTurnReadReply>>();
+        welcomeActionRpc.mockResolvedValueOnce({ ok: true, result: { assistantText: 'A late greeting.' } });
+        readTurnRpc.mockImplementationOnce(async () => { replyEntered.resolve(); return await reply.promise; });
+        let turn: Promise<void> | undefined;
+        try {
+            await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await startup.reached;
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('recording');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Please say purple zebra', confidence: 0.9 }] });
+            turn = localVoiceEngine.commitLocalVoiceInput(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await waitForLocalVoiceState(state => state.status === 'sending');
+            startup.reply.resolve(undefined);
+            await replyEntered.promise;
+            const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+            const conversationSessionId = welcomeActionRpc.mock.calls[0]?.[0].sessionId;
+            if (!conversationSessionId) throw new Error('Welcome conversation boundary missing');
+            await vi.waitFor(() => expect(readStoredSessionMessages(storage.getState(), conversationSessionId)
+                .some(message => message.kind === 'agent-text' && message.text === 'A late greeting.')).toBe(true));
+            await flushMicrotasks();
+
+            expect(startTurnRpc.mock.calls[0]?.[0].payload).toMatchObject({
+                message: expect.stringContaining('Please say purple zebra'),
+            });
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('sending');
+            reply.resolve(createTurnReadReply({ assistantText: 'Purple zebra.' }));
+            await turn;
+            expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Purple zebra.']);
+        } finally {
+            startup.reply.resolve(undefined);
+            reply.resolve(createTurnReadReply({ assistantText: 'Purple zebra.' }));
+            await turn;
+        }
+    }, 180_000);
+
+    it('retains a delayed welcome transcript without replacing newer Say playback', async () => {
+        const storage = await getStorage();
+        const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...storage.getState().settings.voice, providerId: 'local_conversation',
+            welcome: { ...storage.getState().settings.voice.welcome, enabled: true, mode: 'immediate' },
+            providers: { ...storage.getState().settings.voice.providers,
+                local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
+                    stt: { ...local.stt, provider: 'device' },
+                    tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+                } },
+            },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const welcomeEntered = createDeferred<void>();
+        const releaseWelcome = createDeferred<void>();
+        welcomeActionRpc.mockImplementationOnce(async () => {
+            welcomeEntered.resolve(); await releaseWelcome.promise;
+            return ExecutionRunActionResponseSchema.parse({ ok: true, result: { assistantText: 'Retain this delayed welcome.' } });
+        });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        await welcomeEntered.promise;
+        const { executeVoiceSpeechAction } = await import('@/sync/ops/actions/voiceSpeechAction');
+        const { localVoiceTtsController } = await import('@/voice/backends/tts/localVoiceTtsController');
+        const { localVoiceSpeechOutputBoundary } = await import('./localVoiceEngine.testHarness');
+        const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('device');
+        const saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Keep the selected answer playing.' });
+        try {
+            await playback.started;
+            releaseWelcome.resolve();
+            const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+            const conversationSessionId = welcomeActionRpc.mock.calls[0]?.[0].sessionId;
+            if (!conversationSessionId) throw new Error('Welcome conversation boundary missing');
+            await vi.waitFor(() => expect(readStoredSessionMessages(storage.getState(), conversationSessionId)
+                .some(message => message.kind === 'agent-text' && message.text === 'Retain this delayed welcome.')).toBe(true));
+            await flushMicrotasks();
+            expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Keep the selected answer playing.']);
+            expect(localVoiceTtsController.readSay()).toBe('speaking');
+        } finally { releaseWelcome.resolve(); playback(); localVoiceTtsController.stopSay(); await saying; }
+    });
+
+    it.each([false, true])('retains an explicit Start runtime refusal and releases capture (welcome=%s)', async welcome => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation',
+            welcome: { ...voice.welcome, enabled: welcome, mode: 'immediate' },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent',
+                agent: { ...config.agent, prewarmOnConnect: false },
+                tts: { ...config.tts, provider: 'device', autoSpeakReplies: true },
+            } } },
+        } } });
+        const startup = holdNextAgentStartAtDaemon();
+        try {
+            await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await startup.reached;
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('recording');
+            startup.reply.resolve(ExecutionRunEnsureOrStartResponseSchema.parse({
+                ok: false, errorCode: 'SOURCE_RUNTIME_RELOAD_REQUIRED', error: 'PRIVATE_SOURCE_PATH closure_changed',
+            }));
+            const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+            await vi.waitFor(() => expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({
+                kind: 'provider_error', reason: 'SOURCE_RUNTIME_RELOAD_REQUIRED',
+            }));
+            const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+            expect(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot()))
+                .toMatchObject({ errorCode: 'provider_error', errorMessage: 'SOURCE_RUNTIME_RELOAD_REQUIRED', errorRecoveryAction: 'retry' });
+            const { voiceCaptureAdmissionController } = await import('@/voice/runtime/input/VoiceCaptureAdmissionController');
+            const dictation = voiceCaptureAdmissionController.acquire('dictation');
+            if (dictation.status === 'acquired') dictation.lease.release();
+            expect(dictation.status).toBe('acquired');
+            expect(startTurnRpc).not.toHaveBeenCalled();
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        } finally {
+            startup.reply.resolve(undefined);
+        }
     });
 
     it('prewarmOnConnect warms daemon inference when voice home becomes active', async () => {
@@ -844,7 +1097,7 @@ describe('local voice engine agent behavior', () => {
         const { toggleLocalVoiceTurn } = localVoiceEngine;
         await toggleLocalVoiceTurn('s1');
 
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(readWarmRequests()).toHaveLength(1);
         expect(readWarmRequests()[0]).toMatchObject({
             machineId: 'machine-1',
@@ -855,7 +1108,7 @@ describe('local voice engine agent behavior', () => {
         });
     }, 60_000);
 
-    it('surfaces an attach-time daemon model warm failure through the canonical runtime error state', async () => {
+    it.each([429, 503])('surfaces an attach-time daemon model warm failure with cause status %s', async status => {
         let rejectWarm!: (error: unknown) => void;
         configureWarmTransport(() =>
             new Promise<unknown>((_resolve, reject) => {
@@ -895,12 +1148,13 @@ describe('local voice engine agent behavior', () => {
         const { getLocalVoiceState, toggleLocalVoiceTurn } = localVoiceEngine;
         await toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
         expect(getLocalVoiceState().status).toBe('recording');
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(rejectWarm).toBeTypeOf('function');
 
+        const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private warm response'), { status }), 'voice.prewarm');
         rejectWarm(Object.assign(
             new Error('daemon_voice_inference_model_not_installed'),
-            { code: 'model_not_installed' },
+            { code: 'model_not_installed', failureCause },
         ));
         await waitForLocalVoiceState(state => state.status === 'idle'
             && state.error === 'daemon_voice_inference_model_not_installed');
@@ -909,6 +1163,8 @@ describe('local voice engine agent behavior', () => {
             sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
             error: 'daemon_voice_inference_model_not_installed',
         });
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({ failureCause });
     }, 60_000);
 
     it('does not revive a stopped Voice session when its attach-time warm fails late', async () => {
@@ -945,7 +1201,7 @@ describe('local voice engine agent behavior', () => {
             toggleLocalVoiceTurn,
         } = localVoiceEngine;
         await toggleLocalVoiceTurn('voice-warm-cancelled');
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(readWarmRequests()).toHaveLength(1);
         // Stop must settle while the real RPC acknowledgement remains held;
         // its private AbortSignal is not part of the daemon's wire contract.
@@ -1015,8 +1271,7 @@ describe('local voice engine agent behavior', () => {
         const turn = localVoiceEngine.sendLocalVoiceAgentTextTurn('s1', 'hello world', admitted ? {
             localId: 'typed-text-failure', deliveryCommand: 'interrupt_and_send',
         } : undefined, onAccepted);
-        if (admitted) await expect(turn).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
-        else await expect(turn).rejects.toMatchObject({ code: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        await expect(turn).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
 
         expect(startTurnRpc, JSON.stringify({
             runtime: getLocalVoiceState(),
@@ -1035,6 +1290,81 @@ describe('local voice engine agent behavior', () => {
         const dictation = voiceCaptureAdmissionController.acquire('dictation');
         if (dictation.status === 'acquired') dictation.lease.release();
         expect(dictation.status).toBe('acquired');
+    });
+
+    it('offers the existing account reconnect action for the RUN62H R2 failed startup Run', async () => {
+        const { ConnectedServiceUxDiagnosticV1Schema } = await import('@happier-dev/protocol/connect/connectedServiceUxDiagnostics');
+        const { ExecutionRunGetResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveConnectedServiceUxDiagnosticPresentation } = await import('@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics');
+        const { t } = await import('@/text');
+        // final62h/r-proof.json records a failed Run with code/message/uxDiagnostic.
+        // Its collector omits diagnostic values; complete them using the owner's schema.
+        const uxDiagnostic = ConnectedServiceUxDiagnosticV1Schema.parse({
+            code: 'connected_service_credential_reconnect_required', source: 'spawn_resume',
+            failurePhase: 'materialization', serviceId: 'happier.agent.codex/openai-codex',
+            profileId: '705530f2-81e8-4ba2-bc7b-7929a4b95b5a', retryable: false,
+            suggestedActions: ['reconnect_profile', 'open_connected_accounts'],
+            diagnostics: { reconnectCause: 'listed_needs_reauth' },
+        });
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
+                local_conversation: { schemaVersion: 1, config: {
+                    ...readLocalConversationVoiceSettings(voice), conversationMode: 'agent',
+                    tts: { ...readLocalConversationVoiceSettings(voice).tts, autoSpeakReplies: false },
+                } },
+            },
+        } } });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        const incumbent = sessionRpcWithServerScope.getMockImplementation();
+        if (!incumbent) throw new Error('Missing daemon transport');
+        sessionRpcWithServerScope.mockImplementation(async request => {
+            const response = await incumbent(request);
+            if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return response;
+            const parsed = ExecutionRunGetResponseSchema.safeParse(response);
+            if (!parsed.success) return response;
+            return ExecutionRunGetResponseSchema.parse({ run: { ...parsed.data.run, status: 'failed',
+                error: { code: uxDiagnostic.code, message: 'PRIVATE_PROVIDER_BODY', uxDiagnostic } } });
+        });
+        // No durableDispatch argument: take the actual enqueue/block/result conversion path.
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello'))
+            .rejects.toMatchObject({ uxDiagnostic });
+        const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+        expect(snapshot).toMatchObject({ errorConnectedServiceDiagnostic: uxDiagnostic, errorRecoveryAction: 'connect_agent' });
+        expect(snapshot.errorProviderError).toMatchObject({ code: uxDiagnostic.code, action: 'review_connection' });
+        const { resolveVoiceConnectRecoveryTarget } = await import('@/components/voice/surface/resolveVoiceConnectRecoveryTarget');
+        const { executeVoiceAttemptRecovery, resolveVoiceAttemptRecoveryAvailable } = await import('@/components/voice/attempt/voiceAttemptRecovery');
+        const { resolveVoiceSurfaceRecovery } = await import('@/components/voice/surface/resolveVoiceSurfaceRecovery');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        const { buildConnectedServiceSetupRoute } = await import('@/sync/domains/connectedServices/connectedAccountSettingsRoute');
+        const recoveryContext = { providerError: snapshot.errorProviderError, connectRecoveryTarget: resolveVoiceConnectRecoveryTarget({
+            uxDiagnostic: snapshot.errorConnectedServiceDiagnostic, agentRuntime: null, bindingScope: 'global',
+            runtimeTarget: null, provider: null, providerConfig: null, sessionMetadata: null, connectedServiceEntries: [],
+        }), runtimeRecoveryTarget: null, attemptSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            startSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, globalStartAuthorized: false };
+        // R2 has no admitted Start; reconnect must still be an actionable recovery.
+        const control = resolveVoiceAttemptControl({ status: 'disconnected', startAdmitted: false,
+            canStop: false, muted: false, capturing: false, surfaceState: 'error', tone: 'error',
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, canDismissFailedAttempt: true,
+            hasRecovery: resolveVoiceAttemptRecoveryAvailable(resolveVoiceSurfaceRecovery(snapshot.errorRecoveryAction), recoveryContext) });
+        expect(control).toMatchObject({ canStart: false, recoveryAvailable: true, primaryAction: 'recover' });
+        const presentation = projectVoiceAttemptPresentation({
+            control,
+            attemptId: 'run62h', ended: false, ...snapshot, recoveryAction: snapshot.errorRecoveryAction ?? null,
+            recoveryContext, serviceTitle: 'Voice', agentTitle: 'Codex', agentMachineLabel: 'Dev machine',
+        });
+        expect(presentation.failureMessage).toBe(t(resolveConnectedServiceUxDiagnosticPresentation(uxDiagnostic)!.bodyKey));
+        expect(presentation.recovery).toMatchObject({ action: 'connect_agent', label: t('connectedServices.detail.actions.reconnect') });
+        const destinations: unknown[] = [];
+        await expect(executeVoiceAttemptRecovery({ recoveryAction: presentation.recovery!.action,
+            setupIncomplete: false, context: recoveryContext, navigate: href => { destinations.push(href); } })).resolves.toBe(true);
+        expect(destinations).toEqual([buildConnectedServiceSetupRoute({ kind: 'reconnect',
+            serviceKey: uxDiagnostic.serviceId!, accountId: uxDiagnostic.profileId! })]);
+        expect(JSON.stringify(presentation)).not.toContain('PRIVATE_PROVIDER_BODY');
     });
 
     it('rethrows a known before-effect streamed-turn rejection for durable delivery', async () => {
@@ -1158,6 +1488,54 @@ describe('local voice engine agent behavior', () => {
         });
     });
 
+    it.each([
+        { code: 'acp_turn_failed', message: 'Cannot connect to API: Unable to connect. https://user:PRIVATE_PASSWORD@example.test/v1?api_key=PRIVATE_API_KEY token=PRIVATE_TOKEN /home/alice/private/model',
+            reason: 'Cannot connect to API', recovery: 'retry' },
+        { code: 'usage_limit', message: 'Codex usage limit reached. Try another connected account or try again after your limit resets.',
+            reason: 'usage limit', recovery: 'review_credentials' },
+    ])('shows the $code reason and recovery from the live turn stream without leaking provider credentials', async ({ code, message, reason, recovery }) => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
+                local_conversation: { schemaVersion: 1, config: {
+                    ...local, conversationMode: 'agent',
+                    tts: { ...local.tts, autoSpeakReplies: false },
+                } },
+            },
+        } } });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        readTurnRpc.mockResolvedValueOnce(ExecutionRunTurnStreamReadResponseSchema.parse({
+            streamId: 'stream-1', nextCursor: 1, done: true,
+            events: [{ t: 'error', errorCode: code, error: message }],
+        }));
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'SAY READY', {
+            localId: 'run71-acp-failure', deliveryCommand: 'interrupt_and_send',
+        }, async () => {})).rejects.toMatchObject({ rpcErrorCode: code });
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+        const presentation = projectVoiceAttemptPresentation({
+            ...snapshot, attemptId: 'run71-acp', ended: false,
+            control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false,
+                canStop: snapshot.canStop, muted: false, capturing: false, surfaceState: 'error', tone: 'error',
+                sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, hasRecovery: true }),
+            recoveryAction: snapshot.errorRecoveryAction ?? null,
+            recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                attemptSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, startSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                globalStartAuthorized: false },
+            serviceTitle: 'Voice', agentTitle: 'ACP agent', agentMachineLabel: 'Dev machine',
+        });
+        expect(snapshot.errorMessage).toBe(code);
+        expect(presentation.failureMessage).toContain(reason);
+        expect(presentation.recovery?.action).toBe(recovery);
+        expect(presentation.failureMessage).not.toBe('Voice provider failed.');
+        expect(JSON.stringify(presentation)).not.toMatch(/PRIVATE_PASSWORD|PRIVATE_API_KEY|PRIVATE_TOKEN|\/home\/alice/);
+    });
+
     it('interrupts an in-flight local agent text update and surfaces the follow-up assistant reply', async () => {
         const storage = await getStorage();
         storage.__setState({
@@ -1256,6 +1634,315 @@ describe('local voice engine agent behavior', () => {
             payload: { streamId: 'stream-1', runId: 'local-agent-run' },
         });
         expect(startTurnRpc).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['signed-out', 'created'] as const)('speaks the Session create outcome after an empty streamed follow-up (%s)', async outcome => {
+        const storage = await getStorage();
+        const settings = storage.getState().settings;
+        const config = readLocalConversationVoiceSettings(settings.voice);
+        storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+            providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent',
+                agent: { ...config.agent, agentSource: 'session', prewarmOnConnect: false },
+                tts: { ...config.tts, autoSpeakReplies: true, provider: 'device' },
+                streaming: { ...config.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        rememberLastUsedBackendSelection(storage.getState().settingsScope, {
+            lastUsedBackendTarget: null, lastUsedAgent: 'claude',
+        });
+        expoSpeechSpeak.mockImplementation((_text, options) => {
+            options?.onStart?.();
+            queueMicrotask(() => options?.onDone?.());
+        });
+        localVoiceSpeechTranscription.mockResolvedValueOnce('Create a new Session in this project.');
+        // Let the real binding create its separate Voice conversation before
+        // replacing only the subsequent coding-Session daemon response.
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        const inventory = createReadyMachineAgentInventoryFixture([
+            { agentId: 'claude', title: 'Claude' }, { agentId: 'codex', title: 'Codex' },
+        ]);
+        // Admission selects the ready default. The daemon may then report that
+        // its credentials changed before launch; that actual outcome owns speech.
+        const incumbent = machineRpcWithServerScope.getMockImplementation();
+        const creationInputs: Array<ReturnType<typeof SessionSpawnNewInputV2Schema.parse>> = [];
+        machineRpcWithServerScope.mockImplementation(async (request: MachineRequest) => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { protocolVersion: 1, projection: inventory.projection };
+            }
+            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return inventory.capabilities;
+            if (request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST) return { jobs: [] };
+            if (request.method !== RPC_METHODS.SESSION_SPAWN_NEW) {
+                if (!incumbent) throw new Error('Expected Machine daemon boundary');
+                return incumbent(request);
+            }
+            const input = SessionSpawnNewInputV2Schema.parse(request.payload);
+            creationInputs.push(input);
+            if (outcome === 'signed-out') return SessionSpawnNewResultV1Schema.parse({
+                type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { kind: 'launch_error', code: 'agent_startup_failed', message: 'Agent startup failed',
+                    failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error',
+                        providerErrorMessage: 'Claude is signed out on the selected machine' } },
+            });
+            storage.getState().applySessions([createSessionFixture({ id: 'created-coding-session', serverId: localVoiceHomeId,
+                active: true, activeAt: Date.now(),
+                metadata: { machineId: 'machine-1', path: '/project', host: 'test', flavor: 'claude' },
+            })]);
+            return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created',
+                sessionId: 'created-coding-session', executionTarget: input.executionTarget,
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+            });
+        });
+        const { publishMachineContributionRegistryProjectionInvalidation } =
+            await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+        publishMachineContributionRegistryProjectionInvalidation({ serverId: localVoiceHomeId, machineId: 'machine-1' }, 'authority');
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'create-session-action' })
+            .mockResolvedValueOnce({ streamId: 'create-session-followup' });
+        readTurnRpc.mockImplementation(async request => {
+            const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
+            return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events: streamId === 'create-session-action' ? [
+                { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+                    effectId: 'create-session-outcome', action: { t: 'spawnSession', args: {
+                        executionTarget: { serverId: localVoiceHomeId, machineId: 'machine-1' },
+                        directory: { kind: 'path', path: '/project' },
+                    } } } },
+                { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
+            ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0, text: '' } }],
+                nextCursor: streamId === 'create-session-action' ? 2 : 1, done: true });
+        });
+
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+
+        expect(creationInputs).toHaveLength(1);
+        expect(creationInputs[0]?.agentTarget).toEqual({ kind: 'agent',
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+        const spoken = expoSpeechSpeak.mock.calls.map(([text]) => text).join(' ');
+        if (outcome === 'signed-out') {
+            expect(spoken).toMatch(/Claude.*signed out/i);
+            expect(spoken).toContain('Codex');
+        } else {
+            expect(spoken).toBe(t('voiceSurface.sessionCreated'));
+        }
+    });
+
+    it('Say discards duplex input and suppresses old live output without cancelling the Agent or Current UI', async () => {
+        const storage = await getStorage();
+        const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...storage.getState().settings.voice, providerId: 'local_conversation',
+            welcome: { ...storage.getState().settings.voice.welcome, enabled: false },
+            privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'automatic' },
+            providers: { ...storage.getState().settings.voice.providers,
+                local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
+                    stt: { ...local.stt, provider: 'device' },
+                    handsFree: { ...local.handsFree, enabled: true },
+                    tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+                    streaming: { ...local.streaming, enabled: true, ttsEnabled: true },
+                } },
+            },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const ui = await mountCurrentUi({ entity: { kind: 'issue', label: 'Retained context' }, commands: [] });
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        await localVoiceEngine.toggleLocalVoiceTurn(control, ui.port);
+        await voiceAgentSessions.ensureRunning(control);
+        const liveStarted = createDeferred<void>();
+        const sayStarted = createDeferred<void>();
+        const finalReply = createDeferred<VoiceAgentTurnStreamReadResult>();
+        const firstText = 'The live Agent is still working.';
+        const lateText = 'This later chunk must remain silent.';
+        const sayText = 'Read this selected transcript answer.';
+        let finishLive = () => {};
+        let finishSay = () => {};
+        expoSpeechSpeak.mockImplementation((text, options) => {
+            options.onStart?.();
+            if (text === sayText) {
+                finishSay = () => options.onDone?.();
+                sayStarted.resolve();
+            } else if (text === firstText) {
+                finishLive = () => options.onDone?.();
+                liveStarted.resolve();
+            } else {
+                options.onDone?.();
+            }
+        });
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'say-takeover-live' });
+        readTurnRpc.mockResolvedValueOnce(ExecutionRunTurnStreamReadResponseSchema.parse({
+            streamId: 'say-takeover-live', events: [{ t: 'voice_output', output: {
+                v: 1, kind: 'speech_segment', turnId: 'say-takeover-live', seq: 0,
+                segmentId: 'say-takeover-live:0', text: firstText,
+            } }], nextCursor: 1, done: false,
+        })).mockImplementationOnce(() => finalReply.promise);
+        const turn = localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'Keep working.', {
+            localId: 'say-takeover-input', deliveryCommand: 'interrupt_and_send',
+        });
+        const { executeVoiceSpeechAction } = await import('@/sync/ops/actions/voiceSpeechAction');
+        const { localVoiceTtsController } = await import('@/voice/backends/tts/localVoiceTtsController');
+        const { expoSpeechStop } = await import('./localVoiceEngine.testHarness');
+        let saying: ReturnType<typeof executeVoiceSpeechAction> | undefined;
+        const finishAgent = () => finalReply.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({
+            streamId: 'say-takeover-live', events: [
+                { t: 'voice_output', output: { v: 1, kind: 'speech_segment', turnId: 'say-takeover-live',
+                    seq: 1, segmentId: 'say-takeover-live:1', text: lateText } },
+                { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: 'say-takeover-live',
+                    seq: 2, text: firstText + ' ' + lateText } },
+            ], nextCursor: 3, done: true,
+        }));
+        try {
+            await liveStarted.promise;
+            emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'Discard this partial', confidence: 0.9 }] });
+            const stopsBefore = expoSpeechStop.mock.calls.length;
+            saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: sayText });
+            await sayStarted.promise;
+            expect(expoSpeechStop.mock.calls.length).toBeGreaterThan(stopsBefore);
+            expect(speechRecStop).toHaveBeenCalled();
+            expect(cancelTurnRpc).not.toHaveBeenCalled();
+            expect(voiceAgentSessions.isActive(control)).toBe(true);
+            finishAgent();
+            await turn;
+            expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual([firstText, sayText]);
+            expect(localVoiceTtsController.readSay()).toBe('speaking');
+            emitSpeechRecEvent('end');
+            expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: control });
+            localVoiceTtsController.stopSay();
+            expect(await saying).toEqual({ status: 'cancelled' });
+            // Unchanged automatic metadata is delivered once per attempt.
+            // A real mounted-owner transition proves Say kept its subscription.
+            await ui.unmount();
+            await localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'Do you still see this screen?', {
+                localId: 'say-retained-context-input', deliveryCommand: 'interrupt_and_send',
+            });
+            const message = (startTurnRpc.mock.calls.at(-1)?.[0].payload as { message?: string }).message;
+            expect(message).toContain('CURRENT UI CONTEXT');
+            expect(message).toContain('"state":"unavailable"');
+            expect(cancelTurnRpc).not.toHaveBeenCalled();
+            // Stop and a later Agent turn do not restore discarded input. A
+            // fresh explicit microphone action admits a clean capture again.
+            expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: control });
+            await localVoiceEngine.toggleLocalVoiceTurn(control);
+            expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'recording', sessionId: control });
+        } finally {
+            finishAgent(); finishLive(); finishSay(); localVoiceTtsController.stopSay();
+            await saying;
+            await turn;
+        }
+    });
+
+    it('Say discards duplex input while a delayed nonstream Agent reply remains silent', async () => {
+        const storage = await getStorage();
+        const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...storage.getState().settings.voice, providerId: 'local_conversation',
+            welcome: { ...storage.getState().settings.voice.welcome, enabled: false },
+            providers: { ...storage.getState().settings.voice.providers,
+                local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
+                    stt: { ...local.stt, provider: 'device' },
+                    handsFree: { ...local.handsFree, enabled: true },
+                    tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+                    streaming: { ...local.streaming, enabled: true, ttsEnabled: false },
+                } },
+            },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        await localVoiceEngine.toggleLocalVoiceTurn(control);
+        await voiceAgentSessions.ensureRunning(control);
+        const readEntered = createDeferred<void>();
+        const sayStarted = createDeferred<void>();
+        const final = createDeferred<VoiceAgentTurnStreamReadResult>();
+        startTurnRpc.mockResolvedValueOnce({ streamId: 'say-nonstream-final' });
+        readTurnRpc.mockImplementationOnce(async () => { readEntered.resolve(); return await final.promise; });
+        const finishAgent = () => final.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({
+            streamId: 'say-nonstream-final', events: [{ t: 'voice_output', output: {
+                v: 1, kind: 'turn_final', turnId: 'say-nonstream-final', seq: 0, text: 'Retain this late Agent answer.',
+            } }], nextCursor: 1, done: true,
+        }));
+        let finishSay = () => {};
+        expoSpeechSpeak.mockImplementation((text, options) => {
+            options.onStart?.();
+            if (text === 'Keep reading the selected answer.') {
+                finishSay = () => options.onDone?.(); sayStarted.resolve();
+            } else options.onDone?.();
+        });
+        const turn = localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'Finish the work.', {
+            localId: 'say-nonstream-input', deliveryCommand: 'interrupt_and_send',
+        });
+        const { executeVoiceSpeechAction } = await import('@/sync/ops/actions/voiceSpeechAction');
+        const { localVoiceTtsController } = await import('@/voice/backends/tts/localVoiceTtsController');
+        let saying: ReturnType<typeof executeVoiceSpeechAction> | undefined;
+        try {
+            await readEntered.promise;
+            saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Keep reading the selected answer.' });
+            await sayStarted.promise;
+            finishAgent(); await turn;
+            expect(cancelTurnRpc).not.toHaveBeenCalled();
+            expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Keep reading the selected answer.']);
+            expect(localVoiceTtsController.readSay()).toBe('speaking');
+        } finally {
+            finishAgent(); finishSay(); localVoiceTtsController.stopSay(); await saying; await turn;
+        }
+    });
+
+    it.each(['engine', 'composer'] as const)('keeps newer Say while %s input waits for durable admission', async entry => {
+        const storage = await getStorage();
+        const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...storage.getState().settings.voice, providerId: 'local_conversation',
+            welcome: { ...storage.getState().settings.voice.welcome, enabled: false },
+            providers: { ...storage.getState().settings.voice.providers,
+                local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
+                    stt: { ...local.stt, provider: 'device' },
+                    tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+                    streaming: { ...local.streaming, enabled: true, ttsEnabled: false },
+                } },
+            },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        await localVoiceEngine.toggleLocalVoiceTurn(control);
+        await voiceAgentSessions.ensureRunning(control);
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+        const { sendVoiceSessionComposerText } = await import('@/voice/binding/sendVoiceSessionComposerText');
+        const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control });
+        if (!binding) throw new Error('Expected native Voice conversation');
+        const adapter = createLocalConversationVoiceAdapter();
+        const enqueueEntered = createDeferred<void>();
+        const releaseEnqueue = createDeferred<void>();
+        const enqueue = localVoicePendingEnqueue.getMockImplementation();
+        if (!enqueue) throw new Error('Expected canonical pending HTTP boundary');
+        localVoicePendingEnqueue.mockImplementationOnce(async request => {
+            const response = await enqueue(request);
+            enqueueEntered.resolve(); await releaseEnqueue.promise; return response;
+        });
+        const startsBefore = startTurnRpc.mock.calls.length;
+        const sending = entry === 'engine'
+            ? localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'Retain this submitted work.')
+            : sendVoiceSessionComposerText({ conversationSessionId: binding.conversationSessionId,
+                text: 'Retain this submitted work.', getAdapter: () => adapter });
+        const { executeVoiceSpeechAction } = await import('@/sync/ops/actions/voiceSpeechAction');
+        const { localVoiceTtsController } = await import('@/voice/backends/tts/localVoiceTtsController');
+        const { localVoiceSpeechOutputBoundary } = await import('./localVoiceEngine.testHarness');
+        const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('device');
+        let saying: ReturnType<typeof executeVoiceSpeechAction> | undefined;
+        try {
+            await enqueueEntered.promise;
+            saying = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Keep this newer answer playing.' });
+            await playback.started;
+            releaseEnqueue.resolve();
+            const result = await sending;
+            if (entry === 'composer') expect(result).toMatchObject({ ok: true });
+            expect(startTurnRpc.mock.calls.length).toBeGreaterThan(startsBefore);
+            expect(cancelTurnRpc).not.toHaveBeenCalled();
+            expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Keep this newer answer playing.']);
+            expect(localVoiceTtsController.readSay()).toBe('speaking');
+        } finally {
+            releaseEnqueue.resolve(); playback(); localVoiceTtsController.stopSay(); await saying; await sending;
+        }
     });
 
     it('streams agent deltas into chunked device TTS playback when enabled', async () => {
@@ -1545,7 +2232,7 @@ describe('local voice engine agent behavior', () => {
         await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
         expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID), 'actual local Agent admission').toBe(true);
         const localAdapter = getVoiceAdapterRegistry().get('local_conversation');
-        if (!localAdapter?.sendTextTurn) throw new Error('local conversation adapter unavailable');
+        if (!localAdapter?.prepareTextTurn) throw new Error('local conversation adapter unavailable');
         const settingsBeforeRetirement = storage.getState().settings;
 
         // Retirement is synchronous at the Account owner. It revokes the exact
@@ -1572,14 +2259,7 @@ describe('local voice engine agent behavior', () => {
             ],
         }));
         const onAccepted = vi.fn(async () => {});
-        await expect(localAdapter.sendTextTurn({
-            controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-            conversationSessionId: 'voice-home-session',
-            text: 'Run the retained tool.',
-            localId: 'retired-local-agent-turn',
-            deliveryCommand: 'interrupt_and_send',
-            onAccepted,
-        })).resolves.toBeUndefined();
+        await expect(localAdapter.prepareTextTurn({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text: 'Run the retained tool.' })({ localId: 'retired-local-agent-turn', deliveryCommand: 'interrupt_and_send', onAccepted })).resolves.toBeUndefined();
         // Account retirement already aborted this run. The existing turn
         // boundary settles cancellation; acceptance and disclosure stay fenced.
         expect(onAccepted).not.toHaveBeenCalled();

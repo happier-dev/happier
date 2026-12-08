@@ -1,3 +1,4 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { randomUUID } from 'node:crypto';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import tweetnacl from 'tweetnacl';
@@ -8,11 +9,14 @@ import {
   readRpcRequestDisposition,
   type RpcRequestDisposition,
   type SocketRpcContent,
+  type SocketRpcSocket,
 } from '@happier-dev/sync-client';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { readRpcObservation, withUserScopedRpcSocket, type RpcObservationOptions } from './withUserScopedRpcSocket';
+import { LocalSessionRpcUnavailableError, resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from './localSessionRpcChannel';
+import { logger } from '@/ui/logger';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createExternalActionMachineRpcExecution, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { timeWebLatencyPhase, withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
@@ -39,11 +43,14 @@ type CallSessionRpcParams = Readonly<{
   token: string;
   sessionId: string;
   authorityCeiling?: 'account_automation';
+  localActionContext?: LocalSessionRpcActionContext;
   method: string;
   request: unknown;
   /** Null delegates acknowledgement lifetime to the caller signal/server lifecycle. */
   timeoutMs?: number | null;
   signal?: AbortSignal;
+  /** Host-only observation after the transport actually issues its packet. */
+  onIssued?: () => void;
   /** Reissue only a read-only observation when the supervised transport reconnects. */
   reattachOnReconnect?: RpcObservationOptions;
   externalAction?: Readonly<{
@@ -52,25 +59,28 @@ type CallSessionRpcParams = Readonly<{
     installationId: string;
     privateKey: ExternalActionMachineRequestSigningKey;
   }>;
-}> & SessionRpcEncryption;
+}> & (SessionRpcEncryption | DeferredSessionRpcEncryption);
+
+/**
+ * Session content material read only when the server path is taken. The same-machine local channel
+ * needs no Session record read: its own host already holds the Session.
+ */
+export type DeferredSessionRpcEncryption = Readonly<{
+  mode: 'deferred';
+  resolveEncryption: () => Promise<SessionRpcEncryption>;
+}>;
 
 export async function callSessionRpc(params: CallSessionRpcParams): Promise<unknown> {
   const timeoutMs = params.timeoutMs === null ? null
     : typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : 20_000;
   const connectTimeoutMs = typeof timeoutMs === 'number' && typeof params.timeoutMs === 'number'
     ? timeoutMs : resolveSessionControlSocketConnectTimeoutMs();
-  const content = resolveSessionRpcContent(params);
-  try {
-    return await withUserScopedRpcSocket({
-      token: params.token, connectTimeoutMs, signal: params.signal,
-      ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
-      disconnectMessage: 'RPC socket disconnected before acknowledgement',
-      ...(params.reattachOnReconnect ? { reattachOnReconnect: true } : {}),
-    }, async (socket, connect, signal) => {
-      await timeWebLatencyPhase('session.rpc.connect', connect);
-      const prefix = `${params.sessionId}:`;
+  const prefix = `${params.sessionId}:`;
+  const method = params.method.startsWith(prefix) ? params.method.slice(prefix.length) : params.method;
+  const issue = async (socket: SocketRpcSocket, signal: AbortSignal | undefined, encryption: SessionRpcEncryption | null): Promise<unknown> => {
+      // null = the local channel's plain codec; the Session's own host opens it in its content mode.
+      const content: SocketRpcContent = encryption ? resolveSessionRpcContent(encryption) : { mode: 'plain' };
       const externalAction = params.externalAction;
-      const method = params.method.startsWith(prefix) ? params.method.slice(prefix.length) : params.method;
       return await readRpcObservation({ request: params.request, signal, observation: params.reattachOnReconnect, read: async (request) => {
         let authorization = externalAction?.context.externalActionExecutionAuthorization;
         const seal = authorization?.requesterAccountProjection?.sealRequesterAccountContext;
@@ -94,6 +104,7 @@ export async function callSessionRpc(params: CallSessionRpcParams): Promise<unkn
           } : undefined;
         const requestId = randomUUID();
         const result = await withWebLatencyTrace(requestId, () => timeWebLatencyPhase('session.rpc.ack', () => callSocketRpc({
+          origin: cliRequestOrigin(),
           socket,
           target: { kind: 'session', id: params.sessionId },
           method,
@@ -102,11 +113,40 @@ export async function callSessionRpc(params: CallSessionRpcParams): Promise<unkn
           requestId,
           timeoutMs,
           signal,
-          onIssued: () => { void timeWebLatencyPhase('session.rpc.issued', () => undefined); },
+          onIssued: () => { params.onIssued?.(); void timeWebLatencyPhase('session.rpc.issued', () => undefined); },
           ...(createExternalActionExecution ? { createExternalActionExecution } : {}),
         })), params.sessionId);
-        return params.mode === 'plain' ? result ?? null : result;
+        return params.mode === 'plain' || encryption?.mode === 'plain' ? result ?? null : result;
       } });
+  };
+  try {
+    // Same machine, same OS user, same Account: the Session's own host serves the packet on its
+    // owner-only local channel, with no server hop and no Session record read. Signed external
+    // Actions keep the server's verification.
+    const unavailable = () => Object.assign(new Error('Admitted Run context requires its local Session host'),
+      { code: 'execution_run_target_unavailable' });
+    const local = params.externalAction ? null : resolveLocalSessionRpcRoute({ sessionId: params.sessionId, method,
+      token: params.token, ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+      ...(params.localActionContext ? { localActionContext: params.localActionContext } : {}) });
+    if (params.localActionContext && !local) throw unavailable();
+    if (local) {
+      try {
+        return await issue(local.socket, params.signal, null);
+      } catch (error) {
+        // Not dispatched (no live host for this descriptor): the Session is served elsewhere.
+        if (!(error instanceof LocalSessionRpcUnavailableError)) throw error;
+        if (params.localActionContext) throw unavailable();
+        logger.warnLocalFile('[SESSION RPC] Local Session host unavailable; routing through the server', { method });
+      }
+    }
+    const serverEncryption = params.mode === 'deferred' ? await params.resolveEncryption() : params;
+    return await withUserScopedRpcSocket({
+      token: params.token, connectTimeoutMs, signal: params.signal,
+      ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+      ...(params.reattachOnReconnect ? { reattachOnReconnect: true } : {}),
+    }, async (socket, connect, signal) => {
+      await timeWebLatencyPhase('session.rpc.connect', connect);
+      return await issue(socket, signal, serverEncryption);
     });
   } catch (error) {
     if (isSocketIoAckTimeoutError(error)) throw markRpcRequestDisposition(

@@ -3,6 +3,13 @@ import { McpServerCatalogEntryV1Schema, type McpServerCatalogEntryV1 } from '../
 import { resolveValueRefPlaintextV1, type ValueRefV1 } from '../../../valueRefs/valueRefV1.js';
 
 export type McpRegistryMissingValueV1 = Readonly<{ serverName: string; key: string; target: 'env' | 'header' | 'url-variable' | 'argument' }>;
+/** The catalogue Add flow offers sign-in when its first remote asks for no required credential. */
+export function selectMcpRegistryServerAddTransportV1(server: McpRegistryServerV1) {
+  const remote = server.remotes[0];
+  const oauth = remote !== undefined && remote.inputs.every(input => !input.required);
+  return { selected: selectMcpRegistryServerTransportV1(server, { oauth }), oauth };
+}
+
 /** Registry wire data declares no OAuth fact. The existing auth choice supplies it. */
 export function selectMcpRegistryServerTransportV1(server: McpRegistryServerV1, options: Readonly<{ oauth?: boolean; previous?: McpServerCatalogEntryV1 }> = {}) {
   const commandKind = options.previous?.stdio?.command === 'uvx' ? 'pypi' : options.previous?.stdio?.command === 'docker' ? 'oci' : 'npm';

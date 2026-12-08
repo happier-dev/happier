@@ -1,9 +1,10 @@
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { RESUME_USAGE, printResumeHelp } from './resumeHelp';
 import { hostname } from 'node:os';
 import { errorFrame, fail, neutral, warn } from '@happier-dev/cli-common/output';
 
-import { readSettings, readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -29,7 +30,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
-import { serializeSessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { serializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import {
   PersistedProviderResumeBindingError,
   readPersistedProviderResumeState,
@@ -49,7 +50,7 @@ import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommand
 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 
-type FetchSessionByIdFn = (params: { token: string; sessionId: string }) => Promise<RawSessionRecord | null>;
+type FetchSessionByIdFn = typeof fetchSessionById;
 type FetchSessionsPageFn = typeof fetchSessionsPage;
 
 type ReadAccountSettingsFn = (params: { credentials: StoredCredentials }) => Promise<AccountSettings>;
@@ -125,10 +126,9 @@ async function selectContinuableSessionId(params: Readonly<{
   contributionRegistry: ResumeContributionRegistry | null;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
 }>): Promise<ResumableSessionSelection> {
-  const settings = await readSettings();
   const model = await buildContinueSelectionModel({
     ...params,
-    currentMachineId: typeof settings.machineId === 'string' && settings.machineId.trim() ? settings.machineId.trim() : null,
+    currentMachineId: await readActiveMachineId(),
     currentMachineHost: hostname(),
     readTerminalAttachmentInfoFn: readTerminalAttachmentInfo,
     isTmuxAvailableFn: isTmuxAvailable,
@@ -176,7 +176,7 @@ export async function handleResumeCommand(
     process.exit(1);
   }
   const getAccountEncryptionCurrentnessFn = deps?.getAccountEncryptionCurrentnessFn
-    ?? (async () => await fetchAccountEncryptionCurrentness({ token: credentials.token }));
+    ?? (async () => await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }));
 
   const rawInput = argv[0]?.trim() ?? '';
   const isInteractive = rawInput.length === 0;
@@ -222,12 +222,12 @@ export async function handleResumeCommand(
     process.exit(1);
   }
 
-  let rawSession = await fetchSessionByIdFn({ token: credentials.token, sessionId: sessionIdOrPrefix });
+  let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
   if (!rawSession) {
     const resolved = await resolveSessionIdOrPrefix({
+      reason: 'session-control',
       credentials,
       idOrPrefix: sessionIdOrPrefix,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
     });
     if (!resolved.ok) {
       if (resolved.code === 'session_id_ambiguous') {
@@ -238,7 +238,7 @@ export async function handleResumeCommand(
       }
       throw new Error('Session not found');
     }
-    rawSession = await fetchSessionByIdFn({ token: credentials.token, sessionId: resolved.sessionId });
+    rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
   }
   if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
 
@@ -270,10 +270,9 @@ export async function handleResumeCommand(
     && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
   let openRestorationCandidate = false;
   if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
-    const settings = await (deps?.attachDeps?.readSettingsFn ?? readSettings)();
     const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
       credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode,
-      currentMachineId: typeof settings.machineId === 'string' ? settings.machineId.trim() || null : null,
+      currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),
       currentMachineHost: hostname(),
       localAttachmentInfo: await (deps?.attachDeps?.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo)({
         happyHomeDir: configuration.happyHomeDir, sessionId: rawSession.id,
@@ -372,7 +371,7 @@ export async function handleResumeCommand(
           '--started-by',
           'terminal',
           ...(providerResumeSelection
-            ? ['--model-selection-v1', serializeSessionModelSelectionV1(providerResumeSelection)]
+            ? ['--model-selection-v1', serializeSessionModelSelection(providerResumeSelection)]
             : []),
         ],
         rawArgv: deps?.rawArgv ?? ['happier', 'resume', rawSession.id],
@@ -402,7 +401,7 @@ export async function handleResumeCommand(
           '--resume', vendorResume.vendorResumeId,
           '--started-by', 'terminal',
           ...(providerResumeSelection
-            ? ['--model-selection-v1', serializeSessionModelSelectionV1(providerResumeSelection)]
+            ? ['--model-selection-v1', serializeSessionModelSelection(providerResumeSelection)]
             : []),
         ],
         rawArgv: deps?.rawArgv ?? ['happier', 'resume', rawSession.id],

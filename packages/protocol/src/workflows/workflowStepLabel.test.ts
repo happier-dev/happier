@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkflowStep } from './workflowV1.js';
-import { formatWorkflowStepSessionTitle, listWorkflowBlockOrdinalsV1, workflowBlockOrdinalV1, workflowStepPromptLabel } from './workflowStepLabel.js';
+import { formatWorkflowStepSessionTitle, listWorkflowBlockOrdinalsV1, readWorkflowSetupInstallPackagesV1, workflowBlockOrdinalV1,
+  workflowDefinitionDisplayTitleV1, workflowStepPromptLabel } from './workflowStepLabel.js';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
+import { validateWorkflowDefinition } from './workflowValidationV1.js';
 
 const step: WorkflowStep = {
   kind: 'step', id: 'work', document: { text: '', references: [], attachments: [] },
@@ -11,6 +14,33 @@ const step: WorkflowStep = {
 };
 
 describe('workflow step label', () => {
+  it.each([
+    { first: { kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal', value: 'Done' } } }, title: 'Do an action' },
+    { first: { ...step, inputMode: 'none' }, title: 'Agent step' },
+  ])('keeps a valid unnamed first $first.kind as the Run title instead of a later named step (FIN F9)', ({ first, title }) => {
+    const result = validateWorkflowDefinition({ defaults: { agentTarget: {
+      kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+    }, conversation: { kind: 'fresh' } }, blocks: [first,
+      { ...step, id: 'inspect', name: 'Inspect the release', document: { ...step.document, text: 'Inspect the release' } },
+    ] });
+    expect(result.valid).toBe(true);
+    if (!result.normalizedDefinition) throw new Error('valid_definition_required');
+    expect(workflowDefinitionDisplayTitleV1(result.normalizedDefinition.blocks.slice(0, 1))).toBe(title);
+    expect(workflowDefinitionDisplayTitleV1(result.normalizedDefinition.blocks)).toBe(`${title} and 1 more`);
+  });
+  it('names an unnamed Run after its first executable step and remaining authored steps', () => {
+    const named = { ...step, name: 'Inspect the release' };
+    const rest = { ...step, id: 'publish', name: 'Publish the summary' };
+    const grouped: WorkflowBlock[] = [{ kind: 'parallel', id: 'lanes', name: 'Side by side', failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'left', blocks: [named] }, { id: 'right', blocks: [rest] }] }];
+    expect(workflowDefinitionDisplayTitleV1([named])).toBe('Inspect the release');
+    expect(workflowDefinitionDisplayTitleV1(grouped)).toBe('Inspect the release and 1 more');
+    expect(workflowDefinitionDisplayTitleV1([{ kind: 'loop', id: 'repeat', body: [named],
+      repetition: { kind: 'evaluate', maxIterations: 2, history: 'none',
+        evaluator: { ...rest, result: { kind: 'decision', decisions: ['continue', 'done'] } } },
+    }])).toBe('Publish the summary and 1 more');
+  });
   it('numbers deep valid bodies without consuming the JavaScript call stack', () => {
     const definition = createDeepWorkflowDefinition(12_000);
     expect([...listWorkflowBlockOrdinalsV1(definition.blocks)]).toEqual([['leaf', '1']]);
@@ -35,9 +65,12 @@ describe('workflow step label', () => {
     expect(formatWorkflowStepSessionTitle({ step: named, stepOrdinal: '3' })).toBe(`3 · ${name}`);
   });
 
-  it('leaves an unnamed step untitled so Session defaults apply', () => {
-    const unnamed = { ...step, document: { ...step.document, text: 'A prompt is not an authored name' } };
-    expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1' })).toBeNull();
+  it('names an unnamed step Session from its prompt and ordinal instead of the project folder (FIN M3)', () => {
+    const unnamed = { ...step, document: { ...step.document, text: '\n Inspect the parser\nKeep the details' } };
+    expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1' })).toBe('1 · Inspect the parser');
+    expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1', item: { value: 'alpha', position: 1 } }))
+      .toBe('1 · Inspect the parser · alpha');
+    expect(formatWorkflowStepSessionTitle({ step, stepOrdinal: '1' })).toBeNull();
   });
 
   it('labels per-item Sessions from scalar values or the canonical occurrence position', () => {
@@ -72,5 +105,39 @@ describe('workflow step label', () => {
     // A step Session's title carries exactly the number its heading and map node show.
     const named = { ...(leaf('reopen') as Extract<WorkflowBlock, { kind: 'step' }>), name: 'Reopen with notes' };
     expect(formatWorkflowStepSessionTitle({ step: named, stepOrdinal: workflowBlockOrdinalV1(blocks, 'reopen')! })).toBe('4 · Reopen with notes');
+  });
+});
+
+describe('Machine setup install naming', () => {
+  // The frozen Setup leaf a Bot template software install starts, as its reviewed Plan carries it.
+  function setupLeaf(steps: readonly unknown[], nativeFacts: readonly unknown[] = []): WorkflowBlock {
+    const target = { homeId: 'home', machineId: 'machine', sources: [{ kind: 'direct', setup: { items: [] } }], desiredRevision: 1,
+      recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: { v: 1, basis: { kind: 'setup', machineId: 'machine', desiredRevision: 1 },
+        steps, nativeFacts, planDigest: 'digest' } }], exclusions: [] };
+    return { kind: 'action', id: 'setup-0', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, input: {
+      homeId: { kind: 'literal', value: 'home' }, machineId: { kind: 'literal', value: 'machine' },
+      targets: { kind: 'literal', value: [target] as never },
+    } } as WorkflowBlock;
+  }
+  const pkg = (packages: readonly Readonly<{ name: string; version?: string }>[], state = 'present') =>
+    ({ id: 'package-apt', kind: 'package', manager: 'apt', state, packages });
+
+  it('names an unnamed Setup Run after the software it installs', () => {
+    expect(workflowDefinitionDisplayTitleV1([setupLeaf([pkg([{ name: 'sl' }])])])).toBe('Install sl');
+    expect(workflowDefinitionDisplayTitleV1([setupLeaf([pkg([{ name: 'ripgrep', version: '14.1' }, { name: 'jq' }])])]))
+      .toBe('Install 2 packages');
+    expect(readWorkflowSetupInstallPackagesV1(setupLeaf([pkg([{ name: 'sl' }])]))).toEqual({ requested: ['sl'], installs: ['sl'] });
+  });
+
+  it('keeps package install names specific and uses the ordinary Action title for other Setup changes', () => {
+    // A package already there is still what the Run is for, but not something it installs.
+    expect(readWorkflowSetupInstallPackagesV1(setupLeaf([pkg([{ name: 'sl' }]), pkg([{ name: 'jq' }])],
+      [{ stepId: 'a', status: 'satisfied' }, { stepId: 'b', status: 'drifted' }]))).toEqual({ requested: ['sl', 'jq'], installs: ['jq'] });
+    expect(workflowDefinitionDisplayTitleV1([setupLeaf([pkg([{ name: 'hello' }])], [{ stepId: 'a', status: 'satisfied' }])]))
+      .toBe('Install hello');
+    // Removals and other kinds of change keep the ordinary wording.
+    expect(readWorkflowSetupInstallPackagesV1(setupLeaf([pkg([{ name: 'sl' }], 'absent')]))).toBeNull();
+    expect(readWorkflowSetupInstallPackagesV1(setupLeaf([pkg([{ name: 'sl' }]), { id: 'f', kind: 'file', path: '/etc/x' }]))).toBeNull();
+    expect(workflowDefinitionDisplayTitleV1([setupLeaf([{ id: 'f', kind: 'file', path: '/etc/x' }])])).toBe('Do an action');
   });
 });

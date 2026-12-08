@@ -5,6 +5,38 @@ import type {
   BrowserDaemonViewV1,
   BrowserSemanticAdapterKindV1,
 } from '@happier-dev/protocol';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+
+export type BrowserCommandScope = Readonly<{
+  signal?: AbortSignal;
+  /** Containing operation's absolute deadline, in Date.now() milliseconds. */
+  deadlineMs?: number;
+  sessionBrowserAccess?: SocketRpcSessionBrowserAuthorizationContext;
+  requester?: Readonly<{
+    actorAccountId?: string;
+    custodianAccountId?: string;
+    role?: NonNullable<RpcActionExecutorContext['machineAdmission']>['role'];
+  }>;
+}>;
+
+/** Carry admitted custody to profile selection without forwarding credentials to CDP. */
+export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
+  'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'>): BrowserCommandScope {
+  const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+  const admission = context?.machineAdmission
+    ?? context?.requesterSessionBootstrap?.savedSecretOperationContext.machineAdmission
+    ?? requester?.savedSecretOperationContext.machineAdmission;
+  const sessionBrowserAccess = context?.authorization?.kind === 'session.browser' ? context.authorization : undefined;
+  return { signal: context?.signal,
+    ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
+    ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester ? { requester: {
+      actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId ?? context?.requesterSessionBootstrap?.attribution.accountId,
+      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId,
+      role: admission?.role,
+    } } : {}) };
+}
 
 export type BrowserDaemonControlAdapterKind = Extract<
   BrowserSemanticAdapterKindV1,
@@ -25,20 +57,60 @@ export type BrowserDaemonControlViewIdentity = Readonly<{
   viewId: string;
 }>;
 
+/** A control adapter owns the complete lifecycle fact for one logical Browser view. */
+export type BrowserDaemonViewLifecycleEvent = BrowserDaemonControlViewIdentity & Readonly<{
+  type: 'bound' | 'unbound';
+  /** Present only after the producer acknowledged destruction of this exact bound target. */
+  sourceDestroyed?: boolean;
+  captureScoped?: true;
+}>;
+
+/** Session-owned Actions need profile custody without manufacturing a control command. */
+export type BrowserExistingProfile = Readonly<{
+  profileId?: string;
+  adapterKind: BrowserSemanticAdapterKindV1;
+}>;
+
+export type BrowserCommandAccessTarget = BrowserCommandV1 | Readonly<{
+  commandId: string;
+  browserSessionId: string;
+  /** Captured provenance, distinct from selecting a profile for a new view. */
+  existingProfile?: BrowserExistingProfile;
+}>;
+
+export type BrowserDaemonViewWatch = Readonly<{
+  browserSessionId: string;
+  knownViewIds: readonly string[];
+  signal?: AbortSignal;
+  scope?: BrowserCommandScope;
+}>;
+
 export type BrowserDaemonControlAdapter = Readonly<{
   adapterKind: BrowserDaemonControlAdapterKind;
   ownsView(input: BrowserDaemonControlViewIdentity): boolean;
-  listViews?(browserSessionId: string): readonly BrowserDaemonViewV1[];
+  listViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
+  /** Capture-only views are excluded from restart recovery. */
+  isCaptureView?(view: BrowserDaemonControlViewIdentity): boolean;
+  /** Terminal discovery facts, separate from executable/capturable view inventory. */
+  listTerminalViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
+  /** Profile custody also governs controller effects executed outside native dispatch. */
+  getCommandAccessFailure?(command: BrowserCommandAccessTarget, scope?: BrowserCommandScope): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> | undefined;
+  subscribeViewLifecycle?(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void;
   supportsOpenView(command: Extract<BrowserCommandV1, { kind: 'openView' }>): boolean;
-  dispatchCommand(command: BrowserCommandV1, scope?: Readonly<{ signal?: AbortSignal; deadlineMs?: number }>): Promise<BrowserCommandDispatchResultV1> | BrowserCommandDispatchResultV1;
+  /** Replace the physical profile while retaining the selected logical view. */
+  replaceProfile?(command: Extract<BrowserCommandV1, { kind: 'openView' }>, scope?: BrowserCommandScope): Promise<BrowserCommandDispatchResultV1>;
+  dispatchCommand(command: BrowserCommandV1, scope?: BrowserCommandScope): Promise<BrowserCommandDispatchResultV1> | BrowserCommandDispatchResultV1;
 }>;
 
 export type BrowserDaemonControlBroker = Readonly<{
   registerAdapter(adapter: BrowserDaemonControlAdapter): () => void;
   ownsView(input: BrowserDaemonControlViewIdentity): boolean;
-  dispatchCommand(command: BrowserCommandV1, scope?: Readonly<{ signal?: AbortSignal; deadlineMs?: number }>): Promise<BrowserCommandDispatchResultV1>;
+  dispatchCommand(command: BrowserCommandV1, scope?: BrowserCommandScope): Promise<BrowserCommandDispatchResultV1>;
+  replaceProfile(command: Extract<BrowserCommandV1, { kind: 'openView' }>, scope?: BrowserCommandScope): Promise<BrowserCommandDispatchResultV1>;
   hasExecutableAdapters(): boolean;
-  listViews(browserSessionId: string): readonly BrowserDaemonViewV1[];
+  listViews(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
+  getCommandAccessFailure(command: BrowserCommandAccessTarget, scope?: BrowserCommandScope): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> | undefined;
+  watchViews(input: BrowserDaemonViewWatch): Promise<void>;
 }>;
 
 export function browserCommandDispatchFailure(
@@ -50,7 +122,7 @@ export function browserCommandDispatchFailure(
     retryable?: boolean;
     completion?: 'known' | 'unknown';
   }>,
-): BrowserCommandDispatchResultV1 {
+): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> {
   return {
     v: 1,
     commandId: input.commandId,

@@ -1,4 +1,5 @@
 import type { RPC_METHODS } from './methods.js';
+import type { WorkspaceAddressV2 } from '../workspaces/workspaceRefV1.js';
 
 export {
   DaemonPluginSettingsWatchRequestSchema,
@@ -11,6 +12,7 @@ export { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 
 export * from './providers.js';
 export * from './npmRegistryProfiles.js';
+export { WorkspaceStatFileResponseSchema, type WorkspaceStatFileResponse } from './workspaceStatFile.js';
 export {
   resolveEphemeralRunnerMachineRpcAuthority,
   type EphemeralRunnerMachineRpcAuthority,
@@ -18,10 +20,17 @@ export {
 
 export type RpcMethod = (typeof RPC_METHODS)[keyof typeof RPC_METHODS];
 
-/** Optional expensive byte-identity request for the incumbent STAT_FILE owner. */
+/** A workspace caller addresses its root; incumbent callers may stat an unscoped path. */
 export type WorkspaceStatFileRequestV1 = Readonly<{
   path: string;
+  rootPath?: string;
   includeContentHash?: boolean;
+}>;
+
+/** Older stat handlers require a top-level path, so a managed request fails closed there. */
+export type WorkspaceStatFileRequestV2 = Readonly<{
+  workspace: Extract<WorkspaceAddressV2, { kind: 'managed' }>;
+  file: Omit<WorkspaceStatFileRequestV1, 'rootPath'>;
 }>;
 
 export {

@@ -1,0 +1,19 @@
+{
+  "id": "settingsCold",
+  "intent": "U04 Settings overview is actionable when its search control is enabled.",
+  "prepare": [],
+  "steps": [
+    {
+      "op": "open",
+      "path": "/settings?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "location.pathname === \"/settings\" && (() => { const e = document.querySelector(\"[data-testid=\\\"settings-sidebar.searchInput:toggle\\\"][role=\\\"button\\\"]\"); return !!e && e.getClientRects().length > 0 && e.getAttribute(\"aria-disabled\") !== \"true\" && !e.disabled; })()"
+      ]
+    }
+  ]
+}

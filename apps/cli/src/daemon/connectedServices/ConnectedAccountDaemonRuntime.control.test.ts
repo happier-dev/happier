@@ -4,15 +4,17 @@ import {
   PluginConnectedAccountDescriptorContributionV2Schema,
 } from '@happier-dev/protocol';
 
-import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
+import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { logger } from '@/ui/logger';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
-import type { ConnectedAccountOAuthCallbackCompletion } from '@/plugins/runtime/connectedAccounts/authenticationAttemptOwner';
-import { createLoggerAndEventsAvailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import type { ConnectedAccountOAuthCallbackCompletion } from '@happier-dev/cli-common/connectedAccounts';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import {
   createConnectedAccountContributionRegistry,
@@ -21,7 +23,7 @@ import {
 import type {
   ConnectedAccountConfigurationRecord,
   ConnectedAccountConfigurationTarget,
-} from '@/plugins/runtime/connectedAccounts/configurationOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import type {
   ResolvedConnectedAccountDescriptorContribution,
 } from '@/plugins/projection/registry/types';
@@ -40,6 +42,12 @@ type ConfigurationConsequenceApply = Parameters<
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const account = Object.freeze({ service, accountId: 'account-1' });
+function createAttemptAddresses(now?: () => number) {
+  return createQualifiedConnectedAccountAttemptTransactionAdapters({
+    credentials: { token: 'fixture', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+    api: createConnectedAccountAttemptTransactionApiBoundary(), ...(now ? { now } : {}),
+  }).address;
+}
 const runtimeIdentity = Object.freeze({
   occurrenceId: createPluginRuntimeOccurrenceId(service.pluginId),
   sourceCustody: Object.freeze({
@@ -116,7 +124,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: service.localId, title: 'Work', authentication: { defaultModeId: authentication, modes: [{ ...authenticationMode,
         ...(['configurationFailure', 'disposedDuringAdmission'].includes(scenario) ? { configuration: { scope: 'service', changeBehavior: 'refresh', fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' }, required: true }] } } : {}),
       }] } });
-      const complete: Extract<ConnectedAccountRuntimeRegistration['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (_input, context) => {
+      const complete: Extract<Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (_input, context) => {
         if (successor) return { status: 'rejected', diagnostic: { code: 'successor_entered', severity: 'error' } };
         if (scenario === 'cancelledManual') {
           callbackEntered = true;
@@ -125,7 +133,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         if (authentication !== 'manual') expect(await context.attemptCredentials.get('challenge')).toBe('original-challenge');
         return { status: 'connected', displayName: 'Original account', scopes: [] };
       };
-      const modes: ConnectedAccountRuntimeRegistration['runtime']['authentication']['modes'] = authentication === 'manual'
+      const modes: Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'] = authentication === 'manual'
         ? { manual: { kind: 'manual', complete } }
         : authentication === 'oauth'
           ? { oauth: { kind: 'oauthAuthorizationCode', begin: async (_input, context) => {
@@ -137,7 +145,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
             await context.attemptCredentials.set('challenge', 'original-challenge');
             return { status: 'awaitingDeviceAuthorization', verificationUri: 'https://provider.example/device', userCode: 'ABCD', expiresAtMs: 61_000, pollIntervalMs: 5_000 };
           }, poll: async (context) => complete({ fields: {} }, context), cancel: async () => {} } };
-      const registeredRuntime: ConnectedAccountRuntimeRegistration['runtime'] = {
+      const registeredRuntime: Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime'] = {
         authentication: { modes }, refresh: async () => ({ status: 'connected' }), revoke: async () => ({ status: 'remoteUnsupported' }),
         status: async () => ({ status: 'connected' }), materialize: async () => ({ kind: 'environment', env: {} }),
       };
@@ -149,8 +157,8 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       });
       const invoker = createConnectedAccountHostRuntimeInvoker({
         resolveRuntime: contributions.resolve, resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
-        resolveHostPolicy: () => ({ hostAccess: [], serviceBinding: createLoggerAndEventsAvailablePluginInvocationServiceBinding(identity.occurrenceId, 'producer', []) }),
-        createServices: () => createUnavailablePluginServices(), registerRawForRedaction: () => {}, resolveHostOwnedConfiguredEndpoints: () => [],
+        resolveHostPolicy: () => ({ hostAccess: [], serviceBinding: createPluginInvocationServiceBinding(identity.occurrenceId, 'producer') }),
+        createServices: () => createUnavailablePluginServices(), registerRawForRedaction: () => {},
       });
       // Unrelated registry catalogs are inert fixture data; publication, leases,
       // auth invocation and configuration admission all execute their real owners.
@@ -179,11 +187,12 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
           return null;
         }, replace: async () => ({ status: 'conflict' }), destroyAttempt: async () => {}, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
         attempts: {
+          attemptAddresses: createAttemptAddresses(() => now),
           accounts: { readExact: async () => null },
           oauth: { create: async () => {
             transactionCreateEntered = true;
             if (scenario === 'cancelledOAuthCreate') await callbackGate;
-            return { request: { callbackUrl: 'http://127.0.0.1/callback', state: 'oauth-state', pkce: { challenge: 'challenge', method: 'S256' as const } }, acceptCompletion: async (completion: ConnectedAccountOAuthCallbackCompletion) => ({ ...completion, pkceVerifier: 'verifier' }), close: async () => { transactionClosed = true; } };
+            return { request: { callbackUrl: 'http://127.0.0.1/callback', state: 'oauth-state', pkce: { challenge: 'challenge', method: 'S256' as const } }, acceptCompletion: async <Completion extends ConnectedAccountOAuthCallbackCompletion>(completion: Completion) => ({ ...completion, pkceVerifier: 'verifier' }), close: async () => { transactionClosed = true; } };
           } },
           settlement: { settle: async (request) => ({ status: 'connected', account: { service, accountId: request.accountId } }) },
         },
@@ -211,12 +220,12 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         expect(callbackEntered).toBe(false);
         return;
       }
-      const begun = await daemon.execute({ operation: 'beginConnect', service, modeId: authentication });
-      expect(begun).toMatchObject({ status: authentication === 'manual' ? 'awaitingManual' : 'starting', attemptId: 'attempt-custody' });
+      const beginning = daemon.execute({ operation: 'beginConnect', service, modeId: authentication });
       if (scenario === 'cancelledOAuthCreate') {
         await vi.waitFor(() => expect(transactionCreateEntered).toBe(true));
         await expect(daemon.execute({ operation: 'cancel', attemptId: 'attempt-custody' })).resolves.toMatchObject({ status: 'cancelled' });
         releaseCallback();
+        expect((await beginning).status).not.toBe('awaitingOAuth');
         await vi.waitFor(() => expect(transactionClosed).toBe(true));
         await vi.waitFor(async () => expect(await daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).toMatchObject({ status: 'unavailable', code: 'connected_account_attempt_not_found' }));
         await reloadController.adoptPreparedRuntimeRegistry({ registry: createRegistry(true), changedPluginIds: [service.pluginId], runningSessionDisposition: 'retainRunningSessions' });
@@ -224,11 +233,13 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         return;
       }
       if (scenario === 'oauth') {
-        expect(await daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).toMatchObject({ status: 'starting' });
+        await vi.waitFor(async () => expect(await daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).toMatchObject({ status: 'starting' }));
         const ready = daemon.execute({ operation: 'read', attemptId: 'attempt-custody', waitForProviderStart: true });
         releaseCallback();
         expect(await ready).toMatchObject({ status: 'awaitingOAuth' });
       } else if (authentication !== 'manual') await vi.waitFor(async () => expect(await daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).toMatchObject({ status: authentication === 'oauth' ? 'awaitingOAuth' : 'awaitingDeviceAuthorization' }));
+      const begun = await beginning;
+      expect(begun).toMatchObject({ status: authentication === 'manual' ? 'awaitingManual' : authentication === 'oauth' ? 'awaitingOAuth' : 'awaitingDeviceAuthorization', attemptId: 'attempt-custody' });
       if (scenario === 'cancelledManual') {
         const completion = daemon.execute({ operation: 'submitManual', attemptId: 'attempt-custody', fields: { token: 'original-secret' } });
         await vi.waitFor(() => expect(callbackEntered).toBe(true));
@@ -393,6 +404,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         },
         attempts: {
           assertAuthenticationActionAllowed,
+          attemptAddresses: createAttemptAddresses(),
           accounts: { readExact: vi.fn(async () => null) },
           oauth: { create: vi.fn() },
           settlement: { settle: vi.fn() },
@@ -501,6 +513,32 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     expect(acquireRuntimeRegistry).not.toHaveBeenCalled();
   });
 
+  it('carries a typed control failure cause on the unavailable response', async () => {
+    const daemon = createConnectedAccountDaemonRuntime({
+      reloadController: { acquireRuntimeRegistry: vi.fn() } as unknown as PluginReloadController,
+      persistence: {
+        profiles: { list: vi.fn(async () => []) },
+        configuration: { read: vi.fn(async () => null), replace: vi.fn(), destroyAttempt: vi.fn(),
+          secrets: { admit: vi.fn(async () => undefined), has: vi.fn(async () => false), read: vi.fn(async () => null) } },
+        attempts: { accounts: { readExact: vi.fn(async () => null) }, oauth: { create: vi.fn() }, settlement: { settle: vi.fn() } },
+      } as unknown as ConnectedAccountDaemonPersistence,
+      resolvePeerOperationTransport: vi.fn(() => {
+        throw new PluginError({ code: 'acme_peer_unreachable', message: 'Acme peer did not answer.',
+          remediation: { kind: 'retry' } });
+      }),
+      configurationConsequences: { assertAvailable: vi.fn(), apply: vi.fn() },
+      revocation: {} as never,
+    });
+
+    await expect(daemon.control({ operation: 'describeService', service, requiredOperation: 'account_list' }))
+      .resolves.toEqual({
+        status: 'unavailable',
+        code: 'acme_peer_unreachable',
+        diagnostic: { code: 'acme_peer_unreachable', severity: 'error', message: 'Acme peer did not answer.',
+          remediation: { kind: 'retry' }, details: { failureCause: expect.objectContaining({ errorCode: 'acme_peer_unreachable' }) } },
+      });
+  });
+
   it('keeps revisioned legacy credential deletion on its exact guarded route', async () => {
     const legacyService = Object.freeze({
       pluginId: 'happier.scm.forge.github',
@@ -546,9 +584,10 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         token: 'token-1',
         establishedRuntimeOwner: {
           invokeWithReceipt,
+          invoke: async () => { throw new Error('not used by revoke'); },
         } as unknown as Pick<
           QualifiedConnectedAccountEstablishedRuntimeOwner,
-          'invokeWithReceipt' | 'readCredentialRevision'
+          'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'
         >,
         resolveV4Support: () => 'absent',
         resolveRemovalReviewSupport: () => 'absent',
@@ -669,9 +708,10 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
               },
             },
           })),
+          invoke: async () => { throw new Error('not used by revoke'); },
         } as unknown as Pick<
           QualifiedConnectedAccountEstablishedRuntimeOwner,
-          'invokeWithReceipt' | 'readCredentialRevision'
+          'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'
         >,
         resolveV4Support: () => 'advertised',
         resolveRemovalReviewSupport: () => 'absent',
@@ -987,9 +1027,10 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
           },
         },
       })),
+      invoke: async () => { throw new Error('not used by revoke'); },
     } as unknown as Pick<
       QualifiedConnectedAccountEstablishedRuntimeOwner,
-      'invokeWithReceipt' | 'readCredentialRevision'
+      'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'
     >;
     let releaseConsequence!: () => void;
     const consequenceGate = new Promise<void>((resolve) => {
@@ -1294,7 +1335,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     const unreached = (): never => {
       throw new Error('describeService must not enter the connected-account provider');
     };
-    const publishedRuntime: ConnectedAccountRuntimeRegistration['runtime'] = {
+    const publishedRuntime: Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime'] = {
       authentication: {
         modes: {
           oauth: {
@@ -1409,6 +1450,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
             },
           },
           attempts: {
+            listPending: async () => [],
             accounts: { readExact: vi.fn(async () => null) },
             oauth: { create: vi.fn() },
             settlement: { settle: vi.fn() },
@@ -1422,6 +1464,19 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       });
       return { daemon, activations };
     }
+
+    it('returns resolved pending attempts through daemon control', async () => {
+      const { daemon, activations } = createDaemonOverRealRegistry({
+        published: false, generationCurrent: () => true,
+      });
+      try {
+        await expect(daemon.control({ operation: 'listPendingAttempts', service }))
+          .resolves.toEqual({ status: 'pendingAttempts', attempts: [] });
+        expect(activations).toEqual([]);
+      } finally {
+        daemon.dispose();
+      }
+    });
 
     it.each([false, true])('resolves the current runtime after lazy activation publishes a successor (source changed: %s)', async (changed) => {
       const { daemon } = createDaemonOverRealRegistry({

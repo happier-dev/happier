@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
 import {
@@ -11,9 +15,42 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import { createRetainedExecutionRunInputDelivery } from './pending/retainedExecutionRunInputDelivery';
-import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { createVoiceSessionRuntimeThroughNativeFactory, createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { createDeferred } from '@/testkit/async/deferred';
 
 describe('native Session Run parity', () => {
+    it.each(['finite', 'retained'] as const)('awaits the %s Session context cleanup before retirement', async adapter => {
+        const boundary = createNativeSessionBoundary();
+        const cleanupEntered = createDeferred<void>();
+        const releaseCleanup = createDeferred<void>();
+        let cleanupFinished = false;
+        const createHost = adapter === 'finite'
+            ? createNativeAgentSessionExecutionRunHostRuntime
+            : createNativeAgentSessionInteractionHostRuntime;
+        const host = createHost({
+            runtime: { sessions: { open: boundary.open } },
+            lease: { pluginId: 'acme.cleanup', pluginVersion: '1.0.0', agentId: 'acme.cleanup/default',
+                localAgentId: 'default', occurrenceId: 'cleanup-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'run-cleanup', scope: 'session_owned', backendId: 'acme.cleanup/default',
+                permissionMode: 'read_only', start: { intent: 'review' } },
+            supportsResume: false,
+            sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal,
+                async dispose() { cleanupEntered.resolve(); await releaseCleanup.promise; cleanupFinished = true; } }),
+        });
+        await host.provisionRuntime({ initialPrompt: 'Prepare the Session-owned Run' });
+        boundary.complete();
+        await host.waitForTurnCompletion?.();
+        let retired = false;
+        const retirement = host.dispose().then(() => { retired = true; });
+        try {
+            await cleanupEntered.promise;
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(retired).toBe(false);
+        } finally { releaseCleanup.resolve(); await retirement; }
+        expect(cleanupFinished).toBe(true);
+    });
+
     it.each(['bob', 'carol', null])('binds requester %s to the finite Run invocation without publishing it to the Agent', async accountId => {
         const attribution = materializeActionRequestAttributionV1({ requestRef: 'finite-request',
             requester: accountId ? { serverId: 'home', accountId } : null,
@@ -81,6 +118,39 @@ describe('native Session Run parity', () => {
             await host.waitForTurnCompletion?.();
         } finally { delivery.dispose(); await host.dispose(); }
     });
+    it.each(['send', 'steer'] as const)('projects an attributed retained input only once through native %s', async action => {
+        const boundary = createNativeSessionBoundary();
+        const host = createVoiceSessionRuntimeThroughNativeFactory({ runtime: { sessions: { open: boundary.open } },
+            modelId: 'fixture', capabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: false },
+            start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } });
+        const runId = 'host-voice-run';
+        const controller: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'framing-controller', backend: host, backendSupportsResume: true,
+            runtimeId: runId, buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+            cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: Promise.resolve(), resolveTerminal() {},
+        };
+        const delivery = createRetainedExecutionRunInputDelivery({ runId, controller,
+            authorizeProviderEffect: async () => ({ ok: true }) });
+        try {
+            await host.provisionRuntime({ resumeRuntimeId: 'registry-native-session' });
+            if (action === 'steer') await host.deliverInput(runId, { text: 'Initial input' }, { localId: 'initial' });
+            const text = String.raw`[\[Inner\](happier-ref:session:inner)](happier-ref:session:outer)`;
+            expect(await delivery.delivery.deliver({ role: 'user', content: { type: 'text', text },
+                localId: 'framed', authorAccountId: 'owner', inputAdmissionReceipt: null, pendingProviderAction: action,
+                meta: { happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'action' } },
+            })).toEqual({ status: 'admitted' });
+            const rendered = boundary.inputs.at(-1)!.input.text;
+            const frame = rendered.match(/<happier_session_message v="1">\n([\s\S]*?)\n<\/happier_session_message>/)?.[1];
+            expect(frame).toBeDefined();
+            expect(JSON.parse(frame!.match(/^message=(.*)$/m)![1]!)).toBe('[Inner](happier-ref:session:inner)');
+            expect(rendered.match(/<happier_session_message v="1">/g)).toHaveLength(1);
+            boundary.complete();
+            await host.waitForTurnCompletion?.();
+        } finally { delivery.dispose(); await host.dispose(); }
+    });
+
     it('preserves a correlated asynchronous native refusal after dispatch admission', async () => {
         let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         let sessionId = '';
@@ -176,7 +246,8 @@ describe('native Session Run parity', () => {
             ]) {
                 for (const channel of ['assistant', 'reasoning'] as const) {
                     publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence,
-                        kind: 'message-delta', channel, text: `${label} ${channel} draft`, messageId: `${label}-${channel}`, ...scope });
+                        kind: 'message-delta', channel, text: `${label} ${channel} draft`, messageId: `${label}-${channel}`,
+                        ...(channel === 'assistant' ? { phase: 'final_answer' as const } : {}), ...scope });
                 }
                 publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence,
                     kind: 'transcript-message-committed', role: 'assistant', text: `${label} final answer`, messageId: `${label}-assistant`, ...scope });
@@ -186,7 +257,7 @@ describe('native Session Run parity', () => {
                     kind: 'tool-result', toolCallId: `${label}-tool`, output: null, ...scope });
             }
             expect(messages.filter(message => message.type === 'model-output' || (message.type === 'event' && message.name === 'thinking'))).toEqual([
-                { type: 'model-output', textDelta: 'foreground assistant draft', messageId: 'foreground-assistant' },
+                { type: 'model-output', textDelta: 'foreground assistant draft', messageId: 'foreground-assistant', phase: 'final_answer' },
                 { type: 'event', name: 'thinking', payload: { textDelta: 'foreground reasoning draft' } },
                 { type: 'model-output', fullText: 'foreground final answer', messageId: 'foreground-assistant' },
             ]);
@@ -202,8 +273,12 @@ describe('native Session Run parity', () => {
 
     it.each(['finite', 'retained'] as const)('publishes %s Run usage to the Session and exact Workflow owners', async adapter => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-        const publishUsage = vi.fn(async () => undefined);
+        const publishUsage = vi.fn(async (_input: unknown) => undefined);
         const observeWorkflowUsage = vi.fn();
+        const directory = await mkdtemp(join(tmpdir(), 'happier-session-run-usage-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const agent = { pluginId: 'acme.finite', localId: 'default' };
         // The native Agent is the external boundary. Its accepted lifecycle reaches the real host owner.
         const runtime: AgentRuntime = { sessions: { async open() { return {
             async send(request) {
@@ -231,7 +306,10 @@ describe('native Session Run parity', () => {
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal }) => ({
                 ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),
-                usagePublisher: { provider: 'acme.finite/default', publish: publishUsage },
+                usagePublisher: { provider: 'acme.finite/default', publish: publishUsage,
+                    async resolveAccountingWitness(nativeSessionId: string) {
+                        return { authority, storage, agent, nativeSessionId };
+                    } },
             }),
         });
         try {
@@ -240,12 +318,16 @@ describe('native Session Run parity', () => {
             publishRuntimeEvent!({ sequence: 3, sessionId: 'session-parent', emittedAtMs: 20,
                 turnId: 'run-usage-turn-1', kind: 'usage-observed', observationId: 'usage-attached-1',
                 source: 'provider', scope: 'turn_delta', modelId: 'model-a',
+                promptCache: { lastUseAtMs: 10 },
                 tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 } });
             await vi.waitFor(() => expect(publishUsage).toHaveBeenCalledOnce());
             expect(publishUsage).toHaveBeenCalledWith(expect.objectContaining({
                 externalKey: 'usage-attached-1', turnId: 'run-usage-turn-1',
                 observation: expect.objectContaining({ provider: 'acme.finite/default',
                     tokens: expect.objectContaining({ total: 12 }) }),
+            }));
+            expect(publishUsage).toHaveBeenCalledWith(expect.objectContaining({
+                observation: expect.objectContaining({ promptCache: { lastUseAtMs: 10 } }),
             }));
             expect(observeWorkflowUsage).toHaveBeenCalledWith({
                 turnId: 'run-usage-turn-1', observation: expect.objectContaining({
@@ -254,7 +336,24 @@ describe('native Session Run parity', () => {
                     availability: { inputTokens: true, outputTokens: true, reportedCostUsd: false },
                 }),
             });
-        } finally { await host.dispose(); }
+            for (const [index, total] of [10, 25].entries()) {
+                publishRuntimeEvent!({ sequence: 4 + index, sessionId: 'session-parent', emittedAtMs: 21 + index,
+                    turnId: 'run-usage-turn-1', kind: 'usage-observed', observationId: `child-native:raw-inference:${index}`,
+                    source: 'native-statistics', scope: 'session_cumulative',
+                    accounting: { nativeSessionId: 'child-native', inferenceId: 'raw-inference', historyComplete: false },
+                    tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total } });
+            }
+            await vi.waitFor(() => expect(publishUsage).toHaveBeenCalledTimes(3));
+            const calls: unknown[] = publishUsage.mock.calls.slice(1).flat();
+            expect(JSON.stringify(calls).includes('child-native')).toBe(false);
+            expect(JSON.stringify(calls).includes('raw-inference')).toBe(false);
+            const nativeSubjects = calls.map(call => (call as { metadata: { usageAccounting: {
+                nativeSessionId?: string; inferenceId?: string;
+            } } }).metadata.usageAccounting);
+            expect(nativeSubjects[0]).toMatchObject({ nativeSessionId: expect.any(String), inferenceId: expect.any(String) });
+            expect(nativeSubjects[1]?.nativeSessionId).toBe(nativeSubjects[0]?.nativeSessionId);
+            expect(nativeSubjects[1]?.inferenceId).toBe(nativeSubjects[0]?.inferenceId);
+        } finally { await host.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
     it('sanitizes retained failure completion while preserving native recovery evidence', async () => {

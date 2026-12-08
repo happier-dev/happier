@@ -29,6 +29,17 @@ export type DiffHunkInfo = Readonly<{
     changeLineIds: readonly string[];
 }>;
 
+/**
+ * A file's change numbers, read live by each change row: a change loading in another file renumbers only the
+ * rows (their "Change n" label and accessible "of total"), never the file's diff.
+ */
+export type DiffHunkNumbering = Readonly<{
+    subscribe: (listener: () => void) => () => void;
+    /** Changes before this file's first one. */
+    offset: () => number;
+    total: () => number;
+}>;
+
 export type DiffHunkReviewState = 'open' | 'kept' | 'discarding';
 /** `comment` opens the surface's review comment at the change (composed by the viewer from `onPressAddComment`). */
 export type DiffHunkAction = 'keep' | 'discard' | 'ask' | 'copy' | 'comment';
@@ -39,9 +50,13 @@ export type DiffViewerHunks = Readonly<{
     stateOf?: (hunk: DiffHunkInfo) => DiffHunkReviewState;
     actions?: Readonly<Partial<Record<DiffHunkAction, (hunk: DiffHunkInfo) => void>>>;
     disabledReason?: (hunk: DiffHunkInfo, action: DiffHunkAction) => string | null;
-    numberOffset?: number;
-    /** Changes in the whole comparison, for each row's accessible name ("change 2 of 7"). */
-    numberTotal?: number;
+    /**
+     * What `keep` means here: `keep` beside Discard (the change stays in the working tree), or `markReviewed` where a
+     * change can only be marked (a captured comparison, such as a Review's Changes): "Mark reviewed" · "Reviewed".
+     */
+    keepVerb?: 'keep' | 'markReviewed';
+    /** Where this file's changes sit in the whole comparison ("Change 3", "change 2 of 7"); absent numbers from 1. */
+    numbering?: DiffHunkNumbering;
     renderNote?: (hunk: DiffHunkInfo) => ReactNode;
     /**
      * Host-chosen choices for a hunk that are not review verbs (the editor's Compare: Use mine · Use theirs).
@@ -72,6 +87,7 @@ export type DiffViewerBaseProps = Readonly<{
      */
     presentationStyleOverride?: 'unified' | 'split';
     scrollToLineId?: string;
+    scrollToLineRequestId?: CodeLinesViewProps['scrollToLineRequestId'];
     onScrollToLine?: CodeLinesViewProps['onScrollToLine'];
     externalScrollView?: CodeLinesViewProps['externalScrollView'];
     highlightLineId?: string;
@@ -112,6 +128,8 @@ export type UnifiedDiffViewerProps = DiffViewerBaseProps & Readonly<{
     mode: 'unified';
     unifiedDiff: string;
     precomputedLines?: readonly CodeLine[];
+    /** Canonical patch rows already projected by a line adornment, for Pierre's interaction mapping. */
+    interactionLines?: readonly CodeLine[];
     /**
      * Find: this patch's before revision, the text its omitted unchanged rows come from. A renderer that
      * folds against the patch alone (Pierre) completes its diff from it to reveal a match in omitted text.
@@ -135,8 +153,18 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
      * soft bands, no hunk headers). `code` (default) is the code diff.
      */
     face?: 'code' | 'prose';
-    /** The prose face's side labels and, when a choice is made, which side is kept (the other dims). */
-    prose?: Readonly<{ oldLabel?: ReactNode; newLabel?: ReactNode; kept?: 'old' | 'new' | null }>;
+    /**
+     * The prose face's side labels and, when a choice is made, which side is kept (the other dims).
+     * `inline`: an edit read top to bottom rather than two versions to compare — one column in document
+     * order, each change marked where it happens (no sides, labels or kept choice).
+     * `words`: one passage edited, read as one run of words with only the changed words marked, in place
+     * (a suggested edit to a sentence). Labels, when given, only name the sides for assistive technology.
+     * `inBody`: the words stand in a Markdown body in place of its paragraph, so they read at that body's scale.
+     * `by`: one person's version (`newText`) read against the base (`oldText`): their name beside only the lines they
+     * changed, with only their changed words marked (an update review's author and recipient rows).
+     */
+    prose?: Readonly<{ oldLabel?: ReactNode; newLabel?: ReactNode; kept?: 'old' | 'new' | null; inline?: boolean; words?: boolean; inBody?: boolean;
+        by?: string }>;
 }>;
 
 export type DiffViewerProps = UnifiedDiffViewerProps | TextDiffViewerProps;

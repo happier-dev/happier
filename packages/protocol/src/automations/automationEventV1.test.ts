@@ -1,4 +1,14 @@
 import { describe, expect, it } from 'vitest';
+
+it('admits a source-owned native completion without a separate Event trigger', () => {
+  const occurrence = { eventRef: { pluginId: 'happier.machine.services', localId: 'project-setup-finished' },
+    sourceInstanceId: 'native-machine-source', occurrenceId: 'operation', occurredAt: 10,
+    observationReceivedAt: 11, payload: {}, definitions: [], originRunId: 'origin-run' };
+  expect(AutomationEventAdmitInputV1Schema.safeParse(occurrence).success).toBe(true);
+  expect(AutomationEventAdmitInputV1Schema.parse(occurrence).originRunId).toBe('origin-run');
+  const { sourceInstanceId: _source, ...unbound } = occurrence;
+  expect(AutomationEventAdmitInputV1Schema.safeParse(unbound).success).toBe(false);
+});
 import { QualifiedConnectedAccountRefJsonSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
@@ -45,6 +55,7 @@ import {
   evaluateAutomationEventFilterV1,
   isAutomationEventObservationFreshV1,
   isAutomationEventSourcesListPageProgressingV1,
+  normalizeAutomationEventSourcesListSourceInstanceIdsV1,
   validateAutomationEventFilterAgainstPayloadSchemaV1,
 } from './automationEventV1.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
@@ -148,6 +159,12 @@ describe('Automation event V1 contracts', () => {
     });
   });
 
+  it('keeps managed controller unavailability typed and retryable in Event admission', () => {
+    expect(AutomationEventAdmitItemResultV1Schema.parse({
+      kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false,
+    })).toEqual({ kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false });
+  });
+
   it('uses one exact bounded Automation identity without rewriting its bytes', () => {
     const atLimit = 'a'.repeat(256);
 
@@ -186,7 +203,54 @@ describe('Automation event V1 contracts', () => {
     });
   });
 
-  it('keeps Event eligibility declarative and admits a history-gap reset only for checkpointed pulls', () => {
+  it('admits qualified plugin Action IDs alongside built-in Action IDs in completesActionIds', () => {
+    const source = {
+      sourceContractVersion: 1,
+      supportedObservationTransports: ['checkpointedPull'],
+      sourceConfigSchema: { type: 'object', additionalProperties: false },
+      setupActionRef: { pluginId: 'com.acme.runner', localId: 'setup' },
+    };
+    const valid = [
+      'scm.worktree.remove',
+      'com.acme.runner/actions/run',
+      'com.acme.runner/actions/health/http',
+    ];
+    expect(PluginEventAutomationDeclarationV1Schema.parse({
+      v: 1,
+      eligible: true,
+      completesActionIds: valid,
+      completionOutcome: 'succeeded',
+      source,
+    }).completesActionIds).toEqual(valid);
+
+    for (const malformed of [
+      'com.acme.runner/run',
+      'com.acme.runner/actions/',
+      'not-a-valid-action-id',
+      'bad/actions/run',
+    ]) {
+      expect(PluginEventAutomationDeclarationV1Schema.safeParse({
+        v: 1,
+        eligible: true,
+        completesActionIds: [malformed],
+        completionOutcome: 'succeeded',
+        source,
+      }).success, malformed).toBe(false);
+    }
+  });
+
+  it('admits declaration-owned observation-only authoring intent without execution inputs', () => {
+    const source = { sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
+      sourceConfigSchema: { type: 'object', additionalProperties: false },
+      setupActionRef: { pluginId: 'com.acme.health', localId: 'setup' },
+      observationOnly: { kind: 'observationOnly' } };
+    expect(PluginEventAutomationDeclarationV1Schema.parse({ v: 1, eligible: true, source }))
+      .toMatchObject({ source: { observationOnly: { kind: 'observationOnly' } } });
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse({ v: 1, eligible: true,
+      source: { ...source, observationOnly: { kind: 'execution' } } }).success).toBe(false);
+  });
+
+  it('keeps Event eligibility declarative and admits the canonical recovery Action for checkpointed pulls and durable pushes', () => {
     expect(PluginEventAutomationDeclarationV1Schema.parse({
       v: 1,
       eligible: true,
@@ -222,6 +286,7 @@ describe('Automation event V1 contracts', () => {
         sourceContractVersion: 1,
         supportedObservationTransports: ['durablePush'],
         sourceConfigSchema: { type: 'object', additionalProperties: false },
+        setupActionRef: { pluginId: 'com.acme.github', localId: 'choose-repository' },
         webhookContributionRef: {
           pluginId: 'com.acme.github',
           localId: 'repository-webhook',
@@ -231,7 +296,7 @@ describe('Automation event V1 contracts', () => {
           localId: 'baseline-history-gap',
         },
       },
-    }).success).toBe(false);
+    }).success).toBe(true);
   });
 
   it('admits a session-socket observation declaration without checkpoint-only roles', () => {
@@ -382,6 +447,16 @@ describe('Automation event V1 contracts', () => {
       eligible: true,
       source: {
         ...source,
+        supportedObservationTransports: ['durablePush'],
+        webhookContributionRef: { pluginId: 'com.acme.github', localId: 'issue-webhook' },
+        historyGapResetActionRef: undefined,
+      },
+    }).success).toBe(true);
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse({
+      v: 1,
+      eligible: true,
+      source: {
+        ...source,
         connectedAccountPurposeBindings: [{
           path: 'missing',
           purpose: 'github-connected-account',
@@ -466,6 +541,76 @@ describe('Automation event V1 contracts', () => {
     })).toBe(false);
     expect(AutomationEventFilterV1Schema.safeParse({ v: 1, all: [] }).success)
       .toBe(false);
+  });
+
+  it('admits declared array membership with the item schema and matches exact members', () => {
+    const payloadSchema: PluginJsonSchemaV2 = {
+      type: 'object',
+      properties: {
+        labels: { type: 'array', items: { type: 'string' } },
+        title: { type: 'string' },
+      },
+    };
+    const contains = (field: string, value: string | number) => AutomationEventFilterV1Schema.parse({
+      v: 1, all: [{ op: 'contains', field, value }],
+    });
+    const filter = contains('/labels', 'agent-ok');
+    expect(validateAutomationEventFilterAgainstPayloadSchemaV1({ filter, payloadSchema })).toEqual({ kind: 'valid' });
+    expect(validateAutomationEventFilterAgainstPayloadSchemaV1({ filter: contains('/labels', 42), payloadSchema }))
+      .toMatchObject({ kind: 'invalid', issue: { code: 'value_incompatible' } });
+    expect(validateAutomationEventFilterAgainstPayloadSchemaV1({ filter: contains('/title', 'agent-ok'), payloadSchema }))
+      .toMatchObject({ kind: 'invalid', issue: { code: 'field_not_scalar' } });
+    expect(evaluateAutomationEventFilterV1(filter, { labels: ['help wanted', 'agent-ok'] })).toBe(true);
+    expect(evaluateAutomationEventFilterV1(filter, { labels: ['agent-ok-later'] })).toBe(false);
+    expect(evaluateAutomationEventFilterV1(filter, { labels: 'agent-ok' })).toBe(false);
+    expect(evaluateAutomationEventFilterV1(filter, {})).toBe(false);
+  });
+
+  it.each([
+    { op: 'gt', below: false, equal: false, above: true },
+    { op: 'gte', below: false, equal: true, above: true },
+    { op: 'lt', below: true, equal: false, above: false },
+    { op: 'lte', below: true, equal: true, above: false },
+  ] as const)('evaluates $op numbers and exact decimal counters before admission', ({ op, below, equal, above }) => {
+    const filter = (value: number | string) => AutomationEventFilterV1Schema.parse({
+      v: 1, all: [{ op, field: '/counter', value }],
+    });
+    const numeric = filter(10);
+    expect(evaluateAutomationEventFilterV1(numeric, { counter: 9 })).toBe(below);
+    expect(evaluateAutomationEventFilterV1(numeric, { counter: 10 })).toBe(equal);
+    expect(evaluateAutomationEventFilterV1(numeric, { counter: 11 })).toBe(above);
+    const decimal = filter('10');
+    expect(evaluateAutomationEventFilterV1(decimal, { counter: '2' })).toBe(below);
+    expect(evaluateAutomationEventFilterV1(decimal, { counter: '10.0' })).toBe(equal);
+    expect(evaluateAutomationEventFilterV1(decimal, { counter: '11' })).toBe(above);
+    const exact = filter('9007199254740993.000000000000000002');
+    expect(evaluateAutomationEventFilterV1(exact, { counter: '9007199254740993.000000000000000001' })).toBe(below);
+    expect(evaluateAutomationEventFilterV1(exact, { counter: '09007199254740993.0000000000000000020' })).toBe(equal);
+    expect(evaluateAutomationEventFilterV1(exact, { counter: '9007199254740993.000000000000000003' })).toBe(above);
+    const signed = filter('-1.2');
+    expect(evaluateAutomationEventFilterV1(signed, { counter: '-1.21' })).toBe(below);
+    expect(evaluateAutomationEventFilterV1(signed, { counter: '-12e-1' })).toBe(equal);
+    expect(evaluateAutomationEventFilterV1(signed, { counter: '-1.19' })).toBe(above);
+    const zero = filter('0.000');
+    expect(evaluateAutomationEventFilterV1(zero, { counter: '-0.01' })).toBe(below);
+    expect(evaluateAutomationEventFilterV1(zero, { counter: '-0' })).toBe(equal);
+    expect(evaluateAutomationEventFilterV1(zero, { counter: '0.01' })).toBe(above);
+    // Exponent size never causes a huge scale allocation or Number rounding.
+    expect(evaluateAutomationEventFilterV1(filter('1e99999999999999999999'), {
+      counter: '2e99999999999999999999',
+    })).toBe(above);
+    for (const counter of [undefined, null, false, {}, 'NaN', 'Infinity', '0x10', ' 10 ', 'ten']) {
+      expect(evaluateAutomationEventFilterV1(numeric, { counter })).toBe(false);
+      expect(evaluateAutomationEventFilterV1(exact, { counter })).toBe(false);
+    }
+    expect(evaluateAutomationEventFilterV1(numeric, { counter: '10' })).toBe(false);
+    expect(evaluateAutomationEventFilterV1(filter('10'), { counter: 10 })).toBe(false);
+    expect(validateAutomationEventFilterAgainstPayloadSchemaV1({ filter: numeric,
+      payloadSchema: { type: 'object', properties: { counter: { type: 'number' } } },
+    })).toEqual({ kind: 'valid' });
+    expect(validateAutomationEventFilterAgainstPayloadSchemaV1({ filter: exact,
+      payloadSchema: { type: 'object', properties: { counter: { type: 'string' } } },
+    })).toEqual({ kind: 'valid' });
   });
 
   it('bounds Event observation freshness by staleness alone, so a source clock that leads this host still admits', () => {
@@ -728,6 +873,51 @@ describe('Automation event V1 contracts', () => {
     })).toBe(true);
   });
 
+  it('supports bounded exact multi-source filtering while keeping single-source callers valid', () => {
+    const eventRef = { pluginId: 'com.acme.database', localId: 'finding-observed' };
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceId: 'machine-wide', sourceContractVersion: 2 },
+    }).success).toBe(true);
+    const multi = AutomationEventSourcesListInputV1Schema.parse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceIds: ['machine-wide', 'database-exact', 'machine-wide'], sourceContractVersion: 2 },
+    });
+    expect(normalizeAutomationEventSourcesListSourceInstanceIdsV1(multi.source!)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    const combined = AutomationEventSourcesListInputV1Schema.parse({
+      transport: { kind: 'checkpointedPull' },
+      source: {
+        eventRef,
+        sourceInstanceId: 'machine-wide',
+        sourceInstanceIds: ['database-exact', 'machine-wide'],
+        sourceContractVersion: 2,
+      },
+    });
+    expect(normalizeAutomationEventSourcesListSourceInstanceIdsV1(combined.source!)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceContractVersion: 2 },
+    }).success).toBe(false);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceIds: [], sourceContractVersion: 2 },
+    }).success).toBe(false);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: {
+        eventRef,
+        sourceInstanceIds: Array.from({ length: 501 }, (_, index) => `source-${index}`),
+        sourceContractVersion: 2,
+      },
+    }).success).toBe(false);
+  });
+
   it('keeps the exact-machine stored-definition hop strict and envelope-only', () => {
     const storedDefinition = {
       automationId: 'automation-1',
@@ -971,6 +1161,7 @@ describe('Automation event V1 contracts', () => {
       },
     } as const;
     const encryptedTriggerEvidenceCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },
@@ -1091,6 +1282,7 @@ describe('Automation event V1 contracts', () => {
 
   it('keeps encrypted private Event evidence canonically encoded and within the stored-envelope bound', () => {
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },

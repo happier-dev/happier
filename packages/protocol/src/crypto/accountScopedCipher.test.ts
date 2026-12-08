@@ -26,6 +26,7 @@ import {
   type AccountScopedCryptoMaterial,
   deriveAccountMachineKeyFromRecoverySecret,
   derivePluginCollectionIdentityTagV1,
+  deriveDeploymentEnvironmentCreateCommitmentV1,
 } from './accountScopedCipher.js';
 import {
   getAccountScopedBlobKindByte,
@@ -33,6 +34,31 @@ import {
   isAccountScopedBlobCiphertextForKind as isCanonicalAccountScopedBlobCiphertextForKind,
   readAccountScopedCiphertextKindByte as readCanonicalAccountScopedCiphertextKindByte,
 } from './accountScopedCipherEnvelope.js';
+
+describe('deployment create intent commitment', () => {
+  it('keeps keyless retries canonical while separating changed copy choices and Accounts', () => {
+    const intent = { copyFrom: { environmentId: 'source', expectedRevision: 2, choices: { values: ['include'] } }, name: 'copy' };
+    const commit = (accountId: string, value: unknown) => deriveDeploymentEnvironmentCreateCommitmentV1({
+      accountId, mode: 'plain', material: null, intent: value,
+    });
+    expect(commit('owner', intent)).toBe(commit('owner', { name: 'copy', copyFrom: intent.copyFrom }));
+    expect(commit('owner', intent)).not.toBe(commit('other', intent));
+    expect(commit('owner', intent)).not.toBe(commit('owner', { ...intent, copyFrom: { ...intent.copyFrom, choices: { values: ['omit'] } } }));
+  });
+
+  it('keys E2EE equality to genuine Account material without an unkeyed private-value digest', () => {
+    const intent = { copyFrom: { choices: { remap: 'private-value' } } };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+    const committed = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'e2ee', material, intent });
+    expect(committed).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(committed).toBe(deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'e2ee', material, intent }));
+    expect(committed).not.toBe(deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'plain', material: null, intent }));
+    expect(committed).not.toBe(deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'e2ee',
+      material: { ...material, machineKey: new Uint8Array(32).fill(8) }, intent }));
+    expect(() => deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'e2ee', material: null, intent })).toThrow('client_required');
+    expect(() => deriveDeploymentEnvironmentCreateCommitmentV1({ accountId: 'owner', mode: 'plain', material, intent })).toThrow('account_mode_mismatch');
+  });
+});
 
 function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
   let counter = 1;
@@ -50,7 +76,7 @@ it('keeps Session owner display in its own authenticated Account ciphertext doma
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { v: 1, audience: 'owner', purpose: 'session_owner_display',
     display: { v: 1, name: 'Private workspace' } };
-  const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'session_owner_display', material, payload,
+  const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_display', material, payload,
     randomBytes: deterministicRandomBytesFactory() });
   expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_display', material, ciphertext })?.value).toEqual(payload);
   expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, ciphertext })).toBeNull();
@@ -68,7 +94,7 @@ it('keeps remote hosts, notification channels, connected presentation and acknow
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { v: 1, privateConfiguration: 'catalog-sentinel' };
   for (const kind of kinds) {
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind, material, payload,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
       randomBytes: deterministicRandomBytesFactory() });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(payload);
     for (const other of [...kinds.filter(candidate => candidate !== kind), 'account_settings'] as const) {
@@ -80,7 +106,7 @@ it('keeps remote hosts, notification channels, connected presentation and acknow
 
 it('refuses Profile ciphertext at the Project trust boundary', () => {
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
-  const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'account_profile_record', material,
+  const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_record', material,
     payload: { v: 1, id: 'profile' }, randomBytes: deterministicRandomBytesFactory() });
   expect(isAccountScopedBlobCiphertextForKind({ kind: 'project_setup_trust', ciphertext })).toBe(false);
   expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext })).toBeNull();
@@ -92,7 +118,7 @@ it('opens private Agent, Provider and connected catalogs only in their own Accou
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(13) };
   for (const kind of kinds) {
     const payload = { v: 1, retainedConfiguration: `${kind}-private-sentinel` };
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind, material, payload,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
       randomBytes: deterministicRandomBytesFactory() });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(payload);
     for (const other of [...kinds.filter(candidate => candidate !== kind), 'account_settings'] as const) {
@@ -109,6 +135,7 @@ it('seals external Action transport in its own authenticated Account domain', ()
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { direction: 'request', input: { message: 'private Action sentinel' } };
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'external_action_transport', material, payload,
     randomBytes: deterministicRandomBytesFactory(),
   });
@@ -866,6 +893,7 @@ describe('accountScopedCipher', () => {
     })).toBe(ownerVector.ciphertext);
     for (const noAliasVector of noAliasVectors) {
       expect(sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: noAliasVector.kind,
         material,
         payload: noAliasVector.payload,
@@ -981,6 +1009,7 @@ describe('accountScopedCipher', () => {
       randomBytes,
     })).toBe(quotaSnapshot.ciphertext);
     expect(() => sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_quota_snapshot',
       material,
       payload,
@@ -1003,6 +1032,7 @@ describe('accountScopedCipher', () => {
       const payload = { claudeLocalPermissionBridgeEnabled: true, schemaVersion: 1 };
 
       const ciphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind,
         material,
         payload,
@@ -1026,6 +1056,7 @@ describe('accountScopedCipher', () => {
     const payload = { claudeLocalPermissionBridgeEnabled: true, schemaVersion: 1 };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material,
       payload,
@@ -1044,6 +1075,7 @@ describe('accountScopedCipher', () => {
     const payload = { serviceId: 'openai-codex', profileId: 'work', token: 'ciphertext-payload' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material,
       payload,
@@ -1062,6 +1094,7 @@ describe('accountScopedCipher', () => {
     const payload = { v: 1, serviceId: 'openai-codex', profileId: 'work', fetchedAt: Date.now(), meters: [] };
 
     expect(() => sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material,
       payload,
@@ -1079,6 +1112,7 @@ describe('accountScopedCipher', () => {
     };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material,
       payload,
@@ -1097,6 +1131,7 @@ describe('accountScopedCipher', () => {
     const payload = { name: 'Pinned work', color: '#4f46e5' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material,
       payload,
@@ -1138,6 +1173,7 @@ describe('accountScopedCipher', () => {
 
     for (const [kind, expectedKindByte] of cases) {
       const ciphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind,
         material,
         payload,
@@ -1185,6 +1221,7 @@ describe('accountScopedCipher', () => {
     const payload = { codexBackendMode: 'acp' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind,
       material: legacyMaterial,
       payload,
@@ -1263,6 +1300,7 @@ describe('accountScopedCipher', () => {
     const machineKey = new Uint8Array(32).fill(8);
     const material: AccountScopedCryptoMaterial = { type: 'dataKey', machineKey };
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material,
       payload,

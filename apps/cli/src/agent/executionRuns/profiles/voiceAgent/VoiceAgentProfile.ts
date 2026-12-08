@@ -1,10 +1,12 @@
 import type { ExecutionRunReplaySeedRequest } from '@happier-dev/protocol';
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { configuration } from '@/configuration';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { VoiceAgentError } from '@/agent/voice/agent/voiceAgentTypes';
 import { readStoredCredentials } from '@/persistence';
 import type { ReplaySeedDraftResolution } from '@/session/replay/resolveReplaySeedDraft';
 
-function isVoiceSessionReplay(value: unknown): value is ExecutionRunReplaySeedRequest {
+function isVoiceSessionReplay(value: unknown): value is Extract<ExecutionRunReplaySeedRequest, { kind: 'voice_session.v1' }> {
   return Boolean(
     value
     && typeof value === 'object'
@@ -51,6 +53,10 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
       summaryRunner: replay.summaryRunner ?? null,
     }).catch((): ReplaySeedDraftResolution => ({ status: 'unavailable' }));
 
+    if (replaySeed.status === 'summary_refused') {
+      throw new VoiceAgentError(replaySeed.code, replaySeed.message);
+    }
+
     // A voice run seeds when there is something to seed with. Both an empty
     // source and a failed retrieval leave the run unseeded here; only the
     // Agent transition needs to tell them apart.
@@ -78,7 +84,7 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
       ? ['voice_agent.welcome', 'voice_agent.commit']
       : [],
   onBoundedComplete: ({ start, rawText, finishedAtMs }) => {
-    const summary = rawText.trim().length > 0 ? rawText.trim() : 'Voice agent completed.';
+    const summary = rawText.trim().length > 0 ? redactTranscriptSecrets(rawText.trim()) : 'Voice agent completed.';
     return {
       status: 'succeeded',
       summary,

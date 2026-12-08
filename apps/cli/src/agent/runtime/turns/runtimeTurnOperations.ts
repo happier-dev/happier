@@ -44,6 +44,8 @@ export type RuntimeActiveTurnPermissionWitness = Readonly<{
 export type RuntimeTurnConfigUpdate = Readonly<{
   modeId?: string | null;
   modelId?: string | null;
+  /** Host projection of deliberate model intent; omission retains unqualified semantics. */
+  modelSelectionSource?: 'explicit' | 'inherited';
   /** Host-private exact Provider binding; public callers must use session.model.set. */
   providerBinding?: AgentSessionProviderBinding;
   /** Reprojection from the canonical MCP policy owner on the existing configuration path. */
@@ -80,6 +82,7 @@ export type RuntimeTurnPromptMeta = Readonly<{
   localIds?: readonly string[];
   /** Raw Composer attachments have been resolved away before a runtime sees this envelope. */
   structuredInput?: AgentSessionInput['structuredInput'];
+  outputSchema?: AgentSessionInput['outputSchema'];
   modelId?: string | null;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
@@ -87,6 +90,8 @@ export type RuntimeTurnPromptMeta = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   /** Host-private admission facts, never projected into the Agent's send request. */
   agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+  /** The prompt host owns settlement while it reopens a stale Team endpoint before any provider effect. */
+  hostReopensStaleTeamEndpoint?: true;
 }>;
 
 /**
@@ -158,7 +163,16 @@ export type RuntimeTurnDisposeReason = NonNullable<
   Parameters<AgentSessionRuntime['dispose']>[0]
 >;
 
+export type RuntimeRollbackBoundaryObservation = Readonly<{
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-rollback-boundary' }>;
+  startUserMessageSeq: number;
+}>;
+
 export type RuntimeTurnOperations = Readonly<{
+  /** Present only when the opened runtime supplies a real pre-effect tool boundary. */
+  setBeforeToolExecution?: (handler: ((toolName: string) => Promise<void>) | null) => void;
+  /** Host-joined checkpoint evidence; persistence belongs to the turn lifecycle. */
+  setOnRollbackBoundary?: (handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) => void;
   /** Full plan supplied by the host on this native open, not provider-input acceptance. */
   readSessionStartupInstructions?: () => AgentSessionStartupInstructionsV1 | null;
   /** Concrete open result; an explicit native refusal withdraws manifest support for this incarnation. */
@@ -174,6 +188,9 @@ export type RuntimeTurnOperations = Readonly<{
    */
   sendTurnPrompt: (prompt: string, meta?: RuntimeTurnPromptMeta) => Promise<void>;
   compactContext?: (command: string) => Promise<void>;
+  /** Effective opened-runtime descriptor and its bound control share one owner. */
+  readSessionCompactionCapability?: () => import('@happier-dev/protocol/plugins/agents').AgentSessionCompactionCapability | null;
+  compact?: AgentSessionRuntime['compact'];
   steerInFlightTurn: (message: string, meta?: RuntimeTurnPromptMeta) => Promise<void>;
   waitForTurnCompletion: (opts?: RuntimeTurnCompletionOptions) => Promise<void>;
   subscribeRuntimeEvents: (handler: RuntimeTurnMessageHandler) => () => void;

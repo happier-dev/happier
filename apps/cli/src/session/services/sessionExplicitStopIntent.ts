@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
+  buildSessionStopHoldV1,
   clearSessionExplicitStopV1FromMetadata,
   readSessionExplicitStopV1FromMetadata,
   resolveSessionExplicitControlIntent,
   writeSessionExplicitStopV1ToMetadata,
+  type SessionStopIntent,
 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -28,27 +30,31 @@ export function resolveSessionResumeControlIntent(input: Parameters<typeof resol
   if (caller?.kind === 'session' && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'authority_unavailable';
   const intent = resolveSessionExplicitControlIntent(input);
   if (intent === 'unauthorized' || intent === 'self_stop_forbidden') return 'authority_unavailable';
-  if (stop && (intent === 'automatic' || intent === 'manager' && !stop.managerSessionId)) return 'held_by_person';
-  return intent;
+  // Only a named present user authors a Resume. Stop keeps its own default,
+  // where an unnamed author errs toward recording the hold.
+  const resumeIntent = intent === 'person' && (input.actionContext?.authority ?? input.executionAuthority) !== 'present_user'
+    ? 'automatic' : intent;
+  if (stop && (resumeIntent === 'automatic' || resumeIntent === 'manager' && !stop.managerSessionId)) return 'held_by_person';
+  return resumeIntent;
 }
 
-export async function recordSessionExplicitStopIntent(input: Readonly<{
+export async function recordSessionStopIntent(input: Readonly<{
   credentials: StoredCredentials;
   rawSession: RawSessionRecord;
   sessionId: string;
   requestId?: string;
   actionContext?: ActionExecutorContext;
+  stopIntent: SessionStopIntent;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
   accountEncryptionCurrentness?: Parameters<typeof updateSessionMetadataWithRetry>[0]['accountEncryptionCurrentness'];
   currentness?: Parameters<typeof updateSessionMetadataWithRetry>[0]['currentness'];
   signal?: AbortSignal;
 }>): Promise<void> {
-  const intent = resolveSessionExplicitControlIntent(input);
-  if (intent === 'automatic' || intent === 'unauthorized' || intent === 'self_stop_forbidden') throw new Error('Explicit Stop caller unavailable');
-  const stop = { v: 1, cause: 'explicit_stop', requestId: input.requestId ?? randomUUID(), requestedAtMs: Date.now(),
-    ...(intent === 'manager' && input.actionContext?.actionCaller?.kind === 'session'
-      ? { managerSessionId: input.actionContext.actionCaller.sessionId } : {}),
-  } as const;
+  const hold = buildSessionStopHoldV1({ ...input, requestId: input.requestId ?? randomUUID(), requestedAtMs: Date.now() });
+  if (hold.kind === 'refused') throw new Error('Explicit Stop caller unavailable');
+  // A lifecycle Stop never writes or clears a hold, including an existing
+  // person's hold. Physical Stop/currentness remains with the caller's owner.
+  if (hold.kind === 'no_hold') return;
   await updateSessionMetadataWithRetry({
     token: input.credentials.token,
     credentials: input.credentials,
@@ -65,7 +71,7 @@ export async function recordSessionExplicitStopIntent(input: Readonly<{
     ...(input.currentness || input.signal ? { currentness: { ...input.currentness,
       ...(input.signal ? { signal: input.signal } : {}),
     } } : {}),
-    updater: metadata => writeSessionExplicitStopV1ToMetadata(metadata, stop),
+    updater: metadata => writeSessionExplicitStopV1ToMetadata(metadata, hold.stop),
   });
 }
 
@@ -80,6 +86,7 @@ export async function clearSessionExplicitStopIntentAfterResume(input: Readonly<
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
   if (!stop || 'status' in stop) return;
   const rawSession = input.rawSession ?? await fetchSessionByIdCompat({
+    reason: 'session-control',
     token: input.credentials.token,
     sessionId: input.sessionId,
     ...(input.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: input.resolveAuthorizationHeaders } : {}),

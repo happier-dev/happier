@@ -1,4 +1,11 @@
 {
   "managedPurpose.openai.title": "Compte o grup de ChatGPT",
-  "managedPurpose.anthropic.title": "Compte o grup de Claude"
+  "managedPurpose.anthropic.title": "Compte o grup de Claude",
+  "managedPurpose.meta.title": "Compte de Muse o grup",
+  "managedPurpose.gemini.title": "Compte o grup amb clau d’API de Gemini",
+  "managedPurpose.antigravity.title": "Compte o grup de Antigravity",
+  "managedPurpose.kimi.title": "Compte o grup de Kimi Code",
+  "managedPurpose.xai.title": "Compte o grup de xAI",
+  "managedPurpose.devin.title": "Compte o grup de Devin",
+  "managedPurpose.unavailable.sdkRegistration": "La passarel·la encara no pot fer servir aquests comptes. Fes-los servir amb el seu propi agent."
 }

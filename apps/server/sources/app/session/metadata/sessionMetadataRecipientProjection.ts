@@ -1,4 +1,4 @@
-import { parseSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, validateSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { parseSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionMetadataRecipientProjectionV1, SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { Prisma } from "@prisma/client";
@@ -35,10 +35,12 @@ export type SessionMetadataRecipientProjectionInput = Readonly<{
     metadata: string;
     metadataVersion: number;
     metadataLayoutVersion?: number | null;
-    ownerMetadata?: string | null;
+    ownerMetadata?: string | SessionOwnerMetadataEnvelopeV1 | null;
     agentState: string | null;
     agentStateVersion: number;
     projectKey?: string | null;
+    workspaceId?: string | null;
+    botPausedAt?: bigint | number | null;
     /** Stored JSON or an already-captured current wire projection. */
     displayProjectionV1?: string | SessionDisplayProjectionV1 | null;
 }>;
@@ -60,20 +62,18 @@ export type SessionMetadataOwnerAccountMode =
 
 /** Admit the captured envelope against current Account authority, retaining its structural proof. */
 export function assertSessionOwnerMetadataCurrentness(params: Readonly<{
-    metadataLayoutVersion: number; ownerMetadata: unknown;
+    metadataLayoutVersion: number; ownerMetadata: string | SessionOwnerMetadataEnvelopeV1 | null;
     accountMode: SessionMetadataOwnerAccountMode; isOwner: boolean;
 }>): SessionOwnerMetadataEnvelopeV1 {
     if (params.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
     }
-    const parsed = typeof params.ownerMetadata === "string"
-        ? null : StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.ownerMetadata);
     const envelope = typeof params.ownerMetadata === "string"
         ? params.isOwner
-            ? parsePersistedSessionOwnerMetadataEnvelopeV1({ ...params, ownerMetadata: params.ownerMetadata, allowRetainedDevelopmentCiphertext: true })
+            ? parsePersistedSessionOwnerMetadataEnvelopeV1({ ...params, ownerMetadata: params.ownerMetadata })
             : parseSessionOwnerMetadataEnvelopeV1(params.ownerMetadata)
-        : parsed?.success ? parsed.data : null;
-    if (envelope === null || !validateSessionOwnerMetadataEnvelopeForAccountModeV1({
+        : params.ownerMetadata;
+    if (envelope === null || !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
         accountMode: params.accountMode, envelope,
     }).ok) throw new SessionMetadataPrivacyUpgradeRequiredError();
     return envelope;
@@ -83,10 +83,22 @@ export const SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE = {
     metadataLayoutVersion: 0, ownerMetadata: null,
 } as const;
 
+const potentiallySharedLegacyMetadata = {
+    ...SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE,
+    OR: [{ grants: { some: {} } }, { publicShare: { isNot: null } }],
+} satisfies Prisma.SessionWhereInput;
+
+export async function hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.session.findFirst({
+        where: { accountId, ...potentiallySharedLegacyMetadata },
+        select: { id: true },
+    })) !== null;
+}
+
 /** Pending owner upgrades include archived/offscreen Sessions, but never private-only rows. */
 export async function listSessionMetadataPrivacyUpgradeIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
     const rows = await tx.session.findMany({
-        where: { accountId, ...SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE },
+        where: { accountId, ...potentiallySharedLegacyMetadata },
         select: { id: true, publicShare: { select: { expiresAt: true } } },
         orderBy: { id: "asc" },
     });
@@ -113,6 +125,13 @@ export type SessionMetadataRecipientAuthority =
         accountId: string | null;
         ownerAccountMode?: SessionMetadataOwnerAccountMode;
       }>;
+
+/** Agent-state documents belong to the Session's owning Account. */
+export function projectSessionAgentStateForAccount(
+    session: Readonly<{ accountId: string; agentState: string | null }>, recipientAccountId: string | null,
+): string | null {
+    return session.accountId === recipientAccountId ? session.agentState : null;
+}
 
 /** A missing or invalid display leaf withdraws only display, never full content. */
 export function projectSessionDisplayForRecipient(params: Readonly<{
@@ -268,14 +287,26 @@ export async function readSessionMetadataOwnerAccountModes(
  * split-layout marker determine which envelope can leave the server.
  */
 export function projectSessionMetadataForRecipient(params: Readonly<{
+    session: SessionMetadataRecipientProjectionInput & Readonly<{ metadataLayoutVersion: 1 }>;
+    recipient: SessionMetadataRecipientAuthority;
+    onDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
+}>): SessionMetadataRecipientProjectionV1;
+export function projectSessionMetadataForRecipient(params: Readonly<{
     session: SessionMetadataRecipientProjectionInput;
     recipient: SessionMetadataRecipientAuthority;
+    onDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
+}>): SessionMetadataRecipientProjection;
+export function projectSessionMetadataForRecipient(params: Readonly<{
+    session: SessionMetadataRecipientProjectionInput;
+    recipient: SessionMetadataRecipientAuthority;
+    onDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
 }>): SessionMetadataRecipientProjection {
     const { session, recipient } = params;
     const descriptor = projectSessionMetadataDocumentDescriptorForRecipient(params);
     const isOwner =
         recipient.type !== "shared"
         && recipient.accountId === session.accountId;
+    const agentState = projectSessionAgentStateForAccount(session, isOwner ? recipient.accountId : null);
     const metadataLayoutVersion = session.metadataLayoutVersion ?? 0;
 
     if (metadataLayoutVersion === 0) {
@@ -289,11 +320,12 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
             throw new SessionMetadataPrivacyUpgradeRequiredError();
         }
 
+        params.onDocumentProjection?.(descriptor);
         return {
             metadata: session.metadata,
             metadataVersion: session.metadataVersion,
             metadataLayoutVersion: 0,
-            agentState: session.agentState,
+            agentState,
             agentStateVersion: session.agentStateVersion,
         };
     }
@@ -327,6 +359,10 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
         accountMode: ownerAccountMode, isOwner,
     });
 
+    const botPausedAt = session.botPausedAt === undefined
+        ? undefined
+        : session.botPausedAt === null ? null : Number(session.botPausedAt);
+    params.onDocumentProjection?.(descriptor);
     if (isOwner) {
         if (recipient.type !== "owner") {
             throw new SessionMetadataPrivacyUpgradeRequiredError();
@@ -338,7 +374,9 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
             ownerMetadata: validatedOwnerMetadata,
             ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
             ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
-            agentState: session.agentState,
+            ...(session.workspaceId !== undefined ? { workspaceId: session.workspaceId } : {}),
+            ...(botPausedAt !== undefined ? { botPausedAt } : {}),
+            agentState,
             agentStateVersion: session.agentStateVersion,
         };
     }
@@ -348,6 +386,8 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
         metadataVersion: session.metadataVersion,
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
+        ...(session.workspaceId !== undefined ? { workspaceId: session.workspaceId } : {}),
+        ...(botPausedAt !== undefined ? { botPausedAt } : {}),
         agentState: null,
         ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
         agentStateVersion: session.agentStateVersion,

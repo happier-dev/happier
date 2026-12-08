@@ -4,7 +4,7 @@ import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier
 import { decodeUTF8, encodeUTF8 } from './text';
 
 export async function encryptAESGCMString(data: string, key64: string): Promise<string> {
-    const plaintext = new TextEncoder().encode(data);
+    const plaintext = encodeUTF8(data);
     const payload = await sealAesGcmPayloadWebCrypto(plaintext, decodeBase64(key64, 'base64'));
     return encodeBase64(payload, 'base64');
 }
@@ -13,7 +13,7 @@ export async function decryptAESGCMString(data: string, key64: string): Promise<
     try {
         const payloadBytes = new Uint8Array(decodeBase64(data, 'base64'));
         const plaintextBytes = await openAesGcmPayloadWebCrypto(payloadBytes, decodeBase64(key64, 'base64'));
-        return new TextDecoder().decode(plaintextBytes).trim();
+        return decodeUTF8(plaintextBytes).trim();
     } catch {
         return null;
     }

@@ -4,19 +4,16 @@ import type {
     PluginActionContributionV2,
     ParsedPluginEventContributionV1,
     PluginSystemToolContributionV1,
-    PluginToolContributionV2,
-    PluginCommandContributionV2,
 } from '@happier-dev/protocol';
+import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 
 import type { PluginCompatibilityDiagnostic } from '../../validation/diagnostics/types';
 import type {
     ResolvedContributionRegistry,
-    ResolvedCommandContribution,
     ResolvedActionContribution,
     ResolvedContributionProvenance,
     ResolvedContributionSource,
-    ResolvedToolContribution,
 } from '../../projection/registry/types';
 
 import type { ContributionRuntimeRegistration } from '../api/registrationRightsHost';
@@ -25,8 +22,8 @@ import type {
     PluginApiScmBackendRegistration,
     PluginApiScmHostingProviderRegistration,
 } from '../api/types';
-import type { PluginActivationSource } from '../activationSources';
-import { loadPluginModule } from '../loadPluginModule';
+import type { PluginActivationSource, ValidatedAgentSessionRunnerFactoryFactV1 } from '../activationSources';
+import { classifyPluginModuleFailure, readPluginModuleFailureCause, type PluginModuleFailureCause } from '../moduleFailure';
 import {
     createPluginRuntimeOccurrenceId,
     type PluginRuntimeOccurrenceId,
@@ -37,6 +34,7 @@ import {
 } from '../sourceAuthority';
 import { createPluginDisposableRegistry } from './disposables';
 import { logger } from '@/ui/logger';
+import { subscribeActiveAccountLifetimeChanges } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type {
     PluginDaemonModuleNamespace,
     ResolvedPluginHookHandler,
@@ -55,10 +53,10 @@ import {
     type PluginContributionActivationDemand,
     collectActivationTargets,
     shouldActivateTargetAtStartup,
+    isAutomaticActivationSuppressedByMachineRoles,
     activationTargetMatchesContributionDemand,
-    deriveActivationTargetRegistrationRights,
 } from './activation/targets';
-import { resolveActivationSource } from './activation/source';
+import { loadDaemonPluginActivationModule, resolveActivationSource } from './activation/source';
 import { activateContributionModule } from './activation/activateContributionModule';
 import {
     buildActivationPolicy,
@@ -110,6 +108,11 @@ export type PluginActivationDemandResult = Readonly<{
     diagnostics: readonly PluginCompatibilityDiagnostic[];
 }>;
 
+type PluginActivationWork = Readonly<{
+    registrationsReady: Promise<void>;
+    result: Promise<PluginActivationDemandResult>;
+}>;
+
 type PluginRuntimeDisposalPhase = 'target_activation' | 'runtime_disposables' | 'registered_disposables';
 type PluginRuntimeDisposalOptions = Readonly<{
     timeoutMs?: number;
@@ -136,6 +139,7 @@ export type ActivatedPluginRuntimeRegistry = ActivatedHandlerRegistry & Readonly
         pluginId: string;
         occurrenceId: PluginRuntimeOccurrenceId;
         registration: ContributionRuntimeRegistration;
+        agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
     }>[];
     targetActivationFacts: readonly PluginTargetActivationFact[];
     agentRuntimesByAgentId: ReadonlyMap<string, AgentRuntimeRegistrationLease>;
@@ -161,8 +165,6 @@ export type ActivatedPluginRuntimeRegistry = ActivatedHandlerRegistry & Readonly
     runtimeCapabilitiesByPluginId: ReadonlyMap<string, ReadonlySet<string>>;
     eventDeclarationsByPluginId: ReadonlyMap<string, readonly ParsedPluginEventContributionV1[]>;
     actions: readonly ResolvedActionContribution[];
-    tools: readonly ResolvedToolContribution[];
-    commands: readonly ResolvedCommandContribution[];
     pluginDiagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     activatedPluginIds: ReadonlySet<string>;
     failedActivationPluginIds: ReadonlySet<string>;
@@ -173,13 +175,19 @@ export type ActivatedPluginRuntimeRegistry = ActivatedHandlerRegistry & Readonly
     activatePluginsForValidation: (
         pluginIds: readonly string[],
     ) => Promise<readonly PluginActivationDemandResult[]>;
+    retainActivatedComponent(registry: ActivatedPluginRuntimeRegistry): void;
+    pendingPluginActivations: ReadonlyMap<string, PluginActivationWork>;
+    joinPendingPluginActivation(
+        pluginId: string,
+        retain: (registrationsReady: () => void) => Promise<ActivatedPluginRuntimeRegistry | undefined>,
+    ): Promise<PluginActivationDemandResult>;
     /**
      * Records a host-owned terminal availability failure that arrives after
      * this plugin's activation fact was produced, such as readiness rejection.
      * The plugin leaves the activated set, its one activation fact becomes `unavailable`,
      * and the reason uses the existing activation diagnostic owner.
      */
-    recordPluginActivationFailure: (pluginId: string, message: string) => void;
+    recordPluginActivationFailure: (pluginId: string, failure: string | PluginCompatibilityDiagnostic) => void;
     startAdoptedBackgroundServices: () => void;
     demandBackgroundService(target: Extract<BackgroundServiceDemandTarget, { pluginId: string }>): BackgroundServiceDemandHandle;
     retireBackgroundServices: (pluginIds: readonly string[]) => void;
@@ -241,10 +249,24 @@ function resolveLocalDevelopmentDiagnosticSourceRoot(
     return target.sourceSpec.locator;
 }
 
+function projectAdmissionFailure(pluginId: string, failure: Readonly<{
+    immutableGenerationId: string;
+    message: string;
+    cause?: PluginModuleFailureCause;
+}>): PluginCompatibilityDiagnostic {
+    return {
+        code: 'plugin_daemon_module_load_failed',
+        message: projectPluginFailureText(new Error(
+            `Committed plugin generation admission failed for '${pluginId}' (${failure.immutableGenerationId}): ${failure.message}`,
+        )),
+        details: { cause: failure.cause ?? classifyPluginModuleFailure(undefined, 'resolve') },
+    };
+}
+
 export async function activatePluginRuntimeRegistry(params: Readonly<{
     contributes: ResolvedContributionRegistry;
     generation: number;
-    executionRealm?: 'account';
+    accountActivationTargets?: readonly ActivationTarget[];
     /** A daemon-admitted child loads registrations without starting sibling services. */
     serviceHost?: true;
     serviceHostCreateAgentInvocationServices?: import('../invocation/services/types').CreateAgentInvocationServices;
@@ -257,9 +279,12 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     activationAdmissionFailuresByPluginId?: ReadonlyMap<string, Readonly<{
         immutableGenerationId: string;
         message: string;
+        cause?: PluginModuleFailureCause;
     }>>;
     resolveActivationSource?: (target: ActivationTarget) => PluginActivationSource<PluginDaemonModuleNamespace> | null;
     invocationServices?: TargetInvocationServiceOwner;
+    /** Authenticated Home of the daemon collector's assignment connection, when present. */
+    readDeploymentTelemetryAssignmentHomeId?: () => string | undefined;
     retryFailedPreparation?: boolean;
     nowMs?: () => number;
     isActivationCurrent?: () => boolean;
@@ -269,22 +294,40 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         pluginId: string;
         registry: ActivatedPluginRuntimeRegistry;
     }>) => void;
+    /** Capture serving custody before activation, then prepare consumers before service start. */
+    captureActivatedPluginConsumerPreparation?: (pluginId: string) => (() => Promise<boolean>) | undefined;
     /** Same-generation lazy activation became terminally unavailable. */
     onTerminalActivationFailure?: (pluginId: string) => void;
     /** Internal recursion guard for the canonical per-plugin component composer. */
     activationComponentMode?: boolean;
 }>): Promise<ActivatedPluginRuntimeRegistry> {
+    // Retained components already own activation for this exact occurrence.
+    // A repeated validation/admission scope must not invoke the module again;
+    // a replacement occurrence still needs its own activation.
+    const retainedOccurrencePluginIds = new Set<string>();
+    for (const registry of params.retainedRegistries ?? []) {
+        for (const pluginId of registry.activatedPluginIds) {
+            const occurrenceId = params.occurrenceIdsByPluginId?.get(pluginId);
+            if (occurrenceId && registry.readPluginOccurrenceId(pluginId) === occurrenceId) {
+                retainedOccurrencePluginIds.add(pluginId);
+            }
+        }
+    }
     if (params.adoptActivationComponent && !params.activationComponentMode) {
+        const startupTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
         const requestedPluginIds = params.pluginIds === undefined
             ? [
-                ...collectActivationTargets(params.contributes, params.executionRealm)
+                ...startupTargets
                     .filter(shouldActivateTargetAtStartup)
                     .map((target) => target.pluginId),
                 ...(params.activationAdmissionFailuresByPluginId?.keys() ?? []),
             ]
-            : params.pluginIds;
+            // A changed plugin is re-activated on reload unless its only automatic work is off.
+            : params.pluginIds.filter(pluginId => !startupTargets.some(target => (
+                target.pluginId === pluginId && isAutomaticActivationSuppressedByMachineRoles(target))));
         const componentRegistries: ActivatedPluginRuntimeRegistry[] = [];
         for (const pluginId of [...new Set(requestedPluginIds)].sort()) {
+            if (retainedOccurrencePluginIds.has(pluginId)) continue;
             const registry = await activatePluginRuntimeRegistry({
                 ...params,
                 pluginIds: Object.freeze([pluginId]),
@@ -313,11 +356,12 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     const diagnosticsByPluginId: Record<string, PluginCompatibilityDiagnostic[]> = {};
     const activatedPluginSourceCustodies: Array<readonly [string, PluginSourceCustody]> = [];
     const allowedPluginIds = params.pluginIds ? new Set(params.pluginIds) : null;
-    const activationTargets = collectActivationTargets(params.contributes, params.executionRealm);
+    const activationTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
     const targetRegistrations: Array<{
         pluginId: string;
         occurrenceId: PluginRuntimeOccurrenceId;
         registration: ContributionRuntimeRegistration;
+        agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
     }> = [];
     const occurrenceIdsByPluginId = new Map(params.occurrenceIdsByPluginId ?? []);
     const readOrCreateOccurrenceId = (pluginId: string): PluginRuntimeOccurrenceId => {
@@ -342,6 +386,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     const isActivationCurrent = params.isActivationCurrent ?? (() => true);
 
     for (const target of activationTargets) {
+        if (retainedOccurrencePluginIds.has(target.pluginId)) continue;
         if (allowedPluginIds && !allowedPluginIds.has(target.pluginId)) {
             continue;
         }
@@ -360,16 +405,11 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             platform: process.platform,
         });
         const requiredRegistrationFacts = projectPluginTargetActivationRegistrationFacts(
-            deriveActivationTargetRegistrationRights(target),
+            target.registrationRights,
         );
         const admissionFailure = params.activationAdmissionFailuresByPluginId?.get(target.pluginId);
         if (admissionFailure) {
-            const diagnostic: PluginCompatibilityDiagnostic = {
-                code: 'plugin_daemon_module_load_failed',
-                message: projectPluginFailureText(new Error(
-                    `Committed plugin generation admission failed for '${target.pluginId}' (${admissionFailure.immutableGenerationId}): ${admissionFailure.message}`,
-                )),
-            };
+            const diagnostic = projectAdmissionFailure(target.pluginId, admissionFailure);
             appendDiagnostic(diagnosticsByPluginId, target.pluginId, diagnostic);
             targetActivationFacts.push(Object.freeze({
                 ...targetFactMetadata,
@@ -409,15 +449,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         if (activationSource.kind === 'bundled' && activationSource.prepare) {
             const prepareSource = activationSource.prepare;
             try {
-                try {
-                    await prepareSource();
-                } catch {
-                    // A failed aggregate source-dev preflight switches the bundled source
-                    // to package-local isolation. The activation owner consumes that one
-                    // bounded transition before returning to startup or a lazy caller.
-                    // A second failure remains retryable on a later lazy demand below.
-                    await prepareSource();
-                }
+                await prepareSource();
             } catch (error) {
                 if (!isActivationCurrent()) {
                     continue;
@@ -432,7 +464,8 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                     bound: Object.freeze([]),
                     diagnostics: Object.freeze([diagnostic]),
                 }));
-                if (params.retryFailedPreparation === true) {
+                if (params.retryFailedPreparation === true
+                    && readPluginModuleFailureCause(diagnostic.details)?.retryable !== false) {
                     retryableActivationPreparationPluginIds.add(target.pluginId);
                 }
                 continue;
@@ -442,38 +475,13 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             continue;
         }
         try {
-            let cacheGenerationId: string;
-            if (activationSource.kind === 'bundled') {
-                cacheGenerationId = (
-                    params.immutableGenerationIdsByPluginId?.get(target.pluginId)
-                    ?? `runtime:${params.generation}:${target.pluginId}`
-                );
-            } else {
-                const committedAuthorization = activationSource.committedAuthorization;
-                const developmentAuthority = activationSource.sourceAuthority?.kind === 'development'
-                    ? activationSource.sourceAuthority
-                    : null;
-                const accountAuthority = activationSource.sourceAuthority?.kind === 'account_release'
-                    ? activationSource.sourceAuthority : null;
-                if (!committedAuthorization && !developmentAuthority && !accountAuthority) {
-                    throw new Error(
-                        `Plugin '${target.pluginId}' has no committed authorization for daemon activation`,
-                    );
-                }
-                cacheGenerationId = committedAuthorization?.immutableGenerationId
-                    ?? (accountAuthority ? JSON.stringify(resolvePluginSourceCustody(accountAuthority)) : undefined)
-                    ?? `development:${developmentAuthority!.registeredRootId}:${developmentAuthority!.observedRevision}`;
-            }
-            moduleNamespace = target.account
-                ? (await activationSource.resolveRelativeModule?.(target.account.artifactId))?.module ?? (() => {
-                    throw new Error(`Account artifact '${target.account.artifactId}' has no admitted module source`);
-                })()
-                : await loadPluginModule({
+            moduleNamespace = await loadDaemonPluginActivationModule({
                 source: activationSource,
-                // Module graphs are scoped by the direct immutable generation,
-                // never a copied manifest/package digest.
-                cacheKey: `generation:${cacheGenerationId}`,
-            }) as PluginDaemonModuleNamespace;
+                pluginId: target.pluginId,
+                generation: params.generation,
+                immutableGenerationId: params.immutableGenerationIdsByPluginId?.get(target.pluginId),
+                accountArtifactId: target.account?.artifactId,
+            });
         } catch (error) {
             if (!isActivationCurrent()) {
                 continue;
@@ -509,7 +517,10 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                         : 'external',
                 occurrenceId: targetOccurrenceId,
                 manifest: target.manifest,
-                ...(target.account ? { target: { realm: 'account' as const, ...target.account } } : {}),
+                ...(target.account ? {
+                    target: { realm: 'account' as const, ...target.account },
+                    registrationRights: target.registrationRights,
+                } : {}),
                 moduleNamespace,
                 isOccurrenceCurrent: () => targetOccurrenceCurrent && isActivationCurrent(),
                 forceActivation: target.activationEvents?.includes('startup') === true
@@ -543,10 +554,16 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                         resolvePluginSourceCustody(activationSource.sourceAuthority),
                     ] as const);
                 }
+                const runnerFactoriesByAgentId = new Map(
+                    activated.validatedAgentSessionRunnerFactories.map((fact) => [fact.localAgentId, fact] as const),
+                );
                 targetRegistrations.push(...activated.registrations.map((registration) => Object.freeze({
                     pluginId: target.pluginId,
                     occurrenceId: targetOccurrenceId,
                     registration,
+                    ...(registration.family === 'agents'
+                        ? { agentSessionRunnerFactory: runnerFactoriesByAgentId.get(registration.localId) }
+                        : {}),
                 })));
                 targetActivationDisposers.push(Object.freeze({
                     pluginId: target.pluginId,
@@ -563,12 +580,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             reportedAdmissionFailurePluginIds.has(pluginId)
             || (allowedPluginIds && !allowedPluginIds.has(pluginId))
         ) continue;
-        const diagnostic: PluginCompatibilityDiagnostic = {
-            code: 'plugin_daemon_module_load_failed',
-            message: projectPluginFailureText(new Error(
-                `Committed plugin generation admission failed for '${pluginId}' (${admissionFailure.immutableGenerationId}): ${admissionFailure.message}`,
-            )),
-        };
+        const diagnostic = projectAdmissionFailure(pluginId, admissionFailure);
         appendDiagnostic(diagnosticsByPluginId, pluginId, diagnostic);
     }
 
@@ -577,7 +589,6 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         manifest: ActivationTarget['manifest'];
         runtimeCapabilities: readonly string[];
         systemTools: readonly PluginSystemToolContributionV1[];
-        declaredEventDeclarations: readonly ParsedPluginEventContributionV1[];
     }>>;
     for (const target of activationTargets) {
         const active = targetActivationFacts.some((fact) => (
@@ -592,7 +603,6 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             manifest: target.manifest,
             runtimeCapabilities: policy.runtimeCapabilities,
             systemTools: policy.systemTools,
-            declaredEventDeclarations: policy.declaredEventDeclarations,
         }));
     }
 
@@ -629,6 +639,9 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             );
         }
         const target = activationTargets.find((candidate) => candidate.pluginId === entry.pluginId);
+        // Machine roles (P03-MACHINE-ROLES §4.2): a service of a role that is off on this Machine
+        // never runs; the rest of the plugin (Actions, notifications) keeps serving.
+        if (target?.inactiveRoleBackgroundServiceIds.has(entry.registration.localId)) return [];
         const declaration = target?.manifest.contributes.backgroundServices.find((service) => (
             service.id === entry.registration.localId
         ));
@@ -645,6 +658,13 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             runner: entry.registration.value,
             placement: declaration.placement,
             activation: declaration.activation,
+            refreshOnAccountLifetimeChange: declaration.placement !== 'process'
+                && declaration.activation !== 'demand'
+                && resolveManifestHostAccessRequests({
+                    manifest: target.manifest,
+                    pluginId: target.pluginId,
+                    contribution: { family: 'backgroundServices', localId: declaration.id },
+                }).some(({ request }) => request.capability === 'storage.account'),
             ...(declaration.placement === 'process' ? {
                 createExecution: () => {
                     const sourceCustody = occurrencesByPluginId.get(entry.pluginId)?.sourceCustody;
@@ -688,7 +708,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 throw new Error('Background service invocation requires the daemon invocation-service owner');
             }
             const lifetime = createPluginInvocationLifetime(input.signal);
-            const seed: PluginInvocationServicesSeed = Object.freeze({
+            const seed: PluginInvocationServicesSeed = Object.freeze<PluginInvocationServicesSeed>({
                 plugin: Object.freeze({ id: input.pluginId, version: input.pluginVersion }),
                 contribution: Object.freeze({
                     id: input.localId,
@@ -735,40 +755,38 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                         signal: seed.signal,
                         ...(input.placement === 'process' ? { executionRealm: 'background-service-process' as const } : {}),
                     });
-                const unavailableRequired = hostAccessRequests
-                    .filter(({ required }) => required)
-                    .map(({ request }) => Object.freeze({
-                        request,
-                        decision: hostAccessPolicy?.hostAccess.find((candidate) => candidate.id === request.id),
-                    }))
-                    .find(({ decision }) => decision?.status !== 'available');
-                if (unavailableRequired || (hostAccessRequests.length > 0 && !hostAccessPolicy)) {
-                    lifetime.complete();
-                    return Object.freeze({
-                        unavailable: Object.freeze({
-                            code: unavailableRequired?.decision?.code ?? 'plugin_host_access_service_unavailable',
-                            hostAccessId: unavailableRequired?.request.id ?? hostAccessRequests[0]!.request.id,
-                            status: unavailableRequired?.decision?.status === 'denied'
-                                ? 'denied' as const
-                                : 'unavailable' as const,
-                        }),
-                    });
-                }
                 const serviceBinding = hostAccessPolicy?.serviceBinding
                         ?? params.invocationServices.createOrdinaryServiceBinding(
                             seed.occurrenceId,
                             `${seed.contribution.qualifiedId}:${seed.correlationId}:binding`,
-                            undefined,
-                            seed.contribution.qualifiedId,
                         );
                 const services = params.invocationServices.createServices(seed, serviceBinding);
+                const materialization = params.invocationServices.resolveCurrentPluginMaterializationRef?.(input.pluginId);
+                const collectorHomeId = input.placement === 'daemon' && target.manifest.contributes.machineRoles?.some(role =>
+                    `${target.pluginId}/${role.id}` === DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1
+                    && role.backgroundServices?.includes(input.localId))
+                    ? params.readDeploymentTelemetryAssignmentHomeId?.()
+                    : undefined;
+                const telemetry = services.deploymentTelemetry;
                 const context: BackgroundServiceContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
+                        ...(materialization ? { materialization } : {}),
                         surface: 'background' as const,
                         invokedAtMs: lifetime.invokedAtMs,
                         signal: seed.signal,
-                        services,
+                        services: collectorHomeId === undefined ? services : Object.freeze({
+                            ...services,
+                            deploymentTelemetry: Object.freeze({
+                                serverId: collectorHomeId,
+                                get deployedAppPort() { return telemetry.deployedAppPort; },
+                                readAssignments: telemetry.readAssignments,
+                                subscribeAssignmentsChanged: telemetry.subscribeAssignmentsChanged,
+                                ...(telemetry.databaseBindings ? { databaseBindings: telemetry.databaseBindings } : {}),
+                                reportReceiverStartupFailure: telemetry.reportReceiverStartupFailure,
+                                exposeEndpoint: telemetry.exposeEndpoint,
+                            }),
+                        }),
                         ui: createPluginInvocationPresentation({
                             currentSession: null,
                             signal: seed.signal,
@@ -810,6 +828,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         },
     });
     let backgroundServicesStarted = false;
+    let unsubscribeBackgroundAccountLifetime: (() => void) | undefined;
     const targetHookHandlers = createTargetHookHandlerRegistry({
         activationTargets,
         targetRegistrations,
@@ -900,59 +919,54 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         entry.pluginId,
         new Set(entry.runtimeCapabilities),
     ]));
-    const eventDeclarationsByPluginId = new Map(activatedTargetMetadataEntries.map((entry) => [
-        entry.pluginId,
-        Object.freeze([...entry.declaredEventDeclarations]),
+    // Publishers are declared independently of execution. The Event owner
+    // still checks activePluginIds for emission and subscription authority.
+    const eventDeclarationsByPluginId = new Map(activationTargets.map((target) => [
+        target.pluginId,
+        Object.freeze([...target.manifest.contributes.events]),
     ]));
     const actions: ResolvedActionContribution[] = [];
-    const tools: ResolvedToolContribution[] = [];
-    const commands: ResolvedCommandContribution[] = [];
     const failedActivationPluginIds = new Set(
         targetActivationFacts.flatMap((fact) => fact.status === 'unavailable' ? [fact.pluginId] : []),
     );
-    const lazyActivationPromisesByPluginId = new Map<string, Promise<PluginActivationDemandResult>>();
+    const pendingPluginActivations = new Map<string, PluginActivationWork>();
     const lazyActivatedRegistries: ActivatedPluginRuntimeRegistry[] = [];
     const projectedActivatedRegistries: ActivatedPluginRuntimeRegistry[] = [];
     const componentRegistries = (): readonly ActivatedPluginRuntimeRegistry[] => Object.freeze([
         ...(params.retainedRegistries ?? []),
         ...projectedActivatedRegistries,
     ]);
-    const backgroundServiceRegistries = (): readonly ActivatedPluginRuntimeRegistry[] => Object.freeze([
-        ...(params.retainedRegistries ?? []),
-        ...lazyActivatedRegistries,
-    ]);
+    // Adopted lazy components also exist before initial serving publication.
+    // Service traversal follows the same complete component census as facts;
+    // lazyActivatedRegistries below controls disposal ownership only.
+    const backgroundServiceRegistries = componentRegistries;
 
     // A host-owned failure after the activation loop — such as readiness
     // preparation — can invalidate a plugin the loop already reported as active.
     // It is represented exactly
     // like an activation-time failure so every reader keeps one meaning of
     // "ready": one `unavailable` fact carrying one typed diagnostic.
-    function recordPluginActivationFailure(pluginId: string, message: string): void {
+    function recordPluginActivationFailure(pluginId: string, failure: string | PluginCompatibilityDiagnostic): void {
         const target = activationTargets.find((candidate) => candidate.pluginId === pluginId);
-        if (!target) {
+        if (!target && !params.contributes.pluginDeclarations?.some(declaration => declaration.pluginId === pluginId)) {
             throw new Error(`Plugin '${pluginId}' is not an activation target of this runtime registry`);
         }
         const localIndex = targetActivationFacts.findIndex((fact) => fact.pluginId === pluginId);
-        if (localIndex < 0) {
-            const component = componentRegistries().find((registry) => (
-                registry.targetActivationFacts.some((fact) => fact.pluginId === pluginId)
-            ));
-            if (component) {
-                component.recordPluginActivationFailure(pluginId, message);
-                mergeDiagnosticsFromRegistry(component, pluginId);
-                activatedPluginIds.delete(pluginId);
-                failedActivationPluginIds.add(pluginId);
-                return;
-            }
-        }
-        const diagnostic: PluginCompatibilityDiagnostic = {
-            code: 'plugin_activation_failed',
-            message,
-        };
+        // A prepared registry may borrow this component from the still-serving
+        // incumbent. Exclusion belongs to this composition, never its donor.
+        const existing = localIndex < 0
+            ? componentRegistries().flatMap(registry => registry.targetActivationFacts)
+                .find(fact => fact.pluginId === pluginId) ?? null
+            : targetActivationFacts[localIndex]!;
+        const diagnostic: PluginCompatibilityDiagnostic = typeof failure === 'string'
+            ? { code: 'plugin_activation_failed', message: failure }
+            : failure;
         appendDiagnostic(diagnosticsByPluginId, pluginId, diagnostic);
         activatedPluginIds.delete(pluginId);
         failedActivationPluginIds.add(pluginId);
-        const existing = localIndex < 0 ? null : targetActivationFacts[localIndex]!;
+        // Declaration-only plugins have no daemon activation fact. Their existing
+        // diagnostic projection still carries the dependency refusal.
+        if (!target) return;
         // Exactly one fact per plugin, and an inactive target may never keep
         // publishing bound contributions.
         const fact: PluginTargetActivationFact = Object.freeze({
@@ -1041,38 +1055,31 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         failedActivationPluginIds.add(pluginId);
     }
 
-    async function mergeActivatedRegistry(registry: ActivatedPluginRuntimeRegistry, pluginId: string): Promise<void> {
+    async function mergeActivatedRegistry(
+        registry: ActivatedPluginRuntimeRegistry,
+        pluginId: string,
+        prepareConsumers: (() => Promise<boolean>) | undefined,
+        registrationsReady: () => void,
+    ): Promise<void> {
         const activated = registry.activatedPluginIds.has(pluginId);
         if (activated) {
             params.adoptActivationComponent?.(Object.freeze({ pluginId, registry }));
         }
-        targetRegistrations.push(...registry.targetRegistrations);
-        projectedActivatedRegistries.push(registry);
-        mergeHandlerMaps(registry);
-        mergeMapEntries(agentRuntimesByAgentId, registry.agentRuntimesByAgentId);
-        mergeMapEntries(scmHostingProvidersById, registry.scmHostingProvidersById);
-        mergeMapEntries(scmBackendsById, registry.scmBackendsById);
-        scmBackendRegistrations.push(...registry.scmBackendRegistrations);
-        requestInterceptors.push(...registry.requestInterceptors);
-        mergeMapEntries(systemToolDefinitionsByPluginId, registry.systemToolDefinitionsByPluginId);
-        mergeMapEntries(envAllowedNamesByPluginId, registry.envAllowedNamesByPluginId);
-        mergeMapEntries(filesystemReadAllowedPathsByPluginId, registry.filesystemReadAllowedPathsByPluginId);
-        mergeMapEntries(runtimeCapabilitiesByPluginId, registry.runtimeCapabilitiesByPluginId);
-        mergeMapEntries(eventDeclarationsByPluginId, registry.eventDeclarationsByPluginId);
-        actions.push(...registry.actions);
-        tools.push(...registry.tools);
-        commands.push(...registry.commands);
-        mergeDiagnosticsFromRegistry(registry, pluginId);
+        retainActivatedComponent(registry);
         if (activated) {
-            activatedPluginIds.add(pluginId);
-            if (backgroundServicesStarted) {
-                registry.startAdoptedBackgroundServices();
-            }
+            registrationsReady();
+            if (await prepareConsumers?.() !== false) startActivatedComponent(pluginId, registry);
             if (!params.adoptActivationComponent) {
                 lazyActivatedRegistries.push(registry);
             }
         } else {
             failedActivationPluginIds.add(pluginId);
+        }
+    }
+
+    function startActivatedComponent(pluginId: string, registry: ActivatedPluginRuntimeRegistry): void {
+        if (backgroundServicesStarted && lifecycleState === 'active' && activatedPluginIds.has(pluginId)) {
+            registry.startAdoptedBackgroundServices();
         }
     }
 
@@ -1090,14 +1097,17 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         mergeMapEntries(runtimeCapabilitiesByPluginId, registry.runtimeCapabilitiesByPluginId);
         mergeMapEntries(eventDeclarationsByPluginId, registry.eventDeclarationsByPluginId);
         actions.push(...registry.actions);
-        tools.push(...registry.tools);
-        commands.push(...registry.commands);
         for (const pluginId of Object.keys(registry.pluginDiagnosticsByPluginId)) {
             mergeDiagnosticsFromRegistry(registry, pluginId);
         }
         mergeSetEntries(activatedPluginIds, registry.activatedPluginIds);
         mergeSetEntries(failedActivationPluginIds, registry.failedActivationPluginIds);
         mergeSetEntries(retryableActivationPreparationPluginIds, registry.retryableActivationPreparationPluginIds);
+    }
+
+    function retainActivatedComponent(registry: ActivatedPluginRuntimeRegistry): void {
+        projectedActivatedRegistries.push(registry);
+        mergeRetainedRegistry(registry);
     }
 
     async function activatePluginIdForDemand(pluginId: string): Promise<PluginActivationDemandResult> {
@@ -1108,24 +1118,29 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 diagnostics: Object.freeze([...(diagnosticsByPluginId[pluginId] ?? [])]),
             };
         }
+        const existing = pendingPluginActivations.get(pluginId);
+        if (existing) {
+            return await existing.result;
+        }
         if (activatedPluginIds.has(pluginId) || failedActivationPluginIds.has(pluginId)) {
             return {
                 pluginId,
                 diagnostics: Object.freeze([...(diagnosticsByPluginId[pluginId] ?? [])]),
             };
         }
-        const existing = lazyActivationPromisesByPluginId.get(pluginId);
-        if (existing) {
-            return await existing;
-        }
-
-        const promise = (async (): Promise<PluginActivationDemandResult> => {
+        return await trackPluginActivation(pluginId, async (registrationsReady) => {
+            const prepareConsumers = params.captureActivatedPluginConsumerPreparation?.(pluginId);
             const registry = await activatePluginRuntimeRegistry({
                 contributes: params.contributes,
                 generation: params.generation,
+                accountActivationTargets: params.accountActivationTargets,
                 happyHomeDir: params.happyHomeDir,
                 pluginIds: [pluginId],
-                occurrenceIdsByPluginId: params.occurrenceIdsByPluginId,
+                // A lazy component has the same single-plugin ownership as an
+                // initial component; it must not claim peer occurrences on retention.
+                occurrenceIdsByPluginId: params.occurrenceIdsByPluginId
+                    ? new Map([...params.occurrenceIdsByPluginId].filter(([id]) => id === pluginId))
+                    : undefined,
                 admittedPluginSourceCustodiesByPluginId:
                     params.admittedPluginSourceCustodiesByPluginId,
                 immutableGenerationIdsByPluginId: params.immutableGenerationIdsByPluginId,
@@ -1163,7 +1178,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                     diagnostics: Object.freeze([...(diagnosticsByPluginId[pluginId] ?? [])]),
                 };
             }
-            await mergeActivatedRegistry(registry, pluginId);
+            await mergeActivatedRegistry(registry, pluginId, prepareConsumers, registrationsReady);
             if (registry.failedActivationPluginIds.has(pluginId)) {
                 params.onTerminalActivationFailure?.(pluginId);
             }
@@ -1171,13 +1186,20 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 pluginId,
                 diagnostics: Object.freeze([...(diagnosticsByPluginId[pluginId] ?? [])]),
             };
-        })();
-        lazyActivationPromisesByPluginId.set(pluginId, promise);
-        try {
-            return await promise;
-        } finally {
-            lazyActivationPromisesByPluginId.delete(pluginId);
-        }
+        });
+    }
+
+    function trackPluginActivation(
+        pluginId: string,
+        run: (registrationsReady: () => void) => Promise<PluginActivationDemandResult>,
+    ): Promise<PluginActivationDemandResult> {
+        const registrations = Promise.withResolvers<void>();
+        const result = run(registrations.resolve).finally(() => {
+            registrations.resolve();
+            pendingPluginActivations.delete(pluginId);
+        });
+        pendingPluginActivations.set(pluginId, { registrationsReady: registrations.promise, result });
+        return result;
     }
 
     async function activateContributionsOnDemand(
@@ -1213,10 +1235,14 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         mergeRetainedRegistry(retained);
     }
 
-    const readCurrentTargetActivationFacts = (): readonly PluginTargetActivationFact[] => Object.freeze([
-        ...targetActivationFacts,
-        ...componentRegistries().flatMap((registry) => registry.targetActivationFacts),
-    ]);
+    const readCurrentTargetActivationFacts = (): readonly PluginTargetActivationFact[] => {
+        const localPluginIds = new Set(targetActivationFacts.map(fact => fact.pluginId));
+        return Object.freeze([
+            ...targetActivationFacts,
+            ...componentRegistries().flatMap(registry => registry.targetActivationFacts)
+                .filter(fact => !localPluginIds.has(fact.pluginId)),
+        ]);
+    };
     const readCurrentFailedActivationPluginIds = (): ReadonlySet<string> => new Set([
         ...failedActivationPluginIds,
         ...componentRegistries().flatMap((registry) => [...registry.failedActivationPluginIds]),
@@ -1263,6 +1289,11 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     function startAdoptedBackgroundServices(): void {
         if (backgroundServicesStarted || lifecycleState !== 'active') return;
         backgroundServicesStarted = true;
+        if (params.invocationServices && backgroundServiceRegistrations.some(({ refreshOnAccountLifetimeChange }) => refreshOnAccountLifetimeChange)) {
+            unsubscribeBackgroundAccountLifetime = subscribeActiveAccountLifetimeChanges(() => {
+                backgroundServiceRunnerHost.refreshAccountContexts();
+            });
+        }
         backgroundServiceRunnerHost.start();
         for (const registry of backgroundServiceRegistries()) {
             registry.startAdoptedBackgroundServices();
@@ -1303,8 +1334,12 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             retiredRuntimeDisposablePluginIds.add(pluginId);
         }
         backgroundServiceRunnerHost.retire(pluginIds);
+        // Failed borrowed components retain their donor's lifetime. Releasing
+        // this composition's lease, rather than retiring the shared component,
+        // settles it when its last real owner releases custody.
+        const retainedPluginIds = pluginIds.filter(pluginId => !failedActivationPluginIds.has(pluginId));
         for (const registry of backgroundServiceRegistries()) {
-            registry.retireBackgroundServices(pluginIds);
+            registry.retireBackgroundServices(retainedPluginIds);
         }
     }
 
@@ -1334,10 +1369,11 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             );
             return [retirement];
         });
+        const retainedPluginIds = pluginIds.filter(pluginId => !failedActivationPluginIds.has(pluginId));
         await Promise.all([
             backgroundServiceRunnerHost.settle(pluginIds),
             ...backgroundServiceRegistries().map(async (registry) => {
-                await registry.settleRetiredBackgroundServices(pluginIds);
+                await registry.settleRetiredBackgroundServices(retainedPluginIds);
             }),
             ...runtimeDisposableRetirements,
         ]);
@@ -1369,8 +1405,6 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         runtimeCapabilitiesByPluginId,
         eventDeclarationsByPluginId,
         actions,
-        tools,
-        commands,
         hookHandlersByHookId,
         pluginDiagnosticsByPluginId: diagnosticsByPluginId,
         get activatedPluginIds() {
@@ -1382,6 +1416,15 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         retryableActivationPreparationPluginIds,
         activateContributionsOnDemand,
         activatePluginsForValidation,
+        retainActivatedComponent,
+        pendingPluginActivations,
+        joinPendingPluginActivation(pluginId, retain) {
+            return trackPluginActivation(pluginId, async (registrationsReady) => {
+                const registry = await retain(registrationsReady);
+                if (registry) startActivatedComponent(pluginId, registry);
+                return { pluginId, diagnostics: Object.freeze([...(diagnosticsByPluginId[pluginId] ?? [])]) };
+            });
+        },
         recordPluginActivationFailure,
         startAdoptedBackgroundServices,
         demandBackgroundService,
@@ -1392,6 +1435,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             if (disposalPromise) return disposalPromise;
             disposalPromise = (async () => {
                 lifecycleState = 'disposing';
+                unsubscribeBackgroundAccountLifetime?.();
                 agentExternalSessionsRetirement.abort();
                 targetOccurrenceCurrent = false;
                 try {

@@ -1,14 +1,20 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
+import { actionInputServerId } from './definition.js';
+import { withoutClientActionInput } from '../clientActionInput.js';
 import {
   ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
   ProjectSourcesReadInputV1Schema, ProjectSourcesReadOutputV1Schema,
-  ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema,
+  ProjectSourcesCreateActionInputV1Schema, ProjectSourcesCreateActionOutputV1Schema,
   ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
   ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
   ProjectSourcesMoveToTeamInputV1Schema, ProjectSourcesMoveToTeamOutputV1Schema,
 } from '../../projects/sources/projectSourceV1.js';
-import { ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
+import { ProjectDeploymentDefaultsReadActionInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
+import { SourceSetupRequirementsV1Schema } from '../../projects/projectSetupChangeV1.js';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
+
 
 const common = {
   executionPlacement: 'account', placements: [],
@@ -18,10 +24,12 @@ const common = {
 type ProjectSourceActionSchemas = {
   'projects.sources.list': { inputSchema: typeof ProjectSourcesListInputV1Schema; outputSchema: typeof ProjectSourcesListOutputV1Schema };
   'projects.sources.read': { inputSchema: typeof ProjectSourcesReadInputV1Schema; outputSchema: typeof ProjectSourcesReadOutputV1Schema };
-  'projects.sources.create': { inputSchema: typeof ProjectSourcesCreateInputV1Schema; outputSchema: typeof ProjectSourcesCreateOutputV1Schema };
+  [PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1]: { inputSchema: typeof ProjectSourcesReadInputV1Schema; outputSchema: typeof SourceSetupRequirementsV1Schema };
+  'projects.sources.create': { inputSchema: typeof ProjectSourcesCreateActionInputV1Schema; outputSchema: typeof ProjectSourcesCreateActionOutputV1Schema };
   'projects.sources.update': { inputSchema: typeof ProjectSourcesUpdateInputV1Schema; outputSchema: typeof ProjectSourcesUpdateOutputV1Schema };
   'projects.sources.delete': { inputSchema: typeof ProjectSourcesDeleteInputV1Schema; outputSchema: typeof ProjectSourcesDeleteOutputV1Schema };
   'projects.sources.moveToTeam': { inputSchema: typeof ProjectSourcesMoveToTeamInputV1Schema; outputSchema: typeof ProjectSourcesMoveToTeamOutputV1Schema };
+  [PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1]: { inputSchema: typeof ProjectDeploymentDefaultsReadActionInputV1Schema; outputSchema: typeof ProjectDeploymentDefaultsOutputV1Schema; };
   'projects.deploymentDefaults.set': { inputSchema: typeof ProjectDeploymentDefaultsSetInputV1Schema; outputSchema: typeof ProjectDeploymentDefaultsOutputV1Schema };
 };
 type ProjectSourceActionSpec = {
@@ -34,18 +42,44 @@ type ProjectSourceActionSpec = {
     approval: { result: 'required' };
   }>;
 }[keyof ProjectSourceActionSchemas];
-export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] = [
+export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] = lazyActionSpecArray(() => [
+  {
+    ...common, id: PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Read Project deployment defaults',
+    description: 'Read the current defaults revision and its protected content reference for a Project Source you can access.',
+    safety: 'safe', sideEffectClass: 'read',
+    requiredAuthority: 'account_automation',
+    automationPrimarySubject: { kind: 'app', field: 'id' },
+    approvalScope: { subjectKinds: ['app'], project: (input) => {
+      const target = ProjectDeploymentDefaultsReadActionInputV1Schema.parse(input);
+      return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.id }] };
+    } },
+    surfaces: { ...common.surfaces, voice: false },
+    bindings: { mcpToolName: 'projects_deployment_defaults_read' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'deployment-defaults', 'read'], visibility: 'canonical' }] },
+    serverTransport: { method: 'GET', path: '/v1/projects/:id/deployment-defaults' },
+    inputSchema: ProjectDeploymentDefaultsReadActionInputV1Schema, outputSchema: ProjectDeploymentDefaultsOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectDeploymentDefaultsReadActionInputV1Schema, input => input.serverId),
+    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+      { path: 'id', title: 'Project source', widget: 'text', required: true }] },
+  },
   {
     ...common, id: 'projects.deploymentDefaults.set', approval: { result: 'required' },
+    automationPrimarySubject: { kind: 'app', field: 'projectSourceId' },
+    approvalScope: { subjectKinds: ['app'], project: (input) => {
+      const target = ProjectDeploymentDefaultsSetInputV1Schema.parse(input);
+      return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.projectSourceId }] };
+    } },
     title: 'Set Project deployment defaults',
     description: 'Save or clear one shared Project defaults leaf under Source and content revisions. Existing Environments keep their configured values.',
     safety: 'danger', sideEffectClass: 'write', approvalPolicy: { uiConfirmation: 'direct' },
-    requiredAuthority: 'account_automation', originalExecution: { accountRoot: 'allowed' },
+    requiredAuthority: 'account_automation',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_deployment_defaults_set' },
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'deployment-defaults', 'set'], visibility: 'canonical' }] },
     serverTransport: { method: 'PUT', path: '/v1/projects/:projectSourceId/deployment-defaults', preservePathFieldsInBody: true },
     inputSchema: ProjectDeploymentDefaultsSetInputV1Schema, outputSchema: ProjectDeploymentDefaultsOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectDeploymentDefaultsSetInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
       { path: 'expectedSourceRevision', title: 'Source revision', widget: 'number', required: true },
@@ -54,12 +88,19 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
   },
   {
     ...common, id: 'projects.sources.moveToTeam', executionPlacement: 'client', approval: { result: 'required' },
+    automationPrimarySubject: { kind: 'app', field: 'sourceId' },
+    approvalScope: { subjectKinds: ['app'], project: (input) => {
+      const target = ProjectSourcesMoveToTeamInputV1Schema.parse(withoutClientActionInput(input));
+      return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.sourceId }] };
+    } },
     title: 'Move Source to Team',
     description: 'Move a personal Source through one signed-in client review covering Machine access, used secrets, bindings, Source ownership, CI tokens, trigger approvals and previews. Unknown or partial steps must settle before personal access is withdrawn.',
     safety: 'danger', sideEffectClass: 'write', permissionChanging: true,
+    approvalPolicy: { uiConfirmation: 'policy' },
     bindings: { mcpToolName: 'projects_sources_move_to_team', voiceClientToolName: 'moveProjectSourceToTeam' },
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'move-to-team'], visibility: 'canonical' }] },
     inputSchema: ProjectSourcesMoveToTeamInputV1Schema, outputSchema: ProjectSourcesMoveToTeamOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesMoveToTeamInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Current revision', widget: 'number', required: true },
@@ -73,9 +114,10 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     safety: 'safe', sideEffectClass: 'read',
     bindings: { mcpToolName: 'projects_sources_list', voiceClientToolName: 'listProjectSources' },
     inputSchema: ProjectSourcesListInputV1Schema, outputSchema: ProjectSourcesListOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesListInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'query', title: 'Search', widget: 'text' }, { path: 'audience', title: 'Audience', widget: 'json' },
-      { path: 'cursor', title: 'Page cursor', widget: 'text' }, { path: 'limit', title: 'Page size', widget: 'text' }] },
+      { path: 'cursor', title: 'Page cursor', widget: 'text' }] },
   },
   {
     ...common, id: 'projects.sources.read', approval: {result: 'required'}, title: 'Read repository source',
@@ -83,42 +125,70 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     safety: 'safe', sideEffectClass: 'read',
     bindings: { mcpToolName: 'projects_sources_read', voiceClientToolName: 'readProjectSource' },
     inputSchema: ProjectSourcesReadInputV1Schema, outputSchema: ProjectSourcesReadOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesReadInputV1Schema, input => input.serverId),
+    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+      { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
+  },
+  {
+    ...common, id: PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, approval: { result: 'required' },
+    hostReviewedChildren: (input: unknown) => [{ action: 'artifact.get', role: 'read_published_setup',
+      scopeInput: { projectSourceId: ProjectSourcesReadInputV1Schema.parse(input).sourceId } }],
+    title: 'Read Source setup requirements',
+    description: 'Read the environment variable names declared by the Source’s published setup and their publication revision.',
+    safety: 'safe', sideEffectClass: 'read',
+    surfaces: { ...common.surfaces, voice: false },
+    bindings: { mcpToolName: 'projects_sources_setup_requirements' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'setup-requirements'], visibility: 'canonical' }] },
+    inputSchema: ProjectSourcesReadInputV1Schema, outputSchema: SourceSetupRequirementsV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesReadInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
   },
   {
     ...common, id: 'projects.sources.create', approval: {result: 'required'}, title: 'Save repository source',
-    description: 'Save credential-free repository metadata for its selected audience. Code, setup commands and credentials remain separate.',
+    description: 'Save credential-free repository metadata for its selected audience and optionally link an accepted checkout on this Home.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_create', voiceClientToolName: 'createProjectSource' },
-    inputSchema: ProjectSourcesCreateInputV1Schema, outputSchema: ProjectSourcesCreateOutputV1Schema,
+    inputSchema: ProjectSourcesCreateActionInputV1Schema, outputSchema: ProjectSourcesCreateActionOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesCreateActionInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'requestKey', title: 'Create intent key', widget: 'text', required: true },
       { path: 'name', title: 'Name', widget: 'text', required: true },
-      { path: 'repository', title: 'Repository selector', widget: 'json', required: true },
+      { path: 'repository', title: 'Repository selector', widget: 'json' },
+      { path: 'checkout', title: 'Accepted checkout on this Home', widget: 'json' },
       { path: 'defaultRef', title: 'Default revision', widget: 'text' }, { path: 'subdir', title: 'Contained folder', widget: 'text' },
       { path: 'audience', title: 'Audience', widget: 'json' }] },
   },
   {
     ...common, id: 'projects.sources.update', approval: {result: 'required'}, title: 'Update repository source',
+    automationPrimarySubject: { kind: 'app', field: 'sourceId' },
+    approvalScope: { subjectKinds: ['app'], project: (input) => {
+      const target = ProjectSourcesUpdateInputV1Schema.parse(withoutClientActionInput(input));
+      return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.sourceId }] };
+    } },
     description: 'Edit Source metadata or one exact context/dashboard attachment under the current Source revision. Artifact content and grants are independent.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_update', voiceClientToolName: 'updateProjectSource' },
     inputSchema: ProjectSourcesUpdateInputV1Schema, outputSchema: ProjectSourcesUpdateOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesUpdateInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
-      { path: 'expectedRevision', title: 'Current revision', widget: 'text', required: true },
       { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true }] },
   },
   {
     ...common, id: 'projects.sources.delete', approval: {result: 'required'}, title: 'Delete repository source',
+    automationPrimarySubject: { kind: 'app', field: 'sourceId' },
+    approvalScope: { subjectKinds: ['app'], project: (input) => {
+      const target = ProjectSourcesDeleteInputV1Schema.parse(withoutClientActionInput(input));
+      return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.sourceId }] };
+    } },
     irreversible: true,
     description: 'Delete the Source metadata for its audience under the current revision. Checkout files, Artifact bytes and Artifact grants stay.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_delete', voiceClientToolName: 'deleteProjectSource' },
     inputSchema: ProjectSourcesDeleteInputV1Schema, outputSchema: ProjectSourcesDeleteOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(ProjectSourcesDeleteInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
-      { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
-      { path: 'expectedRevision', title: 'Current revision', widget: 'text', required: true }] },
+      { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
   },
-] as const satisfies readonly PreNormalizedActionSpec[];
+] as const satisfies readonly PreNormalizedActionSpec[]);

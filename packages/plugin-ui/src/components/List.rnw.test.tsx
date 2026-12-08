@@ -28,6 +28,93 @@ function listTree(context: ReturnType<typeof createSurfaceContext>, children: Re
 }
 
 describe('plugin-ui List item presentation', () => {
+  it('exposes only the opened Item as current and moves that state when another opens', () => {
+    function StatementRows() {
+      const [opened, setOpened] = useState('invoices');
+      return (
+        <ItemGroup title="Top statements" surface="none">
+          {['invoices', 'customers'].map(statement => (
+            <Item key={statement} testID={statement} title={statement}
+              selected={opened === statement} onPress={() => setOpened(statement)} />
+          ))}
+        </ItemGroup>
+      );
+    }
+
+    const view = mountList(<StatementRows />);
+    try {
+      const invoices = view.container.querySelector<HTMLElement>('[data-testid="invoices"][role="button"]')!;
+      const customers = view.container.querySelector<HTMLElement>('[data-testid="customers"][role="button"]')!;
+      expect(invoices.getAttribute('aria-current')).toBe('true');
+      expect(customers.getAttribute('aria-current')).toBeNull();
+      expect(invoices.hasAttribute('aria-selected')).toBe(false);
+
+      act(() => customers.click());
+
+      expect(invoices.getAttribute('aria-current')).toBeNull();
+      expect(customers.getAttribute('aria-current')).toBe('true');
+    } finally { view.unmount(); }
+  });
+
+  it('keeps the visible row and keyboard focus when the last earlier-page control disappears', async () => {
+    const context = createSurfaceContext();
+    const hostApi = createHostApiStub(context);
+    const earlier = ['one', 'two', 'three'];
+    const recent = ['four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+    const tree = (loaded: boolean) => (
+      <PluginUiProvider hostApi={hostApi} context={context}>
+        <List
+          accessibilityLabel="Activity"
+          items={loaded ? [...earlier, ...recent] : recent}
+          keyForItem={item => item}
+          header={loaded ? null : <Button title="Show earlier comments" onPress={() => {}} />}
+          preserveVisibleContentPositionOnPrepend
+          renderItem={item => <Text testID={item}>{item}</Text>}
+        />
+      </PluginUiProvider>
+    );
+    const mount = mountThroughReactNativeWeb(tree(false));
+    const bounds = (top: number, height: number) => DOMRect.fromRect({ y: top, width: 600, height });
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const scroller = mount.container.querySelector<HTMLElement>('[role="list"]')!;
+      const loaded = scroller.querySelector('[data-testid="one"]') !== null;
+      if (this === scroller) return bounds(loaded ? 251 : 287, 640);
+      const key = this.querySelector<HTMLElement>('[data-testid]')?.dataset.testid ?? this.dataset.testid;
+      const index = (loaded ? [...earlier, ...recent] : recent).findIndex(item => item === key);
+      return index < 0 ? bounds(0, 0) : bounds((loaded ? 251 : 287) + 89 * index - scroller.scrollTop, 89);
+    });
+    try {
+      const control = mount.container.querySelector<HTMLElement>('[aria-label="Show earlier comments"]')!;
+      act(() => { control.focus(); });
+      expect(document.activeElement).toBe(control);
+      await mount.render(tree(true));
+      expect(mount.container.querySelector('[data-testid="four"]')?.getBoundingClientRect().top).toBe(287);
+      expect(mount.container.contains(document.activeElement)).toBe(true);
+    } finally {
+      layout.mockRestore();
+      mount.unmount();
+    }
+  });
+
+  it.each([false, true])('owns list membership for custom and standard rows (page: %s)', page => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <List accessibilityLabel="Inventory" items={[{ id: 'custom' }, { id: 'standard' }]}
+          keyForItem={item => item.id}
+          {...(page ? { pageLayout: { estimatedRowHeight: 48 } } : {})}
+          renderItem={item => item.id === 'custom' ? <Text>Custom inventory row</Text> : <List.Item title="Standard row" />} />
+      </PluginUiProvider>,
+    );
+    try {
+      const list = mount.container.querySelector('[role="list"]')!;
+      const items = list.querySelectorAll('[role="listitem"]');
+      expect(items).toHaveLength(2);
+      expect(items[0]!.textContent).toContain('Custom inventory row');
+      expect(items[1]!.textContent).toContain('Standard row');
+      expect(list.querySelector('[role="listitem"] [role="listitem"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
   it('keeps the staged Move and additional composer operation in the same row menu', async () => {
     const move = vi.fn();
     const mention = vi.fn();
@@ -576,6 +663,37 @@ describe('plugin-ui List item presentation', () => {
     mount.unmount();
   });
 
+  // PRESETS-ACCEPT-1119 fix 5: the row-actions "…" drew bold primary-ink dots, the loudest mark on a healthy row. It is
+  // quiet: the secondary ink and the small glyph, as core's row "⋯" draws it.
+  it('draws the row-actions trigger quiet: the secondary ink at the small glyph size', async () => {
+    const { Icon } = await import('./Icon.js');
+    const drawn: { name: string; size: number; color?: string }[] = [];
+    const context = createSurfaceContext();
+    const presentationHost = {
+      renderMarkdown: () => null,
+      renderCodeBlock: () => null,
+      renderIcon: (input) => { drawn.push({ name: input.name, size: input.size, color: input.color }); return null; },
+    } satisfies PluginUiPresentationHost;
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={presentationHost}>
+          <Icon name="link" tone="secondary" size="small" />
+          <List accessibilityLabel="Presets">
+            <List.Item title="Yours" secondaryActions={[{ id: 'rebuild', label: 'Rebuild' }]} onSecondaryAction={() => {}} />
+          </List>
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    try {
+      const quiet = drawn.find((icon) => icon.name === 'link');
+      const trigger = drawn.find((icon) => icon.name === 'more');
+      expect(trigger).toBeDefined();
+      expect({ size: trigger?.size, color: trigger?.color }).toEqual({ size: quiet?.size, color: quiet?.color });
+    } finally {
+      mount.unmount();
+    }
+  });
+
   it('keeps disabled and busy row secondary actions inert while enabled row actions operate', async () => {
     const onSecondaryAction = vi.fn();
     const context = createSurfaceContext();
@@ -610,7 +728,11 @@ describe('plugin-ui List item presentation', () => {
     const enabledAction = mount.container.querySelector<HTMLElement>('[role="menuitem"]');
     expect(enabledAction).not.toBeNull();
     await act(async () => { enabledAction?.click(); });
-    expect(onSecondaryAction).toHaveBeenCalledWith('inspect');
+    expect(onSecondaryAction).toHaveBeenCalledWith('inspect', expect.objectContaining({
+      anchorRef: expect.objectContaining({ current: expect.anything() }),
+    }));
+    const selection = onSecondaryAction.mock.calls[0]?.[1];
+    expect(selection.anchorRef.current.contains(trigger())).toBe(true);
 
     for (const [stateName, state] of [
       ['disabled', { disabled: true }],

@@ -11,15 +11,26 @@ import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirecto
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePathBrowserView } from '@/components/ui/pathBrowser/MachinePathBrowserModal';
-import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
+import { getPathBrowserRowTestId } from '@/components/ui/pathBrowser/pathBrowserTestIds';
+import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 /**
  * The Workflow "Where" row consumes New Session's project/checkout owners.
@@ -79,6 +90,10 @@ const MACHINES = [
     createMachineFixture({ id: 'machine-1', metadata: { ...createMachineFixture().metadata!, displayName: 'Mac Studio', homeDir: '/Users/me', platform: 'darwin' } }),
     createMachineFixture({ id: 'machine-2', metadata: { ...createMachineFixture().metadata!, displayName: 'Linux box', homeDir: '/home/me', platform: 'linux' } }),
 ];
+const HOME_ID = 'srv_workflow_where';
+const RECENT_MACHINE_PATHS = [{ machineId: 'machine-2', path: '/home/me/service' }];
+const browserReadRequests: Array<Readonly<{ actionId: string; requestId?: string; surface: string; authority: string }>> = [];
+const cloneSourceRequests: unknown[] = [];
 
 function repoSnapshot() {
     return ScmWorkingSnapshotSchema.parse({
@@ -103,12 +118,19 @@ function repoSnapshot() {
     });
 }
 
-function workspaceRef(id: string, rootPath: string) {
-    return { id, machineId: 'machine-1', serverId: account!.home.id, rootPath, createdAtMs: 1 };
+function workspaceRef(id: string, rootPath: string, serverId = HOME_ID) {
+    return { id, machineId: 'machine-1', serverId, rootPath, createdAtMs: 1 };
 }
 
 beforeEach(async () => {
     restorePopoverGlobals = withPopoverWebGlobals();
+    browserReadRequests.length = 0;
+    cloneSourceRequests.length = 0;
+    const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
+    for (const machine of MACHINES) {
+        clearCachedMachineFileBrowserRoots({ machineId: machine.id });
+        clearCachedMachineFileBrowserEntries({ machineId: machine.id });
+    }
     machineRpc.mockReset();
     machineRpc.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
         if (method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT) return { success: true, entries: [] };
@@ -118,9 +140,11 @@ beforeEach(async () => {
         if (method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
             const request = DaemonFilesystemListDirectoryRequestSchema.parse(payload);
             return DaemonFilesystemListDirectoryResponseSchema.parse({ ok: true, path: request.path, truncated: false,
-                entries: request.path === '/' ? [{ name: 'Users', path: '/Users', type: 'directory' }]
+                entries: request.path === '/' ? [{ name: 'Users', path: '/Users', type: 'directory' }, { name: 'repo', path: '/repo', type: 'directory' }]
                     : request.path === '/Users' ? [{ name: 'me', path: '/Users/me', type: 'directory' }]
                     : request.path === '/Users/me' ? [{ name: 'unbound', path: '/Users/me/unbound', type: 'directory' }]
+                    : request.path === '/repo' ? [{ name: 'payments', path: '/repo/payments', type: 'directory' },
+                        { name: 'payments-feature-auth', path: '/repo/payments-feature-auth', type: 'directory' }]
                     : [],
             });
         }
@@ -128,29 +152,70 @@ beforeEach(async () => {
         throw new Error(`Unexpected native Machine RPC: ${method}`);
     });
     const transport = createWorkflowActionHttpTransport({ fixtureResponse: async () => ({ ok: true, result: { definitions: [] } }), accountId: () => 'account-a' });
+    const readActions = await Promise.all(Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1).map(actionId =>
+        createExternalActionAccountHttpBoundary({ serverUrl: 'https://workflow-where.test', serverIdentityId: HOME_ID,
+            accountId: 'account-a', machineId: 'machine-1', actionId, tokenEpoch: 0,
+            execute: async (input, context) => {
+                browserReadRequests.push({ actionId, requestId: context.requestId,
+                    surface: context.invocation.surface, authority: context.invocation.authority });
+                const method = actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots ? RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS
+                    : actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory ? RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
+                        : RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST;
+                return machineRpc({ method, payload: input });
+            },
+        })));
+    const settings = { ...settingsDefaults, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+        approvalWaivedSurfaces: Object.fromEntries(Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1).map(id => [id, ['ui', 'agent']])),
+    }) };
     const machineRows = MACHINES.map(machine => ({
-        ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
+        ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine: { ...machine, activeAt: Date.now() } }),
+        ...(machine.id === 'machine-1' ? { installationPublicKey: readActions[0]!.machine.installationPublicKey } : {}),
         metadata: encodePlainMachineStoredContent(machine.metadata),
     }));
-    account = await restoreServerAccountForTest({ serverUrl: 'https://workflow-where.test', accountId: 'account-a', request: async (url, init) => {
+    account = await restoreServerAccountForTest({ serverUrl: 'https://workflow-where.test', serverIdentityId: HOME_ID, accountId: 'account-a',
+        credentials: { token: createServedHomeAccountToken('account-a', true) }, request: async (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') return Response.json(
+            AccountSettingsV2GetResponseSchema.parse({ content: { t: 'plain', v: settings }, version: 1 }));
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [
+            workspaceRef('ref-main', '/repo/payments', HOME_ID),
+            workspaceRef('ref-feature', '/repo/payments-feature-auth', HOME_ID),
+        ] }));
+        if (path === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [
+            { key: 'recentMachinePaths', revision: 0, content: { t: 'plain', v: RECENT_MACHINE_PATHS } },
+        ] }));
         if (path === '/v1/machines') return Response.json(machineRows);
+        if (path === '/v1/identity/github-apps/clone-sources/list' && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body)) as Readonly<{ kind: string; installationId?: string }>;
+            cloneSourceRequests.push(body);
+            return Response.json(body.kind === 'installations'
+                ? { kind: 'installations', installations: [{ id: 'installation-7', owner: { kind: 'home' },
+                    githubOrganizationLogin: 'acme', githubAppSlug: 'happier' }] }
+                : { kind: 'repositories', repositories: [{ id: 42, nameWithOwner: 'acme/private', defaultBranch: 'trunk', private: true }],
+                    nextPage: null });
+        }
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
             id => machineRows.find(row => row.id === id) ?? null);
         const machine = machineRows.find(row => path === `/v1/machines/${row.id}`);
         if (machine) return Response.json({ machine });
-        if (path === '/health' || path.startsWith('/v1/features') || path.startsWith('/v1/account/encryption')
-            || path === '/v2/account/settings' || path === '/v1/artifacts' || path.startsWith('/v3/automations')) {
-            return transport.fetch(url, init);
+        for (const readAction of readActions) {
+            const response = await readAction.handle(new URL(String(url)), init);
+            if (response) return response;
         }
-        // Unrelated bootstrap domains are absent on this Home, not network failures.
-        // Throwing here would retire reachability and stall the real Machine census.
-        return new Response('{}', { status: 404 });
+        // Keep the restored Account's real profile/bootstrap contracts intact;
+        // the canonical HTTP fixture owns all otherwise empty Account domains.
+        return transport.fetch(url, init);
     } });
-    const scope = { serverId: account.home.id, accountId: 'account-a' };
+    const scope = { serverId: HOME_ID, accountId: 'account-a' };
     // Hydrate through Sync so the plain Machine content mode is available to
     // active RPC as well as scoped RPC; a display fixture has no storage-mode authority.
     await (await import('@/sync/sync')).sync.refreshMachines();
+    // Display the full rows admitted by Sync, including their canonical live-presence slices.
+    for (let index = 0; index < MACHINES.length; index++) {
+        const admitted = storage.getState().machines[MACHINES[index]!.id];
+        if (!admitted) throw new Error('Expected admitted Machine fixture');
+        MACHINES[index] = admitted;
+    }
     for (const machine of MACHINES) {
         machine.activeAt = Date.now();
         recordMachineRequestSucceeded({ ...scope, machineId: machine.id });
@@ -162,8 +227,8 @@ beforeEach(async () => {
     storage.setState({ profileScope: scope,
         projectAccountRows: { scope, status: 'ready', coverage: 'complete', workspaceRefs,
             relationships: [], organizations: [], revisionsByPhysicalKey: {} },
-        settings: settingsDefaults,
-        authoringMemory: { ...authoringMemoryDefaults, recentMachinePaths: [{ machineId: 'machine-2', path: '/home/me/service' }] } });
+        settings,
+        authoringMemory: { ...authoringMemoryDefaults, recentMachinePaths: RECENT_MACHINE_PATHS } });
 });
 
 afterEach(async () => {
@@ -189,6 +254,127 @@ function stepOptions(step: SelectionListStep, sectionId: string) {
 }
 
 describe('workflow project target control', () => {
+    it.each([false, true])('selects the requester workspace for member placement (shared %s)', async isShared => {
+        const memberMachine = createMachineFixture({ ...MACHINES[1], isShared,
+            access: { custodian: { accountId: isShared ? 'custodian-account' : 'account-a', displayName: 'Machine owner' },
+                role: isShared ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+            metadata: { ...MACHINES[1]!.metadata!, agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        const machines = [MACHINES[0]!, memberMachine];
+        storage.getState().applyMachines(machines, true, { sourceServerId: account!.home.id });
+        machineRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS) return {
+                protection: 'member_separated', status: { kind: 'effective', platform: 'linux' },
+                directories: { home: '/member/home', workspace: '/member/workspace' },
+            };
+            if (method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT) return { success: true, entries: [] };
+            if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: repoSnapshot() };
+            throw new Error(`Unexpected native Machine RPC: ${method}`);
+        });
+        const onChange = vi.fn();
+        const screen = await renderControl({ machines, target: null, onChange });
+        // Machine and folder are New Session's two chips (owner 2026-11-12): the Machine chip opens its picker.
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+        await vi.waitFor(async () => expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/member/workspace' }));
+    });
+
+    it('keeps a selected shared Machine when its requester directory is unavailable', async () => {
+        const sharedMachine = createMachineFixture({ ...MACHINES[1], isShared: true,
+            access: { custodian: { accountId: 'custodian-account', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            metadata: { ...MACHINES[1]!.metadata!, agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        const machines = [MACHINES[0]!, sharedMachine];
+        storage.getState().applyMachines(machines, true, { sourceServerId: account!.home.id });
+        machineRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS) return null;
+            if (method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT) return { success: true, entries: [] };
+            if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: repoSnapshot() };
+            throw new Error(`Unexpected native Machine RPC: ${method}`);
+        });
+        const onChange = vi.fn();
+        const screen = await renderControl({
+            machines,
+            target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' },
+            onChange,
+        });
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+        await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '' }));
+    });
+
+    it('opens placement and edits its directory through mounted commands using the same project adapter', async () => {
+        const { WorkflowProjectTargetControl } = await import('./WorkflowProjectTargetControl');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const onChange = vi.fn();
+        function Controlled() {
+            const [target, setTarget] = React.useState<import('@/sync/domains/workflows/workflowProjectTarget').WorkflowAuthoringTarget>(
+                { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' });
+            return <WorkflowProjectTargetControl machineName="Mac Studio" machines={MACHINES} target={target}
+                presentation="field" currentUiContextCommandScope="coach-placement" testIDPrefix="coach-placement"
+                onChange={next => { onChange(next); setTarget(next); }} />;
+        }
+        const screen = await renderMountedCurrentUiContext(<Controlled />, { withModalProvider: true });
+        const executor = createDefaultActionExecutor();
+        let invocationNumber = 0;
+        const invoke = async (key: string, input?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => {
+            const command = await vi.waitFor(() => {
+                const commands = readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
+                const selected = commands.find(row => row.description?.includes(`coach-placement.${key}`));
+                expect(selected, JSON.stringify({ key, commands })).toBeDefined();
+                return selected!;
+            });
+            await act(async () => {
+                const outcome = await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: command!.id,
+                    ...(input === undefined ? {} : { input }) }, { surface: 'agent', authority: 'account_automation',
+                    expectedAccountId: 'account-a', actionRequestId: `trigger-placement-agent-${++invocationNumber}` });
+                expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+            });
+        };
+        // `open` opens the Machine chip's picker (New Session's); there is no combined Where popover.
+        expect(screen.findAllByType(NewSessionMachineSelectionContent)).toHaveLength(0);
+        await invoke('open');
+        expect(screen.findAllByType(NewSessionMachineSelectionContent)).toHaveLength(1);
+        await invoke('browse');
+        await vi.waitFor(() => expect(screen.findByTestId(getPathBrowserRowTestId('/repo/payments-feature-auth'))).not.toBeNull());
+        const browserContext = screen.findAllByType(MachinePathBrowserView)[0]?.props.callerContext as
+            import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext | undefined;
+        const { readCredentialAuthorityKind } = await import('@/auth/context/credentialAuthority');
+        expect(browserReadRequests.length, JSON.stringify({
+            credentialAuthorityKind: readCredentialAuthorityKind(account!.credentials.token),
+            browserCaller: browserContext && { surface: browserContext.surface, authority: browserContext.authority,
+                callerKind: browserContext.actionCaller?.kind, externalCredential: Boolean(browserContext.externalActionCredential),
+                externalAuthorization: Boolean(browserContext.externalActionExecutionAuthorization),
+                sessionAuthorization: Boolean(browserContext.rpcSessionAuthorization) },
+            nativeMethods: machineRpc.mock.calls.map(([request]) => request.method),
+        })).toBeGreaterThan(0);
+        expect(browserReadRequests).toEqual(expect.arrayContaining([expect.objectContaining({
+            actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+            surface: 'agent', authority: 'account_automation',
+        })]));
+        expect(browserReadRequests.every(request => request.surface === 'agent' && request.authority === 'account_automation')).toBe(true);
+        expect(browserReadRequests.every(request => Boolean(request.requestId) && request.requestId !== 'trigger-placement-agent-2')).toBe(true);
+        expect(new Set(browserReadRequests.map(request => request.requestId)).size).toBe(browserReadRequests.length);
+        await invoke('browser.activate', { path: '/repo/payments-feature-auth' });
+        await invoke('browser.confirm');
+        expect(onChange, JSON.stringify({ profileScope: storage.getState().profileScope,
+            projectAccountRows: storage.getState().projectAccountRows })).toHaveBeenLastCalledWith({
+            machineId: 'machine-1', directory: '/repo/payments-feature-auth', workspaceRefId: 'ref-feature' });
+        await vi.waitFor(() => expect(screen.findByTestId('coach-placement-project-checkout')).not.toBeNull());
+        await invoke('checkout.open');
+        const picker = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
+        const main = stepOptions(picker.props.rootStep as SelectionListStep, 'worktree:quick-actions')
+            .find(option => option.id === 'current_path');
+        expect(main).toBeDefined();
+        await invoke('checkout.list.activate', { id: main!.id });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' });
+        await invoke('machine.activate', { id: 'machine-2' });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
+        await invoke('close');
+        expect(screen.findAllByType(NewSessionMachineSelectionContent)).toHaveLength(0);
+    });
     it('picks an existing checkout through the New Session picker and rebinds its project', async () => {
         const onChange = vi.fn();
         const screen = await renderControl({
@@ -215,11 +401,192 @@ describe('workflow project target control', () => {
         if (!feature) throw new Error('Expected the alternate checkout in the real picker');
         await screen.pressByTestIdAsync(`selection-list:${rootStep.id}:option:${feature.id}`);
 
-        expect(onChange).toHaveBeenCalledWith({
+        expect(onChange, JSON.stringify({ profileScope: storage.getState().profileScope,
+            projectAccountRows: storage.getState().projectAccountRows })).toHaveBeenCalledWith({
             machineId: 'machine-1',
             directory: '/repo/payments-feature-auth',
             workspaceRefId: 'ref-feature',
         });
+    });
+
+    it('lays Machine, Folder and Workspace on the host rows, and the checkout picker writes the workflow Workspace', async () => {
+        const { Text } = await import('@/components/ui/text/Text');
+        const onChange = vi.fn();
+        const onWorkspace = vi.fn();
+        const rows: string[] = [];
+        const screen = await renderControl({
+            target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' },
+            onChange,
+            presentation: 'rows',
+            renderRow: (row: string, label: string, control: React.ReactNode) => {
+                rows.push(row);
+                return <React.Fragment key={row}><Text>{label}</Text>{control}</React.Fragment>;
+            },
+            workspace: { value: undefined, onChange: onWorkspace },
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('workflow-editor-project-checkout')).not.toBeNull();
+        });
+        expect(new Set(rows)).toEqual(new Set(['machine', 'folder', 'workspace']));
+        // U8 R10 item 3: Machine and Workspace already say the direct placement.
+        expect(screen.getTextContent()).not.toContain(t('machineDetailPage.isolation.outcome.directly', { machine: 'Mac Studio' }));
+
+        await screen.pressByTestIdAsync('workflow-editor-project-checkout');
+        let popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
+        // WF-ACCEPT-1119B item 8b: the Workspace field's picker opens below its field when there is room, flipping
+        // only when short, as the Approval select does (the shared field-picker rule).
+        const { Popover } = await import('@/components/ui/popover/Popover');
+        expect(popover.findByType(Popover).props).toMatchObject({ placement: 'bottom', flip: true });
+        let rootStep = popover.props.rootStep as SelectionListStep;
+        // A workflow creates its worktree per run: "New worktree" selects in place, no branch or name steps.
+        const quickActions = stepOptions(rootStep, 'worktree:quick-actions');
+        expect(quickActions.map((option) => option.id)).toEqual(['current_path', 'create_git_worktree']);
+        expect(quickActions[1]!.openStep).toBeUndefined();
+        await screen.pressByTestIdAsync(`selection-list:${rootStep.id}:option:create_git_worktree`);
+        expect(onWorkspace).toHaveBeenLastCalledWith({ kind: 'new_worktree', source: { kind: 'original' } });
+        expect(onChange).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('workflow-editor-project-checkout');
+        popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
+        rootStep = popover.props.rootStep as SelectionListStep;
+        await screen.pressByTestIdAsync(`selection-list:${rootStep.id}:option:current_path`);
+        expect(onWorkspace).toHaveBeenLastCalledWith({ kind: 'project_checkout' });
+    });
+
+    it('opens the step-scope checkout picker from another control, with the step rows, and closes on a choice', async () => {
+        const { WorkflowStepWorkspacePicker } = await import('./WorkflowProjectTargetControl');
+        const sameAsWorkflow = vi.fn();
+        const fromStep = vi.fn();
+        const onClose = vi.fn();
+        const anchorRef = React.createRef<never>();
+        const screen = await renderScreen(React.createElement(WorkflowStepWorkspacePicker, {
+            place: { target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' }, machineName: 'Mac Studio', machines: MACHINES },
+            workspace: { value: undefined, onChange: vi.fn(), step: {
+                sameAsWorkflow: { subtitle: 'Workflow default · Project folder', onSelect: sameAsWorkflow },
+                fromSteps: [{ blockId: 'plan', label: 'Plan', onSelect: fromStep }],
+                selection: undefined,
+            } },
+            anchorRef,
+            onClose,
+            testIDPrefix: 'workflow-editor-step-ask-workspace',
+        } as never), { wrapper: ModalHost });
+        // Mounted open, hung from the chip: no trigger of its own, the step's rows first.
+        expect(screen.findByTestId('workflow-editor-step-ask-workspace-project-checkout')).toBeNull();
+        const popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
+        expect(popover.props.anchorRef).toBe(anchorRef);
+        const rootStep = popover.props.rootStep as SelectionListStep;
+        const stepRows = stepOptions(rootStep, 'worktree:step-scope');
+        expect(stepRows.map((option) => option.id)[0]).toBe('workspace_same_as_workflow');
+        await screen.pressByTestIdAsync(`selection-list:${rootStep.id}:option:workspace_same_as_workflow`);
+        expect(sameAsWorkflow).toHaveBeenCalledTimes(1);
+        expect(onClose).toHaveBeenCalled();
+    });
+
+    it('says the workflow waits for an offline Machine, from the reachability verdict New Session reads (J6)', async () => {
+        const { Text } = await import('@/components/ui/text/Text');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const screen = await renderControl({
+            target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' },
+            onChange: vi.fn(),
+            presentation: 'rows',
+            renderRow: (row: string, label: string, control: React.ReactNode) => <React.Fragment key={row}><Text>{label}</Text>{control}</React.Fragment>,
+            workspace: { value: undefined, onChange: vi.fn() },
+        });
+        expect(screen.getTextContent()).not.toContain(t('machineDetailPage.isolation.outcome.directly', { machine: 'Mac Studio' }));
+        expect(screen.getTextContent()).not.toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'Mac Studio' }));
+        await act(async () => { recordMachineRequestFailed({ serverId: HOME_ID, accountId: 'account-a', machineId: 'machine-1' }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'Mac Studio' })));
+    });
+    it('edits a saved cloud preset\'s Project files on its outcome line and saves them with the placement (P2 07)', async () => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const onChange = vi.fn();
+        const sessionPlacement = { kind: 'preset' as const, homeId: HOME_ID, presetId: 'boat-node-22',
+            projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/repo/payments' } };
+        const screen = await renderControl({
+            target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main', sessionPlacement },
+            onChange,
+        });
+        const menu = () => screen.findAllByType(DropdownMenu)
+            .find(candidate => candidate.props.testID === 'session-placement-isolation-outcome.project-files');
+        await vi.waitFor(() => expect(menu()).toBeDefined());
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.intoNew', { name: t('machineDetailPage.isolation.summary.unnamed') }));
+        await act(async () => { menu()!.props.onSelect('keep_both_in_sync'); });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main',
+            sessionPlacement: { ...sessionPlacement, projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } } });
+    });
+
+    it('copies a local non-repository Project folder through the shared cloud Code picker', async () => {
+        const source = { ...workspaceRef('ref-notes', '/Users/me/Notes'), label: 'Notes' };
+        const rows = storage.getState().projectAccountRows;
+        if (!rows) throw new Error('Expected opened Project census');
+        storage.setState({ projectAccountRows: { ...rows, workspaceRefs: [...rows.workspaceRefs, source] } });
+        const onChange = vi.fn();
+        const screen = await renderControl({
+            target: { machineId: 'machine-2', directory: '/home/me/service', sessionPlacement: {
+                kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: { kind: 'none' },
+            } },
+            onChange,
+        });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('cloud-code-picker')).not.toBeNull());
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const code = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+        expect(code, 'Expected one shared Code picker').toBeDefined();
+        expect(stepOptions(code!.props.rootStep as SelectionListStep, 'projects').map(option => option.id))
+            .toContain('folder:ref-notes');
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:folder:ref-notes');
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/Users/me/Notes', workspaceRefId: 'ref-notes',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22',
+                projectFiles: { kind: 'copy_once' }, projectFilesSource: {
+                    target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/Users/me/Notes',
+                } } });
+    });
+    it('saves the exact Home App installation and repository from the shared Code picker', async () => {
+        const onChange = vi.fn();
+        const screen = await renderControl({ target: { machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: { kind: 'none' } } }, onChange });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const code = await vi.waitFor(() => {
+            const picker = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+            expect(picker).toBeDefined();
+            return picker!;
+        });
+        const app = (code.props.rootStep as SelectionListStep).sections.find(section => section.id === 'github-app-installations');
+        if (app?.kind !== 'dynamic') throw new Error('Expected requester App directory in Code picker');
+        const installations = await app.resolve('', new AbortController().signal);
+        const installation = installations.options[0]?.openStep;
+        if (!installation) throw new Error('Expected an authorized App installation');
+        const repositories = installation.sections[0];
+        if (repositories?.kind !== 'dynamic') throw new Error('Expected App repository directory');
+        const rows = await repositories.resolve('', new AbortController().signal);
+        await act(async () => { rows.options[0]?.onSelect?.(); });
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: {
+                kind: 'git_clone', branch: 'trunk', source: expect.objectContaining({
+                    repository: { nameWithOwner: 'acme/private', defaultBranch: 'trunk' } }),
+                gitHubApp: { installationId: 'installation-7', repositoryId: 42 },
+            } } }));
+        expect(cloneSourceRequests).toEqual(expect.arrayContaining([
+            { kind: 'installations' }, { kind: 'repositories', installationId: 'installation-7' },
+        ]));
+    });
+    it('saves a fixed-controller preset on its controller Machine instead of the prior laptop', async () => {
+        const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        const onChange = vi.fn();
+        const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' }, onChange });
+        const chips = screen.findAllByType(SessionPlacementChips)[0];
+        if (!chips?.props.onSelectManagedMachine) throw new Error('Expected shared preset picker');
+        await act(async () => { chips.props.onSelectManagedMachine({ deferredAuthorPreset: true,
+            selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
+            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
+            presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1,
+                controller: { machineId: 'machine-2', installationId: 'installation-2' } }, archiveEffect: 'keep',
+        }); });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud',
+                projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-2' }, directory: '/home/me/service' } } });
     });
 
     it('starts a newly selected Machine in its default folder without the previous binding', async () => {
@@ -229,25 +596,36 @@ describe('workflow project target control', () => {
             onChange,
         });
 
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
         await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
 
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
-    it('applies a browsed folder only to the target it was opened for', async () => {
+    it('chooses the folder through New Session\'s folder chip and path picker without changing the target', async () => {
+        const onChange = vi.fn();
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show');
+        const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+        const before = show.mock.calls.length;
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        // The new-session path picker (type a path, suggestions, favourites, browse), never a second folder control.
+        expect(screen.findAllByType(PathSelectionList)).toHaveLength(1);
+        expect(screen.findAllByType(MachinePathBrowserView)).toHaveLength(0);
+        expect(show.mock.calls).toHaveLength(before);
+        expect(onChange).not.toHaveBeenCalled();
+        show.mockRestore();
+    });
+
+    it('closes the folder picker when the host moves to another Machine, applying nothing', async () => {
         const onChange = vi.fn();
         const opened = { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' };
         const screen = await renderControl({ target: opened, onChange });
 
-        await screen.pressByTestIdAsync('workflow-editor-project-directory');
-        // The real browser is owned by the real modal host, and its published
-        // selection callback settles the opener's promise for the captured target.
-        const browsers = screen.findAllByType(MachinePathBrowserView);
-        expect(browsers).toHaveLength(1);
-        const browser = browsers[0];
-        expect(browser.props.machineId).toBe('machine-1');
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        expect(screen.findAllByType(PathSelectionList)).toHaveLength(1);
         const { WorkflowProjectTargetControl } = await import('./WorkflowProjectTargetControl');
-        // The host moved to another target while the browser was open.
+        // The host moved to another target while the picker was open.
         await screen.update(React.createElement(WorkflowProjectTargetControl, {
             machineName: 'Linux box',
             machines: MACHINES,
@@ -255,10 +633,8 @@ describe('workflow project target control', () => {
             target: { machineId: 'machine-2', directory: '/home/me/service' },
             onChange,
         } as never));
-        await act(async () => {
-            browser.props.onPickPath('/repo/other');
-        });
 
+        expect(screen.findAllByType(PathSelectionList)).toHaveLength(0);
         expect(onChange).not.toHaveBeenCalled();
     });
 
@@ -269,16 +645,16 @@ describe('workflow project target control', () => {
             onChange,
         });
 
-        await screen.pressByTestIdAsync('workflow-editor-project-directory');
-        expect(screen.findAllByType(MachinePathBrowserView)).toHaveLength(1);
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        expect(screen.findAllByType(PathSelectionList)).toHaveLength(1);
         await act(async () => {
-            screen.findByType(MachinePathBrowserView).props.onPickPath('/Users/me/unbound');
+            screen.findByType(PathSelectionList).props.onCommit('/Users/me/unbound');
         });
 
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-1', directory: '/Users/me/unbound' });
     });
 
-    it('presents Machine and project as one field select whose value is the where-summary, opening the same choices', async () => {
+    it('presents Machine and project as one settings row holding New Session\'s two chips', async () => {
         const onChange = vi.fn();
         const screen = await renderControl({
             presentation: 'field',
@@ -288,16 +664,14 @@ describe('workflow project target control', () => {
             onChange,
         });
 
-        // One row: its label, its consequence and one value — no nested Machine tile and no
-        // separate folder line until the person opens the field.
+        // One row: its label, its consequence and the Machine and folder chips; no combined Where popover.
         expect(screen.getTextContent()).toContain('Runs on');
-        expect(screen.getTextContent()).toContain('Mac Studio · ~/project');
-        expect(screen.getTextContent()).not.toContain('/Users/me/project');
-        expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
-        expect(screen.findByTestId('workflow-editor-project-directory')).toBeNull();
+        expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+        expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-where-popover')).toBeNull();
+        expect(screen.findAllByType(NewSessionMachineSelectionContent)).toHaveLength(0);
 
-        await screen.pressByTestIdAsync('workflow-editor-machine-row');
-        expect(screen.findByTestId('workflow-editor-where-popover')).not.toBeNull();
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
         await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
@@ -316,6 +690,18 @@ describe('workflow project target control', () => {
     });
 });
 
+describe('read-only Machine and project field', () => {
+    it('tells someone who cannot edit what is, never to choose (FIN-DESIGN-REVIEW M7)', async () => {
+        const unset = await renderControl({ presentation: 'field', target: null, machines: undefined, machineName: null });
+        expect(unset.getTextContent()).toContain('workflows.editor.targetNotChosen');
+        expect(unset.getTextContent()).not.toContain('workflows.editor.targetRequired');
+        await unset.unmount();
+        const foreign = await renderControl({ presentation: 'field', target: { machineId: 'machine-x', directory: '/srv/app' },
+            machines: undefined, machineName: null });
+        expect(foreign.getTextContent()).toContain('workflows.editor.targetOtherMachine');
+    });
+});
+
 describe('workflow where summary', () => {
     it('keeps the Machine and its folder apart even when the folder is the root', async () => {
         const { formatWorkflowWhereSummary } = await import('./WorkflowProjectTargetControl');
@@ -323,5 +709,9 @@ describe('workflow where summary', () => {
             .toBe('Mac Studio · /');
         expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '/Users/me/project' }, machineName: 'Mac Studio', machineHomeDir: '/Users/me' }))
             .toBe('Mac Studio · ~/project');
+        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '/Users/me/' }, machineName: 'Mac Studio', machineHomeDir: '/Users/me' }))
+            .toBe('Mac Studio · workspacePresentation.homeFolder');
+        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '~\\' }, machineName: 'Mac Studio' }))
+            .toBe('Mac Studio · workspacePresentation.homeFolder');
     });
 });

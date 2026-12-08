@@ -1,16 +1,17 @@
 import * as React from 'react';
 
 import { t } from '@/text';
-import { useActiveServerAccountScope, useWorkspaceRefs, usePinnedWorkspaceRefIds, useAllMachines, useMachineDisplayById, useProjectOrganizations, useProjectAccountRows, useIsDataReady } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useWorkspaceRefs, usePinnedWorkspaceRefIds, useProjectOrganizations, useProjectAccountRows, useIsDataReady, useActiveMachineFacts, useIsActiveMachineListSettled } from '@/sync/domains/state/storage';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import type { WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
-import { projectWorkspaceRefV1, workspaceAddressFromRefV1, type QualifiedProjectKeyV1, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces';
+import { isManagedWorkspaceRefV2, projectWorkspaceRefV1, workspaceAddressFromRefV2, type QualifiedProjectKeyV1, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { Modal } from '@/modal';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useWorkspaceSyncRelationshipSummaries, resolveWorkspaceSyncStatusScope } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { projectWorkspaceSyncSetAttentionByWorkspaceRefId } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
-import { formatWorkspaceSyncSetAttention } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { formatWorkspaceSyncSetAttention, presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { updateProjectWorkspace, forgetProjectWorkspace } from '@/sync/ops/actions/projectWorkspaceActions';
 import { terminateWorkspaceSyncRelationship } from '@/sync/ops/actions/workspaceSyncRelationshipActions';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
@@ -18,21 +19,36 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 
 import { buildProjectsListGroups } from './projectsListGrouping';
 import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName';
+import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { useOpenProject } from './useOpenProject';
 import { seedAndOpenProjectDraft } from './activation/projectOpenDraftSeed';
+import { useAddProjectFromRemoteWorkspace } from './useAddProjectFromRemoteWorkspace';
 import { useNavigateToProjectOpen } from './activation/projectOpenPresentation';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { ProjectVisibilitySetOutputV1Schema } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useProjectsSourcesComposition } from './useProjectsSourcesComposition';
-import { buildProjectsTreeHiddenItems, buildProjectsTreeProjects, type ProjectsTreeProject } from './projectsTreeRows';
-import { isMachineDisplayHydrating, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { buildProjectsTreeHiddenItems, buildProjectsTreeProjects, type ProjectsTreeMachineFacts, type ProjectsTreeProject } from './projectsTreeRows';
+import { useProjectsTreeEnvironments } from './useProjectsTreeEnvironments';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { storage } from '@/sync/domains/state/storage';
+import { listSessionFolders } from '@/utils/sessions/recentPaths';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { isWorkspacePathWithinRootV1 } from '@happier-dev/protocol/workspaces';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { useProjectMachineDisplays } from './useProjectMachineDisplays';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
-    type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
+    type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed } from './detail/projectRouteState';
+import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 
 type ProjectHideUndo = Readonly<{ isCurrent(): boolean; undo(): Promise<boolean> }>;
 
@@ -41,15 +57,33 @@ type ProjectHideUndo = Readonly<{ isCurrent(): boolean; undo(): Promise<boolean>
  * subtitle and attention, and every action on a project — shared by the Projects page and the
  * Projects column, so the two can never disagree about what a project is or what it does.
  */
+/** A Session folder no checkout covers yet: its Add opens it through Project Open on its Machine. */
+const SESSION_FOLDER_KEY_PREFIX = 'session-folder:';
+
+function alertProjectRemovalFailure(failure: ActionExecuteFailure, fallbackMessage?: string): void {
+    const presentation = presentWorkspaceSyncFailure(failure, undefined, fallbackMessage);
+    alertActionFailure({
+        reason: presentation?.message ?? fallbackMessage ?? t('projects.actions.removeStopSyncingFailed'),
+        code: presentation?.code ?? null,
+        context: Object.fromEntries(presentation?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
+    });
+}
+
 export function useProjectsListModel() {
     const navigateToOpen = useNavigateToProjectOpen();
     const openProject = useOpenProject();
     const activeServer = useActiveServerSnapshot();
-    const allMachines = useAllMachines();
+    const allMachines = useActiveMachineFacts();
+    // A presented Projects list draws the Project rows and the roster: a launch to it reads them with it (its
+    // Session folders are read when their menu opens).
+    useAccountInventoryDemand(['projectRows', 'machines', 'authoringMemory'], useLayoutPresentationActive());
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
     // The Machine inventory has arrived (or the account is synced and genuinely has none).
     const machinesReady = useIsDataReady() || allMachines.length > 0;
+    // Only a settled Machine list says a Machine is gone. Missing from a list still arriving is resolving: its rows leave the
+    // name out until it lands, never "Removed machine" (QA-WAVE-1115 H6; apps/ui AGENTS "resolving is its own state").
+    const machineListSettled = useIsActiveMachineListSettled();
     // Subscribe to this Home's actual Machine facts, not the request revision of
     // every Home. The presence owner also keeps grace expiry and recovery live.
     const machinePresence = useMachinePresenceSummaries(activeServer.serverId, allMachines.map(machine => machine.id));
@@ -92,12 +126,13 @@ export function useProjectsListModel() {
     }, [allMachines]);
 
     const groups = React.useMemo(() => {
-        return buildProjectsListGroups({
+        const listed = buildProjectsListGroups({
             activeServerId: String(activeServer.serverId ?? '').trim(),
             workspaceRefs: Array.isArray(workspaceRefsV1) ? workspaceRefsV1 : [],
             pinnedWorkspaceRefIds: Array.isArray(pinnedWorkspaceRefIdsV1) ? pinnedWorkspaceRefIdsV1 : [],
             projectOrganizations,
         });
+        return { ...listed, projectDisplays: buildProjectGroupDisplayIndex(workspaceRefsV1, projectOrganizations) };
     }, [activeServer.serverId, pinnedWorkspaceRefIdsV1, projectOrganizations, workspaceRefsV1]);
 
     const treeRefs = React.useMemo(() => [...groups.projectGroups, ...groups.hiddenProjectGroups]
@@ -106,30 +141,42 @@ export function useProjectsListModel() {
     const composition = useProjectsSourcesComposition(openedSourceIds);
     // Display metadata can already be known while the full Machine content is
     // still opening. Use that canonical projection rather than waiting for it.
-    const machineDisplays = useMachineDisplayById(displays => allMachines.map(machine =>
-        isMachineDisplayHydrating(machine) ? displays[machine.id] ?? machine : machine));
+    const machineDisplays = useProjectMachineDisplays(allMachines);
     // One naming owner for every Machine the tree shows: listed Machines with the same name get the
-    // suffix the pickers use, and a checkout on a Machine this Home no longer lists says so.
-    const machineNames = React.useMemo(() => resolveMachineDisplayNames([
-        ...machineDisplays,
-        ...[...new Set(treeRefs.map(ref => ref.machineId))].filter(id => !machinesById.has(id)).map(id => ({ id, absence: 'unlisted' as const })),
-    ]), [machineDisplays, machinesById, treeRefs]);
+    // suffix the pickers use, and a checkout on a Machine this Home no longer lists says so. A Machine whose name is still
+    // loading has none yet (never "Loading…", owner 11-15): its rows leave it out until the name arrives.
+    const machineNames = React.useMemo(() => resolveSettledMachineDisplayNames(machineDisplays), [machineDisplays]);
+    // The Machine facts the tree shows (name, home directory, online), retained while equal: a daemon,
+    // key or resource publication replaces Machine records without changing any of them.
+    const previousTreeMachines = React.useRef<Readonly<Record<string, ProjectsTreeMachineFacts>> | undefined>(undefined);
+    const treeMachines = React.useMemo(() => {
+        const presenceById = new Map(allMachines.map((machine, index) => [machine.id, machinePresence[index]] as const));
+        const next: Record<string, ProjectsTreeMachineFacts> = {};
+        for (const machineId of new Set([...machinesById.keys(), ...machineNames.keys()])) {
+            const reachability = accountScope ? presenceById.get(machineId)?.reachability ?? 'unknown' : 'unknown';
+            next[machineId] = { name: machineNames.get(machineId) ?? null, homeDir: machinesById.get(machineId)?.metadata?.homeDir ?? null,
+                online: reachability === 'unknown' ? null : reachability === 'reachable' };
+        }
+        return previousTreeMachines.current = retainDeep(previousTreeMachines.current, next);
+    }, [accountScope, allMachines, machineNames, machinePresence, machinesById]);
+    const readTreeMachine = React.useCallback((machineId: string) => treeMachines[machineId]
+        ?? { name: null, homeDir: null, online: null, unlisted: machineListSettled }, [machineListSettled, treeMachines]);
+    const managedServerIds = treeRefs.some(isManagedWorkspaceRefV2) && activeServer.serverId ? [activeServer.serverId] : [];
+    const { machinesByServerId } = useManagedMachineInventory(managedServerIds);
+    const managedNames = React.useMemo(() => new Map(machinesByServerId[activeServer.serverId]?.map(row =>
+        [row.id, readManagedLaunchName(row)] as const)), [activeServer.serverId, machinesByServerId]);
+    const readManagedName = React.useCallback((serverId: string, managedId: string) =>
+        areServerProfileIdentifiersEquivalent(serverId, activeServer.serverId) ? managedNames.get(managedId) ?? null : null,
+    [activeServer.serverId, managedNames]);
     const previousTreeProjects = React.useRef<{ visible: ProjectsTreeProject[]; hidden: ProjectsTreeProject[] }>({ visible: [], hidden: [] });
     const treeProjection = React.useMemo(() => {
-        const presenceById = new Map(allMachines.map((machine, index) => [machine.id, machinePresence[index]] as const));
         const project = (projectGroups: typeof groups.projectGroups, previousProjects: ProjectsTreeProject[]) => buildProjectsTreeProjects({
             previousProjects,
-            groups: projectGroups, projectName: resolveWorkspaceRefDisplayName,
-            machine: machineId => {
-                const machine = machinesById.get(machineId);
-                const reachability = accountScope ? presenceById.get(machineId)?.reachability ?? 'unknown' : 'unknown';
-                return { name: machineNames.get(machineId) ?? t('machine.unlistedMachine'), homeDir: machine?.metadata?.homeDir ?? null,
-                    online: reachability === 'unknown' ? null : reachability === 'reachable' };
-            },
+            groups: projectGroups, projectName: ref => groups.projectDisplays.get(projectGroupIdentityKey(projectWorkspaceRefV1(ref)))?.title ?? null,
+            machine: readTreeMachine, managedName: readManagedName,
             sources: composition.sources, teamName: composition.teamName,
         });
-        // Rows are named after their Machines: until the Machine inventory has loaded, any Machine would read as
-        // "unlisted" and every path as absolute, so the tree waits (the column shows its quiet rows) instead of guessing.
+        // Wait for the Machine inventory before rendering checkout paths and Machine names.
         if (!machinesReady) {
             previousTreeProjects.current = { visible: [], hidden: [] };
             return { treeProjects: [], hiddenTreeProjects: [], hiddenItems: [] };
@@ -138,17 +185,22 @@ export function useProjectsListModel() {
         const treeProjects = project(groups.projectGroups, previousTreeProjects.current.visible);
         previousTreeProjects.current = { visible: treeProjects, hidden: hiddenTreeProjects };
         return { treeProjects, hiddenTreeProjects, hiddenItems: buildProjectsTreeHiddenItems(hiddenTreeProjects) };
-    }, [composition.sources, composition.teamName, groups.hiddenProjectGroups, groups.projectGroups, machineNames, machinesById, machinesReady, allMachines, machinePresence, accountScope]);
+    }, [composition.sources, composition.teamName, groups.hiddenProjectGroups, groups.projectGroups, groups.projectDisplays, machinesReady, readTreeMachine, readManagedName]);
     const newSessionHere = React.useCallback(async (ref: WorkspaceRefV1): Promise<ActionExecuteResult> => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         const retired = { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, ref.serverId)) return retired;
-        const target = resolveWorkspaceRefByAddress(treeRefs, workspaceAddressFromRefV1(ref));
-        if (target.kind !== 'resolved') return { ok: false, errorCode: 'workspace_ref_unavailable', error: 'workspace_ref_unavailable' };
+        const target = resolveWorkspaceRefByAddress(treeRefs, workspaceAddressFromRefV2(ref));
+        const unavailable = { ok: false as const, errorCode: 'workspace_ref_unavailable', error: 'workspace_ref_unavailable' };
+        if (target.kind !== 'resolved') return unavailable;
+        const scope = workspaceScopeFromProject(target.ref, target.ref.rootPath);
+        const origin = scope.workspace ? buildProjectNewSessionOrigin({
+            scope: lifetime.scope, workspace: scope.workspace, page: 'overview', routeParams: {},
+        }) : undefined;
+        if (origin === null) return unavailable;
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         if (!lifetime.isCurrent()) return retired;
-        const seed = { placement: { kind: 'exactTarget', serverId: ref.serverId,
-            machineId: target.ref.machineId, directory: target.ref.rootPath } } satisfies PluginUiNewSessionSeedV1;
+        const seed = buildProjectNewSessionSeed(scope, origin);
         const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.authoring.open', {
             seed,
         }, { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
@@ -160,25 +212,31 @@ export function useProjectsListModel() {
         return result;
     }, [treeRefs]);
     const saveAsSource = React.useCallback((ref: WorkspaceRefV1, draft?: Parameters<typeof composition.saveAsSource>[1]) => {
-        const resolved = resolveWorkspaceRefByAddress(treeRefs, workspaceAddressFromRefV1(ref));
+        const resolved = resolveWorkspaceRefByAddress(treeRefs, workspaceAddressFromRefV2(ref));
         return resolved.kind === 'resolved' ? composition.saveAsSource(resolved.ref, draft) : Promise.resolve(resolved);
     }, [composition.saveAsSource, treeRefs]);
 
     const openWorkspace = React.useCallback((ref: WorkspaceRefV1) => openProject(ref.id, {
-        workspaceAddress: workspaceAddressFromRefV1(ref),
+        workspaceAddress: workspaceAddressFromRefV2(ref),
     }), [openProject]);
-    /** A tree leaf (visible or hidden) opens its exact accepted checkout, resolved by full address. */
-    const openTreeRef = React.useCallback((refId: string, address?: WorkspaceAddressV1) => {
+    /**
+     * A tree leaf (visible or hidden) opens its exact accepted checkout, resolved by full address; an Environment row
+     * opens that Environment on the checkout's Project Deployments page.
+     */
+    const openTreeRef = React.useCallback((refId: string, address?: WorkspaceAddressV2, environmentId?: string, database?: string) => {
         if (!address || address.workspaceId !== refId) return;
         const resolution = resolveWorkspaceRefByAddress(treeRefs, address);
-        if (resolution.kind === 'resolved') openWorkspace(resolution.ref);
-    }, [openWorkspace, treeRefs]);
+        if (resolution.kind !== 'resolved') return;
+        if (environmentId) void openProject(resolution.ref.id, { workspaceAddress: workspaceAddressFromRefV2(resolution.ref), environmentId,
+            ...(database ? { database } : {}) });
+        else openWorkspace(resolution.ref);
+    }, [openProject, openWorkspace, treeRefs]);
     const setProjectHidden = React.useCallback(async (project: QualifiedProjectKeyV1 | WorkspaceRefV1, hidden: boolean) => {
         const target = 'rootPath' in project ? projectWorkspaceRefV1(project) : project;
-        if (target.serverId !== activeServer.serverId) return false;
+        if (!areServerProfileIdentifiersEquivalent(target.serverId, activeServer.serverId)) return false;
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent() || lifetime.scope.serverId !== target.serverId) return false;
-        const row = projectOrganizations.find(candidate => candidate.key.serverId === target.serverId
+        if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, target.serverId)) return false;
+        const row = projectOrganizations.find(candidate => areServerProfileIdentifiersEquivalent(candidate.key.serverId, target.serverId)
             && candidate.key.projectKey === target.projectKey);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         if (!lifetime.isCurrent()) return false;
@@ -225,14 +283,25 @@ export function useProjectsListModel() {
             // The folder picker starts at the Machine's home, not the filesystem root.
             initialPath: machinesById.get(machineId)?.metadata?.homeDir ?? null,
             selectionMode: 'directory',
+            // The picker names the Machine and lets the person browse another; the folder comes back with it.
+            allowMachineChange: true,
+            onOpenExistingProject: (existingRef) => {
+                void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
+            },
         });
         if (!selected || !lifetime.isCurrent()) return;
-        const selectedRootPath = selected.trim();
+        const selectedRootPath = selected.path.trim();
         if (!selectedRootPath) return;
 
-        await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId, source: { kind: 'folder', path: selectedRootPath },
+        await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selectedRootPath },
             materialization: { kind: 'attach' } }, navigate: navigateToOpen });
-    }, [activeServer.serverId, machinesById, navigateToOpen]);
+    }, [activeServer.serverId, machinesById, navigateToOpen, openProject]);
+
+    const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace();
+    const addRemote = React.useMemo(() => {
+        const serverId = String(activeServer.serverId ?? '').trim();
+        return serverId ? { serverId, onAdd: addProjectFromRemoteWorkspace } : null;
+    }, [activeServer.serverId, addProjectFromRemoteWorkspace]);
 
     const pinnedIdSet = React.useMemo(() => {
         return new Set(Array.isArray(pinnedWorkspaceRefIdsV1) ? pinnedWorkspaceRefIdsV1 : []);
@@ -254,12 +323,26 @@ export function useProjectsListModel() {
         }
     }, [activeServer.serverId, pinnedIdSet, rememberApproval]);
 
+    /**
+     * The person's grouping (owner 11-08): each checkout joins the Project `projectKey`, or `'self'` separates it,
+     * through `projects.workspace.update` (the same Action agents use). A Project with several checkouts moves whole.
+     */
+    const groupCheckouts = React.useCallback(async (refs: readonly WorkspaceRefV1[], projectKey: string) => {
+        for (const ref of refs) {
+            const result = await updateProjectWorkspace({ serverId: ref.serverId, workspaceId: ref.id, projectKey });
+            rememberApproval(result);
+            if (!result.ok) { Modal.alert(t('common.error'), t('common.saveError')); return; }
+            // A checkout the person separated is a Project they made: it stays in the list (the one visibility write).
+            if (projectKey === 'self') await setProjectHidden({ serverId: ref.serverId, projectKey: ref.id }, false);
+        }
+    }, [rememberApproval, setProjectHidden]);
+
     const renameProject = React.useCallback(async (workspaceRef: WorkspaceRefV1) => {
         const serverId = String(activeServer.serverId ?? '').trim();
         if (!serverId) return;
         const currentLabel = resolveWorkspaceRefDisplayName(workspaceRef);
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent() || lifetime.scope.serverId !== workspaceRef.serverId) return;
+        if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspaceRef.serverId)) return;
         const newName = await Modal.prompt(
             t('sessionsList.renameWorkspacePromptTitle'),
             undefined,
@@ -306,7 +389,7 @@ export function useProjectsListModel() {
         if (!id) return;
 
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent() || lifetime.scope.serverId !== workspaceRef.serverId) return;
+        if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspaceRef.serverId)) return;
         let removal = await forgetProjectWorkspace({ serverId, workspaceId: id }, lifetime);
         if (removal.ok && 'kind' in removal) { rememberApproval(removal); return removal; }
 
@@ -319,8 +402,8 @@ export function useProjectsListModel() {
                 (summary) => blockingRelationshipIds.includes(summary.relationshipId),
             );
             if (blocking.length !== blockingRelationshipIds.length) {
-                Modal.alert(t('common.error'), t('projects.actions.removeStopSyncingFailed'));
-                return;
+                alertProjectRemovalFailure(removal, t('projects.actions.removeStopSyncingFailed'));
+                return removal;
             }
             for (const summary of blocking) {
                 if (!lifetime.isCurrent()) return;
@@ -332,7 +415,7 @@ export function useProjectsListModel() {
                 rememberApproval(stopped);
                 if (stopped.ok && 'kind' in stopped) return stopped;
                 if (!stopped.ok) {
-                    Modal.alert(t('common.error'), t('projects.actions.removeStopSyncingFailed'));
+                    alertProjectRemovalFailure(stopped);
                     return stopped;
                 }
             }
@@ -341,7 +424,7 @@ export function useProjectsListModel() {
         }
 
         if (!removal.ok) {
-            Modal.alert(t('common.error'), t('projects.actions.removeStopSyncingFailed'));
+            alertProjectRemovalFailure(removal);
         }
         return removal;
     }, [
@@ -350,11 +433,58 @@ export function useProjectsListModel() {
         rememberApproval,
     ]);
 
-    /** Show a hidden Project again (its Hidden-group row's Show), by the tree key both hosts draw. */
+    /**
+     * Show a Project in the list (owner 11-08): a hidden Project's Show, or Add on a folder from your sessions. Both
+     * are the one visibility write, `projects.visibility.set {hidden:false}`, by the key both hosts draw.
+     */
     const showHiddenProject = React.useCallback((key: string) => {
-        const group = groups.hiddenProjectGroups.find(candidate => candidate.projectKey.projectKey === key);
+        const group = [...groups.hiddenProjectGroups, ...groups.unlistedProjectGroups].find(candidate => candidate.projectKey.projectKey === key);
         if (group) void setProjectHidden(group.projectKey, false);
-    }, [groups.hiddenProjectGroups, setProjectHidden]);
+    }, [groups.hiddenProjectGroups, groups.unlistedProjectGroups, setProjectHidden]);
+    /**
+     * "From your sessions" in the + menu: every folder a Session of this Account ran in that is not in the list yet,
+     * on any Machine, named like the tree's rows. Folders with an accepted checkout come first (their Add is the
+     * visibility write); a folder no checkout covers (no SCM, so no automatic checkout) opens through Project Open on
+     * its Machine, which adds it. Built when the menu opens, never while it is closed; an empty read draws no entry.
+     */
+    const readFromSessions = React.useCallback(() => {
+        const accepted = buildProjectsTreeProjects({ groups: groups.unlistedProjectGroups,
+            projectName: ref => groups.projectDisplays.get(projectGroupIdentityKey(projectWorkspaceRefV1(ref)))?.title ?? null,
+            machine: readTreeMachine, managedName: readManagedName });
+        const refs = Array.isArray(workspaceRefsV1) ? workspaceRefsV1 : [];
+        const serverId = activeServer.serverId;
+        // The Session list census of this Home: the rows the sessions list itself draws.
+        const sessions = Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {});
+        const folders = listSessionFolders(sessions).filter(folder => !refs.some(ref => ref.machineId === folder.machineId
+            && isWorkspacePathWithinRootV1(folder.path, ref.rootPath)));
+        return [...accepted, ...folders.map((folder): ProjectsTreeProject => {
+            const name = resolveWorkspacePathBasenameV1(folder.path) ?? folder.path;
+            const where = readTreeMachine(folder.machineId);
+            const key = `${SESSION_FOLDER_KEY_PREFIX}${folder.machineId}:${folder.path}`;
+            return { key, name, checkouts: [{ refId: key, machineId: folder.machineId,
+                machineName: where.unlisted ? t('machine.unlistedMachine') : where.name, label: name,
+                path: formatPathRelativeToHome(folder.path, where.homeDir ?? undefined), attention: null,
+                ...(where.online === false ? { offline: true } : {}) }] };
+        })];
+    }, [activeServer.serverId, groups.unlistedProjectGroups, groups.projectDisplays, readManagedName, readTreeMachine, workspaceRefsV1]);
+    const addFromSessions = React.useCallback((key: string) => {
+        if (!key.startsWith(SESSION_FOLDER_KEY_PREFIX)) { showHiddenProject(key); return; }
+        const rest = key.slice(SESSION_FOLDER_KEY_PREFIX.length);
+        const separator = rest.indexOf(':');
+        const serverId = String(activeServer.serverId ?? '').trim();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (separator <= 0 || !serverId || !lifetime?.isCurrent() || lifetime.scope.serverId !== serverId) return;
+        void seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: rest.slice(0, separator),
+            source: { kind: 'folder', path: rest.slice(separator + 1) }, materialization: { kind: 'attach' } }, navigate: navigateToOpen });
+    }, [activeServer.serverId, navigateToOpen, showHiddenProject]);
+    const fromSessions = React.useMemo(() => ({ read: readFromSessions, onAdd: addFromSessions }), [readFromSessions, addFromSessions]);
+
+    /** "Group with…" targets: the other Projects in the list, named like their rows. Read when a menu opens. */
+    const { treeProjects } = treeProjection;
+    const readGroupTargets = React.useCallback((exceptKey: string) => treeProjects.filter(project => project.key !== exceptKey).map(project => {
+        const only = project.checkouts.length === 1 ? project.checkouts[0] : null;
+        return { key: project.key, title: project.name, ...(only ? { subtitle: [only.machineName, only.path].filter(Boolean).join(' · ') } : {}) };
+    }), [treeProjects]);
 
     const hasAnyProjects = groups.projectGroups.length > 0 || groups.hiddenProjectGroups.length > 0;
     // Until the opened census is complete, an empty tree is not "no Projects": the rows are still
@@ -373,14 +503,25 @@ export function useProjectsListModel() {
     const staleRows = React.useMemo((): Readonly<{ asOf: number | null }> | null => (
         hasAnyProjects && !rowsUnconfirmed && censusStatus === 'error' ? { asOf: lastReadyAtMs } : null
     ), [censusStatus, hasAnyProjects, lastReadyAtMs, rowsUnconfirmed]);
-    const projectCount = groups.projectGroups.length;
+    // Each Project's Environments, and the Projects that only deploy (no checkout here), join the list once, here:
+    // the tree, the count and "no Projects yet" all read this one list (pfc-redesign dProject tree).
+    const listedProjects = useProjectsTreeEnvironments(treeProjection.treeProjects);
+    const deployOnlyCount = React.useMemo(() => listedProjects.filter(project => project.checkouts.length === 0).length, [listedProjects]);
+    const projectCount = groups.projectGroups.length + deployOnlyCount;
+    // "Saved, not open" is only true once the census is complete and its Machines are known; until then every
+    // Source would look unopened, so the group waits with the tree.
+    const saved = censusComplete && machinesReady ? composition.saved : null;
+    // The one "no Projects yet" fact both hosts say: nothing open, nothing hidden, no saved Source to offer.
+    const noProjects = !hasAnyProjects && !rowsUnconfirmed && !saved?.items.length && deployOnlyCount === 0;
 
     return {
         ...composition,
-        // "Saved, not open" is only true once the census is complete and its Machines are known; until then every
-        // Source would look unopened, so the group waits with the tree.
-        saved: censusComplete && machinesReady ? composition.saved : null,
+        saved,
+        noProjects,
         ...treeProjection,
+        treeProjects: listedProjects,
+        /** Projects that only deploy (no checkout on this Home), listed with their Environments. */
+        deployOnlyCount,
         /** The refs behind `treeProjects`: what a reader of live checkout facts subscribes for. */
         checkoutRefs: treeRefs,
         newSessionHere,
@@ -405,11 +546,16 @@ export function useProjectsListModel() {
         openTreeRef,
         setProjectHidden,
         showHiddenProject,
+        fromSessions,
+        groupCheckouts,
+        readGroupTargets,
         // U2 owns the existing toast presentation/lifetime; Undo retains this Hide's acknowledged CAS revision.
         projectHideUndo: projectHideUndo?.isCurrent() ? projectHideUndo : null,
         dismissProjectHideUndo: () => setProjectHideUndo(null),
         hiddenProjectCount: groups.hiddenProjectGroups.length,
         addProjectToMachine,
+        addProjectFromRemoteWorkspace,
+        addRemote,
         togglePinned,
         renameProject,
         resetProjectName,

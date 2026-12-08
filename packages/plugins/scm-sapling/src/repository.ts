@@ -1,5 +1,5 @@
 import { readUntrackedFileStats } from '@happier-dev/plugin-sdk/scm/backend';
-import { existsSync } from 'fs';
+import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { join } from 'node:path';
 
 import type {
@@ -31,6 +31,8 @@ export async function detectSaplingRepo(input: { cwd: string }): Promise<ScmRepo
     const root = await runScmCommand({
         cwd: input.cwd,
         args: ['root'],
+        // Discovery reads plain stdout. A terminal-only executable named sl must not animate.
+        env: { TERM: '' },
         timeoutMs: 5000,
     });
     if (root.workingDirectoryMissing === true) {
@@ -48,9 +50,14 @@ export async function detectSaplingRepo(input: { cwd: string }): Promise<ScmRepo
             throw detectionUnavailable(root.stderr.trim() || 'the repository probe did not complete');
         }
 
+        const diagnostic = root.stderr.trim();
+        if (diagnostic === 'Error opening terminal: unknown.') {
+            throw Object.assign(new Error('The sl executable requires a terminal and cannot run Sapling discovery'), {
+                errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED,
+            });
+        }
         // This absence diagnostic is pinned by Sapling's eden/scm/tests/test-root.t.
         // Every other refusal remains undetermined, even when `sl --version` succeeds.
-        const diagnostic = root.stderr.trim();
         if (!/^abort: '[^\r\n]+' is not inside a repository, but this command requires a repository!(?:\r?\n|$)/.test(diagnostic)) {
             throw detectionUnavailable(diagnostic || 'the repository probe was refused');
         }
@@ -61,8 +68,17 @@ export async function detectSaplingRepo(input: { cwd: string }): Promise<ScmRepo
         };
     }
 
-    const rootPath = root.stdout.trim();
-    const mode = existsSync(join(rootPath, '.sl')) ? '.sl' : '.git';
+    const rawRootPath = root.stdout.trim();
+    const files = readRepositoryFileSystem();
+    const rootPath = files.commandPaths?.fromCommandPath(rawRootPath) ?? rawRootPath;
+    let hasSlDir = false;
+    try {
+        await files.stat(join(rootPath, '.sl'));
+        hasSlDir = true;
+    } catch {
+        hasSlDir = false;
+    }
+    const mode = hasSlDir ? '.sl' : '.git';
     return {
         isRepo: true,
         rootPath,

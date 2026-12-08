@@ -1,56 +1,68 @@
 import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgroundWorkAttention';
 import { nestSessionListReports, resolveWorkflowRunParentSessionId } from './nestSessionListReports';
+import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { mergeWorkflowRunGroups, type WorkflowRunGroup } from './mergeWorkflowRunGroups';
 import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { matchSessionListRowLocalFilter, workflowRunMatchesSessionListFilter } from './sessionListWorkFilter';
+import { compileSessionListRowLocalFilter, compileSessionListSpaceFilter, compileWorkflowRunSessionListFilter, type SessionListSpaceMembership } from './sessionListWorkFilter';
+import type { SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { buildSessionListDateGroups } from './sessionListDateGroups';
 import { t } from '@/text';
-import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexEntityId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
+import { projectSessionListIndexGroupRollups,
+    type SessionListGroupSubject, type SessionListIndexGroupRollupProjection } from '@/sync/domains/sessionList/sessionListGroupRollups';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { reconcileSupplementalSessionListAttention } from './sessionListSupplementalAttention';
+import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { getSessionStorageKind, type SessionListStorageFilter } from '../sessionStorageKind';
+import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { projectSessionListConditionValueCounts, type SessionListConditionValueCountProjection,
+    type SessionListConditionValueCountRequest, type SessionListConditionValueCounts } from './sessionListConditionValueCounts';
+export type { SessionListConditionValueCountRequest, SessionListConditionValueCounts } from './sessionListConditionValueCounts';
 
-import { applySessionListIndexPresentation } from './sessionListIndexPresentation';
+import { applySessionListIndexPresentation, restoreSessionListContextHeaders } from './sessionListIndexPresentation';
 import {
-    applySessionListAttentionPlacementWithinGroups,
-    applySessionListWorkingPlacementWithinGroups,
     buildSessionListGlobalPlacements,
-    normalizeSessionListAttentionPlacementMode,
-    normalizeSessionListWorkingPlacementMode,
+    ATTENTION_PLACEMENT_GROUP_KEY_V1,
+    readSessionListRowPlacementFacts,
+    readSessionListRowWorkStatus,
     type SessionListAttentionPlacementOptions,
     type SessionListWorkingPlacementOptions,
 } from './sessionListAttentionPlacement';
 import {
-    applySessionWorkspaceOrderV1ToIndex,
+    completeSessionProjectGroupOrder,
     type SessionWorkspaceOrderV1,
 } from './sessionWorkspaceOrderStateV1';
 import { normalizeTrimmedStringArrayWithSharedEmpty } from './normalizeTrimmedStringArrayWithSharedEmpty';
 import { normalizeSessionListKeyParts } from './sessionListKeyNormalization';
-import {
-    buildSessionListFolderOrderItemKey,
-    isSessionListFolderOrderItemKey,
-} from './sessionListOrderingStateV1';
 import { normalizeTrimmedString } from './normalizeTrimmedString';
+import { isSessionListFolderOrderItemKey } from './sessionListOrderingStateV1';
 import type { SessionListRenderableSession } from './sessionListRenderable';
-import { buildSessionFolderWorkspaceRefKey, compareSessionFolderWorkspaceRefs, normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
-import type { SessionFolderFocusScope } from '@/sync/domains/session/folders/focus';
+import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyParts, sessionProjectGroupingIdentityKey } from './sessionListProjectGroupingKeys';
+import { buildSessionWorkspaceFallbackOrderKey, readSessionWorkspaceFallbackIdentity } from './sessionWorkspaceOrderKeys';
+import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
+import { normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
 import {
     buildSessionListSessionOrderingKey,
     compareSessionListSessionOrderingKeys,
-    normalizeSessionListFolderSortModeV1,
-    normalizeSessionListOrderingModeV1,
     readSessionListMeaningfulActivityAt,
-    resolveEffectiveSessionListFolderSortMode,
     resolveEffectiveSessionListOrderingModeForGroup,
-    type SessionListFolderSortModeV1,
     type SessionListOrderingModeV1,
     type SessionListSessionOrderingKey,
-    type SessionListOrderingSectionMode,
 } from './sessionListOrderingRules';
 import {
-    normalizeSessionListSectionModeV1,
     projectSessionListIndexForLayout,
     resolveSessionListLayoutPresentation,
     type SessionListLayoutChoice,
@@ -75,10 +87,18 @@ export type ComputeVisibleSessionListIndexParams = Readonly<{
     pinnedSessionKeysV1: ReadonlyArray<string>;
     sessionListGroupOrderV1: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
     sessionWorkspaceOrderV1?: SessionWorkspaceOrderV1;
-    sessionListOrderingModeV1?: SessionListOrderingModeV1;
-    sessionListSectionModeV1?: SessionListOrderingSectionMode;
     sessionListLayoutChoice?: SessionListLayoutChoice;
-    sessionListFolderSortModeV1?: SessionListFolderSortModeV1;
+    sessionListAttentionPlacementV1?: 'both' | 'top' | 'inPlace';
+    previousPresentedIndex?: ReadonlyArray<SessionListIndexItem> | null;
+    attentionInteractionHeld?: boolean;
+    /** P6 supplies already-authorized, attention-eligible out-of-space entities. */
+    supplementalNeedsYouSessionKeys?: ReadonlySet<string>;
+    /** Captured authorized rows already held by the ordinary source, never another loader. */
+    attentionSource?: readonly SessionListIndexItem[] | null;
+    includeNeedsYouEverywhere?: boolean;
+    fixedTeam?: Readonly<{ serverId: string; teamId: string }>;
+    /** Exact currently applied structural query pages that proved the fixed Team. */
+    fixedTeamQueryServerIds?: ReadonlySet<string>;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
     attentionPlacement?: SessionListAttentionPlacementOptions;
     workingPlacement?: SessionListWorkingPlacementOptions;
@@ -87,17 +107,396 @@ export type ComputeVisibleSessionListIndexParams = Readonly<{
         presentation: ServerSelectionPresentation;
         selectedServerIds?: ReadonlyArray<string>;
     }>;
-    storageFilterApplied?: boolean;
+    storageFilter?: SessionListStorageFilter;
     nowMs?: number;
     workFilter?: SessionListFilterV1;
+    spaceMembership?: SessionListSpaceMembership;
     workspaceRefs?: readonly WorkspaceRefV1[];
+    workspaceRefsServerId?: string;
     viewerAccountIdByServerId?: ReadonlyMap<string, string>;
     workflowRuns?: readonly Readonly<{ serverId: string; summary: WorkflowRunSummaryV1 }>[];
     workflowRunUnderSessionId?: string;
-    folderFocus?: SessionFolderFocusScope | null;
+    sessionFolderAssignmentsBySessionKey?: Readonly<Record<string, string | null>>;
+    sessionTagIdsBySessionKey?: Readonly<Record<string, readonly string[]>>;
+    /** Explicit privacy preference joined with current native recording and existing organization tags. */
+    recordingHiddenSessionKeys?: ReadonlySet<string>;
+    querySectionIdsByServerId?: ReadonlyMap<string, readonly string[]>;
+    previousMembership?: SessionListWorkMembershipProjection;
+    /**
+     * Session ids whose rows changed since `previousMembership` was projected, when every other input is
+     * the same. Membership then re-admits those entries alone; absent means a complete pass.
+     */
+    rowOnlyChangeSinceMembership?: ReadonlySet<string>;
+    conditionValueCountRequest?: SessionListConditionValueCountRequest | null;
+    /** Coverage of the admitted source window; a loaded page is not a complete corpus. */
+    groupCoverage?: SessionListGroupSubject['coverage'];
 }>;
 
+type SessionMembership = Readonly<{
+    row: SessionListRenderableSession | null;
+    storageKind: 'persisted' | 'direct' | undefined;
+    sourceKind?: 'persisted' | 'direct';
+    sectionId: string | null | undefined;
+    viewerAccountId: string | undefined;
+    tagIds: readonly string[] | undefined;
+    match: SessionListFilterMatchV1;
+    ordinary: boolean;
+    status?: WorkStatusPresentation;
+}>;
+type RunMembership = Readonly<{
+    serverId: string;
+    summary: WorkflowRunSummaryV1;
+    viewerAccountId: string | undefined;
+    match: SessionListFilterMatchV1;
+}>;
+
+/** Retained by the visible projection's existing lifecycle, with only its held entity keys. */
+export type SessionListWorkMembershipProjection = Readonly<{
+    filter: SessionListFilterV1;
+    filterInput: SessionListFilterV1 | undefined;
+    spaceMembership: SessionListSpaceMembership | undefined;
+    workspaceRefs: readonly WorkspaceRefV1[] | undefined;
+    workspaceRefsServerId: string | undefined;
+    projectKeyResolver: ReturnType<typeof createSessionProjectKeyResolverV1>;
+    nowMs: number;
+    workflowRunUnderSessionId: string | undefined;
+    querySectionIdsByServerId: ReadonlyMap<string, readonly string[]> | undefined;
+    sessions: ReadonlyMap<string, SessionMembership>;
+    runs: ReadonlyMap<string, RunMembership>;
+    sessionPredicates: ReadonlyMap<string, ReturnType<typeof compileSessionListRowLocalFilter>>;
+    runPredicate: ReturnType<typeof compileWorkflowRunSessionListFilter>;
+    groupSubjects?: ReadonlyMap<string, SessionListGroupSubject>;
+    groupRollups?: SessionListIndexGroupRollupProjection;
+    runFactsUnavailable: boolean;
+    conditionValueCountProjection?: SessionListConditionValueCountProjection;
+}>;
+
+export type VisibleSessionListProjection = Readonly<{
+    items: SessionListIndexItem[] | null;
+    filterResult: EntityListFilterResultV1;
+    matchedEntityIds: ReadonlySet<string>;
+    attentionSupplementEntityIds: ReadonlySet<string>;
+    membership: SessionListWorkMembershipProjection;
+    conditionValueCounts?: SessionListConditionValueCounts;
+}>;
+
+type SourceSessionIndex = {
+    bySessionId: Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>;
+    homeIds: readonly string[];
+};
+
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const sourceSessionIndexCache = new WeakMap<readonly SessionListIndexItem[], SourceSessionIndex>();
+
+function getSourceSessionIndex(items: readonly SessionListIndexItem[] | null | undefined): SourceSessionIndex | null {
+    if (!items || items.length === 0) return null;
+    let index = sourceSessionIndexCache.get(items);
+    if (!index) {
+        const bySessionId = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>();
+        const homeIdSet = new Set<string>();
+        for (let i = 0; i < items.length; i += 1) {
+            const item = items[i]!;
+            if (item.serverId) homeIdSet.add(item.serverId);
+            if (item.type !== 'session') continue;
+            let list = bySessionId.get(item.sessionId);
+            if (!list) {
+                list = [item];
+                bySessionId.set(item.sessionId, list);
+            } else {
+                list.push(item);
+            }
+        }
+        index = {
+            bySessionId,
+            homeIds: homeIdSet.size === 0 ? EMPTY_STRING_ARRAY : Array.from(homeIdSet),
+        };
+        sourceSessionIndexCache.set(items, index);
+    }
+    return index;
+}
+
+function collectDefaultHomeIds(
+    sourceIndex: SourceSessionIndex | null,
+    workflowRuns: ComputeVisibleSessionListIndexParams['workflowRuns'],
+): readonly string[] {
+    const sourceHomeIds = sourceIndex?.homeIds ?? EMPTY_STRING_ARRAY;
+    if (!workflowRuns || workflowRuns.length === 0) return sourceHomeIds;
+    let seen: Set<string> | null = null;
+    for (let i = 0; i < workflowRuns.length; i += 1) {
+        const serverId = workflowRuns[i]!.serverId;
+        if (!serverId) continue;
+        if (seen) {
+            seen.add(serverId);
+        } else if (!sourceHomeIds.includes(serverId)) {
+            seen = new Set(sourceHomeIds);
+            seen.add(serverId);
+        }
+    }
+    return seen ? Array.from(seen) : sourceHomeIds;
+}
+
+const MAX_SESSION_MEMBERSHIP_OVERLAY_DEPTH = 32;
+
+class OverlayReadonlyMap<K, V> implements ReadonlyMap<K, V> {
+    readonly size: number;
+    readonly depth: number;
+
+    constructor(
+        private readonly base: ReadonlyMap<K, V>,
+        private readonly overrides: ReadonlyMap<K, V>,
+        addedCount: number,
+    ) {
+        this.size = base.size + addedCount;
+        this.depth = (base instanceof OverlayReadonlyMap ? base.depth : 0) + 1;
+    }
+
+    get(key: K): V | undefined {
+        const value = this.overrides.get(key);
+        if (value !== undefined || this.overrides.has(key)) return value;
+        return this.base.get(key);
+    }
+
+    has(key: K): boolean {
+        return this.overrides.has(key) || this.base.has(key);
+    }
+
+    *entries(): MapIterator<[K, V]> {
+        for (const [key, value] of this.base.entries()) {
+            if (this.overrides.has(key)) {
+                yield [key, this.overrides.get(key)!];
+            } else {
+                yield [key, value];
+            }
+        }
+        for (const [key, value] of this.overrides.entries()) {
+            if (!this.base.has(key)) yield [key, value];
+        }
+    }
+
+    *keys(): MapIterator<K> {
+        for (const [key] of this.entries()) yield key;
+    }
+
+    *values(): MapIterator<V> {
+        for (const [, value] of this.entries()) yield value;
+    }
+
+    [Symbol.iterator](): MapIterator<[K, V]> {
+        return this.entries();
+    }
+
+    forEach(callbackfn: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown): void {
+        for (const [key, value] of this.entries()) {
+            callbackfn.call(thisArg, value, key, this);
+        }
+    }
+}
+
+function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): SessionListWorkMembershipProjection {
+    const nowMs = params.nowMs ?? Date.now();
+    const previous = params.previousMembership;
+    const sourceIndex = getSourceSessionIndex(params.source);
+    const defaultHomeIds = params.workFilter
+        ? EMPTY_STRING_ARRAY
+        : collectDefaultHomeIds(sourceIndex, params.workflowRuns);
+    const filter = params.workFilter ?? (previous && previous.filterInput === undefined
+        && previous.filter.homeServerIds.length === defaultHomeIds.length
+        && defaultHomeIds.every(id => previous.filter.homeServerIds.includes(id)) ? previous.filter : normalizeSessionListFilterV1({ scope: 'all_accessible',
+        startedBy: ['you', 'triggers', 'agents'],
+        homeServerIds: [...defaultHomeIds],
+    }));
+    const sameFilter = previous?.filter === filter && previous?.spaceMembership === params.spaceMembership;
+    const readsSourceKind = filter.source !== 'all'
+        || (params.storageFilter !== undefined && params.storageFilter !== 'all');
+    const sameProjects = previous?.workspaceRefs === params.workspaceRefs
+        && previous?.workspaceRefsServerId === params.workspaceRefsServerId;
+    const usesProjects = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.projects && value.projects.include.length + value.projects.exclude.length));
+    const usesStatus = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.statuses?.include.length || value?.statuses?.exclude.length));
+    const sessionProjectKeyResolver = previous && sameProjects ? previous.projectKeyResolver
+        : createSessionProjectKeyResolverV1(params.workspaceRefs, workspaceRefResolutionContextV1());
+
+    const evaluateSessionEntry = (
+        item: Extract<SessionListIndexItem, { type: 'session' }>,
+        key: string,
+        ordinary: boolean,
+        resolvePredicate: (serverId: string) => ReturnType<typeof compileSessionListRowLocalFilter>,
+    ): SessionMembership | null => {
+        const serverId = item.serverId ?? '';
+        if (!ordinary && !filter.homeServerIds.some(home => (resolveServerProfileScopeIdForIdentifier(home) || home)
+            === (resolveServerProfileScopeIdForIdentifier(serverId) || serverId))) return null;
+        const row = params.resolveSessionRow(serverId, item.sessionId);
+        const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
+        const sectionId = params.sessionFolderAssignmentsBySessionKey?.[key];
+        const tagIds = params.sessionTagIdsBySessionKey?.[key];
+        const predicate = resolvePredicate(serverId);
+        const old = previous?.sessions.get(key);
+        const sourceKind = !readsSourceKind ? undefined : item.storageKind
+            ?? (old?.row === row && old.storageKind === item.storageKind && old.sourceKind !== undefined
+                ? old.sourceKind : getSessionStorageKind(row));
+        const unchanged = old && old.row === row && old.viewerAccountId === viewerAccountId && old.ordinary === ordinary
+            && old.storageKind === item.storageKind && old.sectionId === sectionId && old.tagIds === tagIds
+            && previous?.sessionPredicates.get(serverId) === predicate
+            && (!usesProjects || sameProjects) && (!usesStatus || previous?.nowMs === nowMs);
+        const match = !ordinary ? 'miss' : unchanged ? old.match : !params.workFilter && !params.workflowRuns ? 'match' : predicate(row, {
+            nowMs, workspaceRefs: params.workspaceRefs, storageKind: sourceKind ?? item.storageKind, viewerAccountId,
+            workspaceRefsServerId: params.workspaceRefsServerId,
+            sessionProjectKeyResolver,
+            tagIds,
+            section: sectionId === undefined ? undefined : sectionId === null ? null : { serverId, sectionId },
+        });
+        const status = params.includeNeedsYouEverywhere && row && sessionListRowMatchesCorpus(row, params.corpusStorage)
+            ? old?.row === row && old.viewerAccountId === viewerAccountId && previous?.nowMs === nowMs && old.status
+                ? old.status : readSessionListRowWorkStatus(row, nowMs).status
+            : undefined;
+        return unchanged && old.status === status && old.sourceKind === sourceKind ? old
+            : { row, storageKind: item.storageKind, sourceKind, sectionId, tagIds, viewerAccountId, match, ordinary, status };
+    };
+
+    const buildPredicate = (serverId: string): ReturnType<typeof compileSessionListRowLocalFilter> => {
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+        const sectionProof = params.querySectionIdsByServerId?.get(scopeId);
+        const previousProof = previous?.querySectionIdsByServerId?.get(scopeId);
+        const sameProof = sectionProof === previousProof || Boolean(sectionProof && previousProof
+            && sectionProof.length === previousProof.length && sectionProof.every((id, index) => id === previousProof[index]));
+        const retained = sameFilter && sameProof ? previous?.sessionPredicates.get(serverId) : undefined;
+        return retained ?? (params.spaceMembership ? compileSessionListSpaceFilter(filter, serverId, params.spaceMembership, sectionProof)
+            : compileSessionListRowLocalFilter(filter, serverId, sectionProof));
+    };
+
+    const changed = params.rowOnlyChangeSinceMembership;
+    if (changed && previous && sameFilter && sameProjects && previous.nowMs === nowMs
+        && previous.workflowRunUnderSessionId === params.workflowRunUnderSessionId) {
+        // Only rows changed since `previous`, every other input is the same: re-admit those entries alone,
+        // in source order, and keep every other entry, predicate and Run without scanning the full source.
+        const attentionIndex = params.includeNeedsYouEverywhere
+            ? getSourceSessionIndex(params.attentionSource)
+            : null;
+        let nextPredicates: ReadonlyMap<string, ReturnType<typeof compileSessionListRowLocalFilter>> = previous.sessionPredicates;
+        let mutablePredicates: Map<string, ReturnType<typeof compileSessionListRowLocalFilter>> | null = null;
+        const resolveIncrementalPredicate = (serverId: string) => {
+            const existing = (mutablePredicates ?? nextPredicates).get(serverId);
+            if (existing) return existing;
+            const compiled = buildPredicate(serverId);
+            if (!mutablePredicates) {
+                mutablePredicates = new Map(previous.sessionPredicates);
+                nextPredicates = mutablePredicates;
+            }
+            mutablePredicates.set(serverId, compiled);
+            return compiled;
+        };
+        const seenChangedKeys = new Set<string>();
+        const incrementalState: { overrides: Map<string, SessionMembership> | null; addedCount: number } = {
+            overrides: null,
+            addedCount: 0,
+        };
+        const visitChanged = (item: Extract<SessionListIndexItem, { type: 'session' }>, ordinary: boolean) => {
+            const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+            if (seenChangedKeys.has(key)) return;
+            seenChangedKeys.add(key);
+            const nextEntry = evaluateSessionEntry(item, key, ordinary, resolveIncrementalPredicate);
+            if (!nextEntry) return;
+            const prevEntry = previous.sessions.get(key);
+            if (nextEntry === prevEntry) return;
+            if (!incrementalState.overrides) incrementalState.overrides = new Map<string, SessionMembership>();
+            if (prevEntry === undefined && !incrementalState.overrides.has(key)) incrementalState.addedCount += 1;
+            incrementalState.overrides.set(key, nextEntry);
+        };
+        for (const sessionId of changed) {
+            const matches = sourceIndex?.bySessionId.get(sessionId);
+            if (matches) {
+                for (let i = 0; i < matches.length; i += 1) visitChanged(matches[i]!, true);
+            }
+        }
+        if (attentionIndex) {
+            for (const sessionId of changed) {
+                const matches = attentionIndex.bySessionId.get(sessionId);
+                if (!matches) continue;
+                const ordinaryMatches = sourceIndex?.bySessionId.get(sessionId);
+                for (let i = 0; i < matches.length; i += 1) {
+                    const item = matches[i]!;
+                    const serverId = item.serverId ?? '';
+                    const isOrdinary = Boolean(ordinaryMatches?.some(candidate => (candidate.serverId ?? '') === serverId));
+                    visitChanged(item, isOrdinary);
+                }
+            }
+        }
+        let nextSessions: ReadonlyMap<string, SessionMembership> = previous.sessions;
+        const resolvedOverrides = incrementalState.overrides;
+        if (resolvedOverrides) {
+            if (previous.sessions instanceof OverlayReadonlyMap && previous.sessions.depth >= MAX_SESSION_MEMBERSHIP_OVERLAY_DEPTH) {
+                const compacted = new Map<string, SessionMembership>(previous.sessions);
+                for (const [key, value] of resolvedOverrides) compacted.set(key, value);
+                nextSessions = compacted;
+            } else {
+                nextSessions = new OverlayReadonlyMap(previous.sessions, resolvedOverrides, incrementalState.addedCount);
+            }
+        }
+        if (nextSessions === previous.sessions && nextPredicates === previous.sessionPredicates) {
+            return previous;
+        }
+        return { ...previous, sessions: nextSessions, sessionPredicates: nextPredicates };
+    }
+
+    const sessionPredicates = new Map<string, ReturnType<typeof compileSessionListRowLocalFilter>>();
+    const resolveFullPredicate = (serverId: string) => {
+        let predicate = sessionPredicates.get(serverId);
+        if (!predicate) {
+            predicate = buildPredicate(serverId);
+            sessionPredicates.set(serverId, predicate);
+        }
+        return predicate;
+    };
+    const sessions = new Map<string, SessionMembership>();
+    const admit = (item: SessionListIndexItem, ordinary: boolean): void => {
+        if (item.type !== 'session') return;
+        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+        if (sessions.has(key)) return;
+        const entry = evaluateSessionEntry(item, key, ordinary, resolveFullPredicate);
+        if (entry) sessions.set(key, entry);
+    };
+    for (const item of params.source ?? []) admit(item, true);
+    if (params.includeNeedsYouEverywhere) {
+        for (const item of params.attentionSource ?? []) admit(item, false);
+    }
+    const runPredicate = previous && sameFilter && previous.workflowRunUnderSessionId === params.workflowRunUnderSessionId ? previous.runPredicate : (() => {
+        const refinement = compileWorkflowRunSessionListFilter(filter);
+        const space = params.spaceMembership;
+        if (!space) return refinement;
+        const smart = compileWorkflowRunSessionListFilter(space.filter);
+        const predicate: ReturnType<typeof compileWorkflowRunSessionListFilter> = (summary, serverId, viewerAccountId, underProven) => {
+            if (space.membership.mode === 'manual_only') return 'miss';
+            const outer = refinement(summary, serverId, viewerAccountId, underProven);
+            const member = smart(summary, serverId, viewerAccountId,
+                params.workflowRunUnderSessionId === space.filter.underSessionId && space.filter.underSessionId !== undefined ? true : undefined);
+            return outer === 'miss' || member === 'miss' ? 'miss' : outer === 'unavailable' || member === 'unavailable' ? 'unavailable' : 'match';
+        };
+        return predicate;
+    })();
+    const runs = new Map<string, RunMembership>();
+    let runFactsUnavailable = false;
+    for (const run of params.workflowRuns ?? []) {
+        const key = JSON.stringify([run.serverId, run.summary.id]);
+        if (runs.has(key)) continue;
+        const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(run.serverId) || run.serverId);
+        const old = previous?.runs.get(key);
+        const unchanged = old && old.summary === run.summary && old.viewerAccountId === viewerAccountId
+            && previous?.runPredicate === runPredicate && previous?.workflowRunUnderSessionId === params.workflowRunUnderSessionId;
+        const match = unchanged ? old.match : runPredicate(run.summary, run.serverId, viewerAccountId,
+            params.workflowRunUnderSessionId === filter.underSessionId && filter.underSessionId !== undefined);
+        runFactsUnavailable ||= match === 'unavailable';
+        runs.set(key, unchanged ? old : { serverId: run.serverId, summary: run.summary, viewerAccountId, match });
+    }
+    return { filter, filterInput: params.workFilter, spaceMembership: params.spaceMembership, workspaceRefs: params.workspaceRefs,
+        workspaceRefsServerId: params.workspaceRefsServerId, projectKeyResolver: sessionProjectKeyResolver, nowMs,
+        querySectionIdsByServerId: params.querySectionIdsByServerId, workflowRunUnderSessionId: params.workflowRunUnderSessionId,
+        sessions, runs, sessionPredicates, runPredicate, runFactsUnavailable };
+}
+
 const PINNED_GROUP_KEY_V1 = 'pinned-v1';
+
+function sessionListRowMatchesCorpus(row: SessionListRenderableSession, corpusStorage: ComputeVisibleSessionListIndexParams['corpusStorage']): boolean {
+    return corpusStorage === 'archived' ? row.archivedAt != null : row.archivedAt == null || row.archiving === true;
+}
 
 type VisibleSessionListSourceState = Readonly<{
     hasArchivedSessionItems: boolean;
@@ -234,9 +633,9 @@ function canonicalizeSessionListGroupOrder(
     return Object.fromEntries(Object.entries(orderByGroupKey).map(([groupKey, keys]) => [
         groupKey,
         keys
-            ? normalizeTrimmedStringArrayWithSharedEmpty(keys).map((key) => (
-                isSessionListFolderOrderItemKey(key) ? key : aliases.get(key) ?? key
-            ))
+            ? normalizeTrimmedStringArrayWithSharedEmpty(keys)
+                .filter((key) => !isSessionListFolderOrderItemKey(key))
+                .map((key) => aliases.get(key) ?? key)
             : keys,
     ]));
 }
@@ -269,7 +668,6 @@ function countSessionItems(items: ReadonlyArray<SessionListIndexItem>): number {
 function hasNonCustomEffectiveSessionOrdering(
     source: ReadonlyArray<SessionListIndexItem>,
     orderingMode: SessionListOrderingModeV1,
-    sectionMode: SessionListOrderingSectionMode,
 ): boolean {
     for (const item of source) {
         if (item.type !== 'session') continue;
@@ -300,13 +698,10 @@ function resolveEffectiveOrderingModeForSessionItem(
     });
 }
 
-function resolveSessionOrderingScopeKey(item: SessionIndexItem, sectionMode: SessionListOrderingSectionMode): string | null {
+function resolveSessionOrderingScopeKey(item: SessionIndexItem): string | null {
     const groupKey = normalizeTrimmedString(item.groupKey);
     if (!groupKey) return null;
-    const section = sectionMode === 'single'
-        ? 'sessions'
-        : normalizeTrimmedString(item.section) || 'active';
-    return `${section}\u0000${groupKey}`;
+    return groupKey;
 }
 
 function buildOrderingKeyCache(
@@ -338,7 +733,6 @@ function compareSessionItemsByOrderingKey(
 function isSessionListIndexItemsAlreadyOrderedByOrderingMode(
     source: ReadonlyArray<SessionListIndexItem>,
     orderingMode: SessionListOrderingModeV1,
-    sectionMode: SessionListOrderingSectionMode,
     resolveSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'],
 ): boolean {
     const lastSessionByScopeKey = new Map<string, SessionIndexItem>();
@@ -347,7 +741,7 @@ function isSessionListIndexItemsAlreadyOrderedByOrderingMode(
     for (const item of source) {
         if (item.type !== 'session') continue;
 
-        const scopeKey = resolveSessionOrderingScopeKey(item, sectionMode);
+        const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) continue;
         const effectiveMode = resolveEffectiveOrderingModeForSessionItem(item, orderingMode);
         if (effectiveMode === 'custom') continue;
@@ -370,10 +764,9 @@ function isSessionListIndexItemsAlreadyOrderedByOrderingMode(
 function sortSessionListIndexItemsByOrderingMode(
     source: ReadonlyArray<SessionListIndexItem>,
     orderingMode: SessionListOrderingModeV1,
-    sectionMode: SessionListOrderingSectionMode,
     resolveSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'],
 ): SessionListIndexItem[] {
-    if (isSessionListIndexItemsAlreadyOrderedByOrderingMode(source, orderingMode, sectionMode, resolveSessionRow)) {
+    if (isSessionListIndexItemsAlreadyOrderedByOrderingMode(source, orderingMode, resolveSessionRow)) {
         return source as SessionListIndexItem[];
     }
 
@@ -381,7 +774,7 @@ function sortSessionListIndexItemsByOrderingMode(
     const effectiveModeByScopeKey = new Map<string, SessionListOrderingModeV1>();
     for (const item of source) {
         if (item.type !== 'session') continue;
-        const scopeKey = resolveSessionOrderingScopeKey(item, sectionMode);
+        const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) continue;
         const effectiveMode = resolveEffectiveOrderingModeForSessionItem(item, orderingMode);
         if (effectiveMode === 'custom') continue;
@@ -413,7 +806,7 @@ function sortSessionListIndexItemsByOrderingMode(
             out.push(item);
             continue;
         }
-        const scopeKey = resolveSessionOrderingScopeKey(item, sectionMode);
+        const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) {
             out.push(item);
             continue;
@@ -530,7 +923,6 @@ function orderPinnedSessionItems(params: Readonly<{
     return sortSessionListIndexItemsByOrderingMode(
         params.items,
         params.orderingMode,
-        'single',
         params.resolveSessionRow,
     ) as SessionIndexItem[];
 }
@@ -541,234 +933,9 @@ function isManualSessionOrderSupported(
     return resolveEffectiveOrderingModeForSessionItem(item, 'custom') === 'custom';
 }
 
-function buildListItemOrderKey(item: SessionListIndexItem): string | null {
-    if (item.type === 'session') {
-        return normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
-    }
-    if (item.type === 'header' && item.headerKind === 'folder') {
-        return buildSessionListFolderOrderItemKey({
-            serverId: item.serverId ?? item.workspace?.serverId ?? null,
-            folderId: item.folderId,
-        });
-    }
-    return null;
-}
-
-function readFolderDepth(item: SessionListIndexItem): number {
-    const depth = item.type === 'header' ? item.folderDepth : item.folderDepth;
-    return typeof depth === 'number' && Number.isFinite(depth) ? Math.max(0, Math.trunc(depth)) : 0;
-}
-
-function buildFolderRootGroupKey(item: Extract<SessionListIndexItem, { type: 'header' }>): string | null {
-    if (!item.workspace) return null;
-    const serverId = String(item.serverId ?? item.workspace.serverId ?? 'local').trim() || 'local';
-    return `folder:${serverId}:${buildSessionFolderWorkspaceRefKey(item.workspace)}:root`;
-}
-
-function resolveFolderParentGroupKeyFromVisibleItems(params: Readonly<{
-    items: ReadonlyArray<SessionListIndexItem>;
-    itemIndex: number;
-    folder: Extract<SessionListIndexItem, { type: 'header' }>;
-}>): string | null {
-    const depth = readFolderDepth(params.folder);
-    if (depth <= 0) return buildFolderRootGroupKey(params.folder);
-    for (let index = params.itemIndex - 1; index >= 0; index -= 1) {
-        const candidate = params.items[index];
-        if (candidate?.type !== 'header' || candidate.headerKind !== 'folder') continue;
-        if (readFolderDepth(candidate) < depth) {
-            return String(candidate.groupKey ?? '').trim() || null;
-        }
-    }
-    return buildFolderRootGroupKey(params.folder);
-}
-
-function isInsideFolderBlock(item: SessionListIndexItem, folderDepth: number): boolean {
-    if (item.type !== 'header') {
-        return readFolderDepth(item) > folderDepth;
-    }
-    return item.headerKind === 'folder' && readFolderDepth(item) > folderDepth;
-}
-
-function findFolderBlockEnd(items: ReadonlyArray<SessionListIndexItem>, startIndex: number, folderDepth: number): number {
-    let cursor = startIndex + 1;
-    while (cursor < items.length && isInsideFolderBlock(items[cursor]!, folderDepth)) {
-        cursor += 1;
-    }
-    return cursor;
-}
-
-type ChildOrderEntry = Readonly<{
-    key: string;
-    start: number;
-    end: number;
-}>;
-
-function collectDirectChildOrderEntries(
-    items: ReadonlyArray<SessionListIndexItem>,
-    groupKey: string,
-): ChildOrderEntry[] {
-    const entries: ChildOrderEntry[] = [];
-    for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]!;
-        if (item.type === 'session') {
-            if (item.groupKey !== groupKey) continue;
-            const key = buildListItemOrderKey(item);
-            if (key) entries.push({ key, start: index, end: index + 1 });
-            continue;
-        }
-
-        if (item.type !== 'header' || item.headerKind !== 'folder') continue;
-        if (resolveFolderParentGroupKeyFromVisibleItems({ items, itemIndex: index, folder: item }) !== groupKey) continue;
-        const key = buildListItemOrderKey(item);
-        if (!key) continue;
-        const end = findFolderBlockEnd(items, index, readFolderDepth(item));
-        entries.push({ key, start: index, end });
-        index = end - 1;
-    }
-    return entries;
-}
-
-function collectDirectFolderOrderEntries(
-    items: ReadonlyArray<SessionListIndexItem>,
-    groupKey: string,
-): ChildOrderEntry[] {
-    const entries: ChildOrderEntry[] = [];
-    for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]!;
-        if (item.type !== 'header' || item.headerKind !== 'folder') continue;
-        if (resolveFolderParentGroupKeyFromVisibleItems({ items, itemIndex: index, folder: item }) !== groupKey) continue;
-        const key = buildListItemOrderKey(item);
-        if (!key) continue;
-        const end = findFolderBlockEnd(items, index, readFolderDepth(item));
-        entries.push({ key, start: index, end });
-        index = end - 1;
-    }
-    return entries;
-}
-
-function reorderEntriesByKeys(
-    entries: ReadonlyArray<ChildOrderEntry>,
-    keys: ReadonlyArray<string>,
-): ChildOrderEntry[] {
-    const byKey = new Map(entries.map((entry) => [entry.key, entry]));
-    const used = new Set<ChildOrderEntry>();
-    const out: ChildOrderEntry[] = [];
-    for (const key of keys) {
-        const normalized = typeof key === 'string' ? key.trim() : '';
-        if (!normalized) continue;
-        const found = byKey.get(normalized);
-        if (found && !used.has(found)) {
-            out.push(found);
-            used.add(found);
-        }
-    }
-    const unordered = entries.filter((entry) => !used.has(entry));
-    return [...unordered, ...out];
-}
-
-function splitChildOrderEntriesIntoContiguousRuns(entries: ReadonlyArray<ChildOrderEntry>): ChildOrderEntry[][] {
-    const runs: ChildOrderEntry[][] = [];
-    for (const entry of entries) {
-        const current = runs[runs.length - 1];
-        const previous = current?.[current.length - 1];
-        if (!current || !previous || previous.end !== entry.start) {
-            runs.push([entry]);
-            continue;
-        }
-        current.push(entry);
-    }
-    return runs;
-}
-
-function applyChildOrderEntryRuns(
-    source: ReadonlyArray<SessionListIndexItem>,
-    entries: ReadonlyArray<ChildOrderEntry>,
-    keys: ReadonlyArray<string>,
-): SessionListIndexItem[] {
-    const runs = splitChildOrderEntriesIntoContiguousRuns(entries).filter((run) => run.length >= 2);
-    if (runs.length === 0) {
-        return source as SessionListIndexItem[];
-    }
-
-    const out: SessionListIndexItem[] = [];
-    let cursor = 0;
-    let didChange = false;
-    for (const run of runs) {
-        const reordered = reorderEntriesByKeys(run, keys);
-        const firstEntry = run[0]!;
-        const lastEntry = run[run.length - 1]!;
-        out.push(...source.slice(cursor, firstEntry.start));
-        const activeRun = reordered.every((entry, index) => entry === run[index]) ? run : reordered;
-        if (activeRun !== run) {
-            didChange = true;
-        }
-        out.push(...activeRun.flatMap((entry) => source.slice(entry.start, entry.end)));
-        cursor = lastEntry.end;
-    }
-    out.push(...source.slice(cursor));
-    return didChange ? out : (source as SessionListIndexItem[]);
-}
-
-function applyMixedChildOrderingForGroup(
-    source: ReadonlyArray<SessionListIndexItem>,
-    groupKey: string,
-    keys: ReadonlyArray<string>,
-): SessionListIndexItem[] {
-    if (!keys.some((key) => isSessionListFolderOrderItemKey(key))) {
-        return source as SessionListIndexItem[];
-    }
-    const entries = collectDirectChildOrderEntries(source, groupKey);
-    if (entries.length < 2) {
-        return source as SessionListIndexItem[];
-    }
-    return applyChildOrderEntryRuns(source, entries, keys);
-}
-
-function applyMixedChildOrdering(
-    source: ReadonlyArray<SessionListIndexItem>,
-    orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-): SessionListIndexItem[] {
-    let out = source as SessionListIndexItem[];
-    for (const [groupKeyRaw, keys] of Object.entries(orderByGroupKey)) {
-        const groupKey = String(groupKeyRaw ?? '').trim();
-        if (!groupKey || !keys || keys.length === 0) continue;
-        out = applyMixedChildOrderingForGroup(out, groupKey, keys);
-    }
-    return out;
-}
-
-function applyFoldersFirstStructuralOrderingForGroup(
-    source: ReadonlyArray<SessionListIndexItem>,
-    groupKey: string,
-    keys: ReadonlyArray<string>,
-): SessionListIndexItem[] {
-    if (!keys.some((key) => isSessionListFolderOrderItemKey(key))) {
-        return source as SessionListIndexItem[];
-    }
-    const entries = collectDirectFolderOrderEntries(source, groupKey);
-    if (entries.length < 2) {
-        return source as SessionListIndexItem[];
-    }
-    return applyChildOrderEntryRuns(source, entries, keys);
-}
-
-function applyFoldersFirstStructuralOrdering(
-    source: ReadonlyArray<SessionListIndexItem>,
-    orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-): SessionListIndexItem[] {
-    let out = source as SessionListIndexItem[];
-    for (const [groupKeyRaw, keys] of Object.entries(orderByGroupKey)) {
-        const groupKey = String(groupKeyRaw ?? '').trim();
-        if (!groupKey || !keys || keys.length === 0) continue;
-        out = applyFoldersFirstStructuralOrderingForGroup(out, groupKey, keys);
-    }
-    return out;
-}
-
 function applySessionOnlyGroupOrdering(
     source: ReadonlyArray<SessionListIndexItem>,
     orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-    sectionMode: SessionListOrderingSectionMode,
 ): SessionListIndexItem[] {
     const sessionsByScope = new Map<string, {
         groupKey: string;
@@ -780,7 +947,7 @@ function applySessionOnlyGroupOrdering(
         if (!isManualSessionOrderSupported(item)) continue;
         const groupKey = typeof item.groupKey === 'string' ? item.groupKey : '';
         if (!groupKey) continue;
-        const scopeKey = resolveSessionOrderingScopeKey(item, sectionMode);
+        const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) continue;
         if (!sessionsByScope.has(scopeKey)) {
             sessionsByScope.set(scopeKey, { groupKey, items: [] });
@@ -807,7 +974,7 @@ function applySessionOnlyGroupOrdering(
             out.push(item);
             continue;
         }
-        const scopeKey = resolveSessionOrderingScopeKey(item, sectionMode);
+        const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) {
             out.push(item);
             continue;
@@ -829,41 +996,15 @@ function applySessionOnlyGroupOrdering(
     return didChange ? out : (source as SessionListIndexItem[]);
 }
 
-function applySessionListStructuralGroupOrder(
-    source: ReadonlyArray<SessionListIndexItem>,
-    orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-    folderSortMode: SessionListFolderSortModeV1,
-): SessionListIndexItem[] {
-    return folderSortMode === 'mixed'
-        ? applyMixedChildOrdering(source, orderByGroupKey)
-        : applyFoldersFirstStructuralOrdering(source, orderByGroupKey);
-}
-
-function applySessionListSessionSiblingOrder(
-    source: ReadonlyArray<SessionListIndexItem>,
-    orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-    sectionMode: SessionListOrderingSectionMode,
-): SessionListIndexItem[] {
-    return applySessionOnlyGroupOrdering(source, orderByGroupKey, sectionMode);
-}
-
-function applySessionListIndexGroupOrdering(
-    source: ReadonlyArray<SessionListIndexItem>,
-    orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
-    folderSortMode: SessionListFolderSortModeV1,
-    sectionMode: SessionListOrderingSectionMode,
-): SessionListIndexItem[] {
-    const sessionOrdered = applySessionListSessionSiblingOrder(source, orderByGroupKey, sectionMode);
-    return applySessionListStructuralGroupOrder(sessionOrdered, orderByGroupKey, folderSortMode);
-}
-
 type VisibleSessionListHeaderState = {
+    pendingServerHeader: Extract<SessionListIndexItem, { type: 'header' }> | null;
     pendingSectionHeader: Extract<SessionListIndexItem, { type: 'header' }> | null;
     pendingGroupHeaders: Array<Extract<SessionListIndexItem, { type: 'header' }>>;
 };
 
 function createVisibleSessionListHeaderState(): VisibleSessionListHeaderState {
     return {
+        pendingServerHeader: null,
         pendingSectionHeader: null,
         pendingGroupHeaders: [],
     };
@@ -879,6 +1020,10 @@ function flushPendingFolderHeaders(params: Readonly<{
     keepEmptyFolders?: boolean;
 }>): boolean {
     if (params.keepEmptyFolders === false || !pendingHeadersContainFolder(params.headerState.pendingGroupHeaders)) return false;
+    if (params.headerState.pendingServerHeader) {
+        params.out.push(params.headerState.pendingServerHeader);
+        params.headerState.pendingServerHeader = null;
+    }
     if (params.headerState.pendingSectionHeader) {
         params.out.push(params.headerState.pendingSectionHeader);
     }
@@ -889,8 +1034,8 @@ function flushPendingFolderHeaders(params: Readonly<{
 }
 
 /**
- * Drops headers with nothing under them. A Session folder is the Sessions tree's own structure, so it stays
- * while empty, except where the list shows Runs only (`keepEmptyFolders: false`): that view is not the tree.
+ * Drops headers with nothing under them. Account Section headers retain their assignment/count context
+ * even when members are off-window or displayed under a lead, except in a Runs-only projection.
  */
 export function pruneOrphanHeaders(
     items: ReadonlyArray<SessionListIndexItem>,
@@ -905,17 +1050,31 @@ export function pruneOrphanHeaders(
             // The single-section "Sessions" label would sit over Runs it does not hold.
             if (keepEmptyFolders === false && item.headerKind === 'sessions') continue;
             flushPendingFolderHeaders({ out, headerState, keepEmptyFolders });
+            if (item.headerKind === 'server') {
+                headerState.pendingServerHeader = item;
+                headerState.pendingSectionHeader = null;
+                headerState.pendingGroupHeaders = [];
+                continue;
+            }
+            // Flat shortcut/pin bands cannot own a following group's rows. A
+            // final Top suppression may have removed their last base occurrence.
+            headerState.pendingGroupHeaders = headerState.pendingGroupHeaders.filter(pending => (
+                pending.headerKind !== 'pinned' && pending.headerKind !== 'attention' && pending.headerKind !== 'working'
+            ));
             if (isPrimarySessionListSectionHeader(item)) {
                 headerState.pendingSectionHeader = item;
                 headerState.pendingGroupHeaders = [];
             } else {
-                // A Runs-only list is flat: a group header directly followed by another holds nothing.
-                if (keepEmptyFolders === false) {
-                    headerState.pendingGroupHeaders = headerState.pendingGroupHeaders.filter((pending) => pending.headerKind === 'server');
-                }
+                // Only a folder can extend a pending ancestor's context. Peer
+                // Project/date bands followed by another band own no rows.
+                if (keepEmptyFolders === false || item.headerKind !== 'folder') headerState.pendingGroupHeaders = [];
                 headerState.pendingGroupHeaders.push(item);
             }
             continue;
+        }
+        if (headerState.pendingServerHeader) {
+            out.push(headerState.pendingServerHeader);
+            headerState.pendingServerHeader = null;
         }
         if (headerState.pendingSectionHeader) {
             out.push(headerState.pendingSectionHeader);
@@ -937,46 +1096,19 @@ function filterHideInactiveSessions(
     resolveSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'],
     serverFilteredInactiveServerIds?: ReadonlySet<string> | null,
 ): SessionListIndexItem[] {
-    const out: SessionListIndexItem[] = [];
-    const headerState = createVisibleSessionListHeaderState();
-
-    for (const item of items) {
-        if (item.type === 'header') {
-            flushPendingFolderHeaders({ out, headerState });
-            if (isPrimarySessionListSectionHeader(item)) {
-                headerState.pendingSectionHeader = item;
-                headerState.pendingGroupHeaders = [];
-            } else {
-                headerState.pendingGroupHeaders.push(item);
-            }
-            continue;
-        }
-        if (item.type === 'session') {
-            const row = resolveSessionRowForItem(item, resolveSessionRow);
-            const isActive = item.section === 'active' || row?.active === true;
-            const keepVisible = item.keepVisibleWhenInactive === true || row?.keepVisibleWhenInactive === true;
-            const serverFiltered = item.serverId
-                ? serverFilteredInactiveServerIds?.has(item.serverId) === true
-                : false;
-            if (!isActive && !keepVisible && !serverFiltered && row?.origin?.kind !== 'run_step') {
-                continue;
-            }
-            if (headerState.pendingSectionHeader) {
-                if (headerState.pendingSectionHeader.headerKind !== 'inactive') {
-                    out.push(headerState.pendingSectionHeader);
-                }
-                headerState.pendingSectionHeader = null;
-            }
-            if (headerState.pendingGroupHeaders.length > 0) {
-                out.push(...headerState.pendingGroupHeaders);
-                headerState.pendingGroupHeaders = [];
-            }
-            out.push(item);
-        }
-    }
-
-    flushPendingFolderHeaders({ out, headerState });
-    return out;
+    // Activity chooses rows, while the single header owner retains their Home,
+    // primary band and genuine empty Account Sections.
+    return pruneOrphanHeaders(items.filter(item => {
+        if (item.type === 'header') return item.headerKind !== 'inactive';
+        if (item.type !== 'session') return false;
+        const row = resolveSessionRowForItem(item, resolveSessionRow);
+        const isActive = item.section === 'active' || row?.active === true;
+        const keepVisible = item.keepVisibleWhenInactive === true || row?.keepVisibleWhenInactive === true;
+        const serverFiltered = item.serverId
+            ? serverFilteredInactiveServerIds?.has(item.serverId) === true
+            : false;
+        return isActive || keepVisible || serverFiltered || row?.origin?.kind === 'run_step';
+    }));
 }
 
 function applyPinnedSessionListIndexFlags(params: Readonly<{
@@ -1088,9 +1220,14 @@ function buildVisibleSessionListGlobalPlacementPlan(params: Readonly<{
     const globalAttentionSource = pruneOrphanHeaders(params.ordered);
     const globalPlacements = buildSessionListGlobalPlacements({
         source: globalAttentionSource,
+        // Top base suppression follows final filtering and parent-work nesting.
+        placement: params.options.sessionListAttentionPlacementV1 === 'inPlace' ? 'inPlace' : 'both',
+        previousPresentedIndex: params.options.previousPresentedIndex,
+        holdMembership: params.options.attentionInteractionHeld,
+        supplementalNeedsYouSessionKeys: params.options.supplementalNeedsYouSessionKeys,
         backgroundWorkAttentionMode: params.options.backgroundWorkAttentionMode,
-        attentionOptions: params.options.attentionPlacement,
-        workingOptions: params.options.workingPlacement,
+        attentionOptions: { ...params.options.attentionPlacement, mode: 'global' },
+        workingOptions: { ...params.options.workingPlacement, mode: 'global' },
         resolveSessionRow: params.options.resolveSessionRow,
         nowMs: params.nowMs,
     });
@@ -1110,37 +1247,6 @@ function buildVisibleSessionListGlobalPlacementPlan(params: Readonly<{
     };
 }
 
-function applyVisibleSessionListWithinGroupPlacement(params: Readonly<{
-    source: ReadonlyArray<SessionListIndexItem>;
-    options: ComputeVisibleSessionListIndexParams;
-    nowMs: number;
-    attentionPlacement: VisibleSessionListGlobalPlacementPlan['attentionPlacement'];
-    workingPlacement: VisibleSessionListGlobalPlacementPlan['workingPlacement'];
-}>): SessionListIndexItem[] {
-    const remainderPruned = pruneOrphanHeaders(params.source);
-    const remainderAfterWorking = params.workingPlacement
-        ? remainderPruned
-        : applySessionListWorkingPlacementWithinGroups({
-            source: remainderPruned,
-            backgroundWorkAttentionMode: params.options.backgroundWorkAttentionMode,
-            options: params.options.workingPlacement,
-            resolveSessionRow: params.options.resolveSessionRow,
-            nowMs: params.nowMs,
-        });
-    const remainderAfterAttention = params.attentionPlacement
-        ? remainderAfterWorking
-        : applySessionListAttentionPlacementWithinGroups({
-            source: remainderAfterWorking,
-            backgroundWorkAttentionMode: params.options.backgroundWorkAttentionMode,
-            options: params.options.attentionPlacement,
-            resolveSessionRow: params.options.resolveSessionRow,
-            nowMs: params.nowMs,
-        });
-    return params.attentionPlacement || params.workingPlacement
-        ? pruneOrphanHeaders(remainderAfterAttention)
-        : remainderAfterAttention;
-}
-
 function computeVisibleSessionListIndexUnmeasured(
     params: ComputeVisibleSessionListIndexParams,
     telemetrySink?: VisibleSessionListTelemetrySink,
@@ -1155,7 +1261,6 @@ function computeVisibleSessionListIndexUnmeasured(
         resolveSessionRow: params.resolveSessionRow,
         nowMs: params.nowMs,
     });
-
     const sessionKeyAliases = buildCanonicalSessionKeyAliases(source);
     const pinnedSessionKeys = canonicalizeSessionKeyReferences(params.pinnedSessionKeysV1, sessionKeyAliases);
     const sessionListGroupOrderV1 = canonicalizeSessionListGroupOrder(
@@ -1170,9 +1275,6 @@ function computeVisibleSessionListIndexUnmeasured(
             ? {
                 ...params.attentionPlacement,
                 includeArchived: (params.corpusStorage ?? 'active') === 'archived',
-                retainPlacements: params.attentionPlacement.retainPlacements?.flatMap((placement) =>
-                    canonicalizeSessionKeyReferences([placement.key], sessionKeyAliases)
-                        .map((key) => ({ ...placement, key }))),
             }
             : undefined,
         workingPlacement: params.workingPlacement
@@ -1186,17 +1288,10 @@ function computeVisibleSessionListIndexUnmeasured(
             : undefined,
     };
 
-    const sessionListOrderingModeV1 = normalizeSessionListOrderingModeV1(params.sessionListOrderingModeV1);
-    const sessionListSectionModeV1 = normalizeSessionListSectionModeV1(params.sessionListSectionModeV1);
-    const sessionListFolderSortModeV1 = resolveEffectiveSessionListFolderSortMode({
-        orderingMode: sessionListOrderingModeV1,
-        folderSortMode: normalizeSessionListFolderSortModeV1(params.sessionListFolderSortModeV1),
-    });
+    const sessionListOrderingModeV1 = layoutChoice === 'recent_activity' ? 'updated' : 'custom';
     const presentationEnabled = params.presentation.enabled === true;
-    const attentionPlacementMode = normalizeSessionListAttentionPlacementMode(params.attentionPlacement?.mode);
-    const attentionPlacementEnabled = attentionPlacementMode !== 'off';
-    const workingPlacementMode = normalizeSessionListWorkingPlacementMode(params.workingPlacement?.mode);
-    const workingPlacementEnabled = workingPlacementMode !== 'off';
+    const attentionPlacementEnabled = params.sessionListAttentionPlacementV1 !== 'inPlace';
+    const workingPlacementEnabled = attentionPlacementEnabled;
     const placementNowMs = params.nowMs ?? Date.now();
     const corpusStorage = params.corpusStorage ?? 'active';
     const hideInactiveSessions = corpusStorage === 'active' && params.hideInactiveSessions;
@@ -1206,7 +1301,7 @@ function computeVisibleSessionListIndexUnmeasured(
         (keys) => Array.isArray(keys) && keys.length > 0,
     );
     const sourceState = inspectVisibleSessionListSourceState(source, params.resolveSessionRow);
-    const hasNonCustomSessionOrdering = hasNonCustomEffectiveSessionOrdering(source, sessionListOrderingModeV1, sessionListSectionModeV1);
+    const hasNonCustomSessionOrdering = hasNonCustomEffectiveSessionOrdering(source, sessionListOrderingModeV1);
 
     if (
         sessionListOrderingModeV1 === 'custom'
@@ -1226,11 +1321,9 @@ function computeVisibleSessionListIndexUnmeasured(
         return source as SessionListIndexItem[];
     }
 
-    const orderedByWorkspace = applySessionWorkspaceOrderV1ToIndex(source, params.sessionWorkspaceOrderV1 ?? {});
-    const orderedByGroup =
-        sessionListOrderingModeV1 === 'custom'
-            ? applySessionListIndexGroupOrdering(orderedByWorkspace, sessionListGroupOrderV1, sessionListFolderSortModeV1, sessionListSectionModeV1)
-            : applySessionListStructuralGroupOrder(orderedByWorkspace, sessionListGroupOrderV1, sessionListFolderSortModeV1);
+    const orderedByGroup = sessionListOrderingModeV1 === 'custom'
+        ? applySessionOnlyGroupOrdering(source, sessionListGroupOrderV1)
+        : source;
     if (
         sessionListOrderingModeV1 === 'custom'
         && orderedByGroup === source
@@ -1252,7 +1345,6 @@ function computeVisibleSessionListIndexUnmeasured(
     const ordered = sortSessionListIndexItemsByOrderingMode(
         orderedByGroup,
         sessionListOrderingModeV1,
-        sessionListSectionModeV1,
         params.resolveSessionRow,
     );
     if (
@@ -1297,7 +1389,7 @@ function computeVisibleSessionListIndexUnmeasured(
         if (!row) {
             return layoutChoice === 'recent_activity' && item.groupKind === 'loading';
         }
-        return corpusStorage === 'archived' ? row.archivedAt != null : row.archivedAt == null || row.archiving === true;
+        return sessionListRowMatchesCorpus(row, corpusStorage);
     });
 
     const {
@@ -1310,6 +1402,8 @@ function computeVisibleSessionListIndexUnmeasured(
     });
 
     const globalPlacement = buildVisibleSessionListGlobalPlacementPlan({
+        // Native Runs are appended below. Nest only at the final combined owner:
+        // a Session-only fold would discard their still-unresolved step children.
         ordered: orderedWithPinnedFlags,
         options: effectiveParams,
         nowMs: placementNowMs,
@@ -1323,7 +1417,7 @@ function computeVisibleSessionListIndexUnmeasured(
 
     const pinnedHeader: Extract<SessionListIndexItem, { type: 'header' }> | null =
         pinnedSessions.length > 0
-            ? { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: PINNED_GROUP_KEY_V1 }
+            ? { type: 'header', title: t('projects.groups.pinned'), headerKind: 'pinned', groupKey: PINNED_GROUP_KEY_V1 }
             : null;
 
     const pinnedOrdered = orderPinnedSessionItems({
@@ -1334,13 +1428,7 @@ function computeVisibleSessionListIndexUnmeasured(
         resolveSessionRow: params.resolveSessionRow,
     });
 
-    const remainderAfterAttentionPruned = applyVisibleSessionListWithinGroupPlacement({
-        source: nonPinnedRemainder,
-        options: effectiveParams,
-        nowMs: placementNowMs,
-        attentionPlacement,
-        workingPlacement,
-    });
+    const remainderAfterAttentionPruned = pruneOrphanHeaders(nonPinnedRemainder);
     const remainderFiltered = hideInactiveSessions
         ? filterHideInactiveSessions(
             remainderAfterAttentionPruned,
@@ -1405,50 +1493,65 @@ function resolveEachSessionRowOnce(
     };
 }
 
+// One projected row and group header per Run summary object and the Project inputs it was resolved with.
+const projectedRunRowBySummary = new WeakMap<WorkflowRunSummaryV1, Readonly<{
+    serverId: string;
+    resolver: SessionListWorkMembershipProjection['projectKeyResolver'];
+    workspaceRefs: readonly WorkspaceRefV1[] | undefined;
+    censusServerId: string | undefined;
+    viewerAccountId: string | undefined;
+    fallbackTitles: string;
+    attentionPlacement: boolean;
+    groupKey: string;
+    row: Extract<SessionListIndexItem, { type: 'workflow_run' }>;
+    header: WorkflowRunGroup['header'];
+}>>();
+
 function projectWorkflowRunRows(
     visible: SessionListIndexItem[],
     params: ComputeVisibleSessionListIndexParams,
+    membership: SessionListWorkMembershipProjection,
 ): SessionListIndexItem[] {
-    if (!params.workFilter && !params.workflowRuns) {
+    const storageFilter = params.storageFilter ?? 'all';
+    if (!params.workFilter && !params.workflowRuns && storageFilter === 'all') {
         const nested = nestSessionListReports(visible, params.resolveSessionRow);
         // A report pulled under its lead can empty its own group's header.
         return nested === visible ? visible : pruneOrphanHeaders(nested);
     }
-    const filter = params.workFilter ?? normalizeSessionListFilterV1({
-        homeServerIds: [...new Set(params.workflowRuns?.map((run) => run.serverId) ?? [])],
-    });
-    const runs = params.corpusStorage === 'archived' || !canSessionListFilterIncludeRunsV1(filter) ? [] : (params.workflowRuns ?? [])
-        .filter((run) => workflowRunMatchesSessionListFilter(run.summary, run.serverId, filter,
-            params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(run.serverId) || run.serverId),
-            params.workflowRunUnderSessionId === filter.underSessionId && filter.underSessionId !== undefined))
-        .filter((run) => {
-            if (!params.folderFocus) return true;
-            const parentSessionId = resolveWorkflowRunParentSessionId(run.summary);
-            return parentSessionId !== null && visible.some((item) => item.type === 'session'
-                && item.serverId === run.serverId && item.sessionId === parentSessionId);
-        });
-    const headers = visible.filter((item): item is Extract<SessionListIndexItem, { type: 'header' }> => item.type === 'header');
-    const headerSections = new Map<Extract<SessionListIndexItem, { type: 'header' }>, 'active' | 'inactive'>();
-    let headerSection: 'active' | 'inactive' = 'active';
-    for (const item of visible) {
-        if (item.type !== 'header') continue;
-        if (item.headerKind === 'active' || item.headerKind === 'inactive') headerSection = item.headerKind;
-        headerSections.set(item, headerSection);
-    }
-    const output = visible.filter((item) => {
+    const filter = membership.filter;
+    const runs = params.corpusStorage === 'archived' || storageFilter === 'direct' || !canSessionListFilterIncludeRunsV1(filter)
+        ? [] : (params.workflowRuns ?? [])
+            .filter((run) => membership.runs.get(JSON.stringify([run.serverId, run.summary.id]))?.match === 'match');
+    const resolveRunProject = membership.projectKeyResolver;
+    // Only a Run row reads Project titles; a Session-only list never builds them.
+    let projectDisplayIndex: ReturnType<typeof buildProjectGroupDisplayIndex> | undefined;
+    const projectDisplay = { get: (key: string) => (projectDisplayIndex ??= buildProjectGroupDisplayIndex(params.workspaceRefs ?? [])).get(key) };
+    const sessionItems = visible.filter((item) => {
         if (item.type !== 'session') return item.type === 'header';
-        const row = params.resolveSessionRow(item.serverId, item.sessionId);
-        const step = row?.origin?.kind === 'run_step';
-        // A step represents an admitted native Run. The nesting owner drops orphan steps;
-        // its Run's protected starter was already filtered above, not inferred from the graph.
-        const localFilter = step ? { ...filter, startedBy: ['you', 'agents', 'triggers'] as const } : filter;
-        if (matchSessionListRowLocalFilter(row, item.serverId ?? '', localFilter,
-            { nowMs: params.nowMs ?? Date.now(), workspaceRefs: params.workspaceRefs, storageKind: item.storageKind,
-                viewerAccountId: params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(item.serverId) || item.serverId || '') }) !== 'match') return false;
-        return step ? filter.show !== 'sessions' : filter.show !== 'runs';
+        const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+        if (!matchesSessionListStorageFilter(entry, storageFilter)) return false;
+        const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+        return Boolean(key && params.supplementalNeedsYouSessionKeys?.has(key))
+            || sessionListItemMatchesWorkFilter(entry, filter);
     });
     const summaryByKey = new Map(runs.map((run) => [JSON.stringify([run.serverId, run.summary.id]), run.summary]));
+    const runGroups = new Map<string, WorkflowRunGroup>();
+    // Header titles also read these localized fallbacks; a language change re-projects every Run.
+    const fallbackTitles = `${t('common.loading')}\u0000${t('workflows.title')}\u0000${describeWorkStatusBucket('needs_you')}`;
+    const attentionPlacement = params.sessionListAttentionPlacementV1 !== 'inPlace' && params.attentionPlacement?.mode === 'global';
+    const viewerAccountIdFor = (serverId: string) => params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
     for (const { serverId, summary } of runs) {
+        // A Run whose summary and Project inputs are unchanged keeps its row and group header.
+        const retained = projectedRunRowBySummary.get(summary);
+        if (retained && retained.serverId === serverId && retained.resolver === resolveRunProject
+            && retained.workspaceRefs === params.workspaceRefs && retained.censusServerId === params.workspaceRefsServerId
+            && retained.viewerAccountId === viewerAccountIdFor(serverId) && retained.fallbackTitles === fallbackTitles
+            && retained.attentionPlacement === attentionPlacement) {
+            const group = runGroups.get(retained.groupKey);
+            if (group) group.rows.push(retained.row);
+            else runGroups.set(retained.groupKey, { rows: [retained.row], header: retained.header });
+            continue;
+        }
         const section = isTerminalWorkflowRunState(summary.state) ? 'inactive' : 'active';
         const where = summary.where;
         const scope = where ? normalizeSessionFolderWorkspaceRef({
@@ -1457,26 +1560,64 @@ function projectWorkflowRunRows(
         const reference = where?.workspaceRefId ? normalizeSessionFolderWorkspaceRef({
             t: 'workspaceRef', serverId, workspaceRefId: where.workspaceRefId,
         }) : null;
-        const header = headers.find((item) => item.headerKind === 'project' && item.serverId === serverId
-            && (params.sessionListLayoutChoice !== 'active_inactive' || headerSections.get(item) === section)
-            && (item.workspace && (reference && compareSessionFolderWorkspaceRefs(item.workspace, reference)
-                || scope && compareSessionFolderWorkspaceRefs(item.workspace, scope))));
-        const workspace = header?.workspace ?? reference ?? scope;
-        const groupKey = header?.groupKey ?? JSON.stringify(['workflow_runs', serverId,
-            params.sessionListLayoutChoice === 'active_inactive' ? section : null,
-            workspace ? buildSessionFolderWorkspaceRefKey(workspace) : null]);
+        const census = admitProjectWorkspaceCensusForSubject({
+            subject: { kind: 'run', ownerAccountId: summary.ownerAccountId }, rowServerId: serverId,
+            censusServerId: params.workspaceRefsServerId,
+            viewerAccountId: params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId),
+            workspaceRefs: params.workspaceRefs, sessionProjectKeyResolver: resolveRunProject,
+        });
+        const resolved = census.sessionProjectKeyResolver?.(where ? {
+            ...(where.workspaceRefId ? { workspaceId: where.workspaceRefId } : {}), machineId: where.machineId, path: where.directory,
+        } : null, serverId);
+        const project = resolved?.kind === 'resolved' ? resolved.projectKey : undefined;
+        const projectGroupKey = project ? projectGroupIdentityKey(project) : sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(
+            serverId, resolveSessionProjectGroupingKeyParts(where ? { machineId: where.machineId, path: where.directory } : null),
+        ));
+        const needsYou = attentionPlacement && isWorkStatusNeedsYou(resolveWorkStatusTone({
+            kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary),
+        }));
+        const groupKey = needsYou ? ATTENTION_PLACEMENT_GROUP_KEY_V1 : projectGroupKey;
+        const fallbackIdentity = project ? null : readSessionWorkspaceFallbackIdentity(projectGroupKey);
+        const workspace = reference ?? scope;
+        const baseline = project ? projectDisplay.get(projectGroupKey)?.baseline : null;
         const row: Extract<SessionListIndexItem, { type: 'workflow_run' }> = {
-            type: 'workflow_run', runId: summary.id, serverId, groupKey, groupKind: 'project', section,
+            type: 'workflow_run', runId: summary.id, serverId, groupKey, groupKind: needsYou ? 'attention' : 'project', section,
             ...(workspace ? { workspace } : {}),
         };
-        let insertAt = -1;
-        for (let i = 0; i < output.length; i += 1) if (output[i]?.groupKey === groupKey) insertAt = i + 1;
-        if (insertAt >= 0) output.splice(insertAt, 0, row);
-        else output.push({ type: 'header', headerKind: 'project', groupKey, serverId,
-            title: where?.directory ?? t('workflows.title'), ...(workspace ? { workspace } : {}),
-            ...(where ? { workspaceScopeHint: { serverId, machineId: where.machineId, rootPath: where.directory } } : {}),
-        }, row);
+        const header: WorkflowRunGroup['header'] = needsYou ? {
+            type: 'header', headerKind: 'attention', groupKey, title: describeWorkStatusBucket('needs_you'),
+        } : { type: 'header', headerKind: 'project', groupKey,
+            workspaceKey: fallbackIdentity ? buildSessionWorkspaceFallbackOrderKey(fallbackIdentity) : groupKey, serverId,
+            title: project ? projectDisplay.get(groupKey)?.title ?? t('common.loading') : where?.directory ?? t('workflows.title'),
+            ...(project ? { projectKey: project } : {}), ...(workspace ? { workspace } : {}),
+            ...(project ? { workspaceScopeHint: baseline
+                ? { serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null }
+                : where ? { workspaceScopeHint: { serverId, machineId: where.machineId, rootPath: where.directory } } : {}),
+        };
+        projectedRunRowBySummary.set(summary, { serverId, resolver: resolveRunProject, workspaceRefs: params.workspaceRefs,
+            censusServerId: params.workspaceRefsServerId, viewerAccountId: viewerAccountIdFor(serverId), fallbackTitles,
+            attentionPlacement, groupKey, row, header });
+        const group = runGroups.get(groupKey);
+        if (group) group.rows.push(row);
+        else runGroups.set(groupKey, { rows: [row], header });
     }
+    const attentionRuns = runGroups.get(ATTENTION_PLACEMENT_GROUP_KEY_V1);
+    let mergeItems = sessionItems;
+    if (attentionRuns) {
+        // A step belongs to its Run: once the Run is in Needs you, the step is shown under it there, never also as a
+        // Needs-you row of its own (fix 5, ruling 2026-11-19). Its count stays: the nested row replaces the dropped one.
+        const runKeys = new Set(attentionRuns.rows.map(row => JSON.stringify([row.serverId, row.runId])));
+        const unpromotedItems = sessionItems.filter(item => {
+            if (item.type !== 'session' || item.occurrenceRole !== 'needsYou') return true;
+            const origin = params.resolveSessionRow(item.serverId ?? null, item.sessionId)?.origin;
+            return origin?.kind !== 'run_step' || !runKeys.has(JSON.stringify([item.serverId, origin.runId]));
+        });
+        const headerIndex = unpromotedItems.findIndex(item => item.type === 'header' && item.headerKind === 'attention');
+        if (headerIndex < 0) mergeItems = [{ ...attentionRuns.header, eligibleCount: attentionRuns.rows.length }, ...unpromotedItems];
+        else mergeItems = unpromotedItems.map((item, index) => index === headerIndex && item.type === 'header'
+            ? { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length } : item);
+    }
+    const output = mergeWorkflowRunGroups(mergeItems, runGroups);
     // Placement has already assigned these bands through the canonical Session
     // owner. Adding Runs must not reclassify those rows into ordinary sections.
     const placed: SessionListIndexItem[] = [];
@@ -1488,32 +1629,19 @@ function projectWorkflowRunRows(
         (inPlacedBand ? placed : ordinary).push(item);
     }
     let arranged = output;
-    if (params.sessionListLayoutChoice === 'active_inactive') {
-        arranged = [...placed];
-        for (const section of ['active', 'inactive'] as const) {
-            const sectionItems: SessionListIndexItem[] = [];
-            let pendingHeaders: Extract<SessionListIndexItem, { type: 'header' }>[] = [];
-            for (const item of ordinary) {
-                if (item.type === 'header') {
-                    if (isPrimarySessionListSectionHeader(item)) pendingHeaders = [];
-                    else if (item.headerKind === 'server') pendingHeaders = [item];
-                    else pendingHeaders = [...pendingHeaders.filter((header) => header.headerKind === 'server'), item];
-                    continue;
-                }
-                const itemSection = item.section ?? (item.type === 'session'
-                    && params.resolveSessionRow(item.serverId, item.sessionId)?.active !== true ? 'inactive' : 'active');
-                if (itemSection !== section) continue;
-                sectionItems.push(...pendingHeaders, item);
-                pendingHeaders = [];
-            }
-            if (sectionItems.length > 0) arranged.push({ type: 'header', headerKind: section,
-                groupKey: section, title: t(section === 'active' ? 'common.active' : 'common.inactive') }, ...sectionItems);
-        }
-    }
     if (params.sessionListLayoutChoice === 'recent_activity') {
-        const activity = (item: Exclude<SessionListIndexItem, { type: 'header' }>) => item.type === 'session'
-            ? readSessionListMeaningfulActivityAt(params.resolveSessionRow(item.serverId, item.sessionId))
-            : Date.parse(summaryByKey.get(JSON.stringify([item.serverId, item.runId]))?.updatedAt ?? '') || 0;
+        // Read each row's activity once per projection, not once per sort comparison.
+        const activityByItem = new Map<Exclude<SessionListIndexItem, { type: 'header' }>, number>();
+        const activity = (item: Exclude<SessionListIndexItem, { type: 'header' }>) => {
+            let value = activityByItem.get(item);
+            if (value === undefined) {
+                value = item.type === 'session'
+                    ? readSessionListMeaningfulActivityAt(params.resolveSessionRow(item.serverId, item.sessionId))
+                    : Date.parse(summaryByKey.get(JSON.stringify([item.serverId, item.runId]))?.updatedAt ?? '') || 0;
+                activityByItem.set(item, value);
+            }
+            return value;
+        };
         const loading = ordinary.filter((item) => item.type === 'header'
             ? item.headerKind === 'loading' : item.groupKind === 'loading');
         const work = ordinary.filter((item): item is Exclude<SessionListIndexItem, { type: 'header' }> => item.type !== 'header' && item.groupKind !== 'loading')
@@ -1529,24 +1657,127 @@ function projectWorkflowRunRows(
     return pruneOrphanHeaders(nested, { keepEmptyFolders: filter.show !== 'runs' });
 }
 
-export function computeVisibleSessionListIndex(
+function matchesSessionListStorageFilter(entry: SessionMembership | undefined, storageFilter?: SessionListStorageFilter): boolean {
+    return storageFilter === undefined || storageFilter === 'all' || entry?.sourceKind === storageFilter;
+}
+
+function sessionListItemMatchesWorkFilter(entry: SessionMembership | undefined, filter: SessionListFilterV1): boolean {
+    const step = entry?.row?.origin?.kind === 'run_step';
+    // A step represents an admitted native Run; only its Run's protected starter
+    // is filtered. The nesting owner removes a step when its Run is absent.
+    return entry?.match === 'match' && (step ? filter.show !== 'sessions' : filter.show !== 'runs');
+}
+
+function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams,
+    membership: SessionListWorkMembershipProjection): ComputeVisibleSessionListIndexParams {
+    if (!params.workFilter || (!params.supplementalNeedsYouSessionKeys?.size
+        && !(params.attentionInteractionHeld && params.previousPresentedIndex?.length))) return params;
+    const ordinaryKeys = new Set<string>();
+    const sourceKeys = new Set<string>();
+    for (const item of params.source ?? []) {
+        if (item.type !== 'session') continue;
+        const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+        if (!entry?.row || !matchesSessionListStorageFilter(entry, params.storageFilter)) continue;
+        const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+        if (!key) continue;
+        sourceKeys.add(key);
+        if (sessionListItemMatchesWorkFilter(entry, params.workFilter)) ordinaryKeys.add(key);
+    }
+    const supplementalKeys = new Set<string>();
+    for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
+        if (sourceKeys.has(key) && !ordinaryKeys.has(key)) supplementalKeys.add(key);
+    }
+    if (params.attentionInteractionHeld) {
+        for (const item of params.previousPresentedIndex ?? []) {
+            if (item.type !== 'session' || item.supplementalAttention !== true) continue;
+            const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+            if (key && sourceKeys.has(key)) supplementalKeys.add(key);
+        }
+    }
+    // Filter before nesting: an outside shortcut cannot bring quiet relatives or
+    // lend a Top occurrence a base anchor that is absent from the selected space.
+    const source = pruneOrphanHeaders((params.source ?? []).flatMap((item): SessionListIndexItem[] => {
+        if (item.type !== 'session') return [item];
+        const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+        if (!key || (!ordinaryKeys.has(key) && !supplementalKeys.has(key))) return [];
+        if (supplementalKeys.has(key)) return [item.supplementalAttention ? item : { ...item, supplementalAttention: true }];
+        if (!item.supplementalAttention) return [item];
+        const { supplementalAttention: _previousSupplement, ...ordinary } = item;
+        return [ordinary];
+    }));
+    // The supplied set is the space's include-everywhere choice: a held list without that choice and without a held
+    // outside row keeps it absent, so Needs you does not read "from everywhere" while the pointer rests on it (F3).
+    const includesEverywhere = params.supplementalNeedsYouSessionKeys !== undefined || supplementalKeys.size > 0;
+    return { ...params, source, supplementalNeedsYouSessionKeys: includesEverywhere ? supplementalKeys : undefined };
+}
+
+/** Project group headers ranked by their first Run in the served window order. */
+function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
+    runs: NonNullable<ComputeVisibleSessionListIndexParams['workflowRuns']>): SessionListIndexItem[] {
+    const rankByRun = new Map(runs.map((run, index) => [JSON.stringify([run.serverId, run.summary.id]), index]));
+    const groups: { header: SessionListIndexItem; rank: number }[] = [];
+    let current: { header: SessionListIndexItem; rank: number } | null = null;
+    for (const item of items) {
+        if (item.type === 'header') {
+            if (item.headerKind === 'folder') continue;
+            current = item.headerKind === 'project' ? { header: item, rank: Number.POSITIVE_INFINITY } : null;
+            if (current) groups.push(current);
+        } else if (current && item.type === 'workflow_run') {
+            current.rank = Math.min(current.rank, rankByRun.get(JSON.stringify([item.serverId, item.runId])) ?? Number.POSITIVE_INFINITY);
+        }
+    }
+    return groups.sort((left, right) => left.rank - right.rank).map(group => group.header);
+}
+
+function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: ComputeVisibleSessionListIndexParams,
+    membership: SessionListWorkMembershipProjection): SessionListIndexItem[] {
+    const withRuns = projectWorkflowRunRows(visible, params, membership);
+    const projected = (params.sessionListLayoutChoice ?? 'projects') === 'projects'
+        ? completeSessionProjectGroupOrder({ source: withRuns,
+            // Runs-only shows no Session: its folders are seeded by the Runs it shows, newest
+            // first (the window's server order), not by a Sessions corpus it does not present.
+            creationSeed: membership.filter.show === 'runs' ? seedRunsOnlyProjectGroups(withRuns, params.workflowRuns ?? []) : params.source ?? [],
+            previousPresentedIndex: params.previousPresentedIndex, savedOrder: params.sessionWorkspaceOrderV1 ?? {} })
+        : withRuns;
+    if (params.sessionListAttentionPlacementV1 === 'top') {
+        const promoted = new Set(projected.flatMap(item => item.type === 'session'
+            && (item.occurrenceRole === 'needsYou' || item.occurrenceRole === 'working')
+            ? [normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey] : []));
+        return pruneOrphanHeaders(projected.filter(item => item.type !== 'session'
+            || item.occurrenceRole === 'needsYou' || item.occurrenceRole === 'working'
+            || item.reportsParent === true
+            || !promoted.has(normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey)));
+    }
+    return params.sessionListAttentionPlacementV1 === 'inPlace' && params.supplementalNeedsYouSessionKeys?.size
+        ? restoreSessionListContextHeaders(reconcileSupplementalSessionListAttention({ source: projected,
+            supplementalKeys: params.supplementalNeedsYouSessionKeys,
+            previousPresentedIndex: params.previousPresentedIndex,
+            holdMembership: params.attentionInteractionHeld === true }), projected)
+        : projected;
+}
+
+function computeVisibleSessionListIndexWithMembership(
     inputParams: ComputeVisibleSessionListIndexParams,
+    membership: SessionListWorkMembershipProjection,
+    observeEligibleItems: (items: readonly SessionListIndexItem[]) => void,
 ): SessionListIndexItem[] | null {
     const source = inputParams.source ?? (inputParams.workflowRuns?.length ? [] : null);
     if (!source) return null;
-    const params: ComputeVisibleSessionListIndexParams = {
+    const params = admitSupplementalAttention({
         ...inputParams,
         source,
         resolveSessionRow: resolveEachSessionRowOnce(inputParams.resolveSessionRow),
-    };
+    }, membership);
     if (!syncPerformanceTelemetry.isEnabled()) {
         const visible = computeVisibleSessionListIndexUnmeasured(params);
-        return visible ? projectWorkflowRunRows(visible, params) : visible;
+        observeEligibleItems(visible ?? []);
+        return visible ? projectVisibleSessionListRows(visible, params, membership) : visible;
     }
 
     const startedAtMs = nowMs();
     const telemetrySink: VisibleSessionListTelemetrySink = {};
     const result = computeVisibleSessionListIndexUnmeasured(params, telemetrySink);
+    observeEligibleItems(result ?? []);
     const sessionCount = countSessionItems(source);
     const projectionTelemetry = telemetrySink.projectionTelemetry ?? {
         missingPinnedSessionKeys: 0,
@@ -1567,15 +1798,247 @@ export function computeVisibleSessionListIndex(
             missingPinnedSessionKeys: projectionTelemetry.missingPinnedSessionKeys,
             visiblePlaceholderRows: projectionTelemetry.visiblePlaceholderRows,
             customOrder: countOrderedGroups(params.sessionListGroupOrderV1),
-            attentionPlacementEnabled: normalizeSessionListAttentionPlacementMode(params.attentionPlacement?.mode) === 'off' ? 0 : 1,
-            attentionPlacementGlobal: normalizeSessionListAttentionPlacementMode(params.attentionPlacement?.mode) === 'global' ? 1 : 0,
-            attentionPlacementWithinGroups: normalizeSessionListAttentionPlacementMode(params.attentionPlacement?.mode) === 'withinGroups' ? 1 : 0,
-            workingPlacementEnabled: normalizeSessionListWorkingPlacementMode(params.workingPlacement?.mode) === 'off' ? 0 : 1,
-            workingPlacementGlobal: normalizeSessionListWorkingPlacementMode(params.workingPlacement?.mode) === 'global' ? 1 : 0,
-            workingPlacementWithinGroups: normalizeSessionListWorkingPlacementMode(params.workingPlacement?.mode) === 'withinGroups' ? 1 : 0,
+            attentionPlacementEnabled: params.sessionListAttentionPlacementV1 !== 'inPlace' ? 1 : 0,
+            attentionPlacementGlobal: params.sessionListAttentionPlacementV1 !== 'inPlace' ? 1 : 0,
+            workingPlacementEnabled: params.sessionListAttentionPlacementV1 !== 'inPlace' ? 1 : 0,
+            workingPlacementGlobal: params.sessionListAttentionPlacementV1 !== 'inPlace' ? 1 : 0,
             presentationEnabled: params.presentation.enabled === true ? 1 : 0,
-            storageFilter: params.storageFilterApplied === true ? 1 : 0,
+            storageFilter: params.storageFilter && params.storageFilter !== 'all' ? 1 : 0,
         },
     );
-    return result ? projectWorkflowRunRows(result, params) : result;
+    return result ? projectVisibleSessionListRows(result, params, membership) : result;
+}
+
+/**
+ * Every fact the passes of this projection read from one Session row, with the projection's other
+ * inputs fixed: work status and awareness coverage (group rollups), global placement, ordering and
+ * date grouping, corpus and inactive filtering, report nesting, storage kind, and the facts accepted
+ * Project grouping resolves from. A pass that starts reading another row field adds it here.
+ */
+function readVisibleSessionListRowFacts(
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    row: SessionListRenderableSession,
+    params: ComputeVisibleSessionListIndexParams,
+    nowMs: number,
+): readonly unknown[] {
+    const { facts, status } = readSessionListRowWorkStatus(row, nowMs);
+    const ordering = buildSessionListSessionOrderingKey({ item, row });
+    return [
+        JSON.stringify(status), isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown'),
+        ...readSessionListRowPlacementFacts({ session: row,
+            sessionKey: normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '',
+            standingPolicy: params.attentionPlacement?.standingPolicy, nowMs }),
+        ordering.updated.bucket, ordering.updated.createdAtSecondary, ordering.createdAt, readSessionListMeaningfulActivityAt(row),
+        row.active === true, row.keepVisibleWhenInactive === true, row.archivedAt != null, row.archiving === true,
+        row.metadata == null, row.origin?.kind ?? null, row.origin?.kind === 'run_step' ? row.origin.runId ?? null : null,
+        readSessionManagerSessionIdV1(row), getSessionStorageKind(row),
+        // Accepted Project grouping and storage kind resolve from these by identity.
+        row.metadata, row.metadataLayoutVersion, row.projectKey, row.ownerAccountId, row.access, row.accessLevel,
+    ];
+}
+
+function isSameSessionMembershipEntry(left: SessionMembership | undefined, right: SessionMembership | undefined): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.match === right.match && left.sourceKind === right.sourceKind && left.ordinary === right.ordinary
+        && left.storageKind === right.storageKind && JSON.stringify(left.status ?? null) === JSON.stringify(right.status ?? null);
+}
+
+/**
+ * A known row-level change (only these Sessions' rows changed since `previous`, every other input is
+ * the same) keeps the previous arranged list when no changed listed row changed a fact this projection
+ * reads: it returns that projection with membership re-admitted for those rows alone. `null` means a
+ * fact changed, so the caller runs the complete projection. Condition value counts read more per-row
+ * facts and always take the complete projection.
+ */
+export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
+    params: ComputeVisibleSessionListIndexParams;
+    previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts'>;
+    changedSessionIds: ReadonlySet<string>;
+    resolvePreviousSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'];
+}>): VisibleSessionListProjection | null {
+    const { params, previous, changedSessionIds } = input;
+    if (params.conditionValueCountRequest || !previous.items) return null;
+    const nowMs = params.nowMs ?? Date.now();
+    if (previous.membership.nowMs !== nowMs) return null;
+    const membership = projectWorkMembership({ ...params, previousMembership: previous.membership,
+        rowOnlyChangeSinceMembership: changedSessionIds });
+    const seen = new Set<string>();
+    const checkItem = (item: Extract<SessionListIndexItem, { type: 'session' }>): boolean => {
+        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+        if (seen.has(key)) return true;
+        seen.add(key);
+        if (!isSameSessionMembershipEntry(previous.membership.sessions.get(key), membership.sessions.get(key))) return false;
+        const before = input.resolvePreviousSessionRow(item.serverId, item.sessionId);
+        const after = params.resolveSessionRow(item.serverId, item.sessionId);
+        if (before === after) return true;
+        if (!before || !after) return false;
+        const beforeFacts = readVisibleSessionListRowFacts(item, before, params, nowMs);
+        const afterFacts = readVisibleSessionListRowFacts(item, after, params, nowMs);
+        return !beforeFacts.some((fact, index) => !Object.is(fact, afterFacts[index]));
+    };
+    const sourceIndex = getSourceSessionIndex(params.source);
+    const attentionIndex = getSourceSessionIndex(params.attentionSource);
+    for (const sessionId of changedSessionIds) {
+        const srcMatches = sourceIndex?.bySessionId.get(sessionId);
+        if (srcMatches) {
+            for (let i = 0; i < srcMatches.length; i += 1) {
+                if (!checkItem(srcMatches[i]!)) return null;
+            }
+        }
+        const attMatches = attentionIndex?.bySessionId.get(sessionId);
+        if (attMatches) {
+            for (let i = 0; i < attMatches.length; i += 1) {
+                if (!checkItem(attMatches[i]!)) return null;
+            }
+        }
+    }
+    // Group subjects keep their previous answers: no changed row changed its status or coverage.
+    return { ...previous, items: previous.items, membership: { ...membership,
+        groupSubjects: previous.membership.groupSubjects, groupRollups: previous.membership.groupRollups,
+        conditionValueCountProjection: previous.membership.conditionValueCountProjection } };
+}
+
+/** Membership and distinct result truth accompany the same existing arranged list projection. */
+export function computeVisibleSessionListProjection(inputParams: ComputeVisibleSessionListIndexParams): VisibleSessionListProjection {
+    let params: ComputeVisibleSessionListIndexParams = { ...inputParams, resolveSessionRow: resolveEachSessionRowOnce(inputParams.resolveSessionRow) };
+    const hidden = params.recordingHiddenSessionKeys;
+    if (hidden?.size) {
+        const excludeHidden = <T extends null | undefined>(items: readonly SessionListIndexItem[] | T): readonly SessionListIndexItem[] | T => items?.filter(item =>
+            item.type !== 'session' || !hidden.has(normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '')) ?? items;
+        // Admission precedes pins, retained attention and child nesting: none can reintroduce a private row.
+        params = { ...params, source: excludeHidden(params.source), attentionSource: excludeHidden(params.attentionSource),
+            previousPresentedIndex: excludeHidden(params.previousPresentedIndex),
+            pinnedSessionKeysV1: params.pinnedSessionKeysV1.filter(key => !hidden.has(key)),
+            supplementalNeedsYouSessionKeys: params.supplementalNeedsYouSessionKeys
+                ? new Set([...params.supplementalNeedsYouSessionKeys].filter(key => !hidden.has(key))) : undefined };
+    }
+    let membership = projectWorkMembership(params);
+    const conditionValueCountProjection = projectSessionListConditionValueCounts(params, membership);
+    membership = { ...membership, conditionValueCountProjection };
+    let attentionFactsUnavailable = false;
+    const liveSupplementKeys = params.includeNeedsYouEverywhere ? new Set<string>() : undefined;
+    if (params.includeNeedsYouEverywhere && membership.filter.show !== 'runs') {
+        const keys = new Set(params.supplementalNeedsYouSessionKeys);
+        const appended: SessionListIndexItem[] = [];
+        const seen = new Set<string>();
+        const retained = params.attentionInteractionHeld ? new Set(params.previousPresentedIndex?.flatMap(item => item.type === 'session'
+            && item.supplementalAttention ? [normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey] : [])) : undefined;
+        for (const item of [...params.source ?? [], ...params.attentionSource ?? []]) {
+            if (item.type !== 'session') continue;
+            const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            const attention = entry?.status?.attentionType;
+            const needsYou = Boolean(attention && inboxItemViewV1(attention) === 'needs_you');
+            if (!entry?.row || entry.match === 'match' || (!needsYou && !retained?.has(key))
+                || !sessionListRowMatchesCorpus(entry.row, params.corpusStorage)
+                || !matchesSessionListStorageFilter(entry, params.storageFilter)
+                || !matchesSessionListStorageFilter(entry, membership.filter.source)) continue;
+            // The structural query proves its fixed Team audience only for its
+            // own corpus. Ordinary compact rows carry no admitted Team census.
+            const homeId = resolveServerProfileScopeIdForIdentifier(item.serverId) || item.serverId || '';
+            if (params.fixedTeam && (!entry.ordinary || !params.fixedTeamQueryServerIds?.has(homeId))) {
+                attentionFactsUnavailable ||= needsYou;
+                continue;
+            }
+            keys.add(key);
+            if (needsYou) liveSupplementKeys?.add(key);
+            if (!entry.ordinary) appended.push(item);
+        }
+        params = { ...params, source: appended.length ? [...params.source ?? [], ...appended] : params.source,
+            supplementalNeedsYouSessionKeys: keys };
+    }
+    const matchedEntityIds = new Set<string>();
+    let items = computeVisibleSessionListIndexWithMembership(params, membership, eligibleItems => {
+        if (membership.filter.show === 'runs') return;
+        for (const item of eligibleItems) {
+            if (item.type !== 'session') continue;
+            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            if (entry?.ordinary && entry.match === 'match' && entry.row?.origin?.kind !== 'run_step'
+                && matchesSessionListStorageFilter(entry, params.storageFilter)) matchedEntityIds.add(buildSessionListIndexEntityId(item));
+        }
+    });
+    const attentionSupplementEntityIds = new Set<string>();
+    if (params.supplementalNeedsYouSessionKeys?.size) {
+        for (const item of params.source ?? []) {
+            if (item.type !== 'session') continue;
+            const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
+            if (!key || !params.supplementalNeedsYouSessionKeys.has(key)) continue;
+            if (liveSupplementKeys && !liveSupplementKeys.has(key)) continue;
+            const entry = membership.sessions.get(JSON.stringify([item.serverId ?? '', item.sessionId]));
+            if (entry?.row && entry.match !== 'match' && matchesSessionListStorageFilter(entry, params.storageFilter)) {
+                attentionSupplementEntityIds.add(buildSessionListIndexEntityId(item));
+            }
+        }
+    }
+    let unavailable = attentionFactsUnavailable;
+    for (const entry of membership.sessions.values()) {
+        if (!entry.ordinary || !matchesSessionListStorageFilter(entry, params.storageFilter)) continue;
+        if (membership.filter.show === 'runs' || entry.row?.origin?.kind === 'run_step') continue;
+        if (entry.match === 'unavailable') unavailable = true;
+    }
+    if (params.corpusStorage !== 'archived' && params.storageFilter !== 'direct' && canSessionListFilterIncludeRunsV1(membership.filter)) {
+        for (const entry of membership.runs.values()) {
+            if (entry.match === 'unavailable') unavailable = true;
+            if (entry.match === 'match') {
+                matchedEntityIds.add(buildSessionListIndexEntityId({ type: 'workflow_run', serverId: entry.serverId, runId: entry.summary.id }));
+            }
+        }
+    }
+    const matchedCount = matchedEntityIds.size;
+    if (items) {
+        const previous = params.previousMembership;
+        const changedSubjectKeys = new Set<string>();
+        const derivedSubjects = new Map<string, SessionListGroupSubject>();
+        const deriveSubject = (item: Exclude<SessionListIndexItem, { type: 'header' }>): SessionListGroupSubject => {
+            const key = buildSessionListIndexEntityId(item);
+            const derived = derivedSubjects.get(key);
+            if (derived) return derived;
+            const membershipKey = JSON.stringify([item.serverId ?? '', item.type === 'session' ? item.sessionId : item.runId]);
+            const entry = item.type === 'session' ? membership.sessions.get(membershipKey) : membership.runs.get(membershipKey);
+            const oldEntry = item.type === 'session' ? previous?.sessions.get(membershipKey) : previous?.runs.get(membershipKey);
+            const oldSubject = previous?.groupSubjects?.get(key);
+            const unchanged = oldEntry?.viewerAccountId === entry?.viewerAccountId && previous?.nowMs === membership.nowMs
+                && (item.type === 'session'
+                    ? previous?.sessions.get(membershipKey)?.row === membership.sessions.get(membershipKey)?.row
+                    : previous?.runs.get(membershipKey)?.summary === membership.runs.get(membershipKey)?.summary);
+            let subject: SessionListGroupSubject;
+            if (unchanged && oldSubject) subject = oldSubject;
+            else if (item.type === 'session') {
+                const row = membership.sessions.get(membershipKey)?.row;
+                if (!row) subject = { status: null, coverage: 'unavailable' };
+                else {
+                    const { facts, status } = readSessionListRowWorkStatus(row, membership.nowMs);
+                    subject = { status: membership.sessions.get(membershipKey)?.status ?? status,
+                        coverage: isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown') ? 'complete' : 'unavailable' };
+                }
+            } else {
+                const summary = membership.runs.get(membershipKey)?.summary;
+                subject = summary ? { status: resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }), coverage: 'complete' }
+                    : { status: null, coverage: 'unavailable' };
+            }
+            derivedSubjects.set(key, subject);
+            if (subject !== oldSubject) changedSubjectKeys.add(key);
+            return subject;
+        };
+        // Admission follows the final arranged rows, including retained attention and
+        // project/date ordering. Reuse payload facts, never infer grouping from inputs.
+        for (const item of items) {
+            if (item.type !== 'header') deriveSubject(item);
+        }
+        const groupRollups = projectSessionListIndexGroupRollups({ items, subjects: derivedSubjects, changedSubjectKeys: [...changedSubjectKeys],
+            previous: previous?.groupRollups,
+            coverage: params.groupCoverage === 'unavailable' ? 'unavailable'
+                : unavailable ? matchedCount > 0 ? 'partial' : 'unavailable' : params.groupCoverage });
+        items = groupRollups.items;
+        membership = { ...membership, groupSubjects: derivedSubjects, groupRollups };
+    }
+    return { items, membership, conditionValueCounts: conditionValueCountProjection?.result, matchedEntityIds, attentionSupplementEntityIds, filterResult: { matchedCount, attentionSupplementCount: attentionSupplementEntityIds.size,
+        coverage: unavailable ? matchedCount > 0 ? 'partial' : 'unavailable' : items === null ? 'unavailable' : 'complete' } };
+}
+
+export function computeVisibleSessionListIndex(inputParams: ComputeVisibleSessionListIndexParams): SessionListIndexItem[] | null {
+    return computeVisibleSessionListProjection(inputParams).items;
 }

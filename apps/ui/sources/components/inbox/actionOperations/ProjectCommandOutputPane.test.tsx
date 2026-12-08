@@ -1,3 +1,5 @@
+import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
+import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -37,6 +39,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
   (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(rpc));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -55,7 +59,7 @@ beforeEach(async () => {
   await homes.reset();
   actionOperationStore.reset();
   rpc.mockImplementation(async ({ method, payload }) => {
-    if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES || method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ) {
+    if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) {
       return TerminalStreamReadResponseSchema.parse({ ok: true, terminalId: payload.terminalId, frames: [
         { t: 'exit', terminalId: payload.terminalId, byteOffset: 0, exitCode: 1, signal: null },
       ], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true });
@@ -67,17 +71,19 @@ beforeEach(async () => {
     if (method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: [], nextCursor: null };
     throw new Error(`unexpected_rpc:${method}`);
   });
-  storage.getState().applyLocalSettings({ appPaneScopesV1: {} });
+  (replacePersistentUiStateForTest(paneUiState, PersistedPaneScopesSchema.parse({})), storage.getState().applyLocalSettings({ }));
 });
 
 describe('terminal-less Project command output', () => {
-  it.each(['projectCommand', 'machineEnvironment'] as const)('shows canonical terminal-less $0 review, uncertainty and settled states', async (kind) => {
+  it.each(['projectCommand', 'machineSetup', 'directMachineSetup'] as const)('shows canonical terminal-less $0 review, uncertainty and settled states', async (variant) => {
+    const kind = variant === 'directMachineSetup' ? 'machineSetup' : variant;
     const { ProjectCommandOutputPane } = await import('./ProjectCommandOutputPane');
     const base: ActionOperationProjection = {
       serverId: 'home', observation: 'available', isUnavailableProjection: false,
-      snapshot: { version: 1, operationId: 'op', revision: 1, actionId: 'projects.prepare', state: 'accepted',
+      snapshot: { version: 1, operationId: 'op', revision: 1, actionId: kind === 'machineSetup' ? 'machines.setup.apply' : 'projects.prepare', state: 'accepted',
         scope: { accountId: 'account', machineId: 'machine' }, title: 'Setup', createdAt: 1, cancellation: 'supported',
-        domainRef: kind === 'machineEnvironment' ? { kind, serverId: 'home', machineId: 'machine', preset: { id: 'preset', revision: 4 } }
+        domainRef: kind === 'machineSetup' ? { kind, serverId: 'home', machineId: 'machine',
+            ...(variant === 'machineSetup' ? { preset: { id: 'preset', revision: 4 } } : {}) }
             : { kind, purpose: 'setup', serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace', cwd: '/repo' } },
     };
     for (const snapshot of [
@@ -105,7 +111,7 @@ describe('Project command output with a docked terminal', () => {
       domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'home', machineId: 'machine',
         workspaceRefId: 'workspace', cwd: '/repo', terminalId: 'pty-1' } },
   };
-  const render = async (host = true, openInTerminal = true, owner?: 'wait' | 'script') => {
+  const render = async (host = true, openInTerminal = true, owner?: 'wait' | 'script' | 'setup') => {
     viewportWidth = openInTerminal ? 1200 : 390;
     const serverId = await homes.addHome({ name: 'Project Home', serverUrl: 'https://project-output.test', accountId: 'account' });
     storage.getState().activateProfileScope({ serverId, accountId: 'account' });
@@ -129,7 +135,9 @@ describe('Project command output with a docked terminal', () => {
     const running: ActionOperationProjection = { ...withTerminal, serverId, snapshot: { ...withTerminal.snapshot,
       domainRef: { kind: 'projectCommand', purpose: 'script', serverId, machineId: 'machine',
         workspaceRefId: 'workspace', cwd: '/repo', terminalId: 'pty-1' } } };
-    const operation: ActionOperationProjection = owner ? { ...running,
+    const operation: ActionOperationProjection = owner === 'setup' ? { ...running,
+      snapshot: ActionOperationSnapshotV1Schema.parse({ ...running.snapshot, actionId: 'machines.setup.apply', startedAt: 2,
+        domainRef: { kind: 'machineSetup', serverId, machineId: 'machine', terminalId: 'pty-1' } }) } : owner ? { ...running,
       snapshot: ActionOperationSnapshotV1Schema.parse({ ...running.snapshot, state: 'failed', revision: 2, startedAt: 2, settledAt: 3,
         error: { errorCode: 'project_command_step_failed', error: 'failed' },
         domainRef: { ...running.snapshot.domainRef, exitCode: 1 } }) } : running;
@@ -140,8 +148,10 @@ describe('Project command output with a docked terminal', () => {
     const { ProjectCommandToolTimelineRowHeader } = await import('@/components/tools/shell/views/timeline/ProjectCommandToolTimelineRowHeader');
     const { readTranscriptProjectCommandCall } = await import('@/components/sessions/transcript/references/transcriptProjectCommandReference');
     const { ProjectScriptRow } = await import('@/components/projects/projectSetup/ProjectScriptRow');
+    let openThroughAction: ((fallbackToDetail?: boolean) => Promise<boolean>) | undefined;
     function OutputPane() {
-      const output = useProjectCommandOutputOpener();
+      const output = useProjectCommandOutputOpener(operation);
+      openThroughAction = (fallbackToDetail = true) => output.open(operation, { title: 'Setup', fallbackToDetail });
       if (owner === 'wait') {
         const input = WaitActionInputV1Schema.parse({ target: { kind: 'action_operation', serverId, machineId: 'machine', operationId: 'op' }, condition: { kind: 'terminal' } });
         const tool = { name: 'mcp__happier__wait', input, state: 'completed' as const,
@@ -177,7 +187,10 @@ describe('Project command output with a docked terminal', () => {
     const openOutput = () => dispatch({ type: 'terminalWorkspace', scopeId, command: { type: 'open', terminal: {
       id: 'output-member', target: { kind: 'terminal_view', machineId: 'machine', terminalId: 'pty-1', terminalKey: 'output-key', cwd: '/repo' },
     } } });
-    return { screen, scopeId, dispatch, openOutput };
+    return { screen, scopeId, dispatch, openOutput, openThroughAction: (fallbackToDetail?: boolean) => {
+      if (!openThroughAction) throw new Error('Output opener not mounted');
+      return openThroughAction(fallbackToDetail);
+    } };
   };
 
   const expectInline = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
@@ -189,6 +202,22 @@ describe('Project command output with a docked terminal', () => {
     expect(Boolean(screen.findHostByTestId('project-command-output.docked'))).toBe(true);
     expect(Boolean(screen.findByTestId('project-command-output.openInTerminal'))).toBe(true);
   };
+
+  it('opens Machine Setup output in operation detail instead of a project terminal', async () => {
+    const { Modal } = await import('@/modal');
+    const { screen, scopeId, openThroughAction } = await render(true, true, 'setup');
+    vi.mocked(Modal.show).mockClear();
+    expect(screen.findByTestId('project-command-output.openInTerminal')).toBeNull();
+    await act(async () => { expect(await openThroughAction()).toBe(false); });
+    expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+      props: expect.objectContaining({ operationId: 'op' }),
+    }));
+    expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);
+    vi.mocked(Modal.show).mockClear();
+    await act(async () => { expect(await openThroughAction(false)).toBe(false); });
+    expect(Modal.show).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
 
   it('mounts the PTY inline when the host tab does not show it', async () => {
     const { screen } = await render();
@@ -220,14 +249,15 @@ describe('Project command output with a docked terminal', () => {
     await screen.unmount();
   });
 
-  it('restores inline output when the retained bottom pane is hidden and docks it again when reopened', async () => {
+  it.each(['bottom', 'right'] as const)('restores inline output when the retained %s pane is hidden and docks it again when reopened', async pane => {
     const { screen, scopeId, dispatch, openOutput } = await render();
     await openOutput();
+    if (pane === 'right') await dispatch({ type: 'openRight', scopeId, tabId: 'terminal' });
     expectDocked(screen);
-    await dispatch({ type: 'closeBottom', scopeId });
+    await dispatch({ type: pane === 'bottom' ? 'closeBottom' : 'closeRight', scopeId });
     expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toHaveLength(1);
     expectInline(screen);
-    await dispatch({ type: 'openBottom', scopeId, tabId: 'terminal' });
+    await dispatch({ type: pane === 'bottom' ? 'openBottom' : 'openRight', scopeId, tabId: 'terminal' });
     expectDocked(screen);
     await screen.unmount();
   });

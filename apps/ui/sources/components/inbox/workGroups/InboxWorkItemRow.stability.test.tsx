@@ -8,6 +8,8 @@ import { buildInboxWorkGroups, type InboxWorkItem } from '@/activity/presentatio
 import { en } from '@/text/translations/en';
 import { buildInboxItems } from '../inboxItems';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
+import { Icon } from '@/components/ui/icons/Icon';
 
 const paints = vi.hoisted(() => new Map<string, number>());
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
@@ -33,12 +35,38 @@ vi.mock('@/text', async () => {
     setPreferredLanguageFromSettings('en');
     return createTextModuleMock({ translate: (key, options) => key === 'workflows.run.attentionWaitRow' ? `${options?.step} is waiting for you`
         : key === 'workflows.run.attentionWaitRowMore' ? `${options?.step} and ${options?.count} more wait for you`
+        : key === 'workflows.run.attentionApprovalRow' ? `Approve ${options?.step}`
         : key.startsWith('files.') ? tLoose(key) : key });
 });
 const { InboxWorkItemRow } = await import('./InboxWorkItemRow');
 
 describe('Inbox Work row stability', () => {
-    it('presents an interrupted run without a hold as a neutral Update through the same Inbox mapping', async () => {
+    it('passes the complete typed snooze refusal from Inbox to the Custom form', async () => {
+        const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
+        const { InboxRowMenu } = await import('../InboxRowMenu');
+        const { SessionReminderDateTimeModal } = await import('@/components/sessions/shell/row/actionMenu/SessionReminderDateTimeModal');
+        const { Modal } = await import('@/modal');
+        const refusal = {
+            ok: false as const, errorCode: 'session_attention_changed', error: 'session_attention_changed',
+            details: { reason: 'new_agent_work' }, requestId: 'inbox-snooze-refusal',
+        };
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
+        const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'later', serverId: 'home' })}
+            settle={async () => {}} setReminder={async () => { throw createActionExecuteFailureError(refusal); }} />);
+        try {
+            await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onSelect('attention-reminder:custom'));
+            const modal = show.mock.calls[0]?.[0];
+            const form = modal?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;
+            expect(await form.onSubmit({ remindAt: Date.now() + 60_000 })).toEqual(refusal);
+            modal?.onRequestClose?.();
+        } finally {
+            await screen.unmount();
+            show.mockRestore();
+        }
+    });
+
+    it('presents an interrupted run without a hold as an Update through the shared Work mapping', async () => {
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'interrupted', state: 'interrupted' }), null);
         const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
             openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
@@ -50,10 +78,46 @@ describe('Inbox Work row stability', () => {
         const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
             presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
         const rendered = screen.tree.root.findAll(node => node.props.testID === 'inbox.run.interrupted' && node.props.status !== undefined)[0];
-        expect(rendered?.props.status).toMatchObject({ tone: 'neutral', bucket: 'idle' });
-        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'interrupted', word: 'Interrupted' } }).tone).toBe('attention');
+        expect(rendered?.props.status).toMatchObject(resolveWorkStatusTone({ kind: 'workflow_run', facts: {
+            state: 'interrupted', word: rendered?.props.status.word, failureUnseen: false, invocationAttentionRequired: false,
+            inAttentionWindow: false,
+        } }));
+    });
+    it('reads a failed Run with unavailable history in the same Updates anatomy as a named Run', async () => {
+        const summary = createWorkflowRunSummaryFixture({ id: 'failed-unreadable', state: 'failed', failureUnseen: true });
+        const row = { ...workflowRunRowFromSummary(summary, null),
+            metadata: { kind: 'unavailable', reason: 'history_not_readable' } as const };
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const item = groups.flatMap(group => group.items)[0];
+        if (!item) throw new Error('Expected failed Run');
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        expect(screen.getTextContent()).toContain('workflows.run.untitled');
+        expect(screen.getTextContent()).not.toContain('workflows.readState.historyTitle');
+        expect(screen.findAllByTestId('inbox.run.failed-unreadable.review')).toHaveLength(0);
+        expect(screen.findAll(node => node.type === Icon && node.props.name === 'timer')).toHaveLength(1);
+        await screen.unmount();
+    });
+
+    it('opens failed Run updates directly from the run row', async () => {
+        const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'failed', state: 'failed', failureUnseen: true }), null);
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const item = groups.flatMap(group => group.items)[0];
+        if (!item) throw new Error('failed_item_missing');
+        const navigate = vi.fn();
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="screen" navigate={navigate} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        await screen.pressByTestIdAsync('inbox.run.failed');
+        expect(navigate).toHaveBeenCalledWith('/workflows/runs/failed?serverId=home');
+        await screen.unmount();
     });
     it('opens the canonical PR URL as the Landing primary action even in a list-detail Inbox', async () => {
+        const restoreAuth = installSignedOutAuthForTest();
+        // URL opening is a local Action; keep its real policy/executor and mock only native Linking.
+        await import('@/sync/ops/actions/defaultActionExecutor');
+        openUrl.mockClear();
         const session = createSessionFixture({ id: 'landing', serverId: 'home' });
         const navigate = vi.fn();
         const onSelectItem = vi.fn();
@@ -63,10 +127,12 @@ describe('Inbox Work row stability', () => {
             presentation="screen" navigate={navigate} onSelectItem={onSelectItem} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
         expect(JSON.stringify(screen.tree.toJSON())).toContain(en.files.sourceControlOperations.update.pullRequests.states.open);
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('files.sourceControl.pullRequests.states.open');
-        await act(async () => { screen.findHostByTestId('inbox.landing.landing')!.props.onPress(); });
-        expect(openUrl).toHaveBeenCalledWith(item.link.url);
-        expect(navigate).not.toHaveBeenCalled();
-        expect(onSelectItem).not.toHaveBeenCalled();
+        try {
+            await act(async () => { screen.findHostByTestId('inbox.landing.landing')!.props.onPress(); });
+            await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(item.link.url));
+            expect(navigate).not.toHaveBeenCalled();
+            expect(onSelectItem).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); restoreAuth(); }
     });
     it('renders the held-step names from the Run summary through the real Inbox projection and row', async () => {
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'held', state: 'waiting_for_review', attentionRequired: true,
@@ -91,6 +157,34 @@ describe('Inbox Work row stability', () => {
         const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
             presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
         expect(JSON.stringify(screen.tree.toJSON())).toContain('Review the changelog draft and 4 more wait for you');
+    });
+    it('tells two approval-held Runs apart by the step each one waits on, from the Run summary alone', async () => {
+        const approvalRun = (id: string, stepName: string, title: string) => workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id, state: 'paused', attentionRequired: true, invocationAttentionRequired: true,
+            stepProgress: { completed: 0, total: 2, destinations: [
+                { sourceKey: '$root', blockId: `${id}-block`, ordinal: 1, name: stepName, sessionIds: [],
+                    observation: { recordId: `${id}-record`, sequence: '1', attempt: '0', contentRevision: '4',
+                        lifecycle: 'waiting_for_approval', blockKind: 'action' } },
+            ] } }), { kind: 'available', value: { title } });
+        const rows = [approvalRun('digest', 'Send the weekly digest', 'Weekly digest'), approvalRun('notes', 'Publish the release notes', 'Release notes')];
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: rows, automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const items = groups.flatMap(group => group.items);
+        expect(items).toHaveLength(2);
+        const lines: string[] = [];
+        for (const item of items) {
+            const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+                presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+            lines.push(JSON.stringify(screen.tree.toJSON()));
+            await screen.unmount();
+        }
+        // The need leads, so a narrow row that truncates the line trims the step name, never the need.
+        expect(lines[0]).toContain('Approve Send the weekly digest');
+        expect(lines[1]).toContain('Approve Publish the release notes');
+        expect(lines[0]).not.toContain('Publish the release notes');
+        // The Run's own name titles the row when the summary's metadata carries it.
+        expect(lines[0]).toContain('Weekly digest');
+        expect(lines[1]).toContain('Release notes');
     });
     it('does not repaint an unchanged real row when another Inbox run updates', async () => {
         const run = (id: string, updatedAt: string) => workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id, state: 'interrupted', updatedAt }), null);

@@ -1,10 +1,11 @@
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { Pressable, View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import type { MachinePoolMemberInputV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { MachinePoolAudienceV1, MachinePoolMemberEligibilityV1, MachinePoolMemberInputV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
@@ -21,25 +22,25 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
-import { SELECTION_LIST_MODAL_CARD_SCROLL, SelectionList, resolveSelectionListModalHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
+import { SELECTION_LIST_MODAL_MAX_HEIGHT, SELECTION_LIST_MODAL_CARD_SCROLL, SelectionList, resolveSelectionListModalHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { useMachineListByServerId, useMachineListStatusByServerId } from '@/sync/domains/state/storage';
+import { useMachineListStatusByServerId, useMachineListByServerId } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
-import { createMachinePool, deleteMachinePool, MachinePoolActionApprovalPendingError, updateMachinePool } from '@/sync/ops/machinePools';
+import { createMachinePool, deleteMachinePool, getMachinePoolMemberEligibility, MachinePoolActionApprovalPendingError, updateMachinePool } from '@/sync/ops/machinePools';
 import { useMachinePoolProjections, type MachinePoolProjection } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { randomUUID } from '@/platform/randomUUID';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
-import { resolveMachinePoolMemberLabel, resolveMachinePoolMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
+import { describeMachinePoolAvailability, resolveMachinePoolMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
 import { createMachinePoolEditorTierState, isMachinePoolHomeOffline, isMachinePoolRefreshFailed, moveMachinePoolEditorTier, normalizeMachinePoolEditorMembers, normalizeMachinePoolEditorTierState } from './machinePoolEditorModel';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
-import { useMachinesSettingsViewModel } from '../machinesSettingsViewModel';
+import { useMachinesSettingsGroups } from '../machinesSettingsViewModel';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -49,15 +50,18 @@ import {
     resolveMachinePoolDeleteFocusTargetTestId,
 } from '../sections/MachinePoolsSection';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { ManagedFieldRow } from '../managed/MachinePresetDetail';
 
-type Draft = Readonly<{ name: string; description: string; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
+type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
 const draftFromView = (view: MachinePoolViewV1 | null): Draft => {
     const tierState = createMachinePoolEditorTierState(view?.pool.members.map(({ machineId, priorityTier, enabled }) => ({ machineId, priorityTier, enabled })) ?? []);
-    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', ...tierState };
+    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', audience: view?.pool.audience ?? { kind: 'private' }, ...tierState };
 };
 const single = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] ?? '' : value ?? '';
-const MEMBER_PICKER_MAX_HEIGHT = 520;
 const NO_MACHINES: readonly Machine[] = [];
+const MORE_TEAMS = '__more_teams__';
 const tierLabel = (tier: number) => tier === 0 ? t('machinePools.primary') : t('machinePools.fallback', { number: tier });
 
 function MachinePoolSelectionListModalContent(props: Readonly<{
@@ -72,7 +76,7 @@ function MachinePoolSelectionListModalContent(props: Readonly<{
         rootStep={props.rootStep}
         selectedOptionId={null}
         listAccessibilityLabel={props.listAccessibilityLabel}
-        maxHeight={MEMBER_PICKER_MAX_HEIGHT}
+        maxHeight={SELECTION_LIST_MODAL_MAX_HEIGHT}
         heightBehavior={resolveSelectionListModalHeightBehavior()}
         keyboardHintsEnabled
         onRequestClose={props.onClose}
@@ -134,7 +138,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const { machines, machineListStatus, poolProjection } = props;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const presenceNowMs = useMachinePresenceNowMs(machines);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(binding?.scope != null, binding?.scope ?? undefined);
     const isNew = !props.poolId;
     const lifetimeCurrentRef = React.useRef(true);
     React.useEffect(() => () => { lifetimeCurrentRef.current = false; }, []);
@@ -154,6 +158,16 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const [draft, setDraft] = React.useState<Draft>(() => draftFromView(existing));
     // The saved values the draft is compared with: Save waits for a change, Create for a name.
     const [baseline, setBaseline] = React.useState<Draft>(() => draftFromView(existing));
+    const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: poolProjection?.featureEnabled === true });
+    const selectedTeamId = draft.audience.kind === 'team' ? draft.audience.teamId : '';
+    const audienceChoices = [
+        { id: '', title: t('machinePresets.ownerPersonal') },
+        ...teams.rows.filter(row => row.team.capabilities.manageSettings || row.team.id === selectedTeamId)
+            .map(row => ({ id: row.team.id, title: row.team.name })),
+        ...(selectedTeamId && !teams.rows.some(row => row.team.id === selectedTeamId)
+            ? [{ id: selectedTeamId, title: t('machinePools.teamAudience') }] : []),
+        ...(teams.hasMore ? [{ id: MORE_TEAMS, title: t('machinePresets.moreTeams') }] : []),
+    ];
     // A new pool's draft row in the Machines collection shows its name as it is typed.
     const { publish: publishMachinePoolDraftTitle } = useCollectionDraftTitle();
     React.useEffect(() => {
@@ -163,7 +177,9 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     React.useEffect(() => () => {
         if (isNew) publishMachinePoolDraftTitle('');
     }, [isNew, publishMachinePoolDraftTitle]);
-    const [saving, setSaving] = React.useState(false); const [error, setError] = React.useState<string | null>(null);
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState<string | Readonly<{ code: 'pool_not_found' }> | null>(null);
+    const [loadingEligibility, setLoadingEligibility] = React.useState(false);
     const [approvalId, setApprovalId] = React.useState<string | null>(null);
     const {
         artifact: approvalArtifact,
@@ -172,7 +188,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     } = useApprovalArtifact({ artifactId: approvalId, serverId: props.serverId });
     const approvalStatus = approvalArtifact?.header?.approvalStatus;
     const approvalPending = approvalId !== null && (
-        approvalArtifactLoading || approvalStatus === 'open' || approvalStatus === 'approved' || approvalStatus === 'executing'
+        approvalArtifactLoading || isApprovalRequestV2InFlightStatus(approvalStatus)
     );
     const retargetNavigationFocusReturn = useRetargetNavigationFocusReturnIntent();
     const pendingDeleteFocusTargetRef = React.useRef<string | null>(null);
@@ -229,25 +245,25 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     }, [props.serverId, retrying]);
     const featurePending = poolProjection === null || poolProjection.featureStatus === 'loading';
     const waitingForExisting = !isNew && pools === null && !featurePending && !refreshFailed;
-    const existingMissing = !isNew && pools !== null && !existing;
+    const existingMissing = (error !== null && typeof error !== 'string') || (!isNew && pools !== null && !existing);
     const featureUnavailable = poolProjection?.ready === true && !poolProjection.featureEnabled;
     // A direct route must never turn an unknown, malformed, or disabled feature decision into
     // write authority. The shared projection is the decision owner; the editor only consumes its
     // positive enabled result.
     const waitingForFeature = (featurePending || (isNew && pools === null)) && !homeOffline && !refreshFailed;
     const formDisabled = saving
+        || loadingEligibility
         || approvalPending
         || homeOffline
         || !poolProjection?.featureEnabled
         || waitingForExisting
-        || existingMissing;
-    const eligibleMachines = React.useMemo(() => machines.filter((machine) => (
-        isPersistentMachine(machine)
-        &&
-        !(typeof machine.revokedAt === 'number' && machine.revokedAt > 0)
-        && !machine.replacedByMachineId
-    )), [machines]);
-    const availableMachines = React.useMemo(() => eligibleMachines.filter((machine) => !draft.members.some((member) => member.machineId === machine.id)), [draft.members, eligibleMachines]);
+        || existingMissing
+        || existing?.access?.canManage === false;
+    const availableMachines = React.useMemo(() => {
+        const memberIds = new Set(draft.members.map(member => member.machineId));
+        return machines.filter(machine => !memberIds.has(machine.id));
+    }, [draft.members, machines]);
+    const [memberEligibility, setMemberEligibility] = React.useState<readonly MachinePoolMemberEligibilityV1[]>([]);
     // Saved members carry the state the server reports, which names a member this Home no longer lists.
     const orderedMembers = React.useMemo(() => {
         const labels = resolveMachinePoolMemberLabels(draft.members.map((member) => ({
@@ -265,59 +281,92 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         if (!firstInvalid) return;
         restoreFocusToBestTarget(getMemberRowRef(firstInvalid.member.machineId));
     }, [getMemberRowRef, invalidMemberIds, orderedMembers]);
-    const memberPickerStep = React.useMemo<SelectionListStep>(() => ({
-        id: 'machine-pool-members',
-        inputPlaceholder: t('modelPickerOverlay.searchPlaceholder'),
-        emptyStateLabel: t('machinePools.noMachines'),
-        sections: [{
-            kind: 'static',
-            id: 'machines',
-            options: availableMachines.map((machine) => {
-                const label = resolveMachinePoolMemberLabel({ machineId: machine.id }, machines);
-                const presence = resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null);
-                const status = presence.status === 'online' ? t('status.online') : presence.status === 'offline' ? t('status.offline') : t('common.unknown');
-                return {
-                    id: machine.id,
-                    testID: `settings.machinePools.editor.memberPicker.${machine.id}`,
-                    label,
-                    subtitle: status,
-                    accessibilityLabel: `${label}. ${status}`,
-                    disabled: false,
-                };
-            }),
-        }],
-    }), [availableMachines, machines, binding, presenceNowMs, reachabilityRevision]);
+    const buildMemberPickerStep = React.useCallback((eligibility: readonly MachinePoolMemberEligibilityV1[]): SelectionListStep => {
+        const eligibilityById = new Map(eligibility.map(decision => [decision.machineId, decision]));
+        const labels = resolveMachinePoolMemberLabels(availableMachines.map(machine => ({ machineId: machine.id })), machines);
+        return {
+            id: 'machine-pool-members',
+            inputPlaceholder: t('settingsMachines.searchPlaceholder'),
+            emptyStateLabel: t('machinePools.noMachines'),
+            sections: [{
+                kind: 'static',
+                id: 'machines',
+                options: availableMachines.map((machine) => {
+                    const label = labels.get(machine.id) ?? machine.id;
+                    const presence = resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null);
+                    const status = presence.status === 'online' ? t('status.online') : presence.status === 'offline' ? t('status.offline') : t('common.unknown');
+                    const decision = eligibilityById.get(machine.id);
+                    const subtitle = decision?.eligible === true ? status
+                        : decision?.eligible === false
+                            ? decision.reason === 'not_owned_or_missing' ? t('machinePools.memberNotOwned') : memberStatusPresentation(decision.reason).label
+                            : t('machinePools.unavailable');
+                    return {
+                        id: machine.id,
+                        testID: `settings.machinePools.editor.memberPicker.${machine.id}`,
+                        label,
+                        subtitle,
+                        accessibilityLabel: `${label}. ${subtitle}`,
+                        disabled: decision?.eligible !== true,
+                    };
+                }),
+            }],
+        };
+    }, [availableMachines, machines, binding, presenceNowMs, reachabilityRevision]);
+    const memberPickerStep = React.useMemo(() => buildMemberPickerStep(memberEligibility), [buildMemberPickerStep, memberEligibility]);
     const closeMemberPicker = React.useCallback(() => {
         if (!memberPickerModalIdRef.current) return;
         Modal.hide(memberPickerModalIdRef.current);
         memberPickerModalIdRef.current = null;
     }, []);
-    const openMemberPicker = React.useCallback((priorityTier: number) => {
+    const eligibilityCacheRef = React.useRef<Readonly<{ key: string; eligibility: readonly MachinePoolMemberEligibilityV1[] }> | null>(null);
+    const openMemberPicker = React.useCallback(async (priorityTier: number) => {
         if (formDisabled || availableMachines.length === 0) return;
         closeMemberPicker();
-        memberPickerModalIdRef.current = Modal.show({
-            component: MachinePoolSelectionListModalContent,
-            props: {
-                testID: 'settings.machinePools.editor.memberPicker',
-                listAccessibilityLabel: t('machinePools.addMachines'),
-                rootStep: memberPickerStep,
-                onSelect: (machineId: string) => setDraft((current) => current.members.some((member) => member.machineId === machineId) ? current : ({
-                    ...current,
-                    ...normalizeMachinePoolEditorTierState(
-                        [...current.members, { machineId, priorityTier, enabled: true }],
-                        current.tierCount,
-                    ),
-                })),
-            },
-            chrome: {
-                kind: 'card',
-                title: t('machinePools.addMachines'),
-                testID: 'settings.machinePools.editor.memberPicker.modal',
-                ...SELECTION_LIST_MODAL_CARD_SCROLL,
-            },
-            closeOnBackdrop: true,
-        });
-    }, [availableMachines.length, closeMemberPicker, formDisabled, memberPickerStep]);
+        const machineIds = availableMachines.map(machine => machine.id);
+        const cacheKey = `${props.serverId}\u0000${machineIds.join('\u0000')}`;
+        const showModal = (eligibility: readonly MachinePoolMemberEligibilityV1[]) => {
+            setMemberEligibility(eligibility);
+            memberPickerModalIdRef.current = Modal.show({
+                component: MachinePoolSelectionListModalContent,
+                props: {
+                    testID: 'settings.machinePools.editor.memberPicker',
+                    listAccessibilityLabel: t('machinePools.addMachines'),
+                    rootStep: buildMemberPickerStep(eligibility),
+                    onSelect: (machineId: string) => setDraft((current) => current.members.some((member) => member.machineId === machineId) ? current : ({
+                        ...current,
+                        ...normalizeMachinePoolEditorTierState(
+                            [...current.members, { machineId, priorityTier, enabled: true }],
+                            current.tierCount,
+                        ),
+                    })),
+                },
+                chrome: {
+                    kind: 'card',
+                    title: t('machinePools.addMachines'),
+                    testID: 'settings.machinePools.editor.memberPicker.modal',
+                    ...SELECTION_LIST_MODAL_CARD_SCROLL,
+                },
+                closeOnBackdrop: true,
+            });
+        };
+        if (eligibilityCacheRef.current?.key === cacheKey) {
+            setError(null);
+            showModal(eligibilityCacheRef.current.eligibility);
+            return;
+        }
+        setLoadingEligibility(true);
+        setError(null);
+        try {
+            const eligibility = await getMachinePoolMemberEligibility(props.serverId, machineIds);
+            if (!lifetimeCurrentRef.current) return;
+            eligibilityCacheRef.current = { key: cacheKey, eligibility };
+            showModal(eligibility);
+        } catch {
+            if (lifetimeCurrentRef.current) setError(t('machinePools.refreshFailed'));
+        } finally {
+            if (lifetimeCurrentRef.current) setLoadingEligibility(false);
+        }
+    }, [availableMachines, buildMemberPickerStep, closeMemberPicker, formDisabled, props.serverId]);
     React.useEffect(() => {
         if (memberPickerModalIdRef.current) Modal.update(memberPickerModalIdRef.current, { rootStep: memberPickerStep });
     }, [memberPickerStep]);
@@ -429,18 +478,19 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         setSaving(true); setError(null); setApprovalId(null); setInvalidMemberIds(new Set()); setConflict(undefined);
         try {
             const members = normalizeMachinePoolEditorMembers(draft.members);
-            if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, members });
-            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, members });
+            if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, audience: draft.audience, members });
+            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, members });
             if (!lifetimeCurrentRef.current) return;
             safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
         } catch (cause) {
             if (!lifetimeCurrentRef.current) return;
             if (cause instanceof MachinePoolActionApprovalPendingError) setApprovalId(cause.artifactId);
-            else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_changed') setConflict(cause.detail.current ?? null);
+            else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_changed') setConflict(cause.currentView ?? null);
             else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'member_machine_not_eligible') {
                 setInvalidMemberIds(new Set(cause.detail.machineIds));
                 setError(t('machinePools.memberNotEligible'));
-            } else setError(t('machinePools.saveFailed'));
+            } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
+            else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
     }, [draft, existing?.pool.revision, formDisabled, isNew, navigation, props.poolId, props.serverId, router]);
     const remove = React.useCallback(async () => {
@@ -466,7 +516,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 pendingDeleteFocusTargetRef.current = nextFocusTarget;
                 setApprovalId(cause.artifactId);
             }
-            else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_changed') setConflict(cause.detail.current ?? null);
+            else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_changed') setConflict(cause.currentView ?? null);
+            else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.deleteFailed'));
         }
         finally { if (lifetimeCurrentRef.current) setSaving(false); }
@@ -484,7 +535,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const homeProfile = getServerProfileById(props.serverId);
     const homeName = homeProfile ? resolveHomeDisplayLabel(homeProfile, props.serverId) : null;
     const pageTitle = draft.name.trim() || (isNew ? t('machinePools.newPoolTitle') : existing?.pool.name ?? t('machinePools.title'));
-    const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+    const dirty = !sameStrictJsonValue(draft, baseline);
     // Create waits for a name; Save waits for a change. Both wait for the form to be writable.
     const primaryDisabled = formDisabled || !draft.name.trim() || (!isNew && !dirty);
     const leave = () => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
@@ -495,39 +546,64 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         loading: saving,
         onPress: () => { void save(); },
     };
+    // A Team member reads a shared pool: what it is for and who shares it, never a form it cannot save.
+    const readOnly = existing?.access?.canManage === false;
+    const savedAudience = existing?.pool.audience;
+    const savedTeamName = savedAudience?.kind === 'team'
+        ? teams.rows.find(row => row.team.id === savedAudience.teamId)?.team.name ?? t('machinePools.teamAudience') : null;
+    const pageDescription = readOnly
+        ? existing?.pool.description || (savedTeamName ? t('machinePools.sharedPurpose', { team: savedTeamName }) : t('machinePools.benefit'))
+        : t('machinePools.benefit');
+    const pageMeta = [
+        ...(homeName ? [{ key: 'home', text: homeName, icon: 'house' as const }] : []),
+        ...(savedTeamName ? [{ key: 'team', text: savedTeamName, icon: 'users' as const }] : []),
+        ...(existing ? [{
+            key: 'availability',
+            text: homeOffline || refreshFailed
+                ? t('machinePools.unavailable')
+                : describeMachinePoolAvailability(existing.availability),
+        }] : []),
+    ];
     const cancelAction: PageHeaderPrimaryAction | null = isNew
         ? { testID: 'settings.machinePools.editor.cancel', title: t('common.cancel'), onPress: leave }
         : null;
+    const openApproval = approvalId ? () => {
+        const completion = `&completionHref=${encodeURIComponent('/settings/machines')}`;
+        const deleteFocusTarget = pendingDeleteFocusTargetRef.current;
+        const focus = deleteFocusTarget && props.poolId
+            ? `&completionFocusFrom=${encodeURIComponent(machinePoolSettingsRowTestId(props.serverId, props.poolId))}&completionFocusTo=${encodeURIComponent(deleteFocusTarget)}`
+            : '';
+        router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}${completion}${focus}`);
+    } : undefined;
+    useCurrentUiContextLocalCommands(openApproval
+        ? [{ key: 'settings.machinePools.editor.approval', title: t('approvals.details'), invoke: openApproval }]
+        : []);
     return <>
         <ItemList keyboardShouldPersistTaps="handled">
             <SettingsPageHeader
                 testID="settings.machinePools.editor.header"
                 alwaysShowTitle={!isNew || draft.name.trim().length > 0}
                 title={pageTitle}
-                description={t('machinePools.benefit')}
-                // A pool has no mark of its own; the Home it belongs to is its one fact.
-                meta={homeName ? [{ key: 'home', text: homeName, icon: 'house' }] : undefined}
+                description={pageDescription}
+                // A pool has no mark of its own; its facts are the Home it belongs to and the Team it is shared with.
+                meta={pageMeta.length ? pageMeta : undefined}
                 // One primary (with Cancel while new): in the page on wide layouts, in the native header
                 // on phones. The page header owns that placement.
-                primaryAction={primaryAction}
+                primaryAction={readOnly || existingMissing ? undefined : primaryAction}
                 cancelAction={cancelAction ?? undefined}
-                actions={(
-                    <View style={styles.headerActions}>
-                        {!isNew && !featureUnavailable && !existingMissing ? (
-                            <PageHeaderMenu
-                                testID="settings.machinePools.editor.menu"
-                                actions={[{
-                                    id: 'delete',
-                                    testID: 'settings.machinePools.editor.delete',
-                                    title: t('machinePools.delete'),
-                                    destructive: true,
-                                    disabled: formDisabled,
-                                    onSelect: () => { void remove(); },
-                                }]}
-                            />
-                        ) : null}
-                    </View>
-                )}
+                menu={!isNew && !featureUnavailable && !existingMissing && existing?.access?.canManage !== false ? (
+                    <PageHeaderMenu
+                        testID="settings.machinePools.editor.menu"
+                        actions={[{
+                            id: 'delete',
+                            testID: 'settings.machinePools.editor.delete',
+                            title: t('machinePools.delete'),
+                            destructive: true,
+                            disabled: formDisabled,
+                            onSelect: () => { void remove(); },
+                        }]}
+                    />
+                ) : undefined}
             />
             {homeOffline ? <AttentionBanner testID="settings.machinePools.editor.offline" title={t('machinePools.homeOffline')} /> : null}
             {refreshFailed ? <AttentionBanner
@@ -550,7 +626,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     onPress: () => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' }),
                 }}
             /> : null}
-            {existingMissing ? <AttentionBanner testID="settings.machinePools.editor.missing" title={t('machinePools.poolNotFound')} /> : null}
+            {existingMissing ? <AttentionBanner testID="settings.machinePools.editor.missing" title={t('machinePools.poolNotFound')}
+                action={{ label: t('common.back'), onPress: leave }} /> : null}
             {conflict !== undefined ? <AttentionBanner
                 testID="settings.machinePools.editor.conflict"
                 title={t('machinePools.conflictTitle')}
@@ -561,20 +638,24 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     onPress: () => { void reloadConflict(); },
                 } : null}
             /> : null}
-            {error ? <AttentionBanner testID="settings.machinePools.editor.error" title={error} /> : null}
+            {typeof error === 'string' ? <AttentionBanner testID="settings.machinePools.editor.error" title={error} /> : null}
             {approvalId ? <ItemGroup><Item
                 testID="settings.machinePools.editor.approval"
                 title={t('approvals.title')}
                 subtitle={approvalArtifactError ? t('approvals.loadError') : approvalPending ? t('approvals.status.open') : t('approvals.details')}
-                onPress={() => {
-                    const completion = `&completionHref=${encodeURIComponent('/settings/machines')}`;
-                    const deleteFocusTarget = pendingDeleteFocusTargetRef.current;
-                    const focus = deleteFocusTarget && props.poolId
-                        ? `&completionFocusFrom=${encodeURIComponent(machinePoolSettingsRowTestId(props.serverId, props.poolId))}&completionFocusTo=${encodeURIComponent(deleteFocusTarget)}`
-                        : '';
-                    router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}${completion}${focus}`);
-                }}
+                onPress={openApproval}
             /></ItemGroup> : null}
+            {readOnly ? <>
+                <ItemGroup title={t('machinePresets.audience')}>
+                    <ManagedFieldRow testID="settings.machinePools.editor.audience" row={{ title: savedTeamName ?? t('machinePresets.ownerPersonal'),
+                        subtitle: t('machinePresets.canUse'), leading: <Icon name="users" color={theme.colors.text.secondary} /> }} />
+                </ItemGroup>
+                {existing?.access?.canViewMembers === false ? <ItemGroup title={t('machinePools.machinesSection')}>
+                    <Item testID="settings.machinePools.editor.membersPrivate" title={t('machinePools.membersPrivate')}
+                        subtitle={t('machinePools.membersPrivateHelp', { pool: existing.pool.name })} subtitleLines={0}
+                        mode="info" showChevron={false} />
+                </ItemGroup> : null}
+            </> : <>
             <ItemGroup title={t('machinePools.basics')} description={t('machinePools.privacy')}>
                 <Item
                     title={t('machinePools.name')}
@@ -606,7 +687,19 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     />}
                 />
             </ItemGroup>
-            <ItemGroup
+            <ItemGroup title={t('machinePresets.audience')} description={t('machinePools.teamSharingNotice')}>
+                <ManagedFieldRow testID="settings.machinePools.editor.audience" row={{
+                    title: t('machinePresets.canUse'),
+                    choices: audienceChoices,
+                    value: selectedTeamId,
+                    disabled: formDisabled,
+                    onChange: id => {
+                        if (id === MORE_TEAMS) teams.loadMore();
+                        else setDraft(current => ({ ...current, audience: id ? { kind: 'team', teamId: id } : { kind: 'private' } }));
+                    },
+                }} />
+            </ItemGroup>
+            {existing?.access?.canViewMembers !== false ? <><ItemGroup
                 title={t('machinePools.machinesSection')}
                 description={t('machinePools.placementChangeNotice')}
                 surface="none"
@@ -634,9 +727,10 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     .map(({ member, label }) => {
                         const machine = machines.find((item) => item.id === member.machineId);
                         const savedMember = existing?.pool.members.find((item) => item.machineId === member.machineId);
+                        const presence = !savedMember && machine ? resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null) : null;
                         const memberStatus = savedMember
                             ? memberStatusPresentation(savedMember.state)
-                            : memberStatusPresentation(machine?.active ? 'connected' : 'offline');
+                            : memberStatusPresentation(presence?.status === 'online' ? 'connected' : presence?.status === 'offline' ? 'offline' : 'unknown');
                         const ineligible = invalidMemberIds.has(member.machineId);
                         const statusLine = [
                             memberStatus.label,
@@ -677,16 +771,18 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     // "No persistent machines" would be untrue when eligible machines are already members.
                     tier + 1 === draft.tierCount ? <EmptyState
                         layout="line"
-                        testID={eligibleMachines.length === 0 ? 'settings.machinePools.editor.noMachines' : 'settings.machinePools.editor.allMachinesAdded'}
-                        title={eligibleMachines.length === 0 ? t('machinePools.noMachines') : t('machinePools.allMachinesAdded')}
+                        testID={machines.length === 0 ? 'settings.machinePools.editor.noMachines' : 'settings.machinePools.editor.allMachinesAdded'}
+                        title={machines.length === 0 ? t('machinePools.noMachines') : t('machinePools.allMachinesAdded')}
                     /> : null
                 ) : <ItemAddRow
                     testID={tier === 0 ? 'settings.machinePools.editor.addMachines' : `settings.machinePools.editor.addMachines.tier.${tier}`}
                     title={t('machinePools.addMachines')}
+                    subtitle={loadingEligibility ? t('common.loading') : undefined}
                     onPress={() => openMemberPicker(tier)}
                     disabled={formDisabled}
                 />}
-            </ItemGroup>)}
+            </ItemGroup>)}</> : null}
+            </>}
         </ItemList>
     </>;
 }
@@ -720,13 +816,13 @@ function MachinePoolRouteUnavailable() {
 function MachinePoolHomeChooserScreen() {
     const router = useRouter();
     const navigation = useNavigation();
-    const viewModel = useMachinesSettingsViewModel();
-    const projections = useMachinePoolProjections(viewModel.visibleMachineGroups);
+    const { visibleMachineGroups } = useMachinesSettingsGroups();
+    const projections = useMachinePoolProjections(visibleMachineGroups);
 
     return <ItemList>
         <SettingsPageHeader title={t('machinePools.newPoolTitle')} description={t('machinePools.benefit')} />
         <ItemGroup title={t('homeGovernance.chooseHome')}>
-            {viewModel.visibleMachineGroups.map((group, index) => {
+            {visibleMachineGroups.map((group, index) => {
                 const projection = projections[index];
                 const signedOut = isMachinePoolHomeOffline(group.status)
                     || isMachinePoolHomeOffline(projection?.status ?? 'loading');
@@ -764,7 +860,7 @@ function MachinePoolHomeChooserScreen() {
                     }}
                 />;
             })}
-            {viewModel.visibleMachineGroups.length === 0 ? <Item
+            {visibleMachineGroups.length === 0 ? <Item
                 testID="settings.machinePools.home.empty"
                 title={t('common.unavailable')}
                 mode="info"
@@ -791,7 +887,6 @@ export function MachinePoolEditorRoute(props: Readonly<{ params: { serverId?: st
 }
 
 const styles = StyleSheet.create((theme) => ({
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // The field's quiet "Optional" suffix beside its label.
     optionalMarker: { ...Typography.default('regular'), fontSize: 15, color: theme.colors.text.tertiary },
     tierActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4 },

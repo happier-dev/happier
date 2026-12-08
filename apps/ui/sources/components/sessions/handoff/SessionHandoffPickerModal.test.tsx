@@ -1,17 +1,21 @@
+import { createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
 import * as React from 'react';
 import { act, ReactTestRenderer } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { createInlinePopoverModuleMock } from '@/dev/testkit/mocks/popover';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
@@ -19,6 +23,9 @@ import type { CustomModalChromeConfig } from '@/modal';
 import type { SessionHandoffPickerModalProps } from './SessionHandoffPickerModal';
 
 const pathBrowserModuleLoadedMock = vi.fn();
+// This renderer has no DOM; the real modal host uses the shared platform boundary.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@/components/ui/popover', async (importOriginal) => createInlinePopoverModuleMock(importOriginal));
 const handoffCapabilityRpc = vi.fn();
 let activeServerIdState = '';
 
@@ -63,7 +70,8 @@ function findElementByTestId(node: React.ReactNode, testID: string): React.React
 
 installSessionHandoffCommonModuleMocks({
     storage: async importOriginal => importOriginal(),
-    modal: async () => modalMock.module,
+    modal: () => ({ ...modalMock.module,
+        useVisibleModalKind: () => actualUseVisibleModalKind() }),
 });
 vi.doUnmock('@/components/ui/text/Text');
 const modalMock = createModalModuleMock({ confirmResult: true });
@@ -72,7 +80,7 @@ installSessionActionRpcBoundary((request) => {
     const separator = request.method.indexOf(':');
     if (separator < 1) throw new Error(`Expected a Machine-addressed RPC: ${request.method}`);
     const method = request.method.slice(separator + 1);
-    if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+    if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
     if (method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
         const input = request.params as { path: string };
         return { ok: true, path: input.path, entries: [], truncated: false };
@@ -80,8 +88,11 @@ installSessionActionRpcBoundary((request) => {
     return handoffCapabilityRpc({ machineId: request.method.slice(0, separator), method, payload: request.params });
 });
 await loadSyncSingletonForTests();
+// Resolve outside the modal factory: the provider itself imports the modal module.
+const { useVisibleModalKind: actualUseVisibleModalKind } = await import('@/modal/ModalProvider');
 const { sync } = await import('@/sync/sync');
 const { storage } = await import('@/sync/domains/state/storage');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
@@ -123,13 +134,18 @@ async function applyFixtureState() {
     if (getActiveServerSnapshot().serverId !== activeServerIdState) {
         await setActiveServerId(activeServerIdState);
     }
-    const machines = allMachinesState.map(machine => createMachineFixture({
-        ...machine, metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
-    }));
+    const admittedMachine = (serverId: string, candidate: Partial<Machine>) => {
+        const machine = createHydratedPlainMachineFixture({
+            id: candidate.id ?? createMachineFixture().id,
+            accountId: serverId === homeA.id ? 'account-a' : 'account-b',
+            machine: { ...candidate, metadata: { ...createMachineFixture().metadata!, ...candidate.metadata } },
+        });
+        publishMachineActivity(machine, machine, []);
+        return machine;
+    };
+    const machines = allMachinesState.map(machine => admittedMachine(activeServerIdState, machine));
     const scoped = Object.fromEntries(Object.entries(machineListByServerIdState).map(([id, values]) =>
-        [id, values.map((machine: Partial<Machine>) => createMachineFixture({
-            ...machine, metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
-        }))]));
+        [id, values.map((machine: Partial<Machine>) => admittedMachine(id, machine))]));
     storage.setState({ isDataReady: true, machineListByServerId: scoped, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])) });
     for (const [serverId, inventory] of Object.entries(scoped)) {
         for (const machine of inventory) home.answer(serverId, `/v1/machines/${machine.id}`, {
@@ -161,7 +177,7 @@ async function renderScreen(element: React.ReactElement) {
 
 // This loader observation retains the real browser implementation and deferred
 // selection; only the modal presentation/user-response boundary is replaced.
-vi.mock('@/components/ui/pathBrowser/openMachinePathBrowserModal', async importOriginal => {
+vi.mock('@/components/ui/pathBrowser/MachinePathBrowserModal', async importOriginal => {
     pathBrowserModuleLoadedMock();
     return await importOriginal();
 });
@@ -201,6 +217,8 @@ describe('SessionHandoffPickerModal', () => {
         listWorkspaceSyncStatusesMock.mockClear();
         const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
         readinessStore.resetWorkspaceSyncEngineReadinessStoreForTests();
+        const existingStateAvailability = await import('@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability');
+        existingStateAvailability.resetSessionHandoffExistingStateAvailabilityCacheForTests();
         for (const machineId of ['machine_source', 'machine_target']) {
             readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId }, {
                 engine: { state: 'ready' },
@@ -285,6 +303,35 @@ describe('SessionHandoffPickerModal', () => {
         };
     });
 
+    it('does not load the target path browser until the user asks to choose a directory', async () => {
+        await import('./SessionHandoffPickerModal');
+
+        expect(pathBrowserModuleLoadedMock).not.toHaveBeenCalled();
+    });
+
+    it('sends the starred Machine id to the settings owner', async () => {
+        const writers = await import('@/sync/store/settingsWriters');
+        const useMachineFavorites = writers.useMachineFavorites;
+        const onToggle = vi.fn<(machineId: string) => void>();
+        const owner = vi.spyOn(writers, 'useMachineFavorites').mockImplementation((position) => {
+            const [ids, toggle] = useMachineFavorites(position);
+            return [ids, (machineId) => { onToggle(machineId); toggle(machineId); }];
+        });
+        try {
+            const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+            const screen = await renderScreen(<SessionHandoffPickerModal
+                onClose={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id}
+            />);
+            const machine = allMachinesState[0];
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onToggleFavorite', machine);
+            });
+            expect(onToggle).toHaveBeenCalledExactlyOnceWith(machine.id);
+        } finally {
+            owner.mockRestore();
+        }
+    });
+
     it('defaults to transferring session data and submits existing-state only after turning it off', async () => {
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
@@ -354,10 +401,15 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve).toHaveBeenLastCalledWith(expect.objectContaining({ stateTransfer: 'transfer' }));
         expect(control().props.value).toBe(true);
         expect(control().props.disabled).toBe(true);
+        expect(handoffCapabilityRpc.mock.calls.flatMap(([call]) => call.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET
+            ? [call.machineId] : []).sort()).toEqual(['machine_old', 'machine_source', 'machine_target']);
     });
 
     it('retains the real picker flow after native-state rejection and retries only the corrected choice', async () => {
         await applyFixtureState();
+        storage.setState({ machines: Object.fromEntries(Object.values(storage.getState().machines).map(machine => [
+            machine.id, createHydratedPlainMachineFixture({ id: machine.id, accountId: 'account-a', machine }),
+        ])) });
         modalMock.spies.show.mockClear();
         modalMock.spies.hide.mockClear();
         modalMock.spies.update.mockClear();
@@ -474,12 +526,6 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve.mock.calls[0]?.[0]).not.toHaveProperty('targetPath');
     });
 
-    it('does not load the target path browser until the user asks to choose a directory', async () => {
-        await import('./SessionHandoffPickerModal');
-
-        expect(pathBrowserModuleLoadedMock).not.toHaveBeenCalled();
-    });
-
     it('keeps the advanced text fields reachable when the software keyboard is open', async () => {
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         const screen = await renderScreen(<SessionHandoffPickerModal
@@ -593,11 +639,12 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
-    it('refreshes an empty cached machine inventory while mounted', async () => {
+    it('keeps a settled empty Machine inventory without a second HTTP census', async () => {
         machineListByServerIdState = { [homeA.id]: [] };
         allMachinesState = [];
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         await applyFixtureState();
+        await sync.refreshMachinesThrottled({ force: true });
         const requestStart = home.requests.length;
 
         const screen = await renderScreenBase(<SessionHandoffPickerModal
@@ -608,14 +655,38 @@ describe('SessionHandoffPickerModal', () => {
             sourceMachineId="machine_source"
             serverId={homeA.id}
         />);
-        await act(async () => {
-            await vi.waitFor(() => expect(home.requests.slice(requestStart)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ serverId: homeA.id, path: '/v1/machines?includeRevoked=true' }),
-            ])));
-        });
+        await act(async () => {});
+        expect(home.requests.slice(requestStart).filter(request => request.path.startsWith('/v1/machines?'))).toHaveLength(0);
 
         expect(screen.tree.findByType(MachineSelector).props.machines).toEqual([]);
         screen.unmount();
+    });
+
+    it('opens against an aged Machine inventory without a second HTTP census', async () => {
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        await applyFixtureState();
+        await sync.refreshMachinesThrottled({ force: true });
+        const realNow = Date.now.bind(Date);
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000);
+        try {
+            // The census aged while machines continued to report fresh activity.
+            allMachinesState = allMachinesState.map(machine => ({ ...machine, activeAt: Date.now() }));
+            machineListByServerIdState = { [homeA.id]: allMachinesState };
+            await applyFixtureState();
+            const start = home.requests.length;
+            const screen = await renderScreenBase(<SessionHandoffPickerModal
+                onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()}
+                sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
+            />);
+            try {
+                await vi.waitFor(() => expect(screen.tree.findByType(MachineSelector).props.machines).toHaveLength(2));
+                expect(home.requests.slice(start).filter(request => request.path.split('?')[0] === '/v1/machines')).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('returns the selected machine and default handoff options', async () => {
@@ -638,7 +709,6 @@ describe('SessionHandoffPickerModal', () => {
                 />)).tree;
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalled();
 
         const machineSelector = tree.findByType(MachineSelector);
         expect(machineSelector.props.testIdPrefix).toBe('session-handoff-machine');
@@ -673,6 +743,9 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve).toHaveBeenCalledWith({
             targetMachineId: 'machine_target',
             targetMachineLabel: 'Target machine',
+            // The names the sheet shows, for the progress dialog's route line.
+            sessionLabel: 'happier',
+            sourceMachineLabel: 'Source machine',
             targetPath: '/home/target/happier',
             stateTransfer: 'transfer',
             sourceRootPath: '~/projects/happier',
@@ -958,6 +1031,7 @@ describe('SessionHandoffPickerModal', () => {
         readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_hub' }, {
             engine: { state: 'ready' }, carrier: { state: 'ready' },
         });
+        const watchStatuses = vi.spyOn(workspaceOps, 'watchWorkspaceSyncStatuses');
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
@@ -975,6 +1049,8 @@ describe('SessionHandoffPickerModal', () => {
             });
             screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
         });
+        expect(watchStatuses).toHaveBeenCalledTimes(0);
+        watchStatuses.mockRestore();
         const menu = screen.tree.findAllByType(DropdownMenu)
             .find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
         const linkedChoice = menu?.props.items.find((item: any) => item.id === 'linked_workspace');
@@ -1206,6 +1282,9 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve).toHaveBeenCalledWith({
             targetMachineId: 'machine_target',
             targetMachineLabel: 'Target machine',
+            // The names the sheet shows, for the progress dialog's route line.
+            sessionLabel: 'happier',
+            sourceMachineLabel: 'Source machine',
             sourceRootPath: '~/projects/happier',
             targetSessionStorageMode: 'persisted',
             stateTransfer: 'transfer',
@@ -1317,12 +1396,12 @@ describe('SessionHandoffPickerModal', () => {
         ];
         machineListByServerIdState = {
             [homeA.id]: [
-                { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
+                { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
                 { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
             ],
         };
         allMachinesState = [
-            { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
+            { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
             { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
         ];
 
@@ -1368,12 +1447,12 @@ describe('SessionHandoffPickerModal', () => {
         ];
         machineListByServerIdState = {
             [homeA.id]: [
-                { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
+                { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
                 { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
             ],
         };
         allMachinesState = [
-            { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
+            { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester' } },
             { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
         ];
 
@@ -1401,7 +1480,7 @@ describe('SessionHandoffPickerModal', () => {
         activeServerIdState = homeB.id;
         machineListByServerIdState = {
             [homeA.id]: [
-                createMachineFixture({ id: 'machine_source', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: 'A source', homeDir: '/Users/tester' } }),
+                createMachineFixture({ id: 'machine_source', active: true, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: 'A source', homeDir: '/Users/tester' } }),
                 createMachineFixture({ id: 'machine_shared', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: 'A target' } }),
             ],
             [homeB.id]: [
@@ -1429,10 +1508,10 @@ describe('SessionHandoffPickerModal', () => {
             { id: 'machine_source', metadata: { displayName: 'A source' } },
             { id: 'machine_shared', metadata: { displayName: 'A target' } },
         ]);
-        const selector = () => screen.tree.findByType(MachineSelector);
-        await vi.waitFor(() => expect(selector().findByType(DropdownMenu).props.items
-            .find((item: { id: string }) => item.id === 'machine_shared')?.disabled).toBe(false));
-        await act(async () => { invokeTestInstanceHandler(selector(), 'onSelect', selector().props.machines[1]); });
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        expect(screen.findByTestId('session-handoff-machine-option:machine_b_only')).toBeNull();
+        await screen.pressByTestIdAsync('session-handoff-machine-option:machine_shared');
         await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', '/target/happier'); });
         const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ disabled: boolean; onPress: () => void }>;
         await vi.waitFor(() => expect(start().props.disabled).toBe(false));
@@ -1445,7 +1524,8 @@ describe('SessionHandoffPickerModal', () => {
         await act(async () => { recordMachineRequestSucceeded({ serverId: homeA.id, accountId: 'account-a', machineId: 'machine_shared' }); });
         expect(start().props.disabled).toBe(false);
         await act(async () => { recordMachineRequestFailed({ serverId: homeA.id, accountId: 'account-a', machineId: 'machine_source' }); });
-        expect(start().props.disabled).toBe(true);
+        // The unreachable source replaces the form with its one message; the choices made so far are kept.
+        expect(findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')).toBeNull();
         expect(screen.tree.findAllByProps({ testID: 'session-handoff-retained-history' }).length).toBeGreaterThan(0);
         await act(async () => { recordMachineRequestSucceeded({ serverId: homeA.id, accountId: 'account-a', machineId: 'machine_source' }); });
         expect(start().props.disabled).toBe(false);
@@ -1523,11 +1603,11 @@ describe('SessionHandoffPickerModal', () => {
     it('falls back to the active machine record when the server-scoped list lags behind', async () => {
         machineListByServerIdState = {
             [homeA.id]: [
-                { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local' } },
+                { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local' } },
             ],
         };
         allMachinesState = [
-            { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local' } },
+            { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local' } },
             { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
         ];
 
@@ -1535,8 +1615,12 @@ describe('SessionHandoffPickerModal', () => {
         const onClose = vi.fn();
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
 
+        await applyFixtureState();
+        storage.setState(state => ({ machineListStatusByServerId: {
+            ...state.machineListStatusByServerId, [homeA.id]: 'loading',
+        } }));
         let tree!: ReactTestRenderer;
-        tree = (await renderScreen(<SessionHandoffPickerModal
+        tree = (await renderScreenBase(<SessionHandoffPickerModal
                     onClose={onClose}
                     onResolve={onResolve}
                     sessionId="sess_1"
@@ -1556,33 +1640,37 @@ describe('SessionHandoffPickerModal', () => {
         const onClose = vi.fn();
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
 
-        const screen = await renderScreen(<SessionHandoffPickerModal
+        const picker = <SessionHandoffPickerModal
             onClose={onClose}
             onResolve={onResolve}
             sessionId="sess_1"
             sourceMachineId="machine_source"
             serverId={homeA.id}
-        />);
+        />;
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>{picker}</InjectedAuthProvider>);
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
+        expect(refreshMachinesThrottledMock).not.toHaveBeenCalled();
         expect(screen.tree.findByType(MachineSelector).props.machines).toMatchObject([{ id: 'machine_target' }, { id: 'machine_source' }]);
 
-        await home.switchAccount(homeA.id, 'account-a');
-        await act(async () => {});
+        // Auth context hydration does not disconnect/reinitialize the Account's Sync owner.
+        // switchAccount exercises that separate lifecycle and legitimately clears its machine cache.
+        const credentials = sync.getCredentials();
+        expect(credentials).not.toBeNull();
+        await screen.update(<InjectedAuthProvider credentials={credentials}>{picker}</InjectedAuthProvider>);
 
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
+        expect(refreshMachinesThrottledMock).not.toHaveBeenCalled();
         expect(screen.tree.findByType(MachineSelector).props.machines).toMatchObject([{ id: 'machine_target' }, { id: 'machine_source' }]);
     });
 
     it('renders a second online machine from the authoritative machine storage update', async () => {
         machineListByServerIdState = {
             [homeA.id]: [
-                { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local' } },
+                { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local' } },
             ],
         };
         allMachinesState = [
-            { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local' } },
+            { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local' } },
         ];
 
         const onResolve = vi.fn();
@@ -1602,11 +1690,10 @@ describe('SessionHandoffPickerModal', () => {
         tree = (await renderScreen(renderModal())).tree;
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
 
         machineListByServerIdState = {
             [homeA.id]: [
-                { id: 'machine_source', metadata: { displayName: 'Source machine', host: 'source.local' } },
+                { id: 'machine_source', active: true, activeAt: Date.now(), metadata: { displayName: 'Source machine', host: 'source.local' } },
                 { id: 'machine_target', metadata: { displayName: 'Target machine', host: 'target.local' } },
             ],
         };
@@ -1616,7 +1703,6 @@ describe('SessionHandoffPickerModal', () => {
         });
         await act(async () => {});
 
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
         const machineSelector = tree.findByType(MachineSelector);
         expect(machineSelector.props.machines.map((machine: any) => machine.id)).toEqual(['machine_source', 'machine_target']);
     });
@@ -1696,24 +1782,31 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
-    it('keeps an unavailable source from moving and explains retained-history continuation without copying files', async () => {
+    it('keeps an unavailable source from moving: one message and the step that works, never a form that cannot succeed', async () => {
         settingsState.sessionHandoffDefaultsV1 = { v: 1, workspaceSyncMode: 'none', includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [], directTargetMode: 'keep_direct' };
-        allMachinesState = allMachinesState.filter(machine => machine.id !== 'machine_source');
+        // The source is listed but offline (it went away after the menu let the sheet open).
+        allMachinesState = allMachinesState.map(machine => machine.id === 'machine_source'
+            ? createMachineFixture({ ...machine, active: false, activeAt: 0 }) : machine);
         machineListByServerIdState[homeA.id] = allMachinesState;
         let chrome: CustomModalChromeConfig | null = null;
         const onResolve = vi.fn();
+        const onClose = vi.fn();
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         const screen = await renderScreen(<SessionHandoffPickerModal
-            onClose={vi.fn()} setChrome={next => { chrome = next; }} onResolve={onResolve}
+            onClose={onClose} setChrome={next => { chrome = next; }} onResolve={onResolve}
             sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
         />);
-        await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', { id: 'machine_target' }); });
-        const start = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ disabled: boolean; onPress: () => void }>;
-        expect(start.props.disabled).toBe(true);
         expect(screen.findByTestId('session-handoff-retained-history')).toBeTruthy();
         expect(screen.getTextContent()).toContain('machineRequester.resumeElsewhere');
-        await act(async () => { start.props.onPress(); });
-        expect(onResolve).not.toHaveBeenCalled();
+        // No machine row to pick, no Hand off to press, and the footer doesn't repeat the message.
+        expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(0);
+        const footer = requireCardChrome(chrome).footer;
+        expect(findElementByTestId(footer, 'session-handoff-start')).toBeNull();
+        expect(findElementByTestId(footer, 'session-handoff-start-blocked-reason')).toBeNull();
+        // Continuing from the retained history on another machine leaves the sheet without a handoff.
+        await screen.pressByTestIdAsync('session-handoff-retained-history:continue');
+        await vi.waitFor(() => expect(onResolve).toHaveBeenCalledWith(null));
+        expect(onClose).toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -1750,4 +1843,182 @@ describe('SessionHandoffPickerModal', () => {
         expect(findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start-blocked-reason')).toBeNull();
         screen.unmount();
     });
+
+    // After the lazy-load checks: opening the machine list loads the managed offers' modules.
+    it('presents a preset\'s "New machine" review in the sheet\'s own place, not as a second dialog, and comes back on Back', async () => {
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={next => { chrome = next; }}
+            onResolve={vi.fn()} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        const list = screen.tree.findByType(NewSessionMachineSelectionContent);
+        const shownBefore = modalMock.spies.show.mock.calls.length;
+        // A preset row's press reaches the shared list's configurator, which asks the host to present the review.
+        await act(async () => {
+            invokeTestInstanceHandler(list, 'presentManagedMachineConfiguration', {
+                serverId: homeA.id, preset: null, accountId: 'account-a', startsSession: false,
+                onUse: list.props.onSelectManagedMachine,
+            });
+        });
+        expect(modalMock.spies.show.mock.calls.length).toBe(shownBefore);
+        expect(requireCardChrome(chrome).title).toBe('managedMachines.picker.newMachine');
+        expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(0);
+        const back = findElementByTestId(requireCardChrome(chrome).leading, 'session-handoff-configuration-back') as React.ReactElement<{ onPress: () => void }>;
+        await act(async () => { back.props.onPress(); });
+        expect(requireCardChrome(chrome).title).not.toBe('managedMachines.picker.newMachine');
+        expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(1);
+        await screen.unmount();
+    });
+
+    // Last: opening the machine list loads the managed offers' modules, which later lazy-load checks must not see.
+    it('keeps the receiving Machine\'s sandbox refusal beside the machine row until another machine is chosen', async () => {
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode="handoff_target_requires_sandbox_preset" />);
+        expect(screen.findByTestId('session-handoff-sandbox-preset-required')).not.toBeNull();
+        // Its one next step opens the same machine list, where the sandbox presets are.
+        await screen.pressByTestIdAsync('session-handoff-sandbox-preset-required:choose');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[1]); });
+        expect(screen.findByTestId('session-handoff-sandbox-preset-required')).toBeNull();
+    });
+    it('publishes picker commands through its real modal opener', async () => {
+        await applyFixtureState();
+        const { Modal } = await import('@/modal/ModalManager');
+        modalMock.spies.show.mockImplementationOnce(Modal.show);
+        modalMock.spies.hide.mockImplementationOnce(Modal.hide);
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { useCurrentUiContextCommandBridge } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { openSessionHandoffPicker } = await import('./openSessionHandoffPicker');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        let open: (() => ReturnType<typeof openSessionHandoffPicker>) | undefined;
+        function Opener() {
+            reader = useOptionalCurrentUiContextReader();
+            const commandBridge = useCurrentUiContextCommandBridge();
+            open = () => openSessionHandoffPicker({ sessionId: 'sess_1', serverId: homeA.id, commandBridge });
+            return null;
+        }
+        await renderMountedCurrentUiContext(<Opener />, { withModalProvider: true });
+        let pending: ReturnType<typeof openSessionHandoffPicker> | undefined;
+        await act(async () => { pending = open!(); });
+        const current = reader!;
+        expect(current.readCurrentUiContext()!.commands.map(command => command.title).sort()).toEqual([
+            'common.cancel', 'common.close', 'newSession.selectMachineTitle',
+        ]);
+        const address = current.readCurrentUiContext()!.commands.find(command => command.title === 'common.cancel')!.id;
+        const resolved = current.resolveCurrentUiCommand(address)!;
+        const resolvedLocalCommand = resolved.command;
+        if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        expect(await pending).toBeNull();
+        expect(current.resolveCurrentUiCommand(address)).toBeNull();
+    });
+
+    it('publishes the complete picker inventory without starting a handoff', async () => {
+        await applyFixtureState();
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const onResolve = vi.fn();
+        const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+        const { PlanOptionRow } = await import('@/components/ui/selectionList/SelectionListOptionRow');
+        const counter = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const picker = <SessionHandoffPickerModal sessionId="sess_1" serverId={homeA.id}
+            onClose={vi.fn()} setChrome={vi.fn()} onResolve={onResolve} />;
+        const tree = (unrelated: string) => <React.Profiler id="handoff-picker" onRender={() => { if (readRoot) counter.onCommitRoot(readRoot()); }}>
+            <Observe /><span>{unrelated}</span>{picker}</React.Profiler>;
+        const baseline = await renderScreenBase(tree('before'));
+        await baseline.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(baseline.findAllByType(PlanOptionRow).length).toBeGreaterThan(0));
+        readRoot = readTestRendererRoot(baseline.tree.root);
+        counter.start();
+        await baseline.update(tree('unrelated'));
+        counter.stop();
+        const baselineRowRenders = counter.read().rendersFor(PlanOptionRow);
+        console.info('Handoff Machine rows without publication:', baselineRowRenders);
+        await baseline.unmount();
+        readRoot = undefined;
+        const screen = await renderMountedCurrentUiContext(tree('before'));
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findAllByType(PlanOptionRow).length).toBeGreaterThan(0));
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counter.start();
+        await screen.update(tree('unrelated'));
+        counter.stop();
+        const publishedRowRenders = counter.read().rendersFor(PlanOptionRow);
+        console.info('Handoff Machine rows with publication:', publishedRowRenders);
+        expect(publishedRowRenders).toBeLessThanOrEqual(baselineRowRenders);
+        const targetCommands = reader!.readCurrentUiContext()!.commands;
+        expect(targetCommands.map(command => command.title)).toEqual([
+            'common.cancel', 'newSession.selectMachineTitle', 'Source machine',
+            'Target machine', 'newSession.machinePicker.searchPlaceholder', 'common.close',
+        ]);
+        const targetAddress = targetCommands[3]!.id;
+        const closeTarget = reader!.resolveCurrentUiCommand(targetCommands[5]!.id)!;
+        const closeTargetLocalCommand = closeTarget.command;
+        if (closeTargetLocalCommand.kind !== 'hostLocal') throw new Error('Expected picker close');
+        await act(async () => { await closeTargetLocalCommand.invoke({ signal: closeTarget.retirementSignal, context: { surface: 'agent' } }); });
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).toBeNull());
+        const current = reader!;
+        expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual([
+            'common.cancel', 'newSession.selectMachineTitle',
+        ]);
+        const address = current.readCurrentUiContext()!.commands[0]!.id;
+        const command = current.resolveCurrentUiCommand(address)!;
+        const commandLocalCommand = command.command;
+        if (commandLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+        await act(async () => { await commandLocalCommand.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+        expect(onResolve).toHaveBeenCalledWith(null);
+        await act(async () => { screen.findAllByType(MachineSelector)[0]!.props.onSelect(allMachinesState[0]); });
+        await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual([
+            'common.cancel', 'newSession.selectMachineTitle', 'sessionHandoff.transferSessionData.title',
+        ]));
+        const transferAddress = current.readCurrentUiContext()!.commands[2]!.id;
+        const transfer = current.resolveCurrentUiCommand(transferAddress)!;
+        const transferLocalCommand = transfer.command;
+        if (transferLocalCommand.kind !== 'hostLocal') throw new Error('Expected local draft command');
+        await act(async () => { await transferLocalCommand.invoke({ signal: transfer.retirementSignal, context: { surface: 'agent' } }); });
+        expect(screen.findByTestId('session-handoff-transfer-session-data')!.props.value).toBe(false);
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
+        await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.some(command => command.description === 'session.handoff.target.option:machine_target')).toBe(true));
+        const targetCommand = current.resolveCurrentUiCommand(current.readCurrentUiContext()!.commands.find(command => command.description === 'session.handoff.target.option:machine_target')!.id)!
+        const targetCommandLocalCommand = targetCommand.command;
+        if (targetCommandLocalCommand.kind !== 'hostLocal') throw new Error('Expected target draft');
+        await act(async () => { await targetCommandLocalCommand.invoke({ signal: targetCommand.retirementSignal, context: { surface: 'agent' } }); });
+        expect(screen.findAllByType(MachineSelector)[0]!.props.selectedMachine.id).toBe('machine_target');
+        expect(current.resolveCurrentUiCommand(targetAddress)).toBeNull();
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        const machineList = screen.tree.findByType(NewSessionMachineSelectionContent);
+        await act(async () => {
+            invokeTestInstanceHandler(machineList, 'presentManagedMachineConfiguration', {
+                serverId: homeA.id, preset: null, accountId: 'account-a', startsSession: false,
+                onUse: machineList.props.onSelectManagedMachine,
+            });
+        });
+        expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.back']);
+        const backAddress = current.readCurrentUiContext()!.commands[0]!.id;
+        const back = current.resolveCurrentUiCommand(backAddress)!;
+        const backLocalCommand = back.command;
+        if (backLocalCommand.kind !== 'hostLocal') throw new Error('Expected local navigation command');
+        await act(async () => { await backLocalCommand.invoke({ signal: back.retirementSignal, context: { surface: 'agent' } }); });
+        expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(1);
+        expect(current.resolveCurrentUiCommand(backAddress)).toBeNull();
+        await screen.update(<><Observe /><SessionHandoffPickerModal sessionId="sess_1" serverId={homeA.id}
+            onClose={vi.fn()} setChrome={vi.fn()} onResolve={onResolve} awaitingAdmission /></>);
+        expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.close']);
+        expect(current.resolveCurrentUiCommand(transferAddress)).toBeNull();
+        await screen.update(<Observe />);
+        expect(current.readCurrentUiContext()!.commands).toEqual([]);
+        expect(current.resolveCurrentUiCommand(address)).toBeNull();
+    });
+
+
 });

@@ -1,6 +1,10 @@
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
-import { PluginCollectionContractReadResultV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionRowV1Schema, PluginCollectionUiQueryTransportResultV1Schema, PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1, assertPluginCollectionContentEnvelopeForModeV1, comparePluginCollectionIndexSortKeysV1, encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, nextPluginCollectionIndexPrefixV1, resolvePluginCollectionContractAccessV1, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionContractReadRequestV1, type PluginCollectionContractReadResultV1, type PluginCollectionIndexScalarV1, type PluginCollectionGetRequestV1, type PluginCollectionGetResultV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRequestV1, type PluginCollectionQueryResultV1, type PluginCollectionReadErrorCodeV1, type PluginCollectionRowV1, type PluginCollectionUiQueryTransportResultV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { PluginCollectionContractRefV1Schema, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
+import type { Prisma } from '@prisma/client';
+import { mergeResourceGrantArmPages } from '@/app/teams/resourceGrantAccess';
+import { PluginCollectionContractReadResultV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionRowV1Schema, PluginCollectionUiQueryTransportResultV1Schema, PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1, assertPluginCollectionContentEnvelopeForModeV1, comparePluginCollectionIndexSortKeysV1, encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, nextPluginCollectionIndexPrefixV1, resolvePluginCollectionContractReadPlanV1, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionContractAccessReadResultV1, type PluginCollectionContractReadRequestV1, type PluginCollectionContractReadResultV1, type PluginCollectionIndexScalarV1, type PluginCollectionGetRequestV1, type PluginCollectionGetResultV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRequestV1, type PluginCollectionQueryResultV1, type PluginCollectionReadErrorCodeV1, type PluginCollectionRowV1, type PluginCollectionUiQueryTransportResultV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { PluginCollectionPresenceResultV1Schema, type PluginCollectionPresenceRequestV1, type PluginCollectionPresenceResultV1 } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import { PluginCollectionUiQueryResultV1Schema, isCanonicalPluginCollectionIndexedInstantV1, validatePluginCollectionUiQueryParametersV1, type NormalizedPluginCollectionUiQueryDescriptorV1, type PluginCollectionUiQueryRequestV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -8,10 +12,16 @@ import { type PluginCollectionScalarKindV1 } from '@happier-dev/protocol/plugins
 import { z } from "zod/mini";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { db } from "@/storage/db";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { findExactMaterializedPluginCollectionContractTx, readMaterializedPluginCollectionContract } from "./contracts";
-import { readPluginCollectionIndexEntriesByRawOrdinalKey } from "./rawOrdinalIndex";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { findExactMaterializedPluginCollectionContractTx, findMaterializedPluginCollectionReadContractsTx, readMaterializedPluginCollectionContract } from "./contracts";
+import { readCollectionRecipientKeysInTx } from "./sharingStorage";
+import type { PluginCollectionSharingListRequestV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { readPluginCollectionIndexEntriesByRawOrdinalKey, readSharedPluginCollectionIndexEntriesByRawOrdinalKey } from "./rawOrdinalIndex";
+import { diagnosePluginCollectionReadRefusal } from "./readRefusal";
 
 const COLLECTION_CURSOR_VERSION = 1;
 const COLLECTION_CURSOR_FINGERPRINT_BYTES = 32;
@@ -20,6 +30,7 @@ const COLLECTION_CURSOR_HEADER_BYTES = 1 + COLLECTION_CURSOR_FINGERPRINT_BYTES +
 type QueryBounds = Readonly<{
     lower?: Uint8Array;
     upper?: Uint8Array;
+    intervals?: readonly Readonly<{ lower?: Uint8Array; upper?: Uint8Array }>[];
     queryFingerprint: string;
     empty: boolean;
 }>;
@@ -27,6 +38,10 @@ type QueryBounds = Readonly<{
 type AccountQueryCurrentness = Readonly<{
     encryptionMode: "plain" | "e2ee";
     changeCursor: number;
+    recipient: Readonly<{
+        account: Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0];
+        readiness: AccountRecipientEnvelopeReadiness;
+    }>;
 }>;
 
 type CurrentCollectionQuery = Readonly<{
@@ -34,7 +49,7 @@ type CurrentCollectionQuery = Readonly<{
     storageContractId: string;
     storageContract: NormalizedPluginAccountCollectionContractV1;
     contract: NormalizedPluginAccountCollectionContractV1;
-    access: "readOnly" | "writable";
+    readPlan: NonNullable<ReturnType<typeof resolvePluginCollectionContractReadPlanV1>>;
 }>;
 
 type CollectionPageRow = Readonly<{
@@ -67,8 +82,6 @@ type CollectionIndexPage = Readonly<{
 type CollectionQueryReadClient = Pick<Tx,
     "$queryRaw"
     | "account"
-    | "accountPluginIntent"
-    | "accountPluginRelease"
     | "pluginCollectionContract"
     | "pluginCollectionIndexState"
     | "pluginCollectionIndexEntry"
@@ -109,6 +122,7 @@ function parseCurrentAccount(input: Readonly<{
     return {
         encryptionMode: currentness.currentness.encryptionMode,
         changeCursor: input.seq,
+        recipient: { account: input, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(input, currentness) },
     };
 }
 
@@ -320,6 +334,68 @@ function decodeCursor(input: Readonly<{
     }
 }
 
+type RecencyQuery = Pick<PluginCollectionQueryRequestV1, 'prefix' | 'prefixes' | 'range' | 'cursor' | 'limit' | 'order'>;
+
+/** Pages the Account or grant-authorized position set using existing server row metadata. */
+async function readCollectionRecencyPageInTx(input: Readonly<{
+    tx: Tx;
+    scope: readonly Prisma.PluginCollectionRowWhereInput[];
+    scopeIdentity: readonly string[];
+    query: RecencyQuery;
+}>) {
+    const { query } = input;
+    if (query.prefix.length || query.prefixes !== undefined || query.range !== undefined) {
+        throw new PluginCollectionReadOperationError('collection_query_invalid');
+    }
+    const queryFingerprint = computeCanonicalDomainSeparatedDigest(
+        'happier.plugin.collection-row-recency.cursor.v1', [...input.scopeIdentity, query.order]);
+    const direction = query.order;
+    let after: Prisma.PluginCollectionRowWhereInput = {};
+    if (query.cursor) {
+        try {
+            const key = decodeCursor({ cursor: query.cursor, queryFingerprint });
+            const position: unknown = JSON.parse(new TextDecoder().decode(key));
+            if (!Array.isArray(position) || position.length !== 2) throw new Error('Invalid row recency position');
+            const [time, id]: readonly unknown[] = position;
+            if (typeof time !== 'number' || !Number.isSafeInteger(time) || typeof id !== 'string' || !/^[a-z0-9]+$/u.test(id)) {
+                throw new Error('Invalid row recency position');
+            }
+            const updatedAt = new Date(time);
+            if (!Number.isFinite(updatedAt.getTime())) throw new Error('Invalid row recency time');
+            after = {
+                updatedAt: direction === 'desc' ? { lte: updatedAt } : { gte: updatedAt },
+                OR: [
+                    { updatedAt: direction === 'desc' ? { lt: updatedAt } : { gt: updatedAt } },
+                    { updatedAt, id: direction === 'desc' ? { lt: id } : { gt: id } },
+                ],
+            };
+        } catch {
+            throw new PluginCollectionReadOperationError('collection_cursor_invalid');
+        }
+    }
+    const take = query.limit + 1;
+    const pages = await Promise.all(input.scope.map(scope => input.tx.pluginCollectionRow.findMany({
+        where: { AND: [scope, after] },
+        select: { id: true, rowId: true, revision: true, updatedAt: true },
+        orderBy: [{ updatedAt: direction }, { id: direction }],
+        take,
+    })));
+    const merged = mergeResourceGrantArmPages(pages, (left, right) => {
+        const time = left.updatedAt.getTime() - right.updatedAt.getTime();
+        if (time) return direction === 'desc' ? -time : time;
+        const id = left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+        return direction === 'desc' ? -id : id;
+    }, take);
+    const positions = merged.slice(0, query.limit);
+    const last = positions.at(-1);
+    return {
+        positions: positions.map(({ id, rowId, revision }) => ({ id, rowId, rowRevision: revision })),
+        nextCursor: merged.length > query.limit && last
+            ? encodeCursor({ queryFingerprint, lastSortKey: new TextEncoder().encode(JSON.stringify([last.updatedAt.getTime(), last.id])) })
+            : null,
+    };
+}
+
 /**
  * Intersects an opaque page position with the declared index interval. A
  * cursor fingerprint binds reuse to one query, but it is not a secret, so a
@@ -398,6 +474,7 @@ async function readCollectionIndexPageInTx(input: Readonly<{
             tx: input.tx,
             indexStateId: indexState.id,
             bounds: entryBounds,
+            intervals: input.bounds.intervals,
             order: input.order,
             take: input.limit + 1,
         });
@@ -484,7 +561,62 @@ function projectionValue(input: Readonly<{
     throw new PluginCollectionUiQueryOperationError("collection_contract_inconsistent");
 }
 
-async function resolveCurrentContract(input: Readonly<{
+type CollectionContractAdmissionRow = Parameters<typeof parseCurrentAccount>[0] & Readonly<{
+    pluginId: string | null;
+    desiredVersion: string | null;
+    enabled: boolean | number | null;
+    offlineUiHosting: string | null;
+    writableCollectionsText: string | null;
+    revision: bigint | number | null;
+    readerRetained: boolean | number | bigint;
+}>;
+
+/** Capture the Account, its selected intent, and the exact retained-reader witness. */
+async function readCollectionContractAdmission(
+    database: CollectionQueryReadClient,
+    accountId: string,
+    pluginId: string,
+    reader: PluginCollectionContractRefV1,
+): Promise<CollectionContractAdmissionRow | undefined> {
+    const prisma = getActivePrismaRuntime();
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    const mysql = provider === "mysql";
+    const quote = mysql ? "`" : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const contracts = prisma.sql`r.${identifier("collectionContracts")}`;
+    // Select only the exact membership fact, independent of the retained catalog's size.
+    const membership = provider === "postgres"
+        ? prisma.sql`${contracts} @> ${JSON.stringify([reader])}::jsonb`
+        : mysql
+            ? prisma.sql`JSON_CONTAINS(${contracts}, ${JSON.stringify(reader)})`
+            : prisma.sql`EXISTS (
+                SELECT 1 FROM json_each(${contracts}) AS retained_ref
+                WHERE json_extract(retained_ref.value, '$.pluginId') = ${reader.pluginId}
+                    AND json_extract(retained_ref.value, '$.collectionId') = ${reader.collectionId}
+                    AND json_extract(retained_ref.value, '$.schemaVersion') = ${reader.schemaVersion}
+                    AND json_extract(retained_ref.value, '$.contractDigest') = ${reader.contractDigest}
+            )`;
+    const [row] = await database.$queryRaw<CollectionContractAdmissionRow[]>(prisma.sql`
+        SELECT a.${identifier("publicKey")}, a.${identifier("encryptionMode")},
+            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")}, a.${identifier("seq")},
+            i.${identifier("pluginId")}, i.${identifier("desiredVersion")}, i.${identifier("enabled")},
+            i.${identifier("offlineUiHosting")}, i.${identifier("revision")},
+            CAST(i.${identifier("writableCollections")} AS ${prisma.raw(mysql ? "CHAR" : "TEXT")})
+                AS ${identifier("writableCollectionsText")},
+            CASE WHEN i.${identifier("desiredVersion")} IS NULL THEN TRUE ELSE EXISTS (
+                SELECT 1 FROM ${identifier("AccountPluginRelease")} r
+                WHERE r.${identifier("accountId")} = a.${identifier("id")}
+                    AND r.${identifier("pluginId")} = i.${identifier("pluginId")} AND ${membership}
+            ) END AS ${identifier("readerRetained")}
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("AccountPluginIntent")} i
+            ON i.${identifier("accountId")} = a.${identifier("id")} AND i.${identifier("pluginId")} = ${pluginId}
+        WHERE a.${identifier("id")} = ${accountId}
+    `);
+    return row;
+}
+
+export async function resolveCurrentContract(input: Readonly<{
     accountId: string;
     request: Readonly<{
         pluginId: string;
@@ -492,99 +624,87 @@ async function resolveCurrentContract(input: Readonly<{
         readerContext: PluginCollectionContractRefV1;
     }>;
 }>, database: CollectionQueryReadClient = db): Promise<CurrentCollectionQuery> {
-    const account = await database.account.findUnique({
-        where: { id: input.accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-            seq: true,
-        },
-    });
-    if (!account) throw new PluginCollectionUiQueryOperationError("collection_unavailable");
-    const currentAccount = parseCurrentAccount(account);
+    const requestedRef = input.request.readerContext;
+    const account = await readCollectionContractAdmission(database, input.accountId, input.request.pluginId, requestedRef);
+    if (!account) throw diagnosePluginCollectionReadRefusal(
+        new PluginCollectionUiQueryOperationError("collection_unavailable"), "account_missing", input.request);
+    let currentAccount: AccountQueryCurrentness;
+    try {
+        currentAccount = parseCurrentAccount(account);
+    } catch (error) {
+        if (error instanceof PluginCollectionReadOperationError) {
+            throw diagnosePluginCollectionReadRefusal(error, "account_content_mode_mismatch", input.request);
+        }
+        throw error;
+    }
 
-    const intent = await database.accountPluginIntent.findUnique({
-        where: {
-            accountId_pluginId: {
-                accountId: input.accountId,
-                pluginId: input.request.pluginId,
-            },
-        },
-        select: {
-            pluginId: true,
-            desiredVersion: true,
-            enabled: true,
-            offlineUiHosting: true,
-            writableCollections: true,
-            revision: true,
-        },
-    });
-    if (!intent) throw new PluginCollectionUiQueryOperationError("collection_unavailable");
+    if (account.pluginId === null) throw diagnosePluginCollectionReadRefusal(
+        new PluginCollectionUiQueryOperationError("collection_unavailable"), "intent_missing", input.request);
+    let writableCollections: unknown;
+    try {
+        writableCollections = JSON.parse(account.writableCollectionsText ?? "null");
+    } catch {
+        writableCollections = null;
+    }
     const parsedIntent = PluginAccountPluginIntentV1Schema.safeParse({
-        pluginId: intent.pluginId,
-        desiredVersion: intent.desiredVersion,
-        enabled: intent.enabled,
-        offlineUiHosting: intent.offlineUiHosting,
-        writableCollections: intent.writableCollections,
-        revision: intent.revision.toString(),
+        pluginId: account.pluginId,
+        desiredVersion: account.desiredVersion,
+        enabled: account.enabled === true || account.enabled === 1,
+        offlineUiHosting: account.offlineUiHosting,
+        writableCollections,
+        revision: account.revision?.toString(),
     });
     if (!parsedIntent.success || !parsedIntent.data.enabled) {
-        throw new PluginCollectionUiQueryOperationError("collection_unavailable");
+        throw diagnosePluginCollectionReadRefusal(new PluginCollectionUiQueryOperationError("collection_unavailable"),
+            "intent_invalid_or_disabled", input.request);
     }
     const writer = parsedIntent.data.writableCollections.find((candidate) => (
         candidate.collectionId === input.request.collectionId
     ));
-    if (!writer) throw new PluginCollectionUiQueryOperationError("collection_unavailable");
+    if (!writer) throw diagnosePluginCollectionReadRefusal(
+        new PluginCollectionUiQueryOperationError("collection_unavailable"), "writer_not_selected", input.request);
 
-    const persisted = await findExactMaterializedPluginCollectionContractTx({ tx: database, ref: writer });
-    if (!persisted) throw new PluginCollectionUiQueryOperationError("collection_unavailable");
+    const readerScopeMatches = requestedRef.pluginId === input.request.pluginId
+        && requestedRef.collectionId === input.request.collectionId;
+    const sameRef = refsMatch(writer, requestedRef);
+    const readerRetained = account.readerRetained === true || account.readerRetained === 1 || account.readerRetained === 1n;
+    const contracts = await findMaterializedPluginCollectionReadContractsTx({
+        tx: database, writer,
+        ...(readerScopeMatches && readerRetained && !sameRef ? { reader: requestedRef } : {}),
+    });
+    const persisted = contracts.find(row => refsMatch(row, writer));
+    if (!persisted) throw diagnosePluginCollectionReadRefusal(
+        new PluginCollectionUiQueryOperationError("collection_unavailable"), "writer_not_materialized", input.request, writer);
     try {
         const currentWriter = readMaterializedPluginCollectionContract(persisted);
-        const requestedRef = input.request.readerContext;
-        if (
-            requestedRef.pluginId !== input.request.pluginId
-            || requestedRef.collectionId !== input.request.collectionId
-        ) {
-            throw new PluginCollectionReadOperationError("collection_unavailable");
+        if (!readerScopeMatches) {
+            throw diagnosePluginCollectionReadRefusal(new PluginCollectionReadOperationError("collection_unavailable"),
+                "reader_scope_mismatch", input.request, writer);
         }
-        // A retained portable release admits its older reader ref. A
-        // release-less claim has no retained releases: the current writer
-        // plus the contract access resolver alone decide the reader.
-        if (parsedIntent.data.desiredVersion !== null) {
-            const retainedReleases = await database.accountPluginRelease.findMany({
-                where: {
-                    accountId: input.accountId,
-                    pluginId: input.request.pluginId,
-                },
-                select: { collectionContracts: true },
-            });
-            const retained = retainedReleases.some((release) => {
-                const refs = z.array(PluginCollectionContractRefV1Schema).safeParse(release.collectionContracts);
-                return refs.success && refs.data.some((candidate) => refsMatch(candidate, requestedRef));
-            });
-            if (!retained) throw new PluginCollectionReadOperationError("collection_unavailable");
+        if (!readerRetained) {
+            throw diagnosePluginCollectionReadRefusal(new PluginCollectionReadOperationError("collection_unavailable"),
+                "reader_release_not_retained", input.request, writer);
         }
-        const requestedRow = refsMatch(currentWriter, requestedRef)
-            ? persisted
-            : await findExactMaterializedPluginCollectionContractTx({ tx: database, ref: requestedRef });
-        if (!requestedRow) throw new PluginCollectionReadOperationError("collection_update_required");
+        const requestedRow = sameRef ? persisted : contracts.find(row => refsMatch(row, requestedRef));
+        if (!requestedRow) throw diagnosePluginCollectionReadRefusal(
+            new PluginCollectionReadOperationError("collection_update_required"), "reader_not_materialized", input.request, writer);
         const requested = requestedRow === persisted
             ? currentWriter
             : readMaterializedPluginCollectionContract(requestedRow);
-        const access = resolvePluginCollectionContractAccessV1({ currentWriter, requested });
-        if (!access) throw new PluginCollectionReadOperationError("collection_update_required");
+        const readPlan = resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
+        if (!readPlan) throw diagnosePluginCollectionReadRefusal(
+            new PluginCollectionReadOperationError("collection_update_required"), "reader_writer_incompatible", input.request, writer);
         return {
             account: currentAccount,
             storageContractId: persisted.id,
             storageContract: currentWriter,
             contract: requested,
-            access,
+            readPlan,
         };
     } catch (error) {
         if (error instanceof PluginCollectionReadOperationError) throw error;
-        throw new PluginCollectionUiQueryOperationError("collection_contract_inconsistent");
+        throw diagnosePluginCollectionReadRefusal(new PluginCollectionUiQueryOperationError("collection_contract_inconsistent"),
+            "materialized_contract_invalid", input.request, writer);
     }
 }
 
@@ -607,42 +727,70 @@ function refsMatch(
 export async function readCurrentPluginCollectionContract(input: Readonly<{
     accountId: string;
     request: PluginCollectionContractReadRequestV1;
-}>): Promise<PluginCollectionContractReadResultV1> {
+}>): Promise<PluginCollectionContractReadResultV1 | PluginCollectionContractAccessReadResultV1> {
     const ref = PluginCollectionContractRefV1Schema.parse(input.request.ref);
-    const snapshot = await inTx(async (tx) => await resolveCurrentContract({
+    const snapshot = await inReadSnapshot(tx => resolveCurrentContract({
         accountId: input.accountId,
         request: { pluginId: ref.pluginId, collectionId: ref.collectionId, readerContext: ref },
-    }, tx), { readOnly: true });
-    await readCurrentAccountChangeCursor({
-        accountId: input.accountId,
-        expectedMode: snapshot.account.encryptionMode,
-    });
+    }, tx));
+    // The caller holds this digest's immutable contract: admit, but do not re-deliver it.
+    if (input.request.omitContract === true) return { access: snapshot.readPlan.access };
     return PluginCollectionContractReadResultV1Schema.parse({
-        access: snapshot.access,
+        access: snapshot.readPlan.access,
         contract: snapshot.contract,
     });
 }
 
-async function readCurrentAccountChangeCursor(input: Readonly<{
+/**
+ * Content-free startup demand across retained contracts. This does not admit a
+ * Collection reader or writer: activation must still use the normal owners.
+ */
+export async function readPluginCollectionPresence(input: Readonly<{
     accountId: string;
-    expectedMode: "plain" | "e2ee";
-}>, database: Pick<Tx, "account"> = db): Promise<number> {
-    const account = await database.account.findUnique({
-        where: { id: input.accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-            seq: true,
-        },
+    request: PluginCollectionPresenceRequestV1;
+}>): Promise<PluginCollectionPresenceResultV1> {
+    const collections = [...new Map(input.request.collections.map(collection => (
+        [pluginCollectionContractKeyV1(collection), collection] as const
+    ))).values()];
+    const snapshot = await inReadSnapshot(async tx => {
+        const account = await tx.account.findUnique({ where: { id: input.accountId }, select: {
+            publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, seq: true,
+        } });
+        if (!account) throw new PluginCollectionReadOperationError("collection_unavailable");
+        const current = parseCurrentAccount(account);
+        if (collections.length === 0) return { result: { collections: [], changeCursor: current.changeCursor }, current };
+        const prisma = getActivePrismaRuntime();
+        const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+        const quote = provider === "mysql" ? "`" : '"';
+        const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+        const pluginId = identifier("pluginId");
+        const collectionId = identifier("collectionId");
+        // The existing Data JSON-table pattern keeps bind count constant and
+        // performs one indexed EXISTS per requested key, never a body census.
+        const encoded = JSON.stringify(collections);
+        const requested = provider === "mysql"
+            ? prisma.sql`JSON_TABLE(${encoded}, '$[*]' COLUMNS (pluginId TEXT PATH '$.pluginId', collectionId TEXT PATH '$.collectionId'))`
+            : provider === "sqlite"
+                ? prisma.sql`(SELECT json_extract(value, '$.pluginId') AS ${pluginId}, json_extract(value, '$.collectionId') AS ${collectionId} FROM json_each(${encoded}))`
+                : prisma.sql`jsonb_to_recordset(${encoded}::jsonb)`;
+        const columns = provider === "postgres" ? prisma.sql`(${pluginId} text, ${collectionId} text)` : prisma.empty;
+        const rows = await tx.$queryRaw<Array<{ pluginId: string; collectionId: string; present: number | bigint }>>(prisma.sql`
+            SELECT requested.${pluginId}, requested.${collectionId}, CASE WHEN EXISTS (
+                SELECT 1 FROM ${identifier("PluginCollectionRow")} AS presence_row
+                WHERE presence_row.${identifier("accountId")} = ${input.accountId}
+                    AND presence_row.${pluginId} = requested.${pluginId}
+                    AND presence_row.${collectionId} = requested.${collectionId}
+                    AND presence_row.${identifier("deletedAt")} IS NULL
+            ) THEN 1 ELSE 0 END AS ${identifier("present")}
+            FROM ${requested} AS requested${columns}
+        `);
+        const presenceByKey = new Map(rows.map(row => [pluginCollectionContractKeyV1(row), row.present === 1 || row.present === 1n]));
+        return { current, result: PluginCollectionPresenceResultV1Schema.parse({
+            collections: collections.map(collection => ({ ...collection, present: presenceByKey.get(pluginCollectionContractKeyV1(collection)) })),
+            changeCursor: current.changeCursor,
+        }) };
     });
-    if (!account) throw new PluginCollectionUiQueryOperationError("collection_unavailable");
-    const current = parseCurrentAccount(account);
-    if (current.encryptionMode !== input.expectedMode) {
-        throw new PluginCollectionUiQueryOperationError("collection_content_mode_mismatch");
-    }
-    return current.changeCursor;
+    return snapshot.result;
 }
 
 function directIndexScalar(input: Readonly<{
@@ -686,11 +834,36 @@ function nextDirectQueryPrefix(value: Uint8Array | undefined): Uint8Array | unde
 function buildDirectQueryBounds(input: Readonly<{
     accountId: string;
     contract: NormalizedPluginAccountCollectionContractV1;
-    request: PluginCollectionQueryRequestV1;
+    request: Pick<PluginCollectionQueryRequestV1, "indexId" | "prefix" | "prefixes" | "range" | "order">;
 }>): QueryBounds {
     const index = input.contract.indexes.find((candidate) => candidate.id === input.request.indexId);
     if (!index || input.request.prefix.length > index.fields.length) {
         throw new PluginCollectionReadOperationError("collection_query_invalid");
+    }
+    if (input.request.prefixes !== undefined) {
+        if (input.request.prefix.length > 0) throw new PluginCollectionReadOperationError("collection_query_invalid");
+        const intervals = input.request.prefixes.map(prefix => buildDirectQueryBounds({
+            ...input, request: { ...input.request, prefix, prefixes: undefined },
+        })).filter(bounds => !bounds.empty).sort((left, right) => left.lower === undefined ? -1
+            : right.lower === undefined ? 1 : comparePluginCollectionIndexSortKeysV1(left.lower, right.lower));
+        const merged: Array<{ lower?: Uint8Array; upper?: Uint8Array }> = [];
+        for (const interval of intervals) {
+            const previous = merged[merged.length - 1];
+            if (previous !== undefined && (previous.upper === undefined || interval.lower === undefined
+                || comparePluginCollectionIndexSortKeysV1(interval.lower, previous.upper) <= 0)) {
+                if (interval.upper === undefined || (previous.upper !== undefined
+                    && comparePluginCollectionIndexSortKeysV1(interval.upper, previous.upper) > 0)) previous.upper = interval.upper;
+            } else merged.push({ lower: interval.lower, upper: interval.upper });
+        }
+        return {
+            intervals: merged,
+            empty: merged.length === 0,
+            queryFingerprint: computeCanonicalDomainSeparatedDigest("happier.plugin.collection-query-set.cursor.v1", [
+                input.accountId, input.contract.pluginId, input.contract.collectionId, input.contract.contractDigest,
+                input.request.indexId, input.request.order,
+                ...merged.flatMap(interval => [interval.lower ?? new Uint8Array(), interval.upper ?? new Uint8Array()]),
+            ]),
+        };
     }
     const prefix = input.request.prefix.map((value, position) => {
         const field = index.fields[position];
@@ -774,6 +947,59 @@ function buildDirectQueryBounds(input: Readonly<{
     };
 }
 
+/** Shared pages use the same declared bounds as the Account reader. A physical
+ * row id breaks a sort-key tie between two owners with the same logical row id. */
+export async function readSharedCollectionIndexPageInTx(input: Readonly<{
+    tx: Tx;
+    actorAccountId: string;
+    request: PluginCollectionSharingListRequestV1;
+    query: NonNullable<PluginCollectionSharingListRequestV1["query"]>;
+    candidates: readonly Prisma.PluginCollectionRowWhereInput[];
+}>) {
+    const { tx, actorAccountId, request, query } = input;
+    const { pluginId, collectionId, readerContext, sharedWithTeamId } = request;
+    if (readerContext.pluginId !== pluginId || readerContext.collectionId !== collectionId) {
+        throw new PluginCollectionReadOperationError("collection_unavailable");
+    }
+    const stored = await findExactMaterializedPluginCollectionContractTx({ tx, ref: readerContext });
+    if (!stored) throw new PluginCollectionReadOperationError("collection_update_required");
+    const contract = readMaterializedPluginCollectionContract(stored);
+    if (query.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1) {
+        return readCollectionRecencyPageInTx({
+            tx,
+            scope: input.candidates.map(arm => ({ pluginId, collectionId, AND: [arm] })),
+            scopeIdentity: ['shared', actorAccountId, pluginId, collectionId, contract.contractDigest,
+                sharedWithTeamId ?? '', request.projection ?? ''],
+            query,
+        });
+    }
+    const bounds = buildDirectQueryBounds({
+        accountId: actorAccountId, contract, request: { ...query, indexId: query.index },
+    });
+    const queryFingerprint = computeCanonicalDomainSeparatedDigest("happier.plugin.collection-shared-query.cursor.v1",
+        [bounds.queryFingerprint, sharedWithTeamId ?? "", request.projection ?? ""]);
+    let after: { encodedSortKey: Uint8Array; id: string } | undefined;
+    if (query.cursor) {
+        const separator = query.cursor.lastIndexOf("_");
+        const id = query.cursor.slice(separator + 1);
+        if (separator < 0 || !/^[a-z0-9]+$/.test(id)) throw new PluginCollectionReadOperationError("collection_cursor_invalid");
+        after = { encodedSortKey: decodeCursor({ cursor: query.cursor.slice(0, separator), queryFingerprint }), id };
+    }
+    const entries = bounds.empty ? [] : await readSharedPluginCollectionIndexEntriesByRawOrdinalKey({
+        tx, actorAccountId, sharedWithTeamId, pluginId, collectionId, indexId: query.index,
+        bounds, intervals: bounds.intervals, after, order: query.order, take: query.limit + 1,
+    });
+    if (!entries) throw new PluginCollectionReadOperationError("collection_contract_inconsistent");
+    const positions = entries.slice(0, query.limit);
+    const last = positions.at(-1);
+    return {
+        positions,
+        nextCursor: entries.length > query.limit && last
+            ? `${encodeCursor({ queryFingerprint, lastSortKey: last.encodedSortKey })}_${last.id}`
+            : null,
+    };
+}
+
 function readContentEnvelopeForCurrentMode(value: unknown, encryptionMode: "plain" | "e2ee") {
     try {
         return assertPluginCollectionContentEnvelopeForModeV1(value, encryptionMode);
@@ -782,7 +1008,22 @@ function readContentEnvelopeForCurrentMode(value: unknown, encryptionMode: "plai
     }
 }
 
-function materializeDirectCollectionRow(input: Readonly<{
+function readCollectionProjectionField(
+    current: CurrentCollectionQuery,
+    projections: ReadonlyMap<string, CollectionPageRow["projections"][number]>,
+    revision: number,
+    field: string,
+    kind: PluginCollectionScalarKindV1,
+): null | boolean | string | number {
+    if (current.readPlan.absentProjectionFields?.has(field)) return null;
+    const stored = projections.get(field);
+    if (!stored || stored.rowRevision !== revision) {
+        throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
+    }
+    return projectionValue({ encoded: stored.typedEncodedValue, kind });
+}
+
+export function materializeDirectCollectionRow(input: Readonly<{
     current: Readonly<{
         account: AccountQueryCurrentness;
         contract: NormalizedPluginAccountCollectionContractV1;
@@ -803,23 +1044,15 @@ function materializeDirectCollectionRow(input: Readonly<{
         input.current.account.encryptionMode,
     );
     const expectedFields = input.current.contract.serverReadable;
-    if (input.row.projections.length !== expectedFields.length) {
-        throw new PluginCollectionReadOperationError("collection_contract_inconsistent");
-    }
+    const storedFieldCount = expectedFields.length - (input.current.readPlan.absentProjectionFields?.size ?? 0);
     const projections = new Map(input.row.projections.map((projection) => [projection.fieldId, projection]));
-    if (projections.size !== expectedFields.length) {
+    if (input.row.projections.length !== storedFieldCount || projections.size !== storedFieldCount) {
         throw new PluginCollectionReadOperationError("collection_contract_inconsistent");
     }
     const projection: Record<string, null | boolean | string | number> = {};
     for (const field of expectedFields) {
-        const stored = projections.get(field);
-        if (!stored || stored.rowRevision !== input.row.revision) {
-            throw new PluginCollectionReadOperationError("collection_index_not_ready");
-        }
-        projection[field] = projectionValue({
-            encoded: stored.typedEncodedValue,
-            kind: scalarKindForContractField(input.current.contract, field),
-        });
+        projection[field] = readCollectionProjectionField(input.current, projections, input.row.revision,
+            field, scalarKindForContractField(input.current.contract, field));
     }
     try {
         return PluginCollectionRowV1Schema.parse({
@@ -842,7 +1075,13 @@ export async function getPluginCollection(input: Readonly<{
     accountId: string;
     request: PluginCollectionGetRequestV1;
 }>): Promise<PluginCollectionGetResultV1> {
-    const snapshot = await inReadSnapshot(async (tx) => {
+    return await inReadSnapshot(tx => getPluginCollectionInTx(tx, input));
+}
+
+/** Sharing admission consumes this same snapshot reader after grant authorization. */
+export async function getPluginCollectionInTx(tx: Tx, input: Readonly<{
+    accountId: string; request: PluginCollectionGetRequestV1;
+}>): Promise<PluginCollectionGetResultV1> {
         const current = await resolveCurrentContract(input, tx);
         const row = await tx.pluginCollectionRow.findFirst({
             where: {
@@ -876,21 +1115,17 @@ export async function getPluginCollection(input: Readonly<{
             } },
             select: { epoch: true },
         });
+        const keys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
+            pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: row ? [row.rowId] : [],
+            recipient: current.account.recipient });
         return {
-            result: PluginCollectionGetResultV1Schema.parse({
-                row: row
-                    ? materializeDirectCollectionRow({ current, row })
-                    : null,
-                absenceEpoch: absenceEpoch?.epoch ?? 0,
-            }),
-            expectedMode: current.account.encryptionMode,
-        };
-    });
-    await readCurrentAccountChangeCursor({
-        accountId: input.accountId,
-        expectedMode: snapshot.expectedMode,
-    });
-    return snapshot.result;
+            // Rows were admitted at the persisted-row boundary. Only the
+            // separately stored scalar still needs admission here.
+            row: row
+                ? { ...materializeDirectCollectionRow({ current, row }), ...(keys.has(row.rowId) ? { encryptedDataKey: keys.get(row.rowId)! } : {}) }
+                : null,
+            absenceEpoch: PluginCollectionGetResultV1Schema.shape.absenceEpoch.parse(absenceEpoch?.epoch ?? 0),
+        } satisfies PluginCollectionGetResultV1;
 }
 
 /**
@@ -904,50 +1139,79 @@ export async function queryPluginCollection(input: Readonly<{
 }>): Promise<PluginCollectionQueryResultV1> {
     const snapshot = await inReadSnapshot(async (tx) => {
         const current = await resolveCurrentContract(input, tx);
-        const bounds = buildDirectQueryBounds({
-            accountId: input.accountId,
-            contract: current.contract,
-            request: input.request,
-        });
-        const page = await readCollectionIndexPageInTx({
-            tx,
-            accountId: input.accountId,
-            current,
-            indexId: input.request.indexId,
-            bounds,
-            cursor: input.request.cursor,
-            order: input.request.order,
-            limit: input.request.limit,
-            projectedFields: current.contract.serverReadable,
-            error: (code) => new PluginCollectionReadOperationError(code),
-        });
+        const page = input.request.indexId === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
+            ? await readOwnCollectionRecencyPageInTx(tx, input, current)
+            : await readCollectionIndexPageInTx({
+                tx,
+                accountId: input.accountId,
+                current,
+                indexId: input.request.indexId,
+                bounds: buildDirectQueryBounds({
+                    accountId: input.accountId,
+                    contract: current.contract,
+                    request: input.request,
+                }),
+                cursor: input.request.cursor,
+                order: input.request.order,
+                limit: input.request.limit,
+                projectedFields: current.contract.serverReadable,
+                error: (code) => new PluginCollectionReadOperationError(code),
+            });
+        const keys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
+            pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: page.pageEntries.map(entry => entry.rowId),
+            recipient: current.account.recipient });
         const resultRows = page.pageEntries.map((entry) => {
             const row = page.rowsById.get(entry.rowId);
             if (!row || row.revision !== entry.rowRevision) {
                 throw new PluginCollectionReadOperationError("collection_index_not_ready");
             }
-            return materializeDirectCollectionRow({ current, row });
+            return { ...materializeDirectCollectionRow({ current, row }), ...(keys.has(row.rowId) ? { encryptedDataKey: keys.get(row.rowId)! } : {}) };
         });
         return {
-            result: PluginCollectionQueryResultV1Schema.parse({
+            result: {
                 rows: resultRows,
-                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                ...(page.nextCursor ? {
+                    nextCursor: PluginCollectionQueryResultV1Schema.shape.nextCursor.parse(page.nextCursor),
+                } : {}),
                 // Rows and this cursor are read from this one transaction
                 // snapshot. A later mutation remains observable to watch.
-                changeCursor: current.account.changeCursor,
-            }),
-            expectedMode: current.account.encryptionMode,
+                changeCursor: PluginCollectionQueryResultV1Schema.shape.changeCursor.parse(current.account.changeCursor),
+            } satisfies PluginCollectionQueryResultV1,
         };
     });
-    // Recheck the Account mode after materializing row content so a mode
-    // transition cannot disclose data under the no-longer-current policy.
-    // Deliberately discard this later cursor: the response rows and cursor
-    // already belong to the one transaction snapshot above.
-    await readCurrentAccountChangeCursor({
-        accountId: input.accountId,
-        expectedMode: snapshot.expectedMode,
-    });
     return snapshot.result;
+}
+
+async function readOwnCollectionRecencyPageInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; request: PluginCollectionQueryRequestV1 }>,
+    current: CurrentCollectionQuery,
+) {
+    const scope = {
+        accountId: input.accountId,
+        pluginId: current.storageContract.pluginId,
+        collectionId: current.storageContract.collectionId,
+        schemaVersion: current.storageContract.schemaVersion,
+        contractDigest: current.storageContract.contractDigest,
+        deletedAt: null,
+    };
+    const page = await readCollectionRecencyPageInTx({
+        tx,
+        scope: [scope],
+        scopeIdentity: ['own', scope.accountId, scope.pluginId, scope.collectionId, scope.contractDigest, current.contract.contractDigest],
+        query: input.request,
+    });
+    const rows = page.positions.length ? await tx.pluginCollectionRow.findMany({
+        where: { ...scope, id: { in: page.positions.map(position => position.id) } },
+        select: { rowId: true, revision: true, contentEnvelope: true,
+            projections: { where: { fieldId: { in: [...current.contract.serverReadable] } },
+                select: { fieldId: true, typedEncodedValue: true, rowRevision: true } } },
+    }) : [];
+    return {
+        pageEntries: page.positions,
+        rowsById: new Map(rows.map(row => [row.rowId, row])),
+        nextCursor: page.nextCursor,
+    };
 }
 
 /**
@@ -959,7 +1223,7 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
     accountId: string;
     request: PluginCollectionUiQueryRequestV1;
 }>): Promise<PluginCollectionUiQueryTransportResultV1> {
-    const snapshot = await inReadSnapshot(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const current = await resolveCurrentContract(input, tx);
         const descriptor = current.contract.uiQueries.find((candidate) => candidate.id === input.request.uiQueryId);
         if (!descriptor) throw new PluginCollectionUiQueryOperationError("collection_query_invalid");
@@ -987,6 +1251,9 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             projectedFields: fields,
             error: (code) => new PluginCollectionUiQueryOperationError(code),
         });
+        const keys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
+            pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: page.pageEntries.map(entry => entry.rowId),
+            recipient: current.account.recipient });
         const resultRows = page.pageEntries.map((entry) => {
             const row = page.rowsById.get(entry.rowId);
             if (!row || row.revision !== entry.rowRevision) {
@@ -998,14 +1265,7 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             for (const field of descriptor.projectedFields.filter((candidate) => (
                 current.contract.serverReadable.includes(candidate.field)
             ))) {
-                const projection = projections.get(field.field);
-                if (!projection || projection.rowRevision !== row.revision) {
-                    throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
-                }
-                projectedFields[field.field] = projectionValue({
-                    encoded: projection.typedEncodedValue,
-                    kind: field.kind,
-                });
+                projectedFields[field.field] = readCollectionProjectionField(current, projections, row.revision, field.field, field.kind);
             }
             return {
                 context: {
@@ -1021,18 +1281,10 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
                     ? {
                         logicalRow: {
                             content: row.contentEnvelope,
+                            ...(keys.has(row.rowId) ? { encryptedDataKey: keys.get(row.rowId)! } : {}),
                             projection: Object.fromEntries(current.contract.serverReadable.map((field) => {
-                                const projection = projections.get(field);
-                                if (!projection || projection.rowRevision !== row.revision) {
-                                    throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
-                                }
-                                return [field, projectionValue({
-                                    encoded: projection.typedEncodedValue,
-                                    kind: getPluginCollectionScalarKindV1({
-                                        schema: current.contract.schema,
-                                        field,
-                                    }),
-                                })];
+                                return [field, readCollectionProjectionField(current, projections, row.revision,
+                                    field, scalarKindForContractField(current.contract, field))];
                             })),
                         },
                     }
@@ -1046,27 +1298,12 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             // contract; it is not an independent cursor owner.
             changeCursor: current.account.changeCursor,
         });
-        if (hasPrivateProjectedFields) {
-            return {
-                result: transportResult,
-                expectedMode: current.account.encryptionMode,
-            };
-        }
+        if (hasPrivateProjectedFields) return transportResult;
         const result = PluginCollectionUiQueryResultV1Schema.parse(transportResult);
         try {
-            return {
-                result: validatePluginCollectionUiQueryResultV1(descriptor, result),
-                expectedMode: current.account.encryptionMode,
-            };
+            return validatePluginCollectionUiQueryResultV1(descriptor, result);
         } catch {
             throw new PluginCollectionUiQueryOperationError("collection_contract_inconsistent");
         }
     });
-    // Match the direct reader's post-materialization mode validation without
-    // advancing the cursor returned from its transaction snapshot.
-    await readCurrentAccountChangeCursor({
-        accountId: input.accountId,
-        expectedMode: snapshot.expectedMode,
-    });
-    return snapshot.result;
 }

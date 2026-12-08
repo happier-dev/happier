@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { SessionTerminalTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -36,6 +37,11 @@ export function ProjectCommandOutputHost(
       {props.children}
     </ProjectCommandOutputHostContext.Provider>
   );
+}
+
+/** The bottom-terminal scope this host provides, for other surfaces that attach a terminal tab there. */
+export function useProjectCommandOutputHostScope(): string | null {
+  return React.useContext(ProjectCommandOutputHostContext);
 }
 
 export type ProjectCommandOutputOpenOptions = Readonly<{
@@ -77,7 +83,7 @@ function findOutputTerminalInHost(scopeId: string, attachment: OutputTerminalRef
 }
 
 /**
- * Whether the host's bottom terminal already shows this command's PTY. One PTY has one surface on a
+ * Whether the host's terminal workspace already shows this command's PTY. One PTY has one surface on a
  * page: while the host tab shows it, inline output points there instead of mounting a second view.
  */
 export function useProjectCommandOutputDocked(attachment: OutputTerminalRef | null): boolean {
@@ -96,11 +102,11 @@ export function useProjectCommandOutputDocked(attachment: OutputTerminalRef | nu
 
 /**
  * Opens a project command's output where its host shows terminals: the same PTY as a borrowed,
- * read-only bottom terminal tab, focused when it is already open there. Opening or closing the tab
+ * read-only terminal tab, focused when it is already open there. Opening or closing the tab
  * never ensures, restarts or stops the process. On a phone a project command opens its output page;
  * otherwise it opens the operation detail.
  */
-export function useProjectCommandOutputOpener() {
+export function useProjectCommandOutputOpener(operation?: ActionOperationProjection | null) {
   const scopeId = React.useContext(ProjectCommandOutputHostContext);
   const phone = useDeviceType() === 'phone';
   const execute = useSessionTerminalActionExecute(scopeId ?? '');
@@ -115,9 +121,8 @@ export function useProjectCommandOutputOpener() {
         const server = scopeId ? scopeServerId(scopeId) : null;
         const workspace = attachment?.kind === 'projectCommand'
           ? readProjectCommandOutputWorkspace(attachment, readProjectWorkspaceRefs(storage.getState())) : null;
-        if (scopeId && !phone && attachment?.terminalId && server
-          && areServerProfileIdentifiersEquivalent(server, attachment.serverId)
-          && (attachment.kind !== 'projectCommand' || workspace)) {
+        if (scopeId && !phone && attachment?.kind === 'projectCommand' && attachment.terminalId && workspace && server
+          && areServerProfileIdentifiersEquivalent(server, attachment.serverId)) {
           const open = findOutputTerminalInHost(scopeId, attachment);
           const result = open
             ? await execute('session.terminals.focus', { terminalId: open.id })
@@ -127,9 +132,8 @@ export function useProjectCommandOutputOpener() {
                   machineId: attachment.machineId,
                   terminalId: attachment.terminalId,
                   terminalKey: `project-command:${attachment.terminalId}`,
-                  ...(attachment.kind === 'projectCommand' ? { cwd: attachment.cwd,
-                    ...(workspace ? { workspace } : {}) } : {}),
-                },
+                  cwd: attachment.cwd, workspace,
+                } satisfies SessionTerminalTargetV1,
                 title: options.title,
               });
           if (result.ok) {
@@ -164,5 +168,5 @@ export function useProjectCommandOutputOpener() {
   );
   // Desktop hosts with a bottom terminal open output there; a phone opens a project command's output
   // page; elsewhere it opens the operation detail.
-  return { open, opensInTerminal: scopeId !== null && !phone } as const;
+  return { open, opensInTerminal: scopeId !== null && !phone && operation?.snapshot.domainRef?.kind === 'projectCommand' } as const;
 }

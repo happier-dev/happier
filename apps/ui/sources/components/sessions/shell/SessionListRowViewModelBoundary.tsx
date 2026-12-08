@@ -1,13 +1,17 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
+import type { SessionListRowViewport } from './sessionListRowViewport';
+import { useActiveGatedExternalStore } from '@/utils/react/activeGatedExternalStore';
+import { resolveSessionListRowStoreScopeKey } from './row/sessionListVisibleRowStoreScopes';
 import type { SessionListHomeObservation } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import * as React from 'react';
-import type { View } from 'react-native';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readSessionListLatestMessage, subscribeSessionListLatestMessage } from '@/sync/runtime/sessionListLatestMessage';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import {
     useSessionListRowRenderablesForItems,
 } from '@/sync/domains/state/storage';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { sessionTagKey } from './sessionTagUtils';
 import type { TreeDropOverlaySharedValues } from '@/components/ui/treeDragDrop';
@@ -15,12 +19,14 @@ import type { TreeDropOverlaySharedValues } from '@/components/ui/treeDragDrop';
 import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
 
 import { SessionListSessionItem } from './sessionListSessionItem';
-import { shouldReadLiveRowRenderables } from './sessionListRowRenderableFreeze';
+import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import {
     buildSessionListRowViewModel,
     readSessionListRowRefreshAtMs,
+    readSessionListScmFacts,
     type SessionReachableDisplay,
     type SessionListRowViewModel,
+    type SessionListSelectedRowContextInput,
 } from './sessionListRowViewModels';
 import {
     useSessionListRuntimeDeadlineNowMs,
@@ -38,39 +44,37 @@ import type {
 } from './SessionListHeaderFrame';
 import { deleteSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useSessionListRowExistingDraft } from './useSessionListRowExistingDraft';
-import { STAGE_SPOTLIGHT_TARGET_IDS } from '@/components/onboarding/tour/stage/stageSpotlightTargetIds';
-import {
-    useSpotlightTarget,
-} from '@/components/onboarding/tour/stage/useSpotlightTarget';
 import type { SessionItemProps } from './SessionItem';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAppearance';
+import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organization/appearanceWorkspaceKey';
+import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
+import { readCollectionPluginDetails, type CollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
+import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 
-const EMPTY_ROW_RENDERABLES = new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 export type SessionListRowViewModelBoundaryProps = Readonly<{
-    audienceScope?: ServerAccountScope;
-    audienceLabel?: string | null;
+    audience?: SessionAudiencePresentation | null;
+    pluginDetails?: CollectionListExtensions<string>['details'];
     /** This row's exact-Home list currentness, from the canonical per-Home observation owner. */
     homeObservation?: SessionListHomeObservation | null;
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive' | null;
+    agentSwitchingEnabled: boolean;
     allKnownTags: string[];
     attentionStandingEnabled: boolean;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
     compact: boolean;
     compactMinimal: boolean;
+    rowLayout?: SessionItemProps['rowLayout'];
+    sidebarRow?: boolean;
     currentUserId: string | null;
-    dataActive: boolean;
     dragEnabled: boolean;
     draggingSessionKey: string | null;
+    draggingTreeRowId?: string | null;
     forkActionContext?: SessionItemProps['forkActionContext'];
-    hasMultipleMachines: boolean;
     hideInactiveSessions?: boolean | null;
     identityDisplay?: 'avatar' | 'agentLogo' | 'none' | null;
     /** The active Account scope whose drafts this row shows; the row observes its own draft. */
     draftScope: ServerAccountScope | null;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
-    isFirst: boolean;
-    isLast: boolean;
-    isSingle: boolean;
     unscopedSelectionIsUnique: boolean;
     nativeContextMenuSessionKey: string | null;
     onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
@@ -79,6 +83,9 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onMoveDown?: () => void;
     onSetReportsCollapsed?: SessionItemProps['onSetReportsCollapsed'];
     onMoveToFolder?: () => void;
+    sectionMove?: SessionItemProps['sectionMove'];
+    spaceMembership?: SessionItemProps['spaceMembership'];
+    onSetSessionAppearance?: SessionItemProps['onSetSessionAppearance'];
     onMoveToWorkspaceRoot?: () => void;
     onMoveUp?: () => void;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
@@ -90,7 +97,8 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     pinnedSessionKeys: ReadonlySet<string>;
     reachableSessionDisplay: SessionReachableDisplay | undefined;
     resolveDropResult: (event: UseSessionInlineDragResolveDropResultEvent) => UseSessionInlineDragResolvedDrop;
-    rowAttentionAnimationEnabled: boolean;
+    /** The list's row membership; the row reads whether it keeps its attention animation live. */
+    rowViewport: SessionListRowViewport;
     rowHeight: number;
     selectedSessionId: string | null;
     selectedSessionServerId?: string | null;
@@ -99,38 +107,44 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     showServerBadge: boolean;
     tagsEnabled: boolean;
     treeRowId: string;
-    workingIndicatorMode?: 'spinner' | 'pulse' | null;
-    workingTextMode?: 'animated' | 'static' | null;
-}>;
+}> & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
 
 export const SessionListRowViewModelBoundary = React.memo(function SessionListRowViewModelBoundary(
     props: SessionListRowViewModelBoundaryProps,
 ) {
-    const stageSpotlightRef = React.useRef<View>(null);
-    const stageSpotlightProps = useSpotlightTarget(
-        stageSpotlightRef,
-        props.item.groupKind === 'attention' ? STAGE_SPOTLIGHT_TARGET_IDS.attentionGroup : null,
-    );
     const rowItems = React.useMemo(() => [props.item], [props.item]);
-    const frozenRowRenderableByKeyRef = React.useRef<ReadonlyMap<string, SessionListRenderableSession>>(EMPTY_ROW_RENDERABLES);
-    // A row can FIRST render while the surface is inactive - the list keeps rendering behind a
-    // pushed screen - and such a row has no frozen snapshot to fall back to. Presenting its starting
-    // EMPTY map would blank it until the surface returns, so "never frozen anything" reads live
-    // once. See `shouldReadLiveRowRenderables`.
-    const readLiveRowRenderables = shouldReadLiveRowRenderables({
-        dataActive: props.dataActive,
-        hasFrozenRenderables: frozenRowRenderableByKeyRef.current !== EMPTY_ROW_RENDERABLES,
-    });
-    const liveRowRenderableByKey = useSessionListRowRenderablesForItems(readLiveRowRenderables ? rowItems : null);
-    if (readLiveRowRenderables) {
-        frozenRowRenderableByKeyRef.current = liveRowRenderableByKey;
-    }
-    const rowRenderableByKey = props.dataActive
-        ? liveRowRenderableByKey
-        : frozenRowRenderableByKeyRef.current;
+    // The surface's data demand reaches each source, not the row: a cover or a Back renders a row only
+    // when what it shows changed. A row first rendered behind a cover reads its sources once.
+    const surfaceDataActive = useSessionListSurfaceDataActiveSignal();
+    // Its viewport membership too: a covered list withdraws every row's store subscription, which is
+    // demand, not a change to show; the row keeps its animation state until the surface returns.
+    const rowStoreScopeKey = resolveSessionListRowStoreScopeKey(props.item);
+    const rowAttentionAnimationEnabled = useActiveGatedExternalStore(surfaceDataActive, props.rowViewport.subscribe,
+        () => props.rowViewport.isSubscribed(rowStoreScopeKey));
+    const rowRenderableByKey = useSessionListRowRenderablesForItems(rowItems, surfaceDataActive);
 
     const rowKey = buildSessionListServerScopedRowKey(props.item.serverId, props.item.sessionId);
+    const appearanceColor = useEffectiveSessionAppearanceColor(props.item.serverId, props.item.sessionId,
+        readSessionAppearanceWorkspaceKey(props.item), surfaceDataActive);
     const session = rowKey ? rowRenderableByKey.get(rowKey) ?? null : null;
+    const branch = session?.metadata?.branch;
+    const pluginContext = branch && props.pluginDetails
+        ? readCollectionPluginDetails(props.pluginDetails, undefined, branch, 'context', true) : null;
+    const pluginMark = branch && props.pluginDetails
+        ? readCollectionPluginDetails(props.pluginDetails, undefined, branch, 'mark', true) : null;
+    const showPullRequest = props.rowDetailPullRequest === true;
+    const showChanges = props.rowDetailChanges === true;
+    const selectScmFacts = React.useCallback(
+        (snapshot: Parameters<typeof readSessionListScmFacts>[0]) =>
+            readSessionListScmFacts(snapshot, branch, showPullRequest, showChanges),
+        [branch, showPullRequest, showChanges],
+    );
+    const scm = useSessionProjectScmSummarySelection(
+        props.item.serverId && (showPullRequest || showChanges) ? props.item.sessionId : null,
+        props.item.serverId,
+        selectScmFacts,
+        surfaceDataActive,
+    );
     const standing = props.item.serverId
         ? props.attentionStandingPolicy.overridesBySessionKey[sessionTagKey(props.item.serverId, props.item.sessionId)]
         : undefined;
@@ -138,17 +152,13 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => (
         readSessionListRowRefreshAtMs({ session, reminderAtMs, homeObservation: props.homeObservation }, nowMs)
     ), [session, reminderAtMs, props.homeObservation]);
-    const runtimeNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, props.dataActive);
+    const runtimeNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, surfaceDataActive);
     const relativeNowMs = runtimeNowMs;
-    const agentSwitchingEnabled = useFeatureEnabled('sessions.agentSwitching', {
-        scopeKind: 'spawn',
-        serverId: props.item.serverId ?? null,
-    });
-    const draft = useSessionListRowExistingDraft({
+    const { draft, preview: draftPreview } = useSessionListRowExistingDraft({
         activeScope: props.draftScope,
         serverId: props.item.serverId,
         sessionId: props.item.sessionId,
-        dataActive: props.dataActive,
+        gate: surfaceDataActive,
     });
     const draftScope = props.draftScope;
     const sessionId = props.item.sessionId;
@@ -158,30 +168,69 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             await deleteSessionDraft({ scope: draftScope, address: { kind: 'session', sessionId } });
         }
         : undefined), [draftScope, hasDraft, sessionId]);
-    const adjacency = React.useMemo(
-        () => ({ isFirst: props.isFirst, isLast: props.isLast, isSingle: props.isSingle }),
-        [props.isFirst, props.isLast, props.isSingle],
+    const audiencePresentationsBySessionKey = React.useMemo(
+        () => (rowKey && props.audience !== undefined ? new Map([[rowKey, props.audience]]) : undefined),
+        [rowKey, props.audience],
+    );
+    const homeObservations = React.useMemo(
+        () => (props.item.serverId && props.homeObservation ? { [props.item.serverId]: props.homeObservation } : undefined),
+        [props.item.serverId, props.homeObservation],
+    );
+    const rowContext = React.useMemo(
+        () => (props.rowContextEnabled === undefined ? undefined : {
+            rowContextEnabled: props.rowContextEnabled,
+            rowContextIdentityDisplay: props.rowContextIdentityDisplay,
+            rowContextGroupServerId: props.rowContextGroupServerId,
+            rowContextGroupProjectKey: props.rowContextGroupProjectKey,
+            rowContextGroupFallbackKey: props.rowContextGroupFallbackKey,
+            rowContextBaseline: props.rowContextBaseline,
+            rowContextProjectTitle: props.rowContextProjectTitle,
+            rowContextProjectFaviconServerId: props.rowContextProjectFaviconServerId,
+            rowContextProjectFaviconMachineId: props.rowContextProjectFaviconMachineId,
+            rowContextProjectFaviconWorkspacePath: props.rowContextProjectFaviconWorkspacePath,
+            rowContextStatusWords: props.rowContextStatusWords,
+            rowDetailCurrentWork: props.rowDetailCurrentWork,
+            rowDetailProgress: props.rowDetailProgress,
+            rowDetailProject: props.rowDetailProject,
+            rowDetailBranch: props.rowDetailBranch,
+            rowDetailMachine: props.rowDetailMachine,
+            rowDetailPullRequest: props.rowDetailPullRequest,
+            rowDetailChanges: props.rowDetailChanges,
+        }),
+        [
+            props.rowContextEnabled,
+            props.rowContextIdentityDisplay,
+            props.rowContextGroupServerId,
+            props.rowContextGroupProjectKey,
+            props.rowContextGroupFallbackKey,
+            props.rowContextBaseline,
+            props.rowContextProjectTitle,
+            props.rowContextProjectFaviconServerId,
+            props.rowContextProjectFaviconMachineId,
+            props.rowContextProjectFaviconWorkspacePath,
+            props.rowContextStatusWords,
+            props.rowDetailCurrentWork,
+            props.rowDetailProgress,
+            props.rowDetailProject,
+            props.rowDetailBranch,
+            props.rowDetailMachine,
+            props.rowDetailPullRequest,
+            props.rowDetailChanges,
+        ],
     );
     const rowViewModel = React.useMemo<SessionListRowViewModel>(() => buildSessionListRowViewModel({
-        audienceScopes: props.audienceScope ? new Map([[props.audienceScope.serverId, props.audienceScope]]) : undefined,
-        homeObservations: props.item.serverId && props.homeObservation
-            ? { [props.item.serverId]: props.homeObservation }
-            : undefined,
+        appearanceColor,
+        audiencePresentationsBySessionKey,
+        homeObservations,
         item: props.item,
-        adjacency,
         unscopedSelectionIsUnique: props.unscopedSelectionIsUnique,
         reachableSessionDisplay: props.reachableSessionDisplay,
         rowRenderableByKey,
         relativeNowMs,
         runtimeNowMs,
-        workingIndicatorMode: props.workingIndicatorMode === 'pulse' ? 'pulse' : 'spinner',
-        workingTextMode: props.workingTextMode === 'static' ? 'static' : 'animated',
         identityDisplay: props.identityDisplay === 'agentLogo' || props.identityDisplay === 'none' ? props.identityDisplay : 'avatar',
-        activeColorMode: props.activeColorMode === 'attentionOnly' || props.activeColorMode === 'allActive'
-            ? props.activeColorMode
-            : 'activityAndAttention',
+        activeColorMode: normalizeSessionListActiveColorMode(props.activeColorMode),
         hideInactiveSessions: props.hideInactiveSessions === true,
-        hasMultipleMachines: props.hasMultipleMachines,
         pinnedSessionKeys: props.pinnedSessionKeys,
         sessionTags: props.sessionTags,
         selectedSessionId: props.selectedSessionId,
@@ -191,14 +240,18 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         attentionStandingEnabled: props.attentionStandingEnabled,
         attentionStandingPolicy: props.attentionStandingPolicy,
         existingDraft: draft,
+        scm,
+        pluginContext,
+        pluginMark,
+        rowContext,
     }), [
-        props.audienceScope,
-        props.homeObservation,
+        appearanceColor,
+        audiencePresentationsBySessionKey,
+        homeObservations,
+        rowContext,
         props.activeColorMode,
         props.attentionStandingEnabled,
         props.attentionStandingPolicy,
-        adjacency,
-        props.hasMultipleMachines,
         props.hideInactiveSessions,
         props.identityDisplay,
         draft,
@@ -210,19 +263,31 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.sessionTags,
         props.showPinnedServerBadge,
         props.showServerBadge,
-        props.workingIndicatorMode,
-        props.workingTextMode,
         relativeNowMs,
+        rowKey,
         rowRenderableByKey,
         runtimeNowMs,
+        scm,
+        pluginContext,
+        pluginMark,
         props.unscopedSelectionIsUnique,
     ]);
 
+    const previewAddress = React.useMemo(() => props.rowDetailLatestMessage
+        ? normalizeSessionAddress(props.item.serverId, props.item.sessionId) : null,
+    [props.item.serverId, props.item.sessionId, props.rowDetailLatestMessage]);
+    const subscribePreview = React.useCallback((listener: () => void) =>
+        previewAddress ? subscribeSessionListLatestMessage(previewAddress, listener) : () => {}, [previewAddress]);
+    const readPreview = React.useCallback(() =>
+        previewAddress ? readSessionListLatestMessage(previewAddress) : null, [previewAddress]);
+    const latestMessage = useActiveGatedExternalStore(surfaceDataActive, subscribePreview, readPreview);
+    const previewRowViewModel = React.useMemo(() => rowViewModel && latestMessage
+        ? { ...rowViewModel, latestMessage } : rowViewModel, [rowViewModel, latestMessage]);
     const sessionItem = (
         <SessionListSessionItem
             item={props.item}
-            rowViewModel={rowViewModel}
-            agentSwitchingEnabled={agentSwitchingEnabled}
+            rowViewModel={previewRowViewModel}
+            agentSwitchingEnabled={props.agentSwitchingEnabled}
             rowHeight={props.rowHeight}
             dragEnabled={props.dragEnabled}
             treeRowId={props.treeRowId}
@@ -234,6 +299,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             onSetTagsSessionKey={props.onSetTagsSessionKey}
             onNativeContextMenuOpenChangeSessionKey={props.onNativeContextMenuOpenChangeSessionKey}
             draggingSessionKey={props.draggingSessionKey}
+            draggingTreeRowId={props.draggingTreeRowId}
             nativeContextMenuSessionKey={props.nativeContextMenuSessionKey}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}
@@ -243,19 +309,20 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             tagsEnabled={props.tagsEnabled}
             compact={props.compact}
             compactMinimal={props.compactMinimal}
-            rowAttentionAnimationEnabled={props.rowAttentionAnimationEnabled}
+            rowLayout={props.rowLayout}
+            sidebarRow={props.sidebarRow}
+            rowAttentionAnimationEnabled={rowAttentionAnimationEnabled}
             forkActionContext={props.forkActionContext}
             onMoveToFolder={props.onMoveToFolder}
+            sectionMove={props.sectionMove}
+            spaceMembership={props.spaceMembership}
+            onSetSessionAppearance={props.onSetSessionAppearance}
             onMoveToWorkspaceRoot={props.onMoveToWorkspaceRoot}
             onMoveUp={props.onMoveUp}
             onMoveDown={props.onMoveDown}
             onDeleteDraft={onDeleteDraft}
+            draftPreview={draftPreview}
             onSetReportsCollapsed={props.onSetReportsCollapsed}
-            measurementTarget={props.item.groupKind === 'attention' ? {
-                ref: stageSpotlightRef,
-                onLayout: stageSpotlightProps.onLayout,
-                style: stageSpotlightProps.style,
-            } : undefined}
         />
     );
     return sessionItem;

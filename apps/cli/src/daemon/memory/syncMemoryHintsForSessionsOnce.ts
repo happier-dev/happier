@@ -58,7 +58,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   tier1: SummaryShardIndexDbHandle;
   settings: SyncMemoryHintsSettings;
   now: () => number;
-  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal) => Promise<DecryptedTranscriptRow[]>;
+  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<DecryptedTranscriptRow[]>;
   runSummarizer: (prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>;
   commitArtifacts: (args: Readonly<{
     sessionId: string;
@@ -121,7 +121,12 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     }
 
     const forceSnapshot = forceSnapshots.has(sessionId);
-    const rows = await params.fetchRecentDecryptedRows(sessionId, params.signal);
+    const fullCoverage = !params.settings.coveragePolicy || params.settings.coveragePolicy.type === 'full';
+    const appliedSeq = params.tier1.getSessionCursors({ sessionId, nowMs, readOnly: true }).lastHintedSeq;
+    const observedSeq = params.initialCursorSeqBySessionId?.get(sessionId);
+    if (!forceSnapshot && fullCoverage && observedSeq !== undefined && observedSeq <= appliedSeq) continue;
+    const afterSeq = !forceSnapshot && fullCoverage && appliedSeq > 0 ? appliedSeq : undefined;
+    const rows = await params.fetchRecentDecryptedRows(sessionId, params.signal, afterSeq);
     params.signal?.throwIfAborted();
     if (forceSnapshot) {
       // Read the current source first; same-sequence edits invalidate committed
@@ -259,7 +264,16 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         });
       } catch {
         params.signal?.throwIfAborted();
-        generated = null;
+        // The Run itself failed (target refused, provider auth). Later windows
+        // would fail the same way, so the pass stops and backs off.
+        params.tier1.markHintRunFailure({
+          sessionId,
+          nowMs,
+          backoffBaseMs: params.settings.hints.failureBackoffBaseMs,
+          backoffMaxMs: params.settings.hints.failureBackoffMaxMs,
+        });
+        hintRunFailed = true;
+        break;
       }
 
       if (!generated || !generated.ok) {
@@ -272,6 +286,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
             backoffMaxMs: params.settings.hints.failureBackoffMaxMs,
           });
           hintRunFailed = true;
+          break;
         }
         continue;
       }
@@ -301,7 +316,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
           backoffMaxMs: params.settings.hints.failureBackoffMaxMs,
         });
         hintRunFailed = true;
-        continue;
+        break;
       }
 
       params.tier1.insertSummaryShard({

@@ -1,3 +1,4 @@
+import { createActionPurposeBindingAdmission } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { describe, expect, it } from 'vitest';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,21 +6,32 @@ import { tmpdir } from 'node:os';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
+import { projectContributedActionFailure } from './contributedActionFailure';
 import { executeContributedAction as dispatchContributedAction } from './executeContributedAction';
 import { fixture, pluginId, roles, roleActionId, roleInput, roleResult } from './managedCustody.testkit';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingStore } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
-import { machineProvisionerAuthorFixture } from '../../../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
+import { machineProvisionerAuthorFixture, createMachineProvisionerPreparationAuthorFixture } from '../../../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createTargetActionInvocationRegistry, type TargetActionInvocationRegistration } from '../targetActionRegistry';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { createUnavailablePluginServicesFactory } from '../services/factory';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createCommittedContributedActionInvoker } from './createCommittedContributedActionDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createCliManagedAccountNativeInvocationForLaunch } from '@/machines/managed/accountNative';
+import { createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
 function executeContributedAction(request: Parameters<typeof dispatchContributedAction>[0]) {
     const localId = String(request.actionId).split('/').at(-1)!;
@@ -27,6 +39,318 @@ function executeContributedAction(request: Parameters<typeof dispatchContributed
 }
 
 describe('managed native-role custody at contributed dispatch', () => {
+    it('enforces retained-image Archive admission through the original-host native adapter', async () => {
+        const authored = normalizePluginManifestV2(createMachineProvisionerPreparationAuthorFixture().manifest);
+        // The captured Lima Archive child permits CLI as well as plugin invocation.
+        const manifest = normalizePluginManifestV2({ ...authored, contributes: { ...authored.contributes,
+            actions: authored.contributes.actions.map(action => ({ ...action, surfaces: ['cli', 'plugin'] })),
+        } });
+        const f = fixture({ fixtureManifest: manifest, credentialPurposes: [],
+            actionHandlers: new Map(manifest.contributes.actions.map(action => [action.id, async () => ({ kind: 'confirmed' })])) });
+        const selected = resolvePluginAccountExecutionSelectionV1({ pluginId: manifest.id, intentRead: null,
+            bundled: createPluginAccountBundledSelectionV1({ packageName: '@fixture/preparation', manifest }) });
+        if (selected.kind !== 'available') throw new Error('Expected bundled preparation');
+        const provisioner = manifest.contributes.machineProvisioners[0]!;
+        const unavailable = async (): Promise<never> => { throw new Error('Credential-free preparation'); };
+        const owner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }), subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+        });
+        const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => ({ registry: f.runtimeRegistry,
+            source: 'ephemeral', durableRevision: -1, release: async () => {} }),
+            managedProviderOperationAuthority: createManagedProviderOperationAuthority({ purposeBindingOwner: owner }) });
+        const action = { pluginId: manifest.id, localId: provisioner.preparation!.actions.destroy };
+        let destroyed = false;
+        const executor = createActionExecutor({
+            prepareHostReviewedChildren: async request => request.actionId !== 'machines.presets.archive' ? null : {
+                children: [{ action, role: 'preparationDestroy' }],
+                executeAdmittedAction: async ({ context }) => {
+                    const destroy = createCliManagedAccountNativeInvocationForLaunch({ launch: { provider: { pluginId: manifest.id,
+                        localId: provisioner.id }, schemaVersion: 1, choices: { name: 'local' } }, credentialConfigurations: [],
+                        provisioner, selected, context, requestId: 'archive', originalMachineId: 'controller-1', executingMachineId: 'controller-1' });
+                    const result = await destroy('preparationDestroy', { artifact: { contributionRef: { pluginId: manifest.id,
+                        localId: provisioner.id }, schemaVersion: 1, value: { launch: { name: 'base' } } } });
+                    destroyed = result !== null && typeof result === 'object' && 'kind' in result && result.kind === 'confirmed';
+                    return { ok: true, result: { kind: 'refused', code: 'managed_not_found' } };
+                },
+            },
+            routeHostChildAction: async ({ input, context }) => {
+                if (!input || typeof input !== 'object' || !('input' in input)) throw new Error('Expected native envelope');
+                return invoke({ action, input: input.input, context });
+            },
+        });
+        const archiveInput = { homeId: 'home', id: 'preset', expectedRevision: 5 };
+        const result = await executor.execute('machines.presets.archive', { homeId: 'home', id: 'preset', expectedRevision: 5 }, {
+            surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'archive',
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+            presentUserConfirmation: { actionId: 'machines.presets.archive', inputDigest: computeActionInputApprovalDigestV1('machines.presets.archive', archiveInput),
+                requestId: 'archive', accountId: 'owner', serverId: 'home' },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(destroyed).toBe(true);
+    });
+
+    it.each([true, false])('settles the original host SSH trust before a bootstrap handler opens its key (approved=%s)', async approved => {
+        const order: string[] = [];
+        const host = { kind: 'ssh' as const, address: '192.0.2.1', user: 'guest',
+            hostKeyEvidence: { hostKey: '192.0.2.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest', fingerprint: 'SHA256:observed' } };
+        const f = fixture({ bootstrapCredential: 'ssh', nativeCredentialService: true,
+            onNativeRole: async (role, _input, context) => {
+                if (role !== 'bootstrap') return;
+                await context.services.machineProvisioners.establishSshHostTrust(host);
+                const lease = await context.services.machineProvisioners.materializeBootstrapCredential({ kind: 'bytes' });
+                await lease.dispose();
+                order.push('guest');
+            } });
+        const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
+            actionId: `${pluginId}/bootstrap`, context: { surface: 'plugin' },
+            admittedManagedProviderOperation: { ...f.custody, role: 'bootstrap',
+                managedSshHostTrust: async () => {
+                    order.push('trust');
+                    if (!approved) throw Object.assign(new Error('SSH host trust declined'), { code: 'host_trust_declined' });
+                },
+                readBootstrapCredential: async () => { order.push('key'); return new Uint8Array([7, 8, 9]); },
+            } });
+        expect(order).toEqual(approved ? ['trust', 'key', 'guest'] : ['trust']);
+        expect(result).toMatchObject({ result: { ok: approved } });
+    });
+    it.each(['prepare-build', 'prepare-inspect', 'prepare-destroy'] as const)('refuses an ordinary native %s without the admitted Prepare parent', async localId => {
+        const manifest = normalizePluginManifestV2(createMachineProvisionerPreparationAuthorFixture().manifest);
+        let effects = 0;
+        const f = fixture({ fixtureManifest: manifest, credentialPurposes: [],
+            actionHandlers: new Map(manifest.contributes.actions.map(action => [action.id, async () => {
+                effects++;
+                throw new Error('An unadmitted preparation must not execute');
+            }])) });
+        const provider = { pluginId: manifest.id, localId: manifest.contributes.machineProvisioners[0]!.id };
+        const input = localId === 'prepare-build' ? { operationId: 'unadmitted', input: { name: 'base' } }
+            : localId === 'prepare-inspect' ? { operationId: 'unadmitted', launch: { name: 'base' } }
+                : { artifact: { contributionRef: provider, schemaVersion: 1, value: { launch: { name: 'base' } } } };
+        const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
+            actionId: `${manifest.id}/${localId}`, input, context: { surface: 'plugin' } });
+        expect(result).toMatchObject({ result: { ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid',
+            actionHandlerInvocation: 'notStarted' } });
+        expect(effects).toBe(0);
+    });
+    it.each(['current', 'wrong-role', 'foreign-provider', 'stale'] as const)('inspects a prepared image only with matching current Machine custody (%s)', async scenario => {
+        const manifest = normalizePluginManifestV2(createMachineProvisionerPreparationAuthorFixture().manifest);
+        let inspections = 0;
+        const f = fixture({ fixtureManifest: manifest, credentialPurposes: [],
+            nativeRoleResults: { preparationInspect: { kind: 'absent' } },
+            onAction(localId) { if (localId === 'prepare-inspect') inspections++; } });
+        const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
+            actionId: `${manifest.id}/prepare-inspect`, context: { surface: 'plugin' },
+            input: { operationId: 'prepared-operation', launch: { name: 'base' } },
+            admittedManagedProviderOperation: { ...f.custody,
+                role: scenario === 'wrong-role' ? 'acquire' : 'preparationInspect',
+                contribution: scenario === 'foreign-provider' ? { ...f.custody.contribution, localId: 'foreign' } : f.custody.contribution,
+                isCurrent: () => scenario !== 'stale',
+            } });
+        expect(result).toMatchObject({ result: scenario === 'current' ? { ok: true, result: { kind: 'absent' } }
+            : { ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid', actionHandlerInvocation: 'notStarted' } });
+        expect(inspections).toBe(scenario === 'current' ? 1 : 0);
+    });
+    it('keeps prepared-image Build outside an admitted Archive', async () => {
+        const manifest = normalizePluginManifestV2(createMachineProvisionerPreparationAuthorFixture().manifest);
+        let effects = 0;
+        const f = fixture({ fixtureManifest: manifest, credentialPurposes: [],
+            onAction() { effects++; } });
+        const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', actionRequestId: 'archive' };
+        const action = { pluginId: manifest.id, localId: 'prepare-build' };
+        const port = createHostReviewedChildPortV1({ actionId: 'machines.presets.archive',
+            input: { homeId: 'home', id: 'preset', expectedRevision: 0 }, context, reviewAdmitted: true,
+            plan: { children: [{ action, role: 'preparationBuild' }] },
+            policies: [{ action, role: 'preparationBuild', surface: 'cli' }],
+            execute: async (body, childContext, _actionId) => {
+                if (!body || typeof body !== 'object' || !('input' in body)) throw new Error('Expected provider envelope');
+                const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
+                    actionId: `${manifest.id}/prepare-build`, input: body.input,
+                    approvalContext: childContext, context: { surface: 'plugin' } });
+                if (!result.matched) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+                return result.result.ok ? result.result : projectContributedActionFailure(result.result);
+            } });
+        expect(await port.invoke({ action, role: 'preparationBuild', input: { operationId: 'archive', input: { name: 'base' } } }))
+            .toMatchObject({ ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid' });
+        expect(effects).toBe(0);
+    });
+    it.each(['selected', 'foreign', 'absent', 'opaque', 'team', 'team-brokered', 'team-brokered-foreign'] as const)('uses the reviewed Account power credential without a controller (%s binding)', async scenario => {
+        const service = { pluginId: 'acme.accounts', localId: 'cloud' };
+        const team = scenario.startsWith('team');
+        const brokered = scenario.startsWith('team-brokered');
+        const disclosed: string[] = [];
+        const owner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }), subscribe: () => ({ dispose() {} }) },
+            selectTarget: async () => ({ kind: 'account', account: { service, accountId: 'mutable-default' } }),
+            resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: target.account.accountId } : null,
+            materializeAccount: async ({ account }) => { disclosed.push(account.accountId); return { kind: 'environment', env: { TOKEN: account.accountId } }; },
+            projectTargetAccounts: async () => { throw new Error('No account listing'); },
+            assertTargetAccountMaterializable: async () => { throw new Error('No listed account use'); },
+        });
+        const base = fixture({ credentialOwner: owner });
+        const manifest = normalizePluginManifestV2({ ...base.manifest, contributes: { ...base.manifest.contributes,
+            actions: base.manifest.contributes.actions.map(action => ({ ...action,
+                execution: { target: 'account', account: { artifactId: 'native', exportName: 'activate' } } })),
+        } });
+        const reference = normalizePluginManifestV2({ schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Cloud', runtime: { apiVersion: 1 },
+            contributes: { connectedAccountDescriptors: [{ id: service.localId, title: 'Cloud', authentication: { defaultModeId: 'token', modes: [{
+                id: 'token', kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+            }] } }] } });
+        let teamEffects = 0;
+        const f = fixture({ fixtureManifest: manifest, executionRealm: 'account', credentialOwner: owner, referenceManifests: [reference],
+            ...(team ? { actionHandlers: new Map(manifest.contributes.actions.map(action => [action.id, async () => {
+                if (action.id === 'power') teamEffects++;
+                return roleResult(action.id);
+            }])) } : {}),
+            nativeRoleResults: { inspect: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' } } });
+        const provider = { pluginId, localId: 'vm' };
+        const teamSelection = brokered ? { source: 'team_resource' as const, resourceId: 'shared-cloud', deliveryMode: 'brokered' as const }
+            : { source: 'team_resource' as const, resourceId: 'shared-cloud', deliveryMode: 'direct' as const,
+                disclosedMember: { service, accountId: 'sharer-private' } };
+        const launch: ManagedMachineV1['launch'] = { provider, schemaVersion: 1, name: 'Retained', choices: {}, credentials: [{
+            purpose: { consumer: provider, purpose: 'upstream' },
+            ...(team ? { teamId: 'team-a', selection: teamSelection } : { account: { service, accountId: 'selected-account' } }),
+        }] };
+        const fullMachine: ManagedMachineV1 = { id: 'managed-1', homeId: 'home-1', custodianAccountId: 'owner', launch,
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 3,
+            resource: { contributionRef: provider, schemaVersion: 1, value: {} }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+        const machine = scenario === 'opaque' ? ManagedOpaquePresetMachineV1Schema.parse({ ...fullMachine,
+            launch: undefined, resource: undefined, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'e2ee' },
+        }) : fullMachine;
+        const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', actionRequestId: 'original',
+            operationAcceptance: { operationId: 'original-operation', accept() {} } };
+        let directOpens = 0;
+        let brokerEffects = 0;
+        const admitActionPurposeBindings = createActionPurposeBindingAdmission({ activatePurposeBindings: owner.activatePurposeBindings,
+            // The remote Action transport is the boundary; local custody and routing remain real.
+            executeTeamCredentialBrokerAction: async () => { brokerEffects++; return { ok: true, result: roleResult('power') }; },
+            openTeamDirect: async () => { directOpens++; return { ok: true, payload: { v: 1,
+                domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'home-1', teamId: 'team-a',
+                resourceId: 'shared-cloud', resourceRevision: 1, recipientAccountId: 'recipient',
+                sourceMember: { kind: 'connected_account', service, connectedAccountId: 'sharer-private' }, sourceVersion: 'source-v1',
+                material: { kind: 'qualified_connected_account', credential: { v: 1, values: { token: 'shared-token' } },
+                    configuration: null, authenticationModeId: 'token' },
+            } }; },
+        });
+        const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => ({ registry: f.runtimeRegistry,
+            source: 'ephemeral', durableRevision: -1, release: async () => {} }), managedProviderOperationAuthority: createManagedProviderOperationAuthority({ materializationBaseDir: tmpdir(),
+        purposeBindingOwner: { ...owner, admitActionPurposeBindings }, requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+        resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }),
+      }) });
+        const port = createHostReviewedChildPortV1({ actionId: 'machines.managed.power.set', input: { homeId: machine.homeId, managedId: machine.id,
+            expectedRevision: 2, intent: 'start', when: 'now' }, context, reviewAdmitted: true,
+            plan: { children: ['power', 'inspect'].map(role => ({ action: { pluginId, localId: role }, role })) },
+            policies: ['power', 'inspect'].map(role => ({ action: { pluginId, localId: role }, role, surface: 'cli' })),
+            execute: async (body, childContext) => {
+                if (!body || typeof body !== 'object' || !('action' in body) || !('input' in body)) throw new Error('Expected provider envelope');
+                return invoke({ action: { pluginId, localId: 'power' }, input: body.input, context: childContext });
+            } });
+        const identity = { pluginId, localId: 'power' };
+        const purpose = { consumer: identity, purpose: 'upstream' };
+        const binding = { identity, operationId: 'original-operation', purposes: [purpose],
+            purposeBindings: { v: 1 as const, bindings: team ? [] : [{ purpose, target: { kind: 'account' as const,
+                account: { service, accountId: scenario === 'foreign' ? 'foreign-account' : 'selected-account' } } }],
+                ...(team ? { teamResourceSelections: [{ purpose, teamId: 'team-a', selection: scenario === 'team-brokered-foreign'
+                    ? { ...teamSelection, resourceId: 'foreign-cloud' } : teamSelection }] } : {}) },
+            isCurrent: () => true, managedOperation: { role: 'power' as const, isCurrent: () => true } };
+        const result = await port.invoke({ action: identity, role: 'power', input: { resource: {}, intent: 'start' },
+            invocationServices: { managedMachine: machine, ...(scenario === 'absent' ? {} : { connectedAccountPurposeBinding: binding }) } });
+        expect(result, JSON.stringify(result)).toMatchObject(scenario === 'selected' || scenario === 'team' || scenario === 'team-brokered' ? { ok: true, result: { kind: 'confirmed' } }
+            : { ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid' });
+        expect(disclosed).toEqual(scenario === 'selected' ? ['selected-account'] : []);
+        expect(f.effects()).toBe(scenario === 'selected' ? 1 : 0);
+        expect(teamEffects).toBe(scenario === 'team' ? 1 : 0);
+        expect(directOpens).toBe(scenario === 'team' ? 1 : 0);
+        expect(brokerEffects).toBe(scenario === 'team-brokered' ? 1 : 0);
+    });
+    it('delivers only the admitted acquire guest-host key through real dispatch and redacts its log echoes', async () => {
+        const guestKey = 'invocation-private-generated-guest-host-key';
+        const guestBytes = new TextEncoder().encode(guestKey);
+        const bootstrapBytes = new TextEncoder().encode('separate-bootstrap-user-key');
+        const logs: string[] = [];
+        let opened: Uint8Array | undefined;
+        let bootstrapReads = 0;
+        const f = fixture({ bootstrapCredential: 'ssh', nativeCredentialService: true,
+            invocationLogSink: { write(entry) { logs.push(JSON.stringify(entry)); } },
+            async onNativeRole(role, _input, context) {
+                if (role !== 'acquire') return;
+                const lease = await context.services.machineProvisioners.materializeGuestHostCredential();
+                opened = lease.bytes.slice();
+                context.services.logger.info(new TextDecoder().decode(lease.bytes));
+                // Invocation settlement, rather than the handler, owns forgotten disposal.
+            },
+        });
+        const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry, actionId: `${pluginId}/acquire`,
+            context: { surface: 'plugin' }, admittedManagedProviderOperation: { ...f.custody, role: 'acquire',
+                readBootstrapCredential: async () => { bootstrapReads++; return bootstrapBytes; },
+                readGuestHostCredential: async () => guestBytes },
+        });
+        expect(result).toMatchObject({ result: { ok: true, result: roleResult('acquire') } });
+        expect(opened).toEqual(new TextEncoder().encode(guestKey));
+        expect(bootstrapReads).toBe(0);
+        expect(bootstrapBytes).toEqual(new TextEncoder().encode('separate-bootstrap-user-key'));
+        expect(guestBytes).toEqual(new Uint8Array(guestBytes.length));
+        expect(logs.join('\n')).toContain('[REDACTED]');
+        expect(logs.join('\n')).not.toContain(guestKey);
+        expect(JSON.stringify(result)).not.toContain(guestKey);
+    });
+
+    it('delivers the selected bootstrap credential to a trusted power role through real dispatch', async () => {
+        let opened: Uint8Array | undefined;
+        const material = new Uint8Array([7, 8, 9]);
+        const f = fixture({ bootstrapCredential: 'native-token', nativeCredentialService: true,
+            async onNativeRole(role, _input, context) {
+                if (role !== 'power') return;
+                const lease = await context.services.machineProvisioners.materializeBootstrapCredential({ kind: 'bytes' });
+                if (lease.kind !== 'bytes') throw new Error('Expected private credential bytes');
+                opened = lease.bytes.slice();
+                await lease.dispose();
+            },
+        });
+        const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
+            actionId: `${pluginId}/power`, context: { surface: 'plugin' },
+            admittedManagedProviderOperation: { ...f.custody, role: 'power',
+                readBootstrapCredential: async () => material },
+        });
+        const failure = result.matched && !result.result.ok ? {
+            errorCode: result.result.errorCode, actionHandlerInvocation: result.result.actionHandlerInvocation,
+        } : undefined;
+        expect(result, JSON.stringify(failure)).toMatchObject({ result: { ok: true, result: { kind: 'confirmed' } } });
+        expect(opened).toEqual(new Uint8Array([7, 8, 9]));
+        expect(material).toEqual(new Uint8Array(3));
+    });
+
+    it('opens inference headers only for the admitted exact native apply binding and refuses ordinary empty replacements', async () => {
+        let opened: unknown;
+        const f = fixture({ nativeCredentialDelivery: true, nativeCredentialService: true,
+            onNativeCredentialApply: async context => {
+                opened = await context.services.machineProvisioners.materializeNativeCredentialHeaders({ bindingKey: 'binding' });
+            } });
+        const input = { resource: { contributionRef: { pluginId, localId: 'vm' }, schemaVersion: 1, value: {} },
+            baseline: { kind: 'allow-all' }, bindings: [] };
+        const request = { runtimeRegistry: f.runtimeRegistry, actionId: `${pluginId}/native-credential-apply`,
+            input, context: { surface: 'plugin' as const } };
+        expect(await dispatchContributedAction(request)).toMatchObject({ result: { ok: false,
+            errorCode: 'plugin_managed_provider_operation_custody_invalid', actionHandlerInvocation: 'notStarted' } });
+        expect(await dispatchContributedAction({ ...request, input: { ...input, bindings: [{ bindingKey: 'binding',
+            destination: { host: 'example.test', port: 443 }, requests: [{ path: '/v1/responses', methods: ['POST'] }],
+            placeholder: { header: 'Authorization', value: 'placeholder-test' } }] } }))
+            .toMatchObject({ result: { ok: false, actionHandlerInvocation: 'notStarted' } });
+        expect(f.effects()).toBe(0);
+        const managedNativeCredentials = { role: 'nativeCredentialApply' as const, isCurrent: async () => true,
+            bindings: new Map([['binding', { isCurrent: async () => true,
+                readRenderedHeaders: async () => ({ ok: true as const, headers: { Authorization: 'native-test-material' } }) }]]) };
+        expect(await dispatchContributedAction({ ...request,
+            admittedManagedProviderOperation: { ...f.custody, role: 'nativeCredentialApply', managedNativeCredentials },
+        })).toMatchObject({ result: { ok: true, result: { kind: 'confirmed' } } });
+        expect(opened).toEqual({ ok: true, headers: { Authorization: 'native-test-material' } });
+        expect(f.effects()).toBe(1);
+        expect(await dispatchContributedAction({ ...request,
+            admittedManagedProviderOperation: { ...f.custody, role: 'nativeCredentialApply', managedNativeCredentials,
+                isCurrent: () => false },
+        })).toMatchObject({ result: { ok: false, actionHandlerInvocation: 'notStarted' } });
+        expect(f.effects()).toBe(1);
+    });
     it('keeps a host read-only ceiling independent from input-sensitive confirmation defaults', async () => {
         const f = fixture({ dangerous: true });
         const registry = createResolvedContributionRegistry({ actions: f.runtimeRegistry.contributes.actions.map(action => ({
@@ -44,7 +368,7 @@ describe('managed native-role custody at contributed dispatch', () => {
         expect(f.activations()).toBe(0);
     });
 
-    it.each(['acquire', 'rebuild', 'reconcile'] as const)('retains a known managed %s identity after cancellation without changing ordinary Action cancellation', async role => {
+    it.each(['acquire', 'rebuild', 'reconcile'] as const)('retains known managed %s and ordinary mutation results after cancellation while refusing unissued work', async role => {
         const allocationAbort = new AbortController();
         const f = fixture({ ...(role === 'reconcile' ? { reconciliation: true } : {}),
             onNativeRole: currentRole => { if (currentRole === role) allocationAbort.abort(); } });
@@ -70,7 +394,7 @@ describe('managed native-role custody at contributed dispatch', () => {
             context: { surface: 'plugin', signal: ordinaryAbort.signal },
         });
         expect(ordinaryAbort.signal.aborted).toBe(true);
-        expect(canceledOrdinary).toMatchObject({ result: { ok: false, errorCode: 'plugin_action_outcome_unknown' } });
+        expect(canceledOrdinary).toMatchObject({ result: { ok: true, result: roleResult('exec') } });
     });
     it.each(['reconcile', 'cleanup'] as const)('requires retained operation custody for pending %s and after awaits', async role => {
         const config = { reconciliation: true, ...(role === 'cleanup' ? { cleanupObservation: { kind: 'confirmed' as const } } : {}) };
@@ -116,7 +440,7 @@ describe('managed native-role custody at contributed dispatch', () => {
                 handler: (input, context) => Reflect.apply(registration.value, undefined, [input, context]),
             }];
         });
-        const targetActionInvocations = createTargetActionInvocationRegistry({ actions: registrations,
+        const targetActionInvocations = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined, actions: registrations,
             readCurrentPluginOccurrenceId: () => occurrenceId,
             resolveAuthorizationFacts: () => ({ generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
                 resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
@@ -338,6 +662,26 @@ describe('managed native-role custody at contributed dispatch', () => {
         expect(readFixture.effects()).toBe(4);
     });
 
+    it('admits managed custody once, then reads only its local currentness before the handler', async () => {
+        const f = fixture({ cold: true });
+        let currentnessReads = 0;
+        let roleAdmissions = 0;
+        const contributes = new Proxy(f.runtimeRegistry.contributes, { get(target, key, receiver) {
+            if (key === 'machineProvisioners') roleAdmissions += 1;
+            return Reflect.get(target, key, receiver);
+        } });
+        const runtimeRegistry = new Proxy(f.runtimeRegistry, { get(target, key, receiver) {
+            return key === 'contributes' ? contributes : Reflect.get(target, key, receiver);
+        } });
+        const result = await executeContributedAction({
+            runtimeRegistry, actionId: `${pluginId}/acquire`,
+            admittedManagedProviderOperation: { ...f.custody, isCurrent: () => { currentnessReads += 1; return true; } },
+            context: { surface: 'cli', beforeHandlerInvocation: async () => {} },
+        });
+        expect(result).toEqual({ matched: true, result: { ok: true, result: roleResult('acquire') } });
+        expect({ roleAdmissions, currentnessReads }).toEqual({ roleAdmissions: 1, currentnessReads: 2 });
+    });
+
     it('refuses custody retired while the native module loads', async () => {
         let current = true;
         const f = fixture({ cold: true, afterActivation: () => { current = false; } });
@@ -371,7 +715,7 @@ describe('managed native-role custody at contributed dispatch', () => {
         expect(f.effects()).toBe(0);
     });
 
-    it('rechecks custody after approval and after a host custody transition awaits', async () => {
+    it('rechecks prepared custody after approval and after a host custody transition awaits', async () => {
         for (const phase of ['approval', 'transition'] as const) {
             const f = fixture({ dangerous: true });
             let current = true;
@@ -387,14 +731,5 @@ describe('managed native-role custody at contributed dispatch', () => {
         }
     });
 
-    it('rejects a prepared operation when its managed row or occurrence retires before running', async () => {
-        const f = fixture();
-        let current = true;
-        let prepared: Parameters<NonNullable<Parameters<typeof executeContributedAction>[0]['context']['capturePreparedInvocation']>>[0] | undefined;
-        await executeContributedAction({ runtimeRegistry: f.runtimeRegistry, actionId: `${pluginId}/acquire`, admittedManagedProviderOperation: { ...f.custody, isCurrent: () => current }, context: { surface: 'cli', capturePreparedInvocation: (value) => { prepared = value; } } });
-        expect(prepared).toBeDefined();
-        current = false;
-        expect(await prepared!.run()).toMatchObject({ ok: false, actionHandlerInvocation: 'notStarted' });
-        expect(f.effects()).toBe(0);
-    });
+
 });

@@ -23,11 +23,17 @@ import type { StorageState } from '../../store/types';
 import { registerStorageStateReader, registerStorageStateSubscribe, registerStorageMachineUpdateSubscribe } from './storageStateReaderBridge';
 import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry';
 import { observeStoragePerformance } from '../../store/storagePerformance';
+import { readStorageState, scopeStorageSubscriptions } from './scopedStorage';
+import type { StorageSubscriptionScope } from './storageSubscriptions';
+import { reconcileActiveSessionMachines } from '../../store/domains/activeSessionMachines';
+import { publishSessionRelations } from '../../store/domains/sessionRelations';
+import { projectSavedSecretReferenceSettings } from '../../store/domains/settingsSavedSecretReferences';
+import { registerMachineNameInventory } from '@/utils/sessions/machineDisplayNames';
 
-export type { KnownEntitlements } from '../../store/types';
 export type { SessionListViewItem } from '../session/listing/sessionListViewData';
 
-export const storage = observeStoragePerformance(create<StorageState>()((set, get) => {
+export const storage = observeStoragePerformance(scopeStorageSubscriptions(create<StorageState>()((set, read) => {
+    const get = () => readStorageState(read());
     const settingsDomain = createSettingsDomain<StorageState>({ set, get });
     const authoringMemoryDomain = createAuthoringMemoryDomain<StorageState>({ set, get });
     const profileDomain = createProfileDomain<StorageState>({ set, get });
@@ -69,12 +75,43 @@ export const storage = observeStoragePerformance(create<StorageState>()((set, ge
         ...transcriptLoadingDomain,
         ...realtimeDomain,
     };
-}), syncPerformanceTelemetry);
+})), syncPerformanceTelemetry);
+
+// Direct whole-snapshot writes (restore, reset and scoped snapshots) admit relationship inputs
+// through the same Session/list producer. Ordinary domain writes use their exact ingress delta.
+const setSnapshot = storage.setState;
+storage.setState = (partial: StorageState | Partial<StorageState> | ((state: StorageState) => StorageState | Partial<StorageState>), replace?: boolean) => {
+    setSnapshot(state => {
+        const update = typeof partial === 'function' ? partial(state) : partial;
+        if (update === state) return state;
+        const incomingSnapshot = replace ? update as StorageState : { ...state, ...update };
+        const savedSecretReferenceSettings = projectSavedSecretReferenceSettings(incomingSnapshot.settings,
+            state.settings, state.savedSecretReferenceSettings);
+        const snapshot = savedSecretReferenceSettings === incomingSnapshot.savedSecretReferenceSettings ? incomingSnapshot
+            : { ...incomingSnapshot, savedSecretReferenceSettings };
+        // Full snapshot writers do not carry reducer deltas; replacing their transcript map is the natural invalidation.
+        const sessionMessageToolVersion = state.sessionMessageToolVersion + (snapshot.sessionMessages !== state.sessionMessages ? 1 : 0);
+        const placement = reconcileActiveSessionMachines(state, snapshot.sessions);
+        const next = snapshot.sessionMessageToolVersion === sessionMessageToolVersion
+            && snapshot.activeSessionMachinesById === placement.activeSessionMachinesById
+            && snapshot.activeSessionCountsByMachineId === placement.activeSessionCountsByMachineId
+            ? snapshot : { ...snapshot, ...placement, sessionMessageToolVersion };
+        const sessionRelationsByServerId = publishSessionRelations(state, next);
+        return sessionRelationsByServerId === next.sessionRelationsByServerId ? next : { ...next, sessionRelationsByServerId };
+    }, true);
+};
 
 registerStorageStateReader(() => storage.getState());
-registerStorageStateSubscribe((listener) => storage.subscribe(listener));
+registerStorageStateSubscribe((listener, scope) => storage.subscribe(listener, scope));
 registerStorageMachineUpdateSubscribe(subscribeMachineUpdates);
+// Machine names tell same-named Machines apart from the Home lists sync holds (R2-4/R3-3).
+registerMachineNameInventory(() => storage.getState().machineListByServerId ?? null);
 
 export function getStorage() {
     return storage;
 }
+
+export const useStorage: {
+    (): StorageState;
+    <T>(selector: (state: StorageState) => T, scope?: StorageSubscriptionScope, equal?: (a: T, b: T) => boolean): T;
+} = storage;

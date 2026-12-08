@@ -1,0 +1,58 @@
+import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
+
+import type { DeploymentContext } from './deploymentHttp.js';
+import { pagesPrepare } from './pagesPrepare.js';
+import { pagesLifecycleActions } from './pagesDeploy.js';
+import { isUploadedPreviewReference } from './previewDeploy.js';
+import { pagesTrafficActions } from './traffic.js';
+import { variableActions } from './variables.js';
+import { workerTrafficActions } from './workerTraffic.js';
+import { workerActions, workersPrepare } from './workersActions.js';
+import { readCloudflareHostedTargetOptions } from './targetOptions.js';
+
+type HostedOptionsInput = Parameters<typeof readCloudflareHostedTargetOptions>[1];
+export const readCloudflarePagesHostedTargetOptions = (input: HostedOptionsInput, io: DeploymentContext): ReturnType<typeof readCloudflareHostedTargetOptions> =>
+  readCloudflareHostedTargetOptions('pages', input, io);
+export const readCloudflareWorkersHostedTargetOptions = (input: HostedOptionsInput, io: DeploymentContext): ReturnType<typeof readCloudflareHostedTargetOptions> =>
+  readCloudflareHostedTargetOptions('workers', input, io);
+
+const pagesRoles = {
+  inspect: pagesPrepare,
+  deploy: pagesLifecycleActions['pages-deploy'],
+  observe: pagesLifecycleActions['pages-observe'],
+  rollback: pagesTrafficActions['pages-rollback'],
+  'variables.read': variableActions['pages-variables-read'],
+  'variables.sync': variableActions['pages-variables-sync'],
+} as const;
+const workersRoles = {
+  inspect: workersPrepare,
+  deploy: workerActions['workers-deploy'],
+  observe: workerActions['workers-observe'],
+  rollback: workerTrafficActions['workers-rollback'],
+  'variables.read': variableActions['workers-variables-read'],
+  'variables.sync': variableActions['workers-variables-sync'],
+} as const;
+
+type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
+
+async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRoles, role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+  if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
+  const action = roles[role];
+  if (!validateHostedDeploymentRoleInput(action.inputSchema, input)) throw new PluginError({ code: 'invalid_input' });
+  const config = input as { operation?: string; providerDeploymentId?: string; telemetryDestination?: unknown };
+  if (config.operation === 'teardown' || config.telemetryDestination !== undefined
+    || (roles === workersRoles && isUploadedPreviewReference(config.providerDeploymentId))) {
+    throw new PluginError({ code: 'unsupported_action' });
+  }
+  return action.run(input as JsonValue, { signal: io.signal, now: io.now, services: { http: io.http } });
+}
+
+/** Execute an admitted native Git-integrated Pages role with invocation-scoped IO. */
+export function runCloudflarePagesHostedDeployment(role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+  return runHostedDeployment(pagesRoles, role, input, io);
+}
+
+/** Execute an admitted native Workers Builds role with invocation-scoped IO. */
+export function runCloudflareWorkersHostedDeployment(role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+  return runHostedDeployment(workersRoles, role, input, io);
+}

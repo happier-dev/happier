@@ -5,7 +5,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
-import type { MemoryStatusV1 } from '@happier-dev/protocol';
+import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -387,30 +387,20 @@ describe('MemorySettingsView', () => {
         expect(call?.[0]?.payload?.backfillPolicy).toBe('all_history');
     });
 
-    it('writes hints.summarizerBackendId changes via daemon.memory.settings.set', async () => {
+    it('asks for a summarizer choice when the stored legacy Agent cannot be routed', async () => {
         installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints' }),
-            settingsSet: (params: any) => params.payload,
+            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints',
+                hints: { summarizerBackendId: 'unknown-legacy-agent' } }),
         });
 
         const screen = await renderSettledMemorySettingsView();
-        await typeIntoFieldRow(screen, 'memory-settings-summarizer-backend', 'codex');
 
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.hints?.summarizerBackendId).toBe('codex');
-    });
-
-    it('writes hints.summarizerPermissionMode changes via daemon.memory.settings.set', async () => {
-        installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints' }),
-            settingsSet: (params: any) => params.payload,
-        });
-
-        const screen = await renderSettledMemorySettingsView();
-        await chooseSegment(screen, 'read_only');
-
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.hints?.summarizerPermissionMode).toBe('read_only');
+        const row = screen.findAllByType(Item).find(node => node.props.title === 'memorySearchSettings.hints.backend.title');
+        expect(row?.props.detail).toBe('settingsBackgroundTasks.off');
+        await act(async () => row?.props.onPress());
+        expect(routerState.push).toHaveBeenLastCalledWith('/settings/background-tasks?setting=memory.summarizerBackend');
+        expect(screen.getTextContent()).not.toContain('memorySearchSettings.hints.permissions.triggerTitle');
+        expect(machineRpcSpy).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.memory.settings.set' }));
     });
 
     it('writes deleteOnDisable changes via daemon.memory.settings.set', async () => {

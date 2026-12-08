@@ -1,6 +1,7 @@
 import UIKit
 import XCTest
 import UniformTypeIdentifiers
+import ObjectiveC
 @testable import HappierComposerInputNative
 
 @MainActor
@@ -50,6 +51,73 @@ final class HappierComposerInputTests: XCTestCase {
     return input
   }
 
+  func testPlainEditorKeepsTypedGlyphsVisibleAndReturnsToOneLineAfterClearing() throws {
+    let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 38))
+    input.setTypography(["fontSize": 16.0, "lineHeight": 22.0])
+    input.setTheme(["text": "#f5f5f5", "selection": "#4080ff"])
+    input.setPadding(["top": 8, "bottom": 8])
+    input.minimumHeight = 38
+    input.maximumHeight = 120
+    var measuredHeight: CGFloat?
+    input.onContentHeightChange = { measuredHeight = $0 }
+    input.layoutIfNeeded()
+    let emptyHeight = try XCTUnwrap(measuredHeight)
+    XCTAssertEqual(emptyHeight, input.minimumHeight, accuracy: 1)
+
+    input.insertText("Visible")
+    input.layoutIfNeeded()
+    input.layoutManager.ensureLayout(for: input.textContainer)
+    let glyphs = input.layoutManager.glyphRange(forCharacterRange: NSRange(location: 0, length: input.textStorage.length), actualCharacterRange: nil)
+    let glyphBounds = input.layoutManager.boundingRect(forGlyphRange: glyphs, in: input.textContainer)
+    XCTAssertGreaterThan(glyphBounds.width, 0)
+    XCTAssertGreaterThan(glyphBounds.height, 0)
+    XCTAssertLessThanOrEqual(glyphBounds.maxY + input.textContainerInset.top, input.bounds.height)
+    let ink = try XCTUnwrap(input.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+    XCTAssertTrue(ink.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+    XCTAssertEqual(red, 245.0 / 255, accuracy: 0.001)
+    XCTAssertEqual(alpha, 1, accuracy: 0.001)
+
+    input.setControlledDocument(value: String(repeating: "A longer line of text ", count: 20), references: [])
+    input.layoutIfNeeded()
+    XCTAssertGreaterThan(try XCTUnwrap(measuredHeight), emptyHeight)
+    input.setControlledDocument(value: "", references: [])
+    input.layoutIfNeeded()
+    XCTAssertEqual(try XCTUnwrap(measuredHeight), emptyHeight, accuracy: 1)
+  }
+
+  // Owner 2026-11-11 (phone 06/07): the typed line sat lower than the placeholder it replaced, so the text
+  // jumped when typing began. Both are drawn from the same insets and line metrics.
+  func testTypedTextStartsWhereThePlaceholderWasDrawn() throws {
+    func inkBounds(_ configure: (HappierComposerTextView) -> Void) throws -> CGRect {
+      let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+      input.setTypography(["fontSize": 16.0, "lineHeight": 24.0])
+      input.setTheme(["text": "#000000", "placeholder": "#000000"])
+      input.setPadding(["top": 8, "left": 12, "bottom": 8, "right": 12])
+      configure(input)
+      input.layoutIfNeeded()
+      input.layoutManager.ensureLayout(for: input.textContainer)
+      let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false
+      let image = UIGraphicsImageRenderer(bounds: input.bounds, format: format).image { input.layer.render(in: $0.cgContext) }
+      let cgImage = try XCTUnwrap(image.cgImage)
+      let width = cgImage.width, height = cgImage.height
+      var pixels = [UInt8](repeating: 0, count: width * height * 4)
+      let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+      var minX = width, minY = height, maxX = -1, maxY = -1
+      for y in 0..<height { for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 96 {
+        minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y)
+      } }
+      XCTAssertGreaterThanOrEqual(maxX, 0, "nothing was drawn")
+      return CGRect(x: CGFloat(minX) / 2, y: CGFloat(minY) / 2, width: CGFloat(maxX - minX) / 2, height: CGFloat(maxY - minY) / 2)
+    }
+    let placeholder = try inkBounds { $0.placeholder = "What would" }
+    let typed = try inkBounds { $0.setControlledDocument(value: "What would", references: []) }
+    XCTAssertEqual(typed.minY, placeholder.minY, accuracy: 0.5)
+    XCTAssertEqual(typed.minX, placeholder.minX, accuracy: 0.5)
+  }
+
   func testActualTextViewUsesAnAttachmentAndReportsUTF16SourceSelection() {
     let input = makeInput()
     XCTAssertEqual(input.text, "😀 \u{fffc} done")
@@ -61,8 +129,59 @@ final class HappierComposerInputTests: XCTestCase {
     XCTAssertEqual(input.sourceText, "😀 " + token + " done")
   }
 
+  func testFirstCharacterWithKeyboardControllerDelegateForwarding() throws {
+    let previousKeyWindow = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }.first { $0.isKeyWindow }
+    let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 38))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+    let controller = UIViewController()
+    window.rootViewController = controller
+    controller.view.addSubview(input)
+    window.makeKeyAndVisible()
+    defer {
+      input.resignFirstResponder()
+      input.removeFromSuperview()
+      window.isHidden = true
+      window.rootViewController = nil
+      previousKeyWindow?.makeKey()
+    }
+    input.layoutIfNeeded()
+
+    var changes: [String] = []
+    var selection: [String: Int]?
+    var focused = false
+    input.onChange = { text, _, _ in changes.append(text) }
+    input.onSelection = { selection = $0 }
+    input.onFocus = { focused = true }
+    input.onBlur = { focused = false }
+    XCTAssertTrue(input.becomeFirstResponder())
+    XCTAssertTrue(focused)
+
+    // Keyboard Controller substitutes UITextView's private delegate ivar and forwards
+    // selectors to the original delegate. Keep that native SDK boundary real-shaped.
+    let originalDelegate = try XCTUnwrap(input.delegate)
+    let composite = KeyboardControllerDelegateBoundary(original: originalDelegate)
+    let delegateIvar = try XCTUnwrap(class_getInstanceVariable(UITextView.self, "_delegate"))
+    object_setIvar(input, delegateIvar, composite)
+    defer { input.delegate = originalDelegate }
+    withExtendedLifetime(composite) {
+      input.insertText("Q")
+      input.layoutIfNeeded()
+    }
+
+    XCTAssertEqual(input.sourceText, "Q")
+    XCTAssertEqual(changes, ["Q"])
+    XCTAssertEqual(input.sourceSelection, ["start": 1, "end": 1])
+    XCTAssertEqual(selection, ["start": 1, "end": 1])
+    XCTAssertGreaterThan(try XCTUnwrap(input.sourceCaretRect()?["height"]), 0)
+    XCTAssertTrue(input.resignFirstResponder())
+    XCTAssertFalse(focused)
+  }
+
   func testSoftKeyboardBackspaceSelectsThenDeletesTheWholeChipAndUndoRestoresIt() {
     let input = makeInput()
+    // Test exact chip deletion independently of UIKit's keyboard-activated smart spacing.
+    input.smartInsertDeleteType = .no
     input.selectedRange = NSRange(location: 4, length: 0)
     input.deleteBackward()
     XCTAssertEqual(input.selectedRange, NSRange(location: 3, length: 1))
@@ -265,7 +384,7 @@ final class HappierComposerInputTests: XCTestCase {
     XCTAssertTrue(input.referenceSnapshots().isEmpty)
   }
 
-  func testPlainClipboardProjectionDoesNotRebuildChipsOnPaste() {
+  func testPlainClipboardProjectsReferenceAndPasteEmitsSourceSelectionOnce() {
     let input = makeInput(prefix: "", suffix: "")
     var clipboard: String?
     input.writeClipboardText = { clipboard = $0 }
@@ -273,11 +392,101 @@ final class HappierComposerInputTests: XCTestCase {
     input.selectedRange = NSRange(location: 0, length: 1)
     input.copy(nil)
     XCTAssertEqual(clipboard, "@Session \"Auth\"")
-    input.setControlledDocument(value: "", references: [])
     clipboard = token
+    var pastes: [[String: Any]] = []
+    input.onPasteText = { pastes.append($0) }
     input.paste(nil)
+    XCTAssertEqual(pastes.count, 1)
+    XCTAssertEqual(pastes.first?["text"] as? String, token)
+    XCTAssertEqual(pastes.first?["range"] as? [String: Int], ["start": 0, "end": (token as NSString).length])
     XCTAssertEqual(input.sourceText, token)
-    XCTAssertNil(input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil))
+    XCTAssertNotNil(input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil))
+  }
+
+  func testPasteCommandUndoRestoresTheReplacedBoundSelection() {
+    let input = makeInput(prefix: "", suffix: "")
+    input.selectedRange = NSRange(location: 0, length: 1)
+    input.readClipboardText = { "plain" }
+    input.onPasteText = { payload in
+      XCTAssertEqual(payload["range"] as? [String: Int], ["start": 0, "end": (self.token as NSString).length])
+      input.setTextAndSelection("plain", selection: ["start": 5, "end": 5], references: [])
+    }
+
+    input.paste(nil)
+    input.onPasteText = nil
+    XCTAssertEqual(input.sourceText, "plain")
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    XCTAssertEqual(input.selectedRange, NSRange(location: 0, length: 1))
+  }
+
+  func testHistoryReportsTheExecutedAttachmentOperationWithItsRestoredReference() {
+    let input = makeInput(prefix: "", suffix: "")
+    var history: [[String: Any]] = []
+    var referenceCounts: [Int] = []
+    input.onChange = { _, _, operation in
+      if let operation { history.append(operation); referenceCounts.append(input.referenceSnapshots().count) }
+    }
+    defer { input.onChange = nil }
+    input.setTextAndSelection("plain", selection: ["start": 5, "end": 5], references: [], historyId: 7)
+    input.undoManager?.undo()
+    input.undoManager?.redo()
+    XCTAssertEqual(history.compactMap { $0["id"] as? Int }, [7, 7])
+    XCTAssertEqual(history.compactMap { $0["direction"] as? String }, ["undo", "redo"])
+    XCTAssertEqual(referenceCounts, [1, 0])
+  }
+
+  func testTrayOnlyHistoryOperationKeepsTheExistingDocument() {
+    let input = makeInput(prefix: "", suffix: "")
+    let references = input.referenceSnapshots().map { snapshot in snapshot.merging(["label": "Auth"]) { old, _ in old } }
+    var IDs: [Int] = []
+    input.onChange = { _, _, operation in
+      if let id = operation?["id"] as? Int { IDs.append(id) }
+    }
+    defer { input.onChange = nil }
+    input.setTextAndSelection(token, selection: ["start": 0, "end": 0, "historyId": 8], references: references)
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    input.undoManager?.redo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    XCTAssertEqual(IDs, [8, 8])
+  }
+
+  func testAbandoningRedoDiscardsOnlyThatHistoryEffect() {
+    let input = makeInput(prefix: "", suffix: "")
+    var discarded: [Int] = []
+    input.onHistoryDiscard = { discarded.append(contentsOf: $0) }
+    let selection = ["start": 5, "end": 5]
+    input.setTextAndSelection("first", selection: selection, references: [], historyId: 7)
+    input.undoManager?.undo()
+    input.undoManager?.redo()
+    input.undoManager?.undo()
+    XCTAssertTrue(discarded.isEmpty)
+    autoreleasepool {
+      input.setTextAndSelection("other", selection: selection, references: [], historyId: 8)
+    }
+    XCTAssertEqual(discarded, [7])
+    XCTAssertFalse(input.undoManager?.canRedo ?? true)
+    autoreleasepool { input.attachmentDropScope = "next" }
+    XCTAssertEqual(discarded, [7, 8])
+  }
+
+  func testChangingComposerScopeOrReplacingTheDocumentRetiresOldAttachmentHistory() {
+    let input = makeInput(prefix: "", suffix: "")
+    input.attachmentDropScope = "first"
+    let selection = ["start": 5, "end": 5, "historyId": 1]
+    input.setTextAndSelection("plain", selection: selection, references: [])
+    input.attachmentDropScope = "second"
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, "plain")
+
+    input.setTextAndSelection("another", selection: selection, references: [])
+    input.setControlledDocument(value: "replacement", references: [], eventCount: input.eventCount)
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, "replacement")
   }
 
   func testPointAtEitherChipEdgeMapsToSourceEdgesInWindowCoordinates() {
@@ -311,5 +520,21 @@ final class HappierComposerInputTests: XCTestCase {
     input.readClipboardText = { nil }
     input.paste(nil)
     XCTAssertEqual(input.sourceText, before)
+  }
+}
+
+// Mirrors only react-native-keyboard-controller's external Objective-C forwarding seam.
+private final class KeyboardControllerDelegateBoundary: NSObject, UITextViewDelegate {
+  private weak var original: UITextViewDelegate?
+
+  init(original: UITextViewDelegate) { self.original = original }
+
+  override func responds(to selector: Selector!) -> Bool {
+    super.responds(to: selector) || original?.responds(to: selector) == true
+  }
+
+  override func forwardingTarget(for selector: Selector!) -> Any? {
+    if original?.responds(to: selector) == true { return original }
+    return super.forwardingTarget(for: selector)
   }
 }

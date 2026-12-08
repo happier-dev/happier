@@ -16,9 +16,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import type {
   ResolvedActionContribution,
   ResolvedActionDefinition,
-  ResolvedCommandContribution,
   ResolvedContributionRegistry,
-  ResolvedToolContribution,
 } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
@@ -38,6 +36,8 @@ import {
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocation/actions/clientActionMachineRpc';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
@@ -47,7 +47,7 @@ import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF, PLUGIN_MANIFEST as CHANNE
 import { activate as activateTelegram, PLUGIN_MANIFEST as TELEGRAM_MANIFEST } from '@happier-dev/plugins-channel-telegram';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createHostContributedActionInvoker } from '@/plugins/runtime/invocation/actions/hostContributedActionInvoker';
 import type { InvokeContributedAction } from '@/plugins/runtime/invocation/services/actions';
@@ -113,10 +113,10 @@ function createManagedPluginRuntimeIdentity(
 }
 
 function createTargetActionInvocationRegistry(
-  params: Omit<Parameters<typeof createTargetActionInvocationRegistryBase>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts'>
-    & Partial<Pick<Parameters<typeof createTargetActionInvocationRegistryBase>[0], 'resolveAuthorizationFacts'>>,
+  params: Omit<Parameters<typeof createTargetActionInvocationRegistryBase>[0], 'createServices' | 'resolveHostBinding' | 'resolveAuthorizationFacts' | 'readMachineLocalDatabaseAgentLevel'>
+    & Partial<Pick<Parameters<typeof createTargetActionInvocationRegistryBase>[0], 'resolveAuthorizationFacts' | 'readMachineLocalDatabaseAgentLevel'>>,
 ) {
-  return createTargetActionInvocationRegistryBase({
+  return createTargetActionInvocationRegistryBase({ readMachineLocalDatabaseAgentLevel: async () => undefined,
     resolveAuthorizationFacts: (action) => ({
       generation: {
         targetGeneration: action.occurrenceId,
@@ -187,14 +187,8 @@ async function writeActionDaemon(rootDir: string): Promise<string> {
 
 function createRegistry(
   action: ResolvedActionContribution,
-  options: Readonly<{
-    commands?: readonly ResolvedCommandContribution[];
-    tools?: readonly ResolvedToolContribution[];
-  }> = {},
 ): ResolvedContributionRegistry {
-  const commands = options.commands ?? [];
-  const tools = options.tools ?? [];
-  return createResolvedContributionRegistry({ actions: [action], commands, tools });
+  return createResolvedContributionRegistry({ actions: [action] });
 }
 
 function createAction(
@@ -252,73 +246,22 @@ function createAction(
   };
 }
 
-function createCommandContribution(
-  action: ResolvedActionContribution,
-  commandId: string,
-): ResolvedCommandContribution {
-  return {
-    provenance: action.provenance,
-    source: action.source,
-    pluginId: action.pluginId,
-    manifestPath: action.manifestPath,
-    daemonEntryPath: action.daemonEntryPath,
-    sourceSpec: action.sourceSpec,
-    definition: {
-      kindVersion: 1,
-      id: commandId,
-      title: 'Acme',
-      path: ['acme'],
-      action: action.definition.id,
-      actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
-    },
-  };
-}
-
-function createToolContribution(
-  action: ResolvedActionContribution,
-  toolId: string,
-): ResolvedToolContribution {
-  return {
-    provenance: action.provenance,
-    source: action.source,
-    pluginId: action.pluginId,
-    manifestPath: action.manifestPath,
-    daemonEntryPath: action.daemonEntryPath,
-    sourceSpec: action.sourceSpec,
-    definition: {
-      kindVersion: 1,
-      id: toolId,
-      name: toolId,
-      title: 'Acme Tool',
-      description: 'Runs Acme through a tool contribution',
-      safety: action.definition.safety,
-      surfaces: ['cli', 'mcp', 'agent'],
-      action: action.definition.id,
-      actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
-    },
-  };
-}
-
 async function createExecutableRegistry(params: Readonly<{
   action: ResolvedActionContribution;
-  commands?: readonly ResolvedCommandContribution[];
-  tools?: readonly ResolvedToolContribution[];
   targetActionInvocations?: ReturnType<typeof createTargetActionInvocationRegistry>;
   readPluginOccurrenceId?: ResolvedExecutablePluginRuntimeRegistry['readPluginOccurrenceId'];
   resolveCurrentPluginExecutionOrigin?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginExecutionOrigin'];
+  resolveCurrentPluginMaterializationRef?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginMaterializationRef'];
   resolveCurrentPluginApprovalReplayPlacement?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginApprovalReplayPlacement'];
   activateContributionsOnDemand: ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand'];
 }>): Promise<ResolvedExecutablePluginRuntimeRegistry> {
-  const contributes = createRegistry(params.action, {
-    commands: params.commands,
-    tools: params.tools,
-  });
+  const contributes = createRegistry(params.action);
 
   return {
         ...await resolveExecutablePluginRuntimeRegistry({ contributes: contributes, pluginIds: [] }),
     contributes: contributes,
     generation: 7,
-    targetActionInvocations: params.targetActionInvocations,
+    ...(params.targetActionInvocations ? { targetActionInvocations: params.targetActionInvocations } : {}),
     readPluginOccurrenceId: params.readPluginOccurrenceId ?? readFixtureOccurrenceId,
     hookHandlersByHookId: new Map(),
     agentRuntimesByAgentId: new Map(),
@@ -328,6 +271,9 @@ async function createExecutableRegistry(params: Readonly<{
     activateContributionsOnDemand: params.activateContributionsOnDemand,
     ...(params.resolveCurrentPluginExecutionOrigin
       ? { resolveCurrentPluginExecutionOrigin: params.resolveCurrentPluginExecutionOrigin }
+      : {}),
+    ...(params.resolveCurrentPluginMaterializationRef
+      ? { resolveCurrentPluginMaterializationRef: params.resolveCurrentPluginMaterializationRef }
       : {}),
     ...(params.resolveCurrentPluginApprovalReplayPlacement
       ? { resolveCurrentPluginApprovalReplayPlacement: params.resolveCurrentPluginApprovalReplayPlacement }
@@ -875,7 +821,7 @@ describe('executeContributedAction', () => {
       v: 1, action: { pluginId: 'acme.action.plugin', localId: 'open-client' },
       input: { destination: 'preview' }, surface,
       expectedContributorOccurrenceId: fixture.registry.readPluginOccurrenceId('acme.action.plugin'),
-      defaultSessionId: 'session-current', requiredDangerLevel: 'safe',
+      defaultSessionId: 'session-current', requiredDangerLevel: 'safe', actionRequestId: 'client-action-request',
     }]);
     // A UI registered only for the built-in client method must not stand in for the
     // contributed-Action receiver. No handler is entered on a mis-bound route.
@@ -889,6 +835,40 @@ describe('executeContributedAction', () => {
     } finally {
       await fixture.dispose();
     }
+  });
+
+  it('keeps a hosted member client-target Action out of the Machine owner Apps whichever host route invokes it', async () => {
+    // MACH-PRINCIPAL-AUDIT-1116 A-R4 / SEC 1117D F1: the structured-message execute RPC stamps
+    // only approvalContext.runtimeAccountId (the member); the daemon socket reaches the owner's Apps.
+    const base = createAction('/unused/client-action.mjs', 'open-client');
+    const action: SafeResolvedActionContribution = {
+      ...base,
+      definition: { ...base.definition,
+        execution: { target: 'client', client: { artifactId: 'client-actions', exportName: 'activate' }, platforms: ['web'] },
+      },
+    };
+    const emitted: string[] = [];
+    const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, payload) => {
+      emitted.push(String((payload as { method?: unknown }).method));
+      return { ok: true, result: { ok: true, result: { handledBy: 'client' } } };
+    } });
+    // Boundary fixture: the daemon's JWT-shaped token names the Machine owner.
+    const machine = new ApiMachineClient(`h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`,
+      { id: 'machine-plain-1', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    Reflect.set(machine, 'socket', socket);
+    const runtimeRegistry = {
+      ...(await createExecutableRegistry({ action, activateContributionsOnDemand: async () => [] })),
+      executeClientAction: createClientActionMachineRpcExecutor(() => machine),
+    };
+    const invoke = (accountId: string) => executeContributedAction({
+      runtimeRegistry, actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }), input: {},
+      approvalContext: { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId },
+      context: { surface: 'agent' },
+    });
+    expect(await invoke('member')).toMatchObject({ matched: true, result: { ok: false, actionHandlerInvocation: 'notStarted' } });
+    expect(emitted).toEqual([]);
+    await invoke('owner');
+    expect(emitted).toHaveLength(1);
   });
 
   it('keeps caller provenance and retired occurrences out of the host client Action transport', async () => {
@@ -1060,7 +1040,7 @@ describe('executeContributedAction', () => {
         immutableGenerationId: 'acme.alpha-immutable-generation',
       }),
     ];
-    const targetActionInvocations = createTargetActionInvocationRegistryBase({
+    const targetActionInvocations = createTargetActionInvocationRegistryBase({ readMachineLocalDatabaseAgentLevel: async () => undefined,
       actions: registrations,
       expectedActions: [
         { pluginId: 'acme.alpha', localId: 'start' },
@@ -1238,7 +1218,7 @@ describe('executeContributedAction', () => {
     expect(target).not.toHaveBeenCalled();
   });
 
-  it.each(['materialization', 'source', 'bundled'] as const)('returns the %s target execution origin only after rereading it at settlement', async (kind) => {
+  it.each(['materialization', 'source', 'bundled', 'bundledWrongMachine'] as const)('returns the admitted %s origin with its exact publisher if available', async (kind) => {
     const externalAction = createAction('/unused/daemon.mjs', 'publish');
     const action: ResolvedActionContribution = {
       ...externalAction,
@@ -1260,7 +1240,7 @@ describe('executeContributedAction', () => {
         materializationId: 'materialization-target-current',
       }) } : { sourceRef: Object.freeze({
         pluginId: 'acme.target', machineId: 'machine-target',
-        sourceCustody: kind === 'bundled'
+        sourceCustody: kind === 'bundled' || kind === 'bundledWrongMachine'
           ? { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'cli-current' } }
           : { kind: 'development' as const, registeredRootId: 'target-source-root' },
       }) }),
@@ -1268,6 +1248,7 @@ describe('executeContributedAction', () => {
     const resolveCurrentPluginExecutionOrigin = vi.fn(async (pluginId: string) => (
       pluginId === 'acme.target' ? executionOrigin : null
     ));
+    const executionMaterialization = { pluginId: 'acme.target', machineId: 'machine-target', materializationId: 'daemon-selected:acme.target' };
     const target = vi.fn(async () => ({ accepted: true }));
     const targetActionInvocations = createTargetActionInvocationRegistry({
       actions: [createTargetActionRegistration({ action, handler: target })],
@@ -1279,6 +1260,9 @@ describe('executeContributedAction', () => {
         action,
         targetActionInvocations,
         resolveCurrentPluginExecutionOrigin,
+        resolveCurrentPluginMaterializationRef: pluginId => pluginId !== action.pluginId ? null
+          : kind === 'bundled' ? executionMaterialization
+          : kind === 'bundledWrongMachine' ? { ...executionMaterialization, machineId: 'machine-elsewhere' } : null,
         activateContributionsOnDemand: async () => [],
       })),
       actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
@@ -1306,12 +1290,12 @@ describe('executeContributedAction', () => {
         ok: true,
         result: { accepted: true },
         executionOrigin,
+        ...(kind === 'bundled' ? { executionMaterialization } : {}),
       },
     });
     expect(target).toHaveBeenCalledTimes(1);
-    expect(resolveCurrentPluginExecutionOrigin).toHaveBeenCalledTimes(2);
-    expect(resolveCurrentPluginExecutionOrigin).toHaveBeenNthCalledWith(1, 'acme.target', signal);
-    expect(resolveCurrentPluginExecutionOrigin).toHaveBeenNthCalledWith(2, 'acme.target', signal);
+    expect(resolveCurrentPluginExecutionOrigin).toHaveBeenCalledOnce();
+    expect(resolveCurrentPluginExecutionOrigin).toHaveBeenCalledWith('acme.target', signal);
   });
 
   it.each([
@@ -1447,7 +1431,7 @@ describe('executeContributedAction', () => {
     expect(target).not.toHaveBeenCalled();
   });
 
-  it('refuses to publish a retired target execution origin after handler settlement', async () => {
+  it('returns the executed result with its admission-time origin when the target origin changes during the handler', async () => {
     const externalAction = createAction('/unused/daemon.mjs', 'publish');
     const action: ResolvedActionContribution = {
       ...externalAction,
@@ -1481,25 +1465,26 @@ describe('executeContributedAction', () => {
     const targetActionInvocations = createTargetActionInvocationRegistry({
       actions: [createTargetActionRegistration({ action, handler: target })],
     });
-
-    const attempt = await executeContributedAction({
-      runtimeRegistry: (await createExecutableRegistry({
-        action,
-        targetActionInvocations,
-        resolveCurrentPluginExecutionOrigin,
-        activateContributionsOnDemand: async () => [],
-      })),
+    const runtimeRegistry = await createExecutableRegistry({
+      action,
+      targetActionInvocations,
+      resolveCurrentPluginExecutionOrigin,
+      activateContributionsOnDemand: async () => [],
+    });
+    const admittedOrigin = {
+      serverIdentityId: 'srv_action_origin_fixture',
+      materializationRef: {
+        pluginId: 'acme.target',
+        machineId: 'machine-target',
+        materializationId: 'materialization-target-before',
+      },
+    };
+    const invoke = () => executeContributedAction({
+      runtimeRegistry,
       actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
       input: { title: 'Ready' },
       captureExecutionOrigin: true,
-      expectedExecutionOrigin: {
-        serverIdentityId: 'srv_action_origin_fixture',
-        materializationRef: {
-          pluginId: 'acme.target',
-          machineId: 'machine-target',
-          materializationId: 'materialization-target-before',
-        },
-      },
+      expectedExecutionOrigin: admittedOrigin,
       context: {
         surface: 'plugin',
         caller: {
@@ -1516,23 +1501,28 @@ describe('executeContributedAction', () => {
       },
     });
 
-    expect(attempt).toEqual({
+    // The effect ran under the admitted origin; its honest result and that
+    // admitted origin are returned, never a post-effect failure.
+    await expect(invoke()).resolves.toEqual({
+      matched: true,
+      result: { ok: true, result: { accepted: true }, executionOrigin: admittedOrigin },
+    });
+    // The retired origin grants no later routing: the next admission refuses
+    // it before any effect.
+    await expect(invoke()).resolves.toEqual({
       matched: true,
       result: {
         ok: false,
-        errorCode: 'plugin_action_execution_origin_changed',
-        error: 'Target execution origin changed while the contributed Action was running',
+        errorCode: 'plugin_action_execution_origin_mismatch',
+        error: 'Expected target execution origin does not match the current target',
+        actionHandlerInvocation: 'notStarted',
       },
     });
-    // The refusal is post-start: it must never be mistaken for a handler that
-    // did not run, because the effect is already known to have happened.
-    expect(attempt.matched && attempt.result).not.toHaveProperty('actionHandlerInvocation');
-    expect(attempt.matched && attempt.result).not.toHaveProperty('executionOrigin');
     expect(target).toHaveBeenCalledTimes(1);
     expect(resolveCurrentPluginExecutionOrigin).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses the origin-bearing result when the target origin disappears during the handler', async () => {
+  it('returns the executed result when the target origin disappears during the handler', async () => {
     const externalAction = createAction('/unused/daemon.mjs', 'publish');
     const action: ResolvedActionContribution = {
       ...externalAction,
@@ -1566,14 +1556,14 @@ describe('executeContributedAction', () => {
     const targetActionInvocations = createTargetActionInvocationRegistry({
       actions: [createTargetActionRegistration({ action, handler: target })],
     });
-
-    const attempt = await executeContributedAction({
-      runtimeRegistry: (await createExecutableRegistry({
-        action,
-        targetActionInvocations,
-        resolveCurrentPluginExecutionOrigin,
-        activateContributionsOnDemand: async () => [],
-      })),
+    const runtimeRegistry = await createExecutableRegistry({
+      action,
+      targetActionInvocations,
+      resolveCurrentPluginExecutionOrigin,
+      activateContributionsOnDemand: async () => [],
+    });
+    const invoke = () => executeContributedAction({
+      runtimeRegistry,
       actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
       input: { title: 'Ready' },
       captureExecutionOrigin: true,
@@ -1593,15 +1583,30 @@ describe('executeContributedAction', () => {
       },
     });
 
-    expect(attempt).toEqual({
+    await expect(invoke()).resolves.toEqual({
+      matched: true,
+      result: {
+        ok: true,
+        result: { accepted: true },
+        executionOrigin: {
+          serverIdentityId: 'srv_action_origin_fixture',
+          materializationRef: {
+            pluginId: 'acme.target',
+            machineId: 'machine-target',
+            materializationId: 'materialization-target-before',
+          },
+        },
+      },
+    });
+    await expect(invoke()).resolves.toEqual({
       matched: true,
       result: {
         ok: false,
         errorCode: 'plugin_action_execution_origin_unavailable',
         error: 'Current target execution origin is unavailable',
+        actionHandlerInvocation: 'notStarted',
       },
     });
-    expect(attempt.matched && attempt.result).not.toHaveProperty('actionHandlerInvocation');
     expect(target).toHaveBeenCalledTimes(1);
     expect(resolveCurrentPluginExecutionOrigin).toHaveBeenCalledTimes(2);
   });
@@ -2215,8 +2220,10 @@ describe('executeContributedAction', () => {
     });
   });
 
-  it('activates the executable action registration behind a command contribution', async () => {
-    const action = createAction('/unused/daemon.mjs', 'start');
+  it('activates an Action with CLI and tool presentation through its Action registration', async () => {
+    const source = createAction('/unused/daemon.mjs', 'start');
+    const action = { ...source, definition: { ...source.definition,
+      cli: { path: ['acme'] }, tool: { name: 'acme_start' } } };
     const activationDemands: unknown[] = [];
     let targetActions: TargetActionInvocationRegistration[] = [];
     const targetActionInvocations = createTargetActionInvocationRegistry({
@@ -2226,7 +2233,6 @@ describe('executeContributedAction', () => {
     });
     const registry = (await createExecutableRegistry({
       action,
-      commands: [createCommandContribution(action, 'command/start')],
       targetActionInvocations,
       activateContributionsOnDemand: async (demands) => {
         activationDemands.push(...demands);
@@ -2266,65 +2272,6 @@ describe('executeContributedAction', () => {
           actionId: 'acme.action.plugin/start',
           input: {
             scope: 'command',
-          },
-          pluginId: 'acme.action.plugin',
-          surface: 'cli',
-        },
-      },
-    });
-  });
-
-  it('activates the executable action registration behind a tool contribution', async () => {
-    const action = createAction('/unused/daemon.mjs', 'inspect');
-    const activationDemands: unknown[] = [];
-    let targetActions: TargetActionInvocationRegistration[] = [];
-    const targetActionInvocations = createTargetActionInvocationRegistry({
-      actions: targetActions,
-      expectedActions: [{ pluginId: 'acme.action.plugin', localId: action.definition.id }],
-      readActions: () => targetActions,
-    });
-    const registry = (await createExecutableRegistry({
-      action,
-      tools: [createToolContribution(action, 'tool/inspect')],
-      targetActionInvocations,
-      activateContributionsOnDemand: async (demands) => {
-        activationDemands.push(...demands);
-        targetActions = [createTargetActionRegistration({
-          action,
-          handler: async (input, context) => ({
-            actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
-            input,
-            pluginId: context.plugin.id,
-            surface: context.surface ?? 'cli',
-          }),
-        })];
-        targetActionInvocations.refresh();
-        return [{ pluginId: action.pluginId ?? '', diagnostics: [] }];
-      },
-    }));
-
-    const result = await executeContributedAction({
-      runtimeRegistry: registry,
-      actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
-      input: { scope: 'tool' },
-      context: {
-        surface: 'cli',
-      },
-    });
-
-    expect(activationDemands).toEqual([{
-      pluginId: 'acme.action.plugin',
-      family: 'actions',
-      localId: 'inspect',
-    }]);
-    expect(result).toEqual({
-      matched: true,
-      result: {
-        ok: true,
-        result: {
-          actionId: 'acme.action.plugin/inspect',
-          input: {
-            scope: 'tool',
           },
           pluginId: 'acme.action.plugin',
           surface: 'cli',

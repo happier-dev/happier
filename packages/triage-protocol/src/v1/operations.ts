@@ -1,15 +1,19 @@
 import {
     defineProtocolLiteral,
+    defineProtocolJsonValue,
     defineProtocolArray,
     defineProtocolNumber,
     defineProtocolObject,
+    defineProtocolString,
     defineProtocolUnion,
     type ProtocolComposableSchema,
+    type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ScmComparisonSourceSchema } from '@happier-dev/plugin-sdk/scm';
+import { AgentPermissionIntentV1Schema, SessionInputForgeEvidenceV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
-import { TriageTaskFieldsV1Schema } from './tasks.js';
+import { TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema } from './tasks.js';
 import {
     TriageEntryLocatorV1Schema,
     TriageIdentifierV1ProtocolSchema,
@@ -22,13 +26,13 @@ import {
 } from './instances.js';
 import {
     TriageScanContinuationV1Schema,
-    TriageScanObservationsV1ProtocolSchema,
+    TriageScanPageV1Schema,
     TriageSourceAbsentObservationV1ProtocolSchema,
     TriageSourceMergedObservationV1ProtocolSchema,
     TriageSourcePresentObservationV1Fields,
     TriageSourceUnresolvedObservationV1ProtocolSchema,
-    TriageSourceScanEvidenceV1Schema,
 } from './observations.js';
+import { TriageListSortV1Schema } from './sorting.js';
 
 /**
  * One scan page request.
@@ -51,6 +55,11 @@ function defineTriageScanInputV1<TInput, TOutput>(instance: ProtocolComposableSc
             v: defineProtocolLiteral(1),
             instance,
             completed,
+            // Optional source-side text narrowing. The aggregate still applies its
+            // matcher and retains the source's completeness evidence.
+            query: defineProtocolString().optional(),
+            /** Source-owned field order, applied before this page is cut. */
+            sort: TriageListSortV1Schema.optional(),
             page: defineProtocolObject({
                 kind: defineProtocolLiteral('initial'),
                 limit: defineProtocolNumber({
@@ -63,6 +72,8 @@ function defineTriageScanInputV1<TInput, TOutput>(instance: ProtocolComposableSc
             v: defineProtocolLiteral(1),
             instance,
             completed,
+            query: defineProtocolString().optional(),
+            sort: TriageListSortV1Schema.optional(),
             page: defineProtocolObject({
                 kind: defineProtocolLiteral('continuation'),
                 continuation: TriageScanContinuationV1Schema,
@@ -86,17 +97,7 @@ export type TriageScanInputV1 = ReturnType<typeof TriageScanInputV1Schema.parse>
  * rather than delaying a successful page (`CONTRACT.md` §5.1, §5.2).
  */
 export const TriageScanResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('page'),
-        observations: TriageScanObservationsV1ProtocolSchema,
-        evidence: TriageSourceScanEvidenceV1Schema,
-        continuation: TriageScanContinuationV1Schema,
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        kind: defineProtocolLiteral('complete'),
-        observations: TriageScanObservationsV1ProtocolSchema,
-        evidence: TriageSourceScanEvidenceV1Schema,
-    }, { policy: 'closed' }),
+    TriageScanPageV1Schema,
     defineProtocolObject({
         kind: defineProtocolLiteral('failed'),
         failure: TriageSourceFailureV1Schema,
@@ -120,9 +121,11 @@ export type TriageScanResultV1 = ReturnType<typeof TriageScanResultV1Schema.pars
  * requested ref before calling anything `present`. It is absent on a first read
  * and on any entry the target has never observed (`CONTRACT.md` §5, §6).
  */
-const triageGetInputFieldsV1 = {
+export const triageGetInputFieldsV1 = {
     localRef: TriageSourceEntryLocalRefV1Schema,
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
+    /** The detail about to offer task editing; a source with a directory answers with `taskFieldChoices`. */
+    includeTaskFieldChoices: defineProtocolLiteral(true).optional(),
 } as const;
 export const TriageGetInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
@@ -148,15 +151,35 @@ export type TriageGetInputV1 = ReturnType<typeof TriageGetInputV1Schema.parse>;
  * the durable observation: source configuration and executable routing remain
  * current read inputs, rather than duplicated in the corpus snapshot.
  */
+/** Source recommendation for a new investigation; Session owns permission resolution. */
+export const TriageInvestigationDefaultsV1Schema = defineProtocolObject({
+    permissionMode: AgentPermissionIntentV1Schema,
+}, { policy: 'closed' });
+export type TriageInvestigationDefaultsV1 = ReturnType<typeof TriageInvestigationDefaultsV1Schema.parse>;
+
+const getPresent = defineProtocolObject({
+    ...TriageSourcePresentObservationV1Fields,
+    comparisonSource: ScmComparisonSourceSchema.optional(),
+    /** Complete current values for declared task edits. Omitted members are
+     * unavailable, never empty or truncated. Exact-read-only, not snapshot,
+     * scan, retained projection, or mutation authority. */
+    taskFields: TriageTaskFieldsV1Schema.optional(),
+    /** What the name-valued task fields can be set to, when the read asked. Exact-read-only, never retained. */
+    taskFieldChoices: TriageTaskFieldChoicesV1Schema.optional(),
+    /** Exact-read-only initial choice for Investigate, never retained in corpus state. */
+    investigationDefaults: TriageInvestigationDefaultsV1Schema.optional(),
+    /** Source-owned presentation from this exact read, never persisted or used as authority. */
+    detailData: defineProtocolJsonValue().optional(),
+    /** Fresh source detail for this exact dispatch. Descriptive data only;
+     * the containing Action/input owns the byte budget. Never retained in
+     * observations or snapshots, and never interpreted as authority. */
+    dispatchEvidence: SessionInputForgeEvidenceV1Schema.optional(),
+}, { policy: 'closed' });
+export interface TriageGetPresentV1 extends ProtocolSchemaOutput<typeof getPresent> {}
+const getPresentSchema: ProtocolComposableSchema<TriageGetPresentV1> = getPresent;
+
 export const TriageGetResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({
-        ...TriageSourcePresentObservationV1Fields,
-        comparisonSource: ScmComparisonSourceSchema.optional(),
-        /** Complete current values for declared task edits. Omitted members are
-         * unavailable, never empty or truncated. Exact-read-only, not snapshot,
-         * scan, retained projection, or mutation authority. */
-        taskFields: TriageTaskFieldsV1Schema.optional(),
-    }, { policy: 'closed' }),
+    getPresentSchema,
     TriageSourceAbsentObservationV1ProtocolSchema,
     TriageSourceMergedObservationV1ProtocolSchema,
     TriageSourceUnresolvedObservationV1ProtocolSchema,

@@ -32,7 +32,10 @@ const transportMocks = vi.hoisted(() => ({
   post: vi.fn(),
   createPublisherHeader: vi.fn(),
 }));
-vi.mock('axios', () => ({ default: { post: transportMocks.post } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, post: transportMocks.post } };
+});
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
@@ -104,6 +107,7 @@ const admitInput = {
 
 function createBridgeRuntimeRegistry(
   invoke: (call: Readonly<{ pluginId: string; localId: string; input: unknown }>) => unknown,
+  installed = true,
 ): ResolvedExecutablePluginRuntimeRegistry {
   const action = {
     pluginId: BRIDGE_PLUGIN_ID,
@@ -114,6 +118,12 @@ function createBridgeRuntimeRegistry(
     },
   } as unknown as ResolvedActionContribution;
   return {
+    activateContributionsOnDemand: async () => [],
+    resolveCurrentPluginMaterializationRef: (pluginId: string) => (
+      installed && pluginId === BRIDGE_PLUGIN_ID
+        ? { pluginId, machineId, materializationId }
+        : null
+    ),
     contributes: {
       actionsById: new Map([
         [`${BRIDGE_PLUGIN_ID}/${BRIDGE_REPLY_DELIVERY_LOCAL_ID}`, action],
@@ -186,8 +196,9 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
     const { handlers, registrar } = createRegistrar();
     const options = { machineId, resolveAccountId: async () => accountId, resolveInstallationId: () => machineInstallationId,
       resolveAccountEncryptionCurrentness: async () => currentness, resolveAccountEncryptionMaterial: async () => material,
-      resolveCurrentTargetMaterializationId: async () => materializationId,
-      acquireRuntimeLease: async () => ({ registry, source: 'active' as const, durableRevision: -1, release: async () => {} }),
+      acquireRuntimeLease: async () => ({ registry, source: 'active' as const, durableRevision: -1,
+        resolveCurrentPluginMaterializationRef: registry.resolveCurrentPluginMaterializationRef,
+        release: async () => {} }),
       workflowRunStorage: createWorkflowRunStorageClient({ token: 'test-token', serverHttpBaseUrl: 'https://example.test' }),
       executeContributedAction };
     registerAutomationReplyHandoffRpcHandler(registrar, options);
@@ -198,7 +209,7 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
 
     // Rejoin must fetch the current envelope, never reuse the key from an earlier delivery.
     transportMocks.post.mockResolvedValueOnce({ data: { ...keyCensus, callerDataEncryptionKey: null } });
-    await expect(handler(dispatch)).resolves.toEqual({ kind: 'settled', settlement: { kind: 'blocked' }, accountCurrentness: witness });
+    await expect(handler(dispatch)).resolves.toEqual({ kind: 'settled', settlement: { kind: 'blocked', code: 'waiting_for_keys' }, accountCurrentness: witness });
     for (const changedIdentity of [
       { runId: '33333333-3333-4333-8333-333333333333' },
       { ownerAccountId: 'another-account' },
@@ -208,8 +219,21 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
     }
     transportMocks.post.mockResolvedValueOnce({ data: { ...keyCensus,
       ownerAccountCurrentness: { ...witness, version: witness.version + 1 } } });
+    await expect(handler(dispatch)).resolves.toEqual({ kind: 'settled', settlement: { kind: 'accepted' }, accountCurrentness: witness });
+    expect(delivered).toEqual([
+      expect.objectContaining({ result, opaqueContext }),
+      expect.objectContaining({ result, opaqueContext }),
+    ]);
+    const alternateMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(8) } });
+    transportMocks.post.mockResolvedValueOnce({ data: { ...keyCensus,
+      ownerAccountCurrentness: { ...witness, contentKeyFingerprint:
+        convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(alternateMaterial.contentPublicKeyFingerprint) } } });
     await expect(handler(dispatch)).resolves.toEqual({ kind: 'settled', settlement: { kind: 'retry', retryAfterMs: 0 }, accountCurrentness: witness });
-    expect(delivered).toEqual([expect.objectContaining({ result, opaqueContext })]);
+    expect(delivered).toEqual([
+      expect.objectContaining({ result, opaqueContext }),
+      expect.objectContaining({ result, opaqueContext }),
+    ]);
   });
 
   it('binds an existing Account Automation, admits into it, and receives the delivered result', async () => {
@@ -372,13 +396,11 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
       resolveInstallationId: () => machineInstallationId,
       resolveAccountEncryptionCurrentness: async () => plainCurrentness,
       resolveAccountEncryptionMaterial: async () => null,
-      resolveCurrentTargetMaterializationId: async (pluginId) => (
-        pluginId === BRIDGE_PLUGIN_ID ? materializationId : null
-      ),
       acquireRuntimeLease: async () => ({
         registry,
         source: 'active',
         durableRevision: -1,
+        resolveCurrentPluginMaterializationRef: registry.resolveCurrentPluginMaterializationRef,
         release: async () => {},
       }),
       executeContributedAction,
@@ -407,7 +429,7 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
   it('reports a typed unavailable when the frozen third-party target is not installed', async () => {
     const registry = createBridgeRuntimeRegistry(() => {
       throw new Error('the uninstalled target must never be invoked');
-    });
+    }, false);
     const { handlers, registrar } = createRegistrar();
     registerAutomationReplyHandoffRpcHandler(registrar, {
       machineId,
@@ -416,12 +438,11 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
       resolveInstallationId: () => machineInstallationId,
       resolveAccountEncryptionCurrentness: async () => plainCurrentness,
       resolveAccountEncryptionMaterial: async () => null,
-      // No current materialization for the frozen plugin: it is uninstalled.
-      resolveCurrentTargetMaterializationId: async () => null,
       acquireRuntimeLease: async () => ({
         registry,
         source: 'active',
         durableRevision: -1,
+        resolveCurrentPluginMaterializationRef: registry.resolveCurrentPluginMaterializationRef,
         release: async () => {},
       }),
       executeContributedAction,

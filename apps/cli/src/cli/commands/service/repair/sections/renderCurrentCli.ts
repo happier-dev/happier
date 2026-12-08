@@ -5,7 +5,7 @@ import type { CurrentCliInfo } from '@/diagnostics/doctorRepair';
 import { SECTION_CURRENT_CLI } from '../prompts/_copy';
 
 /** Render the `Current CLI` card. */
-export function renderCurrentCli(cli: CurrentCliInfo): string[] {
+export function renderCurrentCli(cli: CurrentCliInfo, invocationLine?: string): string[] {
   const lines: string[] = [sectionHeader(SECTION_CURRENT_CLI)];
   const summary = [
     formatReleaseChannel(cli.releaseChannel),
@@ -16,6 +16,8 @@ export function renderCurrentCli(cli: CurrentCliInfo): string[] {
     ? `${cli.shim} → ${compactedPath}`
     : compactedPath ?? '';
   lines.push(`  ${summary}   ${severity.info(shimHint)}`);
+
+  if (invocationLine) lines.push(`  ${invocationLine}`);
 
   if (cli.pathWinnerResolvesToThisBinary === false && cli.pathWinnerShim) {
     lines.push(`  ${glyph.action()} ${severity.action('`happier` on your PATH resolves to a different install')}`);

@@ -1,10 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AccountStatusV1, HomeRoleV1, HomeTeamProviderPolicyV1 } from "@happier-dev/protocol";
 
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveManagedIdentityNetworkPolicy } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
+import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
 import {
     HOME_GOVERNANCE_POLICY_ID,
@@ -49,10 +52,41 @@ beforeAll(async () => {
 afterAll(async () => await harness.close());
 afterEach(async () => {
     await db.homeGovernancePolicy.deleteMany({});
+    await db.machine.deleteMany({});
     await db.account.deleteMany({});
 });
 
 describe("Home governance policy singleton", () => {
+    it("keeps an unseen visibility change when a profile publication replaces the governance row", async () => {
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const findChange = (accountId: string) => db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId, kind: "account", entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } },
+        });
+        const publishProfile = () => inTx(tx => publishHomeGovernanceChangedInTx(tx, { facet: "profile" }));
+        await publishProfile();
+        await expect(findChange(owner)).resolves.toMatchObject({
+            hint: { homeGovernance: { v: 1, facet: "profile", sessionVisibilityChangedAtCursor: null } },
+        });
+
+        await setHomeGovernancePolicy({
+            actorAccountId: owner,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 0, teamsVisibleToMembers: false },
+        });
+        const policyByViewer = await Promise.all([findChange(owner), findChange(admin)]);
+        for (const row of policyByViewer) {
+            expect(row.hint).toEqual({ homeGovernance: { v: 1, facet: "policy", sessionVisibilityChangedAtCursor: row.cursor } });
+        }
+
+        await publishProfile();
+        for (const previous of policyByViewer) {
+            const row = await findChange(previous.accountId);
+            expect(row.cursor).toBeGreaterThan(previous.cursor);
+            expect(row.hint).toEqual({ homeGovernance: { v: 1, facet: "profile", sessionVisibilityChangedAtCursor: previous.cursor } });
+        }
+    });
+
     it("reads the restrictive deployment default without writing a row", async () => {
         await expect(readHomeGovernancePolicy()).resolves.toEqual({
             revision: 0,
@@ -102,6 +136,84 @@ describe("Home governance policy singleton", () => {
                 identityNetwork: { status: "inherited" },
             },
         });
+    });
+
+    it("keeps the Home policy revision, audit and publication quiet on an equivalent save", async () => {
+        const owner = await createAccount("owner");
+        const patch = (expectedRevision: number) => setHomeGovernancePolicy({
+            actorAccountId: owner, env: POLICY_ENV, patch: { expectedRevision, teamCreationPolicy: "self_service" },
+        });
+        const seq = async () => (await db.account.findUniqueOrThrow({ where: { id: owner }, select: { seq: true } })).seq;
+        const audit = () => db.homeAdministrationEvent.count({ where: { actorAccountId: owner, action: "home.policy.set" } });
+        const before = await seq();
+        expect(await patch(0)).toMatchObject({ status: "applied", policy: { revision: 1 } });
+        expect(await seq() - before).toBe(1);
+        expect(await audit()).toBe(1);
+        const repeated = await patch(1);
+        expect({ repeated, publishes: await seq() - before, events: await audit() }).toMatchObject({
+            repeated: { status: "applied", policy: { revision: 1 } }, publishes: 1, events: 1,
+        });
+        expect(await patch(0)).toMatchObject({ status: "revision_conflict", policy: { revision: 1 } });
+    });
+
+    it("persists Home Session defaults through the Home-admin authority", async () => {
+        const owner = await createAccount("owner");
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner, metadata: "{}" } });
+        const defaults = { placement: { kind: "machine" as const, target: { serverId: "home", machineId: machine.id } } };
+        const applied = await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
+            emailDeliveryReady: false,
+            actorAccountId: owner,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 0, sessionDefaults: defaults },
+        }));
+        expect(applied).toMatchObject({ status: "applied", policy: { revision: 1, sessionDefaults: defaults } });
+        await expect(readHomeGovernancePolicy()).resolves.toMatchObject({ sessionDefaults: defaults });
+
+        const member = await createAccount("member");
+        await expect(inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
+            emailDeliveryReady: false,
+            actorAccountId: member,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 1, sessionDefaults: null },
+        }))).resolves.toEqual({ status: "forbidden" });
+    });
+
+    it("allows a different Home default to change after the unchanged Machine loses member access", async () => {
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner, metadata: "{}" } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: member,
+            accessLevel: "view", createdByAccountId: owner } });
+        const placement = { kind: "machine" as const, target: { serverId: "home", machineId: machine.id } };
+        const write = (expectedRevision: number, sessionDefaults: { placement: typeof placement; permissionModeByAgentTargetKey?: Record<string, "read-only"> }) =>
+            inTx(tx => setHomeGovernancePolicyInTx(tx, { emailDeliveryReady: false, actorAccountId: owner, env: POLICY_ENV,
+                patch: { expectedRevision, sessionDefaults } }));
+        expect(await write(0, { placement })).toMatchObject({ status: "applied" });
+        await db.machineGrant.deleteMany({ where: { machineId: machine.id, accountId: member } });
+        const updated = { placement, permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" as const } };
+        expect(await write(1, updated)).toMatchObject({ status: "applied", policy: { sessionDefaults: updated } });
+        const other = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner, metadata: "{}" } });
+        expect(await write(2, { placement: { ...placement, target: { ...placement.target, machineId: other.id } } }))
+            .toEqual({ status: "refused", code: "managed_default_machine_not_member_usable" });
+        expect(await readHomeGovernancePolicy()).toMatchObject({ revision: 2, sessionDefaults: updated });
+    });
+
+    it("refuses a Home Machine default until every active Account has shared Use access", async () => {
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
+        await createAccount("member", "suspended");
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner, metadata: "{}" } });
+        const defaults = { placement: { kind: "machine" as const, target: { serverId: "home", machineId: machine.id } } };
+        const write = () => inTx(tx => setHomeGovernancePolicyInTx(tx, {
+            emailDeliveryReady: false, actorAccountId: owner, env: POLICY_ENV,
+            patch: { expectedRevision: 0, sessionDefaults: defaults },
+        }));
+        expect(await write()).toEqual({ status: "refused", code: "managed_default_machine_not_member_usable" });
+        expect(await db.homeGovernancePolicy.count()).toBe(0);
+        await db.machineGrant.create({ data: { principalKind: 'account',
+            machineId: machine.id, accountId: member, accessLevel: "view", createdByAccountId: owner,
+        } });
+        expect(await write()).toMatchObject({ status: "applied", policy: { sessionDefaults: defaults } });
     });
 
     it("inherits the deployment ceiling for a fresh Home and fails an unreadable ceiling closed", async () => {
@@ -834,5 +946,29 @@ describe("Personal Home initial owner reconciliation", () => {
             accountId: suspended,
         }))).resolves.toEqual({ status: "setup_required", accountCount: 0 });
         await expect(db.account.count({ where: { homeRole: "owner", status: "active" } })).resolves.toBe(0);
+    });
+});
+
+// Coordination's 2026-11-11 authorization: only Session defaults are member-readable.
+describe('Home member Session defaults projection', () => {
+    it('discloses defaults without admin fields to an active member, and refuses non-members', async () => {
+        const owner = await createAccount('owner');
+        const member = await createAccount('member');
+        const suspended = await createAccount('member', 'suspended');
+        const defaults = { permissionModeByAgentTargetKey: { 'agent:example.agent/example': 'read-only' as const } };
+        await setHomeGovernancePolicy({ actorAccountId: owner, env: POLICY_ENV,
+            patch: { expectedRevision: 0, sessionDefaults: defaults } });
+        const { readHomeGovernanceProjectionInTx } = await import('./homeGovernanceService');
+        const read = (viewerAccountId: string) => {
+            const input = { viewerAccountId, teamsEnabled: false, env: POLICY_ENV, emailDeliveryReady: false, projection: 'session_defaults' as const };
+            return inTx(tx => readHomeGovernanceProjectionInTx(tx, input));
+        };
+        expect(await read(member)).toEqual({ status: 'ok', result: { homeDefaults: defaults } });
+        expect(await read(owner)).toEqual({ status: 'ok', result: { homeDefaults: defaults } });
+        expect(await read('not-a-home-member')).toEqual({ status: 'rejected', code: 'home_governance_forbidden' });
+        expect(await read(suspended)).toEqual({ status: 'rejected', code: 'home_governance_forbidden' });
+        expect(await inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: member, teamsEnabled: false, env: POLICY_ENV, emailDeliveryReady: false,
+        }))).toEqual({ status: 'rejected', code: 'home_governance_forbidden' });
     });
 });

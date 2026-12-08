@@ -1,12 +1,19 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
+import {
+  PrivateLabelStoredV1Schema, type PrivateLabelStoredV1,
+} from '../crypto/privateLabelSchemaV1.js';
+import { TeamGroupNameProjectionV1Schema, TeamGroupLabelProjectionV1Schema, teamGroupLabelBinding } from './groupLabel.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { TEAM_GROUP_CREATE_ACTION_ID_V1, TEAM_GROUP_UPDATE_ACTION_ID_V1 } from './actionIdsV1.js';
+export { TeamGroupLabelProjectionV1Schema, type TeamGroupLabelProjectionV1, TeamGroupNameProjectionV1Schema, type TeamGroupNameProjectionV1 } from './groupLabel.js';
 import {
   decodeTeamKeysetCursorV1,
   encodeTeamKeysetCursorV1,
   readTeamKeysetIdV1,
-  readTeamKeysetTextV1,
   readTeamKeysetTimeV1,
 } from './cursor.js';
 import {
@@ -20,6 +27,7 @@ import {
   TEAM_DESCRIPTION_MAX_LENGTH_V1,
   TEAM_NAME_MAX_LENGTH_V1,
   normalizeTeamNameV1,
+  normalizeTeamDescriptionV1,
   validateTeamDescriptionV1,
   validateTeamNameV1,
   type TeamDescriptionValidationV1,
@@ -36,10 +44,9 @@ import {
  */
 
 /**
- * Group names reuse the Team display-name owner — one normalizer, one set of
- * bounds, one validation vocabulary. Only the *uniqueness key* is Group-specific,
- * because a Team may hold two Teams-worth of identically named Groups only in
- * the sense that names are unique **within** their Team.
+ * Group labels reuse the Team display-name validation owner before the client
+ * seals them. The server never receives a normalizable label or retains a
+ * label-derived uniqueness key.
  */
 export const TEAM_GROUP_NAME_MAX_LENGTH_V1 = TEAM_NAME_MAX_LENGTH_V1;
 export const TEAM_GROUP_DESCRIPTION_MAX_LENGTH_V1 = TEAM_DESCRIPTION_MAX_LENGTH_V1;
@@ -56,19 +63,6 @@ export function validateTeamGroupDescriptionV1(
   raw: string | null | undefined,
 ): TeamDescriptionValidationV1 {
   return validateTeamDescriptionV1(raw);
-}
-
-/**
- * The stored uniqueness key for a Group name inside its Team.
- *
- * The display name stays exactly as typed — presentation is never folded. The
- * key adds only the case fold that in-Team uniqueness requires, so "Design" and
- * "design" cannot both exist and confuse a roster. It is derived from the shared
- * normalizer rather than a second Group-specific normalization scheme, and it is
- * a uniqueness key only: nothing routes, links, or authorizes through it.
- */
-export function teamGroupNameKeyV1(raw: string): string {
-  return normalizeTeamGroupNameV1(raw).toLowerCase();
 }
 
 /**
@@ -117,15 +111,17 @@ export const NO_TEAM_GROUP_CAPABILITIES_V1: TeamGroupCapabilitiesV1 = Object.fre
  * sum of contributions: a person contributed by native plus two directories is
  * one member, and the count the roster shows must be the count the roster pages.
  *
- * The stored `nameKey` is absent by design — it is an internal uniqueness key,
- * and publishing it would invite a client to compute collisions locally.
+ * `name` and non-null `description` are recipient-safe label projections. The stored audience and every
+ * other recipient's envelope remain server-private. Raw pre-envelope values
+ * retain explicit legacy read provenance until normal save; malformed envelopes
+ * fail closed as unavailable.
  */
 export const TeamGroupV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   id: TeamGroupIdSchema,
   teamId: TeamIdSchema,
-  name: z.string(),
-  description: z.nullable(z.string()),
+  name: TeamGroupNameProjectionV1Schema,
+  description: z.nullable(TeamGroupLabelProjectionV1Schema),
   archivedAt: z.nullable(z.number()),
   memberCount: z.number().check(z.int(), z.minimum(0)),
   management: TeamGroupManagementV1Schema,
@@ -167,9 +163,6 @@ export const TeamGroupMemberV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamGroupMemberV1 = z.infer<typeof TeamGroupMemberV1Schema>;
 
-const TeamGroupNameInputV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(TEAM_GROUP_NAME_MAX_LENGTH_V1 * 4)));
-const TeamGroupDescriptionInputV1Schema = lazyZodSchema(() => z.string().check(z.maxLength(TEAM_GROUP_DESCRIPTION_MAX_LENGTH_V1 * 4)));
-
 export const TEAM_GROUPS_PAGE_LIMIT_MAX_V1 = 100;
 export const TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1 = 50;
 export const TEAM_GROUP_MEMBERS_PAGE_LIMIT_MAX_V1 = 100;
@@ -195,6 +188,41 @@ export const TeamGroupsPageV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamGroupsPageV1 = z.infer<typeof TeamGroupsPageV1Schema>;
 
+export const TEAM_GROUPS_LIST_BATCH_PATH_V1 = '/v1/teams/groups/list-batch';
+export const TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1 = 100;
+
+export const TeamGroupsListBatchItemInputV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: TeamIdSchema,
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(TEAM_GROUPS_PAGE_LIMIT_MAX_V1))),
+  cursor: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+}));
+export type TeamGroupsListBatchItemInputV1 = z.infer<typeof TeamGroupsListBatchItemInputV1Schema>;
+
+export const TeamGroupsListBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  archived: z.enum(['active', 'archived']),
+  items: z.array(TeamGroupsListBatchItemInputV1Schema).check(z.minLength(1), z.maxLength(TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1)),
+}));
+export type TeamGroupsListBatchInputV1 = z.infer<typeof TeamGroupsListBatchInputV1Schema>;
+
+export const TeamGroupsListBatchResultV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  results: z.array(z.union([
+    z.strictObject({
+      teamId: TeamIdSchema,
+      ok: z.literal(true),
+      items: z.array(TeamGroupV1Schema),
+      nextCursor: z.nullable(z.string()),
+    }),
+    z.strictObject({
+      teamId: TeamIdSchema,
+      ok: z.literal(false),
+      error: z.enum(['team_not_found', 'team_authentication_required', 'team_authentication_unavailable', 'invalid_team_cursor']),
+    }),
+  ])),
+}));
+export type TeamGroupsListBatchResultV1 = z.infer<typeof TeamGroupsListBatchResultV1Schema>;
+
 /** `teams.groups.get`, `archive`, `restore`. */
 export const TeamGroupRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -211,21 +239,99 @@ export type TeamGroupRefInputV1 = z.infer<typeof TeamGroupRefInputV1Schema>;
 export const TeamGroupCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdSchema,
-  name: TeamGroupNameInputV1Schema,
-  description: z.optional(z.nullable(TeamGroupDescriptionInputV1Schema)),
+  /** Client-minted so the name ciphertext can bind to this immutable row id. */
+  groupId: TeamGroupIdSchema,
+  name: PrivateLabelStoredV1Schema,
+  description: z.optional(z.nullable(PrivateLabelStoredV1Schema)),
   requestKey: z.string().check(z.minLength(1), z.maxLength(128)),
 }));
 export type TeamGroupCreateInputV1 = z.infer<typeof TeamGroupCreateInputV1Schema>;
+
+const AuthoredGroupNameV1Schema = lazyZodSchema(() => z.string().check(
+  z.refine(value => validateTeamGroupNameV1(value).status === 'ok', { message: 'Invalid Group name' }),
+));
+const AuthoredGroupDescriptionV1Schema = lazyZodSchema(() => z.string().check(
+  z.refine(value => validateTeamGroupDescriptionV1(value).status === 'ok', { message: 'Invalid Group description' }),
+));
+
+/** Retained prepared inputs still support exact HTTP replay after an uncertain creation. */
+export const TeamGroupCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamGroupCreateInputV1Schema.shape,
+  name: z.union([AuthoredGroupNameV1Schema, PrivateLabelStoredV1Schema]),
+  description: z.optional(z.nullable(z.union([AuthoredGroupDescriptionV1Schema, PrivateLabelStoredV1Schema]))),
+}));
+export type TeamGroupCreateActionInputV1 = z.infer<typeof TeamGroupCreateActionInputV1Schema>;
+
+export async function prepareTeamGroupCreateActionInput(
+  input: TeamGroupCreateActionInputV1,
+  prepare: ActionExecutorDeps['privateLabelPrepare'],
+  context: ActionExecutorContext,
+): Promise<TeamGroupCreateInputV1> {
+  const labels = await prepareTeamGroupLabelFields(TEAM_GROUP_CREATE_ACTION_ID_V1, input, prepare, context);
+  return TeamGroupCreateInputV1Schema.parse({ ...input, ...labels });
+}
 
 /** `teams.groups.update`. Omitted is unchanged; an explicit null clears. */
 export const TeamGroupUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdSchema,
   groupId: TeamGroupIdSchema,
-  name: z.optional(TeamGroupNameInputV1Schema),
-  description: z.optional(z.nullable(TeamGroupDescriptionInputV1Schema)),
+  name: z.optional(PrivateLabelStoredV1Schema),
+  description: z.optional(z.nullable(PrivateLabelStoredV1Schema)),
 }).check(z.refine((input) => input.name !== undefined || input.description !== undefined, { message: 'Group metadata patch changes nothing' })));
 export type TeamGroupUpdateInputV1 = z.infer<typeof TeamGroupUpdateInputV1Schema>;
+
+/** Authored intent. The captured Account host validates presentation and seals the wire patch. */
+export const TeamGroupUpdateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamId: TeamIdSchema,
+  groupId: TeamGroupIdSchema,
+  name: z.optional(AuthoredGroupNameV1Schema),
+  description: z.optional(z.nullable(AuthoredGroupDescriptionV1Schema)),
+}).check(z.refine((input) => input.name !== undefined || input.description !== undefined, { message: 'Group metadata patch changes nothing' })));
+export type TeamGroupUpdateActionInputV1 = z.infer<typeof TeamGroupUpdateActionInputV1Schema>;
+
+/** Translate approved authored intent through the keyholding host; HTTP and persistence stay sealed. */
+export async function prepareTeamGroupUpdateActionInput(
+  input: TeamGroupUpdateActionInputV1,
+  prepare: ActionExecutorDeps['privateLabelPrepare'],
+  context: ActionExecutorContext,
+): Promise<TeamGroupUpdateInputV1> {
+  const labels = await prepareTeamGroupLabelFields(TEAM_GROUP_UPDATE_ACTION_ID_V1, input, prepare, context);
+  return TeamGroupUpdateInputV1Schema.parse({ ...input, ...labels });
+}
+
+async function prepareTeamGroupLabelFields(
+  actionId: typeof TEAM_GROUP_CREATE_ACTION_ID_V1 | typeof TEAM_GROUP_UPDATE_ACTION_ID_V1,
+  input: Readonly<{
+    teamId: string;
+    groupId: string;
+    name?: string | PrivateLabelStoredV1;
+    description?: string | PrivateLabelStoredV1 | null;
+  }>,
+  prepare: ActionExecutorDeps['privateLabelPrepare'],
+  context: ActionExecutorContext,
+): Promise<Pick<TeamGroupUpdateInputV1, 'name' | 'description'>> {
+  const wire: Pick<TeamGroupUpdateInputV1, 'name' | 'description'> = {};
+  const labels: { field: 'name' | 'description'; value: string }[] = [];
+  if (typeof input.name === 'string') {
+    labels.push({ field: 'name', value: normalizeTeamGroupNameV1(input.name) });
+  }
+  if (typeof input.description === 'string') {
+    const description = normalizeTeamDescriptionV1(input.description);
+    if (description === null) wire.description = null;
+    else labels.push({ field: 'description', value: description });
+  }
+  if (labels.length > 0) {
+    if (!prepare) throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: 'Group label preparation requires the Account client' });
+    const sealed = await prepare({ actionId, owner: { kind: 'team', teamId: input.teamId },
+      labels: labels.map(label => ({ binding: teamGroupLabelBinding(input.groupId, label.field), value: label.value })),
+      ...(context.signal ? { signal: context.signal } : {}),
+    }, context);
+    labels.forEach((label, index) => { wire[label.field] = sealed[index]!; });
+  }
+  return wire;
+}
 
 /**
  * `teams.members.groups.list` — the Groups one membership is effectively in.
@@ -317,14 +423,14 @@ export const TeamGroupMemberMutationResultV1Schema = lazyZodSchema(() => z.discr
 export type TeamGroupMemberMutationResultV1 = z.infer<typeof TeamGroupMemberMutationResultV1Schema>;
 
 /**
- * Groups order by their normalized key and then id, so a rename moves a Group
- * within the sequence rather than breaking it.
+ * Groups page by immutable id only. Labels are opened, sorted and searched by
+ * the client after it has loaded the complete sequence.
  */
 export function teamGroupsQueryKeyV1(input: TeamGroupsListInputV1): string {
   return `v1:groups:${input.teamId}:${input.archived}`;
 }
 
-export type TeamGroupsCursorV1 = Readonly<{ nameKey: string; id: string }>;
+export type TeamGroupsCursorV1 = Readonly<{ id: string }>;
 
 export type TeamGroupsCursorDecodeV1 =
   | Readonly<{ status: 'ok'; cursor: TeamGroupsCursorV1 }>
@@ -332,19 +438,17 @@ export type TeamGroupsCursorDecodeV1 =
 
 export function encodeTeamGroupsCursorV1(input: Readonly<{
   queryKey: string;
-  nameKey: string;
   id: string;
 }>): string {
-  return encodeTeamKeysetCursorV1({ queryKey: input.queryKey, parts: [input.nameKey, input.id] });
+  return encodeTeamKeysetCursorV1({ queryKey: input.queryKey, parts: [input.id] });
 }
 
 export function decodeTeamGroupsCursorV1(value: string, queryKey: string): TeamGroupsCursorDecodeV1 {
   const decoded = decodeTeamKeysetCursorV1(value, queryKey);
   if (decoded.status !== 'ok') return { status: 'invalid' };
-  const nameKey = readTeamKeysetTextV1(decoded.parts[0]);
-  const id = readTeamKeysetIdV1(decoded.parts[1]);
-  if (nameKey === null || id === null) return { status: 'invalid' };
-  return { status: 'ok', cursor: { nameKey, id } };
+  const id = readTeamKeysetIdV1(decoded.parts[0]);
+  if (id === null || decoded.parts.length !== 1) return { status: 'invalid' };
+  return { status: 'ok', cursor: { id } };
 }
 
 /**

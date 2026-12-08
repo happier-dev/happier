@@ -2,7 +2,7 @@ import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
-import { publishSessionControlsMetadataBestEffort } from './publishSessionControlsMetadataBestEffort';
+import { applySessionControlsMetadata } from './publishSessionControlsMetadataBestEffort';
 
 type SessionModesState = SessionOwnerModeCatalogV2;
 
@@ -24,6 +24,13 @@ export function projectSessionRuntimeModes(params: Readonly<{
     currentModeId: currentModeId ?? null,
     availableModes: [...modes],
   };
+}
+
+/** Apply native mode observations through the same metadata projection at startup and on push. */
+export function applySessionRuntimeModes(metadata: Metadata, agentId: string, snapshot: AgentSessionModesSnapshot): Metadata {
+  const state = projectSessionRuntimeModes({ agentId, snapshot, previous: readSessionModesMetadata(metadata) });
+  return !state || JSON.stringify(state) === JSON.stringify(metadata.sessionModesV2)
+    ? metadata : applySessionControlsMetadata(metadata, { sessionModesStateV2: state });
 }
 
 export function createSessionRuntimeModesPublisher(params: Readonly<{
@@ -49,14 +56,11 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
     pending = pending.then(async () => {
       if (stopped || terminalError !== null) return;
       const metadata = params.session.getMetadataSnapshot();
-      const previous = readSessionModesMetadata(metadata);
-      const state = projectSessionRuntimeModes({ agentId: params.agentId, snapshot, previous });
-      if (!state || JSON.stringify(state) === JSON.stringify(metadata?.sessionModesV2)) return;
-      await publishSessionControlsMetadataBestEffort({
-        session: { updateMetadata: (updater) => params.session.updateMetadataAsCurrentPublisher(updater) },
-        metadataSnapshot: metadata,
-        sessionModesStateV2: state,
-      });
+      if (metadata
+        ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata
+        : !projectSessionRuntimeModes({ agentId: params.agentId, snapshot })) return;
+      await params.session.updateMetadataAsCurrentPublisher(current =>
+        applySessionRuntimeModes(current, params.agentId, snapshot));
     }).catch((error: unknown) => {
       // The canonical metadata writer reports terminal transport failures by default.
       terminalError ??= error;

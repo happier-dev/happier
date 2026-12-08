@@ -7,7 +7,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import type { CustomProviderAdvancedEndpointDraft, CustomProviderDraft } from '@/providers/authoring/state';
+import { customProviderAdvancedEndpointHasProbe, readCustomProviderDefaultModelsPath, type CustomProviderAdvancedEndpointDraft, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { t } from '@/text';
 
@@ -28,8 +28,6 @@ const CREDENTIAL_STYLE_TITLE_KEYS = {
 const PROBE_PARSER_TITLE_KEYS = {
     'openai-models': 'settingsProviders.authoring.probeParser.openaiModels',
     'anthropic-models': 'settingsProviders.authoring.protocol.anthropic.title',
-    'ollama-tags': 'settingsProviders.authoring.probeParser.ollamaTags',
-    'lmstudio-native-models': 'settingsProviders.authoring.probeParser.lmStudioNative',
 } as const satisfies Record<BundledProviderCatalogParserV1, string>;
 
 export const CustomProviderAdvancedFields = React.memo(function CustomProviderAdvancedFields(props: Readonly<{
@@ -103,13 +101,13 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                     <ProviderFieldRow
                         testID={`settings-provider-authoring-probe-paths:${endpoint.protocol}`}
                         title={t('settingsProviders.authoring.optionalProbePath')}
-                        value={endpoint.probePathsText}
+                        value={endpoint.probePathsText ?? readCustomProviderDefaultModelsPath(endpoint.protocol, endpoint.baseUrl)}
                         placeholder={t('settingsProviders.authoring.modelsPathPlaceholder')}
                         multiline
                         monospace
                         onChangeText={(probePathsText) => update(endpoint.protocol, { probePathsText })}
                     />
-                    {endpoint.probePathsText.trim() ? (
+                    {customProviderAdvancedEndpointHasProbe(endpoint) ? (
                         <DropdownMenu
                             open={probeParserMenu === endpoint.protocol}
                             onOpenChange={(open) => setProbeParserMenu(open ? endpoint.protocol : null)}

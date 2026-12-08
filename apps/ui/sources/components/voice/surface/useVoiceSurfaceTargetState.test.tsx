@@ -10,11 +10,14 @@ import {
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { createLocalConversationVoiceAdapter } from '@/voice/adapters/localConversation/localConversationAdapter';
 import { createLocalDirectVoiceAdapter } from '@/voice/adapters/localDirect/localDirectAdapter';
-import { createBuiltinVoiceAdapterAssembly } from '@/voice/adapters/registerBuiltinVoiceAdapters';
+import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
 import { voiceSettingsParse, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { t } from '@/text';
 
 function localVoiceSettings(global: boolean) {
     return voiceSettingsParse(global ? { providerId: 'local_conversation', providers: {
@@ -23,7 +26,7 @@ function localVoiceSettings(global: boolean) {
         local_direct: { schemaVersion: 1, config: {} },
     } });
 }
-let assembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly> | undefined;
+let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | undefined;
 
 describe('useVoiceSurfaceTargetState', () => {
     beforeEach(() => {
@@ -37,9 +40,33 @@ describe('useVoiceSurfaceTargetState', () => {
         registerVoiceAdapters([]);
     });
     afterEach(async () => {
+        setScreenSharingPrivacyActive(false);
         await assembly?.dispose();
         assembly = undefined;
         registerVoiceAdapters([]);
+    });
+
+    it('masks the configured Voice start target without changing its binding', async () => {
+        const previous = storage.getState();
+        const address = { serverId: 'home-a', sessionId: 'private-target' };
+        const session = createSessionFixture({ id: address.sessionId, serverId: address.serverId,
+            metadata: { ...createSessionFixture().metadata!, name: 'Confidential Voice target' } });
+        storage.setState({ sessions: { [session.id]: session }, settings: { ...previous.settings,
+            sessionListHiddenTagIdsWhileRecording: { [address.serverId]: ['private'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey(address.serverId, session.id)]: { sessionId: session.id, tagIds: ['private'] },
+            } });
+        setScreenSharingPrivacyActive(true);
+        registerVoiceAdapters([createLocalDirectVoiceAdapter()]);
+        const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
+        const hook = await renderHook(() => useVoiceSurfaceTargetState({ pathname: '/', providerId: 'local_direct',
+            sessionAddress: address, sessionId: session.id, variant: 'session', voice: localVoiceSettings(false) }));
+        try {
+            expect(hook.getCurrent().startSessionAddress).toEqual(address);
+            expect(hook.getCurrent().targetLabel).toBe(t('message.provenanceSession'));
+            await act(async () => setScreenSharingPrivacyActive(false));
+            expect(hook.getCurrent().targetLabel).toBe('Confidential Voice target');
+        } finally { await hook.unmount(); storage.setState(previous, true); }
     });
 
     it('keeps the failed Session target in the default glance after focus moves', async () => {
@@ -279,7 +306,7 @@ describe('useVoiceSurfaceTargetState', () => {
             providerId: buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId, localId: source.declaration.id })),
             declaration: { ...source.declaration, capabilities: { ...source.declaration.capabilities,
                 turn: { ...source.declaration.capabilities.turn, bargeIn: true, interruptionPolicy: 'client_two_stage' as const } } } };
-        assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] });
+        assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] }));
         registerVoiceAdapters(assembly.adapters);
         const sourceSettings = writeVoiceProviderSettingsConfig(voiceSettingsParse({}), source.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
         const voice = voiceSettingsParse({ providerId: entry.providerId,
@@ -300,17 +327,18 @@ describe('useVoiceSurfaceTargetState', () => {
         await hook.unmount();
     });
 
-    it('fails global start closed when a configured provider is not registered', async () => {
-        const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
-        if (!entry) throw new Error('Realtime provider contribution unavailable');
+    it('fails global start closed when the configured provider has no admitted declaration', async () => {
+        const providerId = buildQualifiedPluginContributionKey(createPluginContributionIdentity({
+            pluginId: 'acme.unavailable-voice', localId: 'conversation',
+        }));
         const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
 
         const hook = await renderHook(() => useVoiceSurfaceTargetState({
             pathname: '/',
-            providerId: entry.providerId,
+            providerId,
             sessionId: null,
             variant: 'sidebar',
-            voice: { ...writeVoiceProviderSettingsConfig(voiceSettingsParse({}), entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS), providerId: entry.providerId },
+            voice: voiceSettingsParse({ providerId }),
         }));
 
         expect(hook.getCurrent().allowsGlobalStart).toBe(false);

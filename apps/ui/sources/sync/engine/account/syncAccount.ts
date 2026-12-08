@@ -1,20 +1,22 @@
 import { Platform } from 'react-native';
 import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
 
-import { deletePushToken as deletePushTokenApi, registerPushToken as registerPushTokenApi } from '@/sync/api/session/apiPush';
+import { deletePushToken as deletePushTokenApi, fetchPushTokenRegistrationProjection, registerPushToken as registerPushTokenApi } from '@/sync/api/session/apiPush';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { profileParse, tryParseProfile } from '@/sync/domains/profiles/profile';
-import { settingsParse, SUPPORTED_SCHEMA_VERSION } from '@/sync/domains/settings/settings';
+import { SUPPORTED_SCHEMA_VERSION } from '@/sync/domains/settings/settings';
 import {
     areAccountSettingsScopesEqual,
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
+    AccountSettingsStoredContentUnavailableError,
     normalizeAccountSettingsForLocalStorage,
     openAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
-import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -44,8 +46,10 @@ import {
 } from '@/sync/domains/state/accountSettingsPersistence';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createServerRequestForExplicitServerScope, runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { fetchAccountEncryptionMode, getCachedAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
@@ -58,6 +62,7 @@ import { clearActivityNotificationContext } from '../../../../modules/happier-ac
 import { persistHomeRemoteAlertPreparedContext } from './homeRemoteAlertPreparedContext';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
+import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;
@@ -156,8 +161,12 @@ export async function fetchHomeNotificationSettings(
             serverUrl: home.serverUrl,
             ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
             token: credentials.token,
+            // A read: borrow this Home's admitted socket observation when one is held.
+            accountEncryptionObservation: captureAccountEncryptionObservationForHome({
+                serverId: resolveServerProfileScopeId(home), endpointUrl: home.serverUrl, credentials,
+            }),
         });
-        const encryptionMode = await fetchAccountEncryptionMode(credentials, { request });
+        const encryptionMode = await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' });
         const accountMode = encryptionMode.mode === 'plain' ? 'plain' : 'e2ee';
         const encryption = accountMode === 'e2ee'
             ? await createEncryptionFromAuthCredentials(credentials)
@@ -188,6 +197,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
     updateCreatedAt: number;
     currentProfile: Profile;
     encryption: Encryption | null;
+    credentials?: AuthCredentials | null;
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     applyProfile: (profile: Profile) => void;
@@ -242,80 +252,120 @@ export async function handleUpdateAccountSocketUpdate(params: {
     const firstName = accountUpdate.firstName !== undefined ? accountUpdate.firstName : currentProfile.firstName;
     const lastName = accountUpdate.lastName !== undefined ? accountUpdate.lastName : currentProfile.lastName;
     const hasLegacyNameUpdate = accountUpdate.firstName !== undefined || accountUpdate.lastName !== undefined;
+    const hasProfileFieldUpdate =
+        accountUpdate.name !== undefined
+        || hasLegacyNameUpdate
+        || accountUpdate.username !== undefined
+        || accountUpdate.avatar !== undefined
+        || accountUpdate.linkedProviders !== undefined
+        || accountUpdate.connectedServices !== undefined
+        || accountUpdate.connectedServicesV2 !== undefined
+        || accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
+        || qualifiedConnectedAccountsProjection !== null;
 
-    // Legacy events omit name; decode merged parts without inheriting the stale canonical name.
-    const updatedProfile: Profile = {
-        ...currentProfile,
-        name: accountUpdate.name !== undefined
-            ? accountUpdate.name
-            : hasLegacyNameUpdate
-                ? readAccountNameFromLegacyProfileV1({ firstName, lastName })
-                : currentProfile.name,
-        firstName,
-        lastName,
-        username: accountUpdate.username !== undefined ? accountUpdate.username : currentProfile.username,
-        avatar: accountUpdate.avatar !== undefined ? accountUpdate.avatar : currentProfile.avatar,
-        linkedProviders:
-            accountUpdate.linkedProviders !== undefined ? accountUpdate.linkedProviders : currentProfile.linkedProviders,
-        connectedServices:
-            accountUpdate.connectedServices !== undefined
-                ? accountUpdate.connectedServices
-                : currentProfile.connectedServices,
-        connectedServicesV2:
-            accountUpdate.connectedServicesV2 !== undefined
-                ? accountUpdate.connectedServicesV2
-                : currentProfile.connectedServicesV2,
-        connectedServiceCredentialRevisionsV1:
-            accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
-                ? accountUpdate.connectedServiceCredentialRevisionsV1
-                : currentProfile.connectedServiceCredentialRevisionsV1,
-        connectedAccountsV4:
-            qualifiedConnectedAccountsProjection?.connectedAccountsV4
-                ?? currentProfile.connectedAccountsV4,
-        connectedAccountGroupsV4:
-            qualifiedConnectedAccountsProjection?.connectedAccountGroupsV4
-                ?? currentProfile.connectedAccountGroupsV4,
-        timestamp: updateCreatedAt, // Update timestamp to latest
-    };
+    if (hasProfileFieldUpdate) {
+        // Legacy events omit name; decode merged parts without inheriting the stale canonical name.
+        const updatedProfile: Profile = {
+            ...currentProfile,
+            name: accountUpdate.name !== undefined
+                ? accountUpdate.name
+                : hasLegacyNameUpdate
+                    ? readAccountNameFromLegacyProfileV1({ firstName, lastName })
+                    : currentProfile.name,
+            firstName,
+            lastName,
+            username: accountUpdate.username !== undefined ? accountUpdate.username : currentProfile.username,
+            avatar: accountUpdate.avatar !== undefined ? accountUpdate.avatar : currentProfile.avatar,
+            linkedProviders:
+                accountUpdate.linkedProviders !== undefined ? accountUpdate.linkedProviders : currentProfile.linkedProviders,
+            connectedServices:
+                accountUpdate.connectedServices !== undefined
+                    ? accountUpdate.connectedServices
+                    : currentProfile.connectedServices,
+            connectedServicesV2:
+                accountUpdate.connectedServicesV2 !== undefined
+                    ? accountUpdate.connectedServicesV2
+                    : currentProfile.connectedServicesV2,
+            connectedServiceCredentialRevisionsV1:
+                accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
+                    ? accountUpdate.connectedServiceCredentialRevisionsV1
+                    : currentProfile.connectedServiceCredentialRevisionsV1,
+            connectedAccountsV4:
+                qualifiedConnectedAccountsProjection?.connectedAccountsV4
+                    ?? currentProfile.connectedAccountsV4,
+            connectedAccountGroupsV4:
+                qualifiedConnectedAccountsProjection?.connectedAccountGroupsV4
+                    ?? currentProfile.connectedAccountGroupsV4,
+            timestamp: updateCreatedAt, // Update timestamp to latest
+        };
 
-    // Apply the updated profile to storage
-    applyProfile(updatedProfile);
+        // Apply the updated profile to storage
+        applyProfile(updatedProfile);
+    }
 
     const applyStoredAccountSettings = (paramsForSettings: Readonly<{
         content: unknown;
         version: number;
         source: 'v1' | 'v2';
     }>): void => {
-        const pushWasEnabled = isExpoPushNotificationChannelEnabled(getLocalSettings?.());
+        const credentials = params.credentials;
+        if (!credentials) {
+            throw new HappyError('Account encryption observation unavailable', false, {
+                kind: 'config',
+                code: 'account-encryption-currentness-unavailable',
+            });
+        }
+        const content = paramsForSettings.content;
+        const heldMode = getCachedAccountEncryptionMode(credentials, settingsScope?.serverId);
+        // A predecessor Home has no currentness observation. Admit its Plain
+        // envelope with the same custody decision used by the observation.
+        const expectedMode = heldMode ?? (
+            content && typeof content === 'object' && 't' in content && content.t === 'plain'
+                ? admitReportedAccountMode({ reported: 'plain', custody: readAccountE2eeCustody(credentials) })
+                : paramsForSettings.source === 'v1' ? 'e2ee' : undefined
+        );
         const opened = openAccountSettingsStoredContent({
-            content: paramsForSettings.content,
+            content,
             encryption,
-            ...(paramsForSettings.source === 'v1' ? { expectedMode: 'e2ee' as const } : {}),
+            expectedMode,
         });
-        const parsedSettings = settingsParse(opened.raw ?? {});
-        const settingsSchemaVersion = parsedSettings.schemaVersion ?? 1;
+        const localSettings = getLocalSettings?.();
+        const pushWasEnabled = isExpoPushNotificationChannelEnabled(localSettings);
+        const normalizedSettings = normalizeAccountSettingsForLocalStorage({
+            raw: opened.raw,
+            mode: opened.mode,
+            settingsSecretsKey,
+            settingsSecretsReadKeys,
+            localSettings,
+        });
+        const settingsSchemaVersion = normalizedSettings.schemaVersion ?? 1;
         if (settingsSchemaVersion > SUPPORTED_SCHEMA_VERSION) {
             console.warn(
                 `⚠️ Received settings schema v${settingsSchemaVersion}, `
                     + `we support v${SUPPORTED_SCHEMA_VERSION}. Update app for full functionality.`,
             );
         }
-        const normalizedSettings = normalizeAccountSettingsForLocalStorage({
-            raw: opened.raw,
-            mode: opened.mode,
-            settingsSecretsKey,
-            settingsSecretsReadKeys,
-            localSettings: getLocalSettings?.(),
-        });
         applyAccountSettings(normalizedSettings, paramsForSettings.version);
+        // The socket carries the full document: catalog wakes for this write read it here, not over HTTP.
+        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, paramsForSettings.version, opened.raw);
         if (pushWasEnabled !== isExpoPushNotificationChannelEnabled(normalizedSettings)) {
-            schedulePushTokenReconciliation();
+            if (settingsScope) schedulePushTokenReconciliationForHome(settingsScope.serverId);
+            else schedulePushTokenReconciliation();
         }
         log.log(
             paramsForSettings.source === 'v2'
                 ? `📋 Settings synced from server (v2, version ${paramsForSettings.version})`
                 : `📋 Settings synced from server (schema v${settingsSchemaVersion}, version ${paramsForSettings.version})`,
         );
+    };
+
+    const reportSettingsSyncFailure = (source: 'v1' | 'v2', error: unknown): void => {
+        const reason = error instanceof AccountModeDowngradeUnverifiedError
+            || error instanceof AccountSettingsStoredContentUnavailableError
+            || error instanceof HappyError
+            ? `${error.code ?? error.name}: ${error.message}`
+            : error instanceof Error ? error.message : String(error);
+        log.log(`Failed to process settings${source === 'v2' ? ' v2' : ''} update: ${reason}`);
     };
 
     // Handle settings updates (new for profile sync)
@@ -327,8 +377,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
                 source: 'v2',
             });
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            log.log(`Failed to process settings v2 update: ${message}`);
+            reportSettingsSyncFailure('v2', error);
         }
     } else if (accountUpdate.settings?.value) {
         try {
@@ -341,9 +390,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
                 source: 'v1',
             });
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            log.log(`Failed to process settings update: ${message}`);
-            // Don't crash on settings sync errors, just log
+            reportSettingsSyncFailure('v1', error);
         }
     }
 }
@@ -351,6 +398,8 @@ export async function handleUpdateAccountSocketUpdate(params: {
 export async function fetchAndApplyProfile(params: {
     credentials: AuthCredentials;
     applyProfile: (profile: Profile) => void;
+    includeDeploymentArrival?: boolean;
+    includeRepairCandidates?: boolean;
     request?: ServerFetch;
     shouldContinue?: () => boolean;
 }): Promise<void> {
@@ -359,7 +408,12 @@ export async function fetchAndApplyProfile(params: {
     if (!shouldContinue()) return;
 
     const request = params.request ?? serverFetch;
-    const response = await request('/v1/account/profile', {
+    const query = new URLSearchParams();
+    if (params.includeDeploymentArrival) query.set('includeDeploymentArrival', '1');
+    if (params.includeRepairCandidates) query.set('includeRepairCandidates', '1');
+    const search = query.toString();
+    const path = search ? `/v1/account/profile?${search}` : '/v1/account/profile';
+    const response = await request(path, {
         headers: {
             'Authorization': `Bearer ${credentials.token}`,
             'Content-Type': 'application/json',
@@ -380,6 +434,25 @@ export async function fetchAndApplyProfile(params: {
 
     // Apply profile to storage
     applyProfile(parsedProfile);
+}
+
+/** Foreground recovery for a caller waiting on the Account profile, without Sync's background retries. */
+export async function refreshAccountProfileOnce(
+    lifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal,
+    applyProfile: (profile: Profile) => void,
+): Promise<void> {
+    await runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope, signal, activeRequest: serverFetch },
+        async ({ context, request }) => {
+            await fetchAndApplyProfile({
+                credentials: context.credentials ?? { token: context.token },
+                request: (path, init) => request(path, { ...init, signal }, { retry: 'none', timeoutMs: context.timeoutMs }),
+                shouldContinue: () => lifetime.isCurrent() && !signal.aborted,
+                applyProfile: profile => {
+                    if (profile.id === lifetime.scope.accountId) applyProfile(profile);
+                },
+            });
+        });
 }
 
 /**
@@ -459,9 +532,17 @@ export async function unregisterPushTokenForHomeBestEffort(params: Readonly<{
     }
 }
 
+type RegisteredDevicePushHome = Readonly<{
+    credential: string;
+    token: string;
+    url: string;
+}>;
+let registeredDevicePushHomes = new Map<string, RegisteredDevicePushHome>();
+
 export async function registerPushTokenIfAvailable(params: {
     credentials?: AuthCredentials | null;
     log: { log: (message: string) => void };
+    serverIds?: ReadonlySet<string>;
     getAccountSettings?: () => unknown;
     getLocalSettings?: () => unknown;
     getHomeAccountSettings?: (
@@ -471,6 +552,7 @@ export async function registerPushTokenIfAvailable(params: {
 }): Promise<void> {
     const { log } = params;
     if (Platform.OS === 'web') return;
+    const confirmedRegistrations = registeredDevicePushHomes;
 
     const readAccountSettingsProjection = params.getAccountSettings
         ? () => ({ settings: params.getAccountSettings?.(), scope: null })
@@ -483,6 +565,7 @@ export async function registerPushTokenIfAvailable(params: {
         return;
     }
     if (!permission.permission.granted) {
+        confirmedRegistrations.clear();
         clearActivityNotificationContext();
         const tokens = loadExpoPushTokensToUnregister();
         let cleanupFailed = false;
@@ -518,16 +601,27 @@ export async function registerPushTokenIfAvailable(params: {
     }
 
     try {
-        const profiles = listServerProfiles();
         const token = tokenOutcome.token;
         const previousState = loadRegisteredExpoPushTokenState();
-        if (previousState.current && previousState.current !== token) {
-            clearActivityNotificationContext();
+        if (previousState.current !== token) {
+            confirmedRegistrations.clear();
+            if (previousState.current) clearActivityNotificationContext();
         }
         const cleanupPendingToken = previousState.current && previousState.current !== token
             ? previousState.current
             : previousState.cleanupPending;
         saveExpoPushTokenGeneration({ current: token, cleanupPending: cleanupPendingToken });
+        const allProfiles = listServerProfiles();
+        const knownIds = new Set(allProfiles.map(resolveServerProfileScopeId));
+        for (const id of confirmedRegistrations.keys()) {
+            if (!knownIds.has(id)) confirmedRegistrations.delete(id);
+        }
+        // A rotated device token and unfinished cleanup affect every Home.
+        const requested = params.serverIds;
+        const profiles = requested && previousState.current === token && !cleanupPendingToken
+            ? allProfiles.filter(profile => [...requested].some(id =>
+                areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(profile), id)))
+            : allProfiles;
 
         let activeServerId: string | null = null;
         try {
@@ -549,7 +643,10 @@ export async function registerPushTokenIfAvailable(params: {
             const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
                 serverId: profileScopeId,
             }).catch(() => null);
-            if (!serverCredentials) return;
+            if (!serverCredentials) {
+                confirmedRegistrations.delete(profileScopeId);
+                return;
+            }
             didProcessAnyHome = true;
 
             let settingsScope: AccountSettingsScope | null = null;
@@ -569,7 +666,10 @@ export async function registerPushTokenIfAvailable(params: {
                     : undefined;
             };
 
-            const transport = await resolveServerScopedTransport({ profile, credentials: serverCredentials }).catch(() => null);
+            const transport = await resolveServerScopedTransport({ profile, credentials: serverCredentials }).catch((error: unknown) => {
+                log.log(`Push token registration transport unavailable for Home ${profile.serverUrl}: ${error instanceof Error ? error.name : typeof error}`);
+                return null;
+            });
             if (!transport) {
                 didEnabledRegistrationFail = true;
                 return;
@@ -605,6 +705,7 @@ export async function registerPushTokenIfAvailable(params: {
                 }
 
                 if (!isExpoPushNotificationChannelEnabled(homeSettings)) {
+                    confirmedRegistrations.delete(profileScopeId);
                     log.log(`Push notifications disabled for Home ${profile.serverUrl}; skipping push token registration`);
                     const cleanedCurrentToken = await deletePushTokenThroughHomeTransport({
                         credentials: serverCredentials,
@@ -657,24 +758,60 @@ export async function registerPushTokenIfAvailable(params: {
                         ...registrationBasis,
                         knownAccountSettings: homeSettings,
                     })) return;
-                    await registerPushTokenApi(serverCredentials, token, {
-                        serverId: profileScopeId,
-                        apiEndpoint: transport.canonicalServerUrl,
-                        runtimeOrigin: transport.runtimeOrigin,
-                        clientServerUrl: transport.canonicalServerUrl,
-                        retry: 'none',
-                    });
+                    const previousRegistration = confirmedRegistrations.get(profileScopeId);
+                    const registration = {
+                        credential: serverCredentials.token, token,
+                        url: transport.canonicalServerUrl,
+                    };
+                    const previouslyConfirmed = previousRegistration?.credential === registration.credential
+                        && previousRegistration.token === registration.token
+                        && previousRegistration.url === registration.url;
+                    // A confirmation can outlive the row after delivery cleanup
+                    // or a Home restore. Both V1 and V2 can confirm the exact token.
+                    const projection = previouslyConfirmed ? await fetchPushTokenRegistrationProjection(
+                        serverCredentials,
+                        createServerRequestForExplicitServerScope({
+                            serverUrl: transport.canonicalServerUrl,
+                            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                            token: serverCredentials.token,
+                        }),
+                    ) : null;
+                    const alreadyRegistered = projection?.tokens.some(row => row.token === token) === true;
+                    if (!alreadyRegistered) {
+                        if (previouslyConfirmed) {
+                            confirmedRegistrations.delete(profileScopeId);
+                            if (settingsScope) {
+                                persistHomeRemoteAlertPreparedContext({
+                                    kind: 'remove', serverId: profileScopeId, accountId: settingsScope.accountId,
+                                });
+                            }
+                            const currentPermission = await readPushPermission();
+                            if (!currentPermission.ok || !currentPermission.permission.granted
+                                || !await isPushRegistrationStillCurrent({
+                                    ...registrationBasis,
+                                    knownAccountSettings: await readCurrentHomeSettings(),
+                                })) return;
+                        }
+                        await registerPushTokenApi(serverCredentials, token, {
+                            serverId: profileScopeId,
+                            apiEndpoint: transport.canonicalServerUrl,
+                            runtimeOrigin: transport.runtimeOrigin,
+                            clientServerUrl: transport.canonicalServerUrl,
+                            retry: 'none',
+                        });
+                    }
                     const currentHomeSettings = await readCurrentHomeSettings();
                     if (!await isPushRegistrationStillCurrent({
                         ...registrationBasis,
                         knownAccountSettings: currentHomeSettings,
                     })) {
-                        // The just-created row is compensatable, but a prior
-                        // token may still be registered on this Home. Keep the
+                        // Withdraw the token on this Home if its registration
+                        // is no longer current. A prior token may still be there. Keep the
                         // device-level cleanup hint until a later cycle can
                         // re-establish exact-Home consent/currentness and
                         // complete every outstanding withdrawal.
                         didEnabledRegistrationFail = true;
+                        confirmedRegistrations.delete(profileScopeId);
                         const compensated = await deletePushTokenThroughHomeTransport({
                             credentials: serverCredentials,
                             token,
@@ -683,6 +820,7 @@ export async function registerPushTokenIfAvailable(params: {
                         didTokenCleanupFail = didTokenCleanupFail || !compensated;
                         return;
                     }
+                    confirmedRegistrations.set(profileScopeId, registration);
                     didRegisterAnyServer = true;
                     if (cleanupPendingToken && cleanupPendingToken !== token) {
                         const cleanedPendingToken = await deletePushTokenThroughHomeTransport({
@@ -692,18 +830,12 @@ export async function registerPushTokenIfAvailable(params: {
                         });
                         didTokenCleanupFail = didTokenCleanupFail || !cleanedPendingToken;
                     }
-                    // The exact row this cycle just registered is the only row this
-                    // device may enroll, and only while its Home consent, credential
-                    // and permission are still the ones this cycle decided on.
+                    // Native enrollment requires this device's exact row and
+                    // current Home consent, credential and permission.
                     const featureSnapshot = await refreshAuthenticatedServerFeaturesSnapshot({
                         credentials: serverCredentials,
                         serverId: profileScopeId,
                         scopedTransport: transport,
-                        // Enrollment advertises a shipped native consumer to this
-                        // exact Home. A cached pre-enrollment feature snapshot may
-                        // not decide that write after the token registration has
-                        // just committed, so re-read the canonical feature owner.
-                        force: true,
                     }).catch(() => null);
                     const remoteAlertsEnabled = featureSnapshot?.status === 'ready'
                         && readServerEnabledBit(featureSnapshot.features, 'sessions.following') === true;
@@ -724,7 +856,7 @@ export async function registerPushTokenIfAvailable(params: {
                         ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                         serverId: profileScopeId,
                         accountId: settingsScope?.accountId ?? '',
-                        accountSettings: homeSettings,
+                        accountSettings: currentHomeSettings,
                         accountConsentKnown: true,
                         localSettings: readLocalSettings(),
                         readCurrentPolicyInputs: async () => {
@@ -732,7 +864,8 @@ export async function registerPushTokenIfAvailable(params: {
                             if (accountSettings == null) return null;
                             return { accountSettings, localSettings: readLocalSettings() };
                         },
-                        scheduleReconciliation: schedulePushTokenReconciliation,
+                        scheduleReconciliation: () => schedulePushTokenReconciliationForHome(profileScopeId),
+                        ...(alreadyRegistered ? { registrationProjection: projection?.remoteAlerts ?? null } : {}),
                         isStillCurrent: () => isPushRegistrationStillCurrent({
                             ...registrationBasis,
                             knownAccountSettings: currentHomeSettings,
@@ -773,7 +906,8 @@ export async function registerPushTokenIfAvailable(params: {
 let devicePushReconcilerStarted = false;
 let devicePushReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 let devicePushReconcileInFlight = false;
-let devicePushReconcileAgain = false;
+// null means the next pass covers all Homes.
+let pendingDevicePushHomes: Set<string> | null = new Set();
 let expoPushTokenChangeUnsubscribe: (() => void) | null = null;
 let expoPushTokenChangeSubscriptionStart: Promise<void> | null = null;
 
@@ -798,19 +932,18 @@ function ensureExpoPushTokenChangeSubscription(): void {
 async function runDevicePushTokenReconciliation(): Promise<void> {
     if (!devicePushReconcilerStarted || devicePushReconcileInFlight) return;
     devicePushReconcileInFlight = true;
+    const homes = pendingDevicePushHomes;
+    pendingDevicePushHomes = new Set();
     try {
         if (!__DEV__ || config.enableDevPushTokenRegistration === true) {
-            await registerPushTokenIfAvailable({ credentials: null, log: appLog });
+            await registerPushTokenIfAvailable({ credentials: null, log: appLog, serverIds: homes ?? undefined });
         }
     } catch (error) {
         const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
         appLog.log(`Failed to reconcile device push registration: ${message}`);
     } finally {
         devicePushReconcileInFlight = false;
-        if (devicePushReconcilerStarted && devicePushReconcileAgain) {
-            devicePushReconcileAgain = false;
-            schedulePushTokenReconciliation();
-        }
+        if (pendingDevicePushHomes === null || pendingDevicePushHomes.size > 0) queueDevicePushTokenReconciliation();
     }
 }
 
@@ -821,7 +954,8 @@ export function startPushTokenReconciliation(): void {
 
 export function stopPushTokenReconciliation(): void {
     devicePushReconcilerStarted = false;
-    devicePushReconcileAgain = false;
+    pendingDevicePushHomes = new Set();
+    registeredDevicePushHomes = new Map();
     if (devicePushReconcileTimer) {
         clearTimeout(devicePushReconcileTimer);
         devicePushReconcileTimer = null;
@@ -832,11 +966,23 @@ export function stopPushTokenReconciliation(): void {
 
 export function schedulePushTokenReconciliation(): void {
     if (!devicePushReconcilerStarted) return;
-    if (devicePushReconcileInFlight) {
-        devicePushReconcileAgain = true;
-        return;
+    pendingDevicePushHomes = null;
+    queueDevicePushTokenReconciliation();
+}
+
+export function schedulePushTokenReconciliationForHome(serverId: string, credentialRemoved = false): void {
+    if (credentialRemoved) {
+        for (const id of registeredDevicePushHomes.keys()) {
+            if (areServerProfileIdentifiersEquivalent(id, serverId)) registeredDevicePushHomes.delete(id);
+        }
     }
-    if (devicePushReconcileTimer) return;
+    if (!devicePushReconcilerStarted) return;
+    pendingDevicePushHomes?.add(serverId);
+    queueDevicePushTokenReconciliation();
+}
+
+function queueDevicePushTokenReconciliation(): void {
+    if (!devicePushReconcilerStarted || devicePushReconcileInFlight || devicePushReconcileTimer) return;
     devicePushReconcileTimer = setTimeout(() => {
         devicePushReconcileTimer = null;
         void runDevicePushTokenReconciliation();
@@ -848,4 +994,6 @@ export function schedulePushTokenReconciliation(): void {
 // existing push enrollment reconciler. Its in-flight/rerun state coalesces
 // bursts; these signals own no timer or enrollment state.
 subscribeLocalAttentionSettingsMutations(schedulePushTokenReconciliation);
-subscribeAccountSettingsPersistenceMutations(schedulePushTokenReconciliation);
+// Native preview admission checks the full Account Settings version. Even a
+// preference-only save needs to refresh that Home's prepared context.
+subscribeAccountSettingsPersistenceMutations(scope => schedulePushTokenReconciliationForHome(scope.serverId));

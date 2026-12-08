@@ -5,8 +5,21 @@ import {
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
 import type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
+
+/**
+ * Read the signed PQ recipient binding after the caller has admitted the Account
+ * for a specific OTHER operation. A receiver verifies it against independent
+ * Home, Account and locator pins. Ordinary row projections stay on their
+ * existing key-free readiness contract.
+ */
+export { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 
 export type AccountRecipientEnvelopeReadiness =
     | Readonly<{
@@ -101,4 +114,42 @@ export function deriveAccountRecipientEnvelopeReadinessFromRow(
     return isAccountContentKeyBindingRecoveryRequired(account, currentness)
         ? { status: "unavailable", reason: "encryption_setup_required" }
         : { status: "unavailable", reason: "encryption_inconsistent" };
+}
+
+
+/** Legacy envelopes may only be written to Accounts whose classical binding is current. */
+export function classicalRecipientEnvelopeWriteFilter() {
+    return pqcWriterActivationEnabled
+        ? { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } }
+        : {};
+}
+
+/**
+ * Account-mode conversion must keep its complete recipient set. A protected
+ * writer refuses if any of the prepared classical envelopes is now stale.
+ */
+export async function canWriteClassicalRecipientEnvelopeSetInTx(
+    tx: Tx,
+    recipientIds: Iterable<string>,
+): Promise<boolean> {
+    if (!pqcWriterActivationEnabled) return true;
+    const values = [...new Set(recipientIds)];
+    for (const ids of portableQueryChunks({ values, bindingsPerValue: 1 })) {
+        const eligible = await tx.account.count({
+            where: { id: { in: [...ids] }, ...classicalRecipientEnvelopeWriteFilter() },
+        });
+        if (eligible !== ids.length) return false;
+    }
+    return true;
+}
+
+export async function readClassicalRecipientForEnvelopeWriteInTx(
+    tx: Tx,
+    recipientAccountId: string,
+): Promise<AccountRecipientEnvelopeReadiness | null> {
+    const recipient = await tx.account.findUnique({
+        where: { id: recipientAccountId, ...classicalRecipientEnvelopeWriteFilter() },
+        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    return recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
 }

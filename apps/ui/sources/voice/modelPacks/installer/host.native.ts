@@ -45,14 +45,14 @@ import type {
   ModelPackStagingPlan,
   ModelPackStagingHandle,
   ModelPackCoreProgress,
-} from '@happier-dev/voice-modelpacks';
-import type { ModelPackManifest } from '@happier-dev/protocol';
+} from '@happier-dev/model-packs';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import {
   createSha256Hasher,
   isLegacyModelPackPromotionIntent,
   MODEL_PACK_PROMOTION_INTENT_MAX_BYTES,
   parseModelPackPromotionIntentV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import {
   filePathParts,

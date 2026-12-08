@@ -37,4 +37,13 @@ describe('resolveAccountServiceDisplayName', () => {
             activeServerId: 'home-a',
         })).toBe('settingsAccount.thisHomeTitle');
     });
+
+    it('tells its caller when the answer is the unnamed Home in focus, so a sentence can say "this Home"', async () => {
+        const { resolveAccountServiceName } = await import('./accountServiceDisplayName');
+        const profiles = [home({})];
+        expect(resolveAccountServiceName({ url: SERVICE_URL, profiles, activeServerId: 'home-a' })).toEqual({ kind: 'this_home' });
+        expect(resolveAccountServiceName({ url: SERVICE_URL, savedName: 'Team Cloud', profiles, activeServerId: 'home-a' }))
+            .toEqual({ kind: 'named', name: 'Team Cloud' });
+        expect(resolveAccountServiceName({ url: SERVICE_URL, profiles })).toBeNull();
+    });
 });

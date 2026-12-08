@@ -1,11 +1,25 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { AgentNativeResumeIdentityV1Schema, buildQualifiedPluginContributionKey, computeWorkspaceSyncPolicyDigest, deriveSessionCreationTagV1,
-  PluginManifestV2Schema, PluginProjectionV2Schema, SessionCreationCorrespondenceV1Schema, SessionForkRpcParamsSchema,
-  normalizeActionsSettingsV1, type ActionExecutorContext, type SessionRollbackTarget } from '@happier-dev/protocol';
+import { AgentNativeResumeIdentityV1Schema} from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
+import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import { computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { deriveSessionCreationTagV1} from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import {
+  PluginManifestV2Schema} from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SessionCreationCorrespondenceV1Schema} from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
+import {
+  normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
+import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import { type SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSocketRpcAuthorizationContext, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -16,7 +30,8 @@ import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/c
 import { createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary, installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
@@ -30,10 +45,25 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION } from '@/utils/system/versionUtils';
+import { ApprovalRequestV2Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { Modal } from '@/modal';
+import type { SessionHandoffPickerResult } from '@/components/sessions/handoff/openSessionHandoffPicker';
 import { readMachineDaemonCliVersionForServerScope } from '@/sync/domains/machines/readMachineDaemonCliVersionForServerScope';
 
+// Only native modal presentation is replaced; custom content and Action admission stay real.
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({ renderCustomModals: true, confirmResult: true }).module;
+});
+
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
-const outgoing = installSessionActionRpcBoundary(request => daemonAnswer(request));
+const targetPreflightAdmissionFailure = { ok: false, error: 'database_transaction_timeout', errorCode: 'database_transaction_timeout',
+  effectAttempted: false, failureCause: { phase: 'rpc.admission', errorClass: 'Error', errorCode: 'database_transaction_timeout', httpStatus: 503 } } as const;
+const outgoing = installSessionActionRpcBoundary(request => daemonAnswer(request), {
+  // The Home refusal is the outer acknowledgement. No target daemon receives the request.
+  transformAcknowledgement: acknowledgement => acknowledgement.result === targetPreflightAdmissionFailure
+    ? targetPreflightAdmissionFailure : acknowledgement,
+});
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
@@ -42,6 +72,12 @@ afterAll(restoreExecutorModuleLoader);
 const { storage } = await import('@/sync/domains/state/storage');
 const { sync } = await import('@/sync/sync');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const projectFilesReturnData = await import('../sessionProjectFilesReturn');
+const { prepareSessionProjectFilesReturn, applySessionProjectFilesReturn, readSessionProjectFilesReturnComparison,
+  replaceSessionProjectFilesReturnConflict } = projectFilesReturnData;
+const { createScmDiffSummaryOperations } = await import('../scmDiffSummary/generate');
+const { resolveSessionComposerSend } = await import('@/sync/domains/input/slashCommands/resolveSessionComposerSend');
+const { executeSessionComposerResolution } = await import('@/sync/domains/input/slashCommands/executeSessionComposerResolution');
 const { useSessionForkStrategyFlow } = await import('@/sync/domains/sessionFork/useSessionForkStrategyFlow');
 const { getExistingSessionDraftProjection, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { startSessionHandoff } = await import('@/sync/ops/sessionHandoffs');
@@ -124,12 +160,14 @@ describe('default Action executor Session lifecycle contracts', () => {
     clearDaemonMergedProjectionCacheForTests();
     storage.setState(originalState, true);
     await homes.reset();
-    serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://session-actions.test', accountId: 'alice' });
+    serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://session-actions.test',
+      serverIdentityId: 'srv_session_actions', accountId: 'alice', currentAccount: true });
     homes.answer(serverId, '/v1/machines', { body: [
       createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }),
       createPlainMachineRowFixture({ id: 'machine_2', accountId: 'alice' }),
     ] });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://session-actions.test', accountId: 'alice',
+      serverIdentityId: 'srv_session_actions', credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
       request: createSessionReadBatchFetchBoundary(homes.request) });
     storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
@@ -154,6 +192,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     for (const machine of machines) homes.answer(serverId, `/v1/machines/${machine.id}`, {
       select: () => ({ body: { machine: publishedMachine(machineCensus.find(row => row.id === machine.id) ?? machine) } }),
     });
+    await sync.refreshMachines({ serverId });
     outgoing.length = 0;
     daemonAnswer = () => { throw new Error('Unexpected daemon request'); };
   });
@@ -180,13 +219,64 @@ describe('default Action executor Session lifecycle contracts', () => {
     const openSession = vi.fn();
     const result = await executor({ openSession, resolveServerIdForSessionId: () => serverId }).execute(
       'session.fork', { sessionId: 'sess_parent' }, context());
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'forked', childSessionId: 'sess_child' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, childSessionId: 'sess_child' } });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toContainEqual(expect.objectContaining({ method: `machine_1:${RPC_METHODS.SESSION_FORK}`,
       params: expect.objectContaining({ v: 1, parentSessionId: 'sess_parent', forkPoint: { type: 'latest' } }) }));
     expect(homes.requests.filter(({ path }) => path.split('?')[0] === '/v2/sessions/sess_child'))
       .toContainEqual(expect.objectContaining({ serverId }));
     expect(readSessionOwnerMetadataView(storage.getState().sessions.sess_child!)?.forkV1).toMatchObject({ parentSessionId: 'sess_parent' });
     expect(openSession).toHaveBeenCalledWith('sess_child', { serverId });
+  });
+
+  it('forks the current Session through /fork and opens the child without sending an agent message', async () => {
+    await sync.refreshMachines({ serverId });
+    installSession();
+    answerFork();
+    const openSession = vi.fn();
+    let message = '/fork';
+    const clearSemanticDraftValues = vi.fn();
+    const modalAlert = vi.fn();
+    const handled = await executeSessionComposerResolution({
+      resolved: resolveSessionComposerSend({ input: message, executionRunsEnabled: false }),
+      sessionId: 'sess_parent', accountScope: { serverId, accountId: 'alice' },
+      agentId: 'codex', permissionMode: 'default',
+      actionExecutor: executor({ openSession }), previousMessage: message,
+      setMessage: (text) => { message = text; }, clearDraft: vi.fn(), clearSemanticDraftValues,
+      trackMessageSent: () => { throw new Error('A local fork must not send an agent message'); },
+      navigateToRuns: vi.fn(), modalAlert,
+    });
+    expect(handled).toBe(true);
+    expect(modalAlert.mock.calls).toEqual([]);
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toMatchObject({
+      parentSessionId: 'sess_parent', forkPoint: { type: 'latest' },
+    });
+    expect(openSession).toHaveBeenCalledWith('sess_child', { serverId });
+    expect(message).toBe('');
+    expect(clearSemanticDraftValues).toHaveBeenCalled();
+    expect(modalAlert).not.toHaveBeenCalled();
+  });
+
+  it('restores /fork and its semantic draft when the fork Action refuses the request', async () => {
+    installSession();
+    daemonAnswer = () => ({ ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false });
+    const openSession = vi.fn();
+    let message = '/fork';
+    const clearSemanticDraftValues = vi.fn();
+    const modalAlert = vi.fn();
+    const handled = await executeSessionComposerResolution({
+      resolved: resolveSessionComposerSend({ input: message, executionRunsEnabled: false }),
+      sessionId: 'sess_parent', accountScope: { serverId, accountId: 'alice' },
+      agentId: 'codex', permissionMode: 'default',
+      actionExecutor: executor({ openSession }), previousMessage: message,
+      setMessage: (text) => { message = text; }, clearDraft: vi.fn(), clearSemanticDraftValues,
+      trackMessageSent: vi.fn(), navigateToRuns: vi.fn(), modalAlert,
+    });
+    expect(handled).toBe(true);
+    expect(message).toBe('/fork');
+    expect(clearSemanticDraftValues).not.toHaveBeenCalled();
+    expect(modalAlert).toHaveBeenCalled();
+    expect(openSession).not.toHaveBeenCalled();
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
   });
 
   it('honors an explicit Replay cutoff and leaves child navigation to the initiating presentation', async () => {
@@ -204,13 +294,14 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(openSession).not.toHaveBeenCalled();
   });
 
-  it('refuses explicit Replay when the Account disables it even if Native is available', async () => {
+  it('preserves the daemon Replay refusal even when Native is available', async () => {
     installSession();
     setSettings({ sessionReplayEnabled: false });
+    daemonAnswer = () => ({ ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false });
     expect(await executor({ currentAgentCapabilities: codex }).execute('session.fork', {
       sessionId: 'sess_parent', strategy: 'replay',
-    }, context())).toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    expect(outgoing).toEqual([]);
+    }, context())).toMatchObject({ ok: false, errorCode: 'action_disabled', error: 'disabled_by_settings', effectAttempted: false });
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toHaveProperty('strategy', 'replay');
   });
 
   it('keeps explicit Native failure distinct from a successful Replay fallback', async () => {
@@ -282,12 +373,40 @@ describe('default Action executor Session lifecycle contracts', () => {
 
   it('shows a typed daemon update requirement without treating it as an ambiguous fork', async () => {
     installSession();
-    daemonAnswer = () => ({ ok: false, errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Update daemon' });
+    daemonAnswer = () => ({ ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', errorMessage: 'Update daemon' });
     const { harness, navigate } = await mountForkFlow();
     await act(async () => { await harness.getCurrent().submit('native'); });
     expect(harness.getCurrent().phase).toEqual({ type: 'choosing' });
     expect(harness.getCurrent().failure).toEqual({ route: 'native', kind: 'update_required', message: 'Update daemon' });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['DAEMON_RPC_UNAVAILABLE', 'Requester Session authority is unavailable'],
+    ['UNEXPECTED', 'Failed to load parent session'],
+  ])('presents a pre-effect fork refusal without reconciliation (%s)', async (errorCode, errorMessage) => {
+    installSession();
+    daemonAnswer = () => ({ ok: false, errorCode, errorMessage, effectAttempted: false });
+    const { harness, navigate } = await mountForkFlow();
+    await act(async () => { await harness.getCurrent().submit('native'); });
+    expect(harness.getCurrent().phase.type).toBe('choosing');
+    expect(harness.getCurrent().failure).toMatchObject({ route: 'native', kind: 'error', message: errorMessage });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('preserves the creator refusal detail in the Fork failure state', async () => {
+    installSession();
+    const errorDetail = { kind: 'session_creation_team_credential_refused',
+      code: 'session_team_credential_binding_rejected', reason: 'team_context_required' } as const;
+    daemonAnswer = () => ({ ok: false, errorCode: errorDetail.code,
+      errorMessage: 'Team credential binding refused', errorDetail });
+    const { harness, navigate } = await mountForkFlow();
+    await act(async () => { await harness.getCurrent().submit('replay'); });
+    expect(harness.getCurrent().failure).toMatchObject({ route: 'replay', kind: 'error', errorDetail });
+    // The person reads the refused-start sentence for that reason, never the daemon's diagnostic text.
+    const { t } = await import('@/text');
+    expect(harness.getCurrent().failure?.message).toBe(t('session.startFailure.teamCredentialBinding.team_context_required'));
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -409,20 +528,23 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toHaveProperty('replayMaxSeedChars', 120_000);
   });
 
-  it('requests native fork when Replay is off and the current Agent declares native fork', async () => {
+  it('leaves Auto strategy selection to the daemon when Replay is off', async () => {
     installSession();
     answerFork();
     setSettings({ sessionReplayEnabled: false });
     expect(await executor({ currentAgentCapabilities: codex }).execute('session.fork', { sessionId: 'sess_parent' }, context())).toMatchObject({ ok: true });
-    expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toHaveProperty('strategy', 'native');
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).not.toHaveProperty('strategy');
   });
 
-  it('rejects a fork before dispatch when both Replay and the native route are unavailable', async () => {
+  it('surfaces the daemon Replay setting refusal from the fork Action', async () => {
     installSession({ metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1', flavor: 'claude' } });
     setSettings({ sessionReplayEnabled: false });
-    expect(await executor().execute('session.fork', { sessionId: 'sess_parent' }, context()))
-      .toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    expect(outgoing).toEqual([]);
+    daemonAnswer = () => ({ ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false });
+    const requestId = 'replay-disabled-by-settings';
+    expect(await executor().execute('session.fork', { sessionId: 'sess_parent', strategy: 'replay' },
+      { ...context(), actionRequestId: requestId }))
+      .toMatchObject({ ok: false, errorCode: 'action_disabled', error: 'disabled_by_settings', requestId, effectAttempted: false });
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toHaveProperty('strategy', 'replay');
   });
 
   it('returns the canonical missing-machine error instead of manufacturing a successful fork', async () => {
@@ -430,6 +552,95 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(await executor().execute('session.fork', { sessionId: 'sess_parent' }, context()))
       .toMatchObject({ ok: false, errorCode: 'machine_not_found' });
     expect(outgoing).toEqual([]);
+  });
+
+  // A Use guest's own Session on another person's Machine: Home refuses the raw fork RPCs custodian_only by
+  // design and admits the signed own-work session.fork, the same original-Account path Session resume uses.
+  async function installGuestOwnSessionOnSharedMachine(receiver: (input: unknown) => unknown) {
+    const shared = createMachineFixture({ id: 'machine_shared' });
+    storage.setState({ machines: { ...storage.getState().machines, [shared.id]: shared },
+      machineListByServerId: { [serverId]: [...storage.getState().machineListByServerId[serverId]!, shared] } });
+    const received: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: shared.id, actionId: 'session.fork', tokenEpoch: 0,
+      custodian: { accountId: 'bob', displayName: 'Bob' }, requesterInvocation: 'credentials',
+      execute: input => { received.push(input); return receiver(input); } });
+    installSession({ metadata: { path: '/repo', host: 'shared.local', machineId: shared.id, flavor: 'codex' } });
+    installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'shared.local', machineId: shared.id,
+      flavor: 'codex', forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay', parentCutoffSeqInclusive: 12 } } });
+    return received;
+  }
+  const signedForkRequests = () => homes.requests.filter(({ method, path }) => method === 'POST'
+    && (path === '/v1/actions/session.fork/execution-authorization' || path === '/v1/actions/session.fork'));
+  const rawForkRequests = () => outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.SESSION_FORK}`)
+    || request.method.endsWith(`:${RPC_METHODS.SESSION_FORK_PROVIDER_SAFE}`));
+
+  it.each(['replay', 'native'] as const)("forks a guest's own Session on a shared Machine through the signed path (%s), never a raw fork RPC", async route => {
+    const received = await installGuestOwnSessionOnSharedMachine(() => ({ ok: true, childSessionId: 'sess_child' }));
+    const { harness, navigate } = await mountForkFlow();
+    await act(async () => { await harness.getCurrent().submit(route); });
+    expect(harness.getCurrent().failure, JSON.stringify(harness.getCurrent().failure)).toBeNull();
+    expect(signedForkRequests().map(({ path }) => path)).toEqual([
+      '/v1/actions/session.fork/execution-authorization', '/v1/actions/session.fork']);
+    expect(received).toEqual([expect.objectContaining({ sessionId: 'sess_parent', strategy: route,
+      forkPoint: { type: 'seq', upToSeqInclusive: 12 }, replayMaxSeedChars: 12_345 })]);
+    expect(rawForkRequests()).toEqual([]);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
+  });
+
+  it('sends the provider-safe Fork variant of a guest\'s own Session through the same signed path', async () => {
+    await installGuestOwnSessionOnSharedMachine(() => ({ ok: true, childSessionId: 'sess_child' }));
+    // A persisted Provider binding makes the raw path pick the provider-safe RPC; the signed Action covers both.
+    installSession({ metadata: { path: '/repo', host: 'shared.local', machineId: 'machine_shared', flavor: 'codex',
+      providerBindingV1: { v: 1, connectionId: 'pc_work', contributionKey: 'plugin/p', connectionRevision: 1,
+        protocol: 'openai-responses', materialization: 'engineConfig', adapterBindingKey: 'p_pc_work',
+        compatibilityFingerprint: 'compatibility:v1:work', bindingSecurityFingerprint: 'binding-security:v1:work',
+        displaySnapshot: { providerName: 'Provider', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } },
+    } as Session['metadata'] });
+    const result = await executor().execute('session.fork', { sessionId: 'sess_parent', strategy: 'replay' }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, childSessionId: 'sess_child' } });
+    expect(signedForkRequests()).toHaveLength(2);
+    expect(rawForkRequests()).toEqual([]);
+  });
+
+  it("carries Home's refusal of a guest's signed Fork to the dialog's failure with its code, phase and request", async () => {
+    await installGuestOwnSessionOnSharedMachine(() => { throw new Error('A refused mint must not dispatch'); });
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 409 };
+    homes.answer(serverId, 'POST /v1/actions/session.fork/execution-authorization', { select: body => ({ status: 409, body: {
+      error: 'invalid_request', code: 'target_unavailable',
+      requestId: (body as { envelope: { requestId: string } }).envelope.requestId, failureCause } }) });
+    const { harness, navigate } = await mountForkFlow();
+    await act(async () => { await harness.getCurrent().submit('replay'); });
+    expect(harness.getCurrent().phase).toEqual({ type: 'choosing' });
+    expect(harness.getCurrent().failure).toMatchObject({ route: 'replay', kind: 'error', actionFailure: {
+      ok: false, errorCode: 'target_unavailable', failureCause, effectAttempted: false,
+      requestId: expect.stringMatching(/:replay$/u) } });
+    expect(rawForkRequests()).toEqual([]);
+    expect(navigate).not.toHaveBeenCalled();
+
+    // The dialog says it in one sentence and keeps the code, phase and request in Technical details.
+    const { SessionForkStrategyModal } = await import('@/components/sessions/fork/SessionForkStrategyModal');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const alert = vi.spyOn(Modal, 'alert');
+    const screen = await renderScreen(React.createElement(SessionForkStrategyModal, {
+      onClose: vi.fn(), navigate: vi.fn(), navigation: { push: vi.fn() },
+      request: { parentSessionId: 'sess_parent', serverId, machineId: 'machine_shared', forkPoint: { type: 'latest' } },
+      availability: { native: true, replay: true, configure: false, nativeUnavailableReason: null },
+    }));
+    await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-replay')?.props.disabled).not.toBe(true));
+    await act(async () => { await screen.findByTestId('session-fork-strategy-replay')?.props.onPress(); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-failure')).toBeTruthy());
+    const sentence = screen.getTextContent();
+    expect(sentence).not.toContain('Forbidden');
+    expect(sentence).not.toContain('target_unavailable');
+    // The shared presenter names the refusal's typed cause in the person's terms.
+    expect(sentence).toContain(t('errors.custodianOnly'));
+    await act(async () => { screen.findByTestId('session-fork-strategy-failure-details')?.props.onPress(); });
+    const details = String(alert.mock.calls.at(-1)?.[1] ?? '');
+    expect(details).toContain('target_unavailable');
+    expect(details).toContain('execution_authorization');
+    expect(details).toMatch(/:replay/u);
+    expect(rawForkRequests()).toEqual([]);
   });
 
   it.each(['session.fork', 'session.handoff'] as const)('uses the reachable machine when metadata names a replaced one (%s)', async (actionId) => {
@@ -443,6 +654,164 @@ describe('default Action executor Session lifecycle contracts', () => {
     const result = await executor().execute(actionId, { sessionId: 'sess_parent', ...(actionId === 'session.handoff' ? { targetMachineId: 'machine_2' } : {}) }, context());
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(outgoing[0]?.method).toMatch(/^machine_1:/u);
+  });
+
+  it('reviews copied project changes with no-change, conflict and failed data states', () => {
+    const projectReview = projectFilesReturnData.projectSessionProjectFilesReturnReviewState;
+    const projectApply = projectFilesReturnData.projectSessionProjectFilesReturnApplyState;
+    const review = { returnId: 'a'.repeat(64), sessionId: 'sess_parent', repositoryRootPath: '/repo', paths: [] };
+    expect(projectReview?.({ ok: true, result: review })).toEqual({ kind: 'no_changes', review });
+    const changed = { ...review, paths: [{ path: 'src', files: [], conflicts: [{ path: 'src/file.ts', code: 'both_changed' as const }] }] };
+    expect(projectReview?.({ ok: true, result: changed })).toEqual({ kind: 'conflicts', review: changed });
+    const ready = { ...changed, paths: [{ ...changed.paths[0], conflicts: [] }], applyUnavailableReason: 'baseline_unavailable' as const };
+    expect(projectReview?.({ ok: true, result: ready })).toEqual({ kind: 'ready', review: ready });
+    const failure = { ok: false as const, errorCode: 'conflict_changed' as const, error: 'conflict_changed', details: { appliedPaths: ['done.ts'], path: 'src/file.ts' } };
+    expect(projectReview?.(failure)).toEqual({ kind: 'failed', failure });
+    expect(projectApply?.(failure)).toEqual({ kind: 'failed', failure });
+    const applied = { appliedPaths: ['done.ts'], conflicts: [{ path: 'src/file.ts', code: 'both_changed' as const }] };
+    expect(projectApply?.({ ok: true, result: applied })).toEqual({ kind: 'conflicts', result: applied });
+    expect(projectApply?.({ ok: true, result: { ...applied, conflicts: [] } }))
+      .toEqual({ kind: 'applied', result: { ...applied, conflicts: [] } });
+  });
+
+  it('reviews copied project changes through pinned Machine evidence and hydrates exact Session files', async () => {
+    installSession();
+    const originalMachine = storage.getState().machines.machine_2;
+    storage.setState({ machines: { ...storage.getState().machines, machine_2: {
+      ...originalMachine, operationProtocolCapabilities: { scmComparisonIndexPaging: { protocolVersions: [1] } },
+    } }, machineListByServerId: { [serverId]: storage.getState().machineListByServerId[serverId]!.map(machine =>
+      machine.id === 'machine_2' ? { ...machine, operationProtocolCapabilities: { scmComparisonIndexPaging: { protocolVersions: [1] } } } : machine) } });
+    const file = { path: 'file.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+      evidence: { state: 'available' as const, unifiedDiff: '--- host\n+++ sandbox\n@@ -1 +1 @@\n-old\n+new\n' }, occurrences: [] };
+    const comparison = { id: 'a'.repeat(64), source: { kind: 'workingTree' as const },
+      repository: { rootPath: '/original' }, endpoints: { before: 'host', after: 'sandbox' },
+      inventory: { state: 'complete' as const, files: [{ ...file, evidence: { state: 'deferred', reason: 'index_projection' } }], reasons: [] } };
+    daemonAnswer = () => ({ success: true, comparison,
+      metadata: { source: comparison.source, sourceKey: comparison.id }, page: { totalFiles: 2, nextCursor: 1 } });
+    const operations = createScmDiffSummaryOperations();
+    expect(await operations.captureComparison({ machineId: 'machine_2', comparisonSessionId: 'sess_parent', serverId,
+      input: { cwd: '/original', source: comparison.source, comparisonId: comparison.id,
+        projection: { kind: 'index', limit: 7 } } })).toMatchObject({ success: true, comparison });
+    expect(rpcRequests(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE).at(-1)).toMatchObject({
+      method: `machine_2:${RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE}`,
+      params: { sessionId: 'sess_parent', comparisonId: comparison.id, cwd: '/original', projection: { kind: 'index', limit: 7 } },
+    });
+    const nextComparison = { ...comparison, inventory: { ...comparison.inventory,
+      files: [{ ...comparison.inventory.files[0], path: 'second.ts' }] } };
+    daemonAnswer = () => ({ success: true, comparison: nextComparison,
+      metadata: { source: comparison.source, sourceKey: comparison.id }, page: { totalFiles: 2, nextCursor: null } });
+    expect(await operations.captureComparison({ machineId: 'machine_2', comparisonSessionId: 'sess_parent', serverId,
+      input: { cwd: '/original', source: comparison.source, comparisonId: comparison.id,
+        projection: { kind: 'index', cursor: 1, limit: 7 } } })).toMatchObject({ success: true, comparison: nextComparison });
+    expect(rpcRequests(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE).at(-1)).toMatchObject({
+      method: `machine_2:${RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE}`, params: { sessionId: 'sess_parent',
+        comparisonId: comparison.id, projection: { kind: 'index', cursor: 1, limit: 7 } },
+    });
+    daemonAnswer = () => ({ success: true, diff: file.evidence.unifiedDiff, capturedFile: file });
+    expect(await operations.readCapturedFile({ machineId: 'machine_2', comparisonSessionId: 'sess_parent', serverId,
+      input: { cwd: '/original', source: comparison.source, comparisonId: comparison.id, path: 'file.ts' } }))
+      .toMatchObject({ success: true, capturedFile: file });
+    expect(rpcRequests(RPC_METHODS.SCM_DIFF_FILE).at(-1)).toMatchObject({
+      method: `machine_2:${RPC_METHODS.SCM_DIFF_FILE}`, params: { cwd: '/original',
+        captured: { sessionId: 'sess_parent', comparisonId: comparison.id, path: 'file.ts' } },
+    });
+  });
+
+  it('reviews copied project changes through the original controller and retains partial return effects', async () => {
+    installSession();
+    const review = { returnId: 'a'.repeat(64), sessionId: 'sess_parent', repositoryRootPath: '/repo', paths: [],
+      applyUnavailableReason: 'baseline_unavailable' as const };
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1', installationId: 'return-installation',
+      tokenEpoch: 0, actionId: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[0], requesterInvocation: 'credentials',
+      execute: () => review });
+    daemonAnswer = () => review;
+    expect(await prepareSessionProjectFilesReturn({
+      sessionId: 'sess_parent', machineId: 'machine_1',
+    }, context())).toEqual({ ok: true, result: review });
+    expect(homes.requests).toContainEqual(expect.objectContaining({ path: `/v1/actions/${SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[0]}` }));
+    const comparison = { success: true, comparison: { id: review.returnId, source: { kind: 'workingTree' },
+      repository: { rootPath: '/repo' }, endpoints: { before: 'host', after: 'sandbox' },
+      inventory: { state: 'complete', files: [], reasons: [] } },
+      metadata: { source: { kind: 'workingTree' }, sourceKey: review.returnId } };
+    daemonAnswer = () => comparison;
+    expect(await readSessionProjectFilesReturnComparison({ machineId: 'machine_1', review }, { ...context(), bypassApprovals: true }))
+      .toEqual({ ok: true, result: comparison });
+    expect(rpcRequests(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE).at(-1))
+      .toMatchObject({ method: `machine_1:${RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE}`,
+        params: { cwd: '/repo', sessionId: 'sess_parent', comparisonId: review.returnId, source: { kind: 'workingTree' } } });
+    let appliedInput: unknown;
+    let applyAnswer: unknown = { ok: false, errorCode: 'conflict_changed', error: 'conflict_changed', details: { appliedPaths: ['README.md'], path: 'src' } };
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1', installationId: 'return-installation',
+      tokenEpoch: 0, actionId: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[1], requesterInvocation: 'optional',
+      execute: input => { appliedInput = input; return applyAnswer; },
+      failure: value => { const parsed = ActionExecuteFailureSchema.safeParse(value); return parsed.success ? parsed.data : null; } });
+    daemonAnswer = () => applyAnswer;
+    expect(await applySessionProjectFilesReturn({
+      sessionId: 'sess_parent', machineId: 'machine_1', returnId: 'return-1', paths: ['src'],
+    }, { ...context(), bypassApprovals: true })).toMatchObject({ ok: false, errorCode: 'conflict_changed',
+      details: { appliedPaths: ['README.md'], path: 'src' } });
+    applyAnswer = { appliedPaths: ['src/file.ts'], conflicts: [] };
+    expect(await replaceSessionProjectFilesReturnConflict({ sessionId: 'sess_parent', machineId: 'machine_1',
+      returnId: 'return-1', path: 'src/file.ts' }, { ...context(), bypassApprovals: true }))
+      .toMatchObject({ ok: true, result: { appliedPaths: ['src/file.ts'], conflicts: [] } });
+    expect(appliedInput)
+      .toMatchObject({ paths: ['src/file.ts'], replaceConflictPaths: ['src/file.ts'] });
+  });
+
+  it.each([
+    { outcome: 'failed', appliedPaths: ['tree/first.txt', 'tree/nested/also.txt'] },
+    { outcome: 'failed', appliedPaths: [] },
+    { outcome: 'conflicts', appliedPaths: ['tree/first.txt', 'tree/nested/also.txt'] },
+  ])('shows honest copied-file $outcome effects for $appliedPaths', async ({ outcome, appliedPaths }) => {
+    installSession();
+    const conflicts = [{ path: 'tree/both.txt', code: 'both_changed' as const }];
+    const review = { returnId: 'b'.repeat(64), sessionId: 'sess_parent', repositoryRootPath: '/repo',
+      paths: [{ path: 'tree', conflicts, files: ['tree/first.txt', 'tree/nested/also.txt', 'tree/both.txt'].map(path => ({
+        path, changeKind: 'modified', binary: false, generated: false, lockfile: false,
+        evidence: { state: 'available' as const, unifiedDiff: `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n` }, occurrences: [],
+      })) }] };
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1', installationId: 'return-installation',
+      tokenEpoch: 0, actionId: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[0], requesterInvocation: 'credentials', execute: () => review });
+    let answer: unknown = outcome === 'failed'
+      ? { ok: false as const, errorCode: 'conflict_changed', error: 'conflict_changed', details: { appliedPaths, path: 'tree/both.txt' } }
+      : { appliedPaths, conflicts };
+    let applyReached = false;
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1', installationId: 'return-installation',
+      tokenEpoch: 0, actionId: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[1], requesterInvocation: 'optional',
+      execute: () => { applyReached = true; return answer; },
+      failure: value => { const parsed = ActionExecuteFailureSchema.safeParse(value); return parsed.success ? parsed.data : null; } });
+    daemonAnswer = request => request.method.endsWith(`:${SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[0]}`) ? review : answer;
+    const { Modal, ModalProvider } = await import('@/modal');
+    const { openProjectFilesReturn } = await import('@/components/sessions/files/turnChanges/projectFilesReturn/ProjectFilesReturnModal');
+    const { t } = await import('@/text');
+    Modal.hideAll();
+    const screen = await renderScreen(React.createElement(ModalProvider));
+    await act(async () => { openProjectFilesReturn({ sessionId: 'sess_parent', machineName: 'Original machine',
+      source: { serverId, machineId: 'machine_1', rootPath: '/repo' } }); });
+    await vi.waitFor(() => expect(screen.findByTestId('project-files-return.apply')).not.toBeNull());
+    await act(async () => { await screen.pressByTestIdAsync('project-files-return.apply'); });
+    await vi.waitFor(() => expect(applyReached, screen.getTextContent()).toBe(true));
+    await vi.waitFor(() => expect(screen.findByTestId('project-files-return.applied')
+      ?? screen.findAll(node => node.props.testID === 'project-files-return.apply' && node.props.loading === false)[0]).toBeDefined());
+    if (outcome === 'failed') {
+      await vi.waitFor(() => expect(screen.findByTestId('project-files-return.apply-failed')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('common.requestFailed'));
+      expect(screen.getTextContent()).not.toContain(t('machineDetailPage.projectFiles.applyFailed'));
+      for (const path of appliedPaths) expect(screen.getTextContent()).toContain(path);
+      if (appliedPaths.length > 0) expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.changedCount', { count: appliedPaths.length }));
+    } else {
+      await vi.waitFor(() => expect(screen.findByTestId('project-files-return.use-sandbox.tree/both.txt')).not.toBeNull());
+    }
+    expect(screen.findByTestId('project-files-return.applied')).toBeNull();
+    // The person explicitly replaces the remaining conflict, then finishes the same captured return.
+    answer = { appliedPaths: ['tree/both.txt'], conflicts: [] };
+    await act(async () => { await screen.pressByTestIdAsync('project-files-return.use-sandbox.tree/both.txt'); });
+    await vi.waitFor(() => expect(screen.findByTestId('project-files-return.use-sandbox.tree/both.txt')).toBeNull());
+    answer = { appliedPaths: appliedPaths.length === 0 ? ['tree/first.txt', 'tree/nested/also.txt'] : [], conflicts: [] };
+    await act(async () => { await screen.pressByTestIdAsync('project-files-return.apply'); });
+    await vi.waitFor(() => expect(screen.findByTestId('project-files-return.applied')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.changedCount', { count: 3 }));
+    await act(async () => { Modal.hideAll(); });
   });
 
   it('preserves source authority and direct-to-persisted workspace options on handoff', async () => {
@@ -523,6 +892,126 @@ describe('default Action executor Session lifecycle contracts', () => {
       .toMatchObject({ sessionId: 'sess_parent', targetMachineId: 'machine_2', accountServerId: serverId });
     expect(homes.requestsFor('/v1/machines/read-batch'))
       .toContainEqual(expect.objectContaining({ serverId, input: expect.objectContaining({ machineIds: expect.arrayContaining(['machine_1']) }) }));
+  });
+
+  it('starts handoff on the linked Claude machine when the owner view has no workspace path or top-level machine', async () => {
+    installOwnerMetadataUnavailableSession();
+    const session = storage.getState().sessions.sess_parent;
+    storage.setState({ sessions: { sess_parent: { ...session, ownerMetadataView: parseDecryptedSessionMetadata({
+      flavor: 'claude',
+      externalSessionV1: { v: 1, agentId: 'claude', machineId: 'machine_1', remoteSessionId: 'claude-linked',
+        source: { kind: 'claudeConfig', configDir: '/home/alice/.claude' } },
+    }) } } });
+    daemonAnswer = () => ({ handoffId: 'linked-handoff', status: { handoffId: 'linked-handoff', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });
+
+    const result = await executor().execute('session.handoff', { sessionId: 'sess_parent', targetMachineId: 'machine_2' }, context());
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { handoffId: 'linked-handoff' } });
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.method)
+      .toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+  });
+
+  it('reaches exact-mirror confirmation for a live replacement through the real preflight adapter', async () => {
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const operationId = 'replace-live-link';
+    const replaceRelationshipId = 'incumbent-link';
+    // The target daemon is the network boundary. Its incumbent-custody lookup
+    // needs the selected link identity before it can inspect this occupied root.
+    daemonAnswer = request => {
+      if (!request.method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`)) {
+        throw new Error('Replacement must await destination confirmation before creation');
+      }
+      const payload = request.params;
+      if (!payload || typeof payload !== 'object' || !('replaceRelationshipId' in payload)
+        || payload.replaceRelationshipId !== replaceRelationshipId) {
+        return { errorCode: 'workspace_root_in_use', error: 'Handoff target root overlaps an active operation' };
+      }
+      return { type: 'approval_required', approval: { v: 1,
+        consequences: ['delete_target_only_files_during_exact_mirror'], serverId,
+        machineId: 'machine_2', canonicalRoot: '/target/repo', rootFingerprint: 'a'.repeat(64), operationId } };
+    };
+    const result = await executor().execute('workspace.sync.relationship.replace', {
+      v: 1, replaceRelationshipId, sourceWorkspaceRefId: 'workspace-source', targetMachineId: 'machine_2',
+      targetPath: '/target/repo', mode: 'mirror_exactly', destinationIntent: 'use_existing',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+    }, { ...context(), actionRequestId: operationId, bypassApprovals: true });
+    // A new consequence cannot execute with bypassApprovals and no matching
+    // receipt; importantly, the occupied incumbent root was inspected first.
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+  });
+
+  it('keeps target preflight refusal evidence from Home before starting a handoff', async () => {
+    installSession();
+    daemonAnswer = request => {
+      if (!request.method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`)) {
+        throw new Error('Handoff must await destination preflight');
+      }
+      return targetPreflightAdmissionFailure;
+    };
+    const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const result = await executor().execute('session.handoff', {
+      sessionId: 'sess_parent', targetMachineId: 'machine_2', targetPath: '/target/repo', workspaceAction: {
+        kind: 'create_relationship', mode: 'mirror_exactly',
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, flushBeforeCommit: true,
+      },
+    }, { ...context(), actionRequestId: 'preflight-denied-handoff', bypassApprovals: true });
+    expect(result).toMatchObject(targetPreflightAdmissionFailure);
+  });
+
+  it('blocks the picker before handoff and settles an app-claimed approval when destination review is missing', async () => {
+    const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
+    installSession();
+    const app = executor();
+    const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const selection = { targetMachineId: 'machine_2', targetPath: '/target/repo', workspaceAction: {
+      kind: 'create_relationship', mode: 'mirror_exactly',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, flushBeforeCommit: true,
+    } } satisfies SessionHandoffPickerResult;
+    daemonAnswer = () => targetPreflightAdmissionFailure;
+
+    const handoff = runSessionHandoffPickerFlow({
+      execute: app.execute, sessionId: 'sess_parent', sourceMachineId: 'machine_1', serverId, placement: 'session_info',
+    });
+    const picker = vi.mocked(Modal.show).mock.calls.find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
+    if (!picker?.props) throw new Error('Expected the Session handoff picker');
+    const { onResolve } = picker.props as { onResolve: (value: SessionHandoffPickerResult | null) => void };
+    onResolve(selection);
+    expect(await handoff).toMatchObject(targetPreflightAdmissionFailure);
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toEqual([]);
+
+    // A cold deciding app still has the authoritative Home Session read, but
+    // no cached source Machine custody when it records this explicit proposal.
+    storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+    const proposed = await app.execute('approval.request.create', {
+      actionId: 'session.handoff', actionArgs: { sessionId: 'sess_parent', ...selection },
+      summary: 'Hand off this session', createdBy: { surface: 'system' },
+    }, context());
+    expect(proposed).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
+    if (!proposed.ok) throw new Error(proposed.errorCode);
+    const { artifactId } = proposed.result as { artifactId: string };
+    const readRequest = () => ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
+    const request = readRequest();
+    expect(resolveApprovalExecutor(request)).toEqual({ kind: 'app', placement: 'session' });
+    expect(request.handoffTargetReplacementApproval).toBeUndefined();
+    expect(request.status).toBe('open');
+
+    // Refreshing the source before decision does not move the recorded app claim.
+    installSession();
+    daemonAnswer = (rpc) => {
+      if (!rpc.method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`)) {
+        throw new Error('Approval without the destination review must never start handoff');
+      }
+      expect(readRequest().status).toBe('executing');
+      return { type: 'approval_required', approval: {
+        v: 1, consequences: ['replace_nonempty_workspace_target'], serverId,
+        machineId: 'machine_2', canonicalRoot: '/target/repo', rootFingerprint: 'a'.repeat(64),
+        operationId: request.executionOriginV1.requestId,
+      } };
+    };
+    const decided = await app.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
+    expect(readRequest(), JSON.stringify(decided)).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } });
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toEqual([]);
   });
 
   it('sends the exact approved target receipt and Action input through the real handoff adapter', async () => {

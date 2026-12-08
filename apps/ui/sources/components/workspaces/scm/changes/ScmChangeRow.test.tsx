@@ -11,6 +11,10 @@ import { DEFAULT_THEME_STYLE_SCALES } from '@/theme/themeStyleScales';
 (globalThis as any).__DEV__ = false;
 
 installSourceControlChangesCommonModuleMocks({
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock();
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -51,16 +55,25 @@ function createScmChangeRowTheme() {
                 link: '#09f',
             },
             state: {
-                active: { foreground: '#09f', background: '#eaf5ff' },
-                success: { foreground: '#0a0' },
-                danger: { foreground: '#a00' },
-                neutral: { foreground: '#b60' },
+                active: { foreground: '#09f', background: '#eaf5ff', textForeground: '#0064d2' },
+                success: { foreground: '#0a0', textForeground: '#075' },
+                danger: { foreground: '#a00', textForeground: '#800' },
+                neutral: { foreground: '#b60', textForeground: '#850' },
             },
         },
     } as const;
 }
 
 describe('ScmChangeRow', () => {
+  it.each([false, true])('keeps the previous path visible in the inline Review header (phone=%s)', async (phone) => {
+    const { ScmChangeRow } = await import('./ScmChangeRow');
+    const screen = await renderScreen(<ScmChangeRow theme={createScmChangeRowTheme()} layout="inline"
+      density="compact" showChangeMark={false} phone={phone}
+      file={{ fileName: 'renamed.txt', filePath: '', fullPath: 'renamed.txt', oldPath: 'a.txt',
+        status: 'renamed', isIncluded: true, linesAdded: 1, linesRemoved: 1 }} />);
+    expect(screen.getTextContent()).toContain('renamed.txt');
+    expect(screen.getTextContent()).toContain('a.txt');
+  });
   it('presents a captured header without an invented interactive target', async () => {
     const { ScmChangeRow } = await import('./ScmChangeRow');
     const screen = await renderScreen(<ScmChangeRow theme={createScmChangeRowTheme()} file={{ fileName: 'a.ts', filePath: 'src', fullPath: 'src/a.ts', status: 'modified', isIncluded: false, linesAdded: 3, linesRemoved: 1 }} />);
@@ -82,6 +95,16 @@ describe('ScmChangeRow', () => {
     expect(text).not.toContain('+0');
     expect(text).not.toContain('-0');
     expect(text).toContain('common.unavailable');
+  });
+  it.each([
+    { fileName: 'manual.pdf', density: 'compact' as const },
+    { fileName: 'manual.pdf', density: undefined },
+    { fileName: 'clip.mp4', density: 'compact' as const },
+  ])('shows no line delta for a media file git counted as text ($fileName, $density)', async ({ fileName, density }) => {
+    const { ScmChangeRow } = await import('./ScmChangeRow');
+    const screen = await renderScreen(<ScmChangeRow theme={createScmChangeRowTheme()} onPress={() => {}} density={density}
+      file={{ fileName, filePath: 'docs', fullPath: `docs/${fileName}`, status: 'added', isIncluded: false, linesAdded: 175, linesRemoved: 0 }} />);
+    expect(screen.getTextContent()).not.toContain('175');
   });
   it('renders change stats and calls onPress', async () => {
     const onPress = vi.fn();
@@ -159,6 +182,8 @@ describe('ScmChangeRow', () => {
 
     const textContent = tree.findAllByType('Text' as any).map((node) => String(node.props.children));
     expect(textContent.join(' ')).toContain('A');
+    const badge = tree.findAllByType('Text' as any).find(node => node.props.children === 'A');
+    expect(flattenStyle(badge?.props.style).color).toBe(theme.colors.state.success.textForeground);
   });
 
   it('normalizes leading slashes in file names (prevents "/file" rendering in root paths)', async () => {
@@ -347,6 +372,23 @@ describe('ScmChangeRow', () => {
     // Keyboard: focus inside the row reveals it too, so ⋯ stays reachable without a pointer.
     await act(async () => { row.props.onFocus?.(); });
     expect(screen.findByTestId('row-menu')).toBeTruthy();
+  });
+
+  it('keeps its scan counts and line counts at rest, and a pressable compact row takes the hover fill without actions (web)', async () => {
+    const { ScmChangeRow } = await import('./ScmChangeRow');
+    const theme = createScmChangeRowTheme();
+    const screen = await renderScreen(<ScmChangeRow theme={theme} layout="compact" onPress={() => {}}
+      file={{ fileName: 'total.py', filePath: 'src', fullPath: 'src/total.py', status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1 } as any}
+      countsAccessory={React.createElement('CommentCount', { testID: 'comment-count' })} />);
+    const row = screen.findByTestId('scm-change-row-container:src_total.py') as any;
+    const background = () => flattenStyle(screen.findByTestId('scm-change-row-container:src_total.py')?.props.style).backgroundColor;
+    expect(screen.findByTestId('comment-count')).toBeTruthy();
+    expect(screen.findByTestId('scm-change-row-stats-column')).toBeTruthy();
+    expect(background()).toBe(theme.colors.surface.base);
+    await act(async () => { row.props.onMouseEnter?.(); });
+    expect(background()).toBe(theme.colors.surface.inset);
+    expect(screen.findByTestId('comment-count')).toBeTruthy();
+    expect(screen.findByTestId('scm-change-row-stats-column')).toBeTruthy();
   });
 
   it('is highlighted while Review is on its file, and not otherwise', async () => {

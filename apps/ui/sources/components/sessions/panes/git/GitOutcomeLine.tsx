@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -8,12 +9,16 @@ import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeMo
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { hapticsError, hapticsSuccess } from '@/components/ui/theme/haptics';
 import type { ScmWriteOperation, ScmWriteTerminalOperation } from '@/scm/operations/selectScmWriteOperation';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { ScmProjectOperationKind } from '@/sync/runtime/orchestration/projectManager';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /** What the pane knew when an operation started, so its outcome can say how much moved (Pushed 3 commits). */
 export type GitOutcomeFacts = Readonly<{
@@ -47,6 +52,8 @@ export type GitOutcomeRecovery = Readonly<{
     pullThenPush?: (policy: Readonly<{ reconcile: 'rebase' | 'merge' }>) => void;
     /** The branch is a feature branch (not the repository's default): rebase is the highlighted reconcile. */
     preferRebase?: boolean;
+    /** Give a Project without a repository source one, through the existing Project Sources editor. */
+    connectRepository?: () => void;
     /** Undo exactly the commit displayed by this result; the daemon rejects a changed HEAD. */
     undoCommit?: (expectedHeadOid: string) => void | Promise<unknown>;
 }>;
@@ -159,7 +166,8 @@ export const GitOutcomeLine = React.memo(function GitOutcomeLine(props: Readonly
 
 /** Retained operation results stay still when the pane opens on them. */
 function OutcomeFrame(props: Readonly<{ children: React.ReactNode }>) {
-    return <View style={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: 6 }}>{props.children}</View>;
+    const contentInsetPx = usePaneContentInsetPx();
+    return <View style={{ paddingHorizontal: contentInsetPx, paddingTop: 4, paddingBottom: 6 }}>{props.children}</View>;
 }
 
 function SuccessLine(props: Readonly<{ operation: Extract<ScmWriteTerminalOperation, { phase: 'succeeded' | 'effect_applied_with_warning' }>; facts: GitOutcomeFacts | null; undoCommit?: GitOutcomeRecovery['undoCommit'] }>) {
@@ -216,6 +224,9 @@ function recoveryFor(operation: AttentionOperation, recovery: GitOutcomeRecovery
             case 'choose_reconcile':
                 if (recovery.fetch) return { label: t('sessionGitPane.flow.recover.fetch'), onPress: recovery.fetch };
                 break;
+            case 'connect_repository':
+                if (recovery.connectRepository) return { label: t('sessionGitPane.flow.recover.connectRepository'), onPress: recovery.connectRepository };
+                break;
             case 'configure_upstream':
                 if (recovery.publish) return { label: t('sessionGitPane.flow.action.publish'), onPress: recovery.publish };
                 break;
@@ -264,6 +275,7 @@ function AttentionNotice(props: Readonly<{
     let action = choices ? choices[0] : recoveryFor(operation, recovery);
     let secondaryAction: NoticeAction | null = choices ? choices[1] : null;
     if (deferredPushReconcile && !reconcileOpen) action = { label: t('sessionGitPane.fidelity.pullThenPush'), onPress: () => setReconcileOpen(true) };
+    const needsRepository = operation.outcome.nextActions.some((next) => next.kind === 'connect_repository');
     if (operation.phase === 'effect_applied_with_warning') {
         // The write happened; something after it did not. Say what landed first.
         title = operation.action === 'commit' ? t('sessionGitPane.flow.failed.refreshTitle') : successCopy(operation, props.facts).title;
@@ -291,6 +303,11 @@ function AttentionNotice(props: Readonly<{
         description = choices
             ? (operation.action === 'push' ? t('sessionGitPane.flow.choices.divergedPushBody') : t('sessionGitPane.flow.choices.divergedPullBody'))
             : t('sessionGitPane.flow.failed.rejectedBody');
+    } else if (needsRepository) {
+        // Nothing to sign in to yet: the Project has no repository to push to, and connecting one is the way on.
+        tone = 'neutral';
+        title = t('sessionGitPane.flow.failed.noRepositoryTitle');
+        description = t('sessionGitPane.flow.failed.noRepositoryBody');
     } else if (errorCode === 'REMOTE_AUTH_REQUIRED') {
         tone = 'danger';
         title = t('sessionGitPane.flow.failed.authTitle', { provider: operation.provider ?? target, machine });
@@ -302,7 +319,9 @@ function AttentionNotice(props: Readonly<{
         action = action ?? (recovery.retry && RETRYABLE.has(operation.action) ? { label: t('sessionGitPane.flow.recover.tryAgain'), onPress: () => recovery.retry?.(operation.action) } : null);
     } else {
         title = failedTitle(operation.action);
-        description = operation.message;
+        description = errorCode === 'COMMIT_IDENTITY_REQUIRED'
+            ? getScmUserFacingError({ errorCode, fallback: operation.message })
+            : operation.message;
     }
     return (
         <View>
@@ -312,7 +331,11 @@ function AttentionNotice(props: Readonly<{
                 tone={tone}
                 title={title}
                 description={description}
-                icon={!props.machineReachable ? <Icon name="wifi-slash" size={16} color={theme.colors.state.neutral.foreground} /> : errorCode === 'REMOTE_AUTH_REQUIRED' ? <Icon name="lock" size={16} color={theme.colors.state.danger.foreground} /> : undefined}
+                details={operation.failure ? formatActionFailureDetails({
+                    code: operation.failure.errorCode,
+                    context: Object.fromEntries(presentActionExecutionFailure(operation.failure).technicalDetails.map(({ key, value }) => [key, value])),
+                }).split('\n') : undefined}
+                icon={!props.machineReachable ? <Icon name="wifi-slash" size={16} color={theme.colors.state.neutral.foreground} /> : errorCode === 'REMOTE_AUTH_REQUIRED' && !needsRepository ? <Icon name="lock" size={16} color={theme.colors.state.danger.foreground} /> : undefined}
                 action={action ? { ...action, display: 'default' } : null}
                 secondaryAction={secondaryAction ? { ...secondaryAction, display: 'inverted' } : null}
                 announce="alert"
@@ -328,7 +351,8 @@ function OfflineAttentionNotice(props: React.ComponentProps<typeof AttentionNoti
     const scoped = useServerScopedMachine(props.serverId, props.serverId ? id : '');
     const legacy = useMachine(props.serverId ? '' : id);
     const machine = props.serverId ? scoped : legacy;
-    return <AttentionNotice {...props} machineLastSeenAt={props.machineLastSeenAt ?? machine?.activeAt ?? null} />;
+    const activity = useMachineActivity(props.machineLastSeenAt == null ? machine : null);
+    return <AttentionNotice {...props} machineLastSeenAt={props.machineLastSeenAt ?? activity?.activeAt ?? null} />;
 }
 
 const RETRYABLE: ReadonlySet<ScmProjectOperationKind> = new Set(['push', 'pull', 'fetch']);

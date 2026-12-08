@@ -7,10 +7,16 @@ import { decodeBase64, encodeBase64 } from '@/api/encryption';
 type ResourceBinaryKey = Readonly<{ mode: 'plain' | 'e2ee'; dataKey: Uint8Array | null }>;
 
 /** Common byte codec; each resource retains its own binding, grants and key opening. */
-export async function sealResourceBinaryContent(key: ResourceBinaryKey, bytes: Uint8Array): Promise<BinaryBlobStoredContentV1> {
-  if (key.mode === 'plain') return { t: 'plain', v: encodeBase64(bytes) };
+export async function sealResourceBinaryBytes(key: ResourceBinaryKey, bytes: Uint8Array): Promise<Uint8Array> {
+  if (key.mode === 'plain') return bytes;
   if (!key.dataKey) throw new Error('resource_binary_content_unavailable');
-  return { t: 'encrypted', c: encodeBase64(frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, key.dataKey))) };
+  return frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, key.dataKey));
+}
+
+export async function sealResourceBinaryContent(key: ResourceBinaryKey, bytes: Uint8Array): Promise<BinaryBlobStoredContentV1> {
+  const sealed = await sealResourceBinaryBytes(key, bytes);
+  if (key.mode === 'plain') return { t: 'plain', v: encodeBase64(sealed) };
+  return { t: 'encrypted', c: encodeBase64(sealed) };
 }
 
 export async function openResourceBinaryContent(key: ResourceBinaryKey, reference: BinaryBlobReferenceV1, raw: unknown): Promise<Uint8Array> {

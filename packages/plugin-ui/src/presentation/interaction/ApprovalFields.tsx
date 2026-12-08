@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from 'react';
+import { useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import {
@@ -11,6 +11,7 @@ import { happierPageTextMetrics } from '../layout/pageText.js';
 import type { HappierPortableStyle } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
+import { HappierApprovalFirstFactContext } from './approvalFirstFact.js';
 
 /** One labelled leaf of a structured value; a group heading has no value and indents what follows it by `depth`. */
 export type HappierApprovalFieldEntry<TSource = never> = Readonly<{
@@ -32,6 +33,11 @@ export type HappierApprovalFieldRow<TSource = never> =
       label: string;
       value: string;
       source?: TSource;
+      /**
+       * `code`: an exact literal people compare character by character (an unknown key, an id with no name), drawn
+       * in the code face unless the host's `Resolve` names it.
+       */
+      format?: 'code';
     }>
   | Readonly<{
       kind: 'entries';
@@ -86,7 +92,8 @@ export type HappierApprovalFieldResolve<TSource> = ComponentType<
     label: string;
     value: string;
     children: (
-      resolved: Readonly<{ label: string; value: string }>,
+      /** `named`: the host replaced the value with a name, so a `code` literal reads as words again. */
+      resolved: Readonly<{ label: string; value: string; named?: boolean }>,
     ) => ReactNode;
   }>
 >;
@@ -116,6 +123,8 @@ export type HappierApprovalFieldsSpace = Readonly<{
 export const HAPPIER_APPROVAL_FIELDS_METRICS = Object.freeze({
   /** The table's key column: wide enough for the common argument names, so the values share one edge. */
   tableLabelWidthPx: 96,
+  /** A page facts list's key column: its labels are short single words (Where, Path, As). */
+  pageLabelWidthPx: 56,
   /** How far a structured value's nested entries step in per level. */
   entryIndentPx: 12,
   space: Object.freeze({
@@ -148,6 +157,11 @@ export type HappierApprovalFieldEntriesProps<TSource = never> =
        * than their values.
        */
       density?: 'card' | 'page';
+      /**
+       * The entries sit under their argument's name rather than beside it (a stacked field on a phone, the stack
+       * anatomy): they step in one level so the nesting still reads.
+       */
+      stacked?: boolean;
     }>;
 
 export type HappierApprovalFieldsProps<TSource = never> =
@@ -160,6 +174,12 @@ export type HappierApprovalFieldsProps<TSource = never> =
        * for a body that already sits behind a "Details" line.
        */
       anatomy?: 'table' | 'stack';
+      /**
+       * `card` (default): the open card's inset table. `page`: a short facts list on the page beneath the thing
+       * asked (a script's command): no inset, the compact key column and a page row's description size, the keys a
+       * step quieter than their values.
+       */
+      density?: 'card' | 'page';
       /** The last line of the fields (a Technical details disclosure). */
       footer?: ReactNode;
       radius?: number;
@@ -172,6 +192,8 @@ const renderDefaultText: HappierApprovalFieldsTextRender = (input) => (
 
 type ApprovalFieldsStyleKey =
   | HappierApprovalFieldsTextRole
+  | 'codeValue'
+  | 'pageCodeValue'
   | 'pageEntryGroup'
   | 'pageEntryLabel'
   | 'pageEntryValue';
@@ -191,7 +213,7 @@ function useApprovalFieldsLook<TSource>(
           text: theme.colors.text,
           secondaryText: theme.colors.secondaryText,
           mutedText: theme.colors.mutedText,
-          danger: theme.colors.danger,
+          danger: theme.statusText?.danger ?? theme.colors.danger,
           inset: palette?.inset ?? theme.colors.control,
         }
       : null);
@@ -203,6 +225,8 @@ function useApprovalFieldsLook<TSource>(
     colors ? { color: colors[color] } : {};
   const value = { ...role('label', 'regular'), ...ink('text') };
   const description = happierPageTextMetrics('rowDescription');
+  // The host's code face at the value's own size (as a page's code value reads), else the platform's monospace.
+  const codeFace = { fontFamily: typography?.mono?.fontFamily ?? theme?.typography.code.fontFamily ?? 'monospace' };
   const styles: Readonly<Record<ApprovalFieldsStyleKey, HappierPortableStyle>> =
     {
       // The key reads in the value's own size and line, regular and quieter, so a table row is one line.
@@ -216,6 +240,8 @@ function useApprovalFieldsLook<TSource>(
         ...ink('secondaryText'),
       },
       entryValue: value,
+      codeValue: { ...value, ...codeFace },
+      pageCodeValue: { ...description, ...ink('secondaryText'), ...codeFace },
       question: { ...role('label', 'semiBold'), ...ink('text') },
       noticeTitle: { ...role('label', 'semiBold'), ...ink('danger') },
       noticeBody: { ...value, ...ink('secondaryText') },
@@ -248,7 +274,7 @@ function ResolvedText<TSource>(
     label: string;
     value: string;
     children: (
-      resolved: Readonly<{ label: string; value: string }>,
+      resolved: Readonly<{ label: string; value: string; named?: boolean }>,
     ) => ReactNode;
   }>,
 ) {
@@ -262,16 +288,61 @@ function ResolvedText<TSource>(
   );
 }
 
-/** A structured value as one labelled line per leaf, groups indented beneath their key. */
+type HappierApprovalFieldEntryLine<TSource> =
+  | Readonly<{ kind: 'entry'; entry: HappierApprovalFieldEntry<TSource> }>
+  | Readonly<{ kind: 'list'; label: string; depth: number; items: readonly HappierApprovalFieldEntry<TSource>[] }>;
+
+/** A key whose children are only numbered leaves is a list: it reads as one line of those values, not numbered rows. */
+function readApprovalFieldEntryLines<TSource>(
+  entries: readonly HappierApprovalFieldEntry<TSource>[],
+): readonly HappierApprovalFieldEntryLine<TSource>[] {
+  const lines: HappierApprovalFieldEntryLine<TSource>[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    let end = index + 1;
+    while (end < entries.length && entries[end]!.depth > entry.depth) end += 1;
+    const children = entries.slice(index + 1, end);
+    if (entry.value === null && children.length > 0 && children.every(child =>
+      child.depth === entry.depth + 1 && child.value !== null && /^\d+$/u.test(child.label))) {
+      lines.push({ kind: 'list', label: entry.label, depth: entry.depth, items: children });
+      index = end - 1;
+    } else lines.push({ kind: 'entry', entry });
+  }
+  return lines;
+}
+
+/** A structured value as one labelled line per leaf, groups indented beneath their key, a list as one line. */
 export function HappierApprovalFieldEntries<TSource = never>(
   props: HappierApprovalFieldEntriesProps<TSource>,
 ) {
   const { styles, space, text } = useApprovalFieldsLook(props);
   const page = props.density === 'page';
   if (props.entries.length === 0) return null;
+  const lines = readApprovalFieldEntryLines(props.entries);
   return (
-    <View style={{ gap: space.s4 }}>
-      {props.entries.map((entry, index) => (
+    <View style={{ gap: space.s4, ...(props.stacked ? { paddingLeft: HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx } : null) }}>
+      {lines.map((line, index) => line.kind === 'list' ? (
+        <View
+          key={`${index}:${line.label}`}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'baseline',
+            gap: space.s8,
+            paddingLeft: line.depth * HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx,
+          }}
+        >
+          {text('entryLabel', line.label, page ? styles.pageEntryLabel : styles.entryLabel)}
+          <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap' }}>
+            {line.items.map((item, itemIndex) => (
+              <ResolvedText key={`${itemIndex}:${item.label}`} Resolve={props.Resolve} source={item.source}
+                label={item.label} value={item.value ?? ''}>
+                {(resolved) => text('entryValue', itemIndex < line.items.length - 1 ? `${resolved.value}, ` : resolved.value,
+                  page ? styles.pageEntryValue : styles.entryValue)}
+              </ResolvedText>
+            ))}
+          </View>
+        </View>
+      ) : (() => { const entry = line.entry; return (
         <View
           key={`${index}:${entry.label}`}
           style={{
@@ -314,7 +385,7 @@ export function HappierApprovalFieldEntries<TSource = never>(
             </ResolvedText>
           )}
         </View>
-      ))}
+      ); })())}
     </View>
   );
 }
@@ -327,7 +398,22 @@ export function HappierApprovalFieldEntries<TSource = never>(
 export function HappierApprovalFields<TSource = never>(
   props: HappierApprovalFieldsProps<TSource>,
 ) {
-  const { colors, space, text } = useApprovalFieldsLook(props);
+  const { colors, space, styles, text } = useApprovalFieldsLook(props);
+  const page = props.density === 'page';
+  // Inside a bounded prompt, the table reports where its first row (the deciding fact) ends within the facts.
+  const reportFirstFact = useContext(HappierApprovalFirstFactContext);
+  const [tableTop, setTableTop] = useState<number | null>(null);
+  const [firstRowBottom, setFirstRowBottom] = useState<number | null>(null);
+  useEffect(() => {
+    if (reportFirstFact && tableTop !== null && firstRowBottom !== null) reportFirstFact(tableTop + firstRowBottom);
+  }, [firstRowBottom, reportFirstFact, tableTop]);
+  const keyText = (label: string) =>
+    page ? text('tableLabel', label, styles.pageEntryLabel) : text('tableLabel', label);
+  const valueText = (value: string, code = false) =>
+    page ? text('value', value, code ? styles.pageCodeValue : styles.pageEntryValue)
+      : text('value', value, code ? styles.codeValue : undefined);
+  const isCode = (row: HappierApprovalFieldRow<TSource>, resolved: Readonly<{ named?: boolean }>) =>
+    row.kind === 'value' && row.format === 'code' && resolved.named !== true;
   const look: HappierApprovalFieldsLook<TSource> = {
     Resolve: props.Resolve,
     colors: props.colors,
@@ -339,7 +425,12 @@ export function HappierApprovalFields<TSource = never>(
   const content = (row: HappierApprovalFieldRow<TSource>) => {
     if (row.kind === 'entries')
       return (
-        <HappierApprovalFieldEntries<TSource> {...look} entries={row.entries} />
+        <HappierApprovalFieldEntries<TSource>
+          {...look}
+          entries={row.entries}
+          density={page ? 'page' : 'card'}
+          stacked={props.anatomy === 'stack'}
+        />
       );
     if (row.kind === 'answers') {
       return (
@@ -391,7 +482,7 @@ export function HappierApprovalFields<TSource = never>(
                   {(resolved) => (
                     <>
                       {text('label', resolved.label)}
-                      {text('value', resolved.value)}
+                      {text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined)}
                     </>
                   )}
                 </ResolvedText>
@@ -410,25 +501,37 @@ export function HappierApprovalFields<TSource = never>(
   }
 
   const labelColumn: HappierPortableStyle = {
-    width: HAPPIER_APPROVAL_FIELDS_METRICS.tableLabelWidthPx,
+    width: page
+      ? HAPPIER_APPROVAL_FIELDS_METRICS.pageLabelWidthPx
+      : HAPPIER_APPROVAL_FIELDS_METRICS.tableLabelWidthPx,
     flexShrink: 0,
   };
   return (
     <View
       testID={props.testID}
-      style={{
-        borderRadius: props.radius ?? HAPPIER_APPROVAL_FIELDS_METRICS.radiusPx,
-        ...(colors ? { backgroundColor: colors.inset } : null),
-        paddingHorizontal: space.s12,
-        paddingVertical: space.s8,
-        gap: space.s6,
-      }}
+      onLayout={reportFirstFact ? (event) => setTableTop(event.nativeEvent.layout.y) : undefined}
+      style={
+        page
+          ? { gap: space.s4 }
+          : {
+              borderRadius:
+                props.radius ?? HAPPIER_APPROVAL_FIELDS_METRICS.radiusPx,
+              ...(colors ? { backgroundColor: colors.inset } : null),
+              paddingHorizontal: space.s12,
+              paddingVertical: space.s8,
+              gap: space.s6,
+            }
+      }
     >
-      {props.rows.map((row) =>
+      {props.rows.map((row, rowIndex) =>
         row.kind === 'value' || row.kind === 'entries' ? (
           <View
             key={row.key}
             testID={rowTestID(row)}
+            onLayout={reportFirstFact && rowIndex === 0 ? (event) => {
+              const { y, height } = event.nativeEvent.layout;
+              setFirstRowBottom(y + height);
+            } : undefined}
             style={{
               flexDirection: 'row',
               alignItems: 'baseline',
@@ -444,18 +547,16 @@ export function HappierApprovalFields<TSource = never>(
               >
                 {(resolved) => (
                   <>
-                    <View style={labelColumn}>
-                      {text('tableLabel', resolved.label)}
-                    </View>
+                    <View style={labelColumn}>{keyText(resolved.label)}</View>
                     <View style={{ flex: 1, minWidth: 0 }}>
-                      {text('value', resolved.value)}
+                      {valueText(resolved.value, isCode(row, resolved))}
                     </View>
                   </>
                 )}
               </ResolvedText>
             ) : (
               <>
-                <View style={labelColumn}>{text('tableLabel', row.label)}</View>
+                <View style={labelColumn}>{keyText(row.label)}</View>
                 <View style={{ flex: 1, minWidth: 0 }}>{content(row)}</View>
               </>
             )}

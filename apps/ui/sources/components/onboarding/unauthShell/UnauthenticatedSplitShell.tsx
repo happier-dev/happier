@@ -1,15 +1,16 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 
-import type { StepTransitionDirection } from '@/components/ui/motion/StepTransitionFrame';
+import { useGlyphFieldTap } from '@/components/atmosphere/glyph/useHomeGlyphField';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { GlassAtmosphereScope } from '@/components/ui/glass/glassRuntimeEnvironment';
 
-import { BrandPanel } from './BrandPanel';
-import { StagePane } from './StagePane';
+import { STEP_FIELD_HEIGHT_PX } from './StepFormParts';
+import { WelcomeAtmosphere } from './WelcomeAtmosphere';
 import { WorkflowPanel, type WorkflowPanelPresentation } from './WorkflowPanel';
 import { useUnauthShellLayout } from './useUnauthShellLayout';
-import type { RelayRetentionDisclosureState } from './RelayRetentionDisclosure';
 
 export type UnauthenticatedWorkflowPresentation = WorkflowPanelPresentation;
 
@@ -37,40 +38,10 @@ export type UnauthenticatedSplitShellProps = Readonly<{
     /** Shows the compact mobile product mark without turning the step into welcome content. */
     showMobileWordmark?: boolean;
 
-    /** Compact server-owned retention disclosure shown above the welcome footer links. */
-    retentionDisclosure?: RelayRetentionDisclosureState | null;
-
-    /**
-     * Whether the one-time mobile brand hero may be shown on this step.
-     * Defaults to `isWelcomeStep`. Must be `false` for restore, OAuth
-     * callback, mTLS callback, and setup deep links so a fresh-device user
-     * never gets a brand prelude in front of an urgent recovery flow.
-     */
-    allowMobileBrandHero?: boolean;
-
-    /**
-     * Callback for "Use your own Relay" in the welcome footer.
-     */
-    onOpenRelayCustomFlow: () => void;
-
-    /**
-     * Callback for the "Get started" button on the mobile brand hero
-     * prelude. Must apply `{ brandHeroSeenAt: Date.now() }` to local
-     * settings — typically `useApplyBrandHeroSeen()` from this folder. The
-     * shell re-renders into `mobile-workflow` after the local setting flips.
-     * No wizard/route dispatch is required for this prelude.
-     */
-    onBrandHeroGetStarted: () => void;
-
     /**
      * Back navigation callback. If undefined, no back chevron is rendered.
      */
     onBack?: () => void;
-
-    /**
-     * Direction of the most recent step transition. Default 'forward'.
-     */
-    transitionDirection?: StepTransitionDirection;
 
     /**
      * Controls the workflow pane's mobile padding. Use `fullBleed` only for
@@ -78,68 +49,72 @@ export type UnauthenticatedSplitShellProps = Readonly<{
      * to fill the entire native viewport. Normal form/list steps stay padded.
      */
     workflowPresentation?: UnauthenticatedWorkflowPresentation;
+    warmStepMotion?: boolean;
 
+    /** The workflow pane's one bottom-right control (the signed-out Updates entry); see `WorkflowPanel`. */
+    footerAccessory?: React.ReactNode;
+
+    /** The opening replica is sized to the destination inside the larger presenter window. */
+    frameWidth?: number;
+    /** An opening presenter supplies the canvas behind its full-screen atmosphere. */
+    transparentCanvas?: boolean;
     testID?: string;
 }>;
 
 /**
- * Unified pre-auth shell for the Happier app. Owns the chrome around all
- * unauthenticated content:
- *
- * - **Desktop** (width > 720px): a split with a persistent StagePane (planet
- *   + brand) on the left and the swappable WorkflowPanel on the right.
- * - **Mobile** (width ≤ 720px): either the one-time BrandPanel prelude
- *   (when `brandHeroSeenAt == null` and `allowMobileBrandHero === true`) or
- *   a full-screen WorkflowPanel.
- *
- * Step bodies render inside the workflow pane as-is; the shell does not
- * inspect their internals.
- *
- * See `.project/plans/unified-onboarding-redesign/03-shared-shell.md` for
- * the full contract and `02-design-system.md` for visual values.
+ * The signed-out shell, direction A (owner 2026-11-19): one centred column over the welcome atmosphere (the glyph
+ * planet in the step's welcome pose and the living dot field, `WelcomeAtmosphere`) on every width. The wordmark
+ * stands top-left, the links are a quiet line bottom-left on a computer and a row under the column on a phone.
+ * Step bodies render inside the workflow column as-is; the shell does not inspect their internals.
  */
 export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSplitShell(
     props: UnauthenticatedSplitShellProps,
 ) {
     const styles = stylesheet;
-
-    const allowMobileBrandHero = props.allowMobileBrandHero ?? props.isWelcomeStep;
-    const layout = useUnauthShellLayout({ allowMobileBrandHero });
-    const transitionDirection: StepTransitionDirection = props.transitionDirection ?? 'forward';
-
-    if (layout === 'mobile-hero') {
-        return (
-            <View
-                testID={props.testID ?? 'unauth-shell-mobile-hero'}
-                style={styles.mobileOnlyRoot}
-            >
-                <BrandPanel
-                    variant="mobile-hero"
-                    onGetStarted={props.onBrandHeroGetStarted}
-                />
-            </View>
-        );
-    }
-
-    const isSplit = layout === 'split';
-    // Keep the workflow in the same child slot across the breakpoint: its
-    // recovery forms and in-progress authentication must not remount.
+    const layout = useUnauthShellLayout(props.frameWidth);
+    const compact = layout === 'compact';
+    const fieldHost = React.useRef<View | null>(null);
+    const readWebAtmosphere = React.useCallback(() => {
+        const root = fieldHost.current;
+        return typeof HTMLElement !== 'undefined' && root instanceof HTMLElement
+            ? root.querySelector<HTMLElement>('[data-testid="welcome-atmosphere"]') ?? undefined
+            : undefined;
+    }, []);
+    const { tap, onTouchEnd } = useGlyphFieldTap(fieldHost);
+    const [quietColumn, setQuietColumn] = React.useState<Readonly<{ x: number; width: number }> | null>(null);
+    const onColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { x, width } = event.nativeEvent.layout;
+        if (width <= 0) return;
+        setQuietColumn(current => current?.x === x && current.width === width ? current : { x, width });
+    }, []);
+    const presentation = props.workflowPresentation ?? 'padded';
+    const measureColumn = presentation !== 'fullBleed';
+    const planetState = props.isWelcomeStep ? 'welcome' : 'deep';
     return (
-        <View
-            testID={props.testID ?? (isSplit ? 'unauth-shell-split' : 'unauth-shell-mobile-workflow')}
-            style={isSplit ? styles.splitRoot : styles.mobileOnlyRoot}
-        >
-            {isSplit ? <StagePane mode="brand" /> : null}
+        <View ref={fieldHost} collapsable={false} testID={props.testID ?? 'unauth-shell'}
+            style={[styles.root, !props.transparentCanvas && styles.canvas]} onTouchEnd={onTouchEnd}>
+            <WelcomeAtmosphere
+                state={planetState}
+                stepId={props.stepId}
+                phone={compact}
+                host={fieldHost}
+                nativeTap={tap}
+                quietColumn={measureColumn ? quietColumn : null}
+            />
+            {/* The column's Elements (choices, the command line, wells and pills) stand on that atmosphere: glass. */}
+            <GlassAtmosphereScope behind="band">
             <WorkflowPanel
-                variant={isSplit ? 'desktop' : 'mobile'}
+                variant={compact ? 'mobile' : 'desktop'}
                 isWelcomeStep={props.isWelcomeStep}
+                planetState={planetState}
                 showMobileWordmark={props.showMobileWordmark}
-                retentionDisclosure={props.retentionDisclosure}
-                onOpenRelayCustomFlow={props.onOpenRelayCustomFlow}
                 onBack={props.onBack}
                 transitionKey={props.stepId}
-                transitionDirection={transitionDirection}
-                presentation={props.workflowPresentation ?? 'padded'}
+                warmStepMotion={props.warmStepMotion}
+                presentation={presentation}
+                onColumnLayout={measureColumn ? onColumnLayout : undefined}
+                webAtmosphere={readWebAtmosphere}
+                footerAccessory={props.footerAccessory}
             >
                 {/*
                   * The workflow is one narrow column on every device, so its
@@ -147,19 +122,22 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
                   * actions as wide as the column like every other choice here.
                   */}
                 <SurfaceStateSizeProvider size="phone">
-                    {props.children}
+                    {/* Every field of every step stands at one height, the step's call to action's. */}
+                    <HappierFieldBoxHeightScope heightPx={STEP_FIELD_HEIGHT_PX}>
+                        {props.children}
+                    </HappierFieldBoxHeightScope>
                 </SurfaceStateSizeProvider>
             </WorkflowPanel>
+            </GlassAtmosphereScope>
         </View>
     );
 });
 
-const stylesheet = StyleSheet.create(() => ({
-    splitRoot: {
+const stylesheet = StyleSheet.create((theme) => ({
+    root: {
         flex: 1,
-        flexDirection: 'row',
     },
-    mobileOnlyRoot: {
-        flex: 1,
+    canvas: {
+        backgroundColor: theme.colors.background.canvas,
     },
 }));

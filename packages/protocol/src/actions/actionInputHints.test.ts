@@ -5,6 +5,14 @@ import { PluginUiViewV2Schema } from '../plugins/contributions/ui/v2.js';
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
 
 describe('Action input hint path grammar', () => {
+  it('preserves optional catalog presentation while localizing an admitted choice', () => {
+    const hints = ActionInputHintsSchema.parse({ fields: [{ path: 'software', title: 'Software', widget: 'select',
+      options: [{ value: { pluginId: 'com.example.software', recipeId: 'fonts', revision: '1' }, label: 'Fonts',
+        icon: 'file', brand: { state: 'missing' }, source: { kind: 'path', locator: '/plugins/software' }, version: '2.0.0' }],
+    }] });
+    expect(normalizeActionInputHintsText(hints, text => `Localized ${text}`).fields[0]?.options?.[0])
+      .toEqual({ ...hints.fields[0]!.options![0]!, label: 'Localized Fonts' });
+  });
   it('preserves declared JSON defaults through plugin and host input-hint admission', async () => {
     const { PluginActionInputHintsV2Schema } = await import('../plugins/actions/v2.js');
     const hints = { fields: [
@@ -15,6 +23,23 @@ describe('Action input hint path grammar', () => {
     const admitted = PluginActionInputHintsV2Schema.parse(hints);
     expect(ActionInputHintsSchema.parse(admitted)).toEqual(hints);
     expect(normalizeActionInputHintsText(admitted, (text) => typeof text === 'string' ? text : text.fallback)).toEqual(hints);
+  });
+
+  it('preserves a create Action and its returned choice mapping through Action hint normalization', async () => {
+    const { PluginActionInputHintsV2Schema, normalizePluginActionInputHintsV2 } = await import('../plugins/actions/v2.js');
+    const createNew = {
+      action: { pluginId: 'com.example.inventory', localId: 'create' },
+      result: { valuePath: 'item.id', labelPath: 'item.name' },
+      initialInput: { groupId: { path: 'group', required: true } },
+      alsoSelect: { revision: { valuePath: 'revision.id', labelPath: 'revision.title' } },
+    };
+    const field = { path: 'item', title: 'Item', widget: 'select', options: [{ value: 'old', label: 'Old' }], createNew };
+    const admitted = PluginActionInputHintsV2Schema.parse({ fields: [field] });
+    expect(normalizePluginActionInputHintsV2(admitted)?.fields[0]?.createNew).toEqual(createNew);
+    expect(PluginActionInputHintsV2Schema.safeParse({ fields: [{ ...field, widget: 'text', options: undefined }] }).success).toBe(false);
+    expect(PluginActionInputHintsV2Schema.safeParse({ fields: [{ ...field,
+      createNew: { ...createNew, result: { ...createNew.result, unexpected: true } },
+    }] }).success).toBe(false);
   });
 
   it('carries a byte-size unit on an integer field through plugin and host admission, and refuses it elsewhere', async () => {

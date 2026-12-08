@@ -1,14 +1,20 @@
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import type { ReactNode } from 'react';
 import { act, useState } from 'react';
+import { View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
-import { HappierSectionActionStackedContext } from '../presentation/layout/PageSection.js';
+import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { resolveThemeSurfaceState } from '../presentation/themeSurfaceBinding.js';
 import { Button, IconButton } from './Button.js';
+import { InlineCode } from './InlineCode.js';
+import { TextField, Toggle } from './Form.js';
+import { HappierModalHeader } from '../presentation/layout/ModalHeader.js';
+import { HappierModalCardFooterActions } from '../presentation/interaction/ModalCardFooterActions.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 
 /**
@@ -82,6 +88,116 @@ async function activateWithEnter(button: HTMLElement): Promise<void> {
 }
 
 describe('plugin-ui Button renders real React Native pressable semantics', () => {
+  it('keeps interaction feedback out of button semantic state and emits switch checked state', async () => {
+    expect(resolveThemeSurfaceState('button', { disabled: true, selected: true })).toBe('disabled');
+    const render = (disabled: boolean) => <>
+      <Button title="Stateful action" disabled={disabled} onPress={() => {}} />
+      <Toggle label="Enabled state" value onChange={() => {}} />
+    </>;
+    const mount = mountSurface(render(false));
+    try {
+      const button = findButton(mount.container);
+      await act(async () => {
+        button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      expect(button.getAttribute('data-state')).toBe('default');
+      expect(button.querySelector('[data-part="label"]')?.getAttribute('data-state')).toBe('default');
+      const context = createSurfaceContext();
+      await mount.render(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>{render(true)}</PluginUiProvider>);
+      expect(button.getAttribute('data-state')).toBe('disabled');
+      expect(button.querySelector('[data-part="label"]')?.getAttribute('data-state')).toBe('disabled');
+      for (const part of ['root', 'track', 'thumb']) {
+        expect(mount.container.querySelector(`[data-surface="switch"][data-part="${part}"]`)?.getAttribute('data-state')).toBe('checked');
+      }
+    } finally {
+      await act(async () => { document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 })); });
+      mount.unmount();
+    }
+  });
+
+  it('emits addressable theme parts from the shared painted controls', () => {
+    const mount = mountSurface(<>
+      <Button title="Save" icon={<View />} onPress={() => {}} />
+      <InlineCode>git status</InlineCode>
+      <TextField label="Name" value="Draft" onChange={() => {}} />
+      <Toggle label="Enabled" value={false} onChange={() => {}} />
+      <HappierModalHeader title="Edit draft" />
+      <HappierModalCardFooterActions gap={8}><View /></HappierModalCardFooterActions>
+    </>);
+    try {
+      for (const [surface, parts] of [
+        ['button', ['root', 'label', 'icon']],
+        ['inline-code', ['root', 'text']],
+        ['input', ['root', 'text']],
+        ['switch', ['root', 'track', 'thumb']],
+        ['dialog', ['header', 'footer']],
+      ] as const) {
+        for (const part of parts) {
+          expect(mount.container.querySelector(`[data-surface="${surface}"][data-part="${part}"][data-state="default"]`), `${surface}/${part}`).not.toBeNull();
+        }
+      }
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it('keeps focus out of input semantic state and emits disabled on the well and text', async () => {
+    const mount = mountSurface(<TextField label="Theme field" value="Draft" onChange={() => {}} />);
+    try {
+      const input = mount.container.querySelector<HTMLInputElement>('input')!;
+      expect(input.getAttribute('data-happier-text-input')).toBe('true');
+      await act(async () => input.focus());
+      for (const part of ['root', 'text']) {
+        expect(mount.container.querySelector(`[data-surface="input"][data-part="${part}"]`)?.getAttribute('data-state')).toBe('default');
+      }
+      const context = createSurfaceContext();
+      await mount.render(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}><TextField label="Theme field" value="Draft" disabled onChange={() => {}} /></PluginUiProvider>);
+      for (const part of ['root', 'text']) {
+        expect(mount.container.querySelector(`[data-surface="input"][data-part="${part}"]`)?.getAttribute('data-state')).toBe('disabled');
+      }
+    } finally { mount.unmount(); }
+  });
+
+  it('binds the projected native state paint at the actual button root and label', () => {
+    const original = createSurfaceContext();
+    const theme = { ...original.theme, surfaces: { button: {
+      root: { base: { backgroundColor: 'rgb(1, 2, 3)' }, states: { disabled: { backgroundColor: 'rgb(12, 34, 56)' } } },
+      label: { base: { color: 'rgb(4, 5, 6)' }, states: { disabled: { color: 'rgb(65, 43, 21)' } } },
+    } } };
+    for (const platform of ['ios', 'web'] as const) {
+      const mount = mountSurface(<Button title="Painted action" disabled onPress={() => {}} />, createSurfaceContext({ platform, theme }));
+      try {
+        const button = findButton(mount.container);
+        const label = button.querySelector<HTMLElement>('[data-part="label"]')!;
+        if (platform === 'ios') {
+          expect(button.style.backgroundColor).toBe('rgb(12, 34, 56)');
+          expect(label.style.color).toBe('rgb(65, 43, 21)');
+        } else {
+          expect(button.style.backgroundColor).not.toBe('rgb(12, 34, 56)');
+          expect(label.style.color).not.toBe('rgb(65, 43, 21)');
+        }
+      } finally { mount.unmount(); }
+    }
+  });
+
+  it('announces the pressable value on the real web element and updates it', async () => {
+    const mount = mountThroughReactNativeWeb(<HappierPressable testID="scope" onPress={() => {}}
+      accessibilityLabel="Comparison scope" accessibilityValue={{ min: 0, max: 5, now: 0, text: 'All changes' }} />);
+    try {
+      const control = findButton(mount.container);
+      expect(control.getAttribute('aria-valuemin')).toBe('0');
+      expect(control.getAttribute('aria-valuemax')).toBe('5');
+      expect(control.getAttribute('aria-valuenow')).toBe('0');
+      expect(control.getAttribute('aria-valuetext')).toBe('All changes');
+      await mount.render(<HappierPressable onPress={() => {}} accessibilityValue={{ text: 'Working tree' }} />);
+      expect(control.getAttribute('aria-valuetext')).toBe('Working tree');
+      expect(control.hasAttribute('aria-valuenow')).toBe(false);
+      await mount.render(<HappierPressable onPress={() => {}} />);
+      expect(control.hasAttribute('aria-valuetext')).toBe(false);
+    } finally { mount.unmount(); }
+  });
+
   it('exposes none, mixed, all, then none for a controlled checkbox group', () => {
     function GroupCheckbox() {
       const states = [false, 'mixed', true] as const;
@@ -132,7 +248,8 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     });
     expect(mount.container.querySelector('[data-testid="compound-value"]')?.textContent).toBe('0');
     expect(key.defaultPrevented).toBe(false);
-    expect(control.tabIndex).toBe(-1);
+    expect(control.tabIndex).toBe(busy ? 0 : -1);
+    expect(control.getAttribute('aria-disabled')).toBe('true');
     mount.unmount();
   });
 
@@ -292,6 +409,25 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     mount.unmount();
   });
 
+  it.each([
+    { name: 'a long label', icon: false },
+    { name: 'a leading glyph', icon: true },
+  ])('keeps its idle box while busy, with $name (spinner over the hidden content)', ({ icon }) => {
+    const mount = mountSurface(
+      <Button title="Review this pull request with Claude Code" busy testID="busy"
+        {...(icon ? { icon: <View testID="glyph" style={{ width: 16, height: 16 }} /> } : {})} />,
+    );
+    const spinner = mount.container.querySelector<HTMLElement>('[data-testid="busy-spinner"]');
+    expect(spinner).not.toBeNull();
+    // The spinner takes no room in the row: it is laid over the content, which keeps its box (glyph and words).
+    const overlay = spinner?.closest<HTMLElement>('[data-testid="busy-spinner-overlay"]');
+    expect(overlay === null || overlay === undefined ? null : getComputedStyle(overlay).position).toBe('absolute');
+    expect(mount.container.textContent).toContain('Review this pull request with Claude Code');
+    if (icon) expect(mount.container.querySelector('[data-testid="glyph"]')).not.toBeNull();
+    expect(findButton(mount.container).getAttribute('aria-busy')).toBe('true');
+    mount.unmount();
+  });
+
   it('does not steal focus moved to a sibling after an Enter-activated pending press settles', async () => {
     let settle: () => void = () => {};
     const pending = new Promise<void>((resolve) => { settle = resolve; });
@@ -310,7 +446,7 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
 
     expect(button.getAttribute('aria-busy')).toBe('true');
     expect(button.getAttribute('aria-disabled')).toBe('true');
-    expect(button.disabled).toBe(true);
+    expect(document.activeElement).toBe(button);
     await act(async () => { sibling?.focus(); });
     expect(document.activeElement).toBe(sibling);
 
@@ -323,7 +459,7 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     mount.unmount();
   });
 
-  it('returns focus after an Enter-activated pending press settles with no newer focus target', async () => {
+  it('keeps the Enter opener focused so a pending press can open a dialog', async () => {
     let settle: () => void = () => {};
     const pending = new Promise<void>((resolve) => { settle = resolve; });
     const mount = mountSurface(<Button title="Refresh findings" onPress={() => pending} testID="refresh" />);
@@ -331,8 +467,7 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
 
     await act(async () => { button.focus(); });
     await activateWithEnter(button);
-    await act(async () => { button.blur(); });
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(button);
 
     await act(async () => {
       settle();
@@ -390,7 +525,7 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     mount.unmount();
   });
 
-  it('waits for caller-owned busy state to settle before restoring Enter focus', async () => {
+  it('keeps the Enter opener focused until caller-owned busy state settles', async () => {
     let settleInternal: () => void = () => {};
     let settleCallerBusy: () => void = () => {};
     const internal = new Promise<void>((resolve) => { settleInternal = resolve; });
@@ -416,15 +551,16 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
 
     await act(async () => { button.focus(); });
     await activateWithEnter(button);
-    await act(async () => { button.blur(); });
     await act(async () => {
       settleInternal();
       await internal;
     });
-    expect(document.activeElement).toBe(document.body);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(button);
 
     await act(async () => { settleCallerBusy(); });
 
+    expect(button.getAttribute('aria-busy')).not.toBe('true');
     expect(document.activeElement).toBe(button);
     mount.unmount();
   });
@@ -674,9 +810,9 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
   it('puts a plain button on the text edge of a section whose action sits on its own line without changing its box', () => {
     const plain = (stacked: boolean) => {
       const mount = mountSurface(
-        <HappierSectionActionStackedContext.Provider value={stacked}>
+        <HappierTextActionEdgeContext.Provider value={stacked ? 'start' : null}>
           <Button variant="plain" title="Start a conversation" onPress={() => {}} />
-        </HappierSectionActionStackedContext.Provider>,
+        </HappierTextActionEdgeContext.Provider>,
       );
       const style = getComputedStyle(findButton(mount.container));
       const edge = { left: style.left, marginLeft: style.marginLeft };
@@ -689,5 +825,24 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     // the label and flipped the section header between inline and stacked.
     expect(plain(true).left).toMatch(/^-\d/);
     expect(plain(true).marginLeft).not.toMatch(/^-/);
+  });
+
+  it("puts a plain button that ends a row on that row's trailing edge, keeping its box and hit area", () => {
+    const mount = mountSurface(
+      <HappierTextActionEdgeContext.Provider value="end">
+        <Button variant="plain" title="Select" onPress={() => {}} />
+      </HappierTextActionEdgeContext.Provider>,
+    );
+    const ended = getComputedStyle(findButton(mount.container));
+    mount.unmount();
+    const free = mountSurface(<Button variant="plain" title="Select" onPress={() => {}} />);
+    const resting = getComputedStyle(findButton(free.container));
+    free.unmount();
+    // Its label meets the trailing edge: the trailing inset moves to the leading side, so the box (the hit area)
+    // keeps its width and never moves past the edge, where it would scroll the row sideways.
+    expect(ended.paddingRight).toBe('0px');
+    expect(parseFloat(ended.paddingLeft) + parseFloat(ended.paddingRight))
+      .toBe(parseFloat(resting.paddingLeft) + parseFloat(resting.paddingRight));
+    expect(ended.left).not.toMatch(/^\d*[1-9]/);
   });
 });

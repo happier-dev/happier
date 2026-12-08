@@ -14,6 +14,9 @@ function ultracodeOption(id: string) {
 }
 
 describe('CLAUDE_STATIC_MODELS usage labels', () => {
+    it('publishes a display name for the observed Sonnet 5.5 identity', () => {
+        expect(model('claude-sonnet-5-5')).toMatchObject({ id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' });
+    });
     it('publishes Haiku 5.5 under its own catalog identity', () => {
         expect(model('claude-haiku-5-5')).toMatchObject({ id: 'claude-haiku-5-5', name: 'Haiku 5.5' });
         expect(model('claude-haiku-4-5')).toMatchObject({ id: 'claude-haiku-4-5', name: 'Haiku 4.5' });
@@ -50,10 +53,6 @@ describe('CLAUDE_STATIC_MODELS ultracode option', () => {
         }
     });
 
-    it('names the forced effort level in the ultracode description', () => {
-        expect(ultracodeOption('claude-opus-5')?.description).toContain('XHigh');
-    });
-
     it('never models ultracode as a reasoning_effort level', () => {
         for (const descriptor of CLAUDE_STATIC_MODELS) {
             const effort = descriptor.modelOptions?.find((option) => option.id === 'reasoning_effort');
@@ -64,6 +63,12 @@ describe('CLAUDE_STATIC_MODELS ultracode option', () => {
 });
 
 describe('CLAUDE_STATIC_MODELS extended-context variant declaration', () => {
+    it('publishes the standard context of opt-in models independently of their 1M variant', () => {
+        for (const id of ['claude-sonnet-4-6', 'claude-opus-4-6']) {
+            expect(model(id).contextWindowTokens, id).toBe(200_000);
+        }
+    });
+
     it('declares the [1m] variant only for opt-in 1M models', () => {
         expect(model('claude-sonnet-4-6').extendedContextModelId).toBe('claude-sonnet-4-6[1m]');
         expect(model('claude-opus-4-6').extendedContextModelId).toBe('claude-opus-4-6[1m]');

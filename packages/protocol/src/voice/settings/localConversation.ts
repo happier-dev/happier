@@ -1,13 +1,18 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
 import { AGENT_PERMISSION_INTENTS_V1 as PERMISSION_INTENTS, parseAgentPermissionIntentV1Alias as parsePermissionIntentAlias } from '../../runtime/permissionIntentV1.js';
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
-import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
+import { readAgentConnectedAccountServiceKeysV1 } from '../../teams/credentials/teamCredentialModelCatalogV1.js';
 import { ProviderConnectionIdSchema } from '../../providers/ids.js';
-import { z } from 'zod/mini';
+import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { projectNativeJsonValueForTransport, type JsonValue } from '../../json/strictJsonValue.js';
+import { SessionAuthoringSelectionFieldsV1 } from '../../sessions/authoring/selectionFieldsV1.js';
 
 import { VoiceLocalSttSchema } from './localStt.js';
 import { VoiceLocalTtsSchema } from './localTts.js';
@@ -50,6 +55,13 @@ export const VoiceLocalConversationProviderChatSchema = z.discriminatedUnion('st
   }),
 ]);
 
+// The JSON projector omits optional undefined members from the already-validated Session shape.
+export const VoiceAgentConnectedServicesSchema = z.nullable(z.pipe(ConnectedServiceBindingsV2Schema,
+  z.transform(value => projectNativeJsonValueForTransport(value) as ConnectedServiceBindingsV2 & JsonValue)));
+const SessionEffortSchema = SessionAuthoringSelectionFieldsV1.sessionConfigOptionOverrides;
+export const VoiceAgentEffortSchema = z.pipe(SessionEffortSchema,
+  z.transform(value => projectNativeJsonValueForTransport(value) as z.infer<typeof SessionEffortSchema> & JsonValue));
+
 export const VoiceLocalConversationSchema = z.object({
   conversationMode: z._default(z.enum(['direct_session', 'agent']), 'direct_session'),
   stt: zMini.prefault(VoiceLocalSttSchema, {}),
@@ -72,16 +84,18 @@ export const VoiceLocalConversationSchema = z.object({
        * `null` for bundled Agents, which need no contribution identity.
        */
       agentIdentity: VoiceAgentSelectionIdentitySchema,
+      // Absent means the selected Agent's Account defaults, as in New Session.
+      connectedServices: z.optional(VoiceAgentConnectedServicesSchema),
       // Read-only legacy migration inputs. Canonical machine selection is root-owned.
       machineTargetMode: z._default(z.enum(['auto', 'fixed']), 'auto'),
       machineTargetId: z._default(z.nullable(z.string()), null),
       autoTargetMachineId: z._default(z.nullable(z.string()), null),
       stayInVoiceHome: z._default(z.boolean(), false),
       teleportEnabled: z._default(z.boolean(), true),
-      rootSessionPolicy: z._default(z.enum(['single', 'keep_warm']), 'single'),
-      maxWarmRoots: z._default(z.number().check(z.int(), z.positive()), 3),
+      rootSessionPolicy: z._default(z.enum(['continue', 'new']), 'continue'),
       voiceHomeSubdirName: z._default(z.string(), 'voice-agent'),
-      permissionIntent: z._default(z.enum(PERMISSION_INTENTS), 'read-only'),
+      permissionIntent: z._default(z.enum(PERMISSION_INTENTS), 'default'),
+      sessionConfigOptionOverrides: z.optional(VoiceAgentEffortSchema),
       idleTtlSeconds: z._default(z.number().check(z.int(), z.positive()), 1800),
       bootstrapTimeoutMs: z._default(z.number().check(z.int(), z.positive()), 60000),
       prewarmOnConnect: z._default(z.boolean(), true),
@@ -107,8 +121,10 @@ export const VoiceLocalConversationSchema = z.object({
         }), {}),
       chatModelSource: z._default(z.enum(['session', 'custom']), 'custom'),
       chatModelId: z._default(z.string(), 'default'),
+      chatModelSelection: z._default(z.nullable(z.union([ProviderBoundModelRefSchema, TeamCredentialProviderModelSelectionV1Schema])), null),
       commitModelSource: z._default(z.enum(['chat', 'session', 'custom']), 'chat'),
       commitModelId: z._default(z.string(), 'default'),
+      commitModelSelection: z._default(z.nullable(z.union([ProviderBoundModelRefSchema, TeamCredentialProviderModelSelectionV1Schema])), null),
       providerChat: z._default(z.nullable(VoiceLocalConversationProviderChatSchema), null),
       verbosity: z._default(z.enum(['short', 'balanced']), 'short'),
     }), {}),
@@ -131,6 +147,23 @@ export const VoiceLocalConversationSchema = z.object({
 });
 
 export type VoiceLocalConversationSettings = z.infer<typeof VoiceLocalConversationSchema>;
+
+/** An explicit native choice must suppress Account defaults at daemon launch. */
+export function projectVoiceAgentConnectedServices(
+  agent: Pick<VoiceLocalConversationSettings['agent'], 'connectedServices'>,
+  connectedAccounts?: readonly Readonly<{ service: PluginContributionIdentityV1 }>[],
+): ConnectedServiceBindingsV2 | undefined {
+  const bindings = agent.connectedServices;
+  if (bindings === null) return { v: 2, bindingsByServiceId: {} };
+  if (!bindings || !connectedAccounts) return bindings;
+  const entries = Object.entries(bindings.bindingsByServiceId);
+  if (entries.length === 0) return bindings;
+  const declared = new Set<string>(readAgentConnectedAccountServiceKeysV1(connectedAccounts));
+  const applicable = entries.filter(([serviceId]) => declared.has(serviceId));
+  if (applicable.length === entries.length) return bindings;
+  // A stale-only map cannot stand in for an explicit native sign-in choice.
+  return applicable.length ? { v: 2, bindingsByServiceId: Object.fromEntries(applicable) } : undefined;
+}
 
 export function stripLegacyLocalConversationOwnership(
   value: VoiceLocalConversationSettings,
@@ -155,7 +188,7 @@ export function normalizeLegacyLocalConversationInput(input: unknown): unknown {
   const normalizeString = (candidate: unknown): unknown => typeof candidate === 'string' ? candidate.trim() : candidate;
   const networkTimeout = Number(value.networkTimeoutMs);
   const legacyPermissionIntent = typeof agent?.permissionPolicy === 'string'
-    ? parsePermissionIntentAlias(agent.permissionPolicy)
+    ? agent.permissionPolicy === 'default' ? 'read-only' : parsePermissionIntentAlias(agent.permissionPolicy)
     : null;
   const canonicalPermissionIntent = typeof agent?.permissionIntent === 'string'
     ? parsePermissionIntentAlias(agent.permissionIntent)
@@ -173,6 +206,8 @@ export function normalizeLegacyLocalConversationInput(input: unknown): unknown {
       ? {
           agent: {
             ...agentWithoutLegacyPermissionPolicy,
+            rootSessionPolicy: agent.rootSessionPolicy === 'single' || agent.rootSessionPolicy === 'keep_warm'
+              ? 'continue' : agent.rootSessionPolicy,
             agentSource: normalizeString(agent.agentSource),
             agentId: normalizeString(agent.agentId),
             machineTargetMode: normalizeString(agent.machineTargetMode),

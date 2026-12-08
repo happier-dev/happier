@@ -1,104 +1,44 @@
-# iOS Simulator Helper — architecture & legal/TOS posture
+# iOS simulator producer
 
-This documents the first-party `happier-ios-simulator-helper`: the out-of-process macOS binary that
-powers the iOS branch of the device-preview tier (live screen stream + native input). It is the iOS
-analog of the vendored Android scrcpy server. It also records the **App Store / Apple TOS posture**
-for its dependency on Apple's private CoreSimulator/SimulatorKit frameworks (finding #59).
+In 0.3 development source, the daemon's iOS simulator adapter uses a bundled native producer for live frames and input. Android continues to use the bundled scrcpy server. Both feed the same capture registry, Machine stream relay, encrypted transport, shared player and control lease.
+The iOS producer currently targets macOS arm64 with Xcode and CoreSimulator installed. Discovery asks `xcrun --find simctl` for the active developer selection and uses `xcrun simctl list devices --json` to include running and stopped simulators. A stopped device remains discoverable without advertising capture.
+## Runtime ownership
 
-## Why a separate, out-of-process, signed binary
+| Responsibility | Owner |
+| --- | --- |
+| Bundled addon and adjacent framework | `apps/cli/assets/ios/producer/**` |
+| Packaged asset resolution and native ABI availability | `apps/cli/src/daemon/devices/simulator/ios/native.ts` |
+| Capture, input and native-session teardown | `apps/cli/src/daemon/devices/simulator/ios/nativeSession.ts` |
+| Device discovery and capability projection | `apps/cli/src/daemon/devices/simulator/ios/discovery.ts` |
+| Platform dispatch | `apps/cli/src/daemon/devices/simulator/platform/ios.ts` |
+| Devices-role composition | `apps/cli/src/daemon/roles/devices/entry.ts` |
+| Device commands and screenshots | `apps/cli/src/daemon/devices/simulator/operations/deviceOperations.ts` |
 
-Capturing a booted simulator's framebuffer and injecting native input requires Apple's
-**private** `CoreSimulator` and `SimulatorKit` frameworks. These are not part of the public SDK;
-they live inside the active Xcode developer directory under `Library/PrivateFrameworks`.
+`resolveCliRuntimeAssetPath` locates `native/serve-sim-native.node`. Its adjacent LiveKitWebRTC framework is part of the bundled closure. Loading uses the daemon's existing JavaScript runtime; it does not invoke a system Node executable or a package manager. The addon uses Apple's private CoreSimulator and SimulatorKit frameworks on the developer's Mac. Those frameworks are used by the daemon-side producer, not the mobile viewer.
+The loader's typed result decides native availability once for the devices role. Unsupported hosts, missing assets, dynamic-loader failures and an incompatible native ABI produce unavailable health with a diagnostic cause. Discovery consumes that same result. A device advertises capture only when the loaded producer and its capture/input wiring exist.
+## Frames and controls
+The native session creates a producer for each device. H.264 AVCC metadata and encoded frames retain the producer's envelope; MJPEG frames use the same generic capture adapter. Admitted stream caps bound encoder settings. Pause detaches the native capture subscription; resume attaches it again. A keyframe request restarts capture. Stopping the stream or devices role unsubscribes and stops its native capture sessions.
+The shared input layer and simulator Actions send typed controls through the existing control lease. The native session selects the active capture by source id and uses that capture's actual screen dimensions for HID input. Supported controls are reported by the producer owner. Unsupported controls and failed native input return typed refusals rather than accepted acknowledgements.
+Native app viewers host the shared web H.264 decoder in `react-native-webview`; encoded carrier batches cross the existing chunked WebView bridge. The native input layer stays above the noninteractive video surface and retains the same control lease. A lost WebView process reopens the existing relay, decoder failures settle into the viewer's Retry flow, and leaving the viewer closes the decoder and relay subscription.
+Device boot/power-off, app lifecycle, deep links, test settings and screenshots remain owned by the simulator device-operation Actions. A screenshot produces image media through the existing Session attachment path; it is separate from requesting a video keyframe.
+Hosts other than the Machine's daemon (the app, CLI, external MCP and Session MCP) share one client, `packages/protocol/src/devices/simulator/runtimeActionClient.ts`. It sends `devices.simulator.list` and the preview controls to the addressed Machine (the explicit Machine target, otherwise the Session's Machine) over the simulator Machine RPC methods. Home's Machine RPC route policy admits the caller to that Machine (`use` role) and its refusal reaches the caller unchanged. Device-operation Actions are whole Actions. The app, the CLI and external MCP send them through the original-Account Machine Action transport (`dispatchOriginalAccountMachineAction` in `cliActionDeps/machineTransport.ts`): Home admits the requester, and the addressed Machine's daemon executes. That invocation contract carries only host and Plugin callers, so an ordinary Session's MCP gets `simulator_action_route_unavailable` for device operations. A daemon-hosted caller with an installed runtime answers only for its own Machine. When the call addresses another Machine, it goes through the Machine transport.
+## Availability and recovery
+This is development-source behavior, not a declaration of release availability. The native dependency must load on the host before preview can be offered. Install/select Xcode when simulator tooling is unavailable; repair the bundled producer installation when its native loader reports missing or incompatible assets. Retry through the existing simulator flow after correcting the reported prerequisite.
+The bundled upstream addon is ad-hoc signed by its publisher. Release signing and hardened-runtime compatibility remain release-validation obligations. There is no first-party Swift helper build, helper digest pin, helper signature/notarization probe or local development-helper fallback in this path. The bundled dependency retains its license and attribution files.
+The native producer includes its own IOSurface polling and idle frame behavior. No claim is made that closing an input stream changes that upstream implementation into a push-only producer. Happier releases its native capture subscriptions when their stream lifecycle ends.
 
-The posture that keeps this defensible and App-Store-safe:
+## Simulator accessibility Actions (0.3 development)
 
-- **Containment by separation.** The private-framework dependency lives **only** in this standalone
-  helper binary. It is never linked into, bundled with, or reachable from any App-Store-distributed
-  Happier build. The App Store binary contains zero private-framework symbols.
-- **Local developer tool, not a shipped product feature.** The helper drives a developer's **own
-  local Xcode simulator** on the developer's own Mac. It is a development/QA affordance — the same
-  category as `xcrun simctl`, scrcpy, or Xcode's own tooling — not a capability exposed to end users
-  of a published app.
-- **Out-of-process.** The helper runs as a separate child process launched by the daemon. The daemon
-  itself does not link the private frameworks; it speaks a JSON wire protocol over stdio. A
-  private-framework symbol/availability mismatch surfaces as a typed `unavailable` reason rather than
-  crashing or tainting the host.
-- **dlopen, not build-time link.** The helper resolves the private frameworks at runtime from the
-  active developer dir via `dlopen`; it does not weak-link them at build time, so the build does not
-  depend on their presence and an incompatible Xcode fails closed (`private_framework_symbol_mismatch`).
-- **Trusted, signed, notarized.** The helper is treated as a trusted first-party diagnostics/control
-  channel. It is launched only after Developer ID signature + notarization + digest verification, and
-  only ever through the daemon's binary-safe process starter (which refuses Node/package-manager
-  runtimes). See "Trust chain" below.
+`devices.simulator.accessibility.snapshot` reads the foreground iOS simulator application's native
+accessibility tree, including identifiers, labels, values, frames and explicit truncation.
+`devices.simulator.accessibility.press` resolves a unique identifier in XCTest at the time of the
+effect and synthesizes the press there. Missing, ambiguous, disabled or non-hittable elements return
+a typed failure. Neither Action uses preview image coordinates or claims a successful effect from a
+keyframe request. Snapshot is read-only; press uses the existing Action consent policy.
 
-This mirrors how the Android scrcpy server is vendored and pinned, and how the desktop (Tauri) build
-signs/notarizes with the same Developer ID identity.
-
-## Components (canonical owners)
-
-| Concern | Owner |
-|---|---|
-| Native source (Swift) | `apps/cli/native/simulator/ios-helper/**` |
-| Wire protocol (TS contract) | `apps/cli/src/daemon/devices/simulator/ios/helperProtocol.ts` |
-| Health schema | `packages/protocol/src/devices/simulator/iosV1.ts` |
-| Build + sign + notarize + staple + vendor | `apps/cli/scripts/buildIosSimulatorHelper.mjs` |
-| Vendored artifact + manifest | `apps/cli/assets/ios/simulator-helper/**` |
-| Digest pin (compute-at-build, verify-at-launch) | `apps/cli/src/daemon/devices/simulator/ios/helperPin.ts` |
-| Artifact resolver (digest + signature + version) | `apps/cli/src/daemon/devices/simulator/ios/helperArtifact.ts` |
-| Gatekeeper signature verifier (`codesign`/`spctl`/`stapler`) | `apps/cli/src/daemon/devices/simulator/ios/signature.ts` |
-| Probe lifecycle (health probe + process start) | `apps/cli/src/daemon/devices/simulator/ios/helper.ts` |
-| **Stream + input session owner** | `apps/cli/src/daemon/devices/simulator/ios/helperSession.ts` |
-| Frame producer (helper frame → capture frame) | `apps/cli/src/daemon/devices/simulator/ios/helperFrameProducer.ts` |
-| Input dispatch (control → helper command) | `apps/cli/src/daemon/devices/simulator/ios/input.ts` |
-| Platform adapter (discovery + dispatch) | `apps/cli/src/daemon/devices/simulator/platform/ios.ts` |
-| Daemon wiring | `apps/cli/src/daemon/startup/startDaemonSessionControlRuntime.ts` |
-
-## The session owner (capture + input from one process)
-
-`createIosSimulatorHelperSession` owns a single long-lived `--daemon-json` helper child with piped
-stdio. It is BOTH:
-
-- the **capture producer** — `openStream` registers a frame consumer; the owner parses newline-
-  delimited JSON from the helper's stdout and routes `frame` messages to the matching consumer, which
-  feeds the canonical `server_relay` capture path; and
-- the **input sender** — `sendCommand` writes a serialized control command to the helper's stdin and
-  resolves on the correlated `control_ack` (with timeout + fail-closed on process exit).
-
-This is the iOS analog of the Android scrcpy server handle, which serves both the raw video stream
-and the control socket from one server process. Tap/swipe/keyboard/hardware-button controls map
-through `helperProtocol.ts`'s serializer and the helper's `InputDispatcher`.
-
-## Trust chain (fail-closed end to end)
-
-1. **Pin** — `helperPin.ts` reads the vendored `manifest.json`. Only a `pinned_signed_notarized_helper`
-   + `prebuilt-signed` manifest with a real version and non-placeholder sha256 yields a real pin;
-   everything else (unbuilt, dev build, placeholder digest, malformed) falls back to the all-zero
-   placeholder pin.
-2. **Resolve** — `helperArtifact.ts` rejects the placeholder digest up front, then re-hashes the bytes
-   on disk and requires the digest to match the pin.
-3. **Sign** — `signature.ts` runs `codesign --verify --strict --deep`, `spctl --assess --type execute`,
-   and (optionally) `stapler validate`. Trust is derived only from a daemon-side assessment of the
-   bytes, never a caller assertion. Non-macOS hosts fail closed.
-4. **Probe** — the helper's `--health-json` must report `available` with the expected codec/input
-   capabilities before the streaming process is started.
-5. **Launch** — only then does the daemon construct the session owner and advertise capture/input.
-
-If any step fails, iOS capture stays `unavailable` with a precise typed reason and no helper runs.
-
-## Producing the signed artifact (the one external step)
-
-Code-signing/notarization requires the user's Apple Developer ID and cannot be performed in this
-repo's automation. On macOS, with the same Developer ID identity used for the desktop DMG:
-
-```
-node apps/cli/scripts/buildIosSimulatorHelper.mjs \
-  --version <semver> \
-  --signing-identity "Developer ID Application: <NAME> (<TEAMID>)" \
-  --notary-profile <notarytool-keychain-profile>
-```
-
-This builds (universal arm64+x86_64), codesigns (hardened runtime + secure timestamp), notarizes
-(`xcrun notarytool submit --wait`), staples, vendors the binary + sidecar, and rewrites
-`manifest.json`. The daemon pin is then derived from that manifest automatically — no source edit.
-Run the iOS argent QA gate on a booted simulator before relying on the flip.
+The daemon's `ios/accessibility.ts` owns the guest AX/XCTest adapter. It uses bundled native sources
+and the selected full Xcode installation through `xcrun`/`xcodebuild`, with owned temporary build
+files removed after the request. Inventory advertises these operations only when their native
+sources and tooling are available; preview capture health is independent. Android, missing assets
+and unavailable Xcode tooling return `simulator_accessibility_unavailable`. The native dependency
+closure must be applied before this development capability is advertised by default.

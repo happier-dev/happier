@@ -1,18 +1,30 @@
-import { ManagedListInputV1Schema, ManagedGetInputV1Schema, ManagedCancelInputV1Schema, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
+import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
+import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { isManagedOpaquePresetMachineV1, redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { projectAdmittedManagedMachinePresetForRecipientV1, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { listSavedSecretReferenceCarrierPathsV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { Prisma } from '@prisma/client';
+import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx, resolveEffectiveMachineRoleInTx } from "@/app/machines/machineAccess";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx } from "@/app/machines/machineAccess";
 import {
-    ManagedMachineError, readManagedMachineInTx, projectManagedMachineInTx,
-    invalidateManagedMachineInTx, projectManagedMachine, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine,
+    ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
+    invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine,
     inManagedMachinePublicationTx,
-    projectManagedMachinesInTx,
+    projectManagedControllerAccess,
+    readManagedAdmissionState,
+    hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
+    resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
 } from "./managedRows";
+import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 
 type ManagedResourceDependencyTarget =
     | Readonly<{ kind: "account"; accountId: string }>
@@ -29,34 +41,72 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
         ? await tx.savedSecretResource.findMany({ where: { ownerAccountId: target.accountId }, select: { id: true } }) : [];
     const machineIds = new Set(machines.map(machine => machine.id));
     const secretIds = new Set(secrets.map(secret => secret.id));
-    const rows = await tx.managedMachine.findMany({
-        where: {
-            allocation: { in: ["may-exist", "bound"] },
+    const owned = target.kind === 'account' ? { custodianAccountId: target.accountId } : {};
+    const read = (where: Prisma.ManagedMachineWhereInput) => tx.managedMachine.findMany({
+        where: { allocation: { in: ["may-exist", "bound"] }, ...where,
             ...(target.kind === "plugin" || target.kind === "connected-account" ? { custodianAccountId: target.accountId } : {}),
             ...(target.kind === "plugin" && target.controller ? {
                 controllerMachineId: target.controller.machineId, controllerInstallationId: target.controller.installationId,
             } : {}),
         },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { ...managedMachineProjectionSelect, createdAt: true },
     });
+    const rows = await read(target.kind === 'account' ? owned
+        : target.kind === 'saved-secret'
+            ? { bootstrapCredentialRef: jsonPathEquals(['resourceId'], target.resourceId) }
+            : { presetId: null });
+    if (target.kind === 'account') {
+        // Keep the controller query's existing SQLite allowance for allocation,
+        // custody exclusion, and compiler overhead near the portable bind limit.
+        const fixedBindings = 6;
+        // Custodian and controller selections are disjoint.
+        for (const ids of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 1, fixedBindings })) {
+            rows.push(...await read({ controllerMachineId: { in: [...ids] }, NOT: owned }));
+        }
+        // Bootstrap references are selected by the owned secrets, never by
+        // secret-owner Account on the retained allocation (shared references cross Accounts).
+        // Each JSON equality binds path/value for comparison and type qualification.
+        for (const ids of portableQueryChunks({ values: [...secretIds], bindingsPerValue: 4, fixedBindings })) {
+            rows.push(...await read({ OR: ids.map(id => ({ bootstrapCredentialRef: jsonPathEquals(['resourceId'], id) })),
+                NOT: owned }));
+        }
+        rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
+    }
     const dependencies: ManagedResourceDependencyV1[] = [];
-    for (const row of rows) {
-        const bootstrap = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-        const launch = target.kind === "plugin" || target.kind === "connected-account" ? readManagedLaunchSnapshot(row.launch) : undefined;
-        const credentials = launch?.credentials?.map(credential => credential.account) ?? [];
-        const setupReferencesSecret = (resourceId: string) => listSavedSecretReferenceCarrierPathsV1(row.environmentSetup,
-            { secretId: `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${resourceId}` }).length > 0;
-        const matches = target.kind === "account"
-            ? row.custodianAccountId === target.accountId || machineIds.has(row.controllerMachineId)
-                || (bootstrap.success && secretIds.has(bootstrap.data.resourceId))
-                || [...secretIds].some(setupReferencesSecret)
-            : target.kind === "saved-secret"
-                ? (bootstrap.success && bootstrap.data.resourceId === target.resourceId) || setupReferencesSecret(target.resourceId)
-                : target.kind === "plugin"
-                    ? launch?.provider.pluginId === target.pluginId || credentials.some(credential => credential.service.pluginId === target.pluginId)
-                    : credentials.some(credential => sameQualifiedConnectedAccountRef(credential, target.ref));
+    // A controller-owned allocation can also carry a matching bootstrap
+    // reference; project it once after the bounded independent selections.
+    const selectedRows = target.kind === 'account' ? new Map(rows.map(row => [row.id, row])).values() : rows;
+    for (const row of selectedRows) {
+        let matches: boolean;
+        if (target.kind === 'account' || target.kind === 'saved-secret') {
+            const bootstrap = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+            matches = target.kind === 'account'
+                ? row.custodianAccountId === target.accountId
+                    || (row.controllerMachineId !== null && machineIds.has(row.controllerMachineId))
+                    || (bootstrap.success && secretIds.has(bootstrap.data.resourceId))
+                : bootstrap.success && bootstrap.data.resourceId === target.resourceId;
+        } else {
+            const launch = readManagedLaunchSnapshot(row.launch);
+            const credentials = launch?.credentials?.flatMap(credential => 'account' in credential ? [credential.account] : []) ?? [];
+            matches = target.kind === 'plugin'
+                ? launch?.provider.pluginId === target.pluginId || credentials.some(credential => credential.service.pluginId === target.pluginId)
+                : credentials.some(credential => sameQualifiedConnectedAccountRef(credential, target.ref));
+        }
         if (!matches) continue;
-        const machine = projectManagedMachine(row);
+        // Preset Setup dependencies belong to the keyholding reference census.
+        // Home reviews structural custody, including the separately stored bootstrap key.
+        if (isStoredOpaquePresetMachine(row)) {
+            const machine = projectManagedMachineOpaque(row);
+            dependencies.push(ManagedResourceDependencyV1Schema.parse({
+                managedId: machine.id, homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,
+                intentRevision: machine.intentRevision, controller: machine.controller,
+                allocation: machine.allocation, observation: machine.observation, cleanup: machine.cleanup,
+                opaquePreset: true,
+            }));
+            continue;
+        }
+        const machine = projectManagedMachineFull(row);
         dependencies.push(ManagedResourceDependencyV1Schema.parse({
             managedId: machine.id, homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,
             intentRevision: machine.intentRevision, controller: machine.controller, provider: machine.launch.provider,
@@ -72,7 +122,14 @@ export function acceptsManagedResourceDispositions(resources: readonly ManagedRe
     const reviewed = new Map(dispositions.map(disposition => [disposition.managedId, disposition]));
     return reviewed.size === resources.length && resources.every(resource => {
         const disposition = reviewed.get(resource.managedId);
-        return disposition?.responsibility === "manual" && disposition.expectedIntentRevision === resource.intentRevision
+        if (isManagedOpaquePresetResourceDependencyV1(resource)) {
+            return disposition !== undefined && isManagedOpaquePresetResourceDispositionV1(disposition)
+                && disposition.responsibility === 'manual'
+                && disposition.expectedIntentRevision === resource.intentRevision
+                && disposition.expectedAllocation === resource.allocation;
+        }
+        return disposition !== undefined && !isManagedOpaquePresetResourceDispositionV1(disposition)
+            && disposition.responsibility === "manual" && disposition.expectedIntentRevision === resource.intentRevision
             && disposition.expectedAllocation === resource.allocation
             && sameManagedInput(disposition.expectedResource, resource.resource)
             && sameManagedInput(disposition.expectedNativeOperationRef, resource.nativeOperationRef)
@@ -83,52 +140,317 @@ export function acceptsManagedResourceDispositions(resources: readonly ManagedRe
 async function requireHome(tx: Tx, homeId: string) {
     if (await readCurrentServerIdentityId(process.env, tx) !== homeId) throw new ManagedMachineError("permission_denied");
 }
-export async function requireManagedMachineAccessInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, manage: boolean) {
-    const role = await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: row.controllerMachineId });
+export async function requireManagedMachineAccessInTx(tx: Tx,
+    row: Pick<StoredManagedMachine, 'admittedInput' | 'custodianAccountId' | 'controllerMachineId' | 'enrolledMachineId'>,
+    actorAccountId: string, manage: boolean) {
+    if (!manage && isManagedMachineCreator(row, actorAccountId)) return;
+    const role = await resolveManagedMachineRoleInTx(tx, row, actorAccountId);
     if (!role || (manage && role !== "manage")) throw new ManagedMachineError("permission_denied");
 }
-export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get"> }>) {
-    const input = ManagedGetInputV1Schema.parse(params.input);
-    return await inTx(async tx => {
+/** Only explicit admitted requester identity grants creation-scoped access. */
+export function isManagedMachineCreator(row: Pick<StoredManagedMachine, 'admittedInput'>, actorAccountId: string): boolean {
+    const admission = readManagedAdmissionState(row.admittedInput);
+    return admission.enrollmentAccountId === actorAccountId && !admission.resourceBoundSessionEnded;
+}
+/** Current Home fact consumed by target checkout and the finite locality probe. */
+export async function hasManagedRequesterRepositoryCacheInTx(tx: Tx, row: StoredManagedMachine,
+    requesterAccountId: string): Promise<boolean> {
+    const admission = readManagedAdmissionState(row.admittedInput);
+    if (row.archivedAt || row.creationState !== 'active' || row.allocation !== 'bound'
+        || row.retention === null || typeof row.retention !== 'object' || !('kind' in row.retention)
+        || row.retention.kind !== 'until-delete' || row.desired !== 'start'
+        || admission.acquisitionMode !== 'resource-bound' || admission.enrollmentAccountId !== requesterAccountId) return false;
+    if (isStoredOpaquePresetMachine(row)) {
+        return admission.resourceIdentityCommitment !== undefined
+            && await readManagedNativeResourceCommitmentStatusInTx(tx, row, admission.resourceIdentityCommitment) === 'unique';
+    }
+    if (row.resource === null) return false;
+    const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+    const identityPath = declaration?.provisioner.resourceIdentityPath;
+    if (!identityPath) return false;
+    // Opaque preset rows keep native identity sealed; an older peer may refer to this resource.
+    const opaquePeer = await tx.managedMachine.findFirst({ where: {
+        id: { not: row.id }, homeId: row.homeId, custodianAccountId: row.custodianAccountId,
+        controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId,
+        presetId: { not: null }, allocation: 'bound', creationState: 'active', archivedAt: null,
+        admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound'),
+    }, select: { id: true } });
+    if (opaquePeer) return false;
+    const resource = projectManagedMachine(row).resource;
+    return resource !== undefined && await hasUniqueManagedNativeResourceInTx(tx, row, resource, identityPath);
+}
+/** The retained target decides admission at the boundary of native work. */
+export async function admitsManagedTargetInTx(tx: Tx, row: StoredManagedMachine,
+    target: ManagedTargetRequesterV1, purpose?: 'exec'): Promise<boolean> {
+    if (row.archivedAt || row.creationState !== 'active') return false;
+    const { requesterAccountId, committedSessionId } = target;
+    if (target.repositoryPresence) {
+        return hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId);
+    }
+    const roles = await resolveManagedMachineRolesInTx(tx, row, requesterAccountId);
+    if (purpose === 'exec') return roles.guestActivityRole === 'manage';
+    if (roles.resourceRole === 'manage') return true;
+    const admission = readManagedAdmissionState(row.admittedInput);
+    if (admission.acquisitionMode === 'resource-bound') {
+        if (!committedSessionId || !isManagedMachineCreator(row, requesterAccountId)) return false;
+        if (admission.reuseIdle && !await hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId)) return false;
+        return Boolean(await tx.session.findFirst({ where: { id: committedSessionId, accountId: requesterAccountId,
+            managedCreationId: row.id, archivedAt: null }, select: { id: true } }));
+    }
+    return roles.resourceRole !== null;
+}
+/** Creation recovery/cancellation does not grant native power or controller management. */
+export async function requireManagedCreationAccessInTx(tx: Tx,
+    row: Parameters<typeof requireManagedMachineAccessInTx>[1], actorAccountId: string): Promise<'creator' | 'manage'> {
+    if (isManagedMachineCreator(row, actorAccountId)) return 'creator';
+    await requireManagedMachineAccessInTx(tx, row, actorAccountId, true);
+    return 'manage';
+}
+type ManagedMachineActorFacts = Readonly<{ roles: ManagedMachineRoles; creator: boolean }>;
+
+async function readManagedMachineActorFactsInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string): Promise<ManagedMachineActorFacts> {
+    return { roles: await resolveManagedMachineRolesInTx(tx, row, actorAccountId), creator: isManagedMachineCreator(row, actorAccountId) };
+}
+
+function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): boolean {
+    return roles.resourceRole !== null || creator;
+}
+
+export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
+    enrolledMachineId?: string }>) {
+    const { input, actorAccountId } = params;
+    return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
+        if ('creationRequestId' in input) {
+            if (params.enrolledMachineId !== undefined) throw new ManagedMachineError('managed_not_found');
+            const row = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: {
+                homeId: input.homeId, admittedActionRequestId: input.creationRequestId,
+            } } });
+            if (!row) throw new ManagedMachineError('managed_not_found');
+            const root = readManagedAdmissionState(row.admittedInput).continuation?.workflowRoot;
+            const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
+            // Reservation custody and replay of the original Workflow request have distinct authority.
+            let retainedWorkflowRoot: typeof root;
+            if (root?.binding.accountId === actorAccountId && root.binding.serverIdentityId === input.homeId && canReadManagedMachine(facts)) {
+                const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: { encryptionMode: true } });
+                const mode = account && resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+                if (mode?.status === 'ready' && isExternalActionRequestVersionAllowedForAccountModeV1({
+                    accountEncryptionMode: mode.mode, envelopeVersion: root.envelope.v,
+                })) retainedWorkflowRoot = root;
+            }
+            if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot && (root || !facts.creator)) {
+                throw new ManagedMachineError('managed_not_found');
+            }
+            return { ...await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId),
+                ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
+        }
         const row = await readManagedMachineInTx(tx, input);
-        await requireManagedMachineAccessInTx(tx, row, params.actorAccountId, false);
-        return await projectManagedMachineInTx(tx, row);
+        return readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
     });
 }
+
+async function projectManagedMachineReadWithActorFactsInTx(tx: Tx, row: StoredManagedMachine, facts: ManagedMachineActorFacts, actorAccountId: string) {
+    return projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
+}
+
+async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine | undefined, actorAccountId: string, enrolledMachineId?: string) {
+    if (!row || (enrolledMachineId !== undefined && row.enrolledMachineId !== enrolledMachineId)) {
+        throw new ManagedMachineError('managed_not_found');
+    }
+    const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
+    if (!canReadManagedMachine(facts)) throw new ManagedMachineError('permission_denied');
+    return projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
+}
+
+const MANAGED_CONTROLLER_ACCESS_SELECT = {
+    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+} as const;
+type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
+
+function projectManagedMachineWithController(row: StoredManagedMachine, { roles, creator }: ManagedMachineActorFacts,
+    controller: ManagedControllerAccessRow, admittedRole?: 'manage'): ManagedMachineV1 {
+    const machine = projectManagedMachine(row);
+    const role = roles.guestActivityRole;
+    const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
+        ? machine : redactManagedMachineCredentialReferences(machine);
+    const projected = role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine;
+    if ((!creator && role !== 'manage') || !row.controllerMachineId || !row.controllerInstallationId) return projected;
+    const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
+    return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
+}
+
+export async function getManagedMachineBatch({ actorAccountId, input }: Readonly<{
+    actorAccountId: string; input: ManagedGetBatchInputV1;
+}>): Promise<ManagedGetBatchOutputV1> {
+    return inReadSnapshot(async tx => {
+        await requireHome(tx, input.homeId);
+        const managedIds = [...new Set(input.managedIds)];
+        const rowsById = new Map<string, StoredManagedMachine>();
+        for (const ids of portableQueryChunks({ values: managedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.managedMachine.findMany({ where: { homeId: input.homeId, id: { in: [...ids] } } });
+            for (const row of rows) rowsById.set(row.id, row);
+        }
+        const loadedRows = [...rowsById.values()];
+        const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
+            machineIds: loadedRows.flatMap(row => row.custodianAccountId === actorAccountId ? []
+                : [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null)),
+            accountIds: [actorAccountId],
+        });
+        const factsById = new Map<string, ManagedMachineActorFacts>();
+        const controllerIds: string[] = [];
+        for (const row of loadedRows) {
+            const roles = resolveManagedMachineRoles(row, actorAccountId,
+                row.controllerMachineId ? access.get(row.controllerMachineId)?.get(actorAccountId) ?? null : null,
+                row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(actorAccountId) ?? null : null);
+            const facts: ManagedMachineActorFacts = { roles, creator: isManagedMachineCreator(row, actorAccountId) };
+            factsById.set(row.id, facts);
+            if (canReadManagedMachine(facts) && (facts.creator || roles.guestActivityRole === 'manage')
+                && row.controllerMachineId && row.controllerInstallationId) {
+                controllerIds.push(row.controllerMachineId);
+            }
+        }
+        const controllersById = new Map<string, ManagedControllerAccessRow>();
+        for (const ids of portableQueryChunks({ values: [...new Set(controllerIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+            const controllers = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: {
+                id: true, ...MANAGED_CONTROLLER_ACCESS_SELECT,
+            } });
+            for (const controller of controllers) controllersById.set(controller.id, controller);
+        }
+        return { items: managedIds.map(managedId => {
+            const row = rowsById.get(managedId);
+            if (!row) return { managedId, code: 'managed_not_found' as const };
+            const facts = factsById.get(row.id)!;
+            if (!canReadManagedMachine(facts)) return { managedId, code: 'permission_denied' as const };
+            const controller = row.controllerMachineId ? controllersById.get(row.controllerMachineId) ?? null : null;
+            return { managedId, read: projectManagedMachineReadForActor(row, projectManagedMachineWithController(row, facts, controller), actorAccountId) };
+        }) };
+    });
+}
+/** Private native custody and public creator results share one actor-aware projection. */
+export async function projectManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
+    return projectManagedMachineWithActorFactsInTx(tx, row, await readManagedMachineActorFactsInTx(tx, row, actorAccountId), admittedRole);
+}
+
+async function projectManagedMachineWithActorFactsInTx(tx: Tx, row: StoredManagedMachine,
+    facts: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
+    const { roles, creator } = facts;
+    const needsController = (creator || roles.guestActivityRole === 'manage') && row.controllerMachineId && row.controllerInstallationId;
+    const controller = needsController
+        ? await tx.machine.findUnique({ where: { id: row.controllerMachineId! }, select: MANAGED_CONTROLLER_ACCESS_SELECT })
+        : null;
+    return projectManagedMachineWithController(row, facts, controller, admittedRole);
+}
+/**
+ * Account reads of an opaque preset never disclose the audience.  The stored
+ * carrier is exact for this allocation revision, while the recipient envelope
+ * is projected by the protocol owner for just the authenticated reader.
+ */
+export function projectManagedMachineReadForActor(
+    row: Pick<StoredManagedMachine, 'presetId' | 'launch'>,
+    machine: ManagedMachineV1,
+    actorAccountId: string,
+): ManagedMachineReadV1 {
+    if (!isManagedOpaquePresetMachineV1(machine)) return machine;
+    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
+    return {
+        machine,
+        presetContent: projectManagedMachinePresetForRecipientV1({ content, recipients, recipientAccountId: actorAccountId }),
+    };
+}
+export async function projectManagedMachineReadForActorInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, admittedRole?: 'manage'): Promise<ManagedMachineReadV1> {
+    return projectManagedMachineReadForActor(row, await projectManagedMachineForActorInTx(tx, row, actorAccountId, admittedRole), actorAccountId);
+}
 export async function listManagedMachines(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.list"> }>) {
-    const input = ManagedListInputV1Schema.parse(params.input);
+    const { input } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
         // Retiring a controller must not conceal the custodian's retained managed
         // resources, including archived history and outstanding native cleanup.
-        const candidates = await listMachineCandidatesInTx(tx, params.actorAccountId, { includeRevokedOwned: true });
-        const rows = await tx.managedMachine.findMany({ where: { homeId: input.homeId, controllerMachineId: { in: candidates }, archivedAt: input.archived ? { not: null } : null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+        const { sandboxController } = input;
+        const candidates = input.enrolledMachineId || sandboxController ? undefined
+            : await listMachineCandidatesInTx(tx, params.actorAccountId, { includeRevokedOwned: true });
+        // Home, creator JSON path/value and Prisma pagination accompany each ID set.
+        const selections = candidates ? portableQueryChunks({ values: candidates, bindingsPerValue: 2,
+            fixedBindings: 6 + (input.presetId ? 1 : 0) }) : [];
+        const rowsById = new Map<string, StoredManagedMachine>();
+        for (const [index, ids] of (selections.length ? selections : [undefined]).entries()) {
+            const selected = await tx.managedMachine.findMany({ where: { homeId: input.homeId,
+            ...(input.presetId ? { presetId: input.presetId } : {}),
+            ...(input.enrolledMachineId ? { enrolledMachineId: input.enrolledMachineId } : {}),
+            ...(sandboxController ? {
+                controllerMachineId: sandboxController.machineId,
+                controllerInstallationId: sandboxController.installationId,
+                admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound'),
+            } : {}),
+            ...(candidates ? { OR: [
+                ...(ids ? [{ controllerMachineId: { in: [...ids] } }, { enrolledMachineId: { in: [...ids] } }] : []),
+                ...(index === 0 ? [{ admittedInput: jsonPathEquals(['enrollmentAccountId'], params.actorAccountId) },
+                    { custodianAccountId: params.actorAccountId, controllerMachineId: null }] : []),
+            ] } : {}),
+            ...(sandboxController ? { archivedAt: null }
+                : input.archived === 'all' ? {} : { archivedAt: input.archived ? { not: null } : null }),
+            }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+            for (const row of selected) rowsById.set(row.id, row);
+        }
+        const rows = [...rowsById.values()].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime()
+            || left.id.localeCompare(right.id));
         const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
-            machineIds: rows.map(row => row.controllerMachineId), accountIds: [params.actorAccountId],
+            machineIds: rows.flatMap(row => row.custodianAccountId === params.actorAccountId ? []
+                : [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null)),
+            accountIds: [params.actorAccountId],
         });
-        const accessible = rows.filter(row => access.get(row.controllerMachineId)?.get(params.actorAccountId));
-        return { machines: await projectManagedMachinesInTx(tx, accessible) };
+        const role = (row: StoredManagedMachine) => resolveManagedMachineRole(row, params.actorAccountId,
+            row.controllerMachineId ? access.get(row.controllerMachineId)?.get(params.actorAccountId) ?? null : null,
+            row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(params.actorAccountId) ?? null : null);
+        const accessible = rows.filter(row => isManagedMachineCreator(row, params.actorAccountId)
+            || role(row));
+        return { machines: accessible.map(row => {
+            // The owning Account can consume current snapshots written at managed admission.
+            // Shared rows use the checked stored reader.
+            if (row.custodianAccountId === params.actorAccountId) {
+                if (row.presetId === null && !hasStoredOpaquePresetEnvelope(row.launch)) return projectManagedMachineFull(row, 'owned-inventory');
+                if (row.presetRevision !== null && isStoredOpaquePresetMachine(row)) {
+                    const launch = readAdmittedOpaquePresetLaunch(row.launch);
+                    return {
+                        machine: projectManagedMachineOpaque(row, launch),
+                        presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...launch, recipientAccountId: params.actorAccountId }),
+                    };
+                }
+            }
+            const machine = projectManagedMachine(row);
+            const projected = role(row) === 'manage' ? machine : redactManagedMachineCredentialReferences(machine);
+            return projectManagedMachineReadForActor(row, projected, params.actorAccountId);
+        }) };
     });
 }
 /** Cancellation retires creation; only the existing intent owner can perform native cleanup. */
-export async function cancelManagedCreation(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.cancel"> }>) {
-    const input = ManagedCancelInputV1Schema.parse(params.input);
+export async function cancelManagedCreation(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.cancel"> }>,
+    options: Readonly<{ onlyIfUnsubmitted?: boolean; admittedCreationRecovery?: true }> = {}) {
+    const { input } = params;
     return await inManagedMachinePublicationTx(input, async tx => {
         const row = await readManagedMachineInTx(tx, input);
         await requireHome(tx, input.homeId);
-        await requireManagedMachineAccessInTx(tx, row, params.actorAccountId, true);
+        if (!options.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
+        // A refused dispatch can retire only work which never crossed submit.
+        // The allocation predicate below shares that boundary with native admission.
+        if (options.onlyIfUnsubmitted && (row.allocation !== 'unsubmitted'
+            || row.creationState !== 'active' || row.intentRevision !== input.expectedIntentRevision)) {
+            return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
+        }
+        if (readManagedAdmissionState(row.admittedInput).workspaceAttachment) throw new ManagedMachineError('native_intent_unsupported');
         if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError("intent_changed");
-        if (row.creationState !== "active") return { machine: await projectManagedMachineInTx(tx, row) };
+        if (row.creationState !== "active") return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
         if (row.enrolledMachineId) throw new ManagedMachineError("intent_changed");
-        const possibleResource = row.allocation !== "unsubmitted" && row.allocation !== "confirmed-absent";
-        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: null }, data: {
+        const possibleResource = hasPossibleManagedNativeResource(row);
+        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: null,
+            ...(options.onlyIfUnsubmitted ? { allocation: 'unsubmitted' } : {}),
+        }, data: {
             creationState: "canceled", intentRevision: { increment: 1 }, desired: "delete", desiredWhen: "now", desiredAfterMs: null,
             ...(!possibleResource ? { allocation: "confirmed-absent" } : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
         } });
-        if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
+        if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, current);
-        return { machine: await projectManagedMachineInTx(tx, current) };
+        return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };
     });
 }

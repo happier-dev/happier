@@ -1,15 +1,18 @@
 import * as React from 'react';
+import { useSessionListAttentionActivity } from './useSessionListAttentionInteraction';
 import { Platform } from 'react-native';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { captureSessionListPlacementFlight } from './sessionListLayoutFlight';
 import { useSharedValue } from 'react-native-reanimated';
 
 import {
     measureWindowBounds,
+    measureTreeContentBounds,
     TREE_DROP_OVERLAY_KIND_NONE,
     useEntityDragDropRuntime,
     useEntityDropDomBinding,
     useTreeDropAutoscroll,
     useTreeDropRegistry,
-    windowBoundsToContentBounds,
     resolveTreeDropVisualGeometry,
     type TreeContentRow,
     type TreeDropMeasurableRef,
@@ -21,16 +24,11 @@ import {
 } from '@/components/ui/treeDragDrop';
 import { putSessionUnderLead } from '@/components/sessions/work/putSessionUnderLead';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import type { SessionFoldersV1 } from '@/sync/domains/session/folders';
+import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { resolveSessionListSessionRowDragPolicy } from '@/sync/domains/session/listing/sessionListLayout';
-import type {
-    SessionListOrderingModeV1,
-    SessionListOrderingSectionMode,
-} from '@/sync/domains/session/listing/sessionListOrderingRules';
 import {
     type SessionOrganizationMutationScope,
-    writeSessionOrganizationFolderAssignment,
 } from '@/sync/ops/sessionOrganization';
 
 import { buildSessionListDragIntent } from './drag/sessionListDragIntent';
@@ -42,6 +40,7 @@ import type { SessionListDragSnapshot } from './drag/_types';
 import { buildSessionListDragSource } from './drop-resolution/buildSessionListDragSource';
 import { buildSessionListTreeRows } from './drop-resolution/buildSessionListTreeRows';
 import { treeRowId } from './drop-resolution/treeRowId';
+import { SESSION_LIST_SUPPORTING_SECTIONS_NODE } from './sessionListVirtualizedNodes';
 import {
     buildSessionListKeyboardMoveResult,
     type SessionListKeyboardMoveDirection,
@@ -80,22 +79,21 @@ type SessionFolderAssignableSessionItem = Readonly<{
     serverId?: string;
 }>;
 
-type SessionListFolderSortModeV1 = 'foldersFirst' | 'mixed';
-
 export type UseSessionListRowInteractionsInput = Readonly<{
+    presentationScopeKey?: string;
     folderActionsEnabled: boolean;
     isFolderActionsEnabledForServerId: (serverId: string | null | undefined) => boolean;
-    sessionFoldersV1: SessionFoldersV1;
+    sessionSections: readonly SessionSection[];
+    spaceMembershipTargets?: SessionListBaseCommitContext['spaceMembershipTargets'];
+    spaceMembershipSourceSpaceId?: SessionListBaseCommitContext['spaceMembershipSourceSpaceId'];
+    sessionTagIdsBySessionKey?: SessionListBaseCommitContext['sessionTagIdsBySessionKey'];
     listItems: ReadonlyArray<SessionListIndexItem> | null;
     currentGroupOrderMap: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
     currentWorkspaceOrderMap: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
-    sessionListFolderSortModeV1?: SessionListFolderSortModeV1;
-    sessionListOrderingModeV1: SessionListOrderingModeV1;
-    sessionListSectionModeV1: SessionListOrderingSectionMode;
+    sessionListLayoutV1: 'projects' | 'recent_activity';
     manualSessionOrderingEnabled: boolean;
     setSessionListGroupOrderV1: (value: Record<string, string[]>, scope: SessionOrganizationMutationScope) => Promise<void>;
     setSessionWorkspaceOrderV1: (value: Record<string, string[]>, scope: SessionOrganizationMutationScope) => Promise<void>;
-    setSessionFoldersV1: (value: SessionFoldersV1, scope: SessionOrganizationMutationScope) => Promise<void>;
     pinnedKeySet: ReadonlySet<string>;
     sessionTags: Readonly<Record<string, string[]>>;
     setSessionPinForKey: (sessionKey: string, pinned: boolean) => void;
@@ -104,13 +102,23 @@ export type UseSessionListRowInteractionsInput = Readonly<{
     scrollToIndex?: (index: number) => void;
 }>;
 
+type DragGeometryRefresh = {
+    snapshot: SessionListDragSnapshot;
+    running: boolean;
+    pending: boolean;
+    includeSource: boolean;
+};
+
 export function useSessionListRowInteractions(input: UseSessionListRowInteractionsInput) {
+    const setAttentionGestureHeld = useSessionListAttentionActivity();
+    const reducedMotion = useReducedMotionPreference();
     const [draggingSessionKey, setDraggingSessionKey] = React.useState<string | null>(null);
     const [activeDragSnapshot, setActiveDragSnapshot] = React.useState<SessionListDragSnapshot | null>(null);
     const [nativeContextMenuSessionKey, setNativeContextMenuSessionKey] = React.useState<string | null>(null);
     const nativeListScrollInteractionActiveRef = React.useRef(false);
 
     const activeDragSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
+    const geometryRefreshRef = React.useRef<DragGeometryRefresh | null>(null);
     const keyboardScrollTargetRef = React.useRef<string | null>(null);
     // Mounted geometry changes (virtualized rows arriving, scroll, resize) re-select the place under a carry.
     const entityDragRuntime = useEntityDragDropRuntime();
@@ -174,20 +182,20 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     groupOrderRef.current = input.currentGroupOrderMap;
     const workspaceOrderRef = React.useRef(input.currentWorkspaceOrderMap);
     workspaceOrderRef.current = input.currentWorkspaceOrderMap;
-    const sessionFoldersV1Ref = React.useRef(input.sessionFoldersV1);
-    sessionFoldersV1Ref.current = input.sessionFoldersV1;
-    const folderSortModeRef = React.useRef(input.sessionListFolderSortModeV1);
-    folderSortModeRef.current = input.sessionListFolderSortModeV1;
-    const sessionListOrderingModeV1Ref = React.useRef(input.sessionListOrderingModeV1);
-    sessionListOrderingModeV1Ref.current = input.sessionListOrderingModeV1;
-    const sessionListSectionModeV1Ref = React.useRef(input.sessionListSectionModeV1);
-    sessionListSectionModeV1Ref.current = input.sessionListSectionModeV1;
+    const sectionsRef = React.useRef(input.sessionSections);
+    sectionsRef.current = input.sessionSections;
+    const spaceMembershipTargetsRef = React.useRef(input.spaceMembershipTargets);
+    spaceMembershipTargetsRef.current = input.spaceMembershipTargets;
+    const spaceMembershipSourceSpaceIdRef = React.useRef(input.spaceMembershipSourceSpaceId);
+    spaceMembershipSourceSpaceIdRef.current = input.spaceMembershipSourceSpaceId;
+    const sessionTagIdsRef = React.useRef(input.sessionTagIdsBySessionKey);
+    sessionTagIdsRef.current = input.sessionTagIdsBySessionKey;
+    const layoutRef = React.useRef(input.sessionListLayoutV1);
+    layoutRef.current = input.sessionListLayoutV1;
     const manualSessionOrderingEnabledRef = React.useRef(input.manualSessionOrderingEnabled);
     manualSessionOrderingEnabledRef.current = input.manualSessionOrderingEnabled;
     const isFolderActionsEnabledForServerIdRef = React.useRef(input.isFolderActionsEnabledForServerId);
     isFolderActionsEnabledForServerIdRef.current = input.isFolderActionsEnabledForServerId;
-    const setSessionFoldersV1Ref = React.useRef(input.setSessionFoldersV1);
-    setSessionFoldersV1Ref.current = input.setSessionFoldersV1;
     const setSessionListGroupOrderV1Ref = React.useRef(input.setSessionListGroupOrderV1);
     setSessionListGroupOrderV1Ref.current = input.setSessionListGroupOrderV1;
     const setSessionWorkspaceOrderV1Ref = React.useRef(input.setSessionWorkspaceOrderV1);
@@ -210,6 +218,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const clearDragState = React.useCallback(() => {
         activeDragSnapshotRef.current = null;
+        geometryRefreshRef.current = null;
         keyboardScrollTargetRef.current = null;
         setActiveDragSnapshot(null);
         setDraggingSessionKey(null);
@@ -219,28 +228,76 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         overlayKind.value = TREE_DROP_OVERLAY_KIND_NONE;
     }, [autoscrollActive, autoscrollPointerY, overlayKind, overlayVisible]);
 
-    const registerRowContentGeometry = React.useCallback((rowId: string, ref: TreeDropMeasurableRef | null) => {
+    const registerRowContentGeometry = React.useCallback(async (rowId: string, ref: TreeDropMeasurableRef | null) => {
         if (!ref) return;
         const snapshot = activeDragSnapshotRef.current;
         if (!snapshot) return;
-        const topologyRow = snapshot.topology.rows.find((row) => row.rowId === rowId);
+        // This presentation cell owns measured space, but never entity topology or an Action.
+        const topologyRow = rowId === SESSION_LIST_SUPPORTING_SECTIONS_NODE.id
+            ? { rowId, parentRowId: null, containerId: rowId, depth: 0, kind: 'leaf' as const }
+            : snapshot.topology.rowsById.get(rowId);
         if (!topologyRow) return;
-        void measureWindowBounds(ref).then((windowBounds) => {
-            if (!windowBounds) return;
-            const contentBounds = windowBoundsToContentBounds(windowBounds, readViewportMetrics());
-            if (!contentBounds) return;
-            if (activeDragSnapshotRef.current !== snapshot) return;
-            const row: TreeContentRow = {
-                id: topologyRow.rowId,
-                parentId: topologyRow.parentRowId,
-                containerId: topologyRow.containerId,
-                depth: topologyRow.depth,
-                kind: topologyRow.kind,
-                bounds: contentBounds,
-            };
-            dropGeometryRegistry.registerRow(row);
-        });
+        const contentBounds = await measureTreeContentBounds(ref, readViewportMetrics);
+        if (!contentBounds) return;
+        if (activeDragSnapshotRef.current !== snapshot) return;
+        // A recycled cell may have handed this row id to another view meanwhile.
+        if (measuredRowRefsRef.current.get(rowId) !== ref) return;
+        const row: TreeContentRow = {
+            id: topologyRow.rowId,
+            parentId: topologyRow.parentRowId,
+            containerId: topologyRow.containerId,
+            depth: topologyRow.depth,
+            kind: topologyRow.kind,
+            bounds: contentBounds,
+        };
+        dropGeometryRegistry.registerRow(row);
     }, [dropGeometryRegistry, readViewportMetrics]);
+
+    // Re-measure every registered row. A resized row moves its same-sized
+    // siblings without giving those siblings an onLayout; the registry's
+    // geometry-change hook then re-resolves the carry under the pointer.
+    const remeasureAllRegisteredRows = React.useCallback(async (snapshot: SessionListDragSnapshot, includeSource: boolean) => {
+        // The lifted source follows the pointer; its drag-start bounds keep its
+        // slot in the frozen list instead of its transform covering targets.
+        const rows = [...measuredRowRefsRef.current]
+            .filter(([rowId]) => includeSource || rowId !== snapshot.source.sourceRowId);
+        await Promise.all(rows.map(([rowId, ref]) => registerRowContentGeometry(rowId, ref)));
+    }, [registerRowContentGeometry]);
+
+    // One re-measure pass runs at a time per drag. Notifications that arrive
+    // while it measures (native measurement is async; autoscroll recycles cells
+    // every few frames) collapse into a single trailing pass.
+    const runGeometryRefresh = React.useCallback(async (state: DragGeometryRefresh) => {
+        if (geometryRefreshRef.current !== state) return;
+        state.pending = false;
+        state.running = true;
+        const includeSource = state.includeSource;
+        state.includeSource = false;
+        try {
+            await remeasureAllRegisteredRows(state.snapshot, includeSource);
+        } finally {
+            state.running = false;
+        }
+        if (state.pending && geometryRefreshRef.current === state) {
+            queueMicrotask(() => void runGeometryRefresh(state));
+        }
+    }, [remeasureAllRegisteredRows]);
+    const scheduleGeometryRefresh = React.useCallback(() => {
+        const state = geometryRefreshRef.current;
+        if (!state || state.pending) return;
+        state.pending = true;
+        // A pass for this drag is measuring; it schedules the trailing pass.
+        if (state.running) return;
+        // Coalesce the layout/ref notifications of one React commit.
+        queueMicrotask(() => void runGeometryRefresh(state));
+    }, [runGeometryRefresh]);
+
+    const activateDragSnapshot = React.useCallback((snapshot: SessionListDragSnapshot) => {
+        activeDragSnapshotRef.current = snapshot;
+        geometryRefreshRef.current = { snapshot, running: false, pending: false, includeSource: true };
+        setActiveDragSnapshot(snapshot);
+        scheduleGeometryRefresh();
+    }, [scheduleGeometryRefresh]);
 
     const registerTreeRowBounds = React.useCallback<RegisterSessionListTreeRowBounds>((rowId, ref) => {
         if (ref) {
@@ -248,18 +305,29 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         } else {
             measuredRowRefsRef.current.delete(rowId);
         }
-        registerRowContentGeometry(rowId, ref);
-    }, [registerRowContentGeometry]);
+        scheduleGeometryRefresh();
+    }, [scheduleGeometryRefresh]);
 
     const unregisterTreeRowBounds = React.useCallback<UnregisterSessionListTreeRowBounds>((rowId) => {
         measuredRowRefsRef.current.delete(rowId);
         const current = entityDragRuntime.getSnapshot();
         const scope = current.item?.scope;
         if (scope && current.sourceId === `session-list-source:${scope.serverId}:${scope.accountId}:${rowId}`) {
-            entityDragRuntime.cancel('source-row-retired');
+            // A host-ref swap detaches and re-attaches the same row in one
+            // commit and keeps its drag-start slot; only a source row that
+            // stays unregistered has retired.
+            queueMicrotask(() => {
+                if (measuredRowRefsRef.current.has(rowId)) return;
+                dropGeometryRegistry.unregisterRow(rowId);
+                if (entityDragRuntime.getSnapshot().sourceId === current.sourceId) {
+                    entityDragRuntime.cancel('source-row-retired');
+                }
+            });
+            return;
         }
         dropGeometryRegistry.unregisterRow(rowId);
-    }, [dropGeometryRegistry, entityDragRuntime]);
+        scheduleGeometryRefresh();
+    }, [dropGeometryRegistry, entityDragRuntime, scheduleGeometryRefresh]);
 
     const measureTreeRowViewportOffset = React.useCallback(async (
         rowId: string,
@@ -275,25 +343,29 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         return rowBounds.y - viewportBounds.y;
     }, []);
 
-    const remeasureAllRegisteredRows = React.useCallback(() => {
-        for (const [rowId, ref] of measuredRowRefsRef.current) {
-            registerRowContentGeometry(rowId, ref);
-        }
-    }, [registerRowContentGeometry]);
-
-    const handleTreeScroll = React.useCallback((event: { nativeEvent?: { contentOffset?: { y?: number } } }) => {
+    const handleTreeScroll = React.useCallback((event: { nativeEvent?: {
+        contentOffset?: { y?: number };
+        contentSize?: { height?: number };
+    } }) => {
         const nextOffset = Number(event.nativeEvent?.contentOffset?.y ?? 0);
         if (!Number.isFinite(nextOffset)) return;
         scrollOffsetYRef.current = nextOffset;
         autoscrollScrollOffsetY.value = nextOffset;
+        // The web virtualizer emits content size with scroll events, not the
+        // native-only onContentSizeChange callback.
+        const contentHeight = event.nativeEvent?.contentSize?.height;
+        if (typeof contentHeight === 'number' && Number.isFinite(contentHeight)) {
+            autoscrollContentHeight.value = Math.max(0, contentHeight);
+        }
         // Scrolling under a still pointer changes the place beneath it.
         if (activeDragSnapshotRef.current) entityDragRuntime.refresh();
-    }, [autoscrollScrollOffsetY, entityDragRuntime]);
+    }, [autoscrollContentHeight, autoscrollScrollOffsetY, entityDragRuntime]);
 
     const handleTreeContentSizeChange = React.useCallback((_width: number, height: number) => {
         if (!Number.isFinite(height)) return;
         autoscrollContentHeight.value = Math.max(0, height);
-    }, [autoscrollContentHeight]);
+        scheduleGeometryRefresh();
+    }, [autoscrollContentHeight, scheduleGeometryRefresh]);
 
     const handleTreeListLayout = React.useCallback((event: { nativeEvent?: { layout?: { height?: number } } }) => {
         const height = Number(event.nativeEvent?.layout?.height ?? 0);
@@ -301,12 +373,14 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             viewportHeightRef.current = Math.max(0, height);
             autoscrollViewportHeight.value = Math.max(0, height);
         }
-    }, [autoscrollViewportHeight]);
+        scheduleGeometryRefresh();
+    }, [autoscrollViewportHeight, scheduleGeometryRefresh]);
 
     const handleTreeViewportMeasure = React.useCallback((ref: TreeDropMeasurableRef | null) => {
         attachTreeDrop(ref);
-        void measureWindowBounds(ref).then((bounds) => {
-            if (!bounds) return;
+        // Publish viewport metrics on the measurement clock as well, before
+        // a same-turn row measurement can convert against the previous viewport.
+        void measureWindowBounds(ref, (bounds) => {
             viewportBoundsRef.current = bounds;
             viewportWindowYRef.current = bounds.y;
             viewportWindowXRef.current = bounds.x;
@@ -324,26 +398,20 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         return {
             latestItems: listItemsRef.current,
             latestTree: latestTreeRef.current,
-            sessionFoldersV1: sessionFoldersV1Ref.current,
+            sessionSections: sectionsRef.current,
+            spaceMembershipTargets: spaceMembershipTargetsRef.current,
+            spaceMembershipSourceSpaceId: spaceMembershipSourceSpaceIdRef.current,
+            sessionTagIdsBySessionKey: sessionTagIdsRef.current,
             sessionListGroupOrderV1: groupOrderRef.current,
             sessionWorkspaceOrderV1: workspaceOrderRef.current,
-            sessionListFolderSortModeV1: folderSortModeRef.current,
-            sessionListOrderingModeV1: sessionListOrderingModeV1Ref.current,
-            sessionListSectionModeV1: sessionListSectionModeV1Ref.current,
+            sessionListLayoutV1: layoutRef.current,
             manualSessionOrderingEnabled: manualSessionOrderingEnabledRef.current,
             isFolderOrganizationEnabled: (serverId) => isFolderActionsEnabledForServerIdRef.current(serverId),
-            now: () => Date.now(),
-            setSessionFoldersV1: async next => {
-                await setSessionFoldersV1Ref.current(next, requireCapturedScope());
-            },
             setSessionListGroupOrderV1: async next => {
                 await setSessionListGroupOrderV1Ref.current(next, requireCapturedScope());
             },
             setSessionWorkspaceOrderV1: async next => {
                 await setSessionWorkspaceOrderV1Ref.current(next, requireCapturedScope());
-            },
-            setSessionFolderAssignment: async assignment => {
-                await writeSessionOrganizationFolderAssignment({ scope: requireCapturedScope(), sessionId: assignment.sessionId, folderId: assignment.folderId });
             },
             putSessionUnder: putSessionUnderLead,
         };
@@ -359,8 +427,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
                     manualSessionOrderingEnabled: manualSessionOrderingEnabledRef.current,
                     folderContainmentEnabled: false,
                     item: sourceItem,
-                    sectionModeV1: sessionListSectionModeV1Ref.current,
-                    orderingModeV1: sessionListOrderingModeV1Ref.current,
+                    layoutV1: layoutRef.current,
                 }).canReorderSiblings;
             return resolveSessionListDragPointer({
                 snapshot,
@@ -378,6 +445,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     }, [dropGeometryRegistry, readViewportMetrics]);
 
     const entityDragDrop = useSessionListEntityDragDrop({
+        presentationScopeKey: JSON.stringify([input.presentationScopeKey ?? null, input.sessionListLayoutV1]),
         resolvePointerGeometry,
         getCommitContext: buildBaseCommitContext,
         getListBounds: () => viewportBoundsRef.current,
@@ -426,6 +494,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
                 dropZones: [...content.dropZones, ...implicit], viewport });
         },
         onKeyboardGeometry: geometry => writeSessionListDropOverlayGeometry(dropOverlayShared, geometry),
+        onCarryDispatched: () => {
+            // The committed placement glides (P5 §6): the rows are captured where the frozen drag list shows them.
+            if (Platform.OS === 'web' && !reducedMotion) captureSessionListPlacementFlight();
+            clearDragState();
+        },
         onCarryRetired: clearDragState,
     });
 
@@ -435,9 +508,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         beginCarry: (snapshot, mode) => {
             const carry = entityDragDrop.beginCarry(snapshot, mode);
             if (!carry) { clearDragState(); return null; }
-            activeDragSnapshotRef.current = snapshot;
-            setActiveDragSnapshot(snapshot);
-            remeasureAllRegisteredRows();
+            activateDragSnapshot(snapshot);
             return carry;
         },
         runtime: entityDragRuntime,
@@ -463,13 +534,13 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         }
     }, [clearDragState]);
 
-    const handleDragStart = React.useCallback((sessionKey: string) => {
+    const handleDragStart = React.useCallback((sessionKey: string, sourceRowId?: string) => {
         let snapshot: SessionListDragSnapshot;
         try {
             snapshot = buildSessionListDragSnapshot({
                 items: listItemsRef.current,
                 viewItems: listItemsRef.current,
-                sessionDragKey: sessionKey,
+                sessionDragKey: sourceRowId ?? sessionKey,
                 foldersFeatureEnabled: input.folderActionsEnabled,
             });
         } catch {
@@ -479,13 +550,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         carryRef.current?.cancel();
         carryRef.current = entityDragDrop.beginCarry(snapshot, 'pointer');
         if (!carryRef.current) { clearDragState(); return; }
-        activeDragSnapshotRef.current = snapshot;
-        setActiveDragSnapshot(snapshot);
+        activateDragSnapshot(snapshot);
         setNativeContextMenuSessionKey(null);
         setDraggingSessionKey(sessionKey);
-        remeasureAllRegisteredRows();
         return carryRef.current;
-    }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop, input.folderActionsEnabled, remeasureAllRegisteredRows]);
+    }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop, input.folderActionsEnabled, activateDragSnapshot]);
 
     const handleDragUpdate = React.useCallback((_event: UseSessionInlineDragDropResultEvent) => {}, []);
     const handleDragCancel = React.useCallback((event?: UseSessionInlineDragCancelEvent) => {
@@ -511,14 +580,16 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const handleNativeListScrollInteractionStart = React.useCallback(() => {
         if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+        setAttentionGestureHeld(true);
         nativeListScrollInteractionActiveRef.current = true;
         setNativeContextMenuSessionKey(null);
-    }, []);
+    }, [setAttentionGestureHeld]);
 
     const handleNativeListScrollInteractionEnd = React.useCallback(() => {
         if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+        setAttentionGestureHeld(false);
         nativeListScrollInteractionActiveRef.current = false;
-    }, []);
+    }, [setAttentionGestureHeld]);
 
     const handleNativeContextMenuOpenChangeSessionKey = React.useCallback((sessionKey: string, next: boolean) => {
         if (next && nativeListScrollInteractionActiveRef.current) return;
@@ -534,7 +605,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const performTreeResult = React.useCallback(async (sourceRowId: string, result: ReturnType<typeof buildSessionListKeyboardMoveResult>) => {
         const source = prepareTreeRowSource(sourceRowId);
-        const scope = entityDragDrop.scope;
+        const scope = source?.scope;
         const targetId = entityDragDrop.targetId;
         if (!source || !scope || !targetId) { source?.dispose(); return false; }
         try {
@@ -546,7 +617,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             const outcome = await entityDragRuntime.perform(source.sourceId, targetId, destination, 'chooser');
             return outcome?.status === 'applied';
         } finally { source.dispose(); }
-    }, [entityDragDrop.scope, entityDragDrop.targetId, entityDragRuntime, prepareTreeRowSource]);
+    }, [entityDragDrop.targetId, entityDragRuntime, prepareTreeRowSource]);
 
     const applyKeyboardMove = React.useCallback((sourceRowId: string, direction: SessionListKeyboardMoveDirection) => {
         try {
@@ -558,14 +629,15 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     }, [performTreeResult]);
 
     const moveToFolder = React.useCallback((serverId: string, sessionId: string, folderId: string | null) => {
-        const sourceRowId = treeRowId.session(serverId, sessionId);
-        const source = latestTreeRef.current.rowMetadataById.get(sourceRowId);
-        if (!source) return Promise.resolve(false);
-        const target = folderId ? treeRowId.folder(serverId, folderId) : source.rootId;
-        return performTreeResult(sourceRowId, { instruction: folderId
-            ? { kind: 'nest-into', targetId: target, containerId: target, parentId: target, depth: 1 }
-            : { kind: 'move-to-root', containerId: target, rootId: target, depth: 0 }, visual: { kind: 'none' } });
-    }, [performTreeResult]);
+        const row = latestTreeRef.current.rowMetadataById.get(treeRowId.session(serverId, sessionId))
+            ?? [...latestTreeRef.current.rowMetadataById.values()].find(candidate => candidate.kind === 'session'
+                && candidate.serverId === serverId && candidate.sessionId === sessionId);
+        const source = row ? prepareTreeRowSource(row.rowId) : null;
+        const targetId = entityDragDrop.targetId;
+        if (!source || !targetId) { source?.dispose(); return Promise.resolve(false); }
+        return entityDragRuntime.perform(source.sourceId, targetId, { kind: 'folder-assignment', folderId }, 'chooser')
+            .then(outcome => outcome?.status === 'applied').finally(() => source.dispose());
+    }, [entityDragDrop.targetId, entityDragRuntime, prepareTreeRowSource]);
 
     React.useEffect(() => {
         const update = () => {

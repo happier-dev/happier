@@ -32,6 +32,13 @@ export function buildSessionSectionGroupKey(address: SectionAddress): string {
     return JSON.stringify(['session-section', address.serverId, address.sectionId]);
 }
 
+const SESSION_SECTION_GROUP_KEY_PREFIX = JSON.stringify(['session-section']).slice(0, -1);
+
+/** Whether a list group key names a person's section (`buildSessionSectionGroupKey`) rather than a Project folder. */
+export function isSessionSectionGroupKey(groupKey: string | null | undefined): boolean {
+    return typeof groupKey === 'string' && groupKey.startsWith(`${SESSION_SECTION_GROUP_KEY_PREFIX},`);
+}
+
 /** One codec for current and proven predecessor scopes; workspace members stay opaque. */
 function readSessionSectionScope(scopeKey: string): Readonly<{ legacy: boolean; serverId: string; sectionId: string | null }> | null {
     let value: unknown;
@@ -165,7 +172,7 @@ export function resolveSessionSectionChoiceLabels(
 /** Product projection of the incumbent opened folder records, with no workspace eligibility rule. */
 export function projectSessionOrganizationSections(
     serverId: string,
-    projection: SessionOrganizationProjection,
+    projection: Pick<SessionOrganizationProjection, 'foldersById'>,
 ): SessionSection[] {
     const folders = Object.values(projection.foldersById).filter(folder => folder.archivedAt === null);
     const sectionsById = new Map(folders.map(folder => [folder.folderId, projectSessionSectionV1(folder)]));

@@ -10,8 +10,6 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
-  MAX_CONVERSATION_OBSERVATION_AGE_MS,
-  MIN_CONVERSATION_OBSERVATION_AGE_MS,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   ConversationRecommendedRecoveryV1Schema,
 } from '@happier-dev/channels-protocol/v1';
@@ -30,6 +28,7 @@ import {
   readConversationConnectionPollFailureAttention,
   type ConversationConnectionPollFailureAttentionV1,
 } from '../connectionPollFailure.js';
+import { hasConversationConnectionOriginMismatch } from '../connectionLifecycle.js';
 import { projectConversationConnectionDeliveryAttention } from '../connectionsResource.js';
 import { selectChannelsConversationSessionState, type ChannelsConversationSessionState } from './conversationSessionState.js';
 
@@ -121,7 +120,7 @@ export type ResourcePresentation = Readonly<{
   pending: 'idle' | 'initial' | 'refresh';
   freshness: 'unknown' | 'fresh' | 'stale';
   subscription: 'unsupported' | 'establishing' | 'live' | 'reconnecting' | 'ended';
-  error?: Readonly<{ message: string }>;
+  error?: PluginUiResourceSnapshot['error'];
 }>;
 
 export type ChannelStateCollection = PluginUiAccountCollectionForDefinition<typeof CHANNEL_STATE_COLLECTION>;
@@ -171,13 +170,6 @@ export function isNonNegativeSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function isValidObservationAge(value: unknown): value is number {
-  return typeof value === 'number'
-    && Number.isSafeInteger(value)
-    && value >= MIN_CONVERSATION_OBSERVATION_AGE_MS
-    && value <= MAX_CONVERSATION_OBSERVATION_AGE_MS;
-}
-
 export function isConnectionTransport(value: unknown): value is ConnectionTransport {
   return value === 'checkpointedPull' || value === 'socket' || value === 'durablePush';
 }
@@ -224,7 +216,8 @@ export function parseIngressConflict(value: unknown): ConnectionIngressConflict 
   if (!isRecord(value) || value.kind !== 'occurrenceEvidenceMismatch' || Object.keys(value).length !== 1) {
     return undefined;
   }
-  return { kind: 'occurrenceEvidenceMismatch' };
+  // Read old Resource snapshots without reviving the retired replay latch.
+  return null;
 }
 
 /** The Resource emits this derived custody field for every connection row. */
@@ -279,7 +272,6 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const integrationPrincipalLabel = value.integrationPrincipalLabel;
   const enabled = value.enabled;
   const deletionState = value.deletionState;
-  const maximumObservationAgeMs = value.maximumObservationAgeMs;
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
@@ -297,7 +289,6 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     || !isNonEmptyString(selectedMachineId)
     || !isConnectionTransport(selectedTransport)
     || !isConnectionDeletionState(deletionState)
-    || !isValidObservationAge(maximumObservationAgeMs)
     || typeof enabled !== 'boolean'
     || typeof bestEffortBeforeDurableAdmission !== 'boolean'
     || typeof oldTransportStopUnconfirmed !== 'boolean'
@@ -321,7 +312,6 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     enabled,
     deletionState,
-    maximumObservationAgeMs,
     attention: {
       historyGap,
       providerReadiness,
@@ -337,17 +327,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
 }
 
 /** The Resource producer owns its row schema; this is a fail-closed UI boundary parser. */
-export function parseConnectionsResource(resource: ResourceContent): ParsedConnections {
-  if (resource.contentType !== 'application/json') {
-    return { kind: 'invalid', reason: 'contentType' };
-  }
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
-  } catch {
-    return { kind: 'invalid', reason: 'invalidJson' };
-  }
+export function parseConnectionsValue(decoded: unknown): ParsedConnections {
   if (!isRecord(decoded) || !Array.isArray(decoded.connections)) {
     return { kind: 'invalid', reason: 'shape' };
   }
@@ -361,12 +341,26 @@ export function parseConnectionsResource(resource: ResourceContent): ParsedConne
   return { kind: 'ready', connections };
 }
 
+export function parseConnectionsResource(resource: ResourceContent): ParsedConnections {
+  if (resource.contentType !== 'application/json') {
+    return { kind: 'invalid', reason: 'contentType' };
+  }
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
+  } catch {
+    return { kind: 'invalid', reason: 'invalidJson' };
+  }
+  return parseConnectionsValue(decoded);
+}
+
 export function isBindingEndpointAudience(value: unknown): value is BindingEndpointAudience {
   return value === 'direct' || value === 'shared';
 }
 
 export function isBindingTargetKind(value: unknown): value is BindingTargetKind {
-  return value === 'session' || value === 'automation' || value === 'threadRouter';
+  return value === 'session' || value === 'automation' || value === 'threadRouter' || value === 'discussion';
 }
 
 export function isBindingInputMode(value: unknown): value is BindingInputMode {
@@ -389,6 +383,7 @@ export function deliveryModeMatchesTarget(
   deliveryMode: BindingDeliveryMode,
 ): boolean {
   if (targetKind === 'threadRouter') return deliveryMode === 'none';
+  if (targetKind === 'discussion') return deliveryMode === 'repliesOnly';
   return targetKind === 'session'
     ? deliveryMode === 'repliesOnly' || deliveryMode === 'mirrorSession'
     : deliveryMode === 'finalResult' || deliveryMode === 'none';
@@ -423,6 +418,7 @@ export function parseBinding(value: unknown): ChannelsBinding | undefined {
   const targetKind = value.target.kind;
   const targetSummary = value.target.summary;
   const sessionId = value.target.sessionId;
+  const discussionId = value.target.discussionId;
   const inputMode = value.inputMode;
   const deliveryMode = value.deliveryMode;
   const deletionState = value.deletionState;
@@ -435,6 +431,7 @@ export function parseBinding(value: unknown): ChannelsBinding | undefined {
     || !isBindingTargetKind(targetKind)
     || !isNonEmptyString(targetSummary)
     || (sessionId !== undefined && (targetKind !== 'session' || !isNonEmptyString(sessionId)))
+    || (discussionId !== undefined && (targetKind !== 'discussion' || !isNonEmptyString(discussionId)))
     || !isBindingInputMode(inputMode)
     || !isBindingDeliveryMode(deliveryMode)
     || !isBindingDeletionState(deletionState)
@@ -454,7 +451,8 @@ export function parseBinding(value: unknown): ChannelsBinding | undefined {
       audience,
       ...(endpointLabel === undefined ? {} : { label: endpointLabel }),
     },
-    target: { kind: targetKind, summary: targetSummary, ...(sessionId === undefined ? {} : { sessionId }) },
+    target: { kind: targetKind, summary: targetSummary, ...(sessionId === undefined ? {} : { sessionId }),
+      ...(discussionId === undefined ? {} : { discussionId }) },
     inputMode,
     deliveryMode,
     approval,
@@ -684,10 +682,32 @@ export function connectionLabel(connection: ChannelsConnection): string {
     : shortRowIdentity(connection.connectionId);
 }
 
+/**
+ * The detail that tells apart connections a list would otherwise show identically: two bots with
+ * one name on one provider (two GitHub apps both called "leeroybrun"). Each such connection maps to
+ * its short row identity; a connection whose name is unique among its siblings is absent.
+ */
+export function connectionTwinIdentities(connections: readonly ChannelsConnection[]): ReadonlyMap<string, string> {
+  const byName = new Map<string, ChannelsConnection[]>();
+  for (const connection of connections) {
+    const key = `${connection.providerPluginId}\u0000${connectionLabel(connection)}`;
+    byName.set(key, [...(byName.get(key) ?? []), connection]);
+  }
+  const twins = new Map<string, string>();
+  for (const group of byName.values()) {
+    if (group.length < 2) continue;
+    for (const connection of group) twins.set(connection.connectionId, shortRowIdentity(connection.connectionId));
+  }
+  return twins;
+}
+
 export function providerReadinessLabel(
   providerReadiness: NonNullable<ConnectionProviderReadiness>,
   t: Translate,
 ): string {
+  if (hasConversationConnectionOriginMismatch(providerReadiness)) {
+    return t('plugins.channels.surface.connectionOriginMismatch', 'This connection is on another Home or Machine');
+  }
   if (providerReadiness.code === 'providerPermissionMissing') {
     return t('plugins.channels.surface.providerPermissionMissing', 'Provider permission needs attention');
   }
@@ -700,36 +720,25 @@ export function providerReadinessLabel(
 /**
  * The bot's one status line, in the shared status vocabulary: what the reader must act on is
  * `attention`, a failure `danger`, healthy is quiet. `warning` stays only for system-owned
- * in-flight or retrying states and disclosures (deletion cleanup, a pending retry, best-effort
- * admission): cautions, not requests of the reader.
+ * in-flight or retrying states (deletion cleanup, a pending retry): cautions, not requests of the
+ * reader. How a live connection delivers is a fact about the transport that no setting changes, so it
+ * is stated quietly (`neutral`), never as something to fix.
  */
 export function connectionStatus(connection: ChannelsConnection, t: Translate) {
   if (connection.deletionState === 'pendingStopReconciliation') {
-    return { tone: 'warning' as const, label: t('plugins.channels.surface.stopPending', 'Stop reconciliation pending') };
+    return { tone: 'attention' as const, label: t('plugins.channels.surface.deleteRecoveryRequired', 'Delete again to finish cleanup') };
   }
   if (connection.deletionState === 'finalizingDelete') {
     return { tone: 'warning' as const, label: t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress') };
   }
-  if (connection.attention.historyGap !== null) {
-    return { tone: 'danger' as const, label: t('plugins.channels.surface.historyGap', 'History gap needs attention') };
-  }
-  if (connection.attention.ingressConflict !== null) {
-    return { tone: 'danger' as const, label: t('plugins.channels.surface.ingressOccurrenceConflict', 'Incoming occurrence conflict needs attention') };
-  }
   if (connection.attention.providerReadiness !== null) {
     return { tone: 'attention' as const, label: providerReadinessLabel(connection.attention.providerReadiness, t) };
   }
-  if (connection.attention.endpointRetargetOwed) {
-    return { tone: 'attention' as const, label: t('plugins.channels.surface.endpointRetargetOwed', 'Delivery target needs repair') };
-  }
-  if (connection.attention.oldTransportStopUnconfirmed) {
-    return { tone: 'warning' as const, label: t('plugins.channels.surface.oldTransportStopUnconfirmed', 'Old transport stop is unconfirmed') };
-  }
   if (connection.attention.pollFailure?.phase === 'blocked') {
-    return { tone: 'attention' as const, label: t('plugins.channels.surface.pollBlocked', 'Polling needs attention') };
+    return { tone: 'attention' as const, label: t('plugins.channels.surface.pollBlocked', 'Connection needs attention') };
   }
   if (connection.attention.pollFailure?.phase === 'retryDue') {
-    return { tone: 'warning' as const, label: t('plugins.channels.surface.pollRetryDue', 'Polling will retry') };
+    return { tone: 'warning' as const, label: t('plugins.channels.surface.pollRetryDue', 'Connection will retry') };
   }
   if (connection.attention.outwardDelivery.outcomeUnknown) {
     return { tone: 'danger' as const, label: t('plugins.channels.surface.deliveryOutcomeUnknown', 'Delivery outcome needs attention') };
@@ -743,6 +752,9 @@ export function connectionStatus(connection: ChannelsConnection, t: Translate) {
   if (connection.attention.outwardDelivery.retryDue) {
     return { tone: 'warning' as const, label: t('plugins.channels.surface.deliveryRetryDue', 'Delivery is waiting to retry') };
   }
+  if (connection.attention.historyGap !== null) {
+    return { tone: 'neutral' as const, label: t('plugins.channels.surface.historyGap', 'Conversation history may be incomplete') };
+  }
   // A paused connection is not delivering, so the live-admission disclosure
   // below has nothing to warn about; the pause itself is reported as policy.
   if (!connection.enabled) {
@@ -752,7 +764,7 @@ export function connectionStatus(connection: ChannelsConnection, t: Translate) {
     };
   }
   if (connection.attention.bestEffortBeforeDurableAdmission) {
-    return { tone: 'warning' as const, label: t('plugins.channels.surface.bestEffort', 'Best effort before durable admission') };
+    return { tone: 'neutral' as const, label: t('plugins.channels.surface.bestEffort', 'Messages can be missed while offline') };
   }
   return {
     tone: 'secondary' as const,
@@ -763,6 +775,20 @@ export function connectionStatus(connection: ChannelsConnection, t: Translate) {
 /** Whether a status tone asks the reader to look: needs-you, a caution or a failure. */
 export function channelsStatusNeedsYou(tone: string): boolean {
   return tone === 'attention' || tone === 'warning' || tone === 'danger';
+}
+
+/**
+ * The bot a link step starts on: the first one that can link and needs nothing from the reader, else
+ * the first one that can link. Starting on a broken bot would make the first search fail for a reason
+ * a healthy sibling never has.
+ */
+export function defaultLinkConnectionId(
+  connections: readonly ChannelsConnection[],
+  t: Translate,
+): string | undefined {
+  const linkable = connections.filter((connection) => connection.deletionState === 'none');
+  return (linkable.find((connection) => !channelsStatusNeedsYou(connectionStatus(connection, t).tone)) ?? linkable[0])
+    ?.connectionId;
 }
 
 export function bindingEndpointLabel(binding: ChannelsBinding, t: Translate): string {
@@ -989,33 +1015,69 @@ export function buildChannelsConversationIndex(input: Readonly<{
 
 /**
  * The binding a Channels page location names. The location is the binding id,
- * optionally followed by one page-internal step (`<bindingId>/edit`), or the
- * link journey, optionally on one bot (`link/<connectionId>`: a session tab's
- * "+" lets the person pick the bot before the page opens).
+ * optionally followed by one page-internal step (`<bindingId>/edit`) and a
+ * just-linked mark (`<bindingId>/new`, `<bindingId>/edit/new`: the link journey
+ * made it, so the page ends on its first message). Or it is the link journey,
+ * optionally on one bot and for one Session (`link/<connectionId>`,
+ * `link/session/<sessionId>`, `link/<connectionId>/session/<sessionId>`: a
+ * session tab's "+" keeps the Session it was pressed in).
  */
 export function readChannelsPageLocation(subPath: string | undefined): Readonly<{
   bindingId?: string;
   step?: 'edit' | 'link';
   connectionId?: string;
+  sessionId?: string;
+  justLinked?: true;
 }> {
   if (subPath === undefined || subPath === '') return {};
-  if (subPath === 'link') return { step: 'link' };
-  if (subPath.startsWith('link/')) {
-    const connectionId = subPath.slice('link/'.length);
-    return connectionId === '' || connectionId.includes('/') ? { step: 'link' } : { step: 'link', connectionId };
+  const segments = subPath.split('/');
+  if (segments[0] === 'link') {
+    const rest = segments.slice(1);
+    const sessionAt = rest.indexOf('session');
+    const sessionId = sessionAt >= 0 && sessionAt === rest.length - 2 && rest[sessionAt + 1] !== '' ? rest[sessionAt + 1] : undefined;
+    const bot = sessionId === undefined ? rest : rest.slice(0, sessionAt);
+    const connectionId = bot.length === 1 && bot[0] !== '' ? bot[0] : undefined;
+    return {
+      step: 'link',
+      ...(connectionId === undefined ? {} : { connectionId }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+    };
   }
-  const [bindingId, step] = subPath.split('/');
+  const [bindingId, ...steps] = segments;
   if (bindingId === undefined || bindingId === '') return {};
-  return step === 'edit' ? { bindingId, step: 'edit' } : { bindingId };
+  const justLinked = steps[steps.length - 1] === 'new' ? { justLinked: true as const } : {};
+  return steps[0] === 'edit' ? { bindingId, step: 'edit', ...justLinked } : { bindingId, ...justLinked };
 }
 
-/** One read of the Account's conversations and bots, whichever owner served it. */
+/** The link journey's location: the reverse of {@link readChannelsPageLocation}. */
+export function channelsLinkSubPath(input: Readonly<{ connectionId?: string; sessionId?: string }> = {}): string {
+  return ['link', input.connectionId, ...(input.sessionId === undefined ? [] : ['session', input.sessionId])]
+    .filter((segment): segment is string => segment !== undefined)
+    .join('/');
+}
+
+/** A conversation the link journey just made: review first when it asks for one, then its first message. */
+export function channelsJustLinkedSubPath(bindingId: string, review: boolean): string {
+  return review ? `${bindingId}/edit/new` : `${bindingId}/new`;
+}
+
+/** The Settings page location that opens one bot's row (`bots/<connectionId>`), as "Manage bot" asks. */
+export function channelsSettingsBotSubPath(connectionId: string): string {
+  return `bots/${connectionId}`;
+}
+
+/** The bot a Settings page location names: the reverse of {@link channelsSettingsBotSubPath}. */
+export function readChannelsSettingsBot(subPath: string | undefined): string | undefined {
+  const segments = subPath?.split('/') ?? [];
+  return segments.length === 2 && segments[0] === 'bots' && segments[1] !== '' ? segments[1] : undefined;
+}
+
+/** Conversation and bot metadata; each surface demands Session state only after selecting its rows. */
 export type ChannelsConversationSnapshot = Readonly<{
   state: 'loading' | 'error' | 'ready';
   bindings: readonly ChannelsBinding[];
   connections: readonly ChannelsConnection[];
   refresh: () => void;
-  sessionStates?: ReadonlyMap<string, SessionStateReadV1<ChannelsConversationSessionState>>;
 }>;
 
 /** A conversation needs its binding and bot; all surfaces use the same verdict. */
@@ -1038,6 +1100,57 @@ export function useConversationSessionStates(bindings: readonly ChannelsBinding[
       && !(binding.parentBindingId !== undefined && bindingIds.has(binding.parentBindingId)) ? [binding.target.sessionId] : []);
   }, [bindings]);
   return useSessionStates(ids, { select: selectChannelsConversationSessionState }).sessions;
+}
+
+type MountedConversationSessionState = ReturnType<typeof useConversationSessionStates> extends ReadonlyMap<string, infer T> ? T : never;
+
+type MountedConversationSessionsContextValue = Readonly<{
+  sessions: ReadonlyMap<string, MountedConversationSessionState>;
+  acquire: (sessionId: string) => () => void;
+}>;
+
+const MountedConversationSessionsContext = React.createContext<MountedConversationSessionsContextValue | null>(null);
+
+/**
+ * Batches Session state reads across all currently mounted rows of a
+ * virtualized conversation list into one `useSessionStates` hook without
+ * subscribing to off-screen rows.
+ */
+export function MountedConversationSessionsProvider(
+  props: Readonly<{ children: React.ReactNode }>,
+): React.ReactElement {
+  const countsRef = React.useRef(new Map<string, number>());
+  const [sessionIds, setSessionIds] = React.useState<readonly string[]>([]);
+  const acquire = React.useCallback((sessionId: string) => {
+    const counts = countsRef.current;
+    const prev = counts.get(sessionId) ?? 0;
+    counts.set(sessionId, prev + 1);
+    if (prev === 0) setSessionIds([...counts.keys()]);
+    return () => {
+      const current = counts.get(sessionId) ?? 0;
+      if (current <= 1) {
+        counts.delete(sessionId);
+        setSessionIds([...counts.keys()]);
+      } else {
+        counts.set(sessionId, current - 1);
+      }
+    };
+  }, []);
+  const sessions = useSessionStates(sessionIds, { select: selectChannelsConversationSessionState }).sessions;
+  const value = React.useMemo(() => ({ sessions, acquire }), [acquire, sessions]);
+  return React.createElement(MountedConversationSessionsContext.Provider, { value }, props.children);
+}
+
+export function useMountedConversationSessionState(
+  sessionId: string | undefined,
+): MountedConversationSessionState | undefined {
+  const ctx = React.useContext(MountedConversationSessionsContext);
+  const acquire = ctx?.acquire;
+  React.useLayoutEffect(() => {
+    if (acquire === undefined || sessionId === undefined) return;
+    return acquire(sessionId);
+  }, [acquire, sessionId]);
+  return sessionId === undefined ? undefined : ctx?.sessions.get(sessionId);
 }
 
 /**
@@ -1079,10 +1192,9 @@ export function useDaemonConversationSnapshot(): Readonly<{
   // sit under a placeholder group and move when the bot arrives.
   const bindings = state === 'ready' && parsedBindings?.kind === 'ready' ? parsedBindings.bindings : NO_BINDINGS;
   const connections = parsedConnections?.kind === 'ready' ? parsedConnections.connections : NO_CONNECTIONS;
-  const sessionStates = useConversationSessionStates(bindings);
   const snapshot = React.useMemo<ChannelsConversationSnapshot>(
-    () => ({ state, bindings, connections, refresh, sessionStates }),
-    [bindings, connections, refresh, state, sessionStates],
+    () => ({ state, bindings, connections, refresh }),
+    [bindings, connections, refresh, state],
   );
   return {
     snapshot,
@@ -1116,9 +1228,8 @@ export function useAccountConversationSnapshot(signal: AbortSignal): ChannelsCon
   // sit under a placeholder group and move when the bot arrives.
   const bindings = state === 'ready' ? bindingsRead.bindings ?? NO_BINDINGS : NO_BINDINGS;
   const connections = connectionsRead.connections ?? NO_CONNECTIONS;
-  const sessionStates = useConversationSessionStates(bindings);
   return React.useMemo(
-    () => ({ state, bindings, connections, refresh, sessionStates }),
-    [bindings, connections, refresh, state, sessionStates],
+    () => ({ state, bindings, connections, refresh }),
+    [bindings, connections, refresh, state],
   );
 }

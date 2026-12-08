@@ -1,12 +1,10 @@
 import {
-    realpathSync,
-    statSync,
     watch,
     type FSWatcher,
     type WatchListener,
     type WatchOptionsWithStringEncoding,
 } from 'node:fs';
-import { opendir } from 'node:fs/promises';
+import { opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 type DirectoryTopologyWatch = (
@@ -23,14 +21,20 @@ export type StartDirectoryTopologyWatcherOptions = Readonly<{
 
 export type DirectoryTopologyWatchTarget = Readonly<{
     directory: string;
-    onStructuralChange: (changedPath?: string) => void | Promise<void>;
+    /** Apply the consuming domain's existing traversal policy before enrolling subtrees. */
+    shouldWatchDirectory?: (directory: string) => boolean;
+    /** Refresh domain traversal policy before enrolling a changed directory. */
+    onBeforeDirectoryChange?: (changedPath?: string) => void | Promise<void>;
+    onStructuralChange: (changedPath?: string, kind?: 'directory' | 'file' | 'unknown') => void | Promise<void>;
     /** Source-wide consumers share these directory attachments for content too. */
     onFileChange?: (changedPath?: string) => void | Promise<void>;
+    /** Native enrollment fact; consumers decide which logical aliases they read. */
+    onSymbolicLink?: (path: string) => void | Promise<void>;
 }>;
 
-function isCanonicalDirectory(path: string): boolean {
+async function isCanonicalDirectory(path: string): Promise<boolean> {
     try {
-        return realpathSync(path) === path && statSync(path).isDirectory();
+        return (await realpath(path)) === path && (await stat(path)).isDirectory();
     } catch {
         return false;
     }
@@ -42,9 +46,12 @@ function isCanonicalDirectory(path: string): boolean {
 function watchDirectoryTree(
     root: string,
     watchImpl: DirectoryTopologyWatch,
-    onStructuralChange: (changedPath?: string) => void,
+    onStructuralChange: NonNullable<DirectoryTopologyWatchTarget['onStructuralChange']>,
     onUnavailable: (error: unknown) => void,
     onFileChange?: (changedPath?: string) => void,
+    shouldWatchDirectory?: (directory: string) => boolean,
+    onSymbolicLink?: (path: string) => void,
+    onBeforeDirectoryChange?: DirectoryTopologyWatchTarget['onBeforeDirectoryChange'],
 ) {
     const watchers = new Map<string, FSWatcher>();
     let active = true;
@@ -53,6 +60,9 @@ function watchDirectoryTree(
         return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`));
     };
     const closeSubtree = (directory: string) => {
+        // Children are enrolled beneath watched parents. File events have no
+        // subtree to close and must not scan every unrelated directory watch.
+        if (!watchers.has(directory)) return;
         for (const [path, watcher] of watchers) {
             if (!contains(directory, path)) continue;
             watchers.delete(path);
@@ -60,7 +70,10 @@ function watchDirectoryTree(
         }
     };
     const walk = async (directory: string): Promise<void> => {
-        if (!active || watchers.has(directory) || !isCanonicalDirectory(directory)) return;
+        if (!active || watchers.has(directory) || (directory !== root && shouldWatchDirectory?.(directory) === false)
+            || !(await isCanonicalDirectory(directory))) return;
+        // Disposal can run while native filesystem metadata is being resolved.
+        if (!active) return;
         const watcher = watchImpl(directory, { persistent: true, recursive: false }, (eventType, filename) => {
             if (!active || watchers.get(directory) !== watcher) return;
             const changedPath = filename === null ? directory : resolve(directory, String(filename));
@@ -72,9 +85,14 @@ function watchDirectoryTree(
             // cannot leave a newer subtree attached beneath a stale disposer.
             pending = pending.then(async () => {
                 if (!active) return;
+                onSymbolicLink?.(changedPath);
+                const wasDirectory = watchers.has(changedPath);
+                if (wasDirectory || await isCanonicalDirectory(changedPath)) await onBeforeDirectoryChange?.(changedPath);
+                if (!active) return;
                 closeSubtree(changedPath);
                 await walk(changedPath);
-                if (active) onStructuralChange(filename === null ? undefined : changedPath);
+                if (active) onStructuralChange(filename === null ? undefined : changedPath,
+                    filename === null ? 'unknown' : wasDirectory || watchers.has(changedPath) ? 'directory' : 'file');
             }).catch(error => { if (active) onUnavailable(error); });
         });
         watchers.set(directory, watcher);
@@ -86,6 +104,7 @@ function watchDirectoryTree(
                 // Dirents avoid statting/retaining each transcript, and never
                 // follow symlinks outside the admitted canonical tree.
                 if (entry.isDirectory()) await walk(resolve(directory, entry.name));
+                else if (entry.isSymbolicLink()) onSymbolicLink?.(resolve(directory, entry.name));
             }
         } catch (error) {
             if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
@@ -121,6 +140,9 @@ export function startDirectoryTopologyWatchers(
         targetName: string;
         onStructuralChange: DirectoryTopologyWatchTarget['onStructuralChange'];
         onFileChange: DirectoryTopologyWatchTarget['onFileChange'];
+        shouldWatchDirectory: DirectoryTopologyWatchTarget['shouldWatchDirectory'];
+        onBeforeDirectoryChange: DirectoryTopologyWatchTarget['onBeforeDirectoryChange'];
+        onSymbolicLink: DirectoryTopologyWatchTarget['onSymbolicLink'];
         watcher: ReturnType<typeof watch> | null;
         disposeTree: (() => void) | null;
         attachment: Promise<void>;
@@ -143,6 +165,9 @@ export function startDirectoryTopologyWatchers(
             targetName: basename(target.directory),
             onStructuralChange: target.onStructuralChange,
             onFileChange: target.onFileChange,
+            shouldWatchDirectory: target.shouldWatchDirectory,
+            onBeforeDirectoryChange: target.onBeforeDirectoryChange,
+            onSymbolicLink: target.onSymbolicLink,
             watcher: null,
             disposeTree: null,
             attachment: Promise.resolve(),
@@ -160,9 +185,12 @@ export function startDirectoryTopologyWatchers(
     const emitStructuralChange = (
         target: TargetRecord,
         changedPath?: string,
+        kind?: 'directory' | 'file' | 'unknown',
     ): void => {
         if (!active) return;
-        void Promise.resolve(target.onStructuralChange(changedPath))
+        void Promise.resolve(target.shouldWatchDirectory
+            ? target.onStructuralChange(changedPath, kind)
+            : target.onStructuralChange(changedPath))
             .catch(() => undefined);
     };
 
@@ -211,7 +239,8 @@ export function startDirectoryTopologyWatchers(
         target.attachment = target.attachment.then(async () => {
             if (!active) return;
             closeTargetWatcher(target);
-            const attachable = isCanonicalDirectory(target.directory);
+            const attachable = await isCanonicalDirectory(target.directory);
+            if (!active) return;
             if (!attachable) {
                 if (emitAfterAttachment) {
                     emitStructuralChange(target);
@@ -219,13 +248,17 @@ export function startDirectoryTopologyWatchers(
                 return;
             }
 
-            if (process.platform !== 'darwin' && process.platform !== 'win32') {
+            // Native recursive watching cannot exclude subtrees. Selective consumers
+            // use the same directory enrollment owner on every platform.
+            if (target.shouldWatchDirectory || (process.platform !== 'darwin' && process.platform !== 'win32')) {
                 const tree = watchDirectoryTree(target.directory, watchImpl,
-                    changedPath => emitStructuralChange(target, changedPath), error => {
+                    (changedPath, kind) => emitStructuralChange(target, changedPath, kind), error => {
                         if (!active || target.disposeTree !== tree.dispose) return;
                         closeTargetWatcher(target);
                         notifyUnavailable(error);
-                    }, path => emitFileChange(target, path));
+                    }, path => emitFileChange(target, path), target.shouldWatchDirectory, path => {
+                        if (active) void Promise.resolve(target.onSymbolicLink?.(path)).catch(notifyUnavailable);
+                    }, target.onBeforeDirectoryChange);
                 target.disposeTree = tree.dispose;
                 await tree.ready;
                 if (emitAfterAttachment) emitStructuralChange(target);
@@ -246,7 +279,12 @@ export function startDirectoryTopologyWatchers(
                             emitFileChange(target, changedPath);
                             return;
                         }
-                        emitStructuralChange(target, changedPath);
+                        void (async () => {
+                            if (!changedPath || await isCanonicalDirectory(changedPath)) {
+                                await target.onBeforeDirectoryChange?.(changedPath);
+                            }
+                            if (active && target.watcher === nextWatcher) emitStructuralChange(target, changedPath);
+                        })().catch(notifyUnavailable);
                     },
                 );
             } catch (error) {

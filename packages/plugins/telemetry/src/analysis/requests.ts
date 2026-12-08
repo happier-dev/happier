@@ -1,0 +1,239 @@
+import type { DatabaseCaptureSummaryV1 } from '@happier-dev/database-protocol';
+
+export interface RequestSpanEvidence {
+    traceId: string;
+    spanId: string;
+    parentSpanId?: string;
+    kind: number;
+}
+
+export interface DatabaseExecutionEvidence {
+    observationId: string;
+    source: 'wire' | 'otlp';
+    traceId?: string;
+    spanId?: string;
+    parentSpanId?: string;
+    /** Supplied producer identity for one execution, never shape or time. */
+    executionIdentity?: string;
+    retryOf?: string;
+    shape: string | null;
+    statementKind: 'select' | 'control' | 'other' | 'unknown';
+    parameterIdentity?: string;
+    durationMs: number;
+    callsite?: string;
+}
+
+export interface RepeatedQueryEvidence {
+    traceId: string;
+    requestSpanId: string;
+    shape: string;
+    kind: 'suspected_n_plus_one' | 'duplicate_work' | 'repeated_query';
+    repetitionCount: number;
+    totalDatabaseTimeMs: number;
+    observationIds: readonly string[];
+    callsites: readonly string[];
+    explanation: string;
+}
+
+export interface LogicalDatabaseExecution {
+    evidence: DatabaseExecutionEvidence;
+    observationIds: string[];
+}
+
+export interface AttributedDatabaseExecution extends LogicalDatabaseExecution {
+    request: RequestSpanEvidence | undefined;
+}
+
+export function captureDatabaseExecutionEvidence(summary: DatabaseCaptureSummaryV1): DatabaseExecutionEvidence | undefined {
+    if (summary.kind !== 'query' || summary.source === 'capture') return undefined;
+    return { observationId: summary.id, source: summary.source,
+        traceId: summary.traceId ?? undefined, spanId: summary.spanId ?? undefined,
+        parentSpanId: summary.parentSpanId ?? undefined, executionIdentity: summary.executionIdentity ?? undefined,
+        retryOf: summary.retryOf ?? undefined, shape: summary.shape ?? null, statementKind: summary.statementKind ?? 'unknown',
+        parameterIdentity: summary.parameterIdentity ?? undefined, durationMs: summary.durationMs ?? 0, callsite: summary.callsite ?? undefined,
+    };
+}
+
+export function countCapturedQueryExecutions(summaries: readonly DatabaseCaptureSummaryV1[]): number {
+    const queries: DatabaseExecutionEvidence[] = [];
+    for (const summary of summaries) {
+        const query = captureDatabaseExecutionEvidence(summary);
+        if (query) queries.push(query);
+    }
+    return correlateDatabaseExecutions(queries).length;
+}
+
+/** Only explicit trace/span plus execution identity can combine independent source observations. */
+export function correlateDatabaseExecutions(executions: readonly DatabaseExecutionEvidence[]): readonly LogicalDatabaseExecution[] {
+    const tagged = new Map<string, LogicalDatabaseExecution[]>();
+    const observations = executions.map(evidence => {
+        const logical = { evidence, observationIds: [evidence.observationId] };
+        const identity = evidence.executionIdentity && evidence.traceId && evidence.spanId
+            ? JSON.stringify([evidence.traceId, evidence.spanId, evidence.executionIdentity]) : undefined;
+        if (identity) {
+            const group = tagged.get(identity);
+            if (group) group.push(logical);
+            else tagged.set(identity, [logical]);
+        }
+        return logical;
+    });
+    const paired = new Set<LogicalDatabaseExecution>();
+    for (const group of tagged.values()) {
+        // A cached statement or reused tag can name several executions. It does not prove a pair.
+        const [first, second] = group;
+        if (group.length !== 2 || !first || !second || first.evidence.source === second.evidence.source) continue;
+        const [wire, app] = first.evidence.source === 'wire' ? [first.evidence, second.evidence] : [second.evidence, first.evidence];
+        first.observationIds.push(second.evidence.observationId);
+        first.evidence = {
+            ...app, ...wire,
+            shape: wire.shape ?? app.shape,
+            statementKind: wire.statementKind === 'unknown' ? app.statementKind : wire.statementKind,
+            parameterIdentity: wire.parameterIdentity ?? app.parameterIdentity,
+            callsite: app.callsite ?? wire.callsite,
+            parentSpanId: app.parentSpanId ?? wire.parentSpanId,
+            retryOf: app.retryOf ?? wire.retryOf,
+        };
+        paired.add(second);
+    }
+    return observations.filter(observation => !paired.has(observation));
+}
+
+function requestResolver(spans: readonly RequestSpanEvidence[]) {
+    const byTrace = new Map<string, Map<string, RequestSpanEvidence>>();
+    for (const span of spans) {
+        let trace = byTrace.get(span.traceId);
+        if (!trace) { trace = new Map(); byTrace.set(span.traceId, trace); }
+        trace.set(span.spanId, span);
+    }
+    const resolved = new Map<RequestSpanEvidence, RequestSpanEvidence | undefined>();
+    return (execution: DatabaseExecutionEvidence): RequestSpanEvidence | undefined => {
+        if (!execution.traceId) return undefined;
+        const trace = byTrace.get(execution.traceId);
+        if (!trace) return undefined;
+        let current = (execution.spanId ? trace.get(execution.spanId) : undefined)
+            ?? (execution.parentSpanId ? trace.get(execution.parentSpanId) : undefined);
+        const path: RequestSpanEvidence[] = [];
+        const seen = new Set<RequestSpanEvidence>();
+        let root: RequestSpanEvidence | undefined;
+        while (current && !seen.has(current)) {
+            if (resolved.has(current)) { root = resolved.get(current); break; }
+            seen.add(current);
+            path.push(current);
+            if (current.kind === 2) { root = current; break; }
+            current = current.parentSpanId ? trace.get(current.parentSpanId) : undefined;
+        }
+        for (const item of path) resolved.set(item, root);
+        return root;
+    };
+}
+
+/** Shared request attribution for repeated-query evidence and endpoint database contribution. */
+export function attributeDatabaseExecutions(spans: readonly RequestSpanEvidence[], executions: readonly DatabaseExecutionEvidence[]): readonly AttributedDatabaseExecution[] {
+    const resolve = requestResolver(spans);
+    return correlateDatabaseExecutions(executions).map(logical => ({ ...logical, request: resolve(logical.evidence) }));
+}
+
+/** SQLite boundary projection of the same attribution rules. captureEvidence is
+ * summary metadata in the selected requests' traces. Like the in-memory reader,
+ * one wire/OTLP pair uses wire timing and the application parent. Ambiguous tags
+ * retain every source observation. UNION terminates ancestry cycles just as requestResolver's seen set.
+ * Materialize spans, top-down span->request ancestry, and executions once so
+ * joining executions cannot rescan window functions or walk O(Q*D) chains bottom-up.
+ * The store supplies captureEvidence; this projection never reads detail bodies. */
+export const REQUEST_SPANS_SQL_CTES = `
+requestSpanVersions AS (
+ SELECT id,traceId,spanId,parentSpanId,spanKind,
+ ROW_NUMBER() OVER (PARTITION BY traceId,spanId ORDER BY at,id) AS version
+ FROM captureEvidence WHERE traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND spanKind IS NOT NULL
+),
+requestSpans AS MATERIALIZED (SELECT id,traceId,spanId,parentSpanId,spanKind FROM requestSpanVersions WHERE version = 1),
+`;
+
+/** Nearest server span for each logical execution; shared by queries, costs, and exception occurrences. */
+export const REQUEST_ANCESTRY_SQL_CTE = `spanToRequest(traceId,spanId,requestSpanId,requestEvidenceId) AS (
+ SELECT traceId,spanId,spanId,id FROM requestSpans WHERE spanKind = 2
+ UNION
+ SELECT child.traceId,child.spanId,ancestry.requestSpanId,ancestry.requestEvidenceId
+ FROM spanToRequest ancestry
+ JOIN requestSpans child ON child.traceId = ancestry.traceId AND child.parentSpanId = ancestry.spanId
+ WHERE child.spanKind <> 2
+),
+resolvedSpanRequests AS MATERIALIZED (SELECT traceId,spanId,requestSpanId,requestEvidenceId FROM spanToRequest),
+requestAncestry(executionId,durationMs,traceId,spanId,requestEvidenceId,spanKind) AS (
+ SELECT execution.id,execution.durationMs,resolved.traceId,resolved.requestSpanId,resolved.requestEvidenceId,2
+ FROM logicalExecutions execution
+ LEFT JOIN requestSpans own ON own.traceId = execution.traceId AND own.spanId = execution.spanId
+ JOIN resolvedSpanRequests resolved ON resolved.traceId = execution.traceId
+  AND resolved.spanId = CASE WHEN own.spanId IS NOT NULL THEN execution.spanId ELSE execution.knownParentSpanId END
+),
+`;
+
+export const REQUEST_DATABASE_TIME_SQL_CTES = `
+${REQUEST_SPANS_SQL_CTES}
+linkedExecutions AS (
+ SELECT id,traceId,spanId,parentSpanId,source,durationMs,executionIdentity,
+ COUNT(*) OVER executionGroup AS candidateCount,
+ COUNT(*) FILTER (WHERE source = 'wire') OVER executionGroup AS wireCount,
+ ROW_NUMBER() OVER (
+  executionGroup ORDER BY source DESC
+ ) AS timingOrder,
+ FIRST_VALUE(parentSpanId) OVER (
+  executionGroup ORDER BY parentSpanId IS NULL,source
+ ) AS pairedParentSpanId
+ FROM captureEvidence
+ WHERE kind = 'query' AND source IN ('wire','otlp')
+  AND traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND executionIdentity IS NOT NULL AND executionIdentity <> ''
+ WINDOW executionGroup AS (PARTITION BY traceId,spanId,executionIdentity)
+),
+logicalExecutions AS MATERIALIZED (
+ SELECT id,traceId,spanId,CASE WHEN candidateCount = 2 AND wireCount = 1 THEN pairedParentSpanId ELSE parentSpanId END AS knownParentSpanId,
+ COALESCE(durationMs,0) AS durationMs FROM linkedExecutions WHERE timingOrder = 1 OR candidateCount <> 2 OR wireCount <> 1
+ UNION ALL
+ SELECT id,traceId,spanId,parentSpanId AS knownParentSpanId,COALESCE(durationMs,0) AS durationMs
+ FROM captureEvidence
+ WHERE kind = 'query' AND source IN ('wire','otlp')
+  AND (traceId IS NULL OR traceId = '' OR spanId IS NULL OR spanId = '' OR executionIdentity IS NULL OR executionIdentity = '')
+),
+${REQUEST_ANCESTRY_SQL_CTE}
+requestDatabaseTimes AS (
+ SELECT traceId,spanId,SUM(durationMs) AS databaseTimeMs FROM requestAncestry WHERE spanKind = 2 GROUP BY traceId,spanId
+)`;
+
+export function analyzeRequestQueries(
+    spans: readonly RequestSpanEvidence[],
+    executions: readonly DatabaseExecutionEvidence[],
+): readonly RepeatedQueryEvidence[] {
+    const grouped = new Map<string, { request: RequestSpanEvidence; shape: string; executions: LogicalDatabaseExecution[] }>();
+    for (const logical of attributeDatabaseExecutions(spans, executions)) {
+        const execution = logical.evidence;
+        if (execution.statementKind !== 'select' || !execution.shape || execution.retryOf) continue;
+        const request = logical.request;
+        if (!request) continue;
+        const key = JSON.stringify([request.traceId, request.spanId, execution.shape]);
+        let group = grouped.get(key);
+        if (!group) { group = { request, shape: execution.shape, executions: [] }; grouped.set(key, group); }
+        group.executions.push(logical);
+    }
+    const result: RepeatedQueryEvidence[] = [];
+    for (const { request, shape, executions: group } of grouped.values()) {
+        if (group.length < 2) continue;
+        const parameterIdentities = new Set(group.map(item => item.evidence.parameterIdentity).filter(value => value !== undefined));
+        const allParametersKnown = group.every(item => item.evidence.parameterIdentity !== undefined);
+        const kind = parameterIdentities.size > 1 ? 'suspected_n_plus_one'
+            : allParametersKnown ? 'duplicate_work' : 'repeated_query';
+        result.push({
+            traceId: request.traceId, requestSpanId: request.spanId, shape, kind,
+            repetitionCount: group.length,
+            totalDatabaseTimeMs: group.reduce((sum, item) => sum + item.evidence.durationMs, 0),
+            observationIds: group.flatMap(item => item.observationIds),
+            callsites: [...new Set(group.flatMap(item => item.evidence.callsite ? [item.evidence.callsite] : []))],
+            explanation: kind === 'suspected_n_plus_one'
+                ? 'Repeated SELECT shape within one request with distinct parameter evidence; ORM association behavior is unproven.'
+                : kind === 'duplicate_work' ? 'Repeated SELECT shape within one request with identical parameter evidence.'
+                    : 'Repeated SELECT shape within one request; parameter distinction is unavailable.',
+        });
+    }
+    // Severity and automation admission remain with the finding owner; this is supporting evidence only.
+    return result.sort((left, right) => right.repetitionCount - left.repetitionCount
+        || right.totalDatabaseTimeMs - left.totalDatabaseTimeMs);
+}

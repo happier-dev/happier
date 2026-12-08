@@ -1,5 +1,8 @@
+import { useMachineFavorites } from '@/sync/store/settingsWriters';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -38,25 +41,25 @@ import {
     type WorkspaceSyncRelationshipSummary,
 } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { resolveWorkspaceSyncModeTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
-import { useWorkspaceSyncRelationshipSummaries } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
+import { useWorkspaceSyncRelationshipTopology } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { useWorkspaceSyncEngineReadiness } from '@/sync/domains/sessionHandoff/useWorkspaceSyncEngineReadiness';
 import {
     resolveSessionHandoffStartBlockedTranslationKey,
     resolveSessionHandoffStartReadiness,
 } from '@/sync/domains/sessionHandoff/resolveSessionHandoffStartReadiness';
 import {
-    useAllSessionListRenderables,
     useMachineListByServerId,
     useMachineListStatusByServerId,
     useMachineRecordValues,
+    useScopedSessionHandoffRecency,
     useSession,
     useSessionListRenderable,
     useSettingMutable,
 } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
-import { getRecentMachinesFromSessions } from '@/utils/sessions/recentMachines';
+import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -70,10 +73,26 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 
 import type { SessionHandoffPickerResult } from './openSessionHandoffPicker';
-import { Icon } from '@/components/ui/icons/Icon';
 import { WorkspaceActivationContentPolicyFields, WorkspaceActivationDestinationFields, WorkspaceActivationModeField } from '@/components/workspaces/activation/WorkspaceActivationEditor';
 import { createWorkspaceSyncConflictDetailsResource } from '@/components/workspaces/sync/workspaceSyncConflictDetailsTab';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { useRouter } from 'expo-router';
+import { openNewSessionSourceContextNavigation } from '@/components/sessions/new/navigation/newSessionSourceContextNavigation';
+import type { ManagedMachineConfigurationRequest } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
+const SessionHandoffMachineSelectionContent = React.lazy(async () => ({
+    default: (await import('./SessionHandoffMachineSelectionContent')).SessionHandoffMachineSelectionContent,
+}));
+// New Session's one "New machine" review, presented in this sheet's place instead of a second dialog over it.
+const ManagedMachineSelectionConfiguration = React.lazy(async () => ({
+    default: (await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow')).ManagedOneOffMachineFlow,
+}));
 
 export type SessionHandoffPickerModalProps = CustomModalInjectedProps & Readonly<{
     sessionId: string;
@@ -85,7 +104,7 @@ export type SessionHandoffPickerModalProps = CustomModalInjectedProps & Readonly
     inlineErrorCode?: string | null;
 }>;
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     body: {
         flex: 1,
     },
@@ -95,8 +114,18 @@ const stylesheet = StyleSheet.create(() => ({
         justifyContent: 'flex-end',
         gap: 10,
     },
+    // A phone is too narrow for the reason beside two actions: it takes its own line above them.
+    footerPhone: {
+        flexWrap: 'wrap',
+    },
+    // The reason reads on the sheet in both themes (the bare text default is dark ink on a dark sheet).
     blockedReason: {
         flex: 1,
+        color: theme.colors.text.secondary,
+    },
+    blockedReasonPhone: {
+        width: '100%',
+        color: theme.colors.text.secondary,
     },
 }));
 
@@ -115,22 +144,27 @@ const ignorePathSelectionRequestClose = () => {};
 export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessionId, sourceMachineId, serverId, inlineErrorCode, awaitingAdmission = false }: SessionHandoffPickerModalProps) {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const actionSpec = getActionSpec('session.handoff');
 
-    const sessions = useAllSessionListRenderables();
+    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(null);
+    const {
+        ready: handoffRecencyReady,
+        recentMachineIds,
+        recentPathsForSelectedMachine,
+    } = useScopedSessionHandoffRecency(serverId, selectedMachineId);
     const sessionRecord = useSession(sessionId);
     const sessionRenderable = useSessionListRenderable(sessionId);
     const machineListByServerId = useMachineListByServerId();
     const machineListStatusByServerId = useMachineListStatusByServerId();
     const activeServerMachines = useMachineRecordValues() ?? [];
     const activeServer = useActiveServerSnapshot();
-    const [favoriteMachinesRaw, setFavoriteMachinesRaw] = useSettingMutable('favoriteMachines');
+    const [favoriteMachineIds, toggleFavoriteMachineId] = useMachineFavorites('first');
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const [sessionHandoffDefaultsRaw] = useSettingMutable('sessionHandoffDefaultsV1');
-    const relationshipSummaries = useWorkspaceSyncRelationshipSummaries(undefined, serverId ?? undefined);
+    const relationshipSummaries = useWorkspaceSyncRelationshipTopology(serverId ?? undefined);
     const sessionHandoffDefaults = React.useMemo(
         () => normalizeSessionHandoffDefaults(sessionHandoffDefaultsRaw),
         [sessionHandoffDefaultsRaw],
@@ -192,6 +226,12 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const isExternalSession = Boolean(
         readExternalSessionLink(currentSessionMetadata),
     );
+    // Which session, and where it runs now (lab scene 4); the Action's own description stays for agents.
+    const sessionName = sessionRecord ? getSessionName(sessionRecord, serverId) : sessionRenderable ? getSessionName(sessionRenderable, serverId) : null;
+    const sourceMachineName = sourceMachine ? getMachineSentenceName(sourceMachine) : currentSessionMetadata?.host ?? null;
+    const subtitle = sessionName && sourceMachineName
+        ? t('sessionHandoff.sheetSubtitle', { session: sessionName, machine: sourceMachineName })
+        : actionSpec.description;
     const machines = React.useMemo(() => {
         return allServerMachines.filter((machine: any) => {
             const machineId = normalizeId(machine?.id);
@@ -200,37 +240,50 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             return true;
         });
     }, [allServerMachines]);
-    React.useEffect(() => {
-        // Machine storage is the authoritative hydration/event boundary. Its
-        // subscription rerenders this picker when the first machine snapshot
-        // arrives, so one credential-backed refresh is sufficient.
-        if (sync.getCredentials()) {
-            void sync.refreshMachinesThrottled({ force: true });
-        }
-    }, [serverId]);
-
-    const favoriteMachineIds = Array.isArray(favoriteMachinesRaw) ? favoriteMachinesRaw : [];
     const favoriteMachines = React.useMemo(() => {
         const byId = new Map(machines.map((machine: any) => [machine?.id, machine] as const));
         return favoriteMachineIds.map((id) => byId.get(id)).filter(Boolean) as any[];
     }, [favoriteMachineIds, machines]);
 
     const recentMachines = React.useMemo(() => {
-        return getRecentMachinesFromSessions({ machines, sessions });
-    }, [machines, sessions]);
+        return orderMachinesByRecentIds(machines, recentMachineIds);
+    }, [machines, recentMachineIds]);
 
-    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(null);
+    const [managedTarget, setManagedTarget] = React.useState<ManagedMachineSelectionDraft | null>(null);
+    const [machineMenuOpenRequest, requestMachineMenuOpen] = React.useReducer((count: number) => count + 1, 0);
+    // A preset's "New machine" review stands in this sheet's place until it is used or left.
+    const [configurationRequest, setConfigurationRequest] = React.useState<ManagedMachineConfigurationRequest | null>(null);
+    const closeConfiguration = React.useCallback(() => setConfigurationRequest(null), []);
+    const phoneLayout = useDeviceType() === 'phone';
+    const router = useRouter();
+    // The receiving Machine's refusal belongs to the machine it refused; a new choice clears it.
+    const [refusalCode, setRefusalCode] = React.useState(inlineErrorCode);
+    const [choiceChangedSinceRefusal, setChoiceChangedSinceRefusal] = React.useState(false);
+    if (refusalCode !== inlineErrorCode) {
+        setRefusalCode(inlineErrorCode);
+        setChoiceChangedSinceRefusal(false);
+    }
+    const sandboxPresetRequired = inlineErrorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED && !choiceChangedSinceRefusal;
     const [targetPath, setTargetPath] = React.useState<string | null>(null);
+    const { approvalId, openApproval, requestApproval } = useActionApprovalContinuation({
+        scopeKey: JSON.stringify([serverId, scope?.accountId, sessionId]),
+        serverId: serverId ?? '',
+        onExecuted: () => {},
+    });
+    React.useEffect(() => {
+        if (approvalId) openApproval();
+    }, [approvalId, openApproval]);
     const sourceWithoutFolder = readSessionDirectoryKind(currentSessionMetadata) === 'managed';
+    const managedTargetWithoutWorkspace = sourceWithoutFolder && managedTarget !== null;
     const selectedMachine = React.useMemo(
         () => machines.find((machine: any) => normalizeId(machine?.id) === normalizeId(selectedMachineId)) ?? null,
         [machines, selectedMachineId],
     );
-    const canAttemptSelectedMachine = canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });
+    const canAttemptSelectedMachine = managedTarget !== null || canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });
     const recentTargetPaths = useStableRecentPathsForMachine({
         machineId: selectedMachineId,
         recentMachinePaths,
-        sessions,
+        sessionPaths: handoffRecencyReady ? recentPathsForSelectedMachine : null,
         cacheScopeKey: normalizeId(serverId) || null,
     });
     const targetMachineHomeDir = String(selectedMachine?.metadata?.homeDir ?? '').trim() || '/home';
@@ -260,7 +313,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const isSameMachine = Boolean(resolvedSourceMachineId && selectedMachineId === resolvedSourceMachineId);
     const [transferSessionData, setTransferSessionData] = React.useState(true);
     const existingStateAvailability = useSessionHandoffExistingStateAvailability({ serverId, sourceMachineId: resolvedSourceMachineId, targetMachineId: selectedMachineId });
-    const existingStateRequested = !isSameMachine && !transferSessionData;
+    const existingStateRequested = !managedTarget && !isSameMachine && !transferSessionData;
     const transferChoiceDisabled = awaitingAdmission || existingStateAvailability !== 'available';
     const transferHintKey = existingStateAvailability === 'checking'
         ? 'sessionHandoff.transferSessionData.checking'
@@ -269,8 +322,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const normalizedTargetPath = normalizeLocalPathForComparison(resolvedTargetPath);
     const sameMachineDestinationAllowed = Boolean(normalizedSourcePath && normalizedTargetPath && normalizedTargetPath !== normalizedSourcePath);
     const [workspaceSyncModeOverride, setWorkspaceSyncMode] = React.useState<SessionHandoffWorkspaceMode | null>(null);
-    const workspaceSyncMode = workspaceSyncModeOverride
-        ?? (isSameMachine ? 'none' : sessionHandoffDefaults.workspaceSyncMode);
+    const workspaceSyncMode = managedTargetWithoutWorkspace ? 'none' : workspaceSyncModeOverride
+        ?? (isSameMachine ? 'none' : managedTarget ? 'copy_once' : sessionHandoffDefaults.workspaceSyncMode);
     const [advancedExpanded, setAdvancedExpanded] = React.useState(
         sessionHandoffDefaults.workspaceSyncMode === 'mirror_exactly' || sessionHandoffDefaults.workspaceSyncMode === 'keep_both_in_sync',
     );
@@ -378,7 +431,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             : null,
     );
     const startReadiness = resolveSessionHandoffStartReadiness({
-        targetMachineSelected: Boolean(selectedMachine),
+        targetMachineSelected: Boolean(selectedMachine || managedTarget),
         targetMachineAttemptable: canAttemptSelectedMachine,
         sourceMachineAttemptable: canAttemptSourceMachine,
         relationshipRequested: !existingStateRequested && Boolean(selectedRelationshipId || selectedLinkedWorkspace),
@@ -387,8 +440,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         workspaceEngineRequired,
         machineCarrierRequired: Boolean(
             resolvedSourceMachineId
-            && selectedMachineId
-            && resolvedSourceMachineId !== selectedMachineId
+            && (managedTarget || (selectedMachineId && resolvedSourceMachineId !== selectedMachineId))
         ),
         sourcePathAllowed: workspaceSourcePathSafety.allowed,
         // The target daemon allocates a no-folder session's private folder itself.
@@ -397,7 +449,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             && (!workspaceEngineRequired || workspaceTargetPathSafety.allowed)
         ),
         sourceEngineReadiness,
-        targetEngineReadiness,
+        targetEngineReadiness: managedTarget ? null : targetEngineReadiness,
     });
     const blockedReasonKey = resolveSessionHandoffStartBlockedTranslationKey(startReadiness);
 
@@ -407,7 +459,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         const targetMachineId = normalizeId(selectedMachineId);
         const sourceRootPath = normalizeId(currentSessionMetadata?.path);
         if (!startReadiness.canStart) return;
-        if (!targetMachineId) return;
+        if (!targetMachineId && !managedTarget) return;
         if (!canAttemptSelectedMachine) return;
         if (existingStateRequested && existingStateAvailability !== 'available') return;
         if (!existingStateRequested && selectedRelationshipId && !selectedRelationshipSummary) return;
@@ -419,9 +471,18 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             ? relationshipSummaries.find((summary) => linkedWorkspaceChoice.relationshipIds.includes(summary.relationshipId))
             : null);
         onResolve({
-            targetMachineId,
+            ...(managedTarget ? { managedTarget: {
+                draft: managedTarget,
+                lifetime: readServerAccountScopeOwnerLifetime(binding),
+                onApprovalPending: requestApproval,
+            } } : { targetMachineId }),
             stateTransfer: existingStateRequested ? 'existing' : 'transfer',
-            targetMachineLabel: normalizeId(selectedMachine?.metadata?.displayName) || targetMachineId,
+            targetMachineLabel: managedTarget
+                ? readManagedMachineSelectionName(managedTarget)
+                : selectedMachine ? getMachineSentenceName(selectedMachine) : targetMachineId,
+            // The progress dialog's "<session> · <source> → <machine>" line uses the names this sheet shows.
+            ...(sessionName ? { sessionLabel: sessionName } : {}),
+            ...(sourceMachineName ? { sourceMachineLabel: sourceMachineName } : {}),
             // A no-folder session gets its own private folder on the target; no path is chosen here.
             ...(resolvedTargetPath && !sourceWithoutFolder ? { targetPath: resolvedTargetPath } : {}),
             ...(sourceRootPath ? { sourceRootPath } : {}),
@@ -436,61 +497,148 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             ...(reviewSummary ? { workspaceSyncReviewRelationshipIds: selectedLinkedWorkspace && linkedWorkspaceChoice
                 ? linkedWorkspaceChoice.relationshipIds : [reviewSummary.relationshipId] } : {}),
         });
-    }, [awaitingAdmission, binding, canAttemptSelectedMachine, currentSessionMetadata?.path, directTargetMode, existingStateAvailability, existingStateRequested, sourceWithoutFolder, isExternalSession, linkedWorkspaceChoice, onResolve, parsedWorkspaceAction, relationshipSummaries, resolvedTargetPath, selectedLinkedWorkspace, selectedMachine?.metadata?.displayName, selectedMachineId, selectedRelationshipId, selectedRelationshipSummary, startReadiness.canStart, workspaceEngineRequired, workspaceSourcePathSafety.allowed, workspaceTargetPathSafety.allowed]);
+    }, [awaitingAdmission, binding, canAttemptSelectedMachine, currentSessionMetadata?.path, directTargetMode, existingStateAvailability, existingStateRequested, sourceWithoutFolder, isExternalSession, linkedWorkspaceChoice, managedTarget, onResolve, parsedWorkspaceAction, relationshipSummaries, requestApproval, resolvedTargetPath, selectedLinkedWorkspace, selectedMachine, selectedMachineId, selectedRelationshipId, selectedRelationshipSummary, sessionName, sourceMachineName, startReadiness.canStart, workspaceEngineRequired, workspaceSourcePathSafety.allowed, workspaceTargetPathSafety.allowed]);
+
+    const selectMachine = (machineId: string) => {
+        if (awaitingAdmission) return;
+        setChoiceChangedSinceRefusal(true);
+        setManagedTarget(null);
+        setTransferSessionData(true);
+        setSelectedMachineId(normalizeId(machineId) || null);
+        handleTargetPathChange('');
+    };
+    const toggleFavorite = (machine: NonNullable<typeof selectedMachine>) => {
+        if (awaitingAdmission) return;
+        toggleFavoriteMachineId(machine.id);
+    };
 
     const canStart = startReadiness.canStart && (!existingStateRequested || existingStateAvailability === 'available');
+    // The source can't hand anything over: the sheet says so once and offers the step that works (continue from
+    // its retained history on another machine), never a form that can't succeed.
+    // Only a source the inventory shows and the current Account can't reach: an inventory still loading, a
+    // presence not yet answered, or an Account binding not yet current isn't a verdict.
+    const sourceUnavailable = scope !== null && sourceMachine !== null && !canAttemptSourceMachine && !awaitingAdmission
+        && resolveMachineReachability(scope, sourceMachine) !== 'unknown';
+    const continueElsewhere = React.useCallback(() => {
+        if (!binding?.isCurrent()) return;
+        // The sheet's Account binding retires with the sheet, so the sheet closes once New Session has opened.
+        void openNewSessionSourceContextNavigation({
+            sourceSessionId: sessionId,
+            forkPoint: { type: 'latest' },
+            serverId,
+            accountLifetime: readServerAccountScopeOwnerLifetime(binding),
+            navigateToNewSession: route => router.push(route as never),
+        }).finally(handleCancel);
+    }, [binding, handleCancel, router, serverId, sessionId]);
 
-    const footer = React.useMemo(() => (
-        <View style={styles.footer}>
-            {awaitingAdmission ? (
-                <Text testID="session-handoff-awaiting-admission" style={styles.blockedReason} accessibilityLiveRegion="polite">
-                    {t('sessionHandoff.awaitingAdmission')}
-                </Text>
-            ) : blockedReasonKey ? (
-                <Text
-                    testID="session-handoff-start-blocked-reason"
-                    style={styles.blockedReason}
-                    accessibilityLiveRegion="polite"
-                >
-                    {t(blockedReasonKey)}
-                </Text>
-            ) : null}
-            <RoundButton display="inverted" title={t(awaitingAdmission ? 'common.close' : 'common.cancel')} onPress={handleCancel} />
-            <RoundButton
+    const footer = React.useMemo(() => {
+        const reason = awaitingAdmission ? (
+            <Text testID="session-handoff-awaiting-admission" style={phoneLayout ? styles.blockedReasonPhone : styles.blockedReason} accessibilityLiveRegion="polite">
+                {t('sessionHandoff.awaitingAdmission')}
+            </Text>
+        ) : blockedReasonKey && !sourceUnavailable ? (
+            <Text
+                testID="session-handoff-start-blocked-reason"
+                style={phoneLayout ? styles.blockedReasonPhone : styles.blockedReason}
+                accessibilityLiveRegion="polite"
+            >
+                {t(blockedReasonKey)}
+            </Text>
+        ) : null;
+        const actions = [
+            <RoundButton key="cancel" display="inverted" title={t(awaitingAdmission || sourceUnavailable ? 'common.close' : 'common.cancel')} onPress={handleCancel} />,
+            sourceUnavailable ? null : <RoundButton
+                key="start"
                 testID="session-handoff-start"
                 title={actionSpec.title}
                 onPress={handleStart}
                 disabled={!canStart || awaitingAdmission}
                 accessibilityHint={awaitingAdmission ? t('sessionHandoff.awaitingAdmission') : blockedReasonKey ? t(blockedReasonKey) : undefined}
-            />
-        </View>
-    ), [actionSpec.title, awaitingAdmission, blockedReasonKey, canStart, handleCancel, handleStart, styles.blockedReason, styles.footer]);
+            />,
+        ];
+        return (
+            <View style={[styles.footer, phoneLayout && styles.footerPhone]}>
+                {reason}
+                {actions}
+            </View>
+        );
+    }, [actionSpec.title, awaitingAdmission, blockedReasonKey, canStart, handleCancel, handleStart, phoneLayout, sourceUnavailable, styles.blockedReason, styles.blockedReasonPhone, styles.footer, styles.footerPhone]);
 
-    const chrome = React.useMemo(() => ({
+    const chrome = React.useMemo(() => configurationRequest ? {
+        // The same sheet, at the same size, shows the review; its back returns to the handoff choices.
         kind: 'card' as const,
-        title: actionSpec.title,
-        subtitle: actionSpec.description,
+        title: t('managedMachines.picker.newMachine'),
+        leading: <ModalBackButton testID="session-handoff-configuration-back" accessibilityLabel={t('common.back')} onPress={closeConfiguration} />,
+        // The frame merges chrome: each body names every field the other one sets.
+        subtitle: null,
+        footer: null,
         testID: 'session-handoff-modal',
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92 },
+        phonePresentation: 'sheet' as const,
+    } : {
+        kind: 'card' as const,
+        title: actionSpec.title,
+        subtitle,
+        leading: null,
+        testID: 'session-handoff-modal',
+        dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92 },
+        phonePresentation: 'sheet' as const,
         footer,
-    }), [actionSpec.description, actionSpec.title, footer]);
+    }, [actionSpec.title, closeConfiguration, configurationRequest, footer, subtitle]);
 
     useModalCardChrome(setChrome, chrome);
+
+    const toggleTransferSessionData = () => { if (!transferChoiceDisabled) setTransferSessionData(!transferSessionData); };
+    useCurrentUiContextLocalCommands(configurationRequest ? [
+        { key: 'back', title: t('common.back'), invoke: closeConfiguration },
+    ] : [
+        { key: 'cancel', title: t(awaitingAdmission || sourceUnavailable ? 'common.close' : 'common.cancel'), invoke: handleCancel },
+        ...(sourceUnavailable ? [{ key: 'continue', title: t('common.continue'), invoke: continueElsewhere }] : awaitingAdmission ? [] : [
+            { key: 'machine', title: t('newSession.selectMachineTitle'), invoke: () => { requestMachineMenuOpen(); } },
+            ...(!isSameMachine && !managedTarget && !transferChoiceDisabled ? [{ key: 'transfer-data',
+                title: t('sessionHandoff.transferSessionData.title'), invoke: toggleTransferSessionData }] : []),
+        ]),
+    ], { foregroundOverlay: true });
+
+    if (configurationRequest) return (
+        <View style={styles.body}>
+            <React.Suspense fallback={null}>
+                <ManagedMachineSelectionConfiguration {...configurationRequest} onClose={closeConfiguration} />
+            </React.Suspense>
+        </View>
+    );
+
+    if (sourceUnavailable) return (
+        <View style={styles.body}>
+            <ItemList presentation="grouped" style={{ paddingTop: 0 }}>
+                <SurfaceStateCard
+                    testID="session-handoff-retained-history"
+                    kind="warning"
+                    // The sheet's whole body: why it can't move, then what Continue does, each its own sentence
+                    // (a line state would join them with " · ").
+                    layout="inline"
+                    title={t('machineRequester.handoffUnavailable')}
+                    reason={t('machineRequester.resumeElsewhere', { machine: sourceMachine ? getMachineSentenceName(sourceMachine) : currentSessionMetadata?.host ?? t('status.unknown') })}
+                    action={{ testID: 'session-handoff-retained-history:continue', label: t('common.continue'), onPress: continueElsewhere }}
+                />
+            </ItemList>
+        </View>
+    );
 
     return (
             <View style={styles.body}>
                 <ItemList presentation="grouped" keyboardAware style={{ paddingTop: 0 }} pointerEvents={awaitingAdmission ? 'none' : 'auto'} importantForAccessibility={awaitingAdmission ? 'no-hide-descendants' : 'auto'}>
-                    {!canAttemptSourceMachine ? (
-                        <SurfaceStateCard
-                            testID="session-handoff-retained-history"
-                            kind="warning"
-                            size="line"
-                            title={t('machineRequester.handoffUnavailable')}
-                            reason={t('machineRequester.resumeElsewhere', { machine: sourceMachine ? getMachineSentenceName(sourceMachine) : currentSessionMetadata?.host ?? t('status.unknown') })}
-                        />
-                    ) : null}
                     <WorkspaceActivationDestinationFields
                         disabled={awaitingAdmission}
+                        machineNotice={sandboxPresetRequired ? (
+                            <SurfaceStateCard
+                                testID="session-handoff-sandbox-preset-required"
+                                kind="warning"
+                                size="line"
+                                title={t('sessionHandoff.failure.targetRequiresSandboxPreset')}
+                                action={{ testID: 'session-handoff-sandbox-preset-required:choose', label: t('sessionHandoff.failure.chooseSandboxPreset'), onPress: requestMachineMenuOpen }}
+                            />
+                        ) : null}
                         machine={{
                             machines: machines as any, selectedMachine: selectedMachine as any, serverId: serverId ?? undefined,
                             recentMachines: recentMachines as any, favoriteMachines: favoriteMachines as any,
@@ -499,21 +647,35 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                             autoDetectCliGlyphs: false, disableOfflineMachines: true,
                             testIdPrefix: 'session-handoff-machine',
                             dropdownTestID: 'session-handoff-machine-dropdown-trigger',
-                            onSelect: (machine) => {
-                                if (awaitingAdmission) return;
-                                setTransferSessionData(true);
-                                setSelectedMachineId(normalizeId(machine?.id) || null);
-                                setTargetPath(null);
-                                setSelectedRelationshipId(null);
-                                setSelectedLinkedWorkspace(false);
-                            },
-                            onToggleFavorite: (machine) => {
-                                if (awaitingAdmission) return;
-                                const machineId = normalizeId(machine?.id);
-                                if (!machineId) return;
-                                const exists = favoriteMachineIds.includes(machineId);
-                                setFavoriteMachinesRaw(exists ? favoriteMachineIds.filter((id: string) => id !== machineId) : [machineId, ...favoriteMachineIds]);
-                            },
+                            dropdownOpenRequest: machineMenuOpenRequest,
+                            onSelect: machine => selectMachine(machine.id),
+                            onToggleFavorite: toggleFavorite,
+                            dropdownSubtitle: managedTarget ? (() => {
+                                const name = readManagedMachineSelectionName(managedTarget);
+                                return name ? t('sessionHandoff.managedTarget.selected', { name }) : t('managedMachines.picker.newMachine');
+                            })()
+                                : selectedMachine ? getMachineSentenceName(selectedMachine) : undefined,
+                            renderDropdownContent: serverId ? ({ maxHeight, requestClose }) => <React.Suspense fallback={null}><SessionHandoffMachineSelectionContent
+                                serverId={serverId}
+                                machines={machines}
+                                selectedMachine={selectedMachine}
+                                recentMachines={recentMachines}
+                                favoriteMachines={favoriteMachines}
+                                selectedManagedMachine={managedTarget}
+                                onSelectMachine={selectMachine}
+                                onSelectManagedMachine={(draft) => {
+                                    if (awaitingAdmission || !binding?.isCurrent()) return;
+                                    setChoiceChangedSinceRefusal(true);
+                                    setSelectedMachineId(null);
+                                    setManagedTarget(draft);
+                                    setTransferSessionData(true);
+                                    handleTargetPathChange(resolvedSourceRootPath);
+                                }}
+                                onToggleFavorite={toggleFavorite}
+                                presentManagedMachineConfiguration={setConfigurationRequest}
+                                maxHeight={maxHeight}
+                                requestClose={() => requestClose('selection')}
+                            /></React.Suspense> : undefined,
                         }}
                         path={{
                             machineHomeDir: targetMachineHomeDir, initialValue: targetPath ?? '',
@@ -527,11 +689,24 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                         pathTitle={t('machine.launchNewSessionInDirectory')}
                         fixedFolderLabel={sourceWithoutFolder
                             ? t('session.folderless.privateFolderOn', {
-                                machine: selectedMachine ? getMachineSentenceName(selectedMachine) : normalizeId(selectedMachineId),
+                                machine: selectedMachine ? getMachineSentenceName(selectedMachine)
+                                    : readManagedMachineSelectionName(managedTarget) ?? normalizeId(selectedMachineId),
                             })
                             : null}
                     />
-                    {!isSameMachine ? <ItemGroup>
+                    {managedTarget ? <ItemGroup>
+                        <Item
+                            testID="session-handoff-transfer-session-data-new-machine"
+                            title={t('sessionHandoff.transferSessionData.title')}
+                            subtitle={t('sessionHandoff.transferSessionData.alwaysOnForNewMachine')}
+                            subtitleLines={0}
+                            // A fact, not an unavailable choice: an info row at full ink whose locked switch only draws.
+                            mode="info"
+                            rightElement={<Switch value disabled accessibilityLabel={t('sessionHandoff.transferSessionData.title')}
+                                accessibilityHint={t('sessionHandoff.transferSessionData.alwaysOnForNewMachine')} />}
+                        />
+                    </ItemGroup> : null}
+                    {!isSameMachine && !managedTarget ? <ItemGroup>
                         <Item
                             title={t('sessionHandoff.transferSessionData.title')}
                             subtitle={t(existingStateAvailability === 'available' ? 'sessionHandoff.transferSessionData.subtitle' : transferHintKey)}
@@ -541,14 +716,13 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 accessibilityHint={transferChoiceDisabled ? t(transferHintKey) : t('sessionHandoff.transferSessionData.subtitle')}
                                 onValueChange={(value) => { if (!transferChoiceDisabled) setTransferSessionData(value); }} />}
                             disabled={transferChoiceDisabled}
-                            onPress={() => { if (!transferChoiceDisabled) setTransferSessionData(!transferSessionData); }}
+                            onPress={toggleTransferSessionData}
                             showChevron={false}
                         />
                         {inlineErrorCode === 'existing_session_state_unavailable' ? <Text testID="session-handoff-session-data-error" accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.destructive }}>{t('sessionHandoff.transferSessionData.sessionMissing')}</Text> : null}
                     </ItemGroup> : null}
-                    <ItemGroup
+                    {!managedTargetWithoutWorkspace ? <ItemGroup
                         title={t('settingsSession.handoff.groupTitle')}
-                        description={t('settingsSession.handoff.groupFooter')}
                     >
                         <WorkspaceActivationModeField
                             open={openWorkspaceSyncModeMenu}
@@ -557,10 +731,11 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                             title={existingStateRequested ? t('settingsSession.handoff.workspaceMode.title') : selectedLinkedWorkspace && linkedWorkspaceChoice
                                     ? t('settingsSession.handoff.workspaceMode.linkedTitle', { hub: linkedWorkspaceChoice.hubMachineName })
                                     : selectedRelationshipChoice?.title ?? t('settingsSession.handoff.workspaceMode.title')}
+                            // The value beside the label names the mode (its menu says what each does); the row
+                            // describes only what that value doesn't: why it is locked, or which route it takes.
                             subtitle={existingStateRequested ? t('sessionHandoff.transferSessionData.workspaceRequiresTransfer') : selectedLinkedWorkspace && linkedWorkspaceChoice
                                     ? linkedWorkspaceChoice.routeLabel
-                                    : selectedRelationshipChoice?.subtitle ?? t(selectedWorkspaceSyncMode.subtitleKey)}
-                            icon={<Icon name="folder" size={16} color={theme.colors.text.secondary} />}
+                                    : selectedRelationshipChoice?.subtitle}
                             testID="session-handoff-workspace-sync-mode-trigger"
                             disabled={awaitingAdmission || existingStateRequested}
                             items={[
@@ -606,9 +781,6 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                     {...state.headerProps}
                                     title={t('settingsSession.handoff.advanced.title')}
                                     subtitle={t('settingsSession.handoff.advanced.subtitle')}
-                                    icon={<Icon name="sliders-horizontal" size={16} color={theme.colors.text.secondary} />}
-                                    rightElement={<Icon name={state.expanded ? 'caret-down' : 'caret-right'} size={16} color={theme.colors.text.secondary} />}
-                                    showChevron={false}
                                 />
                             )}
                         >
@@ -619,7 +791,6 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                     selectedId={existingStateRequested ? 'none' : workspaceSyncMode}
                                     title={t('settingsSession.handoff.advanced.modeTitle')}
                                     subtitle={t(existingStateRequested ? 'sessionHandoff.transferSessionData.workspaceRequiresTransfer' : selectedWorkspaceSyncMode.subtitleKey)}
-                                    icon={<Icon name="warning" size={16} color={theme.colors.text.secondary} />}
                                     testID="session-handoff-advanced-workspace-mode-trigger"
                                     disabled={awaitingAdmission || existingStateRequested}
                                     items={SESSION_HANDOFF_ADVANCED_WORKSPACE_SYNC_MODE_OPTIONS.map((item) => ({
@@ -646,7 +817,16 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 />
                             </ItemGroup>
                         </ExpandableItem> : null}
-                    </ItemGroup>
+                    </ItemGroup> : null}
+                    {managedTarget ? (
+                        <NoticeLine
+                            testID="session-handoff-managed-creates-first"
+                            iconName="info"
+                            iconColor={theme.colors.text.secondary}
+                            title={t('sessionHandoff.managedTarget.createsFirst')}
+                            wrap
+                        />
+                    ) : null}
                     {isExternalSession ? (
                         <ItemGroup
                             title={t('settingsSession.handoff.directTargetMode.groupTitle')}
@@ -665,7 +845,6 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 itemTrigger={{
                                     title: t('settingsSession.handoff.directTargetMode.title'),
                                     subtitle: t('settingsSession.handoff.directTargetMode.subtitle'),
-                                    icon: <Icon name="arrows-left-right" size={16} color={theme.colors.text.secondary} />,
                                     itemProps: { disabled: awaitingAdmission },
                                 }}
                                 items={SESSION_HANDOFF_DIRECT_TARGET_MODE_OPTIONS.map((item) => ({

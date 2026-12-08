@@ -25,7 +25,7 @@ const sunsetDarkSeed = {
     'border.strong': 'rgba(255,255,255,0.090)',
     'text.primary': '#EFEFEF',
     'text.secondary': '#9A918C',
-    'text.tertiary': '#6C625D',
+    'text.tertiary': '#8F837D',
     'text.link': '#D8B45A',
     'text.destructive': '#D06A49',
     'text.placeholder': '#766C67',
@@ -56,10 +56,8 @@ const sunsetDarkSeed = {
     'control.fab.foreground': '#EFEFEF',
     'control.segmentedControl.trackBackground': '#201A1A',
     'control.segmentedControl.activeBackground': '#2A2222',
-    'control.switch.track.active': '#D06A49',
     'control.switch.track.inactive': '#403838',
     'control.switch.thumb.inactive': '#766C67',
-    'control.radio.active': '#E0B65A',
     'control.radio.inactive': '#766C67',
     'control.permissionButton.allowAll.background': 'rgba(216,180,90,0.14)',
     'control.permissionButton.allowAll.foreground': '#D8B45A',
@@ -68,7 +66,7 @@ const sunsetDarkSeed = {
     'control.permissionButton.inactive.foreground': '#8A817C',
     'control.permissionButton.selected.background': '#2A2222',
     'control.permissionButton.selected.border': 'rgba(255,255,255,0.090)',
-    'message.user.background': '#302A29',
+    'message.user.background': '#292423',
     'message.event.foreground': '#8A817C',
     'syntax.keyword': '#D06A49',
     'syntax.string': '#66DC7E',
@@ -114,7 +112,7 @@ const tokyoNightSeed = {
     'border.strong': 'rgba(122,162,247,0.20)',
     'text.primary': '#A9B1D6',
     'text.secondary': '#787C99',
-    'text.tertiary': '#545C7E',
+    'text.tertiary': '#8189AB',
     'state.active.background': 'rgba(122,162,247,0.12)',
     'state.active.border': 'rgba(122,162,247,0.28)',
     'state.active.foreground': '#7DCFFF',
@@ -134,7 +132,7 @@ const paperLightSeed = {
     'surface.selected': '#E6E6DF',
     'surface.pressed': '#D8D8D0',
     'text.primary': '#1C1C1C',
-    'text.secondary': '#444444',
+    'text.secondary': '#555555',
     'text.tertiary': '#666666',
     'text.link': '#5C84C4',
     'text.destructive': '#B64A4A',
@@ -155,7 +153,7 @@ const paperLightSeed = {
     'state.info.foreground': '#5C84C4',
     'state.info.background': 'rgba(92,132,196,0.08)',
     'state.info.border': 'rgba(92,132,196,0.20)',
-    'state.neutral.foreground': '#444444',
+    'state.neutral.foreground': '#555555',
     'state.neutral.background': 'rgba(68,68,68,0.07)',
     'state.neutral.border': 'rgba(68,68,68,0.14)',
     'control.input.background': '#FFFFFF',
@@ -167,20 +165,18 @@ const paperLightSeed = {
     'control.fab.foreground': '#1C1C1C',
     'control.segmentedControl.trackBackground': '#F0F0EA',
     'control.segmentedControl.activeBackground': '#E6E6DF',
-    'control.switch.track.active': '#5C84C4',
     'control.switch.track.inactive': '#D8D8D0',
-    'control.switch.thumb.inactive': '#444444',
-    'control.radio.active': '#5C84C4',
+    'control.switch.thumb.inactive': '#555555',
     'control.radio.inactive': '#666666',
     'control.permissionButton.allowAll.background': 'rgba(92,132,196,0.08)',
     'control.permissionButton.allowAll.foreground': '#5C84C4',
     'control.permissionButton.inactive.background': '#F0F0EA',
     'control.permissionButton.inactive.border': 'rgba(68,68,68,0.12)',
-    'control.permissionButton.inactive.foreground': '#444444',
+    'control.permissionButton.inactive.foreground': '#555555',
     'control.permissionButton.selected.background': '#E6E6DF',
     'control.permissionButton.selected.border': 'rgba(68,68,68,0.20)',
     'message.user.background': '#E8E8E1',
-    'message.event.foreground': '#444444',
+    'message.event.foreground': '#555555',
     'syntax.keyword': '#7A54B6',
     'syntax.string': '#4E8B66',
     'syntax.comment': '#777777',
@@ -197,9 +193,9 @@ const graphiteDarkSeed = {
     'surface.selected': '#2A2A2A',
     'surface.pressed': '#333333',
     'text.primary': '#EAEAEA',
-    'text.secondary': '#ACACAC',
+    'text.secondary': '#A0A0A0',
     'text.tertiary': '#8E8E8E',
-    'text.link': '#ACACAC',
+    'text.link': '#8FB3D9',
     'text.destructive': '#C36A5A',
     'text.placeholder': '#8E8E8E',
     'text.disabled': '#767676',
@@ -218,7 +214,7 @@ const graphiteDarkSeed = {
     'state.info.foreground': '#A8A8A8',
     'state.info.background': 'rgba(168,168,168,0.08)',
     'state.info.border': 'rgba(168,168,168,0.18)',
-    'state.neutral.foreground': '#ACACAC',
+    'state.neutral.foreground': '#A0A0A0',
     'state.neutral.background': 'rgba(172,172,172,0.06)',
     'state.neutral.border': 'rgba(172,172,172,0.12)',
     'control.input.background': '#191919',
@@ -230,20 +226,18 @@ const graphiteDarkSeed = {
     'control.fab.foreground': '#EAEAEA',
     'control.segmentedControl.trackBackground': '#161616',
     'control.segmentedControl.activeBackground': '#2A2A2A',
-    'control.switch.track.active': '#A8A8A8',
     'control.switch.track.inactive': '#333333',
-    'control.switch.thumb.inactive': '#ACACAC',
-    'control.radio.active': '#EAEAEA',
+    'control.switch.thumb.inactive': '#A0A0A0',
     'control.radio.inactive': '#8E8E8E',
     'control.permissionButton.allowAll.background': 'rgba(168,168,168,0.08)',
     'control.permissionButton.allowAll.foreground': '#A8A8A8',
     'control.permissionButton.inactive.background': '#161616',
     'control.permissionButton.inactive.border': 'rgba(255,255,255,0.055)',
-    'control.permissionButton.inactive.foreground': '#ACACAC',
+    'control.permissionButton.inactive.foreground': '#A0A0A0',
     'control.permissionButton.selected.background': '#2A2A2A',
     'control.permissionButton.selected.border': 'rgba(255,255,255,0.085)',
     'message.user.background': '#2A2A2A',
-    'message.event.foreground': '#ACACAC',
+    'message.event.foreground': '#A0A0A0',
     'syntax.keyword': '#A8A8A8',
     'syntax.string': '#B7B7B7',
     'syntax.comment': '#8E8E8E',
@@ -263,7 +257,7 @@ const premiumDarkSeed = {
     'border.strong': 'rgba(255,255,255,0.13)',
     'text.primary': '#ECECEF',
     'text.secondary': '#9A9AA3',
-    'text.tertiary': '#6F6F78',
+    'text.tertiary': '#83838C',
     'state.active.background': 'rgba(78,116,190,0.18)',
     'state.active.border': 'rgba(100,145,230,0.45)',
     'state.active.foreground': '#DDE8FF',
@@ -288,7 +282,7 @@ const premiumLightSeed = {
     'border.strong': 'rgba(0,0,0,0.14)',
     'text.primary': '#111114',
     'text.secondary': '#5A5A5F',
-    'text.tertiary': '#7A7A80',
+    'text.tertiary': '#6E6E73',
     'state.active.background': 'rgba(10,132,255,0.08)',
     'state.active.border': 'rgba(10,132,255,0.40)',
     'state.active.foreground': '#111114',
@@ -310,7 +304,7 @@ const nightDarkSeed = {
     'effect.surfaceHighlight': 'rgba(255,255,255,0.028)',
     'text.primary': '#E4E3E8',
     'text.secondary': '#898892',
-    'text.tertiary': '#5D5C66',
+    'text.tertiary': '#7C7B85',
     'state.active.background': 'rgba(225,151,63,0.10)',
     'state.active.border': 'rgba(225,177,90,0.26)',
     'state.active.foreground': '#E8C46F',
@@ -335,7 +329,7 @@ const pitchDarkSeed = {
     'chrome.header.foreground': '#E8E8E8',
     'text.primary': '#E8E8E8',
     'text.secondary': '#939393',
-    'text.tertiary': '#6E6E6E',
+    'text.tertiary': '#878787',
     'text.link': '#70CFF8',
     'text.destructive': '#F98181',
     'text.placeholder': '#6A6A6A',
@@ -364,10 +358,8 @@ const pitchDarkSeed = {
     'control.fab.foreground': '#E8E8E8',
     'control.segmentedControl.trackBackground': '#131313',
     'control.segmentedControl.activeBackground': '#1A1A1A',
-    'control.switch.track.active': '#70CFF8',
     'control.switch.track.inactive': '#202020',
     'control.switch.thumb.inactive': '#939393',
-    'control.radio.active': '#70CFF8',
     'control.radio.inactive': '#6E6E6E',
     'control.permissionButton.allowAll.background': 'rgba(112,207,248,0.14)',
     'control.permissionButton.allowAll.foreground': '#70CFF8',
@@ -444,7 +436,7 @@ describe('built-in theme profiles', () => {
             'background.canvas': '#11111B',
             'surface.base': '#1E1E2E',
             'text.primary': '#CDD6F4',
-            'text.secondary': '#BAC2DE',
+            'text.secondary': '#A6ADC8',
             'state.active.foreground': '#89B4FA',
             'syntax.keyword': '#CBA6F7',
         });
@@ -452,7 +444,7 @@ describe('built-in theme profiles', () => {
             'background.canvas': '#EFF1F5',
             'surface.base': '#FFFFFF',
             'text.primary': '#4C4F69',
-            'text.secondary': '#5C5F77',
+            'text.secondary': '#696C82',
             'state.active.foreground': '#1E66F5',
             'syntax.keyword': '#8839EF',
         });
@@ -519,12 +511,47 @@ describe('built-in theme profiles', () => {
         }
     });
 
+    it('keeps secondary text a readable step below primary in every built-in theme', () => {
+        const luminance = (hex: string) => {
+            const value = Number.parseInt(hex.slice(1, 7), 16);
+            const channel = (raw: number) => {
+                const c = raw / 255;
+                return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+            };
+            return 0.2126 * channel((value >> 16) & 255) + 0.7152 * channel((value >> 8) & 255) + 0.0722 * channel(value & 255);
+        };
+        const contrast = (a: string, b: string) => {
+            const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+            return (high + 0.05) / (low + 0.05);
+        };
+        // Tokyo Night keeps its published #787C99 (4.18:1), which predates this floor.
+        const belowReadableFloor = new Set(['tokyoNight']);
+
+        const collapsed = BUILT_IN_THEME_PROFILES.flatMap(({ presetId, preferredMode, profile }) => {
+            const { colors } = resolveThemeProfile({ mode: preferredMode, profile });
+            const tierGap = contrast(colors.text.primary, colors.text.secondary);
+            const readable = contrast(colors.text.secondary, colors.background.canvas);
+            return tierGap < 1.4 || (readable < 4.5 && !belowReadableFloor.has(presetId)) ? [presetId] : [];
+        });
+
+        expect(collapsed).toEqual([]);
+    });
+
+    it('gives the unread mark an ink of its own in every built-in theme', () => {
+        const unmarked = BUILT_IN_THEME_PROFILES.flatMap(({ presetId, preferredMode, profile }) => {
+            const { colors } = resolveThemeProfile({ mode: preferredMode, profile });
+            return colors.text.link === colors.text.secondary ? [presetId] : [];
+        });
+
+        expect(unmarked).toEqual([]);
+    });
+
     it('resets a token in a built-in clone back to canonical base, not the preset value', () => {
         const builtIn = getBuiltInThemeProfileDefinition('premiumDark')?.profile;
         if (!builtIn) throw new Error('missing premium dark');
         const clone = createThemeProfileDraft({ id: 'clone', name: 'My Crisp Dark', now: '2026-05-11T00:00:00.000Z', sourceProfile: builtIn });
         const reset = resetThemeProfileDraftToken(clone, 'dark', 'background.canvas', '2026-05-11T00:01:00.000Z');
 
-        expect(resolveThemeProfile({ mode: 'dark', profile: reset }).colors.background.canvas).toBe('#141212');
+        expect(resolveThemeProfile({ mode: 'dark', profile: reset }).colors.background.canvas).toBe('#141312');
     });
 });

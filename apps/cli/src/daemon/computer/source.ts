@@ -1,31 +1,64 @@
 import { randomUUID } from 'node:crypto';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { computerTargetKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { ComputerTargetV1, ComputerInputOperationV1, ComputerActionResultV1, ComputerAccessV1, BrowserActiveTargetV1, ComputerControlStatusResponseV1, ComputerCaptureGeometryV1, ComputerAccessibilityNodeV1, MachineLiveStreamControlSidebandV1, SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
-import { createManagedComputerDriver } from './driver/managedComputerDriver';
-import { createSurfaceInputControl } from '../surfaces/inputControl';
+import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
+import { ComputerDriverError, createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
+import { createSurfaceInputControl, type SurfaceInputControl } from '../surfaces/inputControl';
 import { createSimulatorFrameProducerCaptureAdapter } from '../devices/simulator/capture/adapter';
 import type { MachineLiveStreamCaptureAdapter } from '../peer/mediation/stream/captureAdapter';
+import type { ComputerSelectionHolder } from './requester';
 
 export const computerTargetKey = computerTargetKeyV1;
 
 export type ComputerCaptureSource = ReturnType<typeof createComputerCaptureSource>;
 
-/** One native producer per exact Session/target, retained by the existing capture registry. */
-export function createComputerCaptureSource(input: Readonly<{
-  sessionId: string;
+// Native refusal codes are open strings; publish only content-free capture causes.
+function captureFailureReason(error: unknown): string {
+  if (error instanceof ComputerDriverError) {
+    switch (error.code) {
+      case 'capture_permission_denied':
+      case 'capture_permission_unknown':
+      case 'target_mismatch':
+      case 'target_not_found':
+      case 'capture_unavailable':
+      case 'driver_unavailable':
+      case 'driver_result_invalid':
+        return error.code;
+    }
+  }
+  return 'capture_source_unavailable';
+}
+
+/** One native producer per exact source owner/provider/target, retained by the capture registry. */
+export function createComputerCaptureSource({ previousInputControl, ...input }: Readonly<({
+  sourceIdentity: ComputerSourceIdentityV1; sessionId?: never;
+} | { sessionId: string; sourceIdentity?: never }) & {
   target: ComputerTargetV1;
   title?: string;
   appName?: string;
   access?: ComputerAccessV1;
+  provider?: ComputerProviderIdV1;
   executablePath?: string;
+  environment?: Readonly<Record<string, string>>;
+  /** Private desktop scope retained by the Computer route owner. */
+  desktopKey?: string;
+  /** Non-custodian whose Machine access admitted this selection; it ends with that access. */
+  holder?: ComputerSelectionHolder;
+  createDriver?: () => ReturnType<typeof createManagedComputerDriver>;
+  previousInputControl?: SurfaceInputControl;
 }>) {
+  const sourceIdentity: ComputerSourceIdentityV1 = input.sourceIdentity ?? { kind: 'session', sessionId: input.sessionId };
   // A stream source is one selection lifetime; revoked approvals cannot bind a later reselection.
   const sourceId = `computer:${randomUUID()}`;
-  const control = createSurfaceInputControl({ requireObservation: true, onStatusChange: publishStatus });
+  const provider = input.provider ?? 'cua';
+  const control = createSurfaceInputControl({ requireObservation: true, onStatusChange: publishStatus,
+    previousControl: previousInputControl });
   let driver: ReturnType<typeof createManagedComputerDriver> | null = null;
-  const getDriver = () => driver ??= createManagedComputerDriver({ displayId: input.target.displayId, executablePath: input.executablePath });
-  type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof createManagedComputerDriver>>['capture']>>;
+  const getDriver = () => driver ??= input.createDriver?.()
+    ?? createManagedComputerDriver({ displayId: input.target.displayId, executablePath: input.executablePath, environment: input.environment, provider });
+  type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof createManagedComputerDriver>>['capture']>> & Readonly<{ provider: ComputerProviderIdV1 }>;
   let latest: Pick<Capture, 'png' | 'geometry'> | null = null;
   let modelCaptureId: string | null = null;
   let modelCapture: Pick<Capture, 'geometry' | 'accessibility'> | null = null;
@@ -37,7 +70,8 @@ export function createComputerCaptureSource(input: Readonly<{
   let consentGranted = false;
   let title = input.title ?? '';
   let appName = input.appName;
-  let captureMedia: (SessionImageMediaReferenceV1 & { file: NonNullable<SessionImageMediaReferenceV1['file']> }) | undefined;
+  let captureMedia: Readonly<{ captureId: string;
+    captureMedia: SessionImageMediaReferenceV1 & { file: NonNullable<SessionImageMediaReferenceV1['file']> } }> | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let framePending: Promise<void> | null = null;
   type Viewer = { fps: number | undefined; paused: boolean; ready: boolean; nextFrameAt: number;
@@ -46,7 +80,7 @@ export function createComputerCaptureSource(input: Readonly<{
   let lastPublishedStatus: string | undefined;
 
   function status(): ComputerControlStatusResponseV1 {
-    return { target: input.target, sourceId, ...control.getStatus(),
+    return { target: input.target, sourceId, provider, ...control.getStatus(),
       ...(inputActivity ? { activity: inputActivity } : agentCaptures ? { activity: { kind: 'capture' as const } } : {}),
       ...(activeTarget ? { activeTarget } : {}) };
   }
@@ -67,7 +101,7 @@ export function createComputerCaptureSource(input: Readonly<{
     try {
       const epoch = control.getStatus().controlEpoch;
       const native = await getDriver();
-      const capture = await native.capture(input.target);
+      const capture = { ...await native.capture(input.target), provider };
       if (closed) throw new Error('capture_source_unavailable');
       modelCaptureId = capture.captureId;
       modelCapture = { geometry: capture.geometry, accessibility: capture.accessibility };
@@ -90,8 +124,9 @@ export function createComputerCaptureSource(input: Readonly<{
     const delay = Math.min(...active.map(viewer => Math.max(0, viewer.nextFrameAt - viewer.nowMs())));
     // Uncapped frames advance on capture completion and viewer acknowledgement, never a polling timer.
     if (delay === 0) {
-      framePending = observeFrame().then(() => undefined, () => {
-          for (const viewer of viewers) viewer.fail('capture_source_unavailable');
+      framePending = observeFrame().then(() => undefined, error => {
+          const reason = captureFailureReason(error);
+          for (const viewer of viewers) viewer.fail(reason);
           viewers.clear();
         }).finally(() => { framePending = null; schedule(); });
     } else {
@@ -102,13 +137,15 @@ export function createComputerCaptureSource(input: Readonly<{
   }
 
   async function execute(captureId: string | null, operation: ComputerInputOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal): Promise<ComputerActionResultV1> {
-    const identity = { target: input.target, sourceId };
+    const identity = { target: input.target, sourceId, provider };
     if (requestedBy === 'agent' && access === 'see') return { ...identity, status: 'failed', code: 'computer_access_read_only' };
-    if (requestedBy === 'agent' && captureId !== modelCaptureId) return { ...identity, status: 'failed', code: 'stale_capture' };
+    if ((requestedBy === 'agent' || operation.kind === 'element') && captureId !== modelCaptureId) {
+      return { ...identity, status: 'failed', code: operation.kind === 'element' ? 'computer_element_stale' : 'stale_capture' };
+    }
     const clicked = requestedBy === 'agent' && operation.kind === 'click' && modelCapture
       ? clickedTarget(modelCapture, operation) : undefined;
     const targetLabel = clicked?.label;
-    const outcome = await control.execute({ requestedBy, signal,
+    const outcome = await control.execute<ComputerDriverInputResult>({ requestedBy, signal,
       async effect(abortSignal) {
         if (abortSignal.aborted) return { status: 'interrupted', completion: 'known' } as const;
         if (requestedBy === 'agent') {
@@ -128,7 +165,8 @@ export function createComputerCaptureSource(input: Readonly<{
     });
     if (!outcome.ok) return { ...identity, status: 'failed', code: outcome.errorCode };
     const presentation = targetLabel ? { targetLabel } : {};
-    if (outcome.interrupted) return { ...identity, ...presentation, status: 'interrupted', completion: outcome.completion };
+    if (outcome.interrupted) return { ...identity, ...presentation, status: 'interrupted', completion: outcome.completion,
+      ...(outcome.value.status === 'interrupted' && outcome.value.code ? { code: outcome.value.code } : {}) };
     return { ...identity, ...presentation, ...outcome.value };
   }
 
@@ -153,7 +191,7 @@ export function createComputerCaptureSource(input: Readonly<{
             }, fail };
           viewer = activeViewer;
           viewers.add(activeViewer);
-          try { await observeFrame(); } catch { viewers.delete(activeViewer); throw { reasonCode: 'capture_source_unavailable' }; }
+          try { await observeFrame(); } catch (error) { viewers.delete(activeViewer); throw { reasonCode: captureFailureReason(error) }; }
           activeViewer.emitStatus(JSON.stringify(status()));
           schedule();
           return {
@@ -186,31 +224,35 @@ export function createComputerCaptureSource(input: Readonly<{
           const operation = viewerOperation(sideband, latest);
           if (!operation || !latest) return result.session.applySidebandControl?.(sideband) ?? { ok: false, reasonCode: 'input_not_supported' };
           const viewedGeometry = latest.geometry;
+          if (operation.kind === 'move') {
+            const status = control.getStatus();
+            if (status.controller !== 'human' || status.stopping || status.uncertain) return { ok: false, reasonCode: 'invalid_control' };
+          }
           // Present-user sidebands are admitted by the existing stream custody/lease owner.
-          const takeover = control.takeOver();
           pendingInput = pendingInput.then(async () => {
-            const drain = await takeover;
+            // Take over in queue order so later hover cannot cancel an earlier human action.
+            const drain = await control.takeOver();
             if (stopped) return;
             if (drain.completion === 'unknown') { failInput('human_input_interruption_uncertain'); return; }
             let captureId: string | null = null;
-            if (operation.kind === 'click') {
+            if (operation.kind === 'click' || operation.kind === 'move' || operation.kind === 'drag' || operation.kind === 'wheel') {
               const epoch = control.getStatus().controlEpoch;
-              const observation = await (await getDriver()).capture(input.target);
+              const observation = await (await getDriver()).capture(input.target, { includeAccessibility: false });
               control.observe(epoch);
               if (JSON.stringify(observation.geometry) !== JSON.stringify(viewedGeometry)) { failInput('stale_capture'); return; }
               captureId = observation.captureId;
             }
             const outcome = await execute(captureId, operation, 'human');
             if (outcome.status === 'failed') failInput(outcome.code);
-            else if (outcome.status === 'interrupted') failInput(outcome.completion === 'unknown'
-              ? 'human_input_interruption_uncertain' : 'human_input_failed');
+            else if (outcome.status === 'interrupted') failInput(outcome.code ?? (outcome.completion === 'unknown'
+              ? 'human_input_interruption_uncertain' : 'human_input_failed'));
           }).catch(() => failInput('human_input_failed'));
           return { ok: true };
         },
       } };
     },
   };
-  return { sessionId: input.sessionId, target: input.target, sourceId, adapter, access,
+  return { inputControl: control, sourceIdentity, desktopKey: input.desktopKey, holder: input.holder, target: input.target, sourceId, get provider() { return provider; }, adapter, access,
     isClosed: () => closed,
     get title() { return title; },
     get appName() { return appName; },
@@ -228,9 +270,26 @@ export function createComputerCaptureSource(input: Readonly<{
     consentGranted: () => consentGranted,
     grantConsent: () => { consentGranted = true; },
     captureMedia: () => captureMedia,
-    setCaptureMedia: (media: NonNullable<typeof captureMedia>) => { captureMedia = media; },
+    setCaptureMedia: (captureId: string, media: NonNullable<typeof captureMedia>['captureMedia']) => { captureMedia = { captureId, captureMedia: media }; },
     observe,
     input: (captureId: string, operation: ComputerInputOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal) => execute(captureId, operation, requestedBy, signal),
+    async clipboard(operation: ComputerClipboardOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal): Promise<ComputerClipboardResultV1> {
+      signal?.throwIfAborted();
+      if (requestedBy === 'human') {
+        const drain = await control.takeOver();
+        if (drain.completion === 'unknown') return { ok: false, code: 'human_input_interruption_uncertain' };
+      }
+      const result = await control.execute({ requestedBy, signal,
+        effect: async abortSignal => {
+          if (abortSignal.aborted) return { ok: false, code: 'canceled' } as const;
+          const native = await getDriver();
+          return native.clipboard ? await native.clipboard(input.target, operation, { signal: abortSignal })
+            : { ok: false, code: 'clipboard_not_supported' } as const;
+        },
+        classifyCompletion: () => 'known',
+      });
+      return result.ok ? result.value : { ok: false, code: result.errorCode };
+    },
     status,
     async readStatus(): Promise<ComputerControlStatusResponseV1> {
       // Retired/quarantined sources cannot read fresh OS grants. Their control
@@ -289,7 +348,15 @@ function clickedTarget(capture: Readonly<{ geometry: ComputerCaptureGeometryV1;
 
 function viewerOperation(control: MachineLiveStreamControlSidebandV1, capture: { geometry: { captureWidth: number; captureHeight: number } } | null): ComputerInputOperationV1 | null {
   if (control.kind === 'keyboard_text') return { kind: 'type', text: control.text };
-  if (control.kind === 'keyboard_key') return { kind: 'press', key: control.key };
-  if (control.kind === 'tap' && capture) return { kind: 'click', x: control.x * capture.geometry.captureWidth, y: control.y * capture.geometry.captureHeight };
+  if (control.kind === 'keyboard_key') return { kind: 'press', key: control.key, ...(control.modifiers ? { modifiers: control.modifiers } : {}) };
+  if (!capture) return null;
+  const { captureWidth: width, captureHeight: height } = capture.geometry;
+  if (control.kind === 'tap') return { kind: 'click', x: control.x * width, y: control.y * height,
+    ...(control.button ? { button: control.button } : {}), ...(control.clickCount ? { clickCount: control.clickCount } : {}),
+    ...(control.modifiers ? { modifiers: control.modifiers } : {}) };
+  if (control.kind === 'move') return { kind: 'move', x: control.x * width, y: control.y * height };
+  if (control.kind === 'wheel') return { kind: 'wheel', x: control.x * width, y: control.y * height, deltaX: control.deltaX, deltaY: control.deltaY };
+  if (control.kind === 'drag') return { kind: 'drag', fromX: control.fromX * width, fromY: control.fromY * height,
+    toX: control.toX * width, toY: control.toY * height };
   return null;
 }

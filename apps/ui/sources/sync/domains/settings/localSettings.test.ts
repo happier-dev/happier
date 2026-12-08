@@ -1,10 +1,95 @@
 import { describe, expect, it } from 'vitest';
 
-import { THEME_PROFILE_MAX_OVERRIDES_PER_MODE } from '@/theme/profiles/themeProfileConstants';
 import { ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS } from './registry/local/localSettingDefinitions.activitySurfaces';
 import { applyLocalSettings, localSettingsDefaults, localSettingsParse } from './localSettings';
 
 describe('localSettingsParse', () => {
+    it('defaults chat links on older devices and preserves the deliberate device choice', () => {
+        expect(localSettingsParse({ themePreference: 'dark' })).toMatchObject({ themePreference: 'dark', chatLinkOpenLocation: 'browser' });
+        expect(localSettingsParse({ chatLinkOpenLocation: 'managed' })).toMatchObject({ chatLinkOpenLocation: 'managed' });
+        expect(localSettingsParse({ chatLinkOpenLocation: 'invalid' })).toMatchObject({ chatLinkOpenLocation: 'browser' });
+    });
+
+    it.each([
+        [{ desktopOverlayPresentationMode: 'floating_overlay' }, 'floating'],
+        [{ desktopOverlayAnchor: 'bottom_left' }, 'floating'],
+        [{ desktopOverlayAnchor: 'bottom_center' }, 'floating'],
+        [{ desktopOverlayAnchor: 'bottom_right' }, 'floating'],
+        [{ desktopOverlayAnchor: 'left_center' }, 'left'],
+        [{ desktopOverlayAnchor: 'right_center' }, 'right'],
+        [{ desktopOverlayAnchor: 'top_left' }, 'top'],
+        [{ desktopOverlayAnchor: 'top_center' }, 'top'],
+        [{ desktopOverlayAnchor: 'top_right' }, 'top'],
+    ] as const)('migrates legacy notch placement %j to %s once', (legacy, dock) => {
+        const migrated = localSettingsParse({ ...legacy, themePreference: 'dark' });
+        expect(migrated).toMatchObject({ desktopOverlayDock: dock, themePreference: 'dark' });
+        expect(localSettingsParse(migrated).desktopOverlayDock).toBe(dock);
+        expect(localSettingsParse({ ...legacy, desktopOverlayDock: 'right' }).desktopOverlayDock).toBe('right');
+    });
+
+    it.each(['overlay', 'window'] as const)('migrates the old Bot conversation choice %s', (value) => {
+        const migrated = localSettingsParse({ desktopBotConversationPresentation: value });
+        expect(migrated).toMatchObject({ desktopNotchConversationPresentation: value });
+        expect(migrated).not.toHaveProperty('desktopBotConversationPresentation');
+        expect(localSettingsParse(migrated)).toMatchObject({ desktopNotchConversationPresentation: value });
+        expect(localSettingsParse({
+            desktopBotConversationPresentation: value,
+            desktopNotchConversationPresentation: 'overlay',
+        })).toMatchObject({ desktopNotchConversationPresentation: 'overlay' });
+    });
+
+    it('retires legacy placement preferences from parsed and newly applied settings', () => {
+        const retired = {
+            desktopOverlayPresentationMode: 'floating_overlay', desktopOverlayPlacementMode: 'custom',
+            desktopOverlayAnchor: 'bottom_left', desktopOverlayOffsetX: 12, desktopOverlayOffsetY: 34,
+            desktopOverlayEnableDragReposition: true, desktopOverlayLockPosition: false,
+        };
+        for (const settings of [localSettingsParse(retired), applyLocalSettings(localSettingsParse({}), retired)]) {
+            for (const key of Object.keys(retired)) expect(settings).not.toHaveProperty(key);
+        }
+    });
+    it('restores notch conversation choices and defaults older or malformed records without losing theme', () => {
+        expect(localSettingsParse({ themePreference: 'dark' })).toMatchObject({
+            desktopNotchConversationPresentation: 'overlay', desktopWindowBotRailEnabled: true, themePreference: 'dark',
+        });
+        const saved = localSettingsParse({ desktopNotchConversationPresentation: 'window', desktopWindowBotRailEnabled: false });
+        expect(localSettingsParse(saved)).toMatchObject({ desktopNotchConversationPresentation: 'window', desktopWindowBotRailEnabled: false });
+        expect(localSettingsParse({ desktopNotchConversationPresentation: 'future', desktopWindowBotRailEnabled: 'off', themePreference: 'dark' }))
+            .toMatchObject({ desktopNotchConversationPresentation: 'overlay', desktopWindowBotRailEnabled: true, themePreference: 'dark' });
+    });
+    it('retains a deliberate named display preference when that display is disconnected', () => {
+        const saved = localSettingsParse({ desktopOverlayDisplayMode: 'named:edid-610-41056-12345678' });
+        expect(saved).toMatchObject({ desktopOverlayDisplayMode: 'named:edid-610-41056-12345678' });
+        expect(localSettingsParse({})).toMatchObject({ desktopOverlayDisplayMode: 'automatic' });
+    });
+    it('defaults capture sound on and window text off for older records without losing device choices', () => {
+        expect(localSettingsParse({ themePreference: 'dark' })).toMatchObject({
+            screenCaptureSound: true, screenCaptureIncludeWindowText: false, themePreference: 'dark',
+        });
+        expect(localSettingsParse({ screenCaptureSound: false, screenCaptureIncludeWindowText: true })).toMatchObject({
+            screenCaptureSound: false, screenCaptureIncludeWindowText: true,
+        });
+        expect(localSettingsParse({ screenCaptureSound: 'off', screenCaptureIncludeWindowText: 'on', themePreference: 'dark' })).toMatchObject({
+            screenCaptureSound: true, screenCaptureIncludeWindowText: false, themePreference: 'dark',
+        });
+    });
+
+    it('keeps predecessor activation provenance until an explicit device selection', () => {
+        const legacy = { profiles: [], activeProfileIds: { light: null, dark: 'nightDark' } };
+        expect(localSettingsParse({ themeProfiles: legacy }).themeProfileSelection).toBeNull();
+        expect(localSettingsParse({ themeProfiles: legacy, themeProfileSelection: { light: 'paperLight', dark: null } }).themeProfileSelection)
+            .toEqual({ light: 'paperLight', dark: null });
+    });
+
+    it('defaults side-rail tabs on and preserves the device opt-out and unrelated preferences', () => {
+        expect(localSettingsParse({})).toMatchObject({ systemTabBarEnabled: true });
+        expect(localSettingsParse({ systemTabBarEnabled: false, themePreference: 'dark' })).toMatchObject({
+            systemTabBarEnabled: false, themePreference: 'dark',
+        });
+        expect(localSettingsParse({ systemTabBarEnabled: 'off', themePreference: 'dark' })).toMatchObject({
+            systemTabBarEnabled: true, themePreference: 'dark',
+        });
+    });
     it('keeps remote image consent device-local, tolerant and scoped to the chosen document', () => {
         expect(localSettingsParse({}).remoteImageConsentV1).toEqual([]);
         const input = { remoteImageConsentV1: [['workspace-a', 'README.md'], ['workspace-a', 'README.md'], ['workspace-b', 'README.md'], null, ['only-one'], ['', 'README.md']] };
@@ -20,42 +105,12 @@ describe('localSettingsParse', () => {
         });
         expect(localSettingsParse(applyLocalSettings(localSettingsParse({}), { filesTrackAgentEdits: true })).filesTrackAgentEdits).toBe(true);
     });
-    it('keeps arrangement and collection geometry device-local and tolerates an unknown arrangement', () => {
-        expect(localSettingsParse({})).toMatchObject({ paneArrangement: 'session', sessionColumnWidthPx: 440, collectionRailWidthsV1: {} });
-        const parsed = localSettingsParse({ paneArrangement: 'editor', sessionColumnWidthPx: 510, collectionRailWidthsV1: { machines: 310 } });
-        expect(localSettingsParse(parsed)).toMatchObject({ paneArrangement: 'editor', sessionColumnWidthPx: 510, collectionRailWidthsV1: { machines: 310 } });
+    it('keeps pane arrangement device-local and tolerates an unknown arrangement', () => {
+        expect(localSettingsParse({})).toMatchObject({ paneArrangement: 'session' });
+        expect(localSettingsParse({ paneArrangement: 'editor' })).toMatchObject({ paneArrangement: 'editor' });
         expect(localSettingsParse({ paneArrangement: 'future', sidebarCollapsed: true })).toMatchObject({ paneArrangement: 'session', sidebarCollapsed: true });
     });
 
-    it.each([
-        ['sidebarWidthPx', 'sidebarWidthBasisPx', [320], 1200],
-        ['rightPaneWidthPx', 'rightPaneWidthBasisPx', [360, 340], 1200],
-        ['detailsPaneWidthPx', 'detailsPaneWidthBasisPx', [520], 1200],
-        ['bottomPaneHeightPx', 'bottomPaneHeightBasisPx', [320], 900],
-        ['settingsNavSidebarWidthPx', 'settingsNavSidebarWidthBasisPx', [230, 280], 1200],
-    ] as const)('migrates scaled %s preferences once without rewriting chosen pixels', (pxKey, basisKey, oldDefaults, oldBasis) => {
-        for (const oldDefault of oldDefaults) {
-            const input = { [pxKey]: oldDefault, [basisKey]: oldBasis, sidebarCollapsed: true };
-            const parsed = localSettingsParse(input);
-            expect(parsed[pxKey]).toBe(localSettingsDefaults[pxKey]);
-            expect(parsed).not.toHaveProperty(basisKey);
-            expect(parsed.sidebarCollapsed).toBe(true);
-            expect(input).toHaveProperty(basisKey, oldBasis);
-            // A record without a basis was written as literal pixels, even when equal to an old default.
-            expect(localSettingsParse({ [pxKey]: oldDefault })[pxKey]).toBe(oldDefault);
-            expect(localSettingsParse({ [pxKey]: oldDefault, [basisKey]: oldBasis * 2 })[pxKey]).toBe(oldDefault);
-        }
-        const chosen = localSettingsParse({ [pxKey]: 777, [basisKey]: oldBasis * 2 });
-        expect(chosen[pxKey]).toBe(777);
-        expect(chosen).not.toHaveProperty(basisKey);
-        expect(localSettingsParse(chosen)[pxKey]).toBe(777);
-        expect(localSettingsParse({ [basisKey]: oldBasis })).not.toHaveProperty(basisKey);
-    });
-
-    it('preserves the 0.2 sidebar width the person saw at a larger basis', () => {
-        expect(localSettingsParse({ sidebarWidthPx: 320, sidebarWidthBasisPx: 1200 }).sidebarWidthPx).toBe(272);
-        expect(localSettingsParse({ sidebarWidthPx: 512, sidebarWidthBasisPx: 1920 }).sidebarWidthPx).toBe(512);
-    });
     it('defaults haptics on and keeps its opt-out device-local without coupling visual preferences', () => {
         expect(localSettingsParse({})).toMatchObject({ hapticsEnabled: true });
         const parsed = localSettingsParse({ hapticsEnabled: false, uiBackdropBlurEnabled: false, themePreference: 'dark' });
@@ -84,15 +139,9 @@ describe('localSettingsParse', () => {
         })).toMatchObject({
             uiItemDensity: 'compact',
             terminalArrowPadPlacement: { portrait: placement, landscape: null },
-            terminalNativeRendererQuarantine: { renderer: 'ios-ghosttykit', expiresAtMs: 1000 },
         });
     });
 
-    it('retains canonical Project page preferences and every predecessor companion value in the existing map', () => {
-        const values = { overview: 'overview', code: 'code', changes: 'changes', scripts: 'scripts', services: 'services', context: 'context',
-            browse: 'browse', git: 'git', tabs: 'tabs', terminal: 'terminal', browser: 'browser' };
-        expect(localSettingsParse({ projectLastMobileSurfaceByWorkspaceRefId: values }).projectLastMobileSurfaceByWorkspaceRefId).toEqual(values);
-    });
     it('keeps connected-account identity privacy device-local and opt-in across old persisted settings', () => {
         expect(localSettingsParse({}).hideConnectedAccountIdentities).toBe(false);
         expect(localSettingsParse({ hideConnectedAccountIdentities: true }).hideConnectedAccountIdentities).toBe(true);
@@ -106,27 +155,21 @@ describe('localSettingsParse', () => {
         expect(applyLocalSettings(optedOut, { localNotificationsEnabled: true }).deviceRemoteAlertsEnabled).toBe(false);
     });
 
-    it('defaults focused session folder state to null', () => {
-        expect(localSettingsParse(null).sessionListFocusedFolderV1).toBeNull();
-    });
-    it('restores known focused-folder fields from stored records with extras without accepting missing identity', () => {
+    it('ignores retired folder-focus navigation without discarding unrelated local settings', () => {
         const focused = { serverId: 'home-a', workspace: { t: 'workspaceScope', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, folderId: 'folder-a' };
-        const stored = { ...focused, savedBy: 'other-client', workspace: { ...focused.workspace, savedBy: 'other-client' } };
-        expect(localSettingsParse({ sessionListFocusedFolderV1: stored }).sessionListFocusedFolderV1).toEqual(focused);
-        expect(localSettingsParse({ sessionListFocusedFolderV1: { ...stored, workspace: { ...stored.workspace, rootPath: undefined } } }).sessionListFocusedFolderV1).toBeNull();
+        const restored = localSettingsParse({ sessionListFocusedFolderV1: focused, sidebarCollapsed: true });
+        expect(restored).not.toHaveProperty('sessionListFocusedFolderV1');
+        expect(restored.sidebarCollapsed).toBe(true);
     });
-
-    it('keeps collapsed session-list group state local', () => {
-        expect(localSettingsParse(null).collapsedGroupKeysV1).toEqual({});
-        expect(localSettingsParse({
-            collapsedGroupKeysV1: {
-                group_a: true,
-                group_b: false,
-            },
-        }).collapsedGroupKeysV1).toEqual({
-            group_a: true,
-            group_b: false,
-        });
+    it('keeps interaction memory out of the current preference projection', () => {
+        const selection = { v: 1, byAccountScope: { 'home/account': { sessionWork: { spaceId: 'my-work' }, workflow: { spaceId: 'flows' } } } };
+        const restored = localSettingsParse({ collectionSpaceV1: selection, collapsedGroupKeysV1: { group_a: true },
+            sessionComposerCollapsedBannerKinds: { usageLimitRecovery: true }, sessionInfoExpandedSectionsV1: { memory: true },
+            sidebarCollapsed: true });
+        for (const key of ['collectionSpaceV1', 'collapsedGroupKeysV1', 'sessionComposerCollapsedBannerKinds', 'sessionInfoExpandedSectionsV1']) {
+            expect(restored).not.toHaveProperty(key);
+        }
+        expect(restored.sidebarCollapsed).toBe(true);
     });
 
     it('defaults the loading indicator to the wave, and degrades an unknown style id without resetting other local settings', () => {
@@ -153,15 +196,7 @@ describe('localSettingsParse', () => {
         expect(parsed.uiItemDensity).toBe('compact');
     });
 
-    it('defaults the mobile brand hero dismissal timestamp to null', () => {
-        expect(localSettingsParse(null).brandHeroSeenAt).toBeNull();
-    });
 
-    it('does not accept the dead shortcut_only desktop overlay expanded behavior in the rollout schema', () => {
-        expect(
-            ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS.desktopOverlayExpandedBehavior.schema.safeParse('shortcut_only').success,
-        ).toBe(false);
-    });
 
     it('includes multi-pane and pane tab defaults', () => {
         const parsed = localSettingsParse(null);
@@ -170,8 +205,7 @@ describe('localSettingsParse', () => {
         expect(parsed.uiContentWidthMode).toBe('compact');
         expect(parsed.uiItemDensity).toBe('cozy');
         expect(parsed.detailsPaneTabsBehavior).toBe('preview');
-        expect(parsed.settingsNavSidebarWidthPx).toBe(230);
-        expect(parsed.sessionsListStorageFilter).toBe('all');
+        expect(parsed).not.toHaveProperty('sessionsListStorageFilter');
         expect(parsed.activityBadgesEnabled).toBe(true);
         expect(parsed.activityBadgeShowUnread).toBe(true);
         expect(parsed.activityBadgeShowPendingPermissionRequests).toBe(true);
@@ -207,26 +241,7 @@ describe('localSettingsParse', () => {
         expect(parsed.activitySurfacePrivacyMode).toBe('title_only');
         expect(parsed.desktopOverlayEnabled).toBe(false);
         expect(parsed.desktopOverlayVisibilityMode).toBe('attention_only');
-        expect(parsed.desktopOverlayShowWhenRunning).toBe(true);
-        expect(parsed.desktopOverlayShowWhenAttentionRequired).toBe(true);
-        expect(parsed.desktopOverlayShowWhenReady).toBe(true);
         expect(parsed.desktopOverlayAlwaysOnTop).toBe(true);
-        expect(parsed.desktopOverlayAutoHideEnabled).toBe(true);
-        expect(parsed.desktopOverlayAutoHideDelayMs).toBe(6_000);
-        expect(parsed.desktopOverlayExpandedBehavior).toBe('click');
-        expect(parsed.desktopOverlayInteractiveCollapsed).toBe(true);
-        expect(parsed.desktopOverlayPresentationMode).toBe('automatic');
-        expect(parsed.desktopOverlayEnableDragReposition).toBe(false);
-        expect(parsed.desktopOverlayLockPosition).toBe(true);
-        expect(parsed.desktopOverlayPlacementMode).toBe('anchored');
-        expect(parsed.desktopOverlayAnchor).toBe('top_center');
-        expect(parsed.desktopOverlayOffsetX).toBe(0);
-        expect(parsed.desktopOverlayOffsetY).toBe(0);
-        expect(parsed.desktopOverlayClickAction).toBe('expand_overlay');
-        expect(parsed.desktopOverlayDensity).toBe('compact');
-        expect(parsed.desktopOverlayShowSessionCount).toBe(true);
-        expect(parsed.desktopOverlayShowPreviewText).toBe(false);
-        expect(parsed.desktopOverlayCompactStyle).toBe('pill');
         expect(parsed.attentionDeviceOverridesV1).toMatchObject({
             v: 1,
             enabled: true,
@@ -253,10 +268,8 @@ describe('localSettingsParse', () => {
             },
             desktopOverlay: {
                 hoverExpandDelay: 'normal',
-                compactCollapsedMode: false,
-                collapsedCarouselEnabled: true,
-                physicalNotchMode: 'automatic',
-                autoDismissDelayMs: 10_000,
+
+
                 quickReplyPhrases: ['Continue', 'OK', 'Explain', 'Retry'],
             },
             liveActivities: {
@@ -270,9 +283,9 @@ describe('localSettingsParse', () => {
                 enabled: true,
             },
         });
-        expect(typeof (parsed as any).sidebarWidthPx).toBe('number');
+        expect(parsed).not.toHaveProperty('sidebarWidthPx');
         expect(parsed).not.toHaveProperty('sidebarWidthBasisPx');
-        expect((parsed as any).bottomPaneHeightPx).toBe(320);
+        expect(parsed).not.toHaveProperty('bottomPaneHeightPx');
         expect(parsed).not.toHaveProperty('bottomPaneHeightBasisPx');
         expect((parsed as any).terminalRendererPreference).toBe('auto');
         expect(parsed).not.toHaveProperty('mobileWorkspaceExperienceV1');
@@ -293,7 +306,7 @@ describe('localSettingsParse', () => {
         }).terminalRendererPreference).toBe('auto');
     });
 
-    it('keeps a bounded native-renderer fatal quarantine local and self-healing', () => {
+    it('keeps observed native-renderer failure state out of the preference projection', () => {
         const active = localSettingsParse({
             terminalNativeRendererQuarantine: {
                 renderer: 'ios-ghosttykit',
@@ -307,12 +320,9 @@ describe('localSettingsParse', () => {
             },
         }) as Record<string, unknown>;
 
-        expect(active.terminalNativeRendererQuarantine).toEqual({
-            renderer: 'ios-ghosttykit',
-            expiresAtMs: 1_800_000_000_000,
-        });
-        expect(malformed.terminalNativeRendererQuarantine).toBeNull();
-        expect((localSettingsDefaults as Record<string, unknown>).terminalNativeRendererQuarantine).toBeNull();
+        expect(active).not.toHaveProperty('terminalNativeRendererQuarantine');
+        expect(malformed).not.toHaveProperty('terminalNativeRendererQuarantine');
+        expect(localSettingsDefaults).not.toHaveProperty('terminalNativeRendererQuarantine');
     });
 
     it('returns defaults for non-object input', () => {
@@ -321,26 +331,17 @@ describe('localSettingsParse', () => {
         expect(localSettingsParse('nope')).toEqual(localSettingsDefaults);
     });
 
-    it('applies the mobile brand hero dismissal timestamp through local settings', () => {
-        const applied = applyLocalSettings(localSettingsDefaults, {
-            brandHeroSeenAt: 1_789_000_000_000,
-        });
-
-        expect(applied.brandHeroSeenAt).toBe(1_789_000_000_000);
-    });
-
-    it('applies collapsed session-list group state through local settings', () => {
-        const applied = applyLocalSettings(localSettingsDefaults, {
-            collapsedGroupKeysV1: {
-                group_a: true,
-            },
-        });
-
-        expect(applied.collapsedGroupKeysV1).toEqual({ group_a: true });
-    });
-
-    it('falls back to null for malformed mobile brand hero dismissal timestamps', () => {
-        expect(localSettingsParse({ brandHeroSeenAt: 'yesterday' }).brandHeroSeenAt).toBeNull();
+    it('keeps device progress and history outside the preference projection', () => {
+        const retired = { personalizeProgressV1: { savedSteps: ['look'], resumeAt: 'work' },
+            brandHeroSeenAt: 1_789_000_000_000, homeWelcomeSeenAt: 1_789_000_000_000,
+            hasCompletedAuthOnce: true, homesReconcileAcknowledgedHomeIds: ['home-a'],
+            acknowledgedCliVersions: { 'machine-a': '0.2.17' }, petsDismissedCompanionTrayItemKeys: ['waiting:a'] };
+        const parsed = localSettingsParse({ ...retired, themePreference: 'dark' });
+        expect(parsed.themePreference).toBe('dark');
+        for (const key of Object.keys(retired)) {
+            expect(parsed).not.toHaveProperty(key);
+            expect(localSettingsDefaults).not.toHaveProperty(key);
+        }
     });
 
     it('defaults theme profiles to an empty local-only state', () => {
@@ -460,8 +461,9 @@ describe('localSettingsParse', () => {
         });
     });
 
-    it('drops persisted theme profiles with too many overrides in one mode', () => {
-        expect(localSettingsParse({
+    it('retains persisted theme profiles beyond the former 300-token cutoff for migration', () => {
+        const overrides = Object.fromEntries(Array.from({ length: 301 }, (_, index) => [`unknown.${index}`, '#ffffff']));
+        const parsed = localSettingsParse({
             themeProfiles: {
                 activeProfileId: 'oversized-profile',
                 profiles: [
@@ -473,31 +475,19 @@ describe('localSettingsParse', () => {
                         updatedAt: '2026-05-11T00:00:00.000Z',
                         base: { light: 'light', dark: 'dark' },
                         overrides: {
-                            light: Object.fromEntries(
-                                Array.from(
-                                    { length: THEME_PROFILE_MAX_OVERRIDES_PER_MODE + 1 },
-                                    (_, index) => [`unknown.${index}`, '#ffffff'],
-                                ),
-                            ),
+                            light: overrides,
                             dark: {},
                         },
                     },
                 ],
             },
-        })).toMatchObject({
+        });
+        expect(parsed).toMatchObject({
             themeProfiles: {
-                profiles: [],
-                activeProfileIds: { light: null, dark: null },
+                profiles: [{ id: 'oversized-profile', overrides: { light: overrides, dark: {} } }],
+                activeProfileIds: { light: 'oversized-profile', dark: 'oversized-profile' },
             },
         });
-    });
-
-    it('migrates legacy settings sidebar width defaults to the new fixed default', () => {
-        const parsed = localSettingsParse({
-            settingsNavSidebarWidthPx: 280,
-            settingsNavSidebarWidthBasisPx: 1200,
-        });
-        expect(parsed.settingsNavSidebarWidthPx).toBe(230);
     });
 
     it('migrates legacy uiFontSize to uiFontScale when uiFontScale is missing', () => {
@@ -518,16 +508,16 @@ describe('localSettingsParse', () => {
         expect(tooBig.uiFontScale).toBeLessThanOrEqual(2.5);
     });
 
-    it('accepts direct sessions list tab selection', () => {
-        const parsed = localSettingsParse({ sessionsListStorageTab: 'direct' });
-        expect(parsed.sessionsListStorageFilter).toBe('direct');
+    it('retires orphaned storage selections instead of seeding an unchangeable direct filter', () => {
+        const parsed = localSettingsParse({ sessionsListStorageTab: 'direct', sessionsListStorageFilter: 'direct' });
+        expect(parsed).not.toHaveProperty('sessionsListStorageFilter');
         expect(parsed).not.toHaveProperty('sessionsListStorageTab');
     });
 
     it('does not carry the retired persisted tab forward because the unified list defaults to all', () => {
         const parsed = localSettingsParse({ sessionsListStorageTab: 'persisted' });
 
-        expect(parsed.sessionsListStorageFilter).toBe('all');
+        expect(parsed).not.toHaveProperty('sessionsListStorageFilter');
         expect(parsed).not.toHaveProperty('sessionsListStorageTab');
     });
 
@@ -573,14 +563,10 @@ describe('localSettingsParse', () => {
             activitySurfacePrivacyMode: 'include_preview',
             desktopOverlayEnabled: true,
             desktopOverlayVisibilityMode: 'always_when_enabled',
-            desktopOverlayShowWhenRunning: false,
-            desktopOverlayShowWhenAttentionRequired: false,
-            desktopOverlayShowWhenReady: false,
+
             desktopOverlayAlwaysOnTop: false,
-            desktopOverlayAutoHideEnabled: false,
-            desktopOverlayAutoHideDelayMs: 30_000,
-            desktopOverlayExpandedBehavior: 'click',
-            desktopOverlayInteractiveCollapsed: false,
+
+
             desktopOverlayPresentationMode: 'notch_integrated',
             desktopOverlayEnableDragReposition: true,
             desktopOverlayLockPosition: false,
@@ -588,11 +574,8 @@ describe('localSettingsParse', () => {
             desktopOverlayAnchor: 'bottom_right',
             desktopOverlayOffsetX: 12,
             desktopOverlayOffsetY: -8,
-            desktopOverlayClickAction: 'open_sessions',
-            desktopOverlayDensity: 'comfortable',
-            desktopOverlayShowSessionCount: false,
-            desktopOverlayShowPreviewText: true,
-            desktopOverlayCompactStyle: 'panel',
+
+
         });
 
         expect(parsed.activityBadgesEnabled).toBe(false);
@@ -625,26 +608,7 @@ describe('localSettingsParse', () => {
         expect(parsed.activitySurfacePrivacyMode).toBe('include_preview');
         expect(parsed.desktopOverlayEnabled).toBe(true);
         expect(parsed.desktopOverlayVisibilityMode).toBe('always_when_enabled');
-        expect(parsed.desktopOverlayShowWhenRunning).toBe(false);
-        expect(parsed.desktopOverlayShowWhenAttentionRequired).toBe(false);
-        expect(parsed.desktopOverlayShowWhenReady).toBe(false);
         expect(parsed.desktopOverlayAlwaysOnTop).toBe(false);
-        expect(parsed.desktopOverlayAutoHideEnabled).toBe(false);
-        expect(parsed.desktopOverlayAutoHideDelayMs).toBe(30_000);
-        expect(parsed.desktopOverlayExpandedBehavior).toBe('click');
-        expect(parsed.desktopOverlayInteractiveCollapsed).toBe(false);
-        expect(parsed.desktopOverlayPresentationMode).toBe('notch_integrated');
-        expect(parsed.desktopOverlayEnableDragReposition).toBe(true);
-        expect(parsed.desktopOverlayLockPosition).toBe(false);
-        expect(parsed.desktopOverlayPlacementMode).toBe('custom');
-        expect(parsed.desktopOverlayAnchor).toBe('bottom_right');
-        expect(parsed.desktopOverlayOffsetX).toBe(12);
-        expect(parsed.desktopOverlayOffsetY).toBe(-8);
-        expect(parsed.desktopOverlayClickAction).toBe('open_sessions');
-        expect(parsed.desktopOverlayDensity).toBe('comfortable');
-        expect(parsed.desktopOverlayShowSessionCount).toBe(false);
-        expect(parsed.desktopOverlayShowPreviewText).toBe(true);
-        expect(parsed.desktopOverlayCompactStyle).toBe('panel');
     });
 
     it('strips obsolete local keyboard shortcut settings instead of preserving pre-release compatibility state', () => {
@@ -683,12 +647,12 @@ describe('localSettingsParse', () => {
         expect(parsed).not.toHaveProperty('keyboardShortcutOverridesV1');
     });
 
-    it('parses session MRU order as a local string list without accepting malformed entries', () => {
+    it('keeps navigation history outside the local preference projection', () => {
         const parsed = localSettingsParse({
             sessionMruOrderV1: ['server-a:sess-2', '', 123, ' server-a:sess-1 '],
         });
 
-        expect(parsed.sessionMruOrderV1).toEqual(['server-a:sess-2', 'server-a:sess-1']);
+        expect(parsed).not.toHaveProperty('sessionMruOrderV1');
     });
 
     it('accepts explicit attention device overrides and preserves a disabled quiet-hours override', () => {
@@ -711,10 +675,8 @@ describe('localSettingsParse', () => {
                 },
                 desktopOverlay: {
                     hoverExpandDelay: 'slow',
-                    compactCollapsedMode: true,
-                    collapsedCarouselEnabled: false,
-                    physicalNotchMode: 'force_virtual',
-                    autoDismissDelayMs: 12_000,
+
+
                     quickReplyPhrases: ['Ship', 'Explain', 'Retry', 'More', 'Stop', 'Thanks', 'Ignored'],
                 },
                 liveActivities: {
@@ -746,11 +708,9 @@ describe('localSettingsParse', () => {
             },
             desktopOverlay: {
                 hoverExpandDelay: 'slow',
-                compactCollapsedMode: true,
-                collapsedCarouselEnabled: false,
-                physicalNotchMode: 'force_virtual',
-                autoDismissDelayMs: 12_000,
-                quickReplyPhrases: ['Ship', 'Explain', 'Retry', 'More', 'Stop', 'Thanks'],
+
+
+                quickReplyPhrases: ['Ship', 'Explain', 'Retry', 'More', 'Stop', 'Thanks', 'Ignored'],
             },
             liveActivities: {
                 registerRemoteUpdateTargets: false,
@@ -779,7 +739,7 @@ describe('localSettingsParse', () => {
             activityBadgeShowPendingPermissionRequests: true,
             activityBadgeShowPendingUserActionRequests: false,
             activityBadgeShowQueuedUserInput: false,
-            desktopOverlayAutoHideDelayMs: 30_000,
+
             liveActivitiesShowPreviewText: false,
             liveActivitiesAllowActionButtons: false,
             widgetsEnabled: false,
@@ -807,7 +767,7 @@ describe('localSettingsParse', () => {
                 includeQueuedUserInput: false,
             },
             desktopOverlay: {
-                autoDismissDelayMs: 30_000,
+
             },
             liveActivities: {
                 privacyMode: 'status_only',
@@ -819,21 +779,13 @@ describe('localSettingsParse', () => {
         });
     });
 
-    it('migrates the legacy shortcut_only desktop overlay expanded behavior before validation', () => {
-        const parsed = localSettingsParse({
-            desktopOverlayExpandedBehavior: 'shortcut_only',
-        });
-
-        expect(parsed.desktopOverlayExpandedBehavior).toBe('click');
-    });
-
     it('syncs canonical activity surface aliases when applying local settings', () => {
         const applied = applyLocalSettings(localSettingsDefaults, {
             iosLiveActivitiesEnabled: false,
             homeScreenWidgetsMode: 'running',
             homeScreenWidgetsShowPreviewText: false,
             homeScreenWidgetsShowMachinePath: false,
-            desktopOverlayExpandedBehavior: 'click',
+
         });
 
         expect(applied.liveActivitiesEnabled).toBe(false);
@@ -844,7 +796,6 @@ describe('localSettingsParse', () => {
         expect(applied.homeScreenWidgetsShowPreviewText).toBe(false);
         expect(applied.widgetsShowMachinePath).toBe(false);
         expect(applied.homeScreenWidgetsShowMachinePath).toBe(false);
-        expect(applied.desktopOverlayExpandedBehavior).toBe('click');
     });
 
     it('keeps attention device overrides in sync when applying legacy local setting deltas', () => {
@@ -852,7 +803,7 @@ describe('localSettingsParse', () => {
             localNotificationsEnabled: false,
             localNotificationsShowReady: false,
             localNotificationsForegroundBehavior: 'off',
-            desktopOverlayAutoHideDelayMs: 25_000,
+
         });
 
         expect(applied.attentionDeviceOverridesV1).toMatchObject({
@@ -864,7 +815,7 @@ describe('localSettingsParse', () => {
                 },
             },
             desktopOverlay: {
-                autoDismissDelayMs: 25_000,
+
             },
         });
     });
@@ -910,7 +861,9 @@ describe('localSettingsParse', () => {
         expect(applied.homeScreenWidgetsShowMachinePath).toBe(false);
     });
 
-    it.each(['editorFocusModeEnabled', 'uiSurfaceExecutableApprovalsV1'])(
+    it.each(['editorFocusModeEnabled', 'uiSurfaceExecutableApprovalsV1', 'appPaneScopesV1', 'recentWorkspaceFilesV1', 'filesEditorAiSuggestionUsageV1',
+        'sessionLastMobileSurfaceBySessionId', 'projectLastMobileSurfaceByWorkspaceRefId',
+        'projectLastActiveRootPathByWorkspaceRefId', 'projectLastActiveWorktreeIdByWorkspaceRefId'])(
         'drops the retired local setting %s while parsing and applying settings', (key) => {
         const parsed = localSettingsParse({ [key]: true });
         expect(parsed).not.toHaveProperty(key);
@@ -918,5 +871,42 @@ describe('localSettingsParse', () => {
         const staleDelta: Record<string, unknown> = { [key]: true };
         const applied = applyLocalSettings(localSettingsDefaults, staleDelta);
         expect(applied).not.toHaveProperty(key);
+    });
+});
+
+
+describe('Notch U4 stored preference contraction', () => {
+    const retired = {
+        desktopOverlayShowWhenRunning: false, desktopOverlayShowWhenAttentionRequired: false,
+        desktopOverlayShowWhenReady: false, desktopOverlayExpandedBehavior: 'bad',
+        desktopOverlayInteractiveCollapsed: 'bad', desktopOverlayClickAction: 'bad',
+        desktopOverlayDensity: 'bad', desktopOverlayCompactStyle: 'bad', desktopOverlayShowSessionCount: 'bad',
+        desktopOverlayAutoHideEnabled: 'bad', desktopOverlayAutoHideDelayMs: 'bad', desktopOverlayShowPreviewText: true,
+        desktopPetOverlayVisibilityModeOverride: 'alwaysWhenEnabled', desktopPetOverlayOffset: { x: 9, y: 4 },
+    };
+    it('strips retired values without resetting deliberate canonical and unrelated preferences', () => {
+        const input = { ...retired, desktopOverlayVisibilityMode: 'active_sessions', themePreference: 'dark',
+            petsEnabledOverride: 'disabled', desktopPetOverlayEnabledOverride: 'enabled' };
+        for (const parsed of [localSettingsParse(input), applyLocalSettings(localSettingsParse(input), retired)]) {
+            expect(parsed).toMatchObject({ desktopOverlayVisibilityMode: 'active_sessions', themePreference: 'dark',
+                petsEnabledOverride: 'disabled', desktopPetOverlayEnabledOverride: 'enabled' });
+            for (const key of Object.keys(retired)) expect(parsed).not.toHaveProperty(key);
+            expect(localSettingsParse(parsed)).toEqual(parsed);
+        }
+        expect(localSettingsParse(retired).desktopOverlayVisibilityMode).toBe('attention_only');
+    });
+    it('strips only retired nested overrides and retains all quick replies and unrelated branches', () => {
+        const phrases = [' One ', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight'];
+        const parsed = localSettingsParse({ themePreference: 'dark', attentionDeviceOverridesV1: {
+            desktopOverlay: { compactCollapsedMode: 'bad', physicalNotchMode: 'bad', autoDismissDelayMs: 'bad',
+                collapsedCarouselEnabled: 'bad', hoverExpandDelay: 'slow', quickReplyPhrases: phrases },
+            widgets: { enabled: false },
+        } });
+        expect(parsed.themePreference).toBe('dark');
+        expect(parsed.attentionDeviceOverridesV1).toMatchObject({ desktopOverlay: {
+            hoverExpandDelay: 'slow', quickReplyPhrases: phrases.map(value => value.trim()) },
+            widgets: { enabled: false } });
+        for (const key of ['compactCollapsedMode', 'physicalNotchMode', 'autoDismissDelayMs', 'collapsedCarouselEnabled'])
+            expect(parsed.attentionDeviceOverridesV1.desktopOverlay).not.toHaveProperty(key);
     });
 });

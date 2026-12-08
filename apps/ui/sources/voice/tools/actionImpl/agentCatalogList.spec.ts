@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
-  AgentsBackendsListOutputSchema,
-  buildBackendTargetKeyV2,
+  AgentsBackendsListOutputSchema} from '@happier-dev/protocol/actions/agentBackendInventory';
+import {
+  buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import {
   FeaturesResponseSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
@@ -24,6 +27,8 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
+import { MMKV } from 'react-native-mmkv';
+import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 
 let catalogHomeId = '';
 let accountHomes: Awaited<ReturnType<typeof serveAccountHomes>>;
@@ -245,6 +250,25 @@ describe('agent catalog voice tools', () => {
     vi.unstubAllGlobals();
   });
 
+  it('honors requested 201-row backend and model projections without a host maximum', async () => {
+    const definitions = Array.from({ length: 202 }, (_, i) => AcpBackendDefinitionV1Schema.parse({
+      id: `team-${i}`, name: `team-${i}`, title: `Team ${i}`,
+      launch: { kind: 'command', command: 'kiro-cli', args: ['acp'] }, createdAt: 1, updatedAt: 1,
+    }));
+    applyAcpCatalogSnapshot(state.settingsScope, { status: 'ready', revision: 2, record: { v: 1, definitions } }, true);
+    const { listAgentBackendsForVoiceTool, listAgentModelsForVoiceTool } = await import('./agentCatalogList');
+    const backends = await listAgentBackendsForVoiceTool({ includeDisabled: true });
+    expect(backends.items.length).toBeGreaterThanOrEqual(202);
+    expect(await listAgentBackendsForVoiceTool({ includeDisabled: true, limit: 201 })).toHaveProperty('items.length', 201);
+    expect(await listAgentBackendsForVoiceTool({ includeDisabled: true, limit: 2 })).toHaveProperty('items.length', 2);
+    machineCapabilitiesInvoke.mockResolvedValue({ supported: true, response: { ok: true, result: {
+      availableModels: Array.from({ length: 202 }, (_, i) => ({ id: `model-${i}`, name: `Model ${i}` })), supportsFreeform: false,
+    } } });
+    expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' })).toHaveProperty('items.length', 203);
+    expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1', limit: 201 })).toHaveProperty('items.length', 201);
+    expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1', limit: 2 })).toHaveProperty('items.length', 2);
+  });
+
   it('uses opened ACP destination rows for Agent Actions and refuses unavailable facts instead of listing an empty catalog', async () => {
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
     delete state.settings.acpCatalogSettingsV1;
@@ -253,6 +277,26 @@ describe('agent catalog voice tools', () => {
     ]) });
     applyAcpCatalogSnapshot(state.settingsScope, { status: 'unavailable', reason: 'invalid-stored-content' }, true);
     await expect(listAgentBackendsForVoiceTool({ includeDisabled: true })).rejects.toMatchObject({ code: 'acp_catalog_unavailable' });
+  });
+
+  it('does not publish a remembered Agent as an automatic Machine default without ready inventory', async () => {
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } } as const;
+    rememberLastUsedBackendSelection(state.settingsScope, { lastUsedBackendTarget: target, lastUsedAgent: 'grok' });
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+    const result = await listAgentBackendsForVoiceTool({ machineId: 'm1', serverId: catalogHomeId });
+    expect(result).not.toHaveProperty('defaultTargetKey');
+  });
+
+  it('publishes remembered native preference without asserting Machine readiness', async () => {
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    rememberLastUsedBackendSelection(state.settingsScope, { lastUsedBackendTarget: target, lastUsedAgent: 'codex' });
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+    const result = await listAgentBackendsForVoiceTool({});
+    expect(result.defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
+    expect(result.items.find(item => item.targetKey === result.defaultTargetKey)).not.toHaveProperty('readiness');
+    expect(AgentsBackendsListOutputSchema.parse(result)).toEqual(result);
   });
 
   it('lists Provider models with exact connection identity through the neutral session projection', async () => {
@@ -678,25 +722,19 @@ describe('agent catalog voice tools', () => {
 
     const models: any = await listAgentModelsForVoiceTool({ agentId: 'claude', limit: 2 });
     expect(models?.items).toHaveLength(2);
+    const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+    expect(redactVoiceToolResultForProvider('listAgentModels', models, {
+      shareDeviceInventory: true, shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
+    })).toMatchObject({ hasMore: true });
   });
 
   it('prioritizes enabled plugin backends ahead of disabled built-ins when limiting discovery results', async () => {
+    const { listExecutableAgentUniverseIds } = await import('@/agents/catalog/agentUniverse');
     state.settings.backendEnabledByTargetKey = {
-      'agent:happier.agent.claude/claude': false,
-      'agent:happier.agent.codex/codex': false,
-      'agent:happier.agent.opencode/opencode': false,
-      'agent:happier.agent.antigravity/antigravity': false,
-      'agent:happier.agent.gemini/gemini': false,
-      'agent:happier.agent.auggie/auggie': false,
-      'agent:happier.agent.qwen/qwen': false,
-      'agent:happier.agent.kimi/kimi': false,
-      'agent:happier.agent.kilo/kilo': false,
-      'agent:happier.agent.kiro/kiro': false,
-      'agent:happier.agent.cursor/cursor': false,
-      'agent:happier.agent.ohmypi/ohmypi': false,
-      'agent:happier.agent.pi/pi': false,
-      'agent:happier.agent.copilot/copilot': false,
-      'backend:team-review:configured:team-review': false,
+      ...Object.fromEntries(listExecutableAgentUniverseIds().map(agentId => [
+        resolveBackendTargetKeyV2({ kind: 'backend', backendId: agentId }), false,
+      ])),
+      [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'team-review', configuredBackendId: 'team-review' })]: false,
       'agent:acme.review/review-bot': true,
     };
 
@@ -735,6 +773,8 @@ describe('agent catalog voice tools', () => {
     });
     expect(pluginIndex).toBeGreaterThanOrEqual(0);
     expect(firstDisabledIndex).toBeGreaterThan(pluginIndex);
+    const limited = await listAgentBackendsForVoiceTool({ includeDisabled: true, limit: 1, machineId: 'm1' });
+    expect(limited).toMatchObject({ items: [{ targetKey: 'agent:acme.review/review-bot', enabled: true }] });
   });
 
   it('uses curated static model labels instead of returning raw mode ids', async () => {
@@ -895,18 +935,22 @@ describe('agent catalog voice tools', () => {
     });
   });
 
-  it('returns an unavailable empty model list when the dynamic model probe returns non-ok', async () => {
-    machineCapabilitiesInvoke.mockResolvedValue({
+  it.each(['non-ok', 'malformed'] as const)('returns an unavailable empty model list when the dynamic model probe returns %s', async (shape) => {
+    const refusal: Awaited<ReturnType<typeof machineCapabilitiesInvokeFn>> = {
       supported: true,
       response: {
         ok: false,
-        errorCode: 'agent_unavailable',
-        errorMessage: 'agent_unavailable',
+        error: { code: 'agent_unavailable', message: 'agent_unavailable' },
       },
-    } as any);
+    };
+    // Malformed wire data is deliberately supplied at the external Socket ACK boundary.
+    const malformed = { supported: true, response: { ok: false,
+      errorCode: 'agent_unavailable', errorMessage: 'agent_unavailable',
+    } } as unknown as Awaited<ReturnType<typeof machineCapabilitiesInvokeFn>>;
+    machineCapabilitiesInvoke.mockResolvedValue(shape === 'non-ok' ? refusal : malformed);
 
     const { listAgentModelsForVoiceTool } = await import('./agentCatalogList');
-    const res: any = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
+    const res = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
 
     expect(machineCapabilitiesInvoke).toHaveBeenCalled();
     expect(res).toMatchObject({
@@ -917,28 +961,43 @@ describe('agent catalog voice tools', () => {
       items: [],
       unavailable: true,
     });
+    const key = buildDynamicModelProbeCacheKey({ machineId: 'm1',
+      targetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }),
+      providerConnectionId: null, serverId: catalogHomeId, cwd: null });
+    expect(key).not.toBeNull();
+    const failure = readDynamicModelProbeCache(key!);
+    expect(failure).toMatchObject({ kind: 'error', reason: 'error' });
+    expect(failure?.errorCode).toBe(shape === 'non-ok' ? 'agent_unavailable' : undefined);
   });
 
   it('caches dynamic model probes per machine/agent so repeated calls do not re-invoke the probe', async () => {
-    machineCapabilitiesInvoke.mockResolvedValue({
+    machineCapabilitiesInvoke.mockImplementation(async (machineId, request) => ({
       supported: true,
       response: {
         ok: true,
         result: {
           availableModels: [
-            { id: 'default', name: 'Default' },
-            { id: 'claude-opus', name: 'Claude Opus' },
+            { id: `${machineId}:${request.id}`, name: `${machineId}:${request.id}` },
           ],
           supportsFreeform: false,
         },
       },
-    });
+    }));
 
     const { listAgentModelsForVoiceTool } = await import('./agentCatalogList');
-    await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
-    await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
+    const first = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
+    expect(first).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ modelId: 'm1:cli.claude' }),
+    ]) });
+    expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' })).toEqual(first);
 
     expect(machineCapabilitiesInvoke).toHaveBeenCalledTimes(1);
+    for (const [machineId, agentId] of [['m2', 'claude'], ['m1', 'codex']] as const) {
+      expect(await listAgentModelsForVoiceTool({ agentId, machineId })).toMatchObject({ items: expect.arrayContaining([
+        expect.objectContaining({ modelId: `${machineId}:cli.${agentId}` }),
+      ]) });
+    }
+    expect(machineCapabilitiesInvoke).toHaveBeenCalledTimes(3);
   });
 
   it('probes configured ACP backend models through backendTargetKey', async () => {
@@ -1102,28 +1161,41 @@ describe('agent catalog voice tools', () => {
     expect(machineCapabilitiesInvoke).not.toHaveBeenCalled();
   });  it('keeps provider-owned nonpersistent discovery nonpersistent in the shared cache', async () => {
     machineCapabilitiesInvoke.mockResolvedValue({ supported: true, response: { ok: true, result: {
-      availableModels: [{ id: 'provider-model', name: 'Provider model' }],
+      availableModels: [{ id: 'transient-provider-model', name: 'Provider model' }],
       supportsFreeform: true, source: 'dynamic', cacheable: false,
     } } });
     const { listAgentModelsForVoiceTool } = await import('./agentCatalogList');
     const result = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' });
-    expect(result).toMatchObject({ source: 'preflight', items: expect.arrayContaining([expect.objectContaining({ modelId: 'provider-model', label: 'Provider model' })]) });
+    expect(result).toMatchObject({ source: 'preflight', items: expect.arrayContaining([expect.objectContaining({ modelId: 'transient-provider-model', label: 'Provider model' })]) });
     const key = buildDynamicModelProbeCacheKey({ machineId: 'm1', targetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), providerConnectionId: null, serverId: catalogHomeId, cwd: null })!;
     expect(readDynamicModelProbeCache(key)).toMatchObject({ kind: 'success', cacheable: false });
+    const scope = readStorageScopeFromEnv();
+    const persisted = scope ? new MMKV({ id: scopedStorageId('dynamic-model-probe-cache', scope) }) : new MMKV();
+    expect(persisted.getString('dynamic-model-probe-cache-v1') ?? '').not.toContain('transient-provider-model');
+    machineCapabilitiesInvoke.mockResolvedValue({ supported: true, response: { ok: true, result: {
+      availableModels: [{ id: 'persisted-provider-model', name: 'Persisted model' }],
+      supportsFreeform: true, source: 'dynamic', cacheable: true,
+    } } });
+    expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm2' })).toMatchObject({
+      source: 'preflight', items: expect.arrayContaining([expect.objectContaining({ modelId: 'persisted-provider-model' })]),
+    });
+    expect(persisted.getString('dynamic-model-probe-cache-v1')).toContain('persisted-provider-model');
+    expect(persisted.getString('dynamic-model-probe-cache-v1')).not.toContain('transient-provider-model');
   });
 
-  it('uses a newer daemon last-good observation on failure without renewing its age', async () => {
+  it.each([429, 503])('retains model discovery cause %i with the newer daemon last-good observation age', async (status) => {
+    const failureCause = projectSessionRuntimeFailureCause(Object.assign(new TypeError('private model discovery error'), { status }), 'client_start', 'voice.models');
     const key = buildDynamicModelProbeCacheKey({ machineId: 'm1', targetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), providerConnectionId: null, serverId: catalogHomeId, cwd: null })!;
     const previousAt = Date.now() - DYNAMIC_MODEL_PROBE_SUCCESS_TTL_MS - 1000;
     const observedAt = previousAt + 500;
     writeDynamicModelProbeCacheSuccess(key, { availableModels: [{ id: 'old', name: 'Old' }], supportsFreeform: true }, previousAt);
     machineCapabilitiesInvoke.mockResolvedValue({ supported: true, response: { ok: true, result: {
       availableModels: [{ id: 'newer', name: 'Newer' }], supportsFreeform: true,
-      source: 'dynamic', cacheable: false, refreshError: true, observedAt,
+      source: 'dynamic', cacheable: false, refreshError: true, observedAt, failureCause,
     } } });
     const { listAgentModelsForVoiceTool } = await import('./agentCatalogList');
     expect(await listAgentModelsForVoiceTool({ agentId: 'claude', machineId: 'm1' })).toMatchObject({
-      refreshError: true, items: expect.arrayContaining([expect.objectContaining({ modelId: 'newer', label: 'Newer' })]),
+      refreshError: true, failureCause, items: expect.arrayContaining([expect.objectContaining({ modelId: 'newer', label: 'Newer' })]),
     });
     expect(readDynamicModelProbeCache(key)).toMatchObject({ updatedAt: observedAt });
   });

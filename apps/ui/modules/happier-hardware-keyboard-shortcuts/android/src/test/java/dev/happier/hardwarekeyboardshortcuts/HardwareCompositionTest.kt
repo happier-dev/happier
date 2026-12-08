@@ -1,9 +1,13 @@
 package dev.happier.hardwarekeyboardshortcuts
 
 import android.view.InputDevice
+import android.app.Activity
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.widget.EditText
+import android.widget.Button
+import android.widget.LinearLayout
+import android.view.View
 import expo.modules.kotlin.modules.Module
 import org.junit.After
 import org.junit.Assert.*
@@ -12,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
@@ -42,6 +47,27 @@ class HardwareCompositionTest {
   @After fun disableBridge() { HappierHardwareKeyboardShortcutsBridge.setEnabled(false) }
 
   private fun event(key: Int) = KeyEvent(0, 0, KeyEvent.ACTION_DOWN, key, 0, 0, 1, 0, 0, InputDevice.SOURCE_KEYBOARD)
+
+  @Test fun releaseMovesPhysicalFocusForwardAndIgnoresAStaleSource() {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup()
+    val context = activity.get()
+    val layout = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    val editorHost = LinearLayout(context)
+    val editor = EditText(context)
+    val next = Button(context).apply { isFocusableInTouchMode = true }
+    editorHost.addView(editor)
+    layout.addView(editorHost)
+    layout.addView(next)
+    context.setContentView(layout)
+    layout.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+    layout.layout(0, 0, 400, 800)
+    assertTrue(editor.requestFocus())
+    HappierHardwareKeyboardShortcutsBridge.releaseFocusForward(editorHost)
+    assertTrue(next.isFocused)
+    HappierHardwareKeyboardShortcutsBridge.releaseFocusForward(editorHost)
+    assertTrue(next.isFocused)
+    activity.pause().stop().destroy()
+  }
 
   @Test fun registeredInputKeysStayWithTheImeUntilCompositionEnds() {
     val input = EditText(RuntimeEnvironment.getApplication())

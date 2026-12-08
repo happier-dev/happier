@@ -1,3 +1,8 @@
+import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -11,6 +16,216 @@ describe("machinesRoutes (AccountChange integration)", () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-route-changes-", initAuth: false }); }, 120_000);
     afterEach(async () => { vi.restoreAllMocks(); await db.machine.deleteMany(); await db.accountChange.deleteMany(); await db.account.deleteMany(); });
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it("conditionally reads durable census content across a heartbeat", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
+            const url = "/v1/machines";
+            const created = await app.inject({ method: "POST", url, headers,
+                payload: { id: "m1", metadata: "before", daemonState: "state", dataEncryptionKey: null } });
+            expect(created.statusCode).toBe(200);
+
+            const full = await app.inject({ method: "GET", url, headers });
+            expect(full.statusCode).toBe(200);
+            expect(full.json()).toMatchObject([{ id: "m1", metadata: "before" }]);
+            expect(full.headers.etag).toEqual(expect.any(String));
+            const conditional = () => app.inject({ method: "GET", url,
+                headers: { ...headers, "if-none-match": full.headers.etag! } });
+            const unchanged = await conditional();
+            expect(unchanged.statusCode).toBe(304);
+            expect(unchanged.body).toBe("");
+
+            const machine = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+            await db.machine.update({ where: { id: "m1" }, data: {
+                lastActiveAt: new Date(machine.lastActiveAt.getTime() + 60_000), updatedAt: machine.updatedAt,
+            } });
+            expect((await conditional()).statusCode).toBe(304);
+            const legacy = await app.inject({ method: "GET", url, headers });
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json()).toMatchObject([{ id: "m1", activeAt: machine.lastActiveAt.getTime() + 60_000 }]);
+
+            // Persist identical versions and timestamps. The existing validator
+            // still changes when either serialized body changes.
+            await db.machine.update({ where: { id: "m1" }, data: { daemonState: "other-state", updatedAt: machine.updatedAt } });
+            const daemonChanged = await conditional();
+            expect(daemonChanged.statusCode).toBe(200);
+            expect(daemonChanged.headers.etag).not.toBe(full.headers.etag);
+            await db.machine.update({ where: { id: "m1" }, data: { daemonState: "state", metadata: "after", updatedAt: machine.updatedAt } });
+            const changed = await conditional();
+            expect(changed.statusCode).toBe(200);
+            expect(changed.headers.etag).not.toBe(full.headers.etag);
+            expect(changed.json()).toMatchObject([{ id: "m1", metadata: "after" }]);
+        });
+    });
+
+    it("delivers compact revoked census rows while exact reads and incumbent clients retain full rows", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+            recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
+        const presenceTransitions = { v: 1, revision: 2, online: { revision: 1, occurredAt: 100 }, offline: { revision: 2, occurredAt: 200 } };
+        const content = {
+            accountId: account.id,
+            metadata: Buffer.alloc(864, 1).toString("base64"),
+            daemonState: Buffer.alloc(1836, 2).toString("base64"),
+            dataEncryptionKey,
+            presenceTransitions: JSON.stringify(presenceTransitions),
+        };
+        await db.machine.createMany({ data: [
+            { ...content, id: "current", active: true },
+            ...Array.from({ length: 508 }, (_, index) => ({ ...content, id: `current-${index}`, active: true })),
+            ...Array.from({ length: 159 }, (_, index) => ({ ...content, id: index === 0 ? "retired" : `retired-${index}`,
+                seq: 5, revokedAt: new Date(200), replacedByMachineId: "current", replacedAt: new Date(200) })),
+        ] });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
+            const url = "/v1/machines?includeRevoked=true";
+            const incumbent = await app.inject({ method: "GET", url, headers });
+            expect(incumbent.statusCode, incumbent.body).toBe(200);
+            const full = (incumbent.json() as unknown[]).map(row => MachinePublishedRowWireV1Schema.parse(row));
+            const retired = full.find(row => row.id === "retired")!;
+            expect(retired).toMatchObject({ metadata: content.metadata, daemonState: content.daemonState,
+                dataEncryptionKey: expect.any(String), presenceTransitions });
+            const exact = await app.inject({ method: "POST", url: "/v1/machines/read-batch?revokedProjection=compact",
+                headers, payload: { machineIds: ["retired"] } });
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(exact.json()).results).toEqual([
+                { machineId: "retired", status: "found", machine: retired },
+            ]);
+
+            const compactUrl = url + "&revokedProjection=compact";
+            const compact = await app.inject({ method: "GET", url: compactUrl, headers });
+            expect(compact.statusCode, compact.body).toBe(200);
+            const expected = full.map(row => {
+                if (row.revokedAt == null) return row;
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
+                return facts;
+            });
+            const bytes = { incumbent: Buffer.byteLength(incumbent.body), compact: Buffer.byteLength(compact.body) };
+            console.info("Machine census JSON bytes", bytes);
+            expect(bytes.compact).toBe(Buffer.byteLength(JSON.stringify(expected)));
+            expect(compact.json()).toEqual(expected);
+
+            const hostFactsHeaders = { ...headers, accept: "application/json;happier-machine-projection=host-facts" };
+            const hostFacts = await app.inject({ method: "GET", url, headers: hostFactsHeaders });
+            const optedHostFacts = await app.inject({ method: "GET", url: compactUrl, headers: hostFactsHeaders });
+            expect(optedHostFacts.statusCode).toBe(200);
+            expect(optedHostFacts.json()).toEqual(hostFacts.json());
+            expect(optedHostFacts.json()).toContainEqual(expect.objectContaining({
+                id: "retired", revokedAt: 200, replacedByMachineId: "current",
+            }));
+
+            expect(compact.headers.etag).not.toBe(incumbent.headers.etag);
+            expect((await app.inject({ method: "GET", url: compactUrl,
+                headers: { ...headers, "if-none-match": compact.headers.etag! } })).statusCode).toBe(304);
+        });
+    });
+
+    it("delivers Action admission without Machine display or daemon bodies", async () => {
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const outsider = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const content = {
+            metadata: Buffer.alloc(1024, 1).toString("base64"),
+            daemonState: Buffer.alloc(8192, 2).toString("base64"),
+        };
+        await db.machine.createMany({ data: [
+            { ...content, id: "action-active", accountId: owner.id, active: true, installationId: "action-installation" },
+            { ...content, id: "action-outside", accountId: outsider.id },
+        ] });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const read = (accept: string) => app.inject({ method: "POST", url: "/v1/machines/read-batch",
+                headers: { "x-test-user-id": owner.id, accept },
+                payload: { machineIds: ["action-active", "action-outside", "action-absent"] } });
+            const full = await read(MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
+            const action = await read("application/json;happier-machine-projection=action-bootstrap");
+            expect(full.statusCode).toBe(200);
+            expect(action.statusCode).toBe(200);
+            const [fullRow, ...hidden] = MachineReadBatchResponseV1Schema.parse(full.json()).results;
+            expect(fullRow).toMatchObject({ status: "found", machine: { ...content, installationId: "action-installation" } });
+            expect(hidden).toEqual([
+                { machineId: "action-outside", status: "not_found" },
+                { machineId: "action-absent", status: "not_found" },
+            ]);
+            console.info("Machine Action admission fixture bytes", {
+                full: Buffer.byteLength(full.body), actionBootstrap: Buffer.byteLength(action.body),
+            });
+            expect(MachineReadBatchResponseV1Schema.parse(action.json()).results).toEqual([
+                { machineId: "action-active", status: "found", machine: expect.objectContaining({
+                    id: "action-active", installationId: "action-installation", active: true,
+                    access: expect.objectContaining({ accessState: "ready" }), metadata: null, daemonState: null,
+                }) },
+                ...hidden,
+            ]);
+            expect(Buffer.byteLength(action.body)).toBeLessThan(Buffer.byteLength(full.body) - 10_000);
+        });
+    });
+
+    it("compacts offline state on the opted-in roster without changing exact reads or incumbent clients", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const key = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key,
+            recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
+        const activeAt = new Date("2026-12-01T10:00:00Z");
+        const seal = (bytes: number) => {
+            const nonce = tweetnacl.randomBytes(tweetnacl.secretbox.nonceLength);
+            return Buffer.concat([nonce, tweetnacl.secretbox(new Uint8Array(bytes - nonce.length - tweetnacl.secretbox.overheadLength), nonce, key)])
+                .toString("base64");
+        };
+        const content = { accountId: account.id, metadata: seal(828), dataEncryptionKey,
+            lastActiveAt: activeAt, daemonStateVersion: 7 };
+        await db.machine.createMany({ data: [
+            ...Array.from({ length: 18 }, (_, i) => ({ ...content, id: `online-${i}`, active: true,
+                daemonState: seal(7185) })),
+            ...Array.from({ length: 497 }, (_, i) => ({ ...content, id: `offline-${i}`, active: false,
+                daemonState: seal(2442) })),
+        ] });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
+            const url = "/v1/machines?includeRevoked=true&revokedProjection=compact";
+            const compactUrl = `${url}&daemonStateScope=active`;
+            const full = await app.inject({ method: "GET", url, headers });
+            const compact = await app.inject({ method: "GET", url: compactUrl, headers });
+            expect(full.statusCode).toBe(200);
+            expect(compact.statusCode).toBe(200);
+            const fullRows = (full.json() as unknown[]).map(row => MachinePublishedRowWireV1Schema.parse(row));
+            expect(fullRows).toHaveLength(515);
+            const stateBytes = fullRows.reduce((bytes, row) => bytes + Buffer.byteLength(row.daemonState ?? ""), 0);
+            const saved = Buffer.byteLength(full.body) - Buffer.byteLength(compact.body);
+            expect(saved).toBeGreaterThan(1_600_000);
+            expect(saved / stateBytes).toBeCloseTo(0.90, 2);
+            console.info("Offline daemon state fixture bytes", {
+                full: Buffer.byteLength(full.body), compact: Buffer.byteLength(compact.body), stateBytes, saved,
+            });
+            expect(compact.json()).toEqual(fullRows.map(row => row.active ? row : { ...row, daemonState: null }));
+            const offline = fullRows.find(row => row.id === "offline-0")!;
+            expect(offline).toMatchObject({ active: false, activeAt: activeAt.getTime(), daemonStateVersion: 7,
+                daemonState: expect.any(String), metadata: content.metadata });
+
+            const conditional = (path: string, etag: string) => app.inject({ method: "GET", url: path,
+                headers: { ...headers, "if-none-match": etag } });
+            expect(compact.headers.etag).toEqual(expect.any(String));
+            expect((await conditional(compactUrl, compact.headers.etag!)).statusCode).toBe(304);
+            expect((await conditional(url, compact.headers.etag!)).statusCode).toBe(200);
+            expect((await conditional(compactUrl, full.headers.etag!)).statusCode).toBe(200);
+
+            const exact = await app.inject({ method: "GET", url: "/v1/machines/offline-0?daemonStateScope=active", headers });
+            expect(exact.statusCode).toBe(200);
+            expect(exact.json()).toEqual({ machine: offline });
+            const batch = await app.inject({ method: "POST", url: "/v1/machines/read-batch?daemonStateScope=active", headers,
+                payload: { machineIds: ["offline-0"] } });
+            expect(batch.statusCode).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(batch.json()).results).toEqual([
+                { machineId: "offline-0", status: "found", machine: offline },
+            ]);
+
+            await db.machine.update({ where: { id: "offline-0" }, data: { active: true } });
+            const reconnected = await conditional(compactUrl, compact.headers.etag!);
+            expect(reconnected.statusCode).toBe(200);
+            expect(reconnected.json()).toContainEqual(expect.objectContaining({ id: offline.id, active: true,
+                daemonState: offline.daemonState, daemonStateVersion: offline.daemonStateVersion }));
+        });
+    });
 
     it("marks machine create once and emits new-machine + update-machine using the same cursor", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });

@@ -1,3 +1,5 @@
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { type Fastify } from "../../types";
 import { registerAccountProfileRoute } from "./registerAccountProfileRoute";
 import { registerAccountIdentityVisibilityRoute } from "./registerAccountIdentityVisibilityRoute";
@@ -19,6 +21,7 @@ import { registerAccountPetLibraryRoutes } from "@/app/pets/accountPetLibraryRou
 import { registerSessionDraftRoutes } from "@/app/account/sessionDrafts/registerSessionDraftRoutes";
 import { registerAccountDirectoryLinkRoutes, registerAccountDirectoryRoutes } from "@/app/accountDirectory/accountDirectoryRoutes";
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
+import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { registerProfileRowsRoutes } from './registerProfileRowsRoutes';
 import { registerProfileTransferRoutes } from './registerProfileTransferRoutes';
 import { registerPromptLibraryRoutes } from '@/app/account/prompts/registerPromptLibraryRoutes';
@@ -29,13 +32,18 @@ import { registerConnectedAccountConfigurationRowsRoutes } from '@/app/account/c
 import { registerRemoteHostCatalogRoutes } from '@/app/account/remoteHosts/registerRemoteHostCatalogRoutes';
 import { registerNotificationChannelRoutes } from '@/app/account/notifications/registerNotificationChannelRoutes';
 import { registerConnectedMetadataRoutes } from '@/app/account/connectedAccounts/registerConnectedMetadataRoutes';
+import { registerPrivateLabelRecipientCensusRoute } from './registerPrivateLabelRecipientCensusRoute';
 
 export function accountRoutes(app: Fastify): void {
+    registerPublicPlansRoute(app);
+    registerAccountPlanRoute(app);
     registerAccountProfileRoute(app);
     registerAccountIdentityVisibilityRoute(app);
     registerAccountUsernameRoute(app);
     registerAccountSettingsRoutes(app);
+    registerPrivateLabelRecipientCensusRoute(app);
     registerSavedSecretResourceRoutes(app);
+    registerTermsAcceptanceRoutes(app);
     registerProfileRowsRoutes(app);
     registerProfileTransferRoutes(app);
     registerPromptLibraryRoutes(app);

@@ -1,9 +1,11 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../connect/configurationActionIdsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 as inputs, CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
   isConnectedServiceConfigurationMachineRequiredV1 } from '../../connect/configurationActionsV1.js';
 import { projectConnectedAccountAuthenticationObservation } from '../../connect/authenticationActionsV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 const common = {
@@ -14,21 +16,37 @@ const common = {
   cli: { commands: [], acceptsServerId: true },
 } satisfies Pick<PreNormalizedActionSpec, 'safety' | 'sideEffectClass' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli'>;
 const { cli: _cli, ...clientOnlyCommon } = common;
-const authentication = { ...common, executionPlacement: 'machine', sideEffectClass: 'external',
+const authentication = { ...common, sideEffectClass: 'external',
   surfaces: { ...common.surfaces, voice: true },
   approvalPolicy: { uiConfirmation: 'direct' },
   approvalResultCustody: 'live_only', projectObservationOutput: projectConnectedAccountAuthenticationObservation,
 } satisfies Partial<PreNormalizedActionSpec>;
-const authenticationMachineField = { path: 'machineId', title: 'Authentication machine', widget: 'text', required: true } as const;
-const authenticationAttemptFields = [authenticationMachineField, { path: 'attemptId', title: 'Exact authentication attempt', widget: 'text', required: true }] satisfies readonly ActionInputFieldHint[];
-const memberFields = [
+const authenticationMachineField = { path: 'machineId', title: 'Native authentication machine', widget: 'text' } as const;
+const authenticationAttemptFields = [{ path: 'attemptId', title: 'Exact authentication attempt', widget: 'text', required: true }] satisfies readonly ActionInputFieldHint[];
+const poolRevisionFields = [
   { path: 'group', title: 'Qualified pool', widget: 'json', required: true },
   { path: 'expectedGeneration', title: 'Expected pool generation', widget: 'text', required: true },
   { path: 'expectedIncarnation', title: 'Expected pool incarnation', widget: 'text' },
-  { path: 'connectedAccountId', title: 'Connected account id', widget: 'text', required: true },
   { path: 'expectedRuntimeStateRevision', title: 'Expected runtime revision', widget: 'text' },
 ] satisfies readonly ActionInputFieldHint[];
-export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
+const ownedPoolMemberField = (alternative: 'teamCredential' | 'memberKey'): ActionInputFieldHint => ({
+  path: 'connectedAccountId', title: 'Connected account id', widget: 'text',
+  requiredWhen: { op: 'not', predicate: { op: 'truthy', path: alternative } },
+  description: alternative === 'teamCredential' ? 'Use for an owned account, or select a Team credential share.'
+    : 'Use for an owned account, or select a borrowed Pool member.',
+});
+const teamPoolMemberField: ActionInputFieldHint = {
+  path: 'teamCredential', title: 'Team credential share', widget: 'json',
+  requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectedAccountId' } },
+  description: 'Use the Team and credential resource IDs for a shared account.',
+};
+const borrowedPoolMemberField: ActionInputFieldHint = {
+  path: 'memberKey', title: 'Borrowed Pool member key', widget: 'text',
+  requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectedAccountId' } },
+};
+const existingPoolMemberFields = [...poolRevisionFields, ownedPoolMemberField('memberKey'), borrowedPoolMemberField];
+function createConnectedServiceConfigurationActionSpecs() {
+  return [
   { ...common, id: 'connectedServices.accounts.credentials.save', approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Save connected-account credentials', description: 'Create an Account credential from an explicitly declared direct manual mode without provider authentication or a Machine.',
     approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('fields'),
@@ -43,13 +61,24 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     title: 'List connected accounts and pools', description: 'Read saved qualified accounts, pools and credential health from this Account without contacting providers or requiring a Machine.',
     bindings: { mcpToolName: 'connected_services_accounts_list' }, inputSchema: inputs['connectedServices.accounts.list'], outputSchema: outputs['connectedServices.accounts.list'],
     inputHints: { fields: [{ path: 'service', title: 'Qualified service', widget: 'json' }] } },
-  { ...common, id: 'connectedServices.catalog.list', approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
-    title: 'List connected-service setup choices', description: 'Read admitted services, sign-in methods, gateway contributions and unavailable prerequisites without starting setup.',
-    bindings: { mcpToolName: 'connected_services_catalog_list' }, inputSchema: inputs['connectedServices.catalog.list'], outputSchema: outputs['connectedServices.catalog.list'], inputHints: { fields: [] } },
-  { ...authentication, id: 'connectedServices.authentication.beginConnect', approval: {result: 'required'}, title: 'Connect account', description: 'Begin the exact service authentication mode on this machine. Human OAuth, device and credential steps stay on their live continuation.',
+  { ...common, id: 'connectedServices.accounts.testConnection', approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    executionPlacementForInput: input => inputs['connectedServices.accounts.testConnection'].parse(input).machineId ? 'machine' : 'account',
+    title: 'Test connection', description: 'Check the exact connected account with its service-provided no-usage probe. Services without a probe return a plain unsupported reason.',
+    bindings: { mcpToolName: 'connected_services_accounts_test_connection' }, inputSchema: inputs['connectedServices.accounts.testConnection'], outputSchema: outputs['connectedServices.accounts.testConnection'],
+    inputHints: { fields: [{ path: 'account', title: 'Qualified account', widget: 'json', required: true }, { path: 'machineId', title: 'Selected Machine when native execution is required', widget: 'text' }] } },
+  { ...common, id: CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    title: 'List connected-service setup choices', description: 'List Account setup choices or describe one qualified service on an exact Machine. For Machine description, select the Machine from inventory and copy the service identity from the Account catalog. The description includes available native sign-in modes, saved account profiles or a typed refusal. Explicit Account refresh retries demanded projections.',
+    bindings: { mcpToolName: 'connected_services_catalog_list' }, inputSchema: inputs[CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1], outputSchema: outputs[CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1], inputHints: { fields: [
+      { path: 'refresh', title: 'Retry demanded projection reads', widget: 'boolean' },
+      { path: 'machineId', title: 'Machine for the selected service', widget: 'select', optionsSourceId: 'sessions.spawn.machines.available' },
+      { path: 'service', title: 'Qualified service from the Account catalog', widget: 'json' },
+    ] } },
+  { ...authentication, id: 'connectedServices.authentication.beginConnect', approval: {result: 'required'}, title: 'Connect account', description: 'Begin the exact service authentication mode for this Account, with a Machine when the mode requires native execution. Human OAuth, device and credential steps stay on their live continuation.',
+    executionPlacementForInput: input => inputs['connectedServices.authentication.beginConnect'].parse(input).machineId ? 'machine' : 'account',
     bindings: { mcpToolName: 'connected_services_authentication_begin_connect', voiceClientToolName: 'connected_services_authentication_begin_connect' }, inputSchema: inputs['connectedServices.authentication.beginConnect'], outputSchema: outputs['connectedServices.authentication.beginConnect'], inputHints: { fields: [authenticationMachineField,
       { path: 'service', title: 'Qualified service', widget: 'json', required: true }, { path: 'modeId', title: 'Authentication mode', widget: 'text', required: true }, { path: 'expectedConfigurationRevision', title: 'Expected configuration revision', widget: 'text' }] } },
-  { ...authentication, id: 'connectedServices.authentication.beginReconnect', approval: {result: 'required'}, title: 'Reconnect account', description: 'Begin reconnecting the exact qualified account through its daemon authentication owner.',
+  { ...authentication, id: 'connectedServices.authentication.beginReconnect', approval: {result: 'required'}, title: 'Reconnect account', description: 'Begin reconnecting the exact qualified account through its authentication owner, with a Machine when the mode requires native execution.',
+    executionPlacementForInput: input => inputs['connectedServices.authentication.beginReconnect'].parse(input).machineId ? 'machine' : 'account',
     bindings: { mcpToolName: 'connected_services_authentication_begin_reconnect', voiceClientToolName: 'connected_services_authentication_begin_reconnect' }, inputSchema: inputs['connectedServices.authentication.beginReconnect'], outputSchema: outputs['connectedServices.authentication.beginReconnect'], inputHints: { fields: [authenticationMachineField,
       { path: 'account', title: 'Qualified account', widget: 'json', required: true }, { path: 'expectedConfigurationRevision', title: 'Expected configuration revision', widget: 'text' }] } },
   { ...authentication, id: 'connectedServices.authentication.continueConnect', approval: {result: 'required'}, title: 'Continue account connection', description: 'Continue the exact existing attempt after its reviewed configuration changes.',
@@ -63,18 +92,18 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('completion'),
     bindings: { mcpToolName: 'connected_services_authentication_complete_oauth', voiceClientToolName: 'connected_services_authentication_complete_oauth' }, inputSchema: inputs['connectedServices.authentication.completeOAuth'], outputSchema: outputs['connectedServices.authentication.completeOAuth'], inputHints: { fields: [...authenticationAttemptFields,
       { path: 'completion', title: 'Live OAuth callback', widget: 'json', required: true }] } },
-  { ...authentication, id: 'connectedServices.authentication.pollDevice', approval: {result: 'required'}, title: 'Check device authentication', description: 'Poll the exact daemon-owned device authentication attempt after its human step.',
+  { ...authentication, id: 'connectedServices.authentication.pollDevice', approval: {result: 'required'}, title: 'Check device authentication', description: 'Poll the exact device authentication attempt after its human step.',
     bindings: { mcpToolName: 'connected_services_authentication_poll_device', voiceClientToolName: 'connected_services_authentication_poll_device' }, inputSchema: inputs['connectedServices.authentication.pollDevice'], outputSchema: outputs['connectedServices.authentication.pollDevice'], inputHints: { fields: authenticationAttemptFields } },
-  { ...authentication, id: 'connectedServices.authentication.resumeDevice', approval: {result: 'required'}, title: 'Resume device authentication', description: 'Resume the exact persisted device attempt through its existing daemon lifecycle.',
+  { ...authentication, id: 'connectedServices.authentication.resumeDevice', approval: {result: 'required'}, title: 'Resume device authentication', description: 'Resume the exact persisted device attempt through its existing lifecycle.',
     bindings: { mcpToolName: 'connected_services_authentication_resume_device', voiceClientToolName: 'connected_services_authentication_resume_device' }, inputSchema: inputs['connectedServices.authentication.resumeDevice'], outputSchema: outputs['connectedServices.authentication.resumeDevice'], inputHints: { fields: authenticationAttemptFields } },
   { ...authentication, id: 'connectedServices.authentication.reconcile', approval: {result: 'required'}, title: 'Reconcile account authentication', description: 'Verify the outcome of the exact uncertain attempt through its provider-native reconciliation owner.',
     bindings: { mcpToolName: 'connected_services_authentication_reconcile', voiceClientToolName: 'connected_services_authentication_reconcile' }, inputSchema: inputs['connectedServices.authentication.reconcile'], outputSchema: outputs['connectedServices.authentication.reconcile'], inputHints: { fields: authenticationAttemptFields } },
-  { ...authentication, id: 'connectedServices.authentication.cancel', approval: {result: 'required'}, title: 'Cancel account authentication', description: 'Cancel and clean up only the exact daemon-owned authentication attempt.',
+  { ...authentication, id: 'connectedServices.authentication.cancel', approval: {result: 'required'}, title: 'Cancel account authentication', description: 'Cancel and clean up only the exact authentication attempt.',
     bindings: { mcpToolName: 'connected_services_authentication_cancel', voiceClientToolName: 'connected_services_authentication_cancel' }, inputSchema: inputs['connectedServices.authentication.cancel'], outputSchema: outputs['connectedServices.authentication.cancel'], inputHints: { fields: authenticationAttemptFields } },
   { ...authentication, id: 'connectedServices.authentication.read', approval: {result: 'required'}, safety: 'safe', sideEffectClass: 'read', title: 'Read account authentication', description: 'Read the exact attempt without starting another authentication flow. Human authorization details remain live-only.',
-    bindings: { mcpToolName: 'connected_services_authentication_read', voiceClientToolName: 'connected_services_authentication_read' }, inputSchema: inputs['connectedServices.authentication.read'], outputSchema: outputs['connectedServices.authentication.read'], inputHints: { fields: [...authenticationAttemptFields,
-      { path: 'restoreKind', title: 'Restore OAuth continuation', widget: 'text' }] } },
-  { ...common, id: 'connectedServices.authentication.pending.list', approval: {result: 'required'}, executionPlacement: 'machine', safety: 'safe', sideEffectClass: 'read', title: 'List pending account authentication', description: 'List resumable attempts for the exact qualified service on this machine without beginning or resuming them.',
+    bindings: { mcpToolName: 'connected_services_authentication_read', voiceClientToolName: 'connected_services_authentication_read' }, inputSchema: inputs['connectedServices.authentication.read'], outputSchema: outputs['connectedServices.authentication.read'], inputHints: { fields: authenticationAttemptFields } },
+  { ...common, id: 'connectedServices.authentication.pending.list', approval: {result: 'required'}, safety: 'safe', sideEffectClass: 'read', title: 'List pending account authentication', description: 'List resumable attempts for the exact qualified service in this Account, optionally filtered to a Machine, without beginning or resuming them.',
+    executionPlacementForInput: input => inputs['connectedServices.authentication.pending.list'].parse(input).machineId ? 'machine' : 'account',
     surfaces: { ...common.surfaces, voice: true },
     bindings: { mcpToolName: 'connected_services_authentication_pending_list', voiceClientToolName: 'connected_services_authentication_pending_list' }, inputSchema: inputs['connectedServices.authentication.pending.list'], outputSchema: outputs['connectedServices.authentication.pending.list'], inputHints: { fields: [authenticationMachineField,
       { path: 'service', title: 'Qualified service', widget: 'json', required: true }] } },
@@ -87,19 +116,21 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     ] } },
   { ...common, id: 'connectedServices.configuration.get', approval: {result: 'required'}, safety: 'safe', sideEffectClass: 'read', title: 'Read connected-service configuration',
     executionPlacementForInput: input => isConnectedServiceConfigurationMachineRequiredV1('connectedServices.configuration.get', input) ? 'machine' : 'account',
-    description: 'Read Account-owned service configuration, or an exact machine account or attempt, without credential disclosure.',
+    description: 'Read the exact service, account or attempt configuration without credential disclosure. Attempt routing follows its stored scope.',
     bindings: { mcpToolName: 'connected_services_configuration_get' }, inputSchema: inputs['connectedServices.configuration.get'],
     outputSchema: outputs['connectedServices.configuration.get'], inputHints: { fields: [
       { path: 'service', title: 'Qualified service', widget: 'json' }, { path: 'modeId', title: 'Authentication mode', widget: 'text' },
-      { path: 'machineId', title: 'Exact configuration machine', widget: 'text' }, { path: 'target', title: 'Account or attempt target', widget: 'json' },
+      { path: 'machineId', title: 'Native account configuration machine', widget: 'text' }, { path: 'target', title: 'Account or attempt target', widget: 'json' },
     ] } },
   { ...common, id: 'connectedServices.configuration.replace', approval: {result: 'required'}, approvalPolicy: {
     uiConfirmation: 'policy',
     uiConfirmationForInput: input => {
       const parsed = inputs['connectedServices.configuration.replace'].safeParse(input);
-      // A null revision is a guarded first write, never permission to overwrite
-      // an existing configuration. The configuration owner rejects a stale basis.
-      return !parsed.success || parsed.data.expectedRevision !== null;
+      if (!parsed.success) return true;
+      // Attempt settings are a draft for the active connection, even after the
+      // provider has staged defaults. Established configuration still requires review.
+      return !('target' in parsed.data && parsed.data.target.kind === 'attempt')
+        && parsed.data.expectedRevision !== null;
     },
   }, title: 'Replace connected-service configuration',
     executionPlacementForInput: input => isConnectedServiceConfigurationMachineRequiredV1('connectedServices.configuration.replace', input) ? 'machine' : 'account',
@@ -108,7 +139,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     bindings: { mcpToolName: 'connected_services_configuration_replace' }, inputSchema: inputs['connectedServices.configuration.replace'],
     outputSchema: outputs['connectedServices.configuration.replace'], inputHints: { fields: [
       { path: 'service', title: 'Qualified service', widget: 'json' }, { path: 'modeId', title: 'Authentication mode', widget: 'text' },
-      { path: 'machineId', title: 'Exact configuration machine', widget: 'text' }, { path: 'target', title: 'Account or attempt target', widget: 'json' },
+      { path: 'machineId', title: 'Native account configuration machine', widget: 'text' }, { path: 'target', title: 'Account or attempt target', widget: 'json' },
       { path: 'expectedRevision', title: 'Expected configuration revision', widget: 'text' }, { path: 'values', title: 'Configuration', widget: 'json', required: true },
       { path: 'secretValues', title: 'Secret replacements', widget: 'json', required: true },
     ] } },
@@ -118,8 +149,9 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     bindings: { mcpToolName: 'connected_services_billing_open' }, inputSchema: inputs['connectedServices.billing.open'], outputSchema: outputs['connectedServices.billing.open'], inputHints: { fields: [
       { path: 'account', title: 'Qualified account', widget: 'json', required: true }, { path: 'machineId', title: 'Catalog machine', widget: 'text', required: true },
     ] } },
-  { ...common, id: 'connectedServices.quota.get', originalExecution: { accountRoot: 'allowed', nativePurpose: 'quota_read' }, approval: {result: 'none'}, safety: 'safe', sideEffectClass: 'read', title: 'Read connected-service quota', description: 'Read the current accepted quota, requested history, witnessed pace and advisory targets without refreshing the provider.', bindings: { mcpToolName: 'connected_services_quota_get' }, inputSchema: inputs['connectedServices.quota.get'], outputSchema: outputs['connectedServices.quota.get'], inputHints: { fields: [
-    { path: 'source', title: 'Qualified usage source', widget: 'json', required: true },
+  { ...common, id: 'connectedServices.quota.get', originalExecution: { nativePurpose: 'quota_read' }, approval: {result: 'none'}, safety: 'safe', sideEffectClass: 'read', title: 'Read connected-service quota', description: 'Read accepted quota without refreshing the provider. A Team share returns remaining quota and reset times. An owned source can also return requested history, witnessed pace and advisory targets.', bindings: { mcpToolName: 'connected_services_quota_get' }, inputSchema: inputs['connectedServices.quota.get'], outputSchema: outputs['connectedServices.quota.get'], inputHints: { fields: [
+    { path: 'source', title: 'Owned usage source', widget: 'json' },
+    { path: 'teamCredential.resourceId', title: 'Team share', widget: 'text' },
     { path: 'history', title: 'Requested history range and page', widget: 'json' },
   ] } },
   { ...common, id: 'connectedServices.pools.selection.get', approval: {result: 'none'}, safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', title: 'Read connected-service pool selection', description: 'Read the daemon selector decision and comparator order, optionally evaluating retained facts at a hypothetical strategy or time, without switching accounts.', bindings: { mcpToolName: 'connected_services_pools_selection_get' }, inputSchema: inputs['connectedServices.pools.selection.get'], outputSchema: outputs['connectedServices.pools.selection.get'], inputHints: { fields: [
@@ -128,7 +160,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     { path: 'providerLimitId', title: 'Provider limit', widget: 'text' },
     { path: 'hypothetical', title: 'Hypothetical strategy or time', widget: 'json' },
   ] } },
-  { ...common, id: 'connectedServices.accounts.revoke', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, executionPlacement: 'machine', sideEffectClass: 'danger', surfaces: { ...common.surfaces, voice: true }, title: 'Revoke connected account', description: 'Review and revoke the exact qualified account through its current daemon owner. Ordinary removal discloses retained resource dependencies; explicit emergency revocation keeps its existing semantics.', bindings: { mcpToolName: 'connected_services_accounts_revoke' }, inputSchema: inputs['connectedServices.accounts.revoke'], outputSchema: outputs['connectedServices.accounts.revoke'],
+  { ...common, id: 'connectedServices.accounts.revoke', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, executionPlacement: 'account', sideEffectClass: 'danger', surfaces: { ...common.surfaces, voice: true }, title: 'Revoke connected account', description: 'Remove the exact Account credential through its server owner, optionally asking a selected Machine to revoke it with the provider. Ordinary removal discloses retained resource dependencies; explicit emergency revocation keeps its existing semantics.', bindings: { mcpToolName: 'connected_services_accounts_revoke' }, inputSchema: inputs['connectedServices.accounts.revoke'], outputSchema: outputs['connectedServices.accounts.revoke'],
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }),
       commands: [{ path: ['mcp', 'servers', 'sign-out'], positionals: ['itemId'], visibility: 'canonical' as const }],
@@ -137,7 +169,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     inputHints: { fields: [
     { path: 'account', title: 'Qualified account', widget: 'json', required: true },
     { path: 'expectedCredentialRevision', title: 'Presented credential revision', widget: 'text' },
-    { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
+    { path: 'machineId', title: 'Machine id', widget: 'text' },
     { path: 'cleanupGroupReferences', title: 'Remove pool references', widget: 'boolean', required: true },
     { path: 'emergencyRevoke', title: 'Emergency local revocation', widget: 'boolean' },
     { path: 'managedResourceDispositions', title: 'Reviewed manual resource responsibility', widget: 'json' },
@@ -162,14 +194,18 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
       { path: 'onlyIfUnset', title: 'Keep an intervening default', widget: 'boolean' },
     ] } },
   { ...common, id: 'connectedServices.purposes.default.set', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Choose default connected account',
-    description: 'Choose the active personal account or pool for one purpose declared by an installed Resource or Action on the selected machine.',
+    description: 'Choose the active personal account or pool for a Resource, Action, SCM hosting provider, or Account system tool purpose. Supply a Machine for an exact Machine declaration.',
     bindings: { mcpToolName: 'connected_services_purposes_default_set' },
     inputSchema: inputs['connectedServices.purposes.default.set'], outputSchema: outputs['connectedServices.purposes.default.set'],
     inputHints: { fields: [
-      { path: 'machineId', title: 'Declaration machine', widget: 'text', required: true },
+      { path: 'machineId', title: 'Declaration machine (omit for Account)', widget: 'text' },
       { path: 'purpose', title: 'Qualified consumer purpose', widget: 'json', required: true },
       { path: 'target', title: 'Qualified account or pool', widget: 'json', required: true },
     ] } },
+  { ...common, id: 'connectedServices.pools.get', approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    title: 'Read connected-service pool', description: 'Read one qualified pool, its policy and ordered members without refreshing providers or requiring a Machine.',
+    bindings: { mcpToolName: 'connected_services_pools_get' }, inputSchema: inputs['connectedServices.pools.get'], outputSchema: outputs['connectedServices.pools.get'],
+    inputHints: { fields: [{ path: 'group', title: 'Qualified pool', widget: 'json', required: true }] } },
   { ...common, id: 'connectedServices.pools.create', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Create connected-service pool', description: 'Create a pool through the qualified Connected Account owner.', bindings: { mcpToolName: 'connected_services_pools_create' }, inputSchema: inputs['connectedServices.pools.create'], outputSchema: outputs['connectedServices.pools.create'], inputHints: { fields: [
     { path: 'service', title: 'Qualified service', widget: 'json', required: true },
     { path: 'group', title: 'New pool identity, name and policy', widget: 'json', required: true },
@@ -189,24 +225,25 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS = [
     { path: 'expectedIncarnation', title: 'Expected pool incarnation', widget: 'text', required: true },
     { path: 'expectedRuntimeStateRevision', title: 'Expected runtime revision', widget: 'text' },
   ] } },
-  { ...common, id: 'connectedServices.pools.members.add', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Add connected-service pool member', description: 'Add an account using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_add' }, inputSchema: inputs['connectedServices.pools.members.add'], outputSchema: outputs['connectedServices.pools.members.add'], inputHints: { fields: [...memberFields,
+  { ...common, id: 'connectedServices.pools.members.add', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Add connected-service pool member', description: 'Add an account using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_add' }, inputSchema: inputs['connectedServices.pools.members.add'], outputSchema: outputs['connectedServices.pools.members.add'], inputHints: { fields: [...poolRevisionFields, ownedPoolMemberField('teamCredential'), teamPoolMemberField,
     { path: 'priority', title: 'Priority', widget: 'text' }, { path: 'enabled', title: 'Enabled', widget: 'boolean' },
   ] } },
-  { ...common, id: 'connectedServices.pools.members.patch', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Edit connected-service pool member', description: 'Update member priority or enabled state using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_patch' }, inputSchema: inputs['connectedServices.pools.members.patch'], outputSchema: outputs['connectedServices.pools.members.patch'], inputHints: { fields: [...memberFields,
+  { ...common, id: 'connectedServices.pools.members.patch', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Edit connected-service pool member', description: 'Update member priority or enabled state using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_patch' }, inputSchema: inputs['connectedServices.pools.members.patch'], outputSchema: outputs['connectedServices.pools.members.patch'], inputHints: { fields: [...existingPoolMemberFields,
     { path: 'priority', title: 'Priority', widget: 'text' }, { path: 'enabled', title: 'Enabled', widget: 'boolean' },
   ] } },
-  { ...common, id: 'connectedServices.pools.members.remove', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Remove connected-service pool member', description: 'Remove an account using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_remove' }, inputSchema: inputs['connectedServices.pools.members.remove'], outputSchema: outputs['connectedServices.pools.members.remove'], inputHints: { fields: memberFields } },
+  { ...common, id: 'connectedServices.pools.members.remove', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Remove connected-service pool member', description: 'Remove an account using the pool revision owner.', bindings: { mcpToolName: 'connected_services_pools_members_remove' }, inputSchema: inputs['connectedServices.pools.members.remove'], outputSchema: outputs['connectedServices.pools.members.remove'], inputHints: { fields: existingPoolMemberFields } },
   { ...common, id: 'connectedServices.accounts.rename', approval: {result: 'required'}, safety: 'safe', title: 'Rename connected account', description: 'Set or clear the Account-owned display label of a connected account.', bindings: { mcpToolName: 'connected_services_accounts_rename' }, inputSchema: inputs['connectedServices.accounts.rename'], outputSchema: outputs['connectedServices.accounts.rename'], inputHints: { fields: [{ path: 'account', title: 'Qualified account', widget: 'json', required: true }, { path: 'label', title: 'Label', widget: 'text' }] } },
-  { ...common, id: 'connectedServices.pools.switchNow', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Switch connected-service pool account', description: 'Select an account through the pool revision and runtime cooldown owner. A cooldown override must be explicit.', bindings: { mcpToolName: 'connected_services_pools_switch_now' }, inputSchema: inputs['connectedServices.pools.switchNow'], outputSchema: outputs['connectedServices.pools.switchNow'], inputHints: { fields: [{ path: 'group', title: 'Qualified pool', widget: 'json', required: true }, { path: 'connectedAccountId', title: 'Account id', widget: 'text', required: true }, { path: 'expectedGeneration', title: 'Expected generation', widget: 'text', required: true }, { path: 'expectedIncarnation', title: 'Expected incarnation', widget: 'text' }, { path: 'expectedRuntimeStateRevision', title: 'Expected runtime revision', widget: 'text' }, { path: 'overrideRuntimeCooldown', title: 'Override cooldown', widget: 'boolean' }] } },
+  { ...common, id: 'connectedServices.pools.switchNow', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Switch connected-service pool account', description: 'Select an account through the pool revision and runtime cooldown owner. A cooldown override must be explicit.', bindings: { mcpToolName: 'connected_services_pools_switch_now' }, inputSchema: inputs['connectedServices.pools.switchNow'], outputSchema: outputs['connectedServices.pools.switchNow'], inputHints: { fields: [...existingPoolMemberFields, { path: 'overrideRuntimeCooldown', title: 'Override cooldown', widget: 'boolean' }] } },
   { ...common, id: 'connectedServices.pools.reorder', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Reorder connected-service pool', description: 'Move one member before or after a current anchor, or replace the complete member priority order. Preserve current membership and pool revision checks for every mutation.', bindings: { mcpToolName: 'connected_services_pools_reorder' }, inputSchema: inputs['connectedServices.pools.reorder'], outputSchema: outputs['connectedServices.pools.reorder'], inputHints: { fields: [{ path: 'group', title: 'Qualified pool', widget: 'json', required: true }, { path: 'move', title: 'Member and anchored position', widget: 'json', required: false }, { path: 'accountIds', title: 'Complete ordered member ids (alternative to move)', widget: 'json', required: false }] } },
   { ...common, id: 'connectedServices.pools.default.set', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' }, title: 'Set connected-service pool default', description: 'Set or clear this pool as the default for one Agent using its declared connected-account purposes.', bindings: { mcpToolName: 'connected_services_pools_default_set' }, inputSchema: inputs['connectedServices.pools.default.set'], outputSchema: outputs['connectedServices.pools.default.set'], inputHints: { fields: [{ path: 'group', title: 'Qualified pool', widget: 'json', required: true }, { path: 'agentId', title: 'Agent id', widget: 'text', required: true }, { path: 'makeDefault', title: 'Use this pool', widget: 'boolean', required: true }, { path: 'machineId', title: 'Catalog machine (app client)', widget: 'text' }] } },
-  { ...common, id: 'connectedServices.quota.reset', approval: {result: 'required'}, irreversible: true, executionPlacement: 'machine', title: 'Use connected-service quota reset', description: 'Spend one usage reset through the existing machine recovery-credit operation.', bindings: { mcpToolName: 'connected_services_quota_reset' }, inputSchema: inputs['connectedServices.quota.reset'], outputSchema: outputs['connectedServices.quota.reset'], inputHints: { fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }, { path: 'serviceId', title: 'Legacy service id', widget: 'text', required: true }, { path: 'profileId', title: 'Account id', widget: 'text', required: true }, { path: 'providerCreditId', title: 'Reset credit id', widget: 'text' }, { path: 'sourceSnapshotFetchedAtMs', title: 'Usage snapshot timestamp', widget: 'text' }] } },
+  { ...common, id: 'connectedServices.quota.reset', approval: {result: 'required'}, irreversible: true, executionPlacement: 'machine', title: 'Use connected-service quota reset', description: 'Spend one usage reset through the existing machine recovery-credit operation. An unknown-outcome hold lasts only for the lifetime of the daemon that issued it; after a restart or on another Machine, fresh provider inventory and meters decide whether a reset is available.', bindings: { mcpToolName: 'connected_services_quota_reset' }, inputSchema: inputs['connectedServices.quota.reset'], outputSchema: outputs['connectedServices.quota.reset'], inputHints: { fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }, { path: 'serviceId', title: 'Connected Account service key', widget: 'text', required: true }, { path: 'profileId', title: 'Account id', widget: 'text', required: true }, { path: 'providerCreditId', title: 'Reset credit id', widget: 'text' }, { path: 'sourceSnapshotFetchedAtMs', title: 'Usage snapshot timestamp', widget: 'text' }] } },
   { ...common, id: 'connectedServices.quota.refresh', approval: {result: 'required'}, safety: 'safe', title: 'Refresh connected-account quota', description: 'Request a quota refresh for one qualified account through its Home after the selected machine admits the quota-refresh operation.', bindings: { mcpToolName: 'connected_services_quota_refresh' }, inputSchema: inputs['connectedServices.quota.refresh'], outputSchema: outputs['connectedServices.quota.refresh'], inputHints: { fields: [{ path: 'account', title: 'Qualified account', widget: 'json', required: true }, { path: 'machineId', title: 'Admission machine id', widget: 'text', required: true }] } },
   { ...clientOnlyCommon, id: 'connectedServices.identityPrivacy.set', approval: {result: 'required'}, title: 'Hide connected-account identities', description: 'Change identity masking on this app device. It never writes Account settings or changes another device.', safety: 'safe', requiredAuthority: 'account_automation', executionPlacement: 'client', surfaces: { ui: true, voice: false, agent: true, mcp: false, cli: false, rpc: false }, inputSchema: inputs['connectedServices.identityPrivacy.set'], outputSchema: outputs['connectedServices.identityPrivacy.set'], inputHints: { fields: [{ path: 'hidden', title: 'Hide emails and ids', widget: 'boolean', required: true }] } },
   { ...common, id: 'connectedServices.acknowledgements.set', approval: {result: 'required'}, safety: 'safe', title: 'Acknowledge Connected guidance', description: 'Set the exact Account or Machine warning, or qualified Agent pool adoption acknowledgement.', bindings: { mcpToolName: 'connected_services_acknowledgements_set' }, inputSchema: inputs['connectedServices.acknowledgements.set'], outputSchema: outputs['connectedServices.acknowledgements.set'], inputHints: { fields: [{ path: 'subject', title: 'Qualified acknowledgement subject', widget: 'json', required: true }, { path: 'acknowledged', title: 'Acknowledged', widget: 'boolean', required: true }] } },
   { ...common, id: 'connectedServices.labels.set', approval: {result: 'required'}, safety: 'safe', title: 'Label Connected entity', description: 'Set the personal display label for one qualified connected account or pool without changing credentials or the pool definition.', bindings: { mcpToolName: 'connected_services_labels_set' }, inputSchema: inputs['connectedServices.labels.set'], outputSchema: outputs['connectedServices.labels.set'], inputHints: { fields: [{ path: 'subject', title: 'Qualified connected entity', widget: 'json', required: true }, { path: 'label', title: 'Personal label', widget: 'text', required: true }] } },
   { ...common, id: 'connectedServices.labels.reset', approval: {result: 'required'}, safety: 'safe', title: 'Reset Connected label', description: 'Clear only one qualified account or pool personal label, retaining its credential and definition name.', bindings: { mcpToolName: 'connected_services_labels_reset' }, inputSchema: inputs['connectedServices.labels.reset'], outputSchema: outputs['connectedServices.labels.reset'], inputHints: { fields: [{ path: 'subject', title: 'Qualified connected entity', widget: 'json', required: true }] } },
   { ...common, id: 'connectedServices.acknowledgements.reset', approval: {result: 'required'}, safety: 'safe', title: 'Reset Connected acknowledgement', description: 'Remove only the exact qualified acknowledgement, allowing its guidance to appear again.', bindings: { mcpToolName: 'connected_services_acknowledgements_reset' }, inputSchema: inputs['connectedServices.acknowledgements.reset'], outputSchema: outputs['connectedServices.acknowledgements.reset'], inputHints: { fields: [{ path: 'subject', title: 'Qualified acknowledgement subject', widget: 'json', required: true }] } },
-  { ...clientOnlyCommon, id: 'connectedServices.disclosure.set', approval: {result: 'required'}, safety: 'safe', title: 'Set Connected disclosure', description: 'Expand or collapse an exact connected account or pool member on this device only.', executionPlacement: 'client', surfaces: { ui: true, voice: false, agent: true, mcp: false, cli: false, rpc: false }, inputSchema: inputs['connectedServices.disclosure.set'], outputSchema: outputs['connectedServices.disclosure.set'], inputHints: { fields: [{ path: 'subject', title: 'Qualified disclosure subject', widget: 'json', required: true }, { path: 'collapsed', title: 'Collapsed', widget: 'boolean', required: true }] } },
-  { ...clientOnlyCommon, id: 'connectedServices.disclosure.reset', approval: {result: 'required'}, safety: 'safe', title: 'Reset Connected disclosure', description: 'Restore the default disclosure for one connected account or pool member on this device only.', executionPlacement: 'client', surfaces: { ui: true, voice: false, agent: true, mcp: false, cli: false, rpc: false }, inputSchema: inputs['connectedServices.disclosure.reset'], outputSchema: outputs['connectedServices.disclosure.reset'], inputHints: { fields: [{ path: 'subject', title: 'Qualified disclosure subject', widget: 'json', required: true }] } },
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS: ReturnType<typeof createConnectedServiceConfigurationActionSpecs> = lazyActionSpecArray(createConnectedServiceConfigurationActionSpecs);

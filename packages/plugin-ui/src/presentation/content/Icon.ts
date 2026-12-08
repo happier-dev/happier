@@ -1,7 +1,7 @@
 import {
   PLUGIN_UI_ICON_TOKENS_V1,
   type PluginUiIconTokenV1,
-} from '@happier-dev/plugin-sdk/ui';
+} from '@happier-dev/plugin-sdk/ui/icon-tokens';
 
 /** Protocol-owned semantic vocabulary re-exported through the public SDK UI seam. */
 export const HAPPIER_ICON_NAMES: readonly PluginUiIconTokenV1[] = PLUGIN_UI_ICON_TOKENS_V1;

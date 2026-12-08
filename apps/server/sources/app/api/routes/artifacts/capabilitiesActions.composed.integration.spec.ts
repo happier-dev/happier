@@ -50,17 +50,21 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Sche
 import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, openPromptLibraryContentV1,
     PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowsListResponseV1Schema,
+    PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
     sealPromptLibraryContentV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { removeSkillRulesV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import capturedPickerStack from '../../../../../../../packages/protocol/fixtures/0.2-picker-skill-instructions-stack.json';
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
+import { createHostApprovalOriginCurrentness } from '../../../../../../cli/src/session/actions/approvals/hostOriginCurrentness';
+import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
 import { createCliMcpServerActionExecuteV1 } from '../../../../../../cli/src/session/actions/cliActionDeps/createCliMcpServerActionDeps';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createAgentInstallJobOwner } from '../../../../../../cli/src/capabilities/installJobs/agentInstallJobOwner';
 import { registerMachineAgentInstallJobRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.agentInstallJobs';
 import { registerCapabilitiesHandlers } from '../../../../../../cli/src/rpc/handlers/capabilities';
+import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { invalidateDaemonContributionRegistryProjectionCache, registerDaemonContributionRegistryProjectionHandler } from '../../../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection';
 import { createPluginReloadController, type PluginRuntimeRegistryLease } from '../../../../../../cli/src/plugins/runtime/reload/controller';
 import { resolveExecutablePluginRuntimeRegistry } from '../../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -82,6 +86,9 @@ import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { writeRuntimeDescriptorV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { ArtifactActionOutputSchemasV1, ArtifactQuotaExceededV1Schema, ArtifactStorageUsageV1Schema, StorageInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -95,6 +102,8 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../.
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { accountRoutes } from '../account/accountRoutes';
+import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
+import * as cliPersistence from '../../../../../../cli/src/persistence';
 import { artifactsRoutes } from './artifactsRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
 import { featuresRoutes } from '../features/featuresRoutes';
@@ -129,9 +138,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
             } });
+        // Server startup initializes the identity advertised by /v1/features.
+        // Saved Secret deletion needs that identity to read the Home's Machine preset census.
+        await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
-        token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableErrorHandlers(app);
@@ -145,6 +157,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         sessionRoutes(app);
         featuresRoutes(app);
         machinesRoutes(app);
+        registerPluginAvailabilityRoutes(app);
         startSocket(app);
         registerExternalActionRoutes(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -201,12 +214,66 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         return opened.record.value.rules;
     }
 
+    it('lets an Agent request and settle an Artifact delete at the Account limit while ordinary writes are refused', async () => {
+        const artifactId = '00000000-0000-4000-8000-000000000111';
+        const headers = { authorization: `Bearer ${token}` };
+        const created = await executor.execute('artifact.create', {
+            artifactId, header: { title: 'At the Artifact limit' }, body: 'Disposable document',
+        }, context);
+        if (!created.ok) throw new Error(JSON.stringify(created));
+        const { revision } = ArtifactActionOutputSchemasV1['artifact.create'].parse(created.result);
+        const readQuota = async () => {
+            const response = await app.inject({ url: '/v1/artifacts/storage/usage', headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return ArtifactStorageUsageV1Schema.parse(response.json());
+        };
+        const { usedBytes } = await readQuota();
+        expect(usedBytes).toBeGreaterThan(0);
+        vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', String(usedBytes));
+        const refused = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
+            id: '00000000-0000-4000-8000-000000000112', header: encodePlainArtifactStoredContent({ title: 'Ordinary' }),
+            body: encodePlainArtifactStoredContent('Over the limit'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        } });
+        expect(refused.statusCode, refused.body).toBe(413);
+        expect(ArtifactQuotaExceededV1Schema.parse(refused.json())).toMatchObject({ budget: 'account', limitBytes: usedBytes });
+
+        const home = { serverId: origin, serverIdentityId: await getOrCreateServerIdentityId(),
+            runtimeAccountId: accountId, actionCaller: { kind: 'host' } } as const;
+        const credentials = { token, encryption: null };
+        const resolveServerFeaturesSnapshot = () => fetchServerFeaturesSnapshot({ serverUrl: origin, token });
+        const approvalExecutor = runWithServerHttpBaseUrl(origin, () => createActionExecutor({
+            ...createCliActionDeps({ token, credentials, serverId: origin, serverHttpBaseUrl: origin,
+                sessionId: '', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot }),
+            isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({
+                credentials, serverId: origin, serverApiUrl: origin, resolveServerFeaturesSnapshot,
+            }),
+        }));
+        const requested = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('artifact.delete', { artifactId, expectedRevision: revision }, {
+            ...home, surface: 'agent', authority: 'account_automation', actionRequestId: 'artifact-delete-at-limit',
+        }));
+        if (!requested.ok) throw new Error(JSON.stringify(requested));
+        const approval = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
+        expect((await readQuota()).usedBytes).toBe(usedBytes);
+        const inventoryResponse = await app.inject({ url: '/v1/artifacts/storage/usage?inventory=true', headers });
+        expect(inventoryResponse.statusCode, inventoryResponse.body).toBe(200);
+        const inventory = StorageInventoryV1Schema.parse(inventoryResponse.json());
+        expect(inventory.totalBytes).toBeGreaterThan(usedBytes);
+        expect(inventory).toMatchObject({ artifactBilledBytes: usedBytes, artifactLimitBytes: usedBytes });
+
+        const settled = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
+            ...home, surface: 'cli', authority: 'present_user',
+        }));
+        expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect((await app.inject({ url: `/v1/artifacts/${artifactId}`, headers })).statusCode).toBe(404);
+        expect((await readQuota()).usedBytes).toBe(0);
+    });
+
     it('lists and reads the bundled happier skill through the real Action host and preserves Off without an Artifact', async () => {
         const listed = await executor.execute('skills.list', {}, context);
         expect(listed).toMatchObject({ ok: true });
         if (!listed.ok) throw new Error('Expected skill list');
         const stub = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(listed.result).items.find(item => item.skillId === 'happier:happier');
-        expect(stub).toMatchObject({ provenance: { kind: 'first_party' }, rules: [expect.objectContaining({ enabled: true, target: { t: 'allMachines' } })] });
+        expect(stub).toMatchObject({ provenance: { kind: 'first_party' }, rules: [] });
         if (!stub) throw new Error('Bundled skill missing from real host');
         const read = await executor.execute('skills.read', { skillId: stub.skillId, file: 'SKILL.md' }, context);
         expect(read).toMatchObject({ ok: true });
@@ -219,15 +286,15 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 .toMatchObject({ ok: false, errorCode: 'first_party_read_only' });
         }
         const off = await executor.execute('skills.rules.set', { items: [{ skillId: stub.skillId }],
-            change: { kind: 'replace', rules: [] } }, context);
+            change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'off' } } }, context);
         expect(off).toMatchObject({ ok: true, result: { ok: true } });
         const reloaded = await executor.execute('skills.list', {}, context);
         if (!reloaded.ok) throw new Error('Expected reloaded library');
-        expect(SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(reloaded.result).items.find(item => item.skillId === stub.skillId)?.rules).toEqual([]);
+        expect(SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(reloaded.result).items.find(item => item.skillId === stub.skillId)?.rules).toEqual([expect.objectContaining({ target: { t: 'allMachines' }, enabled: false })]);
         expect(await db.artifact.count({ where: { accountId } })).toBe(beforeArtifacts);
-        // Leave the shared fixture's seed as it was for neighboring tests.
+        // Return the shared built-in to its implicit default for neighboring tests.
         expect(await executor.execute('skills.rules.set', { items: [{ skillId: stub.skillId }],
-            change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } } }, context)).toMatchObject({ ok: true, result: { ok: true } });
+            change: { kind: 'replace', rules: [] } }, context)).toMatchObject({ ok: true, result: { ok: true } });
     });
 
     it('applies a dollar library pick through the registered Session Action and strict SQLite metadata consumer', async () => {
@@ -254,7 +321,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         } });
         expect(picked).toMatchObject({ ok: true });
         if (!picked.ok) throw new Error(picked.message);
-        expect(MentionRefV1Schema.parse(picked.mention)).toEqual({ kind: 'happier.skill', ref: 'skill:happier:happier', token: '$happier', label: 'happier' });
+        expect(MentionRefV1Schema.parse(picked.mention)).toEqual({ kind: 'happier.skill', ref: 'skill:happier:happier', token: '[happier](happier-ref:skill:happier:happier)', label: 'happier' });
         const stored = await db.session.findUniqueOrThrow({ where: { id: session.id } });
         if (!stored.ownerMetadata) throw new Error('Missing strict owner tuple');
         const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', material: null, envelope: JSON.parse(stored.ownerMetadata) });
@@ -267,7 +334,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
 
     it('admits one-time legacy skill consumption through the strict server row schema and real SQLite CAS', async () => {
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const viewerToken = await auth.createToken(viewer.id, undefined, { kind: 'account', authority: 'present_user' });
+        const viewerToken = await auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${viewerToken}`, 'content-type': 'application/json',
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
         const readRows = async () => {
@@ -287,10 +354,18 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             expect(response.status, await response.clone().text()).toBe(200);
             return PromptLibraryRowMutationResponseV1Schema.parse(await response.json());
         };
+        // First activation goes through the batched row route, as the production clients do.
+        const initializeRecords = async (input: { records: readonly PromptLibraryRecordV1[]; sourceSettingsVersion: number }) => {
+            const initialization = PromptLibraryRowsInitializationV1Schema.parse({ sourceSettingsVersion: input.sourceSettingsVersion,
+                rows: input.records.map(record => ({ key: record.key, content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record }) })) });
+            const response = await fetch(`${origin}${PROMPT_LIBRARY_ROWS_ROUTE_V1}`, { method: 'POST', headers, body: JSON.stringify(initialization) });
+            expect(response.status, await response.clone().text()).toBe(200);
+            return PromptLibraryRowsInitializationResponseV1Schema.parse(await response.json());
+        };
         let artifactsAvailable = true;
         const load = () => loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows,
             transfer: { readSourceSnapshot: async () => ({ raw: { promptStacksV1: capturedPickerStack.stacks }, version: 0 }),
-                initializeRecord: writeRecord },
+                initializeRecords },
             skillMigration: { writeRecord, readArtifact: async ref => artifactsAvailable || ref.artifactId !== 'session-control-skill'
                 ? capturedPickerStack.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null : null },
         });
@@ -330,6 +405,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(created, JSON.stringify({ created, forbiddenResponses })).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Expected private resource creation');
         const secret = secretOutputs['secrets.create'].parse(created.result);
+        const readUsedBy = async () => {
+            const result = await privateExecutor.execute('secrets.usedBy', { ref: secret.secretRef }, context);
+            if (!result.ok) throw new Error(result.errorCode);
+            expect(JSON.stringify(result.result)).not.toContain(rotatedValue);
+            return secretOutputs['secrets.usedBy'].parse(result.result).references;
+        };
         expect(parseSavedSecretRefV1(secret.secretRef)).toEqual({ kind: 'shared_resource', resourceId: secret.secretId });
         expect(await db.savedSecretResource.findUniqueOrThrow({ where: { id: secret.secretId },
             select: { ownerAccountId: true, encryptionMode: true, revision: true } }))
@@ -339,7 +420,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
         if (!listed.ok) throw new Error('Expected private metadata');
         expect(secretOutputs['secrets.list'].parse(listed.result).secrets).toContainEqual({ secretId: secret.secretId,
-            name: 'Registry private fixture', kind: 'token', updatedAt: 1 });
+            name: 'Registry private fixture', kind: 'token', secretRef: secret.secretRef, updatedAt: 1 });
         expect(JSON.stringify(listed)).not.toContain(originalValue);
         const stale = await privateExecutor.execute('secrets.update', { secretId: secret.secretId, name: 'Stale update', expectedUpdatedAt: 2 }, context);
         expect(stale, JSON.stringify(stale)).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
@@ -347,6 +428,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(rotated, JSON.stringify(rotated)).toMatchObject({ ok: true });
         if (!rotated.ok) throw new Error('Expected private resource rotation');
         expect(secretOutputs['secrets.update'].parse(rotated.result)).toEqual({ secretId: secret.secretId, updatedAt: 2 });
+        expect(await readUsedBy()).toEqual([]);
         const liveFetch = globalThis.fetch;
         const outboundCredentials: (string | null)[] = [];
         // Only GitHub is external. The factory, Action policy, Account routes,
@@ -368,6 +450,8 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             if (!sourceResult.ok) throw new Error('Expected credentialed source creation');
             const source = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(sourceResult.result).source;
             expect(source.token).toEqual({ secretRef: secret.secretRef });
+            const references = [{ owner: 'registrySource', path: 'registrySourcesCatalog.sources[0].token.secretRef' }];
+            expect(await readUsedBy()).toEqual(references);
             const page = await privateExecutor.execute('registries.items.list', { kind: 'skill', sourceIds: [source.id], refresh: true }, context);
             expect(page, JSON.stringify(page)).toMatchObject({ ok: true });
             if (!page.ok) throw new Error('Expected private registry list');
@@ -376,12 +460,11 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             expect(outboundCredentials.every(header => header === `Bearer ${rotatedValue}`)).toBe(true);
             expect(JSON.stringify(page)).not.toContain(rotatedValue);
             const blocked = await privateExecutor.execute('secrets.delete', { secretId: secret.secretId, expectedUpdatedAt: 2 }, context);
-            expect(blocked, JSON.stringify(blocked)).toMatchObject({ ok: false, errorCode: 'in_use', details: {
-                references: [{ owner: 'registrySource', path: 'registrySourcesCatalog.sources[0].token.secretRef' }],
-            } });
+            expect(blocked, JSON.stringify(blocked)).toMatchObject({ ok: false, errorCode: 'in_use', details: { references } });
             expect(await db.savedSecretResource.findUnique({ where: { id: secret.secretId } })).not.toBeNull();
             const cleared = await privateExecutor.execute('registries.sources.token.set', { sourceId: source.id, token: null }, context);
             expect(cleared, JSON.stringify(cleared)).toMatchObject({ ok: true });
+            expect(await readUsedBy()).toEqual([]);
             const deleted = await privateExecutor.execute('secrets.delete', { secretId: secret.secretId, expectedUpdatedAt: 2 }, context);
             expect(deleted, JSON.stringify(deleted)).toMatchObject({ ok: true });
             if (!deleted.ok) throw new Error('Expected unreferenced resource deletion');
@@ -695,6 +778,8 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 return { stdout: '', stderr: '' };
             } },
         });
+        // Stored sign-in reads are an OS boundary absent from this standalone daemon fixture.
+        const storedCredentials = vi.spyOn(cliPersistence, 'readStoredCredentials').mockResolvedValue(credentials);
         const previousHome = process.env.HAPPIER_HOME_DIR;
         const rpcDiagnostics: unknown[] = [];
         const reloadController = createPluginReloadController({ happyHomeDir: root,
@@ -758,7 +843,11 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             },
         } satisfies RpcHandlerRegistrar;
         registerMachineAgentInstallJobRpcHandlers({ owner, rpcHandlerManager: registrar });
-        registerCapabilitiesHandlers(registrar);
+        // Standalone host fixture supplies its physical identity boundary; RPC admission stays real.
+        registerCapabilitiesHandlers(registrar, { filesystemEffectAdmission: createFilesystemEffectAdmission({
+            resolveHomeServerIdentityId: async () => serverIdentityId,
+            resolveHostIdentity: async () => ({ custodianAccountId: accountId, machineId, installationId }),
+        }) });
         registerDaemonContributionRegistryProjectionHandler(registrar, { processEnv: env,
             resolveRuntimeRegistry: async () => runtimeRegistry,
             resolveGeneration: async () => reloadController.getState().generation,
@@ -980,6 +1069,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             await owner.shutdown();
             await runtimeLease?.release();
             await reloadController.shutdown();
+            storedCredentials.mockRestore();
             upstream.mockRestore();
             if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR;
             else process.env.HAPPIER_HOME_DIR = previousHome;
@@ -1076,7 +1166,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
     it('previews an upload without creating content and rejects invalid portable paths before storage', async () => {
         const before = await db.artifact.count({ where: { accountId } });
         const preview = await executor.execute('skills.install', { source: { kind: 'upload', files }, dryRun: true }, context);
-        expect(preview).toMatchObject({ ok: true });
+        expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true });
         if (!preview.ok) throw new Error('Expected upload preview');
         const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(preview.result);
         expect(result).toMatchObject({ items: [expect.objectContaining({ trust: 'runs_scripts', files })] });
@@ -1087,10 +1177,10 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         expect(await db.artifact.count({ where: { accountId } })).toBe(before);
     });
 
-    it('runs compiled directory argv with Off, Everywhere and an exact Agent-bridge Session through the real CLI factory', async () => {
+    it('runs compiled directory argv with Off and Everywhere and refuses Account-selected Agent-bridge context', async () => {
         const credentials = { token, encryption: null } as const;
-        // Session capability writes require the actual Agent identity, just as
-        // a runtime-created Session does; anonymous metadata cannot admit one.
+        // Retain real Session selections so a refused Account-selected bridge
+        // cannot silently mutate either Session.
         const initialMetadata = writeSessionCapabilitySelectionToMetadataV1(writeRuntimeDescriptorV1ToMetadata(
             { path: tmpdir(), host: 'capabilities-test' }, { v: 1, agentId: 'claude', agent: {} },
         ), {
@@ -1134,13 +1224,12 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             completed?.();
             return true;
         });
-        const createArgv = async (name: string, extra: readonly string[], canonicalJson = false) => {
+        const createArgv = async (name: string, extra: readonly string[]) => {
             output = '';
-            const argv = canonicalJson ? ['skills', 'create', '--input-json', JSON.stringify({ name, files })]
-                : ['skills', 'create', name, '--from', directory];
+            const argv = ['skills', 'create', name, '--from', directory];
             expect(await tryHandleSkillsCliCommand({ argv: [...argv, '--server-id', origin, '--json', ...extra], actionExecutionDeps: deps })).toBe(true);
             const envelope: unknown = JSON.parse(output.trim());
-            expect(envelope).toMatchObject({ ok: true });
+            expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
             if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) throw new Error('Expected a CLI success envelope');
             // The shared CLI success presenter removes the inner domain `ok` bit.
             return lazyZodSchema(() => z.omit(SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'], { ok: true })).parse(envelope.data);
@@ -1150,22 +1239,19 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             await writeFile(join(directory, 'SKILL.md'), markdown);
             await writeFile(join(directory, 'scripts', 'check.sh'), '#!/bin/sh\nexit 0\n');
             await chmod(join(directory, 'scripts', 'check.sh'), 0o755);
-            const rawBridge = await createArgv('argv-raw-session', ['--agent-bridge', '--session-id', sessionId], true);
-            expect(rawBridge, JSON.stringify(rawBridge)).toMatchObject({ includedInSessionId: sessionId });
-            expect(rawBridge.incomplete).toBeUndefined();
-            expect((await readSelection(sessionId)).skills.forceIncludeSkillIds).toEqual(['existing-skill', rawBridge.skillId]);
-            expect((await readRules()).some(rule => rule.skillId === rawBridge.skillId)).toBe(false);
+            // A Session bridge must obtain its authority and Home from Session MCP.
+            // An Account credential plus CLI resource selectors cannot create that admission.
+            expect(await tryHandleSkillsCliCommand({ argv: ['skills', 'create', '--input-json', JSON.stringify({ name: 'argv-raw-session', files }),
+                '--server-id', origin, '--json', '--agent-bridge', '--session-id', sessionId], actionExecutionDeps: deps })).toBe(true);
+            const refused: unknown = JSON.parse(output.trim());
+            expect(refused).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
             const off = await createArgv('argv-off', ['--off']);
             expect(off.incomplete).toBeUndefined();
             expect((await readRules()).some(rule => rule.skillId === off.skillId)).toBe(false);
             const on = await createArgv('argv-on', []);
             expect((await readRules()).filter(rule => rule.skillId === on.skillId)).toMatchObject([{ enabled: true, target: { t: 'allMachines' } }]);
-            const bridge = await createArgv('argv-session', ['--agent-bridge', '--session-id', sessionId]);
-            expect(bridge).toMatchObject({ includedInSessionId: sessionId });
-            expect(bridge.incomplete).toBeUndefined();
-            expect((await readRules()).some(rule => rule.skillId === bridge.skillId)).toBe(false);
             expect((await readSelection(sessionId)).skills).toEqual({ v: 1,
-                forceIncludeSkillIds: ['existing-skill', rawBridge.skillId, bridge.skillId], forceExcludeSkillIds: ['excluded-skill'], excludeNativeSkillNames: ['native-skill'] });
+                forceIncludeSkillIds: ['existing-skill'], forceExcludeSkillIds: ['excluded-skill'], excludeNativeSkillNames: ['native-skill'] });
             expect((await readSelection(otherSessionId)).skills.forceIncludeSkillIds).toEqual(['existing-skill']);
             const read = await executor.execute('skills.read', { skillId: off.skillId, file: 'scripts/check.sh' }, context);
             if (!read.ok) throw new Error('Expected directory skill read');
@@ -1290,6 +1376,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(read.result).item;
             expect(item.summary.version).toBe(reviewedCommit);
             head = '2'.repeat(40);
+            currentBytes = bytes.map(file => file.path === 'SKILL.md' ? { ...file, bytes: new TextEncoder().encode(markdown + '\nNew upstream instructions') } : file);
             const installed = await executor.execute('skills.install', { source: { kind: 'registry', sourceId: source.id,
                 itemId: '', version: item.summary.version! } }, context);
             expect(installed).toMatchObject({ ok: true });
@@ -1302,9 +1389,9 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             const skill = SkillReadResultV1Schema.parse(skillRead.result);
             expect(skill.provenance).toMatchObject({ kind: 'registry', registry: { sourceId: source.id, itemId: '', ref: { commit: reviewedCommit } } });
             expect(skill.files).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'scripts/check.sh', unixMode: 0o755 })]));
-            expect(upstreamReads.filter(url => url.includes('/commits/')).at(-1)).toContain(`/${reviewedCommit}`);
+            expect(skill.skillMd).toBe(markdown);
+            expect(upstreamReads).toContain(`https://raw.githubusercontent.com/example/skills/${reviewedCommit}/SKILL.md`);
             const skillId = result.skillIds[0]!;
-            currentBytes = bytes.map(file => file.path === 'SKILL.md' ? { ...file, bytes: new TextEncoder().encode(markdown + '\nNew upstream instructions') } : file);
             const checked = await checkThroughHome(skillId);
             expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true });
             if (!checked.ok) throw new Error('Expected registered update checker');
@@ -1337,7 +1424,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                 expect(failedCheck, JSON.stringify(failedCheck)).toMatchObject({ ok: true });
                 if (!failedCheck.ok) throw new Error('Expected per-item unchecked observation');
                 expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(failedCheck.result).results)
-                    .toEqual([{ kind: 'skill', key: skillId, upstream: { state: 'unchecked', reason: failure.reason } }]);
+                    .toEqual([{ kind: 'skill', key: skillId, sourceId: source.id, sourceTitle: source.title, upstream: { state: 'unchecked', reason: failure.reason } }]);
                 expect(await db.artifact.findUniqueOrThrow({ where: { id: skillId } })).toEqual(beforeRepeat);
             }
             upstreamFailure = null;

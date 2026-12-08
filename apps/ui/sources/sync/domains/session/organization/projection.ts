@@ -10,12 +10,16 @@ import type {
     UiSessionOrganizationFolder,
     UiSessionOrganizationLabel,
     UiSessionOrganizationTag,
+    UiSessionOrganizationSessionAppearance,
 } from './types';
+import { readSessionAppearanceColorFromDisplay, type SessionAppearanceColor } from './appearanceColor';
 import type {
-    SessionAttentionStanding,
-    SessionOrganizationOrderEntry,
+    SessionAttentionStanding} from '@happier-dev/protocol/sessions/organization/standings';
+import type {
+    SessionOrganizationOrderEntry} from '@happier-dev/protocol/sessions/organization/ordering';
+import type {
     SessionOrganizationPin,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/organization/pins';
 
 function compareNullableSortKey(a: string | null, b: string | null): number {
     if (a && b) return a.localeCompare(b);
@@ -34,6 +38,8 @@ export function buildSessionOrganizationProjection(
     const tagsById: Record<string, UiSessionOrganizationTag> = {};
     const tagAssignmentsBySessionId: Record<string, readonly string[]> = {};
     const attentionStandingsBySessionId: Record<string, SessionAttentionStanding> = {};
+    const appearancesBySessionId: Record<string, SessionAppearanceColor> = {};
+    const sessionAppearancesBySessionId: Record<string, UiSessionOrganizationSessionAppearance> = {};
     const orderEntriesByScopeKey: Record<string, readonly SessionOrganizationOrderEntry[]> = {};
     const labelsByLabelKey: Record<string, UiSessionOrganizationLabel> = {};
 
@@ -66,6 +72,12 @@ export function buildSessionOrganizationProjection(
         if (key === buildSessionOrganizationSessionKey(serverId, standing.sessionId)) {
             attentionStandingsBySessionId[standing.sessionId] = standing;
         }
+    }
+    for (const [key, appearance] of Object.entries(state.appearancesBySessionKey)) {
+        if (key !== buildSessionOrganizationSessionKey(serverId, appearance.sessionId)) continue;
+        sessionAppearancesBySessionId[appearance.sessionId] = appearance;
+        const color = readSessionAppearanceColorFromDisplay(appearance.display, appearance.displayState);
+        if (color) appearancesBySessionId[appearance.sessionId] = color;
     }
     for (const entries of Object.values(state.orderEntriesByScopeKey)) {
         const firstEntry = entries[0];
@@ -105,6 +117,7 @@ export function buildSessionOrganizationProjection(
     return {
         schemaVersion: state.schemaVersionByServerId[serverId] ?? null,
         version: state.snapshotVersionByServerId[serverId] ?? null,
+        folderAssignmentsComplete: state.folderAssignmentsCompleteByServerId?.[serverId] === true,
         orderedPinSessionIds,
         pinnedSessionIds: orderedPinSessionIds.filter(sessionId => pinsBySessionId[sessionId]?.listPinned === true),
         railPinnedSessionIds: orderedPinSessionIds.filter(sessionId => pinsBySessionId[sessionId]?.railPinned === true),
@@ -114,6 +127,9 @@ export function buildSessionOrganizationProjection(
         tagsById,
         tagAssignmentsBySessionId,
         attentionStandingsBySessionId,
+        appearancesBySessionId,
+        sessionAppearancesBySessionId,
+        sessionAppearancesSupported: state.sessionAppearancesSupportedByServerId[serverId] === true,
         orderEntriesByScopeKey,
         labelsByLabelKey,
     };

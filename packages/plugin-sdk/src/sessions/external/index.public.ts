@@ -54,16 +54,15 @@ export type { AgentExternalSessionTranscriptItem } from '../../externalSessions.
 export type { AgentExternalSessionTranscriptRawRecord } from '../../externalSessions.js';
 export { AgentExternalSessionTranscriptRawRecordSchema } from '../../externalSessions.js';
 export type { AgentExternalSessionUserProjection } from '../../externalSessions.js';
-export type { AgentExternalSessionsCandidatePreparation } from '../../externalSessions.js';
 export type { AgentExternalSessionsContribution } from '../../externalSessions.js';
+export type { AgentLocalHistoryContribution } from '../../externalSessions.js';
+export type { AgentLocalHistoryManagedEndpointDelete } from '../../externalSessions.js';
 export type { AgentExternalSessionsFailureCode } from '../../externalSessions.js';
 export type { AgentExternalSessionsInvocation } from '../../externalSessions.js';
 export type { AgentExternalSessionsInvocationBounds } from '../../externalSessions.js';
 export type { AgentExternalSessionsRipgrep } from '../../externalSessions.js';
 export type { AgentExternalSessionsListCandidatesRequest } from '../../externalSessions.js';
 export type { AgentExternalSessionsListCandidatesResult } from '../../externalSessions.js';
-export type { AgentExternalSessionsHydrateCandidatesRequest } from '../../externalSessions.js';
-export type { AgentExternalSessionsHydrateCandidatesResult } from '../../externalSessions.js';
 export type { AgentExternalSessionsManagedEndpointRead } from '../../externalSessions.js';
 export type { AgentExternalSessionsManagedEndpointReadRequest } from '../../externalSessions.js';
 export type { AgentExternalSessionsManagedEndpointReadResponse } from '../../externalSessions.js';
@@ -123,3 +122,17 @@ export {
     readSessionInputPromptUserTextV1,
     runWithSessionInputPromptUserTextReader,
 } from '../external.js';
+
+export type { AgentExternalSessionsMaterializeTranscriptMediaRequest } from '../../externalSessions.js';
+export type { AgentExternalSessionsHydrateCandidatesRequest } from '../../externalSessions.js';
+export type { AgentExternalSessionsHydrateCandidatesResult } from '../../externalSessions.js';
+export {
+    compareExternalSessionActivityPositions,
+    createExternalSessionCandidateArrayByteCounter,
+    ExternalSessionActivityPageBudgetError,
+    pageExternalSessionCandidatesByActivity,
+    parseExternalSessionActivityPosition,
+} from './activityPage.js';
+export type { ExternalSessionActivityPosition } from './activityPage.js';
+
+export { projectExternalSessionCandidateTitle } from '../external.js';

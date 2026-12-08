@@ -1,0 +1,157 @@
+import * as React from 'react';
+import { ScrollView, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
+import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+
+import { ArtifactReadOnlyPreview } from '@/components/artifacts/ArtifactReadOnlyPreview';
+import {
+  DisclosedCodeText,
+  useCoreDisclosureToggleBinding,
+} from '@/components/ui/lists/DisclosureCaret';
+import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
+
+import { StoreAssetPackGallery } from '../StoreAssetPackGallery';
+import {
+  openStorePayloadPreview,
+  type StoreArtifactPayload,
+  type StorePayloadPreview as Preview,
+} from './storePayloadPreview';
+
+type Opened =
+  | Readonly<{ state: 'opening' }>
+  | Readonly<{ state: 'ready'; preview: Preview }>
+  | Readonly<{ state: 'unreadable' }>;
+
+/**
+ * The frozen public copy itself, in the shared read-only viewer: what Publish shows before it leaves and what a
+ * listing shows after. `exact` adds the disclosure with the exact public text (prompts, parameters and literals).
+ */
+export function StorePayloadPreview(
+  props: Readonly<{
+    payload: StoreArtifactPayload | RegistryAssetPackPayloadV1;
+    title: string;
+    exact?: boolean;
+    /** Inside a sheet's aside the viewer gets a fixed frame; on a page it takes its natural height. */
+    bounded?: boolean;
+  }>,
+) {
+  const { payload, title } = props;
+  if (payload.kind === 'asset') return <StoreAssetPackGallery pack={payload} />;
+  return (
+    <ArtifactPayloadPreview
+      payload={payload}
+      title={title}
+      exact={props.exact === true}
+      bounded={props.bounded === true}
+    />
+  );
+}
+
+function ArtifactPayloadPreview({
+  payload,
+  title,
+  exact,
+  bounded,
+}: Readonly<{
+  payload: StoreArtifactPayload;
+  title: string;
+  exact: boolean;
+  bounded: boolean;
+}>) {
+  const [opened, setOpened] = React.useState<Opened>({ state: 'opening' });
+  React.useEffect(() => {
+    let current = true;
+    setOpened({ state: 'opening' });
+    openStorePayloadPreview(payload, title).then(
+      (preview) => {
+        if (current)
+          setOpened(
+            preview ? { state: 'ready', preview } : { state: 'unreadable' },
+          );
+      },
+      () => {
+        if (current) setOpened({ state: 'unreadable' });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [payload, title]);
+
+  const unavailable = (
+    <View style={styles.fallback}>
+      <Text variant="meta" style={styles.quiet}>
+        {t('capabilities.store.community.listing.previewUnavailable')}
+      </Text>
+    </View>
+  );
+  const preview = opened.state === 'ready' ? opened.preview : null;
+  return (
+    <View style={styles.root} testID="store.payload.preview">
+      <View
+        style={[styles.frame, bounded ? styles.bounded : null]}
+        aria-busy={opened.state === 'opening'}
+      >
+        {preview?.artifact ? (
+          <ArtifactReadOnlyPreview
+            artifact={preview.artifact}
+            binaryBytes={preview.binaryBytes}
+          >
+            {unavailable}
+          </ArtifactReadOnlyPreview>
+        ) : opened.state === 'opening' ? null : (
+          unavailable
+        )}
+      </View>
+      {exact && preview ? <ExactContent text={preview.exactText} /> : null}
+    </View>
+  );
+}
+
+function ExactContent(props: Readonly<{ text: string }>) {
+  const disclosure = useCoreDisclosureToggleBinding();
+  const [open, setOpen] = React.useState(false);
+  return (
+    <View style={styles.exact}>
+      <HappierDisclosureToggle
+        testID="store.payload.exact"
+        label={t('capabilities.store.community.listing.exactContent')}
+        open={open}
+        onPress={() => setOpen((value) => !value)}
+        caret={disclosure.renderCaret(open)}
+        renderLabel={disclosure.renderLabel}
+        focusColor={disclosure.focusColor}
+      />
+      {open ? (
+        <ScrollView style={styles.exactBody} nestedScrollEnabled>
+          <DisclosedCodeText testID="store.payload.exact.text">
+            {props.text}
+          </DisclosedCodeText>
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  root: { gap: theme.space.s8 },
+  frame: {
+    overflow: 'hidden',
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.default,
+    backgroundColor: theme.colors.surface.base,
+  },
+  bounded: { height: 280 },
+  fallback: { padding: theme.space.s16 },
+  exact: { gap: theme.space.s6 },
+  exactBody: {
+    maxHeight: 240,
+    padding: theme.space.s12,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface.inset,
+  },
+  quiet: { color: theme.colors.text.secondary },
+}));

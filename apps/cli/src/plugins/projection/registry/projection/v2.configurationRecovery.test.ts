@@ -9,7 +9,7 @@ import type { ResolvedContributionRegistry } from '@/plugins/projection/registry
 
 import { buildPluginProjectionV2 } from './v2';
 import { readDeclaredConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
-import { projectLoadedPluginContributes } from '../resolvePluginContributions';
+import { projectLoadedPluginContributes } from '../fullProjection';
 import { createResolvedContributionRegistry } from '../createResolvedContributionRegistry';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
@@ -30,7 +30,7 @@ function ingestManifest(withPurpose = false) {
         id: PLUGIN_ID,
         version: '1.0.0',
         displayName: 'Acme tracker',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [{ kind: 'startup' }] },

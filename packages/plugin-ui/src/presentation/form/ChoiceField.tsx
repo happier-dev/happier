@@ -7,12 +7,14 @@ import {
   useOptionalHappierUiPalette,
 } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
+import type { HappierFocusable } from '../portableTypes.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { HappierSpinner, iconMatchedSpinnerSize } from '../feedback/Spinner.js';
 import { settleHappierRaisedEdge } from '../layout/raisedEdge.js';
 import { HappierScrollArea } from '../layout/Layout.js';
 import { HappierSurface } from '../layout/Surface.js';
-import { HAPPIER_MENU_ROW_METRICS, matchesHappierMenuQuery } from '../interaction/Menu.js';
+import { HAPPIER_MENU_ROW_METRICS, HAPPIER_MENU_ROW_SHAPE, matchesHappierMenuQuery } from '../interaction/Menu.js';
 import {
   useOptionalPluginUiPopoverScrollSource,
   useOptionalPluginUiPresentationHost,
@@ -24,6 +26,7 @@ import {
   HappierFieldBoxTrigger,
   resolveHappierFieldBoxLabel,
 } from './FieldBox.js';
+import { HappierFieldBoxFact, type HappierFieldFact } from './FieldBoxFact.js';
 import {
   HAPPIER_FIELD_DISABLED_OPACITY,
   HappierTextField,
@@ -57,6 +60,9 @@ const CHOICE_SEARCH_MIN_OPTIONS = 8;
 export function HappierChoiceField<Value = string>(
   props: Readonly<{
     label: string;
+    /** Spoken reading when the visible reading omits context supplied alongside the field. */
+    accessibilityReading?: string | undefined;
+    controlRef?: ((instance: HappierFocusable | null) => void) | undefined;
     options: readonly HappierSelectOption<Value>[];
     value: Value | readonly Value[] | undefined;
     multiple?: boolean;
@@ -64,6 +70,8 @@ export function HappierChoiceField<Value = string>(
     minimumSelections?: number;
     required?: boolean;
     disabled?: boolean;
+    /** A pending choice keeps its reading, shows progress instead of the caret, and cannot be changed. */
+    busy?: boolean;
     /** The reading while nothing is chosen ("All agents"); the shared "Choose…" when absent. */
     placeholder?: string;
     /**
@@ -71,9 +79,36 @@ export function HappierChoiceField<Value = string>(
      * `onOpen` the field is a plain trigger for the type's own picker and draws no rows of its own.
      */
     reading?: string;
+    /** String suggestions share their picker with an editable value; typing never invents an option. */
+    customValue?: Readonly<{ value: string; onChange: (value: string) => void; testID?: string }>;
     onOpen?: () => void;
+    /**
+     * A glyph before the reading: the chosen value's own mark (a check's kind, a target's brand), so a compact select
+     * reads at a glance beside the field it qualifies (`HappierFieldRow proportion="compactStart"`). Decoration only.
+     */
+    leading?: ReactNode;
+    /**
+     * One quiet fact about the chosen value before the chevron ("default", "Free", "Uses 2 of 3", "● Online"). Part of
+     * the field's spoken name.
+     */
+    fact?: HappierFieldFact;
     /** Each new positive value shows the rows now; a host's repair or keyboard hand-off. */
     openRequest?: number;
+    /**
+     * One action after the choices, under a divider ("New folder…"): it makes a choice rather than being one, so it
+     * closes the rows and never changes the value itself. The host selects what it made.
+     */
+    footerAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    /** Bind the field's own visibility and search controls to a host's presentation commands. */
+    renderControls?: (controls: Readonly<{
+      open: boolean;
+      disabled: boolean;
+      query: string;
+      searchable: boolean;
+      onOpenChange: (open: boolean) => void;
+      onQueryChange: (query: string) => void;
+      render: (handlers: Readonly<{ onOpenChange: (open: boolean) => void; onQueryChange: (query: string) => void }>) => ReactNode;
+    }>) => ReactNode;
     isEqual?: (left: Value, right: Value) => boolean;
     keyForOption?: (
       option: HappierSelectOption<Value>,
@@ -82,6 +117,8 @@ export function HappierChoiceField<Value = string>(
     onChange: (value: Value | readonly Value[]) => void;
     theme: HappierUiTheme;
     testID?: string;
+    /** Trigger test ID for a field without a test ID prefix. */
+    triggerTestID?: string;
   }>,
 ) {
   const { theme } = props;
@@ -94,7 +131,10 @@ export function HappierChoiceField<Value = string>(
   const localization = useOptionalHappierUiLocalization();
   const labelStyle = useHappierTypeRoleStyle('label', theme);
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
-  const plan = planHappierSelectOptions(props);
+  // The value takes the host's regular face, as a text field's value does (the box sets its size).
+  const valueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
+  const disabled = props.disabled === true || props.busy === true;
+  const plan = planHappierSelectOptions({ ...props, disabled });
   const chosen = plan.options.filter((entry) => entry.selected);
   // One choice is named; several are counted, so the trigger stays one line.
   // The host's own reading names a value the choices cannot (a period; a picker's value) and keeps a
@@ -104,7 +144,7 @@ export function HappierChoiceField<Value = string>(
     hostReading !== null && (props.onOpen !== undefined || chosen.length === 0)
       ? hostReading
       : chosen.length === 0
-        ? null
+        ? props.customValue?.value || null
         : chosen.length === 1
           ? chosen[0]!.option.label
           : (localization?.translate(
@@ -125,8 +165,8 @@ export function HappierChoiceField<Value = string>(
       valueColor: theme.colors.text,
       placeholderColor: palette.placeholder,
     },
+    ...(valueFace === undefined ? {} : { face: valueFace }),
   });
-  const disabled = props.disabled === true;
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const anchorRef = useRef<View | null>(null);
@@ -135,7 +175,7 @@ export function HappierChoiceField<Value = string>(
     if (!open) setQuery('');
   }, [open]);
   const floating = host !== null && props.onOpen === undefined;
-  const searchable = floating && plan.options.length >= CHOICE_SEARCH_MIN_OPTIONS;
+  const searchable = !props.customValue && floating && plan.options.length >= CHOICE_SEARCH_MIN_OPTIONS;
   // Choices that can be picked lead; disabled ones keep their relative order after them.
   const ordered = [
     ...plan.options.filter((entry) => !entry.disabled),
@@ -148,7 +188,7 @@ export function HappierChoiceField<Value = string>(
         query,
       }))
     : ordered;
-  const rows = (style: 'floating' | 'inline'): ReactNode => visible.map((entry) => (
+  const rows = (style: 'floating' | 'inline', onOpenChange: (open: boolean) => void): ReactNode => visible.map((entry) => (
     <HappierPressable
       key={entry.key}
       testID={entry.option.testID}
@@ -164,16 +204,15 @@ export function HappierChoiceField<Value = string>(
       onPress={() => {
         props.onChange(entry.nextValue());
         // A single choice settles the field; several stay open for the next pick.
-        if (!props.multiple) setOpen(false);
+        if (!props.multiple) onOpenChange(false);
       }}
       style={(state) => ({
         ...(style === 'floating'
           ? {
               minHeight: HAPPIER_MENU_ROW_METRICS.minHeightPx,
               justifyContent: 'center',
-              paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
+              ...HAPPIER_MENU_ROW_SHAPE,
               paddingVertical: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx,
-              borderRadius: HAPPIER_MENU_ROW_METRICS.radiusPx,
             }
           : {
               paddingHorizontal: CHOICE_ROW_PADDING.horizontal,
@@ -209,29 +248,87 @@ export function HappierChoiceField<Value = string>(
       ) : null}
     </HappierPressable>
   ));
+  const footerAction = props.footerAction;
+  const footer = (style: 'floating' | 'inline', onOpenChange: (open: boolean) => void): ReactNode => footerAction ? (
+    <View style={style === 'floating'
+      ? { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        paddingTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx }
+      : { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 2 }}>
+      <HappierPressable
+        testID={footerAction.testID ?? (props.testID === undefined ? undefined : `${props.testID}.footer`)}
+        accessibilityRole="button"
+        accessibilityLabel={footerAction.label}
+        disabled={disabled}
+        onPress={() => {
+          onOpenChange(false);
+          footerAction.onPress();
+        }}
+        style={(state) => ({
+          flexDirection: 'row',
+          alignItems: 'center',
+          ...(style === 'floating'
+            ? { minHeight: HAPPIER_MENU_ROW_METRICS.minHeightPx, ...HAPPIER_MENU_ROW_SHAPE,
+              paddingVertical: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx }
+            : { paddingHorizontal: CHOICE_ROW_PADDING.horizontal, paddingVertical: CHOICE_ROW_PADDING.vertical,
+              borderRadius: theme.radii.control }),
+          backgroundColor: state.hovered || state.focused ? palette.fieldBackground : 'transparent',
+        })}
+      >
+        {host ? (
+          <View aria-hidden style={{ width: HAPPIER_MENU_ROW_METRICS.iconBoxSizePx, marginRight: HAPPIER_MENU_ROW_METRICS.iconMarginRightPx }}>
+            {host.renderIcon({ name: 'add', size: HAPPIER_MENU_ROW_METRICS.iconGlyphSizePx, color: theme.colors.secondaryText })}
+          </View>
+        ) : null}
+        <HappierText numberOfLines={1} style={{ ...labelStyle, color: theme.colors.secondaryText }}>{footerAction.label}</HappierText>
+      </HappierPressable>
+    </View>
+  ) : null;
   const noMatches = localization?.translate('happier.plugin-ui.select.noMatches', 'No matches') ?? 'No matches';
   const searchLabel = localization?.translate('happier.plugin-ui.select.search', 'Search') ?? 'Search';
-  return (
+  // A typed answer stands where the search would: a drawn field that says it takes a new value.
+  const customValuePlaceholder = props.placeholder
+    ?? localization?.translate('happier.plugin-ui.select.customValue', 'Or type a new one') ?? 'Or type a new one';
+  const customEditor = props.customValue ? (
+    <HappierTextField
+      label={props.label}
+      placeholder={customValuePlaceholder}
+      appearance="search"
+      value={props.customValue.value}
+      onChangeText={props.customValue.onChange}
+      disabled={disabled}
+      autoCapitalize="none"
+      autoCorrect={false}
+      theme={theme}
+      testID={props.customValue.testID}
+    />
+  ) : null;
+  const render = ({ onOpenChange, onQueryChange }: Readonly<{
+    onOpenChange: (open: boolean) => void; onQueryChange: (query: string) => void;
+  }>) => (
     <View style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
       <HappierPressable
-        testID={
-          props.testID === undefined
-            ? undefined
-            : props.onOpen
-              ? props.testID
-              : `${props.testID}.trigger`
-        }
+        testID={props.testID === undefined || props.onOpen
+          ? props.testID ?? props.triggerTestID
+          : `${props.testID}.trigger`}
         accessibilityRole="button"
-        accessibilityLabel={`${props.label}: ${summary ?? placeholder}`}
+        accessibilityLabel={`${props.label}: ${props.accessibilityReading ?? summary ?? placeholder}${props.fact ? ` · ${props.fact.text}` : ''}`}
+        controlRef={props.controlRef}
         disabled={disabled}
+        busy={props.busy}
         expanded={props.onOpen === undefined ? open : undefined}
+        onKeyDown={(key) => {
+          if (key !== 'ArrowDown') return false;
+          if (props.onOpen) props.onOpen();
+          else onOpenChange(true);
+          return true;
+        }}
         onPress={() => {
           if (props.onOpen) props.onOpen();
-          else setOpen((current) => !current);
+          else onOpenChange(!open);
         }}
         // A field box that cannot open yet (its choices are loading or failed) reads as unavailable, not as a
         // field that ignores the press.
-        style={{ alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE, opacity: disabled ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }}
+        style={{ alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE, opacity: disabled && !props.busy ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }}
       >
         {(state) => (
           <HappierFieldBoxTrigger
@@ -246,11 +343,25 @@ export function HappierChoiceField<Value = string>(
                 focused: state.focused,
               }),
             }}
+            leading={props.leading}
             trailing={
-              <HappierFieldBoxChevron
-                open={open}
-                color={theme.colors.secondaryText}
-              />
+              <>
+                {props.fact ? (
+                  <HappierFieldBoxFact
+                    fact={props.fact}
+                    theme={theme}
+                    {...(props.testID === undefined ? {} : { testID: `${props.testID}.fact` })}
+                  />
+                ) : null}
+                {props.busy ? <HappierSpinner
+                  size={iconMatchedSpinnerSize(theme.typography.label.fontSize)}
+                  color={theme.colors.secondaryText}
+                  testID={props.testID === undefined ? undefined : `${props.testID}.spinner`}
+                /> : <HappierFieldBoxChevron
+                  open={open}
+                  color={theme.colors.secondaryText}
+                />}
+              </>
             }
           >
             <HappierText
@@ -275,7 +386,7 @@ export function HappierChoiceField<Value = string>(
             // reads it; plain labels keep the field's width.
             width: plan.options.some((entry) => entry.option.description !== undefined) ? 'content' : 'anchor',
             autoFocusOnOpen: true,
-            onRequestClose: () => setOpen(false),
+            onRequestClose: () => onOpenChange(false),
             content: (controls) => (
               // The choices stand on the host's menu step, like every anchored menu (absent, they float flat).
               <View style={[{ borderRadius: theme.radii.panel }, palette.menuLift ?? null]}>
@@ -287,30 +398,29 @@ export function HappierChoiceField<Value = string>(
                   borderWidth: 1,
                   borderColor: theme.colors.border,
                   backgroundColor: theme.colors.surface,
-                  padding: HAPPIER_MENU_ROW_METRICS.insetPx,
-                  gap: HAPPIER_MENU_ROW_METRICS.insetPx,
+                  paddingVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
                 }}
               >
-                {searchable ? (
+                {customEditor ?? (searchable ? (
                   <HappierTextField
                     label={searchLabel}
                     placeholder={searchLabel}
                     value={query}
-                    onChangeText={setQuery}
+                    onChangeText={onQueryChange}
                     appearance="search"
                     autoCapitalize="none"
                     autoCorrect={false}
                     theme={theme}
                     {...(props.testID === undefined ? {} : { testID: `${props.testID}.search` })}
                   />
-                ) : null}
+                ) : null)}
                 <View
                   role={props.multiple ? 'group' : 'radiogroup'}
                   accessibilityLabel={props.label}
                   testID={props.testID}
                 >
                   <HappierScrollArea style={{ maxHeight: Math.max(0, Math.min(controls.maxHeight, CHOICE_LIST_MAX_HEIGHT * 1.5)) }}>
-                    {visible.length === 0 ? (
+                    {visible.length === 0 && !props.customValue ? (
                       <HappierText
                         style={{
                           ...captionStyle,
@@ -321,26 +431,33 @@ export function HappierChoiceField<Value = string>(
                       >
                         {noMatches}
                       </HappierText>
-                    ) : rows('floating')}
+                    ) : rows('floating', onOpenChange)}
                   </HappierScrollArea>
                 </View>
+                {footer('floating', onOpenChange)}
               </HappierSurface>
               </View>
             ),
           })
         : null}
       {open && !floating && props.onOpen === undefined ? (
-        <View
-          role={props.multiple ? 'group' : 'radiogroup'}
-          accessibilityLabel={props.label}
-          testID={props.testID}
-          style={{ gap: 2 }}
-        >
-          <HappierScrollArea style={{ maxHeight: CHOICE_LIST_MAX_HEIGHT }}>
-            {rows('inline')}
-          </HappierScrollArea>
+        <View style={{ gap: theme.spacing.small }}>
+          {customEditor}
+          <View
+            role={props.multiple ? 'group' : 'radiogroup'}
+            accessibilityLabel={props.label}
+            testID={props.testID}
+            style={{ gap: 2 }}
+          >
+            <HappierScrollArea style={{ maxHeight: CHOICE_LIST_MAX_HEIGHT }}>
+              {rows('inline', onOpenChange)}
+            </HappierScrollArea>
+          </View>
+          {footer('inline', onOpenChange)}
         </View>
       ) : null}
     </View>
   );
+  return props.renderControls ? props.renderControls({ open, disabled, query, searchable, onOpenChange: setOpen, onQueryChange: setQuery, render })
+    : render({ onOpenChange: setOpen, onQueryChange: setQuery });
 }

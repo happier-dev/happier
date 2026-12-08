@@ -1,11 +1,14 @@
-import { z } from 'zod/mini';
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SessionListFilterV1Schema } from '../sessions/listFilter/sessionListFilterV1.js';
-import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
+import { z } from '../zodRuntimePolicy.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
+import { SessionListFilterDaemonRuleV1Schema } from '../sessions/listFilter/sessionListFilterV1.js';
+import { createActionExecuteResultSchema } from './actionExecutionResult.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ActionSessionAddressV1Schema } from './sessionAddressV1.js';
+export { ActionSessionAddressV1Schema, type ActionSessionAddressV1 } from './sessionAddressV1.js';
 
 const ExactSessionReferenceV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
-/** Closed routing intent. `of` is an exact reference and never another selector. */
+/** Closed routing intent. `of` is exact; append disjoint arms to preserve Collection widening. */
 export const SessionTargetSelectorV1Schema = lazyZodSchema(() => z.discriminatedUnion('selector', [
   z.strictObject({ selector: z.literal('self'), of: z.optional(ExactSessionReferenceV1Schema) }),
   z.strictObject({ selector: z.literal('manager'), of: z.optional(ExactSessionReferenceV1Schema) }),
@@ -14,7 +17,9 @@ export const SessionTargetSelectorV1Schema = lazyZodSchema(() => z.discriminated
   z.strictObject({ selector: z.literal('followers'), of: z.optional(ExactSessionReferenceV1Schema) }),
   z.strictObject({ selector: z.literal('following'), of: z.optional(ExactSessionReferenceV1Schema) }),
   z.strictObject({ selector: z.literal('discussion'), discussionId: ExactSessionReferenceV1Schema, of: z.optional(ExactSessionReferenceV1Schema) }),
-  z.strictObject({ selector: z.literal('matching'), filter: SessionListFilterV1Schema, of: z.optional(ExactSessionReferenceV1Schema) }),
+  z.strictObject({ selector: z.literal('matching'), filter: SessionListFilterDaemonRuleV1Schema, of: z.optional(ExactSessionReferenceV1Schema) }),
+  z.strictObject({ selector: z.literal('sessions'), addresses: z.array(ActionSessionAddressV1Schema).check(z.minLength(1)).check(z.overwrite(addresses =>
+    [...new Map(addresses.map(address => [JSON.stringify([address.serverId, address.sessionId]), address])).values()])) }),
 ]));
 export type SessionTargetSelectorV1 = z.infer<typeof SessionTargetSelectorV1Schema>;
 
@@ -25,6 +30,7 @@ export type SessionTargetV1 = string | SessionTargetSelectorV1;
 export const SessionTargetV1Schema: z.ZodMiniType<SessionTargetV1, SessionTargetV1> = lazyZodSchema(
   () => z.union([ExactSessionReferenceV1Schema, SessionTargetSelectorV1Schema]),
 );
+export const SessionTargetV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(SessionTargetV1Schema));
 
 /** The sole shorthand adapter; clients send its input unchanged to the Actions front door. */
 export function normalizeSessionTargetV1(input: unknown): SessionTargetV1 {
@@ -48,11 +54,12 @@ export const ActionSessionTargetDeclarationV1Schema = lazyZodSchema(() => z.stri
 }));
 export type ActionSessionTargetDeclarationV1 = z.infer<typeof ActionSessionTargetDeclarationV1Schema>;
 
-export const ActionSessionAddressV1Schema = lazyZodSchema(() => z.strictObject({
-  serverId: z.string().check(z.minLength(1)),
-  sessionId: ExactSessionReferenceV1Schema,
-}));
-export type ActionSessionAddressV1 = z.infer<typeof ActionSessionAddressV1Schema>;
+/** A many declaration over the terminal elements of an exact ID array. */
+export function isActionSessionReadSetV1(declaration: ActionSessionTargetDeclarationV1 | undefined): boolean {
+  return declaration?.cardinality === 'many' && /^(?:[^.*]+\.)+\*$/u.test(declaration.field);
+}
+
+export const ActionSessionAddressV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionSessionAddressV1Schema));
 
 /** Read-only inspection; an unavailable corpus never publishes a sendable subset. */
 export const SessionTargetPreviewV1Schema = lazyZodSchema(() => z.strictObject({
@@ -66,6 +73,7 @@ export type SessionTargetPreviewV1 = z.infer<typeof SessionTargetPreviewV1Schema
 /** Approval retains exact reviewed addresses, not an intent that can expand again. */
 export const ActionResolvedSessionTargetsV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.string().check(z.minLength(1)),
+  contributedActionId: z.optional(z.string().check(z.minLength(1))),
   field: z.string().check(z.trim(), z.minLength(1)),
   targets: z.array(ActionSessionAddressV1Schema).check(z.minLength(1)),
   /** Group result projection: self/manager keep a single result, workers/siblings fan out. */
@@ -78,15 +86,18 @@ export const ActionResolvedSessionTargetsV1Schema = lazyZodSchema(() => z.strict
 }));
 export type ActionResolvedSessionTargetsV1 = z.infer<typeof ActionResolvedSessionTargetsV1Schema>;
 
+/** The host retains refusals outside the handler's admitted operands. */
+export type ActionSessionReadSetFailureV1 = Readonly<{
+  sessionId: string;
+  result: Readonly<{ ok: false; errorCode: 'session_target_unavailable'; error: 'session_target_unavailable' }>;
+}>;
+
 function createSessionFanoutSchema<TSchema extends z.core.$ZodType>(singleSchema: TSchema) {
   return z.strictObject({
     kind: z.literal('fanout'),
     results: z.array(z.strictObject({
       target: ActionSessionAddressV1Schema,
-      result: z.union([
-        z.strictObject({ ok: z.literal(true), result: singleSchema }),
-        ActionExecuteFailureSchema,
-      ]),
+      result: createActionExecuteResultSchema(singleSchema),
     })),
   });
 }

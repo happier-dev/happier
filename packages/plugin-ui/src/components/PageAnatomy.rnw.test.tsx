@@ -1,16 +1,18 @@
 import { act, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
-import { describe, expect, it, vi } from 'vitest';
+import { Dimensions, View } from 'react-native';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HappierUiPalette } from '../environment/types.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { HappierSectionContentContext } from '../presentation/layout/sectionContent.js';
 import { HAPPIER_EMPTY_STATE_FRAME } from '../presentation/state/InfoState.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { Button } from './Button.js';
 import { Item, ItemGroup, List } from './List.js';
+import { PushedDetailHeader } from './DetailsPane.js';
 import { PageHeader } from './PageHeader.js';
 import { PluginUiProviderInternal } from './PluginUiProvider.js';
 import { EmptyState } from './State.js';
@@ -63,7 +65,19 @@ function textOf(element: Element | null | undefined): string {
   return element?.textContent?.trim() ?? '';
 }
 
+function rowHairlines(section: Element): HTMLElement[] {
+  return Array.from(section.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))
+    .filter(node => getComputedStyle(node).backgroundColor === 'rgb(7, 8, 9)');
+}
+
 describe('plugin page anatomy through the shared page owners', () => {
+  beforeEach(() => {
+    // The lane varies pane width within a roomy window. jsdom's unmeasured
+    // viewport otherwise looks like a phone, where selects always stack.
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1200, height: 800, scale: 1, fontScale: 1 });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   it('exposes one add row with a semantic add glyph, controlled expansion and disabled activation', async () => {
     const onPress = vi.fn();
     const renderIcon: PluginUiPresentationHost['renderIcon'] = ({ name }) => <span data-testid={`mark-${name}`} />;
@@ -91,7 +105,7 @@ describe('plugin page anatomy through the shared page owners', () => {
       expect(disabled.getAttribute('aria-disabled')).toBe('true');
       await act(async () => disabled.click());
       expect(onPress).toHaveBeenCalledTimes(1);
-      expect(mount.container.querySelectorAll('[role="separator"]')).toHaveLength(1);
+      expect(rowHairlines(mount.container)).toHaveLength(0);
     } finally { mount.unmount(); }
   });
 
@@ -100,6 +114,11 @@ describe('plugin page anatomy through the shared page owners', () => {
     { title: 'Advanced', row: 358, detail: 44, titleWidth: 65, icon: false, beneath: false },
     { title: 'Role', row: 340, detail: 150, titleWidth: 32, icon: false, beneath: false },
     { title: 'Advanced', row: 356, detail: 215, titleWidth: 65, icon: true, beneath: true },
+    // A phone row: a Machine name the label column could hold whole, beside "Not shared with you". The
+    // detail moves beneath rather than cutting the name down to the section floor's width.
+    { title: 'NLDW3-5-36-33', row: 358, detail: 125, titleWidth: 150, icon: true, beneath: true },
+    // A long label beside a short value: the label keeps the section floor and the value stays on its line.
+    { title: 'Notify me when a session finishes', row: 358, detail: 30, titleWidth: 280, icon: false, beneath: false },
   ])('fits page detail using the label and row chrome ($row/$detail/$title)', ({ title, row: rowWidth, detail: detailWidth, titleWidth, icon, beneath }) => {
     const value = 'Service identity and diagnostics';
     const mount = mountPage(<PublicUi.ItemGroup title="Account">
@@ -144,6 +163,27 @@ describe('plugin page anatomy through the shared page owners', () => {
     } finally { mount.unmount(); }
   });
 
+  it('starts a section inside a host section on that section\'s edge: no second gap above, no second sheet inset (DBW M1)', () => {
+    const group = (inSection: boolean) => {
+      const mount = mountPage(
+        <HappierSectionContentContext.Provider value={inSection}>
+          <ItemGroup testID="logs" surface="sheet"><Item title="GET /invoices/:id 200" /></ItemGroup>
+        </HappierSectionContentContext.Provider>,
+      );
+      try {
+        const root = mount.container.querySelector<HTMLElement>('[data-testid="logs"]')!;
+        const sheet = root.querySelector<HTMLElement>('[role="group"]')!;
+        const spacers = [...root.children].filter((child) => child !== sheet && !child.contains(sheet));
+        return {
+          gapAbove: spacers.reduce((total, child) => total + (Number.parseFloat(getComputedStyle(child).height) || 0), 0),
+          inset: Number.parseFloat(getComputedStyle(sheet).marginLeft) || 0,
+        };
+      } finally { mount.unmount(); }
+    };
+    expect(group(false)).toEqual({ gapAbove: HAPPIER_PAGE_METRICS.sectionGapPx, inset: HAPPIER_PAGE_METRICS.sheetInsetPx });
+    expect(group(true)).toEqual({ gapAbove: 0, inset: 0 });
+  });
+
   it('keeps a compact identity glyph on the same title edge as a standard page-row glyph', () => {
     const mount = mountPage(
       <ItemGroup title="Devices">
@@ -170,13 +210,13 @@ describe('plugin page anatomy through the shared page owners', () => {
   it('starts each row seam at its text and runs it to the sheet trailing edge (P7-R2)', () => {
     const mount = mountPage(
       <ItemGroup title="Devices">
-        <Item title="Laptop" icon={<View style={{ width: 16, height: 16 }} />} />
-        <Item title="Phone" />
+        <Item title="Laptop" subtitle="Connected" icon={<View style={{ width: 16, height: 16 }} />} />
+        <Item title="Phone" subtitle="Connected" />
         <Item title="Tablet" />
       </ItemGroup>,
     );
     try {
-      const seams = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="separator"]')).map((separator) => {
+      const seams = rowHairlines(mount.container).map((separator) => {
         const style = getComputedStyle(separator);
         return [style.marginInlineStart || style.marginLeft, style.marginInlineEnd || style.marginRight];
       });
@@ -204,7 +244,7 @@ describe('plugin page anatomy through the shared page owners', () => {
     )).toThrow(/accessible name/i);
   });
 
-  it('draws a titled ItemGroup as a page section: heading and description above one sheet, hairlines between rows only', () => {
+  it('draws a titled ItemGroup with its heading above one sheet and rules beneath multiline rows', () => {
     const mount = mountPage(
       <ItemGroup title="Sync" description="How often the plugin checks for new issues." testID="section">
         <Item title="Interval" subtitle="Every 5 minutes" />
@@ -220,11 +260,8 @@ describe('plugin page anatomy through the shared page owners', () => {
     // The explanation is read before the rows, never as a footer under them.
     expect(text.indexOf('How often the plugin checks')).toBeLessThan(text.indexOf('Interval'));
 
-    const separators = Array.from(section.querySelectorAll<HTMLElement>('[role="separator"]'));
-    expect(separators).toHaveLength(2);
-    for (const separator of separators) {
-      expect(separator.style.backgroundColor).toBe('rgb(7, 8, 9)');
-    }
+    expect(rowHairlines(section)).toHaveLength(1);
+    expect(section.querySelector('[role="separator"]')).toBeNull();
 
     const sheet = Array.from(section.querySelectorAll<HTMLElement>('div'))
       .find((element) => element.style.borderTopLeftRadius === '14px');
@@ -245,7 +282,7 @@ describe('plugin page anatomy through the shared page owners', () => {
 
     const group = mount.container.querySelector('[data-testid="group"]')!;
     expect(group.querySelector('[role="heading"]')).toBeNull();
-    expect(group.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expect(rowHairlines(group)).toHaveLength(0);
     expect(Array.from(group.querySelectorAll<HTMLElement>('div')).some((element) => element.style.borderTopLeftRadius === '14px'))
       .toBe(false);
     mount.unmount();
@@ -330,6 +367,26 @@ describe('plugin page anatomy through the shared page owners', () => {
     own.unmount();
   });
 
+  it('aligns a right-to-left title with the page, keeping its own reading order', () => {
+    const mount = mountPage(<PageHeader title="تعطل تسجيل الدخول — QA-F fixture" testID="header" />);
+    try {
+      const heading = mount.container.querySelector<HTMLElement>('[data-testid="header"] [role="heading"]')!;
+      // The text keeps its own direction (the browser orders its words), but it starts on the page's edge, beside
+      // its mark, rather than on the far side of the row an Arabic first word would choose.
+      expect(heading.getAttribute('dir')).toBe('auto');
+      expect(heading.style.textAlign).toBe('left');
+    } finally { mount.unmount(); }
+  });
+
+  it.each(['band', 'backOnly'] as const)('publishes the presented detail title in %s placement independently of phone chrome', (placement) => {
+    const published: Array<string | undefined> = [];
+    const mount = mountPage(<PushedDetailHeader title="New task" placement={placement} onClose={() => {}} />,
+      { pageChrome: { showsTitle: false, publishPageTitle: (title: string | undefined) => { published.push(title); } } });
+    expect(published).toEqual(['New task']);
+    mount.unmount();
+    expect(published.at(-1)).toBeUndefined();
+  });
+
   it('hands its title to host chrome that hides it, and withdraws it on leaving', () => {
     const published: Array<string | undefined> = [];
     const mount = mountPage(
@@ -341,6 +398,66 @@ describe('plugin page anatomy through the shared page owners', () => {
     expect(published).toEqual(['wilson@test.local']);
     mount.unmount();
     expect(published).toEqual(['wilson@test.local', undefined]);
+  });
+
+  it('keeps an entity header whole in the page under chrome that shows the title, with the host controls in its row', () => {
+    const published: Array<string | undefined> = [];
+    const placements: Array<string | undefined> = [];
+    const mount = mountPage(
+      <PageHeader
+        title="forge-qa-failing"
+        leading={<View testID="mark" />}
+        meta={[{ key: 'run', text: '#9' }]}
+        actions={<button data-testid="fix">Fix in a session</button>}
+        testID="header"
+      />,
+      {
+        pageChrome: {
+          showsTitle: true,
+          publishTitle: (title: string | undefined) => { published.push(title); },
+          // A host hoists ordinary actions into its navigation; a page placement stays in the header row.
+          renderNavigationActions: (actions: ReactNode, placement?: 'navigation' | 'page') => {
+            placements.push(placement);
+            return placement === 'page'
+              ? <>{actions}<button data-testid="host-hide">Hide</button></>
+              : <div data-testid="nav-actions">{actions}</div>;
+          },
+        },
+      },
+    );
+    const header = mount.container.querySelector('[data-testid="header"]')!;
+    // The mark never stands without its title: the identity, its facts and its actions stay together.
+    expect(textOf(header.querySelector('[role="heading"]'))).toBe('forge-qa-failing');
+    expect(header.querySelector('[data-testid="fix"]')).not.toBeNull();
+    expect(mount.container.querySelector('[data-testid="nav-actions"]')).toBeNull();
+    // The host's own controls still join the entity's row.
+    expect(header.querySelector('[data-testid="host-hide"]')).not.toBeNull();
+    expect(new Set(placements)).toEqual(new Set(['page']));
+    // The chrome keeps the destination's own name rather than repeating the entity.
+    expect(published).toEqual([]);
+    mount.unmount();
+  });
+
+  it('gives an entity header the host page controls (main-column Hide) beside the desktop title', () => {
+    const mount = mountPage(
+      <PageHeader
+        title="forge-qa-failing"
+        leading={<View testID="mark" />}
+        actions={<button data-testid="fix">Fix in a session</button>}
+        testID="header"
+      />,
+      {
+        pageChrome: {
+          showsTitle: false,
+          renderNavigationActions: (actions: ReactNode) => <>{actions}<button data-testid="host-hide">Hide</button></>,
+        },
+      },
+    );
+    const header = mount.container.querySelector('[data-testid="header"]')!;
+    expect(header.querySelector('[data-testid="fix"]')).not.toBeNull();
+    expect(header.querySelector('[data-testid="host-hide"]')).not.toBeNull();
+    expect(mount.container.querySelectorAll('[data-testid="host-hide"]')).toHaveLength(1);
+    mount.unmount();
   });
 
   it('places host page actions beside the desktop title even when the plugin declares no actions', () => {
@@ -380,6 +497,8 @@ describe('plugin page anatomy through the shared page owners', () => {
     // Too narrow for both: the control drops beneath the label, on the label's edge.
     expect(control().style.paddingLeft).toBe(`${HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx}px`);
     expect(control().style.alignSelf).toBe('stretch');
+    // A wrapping (adaptive) control spans the row beneath its label.
+    expect(control().style.alignItems).toBe('stretch');
     mount.unmount();
   });
 
@@ -402,6 +521,47 @@ describe('plugin page anatomy through the shared page owners', () => {
     layout(container(), 260 + HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx);
     expect(container().style.alignSelf).toBe('stretch');
     expect(container().style.paddingLeft).toBe(`${HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx}px`);
+    mount.unmount();
+  });
+
+  it('moves a short page operation beneath a row body on a narrow row, so the body takes the row', () => {
+    const mount = mountPage(
+      <ItemGroup title="invoices">
+        <Item testID="change-row" title="id 1" accessory={<View testID="take-back" />} accessoryOutsidePressable>
+          <View testID="change-diff" />
+        </Item>
+      </ItemGroup>,
+    );
+    const row = mount.container.querySelector<HTMLElement>('[data-testid="change-row"]')!;
+    const container = () => mount.container.querySelector<HTMLElement>('[data-testid="take-back"]')!.parentElement!;
+    const handler = (node: Element) => (node as unknown as { __reactLayoutHandler?: (event: HappierLayoutChangeEvent) => void }).__reactLayoutHandler;
+    const layout = (node: Element, width: number) => act(() => handler(node)!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 52 } } }));
+    // A wide row keeps the operation beside the body.
+    layout(row, 900);
+    layout(container(), 90 + HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx);
+    expect(container().style.alignSelf).not.toBe('stretch');
+    // A phone row: the label alone would keep its column, but the body would be squeezed, so the operation moves beneath.
+    layout(row, 358);
+    expect(container().style.alignSelf).toBe('stretch');
+    // Beneath, an operation keeps its own width on the body's text edge rather than spanning the row.
+    expect(container().style.alignItems).toBe('flex-start');
+    mount.unmount();
+  });
+
+  it('puts a plain operation moved beneath a row body on the text edge, its label where the body text starts', () => {
+    const mount = mountPage(
+      <ItemGroup title="invoices">
+        <Item testID="change-row" title="id 1" accessory={<Button testID="take-back" variant="plain" size="small" title="Take back" onPress={() => {}} />}>
+          <View testID="change-diff" />
+        </Item>
+      </ItemGroup>,
+    );
+    const row = mount.container.querySelector<HTMLElement>('[data-testid="change-row"]')!;
+    const handler = (node: Element) => (node as unknown as { __reactLayoutHandler?: (event: HappierLayoutChangeEvent) => void }).__reactLayoutHandler;
+    act(() => handler(row)!({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 52 } } }));
+    const button = mount.container.querySelector<HTMLElement>('[data-testid="take-back"]')!;
+    // The box keeps its size (the hit area) and moves into the gutter by the padding it gave up.
+    expect(Number.parseFloat(button.style.left)).toBeLessThan(0);
     mount.unmount();
   });
 
@@ -440,7 +600,9 @@ describe('plugin page anatomy through the shared page owners', () => {
       const field = trigger.firstElementChild as HTMLElement;
       expect(getComputedStyle(field).width).not.toBe('240px');
       if (rowWidth === 481) {
-        expect(Array.from(trigger.querySelectorAll<HTMLElement>('div')).some((node) => getComputedStyle(node).maxWidth === '237px')).toBe(true);
+        const availableWidth = rowWidth - 2 * HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
+          - HAPPIER_PAGE_METRICS.rowLeadingGapPx - HAPPIER_PAGE_METRICS.sectionTextMinWidthPx;
+        expect(Array.from(trigger.querySelectorAll<HTMLElement>('div')).some((node) => getComputedStyle(node).maxWidth === `${availableWidth}px`)).toBe(true);
       }
       // Placement follows the row's available width, including within a narrow pane.
       act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 280, height: 52 } } }));

@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
+import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { listSessionSubagentPendingPrompts } from '@/sync/domains/session/subagents/deriveSessionSubagentPendingAttentionKinds';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { useSessionMessages } from '@/sync/domains/state/storage';
@@ -26,8 +27,9 @@ export const SessionAgentPendingPrompts = React.memo((props: Readonly<{
     /** Rendered when nothing waiting can be answered from here. */
     fallback: React.ReactNode;
 }>) => {
-    const { messages } = useSessionMessages(props.sessionId);
-    const reducerState = useSessionMessagesReducerState(props.sessionId);
+    // Prompts are request rows; streamed text never changes them.
+    const { messages } = useSessionMessages(props.sessionId, { textUpdates: false });
+    const reducerState = useSessionMessagesReducerState(props.sessionId, { textUpdates: false });
     const { session, subagent } = props;
 
     const prompts = React.useMemo(() => {
@@ -35,6 +37,10 @@ export const SessionAgentPendingPrompts = React.memo((props: Readonly<{
         const waitingIds = new Set(
             listSessionSubagentPendingPrompts({ subagent, reducerState, messages }).map((prompt) => prompt.id),
         );
+        if (subagent.kind === 'execution_run' && subagent.runRef) {
+            const requests = groupPendingSessionRequestsByRun(session).get(subagent.runRef.runId);
+            for (const request of requests ?? []) waitingIds.add(request.id);
+        }
         return {
             permissions: listPendingPermissionRequests(session, messages).filter((request) => waitingIds.has(request.id)),
             userActions: listPendingUserActionRequests(session, messages).filter((request) => waitingIds.has(request.id)),

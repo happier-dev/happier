@@ -1,25 +1,23 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Icon } from '@/components/ui/icons/Icon';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import {
-    useConnectedAccountIdentityPrivacy,
-    type ConnectedAccountIdentityPresenter,
-} from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import {
     presentQualifiedConnectedAccountTarget,
     type QualifiedConnectedAccountPresentationAccount,
-    type QualifiedConnectedAccountTargetPresentation,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { useConnectedAccountStatusConsentConfirm } from '../consent/useConnectedAccountStatusConsentConfirm';
 
 const TEST_ID = 'connected-services-pool-draft';
 
@@ -27,8 +25,20 @@ const TEST_ID = 'connected-services-pool-draft';
 export type QualifiedPoolDraftAccount = Readonly<{
     accountId: string;
     name: string;
-    nameKind?: QualifiedConnectedAccountTargetPresentation['primaryLabelKind'];
-    email: string | null;
+    identity: string | null;
+}>;
+
+export type QualifiedPoolSharedCandidate = Readonly<{
+    teamCredential: TeamCredentialResourceRefV1;
+    title: string;
+    subtitle?: string;
+    eligible: boolean;
+}>;
+
+export type QualifiedPoolDraftSubmission = Readonly<{
+    displayName: string;
+    accountIds: readonly string[];
+    teamCredentials?: readonly TeamCredentialResourceRefV1[];
 }>;
 
 /**
@@ -37,37 +47,64 @@ export type QualifiedPoolDraftAccount = Readonly<{
  * and the accounts it switches between. Nothing is written until Create; Discard leaves.
  */
 export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView(props: Readonly<{
+    /** The pool's service: a pool is consent to read its accounts' status, so Create asks for it first. */
+    service: PluginContributionIdentityV1;
     serviceLabel: string;
     accounts: readonly QualifiedPoolDraftAccount[];
-    presentIdentity: ConnectedAccountIdentityPresenter;
     creating: boolean;
-    onCreate: (input: Readonly<{ displayName: string; accountIds: readonly string[] }>) => void;
+    sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
+    onCreate: (input: QualifiedPoolDraftSubmission) => void;
     onDiscard: () => void;
 }>) {
     const { theme } = useUnistyles();
-    const styles = stylesheet;
     const [name, setName] = React.useState('');
     const [selected, setSelected] = React.useState<ReadonlySet<string>>(() => new Set());
+    const sharedCandidates = props.sharedCandidates?.filter((candidate) => candidate.eligible) ?? [];
     const trimmed = name.trim();
-    const toggle = React.useCallback((accountId: string) => {
+    const confirmAccountStatusConsent = useConnectedAccountStatusConsentConfirm();
+    const { publish: publishDraftTitle } = useCollectionDraftTitle();
+    React.useEffect(() => { publishDraftTitle(trimmed); }, [publishDraftTitle, trimmed]);
+    React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
+    const toggle = React.useCallback((key: string) => {
         setSelected((current) => {
             const next = new Set(current);
-            if (next.has(accountId)) next.delete(accountId);
-            else next.add(accountId);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
             return next;
         });
     }, []);
 
     return (
-        <ItemList testID={TEST_ID}>
+        // The same column and header actions as every Settings draft (gateway, provider): the page is the
+        // pool's detail-to-be, named like its draft row until the name is typed (lab s2svc:poolNew).
+        <ItemList testID={TEST_ID} pageColumn="wide">
             <SettingsPageHeader
-                title={trimmed || t('connectedServicesPool.newPoolTitle')}
+                title={trimmed || t('connectedServicesCollection.newPoolDraft', { service: props.serviceLabel })}
                 alwaysShowTitle
+                cancelAction={{
+                    testID: `${TEST_ID}:discard`,
+                    title: t('connectedServicesPool.discard'),
+                    onPress: props.onDiscard,
+                }}
+                primaryAction={{
+                    testID: `${TEST_ID}:create`,
+                    title: t('connectedServicesPool.create'),
+                    disabled: trimmed.length === 0 || props.creating,
+                    loading: props.creating,
+                    onPress: () => {
+                        const accountIds = props.accounts.map(({ accountId }) => accountId)
+                            .filter(accountId => selected.has(`owned:${accountId}`));
+                        const teamCredentials = sharedCandidates.map(({ teamCredential }) => teamCredential)
+                            .filter(({ resourceId }) => selected.has(`team:${resourceId}`));
+                        const input = { displayName: trimmed, accountIds, ...(teamCredentials.length > 0 ? { teamCredentials } : {}) };
+                        void confirmAccountStatusConsent([props.service]).then((confirmed) => {
+                            if (confirmed) props.onCreate(input);
+                        });
+                    },
+                }}
                 description={t('connectedServicesPool.newPoolDescription', { service: props.serviceLabel })}
                 leading={(
-                    <PageHeaderMarkSlot>
-                        <Icon name="stack" size={26} color={theme.colors.text.secondary} />
-                    </PageHeaderMarkSlot>
+                    <PageHeaderMarkIcon name="stack" />
                 )}
             />
             <ItemGroup>
@@ -87,15 +124,17 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
                 title={t('connectedServicesPool.membersTitle')}
                 description={t('connectedServicesPool.draftMembersDescription')}
             >
-                {props.accounts.map((account) => {
-                    const checked = selected.has(account.accountId);
-                    const shown = props.presentIdentity({ label: account.name, labelKind: account.nameKind, email: account.email });
+                {[
+                    ...props.accounts.map((account) => ({ key: `owned:${account.accountId}`, testId: account.accountId, title: account.name, subtitle: account.identity ?? undefined })),
+                    ...sharedCandidates.map((candidate) => ({ key: `team:${candidate.teamCredential.resourceId}`, testId: `team:${candidate.teamCredential.resourceId}`, title: candidate.title, subtitle: candidate.subtitle })),
+                ].map((candidate) => {
+                    const checked = selected.has(candidate.key);
                     return (
                         <Item
-                            key={account.accountId}
-                            testID={`${TEST_ID}:member:${account.accountId}`}
-                            title={shown.label ?? account.name}
-                            subtitle={shown.email ?? undefined}
+                            key={candidate.key}
+                            testID={`${TEST_ID}:member:${candidate.testId}`}
+                            title={candidate.title}
+                            subtitle={candidate.subtitle}
                             leftElement={(
                                 <Icon
                                     name={checked ? 'check-square' : 'square'}
@@ -106,56 +145,28 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
                             )}
                             accessibilityRole="checkbox"
                             selected={checked}
-                            onPress={() => toggle(account.accountId)}
+                            onPress={() => toggle(candidate.key)}
                             showChevron={false}
                         />
                     );
                 })}
             </ItemGroup>
-            <ItemGroup surface="none">
-                <View style={styles.actions}>
-                    <RoundButton
-                        testID={`${TEST_ID}:create`}
-                        size="small"
-                        title={t('connectedServicesPool.create')}
-                        disabled={trimmed.length === 0 || props.creating}
-                        loading={props.creating}
-                        onPress={() => props.onCreate({
-                            displayName: trimmed,
-                            accountIds: props.accounts.map((account) => account.accountId).filter((id) => selected.has(id)),
-                        })}
-                    />
-                    <RoundButton
-                        testID={`${TEST_ID}:discard`}
-                        size="small"
-                        display="secondary"
-                        title={t('connectedServicesPool.discard')}
-                        onPress={props.onDiscard}
-                    />
-                </View>
-            </ItemGroup>
         </ItemList>
     );
 });
-
-const stylesheet = StyleSheet.create(() => ({
-    actions: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-    },
-}));
 
 /**
  * The live new-pool draft: names this service's accounts through the canonical presenter and renders
  * identities through the one privacy presenter.
  */
 export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: Readonly<{
+    service: PluginContributionIdentityV1;
     serviceLabel: string;
     accounts: ReadonlyArray<QualifiedConnectedAccountPresentationAccount>;
     accountLabels: Readonly<Record<string, string | undefined>>;
     creating: boolean;
-    onCreate: (input: Readonly<{ displayName: string; accountIds: readonly string[] }>) => void;
+    sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
+    onCreate: (input: QualifiedPoolDraftSubmission) => void;
     onDiscard: () => void;
 }>) {
     const { present } = useConnectedAccountIdentityPrivacy();
@@ -168,16 +179,16 @@ export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: 
             labelsByKey: {},
             accountLabelsByAccountId: accountLabels,
             serviceTitle: serviceLabel,
+            presentIdentity: present,
         });
-        const name = presentation.primaryLabel;
-        const email = account.providerIdentity?.email?.trim() || null;
-        return { accountId: account.ref.accountId, name, nameKind: presentation.primaryLabelKind, email: email && email !== name ? email : null };
-    }), [accountLabels, accounts, serviceLabel]);
+        return { accountId: account.ref.accountId, name: presentation.primaryLabel, identity: presentation.identityLabel ?? null };
+    }), [accountLabels, accounts, present, serviceLabel]);
     return (
         <QualifiedPoolDraftView
+            service={props.service}
             serviceLabel={serviceLabel}
             accounts={draftAccounts}
-            presentIdentity={present}
+            sharedCandidates={props.sharedCandidates}
             creating={props.creating}
             onCreate={props.onCreate}
             onDiscard={props.onDiscard}

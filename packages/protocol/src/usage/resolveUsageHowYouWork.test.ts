@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveUsageHowYouWork, UsageHowYouWorkSchema } from './resolveUsageHowYouWork.js';
+import { resolveUsageHowYouWork, UsageHowYouWorkSchema, UsageSessionEvidenceCoverageSchema } from './resolveUsageHowYouWork.js';
+import { normalizeUsageQuery, resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
 
 const hour = 3_600_000;
 const day = Date.parse('2026-10-09T00:00:00Z');
@@ -9,6 +10,81 @@ const fact = (workId: string, startMs: number, endMs: number) => ({
 });
 
 describe('How-you-work admitted projection', () => {
+    it('reuses equal admitted periods and releases retired private projections across twenty rolling two-scope round trips', async () => {
+        const { Session: InspectorSession } = await import('node:inspector');
+        const detail: NonNullable<Parameters<typeof resolveUsageHowYouWork>[0]['detail']> = { status: 'available',
+            facts: [fact('retained-source', day, day + hour)],
+            acceptedInputs: [{ inputId: 'steer', workId: 'retained-source', turnId: 'turn', acceptedAtMs: day + hour / 2, deliveryKind: 'steer' }],
+            permissions: [{ requestId: 'permission', workId: 'retained-source', requestedAtMs: day + hour / 2,
+                decidedAtMs: day + hour / 2 + 1000, toolId: 'shell', answeringClientCategory: 'web' }],
+            closedTurns: [{ workId: 'retained-source', agentId: 'agent', status: 'completed', startMs: day, endMs: day + hour }] };
+        const queries = ['30days', '7days'].map(relative => normalizeUsageQuery({ period: { relative } }));
+        const current: ReturnType<typeof resolveUsageHowYouWork>[] = [];
+        const control: { value?: ReturnType<typeof resolveUsageHowYouWork> } = {};
+        const families = (value: ReturnType<typeof resolveUsageHowYouWork>) => ({
+            intervals: value.intervals!, inputs: value.inputs!, permissions: value.permissions!, runLengths: value.runLengths!,
+        });
+        const references: Record<keyof ReturnType<typeof families>, WeakRef<object>[]> = {
+            intervals: [], inputs: [], permissions: [], runLengths: [],
+        };
+        const inspector = new InspectorSession();
+        inspector.connect();
+        const collect = async () => {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
+        };
+        const assertRetained = (withControl: boolean) => {
+            const counts: Record<string, number> = {};
+            for (const name of Object.keys(references) as (keyof typeof references)[]) {
+                const expected = new Set<object>(current.map(value => families(value)[name]));
+                if (withControl) expected.add(families(control.value!)[name]);
+                const actual = new Set(references[name].flatMap(reference => { const value = reference.deref(); return value ? [value] : []; }));
+                counts[name] = actual.size;
+                expect.soft(actual.size, `${name}: only current query admissions and explicit control retain projections`).toBe(expected.size);
+                expect.soft([...actual].every(value => expected.has(value)), `${name}: retired absolute ranges are collectible`).toBe(true);
+            }
+            return counts;
+        };
+        try {
+            for (let round = 0; round < 20; round++) for (const [index, query] of queries.entries()) {
+                const nowMs = day + 4 * hour + (round * queries.length + index) * 60_000;
+                const period = resolveUsageQueryPeriod(query, nowMs);
+                if (period.startMs === undefined) throw new Error('Expected a finite rolling period');
+                let value: ReturnType<typeof resolveUsageHowYouWork> | undefined = resolveUsageHowYouWork({ period: { startMs: period.startMs, endMs: period.endMs },
+                    timeZoneOffsetMinutes: 0, nowMs, detail, includeAgentCalendar: false });
+                expect(value.intervals?.agentTimeMs).toBe(hour);
+                expect(value.inputs?.acceptedCount).toBe(1);
+                expect(value.runLengths?.sampleCount).toBe(1);
+                let repeated: ReturnType<typeof resolveUsageHowYouWork> | undefined = resolveUsageHowYouWork({ period: { startMs: period.startMs, endMs: period.endMs },
+                    timeZoneOffsetMinutes: 0, nowMs, detail, includeAgentCalendar: false });
+                expect(repeated.intervals, 'equal admitted ranges reuse the folded private intervals').toBe(value.intervals);
+                current[index] = value;
+                if (round === 0 && index === 0) control.value = value;
+                Object.entries(families(value)).forEach(([name, object]) => {
+                    references[name as keyof typeof references].push(new WeakRef(object));
+                });
+                value = undefined;
+                repeated = undefined;
+            }
+            await collect();
+            const withControl = assertRetained(true);
+            control.value = undefined;
+            await collect();
+            const withoutControl = assertRetained(false);
+            current.length = 0;
+            await collect();
+            const retired = assertRetained(false);
+            console.info('usage-private-retained-generations', { withControl, current: withoutControl, retired });
+            expect(detail.facts).toHaveLength(1); // The admitted Session source intentionally outlives its retired views.
+        } finally { inspector.disconnect(); }
+    });
+
+    it('reports admitted Sessions whose private facts have not been read without counting them as observed', () => {
+        expect(UsageSessionEvidenceCoverageSchema.parse({ selected: 4, admitted: 3, notRead: 2 }))
+            .toEqual({ selected: 4, admitted: 3, notRead: 2 });
+        expect(UsageSessionEvidenceCoverageSchema.safeParse({ selected: 4, admitted: 3, notRead: 4 }).success).toBe(false);
+        expect(UsageSessionEvidenceCoverageSchema.safeParse({ selected: 4, admitted: 3 }).success).toBe(true);
+    });
     it('distributes only full closed turns, deduplicating work and keeping open, cropped and invalid observations separate', () => {
         const turn = { workId: 'closed', agentId: 'claude', status: 'completed' as const, startMs: day, endMs: day + hour };
         const result = resolveUsageHowYouWork({ period: { startMs: day, endMs: day + 4 * hour }, timeZoneOffsetMinutes: 0,
@@ -71,13 +147,19 @@ describe('How-you-work admitted projection', () => {
             nightShift: { ...result.nightShift, observedBusyMs: 1 } }).success).toBe(false);
     });
     it('uses admitted recorded activity rather than turn starts as the native night activity basis', () => {
+        const facts = [fact('night', day, day + hour)];
+        const activityAtMs = [day];
         const result = resolveUsageHowYouWork({ period: { startMs: day, endMs: day + hour }, timeZoneOffsetMinutes: 0,
             nightHours: { startHour: 22, endHour: 6 }, accounting: { v: 1, totals: { eventCount: 7,
                 tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
                 activity: { weekdayHourBuckets: [{ weekday: 5, hour: 0, eventCount: 7 }] } },
-            detail: { status: 'partial', facts: [fact('night', day, day + hour)], permissions: [], acceptedInputs: [], activityAtMs: [day] } });
+            detail: { status: 'partial', facts, permissions: [], acceptedInputs: [], activityAtMs } });
         expect(result.intervals?.night).toMatchObject({ busyMs: hour, activityCount: 7 });
+        const privateOnly = resolveUsageHowYouWork({ period: { startMs: day, endMs: day + hour }, timeZoneOffsetMinutes: 0,
+            nightHours: { startHour: 22, endHour: 6 }, detail: { status: 'partial', facts, activityAtMs } });
+        expect(privateOnly.intervals?.night?.activityCount).toBe(1);
+        expect(result.intervals?.night?.activityCount).toBe(7);
         const withoutActivity = resolveUsageHowYouWork({ period: { startMs: day, endMs: day + hour }, timeZoneOffsetMinutes: 0,
             nightHours: { startHour: 22, endHour: 6 }, accounting: { v: 1, totals: { eventCount: 7,
                 tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
@@ -106,9 +188,10 @@ describe('How-you-work admitted projection', () => {
             period: { startMs: day - 24 * hour, endMs: day + hour }, timeZoneOffsetMinutes: 0, nowMs: day,
             detail: { status, facts: [], permissions: [] },
         });
-        expect(project('partial')).toMatchObject({ detailStatus: 'partial', todayInParallel: null, permissions: null });
+        expect(project('partial')).toMatchObject({ detailStatus: 'partial', intervals: null, todayInParallel: null, permissions: null });
         // A genuinely complete empty observation can establish zero; partial historical coverage cannot.
-        expect(project('available')).toMatchObject({ todayInParallel: { agentTimeMs: 0, maxParallel: 0 },
+        expect(project('available')).toMatchObject({ intervals: { agentTimeMs: 0, elapsedBusyMs: 0, maxParallel: 0 },
+            todayInParallel: { agentTimeMs: 0, maxParallel: 0 },
             permissions: { requestCount: 0 } });
         const olderRuns = resolveUsageHowYouWork({
             period: { startMs: day - 24 * hour, endMs: day + hour }, timeZoneOffsetMinutes: 0, nowMs: day,
@@ -143,6 +226,24 @@ describe('How-you-work admitted projection', () => {
         }, inputs: { acceptedCount: 2, steeringCount: 1, byDeliveryKind: { newTurn: 0, followUp: 1, steer: 1 } },
         permissions: { requestCount: 1, pairedDecisionCount: 1, decisionLatencyMs: hour,
             byAnsweringClient: { ios: 1, android: 0, web: 0, desktop: 0, unknown: 0 } } });
+    });
+
+    it('returns witnessed compactions as valid public autopsy events', () => {
+        const observedAtMs = day + 1000;
+        const fact = { evidenceId: 'native-compaction', sessionId: 'owned-session', turnId: 'turn', observedAtMs };
+        const result = resolveUsageHowYouWork({
+            period: { startMs: day, endMs: day + hour },
+            timeZoneOffsetMinutes: 0,
+            detail: {
+                status: 'partial',
+                coach: { detail: { coverage: 'partial', compactions: [{ ...fact, immediateRefillToLimit: true }] } },
+            },
+        });
+
+        expect(UsageHowYouWorkSchema.parse(result).autopsy).toEqual({
+            coverage: 'partial',
+            events: [{ ...fact, kind: 'compaction', method: 'native_event' }],
+        });
     });
 
     it('leaves unpaired decision latency and historical answering devices unknown', () => {

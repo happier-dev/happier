@@ -1,8 +1,5 @@
-import tweetnacl from 'tweetnacl';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { decodeBase64 } from '../crypto/base64.js';
-import { parseSerializedJsonValue } from '../crypto/serializedJsonValue.js';
-import { openAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_PLAIN_V1_KIND,
   normalizeAutomationTemplateEnvelopeStoredRead, type AutomationTemplateEnvelopeStoredRead } from './automationTemplateEnvelope.js';
 import { AutomationTemplatePayloadV1Schema, type AutomationTemplatePayloadV1 } from './automationTemplatePayloadV1.js';
@@ -16,7 +13,7 @@ export type AutomationTemplateRetainedSessionV1 = Readonly<{
   sessionId: string;
   encryptionMode: 'plain' | 'e2ee';
   /** Genuine predecessor custody, used only to open this retained Session's template. */
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
 }>;
 
 /** Parses only the persisted framing. It never treats an outer Session id as content authority. */
@@ -39,24 +36,14 @@ export function automationTemplateStoredPayloadMatchesEnvelopeV1(stored: Automat
   return typeof payload.existingSessionId === 'string' && payload.existingSessionId.trim() === stored.legacyExistingSessionId;
 }
 
-/** Exact released template-only recovery; generic Account crypto deliberately does not accept untagged blobs. */
-function openPredecessorTemplateCiphertext(ciphertext: string, material: AccountScopedCryptoMaterial): unknown {
-  const scoped = openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', ciphertext, material });
-  if (scoped) return scoped.value;
-  const bytes = decodeBase64(ciphertext, 'base64');
-  const key = material.type === 'legacy' ? material.secret : material.machineKey;
-  if (key.length !== tweetnacl.secretbox.keyLength
-    || bytes.length < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) return null;
-  const plain = tweetnacl.secretbox.open(bytes.slice(tweetnacl.secretbox.nonceLength),
-    bytes.slice(0, tweetnacl.secretbox.nonceLength), key);
-  return plain ? parseSerializedJsonValue(new TextDecoder().decode(plain)) : null;
-}
-
-function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedCryptoMaterial): AutomationTemplateStoredOpenResultV1 {
+function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedContentCryptoMaterial): AutomationTemplateStoredOpenResultV1 {
   if (stored.envelope.kind !== AUTOMATION_TEMPLATE_PLAIN_V1_KIND && !material) return { ok: false, code: 'encryption_material_unavailable' };
   try {
     const payload = stored.envelope.kind === AUTOMATION_TEMPLATE_PLAIN_V1_KIND ? stored.envelope.payload
-      : openPredecessorTemplateCiphertext(stored.envelope.payloadCiphertext, material!);
+      : openAccountScopedBlobCiphertext({
+        kind: 'automation_template_payload', material: material!, ciphertext: stored.envelope.payloadCiphertext,
+        source: 'trusted_stored_field',
+      })?.value;
     const template = readAutomationTemplateStoredPayloadV1(stored, payload);
     return template ? { ok: true, template } as const : { ok: false, code: 'invalid_template' } as const;
   } catch { return { ok: false, code: 'invalid_template' } as const; }
@@ -64,7 +51,7 @@ function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: Acc
 
 /** Account mode comes from its persisted authority. Retained Session custody is a separate explicit branch. */
 export function openAutomationTemplateStoredV1(params: Readonly<{
-  templateCiphertext: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial;
+  templateCiphertext: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedContentCryptoMaterial;
   retainedSession?: AutomationTemplateRetainedSessionV1;
 }>): AutomationTemplateStoredOpenResultV1 {
   const stored = readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext);
@@ -85,7 +72,7 @@ export function openAutomationTemplateStoredV1(params: Readonly<{
 
 /** Only the Account transition owner uses historical ciphertext as a source before rewriting by CAS. */
 export function openAutomationTemplateStoredForMigrationV1(params: Readonly<{
-  templateCiphertext: string; material?: AccountScopedCryptoMaterial;
+  templateCiphertext: string; material?: AccountScopedContentCryptoMaterial;
 }>): AutomationTemplateStoredOpenResultV1 {
   const stored = readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext);
   return stored ? openStored(stored, params.material) : { ok: false, code: 'invalid_template' };

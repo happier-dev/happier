@@ -14,23 +14,25 @@ function toAgePolicyCapability(policy: RetentionPolicy['domains'][Exclude<keyof 
 export function retentionPolicyToCapabilities(policy: RetentionPolicy): ServerRetentionCapabilities {
     const enabled = resolveEffectiveRetentionEnabled(policy);
     const domains = resolveEffectiveRetentionDomains(policy);
+    // The strict v1 shape describes Session row retention. V2 also discloses cloud-copy removal.
     const sessions =
-        domains.sessions.mode === 'keep_forever'
-            ? { mode: 'keep_forever' as const }
-            : {
+        domains.sessions.mode === 'delete_inactive'
+            ? {
                 mode: 'delete_inactive' as const,
                 inactivityDays: domains.sessions.inactivityDays,
                 requires: ['updatedAt', 'lastActiveAt'] as ['updatedAt', 'lastActiveAt'],
-            };
+            }
+            : { mode: 'keep_forever' as const };
 
     return {
         policyVersion: 1,
         enabled,
+        ...(policy.startsAt === undefined ? {} : { startsAt: policy.startsAt }),
+        ...(policy.noticeDays === undefined ? {} : { noticeDays: policy.noticeDays }),
         sessions,
         accountChanges: toAgePolicyCapability(domains.accountChanges),
         voiceSessionLeases: toAgePolicyCapability(domains.voiceSessionLeases),
         userFeedItems: toAgePolicyCapability(domains.userFeedItems),
-        sessionShareAccessLogs: toAgePolicyCapability(domains.sessionShareAccessLogs),
         publicShareAccessLogs: toAgePolicyCapability(domains.publicShareAccessLogs),
         terminalAuthRequests: toAgePolicyCapability(domains.terminalAuthRequests),
         accountAuthRequests: toAgePolicyCapability(domains.accountAuthRequests),

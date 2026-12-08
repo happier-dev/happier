@@ -7,6 +7,7 @@ import {
   UsageConstellation,
   UsageCrew,
   UsageOrbit,
+  UsageShipped,
 } from './UsageAgentsCharts.js';
 import {
   UsageStreakThread,
@@ -68,7 +69,7 @@ describe('Agent mix bodies keep the unattributed member', () => {
         width={480}
         label="Orbit"
         testID="orbit"
-        labels={{
+        labels={{ values: { show: 'Values', hide: 'Hide values', agentColumn: 'Agent', shareColumn: 'Share' },
           percent: (share) => `${Math.round(share * 100)}%`,
           unknown: (names) => `${names} unknown`,
           unknownAgent: 'Unknown agent',
@@ -88,7 +89,7 @@ describe('Agent mix bodies keep the unattributed member', () => {
     }
   });
 
-  it('places every Constellation member, beyond the seven composed slots', () => {
+  it('exposes every Constellation member in Values, including those outside the drawing', () => {
     const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9'];
     const mount = mountThroughReactNativeWeb(
       <UsageConstellation
@@ -110,7 +111,7 @@ describe('Agent mix bodies keep the unattributed member', () => {
           edges: null,
           unknownStarts: null,
         }}
-        labels={{
+        labels={{ values: { show: 'Values', hide: 'Hide values', agentColumn: 'Agent', shareColumn: 'Share', kindColumn: 'Kind', countColumn: 'Count' },
           kinds: { session: 'Session', run: 'Run', native: 'Native' },
           arrowNote: '',
           unknownStarts: () => '',
@@ -120,9 +121,18 @@ describe('Agent mix bodies keep the unattributed member', () => {
       />,
     );
     try {
-      const text = query(mount.container, 'const')!.textContent!;
-      for (const id of ids) expect(text).toContain(`Agent ${id}`);
-      expect(text).toContain('Unknown agent');
+      const toggle = query(mount.container, 'const-values-toggle')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      act(() => toggle.click());
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+      const table = mount.container.querySelector('[role="table"]')!;
+      const rowLabels = [...table.querySelectorAll('[role="row"][aria-label]')]
+        .map((row) => row.getAttribute('aria-label')!.split(', ')[0]);
+      expect(rowLabels).toEqual([
+        ...ids.map((id) => `Agent: Agent ${id}`),
+        'Agent: Unknown agent',
+      ]);
     } finally {
       mount.unmount();
     }
@@ -373,7 +383,7 @@ describe('Planet family', () => {
     }
   });
 
-  it('says an unrecorded week as not recorded, never as a calm week', () => {
+  it('distinguishes complete peaks, partial observations and unrecorded weeks', () => {
     const mount = mountThroughReactNativeWeb(
       <UsageAtmosphere
         theme={theme}
@@ -383,9 +393,9 @@ describe('Planet family', () => {
         testID="atm"
         labels={{
           week: (startMs) => new Date(startMs).toISOString().slice(5, 10),
-          peak: (count) => `Up to ${count}`,
+          peak: (count, partial?: boolean) => partial ? `Observed ${count} · Partial` : `Up to ${count}`,
           firstWeek: 'Week 1',
-          caption: () => 'Halo',
+          caption: (count, partial?: boolean) => partial ? `Halo · observed ${count} from partial history` : 'Halo',
           values: {
             ...values,
             weekColumn: 'Week',
@@ -394,6 +404,7 @@ describe('Planet family', () => {
           },
         }}
         model={{
+          ...{ peakParallel: 5, peakParallelPartial: true as const },
           weeks: [
             {
               startMs: Date.UTC(2026, 8, 7),
@@ -407,6 +418,12 @@ describe('Planet family', () => {
             {
               startMs: Date.UTC(2026, 8, 14),
               endMs: Date.UTC(2026, 8, 21),
+              peak: 5,
+              coverage: { status: 'partial', method: 'runtime' },
+            },
+            {
+              startMs: Date.UTC(2026, 8, 21),
+              endMs: Date.UTC(2026, 8, 28),
               peak: 0,
               coverage: { status: 'unavailable', method: 'unknown' },
             },
@@ -418,10 +435,31 @@ describe('Planet family', () => {
       act(() => query(mount.container, 'atm-values-toggle')!.click());
       const table = query(mount.container, 'atm-values')!.textContent!;
       expect(table).toContain('Up to 3');
+      expect.soft(table).toContain('Observed 5 · Partial');
+      expect.soft(mount.container.textContent).toContain('Halo · observed 5 from partial history');
       expect(table).toContain('Not recorded');
       expect(table).not.toContain('Up to 0');
     } finally {
       mount.unmount();
+    }
+  });
+});
+
+describe('Shipped with nothing merged', () => {
+  it('says the count and draws no axis, instead of an empty shelf', () => {
+    const labels = { values: { show: 'Values', hide: 'Hide values', countColumn: 'Count', weekColumn: 'Week' }, week: (start: string) => start, noDate: 'No date', countLine: (total: number) => `${total} merged pull requests`,
+      mixed: 'Mixed', noMergeDate: 'No merge date', colourBy: 'agent' as const };
+    const draw = (model: Parameters<typeof UsageShipped>[0]['model']) => mountThroughReactNativeWeb(
+      <UsageShipped theme={theme} paint={paint} agents={[]} width={480} label="Shipped" testID="shipped" model={model} labels={labels} />);
+    const empty = draw({ mode: 'count', total: 0 });
+    const some = draw({ mode: 'count', total: 3 });
+    try {
+      expect(query(empty.container, 'shipped')!.textContent).toContain('0 merged pull requests');
+      expect(empty.container.querySelector('svg')).toBeNull();
+      expect(some.container.querySelector('svg')).not.toBeNull();
+    } finally {
+      empty.unmount();
+      some.unmount();
     }
   });
 });

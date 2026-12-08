@@ -3,13 +3,13 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
-import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { t } from '@/text';
 
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
+import { describePluginContentOmissions } from '../model/pluginMarketplaceModel';
 import { PluginMark } from '../PluginMark';
 
 function resolveTrustPolicyLabel(trustPolicy: string | null | undefined): string {
@@ -43,6 +43,8 @@ function resolveSourceKindLabel(sourceKind: string | null | undefined): string {
             return t('settingsPlugins.sourceKind.package');
         case 'archive':
             return t('settingsPlugins.sourceKind.archive');
+        case 'git':
+            return t('settingsPlugins.gitInstall.mode');
         case 'catalog':
             return t('settingsPlugins.sourceKind.catalog');
         default:
@@ -68,6 +70,7 @@ export function resolvePluginDetailFacts(
         : provenance?.trustPolicy ?? installed.source.trustPolicy;
     const sourceKind = provenance?.sourceKind ?? installed.source.kind;
     const version = projection?.version ?? installed.version;
+    const omissions = describePluginContentOmissions(installed.source.notImported);
     // The status the plugin reports, with its detail (often the reason, e.g. what failed).
     const statusLabel = projection?.status?.label ?? null;
     const statusDetail = projection?.status?.detail ?? null;
@@ -78,6 +81,8 @@ export function resolvePluginDetailFacts(
         { key: 'id', text: installed.pluginId, testID: `settings.plugins.detail.${installed.pluginId}.id` },
         ...(version ? [{ key: 'version', text: version }] : []),
         { key: 'source', text: provenance?.sourceLabel ?? resolveSourceKindLabel(sourceKind) },
+        ...(installed.source.resolvedCommit ? [{ key: 'commit', text: installed.source.resolvedCommit }] : []),
+        ...(omissions.length ? [{ key: 'notImported', text: `${t('settingsPlugins.gitInstall.notImported')} · ${omissions.join(', ')}` }] : []),
         {
             key: 'trust',
             text: resolveTrustPolicyLabel(trustPolicy),
@@ -123,6 +128,8 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
             title={title}
             description={description}
             meta={meta}
+            // The name sits beside the mark on its title line, as on the listing (Store delta 2 fix 6).
+            markSpan="title"
             leading={<PluginMark title={title} pluginId={props.pluginId} iconAgentId={props.projection?.iconAgentId ?? null} size="page"
                 installedPackage={props.projection?.installedPackage} machineId={props.machineId} serverId={props.serverId} />}
             actions={enabled || hasMenu ? (
@@ -165,9 +172,7 @@ export function PluginDetailRecoveryHeader(props: Readonly<{
             description={t('common.unavailable')}
             meta={[{ key: 'id', text: props.pluginId }]}
             leading={(
-                <PageHeaderMarkSlot>
-                    <Icon name="cloud-slash" size={20} color={theme.colors.text.secondary} />
-                </PageHeaderMarkSlot>
+                <PageHeaderMarkIcon name="cloud-slash" />
             )}
         />
     );

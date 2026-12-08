@@ -18,6 +18,12 @@ function applyPowerShellChannelDefaultTransform(source, channelDefault) {
 }
 
 function applyTransform({ source, transform }) {
+  if (transform === 'alpha-default-channel') {
+    return applyPowerShellChannelDefaultTransform(
+      source.replaceAll('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-alpha'),
+      'alpha',
+    );
+  }
   if (transform === 'preview-default-channel') {
     const shellUpdated = source.replaceAll('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-preview');
     return applyPowerShellChannelDefaultTransform(shellUpdated, 'preview');

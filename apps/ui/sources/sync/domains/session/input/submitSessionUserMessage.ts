@@ -1,8 +1,12 @@
+import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { DEFAULT_SESSION_INACTIVE_RESUME_POLICY } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { withSessionUserMessageDeliveryIntentMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { core } from 'zod/mini';
 
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
 import { classifyAgentSessionComposerNonSteerablePayload } from '@/agents/registry/registryUiBehavior';
@@ -27,6 +31,7 @@ import type {
 import { SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE } from './types';
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE } from './types';
 import { recordSessionMessageDeliveryDecision } from './sessionMessageDeliveryTelemetry';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import {
     canSendUserMessageToSession,
     SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE,
@@ -42,6 +47,36 @@ type ResolvedSubmitDecision = Readonly<{
 
 function isSubmitAccountLifetimeCurrent(opts: SubmitSessionUserMessageOptions): boolean {
     return opts.accountLifetime?.isCurrent() !== false;
+}
+
+/** Any message send resumes a stopped Session; the existing Resume admission decides and clears the hold. */
+function isSendCrossingStopHold(opts: SubmitSessionUserMessageOptions): boolean {
+    return isSessionHeldByPersonStop(opts.session);
+}
+
+async function blockPendingInputAfterWakeFailure(
+    port: SessionSubmitPort,
+    opts: SubmitSessionUserMessageOptions,
+    localId: string | undefined,
+    errorCode?: string,
+    errorDetail?: unknown,
+): Promise<void> {
+    if (!localId || !isSubmitAccountLifetimeCurrent(opts) || opts.actionContext?.signal?.aborted) return;
+    // Input behind a person's Stop hold stays queued until a resume succeeds and
+    // clears the hold: the next Send or the composer's Resume delivers it in order.
+    if (isSendCrossingStopHold(opts) || readSessionAutoResumeRefusalV1(errorDetail) === 'held_by_person') return;
+    try {
+        // Home alone decides whether this exact input is still unclaimed. A
+        // late wake failure cannot overwrite delivery already owned by a runner.
+        await port.blockPendingDelivery(opts.sessionId, localId,
+            errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED ? 'runtime_config_blocked' : 'session_input_target_unavailable', {
+            ...(opts.serverId ? { serverId: opts.serverId } : {}),
+            ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
+        });
+    } catch {
+        // Keep the original visible wake failure. Home retains custody when a
+        // concurrent claim wins or the settlement request cannot be completed.
+    }
 }
 
 function accountScopeRetiredResult(
@@ -75,11 +110,17 @@ function getErrorCode(error: unknown): string | undefined {
     return typeof code === 'string' && code.trim().length > 0 ? code : undefined;
 }
 
-function getSubmitSendFailure(error: unknown, fallback: string): Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage'> {
+function getSubmitSendFailure(error: unknown, fallback: string): Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'details' | 'failureCause' | 'requestId'> {
+    // Keep validation failures typed; the caller owns translated send-failure copy.
+    if (error instanceof core.$ZodError) return { errorCode: 'invalid_parameters' };
     const errorCode = getErrorCode(error);
+    const { details, failureCause, requestId } = error instanceof HappyError ? error : {};
     return {
         ...(errorCode ? { errorCode } : {}),
         errorMessage: getErrorMessage(error, fallback),
+        ...(details !== undefined ? { details } : {}),
+        ...(failureCause ? { failureCause } : {}),
+        ...(requestId ? { requestId } : {}),
     };
 }
 
@@ -271,6 +312,18 @@ function rejectInactiveSessionNotResumable(): SubmitSessionUserMessageResult {
     };
 }
 
+function pendingInputWakeUnavailable(localId?: string): SubmitSessionUserMessageResult {
+    const errorMessage = 'This inactive session cannot be resumed; the pending message remains queued.';
+    return {
+        type: 'wake_failed',
+        persistence: 'pending',
+        wake: { attempted: false, state: 'failed', errorMessage },
+        errorCode: SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE,
+        errorMessage,
+        localId,
+    };
+}
+
 function shouldRejectInactiveNonResumablePendingWake(
     opts: SubmitSessionUserMessageOptions,
     decision: SessionMessageDeliveryDecision,
@@ -364,8 +417,12 @@ async function switchRemoteAfterPendingEnqueueIfNeeded(
     }
 }
 
-function requestedActionRequiresRuntimeActivation(action: PendingRequestedActionV1): boolean {
-    return action.kind === 'send_now' || action.kind === 'steer_now';
+function requestedActionRequiresRuntimeActivation(
+    action: PendingRequestedActionV1,
+    opts: SubmitSessionUserMessageOptions,
+): boolean {
+    return (action.kind === 'send_now' || action.kind === 'steer_now')
+        && (!isSessionRuntimeRunning(opts.session) || isSendCrossingStopHold(opts));
 }
 
 function selectInactiveSessionResumePolicy(
@@ -373,11 +430,14 @@ function selectInactiveSessionResumePolicy(
     decision: SessionMessageDeliveryDecision,
     requestedAction: PendingRequestedActionV1,
 ): 'when_available' | 'online_only' | null {
+    // `active` is the Session's running state. Live presence is a separate observation that a
+    // fresh client lacks until the runtime next publishes, and its absence is not a stop: the
+    // daemon answers "already running" to a resume of a running Session after a full round trip.
     if (
         opts.requestedAction === undefined
         && decision.intent === 'default'
         && requestedAction.kind === 'enqueue'
-        && (opts.session.active === false || opts.session.presence !== 'online')
+        && !isSessionRuntimeRunning(opts.session)
     ) {
         const policy = opts.sessionInactiveResumePolicy ?? DEFAULT_SESSION_INACTIVE_RESUME_POLICY;
         return policy === 'when_available' || policy === 'online_only' ? policy : null;
@@ -391,10 +451,37 @@ async function shouldWakePendingInputFromUi(
     machineId: string,
 ): Promise<boolean> {
     if (!isSubmitAccountLifetimeCurrent(opts)) return false;
+    // Delegated daemon activation is automatic and refuses the hold; a send resumes directly.
+    if (isSendCrossingStopHold(opts)) return true;
     if (!port.shouldDelegatePendingActivationToDaemon) return true;
     const delegated = await port.shouldDelegatePendingActivationToDaemon(opts.session, opts.serverId, machineId);
     if (!isSubmitAccountLifetimeCurrent(opts)) return false;
     return !delegated;
+}
+
+/** Home owns custody and wake for these receipts. The submit owner consumes both without another wake. */
+export function projectHomeSessionInputReceipt(
+    receipt: PendingMessageSubmitResult | DirectMessageSubmitResult,
+    localId?: string,
+): SubmitSessionUserMessageResult | null {
+    if (receipt?.status === 'failed') {
+        return {
+            type: 'wake_failed',
+            persistence: 'pending',
+            localId: receipt.admissionResult.localId,
+            wake: { attempted: true, state: 'failed' },
+            errorCode: receipt.code,
+            ...(receipt.errorDetail ? { errorDetail: receipt.errorDetail } : {}),
+            wakeFailureReceipt: receipt,
+        };
+    }
+    return receipt?.status === 'held' ? {
+        type: 'wake_pending',
+        persistence: 'pending',
+        wake: { attempted: false, state: 'not_needed' },
+        errorCode: receipt.code,
+        localId: receipt.localId ?? localId,
+    } : null;
 }
 
 async function directSend(
@@ -440,11 +527,12 @@ async function directSend(
         );
         const localId = readLocalId(sendResult) ?? handoffLocalId ?? opts.localId ?? undefined;
         const persistence = resolveDirectSubmitPersistence(sendResult, sawLocalPendingProjection);
+        const projectedReceipt = projectHomeSessionInputReceipt(sendResult, localId);
         if (!isSubmitAccountLifetimeCurrent(opts)) {
             // The transport result is the custody fact. Retirement after an ACK
             // must not reinterpret an accepted prompt as a failed send, while
             // the retired Composer owner remains fenced from clearing its draft.
-            return {
+            return projectedReceipt ?? {
                 type: 'success',
                 persistence,
                 ...(sendResult?.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
@@ -458,7 +546,7 @@ async function directSend(
                 ...(localId ? { localId } : {}),
             });
         }
-        return {
+        return projectedReceipt ?? {
             type: 'success',
             persistence,
             ...(sendResult?.providerAcceptancePending === true ? { providerAcceptancePending: true } : {}),
@@ -487,13 +575,13 @@ async function enqueuePending(
     const inactiveResumePolicy = !isExecutionRun && decision !== undefined
         ? selectInactiveSessionResumePolicy(opts, decision, requestedAction)
         : null;
-    const wakeOpts = !isExecutionRun && (requestedActionRequiresRuntimeActivation(requestedAction) || inactiveResumePolicy !== null) ? getPendingQueueWakeResumeOptions({
+    const wakeRequested = !isExecutionRun && (requestedActionRequiresRuntimeActivation(requestedAction, opts) || inactiveResumePolicy !== null);
+    const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
         sessionId: opts.sessionId,
         session: opts.session,
         resumeCapabilityOptions: opts.resumeCapabilityOptions,
         resumeTargetOverride: opts.resumeTargetOverride,
         permissionOverride: opts.permissionOverride,
-        canWakeMachineId: port.canWakeMachineId,
     }) : null;
 
     let enqueueResult: PendingMessageSubmitResult;
@@ -519,6 +607,8 @@ async function enqueuePending(
                 ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
                 requestedAction,
                 ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true as const } : {}),
+                ...(inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)
+                    ? { offlineResumeWhenAvailable: true as const } : {}),
                 onLocalPendingProjectionCreated: opts.onOutboundHandoff
                     ? ({ localId }) => {
                         handoffLocalId = localId;
@@ -564,6 +654,8 @@ async function enqueuePending(
     // Pending already owns this input. Runtime wake is a later lifecycle phase,
     // not a prerequisite for handing off the still-current Composer snapshot.
     if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
+    const projectedReceipt = projectHomeSessionInputReceipt(enqueueResult, localId);
+    if (projectedReceipt) return projectedReceipt;
     if (enqueueResult && typeof enqueueResult === 'object' && enqueueResult.accepted === false) {
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
         return {
@@ -573,7 +665,8 @@ async function enqueuePending(
             localId,
         };
     }
-    if (isExecutionRun || (enqueueResult && typeof enqueueResult === 'object' && enqueueResult.terminal === true)) {
+    if (isExecutionRun || (enqueueResult && typeof enqueueResult === 'object'
+        && (enqueueResult.status !== undefined || enqueueResult.terminal === true))) {
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
         return {
             type: 'success',
@@ -584,8 +677,12 @@ async function enqueuePending(
     }
     if (!wakeOpts) {
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
+        const running = isSessionRuntimeRunning(opts.session);
+        if (wakeRequested && !running) return pendingInputWakeUnavailable(localId);
         return {
-            type: 'wake_pending',
+            type: !wakeRequested && running && (requestedAction.kind === 'send_now' || requestedAction.kind === 'steer_now')
+                ? 'success'
+                : 'wake_pending',
             persistence: 'pending',
             wake: { attempted: false, state: 'not_needed' },
             localId,
@@ -622,21 +719,26 @@ async function enqueuePending(
 
     const resumeOptions = {
         ...wakeOpts,
+        ...(localId && isSendCrossingStopHold(opts)
+            ? { executionAuthorization: { provenance: 'user_request' as const, requestId: localId } }
+            : {}),
         ...(opts.serverId ? { serverId: opts.serverId } : {}),
         ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
+        ...(opts.actionContext ? { actionContext: opts.actionContext } : {}),
     };
 
     try {
-        // The enqueue ACK does not carry native enrollment authority. Read the
-        // current Session after acceptance, in the same captured Account/Home.
-        const currentSession = port.refreshSessionForSubmit ? await port.refreshSessionForSubmit(opts.sessionId, {
+        const acknowledged = enqueueResult?.accepted === true ? enqueueResult.pendingActivationAuthorization : undefined;
+        const activation = acknowledged?.requestId === localId ? acknowledged : undefined;
+        const currentSession = !activation && port.refreshSessionForSubmit ? await port.refreshSessionForSubmit(opts.sessionId, {
             ...(opts.serverId ? { serverId: opts.serverId } : {}),
             ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
         }) : undefined;
         if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
         const wakeResult = await port.ensureSessionRuntimeForPendingInput({
             ...resumeOptions,
-            ...(currentSession ? { pendingActivationAuthorization: currentSession.pendingActivationAuthorization ?? undefined } : {}),
+            ...(activation ? { pendingActivationAuthorization: activation }
+                : currentSession ? { pendingActivationAuthorization: currentSession.pendingActivationAuthorization ?? undefined } : {}),
         });
         if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
         if (wakeResult.type === 'pending') {
@@ -645,6 +747,7 @@ async function enqueuePending(
             return { type: 'wake_pending', persistence: 'pending', wake: { attempted: false, state: 'pending' }, localId };
         }
         if (wakeResult.type === 'error') {
+            await blockPendingInputAfterWakeFailure(port, opts, localId, wakeResult.errorCode, wakeResult.errorDetail);
             await switchRemoteAfterPendingEnqueueIfNeeded(port, opts);
             if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
             return {
@@ -655,15 +758,17 @@ async function enqueuePending(
                     state: 'failed',
                     errorMessage: wakeResult.errorMessage,
                 },
-                errorCode: wakeResult.errorCode,
+                errorCode: wakeResult.rpcErrorCode ?? wakeResult.errorCode,
                 errorMessage: wakeResult.errorMessage,
                 ...(wakeResult.errorDetail ? { errorDetail: wakeResult.errorDetail } : {}),
+                ...(isSendCrossingStopHold(opts) ? { stopHoldResumeFailed: true as const } : {}),
                 localId,
             };
         }
     } catch (error) {
         if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
         const errorMessage = getErrorMessage(error, 'Failed to resume session');
+        await blockPendingInputAfterWakeFailure(port, opts, localId);
         await switchRemoteAfterPendingEnqueueIfNeeded(port, opts);
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
         return {
@@ -675,6 +780,7 @@ async function enqueuePending(
                 errorMessage,
             },
             errorMessage,
+            ...(isSendCrossingStopHold(opts) ? { stopHoldResumeFailed: true as const } : {}),
             localId,
         };
     }
@@ -694,6 +800,7 @@ export async function submitSessionUserMessage(
     opts: SubmitSessionUserMessageOptions,
 ): Promise<SubmitSessionUserMessageResult> {
     if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult();
+    const startedAtMs = Date.now();
     if (opts.requestedAction?.kind === 'reset_start') {
         if (opts.recipient?.kind === 'execution_run' || opts.explicitMode === 'interrupt'
             || opts.applyConfigAndSteer === true || opts.steerWithoutConfig === true) {
@@ -761,6 +868,7 @@ export async function submitSessionUserMessage(
         callerSurface: effectiveOpts.callerSurface,
         localId: effectiveOpts.localId,
         nowMs: effectiveOpts.nowMs,
+        startedAtMs,
         supportRefreshAttempted: resolved.supportRefreshAttempted,
         supportRefreshSucceeded: resolved.supportRefreshSucceeded,
     });
@@ -795,6 +903,7 @@ export async function submitSessionUserMessage(
                 ...((effectiveOpts.serverId || effectiveOpts.accountLifetime) ? [{
                     ...(effectiveOpts.serverId ? { serverId: effectiveOpts.serverId } : {}),
                     ...(effectiveOpts.accountLifetime ? { accountLifetime: effectiveOpts.accountLifetime } : {}),
+                    ...(effectiveOpts.actionContext ? { actionContext: effectiveOpts.actionContext } : {}),
                 }] as const : [] as const),
             );
             if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
@@ -808,26 +917,16 @@ export async function submitSessionUserMessage(
                 localId,
             };
         }
-        const wakeOpts = requestedActionRequiresRuntimeActivation(requestedAction) ? getPendingQueueWakeResumeOptions({
+        const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
+        const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
             sessionId: effectiveOpts.sessionId,
             session: effectiveOpts.session,
             resumeCapabilityOptions: effectiveOpts.resumeCapabilityOptions,
             resumeTargetOverride: effectiveOpts.resumeTargetOverride,
             permissionOverride: effectiveOpts.permissionOverride,
-            canWakeMachineId: port.canWakeMachineId,
         }) : null;
         if (!wakeOpts) {
-            if (requestedActionRequiresRuntimeActivation(requestedAction) && effectiveOpts.session.active === false) {
-                const errorMessage = 'This inactive session cannot be resumed; the pending message remains queued.';
-                return {
-                    type: 'wake_failed',
-                    persistence: 'pending',
-                    wake: { attempted: false, state: 'failed', errorMessage },
-                    errorCode: SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE,
-                    errorMessage,
-                    localId,
-                };
-            }
+            if (wakeRequested && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
         } else if (await shouldWakePendingInputFromUi(port, effectiveOpts, wakeOpts.machineId)) {
             if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
             try {
@@ -845,20 +944,25 @@ export async function submitSessionUserMessage(
                     type: 'wake_pending', persistence: 'pending', wake: { attempted: false, state: 'pending' }, localId,
                 };
                 if (wakeResult.type === 'error') {
+                    await blockPendingInputAfterWakeFailure(port, effectiveOpts, localId, wakeResult.errorCode, wakeResult.errorDetail);
+                    if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
                     return {
-                        type: 'wake_pending',
+                        type: 'wake_failed',
                         persistence: 'pending',
                         wake: { attempted: true, state: 'failed', errorMessage: wakeResult.errorMessage },
-                        errorCode: wakeResult.errorCode,
+                        errorCode: wakeResult.rpcErrorCode ?? wakeResult.errorCode,
                         errorMessage: wakeResult.errorMessage,
                         ...(wakeResult.errorDetail ? { errorDetail: wakeResult.errorDetail } : {}),
                         localId,
                     };
                 }
             } catch (error) {
+                if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
                 const errorMessage = getErrorMessage(error, 'Failed to resume session');
+                await blockPendingInputAfterWakeFailure(port, effectiveOpts, localId);
+                if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
                 return {
-                    type: 'wake_pending',
+                    type: 'wake_failed',
                     persistence: 'pending',
                     wake: { attempted: true, state: 'failed', errorMessage },
                     errorMessage,

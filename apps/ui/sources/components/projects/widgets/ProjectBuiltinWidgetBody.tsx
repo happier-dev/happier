@@ -1,14 +1,17 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { BuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
-import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
+import { ProjectReadinessWidgetBody } from './ProjectReadinessWidgetBody';
+import { ProjectAutomationsWidgetBody } from './ProjectAutomationsWidgetBody';
+import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationPaneScopeId, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
-import { buildProjectCheckoutOpenRoute } from '@/components/projects/activation/projectOpenRoute';
+import { buildProjectCheckoutOpenRoute } from '@/components/projects/activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
-import { ProjectScriptsBody } from '@/components/projects/projectSetup/ProjectScriptsBody';
+import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { buildProjectRouteHref, readProjectRouteStringParam } from '@/components/projects/detail/projectRouteState';
 import { resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useWorkspaceRefById } from '@/components/projects/detail/useWorkspaceRefById';
@@ -25,16 +28,17 @@ import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/workt
 import { sortRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/sortRepoWorktreeRows';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
-import { useActiveServerAccountScope, useAllMachines, useWorkspaceRefs, useWorkspaceScmSnapshot } from '@/sync/domains/state/storage';
-import { sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
-import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { useActiveServerAccountScope, useWorkspaceRefs, useWorkspaceScmSummarySnapshot, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { sameWorkspaceProject, resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolveWorkspaceRefDisplayName, resolveWorkspaceRefDisplayNames } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { warmWorkspaceRepositoryDirectoryCache } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
-import { normalizeWorkspaceRootPath, tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { normalizeWorkspaceRootPath, tryBuildWorkspaceCacheKey, workspaceScopeFromProject, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { CheckoutUnreachableState, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutUnreachableState, resolveCheckoutReadPresence, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -45,9 +49,9 @@ import { useProjectSource } from '@/components/projects/sources/useProjectSource
 import { readSourceTeamId } from '@/components/projects/sources/projectSourceGroups';
 import { formatProjectSourceAddress } from '@/components/projects/sources/projectSourceAddress';
 import { useProjectsTreeCheckoutFacts } from '@/components/projects/useProjectsTreeCheckoutFacts';
-import { projectsTreeCheckoutKey } from '@/components/projects/projectsTreeRows';
+import { labelProjectCheckouts, projectsTreeCheckoutKey } from '@/components/projects/projectsTreeRows';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLocalChangesBody';
 import { activeReviewFileKeyForWorkspace, requestActiveReviewFileForComparison } from '@/components/workspaces/scm/review/activeReviewFile';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -56,25 +60,33 @@ import { ProjectSessionsWidgetBody } from './ProjectSessionsWidgetBody';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 
-type Props = Readonly<{ id: BuiltinWidgetIdV1; workspace: WorkspaceAddressV1; checkout: WorkspaceRefV1; testID: string }>;
+type Props = Readonly<{ id: Exclude<BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidgetIdV1>; workspace: WorkspaceAddressV2; checkout: WorkspaceRefV1; testID: string }>;
 
-/** Native Project bodies consume only the generic binder's admitted exact checkout. */
-export function ProjectBuiltinWidgetBody(props: Props): React.ReactElement {
+/** Native Project bodies consume only the generic binder's admitted exact checkout, or the Project surface itself. */
+export function ProjectBuiltinWidgetBody(props: Props | Readonly<{ id: ProjectSurfaceBuiltinWidgetIdV1; target: ProjectSurfaceTargetV1; serverId: string; testID: string }>): React.ReactElement {
+    if (props.id === 'project_readiness') return <ProjectReadinessWidgetBody target={props.target} testID={props.testID} />;
+    if (props.id === 'project_automations') return <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
     if (props.id === 'project_about') return <AboutBody {...props} />;
     if (props.id === 'project_code') return <CodeBody {...props} />;
     if (props.id === 'project_readme') return <ReadmeBody {...props} />;
     if (props.id === 'project_checkouts') return <CheckoutsBody {...props} />;
     if (props.id === 'project_changes') return <ChangesBody {...props} />;
-    if (props.id === 'project_scripts') return <ProjectScriptsBody workspace={props.workspace} presentation="widget" testID={props.testID} />;
+    if (props.id === 'project_scripts') return <ScriptsBody {...props} />;
     return <ProjectSessionsWidgetBody checkout={props.checkout} testID={props.testID} />;
 }
 
-function useScope(workspace: WorkspaceAddressV1): WorkspaceScopeBase {
-    return React.useMemo(() => ({ serverId: workspace.serverId, machineId: workspace.machineId, rootPath: workspace.rootPath }),
-        [workspace.serverId, workspace.machineId, workspace.rootPath]);
+function useScope(checkout: WorkspaceRefV1): WorkspaceScopeBase {
+    const workspace = workspaceAddressFromRefV2(checkout);
+    // Enrichment of the accepted row does not change its filesystem subscription.
+    return React.useMemo(() => workspaceScopeFromProject(checkout, checkout.rootPath),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [workspace.serverId, workspace.workspaceId, workspace.rootPath,
+            'kind' in workspace ? workspace.managedId : workspace.machineId,
+            'kind' in workspace ? workspace.controller.machineId : null,
+            'kind' in workspace ? workspace.controller.installationId : null]);
 }
 
-function useProjectNavigation(workspace: WorkspaceAddressV1, checkout: WorkspaceRefV1) {
+function useProjectNavigation(workspace: WorkspaceAddressV2, checkout: WorkspaceRefV1) {
     const router = useRouter();
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const routeParams = useLocalSearchParams<Record<string, string | string[] | undefined>>();
@@ -88,22 +100,22 @@ function useProjectNavigation(workspace: WorkspaceAddressV1, checkout: Workspace
     const admittedRouteParams = routeIsExactCheckout || (currentCheckout && sameWorkspaceProject(currentCheckout, checkout))
         ? routeParams : undefined;
     const storedCheckout = useWorkspaceRefById(workspace.workspaceId, workspace.serverId);
-    const scope = useScope(workspace);
-    const snapshot = useWorkspaceScmSnapshot(scope);
+    const scope = useScope(checkout);
+    const snapshot = useWorkspaceScmSummarySnapshot(scope);
     const defaultRootPath = storedCheckout?.rootPath ?? workspace.rootPath;
-    const href = React.useCallback((segment: 'overview' | 'code' | 'changes', filePath?: string, rootPath = workspace.rootPath, worktreeId?: string | null, details?: SessionPaneUrlDetailsTarget, codeLocation?: WorkspaceCodeLocation) => filePath !== undefined
+    const href = React.useCallback((segment: 'overview' | 'code' | 'changes' | 'scripts', filePath?: string, rootPath = workspace.rootPath, worktreeId?: string | null, details?: SessionPaneUrlDetailsTarget, codeLocation?: WorkspaceCodeLocation) => filePath !== undefined
         ? buildWorkspaceFileLink({ target: { kind: 'project', workspaceRefId: workspace.workspaceId, serverId: workspace.serverId,
-            machineId: workspace.machineId, rootPath }, path: filePath }) : buildProjectRouteHref({
+            rootPath }, path: filePath }) : buildProjectRouteHref({
         workspaceRefId: workspace.workspaceId, serverId: workspace.serverId, segment,
         routeParams: admittedRouteParams,
         activeRootPath: rootPath, defaultRootPath,
         activeWorktreeId: worktreeId ?? findVisibleRepoWorktreeByPath(snapshot?.repo.worktrees ?? [], rootPath)?.id,
         ...(codeLocation ? { initialResource: null, codeLocation } : {}),
         ...(details ? { details } : {}),
-    }), [workspace.workspaceId, workspace.serverId, workspace.machineId, workspace.rootPath, defaultRootPath, snapshot?.repo.worktrees, admittedRouteParams]);
+    }), [workspace.workspaceId, workspace.serverId, workspace.rootPath, defaultRootPath, snapshot?.repo.worktrees, admittedRouteParams]);
     const openFile = React.useCallback((path: string) => { void openWorkspaceFile({ kind: 'project', workspaceRefId: workspace.workspaceId,
-        serverId: workspace.serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, path }); },
-    [openWorkspaceFile, workspace.workspaceId, workspace.serverId, workspace.machineId, workspace.rootPath]);
+        serverId: workspace.serverId, rootPath: workspace.rootPath, path }); },
+    [openWorkspaceFile, workspace.workspaceId, workspace.serverId, workspace.rootPath]);
     return { href, openFile, router };
 }
 
@@ -113,7 +125,7 @@ function useProjectNavigation(workspace: WorkspaceAddressV1, checkout: Workspace
  * machine, path and branch are the header chip's, not repeated here.
  */
 function AboutBody(props: Props): React.ReactElement {
-    const scope = useScope(props.workspace);
+    const scope = useScope(props.checkout);
     const phone = useDeviceType() === 'phone';
     const viewer = useActiveServerAccountScope();
     const lifetime = React.useMemo(() => captureActiveServerAccountScopeLifetime(), [viewer?.serverId, viewer?.accountId]);
@@ -123,9 +135,10 @@ function AboutBody(props: Props): React.ReactElement {
     const teamServerIds = React.useMemo(() => (teamId ? [scope.serverId] : []), [scope.serverId, teamId]);
     const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: teamId != null });
     const teamName = teamId ? teams.rows.find(row => row.team.id === teamId)?.team.name ?? null : null;
-    const repository = props.checkout.repositoryIdentity?.repository ?? (source ? formatProjectSourceAddress(source.repository) : null);
-    const snapshot = useWorkspaceScmSnapshot(scope);
-    const defaultBranch = source?.defaultRef ?? snapshot?.repo.defaultBranch ?? null;
+    const repository = source && !source.repository ? null : props.checkout.repositoryIdentity?.repository
+        ?? (source?.repository ? formatProjectSourceAddress(source.repository) : null);
+    const snapshot = useWorkspaceScmSummarySnapshot(scope);
+    const defaultBranch = source && !source.repository ? null : source?.defaultRef ?? snapshot?.repo.defaultBranch ?? null;
     // A folder without a repository is named where it lives, home-relative on its own machine (`~/code/x`).
     const machine = useMachinePresenceSummary(scope.serverId, scope.machineId);
     const folder = formatPathRelativeToHome(scope.rootPath, machine.homeDir ?? undefined);
@@ -137,21 +150,32 @@ function AboutBody(props: Props): React.ReactElement {
     if (phone) {
         return <View testID={props.testID}>
             <WidgetGlanceRow testID={`${props.testID}.inline`} variant="fact" mark={repository ? 'book-bookmark' : 'folder'}
-                title={repository ?? folder} tag={defaultBranchLabel} fact={teamLabel} />
+                title={repository ?? source?.name ?? folder} tag={defaultBranchLabel} fact={teamLabel} />
         </View>;
     }
     return <View testID={props.testID}>
         {repository
             ? <WidgetGlanceRow testID={`${props.testID}.repository`} variant="fact" mark="book-bookmark" title={repository} />
-            : <WidgetGlanceRow testID={`${props.testID}.folder`} variant="fact" mark="folder" title={folder} />}
+            : <WidgetGlanceRow testID={`${props.testID}.folder`} variant="fact" mark="folder" title={source?.name ?? folder} />}
         {defaultBranchLabel ? <WidgetGlanceRow testID={`${props.testID}.default-branch`} variant="fact" mark="git-branch"
             title={defaultBranchLabel} /> : null}
         {teamLabel ? <WidgetGlanceRow testID={`${props.testID}.team`} variant="fact" mark="users" title={teamLabel} /> : null}
     </View>;
 }
 
+/** Scripts (lab p-overview HOME / HIDDEN): the widget's Review opens this checkout's Scripts page. */
+function ScriptsBody(props: Props): React.ReactElement {
+    const navigation = useProjectNavigation(props.workspace, props.checkout);
+    const { href, router } = navigation;
+    const openScripts = React.useCallback(() => router.push(href('scripts') as Parameters<typeof router.push>[0]), [href, router]);
+    const workspace = resolveProjectScriptsWorkspace(props.workspace);
+    if (!workspace) return <UnavailableInstalledWidget
+        unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} />;
+    return <ProjectScriptsBody workspace={workspace} presentation="widget" onOpenScripts={openScripts} testID={props.testID} />;
+}
+
 function CodeBody(props: Props): React.ReactElement {
-    const scope = useScope(props.workspace);
+    const scope = useScope(props.checkout);
     const navigation = useProjectNavigation(props.workspace, props.checkout);
     const scopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(props.workspace.workspaceId, props.workspace.serverId));
     const browser = useRepositoryTreeBrowserState(tryBuildWorkspaceCacheKey(scope) ?? '');
@@ -167,11 +191,15 @@ function CodeBody(props: Props): React.ReactElement {
 }
 
 function ReadmeBody(props: Props): React.ReactElement {
-    const scope = useScope(props.workspace);
+    const scope = useScope(props.checkout);
+    const visible = useDestinationVisibility();
     const scopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(props.workspace.workspaceId, props.workspace.serverId));
     const key = tryBuildWorkspaceCacheKey(scope);
     const directoryRevision = useWorkspaceRepositoryDirectoryRevision(key);
     const reachability = useCheckoutReachability(scope);
+    // Presence first, as Files and a Review diff row: a read that failed before the Machine answered reads again once it has.
+    const presence = resolveCheckoutReadPresence(reachability, true);
+    const presenceSettled = presence === null;
     const [read, setRead] = React.useState<Readonly<{ key: string | null; kind: 'ready'; path: string | null }> | Readonly<{ key: string | null; kind: 'error' }> | null>(null);
     const [refresh, setRefresh] = React.useState(0);
     React.useEffect(() => {
@@ -181,16 +209,15 @@ function ReadmeBody(props: Props): React.ReactElement {
             setRead(result.ok ? { key, kind: 'ready', path: readProjectReadmePath(result.entries) } : { key, kind: 'error' });
         }).catch(() => { if (current) setRead({ key, kind: 'error' }); });
         return () => { current = false; };
-    }, [scope, key, refresh, directoryRevision]);
+    }, [scope, key, refresh, directoryRevision, presenceSettled]);
     // The README waits for its machine (lab p-code STATES 4); the page above says why.
-    if (reachability.unreachable && read?.kind !== 'ready') return <CheckoutUnreachableState reachability={reachability} testID={`${props.testID}-unreachable`} />;
-    if (!read || read.key !== key) return <UnavailableInstalledWidget unresolved={{ state: 'loading', reasonCode: 'widget_project_readme_loading' }} testID={props.testID} />;
-    // One state, one message, its next action beside it (the same line states as Local changes).
-    if (read.kind === 'error') return <SurfaceStateCard testID={props.testID} size="line" kind="error"
+    if (presence === 'unreachable' && read?.kind !== 'ready') return <CheckoutUnreachableState reachability={reachability} testID={`${props.testID}-unreachable`} />;
+    if (!read || read.key !== key || (presence === 'pending' && read.kind === 'error')) return <UnavailableInstalledWidget unresolved={{ state: 'loading', reasonCode: 'widget_project_readme_loading' }} testID={props.testID} />;
+    if (read.kind === 'error') return <SurfaceStateCard testID={props.testID} replacesContent kind="error"
         title={t('projects.code.readUnavailable')} action={{ label: t('common.retry'), onPress: () => setRefresh(value => value + 1) }} />;
-    if (!read.path) return <SurfaceStateCard testID={props.testID} size="line" kind="empty" title={t('projects.widgets.readmeMissing')} />;
+    if (!read.path) return <SurfaceStateCard testID={props.testID} replacesContent kind="empty" title={t('projects.widgets.readmeMissing')} />;
     return <View testID={props.testID}><WorkspaceFileDetailsView scopeId={scopeId} scope={scope} filePath={read.path} presentation="panel"
-        targetKind="project" workspaceRefId={props.workspace.workspaceId} /></View>;
+        embeddedActive={visible} targetKind="project" workspaceRefId={props.workspace.workspaceId} /></View>;
 }
 
 /**
@@ -199,32 +226,31 @@ function ReadmeBody(props: Props): React.ReactElement {
  * machines — each with its machine and what is happening there. The status is the Projects tree's
  * own summary (`projectsTreeCheckoutFacts`), so the tree and the widget never disagree.
  */
+const CHECKOUTS_GLANCE_OTHERS = 2;
+
 function CheckoutsBody(props: Props): React.ReactElement {
-    const scope = useScope(props.workspace);
-    const { snapshot } = useWorkspaceScmSnapshotController(scope);
+    const scope = useScope(props.checkout);
+    // Branch and worktrees only.
+    const { snapshot } = useWorkspaceScmSnapshotController(scope, { detail: 'summary' });
     const navigation = useProjectNavigation(props.workspace, props.checkout);
     const navigateToOpen = useNavigateToProjectOpen();
     const checkout = props.checkout;
     const refs = useWorkspaceRefs();
-    const machines = useAllMachines();
+    const machines = useActiveMachineFacts();
     const activeAccountScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeAccountScope, scope.serverId);
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const openProject = useOpenProject();
-    const projectRefs = React.useMemo(() => refs.filter(ref => sameWorkspaceProject(ref, checkout)),
-        // The Project is the checkout's stored identity, not the prop object's.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [refs, checkout.id, checkout.serverId, checkout.machineId, checkout.rootPath, checkout.projectKey]);
+    const projectRefs = React.useMemo(() => refs.filter(ref => sameWorkspaceProject(ref, checkout)), [refs, checkout]);
     const facts = useProjectsTreeCheckoutFacts(projectRefs);
     const machineOf = (machineId: string) => machines.find(machine => machine.id === machineId) ?? null;
     // Named like the picker names it (same-named machines tell themselves apart); a machine the inventory does not list is
     // "unlisted", never its raw id.
     const machineName = (machineId: string) => getMachineDisplayName(machineOf(machineId) ?? { id: machineId, absence: 'unlisted' }, machines);
-    const refAt = (machineId: string, rootPath: string) => projectRefs.find(ref => ref.machineId === machineId
-        && normalizeWorkspaceRootPath(ref.rootPath) === normalizeWorkspaceRootPath(rootPath)) ?? null;
+    const refAt = (rootPath: string) => resolveProjectCheckoutWorkspaceRef(projectRefs, checkout, rootPath);
     const status = (ref: WorkspaceRefV1 | null) => (ref
-        ? facts.get(projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: workspaceAddressFromRefV1(ref) })) ?? null : null);
+        ? facts.get(projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: workspaceAddressFromRefV2(ref) })) ?? null : null);
     // An offline machine's checkout stays listed and says so (lab p-projects: dimmed, last-known).
     const isOffline = (machineId: string) => {
         const machine = machineOf(machineId);
@@ -239,28 +265,46 @@ function CheckoutsBody(props: Props): React.ReactElement {
             factTone: attention === 'needs-you' ? 'attention' as const : 'quiet' as const,
         };
     };
-    const here = refAt(scope.machineId, scope.rootPath);
+    const here = refAt(scope.rootPath);
     const worktrees = sortRepoWorktreeRows(filterVisibleRepoWorktreeRows(snapshot?.repo.worktrees ?? []))
         .filter(worktree => normalizeWorkspaceRootPath(worktree.path) !== normalizeWorkspaceRootPath(scope.rootPath));
-    const listed = new Set([here, ...worktrees.map(worktree => refAt(scope.machineId, worktree.path))]);
+    const listed = new Set([here, ...worktrees.map(worktree => refAt(worktree.path))]);
     const others = projectRefs.filter(ref => !listed.has(ref));
+    const [showAll, setShowAll] = React.useState(false);
+    const needsYou = (ref: WorkspaceRefV1 | null) => status(ref)?.attention === 'needs-you' ? 0 : 1;
+    // Beside the page's main column this is a glance: this checkout, then the two that matter most (who needs
+    // the person first), and the rest one press away. Array.sort is stable, so ties keep their listed order.
+    // One label rule across this checkout, its worktrees and its other checkouts (QA-PROJECTS D19).
+    const displayNames = resolveWorkspaceRefDisplayNames(projectRefs);
+    const namesByRef = new Map(projectRefs.map((ref, index) => [ref, displayNames[index]!]));
+    const labels = labelProjectCheckouts([
+        { branch: snapshot?.branch.head ?? status(here)?.branch ?? null, folder: resolveWorkspaceRefDisplayName(checkout) },
+        ...worktrees.map(worktree => ({ branch: worktree.branch ?? null, folder: resolveWorkspacePathBasenameV1(worktree.path) ?? worktree.path })),
+        ...others.map(ref => ({ branch: status(ref)?.branch ?? null, folder: namesByRef.get(ref)! })),
+    ]);
+    const rows = [
+        ...worktrees.map(worktree => ({ rank: needsYou(refAt(worktree.path)), row: <WidgetGlanceRow key={worktree.path} testID={`${props.testID}.worktree:${worktree.id ?? worktree.path}`} mark="desktop"
+            title={labels[1 + worktrees.indexOf(worktree)]!} {...fact(scope.machineId, refAt(worktree.path))}
+            onPress={() => navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0])} /> })),
+        ...others.map(ref => ({ rank: needsYou(ref), row: <WidgetGlanceRow key={projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: workspaceAddressFromRefV2(ref) })} testID={`${props.testID}.checkout:${ref.id}`} mark="desktop"
+            title={labels[1 + worktrees.length + others.indexOf(ref)]!} {...fact(workspaceScopeFromProject(ref, ref.rootPath).machineId, ref)}
+            onPress={() => fireAndForget(openProject(ref.id, { serverId: ref.serverId }), { tag: 'ProjectWidget.openCheckout' })} /> })),
+    ].sort((left, right) => left.rank - right.rank);
+    const hidden = showAll ? 0 : Math.max(0, rows.length - CHECKOUTS_GLANCE_OTHERS);
     return <View testID={props.testID}>
         <WidgetGlanceRow testID={`${props.testID}.here`} mark="desktop" {...(isOffline(scope.machineId) ? {} : { tag: t('projects.checkouts.here') })}
-            title={snapshot?.branch.head ?? status(here)?.branch ?? resolveWorkspaceRefDisplayName(checkout)}
+            title={labels[0]!}
             {...fact(scope.machineId, here)} />
-        {worktrees.map(worktree => <WidgetGlanceRow key={worktree.path} testID={`${props.testID}.worktree:${worktree.id ?? worktree.path}`} mark="desktop"
-            title={worktree.branch ?? worktree.path} {...fact(scope.machineId, refAt(scope.machineId, worktree.path))}
-            onPress={() => navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0])} />)}
-        {others.map(ref => <WidgetGlanceRow key={`${ref.serverId}:${ref.machineId}:${ref.id}:${ref.rootPath}`} testID={`${props.testID}.checkout:${ref.id}`} mark="desktop"
-            title={status(ref)?.branch ?? resolveWorkspaceRefDisplayName(ref)} {...fact(ref.machineId, ref)}
-            onPress={() => fireAndForget(openProject(ref.id, { serverId: ref.serverId }), { tag: 'ProjectWidget.openCheckout' })} />)}
+        {(hidden > 0 ? rows.slice(0, CHECKOUTS_GLANCE_OTHERS) : rows).map(entry => entry.row)}
+        {hidden > 0 ? <WidgetGlanceRow testID={`${props.testID}.more`} variant="fact" mark="caret-down"
+            title={t('projects.checkouts.more', { count: hidden })} onPress={() => setShowAll(true)} /> : null}
         <WidgetGlanceRow testID={`${props.testID}.open-elsewhere`} variant="fact" mark="plus" title={t('projects.checkouts.openElsewhere')}
             onPress={() => navigateToOpen(buildProjectCheckoutOpenRoute(props.workspace, snapshot?.branch.head))} />
     </View>;
 }
 
 function ChangesBody(props: Props): React.ReactElement {
-    const scope = useScope(props.workspace);
+    const scope = useScope(props.checkout);
     const navigation = useProjectNavigation(props.workspace, props.checkout);
     const lifetime = captureActiveServerAccountScopeLifetime();
     const scopeKey = tryBuildWorkspaceCacheKey(scope);
@@ -272,14 +316,14 @@ function ChangesBody(props: Props): React.ReactElement {
         return () => { mounted.current = false; };
     }, []);
     const isCurrent = () => Boolean(lifetime?.isCurrent()) && currentScopeKey.current === scopeKey;
-    const openReview = (path?: string, walkthrough = false) => {
+    const openReview = (path?: string) => {
         if (!mounted.current || !isCurrent() || !lifetime || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return;
         const href = navigation.href('changes', undefined, scope.rootPath, undefined,
-            { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: walkthrough ? 'walkthrough' : 'files' });
+            { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'files' });
         navigation.router.push(href as Parameters<typeof navigation.router.push>[0]);
         // The source widget unmounts during this intended route promotion; changing its scope still retires the request.
         if (path) requestActiveReviewFileForComparison(activeReviewFileKeyForWorkspace(scope), path, { kind: 'workingTree' }, isCurrent);
     };
     return <WorkspaceLocalChangesBody key={tryBuildWorkspaceCacheKey(scope)} scope={scope} onOpenReview={path => openReview(path)}
-        onWalkThrough={() => openReview(undefined, true)} testID={props.testID} />;
+        testID={props.testID} />;
 }

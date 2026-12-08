@@ -6,7 +6,6 @@ import {
 } from '@/voice/session/voiceAdapterRegistry';
 import type { VoiceContextSink } from './VoiceContextSink';
 import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoiceProviderId';
-import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 
 function createProjectedContextSink(adapterId: string, voiceSettings: unknown): VoiceContextSink | null {
     const channel = resolveVoiceAdapterContextChannel(adapterId, voiceSettings);
@@ -14,7 +13,7 @@ function createProjectedContextSink(adapterId: string, voiceSettings: unknown): 
     return {
         hostAuthoredContext: channel.hostAuthoredContext,
         sendContextualUpdate: (_sessionId, update, contextClass) => channel.sendContextualUpdate(update, contextClass),
-        sendTextMessage: (_sessionId, text) => channel.sendTextMessage(text),
+        sendTextMessage: (_sessionId, text, context) => channel.sendTextMessage(text, context),
         ...(channel.announceAssistantText
             ? { announceAssistantText: (_sessionId: string, text: string) => channel.announceAssistantText?.(text) }
             : {}),
@@ -30,8 +29,8 @@ function resolveActiveOwnerAdapterId(): string | null {
 }
 
 export function getVoiceContextSinkForSession(_sessionId: string): VoiceContextSink | null {
-    const settings = storage.getState().settings as any;
-    const voiceSettings = voiceSettingsParse(settings?.voice);
+    // The settings owner already normalized this state at ingress.
+    const voiceSettings = storage.getState().settings.voice;
     const activeOwnerAdapterId = resolveActiveOwnerAdapterId();
     if (activeOwnerAdapterId) {
         return createProjectedContextSink(activeOwnerAdapterId, voiceSettings);

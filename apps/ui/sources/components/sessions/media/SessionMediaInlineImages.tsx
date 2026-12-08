@@ -16,9 +16,11 @@ import {
     resolveSessionMediaInlineImageLayout,
 } from '@/components/sessions/media/resolveSessionMediaInlineImageLayout';
 import { SessionMediaVideoPreview } from '@/components/sessions/media/SessionMediaVideoPreview';
+import { SessionMediaTileState } from '@/components/sessions/media/SessionMediaTileState';
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { useTranscriptNativeItemReveal } from '@/components/sessions/transcript/viewport/shell/renderer/TranscriptNativeItemReveal';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type {
     SessionMediaInlineImageAvailableSummary,
     SessionMediaInlineMediaSummary,
@@ -103,11 +105,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderWidth: 2,
         borderColor: theme.colors.border.focus,
     },
-    videoLabel: {
-        marginTop: theme.space.s6,
+    recordingStatus: {
+        marginTop: theme.space.s4,
+        maxWidth: 168,
         color: theme.colors.text.secondary,
-        textAlign: 'center',
-        paddingHorizontal: theme.space.s8,
     },
 }));
 
@@ -123,24 +124,43 @@ function isInlineVideo(
     return 'mediaKind' in media && media.mediaKind === 'video';
 }
 
+/** A browser recording reads as what it is; its generated file name is never its title (RU2 J2). */
+function displayName(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string {
+    return isInlineVideo(media) && media.browserRecording ? t('files.sessionMedia.browserRecording') : media.name;
+}
+
+function recordingStatus(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string | undefined {
+    return media.browserRecording?.outcomeReason === 'policy_revoked'
+        ? t('browserRecording.status.stoppedForPrivacy')
+        : undefined;
+}
+
+function RecordingStatusLabel({ media }: Readonly<{
+    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
+}>): React.ReactElement | null {
+    const status = recordingStatus(media);
+    return status ? <Text variant="meta" style={stylesheet.recordingStatus}>{status}</Text> : null;
+}
+
 function resolveInlineImageAccessibilityLabel(media: SessionMediaInlineImageSummary): string {
-    if (media.category === 'attachment') {
-        return t('files.sessionMedia.attachmentImageA11y', { name: media.name });
-    }
-    if (media.category === 'tool-artifact') {
-        return t('files.sessionMedia.toolArtifactImageA11y', { name: media.name });
-    }
-    return t('files.sessionMedia.generatedImageA11y', { name: media.name });
+    const status = media.status !== 'unavailable' ? recordingStatus(media) : undefined;
+    const label = media.category === 'attachment'
+        ? t('files.sessionMedia.attachmentImageA11y', { name: media.name })
+        : media.category === 'tool-artifact'
+            ? t('files.sessionMedia.toolArtifactImageA11y', { name: media.name })
+            : t('files.sessionMedia.generatedImageA11y', { name: media.name });
+    return status ? `${label}. ${status}` : label;
 }
 
 function resolveInlineVideoAccessibilityLabel(media: SessionMediaInlineVideoAvailableSummary): string {
-    if (media.category === 'attachment') {
-        return t('files.sessionMedia.attachmentVideoA11y', { name: media.name });
-    }
-    if (media.category === 'tool-artifact') {
-        return t('files.sessionMedia.toolArtifactVideoA11y', { name: media.name });
-    }
-    return t('files.sessionMedia.generatedVideoA11y', { name: media.name });
+    const status = recordingStatus(media);
+    const name = displayName(media);
+    const label = media.category === 'attachment'
+        ? t('files.sessionMedia.attachmentVideoA11y', { name })
+        : media.category === 'tool-artifact'
+            ? t('files.sessionMedia.toolArtifactVideoA11y', { name })
+            : t('files.sessionMedia.generatedVideoA11y', { name });
+    return status ? `${label}. ${status}` : label;
 }
 
 function SessionMediaInlineVideoTile(props: Readonly<{
@@ -150,12 +170,12 @@ function SessionMediaInlineVideoTile(props: Readonly<{
     originRef: React.RefObject<View | null>;
     onOpenPreview: () => void;
 }>): React.ReactElement {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     const preview = useFilePreviewSource(props.previewInput);
     const accessibilityLabel = resolveInlineVideoAccessibilityLabel(props.media);
 
     return (
+        <View>
         <Pressable
             ref={props.originRef}
             testID={`${props.testIdPrefix}-inline-video:${props.media.path}`}
@@ -173,18 +193,18 @@ function SessionMediaInlineVideoTile(props: Readonly<{
                     accessibilityLabel={accessibilityLabel}
                 />
             ) : (
-                <View style={styles.placeholder}>
-                    <Icon
-                        name={preview.status === 'error' ? 'warning-circle' : 'video-camera'}
-                        size={24}
-                        color={theme.colors.text.secondary}
-                    />
-                    <Text style={styles.videoLabel} numberOfLines={2}>
-                        {props.media.name}
-                    </Text>
-                </View>
+                // No first frame here: say so in words; the viewer explains why and offers Retry.
+                <SessionMediaTileState
+                    icon="video-camera"
+                    iconSize={24}
+                    label={preview.status === 'error'
+                        ? t('files.sessionMedia.noPreview')
+                        : props.media.browserRecording ? undefined : props.media.name}
+                />
             )}
         </Pressable>
+        <RecordingStatusLabel media={props.media} />
+        </View>
     );
 }
 
@@ -250,9 +270,12 @@ function SessionMediaInlineImageTile(props: Readonly<{
                     props.onOpenPreview(props.imageIndex);
                 }
                 : undefined}
-            placeholder={(
+            placeholder={preview.status === 'error' ? (
+                // No picture here: say so in words, as the video tile does; the hint and the viewer carry the rest.
+                <SessionMediaTileState icon="warning-circle" iconSize={20} label={t('files.sessionMedia.noPreview')} />
+            ) : (
                     <Icon
-                        name={preview.status === 'error' ? 'warning-circle' : 'image'}
+                        name="image"
                         size={20}
                         color={theme.colors.text.secondary}
                     />
@@ -260,6 +283,7 @@ function SessionMediaInlineImageTile(props: Readonly<{
         />
         {props.number !== undefined ? <ImageNumberBadge number={props.number} /> : null}
         {props.ringed ? <View pointerEvents="none" style={stylesheet.ring} testID={`${props.testIdPrefix}-inline-image-ring:${props.media.path}`} /> : null}
+        <RecordingStatusLabel media={props.media} />
         </View>
     );
 }
@@ -268,7 +292,6 @@ function SessionMediaInlineInertTile(props: Readonly<{
     media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
     testIdPrefix: string;
 }>): React.ReactElement {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     const video = isInlineVideo(props.media);
     const size = video
@@ -279,6 +302,7 @@ function SessionMediaInlineInertTile(props: Readonly<{
         });
 
     return (
+        <View>
         <View
             testID={`${props.testIdPrefix}-inline-${video ? 'video' : 'image'}:${props.media.path}`}
             accessibilityRole="image"
@@ -287,18 +311,13 @@ function SessionMediaInlineInertTile(props: Readonly<{
                 : resolveInlineImageAccessibilityLabel(props.media)}
             style={[styles.tile, size]}
         >
-            <View style={styles.placeholder}>
-                <Icon
-                    name={video ? 'video-camera' : 'image'}
-                    size={video ? 24 : 22}
-                    color={theme.colors.text.secondary}
-                />
-                {video ? (
-                    <Text style={styles.videoLabel} numberOfLines={2}>
-                        {props.media.name}
-                    </Text>
-                ) : null}
-            </View>
+            <SessionMediaTileState
+                icon={video ? 'video-camera' : 'image'}
+                iconSize={video ? 24 : 22}
+                label={video ? displayName(props.media) : undefined}
+            />
+        </View>
+        <RecordingStatusLabel media={props.media} />
         </View>
     );
 }
@@ -390,7 +409,8 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                 key,
                 stageItem: {
                     kind: isInlineVideo(media) ? 'video' : 'image',
-                    title: media.name,
+                    title: displayName(media),
+                    subtitle: recordingStatus(media),
                     source: resolvePreviewInput(media),
                     sizeBytes: media.sizeBytes ?? null,
                     alphaCapable: !isInlineVideo(media) && resolveFileViewerKind({ path: media.path, mimeType: media.mimeType }).alphaCapable,
@@ -401,7 +421,10 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
         });
     }, [props.fileOpenEnabled, props.media, props.onOpenPath, resolvePreviewInput]);
     const openStage = (stageIndex: number) => {
-        const items = images.flatMap((entry) => (entry.stageItem ? [{ ...entry.stageItem, originRef: originRefFor(entry.key) }] : []));
+        const targetSession = props.sessionId ? { sessionId: props.sessionId,
+            serverId: props.workspaceScope?.serverId ?? getActiveServerSnapshot().serverId } : undefined;
+        const items = images.flatMap((entry) => (entry.stageItem ? [{ ...entry.stageItem,
+            ...(targetSession ? { targetSession } : {}), originRef: originRefFor(entry.key) }] : []));
         if (items.length > 0) stage.open(items, Math.min(stageIndex, items.length - 1));
     };
 

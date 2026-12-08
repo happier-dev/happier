@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { t } from '@/text';
 import * as Unistyles from 'react-native-unistyles';
 import { expect, it, vi } from 'vitest';
-import { WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { proposeWidgetInputDefaultBindingsV1, WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { createDeferred, renderScreen, renderHook, flushHookEffects } from '@/dev/testkit';
 import { useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
@@ -10,6 +11,7 @@ import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/wi
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createUsageQueryBatchFetchBoundary } from '@/dev/testkit/harness/usageQueryBatchHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -29,11 +31,12 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { SessionSystemRecordStoredSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol';
+import { SessionSystemRecordStoredSchema} from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { HappierDataMetric, StackedSeriesChart, type HappierSeries } from '@happier-dev/plugin-ui/presentation';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { readUsageWidgetPageContext, readUsageWidgetPageScope } from '@/components/settings/usage/usageWidgetPageContext';
-import { ConfiguredWidgetRefusal } from '@/components/widgets/InstalledWidgetSurface';
+import { ConfiguredWidgetRefusal, WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 import { createSessionBoardSourceAvailabilityResolver } from '@/components/sessions/board/sessionBoardItemPresentation';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -53,6 +56,9 @@ import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoard
 import { createWorkBoardAccountStore } from '@/components/boards/model/workBoardAccountStore';
 import { useBoardWidgets } from '@/components/boards/model/useBoardContent';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 // Statically imported surface consumers reach Sync; install its external Socket boundary before that graph loads.
 vi.mock('socket.io-client', async importOriginal =>
@@ -60,27 +66,115 @@ vi.mock('socket.io-client', async importOriginal =>
 
 // The physical browser frame is the platform boundary; the bundle, renderer,
 // viewer runtime, capability admission and bridge remain real.
+const frames = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
-    BrowserViewFrame: () => React.createElement('BrowserViewFrame', { testID: 'html-copy-frame' }),
+    BrowserViewFrame: (props: Readonly<{ engine?: Record<string, unknown> }>) => {
+        if (props.engine) frames.push(props.engine);
+        return React.createElement('BrowserViewFrame', { testID: 'html-copy-frame' });
+    },
 }));
 
 installDisconnectedServerSocketBoundary();
 
-it('says another Account\u2019s saved definition is unavailable as one durable sentence, never as a start-up state', async () => {
+it('keeps seven widget target readers quiet for Profile clocks while a personal connection withdrawal still reaches each reader', async () => {
+    const surface = { pluginId: 'com.acme.metrics', localId: 'widget' };
+    const value = { service: { pluginId: surface.pluginId, localId: 'cloud' }, accountId: 'mine' };
+    const profile = AccountProfileSchema.parse({ id: 'viewer', connectedAccountsV4: [{ ref: value, status: 'connected', authenticationModeId: 'token',
+        configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] }] });
+    const http = createHomeHubArtifactHttpBoundary('viewer', profile);
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-profile-facts.test', accountId: 'viewer', request: http.request });
+    const viewer = getActiveServerAccountScope()!;
+    storage.getState().applyProfile(profile);
+    const definition = { kind: 'installed', surface } as const;
+    const projection = widgetProjectionOf([{ ...surface, target: 'app', homeDefault: 'shown' }], {
+        [surface.pluginId]: widgetInstalledPackage(surface.pluginId, 'Metrics'),
+    });
+    const descriptor: WidgetCandidate = { ...readWidgetDescriptor(projection, definition)!,
+        inputs: { fields: [{ path: 'connection', title: 'Connection', widget: 'select', connectedAccountOptions: true }] },
+        inputSchema: { type: 'object', properties: { connection: { type: 'object', properties: { service: { type: 'object',
+            properties: { pluginId: { type: 'string' }, localId: { type: 'string' } }, required: ['pluginId', 'localId'], additionalProperties: false },
+            accountId: { type: 'string' } }, required: ['service', 'accountId'], additionalProperties: false } }, additionalProperties: false } };
+    const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
+        machineId: null, serverId: viewer.serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    const observations: ConfiguredWidgetTargetResolution[][] = Array.from({ length: 7 }, () => []);
+    const instances: WidgetInstanceV1[] = observations.map((_, index) => ({ v: 1, id: `pin-${index}`, definition,
+        bindings: { connection: { kind: 'value', value } } }));
+    function Probe({ index }: { index: number }) {
+        const result = useConfiguredWidgetTarget({ scope: { ...viewer, owner: { kind: 'home' } }, instance: instances[index]!, descriptor,
+            providedContext: {}, appRuntime: runtime });
+        observations[index]!.push(result);
+        return null;
+    }
+    const screen = await renderScreen(<>{observations.map((_, index) => <Probe key={index} index={index} />)}</>);
+    try {
+        await vi.waitFor(() => expect(observations.map(rows => rows.at(-1))).toEqual(Array(7).fill(expect.objectContaining({ status: 'ready' }))));
+        await flushHookEffects();
+        const initial = observations.map(rows => rows.length);
+        for (let timestamp = 1; timestamp <= 3; timestamp++) {
+            await act(async () => { storage.getState().applyProfile({ ...profile, timestamp }); });
+        }
+        expect(observations.map((rows, index) => rows.length - initial[index]!)).toEqual(Array(7).fill(0));
+        expect(storage.getState().profile.timestamp).toBe(3);
+        await act(async () => { storage.getState().applyProfile({ ...profile, timestamp: 4, connectedAccountsV4: [] }); });
+        expect(observations.map(rows => rows.at(-1)?.status)).toEqual(Array(7).fill('denied'));
+        await act(async () => { storage.getState().applyProfile({ ...profile, timestamp: 5 }); });
+        expect(observations.map(rows => rows.at(-1)?.status)).toEqual(Array(7).fill('ready'));
+    } finally { await screen.unmount(); await connection.dispose(); }
+});
+
+it('settles the frame title from the installed body read without a second definition request', async () => {
+    const http = createHomeHubArtifactHttpBoundary('viewer');
+    const request = vi.spyOn(http, 'request');
+    const definitionReads = () => request.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith('/v1/artifacts/')).length;
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-title-settlement.test', accountId: 'viewer', request: http.request });
+    const scope = { ...getActiveServerAccountScope()!, owner: { kind: 'home' as const } };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'unavailable-title', definition: {
+        kind: 'installed', surface: { pluginId: 'missing-plugin', localId: 'home' },
+    }, bindings: {} };
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'establishing' as const,
+        interactionEnabled: false, machineId: null, serverId: scope.serverId, platform: 'web' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' as const },
+        reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
+    let title: ReturnType<typeof useWidgetFrameTitle>['title'] = '';
+    function Frame(props: { runtime: React.ComponentProps<typeof AppShellPluginUiProjectionValueProvider>['value'] }) {
+        const frame = useWidgetFrameTitle(instance, null);
+        title = frame.title;
+        return <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={{}}
+            appRuntime={props.runtime} recordRevision="title:1" presentation="content" testID="title-body"
+            onDefinitionRead={frame.onDefinitionRead} />;
+    }
+    const render = (value: React.ComponentProps<typeof AppShellPluginUiProjectionValueProvider>['value']) =>
+        <AppShellPluginUiProjectionValueProvider value={value}><Frame runtime={value} /></AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(render(runtime));
+    try {
+        expect(typeof title).not.toBe('string');
+        expect(definitionReads()).toBe(0);
+        await screen.update(render({ ...runtime, phase: 'unavailable', unavailableReasonCode: 'plugin_runtime_unavailable' }));
+        expect(screen.tree.root.findAllByType(SurfaceStateCard).map(card => card.props.kind)).toContain('unavailable');
+        expect(title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
+        expect(definitionReads()).toBe(0);
+    } finally { await screen.unmount(); await connection.dispose(); }
+});
+
+it('explains another Account\u2019s saved definition as a neutral durable fact with its host\u2019s About, never as a start-up state', async () => {
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://private-definition.test', accountId: 'viewer', request: http.request });
     const viewer = getActiveServerAccountScope()!;
     const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
         machineId: 'machine-1', serverId: viewer.serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
         clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
-    const screen = await renderScreen(<WidgetSurface scope={{ serverId: viewer.serverId, accountId: 'dashboard-owner', owner: { kind: 'home' } }}
+    const about = vi.fn();
+    const screen = await renderScreen(<WidgetAboutContext.Provider value={about}><WidgetSurface scope={{ serverId: viewer.serverId, accountId: 'dashboard-owner', owner: { kind: 'home' } }}
         instance={{ v: 1, id: 'private-copy', definition: { kind: 'artifact', artifactId: 'owner-private-definition' }, bindings: {} }} descriptor={null}
-        providedContext={{}} appRuntime={runtime} recordRevision="private:1" presentation="content" testID="private-definition" />);
+        providedContext={{}} appRuntime={runtime} recordRevision="private:1" presentation="content" testID="private-definition" /></WidgetAboutContext.Provider>);
     try {
         const cards = screen.tree.root.findAllByType(SurfaceStateCard);
         expect(cards).toHaveLength(1);
-        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', title: t('projects.widgets.definitionUnavailable') });
-        expect(cards[0]!.props.reason).toBeUndefined();
+        // Which kind of unavailable, and why: the definition stays its maker's (lab p-overview TEAM).
+        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', layout: 'inline', title: t('projects.widgets.definitionUnavailable'),
+            reason: t('projects.widgets.definitionUnavailableReason') });
+        await screen.pressByTestIdAsync('private-definition-about');
+        expect(about).toHaveBeenCalledTimes(1);
     } finally { await screen.unmount(); await connection.dispose(); }
 });
 
@@ -145,6 +239,43 @@ it('renders an exact saved definition while unrelated layout reads remain pendin
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Exact saved data'));
     } finally {
         finishLayout(Response.json({ error: 'not_found' }, { status: 404 }));
+        await screen.unmount();
+        await connection.dispose();
+    }
+});
+
+it('gives an unframed saved chart the room its size declares, never its own measured box, so it cannot grow every frame', async () => {
+    const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'saved-chart', name: 'Checks',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'chart', label: 'Checks', style: 'bar', rows: [],
+            data: { kind: 'value', value: [{ x: 'Mon', y: 2 }, { x: 'Tue', y: 4 }] },
+            x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' } } } } });
+    const http = createLayoutArtifactHttpBoundary('viewer', { artifactId: definition.id, kind: 'widget-definition.v1',
+        defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value), buildHeader: buildWidgetDefinitionArtifactHeaderV1 });
+    http.seed(definition);
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://saved-chart-room.test', accountId: 'viewer', request: http.request });
+    const viewer = getActiveServerAccountScope()!;
+    const reference = { kind: 'artifact' as const, artifactId: definition.id };
+    const runtime = { phase: 'establishing' as const, interactionEnabled: false, machineId: null, serverId: null,
+        pluginUiProjection: null, pluginBrowserProjection: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    // The Artifact page's mount: no frame, no size of its own.
+    const screen = await renderScreen(<WidgetSurface scope={{ ...viewer, owner: { kind: 'home' } }}
+        instance={{ v: 1, id: 'artifact-view:saved-chart', definition: reference, bindings: {} }}
+        descriptor={describeAuthoredWidgetDefinitionV1(definition, reference, null)} providedContext={{}}
+        recordRevision="saved-chart:1" appRuntime={runtime} presentation="content" testID="artifact" />);
+    const plotHeight = () => Math.max(...screen.findByTestId('plugin-declarative-chart')!.findAll(node =>
+        typeof node.type === 'string' && typeof node.props.style?.height === 'number').map(node => node.props.style.height as number));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-declarative-chart')).not.toBeNull());
+        const box = screen.findByTestId('artifact.geometry')!;
+        await React.act(async () => { box.props.onLayout({ nativeEvent: { layout: { width: 900, height: 300 } } }); });
+        const settled = plotHeight();
+        // The chart drew taller than its room (its labels and Details row), so the box grew: the room must not follow.
+        await React.act(async () => { box.props.onLayout({ nativeEvent: { layout: { width: 900, height: 300 + 88 } } }); });
+        await React.act(async () => { box.props.onLayout({ nativeEvent: { layout: { width: 900, height: 300 + 2 * 88 } } }); });
+        expect(plotHeight()).toBe(settled);
+    } finally {
         await screen.unmount();
         await connection.dispose();
     }
@@ -278,7 +409,7 @@ it.each([['artifact', 'home'], ['artifact', 'project'], ['inline', 'sessionBoard
     const containingSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'destination', metadata: null });
     const features = createRootLayoutFeaturesResponse();
     if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', true)) throw new Error('Expected the Board feature');
-    const connection = await restoreServerAccountForTest({ serverUrl: `https://saved-builtin-${owner}.test`, accountId: 'viewer', request: createSessionReadBatchFetchBoundary(async (url, init) => {
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://saved-builtin-${owner}.test`, accountId: 'viewer', request: createUsageQueryBatchFetchBoundary(createSessionReadBatchFetchBoundary(async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/machines') return Response.json({ machines: [] });
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
@@ -290,7 +421,7 @@ it.each([['artifact', 'home'], ['artifact', 'project'], ['inline', 'sessionBoard
         const tokens = { input: total - 5, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total };
         const cost = { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' };
         return Response.json({ v: 1, totals: { eventCount: 1, tokens, cost }, series: [{ bucketStartMs: start, bucketEndMs: start + 86_400_000, eventCount: 1, tokens, cost }] });
-    }) });
+    })) });
     const viewer = getActiveServerAccountScope();
     if (!viewer) throw new Error('Expected current viewer');
     // Shared Session content is an inline copy, never a foreign private Account reference.
@@ -343,6 +474,7 @@ it.each([['artifact', 'home'], ['artifact', 'project'], ['inline', 'sessionBoard
 
 it.each(['declarative', 'html', 'installed'] as const)('renders a published inline %s through Session Board presence and real WidgetSurface admission', async kind => {
     const { SessionWidgetHost } = await import('@/components/sessions/board/SessionWidgetHost');
+    if (kind === 'html') await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const connection = await restoreServerAccountForTest({ serverUrl: `https://session-inline-${kind}.test`,
         serverIdentityId: `srv_session_inline_${kind}`, accountId: 'viewer', request: http.request });
@@ -360,13 +492,13 @@ it.each(['declarative', 'html', 'installed'] as const)('renders a published inli
     const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: definition.name, frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
         source: { kind: 'widget', instance: { v: 1, id: 'published-copy', definition: { kind: 'inline', definition }, bindings: {} } } });
     vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
-    const body = (executableCurrentness: 'current' | 'stale') => <InjectedAuthProvider credentials={connection.credentials}>
+    const body = (bodyActive: boolean) => <InjectedAuthProvider credentials={connection.credentials}>
         <SessionWidgetHost serverId={viewer.serverId} sessionId="destination-session"
             item={{ itemId: 'published-copy', revision: 'fixture:1', state: { kind: 'ready', item } }}
             resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver({ hostedHtmlRendererAvailable: true })}
-            host="details" primaryHost="details" density="compact" canEdit={false} executableCurrentness={executableCurrentness} testID="published-copy" />
+            host="details" bodyActive={bodyActive} density="compact" canEdit={false} testID="published-copy" />
     </InjectedAuthProvider>;
-    const screen = await renderScreen(body('current'));
+    const screen = await renderScreen(body(true));
     try {
         if (kind === 'declarative') await vi.waitFor(() => expect(screen.getTextContent()).toContain('Published result'));
         else if (kind === 'html') {
@@ -376,8 +508,11 @@ it.each(['declarative', 'html', 'installed'] as const)('renders a published inli
                 expect(screen.tree.root.findAllByType(HostedHtmlSurfaceAdapter), JSON.stringify(screen.tree.toJSON())).toHaveLength(1);
             });
             expect(screen.tree.root.findByType(HostedHtmlSurfaceAdapter).props.source).toEqual(definition.body.kind === 'html' ? definition.body.source : null);
-            await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' }).length).toBeGreaterThan(0));
-            await screen.update(body('stale'));
+            await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' }).length,
+                JSON.stringify(screen.tree.root.findAllByType(SurfaceStateCard).map(node => ({
+                    kind: node.props.kind, diagnosticCode: node.props.diagnosticCode,
+                })))).toBeGreaterThan(0));
+            await screen.update(body(false));
             await vi.waitFor(() => expect(screen.tree.root.findAllByType(HostedHtmlSurfaceAdapter)).toHaveLength(0));
             expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' })).toHaveLength(0);
         } else {
@@ -400,7 +535,7 @@ it.each([
     boardHttp.seed(board);
     let usageReads = 0;
     const connection = await restoreServerAccountForTest({ serverUrl: `https://usage-${bindingKind}-admission.test`,
-        accountId: 'viewer', request: async (url, init) => {
+        accountId: 'viewer', request: createUsageQueryBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/machines') return Response.json({ machines: [] });
             if (host === 'workBoard' && (path === '/v1/features' || path === '/v1/features/authenticated')) return Response.json(createRootLayoutFeaturesResponse());
@@ -411,7 +546,7 @@ it.each([
                 tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
                 cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } };
             return Response.json({ v: 1, totals, breakdowns: { agent: [{ key: 'codex', ...totals }] } });
-        } });
+        }) });
     const account = getActiveServerAccountScope();
     if (!account) throw new Error('Expected current viewer Account');
     const scope: WidgetSurfaceRefV1 = { ...account, owner: host === 'home' ? { kind: 'home' }
@@ -440,7 +575,9 @@ it.each([
     const providedContext = host === 'home' ? {} : host === 'project' ? { projects: pageContext.projects! } : pageContext;
     if (host === 'workBoard') {
         await getServerFeaturesSnapshot({ serverId: account.serverId });
-        storage.getState().applyMachines([createMachineFixture({ id: 'new-relay', activeAt: Date.now() })]);
+        storage.getState().applyMachines([createMachineFixture({ id: 'new-relay', activeAt: Date.now(), access: {
+            custodian: { accountId: account.accountId, displayName: 'Viewer' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
+        } })]);
         recordMachineRequestFailed({ ...account, machineId: 'new-relay' });
         expect(resolveUiAccountActionFallbackMachineId(account)).toBeNull();
     }
@@ -505,13 +642,13 @@ it('consumes a live U5 widget in the generic Session surface through ordinary us
     const http = createHomeHubArtifactHttpBoundary('viewer');
     let total = 15;
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://session-usage-visual.test',
-        serverIdentityId: 'srv_session_usage_visual', accountId: 'viewer', request: async (url, init) => {
+        serverIdentityId: 'srv_session_usage_visual', accountId: 'viewer', request: createUsageQueryBatchFetchBoundary(async (url, init) => {
             if (new URL(String(url)).pathname !== '/v2/usage/query') return http.request(url, init);
             const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
                 tokens: { input: total - 5, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
                 cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } } };
             return Response.json(value);
-        } });
+        }) });
     const account = getActiveServerAccountScope();
     if (!account) throw new Error('Expected current viewer Account');
     const scope: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'sessionBoard', sessionId: 'session-one' } };
@@ -729,6 +866,34 @@ it('renders an HTML copy through the shared sandbox with its copied policy and r
     } finally { await screen?.unmount(); await connection.dispose(); vi.unstubAllGlobals(); }
 });
 
+it('validates the native Usage Limits input once per configured render', async () => {
+    const http = createHomeHubArtifactHttpBoundary('actor');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-usage-limits.test', accountId: 'actor', request: http.request });
+    const definition = { kind: 'builtin', id: 'usage_capacity' } as const;
+    const builtin = readWidgetDescriptor(null, definition)!;
+    const scope: WidgetSurfaceRefV1 = { serverId: connection.home.id, accountId: 'actor', owner: { kind: 'home' } };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'hub:builtin:usage_capacity', definition,
+        bindings: proposeWidgetInputDefaultBindingsV1(builtin) };
+    let schemaReads = 0;
+    let resolutions = 0;
+    const descriptor: WidgetCandidate = { ...builtin,
+        get inputSchema() {
+            schemaReads++;
+            return builtin.inputSchema;
+        },
+    };
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'ios' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    const hook = await renderHook(() => {
+        resolutions++;
+        return useConfiguredWidgetTarget({ scope, instance, descriptor, providedContext: { period: [7] }, appRuntime: runtime });
+    });
+    try {
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready' });
+        expect(schemaReads / resolutions).toBe(1);
+    } finally { await hook.unmount(); await connection.dispose(); }
+});
+
 it('retains an admitted native body during layout refresh and removes it when its Account read retires', async () => {
     const http = createHomeHubArtifactHttpBoundary('actor');
     const connection = await restoreServerAccountForTest({ serverUrl: 'http://native-app-widget.test', accountId: 'actor', request: http.request });
@@ -806,4 +971,131 @@ it('does not mount native readers while the containing document admission is sus
         await screen.update(body());
         expect(screen.tree.root.findAllByType(ProjectBuiltinWidgetBody)).toHaveLength(1);
     } finally { await screen.unmount(); await connection.dispose(); }
+});
+
+/** The guest side of the shared frame bridge, read from the physical engine the frame received. */
+function readGuestFrame(frame: Record<string, unknown>) {
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_caller_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const bridge = frame.webMessageBridge as { onMessage: (event: MessageEvent, receipt: { consumeTransientActivation: () => boolean }) => unknown };
+    let sequence = 0;
+    const send = (kind: string, payload: unknown) => bridge.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => false });
+    return { identity, send };
+}
+
+it.each([
+    // A viewer who is not the owner always gets the foreign audience, even where only the owner can write.
+    ['HTML on another Account\'s view-only shared surface', 'foreign-account', true],
+    ['HTML on a Board of a Session the viewer does not own', 'foreign-session', true],
+    // An editor of a surface or a library definition can write the HTML its owner then opens.
+    ['the owner\'s own HTML on their own surface another Account can edit', 'own-editable-surface', true],
+    ['the owner\'s HTML from a library definition shared for editing', 'own-shared-definition', true],
+    ['the owner\'s own HTML on their own Work Board that an editor can write', 'own-shared-work-board', true],
+    ['the owner\'s own HTML on their own Work Board whose writers are unknown', 'own-unknown-work-board', true],
+    // View-only and public-link shares: nobody else can change the HTML, so it keeps the owner's audience.
+    ['the owner\'s own HTML on their own view-only or public-link shared surface', 'own-view-only-surface', false],
+    ['the owner\'s HTML from a library definition shared view-only', 'own-view-shared-definition', false],
+    // A former editor's HTML stays foreign after a downgrade to view or a full revoke (S5 F1).
+    ['the owner\'s HTML from a library definition an editor wrote, now view-only', 'own-downgraded-definition', true],
+    ['the owner\'s HTML from a library definition an editor wrote, now revoked', 'own-revoked-definition', true],
+    ['the owner\'s own HTML on their own view-only shared Work Board', 'own-view-only-work-board', false],
+    ['the viewer\'s own HTML on their own surface', 'own-account', false],
+    ['the viewer\'s own HTML from their own private library definition', 'own-private-definition', false],
+    ['the viewer\'s own HTML on their own Session Board', 'own-session', false],
+] as const)('classifies %s into the foreign-HTML Action audience only when someone else owns or can write it', async (_label, shape, foreign) => {
+    const listedSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'listed-session' });
+    let listReads = 0;
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, {
+        sessionList: query => {
+            if (query.get('limit') !== '1') return [];
+            listReads += 1;
+            return [listedSession];
+        },
+    });
+    const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'html', name: 'Session reader',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+        provenance: { source: { kind: 'authored' } },
+        body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
+            requestedCapabilities: { network: 'open', hostMethods: ['context', 'executeAction'], actions: ['session.list'] } } });
+    const library = shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-private-definition'
+        || shape === 'own-downgraded-definition' || shape === 'own-revoked-definition'
+        ? createLayoutArtifactHttpBoundary('viewer', { artifactId: definition.id, kind: 'widget-definition.v1',
+            defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value), buildHeader: buildWidgetDefinitionArtifactHeaderV1 })
+        : null;
+    library?.seed(definition);
+    // The owner granted an editor access to the saved definition; its grant roster is the server's sharing fact.
+    if (shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-downgraded-definition') library?.setGrants([{ principal: { kind: 'team', teamId: 'studio' },
+        accessLevel: shape === 'own-shared-definition' ? 'edit' : 'view', createdByAccountId: 'viewer', createdAt: 1, display: { name: 'Studio' } }]);
+    // The server marked the definition when the editor wrote it; a grant change does not clear the mark.
+    if (shape === 'own-downgraded-definition' || shape === 'own-revoked-definition') library?.setWrittenByOthers(true);
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://html-audience-${shape}.test`, serverIdentityId: `srv_html-audience-${shape}`, accountId: 'viewer',
+        request: (input, init) => library && new URL(String(input)).pathname.startsWith('/v1/artifacts') ? library.request(input, init) : http.request(input, init) });
+    const viewer = getActiveServerAccountScope();
+    if (!viewer) throw new Error('Expected restored viewer Account');
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    storage.setState(state => ({ sessions: { ...state.sessions, board: createSessionFixture({ id: 'board', serverId: viewer.serverId,
+        access: createSessionAccessFixture(shape === 'foreign-session' ? 'edit' : 'owner') }) } }));
+    // Account A's shared Project dashboard, read by viewer B: the layout host admits B and keeps A as the surface Account.
+    const scope: WidgetSurfaceRefV1 = shape === 'foreign-account' ? { serverId: viewer.serverId, accountId: 'owner-a', owner: { kind: 'project', projectId: 'shared' } }
+        : shape === 'foreign-session' || shape === 'own-session' ? { ...viewer, owner: { kind: 'sessionBoard', sessionId: 'board' } }
+        : shape === 'own-shared-work-board' ? { ...viewer, owner: { kind: 'workBoard', boardId: 'edited-board' } }
+        : shape === 'own-view-only-work-board' ? { ...viewer, owner: { kind: 'workBoard', boardId: 'viewed-board' } }
+        : shape === 'own-unknown-work-board' ? { ...viewer, owner: { kind: 'workBoard', boardId: 'unknown-board' } }
+        : { ...viewer, owner: { kind: 'project', projectId: 'mine' } };
+    // WidgetArea hands over its read's fact; the Work Board store learns it from the same read that delivers the body.
+    let othersCanWrite = shape === 'own-editable-surface' ? true : shape === 'own-view-only-surface' || shape === 'foreign-account' ? false : undefined;
+    if (scope.owner.kind === 'workBoard') {
+        const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: ['edited-board', 'viewed-board', 'unknown-board', 'private-board']
+            .map(id => createWorkBoardV1({ id, name: id })) });
+        persistence.rows.set('edited-board', { ...persistence.rows.get('edited-board')!, shared: true, othersCanWrite: true });
+        persistence.rows.set('viewed-board', { ...persistence.rows.get('viewed-board')!, shared: true, othersCanWrite: false });
+        const { othersCanWrite: _unknown, ...unknown } = { ...persistence.rows.get('unknown-board')!, shared: true };
+        persistence.rows.set('unknown-board', unknown);
+        const store = createWorkBoardAccountStore(persistence.transport, () => true);
+        const releaseViews = ['edited-board', 'viewed-board', 'unknown-board', 'private-board'].map(id => store.retainView(() => () => {}, `board:${id}`));
+        await store.refresh();
+        await vi.waitFor(() => expect(['edited-board', 'viewed-board', 'unknown-board', 'private-board'].map(id => store.isBoardWritableByOthers(id)))
+            .toEqual([true, false, true, false]));
+        // BoardScreen counts a Board it has not read yet as writable by others.
+        othersCanWrite = store.isBoardWritableByOthers(scope.owner.boardId) !== false;
+        for (const release of releaseViews) release();
+    }
+    const instance: WidgetInstanceV1 = { v: 1, id: 'reader', bindings: {},
+        definition: library ? { kind: 'artifact', artifactId: definition.id } : { kind: 'inline', definition } };
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
+    frames.length = 0;
+    // Resolve the real guest bootstrap first so a cold transform is not mistaken for a pending frame.
+    await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+    // The layout host admits the shared fact with the surface it read (WidgetArea from its read; Work Boards from theirs).
+    const screen = await renderScreen(<WidgetSurface scope={scope} admittedViewer={viewer} instance={instance} descriptor={null} providedContext={{}}
+        othersCanWrite={othersCanWrite}
+        appRuntime={runtime} presentation="content" recordRevision="reader:1" isCurrent={() => true} testID="html-audience" />);
+    try {
+        await React.act(async () => { await loadPluginUiHostSupport(); });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(frames.length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
+        }, { timeout: 10_000 });
+        const guest = readGuestFrame(frames.at(-1)!);
+        let result: unknown;
+        await React.act(async () => {
+            await guest.send('ready', { ready: true });
+            await guest.send('hostApi', { wireVersion: 1, kind: 'negotiate', identity: guest.identity, apiRange: '^1.0.0' });
+            result = await guest.send('hostApi', { wireVersion: 1, kind: 'request', identity: guest.identity, requestId: 'list',
+                method: 'executeAction', payload: { action: 'session.list', input: { limit: 1 } } });
+        });
+        if (foreign) {
+            expect(result).toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'action_disabled' } } });
+            expect(listReads).toBe(0);
+        } else {
+            expect(result).toMatchObject({ kind: 'result', payload: { kind: 'result', result: {
+                sessions: [{ id: listedSession.id }],
+            } } });
+        }
+    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });

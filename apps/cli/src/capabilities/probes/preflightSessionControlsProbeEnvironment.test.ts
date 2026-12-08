@@ -1,16 +1,4 @@
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
-
-import { describe, expect, it, vi } from 'vitest';
-
-import {
-  buildConnectedServiceCredentialRecord,
-  sealAccountScopedBlobCiphertext,
-} from '@happier-dev/protocol';
-import type { ApiClient } from '@/api/api';
-import type { StoredCredentials } from '@/persistence';
+import { describe, expect, it } from 'vitest';
 
 import {
   resolvePreflightSessionControlsProbeEnvironment,
@@ -20,6 +8,19 @@ import {
 const resolveColdProbeEnvironmentFromUntrustedInput = resolvePreflightSessionControlsProbeEnvironment as unknown as (
   params: Readonly<Record<string, unknown>>,
 ) => ReturnType<typeof resolvePreflightSessionControlsProbeEnvironment>;
+
+const codexProbeRegistrySnapshot = {
+  agentDefinitionsById: new Map([['codex', {
+    runtimeSpec: {
+      id: 'codex', title: 'Codex', binaryName: 'codex', sourcePreferenceDefault: 'system-first',
+      managedInstall: null, manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+    },
+    catalogEntry: {
+      id: 'codex', cliSubcommand: 'codex', vendorResumeSupport: 'unsupported',
+      connectedAccountNativeHome: { environmentKey: 'CODEX_HOME', defaultRelativePath: '.codex' },
+    },
+  }]]),
+} satisfies NonNullable<Parameters<typeof resolvePreflightSessionControlsProbeEnvironment>[0]['registrySnapshot']>;
 
 async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T> | T): Promise<T> {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -34,6 +35,58 @@ async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T> 
 }
 
 describe('resolvePreflightSessionControlsProbeEnvironment', () => {
+  it('keeps selected Agent configuration and excludes ambient credentials', async () => {
+    const agentId = 'acme/custom-agent';
+    const resolved = await resolvePreflightSessionControlsProbeEnvironment({
+      agentId,
+      registrySnapshot: {
+        agentDefinitionsById: new Map([[agentId, {
+          runtimeSpec: {
+            id: agentId, title: 'Custom Agent', binaryName: 'custom-agent',
+            sourcePreferenceDefault: 'system-first', managedInstall: null,
+            manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+            knownEnvironmentBinDirs: [{ envVar: 'CUSTOM_INSTALL_ROOT', relativeDir: 'bin' }],
+            alternativeBinaryFallbackEnabledEnvVar: 'CUSTOM_FALLBACK_ENABLED',
+          },
+          catalogEntry: {
+            id: agentId, cliSubcommand: agentId, vendorResumeSupport: 'unsupported',
+            connectedAccountNativeHome: {
+              environmentKey: 'CUSTOM_HOME', fallbackEnvironmentKeys: ['CUSTOM_CONFIG_HOME'],
+              sourceEnvironmentKey: 'CUSTOM_SOURCE_HOME', defaultRelativePath: '.custom',
+            },
+          },
+        }]]),
+      },
+      modelConfig: {
+        nativeCatalogObservation: {
+          providerLocalId: 'custom', purpose: 'model_upstream', connectedServiceId: 'custom-account',
+          nativeTarget: {
+            endpointEnvironmentVariable: 'CUSTOM_BASE_URL',
+            credentialSources: [{ kind: 'environment', variable: 'CUSTOM_LOGIN_TOKEN',
+              headers: [{ name: 'authorization', format: 'bearer' }] }],
+          },
+        },
+      },
+      processEnv: {
+        PATH: '/usr/bin', CUSTOM_HOME: '/native/custom', CUSTOM_CONFIG_HOME: '/native/config',
+        CUSTOM_SOURCE_HOME: '/native/source', CUSTOM_INSTALL_ROOT: '/opt/custom', CUSTOM_FALLBACK_ENABLED: '0',
+        HAPPIER_ACME_CUSTOM_AGENT_PATH: '/opt/custom/bin/agent',
+        CODEX_HOME: '/unselected/codex', CLAUDE_CONFIG_DIR: '/unselected/claude',
+        HAPPIER_CODEX_PATH: '/unselected/codex-bin', HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: '1',
+        CUSTOM_BASE_URL: 'https://custom.example/gateway', CUSTOM_LOGIN_TOKEN: 'fake-declared-ambient-token',
+        CUSTOM_API_KEY: 'fake-ambient-secret', OPENAI_API_KEY: 'fake-unselected-secret',
+      },
+      materializedEnv: { CUSTOM_HOME: '/selected/materialized', CUSTOM_API_KEY: 'fake-selected-secret' },
+    });
+
+    expect(resolved.env).toEqual({
+      PATH: '/usr/bin', CUSTOM_HOME: '/selected/materialized', CUSTOM_CONFIG_HOME: '/native/config',
+      CUSTOM_SOURCE_HOME: '/native/source', CUSTOM_INSTALL_ROOT: '/opt/custom', CUSTOM_FALLBACK_ENABLED: '0',
+      CUSTOM_BASE_URL: 'https://custom.example/gateway',
+      HAPPIER_ACME_CUSTOM_AGENT_PATH: '/opt/custom/bin/agent', CUSTOM_API_KEY: 'fake-selected-secret',
+    });
+  });
+
   it('passes only approved platform and runtime values to cold probe callbacks', async () => {
     const processEnv = {
       PATH: '/usr/local/bin:/usr/bin',
@@ -55,7 +108,7 @@ describe('resolvePreflightSessionControlsProbeEnvironment', () => {
     } satisfies NodeJS.ProcessEnv;
 
     const received = await withPreflightSessionControlsProbeEnvironment(
-      { agentId: 'codex', processEnv },
+      { agentId: 'codex', registrySnapshot: codexProbeRegistrySnapshot, processEnv },
       async ({ env }) => env,
     );
 
@@ -100,6 +153,7 @@ describe('resolvePreflightSessionControlsProbeEnvironment', () => {
       const received = await withPreflightSessionControlsProbeEnvironment(
         {
           agentId: 'codex',
+          registrySnapshot: codexProbeRegistrySnapshot,
           processEnv: {
             path: 'C:\\Windows\\System32;C:\\tools',
             userprofile: 'C:\\Users\\Alice',
@@ -141,108 +195,4 @@ describe('resolvePreflightSessionControlsProbeEnvironment', () => {
     });
   });
 
-  it('does not materialize Connected Account credentials into cold probe environments', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-preflight-env-'));
-    const baseDir = join(root, 'materialized');
-    const activeServerDir = join(root, 'server');
-    const cwd = join(root, 'workspace');
-    await mkdir(cwd, { recursive: true });
-
-    const credentials: StoredCredentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    };
-    const record = buildConnectedServiceCredentialRecord({
-      now: 10,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: null,
-      oauth: {
-        accessToken: 'access-token',
-        refreshToken: 'refresh-token',
-        idToken: 'id-token',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-    if (credentials.encryption.type !== 'legacy') throw new Error('test expects legacy credentials');
-    const ciphertext = sealAccountScopedBlobCiphertext({
-      kind: 'connected_service_credential',
-      material: { type: 'legacy', secret: credentials.encryption.secret },
-      payload: record,
-      randomBytes: (length) => randomBytes(length),
-    });
-    const getConnectedServiceCredentialSealed = vi.fn(async (params: { serviceId: string; profileId: string }) => {
-      if (params.serviceId !== 'openai-codex' || params.profileId !== 'work') return null;
-      return {
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-        sealed: { format: 'account_scoped_v1', ciphertext },
-        metadata: { kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: null },
-      };
-    });
-    const getAccountEncryptionMode = vi.fn(async () => ({ mode: 'e2ee' as const }));
-    const api = { getAccountEncryptionMode, getConnectedServiceCredentialSealed } as unknown as ApiClient;
-
-    const resolved = await resolveColdProbeEnvironmentFromUntrustedInput({
-      agentId: 'codex',
-      probeKind: 'models',
-      cwd,
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
-        },
-      },
-      credentials,
-      api,
-      accountSettings: {},
-      activeServerDir,
-      baseDir,
-      processEnv: { HOME: join(root, 'home') },
-    });
-
-    expect(resolved).toEqual({
-      env: { HOME: join(root, 'home') },
-    });
-    expect(getAccountEncryptionMode).not.toHaveBeenCalled();
-    expect(getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
-    await expect(readFile(join(baseDir, 'codex', 'codex-home', 'auth.json'), 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('does not inspect or switch a selected Connected Account group for a cold probe', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-preflight-group-owner-'));
-    const api = {} as ApiClient;
-
-    await expect(resolveColdProbeEnvironmentFromUntrustedInput({
-      agentId: 'codex',
-      probeKind: 'models',
-      cwd: root,
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': {
-            source: 'connected',
-            selection: 'group',
-            groupId: 'codex-main',
-            profileId: 'primary',
-          },
-        },
-      },
-      credentials: {
-        token: 'happy-token',
-        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-      },
-      api,
-      activeServerDir: join(root, 'server'),
-      baseDir: join(root, 'materialized'),
-      processEnv: { HOME: join(root, 'home') },
-    })).resolves.toEqual({
-      env: { HOME: join(root, 'home') },
-    });
-  });
 });

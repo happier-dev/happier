@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { PluginUiPageNavigationProjectionV1Schema } from './pageNavigation.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 
 import {
@@ -13,6 +14,15 @@ import {
   type PluginUiDestinationContainerV1,
 } from '../contributions/ui/surfaceRegistry.js';
 import { PluginUiTargetedContributionsV1Schema } from './targetedContributions.js';
+import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
+import { PluginIdSchema } from '../pluginId.js';
+import { PluginUiInstanceKeyV1Schema, PluginUiLaunchInputV1Schema, PluginUiSubPathV1Schema, type PluginUiInstanceKeyV1 } from './semanticCommands.js';
+import { ProjectSourceV1Schema } from '../../projects/sources/projectSourceV1.js';
+import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
+import { DeploymentIdentifierV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
+import { WorkspaceRefV1WriteSchema } from '../../workspaces/workspaceRefV1.js';
+import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
+import { WidgetSurfaceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
 import {
   PluginUiSurfacePlacementV1Schema,
   type PluginUiSurfacePlacementV1,
@@ -24,6 +34,28 @@ import {
 // semantic contribution families supply their own two context values.
 export { PluginUiSurfacePlacementV1Schema } from './surfaceContextPlacement.js';
 export type { PluginUiSurfacePlacementV1 } from './surfaceContextPlacement.js';
+
+/** Read-only demanded Review content; never an access, decision or execution grant. */
+export const PluginUiReviewContextV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('page'),
+    reviewId: z.string().check(z.trim(), z.minLength(1)),
+  }),
+  z.strictObject({
+    kind: z.literal('finding'),
+    reviewId: z.string().check(z.trim(), z.minLength(1)),
+    commentId: z.string().check(z.trim(), z.minLength(1)),
+    namespace: asProtocolZod(PluginIdSchema),
+    extension: PluginUiJsonValueV1Schema,
+  }),
+  z.strictObject({
+    kind: z.literal('engineOptions'),
+    engineId: z.string().check(z.trim(), z.minLength(1)),
+    profileId: z.string().check(z.trim(), z.minLength(1)),
+    options: z.record(z.string(), PluginUiJsonValueV1Schema),
+  }),
+]));
+export type PluginUiReviewContextV1 = Readonly<z.infer<typeof PluginUiReviewContextV1Schema>>;
 
 /**
  * The author-visible mounting fact for a plugin UI surface.
@@ -39,11 +71,14 @@ export const PluginUiMountContextV1Schema = lazyZodSchema(() => z.discriminatedU
     kind: z.literal('destination'),
     destination: asProtocolZod(PluginContributionIdentityV1Schema),
     container: PluginUiDestinationContainerV1Schema,
+    instanceKey: z.optional(PluginUiInstanceKeyV1Schema),
+    review: z.optional(PluginUiReviewContextV1Schema),
   }),
   z.strictObject({
     kind: z.literal('embedded'),
     role: z.string().check(z.trim(), z.minLength(1)),
     presentation: z.enum(['content', 'fill']),
+    review: z.optional(PluginUiReviewContextV1Schema),
   }),
 ]));
 export type PluginUiMountContextV1 =
@@ -51,11 +86,14 @@ export type PluginUiMountContextV1 =
     kind: 'destination';
     destination: PluginContributionIdentityV1;
     container: PluginUiDestinationContainerV1;
+    instanceKey?: PluginUiInstanceKeyV1;
+    review?: PluginUiReviewContextV1;
   }>
   | Readonly<{
     kind: 'embedded';
     role: string;
     presentation: 'content' | 'fill';
+    review?: PluginUiReviewContextV1;
   }>;
 
 /**
@@ -65,57 +103,102 @@ export type PluginUiMountContextV1 =
  */
 const PluginUiHostApiSurfaceNonBlankStringV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => value.trim().length > 0, 'Expected a non-blank string.')));
 
+const PluginUiHostApiProjectTargetV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('project'),
+    projectKey: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    installationId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    source: z.optional(z.strictObject({
+      serverId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+      source: ProjectSourceV1Schema,
+    })),
+    checkout: z.optional(WorkspaceRefV1WriteSchema),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
+    branch: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+  }));
+
 /** The exact mounted target disclosure carried to an author-facing UI. */
 export const PluginUiHostApiSurfaceTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('app') }),
   z.strictObject({
-    kind: z.literal('session'),
-    sessionId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
-    agentId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    kind: z.literal('machine'),
+    serverId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    machineId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    /** Verified Home identity and current enrolled installation, when the host has those facts. */
+    homeId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    installationId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   z.strictObject({
-    kind: z.literal('project'),
-    projectId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    ...z.pick(DeploymentEnvironmentRefV1Schema, { serverId: true, projectSourceId: true, environmentId: true }).shape,
+    kind: z.literal('deploymentEnvironment'),
+    controllerMachineId: DeploymentIdentifierV1Schema,
+    machineId: z.optional(DeploymentIdentifierV1Schema),
   }),
+  z.strictObject({
+    kind: z.literal('session'),
+    sessionId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    project: z.optional(PluginUiHostApiProjectTargetV1Schema),
+    installationId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    agentId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
+    branch: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    headOid: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+  }),
+  PluginUiHostApiProjectTargetV1Schema,
   z.strictObject({
     kind: z.literal('browser'),
     targetId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
     origin: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
-  z.strictObject({ kind: z.literal('services') }),
+  z.strictObject({ kind: z.literal('services'),
+    project: z.optional(PluginUiHostApiProjectTargetV1Schema),
+    installationId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+  }),
 ]));
-export type PluginUiHostApiSurfaceTargetV1 = z.infer<
+export type PluginUiHostApiSurfaceTargetV1 = Readonly<z.infer<
   typeof PluginUiHostApiSurfaceTargetV1Schema
->;
+>>;
 
 const PluginUiHostApiSurfaceMetricV1Schema = lazyZodSchema(() => z.number().check(z.nonnegative()));
+
+// Mode-resolved output of the host's native declaration compiler. Presentation
+// maps are additive; the part envelope stays closed and never carries authority.
+const PluginUiThemeSurfaceStyleV1Schema = lazyZodSchema(() => z.record(z.string(), z.union([z.string(), z.number()])));
+const PluginUiThemeSurfacesV1Schema = lazyZodSchema(() => z.record(z.string(), z.record(z.string(), z.strictObject({
+  base: PluginUiThemeSurfaceStyleV1Schema,
+  states: z.record(z.string(), PluginUiThemeSurfaceStyleV1Schema),
+}))));
 
 const PluginUiHostApiSurfaceThemeTypographyV1Schema = lazyZodSchema(() => z.strictObject({
   body: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
     lineHeight: PluginUiHostApiSurfaceMetricV1Schema,
     fontWeight: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    fontFamily: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   /** Reading prose (a detail's body, a story step): a step above `body`, the dense row meta line. */
   reading: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
     lineHeight: PluginUiHostApiSurfaceMetricV1Schema,
     fontWeight: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    fontFamily: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   label: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
     lineHeight: PluginUiHostApiSurfaceMetricV1Schema,
     fontWeight: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    fontFamily: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   title: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
     lineHeight: PluginUiHostApiSurfaceMetricV1Schema,
     fontWeight: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    fontFamily: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   caption: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
     lineHeight: PluginUiHostApiSurfaceMetricV1Schema,
     fontWeight: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    fontFamily: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }),
   code: z.strictObject({
     fontSize: PluginUiHostApiSurfaceMetricV1Schema,
@@ -127,6 +210,10 @@ const PluginUiHostApiSurfaceThemeTypographyV1Schema = lazyZodSchema(() => z.stri
 /** The complete semantic theme payload, not a style-system object. */
 export const PluginUiHostApiSurfaceThemeV1Schema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
+  /** Completed host sanitizer output. Guests attach it without parsing it again. */
+  sanitizedCss: z.optional(z.string()),
+  /** Already compiled for this snapshot's appearance; native primitives consume it directly. */
+  surfaces: z.optional(PluginUiThemeSurfacesV1Schema),
   /** Optional host presentation choices. Unknown ids use the shared renderer's defaults. */
   spinner: z.optional(z.strictObject({
     style: PluginUiHostApiSurfaceNonBlankStringV1Schema,
@@ -156,6 +243,10 @@ export const PluginUiHostApiSurfaceThemeV1Schema = lazyZodSchema(() => z.strictO
     onAccent: PluginUiHostApiSurfaceNonBlankStringV1Schema,
     /** The one accent data marks are drawn in (series, meters); the ramp of its tones tells series apart. Older snapshots omit it. */
     dataAccent: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    /** The host's blue, for a colour a person picks for a mark (a label's dot). Older snapshots omit it. */
+    blue: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    /** The host's purple, for the same picked marks. Older snapshots omit it. */
+    purple: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
     success: PluginUiHostApiSurfaceNonBlankStringV1Schema,
     warning: PluginUiHostApiSurfaceNonBlankStringV1Schema,
     /** "Needs you": the host's one attention ink (its Brand amber), distinct from a caution warning. */
@@ -220,10 +311,28 @@ function surfaceFinishGradientSchema() {
  * request dispatch key. It is not an alternate author payload grammar.
  */
 export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Exact physical renderer instance, stable until that renderer retires; never an execution grant. */
+  mountId: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   mount: PluginUiMountContextV1Schema,
   target: PluginUiHostApiSurfaceTargetV1Schema,
+  /** Identity only from this mount's admitted Account lifetime; never an execution grant. */
+  accountScope: z.optional(z.readonly(z.strictObject({
+    serverId: WidgetSurfaceRefV1Schema.shape.serverId,
+    accountId: WidgetSurfaceRefV1Schema.shape.accountId,
+  }))),
   /** Host page chrome for app pages; absent on other surface placements. */
-  page: z.optional(z.strictObject({ columnVisible: z.boolean() })),
+  page: z.optional(z.strictObject({ columnVisible: z.boolean(), navigation: z.optional(PluginUiPageNavigationProjectionV1Schema) })),
+  /**
+   * A companion opened from a page's own navigation item: that page's launch input and current location, as the
+   * page has them now, so the companion shows the page's entity. A read of the opener, never navigation or authority;
+   * absent on every other mount.
+   */
+  openedFrom: z.optional(z.strictObject({
+    pageKind: asProtocolZod(PluginContributionIdentityV1Schema),
+    launchInput: z.optional(PluginUiLaunchInputV1Schema),
+    subPath: z.nullable(PluginUiSubPathV1Schema),
+    review: z.optional(PluginUiReviewContextV1Schema),
+  })),
   /** The mount's existing approval presenter fact, not an approval or effect authority. */
   pendingApproval: z.optional(z.nullable(z.strictObject({
     artifactId: PluginUiHostApiSurfaceNonBlankStringV1Schema,
@@ -235,6 +344,15 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
   machineExecutionReady: z.optional(z.boolean()),
   /** Read-only requester-origin admission, independent of any callee or selected Machine. */
   requesterExecutionReady: z.optional(z.boolean()),
+  /**
+   * The Agent a new Session starts with by default for this mount's Account: the host's own preferred-target
+   * owner and the Agent catalog's label, so a control can name it from first paint. Presentation only; the
+   * launch still resolves its Agent at its own owner. `null` when no Agent resolves.
+   */
+  preferredAgent: z.optional(z.nullable(z.strictObject({
+    targetKey: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+    label: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+  }))),
   accountEncryptionMode: z.enum(['plain', 'e2ee']),
   platform: PluginUiPlatformV1Schema,
   locale: PluginUiHostApiSurfaceNonBlankStringV1Schema,
@@ -279,3 +397,26 @@ export const PluginUiSurfaceContextV1Schema = lazyZodSchema(() => z.strictObject
   diagnostics: z._default(z.array(z.string().check(z.trim(), z.minLength(1))), []),
 }));
 export type PluginUiSurfaceContextV1 = z.infer<typeof PluginUiSurfaceContextV1Schema>;
+
+/**
+ * The host-stamped context carried only to a contextual dynamic Resource
+ * producer. It is deliberately not a generic caller metadata bag: the closed
+ * union makes an absent/wrong context fail through the Resource owner.
+ */
+export const PluginResourceContextV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('global') }),
+  z.strictObject({
+    kind: z.literal('session'),
+    sessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    target: z.optional(PluginUiHostApiSurfaceTargetV1Schema),
+  }).check(z.refine(value => value.target === undefined
+    || value.target.kind === 'session' && value.target.sessionId === value.sessionId)),
+  z.strictObject({
+    kind: z.literal('surface'),
+    mountInstanceKey: PluginUiInstanceKeyV1Schema,
+    launchInput: PluginUiLaunchInputV1Schema,
+    review: z.optional(PluginUiReviewContextV1Schema),
+    target: z.optional(PluginUiHostApiSurfaceTargetV1Schema),
+  }),
+]));
+export type PluginResourceContextV1 = z.infer<typeof PluginResourceContextV1Schema>;

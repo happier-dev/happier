@@ -138,11 +138,11 @@ export function useMcpServerUpdate(options: Readonly<{
             const code = !result.ok ? result.errorCode : !parsed?.success ? 'invalid_action_output'
                 : parsed.data.status === 'updated' ? null : parsed.data.status;
             setState(previous => ({ ...previous, apply: code ? { status: 'failed', code } : { status: 'applied' } }));
-            if (!code) { draft.current = null; retry(); }
+            if (!code) draft.current = null;
         } catch (error) {
             if (current()) setState(previous => ({ ...previous, apply: { status: 'failed', code: projectMcpServerActionFailureV1(error).errorCode } }));
         } finally { if (request.current === token) request.current = null; }
-    }, [eligible, retry]);
+    }, [eligible]);
     const visible = state.key === key && execution.ready && execution.isCurrent();
     const review: McpServerUpdateReview = visible ? state.review : { status: 'idle' };
     const applyState: McpServerUpdateApplyState = visible ? state.apply : { status: 'idle' };

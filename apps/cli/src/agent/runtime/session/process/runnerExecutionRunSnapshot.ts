@@ -1,4 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { configuration } from '@/configuration';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -14,8 +16,9 @@ import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from './agentRuntimeD
 import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceResponseV1 } from './agentRuntimeDaemonServiceProtocol';
 import type { RunnerExecutionRunSnapshotV1 } from './executionRunSnapshotProtocol';
 import { ExecutionRunScmCommitMessageScopeV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ProviderErrorCodeV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration } from '@/providers/broker/backgroundTaskRequest';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import type { ExecutionRunProviderLaunchServices } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -71,8 +74,8 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
   NonNullable<ExecutionRunRpcHandlerContext['resolveExecutionRunProfileCatalog']> {
   const unavailable = () => { throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
     message: 'Execution Run executable snapshot is unavailable' }); };
-  return async backendTarget => {
-    const path = process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  return async (backendTarget, runnerAgentTarget, nativeRequester) => {
+    const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
     if (!path) return unavailable();
     const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
       happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
@@ -87,41 +90,59 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         createRequest: token => ({ v: 1, context: { token, sessionId: input.sessionId,
           ...(executionRunSnapshotId ? { executionRunSnapshotId } : {}) }, operation }) });
       if (!response.ok) {
-        const code = ProviderErrorCodeV1Schema.safeParse(response.error.code);
-        if (code.success || response.error.code === 'execution_run_child_choice_required') {
-          throw Object.assign(createExecutionRunCodedError(response.error.code, response.error.code), { code: response.error.code });
-        }
-        return unavailable();
+        throw new PluginError({
+          code: response.error.code,
+          message: response.error.code,
+          ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
+          ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
+          ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
+        }, response.error.cause ? { cause: response.error.cause } : undefined);
       }
       return response.result;
     };
     const snapshot = await dispatch({ kind: 'execution_run.snapshot.acquire_v1',
-      ...(backendTarget ? { backendTarget: readBackendTargetRefV2(backendTarget) } : {}) });
+      ...(backendTarget ? { backendTarget: readBackendTargetRefV2(backendTarget) } : {}),
+      ...(runnerAgentTarget ? { runnerAgentTarget } : {}),
+      ...(nativeRequester !== undefined ? { nativeRequester } : {}) });
     if (snapshot.kind !== 'execution_run.snapshot') return unavailable();
     let source: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;
+    let runnerSource: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;
     const releaseDaemon = async () => {
       const result = await dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId: snapshot.snapshotId });
       if (result.kind !== 'execution_run.snapshot.released') return unavailable();
     };
     try {
-      const after = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
-        happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-        path, expectedSessionId: input.sessionId });
-      if (!after || after.capability !== current.capability || after.httpPort !== current.httpPort) return unavailable();
+      // Verify the originating endpoint as part of each source's compulsory
+      // authority read, before its retained Agent custody is opened.
       if (snapshot.agent) {
         source = await createRunnerAgentSessionRuntimeSource({
           happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-          authorityFilePath: path, expectedSessionId: input.sessionId,
+          authorityFilePath: path, expectedSessionId: input.sessionId, expectedDaemonEndpoint: current,
           occurrenceId: snapshot.agent.descriptor.occurrenceId,
           runtimeAuthority: snapshot.agent.descriptor.runtimeAuthority,
           executionRunSnapshot: snapshot,
         });
         if (!source) return unavailable();
       } else if (backendTarget) return unavailable();
+      // Both roles can select the same admitted Agent. Its existing source
+      // serves both roles; registering it twice makes the catalog reject it.
+      if (snapshot.runnerAgent && (!snapshot.agent || !areSameAgentRoutingIdentity(
+        snapshot.agent.descriptor.agentId, snapshot.runnerAgent.descriptor.agentId,
+      ))) {
+        runnerSource = await createRunnerAgentSessionRuntimeSource({
+          happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
+          authorityFilePath: path, expectedSessionId: input.sessionId, expectedDaemonEndpoint: current,
+          occurrenceId: snapshot.runnerAgent.descriptor.occurrenceId,
+          runtimeAuthority: snapshot.runnerAgent.descriptor.runtimeAuthority,
+          executionRunSnapshot: { ...snapshot, agent: snapshot.runnerAgent },
+        });
+        if (!runnerSource) return unavailable();
+      }
       const engineRegistry = await resolveCliEngineRegistry({
-        contributes: createResolvedContributionRegistry({ agents: source ? [source.agentContribution] : [] }),
+        contributes: createResolvedContributionRegistry({ agents: [...(source ? [source.agentContribution] : []), ...(runnerSource ? [runnerSource.agentContribution] : [])] }),
         ...(source ? { backendId: source.identity.backendId, runnerAgentSessionRuntimeSource: source,
-          requireRunnerAgentSessionRuntimeSource: true } : {}),
+          requireRunnerAgentSessionRuntimeSource: true,
+          runnerAgentSessionRuntimeSources: runnerSource ? [runnerSource] : [] } : {}),
       });
       const profileCatalog = createRunnerExecutionRunProfileCatalog({ snapshot, engineRegistry, ...input,
         dispatch: operation => dispatch(operation, snapshot.snapshotId) });
@@ -130,12 +151,6 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         throw Object.assign(createExecutionRunCodedError(code, code), { code, details: { providerError: refusal.providerError } });
       };
       const providerLaunch: ExecutionRunProviderLaunchServices = {
-        async admitInheritedSelection(request, signal) {
-          const result = await dispatch({ kind: 'execution_run.provider.admit_v1', ...request,
-            backendTarget: readBackendTargetRefV2(request.backendTarget) }, snapshot.snapshotId, signal);
-          if (result.kind !== 'execution_run.provider.admitted') return unavailable();
-          if (!result.ok) return providerRefusal(result);
-        },
         async prepareLaunch(request, signal) {
           const result = await dispatch({ kind: 'execution_run.provider.prepare_v1', ...request,
             backendTarget: readBackendTargetRefV2(request.backendTarget) }, snapshot.snapshotId, signal);
@@ -147,11 +162,26 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
             if (entry.value === null) unsetEnvKeys.push(entry.name);
             else environment[entry.name] = entry.value;
           }
-          const redaction = createProviderRedactionLease({ values: result.additionalRedactionValues });
+          const endpoint = result.voiceStreamingEndpoint;
+          const redaction = createProviderRedactionLease({ values: endpoint
+            ? [...result.additionalRedactionValues, endpoint.credentialValue] : result.additionalRedactionValues });
           let closed = false;
           return Object.freeze({ environment: Object.freeze(environment), unsetEnvKeys: Object.freeze(unsetEnvKeys),
             ...(result.connectedServices !== undefined ? { connectedServices: result.connectedServices } : {}),
             providerBinding: result.providerBinding, additionalRedactionValues: result.additionalRedactionValues,
+            ...(endpoint ? { generateBackgroundTaskText: bindBackgroundTaskGeneration({ ...endpoint,
+              configOptions: request.sessionConfigOptionOverrides, request: bindBackgroundTaskBrokerRequest(endpoint), redaction,
+            }) } : result.backgroundTaskGeneration ? { generateBackgroundTaskText: async (prompt: string, generationSignal: AbortSignal) => {
+              const generated = await dispatch({ kind: 'execution_run.provider.generate_background_task_v1', prompt }, snapshot.snapshotId,
+                signal ? AbortSignal.any([signal, generationSignal]) : generationSignal);
+              if (generated.kind !== 'execution_run.provider.background_task_result') return unavailable();
+              if (!generated.result.ok) {
+                const { code, providerError } = generated.result;
+                throw Object.assign(createExecutionRunCodedError(code, code),
+                  providerError ? { details: { providerError } } : {});
+              }
+              return generated.result.text;
+            } } : {}),
             sanitizeDiagnosticText: redaction.snapshotRedactor(),
             revalidateBeforeCommit: async (commitSignal?: AbortSignal) => {
               const current = await dispatch({ kind: 'execution_run.provider.revalidate_v1' }, snapshot.snapshotId,
@@ -174,20 +204,24 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         path, expectedSessionId: input.sessionId });
       if (!ready || ready.capability !== current.capability || ready.httpPort !== current.httpPort) return unavailable();
       let released = false;
-      const readNativeOfferedModel: ExecutionRunNativeOfferedModelReader = async request => {
+      const readNativeOfferedModel: ExecutionRunNativeOfferedModelReader = async (request, signal) => {
         const result = await dispatch({ kind: 'execution_run.native_offered_model.read_v1', ...request,
-          backendTarget: readBackendTargetRefV2(request.backendTarget) }, snapshot.snapshotId);
+          backendTarget: readBackendTargetRefV2(request.backendTarget) }, snapshot.snapshotId, signal);
         if (result.kind !== 'execution_run.native_offered_model') return unavailable();
         return result.model ?? undefined;
       };
       return { profileCatalog, engineRegistry, providerLaunch, readNativeOfferedModel,
         nativeModelRegistry: engineRegistry.contributions, release: async () => {
         if (released) return;
-        try { await source?.retire?.(); } finally { await releaseDaemon(); }
+        try { await runnerSource?.retire?.(); } finally {
+          try { await source?.retire?.(); } finally { await releaseDaemon(); }
+        }
         released = true;
       } };
     } catch (error) {
-      try { await source?.retire?.(); } finally { await releaseDaemon(); }
+      try { await runnerSource?.retire?.(); } finally {
+        try { await source?.retire?.(); } finally { await releaseDaemon(); }
+      }
       throw error;
     }
   };

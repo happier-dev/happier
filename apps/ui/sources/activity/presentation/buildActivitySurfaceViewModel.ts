@@ -1,7 +1,12 @@
+import { projectActivityItemPreview, projectLocalActivityAskFacts, projectLocalActivityItemForm,
+    type LocalActivityItemForm, type LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { activityItemInteractionTarget } from '@/activity/actions/resolveActivityItemOpenRoute';
 
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityAttentionItem, ActivitySurfaceCandidate, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { t } from '@/text';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import {
@@ -10,6 +15,13 @@ import {
     createActivitySurfaceSessionTarget,
 } from '@/activity/actions/activitySurfaceTargets';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
+import {
+    buildLiveActivitySessionFacts,
+    readActivityRequestSemanticSummary,
+    readSystemActivitySessionFacts,
+    type LiveActivityPendingAction,
+    type LiveActivitySessionFacts,
+} from './buildLiveActivitySessionFacts';
 import { resolveSessionContextLine } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListPresentationDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -93,26 +105,142 @@ export function resolvePrimaryActivitySurfaceTarget(
  * delivery plan supply it here; the policy value remains the fallback for
  * callers with no Home-qualified plan.
  */
+export type ActivitySurfaceItemPrivacyModeResolver =
+    (item: ActivityAttentionItem) => ActivitySurfacePolicy['privacyMode'] | null | undefined;
+
 export type ActivitySurfaceCandidatePrivacyModeResolver =
     (candidate: SessionActivityAttention) => ActivitySurfacePolicy['privacyMode'] | null | undefined;
 
-export function buildActivitySurfaceViewModel(params: Readonly<{
+type BuildActivitySurfaceViewModelParams = Readonly<{
     candidate: SessionActivityAttention;
     policy: ActivitySurfacePolicy;
     showMachinePath: boolean;
     showPreviewText: boolean;
+    /** False drops the Home from the context line, for a surface whose rows all share one Home. */
+    showHome?: boolean;
     isPrimary: boolean;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
-}>): ActivitySurfaceSessionViewModel {
+}>;
+
+type LiveActivityPresentation = Readonly<{
+    readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
+}>;
+
+export type ActivitySurfaceWidgetSessionViewModel = ActivitySurfaceSessionViewModel
+    & Pick<LiveActivitySessionFacts, 'work' | 'identity'>
+    & LocalActivityPresentationFacts
+    & Readonly<{ sinceMs: number | null; previewCeiling: ActivitySurfacePolicy['privacyMode'] }>;
+
+export type ActivitySurfaceItemViewModel = LocalActivityItemForm & Readonly<{
+    key: string;
+    interactionTarget: string;
+    subjectKind: ActivityAttentionItem['subject']['kind'];
+    privacyMode: ActivitySurfacePolicy['privacyMode'];
+    previewCeiling: ActivitySurfacePolicy['privacyMode'];
+    glyph: ActivityAttentionItem['glyph'];
+    template: ActivityAttentionItem['template'];
+    workStatus: ActivityAttentionItem['workStatus'];
+    title: string;
+    subtitle: string | null;
+    progress?: ActivityAttentionItem['progress'];
+    /** "Step 3 of 5": present exactly when `progress` is (the native widget draws its rail only beside it). */
+    progressLabel?: string;
+    /** The one primary action's words on a needs-you item ("Review step"). */
+    openLabel?: string;
+    /** The ask in plain words while the item waits on you; only where previews show. */
+    askHeadline?: string;
+    /** When the owning Run or notice began (a hold has none: its Run's age is not a wait). */
+    sinceMs?: number;
+    openTarget?: ActivityAttentionItem['openTarget'];
+    /**
+     * How many of the surface's selected Sessions read before this item, so a renderer can draw Sessions and
+     * items as one list in the selection's order. Set by `buildActivitySurfaceItemViewModels`.
+     */
+    sessionsBefore?: number;
+}>;
+
+/** The step the run is on, counted from one and never past the last. */
+function formatActivityItemStep(progress: NonNullable<ActivityAttentionItem['progress']>): string {
+    return t('settingsNotifications.activitySurfaces.items.stepProgress', {
+        current: Math.min(progress.completed + 1, progress.total),
+        total: progress.total,
+    });
+}
+
+function resolveActivityItemOpenLabel(glyph: ActivityAttentionItem['glyph']): string {
+    switch (glyph) {
+        case 'workflow': return t('settingsNotifications.activitySurfaces.items.reviewStep');
+        case 'review': return t('settingsNotifications.activitySurfaces.items.openReview');
+        case 'triage': return t('settingsNotifications.activitySurfaces.items.openIssue');
+    }
+}
+
+type BuildActivitySurfaceItemViewModelParams = Readonly<{
+    candidate: ActivityAttentionItem;
+    privacyMode: ActivitySurfacePolicy['privacyMode'];
+    showPreviewText?: boolean;
+}>;
+
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams): ActivitySurfaceItemViewModel;
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+    liveActivity: LiveActivityPresentation;
+}): ActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+    widget: true;
+}): ActivitySurfaceWidgetSessionViewModel;
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ActivitySurfaceSessionViewModel;
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams | (BuildActivitySurfaceViewModelParams & {
+    liveActivity?: LiveActivityPresentation;
+    widget?: true;
+})): ActivitySurfaceItemViewModel | (ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
+    if ('privacyMode' in params) {
+        const { candidate, privacyMode, showPreviewText } = params;
+        const effective = restrictAttentionPreviewBehavior(privacyMode, showPreviewText === false ? 'title_only' : 'include_preview');
+        const display = projectActivityItemPreview(candidate, effective);
+        const includesDetails = effective === 'include_preview';
+        const key = candidate.activityInstanceKey;
+        const template = includesDetails ? candidate.template : 'status';
+        return {
+            key,
+            interactionTarget: activityItemInteractionTarget(candidate),
+            subjectKind: candidate.subject.kind,
+            glyph: candidate.glyph,
+            template,
+            workStatus: candidate.workStatus,
+            privacyMode: effective,
+            previewCeiling: effective,
+            title: display.title ?? candidate.workStatus.word,
+            subtitle: display.subtitle,
+            ...projectLocalActivityItemForm(candidate, effective),
+            ...(candidate.progress && { progress: candidate.progress }),
+            ...(template === 'progress' && candidate.progress ? {
+                progressLabel: formatActivityItemStep(candidate.progress),
+            } : {}),
+            ...(template === 'needs_you' ? { openLabel: resolveActivityItemOpenLabel(candidate.glyph) } : {}),
+            ...(includesDetails && candidate.askHeadline ? { askHeadline: candidate.askHeadline } : {}),
+            ...(candidate.sinceMs !== undefined ? { sinceMs: candidate.sinceMs } : {}),
+            ...(effective === 'status_only' ? {} : { openTarget: candidate.openTarget }),
+        };
+    }
     const privacyMode = params.resolveCandidatePrivacyMode?.(params.candidate) ?? params.policy.privacyMode;
     const isStatusOnly = params.candidate.session.viewer?.attention.presentation === 'status_only';
     const contentReadable = isSessionAwarenessContentReadableV1(params.candidate.awareness.encryption);
     const mayShowPrivateContent = !isStatusOnly && contentReadable;
     const mayShowWorkspace = params.showMachinePath && mayShowPrivateContent && privacyMode === 'include_preview';
     const statusText = params.candidate.workStatus.word;
+    const systemStatusOnly = (params.widget || params.liveActivity !== undefined) && (privacyMode === 'status_only' || isStatusOnly);
+    const showIdentity = mayShowPrivateContent && !systemStatusOnly;
+    const systemPreviewCeiling = restrictAttentionPreviewBehavior(
+        systemStatusOnly || !contentReadable ? 'status_only' : privacyMode,
+        params.showPreviewText ? 'include_preview' : 'title_only',
+    );
+    const widgetFacts = params.widget ? readSystemActivitySessionFacts(params.candidate, showIdentity) : null;
+    const widgetAsk = widgetFacts?.request;
+    const canExecuteDirectActions = params.candidate.directActionCapability?.canExecute === true;
     const contextLine = resolveSessionContextLine(params.candidate.context, {
         showWorkspace: mayShowWorkspace,
+        showHome: params.showHome,
     });
 
     return {
@@ -121,7 +249,7 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
         serverName: params.candidate.serverName ?? null,
         sessionId: params.candidate.sessionId,
         contextLine,
-        title: resolveViewModelTitle({
+        title: systemStatusOnly ? statusText : resolveViewModelTitle({
             candidate: params.candidate,
             mayShowPrivateContent,
             candidateNamesContent: contentReadable,
@@ -138,11 +266,13 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
             privacyMode,
             showPreviewText: params.showPreviewText,
         }),
-        statusText: resolveViewModelStatusText({
+        statusText: systemStatusOnly ? null : resolveViewModelStatusText({
             statusText,
             privacyMode,
         }),
+        ...(params.candidate.statusLabelKey && { statusLabelKey: params.candidate.statusLabelKey }),
         attentionState: params.candidate.attentionState,
+        ...projectLocalActivityItemForm({ executionRun: params.candidate.executionRun }, systemPreviewCeiling),
         route: params.candidate.route ?? createActivitySurfaceSessionRoute(
             params.candidate.sessionId,
             params.candidate.address?.serverId ?? params.candidate.serverId,
@@ -157,9 +287,27 @@ export function buildActivitySurfaceViewModel(params: Readonly<{
         ),
         activityName: params.candidate.activityName ?? null,
         activityInstanceKey: params.candidate.activityInstanceKey ?? null,
-        canExecuteDirectActions: params.candidate.directActionCapability?.canExecute ?? false,
+        canExecuteDirectActions,
         updatedAt: params.candidate.presentationSource?.lifecycle.updatedAt ?? params.candidate.session.updatedAt,
         isPrimary: params.isPrimary,
+        ...(widgetFacts ? {
+            work: widgetFacts.work,
+            identity: widgetFacts.identity,
+            previewCeiling: systemPreviewCeiling,
+            sinceMs: (systemPreviewCeiling === 'status_only' ? null : widgetFacts.request?.createdAt)
+                ?? widgetFacts.turnStartedAtMs,
+            ...(widgetAsk && projectLocalActivityAskFacts({
+                sinceMs: widgetAsk.createdAt,
+                semanticSummary: systemPreviewCeiling === 'include_preview' ? readActivityRequestSemanticSummary(widgetAsk) : undefined,
+            }, systemPreviewCeiling, canExecuteDirectActions)),
+        } : {}),
+        ...(params.liveActivity ? { liveActivity: buildLiveActivitySessionFacts({
+            candidate: params.candidate,
+            previewCeiling: systemPreviewCeiling,
+            showIdentity,
+            allowActions: params.policy.liveActivities.allowActionButtons && canExecuteDirectActions,
+            readPendingAction: params.liveActivity.readPendingAction,
+        }) } : {}),
     };
 }
 
@@ -168,6 +316,7 @@ export function buildActivitySurfaceViewModels(params: Readonly<{
     policy: ActivitySurfacePolicy;
     showMachinePath: boolean;
     showPreviewText: boolean;
+    showHome?: boolean;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
 }>): readonly ActivitySurfaceSessionViewModel[] {
@@ -177,9 +326,35 @@ export function buildActivitySurfaceViewModels(params: Readonly<{
             policy: params.policy,
             showMachinePath: params.showMachinePath,
             showPreviewText: params.showPreviewText,
+            showHome: params.showHome,
             isPrimary: index === 0,
             nowMs: params.nowMs,
             resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
         }),
     );
+}
+
+/**
+ * The selected items in the selection's order, each knowing how many selected Sessions read before it,
+ * so Sessions and items sort as one list on every surface that draws both.
+ */
+export function buildActivitySurfaceItemViewModels(params: Readonly<{
+    selectedCandidates: readonly ActivitySurfaceCandidate[];
+    policy: ActivitySurfacePolicy;
+    resolveItemPrivacyMode?: ActivitySurfaceItemPrivacyModeResolver;
+    showPreviewText?: boolean;
+}>): readonly ActivitySurfaceItemViewModel[] {
+    let sessionsBefore = 0;
+    return params.selectedCandidates.flatMap((candidate) => {
+        if (candidate.kind !== 'item') {
+            sessionsBefore += 1;
+            return [];
+        }
+        return [{
+            ...buildActivitySurfaceViewModel({ candidate,
+                privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.policy.privacyMode,
+                showPreviewText: params.showPreviewText }),
+            sessionsBefore,
+        }];
+    });
 }

@@ -1,6 +1,7 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
 import {
     createActionApprovalContinuation,
@@ -40,13 +41,10 @@ import { randomUUID } from '@/platform/randomUUID';
 /**
  * One front door per exact Home and Account.
  *
- * The executor's default Home port targets the *focused* Home, which is right
- * for an Agent or voice invocation that names none and wrong for every Team
- * screen: a Team screen was opened for one exact Home and must complete against
- * it even if the person focuses another mid-flight. So each scope gets a
- * scope-bound port passed through the executor's own `homeDomainAction` opt —
- * the sanctioned way to address another Home — while admission, Action
- * settings, approval and output validation stay with the shared front door.
+ * The scope stamps the exact Home and Account onto every Team invocation.
+ * The Account captured by the shared front door also lends its request to the
+ * Home port. Admission, settings, approval and output validation stay with the
+ * shared front door.
  *
  * Executors are cached per scope because building one is not free and a device
  * holds few Homes; the cache holds no Team state and no credentials.
@@ -87,7 +85,7 @@ function buildTeamActionApprovalRegistration<TValue>(input: Readonly<{
         // renders, and a disagreement there is reported as a failure rather
         // than surfaced as a half-typed success.
         onSucceeded: async (value) => await input.onSucceeded?.(input.parse(value)),
-        ...(input.onFailed ? { onFailed: input.onFailed } : {}),
+        onFailed: (code, failure) => input.onFailed?.(code, failure),
     });
 }
 
@@ -133,19 +131,21 @@ export function isTeamActionApprovalPendingError(
  * Home is carried in the execution context, so focusing another Home mid-flight
  * cannot retarget an in-flight Team mutation. Approval remains wholly owned by
  * the shared Action policy: its default recognizes UI + present-user dispatch,
- * while an explicit user requirement for UI approval must still create an
- * approval Artifact. The Home continues to perform its current feature,
+ * while an explicit user requirement on their own UI press uses an inline
+ * confirmation. The Home continues to perform its current feature,
  * authentication and capability checks.
  */
 export async function runTeamAction<TValue>(params: Readonly<{
     scope: ServerAccountScope;
     actionId: ActionId;
     input: unknown;
-    /** Parses the Action's declared output into the caller's exact type. */
-    parse: (value: unknown) => TValue;
     /** Completed UI confirmation; explicit Ask settings still govern admission. */
     approval?: 'surface_confirmed';
+    /** Nested Actions retain the originating caller's surface and authority. */
+    actionContext?: ActionExecutorContext;
     signal?: AbortSignal;
+    /** A mounted read delegates admission and approval settlement to its originating invocation. */
+    executeRead?: (actionId: ActionId, input: unknown, signal: AbortSignal) => Promise<ActionExecuteResult>;
     /**
      * Receives this intent's real answer once a deferred approval executes.
      * Supplying it is what turns the thrown pending error into a result-bearing
@@ -157,29 +157,43 @@ export async function runTeamAction<TValue>(params: Readonly<{
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
     /** Invocation-local encryption progress stays below admission and outside Action input. */
     executorOptions?: Parameters<typeof scopedHomeActionExecutor>[1];
-}>): Promise<TeamActionOutcome<TValue>> {
+}> & (
+    | Readonly<{ parse: (value: unknown) => TValue; outputSchema?: never }>
+    | Readonly<{ outputSchema: Readonly<{ parse(value: unknown): TValue }>; parse?: never }>
+)): Promise<TeamActionOutcome<TValue>> {
     const actionRequestId = randomUUID();
     // Settings Ask applies to reads too. Keep the original read/result recipient
     // with the incumbent approval owner rather than throwing away its result as
     // a deferred mutation. The snapshot loader still owns demand currentness.
-    const read = getActionSpec(params.actionId).sideEffectClass === 'read';
+    const spec = getActionSpec(params.actionId);
+    const read = spec.sideEffectClass === 'read';
+    const { parse: parseProjection, outputSchema } = params;
+    const parse = outputSchema ? (value: unknown) => outputSchema.parse(value) : parseProjection;
     // Observations and point surfaces supply their demand signal. A finite
     // caller without an observer instead retains its read until the decision.
-    const signal = params.signal ?? (read ? new AbortController().signal : undefined);
-    const executorOptions = read && signal ? {
+    const signal = params.signal ?? params.actionContext?.signal ?? (read ? new AbortController().signal : undefined);
+    const actionContext: ActionExecutorContext = {
+        ...(params.actionContext ?? { surface: 'ui', authority: 'present_user' }),
+        serverId: params.scope.serverId,
+        actionRequestId,
+        ...(signal ? { signal } : {}),
+    };
+    const canConsumeHomeReadOutput = read && outputSchema !== undefined && outputSchema === spec.outputSchema;
+    let receivedHomeReadResponse = false;
+    const executorOptions = read && signal && actionContext.surface === 'ui' ? {
         ...params.executorOptions,
         hostActionApprovalLifetime: { actionId: params.actionId, signal, surface: 'ui' as const },
     } : params.executorOptions;
-    const result = await scopedHomeActionExecutor(params.scope, executorOptions)(params.actionId, params.input, {
-        surface: 'ui',
-        authority: 'present_user',
-        serverId: params.scope.serverId,
-        actionRequestId,
-        ...(params.approval === 'surface_confirmed'
-            ? { presentUserConfirmation: { actionId: params.actionId } }
-            : {}),
-        ...(signal ? { signal } : {}),
-    });
+    let result: ActionExecuteResult;
+    if (params.executeRead && signal && read) {
+        result = await params.executeRead(params.actionId, params.input, signal);
+    } else {
+        const execute = scopedHomeActionExecutor(params.scope, canConsumeHomeReadOutput ? {
+            ...executorOptions,
+            onHomeDomainReadResponse: actionId => { if (actionId === params.actionId) receivedHomeReadResponse = true; },
+        } : executorOptions);
+        result = await (params.approval === 'surface_confirmed' ? execute.confirmed : execute)(params.actionId, params.input, actionContext);
+    }
 
     const outcome = classifyHomeActionOutcome(result, params.actionId);
     if (outcome.kind === 'failed') {
@@ -197,7 +211,7 @@ export async function runTeamAction<TValue>(params: Readonly<{
                 actionId: params.actionId,
                 scope: params.scope,
                 actionRequestId,
-                parse: params.parse,
+                parse,
                 ...(params.onApprovalSucceeded ? { onSucceeded: params.onApprovalSucceeded } : {}),
                 ...(params.onApprovalFailed ? { onFailed: params.onApprovalFailed } : {}),
             }),
@@ -205,7 +219,10 @@ export async function runTeamAction<TValue>(params: Readonly<{
     }
 
     try {
-        return Object.freeze({ kind: 'succeeded' as const, value: params.parse(outcome.result) });
+        // The native Home read and Action settlement validated this exact
+        // schema. Results supplied by other paths still use the caller codec.
+        const value = receivedHomeReadResponse ? outcome.result as TValue : parse(outcome.result);
+        return Object.freeze({ kind: 'succeeded' as const, value });
     } catch {
         // The front door already validated against the row's declared output, so
         // a parse failure here means this build and the Home disagree about the

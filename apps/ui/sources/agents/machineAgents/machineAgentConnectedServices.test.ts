@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type {
-    PluginProjectedAgentConnectedAccountPurposeV2,
+    PluginProjectedAgentConnectedAccountPurposeV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type {
     QualifiedConnectedAccountProfileV4,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import type { Profile } from '@/sync/domains/profiles/profile';
@@ -10,6 +11,53 @@ import type { Profile } from '@/sync/domains/profiles/profile';
 import { projectMachineAgentConnectedServices } from './machineAgentConnectedServices';
 import { projectMachineAgent, projectMachineAgentForCredential, resolveMachineAgentSignIn } from './machineAgentModel';
 import { isMachineAgentReady } from './resolveMachineAgentState';
+import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+
+it('projects the selected Team delivery readiness instead of borrowing broker limits or native sign-in', () => {
+    const service = { pluginId: 'acme.agent', localId: 'account' };
+    const direct = { source: 'team_resource' as const, resourceId: 'resource', deliveryMode: 'direct' as const,
+        disclosedMember: { service, accountId: 'shared-account' } };
+    const brokered = { source: 'team_resource' as const, resourceId: 'resource', deliveryMode: 'brokered' as const };
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id: 'resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared account' }, recipientEnvelope: null }, resourceRevision: 1,
+        readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-11-18T00:00:00Z' },
+        recoveryAction: null, mayBroker: true, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+        providerModels: [], connectedServiceSelections: [direct, brokered], sourcePresentation: { kind: 'connected_service', service },
+    });
+    const signIn = (binding: typeof direct | typeof brokered, resources = [resource]) => resolveMachineAgentSignIn({
+        native: { status: 'signedOut', loginSupport: 'login_terminal' },
+        connectedServices: [{ serviceId: 'acme.agent/account', title: 'Acme account', connected: false, healthy: false }],
+        credentialBindings: { v: 2, bindingsByServiceId: { 'acme.agent/account': binding } }, teamCredentialResources: resources,
+    });
+    expect(signIn(direct)).toMatchObject({ status: 'signedIn', via: { kind: 'connected' } });
+    expect(signIn(brokered)).toMatchObject({ status: 'signedOut', via: null });
+    expect(signIn(direct, [{ ...resource, readiness: { kind: 'source_unavailable' } }])).toMatchObject({ status: 'signedOut' });
+    expect(signIn(direct, [{ ...resource, connectedServiceSelections: [brokered] }])).toMatchObject({ status: 'signedOut' });
+});
+
+it('projects the active share in a selected pool using its exact recipient catalog row', () => {
+    const serviceId = 'acme.agent/account';
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id: 'resource', teamId: 'team', displayName: null, resourceRevision: 1,
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        poolMemberEligible: true, directMaterialState: 'revoked', sessionUsePolicy: 'personal_allowed', providerModels: [],
+        connectedServiceSelections: [{ source: 'team_resource', resourceId: 'resource', deliveryMode: 'brokered' }],
+        sourcePresentation: { kind: 'connected_service', service },
+    });
+    const signIn = (resources?: readonly typeof resource[]) => resolveMachineAgentSignIn({
+        native: { status: 'signedOut', loginSupport: 'login_terminal' },
+        connectedServices: [{ serviceId, title: 'Acme account', connected: false, healthy: false }],
+        credentialBindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: 'mixed' } } },
+        groupOptionsByServiceId: { [serviceId]: [{ groupId: 'mixed', label: 'Mixed', activeProfileId: null,
+            activeSharedSource: { teamId: 'team', resourceId: 'resource' }, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },
+        teamCredentialResources: resources,
+    });
+    expect(signIn()).toMatchObject({ status: 'unknown', via: null });
+    expect(signIn([{ ...resource, teamId: 'another-team' }])).toMatchObject({ status: 'signedOut', via: null });
+    expect(signIn([resource])).toMatchObject({ status: 'signedIn', via: { kind: 'connected', serviceId, profileLabel: 'Mixed' } });
+});
 
 const service = { pluginId: 'acme.agent', localId: 'account' };
 const profileDefaults = {
@@ -48,7 +96,65 @@ const defaults = {
     entries: [entry], now: 1_000,
 };
 
+it.each([true, false])('retains evaluated Account-default authentication when only a native model is authored (healthy=%s)', (healthy) => {
+    const profiles = [account({ status: healthy ? 'connected' : 'needs_reauth' }),
+        account({ ref: { service, accountId: 'backup' } })];
+    const connectedServices = projectMachineAgentConnectedServices({ ...defaults,
+        profile: { ...profileDefaults, connectedAccountsV4: profiles } }).acme;
+    const facts = createReadyMachineAgentInventoryFixture([{ agentId: 'acme', title: 'Acme' }]).capabilities.results['cli.acme']!.data;
+    const held = projectMachineAgent({ agentId: 'acme', title: 'Acme',
+        facts: { ...facts, signIn: { status: 'signedOut', loginSupport: 'status_only', required: false } },
+        checking: false, stale: false, connectedServices, job: null,
+        credentialSelection: { credentialBindings: { v: 2, bindingsByServiceId: {
+            'acme.agent/account': { source: 'connected', selection: 'profile', profileId: 'work' },
+        } } },
+    });
+    expect(held.state).toBe(healthy ? 'ready' : 'needsSignIn');
+    expect(projectMachineAgentForCredential(held, {
+        modelRef: { source: 'native', agentTargetKey: 'agent:acme.agent/acme', modelId: 'model-a' },
+    })).toMatchObject({ state: held.state, signIn: { status: held.signIn.status } });
+});
+
 describe('projectMachineAgentConnectedServices', () => {
+    it.each([false, true])('uses shared disambiguated account names under the device identity privacy policy: hidden=%s', (hidden) => {
+        const projected = projectMachineAgentConnectedServices({
+            ...defaults,
+            presentIdentity: input => presentConnectedAccountIdentity({ hidden, label: input.label ?? null,
+                email: input.email ?? null, accountId: input.accountId ?? null }),
+            profile: { ...profileDefaults, connectedAccountsV4: [
+                account({ displayName: 'Same name', providerIdentity: { email: 'first@example.com' } }),
+                account({ ref: { service, accountId: 'backup' }, displayName: 'Same name', providerIdentity: { email: 'second@example.com' } }),
+            ] },
+        });
+        expect(projected.acme?.[0]?.profiles?.map(profile => [profile.profileLabel, profile.providerEmail])).toEqual(hidden
+            ? [['Same name', 'fi•••@e•••.com'], ['Same name', 'se•••@e•••.com']]
+            : [['Same name', 'first@example.com'], ['Same name', 'second@example.com']]);
+        expect(projected.acme?.[0]?.profileLabel).toBe(hidden
+            ? 'Same name · fi•••@e•••.com' : 'Same name · first@example.com');
+        expect(resolveMachineAgentSignIn({
+            native: { status: 'signedOut', loginSupport: 'login_terminal' },
+            connectedServices: projected.acme,
+            credentialBindings: { v: 2, bindingsByServiceId: {
+                'acme.agent/account': { source: 'connected', selection: 'profile', profileId: 'backup' },
+            } },
+        })).toMatchObject({ status: 'signedIn', via: { kind: 'connected', profileLabel: hidden
+            ? 'Same name · se•••@e•••.com' : 'Same name · second@example.com' } });
+    });
+
+    it('retains stable shared numbering when hidden identities also collide', () => {
+        const accounts = [account({ displayName: 'Same name', providerIdentity: { email: 'leeroy+work@example.com' } }),
+            account({ ref: { service, accountId: 'backup' }, displayName: 'Same name', providerIdentity: { email: 'leeroy+personal@example.com' } })];
+        for (const connectedAccountsV4 of [accounts, [...accounts].reverse()]) {
+            const projected = projectMachineAgentConnectedServices({ ...defaults,
+                presentIdentity: input => presentConnectedAccountIdentity({ hidden: true, label: input.label ?? null,
+                    email: input.email ?? null, accountId: input.accountId ?? null }),
+                profile: { ...profileDefaults, connectedAccountsV4 } });
+            expect(Object.fromEntries(projected.acme![0]!.profiles!.map(profile => [profile.profileId, profile.profileLabel])))
+                .toEqual({ work: 'Same name 2', backup: 'Same name 1' });
+            expect(JSON.stringify(projected)).not.toContain('leeroy+');
+        }
+    });
+
     it('lets a declared usable healthy connected account sign in while the native probe is signed out', () => {
         const projected = projectMachineAgentConnectedServices(defaults);
         expect(projected.acme).toEqual([{

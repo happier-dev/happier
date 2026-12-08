@@ -22,7 +22,7 @@ import {
 import {
     parseComposerStructuredInputMentionsForText,
 } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     captureSessionDraftCurrentness,
     clearSessionDraftCurrentnessLocal,
@@ -36,6 +36,7 @@ import {
     type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const CAPABILITIES: ComposerCapabilitiesV1 = Object.freeze({
     text: true,
@@ -99,12 +100,9 @@ function readRepositoryComposerDocument(
  * Semantic Composer adapter over the synchronized draft repository. It owns no
  * persistence and no revision store.
  *
- * A Session draft has an incumbent persisted `documentRevision`, so this owner
- * projects it unchanged: the supported offscreen `composers.get({kind:'session'})`
- * path constructs a fresh owner for every read and apply, and an instance-local
- * counter would restart at zero and let a stale transaction overwrite a newer
- * draft. New Session scopes have no incumbent persisted revision, so they keep
- * one host-private monotonic live revision per instance instead.
+ * Drafts project the repository revision unchanged, including New Session when
+ * its responsive presentation remounts. A fresh adapter must not restart at zero
+ * and admit a stale transaction against the same document.
  */
 export function createRepositoryComposerDocumentOwner(input: Readonly<{
     scope: ServerAccountScope;
@@ -121,7 +119,10 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
     /** Actual composer mutations only; hydration and repository echoes never call this. */
     onDocumentEdit?: () => void;
     isCurrent?: () => boolean;
+    /** Accepted input can settle after its view closes, within the captured Account. */
+    scopeLifetime?: ServerAccountScopeLifetime;
 }>): MutableComposerDocumentOwner {
+    const acceptedLifetime = input.scopeLifetime ? readServerAccountScopeOwnerLifetime(input.scopeLifetime) : null;
     const address = input.address ?? (input.ref.kind === 'session'
         ? { kind: 'session' as const, sessionId: input.ref.sessionId }
         : input.ref.kind === 'newSession'
@@ -135,9 +136,9 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
         ? `extensions.happier.${executionRunLauncherDraftFieldPath(input.launcherDraftKey, field).fieldId}`
         : `composer.${field}`;
     const fieldIds = (['text', 'mentions', 'attachments'] as const).map(fieldId);
-    // A mounted launcher owns a participant instance, like New Session. Parent
+    // A mounted launcher owns a participant instance. Parent
     // composer edits must not invalidate that independent document's revision.
-    const projectsRepositoryRevision = address.kind !== 'newSession' && !input.launcherDraftKey;
+    const projectsRepositoryRevision = !input.launcherDraftKey;
     const initial = readRepositoryComposerDocument(input.scope, address, input.launcherDraftKey);
     let observed = {
         document: initial.document,
@@ -171,8 +172,11 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             : subscribeSessionDraft(input.scope, address, () => {
             if (input.isCurrent?.() === false) return;
             const previousRevision = observed.revision;
+            const previousDocument = observed.document;
             const next = refresh();
-            if (next.revision !== previousRevision) listener();
+            // New Session authoring shares the repository record, but changing
+            // its folder/model must not republish an unchanged Composer.
+            if (next.revision !== previousRevision && (address.kind !== 'newSession' || next.document !== previousDocument)) listener();
         }),
         apply: (expectedRevision, mutation) => {
             if (input.isCurrent?.() === false) return { status: 'composerUnavailable' };
@@ -197,6 +201,8 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
                     mentions: nextMentions.map(strictJson),
                 } : {}),
                 attachments: nextAttachments.map(strictJson),
+                ...(mutation.sessionDiscussionSelectionSourceV1
+                    ? { sessionDiscussionSelectionSourceV1: mutation.sessionDiscussionSelectionSourceV1 } : {}),
             };
             if (address.kind === 'session' || address.kind === 'run') {
                 writeExistingSessionDraft({
@@ -246,7 +252,7 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
                     composerAttachments: false,
                 },
             } as const);
-            if (input.isCurrent?.() === false) return noChange();
+            if ((acceptedLifetime ? acceptedLifetime.isCurrent() : input.isCurrent?.()) === false) return noChange();
             if (!sameComposerDocumentRef(input.ref, currentness.ref)) return noChange();
             const repositoryCurrentness = repositoryCurrentnessByCapture.get(currentness);
             if (!repositoryCurrentness) return noChange();
@@ -283,7 +289,7 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             });
             const changes = readComposerDraftDocumentChanges(beforeClear, refresh().document);
             const changed = changes.text || changes.structuredInputMentions || changes.composerAttachments;
-            if (changed) void flushSessionDraft({ scope: input.scope, address });
+            if (changed) fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'composer.clearAcceptedDraft' });
             return {
                 changed,
                 changes,
@@ -299,10 +305,10 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             if (input.launcherDraftKey) {
                 clearSessionDraftCurrentnessLocal({ scope: input.scope, address,
                     currentness: captureSessionDraftCurrentness({ scope: input.scope, address, fieldIds }) });
-                void flushSessionDraft({ scope: input.scope, address });
+                fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'composer.clearDraft' });
                 return;
             }
-            void deleteSessionDraft({ scope: input.scope, address });
+            fireAndForget(deleteSessionDraft({ scope: input.scope, address }), { tag: 'composer.deleteDraft' });
         },
         replaceDocument: (document) => {
             if (input.isCurrent?.() === false) return observed.revision;

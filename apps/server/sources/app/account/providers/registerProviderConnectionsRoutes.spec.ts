@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installDbModuleMock } from '@/app/api/testkit/dbMocks';
-import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 const transaction = vi.fn();
 const foreignSecret = vi.fn();
@@ -59,6 +59,63 @@ describe('Provider catalog transaction admission', () => {
             });
             expect(response.json()).toEqual({ status: 'account-not-found' });
             expect(isolationLevels).toEqual([isolation]);
+        } finally { await app.close(); }
+    });
+
+    it('acquires the Account encryption transition fence once per POST mutation', async () => {
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite');
+        const accountFindUnique = vi.fn(async () => ({
+            id: 'provider-account',
+            encryptionMode: 'plain',
+            encryptionModeUpdatedAt: new Date(0),
+            publicKey: null,
+            signingKeyFingerprint: null,
+            contentKeyFingerprint: null,
+            version: 1,
+            settingsVersion: 3,
+        }));
+        const kvFindUnique = vi.fn(async () => ({
+            accountId: 'provider-account',
+            key: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+            value: null,
+            version: 1,
+        }));
+        const kvUpdateMany = vi.fn(async () => ({ count: 1 }));
+        transaction.mockImplementation(async (callback) => callback({
+            $queryRaw: async () => [],
+            $executeRaw: async () => 1,
+            $executeRawUnsafe: async () => 1,
+            $queryRawUnsafe: async () => [],
+            account: {
+                findUnique: accountFindUnique,
+                update: vi.fn(async () => ({ seq: 10 })),
+            },
+            userKVStore: {
+                findUnique: kvFindUnique,
+                findMany: vi.fn(async () => [await kvFindUnique()]),
+                updateMany: kvUpdateMany,
+            },
+            accountChange: {
+                upsert: vi.fn(async () => ({})),
+            },
+        }));
+        const app = createAuthenticatedTestApp();
+        registerProviderConnectionsRoutes(app);
+        try {
+            const response = await app.inject({
+                method: 'POST',
+                url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+                headers: { 'x-test-user-id': 'provider-account' },
+                payload: {
+                    expectedRevision: 1,
+                    content: null,
+                    referencedSavedSecretIds: [],
+                    savedSecretRevisions: [],
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ status: 'updated', revision: 2 });
+            expect(accountFindUnique).toHaveBeenCalledTimes(1);
         } finally { await app.close(); }
     });
 });

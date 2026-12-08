@@ -8,7 +8,7 @@ import { ExecutionRunDisplaySchema, ExecutionRunLaunchOriginSchema, ExecutionRun
 import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -16,27 +16,43 @@ import type { ExecutionRunState } from './executionRunTypes';
 import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ReviewOutputSelectionSchema } from '@happier-dev/protocol/reviews/reviewNarration';
+import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
+import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
+import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
+  promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
+  workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
+  installedReviewCustody: z.optional(z.literal('refused')),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
+  nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
   profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),
   intentInput: z.optional(z.unknown()), display: z.optional(ExecutionRunDisplaySchema),
   permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   retentionPolicy: ExecutionRunRetentionPolicySchema, runClass: ExecutionRunClassSchema, ioMode: ExecutionRunIoModeSchema,
   notifyParentOnCompletion: z.optional(z.boolean()), turnCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   runReportPolicy: z.optional(FollowPolicyV1Schema),
   effectiveEngine: z.optional(z.strictObject({ agentId: z.string().check(z.minLength(1)), modelId: z.optional(z.string()) })),
   launch: z.optional(z.strictObject({
+    projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
+    runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
+    reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
+    nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
-    modelId: z.optional(z.string()), modelSelection: z.optional(ProviderBoundModelRefSchema),
+    modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
     connectedServicesSelection: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
@@ -52,7 +68,9 @@ const RetainedRunStateSchema = z.strictObject({
   resumeHandle: z.optional(z.nullable(ExecutionRunResumeHandleSchema)),
   voiceAgentConfig: z.optional(z.strictObject({
     profileId: z.optional(z.nullable(z.string())), chatModelId: z.string(), commitModelId: z.string(),
-    chatModelSelection: z.optional(ProviderBoundModelRefSchema), commitModelSelection: z.optional(ProviderBoundModelRefSchema),
+    chatModelSelection: z.optional(PersonalSessionModelRefSchema), commitModelSelection: z.optional(PersonalSessionModelRefSchema),
+    chatTeamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
+    commitTeamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     commitConnectedServices: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
     commitIsolation: z.boolean(), permissionIntent: z.enum(PERMISSION_INTENTS), idleTtlSeconds: z.number(),
     initialContext: z.string(), initialContextMode: z.enum(['bootstrap', 'first_turn']), verbosity: z.enum(['short', 'balanced']),
@@ -65,6 +83,8 @@ const RetainedRunStateSchema = z.strictObject({
 export const RetainedExecutionRunRecordSchema = z.strictObject({
   ownerPid: z.number().check(z.int(), z.positive()), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
+  /** Original signed admission for requester hints after host loss; sealed with the private record. */
+  executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
   state: RetainedRunStateSchema,
   /** Stable identity for redelivery if recovery is interrupted after the loss commit. */
   terminalEventId: z.optional(z.string().check(z.minLength(1))),
@@ -74,7 +94,9 @@ export type RetainedExecutionRunRecord = z.infer<typeof RetainedExecutionRunReco
 export function projectRetainedExecutionRunState(run: ExecutionRunState): RetainedExecutionRunRecord['state'] {
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
-  const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup, launch, ...state } = run;
+  const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
+    executionAuthorization: _authorization, scmComparisonOperations: _comparisonOperations,
+    actionInvocation: _invocation, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};
   return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}) });
 }

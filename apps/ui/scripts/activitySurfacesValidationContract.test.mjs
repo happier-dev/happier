@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile } from 'node:fs/promises';
@@ -80,7 +81,6 @@ test('apps/ui exposes a rollout-local activity-surfaces typecheck and certificat
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/buildLiveActivitySnapshots.test.ts'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/HappierFocusLiveActivity.test.tsx'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/resolveLiveActivityReconciliationState.test.ts'), true);
-  assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/presentation/activitySurfacePresentation.test.tsx'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/desktop/runtime/DesktopActivityOverlayRuntime.test.tsx'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/desktop/runtime/resolveDesktopOverlaySelectionSpec.test.ts'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/desktop/ui/DesktopActivityOverlayChrome.test.ts'), true);
@@ -102,8 +102,6 @@ test('apps/ui exposes a rollout-local activity-surfaces typecheck and certificat
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/resolveLiveActivityPushSupport.test.ts'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/resolveLiveActivityUpdateBudget.test.ts'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/liveActivities/readLiveActivityAuthorizationDiagnostics.test.ts'), true);
-  assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/widgets/HappierFocusWidget.test.tsx'), true);
-  assert.equal(focusedVitestFiles.includes('sources/activity/adapters/ios/widgets/HappierSessionsWidget.test.tsx'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/desktop/positioning/resolveDesktopOverlayPlacement.test.ts'), false);
   assert.equal(focusedVitestFiles.includes('sources/activity/adapters/desktop/presentation/buildDesktopActivityOverlaySnapshot.test.ts'), true);
   assert.equal(focusedVitestFiles.includes('sources/activity/presentation/activitySurfaceSnapshot.test.ts'), true);

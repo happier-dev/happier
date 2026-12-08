@@ -1,8 +1,9 @@
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { throwIfAborted } from '../../abortSignal.js';
 import type { SkillReadInputV1, SkillReadResultV1, SessionSkillReadItemV1 } from './skills/skillReadV1.js';
+import { resolveSessionSkillByNameV1 } from './skills/skillReadV1.js';
 import type { SkillUsageRowV1 } from './skills/skillUsageV1.js';
 import { readSkillLockV1, isSkillModifiedV1, encodeSkillRevisionV1, isPluginSkillIdV1, type SkillLockV1 } from './skills/skillLibraryItemV1.js';
 import { deriveSkillTrustV1 } from './skills/skillTrustV1.js';
@@ -18,28 +19,27 @@ import {
   PromptBundleCreateActionInputV1Schema,
   validatePromptBundleBodyV1AgainstSchemaId,
   readSkillBundleContentV1,
-  readReadOnlySkillContentV1,
   projectPromptBundleActionEntriesV1,
   type PromptBundleBodyV1,
   type PromptBundleEntryV1,
   type PromptBundleCreateActionInputV1,
-} from './promptBundleSchemas.js';
+} from './promptBundleShapeV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema, type PromptDocBodyV1 } from './promptDocV2.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillActionFailureResultV1Schema, SkillInstallAcknowledgedEffectsV1Schema } from './skills/skillActionSchemasV1.js';
-import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { MemoryDocArtifactHeaderV1Schema, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1Schema, MemoryDocBodyV1StoredSchema,
   MEMORY_ARCHIVE_TOPIC_TITLE_V1, MEMORY_ARCHIVE_TOPIC_SUMMARY_V1, projectMemoryDocIndexV1, readMemoryDocTopicV1,
   type MemoryDocBodyV1, type MemoryDocIndexV1, type MemoryFactV1, type MemoryTopicReadV1 } from './memoryDocV1.js';
 import type { PromptDocArtifactRefV1 } from './promptArtifactRefsV1.js';
-import type { MemoryUpdateInputV1, MemoryDuplicateChoiceV1, MemorySemanticMutationResultV1 } from './memoryActionsV1.js';
+import type { MemoryChangeV1, MemoryMutationResultV1, MemoryUpdateInputV1, MemoryDuplicateChoiceV1, MemorySemanticMutationResultV1 } from './memoryActionsV1.js';
 import { findMemoryFactCandidatesV1, reviewMemoryFactWriteV1 } from './memoryFactCandidatesV1.js';
 import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
 import type { ReadOnlySkillV1 } from './skills/firstPartySkillsV1.js';
 import type { ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import type { ArtifactCoarseKindV1 } from '../../artifacts/artifactKindV1.js';
-import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
+import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 
 export type PromptLibraryStoredArtifact = Readonly<{
   id: string;
@@ -57,13 +57,16 @@ export type PromptLibraryArtifactStore = Readonly<{
   organization?: ArtifactFolderActionPortV1;
   /** Header inventory only. Unreadable ranges must not be reported as complete. */
   list?(options?: Readonly<{ limit?: number; cursor?: string; coarseKind?: ArtifactCoarseKindV1; kinds?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
-    items: readonly Readonly<{ id: string; header: Readonly<Record<string, unknown>> | null; updatedAtMs: number; owned?: boolean }>[];
+    items: readonly Readonly<{ id: string; header: Readonly<Record<string, unknown>> | null; updatedAtMs: number; owned?: boolean;
+      revision?: PromptLibraryStoredArtifact['revision']; provenance?: ArtifactRevisionProvenanceV1 }>[];
     coverage: 'complete' | 'partial' | 'unavailable';
     nextCursor?: string;
   }>>;
   read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<PromptLibraryStoredArtifact | null>;
   /** A transport batch keeps per-identity refusal and not-found semantics in input order. */
   readMany?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
+  /** Same admitted selected transport, without opening bundle bodies. */
+  readHeadersByIds?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
   update(input: Readonly<{
     artifactId: string;
     /** The revision returned by the read used to derive this mutation. */
@@ -76,11 +79,14 @@ export type PromptLibraryArtifactStore = Readonly<{
     signal?: AbortSignal;
   }>): Promise<void | Readonly<{ revision: PromptLibraryStoredArtifact['revision'] }>>;
   create?(input: Readonly<{
+    /** Non-content operation identity for an exact-id create at the Account Artifact owner. */
+    creationSource?: string;
     header: Readonly<Record<string, unknown>>;
     body: string;
+    savedBy?: ArtifactSavedByV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
     signal?: AbortSignal;
-  }>): Promise<string | Readonly<{ artifactId: string; revision: PromptLibraryStoredArtifact['revision'] }>>;
+  }>): Promise<string | Readonly<{ artifactId: string; revision: PromptLibraryStoredArtifact['revision']; acknowledgedBody?: ArtifactBodyV1 | null }>>;
   delete?(input: Readonly<{ artifactId: string; expectedRevision: PromptLibraryStoredArtifact['revision']; signal?: AbortSignal }>): Promise<void>;
 }>;
 
@@ -117,11 +123,14 @@ export async function readSkillInLibrary(params: Readonly<{
   const notFound = { ok: false as const, errorCode: 'not_found' as const, error: 'not_found' as const };
   throwIfAborted(params.signal);
   const request = params.request;
-  const sessionItem = request.sessionId ? params.sessionItems?.find(item =>
-    'skillId' in request ? item.skillId === request.skillId : item.name === request.name) : undefined;
+  const sessionItem = request.sessionId ? ('skillId' in request
+    ? params.sessionItems?.find(item => item.skillId === request.skillId)
+    : resolveSessionSkillByNameV1(request.name, params.sessionItems ?? [])) : undefined;
   if (request.sessionId && !sessionItem) return notFound;
   const skillId = 'skillId' in request ? request.skillId : sessionItem?.skillId;
   if (!skillId) return notFound;
+  const { readReadOnlySkillContentV1 } = await import('./promptBundleSchemas.js');
+  throwIfAborted(params.signal);
   const bundled = readReadOnlySkillContentV1(skillId, params.pluginSkills);
   if (!bundled && isPluginSkillIdV1(skillId)) return notFound;
   const artifact = bundled ? null : await params.store.read(skillId, params.signal ? { signal: params.signal } : undefined);
@@ -136,6 +145,7 @@ export async function readSkillInLibrary(params: Readonly<{
   const lock: SkillLockV1 = bundled ? { provenance: bundled.provenance, updatePolicy: 'manual' } : readSkillLockV1(artifact?.header);
   const result: SkillReadResultV1 = {
     skillId, name, skillMd,
+    ...(artifact?.provenance?.skillCreator ? { creator: artifact.provenance.skillCreator } : {}),
     revision: bundled ? bundled.digest : encodeSkillRevisionV1(artifact!.revision), provenance: lock.provenance, modified: isSkillModifiedV1(lock, content.digest),
     ...(lock.upstream ? { upstream: lock.upstream } : {}), trust: deriveSkillTrustV1(body.entries), cost: estimateSkillCostV1(skillMd), rules: [...(params.rules ?? [])],
     ...(request.includeFileContents ? { fileContents: projectPromptBundleActionEntriesV1(body.entries) } : {}),
@@ -200,9 +210,13 @@ export async function readMemoryDocInLibrary(params: Readonly<{
 
 type MemoryMutationParams = Readonly<{
   store: PromptLibraryArtifactStore; request: MemoryDocMutationTargetV1; signal?: AbortSignal;
+  /** Invocation-local admitted body; deferred invocations acquire their own read. */
+  admittedRead?: MemoryDocMutationReadV1;
 }>;
+export type MemoryDocMutationReadV1 = Awaited<ReturnType<typeof readMemoryArtifact>>;
 async function readReviewedMemory(params: MemoryMutationParams) {
-  const read = await readMemoryArtifact({ store: params.store, artifactId: params.request.ref.artifactId, signal: params.signal });
+  throwIfAborted(params.signal);
+  const read = params.admittedRead ?? await readMemoryArtifact({ store: params.store, artifactId: params.request.ref.artifactId, signal: params.signal });
   const revision = params.request.expectedRevision;
   if (read.artifact.revision.headerVersion !== revision.headerVersion || read.artifact.revision.bodyVersion !== revision.bodyVersion) {
     throw memoryFailure('version_mismatch', { current: memoryVersion(read) });
@@ -217,17 +231,17 @@ function memoryVersion(read: Awaited<ReturnType<typeof readMemoryArtifact>>): Me
 /** One current full read supplies both a newly resolved write basis and its candidate review. */
 export async function readMemoryDocVersionInLibrary(params: Readonly<{
   store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; signal?: AbortSignal;
-}>): Promise<MemoryDocVersionV1> {
-  return memoryVersion(await readMemoryArtifact(params));
+}>): Promise<MemoryDocMutationReadV1> {
+  return readMemoryArtifact(params);
 }
 
 /** Approval and mutation share the same reviewed-version comparison and full admitted body. */
-export async function readReviewedMemoryDocInLibrary(params: MemoryMutationParams): Promise<MemoryDocVersionV1> {
-  return memoryVersion(await readReviewedMemory(params));
+export async function readReviewedMemoryDocInLibrary(params: MemoryMutationParams): Promise<MemoryDocMutationReadV1> {
+  return readReviewedMemory(params);
 }
 
 async function writeMemory(params: MemoryMutationParams, read: Awaited<ReturnType<typeof readReviewedMemory>>, body: MemoryDocBodyV1,
-  memoryDecisionSource?: CoordinationMessageRefV1) {
+  factId: string, changes: MemoryChangeV1[], memoryDecisionSource?: CoordinationMessageRefV1): Promise<MemoryMutationResultV1> {
   throwIfAborted(params.signal);
   let revision: PromptLibraryStoredArtifact['revision'] | undefined;
   try {
@@ -244,7 +258,13 @@ async function writeMemory(params: MemoryMutationParams, read: Awaited<ReturnTyp
     }
     throw error;
   }
-  return { ok: true as const, artifactId: read.artifact.id, ...(revision ? { revision } : {}) };
+  const artifactId = read.artifact.id;
+  if (!revision) return { ok: true, artifactId, factId };
+  const bodyVersion = read.artifact.revision.bodyVersion;
+  return {
+    ok: true, artifactId, factId, revision,
+    receipt: { changes, ...(bodyVersion > 0 ? { undo: { artifactId, bodyVersion, expectedRevision: revision } } : {}) },
+  };
 }
 
 function appendMemoryFact(body: MemoryDocBodyV1, fact: MemoryFactV1, title?: string): MemoryDocBodyV1 {
@@ -271,8 +291,9 @@ function authorMemoryFact(params: MemoryFactAuthorParams, request: Readonly<{ te
 /** Lazy scope creation uses the same fact author and topic decision as later remembers. */
 export async function createMemoryDocInLibrary(params: MemoryFactAuthorParams & Readonly<{
   store: PromptLibraryArtifactStore; request: Readonly<{ title: string; text: string; topic?: string; expiresAtMs?: number }>;
+  creationSource?: string;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: true; artifactId: string; factId: string; revision?: PromptLibraryStoredArtifact['revision'] }>> {
+}>): Promise<MemoryMutationResultV1> {
   throwIfAborted(params.signal);
   if (!params.store.create) throw memoryFailure('memory_doc_create_unavailable');
   const fact = authorMemoryFact(params, params.request);
@@ -280,10 +301,27 @@ export async function createMemoryDocInLibrary(params: MemoryFactAuthorParams & 
   const header = MemoryDocArtifactHeaderV1Schema.parse({ v: 1, kind: 'memory_doc.v1', title: params.request.title });
   throwIfAborted(params.signal);
   const created = await params.store.create({ header, body: JSON.stringify(body),
+    ...(params.creationSource ? { creationSource: params.creationSource } : {}),
     ...(params.decision ? { memoryDecisionSource: params.decision.sourceMessageRef } : {}),
     ...(params.signal ? { signal: params.signal } : {}) });
   const artifactId = typeof created === 'string' ? created : created.artifactId;
-  return { ok: true, artifactId, factId: fact.id, ...(typeof created === 'string' ? {} : { revision: created.revision }) };
+  const receipt = (factId: string): MemoryMutationResultV1 => ({
+    ok: true, artifactId, factId,
+    ...(typeof created === 'string' ? {} : { revision: created.revision, receipt: { changes: [{ kind: 'added', factId }] } }),
+  });
+  if (!params.creationSource) {
+    return receipt(fact.id);
+  }
+  if (typeof created === 'string' || typeof created.acknowledgedBody !== 'string') throw memoryFailure('memory_doc_invalid');
+  const acknowledged = parseArtifactBody(created.acknowledgedBody, value => {
+    const parsed = MemoryDocBodyV1StoredSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  });
+  const topic = params.request.topic;
+  const acknowledgedFact = topic === undefined ? acknowledged?.index[0]
+    : acknowledged?.topics.find(candidate => candidate.title === topic)?.facts[0];
+  if (!acknowledgedFact) throw memoryFailure('memory_doc_invalid');
+  return receipt(acknowledgedFact.id);
 }
 
 export async function rememberMemoryFactInLibrary(params: MemoryMutationParams & MemoryFactAuthorParams & Readonly<{
@@ -295,12 +333,12 @@ export async function rememberMemoryFactInLibrary(params: MemoryMutationParams &
     nowMs: (params.nowMs ?? Date.now)(), duplicateChoice: choice });
   if (review) return review;
   if (choice && choice.kind !== 'keep_both') {
-    return updateMemoryFactInLibrary({ ...params, request: { ...params.request, factId: choice.factId,
+    return updateMemoryFactInLibrary({ ...params, admittedRead: read, request: { ...params.request, factId: choice.factId,
       duplicateChoice: choice }, });
   }
   const fact = authorMemoryFact(params, params.request);
-  const result = await writeMemory(params, read, appendMemoryFact(read.body, fact, params.request.topic), fact.decision?.sourceMessageRef);
-  return { ...result, factId: fact.id };
+  return writeMemory(params, read, appendMemoryFact(read.body, fact, params.request.topic),
+    fact.id, [{ kind: 'added', factId: fact.id }], fact.decision?.sourceMessageRef);
 }
 
 /** Admission and mutation resolve the same restore source without breaking an existing supersedes link. */
@@ -325,7 +363,7 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
       nowMs: (params.nowMs ?? Date.now)(), duplicateChoice: request.duplicateChoice });
     if (review) return review;
     if (request.duplicateChoice && request.duplicateChoice.kind !== 'keep_both') {
-      return updateMemoryFactInLibrary({ ...params,
+      return updateMemoryFactInLibrary({ ...params, admittedRead: read,
         ...(original.decision ? { decision: original.decision } : {}),
         request: { ref: request.ref, expectedRevision: request.expectedRevision, factId: request.duplicateChoice.factId,
           text: original.text, expiresAtMs: original.expiresAtMs ?? null, topic: request.restoreTopic,
@@ -333,8 +371,8 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
     }
     const body = { ...read.body, topics: read.body.topics.map(topic => topic.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1
       ? { ...topic, facts: topic.facts.filter(fact => fact.id !== original.id) } : topic) };
-    const result = await writeMemory(params, read, appendMemoryFact(body, original, request.restoreTopic), original.decision?.sourceMessageRef);
-    return { ...result, factId: original.id };
+    return writeMemory(params, read, appendMemoryFact(body, original, request.restoreTopic),
+      original.id, [{ kind: 'added', factId: original.id }], original.decision?.sourceMessageRef);
   }
   const activeFacts = [...read.body.index, ...read.body.topics.filter(topic => topic.title !== MEMORY_ARCHIVE_TOPIC_TITLE_V1).flatMap(topic => topic.facts)];
   const previous = activeFacts.find(fact => fact.id === params.request.factId);
@@ -353,8 +391,9 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
   const target = updatingCandidate ? selected : previous;
   const expiresAtMs = params.request.expiresAtMs === undefined ? target.expiresAtMs : params.request.expiresAtMs;
   const text = redactBugReportSensitiveText(params.request.text);
+  const previousFactId = choice?.kind === 'replace' ? selected.id : target.id;
   const next: MemoryFactV1 = { id: params.randomId(), text,
-    createdAtMs: (params.nowMs ?? Date.now)(), sourceSessionRef: params.sourceSessionRef, supersedes: choice?.kind === 'replace' ? selected.id : target.id,
+    createdAtMs: (params.nowMs ?? Date.now)(), sourceSessionRef: params.sourceSessionRef, supersedes: previousFactId,
     // New wording cannot inherit a person's approval. Keep the admitted source/reason and historical approval in archive.
     ...(params.decision ? { decision: params.decision } : target.decision && choice?.kind !== 'replace'
       ? { decision: { ...target.decision, approvedBy: text === target.text ? target.decision.approvedBy : params.approvedBy ?? null } } : {}),
@@ -376,13 +415,16 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
     topics: read.body.topics.map(topic => ({ ...topic, facts: replace(topic.facts, topic.title) })) };
   if (!replaced) body = appendMemoryFact(body, next, destination);
   for (const original of archived) body = appendMemoryFact(body, original, MEMORY_ARCHIVE_TOPIC_TITLE_V1);
-  const result = await writeMemory(params, read, body, next.decision?.sourceMessageRef);
-  return { ...result, factId: next.id };
+  const changes: MemoryChangeV1[] = [{ kind: 'changed', factId: next.id, previousFactId }];
+  for (const original of archived) {
+    if (original.id !== previousFactId) changes.push({ kind: 'removed', factId: original.id });
+  }
+  return writeMemory(params, read, body, next.id, changes, next.decision?.sourceMessageRef);
 }
 
 export async function forgetMemoryFactInLibrary(params: MemoryMutationParams & Readonly<{
   request: MemoryDocMutationTargetV1 & Readonly<{ factId: string }>;
-}>): Promise<Readonly<{ ok: true; artifactId: string; factId: string }>> {
+}>): Promise<MemoryMutationResultV1> {
   const read = await readReviewedMemory(params);
   const title = params.request.topic;
   const facts = title === undefined ? read.body.index
@@ -391,8 +433,8 @@ export async function forgetMemoryFactInLibrary(params: MemoryMutationParams & R
   if (!previous) throw memoryFailure('memory_fact_not_found');
   const body = { ...read.body, index: title === undefined ? read.body.index.filter(fact => fact.id !== previous.id) : read.body.index,
     topics: read.body.topics.map(topic => topic.title === title ? { ...topic, facts: topic.facts.filter(fact => fact.id !== previous.id) } : topic) };
-  const result = await writeMemory(params, read, appendMemoryFact(body, previous, MEMORY_ARCHIVE_TOPIC_TITLE_V1));
-  return { ...result, factId: previous.id };
+  return writeMemory(params, read, appendMemoryFact(body, previous, MEMORY_ARCHIVE_TOPIC_TITLE_V1),
+    previous.id, [{ kind: 'removed', factId: previous.id }]);
 }
 
 /** Inventory is the existing paged Artifact inventory, not a separate memory catalog. */
@@ -430,12 +472,12 @@ export async function requirePromptArtifactOrganizationV1(store: PromptLibraryAr
   signal?: AbortSignal): Promise<void> {
   if (request.folderId === undefined && request.tags === undefined) return;
   if (!store.organization) {
-    throw Object.assign(new Error('artifact_organization_unavailable'), { code: 'artifact_organization_unavailable' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_organization_unavailable', error: 'artifact_organization_unavailable' });
   }
   const read = await readArtifactFolderCatalogV1({ port: store.organization, signal });
-  if (read.status !== 'ready') throw Object.assign(new Error(read.reason), { code: read.reason });
+  if (read.status !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: read.reason, error: read.reason });
   if (request.folderId && !read.value.folders.some(folder => folder.id === request.folderId)) {
-    throw Object.assign(new Error('folder_not_found'), { code: 'folder_not_found' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'folder_not_found', error: 'folder_not_found' });
   }
 }
 
@@ -563,7 +605,6 @@ export async function listPromptLibrary(params: Readonly<{
   if (folderRead.status !== 'ready') {
     return { items: [], coverage: 'unavailable' };
   }
-  const personal = folderRead.value.artifactHeadersById;
   let cursor: string | undefined;
   do {
     // The Artifact API admits pages of at most 500 rows. This is a transport
@@ -587,7 +628,7 @@ export async function listPromptLibrary(params: Readonly<{
       const header = parsed.data;
       let organization;
       try {
-        organization = resolveArtifactOrganizationHeaderV1({ artifactId: artifact.id, artifactHeadersById: personal,
+        organization = resolveArtifactOrganizationHeaderV1({ artifactId: artifact.id, organization: folderRead.value,
           header: artifact.header, owned: artifact.owned === true });
       } catch { coverage = 'partial'; continue; }
       if (query && ![header.title, ...(organization.tags ?? [])].some((value) => value.toLocaleLowerCase().includes(query))) continue;
@@ -620,7 +661,7 @@ export async function updatePromptDocInLibrary(params: Readonly<{
   if (!artifact) throw new Error('prompt_doc_missing_body');
   const expected = params.request.expectedRevision;
   if (expected && (expected.headerVersion !== artifact.revision.headerVersion || expected.bodyVersion !== artifact.revision.bodyVersion)) {
-    throw Object.assign(new Error('artifact_version_mismatch'), { code: 'version_mismatch' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' });
   }
   const body = parseArtifactBody(artifact.body, (value) => {
     const parsed = PromptDocBodyV1Schema.safeParse(value);
@@ -702,7 +743,7 @@ export async function updatePromptBundleInLibrary(params: Readonly<{
   if (!artifact) throw new Error('prompt_bundle_missing_body');
   const expected = params.request.expectedRevision;
   if (expected && (expected.headerVersion !== artifact.revision.headerVersion || expected.bodyVersion !== artifact.revision.bodyVersion)) {
-    throw Object.assign(new Error('artifact_version_mismatch'), { code: 'version_mismatch' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' });
   }
   const header = PromptBundleArtifactHeaderV1Schema.safeParse(artifact.header);
   if (!header.success) throw Object.assign(new Error('prompt_bundle_invalid_kind'), { code: 'prompt_bundle_invalid_kind' });

@@ -2,7 +2,10 @@ import { type ConnectedServiceCredentialHealthV1, type ConnectedServiceCredentia
 import { type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { Tx } from "@/storage/inTx";
+import { prismaRuntime } from "@/storage/prisma";
+import { projectGroupPolicyForFeature } from '../connect/qualifiedConnectedAccounts/groupPolicyProjection';
 import { collectLegacyConnectedServiceVendorKeysFromRows } from "../connect/legacyConnectedServiceVendors";
 import {
     listAllQualifiedConnectedAccountsForLegacyProjectionInTx,
@@ -57,7 +60,7 @@ export type AccountConnectedServicesProjection = Readonly<{
     connectedAccountGroupsV4: QualifiedConnectedAccountGroupV4[];
 }>;
 
-type AccountConnectedServicesProjectionStorage = Pick<Tx, "serviceAccountToken" | "connectedServiceAuthGroup">;
+type AccountConnectedServicesProjectionStorage = Pick<Tx, "serviceAccountToken" | "connectedServiceAuthGroup" | "$queryRaw">;
 
 type QualifiedConnectedAccountLegacyProjection = Awaited<
     ReturnType<
@@ -100,6 +103,7 @@ function addAuthGroupsToServices(params: Readonly<{
     servicesById: Map<ConnectedServiceId, ConnectedServiceServiceProjection>;
 }>): void {
     for (const group of params.groups) {
+        if (group.members.some(member => "teamCredential" in member)) continue;
         const serviceId =
             resolveLegacyServiceIdForQualifiedConnectedAccountService(
                 group.ref.service,
@@ -111,8 +115,7 @@ function addAuthGroupsToServices(params: Readonly<{
             groups: [],
         };
         const memberProfileIds = group.members
-            .filter((member) => member.enabled)
-            .map((member) => member.connectedAccountId);
+            .flatMap(member => member.enabled && "connectedAccountId" in member ? [member.connectedAccountId] : []);
         existing.groups.push({
             groupId: group.ref.groupId,
             displayName: group.displayName,
@@ -128,12 +131,38 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
     tx: AccountConnectedServicesProjectionStorage;
     accountId: string;
     includeGroups: boolean;
+    env: NodeJS.ProcessEnv;
 }>): Promise<AccountConnectedServicesProjection> {
-    const accountProjections =
-        await listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
+    let hasTokens = true;
+    let hasGroups = true;
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
+        && typeof params.tx.$queryRaw === 'function') {
+        const rows = await params.tx.$queryRaw<Array<{ hasTokens: boolean; hasGroups: boolean }>>(
+            prismaRuntime.sql`SELECT
+                EXISTS(SELECT 1 FROM "ServiceAccountToken" WHERE "accountId" = ${params.accountId}) AS "hasTokens",
+                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" WHERE "accountId" = ${params.accountId}) AS "hasGroups"`,
+        );
+        const presence = Array.isArray(rows) ? rows[0] : undefined;
+        if (presence && typeof presence.hasTokens === 'boolean' && typeof presence.hasGroups === 'boolean') {
+            hasTokens = presence.hasTokens;
+            hasGroups = presence.hasGroups;
+        }
+    }
+    if (!hasTokens && !hasGroups) {
+        return {
+            connectedServices: [],
+            connectedServicesV2: [],
+            connectedServiceCredentialRevisionsV1: [],
+            connectedAccountsV4: [],
+            connectedAccountGroupsV4: [],
+        };
+    }
+    const accountProjections = hasTokens
+        ? await listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
             params.tx,
             { accountId: params.accountId },
-        );
+        )
+        : [];
     const servicesById = new Map<ConnectedServiceId, ConnectedServiceServiceProjection>();
     addAccountProfilesToServices({
         accounts: accountProjections,
@@ -142,13 +171,14 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
     const connectedAccountsV4 = accountProjections.map(
         (projection) => projection.account,
     );
-    const connectedAccountGroupsV4 =
-        await listAllQualifiedConnectedAccountGroupsInTx(
+    const connectedAccountGroupsV4 = hasGroups
+        ? (await listAllQualifiedConnectedAccountGroupsInTx(
             params.tx,
             {
                 accountId: params.accountId,
             },
-        );
+        )).map(projectGroupPolicyForFeature(params.env))
+        : [];
     if (params.includeGroups) {
         addAuthGroupsToServices({
             groups: connectedAccountGroupsV4,

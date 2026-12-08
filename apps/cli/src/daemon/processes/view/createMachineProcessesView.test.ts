@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ProcessCensusInput, ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
@@ -11,7 +12,8 @@ import { dirname, join } from 'node:path';
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
-import { MachineProcessesWatchResultV1Schema, type MachineProcessesWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesCheckResultV1Schema, MachineProcessesGetResultV1Schema, MachineProcessesWatchResultV1Schema, type MachineProcessesWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { spawn } from 'node:child_process';
 import { createManagedChildProcess } from '@/subprocess/supervision/managedChildProcess';
@@ -25,6 +27,7 @@ import { formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/
 import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationResultSchema } from '@/processes/launchNotification';
 import { createProcessCustodySamplingInvoker } from '@/subprocess/supervision/processCustody';
 import { decodeHelperCensus } from '@/processes/census/decodeHelperCensus';
+import { createGuardLeftBehindFixture, guardLeftBehindOwner } from '../../guard/actuators/leftBehind.testkit';
 
 // Native census and vitals I/O are system boundaries; the sampler and every domain owner are real.
 const boundary = vi.hoisted(() => ({ read: vi.fn<(input: ProcessCensusInput) => Promise<ProcessCensusSnapshot>>() }));
@@ -32,6 +35,96 @@ vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(), readProcessCensus: boundary.read,
 }));
 afterEach(() => { vi.useRealTimers(); boundary.read.mockReset(); });
+
+it('keeps the previous process answer parked through repeated unavailable metric reads', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1000);
+    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing' } });
+    const intervalMs = policy.monitoring.intervalMs;
+    let metricsAvailable = false;
+    let metricReads = 0;
+    boundary.read.mockImplementation(async ({ pids }) => {
+        if (pids) {
+            metricReads++;
+            if (!metricsAvailable) return { status: 'unavailable', reason: 'read_failed' };
+        }
+        return { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2, rows: [{ pid: 100, ppid: 1,
+            start: { startTimeMs: 100 }, principal: { kind: 'uid', value: '1000' }, name: 'daemon',
+            memory: { bytes: pids ? 30 : 20, kind: 'rss' }, cpuTimeUs: null }] };
+    });
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => policy, readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore, monotonicMs: () => Date.now() });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }) });
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const request = { machineId: 'machine', scope: 'happier' as const, view: 'tree' as const };
+    const cancellation = new AbortController();
+    let watch: Promise<void> | undefined;
+    try {
+        await sampler.start();
+        const initial = await view.watch(request, requester);
+        expect(initial.changed && initial.answer.owners[0].members[0].memoryBytes).toBe(20);
+        const answers: Extract<MachineProcessesWatchResultV1, { changed: true }>[] = [];
+        watch = (async () => {
+            let since = initial.changed ? initial.answer.capturedAtMs : 0;
+            // Re-arm at the cursor the mounted client holds. Stop after two replies
+            // so a regression reports duplicate traffic without spinning the test.
+            while (answers.length < 2) {
+                const reply = await view.watch({ ...request, since }, requester, cancellation.signal);
+                if (!reply.changed) return;
+                answers.push(reply);
+                since = reply.answer.capturedAtMs;
+            }
+        })();
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(answers).toHaveLength(0);
+        expect(metricReads).toBe(3);
+
+        metricsAvailable = true;
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect(answers).toHaveLength(1);
+        expect(answers[0].answer.owners[0].members[0].memoryBytes).toBe(30);
+    } finally {
+        cancellation.abort(); await watch;
+        view.dispose(); pass.dispose(); await sampler.stop();
+    }
+});
+
+it('checks left-behind display facts from the authorized row without disclosing foreign or reused identities', async () => {
+    const native = createGuardLeftBehindFixture();
+    const pass = createLeftBehindPass({ processOwnershipRuntime: native.ownership });
+    const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No vitals demand'); } },
+        historyStore });
+    const view = createMachineProcessesView({ processOwnershipRuntime: native.ownership, leftBehind: pass,
+        machineVitals: sampler, platform: 'darwin', selfPid: process.pid,
+        allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }) });
+    try {
+        await pass.firstPass();
+        native.advance(60_000);
+        await pass.readConfirmed();
+        const refs = pass.confirmed().map(item => item.ref);
+        expect(refs).toHaveLength(2);
+        const result = await view.check({ machineId: 'machine', refs }, { accountId: 'owner', custodianAccountId: 'owner' });
+        expect(MachineProcessesCheckResultV1Schema.parse(result).checks).toMatchObject(refs.map(ref => ({ ref,
+            present: true, identityEqual: true, level: 'left_behind', owner: guardLeftBehindOwner,
+            row: { ref, name: 'watcher', command: 'watcher', level: 'left_behind' } })));
+        expect(MachineProcessesGetResultV1Schema.parse(await view.get({ machineId: 'machine', ref: refs[0]! },
+            { accountId: 'owner', custodianAccountId: 'owner' })).row).toMatchObject({ name: 'watcher', command: 'watcher' });
+        expect((await view.check({ machineId: 'machine', refs }, { accountId: 'foreign', custodianAccountId: 'owner' })).checks)
+            .toEqual(refs.map(ref => ({ ref, present: false, identityEqual: false })));
+        const child = native.rows.get(300)!;
+        native.rows.set(300, { ...child, start: { startTimeMs: child.start.startTimeMs + 1 } });
+        expect((await view.check({ machineId: 'machine', refs: [refs[0]!] }, { accountId: 'owner', custodianAccountId: 'owner' })).checks[0])
+            .not.toHaveProperty('row');
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
 it('does not let an older metrics read erase newly discovered ownership', async () => {
     vi.useFakeTimers(); vi.setSystemTime(1000);
     const row = (pid: number) => ({ pid, ppid: pid === 100 ? 1 : 100, start: { startTimeMs: pid === 100 ? 100 : 1000 + pid },
@@ -55,8 +148,7 @@ it('does not let an older metrics read erase newly discovered ownership', async 
         sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -99,8 +191,7 @@ it('shares one demanded Overview process stream across viewers without enumerati
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
             network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -149,14 +240,16 @@ it('projects no process rows while an unchanged watch parks and projects each ch
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
             network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
-    // This adapter supplies actual fixture ownership identity. Count row projection
-    // work at its input, without replacing the projector, planner or ownership logic.
-    let projectedRows = 0;
+    }) }, historyStore });
+    // This fixture has one owner. A projected answer resolves that owner once
+    // and a parked watch has no attribution work until it has an answer.
+    let requesterReads = 0;
+    const readRequesterIdentities = vi.fn(async (_subjects: ReadonlySet<string>) =>
+        new Map<string, { accountId: string; displayName: string }>());
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
-        requesterForOwner: () => { projectedRows++; return { accountId: 'a' }; } });
+        readRequesterIdentities,
+        requesterForOwner: () => { requesterReads++; return { accountId: 'a' }; } });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
     const request = { machineId: 'm', scope: 'happier' as const, view: 'tree' as const };
     const cancellation = new AbortController();
@@ -165,22 +258,23 @@ it('projects no process rows while an unchanged watch parks and projects each ch
         await sampler.start();
         const initial = await view.watch(request, requester);
         expect(initial.changed && initial.answer.totals.happier.processCount).toBe(processCount);
-        expect(projectedRows).toBe(processCount);
-        projectedRows = 0;
+        expect(requesterReads).toBe(1);
+        requesterReads = 0;
         pending = view.watch({ ...request, since: Date.now() }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(0);
-        expect(projectedRows).toBe(0);
+        expect(requesterReads).toBe(0);
         await vi.advanceTimersByTimeAsync(2000);
         const answer = await pending;
         expect(answer.changed && answer.answer.totals.happier.processCount).toBe(processCount);
-        expect(projectedRows).toBe(processCount);
+        expect(requesterReads).toBe(1);
         expect(MachineProcessesWatchResultV1Schema.safeParse(answer).success).toBe(true);
-        projectedRows = 0;
+        requesterReads = 0;
         pending = view.watch({ ...request, since: Date.now() }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(0);
         cancellation.abort();
         expect(await pending).toEqual({ changed: false });
-        expect(projectedRows).toBe(0);
+        expect(requesterReads).toBe(0);
+        expect(readRequesterIdentities).toHaveBeenCalledTimes(0);
     } finally {
         cancellation.abort(); await pending;
         view.dispose(); pass.dispose(); await sampler.stop();
@@ -219,8 +313,7 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
             memory: { reported: true, totalBytes: 2000, availableBytes: 900, usedBytes: 1100, pressure: { level: 'calm', source: 'events' } },
             disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => external,
         requesterForOwner: owner => ({ accountId: owner.kind === 'session' ? 'guest' : 'custodian', displayName: 'Fixture identity' }) });
@@ -294,8 +387,7 @@ it.each(['plugin supervisor', 'managed child'])('discovers a real %s launch befo
     ] });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'm',
@@ -384,8 +476,7 @@ it('drains roots registered during a census and discovers idle registrations on 
         listRoots: snapshot => listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'darwin', happierHomeDir: home, terminalRegistry }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -437,8 +528,7 @@ it('shares discovery across concurrent watch opens so a stale capture cannot ove
         listRoots: snapshot => listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'darwin', happierHomeDir: home, terminalRegistry }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };

@@ -3,7 +3,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_SESSION_IMPORT_PUBLICATION_FENCE_VERSION_V1, EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import { ExternalSessionOperationActionResponseV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1 } from '@happier-dev/protocol';
 
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
@@ -19,30 +20,16 @@ import {
   bindExternalSessionStatusDemand,
   type ExternalSessionStatusDemandChannel,
 } from '@/daemon/machine/externalSessionStatusDemandBinding';
-import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { RpcActionExecutor, RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { EXTERNAL_SESSION_REQUIRED_GENERIC_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import type { ExternalSessionActionContext } from '@/session/actions/externalSessions/externalSessionActionContext';
 import {
   externalSessionsError,
-  executeExternalSessionAttachAction,
-  executeExternalSessionCandidateDeleteAction,
-  executeExternalSessionCandidatesListAction,
-  executeExternalSessionDetachAction,
-  executeExternalSessionFollowPolicySetAction,
-  executeExternalSessionLinkEnsureAction,
-  executeExternalSessionStatusGetAction,
-  executeExternalSessionTakeoverAction,
-  executeExternalSessionTranscriptPageAction,
-  executeExternalSessionTranscriptReadAfterAction,
   internalErrorResponse,
-  mapActionFailureToExternalSessionsError,
-  type ExternalSessionActionContext,
-} from '@/session/actions/externalSessions';
+  logExternalSessionsInternalError,
+} from '@/session/actions/externalSessions/responseErrors';
 
-import {
-  registerLegacyDirectSessionLinkEnsureWireAlias,
-  registerLegacyDirectSessionTakeoverWireAliases,
-} from './legacyDirectSessionWireAliases';
 import { mapCanonicalExternalSessionResponseToLegacyDirectSession } from './legacyDirectSessionResponseCompatibility';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -73,7 +60,6 @@ import type {
 import {
   publishExternalSessionOperationProgress,
   repairExternalSessionOperationProgressProjections,
-  resolveExternalSessionOperationProjectionBarrierAcquisitionTimeoutMs,
 } from '@/session/actions/externalSessions/operationProgressPublisher';
 import {
   createDefaultExternalSessionTakeoverStartActionExecutor,
@@ -92,6 +78,8 @@ import type { PersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedT
 import {
   abandonExternalSessionOperationsForDeletedSession,
   readExternalSessionOperationRecord,
+  captureExternalSessionOperationAccountAdmission,
+  type ExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountScope,
 } from '@/session/actions/externalSessions/operationRecordStore';
 import type { ExternalSessionMaterializeActionExecutor, ExternalSessionMaterializeContinuationContext } from '@/session/actions/externalSessions/materializeAction';
@@ -134,7 +122,6 @@ import {
 } from '@/plugins/runtime/hooks/session/qualifiedExternalSessionHookTransport';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
 
@@ -175,6 +162,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
   externalLinkedTakeoverPhaseRunner:
     ExternalSessionExternalLinkedTakeoverPhaseRunner | null;
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null;
+  accountAdmission?: ExternalSessionOperationAccountAdmission;
 }>): Promise<ActionExecuteResult> {
   // Import continuations outlive their RPC, just like materialize Start. Only
   // the executor's committed running revision acknowledges admission; early
@@ -186,7 +174,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     return {
       ok: true,
       result: await acknowledgeExternalSessionOperationAdmission(
-        (onAdmitted) => execute({ onAdmitted }), 'operation.continue',
+        (onAdmitted) => execute({ onAdmitted, ...(input.accountAdmission ? { accountAdmission: input.accountAdmission } : {}) }), 'operation.continue',
       ),
     };
   };
@@ -198,15 +186,15 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       return {
         ok: true,
         result: input.actionId === 'sessions.external.operation.retry'
-          ? await input.externalLinkedTakeoverPhaseRunner.retry(input.raw)
+          ? await input.externalLinkedTakeoverPhaseRunner.retry(input.raw, input.accountAdmission)
           : input.actionId === 'sessions.external.operation.cancel'
-            ? await input.externalLinkedTakeoverPhaseRunner.cancel(input.raw)
-            : await input.externalLinkedTakeoverPhaseRunner.resume(input.raw),
+            ? await input.externalLinkedTakeoverPhaseRunner.cancel(input.raw, input.accountAdmission)
+            : await input.externalLinkedTakeoverPhaseRunner.resume(input.raw, input.accountAdmission),
       };
     }
     if (input.actionId === 'sessions.external.operation.cancel') {
       return input.materialize
-        ? { ok: true, result: await input.materialize.cancel(input.raw) }
+        ? { ok: true, result: await input.materialize.cancel(input.raw, input.accountAdmission ? { accountAdmission: input.accountAdmission } : undefined) }
         : unsupportedExternalSessionAction(input.actionId);
     }
     if (
@@ -216,8 +204,8 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       return {
         ok: true,
         result: input.actionId === 'sessions.external.operation.retry'
-          ? await input.takeoverAdmission.retry(input.raw)
-          : await input.takeoverAdmission.resume(input.raw),
+          ? await input.takeoverAdmission.retry(input.raw, input.accountAdmission)
+          : await input.takeoverAdmission.resume(input.raw, input.accountAdmission),
       };
     }
     if (input.actionId === 'sessions.external.operation.resume') {
@@ -243,7 +231,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
   }
   const materialize = input.materialize;
   if (input.actionId === 'sessions.external.operation.cancel') {
-    return { ok: true, result: await materialize.cancel(input.raw) };
+    return { ok: true, result: await materialize.cancel(input.raw, input.accountAdmission ? { accountAdmission: input.accountAdmission } : undefined) };
   }
   return await continueImport((context) =>
     input.actionId === 'sessions.external.operation.resume'
@@ -270,6 +258,25 @@ export function resolveExternalSessionOperationRequiredPublicationFenceVersion(
     : undefined;
 }
 
+async function captureExternalSessionOperationExecutionContext(
+  actionId: ActionId,
+  context?: RpcActionExecutorContext,
+): Promise<RpcActionExecutorContext | undefined> {
+  if (context?.externalSessionOperationAdmission) return context;
+  switch (actionId) {
+    case 'sessions.external.takeover.start':
+    case 'sessions.external.materialize.start':
+    case 'sessions.external.operation.resume':
+    case 'sessions.external.operation.retry':
+    case 'sessions.external.operation.cancel':
+    case 'sessions.external.operation.discard': {
+      const admission = await captureExternalSessionOperationAccountAdmission(configuration.activeServerDir);
+      return admission ? { ...context, externalSessionOperationAdmission: admission } : context;
+    }
+    default: return context;
+  }
+}
+
 export function createExternalSessionRpcActionExecutor(
   context: ExternalSessionActionContext,
   materialize: ExternalSessionMaterializeActionExecutor | null,
@@ -281,29 +288,32 @@ export function createExternalSessionRpcActionExecutor(
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null,
   sessionHooks: PluginSessionHookManagementActionExecutor | null,
 ): RpcActionExecutor {
-  const readTakeoverOperation = async (input: unknown) => {
+  const readTakeoverOperation = async (input: unknown, admission?: ExternalSessionOperationAccountAdmission) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
     const operationId = (input as Readonly<Record<string, unknown>>).operationId;
     if (typeof operationId !== 'string' || !operationId.trim()) return false;
     const record = await readExternalSessionOperationRecord(
-      configuration.activeServerDir,
+      admission?.accountScope?.activeServerDir ?? configuration.activeServerDir,
       operationId,
+      admission?.accountScope,
     );
     return record?.request.plan === 'takeover' ? record : null;
   };
   return {
     execute: async (actionId, input, executionContext) => {
+      executionContext = await captureExternalSessionOperationExecutionContext(actionId, executionContext);
+      const accountAdmission = executionContext?.externalSessionOperationAdmission;
       switch (actionId) {
         case 'sessions.external.follow':
-          return { ok: true, result: await executeExternalSessionAttachAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionAttachAction(input, context) };
         case 'sessions.external.unfollow':
-          return { ok: true, result: await executeExternalSessionDetachAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionDetachAction(input, context) };
         case 'sessions.external.backgroundFollow.set':
-          return { ok: true, result: await executeExternalSessionFollowPolicySetAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionFollowPolicySetAction(input, context) };
         case 'sessions.external.candidates.list':
           return {
             ok: true,
-            result: await executeExternalSessionCandidatesListAction(
+            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidatesListAction(
               input,
               {
                 ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
@@ -315,7 +325,7 @@ export function createExternalSessionRpcActionExecutor(
         case 'sessions.external.candidate.delete':
           return {
             ok: true,
-            result: await executeExternalSessionCandidateDeleteAction(
+            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionCandidateDeleteAction(
               input,
               executionContext?.signal
                 ? { signal: executionContext.signal }
@@ -325,7 +335,7 @@ export function createExternalSessionRpcActionExecutor(
         case 'sessions.external.link.ensure':
           return {
             ok: true,
-            result: await executeExternalSessionLinkEnsureAction(
+            result: await (await import('@/session/actions/externalSessions')).executeExternalSessionLinkEnsureAction(
               input,
               executionContext?.signal
                 ? { signal: executionContext.signal }
@@ -333,20 +343,20 @@ export function createExternalSessionRpcActionExecutor(
             ),
           };
         case 'sessions.external.status.get':
-          return { ok: true, result: await executeExternalSessionStatusGetAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionStatusGetAction(input, context) };
         case 'sessions.external.transcript.page':
-          return { ok: true, result: await executeExternalSessionTranscriptPageAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptPageAction(input, context) };
         case 'sessions.external.transcript.readAfter':
-          return { ok: true, result: await executeExternalSessionTranscriptReadAfterAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, context) };
         case 'sessions.external.takeover':
-          return { ok: true, result: await executeExternalSessionTakeoverAction(input, context) };
+          return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTakeoverAction(input, context) };
         case 'sessions.external.takeover.start':
           return {
             ok: true,
             result: await takeoverStart.start(
               input,
-              executionContext?.signal
-                ? { signal: executionContext.signal }
+              executionContext?.signal || accountAdmission
+                ? { ...(accountAdmission ?? {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
                 : undefined,
             ),
           };
@@ -356,8 +366,8 @@ export function createExternalSessionRpcActionExecutor(
               ok: true,
               result: await materializeStart.start(
                 input,
-                executionContext?.signal
-                  ? { signal: executionContext.signal }
+                executionContext?.signal || accountAdmission
+                  ? { ...(accountAdmission ? { accountAdmission } : {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
                   : undefined,
               ),
             }
@@ -370,7 +380,8 @@ export function createExternalSessionRpcActionExecutor(
           return await executeExternalSessionOperationContinuation({
             actionId,
             raw: input,
-            record: await readTakeoverOperation(input) || null,
+            record: await readTakeoverOperation(input, accountAdmission) || null,
+            accountAdmission,
             materialize,
             takeoverPhaseRunner,
             externalLinkedTakeoverPhaseRunner,
@@ -380,7 +391,8 @@ export function createExternalSessionRpcActionExecutor(
           return await executeExternalSessionOperationContinuation({
             actionId,
             raw: input,
-            record: await readTakeoverOperation(input) || null,
+            record: await readTakeoverOperation(input, accountAdmission) || null,
+            accountAdmission,
             materialize,
             takeoverPhaseRunner,
             externalLinkedTakeoverPhaseRunner,
@@ -390,7 +402,8 @@ export function createExternalSessionRpcActionExecutor(
           return await executeExternalSessionOperationContinuation({
             actionId,
             raw: input,
-            record: await readTakeoverOperation(input) || null,
+            record: await readTakeoverOperation(input, accountAdmission) || null,
+            accountAdmission,
             materialize,
             takeoverPhaseRunner,
             externalLinkedTakeoverPhaseRunner,
@@ -398,7 +411,7 @@ export function createExternalSessionRpcActionExecutor(
           });
         case 'sessions.external.operation.discard':
           return materialize
-            ? { ok: true, result: await materialize.discard(input) }
+            ? { ok: true, result: await materialize.discard(input, accountAdmission ? { accountAdmission } : undefined) }
             : unsupportedExternalSessionAction(actionId);
         case 'plugins.sessionHooks.status.get':
         case 'plugins.sessionHooks.install':
@@ -472,36 +485,18 @@ function internalExternalSessionOperationActionFailure(): ActionExecuteResult {
   };
 }
 
-function mapExternalSessionDurableOperationActionResult(
-  result: ActionExecuteResult,
-): ActionExecuteResult {
-  if (!result.ok) return internalExternalSessionOperationActionFailure();
-  const parsed = ExternalSessionOperationActionResponseV1Schema.safeParse(
-    result.result,
-  );
-  return parsed.success
-    ? { ok: true, result: parsed.data }
-    : internalExternalSessionOperationActionFailure();
-}
-
 function createExternalSessionGenericRpcActionExecutor(
   executor: RpcActionExecutor,
 ): RpcActionExecutor {
   return {
     execute: async (actionId, input, context) => {
       try {
-        const result = await executor.execute(actionId, input, context);
-        if (isExternalSessionDurableOperationAction(actionId)) {
-          return mapExternalSessionDurableOperationActionResult(result);
-        }
-        if (result.ok) {
-          return result;
-        }
-        return {
-          ok: true,
-          result: mapActionFailureToExternalSessionsError(result),
-        };
+        // The generic registrar owns Action failure projection and output encoding.
+        return await executor.execute(actionId, input, context);
       } catch (error) {
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
+        if (readRpcErrorCode(error)) throw error;
         if (isExternalSessionDurableOperationAction(actionId)) {
           return internalExternalSessionOperationActionFailure();
         }
@@ -616,6 +611,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           machineId: statusDemand.machineId,
           changes,
           projection: observationProjection,
+          ...(statusDemandBinding ? { loadCurrentLink: statusDemandBinding.loadCurrentLink } : {}),
         });
         if (result.state === 'retryable-failure') {
           throw new Error(
@@ -646,8 +642,6 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     ?? createExternalSessionOperationExclusion({
       activeServerDir: configuration.activeServerDir,
       ownerId: `cli-daemon:${process.pid}:external-session-operations:${randomUUID()}`,
-      claimMutationLockAcquisitionTimeoutMs:
-        resolveExternalSessionOperationProjectionBarrierAcquisitionTimeoutMs(),
     });
   const resolveSessionHookFeatureDecision = () => resolveCliFeatureDecision({
     featureId: PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
@@ -879,8 +873,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     observationProjection,
     ...(passiveObservation
       ? {
-          reconcilePassiveFollowSession: (sessionId: string) =>
-            passiveObservation.reconcileSession(sessionId),
+          reconcilePassiveFollowSession: (sessionId, admission) =>
+            passiveObservation.reconcileSession(sessionId, admission),
         }
       : {}),
     ...(params.getServerFeaturesSnapshot
@@ -1097,6 +1091,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     );
   const publicationFenceAwareActionExecutor: RpcActionExecutor = {
     execute: async (actionId, input, context) => {
+      context = await captureExternalSessionOperationExecutionContext(actionId, context);
       let requiredPublicationFenceVersion: number | undefined;
       if (
         actionId === 'sessions.external.operation.resume'
@@ -1110,8 +1105,9 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           : null;
         const record = operationId
           ? await readExternalSessionOperationRecord(
-            configuration.activeServerDir,
+            context?.externalSessionOperationAdmission?.accountScope?.activeServerDir ?? configuration.activeServerDir,
             operationId,
+            context?.externalSessionOperationAdmission?.accountScope,
           )
           : null;
         requiredPublicationFenceVersion =
@@ -1175,13 +1171,6 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       : response,
   });
 
-  registerLegacyDirectSessionLinkEnsureWireAlias({
-    rpcHandlerManager,
-  });
-
-  registerLegacyDirectSessionTakeoverWireAliases({
-    rpcHandlerManager,
-  });
   return {
     hostExternalSessionActionExecutor: publicationFenceAwareActionExecutor,
     pluginAdmissionOwner: {
@@ -1200,11 +1189,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
       resume: async () => {
-        try {
-          await nativeUsage?.flushPending();
-        } catch (error) {
-          logExternalSessionsInternalError('usage_accounting.reconnect', error);
-        }
+        nativeUsage?.requestPendingPublication();
         await repairOperationProgressProjections();
         await passiveObservation?.resume();
       },

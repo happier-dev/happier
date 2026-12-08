@@ -1,6 +1,6 @@
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
+import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
@@ -13,16 +13,16 @@ import { storage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { fetchLocalServiceLauncherSnapshotViaMachineRpc } from '@/sync/domains/local/services/launch/machineRpc';
 import { machineWorkerPolicyGet, machineWorkerPolicySet } from '@/sync/ops/machineFinitePolicy';
-import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import { createUiAccountAction } from './accountActionDeps';
 import { readUiWorkspaceSyncChildMachineFacts } from '../workspaceSyncChildMachineFacts';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 /** Account Action port; row content is never published into a consumer-owned settings cache. */
 export function createUiProjectWorkerActionV1(account: LazyActionAccountContext): NonNullable<ActionExecutorDeps['projectWorkerAction']> {
+    const executeAccountAction = createUiAccountAction({ account });
     return async ({ actionId, input, signal, context }) => {
         account.assertCurrent();
-        if (actionId === 'projects.worker.status' || actionId === 'projects.worker.copy.inspect' || actionId === 'projects.worker.copy.retire') {
+        if (actionId === PROJECT_WORKER_STATUS_ACTION_ID_V1 || actionId === 'projects.worker.copy.inspect' || actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1) {
             const request = ProjectWorkerActionInputSchemasV1[actionId].parse(input);
             const machineId = 'destination' in request ? request.destination.machineId : request.machineId;
             if (!areServerProfileIdentifiersEquivalent(request.workspace.serverId, account.serverId)) {
@@ -32,23 +32,9 @@ export function createUiProjectWorkerActionV1(account: LazyActionAccountContext)
                 || context.externalActionTarget.machineId !== machineId)) {
                 return { ok: false, errorCode: 'target_not_local', error: 'target_not_local' };
             }
-            const spec = getActionSpec(actionId);
-            const method = spec.bindings?.rpcMethod;
-            if (!method) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-            const retired = new AbortController();
-            const retirement = account.accountLifetime.onRetire(() => retired.abort());
-            const cancellation = mergeAbortSignals([retired.signal, signal]);
-            let raw: unknown;
-            try {
-                raw = await machineRpcWithServerScope({
-                    serverId: account.serverId, machineId, accountId: account.accountId, method, payload: request,
-                    operationTimeoutMs: null, signal: cancellation.signal,
-                });
-            } finally {
-                cancellation.dispose();
-                retirement.dispose();
-            }
-            account.assertResultCurrent(spec.sideEffectClass);
+            const raw = await executeAccountAction({ actionId, input: request, signal, context: {
+                ...context, externalActionTarget: context.externalActionTarget ?? { kind: 'machine', machineId },
+            } });
             const failure = ActionExecuteFailureSchema.safeParse(raw);
             if (failure.success) return failure.data;
             const approval = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
@@ -59,7 +45,7 @@ export function createUiProjectWorkerActionV1(account: LazyActionAccountContext)
                     || output.data.candidate.machineId !== machineId))
                 || ('targetMachineId' in request && 'preview' in output.data && output.data.ok
                     && (output.data.preview.targetMachineId !== request.targetMachineId || output.data.preview.workspaceRefId !== request.targetWorkspaceRefId))) {
-                const errorCode = actionId === 'projects.worker.copy.retire' ? 'outcome_unknown' : 'invalid_action_output';
+                const errorCode = actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 ? 'outcome_unknown' : 'invalid_action_output';
                 return { ok: false, errorCode, error: errorCode };
             }
             return output.data;

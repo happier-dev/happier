@@ -1,3 +1,4 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import {
   type SpawnSessionOptions,
@@ -6,7 +7,7 @@ import {
   readCanonicalSpawnRuntimeSelectionFromCompatIngress,
   readSpawnRuntimeDescriptorV1,
 } from '@/rpc/handlers/spawnRuntimeSelection';
-import type { TerminalMode, TerminalSpawnOptions } from '@/terminal/runtime/terminalConfig';
+import { TERMINAL_MODES, type TerminalSpawnOptions } from '@/terminal/runtime/terminalConfig';
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BackendTargetRefV2Schema, readBackendTargetRefV2, writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -17,7 +18,9 @@ import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from
 import { RuntimeDescriptorV1Schema, writeRuntimeDescriptorV1ForPersistence } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionManagedTargetPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { AccountScopedCryptoMaterial, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, AgentExecutionTargetV1 } from '@happier-dev/protocol';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -30,7 +33,6 @@ import {
 import { HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY } from '@/agent/runtime/sessionConnectedServiceMaterializationIdentityEnv';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
-const TERMINAL_MODES = ['plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console'] as const satisfies readonly TerminalMode[];
 const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = [
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',
@@ -41,7 +43,7 @@ const MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS = 65_536;
 
 type RespawnDescriptorEncryptionMaterial = AccountScopedCryptoMaterial;
 
-const SealedRespawnEnvironmentVariablesSchema = z.discriminatedUnion('format', [
+const SealedRespawnEnvironmentVariablesSchema = lazyZodSchema(() => z.discriminatedUnion('format', [
   z.strictObject({
     format: z.literal('account_scoped_v1'),
     ciphertext: z.string().check(z.minLength(1), z.maxLength(MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS)),
@@ -50,19 +52,19 @@ const SealedRespawnEnvironmentVariablesSchema = z.discriminatedUnion('format', [
     format: z.literal('device_local_v1'),
     ciphertext: z.string().check(z.minLength(1), z.maxLength(MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS)),
   }),
-]);
+]));
 
-const TerminalTmuxSpawnOptionsSchema: z.ZodMiniType<NonNullable<TerminalSpawnOptions['tmux']>> = z.looseObject({
+const TerminalTmuxSpawnOptionsSchema: z.ZodMiniType<NonNullable<TerminalSpawnOptions['tmux']>> = lazyZodSchema(() => z.looseObject({
     sessionName: z.optional(z.string()),
     isolated: z.optional(z.boolean()),
     tmpDir: z.optional(z.union([z.string(), z.null()])),
-  });
+  }));
 
-const TerminalSpawnOptionsSchema: z.ZodMiniType<TerminalSpawnOptions> = z.looseObject({
+const TerminalSpawnOptionsSchema: z.ZodMiniType<TerminalSpawnOptions> = lazyZodSchema(() => z.looseObject({
     mode: z.optional(z.enum(TERMINAL_MODES)),
     tmux: z.optional(TerminalTmuxSpawnOptionsSchema),
     herdr: z.optional(z.object({ sessionName: z.optional(z.string()) })),
-  });
+  }));
 
 function pickPersistedEnvironmentVariables(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -141,6 +143,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
   return {
     format: 'account_scoped_v1',
     ciphertext: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_respawn_environment',
       material: params.encryptionMaterial,
       payload: params.environmentVariables,
@@ -260,14 +263,14 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
   const { runtimeDescriptorV1 } = runtimeSelection;
   const safeEnvironmentVariables = pickSafeRespawnEnvironmentVariables(candidate.environmentVariables);
   const hasCanonicalModelSelection = candidate.modelSelection !== undefined;
-  const parsedSelection = SessionModelSelectionV1Schema.safeParse(candidate.modelSelection);
+  const parsedSelection = SessionModelSelectionSchema.safeParse(candidate.modelSelection);
   const normalizedParsedSelection = parsedSelection.success
     ? (() => {
         try {
           const selectionTarget = readBackendTargetRefV2(
             parsedSelection.data.ref.agentTargetKey as BackendTargetRefV2Input,
           );
-          return SessionModelSelectionV1Schema.parse({
+          return SessionModelSelectionSchema.parse({
             ...parsedSelection.data,
             ref: {
               ...parsedSelection.data.ref,
@@ -318,7 +321,7 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
   };
 }
 
-export const SessionRunnerRespawnDescriptorSchema = (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(canonicalizeSessionRunnerRespawnDescriptorIngress), z.looseObject({
+export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(canonicalizeSessionRunnerRespawnDescriptorIngress), z.looseObject({
     version: z.union([z.literal(1), z.literal(2)]),
     directory: z.string(),
     directoryKind: z.optional(z.enum(['path', 'managed'])),
@@ -340,17 +343,21 @@ export const SessionRunnerRespawnDescriptorSchema = (<I extends z.core.$ZodType,
     permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
     agentModeId: z.optional(z.string()),
     agentModeUpdatedAt: z.optional(z.number().check(z.int())),
-    modelSelection: z.optional(SessionModelSelectionV1Schema),
+    modelSelection: z.optional(SessionModelSelectionSchema),
     modelId: z.optional(z.string()),
     modelUpdatedAt: z.optional(z.number().check(z.int())),
     providerBindingMetadataV1: z.optional(SessionProviderBindingMetadataV1Schema),
     sessionConfigOptionOverrides: z.optional(z.unknown()),
+    nativeSandbox: z.optional(z.enum(['on', 'off'])),
     environmentVariables: z.optional(z.record(z.string(), z.string())),
     sealedEnvironmentVariables: z.optional(SealedRespawnEnvironmentVariablesSchema),
     connectedServices: z.optional(z.unknown()),
     connectedServiceMaterializationIdentityV1: z.optional(ConnectedServiceMaterializationIdentityV1Schema),
     capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema),
     runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
+    // A placed Session (its Agents run in a managed target): a daemon that reattaches its runner, or
+    // respawns it, keeps it there and reaches its held Agent through that target.
+    managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   }).check(z.superRefine((value, ctx) => {
     const backendTargetRefs = value.backendTarget
       ? resolveConcreteCompatBackendTargetRefs(value.backendTarget)
@@ -396,7 +403,7 @@ export const SessionRunnerRespawnDescriptorSchema = (<I extends z.core.$ZodType,
         message: 'Model selection agent target must match the persisted Session target',
       });
     }
-    const providerConnectionId = value.modelSelection?.ref.providerConnectionId ?? null;
+    const providerConnectionId = value.modelSelection ? readSessionModelSelectionProviderConnectionId(value.modelSelection) : null;
     const hasProviderContinuity = providerConnectionId !== null || value.providerBindingMetadataV1 !== undefined;
     if (value.version === 1 && hasProviderContinuity) {
       ctx.addIssue({
@@ -448,7 +455,7 @@ export const SessionRunnerRespawnDescriptorSchema = (<I extends z.core.$ZodType,
         message: 'Provider-bound model selection requires binding continuity metadata',
       });
     }
-  })));
+  }))));
 
 export type SessionRunnerRespawnDescriptor = z.infer<typeof SessionRunnerRespawnDescriptorSchema>;
 
@@ -541,7 +548,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   const safeEnvironmentVariables = pickSafeRespawnEnvironmentVariables(spawnOptions.environmentVariables);
   const persistedEnvironmentVariables = pickPersistedEnvironmentVariables(spawnOptions.environmentVariables);
   const runtimeDescriptorV1 = readSpawnRuntimeDescriptorV1(spawnOptions);
-  const selectedProviderConnectionId = spawnOptions.modelSelection?.ref.providerConnectionId ?? null;
+  const selectedProviderConnectionId = spawnOptions.modelSelection ? readSessionModelSelectionProviderConnectionId(spawnOptions.modelSelection) : null;
   const backendTarget = selectedProviderConnectionId
     ? backendTargetRefs?.backendTargetV2
     : backendTargetRefs?.backendTarget;
@@ -592,7 +599,8 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(typeof spawnOptions.agentModeId === 'string' ? { agentModeId: spawnOptions.agentModeId } : {}),
     ...(typeof spawnOptions.agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt: spawnOptions.agentModeUpdatedAt } : {}),
     ...(spawnOptions.modelSelection ? { modelSelection: spawnOptions.modelSelection } : {}),
-    ...(spawnOptions.modelSelection?.ref.providerConnectionId === null
+    ...(spawnOptions.modelSelection && (spawnOptions.modelSelection.v === 1
+      ? spawnOptions.modelSelection.ref.providerConnectionId === null : spawnOptions.modelSelection.ref.source === 'native')
       ? {
           modelId: spawnOptions.modelSelection.ref.modelId,
           modelUpdatedAt: spawnOptions.modelSelection.updatedAt,
@@ -603,6 +611,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
       ? { providerBindingMetadataV1: spawnOptions.providerBindingMetadataV1 }
       : {}),
     ...(spawnOptions.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: spawnOptions.sessionConfigOptionOverrides } : {}),
+    ...(spawnOptions.nativeSandbox !== undefined ? { nativeSandbox: spawnOptions.nativeSandbox } : {}),
     ...(safeEnvironmentVariables ? { environmentVariables: safeEnvironmentVariables } : {}),
     ...(sealedEnvironmentVariables ? { sealedEnvironmentVariables } : {}),
     ...(spawnOptions.connectedServices ? { connectedServices: spawnOptions.connectedServices } : {}),
@@ -611,6 +620,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
       : {}),
     ...(spawnOptions.capabilitySelection ? { capabilitySelection: spawnOptions.capabilitySelection } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
+    ...(spawnOptions.managedTargetPlacement ? { managedTargetPlacement: spawnOptions.managedTargetPlacement } : {}),
   };
 
   const parsed = SessionRunnerRespawnDescriptorV1Schema.safeParse(descriptor);
@@ -663,6 +673,7 @@ export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
       ? { providerBindingMetadataV1: descriptor.providerBindingMetadataV1 }
       : {}),
     ...(descriptor.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: descriptor.sessionConfigOptionOverrides as any } : {}),
+    ...(descriptor.nativeSandbox !== undefined ? { nativeSandbox: descriptor.nativeSandbox } : {}),
     ...(environmentVariables ? { environmentVariables } : {}),
     ...(descriptor.connectedServices ? { connectedServices: descriptor.connectedServices } : {}),
     ...(descriptor.connectedServiceMaterializationIdentityV1
@@ -670,6 +681,7 @@ export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
       : {}),
     ...(descriptor.capabilitySelection ? { capabilitySelection: descriptor.capabilitySelection } : {}),
     ...(descriptor.runtimeDescriptorV1 ? { runtimeDescriptorV1: descriptor.runtimeDescriptorV1 } : {}),
+    ...(descriptor.managedTargetPlacement ? { managedTargetPlacement: descriptor.managedTargetPlacement } : {}),
     approvedNewDirectoryCreation: descriptor.directoryKind !== 'managed',
   };
 }

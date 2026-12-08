@@ -1,16 +1,17 @@
+import { lstatSync, readlinkSync } from 'node:fs';
 import { readdir, readlink } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
-import { createProcessCustodySamplingInvoker, resolveProcessCustodySupportExecutable, type ProcessCustodySamplingExecFile } from '@/subprocess/supervision/processCustody';
-import { logger } from '@/ui/logger';
+import type { ProcessCustodySamplingExecFile } from '@/subprocess/supervision/processCustody';
 import { createLinuxCensusReader, DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS, type LinuxCensusBoundary } from './linux';
-import { readLinuxProcFile } from './linuxProcfs';
+import { readLinuxProcFile, readLinuxProcFileSync } from './linuxProcfs';
 import { decodeHelperCensus } from './decodeHelperCensus';
 import { ancestorsOf, descendantsOf, indexCensus } from '../tree/processTree';
 
 export type ProcessCensusFreshness = 'shared' | 'fresh';
 export type ProcessCensusField = 'argv' | 'cwd' | 'executablePath' | 'ownershipEnvironment' | 'cgroup' | 'memory' | 'cpuTimeUs';
 export type ProcessStartIdentity = Readonly<{ startTimeMs: number; native?: string }>;
+export { ProcessStartIdentitySchema } from './decodeHelperCensus';
 export type ProcessPrincipal = Readonly<{ kind: 'uid' | 'sid'; value: string }>;
 export { DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS };
 export type DaemonOwnershipEnvironment = Partial<Record<typeof DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS[number], string>>;
@@ -52,6 +53,10 @@ export type ProcessCensusInput = Readonly<{
      * Keep the full identity/ownership table for native roots and group-peer evidence.
      */
     commandRoots?: readonly number[];
+    /** Linux: optional UID pre-filter for full-host procfs scans; omitted scans all host UIDs. */
+    allowedUids?: ReadonlySet<number>;
+    /** Optional targeted PIDs that require cwd even when `fields` omits `'cwd'` (e.g. listening sockets). */
+    cwdPids?: readonly number[];
 }>;
 export type ProcessCensusExecFile = ProcessCustodySamplingExecFile;
 export type ProcessCensusDependencies = Readonly<{
@@ -65,26 +70,42 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
     const inFlight = new Map<string, Promise<ProcessCensusSnapshot>>();
     const platform = dependencies.platform ?? process.platform;
     const selfPid = dependencies.selfPid ?? process.pid;
-    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? { readFile: readLinuxProcFile, readdir, readlink });
+    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? {
+        readFile: readLinuxProcFile,
+        readFileSync: readLinuxProcFileSync,
+        readdir,
+        readlink,
+        readlinkSync,
+        lstatSync,
+    });
     async function observeNativeCensus<T>(capturedAtMs: number, operation: () => Promise<T>): Promise<T> {
         const startedAtMs = Date.now();
         try { return await operation(); }
         finally {
+            const { logger } = await import('@/ui/logger');
             logger.debug('[process-census] Observation phase settled', {
                 phase: 'native_census', platform, capturedAtMs, elapsedMs: Date.now() - startedAtMs,
             });
         }
     }
-    const invokeNative = createProcessCustodySamplingInvoker({
-        execFile: (file, args, options) => {
-            const execute = () => (dependencies.execFile ?? execFileWithDeadline)(file, args, options);
-            // Observe actual helper execution, after missing-helper/backoff admission.
-            return args.some(arg => arg.startsWith('--pids=')) ? execute()
-                : observeNativeCensus((dependencies.now ?? Date.now)(), execute);
-        },
-        resolveExecutable: () => dependencies.helperExecutablePath === undefined
-            ? resolveProcessCustodySupportExecutable(platform) : dependencies.helperExecutablePath,
-    });
+    // Linux's targeted census serves account-free internal CHECK/stop entries.
+    // Native helper setup must not initialize an unrelated Account home there.
+    type NativeInvoker = ReturnType<typeof import('@/subprocess/supervision/processCustody').createProcessCustodySamplingInvoker>;
+    let nativeInvoker: Promise<NativeInvoker> | undefined;
+    const invokeNative = async (input: Parameters<NativeInvoker>[0]) => {
+        const invoke = await (nativeInvoker ??= import('@/subprocess/supervision/processCustody').then(custody =>
+            custody.createProcessCustodySamplingInvoker({
+                execFile: (file, args, options) => {
+                    const execute = () => (dependencies.execFile ?? execFileWithDeadline)(file, args, options);
+                    // Observe actual helper execution, after missing-helper/backoff admission.
+                    return args.some(arg => arg.startsWith('--pids=')) ? execute()
+                        : observeNativeCensus((dependencies.now ?? Date.now)(), execute);
+                },
+                resolveExecutable: () => dependencies.helperExecutablePath === undefined
+                    ? custody.resolveProcessCustodySupportExecutable(platform) : dependencies.helperExecutablePath,
+            })));
+        return await invoke(input);
+    };
     async function capture(input: ProcessCensusInput): Promise<ProcessCensusSnapshot> {
         const capturedAtMs = (dependencies.now ?? Date.now)();
         const requested = input.pids ? [...new Set(input.pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))] : undefined;
@@ -95,18 +116,23 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
         try {
             if (platform === 'linux') {
                 const read = () => readLinux({
-                    selfPid, pids: requested, capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
+                    selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
                     fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
+                    ...(input.allowedUids ? { allowedUids: input.allowedUids } : {}),
+                    ...(input.cwdPids ? { cwdPids: input.cwdPids } : {}),
                 });
                 snapshot = requested ? await read() : await observeNativeCensus(capturedAtMs, read);
             } else if (platform === 'darwin' || platform === 'win32') {
+                const helperFields = input.fields?.length && input.cwdPids?.length && !input.fields.includes('cwd')
+                    ? [...input.fields, 'cwd' as const]
+                    : input.fields;
                 const result = await invokeNative({ command: 'process-census', sampledAt: capturedAtMs, args: [
                     `--caller-pid=${selfPid}`, `--scope=${input.scope ?? 'own_principal'}`,
                     ...(requested && !input.includeDescendants ? [`--pids=${[...new Set([...requested, selfPid])].join(',')}`] : []),
                     ...(input.includeAncestors ? ['--include-ancestors=true'] : []),
-                    ...(input.fields?.length === 0 ? ['--identity-only=true'] : []),
-                    ...(input.fields?.length ? [`--fields=${[...new Set(input.fields)].join(',')}`] : []),
+                    ...(helperFields?.length === 0 ? ['--identity-only=true'] : []),
+                    ...(helperFields?.length ? [`--fields=${[...new Set(helperFields)].join(',')}`] : []),
                     ...verifiedJobNames.map(name => `--job=${name}`),
                 ] });
                 if (result.state === 'unavailable') return { status: 'unavailable', reason: result.reason === 'helper_missing' ? 'helper_missing' : 'read_failed' };
@@ -147,7 +173,9 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
             [...new Set(input.verifiedJobNames ?? [])].sort(),
             input.fields ? [...new Set(input.fields)].sort() : null,
             input.commandRoots ? [...new Set(input.commandRoots)].sort((a, b) => a - b) : null, input.includeAncestors === true,
-            input.includeDescendants === true]);
+            input.includeDescendants === true,
+            input.allowedUids ? [...input.allowedUids].sort((a, b) => a - b) : null,
+            input.cwdPids ? [...new Set(input.cwdPids)].sort((a, b) => a - b) : null]);
         const current = inFlight.get(key);
         if (current) return current;
         const pending = capture(input).finally(() => { if (inFlight.get(key) === pending) inFlight.delete(key); });

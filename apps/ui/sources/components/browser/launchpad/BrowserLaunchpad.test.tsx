@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import type { BrowserViewTargetV1, DaemonLocalServicePreviewOpenOrCreateResponseV1, FeatureDecision, LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import type { BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type { DaemonLocalServicePreviewOpenOrCreateResponseV1, LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets/suggestions';
@@ -10,25 +12,51 @@ import {
     resolveBrowserViewTargetOpen,
 } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/browserWorkspaceOpening';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
-import type { BrowserLaunchpadOpenTargetOptions } from './BrowserLaunchpad';
+import { BrowserLaunchpad, type BrowserLaunchpadOpenTargetOptions } from './BrowserLaunchpad';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
 const machineRpcMock = vi.hoisted(() => vi.fn());
+// Substitute Metro's module loader; Action admission and preview transport stay real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpcMock }));
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
-// The launchpad renders inside `ConstrainedScreenContent`, which resolves the user's content-width
-// preference from the settings store. The canonical testkit stub is the boundary owner — without it
-// the store initialisation never settles and every case times out, which is the same trap
-// `BrowserDiagnosticsDrawer.test.tsx` documents for `SegmentedTabBar`.
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({});
+const homes = createHomeGovernanceHarness();
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+installHomeGovernanceBoundaries(homes);
+await loadSyncSingletonForTests();
+let serverId: string;
+const previewReceiver = vi.fn<(input: unknown) => DaemonLocalServicePreviewOpenOrCreateResponseV1>();
+beforeEach(async () => {
+    await homes.reset();
+    serverId = await homes.addHome({ name: 'Launchpad Home', serverUrl: 'https://launchpad.example.test',
+        serverIdentityId: 'srv_launchpad_home', accountId: 'launchpad_account', currentAccount: true });
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'launchpad_account' };
+    storage.setState({ profileScope: scope, settingsScope: scope });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    machineRpcMock.mockReset();
+    previewReceiver.mockReset().mockReturnValue(previewRegistrationResponse());
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1',
+        actionId: 'localServices.preview.openOrCreate', tokenEpoch: 0, requesterInvocation: 'credentials', execute: previewReceiver });
 });
+afterEach(async () => { await homes.reset(); });
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -190,7 +218,6 @@ const rows: readonly BrowserLaunchpadRow[] = [...serviceLaunchpadRows, {
 describe('BrowserLaunchpad', () => {
     it.each([false, true])('explains a failed catalog refresh and offers retry while retained rows=%s', async (retainRows) => {
         const onRefresh = vi.fn();
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const screen = await renderScreen(<BrowserLaunchpad
             rows={retainRows ? rows.filter((row) => row.section === 'recent') : []}
             platform="web"
@@ -203,8 +230,27 @@ describe('BrowserLaunchpad', () => {
         expect(onRefresh).toHaveBeenCalledOnce();
         if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();
     });
+    it.each([false, true])('says once, in the shared words, that its Machine is out of reach (F-1) while retained rows=%s', async (retainRows) => {
+        const machineReachability = { unreachable: true, machineName: 'Studio', lastSeenAt: null, announced: false,
+            runtime: { online: false, status: 'offline' as const, label: 'Offline', nextAction: 'retry' as const, showStatus: true } };
+        const screen = await renderScreen(<BrowserLaunchpad
+            rows={retainRows ? rows.filter((row) => row.section === 'recent') : []}
+            platform="web"
+            refreshStatus="error"
+            refreshError="local_service_preview_refresh_failed"
+            onRefresh={vi.fn()}
+            machineReachability={machineReachability}
+        />);
+        const text = screen.getTextContent();
+        // One cause, one wording: with nothing to show, the Local services state; over retained rows, the
+        // Project page's line. Never the Browser's own refresh error.
+        expect(text).toContain(retainRows ? 'Offline' : 'projects.checkouts.outOfReach:{"machine":"Studio"}');
+        expect(text).not.toContain('browserLaunchpad.error.title');
+        expect(screen.findByTestId('browser-launchpad-error-action')).toBeNull();
+        if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();
+    });
+
     it('keeps rows visible while refreshing', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
 
         const screen = await renderScreen(
             <BrowserLaunchpad
@@ -227,8 +273,7 @@ describe('BrowserLaunchpad', () => {
      */
     it('opens a running service from the Services row in one tap', async () => {
         const response = previewRegistrationResponse();
-        machineRpcMock.mockResolvedValueOnce(response);
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
+        previewReceiver.mockReturnValue(response);
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
 
         const screen = await renderScreen(
@@ -243,33 +288,30 @@ describe('BrowserLaunchpad', () => {
 
         await screen.pressByTestIdAsync('browser-launchpad-service:preview:preview_vite-open');
 
-        expect(onOpenTarget).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledTimes(1));
         expect(onOpenTarget.mock.calls[0]?.[0]).toEqual(localPreviewTarget);
         expect(onOpenTarget.mock.calls[0]?.[1]).toMatchObject({ currentUrl: response.preview.accessUrl });
     });
 
     it('renews a private-preview admission when opening a recent target', async () => {
-        machineRpcMock.mockClear();
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
-        const response = previewRegistrationResponse('https://preview-vite.preview.test/?previewToken=renewed');
-        machineRpcMock.mockResolvedValueOnce(response);
-        const onOpenTarget = vi.fn();
-        const screen = await renderScreen(
-            <BrowserLaunchpad platform="web" rows={[{
-                id: 'recent:preview_vite', section: 'recent', sourceKind: 'recent', title: 'Vite app',
-                detail: 'localServicePreview', target: localPreviewTarget, disabledReason: null,
-                currentUrl: 'https://preview-vite.preview.test/?previewToken=expired', currentUrlExpiresAt: 61_000, lastSeenAt: 1_000,
-            }]} refreshStatus="idle" onOpenTarget={onOpenTarget} localServicePreviewServerId="server_1" />,
-        );
-        await screen.pressByTestIdAsync('browser-launchpad-card:recent:preview_vite');
-        expect(machineRpcMock).toHaveBeenCalledWith(expect.objectContaining({
-            serverId: 'server_1', payload: { machineId: 'machine_1', sessionId: 'session_1', launchTargetId: 'preview_vite' },
-        }));
-        expect(onOpenTarget).toHaveBeenCalledWith(localPreviewTarget, { platform: 'web', currentUrl: response.preview.accessUrl });
+        {
+            const response = previewRegistrationResponse('https://preview-vite.preview.test/?previewToken=renewed');
+            previewReceiver.mockReturnValue(response);
+            const onOpenTarget = vi.fn();
+            const screen = await renderScreen(
+                <BrowserLaunchpad platform="web" rows={[{
+                    id: 'recent:preview_vite', section: 'recent', sourceKind: 'recent', title: 'Vite app',
+                    detail: 'localServicePreview', target: localPreviewTarget, disabledReason: null,
+                    currentUrl: 'https://preview-vite.preview.test/?previewToken=expired', currentUrlExpiresAt: 61_000, lastSeenAt: 1_000,
+                }]} refreshStatus="idle" onOpenTarget={onOpenTarget} localServicePreviewServerId={serverId} />,
+            );
+            await screen.pressByTestIdAsync('browser-launchpad-card:recent:preview_vite');
+            expect(previewReceiver).toHaveBeenCalledWith({ machineId: 'machine_1', sessionId: 'session_1', launchTargetId: 'preview_vite' }, expect.anything());
+            await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(localPreviewTarget, { platform: 'web', currentUrl: response.preview.accessUrl }));
+        }
     });
 
     it('disables target rows when the platform adapter is unavailable', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1) => void>();
 
         const screen = await renderScreen(
@@ -300,7 +342,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('fails closed for hosted-plugin targets when no browser profile policy is supplied', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1) => void>();
 
         const screen = await renderScreen(
@@ -332,7 +373,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('opens hosted-plugin targets when the browser profile policy matches the plugin target', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1) => void>();
 
         const screen = await renderScreen(
@@ -368,7 +408,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('opens desktop external URL rows only with policy and native WebView context', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
 
         const screen = await renderScreen(
@@ -409,7 +448,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('honors plugin target launch and profile modes at the browser host boundary', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
         const onNavigateInPlace = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
         const pluginRow = {
@@ -464,7 +502,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('renders the workspace launcher (URL entry + guidance) instead of a dead banner when there are no rows', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
 
         const screen = await renderScreen(
             <BrowserLaunchpad
@@ -485,7 +522,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('explains a missing managed Chromium in place of the guidance, with the code behind Details and the address field as its one action', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onRetry = vi.fn();
 
         const screen = await renderScreen(
@@ -510,7 +546,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('leaves the address to the host when the host already draws one', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const screen = await renderScreen(
             <BrowserLaunchpad
                 platform="desktop"
@@ -526,7 +561,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('says a failed Chromium install in words, keeps the code behind Details and offers no replay (a new open is the retry)', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
 
         const screen = await renderScreen(
             <BrowserLaunchpad
@@ -546,7 +580,6 @@ describe('BrowserLaunchpad', () => {
 
     describe('sandbox unavailable', () => {
         async function renderSandboxCard(onAllowSandbox: () => Promise<BrowserSandboxInstallOutcome | null>) {
-            const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
             return await renderScreen(
                 <BrowserLaunchpad
                     platform="desktop"
@@ -590,7 +623,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('keeps the running services and recents beside the managed Chromium explanation', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
 
         const screen = await renderScreen(
             <BrowserLaunchpad
@@ -609,7 +641,6 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('DV-NAV: a typed URL on the new-tab page navigates the CURRENT tab in place (onNavigateInPlace), NOT onOpenTarget', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
         const onOpenTarget = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
         const onNavigateInPlace = vi.fn<(target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void>();
 
@@ -642,14 +673,14 @@ describe('BrowserLaunchpad', () => {
     });
 
     it('opens a running row through the canonical opener, creating BOTH a details tab AND a live content record', async () => {
-        const { BrowserLaunchpad } = await import('./BrowserLaunchpad');
-        machineRpcMock.mockResolvedValueOnce(previewRegistrationResponse());
+        previewReceiver.mockReturnValue(previewRegistrationResponse());
 
         const openedTabs: DetailsTab[] = [];
         // Wire the launcher through the REAL FP-BRW-OPEN-TARGET-1 opener. The launcher only calls
         // props.onOpenTarget; the opener is the single owner of tab + content-record creation. No
         // open/dispatch path is re-implemented in the test — the opener does the work.
         const { open: onOpenTarget, dispose } = createBrowserWorkspaceOpeningFixture({
+            accountLifetime: captureActiveServerAccountScopeLifetime() ?? undefined,
             scope: 'sessionDetails',
             platform: 'android',
             openDetailsTab: (tab) => {
@@ -668,6 +699,7 @@ describe('BrowserLaunchpad', () => {
         );
 
         await screen.pressByTestIdAsync('browser-launchpad-service:preview:preview_vite-open');
+        await vi.waitFor(() => expect(openedTabs).toHaveLength(1));
         dispose();
 
         // (i) a canonical browser-view details-workspace tab for the target…

@@ -5,24 +5,18 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 
+import { t } from '@/text';
+
 import { VoiceStatusCell } from './VoiceStatusCell';
-
-export type VoiceStatusLineSize = 'pill' | 'island' | 'hero';
-
-const METRICS: Readonly<Record<VoiceStatusLineSize, Readonly<{ fontSize: number; lineHeight: number; gap: number }>>> = {
-    pill: { fontSize: 12.5, lineHeight: 16, gap: 7 },
-    island: { fontSize: 13, lineHeight: 17, gap: 7 },
-    hero: { fontSize: 17, lineHeight: 22, gap: 10 },
-};
+import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
+export type { VoiceStatusLineSize } from './voiceStatusLineMetrics';
 
 /** Conversation states in which a call is underway; reconnecting keeps the call it is restoring. */
 const CLOCKED_STATES: ReadonlySet<VoiceSurfaceState> = new Set<VoiceSurfaceState>([
-    'listening', 'transcribing', 'thinking', 'speaking', 'interrupted', 'reconnecting',
+    'live', 'listening', 'transcribing', 'thinking', 'speaking', 'interrupted', 'reconnecting',
 ]);
 
 /** A running-call clock is the same fact in a compact status and a glance header. */
@@ -56,7 +50,7 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const metrics = METRICS[props.size];
+    const metrics = VOICE_STATUS_LINE_METRICS[props.size];
     // The clock says a call is running: only while one is underway, never while it is still
     // opening, blocked or failed (lab ST).
     const startedAt = readVoiceElapsedStartedAt(props.voice);
@@ -66,16 +60,17 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
         : null;
     const cell = props.voice.statusCell;
     const wordColor = props.voice.tone === 'error'
-        ? theme.colors.state.danger.foreground
+        ? theme.colors.state.danger.textForeground
         : cell === 'needs_you'
-            ? theme.colors.state.warning.foreground
+            ? theme.colors.state.warning.textForeground
             : theme.colors.text.primary;
     const hero = props.size === 'hero';
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>
             <Text
                 accessibilityLabel={props.voice.statusLabel}
-                numberOfLines={1}
+                // A section's hero word wraps whole ("Machine unreachable"); a capsule's stays one line.
+                numberOfLines={hero ? undefined : 1}
                 style={[
                     hero ? styles.wordHero : styles.word,
                     { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight, color: wordColor },
@@ -86,6 +81,12 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             {cell ? <VoiceStatusCell kind={cell} size={hero ? 18 : 14} /> : null}
             {startedAt !== null && !hero ? (
                 <VoiceElapsed startedAt={startedAt} fontSize={metrics.fontSize} lineHeight={metrics.lineHeight} />
+            ) : null}
+            {props.size === 'pill' && props.voice.awaitingSend ? (
+                // The pill has no caption line, so the next step rides the status line; it gives way first.
+                <Text numberOfLines={1} style={[styles.nextStep, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
+                    {t('voicePresence.captions.listeningSend')}
+                </Text>
             ) : null}
             {endedSeconds !== null && !hero ? (
                 // The ended call's length, still: it was measured, it no longer ticks.
@@ -103,9 +104,7 @@ export const VoiceElapsed = React.memo(function VoiceElapsed(props: Readonly<{
     fontSize?: number;
     lineHeight?: number;
 }>): React.ReactElement {
-    const presented = useLayoutPresentationActive();
-    const viewed = useHostActivelyViewed();
-    const elapsed = useElapsedTime(props.startedAt, presented && viewed);
+    const elapsed = useElapsedTime(props.startedAt);
     return (
         <Text
             numberOfLines={1}
@@ -117,10 +116,12 @@ export const VoiceElapsed = React.memo(function VoiceElapsed(props: Readonly<{
 });
 
 const styles = StyleSheet.create((theme) => ({
+    // Shrinks inside a tight capsule so only the trailing next step gives way, never past the transport.
     row: {
         flexDirection: 'row',
         alignItems: 'center',
         minWidth: 0,
+        flexShrink: 1,
     },
     // In a capsule the state word never truncates ("Microph…" says nothing); the caption line
     // beneath is what gives way when the capsule is tight.
@@ -132,6 +133,12 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('bold'),
         letterSpacing: -0.17,
         flexShrink: 1,
+    },
+    nextStep: {
+        ...Typography.default(),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+        minWidth: 0,
     },
     elapsed: {
         ...Typography.tabular(),

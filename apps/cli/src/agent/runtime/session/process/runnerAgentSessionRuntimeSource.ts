@@ -1,4 +1,7 @@
+import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
+import type { ScmCommandRunner } from '@/scm/runtime';
+import { repositoryCheckpointPhaseUnavailable, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { readMcpRequestAuthDispatchCause, type McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
 import { createRunnerPluginMcpPort } from './runnerPluginMcp';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -30,6 +33,7 @@ import {
     AgentRuntimeDaemonTurnPayloadV1Schema,
     ComposerStagedMediaAdmissionSettlementV1Schema,
 } from './agentRuntimeRunnerProtocol';
+import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
@@ -53,11 +57,16 @@ import {
     dispatchCurrentRunnerDaemonPluginService,
     isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition,
     openCurrentRunnerTeamCredentialProviderBinding,
-    readCurrentRunnerTeamCredentialBrokerDenial,
+    projectDaemonServiceRefusalCause,
+    readCurrentRunnerTeamCredentialBrokerFailureEvidence,
     recordRunnerTeamCredentialRefusalRead,
     resolveCurrentAgentRuntimeDaemonTurnContributions,
 } from './agentRuntimeDaemonServiceAuthorityClient';
-import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
+import {
+    loadRetainedAgentRuntimeLeaf,
+    type RetainedAgentRuntimePreparation,
+} from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
+import { findPluginModuleLoadError } from '@/plugins/runtime/moduleFailure';
 import { runnerPinnedBundledCustodyCanSupersedeBootstrap } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import {
     resolveAgentContributionQualifiedId,
@@ -76,6 +85,7 @@ import {
 import { readPrivateBearerFile } from '@/daemon/privateBearerFile';
 import { readRunnerAgentSessionBootstrap } from './runnerAgentSessionBootstrap';
 import {
+    findSessionMarkerTrackingKey,
     updateSessionMarkerRunnerManagedProviderAuthority,
 } from '@/daemon/sessionRegistry';
 import {
@@ -90,8 +100,10 @@ import {
     prepareRunnerDaemonPluginServices,
 } from './runnerDaemonPluginServices';
 import { createRunnerManagedProviderConsumerAccess } from './runnerManagedProviderConsumerAccess';
+import { createSessionBrokerApplicationEvidence, type SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import {
     composeProviderBindingMaterialization,
+    type ProviderBindingNativeHomeContext,
 } from '@/providers/spawn/compose';
 import {
     projectAgentRuntimeDaemonServiceTurnWitnessV1,
@@ -210,6 +222,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
             provenance: descriptor.agentDeclaration.provenance,
             source: descriptor.agentDeclaration.source,
             pluginId: descriptor.pluginId,
+            admittedAgentId: descriptor.agentId,
         });
     // Engine composition captures this object before prepareForSession claims the runner.
     const bootstrapAgentContribution = Object.freeze({
@@ -229,9 +242,14 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
     const requireClaimed = () => requireClaimedRunnerSource(claimed);
     const daemonTurnContributionsBridge:
         DaemonAgentRuntimeTurnContributionsBridge = Object.freeze({
-            async readTeamCredentialDenial(params) {
+            async observeConnectedAccountIdentity(observation, options) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
-                return await bridge?.readTeamCredentialDenial?.(params) ?? null;
+                if (!bridge?.observeConnectedAccountIdentity) throw new Error('connected_account_identity_observation_unavailable');
+                await bridge.observeConnectedAccountIdentity(observation, options);
+            },
+            async readTeamCredentialFailureEvidence(params) {
+                const bridge = requireClaimed().daemonTurnContributionsBridge;
+                return await bridge?.readTeamCredentialFailureEvidence?.(params) ?? null;
             },
             pluginMcp: {
                 async prepare(input: Parameters<import('@/mcp/runtime/pluginMcpPort').PluginMcpPort['prepare']>[0]) {
@@ -442,6 +460,11 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                     return await requireRetainedExternalSessionProviderOps()
                         .canonicalizeLinkedSession!(params);
                 },
+                async materializeTranscriptMedia(params) {
+                    const operation = requireRetainedExternalSessionProviderOps().materializeTranscriptMedia;
+                    if (!operation) throw createRunnerSourceUnavailableError('External Session media materialization is unavailable');
+                    await operation(params);
+                },
                 async pageTranscript(params) {
                     return await requireRetainedExternalSessionProviderOps()
                         .pageTranscript!(params);
@@ -632,6 +655,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                         expectedSessionId: canonicalSessionId,
                         occurrenceId: descriptor.occurrenceId,
                         runtimeAuthority: descriptor.runtimeAuthority,
+                        bootstrapAgentDeclaration: descriptor.agentDeclaration,
                     });
                 if (!source) {
                     throw createRunnerSourceUnavailableError(
@@ -653,6 +677,11 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                         signal.addEventListener(
                             'abort',
                             () => {
+                                if (claimed === claimedSource) {
+                                    claimed = null;
+                                    claimPromise = null;
+                                    claimRetirementBound = false;
+                                }
                                 void claimedSource.retire?.()
                                     .catch(() => undefined);
                             },
@@ -679,6 +708,13 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
         },
         async createInvocationServices(params) {
             return requireClaimed().createInvocationServices(params);
+        },
+        async scmCommandRunner(command) {
+            return await claimed?.scmCommandRunner?.(command)
+                ?? { success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 };
+        },
+        async scmCheckpointPhaseRunner(request) {
+            return await claimed?.scmCheckpointPhaseRunner?.(request) ?? repositoryCheckpointPhaseUnavailable();
         },
         async prepareManagedProviderBinding(params) {
             return await requireClaimed()
@@ -751,8 +787,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     publicReleaseRing: PublicReleaseRingId;
     authorityFilePath: string;
     expectedSessionId?: string;
+    expectedDaemonEndpoint?: Readonly<{ capability: string; httpPort: number }>;
     occurrenceId?: string;
     runtimeAuthority?: PluginRuntimeAuthoritySnapshotV1;
+    bootstrapAgentDeclaration?: z.infer<typeof AgentRuntimeDaemonSessionDescriptorV1Schema>['agentDeclaration'];
     executionRunSnapshot?: import('./executionRunSnapshotProtocol').RunnerExecutionRunSnapshotV1;
 }>): Promise<RunnerAgentSessionRuntimeSource | null> {
     const authority =
@@ -764,9 +802,27 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ? { expectedSessionId: input.expectedSessionId }
                 : {}),
         });
-    if (!authority) return null;
+    if (!authority || (input.expectedDaemonEndpoint && (
+        authority.capability !== input.expectedDaemonEndpoint.capability
+        || authority.httpPort !== input.expectedDaemonEndpoint.httpPort
+    ))) return null;
+    const requireRunnerSessionMarkerTrackingKey = async () => {
+        const trackingKey = await findSessionMarkerTrackingKey({
+            pid: authority.runner.pid,
+            sessionId: authority.sessionId,
+        });
+        if (!trackingKey) throw new Error('Runner Session marker is unavailable');
+        return trackingKey;
+    };
 
     const binding = input.executionRunSnapshot?.agent?.binding ?? authority.retainedAgent;
+    const admittedAgentDeclaration = input.executionRunSnapshot?.agent?.descriptor.agentDeclaration
+        ?? input.bootstrapAgentDeclaration;
+    const admittedBundledDevelopmentAgent = binding.sourceCustody.kind === 'development'
+        && authority.runner.snapshotIdentity.startsWith('path:')
+        && admittedAgentDeclaration?.provenance === 'first_party'
+        ? admittedAgentDeclaration.definition
+        : undefined;
     if (
         binding.sourceCustody.kind === 'development'
         && !input.occurrenceId?.trim()
@@ -800,6 +856,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             paths: storePaths,
             authority: expectedAuthority,
             retainedAgent: binding,
+            ...(admittedBundledDevelopmentAgent ? { admittedBundledDevelopmentAgent } : {}),
             ...(binding.sourceCustody.kind === 'development'
                 ? { developmentOccurrenceId: runnerOccurrenceId }
                 : {}),
@@ -816,6 +873,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     : 'package',
             },
             pluginId: binding.pluginId,
+            admittedAgentId: binding.agentId,
         });
     let retainedCatalogEntry: AgentCatalogEntry | null | undefined;
     const verifiedAgentContribution = Object.freeze({
@@ -866,6 +924,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             : [],
                     attach: async () =>
                         await updateSessionMarkerRunnerManagedProviderAuthority({
+                            trackingKey: await requireRunnerSessionMarkerTrackingKey(),
                             pid: authority.runner.pid,
                             sessionId: authority.sessionId,
                             processCommandHash:
@@ -875,8 +934,9 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             authority: providerAuthority,
                         }),
                 }),
-            releaseAdoptedProviderAuthority: (providerAuthority) =>
-                updateSessionMarkerRunnerManagedProviderAuthority({
+            releaseAdoptedProviderAuthority: async (providerAuthority) =>
+                await updateSessionMarkerRunnerManagedProviderAuthority({
+                    trackingKey: await requireRunnerSessionMarkerTrackingKey(),
                     pid: authority.runner.pid,
                     sessionId: authority.sessionId,
                     processCommandHash:
@@ -895,16 +955,22 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         | null = null;
     let runtimeLeafPromise:
         ReturnType<typeof loadRetainedAgentRuntimeLeaf> | null = null;
+    let runtimeLeafPreparation: RetainedAgentRuntimePreparation | undefined;
     const prepareRuntimeLeaf = async () => {
         runtimeLeafPromise ??=
             loadRetainedAgentRuntimeLeaf({
                 paths: storePaths,
                 binding,
+                ...(admittedBundledDevelopmentAgent ? { admittedBundledDevelopmentAgent } : {}),
                 ...(binding.sourceCustody.kind === 'development'
                     ? { developmentOccurrenceId: runnerOccurrenceId }
                     : {}),
+                onPreparationComplete: preparation => { runtimeLeafPreparation = preparation; },
             }).catch((error: unknown) => {
                 if (binding.sourceCustody.kind !== 'development') throw error;
+                // A present source that fails to evaluate is a plugin defect, not a
+                // stale runner: keep its typed load error, entry and cause.
+                if (findPluginModuleLoadError(error)?.code === 'PLUGIN_DAEMON_MODULE_LOAD_FAILED') throw error;
                 const message = error instanceof Error
                     ? error.message
                     : 'current trusted development Agent source is unavailable';
@@ -945,6 +1011,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     },
                     isCurrent: () => !lifetime.signal.aborted,
                     retirementSignal: lifetime.signal,
+                    createTranscriptMediaService: () => {
+                        const current = resolveCurrentSessionCapabilityBinding(expectedAuthority.sessionId);
+                        return current?.createMediaService?.(() => false) ?? null;
+                    },
                     createInvocationExec: async () => (
                         createUnavailablePluginServices().exec
                     ),
@@ -1007,6 +1077,13 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 return await (
                     await requireRetainedExternalSessionSurface('canonicalizeLinkedSession')
                 ).canonicalizeLinkedSession(request);
+            },
+            async materializeTranscriptMedia(request) {
+                const surface = await resolveRetainedExternalSessionSurface();
+                if (!surface?.materializeTranscriptMedia) {
+                    throw createRunnerSourceUnavailableError('External Session media materialization is unavailable');
+                }
+                await surface.materializeTranscriptMedia(request);
             },
             async pageTranscript(request) {
                 return await (
@@ -1120,18 +1197,40 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         void retireSource().catch(() => undefined);
     };
     let hasSessionTeamCredentialBinding = false;
+    let managedGatewayEvidence: SessionBrokerApplicationEvidence | undefined;
     const daemonTurnContributionsBridge:
         DaemonAgentRuntimeTurnContributionsBridge =
             Object.freeze({
+                async observeConnectedAccountIdentity(observation, options) {
+                    if (observation.sessionId !== expectedAuthority.sessionId) {
+                        throw new Error('connected_account_identity_observation_session_mismatch');
+                    }
+                    const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                        authority: expectedAuthority,
+                        createRequest: token => ({ v: 1,
+                            context: { token, sessionId: expectedAuthority.sessionId,
+                                ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}) },
+                            operation: { kind: 'connected_account.identity.observe', observation } }),
+                        signal: options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal,
+                    });
+                    if (!response.ok) throw new Error(response.error.code);
+                    if (response.result.kind !== 'connected_account.identity.observed') {
+                        throw new Error('connected_account_identity_observation_unavailable');
+                    }
+                },
                 pluginMcp: pluginMcp.port,
                 mcpRequestAuth,
-                async readTeamCredentialDenial(params) {
+                async readTeamCredentialFailureEvidence(params) {
+                    if (params.sessionId === expectedAuthority.sessionId && managedGatewayEvidence) {
+                        const evidence = await managedGatewayEvidence.readFailureEvidence(params.turnId);
+                        if (evidence.managedGatewayFailure || !hasSessionTeamCredentialBinding) return evidence;
+                    }
                     if (!hasSessionTeamCredentialBinding || params.sessionId !== expectedAuthority.sessionId) {
                         recordRunnerTeamCredentialRefusalRead({ authority: expectedAuthority,
                             turnId: params.turnId, outcome: 'miss', reason: 'unsupported' });
                         return null;
                     }
-                    return await readCurrentRunnerTeamCredentialBrokerDenial({
+                    return await readCurrentRunnerTeamCredentialBrokerFailureEvidence({
                         authority: expectedAuthority,
                         turnId: params.turnId,
                         ...(params.signal ? { signal: params.signal } : {}),
@@ -1392,8 +1491,20 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     let preparedManagedProviderPluginServices:
         PluginServices | null = null;
     let sessionLaunchEnvironment: Readonly<Record<string, string>> = Object.freeze({});
+    let sessionScmCommandRunner: ScmCommandRunner | undefined;
+    let sessionScmCheckpointPhaseRunner: RepositoryCheckpointPhaseRunner | undefined;
     const source: RunnerAgentSessionRuntimeSource = Object.freeze({
         agentContribution: verifiedAgentContribution,
+        async scmCommandRunner(command) {
+            if (lifetime.signal.aborted || !sessionScmCommandRunner) {
+                return { success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 };
+            }
+            return await sessionScmCommandRunner(command);
+        },
+        async scmCheckpointPhaseRunner(request) {
+            if (lifetime.signal.aborted || !sessionScmCheckpointPhaseRunner) return repositoryCheckpointPhaseUnavailable();
+            return await sessionScmCheckpointPhaseRunner(request);
+        },
         identity: Object.freeze({
             pluginId: binding.pluginId,
             pluginVersion: binding.pluginVersion,
@@ -1409,7 +1520,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 : {}),
             isCurrent: () => !lifetime.signal.aborted,
         }),
-        async createRuntime({ signal }) {
+        async createRuntime({ signal, onFactoryInvoked }) {
             signal.addEventListener(
                 'abort',
                 retireSourceOnAbort,
@@ -1423,6 +1534,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 await prepareRuntimeLeaf();
                 const leaf = await runtimeLeafPromise!;
                 signal.throwIfAborted();
+                onFactoryInvoked?.(runtimeLeafPreparation);
                 return await leaf.factory({
                     plugin: Object.freeze({
                         id: binding.pluginId,
@@ -1440,6 +1552,9 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             sessionLaunchEnvironment = params.environment;
             if (!preparedManagedProviderBindingPromise) {
                 preparedManagedProviderBindingPromise = (async () => {
+                // Correlation identifies the Session; invocation custody belongs
+                // to this preparation, including its eventual signal-driven close.
+                const invocationId = randomUUID();
                 const seed = Object.freeze({
                     plugin: Object.freeze({
                         id: binding.pluginId,
@@ -1490,7 +1605,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 const pluginServices =
                     await prepareRunnerDaemonPluginServices({
                     processOwner: { kind: 'session', sessionId: params.sessionId },
-                    invocationId: params.sessionId,
+                    invocationId,
+                    bindHostScmCommandRunner: (runner, checkpointPhaseRunner) => {
+                        sessionScmCommandRunner = runner;
+                        sessionScmCheckpointPhaseRunner = checkpointPhaseRunner;
+                    },
                     readLaunchEnvironment: () => sessionLaunchEnvironment,
                     signal: params.signal,
                     dispatch: async (operation, options) =>
@@ -1513,9 +1632,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         runnerManagedServiceOwner.bindManagedServices({
                             seed,
                             agent: {
+                                authorizePreparedLaunch: bindingInput.authorizePreparedLaunch,
                                 connectedAccounts:
                                     bindingInput.connectedAccounts,
                                 exec: bindingInput.exec,
+                                invocationId: bindingInput.invocationId,
                             },
                             managedProvider:
                                 bindingInput.managedProvider,
@@ -1524,6 +1645,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         bootstrap,
                         materialize,
                         readSharedGatewayAccess,
+                        reportSharedGatewayOutage,
                         registerLaunchEnvironmentTransformer,
                     }) => {
                         const sessionBindingMetadata =
@@ -1533,12 +1655,21 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 'Managed Provider binding metadata is unavailable',
                             );
                         }
-                        const hostMaterialization = bootstrap.custody === 'daemonShared'
+                        const brokerEvidence = bootstrap.custody === 'daemonShared'
+                            ? createSessionBrokerApplicationEvidence({
+                                sessionId: params.sessionId,
+                                pid: process.pid,
+                                readActiveTurnId: () => params.readActiveTurnAdmissionWitness?.()?.turnId ?? null,
+                                isCurrent: () => !params.signal.aborted && !lifetime.signal.aborted,
+                            }) : undefined;
+                        const hostMaterialization = brokerEvidence
                             ? await createRunnerManagedProviderConsumerAccess({
                                 signal: params.signal,
                                 credentialTransport: bootstrap.scope.runtimeBindingBasis.runtimeCredentialTransport,
                                 readAccess: readSharedGatewayAccess,
+                                reportOutage: reportSharedGatewayOutage,
                                 materialize,
+                                beginRequest: brokerEvidence.beginManagedGatewayRequest,
                             })
                             : await managedServicesCustodyOwner
                                 .materializeAdoptedProviderAgentBinding({
@@ -1564,6 +1695,21 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 invocationServiceOwners
                                     .registerRawForRedaction(seed, value);
                             }
+                            let nativeHome: ProviderBindingNativeHomeContext | undefined;
+                            if (
+                                hostMaterialization.materialization.kind === 'configFile'
+                                && hostMaterialization.materialization.nativeHome
+                            ) {
+                                await prepareRuntimeLeaf();
+                                const descriptor = await retainedCatalogEntry
+                                    ?.getConnectedServiceStateSharingDescriptor?.();
+                                if (descriptor) {
+                                    nativeHome = {
+                                        descriptor,
+                                        sourceEnvironment: params.environment,
+                                    };
+                                }
+                            }
                             const composed =
                                 await composeProviderBindingMaterialization({
                                     materialization:
@@ -1574,6 +1720,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                         'materialized',
                                     ),
                                     sessionId: params.sessionId,
+                                    nativeHome,
                                 });
                             prepared = Object.freeze({
                                 handoff: Object.freeze({
@@ -1584,8 +1731,12 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 }),
                                 environmentOverlay:
                                     composed.providerEnvironmentOverlay,
-                                additionalRedactionValues:
-                                    composed.additionalRedactionValues,
+                                // The runner substitutes this credential into the Agent child
+                                // environment: it is a Session launch secret too.
+                                additionalRedactionValues: Object.freeze([
+                                    ...composed.additionalRedactionValues,
+                                    ...hostMaterialization.redactionValues,
+                                ]),
                                 transformAgentChildLaunchEnvironment:
                                     hostMaterialization
                                         .transformLaunchEnvironment,
@@ -1597,6 +1748,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                     };
                                 })(),
                             });
+                            managedGatewayEvidence = brokerEvidence;
                         } catch (error) {
                             await cleanupHostMaterialization?.();
                             throw error;
@@ -1613,7 +1765,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         operation: {
                             kind: 'plugin_services.close_v1',
                             requestId: randomUUID(),
-                            invocationId: params.sessionId,
+                            invocationId,
                         },
                     });
                 }
@@ -1684,6 +1836,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 correlationId: params.correlationId,
                 ...(params.processOwner ? { processOwner: params.processOwner } : {}),
                 surface: 'agent' as const,
+                ...(params.actionTarget ? { approvalContext: { externalActionTarget: params.actionTarget } } : {}),
                 ...(params.session
                     ? {
                         session: Object.freeze({
@@ -1721,7 +1874,13 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
             return await prepareRunnerDaemonPluginServices({
                 ...(params.processOwner ? { processOwner: params.processOwner } : {}),
-                invocationId: params.correlationId,
+                invocationId: params.processOwner?.kind === 'run' ? params.correlationId : randomUUID(),
+                ...(params.processOwner?.kind === 'run' ? {} : {
+                    bindHostScmCommandRunner: (runner: ScmCommandRunner, checkpointPhaseRunner: RepositoryCheckpointPhaseRunner) => {
+                        sessionScmCommandRunner = runner;
+                        sessionScmCheckpointPhaseRunner = checkpointPhaseRunner;
+                    },
+                }),
                 readLaunchEnvironment: params.processOwner?.kind === 'run'
                     ? () => params.environment ?? Object.freeze({})
                     : () => sessionLaunchEnvironment,
@@ -1751,9 +1910,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     runnerManagedServiceOwner.bindManagedServices({
                         seed,
                         agent: {
+                            authorizePreparedLaunch: bindingInput.authorizePreparedLaunch,
                             connectedAccounts:
                                 bindingInput.connectedAccounts,
                             exec: bindingInput.exec,
+                            invocationId: bindingInput.invocationId,
                         },
                         managedProvider:
                             bindingInput.managedProvider,
@@ -1804,15 +1965,24 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     status: 'admitted' as const,
                 });
             }
-            throw createNativeAgentSessionEffectBoundaryError(
+            // The daemon refused this runtime's brokered Team endpoint before any
+            // effect; the Session reopens the runtime through a fresh binding.
+            const bindingNotCurrent = response.ok && response.result.kind === 'turn.admission'
+                && response.result.status === 'denied'
+                && response.result.reason === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT;
+            throw Object.assign(createNativeAgentSessionEffectBoundaryError(
                 'authority_unavailable_before_effect',
-            );
+            ), bindingNotCurrent
+                ? { failureCause: { code: TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT, phase: 'turn_start' as const,
+                    failureReason: 'unknown' as const, retryable: true } }
+                : response.ok ? {} : { failureCause: projectDaemonServiceRefusalCause(response.error) });
         },
         async attestSessionOpen(params) {
             await attestCurrentRunnerAgentSessionOpen({
                 authority: expectedAuthority,
                 requestId: randomUUID(),
                 phase: params.phase,
+                ...(params.failure ? { failure: params.failure } : {}),
                 request:
                     AgentRuntimeDaemonSessionOpenRequestV1Schema
                         .parse(params.request),

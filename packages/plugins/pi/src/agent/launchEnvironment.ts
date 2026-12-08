@@ -1,3 +1,4 @@
+import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './auth/services/qualifiedPurposes.js';
 import { PI_THINKING_LEVEL_ENV } from '../protocol/thinking.js';
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -6,15 +7,19 @@ import {
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './sessionFileStoreDescriptor.js';
 
+export const PI_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_PI_PROVIDER_API_KEY';
+export const PI_CONNECTED_ACCOUNT_MODEL_ENV = 'HAPPIER_PI_CONNECTED_ACCOUNT_MODEL';
+
 export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
+  ...PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap((row): readonly string[] => 'environmentKeys' in row.native ? row.native.environmentKeys : []),
+  ...PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap((row) => 'serviceAccount' in row.native ? [row.native.serviceAccount.environmentKey] : []),
+  'META_API_KEY',
   'OPENROUTER_API_KEY',
-  'KIMI_API_KEY',
 ] as const);
 
 const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
+  PI_PROVIDER_SECRET_ENV_KEY,
+  PI_CONNECTED_ACCOUNT_MODEL_ENV,
   PI_THINKING_LEVEL_ENV,
   'PI_OFFLINE',
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -72,6 +77,7 @@ export function selectPiLaunchEnvironment(
 export function resolvePiSessionRuntimePreferences(params: Readonly<{
   settings?: Readonly<Record<string, unknown>>;
   environment: Readonly<Record<string, string | undefined>>;
+  cwd?: string;
 }>): Readonly<{
   environmentVariables?: Readonly<Record<string, string>>;
   unsetEnvironmentVariables?: readonly string[];
@@ -81,6 +87,7 @@ export function resolvePiSessionRuntimePreferences(params: Readonly<{
     product: PI_SESSION_FILE_STORE_DESCRIPTOR_V1,
     settings: params.settings,
     env: params.environment,
+    cwd: params.cwd,
   });
   const values = Object.freeze({ ...selected.values, ...configuredAgentDir });
   return Object.freeze({

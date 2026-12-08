@@ -1,119 +1,645 @@
-import type { Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
+import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
-import { artifactOrdinarySqlPredicate } from "./artifactClassification";
-import type { ArtifactQuotaExceededV1, ArtifactStorageUsageV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere,
+    isApprovalStoredKind, viewerMayTrimArtifactRevisions } from "./artifactClassification";
+import { decodeArtifactKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { viewerMayRemoveDiscussionAttachment } from '@/app/discussions/attachmentRemovalAuthority';
+import { storePlainArtifactDbBytes } from "./artifactStoredContent";
+import { uploadedPublicImageUrlReuseKeyPrefix } from "@/storage/blob/uploadImage";
+import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseKey,
+    publicProfilePictureWritingReuseKey } from "@/storage/privateFiles/accountPrivateFileCustody";
+import { z } from 'zod/mini';
+import { StorageInventoryKindV1Schema, type ArtifactQuotaExceededV1, type ArtifactStorageUsageV1,
+    type StorageInventoryItemV1, type StorageInventoryKindV1,
+    type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
 export type ArtifactQuotaExceeded = ArtifactQuotaExceededV1;
+
+/**
+ * A settled approval keeps no earlier version (owner 2026-11-23). The write's own stored
+ * approval state decides it; a writer can only shorten its own record's history this way.
+ */
+function retainedRevisionCount(configuredCount: number, approvalState: string | null | undefined): number {
+    return isApprovalRequestV2TerminalStatus(approvalState) ? 0 : configuredCount;
+}
 
 export class ArtifactStorageSizeUnavailableError extends Error {
     readonly code = 'storage_size_out_of_range';
     constructor() { super('Artifact storage size cannot be represented by the wire integer contract'); }
 }
 
-function storageSize(value: bigint | number | string): number {
+export function storageSize(value: bigint | number | string): number {
     const size = Number(value);
     if (!Number.isSafeInteger(size) || size < 0) throw new ArtifactStorageSizeUnavailableError();
     return size;
 }
 
-function storageSql() {
-    const sql = getActivePrismaRuntime();
-    const provider = getDbProviderFromEnv(process.env, "postgres");
-    const mysql = provider === "mysql";
-    const identifier = (value: string) => sql.raw(mysql ? `\`${value}\`` : `"${value}"`);
-    const bytes = (column: string, alias?: "r") => sql.sql`${sql.raw(provider === "sqlite" ? "LENGTH" : "OCTET_LENGTH")}(${sql.raw(alias ? `${alias}.` : "")}${identifier(column)})`;
-    return { sql, identifier, bytes, mysql };
+export { storageSql, storedDateTimestamp } from "@/storage/storageSql";
+
+type Sql = ReturnType<ReturnType<typeof storageSql>['sql']['sql']>;
+type ByteCount = bigint | number | string;
+
+/** Reuse the stored approval classification in aggregates without opening content. */
+function artifactKindBillsSql(dialect: ReturnType<typeof storageSql>, column: Sql): Sql {
+    const { sql, mysql } = dialect;
+    const stored = sql.sql`COALESCE(${column}, '')`;
+    const kind = mysql ? sql.sql`BINARY ${stored}` : stored;
+    const indexed = approvalStoredKindPrefixes.map(prefix =>
+        sql.sql`(SUBSTR(${kind}, 1, ${prefix.length}) = ${prefix} AND LENGTH(${kind}) > ${prefix.length})`);
+    return sql.sql`(${kind} NOT IN (${sql.join(approvalStoredKinds)}) AND NOT (${sql.join(indexed, ' OR ')}))`;
 }
 
-/** Count persisted content without fetching ciphertext. Classification stays with its canonical owner. */
-export async function readArtifactStorageUsageInTx(tx: Tx, accountId: string): Promise<ArtifactStorageUsageV1> {
-    const config = readArtifactStorageEnv(process.env);
-    const { sql, identifier, bytes, mysql } = storageSql();
+/** Each persisted blob contributes once, independently of how many versions reference it. */
+function artifactByteRows(scope: Sql, splitHistory = false) {
+    const { sql, identifier: name, bytes } = storageSql();
+    const historyHead = splitHistory ? sql.sql`, 0 AS history` : sql.empty;
+    const historyRevision = splitHistory ? sql.sql`, 1` : sql.empty;
+    const historyBlob = splitHistory ? sql.sql`, CASE WHEN
+        (a.${name("currentBlobId")} IS NULL OR a.${name("currentBlobId")} <> b.${name("id")})
+        AND EXISTS (SELECT 1 FROM ${name("ArtifactRevision")} retained
+            WHERE retained.${name("artifactId")} = a.${name("id")} AND retained.${name("blobId")} = b.${name("id")})
+        THEN 1 ELSE 0 END` : sql.empty;
+    return sql.sql`
+        SELECT a.${name("id")} AS ${name("artifactId")}, a.${name("accountId")} AS ${name("accountId")},
+            ${bytes("header")} + ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${name("contentBytes")}
+            ${historyHead}
+        FROM ${name("Artifact")} a WHERE ${scope}
+        UNION ALL
+        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) ${historyRevision}
+        FROM ${name("ArtifactRevision")} r INNER JOIN ${name("Artifact")} a ON r.${name("artifactId")} = a.${name("id")}
+        WHERE ${scope}
+        UNION ALL
+        SELECT b.${name("artifactId")}, a.${name("accountId")}, b.${name("storedSizeBytes")} ${historyBlob}
+        FROM ${name("ArtifactBlob")} b INNER JOIN ${name("Artifact")} a ON b.${name("artifactId")} = a.${name("id")}
+        WHERE ${scope}`;
+}
+
+function communityVersionByteRows(scope: Sql) {
+    const { sql, identifier: name } = storageSql();
+    return sql.sql`
+        SELECT a.${name("publisherAccountId")} AS ${name("accountId")}, v.${name("byteSize")} AS ${name("contentBytes")}
+        FROM ${name("CommunityIndexVersion")} v INNER JOIN ${name("CommunityIndexListing")} a
+            ON v.${name("listingId")} = a.${name("id")}
+        WHERE ${scope}`;
+}
+
+/** Batch Account-scoped byte snapshot for the operator's daily background rollup. */
+export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, number>> {
+    if (accountIds?.length === 0) return new Map();
+    const dialect = storageSql();
+    const { sql, identifier, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
-    const rows = await tx.$queryRaw<Array<{ usedBytes: bigint | number | string }>>(sql.sql`
-        SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")} FROM (
-            SELECT ${bytes("header")} + ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("contentBytes")}
-            FROM ${identifier("Artifact")} a WHERE a.${identifier("accountId")} = ${accountId} AND ${ordinary}
+    const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
+    const accounts = accountIds ? sql.sql`a.${identifier("accountId")} IN (${sql.join(accountIds)}) AND ` : sql.empty;
+    const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
+    const rows = await tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
+        SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
+        FROM (
+            SELECT ${identifier("accountId")}, ${identifier("contentBytes")} FROM (${artifactByteRows(scope)}) artifact
             UNION ALL
-            SELECT ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) AS ${identifier("contentBytes")}
-            FROM ${identifier("ArtifactRevision")} r INNER JOIN ${identifier("Artifact")} a ON r.${identifier("artifactId")} = a.${identifier("id")}
-            WHERE a.${identifier("accountId")} = ${accountId} AND ${ordinary}
+            ${communityVersionByteRows(accountIds
+                ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(accountIds)})`
+                : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
+        ) content GROUP BY ${identifier("accountId")}`);
+    return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
+}
+
+function tableHasArtifactAccountLimit(table: ReturnType<typeof resolveLimitTable>): boolean {
+    return table.ok && (table.base.artifactStorageBytes !== null
+        || Array.from(table.plans.values()).some(plan => plan.limits.artifactStorageBytes !== null));
+}
+
+export function homeMaySetArtifactAccountLimit(env: NodeJS.ProcessEnv): boolean {
+    return tableHasArtifactAccountLimit(resolveLimitTable(env));
+}
+
+type Entitlement = Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>;
+
+function budgetForEntitlement(env: NodeJS.ProcessEnv, entitlement: Entitlement) {
+    const team = entitlement?.team;
+    const effectiveLimits = entitlement
+        ? (team ? poolTeamLimitsBySeats(entitlement.resolved.limits, team.paidSeats) : entitlement.resolved.limits)
+        : null;
+    const limitBytes = effectiveLimits?.artifactStorageBytes === undefined || effectiveLimits.artifactStorageBytes === null
+        ? null
+        : storageSize(effectiveLimits.artifactStorageBytes);
+    return { config: readArtifactStorageEnv(env), teamId: team?.id, limitBytes };
+}
+
+async function readArtifactBudgetInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv) {
+    const table = resolveLimitTable(env);
+    return budgetForEntitlement(env, tableHasArtifactAccountLimit(table)
+        ? await readAccountPlanEntitlementInTx(tx, accountId, table, new Date())
+        : null);
+}
+
+type ArtifactBudget = ReturnType<typeof budgetForEntitlement>;
+
+/** Count persisted content without fetching ciphertext. Classification stays with its canonical owner. */
+export async function readArtifactStorageUsageInTx(
+    tx: Tx,
+    accountId: string,
+    resolved?: Readonly<{ env: NodeJS.ProcessEnv; entitlement: Entitlement }>,
+): Promise<ArtifactStorageUsageV1> {
+    const budget = resolved
+        ? budgetForEntitlement(resolved.env, resolved.entitlement)
+        : await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
+    return countArtifactStorageInTx(tx, accountId, budget);
+}
+
+async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, teamId, limitBytes }: ArtifactBudget): Promise<ArtifactStorageUsageV1> {
+    const dialect = storageSql();
+    const { sql, identifier, mysql } = dialect;
+    const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
+    const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
+    const publisherScope = (column: Sql) => teamId ? sql.sql`${column} IN (
+        SELECT ${identifier("accountId")} FROM ${identifier("TeamMembership")}
+        WHERE ${identifier("teamId")} = ${teamId} AND ${identifier("status")} = 'active'
+    )` : sql.sql`${column} = ${accountId}`;
+    const scope = publisherScope(sql.sql`a.${identifier("accountId")}`);
+    const rows = await tx.$queryRaw<Array<{ usedBytes: ByteCount }>>(sql.sql`
+        SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
+        FROM (
+            SELECT ${identifier("accountId")}, ${identifier("contentBytes")}
+                FROM (${artifactByteRows(sql.sql`${scope} AND ${ordinary} AND ${billed}`)}) artifact
             UNION ALL
-            SELECT b.${identifier("storedSizeBytes")} AS ${identifier("contentBytes")}
-            FROM ${identifier("ArtifactBlob")} b INNER JOIN ${identifier("Artifact")} a ON b.${identifier("artifactId")} = a.${identifier("id")}
-            WHERE a.${identifier("accountId")} = ${accountId} AND ${ordinary}
-        ) ${identifier("content")}`);
-    return { usedBytes: storageSize(rows[0]?.usedBytes ?? 0), limitBytes: config.accountLimitBytes,
+            ${communityVersionByteRows(publisherScope(sql.sql`a.${identifier("publisherAccountId")}`))}
+        ) content`);
+    return { usedBytes: storageSize(rows[0]?.usedBytes ?? 0), limitBytes,
         documentLimitBytes: config.documentLimitBytes, revisionRetentionCount: config.revisionRetentionCount };
 }
 
-/** Project retention before the write, so quota refusal leaves head, history and changes untouched. */
-export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
-    accountId: string;
-    artifactId: string;
+type InventorySelection = Readonly<{
+    discussion?: Readonly<{ id: string; withheldMessageIds: readonly string[] }>;
+    kinds?: readonly StorageInventoryKindV1[];
+    cursor?: string;
+}>;
+
+export class InvalidStorageInventoryCursorError extends Error {
+    readonly code = 'invalid_storage_inventory_cursor';
+}
+
+const inventoryCursor = z.tuple([
+    z.number().check(z.int(), z.minimum(-1)), StorageInventoryKindV1Schema, z.string(), z.string(),
+]);
+const inventoryPageSize = 10; // Approved storage view's page size.
+
+type InventorySizeRow = { kind: StorageInventoryKindV1; storedSizeBytes: ByteCount | null };
+type InventoryItemRow = InventorySizeRow & { itemId: string; parentKey: string; parentItemId: string | null;
+    createdAt: Date | bigint | number | string | null; authorAccountId: string | null;
+    discussionOwnerAccountId: string | null; artifactStoredKind: string | null;
+    artifactDeletedAt: Date | bigint | number | string | null };
+type InventoryQueryRow = (InventoryItemRow & { rowType: 'item' }) | {
+    rowType: 'summary'; kind: StorageInventoryKindV1; measuredBytes: ByteCount; unknown: ByteCount;
+    itemCount: ByteCount; artifactBilledBytes: ByteCount | null;
+};
+
+function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): StorageInventoryItemV1 {
+    let location: StorageInventoryItemV1['location'];
+    let viewerMayRemove: boolean | undefined;
+    let viewerMayTrim: boolean | undefined;
+    switch (row.kind) {
+        case 'artifacts':
+        case 'artifactOldVersions':
+        case 'pluginArtifacts':
+            location = { kind: 'artifact', artifactId: row.itemId };
+            viewerMayTrim = row.kind !== 'pluginArtifacts' && row.artifactDeletedAt === artifactVisibleWhere.deletedAt
+                && viewerMayTrimArtifactRevisions('owner', decodeArtifactKindV1(row.artifactStoredKind).kindHint);
+            break;
+        case 'discussionAttachments':
+            location = { kind: 'discussion', discussionId: row.parentKey, messageId: row.parentItemId!, attachmentId: row.itemId };
+            viewerMayRemove = viewerMayRemoveDiscussionAttachment(viewerAccountId, row.authorAccountId, row.discussionOwnerAccountId);
+            break;
+        case 'accountPets':
+            location = { kind: 'accountPet', petId: row.itemId };
+            break;
+        case 'pluginCollections':
+            location = { kind: 'pluginCollection', pluginId: row.parentKey, collectionId: row.itemId };
+            break;
+        case 'teamLogos':
+            location = { kind: 'team', teamId: row.itemId };
+            break;
+        default:
+            location = { kind: 'profile' };
+            break;
+    }
+    const date = row.createdAt;
+    const createdAt = date === null ? null : storedDateTimestamp(date);
+    return { id: row.itemId, kind: row.kind, location, createdAt,
+        ...(viewerMayRemove === undefined ? {} : { viewerMayRemove }),
+        ...(viewerMayTrim === undefined ? {} : { viewerMayTrim }),
+        storedSizeBytes: row.storedSizeBytes === null ? null : storageSize(row.storedSizeBytes) };
+}
+
+/** Only authenticated or already-admitted identities may reach this projection. */
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection): Promise<StorageInventoryV1>;
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection: InventorySelection, rowsOnly: boolean):
+    Promise<StorageInventoryV1 | StorageInventoryContinuationV1>;
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection, rowsOnly = false):
+    Promise<StorageInventoryV1 | StorageInventoryContinuationV1> {
+    const dialect = storageSql();
+    const { sql, identifier: name, mysql } = dialect;
+    const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
+    const discussionId = selection?.discussion?.id;
+    const withheldMessageIds = selection?.discussion?.withheldMessageIds ?? [];
+    let readable = sql.empty;
+    if (withheldMessageIds.length > 0) {
+        // The scope may contain more withheld messages than SQL can bind individually.
+        const ids = JSON.stringify(withheldMessageIds);
+        const provider = getDbProviderFromEnv(process.env, "postgres");
+        const withheld = provider === "sqlite" ? sql.sql`SELECT value FROM json_each(${ids})`
+            : mysql ? sql.sql`SELECT hidden.id COLLATE utf8mb4_unicode_ci
+                FROM JSON_TABLE(${ids}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) hidden`
+            : sql.sql`SELECT jsonb_array_elements_text(${ids}::jsonb)`;
+        readable = sql.sql`AND m.${name("id")} NOT IN (${withheld})`;
+    }
+    const discussionRows = sql.sql`
+        SELECT 'discussionAttachments' AS kind, att.${name("blobId")} AS ${name("itemId")},
+            d.${name("id")} AS ${name("parentKey")}, m.${name("id")} AS ${name("parentItemId")},
+            att.${name("storedSizeBytes")} AS ${name("storedSizeBytes")}, m.${name("createdAt")} AS ${name("createdAt")},
+            m.${name("authorAccountId")} AS ${name("authorAccountId")},
+            d.${name("ownerAccountId")} AS ${name("discussionOwnerAccountId")}, NULL AS ${name("artifactStoredKind")},
+            NULL AS ${name("artifactDeletedAt")}
+        FROM ${name("Discussion")} d JOIN ${name("DiscussionMessage")} m ON m.${name("discussionId")} = d.${name("id")}
+        JOIN ${name("DiscussionAttachment")} att ON att.${name("messageId")} = m.${name("id")}
+        WHERE ${discussionId ? sql.sql`d.${name("id")} = ${discussionId}`
+            : sql.sql`d.${name("ownerAccountId")} = ${accountId}`} AND att.${name("removedByAccountId")} IS NULL ${readable}`;
+    const itemColumns = [
+        'itemId', 'parentKey', 'parentItemId', 'storedSizeBytes', 'createdAt',
+        'authorAccountId', 'discussionOwnerAccountId', 'artifactStoredKind', 'artifactDeletedAt',
+    ].map(name);
+    const inventoryColumns = sql.join([name('kind'), ...itemColumns]);
+    const inventoryRows = (kinds?: readonly StorageInventoryKindV1[], materialize = false) => {
+        const includes = (kind: StorageInventoryKindV1) => kinds === undefined || kinds.includes(kind);
+        const arms: Sql[] = [];
+        if (includes('discussionAttachments')) arms.push(discussionRows);
+        const artifacts = !discussionId && includes('artifacts');
+        const pluginArtifacts = !discussionId && includes('pluginArtifacts');
+        const oldVersions = !discussionId && includes('artifactOldVersions');
+        const artifactUsage = artifacts || pluginArtifacts || oldVersions ? sql.sql`artifactUsage AS (
+            SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS total,
+                SUM(CASE WHEN history = 1 THEN ${name("contentBytes")} ELSE 0 END) AS old
+            FROM (${artifactByteRows(sql.sql`a.${name("accountId")} = ${accountId}`, true)}) content
+            GROUP BY ${name("artifactId")}
+        ),` : sql.empty;
+        if (artifacts || pluginArtifacts) arms.push(sql.sql`
+            SELECT CASE WHEN ${ordinary} THEN 'artifacts' ELSE 'pluginArtifacts' END,
+                a.${name("id")}, '', NULL, CASE WHEN ${ordinary} THEN t.total - t.old ELSE t.total END, a.${name("updatedAt")},
+                NULL, NULL, a.${name("kind")}, a.${name("deletedAt")}
+            FROM artifactUsage t JOIN ${name("Artifact")} a ON a.${name("id")} = t.${name("artifactId")}
+            ${artifacts && pluginArtifacts ? sql.empty
+                : sql.sql`WHERE ${artifacts ? ordinary : sql.sql`NOT (${ordinary})`}`}`);
+        if (oldVersions) arms.push(sql.sql`
+            SELECT 'artifactOldVersions', a.${name("id")}, '', NULL, t.old, a.${name("updatedAt")},
+                NULL, NULL, a.${name("kind")}, a.${name("deletedAt")}
+            FROM artifactUsage t JOIN ${name("Artifact")} a ON a.${name("id")} = t.${name("artifactId")}
+            WHERE t.old > 0 AND ${ordinary}`);
+        if (!discussionId) {
+            if (includes('accountPets')) arms.push(sql.sql`
+            SELECT 'accountPets', ${name("id")}, '', NULL, ${name("sizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
+            FROM ${name("AccountPetPackage")} WHERE ${name("accountId")} = ${accountId} AND ${name("deletedAt")} IS NULL`);
+            const profilePictures = includes('profilePictures');
+            const avatars = includes('avatars');
+            if (profilePictures || avatars) {
+                const picture = sql.sql`${name("reuseKey")} IN (${sql.join([publicProfilePictureAppliedReuseKey,
+                    publicProfilePictureRejectedReuseKey, publicProfilePictureWritingReuseKey])})`;
+                const avatar = sql.sql`${name("reuseKey")} LIKE ${uploadedPublicImageUrlReuseKeyPrefix + '%'}`;
+                const kind = profilePictures && avatars ? sql.sql`CASE WHEN ${picture} THEN 'profilePictures' ELSE 'avatars' END`
+                    : profilePictures ? sql.sql`'profilePictures'` : sql.sql`'avatars'`;
+                const filter = profilePictures && avatars ? sql.sql`(${picture} OR ${avatar})` : profilePictures ? picture : avatar;
+                arms.push(sql.sql`
+                SELECT ${kind}, ${name("id")}, '', NULL, ${name("storedSizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
+                FROM ${name("UploadedFile")} WHERE ${name("accountId")} = ${accountId} AND ${filter}`);
+            }
+            // Put typed createdAt columns before NULL-only arms for PostgreSQL's pairwise UNION typing.
+            if (includes('pluginCollections')) arms.push(sql.sql`
+            SELECT 'pluginCollections', ${name("collectionId")}, ${name("pluginId")}, NULL, ${name("encodedBytes")}, NULL, NULL, NULL, NULL, NULL
+            FROM ${name("PluginCollectionUsage")} WHERE ${name("accountId")} = ${accountId}`);
+            if (includes('teamLogos')) arms.push(sql.sql`
+            SELECT 'teamLogos', t.${name("id")}, '', NULL, t.${name("logoStoredSizeBytes")}, NULL, NULL, NULL, NULL, NULL
+            FROM ${name("TeamMembership")} tm JOIN ${name("Team")} t ON t.${name("id")} = tm.${name("teamId")}
+            WHERE tm.${name("accountId")} = ${accountId} AND tm.${name("status")} = 'active'
+            AND tm.${name("role")} = 'owner' AND t.${name("logo")} IS NOT NULL`);
+        }
+        // MySQL materializes the Account inventory because UNION ALL prevents CTE merging.
+        const shared = materialize && !mysql ? sql.sql`MATERIALIZED` : sql.empty;
+        return sql.sql`WITH ${artifactUsage} inventory (${inventoryColumns}) AS ${shared} (${sql.join(arms, ' UNION ALL ')})`;
+    };
+    let after: z.infer<typeof inventoryCursor> | undefined;
+    if (selection?.cursor) {
+        try { after = inventoryCursor.parse(JSON.parse(Buffer.from(selection.cursor, 'base64url').toString('utf8'))); }
+        catch { throw new InvalidStorageInventoryCursorError(); }
+    }
+    const wantsItems = selection !== undefined && selection.kinds?.length !== 0
+        && (!discussionId || !selection.kinds || selection.kinds.includes('discussionAttachments'));
+    const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
+    const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
+    const order = sql.sql`${size} DESC, ${position}`;
+    const pageQuery = (kinds?: readonly StorageInventoryKindV1[]) => {
+        const conditions: Sql[] = [];
+        if (after) {
+            // Some narrowed inventories store sizes as Int, but a cursor can carry any safe byte count.
+            const cursorSize = mysql ? sql.sql`CAST(${after[0]} AS SIGNED)` : sql.sql`CAST(${after[0]} AS BIGINT)`;
+            conditions.push(sql.sql`(${size} < ${cursorSize} OR (${size} = ${cursorSize}
+                AND (${position}) > (${after[1]}, ${after[2]}, ${after[3]})))`);
+        }
+        if (kinds) conditions.push(sql.sql`kind IN (${sql.join(kinds)})`);
+        const where = conditions.length ? sql.sql`WHERE ${sql.join(conditions, ' AND ')}` : sql.empty;
+        return sql.sql`SELECT * FROM inventory ${where} ORDER BY ${order} LIMIT ${inventoryPageSize + 1}`;
+    };
+    const projectPage = (found: readonly InventoryItemRow[]): StorageInventoryContinuationV1['page'] => {
+        const visible = found.slice(0, inventoryPageSize);
+        const last = visible.at(-1);
+        const nextCursor = found.length > inventoryPageSize && last
+            ? Buffer.from(JSON.stringify([last.storedSizeBytes === null ? -1 : storageSize(last.storedSizeBytes),
+                last.kind, last.parentKey, last.itemId])).toString('base64url') : undefined;
+        return { items: visible.map(row => projectInventoryItem(row, accountId)),
+            ...(nextCursor ? { nextCursor } : {}) };
+    };
+    if (rowsOnly && selection && after) {
+        const found = wantsItems ? await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
+            ${inventoryRows(discussionId ? undefined : selection.kinds)} ${pageQuery()}`) : [];
+        return { page: projectPage(found) };
+    }
+
+    const artifactLimitBytes = discussionId ? null
+        : (await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }))).limitBytes;
+    const billed = artifactLimitBytes === null ? sql.sql`NULL` : sql.sql`
+        SUM(CASE WHEN kind IN ('artifacts', 'artifactOldVersions')
+            AND ${artifactKindBillsSql(dialect, name("artifactStoredKind"))}
+            THEN ${name("storedSizeBytes")} ELSE 0 END)`;
+    const totals = sql.sql`
+        SELECT 'summary' AS ${name('rowType')}, kind,
+            COALESCE(SUM(${name("storedSizeBytes")}), 0) AS ${name("measuredBytes")},
+            COUNT(*) - COUNT(${name("storedSizeBytes")}) AS ${name('unknown')},
+            COUNT(*) AS ${name("itemCount")}, ${billed} AS ${name("artifactBilledBytes")}
+        FROM inventory GROUP BY kind`;
+    const inventory = inventoryRows(undefined, wantsItems);
+    const rows = await tx.$queryRaw<InventoryQueryRow[]>(wantsItems ? sql.sql`
+        ${inventory}
+        SELECT * FROM (
+            SELECT totals.*, ${sql.join(itemColumns.map(column => sql.sql`NULL AS ${column}`))} FROM (${totals}) totals
+            UNION ALL
+            SELECT 'item', kind, NULL, NULL, NULL, NULL, ${sql.join(itemColumns)}
+            FROM (${pageQuery(selection.kinds)}) page
+        ) result ORDER BY ${order}` : sql.sql`${inventory} ${totals}`);
+    const kinds: NonNullable<StorageInventoryV1['kinds']> = {};
+    const byKind: StorageInventoryV1['byKind'] = {
+        artifacts: 0, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0,
+    };
+    const unmeasuredKinds: StorageInventoryV1['unmeasuredKinds'] = [];
+    let totalBytes = 0;
+    const byRowKind = new Map(rows.flatMap(row => row.rowType === 'summary' ? [[row.kind, row] as const] : []));
+    for (const kind of StorageInventoryKindV1Schema.options) {
+        if (discussionId && kind !== 'discussionAttachments') continue;
+        const row = byRowKind.get(kind);
+        const bytes = storageSize(row?.measuredBytes ?? 0);
+        const unknown = storageSize(row?.unknown ?? 0) > 0;
+        kinds[kind] = { storedSizeBytes: unknown ? null : bytes, itemCount: storageSize(row?.itemCount ?? 0) };
+        totalBytes += bytes;
+        if (kind === 'artifactOldVersions') byKind.artifacts += bytes;
+        else if (kind === 'profilePictures' || kind === 'avatars' || kind === 'teamLogos') {
+            if (unknown) unmeasuredKinds.push(kind);
+        } else byKind[kind] += bytes;
+    }
+    const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes, unmeasuredKinds,
+        ...(artifactLimitBytes === null ? {} : { artifactBilledBytes: storageSize(
+            storageSize(byRowKind.get('artifacts')?.artifactBilledBytes ?? 0)
+            + storageSize(byRowKind.get('artifactOldVersions')?.artifactBilledBytes ?? 0)) }) };
+    return selection ? { ...summary, kinds, page: projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
+}
+
+/** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */
+export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
+    if (admittedIds.length === 0) return new Map();
+    const { sql, identifier: name } = storageSql();
+    const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
+        SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
+        FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (${sql.join([...admittedIds])})`)}) content
+        GROUP BY ${name("artifactId")}`);
+    return new Map(rows.map(row => [row.artifactId, storageSize(row.storedSizeBytes)]));
+}
+
+type ArtifactNextWriteBytes = Readonly<{
     nextHeaderBytes: number;
     nextBodyBytes: number;
     nextProvenanceBytes?: number;
+    candidateBlobBytes?: number;
+}>;
+
+type ExistingArtifactBudgetProjection = Readonly<{
+    approvalState?: string | null;
+    artifactId: string;
+    currentKind?: string | null;
+}> & (Readonly<{ kindOnly: true }> | (ArtifactNextWriteBytes & Readonly<{
     currentHeaderBytes?: number;
     currentBodyBytes?: number;
     currentProvenanceBytes?: number;
     retainCurrentBody?: boolean;
+    currentBodyVersion?: number;
+    pinnedBodyVersions?: readonly number[];
     revisionBytesDelta?: number;
     currentBlobId?: string | null;
     nextBlobId?: string | null;
-    candidateBlobBytes?: number;
     blobBytesDelta?: number;
-}>): Promise<ArtifactQuotaExceeded | null> {
-    const config = readArtifactStorageEnv(process.env);
-    if (config.documentLimitBytes === null && config.accountLimitBytes === null) return null;
+}>));
+
+/** Project the write before it changes the head, history or cursor. */
+export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    nextKind: string | null;
+}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true }>) | ExistingArtifactBudgetProjection), env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
+    const budget = await readArtifactBudgetInTx(tx, input.accountId, env ?? await readHomeEffectiveEnv({ tx }));
+    const { config, limitBytes } = budget;
+    const nextBilled = !isApprovalStoredKind(input.nextKind);
+    if (config.documentLimitBytes === null && (!nextBilled || limitBytes === null)) return null;
+    if ('kindOnly' in input) {
+        if (!isApprovalStoredKind(input.currentKind) || !nextBilled || limitBytes === null) return null;
+        const sizes = await readArtifactStoredSizesInTx(tx, [input.artifactId]);
+        const documentBytes = sizes.get(input.artifactId) ?? 0;
+        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
+    }
     const headBytes = storageSize(input.nextHeaderBytes + input.nextBodyBytes + (input.nextProvenanceBytes ?? 0));
+    if ('freshCreate' in input) {
+        // The caller proved the parent absent in this transaction, so neither child table can contribute bytes.
+        const documentBytes = storageSize(headBytes + storageSize(input.candidateBlobBytes ?? 0));
+        return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes, documentBytes, nextBilled);
+    }
+    const revisionRetentionCount = retainedRevisionCount(config.revisionRetentionCount, input.approvalState);
     const { sql, identifier, bytes } = storageSql();
-    const rows = await tx.$queryRaw<Array<{ sizeBytes: bigint | number | string; blobId: string | null }>>(sql.sql`
-        SELECT ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")}, ${identifier("blobId")} FROM ${identifier("ArtifactRevision")}
+    const rows = await tx.$queryRaw<Array<{ bodyVersion: number; sizeBytes: ByteCount; blobId: string | null }>>(sql.sql`
+        SELECT ${identifier("bodyVersion")}, ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")},
+            ${identifier("blobId")} FROM ${identifier("ArtifactRevision")}
         WHERE ${identifier("artifactId")} = ${input.artifactId} ORDER BY ${identifier("bodyVersion")} DESC`);
     const currentRevisionBytes = storageSize(rows.reduce((sum, row) => sum + storageSize(row.sizeBytes), 0));
-    const removedRevisionBytes = input.retainCurrentBody
-        ? rows.slice(Math.max(0, config.revisionRetentionCount - 1)).reduce((sum, row) => sum + storageSize(row.sizeBytes), 0)
-        : 0;
-    const revisionBytesDelta = (input.retainCurrentBody && config.revisionRetentionCount > 0 ? (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0) : 0)
-        - removedRevisionBytes + (input.revisionBytesDelta ?? 0);
+    const pinned = new Set(input.pinnedBodyVersions);
+    const retainedRows = input.retainCurrentBody
+        ? rows.filter((row, index) => index < revisionRetentionCount - 1 || pinned.has(Number(row.bodyVersion)))
+        : rows;
+    const retainHead = input.retainCurrentBody
+        && (revisionRetentionCount > 0 || (input.currentBodyVersion !== undefined && pinned.has(input.currentBodyVersion)));
+    const retainedRevisionBytes = retainedRows.reduce((sum, row) => sum + storageSize(row.sizeBytes), 0);
+    const revisionBytesDelta = retainedRevisionBytes - currentRevisionBytes
+        + (retainHead ? (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0) : 0) + (input.revisionBytesDelta ?? 0);
     const blobs = await tx.artifactBlob.findMany({ where: { artifactId: input.artifactId }, select: { id: true, storedSizeBytes: true } });
     const currentBlobBytes = storageSize(blobs.reduce((sum, blob) => sum + storageSize(blob.storedSizeBytes), 0));
-    const retainedRows = input.retainCurrentBody ? rows.slice(0, Math.max(0, config.revisionRetentionCount - 1)) : rows;
     const retainedIds = new Set(retainedRows.flatMap(row => row.blobId ? [row.blobId] : []));
-    if (input.retainCurrentBody && config.revisionRetentionCount > 0 && input.currentBlobId) retainedIds.add(input.currentBlobId);
+    if (retainHead && input.currentBlobId) retainedIds.add(input.currentBlobId);
     const nextBlobId = input.nextBlobId === undefined ? input.currentBlobId : input.nextBlobId;
     if (nextBlobId) retainedIds.add(nextBlobId);
     const projectedBlobBytes = storageSize(blobs.filter(blob => retainedIds.has(blob.id)).reduce((sum, blob) => sum + storageSize(blob.storedSizeBytes), 0)
         + (input.candidateBlobBytes ?? 0) + (input.blobBytesDelta ?? 0));
     const documentBytes = storageSize(headBytes + currentRevisionBytes + revisionBytesDelta + projectedBlobBytes);
+    const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
+        + currentRevisionBytes + currentBlobBytes;
+    return checkProjectedArtifactLimitsInTx(tx, input.accountId, budget, documentBytes,
+        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), nextBilled);
+}
+
+async function checkProjectedArtifactLimitsInTx(tx: Tx, accountId: string, budget: ArtifactBudget,
+    documentBytes: number, billedBytesDelta: number, billsAccount: boolean): Promise<ArtifactQuotaExceeded | null> {
+    const { config, limitBytes } = budget;
     if (config.documentLimitBytes !== null && documentBytes > config.documentLimitBytes) {
         return { error: "quota_exceeded", budget: "document", limitBytes: config.documentLimitBytes, usedBytes: documentBytes };
     }
-    if (config.accountLimitBytes === null) return null;
-    const usage = await readArtifactStorageUsageInTx(tx, input.accountId);
-    const usedBytes = storageSize(usage.usedBytes + headBytes - (input.currentHeaderBytes ?? 0) - (input.currentBodyBytes ?? 0) - (input.currentProvenanceBytes ?? 0)
-        + revisionBytesDelta + projectedBlobBytes - currentBlobBytes);
-    return usedBytes > config.accountLimitBytes
-        ? { error: "quota_exceeded", budget: "account", limitBytes: config.accountLimitBytes, usedBytes }
+    if (!billsAccount || limitBytes === null) return null;
+    const usage = await countArtifactStorageInTx(tx, accountId, budget);
+    const usedBytes = storageSize(usage.usedBytes + billedBytesDelta);
+    return usedBytes > limitBytes
+        ? { error: "quota_exceeded", budget: "account", limitBytes, usedBytes }
         : null;
+}
+
+/** A snapshot can avoid a doomed object write. Serialized mutation still decides admission. */
+export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
+    accountId: string;
+    artifactId: string;
+    plain: boolean;
+    header?: Uint8Array;
+    body: Uint8Array;
+    provenance?: Uint8Array;
+    candidateBlobBytes: number;
+    nextKind?: string | null;
+    update?: Readonly<{ expectedHeaderVersion?: number; expectedBodyVersion: number }>;
+}>): Promise<ArtifactQuotaExceeded | null> {
+    const env = await readHomeEffectiveEnv();
+    if (readArtifactStorageEnv(env).documentLimitBytes === null && !homeMaySetArtifactAccountLimit(env)) return null;
+
+    const { accountId, artifactId, update } = input;
+    const storedSize = (field: 'header' | 'body' | 'provenance', content: Uint8Array) =>
+        (input.plain ? storePlainArtifactDbBytes({ accountId, artifactId, field, content }) : content)?.byteLength;
+    const nextHeaderBytes = input.header && storedSize('header', input.header);
+    const nextBodyBytes = storedSize('body', input.body);
+    const nextProvenanceBytes = input.provenance ? storedSize('provenance', input.provenance) : 0;
+    if ((input.header && nextHeaderBytes === undefined) || nextBodyBytes === undefined || nextProvenanceBytes === undefined) return null;
+
+    return inReadSnapshot(async tx => {
+        const next = { accountId, nextBodyBytes, nextProvenanceBytes, candidateBlobBytes: input.candidateBlobBytes };
+        if (!update) {
+            // The existing create path owns replay and ID conflicts.
+            if (await tx.artifact.findUnique({ where: { id: artifactId }, select: { id: true } })) return null;
+            return checkArtifactStorageBudgetInTx(tx, { ...next, freshCreate: true,
+                nextKind: input.nextKind ?? null, nextHeaderBytes: nextHeaderBytes ?? 0 });
+        }
+        const { sql, identifier: name, bytes, mysql } = storageSql();
+        const [current] = await tx.$queryRaw<Array<{
+            headerVersion: ByteCount; bodyVersion: ByteCount; currentBlobId: string | null; kind: string | null;
+            headerBytes: ByteCount; bodyBytes: ByteCount; provenanceBytes: ByteCount;
+        }>>(sql.sql`
+            SELECT ${name('headerVersion')}, ${name('bodyVersion')}, ${name('currentBlobId')}, ${name('kind')},
+                ${bytes('header')} AS ${name('headerBytes')}, ${bytes('body')} AS ${name('bodyBytes')},
+                COALESCE(${bytes('provenance')}, 0) AS ${name('provenanceBytes')}
+            FROM ${name('Artifact')} a
+            WHERE a.${name('id')} = ${artifactId} AND a.${name('accountId')} = ${accountId}
+                AND a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}`);
+        // A version mismatch goes through the incumbent replay/CAS path.
+        if (!current || Number(current.bodyVersion) !== update.expectedBodyVersion
+            || (update.expectedHeaderVersion !== undefined && Number(current.headerVersion) !== update.expectedHeaderVersion)) return null;
+        const currentHeaderBytes = storageSize(current.headerBytes);
+        return checkArtifactStorageBudgetInTx(tx, { ...next, artifactId, nextBlobId: null, currentKind: current.kind,
+            nextKind: input.nextKind === undefined ? current.kind : input.nextKind,
+            nextHeaderBytes: nextHeaderBytes ?? currentHeaderBytes,
+            currentHeaderBytes, currentBodyBytes: storageSize(current.bodyBytes),
+            currentProvenanceBytes: storageSize(current.provenanceBytes),
+            currentBlobId: current.currentBlobId, retainCurrentBody: true, currentBodyVersion: update.expectedBodyVersion,
+            pinnedBodyVersions: await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, decodeArtifactKindV1(current.kind).kindHint) });
+    }, { transactionClass: 'artifact-blob-quota-snapshot' });
+}
+
+/** Source admission serializes replacement with the same Artifact write lock. */
+export async function readProjectPinnedArtifactBodyVersionsInTx(tx: Tx, artifactId: string,
+    kindHint: string | null | undefined): Promise<number[]> {
+    if (kindHint != null && kindHint !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return [];
+    const { sql } = storageSql();
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const rows = provider === 'mysql' ? await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
+        SELECT DISTINCT attachment.bodyVersion FROM \`ProjectSource\` s
+        CROSS JOIN JSON_TABLE(IF(JSON_TYPE(s.attachments) = 'ARRAY', s.attachments, JSON_EXTRACT(s.attachments, '$.items')),
+            '$[*]' COLUMNS (purpose VARCHAR(32) PATH '$.purpose', artifactId VARCHAR(191) PATH '$.ref.artifactId',
+                bodyVersion INT PATH '$.revision.bodyVersion')) attachment
+        WHERE s.deletedAt IS NULL AND attachment.purpose = 'design_system' AND attachment.artifactId = ${artifactId}`)
+        : provider === 'sqlite' ? await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
+        SELECT DISTINCT json_extract(attachment.value, '$.revision.bodyVersion') AS "bodyVersion"
+        FROM "ProjectSource" s CROSS JOIN json_each(CASE WHEN json_type(s."attachments") = 'array'
+            THEN s."attachments" ELSE json_extract(s."attachments", '$.items') END) attachment
+        WHERE s."deletedAt" IS NULL AND json_extract(attachment.value, '$.purpose') = 'design_system'
+            AND json_extract(attachment.value, '$.ref.artifactId') = ${artifactId}`)
+        : await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
+        SELECT DISTINCT attachment.value->'revision'->>'bodyVersion' AS "bodyVersion"
+        FROM "ProjectSource" s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s."attachments"::jsonb) = 'array'
+            THEN s."attachments"::jsonb ELSE s."attachments"::jsonb->'items' END) attachment(value)
+        WHERE s."deletedAt" IS NULL AND attachment.value->>'purpose' = 'design_system'
+            AND attachment.value->'ref'->>'artifactId' = ${artifactId}`);
+    return rows.map(row => Number(row.bodyVersion)).filter(version => Number.isSafeInteger(version) && version > 0);
 }
 
 /** Successful body CAS writes retain the displaced stored bytes in the same transaction. */
 export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
+    /** The stored approval state after this write. */
+    approvalState?: string | null;
     artifactId: string;
     bodyVersion: number;
     body: Uint8Array;
     provenance?: Uint8Array | null;
     blobId?: string | null;
+    createdAt: Date;
+    pinnedBodyVersions: readonly number[];
 }>) {
-    const { revisionRetentionCount } = readArtifactStorageEnv(process.env);
-    if (revisionRetentionCount > 0) {
-        await tx.artifactRevision.create({ data: { ...input, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null } });
+    const { approvalState, pinnedBodyVersions, ...revision } = input;
+    const revisionRetentionCount = retainedRevisionCount(readArtifactStorageEnv(process.env).revisionRetentionCount, approvalState);
+    if (revisionRetentionCount > 0 || pinnedBodyVersions.includes(input.bodyVersion)) {
+        await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null } });
+    }
+    if (revisionRetentionCount === 0) {
+        await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId,
+            ...(pinnedBodyVersions.length > 0 ? { bodyVersion: { notIn: [...pinnedBodyVersions] } } : {}) } });
+        return;
+    }
+    if (getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+        // Keep the retained set on the database connection holding the Artifact write.
+        const { sql, identifier } = storageSql();
+        const table = identifier("ArtifactRevision");
+        const artifactId = identifier("artifactId");
+        const bodyVersion = identifier("bodyVersion");
+        await tx.$executeRaw(sql.sql`
+            DELETE FROM ${table}
+            WHERE ${artifactId} = ${input.artifactId}
+              AND ${bodyVersion} NOT IN (
+                SELECT ${bodyVersion} FROM ${table}
+                WHERE ${artifactId} = ${input.artifactId}
+                ORDER BY ${bodyVersion} DESC LIMIT ${revisionRetentionCount}
+              )
+              ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${bodyVersion} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
+        return;
     }
     const retained = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId },
         orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount, select: { bodyVersion: true } });
     await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId,
-        bodyVersion: { notIn: retained.map(row => row.bodyVersion) } } });
+        bodyVersion: { notIn: [...pinnedBodyVersions, ...retained.map(row => row.bodyVersion)] } } });
 }

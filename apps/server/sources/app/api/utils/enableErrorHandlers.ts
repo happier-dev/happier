@@ -9,8 +9,8 @@ import { isServerApiRequestPath } from "./serverApiPath";
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
-import { readSharedQaSchemaMismatchDiagnostic, readPrismaQueryValidationDiagnostic, withPrismaQueryValidationDiagnostic } from '@/storage/prismaErrors';
-import { readDatabaseErrorCode } from '@/storage/transactionErrors';
+import { readPrismaDatabaseMigrationRequiredDiagnostic, readSharedQaSchemaMismatchDiagnostic, readPrismaQueryValidationDiagnostic, withPrismaQueryValidationDiagnostic } from '@/storage/prismaErrors';
+import { readDatabaseErrorCode, isTransactionDeadlineExceededError } from '@/storage/transactionErrors';
 export { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { logUnexpectedRequestError } from './logUnexpectedRequestError';
 
@@ -33,6 +33,12 @@ function isFastifyValidationError(error: FastifyError): boolean {
 export function enableErrorHandlers(app: Fastify) {
     // Global error handler
     app.setErrorHandler(async (error: FastifyError, request, reply) => {
+        // A peer can close after the handler returns but before Fastify wires
+        // its response stream. That transport cancellation has no 500 to send.
+        if (reply.raw.destroyed && error.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+            reply.hijack();
+            return;
+        }
         // Fresh sign-in proof adapters map this to account-disabled themselves.
         // An already-issued credential reveals no lifecycle state at effect time.
         if (error instanceof InactiveAccountError) {
@@ -42,18 +48,24 @@ export function enableErrorHandlers(app: Fastify) {
         const correlation = {
             module: 'fastify-error' as const,
             httpRequestId: request.id,
+            method: request.method,
+            // The registered pattern identifies the owner without retaining a
+            // Session id, query, credential or other caller-controlled URL data.
+            route: request.routeOptions.url,
             ...(request.externalActionExecutionRequestId ? { requestId: request.externalActionExecutionRequestId } : {}),
             ...(request.externalActionEffectActionId ? { actionId: request.externalActionEffectActionId } : {}),
         };
         if (databaseError) {
             // Expected storage refusals still need the same safe request
             // correlation as other failures; never retain SQL or HTTP input.
-            logUnexpectedRequestError(error, correlation);
-            return sendGlobalErrorResponse(reply, 503, { error: databaseError, statusCode: 503 });
+            logUnexpectedRequestError(error, { ...correlation, statusCode: 503, responseCode: databaseError });
+            return sendGlobalErrorResponse(reply, 503, { error: databaseError, statusCode: 503,
+                ...(isTransactionDeadlineExceededError(error) && error.transactionOutcome
+                    ? { transactionOutcome: error.transactionOutcome } : {}) });
         }
         const prismaValidation = readPrismaQueryValidationDiagnostic(error);
         if (prismaValidation) {
-            logUnexpectedRequestError(error, correlation);
+            logUnexpectedRequestError(error, { ...correlation, statusCode: 500, responseCode: prismaValidation.errorCode });
             captureFastifyExceptionForSentry(withPrismaQueryValidationDiagnostic(error), request);
             return sendGlobalErrorResponse(reply, 500, {
                 error: 'Internal Server Error', code: prismaValidation.errorCode,
@@ -61,9 +73,11 @@ export function enableErrorHandlers(app: Fastify) {
             });
         }
         const statusCode = error.statusCode || 500;
-        const schemaMismatch = readSharedQaSchemaMismatchDiagnostic(error);
+        const schemaMismatch = readPrismaDatabaseMigrationRequiredDiagnostic(error)
+            ?? readSharedQaSchemaMismatchDiagnostic(error);
         if (statusCode >= 500) {
-            logUnexpectedRequestError(error, correlation);
+            logUnexpectedRequestError(error, { ...correlation, statusCode,
+                responseCode: schemaMismatch?.error ?? 'internal_error' });
             captureFastifyExceptionForSentry(error, request);
             if (schemaMismatch) {
                 return sendGlobalErrorResponse(reply, statusCode, { ...schemaMismatch, statusCode });
@@ -73,27 +87,15 @@ export function enableErrorHandlers(app: Fastify) {
                 message: 'An unexpected error occurred', statusCode,
             });
         }
-        const method = request.method;
-        const url = redactHttpRequestUrlForLog(request.url);
         const errorMessage = schemaMismatch?.message ?? redactPublicShareCapabilityUrl(error.message);
-        const stack = typeof error.stack === "string"
-            ? redactPublicShareCapabilityUrl(error.stack)
-            : error.stack;
-        const userAgent = request.headers['user-agent'] || 'unknown';
-        const ip = request.ip || 'unknown';
-
-        // Log the error with comprehensive context
+        // Keep the Error structured until the logger has removed credential
+        // fields and their values from its message, stack, and causes.
         log({
-            module: 'fastify-error',
+            ...correlation,
             level: 'error',
-            method,
-            url,
-            userAgent,
-            ip,
-            statusCode: error.statusCode || 500,
-            errorCode: error.code,
-            stack
-        }, `Unhandled error: ${errorMessage}`);
+            statusCode,
+            error,
+        }, 'Unhandled client error');
 
         // Return appropriate error response
         if (statusCode === 400 && isFastifyValidationError(error)) {
@@ -173,12 +175,10 @@ export function enableErrorHandlers(app: Fastify) {
         }
 
         // Never log full headers (Authorization/cookies/etc).
-        const userAgent = request.headers['user-agent'] || 'unknown';
-        const contentType = request.headers['content-type'] || 'unknown';
         const hasAuthorization = typeof request.headers.authorization === 'string' && request.headers.authorization.length > 0;
         const safeUrl = redactHttpRequestUrlForLog(request.url);
         log(
-            { module: '404-handler', method: request.method, path: safeUrl, userAgent, contentType, hasAuthorization },
+            { module: '404-handler', method: request.method, path: safeUrl, hasAuthorization },
             '404 - Not found'
         );
         return reply.code(404).send({ error: 'Not found', path: safeUrl, method: request.method });
@@ -188,22 +188,16 @@ export function enableErrorHandlers(app: Fastify) {
     app.addHook('onError', async (request, reply, error) => {
         // The global owner emits one content-free diagnostic for unexpected failures.
         if ((error.statusCode || 500) >= 500) return;
-        const method = request.method;
-        const url = redactHttpRequestUrlForLog(request.url);
-        const errorMessage = readSharedQaSchemaMismatchDiagnostic(error)?.message
-            ?? redactPublicShareCapabilityUrl(error.message);
         const duration = (Date.now() - (request.startTime || Date.now())) / 1000;
 
         log({
             module: 'fastify-hook-error',
             level: 'error',
-            method,
-            url,
+            method: request.method,
             duration,
             statusCode: reply.statusCode || error.statusCode || 500,
-            errorName: error.name,
-            errorCode: error.code
-        }, `Request error: ${errorMessage}`);
+            error,
+        }, 'Request error');
     });
 
     // Fastify forwards response serialization failures to this same global handler.

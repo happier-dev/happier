@@ -1,16 +1,39 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1 } from '../../machines/managed/managedDependencyV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { preparePluginContributionPointDeclarationsV1 } from '../contributions/targetedContributions.js';
 
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
-import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1 as collectionContractKey } from '../data/collectionContractRefV1.js';
+import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1 as collectionContractKey, type PluginCollectionContractRefV1 } from '../data/collectionContractRefV1.js';
 import { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } from './accountIntentV1.js';
 export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } from './accountIntentV1.js';
-import { PluginPortableReleaseManifestV1Schema } from './compatibilityProjectionV1.js';
+export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
+import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
+import { PluginManifestV2LoadSchema } from '../manifest/load.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import {
+  PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
+  PluginMachineMaterializationSnapshotV1LoadSchema,
+  PluginMachineMaterializationSnapshotV1ReadSchema,
+  PluginMachineMaterializationV1LoadSchema,
+  PluginReleaseFactsV1LoadSchema,
+  expandPluginAccountAvailabilitySnapshotsV1,
+} from './load.js';
+export {
+  PluginMachineMaterializationSnapshotV1LoadSchema,
+  PluginMachineMaterializationV1LoadSchema,
+  PluginReleaseFactsV1LoadSchema,
+  digestPluginMachineUiArtifactSetV1,
+  encodePluginAccountAvailabilityMaterializationsReadV1,
+  isAdmittedPluginMachineUiArtifactSetV1,
+  PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+  PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
+  PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+  PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY,
+} from './load.js';
 export {
   PluginPortableReleaseManifestV1Schema,
   PluginCompatibilityProjectionV1Schema,
@@ -19,16 +42,17 @@ export {
   type PluginPortableReleaseManifestV1,
   type PluginCompatibilityProjectionV1,
 } from './compatibilityProjectionV1.js';
-import { PluginDeclaredUiEntriesV1Schema } from '../../daemon/contributionRegistryProjection.js';
-import { PluginIdSchema } from '../pluginId.js';
+import { PluginDeclaredUiEntriesV1Schema, type PluginDeclaredUiEntriesV1 } from '../../daemon/contributionRegistryProjection.js';
+import { PluginIdSchema, type PluginId } from '../pluginId.js';
 import {
   PluginUiArtifactIdV2Schema,
   PluginUiArtifactsManifestEntryV2Schema,
 } from '../ui/uiArtifactsManifest.js';
-import { PluginUiArtifactDigestV1Schema } from '../ui/artifactIntegrity.js';
+import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '../ui/artifactIntegrity.js';
 import {
-  isPackageAssetArchiveDescriptorDeclaredByManifestV1,
+  isPackageAssetArchiveDescriptorDeclaredByAdmittedManifestV1,
   PackageAssetArchiveDescriptorV1Schema,
+  type PackageAssetArchiveDescriptorV1,
 } from './packageAssetV1.js';
 import {
   PluginMachineMaterializationIdV1Schema,
@@ -37,8 +61,19 @@ import {
   type PluginMachineMaterializationRefV1,
 } from './materializationRefV1.js';
 import {
+  PluginUiArtifactHostingCapabilityV1ReadSchema,
+  PluginUiArtifactHostingCapabilityV1Schema,
+  type PluginUiArtifactHostingCapabilityV1,
+} from './uiArtifactHostingCapabilityV1.js';
+export {
+  PluginUiArtifactHostingCapabilityV1ReadSchema,
+  PluginUiArtifactHostingCapabilityV1Schema,
+  type PluginUiArtifactHostingCapabilityV1,
+} from './uiArtifactHostingCapabilityV1.js';
+import {
   PluginReleaseRefV1Schema,
   PluginReleaseVersionV1Schema,
+  type PluginReleaseRefV1,
 } from './releaseRefV1.js';
 
 
@@ -114,7 +149,15 @@ function uiSlotKey(value: Readonly<{
   return `${value.contributionId}\u0000${value.artifactId}\u0000${value.tier}\u0000${value.platform}`;
 }
 
-export const PluginReleaseFactsV1Schema = lazyZodSchema(() => z.strictObject({
+export type PluginReleaseFactsV1 = {
+  ref: PluginReleaseRefV1;
+  archiveDigestSha256: PluginUiArtifactDigestV1;
+  normalizedManifest: PluginPortableReleaseManifestV1;
+  collectionContracts: readonly PluginCollectionContractRefV1[];
+  uiSlots: readonly PluginUiReleaseSlotV1[];
+  packageAssetArchive: PackageAssetArchiveDescriptorV1;
+};
+export const PluginReleaseFactsV1Schema: z.ZodMiniType<PluginReleaseFactsV1> = lazyZodSchema(() => z.strictObject({
   ref: PluginReleaseRefV1Schema,
   archiveDigestSha256: PluginUiArtifactDigestV1Schema,
   normalizedManifest: PluginPortableReleaseManifestV1Schema,
@@ -133,7 +176,7 @@ export const PluginReleaseFactsV1Schema = lazyZodSchema(() => z.strictObject({
       message: 'Portable manifest id and version must match the release coordinate.',
     });
   }
-  if (!isPackageAssetArchiveDescriptorDeclaredByManifestV1({
+  if (!isPackageAssetArchiveDescriptorDeclaredByAdmittedManifestV1({
     manifest: value.normalizedManifest,
     descriptor: value.packageAssetArchive,
   })) {
@@ -175,7 +218,6 @@ export const PluginReleaseFactsV1Schema = lazyZodSchema(() => z.strictObject({
     slotKeys.add(key);
   });
 })));
-export type PluginReleaseFactsV1 = z.infer<typeof PluginReleaseFactsV1Schema>;
 
 function cloneReleaseFactValue<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -235,15 +277,43 @@ export function pluginReleaseFactsEqualV1(
   return sameStrictJsonValue(left, right);
 }
 
-export const PluginUiArtifactHostingCapabilityV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ enabled: z.literal(false) }),
-  z.strictObject({
-    enabled: z.literal(true),
-    maxArtifactBytes: z.number().check(z.int(), z.positive()),
-    maxAccountBytes: z.number().check(z.int(), z.positive()),
-  }).check(z.refine((value) => value.maxAccountBytes >= value.maxArtifactBytes, 'The Account hosting limit must admit one artifact.')),
-]));
-export type PluginUiArtifactHostingCapabilityV1 = z.infer<typeof PluginUiArtifactHostingCapabilityV1Schema>;
+/** The facts two CLI versions must agree on for the same archive. */
+function projectComparableReleaseFacts(facts: PluginReleaseFactsV1): PluginReleaseFactsV1 {
+  return { ...facts,
+    normalizedManifest: { ...facts.normalizedManifest,
+      contributes: Object.fromEntries(Object.entries(facts.normalizedManifest.contributes)
+        .filter(([, declared]) => !Array.isArray(declared) || declared.length > 0)) as typeof facts.normalizedManifest.contributes,
+    },
+    uiSlots: [...facts.uiSlots].sort((left, right) => uiSlotKey(left).localeCompare(uiSlotKey(right)))
+      .map(({ artifactGraph: _graph, ...slot }) => slot),
+  };
+}
+
+/**
+ * Resolves a republication of one release and returns its UI slots. Publishers
+ * of different CLI versions describe the same archive with different empty
+ * contribution lists, and only newer ones carry a slot's compiler graph, so the
+ * result keeps every graph either side knows. Any other difference is a real
+ * release conflict and returns null. An unchanged stored slot keeps its identity.
+ */
+export function mergePluginReleaseUiSlotsV1(
+  stored: PluginReleaseFactsV1,
+  incoming: PluginReleaseFactsV1,
+): readonly PluginUiReleaseSlotV1[] | null {
+  if (!pluginReleaseFactsEqualV1(projectComparableReleaseFacts(stored), projectComparableReleaseFacts(incoming))) {
+    return null;
+  }
+  const incomingByKey = new Map(incoming.uiSlots.map((slot) => [uiSlotKey(slot), slot] as const));
+  const uiSlots: PluginUiReleaseSlotV1[] = [];
+  for (const slot of stored.uiSlots) {
+    const other = incomingByKey.get(uiSlotKey(slot))!;
+    if (slot.artifactGraph && other.artifactGraph && !sameStrictJsonValue(slot.artifactGraph, other.artifactGraph)) {
+      return null;
+    }
+    uiSlots.push(other.artifactGraph && !slot.artifactGraph ? other : slot);
+  }
+  return uiSlots;
+}
 
 export const PluginAccountPluginUiArtifactLinkV1Schema = lazyZodSchema(() => z.strictObject({
   release: PluginReleaseRefV1Schema,
@@ -310,18 +380,44 @@ export function projectPluginMachineUiArtifactV1(artifact: PluginMachineUiArtifa
   });
 }
 
-export const PluginMachineMaterializationV1Schema = lazyZodSchema(() => z.strictObject({
+/** The only source kinds eligible to bind a portable Account release. */
+export const PluginAvailabilityPortableReleaseSourceClassV1Schema = lazyZodSchema(() => z.enum([
+  'registryPackage',
+  'versionedArchive',
+]));
+export type PluginAvailabilityPortableReleaseSourceClassV1 =
+  z.infer<typeof PluginAvailabilityPortableReleaseSourceClassV1Schema>;
+
+export type PluginMachineMaterializationV1 = {
+  serverIdentityId: string;
+  machineId: string;
+  materializationId: string;
+  pluginId: PluginId;
+  version: string;
+  sourceClass: 'registryPackage' | 'versionedArchive' | 'gitRepository' | 'localPath' | 'bundledFirstParty';
+  portableRelease: boolean;
+  declaredManifest?: PluginPortableReleaseManifestV1;
+  declaredUiEntries?: PluginDeclaredUiEntriesV1;
+  archiveDigestSha256?: PluginUiArtifactDigestV1;
+  uiArtifacts: readonly PluginMachineUiArtifactV1[];
+  /** Compact census only. Exact slot descriptors are available through the scoped full read. */
+  uiArtifactSetDigest?: PluginUiArtifactDigestV1;
+  enabled: boolean;
+  trustState: 'trusted' | 'untrusted' | 'revoked';
+  observedAt: number;
+};
+export const PluginMachineMaterializationV1Schema: z.ZodMiniType<PluginMachineMaterializationV1> = lazyZodSchema(() => z.strictObject({
   serverIdentityId: ServerIdentityIdSchema,
   machineId: PluginMachineMaterializationMachineIdV1Schema,
   materializationId: PluginMachineMaterializationIdV1Schema,
   pluginId: asProtocolZod(PluginIdSchema),
   version: PluginReleaseVersionV1Schema,
   /**
-   * `bundledFirstParty` and `localPath` are daemon-selected and machine-bound:
+   * `bundledFirstParty`, `localPath`, and `gitRepository` are machine-bound:
    * they never claim a portable release. Their Account currentness comes from
    * the release-less intent declaration their host claims.
    */
-  sourceClass: z.enum(['registryPackage', 'versionedArchive', 'localPath', 'bundledFirstParty']),
+  sourceClass: z.enum(['registryPackage', 'versionedArchive', 'gitRepository', 'localPath', 'bundledFirstParty']),
   portableRelease: z.boolean(),
   /** Admitted installed declaration for discovery; never an execution grant. */
   declaredManifest: zMini.optional(PluginPortableReleaseManifestV1Schema),
@@ -340,11 +436,11 @@ export const PluginMachineMaterializationV1Schema = lazyZodSchema(() => z.strict
       context.addIssue({ code: "custom", path: ['declaredUiEntries', entryId], message: 'Installed UI declaration must match its entry and plugin identity.' });
     }
   }
-  if ((value.sourceClass === 'localPath' || value.sourceClass === 'bundledFirstParty') && value.portableRelease) {
+  if (value.portableRelease && !PluginAvailabilityPortableReleaseSourceClassV1Schema.safeParse(value.sourceClass).success) {
     context.addIssue({
       code: "custom",
       path: ['portableRelease'],
-      message: 'Daemon-selected local and bundled plugins are machine-bound and cannot claim a portable release.',
+      message: 'A machine-bound installation cannot claim a portable release.',
     });
   }
   const keys = new Set<string>();
@@ -360,7 +456,6 @@ export const PluginMachineMaterializationV1Schema = lazyZodSchema(() => z.strict
     keys.add(key);
   });
 })));
-export type PluginMachineMaterializationV1 = z.infer<typeof PluginMachineMaterializationV1Schema>;
 
 /**
  * The installation facts the server reports and persists. Live daemon
@@ -394,7 +489,7 @@ export function projectPluginMachineMaterializationReportFactsV1(
  */
 export function isExactPluginMachineMaterializationReleaseCorrespondenceV1(
   materialization: PluginMachineMaterializationV1,
-  release: PluginReleaseFactsV1,
+  release: Pick<PluginReleaseFactsV1, 'ref' | 'archiveDigestSha256' | 'uiSlots'>,
 ): boolean {
   if (
     !materialization.portableRelease
@@ -419,7 +514,12 @@ export function isExactPluginMachineMaterializationReleaseCorrespondenceV1(
  * The portable execution reference deliberately excludes server identity. The
  * caller-owned execution-origin record carries serverIdentityId beside this ref.
  */
-export const PluginMachineMaterializationSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+export type PluginMachineMaterializationSnapshotV1 = {
+  serverIdentityId: string;
+  machineId: string;
+  materializations: readonly PluginMachineMaterializationV1[];
+};
+export const PluginMachineMaterializationSnapshotV1Schema: z.ZodMiniType<PluginMachineMaterializationSnapshotV1> = lazyZodSchema(() => z.strictObject({
   serverIdentityId: ServerIdentityIdSchema,
   machineId: PluginMachineMaterializationMachineIdV1Schema,
   materializations: z.readonly(z.array(PluginMachineMaterializationV1Schema)),
@@ -446,32 +546,84 @@ export const PluginMachineMaterializationSnapshotV1Schema = lazyZodSchema(() => 
     ids.add(materialization.materializationId);
   });
 })));
-export type PluginMachineMaterializationSnapshotV1 = z.infer<typeof PluginMachineMaterializationSnapshotV1Schema>;
 
 /**
  * Account-level availability facts are read separately from machine inventory:
  * intent/release/link data controls which immutable Artifact is current, while
  * a complete machine snapshot only reports exact installation correspondence.
  */
-export const PluginAccountAvailabilityIntentReadResponseV1Schema = lazyZodSchema(() => z.strictObject({
+/**
+ * Release-less Account declarations are content-addressed by their canonical
+ * digest. Intent reads (census and exact) carry identities only; a reader that
+ * consumes a body names the digests it does not hold and receives each body
+ * once, however many Machines declare it. A selected release's declaration is
+ * its release facts' normalized manifest, never a second body.
+ */
+export type PluginAccountDeclarationIdentityV1 = Readonly<{
+  declarationDigestSha256: PluginUiArtifactDigestV1;
+}>;
+export const PluginAccountDeclarationIdentityV1Schema: z.ZodMiniType<PluginAccountDeclarationIdentityV1> = lazyZodSchema(() => z.strictObject({
+  declarationDigestSha256: PluginUiArtifactDigestV1Schema,
+}));
+export type PluginAccountDeclarationBodyV1 = Readonly<{
+  declarationDigestSha256: PluginUiArtifactDigestV1;
+  manifest: PluginPortableReleaseManifestV1;
+}>;
+export const PluginAccountDeclarationBodyV1Schema: z.ZodMiniType<PluginAccountDeclarationBodyV1> = lazyZodSchema(() => z.strictObject({
+  declarationDigestSha256: PluginUiArtifactDigestV1Schema,
+  manifest: PluginManifestV2LoadSchema,
+}));
+
+export type PluginAccountAvailabilityIntentReadResponseV1 = {
+  availabilityCursor: number;
+  hostingCapability: PluginUiArtifactHostingCapabilityV1;
+  intent: PluginAccountPluginIntentV1 | null;
+  release: PluginReleaseFactsV1 | null;
+  /** Omitted when declarations were not read; null explicitly means no Account-selected declaration. */
+  currentDeclaration?: PluginAccountDeclarationIdentityV1 | null;
+  machineDeclarations?: readonly Readonly<{
+    machineId: string;
+    machineInstallationId: string;
+    declaration: PluginAccountDeclarationIdentityV1;
+  }>[];
+  /** Present only on an exact read that named digests: each held body once. */
+  declarationBodies?: readonly PluginAccountDeclarationBodyV1[];
+  uiArtifacts: readonly PluginAccountPluginUiArtifactLinkV1[];
+  packageAssets: readonly PluginAccountPluginPackageAssetLinkV1[];
+  managedResources?: readonly ManagedResourceDependencyV1[];
+  managedResourcesReviewed?: boolean;
+};
+export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityIntentReadResponseV1> = lazyZodSchema(() => z.strictObject({
   availabilityCursor: MachineMaterializationRevisionSchema,
   hostingCapability: PluginUiArtifactHostingCapabilityV1Schema,
   intent: z.nullable(PluginAccountPluginIntentV1Schema),
-  release: z.nullable(PluginReleaseFactsV1Schema),
+  release: z.nullable(PluginReleaseFactsV1LoadSchema),
+  currentDeclaration: z.optional(z.nullable(PluginAccountDeclarationIdentityV1Schema)),
+  machineDeclarations: z.optional(z.readonly(z.array(z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    machineInstallationId: z.string().check(z.minLength(1)),
+    declaration: PluginAccountDeclarationIdentityV1Schema,
+  })))),
+  declarationBodies: z.optional(z.readonly(z.array(PluginAccountDeclarationBodyV1Schema))),
   uiArtifacts: z.readonly(z.array(PluginAccountPluginUiArtifactLinkV1Schema)),
   packageAssets: z.readonly(z.array(PluginAccountPluginPackageAssetLinkV1Schema)),
   managedResources: z.optional(z.readonly(z.array(ManagedResourceDependencyV1Schema))),
   managedResourcesReviewed: z.optional(z.boolean()),
 }));
-export type PluginAccountAvailabilityIntentReadResponseV1 =
-  z.infer<typeof PluginAccountAvailabilityIntentReadResponseV1Schema>;
 
 /**
  * The Account bootstrap batch reuses the exact intent.read projection, including
  * release and Artifact facts. Failed reads remain explicit per plugin; neither
  * a partial result nor a missing intent can fabricate a current declaration.
  */
-export const PluginAccountAvailabilityIntentsListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export type PluginAccountAvailabilityIntentsListResponseV1 = {
+  availabilityCursor: number;
+  pluginIds: readonly PluginId[];
+  nextCursor?: PluginId | null;
+  intentReads: readonly { pluginId: PluginId; response: PluginAccountAvailabilityIntentReadResponseV1 }[];
+  failedPluginIds: readonly PluginId[];
+};
+export const PluginAccountAvailabilityIntentsListResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityIntentsListResponseV1> = lazyZodSchema(() => z.strictObject({
   availabilityCursor: MachineMaterializationRevisionSchema,
   pluginIds: z.readonly(z.array(asProtocolZod(PluginIdSchema))),
   nextCursor: zMini.optional(zMini.nullable(asProtocolZod(PluginIdSchema))),
@@ -514,59 +666,68 @@ export const PluginAccountAvailabilityIntentsListResponseV1Schema = lazyZodSchem
     }
   }
 })));
-export type PluginAccountAvailabilityIntentsListResponseV1 =
-  z.infer<typeof PluginAccountAvailabilityIntentsListResponseV1Schema>;
 
 /**
  * Reads immutable Account release facts by exact coordinate. Selection intent
  * remains a separate owner, while the cursor tells consumers whether the
  * Account Availability projection advanced around the read.
  */
-export const PluginAccountAvailabilityReleaseReadResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export type PluginAccountAvailabilityReleaseReadResponseV1 = {
+  availabilityCursor: number;
+  facts: PluginReleaseFactsV1;
+};
+export const PluginAccountAvailabilityReleaseReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityReleaseReadResponseV1> = lazyZodSchema(() => z.strictObject({
   availabilityCursor: MachineMaterializationRevisionSchema,
-  facts: PluginReleaseFactsV1Schema,
+  facts: PluginReleaseFactsV1LoadSchema,
 }));
-export type PluginAccountAvailabilityReleaseReadResponseV1 =
-  z.infer<typeof PluginAccountAvailabilityReleaseReadResponseV1Schema>;
 
 export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
   availabilityCursor: number;
   snapshots: readonly PluginMachineMaterializationSnapshotV1[];
   inventoryComplete?: boolean;
   releases?: readonly PluginReleaseFactsV1[];
+  intentCensus?: PluginAccountAvailabilityIntentsListResponseV1;
 }>;
-export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.strictObject({
-  availabilityCursor: MachineMaterializationRevisionSchema,
-  snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1Schema)),
-  /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
-  inventoryComplete: z.optional(z.boolean()),
-  /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
-  releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1Schema))),
-}));
+/**
+ * Decodes shared row facts and artifact sets into canonical Machine snapshots.
+ * Every Machine retains its own observation and each distinct artifact list is
+ * admitted once. In-process Action results also use this canonical schema.
+ */
+export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
+  z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
+  z.strictObject({
+    availabilityCursor: MachineMaterializationRevisionSchema,
+    snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema)),
+    /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
+    inventoryComplete: z.optional(z.boolean()),
+    /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
+    releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
+    /** Present only for a client that negotiated the cold census with intents. */
+    intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
+  }),
+));
 
 function normalizePluginMachineMaterializationV1(
-  input: PluginMachineMaterializationV1,
+  materialization: PluginMachineMaterializationV1,
 ): PluginMachineMaterializationV1 {
-  const parsed = PluginMachineMaterializationV1Schema.parse(input);
   return Object.freeze({
-    ...parsed,
-    uiArtifacts: Object.freeze([...parsed.uiArtifacts]
+    ...materialization,
+    uiArtifacts: Object.freeze([...materialization.uiArtifacts]
       .sort((left, right) => uiSlotKey(left).localeCompare(uiSlotKey(right)))
       .map((artifact) => Object.freeze({ ...artifact }))),
   });
 }
 
 /**
- * Produces the one canonical full-inventory representation used for equal-revision
- * retry comparison. It is not persisted as a second snapshot or fingerprint.
+ * Orders an admitted inventory for equal-revision retry comparison.
+ * The report schema admits the complete snapshot before this projection.
  */
 export function normalizePluginMachineMaterializationSnapshotV1(
-  input: unknown,
+  snapshot: PluginMachineMaterializationSnapshotV1,
 ): PluginMachineMaterializationSnapshotV1 {
-  const parsed = PluginMachineMaterializationSnapshotV1Schema.parse(input);
   return Object.freeze({
-    ...parsed,
-    materializations: Object.freeze([...parsed.materializations]
+    ...snapshot,
+    materializations: Object.freeze([...snapshot.materializations]
       .sort((left, right) => left.materializationId.localeCompare(right.materializationId))
       .map(normalizePluginMachineMaterializationV1)),
   });
@@ -579,3 +740,8 @@ export function isPluginMachineMaterializationOnServerIdentityV1(
   const parsed = ServerIdentityIdSchema.safeParse(serverIdentityId);
   return parsed.success && materialization.serverIdentityId === parsed.data;
 }
+
+// Stored-read adapters preserve load admission; publication/reporting use the strict schemas above.
+defineStoredReadProjection(PluginReleaseFactsV1Schema, () => createStoredReadSchema(PluginReleaseFactsV1LoadSchema));
+defineStoredReadProjection(PluginMachineMaterializationV1Schema, () => createStoredReadSchema(PluginMachineMaterializationV1LoadSchema));
+defineStoredReadProjection(PluginMachineMaterializationSnapshotV1Schema, () => createStoredReadSchema(PluginMachineMaterializationSnapshotV1LoadSchema));

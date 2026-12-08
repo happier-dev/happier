@@ -1,7 +1,13 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { AgentSessionModel } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveModelDisplayName } from '@happier-dev/plugin-sdk/agents';
+import { formatReasoningEffortTierLabel } from '@happier-dev/plugin-sdk/providers';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import { SPAWN_SESSION_ERROR_CODES, type SessionRuntimeFailureCauseV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
+import { isCodexAuthenticationError } from '../../../auth/services/runtime/auth/failure.js';
 import { isCodexAppServerFastServiceTier } from '../serviceTier.js';
+import { resolveCodexModelCostTier } from '../../../models/modelTiers.js';
 import {
     CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
     CODEX_APP_SERVER_SERVICE_TIER_CONFIG_OPTION_ID,
@@ -30,8 +36,11 @@ type SessionConfigOption = {
     options?: Array<{ value: SessionConfigOptionValue; name: string; description?: string }>;
 };
 
-type SessionModelOption = SessionControlOption & Readonly<{
+type CodexModelCostTier = NonNullable<ReturnType<typeof resolveCodexModelCostTier>>;
+
+type SessionModelOption = SessionControlOption & Pick<AgentSessionModel, 'capabilities'> & Readonly<{
     modelOptions?: SessionConfigOption[];
+    costTier?: CodexModelCostTier;
 }>;
 
 export type CodexAppServerSessionControlsSnapshot = Readonly<{
@@ -39,6 +48,8 @@ export type CodexAppServerSessionControlsSnapshot = Readonly<{
     currentModeId: string | null;
     availableModels: SessionModelOption[];
     modelsObserved: boolean;
+    configuredModelId?: string;
+    modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | ReturnType<typeof SessionRuntimeFailureCauseV1Schema.parse>;
     currentModelId: string | null;
     configOptions: SessionConfigOption[];
 }>;
@@ -76,37 +87,20 @@ function asRecord(value: unknown): MetadataRecord | null {
     return value as MetadataRecord;
 }
 
-function readListEntries(value: unknown): unknown[] | null {
+function readList(value: unknown): Readonly<{ entries: unknown[]; hasNextPage: boolean }> | null {
     let current: unknown = value;
+    let hasNextPage = false;
     for (let depth = 0; depth < 3; depth += 1) {
-        if (Array.isArray(current)) return current;
+        if (Array.isArray(current)) return { entries: current, hasNextPage };
         const record = asRecord(current);
         if (!record) return null;
-        if (Array.isArray(record.items)) return record.items;
-        if (Array.isArray(record.data)) return record.data;
+        hasNextPage ||= record.nextCursor != null;
+        if (Array.isArray(record.items)) return { entries: record.items, hasNextPage };
+        if (Array.isArray(record.data)) return { entries: record.data, hasNextPage };
         if (record.result === undefined) return null;
         current = record.result;
     }
     return null;
-}
-
-function normalizeReasoningEffortLabel(value: string): string {
-    switch (value) {
-        case 'low':
-            return 'Low';
-        case 'medium':
-            return 'Medium';
-        case 'high':
-            return 'High';
-        case 'xhigh':
-            return 'XHigh';
-        case 'max':
-            return 'Max';
-        default:
-            // Codex adds levels over time (for example `ultra`); a level without a word here still
-            // reads as a name rather than a raw value.
-            return value.length > 0 ? value.charAt(0).toUpperCase() + value.slice(1) : value;
-    }
 }
 
 type ReasoningEffortChoice = Readonly<{
@@ -171,7 +165,7 @@ function buildReasoningEffortModelOption(params: Readonly<{
         currentValue,
         options: values.map((value) => ({
             value: value.value,
-            name: normalizeReasoningEffortLabel(value.value),
+            name: formatReasoningEffortTierLabel(value.value),
             ...(value.description ? { description: value.description } : {}),
         })),
     };
@@ -270,7 +264,7 @@ function normalizeSessionModelMasks(params: Readonly<{
     currentServiceTier?: string | null;
 }>): ModelMask[] {
     const out: ModelMask[] = [];
-    for (const entry of readListEntries(params.value) ?? []) {
+    for (const entry of readList(params.value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug);
@@ -296,11 +290,14 @@ function normalizeSessionModelMasks(params: Readonly<{
         });
         const modelOptions = [reasoningOption, speedOption]
             .filter((option): option is SessionConfigOption => option !== null);
+        const costTier = resolveCodexModelCostTier(id, record.costTier);
         out.push({
             id,
             name,
             ...(description ? { description } : {}),
             ...(modelOptions.length > 0 ? { modelOptions } : {}),
+            ...(reasoningOption ? { capabilities: { reasoningControls: 'supported' as const } } : {}),
+            ...(costTier ? { costTier } : {}),
             isDefault: record.default === true || record.isDefault === true || record.selected === true || record.current === true,
         });
     }
@@ -309,7 +306,7 @@ function normalizeSessionModelMasks(params: Readonly<{
 
 function normalizeCollaborationModeMasks(value: unknown): CollaborationModeMask[] {
     const out: CollaborationModeMask[] = [];
-    for (const entry of readListEntries(value) ?? []) {
+    for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug) ?? normalizeString(record.mode);
@@ -341,7 +338,7 @@ function resolveCurrentId(
     options: readonly SessionControlOption[],
     params?: Readonly<{ fallbackToFirst?: boolean }>,
 ): string | null {
-    for (const entry of readListEntries(value) ?? []) {
+    for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug);
@@ -401,14 +398,17 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
 export async function readCodexAppServerSessionControls(params: Readonly<{
     client: JsonRpcClient;
     authMethod?: string | null;
+    configuredModelCwd?: string;
     currentModeId?: string | null;
     currentModelId?: string | null;
     currentReasoningEffort?: string | null;
     currentServiceTier?: string | null;
 }>): Promise<CodexAppServerSessionControlsSnapshot> {
-    const [modesSettled, modelsSettled] = await Promise.allSettled([
+    const [modesSettled, modelsSettled, configSettled] = await Promise.allSettled([
         params.client.request('collaborationMode/list', {}),
         params.client.request('model/list', {}),
+        params.configuredModelCwd === undefined ? undefined
+            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
     ]);
     const modesResponse = modesSettled.status === 'fulfilled' ? modesSettled.value : null;
     const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
@@ -432,14 +432,28 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
         ? params.currentModelId ?? null
         : resolveCurrentId(modelsResponse, availableModels, { fallbackToFirst: true });
 
-    const modelEntries = readListEntries(modelsResponse);
-    const modelsObserved = modelEntries !== null && (modelEntries.length === 0 || availableModels.length > 0);
+    const modelList = readList(modelsResponse);
+    const modelsObserved = modelList !== null && (modelList.entries.length === 0 || availableModels.length > 0);
+    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
+    const configuredModelId = modelsObserved && !modelList.hasNextPage
+        ? normalizeString(asRecord(configResponse?.config)?.model) : null;
+    const modelError = modelsSettled.status === 'rejected' ? modelsSettled.reason : undefined;
+    let modelFailureCause: CodexAppServerSessionControlsSnapshot['modelFailureCause'];
+    if (!modelsObserved) {
+        const actionCause = projectActionFailureCauseV1(modelError ?? new TypeError('Invalid Codex model/list response'),
+            'codex.models.list', { allowUnknownErrorCode: false });
+        modelFailureCause = isCodexAuthenticationError(modelError)
+            ? { phase: 'authentication', failureReason: 'authentication_required', code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT, actionCause }
+            : actionCause;
+    }
 
     return {
         availableModes,
         currentModeId,
         availableModels,
         modelsObserved,
+        ...(configuredModelId ? { configuredModelId } : {}),
+        ...(modelFailureCause ? { modelFailureCause } : {}),
         currentModelId,
         configOptions: [],
     };

@@ -131,12 +131,8 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
         mode: 'hot_apply',
         generation: 4,
       },
-      listConnectedServiceProfiles: async () => ({
-        serviceId: 'claude-subscription',
-        profiles: [
-          { profileId: 'old-profile', displayName: 'Old' },
-          { profileId: 'new-profile', displayName: 'New' },
-        ],
+      listQualifiedConnectedAccounts: async ({ accounts }) => ({
+        accounts: accounts.map((ref) => ({ ref, displayName: ref.accountId === 'old-profile' ? 'Old' : 'New' })),
       }),
     });
 
@@ -177,6 +173,22 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
       });
     }
     expect(mutationCustody.stageTranscriptEvent).not.toHaveBeenCalled();
+  });
+
+  it('commits neutral labels when stored names repeat the service title or profile id', async () => {
+    const mutationCustody = createCustody();
+    await commitConnectedServiceAccountSwitchSessionEvent({
+      mutationCustody,
+      sessionId: 'sess-neutral',
+      event: { type: 'connected_service_account_switch', serviceId: 'openai-codex',
+        fromProfileId: 'old-internal', toProfileId: 'new-internal', reason: 'manual' },
+      listQualifiedConnectedAccounts: async ({ accounts }) => ({ accounts: accounts.map((ref) => ({
+        ref, displayName: ref.accountId === 'old-internal' ? 'ChatGPT' : 'new-internal',
+      })) }),
+    });
+    expect(mutationCustody.stageTranscriptEvent).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ fromProfileLabel: 'Connected account', toProfileLabel: 'Connected account' }),
+    }));
   });
 
   it('propagates journal admission failure instead of reporting a false commit', async () => {

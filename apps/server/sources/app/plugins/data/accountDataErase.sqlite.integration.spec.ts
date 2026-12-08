@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,18 +17,32 @@ import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
+import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from "@/app/plans/hostedUsageBucket";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import {
     materializePluginCollectionContractsFromManifestTx,
+    readMaterializedPluginCollectionContract,
 } from "@/app/plugins/data/collections/contracts";
+import { buildPluginCollectionIndexValues } from "./collections/mutation";
+import { deleteAccountForErasure, finishPendingAccountErasures } from "./accountDataErase";
+import { recordDeliveredSessionRetentionNotice } from "@/app/retention/sessionRetentionNoticeDelivery";
 import {
     buildPluginAccountStoragePhysicalKey,
     buildPluginDeclarativeSettingsPhysicalKey,
 } from "@/app/kv/accountScopedKv";
 import { ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { backfillPluginCollectionUsageTotalsInTx } from "./collections/usageTotals";
+import { assertPluginCollectionUsageTotalsMatchRows } from "./collections/usageTotals.testkit";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
+import { createNativeSessionTeamCredentialFixture, createPlannedSessionTeamCredentialFixture,
+    TEST_AUTHENTICATION } from '@/app/teams/credentials/sessionBinding.testkit';
+import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx,
+    submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
+    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
+import { readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
@@ -61,6 +76,7 @@ const COLLECTION_MANIFEST = {
                 id: "by-status",
                 fields: [{ field: "status", direction: "asc" }],
             }],
+            quota: { maxRowsByIndexPrefix: [{ indexId: "by-status", prefix: ["open"], maxRows: 2 }] },
         }],
     },
 } as const;
@@ -102,7 +118,7 @@ async function materializeFixtureContract() {
 
 async function seedAccountCollectionData(input: Readonly<{
     accountId: string;
-    contract: Readonly<{ id: string; schemaVersion: number; contractDigest: string }>;
+    contract: Awaited<ReturnType<typeof materializeFixtureContract>>;
 }>) {
     const state = await db.pluginCollectionIndexState.create({
         data: {
@@ -155,9 +171,12 @@ async function seedAccountCollectionData(input: Readonly<{
         })),
     });
     await db.pluginCollectionIndexEntry.createMany({
-        data: [first, second].map((row, index) => ({
+        data: [first, second].map((row) => ({
             indexStateId: state.id,
-            encodedSortKey: Uint8Array.of(0x01, index),
+            encodedSortKey: buildPluginCollectionIndexValues({
+                contract: readMaterializedPluginCollectionContract(input.contract),
+                rowId: row.rowId, projection: { status: "open" },
+            })[0]!.encodedSortKey,
             rowId: row.rowId,
             rowRevision: 1,
         })),
@@ -206,6 +225,10 @@ describe("plugin Account data erasure", () => {
             initAuth: true,
             initEncrypt: false,
             initFiles: false,
+            env: {
+                HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+                HAPPIER_SERVER_IDENTITY_ID: `srv_${'a'.repeat(32)}`,
+            },
         });
     }, 120_000);
 
@@ -228,10 +251,205 @@ describe("plugin Account data erasure", () => {
             () => db.userKVStore.deleteMany(),
             () => db.homeAdministrationEvent.deleteMany(),
             () => db.uploadedFile.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.teamCredentialResource.deleteMany(),
             () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('cancels every live Account Polar subscription before erasure and retries a provider failure', async () => {
+        const accountId = 'polar-erasure-owner';
+        await createPlainAccount(accountId);
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
+        const subscriptions = [
+            { id: 'plan-monthly', status: 'active', product_id: 'plan-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
+            { id: 'vault-monthly', status: 'active', product_id: 'vault-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
+        ];
+        const revoked: string[] = [];
+        let failFirstRevoke = true;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/subscriptions/') return Response.json({ items: subscriptions,
+                pagination: { total_count: subscriptions.length, max_page: 1 } });
+            if (init?.method === 'DELETE' && url.pathname.startsWith('/v1/subscriptions/')) {
+                if (failFirstRevoke) { failFirstRevoke = false; return new Response('{}', { status: 503 }); }
+                const id = url.pathname.split('/').at(-1)!;
+                revoked.push(id);
+                subscriptions.find(subscription => subscription.id === id)!.status = 'canceled';
+                return new Response(null, { status: 204 });
+            }
+            throw new Error(`unexpected Polar request: ${url.pathname}`);
+        });
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+        expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+        await finishPendingAccountErasures();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'already-deleted' });
+        expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
+    });
+
+    it('resumes an admitted Home-admin erasure after Polar cancellation fails', async () => {
+        const accountId = 'polar-admin-erasure-target';
+        const administratorId = 'polar-admin-erasure-owner';
+        await createPlainAccount(accountId);
+        await createPlainAccount(administratorId);
+        await db.account.update({ where: { id: administratorId }, data: { homeRole: 'owner' } });
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
+        const subscriptions = [{ id: 'admin-plan', status: 'active', product_id: 'plan-product',
+            recurring_interval: 'month', metadata: { reference_id: accountId } }];
+        let revokeAttempts = 0;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/subscriptions/') return Response.json({ items: subscriptions,
+                pagination: { total_count: subscriptions.length, max_page: 1 } });
+            if (init?.method === 'DELETE' && url.pathname === '/v1/subscriptions/admin-plan') {
+                revokeAttempts++;
+                if (revokeAttempts === 1) return new Response('{}', { status: 503 });
+                subscriptions[0]!.status = 'canceled';
+                return new Response(null, { status: 204 });
+            }
+            throw new Error(`unexpected Polar request: ${url.pathname}`);
+        });
+
+        expect(await deleteAccountForErasure({ accountId,
+            actor: { kind: 'home_administration', actorAccountId: administratorId },
+        })).toEqual({ status: 'disabled_pending_completion' });
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
+
+        await finishPendingAccountErasures();
+        expect(revokeAttempts).toBe(2);
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(await db.homeAdministrationEvent.count({ where: {
+            actorAccountId: administratorId, targetId: accountId, action: 'account.delete',
+        } })).toBeGreaterThanOrEqual(1);
+    });
+
+    it.each([
+        ['custodian', 'prepared'], ['custodian', 'confirmed'], ['custodian', 'unknown'],
+        ['custodian', 'submitted'], ['custodian', 'corrupt'],
+        ['session_owner', 'prepared'], ['session_owner', 'confirmed'], ['session_owner', 'submitted'],
+    ] as const)(
+        'honors %s erasure with native %s evidence before retirement or blob IO', async (subject, installation) => {
+            const { deleteAccountForErasure } = await import('./accountDataErase');
+            const f = await createNativeSessionTeamCredentialFixture();
+            if (subject === 'custodian') await db.teamMembership.update({ where: { id: f.membership.id }, data: { role: 'owner' } });
+            const accountId = subject === 'custodian' ? f.custodian.id : f.creator.id;
+            const blobPath = `native-erasure-${crypto.randomUUID()}.png`;
+            await db.uploadedFile.create({ data: { accountId, path: blobPath } });
+            // Object storage is the genuine outward boundary. All native
+            // acceptance, lifecycle fences and Account erasure stay real.
+            const deleteBlob = vi.spyOn(blobFiles, 'deletePublicFile').mockResolvedValue(undefined);
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                sessionId: f.session.id, accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION,
+            }))).resolves.toEqual({ ok: true });
+            const prepared = await inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, {
+                sessionId: f.session.id, accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION,
+            }));
+            if (!prepared.ok) throw new Error('Expected prepared native delivery');
+            const complete = async (operation: 'install' | 'release') => {
+                const input = {
+                    sessionId: f.session.id, accountId: f.creator.id, bindingKey: prepared.binding.safeFacet.bindingKey,
+                    expectedResourceRevision: f.credential.revision, expectedSourceRevision: f.nativeSource.sourceRevision,
+                    expectedProviderTicket: f.nativeSource.providerTicket, operation,
+                    requestId: crypto.randomUUID(),
+                    outcome: operation === 'install' && installation === 'unknown' ? 'unknown' : 'confirmed', authentication: TEST_AUTHENTICATION,
+                } as const;
+                await expect(inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, input)))
+                    .resolves.toEqual({ ok: true, submitted: true });
+                const cohort = await inTx(tx => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
+                    accountId: input.accountId, request: { ...input, managedId: prepared.binding.managedId },
+                    authentication: input.authentication,
+                }));
+                if (!cohort.ok) throw new Error('Expected qualified submitted native cohort');
+                const completion = { ...input, appliedPolicy: {
+                    ownedBindingKeys: cohort.ownedBindings.map(row => row.safeFacet.bindingKey),
+                    desiredBindingKeys: cohort.desiredBindings.map(row => row.safeFacet.bindingKey),
+                } };
+                return inTx(tx => completeSessionTeamCredentialNativeDeliveryInTx(tx, completion));
+            };
+            if (installation === 'confirmed' || installation === 'unknown') {
+                await expect(complete('install')).resolves.toEqual({ ok: true });
+            } else if (installation === 'submitted') {
+                await expect(inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, {
+                    sessionId: f.session.id, accountId: f.creator.id, bindingKey: prepared.binding.safeFacet.bindingKey,
+                    expectedResourceRevision: f.credential.revision, expectedSourceRevision: f.nativeSource.sourceRevision,
+                    expectedProviderTicket: f.nativeSource.providerTicket, requestId: crypto.randomUUID(),
+                    operation: 'install', authentication: TEST_AUTHENTICATION,
+                }))).resolves.toEqual({ ok: true, submitted: true });
+            } else if (installation === 'corrupt') {
+                await db.sessionTeamCredentialBinding.updateMany({ where: { sessionId: f.session.id }, data: { nativeDeliveryJson: '{' } });
+            }
+            const dependencies = await inTx(tx => readManagedResourceDependenciesInTx(tx, {
+                kind: 'account', accountId,
+            }));
+            const managedResourceDispositions = dependencies.map(dependency => ({
+                managedId: dependency.managedId, expectedIntentRevision: dependency.intentRevision,
+                expectedAllocation: dependency.allocation, expectedResource: dependency.resource,
+                expectedNativeOperationRef: dependency.nativeOperationRef, expectedRecovery: dependency.recovery,
+                responsibility: 'manual' as const,
+            }));
+            const erase = () => deleteAccountForErasure({ accountId, managedResourceDispositions });
+            const assertErased = async () => {
+                expect(deleteBlob).toHaveBeenCalledWith(blobPath);
+                expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+                expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: f.session.id } })).toEqual([]);
+                if (subject === 'custodian') {
+                    expect(await db.teamCredentialResource.findUnique({ where: { id: f.credential.id } })).toBeNull();
+                    expect(await db.managedMachine.findUnique({ where: { id: f.row.id } })).toBeNull();
+                    expect(await db.session.findUnique({ where: { id: f.session.id } })).not.toBeNull();
+                } else {
+                    expect(await db.teamCredentialResource.findUnique({ where: { id: f.credential.id } })).not.toBeNull();
+                    expect(await db.managedMachine.findUnique({ where: { id: f.row.id } })).not.toBeNull();
+                    expect(await db.session.findUnique({ where: { id: f.session.id } })).toBeNull();
+                }
+            };
+            await expect(erase()).resolves.toEqual({ status: 'deleted' });
+            await assertErased();
+        },
+    );
+
+    it.each(['brokered', 'direct'] as const)('allows custodian erasure with only another Account %s binding', async deliveryMode => {
+        const { deleteAccountForErasure } = await import('./accountDataErase');
+        const f = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+        await db.teamMembership.update({ where: { id: f.creatorMembership.id }, data: { role: 'owner' } });
+        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: { disclosureCeiling: 'direct_allowed' } });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: f.resource.id }, data: { deliveryMode } });
+        const session = await db.session.create({ data: { accountId: f.creator.id, tag: crypto.randomUUID(), metadata: '{}' } });
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: session.id, accountId: f.creator.id, authentication: TEST_AUTHENTICATION,
+            intents: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: f.resource.id,
+                expectedResourceRevision: f.resource.revision, deliveryMode }],
+        }))).resolves.toEqual({ ok: true });
+        await expect(deleteAccountForErasure({ accountId: f.custodian.id })).resolves.toEqual({ status: 'deleted' });
+        expect(await db.account.findUnique({ where: { id: f.custodian.id } })).toBeNull();
+        expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
+        expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: session.id } })).toEqual([]);
+    });
+
+    it("does not recreate hosted metering after an Account is erased during reserved work", async () => {
+        const accountId = "erase-with-reserved-hosted-work";
+        await createPlainAccount(accountId);
+        const key = { ownerKind: "account", ownerId: accountId, metric: "analytics_events", period: "2026-12" } as const;
+        await expect(inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 3, limit: 10 })))
+            .resolves.toMatchObject({ ok: true, bucket: { reserved: 3, settled: 0 } });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        const count = () => db.hostedUsageBucket.count({ where: { ownerId: accountId, ownerKind: "account" } });
+        expect(await count()).toBe(0);
+        await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 3, settledDelta: 2 }));
+        expect(await count()).toBe(0);
+    });
+
+    it("removes a delivered retention notice when its Account is erased", async () => {
+        const accountId = "erase-with-retention-notice";
+        await createPlainAccount(accountId);
+        await recordDeliveredSessionRetentionNotice({
+            mode: "delete_inactive", startsAt: Date.now() - 86_400_000, noticeDays: 30, retentionDays: 60,
+        }, accountId, new Date());
+        const key = `retention.session-notice.v1:${accountId}`;
+        expect(await db.simpleCache.findUnique({ where: { key } })).not.toBeNull();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "deleted" });
+        expect(await db.simpleCache.findUnique({ where: { key } })).toBeNull();
     });
 
     it("reports account-not-found through the real Account-first erasure fence", async () => {
@@ -264,7 +482,7 @@ describe("plugin Account data erasure", () => {
         const groupMember = await db.teamMembership.create({ data: {
             teamId: team.id, accountId: recipientIds[2]!, role: 'member',
         } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Group', nameKey: 'group' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Group') } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: groupMember.id, nativeContribution: true,
         } });
@@ -273,13 +491,13 @@ describe("plugin Account data erasure", () => {
         await db.teamMembership.create({ data: {
             teamId: grantedTeam.id, accountId: recipientIds[1]!, role: 'owner',
         } });
-        await db.machineAccountGrant.create({ data: {
+        await db.machineGrant.create({ data: { principalKind: 'account',
             machineId: machine.id, accountId: recipientIds[0]!, accessLevel: 'view', createdByAccountId: custodianId,
         } });
-        await db.machineTeamGrant.create({ data: {
+        await db.machineGrant.create({ data: { principalKind: 'team',
             machineId: machine.id, teamId: grantedTeam.id, accessLevel: 'view', createdByAccountId: custodianId,
         } });
-        await db.machineGroupGrant.create({ data: {
+        await db.machineGrant.create({ data: { principalKind: 'group',
             machineId: machine.id, teamGroupId: group.id, accessLevel: 'view', createdByAccountId: custodianId,
         } });
         await db.machine.createMany({ data: Array.from({ length: 100 }, (_, index) => ({
@@ -292,9 +510,9 @@ describe("plugin Account data erasure", () => {
         const emit = vi.spyOn(eventRouter, 'emitUpdate'); // Observe the real publisher; no domain logic is replaced.
         expect(await deleteAccountForErasure({ accountId: custodianId })).toEqual({ status: 'deleted' });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).toBeNull();
-        expect(await db.machineAccountGrant.count({ where: { machineId: machine.id } })).toBe(0);
-        expect(await db.machineTeamGrant.count({ where: { machineId: machine.id } })).toBe(0);
-        expect(await db.machineGroupGrant.count({ where: { machineId: machine.id } })).toBe(0);
+        expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
+        expect(await db.machineGrant.count({ where: { principalKind: 'team', machineId: machine.id } })).toBe(0);
+        expect(await db.machineGrant.count({ where: { principalKind: 'group', machineId: machine.id } })).toBe(0);
         for (const accountId of recipientIds) expect(await admission(accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
         expect(await db.machine.count({ where: { accountId: outsiderId } })).toBe(100);
         expect(await db.accountChange.findMany({ where: { kind: 'machineRecipientAccess' },
@@ -310,22 +528,129 @@ describe("plugin Account data erasure", () => {
         await db.team.deleteMany({ where: { id: { in: [team.id, grantedTeam.id] } } });
     });
 
+    it('reads erased resource audiences and socket bindings as sets and keeps a foreign Machine binding', async () => {
+        const { deleteAccountForErasure } = await import('./accountDataErase');
+        const [target, requester] = ['batch-binding-target', 'batch-binding-requester'];
+        await createPlainAccount(target);
+        await createPlainAccount(requester);
+        const session = await db.session.create({ data: {
+            accountId: requester, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        const machineIds = Array.from({ length: 8 }, () => crypto.randomUUID());
+        const retained = crypto.randomUUID();
+        await db.machine.createMany({ data: [...machineIds, retained].map(id => ({
+            id, accountId: id === retained ? requester : target, metadata: '{}',
+        })) });
+        await db.accessKey.createMany({ data: [...machineIds, retained].map(machineId => ({
+            machineId, accountId: requester, sessionId: session.id, data: 'fixture',
+        })) });
+        const discussionIds = Array.from({ length: 8 }, () => crypto.randomUUID());
+        await db.discussion.createMany({ data: discussionIds.map(id => ({
+            id, ownerAccountId: target, createdByAccountId: target, creationLocalId: id,
+            encryptionMode: 'plain', dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            titleContent: { t: 'plain', v: { v: 1, title: 'Erasure audience' } }, lastMessageAt: new Date(),
+            creationEqualityEvidenceV1: { kind: 'plainDigest', digest: 'A'.repeat(43) },
+        })) });
+
+        const disconnect = vi.spyOn(eventRouter, 'disconnectMachineAndSessionSockets');
+        const original = db.$transaction;
+        const reads: string[] = [];
+        let machineAudienceReads = 0;
+        let discussionAudienceReads = 0;
+        db.$transaction = new Proxy(original, { apply(fn, receiver, args) {
+            const [callback, options] = args;
+            if (typeof callback !== 'function') return Reflect.apply(fn, receiver, args);
+            return Reflect.apply(fn, receiver, [(tx: Tx) => {
+                const observed = observePrismaReads(tx, ['accessKey']);
+                const traced = new Proxy(observed.tx, { get(target, property, receiver) {
+                    const value = Reflect.get(target, property, receiver);
+                    if (property === '$queryRawUnsafe') {
+                        return (...args: unknown[]) => {
+                            if (typeof args[0] === 'string' && args[0].includes('FROM selected s LEFT JOIN audience')) {
+                                machineAudienceReads += 1;
+                            }
+                            return Reflect.apply(value, target, args);
+                        };
+                    }
+                    if (property !== 'discussion') return value;
+                    return new Proxy(tx.discussion, { get(delegate, method, receiver) {
+                        const query = Reflect.get(delegate, method, receiver);
+                        if (method !== 'findMany') return query;
+                        return (args: Prisma.DiscussionFindManyArgs) => {
+                            if (args.select?.grants && args.select?.ownerAccount) discussionAudienceReads += 1;
+                            return Reflect.apply(query, delegate, [args]);
+                        };
+                    } });
+                } });
+                return Promise.resolve(callback(traced)).finally(() => reads.push(...observed.reads));
+            }, options]);
+        } });
+        try {
+            expect(await deleteAccountForErasure({ accountId: target })).toEqual({ status: 'deleted' });
+            expect(await db.accessKey.findMany({ where: { sessionId: session.id }, select: { machineId: true } }))
+                .toEqual([{ machineId: retained }]);
+            expect(await db.discussion.count({ where: { id: { in: discussionIds } } })).toBe(0);
+            const disconnected = new Map(disconnect.mock.calls.map(([input]) => [input.machineId, input.sessionBindings]));
+            expect(disconnected).toEqual(new Map(machineIds.map(id => [id, [
+                { accountId: requester, sessionId: session.id },
+            ]])));
+            expect({
+                socketBindingReads: reads.filter(read => read === 'accessKey.findMany').length,
+                machineAudienceUsesSetReads: machineAudienceReads > 0 && machineAudienceReads < machineIds.length,
+                discussionAudienceUsesSetReads: discussionAudienceReads > 0 && discussionAudienceReads < discussionIds.length,
+            }).toEqual({ socketBindingReads: 1, machineAudienceUsesSetReads: true, discussionAudienceUsesSetReads: true });
+        } finally {
+            db.$transaction = original;
+            disconnect.mockRestore();
+        }
+    });
+
     it('publishes authored Machine-grant withdrawal before the erased grant creator cascades away', async () => {
         const { deleteAccountForErasure } = await import('./accountDataErase');
         for (const id of ['grant-custodian', 'grant-creator', 'grant-recipient']) await createPlainAccount(id);
         const machine = await db.machine.create({ data: {
             id: 'retained-foreign-machine', accountId: 'grant-custodian', metadata: '{}',
         } });
-        await db.machineAccountGrant.createMany({ data: [
-            { machineId: machine.id, accountId: 'grant-creator', accessLevel: 'admin', createdByAccountId: 'grant-custodian' },
-            { machineId: machine.id, accountId: 'grant-recipient', accessLevel: 'view', createdByAccountId: 'grant-creator' },
+        await db.machineGrant.createMany({ data: [
+            { principalKind: 'account', machineId: machine.id, accountId: 'grant-creator', accessLevel: 'admin', createdByAccountId: 'grant-custodian' },
+            { principalKind: 'account', machineId: machine.id, accountId: 'grant-recipient', accessLevel: 'view', createdByAccountId: 'grant-creator' },
         ] });
         expect(await deleteAccountForErasure({ accountId: 'grant-creator' })).toEqual({ status: 'deleted' });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).not.toBeNull();
-        expect(await db.machineAccountGrant.count({ where: { machineId: machine.id } })).toBe(0);
+        expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
         expect(await db.accountChange.findMany({ where: { kind: 'machineRecipientAccess', entityId: machine.id },
             select: { accountId: true }, orderBy: { accountId: 'asc' } }))
             .toEqual([{ accountId: 'grant-custodian' }, { accountId: 'grant-recipient' }]);
+    });
+
+    it('erases a non-owner Session admin who authored Team and Group grants and keeps those grants under the Session owner', async () => {
+        const { deleteAccountForErasure } = await import('./accountDataErase');
+        const [ownerId, adminId, recipientId] = ['session-grant-owner', 'session-grant-admin', 'session-grant-recipient'];
+        for (const id of [ownerId, adminId, recipientId]) await createPlainAccount(id);
+        const session = await db.session.create({ data: { accountId: ownerId, tag: crypto.randomUUID(), metadata: '{}' } });
+        const team = await db.team.create({ data: { name: 'Admin-authored Session grant' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: ownerId, role: 'owner' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Authored' } });
+        const effectiveAt = new Date();
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId: session.id, accountId: adminId, accessLevel: 'admin', createdByAccountId: ownerId },
+            { principalKind: 'account', sessionId: session.id, accountId: recipientId, accessLevel: 'view', createdByAccountId: adminId },
+            { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: 'view', createdByAccountId: adminId, effectiveAt },
+            { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, accessLevel: 'edit', createdByAccountId: adminId, effectiveAt },
+        ] });
+
+        expect(await deleteAccountForErasure({ accountId: adminId })).toEqual({ status: 'deleted' });
+
+        expect(await db.account.findUnique({ where: { id: adminId } })).toBeNull();
+        // Every retained authored grant, whatever its principal, moves to the Session owner.
+        expect(await db.sessionGrant.findMany({ where: { sessionId: session.id },
+            select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true, accessLevel: true, createdByAccountId: true },
+            orderBy: { principalKind: 'asc' } })).toEqual([
+            { principalKind: 'account', accountId: recipientId, teamId: null, teamGroupId: null, accessLevel: 'view', createdByAccountId: ownerId },
+            { principalKind: 'group', accountId: null, teamId: null, teamGroupId: group.id, accessLevel: 'edit', createdByAccountId: ownerId },
+            { principalKind: 'team', accountId: null, teamId: team.id, teamGroupId: null, accessLevel: 'view', createdByAccountId: ownerId },
+        ]);
+        await db.team.deleteMany({ where: { id: team.id } });
     });
 
     it('erases owned archived Discussion bytes privately and preserves foreign bytes when a recipient is erased', async () => {
@@ -339,7 +664,7 @@ describe("plugin Account data erasure", () => {
             messages: { create: { localId: 'erasure-message', seq: 1, authorAccountId: 'attachment-owner',
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'File' }] } },
                 requestEqualityEvidenceV1: { kind: 'plainDigest', digest: 'B'.repeat(43) } } },
-            accountGrants: { create: { accountId: 'attachment-recipient', accessLevel: 'view', createdByAccountId: 'attachment-owner' } },
+            grants: { create: { principalKind: 'account', accountId: 'attachment-recipient', accessLevel: 'view', createdByAccountId: 'attachment-owner' } },
         }, include: { messages: true } });
         const blobId = 'a70dc166-a682-42cf-a1bf-09cc07dadcaa';
         const storageKey = `discussions/${blobId}/retained`;
@@ -358,12 +683,12 @@ describe("plugin Account data erasure", () => {
         expect(await db.discussionAttachment.count()).toBe(1);
         const pending = await db.uploadedFile.create({ data: { accountId: 'attachment-owner',
             path: `discussions/${blobId}/writing`, reuseKey: `discussion-attachment-writing-v1:${blobId}` } });
-        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toMatchObject({ status: 'failed', code: 'account_erasure_blob_delete_failed' });
+        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toMatchObject({ status: 'failed', code: 'account_erasure_upload_pending' });
         expect((await db.account.findUniqueOrThrow({ where: { id: 'attachment-owner' } })).status).toBe('active');
         expect(removePrivate).not.toHaveBeenCalled();
         await db.uploadedFile.delete({ where: { id: pending.id } });
         removePrivate.mockRejectedValueOnce(new Error('Private storage unavailable'));
-        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toMatchObject({ status: 'failed', code: 'account_erasure_blob_delete_failed' });
+        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toMatchObject({ status: 'disabled_pending_completion' });
         expect(await db.discussionAttachment.count()).toBe(1);
         expect(await db.uploadedFile.count({ where: { accountId: 'attachment-owner', path: rejectedKey } })).toBe(1);
         removePrivate.mockResolvedValue(undefined);
@@ -503,8 +828,7 @@ describe("plugin Account data erasure", () => {
             managedId: managed.id, expectedIntentRevision: 0, responsibility: 'manual',
             expectedAllocation: 'may-exist', expectedRecovery: recovery,
         }] });
-        expect(result).toMatchObject({ status: 'failed', code: 'account_erasure_managed_resources_review_required',
-            resources: [{ managedId: managed.id, allocation: 'bound', resource, recovery: { reference: 'paid-after-review' } }] });
+        expect(result).toEqual({ status: 'disabled_pending_completion' });
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ allocation: 'bound', resource });
 
@@ -513,6 +837,12 @@ describe("plugin Account data erasure", () => {
         const administratorId = 'late-native-erasure-administrator';
         await createPlainAccount(administratorId);
         await db.account.update({ where: { id: administratorId }, data: { homeRole: 'owner' } });
+        await expect(deleteAccountForErasure({
+            accountId, actor: { kind: 'home_administration', actorAccountId: administratorId },
+            managedResourceDispositions: [{ managedId: managed.id, expectedIntentRevision: 0, responsibility: 'manual',
+                expectedAllocation: 'may-exist', expectedRecovery: recovery }],
+        })).resolves.toMatchObject({ status: 'failed', code: 'account_erasure_managed_resources_review_required',
+            resources: [{ managedId: managed.id, allocation: 'bound', resource, recovery: { reference: 'paid-after-review' } }] });
         vi.mocked(blobFiles.deletePublicFile).mockResolvedValueOnce(undefined);
         await expect(deleteAccountForErasure({
             accountId, actor: { kind: 'home_administration', actorAccountId: administratorId },
@@ -533,6 +863,11 @@ describe("plugin Account data erasure", () => {
         const contract = await materializeFixtureContract();
         const erased = await seedAccountCollectionData({ accountId: erasedAccountId, contract });
         const retained = await seedAccountCollectionData({ accountId: retainedAccountId, contract });
+        await db.pluginCollectionGrant.create({ data: { principalKind: 'account', rowDbId: erased.first.id, accountId: retainedAccountId,
+            accessLevel: 'view', createdByAccountId: erasedAccountId } });
+        for (const accountId of [erasedAccountId, retainedAccountId]) {
+            await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId }));
+        }
         await db.pluginCollectionCandidatePreparationStage.createMany({
             data: [
                 { accountId: erasedAccountId, row: erased.first, candidateIdentity: "a".repeat(43) },
@@ -623,6 +958,14 @@ describe("plugin Account data erasure", () => {
                 retiredRelationCount: 1,
             },
         });
+        await assertPluginCollectionUsageTotalsMatchRows(erasedAccountId);
+        await assertPluginCollectionUsageTotalsMatchRows(retainedAccountId);
+
+        expect(await db.pluginCollectionGrant.count({ where: { principalKind: 'account', rowDbId: erased.first.id } })).toBe(0);
+        expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: erased.first.id } })).toBe(0);
+        expect(await db.accountChange.findMany({ where: { accountId: retainedAccountId, kind: 'pluginDomain' } })).toEqual(expect.arrayContaining([
+            expect.objectContaining({ hint: expect.objectContaining({ pluginDomain: 'dataCollection', rowIds: ['task-1'] }) }),
+        ]));
 
         await expect(db.userKVStore.findMany({
             where: { accountId: erasedAccountId },
@@ -701,10 +1044,37 @@ describe("plugin Account data erasure", () => {
                 retiredRelationCount: 0,
             },
         });
+        await assertPluginCollectionUsageTotalsMatchRows(erasedAccountId);
+        await assertPluginCollectionUsageTotalsMatchRows(retainedAccountId);
         await expect(db.account.findUniqueOrThrow({
             where: { id: erasedAccountId },
             select: { seq: true },
         })).resolves.toEqual({ seq: 3 });
+    });
+
+    it("does not rewrite settled Collection prefix usage when plugin erasure is retried", async () => {
+        const { erasePluginAccountDataInTx } = await import("./accountDataErase");
+        const accountId = "account-erased-prefix-retry";
+        await createPlainAccount(accountId);
+        const contract = await materializeFixtureContract();
+        await seedAccountCollectionData({ accountId, contract });
+        await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId }));
+        const erase = () => inTx(async tx => {
+            const observed = observePrismaReads(tx, ["pluginCollectionIndexState", "pluginCollectionIndexEntry"]);
+            const result = await erasePluginAccountDataInTx({ tx: observed.tx, accountId, pluginId: PLUGIN_ID });
+            expect(result.status).toBe("erased");
+            return {
+                updatedStateRows: observed.updates.filter(update => update.model === "pluginCollectionIndexState")
+                    .reduce((count, update) => count + update.rows, 0),
+                entryReads: observed.reads.filter(read => read === "pluginCollectionIndexEntry.findMany"),
+            };
+        });
+        const first = await erase();
+        expect(first.updatedStateRows).toBeGreaterThan(0);
+        await assertPluginCollectionUsageTotalsMatchRows(accountId);
+        expect(first.entryReads).toEqual([]);
+        expect(await erase()).toEqual({ updatedStateRows: 0, entryReads: [] });
+        await assertPluginCollectionUsageTotalsMatchRows(accountId);
     });
 
     it("reports changed when erasure only scrubs historical tombstone content and resets derived index state", async () => {
@@ -1108,7 +1478,7 @@ describe("plugin Account data erasure", () => {
         });
         const terminalToken = await auth.createToken(accountId, {
             session: "terminal-auth-request",
-        }, {
+        }, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
         });

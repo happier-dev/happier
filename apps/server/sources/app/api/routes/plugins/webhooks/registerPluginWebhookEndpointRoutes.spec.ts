@@ -34,6 +34,7 @@ describe("plugin webhook present-user endpoint routes", () => {
             read: vi.fn(),
             revoke: vi.fn(),
             retarget: vi.fn(),
+            updateRoutingPolicy: vi.fn(),
             movePending: vi.fn(),
             configureCredential: vi.fn(),
             rotateCredential: vi.fn(),
@@ -63,7 +64,7 @@ describe("plugin webhook present-user endpoint routes", () => {
         );
     });
 
-    it("refuses terminal authority before a credential secret can be generated", async () => {
+    it("refuses Directory credential provenance before a credential secret can be generated", async () => {
         const app = createFakeRouteApp();
         const configureCredential = vi.fn(async () => ({
             kind: "configured" as const,
@@ -77,6 +78,7 @@ describe("plugin webhook present-user endpoint routes", () => {
             read: vi.fn(),
             revoke: vi.fn(),
             retarget: vi.fn(),
+            updateRoutingPolicy: vi.fn(),
             movePending: vi.fn(),
             configureCredential,
             rotateCredential: vi.fn(),
@@ -90,7 +92,8 @@ describe("plugin webhook present-user endpoint routes", () => {
             PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.credential.configure"],
         )({
             userId: "account-authenticated",
-            authAuthority: "account_automation",
+            authAuthority: "present_user",
+            authTokenKind: "account_directory",
             body: {
                 webhookEndpointId: "wh_ep_AAECAwQFBgcICQoLDA0ODw",
                 expectedRevision: 1,
@@ -128,6 +131,7 @@ describe("plugin webhook present-user endpoint routes", () => {
             read,
             revoke: vi.fn(),
             retarget: vi.fn(),
+            updateRoutingPolicy: vi.fn(),
             movePending: vi.fn(),
             configureCredential: vi.fn(),
             rotateCredential: vi.fn(),
@@ -148,12 +152,13 @@ describe("plugin webhook present-user endpoint routes", () => {
 
     it("accepts a canonical shared-installation authorizer at live route composition while the default remains fail-closed", () => {
         const app = createFakeRouteApp();
-        const authorizeSharedInstallation = vi.fn(async () => true);
+        const authorizeSharedInstallation = vi.fn(async () => ({}));
         const resolvedActions = {
             ensure: vi.fn(),
             read: vi.fn(),
             revoke: vi.fn(),
             retarget: vi.fn(),
+            updateRoutingPolicy: vi.fn(),
             movePending: vi.fn(),
             configureCredential: vi.fn(),
             rotateCredential: vi.fn(),

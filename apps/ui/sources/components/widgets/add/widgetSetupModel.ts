@@ -14,6 +14,8 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { describeHostInputTypePickerValue } from '@/components/sessions/actions/hostInputTypePickerForm';
 import { describeBuiltinInputOptionValue } from '@/text/builtinInputPrompts';
 
+import type { WidgetBindingValueSource } from '../surface/widgetBindingValueLabel';
+
 /**
  * The Set up / Edit inputs step's model (lab `dashboards` dadd A/Ab/IN, dbind E/X). It only presents
  * bindings and admitted sizes: what each input is bound to, which choices the person has, and whether the step can
@@ -36,14 +38,22 @@ export type WidgetSetupContextOffer = Readonly<{
     slot: string;
     /** "This session", "This page", "The checkout you're on". */
     label: string;
+    group?: true;
     /** One value follows quietly; two or three are shown in place; none leaves the field needed. */
     values: readonly WidgetSetupValue[];
 }>;
 
 /** One input as the step draws it: the neutral field plus what this surface can offer for it. */
+export type WidgetSetupInheritedReading = Readonly<(
+    | { kind: 'single'; valueLabel: string; pageSlot?: string }
+    | { kind: 'several' }
+) & { source?: WidgetBindingValueSource }>;
+
 export type WidgetSetupField = Readonly<{
     field: InputFieldHint;
     follow?: WidgetSetupContextOffer;
+    /** What the children inherit in the current group draft. This never supplies a draft value. */
+    inherited?: WidgetSetupInheritedReading;
     /**
      * The value is each viewer's own (a connected account on a shared surface): every viewer reads
      * with their own connection for this purpose, so the step shows it and never asks for it.
@@ -72,10 +82,11 @@ export type WidgetSetupDraft = Readonly<{
     width?: WidgetGroupWidthV1;
 }>;
 
-export type WidgetSetupSubmitResult = Readonly<{ ok: true; approvalPending?: true }> | Readonly<{ ok: false; message: string }>;
+export type WidgetSetupSubmitResult = Readonly<{ ok: true; approvalPending?: true }> | Readonly<{ ok: false; message: string; details?: unknown }>;
+/** A settled preview may be unavailable without providing an admission decision. */
+export type WidgetSetupAdmissionResult = WidgetSetupSubmitResult | null;
 
-/** The one step a surface hands the add panel (or an Edit inputs / repair entry point). */
-export type WidgetSetup = Readonly<{
+type WidgetSetupPresentation = Readonly<{
     /** "Set up Checks" or "Checks · inputs". */
     title: string;
     /** One line under the title: what it shows, or what an edit changes. */
@@ -94,21 +105,25 @@ export type WidgetSetup = Readonly<{
     sizeChoices?: Readonly<{ surface: WidgetSurfaceRefV1['owner']['kind']; sizes: readonly WidgetSizeV1[] }>;
     /** A group's widths instead of a size; an unavailable one names the widget that prevents it. */
     widthChoices?: ReadonlyArray<Readonly<{ width: WidgetGroupWidthV1; unavailableReason?: string }>>;
-    /** The binder's answer for a draft (pure; re-run on every change). */
-    resolve: (draft: WidgetSetupDraft) => WidgetBindingResolutionV1;
+    /** Presentation-only readings for group fields, from the children's binder and the opening page snapshot. */
+    readInherited?: (bindings: WidgetInputBindingsV1) => ReadonlyMap<string, WidgetSetupInheritedReading>;
     /**
      * The real widget at the draft's bindings; mounted only while the step is open and the draft
      * resolves. It returns nothing when it cannot read with the bound target's own authority.
      */
-    renderPreview?: (preview: Readonly<{ input: Readonly<Record<string, JsonValue>>; draft: WidgetSetupDraft }>) => React.ReactNode;
+    renderPreview?: (preview: Readonly<{
+        input: Readonly<Record<string, JsonValue>>;
+        draft: WidgetSetupDraft;
+        refusal?: Extract<WidgetSetupSubmitResult, { ok: false }>;
+    }>) => React.ReactNode;
     /**
      * A setup whose preview is its own frame (a saved group is a group, not a card): the step does not
      * wrap it in a widget card, and while inputs are still needed it draws that frame itself with
      * `waiting` in each body ("Choose the project to see it here").
      */
     renderWaitingPreview?: (preview: Readonly<{ draft: WidgetSetupDraft; waiting: string }>) => React.ReactNode;
-    /** What the button will do once nothing is needed, with the values the draft is bound to. */
-    describeOutcome?: (outcome: Readonly<{ draft: WidgetSetupDraft; values: readonly string[] }>) => string;
+    /** What the button will do once nothing is needed, as named by the setup owner. */
+    describeOutcome?: (draft: WidgetSetupDraft) => string;
     /** Which widget on which surface consumes the options, so option reads are admitted for exactly it. */
     optionsContext?: (draft: WidgetSetupDraft, field?: InputFieldHint) => Readonly<{
         draftInput: Readonly<Record<string, JsonValue>>;
@@ -117,6 +132,16 @@ export type WidgetSetup = Readonly<{
     /** The canonical Action behind the button (`widgets.item.add` / `.inputs.set`). */
     submit: (draft: WidgetSetupDraft) => Promise<WidgetSetupSubmitResult>;
 }>;
+
+/** A draft gets its readiness from one owner: the local binder or the placement Action. */
+export type WidgetSetup = WidgetSetupPresentation & Readonly<{
+    resolve: (draft: WidgetSetupDraft) => WidgetBindingResolutionV1;
+    readAdmission?: never;
+}>;
+export type WidgetSetupStepModel = WidgetSetup | (WidgetSetupPresentation & Readonly<{
+    resolve?: never;
+    readAdmission: (draft: WidgetSetupDraft, signal: AbortSignal) => Promise<WidgetSetupAdmissionResult>;
+}>);
 
 /**
  * The bindings a fresh copy starts with: a field the surface fills with exactly one value follows it,
@@ -156,7 +181,7 @@ const NO_ISSUES: readonly WidgetInputIssueV1[] = Object.freeze([]);
 
 /** How one input row reads. Follows and pinned never mix: the follow glyph, or the thing's own mark. */
 export type WidgetSetupRow =
-    | Readonly<{ kind: 'follows'; label: string; valueLabel: string | null }>
+    | Readonly<{ kind: 'follows'; label: string; valueLabel: string | null; implicit?: true }>
     | Readonly<{ kind: 'pinned'; value: WidgetSetupValue | null; label: string }>
     | Readonly<{ kind: 'choices'; choices: readonly WidgetSetupValue[]; selectedIndex: number }>
     /** Each viewer's own connection; nothing to choose here. */
@@ -213,9 +238,12 @@ export function describeWidgetSetupRow(input: Readonly<{
         if (issue && issue.status !== 'selection_required') return { kind: 'invalid', label: null, issue };
         return { kind: 'viewer' };
     }
-    if (binding?.kind === 'context') {
+    const implicitPageFollow = binding === undefined && entry.follow !== undefined && entry.follow.group !== true
+        && entry.inherited?.kind === 'single' && entry.inherited.pageSlot === entry.follow.slot;
+    if (binding?.kind === 'context' || implicitPageFollow) {
         if (issue) return issue.status === 'selection_required' ? { kind: 'needed' } : { kind: 'invalid', label: entry.follow?.label ?? null, issue, follows: true };
-        return { kind: 'follows', label: entry.follow?.label ?? binding.slot, valueLabel: offered[0]?.label ?? null };
+        return { kind: 'follows', label: entry.follow?.label ?? entry.field.title, valueLabel: offered[0]?.label ?? null,
+            ...(implicitPageFollow ? { implicit: true } : {}) };
     }
     if (binding?.kind === 'value') {
         if (issue && issue.status !== 'selection_required') {
@@ -241,9 +269,12 @@ export const AMBIGUOUS_INLINE_LIMIT = 3;
 export function describeWidgetSetupBlocker(
     fields: readonly WidgetSetupField[],
     resolution: WidgetBindingResolutionV1,
+    decidingPath?: string,
 ): Readonly<{ path: string; title: string; status: WidgetInputIssueV1['status'] }> | null {
     const blocking = widgetSetupBlockingIssues(fields, resolution);
     if (blocking.length === 0) return null;
+    const deciding = blocking.find(issue => issue.path === decidingPath);
+    if (deciding) return { path: deciding.path, title: fields.find(entry => entry.field.path === deciding.path)?.field.title ?? deciding.path, status: deciding.status };
     for (const entry of fields) {
         const issue = blocking.find((candidate) => candidate.path === entry.field.path);
         if (issue) return { path: issue.path, title: entry.field.title, status: issue.status };

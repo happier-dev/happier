@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { openDeepIndexDb } from '@/daemon/memory/deepIndex/deepIndexDb';
+import { openDeepIndexDb, openDeepIndexReader, type DeepIndexReader } from '@/daemon/memory/deepIndex/deepIndexDb';
 import { DEFAULT_MEMORY_SETTINGS } from '@/settings/memorySettings';
 import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
 
@@ -21,6 +21,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
 
   it('routes deep mode queries to the deep index when available', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-rpc-memory-deep-'));
+    let reader: DeepIndexReader | undefined;
     try {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
@@ -52,6 +53,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
 
       const memoryWorker = {
         stop: () => {},
+        waitForReady: async () => {},
         reloadSettings: async () => {},
         clearIndex: async () => {},
         ensureUpToDate: async () => {},
@@ -133,6 +135,11 @@ describe('rpcHandlers.memory (deep search routing)', () => {
             sessionListPageLimit: 50,
           },
         } as const),
+        borrowSearchIndexReaders: () => ({
+          signal: new AbortController().signal,
+          summary: () => { throw new Error('This fixture has only a deep index'); },
+          deep: () => reader ??= openDeepIndexReader({ dbPath }),
+        }),
         getTier1DbPath: () => null,
         getDeepDbPath: () => dbPath,
       };
@@ -160,6 +167,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
       expect(out.ok).toBe(true);
       expect(out.hits?.[0]?.sessionId).toBe('s1');
     } finally {
+      reader?.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -170,6 +178,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
     });
 
     const dir = await mkdtemp(join(tmpdir(), 'happier-rpc-memory-deep-emb-fail-'));
+    let reader: DeepIndexReader | undefined;
     try {
       const dbPath = join(dir, 'deep.sqlite');
       const db = openDeepIndexDb({ dbPath });
@@ -193,6 +202,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
 
       const memoryWorker = {
         stop: () => {},
+        waitForReady: async () => {},
         reloadSettings: async () => {},
         clearIndex: async () => {},
         ensureUpToDate: async () => {},
@@ -274,6 +284,11 @@ describe('rpcHandlers.memory (deep search routing)', () => {
             sessionListPageLimit: 50,
           },
         } as const),
+        borrowSearchIndexReaders: () => ({
+          signal: new AbortController().signal,
+          summary: () => { throw new Error('This fixture has only a deep index'); },
+          deep: () => reader ??= openDeepIndexReader({ dbPath }),
+        }),
         getTier1DbPath: () => null,
         getDeepDbPath: () => dbPath,
       };
@@ -296,6 +311,7 @@ describe('rpcHandlers.memory (deep search routing)', () => {
       expect(out.ok).toBe(true);
       expect(out.hits?.[0]?.sessionId).toBe('s1');
     } finally {
+      reader?.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

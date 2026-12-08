@@ -6,10 +6,13 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonMcpServersTestResponseSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import type { StoredCredentials } from '@/persistence';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
+import { createMcpOwnerRpcContext, MCP_TEST_HOME_ID } from './mcpServers.testkit';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 const randomBytes = (length: number) => new Uint8Array(length).fill(11);
 // A real MCP process advertises a tool only if fresh secret material reached it.
@@ -27,8 +30,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 `;
 
 describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
-  beforeEach(() => resetInMemoryAccountSettingsContextForTests());
-  afterEach(() => resetInMemoryAccountSettingsContextForTests());
+  const sourceEnvironment = createEnvKeyScope(['HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT']);
+  beforeEach(() => { resetInMemoryAccountSettingsContextForTests();
+    sourceEnvironment.patch({ HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' }); });
+  afterEach(() => { resetInMemoryAccountSettingsContextForTests(); sourceEnvironment.restore(); });
 
   it.each(['plain', 'e2ee'] as const)('refreshes a draft from stale Account settings and consumes its %s saved secret', async mode => {
     const secret = new Uint8Array(32).fill(7);
@@ -36,7 +41,7 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
       mode === 'plain' ? null : { type: 'legacy', secret } };
     const sealSettings = (settings: ReturnType<typeof accountSettingsParse>) => mode === 'plain'
       ? { t: 'plain' as const, v: settings }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'legacy', secret }, payload: settings, randomBytes }) };
     let settings = accountSettingsParse({});
     let version = 1;
@@ -48,6 +53,8 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
         fetchFromServer: async () => ({ settingsVersion: version, settingsContent: sealSettings(settings) }),
       } });
     await bootstrap({ credentials, mode: 'blocking', refresh: 'force' });
+    const incumbent = getActiveAccountSettingsSnapshot();
+    expect(incumbent?.settingsVersion).toBe(1);
     settings = accountSettingsParse({ secrets: [{ id: 'new-secret', name: 'New token', kind: 'apiKey',
       encryptedValue: mode === 'plain'
         ? { _isSecretValue: true, value: 'newly-saved-private-value' }
@@ -55,8 +62,10 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
           deriveSettingsSecretsKeyV1(secret), randomBytes) }, createdAt: 1, updatedAt: 1 }] });
     version = 2;
     const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
-    registerMachineMcpServersRpcHandlers({ rpcHandlerManager,
-      deps: { readCredentials: async () => credentials, bootstrapAccountSettingsContext: bootstrap } });
+    registerMachineMcpServersRpcHandlers({ rpcHandlerManager: { registerHandler(method, handler) {
+      rpcHandlerManager.registerHandler(method, (raw, context) => handler(raw, createMcpOwnerRpcContext(context)));
+    } } as Pick<RpcHandlerManager, 'registerHandler'> as RpcHandlerManager,
+      deps: { hostHomeServerIdentityId: MCP_TEST_HOME_ID, readCredentials: async () => credentials, bootstrapAccountSettingsContext: bootstrap } });
     const result = DaemonMcpServersTestResponseSchema.parse(await rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST, {
       t: 'draft', machineId: 'machine', directory: tmpdir(), server: {
         id: 'draft', name: 'saved_secret_fixture', transport: 'stdio',
@@ -67,5 +76,6 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, toolCount: 1,
       toolNamesSample: ['fresh_secret_received'] });
     expect(JSON.stringify(result)).not.toContain('newly-saved-private-value');
+    expect(getActiveAccountSettingsSnapshot() === incumbent).toBe(true);
   });
 });

@@ -1,7 +1,12 @@
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
+import { buildWorkflowActivityItem } from './buildWorkflowActivityItem';
+import { buildAccountNoticeActivityItem } from './buildAccountNoticeActivityItem';
+import { projectExecutionRunActivityForm, type LocalActivityExecutionRunForm } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { InboxExecutionRun } from '@/components/inbox/inboxItems';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { isSessionAdmittedToPersonalActivity } from '@/activity/attention/isSessionAdmittedToPersonalActivity';
 import type {
+    ActivityAttentionItem,
     ActivityOverviewSnapshot,
     ActivitySurfaceTimingBySurface,
     ActivitySurfaceTimingFacts,
@@ -14,12 +19,12 @@ import {
     type SessionServerLookupStateLike,
 } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import {
     createSessionListPresentationSource,
     readSessionListPresentationOwnerMetadata,
-    readSessionListPresentationOwnerMetadataField,
     readSessionListRenderableOwnerMetadataView,
     type SessionPresentationRecord,
     type SessionListPresentationSource,
@@ -44,9 +49,11 @@ import {
 } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { readActivitySessionRulePolicies } from './readActivitySessionRulePolicies';
+import type { ActivityAttentionSource, ActivityNonSessionSource } from './activityAttentionSourceTypes';
+import { readActivitySessionRuleMatches } from './readActivitySessionRulePolicies';
 import { collectActivitySourceSessionAddresses } from './activitySourceSessionAddresses';
 
 const NO_SOURCE_ATTENTION_MESSAGES: readonly Message[] = [];
@@ -55,6 +62,8 @@ export type ActivityOverviewSummary = Readonly<{
     isDataReady: boolean;
     totalAttentionCount: number;
     inboxContentCount: number;
+    /** The Inbox's "Needs you" sessions (`classifyInboxSessionCandidate` section `needs_attention`). */
+    inboxNeedsYouCount: number;
     nextAttentionBoundaryMs: number | null;
     /** Sessions working right now (the full overview's `thinking`). */
     workingCount: number;
@@ -82,12 +91,6 @@ function readSourceOwnerMetadata(session: SessionPresentationRecord, source?: Se
         ? readSessionOwnerMetadataView(session) : readSessionListRenderableOwnerMetadataView(session);
 }
 
-function readSourceCustodyMetadata(session: SessionPresentationRecord, source?: SessionListPresentationSource) {
-    const metadata = readSourceOwnerMetadata(session, source);
-    return source && metadata ? { hiddenSystemSession: metadata.hiddenSystemSession,
-        systemSessionV1: readSessionListPresentationOwnerMetadataField(source, 'systemSessionV1') } : metadata;
-}
-
 function isHydratedSessionInActivityCustody(session: SessionPresentationRecord, source?: SessionListPresentationSource): boolean {
     if (session.viewer?.attention.presentation === 'status_only' && session.viewer.attention.needsAttention) return true;
     const ownerMetadata = readSourceOwnerMetadata(session, source);
@@ -96,9 +99,9 @@ function isHydratedSessionInActivityCustody(session: SessionPresentationRecord, 
     }
     return (
         isUserFacingSession({
-            metadata: readSourceCustodyMetadata(session, source),
+            metadata: ownerMetadata,
         })
-        || isVoiceConversationCustodySessionMetadata(readSourceCustodyMetadata(session, source))
+        || isVoiceConversationCustodySessionMetadata(ownerMetadata)
     );
 }
 
@@ -109,7 +112,7 @@ function isHydratedSessionUserFacing(session: SessionPresentationRecord, source?
         return false;
     }
     return isUserFacingSession({
-        metadata: readSourceCustodyMetadata(session, source),
+        metadata: ownerMetadata,
     });
 }
 
@@ -311,7 +314,8 @@ function enrichCandidateWithSourceFacts(params: Readonly<{
     const serverUrl = profile?.serverUrl ?? (
         serverId && (params.source.activeServer?.serverId ?? params.source.activeServerId) === serverId ? params.source.activeServer?.serverUrl ?? null : null
     );
-    const serverName = resolveHomeDisplayLabel(profile, serverId);
+    const currentServerId = params.source.activeServer?.serverId ?? params.source.activeServerId ?? undefined;
+    const serverName = resolveHomeDisplayLabel(profile, serverId, currentServerId);
     const route = createActivitySurfaceSessionRoute(sessionId, serverId);
     const target = createActivitySurfaceSessionTarget(sessionId, serverId);
     const isKnown = Boolean(serverId);
@@ -328,6 +332,12 @@ function enrichCandidateWithSourceFacts(params: Readonly<{
                     ? 'server_not_active'
                     : 'allowed';
     const ownerMetadata = readSourceOwnerMetadata(params.candidate.session, params.candidate.presentationSource);
+    const receiverRuleEvaluation = params.source.receiverRuleEvaluationByServerId?.[serverId];
+    const audienceScope = params.source.audienceScopes?.get(serverId);
+    const followRuleEvaluationState = receiverRuleEvaluation && audienceScope
+        && receiverRuleEvaluation.accountId === audienceScope.accountId
+        && areServerProfileIdentifiersEquivalent(audienceScope.serverId, serverId)
+        ? receiverRuleEvaluation.pendingBySourceSessionId[sessionId] : undefined;
     const workspaceLabel = ownerMetadata && params.candidate.awareness.workspace
         ? resolveSessionWorkspaceDisplayPresentation({
             serverId,
@@ -339,17 +349,21 @@ function enrichCandidateWithSourceFacts(params: Readonly<{
 
     return {
         ...params.candidate,
+        ...(followRuleEvaluationState ? {
+            followRuleEvaluationState,
+            subtitle: sessionFollowSourceRuntimeStateLabel(followRuleEvaluationState),
+        } : {}),
         address: params.address,
         context: projectSessionContextPresentation(buildSessionContextFacts({
             address: params.address,
             serverProfile: profile,
+            currentServerId,
             homeName: serverName,
             // The candidate's awareness projection is built once by the attention owner; rebuilding
             // it here would let the context line disagree with the row it annotates.
             awareness: params.candidate.awareness,
             viewer: params.candidate.session.viewer,
-            audienceContext: params.candidate.session.access?.audienceContext,
-            audienceScope: params.source.audienceScopes?.get(serverId),
+            audience: params.source.audiencePresentationsBySessionKey?.get(sessionAddressKey(params.address)),
             // Consume the same workspace-display owner and Account facts as Session rows rather
             // than introducing an Activity-local path or label formatter.
             workspaceLabel,
@@ -401,13 +415,16 @@ export function buildActivityOverviewFromSource(params: Readonly<{
     directActionsEnabled?: boolean;
     surfaceTiming?: ActivitySurfaceTimingInput;
     includeWarmSourceWhenNotReady?: boolean;
+    /** Exact addresses supplied by the source owner's changed-row publication. */
+    addresses?: readonly SessionAddress[];
 }>): ActivityOverviewSnapshot {
     const lookupState = buildLookupState(params.source);
     const surfaceTiming = resolveActivitySurfaceTiming(params.surfaceTiming);
     const resolveSessionOptions = params.resolveSessionOptionsForServerId;
-    const candidates = collectSourceSessions(params.source, params.includeWarmSourceWhenNotReady === true)
+    const candidates = collectSourceSessions(params.source, params.includeWarmSourceWhenNotReady === true, false, params.addresses)
         .flatMap((entry) => {
-            const followRulePolicies = readActivitySessionRulePolicies(params.source, entry.address, entry.session, params.nowMs, entry.presentationSource);
+            const followRuleMatches = readActivitySessionRuleMatches(params.source, entry.address, entry.session, params.nowMs, entry.presentationSource);
+            const followRulePolicies = followRuleMatches.map(match => match.policy);
             if (!isSessionAdmittedToPersonalActivity(entry.session, followRulePolicies)) return [];
             const sessionOptions = resolveSessionOptions
                 ? resolveSessionOptions(entry.address.serverId)
@@ -423,6 +440,7 @@ export function buildActivityOverviewFromSource(params: Readonly<{
                         : undefined,
                     sessionOptions,
                     followRulePolicies,
+                    followRuleMatches,
                     nowMs: params.nowMs,
                 }),
             }];
@@ -430,7 +448,7 @@ export function buildActivityOverviewFromSource(params: Readonly<{
         .filter(({ candidate }) => (
             isHydratedSessionUserFacing(candidate.session, candidate.presentationSource)
             || (
-                isVoiceConversationCustodySessionMetadata(readSourceCustodyMetadata(candidate.session, candidate.presentationSource))
+                isVoiceConversationCustodySessionMetadata(readSourceOwnerMetadata(candidate.session, candidate.presentationSource))
                 && candidate.hasAttention
             )
         ))
@@ -447,7 +465,75 @@ export function buildActivityOverviewFromSource(params: Readonly<{
             nowMs: params.nowMs,
         }));
 
-    return buildActivityOverviewFromCandidates(candidates);
+    return params.source.isDataReady
+        ? buildActivityOverviewWithWork(candidates, buildActivityWorkFromSource(params.source.nonSession, params.nowMs, params.source.openedWork))
+        : buildActivityOverviewFromCandidates(candidates);
+}
+
+type ExecutionParent = NonNullable<LocalActivityExecutionRunForm['parent']>;
+const executionParentKey = (parent: ExecutionParent) => JSON.stringify([parent.kind, parent.serverId, parent.id]);
+
+export function buildActivityWorkFromSource(
+    input: ActivityNonSessionSource | undefined,
+    nowMs: number,
+    openedWork: readonly ActivityNonSessionSource[] = [],
+) {
+    if (!input && !openedWork.length) return undefined;
+    const items = new Map<string, ActivityAttentionItem>();
+    type Group = { parent: ExecutionParent; runs: Map<string, InboxExecutionRun['run']> };
+    const children = new Map<string, Group>();
+    for (const source of input ? [...openedWork, input] : openedWork) {
+        for (const entry of source.executionRuns ?? []) {
+            if (entry.unavailable || entry.address.serverId !== source.scope.serverId) continue;
+            const { run, address } = entry;
+            const parent: ExecutionParent | null = run.originWorkflowRunId
+                ? { kind: 'workflow_run', serverId: address.serverId, id: run.originWorkflowRunId }
+                : address.sessionId ? { kind: 'session', serverId: address.serverId, id: address.sessionId } : null;
+            if (!parent) continue;
+            const key = executionParentKey(parent);
+            let group = children.get(key);
+            if (!group) {
+                group = { parent, runs: new Map() };
+                children.set(key, group);
+            }
+            group.runs.set(run.runId, run);
+        }
+        for (const row of source.workflowRuns ?? []) {
+            const item = buildWorkflowActivityItem(row, source.scope, source.workflowFollows?.get(row.id));
+            if (item) items.set(item.activityInstanceKey, item);
+        }
+        for (const row of source.accountNotices ?? []) {
+            const item = buildAccountNoticeActivityItem(row, source.scope, nowMs);
+            if (item) items.set(item.activityInstanceKey, item);
+        }
+    }
+    const sessionBranches = new Map<string, LocalActivityExecutionRunForm>();
+    const workflowBranches = new Map<string, LocalActivityExecutionRunForm>();
+    for (const group of children.values()) {
+        const branches = group.parent.kind === 'session' ? sessionBranches : workflowBranches;
+        branches.set(executionParentKey(group.parent), projectExecutionRunActivityForm(group.parent, [...group.runs.values()]));
+    }
+    return {
+        sessionBranches,
+        items: [...items.values()].map(item => {
+            const executionRun = item.subject.kind === 'workflow_run' && workflowBranches.size
+                ? workflowBranches.get(executionParentKey({ kind: 'workflow_run', serverId: item.scope.serverId, id: item.subject.runId }))
+                : undefined;
+            return executionRun ? { ...item, executionRun } : item;
+        }),
+    };
+}
+
+export function buildActivityOverviewWithWork(
+    candidates: readonly SessionActivityAttention[],
+    work: ReturnType<typeof buildActivityWorkFromSource>,
+): ActivityOverviewSnapshot {
+    const sessions = !work?.sessionBranches.size ? candidates : candidates.map(candidate => {
+        const serverId = candidate.address?.serverId ?? candidate.serverId;
+        const executionRun = serverId ? work.sessionBranches.get(executionParentKey({ kind: 'session', serverId, id: candidate.sessionId })) : undefined;
+        return executionRun ? { ...candidate, executionRun } : candidate;
+    });
+    return buildActivityOverviewFromCandidates(sessions, work?.items);
 }
 
 /** One personal, user-facing session as the summary owner classified it. */
@@ -481,7 +567,8 @@ export function forEachActivitySummaryCandidate(params: Readonly<{
         params.includeHydratedMessages !== true,
         params.addresses,
     )) {
-        const followRulePolicies = readActivitySessionRulePolicies(params.source, entry.address, entry.session, params.nowMs, entry.presentationSource);
+        const followRuleMatches = readActivitySessionRuleMatches(params.source, entry.address, entry.session, params.nowMs, entry.presentationSource);
+        const followRulePolicies = followRuleMatches.map(match => match.policy);
         if (!isSessionAdmittedToPersonalActivity(entry.session, followRulePolicies)) continue;
         const sessionOptions = params.resolveSessionOptionsForServerId
             ? params.resolveSessionOptionsForServerId(entry.address.serverId)
@@ -498,11 +585,12 @@ export function forEachActivitySummaryCandidate(params: Readonly<{
             nowMs: params.nowMs,
             presentation: 'summary',
             followRulePolicies,
+            followRuleMatches,
         });
         if (
             !isHydratedSessionUserFacing(candidate.session, candidate.presentationSource)
             && !(
-                isVoiceConversationCustodySessionMetadata(readSourceCustodyMetadata(candidate.session, candidate.presentationSource))
+                isVoiceConversationCustodySessionMetadata(readSourceOwnerMetadata(candidate.session, candidate.presentationSource))
                 && candidate.hasAttention
             )
         ) {
@@ -516,6 +604,41 @@ export function forEachActivitySummaryCandidate(params: Readonly<{
 export function isActivityCandidateAwaitingPerson(candidate: Pick<SessionActivityAttention, 'workStatus'>): boolean {
     const type = candidate.workStatus.attentionType;
     return type !== null && resolveInboxItemAttentionV1(type).interrupt;
+}
+
+/** What the always-mounted summary counts for one classified candidate. */
+export type ActivitySummaryFacts = Readonly<{
+    attention: boolean;
+    inbox: boolean;
+    inboxNeedsYou: boolean;
+    working: boolean;
+    needsYou: boolean;
+    /** The soonest future instant this candidate's attention expires on its own. */
+    nextAttentionBoundaryMs: number | null;
+}>;
+
+/** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */
+export function readActivitySummaryFacts({ entry, candidate, messages }: ActivitySummaryCandidate, nowMs: number): ActivitySummaryFacts {
+    let nextAttentionBoundaryMs: number | null = null;
+    for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(entry.session, nowMs, messages, entry.presentationSource)) {
+        if (expiresAtMs <= nowMs) continue;
+        if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) nextAttentionBoundaryMs = expiresAtMs;
+    }
+    const { section: inboxSection, type: inboxType } = classifyInboxSessionCandidate(candidate);
+    return {
+        attention: candidate.hasAttention,
+        inbox: inboxSection !== null,
+        inboxNeedsYou: inboxSection === 'needs_attention' && inboxType !== null && resolveInboxItemAttentionV1(inboxType).interrupt,
+        working: candidate.reasons.isThinking,
+        needsYou: isActivityCandidateAwaitingPerson(candidate),
+        nextAttentionBoundaryMs,
+    };
+}
+
+export function areActivitySummaryFactsEqual(left: ActivitySummaryFacts, right: ActivitySummaryFacts): boolean {
+    return left.attention === right.attention && left.inbox === right.inbox && left.inboxNeedsYou === right.inboxNeedsYou
+        && left.working === right.working
+        && left.needsYou === right.needsYou && left.nextAttentionBoundaryMs === right.nextAttentionBoundaryMs;
 }
 
 /**
@@ -533,27 +656,23 @@ export function buildActivityOverviewSummaryFromSource(params: Readonly<{
 }>): ActivityOverviewSummary {
     let totalAttentionCount = 0;
     let inboxContentCount = 0;
+    let inboxNeedsYouCount = 0;
     let workingCount = 0;
     let needsYouCount = 0;
     let nextAttentionBoundaryMs: number | null = null;
 
-    forEachActivitySummaryCandidate(params, ({ entry, candidate, messages }) => {
-        if (candidate.hasAttention) totalAttentionCount += 1;
-        if (classifyInboxSessionCandidate(candidate).section !== null) inboxContentCount += 1;
-        if (candidate.reasons.isThinking) workingCount += 1;
-        if (isActivityCandidateAwaitingPerson(candidate)) needsYouCount += 1;
-        for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(
-            entry.session,
-            params.nowMs,
-            messages,
-            entry.presentationSource,
-        )) {
-            if (expiresAtMs <= params.nowMs) continue;
-            if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) {
-                nextAttentionBoundaryMs = expiresAtMs;
-            }
+    forEachActivitySummaryCandidate(params, (visited) => {
+        const facts = readActivitySummaryFacts(visited, params.nowMs);
+        if (facts.attention) totalAttentionCount += 1;
+        if (facts.inbox) inboxContentCount += 1;
+        if (facts.inboxNeedsYou) inboxNeedsYouCount += 1;
+        if (facts.working) workingCount += 1;
+        if (facts.needsYou) needsYouCount += 1;
+        if (facts.nextAttentionBoundaryMs !== null
+            && (nextAttentionBoundaryMs === null || facts.nextAttentionBoundaryMs < nextAttentionBoundaryMs)) {
+            nextAttentionBoundaryMs = facts.nextAttentionBoundaryMs;
         }
     });
 
-    return { isDataReady: params.source.isDataReady, totalAttentionCount, inboxContentCount, nextAttentionBoundaryMs, workingCount, needsYouCount };
+    return { isDataReady: params.source.isDataReady, totalAttentionCount, inboxContentCount, inboxNeedsYouCount, nextAttentionBoundaryMs, workingCount, needsYouCount };
 }

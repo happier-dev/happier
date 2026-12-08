@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { HAPPIER_SERIES_RAMP_ALPHAS as USAGE_SERIES_RAMP_ALPHAS } from '@happier-dev/plugin-ui/presentation';
+
+import { getAgentIdentityColor, getNeutralAgentIdentityColor } from '@/agents/catalog/catalog';
 import {
-    USAGE_SERIES_RAMP_ALPHAS,
+    createUsageAgentSeriesColor,
     usageMeterFill,
     usageSeriesColor,
     usageSignatureAccent,
@@ -69,4 +72,75 @@ describe('usageAccent — the single usage palette owner (R-DESIGN D-1)', () => 
         expect(withUsageAccentAlpha('rgba(1, 2, 3, 0.4)', 0.5)).toBe('rgba(1, 2, 3, 0.4)');
         expect(withUsageAccentAlpha('#2BACCC', 2)).toBe('rgba(43, 172, 204, 1)');
     });
+});
+
+/** Spread between the strongest and weakest RGB channel: a grey or ink step has almost none, a hue has plenty. */
+function chroma(color: string): number {
+    const hex = /^#([0-9a-fA-F]{6})$/.exec(color);
+    if (!hex) throw new Error(`expected a solid #RRGGBB colour, got ${color}`);
+    const value = parseInt(hex[1]!, 16);
+    const channels = [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+    return Math.max(...channels) - Math.min(...channels);
+}
+
+// USAGE-ACCEPT 1118 #10: a ranked Agent chart drew every Agent without a catalog hue in the one neutral, so its
+// five leaders and their Other could not be told apart. USAGE-ACCEPT 1121 #2: the ink steps that replaced the
+// neutral drew the leading Agent (Muse, 21%) in near-black on light and near-white on dark, the loudest marks on
+// the page. Every named Agent takes a hue; only the folded Other keeps the neutral.
+describe('Agent series colours', () => {
+    const themes = [
+        { dark: false, colors: { text: { link: '#2BACCC', primary: '#18171C', secondary: '#6c6c70' }, surface: { base: '#FFFFFF' } } },
+        { dark: true, colors: { text: { link: '#9EB9FF', primary: '#EFEFEF', secondary: '#8A817C' }, surface: { base: '#1B1919' } } },
+    ] as const;
+    for (const theme of themes) {
+        const mode = theme.dark ? 'dark' : 'light';
+        it(`keeps catalog hues and gives each hue-less leader a hue of its own, apart from the neutral (${mode})`, () => {
+            const ids = ['muse', 'codex', 'opencode', 'grok', 'ohMyPi'];
+            const color = createUsageAgentSeriesColor(theme, ['claude', ...ids]);
+            const neutral = getNeutralAgentIdentityColor(theme);
+            expect(color('claude')).toBe(getAgentIdentityColor(theme, 'claude'));
+            const ranked = ids.map(color);
+            expect(new Set([...ranked, neutral]).size).toBe(6);
+            for (const hue of ranked) expect(chroma(hue)).toBeGreaterThan(48);
+            // Asked again, an Agent keeps its colour.
+            expect(color('muse')).toBe(ranked[0]);
+        });
+
+        it(`agrees across chart order and filter swatches when Agent hues collide (${mode})`, () => {
+            const ids = ['acme-one', 'acme-three'];
+            const read = createUsageAgentSeriesColor(theme, ids);
+            const dailyColors = ids.map(read);
+            const flowColors = [...ids].reverse().map(read).reverse();
+            const swatches = ids.map(createUsageAgentSeriesColor(theme, [...ids].reverse()));
+
+            expect(new Set(dailyColors).size).toBe(2);
+            expect({ flow: flowColors, swatches }).toEqual({ flow: dailyColors, swatches: dailyColors });
+            const next = createUsageAgentSeriesColor(theme, ['acme-three']);
+            expect(next('acme-three')).toBe(dailyColors[0]);
+            expect(read('acme-three')).toBe(dailyColors[1]);
+            expect(read('')).toBe(getNeutralAgentIdentityColor(theme));
+            expect(read('unknown')).toBe(getNeutralAgentIdentityColor(theme));
+        });
+
+        // USAGE-ACCEPT 1122 #2: with sixteen Agents the hues went out in canonical id order, so the leader (Muse) fell to
+        // the ink ramp. Hues go out in the page's rank order (largest share first, id as tie-break): leaders always
+        // carry a hue and only the long tail shares the ramp; the input's order still never matters.
+        it(`gives the page's leading hue-less Agents the hues when sixteen compete (${mode})`, () => {
+            const tail = ['acme-a', 'acme-b', 'acme-c', 'acme-d', 'acme-e', 'acme-f', 'acme-g', 'acme-h', 'acme-i', 'acme-j'];
+            const leaders = ['muse', 'grok', 'ohMyPi', 'kimi', 'kilo'];
+            const population = [
+                ...tail.map(agentId => ({ agentId, weight: 1 })),
+                ...leaders.map((agentId, index) => ({ agentId, weight: 1000 - index })),
+                { agentId: 'codex', weight: 5000 },
+            ];
+            const read = createUsageAgentSeriesColor(theme, population);
+            const reversed = createUsageAgentSeriesColor(theme, [...population].reverse());
+            const leaderHues = leaders.map(read);
+            for (const hue of leaderHues) expect(chroma(hue)).toBeGreaterThan(48);
+            expect(new Set(leaderHues).size).toBe(5);
+            expect(leaders.map(reversed)).toEqual(leaderHues);
+            expect(read('codex')).toBe(getAgentIdentityColor(theme, 'codex'));
+            for (const id of tail) expect(chroma(read(id))).toBeLessThan(48);
+        });
+    }
 });

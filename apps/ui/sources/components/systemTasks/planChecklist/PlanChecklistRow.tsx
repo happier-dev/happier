@@ -16,6 +16,7 @@ import type {
 } from './types';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName, type IconWeight } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HappierStepMarkerView } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -137,6 +138,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     rowHovered: {
         backgroundColor: theme.colors.surface.inset,
     },
+    rowNeedsAttention: {
+        backgroundColor: theme.colors.state.attention.background,
+    },
     rowContent: {
         flex: 1,
         minWidth: 0,
@@ -216,6 +220,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
     },
+    statusLabelNeedsAttention: {
+        color: theme.colors.state.attention.textForeground,
+    },
     badge: {
         paddingHorizontal: theme.space.s10,
         paddingVertical: theme.space.s4,
@@ -236,6 +243,21 @@ const stylesheet = StyleSheet.create((theme) => ({
         width: 22,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    detailsControl: {
+        position: 'absolute',
+        right: theme.space.s16,
+        top: 0,
+        bottom: 0,
+        justifyContent: 'center',
+    },
+    detailsControlOnboarding: {
+        right: theme.space.s20,
+        paddingTop: theme.space.s20,
+        justifyContent: 'flex-start',
+    },
+    detailsControlCompact: {
+        paddingTop: theme.space.s12,
     },
     details: {
         borderTopWidth: 1,
@@ -273,7 +295,9 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
     const styles = stylesheet;
     const [hovered, setHovered] = React.useState(false);
     const status = getRowStatus(props.item, props.phase, props.selected, props.execution);
-    const statusLabel = props.phase === 'execute' ? getStatusLabel(status) : null;
+    // A run waiting on the person at this row says so in its place; the question itself is asked once, by the caller.
+    const needsAttention = props.phase === 'execute' && props.item.needsAttention === true;
+    const statusLabel = props.phase === 'execute' ? (needsAttention ? t('inbox.needsYou') : getStatusLabel(status)) : null;
     const suppressRepeatedDetails = shouldSuppressDetailsSummary(props.item);
     const itemRenderDetails: (() => React.ReactNode) | undefined = React.useMemo(() => {
         if (suppressRepeatedDetails) {
@@ -306,7 +330,8 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
         ? (status === 'done' || props.selected ? 'check-circle' : 'circle')
         : getExecutionStatusIcon(status, props.selected);
     const iconWeight: IconWeight | undefined = props.phase === 'select' && status === 'done' ? 'fill' : undefined;
-    const canToggleSelection = props.phase === 'select' && !props.item.disabled;
+    const choosing = props.phase === 'select';
+    const canToggleSelection = choosing && !props.item.disabled;
     const canToggleExpanded = detailsAvailable;
     const rowOnPress = React.useMemo(() => {
         if (canToggleSelection) {
@@ -328,42 +353,44 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
             <Pressable
                 testID={props.testID ? `${props.testID}-details-toggle` : undefined}
                 accessibilityRole="button"
-                onPress={(event) => {
-                    (event as { stopPropagation?: () => void })?.stopPropagation?.();
-                    props.onToggleExpanded();
-                }}
+                accessibilityLabel={t('common.details')}
+                accessibilityState={{ expanded: props.expanded }}
+                onPress={props.onToggleExpanded}
                 style={({ pressed }) => ([
                     styles.detailsToggle,
                     shouldRevealDetailsToggle ? null : styles.detailsToggleHidden,
                     pressed ? { opacity: motionTokens.press.opacity } : null,
                 ])}
             >
-                <Icon
-                    name={props.expanded ? 'caret-up' : 'caret-down'}
-                    size={16}
-                    color={theme.colors.text.secondary}
-                />
+                <DisclosureCaret expanded={props.expanded} size={16} />
             </Pressable>
         </View>
     ) : null;
 
     return (
         <View>
+            <View {...(Platform.OS === 'web' && detailsAvailable ? {
+                onPointerEnter: () => setHovered(true),
+                onPointerLeave: () => setHovered(false),
+            } : {})}>
             <Pressable
                 testID={props.testID}
-                accessibilityRole={rowOnPress ? 'button' : undefined}
+                // React Native Web uses the role to select the host tag. Keep the execution row
+                // mounted when a native step makes its output available.
+                accessibilityRole={rowOnPress || props.phase === 'execute' ? 'button' : undefined}
+                accessibilityState={{ busy: props.phase === 'execute' && status === 'running' }}
                 disabled={!rowOnPress}
                 onPress={rowOnPress}
-                onHoverIn={Platform.OS === 'web' && detailsAvailable ? () => setHovered(true) : undefined}
-                onHoverOut={Platform.OS === 'web' && detailsAvailable ? () => setHovered(false) : undefined}
                 style={({ pressed }) => ([
                     styles.row,
                     usesOnboardingVariant ? styles.rowOnboarding : null,
                     usesCompactNestedRow ? styles.rowCompact : null,
-                    props.selected ? styles.rowSelected : null,
-                    hovered && !props.selected && rowOnPress ? styles.rowHovered : null,
+                    // Selection is a choice only while choosing; in a run every listed row is in it.
+                    choosing && props.selected ? styles.rowSelected : null,
+                    hovered && !(choosing && props.selected) && rowOnPress ? styles.rowHovered : null,
                     pressed && rowOnPress ? { backgroundColor: theme.colors.surface.pressed } : null,
                     dimRow ? styles.rowDisabled : null,
+                    needsAttention ? styles.rowNeedsAttention : null,
                 ])}
             >
                 <View style={[
@@ -392,7 +419,10 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
                             stateGlyph={status === 'done' || status === 'error' ? <Icon name={status === 'done' ? 'check' : 'x'} size={12}
                                 color={theme.colors.state[status === 'done' ? 'success' : 'danger'].foreground} /> : undefined}
                         /> : <View testID={statusSlotTestID} style={styles.iconBoxBase}>
-                            {status === 'running' ? (
+                            {needsAttention ? (
+                                <Icon name="radio-button" size={usesCompactNestedRow ? 16 : (usesOnboardingVariant ? 18 : 16)}
+                                    color={theme.colors.state.attention.foreground} />
+                            ) : status === 'running' ? (
                                 <ActivitySpinner
                                     size={usesCompactNestedRow ? 16 : (usesOnboardingVariant ? 18 : 16)}
                                     color={usesOnboardingVariant ? theme.colors.text.secondary : theme.colors.accent.blue}
@@ -406,7 +436,7 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
                                                 ? theme.colors.state.success.foreground
                                                 : status === 'error'
                                                     ? theme.colors.state.danger.foreground
-                                                    : props.selected
+                                                    : choosing && props.selected
                                                         ? (usesOnboardingVariant ? theme.colors.text.primary : theme.colors.accent.blue)
                                                         : theme.colors.text.tertiary
                                         }
@@ -438,7 +468,7 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
 
                 <View style={[styles.trailing, usesOnboardingVariant ? styles.trailingOnboarding : null]}>
                     {statusLabel ? (
-                        <Text style={styles.statusLabel}>{statusLabel}</Text>
+                        <Text style={[styles.statusLabel, needsAttention ? styles.statusLabelNeedsAttention : null]}>{statusLabel}</Text>
                     ) : null}
                     {props.item.badge && shouldRenderBadge(statusLabel, props.item.badge) ? (
                         <View style={styles.badge}>
@@ -449,9 +479,16 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
                             )}
                         </View>
                     ) : null}
-                    {detailsToggle}
+                    {detailsAvailable ? <View style={styles.detailsToggleSlot} /> : null}
                 </View>
             </Pressable>
+            {detailsToggle ? (
+                <View style={[styles.detailsControl, usesOnboardingVariant ? styles.detailsControlOnboarding : null,
+                    usesCompactNestedRow ? styles.detailsControlCompact : null]}>
+                    {detailsToggle}
+                </View>
+            ) : null}
+            </View>
 
             {props.expanded ? (
                 <View style={styles.details}>

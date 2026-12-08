@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ApprovalRequestV1Schema, ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import * as approvalAdmission from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import React from 'react';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { act } from 'react-test-renderer';
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -17,7 +19,7 @@ import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domain
 import { isInboxArtifactBodyAdmissionComplete, listInboxArtifactBodyHydrationRequests } from '@/sync/domains/artifacts/inboxArtifacts';
 import { collectOpenApprovalSessionReferences, isOpenApprovalInboxArtifact, listDiscussionRequesterApprovals,
     listOpenApprovalArtifactsForSession } from '@/sync/domains/artifacts/approvalArtifacts';
-import { buildDiscussionRequesterApprovalArtifact } from '@/sync/domains/artifacts/approvalArtifacts.discussionRequester.testkit';
+import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { decryptArtifactWithBody, fetchAndApplyArtifactBodies, fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList, handleNewArtifactSocketUpdate, type ArtifactDataKeyCache } from './syncArtifacts';
@@ -52,6 +54,26 @@ function createHarness() {
 }
 
 describe('Artifact body hydration publications', () => {
+    it('reads only headers for exact Artifact title demand, including approval rows', async () => {
+        const { store, artifacts, params } = createHarness();
+        const artifact = artifacts[0]!;
+        const requests: unknown[] = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(input);
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact, recipientCensus: null,
+            }));
+        };
+
+        await fetchAndApplyArtifactChanges({ ...params, request, artifactIds: [artifact.id],
+            deleteArtifact: store.getState().deleteArtifact });
+
+        expect(requests).toEqual([{ artifactIds: [artifact.id], projection: 'headers' }]);
+        expect(store.getState().artifacts[artifact.id]?.title).toBe('Receipt 0');
+        expect(store.getState().artifacts[artifact.id]?.body).toBeUndefined();
+    });
+
     it('applies and deletes exact Account-change rows through one batched read', async () => {
         const { store, artifacts, params } = createHarness();
         const prior = await decryptArtifactWithBody({ artifact: artifacts[1]!, encryption: null, artifactDataKeys: new Map() });
@@ -70,13 +92,41 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request,
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             deleteArtifact: store.getState().deleteArtifact });
 
         expect(request).toHaveBeenCalledTimes(2);
         expect(store.getState().artifacts[artifacts[0]!.id]).toMatchObject({ title: 'Receipt 0', body: 'Receipt body 0' });
         expect(store.getState().artifacts[artifacts[1]!.id]).toBeUndefined();
+    });
+
+    it('applies every exact changed header and opens only the receipt still demanded', async () => {
+        const { store, artifacts, params } = createHarness();
+        const rows = artifacts.slice(0, 3);
+        const [visible, cached, closed] = rows;
+        const previouslyOpened = await decryptArtifactWithBody({ artifact: cached!, encryption: null, artifactDataKeys: new Map() });
+        if (!previouslyOpened) throw new Error('Expected readable cached approval');
+        store.getState().applyArtifacts([previouslyOpened]);
+        const changed = rows.map(row => ({ ...row, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 }));
+        const requests: unknown[] = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(input);
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact: changed.find(row => row.id === artifactId)!, recipientCensus: null,
+            }));
+        };
+        const currentDemand = { hasApprovalBodyDemand: (id: string) => id === visible!.id };
+        await fetchAndApplyArtifactChanges({ ...params, ...currentDemand, request,
+            artifactIds: changed.map(row => row.id), deleteArtifact: store.getState().deleteArtifact });
+
+        expect(requests).toEqual([{ artifactIds: changed.map(row => row.id), projection: 'headers' }, { artifactIds: [visible!.id] }]);
+        const applied = store.getState().artifacts;
+        expect(applied[visible!.id]?.body).toBe('Receipt body 0');
+        expect(applied[cached!.id]?.body).toBeUndefined();
+        expect(applied[closed!.id]?.body).toBeUndefined();
+        expect(changed.map(row => applied[row.id]?.headerVersion)).toEqual([2, 2, 2]);
     });
 
     it.each(['failed', 'executed'] as const)('keeps the authoritative %s approval receipt through a header-first Account change', async status => {
@@ -110,7 +160,7 @@ describe('Artifact body hydration publications', () => {
                 : Response.json({ items: [{ artifactId: changed.id, ok: true, artifact: changed, recipientCensus: null }] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request, artifactIds: [changed.id],
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request, artifactIds: [changed.id],
             getCurrentArtifacts: () => store.getState().artifacts, deleteArtifact: store.getState().deleteArtifact });
 
         expect(requests).toEqual([{ artifactIds: [changed.id], projection: 'headers' }, { artifactIds: [changed.id] }]);
@@ -159,7 +209,7 @@ describe('Artifact body hydration publications', () => {
                 : { artifactId, ok: true, artifact: current.get(artifactId)!, recipientCensus: null });
         });
         try {
-            await fetchAndApplyArtifactChanges({ credentials: { token: 'terminal-projection-fixture' },
+            await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, credentials: { token: 'terminal-projection-fixture' },
                 artifactIds: Object.values(ids), request, encryption: null, artifactDataKeys: new Map(),
                 getCurrentArtifacts: () => store.getState().artifacts, applyArtifacts: store.getState().applyArtifacts,
                 deleteArtifact: store.getState().deleteArtifact });
@@ -176,7 +226,7 @@ describe('Artifact body hydration publications', () => {
                 { approval: discussion[0]!, serverId: target.serverId }));
             const executed = await renderScreen(React.createElement(ApprovalRequesterThreadCard,
                 { approval: discussion[1]!, serverId: target.serverId }));
-            expect(failed.findByTestId('approval-requester-thread-receipt-failed')).not.toBeNull();
+            expect(failed.findByTestId('approval-requester-thread-receipt-stale')).not.toBeNull();
             expect(executed.findByTestId('approval-requester-thread-receipt-done')).not.toBeNull();
             for (const screen of [failed, executed]) {
                 expect(screen.findByTestId('approval-requester-thread-approve')).toBeNull();
@@ -211,7 +261,7 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request,
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             getCurrentArtifacts: () => store.getState().artifacts,
             deleteArtifact: store.getState().deleteArtifact });
@@ -230,6 +280,7 @@ describe('Artifact body hydration publications', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('admits a socket approval once through unchanged list/body revalidation (%s)', async mode => {
+        await loadSyncSingletonForTests();
         const store = getStorage();
         const previous = store.getState();
         const target = { serverId: 'socket-refresh-home', sessionId: `socket-refresh-${mode}` };
@@ -248,7 +299,7 @@ describe('Artifact body hydration publications', () => {
             ownerAccountId: 'owner', access: 'owner', encryptionMode: mode, publicAudience: 'none', kind: 'other',
             header: await sealHeader(header), body: mode === 'plain'
                 ? encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) : await codec.encryptBody({ body: JSON.stringify(approval) }),
-            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         };
         const artifactDataKeys: ArtifactDataKeyCache = new Map();

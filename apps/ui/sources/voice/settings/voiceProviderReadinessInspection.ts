@@ -1,20 +1,30 @@
-import type { ConnectedServiceBindingsV1, DaemonVoiceInferenceModelStatus, PluginContributionIdentityV1, VoiceRawCredentialGrantDeclaration } from '@happier-dev/protocol';
+import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { getVoiceSessionActiveAgentRuntime } from '@/voice/session/voiceSessionStore';
+import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { type projectVoiceSelectedAgentReadiness } from '@/voice/agent/projectVoiceAgentSelection';
+import type { ConnectedServiceBindingsV1} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type { VoiceRawCredentialGrantDeclaration } from '@happier-dev/protocol/plugins/contributions/voice';
 import { VoiceRuntimePlatformSchema } from '@happier-dev/protocol/voice/realtime/capabilities';
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
-import { resolveRequiredRecipientContractApprovalDigestV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
-import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { Platform } from 'react-native';
 import type { SettingOperationContext } from '@/components/settings/catalog/settingDeclarations';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
-import { resolveAccountVoiceCredentialSourceSelection, resolveAccountVoiceCredentialStatus, resolveSelectedVoiceCredentialRawGrants } from '@/voice/credentials/accountVoiceCredential';
+import { resolveAccountVoiceCredentialSourceSelection, resolveSelectedVoiceCredentialRawGrants } from '@/voice/credentials/accountVoiceCredential';
 import { inspectRawCredentialAuthorizationReadiness } from '@/voice/credentials/rawCredentialAuthorizationClient';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
-import { projectVoiceProviderCredentialReadiness, projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
-import { projectVoiceProviderAgentRealtimePassiveSetup, projectVoiceProviderConnectedServicesCredentialFact, projectVoiceProviderPassiveSetupFacts, readVoiceProviderConnectedServicesBinding, readVoiceProviderPassiveRealtimeSetupResult, type VoiceProviderAgentRealtimePassiveSetup } from './passiveSetup';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
+import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { projectVoiceProviderAgentRealtimePassiveSetup, readVoiceProviderConnectedServicesBinding, readVoiceProviderPassiveRealtimeSetupResult, type VoiceProviderAgentRealtimePassiveSetup } from './passiveSetup';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import { readVoiceDictationNativeModelReadiness } from '@/voice/dictation/voiceDictationNativeModelReadiness';
 import { resolveVoiceDictationNativeLocalNeuralModelSelection, resolveVoiceDictationReadiness } from '@/voice/dictation/voiceDictationReadiness';
 import { storage } from '@/sync/domains/state/storage';
@@ -26,25 +36,26 @@ import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMeta
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { getEnabledAgentIds } from '@/agents/catalog/enabled';
-import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
-import { readReusableDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { projectVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
-import { resolveVoiceConnectedAccountTargetEligibility, type VoiceConnectedAccountTargetEligibility } from '@/voice/credentials/sourceEligibility';
+import { loadDaemonMergedProjectionInputs, readReusableDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { loadHomeTeamCredentialModelCatalog } from '@/hooks/teams/homeTeamCredentialModelCatalog';
+import { describeProviderModels } from '@/providers/actions/client';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
+import { resolveVoiceConfiguredAgentTarget } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
+import { resolveVoiceConnectedAccountTargetEligibility } from '@/voice/credentials/sourceEligibility';
 import { readDeviceSpeechRecognitionAvailability } from '@/voice/input/deviceSpeechRecognitionAvailability';
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { projectHostedModeAvailabilityReadiness, resolveVoicePassiveSetupReadiness, resolveVoiceProviderCredentialFact } from '@/voice/registry/readiness';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
-import { readDaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
 import { readPassiveBrowserWebSpeechCapability } from './browserWebSpeechCapability';
-import { projectLocalConversationProviderReadiness, projectLocalConversationReadinessFacts } from './projectLocalConversationReadinessFacts';
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
-import { resolveVoiceDaemonDirectRouteAvailability, resolveVoiceDaemonModelAvailabilityFromCatalogState, resolveVoiceProviderLocalAvailability } from './voiceProviderLocalAvailability';
+import { projectVoiceConversationAgentSelection, projectVoiceConversationReadiness } from './projectVoiceConversationReadiness';
+import { resolveVoiceDaemonDirectRouteAvailability, resolveVoiceDaemonModelAvailabilityFromCatalogState, resolveVoiceDaemonModelKindAvailabilityFromCatalogState, resolveVoiceProviderLocalAvailability } from './voiceProviderLocalAvailability';
 import type { VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
-import { captureDaemonVoiceModelCatalogObservation } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
+import { captureDaemonVoiceModelCatalogObservation, readDaemonVoiceModelCatalogErrorCode } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 export type VoiceRawSpeechReadinessTarget = Readonly<{
     providerId: string;
@@ -54,10 +65,9 @@ export type VoiceRawSpeechReadinessTarget = Readonly<{
 
 /** Canonical selected speech credential targets, shared by page checks and Actions. */
 export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, 'voice' | 'voiceSettingsV1' | 'secrets'>, registry: VoiceProviderRegistry, machineId: string | null, purpose: 'conversation' | 'dictation', connectedPurposes: ConnectedPurposeCatalogV1 | null): readonly VoiceRawSpeechReadinessTarget[] | null {
-    const runtime = purpose === 'dictation' ? createVoiceDictationRuntimeSettingsSnapshot(settings) : settings;
-    const config = purpose === 'conversation'
-        ? resolveLocalVoiceAdapterSettingsFromVoice(settings.voice).config
-        : resolveLocalVoiceAdapterSettings(runtime).config;
+    const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings(settings, registry) : null;
+    if (dictation?.source === 'hosted') return [];
+    const config = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? settings.voice).config;
     const providerIds = purpose === 'dictation' ? [parseLocalVoiceSttSettings(config.stt).provider]
         : [parseLocalVoiceSttSettings(config.stt).provider, parseLocalVoiceTtsSettings(config.tts).provider];
     const targets: VoiceRawSpeechReadinessTarget[] = [];
@@ -131,17 +141,18 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const registry = createDefaultVoiceProviderRegistry();
     const parsedPlatform = VoiceRuntimePlatformSchema.safeParse(Platform.OS);
     const platform = parsedPlatform.success ? parsedPlatform.data : 'unknown';
-    const runtimeSettings = purpose === 'dictation' ? createVoiceDictationRuntimeSettingsSnapshot(settings) : settings;
-    const localConfig = resolveLocalVoiceAdapterSettings(runtimeSettings).config;
+    const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings(settings, registry) : null;
+    const localAdapter = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
+    const localConfig = localAdapter.config;
     const stt = parseLocalVoiceSttSettings(localConfig.stt);
     const tts = parseLocalVoiceTtsSettings(localConfig.tts);
-    const localSelected = voice.providerId === 'local_conversation' || voice.providerId === 'local_direct';
-    const requireStt = (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
+    const localSelected = voice.providerId === 'local_conversation';
+    const requireStt = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
         && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
     const requireTts = purpose === 'conversation' && localSelected && tts.provider === 'local_neural'
         && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
-    const [hostedEnabled, voiceAgentEnabled, daemonFeatureEnabled, accountGroupsEnabled] = await Promise.all([
-        context.isFeatureEnabled?.('voice.happierVoice') ?? false, context.isFeatureEnabled?.('voice.agent') ?? false,
+    const [hostedEnabled, daemonFeatureEnabled, accountGroupsEnabled] = await Promise.all([
+        context.isFeatureEnabled?.('voice.happierVoice') ?? false,
         context.isFeatureEnabled?.('voice.daemonInference') ?? false, context.isFeatureEnabled?.('connectedServices.accountGroups') ?? false,
     ]);
     const state = storage.getState();
@@ -150,40 +161,57 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const serverId = scope?.serverId ?? appliedServer.serverId;
     const featureSnapshot = getCachedServerFeaturesSnapshot({ serverId });
     const serverFeatures = featureSnapshot?.status === 'ready' ? featureSnapshot.features : null;
-    let models: readonly DaemonVoiceInferenceModelStatus[] = [];
-    let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
-    if ((requireStt || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
-        try {
-            const packIds = [requireStt ? stt.localNeural.assetId ?? getDefaultModelPackId('stt_sherpa') : null,
-                requireTts ? tts.localNeural.assetId ?? getDefaultModelPackId('tts_sherpa') : null]
-                .filter((id): id is string => Boolean(id));
-            models = await captureDaemonVoiceModelCatalogObservation(machine.machineId).read({
-                client: new DaemonVoiceInferenceClient(), packIds, requireNewObservation: true, isCurrent: input.isCurrent, signal: context.signal,
-            }) ?? [];
-        } catch (error) {
-            const code = readDaemonVoiceInferenceClientErrorCode(error);
-            modelError = code === 'feature_disabled' || code === 'machine_unreachable' || code === 'runtime_unavailable'
-                || code === 'unsupported_runtime_family' || code === 'request_timeout' ? code : 'internal_error';
-        }
-    }
+    const voiceAgentAvailability = resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
+        featureId: 'voice.agent', settings, snapshot: featureSnapshot ?? { status: 'loading' },
+    }));
+    const daemonFeatureAvailability = resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
+        featureId: 'voice.daemonInference', settings, snapshot: featureSnapshot ?? { status: 'loading' },
+    }));
+    const [{ models, modelError }, credentials, nativeDeviceSpeechRecognition, inspectedConnectedPurposes] = await Promise.all([
+        (async () => {
+            let models: readonly DaemonVoiceInferenceModelStatus[] = [];
+            let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
+            if ((requireStt || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
+                try {
+                    const packIds = [requireStt ? stt.localNeural.assetId ?? getDefaultModelPackId('stt_sherpa') : null,
+                        requireTts ? tts.localNeural.assetId ?? getDefaultModelPackId('tts_sherpa') : null]
+                        .filter((id): id is string => Boolean(id));
+                    models = await captureDaemonVoiceModelCatalogObservation(machine.machineId).read({
+                        client: new DaemonVoiceInferenceClient(), packIds, requireNewObservation: true, isCurrent: input.isCurrent, signal: context.signal,
+                    }) ?? [];
+                } catch (error) {
+                    modelError = readDaemonVoiceModelCatalogErrorCode(error);
+                }
+            }
+            return { models, modelError };
+        })(),
+        (requireStt || requireTts) && machine.machineId && input.isCurrent()
+            ? TokenStorage.getCredentialsForServerUrl(appliedServer.serverUrl, { serverId: appliedServer.serverId }) : null,
+        platform === 'web' || dictation?.source === 'hosted' || stt.provider !== 'device' ? 'unknown' as const
+            : import('expo-speech-recognition').then(({ ExpoSpeechRecognitionModule }) => readDeviceSpeechRecognitionAvailability(ExpoSpeechRecognitionModule), () => 'unknown' as const),
+        context.services?.readConnectedAccountPurposes?.(context.signal),
+    ]);
     const modelAvailability = resolveVoiceDaemonModelAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
         statuses: models, selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts });
     const selectedMachine = machine.machineId ? resolveMachineForActiveServerFromState(state, machine.machineId, { serverId }) : null;
-    const credentials = (requireStt || requireTts) && machine.machineId && input.isCurrent()
-        ? await TokenStorage.getCredentialsForServerUrl(appliedServer.serverUrl, { serverId: appliedServer.serverId }) : null;
-    const nativeDeviceSpeechRecognition = platform === 'web' || stt.provider !== 'device' ? 'unknown'
-        : await import('expo-speech-recognition').then(({ ExpoSpeechRecognitionModule }) => readDeviceSpeechRecognitionAvailability(ExpoSpeechRecognitionModule), () => 'unknown' as const);
-    const localAvailability = resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled, platformOs: platform,
+    const localAvailability = resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled,
+        daemonFeatureAvailability, platformOs: platform,
         browserSpeechCapability: readPassiveBrowserWebSpeechCapability({ platformOs: platform }), nativeDeviceSpeechRecognition,
         daemonModelState: modelAvailability.modelState, daemonRuntimeState: modelAvailability.runtimeState,
+        daemonSpeech: {
+            stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
+                statuses: models, kind: 'stt_sherpa', selectedPackId: stt.localNeural.assetId }),
+            tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
+                statuses: models, kind: 'tts_sherpa', selectedPackId: tts.localNeural.assetId }),
+        },
         daemonPcmCapture: resolveDaemonSpeechPcmCaptureAvailability(), daemonDirectRouteAvailability: resolveVoiceDaemonDirectRouteAvailability({
             serverFeatures, credentials, endpoint: selectedMachine?.daemonState?.peerMediation?.loopback?.endpoint ?? null }) });
     const purposeSnapshot = getConnectedAccountCatalogValue(scope, 'purposes');
-    const connectedPurposes = context.services?.readConnectedAccountPurposes
-        ? await context.services.readConnectedAccountPurposes(context.signal)
-        : purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null;
-    const resolveSavedSecret = (ref: string) => resolveSavedSecretReference(scope, settings.secrets, ref);
-    const rawTargets = purpose === 'dictation' || localSelected
+    const connectedPurposes = inspectedConnectedPurposes === undefined
+        ? purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null
+        : inspectedConnectedPurposes;
+    const resolveSavedSecret = (ref: string) => resolveSavedSecretReference(scope, settings.secrets, ref, { includeMaterial: false });
+    const rawTargets = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected)
         ? projectVoiceRawSpeechReadinessTargets(settings, registry, machine.machineId, purpose, connectedPurposes) : [];
     // A selected speech credential that cannot be resolved without the connected-purpose catalog is not "ready":
     // the Action reports the catalog unavailable instead of projecting readiness from unknown credentials.
@@ -191,7 +219,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     if (purpose === 'dictation') {
         const selection = resolveVoiceDictationNativeLocalNeuralModelSelection({ registry, settings, platform });
         const inspection = await inspectVoiceDictationSettingsReadiness({ packId: selection.packId, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
-        const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes,
+        const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes, hostedVoiceEnabled: hostedEnabled,
             executionMachineId: machine.machineId, executionMachineSelectionKind: machine.selectionKind, localAvailability,
             nativeLocalNeuralModel: inspection.nativeLocalNeuralModel ?? undefined, resolveSavedSecret,
             ...(rawTargets?.[0] && inspection.rawCredentialAuthorization ? { rawCredentialAuthorization: {
@@ -204,67 +232,96 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const projection = entry ? projectVoiceProviderSettings(entry, voice.providers[entry.providerId] ?? null) : null;
     const execution = entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.kind === 'conversation' ? entry.declaration.execution ?? null : null;
     const config = entry ? readVoiceProviderSettingsConfig(voice, entry.providerId) ?? entry.providerSettings?.defaultConfig ?? null : null;
-    const inspection = await inspectVoiceProviderReadiness({ machineId: machine.machineId,
+    const inspectionPromise = inspectVoiceProviderReadiness({ machineId: machine.machineId,
         passiveSetup: projectVoiceProviderAgentRealtimePassiveSetup(execution),
         connectedServices: readVoiceProviderConnectedServicesBinding({ providerSettings: entry?.providerSettings ?? null, providerConfig: config }),
         rawTargets, signal: context.signal, isCurrent: input.isCurrent });
-    const agent = localConfig.conversationMode === 'agent' && localConfig.agent.agentSource === 'agent' ? localConfig.agent : null;
-    const catalog = getAcpCatalogSnapshot(scope);
-    const agentProjection = readReusableDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId });
-    const projectionInputs = agentProjection?.kind === 'ready' ? agentProjection.inputs : null;
-    const agentEntries = catalog?.catalog.status === 'ready' && !catalog.stale && (!agent?.agentIdentity || projectionInputs)
-        ? getResolvedBackendCatalogEntries({ enabledAgentIds: getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }),
-            acpCatalogSnapshot: catalog.catalog, backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-            mergedProviderProjectionById: projectionInputs?.mergedProviderProjectionById,
-            mergedBackendProjectionById: projectionInputs?.mergedBackendProjectionById, discoveredBackendIds: projectionInputs?.discoveredBackendIds }) : null;
-    const agentTarget = agent ? projectVoiceConfiguredAgentTarget({ selection: agent, entries: agentEntries,
-        backendEnabledByTargetKey: settings.backendEnabledByTargetKey, mergedProviderProjectionById: projectionInputs?.mergedProviderProjectionById }) : null;
-    const localFacts = projectLocalConversationReadinessFacts({ registry, voice, voiceSettingsV1: settings.voiceSettingsV1,
-        secrets: settings.secrets, connectedPurposes, platform, localInput: localAvailability,
-        local: resolveVoiceProviderAvailability({ happierVoiceSupported: hostedEnabled, platformOs: platform, local: localAvailability }).local,
-        executionMachineId: machine.machineId, executionMachineSelectionKind: machine.selectionKind, voiceAgentEnabled,
-        voiceAgentRuntime: agentTarget === null ? 'unknown' : agentTarget.ok ? 'ready' : 'incompatible', resolveSavedSecret,
-        rawCredentialAuthorizationByContribution: Object.fromEntries((inspection.raw ?? []).map(target => [target.providerId, {
-            contribution: target.contribution, machineId: machine.machineId, realm: 'daemon' as const, phase: 'speech' as const, status: target.status }])) });
-    const contribution = entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.kind === 'conversation'
-        ? { pluginId: entry.pluginId, localId: entry.declaration.id } : null;
-    const accountCredential = entry?.accountCredentialSlot && contribution ? resolveAccountVoiceCredentialStatus({ settings, contribution,
-        credentialSlotId: entry.accountCredentialSlot.id,
-        requiredRecipientContractDigest: resolveRequiredRecipientContractApprovalDigestV1(entry.accountCredentialSlot.recipientContract), resolveSavedSecret }) : null;
-    const declaration = entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.kind === 'conversation' ? entry.declaration.credentials : null;
-    let sourceSelection: (VoiceCredentialSourceSelection & Readonly<{ connectedAccountEligibility: VoiceConnectedAccountTargetEligibility }>) | null = null;
-    if (contribution && declaration) {
-        try {
-            const source = resolveAccountVoiceCredentialSourceSelection({ settings, connectedPurposes, contribution,
-                credentialSlotId: declaration.slot.id, purpose: { consumer: contribution, purpose: declaration.slot.purpose }, machineId: null }).selection;
-            sourceSelection = { ...source, connectedAccountEligibility: source.kind === 'connectedAccount'
-                ? resolveVoiceConnectedAccountTargetEligibility({ target: source.target,
-                    declaredServices: declaration.sources.flatMap(candidate => candidate.kind === 'connectedAccount'
-                        ? [typeof candidate.service === 'string' ? { pluginId: contribution.pluginId, localId: candidate.service } : candidate.service] : []),
-                    accounts: state.profile.connectedAccountsV4 ?? [], groups: state.profile.connectedAccountGroupsV4 ?? [], resolveAuthentication: getConnectedAccountAuthentication }) : 'unusable' as const };
-        } catch { sourceSelection = null; }
-    }
-    const credential = entry ? resolveVoiceProviderCredentialFact({ sourceKind: entry.source.kind,
-        projectedCredential: projectVoiceProviderCredentialReadiness(entry, voice.providers[entry.providerId] ?? null, {
-            sourceSelection, savedSecret: { status: accountCredential?.status === 'unknown' ? 'unknown' : accountCredential?.status === 'ready' ? 'ready' : 'missing' } }),
-        hasAccountCredentialSlot: Boolean(entry.accountCredentialSlot), hasAccountCredentialReference: accountCredential?.status === 'ready',
-        accountCredentialApprovalRequired: entry.source.kind === 'external' && accountCredential?.status === 'review_required' }) : 'unknown';
-    const passiveFacts = projectVoiceProviderPassiveSetupFacts({ execution, executionMachineId: machine.selectedMachineId,
+    const agentReadinessPromise = (async () => {
+        const needsAgent = voice.providerId === 'local_conversation' && localConfig.conversationMode === 'agent';
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const agentLifetime = lifetime && areAccountSettingsScopesEqual(scope, lifetime.scope) ? lifetime : null;
+        const agentMachineId = needsAgent && voiceAgentAvailability === 'available' ? machine.machineId : null;
+        const catalog = getAcpCatalogSnapshot(scope);
+        const agentProjection = readReusableDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId,
+            sections: DAEMON_AGENT_CATALOG_SECTIONS });
+        let projectionInputs = agentProjection?.kind === 'ready' ? agentProjection.inputs : null;
+        const rememberedAgent = readLastUsedBackendSelection(scope);
+        const selectAgent = (resolvedConfiguredTarget?: ReturnType<typeof projectVoiceConversationAgentSelection>['configuredAgentTarget']) =>
+            projectVoiceConversationAgentSelection({ voice, presentation: 'inspection', localAdapter, backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
+                rememberedAgent, acpCatalogSnapshot: catalog?.catalog.status === 'ready' && !catalog.stale ? catalog.catalog : undefined,
+                daemonMergedProjectionInputs: projectionInputs, resolvedConfiguredTarget });
+        let agentSelection = selectAgent();
+        const agent = agentSelection.configuredAgent;
+        let agentTarget = agentSelection.configuredAgentTarget;
+        if (agent && !agentTarget?.ok && agentMachineId && agentLifetime && input.isCurrent()) {
+            // A configured ACP or contributed Agent may need its catalog before it can be addressed.
+            agentTarget = await resolveVoiceConfiguredAgentTarget({
+                selection: agent, machineId: agentMachineId, accountScope: agentLifetime.scope, signal: context.signal,
+            });
+            const admitted = readReusableDaemonMergedProjectionCacheEntry({ machineId: agentMachineId, serverId,
+                accountLifetime: agentLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS });
+            if (admitted?.kind === 'ready') projectionInputs = admitted.inputs;
+            agentSelection = selectAgent(agentTarget);
+        }
+        const { selectedAgent } = agentSelection;
+        const refreshPromise = selectedAgent && agentMachineId && agentLifetime && input.isCurrent()
+            ? refreshMachineAgents({
+                serverId, machineId: agentMachineId, accountLifetime: agentLifetime, target: selectedAgent,
+                force: true, signal: context.signal,
+            }) : Promise.resolve();
+        const selectedModel = needsAgent && localConfig.agent.chatModelSource === 'custom' ? localConfig.agent.chatModelSelection : null;
+        const modelRoutePromise = (async (): Promise<Parameters<typeof projectVoiceSelectedAgentReadiness>[2]['modelRoute']> => {
+            if (selectedModel && ('kind' in selectedModel || selectedModel.providerConnectionId)
+                && selectedAgent && agentMachineId && agentLifetime && input.isCurrent()) {
+                const agentTargetKey = buildBackendTargetKeyV2(selectedAgent);
+                const declarations = await loadDaemonMergedProjectionInputs({ machineId: agentMachineId, serverId,
+                    accountLifetime: agentLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+                const declarationContext = providerDeclarationContext(agentMachineId, declarations?.pluginProjectionV2);
+                const teamCatalog = 'kind' in selectedModel ? await loadHomeTeamCredentialModelCatalog({
+                    scope: agentLifetime.scope, agentTargetKey, machineId: agentMachineId, declarationContext, signal: context.signal,
+                    assertCurrent: () => {
+                        if (!input.isCurrent() || !agentLifetime.isCurrent()) {
+                            throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+                        }
+                    },
+                }) : null;
+                const personalProvidersEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'providers', settings,
+                    snapshot: featureSnapshot ?? { status: 'loading' }, scope: { scopeKind: 'spawn', serverId } })?.state === 'enabled';
+                const modelProjection = teamCatalog || personalProvidersEnabled ? await describeProviderModels({ machineId: agentMachineId, serverId, agentTargetKey,
+                    mode: 'picker',
+                    ...('providerConnectionId' in selectedModel ? { currentSelection: selectedModel } : {}),
+                    ...(teamCatalog ? { teamCredentialResources: [...teamCatalog.resources] } : {}),
+                }) : null;
+                return { selection: selectedModel, agentTargetKey, declarationContext,
+                    providerSources: personalProvidersEnabled && modelProjection?.status === 'success' ? modelProjection.groups : [],
+                    teamCredentialResources: modelProjection?.status === 'success' ? modelProjection.teamCredentialResources : [],
+                    teamCredentialResourceStatusByKey: teamCatalog?.resourceStatusByKey };
+            }
+        })();
+        const [, modelRoute] = await Promise.all([refreshPromise, modelRoutePromise]);
+        return { agentMachineId, agentLifetime, agentSelection, modelRoute };
+    })();
+    const [inspection, { agentMachineId, agentLifetime, agentSelection, modelRoute }] = await Promise.all([
+        inspectionPromise, agentReadinessPromise,
+    ]);
+    const observedAgents = agentMachineId && agentLifetime
+        ? readMachineAgentsForScope(agentLifetime, agentMachineId) : EMPTY_MACHINE_AGENTS;
+    const projected = projectVoiceConversationReadiness({ registry, presentation: 'inspection', settings, connectedPurposes, platform,
+        availability: resolveVoiceProviderAvailability({ happierVoiceSupported: hostedEnabled, platformOs: platform, local: localAvailability }),
+        happierVoiceSupported: hostedEnabled, localInput: localAvailability,
+        executionMachineId: machine.machineId, executionMachineSelectedId: machine.selectedMachineId,
         executionMachineSelectionKind: machine.selectionKind, executionMachineOnline: machine.machineId !== null,
-        runtimeCapabilityResult: null, passiveRealtimeSetupResult: inspection.passive });
-    const passiveCredential = projectVoiceProviderConnectedServicesCredentialFact({ providerSettings: entry?.providerSettings ?? null,
-        providerConfig: config, accountProfileConnectedServicesV2: state.profile.connectedServicesV2 ?? [],
-        labelsByKey: getConnectedMetadataCatalog(scope).labelsByKey, accountGroupsEnabled });
-    const readiness = resolveVoicePassiveSetupReadiness({ registry, providerId: voice.providerId, role: entry?.roles[0] ?? 'realtime_conversation',
-        platform, modeId: projection?.modeId, settingsRequirements: projection?.requirements, credentialSourceKind: sourceSelection?.kind,
-        passiveSetupUnavailable: inspection.passive?.status === 'unavailable', facts: localSelected ? localFacts : {
-            settings: projection?.status ?? 'unknown', serverFeature: hostedEnabled ? 'ready' : 'missing', endpoint: localFacts.endpoint,
-            runtime: passiveFacts.runtime ?? localFacts.runtime, model: localFacts.model,
-            executionMachine: machine.selectionKind === 'selected_unknown' ? 'unknown' : sourceSelection?.kind === 'connectedAccount' ? machine.selectionKind === 'selected_unreachable' ? 'incompatible' : machine.machineId ? 'ready' : 'missing'
-                : passiveFacts.executionMachine ?? 'missing', credential: passiveCredential ?? passiveFacts.credential ?? credential } });
-    const selectedReadiness = projectHostedModeAvailabilityReadiness({ providerId: voice.providerId ?? '', role: readiness.role,
-        modeId: projection?.modeId ?? null, hostedEnabled }) ?? (voice.providerId === 'local_conversation'
-            ? projectLocalConversationProviderReadiness(localFacts, readiness) : readiness);
+        voiceAgentAvailability, agentSelection, observedAgents,
+        agentContext: { serverId, machineId: machine.machineId, modelRoute, activeRuntime: getVoiceSessionActiveAgentRuntime(scope) },
+        resolveSavedSecret, rawCredentialAuthorizationByContribution: Object.fromEntries((inspection.raw ?? []).map(target => [target.providerId, {
+            contribution: target.contribution, machineId: machine.machineId, realm: 'daemon' as const, phase: 'speech' as const, status: target.status }])),
+        resolveConnectedAccountEligibility: (selection, declaredServices) => resolveVoiceConnectedAccountTargetEligibility({
+            target: selection.target, declaredServices, accounts: state.profile.connectedAccountsV4 ?? [],
+            groups: state.profile.connectedAccountGroupsV4 ?? [], resolveAuthentication: getConnectedAccountAuthentication }),
+        connectedServices: { accountProfileConnectedServicesV2: state.profile.connectedServicesV2 ?? [],
+            labelsByKey: getConnectedMetadataCatalog(scope).labelsByKey, accountGroupsEnabled },
+        passiveRealtimeSetupResult: inspection.passive });
+    const { localFacts, readiness: selectedReadiness } = projected;
     return { providerId: voice.providerId, machineId: machine.machineId, settings: projection,
         passiveRealtimeSetup: inspection.passive, rawCredentialAuthorization: inspection.raw, models, readiness: selectedReadiness,
         roles: localSelected ? { hear: localFacts.speechReadiness.hear, think: localFacts.thinkReadiness, speak: localFacts.speechReadiness.speak }

@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import * as z from 'zod/mini';
+import { migrateLegacySessionAgentSpawnPolicyV1 } from './sessionAgentSpawnPolicyV1.js';
+import * as z from '../../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { removeTransferredProfileSourcesV1 } from '../../profiles/read.js';
 import { SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
@@ -18,6 +19,7 @@ import {
   ACCOUNT_SETTING_DEFINITIONS,
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
   isRetiredAccountSettingsRootKey,
+  migrateLegacyScmCommitMessageRunner,
   parseRetainedAccountSettingsEntitySourceV1,
   UNSAFE_ACCOUNT_SETTINGS_ROOT_KEYS,
   type AccountSettingKey,
@@ -190,7 +192,9 @@ export function applyAccountSettingsHistoryRestoreV1(
   if (historicalRaw === null || typeof historicalRaw !== 'object' || Array.isArray(historicalRaw)) {
     return invalid('contentUnreadable');
   }
-  let historical = historicalRaw as Readonly<Record<string, unknown>>;
+  const historicalSettings = { ...historicalRaw };
+  migrateLegacyScmCommitMessageRunner(historicalSettings);
+  let historical: Readonly<Record<string, unknown>> = historicalSettings;
   if (authority) {
     // Extract each recorded genuine policy before entity contraction removes
     // its old container; never substitute the latest document's preference.
@@ -220,8 +224,10 @@ export function applyAccountSettingsHistoryRestoreV1(
     // require its result to satisfy current write admission below.
     // Policy input remains strict: a forgiving display reader must never turn
     // malformed historical authority into a newly granted default.
+    const policyValue = key === 'sessionAgentSpawnPolicyV1'
+      ? migrateLegacySessionAgentSpawnPolicyV1(historicalValue) : historicalValue;
     const stored = definition.classification === 'policy'
-      ? definition.parseMutationValue(historicalValue)
+      ? definition.parseMutationValue(policyValue)
       : definition.parseStoredValue(historicalValue);
     if (!stored.success) return invalid(stored.reason);
     const parsed = definition.parseMutationValue(stored.data);

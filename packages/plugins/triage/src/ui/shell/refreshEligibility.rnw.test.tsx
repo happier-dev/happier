@@ -125,7 +125,7 @@ function rateLimitedListResult(
         exhausted: false,
     });
     const configured = (sourceInstanceId: string, displayLabel: string) => ({
-        sourceInstanceId,
+        sourceInstanceId, configurationRowId: sourceInstanceId,
         source: SOURCE,
         displayLabel,
         available: true,
@@ -185,7 +185,7 @@ async function executeAction(
     }
     if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return { v: 1, pins: [] };
     if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) {
-        return { v: 1, availability: 'absent', views: [], selectedViewId: null, revision: 'revision-1' };
+        return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
     }
     throw new Error(`unexpected action ${action}`);
 }
@@ -283,16 +283,13 @@ describe('the Refresh control while a source has asked us to wait', () => {
         expect(await refreshDisabled(shell)).toBe(false);
     });
 
-    it('refuses the empty screen\u2019s own retry control on the same answer', async () => {
-        // With no rows, the page offers a second Refresh beside its empty
-        // state. One page, one decision about whether a read may happen: a
-        // control that stayed pressable here would spend a press the
-        // coordinator silently refuses.
+    it('withholds the empty shell retry while its source is paced', async () => {
         const shell = await mountShell({ rows: 'none' });
 
-        const controls = await shell.getAllByRole('button', { name: 'Refresh' });
-        expect(controls.length).toBeGreaterThan(1);
-        expect(controls.every((control) => control.state?.disabled === true)).toBe(true);
+        expect(await refreshDisabled(shell)).toBe(true);
+        await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-toolbar"] [aria-label="1 source needs attention"]')?.textContent).toContain('Review');
     });
 
     it('does not wake while the refusal is still running', async () => {

@@ -1,5 +1,9 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
+import { t } from '@/text';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { IModal } from '@/modal';
 import { createMachineFixture, createSessionListRenderableSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -11,6 +15,7 @@ import { readNewSessionDraftProjectionFromRepository } from '@/components/sessio
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -34,6 +39,15 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({});
 });
+// Counting probe only: the real projection runs; the test counts how often the tree is rebuilt.
+const treeBuilds = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./projectsTreeRows', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./projectsTreeRows')>();
+    return { ...actual, buildProjectsTreeProjects: (...args: Parameters<typeof actual.buildProjectsTreeProjects>) => {
+        treeBuilds.count += 1;
+        return actual.buildProjectsTreeProjects(...args);
+    } };
+});
 const { useProjectsListModel } = await import('./useProjectsListModel');
 const { ProjectsTree } = await import('./ProjectsTree');
 const { buildProjectsTreeRows } = await import('./projectsTreeRows');
@@ -52,7 +66,11 @@ beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Projects Home', serverUrl: 'https://projects-menu.test', accountId: 'account-a' });
     rows = [{ key: { kind: 'workspace-ref', serverId, id: 'ref' }, revision: 0, content: { t: 'plain', v: {
         key: { kind: 'workspace-ref', serverId, id: 'ref' }, value: { id: 'ref', serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 },
-    } } }];
+    } } }, {
+        // The person added this Project (owner 11-08: the list holds Projects the person added).
+        key: { kind: 'project-organization', serverId, projectKey: 'anchor' }, revision: 0, content: { t: 'plain', v: {
+            key: { kind: 'project-organization', serverId, projectKey: 'anchor' }, value: { hidden: false } } },
+    }];
     homes.answer(serverId, 'POST /v1/account/project-rows/list', { select: () => ({ body: { status: 'listed', coverage: 'complete', rows } }) });
     homes.answer(serverId, mutationPath, { select: input => {
         const request = ProjectAccountRowMutationRequestV1Schema.parse(input);
@@ -61,9 +79,18 @@ beforeEach(async () => {
         return { body: { status: 'updated', rows: changed, cursor: 1 } };
     } });
     homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
-    homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
+    // An empty Account answers its bootstrap reads, so no failed read retries
+    // in the background while a test counts requests.
+    for (const path of ['/v2/cursor', '/v2/sessions', '/v2/sessions/active', '/v2/sessions/metadata-upgrades', '/v2/session-organization']) {
+        const response = createEmptyAccountBootstrapHttpResponse(path);
+        if (!response) throw new Error(`Missing canonical Account bootstrap fixture: ${path}`);
+        homes.answer(serverId, path, { body: await response.json() });
+    }
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://projects-menu.test')!.token! });
+    // Background bootstrap must settle before request counting starts.
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     storage.getState().activateProjectAccountRowsScope({ serverId, accountId: 'account-a' });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     expect(await createDefaultActionExecutor().execute('projects.list', { serverId }))
@@ -78,6 +105,67 @@ afterEach(async () => {
     await disconnectActiveServerConnection(); await homes.reset();
 });
 
+function expectRemovalFailureDetails(alerts: MockInstance<IModal['alert']>, outcome: unknown) {
+    const failure = ActionExecuteFailureSchema.parse(outcome);
+    expect(failure).toMatchObject({ errorCode: 'action_disabled', requestId: expect.any(String) });
+    const details = alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+    expect(details?.onPress).toBeTypeOf('function');
+    details?.onPress?.();
+    expect(readActionFailureDetails(alerts.mock.calls.at(-1)?.[1])).toMatchObject({
+        code: failure.errorCode, requestId: failure.requestId,
+    });
+}
+
+describe('separating a checkout after its Home learns its identity', () => {
+    it('keeps the separated checkout listed when its stored server id is a profile alias', async () => {
+        const { setServerProfileIdentityForUrl, areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+        await act(async () => {
+            await setServerProfileIdentityForUrl('https://projects-menu.test', 'srv_projects-home-identity');
+        });
+        expect(areServerProfileIdentifiersEquivalent(serverId, 'srv_projects-home-identity')).toBe(true);
+        const hook = await renderHook(() => useProjectsListModel());
+        try {
+        const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
+        expect(ref.serverId).toBe(serverId);
+        homes.requests.length = 0;
+        await act(async () => { await hook.getCurrent().groupCheckouts([ref], 'self'); });
+        expect(homes.requests.filter(request => request.path === mutationPath)).toHaveLength(2);
+        expect(rows.filter(row => row.key.kind === 'project-organization')).toContainEqual(expect.objectContaining({ key: { kind: 'project-organization', serverId, projectKey: 'ref' } }));
+        expect(hook.getCurrent().groups.projectGroups.flatMap(group => group.items).map(item => item.id)).toContain('ref');
+        } finally { await hook.unmount(); }
+    });
+});
+
+describe('"From your sessions" (TL-A 11-08)', () => {
+    it('offers every folder a Session ran in that no checkout covers, on any Machine, and adds one through Project Open', async () => {
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
+        const ran = (id: string, machineId: string, path: string, updatedAt: number) =>
+            createSessionListRenderableSessionFixture({ id, updatedAt, metadata: { machineId, path } });
+        await act(async () => {
+            storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                // Inside the person's checkout /repo: already their Project.
+                inside: ran('inside', 'machine', '/repo/packages/app', 30),
+                // No SCM, so no automatic checkout: the folder alone.
+                scratch: ran('scratch', 'machine', '/tmp/forge-qa-scratch', 20),
+                // A Machine this Home no longer lists still names its folder.
+                elsewhere: ran('elsewhere', 'gone-machine', '/srv/notes', 10),
+            } } });
+        });
+        const hook = await renderHook(() => useProjectsListModel());
+        const offered = hook.getCurrent().fromSessions!.read();
+        expect(offered.map(project => [project.name, project.checkouts[0]!.machineId])).toEqual([
+            ['forge-qa-scratch', 'machine'],
+            ['notes', 'gone-machine'],
+        ]);
+        await act(async () => { hook.getCurrent().fromSessions!.onAdd(offered[0]!.key); });
+        // Desktop opens Project Open as a dialog over the list, with the folder's draft.
+        const { Modal } = await import('@/modal');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
+        expect(vi.mocked(Modal.show).mock.calls.at(-1)![0]).toMatchObject({ props: { routeParams: { serverId } } });
+        await hook.unmount();
+    });
+});
+
 describe('PF3 real Projects model → tree cost', () => {
     async function mountTree() {
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
@@ -85,7 +173,8 @@ describe('PF3 real Projects model → tree cost', () => {
         const workspaceRefs = Array.from({ length: 150 }, (_, index) => ({
             id: index === 0 ? 'ref' : `ref-${index}`, serverId, machineId: machine.id,
             rootPath: index === 0 ? '/repo' : `/repo-${index}`,
-            projectKey: index === 0 ? 'anchor' : `project-${index}`, createdAtMs: 1,
+            // Projects the person opened: the list holds Projects the person added (owner 11-08).
+            projectKey: index === 0 ? 'anchor' : `project-${index}`, createdAtMs: 1, lastOpenedAtMs: 1,
         }));
         applyProjectAccountRowsFixture(storage, { workspaceRefs });
         const counts = { modelRenders: 0, treeCommits: 0, rowBodies: new Map<string, number>() };
@@ -175,6 +264,34 @@ describe('PF3 real Projects model → tree cost', () => {
 });
 
 describe('Projects model Action admission', () => {
+    // Owner 11-15 (MOBILE-FIX-1115 H6): rows read "Loading… · /path". A Machine whose name is still loading has no
+    // name yet: the row leaves it out rather than printing the placeholder, or calling it unlisted.
+    it('gives a Machine whose name is still loading no name, never the loading placeholder', async () => {
+        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        storage.getState().applyMachines([{ ...machine, metadata: null, availability: undefined }], true, { sourceServerId: serverId });
+        const hook = await renderHook(() => useProjectsListModel());
+        const { t } = await import('@/text');
+        const name = hook.getCurrent().treeProjects[0]?.checkouts[0]?.machineName;
+        expect(name).not.toBe(t('common.loading'));
+        expect(name).not.toBe(t('machine.unlistedMachine'));
+        expect(name).toBeNull();
+        await hook.unmount();
+    });
+
+    // QA-WAVE-1115 (H6): the phone list named ~38 listed Machines "Removed machine" for ~20 s on first load, while the
+    // Home's Machine list was still arriving. Missing from a list that is still loading is resolving, not removed.
+    it('keeps a Machine missing from a Machine list still loading unnamed, and calls it removed only once the list settles', async () => {
+        const other = createMachineFixture({ id: 'other', activeAt: Date.now() });
+        storage.setState({ machines: { other }, machineListByServerId: { [serverId]: [other] },
+            machineListStatusByServerId: { [serverId]: 'loading' } });
+        const hook = await renderHook(() => useProjectsListModel());
+        const { t } = await import('@/text');
+        expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.machineName ?? null).toBeNull();
+        await act(async () => { storage.setState({ machineListStatusByServerId: { [serverId]: 'idle' } }); });
+        expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.machineName).toBe(t('machine.unlistedMachine'));
+        await hook.unmount();
+    });
+
     it('uses canonical display names while Machine content is hydrating and follows name updates without fetching', async () => {
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
         const hydrating = { ...machine, metadata: null, availability: undefined };
@@ -217,7 +334,8 @@ describe('Projects model Action admission', () => {
         const workspaceRefs = Array.from({ length: 150 }, (_, index) => ({
             id: index === 0 ? 'ref' : `ref-${index}`, serverId, machineId: machine.id,
             rootPath: index === 0 ? '/repo' : `/repo-${index}`,
-            projectKey: index === 0 ? 'anchor' : `project-${index}`, createdAtMs: 1,
+            // Projects the person opened: the list holds Projects the person added (owner 11-08).
+            projectKey: index === 0 ? 'anchor' : `project-${index}`, createdAtMs: 1, lastOpenedAtMs: 1,
         }));
         rows = workspaceRefs.map((ref): ProjectAccountRowV1 => {
             const key = { kind: 'workspace-ref' as const, serverId, id: ref.id };
@@ -235,6 +353,33 @@ describe('Projects model Action admission', () => {
             });
         }
         expect(renders - before).toBe(0);
+        await hook.unmount();
+    });
+
+    it('does not rebuild the Projects tree for Machine daemon publications that change no fact the tree shows', async () => {
+        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const scope = { serverId, accountId: 'account-a' };
+        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        observeMachinePresenceForTest(scope, [machine.id]);
+        const hook = await renderHook(() => useProjectsListModel());
+        expect(hook.getCurrent().treeProjects).toHaveLength(1);
+        const before = treeBuilds.count;
+        for (let index = 1; index <= 5; index += 1) {
+            await act(async () => {
+                storage.getState().applyMachines([{ ...machine, activeAt: machine.activeAt + index,
+                    daemonStateVersion: (machine.daemonStateVersion ?? 0) + index,
+                    daemonState: { status: 'running', resources: { publication: index } } }], false, { sourceServerId: serverId });
+                observeMachinePresenceForTest(scope, [machine.id]);
+            });
+        }
+        expect(treeBuilds.count - before).toBe(0);
+        // A fact the tree shows (the Machine's home directory) still rebuilds it.
+        await act(async () => {
+            storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, homeDir: '/Users/moved' },
+                metadataVersion: (machine.metadataVersion ?? 0) + 1 }], false, { sourceServerId: serverId });
+        });
+        expect(treeBuilds.count - before).toBeGreaterThan(0);
         await hook.unmount();
     });
 
@@ -277,7 +422,7 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
-    it('New session here obeys the authoring Action policy before writing or opening a draft', async () => {
+    it('New session here obeys the authoring Action policy and keeps its Project draft local until the person writes', async () => {
         await homes.requireUiApproval(serverId, 'session.authoring.open');
         const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const scope = { serverId, accountId: 'account-a' };
@@ -307,8 +452,23 @@ describe('Projects model Action admission', () => {
         if (!approvedId || approvedId === rejectedId) throw new Error('Expected a fresh exact authoring request');
         expect(await executor.execute('approval.request.decide', { artifactId: approvedId, decision: 'approve' }, { surface: 'ui', serverId }))
             .toMatchObject({ ok: true, result: { status: 'executed' } });
-        expect(listNewSessionDraftProjections(scope)).toHaveLength(before.length + 1);
+        // Project placement is opener context: the composer opens on it, but no Account draft exists until the person writes.
         expect(routerPush).toHaveBeenCalledTimes(1);
+        const draftId = String(routerPush.mock.calls[0]?.[0]?.params?.draftId);
+        // The remote no-write count is proven at the seed owner (`newSessionSeedComposer.test.ts`); here: no kept draft.
+        expect(listNewSessionDraftProjections(scope)).toHaveLength(before.length);
+        expect(readNewSessionDraftProjectionFromRepository({ scope, draftId })?.draft)
+            .toMatchObject({ selectedMachineId: 'machine', selectedPath: '/repo', targetServerId: serverId });
+        const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
+        const { flushSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
+        await act(async () => {
+            owner.replaceDocument({ ...owner.read().document, text: 'Start in this Project' });
+            await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        });
+        expect(listNewSessionDraftProjections(scope)).toHaveLength(before.length + 1);
+        expect(readNewSessionDraftProjectionFromRepository({ scope, draftId })?.draft)
+            .toMatchObject({ selectedMachineId: 'machine', selectedPath: '/repo', input: 'Start in this Project' });
         expect(storage.getState().sessions).toBe(sessionsBefore);
         await hook.unmount();
     });
@@ -325,6 +485,22 @@ describe('Projects model Action admission', () => {
         const heartbeat = { ...machine, activeAt: Date.now() };
         await act(async () => { storage.setState({ machines: { machine: heartbeat }, machineListByServerId: { [serverId]: [heartbeat] } }); });
         expect(online()).toBe(true);
+        await hook.unmount();
+    });
+
+    it('presents the typed Forget refusal instead of a generic removal failure', async () => {
+        const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            'projects.workspace.forget': { disabledSurfaces: ['ui'] },
+        } }) };
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settings, 1);
+        homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        const hook = await renderHook(() => useProjectsListModel());
+        const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
+        let outcome: unknown;
+        await act(async () => { outcome = await hook.getCurrent().removeProject(ref); });
+        expectRemovalFailureDetails(alerts, outcome);
+        expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).not.toBeNull();
         await hook.unmount();
     });
 
@@ -367,6 +543,24 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
+    it('opens a managed row in place through the shared row creation action instead of starting on its controller', async () => {
+        const ref = ProjectAccountWorkspaceRefV1Schema.parse({ v: 2, kind: 'managed', id: 'guest-checkout',
+            serverId, projectKey: 'anchor', managedId: 'guest', controller: { machineId: 'machine', installationId: 'install' },
+            rootPath: '/repo', createdAtMs: 1 });
+        const key = { kind: 'workspace-ref' as const, serverId, id: ref.id };
+        rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: ref } } });
+        const prior = rows[0]?.content;
+        if (prior?.t !== 'plain') throw new Error('Expected the same-path controller checkout');
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [ProjectAccountWorkspaceRefV1Schema.parse(prior.v.value), ref] });
+        const hook = await renderHook(() => useProjectRowCreationActions(useProjectsListModel()));
+        await act(async () => { await hook.getCurrent().newSession(ref); });
+        expect(routerPush).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }) });
+        const draftId = String(routerPush.mock.calls[0]?.[0]?.params?.draftId);
+        expect(readNewSessionDraftProjectionFromRepository({ scope: { serverId, accountId: 'account-a' }, draftId })?.draft)
+            .toMatchObject({ sessionPlacement: { kind: 'in_place', workspace: { kind: 'managed', workspaceId: ref.id, managedId: 'guest' } } });
+        await hook.unmount();
+    });
+
     it('renames, clears the label and pins the existing anchor through the admitted metadata Action', async () => {
         const hook = await renderHook(() => useProjectsListModel());
         const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
@@ -378,8 +572,15 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
-    it('routes paused relationship termination through its Action before Forget changes accepted rows', async () => {
-        await homes.requireUiApproval(serverId, 'workspace.sync.relationship.terminate');
+    it.each([false, true])('keeps linked Forget intact on Stop approval or refusal (disabled=%s)', async disabled => {
+        if (disabled) {
+            const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                'workspace.sync.relationship.terminate': { disabledSurfaces: ['ui'] },
+            } }) };
+            storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settings, 1);
+            homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
+        } else await homes.requireUiApproval(serverId, 'workspace.sync.relationship.terminate');
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
         const target = { id: 'target', serverId, machineId: 'other', rootPath: '/target', projectKey: 'anchor', createdAtMs: 1 };
         const targetKey = { kind: 'workspace-ref' as const, serverId, id: 'target' };
         const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
@@ -403,6 +604,12 @@ describe('Projects model Action admission', () => {
         expect(storage.getState().projectAccountRows?.relationships).toHaveLength(1);
         let outcome: unknown;
         await act(async () => { outcome = await hook.getCurrent().removeProject(ref); });
+        if (disabled) {
+            expectRemovalFailureDetails(alerts, outcome);
+            expect(rows).toEqual(before);
+            await hook.unmount();
+            return;
+        }
         if (!outcome || typeof outcome !== 'object' || !('ok' in outcome) || outcome.ok !== true) {
             throw new Error(`Expected relationship Action admission: ${JSON.stringify(outcome)}`);
         }
@@ -429,6 +636,21 @@ describe('Projects model Action admission', () => {
         await act(async () => { await hook.getCurrent().sourceCreation.controller.load(); });
         expect(hook.getCurrent().addSources?.teams.flatMap(group => group.sources.map(source => source.id)))
             .toEqual(['group-source', 'account-source']);
+        await hook.unmount();
+    });
+
+    it('opens Save as a source on the checkout\'s own repository address', async () => {
+        const { useProjectsSourcesComposition } = await import('./useProjectsSourcesComposition');
+        const opened = new Set<string>();
+        const hook = await renderHook(() => useProjectsSourcesComposition(opened));
+        const listed = await renderHook(() => useProjectsListModel());
+        const ref = listed.getCurrent().groups.projectGroups[0]!.items[0]!;
+        // The SCM owner recorded the cloned checkout's repository on its accepted ref.
+        const cloned = { ...ref, repositoryIdentity: { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/repo' } };
+        await act(async () => { expect(await hook.getCurrent().saveAsSource(cloned)).toMatchObject({ kind: 'editing' }); });
+        expect(hook.getCurrent().sourceCreation.controller.getSnapshot().creationDraft).toMatchObject({ address: 'github.com/owner/repo' });
+        hook.getCurrent().dismissSourceCreation();
+        await listed.unmount();
         await hook.unmount();
     });
 
@@ -469,4 +691,43 @@ describe('Projects model failed census refresh', () => {
         expect(hook.getCurrent().treeProjects).toHaveLength(1);
         await hook.unmount();
     });
+});
+
+it('shows the Forget refusal when the Home reports a link newer than the Project list', async () => {
+    const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+    const hook = await renderHook(() => useProjectsListModel());
+    try {
+        const model = hook.getCurrent();
+        const ref = model.groups.projectGroups[0]!.items[0]!;
+        expect(storage.getState().projectAccountRows?.relationships).toHaveLength(0);
+
+        // The Home observes a link created on the other client before this button handler renders it.
+        const targetKey = { kind: 'workspace-ref' as const, serverId, id: 'late-target' };
+        const graphKey = { kind: 'relationship-graph' as const };
+        const contentPolicy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const relationship = WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId: 'late-link', controllerMachineId: 'machine',
+            alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: targetKey.id, mode: 'keep_synced', enabled: true,
+            contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) }, createdAtMs: 1, updatedAtMs: 1 });
+        rows.push({ key: targetKey, revision: 0, content: { t: 'plain', v: { key: targetKey, value: {
+            id: targetKey.id, serverId, machineId: 'other', rootPath: '/late-target', projectKey: ref.projectKey, createdAtMs: 1,
+        } } } }, { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } });
+        const before = [...rows];
+
+        let outcome: unknown;
+        await act(async () => { outcome = await model.removeProject(ref); });
+        expect(storage.getState().projectAccountRows?.relationships).toEqual([relationship]);
+        expect(rows).toEqual(before);
+        expect(homes.requestsFor(mutationPath)).toEqual([]);
+        const details = alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details?.onPress).toBeTypeOf('function');
+        const failure = ActionExecuteFailureSchema.parse(outcome);
+        expect(failure).toMatchObject({ errorCode: 'workspace_ref_in_use', details: { relationshipIds: ['late-link'] },
+            requestId: expect.any(String) });
+        details?.onPress?.();
+        expect(readActionFailureDetails(alerts.mock.calls.at(-1)?.[1])).toMatchObject({
+            code: failure.errorCode, requestId: failure.requestId,
+        });
+    } finally {
+        await hook.unmount();
+    }
 });

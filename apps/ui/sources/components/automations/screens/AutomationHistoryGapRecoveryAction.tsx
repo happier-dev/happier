@@ -1,10 +1,9 @@
 import * as React from 'react';
+import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { HappierBanner } from '@happier-dev/plugin-ui/presentation';
-import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { composePluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { resolveFreshPluginMachineExecutionOrigin, type FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
+import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
     useActivePluginAccountAvailabilityReader,
@@ -12,9 +11,11 @@ import {
 } from '@/sync/domains/plugins/availability/projection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Item } from '@/components/ui/lists/Item';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 
@@ -22,32 +23,9 @@ import {
     readAutomationHistoryGapRecoveryEligibleEvent,
     readAutomationHistoryGapRecoveryStatus,
     recoverAutomationHistoryGap,
+    resolveAutomationHistoryGapRecoveryExecutionOrigin,
 } from './automationHistoryGapRecovery';
-
-function resolveHistoryGapRecoveryExecutionOrigin(params: Readonly<{
-    automation: AutomationDefinition | null;
-    triggerId: string;
-    reader: ReturnType<typeof useActivePluginAccountAvailabilityReader>;
-    classifyRelease: ReturnType<typeof useActivePluginAccountAvailabilityReleaseClassifier>;
-}>): FreshPluginMachineExecutionOriginV1 | null {
-    const status = readAutomationHistoryGapRecoveryStatus(params.automation, params.triggerId);
-    const automation = params.automation;
-    const trigger = automation?.triggers.find((candidate) => candidate.id === params.triggerId);
-    if (!status || !automation || trigger?.kind !== 'pluginEvent' || !params.reader) return null;
-    const admission = params.reader.readMaterializations();
-    if (admission.kind !== 'available') return null;
-    const matches = admission.materializations.filter((materialization) => (
-        materialization.pluginId === trigger.eventRef.pluginId
-        && arePluginMachineMaterializationRefsEqual(materialization, status.reporterMaterializationRef)
-    ));
-    if (matches.length !== 1) return null;
-    return resolveFreshPluginMachineExecutionOrigin({
-        pluginId: trigger.eventRef.pluginId,
-        origin: composePluginMachineExecutionOriginV1(matches[0]!),
-        reader: params.reader,
-        classifyRelease: params.classifyRelease,
-    });
-}
+import { readHistoryGapRecoveryPresentation } from './historyGapRecoveryPresentation';
 
 /**
  * A detail-only recovery entry point. It borrows the existing cold Event
@@ -67,18 +45,30 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     const automationRef = React.useRef(props.automation);
     automationRef.current = props.automation;
     const status = readAutomationHistoryGapRecoveryStatus(props.automation, props.triggerId);
-    const resolveExecutionOrigin = React.useCallback(() => resolveHistoryGapRecoveryExecutionOrigin({
-        automation: automationRef.current,
-        triggerId: props.triggerId,
-        reader: availabilityReader,
-        classifyRelease,
-    }), [availabilityReader, classifyRelease, props.triggerId]);
+    const watcherPluginId = status?.eventRef.pluginId ?? '';
+    const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
+    const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
+        ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
+    React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    const resolveExecutionOrigin = React.useCallback(() => {
+        const facts = readWatcherFacts();
+        return resolveAutomationHistoryGapRecoveryExecutionOrigin({
+            automation: automationRef.current,
+            triggerId: props.triggerId,
+            reader: availabilityReader,
+            classifyRelease,
+            sourceCandidates: facts.sourceCandidates,
+            machineRejections: facts.machineRejections,
+        });
+    }, [availabilityReader, classifyRelease, props.triggerId, readWatcherFacts]);
     const origin = resolveExecutionOrigin();
     const projection = useDaemonMergedProjectionInputs({
-        machineId: origin?.machineTarget.target.machineId ?? null,
-        serverId: origin?.machineTarget.serverId ?? null,
-        enabled: status !== null && origin !== null,
+        machineId: status?.reporterMaterializationRef.machineId ?? null,
+        serverId: accountLifetime?.scope.serverId ?? null,
+        enabled: status !== null && accountLifetime !== null,
         staleMs: 0,
+        // The reporting watcher supplies native origins too; load its cold facts before execution admission.
+        sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
     });
     const eligibleEvent = React.useMemo(() => (
         projection.phase === 'ready'
@@ -92,6 +82,7 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     const operationRef = React.useRef<AbortController | null>(null);
     const [recovering, setRecovering] = React.useState(false);
     const [recoveryFailed, setRecoveryFailed] = React.useState(false);
+    const [failurePresentation, setFailurePresentation] = React.useState<PluginUiActionFailurePresentationV1 | null>(null);
     React.useEffect(() => () => operationRef.current?.abort(), []);
     const presentationTheme = usePluginUiTheme(theme);
 
@@ -119,6 +110,7 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
                         machineId: target.machineId,
                         serverId: target.serverId,
                         staleMs: 0,
+                        sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
                     }),
                 });
                 if (
@@ -131,6 +123,13 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
                     // clears this presentation. A successful-looking Action result
                     // cannot clear source attention.
                     setRecoveryFailed(true);
+                    setFailurePresentation(outcome.failure ? presentActionExecutionFailure({
+                        ok: false,
+                        errorCode: outcome.failure.code,
+                        failureCause: outcome.failure.failureCause,
+                        requestId: outcome.failure.requestId,
+                        effectAttempted: outcome.failure.effectAttempted,
+                    }) : null);
                 }
             } finally {
                 if (operationRef.current === operation) operationRef.current = null;
@@ -150,40 +149,33 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     }, [accountLifetime, canRecover, eligibleEvent, props, resolveExecutionOrigin]);
 
     if (!status) return null;
-    const canStartRecovery = canRecover && !recovering && !recoveryFailed;
+    // One attention banner with its one recovery: resolving reads as resolving, never as unavailable then a flip.
+    const presentation = readHistoryGapRecoveryPresentation({ projectionPhase: projection.phase, canRecover, recovering, recoveryFailed });
+    const failed = presentation === 'failed';
     return (
-        <>
-            {recoveryFailed ? (
-                <HappierBanner
-                    testID="automation-history-gap-recovery-failure"
-                    tone="warning"
-                    theme={presentationTheme}
-                    title={t('settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureTitle')}
-                    description={t('settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody')}
-                    action={(
-                        <RoundButton
-                            size="small"
-                            testID="automation-history-gap-recovery-retry"
-                            title={t('common.retry')}
-                            accessibilityLabel={t('common.retry')}
-                            disabled={!canRecover || recovering}
-                            loading={recovering}
-                            onPress={canRecover && !recovering ? recover : undefined}
-                        />
-                    )}
+        <><HappierBanner
+            testID={failed ? 'automation-history-gap-recovery-failure' : 'automation-history-gap-recovery'}
+            tone="warning"
+            theme={presentationTheme}
+            title={t(failed ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureTitle'
+                : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')}
+            description={t(failed ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody'
+                : presentation === 'unavailable' ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryUnavailable'
+                    : 'settingsPlugins.eventAutomationComposer.historyGapRecoverySubtitle')}
+            action={presentation === 'unavailable' ? undefined : (
+                <RoundButton
+                    size="small"
+                    testID={failed ? 'automation-history-gap-recovery-retry' : 'automation-history-gap-recovery-run'}
+                    title={t(failed ? 'common.retry' : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryAction')}
+                    disabled={!canRecover || recovering}
+                    loading={presentation === 'resolving' || recovering}
+                    onPress={canRecover && !recovering ? recover : undefined}
                 />
-            ) : null}
-            <Item
-                title={t('settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')}
-                subtitle={canRecover
-                    ? t('settingsPlugins.eventAutomationComposer.historyGapRecoverySubtitle')
-                    : t('settingsPlugins.eventAutomationComposer.historyGapRecoveryUnavailable')}
-                subtitleLines={0}
-                {...(canStartRecovery ? { onPress: recover } : {})}
-                mode={canStartRecovery ? undefined : 'info'}
-                loading={recovering}
-                showChevron={false}
-            />
-        </>
+            )}
+        />
+        {failed && failurePresentation ? <TechnicalDetailsDisclosure
+            title={t('workflows.run.technicalDetails')}
+            lines={failurePresentation.technicalDetails}
+        /> : null}</>
     );
 }

@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,7 @@ async function setup() {
   const f = await createGrokNativeHistoryFixture(home);
   vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home); vi.stubEnv('GROK_HOME', join(home, '.grok'));
   const registered: AgentExternalSessionsContribution[] = [];
-  await activate({ agents: { register: () => {}, registerExternalSessions: (_id: string, reader: AgentExternalSessionsContribution) => registered.push(reader) } } as Parameters<typeof activate>[0]);
+  await activate({ connectedAccounts: { register: () => {} }, agents: { register: () => {}, registerExternalSessions: (_id: string, reader: AgentExternalSessionsContribution) => registered.push(reader) } } as Parameters<typeof activate>[0]);
   expect(registered, 'Grok native reader must be registered through activate').toHaveLength(1);
   const invocation = { signal: new AbortController().signal, maxSerializedBytes: 1_048_576,
     exec: { run: async () => { throw new Error('No vendor command'); } },
@@ -25,6 +25,41 @@ async function setup() {
 }
 
 describe('registered Grok native history', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const f = await setup();
+    const request = { ...f.request, remoteSessionId: f.id };
+    const before = await f.reader.pageTranscript({ ...request, direction: 'older' });
+    if (!before.ok || !before.value.tailCursor) throw new Error('Expected an intact Grok tail');
+    const { size } = await stat(f.historyPath);
+    await appendFile(f.historyPath, Buffer.from([0xff, 0x0a]));
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [size] }];
+    expect.soft(await f.reader.pageTranscript({ ...request, direction: 'older' }))
+      .toMatchObject({ ok: true, value: { diagnostics } });
+    expect.soft(await f.reader.readAfterTranscript({ ...request, cursor: before.value.tailCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+  });
+  it('withholds unsupported internal records and tool arguments from native transcript prose', async () => {
+    const f = await setup();
+    // Exploratory schema-shaped cases extending the characterized upstream
+    // fixture. They are not recorded native Grok events.
+    await f.writeRecords([
+      { type: 'system', content: 'private system instructions' },
+      { type: 'reasoning', content: 'private reasoning' },
+      { type: 'assistant', content: [{ type: 'thinking', thinking: 'private thought' }] },
+      { type: 'assistant', content: [{ type: 'tool_use', id: 'call', name: 'shell', input: { command: 'private tool arguments' } }, { type: 'text', text: 'The task is complete.' }] },
+    ]);
+    const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' });
+    expect(page).toMatchObject({ ok: true, value: { truncated: true } });
+    expect(JSON.stringify(page)).not.toMatch(/private system|private reasoning|private thought|private tool/);
+    expect(page).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+      expect.objectContaining({ raw: { role: 'agent', content: { type: 'acp', agentId: 'grok', data: { type: 'message', message: 'The task is complete.' } } } }),
+    ]) } });
+    for (const searchTerm of ['private system', 'private reasoning', 'private thought', 'private tool']) {
+      expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm }))
+        .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
+    }
+  });
+
   it('searches complete decoded prose, preserves literal tags, excludes tool input and lands on stable transcript locators', async () => {
     const f = await setup();
     const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: f.id, direction: 'older' });

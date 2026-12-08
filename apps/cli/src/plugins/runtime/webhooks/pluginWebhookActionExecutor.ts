@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -56,22 +57,34 @@ function createDefaultTransport(credentials: StoredCredentials): PluginWebhookAc
         return failure('plugin_webhook_publisher_proof_unavailable');
       }
       options.signal?.throwIfAborted();
-      const response = await axios.request({
-        url: `${resolveServerHttpBaseUrl()}${path}`,
-        method,
-        data: body,
-        headers: {
-          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-          Authorization: `Bearer ${credentials.token}`,
-          ...(publisherHeader
-            ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader }
-            : {}),
-        },
-        timeout: configuration.sessionControlHttpTimeoutMs,
-        validateStatus: (status) => status >= 200 && status < 300,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      return PluginWebhookActionOutputSchemasV1[actionId].parse(response.data);
+      try {
+        const response = await axios.request({
+          url: `${resolveServerHttpBaseUrl()}${path}`,
+          method,
+          data: body,
+          headers: {
+            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            Authorization: `Bearer ${credentials.token}`,
+            ...(publisherHeader
+              ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader }
+              : {}),
+          },
+          timeout: configuration.sessionControlHttpTimeoutMs,
+          validateStatus: (status) => status >= 200 && status < 300,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+        return PluginWebhookActionOutputSchemasV1[actionId].parse(response.data);
+      } catch (error) {
+        const status = readHttpStatus(error);
+        const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
+        const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
+        const errorCode = readServerRefusalCode(data);
+        if (status === null || status < 400 || !errorCode) throw error;
+        return {
+          ...failure(errorCode),
+          failureCause: { phase: actionId, errorClass: 'HttpStatusError', errorCode, httpStatus: status },
+        };
+      }
     },
   });
 }

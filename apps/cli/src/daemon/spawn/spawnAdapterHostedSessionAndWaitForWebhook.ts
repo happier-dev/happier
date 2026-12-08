@@ -25,6 +25,8 @@ import { waitForTerminalHostedSessionWebhook } from './waitForTerminalHostedSess
 import { buildCgroupSelfMigratingHappyCliLaunchSpec } from '../platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
 import { PROCESS_OWNER_ENV_KEY, readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { cleanupUnstartedLaunch } from './cleanupUnstartedLaunch';
+import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
@@ -43,10 +45,10 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
   runnerAgentInvocationContext?: RunnerAgentInvocationContext | null;
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir: string;
-  pidToTrackedSession: Map<number, TrackedSession>;
-  pidToAwaiter: Map<number, (session: TrackedSession) => void>;
-  pidToSpawnResultResolver: Map<number, (result: SpawnSessionResult) => void>;
-  pidToSpawnWebhookTimeout: Map<number, NodeJS.Timeout>;
+  trackedSessionsByKey: TrackedSessionMap;
+  spawnAwaiterByKey: Map<SessionTrackingKey, (session: TrackedSession) => void>;
+  spawnResultResolverByKey: Map<SessionTrackingKey, (result: SpawnSessionResult) => void>;
+  spawnWebhookTimeoutByKey: Map<SessionTrackingKey, NodeJS.Timeout>;
   takeoverAdmission?: PersistedTakeoverAdmissionWaitRegistration;
   onChildExited: (pid: number, exit: ChildExit) => void | Promise<void>;
   spawnLifecycleCallbacks: SpawnLifecycleCallbacks;
@@ -77,8 +79,7 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
   });
   const adapter = inventory.adapters[hostKind];
   if (!adapter) {
-    await params.cleanupSpawnResources();
-    await params.spawnLifecycleCallbacks.cleanupPendingSessionAttach();
+    await cleanupUnstartedLaunch(params);
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
@@ -153,17 +154,17 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
       effectiveResume: params.effectiveResume,
       directoryCreated: params.directoryCreated,
       message: params.directoryCreated
-        ? `The path '${params.directory}' did not exist. We created a new folder and spawned a new session in ${displayName}.`
+        ? `The path '${params.trackedSpawnOptions.directory}' did not exist. We created a new folder and spawned a new session in ${displayName}.`
         : `Spawned new session in ${displayName}.`,
       trackedSessionFields: { hostedTerminal: terminal,
         ...(scopedLaunchSpec?.linuxLaunchUnit ? { linuxLaunchUnit: scopedLaunchSpec.linuxLaunchUnit } : {}),
       },
       runnerAgentSessionBootstrapAuthorization: params.runnerAgentSessionBootstrapAuthorization,
       runnerAgentInvocationContext: params.runnerAgentInvocationContext,
-      pidToTrackedSession: params.pidToTrackedSession,
-      pidToAwaiter: params.pidToAwaiter,
-      pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-      pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+      trackedSessionsByKey: params.trackedSessionsByKey,
+      spawnAwaiterByKey: params.spawnAwaiterByKey,
+      spawnResultResolverByKey: params.spawnResultResolverByKey,
+      spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
       takeoverAdmission: params.takeoverAdmission,
       onChildExited: params.onChildExited,
       spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,

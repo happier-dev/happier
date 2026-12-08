@@ -25,7 +25,8 @@
  * later lost the identity check would be the one nobody reread.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { admitGitlabItemInvocation } from '../admission.js';
@@ -161,7 +162,7 @@ export async function preflightGitlabItemMutation<TRow extends GitlabIdentifiedR
     subject: GitlabMutationSubjectV1<TRow>;
     expectedRevision?: string;
   }>,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabMutationPreflight<TRow>> {
   const admitted = await admitGitlabItemInvocation({
     instance: input.instance,
@@ -268,7 +269,19 @@ const ANSWER_LOST_FAILURE_CODES: ReadonlySet<string> = new Set([
 export function gitlabWriteAnswerLost(
   result: Extract<GitlabRequestResult, Readonly<{ kind: 'failed' }>>,
 ): boolean {
-  return result.status === undefined && ANSWER_LOST_FAILURE_CODES.has(result.failure.code);
+  return result.status === undefined && (ANSWER_LOST_FAILURE_CODES.has(result.failure.code)
+    || isActionOutcomeUnknownErrorCodeV1(result.failure.code));
+}
+
+/** A definitive write failure keeps the provider response distinct from a local refusal. */
+export function settleGitlabWriteRefusal(
+  result: Extract<GitlabRequestResult, { kind: 'failed' }>,
+): Readonly<{ kind: 'refused'; reason: 'mutationRejected'; dispatched: true; failure: TriageSourceFailureV1 }>
+  | Readonly<{ kind: 'unavailable'; failure: TriageSourceFailureV1 }> {
+  const failure = projectGitlabSourceFailure(result.failure);
+  return result.status === undefined
+    ? { kind: 'unavailable', failure }
+    : { kind: 'refused', reason: 'mutationRejected', dispatched: true, failure };
 }
 
 /**

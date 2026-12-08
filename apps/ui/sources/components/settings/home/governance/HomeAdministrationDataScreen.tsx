@@ -15,17 +15,18 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
+import { formatRetentionDomainPolicy } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
-    readHomeSettingsInvalidFailure,
     runHomeRetentionDryRun,
     setHomeSettings,
 } from '@/sync/ops/home/homeGovernanceOperations';
@@ -37,12 +38,12 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { HOME_DATA_SETTINGS } from './homeDataSettings';
 import { humanizeIdentifier } from './homeFeatureLabels';
-import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import {
     buildHomeRetentionWrite,
     homeRetentionDomainDays,
-    homeRetentionDomainDeletes,
     isHomeRetentionDomainWritable,
+    readHomeRetentionDeleteModes,
     selectHomeRetentionSettings,
     type HomeRetentionChoice,
     type HomeRetentionDomain,
@@ -81,11 +82,11 @@ function domainTitle(domain: HomeRetentionDomain): string {
 /** What the domain's current rule does, in words; a rule no one changed says it is the default. */
 function domainEffect(domain: HomeRetentionDomain): string {
     const days = homeRetentionDomainDays(domain);
-    const effect = !homeRetentionDomainDeletes(domain) || days === null
+    const effect = domain.deleteMode === null || days === null
         ? t('server.retention.keepForever')
-        : domain.deleteMode === 'delete_inactive'
-            ? t('server.retention.deleteInactiveSessionsDays', { count: days })
-            : t('server.retention.deleteOlderThanDays', { count: days });
+        : domain.deleteMode === 'delete_inactive' || domain.deleteMode === 'remove_cloud_copy'
+            ? formatRetentionDomainPolicy({ mode: domain.deleteMode, inactivityDays: days })
+            : formatRetentionDomainPolicy({ mode: 'delete_older_than', days });
     return domain.mode.source === 'default' && (domain.days === null || domain.days.source === 'default')
         ? t('homeGovernance.data.defaultEffect', { effect })
         : effect;
@@ -160,11 +161,10 @@ const RetentionSwitchRow = React.memo(function RetentionSwitchRow(props: Readonl
 });
 
 /**
- * One retention domain: Keep | Delete after, with the days inline and the rule in words. Choosing
- * "Delete after" writes once the days are known, mode and days together.
+ * One retention domain, with the days inline and the current rule in words.
+ * A finite mode writes once the days are known, mode and days together.
  */
-const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonly<{
-    domain: HomeRetentionDomain;
+const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRetentionDomain & Readonly<{
     result: HomeRetentionDryRunDomainResultV1 | undefined;
     readOnly: boolean;
     disabled: boolean;
@@ -172,17 +172,16 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
     onWrite: WriteValues;
     showDivider?: boolean;
 }>) {
-    const { domain, onWrite } = props;
-    const deletes = homeRetentionDomainDeletes(domain);
+    const { onWrite, result, readOnly, disabled, serverError, showDivider } = domain;
     const storedDays = homeRetentionDomainDays(domain);
-    const [mode, setMode] = React.useState<'keep' | 'delete' | undefined>(undefined);
+    const [mode, setMode] = React.useState<HomeRetentionChoice['mode']>();
     const [daysText, setDaysText] = React.useState<string | undefined>(undefined);
     const [error, setError] = React.useState<DomainError | null>(null);
     React.useEffect(() => {
         setMode(undefined);
         setDaysText(undefined);
         setError(null);
-    }, [domain]);
+    }, [domain.mode, domain.days]);
 
     const title = domainTitle(domain);
     const expires = domain.metadata?.expiresAutomatically === true;
@@ -191,13 +190,13 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
     const subtitle = [
         expires ? t('homeGovernance.data.expiresAutomatically') : domainEffect(domain),
         domain.metadata?.runsWhenDeletionOff ? t('homeGovernance.data.alwaysRuns') : null,
-        dryRunLine(props.result),
+        dryRunLine(result),
     ].filter(Boolean).join('\n');
     const testID = `home-retention:${domain.id}`;
-    const selected = mode ?? (deletes ? 'delete' : 'keep');
-    const shownError = error ?? props.serverError;
+    const selected = mode ?? domain.deleteMode ?? 'keep';
+    const shownError = error ?? serverError;
 
-    const submit = React.useCallback((choice: HomeRetentionChoice) => {
+    const submit = useEventCallback((choice: HomeRetentionChoice) => {
         const write = buildHomeRetentionWrite(domain, choice);
         if (!write.ok) {
             setError(write.error);
@@ -210,9 +209,10 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
             return;
         }
         void onWrite(write.values);
-    }, [domain, onWrite]);
+    });
 
-    const selectMode = React.useCallback((next: 'keep' | 'delete') => {
+    const selectMode = React.useCallback((next: HomeRetentionChoice['mode']) => {
+        if (next === selected) return;
         setMode(next);
         setError(null);
         if (next === 'keep') {
@@ -221,15 +221,16 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
         }
         // With days already known the rule is complete; otherwise it waits for them.
         const text = daysText ?? (storedDays === null ? '' : String(storedDays));
-        if (text.trim()) submit({ mode: 'delete', daysText: text });
-    }, [daysText, storedDays, submit]);
+        if (text.trim()) submit({ mode: next, daysText: text });
+    }, [daysText, selected, storedDays, submit]);
 
     const commitDays = React.useCallback(() => {
-        if (selected !== 'delete' || daysText === undefined) return;
-        submit({ mode: 'delete', daysText });
+        if (selected === 'keep' || daysText === undefined) return;
+        submit({ mode: selected, daysText });
     }, [daysText, selected, submit]);
 
-    const writable = !props.readOnly && !expires && domain.deleteMode !== null && isHomeRetentionDomainWritable(domain);
+    const deleteModes = readHomeRetentionDeleteModes(domain);
+    const writable = !readOnly && !expires && deleteModes.length > 0 && isHomeRetentionDomainWritable(domain);
     const item = (
         <Item
             testID={testID}
@@ -238,34 +239,39 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
             subtitleLines={0}
             subtitleAccessory={fixedEntry ? <HomeDeploymentFixedNote keys={[fixedEntry.key]} testID={testID} /> : undefined}
             showChevron={false}
-            showDivider={props.showDivider}
+            showDivider={showDivider}
             mode="info"
             accessoryLayout="adaptive"
             rightElement={writable ? (
                 <View style={styles.inlineControls}>
-                    <SegmentedTabBar<'keep' | 'delete'>
+                    <SegmentedTabBar<HomeRetentionChoice['mode']>
                         role="radiogroup"
                         tabs={[
                             { id: 'keep', label: t('homeGovernance.data.keep') },
-                            { id: 'delete', label: t('homeGovernance.data.deleteAfter') },
+                            ...deleteModes.map(id => ({
+                                id,
+                                label: t(id === 'remove_cloud_copy' ? 'homeGovernance.data.removeCloudCopy'
+                                    : id === 'delete_inactive' ? 'homeGovernance.data.deleteSessions'
+                                        : 'homeGovernance.data.deleteAfter'),
+                            })),
                         ]}
                         activeTabId={selected}
                         onSelectTab={selectMode}
                         segmentSizing="content"
-                        disabled={props.disabled}
+                        disabled={disabled}
                         accessibilityLabel={title}
                         testIDPrefix={`${testID}.mode`}
                     />
-                    {selected === 'delete' ? (
+                    {selected !== 'keep' ? (
                         // The days are a number in its unit: the shared schema-field value slot.
                         <SchemaFieldValueSlot kind="number" unit={t('homeGovernance.data.days')}>
                             <FieldTextInput
                                 testID={`${testID}.days`}
                                 accessibilityLabel={t('homeGovernance.data.daysFor', { domain: title })}
                                 value={daysText ?? (storedDays === null ? '' : String(storedDays))}
-                                editable={!props.disabled}
+                                editable={!disabled}
                                 keyboardType="number-pad"
-                                autoFocus={mode === 'delete' && storedDays === null}
+                                autoFocus={mode !== undefined && storedDays === null}
                                 error={shownError ? t(`homeGovernance.data.${shownError}`) : null}
                                 onChangeText={setDaysText}
                                 onBlur={commitDays}
@@ -279,7 +285,7 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(props: Readonl
         />
     );
     const setting = domainSetting(domain.id);
-    return setting ? <SettingAnchor setting={setting} showDivider={props.showDivider}>{item}</SettingAnchor> : item;
+    return setting ? <SettingAnchor setting={setting} showDivider={showDivider}>{item}</SettingAnchor> : item;
 });
 
 /** The Home's own records: closed until opened, searched for, or a dry run reports on them. */
@@ -312,15 +318,13 @@ const SystemRecordsDisclosure = React.memo(function SystemRecordsDisclosure(prop
                     subtitle={count === 1
                         ? t('homeGovernance.data.systemRecordsSummary_one')
                         : t('homeGovernance.data.systemRecordsSummary_other', { count })}
-                    rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-                    showChevron={false}
                 />
             )}
         >
             {expanded ? props.domains.map((domain) => (
                 <RetentionDomainRow
                     key={domain.id}
-                    domain={domain}
+                    {...domain}
                     result={props.dryRun?.byDomain[domain.id]}
                     readOnly={props.readOnly}
                     disabled={props.disabled}
@@ -341,15 +345,20 @@ const DryRunRow = React.memo(function DryRunRow(props: Readonly<{
 }>) {
     const { state } = props;
     const last = lastDryRun(state);
+    const refusal = state.kind === 'refused' ? state.failure : null;
     const subtitle = state.kind === 'busy'
         ? t('homeGovernance.data.sweepInProgress')
-        : state.kind === 'refused'
-            ? homeGovernanceFailureNotice(state.failure).body
-            : last
-                ? t('homeGovernance.data.ranAt', {
-                    time: formatWithCachedDateTimeFormatter(new Date(last.ranAt), undefined, { timeStyle: 'short' }),
-                })
-                : t('homeGovernance.data.tryRulesDescription');
+        : refusal?.code === 'home_governance_forbidden'
+            ? t('homeGovernance.data.previewOwnerOnly')
+            : refusal
+                ? homeGovernanceFailureNotice(refusal, { effect: 'read' }).body
+                : last
+                    ? t('homeGovernance.data.ranAt', {
+                        time: formatWithCachedDateTimeFormatter(new Date(last.ranAt), undefined, { timeStyle: 'short' }),
+                    })
+                    : t('homeGovernance.data.tryRulesDescription');
+    const runLabel = refusal ? t('homeGovernance.retry')
+        : last ? t('homeGovernance.data.runAgain') : t('homeGovernance.data.runDryRun');
     return (
         <SettingAnchor setting={HOME_DATA_SETTINGS.settings.dryRun} showDivider={props.showDivider}>
             <Item
@@ -361,21 +370,38 @@ const DryRunRow = React.memo(function DryRunRow(props: Readonly<{
                 showChevron={false}
                 showDivider={props.showDivider}
                 mode="info"
-                rightElement={(
+                rightElement={!refusal || refusal.retryable ? (
                     <RoundButton
                         testID="home-retention-dry-run.run"
                         size="small"
                         display="secondary"
-                        title={last ? t('homeGovernance.data.runAgain') : t('homeGovernance.data.runDryRun')}
+                        title={runLabel}
                         loading={state.kind === 'running'}
                         disabled={props.disabled || state.kind === 'running'}
                         onPress={props.onRun}
                     />
-                )}
+                ) : undefined}
             />
         </SettingAnchor>
     );
 });
+
+/**
+ * The deletion section while the Home and its settings are read: its title and purpose, then the rows every Home
+ * has in their final boxes (the deletion switch on one line, dry-run mode under its description, and the owner's
+ * dry run once the Home says who is reading). The retention domains and Backups arrive below them.
+ */
+function DataLoading(props: Readonly<{ dryRun?: boolean }>) {
+    return (
+        <ItemGroup title={t('homeGovernance.data.deletion')} description={t('homeGovernance.data.deletionDescription')}>
+            <ItemLoadStateRows testID="home-data-loading" state={LOADING} rows={1} lines={1} accessibilityLabel={t('homeGovernance.data.title')} />
+            <ItemLoadStateRows testID="home-data-loading-described" state={LOADING} rows={props.dryRun ? 2 : 1} />
+        </ItemGroup>
+    );
+}
+
+/** Before the Home answers, who is reading is not known yet: the rows every reader sees. */
+const renderDataLoading = () => <DataLoading />;
 
 const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdministrationContext }>) {
     const { context } = props;
@@ -398,7 +424,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
     const retention = React.useMemo(() => (settings ? selectHomeRetentionSettings(settings) : null), [settings]);
     const disabled = !context.mutationsAvailable || saving;
 
-    const write = React.useCallback<WriteValues>(async (values) => {
+    const write: WriteValues = useEventCallback(async (values: Parameters<WriteValues>[0]) => {
         if (!settings || !retention) return false;
         setSaving(true);
         try {
@@ -417,7 +443,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
                 home.reload();
                 return false;
             }
-            const invalid = readHomeSettingsInvalidFailure(outcome.failure);
+            const invalid = homeSettingsFieldFailure(outcome.failure);
             const domain = invalid
                 ? [...retention.user, ...retention.system].find((candidate) => candidate.mode.key === invalid.key || candidate.days?.key === invalid.key)
                 : undefined;
@@ -431,7 +457,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
         } finally {
             setSaving(false);
         }
-    }, [context, home, retention, settings]);
+    });
 
     const runDryRun = React.useCallback(async () => {
         setDryRun((current) => ({ kind: 'running', last: lastDryRun(current) }));
@@ -444,6 +470,17 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
         });
     }, [context.scope]);
     const handleRunDryRun = React.useCallback(() => { void runDryRun(); }, [runDryRun]);
+
+    const readOnly = !isOwner;
+    // Known from the Home's answer, so it stands above the deletion section before the settings arrive.
+    const readOnlyNote = readOnly ? (
+        <AttentionBanner
+            testID="home-data-admin-read-only"
+            tone="neutral"
+            title={t('homeGovernance.data.adminTitle')}
+            description={t('homeGovernance.data.adminBody')}
+        />
+    ) : null;
 
     if (!canView) {
         return (
@@ -461,30 +498,22 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
                     kind="error"
                     title={t('homeGovernance.data.loadFailed')}
                     reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
-                    action={{ testID: 'home-data-retry', label: t('homeGovernance.retry'), onPress: home.reload }}
+                    action={home.failure.retryable ? { testID: 'home-data-retry', label: t('homeGovernance.retry'), onPress: home.reload } : undefined}
                 />
             );
         }
-        // The retention rows are reserved in their final shape, so nothing moves when they land.
         return (
-            <ItemGroup>
-                <ItemLoadStateRows testID="home-data-loading" state={LOADING} rows={5} accessibilityLabel={t('homeGovernance.data.title')} />
-            </ItemGroup>
+            <>
+                {readOnlyNote}
+                <DataLoading dryRun={isOwner} />
+            </>
         );
     }
 
-    const readOnly = !isOwner;
     const results = lastDryRun(dryRun);
     return (
         <>
-            {readOnly ? (
-                <AttentionBanner
-                    testID="home-data-admin-read-only"
-                    tone="neutral"
-                    title={t('homeGovernance.data.adminTitle')}
-                    description={t('homeGovernance.data.adminBody')}
-                />
-            ) : null}
+            {readOnlyNote}
 
             <ItemGroup title={t('homeGovernance.data.deletion')} description={t('homeGovernance.data.deletionDescription')}>
                 <RetentionSwitchRow
@@ -512,7 +541,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
                 {retention.user.map((domain) => (
                     <RetentionDomainRow
                         key={domain.id}
-                        domain={domain}
+                        {...domain}
                         result={results?.byDomain[domain.id]}
                         readOnly={readOnly}
                         disabled={disabled}
@@ -551,6 +580,7 @@ export const HomeAdministrationDataScreen = React.memo(function HomeAdministrati
             serverId={props.serverId}
             title={t('homeGovernance.data.title')}
             description={t('homeGovernance.pages.data')}
+            renderLoading={renderDataLoading}
         >
             {(context) => <DataPage context={context} />}
         </HomeAdministrationSection>

@@ -3,12 +3,16 @@ import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { register } from "@/app/monitoring/metrics/registry";
+import { createPrismaDriverAdapter } from "@/storage/prismaDriverAdapters";
+import { log } from "@/utils/logging/log";
+import { recordWebLatencySqliteStatementAttempt } from "@/utils/webLatencyTrace";
 import { enableMonitoring } from "./enableMonitoring";
 import type { Fastify as HappierFastify } from "../types";
 
 // Logging is a process-output boundary; keep expected failure-path tests quiet.
 vi.mock("@/utils/logging/log", () => ({
     log: vi.fn(),
+    logger: { isLevelEnabled: () => true },
 }));
 
 type MetricSample = {
@@ -35,6 +39,50 @@ function createMonitoringApp(): HappierFastify {
 describe("enableMonitoring", () => {
     afterEach(() => {
         vi.useRealTimers();
+    });
+
+    it("logs SQLite statement attempts under their own completed HTTP request", async () => {
+        vi.stubEnv("HAPPIER_WEB_LATENCY_TRACE", "1");
+        vi.mocked(log).mockClear();
+        const app = createMonitoringApp();
+        const { factory } = createPrismaDriverAdapter("sqlite", "file::memory:", {
+            sqliteBusyTimeoutMs: 0,
+            onSqliteStatementAttempt: recordWebLatencySqliteStatementAttempt,
+        });
+        const adapter = await factory.connect();
+        const sql = (statement: string) => ({ sql: statement, args: [], argTypes: [] });
+        enableMonitoring(app);
+        app.get("/transaction", async () => {
+            const tx = await adapter.startTransaction();
+            try {
+                await tx.queryRaw(sql("SELECT 1 AS private_alias"));
+                await tx.executeRaw(sql("COMMIT"));
+            } finally {
+                await tx.commit();
+            }
+            return { ok: true };
+        });
+        app.get("/read", async () => {
+            await adapter.queryRaw(sql("SELECT 2 AS private_alias"));
+            return { ok: true };
+        });
+
+        try {
+            const replies = await Promise.all([app.inject("/transaction"), app.inject("/read")]);
+            expect(replies.map(reply => reply.statusCode)).toEqual([200, 200]);
+            const summaries = vi.mocked(log).mock.calls
+                .map(([fields]) => fields)
+                .filter(fields => fields && typeof fields === "object" && "phase" in fields);
+            expect(summaries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ phase: "http.GET./transaction", requestId: "req-1", sqliteStatementAttempts: 4 }),
+                expect.objectContaining({ phase: "http.GET./read", requestId: "req-2", sqliteStatementAttempts: 1 }),
+            ]));
+            expect(JSON.stringify(summaries)).not.toContain("private_alias");
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+            await adapter.dispose();
+        }
     });
 
     it("does not retain a separate metric series for every unmatched request path", async () => {

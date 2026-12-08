@@ -1,9 +1,11 @@
+import { redactProcessArgv } from '@/processes/redaction/redactProcessCommand';
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import {
   commandRegistry,
   ensureMergedAgentCommandRegistryLoaded,
   findCommandDispatchDescriptor,
   isAgentCliCommandRoot,
+  loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
   resolvePluginCommandTmuxMode,
   type CommandContext,
@@ -14,6 +16,8 @@ import {
   isTmuxAllowedCommand,
 } from '@/cli/commandSurfaceManifest';
 import { readStartedByArg } from '@/cli/readStartedByArg';
+import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { applyDaemonAutostartEnvForInvocation, shouldEnsureDaemonForInvocation } from '@/daemon/daemonAutostartPolicy';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
@@ -21,14 +25,13 @@ import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import {
   CliApiTokenChildContinuationError,
-  redactCliApiTokenArgv,
   takeCliApiTokenEnvironment,
   takePrefixCliApiTokenFlag,
   validateCliApiTokenEnvironment,
   withCliApiToken,
 } from '@/auth/cliApiToken';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
-import { argvBeforeOptionTerminator, readFlagValue } from '@/cli/commands/shared/argvFlags';
+import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
@@ -76,32 +79,29 @@ function buildUnknownCommandMessage(command: string, suggestedCommand: string | 
 
 function hasEphemeralServerSelectionPrefixArgs(args: readonly string[]): boolean {
   for (const arg of argvBeforeOptionTerminator(args)) {
-    if (
-      arg === '--server'
-      || arg.startsWith('--server=')
-      || arg === '--server-url'
-      || arg.startsWith('--server-url=')
-      || arg === '--webapp-url'
-      || arg.startsWith('--webapp-url=')
-      || arg === '--local-server-url'
-      || arg.startsWith('--local-server-url=')
-      || arg === '--public-server-url'
-      || arg.startsWith('--public-server-url=')
-    ) {
-      return true;
-    }
+    if (isHomeSelectionFlag(arg)) return true;
     if (!arg.startsWith('--')) return false;
   }
   return false;
 }
 
 function debugCliStart(rawArgv: readonly string[]): void {
-  if (!process.env.DEBUG) return;
+  if (!sessionProcessEnvironment().DEBUG) return;
   void import('@/ui/logger')
     .then(({ logger }) => {
       logger.debug('Starting happy CLI with args: ', rawArgv);
     })
     .catch(() => undefined);
+}
+
+async function reportOrganizationPolicyDiagnostic(visible: boolean): Promise<void> {
+  const { configuration } = await import('@/configuration');
+  if (configuration.organizationPolicy.status !== 'invalid') return;
+  const { logger } = await import('@/ui/logger');
+  const { path, code } = configuration.organizationPolicy.error;
+  const diagnostic = `organization_policy_invalid: ${path} (${code})`;
+  if (visible) logger.warn(diagnostic);
+  else logger.warnLocalFile(diagnostic);
 }
 
 async function failClosedReservedRootCommand(args: readonly string[], command: string): Promise<boolean> {
@@ -213,7 +213,61 @@ async function applyGlobalInvocationOptions(
     apiToken = validateCliApiTokenEnvironment(ambientApiToken);
   }
 
-  return { args, apiToken, explicitServerSelection };
+  return { args: hoistLeadingCommandFlags(args), apiToken, explicitServerSelection };
+}
+
+// Command-agnostic flags a caller may write before the command they belong to.
+const LEADING_COMMAND_FLAGS: ReadonlySet<string> = new Set(['--json']);
+const LEADING_COMMAND_VALUE_FLAGS: ReadonlySet<string> = new Set(['--server-id', '--machine-id', '--request-id']);
+
+function isCommandRoot(word: string | undefined): boolean {
+  return Boolean(word && !word.startsWith('-') && (findCommandDispatchDescriptor(word) || findCommandSurfaceEntry(word)));
+}
+
+/**
+ * `happier --json auth status` means `happier auth status --json`: when such flags
+ * precede a known command, they move behind it so the command, not the default
+ * Agent launch, receives the invocation.
+ */
+function hoistLeadingCommandFlags(args: string[]): string[] {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index]!;
+    if (LEADING_COMMAND_FLAGS.has(arg)) index += 1;
+    else if (LEADING_COMMAND_VALUE_FLAGS.has(arg) && index + 1 < args.length) index += 2;
+    else break;
+  }
+  if (index === 0 || !isCommandRoot(args[index])) return args;
+  const rest = args.slice(index);
+  const terminator = rest.indexOf('--');
+  const leading = args.slice(0, index);
+  return terminator === -1
+    ? [...rest, ...leading]
+    : [...rest.slice(0, terminator), ...leading, ...rest.slice(terminator)];
+}
+
+/**
+ * The default Agent launch starts a long-lived Session runner. It runs only for an
+ * interactive terminal or an explicit `--started-by`/hosted Session start; a JSON
+ * request or a script that names no command is refused instead (nl3, 2026-11-18:
+ * `--json auth status` and `info --json` stayed alive for hours as Session runners).
+ */
+async function refuseImplicitAgentLaunch(args: readonly string[], command: string | undefined): Promise<void> {
+  const word = command && !command.startsWith('-') ? command : null;
+  const suggestedCommand = word ? resolveUnknownCommandSuggestion(word) : null;
+  const message = word
+    ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`happier claude\`) or pass \`--started-by terminal\`.`
+    : 'No command was given. Put options after the command, for example `happier auth status --json`.';
+  if (wantsJson(args)) {
+    await printJsonEnvelope({
+      ok: false,
+      kind: 'cli_dispatch',
+      error: { code: 'unknown_command', command: command ?? null, message, ...(suggestedCommand ? { suggestedCommand } : {}) },
+    }, { exitCode: 1 });
+    return;
+  }
+  console.error(errorFrame(message));
+  process.exitCode = 1;
 }
 
 async function launchCommandInTmux(
@@ -254,7 +308,7 @@ async function launchCommandInTmux(
       return;
     }
     console.error(errorFrame(message));
-    if (process.env.DEBUG) {
+    if (sessionProcessEnvironment().DEBUG) {
       console.error(error);
     }
     process.exit(1);
@@ -270,6 +324,8 @@ export async function dispatchCli(params: Readonly<{
   globalOptionsApplied?: boolean;
   /** @internal Trusted explicit selection retained across recursive global-option dispatch. */
   explicitServerSelection?: EphemeralResolvedServerSelection;
+  /** @internal The session host's admitted launch facts for this hosted Session's command. */
+  sessionStart?: CommandContext['sessionStart'];
 }>): Promise<void> {
   if (!params.globalOptionsApplied) {
     // Consume these process-wide input variables before any command can create
@@ -287,7 +343,7 @@ export async function dispatchCli(params: Readonly<{
     const dispatchWithGlobalOptions = async () => await dispatchCli({
       ...params,
       args: globalOptions.args,
-      rawArgv: redactCliApiTokenArgv(params.rawArgv),
+      rawArgv: redactProcessArgv(params.rawArgv),
       globalOptionsApplied: true,
       ...(globalOptions.explicitServerSelection
         ? { explicitServerSelection: globalOptions.explicitServerSelection }
@@ -301,29 +357,45 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
+  const isPrimaryRunner = readStartedByArg(argvBeforeOptionTerminator(params.args)).value === 'daemon';
+  if (isPrimaryRunner && !isCredentialFreeInvocation(params.args)) {
+    const { runWithRunnerHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+    return await runWithRunnerHomeTransport(() => dispatchSelectedCli(params), params.signal);
+  }
+  return await dispatchSelectedCli(params);
+}
+
+async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): Promise<void> {
   let args = [...params.args];
   const globalOptionArgs = argvBeforeOptionTerminator(args);
   const { terminalRuntime, rawArgv } = params;
   let signal = params.signal;
+  let sessionStart: CommandContext['sessionStart'] = params.sessionStart;
+  // A Session added to a session host reads its own environment, never the host's.
+  const invocationEnv = sessionProcessEnvironment();
   const scopedEnvironment =
-    resolveExplicitSpawnScopedEnvironmentFromProcessEnv(process.env);
+    resolveExplicitSpawnScopedEnvironmentFromProcessEnv(invocationEnv);
   const buildCommandContext = async (
     contextArgs: string[],
     startsSession: boolean,
-  ): Promise<CommandContext> => ({
+  ): Promise<CommandContext> => {
+    await reportOrganizationPolicyDiagnostic(!startsSession);
+    return ({
     args: contextArgs,
     rawArgv,
     terminalRuntime: startsSession
-      ? process.env.HERDR_ENV === '1'
-        ? await (await import('@/terminal/runtime/inheritedHerdrRuntime')).resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env })
-        : (await import('@/terminal/runtime/inheritedZellijRuntime')).resolveInheritedZellijRuntime({ terminalRuntime, env: process.env })
+      ? invocationEnv.HERDR_ENV === '1'
+        ? await (await import('@/terminal/runtime/inheritedHerdrRuntime')).resolveInheritedHerdrRuntime({ terminalRuntime, env: invocationEnv })
+        : (await import('@/terminal/runtime/inheritedZellijRuntime')).resolveInheritedZellijRuntime({ terminalRuntime, env: invocationEnv })
       : terminalRuntime,
     ...(signal ? { signal } : {}),
     ...(params.explicitServerSelection
       ? { explicitServerSelection: params.explicitServerSelection }
       : {}),
     ...(scopedEnvironment ? { scopedEnvironment } : {}),
-  });
+    ...(sessionStart ? { sessionStart } : {}),
+    });
+  };
 
   // Handle top-level version requests before backend resolution/auth flows.
   if (isTopLevelVersionRequest(args)) {
@@ -331,25 +403,15 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
   if (isTopLevelHelpRequest(args)) {
+    await reportOrganizationPolicyDiagnostic(true);
     const { printRootHelp } = await import('./rootHelp');
     await printRootHelp();
     return;
   }
   if (isFamilyHelpRequest(args)) {
+    await reportOrganizationPolicyDiagnostic(true);
     const { tryPrintFamilyHelp } = await import('./familyHelp');
     if (await tryPrintFamilyHelp(args)) return;
-  }
-
-  // Global Home/token prefixes are resolved before admission. Local information
-  // needs no credential or security read; real commands retain the fresh policy
-  // before dispatch. Auth stays reachable during the one-way CLI re-login.
-  if (args[0] !== 'auth' && !isCredentialFreeInvocation(args)) {
-    const { readStoredCredentials } = await import('@/persistence');
-    const credentials = await readStoredCredentials();
-    if (credentials) {
-      const { refreshTerminalPresentUserPolicy } = await import('@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy');
-      await refreshTerminalPresentUserPolicy({ token: credentials.token });
-    }
   }
 
   // If --version is passed - do not log, its likely daemon inquiring about our version
@@ -359,8 +421,12 @@ export async function dispatchCli(params: Readonly<{
 
   // Check if first argument is a subcommand
   const subcommand = args[0];
+  const runnerBootstrapFilePath = readStartedByArg(globalOptionArgs).value === 'daemon'
+    ? invocationEnv[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]?.trim()
+    : undefined;
   let commandDescriptor = subcommand ? findCommandDispatchDescriptor(subcommand) : null;
   let mergedCommandRegistryForSubcommand = false;
+  let standaloneAgentCatalog: Awaited<ReturnType<typeof loadAdmittedRunnerAgentCommandCatalog>> | undefined;
 
   if (
     !commandDescriptor
@@ -371,23 +437,25 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  if (!commandDescriptor && subcommand) {
-    await ensureMergedAgentCommandRegistryLoaded();
+  if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {
+    standaloneAgentCatalog = runnerBootstrapFilePath
+      ? await loadAdmittedRunnerAgentCommandCatalog(runnerBootstrapFilePath)
+      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
     mergedCommandRegistryForSubcommand = true;
     commandDescriptor = findCommandDispatchDescriptor(subcommand);
   }
 
   applyCommandDaemonAutostartDefaultPolicy({
     args: [...globalOptionArgs],
-    env: process.env,
+    env: invocationEnv,
     policy: commandDescriptor?.policy,
   });
 
-  applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: process.env });
+  if (commandDescriptor) applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
 
   const pluginTmuxMode = resolvePluginCommandTmuxMode(globalOptionArgs);
   const isHelpOrVersionRequest = globalOptionArgs.includes('-h') || globalOptionArgs.includes('--help') || globalOptionArgs.includes('-v') || globalOptionArgs.includes('--version');
-  const isRunningInTmux = terminalRuntime?.mode === 'tmux' || Boolean(process.env.TMUX?.trim());
+  const isRunningInTmux = terminalRuntime?.mode === 'tmux' || Boolean(invocationEnv.TMUX?.trim());
 
   // Headless tmux launcher (CLI flow)
   if (globalOptionArgs.includes('--tmux')) {
@@ -443,11 +511,7 @@ export async function dispatchCli(params: Readonly<{
     };
   }
   try {
-    // Workflow documents share the `workflow` root with compiled Action
-    // commands. Keep that specialized path lazy: importing it for unrelated
-    // commands also imports the Action execution dependencies before their
-    // command surface has been selected.
-    if (subcommand === 'workflow') {
+    if (actionCliCommand?.actionId === 'workflow.definition.import' || actionCliCommand?.actionId === 'workflow.definition.export') {
       const { tryHandleWorkflowDocumentCliCommand } = await import('@/cli/actions/workflowDocumentCommands');
       if (await tryHandleWorkflowDocumentCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
@@ -494,7 +558,7 @@ export async function dispatchCli(params: Readonly<{
 
     let commandHandler = commandDescriptor?.handler ?? (subcommand ? commandRegistry[subcommand] : undefined);
     if (!commandHandler && subcommand && !mergedCommandRegistryForSubcommand) {
-      await ensureMergedAgentCommandRegistryLoaded();
+      standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
       commandDescriptor = findCommandDispatchDescriptor(subcommand);
       commandHandler = commandDescriptor?.handler ?? commandRegistry[subcommand];
     }
@@ -508,17 +572,41 @@ export async function dispatchCli(params: Readonly<{
     if (subcommand && await failClosedReservedRootCommand(args, subcommand)) {
       return;
     }
-
-    const [{ requireCatalogEntry }, { DEFAULT_CATALOG_AGENT_ID }] = await Promise.all([
-      import('@/agent/catalog/registry'),
-      import('@/agent/catalog/ids'),
-    ]);
-    const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
-    if (!defaultEntry.getCliCommandHandler) {
-      throw new Error(`Default agent '${DEFAULT_CATALOG_AGENT_ID}' has no CLI command handler registered`);
+    const interactiveTerminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!isHelpOrVersionRequest && (wantsJson(args)
+      || (!interactiveTerminal && !readStartedByArg(globalOptionArgs).present && !sessionStart))) {
+      await refuseImplicitAgentLaunch(args, subcommand);
+      return;
     }
-    const defaultHandler = await defaultEntry.getCliCommandHandler();
-    await defaultHandler(await buildCommandContext(args, true));
+
+    const [{ requireCatalogEntry }, { DEFAULT_CATALOG_AGENT_ID }, { partitionProviderSessionArgs }] = await Promise.all([
+      import('@/agent/catalog/registry'), import('@/agent/catalog/ids'), import('@/cli/providerSessionArgPartition'),
+    ]);
+    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: null });
+    const prepared = parsed.profileQuery && !isHelpOrVersionRequest
+      ? await (await import('@/cli/profileSessionStart')).prepareProfileSessionStart({
+          profileQuery: parsed.profileQuery, startedBy: parsed.startedBy, refreshRequested: parsed.refreshSettings,
+        }) : null;
+    sessionStart = prepared?.sessionStart ?? sessionStart;
+    const target = prepared?.backendTarget;
+    if (target && !standaloneAgentCatalog) standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded();
+    const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
+    const selectedAgentId = target?.kind === 'agent'
+      ? resolveSessionCreationAgentTarget(target, standaloneAgentCatalog)?.agentId : target?.backendId ?? DEFAULT_CATALOG_AGENT_ID;
+    if (!selectedAgentId) throw new Error('Profile default Agent is not installed or unavailable');
+    const entry = standaloneAgentCatalog?.catalogEntriesById[selectedAgentId] ?? requireCatalogEntry(selectedAgentId);
+    applyCommandDaemonAutostartDefaultPolicy({ args: [...globalOptionArgs], env: invocationEnv, policy: entry.cliCommandPolicy });
+    applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
+    if (target?.kind === 'agent' && target.definitionId !== undefined) {
+      const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext([...args, '--backend', target.definitionId], true));
+      return;
+    }
+    if (!entry.getCliCommandHandler) {
+      throw new Error(`Agent '${selectedAgentId}' has no CLI command handler registered`);
+    }
+    const handler = await entry.getCliCommandHandler();
+    await handler(await buildCommandContext(args, true));
   } finally {
     disposeCommandSignal?.();
   }

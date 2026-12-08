@@ -1,13 +1,18 @@
-import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { isBackendTargetDisabledByAccountSettings, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, type ScmDiffSummaryCatalogMutationServicesV1,
     type ScmDiffSummaryCatalogUnavailableTargetV1 } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildScmDiffSummaryModelProfiles } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
-import { readSettings, type StoredCredentials } from '@/persistence';
+import { type StoredCredentials } from '@/persistence';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import { readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { isPrimaryAgentContributionDefinition, readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { projectNativeModelStructuredOutputCapabilities } from '@/capabilities/probes/nativeCatalogModels';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { probeAgentModelsBestEffort } from './cliActionDeps/resolveAgentProbeInventoryDeps';
+import { createMachineInventoryProbe } from './cliActionDeps/probeMachineInventory';
+import type { CliMachineActionCall } from './cliActionDeps/machineTransport';
 import { probeAgentSignInStatus } from '@/capabilities/cliAuth/agentSignIn';
 import { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { refreshActiveAcpCatalog, readActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
@@ -22,17 +27,20 @@ import type { PortableVoiceSettingsBindingContextV1 } from '@happier-dev/protoco
 import type { VoiceSettingsMutationServicesV1 } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
+import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, isCustomAcpAgentContributionIdentityV1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import type { VoiceAgentCatalogEntryV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
+import { resolveVoiceAgentCatalogSelectionV1, type VoiceAgentCatalogEntryV1 } from '@happier-dev/protocol/voice/settings/voiceAgentSelection';
+import { listSelectableBundledAgentExecutionTargets } from '@happier-dev/agents/definitions';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { readProviderStateSharingRiskAgentIdsV1, type ProviderStateSharingAgentV1 } from '@happier-dev/protocol/actions/settings/providerStateSharingMutations';
 import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
-import { resolveSpawnConnectedServicesDefaultDisposition } from '@/session/services/spawnConnectedServicesDefaults';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
 
 export type CliSettingsCatalogServicesV1 = ScmDiffSummaryCatalogMutationServicesV1<AccountSettings>
     & VoiceSettingsMutationServicesV1<AccountSettings> & Readonly<{
@@ -65,7 +73,7 @@ export function createCliVoiceSettingsBindingContext(): PortableVoiceSettingsBin
         const providerId = buildQualifiedPluginContributionKey(contribution.identity);
         const declaration = contribution.definition;
         const providerSettings = declaration.settings ? createExternalVoiceProviderSettingsDescriptor(declaration.settings) : null;
-        entries.set(providerId, Object.freeze({ providerId,
+        entries.set(providerId, Object.freeze({ providerId, pluginId: contribution.pluginId, declaration,
             kind: declaration.kind === 'conversation' ? 'voice.conversation-provider.v1' : 'voice.speech-engine.v1',
             ...projectVoiceProviderDeclarationRegistryBase({ declaration, providerSettings,
                 ...(contribution.provenance === 'first_party' ? { selectionOptions: BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS[providerId] } : {}),
@@ -93,6 +101,9 @@ export function createCliVoiceSettingsBindingContext(): PortableVoiceSettingsBin
 /** Native model evidence comes from the same current Agent catalog and probe as Action inventory. */
 export function createCliSettingsCatalogServices(params: Readonly<{
     credentials?: StoredCredentials;
+    machineId?: string;
+    callMachineAction?: CliMachineActionCall;
+    homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     serverHttpBaseUrl?: string;
     authorizeConnectedAccountRequest?: Parameters<typeof readActiveConnectedAccountCatalog>[0]['authorizeRequest'];
@@ -114,35 +125,35 @@ export function createCliSettingsCatalogServices(params: Readonly<{
     const readSelectedSummaryCatalog = async (settings: AccountSettings, storedValue: string, capturedAcpCatalog?: AcpCatalogSnapshotV1, bypassCache = false) => {
         const selector = decodeScmDiffSummaryModelOverride(storedValue);
         if (!selector?.backendTargetKey) return null;
-        let target: ReturnType<typeof readBackendTargetRefV2>;
-        try { target = readBackendTargetRefV2(selector.backendTargetKey); } catch { return null; }
-        if (isBackendTargetDisabledByAccountSettings(settings, target)) return null;
+        let executionTarget: ReturnType<typeof parseBackendTargetKeyV2>;
+        try { executionTarget = parseBackendTargetKeyV2(selector.backendTargetKey); } catch { return null; }
         const registry = readCurrentContributionRegistry();
-        const parsedKey = selector.backendTargetKey.startsWith('agent:')
+        const identity = executionTarget.kind === 'agent' ? executionTarget.identity : null;
+        const parsedKey = identity
             ? [...registry.agentDefinitionsById.values()].find(entry => entry.identity
-                && listAgentExecutionTargetsV1(entry.identity, target.configuredBackendId ? [target.configuredBackendId] : [])
-                    .some(candidate => buildBackendTargetKeyV2(candidate) === selector.backendTargetKey))
-            : registry.agentDefinitionsById.get(target.backendId);
-        const configured = target.sourceKind === 'configured' || Boolean(target.configuredBackendId);
-        const configuredAgent = configured ? [...registry.agentDefinitionsById.values()].find(entry => isCustomAcpAgentContributionIdentityV1(entry.identity)) : undefined;
-        const agentId = configured ? configuredAgent?.id : parsedKey?.identity
+                && entry.identity.pluginId === identity.pluginId && entry.identity.localId === identity.localId)
+            : executionTarget.kind === 'backend' ? registry.agentDefinitionsById.get(executionTarget.backendId) : undefined;
+        const configured = executionTarget.kind === 'agent' && Boolean(executionTarget.definitionId);
+        const agentId = parsedKey?.identity
             ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity([...registry.agentDefinitionsById.values()]), parsedKey.identity)
             : parsedKey?.id;
         if (!agentId) return null;
+        const target: ReturnType<typeof readBackendTargetRefV2> = executionTarget.kind === 'backend' ? executionTarget
+            : configured ? readBackendTargetRefV2(executionTarget) : { kind: 'backend', backendId: agentId, sourceKind: 'built_in' };
+        if (isBackendTargetDisabledByAccountSettings(settings, target)) return null;
         const acpCatalog = configured ? capturedAcpCatalog ?? (params.credentials
             ? await refreshActiveAcpCatalog({ credentials: params.credentials, signal: params.signal, operationContext }) : undefined) : undefined;
         if (configured && acpCatalog?.status !== 'ready') return null;
         const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-        const probe = await probeSummaryModels({ agentId, cwd: process.cwd(), accountSettings: settings,
+        const probe = await probeSummaryModels({ agentId, cwd: sessionWorkingDirectory(), accountSettings: settings,
             catalogEntry: registry.catalogEntriesById[agentId], backendTarget: convertBackendTargetRefV2ToV1(target), bypassCache,
             ...(params.credentials ? { credentials: params.credentials } : {}),
             ...(acpCatalog ? { acpCatalogSnapshot: acpCatalog } : {}), ...(params.signal ? { signal: params.signal } : {}),
         });
         params.signal?.throwIfAborted();
-        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: target, models: probe.availableModels,
-            catalogModels: getAgentStaticModels(agentId, { catalogOnly: true }),
-            agentFormats: configured ? null : readAgentStructuredOutputCapabilities(parsedKey?.richDefinition?.definition)?.formats });
-        return { profiles, ...(probe.spawnFailure ? { probeFailures: [{ backendTargetKey: buildBackendTargetKeyV2(target), spawnFailure: probe.spawnFailure }] } : {}),
+        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels,
+            catalogModels: getAgentStaticModels(agentId, { catalogOnly: true }) });
+        return { profiles, ...(probe.spawnFailure ? { probeFailures: [{ backendTargetKey: selector.backendTargetKey, spawnFailure: probe.spawnFailure }] } : {}),
             isCurrent: (current: AccountSettings) => !params.signal?.aborted
             && readCurrentContributionRegistry() === registry
             && accountIsCurrent(lifetime)
@@ -176,7 +187,16 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             return projectCliProviderStateSharingRiskAgentIdsV1(registry, { activated: Boolean(activated),
                 unavailable: state.activeRegistry ? !activated : state.lastResult?.ok === false });
         },
-        readAgentCatalog: async settings => {
+        readAgentCatalog: async (settings, selectedValue) => {
+            const bundledEntries = listSelectableBundledAgentExecutionTargets().map(({ agentId, target }) => ({
+                agentId, backendTargetKey: buildBackendTargetKeyV2(target), identity: target.identity,
+                projectionGeneration: null, isBuiltIn: true,
+                enabled: !isBackendTargetDisabledByAccountSettings(settings, target),
+            }));
+            if (selectedValue && resolveVoiceAgentCatalogSelectionV1(bundledEntries, selectedValue)) {
+                return { entries: bundledEntries, isCurrent: latest => !params.signal?.aborted
+                    && JSON.stringify(latest.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+            }
             // Automatic Voice selection is UI-local (sticky/preferred computer), not this process.
             // Fixed computers use exact machine evidence; native fallback is admitted only for this computer.
             const voice = params.voiceOwner?.voiceSettingsParse(settings.voice);
@@ -188,8 +208,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             if (params.readMachineAgentProjection && !projection) return null;
             const registry = projection ? null : readCurrentContributionRegistry();
             if (registry) {
-                const local = await readSettings();
-                if (resolveMachineIdForServerFromSettings(local, params.serverId, params.expectedAccountId) !== voice.executionMachine.machineId) return null;
+                if (await readRegisteredMachineId(params.serverId, params.expectedAccountId) !== voice.executionMachine.machineId) return null;
             }
             const generation = projection?.generation ?? pluginReloadController.getState().generation;
             const entries: VoiceAgentCatalogEntryV1[] = projection ? Object.values(projection.agentsById).flatMap(entry => {
@@ -255,9 +274,20 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const explicitProfiles = [...registry.agentDefinitionsById.values()].flatMap(entry => entry.identity
                     ? listAgentExecutionTargetsV1(entry.identity).flatMap(target => unavailableTargetKeys.has(buildBackendTargetKeyV2(target))
                         ? buildScmDiffSummaryModelProfiles({ backendTarget: target,
-                            models: getAgentStaticModels(entry.id, { catalogOnly: true }),
-                            agentFormats: readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats }) : []) : []);
+                            models: projectNativeModelStructuredOutputCapabilities(getAgentStaticModels(entry.id, { catalogOnly: true }),
+                                readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats) }) : []) : []);
                 const requestedTargets = new Set(configuredTargets);
+                // Automatic authentication ranks defaults, not explicit model discovery.
+                // Agents without authored models still need their native catalog when
+                // the Session supplies a connected binding instead of a native login.
+                for (const entry of registry.agentDefinitionsById.values()) {
+                    if (!entry.identity || getAgentStaticModels(entry.id, { catalogOnly: true }).length
+                        || !readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats.includes('json')) continue;
+                    for (const target of listAgentExecutionTargetsV1(entry.identity)) {
+                        const key = buildBackendTargetKeyV2(target);
+                        if (unavailableTargetKeys.has(key) && discoveryTargetKeys.includes(key)) requestedTargets.add(key);
+                    }
+                }
                 const selected = decodeScmDiffSummaryModelOverride(storedValue);
                 if (selected?.backendTargetKey && discoveryTargetKeys.includes(selected.backendTargetKey)) requestedTargets.add(selected.backendTargetKey);
                 if (options.discoveryTargetKey && discoveryTargetKeys.includes(options.discoveryTargetKey)) requestedTargets.add(options.discoveryTargetKey);
@@ -286,62 +316,97 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
                 const agents = [...registry.agentDefinitionsById.values()];
                 const discoveryTargetKeys = new Set<string>();
+                const noToolsByTarget = new Map<string, boolean>();
                 const unavailableTargets: ScmDiffSummaryCatalogUnavailableTargetV1[] = [];
                 const probeFailures: Array<{ backendTargetKey: string; spawnFailure: SpawnFailureV1 }> = [];
                 const routingIds = indexAgentRoutingIdsByContributionIdentity(agents);
-                const purposeCatalog = params.credentials ? await readActiveConnectedAccountCatalog({
-                    credentials: params.credentials, key: 'purposes', signal: params.signal,
-                    operationContext, authorizeRequest: params.authorizeConnectedAccountRequest,
-                    readMode: 'admitted',
-                }) : null;
-                const profiles = (await Promise.all(agents.map(async entry => {
-                    const targets = entry.identity ? listAgentExecutionTargetsV1(entry.identity)
-                        .filter(target => !isBackendTargetDisabledByAccountSettings(settings, target)) : [];
-                    const staticModels = getAgentStaticModels(entry.id, { catalogOnly: true });
-                    if (targets.length === 0) return [];
-                    const targetKeys = targets.map(buildBackendTargetKeyV2);
-                    for (const key of targetKeys) discoveryTargetKeys.add(key);
-                    const defaultAuth = purposeCatalog ? resolveSpawnConnectedServicesDefaultDisposition({
-                        accountSettings: settings, agentId: entry.id, purposeCatalog,
-                    }) : null;
-                    const connected = defaultAuth?.kind === 'connected';
-                    // Run admission consumes this same default-auth owner. A
-                    // signed-out native CLI does not withdraw a connected route.
-                    const signIn = connected || defaultAuth?.kind === 'unavailable' ? null : await probeAgentSignInStatus(entry.id);
-                    params.signal?.throwIfAborted();
-                    const unavailableReason: ScmDiffSummaryCatalogUnavailableTargetV1['reason'] | null = defaultAuth?.kind === 'unavailable'
-                        ? defaultAuth.reason === 'connected_account_purpose_catalog_unavailable' ? 'account_metadata_unavailable' : 'connected_default_unavailable'
-                        : !connected && signIn?.status !== 'signedIn'
-                            ? signIn?.status === 'signedOut' ? 'native_sign_in_required' : 'native_auth_unavailable' : null;
-                    if (unavailableReason) {
-                        unavailableTargets.push(...targetKeys.map(backendTargetKey => ({ backendTargetKey, reason: unavailableReason })));
-                        return [];
-                    }
-                    return (await Promise.all(targets.map(async executionTarget => {
-                        const agentId = readAgentRoutingIdForContributionIdentity(routingIds, executionTarget.identity);
-                        if (!agentId) return [];
-                        const target = readBackendTargetRefV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' });
-                        if (isBackendTargetDisabledByAccountSettings(settings, target)) return [];
-                        const observation = staticModels.length ? null : await probeSummaryModels({
-                            agentId, cwd: process.cwd(), accountSettings: settings,
-                            catalogEntry: registry.catalogEntriesById[agentId], backendTarget: convertBackendTargetRefV2ToV1(target),
-                            ...(params.credentials ? { credentials: params.credentials } : {}), signal: params.signal,
-                        });
-                        if (observation?.spawnFailure) probeFailures.push({ backendTargetKey: buildBackendTargetKeyV2(target), spawnFailure: observation.spawnFailure });
-                        const models = observation?.availableModels ?? staticModels;
-                        return buildScmDiffSummaryModelProfiles({ backendTarget: target,
-                            models,
-                            agentFormats: readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats });
+                const credentials = operationContext?.credentials ?? params.credentials;
+                const serverId = params.serverId ?? configuration.activeServerId;
+                const serverHttpBaseUrl = operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+                const executionMachineId = params.machineId ?? (credentials && !params.authorizeConnectedAccountRequest
+                    ? await readRegisteredMachineId(serverId, readAccountIdFromToken(credentials.token)) ?? undefined
+                    : undefined);
+                const callMachineAction: CliMachineActionCall | undefined = params.callMachineAction
+                    ?? (credentials && !params.authorizeConnectedAccountRequest ? async request => {
+                        const { createCliMachineActionTransport } = await import('./cliActionDeps/machineTransport');
+                        return createCliMachineActionTransport({ credentials, serverId, serverHttpBaseUrl }).callMachineAction(request);
+                    } : undefined);
+                const probePersonalModels = createMachineInventoryProbe({ serverId, callMachineAction: callMachineAction
+                    ? request => callMachineAction({ ...request, exactMachine: true }) : undefined });
+                const homeDomainAction = params.homeDomainAction ?? (credentials && executionMachineId && !params.authorizeConnectedAccountRequest
+                    ? (await import('@/api/accountServerActionDeps')).createAccountServerActionDeps({
+                        token: credentials.token, credentials, machineId: executionMachineId,
+                        serverId, serverHttpBaseUrl }).homeDomainAction : undefined);
+                const { withSessionLaunchCredentialReadiness } = await import('@/session/services/sessionLaunchCredentialReadiness');
+                return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => withSessionLaunchCredentialReadiness({
+                    credentials, signal: params.signal, operationContext, executionMachineId, homeDomainAction,
+                    authorizeRequest: params.authorizeConnectedAccountRequest, agentIds: agents.map(entry => entry.id),
+                }, async ({ purposeCatalog, readAgent }) => {
+                    const profiles = (await Promise.all(agents.map(async entry => {
+                        const targets = entry.identity ? listAgentExecutionTargetsV1(entry.identity)
+                            .filter(target => !isBackendTargetDisabledByAccountSettings(settings, target)) : [];
+                        const staticModels = getAgentStaticModels(entry.id, { catalogOnly: true });
+                        if (targets.length === 0) return [];
+                        const targetKeys = targets.map(buildBackendTargetKeyV2);
+                        const definition = entry.richDefinition?.definition;
+                        const noTools = definition && isPrimaryAgentContributionDefinition(definition)
+                            ? definition.capabilities.tools?.noTools : undefined;
+                        for (const key of targetKeys) {
+                            discoveryTargetKeys.add(key);
+                            if (noTools !== undefined) noToolsByTarget.set(key, noTools);
+                        }
+                        return (await Promise.all(targets.map(async executionTarget => {
+                            const agentId = readAgentRoutingIdForContributionIdentity(routingIds, executionTarget.identity);
+                            if (!agentId) return [];
+                            const target = readBackendTargetRefV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' });
+                            if (isBackendTargetDisabledByAccountSettings(settings, target)) return [];
+                            const backendTargetKey = buildBackendTargetKeyV2(executionTarget);
+                            const route = await readAgent(agentId, backendTargetKey);
+                            if (route.kind === 'unavailable') {
+                                unavailableTargets.push({ backendTargetKey, reason: route.reason });
+                                return [];
+                            }
+                            if (route.kind === 'team') {
+                                return route.models.flatMap(({ descriptor, selection }) => {
+                                    const { kind: _kind, ...ref } = selection;
+                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor] })
+                                        .map(profile => {
+                                            const modelSelector = { backendTargetKey, modelId: ref.modelId,
+                                                modelSelection: { source: 'team_resource' as const, ...ref }, connectedServices: null };
+                                            return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };
+                                        });
+                                });
+                            }
+                            const observation = staticModels.length ? null : route.kind === 'personal'
+                                ? await probePersonalModels({ agentId, backendTarget: target, method: 'probeModels', schema: AgentModelsProbeObservationSchema,
+                                    args: { machineId: executionMachineId, backendTargetKey, signal: params.signal,
+                                        probe: { cwd: sessionWorkingDirectory(), connectedServices: route.connectedServices } } })
+                                : await probeSummaryModels({
+                                    agentId, cwd: sessionWorkingDirectory(), accountSettings: settings,
+                                    catalogEntry: registry.catalogEntriesById[agentId], backendTarget: convertBackendTargetRefV2ToV1(target),
+                                    ...(params.credentials ? { credentials: params.credentials } : {}), signal: params.signal,
+                                });
+                            if (observation && 'ok' in observation) return [];
+                            if (observation?.spawnFailure) probeFailures.push({ backendTargetKey, spawnFailure: observation.spawnFailure });
+                            if (route.kind === 'personal' && observation?.source === 'unavailable') return [];
+                            const models = observation?.availableModels ?? projectNativeModelStructuredOutputCapabilities(staticModels,
+                                readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats);
+                            const modelProfiles = buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models });
+                            return route.kind === 'personal' ? modelProfiles.map(profile => {
+                                const modelSelector = { ...profile.modelSelector, backendTargetKey, connectedServices: route.connectedServices };
+                                return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };
+                            }) : modelProfiles;
+                        }))).flat();
                     }))).flat();
-                }))).flat();
-                return { profiles, discoveryTargetKeys: [...discoveryTargetKeys], ...(probeFailures.length ? { probeFailures } : {}),
-                    ...(unavailableTargets.length ? { unavailableTargets } : {}),
-                    ...(purposeCatalog && purposeCatalog.status !== 'ready' ? { unavailableReason: 'account_metadata_unavailable' as const } : {}),
-                    isCurrent: current => !params.signal?.aborted
-                    && readCurrentContributionRegistry() === registry
-                    && accountIsCurrent(lifetime)
-                    && (purposeCatalog?.status !== 'ready' || readAccountSnapshot()?.connectedPurposeCatalog === purposeCatalog)
-                    && JSON.stringify(current.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+                    return { profiles, discoveryTargetKeys: [...discoveryTargetKeys], noToolsByTarget, ...(probeFailures.length ? { probeFailures } : {}),
+                        ...(unavailableTargets.length ? { unavailableTargets } : {}),
+                        ...(purposeCatalog && purposeCatalog.status !== 'ready' ? { unavailableReason: 'account_metadata_unavailable' as const } : {}),
+                        isCurrent: current => !params.signal?.aborted
+                        && readCurrentContributionRegistry() === registry
+                        && accountIsCurrent(lifetime)
+                        && (purposeCatalog?.status !== 'ready' || readAccountSnapshot()?.connectedPurposeCatalog === purposeCatalog)
+                        && JSON.stringify(current.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+                }));
             }
             return readSelectedSummaryCatalog(settings, storedValue);
         },

@@ -28,8 +28,13 @@ function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
   return {
     recoverRetainedRuns: async () => {},
     get: () => null,
+    getForRequest: async () => null,
+    deleteForRequest: async () => unusedBridgeMethod(),
+    hasAttachedRun: () => false,
+    projectPublicState: () => unusedBridgeMethod(),
     getRunningCount: () => 0,
     getStructuredMeta: () => null,
+    projectReviewFindings: async () => null,
     getLatestToolResult: () => null,
     waitForTerminal: async () => unusedBridgeMethod(),
     waitForOutput: async () => unusedBridgeMethod(),
@@ -111,7 +116,6 @@ function createGatedPreviewExecutor(params: {
     },
     policy: resolveExecutionRunPolicy({
       defaults: {
-        maxConcurrentRuns: null,
         boundedTimeoutMs: null,
         reviewBoundedTimeoutMs: null,
         maxTurns: null,

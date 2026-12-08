@@ -1,5 +1,5 @@
 import {
-  ConversationProviderAutomationEventAdmitInputV1Schema,
+  parseConversationProviderAutomationEventObservationV1,
   type ConversationProviderAutomationEventAdmitResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -21,15 +21,6 @@ export async function admitDiscordAutomationEvent(
   context: PluginInvocationContext,
 ): Promise<ConversationProviderAutomationEventAdmitResultV1> {
   assertDiscordChannelsCoreCaller(context);
-  const request = ConversationProviderAutomationEventAdmitInputV1Schema.parse(input);
-  return admitSessionSocketPluginEventObservationV1({
-    eventRef: request.candidate.eventRef,
-    sourceInstanceId: request.candidate.sourceInstanceId,
-    sourceContractVersion: request.candidate.sourceContractVersion,
-    occurrenceId: request.occurrenceId,
-    occurredAt: request.occurredAt,
-    observationReceivedAt: request.observationReceivedAt,
-    observedDelta: request.observedDelta,
-    payload: request.candidate.payload,
-  }, context);
+  const disposition = await admitSessionSocketPluginEventObservationV1(parseConversationProviderAutomationEventObservationV1(input), context);
+  return { kind: disposition.kind };
 }

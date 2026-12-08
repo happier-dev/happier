@@ -20,4 +20,5 @@ export const PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS = [
 export const PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS = [agent,
   { path: 'expectedPreviewId', title: 'Reviewed installation preview', widget: 'text', required: true },
 ] satisfies ActionInputFieldHint[];
+export const PLUGIN_SESSION_HOOK_INSTALL_PROPOSAL_INPUT_FIELDS = [agent] satisfies ActionInputFieldHint[];
 export const PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS = [agent, installation] satisfies ActionInputFieldHint[];

@@ -1,12 +1,12 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
-import { ACTION_IDS, ActionIdSchema, type ActionId } from './actionIds.js';
+import { ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 
 /** Host lifecycle/plumbing operations that are not author-facing Actions. */
 export const INTERNAL_ACTION_REASONS = Object.freeze({
   'session.handoff.prepare_target': 'Private handoff lifecycle preparation phase; users invoke session.handoff instead.',
-  'session.handoff.prepare_target.resume': 'Private handoff lifecycle retry phase; users invoke session.handoff instead.',
   'session.handoff.prepare_target_result.get': 'Private handoff coordination receipt read; session.handoff.status.get is the user projection.',
   'session.handoff.commit': 'Private handoff lifecycle commit phase; users invoke session.handoff instead.',
   'session.handoff.abort': 'Private handoff lifecycle abort phase; users invoke session.handoff instead.',
@@ -19,6 +19,8 @@ export const INTERNAL_ACTION_REASONS = Object.freeze({
   'sessions.runner.activation.get': 'Creator-local Runner activation projection; external API exposure is intentionally withheld in v1.',
   'sessions.runner.activation.cancel': 'Creator-local cancellation preserves device custody and synchronized draft correspondence.',
   'session.presentation.apply': 'Ephemeral current-viewer command; trusted plugins use the public current-Session presentation service while Agents use this host-stamped Action.',
+  [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: 'Only the mounted Session tool item opens its MCP App resource.',
+  [MCP_APP_TOOL_CALL_ACTION_ID_V1]: 'Only the live Session MCP App host admits its guest tool calls.',
   'teams.invitations.accept.prepareApproval': 'Authenticated host preparation exchanges an invitation bearer for Account-bound deferred-approval custody; callers invoke teams.invitations.accept.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
@@ -40,7 +42,6 @@ export const HUMAN_SECRET_API_EXCLUSION_REASONS = Object.freeze({
   'account.password.change': 'Password change accepts current/new password or E2EE proof material.',
   'account.password.remove': 'Password removal accepts current-password or E2EE proof material.',
   'account.email.change.request': 'Sign-in email replacement starts an interactive identity-verification ceremony.',
-  'account.security.terminalPresentUser.set': 'Terminal present-user policy is an interactive Account security-management operation.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
 export type HumanSecretApiExcludedActionId = keyof typeof HUMAN_SECRET_API_EXCLUSION_REASONS;
@@ -66,6 +67,12 @@ export function isHumanSecretApiExcludedActionId(
  * initialization cycle through the full Action registry.
  */
 export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
+  'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
+  'supporter.github.link': 'Linking GitHub requires interactive OAuth on the current device.',
+  'github.star': 'Starring requires a direct user interaction.',
+  [REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict]: 'Only the requested person may submit their own Review verdict.',
+  'computer.secret.fill': 'Confidential filling belongs to the present person through its native input owner.',
+  'secrets.shared.reveal': 'Only the present person in the app may display a Saved Secret.',
   ...INTERNAL_ACTION_REASONS,
   'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for the human reading the conversation.',
   'plugin.webhook.delivery.movePending': 'Host-requestable delivery control through UI/CLI/Agent/MCP; direct plugin admission stays withheld.',

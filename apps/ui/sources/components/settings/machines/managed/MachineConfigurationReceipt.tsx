@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierMetadata, HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -14,20 +14,18 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
-import type { MachineEnvironmentV1 } from '@happier-dev/protocol/machines/managed/machineEnvironmentV1';
-import { describeMachineEnvironment } from './MachineEnvironmentSection';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { describeMachineSetup } from './MachineSetupSection';
 
 import {
   ManagedMachineKeepControl,
   type ManagedMachineKeepControlProps,
 } from './ManagedMachineKeepControl';
 import {
-  formatPriceSource,
-  formatPriceUnit,
-  formatProviderAmount,
   type ManagedReceiptCost,
   type ManagedReceiptFact,
 } from './managedMachineDisplay';
+import { formatPriceSource, formatPriceUnit, formatProviderAmount, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
 
 export type ManagedReceiptAction = Readonly<{
   label: string;
@@ -49,8 +47,13 @@ export type ManagedReceiptModel = Readonly<{
   facts: readonly ManagedReceiptFact[];
   /** `null` for a resource that no longer exists: nothing runs or bills, so the receipt is only its record. */
   cost: ManagedReceiptCost | null;
-  /** The exact reviewed recipe; rendering is owned by the shared Environment section. */
-  environment?: MachineEnvironmentV1;
+  /**
+   * `lead` (default): the cost is the receipt's figure, where a machine is being chosen or runs. `fact`: a preset's
+   * receipt describes each machine it will make, so its cost reads at fact weight (lab `p/editor` puts it in a row).
+   */
+  costPlacement?: 'lead' | 'fact';
+  /** The exact reviewed launch; rendering is owned by the shared Environment section. */
+  setup?: MachineSetupV1;
   keep?: Omit<
     ManagedMachineKeepControlProps,
     'presentation' | 'testID' | 'showLabel'
@@ -76,12 +79,17 @@ export const MachineConfigurationReceipt = React.memo(
   function MachineConfigurationReceipt(
     props: Readonly<{
       model: ManagedReceiptModel;
+      /** `flat` inside a surface that is already a card (the phone's receipt sheet): no second border, dividers kept. */
+      surface?: 'card' | 'flat';
       testID: string;
     }>,
   ) {
-      const { model } = props;
+    const { model } = props;
+    const { theme } = useUnistyles();
+    const presentationTheme = usePluginUiTheme(theme);
+    const facts = [...model.facts, ...describeMachineSetup(model.setup)];
     return (
-      <ItemGroup accessibilityLabel={model.caption}>
+      <ItemGroup accessibilityLabel={model.caption} surface={props.surface === 'flat' ? 'none' : undefined}>
         <SectionContentRow>
           <Text style={styles.caption}>{model.caption}</Text>
           <View style={styles.identity}>
@@ -94,45 +102,46 @@ export const MachineConfigurationReceipt = React.memo(
                 {model.onRename ? (
                   <IconButton
                     testID={`${props.testID}:rename`}
-                    iconName="pencil"
+                    iconName="pencil-simple"
                     accessibilityLabel={t('managedMachines.receipt.rename')}
                     variant="plain"
                       onPress={model.onRename}
                   />
                 ) : null}
               </View>
-              <Text style={styles.spec} numberOfLines={2}>
-                {model.spec}
-              </Text>
+              {model.spec ? (
+                <Text style={styles.spec} numberOfLines={2}>
+                  {model.spec}
+                </Text>
+              ) : null}
             </View>
           </View>
         </SectionContentRow>
-        {[...model.facts, ...describeMachineEnvironment(model.environment)].map((fact) => (
-          <Item
-            key={fact.id}
-            testID={`${props.testID}:fact:${fact.id}`}
-            title={fact.label}
-            // A fact reads label-then-value: the label is the quiet half, the value carries the weight.
-            titleStyle={styles.factLabel}
-            density="compact"
-            mode="info"
-            showChevron={false}
-            rightElement={
-              <View style={styles.factValue}>
-                {fact.leading ?? null}
-                {/* A value wraps whole in the narrow aside (an image file name runs three lines), never clipped mid-name. */}
-                {fact.value === null ? <ReceiptPendingValue testID={`${props.testID}:fact:${fact.id}:pending`} /> : (
-                  <Text style={styles.factText} numberOfLines={3}>
-                    {fact.value}
-                  </Text>
-                )}
-              </View>
-            }
+        {facts.length > 0 ? (
+        <SectionContentRow>
+          <HappierMetadata
+            theme={presentationTheme}
+            testID={`${props.testID}:facts`}
+            entries={facts.map((fact) => ({
+              label: fact.label,
+              value: fact.value ?? '',
+              testID: `${props.testID}:fact:${fact.id}`,
+              // A fact reads label-then-value: the label is the quiet half, the value carries the weight.
+              // A value wraps whole in the narrow aside (an image file name runs three lines), never clipped mid-name.
+              labelContent: <Text style={styles.factLabel}>{fact.label}</Text>,
+              valueContent: fact.value === null ? undefined : (
+                <Text style={styles.factText} numberOfLines={3}>{fact.value}</Text>
+              ),
+              leading: fact.value === null
+                ? <ReceiptPendingValue testID={`${props.testID}:fact:${fact.id}:pending`} />
+                : fact.leading,
+            }))}
           />
-        ))}
+        </SectionContentRow>
+        ) : null}
         {model.cost ? (
           <SectionContentRow testID={`${props.testID}:cost`}>
-            <ReceiptCost cost={model.cost} />
+            <ReceiptCost cost={model.cost} placement={model.costPlacement ?? 'lead'} />
           </SectionContentRow>
         ) : null}
         {model.keep ? (
@@ -180,7 +189,7 @@ export const MachineConfigurationReceipt = React.memo(
             </View>
             </RoundButtonSizeScope>
             {model.secondaryNote ? (
-              <Text testID={`${props.testID}:secondary-note`} style={styles.footnote}>
+              <Text testID={`${props.testID}:secondary-note`} style={styles.secondaryNote}>
                 {model.secondaryNote}
               </Text>
             ) : null}
@@ -191,13 +200,16 @@ export const MachineConfigurationReceipt = React.memo(
   },
 );
 
-function ReceiptCost(props: Readonly<{ cost: ManagedReceiptCost }>) {
+function ReceiptCost(props: Readonly<{ cost: ManagedReceiptCost; placement: 'lead' | 'fact' }>) {
   const { theme } = useUnistyles();
   const { cost } = props;
+  const figure = props.placement === 'lead' ? styles.big : styles.figure;
+  const figureUnit = props.placement === 'lead' ? styles.bigUnit : styles.quietLine;
+  const headline = presentManagedCost(cost);
   if (cost.kind === 'unpriced') {
     return (
       <Text style={styles.quietLine}>
-        {t('managedMachines.price.unavailable', { provider: cost.provider })}
+        {headline.value}
       </Text>
     );
   }
@@ -211,8 +223,8 @@ function ReceiptCost(props: Readonly<{ cost: ManagedReceiptCost }>) {
         {hero && label(hero) !== null ? <Text style={styles.quietLine}>{label(hero)}</Text> : null}
         {hero ? (
           <View style={styles.bigRow}>
-            <Text style={styles.big}>{formatProviderAmount(hero)}</Text>
-            <Text style={styles.bigUnit}>{formatPriceUnit(hero.unit)}</Text>
+            <Text style={figure}>{headline.value}</Text>
+            <Text style={figureUnit}>{headline.unit}</Text>
           </View>
         ) : null}
         {more.map((price, index) => (
@@ -223,13 +235,14 @@ function ReceiptCost(props: Readonly<{ cost: ManagedReceiptCost }>) {
               : [label(price), `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`].filter(Boolean).join(' · ')}
           </Text>
         ))}
-        {/* Provenance once per source, not under every price. */}
-        {cost.prices.filter((price, index) => cost.prices.findIndex((other) => other.source === price.source) === index).map((price) => (
-          <View key={price.source} style={styles.source}>
+        {/* Provenance once, credited to the provider by name and timed by the hero price: each price's `source`
+            is the provider's evidence reference (an API URL or an id), never shown. */}
+        {hero ? (
+          <View style={styles.source}>
             <Icon name="clock" size={13} color={theme.colors.text.tertiary} />
-            <Text style={styles.sourceText}>{formatPriceSource(price)}</Text>
+            <Text style={styles.sourceText}>{formatPriceSource(hero, cost.provider ?? null)}</Text>
           </View>
-        ))}
+        ) : null}
         {cost.billedTo ? (
           <Text style={styles.quietLine}>{cost.billedTo}</Text>
         ) : null}
@@ -242,8 +255,9 @@ function ReceiptCost(props: Readonly<{ cost: ManagedReceiptCost }>) {
       {cost.computer === null ? <ReceiptPendingValue /> : (
         <Text style={styles.quietLine}>{t('managedMachines.price.runsOn', { computer: cost.computer })}</Text>
       )}
+      {/* A local machine bills no one: its cost is a plain statement at row weight, never a display figure. */}
       <View style={styles.bigRow}>
-        <Text style={styles.big}>{t('managedMachines.price.noBill')}</Text>
+        <Text style={styles.figure}>{headline.value}</Text>
       </View>
       {cost.meters.map((meter) => (
         <View
@@ -321,14 +335,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   factLabel: {
     ...Typography.default(),
+    ...rowDescription,
     color: theme.colors.text.secondary,
-  },
-  factValue: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s6,
-    flexShrink: 1,
-    justifyContent: 'flex-end',
   },
   pendingValue: {
     height: rowDescription.lineHeight,
@@ -339,7 +347,6 @@ const styles = StyleSheet.create((theme) => ({
     ...rowDescription,
     color: theme.colors.text.primary,
     textAlign: 'right',
-    flexShrink: 1,
   },
   cost: {
     gap: theme.space.s6,
@@ -354,6 +361,12 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default('bold'),
     ...Typography.tabular(),
     ...happierPageTextMetrics('heroTitle'),
+    color: theme.colors.text.primary,
+  },
+  figure: {
+    ...Typography.default('medium'),
+    ...Typography.tabular(),
+    ...happierPageTextMetrics('rowTitle'),
     color: theme.colors.text.primary,
   },
   bigUnit: {
@@ -400,6 +413,13 @@ const styles = StyleSheet.create((theme) => ({
     ...meta,
     color: theme.colors.text.tertiary,
     textAlign: 'center',
+    marginTop: theme.space.s10,
+  },
+  // Sits under left-aligned actions, so it starts on their edge; a primary's footnote centres under its full width.
+  secondaryNote: {
+    ...Typography.default(),
+    ...meta,
+    color: theme.colors.text.tertiary,
     marginTop: theme.space.s10,
   },
   secondary: {

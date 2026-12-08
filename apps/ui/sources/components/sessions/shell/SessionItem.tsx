@@ -1,14 +1,25 @@
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
+import { projectSessionRowStatus, SessionRowLayoutBody } from './row/SessionRowLayoutBody';
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveSessionRowPaint } from './row/sessionRowPaint';
+import { useSessionManagedWakeStatus } from '@/components/sessions/pending/useSessionManagedWakeStatus';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { HAPPIER_META_COLUMN_STYLE, HappierMaterialRoleProvider, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_ROW_METRICS, HAPPIER_META_COLUMN_STYLE, HappierMaterialRoleProvider, resolveHappierCollectionTreeChildIndentPx, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionLiveManagedSessionCountV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import React from 'react';
+import { useSessionListAttentionActivity } from './useSessionListAttentionInteraction';
 import {
     Platform,
     Pressable,
     View,
+    type BlurEvent,
     type GestureResponderEvent,
     type LayoutChangeEvent,
 } from 'react-native';
@@ -27,72 +38,77 @@ import {
     Text,
     Text as RNText,
 } from '@/components/ui/text/Text';
-import {
-    WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
-    WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
-} from '@/components/ui/text/webStartEllipsisTextStyles';
+import { SessionRowActivityTime } from './row/SessionRowActivityTime';
 import {
     getAgentCore,
     } from '@/agents/catalog/catalog';
-import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { Typography } from '@/constants/Typography';
-import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { CollectionRowNeedsYouLeading } from '@/components/ui/lists/collection/CollectionRowNeedsYouHighlight';
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
+import { createCollectionSessionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
+import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
-import { formatPendingCountBadge } from '@/components/sessions/pendingBadge';
+import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWorkspaceOpenActions';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { t } from '@/text';
-import { hasSessionListUnreadAttention, normalizeSessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
-import {
-    resolveSessionListAttentionState,
-    type SessionListSecondaryLineMode,
-} from '@/sync/domains/session/listing/deriveSessionListActivity';
+import { getPreferredLanguage, t } from '@/text';
+import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { getSessionName, getSessionSubtitle, getSessionStatus, resolveLockedSessionTitle, type SessionStatus } from '@/utils/sessions/sessionUtils';
+import { createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { getSessionStatus, presentSessionAwarenessNowLineV1, type SessionStatus } from '@/utils/sessions/sessionUtils';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import type { HappierCollectionRowContentProps } from '@happier-dev/plugin-ui/presentation';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { PinIcon, PinSlashIcon } from './sessionPinIcons';
 import { TagIcon } from './sessionTagIcons';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ContextMenu } from '@/components/ui/forms/dropdown/ContextMenu';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import {
-    resolveSessionRowAttentionState,
     resolveSessionRowPresentation,
 } from './row/resolveSessionRowPresentation';
 import {
     normalizeSessionListActiveColorMode,
     resolveSessionRowTitleColorRole,
+    sessionRowTitleInk,
+    type SessionListActiveColorModeV1,
 } from './row/sessionRowTitleColorRole';
-import { SessionRowAttentionIndicator } from './row/SessionRowAttentionIndicator';
-import { SessionRowReportsChip, SessionRowReportsDisclosure, hasSessionRowReportsChip } from './row/SessionRowReportsChip';
+import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
+import { SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
+import { SessionRowLineText } from './row/SessionRowLineText';
+import { SessionRowChangesStat, SessionRowPullRequestChip, describeSessionRowScm } from './row/SessionRowScmDetails';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
-import { SessionListRowPresentation, SessionListRowSubtitle, SessionListRowTitle, useReadableNativePhoneMinimalRow as useReadableNativePhoneMinimalRowFor } from './row/SessionListRowPresentation';
+import { CollectionRowBadge, CollectionRowBadges, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 import { WorkflowRunItemBody, type WorkflowRunItemProps } from './row/WorkflowRunItemBody';
 import { useWorkflowSessionOccurrence } from './row/useWorkflowSessionOccurrence';
-import { describeWorkflowInvocationLifecycle } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { resolveWorkflowInvocationWorkStatus } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import {
-    SESSION_LIST_ROW_CORNER_RADIUS,
+    SESSION_LIST_ROW_SELECTION_RADIUS,
+    resolveCollectionRowDensity,
     resolveSessionListRowIdentityMetrics,
     SESSION_LIST_ROW_IDENTITY_METRICS,
-    resolveSessionListRowStatusTextMetrics,
 } from './resolveSessionListDensityViewState';
 import { resolveSessionRowInteractionPolicy } from './row/resolveSessionRowInteractionPolicy';
 import { SESSION_LIST_SHEET_INSET_PX } from './sessionListStyles';
 import { resolveSessionItemTagCollections } from './sessionTagUtils';
 import { planSessionTagDisplay } from './sessionTagPlacement';
 import { EntityDragGrip } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
-import { isTouchPrimaryPointer } from '@/components/ui/interactiveTargetSize';
 import { GlassSurface, useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
 import { useGlassMaterialColorResolver } from '@/components/ui/glass/useGlassSurfaceColor';
 import { useSessionListOrganizeMode } from './organize/SessionListOrganizeMode';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import type { SessionListRowViewModel } from './sessionListRowViewModels';
+import { useSessionRowAppearanceMenu, type SetSessionAppearance } from './row/actionMenu/useSessionRowAppearanceMenu';
+import { resolveSessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import type { SessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
 import { GuardCountdown } from '@/components/machines/guard/GuardCountdown';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
@@ -108,52 +124,57 @@ import {
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { SessionListSelectionCheckbox } from './selection/SessionListSelectionCheckbox';
-import { useOptionalSessionListSelectionRow } from './selection/SessionListSelectionContext';
+import { useOptionalSessionListJumpActive, useOptionalSessionListSelectionRow } from './selection/SessionListSelectionContext';
 import { resolveSessionListSelectionPointerAction } from './selection/sessionListSelectionPointer';
 import { useSessionRowActionMenu } from './row/actionMenu/useSessionRowActionMenu';
+import type { SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
 import { formatSessionAttentionReminderDateTime } from './row/actionMenu/sessionAttentionReminderAction';
 import {
-    buildSessionDebugInformation,
-    isSessionDebugInformationEnabled,
-    resolveProviderSessionIdForDebug,
+    buildSessionDebugInformationForSession,
 } from '@/components/sessions/debug/sessionDebugInformation';
-import { copySessionDebugInformationToClipboard } from '@/components/sessions/debug/sessionDebugClipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { copySessionDebugInformationToClipboard, isSessionCopyActionId } from '@/components/sessions/debug/sessionDebugClipboard';
 import {
-    createCopySessionDebugInformationMenuItem,
-    SESSION_COPY_DEBUG_INFORMATION_MENU_ITEM_ID,
+    createSessionCopyMenuItem,
 } from '@/components/sessions/debug/sessionDebugMenuItem';
 import {
-    storage,
+    storage, useStorage,
     useActiveServerAccountScope,
     useLocalSetting,
     useSetting,
 } from '@/sync/domains/state/storage';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
+import type { SessionActionExecutionOperations } from '@/components/sessions/actions/sessionActionTypes';
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import type { ExternalSessionIdentityPresentation } from '../presentation/externalSessionIdentityPresentation';
 import {
     normalizeSessionListIdentityDisplay,
     SessionListIdentity,
     type SessionListIdentityDisplay,
 } from './SessionListIdentity';
+import { classifyBotActivity, type BotActivity } from '@/components/sessions/bots/botActivity';
 import { Icon } from '@/components/ui/icons/Icon';
+import { RowSwipeAction } from '@/components/ui/lists/RowSwipeAction';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveMachineTargetForSessionFromState } from '@/sync/ops/sessionMachineTarget';
 import { selectSessionViewShellSessionForRouteState } from './sessionViewStableSession';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useSessionListRowDraftPreview, type SessionListRowDraftPreviewSource } from './useSessionListRowExistingDraft';
 import type { SessionForkReplaySettingsSource } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 const SESSION_ROW_ORGANIZE_LIST_MENU_ITEM_ID = 'session.organizeList';
 
 const CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS = 350;
 const CONTEXT_MENU_PRESS_SUPPRESSION_TIMEOUT_MS = 600;
-const SESSION_FOLDER_ROW_CHROME_INDENT_BASE = 38;
-const SESSION_FOLDER_ROW_CHROME_INDENT_STEP = 12;
-const SESSION_REPORTS_ROW_INDENT_STEP = 22;
 const SESSION_DELETE_DRAFT_MENU_ITEM_ID = 'session-draft.delete';
 
 let sessionForkStrategyFlowModulePromise:
@@ -186,15 +207,9 @@ function readHydratedSessionForRow(sessionId: string, serverId: string | null | 
     return selectSessionViewShellSessionForRouteState(storage.getState(), sessionId, serverId ?? null);
 }
 
-type SessionItemWorkingIndicatorMode = 'spinner' | 'pulse';
-type SessionItemActiveColorMode = 'activityAndAttention' | 'attentionOnly' | 'allActive';
-
 export type SessionItemBaseProps = Readonly<{
     embedded?: boolean;
-    embeddedIsLast?: boolean;
     session: Session | SessionListRenderableSession;
-    subtitleOverride?: string | null;
-    subtitleEllipsizeMode?: 'head' | 'tail';
     serverId?: string;
     serverName?: string;
     currentUserId?: string | null;
@@ -205,27 +220,34 @@ export type SessionItemBaseProps = Readonly<{
     allKnownTags?: string[];
     onSetTags?: ((newTags: string[]) => void) | null;
     tagsEnabled?: boolean;
+    /** The list's canonical session-colour writer; absent hides the row's colour action. */
+    onSetSessionAppearance?: SetSessionAppearance | null;
     selectionKey?: string | null;
+    /** Canonical rendered occurrence; selectionKey remains the Session entity. */
+    occurrenceId?: string;
+    /** The row is the Needs you shelf's mirror: its heading already says so, so the opt-in highlight stays off. */
+    inAttentionShelf?: boolean;
     selected?: boolean;
-    isFirst?: boolean;
-    isLast?: boolean;
-    isSingle?: boolean;
-    variant?: 'default' | 'no-path';
-    secondaryLineMode?: SessionListSecondaryLineMode;
     compact?: boolean;
     compactMinimal?: boolean;
-    folderDepth?: number;
     /** Level under a lead in the `manager` tree (ORC §3.8); 0 or absent draws the row at its own level. */
     reportsDepth?: number;
+    /** Tree steps from the list's folders (`resolveSessionListTreeLevel`): a Project group's row stands one step in. */
+    treeLevel?: number;
     /** A lead whose reports are nested under it in this list: their fold state (lab `b-launch N`). */
     reportsDisclosure?: 'collapsed' | 'expanded';
     /** Writes the explicit local fold choice for the lead's list node. */
     onSetReportsCollapsed?: (nodeId: string, collapsed: boolean) => void;
     onMoveToFolder?: () => void;
+    /** Move to section as the row menu's submenu (lab `clsections:menu`). */
+    sectionMove?: SessionRowSectionMove;
+    spaceMembership?: SessionRowSpaceMembership;
     onMoveToWorkspaceRoot?: () => void;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
     onDeleteDraft?: () => void | Promise<void>;
+    /** Where the row's draft preview text is read; absent for rows drawn without a listed draft. */
+    draftPreview?: SessionListRowDraftPreviewSource;
     /** Phone Organize mode: the grip's drag gesture (K1). Desktop rows carry the whole row instead. */
     dragGripGesture?: GestureType | ComposedGesture;
     isBeingDragged?: boolean;
@@ -242,13 +264,13 @@ export type SessionItemBaseProps = Readonly<{
      * action), in place of the list's tag and pin affordances.
      */
     showTalkAction?: boolean;
-    /**
-     * The Bots roster's rows: an offline Bot's age is already its time meta, so the row adds no
-     * "Last seen" line of its own (lab `b-rail A`). A Bot's outcome (an error, ready for review) still speaks; an offline row never claims to be working.
-     */
-    quietWhenOffline?: boolean;
     /** The Bots roster's compact More menu (lab `b-rail M`) instead of the list's. */
+    rowLayout?: SessionRowCustomLayout;
+    sidebarRow?: boolean;
+    statusWords?: boolean;
     actionMenuSurface?: 'rowMenu' | 'botsRoster';
+    /** A Bot row's `botActivity` from the roster's own reading; its face shows it in the mouth. */
+    botActivity?: BotActivity;
     /** Runs after the row opened its Session (a popover that hosts the row closes). */
     onOpened?: () => void;
     forkActionContext?: Readonly<{
@@ -263,17 +285,17 @@ export type SessionItemProps = SessionItemBaseProps & Readonly<{
     hideInactiveSessions?: boolean;
 }>;
 
-type SessionItemContentProps = Omit<SessionItemBaseProps, 'subtitleOverride'> & Readonly<{
+type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     sessionStatus: SessionStatus;
     externalSessionIdentity: ExternalSessionIdentityPresentation | null;
     sessionNameResolved: string;
-    sessionSubtitle: string;
     isSessionIdentityLoading: boolean;
-    activityTimeLabel: string;
+    /** Last meaningful activity, rendered by the age leaf on the shared clock. */
+    activityAt: number | null;
+    /** Whether that leaf follows the clock (false while the surface is frozen). */
     /** The guard's word replaces the activity time: "Stops in 4:52" (amber, a decision is open) or a quiet "Stopped". */
     guardState?: SessionListGuardState | null;
     hasUnreadMessages: boolean;
-    workingIndicatorMode: SessionItemWorkingIndicatorMode;
     /**
      * The row is in Needs attention only because the user asked for it. It says
      * why the row is still there and must not colour the title or the badge the
@@ -291,15 +313,16 @@ type SessionItemContentProps = Omit<SessionItemBaseProps, 'subtitleOverride'> & 
     attentionStandingEnabled?: boolean;
     rowAttentionAnimationEnabled: boolean;
     sessionListIdentityDisplay: SessionListIdentityDisplay;
-    sessionListActiveColorMode: SessionItemActiveColorMode;
+    sessionListActiveColorMode: SessionListActiveColorModeV1;
     hideInactiveSessions: boolean;
     draft: SessionListRowViewModel['draft'];
     reminder: SessionListRowViewModel['reminder'];
+    /** Effective colour (session override, else its project's). */
+    appearanceColor: SessionListRowViewModel['appearanceColor'];
+    /** P5 row context (lab `clctx`); absent for rows drawn outside the Sessions list. */
+    rowContext?: SessionListRowViewModel['rowContext'];
+    latestMessage?: string | null;
 }>;
-
-function normalizeSessionItemActiveColorMode(value: unknown): SessionItemActiveColorMode {
-    return value === 'attentionOnly' || value === 'allActive' ? value : 'activityAndAttention';
-}
 
 function hasPendingUserActionRequests(session: Session | SessionListRenderableSession): boolean {
     return 'hasPendingUserActionRequests' in session && session.hasPendingUserActionRequests === true;
@@ -352,52 +375,39 @@ function resolveSessionItemEffectiveSession(input: Readonly<{
     return mergePendingBlockedCount(input.rowSession, pendingBlockedCount);
 }
 
+/** Further than any row's vertical inset reaches; the row's container clips the rail to the row's own box. */
+const REPORTS_RAIL_OVERREACH_PX = 64;
+
 const stylesheet = StyleSheet.create((theme) => ({
-    // Each group is one sheet (S1 Grouped): the rows are its slices, so a slice draws the sheet's
-    // paper and hairline on its own edges (the sides always, the top on the first row, the bottom on
-    // the last) and the group reads as one rounded object on the list's tinted plane.
+    // An inner pill at the row's leading edge, outside navigation; it never fights the selected chip or
+    // hover fill. Insets scale with the row height; the ink hairline keeps pale customs visible.
+    appearanceStripe: {
+        position: 'absolute',
+        left: theme.space.s4,
+        top: '28%',
+        bottom: '28%',
+        width: 3,
+        borderRadius: 2,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.border.default,
+    },
+    // Minimal rows sit tight to the identity; hug the edge and thin the pill so it keeps breathing room.
+    appearanceStripeMinimal: {
+        left: theme.space.s2,
+        width: 2,
+    },
+    // Rows lie flat on the column's plane (lab `clflat`): a group is its label and its rows, apart from
+    // the next group by space alone. The row draws no sheet, border or shadow; its fill is its own.
     sessionItemContainer: {
-        // The column's sheet edge (the shared column frame), where the Drafts sheet and the Browse row start too.
+        // The column's gutter (the shared column frame), where every navigation row's fill starts.
         marginHorizontal: SESSION_LIST_SHEET_INSET_PX,
+        borderRadius: SESSION_LIST_ROW_SELECTION_RADIUS,
         overflow: 'hidden',
-        backgroundColor: theme.colors.surface.base,
-        borderLeftWidth: StyleSheet.hairlineWidth,
-        borderRightWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border.surface,
     },
     sessionItemContainerEmbedded: {
         marginHorizontal: 0,
         marginBottom: 0,
         overflow: 'hidden',
-    },
-    sessionItemContainerFirst: {
-        borderTopLeftRadius: SESSION_LIST_ROW_CORNER_RADIUS,
-        borderTopRightRadius: SESSION_LIST_ROW_CORNER_RADIUS,
-        borderTopWidth: StyleSheet.hairlineWidth,
-    },
-    sessionItemContainerLast: {
-        borderBottomLeftRadius: SESSION_LIST_ROW_CORNER_RADIUS,
-        borderBottomRightRadius: SESSION_LIST_ROW_CORNER_RADIUS,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        marginBottom: theme.space.s12,
-    },
-    sessionItemContainerSingle: {
-        borderRadius: SESSION_LIST_ROW_CORNER_RADIUS,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        marginBottom: theme.space.s12,
-    },
-    avatarLoading: {
-        width: SESSION_LIST_ROW_IDENTITY_METRICS.default.slotSize,
-        height: SESSION_LIST_ROW_IDENTITY_METRICS.default.slotSize,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface.skeleton,
-    },
-    avatarLoadingCompact: {
-        width: SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize,
-        height: SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface.skeleton,
     },
     avatarLoadingMinimal: {
         width: SESSION_LIST_ROW_IDENTITY_METRICS.minimal.slotSize,
@@ -411,45 +421,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: 999,
         backgroundColor: theme.colors.surface.skeleton,
     },
-    pendingCountContainer: {
-        position: 'absolute',
-        top: -4,
-        right: -3,
-        minWidth: 15,
-        height: 15,
-        borderRadius: 999,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.input.background,
-        borderWidth: 1,
-        borderColor: theme.colors.background?.canvas ?? 'transparent',
-    },
-    pendingCountContainerCompact: {
-        top: -3,
-        right: -3,
-        minWidth: 14,
-        height: 14,
-    },
-    pendingCountText: {
-        fontSize: 8,
-        color: theme.colors.text.secondary,
-        ...Typography.default('semiBold'),
-    },
-    draftIconContainer: {
-        position: 'absolute',
-        bottom: -2,
-        right: -2,
-        width: 18,
-        height: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    draftIconContainerCompact: {
-        width: 16,
-        height: 16,
-        bottom: -1,
-        right: -1,
-    },
     reminderIndicator: {
         width: 20,
         height: 20,
@@ -460,37 +431,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         width: 18,
         height: 18,
     },
-    sessionTitleLoading: {
-        width: '68%',
-        height: 14,
-        borderRadius: 7,
-        backgroundColor: theme.colors.surface.elevated,
-    },
-    sessionTitleLoadingCompact: {
-        width: '60%',
-        height: 13,
-        borderRadius: 7,
-        backgroundColor: theme.colors.surface.elevated,
-    },
     sessionTitleLoadingMinimal: {
         width: '56%',
         height: 12,
         borderRadius: 6,
         backgroundColor: theme.colors.surface.elevated,
-    },
-    sessionSubtitleLoading: {
-        width: '46%',
-        height: 10,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface.skeleton,
-        marginTop: 3,
-    },
-    sessionSubtitleLoadingCompact: {
-        width: '42%',
-        height: 9,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface.skeleton,
-        marginTop: theme.space.s2,
     },
     serverBadgeContainer: {
         borderRadius: 999,
@@ -498,26 +443,29 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s2,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.background.canvas,
+        // Ink, not a plane colour: the chip reads on the navigation canvas and on a selected row alike.
+        backgroundColor: theme.colors.surface.selected,
         maxWidth: 140,
     },
     serverBadgeText: {
         ...Typography.variant('micro', 'semiBold'),
         color: theme.colors.text.secondary,
     },
-    // The `manager` tree: a report sits one step in, joined to its lead by a hairline elbow.
+    // The `manager` tree: a report sits one step in, on its lead's quiet rail, one hairline down the reports with no
+    // elbow (lab session-orchestration `list-L1`: `--faint`, which the lab lifts to `--line2` on dark).
+    // The rail runs the report row's whole height, past the row's own top and bottom insets, so the reports read as one
+    // continuous line rather than a dash per row; the row's container (`sessionItemContainer`) clips it to the row.
     reportsGutter: {
         alignSelf: 'stretch',
-        alignItems: 'flex-end',
     },
     reportsConnector: {
+        position: 'absolute',
+        top: -REPORTS_RAIL_OVERREACH_PX,
+        bottom: -REPORTS_RAIL_OVERREACH_PX,
+        right: theme.space.s6,
         width: 10,
-        height: '50%',
-        marginRight: theme.space.s6,
         borderLeftWidth: StyleSheet.hairlineWidth,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomLeftRadius: 6,
-        borderColor: theme.colors.border.default,
+        borderColor: theme.colors.border.subtle,
     },
     trailingMetaRow: {
         flexDirection: 'row',
@@ -528,14 +476,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     rowActionsRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s2,
-    },
-    rowActionButton: {
-        width: 24,
-        height: 24,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderRadius: 999,
+        gap: HAPPIER_COLLECTION_ROW_METRICS.actionGap,
     },
     rowActionIcon: {
         color: theme.colors.text.secondary,
@@ -546,9 +487,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         overflow: 'hidden',
         gap: theme.space.s4,
         marginTop: 3,
-    },
-    tagsRowCompact: {
-        marginTop: 1,
     },
     tagsRowMinimal: {
         marginTop: 0,
@@ -565,13 +503,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s2,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.background.canvas,
+        // Ink, not a plane colour: the chip reads on the navigation canvas and on a selected row alike.
+        backgroundColor: theme.colors.surface.selected,
         maxWidth: 120,
-    },
-    tagChipCompact: {
-        paddingHorizontal: theme.space.s6,
-        paddingVertical: 1,
-        maxWidth: 110,
     },
     tagChipMinimal: {
         paddingHorizontal: theme.space.s6,
@@ -591,82 +525,57 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s2,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.background.canvas,
+        // Ink, not a plane colour: the chip reads on the navigation canvas and on a selected row alike.
+        backgroundColor: theme.colors.surface.selected,
         color: theme.colors.text.secondary,
         fontSize: 13,
         lineHeight: 18,
         marginLeft: theme.space.s8,
         overflow: 'hidden',
     },
-    sessionPathSubtitleWeb: {
-        ...WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
-    },
-    sessionPathSubtitleTextWeb: {
-        ...WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
-    },
-    secondaryLineRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        minHeight: 16,
-        gap: theme.space.s4,
-    },
-    secondaryLineRowMinimal: {
-        minHeight: 12,
-        gap: 3,
-        marginTop: -1,
-    },
-    // As wide as the attention indicator's own slot, so the 16 px working spinner keeps the line's
-    // gap to the status text instead of overhanging it.
-    secondaryStatusDotContainer: {
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 16,
-        height: 12,
-    },
-    secondaryStatusDotContainerMinimal: {
-        width: 10,
-        height: 12,
-    },
-    statusText: {
-        ...resolveSessionListRowStatusTextMetrics('default'),
-        ...Typography.default(),
-    },
-    statusTextCompact: {
-        ...resolveSessionListRowStatusTextMetrics('compact'),
-    },
     statusTextQuiet: {
         color: theme.colors.text.secondary,
-    },
-    statusTextMinimal: {
-        ...resolveSessionListRowStatusTextMetrics('minimal'),
     },
     // The row's meta: the shared right-aligned tabular column, so times scan down the list.
     activityTime: {
         ...Typography.variant('micro'),
-        color: theme.colors.text.secondary,
+        color: resolveSessionRowPaint(theme, 'meta').foreground.color,
         ...HAPPIER_META_COLUMN_STYLE,
     },
-    swipeAction: {
-        width: 112,
-        height: '100%',
+    trailingStatusGroup: {
+        flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.status.error,
+        gap: theme.space.s4,
     },
-    swipeActionText: {
-        marginTop: theme.space.s4,
-        ...Typography.variant('meta', 'semiBold'),
-        color: theme.colors.button.primary.tint,
-        textAlign: 'center',
+    // A status word stands clear of the title it follows; a lone mark sits at the trailing gap (owner 2026-11-11).
+    trailingStatusGroupWithWord: {
+        marginLeft: theme.space.s6,
+    },
+    trailingStatusWord: {
+        flexShrink: 0,
+    },
+    // A detail line's text (the draft being written): the lines' meta role, yielding to the line's count.
+    detailLineText: {
+        ...Typography.variant('meta'),
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    // A line's compact details (lab scene 7 `.st-rt`): the count, the pull request, the changes, a plugin's mark.
+    detailLineEnd: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+    },
+    pluginMark: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.tertiary,
     },
 }));
 
 const SessionItemContent = React.memo(
     ({
         embedded,
-        embeddedIsLast,
         session,
-        subtitleEllipsizeMode,
         serverId,
         serverName,
         currentUserId,
@@ -676,25 +585,26 @@ const SessionItemContent = React.memo(
         tags,
         allKnownTags,
         onSetTags,
+        onSetSessionAppearance,
         tagsEnabled,
         selectionKey,
+        occurrenceId,
+        inAttentionShelf,
         selected,
-        isFirst,
-        isLast,
-        isSingle,
-        variant,
-        secondaryLineMode,
         compact,
         compactMinimal,
-        folderDepth,
         reportsDepth,
+        treeLevel,
         reportsDisclosure,
         onSetReportsCollapsed,
         onMoveToFolder,
+        sectionMove,
+        spaceMembership,
         onMoveToWorkspaceRoot,
         onMoveUp,
         onMoveDown,
         onDeleteDraft,
+        draftPreview,
         dragGripGesture,
         isBeingDragged,
         dragEnabled = false,
@@ -703,19 +613,18 @@ const SessionItemContent = React.memo(
         onNativeContextMenuOpenChange,
         agentSwitchingEnabled = false,
         showTalkAction = false,
-        quietWhenOffline = false,
+        rowLayout, sidebarRow = true, statusWords,
         actionMenuSurface = 'rowMenu',
+        botActivity,
         onOpened,
         forkActionContext,
         sessionStatus,
         externalSessionIdentity,
         sessionNameResolved: savedSessionName,
-        sessionSubtitle,
         isSessionIdentityLoading,
-        activityTimeLabel,
+        activityAt,
         guardState,
         hasUnreadMessages,
-        workingIndicatorMode,
         attentionStanding,
         isAttentionStanding,
         attentionStandingEnabled,
@@ -725,9 +634,24 @@ const SessionItemContent = React.memo(
         hideInactiveSessions,
         draft,
         reminder,
+        rowContext,
+        latestMessage,
+        appearanceColor,
     }: SessionItemContentProps) => {
         const router = useDestinationRouter();
+        const commandBridge = useCurrentUiContextCommandBridge();
         const { theme } = useUnistyles();
+        // A Project-led mark observes the Project's one shared favicon result (P5 U5): the visible Project
+        // header owns the demand, so a row never resolves, retries or holds the request (`demand: false`).
+        const rowFaviconSource = rowContext?.leadingMarkShowsProject
+            ? rowContext.projectFaviconSource : null;
+        const rowProjectFavicon = useWorkspaceFavicon({
+            enabled: rowFaviconSource !== null,
+            serverId: rowFaviconSource?.serverId ?? null,
+            machineId: rowFaviconSource?.machineId ?? null,
+            workspacePath: rowFaviconSource?.workspacePath ?? null,
+            demand: false,
+        });
         const workflowOccurrence = useWorkflowSessionOccurrence({
             sessionId: session.id, origin: session.origin, serverId,
             enabled: (reportsDepth ?? 0) > 0 && rowAttentionAnimationEnabled !== false
@@ -736,41 +660,19 @@ const SessionItemContent = React.memo(
         const sessionNameResolved = workflowOccurrence?.title ?? savedSessionName;
         const mention = useEntityComposerMention();
         const mentionScope = useActiveServerAccountScope();
-        const workflowLifecycle = sessionStatus.isConnected && sessionStatus.state !== 'stale'
-            ? workflowOccurrence?.lifecycle : undefined;
-        const workflowPresentation = workflowLifecycle === undefined ? null
-            : describeWorkflowInvocationLifecycle(workflowLifecycle, {
-                blockKind: workflowOccurrence?.blockKind, runStopPending: workflowOccurrence?.runStopPending,
-            });
         const materialColor = useHappierMaterialColorResolver();
         const containingGroup = useContainingGlassSurfaceGroup();
         const mutedPaint = { backgroundColor: materialColor(theme.colors.surface.elevated) };
         const insetPaint = { backgroundColor: materialColor(theme.colors.surface.inset) };
-        const chipPaint = { backgroundColor: materialColor(theme.colors.background.canvas) };
         // Keep Unistyles' original layout objects; only the containing material changes paint.
         const styles = {
             ...stylesheet,
             sessionItemContainer: stylesheet.sessionItemContainer,
-            avatarLoading: [stylesheet.avatarLoading, mutedPaint],
-            avatarLoadingCompact: [stylesheet.avatarLoadingCompact, mutedPaint],
             avatarLoadingMinimal: [stylesheet.avatarLoadingMinimal, mutedPaint],
             avatarLoadingMinimalNativePhone: [stylesheet.avatarLoadingMinimalNativePhone, mutedPaint],
-            sessionTitleLoading: [stylesheet.sessionTitleLoading, mutedPaint],
-            sessionTitleLoadingCompact: [stylesheet.sessionTitleLoadingCompact, mutedPaint],
             sessionTitleLoadingMinimal: [stylesheet.sessionTitleLoadingMinimal, mutedPaint],
-            sessionSubtitleLoading: [stylesheet.sessionSubtitleLoading, insetPaint],
-            sessionSubtitleLoadingCompact: [stylesheet.sessionSubtitleLoadingCompact, insetPaint],
-            pendingCountContainer: [stylesheet.pendingCountContainer, {
-                backgroundColor: materialColor(theme.colors.input.background),
-                borderColor: materialColor(theme.colors.background?.canvas ?? 'transparent', theme.colors.border.default),
-            }],
-            serverBadgeContainer: [stylesheet.serverBadgeContainer, chipPaint],
-            tagChip: [stylesheet.tagChip, chipPaint],
-            tagChipInlineText: [stylesheet.tagChipInlineText, chipPaint],
         };
-        const localDevModeEnabled = useLocalSetting('devModeEnabled');
         const uiFontScale = useLocalSetting('uiFontScale');
-        const devModeEnabled = isSessionDebugInformationEnabled(localDevModeEnabled);
         const resolvedSession = session;
         const sessionId = String(resolvedSession?.id ?? '').trim();
         const resolvedSessionMetadata = React.useMemo(
@@ -786,8 +688,16 @@ const SessionItemContent = React.memo(
             () => readSessionRowPresentationAgentId(resolvedSession),
             [resolvedSession],
         );
+        // The Session view's typed access-loss fact, read from the same owner,
+        // so the row never says "Ready" beside a body that says access was removed.
+        const machineAccessRemoved = isSessionMachineAccessRemoved({ session: resolvedSession });
         const resolvedSelectionKey = selectionKey ?? '';
-        const rowSelection = useOptionalSessionListSelectionRow(resolvedSelectionKey);
+        const occurrenceTestId = occurrenceId ?? resolvedSession.id;
+        const resolvedSelectionOccurrenceKey = occurrenceId ?? resolvedSelectionKey;
+        const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
+        const rowSelection = useOptionalSessionListSelectionRow(resolvedSelectionOccurrenceKey);
+        const activePaint = useOptionalSessionListJumpActive(resolvedSelectionOccurrenceKey, selected === true);
+        const rowSurfaceState = activePaint || rowSelection.isSelected ? 'selected' : 'default';
         // Metadata can remain unopened until this row is demanded. Its reserved
         // identity slots must stay quiet rather than running a presentation clock.
         const navigateToSession = useNavigateToSession();
@@ -800,27 +710,41 @@ const SessionItemContent = React.memo(
         const contextMenuAnchorRef = React.useRef<View>(null);
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);
-        const followEditor = useAccountSessionFollowEditorHost({
-            serverId: serverId ?? null,
-            sessionId: resolvedSession.id,
-            anchorRef: contextMenuAnchorRef,
-        });
-        const isRailPinned = storage(state => serverId
-            ? state.sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey(serverId, resolvedSession.id)]?.railPinned === true
-            : false);
+        const followTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
+        const openFollowEditorRef = React.useRef<SessionActionExecutionOperations['openFollowEditor'] | undefined>(undefined);
+        const [followEnabled, setFollowEnabled] = React.useState(false);
+        const [followEditorOpen, setFollowEditorOpen] = React.useState(false);
+        const handleOpenFollowEditor = React.useCallback<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>(
+            (target) => openFollowEditorRef.current?.(target) ?? Promise.resolve(),
+            [],
+        );
+        const railPinSessionKey = serverId
+            ? buildSessionOrganizationSessionKey(serverId, resolvedSession.id)
+            : null;
+        const railPinScope = React.useMemo<StorageSubscriptionScope | undefined>(
+            () => railPinSessionKey ? { sessionOrganizationPinsBySessionKey: [railPinSessionKey] } : undefined,
+            [railPinSessionKey],
+        );
+        const selectIsRailPinned = React.useCallback(
+            (state: StorageState) => railPinSessionKey
+                ? state.sessionOrganizationPinsBySessionKey[railPinSessionKey]?.railPinned === true
+                : false,
+            [railPinSessionKey],
+        );
+        const isRailPinned = useStorage(selectIsRailPinned, railPinScope);
         const sessionActionTarget = React.useMemo(() => createSessionActionTarget({
             session: resolvedSession,
             serverId: serverId ?? null,
-            currentUserId: currentUserId ?? null,
             isConnected: sessionStatus.isConnected,
+            currentUserId: currentUserId ?? null,
             isPinned: Boolean(pinned),
             isRailPinned,
             attentionStandingEnabled: attentionStandingEnabled === true,
-            followEnabled: followEditor.enabled,
+            followEnabled,
             attentionStanding: isAttentionStanding === true,
         }), [
             attentionStandingEnabled,
-            followEditor.enabled,
+            followEnabled,
             currentUserId,
             isAttentionStanding,
             isRailPinned,
@@ -830,43 +754,42 @@ const SessionItemContent = React.memo(
             sessionStatus.isConnected,
         ]);
         const isActiveSession = sessionActionTarget.isActive;
-        const isMinimal = Boolean(compact && compactMinimal);
+        // All layouts start with the shared title row. The additional lanes fit the facts they have.
+        const rowLines = rowLayout ? readSessionRowLines(rowLayout) : compact ? compactMinimal ? 1 : 2 : 3;
         const canStopSession = sessionActionTarget.canStop;
         const canArchiveSession = sessionActionTarget.canArchive;
         const [isRowHovered, setIsRowHovered] = React.useState(false);
         const [isActionsHovered, setIsActionsHovered] = React.useState(false);
+        const [keyboardFocusWithin, setKeyboardFocusWithin] = React.useState(false);
         const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
         const [tagMenuEverOpened, setTagMenuEverOpened] = React.useState(false);
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [snoozeOpen, setSnoozeOpen] = React.useState(false);
         const copyFeedback = useHappierCopyFeedback();
         const [rowWidth, setRowWidth] = React.useState<number | null>(null);
         const isWeb = Platform.OS === 'web';
-        const isNativeMobile = Platform.OS === 'ios' || Platform.OS === 'android';
-        const useReadableNativePhoneMinimalRow = useReadableNativePhoneMinimalRowFor(isMinimal);
+        const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
+        const touchCompactRow = useTouchCompactRow(true);
         // A carried row is a quiet ghost of its place (lab E1 `.dd-src`): its actions can't be used mid-carry.
-        const showRowActions = isWeb && isBeingDragged !== true && (isRowHovered || isActionsHovered || tagMenuOpen || moreMenuOpen);
+        // A touch screen has no hover to reveal a Bot roster row's Talk and More, so they stay beside it (lab b-rail Ap).
+        // While choosing sessions a row is a choice: no actions over its title (lab list-sel).
+        const touchRosterActions = showTalkAction && touchPrimaryPointer && !rowSelection.isSelectionMode;
+        // Engaged: the pointer on the row or its actions, keyboard focus inside it, or one of its menus open. The
+        // actions then take the row's end and its status hides (owner 2026-11-11); a touch roster keeps them beside it.
+        const hoverEngaged = isWeb && isBeingDragged !== true && !touchRosterActions && !rowSelection.isSelectionMode
+            && (isRowHovered || isActionsHovered || keyboardFocusWithin || tagMenuOpen || moreMenuOpen);
+        const showRowActions = isBeingDragged !== true && (touchRosterActions || hoverEngaged);
         const rowActionIconColor = theme.colors.text.secondary;
+        // Each action is the shared icon button at its drawn 24 px. Its hit area reaches half the real gap
+        // to the neighbour beside it and stays inside the action band, never into the rows above and below.
+        const rowActionButtonProps = {
+            size: HAPPIER_COLLECTION_ROW_METRICS.actionPx,
+            variant: 'plain',
+            interactiveTargetEdgesPx: { leading: theme.space.s2 / 2, trailing: theme.space.s2 / 2, top: 0, bottom: 0 },
+        } as const;
         const resolveSessionDebugInformation = React.useCallback(() => {
             const fullSession = readHydratedSessionForRow(resolvedSession.id, serverId);
-            const debugSession = fullSession ?? resolvedSession;
-            const debugMetadata = fullSession
-                ? readSessionOwnerMetadataView(fullSession)
-                : readSessionMetadataLayoutVersion(resolvedSession.metadataLayoutVersion) === 0
-                    ? resolvedSession.metadata
-                    : null;
-            const debugAgentId = resolveAgentIdFromSessionMetadata(debugMetadata) ?? '';
-            const debugAgentCore = getAgentCore(debugAgentId);
-            const providerSessionId = resolveProviderSessionIdForDebug({
-                metadata: debugMetadata,
-                vendorResumeIdField: debugAgentCore?.resume.vendorResumeIdField,
-            });
-            return buildSessionDebugInformation({
-                session: debugSession,
-                providerDisplayName: debugAgentCore
-                    ? t(debugAgentCore.displayNameKey)
-                    : formatAgentLikeIdForDisplay(debugAgentId),
-                providerSessionId,
-            });
+            return buildSessionDebugInformationForSession(fullSession ?? resolvedSession);
         }, [resolvedSession, serverId]);
         const supportsPin = typeof onTogglePinned === 'function';
         const supportsTag = tagsEnabled === true && typeof onSetTags === 'function';
@@ -900,6 +823,18 @@ const SessionItemContent = React.memo(
         const [uncontrolledContextMenuOpen, setUncontrolledContextMenuOpen] = React.useState(false);
         const contextMenuOpen = nativeContextMenuOpen ?? uncontrolledContextMenuOpen;
         const setContextMenuOpen = onNativeContextMenuOpenChange ?? setUncontrolledContextMenuOpen;
+        const closeRowMenus = React.useCallback(() => {
+            setMoreMenuOpen(false);
+            setContextMenuOpen(false);
+            setSnoozeOpen(false);
+        }, [setContextMenuOpen]);
+        const writeClipboard = useClipboardWrite(serverId ?? null, { enabled: contextMenuOpen || moreMenuOpen });
+        const setAttentionMenuHeld = useSessionListAttentionActivity();
+        const isSessionRow = !embedded && !draft;
+        React.useLayoutEffect(() => {
+            setAttentionMenuHeld(tagMenuOpen || moreMenuOpen || contextMenuOpen || snoozeOpen);
+            if (isSessionRow) syncPerformanceTelemetry.recordAppPhase('rows-committed');
+        }, [contextMenuOpen, isSessionRow, moreMenuOpen, setAttentionMenuHeld, snoozeOpen, tagMenuOpen]);
         const suppressNextPressRef = React.useRef(false);
         const contextMenuWasOpenRef = React.useRef(false);
         const clearSuppressionTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -953,6 +888,21 @@ const SessionItemContent = React.memo(
             setIsActionsHovered(false);
         }, []);
 
+        // Keyboard focus inside the row engages it as hover does; a pointer click's focus (not :focus-visible) does not,
+        // so a clicked row leaves no actions behind. Moving focus onto the row's own actions keeps it engaged.
+        const handleRowFocus = React.useCallback((event: { nativeEvent?: { target?: unknown } }) => {
+            const target = event.nativeEvent?.target as { matches?: (selector: string) => boolean } | undefined;
+            if (target?.matches?.(':focus-visible') === true) setKeyboardFocusWithin(true);
+        }, []);
+        const handleRowBlur = React.useCallback((event: BlurEvent) => {
+            // Web only: RNW forwards the DOM FocusEvent, whose `relatedTarget` RN's event type does not declare.
+            const nativeEvent: object | undefined = event.nativeEvent;
+            const next = nativeEvent && 'relatedTarget' in nativeEvent ? nativeEvent.relatedTarget : undefined;
+            const root: object | null | undefined = event.currentTarget;
+            if (next && root && 'contains' in root && typeof root.contains === 'function' && root.contains(next) === true) return;
+            setKeyboardFocusWithin(false);
+        }, []);
+
         const handleActionsHoverIn = React.useCallback(() => {
             setIsActionsHovered(true);
         }, []);
@@ -977,10 +927,10 @@ const SessionItemContent = React.memo(
             if (e && typeof e.preventDefault === 'function') e.preventDefault();
         }, []);
 
-        const copyDebugMenuItems = React.useMemo((): DropdownMenuItem[] => {
-            if (!devModeEnabled) return [];
-            return [createCopySessionDebugInformationMenuItem({ iconColor: rowActionIconColor })];
-        }, [devModeEnabled, rowActionIconColor]);
+        const copyMenuItems = React.useMemo((): DropdownMenuItem[] => {
+            if (!contextMenuOpen && !moreMenuOpen) return [];
+            return [createSessionCopyMenuItem({ iconColor: rowActionIconColor, information: resolveSessionDebugInformation() })];
+        }, [contextMenuOpen, moreMenuOpen, resolveSessionDebugInformation, rowActionIconColor]);
         const confirmDeleteDraft = React.useCallback(async () => {
             if (!draft || !onDeleteDraft) return;
             const confirmed = await Modal.confirm(
@@ -1003,11 +953,11 @@ const SessionItemContent = React.memo(
             if (!draft || !onDeleteDraft) return [];
             return [{
                 id: SESSION_DELETE_DRAFT_MENU_ITEM_ID,
-                testID: `session-draft-delete:existing-session:${resolvedSession.id}`,
+                testID: `session-draft-delete:existing-session:${occurrenceTestId}`,
                 title: t('sessionDrafts.delete.action'),
                 icon: <Icon name="trash" size={16} color={rowActionIconColor} />,
             }];
-        }, [draft, onDeleteDraft, resolvedSession.id, rowActionIconColor]);
+        }, [draft, onDeleteDraft, occurrenceTestId, rowActionIconColor]);
         const openForkFlow = React.useCallback(() => {
             fireAndForget((async () => {
                 const { openSessionForkStrategyFlow } = await loadSessionForkStrategyFlowModule();
@@ -1020,6 +970,7 @@ const SessionItemContent = React.memo(
                     serverId ? { serverId, sessionId: resolvedSession.id } : resolvedSession.id,
                 );
                 openSessionForkStrategyFlow({
+                    commandBridge,
                     navigation: router,
                     sessionId: resolvedSession.id,
                     forkSupportSource: currentSession,
@@ -1042,6 +993,7 @@ const SessionItemContent = React.memo(
             })(), { tag: 'SessionItem.openSessionForkStrategyFlow' });
         }, [
             agentSwitchingEnabled,
+            commandBridge,
             forkActionContext,
             navigateToSession,
             router,
@@ -1069,8 +1021,8 @@ const SessionItemContent = React.memo(
         }, [dragEnabled, organize.active, organize.available, rowActionIconColor]);
         const leadingMenuItems = React.useMemo(
             () => [...workspaceOpen.items, ...(mentionScope && mentionScope.serverId === serverId ? [{ id: 'entity.mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
-                icon: <Icon name="at" size={16} color={rowActionIconColor} /> }] : []), ...draftMenuItems, ...copyDebugMenuItems, ...forkMenuItems, ...organizeMenuItems],
-            [copyDebugMenuItems, draftMenuItems, forkMenuItems, organizeMenuItems, workspaceOpen.items, mentionScope, serverId, rowActionIconColor],
+                icon: <Icon name="at" size={16} color={rowActionIconColor} /> }] : []), ...draftMenuItems, ...forkMenuItems, ...organizeMenuItems],
+            [draftMenuItems, forkMenuItems, organizeMenuItems, workspaceOpen.items, mentionScope, serverId, rowActionIconColor],
         );
 
         const handleSelectLeadingMenuItem = React.useCallback(async (itemId: string): Promise<boolean> => {
@@ -1087,8 +1039,10 @@ const SessionItemContent = React.memo(
                 await confirmDeleteDraft();
                 return true;
             }
-            if (itemId === SESSION_COPY_DEBUG_INFORMATION_MENU_ITEM_ID) {
-                const copied = await copySessionDebugInformationToClipboard(resolveSessionDebugInformation());
+            if (isSessionCopyActionId(itemId)) {
+                const copy = copySessionDebugInformationToClipboard(resolveSessionDebugInformation(), itemId, writeClipboard);
+                closeRowMenus();
+                const copied = await copy;
                 if (copied) {
                     copyFeedback.markCopied(resolvedSession.id);
                 }
@@ -1099,7 +1053,7 @@ const SessionItemContent = React.memo(
                 return true;
             }
             return false;
-        }, [confirmDeleteDraft, copyFeedback, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, serverId, sessionNameResolved, workspaceOpen]);
+        }, [closeRowMenus, confirmDeleteDraft, copyFeedback, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, writeClipboard, serverId, sessionNameResolved, workspaceOpen]);
 
         const handleEnterSelectionMode = React.useCallback(() => {
             if (!resolvedSelectionKey) return;
@@ -1168,7 +1122,17 @@ const SessionItemContent = React.memo(
             onOpened?.();
         }, [navigateToSession, onOpened, resolvedSession.id, serverId]);
 
+        const appearanceMenu = useSessionRowAppearanceMenu({
+            enabled: moreMenuOpen || contextMenuOpen,
+            serverId: serverId ?? null,
+            sessionId: resolvedSession.id,
+            theme,
+            effectiveColor: appearanceColor,
+            onSetSessionAppearance,
+        });
+        const appearanceStripeColor = resolveSessionAppearanceColor(appearanceColor, theme);
         const {
+            settle, reminderMenu,
             tagMenuItems,
             handleTagMenuSelect,
             handleTagMenuCreate,
@@ -1178,8 +1142,11 @@ const SessionItemContent = React.memo(
             handleContextMenuSelect,
             mutatingSession,
         } = useSessionRowActionMenu({
+            appearance: appearanceMenu,
+            closeMenus: closeRowMenus,
             target: sessionActionTarget,
-            onOpenFollowEditor: followEditor.openEditor,
+            showTriageShortcuts: rowLayout !== undefined,
+            onOpenFollowEditor: handleOpenFollowEditor,
             sessionName: sessionNameResolved,
             hideInactiveSessions: Boolean(hideInactiveSessions),
             iconColor: rowActionIconColor,
@@ -1189,15 +1156,20 @@ const SessionItemContent = React.memo(
             onSetTags,
             onTogglePinned,
             leadingMenuItems,
+            trailingMenuItems: copyMenuItems,
             onSelectLeadingMenuItem: handleSelectLeadingMenuItem,
             surface: actionMenuSurface,
             flightOriginRef: identityRef,
             onOpen: handleOpenFromMenu,
+            onOpenedInSideChat: onOpened,
             onMoveToFolder,
+            sectionMove,
+            spaceMembership,
+            menuOpen: moreMenuOpen || contextMenuOpen || snoozeOpen,
             selectionModeAvailable: Boolean(resolvedSelectionKey),
             selectionModeActive: rowSelection.isSelectionMode,
             onEnterSelectionMode: handleEnterSelectionMode,
-            isNativeMobile,
+            touchPrimaryPointer,
             setContextMenuOpen,
             openTagsMenuFromContext: () => {
                 setTagMenuEverOpened(true);
@@ -1253,6 +1225,8 @@ const SessionItemContent = React.memo(
             }
         }, [confirmDeleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
 
+        const canSettle = Boolean(rowLayout && settle);
+        const canSnooze = Boolean(rowLayout && reminderMenu?.submenu);
         const {
             swipeEnabled,
             showDragGrip,
@@ -1260,10 +1234,11 @@ const SessionItemContent = React.memo(
             suppressNextPressOnNativeContextMenuOpen,
         } = React.useMemo(() => resolveSessionRowInteractionPolicy({
             platformOs: Platform.OS,
-            touchPrimaryPointer: isTouchPrimaryPointer(),
+            touchPrimaryPointer,
             isActiveSession,
             canStopSession,
             canArchiveSession,
+            hasLeadingActions: canSettle || canSnooze,
             contextMenuItemCount: contextMenuItems.length,
             contextMenuOpen,
             contextMenuWasOpen: contextMenuWasOpenRef.current,
@@ -1271,12 +1246,15 @@ const SessionItemContent = React.memo(
             organizeMode,
         }), [
             canArchiveSession,
+            canSettle,
+            canSnooze,
             canStopSession,
             contextMenuItems.length,
             contextMenuOpen,
             dragEnabled,
             isActiveSession,
             organizeMode,
+            touchPrimaryPointer,
         ]);
 
         React.useEffect(() => {
@@ -1313,214 +1291,223 @@ const SessionItemContent = React.memo(
             setContextMenuOpen(true);
         }, [clearContextMenuPressInTimer, enableLongPressContextMenu, setContextMenuOpen]);
 
-        const backgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(useSetting('sessionListBackgroundWorkAttentionModeV1'));
         const rowHasBackgroundWork = sessionStatus.state === 'background_active';
         const rowHasUnreadAttention = hasUnreadMessages || (rowHasBackgroundWork && hasSessionListUnreadAttention({
             hasUnreadMessages,
             personalAttentionReason: resolvedSession.viewer?.attention.primary,
         }));
-        const pendingCount = resolvedSession.pendingCount ?? 0;
         const pendingBlockedCount = resolvedSession.pendingBlockedCount ?? 0;
-        const pendingBadge = formatPendingCountBadge(pendingCount);
-        const tagChipDensity: 'default' | 'compact' | 'minimal' = isMinimal ? 'minimal' : compact ? 'compact' : 'default';
         const sourceTagChips = React.useMemo(() => {
             if (!tagsEnabled || activeTags.length === 0) return [];
             return activeTags.map((tag, index) => ({ key: `${tag}:${index}`, label: tag }));
         }, [activeTags, tagsEnabled]);
-        const fallbackSecondaryLineMode: SessionListSecondaryLineMode = variant === 'no-path' ? 'status' : 'path';
-        const requestedSecondaryLineMode = secondaryLineMode ?? fallbackSecondaryLineMode;
-        const rowDensity = isMinimal ? 'minimal' : compact ? 'compact' : 'default';
-        const derivedRowAttentionState = resolveSessionRowAttentionState(resolveSessionListAttentionState({
-            operational: sessionStatus.awareness.operational.primary,
-            hasUnreadMessages,
-            personalAttentionReason: resolvedSession.viewer?.attention.primary ?? null,
-            backgroundActive: rowHasBackgroundWork,
-            backgroundWorkAttentionMode,
-        }));
-        // Retention controls placement only. It cannot turn quiet, unread, or pending facts into
-        // semantic work after the canonical awareness owner stopped reporting work.
-        const rowAttentionState = sessionStatus.state === 'archiving' ? 'working' : workflowPresentation?.attention ? 'action_required'
-            : workflowPresentation?.marker.kind === 'activity' ? 'working' : derivedRowAttentionState;
-        const attentionIndicatorAnimationEnabled = rowAttentionAnimationEnabled
-            && (sessionStatus.state === 'archiving' ? sessionStatus.isPulsing === true
-                : workflowPresentation ? workflowPresentation.marker.kind === 'activity' : sessionStatus.isPulsing === true);
-        const rowContextSubtitle = externalSessionIdentity?.rowMetadataLabel || sessionSubtitle;
-        const rowPresentation = resolveSessionRowPresentation({
-            attentionState: rowAttentionState,
-            density: rowDensity,
-            requestedSecondaryLineMode,
-            hasPathSubtitle: Boolean(rowContextSubtitle),
-            standing: attentionStanding === true,
-            backgroundActive: rowHasBackgroundWork,
-        });
-        const statusAttentionState = rowAttentionState;
-        const statusAttentionIndicator = rowPresentation.attentionIndicator;
-        // Content this viewer cannot read always explains itself, even behind a ready/external
-        // label: a row that reports an outcome nobody can open is a lie the person cannot check.
-        // Unknown stays quiet (lab `b-rail`): a state nobody has decided yet — an unsettled content key
-        // included, which its copy owner gives no words — is never a word-and-dot headline. The row
-        // keeps its context line where it has one, and otherwise just its name.
-        const statusUnknownIsQuiet = sessionStatus.state === 'unknown';
-        const statusOfflineIsQuiet = quietWhenOffline && sessionStatus.state === 'disconnected';
-        // An offline row keeps the outcome its presentation words (an error, ready for review), never "Last seen" or "working".
-        const offlineRowKeepsItsState = rowPresentation.statusTextKey !== undefined;
-        const statusAvailabilityNeedsExplanation = !statusUnknownIsQuiet && !statusOfflineIsQuiet && (
-            !isSessionAwarenessContentReadableV1(sessionStatus.awareness.encryption)
-            || sessionStatus.state === 'stale'
-            || sessionStatus.state === 'disconnected');
-        const effectiveSecondaryLineMode: SessionListSecondaryLineMode = sessionStatus.state === 'archiving' || statusAvailabilityNeedsExplanation || statusOfflineIsQuiet
-            ? 'status'
-            : rowPresentation.secondaryLine === 'path' || (statusUnknownIsQuiet && Boolean(rowContextSubtitle))
-                ? 'path'
-                : 'status';
-        // The row's word and tone come from the shared work-status owner, fed by the Session facts owner
-        // with the status this row already projected (INT §5.3): healthy work is quiet, needs-you and
-        // trouble speak in their tone. The marker beside it stays the row presentation's own.
-        const workStatus = sessionStatus.state !== 'archiving' && workflowPresentation && !statusAvailabilityNeedsExplanation
-            ? resolveWorkStatusTone({ kind: 'workflow_step', facts: { lifecycle: workflowPresentation.lifecycle,
-                word: workflowPresentation.label, runStopPending: workflowOccurrence?.runStopPending } })
+        const collectionRowDensity = resolveCollectionRowDensity('minimal');
+        const workFacts = sessionWorkStatusFactsFromStatus(resolvedSession, sessionStatus);
+        const workStatus = workflowOccurrence?.lifecycle
+            ? resolveWorkflowInvocationWorkStatus(workflowOccurrence.lifecycle, workflowOccurrence)
             : resolveWorkStatusTone({
-            kind: 'session',
-            facts: sessionWorkStatusFactsFromStatus(resolvedSession, sessionStatus),
+                kind: 'session',
+                facts: workFacts,
+            });
+        // The row's now line and count, as the awareness owner projected them (note > active task > goal; explicit count >
+        // task list > managed Sessions; a completed count only while unread, D1; a note's own age only when it
+        // predates the latest turn end, D4). A workflow step's row speaks its run instead.
+        // Row details (View › Row details) choose whether these draw; rows outside the Sessions list keep both.
+        const isCoordinator = deriveSessionCoordinatorV1(resolvedSession) === true;
+        const asksTopic = isCoordinator ? sessionStatus.awareness.asksTopic : undefined;
+        const nowLine = workflowOccurrence || rowContext?.currentWork === false ? undefined
+            : asksTopic ? t('sessionWork.list.asksTopic', { topic: asksTopic })
+            : presentSessionAwarenessNowLineV1(sessionStatus.awareness);
+        const nowLineIsNote = !asksTopic && sessionStatus.awareness.nowLineKind === 'note';
+        // A paused Bot starts nothing new until resumed (lab session-orchestration list-L1); its line says so before any other.
+        const botPausedLine = resolvedSession.botPausedAt != null && Boolean(resolvedSessionMetadata?.bot)
+            ? t('sessionWork.list.botPaused') : null;
+        const noteSetAt = nowLine && nowLineIsNote ? sessionStatus.awareness.statusReasonSetAt ?? null : null;
+        const rowProgress = workflowOccurrence || rowContext?.progress === false ? null : sessionStatus.awareness.progress ?? null;
+        const runningWorkCount = workflowOccurrence ? undefined : sessionStatus.awareness.runningWorkCount;
+        // Why an ended Session ended: it is the row's status (spoken and, on a one-line row, its trailing word).
+        const endReasonKey = !session.active && session.lifecycleStateReason ? 'session.machineDeleted'
+            : machineAccessRemoved
+                ? 'session.accessWithdrawn' : null;
+        const rowPresentation = resolveSessionRowPresentation({
+            status: workStatus,
+            endReason: endReasonKey ? t(endReasonKey) : null,
+            requestRef: serverId && workFacts.currentRequestRef
+                ? createCollectionSessionRequestRef({ serverId, sessionId: resolvedSession.id }, workFacts.currentRequestRef)
+                : null,
         });
-        const canonicalStatusSummaryText = sessionStatus.state === 'archiving' ? workStatus.word
-            : workflowLifecycle !== undefined && !statusAvailabilityNeedsExplanation
-            ? workStatus.word
-            : statusAvailabilityNeedsExplanation
-            ? workStatus.word
-            : statusUnknownIsQuiet || (statusOfflineIsQuiet && !offlineRowKeepsItsState)
-                ? ''
-                : rowPresentation.statusTextKey
-                    ? t(rowPresentation.statusTextKey)
-                    : workStatus.word;
-        const externalIdentityText = externalSessionIdentity?.rowMetadataLabel ?? '';
-        const statusSummaryText = [canonicalStatusSummaryText, externalIdentityText]
-            .filter(Boolean)
-            .join(' · ');
-        const currentWorkTitle = workflowLifecycle === undefined ? sessionStatus.awareness?.currentWork?.title : undefined;
-        const statusLineText = currentWorkTitle && sessionStatus.awareness?.availability !== 'locked'
-            ? `${statusSummaryText} · ${currentWorkTitle}`
-            : statusSummaryText;
+        const rowAttentionState = workStatus.state;
+        const attentionIndicatorAnimationEnabled = rowAttentionAnimationEnabled && sessionStatus.isPulsing === true;
+        const standingExplanation = attentionStanding === true && workStatus.state === 'waiting' && !workStatus.quietManualStanding
+            ? t('status.keptInAttention') : '';
         const workStatusWord = workStatusWordStyle(workStatus.tone);
-        // One accessible element says everything the row shows. The decorative marker is hidden
-        // from accessibility, so whenever the row draws a state without writing a sentence for it
-        // — every minimal row, and unread/queued-input rows in any density — the canonical row
-        // presentation owner supplies the words instead of this component inferring them.
-        const primaryAttentionAccessibilityLabel = workflowLifecycle !== undefined && !statusAvailabilityNeedsExplanation
-            ? statusLineText
-            : statusAvailabilityNeedsExplanation
-            ? statusLineText
-            : rowAttentionState === 'failed'
-                ? t('status.error')
-                : rowPresentation.attentionIndicator === 'working'
-                    || rowPresentation.attentionIndicator === 'permission'
-                    || rowPresentation.attentionIndicator === 'action'
-                    ? statusLineText
-                    : rowPresentation.statusTextKey && rowPresentation.statusTextKey !== 'status.backgroundActive'
-                        ? statusLineText
-                        : rowPresentation.accessibilityStatusTextKey
-                            ? t(rowPresentation.accessibilityStatusTextKey)
-                            : undefined;
-        const rowAttentionAccessibilityLabel = rowHasBackgroundWork && rowHasUnreadAttention
-            ? `${statusLineText}, ${t(rowAttentionState === 'mentioned' ? 'status.mentioned' : 'status.unread')}`
-            : primaryAttentionAccessibilityLabel;
-        const rowIsWorking = statusAttentionState === 'working' || rowHasBackgroundWork;
+        // Viewer news is independent of actual background work; speaking it never reclassifies work.
+        const backgroundUnreadLabel = rowHasBackgroundWork && rowHasUnreadAttention
+            ? t(resolvedSession.viewer?.attention.reasons.includes('mentioned') ? 'status.mentioned' : 'status.unread')
+            : undefined;
+        const rowAttentionAccessibilityLabel = [rowPresentation.accessibilityStatusText, backgroundUnreadLabel, standingExplanation]
+            .filter(Boolean).join(', ');
+        const rowIsWorking = workStatus.bucket === 'working';
         const normalizedReportsDepth = Math.min(Math.max(Math.trunc(reportsDepth ?? 0), 0), 3);
+        // The folder steps and the report steps are one gutter: a report under a lead in a Project stands one step past it.
+        const treeIndentSteps = Math.max(Math.trunc(treeLevel ?? 0), 0) + normalizedReportsDepth;
         const reportsCollapsed = reportsDisclosure === 'collapsed';
         const liveReportCount = readSessionLiveManagedSessionCountV1(resolvedSession.managedSessions);
-        const reportsChip = resolvedSession.managedSessions && (reportsCollapsed || hasSessionRowReportsChip(resolvedSession.managedSessions))
-            ? <SessionRowReportsChip sessionId={resolvedSession.id} reports={resolvedSession.managedSessions} collapsed={reportsCollapsed} />
-            : null;
+        // One count for any Session (the lead's reports chip drawing): after the title on one-line rows, at the end of
+        // line 2 from Lines 2 up, so it never moves between lines.
+        const progressChip = hasSessionRowProgressChip(rowProgress, resolvedSession.managedSessions) ? (
+            <SessionRowProgressChip sessionId={resolvedSession.id} occurrenceId={occurrenceId}
+                progress={rowProgress} runningWorkCount={runningWorkCount} reports={resolvedSession.managedSessions} />
+        ) : null;
         const reportsDisclosureControl = reportsDisclosure && onSetReportsCollapsed ? (
             <SessionRowReportsDisclosure
                 sessionId={resolvedSession.id}
-                nodeId={buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: resolvedSession.id })}
+                occurrenceId={occurrenceId}
+                nodeId={occurrenceId ?? buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: resolvedSession.id })}
                 name={sessionNameResolved}
                 count={liveReportCount}
                 collapsed={reportsCollapsed}
                 onSetCollapsed={onSetReportsCollapsed}
             />
         ) : null;
+        // The one derivation the Only-coordinators filter uses; the row reads it, never a stored flag.
         const reportsAccessibilityLabel = [
             normalizedReportsDepth > 0 ? t('sessionWork.list.level', { level: normalizedReportsDepth + 1 }) : null,
+            isCoordinator ? t('sessionWork.list.coordinator') : null,
             liveReportCount > 0
                 ? t('sessionWork.list.subSessions', { count: liveReportCount })
                 : null,
         ].filter(Boolean).join('. ');
-        const rowAccessibilityLabel = [sessionNameResolved, reportsAccessibilityLabel, rowAttentionAccessibilityLabel]
+        const noteDate = noteSetAt === null ? null : new Date(noteSetAt);
+        const noteTimeLabel = noteDate && Number.isFinite(noteDate.getTime())
+            ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
+                year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+            }) }) : null;
+        const rowAccessibilityLabel = [sessionNameResolved, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
+            draft?.hasPreview ? t('sessionDrafts.badge') : null,
+            botPausedLine,
+            nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
+            (rowLayout ? !rowLayout.hidden.includes('latestMessage') : rowLines > 1) ? latestMessage : null,
+            !progressChip && runningWorkCount ? t('sessionWork.strip.stillWorking', { count: runningWorkCount }) : null,
+            rowProgress ? describeSessionRowProgress(rowProgress) : null,
+            isSessionIdentityLoading ? null : describeSessionRowScm(rowContext?.pullRequest ?? null, rowContext?.changes ?? null),
+            isSessionIdentityLoading ? null : rowContext?.pluginContext ?? null,
+            isSessionIdentityLoading ? null : rowContext?.pluginMark ?? null]
             .filter((value): value is string => Boolean(value?.trim()))
             .join('. ');
-        const effectiveSubtitleEllipsizeMode = subtitleEllipsizeMode ?? 'head';
-        const shouldShowStatusSecondaryLine = effectiveSecondaryLineMode === 'status' && statusLineText.trim().length > 0;
-        const shouldShowPathSecondaryLine = effectiveSecondaryLineMode === 'path' && Boolean(rowContextSubtitle);
-        const shouldUsePathSubtitleStartEllipsis = shouldShowPathSecondaryLine && effectiveSubtitleEllipsizeMode === 'head';
-        const shouldUseWebPathSubtitleStartEllipsis = shouldUsePathSubtitleStartEllipsis && isWeb;
-        const shouldShowIdentitySubtitleSkeleton = !isMinimal && isSessionIdentityLoading && requestedSecondaryLineMode === 'path';
-        const showStandardSecondaryLine = !isMinimal && (
-            shouldShowIdentitySubtitleSkeleton
-            || shouldShowStatusSecondaryLine
-            || shouldShowPathSecondaryLine
-        );
         const shouldEmphasizeTitle = rowPresentation.titleTone === 'emphasized';
-        const trailingAttentionIndicator = isMinimal ? statusAttentionIndicator : 'none';
-        const showTrailingAttentionIndicator = trailingAttentionIndicator !== 'none';
-        const trailingAttentionReplacesTime = trailingAttentionIndicator === 'working';
+        const rowStatusMark = resolveWorkStatusRowMark(workStatus);
+        // The opt-in needs-you highlight (owner ruling 2026-11-01): only a row that needs the person, outside the
+        // Needs you shelf; its motion stops once the row is opened (its news read) and runs only while on screen.
+        const needsYouHighlighted = isWorkStatusNeedsYou(workStatus) && inAttentionShelf !== true;
+        const needsYouHighlight = React.useMemo(() => needsYouHighlighted
+            ? { unopened: rowHasUnreadAttention, visible: rowAttentionAnimationEnabled !== false } : null,
+        [needsYouHighlighted, rowAttentionAnimationEnabled, rowHasUnreadAttention]);
+        // With status words enabled, a state with a word of its own says it,
+        // in its tone, before its mark; a calm row then shows its word instead of its age.
+        const openSnooze = () => {
+            swipeableRef.current?.close();
+            setSnoozeOpen(true);
+        };
+        const actionableStatus = Boolean(rowPresentation.requestRef) || isWorkStatusNeedsYou(workStatus);
+        const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
+            projectSessionRowStatus(rowLayout, workStatus, (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+        const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
+            || ((statusVisible || actionableStatus) && showTrailingStatusWord);
+        // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
+        const trailingAttentionReplacesTime = showTrailingAttentionIndicator;
+        const trailingStatusWord = showTrailingStatusWord ? (
+            <WorkStatusRowWord status={workStatus} seed={resolvedSession.id}>{(word) => (
+                <Text dataSet={themeSurfaceDataSet('session-row', 'status', rowSurfaceState)}
+                    testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
+                    style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
+                        themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
+                    {word}
+                </Text>
+            )}</WorkStatusRowWord>
+        ) : null;
+        const trailingStatusGlyph = showTrailingAttentionIndicator ? (
+            <View style={[styles.trailingStatusGroup, trailingStatusWord ? styles.trailingStatusGroupWithWord : null]}>
+                {trailingStatusWord}
+                {showTrailingMark ? <WorkStatusRowMark
+                    status={workStatus}
+                    testIDSuffix={`${occurrenceTestId}-trailing`}
+                    hasUnreadMessages={rowHasUnreadAttention}
+                    animationEnabled={attentionIndicatorAnimationEnabled}
+                    needsYouHighlight={needsYouHighlight}
+                /> : null}
+            </View>
+        ) : null;
+        // An amber slot answers (lab `clstatus`): it opens the request itself, beside the row's navigation.
+        const trailingStatusSlot = trailingStatusGlyph && rowPresentation.requestRef ? (
+            <CollectionRequestPeek
+                request={rowPresentation.requestRef}
+                description={sessionNameResolved}
+                testID={`session-row-request-peek-${occurrenceTestId}`}
+            >
+                {trailingStatusGlyph}
+            </CollectionRequestPeek>
+        ) : trailingStatusGlyph;
+        // Hovering swaps the trailing children (time for row actions) in the same parent; the key keeps this
+        // one slot mounted across that swap, so its hover rest, open peek and mark animation survive it.
+        const trailingStatusKeyedSlot = <React.Fragment key="trailing-status">{trailingStatusSlot}</React.Fragment>;
         const showTrailingGuardWord = Boolean(guardState) && !trailingAttentionReplacesTime;
-        const showTrailingActivityTime = Boolean(activityTimeLabel) && !trailingAttentionReplacesTime && !showTrailingGuardWord;
-        const hasTrailingMeta = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord;
-        const resolvedSessionListIdentityDisplay =
-            sessionListIdentityDisplay === 'agentLogo' || sessionListIdentityDisplay === 'none'
-                ? sessionListIdentityDisplay
-                : 'avatar';
+        // A one-line row has no line for its end reason, so the reason takes the age's place (fix 7, 138).
+        const showTrailingEndReason = rowLines === 1 && rowPresentation.endReason !== null && !trailingAttentionReplacesTime
+            && !showTrailingGuardWord;
+        const showTrailingActivityTime = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null && !trailingAttentionReplacesTime && !showTrailingGuardWord
+            && !showTrailingEndReason;
+        const hasTrailingMeta = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord
+            || showTrailingEndReason;
+        // Auto and every Agent- or Project-led choice lead with the Agent's mark (lab `clctx:marks`) until the
+        // row's Project favicon reaches it; an explicit Avatar or None stays as chosen.
+        // The list's row context resolves the person's full choice per row (P5); other hosts keep their own.
+        const storedIdentityDisplay: string = rowContext ? rowContext.leadingMark : sessionListIdentityDisplay;
+        const resolvedSessionListIdentityDisplay: 'avatar' | 'agentLogo' | 'project' | 'projectWithAgent' | 'none' =
+            storedIdentityDisplay === 'none' || storedIdentityDisplay === 'avatar'
+                || storedIdentityDisplay === 'project' || storedIdentityDisplay === 'projectWithAgent'
+                ? storedIdentityDisplay : 'agentLogo';
         const shouldRenderSessionListIdentity = resolvedSessionListIdentityDisplay !== 'none';
         const shouldRenderSelectionCheckbox = Boolean(resolvedSelectionKey)
             && (rowSelection.isSelectionMode || rowSelection.isSelected);
         const shouldRenderSessionListAvatar = resolvedSessionListIdentityDisplay === 'avatar';
         const tagDisplayPlan = React.useMemo(() => (
             planSessionTagDisplay({
-                density: isMinimal ? 'minimal' : compact ? 'compact' : 'default',
+                density: 'minimal',
                 tags: sourceTagChips,
                 rowWidth,
                 hasTrailingMeta,
-                hasRowActions: showRowActions,
+                hasRowActions: touchRosterActions,
                 hasLeadingIdentity: shouldRenderSessionListIdentity || shouldRenderSelectionCheckbox,
             })
-        ), [compact, hasTrailingMeta, isMinimal, rowWidth, shouldRenderSelectionCheckbox, shouldRenderSessionListIdentity, showRowActions, sourceTagChips]);
+        ), [hasTrailingMeta, rowWidth, shouldRenderSelectionCheckbox, shouldRenderSessionListIdentity, touchRosterActions, sourceTagChips]);
         const tagChips = tagDisplayPlan.chips;
         const showTagChips = tagChips.length > 0;
         const showInlineTagChips = showTagChips && tagDisplayPlan.placement === 'inline';
         const showBelowTagChips = showTagChips && tagDisplayPlan.placement === 'below';
         const identityMetrics = resolveSessionListRowIdentityMetrics({
-            density: isMinimal ? 'minimal' : compact ? 'compact' : 'default',
-            readableNativePhoneMinimal: useReadableNativePhoneMinimalRow,
+            density: 'minimal',
+            readableNativePhoneMinimal: touchCompactRow,
         });
         const avatarSize = identityMetrics.slotSize;
         const agentLogoSize = identityMetrics.agentLogoSize;
-        const normalizedFolderDepth = Math.min(Math.max(Math.trunc(folderDepth ?? 0), 0), 3);
-        const identityTitleLoadingStyle = isMinimal
-            ? styles.sessionTitleLoadingMinimal
-            : compact
-                ? styles.sessionTitleLoadingCompact
-                : styles.sessionTitleLoading;
         const sessionTitleColorRole = resolveSessionRowTitleColorRole({
             mode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
-            selected: selected === true || rowSelection.isSelected,
-            isConnected: sessionStatus.isConnected,
+            selected: activePaint || rowSelection.isSelected,
             isSessionActive: resolvedSession.active === true,
-            attentionState: rowAttentionState,
-            titleTone: rowPresentation.titleTone === 'quiet' ? 'quiet' : 'emphasized',
+            status: workStatus,
+            titleTone: rowPresentation.titleTone,
+            roster: actionMenuSurface === 'botsRoster',
+            unread: rowHasUnreadAttention,
         });
-        const sessionTitleColor = sessionTitleColorRole === 'primary'
-            ? theme.colors.text.primary
-            : theme.colors.text.secondary;
+        const sessionTitleColor = sessionRowTitleInk(theme.colors, sessionTitleColorRole);
         const renderTagChipRow = (placement: 'below' | 'inline') => (
             <View
-                testID={`session-item-tags-${placement}-${resolvedSession.id}`}
+                testID={`session-item-tags-${placement}-${occurrenceTestId}`}
                 style={[
                     styles.tagsRow,
                     placement === 'inline' ? styles.tagsInlineRow : null,
-                    compact ? styles.tagsRowCompact : null,
-                    isMinimal ? styles.tagsRowMinimal : null,
+                    styles.tagsRowMinimal,
                 ]}
             >
                 {tagChips.map((tag) => (
@@ -1528,8 +1515,7 @@ const SessionItemContent = React.memo(
                         key={tag.key}
                         style={[
                             styles.tagChip,
-                            tagChipDensity === 'compact' ? styles.tagChipCompact : null,
-                            tagChipDensity === 'minimal' ? styles.tagChipMinimal : null,
+                            styles.tagChipMinimal,
                             placement === 'inline' ? styles.tagChipInline : null,
                         ]}
                     >
@@ -1540,25 +1526,298 @@ const SessionItemContent = React.memo(
                 ))}
             </View>
         );
+        // The row's actions: beside its status on a touch roster row (no hover there), and over the row's end while
+        // the row is engaged on the web, where they replace the status (owner 2026-11-11).
+        const rowActionButtons = showRowActions ? (<>
+            {showTagAction ? (
+                tagMenuEverOpened || Platform.OS === 'web' ? (
+                    <DropdownMenu
+                        open={tagMenuOpen}
+                        onOpenChange={(next) => {
+                            setTagMenuOpen(next);
+                            if (next) setTagMenuEverOpened(true);
+                        }}
+                        items={tagMenuItems}
+                        onSelect={handleTagMenuSelect}
+                        onCreateItem={handleTagMenuCreate}
+                        createItemDisplay={(query) => ({
+                            title: `${t('dropdown.createItem.prefix')} ${query}`,
+                            leftGap: 8,
+                            rowContainerStyle: { paddingVertical: theme.space.s6 },
+                            titleStyle: { fontSize: 14, lineHeight: 20 },
+                            titleNode: (
+                                <>
+                                    {t('dropdown.createItem.prefix')}
+                                    <RNText style={styles.tagChipInlineText} numberOfLines={1}>
+                                        {query}
+                                    </RNText>
+                                </>
+                            ),
+                            icon: <Icon name="plus" size={16} color={rowActionIconColor} />,
+                        })}
+                        placement="bottom"
+                        popoverAnchorAlign="end"
+                        variant="slim"
+                        search={true}
+                        searchPlaceholder={t('sessionTags.searchOrAddPlaceholder')}
+                        emptyLabel={null}
+                        showCategoryTitles={false}
+                        matchTriggerWidth={false}
+                        maxWidthCap={220}
+                        popoverPortalWebTarget="body"
+                        trigger={({ toggle }) => (
+                            <IconButton
+                                testID="session-item-tag-action"
+                                {...rowActionButtonProps}
+                                onPress={(e) => {
+                                    stopRowPressPropagation(e);
+                                    setTagMenuEverOpened(true);
+                                    toggle();
+                                }}
+                                accessibilityLabel={t('sessionTags.editTagsLabel')}
+                                icon={<TagIcon size={14} color={rowActionIconColor} />}
+                            />
+                        )}
+                    />
+                ) : (
+                    <IconButton
+                        testID="session-item-tag-action"
+                        {...rowActionButtonProps}
+                        onPress={(e) => {
+                            stopRowPressPropagation(e);
+                            setTagMenuEverOpened(true);
+                            setTagMenuOpen(true);
+                        }}
+                        accessibilityLabel={t('sessionTags.editTagsLabel')}
+                        icon={<TagIcon size={14} color={rowActionIconColor} />}
+                    />
+                )
+            ) : null}
+            {talkActionVisible ? (
+                <IconButton
+                    testID="session-item-talk-action"
+                    {...rowActionButtonProps}
+                    onPress={(e) => {
+                        stopRowPressPropagation(e);
+                        handleTalkAction();
+                    }}
+                    accessibilityLabel={t('bots.talk', { name: sessionNameResolved })}
+                    icon={<Icon name="microphone" size={14} color={rowActionIconColor} />}
+                />
+            ) : null}
+            {supportsPin ? (
+                <IconButton
+                    testID="session-item-pin-action"
+                    {...rowActionButtonProps}
+                    onPress={(e) => {
+                        stopRowPressPropagation(e);
+                        handleTogglePinnedAction();
+                    }}
+                    accessibilityLabel={pinned ? t('sessionInfo.unpinSession') : t('sessionInfo.pinSession')}
+                    icon={pinned ? (
+                        <PinSlashIcon size={14} color={rowActionIconColor} />
+                    ) : (
+                        <PinIcon size={14} color={rowActionIconColor} />
+                    )}
+                />
+            ) : null}
+            {moreMenuItems.length > 0 ? (
+                <DropdownMenu
+                    open={moreMenuOpen}
+                    onOpenChange={setMoreMenuOpen}
+                    items={moreMenuItems}
+                    onSelect={handleMoreMenuSelect}
+                    placement="bottom"
+                    popoverAnchorAlign="end"
+                    variant="slim"
+                    matchTriggerWidth={false}
+                    maxWidthCap={260}
+                    showCategoryTitles={false}
+                    popoverPortalWebTarget="body"
+                    trigger={({ toggle }) => (
+                        <IconButton
+                            testID="session-item-more-menu"
+                            {...rowActionButtonProps}
+                            onPress={(e) => {
+                                stopRowPressPropagation(e);
+                                toggle();
+                            }}
+                            accessibilityLabel={t('common.moreActions')}
+                            icon={<Icon name="dots-three" size={14} color={rowActionIconColor} />}
+                        />
+                    )}
+                />
+            ) : null}
+        </>) : null;
+        const triageButtons = rowLayout ? <>
+            {canSettle ? <IconButton {...rowActionButtonProps} testID="session-row-settle"
+                accessibilityLabel={t('inbox.work.rows.settle')} icon={<Icon name="check-circle" size={14} color={rowActionIconColor} />}
+                onPress={event => { stopRowPressPropagation(event); void settle?.(); }} /> : null}
+            {canSnooze ? <IconButton {...rowActionButtonProps} testID="session-row-snooze"
+                accessibilityLabel={t('sessionsList.reminders.title')} icon={<Icon name="clock" size={14} color={rowActionIconColor} />}
+                onPress={event => { stopRowPressPropagation(event); openSnooze(); }} /> : null}
+        </> : null;
+        const rowActionCount = Number(canSettle) + Number(canSnooze) + (showTagAction ? 1 : 0) + (talkActionVisible ? 1 : 0) + (supportsPin ? 1 : 0)
+            + (moreMenuItems.length > 0 ? 1 : 0);
+        // Where it runs, beyond what its group and leading mark already say (lab `clctx`; owner 11-19: a mark that
+        // shows the Project is not repeated in words).
+        const contextProjectLabel = !isSessionIdentityLoading && rowContext?.project
+            && !(rowContext.project.yieldsToFavicon && rowProjectFavicon) ? rowContext.project.label : null;
+        const contextCheckout = !isSessionIdentityLoading ? rowContext?.checkout ?? null : null;
+        const lineTextScale = typeof uiFontScale === 'number' ? uiFontScale : undefined;
+        // Line text: the draft being written, else the now line (or an external Session's own line), else the branch.
+        const endReason = rowPresentation.endReason;
+        const workText = endReason ? (
+            <SessionRowLineText tone="secondary">{endReason}</SessionRowLineText>
+        ) : botPausedLine ? (
+            <SessionRowLineText testID={`session-list-bot-paused-${occurrenceTestId}`} tone="secondary">{botPausedLine}</SessionRowLineText>
+        ) : draft && draftPreview && draft.hasPreview ? (
+            <SessionRowDraftPreviewLine source={draftPreview} rowTestID={`session-list-draft-preview:${occurrenceTestId}`}
+                density={collectionRowDensity} textScale={lineTextScale} style={styles.detailLineText} />
+        ) : nowLine ? (
+            <SessionRowLineText testID={`session-list-now-line-${occurrenceTestId}`}
+                tone={nowLineIsNote && !rowIsWorking && !isWorkStatusNeedsYou(workStatus) ? 'quiet' : 'secondary'}
+                ageAt={noteSetAt}>{nowLine}</SessionRowLineText>
+        ) : externalSessionIdentity?.rowMetadataLabel ? (
+            <SessionRowLineText tone="secondary">{externalSessionIdentity.rowMetadataLabel}</SessionRowLineText>
+        ) : null;
+        // Where it runs, as one text detail: the checkout, the Machine when it differs from the group, a plugin's context.
+        const contextMachine = !isSessionIdentityLoading ? rowContext?.machine ?? null : null;
+        const contextPlugin = !isSessionIdentityLoading ? rowContext?.pluginContext ?? null : null;
+        const branchSlot = contextCheckout ? (
+            <SessionRowLineText testID={`session-list-row-context-checkout-${occurrenceTestId}`} tone="quiet"
+                icon={contextCheckout.kind === 'branch' ? 'git-branch' : 'folder'}>{contextCheckout.label}</SessionRowLineText>
+        ) : null;
+        const machineSlot = contextMachine ? (
+            <SessionRowLineText testID={`session-list-row-context-machine-${occurrenceTestId}`} tone="quiet" icon="laptop"
+                afterDot={!rowLayout && contextCheckout !== null}>{contextMachine}</SessionRowLineText>
+        ) : null;
+        const checkoutText = branchSlot || machineSlot || contextPlugin ? (
+            <>
+                {branchSlot}
+                {machineSlot}
+                {contextPlugin ? (
+                    <SessionRowLineText testID={`session-list-row-plugin-context-${occurrenceTestId}`} tone="quiet"
+                        afterDot={contextCheckout !== null || contextMachine !== null}>{contextPlugin}</SessionRowLineText>
+                ) : null}
+            </>
+        ) : null;
+        // Compact details: the pull request and changes only from an SCM value the list already holds for this checkout
+        // (a cold row draws nothing for them), then a plugin's mark.
+        const pullRequestChip = !isSessionIdentityLoading && rowContext?.pullRequest ? (
+            <SessionRowPullRequestChip testID={`session-list-row-pull-request-${occurrenceTestId}`} pullRequest={rowContext.pullRequest} />
+        ) : null;
+        const changesStat = !isSessionIdentityLoading && rowContext?.changes ? (
+            <SessionRowChangesStat testID={`session-list-row-changes-${occurrenceTestId}`} changes={rowContext.changes} />
+        ) : null;
+        const pluginMarkText = !isSessionIdentityLoading && rowContext?.pluginMark ? (
+            <Text testID={`session-list-row-plugin-mark-${occurrenceTestId}`} numberOfLines={1} style={styles.pluginMark}>
+                {rowContext.pluginMark}
+            </Text>
+        ) : null;
+        const latestMessageText = latestMessage
+            ? <SessionRowLineText testID={`session-list-latest-message-${occurrenceTestId}`} tone="secondary">{latestMessage}</SessionRowLineText>
+            : null;
+        const lineTwoText = rowLines === 2 && workText && latestMessage ? <>
+            {workText}
+            <SessionRowLineText tone="secondary" afterDot>{latestMessage}</SessionRowLineText>
+        </> : workText ?? latestMessageText ?? checkoutText;
+        const projectSlot = contextProjectLabel ? (
+            <SessionRowLineText testID={`session-list-row-context-project-${occurrenceTestId}`} tone="quiet"
+                separated={!rowLayout && lineTwoText !== null}>{contextProjectLabel}</SessionRowLineText>
+        ) : null;
+        const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
+        // Lines 2: line 2 is one text and the count. Lines 3: the count still ends line 2, and line 3 takes the branch
+        // when the work took line 2. A row with nothing to say stays one line (D3: rows grow and shrink).
+        // Lines 2 and 3 always pass their list (empty when the row has nothing to say), so a line coming or going keeps
+        // the row mounted; Lines 1 draws the plain one-line row.
+        // Lines 2 ends with one compact detail (the count, else the pull request, else a plugin's mark); changes wait
+        // for line 3. Lines 3 keeps the count on line 2 and draws the pull request, changes and plugin mark on line 3.
+        const lineTwoEnd = rowLines === 3 ? progressChip : progressChip ?? pullRequestChip ?? pluginMarkText;
+        const lineThreeStart = rowLines === 3
+            ? (workText ? latestMessageText ?? checkoutText : latestMessageText ? checkoutText : null)
+            : null;
+        const lineThreeEnd = rowLines === 3 && (pullRequestChip || changesStat || pluginMarkText) ? (
+            <View style={styles.detailLineEnd}>{pullRequestChip}{changesStat}{pluginMarkText}</View>
+        ) : null;
+        const detailLines: HappierCollectionRowContentProps['lines'] = rowLines === 1 ? undefined : [
+            ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
+            ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
+        ];
+        const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
+            <View style={styles.trailingMetaRow}>
+                {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
+                {showTrailingEndReason ? (
+                    <Text testID={`session-list-end-reason-${occurrenceTestId}`} variant="meta" numberOfLines={1}
+                        style={[styles.trailingStatusWord, styles.statusTextQuiet]}>{rowPresentation.endReason}</Text>
+                ) : null}
+                {showTrailingActivityTime || showTrailingGuardWord ? (
+                    <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
+                        {showTrailingGuardWord && guardState ? <SessionRowGuardWord guardState={guardState} />
+                            : activityAt !== null ? <SessionRowActivityTime activityAt={activityAt}
+                                selected={rowSurfaceState === 'selected'} style={styles.activityTime} /> : null}
+                    </WordCrossFade>
+                ) : null}
+            </View>
+        ) : null;
+        const engineVisible = rowLayout?.hidden.includes('engine') === false;
+        const modelId = engineVisible && 'agentTargetKey' in resolvedSession && resolvedSession.agentTargetKey
+            ? readSessionModelSelectionFromMetadata(
+                resolvedSession[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView,
+                resolvedSession.agentTargetKey,
+            )?.ref.modelId
+            : null;
         const itemContent = (
-            <SessionListRowPresentation
-                density={rowDensity}
-                readableNativePhoneMinimal={useReadableNativePhoneMinimalRow}
+            <SessionRowLayoutBody
+                layout={rowLayout}
+                status={rowPresentation.requestRef ? null : statusSlot}
+                parts={rowLayout ? {
+                    currentWork: workText ?? (contextPlugin ? <SessionRowLineText tone="quiet">{contextPlugin}</SessionRowLineText> : null),
+                    progress: progressChip,
+                    project: projectSlot,
+                    branch: branchSlot,
+                    machine: machineSlot,
+                    engine: modelId && modelId !== 'default' ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
+                    pullRequest: pullRequestChip,
+                    changes: changesStat,
+                    latestMessage: latestMessageText,
+                    tags: showTagChips ? renderTagChipRow('inline') : null,
+                } : undefined}
+                density={collectionRowDensity}
+                touchCompact={touchCompactRow}
+                // The session list's rows are the sidebar's own rows (owner, 2026-12-01: 28, grouping by proximity).
+                sidebar={sidebarRow}
                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                first={isFirst}
-                last={isLast}
-                selected={Boolean(selected || rowSelection.isSelected)}
-                separator={Boolean(embedded && !embeddedIsLast)}
+                selected={activePaint || rowSelection.isSelected}
+                hovered={isWeb && isRowHovered && isBeingDragged !== true}
                 onLayout={sourceTagChips.length > 0 ? handleRowLayout : undefined}
                 leading={<>
-                    {normalizedReportsDepth > 0 ? (
+                    {needsYouHighlight ? (
+                        <CollectionRowNeedsYouLeading {...needsYouHighlight} testID={`session-row-needs-you-highlight-${occurrenceTestId}`} />
+                    ) : null}
+                    {appearanceStripeColor ? (
                         <View
-                            testID={`session-list-item-reports-gutter-${resolvedSession.id}`}
+                            testID={`session-item-appearance-stripe:${resolvedSession.id}`}
+                            pointerEvents="none"
+                            accessible={false}
+                            importantForAccessibility="no-hide-descendants"
+                            style={[
+                                styles.appearanceStripe,
+                                styles.appearanceStripeMinimal,
+                                { backgroundColor: appearanceStripeColor },
+                            ]}
+                        />
+                    ) : null}
+                    {treeIndentSteps > 0 ? (
+                        <View
+                            testID={normalizedReportsDepth > 0
+                                ? `session-list-item-reports-gutter-${occurrenceTestId}`
+                                : `session-list-item-tree-indent-${occurrenceTestId}`}
                             accessibilityElementsHidden
                             importantForAccessibility="no-hide-descendants"
-                            style={[styles.reportsGutter, { width: normalizedReportsDepth * SESSION_REPORTS_ROW_INDENT_STEP }]}
+                            style={[styles.reportsGutter, { width: treeIndentSteps * resolveHappierCollectionTreeChildIndentPx() }]}
                         >
-                            <View style={styles.reportsConnector} />
+                            {normalizedReportsDepth > 0 ? <View style={styles.reportsConnector} /> : null}
                         </View>
                     ) : null}
                     {reportsDisclosureControl}
@@ -1566,12 +1825,13 @@ const SessionItemContent = React.memo(
                 renderContainer={(content, rowStyle) => (
                     // When the list carries this row itself, that is its one drag (it reaches panes too). The
                     // wrapper takes the press target's flex slot, so a long title truncates and the meta stays in view.
-                    <WorkspaceDestinationRow existingMenu dragSource={!dragEnabled} style={rowStyle} href={buildScopedSessionRouteHref({
+                    <WorkspaceDestinationRow existingMenu onOpenExistingMenu={() => setMoreMenuOpen(true)} dragSource={!dragEnabled} style={rowStyle} href={buildScopedSessionRouteHref({
                         sessionId: resolvedSession.id, serverId: serverId ?? null,
                     })}>
                     <Pressable
-                        ref={followEditor.triggerRef}
-                        testID={`session-list-item-${resolvedSession.id}`}
+                        ref={followTriggerRef}
+                        {...{ dataSet: themeSurfaceDataSet('session-row', 'root', rowSurfaceState) }}
+                        testID={`session-list-item-${occurrenceTestId}`}
                         accessibilityRole="button"
                         accessibilityLabel={rowAccessibilityLabel}
                         accessibilityState={{
@@ -1587,7 +1847,7 @@ const SessionItemContent = React.memo(
                             borderless: false,
                             foreground: true,
                         } : undefined}
-                        style={rowStyle}
+                        style={[rowStyle, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'root', state: rowSurfaceState } : undefined)]}
                         onPress={handleRowPress}
                         onFocus={Platform.OS === 'web' ? rowSelection.setFocused : undefined}
                         onPressIn={enableLongPressContextMenu ? () => {
@@ -1609,22 +1869,17 @@ const SessionItemContent = React.memo(
                         {shouldRenderSelectionCheckbox ? (
                             <SessionListSelectionCheckbox
                                 sessionId={resolvedSession.id}
-                                selectionKey={resolvedSelectionKey}
+                                occurrenceId={occurrenceId}
+                                selectionKey={resolvedSelectionOccurrenceKey}
                                 selected={rowSelection.isSelected}
                                 onPress={rowSelection.toggle}
-                                style={compact ? { width: avatarSize, height: avatarSize } : undefined}
+                                style={{ width: avatarSize, height: avatarSize }}
                             />
                         ) : isSessionIdentityLoading ? (
                             <View
-                                testID={`session-list-avatar-loading-${resolvedSession.id}`}
+                                testID={`session-list-avatar-loading-${occurrenceTestId}`}
                                 style={[
-                                    isMinimal
-                                        ? useReadableNativePhoneMinimalRow
-                                            ? styles.avatarLoadingMinimalNativePhone
-                                            : styles.avatarLoadingMinimal
-                                        : compact
-                                            ? styles.avatarLoadingCompact
-                                            : styles.avatarLoading,
+                                    touchCompactRow ? styles.avatarLoadingMinimalNativePhone : styles.avatarLoadingMinimal,
                                 ]}
                             />
                         ) : (
@@ -1632,58 +1887,41 @@ const SessionItemContent = React.memo(
                                 <SessionListIdentity
                                     session={resolvedSession}
                                     display={resolvedSessionListIdentityDisplay}
+                                    projectFavicon={rowProjectFavicon}
                                     serverId={serverId ?? null}
                                     color={sessionTitleColor}
                                     avatarSize={avatarSize}
                                     agentLogoSize={agentLogoSize}
                                     connected={sessionStatus.isConnected}
-                                    testID={`session-list-agent-logo-${resolvedSession.id}`}
+                                    roster={actionMenuSurface === 'botsRoster'}
+                                    botActivity={botActivity ?? (resolvedSessionMetadata?.bot ? classifyBotActivity(workStatus) : undefined)}
+                                    coordinator={isCoordinator}
+                                    testID={`session-list-agent-logo-${occurrenceTestId}`}
                                 />
                             </View>
                         )}
-                        {!isMinimal && shouldRenderSessionListAvatar && pendingBadge ? (
-                            <View
-                                style={[
-                                    styles.pendingCountContainer,
-                                    compact ? styles.pendingCountContainerCompact : null,
-                                ]}
-                            >
-                                <Text style={styles.pendingCountText} numberOfLines={1}>
-                                    {pendingBadge}
-                                </Text>
-                            </View>
-                        ) : null}
-                        {!isMinimal && shouldRenderSessionListAvatar && draft ? (
-                            <View
-                                testID={`session-list-draft-indicator:${resolvedSession.id}`}
-                                accessibilityRole="text"
-                                accessibilityLabel={draft.preview ? `${t('sessionDrafts.badge')}, ${draft.preview}` : t('sessionDrafts.badge')}
-                                accessibilityHint={t('sessionDrafts.continueEditing')}
-                                style={[styles.draftIconContainer, compact ? styles.draftIconContainerCompact : null]}
-                            >
-                                <Icon name="pencil-simple" size={compact ? 11 : 12} color={theme.colors.text.secondary} />
-                            </View>
-                        ) : null}
                     </>
                 ) : null}
                 title={<>
                         {isSessionIdentityLoading ? (
                             <View
-                                testID={`session-list-title-loading-${resolvedSession.id}`}
+                                testID={`session-list-title-loading-${occurrenceTestId}`}
                                 style={[
-                                    identityTitleLoadingStyle,
+                                    styles.sessionTitleLoadingMinimal,
                                 ]}
                             />
                         ) : (
-                            <SessionListRowTitle
-                                density={rowDensity}
-                                readableNativePhoneMinimal={useReadableNativePhoneMinimalRow}
+                            <CollectionRowTitle
+                                dataSet={themeSurfaceDataSet('session-row', 'title', rowSurfaceState)}
+                                style={themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'title', state: rowSurfaceState } : undefined)}
+                                density={collectionRowDensity}
+                                touchCompact={touchCompactRow}
                                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                                emphasized={Boolean(shouldEmphasizeTitle || selected || rowSelection.isSelected)}
+                                emphasis={activePaint || rowSelection.isSelected || rowHasUnreadAttention ? 'semiBold' : shouldEmphasizeTitle ? 'medium' : undefined}
                                 color={sessionTitleColor}
                             >
                                 {sessionNameResolved}
-                            </SessionListRowTitle>
+                            </CollectionRowTitle>
                         )}
                         {showServerBadge && serverName ? (
                             <View style={styles.serverBadgeContainer}>
@@ -1694,266 +1932,59 @@ const SessionItemContent = React.memo(
                         ) : null}
                         {reminder ? (
                             <View
-                                testID={`session-list-reminder-indicator:${resolvedSession.id}`}
+                                testID={`session-list-reminder-indicator:${occurrenceTestId}`}
                                 accessibilityRole="text"
                                 accessibilityLabel={`${t(reminder.state === 'due' ? 'sessionsList.reminders.due' : 'sessionsList.reminders.title')}, ${formatSessionAttentionReminderDateTime(reminder.remindAt, Date.now())}`}
-                                style={[styles.reminderIndicator, compact ? styles.reminderIndicatorCompact : null]}
+                                style={[styles.reminderIndicator, styles.reminderIndicatorCompact]}
                             >
                                 <Icon
                                     name="clock"
-                                    size={compact ? 11 : 12}
+                                    size={11}
                                     color={reminder.state === 'due' ? theme.colors.accent.orange : theme.colors.text.secondary}
                                 />
                             </View>
                         ) : null}
+                        {/* One line (lab ideas-1118-shell scene 7, Lines 1): the title, then its one count; the Project's name
+                            only where the leading mark cannot show the Project (owner 11-19). */}
+                        {!rowLayout && rowLines === 1 ? progressChip : null}
+                        {!rowLayout && rowLines === 1 && contextProjectLabel ? (
+                            <CollectionRowBadges>
+                                <CollectionRowBadge testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} />
+                            </CollectionRowBadges>
+                        ) : null}
                 </>}
                 children={<>
-                    {draft && !compact && draft.preview ? (
-                        <SessionListRowSubtitle
-                            testID={`session-list-draft-preview:${resolvedSession.id}`}
-                            density={rowDensity}
-                            textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                        >
-                            {`${t('sessionDrafts.badge')} · ${draft.preview}`}
-                        </SessionListRowSubtitle>
-                    ) : showStandardSecondaryLine ? (
-                        shouldShowIdentitySubtitleSkeleton ? (
-                            <View
-                                testID={`session-list-subtitle-loading-${resolvedSession.id}`}
-                                style={[
-                                    compact ? styles.sessionSubtitleLoadingCompact : styles.sessionSubtitleLoading,
-                                ]}
-                            />
-                        ) : effectiveSecondaryLineMode === 'status' ? (
-                            <View
-                                testID={`session-list-status-subtitle-${resolvedSession.id}-${rowAttentionState}`}
-                                style={styles.secondaryLineRow}
-                            >
-                                <View style={styles.secondaryStatusDotContainer}>
-                                    {statusAttentionIndicator !== 'none' ? (
-                                        <SessionRowAttentionIndicator
-                                            indicator={statusAttentionIndicator}
-                                            sessionId={`${resolvedSession.id}-secondary`}
-                                            attentionState={statusAttentionState}
-                                            hasUnreadMessages={rowHasUnreadAttention}
-                                            workingMode={workingIndicatorMode}
-                                            animationEnabled={attentionIndicatorAnimationEnabled}
-                                        />
-                                    ) : null}
-                                </View>
-                                <Text
-                                    testID={`session-list-status-subtitle-text-${resolvedSession.id}-${rowAttentionState}`}
-                                    style={[
-                                        styles.statusText,
-                                        compact ? styles.statusTextCompact : null,
-                                        workStatusWord ?? styles.statusTextQuiet,
-                                    ]}
-                                    numberOfLines={1}
-                                >
-                                    {statusLineText}
-                                </Text>
-                            </View>
-                        ) : (
-                            <SessionListRowSubtitle
-                                density={rowDensity}
-                                textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                                style={shouldUseWebPathSubtitleStartEllipsis ? styles.sessionPathSubtitleWeb : null}
-                                ellipsizeMode={shouldUseWebPathSubtitleStartEllipsis ? undefined : effectiveSubtitleEllipsizeMode}
-                            >
-                                {shouldUseWebPathSubtitleStartEllipsis ? (
-                                    <Text style={styles.sessionPathSubtitleTextWeb}>
-                                        {rowContextSubtitle}
-                                    </Text>
-                                ) : rowContextSubtitle}
-                            </SessionListRowSubtitle>
-                        )
-                    ) : null}
-
-                    {showBelowTagChips ? renderTagChipRow('below') : null}
+                    {!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 </>}
+                fallbackLines={rowLayout ? undefined : detailLines}
+                engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
                 trailingProps={{
                     testID: 'session-item-right-area',
                     onPointerEnter: isWeb ? handleActionsHoverIn : undefined,
                     onPointerLeave: isWeb ? handleActionsHoverOut : undefined,
                 }}
                 trailing={<>
-                    {showInlineTagChips ? renderTagChipRow('inline') : null}
-                    <CopiedPill
-                        visible={copyFeedback.isCopied(resolvedSession.id)}
-                        testID={`session-item-copy-debug-feedback:${resolvedSession.id}`}
-                    />
-                    {showRowActions ? (
-                        <View style={styles.rowActionsRow}>
-                            {showTagAction ? (
-                                tagMenuEverOpened || Platform.OS === 'web' ? (
-                                    <DropdownMenu
-                                        open={tagMenuOpen}
-                                        onOpenChange={(next) => {
-                                            setTagMenuOpen(next);
-                                            if (next) setTagMenuEverOpened(true);
-                                        }}
-                                        items={tagMenuItems}
-                                        onSelect={handleTagMenuSelect}
-                                        onCreateItem={handleTagMenuCreate}
-                                        createItemDisplay={(query) => ({
-                                            title: `${t('dropdown.createItem.prefix')} ${query}`,
-                                            leftGap: 8,
-                                            rowContainerStyle: { paddingVertical: theme.space.s6 },
-                                            titleStyle: { fontSize: 14, lineHeight: 20 },
-                                            titleNode: (
-                                                <>
-                                                    {t('dropdown.createItem.prefix')}
-                                                    <RNText style={styles.tagChipInlineText} numberOfLines={1}>
-                                                        {query}
-                                                    </RNText>
-                                                </>
-                                            ),
-                                            icon: <Icon name="plus" size={16} color={rowActionIconColor} />,
-                                        })}
-                                        placement="bottom"
-                                        popoverAnchorAlign="end"
-                                        variant="slim"
-                                        search={true}
-                                        searchPlaceholder={t('sessionTags.searchOrAddPlaceholder')}
-                                        emptyLabel={null}
-                                        showCategoryTitles={false}
-                                        matchTriggerWidth={false}
-                                        maxWidthCap={220}
-                                        popoverPortalWebTarget="body"
-                                        trigger={({ toggle }) => (
-                                            <Pressable
-                                                testID="session-item-tag-action"
-                                                style={styles.rowActionButton}
-                                                onPress={(e) => {
-                                                    stopRowPressPropagation(e);
-                                                    setTagMenuEverOpened(true);
-                                                    toggle();
-                                                }}
-                                                accessibilityRole="button"
-                                                accessibilityLabel={t('sessionTags.editTagsLabel')}
-                                                hitSlop={8}
-                                            >
-                                                <TagIcon size={14} color={rowActionIconColor} />
-                                            </Pressable>
-                                        )}
-                                    />
-                                ) : (
-                                    <Pressable
-                                        testID="session-item-tag-action"
-                                        style={styles.rowActionButton}
-                                        onPress={(e) => {
-                                            stopRowPressPropagation(e);
-                                            setTagMenuEverOpened(true);
-                                            setTagMenuOpen(true);
-                                        }}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={t('sessionTags.editTagsLabel')}
-                                        hitSlop={8}
-                                    >
-                                        <TagIcon size={14} color={rowActionIconColor} />
-                                    </Pressable>
-                                )
-                            ) : null}
-                            {talkActionVisible ? (
-                                <Pressable
-                                    testID="session-item-talk-action"
-                                    style={styles.rowActionButton}
-                                    onPress={(e) => {
-                                        stopRowPressPropagation(e);
-                                        handleTalkAction();
-                                    }}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('bots.talk', { name: sessionNameResolved })}
-                                    hitSlop={8}
-                                >
-                                    <Icon name="microphone" size={14} color={rowActionIconColor} />
-                                </Pressable>
-                            ) : null}
-                            {supportsPin ? (
-                                <Pressable
-                                    style={styles.rowActionButton}
-                                    onPress={(e) => {
-                                        stopRowPressPropagation(e);
-                                        handleTogglePinnedAction();
-                                    }}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={pinned ? t('sessionInfo.unpinSession') : t('sessionInfo.pinSession')}
-                                    hitSlop={8}
-                                >
-                                    {pinned ? (
-                                        <PinSlashIcon size={14} color={rowActionIconColor} />
-                                    ) : (
-                                        <PinIcon size={14} color={rowActionIconColor} />
-                                    )}
-                                </Pressable>
-                            ) : null}
-                            {moreMenuItems.length > 0 ? (
-                                <DropdownMenu
-                                    open={moreMenuOpen}
-                                    onOpenChange={setMoreMenuOpen}
-                                    items={moreMenuItems}
-                                    onSelect={handleMoreMenuSelect}
-                                    placement="bottom"
-                                    popoverAnchorAlign="end"
-                                    variant="slim"
-                                    matchTriggerWidth={false}
-                                    maxWidthCap={260}
-                                    showCategoryTitles={false}
-                                    popoverPortalWebTarget="body"
-                                    trigger={({ toggle }) => (
-                                        <Pressable
-                                            testID="session-item-more-menu"
-                                            style={styles.rowActionButton}
-                                            onPress={(e) => {
-                                                stopRowPressPropagation(e);
-                                                toggle();
-                                            }}
-                                            accessibilityRole="button"
-                                            accessibilityLabel={t('common.moreActions')}
-                                            hitSlop={8}
-                                        >
-                                            <Icon name="dots-three" size={14} color={rowActionIconColor} />
-                                        </Pressable>
-                                    )}
-                                />
-                            ) : null}
-                        </View>
-                    ) : reportsChip || showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord ? (
-                        <View style={styles.trailingMetaRow}>
-                            {reportsChip}
-                            {showTrailingAttentionIndicator ? (
-                                <SessionRowAttentionIndicator
-                                    indicator={trailingAttentionIndicator}
-                                    sessionId={`${resolvedSession.id}-trailing`}
-                                    attentionState={statusAttentionState}
-                                    hasUnreadMessages={rowHasUnreadAttention}
-                                    workingMode={workingIndicatorMode}
-                                    animationEnabled={attentionIndicatorAnimationEnabled}
-                                />
-                            ) : null}
-                            {showTrailingActivityTime || showTrailingGuardWord ? (
-                                <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
-                                    {showTrailingGuardWord && guardState ? (
-                                        <SessionRowGuardWord guardState={guardState} />
-                                    ) : (
-                                        <Text
-                                            style={styles.activityTime}
-                                            numberOfLines={1}
-                                        >
-                                            {activityTimeLabel}
-                                        </Text>
-                                    )}
-                                </WordCrossFade>
-                            ) : null}
-                        </View>
+                    {!rowLayout && showInlineTagChips ? renderTagChipRow('inline') : null}
+                    {copyFeedback.isCopied(resolvedSession.id) ? (
+                        <CopiedPill
+                            visible
+                            testID={`session-item-copy-debug-feedback:${occurrenceTestId}`}
+                        />
                     ) : null}
+                    {touchRosterActions && showRowActions ? (
+                        <View style={styles.rowActionsRow}>
+                            {triageButtons}
+                            {rowActionButtons}
+                            {!rowLayout && showTrailingAttentionIndicator && workStatus.tone !== 'neutral' ? trailingStatusKeyedSlot : null}
+                        </View>
+                    ) : !rowLayout || !statusVisible || rowPresentation.requestRef ? statusSlot : null}
                     {showDragGrip && dragGripGesture ? (
                         <GestureDetector gesture={dragGripGesture}>
                             <EntityDragGrip
                                 density="touch"
                                 active={isBeingDragged === true}
                                 accessibilityLabel={t('entityDragDrop.organize.grip', { item: sessionNameResolved })}
-                                testID={`session-item-drag-grip-${resolvedSession.id}`}
+                                testID={`session-item-drag-grip-${occurrenceTestId}`}
                             />
                         </GestureDetector>
                     ) : null}
@@ -1961,25 +1992,16 @@ const SessionItemContent = React.memo(
             />
         );
 
+        // Sections are flat Account filing (P5): their rows keep the column's row edge, like every group's.
         const containerStyles = [
             embedded ? styles.sessionItemContainerEmbedded : styles.sessionItemContainer,
-            !embedded && normalizedFolderDepth > 0
-                ? { marginLeft: SESSION_FOLDER_ROW_CHROME_INDENT_BASE + normalizedFolderDepth * SESSION_FOLDER_ROW_CHROME_INDENT_STEP }
-                : null,
-            embedded
-                ? null
-                : isSingle
-                    ? styles.sessionItemContainerSingle
-                    : isFirst
-                        ? styles.sessionItemContainerFirst
-                        : isLast
-                            ? styles.sessionItemContainerLast
-                            : null,
         ];
 
-        const menuNodes = isNativeMobile ? (
+        // Closed menus mount nothing per row: ContextMenu draws only while open (it has no closing
+        // animation), so a list of rows pays for a menu only when someone opens it.
+        const touchMenus = touchPrimaryPointer ? (
             <>
-                {contextMenuItems.length > 0 ? (
+                {contextMenuOpen && contextMenuItems.length > 0 ? (
                     <ContextMenu
                         open={contextMenuOpen}
                         onOpenChange={setContextMenuOpen}
@@ -1992,7 +2014,7 @@ const SessionItemContent = React.memo(
                         maxWidthCap={260}
                     />
                 ) : null}
-                {supportsTag ? (
+                {supportsTag && tagMenuOpen ? (
                     <ContextMenu
                         open={tagMenuOpen}
                         onOpenChange={(next) => {
@@ -2031,6 +2053,29 @@ const SessionItemContent = React.memo(
             </>
         ) : null;
 
+        const menuNodes = <>
+            {touchMenus}
+            {snoozeOpen && reminderMenu?.submenu ? (
+                <ContextMenu open={snoozeOpen} onOpenChange={setSnoozeOpen}
+                    anchorRef={contextMenuAnchorRef} items={reminderMenu.submenu.items}
+                    onSelect={(id, selection) => { setSnoozeOpen(false); void handleMoreMenuSelect(id, selection); }}
+                    placement="auto" variant="slim" showCategoryTitles={false} maxWidthCap={260} />
+            ) : null}
+        </>;
+
+        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followEditorOpen;
+        const followEditorNode = mountFollowEditorHost ? (
+            <SessionItemFollowEditorHost
+                serverId={serverId ?? null}
+                sessionId={resolvedSession.id}
+                anchorRef={contextMenuAnchorRef}
+                triggerRef={followTriggerRef}
+                openEditorRef={openFollowEditorRef}
+                onEnabledChange={setFollowEnabled}
+                onOpenChange={setFollowEditorOpen}
+            />
+        ) : null;
+
         if (!swipeEnabled) {
             return (
                 <GlassSurface
@@ -2038,27 +2083,32 @@ const SessionItemContent = React.memo(
                     collapsable={false}
                     surfaceGroup={embedded ? containingGroup ?? 'card' : 'card'}
                     nested
-                    enabled={!embedded || containingGroup !== null}
-                    solidColor={embedded ? 'transparent' : theme.colors.surface.base}
+                    enabled={embedded === true && containingGroup !== null}
+                    solidColor="transparent"
                     finishRole={null}
                     style={containerStyles}
                     onPointerEnter={isWeb ? handleRowPointerEnter : undefined}
                     onPointerLeave={isWeb ? handleRowPointerLeave : undefined}
+                    onFocus={isWeb ? handleRowFocus : undefined}
+                    onBlur={isWeb ? handleRowBlur : undefined}
                 >
                     {itemContent}
                     {menuNodes}
-                    {followEditor.editor}
+                    {followEditorNode}
                 </GlassSurface>
             );
         }
 
+        const renderLeftActions = () => (
+            <View style={styles.rowActionsRow}>
+                {canSettle ? <RowSwipeAction icon="check-circle" label={t('inbox.work.rows.settle')}
+                    onPress={() => { swipeableRef.current?.close(); void settle?.(); }} disabled={mutatingSession} /> : null}
+                {canSnooze ? <RowSwipeAction icon="clock" label={t('sessionsList.reminders.title')}
+                    onPress={openSnooze} disabled={mutatingSession} /> : null}
+            </View>
+        );
         const renderRightActions = () => (
-            <Pressable style={styles.swipeAction} onPress={handleSwipeAction} disabled={mutatingSession}>
-                <Icon name="archive" size={20} color={theme.colors.button.primary.tint} />
-                <Text style={styles.swipeActionText} numberOfLines={2}>
-                    {t('sessionInfo.archiveSession')}
-                </Text>
-            </Pressable>
+            <RowSwipeAction icon="archive" label={t('sessionInfo.archive')} onPress={handleSwipeAction} disabled={mutatingSession} />
         );
 
         return (
@@ -2067,27 +2117,60 @@ const SessionItemContent = React.memo(
                 collapsable={false}
                 surfaceGroup={embedded ? containingGroup ?? 'card' : 'card'}
                 nested
-                enabled={!embedded || containingGroup !== null}
-                solidColor={embedded ? 'transparent' : theme.colors.surface.base}
+                enabled={embedded === true && containingGroup !== null}
+                solidColor="transparent"
                 finishRole={null}
                 style={containerStyles}
                 onPointerEnter={isWeb ? handleRowPointerEnter : undefined}
                 onPointerLeave={isWeb ? handleRowPointerLeave : undefined}
+                onFocus={isWeb ? handleRowFocus : undefined}
+                onBlur={isWeb ? handleRowBlur : undefined}
             >
                 <Swipeable
                     ref={swipeableRef}
-                    renderRightActions={renderRightActions}
+                    renderLeftActions={canSettle || canSnooze ? renderLeftActions : undefined}
+                    renderRightActions={canArchiveSession ? renderRightActions : undefined}
+                    overshootLeft={false}
                     overshootRight={false}
-                    enabled={!mutatingSession}
+                    enabled={!mutatingSession && !organizeMode && !isBeingDragged}
                 >
                     {itemContent}
                 </Swipeable>
                 {menuNodes}
-                {followEditor.editor}
+                {followEditorNode}
             </GlassSurface>
         );
     },
 );
+
+/** Mounts Follow feature/router/viewport hooks only while a row menu or the Follow editor is open. */
+const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorHost(props: Readonly<{
+    serverId: string | null;
+    sessionId: string;
+    anchorRef: React.RefObject<View | null>;
+    triggerRef: React.RefObject<React.ComponentRef<typeof Pressable> | null>;
+    openEditorRef: React.MutableRefObject<SessionActionExecutionOperations['openFollowEditor'] | undefined>;
+    onEnabledChange: (enabled: boolean) => void;
+    onOpenChange: (open: boolean) => void;
+}>) {
+    const followEditor = useAccountSessionFollowEditorHost({
+        serverId: props.serverId,
+        sessionId: props.sessionId,
+        anchorRef: props.anchorRef,
+    });
+    followEditor.triggerRef.current = props.triggerRef.current;
+    props.openEditorRef.current = followEditor.openEditor;
+    React.useLayoutEffect(() => {
+        props.onEnabledChange(followEditor.enabled);
+    }, [followEditor.enabled, props.onEnabledChange]);
+    React.useLayoutEffect(() => {
+        props.onOpenChange(followEditor.open);
+    }, [followEditor.open, props.onOpenChange]);
+    React.useEffect(() => () => {
+        props.openEditorRef.current = undefined;
+    }, [props.openEditorRef]);
+    return followEditor.editor;
+});
 
 /** The row's guard word (lab `rg` G3-2): amber "Stops in 4:52" while Keep running is still possible; a quiet moon after. */
 function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState }>) {
@@ -2107,10 +2190,21 @@ function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState
     );
 }
 
+/** Typing changes only this leaf of a row: the row's structure follows `draft`, never its text. */
+function SessionRowDraftPreviewLine(props: Readonly<{
+    source: SessionListRowDraftPreviewSource;
+    rowTestID: string;
+} & Omit<React.ComponentProps<typeof CollectionRowLine>, 'children' | 'testID'>>) {
+    const { source, rowTestID, ...lineProps } = props;
+    const preview = useSessionListRowDraftPreview(source);
+    return <CollectionRowLine {...lineProps} testID={rowTestID}>{`${t('sessionDrafts.badge')} · ${preview}`}</CollectionRowLine>;
+}
+
 function SessionItemFromRowViewModel(props: SessionItemProps) {
     const { theme } = useUnistyles();
     const { rowViewModel, ...itemProps } = props;
     const rowSession = rowViewModel.session;
+    const managedWakeFacts = useSessionManagedWakeStatus(rowSession, itemProps.serverId);
     const rowStatus = rowViewModel.sessionStatus;
     const archivePending = useSessionArchivePending(normalizeSessionAddress(itemProps.serverId, rowSession?.id));
     if (!rowSession || !rowStatus) {
@@ -2120,26 +2214,27 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
         rowSession,
         providedSession: itemProps.session,
     });
-    const sessionStatus = archivePending || rowStatus.state === 'archiving' || session !== rowSession
+    const sessionStatus = managedWakeFacts || archivePending || rowStatus.state === 'archiving' || session !== rowSession
         ? getSessionStatus(session, Date.now(), {
             archiving: archivePending,
-            workingTextMode: 'static',
+            presentationSource: createSessionListPresentationSource(rowSession, {
+                baseSession: itemProps.session && 'agentState' in itemProps.session ? itemProps.session : undefined,
+                serverId: itemProps.serverId,
+            }),
             statusColors: theme.colors.status,
+            ...managedWakeFacts,
         }) : rowStatus;
     const contentUnavailable = !isSessionAwarenessContentReadableV1(sessionStatus.awareness.encryption);
     // Encryption pending is not a reason to forget a name this device already holds:
     // the owner keeps a safe cached title and falls back only when none exists, so the
     // list row and the detail header call the same Session the same thing. Handing it
     // an empty string discarded that title and made every locked row anonymous.
-    const sessionNameResolved = contentUnavailable
-        ? resolveLockedSessionTitle(getSessionName(session, itemProps.serverId))
-        : getSessionName(session, itemProps.serverId);
+    const sessionNameResolved = sessionDisplayTitle(session, itemProps.serverId);
 
     return (
         <SessionItemContent
             {...itemProps}
             session={session}
-            subtitleEllipsizeMode={itemProps.subtitleEllipsizeMode ?? rowViewModel.subtitleEllipsizeMode}
             serverId={itemProps.serverId}
             serverName={itemProps.serverName}
             showServerBadge={rowViewModel.showServerBadge}
@@ -2147,28 +2242,26 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
             tags={rowViewModel.tags}
             tagsEnabled={itemProps.tagsEnabled}
             selected={rowViewModel.selected}
-            isFirst={rowViewModel.isFirst}
-            isLast={rowViewModel.isLast}
-            isSingle={rowViewModel.isSingle}
-            secondaryLineMode={itemProps.secondaryLineMode ?? rowViewModel.secondaryLineMode}
-            activityTimeLabel={rowViewModel.activityTimeLabel}
+            activityAt={rowViewModel.activityAt}
             guardState={rowViewModel.guardState}
             sessionStatus={sessionStatus}
+            botActivity={managedWakeFacts ? undefined : itemProps.botActivity}
             externalSessionIdentity={rowViewModel.externalSessionIdentity}
             sessionNameResolved={sessionNameResolved}
-            sessionSubtitle={contentUnavailable ? '' : itemProps.subtitleOverride ?? rowViewModel.subtitleOverride ?? getSessionSubtitle(session, itemProps.serverId)}
             isSessionIdentityLoading={rowViewModel.isIdentityLoading}
             hasUnreadMessages={rowViewModel.hasUnreadMessages}
-            workingIndicatorMode={rowViewModel.workingIndicatorMode}
             attentionStanding={rowViewModel.attentionStanding}
             isAttentionStanding={rowViewModel.isAttentionStanding}
             attentionStandingEnabled={rowViewModel.attentionStandingEnabled}
             rowAttentionAnimationEnabled={itemProps.rowAttentionAnimationEnabled !== false}
             sessionListIdentityDisplay={normalizeSessionListIdentityDisplay(rowViewModel.identityDisplay)}
-            sessionListActiveColorMode={normalizeSessionItemActiveColorMode(rowViewModel.activeColorMode)}
+            sessionListActiveColorMode={normalizeSessionListActiveColorMode(rowViewModel.activeColorMode)}
             hideInactiveSessions={itemProps.hideInactiveSessions ?? rowViewModel.hideInactiveSessions}
             draft={rowViewModel.draft}
             reminder={rowViewModel.reminder}
+            appearanceColor={rowViewModel.appearanceColor}
+            rowContext={rowViewModel.rowContext}
+            latestMessage={rowViewModel.latestMessage}
         />
     );
 }

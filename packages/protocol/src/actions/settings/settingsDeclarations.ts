@@ -1,9 +1,16 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
-import type { z } from 'zod/mini';
+import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
 import { readPortableAccountSettingBindingV1 } from './accountSettingBindings.js';
+import { applyAtmosphereLayoutDefault, type HomeAtmosphere } from '../../account/settings/homeAtmosphere.js';
+import { readCollectionSpaceDeletionApprovalV1 } from './collectionSpaceApproval.js';
+import { getFeatureAliases, isFeatureId } from '../../features/catalog.js';
+import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
+import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
+import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { readAppDestinationKeyboardCommandId, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from './keyboardCommandMetadata.js';
 
 export type PortableSettingStorageV1 = Readonly<{
   scope: 'account' | 'local' | 'home' | 'team' | 'project';
@@ -26,6 +33,8 @@ export type PortableSettingDeclarationV1 = Readonly<{
   sectionId: string;
   titleKey: string;
   title: string;
+  /** Display-only units; mutation operands retain their declared storage representation. */
+  numberDisplay?: SettingNumberDisplayV1;
   descriptionKey?: string;
   description?: string;
   keywordKeys?: readonly string[];
@@ -35,26 +44,76 @@ export type PortableSettingDeclarationV1 = Readonly<{
   storage?: PortableSettingStorageV1;
   targetKinds: readonly SettingsDeclarationTargetKindV1[];
   sensitive: boolean;
-  presentUserOnly: boolean;
-  surfaces?: Readonly<{ agent: boolean; mcp: boolean }>;
+  /** Explicit permission-policy meaning, independent of sensitive content and safety. */
+  permissionChanging?: true;
+  /** Host-authored safety for reversible personal preferences; omission retains danger. */
+  agentSafety?: 'safe' | 'danger';
   operation?: Readonly<{ kind: 'interaction' | 'invoke'; requiresHumanInteraction: boolean; requiresApproval?: boolean; uiConfirmation?: 'direct' | 'policy'; owner?: string; options?: readonly string[] }>;
 }>;
 
-const builtInSettingsDeclarations: readonly PortableSettingDeclarationV1[] = BUILT_IN_SETTINGS_METADATA_V1;
+const builtInSettingsDeclarations: readonly PortableSettingDeclarationV1[] = lazyActionSpecArray(() => BUILT_IN_SETTINGS_METADATA_V1);
 /** Portable discovery excludes the mounted editor's private, null-only binding. */
-export const BUILT_IN_SETTINGS_DECLARATIONS_V1: readonly PortableSettingDeclarationV1[] = builtInSettingsDeclarations.filter(
+export const BUILT_IN_SETTINGS_DECLARATIONS_V1: readonly PortableSettingDeclarationV1[] = lazyActionSpecArray(() => builtInSettingsDeclarations.filter(
   declaration => declaration.storage?.owner !== 'voiceSettingsEditBinding',
-);
+));
 // Approval and host-intent admission still resolve the canonical private declaration.
-const declarationsByAnchor = new Map(builtInSettingsDeclarations.map(declaration => [declaration.anchor, declaration]));
+const readDeclarationsByAnchor = memoizeActionSpecValue(() => {
+  const declarationsByAnchor = new Map(builtInSettingsDeclarations.map(declaration => [declaration.anchor, declaration]));
+  for (const declaration of builtInSettingsDeclarations) {
+    const featureId = declaration.storage?.owner === 'featureToggle' ? declaration.storage.options?.[0] : undefined;
+    if (!isFeatureId(featureId) || declaration.anchor !== `features.${featureId}`) continue;
+    for (const alias of getFeatureAliases(featureId)) declarationsByAnchor.set(`features.${alias}`, declaration);
+  }
+  return declarationsByAnchor;
+});
 export function readBuiltInSettingDeclarationV1(anchor: unknown): PortableSettingDeclarationV1 | null {
-  return typeof anchor === 'string' ? declarationsByAnchor.get(anchor) ?? null : null;
+  if (typeof anchor !== 'string') return null;
+  const declaration = readDeclarationsByAnchor().get(anchor);
+  if (declaration) return declaration;
+  if (!anchor.startsWith('keyboard.')) return null;
+  const prefix = 'keyboard.action:';
+  const commandId = anchor.slice('keyboard.'.length);
+  const savedWorkflowId = readSavedWorkflowKeyboardCommandId(commandId);
+  const appDestinationId = readAppDestinationKeyboardCommandId(commandId);
+  const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
+  if (!catalogAction && savedWorkflowId === null && appDestinationId === null && (!anchor.startsWith(prefix) || !parseQualifiedPluginActionId(anchor.slice(prefix.length)))) return null;
+  // Shortcuts are personal preferences. Execution stays with their existing Action and Workflow owners.
+  return { anchor, pageId: 'keyboard', sectionId: 'keyboard.commands.general',
+    titleKey: 'settingsKeyboard.groupApp', title: catalogAction?.title ?? savedWorkflowId ?? appDestinationId ?? anchor.slice(prefix.length), sectionTitleKey: 'settingsKeyboard.groupApp',
+    storage: { scope: 'account', kind: 'owner', access: 'read_write', owner: 'commandStorage', options: [commandId] },
+    targetKinds: [], sensitive: false };
 }
 
-/** One declaration-owned default for static and activation-owned Settings operations. */
-export function resolveSettingsDeclarationOperationApprovalPolicyV1(operation: Readonly<{
+/** Use the same App requirement for Action placement and the native Settings fallback. */
+export function settingsDeclarationRequiresClientV1(
+  actionId: Exclude<SettingsDeclarationActionIdV1, 'settings.list' | 'settings.invoke'>,
+  { storage, contribution }: Readonly<{ storage?: PortableSettingStorageV1; contribution?: unknown }>,
+): boolean {
+  return storage?.scope === 'local' || storage?.scope === 'project'
+    || storage?.prerequisite !== undefined
+    || Boolean(contribution && actionId !== 'settings.get');
+}
+
+/** Keyed owners dispatch separately. An exact scalar Voice anchor already selects the written field. */
+export function acceptsSettingsFallbackKeyV1(
+  actionId: SettingsDeclarationActionIdV1,
+  declaration: PortableSettingDeclarationV1 | null,
+): boolean {
+  if (actionId === 'settings.reset') return Boolean(readPortableAccountSettingBindingV1(declaration ?? {})?.reset);
+  const storage = declaration?.storage;
+  return actionId === 'settings.set' && storage?.owner === 'voiceSettingBinding'
+    && storage.access === 'read_write' && storage.allowedValues !== undefined;
+}
+
+/** A declared Settings operation's approval facts, as authored by its (built-in or installed) declaration. */
+export type SettingsDeclarationOperationV1 = Readonly<{
   kind: 'interaction' | 'invoke'; requiresApproval?: boolean; uiConfirmation?: 'direct' | 'policy';
-}> | undefined): Readonly<{ requiresApproval: boolean; uiConfirmationRequired: boolean }> {
+}>;
+
+/** One declaration-owned default for static and activation-owned Settings operations. */
+export function resolveSettingsDeclarationOperationApprovalPolicyV1(operation: SettingsDeclarationOperationV1 | undefined, input?: unknown): Readonly<{ requiresApproval: boolean; uiConfirmationRequired: boolean }> {
+  const collectionDeletion = readCollectionSpaceDeletionApprovalV1(input);
+  if (collectionDeletion) return { requiresApproval: collectionDeletion.requiresApproval, uiConfirmationRequired: collectionDeletion.uiConfirmationRequired };
   const requiresApproval = operation?.kind !== 'invoke' || operation.requiresApproval !== false;
   return { requiresApproval, uiConfirmationRequired: requiresApproval && operation?.uiConfirmation !== 'direct' };
 }
@@ -62,7 +121,27 @@ export function resolveSettingsDeclarationOperationApprovalPolicyV1(operation: R
 /** Unknown operations fail closed; Action inputs never declare their own confirmation policy. */
 export function readBuiltInSettingsOperationApprovalPolicyV1(input: unknown): ReturnType<typeof resolveSettingsDeclarationOperationApprovalPolicyV1> {
   const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
-  return resolveSettingsDeclarationOperationApprovalPolicyV1(readBuiltInSettingDeclarationV1(anchor)?.operation);
+  return resolveSettingsDeclarationOperationApprovalPolicyV1(readBuiltInSettingDeclarationV1(anchor)?.operation, input);
+}
+
+/** Action inputs select an existing declaration; they cannot supply their own safety. */
+export function readBuiltInSettingsPermissionChangingV1(input: unknown, kind: 'write' | 'invoke' = 'write'): boolean {
+  const canChange = (declaration: PortableSettingDeclarationV1) => declaration.permissionChanging === true
+    && (kind === 'invoke' ? Boolean(declaration.operation) : declaration.storage?.access === 'read_write');
+  if (input === undefined) return builtInSettingsDeclarations.some(canChange);
+  const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
+  const declaration = readBuiltInSettingDeclarationV1(anchor);
+  return declaration ? canChange(declaration) : false;
+}
+
+export const BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1 = { uiConfirmation: 'direct' } as const;
+
+/** Action inputs select an existing declaration; they cannot supply their own safety. */
+export function readBuiltInSettingsWriteSafetyV1(input: unknown): 'safe' | 'danger' {
+  const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
+  const declaration = readBuiltInSettingDeclarationV1(anchor);
+  return declaration?.agentSafety === 'safe' && !declaration.sensitive
+    && declaration.storage?.access === 'read_write' ? 'safe' : 'danger';
 }
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -101,29 +180,47 @@ function describeThemeModeValue(value: unknown): string | null {
  * reads as the choice it makes. Declarations whose value is already a short scalar need no description.
  */
 export function describeSettingsDeclarationValueV1(declaration: PortableSettingDeclarationV1, value: unknown): string | null {
+  if (declaration.numberDisplay && typeof value === 'number') {
+    // Intl formats decimal percentages without exposing binary multiplication artifacts.
+    if (declaration.numberDisplay.unit === '%') {
+      const percent = new Intl.NumberFormat('en', { style: 'percent', useGrouping: false, maximumFractionDigits: 20 });
+      return `${percent.formatToParts(value).filter(part => part.type !== 'percentSign').map(part => part.value).join('').trim()} %`;
+    }
+    return `${value / declaration.numberDisplay.divisor} ${declaration.numberDisplay.unit}`;
+  }
   // This host-private compound edit has no public replacement value to review.
   if (declaration.storage?.owner === 'voiceSettingsEditBinding' && value === null) return `Change “${declaration.title}”`;
   return declaration.storage?.owner === 'themeModeStorageBinding' ? describeThemeModeValue(value) : null;
 }
 
 /** The review shows a described value in place of its raw members; other inputs pass through unchanged. */
-export function projectSettingsDeclarationApprovalInputV1(actionId: SettingsDeclarationActionIdV1, input: unknown): unknown {
+export function projectSettingsDeclarationApprovalInputV1(actionId: SettingsDeclarationActionIdV1, input: unknown,
+  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1): unknown {
   const parsed = SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input);
   if (!parsed.success || actionId !== 'settings.set' || !('anchor' in parsed.data) || !('value' in parsed.data)) return input;
-  const declaration = readBuiltInSettingDeclarationV1(parsed.data.anchor);
+  const declaration = readDeclaration(parsed.data.anchor);
   const described = declaration ? describeSettingsDeclarationValueV1(declaration, parsed.data.value) : null;
   return described === null ? input : { ...parsed.data, value: described };
 }
 
 /** Approval copy consumes the same declaration that names the setting on its page and in discovery. */
-export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsDeclarationActionIdV1, input: unknown): string | null {
+export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsDeclarationActionIdV1, input: unknown,
+  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1): string | null {
   const parsed = SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input);
   if (!parsed.success || !('anchor' in parsed.data)) return null;
-  const declaration = readBuiltInSettingDeclarationV1(parsed.data.anchor);
+  const declaration = readDeclaration(parsed.data.anchor);
   if (!declaration) return null;
+  if (actionId === 'settings.invoke') {
+    const collectionDeletion = readCollectionSpaceDeletionApprovalV1(parsed.data);
+    if (collectionDeletion) return collectionDeletion.summary;
+    if (declaration.anchor === 'account.encryptionMode' && 'input' in parsed.data
+      && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain') {
+      return 'Turn off end-to-end encryption for this Account. This Home will be able to read its data and the content of Artifacts you own, including associated Review comments, event details and verdict prose written by collaborators, even after their access was removed.';
+    }
+  }
   const name = `“${declaration.title}”`;
   const described = actionId === 'settings.set' && 'value' in parsed.data ? describeSettingsDeclarationValueV1(declaration, parsed.data.value) : null;
-  const effect = described !== null ? `${described}.` : actionId === 'settings.set'
+  const effect = described !== null ? declaration.numberDisplay ? `Change ${name} to ${described}.` : `${described}.` : actionId === 'settings.set'
     ? `Change ${name}${!declaration.sensitive && 'value' in parsed.data && (parsed.data.value === null || typeof parsed.data.value !== 'object')
       ? ` to ${JSON.stringify(parsed.data.value)}` : ''}.`
     : actionId === 'settings.reset' ? `Reset ${name} to its default.`
@@ -150,13 +247,15 @@ export function readBuiltInSettingsOperationPolicyV1(owner: string, options: rea
 
 export function readPortableDomainSettingBindingV1(declaration: PortableSettingDeclarationV1):
   TeamSettingBindingV1 | Readonly<{ scope: 'home'; kind: 'homeSettings'; key: string; access: PortableSettingStorageV1['access'] }>
-  | Readonly<{ scope: 'home'; kind: 'sessionAutoFollowPreferences'; field: 'assigned' | 'direct' | 'team' | 'group'; access: PortableSettingStorageV1['access'] }> | null {
+  | Readonly<{ scope: 'home'; kind: 'sessionAutoFollowPreferences'; field: 'assigned' | 'direct' | 'team' | 'group'
+    | 'managerPolicy' | 'runReportPolicy' | 'discussionReceivePolicy'; access: PortableSettingStorageV1['access'] }> | null {
   const binding = declaration.storage;
   if (!binding) return null;
   const { access } = binding;
   if (binding.scope === 'home' && binding.kind === 'homeSettings' && binding.key) return { scope: 'home', kind: binding.kind, key: binding.key, access };
   if (binding.scope === 'home' && binding.kind === 'sessionAutoFollowPreferences'
-    && (binding.field === 'assigned' || binding.field === 'direct' || binding.field === 'team' || binding.field === 'group')) return { scope: 'home', kind: binding.kind, field: binding.field, access };
+    && (binding.field === 'assigned' || binding.field === 'direct' || binding.field === 'team' || binding.field === 'group'
+      || binding.field === 'managerPolicy' || binding.field === 'runReportPolicy' || binding.field === 'discussionReceivePolicy')) return { scope: 'home', kind: binding.kind, field: binding.field, access };
   if (binding.scope !== 'team') return null;
   if (binding.kind === 'teamAdmissionMode' && (binding.mode === 'invite_only' || binding.mode === 'provisioned' || binding.mode === 'jit')) return { scope: 'team', kind: binding.kind, mode: binding.mode, access };
   if (binding.kind === 'teamAuthentication' && (binding.field === 'inherit' || binding.field === 'restricted' || binding.field === 'accepted')) return { scope: 'team', kind: binding.kind, field: binding.field, access };
@@ -183,6 +282,15 @@ function accountDefinition(declaration: AccountSettingDeclarationBindingV1) {
   if (binding?.scope !== 'account' || !binding.key || binding.kind && binding.kind !== 'field') return null;
   return Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, binding.key)
     ? ACCOUNT_SETTING_DEFINITIONS[binding.key as AccountSettingKey] : null;
+}
+
+/** Simple Account preferences can expose the same choices their mutation schema accepts. */
+export function readSettingsDeclarationChoicesV1(declaration: AccountSettingDeclarationBindingV1) {
+  const { storage, sensitive } = declaration;
+  if (!storage || sensitive || storage.access === 'sensitive') return undefined;
+  if (storage.allowedValues) return storage.allowedValues;
+  if (storage.access !== 'read_write' || storage.path || readPortableAccountSettingBindingV1(declaration)) return undefined;
+  return accountDefinition(declaration)?.resolveMutationChoices();
 }
 
 /** Unbound rows remain discoverable; readers must not confuse them with an unset value. */
@@ -230,8 +338,10 @@ export function readBuiltInAccountSettingValueV1(declaration: AccountSettingDecl
 }
 
 /** Reset is a validated default intent, never replacement of an owning settings object. */
-export function resolveBuiltInAccountSettingResetValueV1(declaration: AccountSettingDeclarationBindingV1):
+export function resolveBuiltInAccountSettingResetValueV1(declaration: AccountSettingDeclarationBindingV1, key?: unknown):
   ReturnType<typeof parseBuiltInAccountSettingValueV1> {
+  const owner = readPortableAccountSettingBindingV1(declaration);
+  if (owner?.reset) return owner.reset(key);
   return parseBuiltInAccountSettingValueV1(declaration,
     readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({})));
 }
@@ -243,12 +353,28 @@ export function buildBuiltInAccountSettingMutationV1(declaration: AccountSetting
   const owner = readPortableAccountSettingBindingV1(declaration);
   if (owner) {
     const admitted = parseBuiltInAccountSettingValueV1(declaration, value);
-    return admitted.success ? owner.mutate(accountSettingsParse(settings), admitted.value) : null;
+    if (!admitted.success) return null;
+    return owner.mutatePersisted
+      ? owner.mutatePersisted(settings, admitted.value)
+      : owner.mutate(accountSettingsParse(settings), admitted.value);
   }
   const definition = accountDefinition(declaration);
   const admitted = parseBuiltInAccountSettingValueV1(declaration, value);
   if (!binding?.key || !definition || !admitted.success) return null;
   const stored = binding.invertBoolean ? !admitted.value : admitted.value;
-  const parsed = definition.parseMutationValue(binding.path ? replacePath(settings[binding.key], binding.path, stored) : stored);
+  let current = settings[binding.key];
+  let parsed = definition.parseMutationValue(binding.path ? replacePath(current, binding.path, stored) : stored);
+  if (binding.path && !parsed.success) {
+    // Incoming fields were strictly admitted above. Recover only their retained owner,
+    // preserving opaque siblings whenever its mutation schema already accepts them.
+    const opened = definition.schema.safeParse(current);
+    if (!opened.success) return null;
+    current = opened.data;
+    parsed = definition.parseMutationValue(replacePath(current, binding.path, stored));
+  }
+  if (parsed.success && binding.key === 'homeAtmosphere' && binding.path?.join('.') === 'picture.layout') {
+    // This key's current owner snapshot and the parsed next value are HomeAtmosphere documents.
+    return { homeAtmosphere: applyAtmosphereLayoutDefault(current as HomeAtmosphere, parsed.data as HomeAtmosphere) };
+  }
   return parsed.success ? { [binding.key]: parsed.data } : null;
 }

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { AccountStoredContentCompatibilityServerRequirementsV1Schema } from '../../../clientCompatibility/accountStoredContentCompatibilityV1.js';
+import { MachineOperationProtocolCapabilityV1Schema, MachineSessionSpawnProtocolCapabilityV1Schema } from '../../../machines/operationProtocolCapabilityPrimitivesV1.js';
 
 import { OAuthProviderStatusSchema } from '../oauthProviderStatus.js';
 import {
@@ -57,6 +58,7 @@ import {
   ServerIdentityCapabilitiesSchema,
 } from './serverIdentityCapabilities.js';
 import { ServerReleaseCapabilitiesSchema } from './serverReleaseCapabilities.js';
+import { GuestCliIdentityV1Schema } from './guestCliIdentityV1.js';
 import {
   DEFAULT_PETS_CAPABILITIES,
   PetsCapabilitiesSchema,
@@ -81,14 +83,22 @@ import {
   DEFAULT_PLUGINS_CAPABILITIES,
   PluginsCapabilitiesSchema,
 } from './pluginsCapabilities.js';
-import { PluginDataCollectionsCapabilitiesSchema } from './pluginDataCollectionsCapabilities.js';
+import { PluginDataCollectionsCapabilitiesReadSchema } from './pluginDataCollectionsCapabilities.js';
 import { AccountDirectoryCapabilitiesSchema } from './accountDirectoryCapabilities.js';
 import { HomeSearchCapabilitiesSchema } from './homeSearchCapabilities.js';
 import { TeamCredentialCapabilitiesSchema } from './teamCredentialCapabilities.js';
 
 export const CapabilitiesSchema = lazyZodSchema(() => z.object({
+  // Representation negotiation only: the change feed remains available with query cursors.
+  changes: z.catch(z.optional(z.object({
+    cursorHeaderVersion: z.catch(z.optional(z.literal(1)), undefined),
+  })), undefined),
   /** Operation epoch, separate from package version and product enablement. */
-  providerBroker: z.optional(z.strictObject({ protocolVersions: z.tuple([z.literal(1), z.literal(2)]) })),
+  providerBroker: z.optional(z.object({
+    protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
+    actionProtocolVersions: z.optional(z.tuple([z.literal(3)])),
+    quotaProtocolVersions: z.optional(z.tuple([z.literal(4)])),
+  })),
   homeSearch: z.optional(HomeSearchCapabilitiesSchema),
   accountDirectory: z.optional(AccountDirectoryCapabilitiesSchema),
   accountStoredContentCompatibility:
@@ -100,8 +110,15 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   server: z._default(z.optional(ServerCapabilitiesSchema), DEFAULT_SERVER_CAPABILITIES),
   serverIdentity: z._default(z.optional(ServerIdentityCapabilitiesSchema), DEFAULT_SERVER_IDENTITY_CAPABILITIES),
   serverRelease: z.optional(ServerReleaseCapabilitiesSchema),
+  guestCli: z.catch(z.optional(GuestCliIdentityV1Schema), undefined),
   machines: z._default(z.optional(z
     .object({
+      // Accepted operation representation, not a product/native-readiness gate.
+      requesterExecutionIsolation: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      connectedAccountAuthentication: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      scmComparisonIndexPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      scmStatusSnapshotPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      sessionSpawn: z.catch(z.optional(MachineSessionSpawnProtocolCapabilityV1Schema), undefined),
       transfer: z._default(z.optional(MachineTransferCapabilitiesSchema), DEFAULT_MACHINE_TRANSFER_CAPABILITIES),
       tunnel: z._default(z.optional(MachineTunnelCapabilitiesSchema), DEFAULT_MACHINE_TUNNEL_CAPABILITIES),
       liveStream: z._default(z.optional(MachineLiveStreamCapabilitiesSchema), DEFAULT_MACHINE_LIVE_STREAM_CAPABILITIES),
@@ -116,9 +133,8 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   browser: z._default(z.optional(BrowserCapabilitiesSchema), DEFAULT_BROWSER_CAPABILITIES),
   devices: z._default(z.optional(DeviceCapabilitiesSchema), DEFAULT_DEVICE_CAPABILITIES),
   plugins: z._default(z.optional(PluginsCapabilitiesSchema), DEFAULT_PLUGINS_CAPABILITIES),
-  // This must remain a root-level optional family: `server` and `plugins` are
-  // strict incumbent children, while the outer capability envelope is additive.
-  pluginDataCollections: z.optional(PluginDataCollectionsCapabilitiesSchema),
+  // Keep the published root-level family; capability response reads are additive.
+  pluginDataCollections: z.optional(PluginDataCollectionsCapabilitiesReadSchema),
   social: z._default(z.optional(z
     .object({
       friends: z._default(z.optional(SocialFriendsCapabilitiesSchema), DEFAULT_SOCIAL_FRIENDS_CAPABILITIES),

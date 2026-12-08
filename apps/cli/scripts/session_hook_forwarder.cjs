@@ -3,13 +3,14 @@
  * Session Hook Forwarder
  *
  * This script forwards Agent lifecycle hooks without making native policy decisions.
- * Hosted identity-proof hooks share the native hook lifetime; observational hooks make one bounded attempt.
+ * Observations make one bounded attempt. Hosted identity-proof hooks use the native hook lifetime.
  *
  * Usage: echo '{"session_id":"..."}' | node session_hook_forwarder.cjs <port> [hook_event_name] [--qualified-external-session] --secret-file <path>
  */
 
 const http = require('http');
 const fs = require('fs');
+const { performance } = require('node:perf_hooks');
 
 function reportFailure(stage, error) {
     // Error messages can contain secret-file paths or hook payloads; emit only OS codes.
@@ -20,14 +21,13 @@ function reportFailure(stage, error) {
 }
 
 
-const FORWARDING_DEADLINE_MS = 500;
 const MAX_INPUT_BYTES = 1024 * 1024;
 const MAX_QUALIFIED_INPUT_BYTES = 64 * 1024;
 const MAX_HOSTED_SECRET_FILE_BYTES = 4 * 1024;
 const MAX_QUALIFIED_SECRET_FILE_BYTES = 44;
 const QUALIFIED_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const QUALIFIED_EXTERNAL_SESSION_HOOK_PATH = '/hook/qualified-external-session';
-const forwardingStartedAtMs = Date.now();
+const forwardingStartedAtMs = Math.floor(performance.timeOrigin);
 const port = parseInt(process.argv[2], 10);
 const hookEventName = typeof process.argv[3] === 'string' && process.argv[3].length > 0 ? process.argv[3] : '';
 const flags = process.argv.slice(4);
@@ -43,11 +43,14 @@ function finish() {
     process.exit(0);
 }
 
-// The synchronous native hook already owns cancellation and its timeout. Returning early here
-// would let accepted input and its transcript outrun the host's authenticated grant/follower.
+// The native synchronous hook owns the wait for authenticated transcript proof.
 const waitsForNativeHookLifetime = !qualifiedExternalSession
     && (hookEventName === 'SessionStart' || hookEventName === 'UserPromptSubmit');
-const deadline = waitsForNativeHookLifetime ? null : setTimeout(finish, FORWARDING_DEADLINE_MS);
+// C10 caps observation delivery at 500 ms from entry to protect agent tool-loop latency.
+const deadline = waitsForNativeHookLifetime ? null : setTimeout(() => {
+    reportFailure('Hook observation deadline exceeded');
+    finish();
+}, Math.max(0, 500 - performance.now()));
 
 function readFlagValue(args, flag) {
     const index = args.indexOf(flag);

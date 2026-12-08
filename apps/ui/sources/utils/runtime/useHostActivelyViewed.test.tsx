@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -132,12 +133,54 @@ describe('useHostActivelyViewed', () => {
         host.platformOS = 'web';
     });
 
+    it.each([
+        { persisted: false, expectedCommits: 0 },
+        { persisted: true, expectedCommits: 1 },
+    ])('commits $expectedCommits times when a hidden document has persisted=$persisted', async ({ persisted, expectedCommits }) => {
+        const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+        const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
+        vi.stubGlobal('addEventListener', browser.window.addEventListener.bind(browser.window));
+        try {
+            const { useHostActivelyViewed } = await import('./useHostActivelyViewed');
+            function Shell() {
+                useHostActivelyViewed();
+                return null;
+            }
+
+            const onCommit = vi.fn();
+            const screen = await renderScreen(
+                <React.Profiler id="app-shell" onRender={onCommit}>
+                    <Shell />
+                </React.Profiler>,
+            );
+            try {
+                expect(onCommit).toHaveBeenCalledTimes(1);
+                onCommit.mockClear();
+
+                await act(async () => {
+                    browser.window.dispatchEvent(new browser.window.PageTransitionEvent('pagehide', { persisted }));
+                });
+                expect(onCommit).toHaveBeenCalledTimes(0);
+
+                await act(async () => {
+                    visibility.mockReturnValue('hidden');
+                    browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+                });
+
+                expect(onCommit).toHaveBeenCalledTimes(expectedCommits);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            browser.restore();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reports a hidden Tauri window as inactive', async () => {
         const fake = installHost({ tauri: true, visibility: 'hidden', focused: false });
         try {
-            // `isRuntimeActive()` returns true for every Tauri host so background
-            // probes keep polling in a desktop webview. Motion must not: a 60 Hz
-            // loop behind a hidden window is cost nobody can see.
+            // Motion consumes native desktop presence as well as document visibility.
             const { readHostActivelyViewed } = await import('./useHostActivelyViewed');
             expect(readHostActivelyViewed()).toBe(false);
         } finally {
@@ -289,6 +332,59 @@ describe('useHostActivelyViewed', () => {
                 fake.setVisibility('visible');
             });
             expect(observed).toEqual([true, true, true]);
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it.each([3, 12])('stops and restarts %s gated effects across a hide without rendering their components', async (count) => {
+        const fake = installHost({});
+        try {
+            const { useHostActivelyViewedEffect } = await import('./useHostActivelyViewed');
+            const work = { renders: 0, running: 0, starts: 0 };
+
+            function Consumer(): React.ReactElement | null {
+                work.renders += 1;
+                useHostActivelyViewedEffect((viewed) => {
+                    if (!viewed) return;
+                    work.running += 1;
+                    work.starts += 1;
+                    return () => { work.running -= 1; };
+                }, []);
+                return null;
+            }
+
+            await renderScreen(<>{Array.from({ length: count }, (_, index) => <Consumer key={index} />)}</>);
+            expect(work).toEqual({ renders: count, running: count, starts: count });
+
+            act(() => { fake.setVisibility('hidden'); });
+            // Every gated effect stopped; no component rendered to learn of the hide.
+            expect(work).toEqual({ renders: count, running: 0, starts: count });
+
+            act(() => { fake.setVisibility('visible'); });
+            expect(work).toEqual({ renders: count, running: count, starts: count * 2 });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('re-runs a gated effect with the current host fact when its own dependencies change', async () => {
+        const fake = installHost({ tauri: true, focused: false });
+        try {
+            const { useHostActivelyFocusedEffect } = await import('./useHostActivelyViewed');
+            const observed: Array<readonly [number, boolean]> = [];
+
+            function Consumer(props: Readonly<{ value: number }>): React.ReactElement | null {
+                useHostActivelyFocusedEffect((focused) => { observed.push([props.value, focused]); }, [props.value]);
+                return null;
+            }
+
+            const screen = await renderScreen(<Consumer value={1} />);
+            act(() => { fake.setFocused(true); });
+            await screen.update(<Consumer value={2} />);
+            // A visibility-only change leaves the focus projection alone.
+            act(() => { fake.setVisibility('hidden'); });
+            expect(observed).toEqual([[1, false], [1, true], [2, true]]);
         } finally {
             fake.restore();
         }

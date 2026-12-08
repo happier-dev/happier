@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginProjectionV2 } from '@happier-dev/protocol';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { renderHook } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -79,8 +79,6 @@ function createProjection(): PluginProjectionV2 {
                 available: true,
             },
         },
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {
@@ -345,6 +343,7 @@ describe('plugin browser projection normalization', () => {
                 isCurrent: expect.any(Function),
                 expectedContributorOccurrenceId: 'occurrence-preview',
                 qualifiedActionId: 'acme.preview/open-preview',
+                requestId: expect.any(String),
                 input: {
                     browserSessionId: 'browser-session-1',
                     viewId: 'view-1',

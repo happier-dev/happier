@@ -8,7 +8,7 @@ import { MachineGuardActivityRowV1Schema, type MachineGuardActivityRowV1 } from 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
-import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -16,13 +16,16 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { t } from '@/text';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Only the Machine network is replaced; credential binding, the Actions front door, the guard store and the body run for real.
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
@@ -33,6 +36,7 @@ installHomeGovernanceBoundaries(home);
 const { machineGuardStore } =
   await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { Modal } = await import('@/modal');
 const { MachineGuardWidget, guardHeaderStateText } = await import('./MachineGuardWidget');
 const { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useGuardFreshness, useGuardActivityFreshness } = await import('../guard/useGuardFreshness');
@@ -81,6 +85,8 @@ async function mount(
     activity?: MachineGuardActivityRowV1[];
     overrides?: Partial<Machine>;
     rpc?: (method: string, payload: Record<string, unknown>) => unknown;
+    active?: boolean;
+    keepRunningOff?: boolean;
   }> = {},
 ) {
   const serverId = await home.addHome({
@@ -88,15 +94,18 @@ async function mount(
     serverUrl: `https://guard-widget-${Math.random().toString(36).slice(2)}.test`,
     serverIdentityId: 'srv_guard_widget',
     accountId: 'owner',
+    active: options.active,
   });
   home.answer(serverId, '/v2/account/settings', {
     body: { content: { t: 'plain', v: {} }, version: 1 },
   });
+  if (options.keepRunningOff) await home.setActionPolicy(serverId, 'machines.guard.idleStop.keepRunning', 'ui', 'off');
   storage.setState({
     machines: {},
-    machineListByServerId: { [serverId]: [machine(options.overrides)] },
-    machineListStatusByServerId: { [serverId]: 'idle' },
+    machineListByServerId: {},
+    machineListStatusByServerId: {},
   });
+  await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(options.overrides)]);
   transport.rpc.mockImplementation(
     async ({
       method,
@@ -105,6 +114,15 @@ async function mount(
       method: string;
       payload: Record<string, unknown>;
     }) => {
+      if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+        const list = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload)
+          ?? { entries: options.activity ?? [], counts: { stopped: options.activity?.length ?? 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+        return { changed: true, since: 0, list };
+      }
+      if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) {
+          const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? options.view ?? createMachineGuardViewFixture();
+          return { changed: true, since: 0, view };
+      }
       const answer = options.rpc?.(method, payload);
       if (answer !== undefined) return answer;
       if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)
@@ -156,6 +174,19 @@ afterEach(async () => {
 });
 
 describe('MachineGuardWidget', () => {
+  it.each([false, true])('localizes an untitled Session in compact candidates and warnings (warning=%s)', async warning => {
+    const view = createMachineGuardViewFixture({
+      policy: MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true }, idleSessions: { enabled: true } }),
+      idle: warning ? [{ sessionRef: 'untitled', title: null, agentId: 'codex', status: 'stops_at', stopAt: Date.now() + 60_000, idleMs: 60_000 }] : [],
+    });
+    view.ladder.steps[2] = { rung: 'idleSessions', enabled: true, status: 'next', freesAboutBytes: GiB,
+      candidates: [{ ref: 'untitled', kind: 'session', label: null, qualifier: 'idle', footprintBytes: GiB }] };
+    const { screen } = await mount({ size: 'small', view });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.getTextContent()).toContain(t('session.untitled'));
+    });
+  });
   it('does not call a withdrawn unknown Machine offline or claim its held Guard state is current', async () => {
     const { screen, serverId } = await mount();
     await vi.waitFor(() => expect(screen.findByTestId('guard-widget.state')).not.toBeNull());
@@ -178,10 +209,12 @@ describe('MachineGuardWidget', () => {
     const { screen } = await mount({ size, activity: [yesterday], view: createMachineGuardViewFixture({
       policy: MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true } }), recentActivity: [],
     }) });
-    await act(async () => {
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain(size === 'wide' ? 'It last acted' : 'Yesterday build'));
+    await vi.waitFor(async () => {
+      // Finish each commit so GuardOn can mount and demand its Activity history.
+      await flushHookEffects();
+      expect(screen.getTextContent()).toContain(size === 'wide' ? 'It last acted' : 'Yesterday build');
     });
-    expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST
+    expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH
       && call.payload.range === '7d' && call.payload.filter === 'all')).toBe(true);
   });
 
@@ -191,8 +224,9 @@ describe('MachineGuardWidget', () => {
         rule: 'memory_guard', outcome: 'done', attribution: { kind: 'unknown' } })],
     });
     const { screen } = await mount({ view });
-    await act(async () => {
-      await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toBe(true));
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toBe(true);
     });
     expect(screen.getTextContent()).not.toContain('Last action');
   });
@@ -204,7 +238,7 @@ describe('MachineGuardWidget', () => {
     });
     await act(async () => {
       await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([call]) =>
-        (call as { method: string }).method === RPC_METHODS.MACHINES_GUARD_GET,
+        (call as { method: string }).method === RPC_METHODS.DAEMON_GUARD_WATCH,
       )).toBe(true));
     });
     expect(screen.findByTestId('guard-widget.state')).toBeNull();
@@ -237,7 +271,7 @@ describe('MachineGuardWidget', () => {
     expect(screen.findByTestId('guard-widget.state')?.props.children).toBe('Off');
   });
 
-  it('warns before an idle stop and keeps that session running through its own Action', async () => {
+  it.each(['allowed', 'off'] as const)('warns before an idle stop and honors Keep running policy %s', async policy => {
     const kept: unknown[] = [];
     const view = createMachineGuardViewFixture({
       policy: MachineGuardPolicyV1Schema.parse({
@@ -256,6 +290,7 @@ describe('MachineGuardWidget', () => {
     });
     const { screen } = await mount({
       view,
+      keepRunningOff: policy === 'off',
       rpc: (method, payload) => {
         if (method !== RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING)
           return undefined;
@@ -271,9 +306,18 @@ describe('MachineGuardWidget', () => {
     expect(screen.getTextContent()).toContain('Stopping Docs link sweep');
     expect(screen.getTextContent()).toMatch(/in 4:3\d/);
     expect(screen.getTextContent()).toContain('It wakes on your next message.');
+    vi.mocked(Modal.alert).mockClear();
     await act(async () => {
       screen.pressByTestId('guard-widget.keepRunning');
     });
+    if (policy === 'off') {
+      await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+        t('machines.widgets.body.guard.keepRunning'), t('actionConfirmations.turnedOffUnnamedMessage'),
+      ));
+      expect(kept).toHaveLength(0);
+      expect(screen.findByTestId('guard-widget.warning')).not.toBeNull();
+      return;
+    }
     await act(async () => {
       await vi.waitFor(() => expect(kept).toHaveLength(1));
     });
@@ -376,6 +420,7 @@ describe('MachineGuardWidget', () => {
     transport.rpc.mockClear();
     const offline = await mount({
       overrides: { active: false, activeAt: Date.now() - 2 * 86_400_000 },
+      active: false,
     });
     await act(async () => {
       await vi.waitFor(() =>

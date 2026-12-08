@@ -10,7 +10,7 @@ import { createStorageFilesystemAdapter } from './trash/filesystemAdapter';
 import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { filesystemAdapterForEntry } from './categories/filesystemAdapters';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { deriveVoiceModelPackDirectoryKeyV1 } from '@happier-dev/voice-modelpacks';
+import { deriveVoiceModelPackDirectoryKeyV1 } from '@happier-dev/model-packs';
 import { createStorageWorktreeOperations } from './worktrees/storageWorktreeOperations';
 import { createScmBackendRegistry } from '@/scm/registry';
 

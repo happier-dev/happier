@@ -1,9 +1,11 @@
 import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema, ScmOperationOutcomeSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema, type ScmOperationErrorCode, type ScmOperationOutcome, type ScmOperationReconciliation } from '@happier-dev/protocol/scm';
 import { getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
-import { RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
+import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectMachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { log } from '@/log';
 
 const SCM_UNSUPPORTED_RESPONSE_ERROR = 'SCM_UNSUPPORTED_RESPONSE_ERROR';
@@ -22,7 +24,7 @@ export type ScmRpcFailure = Readonly<{
     /** Local diagnostic identity; never use as display copy or include request content. */
     diagnosticDetail?: string;
     outcome?: ScmOperationOutcome;
-    /** UI Action admission is not a Git failure or an uncertain dispatched command. */
+    /** Action/RPC admission is not a Git failure or an uncertain dispatched command. */
     actionErrorCode?: string;
     /**
      * The person declined the Action's in-place confirmation: nothing ran and nothing failed. Presenters
@@ -32,7 +34,7 @@ export type ScmRpcFailure = Readonly<{
     /** The Action created an approval request and waits for a decision: nothing ran, nothing failed. Quiet like `declined`. */
     awaitingApproval?: true;
     approvalArtifactId?: string;
-}>;
+}> & Partial<Omit<ActionExecuteFailure, 'ok' | 'errorCode' | 'error'>>;
 
 function reconciliationFor({ method, request }: ScmRpcFailureContext): ScmOperationReconciliation {
     const readString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -70,12 +72,17 @@ function reconciliationFor({ method, request }: ScmRpcFailureContext): ScmOperat
 
 export function scmFallbackError(error: unknown, context: ScmRpcFailureContext): ScmRpcFailure {
     const isRead = getScmRpcSideEffectClass(context.method) === 'read';
+    const rpcErrorCode = readRpcErrorCode(error);
+    if (isRead && rpcErrorCode === 'SOCKET_RPC_ABORTED') return {
+        success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED, error: 'The read was cancelled.',
+    };
     const carrier = error && typeof error === 'object' ? error as {
         scmErrorCode?: unknown; diagnosticDetail?: unknown; name?: unknown; message?: unknown;
     } : undefined;
     const finish = (failure: ScmRpcFailure): ScmRpcFailure => {
-        // Writes retain their established uncertain-outcome envelope without private diagnostics.
-        if (!isRead) return failure;
+        const { ok: _ok, reason: _reason, recovery: _recovery, errorCode: _errorCode, ...diagnostics } = projectMachineDaemonRpcFailure(error);
+        // Writes retain their established uncertain-outcome envelope and closed cause, without exception text.
+        if (!isRead) return { ...diagnostics, ...failure };
         const retainedDetail = typeof carrier?.diagnosticDetail === 'string' ? carrier.diagnosticDetail : undefined;
         const name = typeof carrier?.name === 'string' ? carrier.name.split(/[\r\n]/, 1)[0] : 'Error';
         const message = typeof carrier?.message === 'string' ? carrier.message : typeof error === 'string' ? error : '';
@@ -83,7 +90,7 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
         // A repository refresh may rethrow an already normalized read. Its diagnostic was
         // logged at the originating failure; carry it forward without logging it twice.
         if (retainedDetail === undefined) log.log(`[scm] ${context.method} ${failure.errorCode}: ${diagnosticDetail}`);
-        return { ...failure, diagnosticDetail };
+        return { ...diagnostics, ...(rpcErrorCode ? { actionErrorCode: rpcErrorCode } : {}), ...failure, diagnosticDetail };
     };
     if (isRead && carrier) {
         const nativeCode = ScmOperationErrorCodeSchema.safeParse(carrier.scmErrorCode);
@@ -93,8 +100,17 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
         });
     }
     if (error && typeof error === 'object') {
+        const code = readRpcErrorCode(error);
+        // Home's Manage refusal arrives either as the code or as the cause of credential_scope_denied.
+        const causeCode = readActionFailureCauseV1((error as { failureCause?: unknown }).failureCause).errorCode;
+        const refusal = code === 'machine_manage_required' || causeCode === 'machine_manage_required' ? 'machine_manage_required' : code;
+        if (isRead && (refusal === RPC_ERROR_CODES.FORBIDDEN || refusal === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED
+            || refusal === RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE || refusal === 'machine_manage_required')) {
+            return finish({ success: false, error: SCM_READ_FAILURE_MESSAGE,
+                errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE, actionErrorCode: refusal });
+        }
         const rpcError: RpcErrorCarrier = {
-            rpcErrorCode: typeof (error as { rpcErrorCode?: unknown }).rpcErrorCode === 'string' ? (error as { rpcErrorCode: string }).rpcErrorCode : undefined,
+            rpcErrorCode: code,
             message: typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : undefined,
         };
         if (isRpcMethodNotAvailableError(rpcError)) {
@@ -104,17 +120,18 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
             return finish({ success: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED });
         }
         if (isRpcSessionMachineControlUnavailableError(rpcError)) {
-            return finish({ success: false, error: RPC_ERROR_MESSAGES.SESSION_MACHINE_CONTROL_UNAVAILABLE, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE });
+            return finish({ success: false, error: RPC_ERROR_MESSAGES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
+                errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE, actionErrorCode: RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE });
         }
     }
     if (!isRead) {
-        return {
+        return finish({
             success: false,
             error: SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
             errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
             // Saved analysis revisions are not repository mutations and have no Git reconciliation outcome.
             ...(context.method.startsWith('scm.diffSummary.') ? {} : { outcome: createScmOperationUnknownOutcome(reconciliationFor(context)) }),
-        };
+        });
     }
     // Preserve recognized read outages through the existing native failure
     // vocabulary. Generic refusals still quarantine private Work witnesses.

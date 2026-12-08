@@ -19,7 +19,28 @@ afterEach(async () => { await Promise.all(fixtures.splice(0).map((f) => f.cleanu
 const input = (monotonicMs: number, overviewExtras = false, intervalMs = 2000) => ({ sampledAt: 1_000_000 + monotonicMs, monotonicMs, intervalMs, overviewExtras });
 
 describe('Linux machine vitals reader', () => {
-    it('reports a D3cold GPU as off, preserves unknown power and observes recovery on the existing extras cadence', async () => {
+    it('recognizes a known mains-only host without treating unavailable power facts as AC', async () => {
+        const f = await fixture();
+        const reader = createLinuxMachineVitalsReader({ root: f.root });
+        expect(await reader.readOnAC()).toBeNull();
+
+        await mkdir(join(f.root, '/sys/class/power_supply'), { recursive: true });
+        expect.soft(await reader.readOnAC()).toBe(true);
+        expect.soft(await reader.read(input(0))).toMatchObject({ state: 'reporting', sample: { power: { onAC: true } } });
+
+        await f.put('/sys/class/power_supply/mouse/type', 'Battery');
+        await f.put('/sys/class/power_supply/mouse/scope', 'Device');
+        expect.soft(await reader.readOnAC()).toBe(true);
+
+        await mkdir(join(f.root, '/sys/class/power_supply/unreadable'), { recursive: true });
+        expect(await reader.readOnAC()).toBeNull();
+        await f.put('/sys/class/power_supply/unreadable/type', 'Mains');
+        expect(await reader.readOnAC()).toBeNull();
+        await f.put('/sys/class/power_supply/unreadable/online', '0');
+        expect(await reader.readOnAC()).toBe(false);
+    });
+
+    it('reports a D3cold GPU as off, preserves unknown power and observes recovery on the selected tick', async () => {
         const f = await fixture();
         await f.put('/sys/class/drm/card0/device/power_state', 'D3cold\n');
         await f.put('/sys/class/drm/card0/device/gpu_busy_percent', '72');
@@ -32,7 +53,7 @@ describe('Linux machine vitals reader', () => {
             expect(MachineVitalsSampleV1Schema.parse(off.sample).gpu).toEqual(off.sample.gpu);
         }
         await f.put('/sys/class/drm/card0/device/power_state', 'D0\n');
-        const active = await reader.read(input(15_000, true));
+        const active = await reader.read(input(2_000, true));
         if (active.state === 'reporting') expect(active.sample.gpu).toEqual([{ name: 'card0', busyPct: 72 }, { name: 'card1', busyPct: 0 }]);
     });
 
@@ -124,6 +145,34 @@ describe('Linux machine vitals reader', () => {
         expect(second.sample.network).toMatchObject({ rxBps: 1000, txBps: 2000, interfaces: [{ id: 'eth0', included: true }, { id: 'veth0', included: false }] });
         expect(second.sample.memory).toMatchObject({ composition: expect.any(Array), pressure: { level: 'calm', source: 'psi' } });
         expect(MachineVitalsSampleV1Schema.safeParse(second.sample).success).toBe(true);
+    });
+
+    it.each([false, true])('normalizes host load by logical cores independently of busy time and quota (limited: %s)', async (limited) => {
+        const f = await fixture();
+        const stat = (busy: number, idle: number) => [
+            `cpu ${busy * 4} 0 0 ${idle * 4} 0 0 0 0`,
+            ...Array.from({ length: 4 }, (_, index) => `cpu${index} ${busy} 0 0 ${idle} 0 0 0 0`),
+            'btime 100', '',
+        ].join('\n');
+        await f.put('/proc/stat', stat(100, 100));
+        await f.put('/proc/loadavg', '8.0 4.0 2.0 1/100 23\n');
+        if (limited) {
+            await f.put('/proc/self/cgroup', '0::/child\n');
+            await f.put('/proc/self/mountinfo', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 0 8:1 / / rw - ext4 /dev/sda rw\n');
+            await f.put('/sys/fs/cgroup/child/cpu.max', '50000 100000\n');
+            await f.put('/sys/fs/cgroup/child/cpu.stat', 'usage_usec 1000000\n');
+        }
+        const reader = createLinuxMachineVitalsReader({ root: f.root });
+        await reader.read(input(0));
+        await f.put('/proc/stat', stat(188, 112));
+        if (limited) await f.put('/sys/fs/cgroup/child/cpu.stat', 'usage_usec 1500000\n');
+
+        const result = await reader.read(input(2000));
+        expect(result.state).toBe('reporting');
+        if (result.state !== 'reporting') throw new Error('Machine vitals unavailable');
+        expect(result.host).toMatchObject({ logicalCores: 4, effectiveCores: limited ? 0.5 : 4 });
+        expect(result.sample.cpu).toMatchObject({ busyPct: limited ? 50 : 88, load1: 2, load5: 1, load15: 0.5 });
+        expect(MachineVitalsSampleV1Schema.parse(result.sample).cpu).toEqual(result.sample.cpu);
     });
 
     it('does not re-read non-directory bind mounts as volumes during a settled minute', async () => {
@@ -365,7 +414,7 @@ describe('Linux machine vitals reader', () => {
             .not.toEqual(expect.arrayContaining([expect.objectContaining({ metric: 'disk' })]));
     });
 
-    it('reads files and ptys each tick but reads thermal/GPU/inotify only for Overview', async () => {
+    it('reads files and ptys each tick but reads thermal/GPU only for Overview', async () => {
         const f = await fixture();
         await f.put('/proc/sys/fs/file-nr', '20 2 100');
         await f.put('/proc/sys/kernel/pty/nr', '5');
@@ -407,97 +456,102 @@ describe('Linux machine vitals reader', () => {
         if (result.state === 'reporting') expect(result.sample.gpu).toEqual([{ name: 'NVIDIA Test', busyPct: 42, memUsedBytes: 104857600, memTotalBytes: 1048576000 }]);
     });
 
-    it.each(['pid', 'fd', 'fdinfo'] as const)('continues the inotify walk after a vanished %s and does no walk without Overview demand', async vanished => {
+    it('reports Overview metrics without traversing 128 process descriptor trees', async () => {
         const f = await fixture();
         await f.put('/proc/sys/fs/inotify/max_user_watches', '100');
-        const status = `Uid:\t${process.getuid?.() ?? 0}\t0\t0\t0\n`;
-        await f.put('/proc/123/status', status);
-        await f.put('/proc/456/status', status);
-        await mkdir(join(f.root, '/proc/456/fd'), { recursive: true });
-        await symlink('anon_inode:inotify', join(f.root, '/proc/456/fd/3'));
-        await f.put('/proc/456/fdinfo/3', 'inotify wd:1 ino:1\ninotify wd:2 ino:2\n');
-        if (vanished !== 'pid') {
-            await mkdir(join(f.root, '/proc/123/fd'), { recursive: true });
-            await symlink('anon_inode:inotify', join(f.root, '/proc/123/fd/3'));
-        }
-        const reader = createLinuxMachineVitalsReader({ root: f.root });
-        const walk = vi.spyOn(filesystem, 'readlink');
-        try {
-            const idle = await reader.read(input(0));
-            expect(idle.state).toBe('reporting');
-            expect(walk.mock.calls.filter(([path]) => String(path).includes('/proc/'))).toHaveLength(0);
-            if (vanished === 'fd') {
-                // OS boundary: the fd closes after its directory entry was returned.
-                walk.mockImplementationOnce(async () => {
-                    await rm(join(f.root, '/proc/123/fd/3'));
-                    throw Object.assign(new Error('Descriptor vanished'), { code: 'ENOENT' });
-                });
-            }
-            const result = await reader.read(input(2000, true));
-            expect(result.state).toBe('reporting');
-            if (result.state === 'reporting') expect(result.sample.limits?.inotify).toEqual({ used: 2, max: 100 });
-        } finally { walk.mockRestore(); }
-    });
-
-    it.each(['status', 'fd', 'fdinfo'] as const)('omits inotify counts when same-UID %s is permission-limited, rather than publishing a subtotal', async deniedPart => {
-        const f = await fixture();
-        await f.put('/proc/sys/fs/inotify/max_user_watches', '100');
-        for (const pid of ['123', '456']) {
+        await f.put('/proc/sys/fs/file-nr', '20 2 100');
+        await f.put('/proc/sys/kernel/pty/nr', '5');
+        await f.put('/proc/sys/kernel/pty/max', '20');
+        await f.put('/sys/class/thermal/thermal_zone0/temp', '45000');
+        await f.put('/sys/class/thermal/thermal_zone0/type', 'x86_pkg_temp');
+        await f.put('/sys/class/drm/card0/device/gpu_busy_percent', '25');
+        for (let index = 0; index < 128; index++) {
+            const pid = 1000 + index;
             await f.put(`/proc/${pid}/status`, `Uid:\t${process.getuid?.() ?? 0}\t0\t0\t0\n`);
             await mkdir(join(f.root, `/proc/${pid}/fd`), { recursive: true });
             await symlink('anon_inode:inotify', join(f.root, `/proc/${pid}/fd/3`));
             await f.put(`/proc/${pid}/fdinfo/3`, 'inotify wd:1 ino:1\n');
         }
-        const readDirectory = filesystem.readdir;
-        const readContents = filesystem.readFile;
-        // OS boundary: chmod is not a reliable EACCES fixture when the executor is privileged.
-        const denied = vi.spyOn(filesystem, 'readdir').mockImplementation(async (...args) => {
-            if (deniedPart === 'fd' && String(args[0]) === join(f.root, '/proc/456/fd')) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
-            return readDirectory(...args);
-        });
-        const deniedRead = vi.spyOn(filesystem, 'readFile').mockImplementation((...args) => {
-            const deniedPath = deniedPart === 'status' ? '/proc/456/status' : '/proc/456/fdinfo/3';
-            if (deniedPart !== 'fd' && String(args[0]) === join(f.root, deniedPath))
-                return Promise.reject(Object.assign(new Error('Permission denied'), { code: 'EACCES' }));
-            return readContents(...args);
-        });
+        // Observe genuine filesystem boundaries while the production reader parses real fixture files.
+        const directories = vi.spyOn(filesystem, 'readdir');
+        const contents = vi.spyOn(filesystem, 'readFile');
+        const links = vi.spyOn(filesystem, 'readlink');
         try {
             const result = await createLinuxMachineVitalsReader({ root: f.root }).read(input(0, true));
-            expect(result.state).toBe('reporting');
-            if (result.state === 'reporting') expect(MachineVitalsSampleV1Schema.parse(result.sample).limits?.inotify).toBeUndefined();
-        } finally { deniedRead.mockRestore(); denied.mockRestore(); }
+            const paths = [...directories.mock.calls, ...contents.mock.calls, ...links.mock.calls].map(([path]) => String(path));
+            expect(paths.filter(path => path === join(f.root, '/proc') || /\/proc\/\d+(?:\/|$)/u.test(path))).toHaveLength(0);
+            expect(result).toMatchObject({ state: 'reporting', sample: {
+                cpu: { reported: true }, memory: { reported: true, usedBytes: 61_440_000 },
+                disk: { reported: true }, network: { reported: true },
+                limits: { files: { used: 18, max: 100 }, ptys: { used: 5, max: 20 } },
+                thermal: { tempC: 45 }, gpu: [{ name: 'card0', busyPct: 25 }],
+            } });
+            if (result.state === 'reporting') expect(result.sample.limits?.inotify).toBeUndefined();
+        } finally { links.mockRestore(); contents.mockRestore(); directories.mockRestore(); }
     });
 
-    it('settles unexpected inotify IO failure through reader_failed instead of a successful subtotal', async () => {
+    it('caches nvidia-smi samples for 15s across 2s ticks while keeping D3cold PCI checks live', async () => {
         const f = await fixture();
-        await f.put('/proc/sys/fs/inotify/max_user_watches', '100');
-        await f.put('/proc/123/status', `Uid:\t${process.getuid?.() ?? 0}\t0\t0\t0\n`);
-        const readDirectory = filesystem.readdir;
-        const failed = vi.spyOn(filesystem, 'readdir').mockImplementation((...args) => {
-            if (String(args[0]) === join(f.root, '/proc/123/fd'))
-                return Promise.reject(Object.assign(new Error('IO failure'), { code: 'EIO' }));
-            return readDirectory(...args);
+        await f.put('/usr/bin/nvidia-smi', 'fixture');
+        await chmod(join(f.root, '/usr/bin/nvidia-smi'), 0o700);
+        await f.put('/proc/driver/nvidia/gpus/0000:01:00.0/information', 'Model: NVIDIA Active');
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D0\n');
+        let spawns = 0;
+        const reader = createLinuxMachineVitalsReader({
+            root: f.root,
+            toolPath: '/usr/bin',
+            execFile: async () => {
+                spawns += 1;
+                return { stdout: `NVIDIA Active, ${40 + spawns}, 100, 1000\n`, stderr: '' };
+            },
         });
-        try { expect(await createLinuxMachineVitalsReader({ root: f.root }).read(input(0, true)))
-            .toEqual({ state: 'unavailable', reason: 'reader_failed' }); }
-        finally { failed.mockRestore(); }
+        const tick1 = await reader.read(input(0, true));
+        const tick2 = await reader.read(input(2_000, true));
+        const tick3 = await reader.read(input(4_000, true));
+        expect(spawns).toBe(1);
+        if (tick1.state === 'reporting') expect(tick1.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+        if (tick2.state === 'reporting') expect(tick2.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+        if (tick3.state === 'reporting') expect(tick3.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 41 }]);
+
+        // D3cold transition inside the 15s TTL is observed immediately without waking the GPU.
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D3cold\n');
+        const offTick = await reader.read(input(6_000, true));
+        expect(spawns).toBe(1);
+        if (offTick.state === 'reporting') expect(offTick.sample.gpu).toEqual([{ name: 'NVIDIA Active', powerState: 'off' }]);
+
+        // Once 15s has elapsed and the GPU is awake again, nvidia-smi refreshes.
+        await f.put('/sys/bus/pci/devices/0000:01:00.0/power_state', 'D0\n');
+        const refreshed = await reader.read(input(15_000, true));
+        expect(spawns).toBe(2);
+        if (refreshed.state === 'reporting') expect(refreshed.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 42 }]);
     });
 
-    it('reports inotify watches when same-user process descriptors are completely readable', async () => {
+    it('populates host.diskTotalBytes from the home volume or root mount and omits it when disk facts are unavailable', async () => {
         const f = await fixture();
-        await f.put('/proc/sys/fs/inotify/max_user_watches', '100');
-        await f.put('/proc/123/status', `Uid:\t${process.getuid?.() ?? 0}\t0\t0\t0\n`);
-        const reader = createLinuxMachineVitalsReader({ root: f.root });
-        await mkdir(join(f.root, '/proc/123/fd'), { recursive: true });
-        await symlink('anon_inode:inotify', join(f.root, '/proc/123/fd/3'));
-        await symlink('/tmp/regular-file', join(f.root, '/proc/123/fd/4'));
-        await f.put('/proc/123/fdinfo/3', 'pos:\t0\nflags:\t02000000\ninotify wd:1 ino:1\ninotify wd:2 ino:2\n');
-        await f.put('/proc/456/status', `Uid:\t${(process.getuid?.() ?? 0) + 1}\t0\t0\t0\n`);
-        await mkdir(join(f.root, '/proc/456/fd'), { recursive: true });
-        await symlink('anon_inode:inotify', join(f.root, '/proc/456/fd/3'));
-        await f.put('/proc/456/fdinfo/3', 'inotify wd:3 ino:3\n');
-        const complete = await reader.read(input(2000, true));
-        expect(complete.state).toBe('reporting');
-        if (complete.state === 'reporting') expect(complete.sample.limits?.inotify).toEqual({ used: 2, max: 100 });
+        await mkdir(join(f.root, '/data'), { recursive: true });
+        await f.put('/proc/self/mountinfo', [
+            '1 0 8:1 / / rw - ext4 /dev/sda rw',
+            '2 1 8:2 / /data rw - ext4 /dev/sdb rw',
+        ].join('\n'));
+        const statfs = vi.fn(async (path: string) => ({
+            bsize: 4096,
+            blocks: path.endsWith('/data') ? 2_000 : 1_000,
+            bfree: 500, bavail: 400, files: 100, ffree: 50,
+        }));
+        const withHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/data/alice', statfs });
+        const homeResult = await withHome.read(input(0));
+        expect(homeResult.state).toBe('reporting');
+        if (homeResult.state === 'reporting') expect(homeResult.host.diskTotalBytes).toBe(2_000 * 4096);
+        expect(statfs).toHaveBeenCalledTimes(2);
+
+        const withoutHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/unmounted/alice', statfs });
+        const rootResult = await withoutHome.read(input(0));
+        expect(rootResult.state).toBe('reporting');
+        if (rootResult.state === 'reporting') expect(rootResult.host.diskTotalBytes).toBe(1_000 * 4096);
+
+        const unavailable = createLinuxMachineVitalsReader({ root: f.root, statfs: async () => { throw new Error('EACCES'); } });
+        const unavailableResult = await unavailable.read(input(0));
+        expect(unavailableResult.state).toBe('reporting');
+        if (unavailableResult.state === 'reporting') expect(unavailableResult.host.diskTotalBytes).toBeUndefined();
     });
 });

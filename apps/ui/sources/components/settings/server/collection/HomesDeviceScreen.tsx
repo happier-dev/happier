@@ -7,7 +7,6 @@ import { ConnectionStatusControl } from '@/components/navigation/ConnectionStatu
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { homeAdministrationRuntimePath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { LocalRelayAccessControlSection } from '@/components/settings/server/localControl/LocalRelayAccessControlSection';
 import { LocalRelayRuntimeControlSection } from '@/components/settings/server/localControl/LocalRelayRuntimeControlSection';
 import {
     PersonalHomeRuntimeControlSection,
@@ -21,13 +20,12 @@ import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { findPersonalHomeBootstrapCompletedProfile, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
-import { resolveKnownLocalRelayUrl } from '@/sync/domains/server/url/resolveKnownLocalRelayUrl';
+import { findPersonalHomeBootstrapCompletedProfile, resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -71,6 +69,21 @@ export const ServerLocalRuntimeControlSection = React.memo(function ServerLocalR
     );
 });
 
+// Without a Personal Home receipt, this device's controls own signed-in Action admission.
+function DeviceRuntimeControls({ profiles }: Readonly<{ profiles: readonly ServerProfile[] }>) {
+    const router = useRouter();
+    const { operations: deviceRuntimeOperations, searchApproval: runtimeApproval, approvalServerId } = usePersonalHomeRuntimeOperations({ profiles });
+    return (
+        <>
+            <ServerLocalRuntimeControlSection operations={deviceRuntimeOperations} />
+            {runtimeApproval.approvalPending && runtimeApproval.approvalId && approvalServerId ? <ItemGroup>
+                <ActionApprovalPendingNotice testID="device-runtime-files-approval" message={t('secrets.catalog.approvalPending')}
+                    onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(runtimeApproval.approvalId!)}?serverId=${encodeURIComponent(approvalServerId)}`)} />
+            </ItemGroup> : null}
+        </>
+    );
+}
+
 /**
  * Settings → Homes → This device: how this device reaches its Homes — devices waiting for approval,
  * the connection it uses, and the Home runtime it runs itself (desktop app).
@@ -81,21 +94,11 @@ export const HomesDeviceScreen = React.memo(function HomesDeviceScreen() {
     const homeApplicationCarrierEligibility = useLocalSetting('homeApplicationCarrierEligibility');
     const writeSetting = useSettingActionWriter();
     const [connectionDetailsExpanded, setConnectionDetailsExpanded] = React.useState(false);
-    const [localRelayUrl, setLocalRelayUrl] = React.useState<string | null>(null);
-    const knownLocalRelayUrl = React.useMemo(() => resolveKnownLocalRelayUrl({
-        activeServerUrl: controller.activeServerUrl,
-        activeLocalRelayUrl: controller.activeLocalRelayUrl,
-    }), [controller.activeLocalRelayUrl, controller.activeServerUrl]);
     // The managed Personal Home this desktop runs is administered from its Home console (Runtime).
     const personalHomeProfile = React.useMemo(
         () => findPersonalHomeBootstrapCompletedProfile(controller.servers),
         [controller.servers],
     );
-    const { operations: deviceRuntimeOperations, searchApproval: runtimeApproval, approvalServerId } = usePersonalHomeRuntimeOperations({ profiles: controller.servers });
-    const handleLocalRelayStatusChange = React.useCallback((status: Readonly<{ relayUrl: string }> | null | undefined) => {
-        const next = typeof status?.relayUrl === 'string' && status.relayUrl.trim().length > 0 ? status.relayUrl.trim() : null;
-        setLocalRelayUrl((current) => (current === next ? current : next));
-    }, []);
 
     return (
         <ItemList>
@@ -131,8 +134,6 @@ export const HomesDeviceScreen = React.memo(function HomesDeviceScreen() {
                             testID="settings.server.connectionDetails.header"
                             {...state.headerProps}
                             title={t('server.homes.connectionDetails')}
-                            rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-                            showChevron={false}
                         />
                     )}
                 >
@@ -152,19 +153,7 @@ export const HomesDeviceScreen = React.memo(function HomesDeviceScreen() {
                         />
                     </ItemGroup>
                 ) : (
-                    // Without a Personal Home receipt, controls stay on this device's page.
-                    // Signed-in admission still belongs to its active Account.
-                    <>
-                        <ServerLocalRuntimeControlSection
-                            onStatusChange={handleLocalRelayStatusChange}
-                            operations={deviceRuntimeOperations}
-                        />
-                        {runtimeApproval.approvalPending && runtimeApproval.approvalId && approvalServerId ? <ItemGroup>
-                            <ActionApprovalPendingNotice testID="device-runtime-files-approval" message={t('secrets.catalog.approvalPending')}
-                                onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(runtimeApproval.approvalId!)}?serverId=${encodeURIComponent(approvalServerId)}`)} />
-                        </ItemGroup> : null}
-                        <LocalRelayAccessControlSection upstreamUrl={localRelayUrl ?? knownLocalRelayUrl} />
-                    </>
+                    <DeviceRuntimeControls profiles={controller.servers} />
                 )
             ) : Platform.OS === 'web' ? null : (
                 <ItemGroup title={t('settingsAgents.localControlTitle')}>

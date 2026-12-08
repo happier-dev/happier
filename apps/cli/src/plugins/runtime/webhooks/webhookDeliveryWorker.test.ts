@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import tweetnacl from 'tweetnacl';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import {
@@ -92,18 +94,28 @@ describe('plugin webhook claimed delivery worker', () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it.each(['plain', 'e2ee'] as const)('drops retired %s stored content while dispatching the same-plugin Action and settling only the renewed lease', async mode => {
+  it.each([
+    ['plain', 'github_hmac_sha256_v1'], ['legacy', 'github_hmac_sha256_v1'], ['dataKey', 'github_hmac_sha256_v1'],
+    ['rotated', 'github_hmac_sha256_v1'], ['rotated', 'capabilityUrl_v1'],
+    ['plain', 'capabilityUrl_v1'], ['legacy', 'capabilityUrl_v1'], ['dataKey', 'capabilityUrl_v1'],
+  ] as const)('drops retired %s %s stored content while dispatching the same-plugin Action and settling only the renewed lease', async (mode, verifier) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const secret = new Uint8Array(32).fill(7);
-    const retainedContent = { ...content, retired: true,
-      headers: content.headers.map(header => ({ ...header, retired: true })),
-      verified: { ...content.verified, retired: true },
+    const selectedContent = verifier === 'capabilityUrl_v1' ? { ...content, headers: [],
+      verified: { verifier, providerDeliveryId: content.verified.providerDeliveryId } } : content;
+    const retainedContent = { ...selectedContent, retired: true,
+      headers: selectedContent.headers.map(header => ({ ...header, retired: true })),
+      verified: { ...selectedContent.verified, retired: true },
     };
     expect(PluginWebhookDeliveryContentV1Schema.safeParse(retainedContent).success).toBe(false);
+    // The server seals to the Account content public key: the recovery-secret
+    // derived content key pair (legacy) or the data-key machine key pair.
+    const accountContentSecretKey = mode === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(secret) : secret;
+    const accountContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountContentSecretKey).publicKey;
     const sealedContent = Buffer.from(sealBoxBundle({
       plaintext: new TextEncoder().encode(JSON.stringify(retainedContent)),
-      recipientPublicKey: deriveBoxPublicKeyFromSeed(secret),
+      recipientPublicKey: accountContentPublicKey,
       randomBytes: length => new Uint8Array(length).fill(3),
     })).toString('base64');
     const renew = vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: 120_000 }));
@@ -112,7 +124,6 @@ describe('plugin webhook claimed delivery worker', () => {
     const detachedReadGate = new Promise<void>((resolve) => { releaseDetachedRead = resolve; });
     let detachedReference: ReturnType<typeof readCurrentPluginWebhookInvocationReferenceV1> = null;
     const execute = vi.fn(async (_actionId: string, input: unknown) => {
-      expect(input).not.toHaveProperty('endpoint.webhookEndpointId');
       observedReference = readCurrentPluginWebhookInvocationReferenceV1();
       void detachedReadGate.then(() => {
         detachedReference = readCurrentPluginWebhookInvocationReferenceV1();
@@ -141,12 +152,21 @@ describe('plugin webhook claimed delivery worker', () => {
         pluginVersion: '1.0.0',
         target,
       },
-      credentials: { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy', secret } },
+      credentials: { token: 'token', encryption: mode === 'plain' ? null
+        : mode === 'legacy' ? { type: 'legacy', secret }
+          : mode === 'rotated' ? { type: 'legacy', secret: new Uint8Array(32).fill(11),
+            recoveryLocator: new Uint8Array(32).fill(12), legacyContentKey: accountContentSecretKey }
+            : { type: 'dataKey', publicKey: accountContentPublicKey, machineKey: secret } },
       transport: { renew, complete, fail },
       execute,
     })).resolves.toEqual({ kind: 'settled', state: 'succeeded' });
 
     expect(execute).toHaveBeenCalledWith('acme.github/handle-webhook', expect.objectContaining({
+      endpoint: {
+        webhookContribution: { pluginId: 'acme.github', localId: 'github-events' },
+        sourceInstanceId: 'source-1',
+        webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+      },
       delivery: expect.objectContaining({ deliveryId: 'delivery-1', attempt: 1 }),
       request: expect.objectContaining({ rawBodyBase64: 'e30=' }),
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -491,8 +511,9 @@ describe('plugin webhook claimed delivery worker', () => {
 
   it('settles an abort-ignoring canonical Action at its deadline, withdraws currentness, and records a typed retry', async () => {
     vi.useFakeTimers();
+    const leaseExpiresAtMs = 120_000;
     vi.setSystemTime(0);
-    const renew = vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: 120_000 }));
+    const renew = vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: leaseExpiresAtMs }));
     const fail = vi.fn(async () => ({ kind: 'settled' as const, state: 'queued' as const }));
     const complete = vi.fn();
     let referenceBeforeDeadline: ReturnType<typeof readCurrentPluginWebhookInvocationReferenceV1> = null;
@@ -501,6 +522,7 @@ describe('plugin webhook claimed delivery worker', () => {
     const action = createPluginActionInvocation({
       pluginId: 'acme.github',
       localId: 'handle-webhook',
+      declaration: { readOnly: true },
       occurrenceSignal: generation.signal,
       isCurrent: () => true,
     });
@@ -535,17 +557,18 @@ describe('plugin webhook claimed delivery worker', () => {
         replay: 0,
         receivedAtMs: 1,
         envelope: { t: 'plain', v: content },
-        lease: { leaseId: 'lease-deadline', revision: 7, firstClaimAtMs: 0, expiresAtMs: 120_000, maxClaimUntilMs: 600_000 },
+        lease: { leaseId: 'lease-deadline', revision: 7, firstClaimAtMs: 0, expiresAtMs: leaseExpiresAtMs, maxClaimUntilMs: 600_000 },
         pluginVersion: '1.0.0',
         target,
       },
       credentials: { token: 'token', encryption: null },
       transport: { renew, complete, fail },
       execute,
-      handlerDeadlineMs: 10,
     });
 
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(leaseExpiresAtMs - 2);
+    expect(fail).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     await expect(processing).resolves.toEqual({ kind: 'settled', state: 'queued' });
     expect(referenceBeforeDeadline).toMatchObject({ deliveryId: 'delivery-deadline' });
     expect(referenceAfterDeadline).toBeNull();
@@ -571,6 +594,7 @@ describe('plugin webhook claimed delivery worker', () => {
     const action = createPluginActionInvocation({
       pluginId: 'acme.github',
       localId: 'handle-webhook',
+      declaration: { readOnly: true },
       occurrenceSignal: generation.signal,
       isCurrent: () => true,
     });

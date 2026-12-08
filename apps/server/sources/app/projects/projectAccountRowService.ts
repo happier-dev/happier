@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
     PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1,
+    PROJECT_ACCOUNT_ROW_DEFAULT_LIST_KINDS_V1,
     ProjectAccountRowChangeHintV1Schema,
     ProjectAccountRowMutationRequestV1Schema,
     assertProjectAccountRowContentForModeV1,
@@ -16,12 +19,15 @@ import {
     type ProjectAccountRowReadResponseV1,
     type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import {
     listReservedAccountScopedKvRowsInTx,
-    mutateReservedAccountScopedKvRowInTx,
-    readReservedAccountScopedKvRowInTx,
+    mutateReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowInSnapshot,
+    readReservedAccountScopedKvRowsWithModeInTx,
+    type ReservedAccountScopedKvRowDomain,
 } from '@/app/kv/reservedAccountScopedKvRow';
 import { inTx, transactionResult, type Tx } from '@/storage/inTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
@@ -36,24 +42,42 @@ export async function markProjectAccountRowChangedInTx(tx: Tx, input: Readonly<{
 }
 
 export async function readProjectAccountRowInTx(tx: Tx, input: Readonly<{ accountId: string; key: ProjectAccountRowKeyV1; includeAuthoringSession?: true }>): Promise<ProjectAccountRowReadResponseV1> {
-    const result = await readReservedAccountScopedKvRowInTx(tx, {
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, {
         accountId: input.accountId, physicalKey: buildProjectAccountRowPhysicalKeyV1(input.key), domain: projectAccountRowStorageDomain(input.key),
     });
     if (result.status !== 'present') return result;
     return { status: 'present', row: projectAccountRowFromStorage({ ...input, revision: result.revision, envelope: result.envelope }) };
 }
 
+type ProjectAccountRowListInput = Readonly<{ accountId: string }> & ProjectAccountRowListRequestV1;
+type ProjectAccountRowListWithValidator = (ProjectAccountRowListResponseV1 & Readonly<{ validator?: string }>)
+    | Readonly<{ status: 'not-modified'; validator: string }>;
+const projectRowValidatorPrefix = 'W/"project-rows-v1-';
+
 /** A complete selected census; selected invalid retained content refuses rather than disappearing. */
-export async function listProjectAccountRowsInTx(tx: Tx, input: Readonly<{ accountId: string }> & ProjectAccountRowListRequestV1): Promise<ProjectAccountRowListResponseV1> {
-    const kinds = [...new Set(input.kinds ?? ['workspace-ref', 'relationship-graph', 'project-organization'])];
+export function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput): Promise<ProjectAccountRowListResponseV1>;
+export function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput, withValidator: true): Promise<ProjectAccountRowListWithValidator>;
+export async function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput, withValidator?: true): Promise<ProjectAccountRowListWithValidator> {
+    const kinds: readonly ProjectAccountRowKeyV1['kind'][] = [...new Set(input.kinds ?? PROJECT_ACCOUNT_ROW_DEFAULT_LIST_KINDS_V1)];
     const physicalPrefixes = kinds.map(kind => {
         if (kind === 'relationship-graph') return buildProjectAccountRowPhysicalKeyV1({ kind });
-        const family = kind === 'workspace-ref' ? 'ref' : 'organization';
+        // One services row per Home: its key ends at the Home id.
+        if (kind === 'services-organization') return input.serverId
+            ? buildProjectAccountRowPhysicalKeyV1({ kind, serverId: input.serverId }) : `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}services/`;
+        const family = kind === 'workspace-ref' ? 'ref' : kind === 'project-session-defaults' ? 'session-defaults' : 'organization';
         return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}${family}/${input.serverId ? `${encodeURIComponent(input.serverId)}/` : ''}`;
     });
     const result = await listReservedAccountScopedKvRowsInTx(tx, {
         accountId: input.accountId, physicalPrefix: PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, domain: projectAccountRowStorageDomain(),
-        ...(input.kinds !== undefined || input.serverId !== undefined ? { physicalPrefixes } : {}),
+        physicalPrefixes,
+        ...(withValidator ? { conditional: {
+            ...(input.validator ? { current: input.validator } : {}),
+            validator: (mode, revisions) => `${projectRowValidatorPrefix}${createHash('sha256').update(JSON.stringify([
+                'row-revisions', input.accountId, [...kinds].sort(), input.serverId ?? null, input.includeAuthoringSession === true, mode,
+                revisions.map(row => [row.key, row.version, row.id, row.updatedAt.getTime()]),
+            ])).digest('hex')}"`,
+            unchanged: (validator: string) => ({ status: 'not-modified' as const, validator }),
+        } } : {}),
     });
     if (result.status !== 'listed') return result;
     const rows: ProjectAccountRowV1[] = [];
@@ -70,7 +94,7 @@ export async function listProjectAccountRowsInTx(tx: Tx, input: Readonly<{ accou
         rows.push(projectAccountRowFromStorage({ key, revision: row.revision, envelope: row.envelope,
             includeAuthoringSession: input.includeAuthoringSession }));
     }
-    return { status: 'listed', rows, coverage: 'complete' };
+    return { status: 'listed', rows, coverage: 'complete', ...(result.validator ? { validator: result.validator } : {}) };
 }
 
 class ProjectAccountRowTransactionAbort extends Error {
@@ -79,9 +103,9 @@ class ProjectAccountRowTransactionAbort extends Error {
 function abort(result: ProjectAccountRowFailureV1): never { throw new ProjectAccountRowTransactionAbort(result); }
 type ReadyRow = Extract<ProjectAccountRowReadResponseV1, { status: 'present' | 'deleted' | 'absent' }>;
 function revisionOf(row: ReadyRow): number { return row.status === 'present' ? row.row.revision : row.status === 'deleted' ? row.revision : -1; }
-function plainRefTopology(content: ProjectAccountRowContentV1 | null) {
+function plainRefAddress(content: ProjectAccountRowContentV1 | null) {
     if (content?.t !== 'plain' || !('rootPath' in content.v.value)) return null;
-    return { rootPath: content.v.value.rootPath, machineId: content.v.value.machineId };
+    return workspaceAddressFromRefV2(content.v.value);
 }
 
 /**
@@ -100,12 +124,36 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
             if (fence.status === 'account_inconsistent') abort({ status: 'account-inconsistent', reason: fence.reason });
             const mode = fence.account.currentness.encryptionMode;
             const keys = new Set<string>();
+            const keyByPhysical = new Map<string, ProjectAccountRowKeyV1>();
+            const domainByPhysical = new Map<string, ReturnType<typeof projectAccountRowStorageDomain>>();
+            const readItems: Array<{ physicalKey: string; domain: ReturnType<typeof projectAccountRowStorageDomain> }> = [];
+            const registerReadKey = (key: ProjectAccountRowKeyV1) => {
+                const identity = buildProjectAccountRowPhysicalKeyV1(key);
+                if (!domainByPhysical.has(identity)) {
+                    const domain = projectAccountRowStorageDomain(key);
+                    domainByPhysical.set(identity, domain);
+                    keyByPhysical.set(identity, key);
+                    readItems.push({ physicalKey: identity, domain });
+                }
+                return identity;
+            };
+            for (const mutation of request.mutations) registerReadKey(mutation.key);
+            for (const expected of request.expectedRefs) registerReadKey(expected.key);
+            const preloaded = await readReservedAccountScopedKvRowsWithModeInTx(tx, {
+                accountId: input.accountId,
+                mode,
+                items: readItems,
+            });
             const current = new Map<string, ReadyRow>();
-            const read = async (key: ProjectAccountRowKeyV1): Promise<ReadyRow> => {
+            const read = (key: ProjectAccountRowKeyV1): ReadyRow => {
                 const identity = buildProjectAccountRowPhysicalKeyV1(key);
                 const cached = current.get(identity);
                 if (cached) return cached;
-                const row = await readProjectAccountRowInTx(tx, { accountId: input.accountId, key, includeAuthoringSession: true });
+                const raw = preloaded.get(identity);
+                if (!raw) throw new Error('Preloaded Project Account row missing');
+                const row: ProjectAccountRowReadResponseV1 = raw.status === 'present'
+                    ? { status: 'present', row: projectAccountRowFromStorage({ key, includeAuthoringSession: true, revision: raw.revision, envelope: raw.envelope }) }
+                    : raw;
                 if (row.status !== 'present' && row.status !== 'absent' && row.status !== 'deleted') abort(row);
                 current.set(identity, row);
                 return row;
@@ -131,35 +179,57 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
                         catch { abort({ status: 'invalid-stored-content' }); }
                     }
                 }
-                const row = await read(mutation.key);
+                const row = read(mutation.key);
                 checkRevision(mutation.key, row, mutation.expectedRevision);
                 if (mutation.key.kind === 'workspace-ref') {
-                    const previous = row.status === 'present' ? plainRefTopology(row.row.content) : null;
-                    const next = plainRefTopology(mutation.content);
+                    const previous = row.status === 'present' ? plainRefAddress(row.row.content) : null;
+                    const next = plainRefAddress(mutation.content);
                     if (mutation.content === null || row.status !== 'present' || (previous && next
-                        && (previous.rootPath !== next.rootPath || previous.machineId !== next.machineId))) needsGraph = true;
+                        && !isDeepStrictEqual(previous, next))) needsGraph = true;
                 }
             }
             if (needsGraph && !hasGraph) abort({ status: 'graph-required' });
-            for (const expected of request.expectedRefs) checkRevision(expected.key, await read(expected.key), expected.expectedRevision);
-            const rows: ProjectAccountRowV1[] = [];
-            let resolveCursor = () => 0;
-            for (const mutation of request.mutations) {
-                const previous = current.get(buildProjectAccountRowPhysicalKeyV1(mutation.key));
-                const authoringSession = previous?.status === 'present' ? previous.row.authoringSession : undefined;
-                const result = await mutateReservedAccountScopedKvRowInTx(tx, {
-                    accountId: input.accountId, physicalKey: buildProjectAccountRowPhysicalKeyV1(mutation.key),
-                    expectedRevision: mutation.expectedRevision, envelope: mutation.content === null ? null : {
-                        ...mutation.content, ...(authoringSession ? { authoringSession } : {}),
-                    }, domain: projectAccountRowStorageDomain(mutation.key),
-                    markChanged: ({ tx, revision }) => markProjectAccountRowChangedInTx(tx, { accountId: input.accountId, key: mutation.key, revision }),
-                });
-                if (result.status === 'conflict') abort({ ...result, key: mutation.key });
-                if (result.status !== 'updated') abort(result);
-                resolveCursor = () => result.resolveResult().cursor;
-                rows.push({ key: mutation.key, revision: result.revision, content: mutation.content });
+            for (const expected of request.expectedRefs) checkRevision(expected.key, read(expected.key), expected.expectedRevision);
+            if (request.mutations.length === 0) {
+                return transactionResult(() => ({ status: 'updated' as const, rows: [], cursor: 0 }));
             }
-            return transactionResult(() => ({ status: 'updated' as const, rows, cursor: resolveCursor() }));
+            const batchResult = await mutateReservedAccountScopedKvRowsInTx(tx, {
+                accountId: input.accountId,
+                fence,
+                mutations: request.mutations.map(mutation => {
+                    const physicalKey = buildProjectAccountRowPhysicalKeyV1(mutation.key);
+                    const previous = current.get(physicalKey);
+                    const authoringSession = previous?.status === 'present' ? previous.row.authoringSession : undefined;
+                    return {
+                        physicalKey,
+                        expectedRevision: mutation.expectedRevision,
+                        envelope: mutation.content === null ? null : {
+                            ...mutation.content, ...(authoringSession ? { authoringSession } : {}),
+                        },
+                        domain: domainByPhysical.get(physicalKey)! as ReservedAccountScopedKvRowDomain<unknown, unknown>,
+                    };
+                }),
+                markChanged: ({ tx: changeTx, physicalKey, revision }) => markProjectAccountRowChangedInTx(changeTx, {
+                    accountId: input.accountId, key: keyByPhysical.get(physicalKey)!, revision,
+                }),
+            });
+            if (batchResult.status === 'conflict') {
+                const conflictKey = keyByPhysical.get(batchResult.physicalKey) ?? parseProjectAccountRowPhysicalKeyV1(batchResult.physicalKey);
+                if (!conflictKey) throw new Error('Project Account row conflict missing physical key');
+                abort({ status: 'conflict', key: conflictKey, revision: batchResult.revision });
+            }
+            if (batchResult.status !== 'updated') abort(batchResult);
+            const revisionByPhysical = new Map(batchResult.rows.map(row => [row.physicalKey, row.revision] as const));
+            const rows: ProjectAccountRowV1[] = request.mutations.map(mutation => ({
+                key: mutation.key,
+                revision: revisionByPhysical.get(buildProjectAccountRowPhysicalKeyV1(mutation.key))!,
+                content: mutation.content,
+            }));
+            return transactionResult(() => ({
+                status: 'updated' as const,
+                rows,
+                cursor: batchResult.resolveResult().rows.at(-1)?.cursor ?? 0,
+            }));
         });
     } catch (error) {
         if (error instanceof ProjectAccountRowTransactionAbort) return error.result;

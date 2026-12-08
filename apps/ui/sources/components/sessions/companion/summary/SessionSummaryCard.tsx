@@ -1,27 +1,28 @@
 import * as React from 'react';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
-import { I18nManager, Platform, Pressable, View } from 'react-native';
+import { I18nManager, Pressable, View } from 'react-native';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useSessionListRelativeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
-import type { SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
-import type { SessionPermissionAnswer } from '@/sync/ops/sessionPermissionAnswers';
 import { t } from '@/text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
-import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { AppSessionTranscriptSourceProvider, TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { SessionCompanionDensity } from '../state/sessionCompanionPreference';
 import {
@@ -40,20 +41,16 @@ import { SessionSummaryStatusLine } from './SessionSummaryStatusLine';
 /**
  * The first-party Session Summary, recomposed as the Companion's live hero (lab CA).
  *
- * One status line in words with its timer, the ask that is waiting for you with its
- * answers, three facts and the remaining detail rows. Every value comes from the
- * pure projection; answers go through the ONE shared permission-answer owner the
- * caller hands in, and every fact or row opens its EXISTING owning surface. The card
- * never mutates Git, approvals, goals or usage itself.
+ * One status line in words with its timer, the ask that is waiting for you, three
+ * facts and the remaining detail rows. Every value comes from the pure projection; the
+ * ask is drawn by the SAME prompt card as the chat tray and the Inbox, so its choices,
+ * whether they can be given now and why not are decided once by that owner. Every fact
+ * or row opens its EXISTING owning surface. The card never mutates Git, approvals,
+ * goals or usage itself.
  */
 
 export type SessionSummaryDestinationHandlers =
     Partial<Readonly<Record<SessionSummaryDestination, () => void>>>;
-
-export type SessionSummaryAnswerPermission = (
-    request: SessionPendingPermission,
-    answer: SessionPermissionAnswer,
-) => Promise<void>;
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
@@ -65,38 +62,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         marginStart: 23,
     },
-    need: {
-        paddingTop: theme.space.s10,
-        paddingBottom: theme.space.s12,
-        paddingHorizontal: theme.space.s12,
-        borderRadius: 12,
-        backgroundColor: theme.colors.state.warning.background,
-        gap: theme.space.s2,
-    },
-    needHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-    needQuestion: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('body', 'semiBold'),
-        flexShrink: 1,
-    },
-    needReason: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta'),
-        marginStart: 22,
-    },
-    needActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, marginStart: 22, marginTop: theme.space.s8 },
     quietLink: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
-    done: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
-        minHeight: 36,
-        paddingHorizontal: theme.space.s12,
-        borderRadius: 12,
-        backgroundColor: theme.colors.state.success.background,
-    },
-    doneText: {  color: theme.colors.text.primary, ...Typography.variant('meta'), flexShrink: 1 },
-    doneTime: {  color: theme.colors.text.tertiary, ...Typography.variant('meta') },
+    moreWaiting: { alignSelf: 'flex-start' },
     facts: { flexDirection: 'row', gap: theme.space.s6 },
     fact: {
         flex: 1,
@@ -167,18 +134,13 @@ function detailRowLabel(row: SessionSummaryRow): string {
     }
 }
 
-/** The status sentence under the status words (lab CA "Claude paused before step 4 of 5"). */
-function resolveWhatLine(model: SessionSummaryCardModel): string | null {
-    const agent = model.agentLabel ?? t('sessionCompanion.status.agentFallback');
-    if (model.needsYou && model.progress) {
-        return t('sessionCompanion.status.pausedBeforeStep', { agent, ...model.progress });
-    }
-    if (model.progress && model.status?.state === 'thinking') {
-        return t('sessionCompanion.status.stepOfPlan', model.progress);
-    }
-    const work = model.rows.find((row) => row.kind === 'work');
-    if (work?.kind === 'work') return work.label;
-    return null;
+/** Present the Session status facts supplied by awareness. */
+export function resolveSessionSummaryWhatLine(model: SessionSummaryCardModel): string | null {
+    const { nowLine, statusProgress } = model;
+    const progress = statusProgress
+        ? [statusProgress.label, `${statusProgress.done}/${statusProgress.total}`].filter(Boolean).join(' ')
+        : null;
+    return joinHappierFacts(nowLine, progress) || null;
 }
 
 const SummaryStatus = React.memo(function SummaryStatus(props: Readonly<{
@@ -189,11 +151,11 @@ const SummaryStatus = React.memo(function SummaryStatus(props: Readonly<{
     const { model } = props;
     const words = model.needsYou
         ? t('sessionCompanion.status.waitingForYou')
-        : model.status?.statusText ?? t('sessionBoard.companion.summary.title');
-    const what = resolveWhatLine(model);
+        : model.status?.statusText ?? null;
+    const what = resolveSessionSummaryWhatLine(model);
     return (
         <View style={stylesheet.statusBlock}>
-            <SessionSummaryStatusLine words={words} agentId={model.agentId} sinceMs={model.sinceMs}
+            <SessionSummaryStatusLine title={t('sessionBoard.companion.summary.title')} words={words} agentId={model.agentId} sinceMs={model.sinceMs}
                 testID={props.testID} headerAccessory={props.headerAccessory} />
             {what ? (
                 <Text testID={`${props.testID}-what`} style={stylesheet.what} numberOfLines={2}>{what}</Text>
@@ -202,157 +164,39 @@ const SummaryStatus = React.memo(function SummaryStatus(props: Readonly<{
     );
 });
 
-type AskOutcome = Readonly<{ summary: string; answer: SessionPermissionAnswer; atMs: number }>;
-
-/** How long "✓ Allowed … · just now" stays: until the shared relative clock says it is no longer now. */
-const ANSWERED_JUST_NOW_MS = 60_000;
+const NO_PROMPTS: readonly PendingPermissionRequest[] = Object.freeze([]);
 
 /**
- * The waiting ask, answered in place (lab CX): Allow calls the same permission
- * owner as the chat card, the block folds into one confirmation line, and the chat
- * card updates from the same Session state in the same frame.
+ * The ask's transcript source: the Session's own when this card sits in its transcript,
+ * else one for exactly this Session, so an answer always reaches the Session it names.
  */
-const SummaryAsk = React.memo(function SummaryAsk(props: Readonly<{
-    needsYou: NonNullable<SessionSummaryCardModel['needsYou']> | null;
-    offline: boolean;
-    machineName: string | null;
-    answerPermission?: SessionSummaryAnswerPermission;
-    showInChat?: (request: SessionPendingPermission) => void;
-    openApprovals?: () => void;
-    testID: string;
+function SummaryPromptSource(props: Readonly<{
+    sessionId: string;
+    serverId: string | null;
+    readOnly: boolean;
+    children: React.ReactNode;
 }>) {
-    const { theme } = useUnistyles();
-    const [inFlight, setInFlight] = React.useState<SessionPermissionAnswer | null>(null);
-    const [failed, setFailed] = React.useState(false);
-    const [outcome, setOutcome] = React.useState<AskOutcome | null>(null);
-    const nowMs = useSessionListRelativeNowMs(outcome !== null);
-    const candidate = props.needsYou?.request ?? null;
-    const request = candidate && 'requestId' in candidate ? candidate : null;
-    const requestId = request?.requestId ?? null;
-    React.useEffect(() => {
-        // A new ask replaces both the confirmation and any failure for the last one.
-        if (requestId === null) return;
-        setFailed(false);
-        setInFlight(null);
-        setOutcome((current) => (current ? null : current));
-    }, [requestId]);
-
-    const answer = React.useCallback((value: SessionPermissionAnswer) => {
-        if (!request || !props.answerPermission || inFlight) return;
-        setInFlight(value);
-        setFailed(false);
-        props.answerPermission(request, value).then(
-            () => {
-                setOutcome({ summary: request.summary, answer: value, atMs: Date.now() });
-                setInFlight(null);
-            },
-            () => {
-                setFailed(true);
-                setInFlight(null);
-            },
-        );
-    }, [inFlight, props, request]);
-
-    if (!request) {
-        if (!outcome || nowMs - outcome.atMs > ANSWERED_JUST_NOW_MS) return null;
-        return (
-            <View testID={`${props.testID}-answered`} style={stylesheet.done} accessibilityRole="text" accessibilityLiveRegion="polite">
-                <Icon
-                    name={outcome.answer === 'deny' ? 'x-circle' : 'check-circle'}
-                    size={15}
-                    color={outcome.answer === 'deny' ? theme.colors.text.secondary : theme.colors.state.success.foreground}
-                />
-                <Text style={stylesheet.doneText} numberOfLines={1}>
-                    {outcome.answer === 'deny'
-                        ? t('sessionCompanion.ask.denied', { summary: outcome.summary })
-                        : t('sessionCompanion.ask.allowed', { summary: outcome.summary })}
-                </Text>
-                <View style={stylesheet.grow} />
-                <Text style={stylesheet.doneTime}>{t('sessionCompanion.ask.justNow')}</Text>
-            </View>
-        );
-    }
-
-    const canAllow = request.answers.includes('allowOnce');
-    const canDeny = request.answers.includes('deny');
-    const answerable = props.answerPermission !== undefined && (canAllow || canDeny);
-    const reason = failed
-        ? t('sessionCompanion.ask.failed')
-        : answerable
-            ? request.command ?? null
-            : props.offline
-                ? (props.machineName
-                    ? t('sessionCompanion.ask.answerWhenBack', { machine: props.machineName })
-                    : t('sessionCompanion.ask.answerWhenSessionBack'))
-                : t('sessionCompanion.ask.notAllowed');
-    const moreCount = props.needsYou?.moreCount ?? 0;
-    return (
-        <View
-            testID={`${props.testID}-ask`}
-            style={stylesheet.need}
-            accessibilityRole="summary"
-            accessibilityLabel={t('sessionCompanion.ask.groupA11y')}
-        >
-            <View style={stylesheet.needHead}>
-                <Icon name="warning" size={15} color={theme.colors.state.warning.foreground} />
-                <Text style={stylesheet.needQuestion} numberOfLines={2}>
-                    {t('sessionCompanion.ask.question', { summary: request.summary })}
-                </Text>
-            </View>
-            {reason ? (
-                <Text testID={`${props.testID}-ask-reason`} style={stylesheet.needReason} numberOfLines={2}>
-                    {reason}
-                </Text>
-            ) : null}
-            <View style={stylesheet.needActions}>
-                <RoundButton
-                    size="small"
-                    testID={`${props.testID}-allow`}
-                    title={t('sessionCompanion.ask.allow')}
-                    disabled={!answerable || !canAllow || inFlight !== null}
-                    loading={inFlight === 'allowOnce'}
-                    onPress={() => answer('allowOnce')}
-                />
-                <RoundButton
-                    size="small"
-                    display="secondary"
-                    testID={`${props.testID}-deny`}
-                    title={t('sessionCompanion.ask.deny')}
-                    disabled={!answerable || !canDeny || inFlight !== null}
-                    loading={inFlight === 'deny'}
-                    onPress={() => answer('deny')}
-                />
-                <View style={stylesheet.grow} />
-                {moreCount > 0 && props.openApprovals ? (
-                    <Pressable accessibilityRole="link" onPress={props.openApprovals} hitSlop={8}>
-                        <Text style={stylesheet.quietLink}>{t('sessionCompanion.ask.moreWaiting', { count: moreCount })}</Text>
-                    </Pressable>
-                ) : props.showInChat ? (
-                    <Pressable
-                        testID={`${props.testID}-show-in-chat`}
-                        accessibilityRole="link"
-                        onPress={() => props.showInChat?.(request)}
-                        hitSlop={8}
-                    >
-                        <Text style={stylesheet.quietLink}>{t('sessionCompanion.ask.showInChat')}</Text>
-                    </Pressable>
-                ) : null}
-            </View>
-        </View>
-    );
-});
+    const source = useOptionalSessionTranscriptSource();
+    const exact = source !== null && source.sessionId === props.sessionId && source.serverId !== null
+        && props.serverId !== null && areServerProfileIdentifiersEquivalent(source.serverId, props.serverId);
+    return exact
+        ? <TranscriptOriginSourceProvider readOnly={props.readOnly}>{props.children}</TranscriptOriginSourceProvider>
+        : <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.serverId} readOnly={props.readOnly}>
+            {props.children}
+        </AppSessionTranscriptSourceProvider>;
+}
 
 const FACT_ICONS = {
-    subagents: 'robot',
+    runningWork: 'robot',
     changes: 'git-branch',
 } as const satisfies Record<Exclude<SessionSummaryFact['kind'], 'context'>, IconName>;
 
 function factPresentation(fact: SessionSummaryFact): Readonly<{ value: string; label: string; opens: string }> {
     switch (fact.kind) {
-        case 'subagents':
+        case 'runningWork':
             return {
-                value: t('sessionCompanion.facts.subagentsValue', { live: fact.live, total: fact.total }),
-                label: t('sessionCompanion.facts.subagents'),
+                value: String(fact.count),
+                label: t('workStatus.buckets.working'),
                 opens: t('sessionCompanion.facts.opensAgents'),
             };
         case 'changes':
@@ -452,19 +296,16 @@ const DetailRow = React.memo(function DetailRow(props: Readonly<{
     return (
         <Animated.View style={emphasisStyle} testID={`${props.testID}-emphasis`}>
             {props.onPress ? (
-                <Pressable
+                <HappierPressable
                     testID={props.testID}
                     accessibilityRole="button"
                     accessibilityLabel={accessibilityLabel}
                     onPress={props.onPress}
-                    style={({ pressed }) => [
-                        stylesheet.row,
-                        { minHeight: resolveMinimumInteractiveTargetSize(Platform.OS) },
-                        pressed && stylesheet.rowPressed,
-                    ]}
+                    hitReach={{ top: theme.space.s2 / 2, bottom: theme.space.s2 / 2 }}
+                    style={({ pressed }) => [stylesheet.row, pressed && stylesheet.rowPressed]}
                 >
                     {body}
-                </Pressable>
+                </HappierPressable>
             ) : (
                 <View style={stylesheet.row} testID={props.testID}>{body}</View>
             )}
@@ -484,13 +325,16 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
     destinations?: SessionSummaryDestinationHandlers;
     /** Opens the full Companion, where every omitted row stays reachable. */
     onOpenFullSurface?: () => void;
-    /** The shared permission-answer owner, bound to this exact Session by the caller. */
-    answerPermission?: SessionSummaryAnswerPermission;
-    showPermissionInChat?: (request: SessionPendingPermission) => void;
-    /** The owning machine's name, for "You can answer when … is back". */
+    /** The owning machine's name, for the freshness line's "… is offline". */
     machineName?: string | null;
     /** The placement's own controls (reorder, item menu), drawn at the end of the status line. */
     headerAccessory?: React.ReactNode;
+    /**
+     * The host's widget frame draws the status words, its sentence and the freshness line in its header
+     * (the Companion, lab crows B); the card draws the ask and its rows, and no fact cells (the Companion's
+     * sections carry those facts).
+     */
+    statusInFrame?: boolean;
     testID?: string;
 }>) {
     const styles = stylesheet;
@@ -531,64 +375,56 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
         : model.availability === 'locked'
             ? resolveSessionAwarenessContentLabel(model.encryption) ?? t('status.encryptedUnavailable')
             : null;
-    // Session runtime freshness and Machine transport reachability are separate facts.
-    // This is the same scoped, reactive presence owner that Vitals consumes.
-    const { machineReachability } = useSessionMachineReachability(
-        props.session?.id ?? '', props.serverId ?? props.session?.serverId,
-    );
-    const offline = machineReachability === 'unreachable';
+    const ask = model.needsYou;
+    const prompts = React.useMemo(() => (ask === null ? null : ask.request.kind === 'permission'
+        ? { permissions: [ask.request], userActions: NO_PROMPTS }
+        : { permissions: NO_PROMPTS, userActions: [ask.request] }), [ask]);
+    // A host that frames the status itself (the Companion's widget frame) draws the freshness line and
+    // the status words in its own header; the card then draws only the ask and its rows.
+    const ownsStatus = props.statusInFrame !== true;
 
     return (
         <View testID={testID} style={styles.root} accessibilityRole="summary">
-            {exact && model.stale ? (
-                // Retained facts stay at full strength under one freshness line (pane-states "Stale").
-                <SurfaceFreshnessLine
-                    testID={`${testID}-freshness`}
-                    reason={offline && props.machineName
-                        ? t('sessionCompanion.freshness.machineOffline', { machine: props.machineName })
-                        : t('sessionBoard.board.stale')}
-                />
+            {exact && model.stale && ownsStatus ? (
+                <SessionSummaryFreshnessLine model={model} session={props.session} serverId={props.serverId}
+                    machineName={props.machineName ?? null} testID={`${testID}-freshness`} />
             ) : null}
-            {exact ? (
+            {exact && ownsStatus ? (
                 <SummaryStatus model={model} headerAccessory={props.headerAccessory} testID={testID} />
-            ) : props.headerAccessory ? (
+            ) : props.headerAccessory && ownsStatus ? (
                 <View style={styles.statusRow}>
                     <View style={styles.grow} />
                     {props.headerAccessory}
                 </View>
             ) : null}
 
-            {exact && model.needsYou && 'id' in model.needsYou.request && props.session ? (
-                <TranscriptOriginSourceProvider readOnly={props.readOnly === true}>
+            {exact && ask && prompts && props.session ? (
+                <SummaryPromptSource sessionId={props.session.id} serverId={props.serverId ?? props.session.serverId ?? null}
+                    readOnly={props.readOnly === true}>
                     <View style={styles.rows}>
                         <SessionPendingPromptCards
                             testID={`${testID}-ask`}
                             sessionId={props.session.id}
                             serverId={props.serverId ?? props.session.serverId}
                             session={props.session}
-                            permissions={[]}
-                            userActions={[model.needsYou.request]}
+                            permissions={prompts.permissions}
+                            userActions={prompts.userActions}
                         />
-                        {model.needsYou.moreCount > 0 ? (
-                            <Text testID={`${testID}-ask-more-waiting`} style={styles.quietLink}>
-                                {t('sessionCompanion.ask.moreWaiting', { count: model.needsYou.moreCount })}
+                        {ask.moreCount > 0 && props.destinations?.approvals && props.readOnly !== true ? (
+                            <HappierPressable testID={`${testID}-ask-more-waiting`} accessibilityRole="link"
+                                onPress={props.destinations.approvals} style={styles.moreWaiting}>
+                                <Text style={styles.quietLink}>{t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}</Text>
+                            </HappierPressable>
+                        ) : ask.moreCount > 0 ? (
+                            <Text testID={`${testID}-ask-more-waiting`} style={[styles.quietLink, styles.moreWaiting]}>
+                                {t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}
                             </Text>
                         ) : null}
                     </View>
-                </TranscriptOriginSourceProvider>
-            ) : exact ? (
-                <SummaryAsk
-                    needsYou={model.needsYou}
-                    offline={offline}
-                    machineName={props.machineName ?? null}
-                    {...(props.answerPermission ? { answerPermission: props.answerPermission } : {})}
-                    {...(props.showPermissionInChat ? { showInChat: props.showPermissionInChat } : {})}
-                    {...(props.destinations?.approvals ? { openApprovals: props.destinations.approvals } : {})}
-                    testID={testID}
-                />
+                </SummaryPromptSource>
             ) : null}
 
-            {exact && model.facts.length > 0 ? (
+            {exact && ownsStatus && model.facts.length > 0 ? (
                 <View style={styles.facts} testID={`${testID}-facts`}>
                     {model.facts.map((fact) => (
                         <SummaryFactCell
@@ -617,20 +453,17 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
             ) : null}
 
             {exact && visible.hiddenCount > 0 && props.onOpenFullSurface ? (
-                <Pressable
+                <HappierPressable
                     testID={`${testID}-more`}
                     accessibilityRole="button"
                     accessibilityLabel={t('sessionBoard.companion.summary.moreDetailsA11y', { count: visible.hiddenCount })}
                     onPress={props.onOpenFullSurface}
-                    style={({ pressed }) => [
-                        styles.row,
-                        { minHeight: resolveMinimumInteractiveTargetSize(Platform.OS) },
-                        pressed && styles.rowPressed,
-                    ]}
+                    hitReach={{ top: theme.space.s2 / 2, bottom: theme.space.s2 / 2 }}
+                    style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 >
                     <Text style={styles.footerLabel}>{t('sessionBoard.companion.summary.moreDetails')}</Text>
                     <Icon name="caret-right" size={14} color={theme.colors.text.link} mirrored={I18nManager.isRTL} />
-                </Pressable>
+                </HappierPressable>
             ) : null}
 
             {availabilityLabel ? (
@@ -640,5 +473,61 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                 <Text style={styles.stale}>{t('sessionBoard.companion.summary.partial')}</Text>
             ) : null}
         </View>
+    );
+});
+
+/**
+ * When the Session's facts are last-known, and why (lab companion CSp): the Machine's own presence owner
+ * first, else the canonical Session status. Retry re-reads the owner that decided the cause. The one
+ * freshness line for the Session summary, drawn by the card or, in the Companion, under its title. It speaks
+ * only while the Session or its Machine is away; a connected Session that is behind on its reports keeps its
+ * status words alone.
+ */
+export const SessionSummaryFreshnessLine = React.memo(function SessionSummaryFreshnessLine(props: Readonly<{
+    model: SessionSummaryCardModel;
+    session?: Session;
+    serverId?: string | null;
+    machineName: string | null;
+    /** `chip`: one quiet line under a column's title (the Companion); `line` (default): the card's strip. */
+    presentation?: 'line' | 'chip';
+    testID: string;
+}>) {
+    const { model } = props;
+    // Session runtime freshness and Machine transport reachability are separate facts.
+    const { machineReachability, machineLastSeenAt } = useSessionMachineReachability(
+        props.session?.id ?? '', props.serverId ?? props.session?.serverId,
+    );
+    const offline = machineReachability === 'unreachable';
+    // The freshness line says when and why (lab companion CSp): the Machine's own presence owner
+    // first, else the canonical Session status. Retry re-reads the owner that decided the cause.
+    const machineCause = offline && Boolean(props.machineName);
+    const sessionAway = model.status?.state === 'disconnected' || model.status?.state === 'recoverable_unservable';
+    const freshnessReason = machineCause
+        ? t('sessionCompanion.freshness.machineOffline', { machine: props.machineName ?? '' })
+        : sessionAway
+            ? t('sessionCompanion.freshness.sessionDisconnected')
+            : t('sessionCompanion.freshness.waitingForUpdates');
+    const freshnessAsOf = machineCause ? machineLastSeenAt ?? model.asOfMs ?? null : model.asOfMs ?? null;
+    const [retrying, setRetrying] = React.useState(false);
+    const retryServerId = props.serverId ?? props.session?.serverId ?? undefined;
+    const retryFreshness = React.useCallback(() => {
+        if (retrying) return;
+        setRetrying(true);
+        const refresh = machineCause
+            ? sync.refreshMachines(retryServerId ? { serverId: retryServerId } : undefined)
+            : sync.refreshSessions();
+        fireAndForget(refresh.finally(() => setRetrying(false)), { tag: 'SessionSummaryCard.retryFreshness' });
+    }, [machineCause, retryServerId, retrying]);
+
+    if (!offline && !sessionAway) return null;
+    return (
+        <SurfaceFreshnessLine
+            testID={props.testID}
+            asOf={freshnessAsOf}
+            reason={freshnessReason}
+            busy={retrying}
+            action={{ label: t('common.retry'), onPress: retryFreshness }}
+            {...(props.presentation === 'chip' ? { presentation: 'chip' as const } : {})}
+        />
     );
 });

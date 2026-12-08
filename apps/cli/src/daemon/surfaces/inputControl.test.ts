@@ -1,8 +1,55 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSurfaceInputControl } from './inputControl';
+import { createSurfaceInputControl, type SurfaceInputCompletion } from './inputControl';
 
 describe('surface input control', () => {
+  it('publishes only public control transitions, preserving effect and uncertainty changes', async () => {
+    const statuses: ReturnType<ReturnType<typeof createSurfaceInputControl>['getStatus']>[] = [];
+    const control = createSurfaceInputControl({ onStatusChange: () => statuses.push(control.getStatus()) });
+    control.observe(0);
+    control.observe(0);
+    expect(statuses).toHaveLength(0);
+    await control.takeOver();
+    await control.takeOver();
+    expect(statuses).toHaveLength(1);
+    control.handBack();
+    control.handBack();
+    expect(statuses).toHaveLength(2);
+    control.observe(control.getStatus().controlEpoch);
+    await control.execute({ requestedBy: 'agent', effect: async () => undefined, classifyCompletion: () => 'unknown' });
+    expect(statuses.slice(-2)).toMatchObject([{ controller: 'agent', uncertain: false }, { controller: 'idle', uncertain: true }]);
+    await control.takeOver();
+    control.observe(control.getStatus().controlEpoch);
+    expect(statuses.at(-1)).toMatchObject({ controller: 'human', uncertain: false });
+  });
+  it('admits observation-independent effects without clearing observation or bypassing human recovery and confidentiality', async () => {
+    const control = createSurfaceInputControl({ requireObservation: true });
+    const input = { requestedBy: 'agent', requiresObservation: false,
+      effect: async () => 'navigate', classifyCompletion: (): SurfaceInputCompletion => 'known' } as const;
+    expect(await control.execute(input)).toMatchObject({ ok: true, value: 'navigate' });
+    expect(control.getAdmissionFailure('agent')).toBe('observation_required');
+    await control.takeOver();
+    expect(await control.execute(input)).toMatchObject({ ok: false, errorCode: 'human_interrupted' });
+    control.handBack();
+    expect(await control.execute(input)).toMatchObject({ ok: false, errorCode: 'observation_required' });
+    expect(control.observe(control.getStatus().controlEpoch)).toBe(true);
+    expect(await control.execute({ ...input, classifyCompletion: () => 'unknown' })).toMatchObject({ ok: true });
+    expect(await control.execute(input)).toMatchObject({ ok: false, errorCode: 'uncertain' });
+    await control.beginConfidentialityHold();
+    expect(await control.execute(input)).toMatchObject({ ok: false, errorCode: 'observation_held' });
+    await control.close();
+    expect(await control.execute(input)).toMatchObject({ ok: false, errorCode: 'closed' });
+  });
+
+  it('owns the typed observation refusal while preserving human input during a hold', async () => {
+    const control = createSurfaceInputControl();
+    await control.beginConfidentialityHold();
+    expect(control.getObservationFailure('agent')).toBe('observation_held');
+    expect(control.getObservationFailure('human')).toBeUndefined();
+    expect(control.getAdmissionFailure('agent')).toBe('observation_held');
+    expect(await control.execute({ requestedBy: 'human', effect: async () => 'typed', classifyCompletion: () => 'known' }))
+      .toMatchObject({ ok: true, value: 'typed' });
+  });
   it('drains queued observations and capture before confidential input while retaining human admission', async () => {
     const control = createSurfaceInputControl();
     let finishRead: (value: string) => void = () => undefined;
@@ -14,7 +61,7 @@ describe('surface input control', () => {
     const hold = control.beginConfidentialityHold().then(() => { drained = true; });
     expect(control.isObservationHeld()).toBe(true);
     expect(control.clearConfidentialityHold()).toBe(false);
-    expect(control.getAdmissionFailure('agent')).toBe('observation_required');
+    expect(control.getAdmissionFailure('agent')).toBe('observation_held');
     expect(control.getAdmissionFailure('human')).toBeUndefined();
     expect(await control.observeWhile(async () => 'fixture-secret')).toBeUndefined();
     finishRead('fixture-secret');

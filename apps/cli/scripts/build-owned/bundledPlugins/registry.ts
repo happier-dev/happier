@@ -3,13 +3,16 @@ import {
   manifestDeclaresDaemonEntrypoint,
   readManifestContributionArray,
   readRequiredContributionId,
-  renderCompactJsonLiteral,
   renderJsonLiteral,
 } from './literals.ts';
 import type {
   BundledFirstPartyAgentRegistrationIdentity,
   BundledPluginPackage,
 } from './projectionFacts.ts';
+import { renderCliBundledAgentRegistrationBindingsTs } from './agentRegistrationBindings.ts';
+export { renderCliBundledAgentRegistrationBindingsTs } from './agentRegistrationBindings.ts';
+export { renderCliBundledPluginManifestAssets } from './manifestAssets.ts';
+import { bundledPluginManifestAssetRelativePath } from './manifestAssetPath.mjs';
 import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
 
 // The publisher's source loader must be active before linking Protocol's .js
@@ -23,7 +26,6 @@ const actionCliHelpDeclarations = listCompiledActionCliCommands().map((command) 
   projectActionCliHelpDeclaration(command, readActionCliPresentationEnvelopeKind(command))
 ));
 const { projectManifestAgentFields } = await import('../../../src/plugins/projection/registry/projectManifestAgentFields.ts');
-const { projectBuiltInAgentFields } = await import('../../../src/plugins/projection/registry/builtIn/agentIdentity.ts');
 const { readResolvedAgentTitle } = await import('../../../src/plugins/projection/registry/agentCommandTitle.ts');
 const { listAgentExecutionTargetsV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
 const { AGENT_PERMISSION_INTENTS_V1 } = await import('@happier-dev/protocol/runtime/permissionIntentV1');
@@ -33,17 +35,39 @@ const { projectPluginCommandDeclarations } = await import('../../../src/cli/plug
 const { assertActionCommandPathsFitStaticRegistry } = await import('../../../src/cli/commandDescriptors.ts');
 
 
-export function bundledPluginManifestAssetRelativePath(pluginPackageId: string): string {
-  return `assets/bundled-plugin-manifests/${pluginPackageId}.json`;
+const actionCommandPaths = listCompiledActionCliCommands().map((command) => ({
+  actionId: command.actionId, path: command.path, visibility: command.visibility, pattern: actionCliCommandPattern(command),
+}));
+assertActionCommandPathsFitStaticRegistry(actionCommandPaths);
+
+/** Startup only needs root reservations and whether argv can match a published pattern. */
+function projectActionCommandRoots() {
+  const roots = new Map<string, { hasRootCommand: boolean; secondWords: Set<string> | null }>();
+  for (const { path, pattern } of actionCommandPaths) {
+    const [root] = path;
+    if (!root || pattern[0] !== root) {
+      throw new Error('Published Action CLI commands must begin with a fixed command root.');
+    }
+    const route = roots.get(root) ?? { hasRootCommand: false, secondWords: new Set<string>() };
+    if (path.length === 1) route.hasRootCommand = true;
+    if (typeof pattern[1] !== 'string') route.secondWords = null;
+    else route.secondWords?.add(pattern[1]);
+    roots.set(root, route);
+  }
+  return Object.fromEntries([...roots.keys()].sort().map((root) => {
+    const route = roots.get(root)!;
+    return [root, {
+      hasRootCommand: route.hasRootCommand,
+      secondWords: route.secondWords === null ? null : [...route.secondWords],
+    }];
+  }));
 }
+
+export { bundledPluginManifestAssetRelativePath };
 
 export function renderCliBundledPluginManifestEntriesTs(params: Readonly<{
   pluginPackages: readonly BundledPluginPackage[];
 }>): string {
-  const actionCommandPaths = listCompiledActionCliCommands().map((command) => ({
-    actionId: command.actionId, path: command.path, visibility: command.visibility, pattern: actionCliCommandPattern(command),
-  }));
-  assertActionCommandPathsFitStaticRegistry(actionCommandPaths);
   const metadata = params.pluginPackages.map((entry) => {
     const manifestAgent = readManifestContributionArray(entry.manifest, 'agents')[0];
     const manifestAgentId = manifestAgent === undefined
@@ -119,6 +143,12 @@ export function renderCliBundledPluginManifestEntriesTs(params: Readonly<{
   lines.push(']);');
   lines.push('');
   lines.push('');
+  lines.push('export const BUNDLED_FIRST_PARTY_PROVIDER_PLUGIN_IDS: readonly string[] = Object.freeze([');
+  for (const entry of params.pluginPackages) {
+    if (readManifestContributionArray(entry.manifest, 'providers').length > 0) lines.push(`  ${JSON.stringify(entry.pluginId)},`);
+  }
+  lines.push(']);');
+  lines.push('');
   lines.push('/** Narrow build-time projection; executable and schema graphs remain demand-loaded. */');
   lines.push("import type { BundledPluginCommandMetadata } from '../../../../cli/commandDescriptors';");
   lines.push('export const BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA: readonly BundledPluginCommandMetadata[] = Object.freeze(');
@@ -126,35 +156,33 @@ export function renderCliBundledPluginManifestEntriesTs(params: Readonly<{
     manifest: entry.manifest,
     provenance: 'first_party',
     source: { kind: 'bundled' },
-    ...(entry.agentId ? { bundledAgentId: entry.agentId } : {}),
   })))});`);
   lines.push('');
-  lines.push("import type { ActionCliCommandPathDeclaration } from '../../../../cli/actions/commandPatterns';");
-  lines.push('export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDeclaration[] = Object.freeze(');
-  lines.push(`${JSON.stringify(actionCommandPaths)});`);
+  lines.push('export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<{ hasRootCommand: boolean; secondWords: readonly string[] | null }>>> = Object.freeze(');
+  lines.push(`${JSON.stringify(projectActionCommandRoots(), null, 2)});`);
   lines.push('');
   return lines.join('\n');
-}
-
-/** The same normalized declarations, stored outside the eagerly imported module. */
-export function renderCliBundledPluginManifestAssets(params: Readonly<{
-  pluginPackages: readonly BundledPluginPackage[];
-}>): readonly Readonly<{ relativePath: string; out: string }>[] {
-  return params.pluginPackages.map((entry) => ({
-    relativePath: bundledPluginManifestAssetRelativePath(entry.pluginPackageId),
-    out: `${renderCompactJsonLiteral(entry.manifest)}\n`,
-  }));
 }
 
 /** Demand-only help models from the existing compiler; never eager root metadata. */
 export function renderCliBundledActionCliHelpAssets(params: Readonly<{ pluginPackages: readonly BundledPluginPackage[] }>): readonly Readonly<{ relativePath: string; out: string }>[] {
   const agents = params.pluginPackages.flatMap((plugin) => (plugin.manifest.contributes.agents ?? []).flatMap((definition) => {
     const fields = projectManifestAgentFields({ definition, pluginId: plugin.pluginId, provenance: 'first_party', source: { kind: 'bundled' } });
-    const projected = projectBuiltInAgentFields(fields, plugin.agentId ?? fields.id);
-    if (projected.identity && listAgentExecutionTargetsV1(projected.identity).length === 0) return [];
-    return [{ id: projected.id, pluginId: plugin.pluginId, identity: projected.identity, title: readResolvedAgentTitle(projected), runtimeSpec: projected.runtimeSpec ?? null }];
+    if (fields.identity && listAgentExecutionTargetsV1(fields.identity).length === 0) return [];
+    return [{ id: fields.id, pluginId: plugin.pluginId, identity: fields.identity, title: readResolvedAgentTitle(fields), runtimeSpec: fields.runtimeSpec ?? null }];
   }));
   return [{
+    relativePath: 'src/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths.ts',
+    out: [
+      '/** GENERATED by generateBundledPluginEntries.ts; canonical Action CLI routing declarations. */',
+      "import type { ActionCliCommandPathDeclaration } from '../../../../cli/actions/commandPatterns';",
+      'export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDeclaration[] = Object.freeze(',
+      '[',
+      ...actionCommandPaths.map((row) => `  ${JSON.stringify(row)},`),
+      ']);',
+      '',
+    ].join('\n'),
+  }, {
     relativePath: 'src/plugins/projection/registry/sources/generatedBundledActionCliHelp.ts',
     out: [
       '/** GENERATED by generateBundledPluginEntries.ts; canonical compiled help declarations only. */',
@@ -173,35 +201,6 @@ export function renderCliBundledActionCliHelpAssets(params: Readonly<{ pluginPac
       '',
     ].join('\n'),
   }];
-}
-
-export function renderCliBundledAgentRegistrationBindingsTs(
-  registrations: readonly BundledFirstPartyAgentRegistrationIdentity[],
-): string {
-  const lines: string[] = [];
-  lines.push('/** GENERATED data-only registration identities for bundled first-party Agents. */');
-  lines.push("import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';");
-  lines.push('');
-  lines.push('export type BundledFirstPartyAgentRegistrationBinding = Readonly<{');
-  lines.push('  identity: PluginContributionIdentityV1;');
-  lines.push('  implementationOwnerId: string;');
-  lines.push('  registrationFamily: string;');
-  lines.push('}>;');
-  lines.push('');
-  lines.push('export const BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS: readonly BundledFirstPartyAgentRegistrationBinding[] = Object.freeze([');
-  for (const registration of registrations) {
-    lines.push('  Object.freeze({');
-    lines.push('    identity: Object.freeze({');
-    lines.push(`      pluginId: ${JSON.stringify(registration.pluginId)},`);
-    lines.push(`      localId: ${JSON.stringify(registration.localId)},`);
-    lines.push('    }),');
-    lines.push(`    implementationOwnerId: ${JSON.stringify(registration.implementationOwnerId)},`);
-    lines.push(`    registrationFamily: ${JSON.stringify(registration.registrationFamily)},`);
-    lines.push('  }),');
-  }
-  lines.push(']);');
-  lines.push('');
-  return lines.join('\n');
 }
 
 export function renderCliBundledPluginEntriesTs(params: Readonly<{

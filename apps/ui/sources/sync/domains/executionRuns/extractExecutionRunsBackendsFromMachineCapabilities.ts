@@ -1,4 +1,5 @@
 import type { ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
+import { PluginExecutionRunProfileContributionV2Schema, type PluginExecutionRunProfileContributionV2 } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { PluginSourceCustodyV1Schema, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 
 export type ExecutionRunProfileCapability = Readonly<{
@@ -9,6 +10,8 @@ export type ExecutionRunProfileCapability = Readonly<{
   sourceCustody: PluginSourceCustodyV1;
   available: boolean;
   unavailableCode?: string;
+  optionsSchema?: PluginExecutionRunProfileContributionV2['optionsSchema'];
+  optionsInputHints?: PluginExecutionRunProfileContributionV2['optionsInputHints'];
   defaults: Readonly<{ retention: string; runClass: string; io: string }>;
 }>;
 
@@ -62,6 +65,8 @@ export function extractExecutionRunProfilesFromMachineCapabilitiesState(state: u
     const id = typeof raw.id === 'string' ? raw.id.trim() : '';
     const intent = typeof raw.intent === 'string' ? raw.intent.trim() : '';
     const sourceCustody = PluginSourceCustodyV1Schema.safeParse(raw.sourceCustody);
+    const optionsSchema = PluginExecutionRunProfileContributionV2Schema.shape.optionsSchema.safeParse(raw.optionsSchema);
+    const optionsInputHints = PluginExecutionRunProfileContributionV2Schema.shape.optionsInputHints.safeParse(raw.optionsInputHints);
     const compatibleAgentIds = Array.isArray(raw.compatibleAgents)
       ? raw.compatibleAgents.map((agentId) => typeof agentId === 'string' ? agentId.trim() : '').filter(Boolean)
       : [];
@@ -70,6 +75,8 @@ export function extractExecutionRunProfilesFromMachineCapabilitiesState(state: u
       !id.includes('/')
       || !intent
       || !sourceCustody.success
+      || !optionsSchema.success
+      || !optionsInputHints.success
       || compatibleAgentIds.length === 0
       || !defaults
       || typeof defaults.retention !== 'string'
@@ -83,6 +90,8 @@ export function extractExecutionRunProfilesFromMachineCapabilitiesState(state: u
       compatibleAgentIds: Object.freeze(compatibleAgentIds),
       sourceCustody: sourceCustody.data,
       available: raw.available === true,
+      ...(optionsSchema.data ? { optionsSchema: optionsSchema.data } : {}),
+      ...(optionsInputHints.data ? { optionsInputHints: optionsInputHints.data } : {}),
       ...(typeof raw.unavailableCode === 'string' && raw.unavailableCode.trim()
         ? { unavailableCode: raw.unavailableCode.trim() }
         : {}),

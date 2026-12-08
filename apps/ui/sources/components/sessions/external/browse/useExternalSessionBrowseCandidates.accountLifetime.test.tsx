@@ -18,10 +18,12 @@ vi.mock('@/text', async () => {
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 const network = await installSessionOpsNetworkBoundary();
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-await import('./useExternalSessionBrowseCandidates');
+
 function requestIdFor(payload: unknown): string {
     const request = network.socketBoundaries.flatMap(item => item.socket.emitWithAck.mock.calls)
         .map(([event, raw]) => event === SOCKET_RPC_EVENTS.CALL && raw !== null && typeof raw === 'object'

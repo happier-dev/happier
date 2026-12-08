@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
 
 import { SessionListFilterV1Schema, type SessionListFilterV1 } from '../sessions/listFilter/sessionListFilterV1.js';
-import { WidgetInstanceRefV1Schema as InstanceRefSchema, WidgetInstanceV1Schema as InstanceSchema, WidgetInputBindingsV1Schema as BindingsSchema, resetWidgetInputBindingsV1, setWidgetInputBindingsV1, type WidgetInstanceRefV1 } from '../widgets/widgetInstanceV1.js';
+import { WidgetInstanceRefV1Schema as InstanceRefSchema, WidgetInstanceV1Schema as InstanceSchema, WidgetInputBindingsV1Schema as BindingsSchema, resetWidgetInputBindingsV1, setWidgetInputBindingsV1, type WidgetInputBindingsV1, type WidgetInstanceRefV1 } from '../widgets/widgetInstanceV1.js';
 import { InputPathSchema } from '../inputs/inputFields.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 const WidgetInstanceRefV1Schema = z.lazy(() => InstanceRefSchema);
@@ -11,7 +12,7 @@ const WidgetInputBindingsV1Schema = z.lazy(() => BindingsSchema);
 import { WidgetExpectedPresentationV1Schema, WidgetGridSizeV1Schema, WIDGET_SIZE_POLICY_V1 } from '../widgets/widgetPresentationV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
+import { containsPrivateConnectedAccountSelection, getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 
 /**
  * Boards (INT §5.1): a user's own arrangement of live work — sessions, workflow runs, workflows and
@@ -142,7 +143,7 @@ export type WorkBoardUnknownSourceV1 = Readonly<{ sections?: readonly string[]; 
  * aside in `unknown` (and re-tried there on every read), so a newer app's board still shows what this
  * version can draw.
  */
-const StoredWorkBoardSourceV1Schema = createStoredReadSchema(z.pipe(z.strictObject({
+const StoredWorkBoardSourceV1Schema = createStoredReadSchema(lazyZodSchema(() => z.pipe(z.strictObject({
     sections: z.optional(z.array(z.string())),
     filter: z.optional(SessionListFilterV1Schema),
     picked: z._default(z.array(z.unknown()), []),
@@ -177,7 +178,7 @@ const StoredWorkBoardSourceV1Schema = createStoredReadSchema(z.pipe(z.strictObje
         picked,
         ...(Object.keys(unknown).length > 0 ? { unknown } : {}),
     };
-})));
+}))));
 
 export type WorkBoardV1 = Readonly<{
     id: string;
@@ -190,6 +191,8 @@ export type WorkBoardV1 = Readonly<{
     /** Shows the board at the top of the Sessions column. */
     pinnedInSessions: boolean;
     widgets?: readonly WorkBoardWidgetPlacementV1[];
+    /** Board-wide widget inputs; each widget still admits its own source read. */
+    context?: WidgetInputBindingsV1;
     /** Mixed manually placed content order. Smart membership remains owned by its sources. */
     itemOrder?: readonly string[];
 }>;
@@ -249,6 +252,7 @@ function normalizeWorkBoardV1(board: WorkBoardV1): WorkBoardV1 {
         positionsByItemRef: normalizePositions(board.positionsByItemRef),
         pinnedInSessions: board.pinnedInSessions,
         ...(board.widgets ? { widgets: board.widgets } : {}),
+        ...(board.context ? { context: board.context } : {}),
         ...(board.itemOrder || board.widgets?.length ? { itemOrder: resolveWorkBoardItemOrderV1(board) } : {}),
     };
 }
@@ -267,6 +271,7 @@ const WorkBoardFieldsV1Schema = lazyZodSchema(() => z.strictObject({
     positionsByItemRef: z._default(z.record(z.string(), WorkBoardPositionV1Schema), {}),
     pinnedInSessions: z._default(z.boolean(), false),
     widgets: z.optional(z.array(WorkBoardWidgetPlacementV1Schema)),
+    context: z.optional(WidgetInputBindingsV1Schema),
     itemOrder: z.optional(z.array(z.string())),
 }));
 
@@ -387,6 +392,8 @@ export type WorkBoardSettingsPatchV1 = Partial<Pick<WorkBoardV1, 'name' | 'mode'
 /** Every edit a board can receive. Writers replay one intent against the current Artifact winner. */
 export type WorkBoardIntentV1 =
     | WorkBoardWidgetIntentV1
+    | Readonly<{ kind: 'board_inputs'; boardId: string; bindings: WidgetInputBindingsV1; paths?: readonly string[] }>
+    | Readonly<{ kind: 'board_inputs_reset'; boardId: string; paths?: readonly string[] }>
     | Readonly<{ kind: 'create'; board: Readonly<{ id: string; name: string }> }>
     | Readonly<{ kind: 'delete'; boardId: string }>
     | Readonly<{ kind: 'update'; boardId: string; patch: WorkBoardSettingsPatchV1 }>
@@ -443,8 +450,10 @@ export type WorkBoardWidgetIntentV1 = z.infer<typeof WorkBoardWidgetIntentV1Sche
 /** Wire validation shares the UI owner's intent vocabulary, rather than a second edit model. */
 export const WorkBoardIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     ...WorkBoardWidgetIntentV1Schema._zod.def.options,
+    z.strictObject({ kind: z.literal('board_inputs'), boardId: IdentifierSchema, bindings: WidgetInputBindingsV1Schema, paths: z.optional(z.array(InputPathSchema)) }),
+    z.strictObject({ kind: z.literal('board_inputs_reset'), boardId: IdentifierSchema, paths: z.optional(z.array(InputPathSchema)) }),
     z.strictObject({ kind: z.literal('create'), board: z.strictObject({
-        id: IdentifierSchema, name: z.string().check(z.trim(), z.minLength(1)),
+        id: ArtifactCreateIdV1Schema, name: z.string().check(z.trim(), z.minLength(1)),
     }) }),
     z.strictObject({ kind: z.literal('delete'), boardId: IdentifierSchema }),
     z.strictObject({ kind: z.literal('update'), boardId: IdentifierSchema, patch: z.strictObject({
@@ -490,6 +499,18 @@ export function applyWorkBoardIntentV1(boards: WorkBoardsV1, intent: WorkBoardIn
         return applyWorkBoardWidgetIntentV1(boards, intent as WorkBoardWidgetIntentV1, options);
     }
     switch (intent.kind) {
+        case 'board_inputs':
+        case 'board_inputs_reset':
+            return replaceBoard(boards, intent.boardId, board => {
+                const context = intent.kind === 'board_inputs'
+                    ? setWidgetInputBindingsV1(board.context ?? {}, intent.bindings, intent.paths)
+                    : resetWidgetInputBindingsV1(board.context ?? {}, intent.paths);
+                if (options.shared && containsPrivateConnectedAccountSelection(context)) {
+                    throw new WorkBoardWidgetMutationErrorV1('widget_private_connection_selection');
+                }
+                const { context: _old, ...rest } = board;
+                return { ...rest, ...(Object.keys(context).length ? { context } : {}) };
+            });
         case 'create':
             return {
                 status: 'applied',

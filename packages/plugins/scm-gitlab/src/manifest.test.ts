@@ -13,7 +13,9 @@ import {
   GITLAB_TRIAGE_DETAIL_RENDERER_ID,
   GITLAB_TRIAGE_MUTATION_ACTION_IDS,
 } from './triage/contribution.js';
-import { GITLAB_ADDITIONAL_UI_TRANSLATIONS } from './ui/additionalTranslations.js';
+import { readPluginTranslationResources } from '../../../../scripts/testing/readPluginTranslationResources.js';
+
+const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new URL('../', import.meta.url), PLUGIN_MANIFEST);
 
 const INSTANCE_ACCOUNT_BINDING = {
   path: 'instance.binding.account',
@@ -36,6 +38,36 @@ function withScanBinding(binding: Readonly<{ path: string; purpose: string }>): 
 }
 
 describe('GitLab plugin manifest', () => {
+  it('makes authenticated push and merged-MR sources reachable through the existing Event setup Actions', () => {
+    expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
+    for (const event of PLUGIN_MANIFEST.contributes.events) {
+      const resetRef = event.automation?.source?.historyGapResetActionRef;
+      expect(resetRef).toEqual({ pluginId: PLUGIN_MANIFEST.id, localId: 'gitlab/reset-repository-event-history-gap' });
+      expect(PLUGIN_MANIFEST.contributes.actions.find(action => action.id === resetRef?.localId))
+        .toMatchObject({ surfaces: ['plugin'], dangerLevel: 'safe' });
+    }
+    expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual([expect.objectContaining({
+      id: 'gitlab-events', verifier: { kind: 'gitlab_token_v1', routing: 'accountEndpoint' },
+      handlerAction: { localId: 'gitlab/accept-webhook' },
+    })]);
+    expect(PLUGIN_MANIFEST.contributes.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'automation/repository-pushed-v1', automation: expect.objectContaining({
+        source: expect.objectContaining({ supportedObservationTransports: ['durablePush'],
+          setupActionRef: { pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab/setup-repository-event' } }),
+      }) }),
+      expect.objectContaining({ id: 'automation/pull-request-merged-v1' }),
+      expect.objectContaining({ id: 'automation/pull-request-lifecycle-v1' }),
+    ]));
+    expect(PLUGIN_MANIFEST.contributes.actions.find(action => action.id === 'gitlab/setup-repository-event'))
+      .toMatchObject({ surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe' });
+  });
+  it.each([GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace, GITLAB_TRIAGE_ACTION_IDS.verifyReviewWorkspace])(
+    'keeps workspace source %s observable until its typed result settles', id => {
+      const action = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === id);
+      expect(action).toMatchObject({ execution: { target: 'daemon' },
+        operation: { version: 1, visibility: 'activity', progress: 'reported' } });
+    },
+  );
   it('declares one conforming Triage source contribution with GitLab vocabulary', () => {
     expect(() => assertTriageSourceContributionV1(PLUGIN_MANIFEST)).not.toThrow();
 
@@ -46,6 +78,8 @@ describe('GitLab plugin manifest', () => {
     // the rest of its vocabulary.
     expect(JSON.stringify(contribution?.descriptor)).not.toContain('pull-request');
     expect(contribution?.surfaces.detail.renderer).toBe(GITLAB_TRIAGE_DETAIL_RENDERER_ID);
+    expect(contribution?.descriptor.kinds.find((kind) => kind.id === 'merge-request')?.detailTabs)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'checks', summaryFact: 'gitlab/checks' })]));
     expect(PLUGIN_MANIFEST.contributes.ui.renderers.map(({ id }) => id))
       .toContain(GITLAB_TRIAGE_DETAIL_RENDERER_ID);
   });
@@ -115,7 +149,7 @@ describe('GitLab plugin manifest', () => {
       expect(action, `${id} must be declared`).toBeDefined();
       // Native reads are reachable from UI and agent-facing Actions; direct
       // plugin execution remains unavailable.
-      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli']);
+      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(action?.dangerLevel).toBe('safe');
       expect(action?.hostAccess).toEqual([
         GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID,
@@ -132,7 +166,7 @@ describe('GitLab plugin manifest', () => {
     // a protocol role, not one of the native detail planes.
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
-      .toEqual(['get', 'listInstances', 'listScopeUnits', 'prepareReviewWorkspace', 'readPullRequestStatus', 'scan', 'verifyReviewWorkspace']);
+      .toEqual(['get', 'listInstances', 'listScopeUnits', 'prepareReviewWorkspace', 'readPullRequestStatus', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
   });
 
   it('binds prepared-workspace materialization as the protocol-owned local write', () => {
@@ -140,13 +174,13 @@ describe('GitLab plugin manifest', () => {
     const action = actions.get(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
 
-    // The source can invoke this only as the contribution's optional role; it is
-    // neither a generic UI/agent tool nor a second SCM dispatch surface.
+    // Review preparation uses the protocol role and its instructions UI; it is
+    // not exposed as an agent tool or a second SCM dispatch surface.
     expect(contribution?.operations?.prepareReviewWorkspace)
       .toBe(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     expect(action).toMatchObject({
       dangerLevel: 'writesLocal',
-      surfaces: ['plugin'],
+      surfaces: ['plugin', 'ui', 'agent'],
       hostAccess: [
         GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID,
         GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID,
@@ -292,14 +326,14 @@ describe('GitLab merge-request mutation Actions', () => {
     for (const id of ids) {
       const surfaces = actions.get(id)?.surfaces;
       expect(surfaces, id).toContain('ui');
-      expect(surfaces, id).not.toContain('plugin');
-      expect(surfaces, id).toEqual(['ui', 'agent', 'mcp', 'cli']);
+      expect(surfaces, id).toContain('plugin');
+      expect(surfaces, id).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(surfaces, id).not.toContain('voice');
     }
   });
 
   it('resolves every confirmation key in every locale the plugin ships', () => {
-    const locales = PLUGIN_MANIFEST.contributes.ui.translations.map(({ locale }) => locale);
+    const locales = (PLUGIN_MANIFEST.contributes.ui?.translations ?? []).map(({ locale }) => locale);
     expect(locales.length).toBeGreaterThan(1);
 
     const keys = Object.values(GITLAB_TRIAGE_MUTATION_ACTION_IDS).flatMap((id) => {
@@ -315,8 +349,8 @@ describe('GitLab merge-request mutation Actions', () => {
     expect(keys).toHaveLength(Object.keys(GITLAB_TRIAGE_MUTATION_ACTION_IDS).length * 3);
 
     for (const locale of locales) {
-      const messages = GITLAB_ADDITIONAL_UI_TRANSLATIONS[
-        locale as keyof typeof GITLAB_ADDITIONAL_UI_TRANSLATIONS
+      const messages = PACKAGED_UI_TRANSLATIONS[
+        locale as keyof typeof PACKAGED_UI_TRANSLATIONS
       ];
       for (const key of keys) {
         // A referenced-but-undefined key renders the fallback in one language

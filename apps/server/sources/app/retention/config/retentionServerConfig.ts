@@ -1,4 +1,5 @@
 import { defineServerConfigRegistry, type ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
+import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 
 import type { RetentionDomainPolicies } from '@/app/retention/config/retentionPolicyTypes';
 import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
@@ -25,13 +26,32 @@ export const RETENTION_SERVER_CONFIG = defineServerConfigRegistry({
     },
     HAPPIER_SERVER_RETENTION__DRY_RUN: {
         type: 'boolean',
-        default: false,
+        default: true,
         sensitivity: 'plain',
         apply: 'live',
         editable: 'home',
         section: 'data',
         family: 'retention',
         description: 'Reports what automatic deletion would remove without deleting anything.',
+    },
+    HAPPIER_SERVER_RETENTION__STARTS_AT: {
+        type: 'string',
+        sensitivity: 'plain',
+        apply: 'live',
+        editable: 'home',
+        section: 'data',
+        family: 'retention',
+        description: 'Earliest timestamp for enforcing Session and subagent retention. If unset, those rules remain preview-only.',
+    },
+    HAPPIER_SERVER_RETENTION__NOTICE_DAYS: {
+        type: 'int',
+        default: 30,
+        sensitivity: 'plain',
+        apply: 'live',
+        editable: 'home',
+        section: 'data',
+        family: 'retention',
+        description: 'Number of days before a Session leaves that it appears in the retention notice.',
     },
     HAPPIER_SERVER_RETENTION__INTERVAL_MS: {
         type: 'int',
@@ -96,13 +116,14 @@ type RetentionDomainId = keyof RetentionDomainPolicies;
 const RETENTION_DOMAIN_COPY = {
     sessions: { group: 'user', what: 'sessions with no activity' },
     sessionSidechainMessages: { group: 'user', what: 'sub-agent (sidechain) messages' },
+    toolOutputs: { group: 'user', what: 'old Session tool output bodies' },
     usageEvents: { group: 'user', what: 'usage events' },
+    providerAccountUsageHistory: { group: 'user', what: 'detailed provider usage observations covered by daily summaries' },
     automationRuns: { group: 'user', what: 'automation runs' },
     automationRunEvents: { group: 'user', what: 'automation run events' },
     userFeedItems: { group: 'user', what: 'activity feed items' },
     accountChanges: { group: 'system', what: 'account change records used for sync' },
     voiceSessionLeases: { group: 'system', what: 'voice session leases' },
-    sessionShareAccessLogs: { group: 'system', what: 'session share access logs' },
     publicShareAccessLogs: { group: 'system', what: 'public share access logs' },
     terminalAuthRequests: { group: 'system', what: 'terminal sign-in requests' },
     accountAuthRequests: { group: 'system', what: 'account sign-in requests' },
@@ -110,6 +131,7 @@ const RETENTION_DOMAIN_COPY = {
     repeatKeys: { group: 'system', what: 'repeat-request keys' },
     globalLocks: { group: 'system', what: 'expired global locks' },
     homeAdministrationEvents: { group: 'user', what: "this Home's administration events" },
+    reviews: { group: 'user', what: 'finished Reviews' },
 } as const satisfies Record<RetentionDomainId, Readonly<{ group: 'user' | 'system'; what: string }>>;
 
 /** Two entries per retention domain: its mode and its age (or inactivity) threshold in days. */
@@ -130,24 +152,27 @@ export const RETENTION_DOMAIN_SERVER_CONFIG: readonly ServerConfigEntry[] = Obje
             family: `retention.${copy.group}`,
             group: definition.id,
         } as const;
-        const deleteMode = config.kind === 'inactive' ? 'delete_inactive' : 'delete_older_than';
         return [
             {
                 ...shared,
                 key: config.modeKey,
                 type: 'enum',
-                default: 'keep_forever',
-                bounds: { values: ['keep_forever', deleteMode] },
-                description: `Whether ${copy.what} are kept forever or deleted after a number of days.${alwaysRuns}`,
+                default: config.kind === 'age' ? config.defaultPolicy.mode : 'keep_forever',
+                bounds: { values: ['keep_forever', ...(config.kind === 'inactive' ? INACTIVE_SESSION_RETENTION_MODES : ['delete_older_than'])] },
+                description: config.kind === 'inactive'
+                    ? 'Keeps Sessions forever, deletes inactive Sessions, or removes only their cloud copies.'
+                    : `Whether ${copy.what} are kept forever or deleted after a number of days.${alwaysRuns}`,
             },
             {
                 ...shared,
                 key: config.durationKey,
                 type: 'int',
+                ...(config.kind === 'age' && config.defaultPolicy.mode === 'delete_older_than'
+                    ? { default: config.defaultPolicy.days } : {}),
                 bounds: { min: 1 },
                 description: config.kind === 'inactive'
-                    ? `Days without activity before ${copy.what} are deleted. Required when deletion is on.`
-                    : `Age in days after which ${copy.what} are deleted. Required when deletion is on.`,
+                    ? 'Days of inactivity before deleting a Session or removing its cloud copy. Required for either finite policy.'
+                    : `Age in days after which ${copy.what} are deleted.${config.defaultPolicy.mode === 'delete_older_than' ? '' : ' Required when deletion is on.'}`,
             },
         ];
     }),

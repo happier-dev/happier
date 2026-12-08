@@ -29,6 +29,9 @@
  */
 
 import * as React from 'react';
+import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
+import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
+import { AZURE_DEVOPS_TRIAGE_DETAIL_RENDERER_ID, AZURE_DEVOPS_TRIAGE_KIND_ID } from '../triage/descriptor.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
@@ -52,17 +55,28 @@ import {
   defineUiSurface,
   usePluginTranslation,
   useSurfaceContext,
+  useTabPanelActivity,
   type MetadataEntry,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
+  TriageSourcePartialReadBanner,
   TriageActivityTimeline,
+  TriageChangedFilesList,
+  TriageChangedFilesLoading,
+  TriageChangedFilesProgress,
   TriageDetailInstance,
   TriageDetailPanel,
   TriageDetailStory,
   TriageDetailChangeSummary,
   TriageDetailChecks,
   type TriageActivityEventV1,
+  type TriageDetailSourceStatusV1,
+  useTriageEvidenceDisclosure,
+  useTriagePageRefresh,
+  useTriageSourcePanelIntentV1,
+  useTriageSourcePanelPagingV1,
+  type TriageSourcePanelCommandV1,
 } from '@happier-dev/triage-sources/ui';
 import {
   TriageDetailSurfaceInputV1Schema,
@@ -91,6 +105,7 @@ import type {
   AzureProjectedThreadRowV1,
 } from '../triage/detail/projection.js';
 
+import { AZURE_MERGE_STATUS_FACT_ID } from '../triage/observation.js';
 import { AzureMutationControls, AzureThreadStatusControl } from './detail/mutations.js';
 import {
   AzureReviewPublicationControls,
@@ -120,23 +135,12 @@ function PageFailureBanner({
   state,
 }: Readonly<{ state: AzurePagedStateV1<unknown> }>): React.ReactElement | null {
   const text = usePluginTranslation();
-  if (state.failure === null && state.incomplete === null) return null;
-  return (
-    <Banner
-      tone="warning"
-      title="Showing what was read so far"
-      titleKey="plugins.azureDevops.ui.partial"
-      description={state.failure === null
-        ? text(
-          'plugins.azureDevops.ui.pagePositionUnsafe',
-          'Azure DevOps returned a next-page position that could not be carried safely, so this walk stopped here.',
-        )
-        : failureDescription(
-          state.failure,
-          text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.'), text,
-        )}
-    />
-  );
+  return <TriageSourcePartialReadBanner failure={state.failure}
+    incomplete={state.incomplete === null ? null : text(
+      'plugins.azureDevops.ui.pagePositionUnsafe',
+      'Azure DevOps returned a next-page position that could not be carried safely, so this walk stopped here.',
+    )}
+    readFailed={text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.')} />;
 }
 
 function SettledReadEvidence({
@@ -151,17 +155,8 @@ function SettledReadEvidence({
   if (state.kind !== 'ready') return null;
   return (
     <Stack gap="small">
-      {state.failure === null ? null : (
-        <Banner
-          tone="warning"
-          title="Showing the last details Azure DevOps returned"
-          titleKey="plugins.azureDevops.ui.partial"
-          description={failureDescription(
-            state.failure,
-            text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.'), text,
-          )}
-        />
-      )}
+      <TriageSourcePartialReadBanner failure={state.failure}
+        readFailed={text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.')} />
       {state.value.omittedRowCount === 0 ? null : (
         <Text
           variant="micro"
@@ -200,16 +195,18 @@ function PagedFooter({
   /** Absent where the Activity stream owns this collection's continuation. */
   loadMoreTitle?: string;
   onLoadMore?: () => void;
-  onRefresh: () => void;
-  refreshLabel: string;
-  refreshLabelKey: string;
-  summary: string;
-  summaryKey: string;
-  summaryValues: Readonly<Record<string, string | number>>;
+  /** Absent where the Activity stream owns the re-read (`TriageActivityTimeline` `refresh`). */
+  onRefresh?: () => void;
+  refreshLabel?: string;
+  refreshLabelKey?: string;
+  /** Absent where the section header already carries the count. */
+  summary?: string;
+  summaryKey?: string;
+  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />
+      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
       {state.omittedRowCount === 0
         ? null
         : (
@@ -231,15 +228,17 @@ function PagedFooter({
           />
         )
         : null}
-      <Row gap="small">
-        <Action.Refresh
-          onRefresh={onRefresh}
-          disabled={state.pending}
-          variant="plain"
-          accessibilityLabel={refreshLabel}
-          accessibilityLabelKey={refreshLabelKey}
-        />
-      </Row>
+      {onRefresh === undefined ? null : (
+        <Row gap="small">
+          <Action.Refresh
+            onRefresh={onRefresh}
+            disabled={state.pending}
+            variant="plain"
+            {...(refreshLabel === undefined ? {} : { accessibilityLabel: refreshLabel })}
+            {...(refreshLabelKey === undefined ? {} : { accessibilityLabelKey: refreshLabelKey })}
+          />
+        </Row>
+      )}
     </Stack>
   );
 }
@@ -285,10 +284,7 @@ const AZURE_POLICY_ROLLUP_V1: Readonly<Record<string, 'passing' | 'failing' | 'r
   notApplicable: 'none',
 });
 
-function AzureStoryChecks({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement | null {
-  const { state } = useAzurePolicies(input);
-  if (state.kind !== 'ready' || state.failure !== null) return null;
-  const view = state.value;
+function projectAzurePolicyRollup(view: AzurePoliciesViewV1) {
   // Counts need every evaluation: an unread or unparsed row could be the failing one. A shortened
   // display name is not such a row; its status was read whole.
   if (view.evaluationsPartial || view.omittedRowCount > 0) return null;
@@ -305,7 +301,7 @@ function AzureStoryChecks({ input }: Readonly<{ input: TriageDetailSurfaceInputV
       failing.push({ id: row.evaluationId, name: row.displayName ?? row.evaluationId });
     }
   }
-  return <TriageDetailChecks title="Policies" titleKey="plugins.azureDevops.ui.tab.policies" rollup={rollup} failing={failing} />;
+  return { rollup, failing };
 }
 
 function AzureStoryChanges({ input, iterations, onRefreshIterations }: Readonly<{
@@ -318,7 +314,10 @@ function AzureStoryChanges({ input, iterations, onRefreshIterations }: Readonly<
   const { state } = controller;
   // Azure's iteration changes carry a change type, never line counts: the shared step lists
   // the files with Azure's own word for each change and says the counts are not reported.
-  const rows = React.useMemo(() => state.rows.map((row) => ({ path: row.path, note: changedFileSubtitle(row) })), [state.rows]);
+  const rows = React.useMemo(() => state.rows.map((row) => {
+    const note = changedFileNote(text, row);
+    return { path: row.path, ...(note === undefined ? {} : { note }) };
+  }), [state.rows, text]);
   return <TriageDetailChangeSummary rows={state.kind === 'ready' ? rows : []}
     more={state.canLoadMore || state.incomplete !== null}>
     {state.kind === 'idle' || state.kind === 'loading' ? <LoadingState title="Reading changed files" titleKey="plugins.azureDevops.ui.readingFiles" />
@@ -340,7 +339,9 @@ function OverviewPanel({
   locale,
   nowMs,
   onRefreshIterations,
+  policyRollup,
   withWrites = true,
+  headerOwnsStatus = false,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   overview: AzureDetailOverviewV1;
@@ -348,18 +349,21 @@ function OverviewPanel({
   locale: string;
   nowMs: number;
   onRefreshIterations: () => void;
+  policyRollup?: ReturnType<typeof projectAzurePolicyRollup>;
   /** False when the Triage detail places the write controls in its header (r0.42). */
   withWrites?: boolean;
+  headerOwnsStatus?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   // The story rail (r0.42) draws the facts only: no observation block or empty-state stand-ins.
   // The current iteration lives in Files, its source commit and iterations in Activity.
   const story = !withWrites;
-  const statusFields = overview.fields.filter(
+  const fields = headerOwnsStatus ? overview.fields.filter(field => field.id !== AZURE_MERGE_STATUS_FACT_ID) : overview.fields;
+  const statusFields = fields.filter(
     (field): field is Extract<AzureDetailFieldV1, { kind: 'status' }> => field.kind === 'status',
   );
-  const pendingFields = overview.fields.filter((field) => field.kind === 'pending');
-  const entries: readonly MetadataEntry[] = overview.fields.flatMap((field) => {
+  const pendingFields = fields.filter((field) => field.kind === 'pending');
+  const entries: readonly MetadataEntry[] = fields.flatMap((field) => {
     if (field.kind === 'pending' || field.kind === 'status') return [];
     const value = fieldValueText(field, locale, nowMs);
     return value === null ? [] : [{ label: azureFactLabel(field, text), value }];
@@ -368,7 +372,8 @@ function OverviewPanel({
   return (
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
         changes={withWrites ? null : <AzureStoryChanges input={input} iterations={iterations} onRefreshIterations={onRefreshIterations} />}
-        checks={withWrites ? null : <AzureStoryChecks input={input} />}>
+        checks={policyRollup == null ? null : <TriageDetailChecks title="Policies" titleKey="plugins.azureDevops.ui.tab.policies"
+          rollup={policyRollup.rollup} failing={policyRollup.failing} />}>
         {input.observation.snapshot.summary === undefined ? null : <Text value={input.observation.snapshot.summary} />}
         <SettledReadEvidence state={iterations} />
         {iterations.kind !== 'unavailable' ? null : (
@@ -392,7 +397,8 @@ function OverviewPanel({
           />
         )}
         {statusFields.length === 0 ? null : (
-          <Row gap="small">
+          // Whole statuses move to the next line on a narrow pane rather than one being cut at the edge.
+          <Row gap="small" wrap>
             {statusFields.map((field) => (
               <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${azureFactLabel(field, text)}: ${field.value}`} />
             ))}
@@ -465,9 +471,32 @@ function OverviewPanel({
 
 /* ----------------------------------------------------------------------- Files */
 
-function changedFileSubtitle(row: AzureProjectedChangedFileRowV1): string {
-  return row.isFolder ? `${row.changeType} (folder)` : row.changeType;
+/** What Azure's change type says about a file, in words; a plain edit needs none. An unfamiliar type is shown as Azure names it. */
+function changedFileNote(text: PluginTranslate, row: AzureProjectedChangedFileRowV1): string | undefined {
+  const types = row.changeType.split(',').map((type) => type.trim());
+  const change = types.includes('add') ? text('plugins.azureDevops.ui.files.added', 'Added')
+    : types.includes('delete') ? text('plugins.azureDevops.ui.files.deleted', 'Deleted')
+      : types.includes('rename') ? text('plugins.azureDevops.ui.files.renamed', 'Renamed')
+        : types.every((type) => type === 'edit') ? undefined : row.changeType;
+  const folder = row.isFolder ? text('plugins.azureDevops.ui.files.folder', 'Folder') : undefined;
+  return [change, folder].filter(Boolean).join(' · ') || undefined;
 }
+
+/** The pull request's own Files page, opened at this file. */
+function azureFileWebUrl(pullRequestUrl: string | undefined, path: string): string | undefined {
+  if (pullRequestUrl === undefined) return undefined;
+  try {
+    const url = new URL(pullRequestUrl);
+    url.searchParams.set('_a', 'files');
+    url.searchParams.set('path', path.startsWith('/') ? path : `/${path}`);
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+const NO_FILE_BODY = (): React.ReactNode => null;
+const NO_FOCUS = (): void => {};
 
 function FilesPanel({
   input,
@@ -484,12 +513,38 @@ function FilesPanel({
     : undefined;
   const controller = useAzureIterationChanges(input, currentIterationId);
   const { state } = controller;
+  useTriageDetailFilesCount(state);
+  const { active } = useTabPanelActivity();
+  const loadMore = useTriageSourcePanelPagingV1('files', 'Show more files',
+    state.canLoadMore, state.pending, controller.loadMore);
+  const pullRequestUrl = input.observation.locator.webUrl;
+  // The page's one refresh re-reads the iterations and these files; the panel draws no refresh of its own.
+  useTriagePageRefresh(() => { onRefreshIterations(); controller.refresh(); });
+  // Azure lists an iteration's files without their diffs, so its rows carry what changed and open nothing in place.
+  const sections = React.useMemo(() => [{ key: 'files', title: '', data: state.rows.map((row) => {
+    const note = changedFileNote(text, row);
+    const webUrl = azureFileWebUrl(pullRequestUrl, row.path);
+    return {
+      path: row.path,
+      diffAvailable: false,
+      ...(note === undefined ? {} : { note }),
+      ...(webUrl === undefined ? {} : { webUrl }),
+    };
+  }) }], [state.rows, text, pullRequestUrl]);
 
+  const comparisonLine = currentIterationId === undefined
+    ? text('plugins.azureDevops.ui.noComparisonIteration', 'No iteration to compare against.')
+    : text('plugins.azureDevops.ui.comparingIteration', "Comparing iteration {iteration} against the pull request's base.",
+      { iteration: currentIterationId });
+  // The comparison line stands above the files from the first frame, so they arrive where their placeholders stood:
+  // its words once the iteration is known, its place before.
   if (iterations.kind === 'loading') {
-    return <LoadingState title="Reading the iterations from Azure DevOps" titleKey="plugins.azureDevops.ui.readingIterations" />;
+    return <TriageChangedFilesLoading title="Reading the iterations from Azure DevOps" titleKey="plugins.azureDevops.ui.readingIterations"
+      progress />;
   }
   if (state.kind === 'idle' || state.kind === 'loading') {
-    return <LoadingState title="Reading the changed files from Azure DevOps" titleKey="plugins.azureDevops.ui.readingFiles" />;
+    return <TriageChangedFilesLoading title="Reading the changed files from Azure DevOps" titleKey="plugins.azureDevops.ui.readingFiles"
+      progress={comparisonLine} />;
   }
   if (state.kind === 'unavailable') {
     return (
@@ -504,67 +559,43 @@ function FilesPanel({
     );
   }
 
-  return (
-    <List
-      accessibilityLabel="Files this Azure DevOps pull-request iteration changes"
-      accessibilityLabelKey="plugins.azureDevops.ui.filesLabel"
-      items={state.rows}
-      keyForItem={(row) => row.path}
-      header={(
-        <Stack gap="small">
-          <PageFailureBanner state={state} />
-          <SettledReadEvidence state={iterations} />
-          <Text
-            variant="micro"
-            tone="neutral"
-            valueKey={currentIterationId === undefined
-              ? 'plugins.azureDevops.ui.noComparisonIteration'
-              : 'plugins.azureDevops.ui.comparingIteration'}
-            fallback={currentIterationId === undefined
-              ? 'No iteration to compare against.'
-              : "Comparing iteration {iteration} against the pull request's base."}
-            values={{ iteration: currentIterationId ?? '' }}
-          />
-        </Stack>
-      )}
-      empty={(
+  const header = (
+    <Stack gap="small">
+      <PageFailureBanner state={state} />
+      <SettledReadEvidence state={iterations} />
+      {/* The same quiet line GitHub's Files keeps for its progress: a fact about the page, never the page's lead. */}
+      <TriageChangedFilesProgress value={comparisonLine} />
+    </Stack>
+  );
+  if (state.rows.length === 0) {
+    return (
+      <Stack gap="large">
+        {header}
         <EmptyState
           title="No changed files"
           titleKey="plugins.azureDevops.ui.noFiles"
           description="Azure DevOps reports that this iteration changes no files."
           descriptionKey="plugins.azureDevops.ui.noFiles.description"
         />
-      )}
-      footer={(
+      </Stack>
+    );
+  }
+  return (
+    <TriageChangedFilesList
+      accessibilityLabel="Files this Azure DevOps pull-request iteration changes"
+      accessibilityLabelKey="plugins.azureDevops.ui.filesLabel"
+      sections={sections}
+      focusPath={null}
+      onFocusPath={NO_FOCUS}
+      active={active}
+      viewed={null}
+      renderBody={NO_FILE_BODY}
+      header={header}
+      endContent={(
         <PagedFooter
           state={state}
           loadMoreTitle="Show more files"
-          onLoadMore={controller.loadMore}
-          onRefresh={() => {
-            onRefreshIterations();
-            controller.refresh();
-          }}
-          refreshLabel="Re-read the changed files from Azure DevOps"
-          refreshLabelKey="plugins.azureDevops.ui.rereadFiles"
-          summary={`${String(state.rows.length)} file(s) read.`}
-          summaryKey="plugins.azureDevops.ui.filesRead"
-          summaryValues={{ count: state.rows.length }}
-        />
-      )}
-      renderItem={(row) => (
-        <Item
-          title={row.path}
-          subtitle={changedFileSubtitle(row)}
-          accessoryOutsidePressable
-          accessory={(
-            <Action.Copy
-              value={row.path}
-              variant="plain"
-              accessibilityLabel={text('plugins.azureDevops.ui.copyValue', 'Copy {item}', {
-                item: row.path,
-              })}
-            />
-          )}
+          onLoadMore={loadMore}
         />
       )}
     />
@@ -573,9 +604,12 @@ function FilesPanel({
 
 /* -------------------------------------------------------------------- Policies */
 
-function PoliciesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+function StandalonePoliciesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+  return <PoliciesPanel controller={useAzurePolicies(input)} />;
+}
+
+function PoliciesPanel({ controller }: Readonly<{ controller: ReturnType<typeof useAzurePolicies> }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useAzurePolicies(input);
   const state: AzureReadStateV1<AzurePoliciesViewV1> = controller.state;
 
   if (state.kind === 'loading') {
@@ -774,20 +808,25 @@ function ThreadControls({
   const text = usePluginTranslation();
   const earlier = Math.max(0, row.comments.length - replyWindow);
   const expansion = Math.min(earlier, AZURE_THREAD_REPLY_WINDOW_V1);
+  const list = `thread-replies:${row.id}`;
+  const title = text('plugins.azureDevops.ui.showEarlierReplies', 'Show {count} earlier replies', { count: expansion });
+  const expand = React.useCallback(() => {
+    onExpandReplies(row.id, advanceAzureThreadReplyWindow(replyWindow, row.comments.length));
+  }, [onExpandReplies, replyWindow, row.comments.length, row.id]);
+  const commands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => earlier === 0 ? [] : [{ title,
+    operation: { kind: 'setSourceItemExpanded', list, itemId: row.id, expanded: true } }], [earlier, list, row.id, title]);
+  useTriageSourcePanelIntentV1({ kind: 'setSourceItemExpanded', list }, async operation => {
+    if (operation.kind !== 'setSourceItemExpanded' || operation.itemId !== row.id || !operation.expanded || earlier === 0) return { status: 'unavailable' };
+    expand();
+    return { status: 'applied' };
+  }, commands);
   return (
     <Row gap="small">
       {earlier === 0 ? null : (
         <Button
-          title={text(
-            'plugins.azureDevops.ui.showEarlierReplies',
-            'Show {count} earlier replies',
-            { count: expansion },
-          )}
+          title={title}
           variant="plain"
-          onPress={() => onExpandReplies(
-            row.id,
-            advanceAzureThreadReplyWindow(replyWindow, row.comments.length),
-          )}
+          onPress={expand}
         />
       )}
       <Button
@@ -917,15 +956,6 @@ function ActivityStreamPanel({
     return <LoadingState title="Reading the commits from Azure DevOps" titleKey="plugins.azureDevops.ui.readingCommits" />;
   }
   const readFailed = text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.');
-  if (commits.state.kind === 'unavailable' && threadState.kind === 'unavailable') {
-    return (
-      <ErrorState
-        title="The activity is unavailable"
-        titleKey="plugins.azureDevops.ui.activityUnavailable"
-        description={failureDescription(commits.state.failure, readFailed, text)}
-      />
-    );
-  }
 
   return (
     <TriageActivityTimeline
@@ -963,14 +993,14 @@ function ActivityStreamPanel({
           ) : <SettledReadEvidence state={threadState} />}
         </Stack>
       )}
-      empty={(
+      empty={commits.state.kind === 'ready' && threadState.kind === 'ready' && iterations.kind === 'ready' ? (
         <EmptyState
           title="No commits"
           titleKey="plugins.azureDevops.ui.noCommits"
           description="Azure DevOps reports no commit on this pull request yet."
           descriptionKey="plugins.azureDevops.ui.noCommits.description"
         />
-      )}
+      ) : null}
       continuations={[
         // Azure lists a pull request's commits newest first, so the next page is older.
         ...(commits.state.kind === 'ready' && commits.state.canLoadMore ? [{
@@ -992,17 +1022,18 @@ function ActivityStreamPanel({
           onLoadMore: () => setWindow((current) => current + AZURE_THREAD_WINDOW_V1),
         }] : []),
       ]}
+      // One re-read of everything the stream merges (iterations, commits, threads), beside its own paging.
+      refresh={{
+        label: text('plugins.azureDevops.ui.rereadActivity', 'Re-read this activity from Azure DevOps'),
+        pending: (commits.state.kind === 'ready' && commits.state.pending)
+          || (threadState.kind === 'ready' && threadState.pending),
+        onRefresh: () => { onRefreshIterations(); commits.refresh(); threads.refresh(); },
+      }}
       footer={(
         <Stack gap="small">
           {commits.state.kind === 'unavailable' ? null : (
             <PagedFooter
               state={commits.state}
-              onRefresh={() => {
-                onRefreshIterations();
-                commits.refresh();
-              }}
-              refreshLabel="Re-read the commits from Azure DevOps"
-              refreshLabelKey="plugins.azureDevops.ui.rereadCommits"
               summary={`${String(commits.state.rows.length)} commit(s) read.`}
               summaryKey="plugins.azureDevops.ui.commitsRead"
               summaryValues={{ count: commits.state.rows.length }}
@@ -1015,15 +1046,6 @@ function ActivityStreamPanel({
             fallback="{shown} of {total} thread(s) shown."
             values={{ shown: shownThreads.length, total: threadRows.length }}
           />
-          <Row gap="small">
-            <Action.Refresh
-              onRefresh={threads.refresh}
-              disabled={threadState.kind === 'ready' && threadState.pending}
-              variant="plain"
-              accessibilityLabel="Re-read the threads from Azure DevOps"
-              accessibilityLabelKey="plugins.azureDevops.ui.rereadThreads"
-            />
-          </Row>
         </Stack>
       )}
     />
@@ -1042,7 +1064,27 @@ function AzureDetailBody({
   const nowMs = Date.now();
   const overview = React.useMemo(() => projectAzureDetailOverview(input), [input]);
 
-  const iterations = useAzureIterations(input);
+  const mountedPanel = input.panel;
+  const activePanel = mountedPanel ?? selected;
+  const iterations = useAzureIterations(input, activePanel === 'overview' || activePanel === 'activity' || activePanel === 'files');
+  const offerStatus = useTriageEvidenceDisclosure().primaryWrite?.offerStatus;
+  const publishesStatus = offerStatus !== undefined && mountedPanel !== undefined && mountedPanel !== 'actions';
+  const policies = useAzurePolicies(input, { active: publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks' });
+  const policyView = policies.state.kind === 'ready' && policies.state.failure === null ? policies.state.value : null;
+  const policyRollup = React.useMemo(() => policyView === null ? null : projectAzurePolicyRollup(policyView), [policyView]);
+  const checksReading = policies.state.kind === 'loading';
+  const merge = overview.fields.find((field) => field.kind === 'status' && field.id === AZURE_MERGE_STATUS_FACT_ID);
+  const mergeValue = merge?.kind === 'status' ? merge.value : undefined;
+  const mergeTone = merge?.kind === 'status' ? merge.tone : undefined;
+  React.useLayoutEffect(() => {
+    if (!publishesStatus || offerStatus === undefined) return;
+    const checks: TriageDetailSourceStatusV1['checks'] = checksReading ? 'reading'
+      : policyRollup !== null && policyView?.statuses.length === 0 && policyRollup.rollup.failingCount === 0
+        && policyRollup.rollup.runningCount === 0 && policyRollup.rollup.passingCount === 0 ? 'empty' : policyRollup;
+    offerStatus({ kind: 'detail', merge: mergeValue === undefined || mergeTone === undefined ? null
+      : { value: mergeValue, tone: mergeTone }, checks });
+    return () => offerStatus(null);
+  }, [checksReading, mergeTone, mergeValue, offerStatus, policyRollup, policyView?.statuses.length, publishesStatus]);
 
   const panels: Readonly<Record<AzureDetailTabIdV1, React.ReactNode>> = {
     overview: (
@@ -1071,7 +1113,7 @@ function AzureDetailBody({
         onRefreshIterations={iterations.refresh}
       />
     ),
-    policies: <PoliciesPanel input={input} />,
+    policies: <StandalonePoliciesPanel input={input} />,
   };
 
   // The Triage detail asked for one panel (r0.42): its frame draws the tabs.
@@ -1080,6 +1122,7 @@ function AzureDetailBody({
     return (
       <Screen safeArea>
         <TriageDetailPanel
+          scrollOwner={input.panelScrollOwner}
           panel={input.panel}
           ariaLabel={text('plugins.azureDevops.ui.tabsLabel', 'Azure DevOps pull request detail')}
           retention={Object.fromEntries(AZURE_DETAIL_TABS_V1
@@ -1093,12 +1136,14 @@ function AzureDetailBody({
                 locale={locale}
                 nowMs={nowMs}
                 onRefreshIterations={iterations.refresh}
+                policyRollup={policyRollup}
                 withWrites={false}
+                headerOwnsStatus={publishesStatus}
               />
             ),
             activity: panels.activity,
             files: panels.files,
-            checks: panels.policies,
+            checks: <PoliciesPanel controller={policies} />,
             actions: <AzureActionsPanel input={input} overview={overview} />,
           }}
         />
@@ -1109,6 +1154,8 @@ function AzureDetailBody({
   return (
     <Screen safeArea>
       <Tabs
+        presentation="page"
+        pageKind={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: `${AZURE_DEVOPS_TRIAGE_DETAIL_RENDERER_ID}/${AZURE_DEVOPS_TRIAGE_KIND_ID}` }}
         value={selected}
         onValueChange={(next) => {
           // The declarations are the only tab identities this body renders, so a value that is
@@ -1126,6 +1173,7 @@ function AzureDetailBody({
             key={declaration.id}
             value={declaration.id}
             title={text(declaration.titleKey, declaration.title)}
+            glyph={declaration.glyph}
             // Stated, never inherited: the shared primitive would otherwise discard a panel this
             // source means to keep, or keep one it means to discard.
             retention={declaration.retention}
@@ -1157,7 +1205,7 @@ function AzureDetailSurface(context: RenderContext): React.ReactElement {
     );
   }
 
-  return <TriageDetailInstance><AzureDetailBody input={admitted.input} /></TriageDetailInstance>;
+  return <TriageDetailInstance scrollOwner={admitted.input.panelScrollOwner}><AzureDetailBody input={admitted.input} /></TriageDetailInstance>;
 }
 
 /**

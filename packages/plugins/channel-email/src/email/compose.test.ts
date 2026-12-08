@@ -18,6 +18,21 @@ describe('emailDeliveryMessageId', () => {
 });
 
 describe('composeEmail', () => {
+  it('embeds a chart as a CID image in the HTML MIME message', async () => {
+    const bytes = Uint8Array.from([137, 80, 78, 71]);
+    const composed = await composeEmail({
+      mailbox, recipients: ['owner@batiplus.ch'], deliveryKey, subject: 'Report',
+      content: { text: 'Report', html: '<img src="cid:chart-1" alt="Chart">' },
+      attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytes }],
+    });
+    const mail = await simpleParser(Buffer.from(composed.mime));
+    expect(Buffer.from(composed.mime).toString('utf8')).toContain('Content-ID: <chart-1>');
+    expect(mail.html).toContain('data:image/png;base64,');
+    expect(mail.attachments).toEqual([expect.objectContaining({
+      filename: 'chart.png', contentType: 'image/png', cid: 'chart-1',
+      content: Buffer.from(bytes),
+    })]);
+  });
   it('starts a MIME alternative message for the resolved audience and preserves branded HTML', async () => {
     const recipients = ['owner@batiplus.ch', 'ceo@batiplus.ch'];
     const html = '<html><body><h1>Brief du matin</h1><p>Éléments prêts.</p></body></html>';

@@ -1,3 +1,5 @@
+import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+
 export type ChunkUploadProgress = Readonly<{ uploadedBytes: number; totalBytes: number }>;
 type TransferResult = Readonly<{ success: boolean; error?: string; errorCode?: string }>;
 type UploadInit = TransferResult & Readonly<{ uploadId?: string; chunkSizeBytes?: number }>;
@@ -32,22 +34,55 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
             return { success: false, error: 'Upload resume state is invalid' };
         }
         uploadId = init.uploadId;
-        let index = initialChunkIndex;
+        const activeUploadId = uploadId;
         let uploadedBytes = Math.min(params.totalBytes, initialChunkIndex * chunkSizeBytes);
-        for (let offset = uploadedBytes; offset < params.totalBytes; offset += chunkSizeBytes) {
-            if (params.signal?.aborted) return { success: false, error: 'Upload canceled' };
+        type PreparedChunk =
+            | Readonly<{ ok: true; request: TRequest; byteLength: number }>
+            | Readonly<{ ok: false; failure: Readonly<{ success: false; error: string; errorCode?: string }> }>;
+        const prepareAt = async (chunkIndex: number, offset: number): Promise<PreparedChunk> => {
+            if (params.signal?.aborted) return { ok: false, failure: { success: false, error: 'Upload canceled' } };
             const length = Math.min(chunkSizeBytes, params.totalBytes - offset);
             const bytes = await params.readBytes(offset, length);
-            if (bytes.byteLength !== length) return { success: false, error: 'Failed to read upload chunk' };
-            let request: TRequest;
-            try { request = await params.prepareChunk({ uploadId, index, bytes, init }); }
-            catch { return { success: false, error: 'Upload chunk encryption failed' }; }
-            const chunk = params.signal ? await params.sendChunk(request, params.signal) : await params.sendChunk(request);
-            if (!chunk || chunk.success !== true) return { success: false, error: chunk?.error ?? 'Upload chunk failed',
-                ...(chunk?.errorCode ? { errorCode: chunk.errorCode } : {}) };
-            uploadedBytes += bytes.byteLength;
+            if (bytes.byteLength !== length) return { ok: false, failure: { success: false, error: 'Failed to read upload chunk' } };
+            try {
+                const request = await params.prepareChunk({ uploadId: activeUploadId, index: chunkIndex, bytes, init });
+                return { ok: true, request, byteLength: bytes.byteLength };
+            } catch (error) {
+                // Public prose stays fixed; only the canonical closed cause (class, known code, phase) rides the private carrier.
+                return {
+                    ok: false,
+                    failure: withActionFailureCauseDiagnostic({ success: false as const, error: 'Upload chunk encryption failed' },
+                        error, 'transfer.upload.prepare_chunk'),
+                };
+            }
+        };
+
+        let index = initialChunkIndex;
+        let offset = uploadedBytes;
+        let nextPrepared: Promise<PreparedChunk> | null = offset < params.totalBytes ? prepareAt(index, offset) : null;
+        while (nextPrepared !== null) {
+            if (params.signal?.aborted) {
+                await nextPrepared.catch(() => undefined);
+                return { success: false, error: 'Upload canceled' };
+            }
+            const prepared = await nextPrepared;
+            if (!prepared.ok) return prepared.failure;
+            const nextOffset = offset + chunkSizeBytes;
+            const nextIndex = index + 1;
+            // Overlap reading & encrypting chunk N+1 while chunk N is in flight on the wire (1-chunk lookahead).
+            nextPrepared = nextOffset < params.totalBytes && !params.signal?.aborted
+                ? prepareAt(nextIndex, nextOffset)
+                : null;
+            const chunk = params.signal ? await params.sendChunk(prepared.request, params.signal) : await params.sendChunk(prepared.request);
+            if (!chunk || chunk.success !== true) {
+                if (nextPrepared) await nextPrepared.catch(() => undefined);
+                return { success: false, error: chunk?.error ?? 'Upload chunk failed',
+                    ...(chunk?.errorCode ? { errorCode: chunk.errorCode } : {}) };
+            }
+            uploadedBytes += prepared.byteLength;
             try { params.onProgress?.({ uploadedBytes, totalBytes: params.totalBytes }); } catch { /* Progress observers do not own the transfer. */ }
-            index += 1;
+            offset = nextOffset;
+            index = nextIndex;
         }
         if (params.signal?.aborted) return { success: false, error: 'Upload canceled' };
         const finalized = params.signal ? await params.finalize({ uploadId }, params.signal) : await params.finalize({ uploadId });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
-import { HAPPIER_SEARCH_FIELD_METRICS, HappierSearchFieldBox } from '@happier-dev/plugin-ui/presentation';
+import { CollectionFoldedSearchContext, HAPPIER_SEARCH_FIELD_METRICS, HappierPressable, HappierSearchFieldBox, resolveHappierFieldTextInputMetrics } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -8,6 +8,10 @@ import { resolveThemeControlEdge } from '@/components/ui/surfaces/themeRaisedEdg
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { TextInput } from '@/components/ui/text/Text';
+import { t } from '@/text';
+import { useCollectionFindFocus } from '@/keyboard/KeyboardShortcutProvider';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 
 /**
  * The compact search field's measures, for every search field that is not a page-wide `SearchHeader`
@@ -16,6 +20,8 @@ import { TextInput } from '@/components/ui/text/Text';
  * touch target through the shared hit area; the field is never drawn taller for it.
  */
 export const COMPACT_SEARCH_FIELD_METRICS = HAPPIER_SEARCH_FIELD_METRICS;
+/** The close button that ends a field the person opened (a main screen's search). */
+export const COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX = 20;
 
 // Callers place the field; the shared owner retains its frame, colours and padding.
 type CompactSearchFieldLayoutStyle = Pick<ViewStyle,
@@ -24,9 +30,9 @@ type CompactSearchFieldLayoutStyle = Pick<ViewStyle,
 >;
 
 /**
- * The compact bordered search field of navigation rails and collection lists: a paper-coloured well
- * with a hairline, a small magnifying glass and a single-line input. Page-wide search above a long
- * list keeps using `SearchHeader`.
+ * The one search field of the app: a paper-coloured well with a hairline, a small magnifying glass and a
+ * single-line input, in a rail, a collection list or above a page's list. Holding a query it offers to
+ * clear it, unless the caller's own control (a filter, a close) has that place.
  *
  * `placement="page"` is the field above a configuration page's list (People, Teams, Machines…): it
  * takes the page's content column — the same width cap and inset as the sheets below it — so it never
@@ -53,16 +59,9 @@ export const CompactSearchField = React.memo(function CompactSearchField(props: 
      * remaining width, so the pair spans exactly the content column.
      */
     accessory?: React.ReactNode;
-    /** `below` stacks the accessory under the field at the column's full width (a phone, where beside it would squeeze the field). */
-    accessoryPlacement?: 'beside' | 'below';
 } & CompactSearchFieldInputOptions>) {
     const frame = <CompactSearchFieldFrame {...props} />;
-    const field = props.accessory && props.accessoryPlacement === 'below' ? (
-        <View style={compactSearchFieldStyles.accessoryStack}>
-            {frame}
-            {props.accessory}
-        </View>
-    ) : props.accessory ? (
+    const field = props.accessory ? (
         <View style={compactSearchFieldStyles.accessoryRow}>
             <View style={compactSearchFieldStyles.accessoryField}>{frame}</View>
             {props.accessory}
@@ -103,6 +102,8 @@ type CompactSearchFieldInputOptions = Readonly<{
     /** The input's accessible name when it differs from the placeholder. */
     accessibilityLabel?: string;
     autoFocus?: boolean;
+    /** A menu has its own focused search and does not participate in page Find. */
+    menuSearch?: boolean;
     /** The input itself, for an owner that moves focus (a menu's search focuses on open). */
     inputRef?: React.Ref<React.ElementRef<typeof TextInput>>;
     onKeyPress?: React.ComponentProps<typeof TextInput>['onKeyPress'];
@@ -131,14 +132,28 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
     // The whole drawn field is the press target: a tap on the glass, the padding or the border
     // focuses the input, and under a finger the shared hit area reaches past the 32px well.
     const focusInput = React.useCallback(() => inputRef.current?.focus?.(), []);
+    React.useLayoutEffect(() => {
+        if (Platform.OS === 'web' && props.autoFocus) focusInput();
+    }, [focusInput, props.autoFocus]);
+    const destinationFocus = useDestinationFocusSignal();
+    const openFind = React.useCallback(() => {
+        const input = inputRef.current;
+        if (!input) return false;
+        if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && input instanceof HTMLElement
+            && (input.getClientRects().length === 0 || input.closest('[inert], [aria-hidden="true"]'))) return false;
+        input.focus();
+        return true;
+    }, []);
+    const foldedSearch = React.useContext(CollectionFoldedSearchContext);
+    const pageFindEnabled = foldedSearch === null && !props.menuSearch && props.editable !== false;
+    useCollectionFindFocus(pageFindEnabled ? openFind : null, destinationFocus);
     const ownerRef = props.inputRef;
     const setInput = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
         inputRef.current = node;
         if (typeof ownerRef === 'function') ownerRef(node);
         else if (ownerRef) (ownerRef as React.MutableRefObject<React.ElementRef<typeof TextInput> | null>).current = node;
     }, [ownerRef]);
-    return (
-        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
+    const field = (
             <HappierSearchFieldBox
                 testID={props.testID}
                 onFocusInput={focusInput}
@@ -147,7 +162,16 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                 leading={
                     <Icon name="magnifying-glass" size={COMPACT_SEARCH_FIELD_METRICS.iconSizePx} color={theme.colors.text.secondary} />
                 }
-                trailing={props.trailing}
+                trailing={props.trailing ?? (props.value.length > 0 ? (
+                    <HappierPressable
+                        testID={props.testID ? `${props.testID}.clear` : undefined}
+                        onPress={() => props.onChangeText('')}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('common.clearSearch')}
+                    >
+                        <Icon name="x-circle" size={COMPACT_SEARCH_FIELD_METRICS.iconSizePx} color={theme.colors.text.secondary} />
+                    </HappierPressable>
+                ) : null)}
             >
                 <TextInput
                     ref={setInput}
@@ -161,7 +185,7 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     editable={props.editable}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    autoFocus={props.autoFocus}
+                    autoFocus={Platform.OS === 'web' ? undefined : props.autoFocus}
                     onKeyPress={props.onKeyPress}
                     onFocus={props.onFocus}
                     onBlur={props.onBlur}
@@ -176,17 +200,27 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     style={styles.input}
                 />
             </HappierSearchFieldBox>
+    );
+    return (
+        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
+            {/* The placeholder already says what the field is for: its help adds only the Find shortcut, on a pointer. */}
+            {pageFindEnabled ? (
+                <Tooltip testID={props.testID ? `${props.testID}.help` : undefined} label={props.accessibilityLabel ?? props.placeholder}
+                    shortcutCommandId="find.open" focusable={false} showOnFocus={false}>
+                    {field}
+                </Tooltip>
+            ) : field}
         </View>
     );
 });
 
 const compactSearchFieldStyles = StyleSheet.create((theme) => ({
+    // Every field's text step, filling the drawn well (plugin-ui fields draw the same), so a placeholder sits
+    // on the field's own line instead of the platform default cut at its baseline in a shorter box.
     input: {
+        ...resolveHappierFieldTextInputMetrics({}),
         flex: 1,
         minWidth: 0,
-        padding: 0,
-        margin: 0,
-        minHeight: 20,
         color: theme.colors.text.primary,
     },
     pageBand: {
@@ -201,10 +235,6 @@ const compactSearchFieldStyles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
-    },
-    accessoryStack: {
-        gap: theme.space.s8,
-        alignItems: 'stretch',
     },
     accessoryField: {
         flex: 1,

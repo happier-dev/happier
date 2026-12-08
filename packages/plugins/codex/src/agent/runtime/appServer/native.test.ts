@@ -49,6 +49,7 @@ import {
 } from './native.js';
 import type { CodexAppServerEvent, CodexAppServerSession } from './core.js';
 import { handleTokenUsageNotification } from '../../usage/handleTokenUsageNotification.js';
+import { exportCodexSessionBundle } from '../../surfaces/sessions/handoff/export.js';
 
 function createAppServerSession(): Readonly<{
   runtime: Parameters<typeof createCodexNativeAppServerSessionRuntime>[0];
@@ -69,6 +70,7 @@ function createAppServerSession(): Readonly<{
       for (const listener of listeners) listener(event);
     },
     runtime: {
+      compact: async () => ({ status: 'admitted' }),
       rollbackNativeConversation,
       reconcileNativeConversationRollback,
       identity: { read: () => ({ providerSessionId: 'thread-1' }) },
@@ -99,23 +101,14 @@ function createAppServerSession(): Readonly<{
   };
 }
 
-function createConnectedAccountsFixture(input?: Readonly<{
-  bound?: boolean;
-  apiKey?: string;
-}>) {
+function createConnectedAccountsFixture() {
   let listener: (() => void | Promise<void>) | null = null;
   return {
-    getBinding: vi.fn(async () => input?.bound
-      ? {
-          purpose: 'realtime_upstream',
-          service: { pluginId: 'happier.voice.openai', localId: 'openai' },
-          target: { kind: 'account' as const, displayName: 'Realtime' },
-        }
-      : null),
+    getBinding: vi.fn(async () => null),
     requestSelection: vi.fn(),
     materialize: vi.fn(async () => ({
       kind: 'environment' as const,
-      env: { OPENAI_API_KEY: input?.apiKey ?? 'sk-realtime' },
+      env: { OPENAI_API_KEY: 'sk-realtime' },
     })),
     watch: vi.fn((_purpose: string, next: () => void | Promise<void>) => {
       listener = next;
@@ -136,6 +129,56 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       request: vi.fn(async () => ({ threadId: 'forked-thread' })),
       dispose: vi.fn(async () => undefined),
     });
+  });
+
+  it('records the Codex home a new Session launched with, so its handoff exports from that home', async () => {
+    // Live shape (wave 36 H02): a Use guest's Session runs on its own materialized
+    // CODEX_HOME while the Machine daemon's environment names the owner's home.
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-launch-home-'));
+    try {
+      const sessionHome = join(root, 'requester-session-home', 'codex');
+      const machineHome = join(root, 'machine-owner-home');
+      const rolloutDir = join(sessionHome, 'sessions', '2026', '11', '26');
+      const rolloutPath = join(rolloutDir, 'rollout-2026-11-26T21-45-06-thread-1.jsonl');
+      await mkdir(rolloutDir, { recursive: true });
+      await mkdir(machineHome, { recursive: true });
+      await writeFile(rolloutPath, `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1' } })}\n`);
+      const appServer = createAppServerSession();
+      runtimeModuleMocks.createCodexAppServerRuntime.mockReturnValueOnce({
+        ...appServer.runtime,
+        prepareProviderCliAttach: vi.fn(async () => 'thread-1'),
+      });
+      const context = {
+        signal: new AbortController().signal,
+        services: {
+          logger: { debug: vi.fn() },
+          sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
+          connectedAccounts: createConnectedAccountsFixture(),
+        },
+        session: { id: 'session-1', services: {} },
+        workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
+        ui: { title: { set: vi.fn(async () => undefined) } },
+      } as unknown as AgentSessionRuntimeContext;
+
+      const session = await openCodexNativeAppServerSession({
+        kind: 'create',
+        sessionId: 'session-1',
+        cwd: root,
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
+        launchEnvironment: { values: { CODEX_HOME: sessionHome }, unset: [] },
+      }, context);
+
+      const bundle = await exportCodexSessionBundle({
+        metadata: { path: root, runtimeDescriptorV1: session.runtimeDescriptorV1 },
+        remoteSessionId: 'thread-1',
+        env: { CODEX_HOME: machineHome },
+        activeServerDir: join(root, 'active-server'),
+      });
+      expect(bundle.files.map(file => file.contentFile?.filePath)).toEqual([rolloutPath]);
+      await session.dispose();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('reuses the native Codex daemon for an exact daemon-proxy resume', async () => {
@@ -385,7 +428,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     const context = {
       signal: controller.signal,
       services: {
-        exec: {},
+        exec: { readEnvironment: () => ({}) },
         logger: { debug: vi.fn() },
         sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
         connectedAccounts: createConnectedAccountsFixture(),
@@ -469,7 +512,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     const context = {
       signal: new AbortController().signal,
       services: {
-        logger: { debug: vi.fn() },
+        logger: { debug: vi.fn(), warn: vi.fn() },
         sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
         connectedAccounts: createConnectedAccountsFixture(),
       },
@@ -485,7 +528,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     }
 
     expect(rejection).toBeInstanceOf(Error);
-    expect(rejection).toMatchObject({ code: 'agent_startup_failed' });
+    expect(rejection).toMatchObject({ code: 'agent_startup_transport_failed' });
     expect((rejection as Error).stack ?? '').not.toContain(request.startupInstructions.instructions);
     expect((rejection as Error).stack ?? '').not.toContain(providerCauseSentinel);
     expect(rejection).not.toHaveProperty('cause');
@@ -784,7 +827,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     });
     expect(events.filter((event) => event.kind === 'usage-observed')).toEqual([
       expect.objectContaining({
-        tokens: { input: 100, output: 20, cacheRead: 40, cacheWrite: 0, reasoning: 5, total: 120 },
+        tokens: { input: 100, output: 20, cacheRead: 40, cacheWrite: null, reasoning: 5, total: 120 },
         accounting: { nativeSessionId: 'native-thread', inputIncludesCache: true, outputIncludesReasoning: true },
       }),
     ]);
@@ -818,6 +861,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       severity: 'error',
       message: 'Codex send outcome is unknown.',
       details: {
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' },
         runtimeAuthClassification: {
           kind: 'usage_limit',
           source: 'structured_provider_error',

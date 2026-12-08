@@ -3,7 +3,7 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 
-import { NewSessionScreen } from '@/components/sessions/new/NewSessionScreen';
+import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import {
     mergeNewSessionHostParams,
     NewSessionEmbeddedHostProvider,
@@ -12,6 +12,7 @@ import {
     type NewSessionHostParams,
 } from '@/components/sessions/new/navigation/newSessionHost';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { EmbedSessionCreationFailure } from '@/embed/runtime/creationFailure';
 
 import { EmbeddedNewChatWelcome } from './EmbeddedNewChatWelcome';
 import { EmbeddedSessionPartClaimsScope, EmbeddedSessionPartsProvider, EmbeddedSessionStandardLayout, type EmbeddedSessionPartsValue } from './EmbeddedSessionParts';
@@ -35,6 +36,7 @@ export function createEmbeddedNewChatSpawnExecutor(input: Readonly<{
         try {
             created = await input.readOnCreate()(spawnInput, { attemptId: context.actionRequestId ?? '' });
         } catch (error) {
+            if (error instanceof EmbedSessionCreationFailure) return error.actionResult;
             // The host could not say whether its spawn landed. A retryable failure keeps this launch
             // attempt, so Retry asks again with the same identity and never creates a second Session.
             // Retryability is typed: the host's own `retryable`, else the protocol's for its code
@@ -101,7 +103,10 @@ export function EmbeddedSessionNewChat(props: Readonly<{
     }), []);
     const onHandedOff = React.useCallback(() => {
         const sessionId = createdSessionIdRef.current;
-        if (sessionId) onCreatedRef.current(sessionId);
+        if (sessionId) {
+            targetRef.current.onPresented(sessionId);
+            onCreatedRef.current(sessionId);
+        }
     }, []);
     const creationProfile = React.useMemo<NewSessionCreationProfile>(() => ({
         hostBindsMachine: true,
@@ -127,7 +132,10 @@ export function EmbeddedSessionNewChat(props: Readonly<{
 
     const composer = React.useMemo(() => (
         <NewSessionEmbeddedHostProvider host={host}>
-            <NewSessionScreen presentation="embedded" fixedDirectoryIntent={MANAGED_DIRECTORY} />
+            {/* The editor is its own chunk, so the embed entry does not carry New Session. */}
+            <React.Suspense fallback={null}>
+                <NewSessionScreenEntry presentation="embedded" fixedDirectoryIntent={MANAGED_DIRECTORY} />
+            </React.Suspense>
         </NewSessionEmbeddedHostProvider>
     ), [host]);
     const parts = React.useMemo<EmbeddedSessionPartsValue>(() => ({

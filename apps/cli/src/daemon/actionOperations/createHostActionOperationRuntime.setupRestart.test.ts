@@ -1,0 +1,79 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+
+import { readEffectiveSystemJournalAccess } from '@/daemon/service/userManagerGroups';
+import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
+import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
+
+const scope = { accountId: 'account', machineId: 'machine' };
+
+describe('Machine Setup user-service restart', () => {
+  it.each([
+    { groupsRefreshed: true, succeeded: true },
+    { groupsRefreshed: false, succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'denied', succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'readable', succeeded: true },
+    { groupsRefreshed: true, journal: 'denied', observedJournal: 'denied', succeeded: true },
+    { groupsRefreshed: true, journal: 'denied', observedJournal: 'readable', succeeded: false },
+    { groupsRefreshed: true, journal: 'readable', observedJournal: 'unavailable', succeeded: false },
+  ] as const)('settles after replacement observes the retained setup requirement ($journal/$observedJournal)', async ({
+    groupsRefreshed, journal, observedJournal, succeeded,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'setup-user-restart-'));
+    try {
+      const open = () => prepareProjectOpenReceiptPersistence({ ...scope, directory: join(directory, 'receipts'),
+        keyPath: join(directory, 'key.json') });
+      const snapshots: ActionOperationSnapshotV1[] = [];
+      const operationId = 'setup-before-restart';
+      const result = { operationId };
+      const runtime = async () => createHostActionOperationRuntime({ machineId: scope.machineId,
+        resolveAccountId: async () => scope.accountId, generateOperationId: () => operationId,
+        publishSnapshot: snapshot => { snapshots.push(snapshot); }, projectOpenReceiptPersistence: await open() });
+      const departing = await runtime();
+      const prepared = Promise.withResolvers<void>();
+      const dispatched = Promise.withResolvers<void>();
+      const restart = vi.fn(async () => { dispatched.resolve(); return 'applied' as const; });
+      const admission = await departing.observeExecution({ actionId: journal === 'denied' ? 'machines.setup.remove' : 'machines.setup.apply', input: {}, response: 'admission',
+        execute: async context => {
+          context.restartUserServices?.(restart, journal);
+          prepared.resolve();
+          return { ok: true, result };
+        } });
+      expect(admission).toEqual({ ok: true, result: { status: 'accepted', operationId, machineId: scope.machineId } });
+      await prepared.promise;
+      expect(departing.store.get(scope, operationId)?.state).toBe('running');
+      // No observer reaches the departing daemon.
+      await expect.poll(() => restart.mock.calls.length).toBe(1);
+      await dispatched.promise;
+      expect(departing.store.get(scope, operationId)).toMatchObject({ state: 'running', cancellation: 'unsupported' });
+
+      const replacement = await runtime();
+      const terminal = replacement.handlers.getV2({ waitForTerminal: true, operationId });
+      expect(await replacement.handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+      expect(snapshots.some(snapshot => snapshot.state === 'succeeded')).toBe(false);
+      expect(await replacement.handlers.getV2({ operationId: 'unrelated' })).toEqual({ kind: 'not_found' });
+
+      // The replacement's installed receiver has registered on the Home socket.
+      const access = observedJournal && await readEffectiveSystemJournalAccess(async command => {
+        expect(command.executable).toBe('journalctl');
+        expect(command.args).toContain('--system');
+        if (observedJournal === 'denied') return { code: 1, stdout: '', stderr: 'No journal files were opened due to insufficient permissions.' };
+        if (observedJournal === 'unavailable') return { code: 0, stdout: '', stderr: '' };
+        if (command.args.includes('--field=_SYSTEMD_UNIT')) return { code: 0, stdout: 'existing.service\n', stderr: '' };
+        expect(command.args).toContain('--unit=existing.service');
+        return { code: 0, stdout: '{"_SYSTEMD_UNIT":"existing.service"}', stderr: '' };
+      });
+      replacement.store.settleRecoveredSetupRestarts(groupsRefreshed, access);
+      const settled = succeeded ? { state: 'succeeded', result } : { state: 'failed',
+        error: { errorCode: groupsRefreshed ? 'journal_access_unconfirmed' : 'action_outcome_unknown', effectAttempted: true } };
+      expect(await terminal).toMatchObject({ kind: 'found', operation: { operationId, ...settled } });
+      expect(await (await runtime()).handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: settled });
+      expect(restart).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

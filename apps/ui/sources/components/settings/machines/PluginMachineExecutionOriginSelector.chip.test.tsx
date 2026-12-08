@@ -187,10 +187,11 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         expect(screen.findHostByTestId('plugin.execution.picker-readiness:machine-a')).toBeNull();
     }));
 
-    it('re-reads a retained heartbeat at the canonical deadline and ages only the Machine presence', () => withPopoverWebGlobals(async () => {
+    it('keeps a retained Machine online until its authoritative offline push', () => withPopoverWebGlobals(async () => {
         await installLiveMachine();
+        storage.getState().applyMachines([{ ...storage.getState().machines['machine-a']!, presenceProtocolVersion: 1 }], false,
+            { sourceServerId: account!.home.id });
         vi.useFakeTimers();
-        vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '1000');
         const fixture = createSelection();
         const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={{ ...fixture.selection, candidates: [fixture.candidates[0]!] }}
             presentation="chip" testIDPrefix="plugin.execution" />);
@@ -205,9 +206,12 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
         expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
         await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+        expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
+        await act(async () => storage.getState().applyMachineActivityUpdates([{ id: 'machine-a', active: false, activeAt: Date.now() }], { sourceServerId: account!.home.id }));
         expect(screen.getTextContent()).toContain('settingsOverview.machineOffline');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         await act(async () => {
-            storage.getState().applyMachines([{ ...storage.getState().machines['machine-a']!, activeAt: Date.now() }], false,
+            storage.getState().applyMachines([{ ...storage.getState().machines['machine-a']!, active: true, activeAt: Date.now() }], false,
                 { sourceServerId: account!.home.id });
         });
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
@@ -261,7 +265,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         await pinned.unmount();
     }));
 
-    it('lets a phone header chip shrink to its glyph while still naming the Machine and announcing that Happier picked it', () => withPopoverWebGlobals(async () => {
+    it('keeps a phone header chip\'s Machine name without the Auto word, still announcing that Happier picked it', () => withPopoverWebGlobals(async () => {
         const fixture = createSelection();
         const origin = composePluginMachineExecutionOriginV1(fixture.candidates[0]!.materialization);
         const selection: PluginMachineExecutionOriginSelectionV1 = { ...fixture.selection, selectedOrigin: origin,
@@ -272,8 +276,9 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         expect(wide.getTextContent()).not.toBe('');
         await wide.unmount();
         const compact = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={selection} presentation="chip" compact testIDPrefix="compact.execution" />);
-        // Beside the page title and the page's action there is no room for a name: the glyph stands for it.
-        expect(compact.getTextContent()).toBe('');
+        // Like every Machine chip it names the Machine (owner 11-10); only the quiet Auto word gives way to the title.
+        expect(compact.getTextContent()).not.toBe('');
+        expect(compact.getTextContent()).not.toContain('settingsPlugins.surfaces.runOnAuto');
         const compactName = compact.findHostByTestId('compact.execution.chip')?.props.accessibilityLabel;
         expect(compactName).toBeTruthy();
         expect(wideName).toContain(compactName);

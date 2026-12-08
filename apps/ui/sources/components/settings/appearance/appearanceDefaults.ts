@@ -1,13 +1,13 @@
 import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults, type SettingsWriteDelta, type WritableSettingsKey } from '@/sync/domains/settings/settings';
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
-import { clearActiveThemeProfiles } from '@/theme/profiles/themeProfilePersistence';
-import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { DEFAULT_THEME_PROFILE_SELECTION_BY_MODE } from '@/theme/profiles/themeProfilePersistence';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 /**
  * The preferences the Appearance page shows, split by where each is stored. Theme mode and theme
- * slots are not listed: they change through the theme transition, which also applies them to the
- * running app. Language has its own page.
+ * slots are published with these defaults so the theme runtime observes one selection change.
+ * Language has its own page.
  */
 const APPEARANCE_LOCAL_KEYS = [
     'uiFontScale',
@@ -22,6 +22,7 @@ const APPEARANCE_LOCAL_KEYS = [
     'settingsNavSidebarEnabled',
     'titleStripThemeToggleVisible',
     'hapticsEnabled',
+    'systemTabBarEnabled',
     'loadingIndicatorStyle',
     'loadingIndicatorSpeed',
     'loadingIndicatorPause',
@@ -29,6 +30,9 @@ const APPEARANCE_LOCAL_KEYS = [
 
 const APPEARANCE_ACCOUNT_KEYS = [
     'avatarStyle',
+    'botFacesLayout',
+    'botFaceStyle',
+    'botMotion',
     'showFlavorIcons',
     'tabBarGitBadgeMode',
     'tabBarFriendsBadgeEnabled',
@@ -41,6 +45,7 @@ const APPEARANCE_ACCOUNT_KEYS = [
     'glassBlurIntensity',
     'glassTintIntensity',
     'glassSurfaceMaterials',
+    'newSessionBackdropStrengthV1',
     'visualEffectsLevel',
     'contextGaugeStyle',
     'animatedNumbers',
@@ -67,20 +72,13 @@ export function resolveAppearanceDefaults(): Readonly<{
 /** One reversible page operation; Account and device effects share the same admitted invocation. */
 export async function resetAppearanceSettings(context: SettingOperationContext): Promise<SettingOperationResult> {
     if (context.input !== undefined) return { status: 'unavailable', reason: 'invalid_operation_input' };
-    if (!context.isCurrent() || !context.readLocalSettings || !context.writeLocalSettings) {
+    if (!context.isCurrent() || !context.writeLocalSettings) {
         return { status: 'unavailable', reason: 'setting_not_bound' };
     }
     const defaults = resolveAppearanceDefaults();
-    const local = context.readLocalSettings();
-    const { commitThemeSelection } = await import('@/theme/profiles/themeProfileRuntime');
-    await commitThemeSelection({
-        currentPreference: local.themePreference,
-        nextPreference: defaults.themePreference,
-        nextThemeProfiles: clearActiveThemeProfiles(local.themeProfiles),
-        reduceMotion: readReducedMotionPreference(),
-        writeLocal: context.writeLocalSettings,
-    });
-    context.writeLocalSettings(defaults.local);
+    throwIfAborted(context.signal);
+    context.writeLocalSettings({ ...defaults.local, themePreference: defaults.themePreference,
+        themeProfileSelection: DEFAULT_THEME_PROFILE_SELECTION_BY_MODE });
     await context.mutateSettings(() => defaults.account);
     return { status: 'completed' };
 }

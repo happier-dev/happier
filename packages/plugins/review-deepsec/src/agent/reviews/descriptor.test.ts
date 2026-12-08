@@ -26,11 +26,13 @@ describe('DeepSec review descriptor', () => {
       id: 'review',
       intent: 'review',
       promptAsset: 'review-prompt',
+      metadata: { reviewInstructionsInput: 'unsupported' },
     });
     expect(createDeepSecReviewExecutionProfile('repository_security_audit')).toMatchObject({
       id: 'repository-security-audit',
       intent: 'review',
       promptAsset: 'repository-security-audit-prompt',
+      metadata: { reviewInstructionsInput: 'unsupported' },
     });
   });
 
@@ -42,10 +44,12 @@ describe('DeepSec review descriptor', () => {
     }));
   });
 
-  it('declares the gateway key environment permission consumed by readiness checks', () => {
+  it('declares the admitted Gateway environment permission without making it a required credential route', () => {
     expect(PLUGIN_MANIFEST.hostAccess.required).toContainEqual(expect.objectContaining({
       capability: 'environment',
       scope: { keys: ['AI_GATEWAY_API_KEY'] },
     }));
+    expect(deepsecReviewDescriptor.capabilities.executionRun.review.requiredPrerequisites)
+      .toEqual(['node>=22', 'claude-or-codex']);
   });
 });

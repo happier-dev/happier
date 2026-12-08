@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { happierPageTextMetrics, useHappierTreeRowLineHeight } from '@happier-dev/plugin-ui/presentation';
+import { happierPageTextMetrics, resolveHappierTreeRowIndentPx, useHappierTreeRowLineHeight } from '@happier-dev/plugin-ui/presentation';
 
 import { Typography } from '@/constants/Typography';
 import { Tree, type TreeItem } from '@happier-dev/plugin-ui';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import {
   createHappierCollectionDraftTitleStore,
   type HappierCollectionDraftTitleStore,
@@ -24,9 +25,11 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import {
   DropdownMenu,
   type DropdownMenuItem,
+  type DropdownMenuSelection,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -53,21 +56,23 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifacts } from '@/sync/domains/state/storage';
-import { refreshPromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import {
-  findPromptFolderByName,
-  normalizePromptFolderName,
-} from '@/sync/ops/promptLibrary/promptFolders';
+import { invalidatePromptLibraryCatalogProjection } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { normalizePromptFolderName } from '@/sync/ops/promptLibrary/promptFolders';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { isHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HappyError } from '@/utils/errors/errors';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { readArtifactActionFailure } from './artifactActionsClient';
+import { presentArtifactActionFailure } from './artifactActionFailure';
 
 import {
+  filterAndSortArtifactBrowserRows,
   projectArtifactBrowserRows,
   type ArtifactBrowserFilter,
+  type ArtifactBrowserRow,
   type ArtifactBrowserTreeNode,
 } from './artifactBrowserModel';
 import {
@@ -79,9 +84,11 @@ import {
   useArtifactBrowserDropTarget,
 } from './useArtifactBrowserDragDrop';
 import {
+  createArtifactFolder,
   useArtifactBrowserTree,
   useArtifactFolderActions,
 } from './useArtifactBrowserTree';
+import { presentArtifactFolderActionFailure } from './artifactFolderChoiceCreation';
 import { useArtifactOperations } from './useArtifactOperations';
 
 type Node = ArtifactBrowserTreeNode<DecryptedArtifact>;
@@ -95,6 +102,8 @@ const AGE_COLUMN_PX = 56;
 const MENU_COLUMN_PX = 32;
 
 function refusalMessage(code: string): string {
+  if (code === 'revision-conflict')
+    return t('approvals.conflictFailure');
   if (code === 'catalog-unavailable')
     return t('artifacts.browser.folders.refusedUnavailable');
   if (
@@ -122,7 +131,7 @@ export function useArtifactFolderCommands(): Readonly<{
   execute: FolderActions['execute'];
   catalog: FolderActions['catalog'];
 }> {
-  const { catalog, canWrite, execute } = useArtifactFolderActions();
+  const { catalog, canWrite, execute, executor } = useArtifactFolderActions();
   const scope = useAccountSettingsScope();
   const router = useRouter();
   const settle = React.useCallback(
@@ -131,35 +140,16 @@ export function useArtifactFolderCommands(): Readonly<{
         await run();
         return true;
       } catch (error) {
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(error instanceof HappyError ? error.details : null);
-        if (pending.success) {
-          Modal.alert(t('connect.waitingForApproval'), undefined, [
-            { text: t('common.cancel'), style: 'cancel' },
-            { text: t('common.open'), onPress: () => {
-              if (scope) router.push(`/inbox/approvals/${encodeURIComponent(pending.data.artifactId)}?serverId=${encodeURIComponent(scope.serverId)}` as never);
-            } },
-          ]);
-          return false;
-        }
-        Modal.alert(
-          t('common.error'),
-          t('artifacts.browser.folders.saveFailed'),
-        );
+        await presentArtifactFolderActionFailure(error, scope, href => router.push(href as never));
         return false;
       }
     },
     [router, scope],
   );
   const create = React.useCallback(
-    async (input: Readonly<{ id: string; parentId: string | null; name: string }>) => {
-      const name = normalizePromptFolderName(input.name);
-      // A name that already exists is that folder; asking twice never makes a second one.
-      const existing = findPromptFolderByName(catalog.value, name);
-      if (existing) return existing.id;
-      await execute('artifact.folders.create', { ...input, name });
-      return input.id;
-    },
-    [catalog.value, execute],
+    (input: Readonly<{ id: string; parentId: string | null; name: string }>) =>
+      createArtifactFolder(scope, executor, input),
+    [executor, scope],
   );
   const rename = React.useCallback(
     async (folder: PromptFolderEntryV1, rawName: string) => {
@@ -240,7 +230,12 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     filter: ArtifactBrowserFilter;
     /** A surface that already holds its Artifacts (the fixture browser); the store is the default. */
     artifacts?: readonly DecryptedArtifact[];
+    /** Optional pre-classified baseline from the parent browser so Folders view skips re-classifying. */
+    classifiedRows?: readonly ArtifactBrowserRow<DecryptedArtifact>[];
+    /** Optional pre-filtered rows from the parent browser so folder counts reuse the same pass. */
+    filteredRows?: readonly ArtifactBrowserRow<DecryptedArtifact>[];
     selectedArtifactId?: string | null;
+    selection?: Readonly<{ store: ListMultiSelectionStore; retainedSelectionKeys: readonly string[] }>;
     onOpenArtifact: (artifactId: string) => void;
     onArtifactDeleted?: (artifactId: string) => void;
   }>,
@@ -267,6 +262,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     props.filter,
     collapsed,
     props.artifacts,
+    props.classifiedRows,
   );
   const commands = useArtifactFolderCommands();
   const folders = catalog.value;
@@ -366,7 +362,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
   }, [folders]);
 
   // What each folder holds, its folders' items included, under the current filter.
-  const stored = useArtifacts();
+  const stored = useArtifacts(props.artifacts || props.filteredRows || props.classifiedRows ? 'none' : props.filter.kind === 'prompt' ? 'promptLibrary' : 'browserListed');
   const listed = props.artifacts ?? stored;
   const counts = React.useMemo(() => {
     const result = new Map<string, number>();
@@ -377,7 +373,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       ]),
     );
     const rows = folders
-      ? projectArtifactBrowserRows(listed, props.filter, { folders })
+      ? (props.filteredRows
+        ?? (props.classifiedRows
+          ? filterAndSortArtifactBrowserRows(props.classifiedRows, props.filter, folders)
+          : projectArtifactBrowserRows(listed, props.filter, { folders })))
       : [];
     for (const row of rows) {
       const visited = new Set<string>();
@@ -389,7 +388,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       }
     }
     return result;
-  }, [folders, listed, props.filter]);
+  }, [folders, listed, props.classifiedRows, props.filter, props.filteredRows]);
 
   const hostNode = React.useRef<unknown>(null);
   const rootZoneNode = React.useRef<unknown>(null);
@@ -466,7 +465,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
         }
         return {
           status: 'refused',
-          reason: { code, message: pending.success ? t('connect.waitingForApproval') : t('artifacts.browser.folders.saveFailed') },
+          reason: { code, message: pending.success ? t('connect.waitingForApproval') : refusalMessage(code) },
         };
       }
     },
@@ -638,12 +637,19 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     [nodesByKey],
   );
 
+  // With no folder to disclose the tree is a list: its rows start on their marks (the shared Tree drops the column).
+  const flat = !items.some((item) => item.kind === 'branch');
+  const multiple = React.useMemo(() => props.selection ? {
+    ...props.selection,
+    keyOf: (item: TreeItem) => { const node = nodesByKey.get(item.key); return node?.kind === 'leaf' ? node.row.key : item.key; },
+    isItemSelectable: (item: TreeItem) => nodesByKey.get(item.key)?.kind === 'leaf',
+  } : undefined, [nodesByKey, props.selection]);
   const unavailable =
     scope !== null && !canWrite && (catalog.value !== null || catalog.status !== 'loading');
-  const noFolders = canWrite && (folders?.folders.length ?? 0) === 0;
+  const folderPending = catalog.value === null && catalog.status === 'loading';
   const retry = React.useCallback(() => {
     if (settingsScope)
-      fireAndForget(refreshPromptLibraryCatalog(settingsScope), {
+      fireAndForget(invalidatePromptLibraryCatalogProjection(settingsScope), {
         tag: 'ArtifactFolderTree.retry',
       });
   }, [settingsScope]);
@@ -662,9 +668,9 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           />
         </View>
       ) : null}
-      <View ref={hostRef} style={styles.sheet} testID={`${props.testID}:sheet`}>
+      <View ref={hostRef} style={[styles.sheet, wide ? null : styles.sheetWithoutColumns]} testID={`${props.testID}:sheet`}>
         {wide ? (
-          <View style={styles.columns} aria-hidden>
+          <View style={[styles.columns, flat ? styles.columnsFlat : null]} aria-hidden>
             <Text style={[styles.columnTitle, styles.columnName]}>
               {t('artifacts.browser.folders.columnName')}
             </Text>
@@ -677,10 +683,21 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
             <View style={styles.menuColumn} />
           </View>
         ) : null}
-        <Tree
+        {/* Until the folders are first read, the tree's rows hold their place: a flat list would regroup under them on arrival. */}
+        {folderPending ? (
+          <ItemLoadStateRows
+            testID={`${props.testID}:loading`}
+            state={{ kind: 'loading' }}
+            rows={6}
+            lines={1}
+            shape="list"
+            accessibilityLabel={props.accessibilityLabel}
+          />
+        ) : <Tree
           testID={props.testID}
           accessibilityLabel={props.accessibilityLabel}
           items={items}
+          multiple={multiple}
           presentation="table"
           selectedKey={
             props.selectedArtifactId
@@ -698,23 +715,9 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           renderTrailing={renderTrailing}
           renderInlineEdit={renderInlineEdit}
           wrapRow={wrapRow}
-        />
+        />}
         <RootDropZone nodeRef={rootZoneNode} />
       </View>
-      {noFolders && !currentEdit ? (
-        <View style={styles.invite} testID={`${props.testID}:invite`}>
-          <Text style={styles.inviteText}>
-            {t('artifacts.browser.folders.emptyInvite')}
-          </Text>
-          <RoundButton
-            testID={`${props.testID}:invite:new`}
-            size="small"
-            display="secondary"
-            title={t('artifacts.browser.folders.newFolder')}
-            onPress={() => createFolder(null)}
-          />
-        </View>
-      ) : null}
     </TreeContext.Provider>
   );
 });
@@ -729,10 +732,9 @@ function FolderInlineEditor(props: Readonly<{
   onCreated: (edit: FolderEdit, folderId: string) => void;
 }>) {
   const name = props.edit.titles.useTitle();
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<ReturnType<typeof presentArtifactActionFailure> | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [approval, setApproval] = React.useState<ActionApprovalRequestCreatedResult | null>(null);
-  const [errorCode, setErrorCode] = React.useState<string | null>(null);
   const inFlight = React.useRef(false);
   const scope = useAccountSettingsScope();
   const router = useRouter();
@@ -742,7 +744,6 @@ function FolderInlineEditor(props: Readonly<{
     inFlight.current = true;
     setSaving(true);
     setError(null);
-    setErrorCode(null);
     try {
       if (props.edit.kind === 'create') {
         const folderId = await props.commands.create({
@@ -759,9 +760,8 @@ function FolderInlineEditor(props: Readonly<{
       const pending = ActionApprovalRequestCreatedResultSchema.safeParse(failure instanceof HappyError ? failure.details : null);
       if (pending.success) setApproval(pending.data);
       else {
-        const code = failure instanceof HappyError ? failure.code : undefined;
-        setError(code === 'catalog-unavailable' ? refusalMessage(code) : t('artifacts.browser.folders.saveFailed'));
-        setErrorCode(code ?? 'folder-write-failed');
+        const refusal = readArtifactActionFailure(failure);
+        setError(presentArtifactActionFailure(refusal, refusalMessage(refusal.code)));
       }
     } finally {
       inFlight.current = false;
@@ -815,7 +815,7 @@ function FolderInlineEditor(props: Readonly<{
         <Text style={stylesheet.editorNote}>{t('artifacts.browser.folders.nameHelp')}</Text>
       ) : null}
       {error ? <SurfaceStateCard size="line" kind="error" testID={`${props.testID}:edit:refused`}
-        title={error} diagnosticCode={errorCode ?? undefined} accessibilitySemantics="alert" /> : null}
+        title={error.reason} diagnosticCode={error.code} diagnosticDetail={formatActionFailureDetails(error)} accessibilitySemantics="alert" /> : null}
       {approval ? <SurfaceStateCard size="line" kind="warning" testID={`${props.testID}:edit:approval`}
         title={t('connect.waitingForApproval')} action={{ label: t('common.open'), onPress: () => {
           if (!scope || !sameScope) return;
@@ -890,10 +890,11 @@ function RowHost(
     // The carried card names the item with its own mark (lab `c-art TD`); the drop's outcome is the card's second line.
     describe: () => ({ title: props.title, renderMark: (size) => <NodeMark node={node} wide size={size} /> }),
   });
+  const hoverCapablePrimaryPointer = useHoverCapablePrimaryPointer();
   const dragDom = useEntityDragDomBinding({
     runtime,
     sourceId,
-    enabled: tree.canWrite && isHoverCapablePrimaryPointer(),
+    enabled: tree.canWrite && hoverCapablePrimaryPointer,
     describe: () => props.title,
     canStart: (event) => {
       const element =
@@ -984,7 +985,8 @@ function RowTrailing(props: Readonly<{ node: Node; title: string }>) {
           {node.kind === 'leaf' ? artifactKindLabel(node.row.kind) : ''}
         </Text>
       ) : null}
-      <Text style={[styles.age, styles.ageColumn]} numberOfLines={1}>
+      {/* Without column titles (a phone) the age takes its own width, as the List view's does, so names keep the room (F8). */}
+      <Text style={[styles.age, tree.wide ? styles.ageColumn : styles.ageInline]} numberOfLines={1}>
         {node.kind === 'leaf'
           // The same Edited column as the List view of this library: the bare tabular age (lab c-art T).
           ? formatShortRelativeTime(node.row.artifact.updatedAt)
@@ -1081,6 +1083,8 @@ function useMoveMenu(
               // One title for the chooser, on a phone sheet as on a desktop menu (lab `c-art TAp`).
               title: chooserTitle,
               showCategoryTitles: true,
+              // "New folder…" is its own kind at the foot: a divider sets it apart (lab `c-art TA`).
+              separateCategories: true,
               items: [...destinations.map(
                 (destination, index): DropdownMenuItem => {
                   const place = destination.destination;
@@ -1111,11 +1115,12 @@ function useMoveMenu(
                     ),
                     disabled: here || refused !== null,
                     checked: here,
+                    // The chooser nests folders by the tree's own step, from the menu row's inset.
                     rowContainerStyle: {
-                      paddingLeft:
-                        12 +
-                        (folderId === null ? 0 : (depths.get(folderId) ?? 0)) *
-                          14,
+                      paddingLeft: resolveHappierTreeRowIndentPx(
+                        folderId === null ? 0 : (depths.get(folderId) ?? 0),
+                        { basePaddingPx: 12 },
+                      ),
                     },
                   };
                 },
@@ -1183,13 +1188,14 @@ function RowMenu(
     open: boolean;
     onOpenChange: (open: boolean) => void;
     items: readonly DropdownMenuItem[];
-    onSelect: (id: string) => void;
+    onSelect: (id: string, selection?: DropdownMenuSelection) => void;
   }>,
 ) {
   const tree = useTreeContext();
   const hovered = React.useContext(RowRevealContext);
   // A pointer sees the ⋯ on the row it is over; a finger has no hover, so it stays.
-  const revealed = hovered || props.open || !isHoverCapablePrimaryPointer();
+  const hoverCapablePrimaryPointer = useHoverCapablePrimaryPointer();
+  const revealed = hovered || props.open || !hoverCapablePrimaryPointer;
   if (props.items.length === 0) return null;
   return (
     <DropdownMenu
@@ -1202,9 +1208,7 @@ function RowMenu(
       // The ⋯ is a 28 px trigger: the menu takes its own width and opens toward the page (lab `c-art TA`).
       matchTriggerWidth={false}
       popoverAnchorAlign="end"
-      // A phone gets the shared bottom sheet, and so does its Move chooser (lab `c-art TAp`).
-      popoverPhonePresentation="sheet"
-      // The phone sheet is titled by this label: the item's own name, not "<name> options".
+      // A phone gets the anchored panel (owner R2), named by the item's own name, not "<name> options".
       popoverAccessibilityLabel={props.title}
       trigger={({ toggle }) => (
         <View style={revealed ? null : stylesheet.concealed}>
@@ -1357,10 +1361,10 @@ function ArtifactRowMenu(
             ]
           : []),
       ];
-  const onSelect = (id: string) => {
+  const onSelect = (id: string, selection?: DropdownMenuSelection) => {
     if (move.select(id)) return;
     if (id === 'open') onOpenArtifact(artifactId);
-    else if (id === 'share') operations.share();
+    else if (id === 'share') operations.share(selection?.anchor);
     else if (id === 'history') operations.history();
     else if (id === 'delete')
       fireAndForget(operations.remove(), {
@@ -1398,15 +1402,24 @@ const stylesheet = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.base,
     paddingBottom: theme.space.s6,
   },
+  // Without the column titles above them, the rows keep the same air at the sheet's top as at its foot.
+  sheetWithoutColumns: {
+    paddingTop: theme.space.s6,
+  },
   columns: {
     flexDirection: 'row',
     alignItems: 'center',
     height: 32,
-    paddingLeft: 62,
+    // Over the names: the page row's inset (16), the disclosure column and its gap (26), the mark and its gap (26).
+    paddingLeft: 68,
     paddingRight: theme.space.s10,
     marginBottom: theme.space.s6,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
+  },
+  // A flat tree's names stand where its disclosure column (20) and that column's gap (6) were.
+  columnsFlat: {
+    paddingLeft: 42,
   },
   columnTitle: {
     ...Typography.default(),
@@ -1440,6 +1453,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   ageColumn: {
     width: AGE_COLUMN_PX,
     textAlign: 'right',
+  },
+  ageInline: {
+    marginLeft: theme.space.s8,
   },
   menuColumn: {
     width: MENU_COLUMN_PX,
@@ -1482,20 +1498,5 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),
     color: theme.colors.text.tertiary,
-  },
-  invite: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: theme.space.s12,
-    marginTop: 14,
-    paddingHorizontal: theme.space.s4,
-  },
-  inviteText: {
-    flex: 1,
-    minWidth: 200,
-    ...Typography.default(),
-    ...happierPageTextMetrics('meta'),
-    color: theme.colors.text.secondary,
   },
 }));

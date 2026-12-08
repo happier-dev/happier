@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ConnectedServiceSessionSelection } from '@happier-dev/agents';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
@@ -7,15 +9,22 @@ import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { Modal } from '@/modal';
+import { alertConnectedServiceSettingsFailure } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { t } from '@/text';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
+import { reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSetupFormView, type AgentSetupFormHandlers } from './AgentSetupFormView';
 import { useAgentSignInTerminalHost } from './signInTerminalHost';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
+import { canPerformMachineAgentAction } from './machineAgentPresentation';
 import { buildAgentSetupCredentialIntents } from './agentSetupCredentialIntents';
 
 export type AgentSetupFormProps = Readonly<{
@@ -30,6 +39,8 @@ export type AgentSetupFormProps = Readonly<{
     onSetUpAnother?: () => void;
     /** A connected service to connect first (the surface's own connect flow: Settings → Connected services, the Home panel). */
     onConnectService?: (serviceId: string) => void;
+    /** A surface floating over the page closes before the form routes away from it. */
+    onLeave?: () => void;
     testID: string;
 }>;
 
@@ -42,32 +53,14 @@ export type AgentSetupFormProps = Readonly<{
 export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSetupFormProps) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
     const agent = useMachineAgent(target);
+    const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
-    const signIn = useAgentSignIn(target);
     const terminalHost = useAgentSignInTerminalHost();
+    const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId }) ?? null;
     const router = useRouter();
     const { mutateDefaults, execution } = useConnectedAccountPurposeDefaults(props.serverId);
     const agentRef = React.useRef(agent);
     agentRef.current = agent;
-
-    const selectCredential = React.useCallback(async (serviceId: string | null) => {
-        const current = agentRef.current;
-        if (!current || !execution.isCurrent()) return false;
-        for (const intent of buildAgentSetupCredentialIntents({ agent: current, machineId: props.machineId, serviceId })) {
-            if (!await mutateDefaults(intent)) return false;
-        }
-        return execution.isCurrent();
-    }, [execution.isCurrent, mutateDefaults, props.machineId]);
-    const credentialFailure = React.useCallback(() => {
-        Modal.alert(t('common.error'), t('errors.operationFailed'));
-    }, []);
-
-    const install = React.useCallback((intent: 'install' | 'update' | 'uninstall') => {
-        const current = agentRef.current;
-        if (!current) return;
-        // The Action confirmation reviews the install and any vendor-recipe consent.
-        fireAndForget(installJob.start(intent, { consent: { vendorRecipe: current.install.requiresVendorConsent } }), { tag: 'AgentSetupForm.install' });
-    }, [installJob]);
 
     const openTerminal = React.useCallback(() => {
         const current = agentRef.current;
@@ -82,39 +75,84 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         if (terminalHost) terminalHost.open(terminalTarget);
         else showAgentSignInTerminalSheet(terminalTarget);
     }, [props.agentId, props.machineId, props.machineName, props.serverId, terminalHost]);
+    // A login into an OS user other people use is confirmed before it launches; the terminal opens once it may.
+    const agentTitle = agent?.title ?? props.agentId;
+    const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,
+        machine: props.machineName, hostUser, onLaunch: openTerminal }), [agentTitle, hostUser, openTerminal, props.machineName]);
+    const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
+
+    const selectCredential = React.useCallback(async (serviceId: string | null, selection?: ConnectedServiceSessionSelection) => {
+        const current = agentRef.current;
+        if (!current || !execution.isCurrent()) return false;
+        for (const intent of buildAgentSetupCredentialIntents({ agent: current, machineId: props.machineId, serviceId, selection })) {
+            if (!await mutateDefaults(intent)) return false;
+        }
+        return execution.isCurrent();
+    }, [execution.isCurrent, mutateDefaults, props.machineId]);
+    const credentialFailure = React.useCallback((error: unknown) => {
+        if (!execution.isCurrent()) return;
+        alertConnectedServiceSettingsFailure(error);
+    }, [execution.isCurrent]);
+
+    const install = React.useCallback((intent: 'install' | 'update' | 'uninstall') => {
+        const current = agentRef.current;
+        if (!current || !canPerformMachineAgentAction(current, intent, canManage)) return;
+        // The form itself reviews the install and any vendor-recipe consent; its press confirms.
+        fireAndForget(installJob.start(intent), { tag: 'AgentSetupForm.install' });
+    }, [canManage, installJob]);
 
     const handlers = React.useMemo((): AgentSetupFormHandlers => ({
         onInstall: () => install('install'),
-        onRetry: () => install(agentRef.current?.job?.intent ?? 'install'),
-        onCancelInstall: () => { fireAndForget(installJob.cancel(), { tag: 'AgentSetupForm.cancel' }); },
+        onRetry: () => {
+            if (agentRef.current?.job?.readFailure) fireAndForget(installJob.refresh(), { tag: 'AgentSetupForm.refreshJob' });
+            else install(agentRef.current?.job?.intent ?? 'install');
+        },
+        onCancelInstall: () => { if (!agentRef.current || !canPerformMachineAgentAction(agentRef.current, 'cancel', canManage)) return; fireAndForget(installJob.cancel(), { tag: 'AgentSetupForm.cancel' }); },
         onCheckAgain: () => { fireAndForget(signIn.checkAgain(), { tag: 'AgentSetupForm.checkAgain' }); },
         onOpenGuide: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSetupForm.guide' }); },
-        onUseService: (serviceId) => {
-            fireAndForget(selectCredential(serviceId), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
+        onUseService: (serviceId, selection) => {
+            fireAndForget(selectCredential(serviceId, selection), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
         },
         onConnectService: (serviceId) => {
             // Connecting is the connected-services owner's flow; surfaces with it in place pass it in.
             if (props.onConnectService) props.onConnectService(serviceId);
-            else router.push(`${SETTINGS_ROUTES.connectedServices}/${encodeURIComponent(serviceId)}` as never);
+            else {
+                props.onLeave?.();
+                const serviceKey = resolveQualifiedConnectedAccountServiceKey(serviceId);
+                const service = serviceKey ? parseQualifiedPluginContributionKey(serviceKey) : null;
+                if (service) {
+                    fireAndForget(presentConnectSheet({
+                        scope: execution.binding?.scope ?? null,
+                        service,
+                        intent: 'link',
+                        initialMachineTarget: {
+                            serverIdentityId: captureServerProfileScopeResolver()(props.serverId),
+                            machineId: props.machineId,
+                        },
+                    }), { tag: 'AgentSetupForm.connectService' });
+                } else {
+                    router.push(`${SETTINGS_ROUTES.connectedServices}/${encodeURIComponent(serviceId)}` as never);
+                }
+            }
         },
         onOpenNativeSignIn: () => {
             fireAndForget((async () => {
                 if (!await selectCredential(null)) return;
                 fireAndForget(signIn.start(), { tag: 'AgentSetupForm.signIn' });
-                openTerminal();
             })(), { tag: 'AgentSetupForm.selectNativeCredential', onError: credentialFailure });
         },
         onShowTerminal: openTerminal,
         onCancelSignIn: () => { fireAndForget(signIn.cancel(), { tag: 'AgentSetupForm.cancelSignIn' }); },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [credentialFailure, install, installJob, openTerminal, props.onConnectService, props.onSetUpAnother, props.onStartSession, router, selectCredential, signIn]);
+    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, router, selectCredential, signIn]);
 
     if (!agent) return null;
     return (
         <AgentSetupFormView
             testID={props.testID}
             agent={agent}
+            canManage={canManage}
             machineName={props.machineName}
             layout={props.layout}
             session={signIn}

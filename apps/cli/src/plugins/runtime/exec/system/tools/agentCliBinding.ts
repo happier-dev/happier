@@ -1,5 +1,6 @@
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { isAbsolute } from 'node:path';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
   ExecSystemToolServiceV1,
@@ -8,7 +9,7 @@ import type {
 } from '@/plugins/runtime/exec/privateContract';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import {
   resolveAgentCliLaunchSpecForRuntime,
   type AgentCliLaunchSpec,
@@ -18,7 +19,11 @@ import {
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 
 import type { PluginExecSystemToolDefinition } from './definitions';
-import { createPluginExecSystemToolResolver } from './resolveGrant';
+import { createSystemToolDiagnostic } from './diagnostics';
+import { issueAdmittedPluginExecSystemToolGrant } from './resolveGrant';
+import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
+export { createMemberAgentCliLaunchContext, readMemberAgentCliLaunchContext, resolveMemberRunnableAgentCliLaunch,
+    type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
 
 /** Shared composition for current and retained Agent CLI system-tool consumers. */
 export function createDeclaredAgentCliSystemToolService<T extends ExecSystemToolServiceV1 | undefined>(params: Readonly<{
@@ -29,6 +34,9 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
     agentCliLaunch?: BoundAgentCliLaunchSpec;
     definitions: readonly PluginExecSystemToolDefinition[];
     processEnv: NodeJS.ProcessEnv;
+    /** Read at the Agent CLI launch, never at services construction: settings-only
+     * daemon reads on a member Machine have no Session member to launch as. */
+    readMemberLaunch?: () => MemberAgentCliLaunchContext | undefined;
     delegate: T;
 }>): ExecSystemToolServiceV1 | T {
     if (params.agentCliLaunch && params.agentCliLaunch.localAgentId !== params.localAgentId) {
@@ -49,7 +57,8 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
     if (params.agentCliLaunch) {
         return createRetainedAgentCliSystemToolService({
             agentId: params.agentId, binding, definition,
-            launch: params.agentCliLaunch.spec, delegate: params.delegate,
+            launch: params.agentCliLaunch.spec, usesGithubCliFallback: params.runtimeSpec?.usesGithubCliFallback,
+            delegate: params.delegate,
         });
     }
     if (!params.runtimeSpec) {
@@ -58,9 +67,19 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
             message: `Agent '${params.agentId}' CLI runtime metadata is unavailable`,
         });
     }
-    return createAgentCliSystemToolService({
-        agentId: params.agentId, binding, definition,
-        runtimeSpec: params.runtimeSpec, processEnv: params.processEnv, delegate: params.delegate,
+    const runtimeSpec = params.runtimeSpec;
+    const delegate = params.delegate;
+    const readMemberLaunch = params.readMemberLaunch;
+    const createService = (memberLaunch?: MemberAgentCliLaunchContext) => createAgentCliSystemToolService({
+        agentId: params.agentId, binding, definition, runtimeSpec, processEnv: params.processEnv, delegate,
+        ...(memberLaunch ? { memberLaunch } : {}),
+    });
+    if (!readMemberLaunch) return createService();
+    return Object.freeze({
+        async resolve(request: SystemToolResolveRequestV1): Promise<SystemToolLaunchGrantV1> {
+            if (request.toolId !== binding.toolId) return await delegate.resolve(request);
+            return await createService(readMemberLaunch()).resolve(request);
+        },
     });
 }
 
@@ -72,9 +91,13 @@ export function createAgentCliHostResolutionEnvironment(params: Readonly<{
     processEnv?: NodeJS.ProcessEnv;
     happyHomeDir?: string;
 }> = {}): NodeJS.ProcessEnv {
+    const baseEnv = params.processEnv ?? sessionProcessEnvironment();
+    if (!params.happyHomeDir || baseEnv.HAPPIER_HOME_DIR === params.happyHomeDir) {
+        return baseEnv;
+    }
     return {
-        ...(params.processEnv ?? process.env),
-        ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),
+        ...baseEnv,
+        HAPPIER_HOME_DIR: params.happyHomeDir,
     };
 }
 
@@ -85,16 +108,12 @@ function failUnavailable(agentId: string, detail: string): never {
     });
 }
 
-function sameArgs(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
 function createBoundAgentCliSystemToolService(params: Readonly<{
     agentId: string;
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
-    resolveLaunch(request: SystemToolResolveRequestV1): AgentCliLaunchSpec | null;
-    resolutionEnvironment(launch: AgentCliLaunchSpec): NodeJS.ProcessEnv;
+    usesGithubCliFallback?: true;
+    resolveLaunch(request: SystemToolResolveRequestV1): AgentCliLaunchSpec | null | Promise<AgentCliLaunchSpec | null>;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     if (params.binding.toolId !== params.definition.toolId) {
@@ -109,7 +128,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
                 return await params.delegate.resolve(request);
             }
 
-            const launch = params.resolveLaunch(request);
+            const launch = await params.resolveLaunch(request);
             if (!launch) {
                 throw new PluginError({
                     code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
@@ -121,40 +140,24 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
                 return failUnavailable(params.agentId, 'canonical Agent CLI resolution was not absolute');
             }
 
-            const resolver = createPluginExecSystemToolResolver({
-                definitions: Object.freeze([params.definition]),
-                baseEnv: Object.freeze({
-                    ...params.resolutionEnvironment(launch),
-                    PATH: '',
-                }),
-                preferredPathAccess: 'readable-javascript',
-                registerGrant() {},
-            });
-            const resolved = await resolver.resolve({
-                ...request,
-                preferredPath: launch.resolvedPath,
-            });
-            const exactLaunch = Object.freeze({
-                ...resolved.launch,
-                executablePath: launch.command,
-                args: Object.freeze([...launch.args]),
-            });
-            const exactResolved = Object.freeze({
+            const resolved = issueAdmittedPluginExecSystemToolGrant({ definition: params.definition,
+                request: { ...request, preferredPath: launch.resolvedPath }, executablePath: launch.resolvedPath,
+                launch: { executablePath: launch.command, args: Object.freeze([...launch.args]) } });
+            return Object.freeze({
                 ...resolved,
+                diagnostics: Object.freeze([
+                    ...(resolved.diagnostics ?? []),
+                    createSystemToolDiagnostic({
+                        code: 'agent_cli_resolved',
+                        severity: 'info',
+                        messageKey: 'plugins.exec.systemTools.agentCliResolved',
+                        detail: { source: launch.source },
+                    }),
+                ]),
+                ...(params.usesGithubCliFallback || launch.memberGithubCliExecutable
+                    ? { githubCliFallback: Object.freeze({ memberExecutable: launch.memberGithubCliExecutable }) } : {}),
                 ...(launch.providerExitOwnership === 'direct' ? { providerExitOwnership: 'direct' as const } : {}),
-                launch: exactLaunch,
             });
-            if (
-                exactResolved.executablePath !== launch.resolvedPath
-                || exactResolved.launch.executablePath !== launch.command
-                || !sameArgs(exactResolved.launch.args ?? [], launch.args)
-            ) {
-                return failUnavailable(
-                    params.agentId,
-                    'system-tool launch did not preserve canonical Agent CLI identity',
-                );
-            }
-            return exactResolved;
         },
     });
 }
@@ -169,20 +172,24 @@ export function createAgentCliSystemToolService(params: Readonly<{
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
     processEnv: NodeJS.ProcessEnv;
+    memberLaunch?: MemberAgentCliLaunchContext;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     return createBoundAgentCliSystemToolService({
         agentId: params.agentId,
         binding: params.binding,
         definition: params.definition,
-        resolveLaunch: (request) => resolveAgentCliLaunchSpecForRuntime(
+        usesGithubCliFallback: params.runtimeSpec.usesGithubCliFallback,
+        resolveLaunch: (request) => params.memberLaunch ? resolveMemberRunnableAgentCliLaunch({
+            agentId: params.agentId, runtimeSpec: params.runtimeSpec, processEnv: params.processEnv,
+            memberLaunch: { ...params.memberLaunch, signal: request.signal ?? params.memberLaunch.signal },
+        }) : resolveAgentCliLaunchSpecForRuntime(
             params.runtimeSpec,
             { processEnv: request.preferredPath ? {
                 ...params.processEnv,
                 [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: request.preferredPath,
             } : params.processEnv },
         ),
-        resolutionEnvironment: () => params.processEnv,
         delegate: params.delegate,
     });
 }
@@ -196,6 +203,7 @@ export function createRetainedAgentCliSystemToolService(params: Readonly<{
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
     launch: AgentCliLaunchSpec;
+    usesGithubCliFallback?: true;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     return createBoundAgentCliSystemToolService({
@@ -203,12 +211,7 @@ export function createRetainedAgentCliSystemToolService(params: Readonly<{
         binding: params.binding,
         definition: params.definition,
         resolveLaunch: () => params.launch,
-        // The generic grant owner needs a JavaScript runner only when the
-        // already-admitted CLI is a script. Pin it to the admitted command;
-        // do not read the current daemon process environment.
-        resolutionEnvironment: (launch) => ({
-            HAPPIER_JS_RUNTIME_PATH: launch.command,
-        }),
+        usesGithubCliFallback: params.usesGithubCliFallback,
         delegate: params.delegate,
     });
 }

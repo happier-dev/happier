@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { ScmCommitPlanApplication, ScmComparison, ScmDiffSummaryCommitPlan } from '@happier-dev/protocol';
+import type { ScmCommitPlanApplication} from '@happier-dev/protocol/scm/diffSummaryCommitPlan';
+import type { ScmComparison} from '@happier-dev/protocol/scm/comparison';
+import type { ScmDiffSummaryCommitPlan } from '@happier-dev/protocol/scm/diffSummary';
 
 import { buildCommitProposal } from './commitProposal';
 import { buildCommitPlanAcceptance } from './commitPlanAcceptance';
@@ -177,6 +179,9 @@ describe('buildCommitPlanAcceptance', () => {
         expect(buildCommitPlanAcceptance({ comparison: COMPARISON, application: null,
             plan: { ...PLAN, groups: [...PLAN.groups, { id: 'g3', message: 'Empty', rationale: '', changeRefs: [] }] } })).toBeNull();
         expect(buildCommitPlanAcceptance({ comparison: { ...COMPARISON, source: { kind: 'session', sessionId: 's' } }, plan: PLAN, application: null })).toBeNull();
+        for (const area of ['included', 'pending'] as const) {
+            expect(buildCommitPlanAcceptance({ comparison: { ...COMPARISON, source: { kind: 'workingTree', area } }, plan: PLAN, application: null })).toBeNull();
+        }
         expect(buildCommitPlanAcceptance({ comparison: COMPARISON, plan: PLAN, application: application({}) })).toBeNull();
     });
 });

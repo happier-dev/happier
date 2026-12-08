@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1 } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
+import { PluginWebhookEndpointConvergeTargetInputV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { createFakeRouteApp, createReplyStub as createBaseReplyStub, getRouteEntry, getRouteHandler } from "../../../testkit/routeHarness";
+import { withAuthenticatedTestApp } from "../../../testkit/sqliteFastify";
 import { registerPluginWebhookDaemonRoutes } from "./registerPluginWebhookDaemonRoutes";
 
 const TARGET = {
@@ -44,6 +47,23 @@ describe("plugin webhook daemon HTTP routes", () => {
             expect(route.opts.preHandler).toEqual([app.authenticate, expect.any(Function)]);
             expect(route.opts.schema).toEqual(expect.objectContaining({ body: expect.anything(), response: expect.anything() }));
         }
+    });
+
+    it("refuses an Automation reply receipt without installed daemon proof despite a valid Account", async () => {
+        await withAuthenticatedTestApp(
+            app => registerPluginWebhookDaemonRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" }),
+            async app => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1,
+                    headers: { "x-test-user-id": "account-authenticated" },
+                    payload: { v: 1, runId: "run-1", handoffId: "handoff-1" },
+                });
+                expect(response.statusCode).toBe(401);
+                expect(response.headers["cache-control"]).toBe("no-store");
+                expect(response.json()).toBeNull();
+            },
+        );
     });
 
     it("authenticates exact current caller materialization before checking correspondence", async () => {
@@ -221,7 +241,10 @@ describe("plugin webhook daemon HTTP routes", () => {
      * caller identity, because the Account bearer alone must never be able to
      * move an endpoint that present-user administration owns.
      */
-    it("authenticates the exact current caller materialization before converging an endpoint target", async () => {
+    it.each([
+        { desiredTargetMaterialization: TARGET.materialization },
+        { desiredTargetRouting: { serverIdentityId: "srv_webhookRouting", machineId: TARGET.materialization.machineId } },
+    ])("authenticates the exact current caller materialization before converging an endpoint target: %j", async (desiredTarget) => {
         const app = createFakeRouteApp();
         const convergeTarget = vi.fn(async () => ({
             kind: "converged" as const,
@@ -247,9 +270,15 @@ describe("plugin webhook daemon HTTP routes", () => {
             webhookContribution: { pluginId: "acme.github", localId: "issues" },
             sourceInstanceId: "source-1",
             setup: CORRESPONDENCE_SETUP,
-            desiredTargetMaterialization: TARGET.materialization,
+            ...desiredTarget,
             targetIntentEpoch: 5,
         };
+        expect(PluginWebhookEndpointConvergeTargetInputV1Schema.parse(input)).toEqual(input);
+        expect(PluginWebhookEndpointConvergeTargetInputV1Schema.safeParse({
+            ...input,
+            desiredTargetMaterialization: TARGET.materialization,
+            desiredTargetRouting: { serverIdentityId: "srv_webhookRouting", machineId: TARGET.materialization.machineId },
+        }).success).toBe(false);
 
         await getRouteHandler(app, "POST", "/v1/plugins/webhooks/endpoints/converge-target")({
             userId: "account-authenticated",
@@ -337,8 +366,8 @@ describe("plugin webhook daemon HTTP routes", () => {
                 accountId: "account-authenticated",
                 machine: MACHINE,
             }),
-            { signal: expect.any(AbortSignal) },
         );
+        expect(claim.mock.calls[0]).toHaveLength(1);
         expect(reply.headers).toEqual({ "Cache-Control": "no-store" });
         expect(reply.send).toHaveBeenCalledWith({ kind: "none", retryAfterMs: 5_000 });
     });
@@ -390,111 +419,6 @@ describe("plugin webhook daemon HTTP routes", () => {
             result: { kind: "retry", code: "github.automation-unavailable" },
             automationAdmissionUnresolved,
         });
-    });
-
-    it("forwards only a per-request abort signal to the bounded claim", async () => {
-        const app = createFakeRouteApp();
-        let capturedWait: unknown;
-        const claim = vi.fn(async (_params: unknown, wait: unknown) => {
-            capturedWait = wait;
-            return { kind: "none" as const, retryAfterMs: 5_000 };
-        });
-        registerPluginWebhookDaemonRoutes(app as never, {
-            claim,
-            renew: vi.fn(),
-            complete: vi.fn(),
-            fail: vi.fn(),
-            checkCorrespondence: vi.fn(),
-            convergeTarget: vi.fn(),
-            authenticateCaller: vi.fn(),
-            verifyPublisher: vi.fn(async () => ({ machineId: "machine-1", installationId: "installation-1" })),
-        }, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
-        const reply = createReplyStub();
-        const request: Record<string, unknown> = {
-            userId: "account-authenticated",
-            method: "POST",
-            headers: {},
-            body: { v: 1, policyVersion: 1, machine: MACHINE },
-        };
-
-        await getRouteHandler(app, "POST", "/v1/daemon/plugins/webhooks/claim")(request, reply);
-
-        // The parked window is a fixed implementation constant of the claim
-        // owner; the route carries no policy input except the disconnect abort.
-        expect(claim).toHaveBeenCalledWith(
-            expect.objectContaining({ accountId: "account-authenticated", machine: MACHINE }),
-            { signal: expect.any(AbortSignal) },
-        );
-        expect((capturedWait as { signal?: AbortSignal }).signal?.aborted).toBe(false);
-    });
-
-    it("aborts the forwarded claim signal when the client disconnects", async () => {
-        const app = createFakeRouteApp();
-        let capturedWait: unknown;
-        const claim = vi.fn(async (_params: unknown, wait: unknown) => {
-            capturedWait = wait;
-            await new Promise((resolve) => setTimeout(resolve, 10));
-            return { kind: "none" as const, retryAfterMs: 5_000 };
-        });
-        registerPluginWebhookDaemonRoutes(app as never, {
-            claim,
-            renew: vi.fn(),
-            complete: vi.fn(),
-            fail: vi.fn(),
-            checkCorrespondence: vi.fn(),
-            convergeTarget: vi.fn(),
-            authenticateCaller: vi.fn(),
-            verifyPublisher: vi.fn(async () => ({ machineId: "machine-1", installationId: "installation-1" })),
-        }, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
-        const reply = createReplyStub();
-        const request: Record<string, unknown> = {
-            userId: "account-authenticated",
-            method: "POST",
-            headers: {},
-            body: { v: 1, policyVersion: 1, machine: MACHINE },
-        };
-
-        await getRouteHandler(app, "POST", "/v1/daemon/plugins/webhooks/claim")(request, reply);
-
-        const entry = getRouteEntry(app, "POST", "/v1/daemon/plugins/webhooks/claim");
-        const onRequestAbort = entry.opts.onRequestAbort as ((request: unknown) => Promise<void>) | undefined;
-        expect(onRequestAbort).toBeTypeOf("function");
-        await onRequestAbort?.(request);
-
-        expect((capturedWait as { signal?: AbortSignal }).signal?.aborted).toBe(true);
-    });
-
-    it.each(["finish", "close"])("keeps a normally completed claim un-aborted and removes response listeners on %s", async (event) => {
-        const app = createFakeRouteApp();
-        let signal: AbortSignal | undefined;
-        registerPluginWebhookDaemonRoutes(app as never, {
-            claim: async (_params, wait) => {
-                signal = wait?.signal;
-                return { kind: "none", retryAfterMs: 5_000 };
-            },
-            renew: vi.fn(),
-            complete: vi.fn(),
-            fail: vi.fn(),
-            checkCorrespondence: vi.fn(),
-            convergeTarget: vi.fn(),
-            authenticateCaller: vi.fn(),
-            verifyPublisher: vi.fn(async () => ({ machineId: "machine-1", installationId: "installation-1" })),
-        }, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
-        const reply = createReplyStub();
-        await getRouteHandler(app, "POST", "/v1/daemon/plugins/webhooks/claim")({
-            userId: "account-authenticated",
-            method: "POST",
-            headers: {},
-            body: { v: 1, policyVersion: 1, machine: MACHINE },
-        }, reply);
-
-        expect(reply.raw.listenerCount("close")).toBe(1);
-        reply.raw.writableFinished = true;
-        reply.raw.emit(event);
-        reply.raw.emit("close");
-        expect(signal?.aborted).toBe(false);
-        expect(reply.raw.listenerCount("close")).toBe(0);
-        expect(reply.raw.listenerCount("finish")).toBe(0);
     });
 
     it("rejects a machine-installation claim unless the signed machine installation proof matches exactly", async () => {

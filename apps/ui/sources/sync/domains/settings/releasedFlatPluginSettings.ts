@@ -1,3 +1,8 @@
+import {
+    isReleasedFlatPluginSettingKey as isReleasedFlatPluginSettingKeyFromHostDefaults,
+    readReleasedFlatPluginSettingValue as readReleasedFlatPluginSettingValueFromHostDefaults,
+} from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
+
 import { settingsDefaults } from './settings';
 
 /**
@@ -18,16 +23,13 @@ import { settingsDefaults } from './settings';
  * Agent could read unrelated Account Settings simply by naming a declared field
  * after one of them.
  */
+export function isReleasedFlatPluginSettingKey(localId: string): boolean {
+    return isReleasedFlatPluginSettingKeyFromHostDefaults({ localId, hostDefaults: settingsDefaults });
+}
+
 export function readReleasedFlatPluginSettingValue(params: Readonly<{
     settings: Readonly<Record<string, unknown>> | null | undefined;
     localId: string;
 }>): unknown {
-    const localId = params.localId.trim();
-    if (!localId) return undefined;
-    if (Object.prototype.hasOwnProperty.call(settingsDefaults, localId)) return undefined;
-
-    const settings = params.settings;
-    if (!settings || typeof settings !== 'object') return undefined;
-    if (!Object.prototype.hasOwnProperty.call(settings, localId)) return undefined;
-    return (settings as Readonly<Record<string, unknown>>)[localId];
+    return readReleasedFlatPluginSettingValueFromHostDefaults({ ...params, hostDefaults: settingsDefaults });
 }

@@ -1,4 +1,6 @@
+import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import * as z from 'zod/mini';
+
 import { openSessionStateValue } from '@happier-dev/sync-client';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
@@ -16,12 +18,12 @@ import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { resolveVoiceSessionUpdatePolicyV1, resolveVoiceSourceDisclosureV1 } from '@happier-dev/protocol/voice/sourceDisclosureV1';
 import { parseSessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
-import { readSessionMessageProvenanceV1, SessionInputAdmissionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1, resolveWorkerUpdateWakeV1, WorkerUpdateV1Schema, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionFollowSemanticSourceEvent } from './sessionFollowRuleSourceEvidence';
@@ -46,6 +48,8 @@ import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   resolveSessionTransportContextFromMaterial,
+  readSessionPresentationContent,
+  readSessionPresentationContentFromMaterial,
   type SessionEncryptionContext,
   type SessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -163,25 +167,6 @@ type SessionFollowTranscriptRowOpenResult =
 
 function recordValue(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
-}
-
-/** Parse actual MCP/Action admission output, never a tool-attempt summary. */
-function isAcceptedCrossSessionSendOutput(output: unknown): boolean {
-  let value = output;
-  const content = Array.isArray(value) ? value : recordValue(value)?.content;
-  if (Array.isArray(content)) {
-    const text = content.flatMap((part) => {
-      const record = recordValue(part);
-      return record?.type === 'text' && typeof record.text === 'string' ? [record.text] : [];
-    }).join('\n');
-    try { value = JSON.parse(text); } catch { return false; }
-  } else if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { return false; }
-  }
-  const envelope = recordValue(value);
-  if (envelope?.ok === true) value = envelope.result;
-  const parsed = SessionInputAdmissionResultV1Schema.safeParse(value);
-  return parsed.success && (parsed.data.status === 'accepted' || parsed.data.status === 'alreadyAccepted');
 }
 
 function openSessionFollowTranscriptRow(input: Readonly<{
@@ -514,6 +499,12 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
                 row: rawSession,
                 nowMs: Date.now(),
               });
+      const requestCoverage = resolveAgentStateRequestCoverageOptions({ metadata: runnerPresentationMaterial
+        ? readSessionPresentationContentFromMaterial({ rawSession, material: runnerPresentationMaterial }).metadata
+        : useRunnerProjection ? null : readSessionPresentationContent({ credentials: input.credentials,
+          accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          recipientEnvelopeReadiness: transport.accountEncryptionCurrentness.recipientEnvelopeReadiness,
+          rawSession }).metadata });
 
       if (awareness.sessionId !== observation.sourceSessionId) {
         return null;
@@ -537,7 +528,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             : null
         : null;
       let workerText: Readonly<{ text: string; seq: number; agentId?: string }> | null = null;
-      let publishedReport: Readonly<{ text: string; seq: number; deliverables?: WorkerUpdateV1['deliverables'] }> | null = null;
+      let publishedReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'deliverables' | 'deviations' | 'nextStep'>> | null = null;
       let reachedObservedTranscript = observation.observed.transcriptSeq <= observation.delivered.transcriptSeq;
       let workerAdmission: Pick<SessionFollowHydratedUpdate, 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn'> = workerState === 'needs_input' && observation.observed.turn?.status === 'waiting' ? {
         recheckWorkerUpdateAdmission: async (recheckSignal: AbortSignal) => {
@@ -561,8 +552,6 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           }
         },
       } : {};
-      const outgoingCalls = new Map<string, Readonly<{ target: string; message: string; seq: number }>>();
-      let lastOutgoingSend: Readonly<{ target: string; message: string; seq: number; accepted: boolean }> | null = null;
       const composeWorkerUpdate = (): WorkerUpdateV1 | undefined => {
         if (!workerState && !publishedReport) return undefined;
         if (!reachedObservedTranscript) return undefined;
@@ -570,20 +559,16 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         if (!ownerState) return undefined;
         const event = classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState });
         if (!event) return undefined;
-        const issue = ownerState === 'failed' && rawSession.latestTurnId === observation.observed.turn?.id
-          ? SessionRuntimeIssueV1Schema.safeParse(rawSession.lastRuntimeIssue) : null;
-        const repeatedFinalText = workerText && lastOutgoingSend?.accepted
-          && lastOutgoingSend.target === observation.destinationSessionId && lastOutgoingSend.message.includes(workerText.text);
-        const result = publishedReport ?? (repeatedFinalText ? null : workerText);
+        const result = publishedReport ?? workerText;
         const wake = resolveWorkerUpdateWakeV1(event);
         const headline = composeSessionWorkerUpdateHeadlineV1({ ownerState, wake });
         return WorkerUpdateV1Schema.parse({
           v: 1, workerKind: 'session', workerId: observation.sourceSessionId, ownerState,
           wake,
-          ...(issue?.success ? { runtimeIssueV1: issue.data } : {}),
-          headline, ...(result ? { result: result.text.slice(0, 8000) } : {}),
+          headline, ...(result ? { result: result.text } : {}),
           ...(publishedReport?.deliverables ? { deliverables: publishedReport.deliverables } : {}),
-          ...(result && result.text.length > 8000 ? { truncated: true } : {}),
+          ...(publishedReport?.deviations === undefined ? {} : { deviations: publishedReport.deviations }),
+          ...(publishedReport?.nextStep === undefined ? {} : { nextStep: publishedReport.nextStep }),
           ...(workerText?.agentId ? { engine: { agentId: workerText.agentId } } : {}),
           transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...((result ?? workerText) ? { seq: (result ?? workerText)!.seq } : {}) },
           canInspect: true,
@@ -639,18 +624,21 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         // cannot choose another terminal meaning or consume transcript progress.
         const projection = runnerProjection ?? await fetchRunnerPage(0);
         if (!projection) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
-        let final: Readonly<{ text: string; seq: number }> | undefined;
+        let final: Readonly<{ text: string; seq: number; agentId?: string }> | undefined;
         for (const row of projection.messages) {
           const opened = openSessionFollowTranscriptRow({ mode, ctx, row });
           if (!opened.ok) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           const decoded = decodeTranscriptBody({ role: opened.row.role, content: opened.row.content, meta: opened.row.meta });
-          if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) final = { text: decoded.text, seq: row.seq };
+          if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) {
+            final = { text: decoded.text, seq: row.seq, ...(decoded.provider ? { agentId: decoded.provider } : {}) };
+          }
         }
         const turn = observation.delivery.original.sourceTurn;
         if (turn.status === 'completed' && pendingReviewRuns !== 0) return null;
         const ownerState = turn.status === 'completed' ? 'settled' : turn.status;
         const wake = resolveWorkerUpdateWakeV1(classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState })!);
-        const issue = turn.status === 'failed' ? SessionRuntimeIssueV1Schema.safeParse(projection.source.lastRuntimeIssue) : null;
+        const issue = turn.status === 'failed' && projection.source.latestTurnId === turn.id
+          ? SessionRuntimeIssueV1Schema.safeParse(projection.source.lastRuntimeIssue) : null;
         const result = final?.text;
         return { v: 1, kind: 'session_follow_update', edge: {
           sourceSessionId: observation.sourceSessionId, destinationSessionId: observation.destinationSessionId,
@@ -659,8 +647,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           transcriptConsumedThroughByRenderedMessageCount: [observation.observed.transcriptSeq],
           workerUpdate: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'session', workerId: observation.sourceSessionId,
             ownerState, wake, headline: composeSessionWorkerUpdateHeadlineV1({ ownerState, wake }),
-            ...(result ? { result: result.slice(0, 8000), ...(result.length > 8000 ? { truncated: true } : {}) } : {}),
-            ...(issue?.success ? { runtimeIssueV1: issue.data } : {}),
+            ...(result ? { result } : {}),
+            ...(issue?.success ? { runtimeIssueV1: projectRuntimeIssueForServer(issue.data) } : {}),
+            ...(final?.agentId ? { engine: { agentId: final.agentId } } : {}),
             transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...(final ? { seq: final.seq } : {}) }, canInspect: true }),
         };
       }
@@ -679,7 +668,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           }, source.agentState);
           if (opened.status !== 'ready') return null;
           const parsed = AgentStateSchema.safeParse(opened.value);
-          return parsed.success ? readActiveForegroundAgentRequests(parsed.data) : null;
+          return parsed.success ? readActiveForegroundAgentRequests(parsed.data, requestCoverage) : null;
       };
       if ('kind' in observation && 'sourceRequests' in observation.delivery.original) {
         const original = observation.delivery.original.sourceRequests;
@@ -730,7 +719,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             || request.currentHandler?.kind !== 'session'
             || request.currentHandler.sessionId !== observation.destinationSessionId
             || event?.kind !== 'needs_you' || event.type === 'approval') return [];
-          const questions = readStructuredQuestionPermissionQuestions({ toolName: request.tool, toolInput: request.arguments });
+          const questions = readStructuredQuestionPermissionQuestions({
+            toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+          });
           return questions.length ? [{ requestId, currentHandler: request.currentHandler,
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}), questions }] : [];
         });
@@ -869,32 +860,11 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           }
           publishedReport = { text: event.data.summary, seq: row.seq,
-            ...(event.data.deliverables ? { deliverables: event.data.deliverables } : {}) };
+            deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep };
         }
         const decoded = isManager || selectsVoiceOriginals
           ? decodeTranscriptBody({ role: row.role, content: row.content, meta: row.meta }) : null;
         if (observation.relation === 'manager') {
-          if (decoded && !decoded.sidechainId) {
-            for (const call of decoded.toolCalls ?? []) {
-              const name = call.name.startsWith('mcp__happier__') ? call.name.slice('mcp__happier__'.length) : call.name;
-              const generic = recordValue(call.input);
-              const input = name === 'action_execute' && generic?.actionId === 'session.message.send' ? generic.input
-                : name === 'session_message_send' ? call.input : undefined;
-              const parsed = getActionSpec('session.message.send').inputSchema.safeParse(input);
-              const request = parsed.success ? recordValue(parsed.data) : null;
-              if (request && typeof request.sessionId === 'string' && typeof request.message === 'string' && request.recipient === undefined) {
-                const send = { target: request.sessionId, message: request.message, seq: row.seq };
-                outgoingCalls.set(call.callId, send);
-                lastOutgoingSend = { ...send, accepted: false };
-              }
-            }
-            for (const result of decoded.toolResults ?? []) {
-              const send = outgoingCalls.get(result.callId);
-              if (send && lastOutgoingSend?.seq === send.seq) {
-                lastOutgoingSend = { ...send, accepted: !result.isError && isAcceptedCrossSessionSendOutput(result.output) };
-              }
-            }
-          }
           if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) {
             workerText = { text: decoded.text, seq: row.seq, ...(decoded.provider ? { agentId: decoded.provider } : {}) };
           }

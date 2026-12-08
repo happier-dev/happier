@@ -1,17 +1,28 @@
-import { z } from 'zod/mini';
-import { BotSetInputSchema, type SessionBotV1 } from '../sessions/identity/sessionBotV1.js';
+import { z } from '../zodRuntimePolicy.js';
+import type { SessionBotV1, SessionBotFaceV1 } from '../sessions/identity/sessionBotV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import type { AdmittedActionInputById } from './actionSpecs.js';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from './actionIds.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { SessionStatusProgressV1Schema, type SessionStatusProgressV1 } from '../sessions/work/state/sessionWorkStatePrimary.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionContextIntentV1Schema, type SessionContextIntentV1 } from '../sessions/context/sessionContextV1.js';
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from '../sessions/instructions/sessionVoicePreferenceV1.js';
+import { ApprovalProfileIdV1Schema } from './approvalProfiles.js';
+import { readRecord } from '../inputs/inputRecords.js';
 
 export const SessionTitleSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   title: z.string().check(z.trim(), z.minLength(1)),
 }));
+
+/** Demoting a Bot clears its pause, so it changes the intake state even without a timestamp. */
+export function writesSessionBotPauseV1(input: unknown): boolean {
+  const { bot, pausedAt } = readRecord(input);
+  return bot === null || pausedAt !== undefined;
+}
 
 /** Source identity is host context, never a caller-selected publication target. */
 export const SessionStatusReasonSetInputSchema = lazyZodSchema(() => z.strictObject({
@@ -20,6 +31,20 @@ export const SessionStatusReasonSetInputSchema = lazyZodSchema(() => z.strictObj
 
 export const SessionStatusReasonSetResultSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), sessionId: z.string().check(z.minLength(1)), reason: z.nullable(z.string()),
+  version: z.number().check(z.int(), z.nonnegative()),
+}));
+
+export const SessionStatusProgressSetInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  progress: z.nullable(SessionStatusProgressV1Schema),
+}));
+export const SessionStatusClearInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+}));
+export const SessionStatusProgressSetResultSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  sessionId: asProtocolZod(SessionIdSchema),
+  progress: z.nullable(SessionStatusProgressV1Schema),
   version: z.number().check(z.int(), z.nonnegative()),
 }));
 
@@ -34,6 +59,7 @@ const SessionReviewedContextTargetV1Schema = lazyZodSchema(() => z.strictObject(
   expectedMetadataRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 export const SessionMemorySetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { enabled: z.boolean() })));
+export const SessionApprovalProfileSetInputV1Schema = lazyZodSchema(() => z.extend(SessionReviewedContextTargetV1Schema, { approvalProfileId: z.nullable(ApprovalProfileIdV1Schema) }));
 export const SessionVoicePreferenceSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { preference: z.nullable(SessionVoicePreferenceV1Schema) })));
 export const SessionContextUpdateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { intent: SessionContextIntentV1Schema })));
 export const SessionInstructionsSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { ref: z.nullable(PromptDocArtifactRefV1Schema) })));
@@ -42,9 +68,13 @@ export const SessionInstructionsSetInputV1Schema = lazyZodSchema(() => (<T exten
 export const SESSION_STATE_FIELD_ACTIONS = {
   'session.title.set': { fieldId: 'display.title', inputKey: 'title' },
   'session.status.set_reason': { fieldId: 'display.statusReason', inputKey: 'reason' },
+  [SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1]: { fieldId: 'display.statusProgress', inputKey: 'progress' },
+  [SESSION_STATUS_CLEAR_ACTION_ID_V1]: { fieldId: 'display.statusProgress' },
   'session.bot.set': { fieldId: 'display.bot', inputKey: 'bot' },
+  'session.bot.face.set': { fieldId: 'display.botFace', inputKey: 'face' },
   'session.view.toolCalls.set': { fieldId: 'view.transcriptToolCalls', inputKey: 'showToolCalls' },
   'session.memory.set': { fieldId: 'intent.memoryEnabled', inputKey: 'enabled' },
+  'session.approval_profile.set': { fieldId: 'intent.approvalProfileId', inputKey: 'approvalProfileId' },
   'session.voice.preference.set': { fieldId: 'intent.voicePreference', inputKey: 'preference' },
   'session.context.update': { fieldId: 'intent.context', inputKey: 'intent' },
   'session.instructions.set': { fieldId: 'intent.context', inputKey: 'ref' },
@@ -54,11 +84,14 @@ export type SessionStateFieldActionId = keyof typeof SESSION_STATE_FIELD_ACTIONS
 export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.title'; value: string }>
   | Readonly<{ fieldId: 'display.statusReason'; value: string | null }>
-  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | null }>
+  | Readonly<{ fieldId: 'display.statusProgress'; value: SessionStatusProgressV1 | null | 'clear' }>
+  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null }>
+  | Readonly<{ fieldId: 'display.botFace'; value: SessionBotFaceV1 | null }>
   | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: boolean | null }>
   | Readonly<{ fieldId: 'intent.memoryEnabled'; value: boolean; expectedMetadataRevision: number }>
+  | Readonly<{ fieldId: 'intent.approvalProfileId'; value: string | null; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.voicePreference'; value: SessionVoicePreferenceV1 | null; expectedMetadataRevision: number }>
-  | Readonly<{ fieldId: 'intent.context'; value: SessionContextIntentV1; expectedMetadataRevision: number }>;
+  | Readonly<{ fieldId: 'intent.context'; value: SessionContextIntentV1; expectedMetadataRevision?: number }>;
 export type SessionStateFieldActionWrite = Readonly<{
   context: ActionExecutorContext;
   actionId: SessionStateFieldActionId;
@@ -70,44 +103,69 @@ export function isSessionStateFieldActionId(value: string): value is SessionStat
   return Object.prototype.hasOwnProperty.call(SESSION_STATE_FIELD_ACTIONS, value);
 }
 
+export const SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1 = 'session.instructions';
+
 /** Existing Instructions Actions and fresh authoring use the same reserved Session entry. */
-export function buildSessionInstructionsContextIntentV1(ref: PromptDocArtifactRefV1 | null): SessionContextIntentV1 {
+export function buildSessionInstructionsContextIntentV1(
+  ref: PromptDocArtifactRefV1 | null,
+  kind: 'set' | 'attach' = 'set',
+): SessionContextIntentV1 {
   return ref === null
-    ? { kind: 'detach', entryId: 'session.instructions' }
-    : SessionContextIntentV1Schema.parse({ kind: 'set', entry: { id: 'session.instructions',
+    ? { kind: 'detach', entryId: SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1 }
+    : SessionContextIntentV1Schema.parse({ kind, entry: { id: SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1,
       ref: PromptDocArtifactRefV1Schema.parse(ref), enabled: true, required: true, placement: 'system_append' } });
 }
 
 export function resolveSessionStateFieldActionWrite(
   actionId: SessionStateFieldActionId,
-  input: unknown,
+  input: AdmittedActionInputById[SessionStateFieldActionId],
+  initializeInstructions = false,
 ): SessionStateFieldActionValue {
+  if (actionId === 'session.approval_profile.set') {
+    const request = input as AdmittedActionInputById['session.approval_profile.set'];
+    return { fieldId: 'intent.approvalProfileId', value: request.approvalProfileId, expectedMetadataRevision: request.expectedMetadataRevision };
+  }
   if (actionId === 'session.status.set_reason') {
-    return { fieldId: 'display.statusReason', value: SessionStatusReasonSetInputSchema.parse(input).reason };
+    return { fieldId: 'display.statusReason', value: (input as AdmittedActionInputById['session.status.set_reason']).reason };
+  }
+  if (actionId === SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1) {
+    return { fieldId: 'display.statusProgress', value: (input as AdmittedActionInputById[typeof SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1]).progress };
+  }
+  if (actionId === SESSION_STATUS_CLEAR_ACTION_ID_V1) {
+    return { fieldId: 'display.statusProgress', value: 'clear' };
   }
   if (actionId === 'session.voice.preference.set') {
-    const request = SessionVoicePreferenceSetInputV1Schema.parse(input);
+    const request = input as AdmittedActionInputById['session.voice.preference.set'];
     return { fieldId: 'intent.voicePreference', value: request.preference, expectedMetadataRevision: request.expectedMetadataRevision };
   }
   if (actionId === 'session.memory.set') {
-    const request = SessionMemorySetInputV1Schema.parse(input);
+    const request = input as AdmittedActionInputById['session.memory.set'];
     return { fieldId: 'intent.memoryEnabled', value: request.enabled, expectedMetadataRevision: request.expectedMetadataRevision };
   }
   if (actionId === 'session.context.update') {
-    const request = SessionContextUpdateInputV1Schema.parse(input);
+    const request = input as AdmittedActionInputById['session.context.update'];
     return { fieldId: 'intent.context', value: request.intent, expectedMetadataRevision: request.expectedMetadataRevision };
   }
   if (actionId === 'session.instructions.set') {
-    const request = SessionInstructionsSetInputV1Schema.parse(input);
+    const request = input as AdmittedActionInputById['session.instructions.set'];
+    if (initializeInstructions && request.ref !== null) {
+      return { fieldId: 'intent.context', value: buildSessionInstructionsContextIntentV1(request.ref, 'attach') };
+    }
     return { fieldId: 'intent.context', expectedMetadataRevision: request.expectedMetadataRevision,
       value: buildSessionInstructionsContextIntentV1(request.ref) };
   }
   if (actionId === 'session.bot.set') {
-    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: BotSetInputSchema.parse(input).bot };
+    const request = input as AdmittedActionInputById['session.bot.set'];
+    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: request.bot,
+      ...(request.expectedBot !== undefined ? { expectedValue: request.expectedBot } : {}),
+      ...(writesSessionBotPauseV1(request) ? { botPausedAt: request.pausedAt ?? null } : {}) };
+  }
+  if (actionId === 'session.bot.face.set') {
+    return { fieldId: 'display.botFace', value: (input as AdmittedActionInputById['session.bot.face.set']).face };
   }
   if (actionId === 'session.view.toolCalls.set') {
-    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: SessionToolCallsSetInputSchema.parse(input).showToolCalls };
+    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: (input as AdmittedActionInputById['session.view.toolCalls.set']).showToolCalls };
   }
-  const title = SessionTitleSetInputSchema.parse(input).title;
+  const title = (input as AdmittedActionInputById['session.title.set']).title;
   return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: title };
 }

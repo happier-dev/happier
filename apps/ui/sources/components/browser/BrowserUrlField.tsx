@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { Platform, View, type NativeSyntheticEvent, type TextInput as RNTextInput, type TextInputKeyPressEventData, type TextStyle, type ViewStyle } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize';
+import { useHappierCopyFeedback, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -15,7 +14,10 @@ import {
     type BrowserAddressNormalizationResult,
 } from '@/sync/domains/browser/shell';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 /**
  * How much room the field has. `toolbar` is the 34px chrome row above a rendered page; `panel` is
@@ -78,7 +80,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.inset,
     },
     fieldRowInvalid: {
         borderColor: theme.colors.status.error,
@@ -167,6 +168,9 @@ export type BrowserUrlFieldProps = Readonly<{
     placeholder?: string;
     accessibilityLabel?: string;
     trailingAction?: BrowserUrlFieldTrailingAction;
+    /** A private resource can admit a different copy destination than its displayed address. */
+    resolveCopyUrl?: () => Promise<string | undefined>;
+    clipboardScope?: ServerAccountScope | null;
     /**
      * Prettify the blurred value (drop the scheme, `www.`, and a bare trailing slash). The address
      * bar reflects a loaded page and wants this; the launchpad's entry box starts empty and does not.
@@ -203,9 +207,12 @@ export type BrowserUrlFieldProps = Readonly<{
  * one focus ring, and one less pill in a toolbar that had six.
  */
 export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement {
+    const { theme } = useUnistyles();
+    const paintColor = useHappierMaterialColorResolver();
     const densityKey = props.density ?? 'toolbar';
     const density = DENSITY[densityKey];
     const trailingAction = props.trailingAction ?? 'none';
+    const writeClipboard = useClipboardWrite(props.clipboardScope, { enabled: trailingAction === 'copy' });
     const inputRef = React.useRef<RNTextInput | null>(null);
     React.useImperativeHandle(props.focusRef, () => ({
         focus: () => {
@@ -295,10 +302,7 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
         props.onSubmitUrl(normalized.url);
     }, [props]);
 
-    const handleKeyPress = React.useCallback((event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-        if (event.nativeEvent.key !== 'Escape') {
-            return;
-        }
+    const cancelEdit = React.useCallback(() => {
         setRawDraft(props.value);
         draftRef.current = props.value;
         setSelection(NO_SELECTION);
@@ -307,13 +311,32 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
         inputRef.current?.blur();
     }, [props.value]);
 
+    const handleKeyPress = React.useCallback((event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+        if (event.nativeEvent.key === 'Escape') cancelEdit();
+    }, [cancelEdit]);
+
+    // Pane dismissal runs at window capture, before RNW's target key handler.
+    // Claim this field's edit in that same stack, leaving other fields and overlays alone.
+    useEscapeLayer({
+        enabled: Platform.OS === 'web' && focused,
+        priority: ESCAPE_LAYER_PRIORITIES.inputEditing,
+        allowEditableTarget: true,
+        onEscape: event => {
+            if ((event as { target?: unknown }).target !== inputRef.current) return false;
+            cancelEdit();
+            return true;
+        },
+    });
+
     const handleCopyUrl = React.useCallback(async () => {
         if (!props.value || props.disabled) return;
-        const copied = await setClipboardStringSafe(props.value);
+        const copied = props.resolveCopyUrl
+            ? await writeResolvedClipboardTextFromUi(props.resolveCopyUrl, writeClipboard)
+            : await writeClipboard(props.value);
         if (copied) {
             copyFeedback.markCopied('url');
         }
-    }, [copyFeedback, props.disabled, props.value]);
+    }, [copyFeedback, props.disabled, props.resolveCopyUrl, props.value, writeClipboard]);
 
     const fieldRowStyle = React.useMemo(() => ({
         // `minHeight`, not `height`: Q2 measured that the app's `uiFontScale` GROWS the line box, so a
@@ -328,6 +351,8 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
     }), [density]);
 
     const copyRevealed = focused || hovered || trailingFocused || copyFeedback.isCopied('url');
+    // The field's fill resolves through the containing material: on a glass panel it is the field-on-glass tint.
+    const fieldFill = paintColor(theme.colors.surface.inset);
     return (
         <View style={stylesheet.root}>
             <View
@@ -338,6 +363,7 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                     stylesheet.fieldRow,
                     fieldRowStyle,
                     message ? stylesheet.fieldRowInvalid : null,
+                    { backgroundColor: fieldFill },
                 ]}
             >
                 {props.leading && !resting ? <View style={stylesheet.leading}>{props.leading}</View> : null}
@@ -382,7 +408,6 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                             variant="plain"
                             size={density.button}
                             iconSize={density.iconSize}
-                            minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
                             interactiveTargetGapPx={density.paddingRight * 2}
                             disabled={!props.value || props.disabled}
                             onPress={handleCopyUrl}
@@ -398,7 +423,6 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                         tone="primary"
                         size={density.button}
                         iconSize={density.iconSize}
-                        minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
                         interactiveTargetGapPx={density.paddingRight * 2}
                         disabled={props.disabled}
                         onPress={submit}

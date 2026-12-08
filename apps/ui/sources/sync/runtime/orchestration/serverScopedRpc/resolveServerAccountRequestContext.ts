@@ -31,7 +31,7 @@ import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { createCapturedServerReadTransport, type CapturedServerReadTransport } from './capturedServerReadTransport';
+import { createCapturedServerReadTransport, type CapturedServerReadTransport, type CapturedServerRequestPreparation } from './capturedServerReadTransport';
 import { captureAccountEncryptionObservationForHome, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
 function normalizeId(raw: unknown): string {
@@ -67,9 +67,10 @@ async function buildScopedContext(params: Readonly<{
     canonicalServerUrl?: string | null;
     publicServerUrl?: string | null;
     serverIdentityId?: string | null;
-    homeConnectionDescriptor?: import('@happier-dev/protocol').HomeConnectionDescriptorV1;
+    homeConnectionDescriptor?: import('@happier-dev/protocol/auth/accountDirectory').HomeConnectionDescriptorV1;
   }>;
   timeoutMs: number;
+  prepareRequest?: CapturedServerRequestPreparation;
 }>): Promise<Extract<ResolvedServerAccountRequestContext, { scope: 'scoped' }>> {
   const credentials = await TokenStorage.getCredentialsForServerUrl(params.serverUrl, { serverId: params.serverId });
   if (!credentials) {
@@ -100,7 +101,8 @@ async function buildScopedContext(params: Readonly<{
     accountEncryptionObservation,
     ...(readCredentialAuthorityKind(credentials.token) === 'api_token' ? {} : {
       readTransport: createCapturedServerReadTransport({ serverId: params.serverId,
-        profile: params.profile ?? { serverUrl: params.serverUrl }, credentials, accountEncryptionObservation }),
+        profile: params.profile ?? { serverUrl: params.serverUrl }, credentials, accountEncryptionObservation,
+        ...(params.prepareRequest ? { prepareRequest: params.prepareRequest } : {}) }),
     }),
     runtimeOrigin: transport.runtimeOrigin,
     carrier: transport.carrier,
@@ -149,7 +151,7 @@ async function settleScopedContext(
     if (options.watchActiveHome) {
       unsubscribe = subscribeRegisteredStorageState((state) => {
         if (state.endpointStatus === 'offline') abandon(new ServerScopedTransportUnavailableError());
-      });
+      }, { endpointStatus: true });
     }
     if (options.signal) {
       onAbort = () => {
@@ -181,6 +183,7 @@ export async function resolveServerAccountRequestContext(params: Readonly<{
   preferScoped?: boolean;
   signal?: AbortSignal;
   networkMode?: 'background-task';
+  prepareRequest?: CapturedServerRequestPreparation;
 }>): Promise<ResolvedServerAccountRequestContext> {
   throwIfAborted(params.signal);
   const targetServerId = normalizeId(params.serverId);
@@ -206,6 +209,7 @@ export async function resolveServerAccountRequestContext(params: Readonly<{
       serverUrl: activeSnapshot.serverUrl,
       timeoutMs,
       profile: getServerProfileById(activeServerId) ?? { serverUrl: activeSnapshot.serverUrl },
+      ...(params.prepareRequest ? { prepareRequest: params.prepareRequest } : {}),
     }), { watchActiveHome: params.networkMode !== 'background-task', signal: params.signal });
   }
 
@@ -220,5 +224,6 @@ export async function resolveServerAccountRequestContext(params: Readonly<{
     serverUrl: targetProfile.serverUrl,
     timeoutMs,
     profile: targetProfile,
+    ...(params.prepareRequest ? { prepareRequest: params.prepareRequest } : {}),
   }), { watchActiveHome: false, signal: params.signal });
 }

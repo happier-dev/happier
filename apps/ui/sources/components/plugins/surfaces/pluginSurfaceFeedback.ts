@@ -1,11 +1,15 @@
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type {
-    InteractionTransientRequesterV1,
+    InteractionTransientRequesterV1} from '@happier-dev/protocol/plugins/interactions/transientV1';
+import type {
     PluginActionCurrentIntentRequest,
-    PluginActionCurrentIntentResult,
-    PluginLocalizedStringV2,
+    PluginActionCurrentIntentResult} from '@happier-dev/protocol/plugins/actions/invocation';
+import type {
+    PluginLocalizedStringV2} from '@happier-dev/protocol/plugins/contributions/public-types';
+import type {
     PluginProjectedActionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
     PluginUiJsonValueV1,
@@ -13,8 +17,10 @@ import type {
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
+import { resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { t } from '@/text';
+import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { getPreferredLanguage } from '@/text';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     publishPresentationNotice,
@@ -76,22 +82,6 @@ function readTitle(payload: Readonly<Record<string, PluginUiJsonValueV1>> | null
     return typeof title === 'string' && title.trim().length > 0 ? title : null;
 }
 
-/**
- * Author-declared confirmation wording, resolved for the current locale.
- *
- * Reading `.fallback` pinned every admitted plugin's confirmation dialog to its
- * English declaration. The projected translation bundle is the one authority
- * that can answer an external plugin's key, so this delegates to it and keeps
- * the author's fallback for any key it does not define.
- */
-function createConfirmationTextResolver(
-    pluginId: string,
-    projection: PluginUiProjectionModel | null | undefined,
-): (value: PluginLocalizedStringV2) => string {
-    const resolve = createPluginLocalizedTextResolver({ projection });
-    return (value) => resolve(pluginId, value);
-}
-
 function invalidPayload(reason: string): PluginUiJsonValueV1 {
     return createPluginSurfaceHostApiError('invalid_payload', [reason]);
 }
@@ -129,6 +119,54 @@ export type PluginSurfaceFeedbackHandlers = Readonly<{
     dispose: () => void;
 }>;
 
+/** One localized disclosure for tap and spoken read-back, from the prepared operands. */
+export async function preparePluginActionConfirmation(input: Readonly<{
+    pluginUiProjection?: PluginUiProjectionModel | null;
+    isCurrent: () => boolean;
+}>, request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
+    const projection = input.pluginUiProjection;
+    const owner = readCurrentAppShellPluginUiTranslationRuntime(projection);
+    const scoped = owner && projection && !owner.matchesSource(projection, request.action.pluginId)
+        ? owner.createScopedRuntime(projection) : null;
+    const runtime = scoped ?? owner;
+    const locale = getPreferredLanguage();
+    if (runtime) {
+        try { await runtime.demand(request.action.pluginId, locale); }
+        catch { /* The admitted author's fallback remains available. */ }
+    }
+    if (!input.isCurrent() || request.signal?.aborted) {
+        scoped?.dispose();
+        return null;
+    }
+    const resolve = createPluginLocalizedTextResolver({ projection, runtime, locale });
+    const readConfirmationText = (value: PluginLocalizedStringV2) => resolve(request.action.pluginId, value);
+    // A non-safe Action always declares its own wording. An Action asked
+    // about only because of the person's Ask-first setting may not, so it
+    // is presented by its own title and description.
+    const declaredConfirmation = request.action.confirmation;
+    const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.variant
+        ? projectTargetActionApprovalInput(request.input,
+            request.action.inputHints?.fields.filter(field => field.widget === 'secret').map(field => field.path) ?? [])
+        : null;
+    const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
+    const confirmation = declaredPresentation ?? {
+        title: request.action.title,
+        ...(request.action.description ? { body: request.action.description } : {}),
+    };
+    const title = readConfirmationText(confirmation.title);
+    const body = confirmation.body ? readConfirmationText(confirmation.body) : null;
+    const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
+    const operands = reviewedInput
+        ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
+            .map(row => `${row.title}: ${row.value}`)
+        : [];
+    // A title-only confirmation is not repeated above its reviewed fields; with neither, the
+    // app-shell confirmation drops a body equal to its title.
+    const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
+    scoped?.dispose();
+    return { title, message, ...resolvePluginActionConfirmationDecision(request.action, declaredPresentation, readConfirmationText) };
+}
+
 export function createPluginActionCurrentIntentHandler(input: Readonly<{
     requester: InteractionTransientRequesterV1;
     signal?: AbortSignal;
@@ -154,34 +192,19 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
                 code: 'plugin_action_generation_retired',
             });
         }
-        const readConfirmationText = createConfirmationTextResolver(
-            request.action.pluginId,
-            input.pluginUiProjection,
-        );
-        // A non-safe Action always declares its own wording. An Action asked
-        // about only because of the person's Ask-first setting may not, so it
-        // is presented by its own title and description.
-        const confirmation = request.action.confirmation ?? {
-            title: request.action.title,
-            ...(request.action.description ? { body: request.action.description } : {}),
-        };
-        const title = readConfirmationText(confirmation.title);
-        const confirmLabel = request.action.confirmVerb
-            ? readConfirmationText(request.action.confirmVerb)
-            : 'confirmLabel' in confirmation && confirmation.confirmLabel
-            ? readConfirmationText(confirmation.confirmLabel)
-            : t('approvals.approve');
+        const presentation = await preparePluginActionConfirmation(input, request);
+        if (!presentation) return { status: 'unavailable', code: 'plugin_action_generation_retired' };
+        const { title, message, confirmLabel, destructive } = presentation;
         const outcome = await interactions.confirm({
             kind: 'confirmation',
             title,
-            message: confirmation.body
-                ? readConfirmationText(confirmation.body)
-                : title,
+            message,
         }, {
             ...(request.signal ? { signal: request.signal } : {}),
             presentationContext: {
                 title,
                 ...(confirmLabel === undefined ? {} : { confirmLabel }),
+                ...(destructive ? { destructive: true } : {}),
             },
         });
         if (!input.isCurrent()) {
@@ -205,6 +228,10 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
         return Object.freeze({
             status: 'unavailable' as const,
             code: 'plugin_action_current_intent_unavailable',
+            data: { details: { currentIntentPresentation: {
+                status: outcome.status,
+                requestId: outcome.requestId,
+            } } },
         });
     };
 }
@@ -291,12 +318,6 @@ export function createPluginSurfaceFeedbackHandlers(
                     ['plugin_surface_confirm_unavailable'],
                 )
                 : staleSurface();
-        }
-        if (payload?.action !== undefined && outcome.status === 'approved') {
-            const action = PluginUiMountedActionReferenceV1Schema.safeParse(payload.action);
-            const policy = action.success ? input.resolveActionPolicy?.(action.data) : null;
-            if (!policy) return createPluginSurfaceHostApiError('unavailable', ['plugin_surface_confirm_action_unavailable']);
-            if (!policy.enabled) return createPluginSurfaceHostApiError('denied', ['plugin_action_disabled']);
         }
         return { confirmed: outcome.status === 'approved' };
     };

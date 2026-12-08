@@ -8,7 +8,9 @@ export function describeMachineSharedOwnership(machine: Pick<MachineDisplayRende
     const platform = formatOSPlatform(machine.metadata?.platform);
     // Like the group title: an owner without a public name is left out, never drawn as a bare "'s".
     const owner = machine.access.custodian.displayName?.trim();
-    return owner ? t('machines.destinations.owner', { owner, platform }) : platform;
+    // A locked machine has published no platform: name the owner alone, never a dangling separator.
+    if (!owner) return platform;
+    return platform ? t('machines.destinations.owner', { owner, platform }) : t('machines.destinations.ownerOnly', { owner });
 }
 
 export type MachineOwnershipGroup<T extends MachineDisplayRenderable> = Readonly<{
@@ -30,13 +32,16 @@ export function buildMachineOwnershipGroups<T extends MachineDisplayRenderable>(
     for (const machine of machines) {
         if (!machine.isShared) { owned.push(machine); continue; }
         const custodian = machine.access?.custodian ?? null;
-        const key = custodian?.accountId ?? '';
+        const key = custodian?.displayName?.trim() ? custodian.accountId : '';
         let group = shared.get(key);
         if (!group) { group = { custodian, machines: [] }; shared.set(key, group); }
         group.machines.push(machine);
     }
     return [
         ...(owned.length > 0 || shared.size === 0 ? [{ key: 'owned', custodian: null, machines: owned }] : []),
-        ...Array.from(shared, ([key, group]) => ({ key: `shared:${key}`, ...group })),
+        ...Array.from(shared).sort(([leftKey, left], [rightKey, right]) =>
+            (left.custodian?.displayName?.trim() ?? '').localeCompare(right.custodian?.displayName?.trim() ?? '', undefined, { sensitivity: 'base' })
+            || leftKey.localeCompare(rightKey))
+            .map(([key, group]) => ({ key: `shared:${key}`, ...group })),
     ];
 }

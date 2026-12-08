@@ -1,11 +1,21 @@
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { createExternalOAuthFinalizeContinuationV1 } from "@happier-dev/protocol/auth/externalOAuth";
+import { createKeyChallengeProofSigningInputV3, type KeyChallengeProofSuite } from "@happier-dev/protocol/auth/keyChallenge";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import Fastify from "fastify";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// The GitHub endpoints and avatar host are faked through the global fetch stub below.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { readPublicFile } from "@/storage/blob/files";
 import { db } from "@/storage/db";
 import { connectAuthExternalRoutes } from "./connectRoutes.authExternal";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -20,6 +30,7 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 
 function createTestApp() {
@@ -34,15 +45,24 @@ function createTestApp() {
 function createAuthBody(seedByte = 7) {
     const seed = new Uint8Array(32).fill(seedByte);
     const kp = tweetnacl.sign.keyPair.fromSeed(seed);
-    const challenge = new Uint8Array(32).fill(9);
-    const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
     return {
         publicKeyHex: privacyKit.encodeHex(new Uint8Array(kp.publicKey)),
         signingKeyPair: kp,
-        body: {
-            publicKey: privacyKit.encodeBase64(new Uint8Array(kp.publicKey)),
-            challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-            signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+        body: async (pending: string, options: { reset?: true; username?: string } = {}) => {
+            const proofSuite = "ed25519";
+            const operation = createExternalOAuthFinalizeContinuationV1({ providerId: "github", pending, ...options });
+            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env: process.env });
+            if (!challenge) throw new Error("OAuth finalization challenge unavailable");
+            const input = createKeyChallengeProofSigningInputV3({
+                proofSuite, purpose: operation.kind, credentialKind: "account",
+                locator: kp.publicKey, challenge, continuation: operation.digest,
+            });
+            return {
+                publicKey: privacyKit.encodeBase64(kp.publicKey),
+                challengeId: challenge.challengeId,
+                proofSuite,
+                signature: privacyKit.encodeBase64(tweetnacl.sign.detached(input, kp.secretKey)),
+            };
         },
     };
 }
@@ -52,6 +72,7 @@ function applyGithubExternalAuthFinalizeEnv(
     overrides: Record<string, string | undefined> = {},
 ): void {
     harness.resetEnv({
+        HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
         AUTH_SIGNUP_PROVIDERS: "github",
         GITHUB_CLIENT_ID: "test_client",
@@ -86,6 +107,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         globalThis.fetch = originalFetch;
         await db.userFeedItem.deleteMany();
         await db.userRelationship.deleteMany();
+        await db.artifact.deleteMany();
         await db.repeatKey.deleteMany();
         await db.uploadedFile.deleteMany();
         await db.accountIdentity.deleteMany();
@@ -99,7 +121,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         globalThis.fetch = originalFetch;
     });
 
-    it("POST /v1/auth/external/:provider/finalize returns 404 unsupported-provider for unknown providers", async () => {
+    it("external keyed finalization returns a typed refusal for the predecessor wire shape", async () => {
         const app = createTestApp();
         connectAuthExternalRoutes(app);
         await app.ready();
@@ -116,9 +138,22 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             },
         });
 
-        expect(res.statusCode).toBe(404);
-        expect(res.json()).toEqual({ error: "unsupported-provider" });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toEqual({ error: "invalid-proof" });
 
+        await app.close();
+    });
+
+    it("returns unsupported-provider for an unknown provider on the current wire", async () => {
+        const app = createTestApp();
+        connectAuthExternalRoutes(app);
+        const response = await app.inject({
+            method: "POST",
+            url: "/v1/auth/external/unknown/finalize",
+            payload: { pending: "p", publicKey: "k", challengeId: "c", proofSuite: "ed25519", signature: "s" },
+        });
+        expect(response.statusCode).toBe(404);
+        expect(response.json()).toEqual({ error: "unsupported-provider" });
         await app.close();
     });
 
@@ -226,10 +261,25 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         await app.close();
     });
 
-    it("POST /v1/auth/external/github/finalize creates an account and returns a token", async () => {
+    it.each(["fresh", "enrolled"] as const)("finalizes keyed OAuth for the %s Account under its proof policy", async (cohort) => {
         applyGithubExternalAuthFinalizeEnv(harness);
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { publicKeyHex, signingKeyPair } = createAuthBody();
+        const pqSeed = new Uint8Array(32).fill(192);
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const contentPublicKeySig = signAccountContentKeyBindingV1({
+            accountSigningSecretKey: new Uint8Array(signingKeyPair.secretKey),
+            contentPublicKey,
+        });
+        const enrolledAccount = cohort === "enrolled" ? await db.account.create({
+            data: {
+                publicKey: publicKeyHex,
+                encryptionMode: "e2ee",
+                contentPublicKey,
+                contentPublicKeySig,
+                pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(pqSeed)),
+            },
+        }) : null;
 
         const pending = "oauth_pending_pendingCreateA1";
         const githubProfile = {
@@ -265,33 +315,58 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             },
         });
 
-        vi.stubGlobal("fetch", (async (url: any) => {
-            if (url === githubProfile.avatar_url) {
-                return {
-                    arrayBuffer: async () =>
-                        ONE_BY_ONE_PNG.buffer.slice(
-                            ONE_BY_ONE_PNG.byteOffset,
-                            ONE_BY_ONE_PNG.byteOffset + ONE_BY_ONE_PNG.byteLength,
-                        ),
-                } as any;
+        const avatarPng = await sharp({
+            create: { width: 8, height: 6, channels: 3, background: "#336699" },
+        }).png().toBuffer();
+        vi.stubGlobal("fetch", async (url: string | URL | Request) => {
+            if (String(url) === githubProfile.avatar_url) {
+                return new Response(Uint8Array.from(avatarPng), { headers: { "content-type": "image/png" } });
             }
             throw new Error(`Unexpected fetch: ${String(url)}`);
-        }) as any);
+        });
 
         const app = createTestApp();
         connectAuthExternalRoutes(app);
+        artifactsRoutes(app);
         await app.ready();
 
-        const res = await app.inject({
-            method: "POST",
-            url: "/v1/auth/external/github/finalize",
-            headers: { "content-type": "application/json" },
-            payload: {
-                pending,
-                ...body,
-            },
-        });
-
+        const finalize = async (proofSuite: KeyChallengeProofSuite, selectedPending = pending) => {
+            const operation = createExternalOAuthFinalizeContinuationV1({ providerId: "github", pending: selectedPending });
+            const env = { ...process.env, HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" };
+            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env });
+            if (!challenge) throw new Error("OAuth finalization challenge unavailable");
+            const locator = signingKeyPair.publicKey;
+            const input = createKeyChallengeProofSigningInputV3({
+                proofSuite, purpose: operation.kind, credentialKind: "account", locator, challenge, continuation: operation.digest,
+            });
+            const signature = proofSuite === "ml-dsa-65" ? await signAccountMlDsa65(input, pqSeed, randomBytes)
+                : tweetnacl.sign.detached(input, signingKeyPair.secretKey);
+            return await app.inject({
+                method: "POST",
+                url: "/v1/auth/external/github/finalize",
+                headers: { "content-type": "application/json" },
+                payload: {
+                    pending, proofSuite, challengeId: challenge.challengeId,
+                    publicKey: privacyKit.encodeBase64(locator), signature: privacyKit.encodeBase64(signature),
+                    ...(enrolledAccount ? {
+                        contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                        contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                    } : {}),
+                },
+            });
+        };
+        if (enrolledAccount) {
+            const classic = await finalize("ed25519");
+            expect(classic.statusCode, classic.body).toBe(400);
+            expect(classic.json()).toMatchObject({ error: "invalid-signature" });
+            const wrongPending = await finalize("ml-dsa-65", "oauth_pending_differentProof");
+            expect(wrongPending.statusCode).toBe(400);
+            expect(wrongPending.json()).toMatchObject({ error: "invalid-signature" });
+            await expect(db.accountSignIn.count({ where: { accountId: enrolledAccount.id } })).resolves.toBe(0);
+            await expect(db.accountIdentity.count({ where: { accountId: enrolledAccount.id } })).resolves.toBe(0);
+            await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.not.toBeNull();
+        }
+        const res = await finalize(enrolledAccount ? "ml-dsa-65" : "ed25519");
         expect(res.statusCode, res.body).toBe(200);
         const json = res.json() as any;
         expect(json.success).toBe(true);
@@ -313,6 +388,22 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         });
         expect(identity?.providerUserId).toBe(String(githubProfile.id));
         expect(identity?.providerLogin).toBe("octocat");
+
+        const avatar = await db.uploadedFile.findFirstOrThrow({
+            where: { accountId: account!.id },
+            select: { id: true, path: true },
+        });
+        const pixels = await readPublicFile(avatar.path);
+        expect(pixels.byteLength).toBeGreaterThan(0);
+        const inventory = await app.inject({
+            url: "/v1/artifacts/storage/usage?inventory=true&paged=true&kinds=avatars",
+            headers: { authorization: `Bearer ${json.token}` },
+        });
+        expect(inventory.statusCode, inventory.body).toBe(200);
+        expect(inventory.json()).toMatchObject({
+            kinds: { avatars: { storedSizeBytes: pixels.byteLength } },
+            page: { items: [{ id: avatar.id, kind: "avatars", storedSizeBytes: pixels.byteLength }] },
+        });
 
         await app.close();
     });
@@ -384,7 +475,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.10" },
-            payload: { pending, ...body },
+            payload: { pending, ...await body(pending) },
         });
 
         expect(response.statusCode, response.body).toBe(200);
@@ -498,7 +589,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending, ...body },
+            payload: { pending, ...await body(pending) },
         });
         expect(authenticated.statusCode, authenticated.body).toBe(200);
         const continuation = authenticated.json().teamInvitationContinuation;
@@ -612,7 +703,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.10" },
-            payload: { pending, ...body },
+            payload: { pending, ...await body(pending) },
         });
 
         expect(response.statusCode).toBe(403);
@@ -691,7 +782,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             payload: {
                 pending,
                 proof,
-                ...body,
+                ...await body(pending),
             },
         });
 
@@ -793,7 +884,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                ...body,
+                ...await body(pending),
                 contentPublicKey: privacyKit.encodeBase64(
                     new Uint8Array(replacementContentKey.publicKey),
                 ),
@@ -944,7 +1035,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
                 headers: { "content-type": "application/json" },
                 payload: {
                     pending,
-                    ...body,
+                    ...await body(pending),
                     contentPublicKey: privacyKit.encodeBase64(
                         new Uint8Array(requestedContentKey.publicKey),
                     ),
@@ -1067,7 +1158,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.10" },
             payload: {
                 pending,
-                ...body,
+                ...await body(pending),
             },
         });
 
@@ -1140,7 +1231,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                ...body,
+                ...await body(pending),
             },
         });
 
@@ -1216,11 +1307,12 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             payload: {
                 pending,
                 username: "octocat_2",
-                ...body,
+                ...await body(pending, { username: "octocat_2" }),
             },
         });
 
         expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({ accountCreated: true });
 
         const account = await db.account.findFirst({ where: { publicKey: publicKeyHex } });
         expect(account?.username).toBe("octocat_2");
@@ -1292,7 +1384,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: "oauth_pending_pendingAuthA1", ...body1 },
+            payload: { pending: "oauth_pending_pendingAuthA1", ...await body1("oauth_pending_pendingAuthA1") },
         });
         expect(ok.statusCode).toBe(200);
 
@@ -1324,7 +1416,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: "oauth_pending_pendingAuthA2", ...body2 },
+            payload: { pending: "oauth_pending_pendingAuthA2", ...await body2("oauth_pending_pendingAuthA2") },
         });
 
         expect(res.statusCode).toBe(409);
@@ -1411,7 +1503,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: "oauth_pending_pendingResetA1", ...body1 },
+            payload: { pending: "oauth_pending_pendingResetA1", ...await body1("oauth_pending_pendingResetA1") },
         });
         expect(ok.statusCode).toBe(200);
 
@@ -1421,7 +1513,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         // Socket disconnection is an external transport boundary. Keep the
         // provider reset, disablement and credential revocation path real.
         const disconnectAccountSockets = vi.spyOn(eventRouter, "disconnectAccountSockets");
-        const oldPat = await auth.createApiToken({ accountId: oldAccount!.id, tokenId: crypto.randomUUID(), label: 'Before provider reset' });
+        const oldPat = await auth.createApiToken({ accountId: oldAccount!.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(oldAccount!.id, 'Before provider reset') });
 
         // Add some social data to be migrated.
         const friend = await db.account.create({ data: { publicKey: "pk_friend_reset", username: "friend1" } });
@@ -1474,7 +1566,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             payload: {
                 pending: "oauth_pending_pendingResetA2",
                 reset: true,
-                ...body2,
+                ...await body2("oauth_pending_pendingResetA2", { reset: true }),
                 contentPublicKey: privacyKit.encodeBase64(
                     new Uint8Array(resetContentKey.publicKey),
                 ),
@@ -1485,7 +1577,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         });
 
         expect(res.statusCode).toBe(200);
-        expect(res.json()).toEqual(expect.objectContaining({ success: true, token: expect.any(String) }));
+        expect(res.json()).toMatchObject({ success: true, token: expect.any(String), accountCreated: true });
 
         const newAccount = await db.account.findFirst({
             where: { publicKey: pk2 },
@@ -1580,7 +1672,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: "oauth_pending_pendingResetOwner1", ...body1 },
+            payload: { pending: "oauth_pending_pendingResetOwner1", ...await body1("oauth_pending_pendingResetOwner1") },
         })).statusCode).toBe(200);
 
         const oldAccount = await db.account.findFirstOrThrow({ where: { publicKey: pk1 }, select: { id: true } });
@@ -1605,7 +1697,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: "oauth_pending_pendingResetOwner2", reset: true, ...body2 },
+            payload: { pending: "oauth_pending_pendingResetOwner2", reset: true, ...await body2("oauth_pending_pendingResetOwner2", { reset: true }) },
         });
         expect(res.statusCode).toBe(200);
 
@@ -1709,7 +1801,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: pending1, ...body1 },
+            payload: { pending: pending1, ...await body1(pending1) },
         });
         expect(ok.statusCode).toBe(200);
 
@@ -1778,7 +1870,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
                 method: "POST",
                 url: "/v1/auth/external/github/finalize",
                 headers: { "content-type": "application/json" },
-                payload: { pending: pending2, reset: true, ...body2 },
+                payload: { pending: pending2, reset: true, ...await body2(pending2, { reset: true }) },
             });
 
             expect(res.statusCode).toBe(500);
@@ -1880,7 +1972,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
-            payload: { pending: pending1, ...body1 },
+            payload: { pending: pending1, ...await body1(pending1) },
         });
         expect(ok.statusCode).toBe(200);
 
@@ -1925,7 +2017,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
                 method: "POST",
                 url: "/v1/auth/external/github/finalize",
                 headers: { "content-type": "application/json" },
-                payload: { pending: pending2, reset: true, ...body2 },
+                payload: { pending: pending2, reset: true, ...await body2(pending2, { reset: true }) },
             });
 
             expect(res.statusCode).toBe(500);
@@ -2003,7 +2095,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
                 method: "POST",
                 url: "/v1/auth/external/github/finalize",
                 headers: { "content-type": "application/json" },
-                payload: { pending, ...body },
+                payload: { pending, ...await body(pending) },
             });
             expect(res.statusCode).toBe(500);
 

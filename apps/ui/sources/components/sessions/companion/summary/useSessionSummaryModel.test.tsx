@@ -1,7 +1,8 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ApprovalRequestV1Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createGitScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm/workingSnapshot';
 import { SessionAgentActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
@@ -136,7 +137,7 @@ describe('useSessionSummaryModel', () => {
         expect(hook.getCurrent().status).toMatchObject({ state: 'stopped', statusText: 'sessionWork.states.stopped' });
         await act(async () => storage.setState({ sessions: { [shellSession.id]: { ...stopped,
             metadata: { ...stopped.metadata!, lifecycleState: 'running' } } } }));
-        expect(hook.getCurrent().status).toMatchObject({ state: 'disconnected', statusText: 'status.offline' });
+        expect(hook.getCurrent().status).toMatchObject({ state: 'disconnected', statusText: 'status.disconnected' });
         await act(async () => storage.setState({ sessions: { [shellSession.id]: session(homeA, {
             latestTurnStatus: 'in_progress', metadata: { ...stopped.metadata!, lifecycleState: 'running' },
         }) } }));
@@ -162,35 +163,41 @@ describe('useSessionSummaryModel', () => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
         observeServerTimestamp(1_000);
-        const row = session(homeA);
+        // Thinking freshness is a presentation clock; online liveness is not.
+        const row = session(homeA, { thinking: true, thinkingAt: 1_000 });
         const hook = await renderHook(() => useSessionSummaryModel({ session: row, serverId: homeA }));
+        const before = hook.getCurrent().status;
         expect(hook.getCurrent().stale).toBe(false);
         await flushHookEffects({
             advanceTimersMs: SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS + SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS,
             cycles: 1, turns: 2,
         });
-        expect(hook.getCurrent().stale).toBe(true);
+        expect(hook.getCurrent().status).not.toEqual(before);
         await hook.unmount();
     });
 
     it('projects awareness from the live Session row, not the stabilised shell object', async () => {
         const shellSession = session(homeA, { activeAt: Date.now() - SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS - 1 });
         storage.setState({ sessions: { [shellSession.id]: session(homeA, {
-            metadata: { ...shellSession.metadata!, name: 'Live session' },
-            todos: [{ id: 'step', content: 'Check live state', status: 'in_progress', priority: 'medium' }],
+            metadata: { ...shellSession.metadata!, name: 'Live session',
+                sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, items: [
+                    { id: 'step', kind: 'todo', origin: 'vendor', title: 'Check live state', status: 'active', updatedAt: 1 },
+                ] },
+            },
         }) } });
         const hook = await renderHook(() => useSessionSummaryModel({ session: shellSession, serverId: homeA }));
-        expect(hook.getCurrent()).toMatchObject({ title: 'Live session', stale: false, progress: { step: 1, total: 1 } });
+        expect(hook.getCurrent()).toMatchObject({ title: 'Live session', stale: false, statusProgress: { done: 0, total: 1 } });
         // Observe a real row-only update while the stabilised shell reference never changes.
         await act(async () => storage.setState({ sessions: { [shellSession.id]: session(homeA, {
             metadata: { ...shellSession.metadata!, name: 'Updated live session' },
             activeAt: shellSession.activeAt,
         }) } }));
-        expect(hook.getCurrent()).toMatchObject({ title: 'Updated live session', stale: true, plan: null });
+        // Online liveness is the server transition: presence age never makes it stale.
+        expect(hook.getCurrent()).toMatchObject({ title: 'Updated live session', stale: false, plan: null });
         await act(async () => storage.setState({ sessions: { [shellSession.id]: session(homeB, {
             metadata: { ...shellSession.metadata!, name: 'Other Home session' },
         }) } }));
-        expect(hook.getCurrent()).toMatchObject({ title: 'Shell session', stale: true });
+        expect(hook.getCurrent()).toMatchObject({ title: 'Shell session', stale: false });
         await hook.unmount();
     });
 

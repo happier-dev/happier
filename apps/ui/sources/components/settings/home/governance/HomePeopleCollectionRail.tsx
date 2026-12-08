@@ -1,32 +1,41 @@
 import * as React from 'react';
 import type { HomeAccountRowV1 } from '@happier-dev/protocol/home/governance';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { CollectionList, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import {
+    CollectionList,
+    collectionListStyles,
+    collectionRailRowKey,
+    estimateCollectionRailRowHeight,
+    renderCollectionRailRow,
+    type CollectionRailRow,
+} from '@/components/ui/lists/collection/CollectionList';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { useHomeAccountSearch } from '@/hooks/home/useHomeAccountSearch';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t, usePreferredLanguage, type SupportedLanguage } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { HomeAccountStatusGlyph } from './HomeAccountStatusPill';
+import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
+import { homeBillingPlanName, type HomeBillingPerson } from '../billing/homeBillingPresentation';
+import { useHomeBillingPlanFacts, useHomePlans } from '../billing/useHomeBillingReads';
 import { homeAdministrationAccountPath } from './homeAdministrationRoutes';
-import { homeRoleLabel } from './homeGovernanceLabels';
+import { homePagedReadFailureLabel, homeRoleLabel } from './homeGovernanceLabels';
+import { HomePagedReadFailure } from './HomePagedReadFailure';
 
 /** Fits the rail's mark box, so names align with the rest of the rail. */
 const PERSON_RAIL_AVATAR_SIZE = 28;
-
-type RailRow = Readonly<{ key: string; render: () => React.ReactElement }>;
-const railRowKey = (row: RailRow) => row.key;
-const renderRailRow = ({ item }: Readonly<{ item: RailRow }>) => item.render();
 
 /** Formatting and row elements are produced only for the recycler's mounted window. */
 const PeopleRailRosterRow = React.memo(function PeopleRailRosterRow(props: Readonly<{
@@ -35,6 +44,10 @@ const PeopleRailRosterRow = React.memo(function PeopleRailRosterRow(props: Reado
     selected: boolean;
     onOpen: (accountId: string) => void;
     locale: SupportedLanguage;
+    /** On a Home that sells plans, read by its owner: the person's plan, once the page's plan read answered. */
+    plan?: HomeBillingPerson;
+    /** The plans this Home sells, for the plan's name; null until the Home has said them. */
+    plans?: HomePlans | null;
 }>) {
     const { row, viewerAccountId, onOpen } = props;
     const open = React.useCallback(() => onOpen(row.accountId), [onOpen, row.accountId]);
@@ -46,11 +59,13 @@ const PeopleRailRosterRow = React.memo(function PeopleRailRosterRow(props: Reado
     });
     return (
         <Item
+            rowRole="catalogRow"
             testID={`home-people-rail-row:${row.accountId}`}
             title={person.name}
-            subtitle={[homeRoleLabel(row.homeRole), person.viewer && person.named ? t('homeGovernance.person.you') : null, person.hint]
+            subtitle={[homeRoleLabel(row.homeRole), person.viewer && person.named ? t('homeGovernance.person.you') : null, person.hint,
+                props.plan ? homeBillingPlanName(props.plan.planId, props.plans ?? null) : null]
                 .filter((part): part is string => part !== null).join(' · ')}
-            icon={<PersonMark accountId={row.accountId} avatarUrl={row.profile.avatarUrl ?? null} />}
+            icon={<PersonMark rowRole="catalogRow" accountId={row.accountId} avatarUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
             rightElement={row.status === 'active' ? undefined : <HomeAccountStatusGlyph row={row} locale={props.locale} />}
             selected={props.selected}
             density="compact"
@@ -81,6 +96,13 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
     const [query, setQuery] = React.useState('');
     const roster = useHomeAccountRoster(scope, canList);
     const search = useHomeAccountSearch(scope, query, canList);
+    // On a Home that sells plans, its owner sees each person's plan (the Billing page's rule): one plan read per loaded page.
+    const features = useHomeConsoleFeatures(props.serverId);
+    const billingOn = canList && binding.kind === 'bound' && binding.state.kind === 'ready'
+        && isHomeConsoleDestinationAvailable('billing', binding.state.projection, features);
+    const rosterIds = React.useMemo(() => roster.rows.map((row) => row.accountId), [roster.rows]);
+    const planFacts = useHomeBillingPlanFacts(scope, rosterIds, billingOn);
+    const plans = useHomePlans(scope, billingOn);
     const searching = query.trim().length > 0;
 
     const open = React.useCallback((accountId: string) => {
@@ -90,8 +112,8 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         if (result !== true) fireAndForget(result, { tag: 'HomePeopleCollectionRail.open' });
     }, [props.serverId, router]);
 
-    const rows: RailRow[] = [];
-    const add = (key: string, render: () => React.ReactElement) => rows.push({ key, render });
+    const rows: CollectionRailRow[] = [];
+    const add = (key: string, render: () => React.ReactElement, estimatedHeightPx?: number) => rows.push({ key, render, estimatedHeightPx });
     if (searching) {
         if (search.rows.length === 0) {
             // Searching holds the result rows' place; a failed or empty answer is one quiet line.
@@ -103,9 +125,9 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
                     testID="home-people-rail-search-failed"
                     state={{
                         kind: 'failed',
-                        reason: t('homeGovernance.searchFailed'),
+                        reason: homePagedReadFailureLabel(search.failure, t('homeGovernance.searchFailed')),
                         onRetry: search.failure.retryable ? search.retry : undefined,
-                        homeServerIds: [props.serverId],
+                        homeServerIds: search.failure.kind === 'unreachable' ? [props.serverId] : undefined,
                     }}
                 />
             ) : (
@@ -116,10 +138,11 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
             const person = resolveAccountDisplayName({ profile: row.profile, accountId: row.accountId, viewerAccountId: scope?.accountId });
             add(`search:${row.accountId}`, () => (
                 <Item
+                    rowRole="item"
                     testID={`home-people-rail-row:${row.accountId}`}
                     title={person.name}
                     subtitle={person.hint ?? undefined}
-                    icon={<PersonMark accountId={row.accountId} avatarUrl={row.profile.avatarUrl ?? null} />}
+                    icon={<PersonMark rowRole="item" accountId={row.accountId} avatarUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
                     selected={props.selectedAccountId === row.accountId}
                     density="compact"
                     showChevron={false}
@@ -138,19 +161,19 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         for (const row of roster.rows) {
             add(`roster:${row.accountId}`, () => (
                 <PeopleRailRosterRow row={row} viewerAccountId={scope?.accountId}
-                    selected={props.selectedAccountId === row.accountId} onOpen={open} locale={locale} />
-            ));
+                    selected={props.selectedAccountId === row.accountId} onOpen={open} locale={locale}
+                    plan={billingOn ? planFacts.byAccountId.get(row.accountId) : undefined} plans={plans} />
+            ), HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight);
         }
-        if (roster.error) {
+        const rosterFailure = roster.error;
+        if (rosterFailure) {
             add('retry', () => (
-                <ItemLoadStateRows
+                <HomePagedReadFailure
                     testID="home-people-rail"
-                    state={{
-                        kind: 'failed',
-                        reason: t('homeGovernance.overviewPage.peopleFailed'),
-                        onRetry: roster.reload,
-                        homeServerIds: [props.serverId],
-                    }}
+                    failure={rosterFailure}
+                    fallback={t('homeGovernance.overviewPage.peopleFailed')}
+                    reload={roster.reload}
+                    serverId={props.serverId}
                 />
             ));
         } else if (roster.hasMore) {
@@ -166,7 +189,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         <CollectionList
             testID="home-people-rail"
             title={t('homeGovernance.people')}
-            count={roster.hasMore ? null : roster.rows.length}
+            count={roster.total}
             search={canList ? {
                 testID: 'home-people-rail-search',
                 value: query,
@@ -177,8 +200,9 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
                 <VirtualizedList
                     testID="home-people-rail-list"
                     data={rows}
-                    keyExtractor={railRowKey}
-                    renderItem={renderRailRow}
+                    keyExtractor={collectionRailRowKey}
+                    renderItem={renderCollectionRailRow}
+                    getEstimatedItemSize={estimateCollectionRailRowHeight}
                     extraData={props.selectedAccountId}
                     style={{ flex: 1, minHeight: 0 }}
                     contentContainerStyle={{ paddingBottom: 16 }}
@@ -189,10 +213,10 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
     );
 });
 
-const PersonMark = React.memo(function PersonMark(props: Readonly<{ accountId: string; avatarUrl: string | null }>) {
+const PersonMark = React.memo(function PersonMark(props: Readonly<{ accountId: string; avatarUrl: string | null; monogram: string | null; rowRole: 'catalogRow' | 'item' }>) {
     return (
-        <HappierCollectionListMark>
-            <Avatar id={props.accountId} size={PERSON_RAIL_AVATAR_SIZE} imageUrl={props.avatarUrl} />
+        <HappierCollectionListMark rowRole={props.rowRole}>
+            <Avatar id={props.accountId} size={PERSON_RAIL_AVATAR_SIZE} imageUrl={props.avatarUrl} monogram={props.monogram} />
         </HappierCollectionListMark>
     );
 });

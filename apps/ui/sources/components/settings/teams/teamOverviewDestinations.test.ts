@@ -47,6 +47,18 @@ describe('resolveTeamOverviewDestinationIds', () => {
         expect(destinations).toContain('settings');
     });
 
+    it('offers Seats to the billing owner and Usage to the Team admins of a Team on a plan only', () => {
+        const owner = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, manageMembers: true, manageOwners: true };
+        const admin = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, manageMembers: true };
+        const member = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true };
+
+        expect(resolveTeamOverviewDestinationIds(owner, { plans: true })).toEqual(['members', 'seats', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(admin, { plans: true })).toEqual(['members', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(member, { plans: true })).toEqual(['members', 'groups']);
+        // A self-hosted Home sells nothing: no Seats, no Usage.
+        expect(resolveTeamOverviewDestinationIds(owner, { plans: false })).toEqual(['members', 'groups']);
+    });
+
     it('withholds every destination from a viewer the Home would not answer at all', () => {
         expect(resolveTeamOverviewDestinationIds(NO_TEAM_CAPABILITIES_V1)).toEqual([]);
     });

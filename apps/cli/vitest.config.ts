@@ -60,11 +60,10 @@ const uiPlatformAliases = Array.isArray(uiVitestConfig.resolve?.alias)
 const packageSourceAlias = createWorkspaceHostSourceAlias(resolve('../..'), cliSourceRoot)
 
 export default defineConfig({
-    ...uiVitestConfig,
-    // Cross-program UI leaves share their owning package's JSX runtime.
+    // Cross-program UI leaves share their owning package's JSX runtime and dev flag.
     esbuild: uiVitestConfig.esbuild,
+    define: uiVitestConfig.define,
     test: {
-        ...uiVitestConfig.test,
         // Keep per-file module isolation so cross-file mocks/env mutations cannot leak.
         // This matches our integration suite configuration and prevents order-dependent failures.
         isolate: true,
@@ -80,7 +79,7 @@ export default defineConfig({
         // CLI "unit" tests include real filesystem/process work; 5s default is too tight under fork pools.
         testTimeout: 30_000,
         hookTimeout: 30_000,
-        setupFiles: [resolve('../../scripts/testing/vitestHomeSetup.mjs'), './src/vitestSetup.ts'],
+        setupFiles: [resolve('../../scripts/testing/vitestAgentSetup.mjs'), resolve('./src/vitestSetup.composed.testkit.ts')],
         sequence: { setupFiles: 'list' },
         include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts'],
         exclude: [

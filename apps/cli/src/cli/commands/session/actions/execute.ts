@@ -2,10 +2,8 @@ import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { enrichCliActionApprovalContext } from '@/session/actions/enrichCliActionApprovalContext';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -18,6 +16,7 @@ import type { ActionId, ActionExecutorContext } from '@happier-dev/protocol';
 import { getActionContextualDefaults } from '@happier-dev/protocol/actions/actionSpecs';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { configuration } from '@/configuration';
+import { formatCliActionFailureText, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import {
   resolveServerHttpBaseUrl,
   runWithServerHttpBaseUrl,
@@ -25,8 +24,7 @@ import {
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 
-type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutor>, 'execute'>;
-type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
+type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
 function withResolvedSessionInput(actionId: string, input: unknown, sessionId: string): unknown {
   if (
@@ -157,8 +155,10 @@ export async function cmdSessionActionsExecute(
     const sessionTarget = await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       async () => await resolveSessionTransportContext({
+        reason: 'session-action',
         credentials,
         idOrPrefix,
+        actionRequestId: effectiveActionRequestId,
         serverFeaturesSnapshot,
       }),
     );
@@ -186,38 +186,19 @@ export async function cmdSessionActionsExecute(
       fixedServerId: serverId,
       resolveServerFeaturesSnapshot: async () => serverFeaturesSnapshot,
     });
-    const accountServerActionDeps = createAccountServerActionDeps({
-      credentials, token: credentials.token, serverId, serverHttpBaseUrl,
-      resolveServerFeaturesSnapshot: () => serverFeaturesSnapshot,
-    });
     const isApprovalExecutionOriginCurrent = locality?.machineId
       ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
           credentials, machineId: locality.machineId, serverId, serverApiUrl: serverHttpBaseUrl,
           resolveServerFeaturesSnapshot: () => serverFeaturesSnapshot,
         })
       : undefined;
-    const executorParams: CliActionExecutorParams = sessionTarget.mode === 'plain'
-      ? {
-          token: credentials.token,
-          credentials,
-          serverId,
-          serverHttpBaseUrl,
-          sessionId,
-          ctx: null,
-          mode: 'plain',
-          rawSession: sessionTarget.rawSession,
-        }
-      : {
-          token: credentials.token,
-          credentials,
-          serverId,
-          serverHttpBaseUrl,
-          sessionId,
-          ctx: sessionTarget.ctx,
-          mode: 'e2ee',
-          rawSession: sessionTarget.rawSession,
-        };
-    executor = createCliActionExecutor({ ...executorParams, accountServerActionDeps, isApprovalExecutionOriginCurrent });
+    // A bound CLI is still a credentialed caller, not the Session's live host.
+    // Keep transport, policy and daemon materialization at the shared front door.
+    executor = createCliActionExecutorFromCredentials({
+      credentials, serverId, serverApiUrl: serverHttpBaseUrl,
+      resolveServerFeaturesSnapshot: () => serverFeaturesSnapshot,
+      isApprovalExecutionOriginCurrent,
+    });
   }
   const input = withResolvedSessionInput(
     actionId,
@@ -238,15 +219,14 @@ export async function cmdSessionActionsExecute(
   if (!actionRes.ok) {
     const candidates = readFailureCandidates(actionRes.details);
     const isAmbiguousSpawn = hasSpawnNonce(actionRes.details);
+    const failure = { ...actionRes, errorMessage: actionRes.error, ...(candidates ? { candidates } : {}) };
+    const projected = projectCliActionFailure(failure);
     if (json) {
       await printJsonEnvelope({
         ok: false,
         kind: 'session_actions_execute',
         error: {
-          code: actionRes.errorCode,
-          message: actionRes.error,
-          ...(candidates ? { candidates } : {}),
-          ...(actionRes.details !== undefined ? { details: actionRes.details } : {}),
+          ...projected,
           ...(isAmbiguousSpawn && effectiveActionRequestId
             ? { actionRequestId: effectiveActionRequestId }
             : {}),
@@ -255,11 +235,10 @@ export async function cmdSessionActionsExecute(
       return;
     }
     const retryHint = isAmbiguousSpawn && effectiveActionRequestId
-      ? ` Retry with --action-request-id ${effectiveActionRequestId} --resume-action-request.`
+      ? `Retry with --action-request-id ${effectiveActionRequestId} --resume-action-request.`
       : '';
-    throw Object.assign(new Error(`${actionRes.error}${retryHint}`), {
-      ...(actionRes.details !== undefined ? { details: actionRes.details } : {}),
-    });
+    const { message, ...failureFields } = projected;
+    throw Object.assign(new Error(formatCliActionFailureText(message, failure, { suffix: retryHint })), failureFields);
   }
 
   const successPayload = actionRes.result;

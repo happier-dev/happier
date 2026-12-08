@@ -1,19 +1,22 @@
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { SessionTeamCredentialBindingRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import { SessionInitialAccessEnvelopeHostError, materializeSessionInitialAccessCreateFields as materializeSessionInitialAccessCreateFieldsV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
+export { SessionInitialAccessEnvelopeHostError, addSessionInitialAccessTeamShareStatement } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { SessionInitialAccessDraftV1Schema, SessionInitialAccessMaterializedV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { prepareSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import axios from '@/api/client/credentialAxios';
 import { setImmediate } from 'node:timers/promises';
 
 import { getRandomBytes } from '@/api/encryption';
+import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
+import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -22,34 +25,20 @@ import {
   SessionRecipientEnvelopeBindingError,
 } from './sessionRecipientEnvelopeBinding';
 
-export class SessionInitialAccessEnvelopeHostError extends Error {
-  constructor(
-    readonly code:
-      | 'not_authenticated'
-      | 'credential_scope_denied'
-      | 'recipient_key_unavailable'
-      | 'session_access_invalid_recipient_envelope'
-      | 'session_access_request_failed'
-      | 'session_access_subject_not_found'
-      | 'session_data_key_unavailable'
-      | 'unsupported_action',
-    readonly status?: number,
-  ) {
-    super(code);
-    this.name = 'SessionInitialAccessEnvelopeHostError';
-  }
-}
-
 /**
  * Collective grants commit with the row. The physical creator then prepares
  * their authorized audience using the returned row's opened standalone key,
- * never a new proposed key on create-or-rejoin. Plain Sessions need no work.
+ * never a new proposed key on create-or-rejoin. The Home names that key, so it
+ * is sealed only when it opens the returned row's shared metadata. Plain
+ * Sessions need no work.
  */
 export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readonly<{
   fields: Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>;
   sessionId: string;
   sessionEncryptionMode: 'plain' | 'e2ee';
-  resolveSessionDataKey: () => Uint8Array | null;
+  credentials: StoredCredentials;
+  /** The create-or-load response row. */
+  session: Parameters<typeof openSessionDataEncryptionKeyForReseal>[0]['session'];
   token: string;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
@@ -59,11 +48,35 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
     || Boolean(params.fields.primaryTeamId);
   if (!collective || params.sessionEncryptionMode === 'plain') return;
   params.signal?.throwIfAborted();
-  const key = params.resolveSessionDataKey();
+  const key = openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: params.session })?.dataKey;
   if (!key || key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
   }
+  const result = await runSessionRecipientEnvelopePass({
+    sessionId: params.sessionId, token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.isScopeCurrent ? { isScopeCurrent: params.isScopeCurrent } : {}),
+    resolveSessionDataKey: () => key,
+  });
+  if (result.status === 'scope_changed') throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed');
+  return result;
+}
+
+/**
+ * The CLI's one page → seal → commit pass over a Session's Home-owned audience.
+ * The Home decides who is owed; the key is read only once a page holds real work.
+ */
+export async function runSessionRecipientEnvelopePass(params: Readonly<{
+  sessionId: string;
+  resolveSessionDataKey: () => Uint8Array | null | Promise<Uint8Array | null>;
+  state?: 'owed';
+  token: string;
+  serverHttpBaseUrl: string;
+  signal?: AbortSignal;
+  isScopeCurrent?: () => boolean;
+}>): Promise<SessionDataKeyPreparationPassResult> {
   const url = `${params.serverHttpBaseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`;
+  let openedKey: Promise<Uint8Array | null> | null = null;
   const options = {
     headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
     timeout: configuration.sessionControlHttpTimeoutMs,
@@ -79,13 +92,15 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
   const result = await runSessionDataKeyPreparationPass<SessionDataKeyEnvelopeItemV1, PatchSessionDataKeyEnvelopesV1['entries'][number]>({
     fetchPage: async cursor => {
       const response = await axios.get<unknown>(url, { ...options,
-        params: { state: 'action_required', ...(cursor ? { cursor } : {}) } });
+        params: { state: params.state ?? 'action_required', ...(cursor ? { cursor } : {}) } });
       assertResponse(response.status, response.data);
       const page = SessionDataKeyEnvelopePageV1Schema.parse(response.data);
       return page.status === 'not_required' ? { items: [], nextCursor: null } : page;
     },
     itemKey: item => item.recipientAccountId,
     prepareEntries: async items => {
+      const key = await (openedKey ??= Promise.resolve(params.resolveSessionDataKey()));
+      if (!key) return { entries: [], failedItemKeys: items.map(item => item.recipientAccountId) };
       const entries: Array<PatchSessionDataKeyEnvelopesV1['entries'][number]> = [];
       const failedItemKeys: string[] = [];
       for (const item of items) {
@@ -103,10 +118,10 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
       assertResponse(response.status, response.data);
       return PatchSessionDataKeyEnvelopesResultV1Schema.parse(response.data).appliedCount;
     },
+    settleOnEmptyFirstPage: params.state === 'owed',
     isScopeCurrent: () => !params.signal?.aborted && (params.isScopeCurrent?.() ?? true),
   });
   params.signal?.throwIfAborted();
-  if (result.status === 'scope_changed') throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed');
   return result;
 }
 
@@ -181,7 +196,6 @@ export function buildSessionInitialAccessCreateFields(
   if (initialAccess === undefined && primaryTeamId === undefined) return {};
   const decision = resolveCliFeatureDecision({
     featureId: 'sharing.session',
-    env: process.env,
     serverSnapshot,
   });
   // The Home's decision is the same one its atomic create enforces, so the
@@ -208,76 +222,43 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ initialAccess?: SessionInitialAccessMaterializedV1; primaryTeamId?: string | null }>> {
-  if (params.sessionEncryptionMode === 'plain' || params.fields.initialAccess === undefined) {
-    return params.fields;
-  }
-
-  const grants = await Promise.all(params.fields.initialAccess.grants.map(async (grant) => {
-    if (grant.subject.kind !== 'account') return grant;
-    const response = await axios.get<unknown>(
-      `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(grant.subject.accountId)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${params.token}`,
-          'Content-Type': 'application/json',
+  return materializeSessionInitialAccessCreateFieldsV1({ ...params, randomBytes: getRandomBytes,
+    resolveRecipientContentPublicKey: async accountId => {
+      const response = await axios.get<unknown>(
+        `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(accountId)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${params.token}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: configuration.sessionControlHttpTimeoutMs,
+          ...(params.signal ? { signal: params.signal } : {}),
+          validateStatus: () => true,
         },
-        timeout: configuration.sessionControlHttpTimeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}),
-        validateStatus: () => true,
-      },
-    );
-    if (response.status === 401 || response.status === 403) {
-      throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
-    }
-    if (response.status === 404) {
-      throw new SessionInitialAccessEnvelopeHostError('session_access_subject_not_found', response.status);
-    }
-    if (response.status !== 200) {
-      throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
-    }
-
-    let recipientContentPublicKey: ReturnType<typeof resolveVerifiedSessionRecipientContentPublicKey>;
-    try {
-      recipientContentPublicKey = resolveVerifiedSessionRecipientContentPublicKey(response.data);
-    } catch (error) {
-      if (error instanceof SessionRecipientEnvelopeBindingError) {
-        if (error.code === 'unsupported_action') {
-          throw new SessionInitialAccessUpdateRequiredError('server');
-        }
-        throw new SessionInitialAccessEnvelopeHostError(error.code);
+      );
+      if (response.status === 401 || response.status === 403) {
+        throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
       }
-      throw error;
-    }
+      if (response.status === 404) {
+        throw new SessionInitialAccessEnvelopeHostError('session_access_subject_not_found', response.status);
+      }
+      if (response.status !== 200) {
+        throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
+      }
 
-    // Caller-authored creation remains key-free. If an internal caller carries
-    // stale physical material, replace it from current server readiness rather
-    // than turning the caller into a second key-currentness authority.
-    const keyFreeGrant = {
-      subject: grant.subject,
-      accessLevel: grant.accessLevel,
-      canApprovePermissions: grant.canApprovePermissions,
-    };
-    if (recipientContentPublicKey === null) return keyFreeGrant;
-    if (params.sessionDataKey === null) {
-      throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
-    }
-    return {
-      ...keyFreeGrant,
-      accountEnvelopeInput: {
-        v: 1 as const,
-        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-          dataKey: params.sessionDataKey,
-          recipientPublicKey: recipientContentPublicKey,
-          randomBytes: getRandomBytes,
-        })),
-      },
-    };
-  }));
-
-  return {
-    ...params.fields,
-    initialAccess: SessionInitialAccessMaterializedV1Schema.parse({ grants }),
-  };
+      try {
+        return resolveVerifiedSessionRecipientContentPublicKey(response.data);
+      } catch (error) {
+        if (error instanceof SessionRecipientEnvelopeBindingError) {
+          if (error.code === 'unsupported_action') {
+            throw new SessionInitialAccessUpdateRequiredError('server');
+          }
+          throw new SessionInitialAccessEnvelopeHostError(error.code);
+        }
+        throw error;
+      }
+    },
+  });
 }
 
 /**
@@ -298,6 +279,25 @@ export function readSessionTeamCredentialBindingUpdateRequiredError(body: unknow
     || parsed.data.component !== 'server'
   ) return null;
   return new SessionTeamCredentialBindingUpdateRequiredError(parsed.data.component);
+}
+
+/** The existing Session-birth HTTP route returns the bare, closed Team policy reason. */
+export class SessionTeamCredentialBindingRejectedError extends Error {
+  readonly code = 'session_team_credential_binding_rejected' as const;
+
+  constructor(readonly reason: SessionTeamCredentialBindingRejectionV1) {
+    super('Team credential binding refused during Session creation');
+  }
+}
+
+export function readSessionTeamCredentialBindingRejectedError(
+  body: unknown,
+  status: number,
+): SessionTeamCredentialBindingRejectedError | null {
+  if (status !== 400 && status !== 403 && status !== 409 && status !== 503) return null;
+  if (!body || typeof body !== 'object' || !('error' in body) || Object.keys(body).length !== 1) return null;
+  const parsed = SessionTeamCredentialBindingRejectionV1Schema.safeParse(body.error);
+  return parsed.success ? new SessionTeamCredentialBindingRejectedError(parsed.data) : null;
 }
 
 /** Preserve only the protocol-owned, secret-free Session access error code. */

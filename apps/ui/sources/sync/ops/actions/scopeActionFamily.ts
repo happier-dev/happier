@@ -1,5 +1,8 @@
-import { normalizeSessionListFilterHomeIds } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type ShellColumn, type FileViewMode } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { getSessionListFilterUnsupportedFieldsV1, normalizeSessionListFilterHomeIds, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { FileChangesScope } from '@happier-dev/protocol/scm';
 import type { SessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { resolveSessionListViewContextDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
@@ -10,12 +13,18 @@ import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/ac
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { UniversalSearchScopeSeed } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import type { WorkspaceSymbolSearchInput } from '@/components/appShell/search/workspaceSymbolSearchSource';
+import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 export type SessionListScopeActionController = Pick<SessionListViewFilterController,
   'filters' | 'updateFilters' | 'resetFilters' | 'viewContext' | 'viewContextKey' | 'corpusStorage'
   | 'retentionScopeKey'
-  | 'includeInactive' | 'setIncludeInactive' | 'setSource' | 'queryEnabled' | 'followingAvailable'
-  | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds'>;
+  | 'includeInactive' | 'queryEnabled' | 'followingAvailable'
+  | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds' | 'spacesReady' | 'spaceSettingsScope'> & Readonly<{
+    selectedSpaceId: string;
+    coverage: 'complete' | 'partial' | 'unavailable';
+  }>;
 
 type SessionListActionOwner = Readonly<{
   read: () => SessionListScopeActionController;
@@ -41,7 +50,12 @@ export type ShellColumnActionOwner = Readonly<{
   tabs?: readonly string[];
   activeTab?: string;
   label?: string;
+  items?: ScopeActionOutputById['shell.column.get']['items'];
+  /** Presentation borrowed by the existing Navigation Settings operation. */
+  openNavigationCustomizer?(): Promise<void>;
   arrangementAvailable?: boolean;
+  /** The presented Project's admitted checkout, shared by file-search invocations. */
+  searchScope?: UniversalSearchScopeSeed;
   selectTab?(tab: string): void;
   setVisible(visible: boolean): void;
 }>;
@@ -49,11 +63,9 @@ export type ShellColumnActionOwner = Readonly<{
 const columnOwners = new Map<ShellColumn, () => ShellColumnActionOwner>();
 // Always-mounted chrome (the title strip's arrangement toggle) re-reads the owners when they change.
 const columnOwnerListeners = new Set<() => void>();
-let columnOwnersVersion = 0;
 
 /** An owner's readable facts changed (registration, or a fact such as `arrangementAvailable`). */
 export function notifyShellColumnActionOwnersChanged(): void {
-  columnOwnersVersion += 1;
   for (const listener of columnOwnerListeners) listener();
 }
 
@@ -62,9 +74,6 @@ export function subscribeShellColumnActionOwners(listener: () => void): () => vo
   return () => { columnOwnerListeners.delete(listener); };
 }
 
-export function readShellColumnActionOwnersVersion(): number {
-  return columnOwnersVersion;
-}
 export type FileEditorActionOwner = Readonly<{
   tabId: string;
   serverId: string | null;
@@ -73,7 +82,7 @@ export type FileEditorActionOwner = Readonly<{
   file?: Readonly<{
     scope: WorkspaceScopeBase;
     path: string;
-    read(): Readonly<{ savedText: string | null; unsaved: boolean }>;
+    read(): Readonly<{ savedText: string | null; unsaved: boolean; text?: string | null }>;
   }>;
   save(): Promise<ScopeActionOutputById['file.editor.save']>;
   resolve(resolution: ScopeActionInputById['file.editor.resolve']['resolution']): Promise<ScopeActionOutputById['file.editor.resolve']>;
@@ -123,6 +132,12 @@ export type FileViewActionOwner = Readonly<{
 }>;
 const fileViewOwners = new Map<string, () => FileViewActionOwner>();
 
+/** Private mounted target retained by one UI invocation through Inbox approval. No copied view state. */
+export type MountedScopeActionOwner =
+  | Readonly<{ kind: 'shell.column'; column: ShellColumn; read: () => ShellColumnActionOwner }>
+  | Readonly<{ kind: 'shell.columns'; columns: Partial<Readonly<Record<ShellColumn, () => ShellColumnActionOwner>>> }>
+  | Readonly<{ kind: 'file.view'; read: () => FileViewActionOwner }>;
+
 /** Mounted controller bridge only: the pane tab remains the sole view-state owner. */
 export function registerFileViewActionOwner(key: string, read: () => FileViewActionOwner): () => void {
   fileViewOwners.set(key, read);
@@ -142,12 +157,70 @@ function selectFileViewActionOwner(tabId: string | undefined,
 export function readActiveFileViewActionOwner(): FileViewActionOwner | null {
   return selectFileViewActionOwner(undefined);
 }
-let readLibraryOwner: (() => WorkflowLibraryViewController) | null = null;
+type RunViewRead = ScopeActionOutputById[typeof WORKFLOW_RUN_VIEW_ACTION_IDS.get];
+type RunViewPatch = Omit<ScopeActionInputById[typeof WORKFLOW_RUN_VIEW_ACTION_IDS.set], 'clientId'>;
+export type WorkflowRunViewActionController = Pick<RunViewRead, 'filters' | 'searchQuery' | 'selectedSpaceId'> & Readonly<{
+  kind: 'run';
+  lifetime: ServerAccountScopeLifetime | null;
+  focused: boolean;
+  visibleKeys: ReadonlySet<string>;
+  filterResult: EntityListFilterResultV1;
+  update(patch: RunViewPatch): boolean;
+  reset(): boolean;
+}>;
+type WorkflowViewActionController = WorkflowLibraryViewController | WorkflowRunViewActionController;
+const workflowViewOwners = new Set<() => WorkflowViewActionController>();
 
-/** The focused Library joins the same client-local view-control bridge as Sessions and shell chrome. */
-export function registerWorkflowLibraryScopeActionOwner(read: () => WorkflowLibraryViewController): () => void {
-  readLibraryOwner = read;
-  return () => { if (readLibraryOwner === read) readLibraryOwner = null; };
+export type DiscussionListScopeActionController = Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  focused: boolean;
+  filters: DiscussionListFilterV1;
+  searchQuery: string;
+  selectedSpaceId: string;
+  coverage: 'complete' | 'partial' | 'unavailable';
+  update(patch: Readonly<{ filters?: Partial<DiscussionListFilterV1>; searchQuery?: string }>): boolean;
+  reset(): boolean;
+}>;
+const discussionListOwners = new Set<() => DiscussionListScopeActionController>();
+
+export function registerDiscussionListScopeActionOwner(read: () => DiscussionListScopeActionController): () => void {
+  discussionListOwners.add(read);
+  return () => { discussionListOwners.delete(read); };
+}
+
+export type SettingsColumnFilterScopeActionController = Readonly<{
+  column: SettingsColumnFilterColumn;
+  lifetime: ServerAccountScopeLifetime;
+  presented: boolean;
+  filters: SettingsCollectionFilter;
+  searchQuery?: string;
+  setSearchQuery?: (query: string) => void;
+  result: EntityListFilterResultV1;
+  set(filters: SettingsColumnFilterV1): boolean;
+  clear(): void;
+}>;
+const settingsColumnFilterOwners = new Set<() => SettingsColumnFilterScopeActionController | null>();
+
+/** Readers and commands only: the mounted column keeps the sole transient filter draft. */
+export function registerSettingsColumnFilterScopeActionOwner(read: () => SettingsColumnFilterScopeActionController | null): () => void {
+  settingsColumnFilterOwners.add(read);
+  return () => { settingsColumnFilterOwners.delete(read); };
+}
+
+/** Page and column of each view share a draft. Unmount withdraws only that reader. */
+export function registerWorkflowViewScopeActionOwner(read: () => WorkflowViewActionController): () => void {
+  workflowViewOwners.add(read);
+  return () => { workflowViewOwners.delete(read); };
+}
+
+function readWorkflowViewOwner<K extends WorkflowViewActionController['kind']>(kind: K,
+  context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>) {
+  return Array.from(workflowViewOwners, read => read()).reverse().find(
+    (controller): controller is Extract<WorkflowViewActionController, { kind: K }> =>
+      controller.kind === kind && controller.focused && Boolean(controller.lifetime?.isCurrent()
+        && (!context?.serverId || selectActiveServerAccountScopeForServer(controller.lifetime.scope, context.serverId))
+        && (!context?.runtimeAccountId || context.runtimeAccountId === controller.lifetime.scope.accountId)),
+  );
 }
 
 export function registerShellColumnActionOwner(column: ShellColumn, read: () => ShellColumnActionOwner): () => void {
@@ -180,7 +253,37 @@ function readSessionListOwner(input: ScopeActionInputById['session.list.view.get
 }
 
 export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unknown,
-  context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>): Promise<unknown> {
+  context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>,
+  mountedOwner?: MountedScopeActionOwner): Promise<unknown> {
+  // Persisted viewer intent belongs to the captured Account adapter, never a mounted view owner.
+  if (actionId === 'file.view.preference.set') return unavailable('client_control_unavailable');
+  if (actionId === 'settings.column.filter.get' || actionId === 'settings.column.filter.set' || actionId === 'settings.column.filter.clear') {
+    const input = ScopeActionInputSchemas[actionId].parse(rawInput);
+    const owners = [...settingsColumnFilterOwners].map(read => read()).filter(owner => owner !== null
+      && owner.column === input.column && owner.presented && owner.lifetime.isCurrent()
+      && areServerProfileIdentifiersEquivalent(owner.lifetime.scope.serverId, input.serverId)
+      && owner.lifetime.scope.accountId === input.accountId
+      && (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.lifetime.scope.serverId, context.serverId))
+      && (!context?.runtimeAccountId || owner.lifetime.scope.accountId === context.runtimeAccountId));
+    // A hidden, retired or ambiguous surface cannot be picked by registration order.
+    if (owners.length !== 1 || !owners[0]) return unavailable('client_surface_unavailable');
+    const owner = owners[0];
+    if (actionId === 'settings.column.filter.get') return {
+      column: owner.column, serverId: owner.lifetime.scope.serverId, accountId: owner.lifetime.scope.accountId,
+      filters: owner.filters, ...owner.result,
+      ...(owner.searchQuery !== undefined ? { searchQuery: owner.searchQuery } : {}),
+    };
+    if (actionId === 'settings.column.filter.clear') {
+      owner.clear();
+      return { ok: true };
+    }
+    const next = ScopeActionInputSchemas['settings.column.filter.set'].parse(rawInput);
+    // Refuse an unsupported query before changing any conditions.
+    if (next.searchQuery !== undefined && !owner.setSearchQuery) return unavailable('client_control_unavailable');
+    if (!owner.set(next.filters)) return unavailable('client_control_unavailable');
+    if (next.searchQuery !== undefined) owner.setSearchQuery!(next.searchQuery);
+    return { ok: true };
+  }
   if (actionId === 'file.editor.save' || actionId === 'file.editor.resolve') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
     const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
@@ -194,8 +297,11 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   }
   if (actionId === 'file.view.get' || actionId === 'file.view.set') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
-    const owner = selectFileViewActionOwner(input.tabId, context);
+    const owner = mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
+    if ((input.tabId && owner.tabId !== input.tabId)
+      || (context?.serverId && owner.serverId !== context.serverId)
+      || (context?.runtimeAccountId && owner.accountId !== context.runtimeAccountId)) return unavailable('client_surface_unavailable');
     if (actionId === 'file.view.get') return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,
       ...(owner.changesScope ? { changesScope: owner.changesScope } : {}) };
     const { tabId: _tabId, ...patch } = ScopeActionInputSchemas['file.view.set'].parse(rawInput);
@@ -204,75 +310,117 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
       || (patch.changesScope !== undefined && !owner.changesScopeAvailable)) return unavailable('client_control_unavailable');
     return await owner.set(patch) ? { ok: true } : unavailable('client_control_unavailable');
   }
-  if (actionId === 'workflow.library.view.get' || actionId === 'workflow.library.view.set' || actionId === 'workflow.library.view.reset') {
-    const controller = readLibraryOwner?.();
-    if (!controller?.focused || !controller.lifetime?.isCurrent()
-      || (context?.serverId && !selectActiveServerAccountScopeForServer(controller.lifetime.scope, context.serverId))
-      || (context?.runtimeAccountId && context.runtimeAccountId !== controller.lifetime.scope.accountId)) {
-      return unavailable('client_surface_unavailable');
-    }
-    ScopeActionInputSchemas[actionId].parse(rawInput);
-    if (actionId === 'workflow.library.view.get') return {
-      view: controller.view, searchQuery: controller.searchQuery,
+  if (isWorkflowLibraryViewActionId(actionId)) {
+    const controller = readWorkflowViewOwner('library', context);
+    if (!controller) return unavailable('client_surface_unavailable');
+    const { clientId: _clientId, ...patch } = ScopeActionInputSchemas[actionId].parse(rawInput);
+    if (actionId === WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get) return {
+      view: controller.view, filters: controller.filters, searchQuery: controller.searchQuery,
       offeredViews: controller.offeredViews, visibleKeys: controller.visibleKeys,
+      coverage: controller.filterResult.coverage,
+      selectedSpaceId: controller.selectedSpaceId,
     };
-    const patch = actionId === 'workflow.library.view.reset' ? { view: 'all' as const, searchQuery: '' }
-      : ScopeActionInputSchemas['workflow.library.view.set'].parse(rawInput);
-    return controller.update(patch) ? { ok: true } : unavailable('client_control_unavailable');
+    const accepted = actionId === WORKFLOW_LIBRARY_VIEW_ACTION_IDS.reset ? controller.reset() : controller.update(patch);
+    return accepted ? { ok: true } : unavailable('client_control_unavailable');
+  }
+  if (isWorkflowRunViewActionId(actionId)) {
+    const controller = readWorkflowViewOwner('run', context);
+    if (!controller) return unavailable('client_surface_unavailable');
+    const { clientId: _clientId, ...patch } = ScopeActionInputSchemas[actionId].parse(rawInput);
+    if (actionId === WORKFLOW_RUN_VIEW_ACTION_IDS.get) return {
+      filters: controller.filters, searchQuery: controller.searchQuery, visibleKeys: Array.from(controller.visibleKeys),
+      coverage: controller.filterResult.coverage, selectedSpaceId: controller.selectedSpaceId,
+    };
+    const accepted = actionId === WORKFLOW_RUN_VIEW_ACTION_IDS.reset ? controller.reset() : controller.update(patch);
+    return accepted ? { ok: true } : unavailable('client_control_unavailable');
+  }
+  if (actionId === 'discussion.list.view.get' || actionId === 'discussion.list.view.set' || actionId === 'discussion.list.view.reset') {
+    const input = ScopeActionInputSchemas[actionId].parse(rawInput);
+    const owners = [...discussionListOwners].map(read => read()).filter(owner => owner.focused && owner.lifetime.isCurrent()
+      && areServerProfileIdentifiersEquivalent(owner.lifetime.scope.serverId, input.serverId)
+      && owner.lifetime.scope.accountId === input.accountId
+      && (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.lifetime.scope.serverId, context.serverId))
+      && (!context?.runtimeAccountId || owner.lifetime.scope.accountId === context.runtimeAccountId));
+    if (owners.length !== 1) return unavailable('client_surface_unavailable');
+    const controller = owners[0]!;
+    if (actionId === 'discussion.list.view.get') return {
+      serverId: controller.lifetime.scope.serverId,
+      accountId: controller.lifetime.scope.accountId,
+      filters: controller.filters, searchQuery: controller.searchQuery, selectedSpaceId: controller.selectedSpaceId, coverage: controller.coverage,
+    };
+    const accepted = actionId === 'discussion.list.view.reset' ? controller.reset()
+      : controller.update(ScopeActionInputSchemas['discussion.list.view.set'].parse(rawInput));
+    return accepted ? { ok: true } : unavailable('client_control_unavailable');
   }
   if (actionId === 'shell.column.get' || actionId === 'shell.column.set') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
     const columnId = input.column ?? 'navigation';
-    const column = readShellColumnActionOwner(columnId);
+    const column = mountedOwner?.kind === 'shell.column'
+      ? mountedOwner.column === columnId ? mountedOwner.read() : null
+      : mountedOwner?.kind === 'shell.columns' && mountedOwner.columns[columnId]
+        ? mountedOwner.columns[columnId]!()
+        : readShellColumnActionOwner(columnId);
     if (!column) return unavailable('client_surface_unavailable');
     if (actionId === 'shell.column.get') return { present: column.present, visible: column.visible, available: column.available,
       ...(column.tabs ? { tabs: column.tabs } : {}), ...(column.activeTab === undefined ? {} : { activeTab: column.activeTab }),
-      ...(column.label === undefined ? {} : { label: column.label }) };
+      ...(column.label === undefined ? {} : { label: column.label }), ...(column.items === undefined ? {} : { items: column.items }) };
     const update = ScopeActionInputSchemas['shell.column.set'].parse(rawInput);
     if (!column.present || !column.available) return unavailable('client_control_unavailable');
     if (update.tab !== undefined) {
-      if (columnId !== 'side' || !column.selectTab || !column.tabs?.includes(update.tab)) return unavailable('client_control_unavailable');
-      column.selectTab(update.tab);
+      if (!column.selectTab || !column.tabs?.includes(update.tab)
+        || column.items?.some(item => item.id === update.tab && !item.available)) return unavailable('client_control_unavailable');
+      // Main-page selection is route state: reselecting the active page would clear its nested params.
+      // Side companion selection remains an effect because repeated selection may toggle that pane.
+      if (columnId !== 'main' || column.activeTab !== update.tab) column.selectTab(update.tab);
+    } else {
+      column.setVisible(update.visible);
     }
-    column.setVisible(update.tab === undefined ? update.visible : true);
     return { ok: true };
   }
   const input = ScopeActionInputSchemas[actionId].parse(rawInput);
   const controller = readSessionListOwner(input);
-  if (!controller) return unavailable('client_surface_unavailable');
+  if (!controller?.spaceSettingsScope
+    || (context?.serverId && !areServerProfileIdentifiersEquivalent(controller.spaceSettingsScope.serverId, context.serverId))
+    || (context?.runtimeAccountId && controller.spaceSettingsScope.accountId !== context.runtimeAccountId)) {
+    return unavailable('client_surface_unavailable');
+  }
   if (actionId === 'session.list.view.get') return {
     view: controller.viewContext.kind === 'global' ? { kind: 'global' } : { kind: 'team', ...controller.viewContext.team },
     storage: controller.corpusStorage,
     filters: controller.filters,
+    selectedSpaceId: controller.selectedSpaceId,
+    coverage: controller.coverage,
     includeInactive: controller.includeInactive,
     queryEnabled: controller.queryEnabled,
     followingAvailable: controller.followingAvailable,
     sourceAvailable: controller.sourceAvailable,
     homes: controller.homeOptions,
   };
+  if (!controller.spacesReady) return unavailable('client_control_unavailable');
   if (actionId === 'session.list.view.reset') {
     controller.resetFilters();
     return { ok: true };
   }
   const update = ScopeActionInputSchemas['session.list.view.set'].parse(rawInput);
   const patch = update.filters ?? {};
+  // Admit the changed selections, not an unrelated opaque saved condition retained by this draft.
+  const { searchQuery: _searchQuery, ...selections } = patch;
+  if (getSessionListFilterUnsupportedFieldsV1(normalizeSessionListFilterV1(selections), 'list').length > 0) {
+    return unavailable('client_control_unavailable');
+  }
   const requestedHomes = patch.homeServerIds === undefined ? undefined : normalizeSessionListFilterHomeIds(patch.homeServerIds);
   const scopeAvailability = resolveSessionListFilterScopeAvailability(controller);
   if ((patch.scope !== undefined && !scopeAvailability[patch.scope])
     || (patch.attention !== undefined && !controller.queryEnabled)
     || (patch.audiences !== undefined && !controller.queryEnabled)
     || (patch.source !== undefined && !controller.sourceAvailable)
-    || (update.includeInactive !== undefined && controller.corpusStorage === 'archived')
+    || (patch.includeInactive !== undefined && controller.corpusStorage === 'archived')
     || (requestedHomes?.some((id) => !controller.homeOptions.some((home) => home.serverId === id)))
     || (controller.fixedHomeServerIds && requestedHomes !== undefined
       && (requestedHomes.some((id) => !controller.fixedHomeServerIds?.has(id))
         || [...controller.fixedHomeServerIds].some((id) => !requestedHomes.includes(id))))) {
     return unavailable('client_control_unavailable');
   }
-  const { source, ...filterPatch } = patch;
-  if (Object.keys(filterPatch).length > 0) controller.updateFilters((current) => ({ ...current, ...filterPatch }));
-  // The existing device preference writer remains authoritative for these facets.
-  if (source !== undefined) controller.setSource(source);
-  if (update.includeInactive !== undefined) controller.setIncludeInactive(update.includeInactive);
+  if (Object.keys(patch).length > 0) controller.updateFilters((current) => ({ ...current, ...patch }));
   return { ok: true };
 }

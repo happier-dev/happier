@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { buildGitlabItemUrl } from '../detail/routes.js';
@@ -15,6 +15,7 @@ import {
   gitlabWriteAnswerLost,
   GITLAB_MUTATION_INPUT_INVALID_FAILURE,
   preflightGitlabItemMutation,
+  settleGitlabWriteRefusal,
 } from './preflight.js';
 
 const DISCUSSION_UNAVAILABLE_FAILURE: TriageSourceFailureV1 = Object.freeze({
@@ -43,7 +44,7 @@ function discussionUrl(itemUrl: string, discussionId: string): string {
 
 export async function resolveGitlabMergeRequestDiscussion(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabMergeRequestDiscussionResolutionResultV1> {
   const parsed = GitlabMergeRequestDiscussionResolutionInputV1Schema.safeParse(input);
   if (!parsed.success) return { kind: 'unavailable', failure: GITLAB_MUTATION_INPUT_INVALID_FAILURE };
@@ -93,7 +94,7 @@ export async function resolveGitlabMergeRequestDiscussion(
     nowMs: preflight.dependencies.nowMs,
   });
   if (write.kind === 'failed' && !gitlabWriteAnswerLost(write)) {
-    return { kind: 'unavailable', failure: projectGitlabSourceFailure(write.failure) };
+    return settleGitlabWriteRefusal(write);
   }
 
   const afterRead = await requestGitlabJson({

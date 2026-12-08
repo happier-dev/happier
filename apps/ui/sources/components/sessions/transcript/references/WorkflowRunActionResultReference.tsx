@@ -1,21 +1,35 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptWorkflowRunCardsAvailable, useTranscriptWorkflowRunNotice } from '@/components/sessions/transcript/source/useTranscriptWorkflowRuns';
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { StyleSheet } from 'react-native-unistyles';
+import {
+    HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX,
+    HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX,
+    HappierWorkUpdateCard,
+    type HappierWorkUpdateCardFact,
+} from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ManagedRunMiniMap } from '@/components/sessions/work/WorkItemRow';
+import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { WorkflowRunStateStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
-import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { formatWorkflowRunOriginLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
+import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
+import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { useSaveRunAsWorkflow } from '@/components/workflows/run/useSaveRunAsWorkflow';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ToolCall } from "@happier-dev/session-core/messages";
-import { useActiveServerAccountScope, useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
@@ -43,30 +57,29 @@ import {
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: { paddingTop: theme.space.s8 },
-    row: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingVertical: theme.space.s4,
-    },
-    body: {
-        flexShrink: 1,
-        gap: theme.space.s4,
-    },
+    // The head reads "Started a workflow · {name}": the verb quiet, the workflow's name the title.
     title: {
-        ...Typography.default('semiBold'),
+        ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
     },
-    meta: {
-        ...Typography.default('regular'),
+    verb: {
+        ...Typography.variant('label'),
         color: theme.colors.text.secondary,
     },
-    action: {
-        ...Typography.default('semiBold'),
-        color: theme.colors.button.secondary.tint,
-        marginLeft: 'auto',
+    body: { gap: theme.space.s8 },
+    fact: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    progress: {
+        ...Typography.variant('meta'),
+        ...Typography.tabular(),
+        color: theme.colors.text.secondary,
     },
 }));
+
+const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
+const FACT_ICON_SIZE = HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX;
 
 export const WorkflowRunActionResultReference = React.memo(function WorkflowRunActionResultReference(
     props: Readonly<{
@@ -93,30 +106,30 @@ function MountedWorkflowRunReference(props: Readonly<{
     serverId: string;
 }>): React.ReactElement | null {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const workTheme = useWorkTheme();
     const transcriptSource = useSessionTranscriptSource();
-    const { runId, origin } = props.reference;
-    const activeScope = useActiveServerAccountScope();
+    const { runId } = props.reference;
     // The card answers the one canonical Workflows decision its destination
     // route answers. A historical start result outlives the feature being
     // turned off; while Workflows are unavailable — or not yet known to be
     // available — it neither advertises the Run nor reads it.
-    const workflowsAvailable = useWorkflowsAvailability().available;
-    // Exact-Home: the active store holds only the active Account's Runs, so a
-    // row from another Home never reads or refreshes it.
-    const homeIsActive = activeScope !== null
-        && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.serverId);
-    const readable = workflowsAvailable && homeIsActive;
+    const readable = useTranscriptWorkflowRunCardsAvailable(props.serverId);
     const row = useWorkflowRun(readable ? runId : null);
     const summary = row?.summary ?? null;
-    const summaryKnown = summary !== null;
+    const needsExactSummary = summary === null
+        || (summary.invocationAttentionRequired && summary.heldStep === undefined);
+    const notice = useTranscriptWorkflowRunNotice(transcriptSource.sessionId, props.serverId,
+        readable && transcriptSource.kind === 'app' ? runId : null);
 
     React.useEffect(() => {
-        if (!readable || summaryKnown) return;
+        if (!readable || !needsExactSummary) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (lifetime === null) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        // One exact read by `runId`; the change stream owns every later update.
+        // Broad lists omit the held step. Read by runId when the card needs it.
+        // The change stream owns subsequent updates.
         // A failed read leaves the link truthful and the status unknown rather
         // than inventing a state, and the Account-change applier retries the
         // durable invalidation on its own cursor.
@@ -125,52 +138,108 @@ function MountedWorkflowRunReference(props: Readonly<{
             retirement.dispose();
             controller.abort();
         };
-    }, [readable, runId, summaryKnown]);
+    }, [readable, runId, needsExactSummary]);
 
     if (!readable) return null;
 
-    // The same three-way name rule as the Workflows collection: the accepted
-    // private title when this device can read it, an explicit unavailable
-    // notice when the owner says it cannot, and the neutral label while the row
-    // is not yet known — never a title guessed from the tool input.
-    const metadata = row?.metadata ?? null;
-    const title = metadata?.kind === 'available'
-        ? metadata.value.title
-        : metadata?.kind === 'unavailable'
-            ? t('workflows.contentUnavailable')
-            : t('workflows.run.untitled');
-    const originLabel = formatWorkflowRunOriginLabel(origin);
-    const stateLabel = summary ? describeWorkflowRunState(summary.state, { workflowCustodyState: summary.workflowCustodyState }).label : null;
+    const title = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row?.metadata), summary?.state);
+    const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) })
+        : notice ? resolveWorkStatusTone({ kind: 'worker_update', facts: { update: notice } }) : null;
+    const progress = summary ? describeWorkflowRunProgress(summary.stepProgress) : null;
+    const canNavigate = transcriptSource.navigate !== null;
     const open = (): void => {
         navigateWithBlurOnWeb(() => {
             transcriptSource.navigate?.(createWorkflowRunRoute(runId, props.serverId));
         });
     };
+    const pointer = notice?.transcriptPointer;
+    const held = summary?.heldStep;
+    const permission = held?.kind === 'child_session_permission' ? held : null;
+    const reviewInvocationId = (permission === null ? held?.invocationId : undefined)
+        ?? (notice?.wake === 'needs_you' && pointer?.kind === 'workflow_run' && pointer.runId === runId
+            ? pointer.invocationRecordId : undefined);
+    const attentionHref = permission !== null
+        ? buildScopedSessionRouteHref({ sessionId: permission.sessionId, serverId: props.serverId })
+        : reviewInvocationId ? createWorkflowInvocationRoute(runId, reviewInvocationId, props.serverId) : null;
+    // A workflow written for this task has no source in the library; only it can be saved as one.
+    const sourceless = summary?.sourceArtifactId === null;
+    const facts: HappierWorkUpdateCardFact[] = summary ? [{
+        id: 'machine',
+        icon: <Icon name="laptop" size={FACT_ICON_SIZE} color={theme.colors.text.tertiary} />,
+        label: <RunMachineLabel serverId={props.serverId} machineId={summary.machineId} />,
+    }] : [];
 
     return (
-        <View style={styles.root} testID={`transcript-workflow-run-${runId}`}>
-            <HappierPressable
-                testID={`transcript-workflow-run-${runId}-open`}
-                accessibilityRole="button"
-                accessibilityLabel={[title, originLabel, stateLabel].filter((part) => part !== null).join(', ')}
-                accessibilityHint={t('workflows.run.open')}
-                onPress={open}
-                disabled={transcriptSource.navigate === null}
-                style={styles.row}
+        <View style={styles.root}>
+            <HappierWorkUpdateCard
+                testID={`transcript-workflow-run-${runId}`}
+                slotTestIDPrefix={`transcript-workflow-run-${runId}`}
+                tone={status?.tone ?? 'neutral'}
+                theme={workTheme}
+                host={WORK_HOST}
+                renderSurface={renderWorkUpdateCardSurface}
+                mark={<Icon name={WORKER_KIND_GLYPHS.workflow_run} size={MARK_SIZE} color={theme.colors.text.secondary} />}
+                title={(
+                    // A long Workflow name wraps to a second line rather than clipping on a phone (R12 taste).
+                    <Text numberOfLines={2} style={styles.title}>
+                        <Text style={styles.verb}>{`${t('workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
+                        {title}
+                    </Text>
+                )}
+                state={status?.word}
+                meta={summary ? formatShortRelativeTime(Date.parse(summary.createdAt)) : undefined}
+                facts={facts}
+                actions={canNavigate ? (
+                    <>
+                        {sourceless && summary ? <SaveRunAsWorkflowAction runId={runId} serverId={props.serverId} /> : null}
+                        {status?.bucket === 'needs_you' && attentionHref !== null
+                            ? <RoundButton testID={`transcript-workflow-run-${runId}-review`} size="small" display="default"
+                                title={permission === null ? t('inbox.work.rows.review') : t('runs.openSession')}
+                                onPress={() => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(attentionHref))} />
+                            : <RoundButton testID={`transcript-workflow-run-${runId}-open`} size="small" display="secondary"
+                                title={t('workflows.run.open')} accessibilityLabel={[t('workflows.run.open'), title].join(', ')} onPress={open} />}
+                    </>
+                ) : undefined}
             >
-                <View style={styles.body}>
-                    <Text style={styles.title}>{title}</Text>
-                    <Text style={styles.meta} numberOfLines={1}>{originLabel}</Text>
-                    {summary ? (
-                        <WorkflowRunStateStatus
-                            testID={`transcript-workflow-run-${runId}-state`}
-                            state={summary.state}
-                            workflowCustodyState={summary.workflowCustodyState}
-                        />
-                    ) : null}
-                </View>
-                {transcriptSource.navigate !== null ? <Text style={styles.action}>{t('workflows.run.open')}</Text> : null}
-            </HappierPressable>
+                {summary ? (
+                    <View style={styles.body}>
+                        {sourceless ? <Text style={styles.fact}>{t('workflows.transcriptCard.writtenForTask')}</Text> : null}
+                        <ManagedRunMiniMap runId={runId} serverId={props.serverId}
+                            testIDPrefix={`transcript-workflow-run-${runId}-map`} onOpen={open} />
+                        {progress ? <Text testID={`transcript-workflow-run-${runId}-progress`} style={styles.progress}>{progress}</Text> : null}
+                    </View>
+                ) : null}
+            </HappierWorkUpdateCard>
         </View>
     );
 }
+
+const RunMachineLabel = React.memo(function RunMachineLabel(props: Readonly<{ serverId: string; machineId: string }>) {
+    const label = useServerScopedMachineLabel(props.serverId, props.machineId);
+    return label ? <Text numberOfLines={1} style={stylesheet.fact}>{label}</Text> : null;
+});
+
+/**
+ * Save as workflow (07 S15): opens the run's workflow as an unsaved draft for review, with zero writes.
+ * The draft needs the accepted definition and context, which the exact Run read carries; the card reads
+ * it only when the person asks, then hands it to the one Save owner the Run page uses.
+ */
+const SaveRunAsWorkflowAction = React.memo(function SaveRunAsWorkflowAction(props: Readonly<{ runId: string; serverId: string }>) {
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    const isCurrent = React.useCallback(() => true, []);
+    const save = useSaveRunAsWorkflow({ accountLifetime, serverId: props.serverId, isCurrent });
+    const [reading, setReading] = React.useState(false);
+    const press = (): void => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null || reading) return;
+        setReading(true);
+        void workflowRunDetailActions.getRun(props.runId).then((opened) => {
+            if (!lifetime.isCurrent()) return;
+            save({ run: opened.run, definition: opened.authoredDefinition, acceptedContext: opened.acceptedContext });
+        }, () => undefined).finally(() => setReading(false));
+    };
+    return (
+        <RoundButton testID={`transcript-workflow-run-${props.runId}-save`} size="small" display="inverted"
+            title={t('workflows.run.saveAsWorkflow')} loading={reading} onPress={press} />
+    );
+});

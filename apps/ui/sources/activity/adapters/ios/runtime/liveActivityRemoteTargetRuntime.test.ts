@@ -68,12 +68,7 @@ function createLiveActivitySnapshot(overrides: Partial<LiveActivitySnapshot> = {
         overflowCount: 0,
         totalAttentionCount: 1,
         allowActionButtons: true,
-        labels: {
-            title: 'Live Activities',
-            openLabel: 'Open',
-            inboxLabel: 'Inbox',
-            attentionLabel: 'Attention',
-        },
+        titleKey: 'liveActivity.state',
         ...overrides,
     };
 }
@@ -268,10 +263,12 @@ describe('liveActivityRemoteTargetRuntime', () => {
         expect(registry.getTarget(homeAKey)).toEqual({
             targetId: 'target-home-a-current',
             mode: 'direct_apns',
+            activityId: 'native-home-a-current',
         });
         expect(registry.getTarget(homeBKey)).toEqual({
             targetId: 'target-home-b',
             mode: 'direct_apns',
+            activityId: 'native-home-b',
         });
         expect(registry.listTargets()).toEqual(expect.arrayContaining([
             expect.objectContaining({ activityInstanceKey: homeAKey, targetId: 'target-home-a-old', serverId: homeA }),

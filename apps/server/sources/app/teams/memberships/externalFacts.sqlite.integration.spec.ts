@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parsePrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { applyTeamGroupContributionInTx } from "../groups/groupContributions";
 import { admitTeamMemberInTx } from "./membershipService";
 import {
@@ -11,6 +13,7 @@ import {
     applyExternalTeamMembershipInTx,
     removeExternalGroupBindingInTx,
     revokeExternalSourceFactsInTx,
+    withdrawIneligibleDirectoryGroupContributionsInTx,
 } from "./externalFacts";
 
 describe("Team external-fact seam (SQLite integration)", () => {
@@ -75,7 +78,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
 
     async function group(teamId: string, name: string) {
         return db.teamGroup.create({
-            data: { teamId, name, nameKey: name.toLowerCase() },
+            data: { teamId, name: storedPlainPrivateLabel(name) },
         });
     }
 
@@ -99,6 +102,31 @@ describe("Team external-fact seam (SQLite integration)", () => {
             },
         });
     }
+
+    it("keeps a source-managed paid member suspended while reactivation awaits a seat", async () => {
+        const person = await account();
+        const acme = await db.team.create({ data: { name: "Paid source reactivation", paidSeats: 1 } });
+        const { directorySource } = await source(acme.id, "Okta");
+        const manager = await identity({
+            directorySourceId: directorySource.id, accountId: person.id, externalUserId: "paid-person",
+        });
+        const membership = await db.teamMembership.create({
+            data: { teamId: acme.id, accountId: person.id, role: "member", status: "suspended" },
+        });
+        await db.teamProvisionedIdentity.update({
+            where: { id: manager.id },
+            data: { teamMembershipId: membership.id, teamMembershipTeamId: acme.id },
+        });
+
+        const result = await inTx(tx => applyExternalTeamMembershipInTx(tx, {
+            teamId: acme.id, accountId: person.id,
+            source: { kind: "directory_source", directorySourceId: directorySource.id, externalUserId: "paid-person" },
+            desired: "active", historyAccess: "from_membership",
+        }));
+        expect(result).toMatchObject({ status: "seat_pending", requestId: expect.any(String) });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } }))
+            .toMatchObject({ status: "suspended" });
+    });
 
     it("activates, replays, suspends, reactivates, and removes one source-owned lifetime", async () => {
         const person = await account();
@@ -536,7 +564,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
         const acme = await team("Archived contribution");
         const { directorySource } = await source(acme.id, "Okta");
         const developers = await db.teamGroup.create({
-            data: { teamId: acme.id, name: "Developers", nameKey: "developers", archivedAt: new Date() },
+            data: { teamId: acme.id, name: storedPlainPrivateLabel("Developers"), archivedAt: new Date() },
         });
         const developersBinding = await binding({
             teamId: acme.id,
@@ -576,7 +604,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         const projectedIdentity = await identity({
             directorySourceId: directorySource.id,
             accountId: person.id,
@@ -624,6 +652,63 @@ describe("Team external-fact seam (SQLite integration)", () => {
         })).resolves.toEqual({ sessionAccessStartsAt: null });
     });
 
+    it.each(["active", "suspended"] as const)("withdraws only newly ineligible contributions when a %s identity loses management", async (releasedIdentityState) => {
+        const person = await account();
+        const acme = await team(`Directory handoff ${releasedIdentityState}`);
+        const okta = await source(acme.id, "Okta");
+        const entra = await source(acme.id, "Entra");
+        const developers = await group(acme.id, "Developers");
+        const oldBinding = await binding({
+            teamId: acme.id,
+            teamGroupId: developers.id,
+            directorySourceId: okta.directorySource.id,
+        });
+        const independentBinding = await binding({
+            teamId: acme.id,
+            teamGroupId: developers.id,
+            directorySourceId: entra.directorySource.id,
+        });
+        const admitted = await inTx((tx) => admitTeamMemberInTx(tx, {
+            teamId: acme.id,
+            accountId: person.id,
+            role: "member",
+            historyAccess: "from_membership",
+        }));
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
+        const teamMembershipId = admitted.membership.teamMembershipId;
+        for (const externalGroupBindingId of [oldBinding.id, independentBinding.id]) {
+            await inTx((tx) => applyTeamGroupContributionInTx(tx, {
+                teamId: acme.id,
+                teamGroupId: developers.id,
+                teamMembershipId,
+                contribution: { kind: "external", externalGroupBindingId },
+                desired: "present",
+                historyAccess: "from_membership",
+            }));
+        }
+        const where = { teamGroupId_teamMembershipId: { teamGroupId: developers.id, teamMembershipId } };
+        const before = await db.teamGroupMembership.findUniqueOrThrow({ where });
+
+        await inTx((tx) => withdrawIneligibleDirectoryGroupContributionsInTx(tx, {
+            teamId: acme.id,
+            teamMembershipId,
+            accountId: person.id,
+            directorySourceId: okta.directorySource.id,
+            releasedIdentityState,
+            sessionAccessImpacts: new Map(),
+        }));
+
+        const retained = await db.teamGroupMembership.findUniqueOrThrow({
+            where,
+            include: { externalContributions: true },
+        });
+        expect(retained.externalContributions.map(({ externalGroupBindingId }) => externalGroupBindingId).sort())
+            .toEqual((releasedIdentityState === "active"
+                ? [oldBinding.id, independentBinding.id]
+                : [independentBinding.id]).sort());
+        expect(retained.sessionAccessStartsAt).toEqual(before.sessionAccessStartsAt);
+    });
+
     it("removes one exact binding while native and other-source contributions survive", async () => {
         const person = await account();
         const acme = await team("Exact binding removal");
@@ -646,7 +731,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         await inTx(async (tx) => {
             for (const externalGroupBindingId of [oktaBinding.id, entraBinding.id]) {
                 await applyTeamGroupContributionInTx(tx, {
@@ -723,18 +808,22 @@ describe("Team external-fact seam (SQLite integration)", () => {
         expect(renamed).toMatchObject({ status: "applied" });
         const restored = await db.teamGroup.findUniqueOrThrow({ where: { id: sourced.id } });
         expect(restored.archivedAt).toBeNull();
-        expect(restored.name).toBe("Platform");
+        expect(parsePrivateLabelStoredV1(restored.name)).toMatchObject({
+            kind: "current", stored: { content: { t: "plain", v: "Platform" } },
+        });
 
         await group(acme.id, "Eng Team");
-        const canonicalCollision = await inTx((tx) => applyExternalManagedGroupInTx(tx, {
+        const renamedWithoutNameKey = await inTx((tx) => applyExternalManagedGroupInTx(tx, {
             teamId: acme.id,
             externalGroupBindingId: owning.id,
             desired: "active",
             sourceDisplayName: "  Eng \t Team  ",
         }));
-        expect(canonicalCollision).toEqual({ status: "unchanged", teamGroupId: sourced.id });
-        await expect(db.teamGroup.findUniqueOrThrow({ where: { id: sourced.id } }))
-            .resolves.toMatchObject({ name: "Platform", nameKey: "platform" });
+        expect(renamedWithoutNameKey).toEqual({ status: "applied", teamGroupId: sourced.id });
+        const afterRename = await db.teamGroup.findUniqueOrThrow({ where: { id: sourced.id } });
+        expect(parsePrivateLabelStoredV1(afterRename.name)).toMatchObject({
+            kind: "current", stored: { content: { t: "plain", v: "Eng Team" } },
+        });
 
         // A contributing binding is not the metadata owner and cannot archive a
         // Group it merely feeds members into.
@@ -770,7 +859,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             teamId: acme.id, accountId: kept.id, role: "member", historyAccess: "from_membership",
         }));
         expect(keptMembership.ok).toBe(true);
-        if (!keptMembership.ok) return;
+        if (!keptMembership.ok || keptMembership.outcome === "seat_pending") return;
         for (const contribution of [
             { kind: "native" as const },
             { kind: "external" as const, externalGroupBindingId: oktaBinding.id },
@@ -955,7 +1044,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         await db.teamProvisionedIdentity.create({
             data: {
                 directorySourceId: directorySource.id,

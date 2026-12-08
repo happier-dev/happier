@@ -1,8 +1,6 @@
-import {
-  pushBugReportArtifact,
-  sanitizeBugReportArtifactFileSegment,
-  type BugReportArtifactPayload,
-} from '@happier-dev/protocol';
+import { pushBugReportArtifact } from '@happier-dev/protocol/bugs/reports/artifacts';
+import { sanitizeBugReportArtifactFileSegment } from '@happier-dev/protocol/bugs/reports/sanitize';
+import type { BugReportArtifactPayload } from '@happier-dev/protocol/bugs/reports/types';
 
 import type { SupportReport } from '../types.js';
 import { sanitizeSupportInventoryForArtifactUpload } from './sanitizeSupportInventory.js';

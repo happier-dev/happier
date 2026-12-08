@@ -1,0 +1,450 @@
+import axios from 'axios';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
+import { randomBytes } from 'node:crypto';
+import { x25519 } from '@noble/curves/ed25519';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { runDeploymentBackupV1 } from '@happier-dev/deployments';
+import { publishBackupFreshnessNotices } from './backups/freshness';
+import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { DeploymentBackupTargetV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { createBackupSettlementNotices, createDeploymentSettlementNotices, readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRequest,
+  type OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { PushNotificationClient } from '@/api/pushNotifications';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { createOwnServerEnvironmentConfigurationV1, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { logger } from '@/ui/logger';
+import { readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
+import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { MIGRATION_STEP } from './targets/ownServer/migration';
+
+afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+
+describe('settlement notice admission and arrival cost', () => {
+  it('retains code-only causes when optional notice history and machine labels cannot be read', async () => {
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const receipt = createDeploymentReceiptDetailV1();
+    expect(await readDeploymentNoticeHistory((async function* () { yield receipt; })())).toEqual([receipt]);
+    expect(await readDeploymentNoticeHistory((async function* () {
+      throw Object.assign(new TypeError('PRIVATE-HISTORY'), { code: 'ECONNRESET', token: 'PRIVATE-TOKEN' });
+    })())).toEqual([]);
+    vi.spyOn(axios, 'get').mockRejectedValue(new RangeError('PRIVATE-MACHINE'));
+    expect(await readDeploymentNoticeMachineLabels({ token: 'notice-token', credentials: { token: 'notice-token', encryption: null },
+      serverHttpBaseUrl: 'http://notice-machines.test', machineIds: ['machine-a'] })).toEqual(new Map());
+    expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      failureCause: { phase: 'deployment.notice.history', errorCode: 'ECONNRESET', httpStatus: null, errorClass: 'TypeError' },
+    }));
+    expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      failureCause: { phase: 'deployment.notice.machine_labels', errorCode: null, httpStatus: null, errorClass: 'Error' },
+    }));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('PRIVATE-');
+  });
+
+  it('retains a local cause when alert selection falls back without changing its public shape', async () => {
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
+    vi.spyOn(axios, 'post').mockRejectedValue(new TypeError('PRIVATE-SOURCE'));
+    expect(await readEnvironmentAlertDeliveryForHost({ credentials: { token: 'notice-token', encryption: null },
+      serverHttpBaseUrl: 'http://notice-source.test' }, 'environment', new AbortController().signal))
+      .toEqual({ kind: 'unavailable', code: 'content_unavailable' });
+    expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      failureCause: { phase: 'deployment.notice.alert_selection', errorCode: null, httpStatus: null, errorClass: 'TypeError' },
+    }));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('PRIVATE-');
+  });
+
+  it('captures a paused saved Environment source as paused rather than legacy delivery absence', async () => {
+    const credentials = { token: 'header.eyJzdWIiOiJvd25lciJ9.signature', encryption: null };
+    const environmentId = 'production';
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
+    const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+    const binding = { v: 1 as const, automationId: 'saved-health', triggerId, triggerRevision: 0,
+      triggerKind: 'pluginEvent' as const, eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
+    const source = AutomationDefinitionDetailSchema.parse({ id: binding.automationId, name: 'Saved health',
+      description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
+      lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+      observationOnly: { kind: 'observationOnly', templateVersion: 1 }, triggers: [{ id: triggerId, revision: 0,
+        enabled: false, createdAt: 1, updatedAt: 1, kind: 'pluginEvent', eventRef,
+        sourceSelectorId: binding.sourceSelectorId, sourceContractVersion: 1,
+        observation: { kind: 'checkpointedPull', watcher: { machineId: 'observer', machineInstallationId: 'observer-installation',
+          pluginId: eventRef.pluginId, materializationId: 'services' } }, sourceStatus: null, sourceCatalogStatus: null,
+        triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, mode: 'plain',
+          definition: { v: 1, sourceInstanceId: createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId }),
+            sourceConfig: { v: 1, subject: { kind: 'environment', environmentId }, checks: [{ checkId: 'tcp',
+              kind: { pluginId: eventRef.pluginId, localId: 'tcp' }, binding: { kind: 'healthCheck' },
+              config: { host: 'localhost', port: 5432 }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1 }],
+              alerts: { channels: [{ channelId: 'saved-channel' }], phases: ['open', 'recovered'] } },
+            displayLabel: 'Saved health', filter: null, maximumObservationAgeMs: null } })) }],
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { automations: [source], nextCursor: null } });
+    expect(await readEnvironmentAlertDeliveryForHost({ credentials, serverHttpBaseUrl: 'http://backup-health.test' },
+      environmentId, new AbortController().signal)).toEqual({ kind: 'paused' });
+  });
+  it.each(['plain', 'e2ee'] as const)('consumes settled deployment pairs and typed backup outcomes without reopening Source access in %s mode', async mode => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
+    const machineKey = new Uint8Array(randomBytes(32));
+    const credentials = { token, encryption: mode === 'plain' ? null
+      : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-push', kind: 'expo_push', topics: { machines: true } }),
+      ] } });
+    const environment = createDeploymentEnvironmentDetailV1();
+    const receipt = createDeploymentReceiptDetailV1();
+    // Sanitized receipt identity/order from COR3R-163/startfirst/receipts.json.
+    receipt.deployment.id = 'cmwigsovw01n1mcqikeuk9ziy';
+    receipt.deployment.requestedAtMs = 1794785248509;
+    receipt.content.commitSubject = 'Fix startup readiness';
+    const restored = structuredClone(receipt);
+    restored.deployment.id = 'cmwigr32001lymcqi1hlq4ub0';
+    restored.deployment.requestedAtMs = 1794785173561;
+    const previous = structuredClone(restored);
+    previous.deployment.id = 'prior-good';
+    previous.deployment.requestedAtMs--;
+    if (restored.content.sourceIntent.kind !== 'repository' || previous.content.sourceIntent.kind !== 'repository')
+      throw new Error('Expected repository receipt fixtures');
+    restored.content.sourceIntent.sha = 'b'.repeat(40);
+    previous.content.sourceIntent.sha = 'c'.repeat(40);
+    let history = [receipt, restored, previous];
+    const admitted = { environment: structuredClone(environment), receipt: structuredClone(receipt) };
+    const link = environment.targetLinks[0].targetLink;
+    link.activeDeploymentId = receipt.deployment.id;
+    const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy',
+      input: { serverId: environment.environment.serverId, environmentId: environment.environment.id,
+        expectedRevision: environment.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+        requestKey: 'notice-arrival', contentArtifactId: receipt.deployment.contentArtifactId,
+        contentHeaderVersion: receipt.deployment.contentHeaderVersion, contentBodyVersion: receipt.deployment.contentBodyVersion },
+      receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+        deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state }, context: {} };
+    const baseUrl = 'http://settlement-home.test';
+    let environmentReads = 0;
+    let receiptReads = 0;
+    let mutations = 0;
+    let advanceDuringNoticeRead = false;
+    const rows = new Map<string, { id: string } & Record<string, unknown>>();
+    // Only HTTP/storage adapters are substituted. Notice encoding, encryption,
+    // retained-condition updates and delivery decisions use the real owners.
+    const machineRow = () => ({ id: 'machine-a', active: true,
+        revokedAt: null, replacedByMachineId: null, managedMachineRef: null, dataEncryptionKey: null,
+        metadata: createMachineContentCodec(mode === 'plain' ? { encryptionMode: 'plain' }
+          : { encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: machineKey }).encodeStored({
+          host: 'production-host', displayName: 'Production server', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/production', happyHomeDir: '/home/production/.happier' }) });
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      if (path === '/v1/machines' || path === '/v1/machines/machine-a') {
+        const machine = machineRow();
+        return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
+      }
+      if (advanceDuringNoticeRead) { receipt.deployment.revision++; advanceDuringNoticeRead = false; }
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+      const row = rows.get(path.split('/')[3]!);
+      if (row && path.endsWith('/recipients')) return { status: 200, data: {
+        artifactId: row.id, ownerAccountId: 'account-owner', access: 'owner', encryptionMode: mode,
+        dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey, recipients: [],
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+        callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+      } };
+      return { status: row ? 200 : 404, data: row ?? {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
+      const path = new URL(url).pathname;
+      if (path === '/v3/automations/query') return { status: 200, data: { automations: [], nextCursor: null } };
+      if (path === '/v1/machines/read-batch') {
+        const { machineIds } = MachineReadBatchRequestV1Schema.parse(input);
+        return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: machineIds.map(machineId =>
+          machineId === 'machine-a' ? { machineId, status: 'found', machine: machineRow() }
+            : { machineId, status: 'not_found' }) }) };
+      }
+      if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
+      expect(path).toMatch(/^\/v1\/artifacts(?:\/|$)/);
+      const mutation = readCarrierMutation(input);
+      const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
+      const prior = rows.get(id);
+      const version = Number(prior?.bodyVersion ?? 0) + 1;
+      mutations++;
+      rows.set(id, { ...prior, ...mutation, id, ownerAccountId: 'account-owner', access: 'owner',
+        publicAudience: 'none', encryptionMode: mode, headerVersion: version, bodyVersion: version,
+        seq: version, createdAt: 1, updatedAt: version });
+      return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const host: OwnServerDeploymentTargetHostInput = { credentials, serverId: environment.environment.serverId,
+      serverHttpBaseUrl: baseUrl, machineId: environment.environment.controllerMachineId!,
+      async readEnvironment() { environmentReads++; return structuredClone(environment); },
+      async readReceipt() { receiptReads++; return structuredClone(receipt); },
+      async *readBuildHistory() { yield* history; },
+      async writeTransition() { throw new Error('Notices cannot settle deployments'); },
+      runtime: { async acquire() { throw new Error('Notices cannot acquire native effects'); } } };
+    const publish = createDeploymentSettlementNotices(host);
+    const arrive = async (supplySettled = true) => {
+      environmentReads = 0; receiptReads = 0;
+      await publish(request, admitted, supplySettled
+        ? { environment: structuredClone(environment), receipt: structuredClone(receipt) } : undefined, { kind: 'available' });
+      const expectedReads = supplySettled ? 0 : 1;
+      expect.soft({ environmentReads, receiptReads }, 'acquire a fresh pair only when the settlement owner has not supplied it')
+        .toEqual({ environmentReads: expectedReads, receiptReads: expectedReads });
+    };
+    receipt.deployment.state = 'failed'; receipt.deployment.revision++;
+    receipt.content.ownServer = { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
+      v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+      targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+      manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'production',
+      toolVersion: '2.40.1', services: ['app'], profiles: [], members: link.members.map(({ state: _state, ...member }) => member),
+      bindings: environment.content.bindings, images: receipt.content.images, ownServer: environment.content.ownServer,
+    }), rollbackTarget: {
+      deploymentId: restored.deployment.id, revision: { kind: 'repository', sha: 'b'.repeat(40) },
+    } };
+    link.activeDeploymentId = restored.deployment.id;
+    await arrive(false);
+    expect(mutations).toBe(1);
+    const store = createCredentialedAccountArtifactStore(credentials);
+    const failedArtifact = await runWithServerHttpBaseUrl(baseUrl,
+      () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+    expect.soft(failedArtifact && readOwnedNoticeArtifactV1(failedArtifact, 'account-owner')).toMatchObject({
+      page: { deploymentId: receipt.deployment.id },
+      recoveryChoices: [{ actionId: 'deployments.rollback', label: expect.stringContaining('ccccccc'),
+        input: { serverId: host.serverId, environmentId: environment.environment.id,
+          targetLinkId: link.id, deploymentId: 'prior-good', contentArtifactId: environment.environment.contentArtifactId } }],
+    });
+    const failedNotice = failedArtifact && readOwnedNoticeArtifactV1(failedArtifact, 'account-owner');
+    expect.soft(failedNotice).toHaveProperty('body', expect.stringContaining('Fix startup readiness'));
+    expect.soft(failedNotice).toHaveProperty('body', expect.stringContaining('Production server'));
+    expect.soft(failedNotice).toHaveProperty('body', expect.not.stringContaining(receipt.deployment.id));
+    expect.soft(failedNotice).toHaveProperty('body', expect.not.stringContaining('machine-a'));
+    // Restoration is historical evidence, not an eligible rollback destination.
+    history = [receipt, restored];
+    await arrive();
+    const restoredArtifact = await runWithServerHttpBaseUrl(baseUrl,
+      () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+    expect(restoredArtifact && readOwnedNoticeArtifactV1(restoredArtifact, 'account-owner')).not.toHaveProperty('recoveryChoices');
+    // A distinct retained receipt of the serving revision is also a no-op.
+    previous.content.sourceIntent.sha = restored.content.sourceIntent.sha;
+    history = [receipt, restored, previous];
+    await arrive();
+    expect(mutations, 'same-revision rollback remains absent').toBe(2);
+    receipt.deployment.state = 'succeeded'; receipt.deployment.revision++;
+    link.activeDeploymentId = receipt.deployment.id;
+    await arrive();
+    expect(mutations).toBe(3);
+    const artifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+    expect(artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
+    await arrive();
+    await arrive();
+    expect(mutations, 'equal settled arrivals publish nothing and do not reopen Source content').toBe(3);
+    receipt.deployment.state = 'failed'; receipt.deployment.revision++;
+    receipt.content.ownServer.rollbackTarget = null;
+    history = [receipt];
+    link.activeDeploymentId = undefined;
+    advanceDuringNoticeRead = true;
+    await arrive();
+    expect(mutations, 'an admitted private notice may finish after the receipt revision changes').toBe(4);
+    const lateArtifact = await runWithServerHttpBaseUrl(baseUrl,
+      () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+    const firstFailure = lateArtifact && readOwnedNoticeArtifactV1(lateArtifact, 'account-owner');
+    expect(firstFailure).toMatchObject({ healthPhase: 'open', page: { deploymentId: receipt.deployment.id } });
+    expect(firstFailure).not.toHaveProperty('recoveryChoices');
+
+    environment.environment.protection = 'nonProduction';
+    const observedConfiguration = environment.content.ownServer;
+    environment.content.ownServer = createOwnServerEnvironmentConfigurationV1({ ...observedConfiguration,
+      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: 'rollbackCodeOnly',
+    });
+    const approvedBasis = receipt.content.ownServer.approvedInputBasis;
+    receipt.content.ownServer.approvedInputBasis = { ...approvedBasis, ownServer: {
+      ...environment.content.ownServer, migrationFailurePolicy: 'ask',
+    } };
+    const noticeId = [...rows.keys()][0]!;
+    for (const [state, type] of [['skipped', 'update'], ['running', 'update'], ['failed', 'blocked'], ['succeeded', 'blocked']] as const) {
+      receipt.content.steps = [{ id: MIGRATION_STEP, label: 'Run candidate migration', state }];
+      await arrive();
+      expect([...rows.keys()]).toEqual([noticeId]);
+      const notice = await runWithServerHttpBaseUrl(baseUrl, () => store.read(noticeId, { includeSharedAudience: false }));
+      expect.soft(notice && readOwnedNoticeArtifactV1(notice, 'account-owner')).toMatchObject({
+        type, healthPhase: 'open', page: { deploymentId: receipt.deployment.id },
+      });
+    }
+    receipt.content.ownServer.approvedInputBasis = approvedBasis;
+    receipt.content.steps = [];
+    environment.content.ownServer = observedConfiguration;
+
+    environment.environment.protection = 'production';
+    link.activeDeploymentId = undefined;
+    for (const delivery of [{ kind: 'available' as const, alerts: { channels: [], phases: ['open' as const, 'recovered' as const] } }, { kind: 'paused' as const }]) {
+      rows.clear(); push.mockClear();
+      await publish(request, admitted, { environment: structuredClone(environment), receipt: structuredClone(receipt) }, delivery);
+      expect(rows.size, 'a saved Off or paused source retains the committed Inbox notice').toBe(1);
+      expect(push, 'deployment settlement consumes the alert selection captured at admission').not.toHaveBeenCalled();
+    }
+
+    const publishBackup = createBackupSettlementNotices(host);
+    const retryTarget = DeploymentBackupTargetV1Schema.parse({ serverId: host.serverId,
+      environmentId: environment.environment.id, targetLinkId: link.id, deploymentId: receipt.deployment.id,
+      machineId: link.members[0]!.machineId, installationId: link.members[0]!.installationId });
+    for (const terminal of ['cancelled', 'backup_failed', 'outcome_unknown'] as const) {
+      rows.clear();
+      const caller = new AbortController();
+      const backup = runDeploymentBackupV1({ environmentId: environment.environment.id,
+        configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
+          occurrenceId: 'storage', config: { bucket: 'recovery' },
+          credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+          sources: [{ kind: 'dump', sourceId: 'main', service: 'db', consistency: 'logical' }],
+          ownership: { environmentId: environment.environment.id, prefix: environment.environment.id },
+          retention: { kind: 'keepEverything' } },
+        data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } }],
+        access: { repository: 's3:https://storage.invalid/recovery', passwordFilePath: '/run/secrets/repository-password',
+          credentialFiles: [], environmentVariableNames: [], s3: { region: 'us-east-1', addressing: 'path' } },
+        signal: caller.signal,
+        // Native process IO is the boundary. The backup owner classifies its
+        // actual typed outcome and the normal callback persists C1 unchanged.
+        async execute() {
+          if (terminal === 'cancelled') throw Object.assign(new Error('Stopped'), { code: 'cancelled' });
+          if (terminal === 'outcome_unknown') {
+            caller.abort();
+            return { kind: 'outcome_unknown' };
+          }
+          return { kind: 'completed', exitCode: 7, stdout: '', stdoutTruncated: false };
+        },
+        onSettled: (outcome, configRevision) => publishBackup({ environment, targetLinkId: link.id,
+          operationId: `backup-${terminal}`, check: 'run', outcome, configRevision, retryTarget,
+          delivery: { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } } }),
+      });
+      await expect(backup).rejects.toMatchObject({ code: terminal });
+      if (terminal === 'cancelled') {
+        expect(rows.size, 'deliberate cancellation is not backup failure evidence').toBe(0);
+      } else {
+        expect(rows.size).toBe(1);
+        const artifact = await runWithServerHttpBaseUrl(baseUrl,
+          () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+        expect(artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner')).toMatchObject({
+          healthPhase: 'open', type: 'update', source: { kind: 'host', topic: 'service_health',
+            subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } },
+        });
+        expect(caller.signal.aborted).toBe(terminal === 'outcome_unknown');
+        const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+        if (terminal === 'backup_failed') expect(notice).toMatchObject({ recoveryChoices: [
+          { actionId: 'deployments.backups.run', input: { ...retryTarget,
+            expectedRevision: environment.environment.revision, configRevision: 1 } },
+        ] });
+        else expect(notice).not.toHaveProperty('recoveryChoices');
+      }
+    }
+
+    environment.content.backup = {
+      configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
+      occurrenceId: 'storage', config: { bucket: 'recovery' },
+      credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+      sources: [{ kind: 'dump', sourceId: 'main', service: 'db', consistency: 'logical' }],
+      ownership: { environmentId: environment.environment.id, prefix: environment.environment.id },
+      retention: { kind: 'keepEverything' },
+    };
+    receipt.deployment.state = 'succeeded';
+    link.activeDeploymentId = receipt.deployment.id;
+    for (const terminal of ['native_route_unavailable', 'outcome_unknown', 'cancelled', 'target_mismatch'] as const) {
+      rows.clear();
+      let acquisitions = 0;
+      const target = createOwnServerDeploymentTargetForHost({ ...host, runtime: {
+        async acquire() {
+          acquisitions++;
+          throw Object.assign(new Error(terminal), { code: terminal });
+        },
+      } });
+      await expect(target.backup({ actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+        input: { ...retryTarget, expectedRevision: environment.environment.revision, configRevision: 1,
+          ...(terminal === 'target_mismatch' ? { installationId: 'foreign-installation' } : {}) },
+        context: { operationAcceptance: { operationId: `admitted-backup-${terminal}`, accept() {} } },
+      })).rejects.toMatchObject({ code: terminal });
+      expect(acquisitions).toBe(terminal === 'target_mismatch' ? 0 : 1);
+      if (terminal === 'cancelled' || terminal === 'target_mismatch') {
+        expect(rows.size).toBe(0);
+        continue;
+      }
+      expect.soft(rows.size, 'an admitted run settles even before its native worker starts').toBe(1);
+      if (!rows.size) continue;
+      const artifact = await runWithServerHttpBaseUrl(baseUrl,
+        () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+      const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+      expect(notice).toMatchObject({ healthPhase: 'open', source: { kind: 'host', topic: 'service_health',
+        subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } } });
+      if (terminal === 'outcome_unknown') expect(notice).not.toHaveProperty('recoveryChoices');
+      else expect(notice).toMatchObject({ recoveryChoices: [{
+        actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+        input: { ...retryTarget, expectedRevision: environment.environment.revision, configRevision: 1 },
+      }] });
+    }
+
+    rows.clear();
+    const freshness = WorkflowTriggerListResultV1Schema.parse({ sets: [{ automationId: 'backup-automation',
+      revision: 1, enabled: true, health: 'available', triggers: [],
+      missedSchedules: [{ triggerId: '11111111-1111-4111-8111-111111111111', dueAt: 100, lastRunAt: null },
+        { triggerId: '22222222-2222-4222-8222-222222222222', dueAt: 90, lastRunAt: null }] }],
+      backupEnvironments: [{ serverId: host.serverId, environmentId: environment.environment.id }] });
+    const freshnessHost = { ...host, async readEnvironment() {
+      return { ...environment, backupTarget: { ...retryTarget, expectedRevision: environment.environment.revision, configRevision: 1 } };
+    }, async readBackupHistory() { return undefined; } };
+    const otherTargets = ['backup-environment-2', 'backup-environment-3'].map(environmentId => ({ serverId: host.serverId, environmentId }));
+    let reads = 0;
+    let pendingReads = 0;
+    let peakReads = 0;
+    await publishBackupFreshnessNotices({ ...freshnessHost, async readEnvironment({ environmentId }) {
+      reads++;
+      peakReads = Math.max(peakReads, ++pendingReads);
+      await Promise.resolve();
+      pendingReads--;
+      const detail = await freshnessHost.readEnvironment();
+      return { ...detail, environment: { ...detail.environment, id: environmentId, controllerMachineId: 'another-controller' } };
+    } }, { ...freshness, backupEnvironments: [...freshness.backupEnvironments!, ...otherTargets] },
+    { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
+    expect.soft({ reads, peakReads, notices: rows.size }).toEqual({ reads: 3, peakReads: 2, notices: 0 });
+    await publishBackupFreshnessNotices(freshnessHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
+    expect(rows.size, 'a missed occurrence opens the backup/run condition without native settlement').toBe(1);
+    const missedId = [...rows.keys()][0]!;
+    const missedArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read(missedId, { includeSharedAudience: false }));
+    expect(missedArtifact && readOwnedNoticeArtifactV1(missedArtifact, 'account-owner')).toMatchObject({
+      recoveryChoices: [{ actionId: 'deployments.backups.run', label: 'Run backup now', input: retryTarget }],
+    });
+    const afterMissed = mutations;
+    await publishBackupFreshnessNotices(freshnessHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
+    expect(mutations, 'unchanged Automation wake publishes nothing').toBe(afterMissed);
+    const successfulHistoryHost = { ...freshnessHost, async readBackupHistory() {
+      return { kind: 'history' as const,
+        environmentId: environment.environment.id, configRevision: 1, history: { entries: [] },
+        lastSuccessfulBackup: { operationId: 'actual-later-success', completedAt: 101,
+          configRevision: 1, snapshotIds: ['successful-snapshot'] } };
+    } };
+    await publishBackupFreshnessNotices(successfulHistoryHost, freshness, { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } });
+    const historyRecovered = await runWithServerHttpBaseUrl(baseUrl,
+      () => store.read(missedId, { includeSharedAudience: false }));
+    expect(historyRecovered && readOwnedNoticeArtifactV1(historyRecovered, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
+    await publishBackup({ environment, targetLinkId: link.id, operationId: 'actual-later-success',
+      check: 'run', outcome: 'succeeded', delivery: { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } } });
+    expect([...rows.keys()]).toEqual([missedId]);
+    const recoveredBackup = await runWithServerHttpBaseUrl(baseUrl,
+      () => store.read(missedId, { includeSharedAudience: false }));
+    expect(recoveredBackup && readOwnedNoticeArtifactV1(recoveredBackup, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
+  });
+});

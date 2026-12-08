@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -74,6 +75,7 @@ describe('Provider catalog captured Account HTTP', () => {
                     revision += 1;
                     return Response.json({ status: 'updated', revision, cursor: revision });
                 }
+                if (rowWrites > 0) throw new Error('Reads unavailable after acknowledged import');
                 return Response.json({ status: 'present', revision, content: { t: 'plain', v: catalog } });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
@@ -91,7 +93,7 @@ describe('Provider catalog captured Account HTTP', () => {
                 isCurrent: context.accountLifetime.isCurrent,
                 commitCatalog: async input => {
                     const receipt = await writeProviderCatalogInContext(context, input);
-                    return receipt.status === 'updated' ? { status: 'applied' } : { status: 'refused', reason: receipt.status };
+                    return receipt.status === 'updated' ? { status: 'applied', revision: receipt.revision } : { status: 'refused', reason: receipt.status };
                 },
             };
             // The same scoped snapshot publication used by mounted readers must receive
@@ -110,14 +112,19 @@ describe('Provider catalog captured Account HTTP', () => {
             expect(settingsWrites).toBe(0);
         } finally { context.dispose(); }
     });
-    it('does not redisclose an opened E2EE catalog to a returning Provider reader after material loss, but preserves ordinary refresh continuity', async () => {
-        const accountId = 'account-provider-key-withdrawal';
+    it.each(['legacy', 'dataKey'] as const)('preserves %s E2EE catalog continuity and withdraws it when Account material is lost', async type => {
+        const accountId = `account-provider-key-withdrawal-${type}`;
         const secret = new Uint8Array(32).fill(11);
-        const material = { type: 'legacy' as const, secret };
+        const { publicKey, secretKey: machineKey } = tweetnacl.box.keyPair.fromSecretKey(secret);
+        const material = type === 'legacy' ? { type, secret } : { type, machineKey };
         const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint,
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
+                ...(type === 'dataKey' ? { dataKeyPublicKey: publicKey } : {}),
+            }).contentPublicKeyFingerprint,
         );
-        const cipher = await Encryption.create(secret);
+        const cipher = type === 'legacy'
+            ? await Encryption.create(secret)
+            : await Encryption.createFromContentKeyPair({ publicKey, machineKey });
         const settingsContent = { t: 'encrypted', c: await cipher.encryptRaw({}) };
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_private', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
@@ -146,9 +153,13 @@ describe('Provider catalog captured Account HTTP', () => {
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
         await disconnectActiveServerConnection();
-        const home = await upsertAndActivateServer({ serverUrl: 'https://provider-key-withdrawal.example.test', name: 'Provider key withdrawal' });
+        const home = await upsertAndActivateServer({
+            serverUrl: `https://provider-${type.toLowerCase()}-key-withdrawal.example.test`, name: 'Provider key withdrawal',
+        });
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const credentials = { token, secret: encodeBase64(secret, 'base64url') };
+        const credentials = type === 'legacy' ? { token, secret: encodeBase64(secret, 'base64url') } : {
+            token, encryption: { publicKey: encodeBase64(publicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64') },
+        };
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
         await restoreConnectionToActiveServer(credentials);
         const scope = { serverId: home.id, accountId };
@@ -200,36 +211,6 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(getProviderCatalogSnapshot(scope)).toMatchObject({ stale: true, data: null });
         expect(rowReads).toBe(admittedReads);
         await returningReader.unmount();
-    });
-    it('withdraws Provider authority when the row HTTP boundary rejects Account authorization', async () => {
-        const accountId = 'account-provider-unauthorized';
-        let denied = false;
-        setRuntimeFetch(async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
-            if (path === '/v1/artifacts') return Response.json([]);
-            if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
-            if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
-                expect(init?.method).not.toBe('POST');
-                return denied ? Response.json({ error: 'unauthorized' }, { status: 401 })
-                    : Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
-            }
-            return Response.json({ error: 'not_found' }, { status: 404 });
-        });
-        await disconnectActiveServerConnection();
-        const home = await upsertAndActivateServer({ serverUrl: 'https://provider-unauthorized.example.test', name: 'Provider unauthorized' });
-        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
-        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
-        await restoreConnectionToActiveServer(credentials);
-        const scope = { serverId: home.id, accountId };
-        getStorage().setState({ profileScope: scope, settingsScope: scope });
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 1 });
-        denied = true;
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unauthorized' });
     });
     it('initializes a keyless secret-free row independently of unrelated import maintenance and never replays an ambiguous write', async () => {
         const accountId = 'account-provider-row';
@@ -291,6 +272,116 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(rowWrites).toBe(3);
         expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 3 });
         readStatus = 401;
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unauthorized' });
+        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'scope-retired' });
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
+    });
+    // HTTP alone is substituted; Sync's settings owner, admission, lifetime and the catalog owner stay real.
+    async function startProviderCatalogAccount(name: string, initial: Readonly<{ raw: Record<string, unknown>; row: 'absent' | 'present' }>) {
+        const accountId = `account-provider-${name}`;
+        let raw = initial.raw;
+        let settingsVersion = 7;
+        let absent = initial.row === 'absent';
+        let revision = absent ? 0 : 1;
+        let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+        const counts = { settingsGets: 0, settingsWrites: 0, currentnessGets: 0, historyGets: 0, rowWrites: 0 };
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            const method = init?.method ?? 'GET';
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption/currentness') {
+                counts.currentnessGets += 1;
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v2/account/settings') {
+                if (method === 'POST') {
+                    counts.settingsWrites += 1;
+                    const body = JSON.parse(String(init?.body)) as { expectedVersion: number; content: { t: 'plain'; v: Record<string, unknown> } };
+                    if (body.expectedVersion !== settingsVersion) return Response.json({ success: false, error: 'version-mismatch', currentVersion: settingsVersion });
+                    raw = body.content.v;
+                    settingsVersion += 1;
+                    return Response.json({ success: true, version: settingsVersion });
+                }
+                counts.settingsGets += 1;
+                return Response.json({ version: settingsVersion, content: { t: 'plain', v: raw } });
+            }
+            if (path === '/v1/artifacts') return Response.json([]);
+            if (path === '/v2/account/settings/history') {
+                counts.historyGets += 1;
+                return Response.json({ snapshots: [] });
+            }
+            if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+                if (method === 'POST') {
+                    counts.rowWrites += 1;
+                    const mutation = ProviderConnectionsRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (mutation.expectedRevision !== (absent ? 'absent' : revision)) return Response.json({ status: 'conflict', revision });
+                    if (mutation.content?.t === 'plain') catalog = mutation.content.v;
+                    revision += 1;
+                    absent = false;
+                    return Response.json({ status: 'updated', revision, cursor: revision });
+                }
+                if (absent) return Response.json({ status: 'absent' });
+                return Response.json({ status: 'present', revision, content: { t: 'plain', v: catalog } });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        await disconnectActiveServerConnection();
+        const home = await upsertAndActivateServer({ serverUrl: `https://provider-${name}.example.test`, name: `Provider ${name}` });
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+        await restoreConnectionToActiveServer(credentials);
+        const scope = { serverId: home.id, accountId };
+        getStorage().setState({ profileScope: scope, settingsScope: scope });
+        // Sync's own settings pass has already fetched this Account's raw document.
+        await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(7));
+        const reset = () => { for (const key of Object.keys(counts) as (keyof typeof counts)[]) counts[key] = 0; };
+        return { scope, counts, reset, readRaw: () => raw, readCatalog: () => catalog };
+    }
+    it('loads an already-migrated catalog without rereading the finished legacy source, its history or extra currentness', async () => {
+        const account = await startProviderCatalogAccount('migrated', { raw: {}, row: 'present' });
+        account.reset();
+        expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready', revision: 1 });
+        expect({ settingsGets: account.counts.settingsGets, historyGets: account.counts.historyGets,
+            currentnessGets: account.counts.currentnessGets, settingsWrites: account.counts.settingsWrites })
+            .toEqual({ settingsGets: 0, historyGets: 0, currentnessGets: 2, settingsWrites: 0 });
+    });
+    it.each(['absent', 'present'] as const)('still transfers and retires a 0.2 providerSettingsV1 source on an upgraded install (row %s)', async row => {
+        const legacy = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1 as const, id: 'pc_legacy',
+            source: { kind: 'contribution' as const, contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named' as const,
+            displayName: 'Legacy connection', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }] };
+        const account = await startProviderCatalogAccount(`legacy-${row}`, { raw: { providerSettingsV1: legacy }, row });
+        account.reset();
+        if (row === 'absent') {
+            vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+            const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+            type Snapshot = Awaited<ReturnType<typeof readProviderCatalog>>;
+            let onReady!: (catalog: Snapshot) => void;
+            const projection = new Promise<Snapshot>(resolve => { onReady = resolve; });
+            const read = readProviderCatalog(account.scope, undefined, undefined, { onReady });
+            try {
+                const catalog = await Promise.race([projection, read]);
+                expect(account.counts.rowWrites + account.counts.settingsWrites).toBe(0);
+                expect(catalog).toMatchObject({ status: 'partial', revision: 'absent', catalog: {
+                    connections: [{ id: 'pc_legacy', displayName: 'Legacy connection' }],
+                } });
+            } finally {
+                finishLaunchCurtain();
+                vi.unstubAllGlobals();
+                await read;
+            }
+            expect(await read).toMatchObject({ status: 'ready' });
+        } else {
+            expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready' });
+        }
+        expect(account.counts.settingsGets).toBeGreaterThan(0);
+        expect(account.counts.rowWrites).toBe(row === 'absent' ? 1 : 0);
+        if (row === 'absent') expect(account.readCatalog().connections.map(connection => connection.id)).toEqual(['pc_legacy']);
+        expect(Object.hasOwn(account.readRaw(), 'providerSettingsV1')).toBe(false);
+        expect(account.counts.historyGets).toBeGreaterThan(0);
+        // The retired source is now proven absent by Sync's own acknowledged document.
+        account.reset();
+        expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready' });
+        expect({ settingsGets: account.counts.settingsGets, historyGets: account.counts.historyGets }).toEqual({ settingsGets: 0, historyGets: 0 });
     });
 });

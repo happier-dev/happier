@@ -562,10 +562,26 @@ describe('UI testkit mock factories', () => {
             isFocused: false,
         });
 
+        expect(createReactNavigationNativeMock().useNavigation().isFocused()).toBe(true);
         const focus = await renderHook(() => moduleMock.useIsFocused());
         try {
             expect(focus.getCurrent()).toBe(false);
+            expect(moduleMock.useNavigation().isFocused()).toBe(false);
         } finally { await focus.unmount(); }
+
+        let focused = true;
+        const dynamicMock = createReactNavigationNativeMock({
+            navigation: { isFocused: () => focused },
+        });
+        const dynamicFocus = await renderHook(() => dynamicMock.useIsFocused());
+        try {
+            expect(dynamicFocus.getCurrent()).toBe(true);
+            expect(dynamicMock.useNavigation().isFocused()).toBe(true);
+            focused = false;
+            await dynamicFocus.rerender();
+            expect(dynamicFocus.getCurrent()).toBe(false);
+            expect(dynamicMock.useNavigation().isFocused()).toBe(false);
+        } finally { await dynamicFocus.unmount(); }
         expect(moduleMock.CommonActions.setParams({ id: 'abc' })).toEqual({
             type: 'SET_PARAMS',
             payload: { params: { id: 'abc' } },
@@ -761,10 +777,23 @@ describe('UI testkit mock factories', () => {
         const routerMock = createExpoRouterMock({ segments });
 
         expect(segments).not.toHaveBeenCalled();
-        expect(routerMock.module.useSegments()).toEqual(['(app)', 'settings']);
+        const initialSegments = routerMock.module.useSegments();
+        expect(initialSegments).toEqual(['(app)', 'settings']);
+        expect(routerMock.module.useSegments()).toBe(initialSegments);
+
+        currentSegments = [...currentSegments];
+        expect(routerMock.module.useSegments()).toBe(initialSegments);
 
         currentSegments = ['(app)', 'session', '123', 'file'];
-        expect(routerMock.module.useSegments()).toEqual(['(app)', 'session', '123', 'file']);
+        const changedSegments = routerMock.module.useSegments();
+        expect(changedSegments).toEqual(['(app)', 'session', '123', 'file']);
+        expect(changedSegments).not.toBe(initialSegments);
+        expect(routerMock.module.useSegments()).toBe(changedSegments);
+
+        currentSegments[1] = 'machine';
+        const mutatedSegments = routerMock.module.useSegments();
+        expect(mutatedSegments).toEqual(['(app)', 'machine', '123', 'file']);
+        expect(mutatedSegments).not.toBe(changedSegments);
     });
 
     it('reads dynamic pathname suppliers lazily on every call', async () => {
@@ -948,7 +977,7 @@ describe('UI testkit mock factories', () => {
         const snapshot = mock.storage.getState();
         expect(snapshot).toMatchObject(state);
         expect(snapshot.sessions).toEqual({});
-        expect(snapshot.localSettings.sessionMruOrderV1).toEqual([]);
+        expect(snapshot.localSettings).not.toHaveProperty('sessionMruOrderV1');
         expect(mock.getStorage().getState()).toBe(snapshot);
         expect(mock.storage((value) => value)).toBe(snapshot);
         expect(mock.storage.subscribe).toBeTypeOf('function');
@@ -1266,10 +1295,15 @@ describe('UI testkit mock factories', () => {
         expect(moduleMock.areServerProfileIdentifiersEquivalent('legacy-a', 'identity-a')).toBe(true);
     });
 
-    it('creates a capturing LegendList mock that stores props, renders rows, and assigns ref handles', async () => {
-        const { createCapturingLegendListMock } = await import('./legendList');
-
-        const legendListMock = createCapturingLegendListMock({ renderItems: true });
+    it('preserves LegendList package exports while capturing props, rendering rows, and assigning ref handles', async () => {
+        const { createLegendListModuleMock } = await import('./legendList');
+        let state: import('./legendList').CapturingLegendListMockState | undefined;
+        const module = await createLegendListModuleMock({ renderItems: true }, (captured) => { state = captured; });
+        if (!state) throw new Error('Expected the module factory to expose its captured recycler state');
+        const legendListMock = { module, state };
+        const original = await vi.importActual<typeof import('@legendapp/list/react-native')>('@legendapp/list/react-native');
+        expect(Reflect.get(module, 'internal')).toBeDefined();
+        expect(Reflect.get(module, 'internal')).toBe(Reflect.get(original, 'internal'));
         const ref = React.createRef<typeof legendListMock.state.refHandle>();
         const { renderScreen } = await import('../render/renderScreen');
         const screen = await renderScreen(React.createElement(legendListMock.module.LegendList, {

@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
 import { run, runCapture } from './utils/proc/proc.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRootDir, getSystemdUnitInfo, resolveStackEnvPath } from './utils/paths/paths.mjs';
@@ -148,6 +149,7 @@ export async function resolveStackAutostartProgramArgs({ rootDir, mode, systemUs
 }
 
 export async function installService({ mode = 'user', systemUser = null, quiet = false } = {}) {
+  assertStackTestLifecycleScope(process.env, { mutatesOsService: true });
   if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
     throw new Error(
       '[local] service install is disabled in sandbox mode.\n' +
@@ -227,6 +229,7 @@ export async function installService({ mode = 'user', systemUser = null, quiet =
 }
 
 export async function uninstallService({ mode = 'user' } = {}) {
+  assertStackTestLifecycleScope(process.env, { mutatesOsService: true });
   if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
     // Sandbox cleanups should be safe and should not touch global services by default.
     return;
@@ -745,6 +748,9 @@ async function main() {
       ].join('\n'),
     });
     return;
+  }
+  if (['start', 'stop', 'restart', 'enable', 'disable', 'uninstall'].includes(cmd)) {
+    assertStackTestLifecycleScope(process.env, { mutatesOsService: true });
   }
   switch (cmd) {
     case 'install':

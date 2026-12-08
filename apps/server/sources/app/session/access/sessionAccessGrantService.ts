@@ -1,16 +1,18 @@
+import type { SessionGrant } from '@prisma/client';
 import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
-import { isDeepStrictEqual } from "node:util";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
-import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { ShareAccessLevel, TeamMembershipStatus, TeamSessionCreationPolicy } from "@/storage/prisma";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { readClassicalRecipientForEnvelopeWriteInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
+import { inTx, type Tx } from "@/storage/inTx";
+import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { beforeAccountChangePublication, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
-    isStructurallyValidSessionDataKeyEnvelope,
+    hasProtectedSessionOwnerEnvelopeInTx,
     readSessionDataKeyEnvelopeInTx,
     writeSessionDataKeyEnvelopeInTx,
 } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -18,23 +20,28 @@ import {
     resolveSessionAccessForOperation,
     type EffectiveSessionAccess,
 } from "./sessionAccess";
-import type { SessionAccessAuthentication } from "./sessionAccessAuthentication";
+import { qualifySessionTeamAuthenticationInTx, type SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import {
     resolveSubjectMemberAccountIdsInTx,
 } from "./sessionGrantSubjects";
 import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx } from "./sessionAccessTransitionEffects";
 import type { SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
-    resolveSessionAccessGrantSubjectInTx,
-    validateSessionAccessGrantAccountSubjectIdentity,
-    type SessionAccessGrantSubject,
-    type SessionAccessGrantSubjectError,
-} from "./sessionAccessGrantEligibility";
+    resolveShareSubjectInTx,
+    validateShareAccountSubjectIdentity,
+    type ShareSubject,
+    type ShareSubjectError,
+} from "@/app/teams/shareEligibility";
 import { gainsSessionAccessDelegationCapabilityV1, type SessionAccessGrantCapabilityValueV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { PrepareSessionGrantRecipientResponseV1, SetSessionAccessContextResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import {
     enforceSessionContextExternalSharingPolicyInTx,
     enforceSessionGrantExternalSharingPolicyInTx,
+    enforceSessionGrantIncreasesExternalSharingPolicyInTx,
     type SessionExternalSharingPolicyError,
 } from "./sessionAccessExternalSharingPolicy";
 
@@ -52,6 +59,9 @@ import {
  */
 export type SessionAccessGrantValue = SessionAccessGrantCapabilityValueV1;
 
+/** Session wire codes keep their released `session_access_` prefix over the shared share-eligibility verdict. */
+type SessionAccessGrantSubjectError = `session_access_${ShareSubjectError}`;
+
 export type SessionAccessGrantErrorCode =
     | SessionAccessGrantSubjectError
     | DirectSessionRecipientEnvelopeError
@@ -62,6 +72,7 @@ export type SessionAccessGrantErrorCode =
     | "session_access_team_policy_required"
     | "session_access_authentication_required"
     | "session_access_authentication_unavailable"
+    | "team_seat_required"
     | SessionExternalSharingPolicyError;
 
 export type SessionAccessGrantTransition = "inserted" | "replaced" | "unchanged";
@@ -76,6 +87,12 @@ export type SessionAccessDirectShareRow = Readonly<{
     createdAt: Date;
     updatedAt: Date;
 }>;
+
+/** Released direct-share events keep their established shape over the unified Account grant. */
+function projectDirectSessionGrant(row: SessionGrant): SessionAccessDirectShareRow {
+    return { id: row.id, sessionId: row.sessionId, sharedByUserId: row.createdByAccountId!, sharedWithUserId: row.accountId!,
+        accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions, createdAt: row.createdAt, updatedAt: row.updatedAt };
+}
 
 /**
  * What the outer transaction and the after-commit publisher need, and nothing more.
@@ -98,7 +115,7 @@ export type PutSessionAccessGrantResult =
         ok: true;
         changed: boolean;
         transition: SessionAccessGrantTransition;
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         value: SessionAccessGrantValue;
         requiredByTeamPolicy: boolean;
         directShare: SessionAccessDirectShareRow | null;
@@ -110,14 +127,14 @@ export type DeleteSessionAccessGrantResult =
     | Readonly<{
         ok: true;
         changed: boolean;
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         removedDirectShare: SessionAccessDirectShareRow | null;
         effects: SessionAccessGrantEffects;
     }>
     | Readonly<{ ok: false; error: SessionAccessGrantErrorCode }>;
 
 export type SetSessionAccessContextResult =
-    | Readonly<{ ok: true; changed: boolean; primaryTeamId: string | null }>
+    | (Readonly<{ ok: true }> & SetSessionAccessContextResponseV1)
     | Readonly<{ ok: false; error: SessionAccessGrantErrorCode }>;
 
 /** Grant writes and compound callers admit the same complete audience before
@@ -126,7 +143,7 @@ export type SetSessionAccessContextResult =
 export function sessionAccessGrantMutationCursorLockOptions(input: Readonly<{
     actorAccountId: string;
     sessionId: string;
-    subjects: readonly SessionAccessGrantSubject[];
+    subjects: readonly ShareSubject[];
 }>): SessionAccountCursorLockOptions {
     return {
         intent: "exclusive",
@@ -135,14 +152,13 @@ export function sessionAccessGrantMutationCursorLockOptions(input: Readonly<{
                 where: { id: input.sessionId },
                 select: {
                     primaryTeamId: true,
-                    teamGrants: { select: { teamId: true } },
-                    groupGrants: { select: { teamGroup: { select: { teamId: true } } } },
+                    grants: { where: { principalKind: { in: ['team', 'group'] } },
+                        select: { teamId: true, teamGroup: { select: { teamId: true } } } },
                 },
             });
             const teamIds = [...new Set([
                 ...(session?.primaryTeamId ? [session.primaryTeamId] : []),
-                ...(session?.teamGrants.map(grant => grant.teamId) ?? []),
-                ...(session?.groupGrants.map(grant => grant.teamGroup.teamId) ?? []),
+                ...(session?.grants.flatMap(grant => grant.teamId ? [grant.teamId] : grant.teamGroup ? [grant.teamGroup.teamId] : []) ?? []),
                 ...input.subjects.flatMap(subject => subject.kind === "account" ? [] : [subject.teamId]),
             ])];
             const memberships = teamIds.length === 0 ? [] : await tx.teamMembership.findMany({
@@ -162,7 +178,7 @@ async function assertMutationCapabilityInTx(
         capability: "manageAccess" | "managePermissionDelegation";
         authentication: SessionAccessAuthentication;
     }>,
-): Promise<"allowed" | "authentication_required" | "authentication_unavailable" | "forbidden"> {
+): Promise<"allowed" | "authentication_required" | "authentication_unavailable" | "team_seat_required" | "forbidden"> {
     const decision = await resolveSessionAccessForOperation(tx, {
         accountId: input.actorAccountId,
         sessionId: input.sessionId,
@@ -171,6 +187,7 @@ async function assertMutationCapabilityInTx(
     });
     if (decision.status === "authentication_required") return "authentication_required";
     if (decision.status === "authentication_unavailable") return "authentication_unavailable";
+    if (decision.status === "team_seat_required") return decision.status;
     return decision.status === "allowed" && decision.access.capabilities[input.capability]
         ? "allowed"
         : "forbidden";
@@ -181,6 +198,7 @@ function projectMutationAdmissionError(
 ): SessionAccessGrantErrorCode {
     if (admission === "authentication_required") return "session_access_authentication_required";
     if (admission === "authentication_unavailable") return "session_access_authentication_unavailable";
+    if (admission === "team_seat_required") return admission;
     return "session_access_forbidden";
 }
 
@@ -199,24 +217,68 @@ export async function assertSessionAccessManageAccessInTx(
     return admission === "allowed" ? null : projectMutationAdmissionError(admission);
 }
 
+/** Share eligibility admits the subject. A new Team attachment also qualifies the credential. */
+async function resolveSessionGrantSubjectInTx(
+    tx: Tx,
+    params: Parameters<typeof resolveShareSubjectInTx>[1] & Readonly<{
+        authentication: SessionAccessAuthentication;
+        admittedPrimaryTeamId?: string;
+    }>,
+): Promise<Readonly<{ ok: true; subject: ShareSubject }> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode }>> {
+    const resolution = await resolveShareSubjectInTx(tx, params);
+    if (!resolution.ok) return { ok: false, error: `session_access_${resolution.error}` };
+    const { subject } = resolution;
+    if (subject.kind === "team" && !params.hasExistingGrant && !params.removingExistingGrant
+        && subject.teamId !== params.admittedPrimaryTeamId) {
+        const team = await tx.team.findUniqueOrThrow({
+            where: { id: subject.teamId },
+            select: { id: true, authenticationPolicy: true },
+        });
+        const error = await qualifySessionAttachmentTeamInTx(tx, {
+            accountId: params.actorAccountId, team, authentication: params.authentication,
+        });
+        if (error) return { ok: false, error };
+    }
+    return resolution;
+}
+
+async function qualifySessionAttachmentTeamInTx(
+    tx: Tx,
+    input: Parameters<typeof qualifySessionTeamAuthenticationInTx>[1],
+): Promise<SessionAccessGrantErrorCode | null> {
+    const qualification = await qualifySessionTeamAuthenticationInTx(tx, input);
+    if (qualification.status === "satisfied") return null;
+    return projectMutationAdmissionError(
+        qualification.status === "authentication_required" ? "authentication_required" : "authentication_unavailable",
+    );
+}
+
 async function validateSessionContextTeamInTx(
     tx: Tx,
-    params: Readonly<{ actorAccountId: string; teamId: string }>,
-): Promise<SessionAccessGrantErrorCode | null> {
+    params: Readonly<{
+        actorAccountId: string;
+        teamId: string;
+        authentication: SessionAccessAuthentication;
+    }>,
+) {
     const team = await tx.team.findUnique({
         where: { id: params.teamId },
-        select: { id: true, archivedAt: true },
+        select: { id: true, authenticationPolicy: true, sessionCreationPolicy: true },
     });
-    if (!team) return "session_access_subject_not_found";
-    if (team.archivedAt !== null) return "session_access_subject_ineligible";
+    if (!team) return { ok: false, error: "session_access_subject_not_found" } as const;
     const membership = await tx.teamMembership.findUnique({
-        where: { teamId_accountId: { teamId: team.id, accountId: params.actorAccountId } },
-        select: { status: true },
+        where: {
+            teamId_accountId: { teamId: team.id, accountId: params.actorAccountId },
+            ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+        },
+        select: { id: true },
     });
-    if (membership?.status !== TeamMembershipStatus.active) {
-        return "session_access_subject_ineligible";
-    }
-    return null;
+    if (!membership) return { ok: false, error: "session_access_subject_ineligible" } as const;
+    const error = await qualifySessionAttachmentTeamInTx(tx, {
+        accountId: params.actorAccountId, team, authentication: params.authentication,
+    });
+    if (error) return { ok: false, error } as const;
+    return { ok: true, team } as const;
 }
 
 type InitialSessionAccessInput = Readonly<{
@@ -224,6 +286,11 @@ type InitialSessionAccessInput = Readonly<{
     sessionId: string;
     initialAccess: SessionInitialAccessMaterializedV1;
     authentication: SessionAccessAuthentication;
+    /** Supplied by the Layout-1 constructor for a row it just inserted. */
+    newborn?: Readonly<{
+        validatedAudience?: readonly string[];
+        session?: Readonly<{ accountId: string; primaryTeamId: string | null; encryptionMode: string }>;
+    }>;
 }>;
 
 /** A failed initial admission must unwind the newborn Session and all publications. */
@@ -237,18 +304,18 @@ export class SessionInitialAccessError extends Error {
 type InitialSessionAccessAdmission = Readonly<{
     ok: true;
     session: Readonly<{ accountId: string; primaryTeamId: string | null; encryptionMode: string }>;
-    primaryTeam: Readonly<{ sessionCreationPolicy: TeamSessionCreationPolicy; archivedAt: Date | null }> | null;
+    primaryTeam: Readonly<{ id: string; sessionCreationPolicy: TeamSessionCreationPolicy }> | null;
     resolved: readonly Readonly<{
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
     }>[];
     envelopeWrites: ReadonlyMap<string, Uint8Array<ArrayBuffer>>;
 }> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>;
 
-/** Pure creation admission, reused after terminal Account locking without applying grants. */
+/** Final creation admission. Materialization consumes these facts without a later permission read. */
 async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAccessInput): Promise<InitialSessionAccessAdmission> {
-    const session = await tx.session.findUnique({
+    const session = params.newborn?.session ?? await tx.session.findUnique({
         where: { id: params.sessionId },
         select: { accountId: true, primaryTeamId: true, encryptionMode: true },
     });
@@ -260,12 +327,15 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
             : null;
     if (sessionEncryptionMode === null) return { ok: false, error: "invalid_request" };
 
+    let primaryTeam: Extract<InitialSessionAccessAdmission, { ok: true }>["primaryTeam"] = null;
     if (session.primaryTeamId !== null) {
-        const contextError = await validateSessionContextTeamInTx(tx, {
+        const admission = await validateSessionContextTeamInTx(tx, {
             actorAccountId: params.creatorAccountId,
             teamId: session.primaryTeamId,
+            authentication: params.authentication,
         });
-        if (contextError) return { ok: false, error: contextError };
+        if (!admission.ok) return admission;
+        primaryTeam = admission.team;
     }
     if (session.accountId !== params.creatorAccountId) {
         return { ok: false, error: "session_initial_access_creator_mismatch" };
@@ -273,17 +343,19 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
 
     const grants = [...params.initialAccess.grants];
     const resolved: Array<{
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
     }> = [];
     const envelopeWrites = new Map<string, Uint8Array<ArrayBuffer>>();
     for (const grant of grants) {
-        const subject = await resolveSessionAccessGrantSubjectInTx(tx, {
+        const subject = await resolveSessionGrantSubjectInTx(tx, {
             actorAccountId: params.creatorAccountId,
-            sessionOwnerAccountId: session.accountId,
+            resourceOwnerAccountId: session.accountId,
             subject: grant.subject,
             hasExistingGrant: false,
+            authentication: params.authentication,
+            admittedPrimaryTeamId: primaryTeam?.id,
         });
         if (!subject.ok) return { ok: false, error: subject.error };
         const value = normalizeGrantValue(grant);
@@ -296,13 +368,11 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                     return { ok: false, error: "data_key_not_required" };
                 }
             } else {
-                const recipient = await tx.account.findUniqueOrThrow({
-                    where: { id: subject.subject.accountId },
-                    select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-                });
+                const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
+                if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
                 const admission = admitDirectSessionRecipientEnvelope({
                     sessionEncryptionMode,
-                    recipientReadiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient),
+                    recipientReadiness,
                     hasExistingEnvelope: false,
                     input: accountEnvelopeInput,
                 });
@@ -314,19 +384,13 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         }
         resolved.push({ subject: subject.subject, grant: value, accountEnvelopeInput });
     }
-    const primaryTeam = session.primaryTeamId
-        ? await tx.team.findUnique({
-            where: { id: session.primaryTeamId },
-            select: { sessionCreationPolicy: true, archivedAt: true },
-        })
-        : null;
     const primaryTeamGrant = resolved.find(
         (item) => item.subject.kind === "team" && item.subject.teamId === session.primaryTeamId,
     );
-    if (teamPolicyRequiresGrant(primaryTeam) && session.primaryTeamId) {
+    if (primaryTeam?.sessionCreationPolicy === TeamSessionCreationPolicy.team_required) {
         if (!primaryTeamGrant) {
             resolved.push({
-                subject: { kind: "team", teamId: session.primaryTeamId },
+                subject: { kind: "team", teamId: primaryTeam.id },
                 grant: applyRequiredTeamGrantFloor(null),
             });
         } else {
@@ -334,17 +398,14 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         }
     }
 
-    for (const item of resolved) {
-        const policyError = await enforceSessionGrantExternalSharingPolicyInTx(tx, {
-            actorAccountId: params.creatorAccountId,
-            primaryTeamId: session.primaryTeamId,
-            subject: item.subject,
-            previous: null,
-            next: item.grant,
-            authentication: params.authentication,
-        });
-        if (policyError) return { ok: false, error: policyError };
-    }
+    const policyError = await enforceSessionGrantIncreasesExternalSharingPolicyInTx(tx, {
+        actorAccountId: params.creatorAccountId,
+        primaryTeamId: session.primaryTeamId,
+        subjects: resolved.map(item => item.subject),
+        authentication: params.authentication,
+        qualifiedTeamId: primaryTeam?.id,
+    });
+    if (policyError) return { ok: false, error: policyError };
 
     return { ok: true, session, primaryTeam, resolved, envelopeWrites };
 }
@@ -361,46 +422,40 @@ export async function applyInitialSessionAccessInTx(
     const admission = await admitInitialSessionAccessInTx(tx, params);
     if (!admission.ok) return admission;
     const { session, primaryTeam, resolved, envelopeWrites } = admission;
-    if (params.initialAccess.grants.length > 0 || session.primaryTeamId !== null) {
-        beforeAccountChangePublication(tx, [params.creatorAccountId], async client => {
-            const current = await admitInitialSessionAccessInTx(client, params);
-            if (!current.ok) throw new SessionInitialAccessError(current.error);
-            // Policy changes may alter the implicit required grant/floor. Replay
-            // the whole materialization instead of committing the old grants.
-            if (!isDeepStrictEqual(current.resolved, resolved)
-                || teamPolicyRequiresGrant(current.primaryTeam) !== teamPolicyRequiresGrant(primaryTeam)) {
-                throw new TransactionReplayRequiredError("session-initial-access-admission-changed");
-            }
-        });
-    }
+    // A Team policy change after admission applies to the next birth. If its
+    // newly required floor is absent here, the owner can share this Session or
+    // the next Team policy apply supplies it; do not replay admitted work.
 
     // A private creation with no requested grants has no access transition to
     // publish. In particular, do not invalidate the owner's roster merely
     // because the owner is implicitly readable/manageable.
     if (resolved.length === 0) return { ok: true, effects: EMPTY_EFFECTS, directShares: [] };
 
-    const affected = new Set<string>();
-    for (const item of resolved) {
-        for (const accountId of await resolveAffectedAccountIdsInTx(tx, item.subject)) {
-            if (accountId !== session.accountId) affected.add(accountId);
+    const validatedAudience = params.newborn?.validatedAudience;
+    const affected = new Set(validatedAudience);
+    if (!validatedAudience) {
+        for (const { subject } of resolved) {
+            for (const accountId of await resolveAffectedAccountIdsInTx(tx, subject)) affected.add(accountId);
         }
     }
-    const before = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-        sessionId: params.sessionId,
-        accountIds: [...affected],
+    affected.delete(session.accountId);
+    const previous = params.newborn ? null : await resolveStructuralSessionAccessForAccountsInTx(tx, {
+        sessionId: params.sessionId, accountIds: [...affected],
     });
+    const effectiveAt = resolved.some(item => item.subject.kind !== "account")
+        ? await readTransactionDatabaseTime(tx) : undefined;
     const directShares: SessionAccessDirectShareRow[] = [];
     for (const item of resolved) {
         if (item.subject.kind === "account") {
-            directShares.push(await tx.sessionShare.create({
-                data: {
+            directShares.push(projectDirectSessionGrant(await tx.sessionGrant.create({
+                data: { principalKind: 'account',
                     sessionId: params.sessionId,
-                    sharedByUserId: params.creatorAccountId,
-                    sharedWithUserId: item.subject.accountId,
+                    createdByAccountId: params.creatorAccountId,
+                    accountId: item.subject.accountId,
                     accessLevel: item.grant.accessLevel as ShareAccessLevel,
                     canApprovePermissions: item.grant.canApprovePermissions,
                 },
-            }));
+            })));
             const encryptedDataKey = envelopeWrites.get(item.subject.accountId);
             if (encryptedDataKey) {
                 const envelopeWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
@@ -412,38 +467,49 @@ export async function applyInitialSessionAccessInTx(
                 if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
             }
         } else if (item.subject.kind === "team") {
-            await tx.sessionTeamGrant.create({
-                data: {
+            await tx.sessionGrant.create({
+                data: { principalKind: 'team', createdByAccountId: params.creatorAccountId,
                     sessionId: params.sessionId,
                     teamId: item.subject.teamId,
                     accessLevel: item.grant.accessLevel as ShareAccessLevel,
                     canApprovePermissions: item.grant.canApprovePermissions,
                     requiredByTeamPolicy: primaryTeam?.sessionCreationPolicy === TeamSessionCreationPolicy.team_required && item.subject.teamId === session.primaryTeamId,
-                    effectiveAt: await readTransactionDatabaseTime(tx),
+                    effectiveAt,
                 },
             });
         } else {
-            await tx.sessionGroupGrant.create({
-                data: {
+            await tx.sessionGrant.create({
+                data: { principalKind: 'group', createdByAccountId: params.creatorAccountId,
                     sessionId: params.sessionId,
                     teamGroupId: item.subject.groupId,
                     accessLevel: item.grant.accessLevel as ShareAccessLevel,
                     canApprovePermissions: item.grant.canApprovePermissions,
-                    effectiveAt: await readTransactionDatabaseTime(tx),
+                    effectiveAt,
                 },
             });
         }
     }
+    if (validatedAudience) {
+        // Use the existing effects fence to capture any recipients that joined
+        // after the birth census. It replays before publication for new Accounts.
+        const currentAudience = await acquireSessionAccessTransitionCursorLocksInTx(tx, [params.sessionId],
+            [session.accountId, ...affected]);
+        for (const accountId of currentAudience) {
+            if (accountId !== session.accountId) affected.add(accountId);
+        }
+    }
     const after = await resolveStructuralSessionAccessForAccountsInTx(tx, {
         sessionId: params.sessionId,
-        accountIds: [...affected],
+        accountIds: params.newborn ? [...affected, session.accountId] : [...affected],
     });
     const effects = await applyGrantTransitionEffectsInTx(tx, {
         sessionId: params.sessionId,
         actorAccountId: params.creatorAccountId,
         sessionOwnerAccountId: session.accountId,
-        before,
+        before: previous ?? new Map([...affected].map(accountId => [accountId, null] as const)),
         after,
+        currentRosterAccess: params.newborn ? after : undefined,
+        ...(validatedAudience ? { audienceFenced: true as const } : {}),
     });
     return { ok: true, effects, directShares };
 }
@@ -488,12 +554,12 @@ type StoredGrant = Readonly<{
 async function loadStoredGrantInTx(
     tx: Tx,
     sessionId: string,
-    subject: SessionAccessGrantSubject,
+    subject: ShareSubject,
 ): Promise<{ stored: StoredGrant | null; directShare: SessionAccessDirectShareRow | null }> {
     if (subject.kind === "account") {
-        const share = await tx.sessionShare.findUnique({
-            where: {
-                sessionId_sharedWithUserId: { sessionId, sharedWithUserId: subject.accountId },
+        const share = await tx.sessionGrant.findUnique({
+            where: { principalKind: 'account',
+                sessionId_accountId: { sessionId, accountId: subject.accountId },
             },
         });
         if (!share) return { stored: null, directShare: null };
@@ -503,18 +569,18 @@ async function loadStoredGrantInTx(
                 canApprovePermissions: share.canApprovePermissions,
                 requiredByTeamPolicy: false,
             },
-            directShare: share,
+            directShare: projectDirectSessionGrant(share),
         };
     }
     if (subject.kind === "team") {
-        const grant = await tx.sessionTeamGrant.findUnique({
-            where: { sessionId_teamId: { sessionId, teamId: subject.teamId } },
+        const grant = await tx.sessionGrant.findUnique({
+            where: { principalKind: 'team', sessionId_teamId: { sessionId, teamId: subject.teamId } },
             select: { accessLevel: true, canApprovePermissions: true, requiredByTeamPolicy: true },
         });
         return { stored: grant ?? null, directShare: null };
     }
-    const grant = await tx.sessionGroupGrant.findUnique({
-        where: { sessionId_teamGroupId: { sessionId, teamGroupId: subject.groupId } },
+    const grant = await tx.sessionGrant.findUnique({
+        where: { principalKind: 'group', sessionId_teamGroupId: { sessionId, teamGroupId: subject.groupId } },
         select: { accessLevel: true, canApprovePermissions: true },
     });
     return {
@@ -557,7 +623,8 @@ export async function teamsPolicyStillRequireGrants(tx: Tx, teamIds: readonly st
 
 async function resolveAffectedAccountIdsInTx(
     tx: Tx,
-    subject: SessionAccessGrantSubject,
+    subject: ShareSubject,
+    options?: Readonly<{ includeInactiveAccounts?: boolean }>,
 ): Promise<string[]> {
     if (subject.kind === "account") return [subject.accountId];
     return await resolveSubjectMemberAccountIdsInTx(
@@ -565,22 +632,23 @@ async function resolveAffectedAccountIdsInTx(
         subject.kind === "team"
             ? { kind: "team", teamId: subject.teamId }
             : { kind: "group", teamId: subject.teamId, groupId: subject.groupId },
+        options,
     );
 }
 
-/** Pure birth census; grant eligibility and envelope validation remain with the writer. */
-export async function readInitialSessionAccessAccountIdsInTx(tx: Tx, input: Readonly<{
+/** Admit retained members before the grant exists so reactivation waits behind the same fence. */
+export async function readInitialSessionAccessFenceAccountIdsInTx(tx: Tx, input: Readonly<{
     initialAccess?: SessionInitialAccessMaterializedV1;
     primaryTeamId?: string | null;
 }>): Promise<readonly string[]> {
     const subjects = (input.initialAccess?.grants ?? []).map(grant => grant.subject);
-    if (input.primaryTeamId && await teamPolicyStillRequiresGrant(tx, input.primaryTeamId)
-        && !subjects.some(subject => subject.kind === "team" && subject.teamId === input.primaryTeamId)) {
-        subjects.push({ kind: "team", teamId: input.primaryTeamId });
-    }
+    const primaryTeamId = input.primaryTeamId;
+    const hasExplicitPrimaryTeam = subjects.some(subject => subject.kind === "team" && subject.teamId === primaryTeamId);
+    const addRequiredPrimaryTeam = !!primaryTeamId && !hasExplicitPrimaryTeam && await teamPolicyStillRequiresGrant(tx, primaryTeamId);
+    if (addRequiredPrimaryTeam) subjects.push({ kind: "team", teamId: primaryTeamId });
     const accounts = new Set<string>();
     for (const subject of subjects) {
-        for (const accountId of await resolveAffectedAccountIdsInTx(tx, subject)) accounts.add(accountId);
+        for (const accountId of await resolveAffectedAccountIdsInTx(tx, subject, { includeInactiveAccounts: true })) accounts.add(accountId);
     }
     return [...accounts].sort();
 }
@@ -595,10 +663,12 @@ async function applyGrantTransitionEffectsInTx(
         before: ReadonlyMap<string, EffectiveSessionAccess | null>;
         after: ReadonlyMap<string, EffectiveSessionAccess | null>;
         directGrantChangedAccountId?: string;
+        currentRosterAccess?: ReadonlyMap<string, EffectiveSessionAccess | null>;
+        audienceFenced?: true;
     }>,
 ): Promise<SessionAccessGrantEffects> {
     const rosterManagerAccountIds = new Set<string>();
-    const currentAccess = await resolveStructuralSessionAccessForAccountsInTx(tx, {
+    const currentAccess = params.currentRosterAccess ?? await resolveStructuralSessionAccessForAccountsInTx(tx, {
         sessionId: params.sessionId,
         accountIds: await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: params.sessionId }),
     });
@@ -615,12 +685,58 @@ async function applyGrantTransitionEffectsInTx(
     return { ...effects, rosterManagerAccountIds: [...rosterManagerAccountIds], accountCursors };
 }
 
+/** Prepare and commit both consume the exact signed binding admitted by the Account owner. */
+async function readVerifiedSessionGrantRecipientInTx(
+    tx: Tx,
+    recipientAccountId: string,
+): Promise<PrepareSessionGrantRecipientResponseV1 | null> {
+    const proof = await readAccountPqRecipientEnrollmentInTx(tx, recipientAccountId);
+    return proof ? { recipientAccountId, recipientEd25519Pk: proof.binding.ed25519Pk, pqEnrollment: proof } : null;
+}
+
+export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<{
+    actorAccountId: string;
+    sessionId: string;
+    recipientAccountId: string;
+    authentication: SessionAccessAuthentication;
+}>): Promise<
+    | Readonly<{ ok: true; value: PrepareSessionGrantRecipientResponseV1 }>
+    | Readonly<{ ok: false; error: SessionAccessGrantErrorCode }>
+> {
+    const accessError = await assertSessionAccessManageAccessInTx(tx, params);
+    if (accessError) return { ok: false, error: accessError };
+    const session = await tx.session.findUnique({
+        where: { id: params.sessionId },
+        select: { accountId: true, primaryTeamId: true, encryptionMode: true },
+    });
+    if (!session) return { ok: false, error: "session_access_session_not_found" };
+    if (!pqcWriterActivationEnabled || session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+        sessionId: params.sessionId,
+        ownerAccountId: session.accountId,
+    })) return { ok: false, error: "recipient_key_unavailable" };
+
+    const subject = { kind: "account", accountId: params.recipientAccountId } as const;
+    const { stored } = await loadStoredGrantInTx(tx, params.sessionId, subject);
+    const resolution = await resolveSessionGrantSubjectInTx(tx, {
+        ...params, subject, resourceOwnerAccountId: session.accountId, hasExistingGrant: stored !== null,
+    });
+    if (!resolution.ok) return resolution;
+    if (!stored) {
+        const policyError = await enforceSessionGrantIncreasesExternalSharingPolicyInTx(tx, {
+            ...params, primaryTeamId: session.primaryTeamId, subjects: [resolution.subject],
+        });
+        if (policyError) return { ok: false, error: policyError };
+    }
+    const value = await readVerifiedSessionGrantRecipientInTx(tx, params.recipientAccountId);
+    return value ? { ok: true, value } : { ok: false, error: "recipient_key_unavailable" };
+}
+
 export async function putSessionAccessGrantInTx(
     tx: Tx,
     params: Readonly<{
         actorAccountId: string;
         sessionId: string;
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
         /** Verified request/runtime credential context supplied by the entry point. */
@@ -668,11 +784,12 @@ export async function putSessionAccessGrantInTx(
         params.subject,
     );
 
-    const resolution = await resolveSessionAccessGrantSubjectInTx(tx, {
+    const resolution = await resolveSessionGrantSubjectInTx(tx, {
         actorAccountId: params.actorAccountId,
-        sessionOwnerAccountId: session.accountId,
+        resourceOwnerAccountId: session.accountId,
         subject: params.subject,
         hasExistingGrant: stored !== null,
+        authentication: params.authentication,
     });
     if (!resolution.ok) return { ok: false, error: resolution.error };
     const subject = resolution.subject;
@@ -698,11 +815,9 @@ export async function putSessionAccessGrantInTx(
         if (delegation !== "allowed") {
             return {
                 ok: false,
-                error: delegation === "authentication_required"
-                    ? "session_access_authentication_required"
-                    : delegation === "authentication_unavailable"
-                        ? "session_access_authentication_unavailable"
-                        : "session_access_permission_delegation_forbidden",
+                error: delegation === "forbidden"
+                    ? "session_access_permission_delegation_forbidden"
+                    : projectMutationAdmissionError(delegation),
             };
         }
     }
@@ -722,6 +837,7 @@ export async function putSessionAccessGrantInTx(
 
     let storedEnvelope: Uint8Array | null = null;
     let envelopeToWrite: Uint8Array | null = null;
+    let suiteToWrite: "other" | undefined;
     if (subject.kind !== "account") {
         if (params.accountEnvelopeInput !== undefined) {
             return { ok: false, error: "invalid_request" };
@@ -738,18 +854,34 @@ export async function putSessionAccessGrantInTx(
             sessionId: params.sessionId,
             recipientAccountId: subject.accountId,
         });
-        const recipient = await tx.account.findUniqueOrThrow({
-            where: { id: subject.accountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+        const protectedOwner = pqcWriterActivationEnabled && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+            sessionId: params.sessionId, ownerAccountId: session.accountId,
         });
-        const envelopeAdmission = admitDirectSessionRecipientEnvelope({
+        if (!protectedOwner && storedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(storedEnvelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+            return { ok: false, error: "recipient_key_unavailable" };
+        }
+        const envelopeInput = {
             sessionEncryptionMode,
-            recipientReadiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient),
-            hasExistingEnvelope: storedEnvelope !== null && isStructurallyValidSessionDataKeyEnvelope(storedEnvelope),
+            hasExistingEnvelope: storedEnvelope !== null && isLegacyEncryptedDataKeyEnvelopeV1(storedEnvelope),
             input: params.accountEnvelopeInput,
-        });
+        } as const;
+        let envelopeAdmission: DirectSessionRecipientEnvelopeAdmission;
+        if (protectedOwner) {
+            const recipient = await readVerifiedSessionGrantRecipientInTx(tx, subject.accountId);
+            const verifiedOtherRecipientFingerprint = recipient
+                ? projectVerifiedOtherResourceRecipientV1(recipient.pqEnrollment.binding).bindingFingerprint
+                : null;
+            envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, verifiedOtherRecipientFingerprint });
+        } else {
+            const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.accountId);
+            if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
+            envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, recipientReadiness });
+        }
         if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
-        if (envelopeAdmission.outcome === "write") envelopeToWrite = decodeBase64(envelopeAdmission.encryptedDataKey);
+        if (envelopeAdmission.outcome === "write") {
+            envelopeToWrite = decodeBase64(envelopeAdmission.encryptedDataKey);
+            suiteToWrite = envelopeAdmission.suite;
+        }
     }
     const envelopeChanges = envelopeToWrite !== null && !sameEncryptedDataKey(storedEnvelope, envelopeToWrite);
     const valueChanges = stored === null
@@ -778,17 +910,17 @@ export async function putSessionAccessGrantInTx(
 
     let directShare: SessionAccessDirectShareRow | null = null;
     if (subject.kind === "account") {
-        directShare = await tx.sessionShare.upsert({
-            where: {
-                sessionId_sharedWithUserId: {
+        directShare = projectDirectSessionGrant(await tx.sessionGrant.upsert({
+            where: { principalKind: 'account',
+                sessionId_accountId: {
                     sessionId: params.sessionId,
-                    sharedWithUserId: subject.accountId,
+                    accountId: subject.accountId,
                 },
             },
-            create: {
+            create: { principalKind: 'account',
                 sessionId: params.sessionId,
-                sharedByUserId: params.actorAccountId,
-                sharedWithUserId: subject.accountId,
+                createdByAccountId: params.actorAccountId,
+                accountId: subject.accountId,
                 accessLevel: value.accessLevel as ShareAccessLevel,
                 canApprovePermissions: value.canApprovePermissions,
             },
@@ -796,7 +928,7 @@ export async function putSessionAccessGrantInTx(
                 accessLevel: value.accessLevel as ShareAccessLevel,
                 canApprovePermissions: value.canApprovePermissions,
             },
-        });
+        }));
         // Grant and envelope commit together, so a recipient never sees access
         // without the key the same request sealed for them, and a rejected
         // envelope rolls the grant back with it.
@@ -805,6 +937,7 @@ export async function putSessionAccessGrantInTx(
                 sessionId: params.sessionId,
                 recipientAccountId: subject.accountId,
                 encryptedDataKey: envelopeToWrite,
+                ...(suiteToWrite === undefined ? {} : { suite: suiteToWrite }),
                 // The transition effects below publish this recipient's change,
                 // including when only the envelope moved.
                 markRecipientChanged: false,
@@ -817,8 +950,8 @@ export async function putSessionAccessGrantInTx(
         // member's historical access, so it is not a last-modified timestamp. Insert
         // and update are separate statements precisely so no update path can touch it.
         if (stored === null) {
-            await tx.sessionTeamGrant.create({
-                data: {
+            await tx.sessionGrant.create({
+                data: { principalKind: 'team', createdByAccountId: params.actorAccountId,
                     sessionId: params.sessionId,
                     teamId: subject.teamId,
                     accessLevel: value.accessLevel as ShareAccessLevel,
@@ -828,8 +961,8 @@ export async function putSessionAccessGrantInTx(
                 },
             });
         } else {
-            await tx.sessionTeamGrant.update({
-                where: { sessionId_teamId: { sessionId: params.sessionId, teamId: subject.teamId } },
+            await tx.sessionGrant.update({
+                where: { principalKind: 'team', sessionId_teamId: { sessionId: params.sessionId, teamId: subject.teamId } },
                 data: {
                     accessLevel: value.accessLevel as ShareAccessLevel,
                     canApprovePermissions: value.canApprovePermissions,
@@ -838,8 +971,8 @@ export async function putSessionAccessGrantInTx(
             });
         }
     } else if (stored === null) {
-        await tx.sessionGroupGrant.create({
-            data: {
+        await tx.sessionGrant.create({
+            data: { principalKind: 'group', createdByAccountId: params.actorAccountId,
                 sessionId: params.sessionId,
                 teamGroupId: subject.groupId,
                 accessLevel: value.accessLevel as ShareAccessLevel,
@@ -848,8 +981,8 @@ export async function putSessionAccessGrantInTx(
             },
         });
     } else {
-        await tx.sessionGroupGrant.update({
-            where: {
+        await tx.sessionGrant.update({
+            where: { principalKind: 'group',
                 sessionId_teamGroupId: {
                     sessionId: params.sessionId,
                     teamGroupId: subject.groupId,
@@ -893,7 +1026,7 @@ export async function deleteSessionAccessGrantInTx(
     params: Readonly<{
         actorAccountId: string;
         sessionId: string;
-        subject: SessionAccessGrantSubject;
+        subject: ShareSubject;
         authentication: SessionAccessAuthentication;
     }>,
 ): Promise<DeleteSessionAccessGrantResult> {
@@ -914,12 +1047,12 @@ export async function deleteSessionAccessGrantInTx(
     if (!session) return { ok: false, error: "session_access_session_not_found" };
 
     if (params.subject.kind === "account") {
-        const identityError = validateSessionAccessGrantAccountSubjectIdentity({
+        const identityError = validateShareAccountSubjectIdentity({
             actorAccountId: params.actorAccountId,
-            sessionOwnerAccountId: session.accountId,
+            resourceOwnerAccountId: session.accountId,
             subjectAccountId: params.subject.accountId,
         });
-        if (identityError) return { ok: false, error: identityError };
+        if (identityError) return { ok: false, error: `session_access_${identityError}` };
     }
 
     const { stored, directShare } = await loadStoredGrantInTx(tx, params.sessionId, params.subject);
@@ -940,12 +1073,13 @@ export async function deleteSessionAccessGrantInTx(
     // eligibility, but it does not make the caller's subject claim authoritative.
     // Reuse the canonical subject resolver so owner/self direct grants and a
     // mismatched Group parent Team cannot bypass the sole grant writer.
-    const resolution = await resolveSessionAccessGrantSubjectInTx(tx, {
+    const resolution = await resolveSessionGrantSubjectInTx(tx, {
         actorAccountId: params.actorAccountId,
-        sessionOwnerAccountId: session.accountId,
+        resourceOwnerAccountId: session.accountId,
         subject: params.subject,
         hasExistingGrant: true,
         removingExistingGrant: true,
+        authentication: params.authentication,
     });
     if (!resolution.ok) return { ok: false, error: resolution.error };
     const subject = resolution.subject;
@@ -963,21 +1097,21 @@ export async function deleteSessionAccessGrantInTx(
     });
 
     if (subject.kind === "account") {
-        await tx.sessionShare.delete({
-            where: {
-                sessionId_sharedWithUserId: {
+        await tx.sessionGrant.delete({
+            where: { principalKind: 'account',
+                sessionId_accountId: {
                     sessionId: params.sessionId,
-                    sharedWithUserId: subject.accountId,
+                    accountId: subject.accountId,
                 },
             },
         });
     } else if (subject.kind === "team") {
-        await tx.sessionTeamGrant.delete({
-            where: { sessionId_teamId: { sessionId: params.sessionId, teamId: subject.teamId } },
+        await tx.sessionGrant.delete({
+            where: { principalKind: 'team', sessionId_teamId: { sessionId: params.sessionId, teamId: subject.teamId } },
         });
     } else {
-        await tx.sessionGroupGrant.delete({
-            where: {
+        await tx.sessionGrant.delete({
+            where: { principalKind: 'group',
                 sessionId_teamGroupId: {
                     sessionId: params.sessionId,
                     teamGroupId: subject.groupId,
@@ -1045,8 +1179,8 @@ export async function setSessionAccessContextInTx(
     });
     if (!session) return { ok: false, error: "session_access_session_not_found" };
 
-    const markerState = await tx.sessionTeamGrant.findMany({
-        where: { sessionId: params.sessionId, requiredByTeamPolicy: true },
+    const markerState = await tx.sessionGrant.findMany({
+        where: { principalKind: 'team', sessionId: params.sessionId, requiredByTeamPolicy: true },
         select: { teamId: true },
     });
     if (session.primaryTeamId !== params.primaryTeamId
@@ -1062,20 +1196,17 @@ export async function setSessionAccessContextInTx(
         canApprovePermissions: boolean;
     }> | null = null;
     if (params.primaryTeamId !== null) {
-        const contextError = await validateSessionContextTeamInTx(tx, {
+        const admission = await validateSessionContextTeamInTx(tx, {
             actorAccountId: params.actorAccountId,
             teamId: params.primaryTeamId,
+            authentication: params.authentication,
         });
-        if (contextError) return { ok: false, error: contextError };
-        const team = await tx.team.findUniqueOrThrow({
-            where: { id: params.primaryTeamId },
-            select: { sessionCreationPolicy: true },
-        });
+        if (!admission.ok) return admission;
 
-        targetTeamRequired = team.sessionCreationPolicy === TeamSessionCreationPolicy.team_required;
+        targetTeamRequired = admission.team.sessionCreationPolicy === TeamSessionCreationPolicy.team_required;
         if (targetTeamRequired) {
-            targetTeamGrant = await tx.sessionTeamGrant.findUnique({
-                where: { sessionId_teamId: { sessionId: params.sessionId, teamId: params.primaryTeamId } },
+            targetTeamGrant = await tx.sessionGrant.findUnique({
+                where: { principalKind: 'team', sessionId_teamId: { sessionId: params.sessionId, teamId: params.primaryTeamId } },
                 select: { accessLevel: true, canApprovePermissions: true },
             });
         }
@@ -1087,6 +1218,7 @@ export async function setSessionAccessContextInTx(
             sessionId: params.sessionId,
             primaryTeamId: params.primaryTeamId,
             authentication: params.authentication,
+            qualifiedTeamId: params.primaryTeamId ?? undefined,
         });
         if (externalPolicyError) return { ok: false, error: externalPolicyError };
     }
@@ -1098,7 +1230,22 @@ export async function setSessionAccessContextInTx(
     const changed = session.primaryTeamId !== params.primaryTeamId
         || !markerAlreadyCorrect
         || requiredGrantNeedsFloor;
-    if (!changed) return { ok: true, changed: false, primaryTeamId: session.primaryTeamId };
+    const readResult = async (): Promise<SetSessionAccessContextResult> => {
+        const rows = await tx.sessionGrant.findMany({
+            where: { sessionId: params.sessionId, principalKind: "team" },
+            select: { team: { select: { id: true, name: true } }, accessLevel: true },
+            orderBy: { teamId: "asc" },
+        });
+        return {
+            ok: true,
+            changed,
+            primaryTeamId: params.primaryTeamId,
+            teamGrants: rows.flatMap(({ team, accessLevel }) => team
+                ? [{ teamId: team.id, name: team.name, accessLevel }]
+                : []),
+        };
+    };
+    if (!changed) return await readResult();
 
     const affectedAccountIds = new Set(
         await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: params.sessionId }),
@@ -1118,8 +1265,8 @@ export async function setSessionAccessContextInTx(
     });
 
     await tx.session.update({ where: { id: params.sessionId }, data: { primaryTeamId: params.primaryTeamId } });
-    await tx.sessionTeamGrant.updateMany({
-        where: {
+    await tx.sessionGrant.updateMany({
+        where: { principalKind: 'team',
             sessionId: params.sessionId,
             requiredByTeamPolicy: true,
             ...(targetTeamRequired && params.primaryTeamId !== null
@@ -1132,8 +1279,8 @@ export async function setSessionAccessContextInTx(
         const key = { sessionId: params.sessionId, teamId: params.primaryTeamId };
         const requiredGrant = applyRequiredTeamGrantFloor(targetTeamGrant);
         if (targetTeamGrant === null) {
-            await tx.sessionTeamGrant.create({
-                data: {
+            await tx.sessionGrant.create({
+                data: { principalKind: 'team', createdByAccountId: params.actorAccountId,
                     ...key,
                     accessLevel: requiredGrant.accessLevel as ShareAccessLevel,
                     canApprovePermissions: requiredGrant.canApprovePermissions,
@@ -1142,8 +1289,8 @@ export async function setSessionAccessContextInTx(
                 },
             });
         } else {
-            await tx.sessionTeamGrant.update({
-                where: { sessionId_teamId: key },
+            await tx.sessionGrant.update({
+                where: { principalKind: 'team', sessionId_teamId: key },
                 data: {
                     ...(targetTeamGrant.accessLevel === ShareAccessLevel.view
                         ? {
@@ -1168,24 +1315,30 @@ export async function setSessionAccessContextInTx(
         before,
         after,
     });
-    return { ok: true, changed: true, primaryTeamId: params.primaryTeamId };
+    return await readResult();
 }
 
-/** Entry discovery and cleanup share the authored-or-received retained-share predicate. */
-export function readSessionAccessGrantsForAccountErasureInTx(tx: Tx, accountId: string) {
-    return tx.sessionShare.findMany({
+/**
+ * Entry discovery and cleanup share the retained-share predicate: direct grants
+ * this Account received, and grants of every principal kind it authored.
+ */
+export async function readSessionAccessGrantsForAccountErasureInTx(tx: Tx, accountId: string) {
+    const shares = await tx.sessionGrant.findMany({
         where: {
-            OR: [{ sharedByUserId: accountId }, { sharedWithUserId: accountId }],
-            session: { accountId: { not: accountId } },
+            OR: [{ createdByAccountId: accountId }, { principalKind: 'account', accountId: accountId }],
         },
         select: {
             id: true,
             sessionId: true,
-            sharedWithUserId: true,
+            principalKind: true,
+            accountId: true,
             session: { select: { accountId: true } },
         },
         orderBy: [{ sessionId: "asc" }, { id: "asc" }],
     });
+    // Filter only this Account's grant results: a relational owner inequality
+    // lets PostgreSQL drive the join from unrelated Home Sessions instead.
+    return shares.filter(share => share.session.accountId !== accountId);
 }
 
 /**
@@ -1193,8 +1346,9 @@ export function readSessionAccessGrantsForAccountErasureInTx(tx: Tx, accountId: 
  * authored on surviving Sessions. The physical Account-erasure owner supplies the
  * admission and transaction; this is not a manager-authorized grant API.
  *
- * `sharedByUserId` remains non-null compatibility provenance, so each retained
- * grant moves to its own Session owner without changing access or key material.
+ * The creator column is provenance with a RESTRICT Account FK, so each retained
+ * grant (direct, Team or Group) moves to its own Session owner without changing
+ * access or key material.
  * Owned Sessions retain their grants until the Session-deletion lifecycle gathers
  * its recipients and cascades them. Access logs keep their existing cascade and
  * Account-erasure policies.
@@ -1214,17 +1368,26 @@ export async function eraseSessionAccessGrantsForAccountInTx(
         [...new Set(capturedShares.map(share => share.sessionId))], [params.accountId]);
     const shares = await readShares();
     for (const share of shares) {
-        const accountIds = [share.sharedWithUserId];
+        if (share.principalKind !== 'account') {
+            // Reassigning a Team or Group grant's creator changes no one's access.
+            await tx.sessionGrant.update({
+                where: { id: share.id },
+                data: { createdByAccountId: share.session.accountId },
+            });
+            continue;
+        }
+        const sharedWithUserId = share.accountId!;
+        const accountIds = [sharedWithUserId];
         const before = await resolveStructuralSessionAccessForAccountsInTx(tx, {
             sessionId: share.sessionId,
             accountIds,
         });
-        if (share.sharedWithUserId === params.accountId) {
-            await tx.sessionShare.delete({ where: { id: share.id } });
+        if (sharedWithUserId === params.accountId) {
+            await tx.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         } else {
-            await tx.sessionShare.update({
-                where: { id: share.id },
-                data: { sharedByUserId: share.session.accountId },
+            await tx.sessionGrant.update({
+                where: { principalKind: 'account', id: share.id },
+                data: { createdByAccountId: share.session.accountId },
             });
         }
         const after = await resolveStructuralSessionAccessForAccountsInTx(tx, {
@@ -1237,7 +1400,7 @@ export async function eraseSessionAccessGrantsForAccountInTx(
             sessionOwnerAccountId: share.session.accountId,
             before,
             after,
-            directGrantChangedAccountId: share.sharedWithUserId,
+            directGrantChangedAccountId: sharedWithUserId,
         });
     }
 }

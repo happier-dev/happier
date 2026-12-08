@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { isDeepStrictEqual } from 'node:util';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeHomeQrBindingProofV2, tryWriteServerEnabledBitInPlace, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computeHomeQrBindingProofV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
+import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -16,8 +18,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { installAccountCommonModuleMocks } from '../../account/accountTestHelpers';
 
 const modalMocks = vi.hoisted(() => ({ alertAsync: vi.fn(async () => {}) }));
-const clipboardMocks = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_value: string) => {}) }));
-vi.mock('expo-clipboard', () => clipboardMocks);
+const writeClipboard = vi.fn(async (_value: string) => {});
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@shopify/react-native-skia', async () =>
@@ -236,7 +237,7 @@ describe('AddPhoneSettingsView', () => {
         await homes.reset();
         localStorage?.restore();
         localStorage = null;
-        clipboardMocks.setStringAsync.mockClear();
+        writeClipboard.mockClear();
         modalMocks.alertAsync.mockClear();
     });
 
@@ -327,6 +328,7 @@ describe('AddPhoneSettingsView', () => {
     });
 
     it('keeps the pairing link behind disclosure and copies it without exposing the secret in a success modal', async () => {
+        installBrowserClipboardBoundary(writeClipboard);
         const screen = await renderPhone();
         expect(screen.findAllByTestId('add-phone-pairing-link').length).toBe(0);
         expect(screen.findByTestId('add-phone-pairing-link-details')?.props.accessibilityState).toMatchObject({ expanded: false });
@@ -334,14 +336,22 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('add-phone-pairing-link') !== null).toBe(true);
         expect(screen.findByTestId('add-phone-pairing-link-details')?.props.accessibilityState).toMatchObject({ expanded: true });
         expect(screen.getTextContent().includes('connect.pairingLinkSecurityWarning')).toBe(true);
+        const field = screen.findByTestId('add-phone-pairing-link-value');
+        expect(field?.props.editable).toBe(false);
+        expect(field?.props.multiline).not.toBe(true);
         await screen.pressByTestIdAsync('add-phone-pairing-link-copy');
-        expect(clipboardMocks.setStringAsync.mock.calls.length).toBe(1);
-        expect(parseHomeQrInviteDeepLink(String(clipboardMocks.setStringAsync.mock.calls[0]?.[0]))?.invite.v === 2).toBe(true);
+        expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(field?.props.value);
+        expect(parseHomeQrInviteDeepLink(String(writeClipboard.mock.calls[0]?.[0]))?.invite.v === 2).toBe(true);
         expect(modalMocks.alertAsync).not.toHaveBeenCalledWith('common.success', 'common.copied');
         expect(screen.findByTestId('add-phone-pairing-link-copy-feedback') !== null).toBe(true);
     });
 
     it('automatically completes the captured Home once with no code or direct-QR decision UI', async () => {
+        for (const method of ['any', 'timeout'] as const) {
+            const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, method);
+            Reflect.deleteProperty(AbortSignal, method);
+            onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, method, nativeStatic); });
+        }
         accountApprovalResponse = { status: 409, body: { error: 'already_completed' } };
         const screen = await renderPhone();
         const { invite, requester } = await requestPhone(screen);
@@ -362,14 +372,14 @@ describe('AddPhoneSettingsView', () => {
             disclosedCredential: Boolean(connection && JSON.stringify(body ?? {}).includes(connection.credentials.token)),
         }).toEqual({ matchingHome: true, authenticated: true, matchingPair: true, matchingRequester: true,
             matchingIdentity: true, correctResponseKind: true, hasSealedResponse: true, disclosedCredential: false });
-        const { inspectTerminalProvisioningV3Payload } = await import('@happier-dev/protocol');
+        const { inspectTerminalProvisioningV3Payload} = await import('@happier-dev/protocol/crypto/terminalProvisioningV2');
         expect(inspectTerminalProvisioningV3Payload(decodeBase64(String(body?.response)))?.type).toBe('tokenOnly');
         expect(requestsFor('/v1/auth/pairing/consume').length).toBe(0);
         expect(requestsFor('/v1/auth/account/response').length).toBe(1);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
     });
 
-    it('does not complete with a replacement Account after captured Home credentials retire', async () => {
+    it('cancels the invite without approving after the captured Home Account retires', async () => {
         const screen = await renderPhone();
         const captured = captureActiveServerAccountScopeLifetime();
         expect(captured?.isCurrent()).toBe(true);
@@ -377,16 +387,20 @@ describe('AddPhoneSettingsView', () => {
         expect(profiles.areServerProfileIdentifiersEquivalent(captured?.scope.serverId ?? '', focusedHome.serverIdentityId)).toBe(true);
         currentnessGate = new Promise<void>(resolve => { releaseCurrentness = resolve; });
         const initialReads = currentnessReads;
-        await requestPhone(screen);
+        const { invite } = await requestPhone(screen);
         await waitForHomeGovernance(() => expect(currentnessReads > initialReads).toBe(true));
         await homes.switchAccount(focusedHome.profileId, 'replacement-phone-account', { currentAccount: true });
         expect(captured?.isCurrent()).toBe(false);
         const replacement = captureActiveServerAccountScopeLifetime();
         expect(replacement?.isCurrent()).toBe(true);
         expect(replacement?.scope.accountId).toBe('replacement-phone-account');
-        releaseCurrentness?.();
-        currentnessGate = null;
-        await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-invalid-request') !== null).toBe(true));
+        await act(async () => {
+            releaseCurrentness?.();
+            currentnessGate = null;
+            await waitForHomeGovernance(() => expect(requestsFor('/v1/auth/pairing/consume')).toMatchObject([
+                { serverId: focusedHome.profileId, input: { pairId: invite.pairId, intent: 'cancel' } },
+            ]));
+        });
         expect(requestsFor('/v1/auth/account/response').length).toBe(0);
         expect(screen.findByTestId('add-phone-complete') === null).toBe(true);
         expect(screen.findByTestId('add-phone-pairing-link') === null).toBe(true);
@@ -404,6 +418,7 @@ describe('AddPhoneSettingsView', () => {
     });
 
     it('omits only the QR image and keeps the exact link behind disclosure when the invite exceeds QR capacity', async () => {
+        installBrowserClipboardBoundary(writeClipboard);
         const serverUrl = `https://large-add-phone-${fixtureSequence + 1}.example.test`;
         const descriptor: HomeConnectionDescriptorV1 = { v: 1, homeServerIdentityId: `srv_large_add_phone_${fixtureSequence + 1}`,
             canonicalServerUrl: serverUrl, revision: 1, endpoints: [
@@ -423,8 +438,8 @@ describe('AddPhoneSettingsView', () => {
         await screen.pressByTestIdAsync('add-phone-pairing-link-details');
         expect(screen.getTextContent().includes('connect.pairingLinkSecurityWarning')).toBe(true);
         await screen.pressByTestIdAsync('add-phone-pairing-link-copy');
-        expect(clipboardMocks.setStringAsync.mock.calls.length).toBe(1);
-        const parsed = parseHomeQrInviteDeepLink(String(clipboardMocks.setStringAsync.mock.calls[0]?.[0]));
+        expect(writeClipboard).toHaveBeenCalledOnce();
+        const parsed = parseHomeQrInviteDeepLink(String(writeClipboard.mock.calls[0]?.[0]));
         expect(isDeepStrictEqual(parsed?.invite.home, descriptor)).toBe(true);
         await screen.pressByTestIdAsync('add-phone-cancel');
         expectCancellation();

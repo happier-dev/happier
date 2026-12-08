@@ -5,7 +5,8 @@ import { useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { Metadata } from '@happier-dev/session-core/state';
-import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import { getSessionWorkContext, type PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import { useSessionSelector } from '@/sync/store/hooks';
 
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { PermissionFooter } from '@/components/tools/shell/permissions/PermissionFooter';
@@ -13,6 +14,7 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 import { t } from '@/text';
 import { usePermissionPromptModel } from '@/components/tools/shell/permissions/presentation/usePermissionPromptModel';
+import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
 import { McpToolDecisionBadges } from '@/components/settings/mcpServers/tools/McpToolDecisionBadges';
@@ -21,7 +23,8 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlineBody';
+import { CommandViewPresentationProvider } from '@/components/sessions/transcript/CommandView';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import {
     resolveToolViewDetailLevelDefaultForChromeMode,
@@ -58,6 +61,11 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         scope: scopeResolution.kind === 'bound' ? scopeResolution.scope : null });
     const headerText = model.headerText;
     const mcp = model.mcp ?? null;
+    // What is asked ("Edit: src/billing/webhooks.ts", "Run: …"), from the one request-summary owner; a
+    // request that only has the generic line keeps the tool's own title.
+    const headline = React.useMemo(() => formatPermissionRequestDisplayHeadline({
+        toolName: props.request.tool, toolInput: props.request.arguments, metadata: props.metadata }),
+    [props.metadata, props.request.arguments, props.request.tool]);
     const mcpFacts = React.useMemo(() => mcp ? { unrepresentable: null, rows: mcp.argumentFacts.map(fact => ({
         kind: 'value' as const, path: fact.key, title: fact.label, value: fact.value })) } : null, [mcp]);
     const mcpEffect = mcp?.badges.includes('destructive') ? 'destructive' as const : mcp?.badges.includes('read_only') ? 'read' as const : null;
@@ -110,16 +118,36 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             : previewDetailLevel;
     const isPreviewVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
 
+    // Who is asking and where ("Codex · nl2"), from the Work byline owner, so the card names its subject
+    // on every width even when the command preview is hidden (lab mb B: "{Agent} wants to … on {machine}").
+    const contextServerId = props.serverId ?? transcriptSource.serverId ?? null;
+    const workContext = useSessionSelector(props.sessionId ?? '', contextServerId,
+        session => session ? getSessionWorkContext(session, contextServerId) : null);
+    const origin = props.request.nativeChoices?.origin;
+    const fromSubagent = origin !== undefined && (origin.subagentLabel !== undefined || origin.subagentId !== undefined || origin.sessionId !== props.sessionId);
     const effectiveSubtitle = React.useMemo(() => {
-        const subtitle = headerText.subtitle;
-        if (!subtitle) return null;
-        if (!isPreviewVisible) return subtitle;
-        const normalizedLower = headerText.normalizedToolName.trim().toLowerCase();
-        const isShellTool = normalizedLower === 'bash' || normalizedLower === 'execute' || normalizedLower === 'shell' || normalizedLower === 'codexbash';
-        // The question card's own body already leads with the question and its header.
-        const isQuestionTool = normalizedLower === 'askuserquestion';
-        return isShellTool || isQuestionTool ? null : subtitle;
-    }, [headerText.normalizedToolName, headerText.subtitle, isPreviewVisible]);
+        const subtitle = (() => {
+            if (mcp) return mcp.serverTitle;
+            const base = headerText.subtitle;
+            if (!base) return null;
+            if (!isPreviewVisible) return base;
+            const normalizedLower = headerText.normalizedToolName.trim().toLowerCase();
+            const isShellTool = normalizedLower === 'bash' || normalizedLower === 'execute' || normalizedLower === 'shell' || normalizedLower === 'codexbash';
+            // The question card's own body already leads with the question and its header.
+            const isQuestionTool = normalizedLower === 'askuserquestion';
+            return isShellTool || isQuestionTool ? null : base;
+        })();
+        // A subagent's request names the subagent first (lab mb B `mbAppr:child`).
+        if (!fromSubagent) return [workContext, subtitle].filter(Boolean).join(' · ') || null;
+        return t('capabilities.session.toolAsk.fromSubagent', { subtitle: subtitle ?? '', subagent: origin?.subagentLabel }).replace(/\s*·\s*$/, '');
+    }, [fromSubagent, origin?.subagentLabel, mcp?.serverTitle, headerText.normalizedToolName, headerText.subtitle, isPreviewVisible, workContext]);
+    // The viewer's availability is the caller-specific projection on the pending request, never re-decided here.
+    const nativeChoiceAvailability = props.request.nativeChoiceAvailability;
+    const permissionOwnerLabel = props.request.permissionOwnerLabel;
+    const footerPermission = React.useMemo(() => nativeChoiceAvailability || permissionOwnerLabel
+        ? { ...model.tool.permission, ...(nativeChoiceAvailability ? { nativeChoiceAvailability } : {}),
+            ...(permissionOwnerLabel ? { permissionOwnerLabel } : {}) } : model.tool.permission,
+    [model.tool.permission, nativeChoiceAvailability, permissionOwnerLabel]);
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const chrome = props.chrome ?? 'card';
@@ -131,8 +159,10 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     return (
         <ApprovalPromptChrome
             testID="permission-prompt-card"
-            title={mcp ? mcp.title : headerText.title}
-            subtitle={mcp ? mcp.serverTitle : effectiveSubtitle}
+            // An agent's ask the person did not start: the shared needs-you edge, for whoever can answer it.
+            tone={props.canApprovePermissions ? 'attention' : 'neutral'}
+            title={headline ?? (mcp ? mcp.title : headerText.title)}
+            subtitle={effectiveSubtitle}
             titleNumberOfLines={1}
             subtitleNumberOfLines={2}
             icon="lock"
@@ -168,7 +198,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                         : { executionRun: props.executionRun })}
                     embedded={true}
                     alignFirstButtonToStart={true}
-                    permission={model.tool.permission}
+                    permission={footerPermission}
                     serverId={props.serverId}
                     toolName={props.request.tool}
                     toolInput={props.request.arguments}
@@ -194,7 +224,9 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     ) : null}
                 </View>
             ) : isPreviewVisible ? (
-                <ToolInlineBody
+                // In the composer tray a command is one quiet line; the card keeps the full command.
+                <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
+                <LazyToolInlineBody
                     mode="timeline"
                     tool={model.tool}
                     normalizedToolName={headerText.normalizedToolName}
@@ -211,6 +243,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     sectionSpacing="compact"
                     setHeaderActions={setHeaderActions}
                 />
+                </CommandViewPresentationProvider>
             ) : null}
         </ApprovalPromptChrome>
     );

@@ -1,0 +1,3128 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import tweetnacl from 'tweetnacl';
+import type { Socket } from 'socket.io';
+import {
+    AutomationRunCauseSchema,
+    deriveSessionCreationTagV1,
+    materializeWorkflowAcceptedSnapshotV1,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    serializeAutomationRunExecutionRecipeV1,
+    AutomationRunExecutionInputV1Schema,
+    AutomationV3WorkerClaimResponseSchema,
+    deriveAccountMachineKeyFromRecoverySecret,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+} from "@happier-dev/protocol";
+import { decodeBase64 } from 'privacy-kit';
+import { AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+    AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
+
+import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { AutomationValidationError } from "./automationValidation";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { admitAutomationRunTx } from './automationRunAdmissionService';
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
+import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { admitWorkflowRun, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+
+import {
+    claimAutomationRun,
+    heartbeatAutomationRun,
+    toAutomationV3WorkerClaimResponse,
+} from "./automationClaimService";
+import { listDaemonAssignments, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
+import { encodeAutomationRunCause } from "./automationRunCauseCodec";
+import {
+    automationAccountCurrentnessSelect,
+    deriveAutomationAccountCurrentnessWitness,
+} from "./automationAccountCurrentness";
+import {
+    deleteAutomation,
+    setAutomationEnabled,
+    updateAutomation,
+} from "./automationCrudService";
+import {
+    cancelAutomationRun,
+    failAutomationRun,
+    startAutomationRun,
+    succeedAutomationRun,
+} from "./automationRunService";
+
+const TEST_TEMPLATE_ENVELOPE = JSON.stringify({
+    kind: "happier_automation_template_encrypted_v1",
+    payloadCiphertext: "ciphertext-base64",
+});
+
+function strictE2eeRecipeForAssignments(assignmentMachineIds: readonly string[]): string {
+    const serialized = serializeAutomationRunExecutionRecipeV1({
+        v: 1,
+        templateVersion: 1,
+        assignmentMachineIds: [...assignmentMachineIds],
+        template: { t: "encrypted", c: "test-frozen-template" },
+        triggerEvidence: null,
+        target: {
+            kind: "newSession",
+            spawn: {
+                executionTarget: { serverId: "server", machineId: "machine" },
+                directory: { kind: "path", path: "/tmp/automation-claim-test" },
+                agentTarget: {
+                    kind: "agent",
+                    identity: { pluginId: "happier.agent.codex", localId: "codex" },
+                },
+            },
+        },
+    });
+    if (serialized.kind !== "available") {
+        throw new Error("Failed to construct strict Automation Run test recipe");
+    }
+    return serialized.serialized;
+}
+
+function strictPlainRecipeForAssignments(assignmentMachineIds: readonly string[]): string {
+    const serialized = serializeAutomationRunExecutionRecipeV1({
+        v: 1,
+        templateVersion: 1,
+        assignmentMachineIds: [...assignmentMachineIds],
+        template: { t: "plain", v: { v: 1, prompt: "Run the frozen task." } },
+        triggerEvidence: null,
+        target: {
+            kind: "newSession",
+            spawn: {
+                executionTarget: { serverId: "server", machineId: "machine" },
+                directory: { kind: "path", path: "/tmp/automation-claim-test" },
+                agentTarget: {
+                    kind: "agent",
+                    identity: { pluginId: "happier.agent.codex", localId: "codex" },
+                },
+            },
+        },
+    });
+    if (serialized.kind !== "available") {
+        throw new Error("Failed to construct strict plain Automation Run test recipe");
+    }
+    return serialized.serialized;
+}
+
+async function createAccountWithMachine(
+    machineId: string,
+    encryptionMode: "plain" | "e2ee" = "e2ee",
+): Promise<{ accountId: string }> {
+    const account = await db.account.create({
+        data: {
+            ...createSignedAccountContentBinding(),
+            encryptionMode,
+        },
+        select: { id: true },
+    });
+    await db.machine.create({
+        data: {
+            id: machineId,
+            accountId: account.id,
+            metadata: "{}",
+        },
+    });
+    return { accountId: account.id };
+}
+
+async function createAutomationWithAssignments(params: {
+    accountId: string;
+    machineIds: string[];
+    name: string;
+}) {
+    const automation = await db.automation.create({
+        data: {
+            accountId: params.accountId,
+            name: params.name,
+            enabled: true,
+            targetType: "new_session",
+            templateCiphertext: TEST_TEMPLATE_ENVELOPE,
+            templateVersion: 1,
+            triggers: {
+                create: {
+                    kind: "schedule",
+                    scheduleKind: "interval",
+                    everyMs: 60_000,
+                },
+            },
+            assignments: {
+                create: params.machineIds.map((machineId) => ({
+                    machineId,
+                    enabled: true,
+                    priority: 0,
+                })),
+            },
+        },
+        select: { id: true, triggers: { select: { id: true } } },
+    });
+    return { id: automation.id, triggerId: automation.triggers[0]!.id };
+}
+
+async function publishInstalledTestMachine(machineId: string) {
+    const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId },
+        select: { account: { select: { encryptionMode: true } } } });
+    await db.machine.update({ where: { id: machineId }, data: { installationId: randomUUID(),
+        ...(machine.account.encryptionMode === 'plain' ? {
+            metadata: encodePlainMachineStoredContent({ host: 'test', platform: 'linux', happyCliVersion: '0.3.0',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } : { metadata: 'encrypted-machine-metadata', dataEncryptionKey: null }),
+    } });
+}
+
+function scheduleRunCause(triggerId: string) {
+    const occurredAt = new Date();
+    return {
+        triggerId,
+        causeKind: "trigger" as const,
+        causeTriggerKind: "schedule" as const,
+        causeTriggerRevision: 0,
+        causeOccurredAt: occurredAt,
+        causeScheduledFor: occurredAt,
+        occurrenceKey: createHash("sha256")
+            .update(`test-schedule:${randomUUID()}`, "utf8")
+            .digest("base64url"),
+    };
+}
+
+function frozenRunAssignments(machineIds: readonly string[]) {
+    return {
+        create: machineIds.map((machineId) => ({ machineId, priority: 0 })),
+    };
+}
+
+/**
+ * A signed receipt persists exactly its ownership/proof facts, expiry, and the
+ * strict claim result. The claimed Run identity, its attempt, and the
+ * currentness projection all live inside that strict result, so a shadow
+ * column would be a second, divergable owner of the same committed fact.
+ */
+const AUTOMATION_CLAIM_RECEIPT_PERSISTED_COLUMNS = [
+    "accountId",
+    "claimResultJson",
+    "createdAt",
+    "expiresAt",
+    "id",
+    "machineId",
+    "machineInstallationId",
+] as const;
+
+async function readSignedClaimReceiptRow(params: Readonly<{
+    accountId: string;
+    machineId: string;
+}>) {
+    const row = await db.automationWorkerClaimReceipt.findFirstOrThrow({
+        where: { accountId: params.accountId, machineId: params.machineId },
+    });
+    expect(Object.keys(row).sort())
+        .toEqual([...AUTOMATION_CLAIM_RECEIPT_PERSISTED_COLUMNS]);
+    return row;
+}
+
+describe("automationClaimService (integration)", () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+
+    it("claims High before older Normal runs and releases a capped rule's queued work after settlement", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await publishInstalledTestMachine(machineId);
+        const createRule = async (name: string) => {
+            const rule = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name });
+            await db.automation.update({ where: { id: rule.id }, data: {
+                targetType: null, workflowDefinitionId: "builtin:keep-going",
+                templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+            } });
+            return rule;
+        };
+        const normal = await createRule("Normal");
+        const urgent = await createRule("Urgent");
+        await updateAutomation({ accountId, automationId: urgent.id, expectedTemplateVersion: 1,
+            input: { priority: "high", maxConcurrentRuns: 1 } });
+        const admit = async (rule: typeof normal, now: Date) => {
+            const result = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
+                recipeFeaturePolicy: { workflowsEnabled: true },
+                cause: AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0,
+                    triggerKind: "schedule", occurredAt: now.getTime(),
+                    occurrenceKey: createHash("sha256").update(randomUUID()).digest("base64url"),
+                    evidence: { scheduledFor: now.getTime() } }),
+            }));
+            if (result.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+            return result.run.id;
+        };
+        const recent = new Date();
+        const older = new Date(recent.getTime() - 2_000);
+        const normalFirst = await admit(normal, older);
+        const normalSecond = await admit(normal, older);
+        const urgentFirst = await admit(urgent, new Date(recent.getTime() - 1_000));
+        const urgentSecond = await admit(urgent, recent);
+        const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+        await expect(claim()).resolves.toMatchObject({ run: { id: urgentFirst } });
+        const normalClaims = await Promise.all([claim(), claim()]);
+        expect(normalClaims.map(result => result.run?.id)).toEqual(expect.arrayContaining([normalFirst, normalSecond]));
+        await expect(claim()).resolves.toMatchObject({ run: null });
+        await expect(cancelAutomationRun({ accountId, runId: urgentFirst })).resolves.toMatchObject({ state: "cancelled" });
+        await expect(claim()).resolves.toMatchObject({ run: { id: urgentSecond } });
+    });
+
+    it.each(["cancel", "park", "raise", "clear"] as const)("wakes the queued Run's disjoint target after a capped rule can claim again (%s)", async release => {
+        const firstMachine = randomUUID();
+        const waitingMachine = randomUUID();
+        const { accountId } = await createAccountWithMachine(firstMachine, "plain");
+        await db.machine.create({ data: { id: waitingMachine, accountId, metadata: "{}" } });
+        await Promise.all([publishInstalledTestMachine(firstMachine), publishInstalledTestMachine(waitingMachine)]);
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [firstMachine], name: "Capped fleet rule" });
+        await db.automation.update({ where: { id: rule.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going",
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        await updateAutomation({ accountId, automationId: rule.id, expectedTemplateVersion: 1, input: { maxConcurrentRuns: 1 } });
+        const admit = async () => {
+            const now = new Date();
+            const result = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
+                recipeFeaturePolicy: { workflowsEnabled: true },
+                cause: AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0,
+                    triggerKind: "schedule", occurredAt: now.getTime(),
+                    occurrenceKey: createHash("sha256").update(randomUUID()).digest("base64url"),
+                    evidence: { scheduledFor: now.getTime() } }),
+            }));
+            if (result.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+            return result.run.id;
+        };
+        const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+        const active = await admit();
+        await expect(claim(firstMachine)).resolves.toMatchObject({ run: { id: active } });
+        await db.automationAssignment.update({ where: { automationId_machineId: { automationId: rule.id, machineId: firstMachine } },
+            data: { machineId: waitingMachine } });
+        const queued = await admit();
+        await expect(claim(waitingMachine)).resolves.toMatchObject({ run: null });
+        const updates: UpdatePayload[] = [];
+        const observer: ClientConnection = {
+            connectionType: "machine-scoped", userId: accountId, machineId: waitingMachine,
+            socket: { emit(event: string, payload: UpdatePayload) { if (event === "update") updates.push(payload); } } as unknown as Socket,
+        };
+        eventRouter.addConnection(accountId, observer);
+        try {
+            if (release === "cancel") {
+                await expect(cancelAutomationRun({ accountId, runId: active })).resolves.toMatchObject({ state: "cancelled" });
+            } else if (release === "park") {
+                const rootId = randomUUID();
+                const invocationId = randomUUID();
+                await db.workflowRunInvocation.create({ data: {
+                    id: invocationId, runId: active, sequence: 1n, memberOrdinal: 0n, parentRecordId: rootId, lifecycle: "waiting_for_review",
+                    contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        mode: "plain", binding: { v: 1, purpose: "invocation_progress", accountId, runId: active, recordId: invocationId,
+                            sequence: "1", parentRecordId: rootId, memberOrdinal: "0", attempt: "0" },
+                        progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "wait", scope: [] },
+                            blockKind: "wait", attempt: "0", logicalInvocationRecordId: invocationId },
+                    })),
+                } });
+                const parent = await db.automationRun.findUniqueOrThrow({ where: { id: active }, select: { attempt: true, revision: true } });
+                const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: automationAccountCurrentnessSelect });
+                const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "checkpoint", accountId, runId: active },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "2",
+                        frontier: { nextBlockOrdinal: 1, paused: false } },
+                }));
+                await transitionWorkflowRun({ accountId, runId: active, machineId: firstMachine, parentAttempt: parent.attempt,
+                    expectedRevision: parent.revision, state: "waiting_for_review", checkpointEnvelope,
+                    accountCurrentness: deriveAutomationAccountCurrentnessWitness(account) });
+                await expect(db.automationRun.findUniqueOrThrow({ where: { id: active }, select: { state: true, claimedByMachineId: true } }))
+                    .resolves.toEqual({ state: "waiting_for_review", claimedByMachineId: null });
+            } else {
+                await updateAutomation({ accountId, automationId: rule.id, expectedTemplateVersion: 2,
+                    input: { maxConcurrentRuns: release === "raise" ? 2 : null } });
+            }
+            expect(updates.filter(({ body }) => body.t === "automation-run-updated" && body.state === "queued")).toEqual([
+                expect.objectContaining({ body: expect.objectContaining({ runId: queued, targetMachineId: waitingMachine }) }),
+            ]);
+            await expect(claim(waitingMachine)).resolves.toMatchObject({ run: { id: queued } });
+        } finally { eventRouter.removeConnection(accountId, observer); }
+    });
+
+    it('returns only the requested Automation wake and keeps frozen Run assignments', async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId);
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        if (!installationId) throw new Error('Expected installed Machine');
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Exact claim wake' });
+        await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Unrelated assignment' });
+        const dueAt = new Date();
+        const run = await db.automationRun.create({
+            data: {
+                accountId, automationId: automation.id, state: 'queued', dueAt, scheduledAt: dueAt,
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+                ...scheduleRunCause(automation.triggerId),
+            },
+        });
+        await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
+
+        await withAuthenticatedTestApp(
+            app => registerAutomationV3Routes(app, {
+                verifyPublisher: async () => ({
+                    machineId, installationId, requestNonce: randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000),
+                }),
+            }),
+            async app => {
+                const readExactWake = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: '/v3/automations/worker/assignments',
+                        query: { machineId, automationId: automation.id }, headers: { 'x-test-user-id': accountId },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    return response.json();
+                };
+                const payload = await readExactWake();
+                expect(payload).toEqual({ assignments: [
+                    { automationId: automation.id, machineId, nextClaimAt: dueAt.getTime(), executionRecipeVersion: null },
+                ] });
+                AutomationV3WorkerExactAssignmentsResponseSchema.parse(payload);
+
+                await cancelAutomationRun({ accountId, runId: run.id });
+                expect(await readExactWake()).toEqual({ assignments: [] });
+            },
+        );
+    });
+
+    it('advertises only an admitted claim deadline and parks scoped queued work until its active Run releases', async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, 'plain');
+        await publishInstalledTestMachine(machineId);
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Exact claim wake' });
+        await db.automation.update({ where: { id: automation.id }, data: {
+            scopeSessionId: session.id, targetType: null, workflowDefinitionId: 'builtin:keep-going',
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Work' })),
+        } });
+        const now = new Date();
+        await db.automationTrigger.update({ where: { id: automation.triggerId }, data: { nextRunAt: now } });
+        expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toBeNull();
+        const admit = () => inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
+            recipeFeaturePolicy: { workflowsEnabled: true }, cause: AutomationRunCauseSchema.parse({
+                kind: 'trigger', triggerId: automation.triggerId, triggerRevision: 0, triggerKind: 'schedule',
+                occurredAt: now.getTime(), occurrenceKey: createHash('sha256').update(randomUUID()).digest('base64url'),
+                evidence: { scheduledFor: now.getTime() },
+            }) }));
+        expect((await admit()).kind).toBe('admitted');
+        const first = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } });
+        if (!first.run?.leaseExpiresAt) throw new Error('Expected real Workflow claim');
+        const pending = await admit();
+        if (pending.kind !== 'admitted') throw new Error('Expected scoped pending occurrence');
+        expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
+            .toEqual(new Date(first.run.leaseExpiresAt.getTime() + 1));
+        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'pause_requested' } });
+        expect.soft((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
+            .toEqual(new Date(first.run.leaseExpiresAt.getTime() + 1));
+        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            .resolves.toMatchObject({ run: null });
+        await expect(cancelAutomationRun({ accountId, runId: first.run.id })).resolves.toMatchObject({ state: 'cancelled' });
+        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(now);
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            .resolves.toMatchObject({ run: { id: pending.run.id } });
+    });
+
+    it("derives occurrence depth from the firing turn rather than the trigger owner", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Depth" });
+        const session = await db.session.create({ data: {
+            accountId, tag: randomUUID(), metadata: "{}", agentState: "{}", workDepth: 8,
+        } });
+        for (const [initiator, workDepth] of [["user", 0], ["agent_session", 3]] as const) {
+            const turnId = randomUUID();
+            await db.sessionTurn.create({ data: {
+                sessionId: session.id, turnId, initiator, workDepth,
+                status: "completed", startedAt: 1n, updatedAt: 2n,
+            } });
+            const now = new Date();
+            const run = await db.automationRun.create({ data: {
+                accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+                ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
+                    kind: "trigger", triggerKind: "sessionLifecycle", triggerId: automation.triggerId,
+                    triggerRevision: 0, occurredAt: now.getTime(),
+                    occurrenceKey: createHash("sha256").update(turnId).digest("base64url"),
+                    evidence: { event: "parentTurnCompleted", sourceSessionId: session.id, sourceTurnId: turnId,
+                        policy: { kind: "everyMatch" } },
+                })),
+            } });
+            const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+                recipeFeaturePolicy: { workflowsEnabled: true } });
+            expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: run.id, causeWorkDepth: workDepth });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: "succeeded" } });
+        }
+        const now = new Date();
+        const scheduled = await db.automationRun.create({ data: {
+            accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+            executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+            assignments: frozenRunAssignments([machineId]), ...scheduleRunCause(automation.triggerId),
+        } });
+        const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true } });
+        expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: scheduled.id, causeWorkDepth: 0 });
+        await db.automationRun.update({ where: { id: scheduled.id }, data: { state: "succeeded" } });
+        const missingSource = await db.automationRun.create({ data: {
+            accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+            // A previous dispatch refusal created no native run; its queued
+            // retry is still pre-effect work when the firing turn disappears.
+            executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+            executionDispatchState: "retryWaiting", executionAttempt: 1, attempt: 1,
+            assignments: frozenRunAssignments([machineId]),
+            ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
+                kind: "trigger", triggerKind: "sessionLifecycle", triggerId: automation.triggerId,
+                triggerRevision: 0, occurredAt: now.getTime(),
+                occurrenceKey: createHash("sha256").update("missing-turn").digest("base64url"),
+                evidence: { event: "parentTurnCompleted", sourceSessionId: session.id,
+                    sourceTurnId: randomUUID(), policy: { kind: "everyMatch" } },
+            })),
+        } });
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: null });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: missingSource.id },
+            select: { state: true, attempt: true, errorCode: true, startedAt: true, producedSessionId: true } }))
+            .toEqual({ state: "failed", attempt: 1, errorCode: "source_unavailable", startedAt: null, producedSessionId: null });
+    });
+
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-claim-service-" });
+    }, 120_000);
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    afterEach(async () => {
+        harness.resetEnv();
+        await harness.resetDbTables([
+            () => db.accountChange.deleteMany(),
+            () => db.automationWorkerClaimReceipt.deleteMany(),
+            () => db.automationRun.deleteMany(),
+            () => db.automationAssignment.deleteMany(),
+            () => db.automation.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
+    });
+
+    it.each([
+        { mode: 'plain', causeKind: 'manual' }, { mode: 'plain', causeKind: 'schedule' },
+        { mode: 'e2ee', causeKind: 'manual' }, { mode: 'e2ee', causeKind: 'schedule' },
+    ] as const)('first-freezes a retained 0.2 null-input $mode $causeKind Run once and preserves its bytes and assignments on reclaim', async ({ mode, causeKind }) => {
+        const machineId = 'legacy-assigned-machine';
+        const otherMachineId = 'legacy-definition-machine';
+        const { accountId } = await createAccountWithMachine(machineId, mode);
+        if (mode === 'e2ee') {
+            // Match the provenance-pinned 0.2 ciphertext's real Account key,
+            // rather than merely labelling an opaque string as encrypted.
+            const contentKey = tweetnacl.box.keyPair.fromSecretKey(
+                deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(7)),
+            );
+            await db.account.update({ where: { id: accountId }, data: createSignedAccountContentBinding(contentKey.publicKey) });
+        }
+        await db.machine.create({ data: { id: otherMachineId, accountId, metadata: '{}' } });
+        const automation = await createAutomationWithAssignments({ accountId,
+            machineIds: [machineId, otherMachineId], name: 'Retained predecessor' });
+        const templateCiphertext = mode === 'plain' ? AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED;
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: 'existing_session', templateVersion: 3, templateCiphertext,
+        } });
+        const definitionSelect = { targetType: true, templateVersion: true, templateCiphertext: true,
+            assignments: { orderBy: { machineId: 'asc' as const }, select: { machineId: true, enabled: true, priority: true } } };
+        const originalDefinition = await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: definitionSelect });
+        const now = Date.now() - 1_000;
+        const cause = AutomationRunCauseSchema.parse(causeKind === 'manual'
+            ? { kind: 'manual', invokedAt: now }
+            : { kind: 'trigger', triggerId: automation.triggerId, triggerKind: 'schedule', triggerRevision: 0,
+                occurredAt: now, occurrenceKey: createHash('sha256').update('retained-first-freeze').digest('base64url'),
+                evidence: { scheduledFor: now } });
+        const run = await db.automationRun.create({ data: {
+            accountId, automationId: automation.id, ...encodeAutomationRunCause(cause), state: 'queued',
+            scheduledAt: new Date(now), dueAt: new Date(now), executionInputEnvelope: null,
+            assignments: frozenRunAssignments([machineId]),
+        } });
+        const claim = async (claimant = machineId) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
+            await claimAutomationRun({ accountId, machineId: claimant, leaseDurationMs: 30_000,
+                scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }),
+        ));
+        expect((await claim(otherMachineId)).run).toBeNull();
+        const first = await claim();
+        expect(first.run).toMatchObject({ id: run.id, recipeKind: 'legacy', attempt: 1, cause });
+        if (first.run?.recipeKind !== 'legacy') throw new Error('Expected a retained legacy Workflow claim');
+        const frozen = first.run.executionInputEnvelope;
+        if (!frozen) throw new Error('Expected the retained input to freeze on its first Workflow claim');
+        expect(AutomationRunExecutionInputV1Schema.parse(JSON.parse(frozen))).toEqual({
+            kind: 'happier_automation_run_execution_input_v1', targetType: 'existing_session',
+            templateVersion: 3, templateCiphertext,
+            origin: causeKind === 'manual' ? { kind: 'manual', invokedAt: now } : { kind: 'scheduled', scheduledFor: now },
+        });
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: definitionSelect })).toEqual(originalDefinition);
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: 'new_session', templateVersion: 9,
+            templateCiphertext: mode === 'plain' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_ENCRYPTED,
+        } });
+        await db.automationAssignment.deleteMany({ where: { automationId: automation.id, machineId } });
+        await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+        expect((await claim(otherMachineId)).run).toBeNull();
+        expect((await claim()).run).toMatchObject({ id: run.id, attempt: 2, recipeKind: 'legacy', executionInputEnvelope: frozen, cause });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
+            executionInputEnvelope: true, assignments: { select: { machineId: true, priority: true } },
+        } })).toEqual({ executionInputEnvelope: frozen, assignments: [{ machineId, priority: 0 }] });
+    });
+
+    it("claims a workflow occurrence from its opaque definition envelope only for a current worker", async () => {
+        const machineId = "machine-workflow-definition-claim";
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Workflow definition claim",
+        });
+        const definitionEnvelope = JSON.stringify({
+            t: "plain",
+            v: {
+                definition: {
+                    version: 1,
+                    inputs: [],
+                    defaults: {},
+                    blocks: [{
+                        kind: "step",
+                        id: "step-1",
+                        document: { text: "Do it", references: [], attachments: [] },
+                        input: [],
+                        result: { kind: "text" },
+                    }],
+                },
+            },
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 1_000),
+                dueAt: new Date(Date.now() - 1_000),
+                executionInputEnvelope: definitionEnvelope,
+                workflowCustodyState: "pending",
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const oneShot = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 500),
+                dueAt: new Date(Date.now() - 500),
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: false },
+        })).resolves.toMatchObject({ run: { id: oneShot.id, recipeKind: "legacy" } });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { state: true, claimedAt: true },
+        })).resolves.toEqual({ state: "queued", claimedAt: null });
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        })).resolves.toMatchObject({
+            run: {
+                id: run.id,
+                recipeKind: "workflow-v2",
+                executionInputEnvelope: definitionEnvelope,
+            },
+        });
+
+        await db.automationRun.update({
+            where: { id: run.id },
+            data: { state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null },
+        });
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: false },
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+    });
+
+    it("rejoins an admitted Automation snapshot without copying private bytes into the claim receipt", async () => {
+        const machineId = "machine-workflow-reclaim";
+        const machineInstallationId = "installation-workflow-reclaim";
+        const { accountId } = await createAccountWithMachine(machineId, "e2ee");
+        await db.machine.update({ where: { id: machineId }, data: { installationId: machineInstallationId } });
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Reclaim" });
+        const definitionEnvelope = JSON.stringify({ t: "encrypted", c: "frozen-definition" });
+        const acceptedEnvelope = JSON.stringify({ t: "encrypted", c: "admitted-snapshot" });
+        const run = await db.automationRun.create({ data: {
+            automationId: automation.id, ...scheduleRunCause(automation.triggerId), accountId,
+            state: "queued", scheduledAt: new Date(Date.now() - 1_000), dueAt: new Date(Date.now() - 1_000),
+            executionInputEnvelope: definitionEnvelope, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+            workflowCheckpointEnvelope: JSON.stringify({ t: "encrypted", c: "root-checkpoint" }),
+            workflowCustodyState: "pending", assignments: frozenRunAssignments([machineId]),
+        } });
+        const claimRequest = { machineInstallationId, nonce: "workflow-reclaim-nonce", expiresAt: new Date(Date.now() + 300_000) };
+        const claim = (workflowsEnabled = true) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled }, claimRequest });
+        expect(toAutomationV3WorkerClaimResponse(await claim())).toMatchObject({ run: {
+            id: run.id, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+        } });
+        const receipt = await readSignedClaimReceiptRow({ accountId, machineId });
+        expect(receipt.claimResultJson).not.toContain("admitted-snapshot");
+        // Receipt replay reads the canonical sidecar, not a private receipt copy.
+        const currentEnvelope = JSON.stringify({ t: "encrypted", c: "current-admitted-snapshot" });
+        await db.automationRun.update({ where: { id: run.id }, data: { workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+        expect(toAutomationV3WorkerClaimResponse(await claim(false))).toMatchObject({ run: {
+            id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
+        } });
+        await db.automationRun.update({ where: { id: run.id }, data: {
+            state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null,
+        } });
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
+            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: false },
+            claimRequest: { ...claimRequest, nonce: "workflow-disabled-new-claim" },
+        }))).toMatchObject({ run: null, accountCurrentness: null });
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
+            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
+        }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+    });
+
+    it.each(['workflow', 'execution'] as const)("claims and replays admitted direct Workflow custody through %s scope", async scope => {
+        const machineId = "machine-direct-workflow-claim";
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { installationId: true } });
+        if (!installationId) throw new Error('Missing installed Workflow Machine');
+        const runId = randomUUID();
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({
+            definition: {
+                version: 1,
+                inputs: [],
+                defaults: {
+                    agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                },
+                blocks: [{
+                    kind: "step",
+                    id: "step-1",
+                    document: { text: "Do it", references: [], attachments: [] },
+                    input: [],
+                    result: { kind: "text" },
+                }],
+            },
+            context: {
+                source: { kind: "inline" },
+                inputs: {},
+                machineId,
+                executionTarget: { kind: "session" },
+                workspaceTarget: {
+                    project: { machineId, directory: "/repo", checkoutRootPath: "/repo" },
+                },
+                origin: { kind: "direct" },
+                authorization: { principal: { kind: "host" } },
+            },
+            admission: { kind: "user" },
+            // Installed-target availability is the Machine boundary; materialization stays real.
+            effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!materialized.ok) throw new Error(`Workflow fixture admission failed: ${materialized.error.code}`);
+        const acceptedSnapshotEnvelope = JSON.stringify(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "accepted_snapshot", accountId, runId },
+            acceptedSnapshot: materialized.snapshot,
+        }));
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: automationAccountCurrentnessSelect });
+        await admitWorkflowRun({ accountId, machineId, runId, origin: { kind: 'direct' },
+            accountCurrentness: deriveAutomationAccountCurrentnessWitness(account), acceptedEnvelope: acceptedSnapshotEnvelope });
+
+        await expect(listDaemonAssignments({ accountId, machineId })).resolves.toEqual([]);
+
+        const claimRequest = { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) };
+        const claim = () => claimAutomationRun({
+            accountId,
+            machineId,
+            scope,
+            leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest,
+        });
+        const claimed = toAutomationV3WorkerClaimResponse(await claim());
+        expect(claimed).toMatchObject({
+            run: {
+                id: runId,
+                automationId: null,
+                origin: { kind: "direct" },
+                workflowAcceptedSnapshotEnvelope: acceptedSnapshotEnvelope,
+                attempt: 1,
+                revision: 1,
+                machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                    installationId, role: 'manage', encryptionMode: 'plain' },
+            },
+            automation: null,
+        });
+        const initialLease = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { leaseExpiresAt: true } });
+        expect(claimed.run).toHaveProperty("leaseExpiresAt", initialLease.leaseExpiresAt!.getTime());
+        const replayed = toAutomationV3WorkerClaimResponse(await claim());
+        expect(replayed.run).toEqual(claimed.run);
+        expect(replayed.automation).toBeNull();
+
+        // A daemon/storage interruption keeps the same direct Run available
+        // to the existing lease owner, even with no Automation assignment row.
+        await db.automationRun.update({
+            where: { id: runId },
+            data: { leaseExpiresAt: new Date(Date.now() - 1_000) },
+        });
+        const reclaimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+            accountId,
+            machineId,
+            scope,
+            leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest: { ...claimRequest, nonce: randomUUID() },
+        }));
+        expect(reclaimed).toMatchObject({
+            run: {
+                id: runId,
+                automationId: null,
+                origin: { kind: "direct" },
+                workflowAcceptedSnapshotEnvelope: acceptedSnapshotEnvelope,
+                attempt: 2,
+                revision: 2,
+                machineAdmission: claimed.run!.machineAdmission,
+            },
+            automation: null,
+        });
+        const reclaimedLease = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { leaseExpiresAt: true } });
+        expect(reclaimed.run).toHaveProperty("leaseExpiresAt", reclaimedLease.leaseExpiresAt!.getTime());
+    });
+
+    async function createLeasedRetirementRun(params: Readonly<{
+        machineId: string;
+        name: string;
+        state: "claimed" | "running";
+        leaseExpiresAt: Date;
+    }>) {
+        const { accountId } = await createAccountWithMachine(params.machineId);
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [params.machineId],
+            name: params.name,
+        });
+        const now = Date.now();
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: params.state,
+                scheduledAt: new Date(now - 60_000),
+                dueAt: new Date(now - 50_000),
+                claimedAt: new Date(now - 40_000),
+                ...(params.state === "running" ? { startedAt: new Date(now - 30_000) } : {}),
+                claimedByMachineId: params.machineId,
+                leaseExpiresAt: params.leaseExpiresAt,
+                attempt: 1,
+                executionInputEnvelope: strictE2eeRecipeForAssignments([params.machineId]),
+                assignments: {
+                    create: [{ machineId: params.machineId, priority: 0 }],
+                },
+            },
+            select: { id: true },
+        });
+        return { accountId, automationId: automation.id, runId: run.id };
+    }
+
+    it("fails closed before claiming or extending Runs for an inconsistent E2EE Account", async () => {
+        const binding = createSignedAccountContentBinding();
+        const account = await db.account.create({
+            data: {
+                publicKey: binding.publicKey,
+                encryptionMode: "e2ee",
+            },
+            select: { id: true },
+        });
+        await db.machine.create({
+            data: {
+                id: "machine-inconsistent-account",
+                accountId: account.id,
+                metadata: "{}",
+            },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId: account.id,
+            machineIds: ["machine-inconsistent-account"],
+            name: "Inconsistent Account claim fence",
+        });
+        const queued = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId: account.id,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: JSON.stringify({
+                    t: "encrypted",
+                    c: "private-queued-run-sentinel",
+                }),
+                assignments: frozenRunAssignments(["machine-inconsistent-account"]),
+            },
+            select: { id: true },
+        });
+        const active = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId: account.id,
+                state: "claimed",
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 50_000),
+                claimedAt: new Date(Date.now() - 40_000),
+                claimedByMachineId: "machine-inconsistent-account",
+                leaseExpiresAt: new Date(Date.now() + 30_000),
+                attempt: 1,
+                executionInputEnvelope: JSON.stringify({
+                    t: "encrypted",
+                    c: "private-active-run-sentinel",
+                }),
+                assignments: frozenRunAssignments(["machine-inconsistent-account"]),
+            },
+            select: { id: true },
+        });
+        const before = await db.automationRun.findMany({
+            where: { id: { in: [queued.id, active.id] } },
+            orderBy: { id: "asc" },
+            select: {
+                id: true,
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                attempt: true,
+                revision: true,
+            },
+        });
+
+        const claim = await claimAutomationRun({
+            accountId: account.id,
+            machineId: "machine-inconsistent-account",
+            leaseDurationMs: 30_000,
+        });
+        const heartbeat = await heartbeatAutomationRun({
+            accountId: account.id,
+            runId: active.id,
+            machineId: "machine-inconsistent-account",
+            attempt: 1,
+            leaseDurationMs: 30_000,
+        });
+        const after = await db.automationRun.findMany({
+            where: { id: { in: [queued.id, active.id] } },
+            orderBy: { id: "asc" },
+            select: {
+                id: true,
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                attempt: true,
+                revision: true,
+            },
+        });
+
+        expect(claim).toEqual({ run: null, accountCurrentness: null });
+        expect(heartbeat).toEqual({ ok: false, leaseExpiresAt: null });
+        expect(after).toEqual(before);
+    });
+
+    it("terminalizes a stable malformed frozen recipe before granting a provider-effect lease", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "plain" },
+            select: { id: true },
+        });
+        await db.machine.create({
+            data: {
+                id: "machine-invalid-frozen-recipe",
+                accountId: account.id,
+                metadata: "{}",
+            },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId: account.id,
+            machineIds: ["machine-invalid-frozen-recipe"],
+            name: "Invalid frozen recipe",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId: account.id,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                // This is neither the strict current recipe nor the retained V2
+                // recipe. It must not become a worker lease merely because it is due.
+                executionInputEnvelope: JSON.stringify({ v: 1 }),
+                assignments: frozenRunAssignments(["machine-invalid-frozen-recipe"]),
+            },
+            select: { id: true },
+        });
+
+        // Admission already froze this Run. Definition state is future-facing
+        // and must not prevent the canonical lease-recovery owner from
+        // recording the invalid frozen-input outcome.
+        await db.automation.update({
+            where: { id: automation.id },
+            data: { enabled: false },
+        });
+
+        await expect(claimAutomationRun({
+            accountId: account.id,
+            machineId: "machine-invalid-frozen-recipe",
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: {
+                state: true,
+                errorCode: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                attempt: true,
+            },
+        })).resolves.toEqual({
+            state: "failed",
+            errorCode: "invalid_template",
+            claimedByMachineId: null,
+            leaseExpiresAt: null,
+            attempt: 0,
+        });
+        await expect(db.automationRunEvent.findMany({
+            where: { runId: run.id },
+            select: { type: true },
+        })).resolves.toEqual([{ type: "run_failed" }]);
+        await expect(db.automationRun.count({
+            where: { automationId: automation.id },
+        })).resolves.toBe(1);
+    });
+
+    it("allows only one machine to claim a queued run", async () => {
+        const account = await db.account.create({
+            data: {
+                ...createSignedAccountContentBinding(),
+                encryptionMode: "e2ee",
+            },
+            select: { id: true },
+        });
+        await db.machine.createMany({
+            data: [
+                { id: "machine-1", accountId: account.id, metadata: "{}" },
+                { id: "machine-2", accountId: account.id, metadata: "{}" },
+            ],
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId: account.id,
+            machineIds: ["machine-1", "machine-2"],
+            name: "Race automation",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId: account.id,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-1", "machine-2"]),
+                assignments: frozenRunAssignments(["machine-1", "machine-2"]),
+            },
+            select: { id: true },
+        });
+        const [claimOne, claimTwo] = await Promise.all([
+            claimAutomationRun({
+                accountId: account.id,
+                machineId: "machine-1",
+                leaseDurationMs: 30_000,
+            }),
+            claimAutomationRun({
+                accountId: account.id,
+                machineId: "machine-2",
+                leaseDurationMs: 30_000,
+            }),
+        ]);
+
+        const nonNullClaims = [claimOne, claimTwo].filter((entry) => !!entry.run);
+        expect(nonNullClaims).toHaveLength(1);
+        const accountAfterClaim = await db.account.findUniqueOrThrow({
+            where: { id: account.id },
+            select: automationAccountCurrentnessSelect,
+        });
+        const claimedIdentity = nonNullClaims[0]?.accountCurrentness;
+        const currentIdentity = deriveAutomationAccountCurrentnessWitness(accountAfterClaim);
+        if (!claimedIdentity || !currentIdentity) throw new Error('Expected admitted Account content identities');
+        expect(sameAutomationAccountContentIdentityV1(claimedIdentity, currentIdentity)).toBe(true);
+
+        const claimed = await db.automationRun.findUnique({
+            where: { id: run.id },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                attempt: true,
+            },
+        });
+        expect(claimed).toEqual(
+            expect.objectContaining({
+                state: "claimed",
+                attempt: 1,
+            }),
+        );
+        expect(["machine-1", "machine-2"]).toContain(claimed?.claimedByMachineId ?? "");
+    });
+
+    it("claims a Session lifecycle Run and returns its complete immutable cause", async () => {
+        const machineId = "machine-session-lifecycle-claim";
+        const { accountId } = await createAccountWithMachine(machineId);
+        const machineInstallationId = "installation-session-lifecycle-claim";
+        await db.machine.update({ where: { id: machineId }, data: { installationId: machineInstallationId } });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Session lifecycle claim",
+        });
+        const occurredAt = new Date(Date.now() - 30_000);
+        await db.session.create({ data: {
+            id: "session-lifecycle-source", accountId, tag: randomUUID(),
+            metadata: "{}", agentState: "{}", workDepth: 5,
+        } });
+        await db.sessionTurn.create({ data: {
+            sessionId: "session-lifecycle-source", turnId: "turn-lifecycle-source",
+            initiator: "agent_session", workDepth: 3, status: "completed",
+            startedAt: 1n, updatedAt: 2n,
+        } });
+        const cause = AutomationRunCauseSchema.parse({
+            kind: "trigger" as const,
+            triggerId: automation.triggerId,
+            triggerRevision: 0,
+            triggerKind: "sessionLifecycle" as const,
+            occurrenceKey: createHash("sha256")
+                .update(`test-session-lifecycle:${randomUUID()}`, "utf8")
+                .digest("base64url"),
+            occurredAt: occurredAt.getTime(),
+            evidence: {
+                event: "userActionRequired" as const,
+                sourceSessionId: "session-lifecycle-source",
+                sourceTurnId: "turn-lifecycle-source",
+                requestId: "request-lifecycle-1",
+                requestKind: "permission" as const,
+                policy: { kind: "nextMatches" as const, count: 2 },
+            },
+        });
+        await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                accountId,
+                state: "queued",
+                ...encodeAutomationRunCause(cause),
+                scheduledAt: occurredAt,
+                dueAt: occurredAt,
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        const claimRequest = { machineInstallationId, nonce: "lifecycle-depth-claim",
+            expiresAt: new Date(Date.now() + 60_000) };
+        const claim = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+
+        // The claim candidate read is a cause reader: a partial select would
+        // make every Session lifecycle Run permanently unclaimable.
+        const response = toAutomationV3WorkerClaimResponse(claim);
+        expect(response.run?.automationId).toBe(automation.id);
+        if (response.run === null || response.run.automationId === null) {
+            throw new Error("Expected an Automation-origin claim response");
+        }
+        expect(response.run.cause).toEqual(cause);
+        expect(response.run.causeWorkDepth).toBe(3);
+        await db.sessionTurn.update({ where: { sessionId_turnId: {
+            sessionId: "session-lifecycle-source", turnId: "turn-lifecycle-source",
+        } }, data: { workDepth: 7 } });
+        const replay = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, claimRequest });
+        expect(toAutomationV3WorkerClaimResponse(replay).run).toMatchObject({
+            id: response.run.id, attempt: response.run.attempt, causeWorkDepth: 3,
+        });
+    });
+
+    it("converges concurrent and response-loss retries of one signed V3 claim onto one Run", async () => {
+        const machineId = "machine-idempotent-claim";
+        const machineInstallationId = "installation-idempotent-claim";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Idempotent claim",
+        });
+        const createQueuedRun = async () => await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const [firstRun, secondRun] = await Promise.all([
+            createQueuedRun(),
+            createQueuedRun(),
+        ]);
+        const claimRequest = {
+            machineInstallationId,
+            nonce: "signed-claim-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+
+        const [first, concurrentReplay] = await Promise.all([
+            claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            }),
+            claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            }),
+        ]);
+        const firstResponse = toAutomationV3WorkerClaimResponse(first);
+        const concurrentResponse = toAutomationV3WorkerClaimResponse(concurrentReplay);
+        expect(firstResponse.run?.id).toBeTruthy();
+        const expectClaimReplay = async (response: ReturnType<typeof toAutomationV3WorkerClaimResponse>) => {
+            expect(projectNativeJsonValueForTransport(response.run))
+                .toEqual(projectNativeJsonValueForTransport(firstResponse.run));
+            expect(response.automation).toEqual(firstResponse.automation);
+            // The receipt freezes the claim effect, while Account content identity
+            // comes from its canonical transition-managed row (WF-DEL step3).
+            const account = await db.account.findUniqueOrThrow({
+                where: { id: accountId }, select: automationAccountCurrentnessSelect,
+            });
+            expect(response.accountCurrentness).toEqual(deriveAutomationAccountCurrentnessWitness(account));
+        };
+        await expectClaimReplay(concurrentResponse);
+        const claimedRunId = firstResponse.run!.id;
+        const claimedBeforeReplay = await db.automationRun.findUnique({
+            where: { id: claimedRunId },
+            select: { attempt: true, revision: true, leaseExpiresAt: true },
+        });
+        expect(firstResponse.run).toHaveProperty("leaseExpiresAt", claimedBeforeReplay!.leaseExpiresAt!.getTime());
+        const responseLossReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+
+        // The replay rejoins the original claim decision without any new
+        // effect: same Run, same attempt, untouched lease/revision.
+        expect(toAutomationV3WorkerClaimResponse(responseLossReplay).run).toMatchObject({
+            id: claimedRunId,
+            attempt: claimedBeforeReplay!.attempt,
+            leaseExpiresAt: claimedBeforeReplay!.leaseExpiresAt!.getTime(),
+        });
+        await db.automationRun.update({
+            where: { id: claimedRunId },
+            data: {
+                state: "running",
+                startedAt: new Date(),
+                leaseExpiresAt: new Date(claimedBeforeReplay!.leaseExpiresAt!.getTime() + 30_000),
+                revision: { increment: 1 },
+            },
+        });
+        // The signed nonce identifies the committed claim effect, not a later
+        // Run state. Its current Account witness is projected independently.
+        const advancedStateReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        await expectClaimReplay(toAutomationV3WorkerClaimResponse(advancedStateReplay));
+        await expect(db.automationRun.findUnique({
+            where: { id: claimedRunId },
+            select: { attempt: true, revision: true, leaseExpiresAt: true },
+        })).resolves.toEqual({
+            ...claimedBeforeReplay,
+            leaseExpiresAt: new Date(claimedBeforeReplay!.leaseExpiresAt!.getTime() + 30_000),
+            revision: claimedBeforeReplay!.revision + 1,
+        });
+        expect([firstRun.id, secondRun.id]).toContain(claimedRunId);
+        await expect(db.automationRun.count({
+            where: { id: { in: [firstRun.id, secondRun.id] }, state: { in: ["claimed", "running"] } },
+        })).resolves.toBe(1);
+        await expect(db.automationWorkerClaimReceipt.count({
+            where: { accountId, machineId },
+        })).resolves.toBe(1);
+        const persistedReceipt = await readSignedClaimReceiptRow({ accountId, machineId });
+        const persistedResult = JSON.parse(persistedReceipt.claimResultJson) as {
+            run: Record<string, unknown> | null;
+            automation?: Record<string, unknown> | null;
+        };
+        expect(persistedResult.run).not.toBeNull();
+        // The strict result is the sole persisted owner of the claimed Run
+        // identity and attempt that replay re-verifies against the live row.
+        expect(persistedResult.run).toMatchObject({
+            id: claimedRunId,
+            attempt: claimedBeforeReplay!.attempt,
+        });
+        expect(persistedResult.automation).toEqual(expect.objectContaining({
+            id: automation.id,
+            name: "Idempotent claim",
+            enabled: true,
+        }));
+        expect(persistedResult.run).not.toHaveProperty("assignments");
+        expect(persistedResult.run).not.toHaveProperty("triggerEvidenceEnvelope");
+        expect(persistedResult.run).not.toHaveProperty("resultEnvelope");
+        expect(persistedResult.run).not.toHaveProperty("replyContextEnvelope");
+        expect(persistedResult.run).not.toHaveProperty("errorMessage");
+        expect(persistedResult.automation).not.toHaveProperty("templateCiphertext");
+        // The receipt copy must not retain the private mode-correct recipe
+        // envelope: the AutomationRun row is its canonical, transition-managed
+        // owner, and a frozen copy would sit outside the Account encryption
+        // transition census.
+        expect(persistedResult.run).toMatchObject({ executionInputEnvelope: null });
+    });
+
+    it("replays an empty signed V3 claim without claiming work that appeared later", async () => {
+        const machineId = "machine-empty-claim";
+        const machineInstallationId = "installation-empty-claim";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const claimRequest = {
+            machineInstallationId,
+            nonce: "signed-empty-claim-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        // The empty outcome persists the same columns as a claimed one: its
+        // no-Run shape is carried entirely by the strict result.
+        const emptyReceipt = await readSignedClaimReceiptRow({ accountId, machineId });
+        expect(JSON.parse(emptyReceipt.claimResultJson)).toEqual({
+            v: 2,
+            run: null,
+            automation: null,
+        });
+
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Work after empty claim",
+        });
+        const queued = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        // The empty outcome is the signed request's durable result. Reusing
+        // that proof can never claim a different Run that appeared later.
+        const rescanReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(rescanReplay).toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUnique({
+            where: { id: queued.id },
+            select: { state: true, attempt: true },
+        })).resolves.toEqual({
+            state: "queued",
+            attempt: 0,
+        });
+        const freshClaim = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest: {
+                ...claimRequest,
+                nonce: "signed-empty-claim-nonce-2",
+            },
+        });
+        expect(freshClaim.run).toMatchObject({ id: queued.id, attempt: 1 });
+        await expect(db.automationRun.findUnique({
+            where: { id: queued.id },
+            select: { state: true, attempt: true },
+        })).resolves.toMatchObject({
+            state: "claimed",
+            attempt: 1,
+        });
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+    });
+
+    it.each(["plain", "e2ee"] as const)(
+        "replays a claimed V3 receipt with the current %s witness and the same claim effect",
+        async (encryptionMode) => {
+        const machineId = `machine-witness-replay-${encryptionMode}`;
+        const machineInstallationId = `installation-witness-replay-${encryptionMode}`;
+        const { accountId } = await createAccountWithMachine(machineId, encryptionMode);
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Committed claim witness replay",
+        });
+        await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: encryptionMode === "e2ee"
+                    ? strictE2eeRecipeForAssignments([machineId])
+                    : strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const claimRequest = {
+            machineInstallationId,
+            nonce: "signed-witness-replay-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+        const first = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(first.run).toBeTruthy();
+        expect(first.accountCurrentness).toBeTruthy();
+
+        // An unrelated Account write advances the global change sequence after
+        // the claim committed. The retried request keeps the exact Run/attempt
+        // effect but returns the current Account witness paired with the
+        // canonical Run envelope.
+        await db.account.update({ where: { id: accountId }, data: { seq: { increment: 1 } } });
+        const currentAccount = await db.account.findUniqueOrThrow({
+            where: { id: accountId },
+            select: automationAccountCurrentnessSelect,
+        });
+        const currentWitness = deriveAutomationAccountCurrentnessWitness(currentAccount);
+
+        const witnessReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(toAutomationV3WorkerClaimResponse(witnessReplay)).toEqual({
+            ...toAutomationV3WorkerClaimResponse(first),
+            accountCurrentness: currentWitness,
+        });
+    });
+
+    it("keeps the receipt free of the private recipe envelope and replays its canonical mode-transitioned recipe", async () => {
+        const machineId = "machine-receipt-recipe-owner";
+        const machineInstallationId = "installation-receipt-recipe-owner";
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Receipt recipe owner",
+        });
+        const queued = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const claimRequest = {
+            machineInstallationId,
+            nonce: "signed-receipt-recipe-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+        const first = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(first.run).toMatchObject({ id: queued.id });
+
+        // The receipt must not retain the private mode-correct recipe envelope.
+        // The AutomationRun row is its canonical owner and the Account
+        // encryption transition rewrites it there in place; a receipt copy sits
+        // outside that transition census.
+        const persistedReceipt = await readSignedClaimReceiptRow({ accountId, machineId });
+        const persistedResult = JSON.parse(persistedReceipt.claimResultJson) as {
+            run: { executionInputEnvelope: string | null } | null;
+        };
+        expect(persistedResult.run?.executionInputEnvelope ?? null).toBeNull();
+
+        // Reproduce exactly what the Account transition owner rewrites in
+        // place: the Account mode and the Run's canonical recipe bytes move to
+        // E2EE together.
+        await db.account.update({
+            where: { id: accountId },
+            data: { encryptionMode: "e2ee", seq: { increment: 1 } },
+        });
+        const transitionedRecipe = strictE2eeRecipeForAssignments([machineId]);
+        await db.automationRun.update({
+            where: { id: queued.id },
+            data: { executionInputEnvelope: transitionedRecipe },
+        });
+
+        const accountAfterTransition = await db.account.findUniqueOrThrow({
+            where: { id: accountId },
+            select: automationAccountCurrentnessSelect,
+        });
+        const transitionedWitness = deriveAutomationAccountCurrentnessWitness(accountAfterTransition);
+
+        // The replayed signed request must not resurface mode-stale recipe
+        // bytes under the committed plain witness. It rejoins the same claim
+        // attempt with the transition-managed Run envelope and current mode
+        // witness instead of waiting for lease expiry.
+        const transitionedReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(toAutomationV3WorkerClaimResponse(transitionedReplay)).toMatchObject({
+            run: {
+                id: queued.id,
+                attempt: 1,
+                executionInputEnvelope: transitionedRecipe,
+            },
+            accountCurrentness: transitionedWitness,
+        });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: queued.id },
+            select: { state: true, attempt: true },
+        })).resolves.toEqual({ state: "claimed", attempt: 1 });
+
+        await db.account.update({
+            where: { id: accountId },
+            data: { encryptionMode: "plain", seq: { increment: 1 } },
+        });
+        const transitionedBackRecipe = strictPlainRecipeForAssignments([machineId]);
+        await db.automationRun.update({
+            where: { id: queued.id },
+            data: { executionInputEnvelope: transitionedBackRecipe },
+        });
+        const accountAfterReverseTransition = await db.account.findUniqueOrThrow({
+            where: { id: accountId },
+            select: automationAccountCurrentnessSelect,
+        });
+        const transitionedBackWitness = deriveAutomationAccountCurrentnessWitness(
+            accountAfterReverseTransition,
+        );
+        const transitionedBackReplay = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(toAutomationV3WorkerClaimResponse(transitionedBackReplay)).toMatchObject({
+            run: {
+                id: queued.id,
+                attempt: 1,
+                executionInputEnvelope: transitionedBackRecipe,
+            },
+            accountCurrentness: transitionedBackWitness,
+        });
+
+        const later = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 10_000),
+                dueAt: new Date(Date.now() - 5_000),
+                executionInputEnvelope: transitionedBackRecipe,
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const replayAfterLaterWork = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(toAutomationV3WorkerClaimResponse(replayAfterLaterWork)).toMatchObject({
+            run: { id: queued.id, attempt: 1, executionInputEnvelope: transitionedBackRecipe },
+            accountCurrentness: transitionedBackWitness,
+        });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: later.id },
+            select: { state: true, attempt: true },
+        })).resolves.toEqual({ state: "queued", attempt: 0 });
+    });
+
+
+    it("does not replay a newer lease attempt under an older signed V3 claim nonce", async () => {
+        const machineId = "machine-claim-attempt-replay";
+        const machineInstallationId = "installation-claim-attempt-replay";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Claim attempt replay fence",
+        });
+        const queued = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const originalClaimRequest = {
+            machineInstallationId,
+            nonce: "signed-claim-attempt-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+        const original = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest: originalClaimRequest,
+        });
+        expect(original.run).toEqual(expect.objectContaining({ id: queued.id, attempt: 1 }));
+
+        await db.automationRun.update({
+            where: { id: queued.id },
+            data: { leaseExpiresAt: new Date(Date.now() - 1_000) },
+        });
+        const reclaimed = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest: {
+                ...originalClaimRequest,
+                nonce: "signed-claim-attempt-nonce-2",
+            },
+        });
+        expect(reclaimed.run).toEqual(expect.objectContaining({ id: queued.id, attempt: 2 }));
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest: originalClaimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+    });
+
+    it("re-verifies the current canonical Run and attempt named by the receipt's strict result", async () => {
+        const machineId = "machine-claim-strict-identity";
+        const machineInstallationId = "installation-claim-strict-identity";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({
+            where: { id: machineId },
+            data: { installationId: machineInstallationId },
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Claim strict identity replay",
+        });
+        const queued = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        const claimRequest = {
+            machineInstallationId,
+            nonce: "signed-claim-strict-identity-nonce-1",
+            expiresAt: new Date(Date.now() + 300_000),
+        };
+        const first = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        });
+        expect(first.run).toEqual(expect.objectContaining({ id: queued.id, attempt: 1 }));
+
+        // Replay derives the claimed Run id and attempt from the strict result
+        // and then loads that Run from the live Account-scoped row. A stale
+        // attempt on the current row refuses the replay outright.
+        await db.automationRun.update({
+            where: { id: queued.id },
+            data: { attempt: 2 },
+        });
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+
+        await db.automationRun.update({
+            where: { id: queued.id },
+            data: { attempt: 1 },
+        });
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        })).run).toMatchObject({ id: queued.id, attempt: 1 });
+
+        // Nothing but the strict result names the Run, so a receipt whose Run
+        // row is gone can no longer be re-verified and fails closed.
+        await db.automationRun.delete({ where: { id: queued.id } });
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            claimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+    });
+
+    it("preserves unchanged assignment rows without writes and still checks assignment authority", async () => {
+        const machineId = "assignment-unchanged";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await publishInstalledTestMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Assignment equality" });
+        const before = await db.automationAssignment.findMany({ where: { automationId: automation.id } });
+        const writes: string[] = [];
+        const stop = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationAssignment" && !request.action.startsWith("find")) writes.push(request.action);
+        } });
+        try {
+            for (const assignments of [
+                [{ machineId }],
+                [{ machineId, enabled: false, priority: 9 }, { machineId, enabled: true, priority: 0 }],
+            ]) {
+                const result = await inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE, assignments }));
+                expect(writes).toEqual([]);
+                expect(result).toMatchObject({ changed: false, assignments: [{ machineId, enabled: true, priority: 0 }] });
+            }
+            expect(await db.automationAssignment.findMany({ where: { automationId: automation.id } })).toEqual(before);
+            await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+            await expect(inTx(tx => replaceAutomationAssignmentsTx({
+                tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE, assignments: [{ machineId }],
+            }))).rejects.toBeInstanceOf(AutomationValidationError);
+            expect(writes).toEqual([]);
+        } finally { stop(); }
+    });
+
+    it("applies only changed assignment rows while retaining unchanged row identity", async () => {
+        const machineIds = ["assignment-kept", "assignment-updated", "assignment-removed", "assignment-added"];
+        const { accountId } = await createAccountWithMachine(machineIds[0]!);
+        await db.machine.createMany({ data: machineIds.slice(1).map(id => ({ id, accountId, metadata: "{}" })) });
+        for (const machineId of machineIds) await publishInstalledTestMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: machineIds.slice(0, 3), name: "Assignment delta" });
+        await db.automationAssignment.updateMany({ where: { automationId: automation.id }, data: { updatedAt: new Date("2020-01-01T00:00:00.000Z") } });
+        const before = await db.automationAssignment.findMany({ where: { automationId: automation.id } });
+        const writes: string[] = [];
+        const stop = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationAssignment" && !request.action.startsWith("find")) writes.push(request.action);
+        } });
+        try {
+            const result = await inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE,
+                assignments: [{ machineId: machineIds[3]!, priority: 2 }, { machineId: machineIds[1]!, enabled: false, priority: 4 }, { machineId: machineIds[0]! }],
+            }));
+            const after = await db.automationAssignment.findMany({ where: { automationId: automation.id } });
+            expect(after.find(row => row.machineId === machineIds[0])).toEqual(before.find(row => row.machineId === machineIds[0]));
+            const updated = after.find(row => row.machineId === machineIds[1])!;
+            expect(updated).toMatchObject({ id: before.find(row => row.machineId === machineIds[1])!.id, enabled: false, priority: 4 });
+            expect(updated.updatedAt.getTime()).toBeGreaterThan(new Date("2020-01-01T00:00:00.000Z").getTime());
+            expect(after.map(row => row.machineId).sort()).toEqual([machineIds[0], machineIds[1], machineIds[3]].sort());
+            expect(writes).toHaveLength(3);
+            expect(result).toMatchObject({ changed: true, assignments: [
+                { machineId: machineIds[1], enabled: false, priority: 4 },
+                { machineId: machineIds[3], enabled: true, priority: 2 },
+                { machineId: machineIds[0], enabled: true, priority: 0 },
+            ] });
+            writes.length = 0;
+            const repeated = await inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE,
+                assignments: [{ machineId: machineIds[0]! }, { machineId: machineIds[1]!, enabled: false, priority: 4 }, { machineId: machineIds[3]!, priority: 2 }],
+            }));
+            expect(repeated).toEqual({ ...result, changed: false });
+            expect(writes).toEqual([]);
+            const cleared = await inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE, assignments: [] }));
+            expect(cleared).toEqual({ assignments: [], changed: true });
+            expect(writes).toEqual(["deleteMany"]);
+            writes.length = 0;
+            await expect(inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE, assignments: [] })))
+                .resolves.toEqual({ assignments: [], changed: false });
+            expect(writes).toEqual([]);
+        } finally { stop(); }
+    });
+
+    it("rejects ephemeral Machines when writing Automation assignments", async () => {
+        const machineId = "ephemeral-assignment";
+        const { accountId } = await createAccountWithMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [], name: "Assignment eligibility" });
+        await db.machine.update({ where: { id: machineId }, data: { kind: "ephemeral_session_runner" } });
+        await expect(inTx((tx) => replaceAutomationAssignmentsTx({
+            tx, accountId, automationId: automation.id, templateCiphertext: TEST_TEMPLATE_ENVELOPE, assignments: [{ machineId, enabled: true }],
+        }))).rejects.toBeInstanceOf(AutomationValidationError);
+        expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(0);
+    });
+
+    it.each([
+        ["ephemeral", { kind: "ephemeral_session_runner" }],
+        ["revoked", { revokedAt: new Date("2026-08-27T00:00:00.000Z") }],
+        ["replaced", { replacedByMachineId: "machine-current-replacement" }],
+    ] as const)("does not grant a claim to a %s machine", async (_state, machineUpdate) => {
+        const machineId = `machine-${_state}-claim`;
+        const { accountId } = await createAccountWithMachine(machineId);
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: `${_state} machine claim`,
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+        await db.machine.update({
+            where: { id: machineId },
+            data: machineUpdate,
+        });
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { state: true, claimedByMachineId: true, attempt: true },
+        })).resolves.toEqual({
+            state: "queued",
+            claimedByMachineId: null,
+            attempt: 0,
+        });
+    });
+
+    it("does not let a second machine reclaim a lease kept healthy by heartbeat", async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date("2026-08-23T12:00:00.000Z"));
+            const account = await db.account.create({
+                data: { encryptionMode: "plain" },
+                select: { id: true },
+            });
+            await db.machine.createMany({
+                data: [
+                    { id: "machine-heartbeat-1", accountId: account.id, metadata: "{}" },
+                    { id: "machine-heartbeat-2", accountId: account.id, metadata: "{}" },
+                ],
+            });
+            const automation = await createAutomationWithAssignments({
+                accountId: account.id,
+                machineIds: ["machine-heartbeat-1", "machine-heartbeat-2"],
+                name: "Heartbeat lease automation",
+            });
+            const run = await db.automationRun.create({
+                data: {
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId: account.id,
+                    state: "queued",
+                    scheduledAt: new Date(Date.now() - 2_000),
+                    dueAt: new Date(Date.now() - 1_000),
+                    executionInputEnvelope: strictPlainRecipeForAssignments([
+                        "machine-heartbeat-1",
+                        "machine-heartbeat-2",
+                    ]),
+                    executionDispatchState: null,
+                    assignments: frozenRunAssignments(["machine-heartbeat-1", "machine-heartbeat-2"]),
+                },
+                select: { id: true },
+            });
+            const claim = await claimAutomationRun({
+                accountId: account.id,
+                machineId: "machine-heartbeat-1",
+                leaseDurationMs: 5_000,
+            });
+            expect(claim.run).toEqual(expect.objectContaining({ id: run.id, attempt: 1 }));
+
+            vi.setSystemTime(new Date(Date.now() + 2_500));
+            await expect(heartbeatAutomationRun({
+                accountId: account.id,
+                runId: run.id,
+                machineId: "machine-heartbeat-1",
+                attempt: 1,
+                leaseDurationMs: 5_000,
+            })).resolves.toEqual({
+                ok: true,
+                leaseExpiresAt: new Date(Date.now() + 5_000),
+            });
+
+            vi.setSystemTime(new Date(Date.now() + 2_501));
+            await expect(claimAutomationRun({
+                accountId: account.id,
+                machineId: "machine-heartbeat-2",
+                leaseDurationMs: 5_000,
+            })).resolves.toEqual({ run: null, accountCurrentness: null });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("preserves Account content identity and claim authority across unrelated sequence changes at start and settlement", async () => {
+        const { accountId } = await createAccountWithMachine("machine-currentness");
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: ["machine-currentness"],
+            name: "Currentness witness automation",
+        });
+        const staleRun = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 30_000),
+                dueAt: new Date(Date.now() - 20_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-currentness"]),
+                assignments: frozenRunAssignments(["machine-currentness"]),
+            },
+            select: { id: true },
+        });
+        const staleClaim = await claimAutomationRun({
+            accountId,
+            machineId: "machine-currentness",
+            leaseDurationMs: 30_000,
+        });
+        expect(staleClaim.accountCurrentness).not.toBeNull();
+        expect(staleClaim.run?.id).toBe(staleRun.id);
+
+        await inTx(async tx => {
+            await markAccountChanged(tx, { accountId, kind: "kv", entityId: "unrelated-claim-start-write" });
+        });
+        const start = { accountId, runId: staleRun.id, machineId: "machine-currentness",
+            attempt: staleClaim.run!.attempt, accountCurrentness: staleClaim.accountCurrentness! };
+        await expect(startAutomationRun({ ...start, attempt: start.attempt + 1 })).resolves.toBeNull();
+        await expect(startAutomationRun({ ...start, machineId: "another-machine" })).resolves.toBeNull();
+        await expect(startAutomationRun({ ...start,
+            accountCurrentness: { mode: "plain", version: start.accountCurrentness.version, contentKeyFingerprint: null },
+        })).resolves.toBeNull();
+        await expect(startAutomationRun({
+            accountId,
+            runId: staleRun.id,
+            machineId: "machine-currentness",
+            attempt: staleClaim.run!.attempt,
+            accountCurrentness: { ...staleClaim.accountCurrentness!, contentKeyFingerprint: "another-content-key" },
+        })).resolves.toBeNull();
+        await expect(startAutomationRun({
+            accountId,
+            runId: staleRun.id,
+            machineId: "machine-currentness",
+            attempt: staleClaim.run!.attempt,
+            accountCurrentness: staleClaim.accountCurrentness!,
+        })).resolves.toMatchObject({ run: { state: "running" } });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: staleRun.id },
+            select: { state: true },
+        })).resolves.toEqual({ state: "running" });
+
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(Date.now() - 10_000),
+                dueAt: new Date(Date.now() - 5_000),
+                executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-currentness"]),
+                assignments: frozenRunAssignments(["machine-currentness"]),
+            },
+            select: { id: true },
+        });
+        const claim = await claimAutomationRun({
+            accountId,
+            machineId: "machine-currentness",
+            leaseDurationMs: 30_000,
+        });
+        expect(claim.run?.id).toBe(run.id);
+        const started = await startAutomationRun({
+            accountId,
+            runId: run.id,
+            machineId: "machine-currentness",
+            attempt: claim.run!.attempt,
+            accountCurrentness: claim.accountCurrentness!,
+        });
+        expect(started?.run.state).toBe("running");
+        expect(started?.accountCurrentness).toEqual(claim.accountCurrentness);
+
+        // Post-effect settlement compares Account content identity (mode and
+        // content key) rather than the exact sequence: the start publication
+        // and the target effect it authorizes legitimately advance Account.seq
+        // past S, so the server can no longer distinguish a content-identical
+        // pre-start echo from the post-start echo. An encryption transition is
+        // still refused.
+        await expect(failAutomationRun({
+            accountId,
+            runId: run.id,
+            machineId: "machine-currentness",
+            attempt: claim.run!.attempt,
+            accountCurrentness: {
+                ...started!.accountCurrentness,
+                mode: "plain" as const,
+                contentKeyFingerprint: null,
+            },
+            errorCode: "stale_currentness",
+        })).resolves.toBeNull();
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { state: true },
+        })).resolves.toEqual({ state: "running" });
+
+        await expect(failAutomationRun({
+            accountId,
+            runId: run.id,
+            machineId: "machine-currentness",
+            attempt: claim.run!.attempt,
+            accountCurrentness: started!.accountCurrentness,
+            errorCode: "worker_crashed",
+        })).resolves.toEqual(expect.objectContaining({ id: run.id, state: "failed" }));
+    });
+
+    it("reclaims a run when the previous lease expired", async () => {
+        const { accountId } = await createAccountWithMachine("machine-1");
+        await db.machine.create({
+            data: {
+                id: "machine-2",
+                accountId,
+                metadata: "{}",
+            },
+        });
+
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: ["machine-1", "machine-2"],
+            name: "Expired lease automation",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "claimed",
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 50_000),
+                claimedAt: new Date(Date.now() - 40_000),
+                claimedByMachineId: "machine-1",
+                leaseExpiresAt: new Date(Date.now() - 1_000),
+                attempt: 1,
+                executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-1", "machine-2"]),
+                assignments: frozenRunAssignments(["machine-1", "machine-2"]),
+            },
+            select: { id: true },
+        });
+
+        const claim = await claimAutomationRun({
+            accountId,
+            machineId: "machine-2",
+            leaseDurationMs: 30_000,
+        });
+
+        expect(claim.run?.id).toBe(run.id);
+        expect(claim.run?.claimedByMachineId).toBe("machine-2");
+
+        const updated = await db.automationRun.findUnique({
+            where: { id: run.id },
+            select: {
+                claimedByMachineId: true,
+                attempt: true,
+                state: true,
+            },
+        });
+        expect(updated).toEqual(
+            expect.objectContaining({
+                state: "claimed",
+                claimedByMachineId: "machine-2",
+                attempt: 2,
+            }),
+        );
+    });
+
+
+    it("reclaims a stale running run when lease expiration has passed", async () => {
+        const { accountId } = await createAccountWithMachine("machine-1");
+        await db.machine.create({
+            data: {
+                id: "machine-2",
+                accountId,
+                metadata: "{}",
+            },
+        });
+
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: ["machine-1", "machine-2"],
+            name: "Expired running lease automation",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "running",
+                scheduledAt: new Date(Date.now() - 120_000),
+                dueAt: new Date(Date.now() - 110_000),
+                claimedAt: new Date(Date.now() - 100_000),
+                startedAt: new Date(Date.now() - 95_000),
+                claimedByMachineId: "machine-1",
+                leaseExpiresAt: new Date(Date.now() - 2_000),
+                attempt: 1,
+                executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-1", "machine-2"]),
+                assignments: frozenRunAssignments(["machine-1", "machine-2"]),
+            },
+            select: { id: true },
+        });
+
+        const claim = await claimAutomationRun({
+            accountId,
+            machineId: "machine-2",
+            leaseDurationMs: 30_000,
+        });
+
+        expect(claim.run?.id).toBe(run.id);
+        expect(claim.run?.claimedByMachineId).toBe("machine-2");
+        expect(claim.run?.state).toBe("claimed");
+
+        const updated = await db.automationRun.findUnique({
+            where: { id: run.id },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                attempt: true,
+            },
+        });
+        expect(updated).toEqual(
+            expect.objectContaining({
+                state: "claimed",
+                claimedByMachineId: "machine-2",
+                attempt: 2,
+            }),
+        );
+    });
+
+    it("fences stale same-machine lease attempts and admits only the reclaimed attempt", async () => {
+        const { accountId } = await createAccountWithMachine("machine-1");
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: ["machine-1"],
+            name: "Attempt fence automation",
+        });
+
+        async function reclaim() {
+            const run = await db.automationRun.create({
+                data: {
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId,
+                    state: "claimed",
+                    scheduledAt: new Date(Date.now() - 60_000),
+                    dueAt: new Date(Date.now() - 50_000),
+                    claimedAt: new Date(Date.now() - 40_000),
+                    claimedByMachineId: "machine-1",
+                    leaseExpiresAt: new Date(Date.now() - 1_000),
+                    attempt: 1,
+                    executionInputEnvelope: strictE2eeRecipeForAssignments(["machine-1"]),
+                    assignments: frozenRunAssignments(["machine-1"]),
+                },
+                select: { id: true },
+            });
+            const producedSession = await db.session.create({
+                data: {
+                    accountId,
+                    tag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: `automation:${automation.id}`,
+                        creationKey: `automation-run:${run.id}`,
+                    }),
+                    metadata: "{}",
+                },
+                select: { id: true },
+            });
+            const claimed = await claimAutomationRun({
+                accountId,
+                machineId: "machine-1",
+                leaseDurationMs: 30_000,
+            });
+            expect(claimed.run).toEqual(expect.objectContaining({ id: run.id, attempt: 2 }));
+            expect(claimed.accountCurrentness).not.toBeNull();
+            return {
+                id: run.id,
+                attempt: claimed.run!.attempt,
+                accountCurrentness: claimed.accountCurrentness!,
+                producedSessionId: producedSession.id,
+            };
+        }
+
+        const heartbeatRun = await reclaim();
+        expect(await heartbeatAutomationRun({
+            accountId,
+            runId: heartbeatRun.id,
+            machineId: "machine-1",
+            attempt: 1,
+            leaseDurationMs: 30_000,
+        })).toEqual({ ok: false, leaseExpiresAt: null });
+        expect((await heartbeatAutomationRun({
+            accountId,
+            runId: heartbeatRun.id,
+            machineId: "machine-1",
+            attempt: heartbeatRun.attempt,
+            leaseDurationMs: 30_000,
+        })).ok).toBe(true);
+
+        const startRun = await reclaim();
+        expect(await startAutomationRun({
+            accountId,
+            runId: startRun.id,
+            machineId: "machine-1",
+            attempt: 1,
+            accountCurrentness: startRun.accountCurrentness,
+        })).toBeNull();
+        const started = await startAutomationRun({
+            accountId,
+            runId: startRun.id,
+            machineId: "machine-1",
+            attempt: startRun.attempt,
+            accountCurrentness: startRun.accountCurrentness,
+        });
+        expect(started).toEqual(expect.objectContaining({
+            run: expect.objectContaining({ id: startRun.id, state: "running" }),
+        }));
+
+        const succeedRun = await reclaim();
+        const startedForSuccess = await startAutomationRun({
+            accountId,
+            runId: succeedRun.id,
+            machineId: "machine-1",
+            attempt: succeedRun.attempt,
+            accountCurrentness: succeedRun.accountCurrentness,
+        });
+        expect(startedForSuccess).not.toBeNull();
+        expect(await succeedAutomationRun({
+            accountId,
+            runId: succeedRun.id,
+            machineId: "machine-1",
+            attempt: 1,
+            accountCurrentness: startedForSuccess!.accountCurrentness,
+            producedSessionId: succeedRun.producedSessionId,
+        })).toBeNull();
+        expect(await succeedAutomationRun({
+            accountId,
+            runId: succeedRun.id,
+            machineId: "machine-1",
+            attempt: succeedRun.attempt,
+            accountCurrentness: startedForSuccess!.accountCurrentness,
+            producedSessionId: succeedRun.producedSessionId,
+        })).toEqual(expect.objectContaining({ id: succeedRun.id, state: "succeeded" }));
+
+        const failRun = await reclaim();
+        const startedForFailure = await startAutomationRun({
+            accountId,
+            runId: failRun.id,
+            machineId: "machine-1",
+            attempt: failRun.attempt,
+            accountCurrentness: failRun.accountCurrentness,
+        });
+        expect(startedForFailure).not.toBeNull();
+        expect(await failAutomationRun({
+            accountId,
+            runId: failRun.id,
+            machineId: "machine-1",
+            attempt: 1,
+            accountCurrentness: startedForFailure!.accountCurrentness,
+            errorCode: "stale",
+        })).toBeNull();
+        expect(await failAutomationRun({
+            accountId,
+            runId: failRun.id,
+            machineId: "machine-1",
+            attempt: failRun.attempt,
+            accountCurrentness: startedForFailure!.accountCurrentness,
+            errorCode: "current",
+        })).toEqual(expect.objectContaining({ id: failRun.id, state: "failed", errorCode: "current" }));
+    });
+
+    it("does not grant a current claimant a lease to origin-mismatched retained 0.2 input", async () => {
+        const machineId = `machine-current-frozen-input`;
+        const { accountId } = await createAccountWithMachine(machineId);
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "V2 frozen-input representability",
+        });
+        const now = Date.now();
+        const frozenInput = (params: Readonly<{
+            origin: { kind: "scheduled"; scheduledFor: number } | { kind: "manual"; invokedAt: number };
+        }>) => JSON.stringify({
+            kind: "happier_automation_run_execution_input_v1",
+            targetType: "new_session",
+            templateVersion: 1,
+            templateCiphertext: TEST_TEMPLATE_ENVELOPE,
+            origin: params.origin,
+        });
+        const [originMismatch, compatible] = await Promise.all([
+            db.automationRun.create({
+                data: {
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId,
+                    state: "queued",
+                    scheduledAt: new Date(now - 90_000),
+                    dueAt: new Date(now - 80_000),
+                    executionInputEnvelope: frozenInput({
+                        origin: { kind: "manual", invokedAt: now - 90_000 },
+                    }),
+                    assignments: frozenRunAssignments([machineId]),
+                },
+                select: { id: true },
+            }),
+            db.automationRun.create({
+                data: {
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId,
+                    state: "queued",
+                    scheduledAt: new Date(now - 50_000),
+                    dueAt: new Date(now - 40_000),
+                    executionInputEnvelope: frozenInput({
+                        origin: { kind: "scheduled", scheduledFor: now - 50_000 },
+                    }),
+                    assignments: frozenRunAssignments([machineId]),
+                },
+                select: { id: true },
+            }),
+        ]);
+        {
+            await db.automationRun.createMany({
+                data: Array.from({ length: 25 }, (_, index) => ({
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId,
+                    state: "queued" as const,
+                    scheduledAt: new Date(now - 79_000 + index),
+                    dueAt: new Date(now - 79_000 + index),
+                    executionInputEnvelope: frozenInput({
+                        origin: { kind: "manual", invokedAt: now - 79_000 + index },
+                    }),
+                })),
+            });
+        }
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+            expectedTriggerKind: "schedule",
+        })).resolves.toEqual(expect.objectContaining({
+            run: expect.objectContaining({ id: compatible.id }),
+        }));
+        const originMismatches = await db.automationRun.findMany({
+            where: {
+                automationId: automation.id,
+                id: { not: compatible.id },
+            },
+            orderBy: { dueAt: "asc" },
+            select: {
+                id: true,
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                attempt: true,
+                revision: true,
+            },
+        });
+        expect(originMismatches).toHaveLength(26);
+        expect(originMismatches[0]).toEqual({
+            id: originMismatch.id,
+            state: "failed",
+            claimedByMachineId: null,
+            leaseExpiresAt: null,
+            attempt: 0,
+            revision: 1,
+        });
+        expect(originMismatches.slice(1).every((run) => (
+            run.state === "queued"
+            && run.claimedByMachineId === null
+            && run.leaseExpiresAt === null
+            && run.attempt === 0
+            && run.revision === 0
+        ))).toBe(true);
+    });
+
+    it("terminalizes invalid retained 0.2 candidates and reaches the later eligible Run in the same claim", async () => {
+        const machineId = `machine-current-saturated-invalid-v2`;
+        const { accountId } = await createAccountWithMachine(machineId);
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Saturated invalid retained V2 inputs",
+        });
+        const now = Date.now();
+        const frozenInput = (origin: Readonly<
+            { kind: "scheduled"; scheduledFor: number } | { kind: "manual"; invokedAt: number }
+        >) => JSON.stringify({
+            kind: "happier_automation_run_execution_input_v1",
+            targetType: "new_session",
+            templateVersion: 1,
+            templateCiphertext: TEST_TEMPLATE_ENVELOPE,
+            origin,
+        });
+        const invalidIds: string[] = [];
+        for (let index = 0; index < 25; index += 1) {
+            const run = await db.automationRun.create({
+                data: {
+                    automationId: automation.id,
+                    ...scheduleRunCause(automation.triggerId),
+                    accountId,
+                    state: "queued",
+                    scheduledAt: new Date(now - 120_000 + index),
+                    dueAt: new Date(now - 120_000 + index),
+                    executionInputEnvelope: frozenInput({
+                        kind: "manual",
+                        invokedAt: now - 120_000 + index,
+                    }),
+                    assignments: frozenRunAssignments([machineId]),
+                },
+                select: { id: true },
+            });
+            invalidIds.push(run.id);
+        }
+        const compatible = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                scheduledAt: new Date(now - 60_000),
+                dueAt: new Date(now - 60_000),
+                executionInputEnvelope: frozenInput({
+                    kind: "scheduled",
+                    scheduledFor: now - 60_000,
+                }),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        const candidateReads: Array<{ rows: number; selectedFields: string[] }> = [];
+        const stopObserving = observePrismaRequests(db, { after(request, result) {
+            if (request.model !== 'AutomationRun' || request.action !== 'findMany' || !Array.isArray(result)) return;
+            const args = request.args as { where?: { dueAt?: unknown }; select?: Record<string, unknown> };
+            if (args.where?.dueAt) candidateReads.push({ rows: result.length, selectedFields: Object.keys(args.select ?? {}).sort() });
+        } });
+        try {
+            await expect(claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                expectedTriggerKind: "schedule",
+            })).resolves.toEqual(expect.objectContaining({
+                run: expect.objectContaining({ id: compatible.id }),
+            }));
+            await expect(db.automationRun.count({
+                where: { id: { in: invalidIds }, state: "failed" },
+            })).resolves.toBe(25);
+            console.info('AUTOMATION_CLAIM_CANDIDATE_READS', JSON.stringify(candidateReads));
+        } finally { stopObserving(); }
+
+    });
+
+    it("does not reclaim an expired execution Run whose durable dispatch marker has no committed start result", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "plain" },
+            select: { id: true },
+        });
+        await db.machine.create({
+            data: {
+                id: "machine-ambiguous-execution-dispatch",
+                accountId: account.id,
+                metadata: "{}",
+            },
+        });
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: "Ambiguous detached dispatch",
+                enabled: true,
+                targetType: "new_session",
+                templateCiphertext: strictPlainRecipeForAssignments([]),
+                templateVersion: 1,
+                triggers: {
+                    create: {
+                        kind: "schedule",
+                        scheduleKind: "interval",
+                        everyMs: 60_000,
+                    },
+                },
+                assignments: {
+                    create: {
+                        machineId: "machine-ambiguous-execution-dispatch",
+                        enabled: true,
+                        priority: 0,
+                    },
+                },
+            },
+            select: { id: true, triggers: { select: { id: true } } },
+        });
+        const triggerId = automation.triggers[0]!.id;
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(triggerId),
+                accountId: account.id,
+                state: "running",
+                executionInputEnvelope: strictPlainRecipeForAssignments([
+                    "machine-ambiguous-execution-dispatch",
+                ]),
+                executionDispatchState: "dispatchPermitted",
+                executionAttempt: 1,
+                executionDispatchCommittedAt: new Date(Date.now() - 20_000),
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 50_000),
+                claimedAt: new Date(Date.now() - 40_000),
+                startedAt: new Date(Date.now() - 30_000),
+                claimedByMachineId: "machine-ambiguous-execution-dispatch",
+                leaseExpiresAt: new Date(Date.now() - 1_000),
+                attempt: 1,
+                assignments: frozenRunAssignments(["machine-ambiguous-execution-dispatch"]),
+            },
+            select: { id: true },
+        });
+
+        await expect(claimAutomationRun({
+            accountId: account.id,
+            machineId: "machine-ambiguous-execution-dispatch",
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: {
+                state: true,
+                executionDispatchState: true,
+                executionAttempt: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+            },
+        })).resolves.toEqual({
+            state: "outcome_uncertain",
+            executionDispatchState: "outcomeUnknown",
+            executionAttempt: 1,
+            claimedByMachineId: null,
+            leaseExpiresAt: null,
+        });
+    });
+
+    it("keeps a disabled Definition from changing an admitted Run's frozen claim authority", async () => {
+        const machineId = "machine-retired-disabled-lease";
+        const leaseExpiresAt = new Date(Date.now() + 60_000);
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId,
+            name: "Disabled leased retirement",
+            state: "claimed",
+            leaseExpiresAt,
+        });
+
+        await expect(setAutomationEnabled({
+            accountId,
+            automationId,
+            enabled: false,
+        })).resolves.toEqual(expect.objectContaining({ id: automationId, enabled: false }));
+
+        const liveWakes = await listDaemonAssignments({ accountId, machineId });
+        expect(liveWakes).toEqual([
+            expect.objectContaining({
+                machineId,
+                automation: expect.objectContaining({ id: automationId, enabled: false }),
+                nextClaimAt: new Date(leaseExpiresAt.getTime() + 1),
+            }),
+        ]);
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: { state: true, claimedByMachineId: true, leaseExpiresAt: true },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: machineId,
+            leaseExpiresAt,
+        });
+
+        await db.automationRun.update({
+            where: { id: runId },
+            data: { leaseExpiresAt: new Date(Date.now() - 1_000) },
+        });
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toMatchObject({
+            run: { id: runId, state: "claimed", claimedByMachineId: machineId, attempt: 2 },
+        });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                attempt: true,
+                errorCode: true,
+            },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: machineId,
+            attempt: 2,
+            errorCode: null,
+        });
+    });
+
+    it("keeps a deleted Definition from changing an admitted running Run's frozen claim authority", async () => {
+        const machineId = "machine-retired-deleted-run";
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId,
+            name: "Deleted leased retirement",
+            state: "running",
+            leaseExpiresAt: new Date(Date.now() - 1_000),
+        });
+
+        await expect(deleteAutomation({ accountId, automationId })).resolves.toEqual({ removedRevision: expect.any(Number) });
+        await expect(listDaemonAssignments({ accountId, machineId })).resolves.toEqual([
+            expect.objectContaining({
+                machineId,
+                automation: expect.objectContaining({ id: automationId, enabled: false }),
+                nextClaimAt: expect.any(Date),
+            }),
+        ]);
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toMatchObject({
+            run: { id: runId, state: "claimed", claimedByMachineId: machineId, attempt: 2 },
+        });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                attempt: true,
+                errorCode: true,
+            },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: machineId,
+            attempt: 2,
+            errorCode: null,
+        });
+    });
+
+    it("keeps an admitted Run claimable from its frozen assignment after Definition reassignment", async () => {
+        const machineId = "machine-retired-assignment-removal";
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId,
+            name: "Assignment-removed leased retirement",
+            state: "running",
+            leaseExpiresAt: new Date(Date.now() - 1_000),
+        });
+        // Assignment-liveness keeps an enabled definition runnable, so the
+        // reachable definition mutation is a replacement machine set rather
+        // than an empty one. The admitted Run must still claim from its frozen
+        // assignment, not the current definition assignments.
+        const reassignedMachineId = "machine-reassigned-active";
+        await db.machine.create({
+            data: { id: reassignedMachineId, accountId, metadata: "{}" },
+        });
+        await publishInstalledTestMachine(reassignedMachineId);
+
+        await expect(updateAutomation({
+            accountId,
+            automationId,
+            input: { assignments: [{ machineId: reassignedMachineId }] },
+        })).resolves.toEqual(expect.objectContaining({ id: automationId }));
+        await expect(listDaemonAssignments({ accountId, machineId })).resolves.toEqual([
+            expect.objectContaining({
+                machineId,
+                automation: expect.objectContaining({ id: automationId, enabled: true }),
+                nextClaimAt: expect.any(Date),
+            }),
+        ]);
+
+        const reclaimed = await claimAutomationRun({
+            accountId,
+            machineId,
+            leaseDurationMs: 30_000,
+        });
+        expect(reclaimed.run).toEqual(expect.objectContaining({
+            id: runId,
+            state: "claimed",
+            claimedByMachineId: machineId,
+            attempt: 2,
+        }));
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                errorCode: true,
+            },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: machineId,
+            leaseExpiresAt: expect.any(Date),
+            errorCode: null,
+        });
+    });
+
+    async function addAccountMachine(params: Readonly<{ accountId: string; machineId: string }>) {
+        await db.machine.create({
+            data: {
+                id: params.machineId,
+                accountId: params.accountId,
+                metadata: "{}",
+            },
+        });
+        return params.machineId;
+    }
+
+    it("does not transfer a disabled Definition's admitted Run to an unassigned replacement machine", async () => {
+        const claimantMachineId = "machine-dead-claimant-cancelled";
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId: claimantMachineId,
+            name: "Dead claimant disabled retirement",
+            state: "claimed",
+            leaseExpiresAt: new Date(Date.now() - 1_000),
+        });
+        const recoveringMachineId = await addAccountMachine({
+            accountId,
+            machineId: "machine-recovering-cancelled",
+        });
+
+        await expect(setAutomationEnabled({
+            accountId,
+            automationId,
+            enabled: false,
+        })).resolves.toEqual(expect.objectContaining({ id: automationId, enabled: false }));
+
+        // The claimant never comes back: only the replacement machine scans.
+        await expect(claimAutomationRun({
+            accountId,
+            machineId: recoveringMachineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                errorCode: true,
+                attempt: true,
+                startedAt: true,
+            },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: claimantMachineId,
+            leaseExpiresAt: expect.any(Date),
+            errorCode: null,
+            attempt: 1,
+            startedAt: null,
+        });
+    });
+
+    it("does not transfer a deleted Definition's admitted Run to an unassigned replacement machine", async () => {
+        const claimantMachineId = "machine-dead-claimant-uncertain";
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId: claimantMachineId,
+            name: "Dead claimant deleted retirement",
+            state: "running",
+            leaseExpiresAt: new Date(Date.now() - 1_000),
+        });
+        const recoveringMachineId = await addAccountMachine({
+            accountId,
+            machineId: "machine-recovering-uncertain",
+        });
+
+        await expect(deleteAutomation({ accountId, automationId })).resolves.toEqual({ removedRevision: expect.any(Number) });
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId: recoveringMachineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: {
+                state: true,
+                claimedByMachineId: true,
+                leaseExpiresAt: true,
+                errorCode: true,
+                attempt: true,
+            },
+        })).resolves.toEqual({
+            state: "running",
+            claimedByMachineId: claimantMachineId,
+            leaseExpiresAt: expect.any(Date),
+            errorCode: null,
+            attempt: 1,
+        });
+    });
+
+    it("does not transfer a frozen Run assignment to an unassigned replacement machine", async () => {
+        const claimantMachineId = "machine-dead-claimant-unassigned";
+        const { accountId, automationId, runId } = await createLeasedRetirementRun({
+            machineId: claimantMachineId,
+            name: "Dead claimant unassigned retirement",
+            state: "running",
+            leaseExpiresAt: new Date(Date.now() - 1_000),
+        });
+        const recoveringMachineId = await addAccountMachine({
+            accountId,
+            machineId: "machine-recovering-unassigned",
+        });
+
+        // Assignment-liveness forbids emptying an enabled definition's
+        // assignments, so the reachable not-transferred state is the paused
+        // definition: its admitted Run keeps its frozen assignment while the
+        // unassigned replacement machine sees and claims nothing.
+        await expect(setAutomationEnabled({
+            accountId,
+            automationId,
+            enabled: false,
+        })).resolves.toEqual(expect.objectContaining({ id: automationId, enabled: false }));
+
+        await expect(listDaemonAssignments({
+            accountId,
+            machineId: recoveringMachineId,
+        })).resolves.toEqual([]);
+
+        await expect(claimAutomationRun({
+            accountId,
+            machineId: recoveringMachineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: { state: true, claimedByMachineId: true, errorCode: true, attempt: true },
+        })).resolves.toEqual({
+            state: "running",
+            claimedByMachineId: claimantMachineId,
+            errorCode: null,
+            attempt: 1,
+        });
+    });
+
+    it("does not project an admitted Run's recovery wake to an unassigned replacement machine", async () => {
+        const claimantMachineId = "machine-dead-claimant-wake";
+        const leaseExpiresAt = new Date(Date.now() - 1_000);
+        const { accountId, automationId } = await createLeasedRetirementRun({
+            machineId: claimantMachineId,
+            name: "Dead claimant recovery wake",
+            state: "running",
+            leaseExpiresAt,
+        });
+        const recoveringMachineId = await addAccountMachine({
+            accountId,
+            machineId: "machine-recovering-wake",
+        });
+
+        await expect(setAutomationEnabled({
+            accountId,
+            automationId,
+            enabled: false,
+        })).resolves.toEqual(expect.objectContaining({ id: automationId, enabled: false }));
+
+        await expect(listDaemonAssignments({
+            accountId,
+            machineId: recoveringMachineId,
+        })).resolves.toEqual([]);
+    });
+
+    it("leaves a live Automation's expired lease to its own assigned machines", async () => {
+        const claimantMachineId = "machine-live-claimant";
+        const leaseExpiresAt = new Date(Date.now() - 1_000);
+        const { accountId, runId } = await createLeasedRetirementRun({
+            machineId: claimantMachineId,
+            name: "Live assignment lease takeover",
+            state: "claimed",
+            leaseExpiresAt,
+        });
+        const unassignedMachineId = await addAccountMachine({
+            accountId,
+            machineId: "machine-unassigned-bystander",
+        });
+
+        // Mutable Definition state never changes the Run's frozen assignment,
+        // so an unassigned machine must neither claim it nor receive a wake.
+        await expect(listDaemonAssignments({
+            accountId,
+            machineId: unassignedMachineId,
+        })).resolves.toEqual([]);
+        await expect(claimAutomationRun({
+            accountId,
+            machineId: unassignedMachineId,
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: { state: true, claimedByMachineId: true, leaseExpiresAt: true, attempt: true },
+        })).resolves.toEqual({
+            state: "claimed",
+            claimedByMachineId: claimantMachineId,
+            leaseExpiresAt,
+            attempt: 1,
+        });
+
+        // The assigned claimant still recovers its own expired lease.
+        const reclaimed = await claimAutomationRun({
+            accountId,
+            machineId: claimantMachineId,
+            leaseDurationMs: 30_000,
+        });
+        expect(reclaimed.run).toEqual(expect.objectContaining({
+            id: runId,
+            state: "claimed",
+            claimedByMachineId: claimantMachineId,
+            attempt: 2,
+        }));
+    });
+
+    it("does not let an unassigned machine settle a live Automation's expired dispatch as uncertain", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "plain" },
+            select: { id: true },
+        });
+        await db.machine.createMany({
+            data: [
+                { id: "machine-live-dispatch-claimant", accountId: account.id, metadata: "{}" },
+                { id: "machine-live-dispatch-bystander", accountId: account.id, metadata: "{}" },
+            ],
+        });
+        const automation = await createAutomationWithAssignments({
+            accountId: account.id,
+            machineIds: ["machine-live-dispatch-claimant"],
+            name: "Live execution dispatch",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId: account.id,
+                state: "running",
+                executionInputEnvelope: strictPlainRecipeForAssignments([
+                    "machine-live-dispatch-claimant",
+                ]),
+                executionDispatchState: "dispatchPermitted",
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 50_000),
+                claimedAt: new Date(Date.now() - 40_000),
+                startedAt: new Date(Date.now() - 30_000),
+                claimedByMachineId: "machine-live-dispatch-claimant",
+                leaseExpiresAt: new Date(Date.now() - 1_000),
+                attempt: 1,
+                assignments: frozenRunAssignments(["machine-live-dispatch-claimant"]),
+            },
+            select: { id: true },
+        });
+
+        // Frozen Run assignment is the only recovery authority. Definition
+        // state is not a second decision engine for an admitted dispatch.
+        await expect(claimAutomationRun({
+            accountId: account.id,
+            machineId: "machine-live-dispatch-bystander",
+            leaseDurationMs: 30_000,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: {
+                state: true,
+                executionDispatchState: true,
+                claimedByMachineId: true,
+                attempt: true,
+            },
+        })).resolves.toEqual({
+            state: "running",
+            executionDispatchState: "dispatchPermitted",
+            claimedByMachineId: "machine-live-dispatch-claimant",
+            attempt: 1,
+        });
+    });
+
+    it("NDP-08: claims and replays a Run without redundant Account currentness reads after the transition fence", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { installationId: true } });
+        if (!installationId) throw new Error("Expected installed machine");
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Bounded account fence reads",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                scheduledAt: new Date(Date.now() - 5_000),
+                dueAt: new Date(Date.now() - 1_000),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        const claimRequest = { machineInstallationId: installationId, nonce: "claim-nonce-1", expiresAt: new Date(Date.now() + 300_000) };
+        let accountReads = 0;
+        const stopObserving = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.model === "Account" && (request.action === "findUnique" || request.action === "findUniqueOrThrow" || request.action === "findFirst")) {
+                    accountReads += 1;
+                }
+            },
+        });
+        try {
+            const first = await claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            });
+            expect(first.run?.id).toBe(run.id);
+            expect(first.accountCurrentness?.mode).toBe("plain");
+            // Exactly 1 Account read inside acquireAccountEncryptionTransitionFenceInTx.
+            expect(accountReads).toBe(1);
+
+            accountReads = 0;
+            const replay = await claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            });
+            expect(replay.receiptReplay?.run.id).toBe(run.id);
+            expect(accountReads).toBe(1);
+        } finally {
+            stopObserving();
+        }
+    });
+});

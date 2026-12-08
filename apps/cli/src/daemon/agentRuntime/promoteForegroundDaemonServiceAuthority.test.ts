@@ -8,8 +8,7 @@ import type { TrackedSession } from '@/daemon/types';
 import type {
   clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned,
   updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath,
-  updateSessionMarkerRunnerAgentSourceCustody,
-  updateSessionMarkerRunnerManagedDependencyRetention,
+  updateSessionMarkerRunnerAgentCustody,
 } from '@/daemon/sessionRegistry';
 import {
   createAgentSessionRunnerFactoryBinding,
@@ -36,6 +35,7 @@ import {
   publishAgentRuntimeDaemonServiceAuthority,
   readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker,
 } from './sessionBridgeAuthorization';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const runner = Object.freeze({
   pid: 4242,
@@ -186,7 +186,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority(retained);
     try {
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: fixture.sessionId,
         startedBy: 'happy directly - likely by user from terminal',
         processStartTimeMs: 2_000,
@@ -198,7 +198,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       await expect(promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: fixture.sessionId,
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -207,16 +207,21 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         capabilityDigest: fixture.published.capabilityDigest,
         invocationContext: {
           cwd: '/workspace',
-          environment: {},
+          profileId: 'original-profile',
+          secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
+          environment: { TOKEN: 'not-retained' },
           providerBindingActive: false,
         },
         persistAuthorityPath: async () => true,
-        persistRunnerAgentSourceCustody: async () => true,
-        persistRunnerManagedDependencyRetention: async () => true,
+        persistRunnerAgentCustody: async () => true,
         attachRunnerRetainedPluginGenerations,
         readPluginImmutableGenerationIntegrityCurrentness,
       })).resolves.toBe(true);
 
+      expect(tracked.runnerAgentInvocationContext).toEqual({
+        cwd: '/workspace', profileId: 'original-profile', secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
+        environment: {}, providerBindingActive: false,
+      });
       expect(readPluginImmutableGenerationIntegrityCurrentness)
         .toHaveBeenCalledWith(
           retained.pluginId,
@@ -252,7 +257,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         });
       await commitHardRevision(happyHomeDir, 1);
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: 'canonical-session-1',
         startedBy:
           'happy directly - likely by user from terminal',
@@ -260,9 +265,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         processCommandHash: 'a'.repeat(64),
       };
       const persistAuthorityPath = vi.fn(async () => true);
-      const persistRunnerAgentSourceCustody =
-        vi.fn(async () => true);
-      const persistRunnerManagedDependencyRetention =
+      const persistRunnerAgentCustody =
         vi.fn(async () => true);
       type CurrentnessAwarePromotionInput = Parameters<
         typeof promoteForegroundDaemonServiceAuthority
@@ -280,7 +283,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       await expect(promote({
         happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: 'canonical-session-1',
         foregroundPid: tracked.pid,
         authorityFilePath,
@@ -293,17 +296,14 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath,
-        persistRunnerAgentSourceCustody,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         readPluginImmutableGenerationIntegrityCurrentness:
           async () => true,
       })).resolves.toBe(false);
 
       expect(persistAuthorityPath).not.toHaveBeenCalled();
-      expect(persistRunnerAgentSourceCustody)
-        .not.toHaveBeenCalled();
-      expect(persistRunnerManagedDependencyRetention)
+      expect(persistRunnerAgentCustody)
         .not.toHaveBeenCalled();
       expect(tracked).not.toHaveProperty(
         'agentRuntimeDaemonServiceCapabilityHash',
@@ -328,7 +328,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority();
     try {
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: 'canonical-session-1',
         startedBy: 'happy directly - likely by user from terminal',
         processStartTimeMs: 2_000,
@@ -339,14 +339,13 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         releaseMarkerPersistence = resolve;
       });
       const persistAuthorityPath = vi.fn(async () => true);
-      const persistRunnerAgentSourceCustody = vi.fn(async () => true);
-      const persistRunnerManagedDependencyRetention = vi.fn(async () => true);
+      const persistRunnerAgentCustody = vi.fn(async () => true);
       const readPluginImmutableGenerationIntegrityCurrentness = vi.fn(async () => true);
 
       const promotion = promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: fixture.sessionId,
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -359,8 +358,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath,
-        persistRunnerAgentSourceCustody,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         readPluginImmutableGenerationIntegrityCurrentness,
       });
@@ -373,8 +371,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
 
       await expect(promotion).resolves.toBe(false);
       expect(persistAuthorityPath).not.toHaveBeenCalled();
-      expect(persistRunnerAgentSourceCustody).not.toHaveBeenCalled();
-      expect(persistRunnerManagedDependencyRetention).not.toHaveBeenCalled();
+      expect(persistRunnerAgentCustody).not.toHaveBeenCalled();
       expect(tracked).not.toHaveProperty(
         'agentRuntimeDaemonServiceCapabilityHash',
       );
@@ -398,7 +395,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority();
     try {
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: 'canonical-session-1',
         startedBy: 'happy directly - likely by user from terminal',
         processStartTimeMs: 2_000,
@@ -435,13 +432,12 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         persistedAuthorityPath = undefined;
         return true;
       });
-      const persistRunnerAgentSourceCustody = vi.fn(async () => true);
-      const persistRunnerManagedDependencyRetention = vi.fn(async () => true);
+      const persistRunnerAgentCustody = vi.fn(async () => true);
 
       const promotion = promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: fixture.sessionId,
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -454,8 +450,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath,
-        persistRunnerAgentSourceCustody,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         clearPersistedPromotion,
         readPluginImmutableGenerationIntegrityCurrentness:
@@ -471,14 +466,14 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       await expect(promotion).resolves.toBe(false);
       expect(clearPersistedPromotion).toHaveBeenCalledWith({
         pid: tracked.pid,
+        trackingKey: tracked.trackingKey,
         sessionId: fixture.sessionId,
         processCommandHash: fixture.runner.processCommandHash,
         processStartTimeMs: fixture.runner.processStartTimeMs,
         authorityFilePath: fixture.authorityFilePath,
       });
       expect(persistedAuthorityPath).toBeUndefined();
-      expect(persistRunnerAgentSourceCustody).not.toHaveBeenCalled();
-      expect(persistRunnerManagedDependencyRetention).not.toHaveBeenCalled();
+      expect(persistRunnerAgentCustody).not.toHaveBeenCalled();
       await expect(
         readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker({
           happyHomeDir: fixture.happyHomeDir,
@@ -499,7 +494,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority();
     try {
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: 'canonical-session-1',
         startedBy: 'happy directly - likely by user from terminal',
         processStartTimeMs: 2_000,
@@ -513,7 +508,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       const persisted = {
         authorityFilePath: undefined as string | undefined,
         sourceCustody: undefined as Parameters<
-          typeof updateSessionMarkerRunnerAgentSourceCustody
+          typeof updateSessionMarkerRunnerAgentCustody
         >[0]['sourceCustody'] | undefined,
         retention: undefined as typeof retention | undefined,
       };
@@ -529,19 +524,13 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         persisted.authorityFilePath = authorityFilePath;
         return true;
       });
-      const persistRunnerAgentSourceCustody = vi.fn(async ({
+      const persistRunnerAgentCustody = vi.fn(async ({
         sourceCustody,
-      }: Parameters<
-        typeof updateSessionMarkerRunnerAgentSourceCustody
-      >[0]) => {
-        persisted.sourceCustody = sourceCustody;
-        return true;
-      });
-      const persistRunnerManagedDependencyRetention = vi.fn(async ({
         retention: nextRetention,
       }: Parameters<
-        typeof updateSessionMarkerRunnerManagedDependencyRetention
+        typeof updateSessionMarkerRunnerAgentCustody
       >[0]) => {
+        persisted.sourceCustody = sourceCustody;
         persisted.retention = nextRetention;
         return true;
       });
@@ -577,7 +566,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       const promotion = promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: fixture.sessionId,
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -590,8 +579,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath,
-        persistRunnerAgentSourceCustody,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         clearPersistedPromotion,
         readPluginImmutableGenerationIntegrityCurrentness:
@@ -599,7 +587,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       });
 
       await vi.waitFor(() => {
-        expect(persistRunnerManagedDependencyRetention).toHaveBeenCalledOnce();
+        expect(persistRunnerAgentCustody).toHaveBeenCalledOnce();
       });
       expect(persisted).toEqual({
         authorityFilePath: fixture.authorityFilePath,
@@ -612,6 +600,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       await expect(promotion).resolves.toBe(false);
       expect(clearPersistedPromotion).toHaveBeenCalledWith({
         pid: tracked.pid,
+        trackingKey: tracked.trackingKey,
         sessionId: fixture.sessionId,
         processCommandHash: fixture.runner.processCommandHash,
         processStartTimeMs: fixture.runner.processStartTimeMs,
@@ -647,7 +636,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority();
     try {
       const tracked: TrackedSession = {
-        pid: 4242,
+        trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
         happySessionId: 'canonical-session-1',
         startedBy: 'happy directly - likely by user from terminal',
         processStartTimeMs: 2_000,
@@ -661,7 +650,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       const persisted = {
         authorityFilePath: undefined as string | undefined,
         sourceCustody: undefined as Parameters<
-          typeof updateSessionMarkerRunnerAgentSourceCustody
+          typeof updateSessionMarkerRunnerAgentCustody
         >[0]['sourceCustody'] | undefined,
         retention: undefined as typeof retention | undefined,
       };
@@ -673,19 +662,13 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         persisted.authorityFilePath = authorityFilePath;
         return true;
       });
-      const persistRunnerAgentSourceCustody = vi.fn(async ({
+      const persistRunnerAgentCustody = vi.fn(async ({
         sourceCustody,
-      }: Parameters<
-        typeof updateSessionMarkerRunnerAgentSourceCustody
-      >[0]) => {
-        persisted.sourceCustody = sourceCustody;
-        return true;
-      });
-      const persistRunnerManagedDependencyRetention = vi.fn(async ({
         retention: nextRetention,
       }: Parameters<
-        typeof updateSessionMarkerRunnerManagedDependencyRetention
+        typeof updateSessionMarkerRunnerAgentCustody
       >[0]) => {
+        persisted.sourceCustody = sourceCustody;
         persisted.retention = nextRetention;
         return true;
       });
@@ -715,7 +698,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       await expect(promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: fixture.sessionId,
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -729,8 +712,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath,
-        persistRunnerAgentSourceCustody,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         clearPersistedPromotion,
         readPluginImmutableGenerationIntegrityCurrentness: async () => {
@@ -749,6 +731,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       expect(hardRevocationInjected).toBe(true);
       expect(clearPersistedPromotion).toHaveBeenCalledWith({
         pid: tracked.pid,
+        trackingKey: tracked.trackingKey,
         sessionId: fixture.sessionId,
         processCommandHash: fixture.runner.processCommandHash,
         processStartTimeMs: fixture.runner.processStartTimeMs,
@@ -784,20 +767,19 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     const fixture = await createPublishedAuthority();
     try {
     const tracked: TrackedSession = {
-      pid: 4242,
+      trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242,
       happySessionId: 'canonical-session-1',
       startedBy: 'happy directly - likely by user from terminal',
       processStartTimeMs: 2_000,
       processCommandHash: 'a'.repeat(64),
     };
-    const persistRunnerManagedDependencyRetention =
-      vi.fn(async () => true);
+    const persistRunnerAgentCustody = vi.fn(async () => false);
 
     await expect(
       promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
         publicReleaseRing: 'stable',
-        trackedSessions: new Map([[tracked.pid, tracked]]),
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]),
         canonicalSessionId: 'canonical-session-1',
         foregroundPid: tracked.pid,
         authorityFilePath: fixture.authorityFilePath,
@@ -810,9 +792,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           providerBindingActive: false,
         },
         persistAuthorityPath: async () => true,
-        persistRunnerAgentSourceCustody:
-          async () => false,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         readPluginImmutableGenerationIntegrityCurrentness:
           async () => true,
@@ -820,8 +800,8 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
     ).resolves.toBe(false);
 
     expect(
-      persistRunnerManagedDependencyRetention,
-    ).not.toHaveBeenCalled();
+      persistRunnerAgentCustody,
+    ).toHaveBeenCalledOnce();
     expect(tracked).not.toHaveProperty(
       'agentRuntimeDaemonServiceCapabilityHash',
     );

@@ -1,4 +1,4 @@
-import { sanitizeBugReportArtifactPath } from '@happier-dev/protocol';
+import { sanitizeBugReportArtifactPath } from '@happier-dev/protocol/bugs/reports/sanitize';
 
 import type {
   SupportInstallationEntry,

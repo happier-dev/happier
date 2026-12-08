@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import {
     ApprovalRequestV1Schema,
-    ApprovalRequestV2Schema,
+    ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import {
     buildApprovalRequestArtifactHeaderV1,
+    buildTargetActionApprovalArtifactHeaderV1,
     type ApprovalArtifactHeaderV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
 // Imported from their owning testkit modules, never the `@/dev/testkit` barrel:
 // the harness installs its network boundaries with `vi.doMock`, which only
@@ -20,6 +23,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 
 /**
  * The exact-Home approval reader over real saved Homes and their stateful
@@ -176,17 +180,102 @@ describe('useApprovalArtifact', () => {
 
     afterEach(() => standardCleanup());
 
+    it('exposes typed shared-check skips and the Bot holder from its existing Artifact read', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        // Account labels consume the Home the runtime actually applied, not a saved selection alone.
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const stored = buildDiscussionRequesterApprovalArtifact({ serverId, serverIdentityId: HOME_IDENTITY,
+            executionAccountId: 'bot-holder', requesterAccountId: ACCOUNT_ID,
+            settle: request => ({ ...request, automaticChecks: { phase: 'consent', humanApprovalRequired: true,
+                subjects: [], selectionStatus: 'ready', selected: [], consents: [], runs: [], results: [],
+                notices: ['machineRequired', 'actorConsentUnavailableForRequester', 'futureReason'].map((reason, index) => ({
+                    code: 'action_automation_skipped', reason, automationId: 'shared', triggerId: `check-${index}`, workflowId: 'workflow',
+                })),
+            } }),
+        });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyUsers({ 'bot-holder': {
+            id: 'bot-holder', name: 'Release owner', firstName: 'Release', lastName: 'owner',
+            username: 'release-owner', bio: null, avatar: null, badges: [], status: 'friend', publicKey: null,
+        } });
+        if (typeof stored.body !== 'string') throw new Error('Expected the fixture approval body');
+        const request = ApprovalRequestV2Schema.parse(JSON.parse(stored.body));
+        const artifactId = await storeApproval(serverId, buildApprovalRequestArtifactHeaderV1(request), request);
+        const hook = await renderReader(artifactId, serverId);
+        try {
+            await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+            expect(hook.getCurrent().automaticCheckSkips).toMatchObject([
+                { reason: 'machineRequired', notice: { triggerId: 'check-0' } },
+                { reason: 'actorConsentUnavailableForRequester', notice: { triggerId: 'check-1' } },
+                { reason: null, notice: { reason: 'futureReason', triggerId: 'check-2' } },
+            ]);
+            expect(hook.getCurrent().automaticChecksExecutionAccountName).toBe('Release owner');
+            expect(hook.getCurrent().canAllow).toBe(false);
+            expect(harness.requestsFor(`/v1/artifacts/${artifactId}`)).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { family: 'built_in', accountId: ACCOUNT_ID, decision: 'pending', expected: true },
+        { family: 'built_in', accountId: 'another-account', decision: 'pending', expected: false },
+        { family: 'built_in', accountId: ACCOUNT_ID, decision: 'skip', expected: false },
+        { family: 'target_action', accountId: ACCOUNT_ID, decision: 'pending', expected: true },
+    ] as const)('projects automatic consent Allow for its current Account ($family, $accountId, $decision)', async ({ family, accountId, decision, expected }) => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const base = homeSignedRequest(serverId, HOME_IDENTITY);
+        const request = ApprovalRequestV2Schema.parse({ ...base,
+            executionOriginV1: { ...base.executionOriginV1, accountId },
+            automaticChecks: { phase: 'consent', humanApprovalRequired: false,
+                subjects: [], selectionStatus: 'ready', notices: [], runs: [], results: [],
+                selected: [{ automationId: 'shared', triggerId: 'check', triggerRevision: 1,
+                    ownerAccountId: 'author', workflowId: 'workflow', workflowRevision: 1,
+                    actionIds: [family === 'target_action' ? 'action.invoke' : 'session.title.set'],
+                    phase: 'before', mode: 'wait', onFailure: 'ask' }],
+                consents: [{ automationId: 'shared', triggerId: 'check', decision }],
+            },
+        });
+        const target = family === 'target_action' ? TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'cli' }, requestedSurface: 'cli', qualifiedActionId: 'acme.check/actions/run',
+            input: {}, sourceCustody: { kind: 'development', registeredRootId: 'source' },
+            policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Run check',
+            executionOriginV1: { ...request.executionOriginV1, actionId: 'action.invoke' }, automaticChecks: request.automaticChecks,
+        }) : null;
+        const artifactId = await storeApproval(serverId, target ? buildTargetActionApprovalArtifactHeaderV1(target)
+            : buildApprovalRequestArtifactHeaderV1(request), target ?? request);
+        const hook = await renderReader(artifactId, serverId);
+        try {
+            await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+            expect(hook.getCurrent().canAllow).toBe(expected);
+            expect(harness.requestsFor(`/v1/artifacts/${artifactId}`)).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+
     it.each([true, false])('observes an unfocused approval only for a pending Action (%s)', async (observeWhileUnfocused) => {
         const serverId = await addHome(HOME_IDENTITY);
         const artifactId = await openPresentUserApproval(serverId);
         await addHome(OTHER_IDENTITY, 'https://approval-unfocused-other.example');
-        const navigation = await import('@react-navigation/native');
-        const focus = vi.spyOn(navigation, 'useIsFocused').mockReturnValue(true);
-        const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId, observeWhileUnfocused }));
+        // The Stack screen is the boundary: its navigation object and the blur event a covering page sends.
+        const React = await import('react');
+        const { NavigationContext } = await import('@react-navigation/native');
+        let focused = true;
+        const blurListeners = new Set<() => void>();
+        const screen = {
+            isFocused: () => focused,
+            addListener: (event: string, listener: () => void) => {
+                if (event !== 'blur') return () => {};
+                blurListeners.add(listener);
+                return () => { blurListeners.delete(listener); };
+            },
+        };
+        const Screen = (props: React.PropsWithChildren) => React.createElement(
+            NavigationContext.Provider, { value: screen as never }, props.children);
+        const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId, observeWhileUnfocused }), { wrapper: Screen });
         try {
             await settle(hook, artifactId, state => expect(state.artifact?.header?.approvalStatus).toBe('open'));
-            focus.mockReturnValue(false);
-            await hook.rerender();
+            await act(async () => { focused = false; for (const listener of [...blurListeners]) listener(); });
             await expect(decideApprovalAsInbox(serverId, artifactId, 'reject')).resolves.toMatchObject({ ok: true });
             const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
             await act(async () => { publishHomeAccountChange(serverId, [artifactId], { changeKinds: ['artifact'] }); });
@@ -196,7 +285,6 @@ describe('useApprovalArtifact', () => {
                 expect(hook.getCurrent().artifact?.header?.approvalStatus).toBe('open');
             }
         } finally {
-            focus.mockRestore();
             await hook.unmount();
         }
     });
@@ -208,6 +296,14 @@ describe('useApprovalArtifact', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const [{ TokenStorage }, { getServerProfileById, upsertServerProfile }] = await Promise.all([
+            import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverProfiles'),
+        ]);
+        const serverUrl = getServerProfileById(serverId)!.serverUrl;
+        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const targetCredentialReads = () => credentials.mock.calls.filter(([url, options]) => (
+            url === serverUrl && options?.storageReadFailure === 'surface'
+        )).length;
         const previous = storage.getState();
         const applied = getAppliedActiveServerSnapshot();
         const available = isAppliedActiveServerRuntimeAvailable();
@@ -220,22 +316,61 @@ describe('useApprovalArtifact', () => {
         }, { initialProps: { artifactId: null } });
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().homeUnavailable).toBe(false));
+            await flushHookEffects();
+            expect.soft(targetCredentialReads()).toBe(0);
             const rendersBefore = renders;
             await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
+            expect(renders).toBe(rendersBefore);
+            await act(async () => { await upsertServerProfile({ name: 'Other Home', serverUrl: 'https://other-approval-home.example' }); });
             expect(renders).toBe(rendersBefore);
             expect(hook.getCurrent()).toMatchObject({ homeUnavailable: false, isLoading: false, error: false, artifact: null });
             await act(async () => { storage.setState({ endpointStatus: 'online' }); });
             await hook.rerender({ artifactId });
             await waitForHomeGovernance(() => expect(hook.getCurrent().artifact?.id).toBe(artifactId));
+            expect(targetCredentialReads()).toBeGreaterThan(0);
             await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
             expect(hook.getCurrent().homeUnavailable).toBe(true);
             expect(hook.getCurrent().artifact?.id).toBe(artifactId);
             await act(async () => { storage.setState({ endpointStatus: 'online' }); });
             expect(hook.getCurrent().homeUnavailable).toBe(false);
+            const readsWithApproval = targetCredentialReads();
+            const addressedServerId = hook.getCurrent().serverId;
+            await hook.rerender({ artifactId: null });
+            await flushHookEffects();
+            expect(hook.getCurrent()).toMatchObject({
+                artifact: null, accessGrants: null, isLoading: false, homeUnavailable: false, error: false,
+                serverId: addressedServerId,
+            });
+            expect(targetCredentialReads()).toBe(readsWithApproval);
         } finally {
             await hook.unmount();
+            credentials.mockRestore();
             storage.setState(previous, true);
             publishAppliedActiveServerSnapshot(applied, available);
+        }
+    });
+
+    it('requests the approval actor grants while Account encryption mode is unresolved', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const artifactId = await openPresentUserApproval(serverId);
+        const encryptionPath = '/v1/account/encryption';
+        const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
+        const earlierModeReads = harness.requestsFor(encryptionPath).length;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        harness.answer(serverId, encryptionPath, { respondAfter: held, body: { mode: 'plain', updatedAt: 0 } });
+        harness.answer(serverId, grantsPath, { status: 404 });
+        const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId, includeAccountActorRoster: true }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor(encryptionPath)).toHaveLength(earlierModeReads + 1);
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(grantsPath)).toHaveLength(1));
+            await act(async () => { release(); });
+            await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+        } finally {
+            release();
+            await hook.unmount();
         }
     });
 
@@ -498,6 +633,33 @@ describe('useApprovalArtifact', () => {
         expect(hook.getCurrent().artifact).toBeNull();
     });
 
+    it('resolves a retained stack-scoped Review URL to the connected Home before reading its approval', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const stackServerId = 'stack_agent-qa-prs-issues__id_default';
+        const [{ MMKV }, { readStorageScopeFromEnv, scopedStorageId }, { getServerProfileById }] = await Promise.all([
+            import('react-native-mmkv'),
+            import('@/utils/system/storageScope'),
+            import('@/sync/domains/server/serverProfiles'),
+        ]);
+        const profile = getServerProfileById(serverId)!;
+        // Device persistence retains the pre-adoption Stack id after learning
+        // the Home identity. Exercise the real profile owner over that boundary.
+        new MMKV({ id: scopedStorageId('server-profiles', readStorageScopeFromEnv()) }).set('server-state-v1', JSON.stringify({
+            activeServerId: serverId,
+            servers: { [serverId]: { ...profile, legacyServerIds: [stackServerId] } },
+        }));
+        expect(getServerProfileById(stackServerId)?.id).toBe(serverId);
+        const request = homeSignedRequest(stackServerId, HOME_IDENTITY);
+        const artifactId = await storeApproval(serverId, buildApprovalRequestArtifactHeaderV1(request), request);
+
+        const hook = await renderReader(artifactId, stackServerId);
+
+        await settle(hook, artifactId, (state) => expect(state.artifact?.id).toBe(artifactId));
+        expect(hook.getCurrent()).toMatchObject({ serverId, homeUnavailable: false, invalidArtifact: false });
+        expect(harness.requestsFor(`/v1/artifacts/${artifactId}`).map((entry) => entry.serverId))
+            .toEqual(expect.arrayContaining([serverId]));
+    });
+
     it('keeps an approval a 0.2 client created (V1, device-local Home id) readable on its Home', async () => {
         const serverId = await addHome(null);
         const request = ApprovalRequestV1Schema.parse({
@@ -576,5 +738,48 @@ describe('useApprovalArtifact', () => {
         expect(hook.getCurrent().error).toBe(true);
         expect(harness.requestsFor(`/v1/artifacts/${artifactId}`)).toHaveLength(readsBefore);
         expect(hook.getCurrent().artifact).toBeNull();
+    });
+
+    it('fetches once (not 2x) on a focused-Home socket+feed edit and still refreshes on a secondary socket push', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const artifactId = await openPresentUserApproval(serverId);
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const path = `/v1/artifacts/${artifactId}`;
+        const hook = await renderReader(artifactId, serverId);
+        try {
+            await settle(hook, artifactId, (state) => expect(state.artifact?.id).toBe(artifactId));
+            const baseline = harness.requestsFor(path).length;
+
+            // Focused Home pre-feed socket push must wait for the classified feed page.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    source: 'socket',
+                    changesCatchUp: true,
+                    changeKinds: ['artifact'],
+                });
+            });
+            await flushHookEffects();
+            expect(harness.requestsFor(path)).toHaveLength(baseline);
+
+            // Classified feed page performs the single refresh.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    feedPageConsumed: true,
+                    changeKinds: ['artifact'],
+                });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(baseline + 1));
+
+            // Secondary Home socket push (without changesCatchUp) still refreshes immediately.
+            await act(async () => {
+                publishHomeAccountChange(serverId, [artifactId], {
+                    source: 'socket',
+                    changeKinds: ['artifact'],
+                });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(baseline + 2));
+        } finally {
+            await hook.unmount();
+        }
     });
 });

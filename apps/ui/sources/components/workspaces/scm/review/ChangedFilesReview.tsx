@@ -23,12 +23,13 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { t } from '@/text';
 import { scmUiBackendRegistry } from '@/scm/registry/scmUiBackendRegistry';
-import type { RepositoryCheckpointTurnMetadata, ScmDiffArea } from '@happier-dev/protocol';
+import type { RepositoryCheckpointTurnMetadata} from '@happier-dev/protocol/sessions/changes/types';
+import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import { useChangedFilesReviewDiffLoading } from '@/components/workspaces/scm/review/useChangedFilesReviewDiffLoading';
 import { type ChangedFilesReviewRow } from '@/components/workspaces/scm/review/buildChangedFilesReviewRows';
 import { useChangedFilesReviewPrefetch } from '@/components/workspaces/scm/review/useChangedFilesReviewPrefetch';
 import { useChangedFilesReviewFocusPath } from '@/components/workspaces/scm/review/useChangedFilesReviewFocusPath';
-import { entryToDelta, fileHasDeltaForArea, toAreaFileStatus, totalsChangedLines, type ScmEntryDelta } from '@/components/workspaces/scm/review/scmEntryDelta';
+import { indexScmEntriesByPath, fileHasDeltaForArea, toAreaFileStatus, totalsChangedLines } from '@/components/workspaces/scm/review/scmEntryDelta';
 import { ChangedFilesSectionHeader } from '@/components/workspaces/scm/review/ChangedFilesSectionHeader';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { ChangedFilesReviewDiffAreaSelector } from '@/components/workspaces/scm/review/ChangedFilesReviewDiffAreaSelector';
@@ -39,48 +40,65 @@ import { useInitialScrollRestore } from '@/components/workspaces/scm/review/useI
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { ScmChangeRow } from '@/components/workspaces/scm/changes/ScmChangeRow';
 import { buildSnapshotSignature } from '@/scm/statusSync/projectState';
-import { buildScmDiffSnapshotSignature } from '@/scm/diffCache/scmDiffCacheKey';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import type { ChangedFilesReviewDiffBlockProps } from './ChangedFilesReviewDiffBlock';
+import { buildScmDiffSnapshotSignature, buildScmFileDiffSnapshotSignature } from '@/scm/diffCache/scmDiffCacheKey';
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { resolveDefaultDiffModeForFile } from '@/scm/diff/defaultMode';
 import { useSetting } from '@/sync/domains/state/storage';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { filterDirectoryLikeScmFileStatuses, isDirectoryLikeScmFileStatus } from '@/scm/isDirectoryLikeScmFileStatus';
-import { DiffFilesListView, type DiffFilesListViewHandle } from '@/components/ui/code/diff/DiffFilesListView';
+import { DiffFilesListView, type DiffFilesListViewHandle, type DiffFilesListViewProps } from '@/components/ui/code/diff/DiffFilesListView';
+import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewModel';
+import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { WrapLinesToggleButton } from '@/components/ui/code/WrapLinesToggleButton';
-import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
+import { useScmDiffExpandedKeys, type ScmDiffReveal } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
 import { useScmReviewViewabilityConfig } from '@/scm/review/useScmReviewViewabilityConfig';
 import { resolveWebScrollableElement } from '@/components/ui/scroll/resolveWebScrollableElement';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ScmReviewUnifiedDiffFetcher } from '@/components/workspaces/scm/review/scmReviewDiffFetcher';
 import type { Theme } from '@/theme';
 import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { preserveWebScrollAnchorAfterToggle } from './preserveWebScrollAnchorAfterToggle';
-import { ChangedFilesReviewIndex } from './ChangedFilesReviewIndex';
-import { ChangedFilesReviewPhoneFileControl } from './ChangedFilesReviewPhoneFileControl';
+import { ChangedFilesReviewIndex, ChangedFilesReviewIndexRowsScope, useChangedFilesReviewIndexLeadingRows } from './ChangedFilesReviewIndex';
+import { buildChangedFilesReviewFileIndex, ChangedFilesReviewPhoneFileControl } from './ChangedFilesReviewPhoneFileControl';
+import { ChangedFilesReviewFileWidget } from './ChangedFilesReviewFileWidget';
 import { ReviewKeyboardBindings } from './hunkReview/ReviewKeyboardBindings';
 import { useHunkReviewController } from './hunkReview/useHunkReviewController';
+import { buildLiveReviewFiles, type LiveReviewFile } from './hunkReview/hunkReviewModel';
+import { useCapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import { buildDiffHunkTable } from '@/components/ui/code/diff/hunks/buildDiffHunkTable';
 import { buildScmFileReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { ChangedFilesReviewMoreMenu, useChangedFilesReviewDisplayMenu } from './ChangedFilesReviewMoreMenu';
 import type { ScmComparisonMenuSection } from '@/components/sessions/files/comparison/ScmComparisonPhoneHeader';
+import { useLentHeaderMenuSection } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
+import { ScmFileViewedFact, ScmFileViewedMark, ScmFilesViewedCount } from '@/components/sessions/files/comparison/ScmFileViewedMark';
+import { ScmComparisonHeaderEdge } from '@/components/sessions/files/comparison/ScmComparisonHeader';
+import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
+import type { ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
-import { DiffFileActionsMenu } from '@/components/ui/code/diff/DiffFileActionsMenu';
+import { DiffFileActionsMenu, type DiffFileSourceLink } from '@/components/ui/code/diff/DiffFileActionsMenu';
+import { useHunkReviewSource, useChangedFilesReviewPathFileReview, type ChangedFilesReviewHunkReviewSource } from './changedFilesReviewHunkReviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { resolveScmChangePathTag } from '@/scm/scmChangePathTag';
 import { publishActiveReviewFile, useActiveReviewFileRequest } from './activeReviewFile';
 import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { DiffPresentationStyleToggleButton } from '@/components/ui/code/diff/DiffPresentationStyleToggleButton';
-import { ToolbarSelect } from '@/components/ui/forms/ToolbarSelect';
+import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveScmDiffAreaLabels, resolveScmDiffAreaVocabulary } from '@/scm/diff/diffAreaLabels';
 import { useChangedFilesReviewFind, type ReviewFindTarget } from './useChangedFilesReviewFind';
+import { resolveReviewDiffDemandPaths } from './resolveReviewPrefetchWindow';
 import { useIntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
 import { useFindBarPresentation } from '@/components/ui/find/FindBarPlacement';
 import { ChangedFilesReviewFindSurface, ChangedFilesReviewFindButton, ChangedFilesReviewFindCount } from './ChangedFilesReviewFind';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { scmSnapshotLineTotals } from '@/scm/scmLineDelta';
 
 const ViewWithClick = View as unknown as React.ComponentType<
     React.ComponentPropsWithRef<typeof View> & { onClick?: any; onKeyDown?: any; tabIndex?: number }
@@ -99,6 +117,39 @@ export function resolveChangedFilesReviewCurrentWebScrollRoot<T>(params: Readonl
 
 type ChangedFilesReviewTheme = Theme;
 
+type ReviewListFile = DiffFileEntry & Readonly<{
+    reviewFile: ScmFileStatus;
+    showDivider: boolean;
+    sectionTitle: string | undefined;
+    attribution: SessionAttributedFile | undefined;
+    imageCompare: ChangedFilesReviewDiffBlockProps['imageCompare'];
+    snapshotSignature: string | null;
+}>;
+
+function ReviewFileActionsMenu(props: React.ComponentProps<typeof DiffFileActionsMenu> & Readonly<{ reviewSource?: ChangedFilesReviewHunkReviewSource }>) {
+    const { reviewSource, ...menu } = props;
+    const fileReview = useChangedFilesReviewPathFileReview(reviewSource, props.filePath);
+    return <DiffFileActionsMenu {...menu} fileReview={fileReview} />;
+}
+
+function ReviewListDiff(props: Readonly<{
+    file: ReviewListFile;
+    render: ReturnType<typeof useChangedFilesReviewDiffBlockRenderer>;
+    onFilePress: ((file: ScmFileStatus) => void) | undefined;
+}>) {
+    const { file, render, onFilePress } = props;
+    const openFile = React.useCallback(() => deferOnWeb(() => onFilePress?.(file.reviewFile)), [file.reviewFile, onFilePress]);
+    const added = Number.isFinite(file.added) ? Math.max(0, file.added) : 0;
+    const removed = Number.isFinite(file.removed) ? Math.max(0, file.removed) : 0;
+    return <>{render(file.filePath ?? file.key, {
+        isBinaryContent: file.reviewFile.isBinary === true,
+        estimatedChangedLines: added + removed,
+        onOpenFile: onFilePress ? openFile : undefined,
+        imageCompare: file.imageCompare,
+        snapshotSignature: file.snapshotSignature,
+    })}</>;
+}
+
 /** The source coverage of the files Review lists: how many, and their line totals when every file has them. */
 export type ChangedFilesReviewCoverage = Readonly<{
     fileCount: number;
@@ -107,11 +158,15 @@ export type ChangedFilesReviewCoverage = Readonly<{
     linesKnown: boolean;
 }>;
 
+/** Facts only Review's controller knows, offered to the caller's header. */
+export type ChangedFilesReviewHeaderFacts = Readonly<{ viewed: React.ReactNode | null; viewedFilter?: React.ReactNode; changedSinceViewedCount: number }>;
 
 type ChangedFilesReviewProps = {
     /** Captured endpoints: diffs remain evidence-backed; admitted review controls are supplied separately. */
     evidenceOnly?: boolean;
     toolbarLeading?: React.ReactNode;
+    /** The source's unavailable state can replace the empty card while preserving Review's chrome. */
+    emptyState?: React.ReactNode;
     /**
      * Drawn as a Details tab (details lab 2, R1): the Review header with one honest count, then the
      * file list first, then the stream. Absent, the compact toolbar of an embedded list stays.
@@ -142,8 +197,11 @@ type ChangedFilesReviewProps = {
         menuSections?: readonly ScmComparisonMenuSection[];
         /** Narrow screens recompose the same toolbar into their standard navigation header. */
         renderBar?: (coverage: ChangedFilesReviewCoverage, displayActions: React.ReactNode, sections?: readonly ScmComparisonMenuSection[]) => React.ReactNode;
-        renderHeader: (coverage: ChangedFilesReviewCoverage) => React.ReactNode;
+        /** `facts.viewed`: the source's own Viewed count (GitHub), drawn beside the header's other coverage facts. */
+        renderHeader: (coverage: ChangedFilesReviewCoverage, facts?: ChangedFilesReviewHeaderFacts) => React.ReactNode;
         indexPlacement: 'rail' | 'stream' | 'phone';
+        /** A captured file's phone destination; other layouts keep the review stream. */
+        onPhoneFilePress?: (path: string) => void;
         /** Where the files live, for the rail's tree (no listing is read). */
         rootPath?: string | null;
         /**
@@ -153,6 +211,10 @@ type ChangedFilesReviewProps = {
         renderFileNotes?: ((path: string, placement: 'column' | 'inline') => React.ReactNode) | null;
         /** Hunk-anchored Explain notes. File notes remain for evidence-availability notices. */
         renderHunkNotes?: ((path: string, hunkIndex: number, placement: 'column' | 'inline') => React.ReactNode) | null;
+        /** Explain's line captions, drawn in the code beside the hunk notes (`ChangedFilesReviewDiffBlock` `hunkNotes.lineCaptions`). */
+        renderLineCaptions?: NonNullable<NonNullable<ChangedFilesReviewDiffBlockProps['hunkNotes']>['lineCaptions']> | null;
+        presentFileEvidence?: (path: string) => void;
+        matchesHunkEvidence?: (path: string, unifiedDiff: string) => boolean;
         hunkNotesColumnWidth?: number;
         /** Beside a file's name in the file list (Explain: the stops that explain it). */
         renderIndexAccessory?: ((path: string) => React.ReactNode) | null;
@@ -161,14 +223,30 @@ type ChangedFilesReviewProps = {
      * The shared active-file scope (`activeReviewFile`): while `presented`, Review reports the file it
      * is on and brings a file a changed-files list asks for into view.
      */
-    activeReviewFile?: Readonly<{ key: string; presented: boolean; externalLifecycle?: boolean }> | null;
+    activeReviewFile?: Readonly<{ key: string; navigationKey?: string; presented: boolean; externalLifecycle?: boolean }> | null;
     /** Keep / Discard rows on each file's changes (the live checkout; `useReviewListHunkReview`). */
     hunkReview?: ReviewBlockHunkReview | null;
+    /** A source's Viewed facts without Keep / Discard (a plugin's pull request); `hunkReview.fileViewed` otherwise. */
+    fileViewed?: ScmFileViewedSource | null;
+    hideViewed?: boolean;
+    localViewedPaths?: ReadonlySet<string>;
+    localChangedSinceViewedCount?: number;
+    viewedFilter?: React.ReactNode;
+    /** Show the viewed files again: the hidden line's Show (the host's own Hide viewed path). */
+    onShowViewed?: () => void;
+    /** The comparison's whole file count when the host knows more than it loaded (a captured page's total): the count,
+     *  the index's "10 / 6004" and the viewed total all read it. */
+    fileViewedTotal?: number;
+    /** A file on its source (a pull request's file on GitHub), offered in the file's ⋯ beside Copy path. */
+    fileSourceLink?: ((path: string) => DiffFileSourceLink | null) | null;
     theme: ChangedFilesReviewTheme;
     sessionId?: string;
     /** Presentation/cache identity only. Workspace hosts always supply their Machine diff reader. */
     reviewScopeKey?: string;
     snapshot: ScmWorkingSnapshot | null;
+    onLoadMore?: () => Promise<void>;
+    onLoadFile?: (path: string) => Promise<void>;
+    loadingMore?: boolean;
     changedFilesViewMode: ChangedFilesViewMode;
     allRepositoryChangedFiles: ScmFileStatus[];
     turnAttributedFiles?: SessionAttributedFile[];
@@ -189,15 +267,17 @@ type ChangedFilesReviewProps = {
     rowDensity?: 'comfortable' | 'compact';
     initialCollapsedPaths?: readonly string[] | null;
     onCollapsedPathsChange?: (paths: string[]) => void;
+    /** Where Review resumes when shown. A change of this prop alone does not render Review (it echoes the reader's own scroll). */
     initialScrollTop?: number | null;
     onScrollTopChange?: (top: number) => void;
     diffAutoRefreshIntervalMs?: number;
     diffRefreshToken?: number;
     providerDiffByPath?: ReadonlyMap<string, string | null> | null;
-    comparisonFiles?: readonly import('@happier-dev/protocol').ScmComparisonFile[];
+    comparisonFiles?: readonly import('@happier-dev/protocol/scm/comparison').ScmComparisonFile[];
     reviewCommentsEnabled?: boolean;
     reviewCommentDrafts?: readonly ReviewCommentDraft[];
-    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void;
+    reviewComments?: readonly import('@happier-dev/protocol/reviews/comments/v1').ReviewCommentV1[];
+    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void | Promise<void>;
     onDeleteReviewCommentDraft?: (commentId: string) => void;
     onReviewCommentError?: (message: string) => void;
     onScroll?: ScrollViewProps['onScroll'];
@@ -235,6 +315,9 @@ export function areChangedFilesReviewPropsEqual(
             if (!areChangedFilesReviewThemesEqual(previous.theme, next.theme)) return false;
             continue;
         }
+        // The restore seed is read when Review shows (mount, or a retained body presented again with other props);
+        // alone it is the pane echoing the reader's own scroll back, which is no reason to render.
+        if (key === 'initialScrollTop') continue;
         if (!Object.is(previous[key], next[key])) return false;
     }
     return true;
@@ -319,14 +402,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         }
     }, [diffConfig.availableModes, hasIncludedDelta, hasPendingDelta]);
 
-    const entryDeltaByPath = React.useMemo(() => {
-        const map = new Map<string, ScmEntryDelta>();
-        for (const entry of snapshot?.entries ?? []) {
-            if (!entry?.path) continue;
-            map.set(entry.path, entryToDelta(entry));
-        }
-        return map;
-    }, [snapshot?.entries]);
+    const entryDeltaByPath = React.useMemo(() => indexScmEntriesByPath(snapshot?.entries ?? []), [snapshot?.entries]);
 
     const baseSections = React.useMemo(() => {
         const repositoryChangedFiles = filterDirectoryLikeScmFileStatuses(allRepositoryChangedFiles);
@@ -460,23 +536,74 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         return out;
     }, [baseSections, diffArea, entryDeltaByPath]);
 
-    const reviewFiles = React.useMemo(() => {
+    const { files: reviewFiles, coverage } = React.useMemo(() => {
         const out: ScmFileStatus[] = [];
         const seen = new Set<string>();
+        let added = 0;
+        let removed = 0;
+        let linesKnown = true;
         for (const section of sections) {
             for (const file of section.files) {
                 if (!file?.fullPath) continue;
                 if (seen.has(file.fullPath)) continue;
                 seen.add(file.fullPath);
                 out.push(file);
+                added += Math.max(0, file.linesAdded ?? 0);
+                removed += Math.max(0, file.linesRemoved ?? 0);
+                if (file.isComplete === false) linesKnown = false;
             }
         }
-        return out;
-    }, [sections]);
+        if (changedFilesViewMode === 'repository' && snapshot?.entriesPage) {
+            const totals = scmSnapshotLineTotals(snapshot);
+            return { files: out, coverage: {
+                // A captured comparison's total comes from its host page (6,004), not the files loaded so far (10).
+                fileCount: diffArea === 'both' ? props.fileViewedTotal ?? snapshot.entriesPage.totalFiles
+                    : diffArea === 'included' ? snapshot.totals.includedFiles : snapshot.totals.pendingFiles,
+                added: (diffArea !== 'pending' ? totals.includedAdded : 0) + (diffArea !== 'included' ? totals.pendingAdded : 0),
+                removed: (diffArea !== 'pending' ? totals.includedRemoved : 0) + (diffArea !== 'included' ? totals.pendingRemoved : 0),
+                linesKnown,
+            } satisfies ChangedFilesReviewCoverage };
+        }
+        return { files: out, coverage: { fileCount: props.fileViewedTotal ?? out.length, added, removed, linesKnown } satisfies ChangedFilesReviewCoverage };
+    }, [sections, changedFilesViewMode, snapshot, diffArea, props.fileViewedTotal]);
+
+    const hasMoreFiles = snapshot?.entriesPage?.nextCursor != null && Boolean(props.onLoadMore);
+    const loadMoreFiles = React.useCallback(() => { if (hasMoreFiles && !props.loadingMore) void props.onLoadMore?.(); }, [hasMoreFiles, props.loadingMore, props.onLoadMore]);
+    const pagingFooter = hasMoreFiles ? <View style={{ padding: theme.space.s12, alignItems: 'center' }}>
+        <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary }}>{allRepositoryChangedFiles.length} / {snapshot?.entriesPage?.totalFiles}</Text>
+        <SectionActionButton testID="scm-review-load-more" title={t('common.more')} icon="caret-down" onPress={loadMoreFiles} loading={props.loadingMore} disabled={props.loadingMore} />
+    </View> : null;
+    const pageAtScrollEnd = React.useCallback((top: number, previousTop: number, height: number, contentHeight: number) => {
+        if (top > previousTop && height > 0 && contentHeight > height && Math.ceil(top + height) >= contentHeight) loadMoreFiles();
+    }, [loadMoreFiles]);
+    const indexScrollTopRef = React.useRef(0);
+    const handleIndexScroll = React.useCallback<NonNullable<ScrollViewProps['onScroll']>>((event) => {
+        const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+        pageAtScrollEnd(contentOffset.y, indexScrollTopRef.current, layoutMeasurement.height, contentSize.height);
+        indexScrollTopRef.current = contentOffset.y;
+    }, [pageAtScrollEnd]);
 
     const tooLarge = reviewFiles.length > maxFiles || totalsChangedLines(snapshot, diffArea) > maxChangedLines;
 
-    const reviewFileEntries = React.useMemo(() => {
+    const capturedComparison = props.hunkReview?.source.kind === 'captured' ? props.hunkReview.source.comparison : null;
+    const reviewEnabled = Boolean(props.hunkReview);
+    const fileViewedActive = props.hunkReview?.active !== false && props.activeReviewFile?.presented !== false;
+    const suppliedFileViewed = props.fileViewed === undefined ? props.hunkReview?.fileViewed : props.fileViewed;
+    const ownedFileViewed = useScmFileViewed({ comparison: capturedComparison, host: props.hunkReview?.host ?? null,
+        serverId: props.hunkReview?.serverId ?? null, enabled: suppliedFileViewed === undefined && reviewEnabled,
+        active: reviewEnabled && fileViewedActive, refreshToken: capturedComparison?.id ?? null });
+    const fileViewed = suppliedFileViewed === undefined ? ownedFileViewed : suppliedFileViewed;
+    const filterViewed = props.hideViewed && fileViewedActive && fileViewed?.getViewedPathsRevision ? fileViewed : null;
+    const localViewedPaths = props.hideViewed && fileViewedActive ? props.localViewedPaths : undefined;
+    const viewedRevision = React.useSyncExternalStore(
+        React.useCallback(listener => filterViewed?.subscribeChanges(listener) ?? (() => {}), [filterViewed]),
+        React.useCallback(() => filterViewed?.getViewedPathsRevision?.() ?? 0, [filterViewed]),
+        () => 0,
+    );
+
+    const { entries: reviewFileEntries, hiddenViewedCount } = React.useMemo(() => {
+        const viewed = filterViewed?.getViewedPaths() ?? localViewedPaths;
+        let hidden = 0;
         const out: Array<{
             key: string;
             sectionKey: string;
@@ -489,12 +616,13 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         let fileIndex = 0;
         for (const section of sections) {
             if (!section || section.files.length === 0) continue;
-            for (let indexInSection = 0; indexInSection < section.files.length; indexInSection++) {
-                const file = section.files[indexInSection];
+            let indexInSection = 0;
+            for (const file of section.files) {
                 const path = file?.fullPath;
                 if (!path) continue;
                 if (seen.has(path)) continue;
                 seen.add(path);
+                if (viewed?.has(path)) { hidden += 1; continue; }
                 out.push({
                     key: path,
                     sectionKey: section.key,
@@ -504,60 +632,31 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                     file,
                 });
                 fileIndex += 1;
+                indexInSection += 1;
             }
         }
-        return out;
-    }, [sections]);
+        return { entries: out, hiddenViewedCount: hidden };
+    }, [sections, filterViewed, viewedRevision, localViewedPaths]);
+    // Hide viewed says what it hid, with Show, so a list it emptied never reads as "no changes".
+    const onShowViewed = props.onShowViewed;
+    const hiddenViewedLine = React.useMemo(() => hiddenViewedCount > 0 ? <SurfaceStateCard testID="scm-review-viewed-hidden"
+        kind="empty" size="line" lineLayout="after" iconName="eye-slash" title={t('hunkReview.viewedHidden', { count: hiddenViewedCount })}
+        action={onShowViewed ? { label: t('hunkReview.viewedShow'), onPress: onShowViewed, testID: 'scm-review-viewed-show' } : undefined} />
+        : null, [hiddenViewedCount, onShowViewed]);
 
-    const sectionHeaderTitleByKey = React.useMemo(() => {
-        const map = new Map<string, string>();
-        for (const entry of reviewFileEntries) {
-            if (entry.indexInSection !== 0) continue;
-            map.set(entry.key, entry.sectionTitle);
-        }
-        return map;
-    }, [reviewFileEntries]);
-
-    const fileMetaByKey = React.useMemo(() => {
-        const map = new Map<string, { file: ScmFileStatus; showDivider: boolean }>();
-        for (let i = 0; i < reviewFileEntries.length; i++) {
-            const entry = reviewFileEntries[i];
-            const next = reviewFileEntries[i + 1];
-            map.set(entry.key, { file: entry.file, showDivider: Boolean(next && next.sectionKey === entry.sectionKey) });
-        }
-        return map;
-    }, [reviewFileEntries]);
-
-    const reviewListFiles = React.useMemo(() => reviewFileEntries.map((entry) => entry.file), [reviewFileEntries]);
-    const coverageFileCount = reviewListFiles.length;
-    const coverageAdded = reviewListFiles.reduce((sum, file) => sum + Math.max(0, file.linesAdded ?? 0), 0);
-    const coverageRemoved = reviewListFiles.reduce((sum, file) => sum + Math.max(0, file.linesRemoved ?? 0), 0);
-    const coverageLinesKnown = reviewListFiles.every((file) => file.isComplete !== false);
-    const coverage = React.useMemo<ChangedFilesReviewCoverage>(() => ({
-        fileCount: coverageFileCount,
-        added: coverageAdded,
-        removed: coverageRemoved,
-        linesKnown: coverageLinesKnown,
-    }), [coverageAdded, coverageFileCount, coverageLinesKnown, coverageRemoved]);
-
-    const diffFiles = React.useMemo(() => {
-        const mapKind = (status: ScmFileStatus['status']): 'new' | 'deleted' | 'renamed' | undefined => {
-            if (status === 'added' || status === 'untracked') return 'new';
-            if (status === 'deleted') return 'deleted';
-            if (status === 'renamed') return 'renamed';
-            return undefined;
+    const { reviewListFiles, reviewFileIndex } = React.useMemo(() => {
+        const files = reviewFileEntries.map((entry) => entry.file);
+        return {
+            reviewListFiles: files,
+            reviewFileIndex: buildChangedFilesReviewFileIndex(files,
+                props.hunkReview?.source.kind === 'captured' ? props.hunkReview.source.comparison.inventory.files : undefined),
         };
-        return reviewFileEntries.map((entry) => ({
-            key: entry.key,
-            isComplete: entry.file.isComplete,
-            filePath: entry.key,
-            added: typeof entry.file.linesAdded === 'number' ? entry.file.linesAdded : 0,
-            removed: typeof entry.file.linesRemoved === 'number' ? entry.file.linesRemoved : 0,
-            kind: mapKind(entry.file.status),
-        }));
-    }, [reviewFileEntries]);
+    }, [reviewFileEntries, props.hunkReview?.source.kind === 'captured' ? props.hunkReview.source.comparison.inventory.files : null]);
 
-    const allKeys = React.useMemo(() => diffFiles.map((f) => f.key), [diffFiles]);
+    const publishedKeys = React.useRef<readonly string[]>([]);
+    const allKeys = React.useMemo(() => publishedKeys.current = retainDeep(
+        publishedKeys.current, reviewFileEntries.map(entry => entry.key),
+    ), [reviewFileEntries]);
     const binaryReviewPaths = React.useMemo(() => new Set(reviewFiles.filter((file) => file.isBinary === true).map((file) => file.fullPath)), [reviewFiles]);
     const reviewFind = useChangedFilesReviewFind();
     const intraLineDiff = useIntraLineWordDiffConfig();
@@ -567,11 +666,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const findSurfaceRef = React.useRef<View | null>(null);
     const findSurfaceInstance = React.useId();
     const findSurfaceId = `review:${reviewScopeKey}:${findSurfaceInstance}`;
-    const pathToRowIndex = React.useMemo(() => {
-        const map = new Map<string, number>();
-        for (let i = 0; i < allKeys.length; i++) map.set(allKeys[i] as string, i);
-        return map;
-    }, [allKeys]);
+    const pathToRowIndex = reviewFileIndex.indexById;
 
     const listRef = React.useRef<DiffFilesListViewHandle | null>(null);
     // One list owns the scroll. The phone control follows its measured editorial header, then pins;
@@ -587,10 +682,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const onPhoneControlLayout = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ height: number }> }> }>) => {
         phoneControlHeight.value = event.nativeEvent.layout.height;
     }, [phoneControlHeight]);
-    const lastScrollTopRef = React.useRef<number>(typeof props.initialScrollTop === 'number' ? props.initialScrollTop : 0);
+    const initialScrollTop = typeof props.initialScrollTop === 'number' ? props.initialScrollTop : null;
+    const lastScrollTopRef = React.useRef<number>(initialScrollTop ?? 0);
     const [reviewListLoaded, setReviewListLoaded] = React.useState(Platform.OS !== 'web');
     const [viewableExpansionEnabled, setViewableExpansionEnabled] = React.useState(() => {
-        return typeof props.initialScrollTop === 'number' && props.initialScrollTop > 2;
+        return initialScrollTop !== null && initialScrollTop > 2;
     });
 
     const snapshotShapeSignature = React.useMemo(() => snapshot ? buildSnapshotSignature(snapshot) : null, [snapshot]);
@@ -648,21 +744,19 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     // A comparison opens with lockfiles and generated output folded (lab WT8): listed and tagged, one tap
     // from their diff, never hidden. A person's own folding, once stored, wins.
-    const comparisonDefaultCollapsedPaths = React.useMemo(() => (
-        props.comparisonChrome
-            ? reviewFiles.map((file) => file.fullPath).filter((path) => resolveScmChangePathTag(path) !== null)
-            : null
-    ), [props.comparisonChrome, reviewFiles]);
+    const comparisonDefaultCollapsedPaths = props.comparisonChrome ? reviewFileIndex.defaultCollapsedPaths : null;
+    const [reveal, setReveal] = React.useState<ScmDiffReveal | null>(null);
     const { expandedKeys, collapsedKeys, toggleCollapsed } = useScmDiffExpandedKeys({
         allKeys,
         viewableIndices: prefetch.viewableRowIndices,
         tooLarge: tooLargeForExpansion,
         aheadCount: viewabilityConfig.aheadCount,
         behindCount: viewabilityConfig.behindCount,
-        resetKey: `${reviewScopeKey}:${snapshotShapeSignature ?? 'nosig'}:${diffArea}`,
+        resetKey: `${reviewScopeKey}:${diffArea}`,
         initialCollapsedKeys: props.initialCollapsedPaths ?? comparisonDefaultCollapsedPaths,
         onCollapsedKeysChange: props.onCollapsedPathsChange,
         viewableExpansionEnabled,
+        reveal,
     });
 
     React.useEffect(() => {
@@ -823,6 +917,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             if (typeof current === 'number') {
                 // Initial recycler scroll events are not reader movement before its layout is ready.
                 if (!reviewListLoaded && current === 0 && lastScrollTopRef.current > 0) return;
+                const geometry = scrollRoot as { clientHeight: number; scrollHeight: number } | null;
+                pageAtScrollEnd(current, lastScrollTopRef.current, geometry?.clientHeight ?? 0, geometry?.scrollHeight ?? 0);
                 phoneScrollTop.value = current;
                 reportScrollTop(current);
                 trackIndexScroll(current);
@@ -832,14 +928,15 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
         const y = event?.nativeEvent?.contentOffset?.y;
         if (typeof y === 'number') {
+            pageAtScrollEnd(y, lastScrollTopRef.current, event.nativeEvent.layoutMeasurement?.height ?? 0, event.nativeEvent.contentSize?.height ?? 0);
             phoneScrollTop.value = y;
             reportScrollTop(y);
             trackIndexScroll(y);
         }
-    }, [props.onScroll, reportScrollTop, resolveWebScrollRoot, trackIndexScroll, phoneScrollTop, reviewListLoaded]);
+    }, [props.onScroll, reportScrollTop, resolveWebScrollRoot, trackIndexScroll, phoneScrollTop, reviewListLoaded, pageAtScrollEnd]);
 
     const { cancelRestore: cancelInitialScrollRestore, requestRestore: requestInitialScrollRestore } = useInitialScrollRestore({
-        initialScrollTop: typeof props.initialScrollTop === 'number' ? props.initialScrollTop : null,
+        initialScrollTop,
         latestScrollTopRef: lastScrollTopRef,
         ready: reviewListLoaded,
         applyInitialScrollTop: React.useCallback((initial) => {
@@ -904,32 +1001,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         };
     }, [props.onScrollTopChange]);
 
-    const requestedDiffPaths = React.useMemo(() => {
-        if (findOpen) return allKeys;
-        if (!tooLargeForExpansion) return prefetch.requestedPaths?.filter(path => expandedKeys.has(path)) ?? [];
+    const requestedDiffPaths = React.useMemo(() => resolveReviewDiffDemandPaths({
+        findOpen, allKeys, expandedKeys, requestedPaths: prefetch.requestedPaths,
+    }), [findOpen, allKeys, expandedKeys, prefetch.requestedPaths]);
 
-        const requested = new Set<string>();
-        for (const path of prefetch.requestedPaths ?? []) {
-            if (typeof path === 'string' && path.trim().length > 0 && expandedKeys.has(path)) requested.add(path);
-        }
-        for (const path of expandedKeys) {
-            if (typeof path === 'string' && path.trim().length > 0) requested.add(path);
-        }
-
-        const out: string[] = [];
-        const seen = new Set<string>();
-        for (const file of reviewListFiles) {
-            const path = file?.fullPath;
-            if (!path || seen.has(path) || !requested.has(path)) continue;
-            seen.add(path);
-            out.push(path);
-        }
-        if (out.length > 0) return out;
-
-        return [];
-    }, [findOpen, allKeys, expandedKeys, prefetch.requestedPaths, reviewListFiles, tooLargeForExpansion]);
-
-    const { diffStateSource } = useChangedFilesReviewDiffLoading({
+    const { diffStateSource, retryDiff } = useChangedFilesReviewDiffLoading({
         sessionId,
         reviewScopeKey,
         isRepo: Boolean(snapshot?.repo.isRepo),
@@ -956,6 +1032,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         const index = pathToRowIndex.get(path);
         if (typeof index !== 'number') return;
         cancelInitialScrollRestore();
+        setReveal({ key: path, index });
         // On web, animated programmatic scrolls can trigger subtle event/restore-state glitches in
         // some browsers / RN-web stacks. Focus navigation should be deterministic, so keep it
         // non-animated on web.
@@ -963,7 +1040,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             ...(props.comparisonChrome?.indexPlacement === 'phone' ? { viewOffset: phoneControlHeight.value } : null) });
     }, [pathToRowIndex, phoneControlHeight, props.comparisonChrome?.indexPlacement, cancelInitialScrollRestore]);
 
-    const navigationPaths = React.useMemo(() => reviewListFiles.map((file) => file.fullPath), [reviewListFiles]);
+    const navigationPaths = allKeys;
     const revealFindTarget = React.useCallback((target: ReviewFindTarget | null) => {
         setFindTarget((previous) => previous?.filePath === target?.filePath && previous?.lineId === target?.lineId ? previous : target);
         if (target) scrollToPath(target.filePath);
@@ -986,8 +1063,15 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         const file = reviewListFiles[index];
         return file ? [file.fullPath] : [];
     }), [prefetch.viewableRowIndices, reviewListFiles]);
+    const presentFileEvidence = props.comparisonChrome?.presentFileEvidence;
+    React.useEffect(() => {
+        if (!presentFileEvidence || props.activeReviewFile?.presented === false) return;
+        for (const path of visibleReviewPaths) {
+            if (expandedKeys.has(path)) presentFileEvidence(path);
+        }
+    }, [expandedKeys, presentFileEvidence, props.activeReviewFile?.presented, visibleReviewPaths]);
     const preferredReviewPath = findTarget?.filePath ?? lineTarget?.filePath ?? highlightedPath ?? props.focusPath ?? null;
-    const activeReviewPath = preferredReviewPath && navigationPaths.includes(preferredReviewPath) && (visibleReviewPaths.length === 0 || visibleReviewPaths.includes(preferredReviewPath))
+    const activeReviewPath = preferredReviewPath && pathToRowIndex.has(preferredReviewPath) && (visibleReviewPaths.length === 0 || visibleReviewPaths.includes(preferredReviewPath))
         ? preferredReviewPath
         : (visibleReviewPaths[0] ?? navigationPaths[0] ?? null);
     const expandReviewPathRef = React.useRef(expandPath);
@@ -1010,41 +1094,40 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     }, [activeReviewPath]);
 
     const activeReviewFileKey = props.activeReviewFile?.key ?? null;
+    const reviewNavigationKey = props.activeReviewFile?.navigationKey ?? null;
     const reviewPresenterId = React.useId();
     const activeReviewFilePresented = props.activeReviewFile?.presented === true;
     React.useEffect(() => {
-        if (!activeReviewFileKey) return;
-        publishActiveReviewFile(activeReviewFileKey, { presented: activeReviewFilePresented, activePath: activeReviewPath, presenterId: reviewPresenterId });
-    }, [activeReviewFileKey, activeReviewFilePresented, activeReviewPath, reviewPresenterId]);
+        // The file owner publishes one selection, projected to the tab and its Git list. Restores
+        // stay on the tab's comparison channel and never become scope-wide navigation requests.
+        for (const key of [activeReviewFileKey, reviewNavigationKey]) {
+            if (key) publishActiveReviewFile(key, { presented: activeReviewFilePresented, activePath: activeReviewPath, presenterId: reviewPresenterId });
+        }
+    }, [activeReviewFileKey, reviewNavigationKey, activeReviewFilePresented, activeReviewPath, reviewPresenterId]);
     React.useEffect(() => () => {
-        if (activeReviewFileKey) publishActiveReviewFile(activeReviewFileKey, { presented: false, activePath: null, presenterId: reviewPresenterId });
-    }, [activeReviewFileKey, reviewPresenterId]);
+        for (const key of [activeReviewFileKey, reviewNavigationKey]) {
+            if (key) publishActiveReviewFile(key, { presented: false, activePath: null, presenterId: reviewPresenterId });
+        }
+    }, [activeReviewFileKey, reviewNavigationKey, reviewPresenterId]);
     const activeReviewFileRequest = useActiveReviewFileRequest(activeReviewFileKey);
     const handledRequestNonceRef = React.useRef<number | null>(props.activeReviewFile?.externalLifecycle ? null : activeReviewFileRequest?.nonce ?? null);
+    const requestedMissingPathRef = React.useRef<string | null>(null);
     React.useEffect(() => {
+        const path = activeReviewFileRequest?.comparison ? activeReviewPath : activeReviewFileRequest?.path ?? activeReviewPath;
+        if (path && pathToRowIndex.has(path)) requestedMissingPathRef.current = null;
+        else if (path && activeReviewFilePresented && snapshot && props.onLoadFile && requestedMissingPathRef.current !== path) {
+            requestedMissingPathRef.current = path;
+            void props.onLoadFile(path);
+        }
         // The shared body first promotes a qualified request to its exact comparison.
         if (!activeReviewFileRequest || activeReviewFileRequest.comparison || !activeReviewFilePresented
             || handledRequestNonceRef.current === activeReviewFileRequest.nonce
-            || !navigationPaths.includes(activeReviewFileRequest.path)) return;
+            || !pathToRowIndex.has(activeReviewFileRequest.path)) return;
         handledRequestNonceRef.current = activeReviewFileRequest.nonce;
         focusFile(activeReviewFileRequest.path);
-    }, [activeReviewFileRequest, activeReviewFilePresented, focusFile, navigationPaths]);
+    }, [activeReviewFileRequest, activeReviewFilePresented, activeReviewPath, focusFile, pathToRowIndex, snapshot, props.onLoadFile]);
 
     // Prefetch scheduling + viewability windowing is handled by useChangedFilesReviewPrefetch.
-
-    const estimatedChangedLinesByPath = React.useMemo(() => {
-        const map = new Map<string, number>();
-        for (const file of reviewListFiles) {
-            if (!file?.fullPath) continue;
-            const added = typeof file.linesAdded === 'number' && Number.isFinite(file.linesAdded) ? file.linesAdded : 0;
-            const removed = typeof file.linesRemoved === 'number' && Number.isFinite(file.linesRemoved) ? file.linesRemoved : 0;
-            map.set(file.fullPath, Math.max(0, added) + Math.max(0, removed));
-        }
-        return map;
-    }, [reviewListFiles]);
-    const getEstimatedChangedLines = React.useCallback((path: string) => {
-        return estimatedChangedLinesByPath.get(path) ?? null;
-    }, [estimatedChangedLinesByPath]);
 
     const reviewViewportRef = React.useRef<View | null>(null);
     const onScrollToLine = useChangedFilesReviewLineScroll({
@@ -1065,8 +1148,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         placement: props.comparisonChrome.indexPlacement === 'rail' ? 'column' as const : 'inline' as const,
         columnWidth: props.comparisonChrome.hunkNotesColumnWidth ?? 0,
         render: props.comparisonChrome.renderHunkNotes,
-    } : null, [props.comparisonChrome?.renderHunkNotes, props.comparisonChrome?.indexPlacement, props.comparisonChrome?.hunkNotesColumnWidth]);
-    const reviewEnabled = Boolean(props.hunkReview);
+        matches: props.comparisonChrome.matchesHunkEvidence,
+        lineCaptions: props.comparisonChrome.renderLineCaptions ?? undefined,
+    } : null, [props.comparisonChrome?.matchesHunkEvidence, props.comparisonChrome?.renderHunkNotes, props.comparisonChrome?.renderLineCaptions, props.comparisonChrome?.indexPlacement,
+        props.comparisonChrome?.hunkNotesColumnWidth]);
     const reviewDiffs = React.useSyncExternalStore(
         React.useCallback(listener => reviewEnabled ? diffStateSource.subscribeAll(listener) : () => {}, [reviewEnabled, diffStateSource]),
         React.useCallback(() => reviewEnabled ? diffStateSource.getSnapshot() : null, [reviewEnabled, diffStateSource]),
@@ -1079,24 +1164,27 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             [reviewEnabled, activeReviewPath, diffStateSource]),
         () => null,
     );
-    const reviewControllerFiles = React.useMemo(() => navigationPaths.map(path => ({ path,
-        unifiedDiff: reviewDiffs?.get(path)?.diff ?? '', pending: reviewDiffs?.get(path)?.status !== 'loaded',
-    })), [navigationPaths, reviewDiffs]);
-    const activeDiff = activeReviewPath ? props.hunkReview?.source.kind === 'captured'
-        ? props.hunkReview.source.comparison.inventory.files.find(file => file.path === activeReviewPath)?.evidence
+    const publishedControllerFiles = React.useRef<readonly LiveReviewFile[] | undefined>(undefined);
+    const reviewControllerFiles = React.useMemo(() => publishedControllerFiles.current = buildLiveReviewFiles(
+        publishedControllerFiles.current, navigationPaths, reviewDiffs), [navigationPaths, reviewDiffs]);
+    const capturedFileByPath = useCapturedFileByPath(capturedComparison);
+    const activeDiff = activeReviewPath ? capturedComparison
+        ? capturedFileByPath?.get(activeReviewPath)?.evidence
         : reviewDiffs?.get(activeReviewPath)?.diff ?? activeReadOnlyDiff?.diff : null;
     const activeUnifiedDiff = typeof activeDiff === 'string' ? activeDiff
         : activeDiff?.state === 'available' ? activeDiff.unifiedDiff : '';
     const controller = useHunkReviewController({
         ...props.hunkReview,
+        fileViewed,
         enabled: reviewEnabled,
+        active: props.hunkReview?.active !== false && props.activeReviewFile?.presented !== false,
         source: props.hunkReview?.source ?? { kind: 'live', root: workspaceScope?.rootPath ?? '' },
         host: props.hunkReview?.host ?? null, serverId: props.hunkReview?.serverId ?? null,
-        path: activeReviewPath ?? '', unifiedDiff: activeUnifiedDiff, liveFiles: reviewControllerFiles,
+        path: activeReviewPath ?? '', unifiedDiff: activeUnifiedDiff, liveFiles: reviewControllerFiles, fileIndex: reviewFileIndex,
         liveEntries: snapshot?.entries,
+        capturedFileByPath,
         onNavigate: cursor => {
-            const file = props.hunkReview?.source.kind === 'captured'
-                ? props.hunkReview.source.comparison.inventory.files.find(file => file.path === cursor.path) : null;
+            const file = capturedFileByPath?.get(cursor.path);
             const diff = file ? file.evidence : diffStateSource.getDiffState(cursor.path).diff;
             const unifiedDiff = typeof diff === 'string' ? diff : diff?.state === 'available' ? diff.unifiedDiff : '';
             const destination = buildDiffHunkTable({ mode: 'unified', filePath: cursor.path, unifiedDiff,
@@ -1106,24 +1194,13 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             if (destination) focusLine({ filePath: cursor.path, lineId: destination.revealLineId });
         },
     });
-    const getHunkReview = props.hunkReview ? (path: string) => ({
-        hunks: controller.hunksForPath(path), reviewUnits: props.hunkReview?.source.kind === 'captured' ? controller.reviewUnitsForPath(path) : undefined,
-    }) : undefined;
-    const getImageCompare = React.useCallback((path: string) => {
-        if (props.hunkReview?.source.kind === 'captured') {
-            const comparison = props.hunkReview.source.comparison;
-            const file = comparison.inventory.files.find(file => file.path === path);
-            return file ? { kind: 'captured' as const, file, comparisonId: comparison.id } : null;
-        }
-        const entry = snapshot?.entries.find(file => file.path === path);
-        return entry ? { kind: 'workingTree' as const, changeKind: entry.kind, area: diffArea, signature: snapshotSignature } : null;
-    }, [props.hunkReview?.source, snapshot, diffArea, snapshotSignature]);
-    const openReviewPath = React.useCallback((path: string) => {
-        const file = reviewFiles.find((entry) => entry.fullPath === path);
-        if (file) deferOnWeb(() => onFilePress(file));
-    }, [reviewFiles, onFilePress]);
+    const { hunksForPath, reviewUnitsForPath, fileReviewForPath } = controller;
+    const capturedReview = capturedComparison !== null;
+    const hunkReviewModels = React.useMemo(() => reviewEnabled
+        ? { hunksForPath, reviewUnitsForPath: capturedReview ? reviewUnitsForPath : undefined, fileReviewForPath } : undefined,
+    [reviewEnabled, capturedReview, hunksForPath, reviewUnitsForPath, fileReviewForPath]);
+    const hunkReviewSource = useHunkReviewSource(hunkReviewModels);
     const renderDiffBlock = useChangedFilesReviewDiffBlockRenderer({
-        binaryPaths: binaryReviewPaths,
         hunkNotes,
         evidenceOnly: props.evidenceOnly,
         externalScrollView: Platform.OS === 'web' ? undefined : externalScrollView,
@@ -1133,29 +1210,30 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         findActive: findOpen,
         theme,
         sessionId,
-        snapshotSignature,
         workspaceScope,
         diffStateSource,
-        getEstimatedChangedLines,
+        onRetryDiff: retryDiff,
         reviewCommentsEnabled,
         reviewCommentDrafts,
+        reviewComments: props.reviewComments,
+        capturedFileByPath,
         onUpsertReviewCommentDraft: props.onUpsertReviewCommentDraft,
         onDeleteReviewCommentDraft: props.onDeleteReviewCommentDraft,
         onReviewCommentError: props.onReviewCommentError,
         flat: Boolean(props.comparisonChrome),
-        getHunkReview,
-        getImageCompare,
-        onOpenFile: props.evidenceOnly ? undefined : openReviewPath,
+        hunkReviewSource,
     });
 
     const onFilePressPinned = props.onFilePressPinned;
+    const fileSourceLink = props.fileSourceLink ?? null;
     const onToggleSelectionForFile = props.onToggleSelectionForFile;
     const renderFileActions = props.renderFileActions;
     const renderFileTrailingActions = props.renderFileTrailingActions;
 
     const detailsHeader = props.detailsHeader ?? null;
     // A large change needs its file list most: diffs open on demand past maxFiles, but every file stays listed.
-    const showIndex = detailsHeader !== null && reviewListFiles.length > 0;
+    // A comparison view lists them in its own rail or stream whether or not it is a Details tab (captured comparisons never are).
+    const showIndex = (detailsHeader !== null || props.comparisonChrome != null) && reviewListFiles.length > 0;
     // Only the index reads these, so a review drawn without it keeps a stable list header.
     const indexFiles = showIndex ? reviewListFiles : NO_INDEX_FILES;
     const indexDrafts = showIndex ? props.reviewCommentDrafts : undefined;
@@ -1164,29 +1242,77 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         for (const draft of indexDrafts ?? []) {
             counts.set(draft.filePath, (counts.get(draft.filePath) ?? 0) + 1);
         }
+        for (const comment of props.reviewComments ?? []) {
+            if (comment.parentCommentId || !('filePath' in comment.anchor)) continue;
+            const path = comment.anchor.filePath;
+            counts.set(path, (counts.get(path) ?? 0) + 1);
+        }
         return counts;
-    }, [indexDrafts]);
+    }, [indexDrafts, props.reviewComments]);
     const indexRenderCommitToggle = showIndex ? props.renderFileActions ?? null : null;
     const onIndexFocusPath = focusFile;
 
     const comparisonChrome = props.comparisonChrome ?? null;
     const indexInRail = comparisonChrome?.indexPlacement === 'rail';
+    // Hide viewed says what it hid: under the rail's list, or at the head of the list where there is no rail or
+    // where it emptied the list, never only inside a file dropdown that may be closed.
+    const railIndexFooter = indexInRail && hiddenViewedLine && reviewFileEntries.length > 0 ? <>{hiddenViewedLine}{pagingFooter}</> : pagingFooter;
+    const headerHiddenViewedLine = hiddenViewedLine && (!indexInRail || reviewFileEntries.length === 0) ? hiddenViewedLine : null;
     const phoneFileControl = comparisonChrome?.indexPlacement === 'phone' && reviewListFiles.length > 0;
+    // A stream comparison is its own list: the files float in a widget over the diffs instead of heading them.
+    const indexFloating = comparisonChrome?.indexPlacement === 'stream' && showIndex;
     const phoneHeaderSpaceStyle = phoneFileControl ? phoneControlSpace : null;
     const renderComparisonHeader = comparisonChrome?.renderHeader ?? null;
-    const streamHeader = React.useMemo(
-        () => (renderComparisonHeader ? renderComparisonHeader(coverage) : null),
-        [coverage, renderComparisonHeader],
+    // The source's Viewed facts (GitHub): one count in the header, one mark per file header row.
+    const setFileViewed = controller.setFileViewed;
+    const viewedTotal = props.fileViewedTotal ?? coverage.fileCount;
+    const localViewedCount = props.localViewedPaths?.size;
+    const viewedFilter = props.viewedFilter;
+    const forgeChangeCount = React.useSyncExternalStore(
+        React.useCallback(listener => {
+            if (!fileViewed?.getChangedSinceViewedCount || !fileViewedActive) return () => {};
+            const releaseChanges = fileViewed.subscribeChanges(listener);
+            const releaseStatus = fileViewed.subscribeStatus(listener);
+            return () => { releaseChanges(); releaseStatus(); };
+        }, [fileViewed, fileViewedActive]),
+        React.useCallback(() => fileViewed?.getChangedSinceViewedCount?.() ?? 0, [fileViewed]),
+        () => 0,
     );
+    const changedSinceViewedCount = props.localChangedSinceViewedCount ?? forgeChangeCount;
+    const streamHeader = React.useMemo(
+        () => (renderComparisonHeader ? renderComparisonHeader(coverage, { viewed: fileViewed
+            ? <ScmFileViewedFact source={fileViewed} total={viewedTotal} active={fileViewedActive} />
+            : localViewedCount === undefined ? null : <ScmFilesViewedCount count={localViewedCount} total={viewedTotal} />,
+            viewedFilter, changedSinceViewedCount }) : null),
+        [coverage, renderComparisonHeader, fileViewed, viewedTotal, fileViewedActive, localViewedCount, viewedFilter, changedSinceViewedCount],
+    );
+    // The stream's index rows are the list's own leading rows (one scroll; only rows on screen mount).
+    // While any of them is on screen the index is still in view; the jump menu takes over past it.
+    const [indexRowsViewable, setIndexRowsViewable] = React.useState(true);
+    const streamIndexRows = useChangedFilesReviewIndexLeadingRows({
+        enabled: showIndex && !indexInRail && !phoneFileControl && !indexFloating,
+        renderRowAccessory: comparisonChrome?.renderIndexAccessory ?? null,
+        findModel: reviewFind,
+        files: indexFiles,
+        activePath: null,
+        commentCountByPath,
+        onFocusPath: onIndexFocusPath,
+        activeReviewFileKey: props.activeReviewFile?.key ?? null,
+        renderCommitToggle: indexRenderCommitToggle,
+        placement: comparisonChrome ? 'comparisonStream' : 'stream',
+        onViewableChange: setIndexRowsViewable,
+    });
+    const indexRowsInList = streamIndexRows.leadingRows != null;
     const ListHeaderComponent = React.useCallback(() => {
         return (
             <View>
                 {phoneFileControl ? <><View onLayout={onPhoneHeaderLayout}>{streamHeader}</View><Animated.View style={phoneHeaderSpaceStyle} /></> : streamHeader}
-                {showIndex && !indexInRail && !phoneFileControl ? (
+                {showIndex && !indexInRail && !phoneFileControl && !indexFloating ? (
                     <ChangedFilesReviewIndex
                         renderRowAccessory={comparisonChrome?.renderIndexAccessory ?? null}
                         findModel={reviewFind}
                         files={indexFiles}
+                        totalFiles={coverage.fileCount}
                         activePath={null}
                         commentCountByPath={commentCountByPath}
                         onFocusPath={onIndexFocusPath}
@@ -1196,9 +1322,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                         {...(comparisonChrome ? { placement: 'comparisonStream' as const, rootPath: comparisonChrome.rootPath ?? snapshot?.repo.rootPath ?? null } : null)}
                     />
                 ) : null}
-                {reviewFiles.length === 0 && !(changedFilesViewMode === 'turn_checkpoint' && turnCheckpointMetadata?.contentConfidence === 'unavailable') && (
+                {headerHiddenViewedLine ? <ScmComparisonHeaderEdge stacked={phoneFileControl || comparisonChrome?.indexPlacement === 'phone'}>
+                    {headerHiddenViewedLine}</ScmComparisonHeaderEdge> : null}
+                {reviewFiles.length === 0 && !hasMoreFiles && !(changedFilesViewMode === 'turn_checkpoint' && turnCheckpointMetadata?.contentConfidence === 'unavailable') && (
                     // Nothing to review is one calm state, like the pane's other empty states, not a caption under a header.
-                    <SurfaceStateCard testID="changed-files-review-empty" kind="empty" iconName="git-diff"
+                    props.emptyState ?? <SurfaceStateCard testID="changed-files-review-empty" kind="empty" iconName="git-diff"
                         title={t(resolveChangedFilesEmptyStateTranslationKey(changedFilesViewMode))}
                         reason={t('files.noChangesPurpose')} />
                 )}
@@ -1228,6 +1356,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         diffConfig.availableModes,
         diffAreaLabels,
         reviewFiles.length,
+        coverage.fileCount,
+        hasMoreFiles,
+        props.emptyState,
+        headerHiddenViewedLine,
         setDiffArea,
         theme.colors.border.default,
         theme.colors.surface.inset,
@@ -1243,6 +1375,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         props.activeReviewFile?.key,
         streamHeader,
         indexInRail,
+        indexFloating,
         phoneFileControl,
         onPhoneHeaderLayout,
         phoneHeaderSpaceStyle,
@@ -1250,17 +1383,17 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         snapshot?.repo.rootPath,
     ]);
 
-    const renderBeforeFileRow = React.useCallback(({ file }: Readonly<{ file: any; index: number }>) => {
-        // A lone section is already named by the scope control (the toolbar menu or the comparison bar).
-        if (changedFilesViewMode === 'repository' || ((props.toolbarLeading || comparisonChrome) && sectionHeaderTitleByKey.size === 1)) return null;
-        const title = sectionHeaderTitleByKey.get(file.key as string);
-        if (!title) return null;
+    const hasComparisonChrome = comparisonChrome !== null;
+    const showSectionHeaders = changedFilesViewMode !== 'repository'
+        && !((props.toolbarLeading || hasComparisonChrome) && sections.length === 1);
+    const renderBeforeFileRow = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderBeforeFileRow']>>(({ file }) => {
+        if (!showSectionHeaders || !file.sectionTitle) return null;
         return (
             <ChangedFilesSectionHeader theme={theme} color={theme.colors.text.secondary}>
-                {title}
+                {file.sectionTitle}
             </ChangedFilesSectionHeader>
         );
-    }, [changedFilesViewMode, comparisonChrome, props.toolbarLeading, sectionHeaderTitleByKey, theme]);
+    }, [showSectionHeaders, theme]);
 
     const attributedEntriesByPath = React.useMemo(() => {
         const entries = changedFilesViewMode === 'session' ? sessionAttributedFiles
@@ -1270,10 +1403,45 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         return new Map(entries.map((entry) => [entry.file.fullPath, entry]));
     }, [changedFilesViewMode, sessionAttributedFiles, turnAgentReportedFiles, turnCheckpointFiles, turnAttributedFiles]);
 
-    const renderFileRow = React.useCallback((params: any) => {
-        const meta = fileMetaByKey.get(params.file.key as string);
-        if (!meta) return null;
-        const file = meta.file;
+    // The list consumes each file's facts directly. A repository update replaces only changed
+    // entries rather than making a renderer close over the entire metadata/attribution inventory.
+    const publishedFiles = React.useRef<readonly ReviewListFile[]>([]);
+    const diffFiles = React.useMemo(() => {
+        const incoming: ReviewListFile[] = reviewFileEntries.map((entry, index) => {
+            // Only image previews consume a revision identity. Text diffs update through the diff store.
+            const viewer = resolveFileViewerKind({ path: entry.key, isBinaryContent: entry.file.isBinary });
+            const hasPreview = viewer.kind === 'image' || viewer.kind === 'svg' || viewer.kind === 'pdf';
+            const hasMediaFacts = hasPreview || viewer.kind === 'audio' || viewer.kind === 'video';
+            const capturedFile = hasMediaFacts ? capturedFileByPath?.get(entry.key) : undefined;
+            const workingEntry = hasMediaFacts ? entryDeltaByPath.get(entry.key) : undefined;
+            const imageSignature = hasPreview ? workingEntry && snapshot
+                ? buildScmFileDiffSnapshotSignature(snapshot, workingEntry) : snapshotSignature : null;
+            const imageCompare: ReviewListFile['imageCompare'] = capturedComparison
+                ? capturedFile ? { kind: 'captured', file: capturedFile, comparisonId: capturedComparison.id } : null
+                : workingEntry ? { kind: 'workingTree', changeKind: workingEntry.kind, area: diffArea, signature: imageSignature } : null;
+            return {
+                key: entry.key,
+                filePath: entry.key,
+                isComplete: entry.file.isComplete,
+                added: entry.file.linesAdded,
+                removed: entry.file.linesRemoved,
+                kind: entry.file.status === 'added' || entry.file.status === 'untracked' ? 'new'
+                    : entry.file.status === 'deleted' ? 'deleted' : entry.file.status === 'renamed' ? 'renamed' : undefined,
+                reviewFile: entry.file,
+                showDivider: reviewFileEntries[index + 1]?.sectionKey === entry.sectionKey,
+                sectionTitle: showSectionHeaders && entry.indexInSection === 0 ? entry.sectionTitle : undefined,
+                attribution: attributedEntriesByPath.get(entry.file.fullPath),
+                imageCompare,
+                snapshotSignature: imageSignature,
+            };
+        });
+        return publishedFiles.current = retainKeyedRows(publishedFiles.current, incoming, file => file.key);
+    }, [reviewFileEntries, attributedEntriesByPath, showSectionHeaders,
+        capturedComparison, capturedFileByPath, entryDeltaByPath, snapshot, snapshotSignature, diffArea]);
+
+    const renderFileRow = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderFileRow']>>((params) => {
+        const file = params.file.reviewFile;
+        const attributed = params.file.attribution;
         const safePath = toTestIdSafeValue(file.fullPath);
         const collapseControl = (
             <HappierPressable
@@ -1283,7 +1451,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 expanded={params.expanded}
                 onPress={params.onToggleExpanded}
             >
-                <Icon name={params.expanded ? 'caret-down' : 'caret-right'} size={12} color={theme.colors.text.secondary} />
+                <DisclosureCaret expanded={params.expanded} size={12} />
             </HappierPressable>
         );
 
@@ -1335,14 +1503,15 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 {renderFileActions ? renderFileActions(file) : null}
                 {renderFileTrailingActions ? renderFileTrailingActions(file) : null}
                 {openFileButton}
-                {props.evidenceOnly ? null : <DiffFileActionsMenu filePath={file.fullPath} onOpenFile={() => deferOnWeb(() => onFilePress(file))} />}
+                <ReviewFileActionsMenu filePath={file.fullPath} sourceLink={fileSourceLink?.(file.fullPath) ?? null}
+                    reviewSource={hunkReviewSource}
+                    onOpenFile={props.evidenceOnly ? undefined : () => deferOnWeb(() => onFilePress(file))} />
             </View>
         );
 
-        if (comparisonChrome) {
+        if (hasComparisonChrome) {
             // The comparison stream's file header (lab WT8): chevron, file icon, folder and name, counts,
             // then the file's controls. How the change was attributed stays one hover or focus away.
-            const attributed = attributedEntriesByPath.get(file.fullPath);
             const qualification = attributed ? sessionAttributedFileAccessibilityQualification(attributed) : undefined;
             return (
                 <ScmChangeRow
@@ -1370,7 +1539,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                             ) : null}
                             {renderFileActions ? renderFileActions(file) : null}
                             {renderFileTrailingActions ? renderFileTrailingActions(file) : null}
-                            {props.evidenceOnly ? null : <DiffFileActionsMenu filePath={file.fullPath} onOpenFile={() => deferOnWeb(() => onFilePress(file))} />}
+                            <ReviewFileActionsMenu filePath={file.fullPath} sourceLink={fileSourceLink?.(file.fullPath) ?? null}
+                                reviewSource={hunkReviewSource}
+                                onOpenFile={props.evidenceOnly ? undefined : () => deferOnWeb(() => onFilePress(file))} />
+                            {fileViewed ? <ScmFileViewedMark source={fileViewed} path={file.fullPath} setFileViewed={setFileViewed}
+                                active={fileViewedActive} /> : null}
                         </View>
                     )}
                     onPressPinned={onFilePressPinned ? () => deferOnWeb(() => onFilePressPinned(file)) : undefined}
@@ -1394,8 +1567,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                         <FileIcon fileName={file.fileName} size={16} appearance="line" />
                     </View>
                 )}
-                accessibilityQualification={attributedEntriesByPath.has(file.fullPath)
-                    ? sessionAttributedFileAccessibilityQualification(attributedEntriesByPath.get(file.fullPath)!)
+                accessibilityQualification={attributed
+                    ? sessionAttributedFileAccessibilityQualification(attributed)
                     : undefined}
                 density={rowDensity}
                 highlighted={highlightedPath === file.fullPath}
@@ -1406,16 +1579,13 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 }
                 onToggleSelection={onToggleSelectionForFile ? () => onToggleSelectionForFile(file) : undefined}
                 trailingElement={rightElement}
-                showDivider={meta.showDivider}
+                showDivider={params.file.showDivider}
                 onPress={params.onToggleExpanded}
             />
-            {attributedEntriesByPath.has(file.fullPath) ? <ChangedFileEvidenceDisclosure entry={attributedEntriesByPath.get(file.fullPath)!} /> : null}
+            {attributed ? <ChangedFileEvidenceDisclosure entry={attributed} /> : null}
             </View>
         );
     }, [
-        attributedEntriesByPath,
-        fileMetaByKey,
-        highlightedPath,
         onFilePressPinned,
         onFilePress,
         onToggleSelectionForFile,
@@ -1423,15 +1593,21 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         renderFileTrailingActions,
         rowDensity,
         theme,
-        comparisonChrome,
+        hasComparisonChrome,
         props.evidenceOnly,
+        highlightedPath,
+        fileViewed,
+        fileViewedActive,
+        setFileViewed,
+        hunkReviewSource,
+        fileSourceLink,
     ]);
 
     const renderFileNotes = props.comparisonChrome?.renderFileNotes ?? null;
     const notesPlacement = props.comparisonChrome?.indexPlacement === 'rail' ? 'column' as const : 'inline' as const;
-    const renderInlineUnifiedDiff = React.useCallback(({ file }: any) => {
+    const renderInlineUnifiedDiff = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderInlineUnifiedDiff']>>(({ file }) => {
         const path = typeof file.filePath === 'string' ? file.filePath : String(file.key ?? '');
-        const block = renderDiffBlock(path);
+        const block = <ReviewListDiff file={file} render={renderDiffBlock} onFilePress={props.evidenceOnly ? undefined : onFilePress} />;
         const notes = renderFileNotes ? renderFileNotes(path, notesPlacement) : null;
         if (!notes) return block;
         if (notesPlacement === 'inline') return <View>{notes}{block}</View>;
@@ -1441,20 +1617,13 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 {notes}
             </View>
         );
-    }, [notesPlacement, renderDiffBlock, renderFileNotes]);
+    }, [notesPlacement, renderDiffBlock, renderFileNotes, onFilePress, props.evidenceOnly]);
 
-    const reviewTotals = reviewListFiles.reduce(
-        (sum, file) => ({
-            added: sum.added + Math.max(0, file.linesAdded ?? 0),
-            removed: sum.removed + Math.max(0, file.linesRemoved ?? 0),
-        }),
-        { added: 0, removed: 0 },
-    );
     const reviewMeta: DetailsTabHeaderMetaFact[] = [
-        { key: 'files', text: t('detailsSurface.review.files', { count: reviewFiles.length }), testID: 'scm-review-count-files' },
+        { key: 'files', text: t('detailsSurface.review.files', { count: coverage.fileCount }), testID: 'scm-review-count-files' },
     ];
-    if (reviewTotals.added > 0 || reviewTotals.removed > 0) {
-        reviewMeta.push({ key: 'stat', kind: 'diffStat', added: reviewTotals.added, removed: reviewTotals.removed });
+    if (coverage.added > 0 || coverage.removed > 0) {
+        reviewMeta.push({ key: 'stat', kind: 'diffStat', added: coverage.added, removed: coverage.removed });
     }
     const isSelectedForCommit = detailsHeader?.isSelectedForCommit ?? null;
     const nextCommitCount = isSelectedForCommit ? reviewListFiles.filter((file) => isSelectedForCommit(file)).length : 0;
@@ -1464,14 +1633,15 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     if (snapshot && typeof snapshot.fetchedAt === 'number' && snapshot.fetchedAt > 0) {
         reviewMeta.push({ key: 'asOf', text: t('surfaceState.asOf', { time: formatAsOfTime(snapshot.fetchedAt) }), tone: 'muted' });
     }
-    const activeIndex = activeReviewPath ? navigationPaths.indexOf(activeReviewPath) : -1;
-    const jumpItems = navigationPaths.map((path, index) => ({
+    const activeIndex = activeReviewPath ? pathToRowIndex.get(activeReviewPath) ?? -1 : -1;
+    // Comparison chrome has its own file control; only the Details header consumes this jump menu.
+    const showJump = navigationPaths.length > 1 && (!showIndex || (!indexInRail && !indexFloating && (indexRowsInList ? !indexRowsViewable : scrolledPastIndex)));
+    const jumpItems = !comparisonChrome && detailsHeader && showJump ? navigationPaths.map((path, index) => ({
         id: path,
-        title: `${index + 1} / ${navigationPaths.length}  ${path.split('/').pop() ?? path}`,
-    }));
+        label: `${index + 1} / ${navigationPaths.length}  ${path.split('/').pop() ?? path}`,
+    })) : [];
     const chromeStyles = changedFilesReviewChromeStyles(theme);
     // With the file list in a rail it never scrolls away, so the jump menu is only for the stream list.
-    const showJump = navigationPaths.length > 1 && (!showIndex || (!indexInRail && scrolledPastIndex));
 
     const reviewDisplayActions = (
         <>
@@ -1496,13 +1666,14 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 inline
             />}
             {showJump ? (
-                <ToolbarSelect
-                    testID="scm-review-jump"
-                    label={t('detailsSurface.review.jumpA11y')}
-                    items={jumpItems}
-                    selectedId={activeIndex >= 0 ? navigationPaths[activeIndex] : navigationPaths[0] ?? null}
-                    onSelect={focusFile}
-                />
+                <SelectionListFilterChip filter={{
+                    id: 'scm-review-jump',
+                    testID: 'scm-review-jump',
+                    label: t('detailsSurface.review.jumpA11y'),
+                    options: jumpItems,
+                    selectedId: activeIndex >= 0 ? navigationPaths[activeIndex] : navigationPaths[0] ?? null,
+                    onChange: focusFile,
+                }} />
             ) : null}
             <ChangedFilesReviewNavigation
                 paths={navigationPaths}
@@ -1524,17 +1695,23 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const findRuntime = useFindSurfaceRuntime();
     const displayMenu = useChangedFilesReviewDisplayMenu({ diffArea, availableDiffAreas: diffConfig.availableModes,
         diffAreaLabels, onDiffArea: setDiffArea });
+    // The review header's `⋯` also carries what its pane lends (a phone group's other pages, close).
+    const lentMenuSection = useLentHeaderMenuSection();
     const comparisonMenuSections: readonly ScmComparisonMenuSection[] = [
         { id: 'find', items: [{ id: 'open', testID: 'scm-review-find', title: t('find.surface.changes'),
             icon: <Icon name="magnifying-glass" size={16} color={theme.colors.text.secondary} /> }],
             onSelect: () => { findRuntime.open(findSurfaceId); } },
         { id: 'display', title: t('settingsAppearance.display'), items: displayMenu.items, onSelect: displayMenu.select },
     ];
+    // A bar that would hold only Review's own Find and display menu folds into the floating file widget's ⋯.
+    const comparisonBarLeading = comparisonChrome && !comparisonChrome.renderBar ? comparisonChrome.renderBarLeading(coverage) : null;
+    const barFoldsIntoWidget = indexFloating && comparisonChrome !== null && !comparisonChrome.renderBar
+        && comparisonBarLeading == null && comparisonChrome.barTrailing == null;
     const detailsHeaderElement = comparisonChrome?.renderBar ? <>
         {comparisonChrome.renderBar(coverage, null, comparisonMenuSections)}
-    </> : comparisonChrome ? (
+    </> : barFoldsIntoWidget ? <></> : comparisonChrome ? (
         <ScmComparisonBar
-            leading={comparisonChrome.renderBarLeading(coverage)}
+            leading={comparisonBarLeading}
             trailing={(
                 <>
                     {comparisonChrome.barTrailing ?? null}
@@ -1555,7 +1732,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 </View>
             )}
             controls={reviewNavigationControls}
-            menu={<ChangedFilesReviewMoreMenu diffArea={diffArea} availableDiffAreas={diffConfig.availableModes} diffAreaLabels={diffAreaLabels} onDiffArea={setDiffArea} />}
+            menu={<ChangedFilesReviewMoreMenu diffArea={diffArea} availableDiffAreas={diffConfig.availableModes} diffAreaLabels={diffAreaLabels} onDiffArea={setDiffArea}
+                trailingSections={lentMenuSection ? [lentMenuSection] : undefined} />}
         />
     ) : null;
 
@@ -1596,6 +1774,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                         renderRowAccessory={comparisonChrome?.renderIndexAccessory ?? null}
                         findModel={reviewFind}
                         files={indexFiles}
+                        totalFiles={coverage.fileCount}
+                        onScroll={handleIndexScroll}
+                        listFooter={railIndexFooter}
                         activePath={null}
                         commentCountByPath={commentCountByPath}
                         onFocusPath={onIndexFocusPath}
@@ -1607,10 +1788,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 </View>
             ) : null}
             <View ref={reviewViewportRef} collapsable={false} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+                <ChangedFilesReviewIndexRowsScope rows={streamIndexRows.rows}>
                 <DiffFilesListView
                     ref={listRef as any}
                     testID="scm-review-list"
-                    files={diffFiles as any}
+                    files={diffFiles}
                     expandedKeys={findExpandedKeys}
                     onToggleExpanded={toggleCollapsedPreservingWebScroll}
                     canRenderInlineDiffs={true}
@@ -1621,10 +1803,11 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                     drawDistanceMultiplier={REVIEW_DIFF_LIST_DRAW_DISTANCE_MULTIPLIER}
                     inlineDiffContainerVariant="none"
                     renderBeforeFileRow={renderBeforeFileRow as any}
-                    renderFileRow={renderFileRow as any}
+                    renderFileRow={renderFileRow}
                     renderInlineUnifiedDiff={renderInlineUnifiedDiff as any}
                     ListHeaderComponent={ListHeaderComponent as any}
-                    ListFooterComponent={props.bottomInsetPx ? (() => <View style={{ height: props.bottomInsetPx }} />) as any : undefined}
+                    leadingRows={streamIndexRows.leadingRows}
+                    ListFooterComponent={pagingFooter || props.bottomInsetPx ? <View>{pagingFooter}<View style={{ height: props.bottomInsetPx ?? 0 }} /></View> : undefined}
                     onScroll={handleScroll}
                     onLayout={onReviewListLayout}
                     onLoad={onReviewListLoad}
@@ -1632,12 +1815,32 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                     onViewableItemsChanged={prefetch.onViewableItemsChanged as any}
                     scrollEventThrottle={16}
                 />
+                </ChangedFilesReviewIndexRowsScope>
+                {indexFloating ? (
+                    <ChangedFilesReviewFileWidget
+                        files={indexFiles}
+                        totalFiles={coverage.fileCount}
+                        maxWidthPx={CHANGED_FILES_REVIEW_RAIL_WIDTH_PX}
+                        findModel={reviewFind}
+                        activeReviewFileKey={props.activeReviewFile?.key ?? null}
+                        commentCountByPath={commentCountByPath}
+                        onFocusPath={onIndexFocusPath}
+                        renderCommitToggle={indexRenderCommitToggle}
+                        renderRowAccessory={comparisonChrome?.renderIndexAccessory ?? null}
+                        rootPath={comparisonChrome?.rootPath ?? snapshot?.repo.rootPath ?? null}
+                        listFooter={pagingFooter}
+                        menu={barFoldsIntoWidget ? <ChangedFilesReviewMoreMenu interactiveTargetGapPx={SCM_COMPARISON_ACTIONS_GAP_PX}
+                            diffArea={diffArea} availableDiffAreas={diffConfig.availableModes} diffAreaLabels={diffAreaLabels}
+                            onDiffArea={setDiffArea} leadingSections={comparisonMenuSections.filter((section) => section.id === 'find')} /> : null}
+                    />
+                ) : null}
                 {phoneFileControl ? <Animated.View testID="scm-comparison-file-sticky" onLayout={onPhoneControlLayout}
                     style={[{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 }, phoneControlStyle]}>
-                    <ChangedFilesReviewPhoneFileControl files={reviewListFiles} activePath={activeReviewPath}
+                    <ChangedFilesReviewPhoneFileControl fileIndex={reviewFileIndex} activePath={activeReviewPath}
+                        totalFiles={coverage.fileCount} listFooter={pagingFooter}
                         findModel={reviewFind}
                         rootPath={comparisonChrome?.rootPath ?? snapshot?.repo.rootPath ?? null}
-                        commentCountByPath={commentCountByPath} onFocusPath={focusFile} />
+                        commentCountByPath={commentCountByPath} onFocusPath={comparisonChrome?.onPhoneFilePress ?? focusFile} />
                 </Animated.View> : null}
             </View>
             {/* Find floats over the review body, under the comparison header (Find lab F1d), never behind it. */}

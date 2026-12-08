@@ -1,9 +1,14 @@
+import type { PluginActionDeclaration } from '../definePlugin.js';
+import { pluginActionDeclarationIsReadOnlyForInput as canonicalPluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec as canonicalGetActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec as canonicalGetActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 
 import type { JsonValue, PluginContributionRef } from '../identity.js';
+import type { PluginMachineMaterializationRefV1 } from '../invocation.js';
 import type { QualifiedConnectedAccountRef } from '../connectedAccounts.js';
 import type { PluginCancellationOptions } from '../lifecycle.js';
+import type { ActionSessionAddressV1 } from '../sessions/sessionTargets.js';
+import type { Disposable } from '../lifecycle.js';
 import {
   actionInputOptionValueKey,
   isSameActionInputOptionValue,
@@ -13,9 +18,8 @@ import {
 } from './inputHints.js';
 import { PluginMachineExecutionOriginV1Schema } from './executionOrigin.js';
 import type { PluginMachineExecutionRoutingV1 } from './executionOrigin.js';
+import type { ActionExecuteResult, ActionApprovalRequestCreatedResult } from './dtos/pluginActionDtoSupport.generated.js';
 import type {
-  ActionExecuteResult,
-  ActionApprovalRequestCreatedResult,
   ActionInputFieldHint,
   ActionInputHints,
   ActionInputOption,
@@ -26,14 +30,15 @@ import type {
   PluginActionInputById,
   PluginActionResultById,
   PluginActionContributionV2,
-  PluginCommandContributionV2,
   PluginInvocableActionId,
   PluginMachineExecutionOriginV1,
   SessionTranscriptGetExternalShareableInputV1,
   SessionTranscriptGetExternalShareableResultV1,
-  PluginToolContributionV2,
 } from './actionTypeMap.generated.js';
 import type { ActionContract, ActionHandler } from './contracts.js';
+export type { PluginActionInvocationBindingV1 } from '@happier-dev/protocol/plugins/actions/v2';
+/** Statically declared input operands rendered by the host's Action confirmation. */
+export type { PluginActionConfirmationInputFieldV2 as ActionConfirmationInputField } from '@happier-dev/protocol/plugins/actions/v2';
 import { projectProtocolValue } from '../protocol/projectProtocolValue.js';
 import type {
   AdmittedTargetedOperationExecutionHandle,
@@ -47,6 +52,8 @@ export type { PluginActionHandlerInvocation } from '../errors.js';
 
 export type {
   ActionContract,
+  PluginActionReadObserver,
+  PluginActionReadInvalidation,
   ActionHandler,
   PluginActionInvocationSurfaceV2,
   PluginClientActionUi,
@@ -83,24 +90,49 @@ export type {
   PluginActionInputById,
   PluginActionResultById,
   PluginActionContributionV2 as ActionContribution,
-  PluginCommandContributionV2 as CommandContribution,
   PluginInvocableActionId,
   PluginMachineExecutionOriginV1,
   SessionTranscriptGetExternalShareableInputV1,
   SessionTranscriptGetExternalShareableResultV1,
-  PluginToolContributionV2 as ToolContribution,
 };
 
 /** Canonical host Action identifier accepted by {@link getActionSpec}. */
 export type ActionId = ActionSpec['id'];
 
 /** Canonical definition result projected by the host Workflow Action. */
-export type PluginActionWorkflowDefinitionV1 = PluginActionResultById['workflow.definition.get']['definition'];
+export type { PluginActionWorkflowDefinitionV1 } from './dtos/pluginActionDtoSupport.generated.js';
+
+/** Evaluates the declaration's read-only fact through the canonical invocation owner. */
+export const pluginActionDeclarationIsReadOnlyForInput: (
+  declaration: Pick<PluginActionDeclaration, 'readOnly'>,
+  input: unknown,
+) => boolean = /* @__PURE__ */ projectProtocolValue(canonicalPluginActionDeclarationIsReadOnlyForInput);
 
 /** Looks up one canonical host ActionSpec without changing its runtime identity. */
 export const getActionSpec: (
   id: ActionId,
 ) => ActionSpec = /* @__PURE__ */ projectProtocolValue(canonicalGetActionSpec);
+
+const hostActionIdParser: Readonly<{ parse(value: unknown): PluginInvocableActionId }> =
+  /* @__PURE__ */ projectProtocolValue(PluginInvocableActionIdSchema);
+
+/** A dynamic request validated by the canonical plugin-surface Action schemas. */
+export type PluginHostActionInvocation = Readonly<{
+  actionId: PluginInvocableActionId;
+  input: PluginActionInputById[PluginInvocableActionId];
+}>;
+
+// Dynamic lookup returns the facade's input union, not a union of every
+// distinct parser signature. Exact per-Action types remain in the public map.
+const hostActionInputParsers: Readonly<Record<PluginInvocableActionId, Readonly<{
+  parse(value: unknown): PluginHostActionInvocation['input'];
+}>>> = /* @__PURE__ */ projectProtocolValue(PLUGIN_ACTION_INPUT_SCHEMAS);
+
+/** Validate dynamic data before ordinary `actions.execute`; this grants no admission or approval. */
+export function parsePluginHostActionInvocation(action: unknown, input: unknown): PluginHostActionInvocation {
+  const actionId = hostActionIdParser.parse(action);
+  return { actionId, input: hostActionInputParsers[actionId].parse(input) };
+}
 export {
   actionInputOptionValueKey,
   isSameActionInputOptionValue,
@@ -132,13 +164,19 @@ export type ContributedActionExecutionWithOriginOptions = PluginCancellationOpti
   expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
 }>;
 
+/** Equality-only target currentness pins for an admitted contributed read. @realm any */
+export type ContributedActionReadObservationOptions = PluginCancellationOptions & Readonly<{
+  expectedExecutionOrigin?: PluginMachineExecutionOriginV1;
+  expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
+}>;
+
 /**
  * One outer target Action's exact credential correspondence for a selected
  * admitted operation. The host validates it before the target contributor can
  * observe input; it is neither Action input nor a credential capability.
  * @realm daemon
  */
-export type AdmittedTargetedOperationExecutionOptions = PluginCancellationOptions & Readonly<{
+export type AdmittedTargetedOperationExecutionOptions = PluginCancellationOptions & Pick<ActionExecutionOptions, 'machineAvailability'> & Readonly<{
   expectedSelectedConnectedAccountRef?: QualifiedConnectedAccountRef | null;
 }>;
 
@@ -171,6 +209,21 @@ export function isPluginActionApprovalRequestCreated(
  * Canonical host and contributed-action invocation for one bound plugin caller.
  * @realm daemon
  */
+/** Invocation routing and availability preferences; these never grant permission or resolve a selector. */
+export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
+  sessionAddress?: ActionSessionAddressV1;
+  /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
+  machineId?: string;
+  /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
+  artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
+  /** Private Cloud Social post body transfer; never serialized as Action input. */
+  cloudSocialPost?: import('@happier-dev/protocol/actions').ActionExecutorContext['cloudSocialPost'];
+  /** Read available sources now rather than awaiting an optional Machine connection.
+   * Inherited by nested Actions. Omission retains ordinary connection settlement.
+   * This is a latency hint, never authority or an execution target. */
+  machineAvailability?: 'current';
+}>;
+
 export interface ActionsService {
   /**
    * Current routing of this invocation's own plugin, stamped by the same host
@@ -180,10 +233,18 @@ export interface ActionsService {
    */
   getCurrentExecutionRouting?(options?: PluginCancellationOptions): Promise<PluginMachineExecutionRoutingV1 | null>;
 
+  /**
+   * Returns the Action's domain result. Host admission failures reject with
+   * PluginError; they are not returned as domain-result error arms.
+   * For session.spawn_new, target_unavailable is a refusal before creation.
+   * An unclassified exception does not establish whether creation occurred;
+   * retain the creation key when recovering an unknown outcome.
+   * @throws PluginError when the host refuses or cannot settle the invocation.
+   */
   execute<K extends PluginInvocableActionId>(
     actionId: K,
     input: PluginActionInputById[K],
-    options?: PluginCancellationOptions,
+    options?: ActionExecutionOptions,
   ): Promise<PluginActionResultById[K] | ActionApprovalRequestCreatedResult>;
 
   execute<TRef extends PluginContributionRef>(
@@ -191,10 +252,24 @@ export interface ActionsService {
     input: NoInfer<
       TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
     >,
-    options?: PluginCancellationOptions,
+    options?: ActionExecutionOptions,
   ): Promise<
     TRef extends ActionContract<JsonValue, infer TResult> ? TResult : JsonValue | void
   >;
+
+  /**
+   * Observes an admitted contributed read without running its handler. Session
+   * operands must already be host-resolved exact Session ids; unresolved selectors
+   * are refused by the read boundary. Cancellation retires the observer.
+   */
+  observe<TRef extends PluginContributionRef>(
+    action: TRef,
+    input: NoInfer<
+      TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
+    >,
+    invalidate: () => void,
+    options?: ContributedActionReadObservationOptions,
+  ): Promise<Disposable>;
 
   /**
    * Executes one original host-created admitted target operation. A copied
@@ -206,6 +281,20 @@ export interface ActionsService {
     input: NoInfer<TInput>,
     options?: AdmittedTargetedOperationExecutionOptions,
   ): Promise<TResult>;
+
+  /**
+   * Installs the target's registered read observer without executing its Action.
+   * The original handle, normalized input and readOnly declaration must still
+   * be admitted. A target without an observer rejects with
+   * plugin_action_read_observation_unavailable; other admission failures remain
+   * failures rather than a snapshot-only observation.
+   */
+  observeAdmittedTargetedOperation<TInput extends JsonValue, TResult extends JsonValue | void>(
+    operation: AdmittedTargetedOperationExecutionHandle<TInput, TResult>,
+    input: NoInfer<TInput>,
+    invalidate: () => void,
+    options?: AdmittedTargetedOperationExecutionOptions,
+  ): Promise<Disposable>;
 
   /**
    * Invokes one contributed Action and returns its ordinary result with the
@@ -236,5 +325,10 @@ export interface ActionsService {
   ): Promise<Readonly<{
     result: TResult;
     executionOrigin: PluginMachineExecutionOriginV1;
+    /** The admitted Machine publisher for a source-backed target, when declared. */
+    executionMaterialization?: PluginMachineMaterializationRefV1;
   }>>;
 }
+
+export { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/failureAuthorPayload';
+export { readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';

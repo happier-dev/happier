@@ -1,6 +1,9 @@
 import * as React from 'react';
+import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { useRouter } from 'expo-router';
-import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol';
+import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -11,14 +14,36 @@ import {
     provisionEmailPasswordAccount,
 } from '@/auth/password/provisionEmailPasswordAccount';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import {
     WelcomeActionAdmissionContext,
     type WelcomeActionAdmission,
 } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ActiveRelaySummary } from '@/components/onboarding/ui/ActiveRelaySummary';
+import { StepActions, UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
+import {
+    StepFieldGroup,
+    StepFieldHelp,
+    StepFieldLabel,
+    StepForm,
+    StepOrDivider,
+    StepQuietAction,
+    StepQuietActions,
+    stepFieldLabelStyle,
+    type HostedStepPrimary,
+} from '@/components/onboarding/unauthShell/StepFormParts';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import type { IconName } from '@/components/ui/icons/Icon';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { Text } from '@/components/ui/text/Text';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     rememberNativeEmailVerificationContinuation,
@@ -49,6 +74,7 @@ export type EmailPasswordAuthOutcome = Readonly<{
 }>;
 
 export type EmailPasswordAuthPanelProps = Readonly<{
+    returnTo?: string;
     target: EmailPasswordLoginTarget;
     /** Portable Home identity carried into the recovery-key password replacement entry. */
     recoveryTarget: string;
@@ -59,10 +85,16 @@ export type EmailPasswordAuthPanelProps = Readonly<{
     /** The Home's recommended protection for a new Account, when it states one. */
     recommendedProvisionMode?: 'plain' | 'e2ee';
     homeLabel?: string;
+    /**
+     * `step`: the panel is a step of the signed-out Welcome, so its title is the step's heading. Elsewhere
+     * (a Team or mail landing) it stands under its host's own heading.
+     */
+    presentation?: 'step' | 'inline';
     /** A validated bounded admission bearer, when creation came from an invitation. */
     admission?: NativeAccountAdmissionV1;
     invitationEmailVerificationRequired?: boolean;
     initialEmail?: string;
+    initialView?: 'forgot';
     /**
      * Create the Account for account-service sign-in (the mail landing of an account-service
      * creation): the service answers with its Directory credential instead of a Home one.
@@ -77,11 +109,20 @@ export type EmailPasswordAuthPanelProps = Readonly<{
     onAuthenticated: (outcome: EmailPasswordAuthOutcome) => void | EmailPasswordAuthenticationCompletion | Promise<void | EmailPasswordAuthenticationCompletion>;
     /** Leaves this controller for the surrounding auth-entry surface. */
     onBack?: () => void;
+    /** Offered by a host that admitted a separate create-account action on this Home. */
+    onOpenEmailProvision?: () => Promise<void> | void;
     /**
      * Draw the Back link. A surrounding step that already carries its own way back sets this false;
      * `onBack` still serves the flows that leave the surface (recovery key).
      */
     showBackAction?: boolean;
+    /**
+     * A host with its own footer (a flow sheet's choice row) draws the sign-in or create submit there: the panel
+     * publishes it and draws its fields and quiet links with no heading (the row names the way) and no buttons.
+     */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
+    /** The sign-in submit's label where the host names the way ("Sign in with email"). */
+    submitTitle?: string;
 }>;
 
 type PanelView =
@@ -112,13 +153,26 @@ function useDelayedProgress(busy: boolean): boolean {
  * than a silently different journey.
  */
 export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel(props: EmailPasswordAuthPanelProps) {
+    return <AccountCredentialJourney request={props.action === 'connect' || props.admission ? null
+        : props.credentialTarget === 'account_directory'
+            ? { kind: 'account_directory', request: { service: props.target, intent: { kind: 'refresh' }, returnTo: props.returnTo ?? '/settings/account' } }
+            : { kind: 'home', profileRef: props.target.serverId, returnTo: props.returnTo ?? '/' }}>
+        <EmailPasswordAuthPanelBody {...props} />
+    </AccountCredentialJourney>;
+});
+
+const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBody(props: EmailPasswordAuthPanelProps) {
     const router = useRouter();
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.initialEmail ?? ''));
-    const [view, setView] = React.useState<PanelView>(() => ({ kind: props.action }));
+    const entryView = props.initialView ?? props.action;
+    const [view, setView] = React.useState<PanelView>(() => ({ kind: entryView }));
     const permittedModes = React.useMemo(() => resolveEmailPasswordProvisionModes(props.mode), [props.mode]);
     const defaultAccountMode = resolveEmailPasswordProvisionDefault(props.mode, props.recommendedProvisionMode);
     const [accountMode, setAccountMode] = React.useState<'plain' | 'e2ee'>(defaultAccountMode);
+    const [acceptedTerms, setAcceptedTerms] = React.useState(false);
+    const [termsProblem, setTermsProblem] = React.useState(false);
+    const hostedTermsRequired = isHappierCloudServerUrl(props.target.canonicalServerUrl);
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
@@ -146,10 +200,12 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         setResent(false);
         setProblem(null);
         setDraft(createEmailPasswordDraft(props.initialEmail ?? ''));
-        setView({ kind: props.action });
+        setView({ kind: entryView });
         // Another Home (or a changed Home policy) starts from its own recommendation.
         setAccountMode(defaultAccountMode);
-    }, [defaultAccountMode, props.action, props.initialEmail, targetScope]);
+        setAcceptedTerms(false);
+        setTermsProblem(false);
+    }, [defaultAccountMode, entryView, props.initialEmail, targetScope]);
     React.useEffect(() => {
         // A late permitted-mode narrowing must never leave a selection the Home
         // would refuse; it also must not silently reword the person's choice.
@@ -278,12 +334,17 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
             setView({ kind: 'verification_sent', email: validated.email });
             return;
         }
+        if (hostedTermsRequired && !acceptedTerms) {
+            setTermsProblem(true);
+            return;
+        }
         const created = await provisionEmailPasswordAccount({
             target: props.target,
             email: validated.email,
             password: validated.password,
             accountMode,
             admission: props.admission,
+            ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
             ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
@@ -301,9 +362,11 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         await props.onAuthenticated(created);
     }), [
         accountMode,
+        acceptedTerms,
         captureCurrentTarget,
         draft,
         focusProblem,
+        hostedTermsRequired,
         mailboxProofFirst,
         props,
         publicRequest,
@@ -336,32 +399,26 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
     const emailField = (
         autoComplete: 'email' | 'username',
         onSubmitEditing?: () => void,
+        help?: React.ReactNode,
     ) => (
-        <FieldItem label={t('settingsAccount.nativePassword.email')} labelStyle={styles.fieldLabel}>
-            <TextInput
+        <StepFieldGroup>
+            <StepFieldLabel nativeID={EMAIL_LABEL_ID}>{t('settingsAccount.nativePassword.email')}</StepFieldLabel>
+            <FieldTextInput
                 ref={emailRef as never}
                 testID="email-password-email"
                 accessibilityLabel={t('settingsAccount.nativePassword.email')}
-                aria-invalid={problem?.field === 'email'}
+                accessibilityLabelledBy={EMAIL_LABEL_ID}
                 // The refusal is the field's own, exactly as PasswordField
                 // already associates its error, so assistive technology reads it
                 // with the input rather than as a detached line.
-                aria-describedby={emailInvalid ? emailErrorId : undefined}
-                style={[styles.input, {
-                    color: theme.colors.text.primary,
-                    backgroundColor: theme.colors.surface.base,
-                    borderColor: problem?.field === 'email' ? theme.colors.status.error : theme.colors.border.default,
-                }]}
+                accessibilityDescribedBy={emailInvalid ? emailErrorId : undefined}
+                invalid={problem?.field === 'email'}
                 value={draft.email}
                 onChangeText={(email) => setDraft((current) => ({ ...current, email }))}
                 placeholder={t('settingsAccount.nativePassword.emailPlaceholder')}
-                placeholderTextColor={theme.colors.text.secondary}
                 autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
                 keyboardType="email-address"
                 inputMode="email"
-                importantForAutofill="yes"
                 autoComplete={autoComplete}
                 textContentType="username"
                 editable={!busy}
@@ -369,18 +426,28 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
                 onSubmitEditing={onSubmitEditing ?? (() => passwordRef.current?.focus())}
             />
             {emailInvalid ? (
-                <Text
-                    testID={emailErrorId}
-                    nativeID={emailErrorId}
-                    accessibilityRole="alert"
-                    accessibilityLiveRegion="polite"
-                    style={[styles.formError, { color: theme.colors.status.error }]}
-                >
-                    {problemMessage}
-                </Text>
-            ) : null}
-        </FieldItem>
+                <StepFieldHelp testID={emailErrorId} nativeID={emailErrorId} tone="error">{problemMessage}</StepFieldHelp>
+            ) : help}
+        </StepFieldGroup>
     );
+
+    // The Home this sign-in acts on, as the same chip Restore shows above its heading.
+    const homeChip = (
+        <ActiveRelaySummary
+            idPrefix="email-password-home"
+            relayUrl={props.target.canonicalServerUrl}
+            status="active"
+            presentation="line"
+        />
+    );
+    const heading = (title: string) => props.presentation === 'step'
+        ? <UnauthenticatedStepHeading title={title} context={homeChip} />
+        : (
+            <View style={styles.inlineHeading}>
+                {homeChip}
+                <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+            </View>
+        );
 
     const formProblem = problem?.field === 'form' && problemMessage ? (
         <Text
@@ -391,6 +458,11 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         >
             {problemMessage}
         </Text>
+    ) : null;
+
+    const termsConsent = hostedTermsRequired ? (
+        <HostedTermsConsent testID="email-password-terms-accept" checked={acceptedTerms}
+            onChange={(checked) => { setAcceptedTerms(checked); setTermsProblem(false); }} showRequired={termsProblem} />
     ) : null;
 
     const progressNotice = showProgress ? (
@@ -410,12 +482,297 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         />
     ) : null;
 
+    // The email, password and protection fields of sign-in and create, shared by both presentations.
+    const credentialFields = (provisioning: boolean, collectsCredentials: boolean) => (
+        <>
+    {emailField(
+        provisioning ? 'email' : 'username',
+        collectsCredentials ? undefined : submitProvision,
+        // Without a password here, the field's own line says what happens to the address.
+        collectsCredentials ? undefined : (
+            <StepFieldHelp testID="email-password-verify-first">
+                {t('settingsAccount.nativePassword.verifyReturnToCreate')}
+            </StepFieldHelp>
+        ),
+    )}
+    {collectsCredentials ? (
+    <ListPresentationProvider value="page">
+    <PasswordField
+        testID="email-password-password"
+        inputRef={passwordRef}
+        label={t('settingsAccount.nativePassword.password')}
+        labelStyle={stepFieldLabelStyle()}
+        value={draft.password}
+        onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
+        autoComplete={provisioning ? 'new-password' : 'current-password'}
+        supportingText={provisioning ? t('settingsAccount.nativePassword.passwordRequirements') : undefined}
+        error={problem?.field === 'password' ? problemMessage : null}
+        editable={!busy}
+        returnKeyType={provisioning ? 'next' : 'go'}
+        onSubmitEditing={provisioning ? () => confirmRef.current?.focus() : submitLogin}
+    />
+    </ListPresentationProvider>
+    ) : null}
+    {provisioning && collectsCredentials ? (
+        <ListPresentationProvider value="page">
+        <PasswordField
+            testID="email-password-confirm"
+            inputRef={confirmRef}
+            label={t('settingsAccount.nativePassword.confirmPassword')}
+            labelStyle={stepFieldLabelStyle()}
+            value={draft.confirmPassword}
+            onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
+            autoComplete="new-password"
+            error={problem?.field === 'confirmPassword' ? problemMessage : null}
+            editable={!busy}
+            returnKeyType="go"
+            onSubmitEditing={submitProvision}
+        />
+        </ListPresentationProvider>
+    ) : null}
+    {provisioning && collectsCredentials && permittedModes.length > 1 ? (
+        <FieldItem
+            label={t('settingsAccount.nativePassword.accountProtection')}
+            labelStyle={stepFieldLabelStyle()}
+        >
+            {/* A protection is a choice, not a command: option F cards, each saying what it means. */}
+            <SelectionTiles
+                variant="card"
+                accessibilityLabel={t('settingsAccount.nativePassword.accountProtection')}
+                testIdPrefix="email-password-protection"
+                options={permittedModes.map((candidate) => ({
+                    id: candidate,
+                    testID: `email-password-protection-${candidate}`,
+                    title: candidate === 'e2ee'
+                        ? tLoose('settingsAccount.nativePassword.protectionE2ee')
+                        : t('settingsAccount.nativePassword.protectionPlain'),
+                    subtitle: candidate === 'e2ee'
+                        ? tLoose('settingsAccount.nativePassword.protectionE2eeDetail')
+                        : t('settingsAccount.nativePassword.protectionPlainDetail'),
+                    icon: candidate === 'e2ee' ? 'lock' as const : 'cloud' as const,
+                }))}
+                value={accountMode}
+                onChange={(next) => { if (next) setAccountMode(next); }}
+                maximumColumns={1}
+            />
+        </FieldItem>
+    ) : provisioning && collectsCredentials ? (
+        <Text testID="email-password-protection-fixed" style={styles.hint}>
+            {permittedModes[0] === 'e2ee'
+                ? tLoose('settingsAccount.nativePassword.protectionE2eeDetail')
+                : t('settingsAccount.nativePassword.protectionPlainDetail')}
+        </Text>
+    ) : null}
+    {provisioning && collectsCredentials ? termsConsent : null}
+        </>
+    );
+    // The signed-out Welcome's step (lab direction A): each view is one step with its mark, centred heading and the
+    // step's own actions; Back from a sub-view returns to the form it came from through the shell's one Back.
+    const stepPresentation = props.presentation === 'step';
+    const subViewBack = view.kind === 'forgot'
+        ? (props.initialView === 'forgot' ? undefined : () => setView({ kind: props.action }))
+        : view.kind === 'reset_requested'
+            ? () => setView({ kind: 'forgot' })
+            : view.kind === 'verification_sent'
+                ? () => setView({ kind: 'provision' })
+                : undefined;
+    useStepBackOverride(stepPresentation ? subViewBack : undefined);
+    // Outside the signed-out shell (no shell Back to route through), the step draws its own Back.
+    const stepBack = subViewBack ?? props.onBack;
+    const openRecoveryKey = () => {
+        // Leave the current auth surface so a modal cannot cover recovery.
+        props.onBack?.();
+        router.push({
+            pathname: '/auth/password/recover',
+            params: { target: props.recoveryTarget },
+        });
+    };
+    const stepPrimary = (testID: string, title: string, onPress: () => Promise<void> | void, iconName?: IconName | null) => (
+        <StepPrimaryButton
+            testID={testID}
+            title={title}
+            iconName={iconName}
+            loading={pendingActionId === testID}
+            disabled={pendingActionId !== null && pendingActionId !== testID}
+            onPress={() => { void actionAdmission.run(testID, onPress); }}
+        />
+    );
+
+    // A host's footer draws the sign-in or create submit; the other views keep their own actions.
+    const hostedForm = props.onPrimaryChange !== undefined && (view.kind === 'login' || view.kind === 'provision');
+    const hostedProvisioning = view.kind === 'provision';
+    const hostedCollects = !hostedProvisioning || !mailboxProofFirst;
+    const hostedSubmitRef = React.useRef(submitLogin);
+    hostedSubmitRef.current = hostedProvisioning ? submitProvision : submitLogin;
+    const hostedLabel = !hostedForm ? null : hostedProvisioning
+        ? t(hostedCollects ? 'settingsAccount.nativePassword.createAccount' : 'settingsAccount.nativePassword.sendVerification')
+        : props.submitTitle ?? t('settingsAccount.nativePassword.signIn');
+    const { onPrimaryChange } = props;
+    React.useLayoutEffect(() => {
+        onPrimaryChange?.(hostedLabel === null ? null
+            : { label: hostedLabel, loading: busy, onPress: () => hostedSubmitRef.current() });
+    }, [busy, hostedLabel, onPrimaryChange]);
+    React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
+    if (hostedForm) {
+        return (
+            <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
+                <View style={styles.hosted}>
+                    {credentialFields(hostedProvisioning, hostedCollects)}
+                    {formProblem}
+                    {/* The host's loading primary is the one busy signal here; no "Working…" line shifts the fields. */}
+                    {!hostedProvisioning ? (
+                        <View style={styles.hostedLinks}>
+                            <TextLinkButton testID="email-password-forgot" size="meta"
+                                label={t('settingsAccount.nativePassword.forgotPassword')} onPress={() => setView({ kind: 'forgot' })} />
+                            {props.onOpenEmailProvision ? (
+                                <TextLinkButton testID="email-password-open-provision" size="meta"
+                                    label={t('settingsAccount.nativePassword.signUpWithEmail')}
+                                    onPress={() => { void props.onOpenEmailProvision?.(); }} />
+                            ) : null}
+                        </View>
+                    ) : null}
+                </View>
+            </WelcomeActionAdmissionContext.Provider>
+        );
+    }
+
+    if (stepPresentation) {
+        const stepHeading = (title: string, extra?: Readonly<{ mark?: IconName; subtitle?: string }>) => (
+            <UnauthenticatedStepHeading
+                title={title}
+                subtitle={extra?.subtitle}
+                context={homeChip}
+                mark={extra?.mark ? <StepMark iconName={extra.mark} /> : undefined}
+            />
+        );
+        let content: React.ReactNode;
+        if (view.kind === 'verification_sent' || view.kind === 'reset_requested') {
+            const sent = view;
+            content = <>
+                {stepHeading(t('settingsAccount.nativePassword.checkYourEmail'), {
+                    mark: 'envelope',
+                    subtitle: sent.kind === 'verification_sent'
+                        ? t('settingsAccount.nativePassword.verificationSent', { email: sent.email })
+                        : t('settingsAccount.nativePassword.resetInstructionsSent', { email: sent.email }),
+                })}
+                {resent ? (
+                    <SurfaceStateCard
+                        testID="email-password-resent"
+                        size="line"
+                        lineLayout="notice"
+                        kind="empty"
+                        iconName="info"
+                        title={t('settingsAccount.nativePassword.resentTitle')}
+                        reason={t('settingsAccount.nativePassword.resent')}
+                        accessibilitySemantics="status"
+                    />
+                ) : null}
+                {formProblem}
+                {progressNotice}
+                <View style={styles.stepActions}>
+                    <WelcomeActionCard
+                        testID="email-password-resend"
+                        presentation="pill"
+                        title={t('settingsAccount.nativePassword.resend')}
+                        onPress={() => (sent.kind === 'verification_sent' ? submitProvision() : submitResetRequest())}
+                    />
+                    <StepQuietAction
+                        testID="email-password-change-email"
+                        label={t('settingsAccount.nativePassword.useDifferentEmail')}
+                        onPress={() => setView({ kind: sent.kind === 'verification_sent' ? 'provision' : 'forgot' })}
+                    />
+                </View>
+            </>;
+        } else if (view.kind === 'connect') {
+            content = <>
+                {stepHeading(t('settingsAccount.nativePassword.connectTitle'), {
+                    subtitle: t('settingsAccount.nativePassword.connectFromSecurity'),
+                })}
+                <StepActions onBack={stepBack}>
+                    {stepPrimary('email-password-connect-sign-in', t('settingsAccount.nativePassword.signInFirst'), () => setView({ kind: 'login' }))}
+                </StepActions>
+            </>;
+        } else if (view.kind === 'forgot') {
+            const emailReset = props.passwordReset === 'email';
+            content = <>
+                {stepHeading(t('settingsAccount.nativePassword.forgotTitle'), {
+                    mark: 'lifebuoy',
+                    subtitle: emailReset ? t('settingsAccount.nativePassword.forgotExplanation') : undefined,
+                })}
+                {emailReset ? <StepForm>{emailField('email', submitResetRequest)}</StepForm> : null}
+                {formProblem}
+                {progressNotice}
+                <View style={styles.stepActions}>
+                    <StepActions onBack={stepBack}>
+                        {emailReset
+                            ? stepPrimary('email-password-request-reset', t('settingsAccount.nativePassword.emailResetInstructions'), submitResetRequest)
+                            : stepPrimary('email-password-use-recovery-key', t('settingsAccount.nativePassword.useRecoveryKey'), openRecoveryKey, 'key')}
+                    </StepActions>
+                    {emailReset ? (
+                        <>
+                            <StepOrDivider label={t('common.or')} />
+                            <WelcomeActionCard
+                                testID="email-password-use-recovery-key"
+                                presentation="pill"
+                                iconName="key"
+                                title={t('settingsAccount.nativePassword.useRecoveryKey')}
+                                escape
+                                onPress={openRecoveryKey}
+                            />
+                        </>
+                    ) : null}
+                </View>
+            </>;
+        } else {
+            const provisioningStep = view.kind === 'provision';
+            const collectsStepCredentials = !provisioningStep || !mailboxProofFirst;
+            content = <>
+                {stepHeading(provisioningStep ? t('settingsAccount.nativePassword.createTitle') : t('settingsAccount.nativePassword.title'))}
+                <StepForm>{credentialFields(provisioningStep, collectsStepCredentials)}</StepForm>
+                {formProblem}
+                {progressNotice}
+                <View style={styles.stepActions}>
+                    <StepActions onBack={stepBack}>
+                        {stepPrimary(
+                            provisioningStep ? 'email-password-create' : 'email-password-submit',
+                            provisioningStep
+                                ? collectsStepCredentials
+                                    ? t('settingsAccount.nativePassword.createAccount')
+                                    : t('settingsAccount.nativePassword.sendVerification')
+                                : t('settingsAccount.nativePassword.signIn'),
+                            provisioningStep ? submitProvision : submitLogin,
+                        )}
+                        {!provisioningStep ? (
+                            <StepQuietActions actions={[
+                                {
+                                    testID: 'email-password-forgot',
+                                    label: t('settingsAccount.nativePassword.forgotPassword'),
+                                    onPress: () => setView({ kind: 'forgot' }),
+                                },
+                                ...(props.onOpenEmailProvision ? [{
+                                    testID: 'email-password-open-provision',
+                                    label: t('settingsAccount.nativePassword.signUpWithEmail'),
+                                    onPress: () => { void props.onOpenEmailProvision?.(); },
+                                }] : []),
+                            ]} />
+                        ) : null}
+                    </StepActions>
+                </View>
+            </>;
+        }
+        return (
+            <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
+                <View style={styles.stepRoot}>{content}</View>
+            </WelcomeActionAdmissionContext.Provider>
+        );
+    }
+
     if (view.kind === 'verification_sent' || view.kind === 'reset_requested') {
         const sent = view;
         return (
             <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
             <View style={styles.root}>
-                <Text style={styles.title}>{t('settingsAccount.nativePassword.checkYourEmail')}</Text>
+                {heading(t('settingsAccount.nativePassword.checkYourEmail'))}
                 <Text testID="email-password-sent-detail" style={styles.hint}>
                     {sent.kind === 'verification_sent'
                         ? t('settingsAccount.nativePassword.verificationSent', { email: sent.email })
@@ -435,14 +792,14 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
                 {progressNotice}
                 <WelcomeActionCard
                     testID="email-password-resend"
+                    presentation="button"
                     title={t('settingsAccount.nativePassword.resend')}
-                    iconName="paper-plane"
                     onPress={() => (sent.kind === 'verification_sent' ? submitProvision() : submitResetRequest())}
                 />
                 <WelcomeActionCard
                     testID="email-password-change-email"
+                    presentation="button"
                     title={t('settingsAccount.nativePassword.useDifferentEmail')}
-                    iconName="pencil"
                     onPress={() => setView({ kind: sent.kind === 'verification_sent' ? 'provision' : 'forgot' })}
                 />
                 {backAction}
@@ -458,14 +815,14 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         return (
             <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
             <View style={styles.root}>
-                <Text style={styles.title}>{t('settingsAccount.nativePassword.connectTitle')}</Text>
+                {heading(t('settingsAccount.nativePassword.connectTitle'))}
                 <Text testID="email-password-connect-detail" style={styles.hint}>
                     {t('settingsAccount.nativePassword.connectFromSecurity')}
                 </Text>
                 <WelcomeActionCard
                     testID="email-password-connect-sign-in"
+                    presentation="button"
                     title={t('settingsAccount.nativePassword.signInFirst')}
-                    iconName="sign-in"
                     onPress={() => setView({ kind: 'login' })}
                 />
                 {backAction}
@@ -478,7 +835,7 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
         return (
             <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
             <View style={styles.root}>
-                <Text style={styles.title}>{t('settingsAccount.nativePassword.forgotTitle')}</Text>
+                {heading(t('settingsAccount.nativePassword.forgotTitle'))}
                 {props.passwordReset === 'email' ? (
                     <>
                         <Text style={styles.hint}>{t('settingsAccount.nativePassword.forgotExplanation')}</Text>
@@ -487,16 +844,16 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
                         {progressNotice}
                         <WelcomeActionCard
                             testID="email-password-request-reset"
+                    presentation="button"
                             title={t('settingsAccount.nativePassword.emailResetInstructions')}
-                            iconName="envelope"
                             onPress={submitResetRequest}
                         />
                     </>
                 ) : null}
                 <WelcomeActionCard
                     testID="email-password-use-recovery-key"
+                    presentation="button"
                     title={t('settingsAccount.nativePassword.useRecoveryKey')}
-                    iconName="key"
                     onPress={() => {
                         // Leave the current auth surface so a modal cannot cover recovery.
                         props.onBack?.();
@@ -506,14 +863,14 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
                         });
                     }}
                 />
-                <WelcomeActionCard
+                {stepBack ? <WelcomeActionCard
                     testID="email-password-forgot-back"
                     presentation="link"
                     title={t('common.back')}
                     iconName="arrow-left"
                     escape
-                    onPress={() => setView({ kind: props.action })}
-                />
+                    onPress={stepBack}
+                /> : null}
             </View>
             </WelcomeActionAdmissionContext.Provider>
         );
@@ -528,104 +885,18 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
     return (
         <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
         <View style={styles.root}>
-            <Text style={styles.title}>
-                {provisioning ? t('settingsAccount.nativePassword.createTitle') : t('settingsAccount.nativePassword.title')}
-            </Text>
-            {props.homeLabel ? (
-                <Text testID="email-password-home-label" style={styles.hint}>{props.homeLabel}</Text>
-            ) : null}
-            {emailField(
-                provisioning ? 'email' : 'username',
-                collectsCredentials ? undefined : submitProvision,
-            )}
-            {collectsCredentials ? (
-            <PasswordField
-                testID="email-password-password"
-                inputRef={passwordRef}
-                label={t('settingsAccount.nativePassword.password')}
-                labelStyle={styles.fieldLabel}
-                value={draft.password}
-                onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
-                autoComplete={provisioning ? 'new-password' : 'current-password'}
-                supportingText={provisioning ? t('settingsAccount.nativePassword.passwordRequirements') : undefined}
-                error={problem?.field === 'password' ? problemMessage : null}
-                editable={!busy}
-                returnKeyType={provisioning ? 'next' : 'go'}
-                onSubmitEditing={provisioning ? () => confirmRef.current?.focus() : submitLogin}
-            />
-            ) : (
-                <Text testID="email-password-verify-first" style={styles.hint}>
-                    {t('settingsAccount.nativePassword.verifyReturnToCreate')}
-                </Text>
-            )}
-            {provisioning && collectsCredentials ? (
-                <PasswordField
-                    testID="email-password-confirm"
-                    inputRef={confirmRef}
-                    label={t('settingsAccount.nativePassword.confirmPassword')}
-                    labelStyle={styles.fieldLabel}
-                    value={draft.confirmPassword}
-                    onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
-                    autoComplete="new-password"
-                    error={problem?.field === 'confirmPassword' ? problemMessage : null}
-                    editable={!busy}
-                    returnKeyType="go"
-                    onSubmitEditing={submitProvision}
-                />
-            ) : null}
-            {provisioning && collectsCredentials && permittedModes.length > 1 ? (
-                <FieldItem
-                    label={t('settingsAccount.nativePassword.accountProtection')}
-                    labelStyle={styles.fieldLabel}
-                    supportingText={accountMode === 'e2ee'
-                        ? tLoose('settingsAccount.nativePassword.protectionE2eeDetail')
-                        : t('settingsAccount.nativePassword.protectionPlainDetail')}
-                >
-                    <View
-                        style={styles.choices}
-                        accessibilityRole="radiogroup"
-                        role="radiogroup"
-                        accessibilityLabel={t('settingsAccount.nativePassword.accountProtection')}
-                    >
-                        {permittedModes.map((candidate) => (
-                            <WelcomeActionCard
-                                key={candidate}
-                                testID={`email-password-protection-${candidate}`}
-                                title={candidate === 'e2ee'
-                                    ? tLoose('settingsAccount.nativePassword.protectionE2ee')
-                                    : t('settingsAccount.nativePassword.protectionPlain')}
-                                subtitle={candidate === 'e2ee'
-                                    ? tLoose('settingsAccount.nativePassword.protectionE2eeDetail')
-                                    : t('settingsAccount.nativePassword.protectionPlainDetail')}
-                                // A protection is a choice, not a command: it is
-                                // announced as the selected option instead of as
-                                // one more button that happens to look primary.
-                                selectionRole="radio"
-                                selected={accountMode === candidate}
-                                primary={accountMode === candidate}
-                                iconName={candidate === 'e2ee' ? 'lock' : 'cloud'}
-                                onPress={() => setAccountMode(candidate)}
-                            />
-                        ))}
-                    </View>
-                </FieldItem>
-            ) : provisioning && collectsCredentials ? (
-                <Text testID="email-password-protection-fixed" style={styles.hint}>
-                    {permittedModes[0] === 'e2ee'
-                        ? tLoose('settingsAccount.nativePassword.protectionE2eeDetail')
-                        : t('settingsAccount.nativePassword.protectionPlainDetail')}
-                </Text>
-            ) : null}
+            {heading(provisioning ? t('settingsAccount.nativePassword.createTitle') : t('settingsAccount.nativePassword.title'))}
+            {credentialFields(provisioning, collectsCredentials)}
             {formProblem}
             {progressNotice}
             <WelcomeActionCard
                 testID={provisioning ? 'email-password-create' : 'email-password-submit'}
+                presentation="button"
                 title={provisioning
                     ? collectsCredentials
                         ? t('settingsAccount.nativePassword.createAccount')
                         : t('settingsAccount.nativePassword.sendVerification')
                     : t('settingsAccount.nativePassword.signIn')}
-                iconName="sign-in"
                 primary
                 onPress={provisioning ? submitProvision : submitLogin}
             />
@@ -638,24 +909,33 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
                     onPress={() => setView({ kind: 'forgot' })}
                 />
             ) : null}
+            {!provisioning && props.onOpenEmailProvision ? (
+                <WelcomeActionCard
+                    testID="email-password-open-provision"
+                    presentation="link"
+                    title={t('settingsAccount.nativePassword.signUpWithEmail')}
+                    onPress={props.onOpenEmailProvision}
+                />
+            ) : null}
             {backAction}
         </View>
         </WelcomeActionAdmissionContext.Provider>
     );
 });
 
+const EMAIL_LABEL_ID = 'email-password-email-label';
+
 const styles = StyleSheet.create((theme) => ({
-    root: { width: '100%', gap: theme.space.s12 },
-    fieldLabel: {  ...Typography.variant('body', 'medium'),   marginBottom: theme.space.s8 },
-    title: { ...Typography.variant('title'),  color: theme.colors.text.primary },
-    hint: { fontSize: 13, color: theme.colors.text.secondary },
-    formError: { fontSize: 13 },
-    choices: { gap: theme.space.s8 },
-    input: {
-        borderWidth: 1,
-        borderRadius: 12,
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s10,
-        minHeight: 44,
-    },
+    // Groups stand a section apart; a field's own label, box and line sit close (StepFieldGroup).
+    root: { width: '100%', gap: theme.space.s16 },
+    // Direction A rhythm: heading, fields and actions a section apart; fields a group apart.
+    stepRoot: { width: '100%', gap: theme.space.s24 },
+    stepActions: { width: '100%', alignItems: 'center', gap: theme.space.s16 },
+    // In a host's row: the fields and the quiet links on one left edge, a group apart.
+    hosted: { width: '100%', gap: theme.space.s12 },
+    hostedLinks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16 },
+    inlineHeading: { gap: theme.space.s4 },
+    title: { ...Typography.variant('title'), color: theme.colors.text.primary },
+    hint: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+    formError: { ...Typography.variant('body') },
 }));

@@ -13,7 +13,7 @@ vi.mock('@/utils/platform/desktopHost', () => ({
 }));
 
 import { buildTerminalConnectDeepLink, parseTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
-import { installDesktopDeepLinks } from './installDesktopDeepLinks';
+import { installDesktopDeepLinks, prepareDesktopStartupRoute } from './installDesktopDeepLinks';
 
 const flush = async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); };
 
@@ -36,6 +36,22 @@ describe('desktop deep-link delivery', () => {
         expect(navigate.mock.calls.map(([href]) => href)).toEqual(['/terminal/connect#key=abcDEF_123-zzz']);
         dispose();
         expect(native.stop).toHaveBeenCalled();
+    });
+
+    it('seeds a cold terminal link before routing mounts and delivers subsequent links once', async () => {
+        native.invoke.mockResolvedValue(['happier://terminal?abcDEF_123-zzz']);
+        const seed = vi.fn();
+        const startup = prepareDesktopStartupRoute(seed);
+        await startup.ready;
+        expect(seed).toHaveBeenCalledExactlyOnceWith('/terminal/connect#key=abcDEF_123-zzz');
+        const navigate = vi.fn();
+        const detach = startup.attach(navigate);
+        expect(navigate).not.toHaveBeenCalled();
+        native.receive?.(['happier://terminal?key=next']);
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('/terminal/connect#key=next');
+        expect(native.invoke).toHaveBeenCalledOnce();
+        detach();
+        startup.stop();
     });
 
     it('delivers successive running-app links with their server and pairing context in the hash', async () => {
@@ -90,6 +106,17 @@ describe('desktop deep-link delivery', () => {
         expect(navigate.mock.calls.map(([href]) => href)).toEqual([
             '/session/abc?serverId=relay', '/session/next?serverId=relay',
         ]);
+        dispose();
+    });
+
+    it('leaves capture intents to the native operation while routing the rest of a mixed batch', async () => {
+        native.invoke.mockResolvedValue(['happier://capture']);
+        const navigate = vi.fn();
+        const dispose = installDesktopDeepLinks(navigate);
+        await flush();
+        native.receive?.(['happier-preview://capture', 'happier-dev:///capture',
+            'happier://capture?target=/private', 'happier://session/kept']);
+        expect(navigate.mock.calls.map(([href]) => href)).toEqual(['/session/kept']);
         dispose();
     });
 

@@ -15,7 +15,6 @@
  *
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */
-import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -25,15 +24,17 @@ const CLI_ROOT = join(REPO, 'apps', 'cli');
 const REGISTRY = join(
   CLI_ROOT, 'src', 'plugins', 'projection', 'registry', 'sources', 'generatedBundledPluginManifests.ts',
 );
+const DECLARATION_READER = join(
+  CLI_ROOT, 'src', 'plugins', 'projection', 'registry', 'builtIn', 'declarationAssetFormat.mjs',
+);
 const MANIFEST_INGRESS = join(REPO, 'packages', 'protocol', 'src', 'plugins', 'manifest', 'ingest.ts');
 const SOURCE_RUNTIME = join(REPO, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
 export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'plugins', 'bundled.mdx');
 
 /**
- * Categories are matched in order, so `happier.scm.forge.` has to be tested
- * before `happier.scm.` would be. Longest-prefix-first is the invariant; the
- * guard below catches an id that matches nothing rather than letting it drop
- * silently out of the page.
+ * Categories use declared contribution families or bundled id prefixes. The
+ * guard below catches a plugin that matches nothing rather than letting it
+ * drop silently out of the page.
  */
 const CATEGORIES = [
   {
@@ -44,7 +45,7 @@ const CATEGORIES = [
   {
     prefix: 'happier.review.',
     title: 'Review agents',
-    blurb: 'Review CLIs rather than general coding agents — no model choice, no resume.',
+    blurb: 'Native review integrations with engine-specific scope, model and authentication options. Start another review round after making changes.',
   },
   {
     prefix: 'happier.provider.',
@@ -73,6 +74,7 @@ const CATEGORIES = [
   },
   {
     prefix: 'happier.machine.',
+    family: 'machineProvisioners',
     title: 'Managed machines',
     blurb: 'Machine provisioning plugins in the 0.3 development source.',
   },
@@ -81,13 +83,53 @@ const CATEGORIES = [
     title: 'Language intelligence',
     blurb: 'On-demand language servers in the 0.3 development source.',
   },
+  {
+    prefix: 'happier.deploy',
+    title: 'Deployments',
+    blurb: 'Deploy targets, managed databases and deployment templates in the 0.3 development source.',
+  },
+  {
+    prefix: 'happier.backup.',
+    title: 'Backups',
+    blurb: 'Backup destinations in the 0.3 development source.',
+  },
+  {
+    prefix: 'happier.database',
+    title: 'Databases',
+    blurb: 'Database workbenches and capture tools in the 0.3 development source.',
+  },
+  {
+    prefix: 'happier.document-previews',
+    title: 'Document previews',
+    blurb: 'Office documents, EPUB books and ZIP archives in Files in the 0.3 development source.',
+  },
+  {
+    prefix: 'happier.seo',
+    title: 'SEO and growth',
+    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.',
+  },
+  {
+    prefix: 'happier.social',
+    title: 'Social',
+    blurb: 'Publish and schedule posts and manage replies across connected social accounts.',
+  },
+  {
+    prefix: 'happier.design',
+    title: 'Design',
+    blurb: 'Create design work and generate React from design layers.',
+  },
+  {
+    family: 'secretSources',
+    title: 'Secret sources',
+    blurb: 'External secret sources in the 0.3 development source.',
+  },
 ];
 
 /** Everything that is not part of a family. Named explicitly so a new one fails the build. */
 const STANDALONE = {
   title: 'Everything else',
   blurb: 'Single-purpose plugins that do not belong to a family.',
-  ids: ['happier.app-context', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira'],
+  ids: ['happier.app-context', 'happier.bot.templates', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira', 'happier.outbound-notify', 'happier.telemetry'],
 };
 
 export async function readBundledPluginRegistry() {
@@ -97,7 +139,8 @@ export async function readBundledPluginRegistry() {
 export function categorize(plugins) {
   const sections = CATEGORIES.map((category) => ({
     ...category,
-    plugins: plugins.filter((p) => p.id.startsWith(category.prefix)),
+    plugins: plugins.filter((p) => (category.family && p.families.includes(category.family))
+      || (category.prefix && p.id.startsWith(category.prefix))),
   }));
   const claimed = new Set(sections.flatMap((s) => s.plugins.map((p) => p.id)));
   const standalone = plugins.filter((p) => STANDALONE.ids.includes(p.id));
@@ -106,7 +149,7 @@ export function categorize(plugins) {
   const unplaced = plugins.filter((p) => !claimed.has(p.id)).map((p) => p.id);
   if (unplaced.length > 0) {
     throw new Error(
-      `bundled plugins in no category: ${unplaced.join(', ')} — add a prefix to CATEGORIES or an id to STANDALONE`,
+      `bundled plugins in no category: ${unplaced.join(', ')} — add a contribution family or prefix to CATEGORIES or an id to STANDALONE`,
     );
   }
   const missing = STANDALONE.ids.filter((id) => !plugins.some((p) => p.id === id));
@@ -124,18 +167,23 @@ export function contributedFamilies(contributes) {
     .sort();
 }
 
-function readPlugins(locators, { ingestPluginManifestV2, formatPluginManifestIngestionDiagnostics }) {
+// Manifest strings may be localized `{ key, fallback }`; published docs use the authored fallback.
+function localizedFallback(value) {
+  return (typeof value === 'string' ? value : value?.fallback ?? '').trim();
+}
+
+function readPlugins(locators, { ingestPluginManifestV2, formatPluginManifestIngestionDiagnostics }, readIndexedBundledDeclarationManifest) {
   return locators.map((entry) => {
     const manifestPath = join(CLI_ROOT, entry.manifestRelativePath);
-    let bytes;
+    let declaration;
     try {
-      bytes = readFileSync(manifestPath);
+      declaration = readIndexedBundledDeclarationManifest(manifestPath);
     } catch (error) {
       // An admitted projection missing inside this checkout is broken input,
       // not an unbuilt sibling that the generated-page checker may skip.
       throw new Error(`Cannot read bundled manifest projection for '${entry.pluginId}': ${manifestPath}`, { cause: error });
     }
-    const ingestion = ingestPluginManifestV2(bytes);
+    const ingestion = ingestPluginManifestV2(declaration);
     if (!ingestion.ok) {
       throw new Error(`Invalid bundled manifest projection for '${entry.pluginId}': ${formatPluginManifestIngestionDiagnostics(ingestion.diagnostics)}`);
     }
@@ -145,8 +193,8 @@ function readPlugins(locators, { ingestPluginManifestV2, formatPluginManifestIng
     }
     return {
       id: manifest.id,
-      name: manifest.displayName ?? manifest.id,
-      description: (manifest.description ?? '').trim(),
+      name: localizedFallback(manifest.displayName) || manifest.id,
+      description: localizedFallback(manifest.description),
       families: contributedFamilies(manifest.contributes),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
@@ -192,17 +240,14 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-Happier bundles ${plugins.length} plugins. That number is the clearest statement
-of how this version is built: coding agents, model providers, voice engines,
-version-control backends and hosting forges all use the plugin platform.
+The 0.3 development source bundles ${plugins.length} plugins. Each declares
+its contributions in a manifest that Happier can read for catalogs before
+loading plugin code.
 
-A bundled plugin declares contributions in the same cold manifest, projects
-into catalogs without executing code, and enters the same daemon slot and
-contribution owners as another admitted plugin. Its package custody is
-different: first-party bundled code loads from the exact CLI version root or a
-pinned runner snapshot, never from a managed third-party installation
-generation. Reading one is the most useful thing you can do before writing your
-own.
+On a development daemon, bundled plugins can run from admitted repository
+source. In a packaged runtime, Happier resolves bundled code from the
+running CLI version or the pinned runner snapshot. Managed third-party
+installations have their own package generations.
 
 ## The plugins
 
@@ -229,12 +274,13 @@ export async function renderBundledPluginReferenceMarkdown() {
   // The ordinary docs command is plain Node. Reuse the canonical source-tool
   // loader so schema imports consume authored workspace source, not stale dist.
   await import(pathToFileURL(SOURCE_RUNTIME).href);
-  const [{ BUNDLED_FIRST_PARTY_PLUGIN_METADATA: metadata, BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: locators }, ingress] = await Promise.all([
+  const [{ BUNDLED_FIRST_PARTY_PLUGIN_METADATA: metadata, BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: locators }, ingress, { readIndexedBundledDeclarationManifest }] = await Promise.all([
     readBundledPluginRegistry(),
     import(pathToFileURL(MANIFEST_INGRESS).href),
+    import(pathToFileURL(DECLARATION_READER).href),
   ]);
   return renderBundledPluginMarkdown({
-    plugins: readPlugins(locators, ingress),
+    plugins: readPlugins(locators, ingress, readIndexedBundledDeclarationManifest),
     bundledIds: new Set(metadata.map((entry) => entry.pluginId)),
   });
 }

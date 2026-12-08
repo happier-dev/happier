@@ -1,27 +1,65 @@
-import { RPC_ERROR_CODES, readRpcErrorCode } from '../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailableError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '../rpc/errors.js';
 
-/** Existing daemon presence grace, shared by client projections. */
+// Owner ruling 2026-11-04 (3): Machines beat every 60 s. 0.3 Homes own presence expiry
+// (`presenceProtocolVersion: 1`), so the 0.2-client 60 s grace no longer sets the cadence.
+export const MACHINE_HEARTBEAT_INTERVAL_MS = 60_000;
+/** The existing deadline tolerates three missed Machine heartbeat intervals. */
+export const DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS = 3 * MACHINE_HEARTBEAT_INTERVAL_MS;
 export const DEFAULT_MACHINE_ONLINE_GRACE_MS = 60_000;
 
 export type MachinePresenceV1 = Readonly<{
     active: boolean;
     activeAt?: number | null;
     revokedAt?: number | null;
+    presenceProtocolVersion?: 1;
 }>;
 
-/** Presence projection; request failure custody stays with each transport owner. */
-export function isMachineOnlineV1(machine: MachinePresenceV1, nowMs: number,
-    graceMs: number = DEFAULT_MACHINE_ONLINE_GRACE_MS): boolean {
+/** Home owns presence expiry independently of the daemon version. */
+export function readMachinePresenceProtocolV1(machine: MachinePresenceV1): 1 | null {
+    return machine.presenceProtocolVersion === 1 ? 1 : null;
+}
+
+/**
+ * An explicit current Home presence answer can skip a Machine RPC.
+ * Missing presence and predecessor rows leave the transport to resolve the target.
+ */
+export function isMachineReportedOfflineV1(machine: Readonly<{
+    active?: unknown;
+    presenceProtocolVersion?: unknown;
+    revokedAt?: unknown;
+    replacedByMachineId?: unknown;
+}>): boolean {
+    return machine.presenceProtocolVersion === 1 && machine.active === false
+        && !machine.revokedAt && !machine.replacedByMachineId;
+}
+
+/** Use an exact Home row. Legacy rows without an authoritative presence fact proceed to transport. */
+export function assertMachineNotReportedOfflineV1(machine: Parameters<typeof isMachineReportedOfflineV1>[0]): void {
+    if (isMachineReportedOfflineV1(machine)) throw new RpcError('Machine offline', 'machine_offline');
+}
+
+/** Homes without the presence fact retain the incumbent heartbeat grace. */
+export function isMachineOnlineV1(machine: MachinePresenceV1, nowMs = Date.now(), graceMs = DEFAULT_MACHINE_ONLINE_GRACE_MS): boolean {
     if (typeof machine.revokedAt === 'number' && Number.isFinite(machine.revokedAt) && machine.revokedAt > 0) return false;
-    if (graceMs <= 0) return machine.active === true;
-    const activeAt = typeof machine.activeAt === 'number' ? machine.activeAt : 0;
-    if (!activeAt || !Number.isFinite(activeAt)) return machine.active === true;
+    if (readMachinePresenceProtocolV1(machine) === 1 || graceMs <= 0) return machine.active === true;
+    const activeAt = machine.activeAt;
+    if (typeof activeAt !== 'number' || !Number.isFinite(activeAt) || activeAt === 0) return machine.active === true;
     return Math.max(0, nowMs - activeAt) <= graceMs;
+}
+
+/** The same owner supplies legacy refresh boundaries; Home-owned presence does not expire in clients. */
+export function readMachinePresenceNextRefreshAtMsV1(machine: MachinePresenceV1, nowMs: number,
+    graceMs = DEFAULT_MACHINE_ONLINE_GRACE_MS): number | null {
+    if (readMachinePresenceProtocolV1(machine) === 1 || graceMs <= 0 || !isMachineOnlineV1(machine, nowMs, graceMs)) return null;
+    const activeAt = machine.activeAt;
+    if (typeof activeAt !== 'number' || !Number.isFinite(activeAt) || activeAt === 0) return null;
+    const expiresAtMs = activeAt + graceMs + 1;
+    return expiresAtMs > nowMs ? expiresAtMs : null;
 }
 
 export function isMachineReachableV1(input: Readonly<{
     machine: MachinePresenceV1;
-    nowMs: number;
+    nowMs?: number;
     graceMs?: number;
     requestOutcome?: 'succeeded' | 'failed' | null;
 }>): boolean {
@@ -30,14 +68,15 @@ export function isMachineReachableV1(input: Readonly<{
 }
 
 /**
- * Only an explicit target-unavailable verdict (the Machine row exists but no daemon of it is connected to this
- * Home) is a request-reachability failure. A missing method, a deadline or an answered error is not: none of them
- * says anything about the Machine as a whole. UI and CLI readers feed this verdict to `isMachineReachableV1`.
+ * An explicit target-unavailable verdict or Machine admission availability refusal is a request-reachability
+ * failure. A missing method, a deadline or an access refusal says nothing about the Machine as a whole.
+ * UI and CLI readers feed this verdict to `isMachineReachableV1`.
  */
 export function isMachineRequestReachabilityFailureV1(error: unknown): boolean {
     const rpcErrorCode = readRpcErrorCode(error);
     if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return false;
-    if (rpcErrorCode === 'target_unavailable' || rpcErrorCode === 'machine_unavailable' || rpcErrorCode === 'machine_offline') {
+    if (rpcErrorCode === 'target_unavailable' || rpcErrorCode === 'machine_unavailable' || rpcErrorCode === 'machine_offline'
+        || isRpcMachineAdmissionUnavailableError(error)) {
         return true;
     }
     if (!error || typeof error !== 'object') return false;

@@ -4,6 +4,7 @@ import type {
 } from '@/agents/machineAgents/machineAgentTypes';
 import type { AgentInstallJobFailurePresentationInput } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { isMachineAgentReady } from '@/agents/machineAgents/resolveMachineAgentState';
 
 /** A reported installer failure or the presentation owner's uncertainty fallback. */
 export type MachineAgentJobFailure = AgentInstallJobFailurePresentationInput;
@@ -40,6 +41,25 @@ export type MachineAgentRowAction =
     /** Uninstall a Happier-managed install from this machine (offered beside the row's own action). */
     | Readonly<{ kind: 'remove' }>;
 
+/** Consume daemon-owned requester eligibility; legacy or machine-scoped mutations retain Manage access. */
+export function canPerformMachineAgentAction(
+    agent: MachineAgent,
+    kind: MachineAgentRowAction['kind'] | 'uninstall',
+    canManage: boolean,
+): boolean {
+    if (canManage) return true;
+    switch (kind) {
+        case 'install': return agent.install.executionScope === 'member' && agent.install.available;
+        case 'update': return agent.install.executionScope === 'member' && agent.update?.supported === true;
+        case 'cancel': return agent.job?.executionScope === 'member';
+        case 'retry': return agent.job?.readFailure ? true
+            : canPerformMachineAgentAction(agent, agent.job?.intent ?? 'install', canManage);
+        case 'remove':
+        case 'uninstall': return false;
+        default: return true;
+    }
+}
+
 export type MachineAgentStatusTone = 'quiet' | 'warn' | 'bad';
 
 export type MachineAgentStatus =
@@ -52,6 +72,8 @@ export type MachineAgentStatus =
     | Readonly<{ kind: 'failed'; tone: 'bad'; failure: MachineAgentJobFailure }>
     | Readonly<{ kind: 'checking'; tone: 'quiet' }>
     | Readonly<{ kind: 'offline'; tone: 'quiet'; lastKnown: 'signedIn' | 'signedOut' | 'notInstalled' | 'unknown' }>
+    | Readonly<{ kind: 'unavailable'; tone: 'quiet'; reason: NonNullable<MachineAgent['unavailableReason']> }>
+    | Readonly<{ kind: 'signInUnknown'; tone: 'quiet' }>
     | Readonly<{ kind: 'unknown'; tone: 'quiet' }>;
 
 function isJobRunning(agent: MachineAgent): boolean {
@@ -63,11 +85,20 @@ function jobFailure(agent: MachineAgent) {
     return outcome && outcome.kind === 'failed' && outcome.code !== 'cancelled' ? outcome : null;
 }
 
+/**
+ * This Machine's install job put the agent here and settled: the setup flow carries on into sign-in
+ * on the same steps (and the engine rail keeps the setup pane) while the Machine reads its sign-in.
+ */
+export function isMachineAgentInstalledBySetup(agent: MachineAgent): boolean {
+    return agent.installed && agent.job?.intent === 'install' && agent.job.outcome?.kind === 'succeeded';
+}
+
 function isSignInOpen(session: MachineAgentSignInSession | null | undefined): boolean {
     return session?.phase === 'opening' || session?.phase === 'waiting';
 }
 
 export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAgentSignInSession | null): AgentSetupPhase {
+    if (agent.job?.readFailure && !agent.job.outcome) return 'unknown';
     if (isJobRunning(agent)) return 'installing';
     if (jobFailure(agent)) return 'installFailed';
     if (!agent.platform.supported || agent.state === 'unsupported') return 'unsupported';
@@ -108,9 +139,18 @@ export function resolveMachineAgentRowAction(
             return agent.state === 'updateAvailable' && agent.update?.supported === true ? { kind: 'update' } : null;
         case 'unsupported':
         case 'checking':
-        case 'unknown':
             return null;
+        case 'unknown':
+            return agent.job?.readFailure ? { kind: 'retry' } : null;
     }
+}
+
+/**
+ * The row action its open setup form already offers (lab M2: an open row's head carries no action). Closed, the row
+ * keeps it, so a sign-in terminal left open is one press away.
+ */
+export function isMachineAgentRowActionInOpenForm(action: MachineAgentRowAction): boolean {
+    return action.kind === 'showTerminal';
 }
 
 function runningStep(agent: MachineAgent) {
@@ -135,15 +175,21 @@ export function resolveMachineAgentStatus(
     agent: MachineAgent | null,
     session?: MachineAgentSignInSession | null,
     inventoryStatus?: MachineAgentsSnapshot['status'],
+    inventoryFailure?: MachineAgentsSnapshot['failure'],
 ): MachineAgentStatus {
     // A missing or unanswered row is not a failed check while its inventory is loading.
     // Retained installation/authentication facts still speak during a refresh.
     if (inventoryStatus === 'loading' && (!agent || agent.state === 'unknown' || agent.state === 'checking')) {
         return { kind: 'checking', tone: 'quiet' };
     }
+    const failure = agent?.unavailableReason ?? inventoryFailure;
+    if (failure && inventoryStatus !== 'offline' && agent?.staleReason !== 'offline') return { kind: 'unavailable', tone: 'quiet', reason: failure };
     if (!agent) return { kind: 'unknown', tone: 'quiet' };
     if (agent.stale) {
         if (agent.staleReason === 'error') return { kind: 'unknown', tone: 'quiet' };
+        // Offline only on the inventory's current presence (or the row's own offline observation); an answering
+        // Machine whose re-check of retained facts has not settled is being checked.
+        if (agent.staleReason !== 'offline' && inventoryStatus !== 'offline') return { kind: 'checking', tone: 'quiet' };
         const lastKnown = !agent.installed
             ? 'notInstalled'
             : agent.signIn.status === 'signedIn' ? 'signedIn' : agent.signIn.status === 'signedOut' ? 'signedOut' : 'unknown';
@@ -175,7 +221,9 @@ export function resolveMachineAgentStatus(
         case 'checking':
             return { kind: 'checking', tone: 'quiet' };
         case 'unknown':
-            return { kind: 'unknown', tone: 'quiet' };
+            return agent.installed && agent.signIn.status === 'unknown'
+                ? { kind: 'signInUnknown', tone: 'quiet' }
+                : { kind: 'unknown', tone: 'quiet' };
     }
 }
 
@@ -197,24 +245,29 @@ export function resolveMachineAgentPickerPlacement(
     session?: MachineAgentSignInSession | null,
 ): MachineAgentPickerPlacement {
     if (!agent) return { group: 'onMachine', marker: 'none', opensSetup: false };
+    const opensSetup = !(agent.stale && agent.staleReason === 'offline');
     const phase = resolveAgentSetupPhase(agent, session);
     switch (phase) {
-        case 'ready':
         case 'checking':
         case 'unknown':
+            // Just installed: the pane stays on its steps while the Machine reads the sign-in.
+            return isMachineAgentInstalledBySetup(agent) || agent.job?.readFailure
+                ? { group: 'onMachine', marker: phase === 'checking' ? 'installing' : 'none', opensSetup }
+                : { group: 'onMachine', marker: 'none', opensSetup: false };
+        case 'ready':
             return { group: 'onMachine', marker: 'none', opensSetup: false };
         case 'signIn':
         case 'waitingForSignIn':
-            return { group: 'onMachine', marker: 'needsSignIn', opensSetup: true };
+            return { group: 'onMachine', marker: 'needsSignIn', opensSetup };
         case 'install':
         case 'manualInstall':
-            return { group: 'notOnMachine', marker: 'download', opensSetup: true };
+            return { group: 'notOnMachine', marker: 'download', opensSetup };
         case 'installing':
-            return { group: agent.installed ? 'onMachine' : 'notOnMachine', marker: 'installing', opensSetup: true };
+            return { group: agent.installed ? 'onMachine' : 'notOnMachine', marker: 'installing', opensSetup: opensSetup && !isMachineAgentReady(agent) };
         case 'installFailed':
-            return { group: agent.installed ? 'onMachine' : 'notOnMachine', marker: 'failed', opensSetup: true };
+            return { group: agent.installed ? 'onMachine' : 'notOnMachine', marker: 'failed', opensSetup: opensSetup && !isMachineAgentReady(agent) };
         case 'unsupported':
-            return { group: 'cantRun', marker: 'unsupported', opensSetup: true };
+            return { group: 'cantRun', marker: 'unsupported', opensSetup };
     }
 }
 
@@ -223,15 +276,25 @@ export function resolveMachineAgentPickerPlacement(
  * agent installed from "Add an agent" during this run keeps its place while its form finishes the setup
  * (its install job is still held), so the open form never jumps between groups.
  */
-export function splitMachineAgents(agents: readonly MachineAgent[]): Readonly<{ installed: MachineAgent[]; available: MachineAgent[] }> {
+/**
+ * The machine's agents in the section's two groups. An agent installed here keeps the place its setup form opened
+ * in (Add an agent) while that form stays open, so it does not jump groups mid-setup; closed, it is listed as
+ * installed. `anyInstalled` is the one "is anything on this machine" fact, whichever group shows the agent.
+ */
+export function splitMachineAgents(
+    agents: readonly MachineAgent[],
+    isFormOpen: (agent: MachineAgent) => boolean,
+): Readonly<{ installed: MachineAgent[]; available: MachineAgent[]; anyInstalled: boolean }> {
     const installed: MachineAgent[] = [];
     const available: MachineAgent[] = [];
+    let anyInstalled = false;
     for (const agent of agents) {
-        const installedHere = agent.job?.intent === 'install';
-        if (agent.installed && !installedHere) installed.push(agent);
+        const keepsSetupPlace = agent.job?.intent === 'install' && isFormOpen(agent);
+        if (agent.installed) anyInstalled = true;
+        if (agent.installed && !keepsSetupPlace) installed.push(agent);
         else if (agent.platform.supported) available.push(agent);
     }
-    return { installed, available };
+    return { installed, available, anyInstalled };
 }
 
 /**
@@ -240,7 +303,7 @@ export function splitMachineAgents(agents: readonly MachineAgent[]): Readonly<{ 
  * when the agent can start (or nothing is known yet: the spawn's typed failure still speaks then).
  */
 export function resolveAgentSessionStartBlock(agent: MachineAgent | null): 'notInstalled' | 'signedOut' | null {
-    if (!agent || agent.stale) return null;
+    if (!agent || agent.stale || isMachineAgentReady(agent)) return null;
     switch (resolveAgentSetupPhase(agent)) {
         case 'install':
         case 'manualInstall':

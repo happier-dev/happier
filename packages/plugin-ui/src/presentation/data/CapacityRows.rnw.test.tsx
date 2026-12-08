@@ -26,6 +26,18 @@ describe('neutral capacity and ranked data through public presentation', () => {
         && args.some((arg) => String(arg).includes('accessible')))).toEqual([]);
     } finally { mount.unmount(); errors.mockRestore(); }
   });
+  // Cut 58 axe (Machine details, swap and volume meters): the bar's name sat on a role-less box, which a reader drops
+  // (`aria-prohibited-attr`). The bar is one picture its label describes, as a stack of shares is.
+  it.each([false, true])('names the bar as one picture with its label, never a label on a role-less box (caption %s)', (showCaption) => {
+    const mount = mountThroughReactNativeWeb(<CapacityBar theme={createSurfaceContext().theme} label="Swap, 8 GiB of 8 GiB used"
+      value={8} capacity={8} showCaption={showCaption} testID="swap" />);
+    try {
+      const bar = mount.container.querySelector('[data-testid="swap"]');
+      expect(bar?.getAttribute('role')).toBe('img');
+      expect(bar?.getAttribute('aria-label')).toContain('Swap, 8 GiB of 8 GiB used');
+      expect([...mount.container.querySelectorAll('[aria-label]')].filter((element) => !element.hasAttribute('role'))).toEqual([]);
+    } finally { mount.unmount(); }
+  });
   it('keeps a declared composition denominator instead of summing overlapping categories', () => {
     expect(presentation).toHaveProperty('CompositionStrip', expect.any(Function));
     const mount = mountThroughReactNativeWeb(<presentation.CompositionStrip theme={createSurfaceContext().theme}
@@ -92,6 +104,49 @@ describe('neutral capacity and ranked data through public presentation', () => {
     } finally { mount.unmount(); }
   });
 
+  it.each([
+    { name: 'a hidden zero share', amount: 0, showProportionShares: false, rowShares: undefined, expectedShare: null },
+    { name: 'a visible positive proportion', amount: 25, showProportionShares: true, rowShares: undefined, expectedShare: '100%' },
+    { name: 'a supplied positive share', amount: 25, showProportionShares: false, rowShares: [0.25], expectedShare: '25%' },
+    { name: 'a supplied tiny positive share', amount: 25, showProportionShares: false, rowShares: [0.001], expectedShare: '<1%' },
+  ])('announces the same percentage shown for $name', ({ amount, showProportionShares, rowShares, expectedShare }) => {
+    const mount = mountThroughReactNativeWeb(<HappierDataRows theme={createSurfaceContext().theme}
+      label="Samples" testID="samples" columns={[{ label: 'Sample' }, { label: 'Amount', proportion: true }]}
+      rows={[["Tank", amount]]} showProportionShares={showProportionShares} rowShares={rowShares} />);
+    try {
+      const row = mount.container.querySelector('[data-testid="samples-row-0"]');
+      expect(row?.textContent).toContain(String(amount));
+      expect(row?.getAttribute('aria-label')).toContain(`Amount: ${amount}`);
+      if (expectedShare === null) {
+        expect(row?.textContent).not.toContain('%');
+        expect(row?.getAttribute('aria-label')).not.toContain('%');
+      } else {
+        expect(row?.textContent).toContain(expectedShare);
+        expect(row?.getAttribute('aria-label')).toContain(expectedShare);
+      }
+    } finally { mount.unmount(); }
+  });
+
+  it('omits an empty annotation from the shared accessible row label', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataRows theme={createSurfaceContext().theme}
+      label="Models" testID="models" showProportionShares={false}
+      columns={[{ label: 'Model' }, { label: 'Models', proportion: true }, { label: 'Annotation' }]}
+      rows={[["Unknown", 0, '']]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="models-row-0"]')?.getAttribute('aria-label')).toBe('Unknown, Models: 0');
+    } finally { mount.unmount(); }
+  });
+
+  it('speaks a ranked row\'s annotation as it reads on screen, without a column name', () => {
+    const mount = mountThroughReactNativeWeb(<RankedRows theme={createSurfaceContext().theme} label="By agent" testID="agents"
+      rows={[{ id: 'claude', label: 'Claude', value: 13, annotation: '60.4M · reported by agents' }, { id: 'pi', label: 'Pi', value: 2 }]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="agents-row-0"]')?.getAttribute('aria-label'))
+        .toBe('Claude, By agent: 13, 60.4M · reported by agents');
+      expect(mount.container.querySelector('[data-testid="agents-row-1"]')?.getAttribute('aria-label')).toBe('Pi, By agent: 2');
+    } finally { mount.unmount(); }
+  });
+
   it('draws a set-aside part as its colour\'s hatch and can name each part by its amount in a compact legend', () => {
     const mount = mountThroughReactNativeWeb(<CompositionStrip theme={createSurfaceContext().theme}
       label="Disk" total={100} testID="disk" valueFormatter={value => `${value} GB`}
@@ -127,6 +182,18 @@ describe('neutral capacity and ranked data through public presentation', () => {
       expect(mount.container.textContent).toContain('0.17µ');
       expect(mount.container.textContent).toContain('<1%');
       expect(mount.container.querySelector('[role="listitem"]')?.getAttribute('aria-label')).toContain('0.00000017');
+      expect(mount.container.querySelector('[role="listitem"]')?.getAttribute('aria-label')).toContain('<1%');
+    } finally { mount.unmount(); }
+  });
+
+  it('announces the same formatted share for share-only compact legends', () => {
+    const mount = mountThroughReactNativeWeb(<CompositionStrip theme={createSurfaceContext().theme}
+      label="Models" total={1} valueKind="share" appearance={{ legend: 'compact' }}
+      segments={[{ id: 'small', label: 'Small', value: 0.001 }]}
+      shareFormatter={() => 'less than one percent'} />);
+    try {
+      expect(mount.container.textContent).toContain('less than one percent');
+      expect(mount.container.querySelector('[role="listitem"]')?.getAttribute('aria-label')).toBe('Small, less than one percent');
     } finally { mount.unmount(); }
   });
 

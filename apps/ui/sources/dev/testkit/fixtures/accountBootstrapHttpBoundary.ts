@@ -1,4 +1,10 @@
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { managedMachineActionEndpointPathV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MachinePoolListOutputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { AccountPetListResponseV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import {
@@ -10,7 +16,7 @@ import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/ses
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { createPlainProjectAccountRowListFixture } from './projectAccountRows';
+import { AccountEncryptionMigratePrivateLabelInventoryV1Schema, AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { SESSION_FOLLOW_RULES_ROUTE_V1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigListResponseV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
@@ -27,9 +33,17 @@ import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
     ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { FeedResponseSchema } from '@/sync/domains/social/feedTypes';
+import type { KvListResponse } from '@/sync/api/account/apiKv';
+import { CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
+import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 
 
 /** Explicit empty-Account fixtures only; callers resolve the Home and apply their overrides first. */
@@ -37,8 +51,24 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
     const pathname = path.split('?')[0];
     const method = (init?.method ?? 'GET').toUpperCase();
     if (method === 'GET') {
+        if (pathname === '/v1/account/saved-secrets/resources/materials') {
+            return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }));
+        }
+        if (pathname === '/v1/account/saved-secrets/resources') {
+            return Response.json(SharedSavedSecretListOutputV1Schema.parse({ resources: [] }));
+        }
+        if (pathname === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+        if (pathname === '/v2/changes') {
+            const afterHeader = new Headers(init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER);
+            return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }), {
+                ...(afterHeader === null ? {} : { headers: { [CHANGES_AFTER_CURSOR_HTTP_HEADER]: afterHeader } }),
+            });
+        }
+        if (pathname === '/v1/tasks') return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: [] }));
+        if (pathname === '/v1/kv') return Response.json({ items: [] } satisfies KvListResponse);
         if (pathname === '/v1/machines') return Response.json([] satisfies FetchedMachineRow[]);
         if (pathname === '/v3/automations') return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null }));
+        if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (pathname === '/v1/feed') return Response.json(FeedResponseSchema.parse({ items: [], hasMore: false }));
         if (pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
         if (pathname === '/v2/sessions' || pathname === '/v2/sessions/active') {
@@ -58,7 +88,21 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
         }
     }
     if (method === 'POST') {
-        if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
+        if (pathname === '/v1/home/governance/get') {
+            const input = HomeGovernanceGetInputV1Schema.safeParse(typeof init?.body === 'string' ? JSON.parse(init.body) : {});
+            if (input.success && input.data.projection === 'session_defaults') {
+                return Response.json(HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }));
+            }
+        }
+        // Optional Account material uses the same empty inventory through bulk reads.
+        if (pathname === '/v1/kv/bulk') return Response.json({ values: [] });
+        // Ordinary Machine input admission reads its managed association; an empty Account has none.
+        if (pathname === managedMachineActionEndpointPathV1('machines.managed.list')) {
+            return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
+        }
+        if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+            return Response.json(ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', rows: [], coverage: 'complete' }));
+        }
         if (pathname === '/v2/sessions/query') {
             return Response.json(SessionListQueryResponseV1Schema.parse({
                 sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
@@ -80,6 +124,12 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
 export function createEmptyAccountMigrationCensusHttpResponse(path: string, init?: RequestInit): Response | null {
     const pathname = path.split('?')[0];
     const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'POST' && pathname === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
+        return Response.json(AccountApiTokensListActionOutputV1Schema.parse({ tokens: [] }));
+    }
+    if (method === 'POST' && pathname === machinePoolActionEndpointPathV1('machines.pools.list')) {
+        return Response.json(MachinePoolListOutputV1Schema.parse({ pools: [] }));
+    }
     if (method === 'POST' && pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
         return Response.json(ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }));
     }
@@ -87,6 +137,18 @@ export function createEmptyAccountMigrationCensusHttpResponse(path: string, init
         return Response.json(ProjectTrustListResponseV1Schema.parse({ rows: [] }));
     }
     if (method !== 'GET') return null;
+    if (pathname === ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1) {
+        return Response.json(AccountDirectoryHomesResponseV1Schema.parse({ v: 1, homes: [], preferredHomeServerIdentityId: null }));
+    }
+    if (pathname === '/v1/account/encryption/migrate/todos/inventory') {
+        return Response.json(AccountEncryptionMigrateTodosInventoryResponseSchema.parse({ items: [] }));
+    }
+    if (pathname === '/v1/account/encryption/migrate/private-labels/inventory') {
+        return Response.json(AccountEncryptionMigratePrivateLabelInventoryV1Schema.parse({ items: [] }));
+    }
+    if (pathname === '/v1/account/encryption/migrate/managed-machine-presets/inventory') {
+        return Response.json(ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema.parse({ presets: [], snapshots: [] }));
+    }
     if (pathname === '/v1/account/encryption/migrate/discussions/inventory') {
         return Response.json(DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [] }));
     }
@@ -111,6 +173,9 @@ export function createEmptyAccountMigrationCensusHttpResponse(path: string, init
     if (pathname === NOTIFICATION_CHANNELS_ROUTE_V1) return Response.json(NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'absent' }));
     if (pathname === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return Response.json(ConnectedPresentationRowReadResponseV1Schema.parse({ status: 'absent' }));
     if (pathname === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) return Response.json(ConnectedAcknowledgementsRowReadResponseV1Schema.parse({ status: 'absent' }));
+    if (pathname === '/v1/account/encryption/migrate/settings-history/inventory') {
+        return Response.json(AccountEncryptionMigrateSettingsHistoryInventoryPageSchema.parse({ items: [], nextBeforeVersion: null }));
+    }
     if (pathname === '/v2/account/settings/history') return Response.json(AccountSettingsV2HistoryListResponseSchema.parse({ snapshots: [] }));
     return null;
 }

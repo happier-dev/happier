@@ -1,4 +1,9 @@
+import { createXaiPortableConnectedAccountRuntime, XAI_CREDENTIAL_KEY } from '../../../../../../packages/plugins/grok/src/connectedAccounts/portableRuntime';
+import { buildConnectedServiceCredentialSpawnErrorResult } from '../diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { describe, expect, it, vi } from 'vitest';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -6,8 +11,22 @@ import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestA
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/antigravity/src/manifest';
 import { antigravityConnectedAccountLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/connectedServices/continuity';
 import { antigravityConnectedAccountRuntime } from '../../../../../../packages/plugins/antigravity/src/connectedAccounts/antigravityConnectedAccountRuntime';
+import { PLUGIN_MANIFEST as CURSOR_MANIFEST } from '../../../../../../packages/plugins/cursor/src/manifest';
+import { CURSOR_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/cursor/src/agent/connectedAccount';
+import { cursorConnectedAccountRuntime } from '../../../../../../packages/plugins/cursor/src/connectedAccounts/runtime';
+import { COPILOT_PLUGIN } from '../../../../../../packages/plugins/copilot/src/manifest';
+import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/copilot/src/agent/auth/services/continuity';
+import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
+import { createCopilotAgentRuntime } from '../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
+import { materializeGithubCredential } from '../../../../../../packages/plugins/scm-github/src/auth/credentialMaterialization';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { CODEX_PLUGIN } from '../../../../../../packages/plugins/codex/src/manifest';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 
 import {
   materializeQualifiedConnectedAccountLaunchUses,
@@ -25,8 +44,211 @@ const purpose = Object.freeze({ consumer, purpose: 'launch' });
 const account = Object.freeze({ service, accountId: 'account-1' });
 
 describe('materializeQualifiedConnectedAccountLaunchUses', () => {
+  it('isolates a selected Codex subscription from ambient API keys while preserving explicit Machine login', async () => {
+    const activation = await createPluginTestkit({ manifest: CODEX_PLUGIN.manifest, module: { activate: CODEX_PLUGIN.activate } });
+    try {
+      const identity = { pluginId: CODEX_PLUGIN.manifest.id, localId: 'codex' };
+      const agent = activation.registration('agents', 'codex')!;
+      const contributions = { agentDefinitionsById: new Map([['codex', {
+        identity, richDefinition: { definition: PluginAgentContributionV2Schema.parse(CODEX_PLUGIN.manifest.contributes.agents?.[0]) },
+        catalogEntry: projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId: 'codex', isCurrent: () => true,
+          hostAccess: CODEX_PLUGIN.manifest.hostAccess, connectedAccountLaunch: agent.connectedAccountLaunch! }),
+      }]]) };
+      const inherited = { OPENAI_API_KEY: 'machine-openai', CODEX_API_KEY: 'machine-codex', PATH: '/bin' };
+      for (const source of ['connected', 'native'] as const) {
+        const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'codex', contributions,
+          bindings: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': source === 'connected'
+            ? { source, selection: 'profile', profileId: 'selected-subscription' } : { source } } } });
+        if (!snapshot) throw new Error('Codex launch declaration unavailable');
+        const prepared = await materializeQualifiedConnectedAccountLaunchUses({ snapshot,
+          connectedAccountsOwner: { getBinding: async () => null, materialize: async () => { throw new Error('Native home has already been materialized'); } },
+          signal: new AbortController().signal });
+        const child = { ...stripUnsetEnvironmentVariables(inherited, prepared.unsetEnvKeys), ...prepared.env, CODEX_HOME: '/selected/home' };
+        expect(child).toEqual(source === 'connected' ? { PATH: '/bin', CODEX_HOME: '/selected/home' } : { ...inherited, CODEX_HOME: '/selected/home' });
+      }
+    } finally { await activation.dispose(); }
+  });
+  it('retains the authentication cause when an OAuth account cannot produce the required API key', async () => {
+    const runtime = createXaiPortableConnectedAccountRuntime();
+    const signal = new AbortController().signal;
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account } }] }),
+        update: async () => { throw new Error('Launch must not edit preferences'); }, subscribe: () => ({ dispose() {} }) },
+      selectTarget: async () => { throw new Error('Launch must not prompt'); },
+      resolveTarget: async target => target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null,
+      materializeAccount: async ({ request }) => runtime.materialize(request, {
+        account, plugin: { id: service.pluginId, version: '1.0.0' },
+        contribution: { id: service.localId, qualifiedId: buildQualifiedPluginContributionKey(service) },
+        surface: 'background', invokedAtMs: 0, services: createUnavailablePluginServices(), signal,
+        credentials: { async get(key) {
+          expect(key).toBe(XAI_CREDENTIAL_KEY);
+          return JSON.stringify({ mode: 'subscription', accessToken: 'fixture-subscription-token' });
+        } },
+        configuration: { target: { kind: 'account', account, modeId: 'device' }, revision: 'configuration-1', values: {}, async getSecret() { return null; } },
+      }),
+      projectTargetAccounts: async () => { throw new Error('No account inventory needed'); },
+      assertTargetAccountMaterializable: async () => { throw new Error('No account inventory needed'); },
+    });
+    let failure: unknown;
+    try {
+      await materializeQualifiedConnectedAccountLaunchUses({ connectedAccountsOwner: owner, signal,
+        snapshot: { purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account } }],
+          environmentUses: [{ purpose, serviceRefs: [service], environmentKey: 'XAI_API_KEY' }] } });
+    } catch (error) { failure = error; }
+    const spawn = buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'pi', error: failure });
+    expect(spawn).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+      errorDetail: { kind: 'launch_error', code: 'credential_unavailable',
+        failureCause: { phase: 'authentication', code: 'credential_unavailable', failureReason: 'authentication_required', retryable: false } } });
+    if (!spawn) throw new Error('Expected typed launch refusal');
+    const projected = projectSessionSpawnFailure(spawn);
+    expect(projected.retryable).toBe(false);
+    expect(SessionSpawnLaunchErrorV1Schema.parse('launchError' in projected ? projected.launchError : undefined)).toMatchObject({
+      code: 'credential_unavailable', failureCause: { phase: 'authentication', code: 'credential_unavailable' },
+    });
+    expect(JSON.stringify(spawn)).not.toContain('fixture-subscription-token');
+  });
 
-  it('consumes the Antigravity producer declaration for connected overrides while preserving a subsequent native launch', async () => {
+
+  it('prepares the selected Copilot GitHub environment once for model probing and runtime opening', async () => {
+    const manifest = COPILOT_PLUGIN.manifest;
+    const agentId = 'copilot';
+    const identity = { pluginId: manifest.id, localId: agentId };
+    const service = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
+    const account = { service, accountId: 'selected-github-account' };
+    let acquisitions = 0;
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [{
+        purpose: { consumer: identity, purpose: 'github-copilot' }, target: { kind: 'account', account },
+      }] }),
+        update: async () => { throw new Error('Launch must not edit preferences'); }, subscribe: () => ({ dispose() {} }) },
+      selectTarget: async () => { throw new Error('Launch must not prompt'); },
+      resolveTarget: async target => target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null,
+      materializeAccount: async ({ request, signal }) => materializeGithubCredential(request, {
+        account, plugin: { id: service.pluginId, version: manifest.version },
+        contribution: { id: service.localId, qualifiedId: buildQualifiedPluginContributionKey(service) },
+        surface: 'background', invokedAtMs: 0, services: createUnavailablePluginServices(), signal,
+        credentials: { async get(key) { expect(key).toBe('token'); acquisitions += 1; return 'gho_fixture-selected'; } },
+        configuration: { target: { kind: 'account', account, modeId: 'copilot-token' }, revision: 'configuration-1', values: {}, async getSecret() { return null; } },
+      }),
+      projectTargetAccounts: async () => { throw new Error('No account inventory needed'); },
+      assertTargetAccountMaterializable: async () => { throw new Error('No account inventory needed'); },
+    });
+    const catalogEntry = projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId, isCurrent: () => true,
+      hostAccess: PluginManifestV2Schema.parse(manifest).hostAccess, connectedAccountLaunch: COPILOT_CONNECTED_ACCOUNT_LAUNCH });
+    const contributions = { agentDefinitionsById: new Map([[agentId, {
+      identity, richDefinition: { definition: PluginAgentContributionV2Schema.parse(manifest.contributes.agents?.[0]) }, catalogEntry,
+    }]]) };
+    const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
+      bindings: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
+        source: 'connected', selection: 'profile', profileId: account.accountId,
+      } } } });
+    if (!snapshot) throw new Error('Copilot launch declaration unavailable');
+    const signal = new AbortController().signal;
+    const prepared = await materializeQualifiedConnectedAccountLaunchUses({ connectedAccountsOwner: owner, snapshot, signal });
+    const inherited = { GH_TOKEN: 'gho_other', GITHUB_TOKEN: 'github_pat_other', COPILOT_GITHUB_TOKEN: 'gho_native',
+      COPILOT_PROVIDERS_CONFIG: '/other/providers.json', COPILOT_PROVIDER_BASE_URL: 'https://other.example',
+      COPILOT_PROVIDER_API_KEY: 'other-key', HOME: '/native/home' };
+    // Run the prepared credentials through the actual daemon spawn and runner
+    // explicit-environment carrier before opening the native plugin.
+    const spawned = await resolveSpawnChildEnvironment({ options: { directory: '/workspace' },
+      profileEnvironmentVariables: { HOME: inherited.HOME }, daemonSpawnHooks: null, processEnv: inherited,
+      logDebug() {}, logInfo() {}, logWarn() {},
+      connectedServiceAuth: { env: { ...prepared.env }, unsetEnvKeys: prepared.unsetEnvKeys,
+        cleanupOnFailure: null, cleanupOnExit: null },
+    });
+    if (!spawned.ok) throw new Error(spawned.errorMessage);
+    const childEnvironment = { ...stripUnsetEnvironmentVariables(inherited, spawned.unsetEnvKeys), ...spawned.extraEnvForChild };
+    const scoped = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(childEnvironment);
+    const launchEnvironment = resolveNativeAgentLaunchEnvironment({ processEnv: childEnvironment,
+      environmentVariables: scoped?.env, unsetEnvironmentVariables: scoped?.unsetEnvKeys });
+    const probeEnvironment = launchEnvironment.values;
+    expect(probeEnvironment).toEqual({ COPILOT_GITHUB_TOKEN: 'gho_fixture-selected', HOME: '/native/home' });
+    const models = await COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels({
+      cwd: '/workspace',
+      // JSON-RPC process creation is the host boundary, receiving the same launch preparation.
+      async withDeclaredJsonRpcClient(_command, useClient) {
+        expect(probeEnvironment.COPILOT_GITHUB_TOKEN).toBe('gho_fixture-selected');
+        return useClient({ request: async (method: string) => method === 'initialize' ? {} : {
+          models: { currentModelId: 'native-model', availableModels: [{ modelId: 'native-model', name: 'Native' }] },
+        } } as never, signal);
+      },
+    } as Parameters<typeof COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels>[0]);
+    expect(models).toEqual([expect.objectContaining({ modelId: 'native-model' })]);
+    const open = vi.fn(async (_request: unknown) => ({ dispose: async () => {} }));
+    const context = { signal, services: { connectedAccounts: {
+      getBinding: (purpose: string) => owner.getBinding({ purpose: { consumer: identity, purpose },
+        serviceRefs: purpose === 'github-copilot' ? [service] : [{ pluginId: 'happier.agent.codex', localId: 'openai-codex' }], signal }),
+      materialize: async () => { throw new Error('Already admitted launch material must not be acquired twice'); },
+    } }, protocols: { acp: { open } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createCopilotAgentRuntime({} as never);
+    if (!runtime.sessions) throw new Error('Copilot runtime has no Session owner');
+    await runtime.sessions.open({ kind: 'create', sessionId: 'copilot-selected', cwd: '/workspace',
+      connectedAccounts: [{ purpose: 'github-copilot', account }], launchEnvironment,
+      configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'native-model', updatedAtMs: 0 },
+        permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
+    }, context);
+    expect(open.mock.calls[0]?.[0]).toMatchObject({ launchEnvironment: { values: probeEnvironment } });
+    expect(acquisitions).toBe(1);
+  });
+
+  it('delivers a selected Cursor key through the real producer and leaves subsequent native launches unchanged', async () => {
+    const agentId = 'cursor';
+    const identity = { pluginId: CURSOR_MANIFEST.id, localId: agentId };
+    const service = { pluginId: CURSOR_MANIFEST.id, localId: 'cursor-account' };
+    const account = { service, accountId: 'selected-cursor-account' };
+    let acquisitions = 0;
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }),
+        update: async () => { throw new Error('Launch must not edit preferences'); }, subscribe: () => ({ dispose() {} }) },
+      selectTarget: async () => { throw new Error('Launch must not prompt'); },
+      resolveTarget: async target => target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null,
+      materializeAccount: async ({ request, signal }) => cursorConnectedAccountRuntime.materialize!(request, {
+        account, plugin: { id: service.pluginId, version: CURSOR_MANIFEST.version },
+        contribution: { id: service.localId, qualifiedId: buildQualifiedPluginContributionKey(service) },
+        surface: 'background', invokedAtMs: 0, services: createUnavailablePluginServices(), signal,
+        credentials: { async get(key) {
+          if (key !== 'apiKey') return null;
+          acquisitions += 1;
+          return 'fixture-selected-key';
+        } },
+        configuration: { target: { kind: 'account', account, modeId: 'api-key' }, revision: 'configuration-1', values: {}, async getSecret() { return null; } },
+      }),
+      projectTargetAccounts: async () => { throw new Error('No account inventory needed'); },
+      assertTargetAccountMaterializable: async () => { throw new Error('No account inventory needed'); },
+    });
+    const contributions = { agentDefinitionsById: new Map([[agentId, {
+      identity, richDefinition: { definition: PluginAgentContributionV2Schema.parse(CURSOR_MANIFEST.contributes.agents?.[0]) },
+      catalogEntry: projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId, isCurrent: () => true,
+        hostAccess: PluginManifestV2Schema.parse(CURSOR_MANIFEST).hostAccess, connectedAccountLaunch: CURSOR_CONNECTED_ACCOUNT_LAUNCH }),
+    }]]) };
+    const inherited = { CURSOR_API_KEY: 'fixture-native-key', HOME: '/native/home', SHELL: '/bin/zsh' };
+    const launch = async (source: 'connected' | 'native') => {
+      const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
+        bindings: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: source === 'connected'
+          ? { source, selection: 'profile', profileId: account.accountId } : { source } } } });
+      if (!snapshot) throw new Error('Cursor launch declaration unavailable');
+      const lease = owner.activatePurposeBindings({
+        subject: { kind: 'operation', operationId: `cursor-launch-${source}`, consumer: identity,
+          sessionId: 'cursor-session', isCurrent: () => true },
+        purposes: snapshot.purposes,
+        bindings: snapshot.bindings,
+      });
+      try {
+        const materialized = await materializeQualifiedConnectedAccountLaunchUses({
+          connectedAccountsOwner: owner, snapshot, exactPurposeBindingSubjectId: lease.subjectId,
+          expectedAccountsByPurposeKey: new Map(snapshot.bindings.flatMap(binding => binding.target.kind === 'account'
+            ? [[qualifiedPurposeKey(binding.purpose), binding.target.account] as const] : [])),
+          signal: new AbortController().signal,
+        });
+        return { ...stripUnsetEnvironmentVariables(inherited, materialized.unsetEnvKeys), ...materialized.env };
+      } finally { lease.dispose(); }
+    };
+    expect(await launch('connected')).toEqual({ ...inherited, CURSOR_API_KEY: 'fixture-selected-key' });
+    expect(await launch('native')).toEqual(inherited);
+    expect(acquisitions).toBe(1);
+  });
+
+  it('consumes the Antigravity producer declaration for connected file-token storage while preserving a subsequent native launch', async () => {
     const agentId = 'antigravity';
     const declaration = PluginAgentContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.agents?.[0]);
     const identity = { pluginId: PLUGIN_MANIFEST.id, localId: agentId };
@@ -61,7 +283,6 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       identity, richDefinition: { definition: declaration }, catalogEntry,
     }]]) };
     const inheritedEnvironment = {
-      AGY_ACP_CCPA_BASE_URL: 'https://custom.example', AGY_ACP_CCPA_PROJECT: 'native-project',
       GOOGLE_APPLICATION_CREDENTIALS: '/native/application.json', SHELL: '/bin/zsh',
     };
     const launch = async (source: 'connected' | 'native') => {
@@ -78,7 +299,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       return { ...stripUnsetEnvironmentVariables(inheritedEnvironment, materialized.unsetEnvKeys), ...materialized.env };
     };
     expect(await launch('connected')).toEqual({
-      AGY_ACP_FORCE_FILE_STORAGE: '1', GOOGLE_APPLICATION_CREDENTIALS: '/native/application.json', SHELL: '/bin/zsh',
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GOOGLE_APPLICATION_CREDENTIALS: '/native/application.json', SHELL: '/bin/zsh',
     });
     expect(await launch('native')).toEqual(inheritedEnvironment);
   });
@@ -130,10 +351,10 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       });
     };
     expect(await materialize('connected')).toEqual({
-      env: {}, unsetEnvKeys: ['AGY_ACP_CCPA_BASE_URL', 'AGY_ACP_CCPA_PROJECT'],
+      env: {}, unsetEnvKeys: ['AGY_ACP_CCPA_BASE_URL', 'AGY_ACP_CCPA_PROJECT'], producedPurposeKeys: [],
     });
     // A fresh native projection after connected use must not retain purpose-owned removal.
-    expect(await materialize('native')).toEqual({ env: {}, unsetEnvKeys: [] });
+    expect(await materialize('native')).toEqual({ env: {}, unsetEnvKeys: [], producedPurposeKeys: [] });
   });
 
   it('keeps account selection and credential-file paths in their canonical host owners', async () => {
@@ -189,6 +410,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
     expect(environment).toEqual({
       env: { EXAMPLE_TOKEN: 'secret', EXAMPLE_AUTH_FILE: '/host-owned/auth.json' },
       unsetEnvKeys: [],
+      producedPurposeKeys: [qualifiedPurposeKey(purpose)],
     });
     expect(getBinding).toHaveBeenCalledTimes(1);
     expect(materialize).toHaveBeenCalledTimes(2);

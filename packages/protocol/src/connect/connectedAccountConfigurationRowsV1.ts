@@ -1,4 +1,4 @@
-import { ConnectedAccountCatalogKeyV1Schema, ConnectedConfigurationCatalogV1Schema, ConnectedAccountCatalogRecordV1Schema, StoredConnectedAccountCatalogContentV1Schema } from "./connectedAccountCatalogSchemasV1.js";
+import { CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, ConnectedAccountCatalogKeyV1Schema, ConnectedConfigurationCatalogV1Schema, ConnectedAccountCatalogRecordV1Schema, StoredConnectedAccountCatalogContentV1Schema } from "./connectedAccountCatalogSchemasV1.js";
 import type { ConnectedAccountCatalogKeyV1, ConnectedConfigurationCatalogV1, ConnectedAccountCatalogRecordV1, ConnectedAccountCatalogContentV1, StoredConnectedAccountCatalogContentV1, ConnectedAccountCatalogDiagnosticV1, ConnectedAccountCatalogOpenResultV1 } from "./connectedAccountCatalogSchemasV1.js";
 export { ConnectedAccountCatalogKeyV1Schema, ConnectedConfigurationCatalogV1Schema, ConnectedPurposeCatalogV1Schema, ConnectedAccountCatalogRecordV1Schema, StoredConnectedAccountCatalogRecordV1Schema, ConnectedAccountCatalogContentV1Schema, StoredConnectedAccountCatalogContentV1Schema, ConnectedAccountCatalogRowFailureV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema, ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema, AccountEncryptionMigrateConnectedPurposesDirectiveV1Schema, AccountEncryptionMigrateConnectedConfigurationsResultV1Schema, AccountEncryptionMigrateConnectedPurposesResultV1Schema } from "./connectedAccountCatalogSchemasV1.js";
 export type { ConnectedAccountCatalogKeyV1, ConnectedConfigurationCatalogV1, ConnectedPurposeCatalogV1, ConnectedAccountCatalogRecordV1, ConnectedAccountCatalogContentV1, StoredConnectedAccountCatalogContentV1, ConnectedAccountCatalogDiagnosticV1, ConnectedAccountCatalogOpenResultV1, ConnectedAccountCatalogRowReadResponseV1, ConnectedAccountCatalogRowMutationV1, ConnectedAccountCatalogRowMutationResponseV1, AccountEncryptionMigrateConnectedConfigurationsDirectiveV1, AccountEncryptionMigrateConnectedPurposesDirectiveV1, AccountEncryptionMigrateConnectedConfigurationsResultV1, AccountEncryptionMigrateConnectedPurposesResultV1 } from "./connectedAccountCatalogSchemasV1.js";
@@ -21,9 +21,7 @@ import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type 
 export const CONNECTED_CONFIGURATION_ACCOUNT_ROW_PREFIX_V1 = '@happier/account/connected-configurations/v1/' as const;
 export const CONNECTED_PURPOSE_ACCOUNT_ROW_PREFIX_V1 = '@happier/account/connected-purposes/v1/' as const;
 export const CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 = '/v1/account/entity-rows/connected-accounts' as const;
-export const CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1 = {
-  configurations: 'connectedAccountServiceConfigurationsV1', purposes: 'connectedAccountPurposeBindingsV1',
-} as const;
+export { CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1 } from './connectedAccountCatalogSchemasV1.js';
 export const CONNECTED_CONFIGURATION_ACCOUNT_CIPHER_KIND_V1 = 'account_connected_configuration' as const;
 export const CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 = 'account_connected_purposes' as const;
 
@@ -224,7 +222,7 @@ export function sealConnectedAccountCatalogMigrationContentV1(input: Readonly<{
     converted = { ...metadata, t: 'plain', v: payload };
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
-    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(key),
+    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(key),
       material: input.material, payload, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
   }
   const content = parseConnectedAccountCatalogMigrationContentV1(converted, key);
@@ -242,13 +240,16 @@ export function sealConnectedAccountCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
-export function listConnectedConfigurationCatalogSavedSecretRefsV1(catalog: ConnectedConfigurationCatalogV1): readonly Readonly<{ path: string; secretId: string }>[] {
+export function listConnectedConfigurationCatalogSavedSecretRefsV1(catalog: ConnectedConfigurationCatalogV1): readonly Readonly<{
+  path: string; secretId: string; service: ConnectedConfigurationCatalogV1['entries'][number]['service']; modeId: string; fieldId: string;
+}>[] {
   return catalog.entries.flatMap((entry, index) => Object.entries(entry.secretRefs).map(([field, secretId]) => ({
     path: appendSavedSecretReferencePathV1(`entries[${index}].secretRefs`, field), secretId,
+    service: entry.service, modeId: entry.modeId, fieldId: field,
   })));
 }
 export function rewriteConnectedConfigurationCatalogSavedSecretRefsV1(catalog: ConnectedConfigurationCatalogV1, oldSecretId: string,

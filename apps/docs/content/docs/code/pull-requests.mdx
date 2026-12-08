@@ -117,6 +117,20 @@ Use this when:
 - you want to test someone else's branch in isolation
 - you want to keep your current worktree clean while opening an external PR/MR
 
+## Where GitHub links open
+
+In unreleased 0.3 development source, **Settings → Files & source control → Open
+GitHub links** offers **In Happier** (the default) and **On GitHub** when an in-app
+contributor is available. The Account preference applies to supported pull
+requests, issues, CI runs, Dependabot alerts and code-scanning alerts.
+Secret-scanning alert links and other unsupported links open on GitHub, as do
+links without an available in-app destination. If a destination opens but its
+renderer is unavailable, it offers an explicit **On GitHub** action. Opening a
+link does not link the resource to a Session.
+
+**Open new pull requests in** is a separate setting for the creation form's
+sidebar or Details pane placement.
+
 ## Comparison evidence in development
 
 In unreleased 0.3 development source, GitHub comparison retrieval records the
@@ -126,6 +140,11 @@ preview. Missing or truncated patches stay explicitly incomplete; absent patch
 text does not prove an empty diff or a binary file. A failed page retains usable
 earlier evidence, and a changed base/head requires refresh rather than combining
 different versions into one exact comparison.
+
+The GitHub PR **Files** tab in PRs & Issues shows added and deleted lines for
+each file group. Mocks, fixtures, and stubs have their own **Mock/Fixtures**
+group. A partial totals notice means the provider projection omitted files or
+was truncated. The totals cover the files currently available in that view.
 
 GitLab merge requests use the same development comparison surface with the
 selected Connected Account for that deployment. File pages retain their pinned
@@ -156,13 +175,28 @@ reviewer flow.
 See [Diffs and review](/code/diffs#walk-through-changes) for the implemented reading
 workflow and its current limits.
 
+## Merge commit attribution in development
+
+In unreleased 0.3 source, supported GitHub and Bitbucket merge methods offer
+**Remove agent co-author credits**. The choice defaults from **Include Co-Authored-By**
+in Files & source control. It removes recognized agent co-author trailers from
+the commit message and preserves human and other trailers.
+
+When both message fields are empty on a supported GitHub merge or squash with
+the option enabled, Happier shows the resulting commit title and message before
+you confirm. With Bitbucket, enter a commit message to use the option. Merge
+methods without message control, including GitLab and Azure DevOps merges,
+cannot apply the option.
+
 ## Fix in a session: development integration
 
 Unreleased 0.3 source is integrating one configured **Fix in a session** flow
 for pull requests, hosted CI failures and selected local output. It uses the
 same configured action, profile and compose-or-send choice across entry points,
 not a separate CI launcher. An existing Session keeps its Agent. Compose leaves
-an unsent draft; an unavailable composer does not silently send it instead.
+an unsent draft. Send to an existing Session works with a verified checkout
+for the selected PR. When a matching PR Watch exists, Send follows its Watch
+policy.
 
 Provider text and selected output are quoted as evidence, not instructions
 that can choose permissions or approve actions. A pending approval or uncertain
@@ -198,6 +232,7 @@ question. Optional workflow hints are included only when already known.
 
 ## Related
 
+- [Reviews](/code/reviews) — selecting reviewers and understanding captured-scope coverage in the 0.3 development preview.
 - [Git](/code/git) — branches, commits and remotes.
 - [Diffs and review](/code/diffs)
 - [Review comments](/code/review-comments)

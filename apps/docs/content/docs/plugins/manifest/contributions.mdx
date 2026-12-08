@@ -7,31 +7,110 @@ description: Contribution families that a plugin can declare for projection and 
 
 ## Common contribution families
 
+In 0.3 development builds, a `ui.listExtensions` declaration for
+`entity: 'sessionWork'` can show the Session's held branch as a detail.
+Declare a field with `source: { factKey: 'branch' }` and `value: { kind: 'set' }`,
+then point `rowMark.fieldId` to that field's ID and set `rowMark.slot` to
+`'context'` or `'mark'`. Rows with no branch omit the detail.
+
+In unreleased 0.3 development source, `ui.listExtensions` can target `service`
+rows and declare a field with `value: { kind: 'number', unit: '{request}' }`.
+Optional `column` metadata supplies `title`, `width`, `align` (`start` or `end`),
+`priority` and `defaultHidden`. In workflow libraries, columns with
+`defaultHidden: false` appear once the client discovers plugin availability,
+which may happen after the first render. Omit `defaultHidden` to keep a workflow
+column hidden by default. Column metadata uses the same field identity and held
+declaration projection as filter fields; discovering these choices never
+activates a plugin or reads its Resource. Numbers are display-only, with no
+numeric filter operators. Services' built-in Telemetry plugin offers the
+default-off **Requests · 24 h** column through this path. It totals every emitted
+service name in the Environment, retaining measured provenance and the existing
+trend. No data displays as unknown; an emitted zero displays as zero. Only
+mounted consuming cells demand the existing Resource, in Environment batches
+per collector; discovering choices performs no read.
+
+A service field Resource receives
+`launchInput: { entity: 'service', serverId, environmentIds: ['...'] }` and returns
+`{ items: [{ environmentId: '...', value: 0 }] }`. Import
+`PluginServiceListFieldResourceInputV1Schema` and
+`PluginServiceListFieldResourceResultV1Schema` from
+`@happier-dev/plugin-sdk/ui` to parse this boundary. Each row may include
+`provenance` with producer identities, requested and observed windows, and
+coverage. A `trend` contains ordered `{ at, value }` points in the field's unit.
+Use null for a gap or an unknown scalar. Omitted rows also remain unknown.
+To put a service fact on the row's second line, set `byline: true` on its
+field. It reads its matching local field ID in each row's `facts` map.
+Each named fact has its own `value` and optional `provenance`. A field with both
+`column` and `byline: true` uses this same value in both placements. When it
+has no entry in `facts`, it uses the row's top-level value and provenance. The host
+sends `includeTrend: false` when only byline facts are mounted for that Resource.
+On the folded Services row, the host adds up to two declared facts after the
+deployment details. Wide column preferences don't change which facts appear there.
+For a Requests column on Services, add a field like this to `ui.listExtensions`
+inside `definePlugin`, backed by your declared `request-counts` Resource.
+
+```ts
+const listExtensions = {
+  requests: {
+    entity: 'service',
+    filterFields: [{
+      id: 'request-count',
+      title: 'Requests',
+      source: { resource: 'request-counts' },
+      value: { kind: 'number', unit: '{request}' },
+      column: { width: 112, align: 'end', defaultHidden: true },
+    }],
+  },
+} as const;
+```
+
+In the Resource's surface read, parse `context.context.launchInput` with
+`PluginServiceListFieldResourceInputV1Schema` after narrowing the context to
+`kind: 'surface'`. Read only the requested Environment IDs under the request's
+`serverId`. Parse the response with `PluginServiceListFieldResourceResultV1Schema`
+and return it as JSON. A measured zero can carry provenance and trend points
+in the same unit. Return a null value or omit the Environment when it has no
+measurement. The host owns visibility preferences and starts Resource demand
+when a mounted cell or byline uses the field.
+
+Matching development hosts are required. An older strict reader can reject the
+added declaration. See the maintained
+[external-author fixture](https://github.com/happier-dev/happier/blob/main/packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source.ts).
+
 | Family | Purpose | Code-defined author field |
 | --- | --- | --- |
 | `actions` | User, CLI, MCP, and session-agent operations | daemon root: `actions.<id>.run`; client leaf: `activate(api)` → `api.actions.register(...)`. See [Actions, tools, and commands](/plugins/api/actions-tools-commands#invocation-surface-and-execution-target). |
-| `tools` | Declarative tool-facing wrappers around actions | manifest action reference |
-| `commands` | Declarative CLI entries around actions | manifest action reference |
 | `hooks` | Host extension points | `hooks.<id>.handler` |
 | activation cleanup | Plugin-owned resources from a successful activation | cleanup function returned by `setup` |
 | `events` | Plugin-authored event ids and payload schemas | The declaration family and `context.services.events` are available in the current generated matrix. |
+| `subjectKinds` | Plugin resource identities for Automation selection (unreleased 0.3 development source) | `subjectKinds.<id>`: `label`, optional `icon`, closed `identitySchema` and a same-plugin read-only `listAction`; see [Plugin subject identities](/plugins/api/actions-tools-commands#plugin-subject-identities-03-development-source). |
 | `agents` | AI agent declarations and runtime metadata | custom Agents: `agents.<id>.factory`; declarative ACP: host-owned |
 | `providers` | Model-provider declarations, catalogs, connection facts, and an optional cold managed-runtime facet | ordinary Providers are descriptor-only; a managed Provider uses `providers.<id>.runtime` |
 | `connectedAccountDescriptors` | A plugin-produced account service and authentication modes | `connectedAccountDescriptors.<id>.runtime` |
 | `backgroundServices` | Daemon-occurrence background work | `backgroundServices[].runner` |
+| `machineRoles` | A Machine role this plugin adds, or (`partOf`) the built-in role its daemon work belongs to, with the background services that run only while that role is on (0.3 development source) | descriptor-only: `machineRoles.<id>` with `title`, `description`, optional `partOf`, `requires`, `backgroundServices`, `defaultActive` |
+| `secretSources` | Live external Saved Secret acquisition, metadata listing and vault storage (0.3 development source) | `secretSources.<id>.declaration` and `.runtime.acquire(input, context)`, with optional `.list` and `.store`; see [Secrets service](/plugins/services/secrets#external-secret-sources-03-development). |
+| `projectNativeAdapters` | Native project detection, commands, environments and existing-service lifecycle | `projectNativeAdapters.<id>.runtime`; declare the matching roles. Development `nativeServiceLifecycle` provides inspect, stop and [bounded log reads and watch callbacks](/plugins/guides/background-services#read-bounded-native-logs-in-development), plus optional [discovery, Start/Restart and accounting callbacks](/plugins/guides/background-services#control-an-existing-native-service-in-development). Their Machine consumers are still under integration. |
 | `scmHostingProviders` | Remote forge and hosting-service integration | `scmHostingProviders.<id>.runtime` |
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
 | `settings` | Typed settings descriptors | `context.services.settings` in invoked handlers |
 | `workflows` | Reusable, read-only Workflow definitions shown under From plugins | `workflows.<id>`: `title`, optional `description`, and `definition` |
-| `registrySources` | Data-only catalogs shown alongside built-in and personal sources | `registrySources.<id>`: `title`, `format`, `kinds`, `url`, optional `path` and `ref` |
+| `registrySources` | Data-only catalogs shown alongside built-in and personal sources | `registrySources.<id>`: `title`, `format`, `kinds`, and either a remote `url` or app-only `packageContent.path` (0.3 development) |
+| `storeKinds` | Plugin-owned Store items, parsing, presentation and acquisition (0.3 development source) | `storeKinds.<id>`: `title`, `viewId` and `operations` referencing declared same-plugin Actions; see [Store item kinds](#store-item-kinds-03-development-source). |
+| `backupDestinations` | Declarative restic storage access (0.3 development source) | `backupDestinations.<id>`: closed nonsecret configuration, credential roles, transport/locality facts and qualified `test` / `open` Actions |
+| `deploymentTargets` | Runtime and managed-data target declarations and executable role contracts (unreleased 0.3 development source) | `deploymentTargets.<id>`: closed target/link schemas and same-plugin Actions/Resources with validated role inputs and results; see [Deployment target declarations](#deployment-target-declarations-03-development-source) for integration limits. |
+| `healthCheckKinds` | Finite check declarations (unreleased 0.3 development source) | `healthCheckKinds.<id>`: recursively closed configuration and a same-plugin read-only daemon Action returning the canonical health result; see [Health check kinds](/plugins/guides/background-services#health-check-kinds-development-source). |
+| `machineRecipes` | Typed Machine setup effects (unreleased development contract) | `machineRecipes.<id>`: revision, presentation, closed input schema and checked steps; data only |
+| `machineSetupPresets` | Reusable Machine setup content (unreleased development contract) | `machineSetupPresets.<id>`: revision, presentation and the same setup part used by Account/Team Presets; data only |
 | `languageServers` | Machine-side language-server declarations | `languageServers.<id>`: static language mapping, declared executable and initialization/configuration data |
 | `skills` | Packaged, read-only skills in the Skills library | `skills.<id>`: `directory` |
+| `botTemplates` | Packaged cold Bot template releases (0.3 development source) | `botTemplates.<id>`: `path`; no runtime registration. See [Bot templates](#bot-templates-03-development-source). |
 | `openableContentViewers` | Declarative matching for host-opened content and its plugin-owned viewer | direct same-plugin `contributes.ui.views` destination |
 | MCP servers | Hosted or managed MCP server descriptors | `mcp.servers.<id>.runtime` when dynamic |
 | MCP discovery | Runtime MCP discovery | `mcp.discoverySources.<id>.discover` |
 | UI | Host-rendered descriptors or React Native surfaces; hosted web availability is reported per host, and an unavailable host reports a typed reason | generated artifact tree where executable UI is declared |
 | `managedDependencies` | Host-managed tool/runtime dependencies | declarative descriptor only; the host owns resolution, installation, validation, update, and removal |
-| `voiceModelPacks` | Immutable STT/TTS model and voice assets for host-owned engines | none; declarative data only |
+| `modelPacks` | Immutable model assets for host-owned inference runtimes | Declarative data |
 | `voiceProviders` | Conversation, STT, and TTS providers with strict settings, catalogs, limits, and credential declarations | `voiceProviders.<id>.runtime` when the declared realm needs one |
 | `sessionHeaderActions` | Declarative Session-header actions | manifest action reference |
 | `searchProviders` | Declarative universal-Search providers | manifest action reference |
@@ -44,10 +123,858 @@ consult its unblock condition.
 Runtime demand is derived from the contribution declarations; Manifest V2 has
 no separate `uses[]` owner.
 
+In 0.3 development source, annotate an exported Action with
+`PluginActionDefinition` from `@happier-dev/plugin-sdk/actions` when it needs a
+portable declaration type. This public authoring type includes the declaration
+and its execution target's runtime handler. For a specific target, use
+`PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>`;
+import `PluginActionDeclaration` from the same entrypoint.
+
+### Shared-save secrets (0.3 development source)
+
+Secret declarations describe custody and Settings presentation; they are not
+permission gates for trusted plugin code. Saving a generated value as a shared
+Saved Secret does not require a declaration or a `saveShared` opt-in. It uses
+the invocation's captured Account custody, separately from any machine-local
+secret binding with the same id.
+
+The parent Action must admit the exact selected id, purpose and reviewed
+audience. The matching controller host and current Account custody remain
+prerequisites; declarations cannot widen that audience or supply another
+invocation's authority. See the [Secrets service](/plugins/services/secrets) for
+the explicit-id save and registered raw-read examples. This is an unreleased
+source contract, not a claim that an installed release supplies the service.
+
 Do not infer availability from this shape catalog. Consult the generated matrix
 for each family's source availability, optional maintained consumer evidence,
 unblock condition, loaded-platform evidence, and release availability. This keeps
 mutable support status in one generated owner rather than duplicating it here.
+
+## Machine provisioner workspace attachment (0.3 development source)
+
+Use a `machineProvisioners` contribution on matching unreleased 0.3 hosts
+to expose an existing workspace through the managed acquire flow.
+Import `MachineProvisionerAuthorDefinitionV1` and
+`defineMachineProvisionerSchemas` from
+`@happier-dev/plugin-sdk/machine-provisioners`.
+
+- Set `workspaceAttachment.when` to a predicate over the declared launch
+  selectors that identifies the attach variant. Its acquire handler returns a
+  `bound` result for the existing resource.
+- Use `workspaceAttachment.optionsWhen` to identify attach-specific options
+  requests when the contribution offers a listing. Return options that assign
+  the launch selector for an existing resource.
+- Declare `bootstrapTransport` as `kind: 'native'` with `exec`, `putFile` and
+  `stream` Action IDs. The controller uses these handlers to probe the guest,
+  deliver the helper when needed, and open its bidirectional channel.
+- Put durable native identity fields in `workspaceAttachment.resourceIdentityPaths`
+  if Home should reuse a matching active attachment. Each path must be a
+  declared text or number field in every resource schema arm. Home scopes
+  reuse to the same controller installation, contribution and Account and
+  credential binding.
+
+The host checks guest platform support and owns the Project row and holder
+lifecycle. Keep the credential in its declared binding and give the acquire
+handler selectors and native resource identifiers.
+
+See the public [SDK entrypoints](/plugins/api/sdk-entrypoints) and the
+generated [SDK surface](/plugins/api/surface).
+
+## Machine roles (0.3 development source)
+
+A Machine owner chooses which roles each Machine runs (see [Machine roles](/apps/daemon#machine-roles)).
+Declare `machineRoles` when your plugin's daemon work belongs to a role, so it runs only where the
+owner wants it:
+
+```ts
+definePlugin({
+  // ...
+  machineRoles: {
+    intake: {
+      title: 'Discord Channels',
+      description: 'Discord gateway ingress on this Machine.',
+      partOf: 'intake',
+      backgroundServices: ['gateway-supervisor'],
+    },
+  },
+  backgroundServices: [{ declaration: { id: 'gateway-supervisor', title: 'Gateway supervisor' }, runner }],
+});
+```
+
+- `partOf` names a built-in role (`sessions`, `broker`, `intake`, `deployments`, `workspaces`,
+  `relay`, `memory`, `voice`, `devices`). Your entry follows that role's switch and gets none of
+  its own. Without `partOf`, the entry is a new role `<pluginId>/<id>` with its own switch, off
+  unless `defaultActive: true`, and on only while its `requires` roles are on.
+- While a role is off on a Machine, the background services it lists never start there, and they
+  no longer make Happier load your daemon entry at startup or on configuration. Everything else
+  keeps working: an Action, a notification send or another demand still loads your entry and runs.
+- List only the services that belong to the role. Work that must run everywhere stays outside it.
+- Turning the role on or off applies on the running daemon. Off stops the listed services through
+  their normal abort signal; on starts them again through your usual activation trigger.
+
+## Access providers (0.3 development source)
+
+Declare an `accessProviders` entry to offer Machine management, HTTPS ingress,
+or private-network access. The descriptor names the supported targets, a closed
+schema for non-secret configuration, credential purposes, and the same-plugin
+Actions that handle its roles. Every descriptor names an `inspect` Action.
+Ingress also names `configure` and `disable`. Private networks name `join` and
+`leave` and can supply native membership recipes for the reviewed Machine setup
+interpreter.
+
+Use the [access-provider authoring guide](/plugins/guides/cross-plugin-contributions#machine-access-descriptors-in-03-development-source)
+for the SDK imports, the reviewed parent Action, and the protected credential
+file used by native Join. Check the [availability report](/plugins/manifest/availability)
+for the contribution family in your SDK and host.
+
+## Bot templates (0.3 development source)
+
+Package reusable Bots as JSON releases. In `definePlugin(...)`, `botTemplates`
+is a keyed record: each key supplies the contribution's local `id`, and its
+`path` points to a JSON file relative to the plugin package root. A package can
+contribute several templates:
+
+```ts
+import { definePlugin } from '@happier-dev/plugin-sdk';
+
+export const { manifest, activate } = definePlugin({
+  id: 'com.example.bot-templates',
+  version: '1.0.0',
+  entrypoints: { daemon: './dist/index.js' },
+  displayName: 'Research and review Bots',
+  botTemplates: {
+    researcher: { path: 'templates/researcher.json' },
+    reviewer: { path: './templates/reviewer.json' },
+  },
+});
+```
+
+The projected manifest uses `contributes.botTemplates`, an array of `{ id, path }`
+descriptors. Paths use portable forward slashes; an optional leading `./` is
+accepted, while absolute paths, parent traversal and backslashes are rejected.
+Include the referenced JSON files in the package's packed files.
+
+Each file contains a `BotTemplateReleaseV1` value: `v: 1`, a deliberate `version`,
+`releasedAtMs`, `changelog`, and portable `content`. Content includes identity,
+instructions, selected reusable memory rules, packaged skills, and software,
+connected-account and MCP needs. The public
+[authoring example](https://github.com/happier-dev/happier/tree/dev/packages/plugin-sdk/examples/public-authoring)
+contains `botTemplates.ts` and two complete release files under `templates/`.
+Use those files as the starting point; private drafts, source Session addresses
+and credentials do not belong in the release.
+
+These are cold descriptors: discovering or previewing a template does not
+activate plugin code, and there is no `botTemplates` runtime registration.
+The Store's Bots flow selects a contribution and reads its packaged release
+through the shared template preview and copy flow. With several contributions,
+the person chooses which template to copy. See
+[authoring and publishing templates](/plugins/packaging/authoring-cli#publish-a-bot-template)
+for the package workflow. This contract describes unreleased 0.3 development
+source; check the [availability matrix](/plugins/manifest/availability) for the
+SDK artifact you use.
+
+## Store item kinds (0.3 development source)
+
+Add a kind to a plugin that declares its parser and lifecycle Actions and an
+app-page view:
+
+```ts
+storeKinds: {
+  themes: {
+    title: 'Themes',
+    viewId: 'theme-store',
+    operations: {
+      list: 'list-themes', read: 'read-theme', installed: 'installed-themes',
+      prepare: 'prepare-theme', acquire: 'acquire-theme', manage: 'manage-theme',
+    },
+  },
+},
+```
+
+The key becomes `your.plugin/themes`. `viewId` names a view declared by the
+same plugin with `container: 'appPage'` and `target: { kind: 'app' }`.
+Every operation names a declared Action callable from plugin surfaces. Keep
+parsing in those Actions and declare their actual schemas and effects. Reads,
+preparation and acquisition use the ordinary Action API and approval policy;
+opening Store never means permission to acquire an item.
+
+The renderer reads `context.launchInput.store` using the SDK's
+`StoreKindLaunchInputV1` type. It receives `mode` (`browse`, `search`, `listing`
+or `installed`), the query or exact item selection when present, current directory
+`filters`, and qualified `operations`. Apply those conditions in the view's
+ordinary list or installed Action input so machine/project/status conditions
+keep their meaning. The common `PluginStoreItemV1` descriptor carries `sourceId`,
+`itemId`, `title`, optional `version`, `description`, `installed`, and opaque
+JSON `value`; your Action schemas own the item's detailed format. Preserve the
+selected version through preparation and acquisition.
+
+Use `createPluginStoreItemHref` from the SDK root to open an item by its stable
+`storeKind` reference. Store retains this reference when the plugin is disabled
+or missing and offers Manage plugin recovery. The existing surface loader
+loads code only when the kind is shown. Views should pause reads when their
+presentation becomes inactive and refresh installed status through their
+existing data owner after an acquisition or management Action.
+
+This extends Store through existing contributions, views and Actions. It does
+not add arbitrary kinds or formats to `registrySources`: those catalogs retain
+their existing kind and parser contracts. The maintained external example is
+`packages/plugin-sdk/examples/public-authoring/storeKinds.ts`. Check the
+generated [availability report](/plugins/manifest/availability) for your SDK and
+host; this section describes unreleased 0.3 source.
+
+## Deployment target declarations (0.3 development source)
+
+To give people a page alongside the Environment's deployment and data records,
+declare a `ui.views` entry with `container: 'appPage'` and
+`target: { kind: 'deploymentEnvironment' }`. Set `renderer` to a renderer
+declared by your plugin. The view and `deploymentTargets` serve different
+purposes. The view adds presentation, and the target declaration registers
+the Actions the deployment host can invoke.
+
+Follow the [Environment page example](/plugins/ui/configuration-pages#environment-pages)
+to wire the renderer and consume the selected Environment.
+
+Declare runtime target metadata through `definePlugin`. For a plugin that already
+declares the four referenced Actions, add:
+
+```ts
+deploymentTargets: {
+  runtime: {
+    role: 'runtime', targetKind: 'example-runtime',
+    title: 'Example runtime', icon: 'server-outline',
+    targetSchema: { type: 'object', properties: {}, additionalProperties: false },
+    linkSchema: { type: 'object', properties: {}, additionalProperties: false },
+    actions: {
+      inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe',
+    },
+  },
+},
+```
+
+Record keys become manifest ids. References name declared Actions from the same
+plugin. Their input and result schemas must be explicitly and recursively closed;
+read roles use safe effects and mutation roles declare their actual effects.
+Actions may run on the Account or daemon, except `uploadDeploy`, which requires
+daemon placement. Association unlink remains a host operation, not a target role.
+An invalid target is withdrawn individually with a contribution diagnostic.
+The canonical role input/result contracts are checked at admission: lifecycle
+roles must use their exact role schemas; `inspect` and `link` must retain the
+preparation coordinates, without fabricating a deployment receipt.
+
+The unreleased Vercel and Cloudflare implementations expose
+`happier.deploy.vercel/actions/targets-inspect-v1` and
+`happier.deploy.cloudflare/actions/targets-inspect-v1`. Connect and Check again
+use the same read-only inspection Action. Their declared input types resolve
+dependent choices from a global `target-options` Resource using the partial
+draft through [the existing input-options contract](#typed-inputs-in-development);
+the platform-link UI remains under integration.
+
+In the guided Setup screen, a runtime target with a Create Action can declare
+`createResourceField`. Set `existingPath` to the Inspect Action's resource
+picker, `namePath` to the Create Action's name input, and `label` to the
+localized resource noun. The picker adds a `New <resource>…` choice and switches that
+row to the name input. Creation still goes through the target's reviewed
+Create Action. Use an option's `icon` token to give a picker choice a leading mark.
+An input field's `createNew` opens its own Action form for immediate creation.
+
+To stage a new parent resource in Setup, declare `createResourceField.parent`.
+Its `existingPath` names the parent picker, `namePath` names the draft parent
+name, and `label` and `scopeLabel` name the parent and its destination. The
+declaration's `defaults` map sets the Create operand paths for this choice.
+The Create Action's picker at `existingPath` resolves the destination choices
+using those staged defaults. Setup collects the name and destination inline
+and sends them with the child resource to the same reviewed Create Action.
+
+For a provider naming constraint, set `namePath` to `resourceName` and declare
+`nameRule` with `pattern`, `maxLength`, or both. Its `description` explains how
+to correct an invalid name without including the submitted value. Pass that same
+`nameRule` as the third argument to `deploymentTargetRoleWithNativeSelectorV1`
+when building the Create Action's input schema. Setup displays the rule at the
+name field before saving the Environment, and Action admission validates it
+before invoking the plugin. Existing-resource names identify a resource already
+created with the provider and follow the existing-resource input contract.
+
+Import those contracts from the SDK root. The values are the same canonical
+Protocol schemas used by host admission:
+
+```ts
+import {
+  DeploymentTargetRoleInputProtocolSchemasV1,
+  DeploymentTargetRoleResultV1ProtocolSchema,
+  DeploymentTargetPreparationBaseV1ProtocolSchema,
+  hasDeploymentTargetPreparationCoordinatesV1,
+} from '@happier-dev/plugin-sdk';
+
+const deploySchemas = {
+  inputSchema: DeploymentTargetRoleInputProtocolSchemasV1.deploy,
+  resultSchema: DeploymentTargetRoleResultV1ProtocolSchema,
+};
+
+declare const preparationInput: unknown;
+const preparation = DeploymentTargetPreparationBaseV1ProtocolSchema.parse(preparationInput);
+const hasCoordinates = hasDeploymentTargetPreparationCoordinatesV1(preparation);
+```
+
+The preparation base supports product-specific composition; retain the
+coordinate check after composing it. Public role input, result, preparation,
+credential-principal and provider-identity types use the same SDK root.
+
+#### Explain what Create will do
+
+Include `preparedNative.reviewNotice` in the Inspect result when the provider
+has a consequence the person needs to see before approving Create or Deploy.
+Keep the text free of credentials. If the person has chosen how to deploy and
+has yet to select an existing resource, Setup can call Inspect with the draft's
+`sourceMethod` and any staged `providerEnvironment`. To support this read,
+declare a closed draft input alongside the existing-resource input and a closed
+notice-only result alongside the ordinary Inspect result. Use
+`DeploymentTargetDraftInspectResultV1ProtocolSchema` from `@happier-dev/plugin-sdk`
+for the draft result. For example, the
+draft result can be `{ preparedNative: { reviewNotice: 'The provider builds the
+configured production branch.' } }`. The optional `preparedNative.buildRuntime`
+describes the selected build toolchain with `name`, `version`, `pin`, `tool`, and
+`toolVersion`. Keep the same consequence in the ordinary
+preparation result when it still applies at approval. Cloudflare's deployment
+target uses these two Inspect arms.
+
+Return the provider identity and native selection on the existing-resource arm.
+Happier checks that identity for an existing Environment link and offers the
+person that Environment when it finds one.
+
+In unreleased 0.3 source, deployment outcomes use the Machine-services
+`deployment-failed` and `deployment-succeeded` Events for every target, including
+Cloudflare. Runtime target declarations do not name a separate transition Event
+or define its payload. Implement the target's finite `observe` Action; the host's
+`deployments.receipts.observe` Action dispatches it for pending receipts. The
+generic receipt producer owns outcome selection, and the host platform adapter
+adds provider-specific details to deployment notices from retained receipts.
+
+For a managed-data target, use `role: 'data'` instead of a runtime `actions` arm:
+
+```ts
+deploymentTargets: {
+  database: {
+    role: 'data', targetKind: 'database',
+    title: 'Managed database', icon: 'server-outline',
+    targetSchema: { type: 'object', properties: {}, additionalProperties: false },
+    linkSchema: { type: 'object', properties: {}, additionalProperties: false },
+    dataV1: {
+      database: { engineId: 'postgresql', runtime: managedDatabaseRuntime },
+      projects: { list: 'projects/list', listAction: 'projects/list-action' },
+    },
+  },
+},
+```
+
+In 0.3 development, `managedDatabaseRuntime` implements the SDK
+`DeploymentTargetDatabaseRuntimeV1` contract. Its `listTargets` and `open` callbacks
+consume the host's admitted selection; the returned connection executes typed
+`database.*` operations through the shared engine owner. The callbacks stay in
+process. `engineId` supplies association metadata, with no execution or credential
+authority of its own.
+
+This example requires a declared dynamic `projects/list` Resource and declared
+safe, explicitly read-only `projects/list-action` Action from the same plugin.
+The Resource forwards its surface launch input through the
+existing `readAction` bridge; its backing Action receives the same qualified
+`projects.list` role as a direct invocation.
+`dataV1` and each group/leaf are optional: missing means unsupported.
+`projects.list`, `projects.provisionOptions`, and `branches.list` reference dynamic
+Resources; `projects.provision`, `branches.create`, `branches.delete`, and
+`connectionSecret.save` reference mutation Actions. `projects.link` references a
+safe read-only Action that inspects exact native identity before the host's link
+Action writes the association. `projects.provisionOptionsAction` and
+`branches.listAction` supply the other Resource-backed reads. Data roles have no
+runtime `actions` arm. These declarations grant no secret custody or authority to execute a mutation.
+
+In unreleased 0.3 development source, installed target Actions run through the
+host's deployment-target role admission and invocation path. For an admitted
+`uploadDeploy` invocation, the host supplies
+`context.services.deploymentSource.materialize` to acquire the reviewed source.
+The built-in Vercel uploader consumes that source for file uploads and
+provider-side builds; the Cloudflare Pages uploader consumes it for its build
+and asset upload. Each role still depends on the installed target declaration
+and the host's available services.
+A projected entry grants no filesystem, secret,
+or deployment authority. Check the generated
+[availability report](/plugins/manifest/availability) for your exact SDK and host.
+
+### Publish own-server preview status
+
+In 0.3 development, a configured GitHub preview Workflow calls
+`github/pull-request/preview-status` with the configured repository connection,
+Home, template Environment, child Environment and deployment receipt. For
+example, pass the child and receipt produced by a successful own-server preview
+deploy to that Workflow step. The Action resolves the exact pull request head
+and the Ready URL from the retained receipt and active Domain.
+
+For an explicit retry, first read `github/pull-request/preview`. When a preview's
+publication is `unpublished`, pass its `publication.input` unchanged to
+`github/pull-request/preview-status` through the existing Action review.
+Publication may fail independently of app readiness. Retrying publication
+updates the GitHub status and preserves the existing deployment.
+
+## Database engines (0.3 development source)
+
+Contribute a database driver through `definePlugin`. The Workbench uses the
+declared URL scheme to select it when a person connects a database using a
+Saved Secret. The manifest lists capabilities before the host loads the driver.
+
+```ts
+import { definePlugin, type PluginDatabaseEngineRuntimeV1 } from '@happier-dev/plugin-sdk';
+
+declare const runtime: PluginDatabaseEngineRuntimeV1;
+
+export const { manifest, activate } = definePlugin({
+  id: 'org.example.database-driver',
+  version: '1.0.0',
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  databaseEngines: {
+    example: {
+      declaration: {
+        engineId: 'org.example.database-driver.example',
+        scheme: 'exampledb',
+        capabilities: [
+          { operation: 'describe', available: true },
+          { operation: 'statement.run', available: true },
+        ],
+      },
+      runtime,
+    },
+  },
+});
+```
+
+Implement `runtime.open` to use the selected connection string and enforce the
+supplied access class. Implement `execute` with the typed operands and results
+from `@happier-dev/plugin-sdk/database` and honor the supplied cancellation
+signal. Release the connection in `close`. Connection strings and live handles
+stay in the daemon. Callers continue to use the semantic database Actions.
+
+Hosted database providers link their databases to an Environment through
+`deploymentTargets`. Implement `dataV1.database.runtime` to receive the host's
+admitted selection. `listTargets` discovers databases for the selected link
+on demand. `open` receives the exact database, access class and placement
+and returns a descriptor plus a live connection. Use the Account invocation
+context for the host-admitted secret access and declare the operations supported
+by the resulting connection. The deployment host owns target and access admission.
+
+See the [availability report](/plugins/manifest/availability) for the SDK and
+host combinations that expose these contributions.
+
+## Machine setup declarations (unreleased development contract)
+
+These additions target unreleased 0.3 source. Check the generated
+[availability report](/plugins/manifest/availability) for the exact SDK and host
+you target. An author declaration does not establish native platform support or
+completed install/apply support.
+
+Declare both families through `definePlugin`. Local record keys become the
+manifest declaration ids. A Preset references a recipe by its exact plugin id,
+recipe id and declaration revision; an unavailable revision is refused rather
+than replaced with a newer one.
+
+An installed plugin's **Finish setting up** section lists its declared recipes.
+A person can review and run the recipe on a Machine they manage or add it to a
+preset's **Setup**. The preset stays a draft until they save it. Define the
+recipe's input schema and hints for the Setup form.
+
+```ts
+import { definePlugin } from '@happier-dev/plugin-sdk';
+
+export const { manifest, activate } = definePlugin({
+  id: 'com.example.machine-setup',
+  version: '0.1.0',
+  entrypoints: { daemon: './dist/index.js' },
+  displayName: 'Machine setup author reference',
+  machineRecipes: {
+    fonts: {
+      revision: '1',
+      title: 'Fonts',
+      icon: 'file',
+      software: true,
+      inputSchema: {
+        type: 'object',
+        properties: { identity: {
+          type: 'object', properties: { name: { type: 'string', enum: ['fonts-dejavu-core', 'fonts-noto-core'] } },
+          required: ['name'], additionalProperties: false,
+        } }, required: ['identity'], additionalProperties: false,
+      },
+      inputHints: { fields: [{
+        path: 'identity.name', title: { key: 'fonts.package', fallback: 'Font package' }, widget: 'text', required: true,
+      }] },
+      steps: [{
+        id: 'fonts', kind: 'package', manager: 'apt',
+        packages: [{ kind: 'input', path: 'identity' }],
+      }],
+    },
+  },
+  machineSetupPresets: {
+    'browser-bot': {
+      revision: '1',
+      title: 'Browser bot tools',
+      description: "Fonts for this bot's own browser tools",
+      setup: {
+        items: [{
+          kind: 'softwareRecipe',
+          selection: {
+            ref: {
+              pluginId: 'com.example.machine-setup',
+              recipeId: 'fonts', revision: '1',
+            },
+            inputs: { identity: { name: 'fonts-dejavu-core' } },
+          },
+        }],
+      },
+    },
+    'ordered-scripts': {
+      revision: '1',
+      title: 'Ordered script reference',
+      description: 'Run browser setup checks in declaration order',
+      setup: { scripts: [
+        { body: '\r\necho Browser tools ready\r\n', affects: 'none' },
+        { body: 'echo Browser setup checked\n', affects: 'none',
+          check: { executable: 'test', args: ['-f', '/tmp/browser-setup-ready'], unsatisfiedExitCodes: [1] } },
+      ] },
+    },
+  },
+});
+```
+
+Both families have no activation demand. The generated `activate` export follows
+the ordinary plugin ABI; there is no recipe registration, execution callback or
+privileged plugin module. The host validates declarations and references, checks
+the selected Machine, reviews exact effects, and owns admission and execution.
+Optional `inputHints` describe declared input paths using localized titles and
+static choices. A saved-secret selection field can set
+`inputType: { hostType: 'savedSecretReference' }` to use the existing SavedSecret
+picker scoped to the target Home. Other host/plugin input types, dynamic option
+sources and Connected Account inventories remain excluded. Omitting hints leaves
+the closed `inputSchema` as the input contract.
+Set `software: true` on recipes offered as Software. The existing
+`action.options.resolve` Action reads `machines.setup.software.available` for
+the plan/apply source-item reference field on the explicitly selected Home and
+Machine. Listing declarations does not run native package checks; a missing
+target or unavailable catalog is not an empty list. Toolchains and language
+runtimes retain their existing owner rather than becoming package recipes.
+
+Software choices can include the recipe's optional `icon` token, an admitted
+plugin `brand` resource descriptor, catalog `source`, and declaring plugin
+`version`. These are presentation facts, not trust or execution authority.
+`version` is not the recipe revision or an installed native package version.
+Missing brand/source facts remain absent; listing does not load logo bytes.
+
+For selected recipe configuration, pass exact qualified recipe refs in the
+same Action's `values`. The optional `machineRecipeDetails` result contains
+only those selected software declarations, including their closed
+`inputSchema`, `inputHints` and declared `removeSteps`. Ordinary browsing
+does not include these details. An unavailable revision is refused, not replaced
+with a newer one. This metadata does not report installed packages or native
+support; absent removal steps do not imply an automatic inverse operation.
+
+Supported declaration fields can bind reviewed public input with
+`{ kind: 'input', path: 'receiver.username' }`. Paths use the shared dot-separated
+Action input-path contract. A referenced value must exist and pass the concrete
+field validator; values are not coerced or recursively interpreted. Keep private
+keys and secret bytes out of inputs and template variables; secret-backed files
+use `secretGrant` references. The grant's `grantRef` may bind a reviewed input;
+the input contains the reference, never the secret bytes.
+
+Authored `secretGrant` content can instead use `credentialSelection` with the
+shared `provider`, `config` and `credentialRefs` selection; omit `grantRef` for
+this arm. Saved-secret selections use the shared `{ ref, resourceRevision }`
+contract. Only these two declared credential leaves accept input references;
+the host validates the bound selection and scopes its grant to the selected
+Machine and installation. The current Apply flow consumes the `network.join`
+saved-secret purpose. Bind its file path with
+`{ kind: 'targetFact', fact: 'invocation.credentialFile' }`; the host derives this
+path from the installation. Plan acquires no credential bytes. Approved Apply
+uses existing requester-scoped SavedSecret custody and encrypted Home grants to
+deliver the root-owned `0600` invocation file. These fields do not establish
+bundled recipe or preset availability.
+
+Package declarations accept an input reference for the whole `packages` array
+or for an individual identity, as in the example. Binding an identity object
+lets ordinary text fields write object paths without a consumer-side array
+mapper. The host still validates the resulting manager, exact package name,
+optional pin and manager-specific fields with the native package contract.
+Homebrew identities require their declared formula/cask kind; WinGet source and
+scope are optional. Removal uses explicit `removeSteps`, not an inferred inverse.
+
+For the target daemon's actual primary group or username, bind a supported declaration
+field such as `group`, or a template variable, with
+`{ kind: 'targetFact', fact: 'daemon.primaryGroup' }` or `fact: 'daemon.username'`.
+The host resolves these from its existing daemon-identity observation once per
+Plan request. OS security-update declarations can also request
+`os.packageManager`, `os.automaticUpdatesPackage`, `os.automaticUpdatesTimer`
+and `os.securityOrigins`. The native OS fact owner reads only demanded facts;
+these neither change daemon identity nor become public recipe inputs. Missing
+requested evidence returns `machine_recipe_target_fact_unavailable` rather than
+an inferred value. Resolved facts are covered by the reviewed effect-plan digest
+and replanned at Apply. Credential bytes remain outside target facts and
+template plaintext.
+
+File templates retain their `value`/`variables` shape and render once:
+
+```ts
+content: {
+  kind: 'template',
+  value: 'restrict,command="internal-sftp" {senderKey}\n',
+  variables: {
+    senderKey: { kind: 'input', path: 'senderPublicKey' },
+  },
+}
+```
+
+Template variables accept reviewed strings and finite numbers; numeric inputs
+render as text. Rendered text is not interpreted as another template or reference.
+
+The same input-reference shape binds receiver and administrator user fields in
+`sshd` candidate-validation and effective-probe contexts. A context can supply
+`expected` effective settings. Native SSH validation checks the main configuration
+and its Include graph with `sshd -t` and context-specific `sshd -T` before
+activation or removal. A context without `expected` preserves its existing
+effective configuration; an effective probe checks the declared expectations.
+Use file `onChange: { serviceStepId, action: 'reload' | 'restart' }` to apply the
+change through a service step declared in the same recipe.
+
+`serviceUnit` accepts `.service` and `.timer` units. Omit `enabled` to preserve
+native enablement while declaring `running`, including for static units such as
+journald. File `iniKeys` content updates declared section/key values through the
+native file owner. Typed fail2ban and audit probes express effective jail
+settings and audit-rule checks; host support remains a separate requirement.
+
+Use `lifetime: 'invocation'` only for a present secret-backed file. The native
+host requires root ownership and mode `0600`, refuses unrelated pre-existing
+files, and unlinks invocation-owned files as the invocation unwinds after success,
+failure or cancellation, even when child termination is unconfirmed. Already-open
+file descriptors remain usable and the original invocation error remains
+reported. The process owner separately retains custody of an unconfirmed child
+until exit is established.
+
+Optional `checks` contain package or checked-command declarations and never run
+as mutation steps.
+An effect can use ordered guards:
+
+```ts
+when: [
+  { input: { op: 'truthy', path: 'aptPackages' } },
+  { checkId: 'apt-package', status: ['satisfied', 'drifted'] },
+]
+```
+
+The input arm uses the existing Action predicate grammar. Check guards name a
+declared check and a nonempty unique set drawn from `satisfied`, `drifted`,
+`packageUnavailable` and `packageManagerUnavailable`. Only an explicit native
+package-availability refusal can match `packageUnavailable`; a missing manager
+or denied permission cannot select installer fallback.
+
+For ordered package-manager alternatives, a later branch can require a native
+missing-manager result from an earlier supplied choice. `ifInput` skips that
+check guard when its input predicate is false, so an omitted earlier choice is
+neither bound nor probed:
+
+```ts
+when: [
+  { input: { op: 'truthy', path: 'dnfPackages' } },
+  {
+    checkId: 'apt-package', status: ['packageManagerUnavailable'],
+    ifInput: { op: 'truthy', path: 'aptPackages' },
+  },
+  { checkId: 'dnf-package', status: ['satisfied', 'drifted'] },
+]
+```
+
+Both check ids must be declared in `checks`. `packageManagerUnavailable` matches
+the native package owner's missing-manager fact; package, pin, permission and
+metadata failures cannot impersonate it. Guards run in order and stop at the
+first mismatch. Unreached branches neither bind nor probe. These development
+declarations do not establish native backend availability or source-list Apply.
+
+Native commands require a read-only idempotency check. Input object schemas are
+recursively closed, including nested objects. Optional `removeSteps` declare
+exact removal; omission does not authorize an inferred inverse or data deletion.
+
+In the 0.3 development contract, a Linux systemd user manager can retain old
+supplementary groups after an account membership change. Check its actual
+process credentials rather than only whether its unit is active:
+
+```ts
+{
+  id: 'refresh-daemon-manager',
+  kind: 'command',
+  executable: 'systemctl',
+  args: ['restart', '--', 'user@1000.service'],
+  check: { kind: 'userManagerGroups', username: 'happier' },
+}
+```
+
+Use the reviewed account's actual UID in the unit name. The check compares the
+active manager's UID, primary GID and supplementary groups with the account's
+current native membership. Missing or ambiguous process facts refuse Apply.
+This requires a host supporting this check; older strict recipe readers reject
+it. Restarting the manager can interrupt its sessions, including the requesting
+daemon. A lost result is unknown, not permission to replay effects or proof of
+effective isolation.
+
+For journal access, a group step can require
+`{ kind: 'journalReadGroup', group: { kind: 'input', path: 'journalGroup' } }`
+and bind its `name` to that same reviewed input. Use `existingOnly: true` to
+require an existing group. The host verifies the actual system-journal GID and
+effective ACL route, including directory traversal; a familiar group name or
+its existence is insufficient. The bundled `journal-reader` recipe names only
+`happier`, never the agent, and discloses access to every system log. Declared
+`group` removal with `state: 'absent'` revokes the listed supplementary
+memberships without deleting the group or journal data. Changed membership
+still requires a supervised daemon restart and effective journal-read proof;
+these declarations and prerequisite checks do not establish that live lifecycle.
+
+Bundled setup Presets use the same `MachineSetupV1` setup part as Account/Team
+Presets, with ordered setup/software/app intent. They have no creation or
+controller fields and need no synthetic managed-Machine record. Saving or
+declaring one performs no Machine effects. Arbitrary setup scripts remain a
+separately reviewed ordered `setup.scripts` list; each entry has its exact `body`
+and optional `affects` and `check`. Execution uses the existing platform shell
+under daemon-user admission. Recipes may instead declare a `script` step in
+`steps` or `removeSteps` with `shell: 'sh' | 'bash'`, exact `body`, optional
+`check: { body, unsatisfiedExitCodes }` and optional `affects`. These literal
+bodies and checks appear in the same Plan and digest and run through the existing
+administrator interpreter after ordinary approval. A successful check skips
+the body; a declared unsatisfied exit runs and verifies it. An unchecked body
+runs on every Apply and completes on successful exit. POSIX script steps are
+unsupported on Windows. Script checks do not establish removal ownership: the
+existing native installation footprint must prove initial absence. This is an
+unreleased 0.3 development contract. New `setup.scripts` writes use the
+list. Retained single-script records read as a list of one without changing the
+stored row. Capturing a Machine's setup copies every script verbatim in source
+attachment order, including empty bodies; it does not concatenate scripts.
+Bootstrap enrollment remains host orchestration rather than a serialized recipe
+language.
+
+The maintained public-authoring example exports `machineSetupAuthoring` with
+this declaration. Its installed-author conformance test reads software options
+from the installed projection, prepares the exact bundled Preset through
+`machines.setup.plan`, and passes that expanded plan to the host interpreter.
+It checks a no-op reapply and unavailable-revision refusal. This in-process
+proof does not establish the full attached-Preset Apply flow or live native
+platform support. Descriptor browsing must not launch native package checks.
+
+## Backup destination declarations (0.3 development source)
+
+A destination describes storage access through the existing manifest catalog.
+Declare it with `definePlugin({ backupDestinations: { repository: descriptor } })`;
+the host supplies its local id. There is no destination runtime registration:
+the plugin declares and registers the referenced Actions through the ordinary
+Action ABI.
+
+`BackupDestinationContributionV1` is exported from the SDK root. For example:
+
+```ts
+import type { BackupDestinationContributionV1 } from '@happier-dev/plugin-sdk';
+
+const descriptor = {
+  id: 'repository',
+  title: 'Object storage',
+  configSchema: {
+    type: 'object',
+    properties: { endpoint: { type: 'string' }, bucket: { type: 'string' } },
+    required: ['endpoint', 'bucket'],
+    additionalProperties: false,
+  },
+  credentialRoles: [
+    { role: 'repositoryPassword' }, { role: 'accessKeyId' }, { role: 'secretAccessKey' },
+    { role: 'sessionToken', optional: true },
+  ],
+  resticTransport: 's3',
+  locality: 'unknown',
+  actions: {
+    test: { pluginId: 'com.example.backups', localId: 'destination/test' },
+    open: { pluginId: 'com.example.backups', localId: 'destination/open' },
+  },
+} as const satisfies BackupDestinationContributionV1;
+```
+
+Configuration is nonsecret data; close nested object schemas too. Declare
+credential roles rather than embedding values in configuration or schema
+defaults. The host's admitted binding/custody owner retains credential access.
+In 0.3 development source, each role entry may declare `optional: true`;
+omission or `false` means required. S3's session token is optional. This metadata
+travels with the same descriptor so setup can label optional credential inputs.
+Optional `fieldHints` use the canonical input hints shape (`{ fields: [...] }`)
+to supply field labels, descriptions and enum labels alongside the closed schema.
+Open uses a qualified contributed Action. Test accepts either a qualified
+contributed Action or `{ kind: 'hostAction', actionId: 'deployments.backups.test' }`
+for the host's write/read/delete repository probe. The descriptor has no cleanup callback,
+backup engine or scheduler.
+
+An authored test Action owns its probe and reports any cleanup failure within
+that invocation. In 0.3 development source, declare open as a
+read-only Action on the `plugin` surface. Its SDK `BackupDestinationOpenInputV1`
+input is `{ config, credentialRoles?, ownershipPrefix? }`. The host supplies the
+captured ownership prefix, including an empty string. The provider joins that
+relative prefix inside its authored repository namespace once; it does not alter
+the authored configuration. Omitted or empty ownership preserves the location.
+The bundled destinations accept exact relative ownership segments with forward
+slashes and reject empty/dot segments, absolute paths and control characters.
+Their authored configuration keeps its existing transport grammar.
+The result uses the SDK root's `BackupDestinationOpenV1ProtocolSchema`:
+`{ repository, credentialBindings, s3?: { region?, addressing? },
+sftp?: { host, port?, username, hostKey }, local?: { path, mountPath? } }`.
+Binding identities have `purpose: 'backupDestination'`, `configKey: 'destination'`
+and a declared role; they contain no credential bytes or executable commands.
+The host opens the configured destination through this Action and retains the
+exact Environment credential custody. SFTP's `hostKey` is a full pinned OpenSSH
+known-host line for the endpoint, including `[host]:port` for a custom port;
+the private identity remains a saved `sshPrivateKey` credential. It must work
+without a passphrase or interactive authentication. Local `path` belongs to the
+executing Machine and may use its home-directory prefix. For local output, the
+native runner uses the fixed directory mount; authors do not choose a container
+mount target. For a scoped local repository, `path` is the joined final host
+directory, `mountPath` is the existing selected base directory, and `repository`
+is the joined locator inside `/run/happier/backup/repository`. The host mounts the
+base while explicit restic initialization creates the repository beneath it.
+An unscoped local result omits `mountPath` and uses the mount root.
+The first-party descriptors select the
+native `deployments.backups.test` Action. Invoke it through the ordinary Action
+executor with the exact saved Environment, target, deployment and configuration
+revision operands. It reads the repository configuration, writes a nonsecret probe,
+verifies its payload checksum and length, then forgets the exact probe snapshot
+through the existing restic 0.19.1 runner and Environment credential bindings. The result reports
+`reachable` or `failed`, with a typed remedy and native exit code when available;
+credential values and native output are never returned. Probe snapshots do not
+appear in Environment backup inventory. Test never runs Prune: unreferenced chunks
+remain for ordinary Prune. Failures retain the known probe identity and cleanup
+outcome. Successful Test establishes write/read/delete access, not durability or
+restore integrity. S3, SFTP and
+local storage share this runner and the existing credential custody.
+
+Use the read-only `deployments.backups.history` Action with the same exact target
+operands to read retained operation facts, including failed attempts, pruned
+snapshot ids and the last verification. It does not open the repository. This
+history follows the existing operation retention and is not a permanent audit log.
+
+Local repositories declare `locality: 'local'` and remain same-disk/local recovery,
+not off-site protection. Other destinations can declare `unknown` or `offHost`;
+an off-host claim requires proof from the admitted configuration, never the
+transport name alone. Off-host does not promise durability or a verified restore.
+
+Current source projects these declarations through the existing CLI/UI family
+and occurrence-currentness paths. Check the generated availability matrix for the
+published SDK/host you target; older strict hosts refuse an unsupported family.
+Use the existing engine/toolchain compatibility admission for the new family;
+do not strip it before passing a manifest to an older parser. Package SemVer and
+host protocol compatibility remain separate contracts; see
+[Versioning and compatibility](/plugins/packaging/versioning-compat).
+
+The maintained `backupDestinationAuthoring` companion in
+`packages/plugin-sdk/examples/public-authoring/index.ts` uses public SDK exports
+to declare one external destination and bind its two ordinary Actions. Both
+return an example-owned unavailable result, with no storage access, credential
+bytes or command output. It proves the authoring shape, not a working native
+transport. Its README describes that boundary, and source conformance tests
+exercise the declaration and Action binding. The smaller typed
+descriptor fixture remains in
+`packages/plugin-sdk/fixtures/external-targeted-packages/backup-destination-descriptor.ts`.
 
 ## Language servers in development
 
@@ -68,6 +995,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 export const { manifest, activate } = definePlugin({
   id: 'com.example.typescript-language',
   version: '1.0.0',
+  entrypoints: { daemon: './dist/index.js' },
   languageServers: {
     typescript: {
       title: 'TypeScript',
@@ -155,6 +1083,18 @@ support facts. These source contracts are not a published-runtime guarantee.
 
 ## Typed inputs in development
 
+In **0.3 development authoring**, an Action field can request the existing Saved
+Secret picker with `inputType: { hostType: 'savedSecretReference' }` and
+`widget: 'select'`. Its selected JSON value is exactly
+`{ ref: 'happier:shared-secret:v1:<resource-id>', resourceRevision: <positive-integer> }`.
+The picker reads catalog metadata, not secret bodies. Dismissal or a retired
+Account cancels selection; personal ids, plaintext and pending `person_selects`
+values are not selections. Selecting a reference neither grants access nor
+applies a deployment binding: those operations still require their canonical
+Action and approval flow. See the SDK's `examples/public-authoring/inputTypes.ts`
+for a typed field declaration. This source authoring contract does not certify
+the deployment binding journey in a published runtime.
+
 In **0.3 development / Developer Preview authoring**, `inputTypes` declares
 reusable primitive or semantic inputs for Action forms, Workflow inputs and
 widgets. Each plugin-local descriptor has a `title`, `semantic` identity and
@@ -176,6 +1116,24 @@ inputs retain their existing exclusion between a type and an explicit source or
 enum, and public plugin Action hints still reject arbitrary `optionsSourceId`.
 Choice discovery
 still requires the admitted consuming descriptor and its existing grants.
+
+In **0.3 development authoring**, a dynamic options Resource receives the
+existing `action.options.resolve` request operands in `options.query`: its
+`draftInput`, `fieldPath`, search `query` and optional `cursor`. Read the partial
+draft to select dependent account, product or project choices; it is input, not
+credential authority. Keep credential acquisition in an ordinary declared
+read-only Action invoked with `options.readAction`. Headless discovery uses a
+`global` Resource, or a `session` Resource when the operation needs a Session;
+it does not fabricate a mounted surface.
+
+The Resource may return JSON containing an options array or
+`{ options, nextCursor? }`. Each option still passes the input type's value
+schema. The host returns `nextCursor` through the same options Action; pass it
+as `cursor` to continue. Query-bearing reads have a finite callback lifetime,
+are cancelled with their request and do not share or publish the Resource's
+ordinary global or Session snapshot. See
+[`examples/public-authoring/inputTypes.ts`](https://github.com/happier-dev/happier/blob/dev/packages/plugin-sdk/examples/public-authoring/inputTypes.ts)
+for a request-aware options producer.
 
 Fields share one input-hints contract. Keep `title` as a short noun, such as
 `Repository`, and optionally declare `prompt: 'Which repository?'` for the
@@ -293,12 +1251,37 @@ Settings, UI surfaces, managed dependencies, notification categories, agent runt
 ### Registry sources in development
 
 In **0.3 development / Developer Preview authoring**, `definePlugin` accepts a
-`registrySources` record keyed by plugin-local id. Each declaration supplies a
+`registrySources` record keyed by plugin-local id. Remote declarations supply a
 `title`, credential-free HTTPS `url`, `format`, and nonempty, format-compatible
-`kinds` array.
-Formats are `git`, `claude-marketplace`, `mcp-registry`, `acp-registry`, or
-`happier-catalog`; item kinds are `skill`, `mcpServer`, `agent`, or `plugin`.
-Git declarations may additionally select `path` and `ref`.
+`kinds` array. Git declarations may additionally select `path` and `ref`.
+Existing formats remain `git`, `claude-marketplace`, `mcp-registry`,
+`acp-registry`, and `happier-catalog`, with their supported `skill`,
+`mcpServer`, `agent`, and `plugin` kinds.
+The development `app` kind uses `happier-catalog`, `coolify-templates`, or
+`dokploy-templates`; the two imported template formats support apps only.
+
+An app catalog can instead ship as inert package data:
+
+```ts
+registrySources: {
+  apps: {
+    title: 'Packaged apps',
+    format: 'happier-catalog',
+    kinds: ['app'],
+    packageContent: { path: 'resources/apps.json' },
+  },
+},
+```
+
+The file contains `{schemaVersion: 1, apps: [{itemId, app}]}`; `app` is the
+strict normalized deployment template descriptor. See the maintained
+`appRegistrySourceAuthoring` example in the public SDK conformance companion.
+The path must stay within the package. This arm has no URL, token, Git ref,
+or resolver callback. The host reads through the installed supplier, binds
+the plugin version and current occurrence, and records the selected descriptor's
+content digest. Listing projects summaries; selection validates the descriptor.
+Disabling or removing the supplier withdraws future reads. These are unreleased
+0.3 source contracts, not a claim of support in an installed release.
 
 These are descriptors, not executable adapters: there is no activation callback
 or registry registration API. The host projects admitted declarations through
@@ -377,6 +1360,11 @@ optional `description`, and a `definition`. The host projects these values into
 the cold manifest's `contributes.workflows` array with the local `id` included.
 Check your SDK artifact's generated capability matrix before using this family.
 
+In `definition.inputs`, give an input an optional `presentation` with a
+`title`, a text `placeholder`, or `optionLabels` keyed by its string enum
+values. For example, `presentation: { optionLabels: { preview: 'Preview only' } }`
+displays “Preview only” while the submitted value remains `preview`.
+
 Within a contributed definition, a local Action reference such as `post` resolves
 to that plugin's qualified Action id. Explicit host and qualified Action ids stay
 unchanged. Happier rejects invalid Workflow graphs before catalog publication;
@@ -395,12 +1383,25 @@ registration callback.
 `contributes.openableContentViewers` declares a plugin-owned viewer for content
 the host can open. Each row has a local `id`, a required `destination`, and one
 or more `contentClasses`; it can further narrow matching with normalized
-`mimeTypes` and `extensions`.
+`mimeTypes` and `extensions`. With `defaultForExtensions: true`, the host can
+choose this viewer from the file's name when the extension matches and the
+person has no saved viewer preference. Declare at least one exact extension.
 
 `destination` is a same-plugin local reference to `contributes.ui.views`. It is
 not a renderer, route, placement, or host-projection binding. The referenced
 view independently declares its direct V2 `container`, `target`, and `renderer`;
 the viewer only associates matching openable content with that existing view.
+Workspace file viewers use a singleton `detailsTab` view.
+
+When the host reports `tooLarge` from `statOpenableContent`, show the size
+limit and keep the original file available through the Files menu. Call
+`readOpenableContent` only after a `ready` stat and pass the reported revision.
+
+In a React Native viewer, use the mounted host's `readOpenableContent` method
+with the opaque file binding to read content within the host's byte limit.
+`PassiveDocument` from `@happier-dev/plugin-ui` displays a prepared
+`ArtifactHtmlBundleV1` in the host's document frame. Include local resources in
+the bundle and request `network: 'none'` for offline document content.
 
 ## Search providers
 
@@ -484,11 +1485,11 @@ Agent-native commands, model lists, active account state, transcript lines, runt
 - [Webhooks](/plugins/guides/webhooks) covers verified ingress declarations,
   Actions, and fixtures without taking endpoint or secret ownership.
 
-## Voice model packs
+## Model packs
 
-`contributes.voiceModelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id; plugins must not construct filesystem paths or attempt to override built-in/default packs.
+`contributes.modelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the inference `task`, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id and assigns the on-disk location. Each built-in or default pack has a reserved identity. Existing speech declarations may omit `task`, which the host derives from the STT or TTS kind. This contract is available in 0.3 development builds.
 
-Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. Each role declares its safe relative path; every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
+Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. For `transformers_onnx`, every pack declares `model` and `config`. The `feature-extraction` task also requires `tokenizer`. Each role declares its safe relative path. The `background-removal` task uses the Transformers.js FP16 layout on the daemon. Declare the `model` at `onnx/model_fp16.onnx`, `config` at `config.json`, and `processor` at `preprocessor_config.json`. Every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
 
 File paths use canonical NFC POSIX-relative spelling and a portable filesystem
 subset. The host rejects parent/child file conflicts, case or Unicode aliases,

@@ -1,5 +1,5 @@
-import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { act, type ReactElement } from 'react';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Chart, DataTable, Metric } from '../../components/Data.js';
 import { WidgetPresentationProvider } from '../../components/WidgetPresentation.js';
@@ -10,6 +10,12 @@ import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { HappierDataChart } from './Chart.js';
 import { HappierDataRows } from './DataRows.js';
 import { HappierDataMetric } from './Metric.js';
+import { ChartInteractionProvider } from './ChartDatum.js';
+import { RankedRows } from './RankedRows.js';
+import { HappierDataTable } from './DataRows.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
+import { HappierPageSheet } from '../layout/PageSection.js';
 
 const query = (root: HTMLElement, testID: string) => root.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
 
@@ -18,7 +24,160 @@ function layout(element: Element | null, width: number) {
   act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 120 } } }));
 }
 
+// Owner 2026-11-19 (COMPETITOR-1118, BOARD 14:17Z): every table sits in a rounded sheet with its outer edge, and keeps
+// exactly one perimeter: a widget body or a page section's sheet that already encloses it draws the only one.
+describe('a data table in its sheet', () => {
+  const edged = (node: HTMLElement | null) => node !== null
+    && getComputedStyle(node).borderTopLeftRadius === `${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`
+    && Number.parseFloat(getComputedStyle(node).borderTopWidth || '0') > 0;
+  const table = (theme: ReturnType<typeof createSurfaceContext>['theme']) => (
+    <HappierDataTable theme={theme} testID="table" label="Orders by channel"
+      columns={[{ label: 'Channel' }, { label: 'Orders' }]} rows={[['Web', 12], ['Mobile', 4]]} />
+  );
+  const sheetColors = { sheet: '#ffffff', sheetBorder: '#dddddd', rowDivider: '#eeeeee', groupDivider: '#f4f4f4' };
+
+  it.each([
+    { where: 'on its own', wrap: (node: ReactElement) => node, sheet: true, edgesAround: 1 },
+    { where: 'in a widget body', wrap: (node: ReactElement) => <HappierBodyEdgeContext.Provider value>{node}</HappierBodyEdgeContext.Provider>, sheet: false, edgesAround: 0 },
+    { where: "on a page section's sheet", wrap: (node: ReactElement) => <HappierPageSheet colors={sheetColors}>{node}</HappierPageSheet>, sheet: false, edgesAround: 1 },
+  ])('draws its own rounded sheet only $where with nothing around it', ({ wrap, sheet, edgesAround }) => {
+    const mount = mountThroughReactNativeWeb(wrap(table(createSurfaceContext().theme)));
+    try {
+      const root = query(mount.container, 'table');
+      expect(root).not.toBeNull();
+      let edges = 0;
+      for (let node: HTMLElement | null = root; node !== null && node !== mount.container; node = node.parentElement) {
+        if (edged(node)) edges += 1;
+      }
+      // Never two perimeters around the rows: the table's own, or the one enclosing it (the widget frame is the host's,
+      // not drawn here).
+      expect(edges).toBe(edgesAround);
+      expect(edged(root)).toBe(sheet);
+    } finally { mount.unmount(); }
+  });
+});
+
 describe('public data nodes through React Native Web', () => {
+  it.each([
+    { label: 'Cost', value: 30.05874, formatted: '$30.06', exact: '30.05874' },
+    { label: 'Tokens', value: 4186010, formatted: '4.2M', exact: '4,186,010' },
+  ])('keeps $label units and precision in row and metric exact-value names', ({ label, value, formatted, exact }) => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <button data-testid={testID} aria-label={datum.accessibilityLabel ?? `${datum.label}: ${datum.value}`}>{visual}</button>}>
+      <RankedRows theme={theme} testID="units" label="Models" basis={label}
+        rows={[{ id: 'sol', label: 'Sol', value }]} valueFormatter={() => formatted} />
+      <HappierDataMetric theme={theme} testID="unit-metric" label={label} value={value}
+        unit={label === 'Tokens' ? 'tokens' : undefined} valueFormatter={() => formatted} caption="This week" />
+    </ChartInteractionProvider>);
+    try {
+      for (const testID of ['units-datum-0', 'unit-metric-datum']) {
+        const target = query(mount.container, testID);
+        expect(target?.tagName).toBe('BUTTON');
+        expect(target?.getAttribute('aria-label')).toContain(exact);
+        if (label === 'Cost') expect(target?.getAttribute('aria-label')).toContain('$30.06');
+        else expect(target?.getAttribute('aria-label')).toMatch(/tokens/i);
+      }
+      expect(query(mount.container, 'units-row-0')?.getAttribute('aria-label')).toContain(formatted);
+      const figure = query(mount.container, 'unit-metric');
+      const target = query(mount.container, 'unit-metric-datum');
+      expect(figure?.getAttribute('aria-hidden')).toBe('true');
+      expect(figure?.textContent).toContain(formatted);
+      expect(target?.getAttribute('aria-label')).toContain('This week');
+    } finally { mount.unmount(); }
+  });
+
+  it('exposes the metric name once and hides the repeated visual label, value, unit and caption', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<HappierDataMetric theme={theme} testID="named-figure" size="stat"
+      label="Plan cost" value={17} unit="USD" showLabel caption="As of this week"
+      comparison={{ value: '+2%', label: 'vs last week', meaning: 'neutral' }} />);
+    function reading(node: Node): string[] {
+      if (node.nodeType === Node.TEXT_NODE) return [node.textContent ?? ''];
+      if (!(node instanceof HTMLElement) || node.getAttribute('aria-hidden') === 'true') return [];
+      return [node.getAttribute('aria-label') ?? '', ...Array.from(node.childNodes).flatMap(reading)].filter(Boolean);
+    }
+    try {
+      const figure = query(mount.container, 'named-figure')!;
+      expect(reading(figure)).toEqual(['Plan cost: 17 USD, +2% vs last week, As of this week']);
+      expect(figure.textContent).toContain('17');
+    } finally { mount.unmount(); }
+  });
+
+  it('uses admitted unit-bearing amounts in static row names', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataRows theme={createSurfaceContext().theme} testID="admitted-units"
+      columns={[{ label: 'Model' }, { label: 'Cost', proportion: true }]} rows={[[ 'Sol', '$30.06' ]]}
+      rowDatums={[{ label: 'Sol', value: 'USD 30.05874' }]} showProportionShares={false} />);
+    try {
+      expect(query(mount.container, 'admitted-units-row-0')?.getAttribute('aria-label')).toContain('USD 30.05874');
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps a string amount datum beside its row action so inspecting its precision never navigates', () => {
+    const navigate = vi.fn();
+    const reveal = vi.fn();
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <button data-testid={testID} title={datum.value} onClick={reveal}>{visual}</button>}>
+      <HappierDataRows theme={createSurfaceContext().theme} testID="work" showProportionShares={false}
+        columns={[{ label: 'Session' }, { label: 'Cost', proportion: true }]} rows={[[ 'Review', '$1.23 reported' ]]}
+        rowDatums={[{ label: 'Review', value: 'USD 1.23456', subtitle: 'Reported' }]}
+        renderIdentity={(_row, visual) => <button data-testid="open-session" onClick={navigate}>{visual}</button>} />
+    </ChartInteractionProvider>);
+    try {
+      const amount = query(mount.container, 'work-datum-0');
+      expect(amount?.title).toBe('USD 1.23456');
+      expect(mount.container.querySelector('button button')).toBeNull();
+      act(() => amount!.click());
+      expect(reveal).toHaveBeenCalledOnce();
+      expect(navigate).not.toHaveBeenCalled();
+      act(() => query(mount.container, 'open-session')!.click());
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(reveal).toHaveBeenCalledOnce();
+    } finally { mount.unmount(); }
+  });
+  it.each(['en', 'fr'])('reveals missing share precision without targeting exact whole percentages in %s', locale => {
+    const context = createSurfaceContext({ locale });
+    const theme = context.theme;
+    const mount = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}><ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{visual}</span>}>
+      <HappierDataRows theme={theme} testID="shares" columns={[{ label: 'Project' }, { label: 'Tokens', proportion: true }]}
+        rows={[[ 'Glass', 100 ], [ 'Docs', 50 ]]} rowShares={[0.123456, 0.5]} showProportionShares={false} />
+    </ChartInteractionProvider></PluginUiProvider>);
+    try {
+      expect(query(mount.container, 'shares-share-datum-0')?.title).toContain(locale === 'fr' ? '12,35%' : '12.35%');
+      expect(query(mount.container, 'shares-share-datum-1')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+  it('offers exact metric precision only when the inline formatter hides it', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <span data-testid={testID} title={`${datum.label}: ${datum.value}; ${datum.subtitle ?? ''}`}>{visual}</span>}>
+      <HappierDataMetric theme={theme} testID="compact" label="Tokens" value={4186010} unit="tokens" valueFormatter={() => '4.2M'} />
+      <HappierDataMetric theme={theme} testID="complete" label="Sessions" value={48} />
+      <HappierDataMetric theme={theme} testID="money" label="Cost" value={0} valueFormatter={() => '$0.00'} />
+    </ChartInteractionProvider>);
+    try {
+      expect(query(mount.container, 'compact-datum')!.title).toContain('4,186,010');
+      expect(query(mount.container, 'compact-datum')!.title).toContain('tokens');
+      expect(query(mount.container, 'compact-value')!.textContent).toContain('4.2M');
+      expect(query(mount.container, 'complete-datum')).toBeNull();
+      expect(query(mount.container, 'money-datum')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
+  it('offers exact row precision without adding a redundant target for complete inline counts', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <span data-testid={testID} title={`${datum.label}: ${datum.value}; ${datum.subtitle ?? ''}`}>{visual}</span>}>
+      <HappierDataRows theme={theme} testID="precise" showProportionShares={false} columns={[{ label: 'Project' }, { label: 'Tokens', proportion: true }]}
+        valueFormatter={value => value > 1000 ? '4.2M' : String(value)} rows={[[ 'Glass', 4186010 ], ['Small', 48]]} />
+    </ChartInteractionProvider>);
+    try {
+      expect(query(mount.container, 'precise-datum-0')!.title).toContain('Glass: 4,186,010');
+      expect(query(mount.container, 'precise-datum-1')).toBeNull();
+      expect(query(mount.container, 'precise-row-0')!.textContent).toContain('4.2M');
+    } finally { mount.unmount(); }
+  });
   it('recomposes the same chart for compact and tall measured widget viewports without dropping or hiding points', async () => {
     const context = createSurfaceContext();
     const points = [{ x: 'Mon', y: 214 }, { x: 'Tue', y: 236 }, { x: 'Wed', y: 183 }];
@@ -52,8 +211,22 @@ describe('public data nodes through React Native Web', () => {
       const row = query(mount.container, 'ledger-row-0')!;
       expect(query(row, 'marks')).not.toBeNull();
       expect(row.textContent).toBe('glassCX38');
-      expect(row.getAttribute('aria-label')).toBe('glass, Cost: 38, 100%');
+      expect(row.getAttribute('aria-label')).toBe('glass, Cost: 38');
       expect(query(mount.container, 'ledger-row-1')!.textContent).toBe('relay12');
+    } finally { mount.unmount(); }
+  });
+  it('ends a row on its compared value and keeps the other facts in the quiet line, still read in full', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="routes" theme={context.theme}
+      columns={[{ label: 'Route' }, { label: 'Mean time', trailing: true }, { label: 'Errors' }]}
+      rows={[['POST /checkout', '1.42 s', '3.1% errors']]} />);
+    try {
+      const row = query(mount.container, 'routes-row-0')!;
+      // Title and the compared value share the first line; the rest is the line under it.
+      const firstLine = row.firstElementChild!;
+      expect(firstLine.textContent).toBe('POST /checkout1.42 s');
+      expect(row.textContent).toBe('POST /checkout1.42 s3.1% errors');
+      expect(row.getAttribute('aria-label')).toBe('POST /checkout, Mean time: 1.42 s, Errors: 3.1% errors');
     } finally { mount.unmount(); }
   });
   it('draws the mark by what it means, so a true value that is bad never reads as a tick', () => {
@@ -105,6 +278,79 @@ describe('public data nodes through React Native Web', () => {
     }
   });
 
+  // D309-5: in Exact values the Claude column read left-aligned ("$1.05" and "—" ragged) while the last column was right.
+  it('sets every figure column on its trailing edge with its header, whatever its place', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="exact" theme={context.theme} label="Daily usage"
+      columns={[{ label: 'Day' }, { label: 'Claude' }, { label: 'Note' }, { label: 'Codex' }]}
+      rows={[['Nov 9', '$1.05', 'imported', '$3.53'], ['Nov 10', '—', 'live', '$0.00']]} />);
+    try {
+      const cells = (row: number) => [...query(mount.container, `exact-row-${row}`)!.querySelectorAll('[role="cell"] div[dir="auto"], [role="cell"] span')];
+      // The last match: the header row is preceded by its undrawn measuring copy.
+      const alignOf = (text: string) => [...mount.container.querySelectorAll<HTMLElement>('div[dir="auto"]')]
+        .filter((node) => node.textContent === text).at(-1)?.style.textAlign;
+      expect(alignOf('$1.05')).toBe('right');
+      expect(alignOf('—')).toBe('right');
+      expect(alignOf('Claude')).toBe('right');
+      // A word column keeps its leading edge.
+      expect(alignOf('imported')).not.toBe('right');
+      expect(cells(0).length).toBeGreaterThan(0);
+    } finally { mount.unmount(); }
+  });
+
+  // Lab d2work (USAGE-LAB-FIDELITY-1202 D16): a wide ledger is a table whose rows keep what a list row has — its
+  // identity marks around the name, the compared figure with its bar, the name as a disclosure, and detail beneath.
+  it('draws a table row with the identity marks, proportion bar, compact figure and detail a list row has', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={context.theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Sessions' }, { label: 'Tokens', proportion: true }]}
+      rows={[['happier', 14, 2_400_000], ['website', 3, 600_000]]}
+      rowIds={['happier', 'website']}
+      valueFormatter={(value) => value >= 1_000_000 ? `${value / 1_000_000}M` : value >= 1_000 ? `${value / 1_000}K` : String(value)}
+      rowLeads={[<span key="lead" data-testid="lead-0">v</span>, undefined]}
+      rowTrails={[<span key="marks" data-testid="marks-0">CX</span>, undefined]}
+      renderIdentity={(_row, visual, index, rowLabel) => <button data-testid={`toggle-${index}`} aria-label={rowLabel}>{visual}</button>}
+      renderRow={(_row, visual, index) => <>{visual}{index === 0 ? <span data-testid="detail-0">2 linked PRs</span> : null}</>} />);
+    try {
+      const table = query(mount.container, 'ledger')!;
+      expect(table.getAttribute('role')).toBe('table');
+      const row = query(mount.container, 'ledger-row-0')!;
+      // The marks sit around the name in its cell, the figure keeps its compact ink, and the exact value is still read.
+      expect(query(row, 'lead-0')).not.toBeNull();
+      expect(query(row, 'marks-0')).not.toBeNull();
+      expect(query(row, 'toggle-0')?.textContent).toBe('happier');
+      expect(row.textContent).toContain('2.4M');
+      expect(query(row, 'toggle-0')?.getAttribute('aria-label')).toBe('Project: happier, Sessions: 14, Tokens: 2,400,000');
+      // The bar is the share of the largest row, as in the list.
+      expect(query(mount.container, 'ledger-fill-0')!.style.width).toBe('100%');
+      expect(query(mount.container, 'ledger-fill-1')!.style.width).toBe('25%');
+      // The caller's detail opens beneath its own row, inside the table.
+      expect(query(table, 'detail-0')).not.toBeNull();
+      expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
+    } finally { mount.unmount(); }
+  });
+  // 77B V8 (lab d2work Projects): who worked on each row gets its own "Agents used" column so the marks line up, and the
+  // whole sits inside the table as its last row, its figures in the rows' columns.
+  it('draws the marks in their own column and the total as the last row in the same columns', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={context.theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Agents used', marks: true }, { label: 'Sessions' }, { label: 'Tokens', proportion: true }]}
+      rows={[['happier', 'Claude · Codex', 14, 2_400_000], ['website', 'Claude', 3, 600_000]]}
+      rowTrails={[<span key="marks" data-testid="marks-0">CX</span>, <span key="marks" data-testid="marks-1">C</span>]}
+      totalRow={['All projects', '', 17, 3_000_000]} />);
+    try {
+      const row = query(mount.container, 'ledger-row-0')!;
+      const cells = [...row.querySelectorAll(':scope > [role="cell"]')];
+      // The name cell holds only the name; the marks fill the second cell.
+      expect(query(cells[0] as HTMLElement, 'marks-0')).toBeNull();
+      expect(query(cells[1] as HTMLElement, 'marks-0')).not.toBeNull();
+      expect(row.getAttribute('aria-label')).toContain('Agents used: Claude · Codex');
+      const total = query(mount.container, 'ledger-total')!;
+      const totals = [...total.querySelectorAll(':scope > [role="cell"]')].map(cell => cell.textContent);
+      expect(totals).toEqual(['All projects', '', '17', '3,000,000']);
+      expect(total.getAttribute('aria-label')).toBe('All projects, Sessions: 17, Tokens: 3,000,000');
+    } finally { mount.unmount(); }
+  });
   it('inks a column header in the secondary text role, not the muted one that falls under 3:1 on a light card', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
@@ -223,6 +469,21 @@ describe('public data nodes through React Native Web', () => {
       const style = getComputedStyle(query(mount.container, 'metric-value')!);
       expect(style.textOverflow).not.toBe('ellipsis');
       expect(style.whiteSpace).not.toBe('nowrap');
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it('keeps a value with no space to wrap at inside its cell, never past the pane edge', () => {
+    // Sentry's "First seen in example-app@2026.5.1" ran past a 308 px pane (QA-ARM-PHONE-1114 PHONE-VISUAL-08).
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <Metric testID="metric" label="First seen in" size="stat" value="example-app@2026.5.1" caption="First seen in" />
+      </PluginUiProvider>,
+    );
+    try {
+      expect(getComputedStyle(query(mount.container, 'metric')!).maxWidth).toBe('100%');
     } finally {
       mount.unmount();
     }

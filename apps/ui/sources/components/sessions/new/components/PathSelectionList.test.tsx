@@ -8,12 +8,18 @@ import { installNewSessionComponentsCommonModuleMocks } from './newSessionCompon
 import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema,
     type DaemonFilesystemListDirectoryResponse } from '@happier-dev/protocol/machines/fileBrowser';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionIdsV1';
+import { DaemonWorkspaceFileListRequestSchema, type DaemonWorkspaceFileListRequest,
+    type DaemonWorkspaceFileListResponse } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { t } from '@/text';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,13 +29,15 @@ installNewSessionComponentsCommonModuleMocks({
     }),
 });
 
-// The daemon filesystem reply is the network boundary; sorting, caching,
+// The Account Action HTTP reply is the network boundary; sorting, caching,
 // Home/Account admission and the picker lifecycle remain real.
 const openMachinePathBrowserModalMock = vi.hoisted(() => vi.fn());
-type DirectoryReply = Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'ok' | 'entries'>
+type DirectoryReply = (Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'ok' | 'entries'>
+    & Partial<Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'truncated'>>)
     | Extract<DaemonFilesystemListDirectoryResponse, { ok: false }>;
 type DirectoryRequest = Pick<SessionOpsRpcRequest, 'serverUrl' | 'targetId' | 'method' | 'payload'>;
 const listMachineFileBrowserDirectoryEntriesMock = vi.hoisted(() => vi.fn<(request: DirectoryRequest) => Promise<DirectoryReply>>());
+const listWorkspaceFilesMock = vi.hoisted(() => vi.fn<(request: DaemonWorkspaceFileListRequest) => Promise<DaemonWorkspaceFileListResponse>>());
 
 vi.mock('@/components/ui/pathBrowser/openMachinePathBrowserModal', () => ({
     openMachinePathBrowserModal: (input: unknown) => openMachinePathBrowserModalMock(input),
@@ -44,24 +52,52 @@ afterEach(() => { accountScope?.dispose(); accountScope = null; });
 beforeEach(async () => {
     openMachinePathBrowserModalMock.mockReset();
     listMachineFileBrowserDirectoryEntriesMock.mockReset().mockResolvedValue({ ok: true, entries: [] });
+    listWorkspaceFilesMock.mockReset().mockResolvedValue({ ok: true, paths: [], truncated: false });
     network.resetRequests();
-    const home = await network.addHome('https://srv-a', 'account-a');
-    await network.addHome('https://srv-b', 'account-b');
-    await network.addHome('https://srv-1', 'account-c');
+    const home = await network.addHome('https://srv-a', 'account-a', { serverIdentityId: 'srv_a' });
+    await network.addHome('https://srv-b', 'account-b', { serverIdentityId: 'srv_b' });
+    await network.addHome('https://srv-1', 'account-c', { serverIdentityId: 'srv_1' });
+    const boundaries = await Promise.all([
+        { serverUrl: 'https://srv-a', serverIdentityId: 'srv_a', accountId: 'account-a' },
+        { serverUrl: 'https://srv-b', serverIdentityId: 'srv_b', accountId: 'account-b' },
+        { serverUrl: 'https://srv-1', serverIdentityId: 'srv_1', accountId: 'account-c' },
+    ].map(params => createExternalActionAccountHttpBoundary({
+        ...params, machineId: 'm-1', actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, tokenEpoch: 0,
+        execute: async (input, context) => {
+            const payload = DaemonFilesystemListDirectoryRequestSchema.parse(input);
+            const reply = await listMachineFileBrowserDirectoryEntriesMock({
+                serverUrl: params.serverUrl, targetId: context.target.machineId,
+                method: RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, payload,
+            });
+            return DaemonFilesystemListDirectoryResponseSchema.parse(reply.ok
+                ? { path: payload.path, truncated: false, ...reply } : reply);
+        },
+    })));
+    // The same Machine answers the folder-name lookup (`daemon.filesystem.listFiles`).
+    boundaries.push(await createExternalActionAccountHttpBoundary({
+        serverUrl: 'https://srv-1', serverIdentityId: 'srv_1', accountId: 'account-c',
+        machineId: 'm-1', actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, tokenEpoch: 0,
+        execute: async (input) => listWorkspaceFilesMock(DaemonWorkspaceFileListRequestSchema.parse(input)),
+    }));
+    network.setHttpResponder(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === 'https://srv-1' && url.pathname === '/v1/machines/read-batch') {
+            return createMachineReadBatchResponseFixture(init?.body, id => id === 'member-machine'
+                ? createPlainMachineRowFixture({ id, accountId: 'account-c' })
+                : boundaries[2]!.machine.id === id ? boundaries[2]!.machine : null);
+        }
+        for (const boundary of boundaries) {
+            const response = await boundary.handle(url, init);
+            if (response) return response;
+        }
+        return null;
+    });
     const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
     await setActiveServerId(home.id);
     accountScope = await activateStorageAccountScope({ serverId: home.id, accountId: home.accountId });
-    network.setRpcAckResponder(async request => {
-        if (request.method !== RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
-            return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-        }
-        const payload = DaemonFilesystemListDirectoryRequestSchema.parse(request.payload);
-        const reply = await listMachineFileBrowserDirectoryEntriesMock({
-            serverUrl: request.serverUrl, targetId: request.targetId, method: request.method, payload,
-        });
-        return { ok: true, result: DaemonFilesystemListDirectoryResponseSchema.parse(reply.ok
-            ? { path: payload.path, truncated: false, ...reply } : reply) };
-    });
+    network.setRpcAckResponder(async () => ({
+        ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+    }));
 });
 
 // The canonical `@/components/ui/text/Text` primitive depends on
@@ -159,6 +195,87 @@ async function flushPathSelectionDynamicResolver() {
 }
 
 describe('PathSelectionList', () => {
+    it.each(['~', '~\\projects/child', ''])('keeps authored home intent %s through folder Enter and target preflight', async (intent) => {
+        const expectedIntent = intent || '~';
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const { useNewSessionDirectoryPreflight } = await import('../hooks/screenModel/useNewSessionDirectoryPreflight');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const { Text } = await import('@/components/ui/text/Text');
+        const home = await network.addHome('https://srv-1', 'account-c', { serverIdentityId: 'srv_1' });
+        const serverId = resolveServerProfileScopeId(home);
+        network.setRpcAckResponder(async request => {
+            if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+                const directory = (request.payload as { directory: { path: string } }).directory;
+                return { ok: true, result: directory.path === expectedIntent
+                    ? { ok: true, directory: '/member/home', directoryKind: 'path', directoryCreationRequired: false, checkout: null }
+                    : { ok: false, code: 'invalid_directory' } };
+            }
+            return { ok: true, result: { ok: true, path: '~', entries: [], truncated: false } };
+        });
+        function FolderEntry() {
+            const [path, setPath] = React.useState('');
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            const preflight = useNewSessionDirectoryPreflight({ machineId: 'member-machine', binding,
+                enabled: Boolean(path), requesterReady: true, path });
+            return <>
+                <PathSelectionList initialValue="" initialSuggestionMode="history" favorites={[]} recents={[]}
+                    machineHomeDir="/home/happier.guest" machineId="member-machine" serverId={serverId}
+                    machinePlatform="unix" onCommit={setPath} onRequestClose={() => {}} />
+                <Text>{path && preflight.ready ? 'folder-ready' : 'folder-pending'}</Text>
+            </>;
+        }
+        // The web TextInput owns a DOM keydown listener rather than an RN
+        // onKeyPress prop. Exercise that native input boundary as the browser does.
+        const inputTarget = new EventTarget();
+        const screen = await renderScreen(<FolderEntry />, {
+            createNodeMock: element => element.type === 'TextInput' ? {
+                focus() {},
+                addEventListener: inputTarget.addEventListener.bind(inputTarget),
+                removeEventListener: inputTarget.removeEventListener.bind(inputTarget),
+            } : {},
+        });
+        try {
+            await act(async () => {
+                screen.changeTextByTestId('path-selection-list:header:input', intent);
+            });
+            await act(async () => {
+                inputTarget.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
+            });
+            await vi.waitFor(() => expect(network.requests.some(request =>
+                request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toBe(true));
+            expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT))
+                .toEqual([expect.objectContaining({ payload: { directory: { kind: 'path', path: expectedIntent } } })]);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('folder-ready'));
+        } finally { await screen.unmount(); }
+    });
+
+    it('names saved member workspaces without showing their digest and commits the real directory', async () => {
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const digest = 'a'.repeat(64);
+        const workspace = `/srv/happier/members/${digest}`;
+        const onCommit = vi.fn();
+        const screen = await renderScreen(<PathSelectionList
+            initialValue={workspace} initialSuggestionMode="history"
+            favorites={[{ path: workspace }]} recents={[{ path: `${workspace}/api`, lastUsedAt: 1 }]}
+            machineHomeDir="/home/member" machineId={null} serverId={null} machinePlatform="unix"
+            onCommit={onCommit} onRequestClose={() => {}}
+        />);
+        try {
+            expect(screen.getTextContent()).toContain(t('workspacePresentation.memberWorkspace'));
+            expect(screen.getTextContent()).not.toContain(digest);
+            const input = screen.findByTestId('path-selection-list:header:input');
+            expect(readProps<ValueLikeProps>(input!).value).toBe('');
+            expect(input!.props.placeholder).toBe(t('workspacePresentation.memberWorkspace'));
+            await act(async () => {
+                readProps<PressableLikeProps>(screen.findByTestId(`path-selection-list:path-root:option:favorite:${workspace}`)!).onPress?.();
+            });
+            expect(onCommit).toHaveBeenCalledWith(workspace);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('renders favorites and recent sections rooted under the path-selection-list testID', async () => {
         const { PathSelectionList } = await import('./PathSelectionList');
 
@@ -393,24 +510,28 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('history-first mode selects the saved row that matches the displayed path instead of the first row', async () => {
+    it('history-first mode retains the displayed selection as favorites and recents arrive across sections', async () => {
         const currentPath = '/Users/leeroy/Documents/Development/happier/dev';
         const firstPath = '/Users/leeroy/Documents/Development/happier/remote-dev';
         const { PathSelectionList } = await import('./PathSelectionList');
-        const screen = await renderScreen(
+        const render = (settled: boolean) => (
             <PathSelectionList
                 initialValue={currentPath}
                 initialSuggestionMode="history"
-                favorites={[{ path: firstPath }]}
-                recents={[{ path: currentPath, lastUsedAt: 1 }]}
+                favorites={settled ? [{ path: firstPath }] : []}
+                recents={settled ? [{ path: currentPath, lastUsedAt: 1 }] : []}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
                 serverId={null}
                 machinePlatform="unix"
                 onCommit={() => {}}
                 onRequestClose={() => {}}
-            />,
+            />
         );
+        const screen = await renderScreen(render(false));
+        expect(screen.findByTestId('path-selection-list:header:input')?.props.value).toBe(currentPath);
+        expect(screen.findByTestId(`path-selection-list:path-root:option-wrapper:recent:${currentPath}`)).toBeNull();
+        await screen.update(render(true));
 
         const firstWrapper = screen.findByTestId(
             `path-selection-list:path-root:option-wrapper:favorite:${firstPath}`,
@@ -430,7 +551,7 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('history-first mode browses the selected folder after the user types plain child text', async () => {
+    it.each(['/Users/leeroy/current', '~/current'])('history-first mode browses selected folder %s after plain child text', async (initialValue) => {
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({
             ok: true,
             entries: [
@@ -441,13 +562,13 @@ describe('PathSelectionList', () => {
         const { PathSelectionList } = await import('./PathSelectionList');
         const screen = await renderScreen(
             <PathSelectionList
-                initialValue="/Users/leeroy/current"
+                initialValue={initialValue}
                 initialSuggestionMode="history"
                 favorites={[]}
                 recents={[]}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
-                serverId="srv-1"
+                serverId="srv_1"
                 machinePlatform="unix"
                 onCommit={() => {}}
                 onRequestClose={() => {}}
@@ -462,7 +583,7 @@ describe('PathSelectionList', () => {
         expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledWith(expect.objectContaining({
             targetId: 'm-1',
             serverUrl: 'https://srv-1',
-            payload: expect.objectContaining({ path: '/Users/leeroy/current', includeFiles: false }),
+            payload: expect.objectContaining({ path: initialValue, includeFiles: false }),
         }));
         expect(screen.findByTestId(
             'path-selection-list:path-root:option:in-folder:/Users/leeroy/current/Documents',
@@ -470,6 +591,60 @@ describe('PathSelectionList', () => {
         expect(screen.findByTestId(
             'path-selection-list:path-root:option:in-folder:/Users/leeroy/current/Archive',
         )).toBeNull();
+        act(() => screen.tree.unmount());
+    });
+
+    it('finds a typed name past the first listing page of a capped folder by asking the Machine (QA-BREADTH Q11)', async () => {
+        // `/tmp` lists more folders than one page carries (`truncated`); the typed one is not on the page.
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
+            entries: Array.from({ length: 3 }, (_, index) => ({ type: 'directory' as const, name: `a-${index}`, path: `/tmp/a-${index}` })) });
+        listWorkspaceFilesMock.mockResolvedValue({ ok: true, paths: ['p03-qab-join/', 'p03-qab-join2/'], truncated: false });
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue="/tmp/" initialSuggestionMode="browse" favorites={[]} recents={[]}
+                machineHomeDir="/home/me" machineId="m-1" serverId="srv_1" machinePlatform="unix"
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', '/tmp/'); });
+        await flushPathSelectionDynamicResolver();
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', '/tmp/p03-qab-join'); });
+        await flushPathSelectionDynamicResolver();
+        await flushPathSelectionDynamicResolver();
+
+        expect(screen.findByTestId('path-selection-list:path-root:option:in-folder:/tmp/p03-qab-join2')).not.toBeNull();
+        expect(screen.findByTestId('path-selection-list:path-root:option:in-folder:/tmp/a-1')).toBeNull();
+        // The capped folder was listed once, not once per keystroke; the typed name was looked up once.
+        expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledTimes(1);
+        expect(listWorkspaceFilesMock).toHaveBeenCalledTimes(1);
+        expect(listWorkspaceFilesMock.mock.calls[0]?.[0]).toMatchObject(
+            { rootPath: '/tmp', query: 'p03-qab-join', resultType: 'folder', maxDepth: 1 });
+        act(() => screen.tree.unmount());
+    });
+
+    it('claims no missing folder when there is no machine to look in (one still to be created)', async () => {
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList
+                initialValue="/Users/leeroy/current"
+                initialSuggestionMode="history"
+                favorites={[]}
+                recents={[]}
+                machineHomeDir="/Users/leeroy"
+                machineId={null}
+                serverId="srv_1"
+                machinePlatform="unix"
+                onCommit={() => {}}
+                onRequestClose={() => {}}
+            />,
+        );
+        await act(async () => {
+            screen.changeTextByTestId('path-selection-list:header:input', 'recipe-box');
+        });
+        await flushPathSelectionDynamicResolver();
+
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).not.toContain(t('newSession.pathPicker.emptyNewFolder'));
+        expect(screen.getTextContent()).toContain(t('newSession.pathPicker.typedPathOnly'));
         act(() => screen.tree.unmount());
     });
 
@@ -488,7 +663,7 @@ describe('PathSelectionList', () => {
                 recents={[]}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
-                serverId="srv-1"
+                serverId="srv_1"
                 machinePlatform="unix"
                 onCommit={() => {}}
                 onRequestClose={() => {}}
@@ -506,26 +681,7 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('renders the open-tree-browser button in the input suffix slot when a machine is bound', async () => {
-        const { PathSelectionList } = await import('./PathSelectionList');
-        const screen = await renderScreen(
-            <PathSelectionList
-                initialValue=""
-                favorites={[]}
-                recents={[]}
-                machineHomeDir="/Users/leeroy"
-                machineId="m-1"
-                serverId={null}
-                machinePlatform="unix"
-                onCommit={() => {}}
-                onRequestClose={() => {}}
-            />,
-        );
-        expect(screen.findByTestId('path-selection-list:open-tree-browser')).not.toBeNull();
-        act(() => screen.tree.unmount());
-    });
-
-    it('opens the machine path browser modal with the resolved current input as initialPath', async () => {
+    it('opens the machine path browser modal with the authored home intent as initialPath', async () => {
         openMachinePathBrowserModalMock.mockResolvedValueOnce('/Users/leeroy/picked');
         const onCommit = vi.fn();
         const { PathSelectionList } = await import('./PathSelectionList');
@@ -537,7 +693,7 @@ describe('PathSelectionList', () => {
                 recents={[]}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
-                serverId="srv-1"
+                serverId="srv_1"
                 machinePlatform="unix"
                 onCommit={onCommit}
                 onRequestClose={() => {}}
@@ -549,8 +705,8 @@ describe('PathSelectionList', () => {
         expect(openMachinePathBrowserModalMock).toHaveBeenCalledTimes(1);
         expect(openMachinePathBrowserModalMock.mock.calls[0]![0]).toEqual(expect.objectContaining({
             machineId: 'm-1',
-            serverId: 'srv-1',
-            initialPath: '/Users/leeroy/sub',
+            serverId: 'srv_1',
+            initialPath: '~/sub',
         }));
         // resolved → onCommit called with the modal-returned absolute path
         expect(onCommit).toHaveBeenCalledWith('/Users/leeroy/picked');
@@ -570,7 +726,7 @@ describe('PathSelectionList', () => {
                     recents={[]}
                     machineHomeDir="/Users/leeroy"
                     machineId="m-1"
-                    serverId="srv-1"
+                    serverId="srv_1"
                     machinePlatform="unix"
                     onCommit={() => {}}
                     onRequestClose={() => {}}
@@ -644,14 +800,14 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('commits the resolved absolute path when the user presses a favorite row', async () => {
+    it.each(['favorite', 'recent'] as const)('retains home intent when the user presses a %s row', async (kind) => {
         const onCommit = vi.fn();
         const { PathSelectionList } = await import('./PathSelectionList');
         const screen = await renderScreen(
             <PathSelectionList
                 initialValue=""
-                favorites={[{ path: '~/fav' }]}
-                recents={[]}
+                favorites={kind === 'favorite' ? [{ path: '~/fav' }] : []}
+                recents={kind === 'recent' ? [{ path: '~/fav', lastUsedAt: 1 }] : []}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
                 serverId={null}
@@ -660,8 +816,8 @@ describe('PathSelectionList', () => {
                 onRequestClose={() => {}}
             />,
         );
-        await screen.pressByTestIdAsync('path-selection-list:path-root:option:favorite:/Users/leeroy/fav');
-        expect(onCommit).toHaveBeenCalledWith('/Users/leeroy/fav');
+        await screen.pressByTestIdAsync(`path-selection-list:path-root:option:${kind}:/Users/leeroy/fav`);
+        expect(onCommit).toHaveBeenCalledWith('~/fav');
         act(() => screen.tree.unmount());
     });
 
@@ -744,10 +900,11 @@ describe('PathSelectionList', () => {
         const { PathSelectionList } = await import('./PathSelectionList');
         const absolutePath = '/Users/leeroy/Documents/Development/happier/remote-dev';
         const displayPath = '~/Documents/Development/happier/remote-dev';
+        const label = 'Saved project';
         const screen = await renderScreen(
             <PathSelectionList
                 initialValue=""
-                favorites={[{ path: absolutePath }]}
+                favorites={[{ path: absolutePath, label }]}
                 recents={[]}
                 machineHomeDir="/Users/leeroy"
                 machineId="m-1"
@@ -758,8 +915,8 @@ describe('PathSelectionList', () => {
             />,
         );
 
-        const title = findTextNodeByContent(screen.tree.root, displayPath);
-        const subtitle = findTextNodeByContent(screen.tree.root, absolutePath);
+        const title = findTextNodeByContent(screen.tree.root, label);
+        const subtitle = findTextNodeByContent(screen.tree.root, displayPath);
         expect(title).not.toBeUndefined();
         expect(subtitle).not.toBeUndefined();
         expect(readProps<TextLikeProps>(title!).ellipsizeMode).toBe('head');
@@ -1021,7 +1178,7 @@ describe('PathSelectionList', () => {
             act(() => screen.tree.unmount());
         });
 
-        it('invokes onToggleFavorite with the absolute path when the favorite-toggle is pressed, and does NOT commit the row', async () => {
+        it('retains authored home intent when toggling a favorite without committing the row', async () => {
             const onCommit = vi.fn();
             const onToggleFavorite = vi.fn();
             const { PathSelectionList } = await import('./PathSelectionList');
@@ -1036,14 +1193,14 @@ describe('PathSelectionList', () => {
                     machinePlatform="unix"
                     onCommit={onCommit}
                     onRequestClose={() => {}}
-                    isFavorite={(p) => p === '/Users/leeroy/fav'}
+                    isFavorite={(p) => p === '~/fav'}
                     onToggleFavorite={onToggleFavorite}
                 />,
             );
             await screen.pressByTestIdAsync(
                 'path-selection-list:path-root:option:favorite:/Users/leeroy/fav:favorite-toggle',
             );
-            expect(onToggleFavorite).toHaveBeenCalledWith('/Users/leeroy/fav');
+            expect(onToggleFavorite).toHaveBeenCalledWith('~/fav');
             // Pressing the toggle MUST NOT commit the row.
             expect(onCommit).not.toHaveBeenCalled();
             act(() => screen.tree.unmount());
@@ -1411,29 +1568,6 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('RUX-8: forwards maxHeight to the underlying SelectionList so the body clamps within the popover', async () => {
-        const { PathSelectionList } = await import('./PathSelectionList');
-        const screen = await renderScreen(
-            <PathSelectionList
-                initialValue=""
-                favorites={[]}
-                recents={[]}
-                machineHomeDir="/Users/leeroy"
-                machineId="m-1"
-                serverId={null}
-                machinePlatform="unix"
-                onCommit={() => {}}
-                onRequestClose={() => {}}
-                maxHeight={321}
-            />,
-        );
-        const container = screen.findByTestId('path-selection-list');
-        expect(container).not.toBeNull();
-        const flatStyle = flattenStyle(readProps<StyleLikeProps>(container!));
-        expect(flatStyle.maxHeight).toBe(321);
-        act(() => screen.tree.unmount());
-    });
-
     it('RUX-8: omits the maxHeight clamp when no maxHeight is provided (back-compat)', async () => {
         const { PathSelectionList } = await import('./PathSelectionList');
         const screen = await renderScreen(
@@ -1541,12 +1675,12 @@ describe('PathSelectionList', () => {
                 />
             );
 
-            const screen = await renderScreen(renderHarness('srv-a'));
+            const screen = await renderScreen(renderHarness('srv_a'));
             await flushDynamicSection();
             const initialCount = listMachineFileBrowserDirectoryEntriesMock.mock.calls.length;
             expect(initialCount).toBeGreaterThanOrEqual(1);
 
-            await screen.update(renderHarness('srv-b'));
+            await screen.update(renderHarness('srv_b'));
             await flushDynamicSection();
 
             expect(listMachineFileBrowserDirectoryEntriesMock.mock.calls.length)

@@ -1,16 +1,37 @@
 /** @moduleRealm daemon */
+import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { z } from 'zod/mini';
+import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiOpenResourceIntentV1Schema } from '@happier-dev/protocol/plugins/ui';
 
-import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiWatchLiveStreamRequestV1Schema, PLUGIN_UI_HOST_API_VERSION_V1, isPluginUiHostApiVersionCompatibleV1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiInspectComposerContentResultV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiMountedActionReferenceV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiFocusComposerResultV1Schema, PluginUiHostApiDiagnosticV1Schema, PluginUiHostApiOpenExternalLinkRequestV1Schema, PluginUiHostApiWriteClipboardRequestV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiJsonValueV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiOpenSurfaceRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPickComposerMediaResultV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiReadComposerResultV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiSetComposerDecorationsResultV1Schema, PluginUiInstanceKeyV1Schema, PluginUiLaunchInputV1Schema, PluginUiResourceSubscriptionTargetV1Schema, PluginUiSelectedActionInputCarrierV1Schema, pluginUiSelectedActionInputsEqual, pluginUiTargetedContributionOperationKey, PluginUiSubPathV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadSessionResultV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiWatchLiveStreamRequestV1Schema, PLUGIN_UI_HOST_API_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiInspectComposerContentResultV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiMountedActionReferenceV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiFocusComposerResultV1Schema, PluginUiHostApiDiagnosticV1Schema, PluginUiHostApiOpenExternalLinkRequestV1Schema, PluginUiHostApiWriteClipboardRequestV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiJsonValueV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiOpenSurfaceRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPickComposerMediaResultV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiReadComposerResultV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiSetComposerDecorationsResultV1Schema, PluginUiInstanceKeyV1Schema, PluginUiResourceSubscriptionTargetV1Schema, PluginUiSelectedActionInputCarrierV1Schema, pluginUiSelectedActionInputsEqual, pluginUiTargetedContributionOperationKey, PluginUiSubPathV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadSessionResultV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiCurrentUiActionResultV1Schema, type PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schema, PluginUiActionControlExecutionV1Schema,
+    type PluginUiActionControlRequestV1, type PluginUiActionControlEventV1, type PluginUiActionControlExecutionV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiSetPageNavigationRequestV1Schema, type PluginUiPageNavigationV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { DaemonPluginUiTargetedSurfaceMountsV1Schema, DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema, readDaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { rehydrateCanonicalProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { derivePluginUiTargetedSurfaceMountInstanceKeyV1, PluginUiTargetedContributionSurfaceV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiRevealSessionInputRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiReadMachineDisplayNameRequestV1Schema, PluginUiReadMachineDisplayNameResultV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiDownloadFileRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiPresenceSnapshotV1Schema, PluginUiWatchPresenceRequestV1Schema, type PluginUiPresenceSnapshotV1, type PluginUiWatchPresenceRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { isPluginError, PluginError } from '../errors.js';
@@ -41,6 +62,8 @@ import type {
     ComposerTransactionV1,
     PluginUiContextEnrichmentV1,
     PluginUiResourceReference,
+    PluginUiResourceWatchReference,
+    PluginUiReadAuthorityReference,
     RenderContext,
     ResourceContent,
     SurfaceContext,
@@ -295,7 +318,7 @@ export function readPluginUiTestkitTargetedSurfaceAdmission(input: Readonly<{
 }>): PluginUiTestkitTargetedSurfaceAdmission | null {
     const mounts = DaemonPluginUiTargetedSurfaceMountsV1Schema.safeParse(input.mounts);
     const surface = PluginUiTargetedContributionSurfaceV1Schema.safeParse(input.surface);
-    const launchInput = PluginUiLaunchInputV1Schema.safeParse(input.launchInput);
+    const launchInput = PluginUiJsonValueV1Schema.safeParse(input.launchInput);
     const rawInstanceKey = input.instanceKey === undefined
         ? undefined
         : PluginUiInstanceKeyV1Schema.safeParse(input.instanceKey);
@@ -387,6 +410,8 @@ export function readPluginUiTestkitTargetedSurfaceAdmission(input: Readonly<{
 }
 
 export type PluginUiTestkitExecuteActionInput = Readonly<{
+    /** The already-issued native envelope identity observed at the host boundary. */
+    requestId: string;
     action: PluginReference;
     input?: JsonValue;
     /**
@@ -405,6 +430,7 @@ export type PluginUiTestkitExecuteActionInput = Readonly<{
 
 export type PluginUiTestkitReadResourceInput = Readonly<{
     resource: PluginUiResourceReference;
+    input?: JsonValue;
     signal: AbortSignal;
 }>;
 
@@ -421,7 +447,9 @@ export type PluginUiTestkitReadOpenableContentInput = Readonly<{
 }>;
 
 export type PluginUiTestkitWatchResourceInput = Readonly<{
-    resource: PluginUiResourceReference;
+    resource: PluginUiResourceWatchReference;
+    input?: JsonValue;
+    selectedActionInput?: PluginUiSelectedActionInputCarrierV1;
     signal: AbortSignal;
 }>;
 
@@ -481,6 +509,8 @@ export type PluginUiTestkitReleaseComposerContentInput = Readonly<{
 export type PluginUiTestkitOpenSurfaceInput = Readonly<{
     view: PluginReference;
     input?: JsonValue;
+    /** `window`: the author asked for a desktop window destination (`OpenSurfaceOptions.presentation`). */
+    presentation?: NonNullable<import('../ui/hostApi.js').OpenSurfaceOptions['presentation']>;
     subPath?: string;
     instanceKey?: string;
     signal: AbortSignal;
@@ -494,6 +524,8 @@ export type PluginUiTestkitOpenSurfaceInput = Readonly<{
 export type PluginUiTestkitReplacePageLocationInput = Readonly<{
     subPath: string;
     backLocation?: string;
+    preserveUnsavedChanges?: boolean;
+    view?: string;
     signal: AbortSignal;
 }>;
 
@@ -523,8 +555,7 @@ export type PluginUiTestkitSettleEphemeralInputInput = Readonly<{
 }>;
 
 /** One Session read or watch establishment at the fixture host boundary. */
-export type PluginUiTestkitSessionInput = Readonly<{
-    sessionId: string;
+export type PluginUiTestkitSessionInput = Readonly<import('@happier-dev/protocol/plugins/ui/client').PluginUiReadSessionRequestV1 & {
     signal: AbortSignal;
 }>;
 
@@ -534,13 +565,26 @@ export type PluginUiTestkitRespondToSessionPermissionInput = Readonly<{
 }>;
 
 export type PluginUiTestkitHostHandlers = Readonly<{
+    /** Installed host boundary; only bind may return its lifetime disposer. */
+    actionControl?: (input: Readonly<{
+        request: PluginUiActionControlRequestV1;
+        signal: AbortSignal;
+        publish(event: PluginUiActionControlEventV1): void;
+    }>) => void | Disposable | PluginUiActionControlExecutionV1 | Promise<void | Disposable | PluginUiActionControlExecutionV1>;
     watchEntityDragDrop?: (input: Readonly<{ request: import('../entityDragDrop.js').PluginUiWatchEntityDragDropRequestV1; publish: (state: import('../entityDragDrop.js').PluginUiEntityDragDropStateV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
+    watchPresence?: (input: Readonly<{ request: PluginUiWatchPresenceRequestV1; publish: (state: PluginUiPresenceSnapshotV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     readEntityDragItem?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiReadEntityDragItemRequestV1; signal: AbortSignal }>) => import('../entityDragDrop.js').EntityDragItemV1 | null | Promise<import('../entityDragDrop.js').EntityDragItemV1 | null>;
     updateEntityDragDrop?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiUpdateEntityDragDropRequestV1; signal: AbortSignal }>) => import('../ui/hostApi.js').PluginUiUpdateEntityDragDropResultV1 | Promise<import('../ui/hostApi.js').PluginUiUpdateEntityDragDropResultV1>;
     publishCurrentUiContext?: (
         input: Readonly<{ enrichment: PluginUiContextEnrichmentV1 | null; signal: AbortSignal }>,
     ) => void | Promise<void>;
+    watchCurrentUiAction?: (input: Readonly<{
+        publish(event: PluginUiCurrentUiActionResultV1): void;
+        signal: AbortSignal;
+    }>) => void | Disposable | Promise<void | Disposable>;
     executeAction?: (input: PluginUiTestkitExecuteActionInput) => JsonValue | Promise<JsonValue>;
+    downloadFile?: (input: Readonly<{ request: import('../ui/hostApi.js').DownloadFileRequest; signal: AbortSignal }>) =>
+        import('../protocol/fileDownload.js').FileDownloadResultV1 | Promise<import('../protocol/fileDownload.js').FileDownloadResultV1>;
     admitAction?: (input: Readonly<{ action: PluginReference; input?: JsonValue; signal: AbortSignal }>) => boolean | Promise<boolean>;
     selectActionInput?: (
         input: PluginUiTestkitSelectActionInputInput,
@@ -548,8 +592,17 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openNewSession?: (
         input: PluginUiTestkitOpenNewSessionInput,
     ) => void | Promise<void>;
+    openSideChat?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenSideChatRequest; signal: AbortSignal }>) => void | Promise<void>;
+    openAutomationEvent?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenAutomationEventRequest; signal: AbortSignal }>) => void | Promise<void>;
+    revealSessionInput?: (input: Readonly<{ request: import('../ui/hostApi.js').RevealSessionInputRequest; signal: AbortSignal }>) => void | Promise<void>;
     openConnectedAccounts?: (
         input: PluginUiTestkitOpenConnectedAccountsInput,
+    ) => import('../ui/hostApi.js').OpenConnectedAccountsResult | void | Promise<import('../ui/hostApi.js').OpenConnectedAccountsResult | void>;
+    openManagedMachineConfiguration?: (
+        input: Readonly<{ request: import('../ui/hostApi.js').OpenManagedMachineConfigurationRequest; signal: AbortSignal }>,
+    ) => void | Promise<void>;
+    openDeployment?: (
+        input: Readonly<{ request: import('../ui/hostApi.js').OpenDeploymentRequest; signal: AbortSignal }>,
     ) => void | Promise<void>;
     settleEphemeralInput?: (
         input: PluginUiTestkitSettleEphemeralInputInput,
@@ -569,7 +622,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
      */
     watchResource?: (
         input: PluginUiTestkitWatchResourceInput,
-    ) => Readonly<{ digest: string }> | Promise<Readonly<{ digest: string }>>;
+    ) => Readonly<{ digest?: string }> | Promise<Readonly<{ digest?: string }>>;
     /** Presence truthfully advertises a focused Composer lookup for this fixture mount. */
     activeComposer?: (input: PluginUiTestkitActiveComposerInput) => ComposerRefV1 | null | Promise<ComposerRefV1 | null>;
     readComposer?: (input: PluginUiTestkitReadComposerInput) => ComposerReadResultV1 | Promise<ComposerReadResultV1>;
@@ -604,6 +657,9 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     ) => void | Promise<void>;
     /** Presence advertises `readSession`; `null` is a Session the fixture Account cannot reach. */
     readSession?: (input: PluginUiTestkitSessionInput) => SessionStateV1 | null | Promise<SessionStateV1 | null>;
+    /** Omitted handlers serve typed unavailable; fixtures never infer Machine visibility. */
+    readMachineDisplayName?: (input: Readonly<{ request: import('../ui/hostApi.js').ReadMachineDisplayNameRequest; signal: AbortSignal }>) =>
+        import('../ui/hostApi.js').ReadMachineDisplayNameResult | Promise<import('../ui/hostApi.js').ReadMachineDisplayNameResult>;
     /** Presence advertises `readStoredImage`; the handler returns the host's stored-image read result. */
     readStoredImage?: (
         input: Readonly<{ image: import('../ui/hostApi.js').StoredImageRefV1; signal: AbortSignal }>,
@@ -622,9 +678,18 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         input: PluginUiTestkitRespondToSessionPermissionInput,
     ) => SessionPermissionResponseV1 | Promise<SessionPermissionResponseV1>;
     openSurface?: (input: PluginUiTestkitOpenSurfaceInput) => void | Promise<void>;
+    openResource?: (input: Readonly<{ resource: import('../protocol/resourceIntent.js').PluginUiOpenResourceIntentV1; signal: AbortSignal }>) => void | Promise<void>;
     replacePageLocation?: (
         input: PluginUiTestkitReplacePageLocationInput,
     ) => string | Promise<string>;
+    setUnsavedChanges?: (input: Readonly<{ isDirty: boolean; signal: AbortSignal }>) => void | Promise<void>;
+    pickWorkspaceFile?: (signal: AbortSignal) => PluginUiPickWorkspaceFileResultV1 | Promise<PluginUiPickWorkspaceFileResultV1>;
+    deviceState?: (input: PluginUiDeviceStateRequestV1, signal: AbortSignal) => PluginUiDeviceStateResultV1 | Promise<PluginUiDeviceStateResultV1>;
+    setPageNavigation?: (input: Readonly<{ navigation: PluginUiPageNavigationV1 | null; signal: AbortSignal }>) => void | Promise<void>;
+    /** Delegate presentation to the captured host presenter. */
+    presentActionFailure?: (input: Readonly<{
+        failure: import('../ui/hostApi.js').PluginUiActionFailureV1; signal: AbortSignal;
+    }>) => import('../ui/hostApi.js').PluginUiActionFailurePresentationV1 | Promise<import('../ui/hostApi.js').PluginUiActionFailurePresentationV1>;
     notify?: (input: Readonly<{ message: string; severity?: InteractionSeverity; signal: AbortSignal }>) => void | Promise<void>;
     confirm?: (input: Readonly<{ message: string; title?: string; action?: import('../identity.js').PluginReference; signal: AbortSignal }>) => boolean | Promise<boolean>;
     diagnostic?: (input: Readonly<{ data: PluginDiagnosticData; signal: AbortSignal }>) => void | Promise<void>;
@@ -642,17 +707,29 @@ type PluginUiTestkitHostMethodPolicy = 'fixture' | keyof PluginUiTestkitHostHand
  */
 const hostMethodPolicies = {
     context: 'fixture',
+    presentActionFailure: 'presentActionFailure',
     publishCurrentUiContext: 'publishCurrentUiContext',
+    watchCurrentUiAction: 'watchCurrentUiAction',
     watchContext: 'fixture',
+    watchPresence: 'watchPresence',
     executeAction: 'executeAction',
+    actionControl: 'actionControl',
+    downloadFile: 'downloadFile',
     admitAction: 'admitAction',
     readResource: 'readResource',
     statOpenableContent: 'statOpenableContent',
     readOpenableContent: 'readOpenableContent',
     watchResource: 'watchResource',
     openSurface: 'openSurface',
+    openResource: 'openResource',
     openConnectedAccounts: 'openConnectedAccounts',
+    openManagedMachineConfiguration: 'openManagedMachineConfiguration',
+    openDeployment: 'openDeployment',
     replacePageLocation: 'replacePageLocation',
+    setUnsavedChanges: 'setUnsavedChanges',
+    deviceState: 'deviceState',
+    pickWorkspaceFile: 'pickWorkspaceFile',
+    setPageNavigation: 'setPageNavigation',
     notify: 'notify',
     confirm: 'confirm',
     diagnostic: 'diagnostic',
@@ -661,6 +738,8 @@ const hostMethodPolicies = {
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
+    openSideChat: 'openSideChat',
+    openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
     activeComposer: 'activeComposer',
     readComposer: 'readComposer',
@@ -674,6 +753,8 @@ const hostMethodPolicies = {
     inspectComposerContent: 'inspectComposerContent',
     releaseComposerContent: 'releaseComposerContent',
     readSession: 'readSession',
+    readMachineDisplayName: 'fixture',
+    revealSessionInput: 'revealSessionInput',
     readStoredImage: 'readStoredImage',
     watchSession: 'watchSession',
     watchLiveStream: 'watchLiveStream',
@@ -735,6 +816,8 @@ export interface PluginUiTestkit {
     readonly context: RenderContext;
     /** Push one new host-owned context through the semantic mount and `watchContext`. */
     updateSurface(surface: SurfaceContext): Promise<void>;
+    /** Deliver a replacement launch to the existing semantic mount. */
+    updateLaunchInput(input: JsonValue | undefined): Promise<void>;
     /**
      * Settle one new plugin-local page location and re-render the surface with
      * it, exactly as the host's own page-location owner does.
@@ -749,6 +832,8 @@ export interface PluginUiTestkit {
     updatePageLocation(subPath: string): Promise<void>;
     /** Emit only the canonical invalidation signal; consumers re-read through `hostApi.readResource`. */
     invalidateResource(resource: PluginUiResourceReference, digest: string): void;
+    /** Withdraw an exact admitted read authority through the real subscription transport. */
+    retireReadAuthority(resource: PluginUiReadAuthorityReference): void;
     /** Emit the canonical invalidation signal to every watch of this Session; consumers re-read through `hostApi.readSession`. */
     invalidateSession(sessionId: string, digest: string): void;
     /** Emit one schema-checked observation through exact active Composer watches. */
@@ -770,9 +855,9 @@ export interface PluginUiTestkit {
 }
 
 type ActiveRequest = Readonly<{ controller: AbortController }>;
-type ResourceSubscription = Readonly<{ resource: PluginUiResourceReference; controller: AbortController }>;
+type ResourceSubscription = Readonly<{ resource: PluginUiResourceWatchReference; controller: AbortController }>;
 type ComposerHostResource = Readonly<{
-    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop';
+    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl';
     ref?: ComposerRefV1;
     controller: AbortController;
     release?: Disposable;
@@ -816,7 +901,7 @@ function requireString(value: JsonValue | undefined, label: string): string {
 
 function readResourceReference(value: JsonValue | undefined, label: string): PluginUiResourceReference {
     const parsed = PluginUiResourceSubscriptionTargetV1Schema.safeParse(value);
-    if (!parsed.success) throw fixtureError('invalid_payload', `${label} must be a Resource reference.`);
+    if (!parsed.success || typeof parsed.data !== 'string' && 'readAuthority' in parsed.data) throw fixtureError('invalid_payload', `${label} must be a Resource reference.`);
     return parsed.data;
 }
 
@@ -963,7 +1048,11 @@ function sleepForSemanticQuery(milliseconds: number): Promise<void> {
     return new Promise((resolve) => { setTimeout(resolve, milliseconds); });
 }
 
-function sameReference(left: PluginUiResourceReference, right: PluginUiResourceReference, pluginId: string): boolean {
+function sameReference(left: PluginUiResourceWatchReference, right: PluginUiResourceWatchReference, pluginId: string): boolean {
+    if (typeof left !== 'string' && 'readAuthority' in left) {
+        return typeof right !== 'string' && 'readAuthority' in right && pluginJsonValuesEqual(left, right);
+    }
+    if (typeof right !== 'string' && 'readAuthority' in right) return false;
     if (typeof left !== 'string' && 'hostRead' in left) {
         return typeof right !== 'string' && 'hostRead' in right
             && left.hostRead === right.hostRead && pluginJsonValuesEqual(left.input, right.input);
@@ -977,9 +1066,9 @@ function sameReference(left: PluginUiResourceReference, right: PluginUiResourceR
     return key(left) === key(right);
 }
 
-function readComposerHostResourceRelease(value: void | Disposable): Disposable | undefined {
+function readComposerHostResourceRelease(value: void | Disposable | PluginUiActionControlExecutionV1): Disposable | undefined {
     if (value === undefined) return undefined;
-    if (typeof value.dispose !== 'function') {
+    if (!('dispose' in value) || typeof value.dispose !== 'function') {
         throw fixtureError('invalid_payload', 'A Composer resource release must expose dispose().');
     }
     return value;
@@ -1023,7 +1112,7 @@ async function createPluginUiTestkitInternal<TSurface>(
     options: Omit<PluginUiTestkitOptions<TSurface>, 'mount'>,
 ): Promise<PluginUiTestkit> {
     const identity = PluginUiHostApiWireIdentityV1Schema.parse(options.identity);
-    const launchInput = options.launchInput === undefined
+    let launchInput = options.launchInput === undefined
         ? undefined
         : PluginUiJsonValueV1Schema.parse(options.launchInput);
     // The page location is fixture STATE, not a construction constant: the real
@@ -1052,7 +1141,7 @@ async function createPluginUiTestkitInternal<TSurface>(
     const targets = new WeakMap<PluginUiSemanticTarget, PrivateSemanticTarget>();
     let active = true;
     let negotiated = false;
-    let negotiatedApiVersion: typeof PLUGIN_UI_HOST_API_VERSION_V1 | undefined;
+    let negotiatedApiVersion: NonNullable<ReturnType<typeof resolvePluginUiHostApiVersionV1>> | undefined;
     let semanticMount: PluginUiSemanticSurfaceMount | undefined;
     let retirement: Promise<void> | undefined;
     let fixtureRevision = 1;
@@ -1127,6 +1216,10 @@ async function createPluginUiTestkitInternal<TSurface>(
                 code: failure.code,
                 message: failure.message,
                 ...(failure.retryable ? { retryable: true } : {}),
+                ...(failure.details === undefined ? {} : { details: failure.details }),
+                ...(failure.data.failureCause === undefined ? {} : { failureCause: failure.data.failureCause }),
+                ...(failure.remediation === undefined ? {} : { remediation: failure.remediation }),
+                ...(failure.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: failure.actionHandlerInvocation }),
                 ...(failure.diagnostics === undefined ? {} : { diagnostics: [...failure.diagnostics] }),
             },
         });
@@ -1160,6 +1253,14 @@ async function createPluginUiTestkitInternal<TSurface>(
         if (!resource) return Promise.resolve();
         composerHostResources.delete(subscriptionId);
         return retireComposerHostResource(resource, reason);
+    }
+
+    function publishActionControlEvent(subscriptionId: string, controller: AbortController, event: PluginUiActionControlEventV1): void {
+        if (!active || controller.signal.aborted || composerHostResources.get(subscriptionId)?.controller !== controller) return;
+        const parsed = PluginUiActionControlEventV1Schema.safeParse(event);
+        if (!parsed.success) throw fixtureError('invalid_payload', 'Action control event is invalid.');
+        emit({ wireVersion: 1, kind: 'subscription', identity, subscriptionId,
+            event: PluginUiJsonValueV1Schema.parse(parsed.data) });
     }
 
     function retireInternal(reason: string, notifyClient: boolean): Promise<void> {
@@ -1215,6 +1316,18 @@ async function createPluginUiTestkitInternal<TSurface>(
     ): Promise<JsonValue | undefined> {
         assertActive();
         switch (message.method) {
+            case 'actionControl': {
+                if (!handlers.actionControl) throw fixtureError('unsupported_method', 'actionControl is not installed.');
+                const parsed = PluginUiActionControlRequestV1Schema.safeParse(message.payload);
+                if (!parsed.success || parsed.data.kind === 'bind') throw fixtureError('invalid_payload', 'Action control request is invalid.');
+                const payload = parsed.data;
+                const resource = composerHostResources.get(payload.subscriptionId);
+                if (resource?.method !== 'actionControl' || resource.controller.signal.aborted) throw fixtureError('stale_surface', 'Action control is retired.');
+                const result = await handlers.actionControl({ request: payload, signal,
+                    publish: event => publishActionControlEvent(payload.subscriptionId, resource.controller, event) });
+                return payload.kind === 'prepared' && result !== undefined
+                    ? projectNativeJsonValueForTransport(PluginUiActionControlExecutionV1Schema.parse(result)) : undefined;
+            }
             case 'context':
                 return renderContextSnapshot();
             case 'publishCurrentUiContext': {
@@ -1253,6 +1366,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                     throw fixtureError('invalid_payload', 'executeAction selected Action input is not active.');
                 }
                 return await handlers.executeAction({
+                    requestId: message.requestId,
                     action: payload.data.action,
                     input: payload.data.input,
                     ...(activeSelectedActionInput === undefined || activeSelectedActionInput === null
@@ -1264,13 +1378,22 @@ async function createPluginUiTestkitInternal<TSurface>(
                     signal,
                 });
             }
+            case 'downloadFile': {
+                if (!handlers.downloadFile) throw fixtureError('unsupported_method', 'downloadFile is not installed.');
+                const payload = PluginUiDownloadFileRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Download request is invalid.');
+                const result = FilesystemDownloadOutputSchema.safeParse(await handlers.downloadFile({ request: payload.data, signal }));
+                if (!result.success) throw fixtureError('invalid_payload', 'Download result is invalid.');
+                return projectNativeJsonValueForTransport(result.data);
+            }
             case 'selectActionInput': {
                 if (!handlers.selectActionInput) {
                     throw fixtureError('unsupported_method', 'selectActionInput is not installed.');
                 }
                 const payload = PluginUiSelectActionInputRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) {
-                    throw fixtureError('invalid_payload', 'selectActionInput payload is invalid.');
+                    const refusal = describePluginUiSelectActionInputRefusalV1(payload.error.issues, message.requestId);
+                    throw new PluginUiHostApiClientError(refusal.code, 'selectActionInput payload is invalid.', refusal.retryable, refusal);
                 }
                 const result = PluginUiSelectActionInputResultV1Schema.safeParse(
                     await handlers.selectActionInput({ request: payload.data, signal }),
@@ -1344,6 +1467,27 @@ async function createPluginUiTestkitInternal<TSurface>(
                 });
                 return null;
             }
+            case 'openSideChat': {
+                if (!handlers.openSideChat) throw fixtureError('unsupported_method', 'openSideChat is not installed.');
+                const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Side Chat request is invalid.');
+                await handlers.openSideChat({ request: payload.data, signal });
+                return null;
+            }
+            case 'openAutomationEvent': {
+                if (!handlers.openAutomationEvent) throw fixtureError('unsupported_method', 'openAutomationEvent is not installed.');
+                const payload = PluginUiOpenAutomationEventRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Automation Event seed is invalid.');
+                await handlers.openAutomationEvent({ request: payload.data, signal });
+                return null;
+            }
+            case 'revealSessionInput': {
+                if (!handlers.revealSessionInput) throw fixtureError('unsupported_method', 'revealSessionInput is not installed.');
+                const payload = PluginUiRevealSessionInputRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Session input reveal is invalid.');
+                await handlers.revealSessionInput({ request: payload.data, signal });
+                return null;
+            }
             case 'settleEphemeralInput': {
                 if (!handlers.settleEphemeralInput) {
                     throw fixtureError('unsupported_method', 'settleEphemeralInput is not installed.');
@@ -1360,6 +1504,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = requireRecord(message.payload, 'readResource payload');
                 return encodeResource(await handlers.readResource({
                     resource: readResourceReference(payload.resource, 'resource'),
+                    ...(payload.input === undefined ? {} : { input: payload.input }),
                     signal,
                 }));
             }
@@ -1500,6 +1645,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 await handlers.openSurface({
                     view: payload.data.destination,
                     ...(payload.data.input === undefined ? {} : { input: payload.data.input }),
+                    ...(payload.data.presentation === undefined ? {} : { presentation: payload.data.presentation }),
                     ...(payload.data.subPath === undefined ? {} : { subPath: payload.data.subPath }),
                     ...(payload.data.instanceKey === undefined ? {} : { instanceKey: payload.data.instanceKey }),
                     signal,
@@ -1510,8 +1656,15 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!handlers.readSession) throw fixtureError('unsupported_method', 'readSession is not installed.');
                 const payload = PluginUiReadSessionRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'readSession payload is invalid.');
-                const state = await handlers.readSession({ sessionId: payload.data.sessionId, signal });
+                const state = await handlers.readSession({ ...payload.data, signal });
                 return PluginUiReadSessionResultV1Schema.parse(state) as JsonValue;
+            }
+            case 'readMachineDisplayName': {
+                const payload = PluginUiReadMachineDisplayNameRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Machine display request is invalid.');
+                return PluginUiReadMachineDisplayNameResultV1Schema.parse(handlers.readMachineDisplayName
+                    ? await handlers.readMachineDisplayName({ request: payload.data, signal })
+                    : { status: 'unavailable' });
             }
             case 'readStoredImage': {
                 if (!handlers.readStoredImage) throw fixtureError('unsupported_method', 'readStoredImage is not installed.');
@@ -1537,6 +1690,24 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const response = await handlers.respondToSessionPermission({ request: payload.data, signal });
                 return PluginUiRespondToSessionPermissionResultV1Schema.parse(response);
             }
+            case 'openManagedMachineConfiguration': {
+                if (!handlers.openManagedMachineConfiguration) {
+                    throw fixtureError('unsupported_method', 'openManagedMachineConfiguration is not installed.');
+                }
+                const payload = PluginUiOpenManagedMachineConfigurationRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) {
+                    throw fixtureError('invalid_payload', 'openManagedMachineConfiguration payload is invalid.');
+                }
+                await handlers.openManagedMachineConfiguration({ request: payload.data, signal });
+                return undefined;
+            }
+            case 'openDeployment': {
+                if (!handlers.openDeployment) throw fixtureError('unsupported_method', 'openDeployment is not installed.');
+                const payload = PluginUiOpenDeploymentRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'openDeployment payload is invalid.');
+                await handlers.openDeployment({ request: payload.data, signal });
+                return undefined;
+            }
             case 'openConnectedAccounts': {
                 if (!handlers.openConnectedAccounts) {
                     throw fixtureError('unsupported_method', 'openConnectedAccounts is not installed.');
@@ -1545,8 +1716,14 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!payload.success) {
                     throw fixtureError('invalid_payload', 'openConnectedAccounts payload is invalid.');
                 }
-                await handlers.openConnectedAccounts({ request: payload.data, signal });
-                return undefined;
+                const result = await handlers.openConnectedAccounts({ request: payload.data, signal });
+                return result ?? undefined;
+            }
+            case 'presentActionFailure': {
+                if (!handlers.presentActionFailure) throw fixtureError('unsupported_method', 'presentActionFailure is not installed.');
+                const payload = PluginUiPresentActionFailureRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'presentActionFailure payload is invalid.');
+                return PluginUiActionFailurePresentationV1Schema.parse(await handlers.presentActionFailure({ failure: payload.data, signal }));
             }
             case 'notify': {
                 if (!handlers.notify) throw fixtureError('unsupported_method', 'notify is not installed.');
@@ -1607,6 +1784,26 @@ async function createPluginUiTestkitInternal<TSurface>(
                 await handlers.writeClipboard({ value: payload.data.value, signal });
                 return undefined;
             }
+            case 'pickWorkspaceFile': {
+                if (!handlers.pickWorkspaceFile) throw fixtureError('unsupported_method', 'pickWorkspaceFile is not installed.');
+                if (!PluginUiPickWorkspaceFileRequestV1Schema.safeParse(message.payload).success) {
+                    throw fixtureError('invalid_payload', 'pickWorkspaceFile payload is invalid.');
+                }
+                return PluginUiPickWorkspaceFileResultV1Schema.parse(await handlers.pickWorkspaceFile(signal));
+            }
+            case 'deviceState': {
+                if (!handlers.deviceState) throw fixtureError('unsupported_method', 'deviceState is not installed.');
+                const payload = PluginUiDeviceStateRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'deviceState payload is invalid.');
+                return PluginUiDeviceStateResultV1Schema.parse(await handlers.deviceState(payload.data, signal));
+            }
+            case 'setUnsavedChanges': {
+                if (!handlers.setUnsavedChanges) throw fixtureError('unsupported_method', 'setUnsavedChanges is not installed.');
+                const payload = PluginUiSetUnsavedChangesRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'setUnsavedChanges payload is invalid.');
+                await handlers.setUnsavedChanges({ isDirty: payload.data.isDirty, signal });
+                return undefined;
+            }
             case 'replacePageLocation': {
                 if (!handlers.replacePageLocation) throw fixtureError('unsupported_method', 'replacePageLocation is not installed.');
                 const payload = PluginUiReplacePageLocationRequestV1Schema.safeParse(message.payload);
@@ -1616,10 +1813,26 @@ async function createPluginUiTestkitInternal<TSurface>(
                     ...(payload.data.backLocation === undefined
                         ? {}
                         : { backLocation: payload.data.backLocation }),
+                    ...(payload.data.preserveUnsavedChanges === undefined ? {} : { preserveUnsavedChanges: payload.data.preserveUnsavedChanges }),
+                    ...(payload.data.view === undefined ? {} : { view: payload.data.view }),
                     signal,
                 });
                 if (typeof settled !== 'string') throw fixtureError('invalid_payload', 'replacePageLocation must resolve the settled location.');
                 return { subPath: settled };
+            }
+            case 'setPageNavigation': {
+                if (!handlers.setPageNavigation) throw fixtureError('unsupported_method', 'setPageNavigation is not installed.');
+                const payload = PluginUiSetPageNavigationRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'setPageNavigation payload is invalid.');
+                await handlers.setPageNavigation({ navigation: payload.data.navigation, signal });
+                return undefined;
+            }
+            case 'openResource': {
+                if (!handlers.openResource) throw fixtureError('unsupported_method', 'openResource is not installed.');
+                const payload = PluginUiOpenResourceIntentV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'openResource payload is invalid.');
+                await handlers.openResource({ resource: payload.data, signal });
+                return undefined;
             }
             case 'openExternalLink': {
                 if (!handlers.openExternalLink) throw fixtureError('unsupported_method', 'openExternalLink is not installed.');
@@ -1641,6 +1854,8 @@ async function createPluginUiTestkitInternal<TSurface>(
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
             case 'watchContext':
+            case 'watchCurrentUiAction':
+            case 'watchPresence':
             case 'watchEntityDragDrop':
             case 'watchResource':
             case 'watchComposer':
@@ -1676,6 +1891,25 @@ async function createPluginUiTestkitInternal<TSurface>(
             assertActive();
             let establishment: JsonValue | undefined;
             switch (message.method) {
+                case 'actionControl': {
+                    if (!handlers.actionControl) throw fixtureError('unsupported_method', 'actionControl is not installed.');
+                    const parsed = PluginUiActionControlRequestV1Schema.safeParse(message.payload);
+                    if (!parsed.success || parsed.data.kind !== 'bind' || parsed.data.subscriptionId !== message.subscriptionId) {
+                        throw fixtureError('invalid_payload', 'Action control binding is invalid.');
+                    }
+                    const provisional: ComposerHostResource = { method: 'actionControl', controller };
+                    composerHostResources.set(message.subscriptionId, provisional);
+                    const release = readComposerHostResourceRelease(await handlers.actionControl({ request: parsed.data,
+                        signal: controller.signal, publish: event => publishActionControlEvent(message.subscriptionId, controller, event) }));
+                    const resource: ComposerHostResource = { ...provisional, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) {
+                        if (composerHostResources.get(message.subscriptionId)?.controller === controller) composerHostResources.delete(message.subscriptionId);
+                        await retireComposerHostResource(resource, 'aborted');
+                        return;
+                    }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    break;
+                }
                 case 'watchEntityDragDrop': {
                     if (!handlers.watchEntityDragDrop) throw fixtureError('unsupported_method', 'watchEntityDragDrop is not installed.');
                     const payload = PluginUiWatchEntityDragDropRequestV1Schema.parse(message.payload);
@@ -1687,6 +1921,44 @@ async function createPluginUiTestkitInternal<TSurface>(
                     composerHostResources.set(message.subscriptionId, resource);
                     break;
                 }
+                case 'watchPresence': {
+                    if (!handlers.watchPresence) throw fixtureError('unsupported_method', 'watchPresence is not installed.');
+                    const request = PluginUiWatchPresenceRequestV1Schema.parse({
+                        ...requireRecord(message.payload, 'watchPresence payload'),
+                        subscriptionId: message.subscriptionId,
+                    });
+                    const release = readComposerHostResourceRelease(await handlers.watchPresence({ request, signal: controller.signal, publish: state => {
+                        if (!controller.signal.aborted && active) emit({ wireVersion: 1, kind: 'subscription', identity, subscriptionId: message.subscriptionId, event: PluginUiPresenceSnapshotV1Schema.parse(state) });
+                    } }));
+                    const resource: ComposerHostResource = { method: 'watchPresence', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) { await retireComposerHostResource(resource, 'aborted'); return; }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    establishment = { subscriptionId: request.subscriptionId };
+                    break;
+                }
+                case 'watchCurrentUiAction': {
+                    if (!handlers.watchCurrentUiAction) throw fixtureError('unsupported_method', 'watchCurrentUiAction is not installed.');
+                    const release = await handlers.watchCurrentUiAction({
+                        signal: controller.signal,
+                        publish: event => {
+                            if (controller.signal.aborted || !active) return;
+                            emit({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity,
+                                subscriptionId: message.subscriptionId,
+                                event: PluginUiCurrentUiActionResultV1Schema.parse(event),
+                            });
+                        },
+                    });
+                    const resource: ComposerHostResource = { method: 'watchCurrentUiAction', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) {
+                        await retireComposerHostResource(resource, 'aborted');
+                        return;
+                    }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    break;
+                }
                 case 'watchContext':
                     contextSubscriptions.add(message.subscriptionId);
                     break;
@@ -1695,13 +1967,23 @@ async function createPluginUiTestkitInternal<TSurface>(
                         throw fixtureError('unsupported_method', 'watchResource is not installed.');
                     }
                     const payload = requireRecord(message.payload, 'watchResource payload');
-                    const resource = readResourceReference(payload.resource, 'resource');
-                    const watch = await handlers.watchResource({ resource, signal: controller.signal });
+                    const resource = PluginUiResourceSubscriptionTargetV1Schema.parse(payload.resource);
+                    const selectedActionInput = message.targetedOperation === undefined || message.selectedActionInput === undefined
+                        ? undefined : readActiveSelectedInput({ operation: message.targetedOperation, result: message.selectedActionInput }, false);
+                    if (selectedActionInput === null) {
+                        throw fixtureError('invalid_payload', 'watchResource selected Action input is not active.');
+                    }
+                    const watch = await handlers.watchResource({ resource,
+                        ...(payload.input === undefined ? {} : { input: payload.input }),
+                        ...(selectedActionInput === undefined ? {} : { selectedActionInput }),
+                        signal: controller.signal,
+                    });
                     if (controller.signal.aborted) return;
                     resourceSubscriptions.set(message.subscriptionId, { resource, controller });
                     establishment = {
                         subscriptionId: message.subscriptionId,
-                        digest: PluginUiArtifactDigestV1Schema.parse(watch.digest),
+                        ...(typeof resource !== 'string' && 'readAuthority' in resource ? {}
+                            : { digest: PluginUiArtifactDigestV1Schema.parse(watch.digest) }),
                     };
                     break;
                 }
@@ -1734,7 +2016,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                     }
                     const payload = PluginUiWatchSessionRequestV1Schema.safeParse(message.payload);
                     if (!payload.success) throw fixtureError('invalid_payload', 'watchSession payload is invalid.');
-                    await handlers.watchSession({ sessionId: payload.data.sessionId, signal: controller.signal });
+                    await handlers.watchSession({ ...payload.data, signal: controller.signal });
                     if (controller.signal.aborted) return;
                     sessionSubscriptions.set(message.subscriptionId, payload.data.sessionId);
                     break;
@@ -1783,6 +2065,9 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const failure = readFixtureHostFailure(error, 'A plugin UI test host subscription failed.');
                 sendFailure(message, failure);
             }
+            if (message.method === 'actionControl' && composerHostResources.get(message.subscriptionId)?.controller === controller) {
+                await disposeComposerHostResource(message.subscriptionId, 'subscription_failed');
+            }
         } finally {
             activeRequests.delete(message.requestId);
         }
@@ -1801,9 +2086,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 void retireInternal('invalid_negotiation', true);
                 return;
             }
-            const apiVersion = isPluginUiHostApiVersionCompatibleV1(message.apiRange)
-                ? PLUGIN_UI_HOST_API_VERSION_V1
-                : null;
+            const apiVersion = resolvePluginUiHostApiVersionV1(message.apiRange);
             if (!apiVersion) {
                 emit({
                     wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
@@ -1814,7 +2097,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 void retireInternal('incompatible_api_version', true);
                 return;
             }
-            const negotiatedMethods = methods;
+            const negotiatedMethods = methods.filter(method => isPluginUiHostMethodSupportedInVersionV1(method, apiVersion));
             negotiated = true;
             negotiatedApiVersion = apiVersion;
             emit({
@@ -1981,6 +2264,25 @@ async function createPluginUiTestkitInternal<TSurface>(
             await semanticMount.update(renderContext(renderedSurface, hostApi));
             assertActive();
             fixtureRevision += 1;
+        },
+        async updateLaunchInput(input: JsonValue | undefined) {
+            assertActive();
+            if (!semanticMount) throw fixtureError('stale_surface', 'The semantic surface mount is unavailable.');
+            launchInput = input === undefined ? undefined : PluginUiJsonValueV1Schema.parse(input);
+            await semanticMount.update(renderContext(renderedSurface, hostApi));
+            assertActive();
+            fixtureRevision += 1;
+        },
+        retireReadAuthority(resource: PluginUiReadAuthorityReference) {
+            assertActive();
+            const canonicalResource = PluginUiReadAuthorityReferenceV1Schema.parse(resource);
+            for (const [subscriptionId, subscription] of resourceSubscriptions) {
+                if (!sameReference(subscription.resource, canonicalResource, options.authorPlugin.id)) continue;
+                resourceSubscriptions.delete(subscriptionId);
+                subscription.controller.abort('read_authority_retired');
+                emit({ wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, kind: 'subscription', identity, subscriptionId,
+                    event: { version: 1, subscriptionId, kind: 'error', code: 'expired_resource', diagnostics: [] } });
+            }
         },
         invalidateResource(resource: PluginUiResourceReference, digest: string) {
             assertActive();

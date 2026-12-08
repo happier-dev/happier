@@ -1,10 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { describe, expect, it, vi } from 'vitest';
-import * as canonicalBase64 from '../../crypto/base64.js';
 import { projectSessionMetadataForWire } from './terminalMetadata.js';
+import { readSessionTitleInMetadata } from './sessionTitle.js';
 import { readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { z } from 'zod/mini';
-import { writeSessionWorkStateV1ToMetadata } from '../work/state/sessionWorkStateV1.js';
+import { SessionWorkStateItemV1Schema, writeSessionWorkStateV1ToMetadata, type SessionWorkStateItemV1 } from '../work/state/sessionWorkStateV1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 
@@ -62,16 +62,69 @@ import {
   sealSessionOwnerMetadataEnvelopeV1,
   sealSessionOwnerMetadataV1,
   validateSessionOwnerMetadataEnvelopeForAccountModeV1,
-  withSessionOwnerMetadataCiphertextValidationReuseV1,
+  validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
 } from './sessionMetadataEnvelopesV1.js';
 
 describe('metadata schema consumer contracts', () => {
+  it('projects the same title for recipients of a 0.2 name-only Session', () => {
+    const metadata = { name: 'Retained Session title' };
+    expect(projectSessionSharedMetadataV1({ metadata, sourceMetadataLayoutVersion: 0 }).summary?.text)
+      .toBe(readSessionTitleInMetadata(metadata));
+    const summary = { text: 'Current title', updatedAt: 12 };
+    expect(projectSessionSharedMetadataV1({
+      metadata: { ...metadata, summary }, sourceMetadataLayoutVersion: 0,
+    }).summary).toEqual(summary);
+  });
+
+  it('keeps the template draft reference solely in the owner metadata projection', () => {
+    const templateDraftRef = { serverId: 'home', artifactId: '7e23f798-230a-42f3-931f-e38b20736333' };
+    const metadata = { work: { templateDraftRef } };
+    const created = createSessionOwnerMetadataV1({ metadata });
+    expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { templateDraftRef } } });
+    if (!created.ok) throw new Error('Template draft reference rejected');
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    expect(sharedMetadata).not.toHaveProperty('work');
+    expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: created.ownerMetadata })).toMatchObject(metadata);
+  });
+  it('round-trips retry progress only through shared metadata and clears it without owner residue', () => {
+    const progress = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' };
+    const metadata = { sessionTurnProgressV1: progress };
+    const created = createSessionOwnerMetadataV1({ metadata });
+    expect(created).toEqual({ ok: true, ownerMetadata: { v: 1 } });
+    if (!created.ok) throw new Error('Retry progress rejected');
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    expect(sharedMetadata).toEqual({ v: 1, sessionTurnProgressV1: progress });
+    expect(SessionSharedMetadataV1Schema.safeParse(sharedMetadata).success).toBe(true);
+    expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: created.ownerMetadata }))
+      .toMatchObject(metadata);
+    expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: created.ownerMetadata }))
+      .not.toHaveProperty('sessionTurnProgressV1');
+    expect(projectSessionSharedMetadataV1({ metadata: {} })).toEqual({ v: 1 });
+    for (const invalid of [{ ...progress, message: 'private' }, { ...progress, attempt: 0 },
+      { ...progress, attempt: Number.MAX_SAFE_INTEGER + 1 }, { ...progress, reason: 'provider_message' }]) {
+      expect(SessionSharedMetadataV1Schema.safeParse({ v: 1, sessionTurnProgressV1: invalid }).success).toBe(false);
+      expect(projectSessionSharedMetadataV1({ metadata: { sessionTurnProgressV1: invalid } }))
+        .not.toHaveProperty('sessionTurnProgressV1');
+    }
+  });
+  it('retains the last MCP failure facts privately across Session resume', () => {
+    const metadata = { mcpCapabilityNoticeV1: { v: 1, items: [
+      { kind: 'mcp_server', itemId: 'linear', name: 'Linear', code: 'missing_value_ref', detail: 'env:LINEAR_API_KEY' },
+    ] } };
+    const created = createSessionOwnerMetadataV1({ metadata });
+    expect(created).toMatchObject({ ok: true, ownerMetadata: { runtime: metadata } });
+    if (!created.ok) throw new Error('MCP notice facts rejected');
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    expect(sharedMetadata).not.toHaveProperty('mcpCapabilityNoticeV1');
+    expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: created.ownerMetadata }))
+      .toMatchObject(metadata);
+  });
   it('round-trips native work-state source bookkeeping through the private owner envelope', () => {
     const source = 'plugin-agent/acme.native-runtime-proof/agent/tasks';
     const metadata = writeSessionWorkStateV1ToMetadata({}, {
       v: 1, backendId: 'acme.native-runtime-proof/agent', updatedAt: 1,
       items: [{ id: 'task:fixture', kind: 'task', origin: 'vendor', status: 'active',
-        title: 'Fixture task', updatedAt: 1, providerData: { correlation: 'native-task' } }],
+        title: 'Fixture task', updatedAt: 1, startedSeq: 3, completedSeq: 8, providerData: { correlation: 'native-task' } }],
       sourceTruncations: { [source]: { reason: 'provider_limit', sourceReason: 'byteLimit' } },
       truncated: { reason: 'provider_limit', sourceReason: 'byteLimit' },
     });
@@ -85,6 +138,26 @@ describe('metadata schema consumer contracts', () => {
     expect(SessionOwnerMetadataV1Schema.safeParse({ ...created.ownerMetadata,
       work: { ...created.ownerMetadata.work,
         sessionWorkStateV1: { ...metadata.sessionWorkStateV1, undeclaredAuthority: true } } })).toMatchObject({ success: false });
+  });
+  it('stores every field of the work-state item shape through the private owner envelope', () => {
+    // Required<> makes this fixture stop compiling when the work-state owner gains a field, and
+    // the envelope must then accept it: the stored form may not drift from the item shape.
+    const item: Required<SessionWorkStateItemV1> = {
+      id: 'todo:fixture', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Fixture step',
+      summary: 'Summary', backendId: 'agent', agentId: 'agent', vendorRef: 'vendor-1', order: 0,
+      parentId: 'todo:parent', priority: 'high', progress: 1, statusReason: 'interrupted',
+      goalCapabilities: { canEdit: true, canStop: true, canClear: true }, tokenBudget: 10, tokensUsed: 2,
+      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3,
+    };
+    const shapeKeys = Object.keys(SessionWorkStateItemV1Schema.shape).sort();
+    expect(Object.keys(item).sort()).toEqual(shapeKeys);
+    const metadata = writeSessionWorkStateV1ToMetadata({}, {
+      v: 1, backendId: 'agent', updatedAt: 3, items: [item], primaryItemId: item.id,
+    });
+    const created = createSessionOwnerMetadataV1({ metadata });
+    expect(created, created.ok ? '' : created.unsupportedFields.join(', ')).toMatchObject({ ok: true });
+    if (!created.ok) throw new Error('work-state item shape rejected');
+    expect(created.ownerMetadata.work?.sessionWorkStateV1?.items[0]).toEqual(item);
   });
   it('round-trips both selections and pending apply markers without a local item cap', () => {
     const selection = { v: 1 as const, managedServersEnabled: true,
@@ -137,7 +210,7 @@ describe('metadata schema consumer contracts', () => {
     if (!created.ok) throw new Error('Voice provider conversation state rejected');
     const envelope = accountMode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
-      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata',
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
         material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
     expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: metadata } });
@@ -194,6 +267,7 @@ describe('metadata schema consumer contracts', () => {
     expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { voicePreference } } });
     if (!created.ok) throw new Error('Preference rejected');
     const envelope = accountMode === 'plain' ? { t: 'plain', v: created.ownerMetadata } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_owner_metadata', material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -205,6 +279,7 @@ describe('metadata schema consumer contracts', () => {
       sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep notes', memoryDocRef: { kind: 'doc', artifactId: 'legacy-doc' } } };
     const stored = { v: 1, work: privateWork };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: stored } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_owner_metadata', material: material(7), payload: stored, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -309,7 +384,7 @@ describe('Bot identity metadata', () => {
 
   it('opens additive encrypted Bot work without losing the private memory baseline', () => {
     const ownerMetadata = { v: 1, work: { bot: { kind: 'bot', future: true }, memoryEnabled: false, future: true } };
-    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata',
+    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
       material: material(7), payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: material(7), envelope });
     expect(opened).toEqual({ ok: true, ownerMetadata: { v: 1, work: { bot: { kind: 'bot' }, memoryEnabled: false } } });
@@ -363,7 +438,7 @@ describe('session role owner metadata', () => {
     const ownerMetadata = { v: 1, work: { authoringOriginV1: { ...authoringOriginV1, future: true,
       workspace: { ...authoringOriginV1.workspace, future: true } } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope,
@@ -387,7 +462,7 @@ describe('session role owner metadata', () => {
     const sessionRolesV1 = { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Keep stored role notes' };
     const ownerMetadata = { v: 1, work: { sessionRolesV1: { ...sessionRolesV1, future: true } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     if (accountMode === 'plain') expect(parseSessionOwnerMetadataEnvelopeV1(JSON.stringify(envelope)))
@@ -908,61 +983,25 @@ describe('session metadata privacy envelopes v1', () => {
     }
   });
 
-  it('reuses only canonical envelope proofs and restores validation after nested or throwing reads', () => {
-    const ciphertext = 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==';
-    const retained = SessionOwnerMetadataEnvelopeV1Schema.parse({ t: 'encrypted', c: ciphertext });
-    if (retained.t !== 'encrypted') throw new Error('Expected encrypted owner fixture');
-    const validate = vi.spyOn(canonicalBase64, 'readCanonicalPaddedBase64DecodedLength');
-    const read = (envelope: unknown) => SessionOwnerMetadataEnvelopeV1Schema.safeParse(envelope);
-    try {
-      withSessionOwnerMetadataCiphertextValidationReuseV1([retained], () => {
-        expect(read({ ...retained }).success).toBe(true);
-        expect(read({ ...retained, unexpectedAuthority: true }).success).toBe(false);
-        withSessionOwnerMetadataCiphertextValidationReuseV1([], () => expect(read({ ...retained }).success).toBe(true));
-      });
-      expect(validate).not.toHaveBeenCalled();
-      // A raw lookalike cannot seed a proof, even when its c bytes are valid.
-      withSessionOwnerMetadataCiphertextValidationReuseV1([{ ...retained }], () => expect(read({ ...retained }).success).toBe(true));
-      expect(validate).toHaveBeenCalled();
-      validate.mockClear();
-      retained.c = `${ciphertext}\n`;
-      withSessionOwnerMetadataCiphertextValidationReuseV1([retained], () => expect(read(retained).success).toBe(false));
-      expect(validate).toHaveBeenCalledWith(retained.c);
-      retained.c = ciphertext;
-      validate.mockClear();
-      expect(() => withSessionOwnerMetadataCiphertextValidationReuseV1([retained], () => {
-        expect(read(retained).success).toBe(true);
-        throw new Error('Abort synchronous parse');
-      })).toThrow('Abort synchronous parse');
-      expect(validate).not.toHaveBeenCalled();
-      expect(read({ ...retained }).success).toBe(true);
-      expect(validate).toHaveBeenCalled();
-    } finally { validate.mockRestore(); }
-  });
 
-  it('carries ciphertext validation through Account-mode checks and subsequent schema reads', () => {
+  it('carries an admitted envelope through Account-mode checks without reparsing it', () => {
     const ciphertext = 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==';
-    // Observe the actual payload scan without replacing any validation logic.
-    const scan = vi.spyOn(String.prototype, 'charCodeAt');
-    try {
-      const parsed = parseSessionOwnerMetadataEnvelopeV1(JSON.stringify({ t: 'encrypted', c: ciphertext }));
-      const admitted = validateSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode: 'e2ee', envelope: parsed });
-      expect(admitted.ok).toBe(true);
-      if (!admitted.ok) throw new Error('Expected admitted encrypted envelope');
-      const reread = SessionOwnerMetadataEnvelopeV1Schema.parse(admitted.envelope);
-      expect(reread).toEqual(parsed);
-      expect(scan.mock.contexts.filter(value => value === ciphertext).length).toBe(ciphertext.length - 2);
-      expect(validateSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode: 'plain', envelope: reread }))
-        .toEqual({ ok: false, reason: 'account_mode_mismatch' });
-      // Proof is tied to the exact parsed object and bytes, never an arbitrary lookalike.
-      scan.mockClear();
-      expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse({ ...reread }).success).toBe(true);
-      expect(scan.mock.contexts.filter(value => value === ciphertext).length).toBe(ciphertext.length - 2);
-      if (reread.t !== 'encrypted') throw new Error('Expected encrypted envelope');
-      reread.c = `${ciphertext}\n`;
-      expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse(reread).success).toBe(false);
-      expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse({ ...admitted.envelope, forgedAuthority: true }).success).toBe(false);
-    } finally { scan.mockRestore(); }
+    const parsed = parseSessionOwnerMetadataEnvelopeV1(JSON.stringify({ t: 'encrypted', c: ciphertext }));
+    if (!parsed) throw new Error('Expected parsed owner envelope');
+    const admitted = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode: 'e2ee', envelope: parsed });
+    expect(admitted.ok).toBe(true);
+    if (!admitted.ok) throw new Error('Expected admitted encrypted envelope');
+    const reread = admitted.envelope;
+    expect(reread).toBe(parsed);
+    expect(validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode: 'plain', envelope: reread }))
+      .toEqual({ ok: false, reason: 'account_mode_mismatch' });
+    // A new external input still receives complete strict admission.
+    expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse({ ...reread }).success).toBe(true);
+    if (reread.t !== 'encrypted') throw new Error('Expected encrypted envelope');
+    reread.c = `${ciphertext}\n`;
+    expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse(reread).success).toBe(false);
+    expect(SessionOwnerMetadataEnvelopeV1Schema.safeParse({ ...admitted.envelope, forgedAuthority: true }).success).toBe(false);
+
   });
 
   it.each(['plain', 'e2ee'] as const)('round-trips a Replay seed above the old field clamp through an admitted %s envelope', (accountMode) => {
@@ -1134,7 +1173,7 @@ describe('session metadata privacy envelopes v1', () => {
           ...ownerMetadata.runtime.agentRuntimeCapabilitiesV1,
           sessionCapabilities: {
             ...ownerMetadata.runtime.agentRuntimeCapabilitiesV1.sessionCapabilities,
-            usageLimitRecovery: { checkNow: 'supported' },
+            usageLimitRecovery: { checkNow: 'supported', undeclaredOperation: 'supported' },
           },
         },
       },
@@ -1158,6 +1197,34 @@ describe('session metadata privacy envelopes v1', () => {
       });
       expect(projected.agentRuntimeCapabilitiesV1?.sessionCapabilities?.usageReporting).toBe(usageReporting);
     }
+  });
+
+  it('preserves opened-runtime compaction and usage recovery through the owner envelope', () => {
+    const publish = (compaction: unknown) => createSessionOwnerMetadataV1({ metadata: {
+      agentRuntimeCapabilitiesV1: { sessionCapabilities: {
+        sessionListing: 'unsupported',
+        sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+        sessionRollback: { conversation: 'unsupported' },
+        usageLimitRecovery: { checkNow: 'supported' },
+        compaction,
+      } },
+    } });
+    for (const compaction of [
+      { events: true, manual: true, idle: { mode: 'host', defaultEnabled: true, defaultMinContextTokens: 200000 } },
+      { events: true, idle: { mode: 'native', defaultEnabled: true, defaultMinContextTokens: 200000, nativeHonorsMinimum: true } },
+      null,
+    ]) {
+      const created = publish(compaction);
+      expect(created.ok).toBe(true);
+      if (!created.ok) throw new Error('Runtime publication rejected');
+      const projected = projectSessionOwnerCompatibilityViewV1({
+        sharedMetadata: projectSessionSharedMetadataV1({ metadata: {} }), ownerMetadata: created.ownerMetadata,
+      });
+      expect(projected.agentRuntimeCapabilitiesV1?.sessionCapabilities?.compaction).toEqual(compaction);
+      expect(projected.agentRuntimeCapabilitiesV1?.sessionCapabilities?.usageLimitRecovery).toEqual({ checkNow: 'supported' });
+    }
+    expect(publish({ manual: 'supported' }).ok).toBe(false);
+    expect(publish({ events: true, idle: { mode: 'native', defaultEnabled: true, defaultMinContextTokens: 200000 } }).ok).toBe(false);
   });
 
   it('uses Account mode, independently of Session mode, as owner-envelope authority', () => {
@@ -1362,7 +1429,10 @@ describe('session metadata privacy envelopes v1', () => {
       .toEqual(ownerPatch);
     expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, projectKey: 'accepted-project' }))
       .toEqual({ ...ownerPatch, projectKey: 'accepted-project' });
-    for (const projectKey of ['', '  ', null]) {
+    // `null` is the owner's "in no Project" classification.
+    expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, projectKey: null }))
+      .toEqual({ ...ownerPatch, projectKey: null });
+    for (const projectKey of ['', '  ']) {
       expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...ownerPatch, projectKey }).success).toBe(false);
     }
     expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...sharedEditorPatch, projectKey: 'accepted-project' }).success)
@@ -1991,7 +2061,7 @@ describe('session metadata privacy envelopes v1', () => {
     }).success).toBe(false);
   });
 
-  it('rejects a shared public Agent-state projection with more than 2,048 completion facts', () => {
+  it('preserves completion facts beyond the former local projection cap', () => {
     const completedRequests = Object.fromEntries(
       Array.from({ length: 2_049 }, (_, index) => [
         `request-${index}`,
@@ -2004,10 +2074,26 @@ describe('session metadata privacy envelopes v1', () => {
       ]),
     );
 
-    expect(SessionSharedMetadataV1Schema.safeParse({
-      v: 1,
-      publicAgentState: { completedRequests },
-    }).success).toBe(false);
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata: {}, agentState: { completedRequests } });
+    expect(sharedMetadata.publicAgentState?.completedRequests).toEqual(completedRequests);
+    expect(SessionSharedMetadataV1Schema.parse(sharedMetadata).publicAgentState?.completedRequests)
+      .toEqual(completedRequests);
+  });
+
+  it('preserves a valid shared summary beyond the former local text cap', () => {
+    const summary = { text: 's'.repeat(2_049), updatedAt: 1 };
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata: { summary } });
+    expect(sharedMetadata.summary).toEqual(summary);
+    expect(SessionSharedMetadataV1Schema.parse(sharedMetadata).summary).toEqual(summary);
+  });
+
+  it('admits a valid tuple ciphertext beyond the former local envelope cap', () => {
+    const ciphertext = 's'.repeat(10_000_001);
+    const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
+    const tuple = SessionMetadataEnvelopeTupleV1Schema.parse({ metadataLayoutVersion: 1,
+      sharedMetadata: { ciphertext, version: 1 }, ownerMetadata,
+      agentState: { ciphertext: null, version: 0 } });
+    expect(tuple.sharedMetadata.ciphertext).toBe(ciphertext);
   });
 
   it('allowlists only recipient-safe title, Agent presentation, operation presentation, and transcript completion facts', () => {
@@ -3815,6 +3901,23 @@ describe('session metadata privacy envelopes v1', () => {
     });
   });
 
+  it('opens and seals current owner metadata under the Account write policy with current-root-only custody', () => {
+    const material = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) };
+    const predecessor = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8), contentRoot: material.contentRoot };
+    const ownerMetadata = { v: 1 as const, workspace: { name: 'Private name' } };
+    const randomBytes = (length: number) => new Uint8Array(length).fill(4);
+    const current = sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: predecessor,
+      payload: ownerMetadata, randomBytes, writeRule: 'current' });
+    const envelope = { t: 'encrypted' as const, c: current };
+    const open = (input: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: input, material });
+    expect(open(envelope)).toEqual({ ok: true, ownerMetadata });
+    expect(sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes, accountScopedWriteV2At: 1 })).toEqual(envelope);
+
+    const retained = sealSessionOwnerMetadataEnvelopeV1({ material: predecessor, ownerMetadata, randomBytes });
+    expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: retained, material: predecessor })).toEqual({ ok: true, ownerMetadata });
+    expect(open(retained)).toEqual({ ok: false, reason: 'invalid_ciphertext' });
+  });
+
   it('domain-seals owner metadata, rejects wrong keys/kinds, and rewraps for account-key rotation', () => {
     const oldMaterial = material(7);
     const newMaterial = material(8);
@@ -3849,6 +3952,7 @@ describe('session metadata privacy envelopes v1', () => {
     })).toBeNull();
 
     const wrongDomainCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_first_intent',
       material: oldMaterial,
       payload: ownerMetadata,

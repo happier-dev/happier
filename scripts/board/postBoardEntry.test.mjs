@@ -1,0 +1,503 @@
+// @happier-test-preparation source-condition
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import { postBoardEntry } from './postBoardEntry.mjs';
+
+const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
+const run = promisify(execFile);
+const header = '# Coordination board\r\n\r\n';
+const oldPost = '### 2026-10-30 12:00 UTC — Lane A → Lane B — RESULT — old\r\nOlder café.\r\n';
+const newPost = '### 2026-10-31 12:00 UTC — recent\r\nRecent body.\r\n';
+
+test('rejects forbidden NEW heading types and broadcasts without changing historical entries', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  for (const [addressee, type] of [['Coordination', 'FYI'], ['Coordination', 'INFO'], ['Coordination', 'ACK'], ['LANE-A', 'RESULT'], ['ALL leads', 'RESULT'], ['Coordination, ALL leads', 'ASK']]) {
+    await fs.writeFile(entryFile, `### 2026-11-02 12:00 UTC — Writer → ${addressee} — ${type} — subject\nBody\n`);
+    await assert.rejects(run(process.execPath, [writer, board, entryFile]), (error) => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stderr.trim().split('\n').length, 1);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(board), before);
+  }
+});
+
+test('accepts every allowed type, unrestricted body length, and duplicate posts', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  for (const type of ['CLAIM', 'ASK', 'URGENT', 'RULING', 'HOLD']) {
+    const addressee = ['URGENT', 'RULING', 'HOLD'].includes(type) ? 'ALL leads' : 'LANE-A';
+    const entry = `### 2026-11-02 12:00 UTC — Writer → ${addressee} — ${type} — ${'long subject '.repeat(20)}\n${addressee === 'ALL leads' ? 'affects: all\n' : ''}${'body '.repeat(10000)}\n`;
+    await fs.writeFile(entryFile, entry);
+    await postBoardEntry(board, entryFile);
+    await postBoardEntry(board, entryFile);
+    assert.equal((await fs.readFile(board, 'utf8')).split(entry).length - 1, 2);
+  }
+});
+
+test('accepts a directed informational rolling verdict without an action addressee', async t => {
+  const { board, entryFile } = await fixture(t);
+  const entry = '### 2026-11-02 12:00 UTC — P03-COMMIT-CHECKS → P03 ORCH, Systemic — INFO — Rolling app checks at abcdef12345\n'
+    + '\n- Exact app round completed.\n';
+  await fs.writeFile(entryFile, entry);
+  await postBoardEntry(board, entryFile);
+  assert.ok((await fs.readFile(board, 'utf8')).includes(entry));
+});
+
+test('a rolling verdict key is published only once, including after rotation', async t => {
+  const { directory, board, entryFile } = await fixture(t);
+  const entry = (time, kind, digest) => `### 2026-11-02 ${time} UTC — P03-COMMIT-CHECKS → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
+  const repeated = path.join(directory, 'repeated.md');
+  const same = 'a'.repeat(64);
+  await fs.writeFile(entryFile, entry('12:00', 'HOLD', same));
+  await fs.writeFile(repeated, entry('13:00', 'INFO', same));
+  await Promise.all([postBoardEntry(board, entryFile), postBoardEntry(board, repeated)]);
+  assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
+  await fs.writeFile(entryFile, entry('14:00', 'INFO', 'b'.repeat(64)));
+  await postBoardEntry(board, entryFile, { rotateBefore: '2026-11-02T13:30:00Z' });
+  await postBoardEntry(board, repeated);
+  assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
+});
+
+async function fixture(t, contents = header + newPost + oldPost) {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'board-writer-'));
+  const previousCwd = process.cwd();
+  process.chdir(directory);
+  t.after(() => process.chdir(previousCwd));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const board = path.join(directory, 'HANDOFF.md');
+  const entryFile = path.join(directory, 'entry.md');
+  await fs.writeFile(board, contents);
+  await fs.writeFile(entryFile, '### 2026-10-31 13:00 UTC — Writer → LANE-A — ASK — added\nNew body.\n\n');
+  return { directory, board, entryFile };
+}
+
+test('refuses a short temporary write and preserves the current board', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const writeFile = fs.writeFile.bind(fs);
+  // The filesystem is the boundary: simulate a capped write, keeping all domain logic real.
+  t.mock.method(fs, 'writeFile', (target, bytes, options) => writeFile(
+    target, String(target).endsWith('.tmp') ? bytes.subarray(0, 10) : bytes, options,
+  ));
+  await assert.rejects(postBoardEntry(board, entryFile), /shrink/i);
+  assert.deepEqual(await fs.readFile(board), before);
+  assert.equal((await fs.readdir(path.dirname(board))).some((name) => name.endsWith('.tmp')), false);
+});
+
+function startWriter(board, entryFile) {
+  const child = spawn(process.execPath, [writer, board, entryFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  let notifyWait;
+  let rejectWait;
+  const waiting = new Promise((resolve, reject) => { notifyWait = resolve; rejectWait = reject; });
+  waiting.catch(() => {});
+  child.stderr.on('data', (bytes) => {
+    output += bytes.toString();
+    if (output.includes('Waiting for board lock')) notifyWait();
+  });
+  child.stdout.resume();
+  const done = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => {
+      rejectWait(new Error('Writer exited without waiting for the held lock'));
+      if (code === 0) resolve();
+      else reject(new Error(`Writer exit ${code}: ${output}`));
+    });
+  });
+  return { waiting, done, child };
+}
+
+test('two concurrent processes reread under the lock and both entries land', async (t) => {
+  const { directory, board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const secondEntry = path.join(directory, 'second.md');
+  await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — ASK — second\nSecond body.\n\n');
+  const lock = `${board}.lock`;
+  await fs.mkdir(lock);
+  const holder = path.join(lock, 'test-holder.json');
+  await fs.writeFile(holder, JSON.stringify({ pid: process.pid, hostname: hostname() }));
+  const first = startWriter(board, entryFile);
+  const second = startWriter(board, secondEntry);
+  const holderPost = Buffer.from('### 2026-10-29 12:00 UTC — lock holder\nLatest locked write.\n');
+  try {
+    await Promise.all([first.waiting, second.waiting]);
+    assert.deepEqual(await fs.readFile(board), before);
+    await fs.appendFile(board, holderPost);
+  } finally {
+    await fs.rename(lock, `${lock}.released`);
+    await Promise.all([first.done, second.done]);
+  }
+  const entries = [await fs.readFile(entryFile), await fs.readFile(secondEntry)];
+  const actual = await fs.readFile(board);
+  const originalPosts = before.subarray(Buffer.byteLength(header));
+  const possibilities = [entries, entries.toReversed()].map(([a, b]) => Buffer.concat([
+    Buffer.from(header), a, b, originalPosts, holderPost,
+  ]));
+  assert.ok(possibilities.some((expected) => actual.equals(expected)));
+  assert.equal((await fs.readdir(directory)).includes(path.basename(lock)), false);
+});
+
+for (const format of ['directory', 'legacy PID file']) {
+  test(`two writers racing from the same base recover a dead ${format} holder and preserve both posts`, { timeout: 10000 }, async (t) => {
+    const { directory, board, entryFile } = await fixture(t);
+    const before = await fs.readFile(board);
+    // Use the PID of an actually exited process rather than guessing an unused PID.
+    const { stdout } = await run(process.execPath, ['-e', 'console.log(process.pid)']);
+    const lock = `${board}.lock`;
+    if (format === 'directory') {
+      await fs.mkdir(lock);
+      await fs.writeFile(path.join(lock, 'dead-holder.json'), JSON.stringify({ pid: Number(stdout.trim()), hostname: hostname() }));
+    } else {
+      await fs.writeFile(lock, stdout);
+    }
+    const secondEntry = path.join(directory, 'second.md');
+    await fs.writeFile(secondEntry, '### 2026-10-31 13:01 UTC — Writer → LANE-A — ASK — second\nSecond body.\n\n');
+    const writers = [startWriter(board, entryFile), startWriter(board, secondEntry)];
+    t.after(() => { for (const { child } of writers) child.kill(); });
+    await Promise.all(writers.map(({ done }) => done));
+    const entries = [await fs.readFile(entryFile), await fs.readFile(secondEntry)];
+    const actual = await fs.readFile(board);
+    assert.ok([entries, entries.toReversed()].some(([a, b]) => actual.equals(Buffer.concat([
+      Buffer.from(header), a, b, before.subarray(Buffer.byteLength(header)),
+    ]))));
+    assert.equal((await fs.readdir(directory)).includes(path.basename(lock)), false);
+  });
+}
+
+test('an unidentified legacy lock refuses publication without deleting the lock or board', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const lock = `${board}.lock`;
+  await fs.writeFile(lock, '');
+  await assert.rejects(postBoardEntry(board, entryFile), /no verifiable local holder/i);
+  assert.deepEqual(await fs.readFile(board), before);
+  assert.equal(await fs.readFile(lock, 'utf8'), '');
+});
+
+test('a waiting writer recovers when the live holder exits without releasing', { timeout: 10000 }, async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs/promises';
+    import { hostname } from 'node:os';
+    const lock = process.argv[1] + '.lock';
+    await fs.mkdir(lock);
+    await fs.writeFile(lock + '/exiting-holder.json', JSON.stringify({pid: process.pid, hostname: hostname()}));
+    process.stdin.resume();
+    process.stdout.write('ready');
+  `, board], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => holder.kill());
+  await once(holder.stdout, 'data');
+  const writer = startWriter(board, entryFile);
+  t.after(() => writer.child.kill());
+  await writer.waiting;
+  const exited = once(holder, 'exit');
+  holder.kill();
+  await exited;
+  await writer.done;
+  assert.ok((await fs.readFile(board)).includes(await fs.readFile(entryFile)));
+});
+
+test('same-size temporary heading corruption cannot drop an existing post', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const writeFile = fs.writeFile.bind(fs);
+  t.mock.method(fs, 'writeFile', (target, bytes, options) => {
+    if (!String(target).endsWith('.tmp')) return writeFile(target, bytes, options);
+    const output = Buffer.from(bytes);
+    output[output.indexOf(Buffer.from('### 2026-10-30'))] = 88;
+    return writeFile(target, output, options);
+  });
+  await assert.rejects(postBoardEntry(board, entryFile), /heading|byte verification/i);
+  assert.deepEqual(await fs.readFile(board), before);
+});
+
+test('a post arriving outside the lock before publication is preserved by refusing the stale write', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const arrival = Buffer.from('### 2026-11-01 07:25 UTC — outside writer\nKeep this post.\n');
+  const before = await fs.readFile(board);
+  const writeFile = fs.writeFile.bind(fs);
+  t.mock.method(fs, 'writeFile', async (target, bytes, options) => {
+    await writeFile(target, bytes, options);
+    if (String(target).endsWith('.tmp')) await fs.appendFile(board, arrival);
+  });
+  await assert.rejects(postBoardEntry(board, entryFile), /heading|changed/i);
+  assert.deepEqual(await fs.readFile(board), Buffer.concat([before, arrival]));
+});
+
+test('rotation archives the exact tail before trimming, preserving every byte', async (t) => {
+  const { directory, board, entryFile } = await fixture(t);
+  const entry = await fs.readFile(entryFile);
+  await run(process.execPath, [writer, board, entryFile, '--rotate-before=2026-10-31']);
+  const archive = path.join(directory, 'board-archive', 'HANDOFF-before-2026-10-31.md');
+  assert.ok((await fs.readdir(directory)).includes('board-archive'), 'rotation must create the archive');
+  const archived = await fs.readFile(archive);
+  assert.deepEqual(archived, Buffer.from(oldPost));
+  const retained = await fs.readFile(board);
+  assert.deepEqual(retained, Buffer.concat([Buffer.from(header), entry, Buffer.from(newPost)]));
+  assert.deepEqual(Buffer.concat([retained, archived]), Buffer.concat([
+    Buffer.from(header), entry, Buffer.from(newPost + oldPost),
+  ]));
+});
+
+test('an incomplete archive never trims the board and cannot be overwritten on retry', async (t) => {
+  const { directory, board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const writeFile = fs.writeFile.bind(fs);
+  // Simulate incomplete archive output at the real filesystem boundary.
+  t.mock.method(fs, 'writeFile', (target, bytes, options) => writeFile(
+    target, String(target).includes('board-archive') ? bytes.subarray(0, 5) : bytes, options,
+  ));
+  await assert.rejects(postBoardEntry(board, entryFile, { rotateBefore: '2026-10-31' }), /Archive size/);
+  assert.deepEqual(await fs.readFile(board), before);
+  const archive = path.join(directory, 'board-archive', 'HANDOFF-before-2026-10-31.md');
+  const incomplete = await fs.readFile(archive);
+  t.mock.restoreAll();
+  await assert.rejects(postBoardEntry(board, entryFile, { rotateBefore: '2026-10-31' }), { code: 'EEXIST' });
+  assert.deepEqual(await fs.readFile(archive), incomplete);
+  assert.deepEqual(await fs.readFile(board), before);
+});
+
+test('UTC timestamp rotation selects individual old posts even when newer posts follow them', async (t) => {
+  const boundary = '### 2026-10-31 12:30 UTC — boundary\nKeep exactly at cutoff.\n';
+  const oldSameDay = '### 2026-10-31 12:29 UTC — old today\nArchive café.\n';
+  const { directory, board, entryFile } = await fixture(t, header + oldSameDay + boundary + oldPost + newPost);
+  await run(process.execPath, [writer, board, entryFile, '--rotate-before=2026-10-31T12:30:00Z']);
+  const archives = await fs.readdir(path.join(directory, 'board-archive'));
+  assert.equal(archives.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(directory, 'board-archive', archives[0])), Buffer.from(oldSameDay + oldPost + newPost));
+  assert.deepEqual(await fs.readFile(board), Buffer.concat([
+    Buffer.from(header), await fs.readFile(entryFile), Buffer.from(boundary),
+  ]));
+});
+
+for (const corruption of ['heading', 'body']) {
+  test(`same-size archive ${corruption} corruption refuses rotation without changing the board`, async (t) => {
+    const { board, entryFile } = await fixture(t);
+    const before = await fs.readFile(board);
+    const writeFile = fs.writeFile.bind(fs);
+    t.mock.method(fs, 'writeFile', (target, bytes, options) => {
+      const output = Buffer.from(bytes);
+      if (String(target).includes('board-archive')) output[corruption === 'heading' ? 0 : output.length - 3] = 88;
+      return writeFile(target, output, options);
+    });
+    await assert.rejects(postBoardEntry(board, entryFile, { rotateBefore: '2026-10-31' }), /Archive .*verification/);
+    assert.deepEqual(await fs.readFile(board), before);
+  });
+}
+
+
+async function seed(directory, files) {
+  for (const [name, contents] of Object.entries(files)) {
+    const file = path.join(directory, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, contents);
+  }
+}
+
+async function post(f, heading) {
+  const entry = `### 2026-11-18 08:00 UTC — ${heading}\n${/ALL leads/.test(heading) ? 'affects: repo-dev\n' : ''}Body\n`;
+  await fs.writeFile(f.entryFile, entry);
+  return { entry, ...await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory }) };
+}
+
+async function refused(f, heading, message) {
+  const before = await fs.readFile(f.board);
+  await assert.rejects(post(f, heading), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, message, heading);
+    return true;
+  });
+  assert.deepEqual(await fs.readFile(f.board), before, 'a refused post never lands');
+}
+
+test('the Lane 12 handoff board is a read-only archive', async (t) => {
+  const f = await fixture(t);
+  const archive = path.join(f.directory, '.project/reviews/2026-10-02-lane12-replan/HANDOFF-OTHER-PROGRAMS.md');
+  await seed(f.directory, { '.project/reviews/2026-10-02-lane12-replan/HANDOFF-OTHER-PROGRAMS.md': header + oldPost });
+  const before = await fs.readFile(archive);
+  await assert.rejects(run(process.execPath, [writer, archive, f.entryFile], { cwd: f.directory }), (error) => {
+    assert.match(error.stderr, /read-only archive since 2026-11-18; post to \.project\/plans\/2026-10-26-implementation\/BOARD\.md/);
+    return true;
+  });
+  assert.deepEqual(await fs.readFile(archive), before);
+});
+
+test('refuses posts to ended lanes, naming a fresh successor, and drops ended names from mixed lists', async (t) => {
+  const f = await fixture(t, header
+    + '### 2026-11-18 07:00 UTC — VOICE-QA (fresh) → Voice ORCH — CLAIM — Voice QA matrix\nBody\n'
+    + '### 2026-11-18 06:00 UTC — VOICE-QA → Voice ORCH — CLAIM — Voice QA matrix\nBody\n' + oldPost);
+  await seed(f.directory, {
+    '.project/plans/program/o-voice/lanes/VOICE-QA.md': 'DONE — committed\n',
+    '.project/tmp/p03-perf-areas/STOPPED.md': 'BLOCKED-ended — no active run\n',
+    '.project/tmp/scratch/deep/reports/DEEP.md': 'DONE — scratch, not a report surface\n',
+    '.project/plans/program/lanes/ACTIVE.md': 'IN_PROGRESS\n',
+    '.project/tmp/WAITING.md': 'BLOCKED — waiting for input\n',
+    '.project/plans/program/briefs/NOT-A-REPORT.md': 'DONE\n',
+    '.project/tmp/program/node_modules/vendored/ACTIVE.md': 'DONE\n',
+    '.project/plans/program/briefs/DEEP-LANE-BRIEF.md': 'brief\n',
+  });
+  await refused(f, 'ACTIVE → VOICE-QA — ASK — matrix row', /VOICE-QA.*ended.*VOICE-QA \(fresh\)/);
+  await refused(f, 'ACTIVE → STOPPED, VOICE-QA — ASK — two ended', /ended.*route to a live owner/s);
+  const deep = await post(f, 'ACTIVE → DEEP — ASK — scratch reports are not report surfaces');
+  assert.doesNotMatch(deep.stderr, /ended/);
+  const { entry, stderr } = await post(f, 'ACTIVE → VOICE-QA, WAITING, STOPPED, NOT-A-REPORT, VOICE-QA (fresh) — ASK — route');
+  assert.match(stderr, /dropped ended addressee VOICE-QA.*VOICE-QA \(fresh\)/);
+  assert.match(stderr, /dropped ended addressee STOPPED/);
+  const board = await fs.readFile(f.board, 'utf8');
+  assert.ok(!board.includes(entry), 'the ended names do not land');
+  assert.ok(board.includes('### 2026-11-18 08:00 UTC — ACTIVE → NOT-A-REPORT, VOICE-QA (fresh) — ASK — route\nBody\n'));
+});
+
+test('keeps advisory warnings for reload HOLDs and accepts shared DB HOLDs', async (t) => {
+  const f = await fixture(t);
+  await seed(f.directory, {
+    '.project/tmp/p03-perf-areas/P03-LANE.md': 'IN_PROGRESS\n',
+    '.project/tmp/Lane 12 Main.md': 'IN_PROGRESS\n',
+    '.project/plans/l12/lanes/Lane 12 lanes.md': 'IN_PROGRESS\n',
+    '.project/tmp/Systemic/notes.txt': 'lane folder\n',
+    '.project/plans/orch/briefs/P03 ORCH.md': 'brief\n',
+  });
+  for (const [heading, warning] of [
+    ['Lane 12 Main → Lane 12 lanes — HOLD — reload 144 swap: c87aa975c7e7 prepared, short drop starting', /final READY/],
+    ['Lane 12 Main → Lane 12 lanes — HOLD — LIFTED: agent-qa-l12-main on reload 144', /final READY/],
+  ]) {
+    const { entry, stderr } = await post(f, heading);
+    assert.match(stderr, warning, heading);
+    assert.ok((await fs.readFile(f.board, 'utf8')).includes(entry), 'the post still lands');
+  }
+  for (const heading of [
+    'Systemic → ALL leads — HOLD — repo-dev restart for migration 20261116',
+  ]) assert.equal((await post(f, heading)).stderr.trim(), '', heading);
+});
+
+test('warns with the closest known names when a sender or addressee matches no lane or orchestrator', async (t) => {
+  const f = await fixture(t, header
+    + '### 2026-11-18 07:00 UTC — REVIEWS-1117-04S-WIRING → P03 ORCH — ASK — wiring\nBody\n'
+    + '### 2026-11-18 06:00 UTC — P03 ORCH → ALL leads — RULING — one board\nBody\n' + oldPost);
+  await seed(f.directory, {
+    '.project/tmp/p03-perf-areas/P03-BOARD-HYGIENE.md': 'IN_PROGRESS\n',
+    '.project/plans/2026-10-26-implementation/CHARTER.md': '| Lead | Session |\n|---|---|\n| **O-MACH** | s1 |\n',
+  });
+  const known = await post(f, 'P03-BOARD-HYGIENE → O-MACH, REVIEWS-1117-04S-WIRING, P03 ORCH — ASK — known names');
+  assert.equal(known.stderr.trim(), '');
+  const { entry, stderr } = await post(f, 'P03-BORD-HYGIENE → O-MACHH, 04S-WIRING, Voice lanes (O-MACH, ADMITX) — ASK — typos');
+  assert.match(stderr, /sender P03-BORD-HYGIENE.*P03-BOARD-HYGIENE/);
+  assert.match(stderr, /addressee O-MACHH.*O-MACH/);
+  assert.match(stderr, /addressee 04S-WIRING.*REVIEWS-1117-04S-WIRING/);
+  assert.match(stderr, /addressee ADMITX/);
+  assert.match(stderr, /addressee Voice lanes/);
+  assert.doesNotMatch(stderr, /addressee O-MACH\b[^H]/);
+  assert.ok((await fs.readFile(f.board, 'utf8')).includes(entry), 'name warnings never block');
+});
+
+test('name and ended-lane discovery reads only the report surfaces, never deep scratch trees', { timeout: 60000 }, async (t) => {
+  const f = await fixture(t);
+  await seed(f.directory, {
+    '.project/tmp/p03-perf-areas/LANE-A.md': 'IN_PROGRESS\n',
+    '.project/plans/program/lanes/LANE-B.md': 'DONE\n',
+    '.project/plans/program/o-sub/lanes/LANE-C.md': 'IN_PROGRESS\n',
+  });
+  // A deep scratch store (pnpm store, isolated home, checkout copy) under a lane folder and a plan.
+  for (const root of ['.project/tmp/LANE-A/store', '.project/plans/program/evidence/checkout']) {
+    for (let i = 0; i < 300; i += 1) {
+      const directory = path.join(f.directory, root, `a${i}`, 'b', 'c');
+      await fs.mkdir(directory, { recursive: true });
+      await Promise.all(Array.from({ length: 10 }, (_, j) => fs.writeFile(path.join(directory, `f${j}.md`), 'DONE\n')));
+    }
+  }
+  const readdir = fs.readdir.bind(fs);
+  const read = [];
+  t.mock.method(fs, 'readdir', (directory, options) => { read.push(String(directory)); return readdir(directory, options); });
+  await fs.writeFile(f.entryFile, '### 2026-11-18 13:00 UTC — LANE-A → LANE-B, LANE-C — ASK — walk\nBody\n');
+  const started = performance.now();
+  await postBoardEntry(f.board, f.entryFile);
+  const elapsed = performance.now() - started;
+  assert.deepEqual(read.filter((directory) => /store|checkout|[\\/]a\d+/.test(directory)), [], 'scratch trees are never listed');
+  assert.ok(read.length <= 12, `bounded report-surface listings, got ${read.length}: ${read.join(', ')}`);
+  assert.ok(elapsed < 1000, `post took ${Math.round(elapsed)} ms`);
+});
+
+test('an ALL leads post must say what it affects', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  await fs.writeFile(entryFile, '### 2026-11-02 12:00 UTC — Writer → ALL leads — RULING — subject\n- body without a tag\n');
+  await assert.rejects(run(process.execPath, [writer, board, entryFile]), (error) => {
+    assert.match(error.stderr, /affects:/);
+    return true;
+  });
+  assert.deepEqual(await fs.readFile(board), before);
+  for (const body of ['affects: nl3, commit-gate\n- body\n', '\nAffects: all\n- body\n']) {
+    const entry = `### 2026-11-02 12:00 UTC — Writer → ALL leads, Other — URGENT — subject\n${body}`;
+    await fs.writeFile(entryFile, entry);
+    await run(process.execPath, [writer, board, entryFile]);
+  }
+  await fs.writeFile(entryFile, '### 2026-11-02 12:00 UTC — Writer → Other — ASK — subject\n- no tag needed\n');
+  await run(process.execPath, [writer, board, entryFile]);
+});
+
+test('routes queued legacy commit reports to the exact Lane trailer when published', async (t) => {
+  const { directory, board, entryFile } = await fixture(t);
+  const git = async (...args) => (await run('git', ['-C', directory, ...args])).stdout.trim();
+  await git('init', '-q');
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fix: update triage', '-m', 'Lane: TRIAGE-ACCEPT-FIX-UI-254');
+  const routed = await git('rev-parse', 'HEAD');
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fix: update without a lane');
+  const fallback = await git('rev-parse', 'HEAD');
+  for (const [commit, lane] of [[routed, 'TRIAGE-ACCEPT-FIX-UI-254'], [fallback, 'P03 ORCH']]) {
+    const subject = `Broad post-commit checks failed for ${commit.slice(0, 11)}`;
+    const entry = `### 2026-11-23 14:12 UTC — P03-COMMIT-CHECKS → P03 ORCH — URGENT — ${subject}\n`
+      + `- P03 ORCH: route to author Fixture for a fix forward. The exact commit ${commit} adds an entry, bundle or export failure over its parent ${routed}.\n`;
+    await fs.writeFile(entryFile, entry);
+    await postBoardEntry(board, entryFile, { repo: directory });
+    const published = await fs.readFile(board, 'utf8');
+    assert.match(published, new RegExp(`→ ${lane} — URGENT — ${subject}`));
+    assert.ok(published.includes(lane === 'P03 ORCH' ? entry : `- ${lane}: fix forward. The exact commit ${commit}`));
+  }
+});
+
+test('daily informational post uses the board lock to suppress a same-day duplicate', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const post = (time) => `### 2026-12-03 ${time} UTC — Systemic → P03 ORCH — CLAIM — FYI — Unclaimed old work\n`;
+  await fs.writeFile(entryFile, post('09:00'));
+  const options = { oncePerUtcDay: true };
+  await postBoardEntry(board, entryFile, options);
+  await fs.writeFile(entryFile, post('10:00'));
+  await postBoardEntry(board, entryFile, options);
+  const content = await fs.readFile(board, 'utf8');
+  assert.ok(content.includes(post('09:00')));
+  assert.ok(!content.includes(post('10:00')));
+});
+
+test('action addressees need a recent post or a roster entry and receive live suggestions', async t => {
+  const utc = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
+  const now = Date.now();
+  const heading = (time, sender) => `### ${utc(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const f = await fixture(t, header + heading(now - 60_000, 'GATE-LIVE') + heading(now - 25 * 60 * 60_000, 'GATE-OLD'));
+  const cutoffDay = new Date(now).toISOString().slice(0, 10);
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md': '# Active leads\n- ROSTER\n',
+    '.project/tmp/WAITING.md': 'BLOCKED — awaiting approval\n',
+    '.project/tmp/VERIFY.md': 'IMPLEMENTED_NOT_VERIFIED — check pending\n',
+    '.project/tmp/WORK.md': 'IN PROGRESS — working\nDONE — old copied note\n',
+    [`board-archive/HANDOFF-before-${cutoffDay}.md`]: heading(now - 60 * 60_000, 'ARCHIVED-LIVE'),
+  });
+  const action = async to => {
+    await fs.writeFile(f.entryFile, `### ${utc(now)} UTC — GATE-LIVE → ${to} — ASK — refresh\nBody\n`);
+    return await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+  };
+  await assert.rejects(action('GATE-LIV (act), ROSTER (act)'), /GATE-LIV.*24 hours.*GATE-LIVE/s);
+  await assert.rejects(action('GATE-OLD (act)'), /GATE-OLD.*24 hours/s);
+  await assert.rejects(action('WAITING (act)'), /WAITING.*ended/s);
+  await assert.rejects(action('VERIFY (act)'), /VERIFY.*ended/s);
+  await action('GATE-LIVE (act), ARCHIVED-LIVE (act), ROSTER (act), WORK (info), GATE-OLD (info)');
+});

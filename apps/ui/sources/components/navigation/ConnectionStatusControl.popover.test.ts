@@ -1,5 +1,6 @@
 import React from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import renderer, { act } from 'react-test-renderer';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -390,7 +391,11 @@ vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
         React.createElement(React.Fragment, null, props.children),
 }));
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async () => ({
+    // Popover consumers read the shared portal preset at module scope; it is plain data.
+    ...await vi.importActual<typeof import('@/components/ui/popover/modalAwareFloatingPopoverPortalOptions')>(
+        '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions',
+    ),
     Popover: (props: PopoverCaptureProps) => {
         capture.popoverProps = props;
         if (!props.open) return null;
@@ -501,8 +506,8 @@ vi.mock('@/sync/runtime/irohHomeTransportDiagnostics', () => ({
     },
 }));
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: clipboardMock.setClipboardStringSafe,
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: clipboardMock.setClipboardStringSafe,
 }));
 
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
@@ -577,6 +582,13 @@ async function openStep(id: 'account-identity' | 'connection-details') {
     });
 }
 
+/** Opens the Connection details step's Technical details disclosure. */
+async function openTechnicalDetails(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    const disclosure = screen.findByTestId('connection-details-disclosure');
+    if (!disclosure) throw new Error('expected the Technical details disclosure');
+    await act(async () => pressTestInstanceAsync(disclosure));
+}
+
 /** Presses an inline row button (a RoundButton element passed as the row's `right`). */
 async function pressRowButton(id: string) {
     const right = (findAction(id) as { right?: React.ReactElement<{ onPress?: () => void }> } | undefined)?.right;
@@ -622,6 +634,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
     restoreWebLocksMock = installWebLockManagerMock().restore;
+    installBrowserClipboardBoundary(async text => { await clipboardMock.setClipboardStringSafe(text); });
 });
 
 afterEach(() => {
@@ -1028,9 +1041,14 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => screen.tree?.unmount());
     });
 
-    it('offers "Add a Home", which closes the popover and opens the Homes collection draft', async () => {
+    it('offers "Add a Home", which closes the popover and opens the Add a Home sheet', async () => {
         const ConnectionStatusControl = await importConnectionStatusControl();
-        const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'sidebar' }));
+        // Publish the real imperative auth projection consumed by Home navigation.
+        const { InjectedAuthProvider } = await vi.importActual<typeof import('@/auth/context/AuthContext')>('@/auth/context/AuthContext');
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, {
+            credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LWFkYSJ9.signature' },
+            children: React.createElement(ConnectionStatusControl, { variant: 'sidebar' }),
+        }));
         const trigger = screen.findByProps({ accessibilityRole: 'button' });
 
         await act(async () => pressTestInstanceAsync(trigger));
@@ -1043,8 +1061,8 @@ describe('ConnectionStatusControl (native popover config)', () => {
         });
 
         expect(capture.popoverProps).toBeNull();
-        const { HOMES_ADD_ROUTE } = await import('@/components/settings/server/collection/homeCollectionModel');
-        expect(routerMocks.push).toHaveBeenCalledWith(HOMES_ADD_ROUTE);
+        expect(modalMocks.show).toHaveBeenLastCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ testID: 'add-home-sheet' }) }));
+        expect(routerMocks.push).not.toHaveBeenCalled();
         await act(async () => screen.tree?.unmount());
     });
 
@@ -1162,6 +1180,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             expect(screen.getTextContent()).not.toContain('systemStatus.server.activeServer');
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-realtime' }).length).toBeGreaterThan(0);
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-machines' }).length).toBeGreaterThan(0);
+            await openTechnicalDetails(screen);
             expect(screen.getTextContent()).toContain('iroh-endpoint-123');
             expect(screen.getTextContent()).toContain('relay.example.test');
             expect(screen.getTextContent()).not.toContain('connectionStatus.labels.transport');
@@ -2149,7 +2168,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => screen.tree?.unmount());
     });
 
-    it('composes the same Home recovery and copyable Details semantics in the full-screen surface', async () => {
+    it('composes the same Home recovery, live facts and copyable technical details in the full-screen surface', async () => {
         connectionHealthState.kind = 'auth_required';
         connectionHealthState.endpointStatus = 'auth_failed';
         const profiles = await import('@/sync/domains/server/serverProfiles');
@@ -2171,9 +2190,13 @@ describe('ConnectionStatusControl (native popover config)', () => {
         expect(screen.findByTestId('connection-popover-primary-action')).toBeTruthy();
         expect(screen.findByTestId('connection-details-disclosure')?.props.accessibilityState).toMatchObject({ expanded: false });
 
-        await act(async () => pressTestInstanceAsync(screen.findByTestId('connection-details-disclosure')));
+        // The relay's live state shows with the Home's; only the technical facts wait behind the disclosure.
+        expect(screen.findByTestId('connection-popover-relay')).toBeTruthy();
+        expect(screen.getTextContent()).not.toContain('iroh-endpoint-123');
 
-        expect(screen.findByTestId('connection-transport-diagnostics')).toBeTruthy();
+        await openTechnicalDetails(screen);
+
+        expect(screen.findByTestId('connection-details-disclosure')?.props.accessibilityState).toMatchObject({ expanded: true });
         expect(screen.getTextContent()).toContain('iroh-endpoint-123');
         const copyButton = screen.findByTestId('connection-copy-diagnostics');
         expect((copyButton?.props.accessibilityRole ?? copyButton?.props.role)).toBe('button');
@@ -2232,6 +2255,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'sidebar' }));
         await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
         await openStep('connection-details');
+        await openTechnicalDetails(screen);
 
         expect(screen.getTextContent()).toContain('browser-endpoint-123');
         expect(screen.getTextContent()).not.toContain('connectionStatus.labels.effectiveCarrier');
@@ -2273,6 +2297,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'sidebar' }));
         await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
         await openStep('connection-details');
+        await openTechnicalDetails(screen);
 
         const joined = screen.getTextContent();
         expect(joined).toContain('connectionStatus.labels.lastKnownPath');
@@ -2306,6 +2331,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'sidebar' }));
             await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
             await openStep('connection-details');
+            await openTechnicalDetails(screen);
 
             expect(screen.getTextContent()).toContain('systemStatus.transport.irohHistory');
             expect(screen.getTextContent()).not.toContain('systemStatus.transport.irohCurrent');
@@ -2356,6 +2382,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         expect(screen.getTextContent()).not.toContain('connectionStatus.labels.endpointId');
 
         await openStep('connection-details');
+        await openTechnicalDetails(screen);
 
         const joined = screen.getTextContent();
         expect(joined).toContain('connectionStatus.labels.canonicalAddress');
@@ -2412,6 +2439,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         const screen = await renderScreen(element);
         await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
         await openStep('connection-details');
+        await openTechnicalDetails(screen);
         expect(screen.getTextContent()).toContain('endpoint-before');
 
         irohDiagnosticsState.values = [{
@@ -2461,4 +2489,5 @@ describe('ConnectionStatusControl (native popover config)', () => {
             tree?.unmount();
         });
     });
+
 });

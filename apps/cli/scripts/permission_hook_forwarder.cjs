@@ -4,7 +4,7 @@ const fs = require('fs');
 
 const port = Number.parseInt(process.argv[2], 10);
 const rawThirdArg = typeof process.argv[3] === 'string' ? process.argv[3] : '';
-const knownHookEvents = new Set(['PermissionRequest', 'PreToolUse']);
+const knownHookEvents = new Set(['PermissionRequest', 'PreToolUse', 'UserPromptSubmit']);
 const hookEventName = knownHookEvents.has(rawThirdArg) ? rawThirdArg : '';
 
 function readSecret(args) {
@@ -21,8 +21,12 @@ function readSecret(args) {
 const options = hookEventName ? process.argv.slice(4) : process.argv.slice(3);
 const secret = readSecret(options);
 const denyOnUnavailable = options.includes('--deny-on-unavailable');
+const askOnUnavailable = hookEventName === 'PreToolUse' && options.includes('--ask-on-unavailable');
 
 function buildFallback() {
+    if (hookEventName === 'UserPromptSubmit' && denyOnUnavailable) {
+        return JSON.stringify({ continue: false, stopReason: 'Happier could not publish the accepted Turn.' });
+    }
     return JSON.stringify({
         continue: true,
         suppressOutput: true,
@@ -31,6 +35,9 @@ function buildFallback() {
             ...(denyOnUnavailable ? {
                 permissionDecision: 'deny',
                 decision: { behavior: 'deny', message: 'Happier permission authority is unavailable.' },
+            } : askOnUnavailable ? {
+                permissionDecision: 'ask',
+                permissionDecisionReason: 'Happier could not check the Machine permission ceiling.',
             } : {}),
         },
     });
@@ -103,7 +110,8 @@ process.stdin.on('end', () => {
                         const output = parsed?.hookSpecificOutput;
                         const decision = hookEventName === 'PreToolUse'
                             ? output?.permissionDecision : output?.decision?.behavior;
-                        if (decision !== 'allow' && decision !== 'deny') {
+                        if (hookEventName === 'UserPromptSubmit' ? typeof parsed?.continue !== 'boolean'
+                            : decision !== 'allow' && decision !== 'deny') {
                             writeResponse(buildFallback());
                             return;
                         }

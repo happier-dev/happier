@@ -1,4 +1,4 @@
-import type { PluginContributionClientPlatform } from '@happier-dev/protocol';
+import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
 
 import {
@@ -12,12 +12,14 @@ import {
     type PluginUiClientExecutableCompositionAttempt,
     type PluginUiClientExecutableDerivedScope,
     type PluginUiClientExecutableRegistrationScope,
+    type PluginUiClientExecutableFailure,
 } from './clientExecutableContributions';
 import {
     getInstalledPluginUiExecutableModuleHost,
     type PluginUiExecutableModuleHost,
 } from './executableModuleHost';
-import type { PluginReactNativeLoaderBackend } from './loader';
+import { loadPluginReactNativeBundleExport, type PluginReactNativeLoaderBackend } from './loader';
+import { canActivatePluginUiExecutableLazily, createLazyPluginUiExecutable } from './lazyAccountExecutable';
 import { resolveDefaultReactNativeLoaderBackend } from './resolveDefaultReactNativeLoaderBackend';
 import {
     resolveProjectedPluginUiClientExecutables,
@@ -35,12 +37,18 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
  * add their own derived runtime projection to its one registration scope.
  * They cannot parse, acquire, activate, or reconcile executable targets.
  */
-export type PluginUiClientExecutableDerivedScopeFactory = (input: Readonly<{
+export type PluginUiClientExecutableDerivedScopeFactory = ((input: Readonly<{
     target: PluginUiProjectedClientExecutableTarget;
     registrationScope: PluginUiClientExecutableRegistrationScope<PluginClientApi | PluginAccountApi>;
-}>) => PluginUiClientExecutableDerivedScope | null | undefined;
+}>) => PluginUiClientExecutableDerivedScope | null | undefined) & Readonly<{
+    preload?: (target: PluginUiProjectedClientExecutableTarget) => Promise<void>;
+}>;
 
-export type PluginUiClientExecutableReconciliationAttempt = PluginUiClientExecutableCompositionAttempt;
+export type PluginUiClientExecutableReconciliationAttempt = Readonly<{
+    activation: PluginUiClientExecutableAdmission;
+    result: PluginUiClientExecutableCompositionAttempt['result'];
+    reused: boolean;
+}>;
 
 function isCurrent(input: Readonly<{
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
@@ -77,19 +85,14 @@ function targetAdmission(target: PluginUiProjectedClientExecutableTarget): Plugi
     };
 }
 
-/** Same normalization and composition fingerprint as adoption, without acquiring bytes. */
-export function retainProjectedPluginUiClientExecutables(input: Readonly<{
-    actionProjection?: PluginUiClientExecutableProjectionSource | null;
-    voiceProjection?: PluginUiClientExecutableProjectionSource | null;
-    platform: PluginContributionClientPlatform;
-    accountLifetime?: ActiveServerAccountScopeLifetime | null;
-    executableHost?: PluginUiExecutableModuleHost;
-}>): Promise<void> {
-    const composition = getPluginUiClientExecutableComposition(input.executableHost ?? getInstalledPluginUiExecutableModuleHost());
-    const targets = input.accountLifetime?.isCurrent()
-        ? resolveProjectedPluginUiClientExecutables(input)
-        : [];
-    return composition.retain(targets.map(targetAdmission));
+function retireRevokedArtifact(
+    composition: PluginUiClientExecutableComposition,
+    activation: PluginUiClientExecutableActivation,
+): void {
+    void composition.invalidateActivation(activation, Object.freeze({
+        ok: false, code: 'artifact_lease_revoked', layer: 'artifact', phase: 'activation',
+        retryable: false, diagnostics: Object.freeze(['artifact_lease_revoked']),
+    }));
 }
 
 async function createProjectedClientExecutableActivation(input: Readonly<{
@@ -105,17 +108,78 @@ async function createProjectedClientExecutableActivation(input: Readonly<{
 }>): Promise<Readonly<{
     activation: PluginUiClientExecutableActivation;
     release: () => void;
-}> | null> {
+}> | Readonly<{ refusal: PluginUiClientExecutableFailure }> | null> {
+    const { target, accountLifetime } = input;
+    if (!accountLifetime || !input.reader || !target.authority.serverId || !isCurrent(input)) return null;
+    if ('kind' in target.authority && (target.authority.accountId !== accountLifetime.scope.accountId
+        || target.authority.serverId !== accountLifetime.scope.serverId)) return null;
+    // Delivery follows consumption: a target whose registrations are all
+    // prepared before use commits its declarations now and acquires bytes on first use.
+    if (!canActivatePluginUiExecutableLazily(target)) return createAcquiredClientExecutableActivation(input);
+    let claimed = false;
+    let accountRetirement: Readonly<{ dispose(): void }> | undefined;
+    let acquired: Awaited<ReturnType<typeof createAcquiredClientExecutableActivation>>;
+    let activation: PluginUiClientExecutableActivation;
+    const scopeIsCurrent = () => accountLifetime.isCurrent() && (claimed
+        ? input.composition.isCurrentActivation(activation) : isCurrent(input));
+    const lazy = createLazyPluginUiExecutable({ pluginId: target.pluginId, contributes: target.contributes,
+        target: target.target, isCurrent: scopeIsCurrent,
+        async load() {
+            if (!acquired || 'refusal' in acquired) {
+                acquired = await createAcquiredClientExecutableActivation({ ...input, isCurrent: scopeIsCurrent,
+                    retainCommittedActivation: false,
+                    onArtifactRevoke: () => retireRevokedArtifact(input.composition, activation) });
+            }
+            if (!acquired) throw Object.assign(new Error('client_executable_activation_retired'), { code: 'plugin_action_generation_retired' });
+            if ('refusal' in acquired) throw Object.assign(new Error(acquired.refusal.code), acquired.refusal);
+            return loadPluginReactNativeBundleExport({ cache: input.cache, identity: target.cacheIdentity,
+                moduleReference: target.moduleReference, backend: input.backend, hostPlatform: target.target.platform });
+        } });
+    const releaseAcquisition = () => {
+        accountRetirement?.dispose();
+        if (acquired && !('refusal' in acquired)) acquired.release();
+    };
+    activation = { ...targetAdmission(target), accountLifetime, cache: input.cache, backend: input.backend,
+        isCurrent: scopeIsCurrent,
+        loadExport: async () => ({ ok: true, exported: lazy.activate }),
+        prepareRegistration: lazy.prepareRegistration,
+        createScope(registrationScope) {
+            claimed = true;
+            accountRetirement = accountLifetime.onRetire(() => { void input.composition.invalidatePlugin(target.pluginId); });
+            return { commit: () => registrationScope.commit(), isCurrent: scopeIsCurrent,
+                unwind: async () => releaseAcquisition() };
+        },
+    };
+    return { activation, release: releaseAcquisition };
+}
+
+async function createAcquiredClientExecutableActivation(input: Readonly<{
+    target: PluginUiProjectedClientExecutableTarget;
+    composition: PluginUiClientExecutableComposition;
+    cache: ReturnType<typeof getInstalledPluginReactNativeBundleCache>;
+    backend: PluginReactNativeLoaderBackend;
+    reader: PluginAccountAvailabilityReader | null | undefined;
+    accountLifetime: ActiveServerAccountScopeLifetime | null | undefined;
+    isCurrent?: () => boolean;
+    retainCommittedActivation?: boolean;
+    createDerivedScope?: PluginUiClientExecutableDerivedScopeFactory;
+    /** Deferred acquisition belongs to the outer, already-adopted descriptor. */
+    onArtifactRevoke?: () => void;
+}>): Promise<Readonly<{ activation: PluginUiClientExecutableActivation; release: () => void }>
+    | Readonly<{ refusal: PluginUiClientExecutableFailure }> | null> {
     const { accountLifetime, reader, target } = input;
     const serverId = target.authority.serverId;
     if (!reader || !accountLifetime || !serverId || !isCurrent(input)) return null;
-    if ('kind' in target.authority && (target.authority.accountId !== accountLifetime.scope.accountId
-        || target.authority.serverId !== accountLifetime.scope.serverId)) return null;
+    const admission = targetAdmission(target);
     let claimedByComposition = false;
     let activation: PluginUiClientExecutableActivation;
+    // AppShell may supersede its request while retaining this exact target.
+    // Byte preparation follows that admission; replacing a request is no revoke.
     const scopeIsCurrent = () => accountLifetime.isCurrent() && (
-        claimedByComposition && input.retainCommittedActivation
-            ? input.composition.isCurrentActivation(activation)
+        input.retainCommittedActivation
+            ? claimedByComposition
+                ? input.composition.isCurrentActivation(activation)
+                : input.composition.isAdmitted(admission)
             : isCurrent(input)
     );
 
@@ -143,7 +207,15 @@ async function createProjectedClientExecutableActivation(input: Readonly<{
             : {}),
         isCurrent: scopeIsCurrent,
     });
-    if (acquired.kind !== 'available') return null;
+    if (acquired.kind !== 'available') {
+        if (!isCurrent(input)) return null;
+        const refusal: PluginUiClientExecutableFailure = Object.freeze({ ok: false, code: acquired.code,
+            requestId: acquired.requestId,
+            layer: acquired.layer, phase: acquired.phase, retryable: acquired.retryable,
+            diagnostics: ('diagnostics' in acquired ? acquired.diagnostics : undefined) ?? Object.freeze([acquired.code]) });
+        input.composition.refuse(targetAdmission(target), refusal);
+        return { refusal };
+    }
     if (!acquired.isCurrent() || !isCurrent(input)) {
         acquired.dispose();
         return null;
@@ -160,14 +232,30 @@ async function createProjectedClientExecutableActivation(input: Readonly<{
         acquired.dispose();
     };
     artifactRevocation = acquired.onRevoke(() => {
-        void input.composition.invalidatePlugin(target.pluginId);
+        if (input.onArtifactRevoke) input.onArtifactRevoke();
+        else if (activation) retireRevokedArtifact(input.composition, activation);
     });
-    accountRetirement = accountLifetime.onRetire(() => {
-        void input.composition.invalidatePlugin(target.pluginId);
-    });
+    // Deferred targets already bind retirement at descriptor admission.
+    if (!canActivatePluginUiExecutableLazily(target)) {
+        accountRetirement = accountLifetime.onRetire(() => {
+            void input.composition.invalidatePlugin(target.pluginId);
+        });
+    }
     if (!acquired.isCurrent() || !isCurrent(input)) {
         releaseLease();
         return null;
+    }
+    if (input.createDerivedScope?.preload) {
+        try {
+            await input.createDerivedScope.preload(target);
+        } catch (error) {
+            releaseLease();
+            throw error;
+        }
+        if (!acquired.isCurrent() || !isCurrent(input)) {
+            releaseLease();
+            return null;
+        }
     }
 
     activation = Object.freeze({
@@ -181,7 +269,10 @@ async function createProjectedClientExecutableActivation(input: Readonly<{
             // creating its scope. Equivalent inventory updates retain that
             // claim even while foreign activation is still preparing.
             claimedByComposition = true;
-            const derivedScope = input.createDerivedScope?.({ target, registrationScope }) ?? null;
+            const derivedScope = input.createDerivedScope?.({
+                target,
+                registrationScope,
+            }) ?? null;
             let unwound = false;
             return Object.freeze({
                 commit: async () => {
@@ -217,67 +308,63 @@ async function createProjectedClientExecutableActivation(input: Readonly<{
  */
 export async function reconcileProjectedPluginUiClientExecutables(input: Readonly<{
     actionProjection?: PluginUiClientExecutableProjectionSource | null;
+    mountedActionProjections?: readonly PluginUiClientExecutableProjectionSource[];
     voiceProjection?: PluginUiClientExecutableProjectionSource | null;
+    voiceProviderIds?: ReadonlySet<string>;
+    consumerDemand?: ReadonlySet<string>;
     platform: PluginContributionClientPlatform;
     executableHost?: PluginUiExecutableModuleHost;
     loaderBackend?: PluginReactNativeLoaderBackend;
     reader?: PluginAccountAvailabilityReader | null;
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
     isCurrent?: () => boolean;
-    /** AppShell publishes every latest exact target set before queued preparation. */
+    /** AppShell publishes every latest exact target set before independent preparation. */
     retainCommittedActivation?: boolean;
-    createDerivedScope?: PluginUiClientExecutableDerivedScopeFactory;
+    /** Prepare presentation after the complete retained set has withdrawn obsolete targets. */
+    prepareDerivedScope?: () => PluginUiClientExecutableDerivedScopeFactory;
 }>): Promise<readonly PluginUiClientExecutableReconciliationAttempt[]> {
     const executableHost = input.executableHost ?? getInstalledPluginUiExecutableModuleHost();
     const composition = getPluginUiClientExecutableComposition(executableHost);
     const targets = resolveProjectedPluginUiClientExecutables({
         actionProjection: input.actionProjection,
+        mountedActionProjections: input.mountedActionProjections,
+        consumerDemand: input.consumerDemand,
         voiceProjection: input.voiceProjection,
+        voiceProviderIds: input.voiceProviderIds,
         platform: input.platform,
     });
-    const cache = getInstalledPluginReactNativeBundleCache();
-    const backend = input.loaderBackend ?? resolveDefaultReactNativeLoaderBackend();
-    // Byte preparation is independent; settlement preserves target order for
-    // the one registration transaction and cleanup of every acquired lease.
-    const preparations = await Promise.allSettled(targets.map((target) => (
-        createProjectedClientExecutableActivation({
-            target,
-            composition,
-            cache,
-            backend,
-            reader: input.reader,
-            accountLifetime: input.accountLifetime,
-            isCurrent: input.isCurrent,
-            retainCommittedActivation: input.retainCommittedActivation,
-            createDerivedScope: input.createDerivedScope,
-        })
-    )));
-    const prepared = preparations.flatMap((result) => (
-        result.status === 'fulfilled' && result.value ? [result.value] : []
-    ));
-    const failed = preparations.find((result) => result.status === 'rejected');
-    if (failed?.status === 'rejected') {
-        for (const candidate of prepared) release(candidate.release);
-        throw failed.reason;
-    }
-    if (!isCurrent(input)) {
-        for (const candidate of prepared) release(candidate.release);
-        // AppShell has already published the latest complete-set retention.
-        // An obsolete preparation request cannot withdraw its newer owner.
-        if (!input.retainCommittedActivation) await composition.reconcile([]);
-        return Object.freeze([]);
-    }
-
-    let attempts: readonly PluginUiClientExecutableCompositionAttempt[];
-    try {
-        attempts = await composition.reconcile(prepared.map((candidate) => candidate.activation));
-    } catch (error) {
-        for (const candidate of prepared) release(candidate.release);
-        throw error;
-    }
-    for (const [index, attempt] of attempts.entries()) {
-        const candidate = prepared[index];
-        if (candidate && (!attempt.result.ok || attempt.reused)) release(candidate.release);
-    }
-    return attempts;
+    // Retain the complete rights set synchronously. Each exact target can then
+    // prepare and publish without joining a peer's bytes or plugin cleanup.
+    // retain owns withdrawal; adopt cannot revive a target it has withdrawn.
+    const retention = composition.retain(isCurrent(input) ? targets.map(targetAdmission) : []);
+    const prepare = async () => {
+        const createDerivedScope = input.prepareDerivedScope?.();
+        const cache = getInstalledPluginReactNativeBundleCache();
+        const backend = input.loaderBackend ?? resolveDefaultReactNativeLoaderBackend();
+        return Promise.all(targets.map(async (target) => {
+            const candidate = await createProjectedClientExecutableActivation({
+                target,
+                composition,
+                cache,
+                backend,
+                reader: input.reader,
+                accountLifetime: input.accountLifetime,
+                isCurrent: input.isCurrent,
+                retainCommittedActivation: input.retainCommittedActivation,
+                createDerivedScope,
+            });
+            if (!candidate) return [];
+            if ('refusal' in candidate) return [{ activation: targetAdmission(target), result: candidate.refusal, reused: false }];
+            try {
+                const attempts = await composition.adopt([candidate.activation]);
+                if (!attempts[0]?.result.ok || attempts[0]?.reused) release(candidate.release);
+                return attempts;
+            } catch (error) {
+                release(candidate.release);
+                throw error;
+            }
+        }));
+    };
+    const [attempts] = await Promise.all([prepare(), retention]);
+    return isCurrent(input) ? Object.freeze(attempts.flat()) : Object.freeze([]);
 }

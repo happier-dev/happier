@@ -1,4 +1,5 @@
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
+import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 
 import type { HappierBuiltInToolDefinition } from './types';
 import {
@@ -9,24 +10,28 @@ import {
 function buildActionBackedTools(): readonly HappierBuiltInToolDefinition[] {
   const tools: HappierBuiltInToolDefinition[] = [];
 
-  for (const spec of listActionSpecs()) {
-    const name = String(spec.bindings?.mcpToolName ?? '').trim();
-    if (!name) continue;
+  // Select by declared tool name first: only bound Actions are normalized.
+  for (const [name, id] of listActionSpecMcpToolBindings()) {
+    const spec = getActionSpec(id);
 
-    tools.push({
+    const tool: HappierBuiltInToolDefinition = {
       name,
       title: spec.title,
       description: spec.description ?? spec.title,
       actionId: spec.id,
-      inputSchema: spec.inputSchema,
+      inputSchema: spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
       ...(spec.examples ? { examples: spec.examples } : {}),
-      ...(spec.contextualDefaults ? { contextualDefaults: spec.contextualDefaults } : {}),
       ...(spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema }),
       annotations: {
         ...(spec.sideEffectClass === 'read' ? { readOnlyHint: true } : {}),
         destructiveHint: spec.safety === 'danger',
       },
-    });
+    };
+    // The spec derives Machine defaults from its input schema on first read. Every CLI
+    // process evaluates this catalog, so reading it here would construct all Action
+    // input schemas; consumers read it when they bind or project that one tool.
+    Object.defineProperty(tool, 'contextualDefaults', { enumerable: true, get: () => spec.contextualDefaults });
+    tools.push(tool);
   }
 
   return Object.freeze(tools);
@@ -42,7 +47,7 @@ const MANUAL_TOOLS: readonly HappierBuiltInToolDefinition[] = Object.freeze([
   {
     name: 'action_execute',
     title: 'Execute Action',
-    description: 'Execute a Happier action by action id with structured input',
+    description: 'Execute a Happier Action. Pass one envelope: {"actionId":"<id>","input":{<Action input fields>}}. Get the Action inputSchema with action_spec_get; its fields go directly inside input. For example: {"actionId":"discussion.post","input":{"discussionId":"<id>","content":{"v":1,"parts":[{"t":"text","text":"My reply"}]}}}. Do not put another {actionId,input} envelope inside input. For a named Action tool, pass only its Action input fields, without the envelope.',
     inputSchema: actionExecuteToolInputSchema,
   },
 ]);
@@ -57,9 +62,11 @@ function dedupeToolsByName(
   return Object.freeze([...deduped.values()]);
 }
 
-export const HAPPIER_BUILT_IN_TOOLS: readonly HappierBuiltInToolDefinition[] = dedupeToolsByName([
+// Built on first read with the Action catalog's own lazy owner: building it at
+// module evaluation built the whole Action catalog in every importing process.
+export const HAPPIER_BUILT_IN_TOOLS: readonly HappierBuiltInToolDefinition[] = lazyActionSpecArray(() => dedupeToolsByName([
   ...MANUAL_TOOLS,
   ...buildActionBackedTools(),
-] as const);
+] as const));
 
-export const HAPPIER_BUILT_IN_TOOL_NAMES = Object.freeze(HAPPIER_BUILT_IN_TOOLS.map((tool) => tool.name));
+export const HAPPIER_BUILT_IN_TOOL_NAMES: readonly string[] = lazyActionSpecArray(() => Object.freeze(HAPPIER_BUILT_IN_TOOLS.map((tool) => tool.name)));

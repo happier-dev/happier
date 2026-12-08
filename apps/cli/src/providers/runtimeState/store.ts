@@ -1,7 +1,7 @@
-import { chmod, lstat, mkdir, open } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { PROVIDER_RUNTIME_STATE_LIMITS_V1, ProviderRuntimeStateFileV1Schema, createEmptyProviderRuntimeStateFileV1, normalizeProviderRuntimeStateFileForStartupV1, parseProviderRuntimeStateFileV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
+import { ProviderRuntimeStateFileV1Schema, createEmptyProviderRuntimeStateFileV1, normalizeProviderRuntimeStateFileForStartupV1, parseProviderRuntimeStateFileV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
 import { ProviderMachineIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { ProviderRuntimeStateFileV1, ProviderRuntimeStateParseFailureReasonV1, ProviderEndpointRuntimeStateRecordV1 } from '@happier-dev/protocol';
 
@@ -9,10 +9,6 @@ import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic as canonicalWriteJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import { serializeProviderRuntimeStateRecordKey } from './keys';
-import {
-  pruneProviderRuntimeStateV1,
-  type ProviderRuntimeStatePruneContext,
-} from './prune';
 
 export type ProviderRuntimeStateStoreDiagnostic = Readonly<{
   code: 'provider_runtime_state_invalid';
@@ -24,7 +20,6 @@ export type ProviderRuntimeStateStore = Readonly<{
   read(): Promise<ProviderRuntimeStateFileV1>;
   update(
     transform: (current: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1 | Promise<ProviderRuntimeStateFileV1>,
-    pruneContext?: ProviderRuntimeStatePruneContext,
   ): Promise<ProviderRuntimeStateFileV1>;
   /**
    * Publishes the process-local endpoint activity overlay without rewriting
@@ -58,57 +53,6 @@ async function ensurePrivateParent(path: string): Promise<void> {
     throw new Error('Provider runtime-state parent must be a directory');
   }
   if (process.platform !== 'win32') await chmod(parent, 0o700);
-}
-
-async function readFileBounded(path: string): Promise<Readonly<{
-  bytes: Buffer;
-  missing: boolean;
-  oversized: boolean;
-}>> {
-  let handle;
-  try {
-    handle = await open(path, 'r');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { bytes: Buffer.alloc(0), missing: true, oversized: false };
-    }
-    throw error;
-  }
-  try {
-    const metadata = await handle.stat();
-    if (metadata.size > PROVIDER_RUNTIME_STATE_LIMITS_V1.maxEncodedBytes) {
-      return { bytes: Buffer.alloc(0), missing: false, oversized: true };
-    }
-    const capacity = PROVIDER_RUNTIME_STATE_LIMITS_V1.maxEncodedBytes + 1;
-    const output = Buffer.allocUnsafe(Math.min(capacity, Math.max(1, Number(metadata.size) + 1)));
-    let offset = 0;
-    while (offset < output.length) {
-      const { bytesRead } = await handle.read(output, offset, output.length - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset === output.length && output.length < capacity) {
-      const expanded = Buffer.allocUnsafe(capacity);
-      output.copy(expanded, 0, 0, offset);
-      while (offset < expanded.length) {
-        const { bytesRead } = await handle.read(expanded, offset, expanded.length - offset, offset);
-        if (bytesRead === 0) break;
-        offset += bytesRead;
-      }
-      return {
-        bytes: expanded.subarray(0, offset),
-        missing: false,
-        oversized: offset > PROVIDER_RUNTIME_STATE_LIMITS_V1.maxEncodedBytes,
-      };
-    }
-    return {
-      bytes: output.subarray(0, offset),
-      missing: false,
-      oversized: offset > PROVIDER_RUNTIME_STATE_LIMITS_V1.maxEncodedBytes,
-    };
-  } finally {
-    await handle.close();
-  }
 }
 
 function cloneState(state: ProviderRuntimeStateFileV1): ProviderRuntimeStateFileV1 {
@@ -167,6 +111,8 @@ export function createProviderRuntimeStateStore(input: Readonly<{
   const path = resolveProviderRuntimeStatePath(input.happyHomeDir);
   const writeJsonAtomic = input.writeJsonAtomic ?? canonicalWriteJsonAtomic;
   let memory: ProviderRuntimeStateFileV1 | undefined;
+  let durableMemory: ProviderRuntimeStateFileV1 | undefined;
+  let durableVersion: string | undefined;
   let tail: Promise<void> = Promise.resolve();
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -179,11 +125,10 @@ export function createProviderRuntimeStateStore(input: Readonly<{
    * The daemon and a standalone CLI each hold their own store over this one
    * file, so in-process serialization alone would let a whole-file write
    * overwrite records the other process persisted. Mutations run under the
-   * canonical owner-file lock and re-read the file inside it, so every
-   * transform or read sees the other writer's committed records instead of
-   * this store's private memory, preserving only its transient activity.
+   * canonical owner-file lock and check the file identity inside it. A
+   * changed identity reloads the durable records before merging local activity.
    */
-  async function mutateLocked<T>(mutation: () => Promise<T>): Promise<T> {
+  async function mutateLocked<T>(mutation: (current: ProviderRuntimeStateFileV1) => Promise<T>): Promise<T> {
     await ensurePrivateParent(path);
     return await withJsonOwnerFileLock({
       lockPath: `${path}.lock`,
@@ -192,11 +137,28 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       errorCode: 'provider_runtime_state_lock_timeout',
     }, async () => {
       const live = memory;
-      memory = undefined;
-      const durable = await loadUnlocked();
+      const version = await readDurableVersion();
+      const durable = durableMemory && version !== undefined && version === durableVersion
+        ? durableMemory
+        : await readDurableState();
+      durableMemory = durable;
       memory = live ? withLiveEndpointActivity(durable, live) : durable;
-      return await mutation();
+      durableVersion = version;
+      return await mutation(memory);
     });
+  }
+
+  async function readDurableVersion(): Promise<string | undefined> {
+    try {
+      const file = await lstat(path, { bigint: true });
+      if (!file.isFile()) return undefined;
+      // Canonical writers replace the file atomically. Timestamps also
+      // invalidate the snapshot when an operator edits the file in place.
+      return `${file.dev}:${file.ino}:${file.mtimeNs}:${file.ctimeNs}:${file.size}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+      throw error;
+    }
   }
 
   function diagnostic(reason: ProviderRuntimeStateParseFailureReasonV1): void {
@@ -208,65 +170,73 @@ export function createProviderRuntimeStateStore(input: Readonly<{
     }
   }
 
-  async function loadUnlocked(): Promise<ProviderRuntimeStateFileV1> {
-    if (memory) return memory;
-    const read = await readFileBounded(path);
-    if (read.missing) {
-      memory = createEmptyProviderRuntimeStateFileV1(machineId);
-      return memory;
-    }
-    if (read.oversized) {
-      diagnostic('encoded_size_exceeded');
-      memory = createEmptyProviderRuntimeStateFileV1(machineId);
-      return memory;
+  async function readDurableState(): Promise<ProviderRuntimeStateFileV1> {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return createEmptyProviderRuntimeStateFileV1(machineId);
     }
     let raw: unknown;
     try {
-      raw = JSON.parse(read.bytes.toString('utf8')) as unknown;
+      raw = JSON.parse(bytes.toString('utf8')) as unknown;
     } catch {
       diagnostic('malformed');
-      memory = createEmptyProviderRuntimeStateFileV1(machineId);
-      return memory;
+      return createEmptyProviderRuntimeStateFileV1(machineId);
     }
     const parsed = parseProviderRuntimeStateFileV1(raw, {
       expectedMachineId: machineId,
-      encodedBytes: read.bytes.byteLength,
     });
     if (!parsed.ok) {
       diagnostic(parsed.diagnostic.reason);
-      memory = parsed.state;
-      return memory;
+      return parsed.state;
     }
-    memory = normalizeProviderRuntimeStateFileForStartupV1(parsed.state);
-    return memory;
+    return normalizeProviderRuntimeStateFileForStartupV1(parsed.state);
   }
 
   async function commitUnlocked(
     candidate: ProviderRuntimeStateFileV1,
-    pruneContext: ProviderRuntimeStatePruneContext = {},
   ): Promise<ProviderRuntimeStateFileV1> {
     if (candidate.machineId !== machineId) {
       throw new TypeError('Provider runtime-state mutation cannot change the store machine envelope');
     }
-    const pruned = pruneProviderRuntimeStateV1(candidate, pruneContext);
-    const parsed = ProviderRuntimeStateFileV1Schema.parse(pruned);
+    const parsed = ProviderRuntimeStateFileV1Schema.parse(candidate);
     const durable = normalizeProviderRuntimeStateFileForStartupV1(parsed);
     await writeJsonAtomic(path, durable);
     if (process.platform !== 'win32') await chmod(path, 0o600).catch(() => {});
     memory = parsed;
+    durableMemory = durable;
+    // The durable write already succeeded. An unavailable stat leaves the
+    // next read on the ordinary refresh path.
+    durableVersion = await readDurableVersion().catch(() => undefined);
     return memory;
   }
 
   return {
     path,
-    read: () => enqueue(async () => await mutateLocked(async () => cloneState(await loadUnlocked()))),
+    read: () => enqueue(async () => {
+      if (memory && durableVersion !== undefined) {
+        const parent = await lstat(dirname(path)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (parent?.isDirectory() && (process.platform === 'win32' || (parent.mode & 0o777) === 0o700)
+          && await readDurableVersion() === durableVersion) {
+          return cloneState(memory);
+        }
+      }
+      return await mutateLocked(async (current) => cloneState(current));
+    }),
     updateTransientEndpointHealth: (transform, options = {}) => enqueue(async () => {
       const apply = async (): Promise<void> => {
-        const current = await loadUnlocked();
+        const durable = durableMemory ??= await readDurableState();
+        const current = memory ?? durable;
         const endpointHealth = ProviderRuntimeStateFileV1Schema.shape.endpointHealth.parse(
           await transform(structuredClone(current.endpointHealth)),
         );
-        memory = { ...current, endpointHealth };
+        // Publish only local activity over the unchanged durable observation.
+        memory = withLiveEndpointActivity(durable, { ...current, endpointHealth });
       };
       if (options.refreshDurable) {
         await mutateLocked(apply);
@@ -274,10 +244,9 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       }
       await apply();
     }),
-    update: (transform, pruneContext = {}) => enqueue(async () => await mutateLocked(async () => {
-      const current = await loadUnlocked();
+    update: (transform) => enqueue(async () => await mutateLocked(async (current) => {
       const candidate = await transform(cloneState(current));
-      return cloneState(await commitUnlocked(candidate, pruneContext));
+      return cloneState(await commitUnlocked(candidate));
     })),
   };
 }

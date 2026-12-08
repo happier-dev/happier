@@ -9,10 +9,10 @@ import { Modal } from '@/modal';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
-import { invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
+import { desktopHostKind, invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { readSessionsAStopWouldEnd } from '@/desktop/thisComputer/thisComputerSessionVisibility';
+import { readManagedServiceQuitImpact } from '@/desktop/thisComputer/thisComputerSessionVisibility';
 
 import { resolveDesktopQuitDecision, type DesktopQuitIntent } from './resolveDesktopQuitDecision';
 
@@ -155,6 +155,12 @@ function TauriDesktopQuitHandoffRuntime(): null {
     React.useEffect(() => {
         let disposed = false;
         let unlisten: (() => void) | null = null;
+        const publishListening = (listening: boolean) => {
+            if (desktopHostKind() !== 'tauri') return;
+            fireAndForget(invokeDesktopHost('desktop_read_shutdown_state', { listening }), {
+                tag: 'DesktopQuitHandoff.setListening',
+            });
+        };
         void listenDesktopHostEvent<unknown>(DESKTOP_APP_EXIT_REQUESTED_EVENT, (payload) => {
             void (async () => {
                 let keepInMenuBar = false;
@@ -173,16 +179,18 @@ function TauriDesktopQuitHandoffRuntime(): null {
                         activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
                         sessions: storage.sessions ?? null,
                     };
-                    const visibleSessionCount = readSessionsAStopWouldEnd(view);
+                    const { noManagedServicesRunning, visibleSessionCount } = readManagedServiceQuitImpact(view);
                     const decision = resolveDesktopQuitDecision({
                         intent: handoff.intent,
                         serviceAutostart,
+                        noManagedServicesRunning,
                         activeLocalSessionCount: visibleSessionCount ?? 0,
                         canSeeDaemonSessions: visibleSessionCount !== null,
                     });
-                    // Whenever the services outlive this quit and start at login, the tray does too (C8 a).
+                    if (decision === 'leaveRunning') return;
+                    // When services outlive this quit and start at login, the tray does too (C8 a).
                     keepInMenuBar = handoff.menuBarSupported && serviceAutostart === 'at-login';
-                    if (decision === 'keepInMenuBar' || decision === 'leaveRunning') return;
+                    if (decision === 'keepInMenuBar') return;
                     if (decision === 'ask' || decision === 'askUnknown') {
                         // A tray Quit leaves the window hidden; ask where the person can see it.
                         await invokeDesktopHost('desktop_show_main_window');
@@ -197,21 +205,29 @@ function TauriDesktopQuitHandoffRuntime(): null {
                     // Keep the established handoff outcome if presenting the question or failure breaks.
                     console.error('[DesktopQuitHandoff] quit handoff failed', error);
                 } finally {
-                    // The webview is torn down around this handler, so finishing can reject too.
                     void (keepInMenuBar
                         ? invokeDesktopHost('desktop_finish_shutdown', { outcome: 'menuBar' })
-                        : invokeDesktopHost('desktop_finish_shutdown')).catch(() => {});
+                        : invokeDesktopHost('desktop_finish_shutdown')).catch((error) => {
+                        console.warn('[DesktopQuitHandoff] could not answer native quit', error);
+                    });
                 }
             })();
         }).then((stop) => {
-            if (disposed) stop();
-            else unlisten = stop;
-        }).catch(() => {
-            // No handoff reaches this webview: the native side finishes the quit on its own.
+            if (disposed) {
+                stop();
+                return;
+            }
+            unlisten = stop;
+            publishListening(true);
+        }).catch((error) => {
+            console.warn('[DesktopQuitHandoff] could not subscribe to native quit', error);
         });
         return () => {
             disposed = true;
-            unlisten?.();
+            if (unlisten) {
+                unlisten();
+                publishListening(false);
+            }
         };
     }, [runner]);
     return null;

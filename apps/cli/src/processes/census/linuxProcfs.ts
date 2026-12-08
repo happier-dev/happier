@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
+
+/** Synchronous procfs read for event-loop-yielding chunked scans without libuv threadpool saturation. */
+export function readLinuxProcFileSync(path: string, encoding?: 'utf8'): string | Buffer {
+    return encoding ? readFileSync(path, encoding) : readFileSync(path);
+}
 
 /** Procfs reports size zero. readFile's unknown-size 64 KiB allocation is wasteful
  * for every stat/status/cgroup; read into one small buffer until EOF instead.

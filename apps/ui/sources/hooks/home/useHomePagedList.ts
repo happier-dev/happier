@@ -1,124 +1,121 @@
 import * as React from 'react';
+import type { HomeAdministrationEventV1 } from '@happier-dev/protocol/home/governance';
 
-import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { HomeGovernanceQueryOutcome } from '@/sync/ops/home/homeGovernanceOperations';
+import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
+import type { HomeGovernanceQueryOutcome } from '@/sync/ops/home/homeGovernanceActionExecution';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
+import { listHomeAudit } from '@/sync/ops/home/homeGovernanceOperations';
+import { applyHomeActivityObservation, getHomeActivityObservation, homeActivityQueryKey } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 
-export type HomePagedListStatus = 'loading' | 'loading_more' | 'ready' | 'error';
+type HomePagedListStatus = 'loading' | 'refreshing' | 'loading_more' | 'ready';
 
-export type HomePagedList<TRow> = Readonly<{
-    rows: readonly TRow[];
+export type HomePagedList<Row> = Readonly<{
+    rows: readonly Row[];
     status: HomePagedListStatus;
-    /** Retained across a failed page load so the list never blanks. */
-    error: HomeDomainFailure | null;
+    /**
+     * The last read's failure, kept until the Home answers again. The rows already shown stay with it,
+     * unless the Home refused this Account outright: then they are withdrawn.
+     */
+    failure: HomeActionFailure | null;
+    /** When the rows shown were read; null before the first answer and for rows carried from an earlier visit. */
+    readAt: number | null;
     hasMore: boolean;
     loadMore: () => void;
     reload: () => void;
 }>;
 
-/** One page as a Home answers it: rows in order and the position to continue from. */
-export type HomePage<TRow> = Readonly<{ items: readonly TRow[]; nextCursor: string | null }>;
+export type HomePage<Row> = Readonly<{ items: readonly Row[]; nextCursor: string | null }>;
 
-/** Reads one page of an exact Home's list. It must be identity-stable at the caller. */
-export type HomePageReader<TRow> = (
-    scope: ServerAccountScope,
-    cursor: string | null,
-) => Promise<HomeGovernanceQueryOutcome<HomePage<TRow>>>;
-
-type PagedState<TRow> = Readonly<{
-    rows: readonly TRow[];
+type PagedState<Row> = Readonly<{
+    rows: readonly Row[];
     status: HomePagedListStatus;
-    error: HomeDomainFailure | null;
+    failure: HomeActionFailure | null;
+    readAt: number | null;
+    /** The position the Home last handed back; null once it has no further page. */
     cursor: string | null;
-    /** False once the Home has answered with no further cursor. */
-    hasMore: boolean;
 }>;
 
-const INITIAL: PagedState<never> = Object.freeze({
-    rows: Object.freeze([]) as readonly never[],
+const EMPTY: PagedState<never> = Object.freeze({
+    rows: Object.freeze([]),
     status: 'loading' as const,
-    error: null,
+    failure: null,
+    readAt: null,
     cursor: null,
-    hasMore: true,
 });
 
 /**
- * A keyset-paged list of one exact Home and Account (People, Activity).
+ * One keyset-paged Home read: the first page on open, Load more from the Home's cursor, Reload from the top.
  *
- * Pages accumulate in order and are never dropped by a later failure: a Home
- * that stops answering midway leaves the pages already read on screen with a
- * retry, which is far more useful to an administrator than an empty list.
- *
- * This is a paged read, not a cache with its own invalidation policy. It reloads
- * when the caller asks and when the Home it is bound to changes, and it makes no
- * claim about rows the Home has not yet returned.
+ * A new `key` or a new Account credential starts over (null reads nothing). Answers for a superseded key, a
+ * superseded reload or a credential that is no longer current are dropped. `retained` rows (an earlier visit's answer) show while the
+ * first read runs; `observe` hears each answer and each withdrawal so their owner can keep them.
  */
-export function useHomePagedList<TRow>(
-    scope: ServerAccountScope | null,
-    enabled: boolean,
-    readPage: HomePageReader<TRow>,
-): HomePagedList<TRow> {
-    const serverId = scope?.serverId ?? '';
-    const accountId = scope?.accountId ?? '';
-
-    const [state, setState] = React.useState<PagedState<TRow>>(INITIAL);
-    // Answers for a superseded Home or a superseded reload must not be applied.
+export function useHomePagedList<Row>(input: Readonly<{
+    key: string | null;
+    read: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<Row>>>;
+    lifetime?: ServerAccountScopeLifetime | null;
+    retained?: readonly Row[];
+    observe?: (rows: readonly Row[] | null) => void;
+}>): HomePagedList<Row> {
+    const { key, retained } = input;
+    // The rows follow the Account's credential, not the reader bound to it: a return visit shows them under the
+    // Account's own lifetime before its reader binds, and that hand-over is the same credential, so it reads once.
+    const lifetime = input.lifetime ? readServerAccountScopeOwnerLifetime(input.lifetime) : input.lifetime;
+    // The latest read and observer; `key` alone decides when a read starts over.
+    const readRef = React.useRef(input.read);
+    readRef.current = input.read;
+    const observeRef = React.useRef(input.observe);
+    observeRef.current = input.observe;
+    const current = key !== null && (lifetime === undefined || lifetime?.isCurrent() === true);
+    const seed = React.useMemo<PagedState<Row>>(() => retained === undefined ? EMPTY
+        : { ...EMPTY, rows: retained, status: 'refreshing' }, [retained]);
+    const [sequence, setSequence] = React.useState(() => ({ key, lifetime, state: seed }));
+    const state = !current ? EMPTY : sequence.key === key && sequence.lifetime === lifetime ? sequence.state : seed;
+    // Answers for a superseded key or a superseded reload must not be applied.
     const generation = React.useRef(0);
     // The position the Home last handed back. A continuation has to read it
     // before the request is composed, so it cannot be taken from inside a state
     // updater: React runs those during the next render, by which time the
     // request would already have been sent without a cursor and would have
     // re-read the first page forever.
-    const latest = React.useRef<PagedState<TRow>>(INITIAL);
-    React.useEffect(() => {
-        latest.current = state;
-    }, [state]);
+    const latest = React.useRef(state);
+    const seedRef = React.useRef(seed);
+    seedRef.current = seed;
+    const publish = React.useCallback((next: PagedState<Row>) => {
+        latest.current = next;
+        setSequence({ key, lifetime, state: next });
+    }, [key, lifetime]);
 
     const load = React.useCallback((mode: 'reset' | 'refresh' | 'more') => {
-        if (!enabled || !serverId || !accountId) return;
-        const current = latest.current;
-        if (mode === 'more'
-            && (!current.hasMore || current.status === 'loading' || current.status === 'loading_more')) {
-            return;
-        }
-        const cursor = mode === 'more' ? current.cursor : null;
-        const currentGeneration = mode === 'more' ? generation.current : (generation.current += 1);
-        setState((previous) => {
-            if (mode === 'reset') return { ...INITIAL, status: 'loading' };
-            if (mode === 'refresh') {
-                return { ...previous, status: 'loading', error: null, cursor: null, hasMore: true };
-            }
-            return { ...previous, status: 'loading_more', error: null };
-        });
+        if (!current) return;
+        const previous = latest.current;
+        if (mode === 'more' && (previous.cursor === null || previous.status === 'loading_more')) return;
+        const cursor = mode === 'more' ? previous.cursor : null;
+        const run = mode === 'more' ? generation.current : (generation.current += 1);
+        // A reload starts from the top, so nothing continues the old pages while it runs.
+        publish(mode === 'reset' ? seedRef.current
+            : mode === 'refresh' ? { ...previous, cursor: null, status: previous.rows.length > 0 ? 'refreshing' : 'loading' }
+                : { ...previous, status: 'loading_more' });
 
-        void (async () => {
-            const outcome = await readPage({ serverId, accountId }, cursor);
-            if (currentGeneration !== generation.current) return;
-            setState((previous) => {
-                if (outcome.kind === 'failed') {
-                    return { ...previous, status: 'error', error: outcome.failure };
-                }
-                const incoming = outcome.value.items;
-                return {
-                    rows: mode === 'more' ? [...previous.rows, ...incoming] : incoming,
-                    status: 'ready',
-                    error: null,
-                    cursor: outcome.value.nextCursor,
-                    hasMore: outcome.value.nextCursor !== null,
-                };
-            });
-        })();
-    }, [enabled, serverId, accountId, readPage]);
+        void readRef.current(cursor).then((outcome) => {
+            if (run !== generation.current || (lifetime && !lifetime.isCurrent())) return;
+            if (outcome.kind === 'failed') {
+                const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
+                if (withdrawn) observeRef.current?.(null);
+                publish({ ...(withdrawn ? EMPTY : latest.current), status: 'ready', failure: outcome.failure });
+                return;
+            }
+            const rows = mode === 'more' ? [...previous.rows, ...outcome.value.items] : outcome.value.items;
+            observeRef.current?.(rows);
+            publish({ rows, status: 'ready', failure: null, readAt: Date.now(), cursor: outcome.value.nextCursor });
+        });
+    }, [current, lifetime, publish]);
 
     React.useEffect(() => {
-        if (!enabled || !serverId || !accountId) {
-            generation.current += 1;
-            latest.current = INITIAL;
-            setState(INITIAL);
-            return;
-        }
         load('reset');
-    }, [enabled, serverId, accountId, load]);
+        return () => { generation.current += 1; };
+    }, [load]);
 
     const loadMore = React.useCallback(() => { load('more'); }, [load]);
     const reload = React.useCallback(() => { load('refresh'); }, [load]);
@@ -126,9 +123,33 @@ export function useHomePagedList<TRow>(
     return React.useMemo(() => Object.freeze({
         rows: state.rows,
         status: state.status,
-        error: state.error,
-        hasMore: state.hasMore,
+        failure: state.failure,
+        readAt: state.readAt,
+        hasMore: state.cursor !== null,
         loadMore,
         reload,
     }), [state, loadMore, reload]);
+}
+
+/**
+ * The administration audit list for one exact Home, Account and optional person.
+ *
+ * The governance snapshot supplies the last answer while a new read starts.
+ * Its rows are withdrawn on authoritative refusal.
+ */
+export function useHomeAuditList(input: Readonly<{
+    scope: ServerAccountScope; targetId?: string; enabled: boolean; lifetime: ServerAccountScopeLifetime | null | undefined;
+}>): HomePagedList<HomeAdministrationEventV1> {
+    const { scope, targetId, enabled, lifetime } = input;
+    const key = homeActivityQueryKey(scope, targetId);
+    const current = enabled && (lifetime === undefined || lifetime?.isCurrent() === true);
+    return useHomePagedList({
+        key: enabled ? key : null,
+        lifetime,
+        retained: current ? getHomeActivityObservation(key) : undefined,
+        read: (cursor) => listHomeAudit({
+            scope: { serverId: scope.serverId, accountId: scope.accountId }, cursor, ...(targetId ? { targetId } : {}),
+        }),
+        observe: (rows) => { if (lifetime) applyHomeActivityObservation(key, lifetime, rows); },
+    });
 }

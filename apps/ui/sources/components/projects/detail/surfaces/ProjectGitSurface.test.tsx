@@ -11,40 +11,219 @@ import { createSessionAccessFixture } from '@/dev/testkit';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
-installSessionFilesViewBoundaries();
+let reviewCommits = 0;
+let reviewData: unknown;
+installSessionFilesViewBoundaries({ renderItemLimit: 25, onRecyclerCommit: props => {
+    if (props.testID === 'scm-review-list' || props['data-testid'] === 'scm-review-list') {
+        reviewCommits += 1;
+        reviewData = props.data;
+    }
+} });
 await prepareSessionFilesViewTestkit();
 const { ProjectGitSurface } = await import('./ProjectGitSurface');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('Project Changes destination', () => {
+    it('reads the exact attached guest when its checkout path also exists on the controller', async () => {
+        const rootPath = '/repo';
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: request =>
+            request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: fixture.home.id, workspaceId: 'guest-project',
+            managedId: 'guest-resource', controller: { machineId: 'm1', installationId: 'controller-installation' }, rootPath };
+        const scope = { serverId: fixture.home.id, machineId: workspace.controller.machineId, rootPath, workspace };
+        const noop = () => {};
+        const screen = await fixture.render(<ProjectGitSurface scopeId="project:guest-project" {...scope}
+            onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+            onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />);
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+        await act(async () => screen.findByType(WorkspaceScmReviewBody)
+            .find(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')
+            .props.onLayout({ nativeEvent: { layout: { width: 1200, height: 480 } } }));
+        await flushHookEffects({ cycles: 20 });
+        const snapshots = fixture.requests.filter(request => request.method === 'scm.status.snapshot');
+        expect(snapshots.length).toBeGreaterThan(0);
+        for (const request of snapshots) {
+            expect(request.payload).toMatchObject({ v: 1, kind: 'targeted_action_rpc', target: workspace, input: { cwd: rootPath } });
+        }
+    });
+
+    it.each(['unsuccessful response', 'destroyed stream'] as const)('shows a failed first history read (%s) and loads commits through Try again', async (failure) => {
+        let failHistory = true;
+        const entry = { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', authorName: 'A', authorEmail: '', timestamp: Date.now(), subject: 'Recovered history', body: '' };
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
+            if (request.method === 'scm.log.list') {
+                if (failHistory && failure === 'destroyed stream') throw Object.assign(new Error('Stream destroyed'), { code: 'ERR_STREAM_DESTROYED' });
+                return ScmLogListResponseSchema.parse(failHistory ? { success: false, error: 'History unavailable' } : { success: true, entries: [entry] });
+            }
+            return undefined;
+        } });
+        fixture.storage.setState({ sessions: {} });
+        const noop = () => {};
+        const screen = await fixture.render(<ProjectGitSurface scopeId="project:history-retry" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
+            onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+            onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />);
+        await screen.pressByTestIdAsync('project-changes-mode:git');
+        await flushHookEffects({ cycles: 20 });
+        expect(fixture.requests.some(request => request.method === 'scm.log.list')).toBe(true);
+        expect(screen.findHostByTestId('session-git-timeline-error')).not.toBeNull();
+        failHistory = false;
+        await screen.pressByTestIdAsync('session-git-timeline-error-action');
+        await flushHookEffects({ cycles: 20 });
+        expect(screen.findHostByTestId('session-git-timeline-error')).toBeNull();
+        expect(screen.findHostByTestId(`scm-commit-entry-${entry.sha}`)).not.toBeNull();
+    });
+
+    it('adds no SCM acquisition when the admitted phone navigation placement and presentation change', async () => {
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request =>
+            request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const { useProjectNavigationCatalog } = await import('@/components/projects/navigation/useProjectNavigationCatalog');
+        const { ProjectCockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar');
+        const target = { kind: 'project', workspaceRefId: 'checkout', serverId: fixture.home.id } as const;
+        const noop = () => {};
+        function Host() {
+            const catalog = useProjectNavigationCatalog({ target });
+            return <>
+                <ProjectCockpitTabBar workspaceRefId="checkout" pages={catalog.pages} items={catalog.items}
+                    activeSurface="changes" activePage="changes" onSurfacePress={noop} />
+                <ProjectGitSurface scopeId="project:placement" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
+                    onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+                    onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />
+            </>;
+        }
+        const screen = await fixture.render(<Host />);
+        await flushHookEffects({ cycles: 20 });
+        const review = screen.findByTestId('scm-review-list');
+        expect(review).not.toBeNull();
+        const baseline = fixture.requests.filter(request => request.method.startsWith('scm.')).length;
+        const placements = fixture.storage.getState().localSettings.navigationSurfacePlacementsV1;
+        await act(async () => fixture.storage.setState({ localSettings: { ...fixture.storage.getState().localSettings,
+            navigationSurfacePlacementsV1: { ...placements,
+                detailPages: { ...placements.detailPages, project: { phone: { items: {
+                    orderedIds: ['overview', 'changes', 'code'], placements: { code: 'overflow', changes: 'pinned' },
+                } } } },
+            },
+        } }));
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.findByTestId('project-cockpit-tab-code')).toBeNull();
+        expect(screen.findByTestId('project-cockpit-tab-changes')).not.toBeNull();
+        await act(async () => fixture.storage.setState({ localSettings: { ...fixture.storage.getState().localSettings,
+            navigationSurfacePlacementsV1: { ...fixture.storage.getState().localSettings.navigationSurfacePlacementsV1,
+                pageTabs: { ...placements.pageTabs, project: 'top' } },
+        } }));
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.findByTestId('project-cockpit-tab-changes')).toBeNull();
+        expect(screen.findByTestId('project-cockpit-tab-more')).not.toBeNull();
+        expect(screen.findByTestId('scm-review-list')).toBe(review);
+        expect(fixture.requests.filter(request => request.method.startsWith('scm.')).length - baseline).toBe(0);
+    });
+    it('does not commit the parked Review when a different file route opens, switches or reopens', async () => {
+        const entries = Array.from({ length: 57_000 }, (_, index) => ({ path: `src/file-${index}.ts`,
+            previousPath: null, kind: 'modified' as const, includeStatus: '', pendingStatus: 'M',
+            hasIncludedDelta: false, hasPendingDelta: true,
+            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false } }));
+        const snapshot = fileViewSnapshot({ rootPath: '/repo', entries });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request =>
+            request.method === 'scm.status.snapshot' ? { success: true, snapshot } : undefined });
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const noop = () => {};
+        const isFocused = () => true;
+        const navigation = { push: noop, replace: noop, back: noop };
+        reviewCommits = 0;
+        let openFile: React.Dispatch<React.SetStateAction<string>>;
+        let setPresented: React.Dispatch<React.SetStateAction<boolean>>;
+        const surface = <ProjectGitSurface scopeId="project:parked" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
+                onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+                onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />;
+        function Host() {
+            const [path, setPath] = React.useState('');
+            const [presented, setActive] = React.useState(true);
+            openFile = setPath;
+            setPresented = setActive;
+            const destination = { tabId: 'project:parked', pathname: '/project/parked',
+                ref: { kind: 'project', params: { projectId: 'parked', details: 'file', path } },
+                focused: true, visible: true, isFocused, navigation };
+            return <DestinationInstanceContext.Provider value={destination}>
+                <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>{surface}</PluginSurfaceFocusEligibilityProvider>
+            </DestinationInstanceContext.Provider>;
+        }
+        const screen = await fixture.render(<Host />);
+        await flushHookEffects({ cycles: 20 });
+        const retainedList = screen.findByTestId('scm-review-list');
+        expect(retainedList).not.toBeNull();
+        await act(async () => setPresented(false));
+        await flushHookEffects({ cycles: 10 });
+        const baseline = reviewCommits;
+        expect(baseline).toBeGreaterThan(0);
+        for (const path of ['src/a.ts', 'src/b.ts', 'src/a.ts']) {
+            await act(async () => openFile(path));
+            await flushHookEffects({ cycles: 5 });
+        }
+        console.info('57k parked Review: file open/switch/reopen list commits =', reviewCommits - baseline);
+        expect(reviewCommits - baseline).toBe(0);
+        expect(screen.findByTestId('scm-review-list')).toBe(retainedList);
+        const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
+        const heldRows = screen.tree.root.findByType(DiffFilesListView).props.files;
+        const heldRecyclerData = reviewData;
+        let unseenRowReads = 0;
+        const lastHeldRow = heldRows.at(-1)!;
+        const lastHeldKey = lastHeldRow.key;
+        Object.defineProperty(lastHeldRow, 'key', { configurable: true, get: () => { unseenRowReads += 1; return lastHeldKey; } });
+        await act(async () => setPresented(true));
+        await flushHookEffects({ cycles: 10 });
+        expect(unseenRowReads, 'returning the real Project Review must not scan held rows').toBe(0);
+        expect(reviewData, 'returning must not copy the held recycler inventory').toBe(heldRecyclerData);
+        expect(screen.tree.root.findByType(DiffFilesListView).props.files).toBe(heldRows);
+        expect(screen.findByTestId('scm-review-list')).toBe(retainedList);
+        await act(async () => setPresented(false));
+        await flushHookEffects({ cycles: 10 });
+        await act(async () => fixture.setSnapshot(fileViewSnapshot({ rootPath: '/repo', fetchedAt: 2, entries: entries.slice(0, -1) })));
+        await flushHookEffects({ cycles: 10 });
+        expect(reviewCommits).toBeGreaterThan(baseline);
+        const changed = reviewCommits;
+        await act(async () => setPresented(true));
+        await flushHookEffects({ cycles: 10 });
+        expect(reviewCommits).toBeGreaterThan(changed);
+        expect(screen.findByTestId('scm-review-list')).toBe(retainedList);
+    });
+
     it('selects two admitted Session sources on the same checkout and withdraws revoked evidence without a Machine fallback', async () => {
         let admitted = ['s1', 's2'];
         let serverId = '';
         let listRequests = 0;
         const checkout = () => ({ id: 'checkout', serverId, machineId: 'm1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 });
-        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: async url => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true } } } }));
-            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: serverId ? [checkout()] : [] }));
-            if (!['/v2/sessions', '/v1/sessions', '/v2/sessions/query'].includes(path)) return Response.json({}, { status: 404 });
-            listRequests += 1;
-            return Response.json({ sessions: admitted.map(id => ({ ...V2SessionRecordSchema.parse({
-                id, seq: 1, createdAt: 1, updatedAt: 2, active: false, activeAt: 2, latestTurnId: `turn-${id}`,
-                encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 0,
-                metadata: JSON.stringify({ path: '/repo', machineId: 'm1', projectId: 'anchor', name: `Review ${id}` }),
-                metadataVersion: 1, agentState: null, agentStateVersion: 1, share: null,
-                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
-                responsibleAccountId: null, responsibleAccount: null,
-            }), viewer: {
+        const sessionRecord = (id: string) => V2SessionRecordSchema.parse({
+            id, seq: 1, createdAt: 1, updatedAt: 2, active: false, activeAt: 2, latestTurnId: `turn-${id}`,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 0,
+            metadata: JSON.stringify({ path: '/repo', machineId: 'm1', projectId: 'anchor', name: `Review ${id}` }),
+            metadataVersion: 1, agentState: null, agentStateVersion: 1, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
+            responsibleAccountId: null, responsibleAccount: null,
+            viewer: {
                 latestFailureSeq: null,
                 readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
                 relevance: { relevant: true, reasons: ['owned_by_me'] },
                 attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
                 follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
-            } })), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
-        }, rpc: request => {
+            },
+        });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: createCompactSessionListFetchBoundary(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true } } } }));
+            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: serverId ? [checkout()] : [] }));
+            const id = path.startsWith('/v2/sessions/') ? decodeURIComponent(path.slice('/v2/sessions/'.length)) : null;
+            if (id && admitted.includes(id)) return Response.json({ session: sessionRecord(id) });
+            if (!['/v2/sessions', '/v2/sessions/query'].includes(path)) return null;
+            listRequests += 1;
+            return Response.json({ sessions: admitted.map(sessionRecord), nextCursor: null, hasNext: false,
+                attentionNextCursor: null, attentionHasNext: false });
+        }), rpc: request => {
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
             if (request.method === 'scm.diffSummary.capture') {
                 const input = request.payload as { sessionId: string; source: { kind: 'session'; sessionId: string } | { kind: 'turnCheckpoint'; turnId: string } };
@@ -97,6 +276,31 @@ describe('Project Changes destination', () => {
         const { SourceControlUnavailableState } = await import('@/components/workspaces/scm/states/SourceControlUnavailableState');
         expect(screen.findAllByType(SourceControlUnavailableState)).toHaveLength(1);
         expect(screen.findByTestId('scm-comparison-start-review')).toBeNull();
+    });
+    it('does not demand the Project Session roster while a retained surface is not presented', async () => {
+        let serverId = '';
+        let listRequests = 0;
+        const checkout = () => ({ id: 'checkout', serverId, machineId: 'm1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: createCompactSessionListFetchBoundary(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true } } } }));
+            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: serverId ? [checkout()] : [] }));
+            if (!['/v2/sessions', '/v2/sessions/query'].includes(path)) return null;
+            listRequests += 1;
+            return Response.json({ sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+        }), rpc: request => request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) } : undefined });
+        serverId = fixture.home.id;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true } } } }) } });
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [checkout()] });
+        const noop = () => {};
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        await fixture.render(<PluginSurfaceFocusEligibilityProvider active={false}>
+            <ProjectGitSurface scopeId="project:hidden" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
+                onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+                onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />
+        </PluginSurfaceFocusEligibilityProvider>);
+        await flushHookEffects({ cycles: 20 });
+        expect(listRequests).toBe(0);
     });
     it('restores the chosen file after Git and page/companion remount without accepting hidden-list scroll requests', async () => {
         const entries = ['src/a.ts', 'src/b.ts'].map((path) => ({ path, previousPath: null, kind: 'modified' as const,

@@ -1,21 +1,41 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { AgentModelOptionValueIdSchema } from '../models/descriptor.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { ProviderConnectionDisplaySnapshotV1Schema } from './sessions/bindingMetadataV1.js';
-import { SessionModelSelectionV1Schema } from './selection/v1.js';
+import { isNativeAutomaticModelSelectionInputV1, SessionModelSelectionV1Schema } from './selection/v1.js';
+import { ConnectedAccountSessionModelSelectionV2Schema, PersonalSessionModelRefSchema, TeamResourceSessionModelRefV2Schema, TeamResourceSessionModelSelectionV2Schema } from './selection/schemas.js';
+import { connectedAccountSessionModelRefKey, createPersonalSessionModelSelection } from './selection/v2.js';
 import { ACCOUNT_SETTING_DEFINITIONS, type AccountSettingsDefaults } from '../account/settings/accountSettings.js';
 
+// A favorite can name a brokered share without retaining any delivery material.
+const { nativeDelivery: _nativeDelivery, ...teamResourceRefShape } = TeamResourceSessionModelRefV2Schema.shape;
+const TeamBrokeredFavoriteModelRefSchema = z.strictObject({
+    ...teamResourceRefShape,
+    deliveryMode: z.literal('brokered'),
+});
+
+export const FavoriteModelRefSchema = z.union([
+    PersonalSessionModelRefSchema, TeamBrokeredFavoriteModelRefSchema,
+]);
+export type FavoriteModelRef = z.infer<typeof FavoriteModelRefSchema>;
+
+const TeamBrokeredFavoriteModelSelectionSchema = z.extend(TeamResourceSessionModelSelectionV2Schema, {
+    ref: TeamBrokeredFavoriteModelRefSchema,
+});
+
 const CanonicalFavoriteModelSelectionV1Schema = z.strictObject({
-    selection: SessionModelSelectionV1Schema,
+    selection: z.union([SessionModelSelectionV1Schema, ConnectedAccountSessionModelSelectionV2Schema, TeamBrokeredFavoriteModelSelectionSchema]),
     catalogAgentId: z.optional(z.string()),
     builtInAgentId: z.optional(z.nullable(z.string())),
     configuredBackendId: z.optional(z.nullable(z.string())),
     backendLabel: z.optional(z.string()),
     modelLabel: z.optional(z.string()),
+    reasoningEffort: z.optional(AgentModelOptionValueIdSchema),
     providerDisplaySnapshot: z.optional(ProviderConnectionDisplaySnapshotV1Schema),
     addedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }).check(z.superRefine((value, context) => {
     const ref = value.selection.ref;
-    if (ref.providerConnectionId === null && ref.modelId.trim() === 'default') {
+    if (!isFavoriteModelRefSelectable(ref)) {
         context.addIssue({
             code: "custom",
             path: ['selection', 'ref', 'modelId'],
@@ -23,6 +43,19 @@ const CanonicalFavoriteModelSelectionV1Schema = z.strictObject({
         });
     }
 }));
+
+export function createFavoriteModelSelection(ref: FavoriteModelRef, updatedAt: number): FavoriteModelSelectionV1['selection'] {
+    return 'source' in ref && ref.source === 'team_resource'
+        ? { v: 2, ref, updatedAt }
+        : createPersonalSessionModelSelection(ref, updatedAt);
+}
+
+export function isFavoriteModelRefSelectable(ref: FavoriteModelRef): boolean {
+    return 'source' in ref || !isNativeAutomaticModelSelectionInputV1({
+        providerConnectionId: ref.providerConnectionId,
+        modelId: ref.modelId.trim(),
+    });
+}
 
 const LegacyFavoriteModelSelectionV1Keys = new Set([
     'backendTargetKey',
@@ -33,6 +66,7 @@ const LegacyFavoriteModelSelectionV1Keys = new Set([
     'configuredBackendId',
     'backendLabel',
     'modelLabel',
+    'reasoningEffort',
     'providerDisplaySnapshot',
     'addedAtMs',
 ]);
@@ -61,6 +95,7 @@ function copyLegacyFavoritePresentation(
         ...(record.configuredBackendId !== undefined ? { configuredBackendId: record.configuredBackendId } : {}),
         ...(record.backendLabel !== undefined ? { backendLabel: record.backendLabel } : {}),
         ...(record.modelLabel !== undefined ? { modelLabel: record.modelLabel } : {}),
+        ...(record.reasoningEffort !== undefined ? { reasoningEffort: record.reasoningEffort } : {}),
         ...(record.providerDisplaySnapshot !== undefined
             ? { providerDisplaySnapshot: record.providerDisplaySnapshot }
             : {}),
@@ -106,17 +141,29 @@ export type RetainedFavoriteModelSelectionsV1 = AccountSettingsDefaults['favorit
 export const ModelFavoriteMutationV1Schema = z.strictObject({ selection: CanonicalFavoriteModelSelectionV1Schema, favorite: z.boolean() });
 export type ModelFavoriteMutationV1 = z.infer<typeof ModelFavoriteMutationV1Schema>;
 
-/** Exact-tuple membership intent; unrelated and unreadable retained entries stay untouched. */
+/** Exact-tuple favorite intent with an optional chosen effort; unrelated and unreadable retained entries stay untouched. */
 export function setModelFavoriteV1(raw: Readonly<Record<string, unknown>>, input: ModelFavoriteMutationV1): Record<string, unknown> {
     const intent = ModelFavoriteMutationV1Schema.parse(input);
     const rawFavorites: RetainedFavoriteModelSelectionsV1 = Array.isArray(raw.favoriteModelSelectionsV1) ? raw.favoriteModelSelectionsV1 : [];
-    const currentFavorites = rawFavorites.flatMap(value => {
+    const parsedFavorites = rawFavorites.flatMap((value, index) => {
         const parsed = StoredFavoriteModelSelectionV1Schema.safeParse(value);
-        return parsed.success ? [parsed.data] : [];
+        return parsed.success ? [{ index, favorite: parsed.data }] : [];
     });
     const identity = favoriteSelectionIdentityKey(intent.selection);
-    const present = currentFavorites.some(value => favoriteSelectionIdentityKey(value) === identity);
-    if (present === intent.favorite) return { ...raw };
+    const existing = parsedFavorites.find(({ favorite }) => favoriteSelectionIdentityKey(favorite) === identity);
+    if (intent.favorite && existing) {
+        const { reasoningEffort } = intent.selection;
+        if (reasoningEffort === undefined || reasoningEffort === existing.favorite.reasoningEffort) return { ...raw };
+        const nextFavorites = [...rawFavorites];
+        const stored = rawFavorites[existing.index];
+        nextFavorites[existing.index] = {
+            ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : existing.favorite),
+            reasoningEffort,
+        };
+        return { ...raw, favoriteModelSelectionsV1: nextFavorites };
+    }
+    if (!intent.favorite && !existing) return { ...raw };
+    const currentFavorites = parsedFavorites.map(({ favorite }) => favorite);
     const nextFavorites = intent.favorite ? [...currentFavorites, intent.selection]
         : currentFavorites.filter(value => favoriteSelectionIdentityKey(value) !== identity);
     const retained = mergeCurrentFavoriteModelSelectionsIntoRaw({ rawFavorites, currentFavorites, nextFavorites });
@@ -128,13 +175,21 @@ function favoriteSelectionKey(value: FavoriteModelSelectionV1): string {
     return JSON.stringify(value);
 }
 
-function favoriteSelectionIdentityKey(value: FavoriteModelSelectionV1): string {
-    const ref = value.selection.ref;
+export function favoriteModelRefIdentityKey(ref: FavoriteModelRef): string {
+    if ('source' in ref) {
+        return ref.source === 'team_resource'
+            ? JSON.stringify([ref.source, ref.teamId, ref.resourceId, ref.agentTargetKey, ref.modelId])
+            : connectedAccountSessionModelRefKey(ref);
+    }
     return JSON.stringify([
         ref.agentTargetKey,
         ref.providerConnectionId,
         ref.modelId.trim(),
     ]);
+}
+
+function favoriteSelectionIdentityKey(value: FavoriteModelSelectionV1): string {
+    return favoriteModelRefIdentityKey(value.selection.ref);
 }
 
 function groupFavoriteSelectionKeysByIdentity(

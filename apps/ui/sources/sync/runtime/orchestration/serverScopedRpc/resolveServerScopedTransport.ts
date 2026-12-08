@@ -1,13 +1,13 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import {
-    canonicalizeServerUrl,
-} from '@/sync/domains/server/url/serverUrlCanonical';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import {
     acquireEligibleHomeCarrier,
 } from '@/sync/runtime/homeCarrierPolicy';
-import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
 
 export { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 
@@ -15,6 +15,7 @@ type ServerTransportProfile = Readonly<{
     serverUrl: string;
     canonicalServerUrl?: string | null;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+    serverIdentityId?: string | null;
 }>;
 
 export type ResolvedServerScopedTransport = Readonly<{
@@ -71,26 +72,40 @@ export function onceAsync(release: () => Promise<void>): () => Promise<void> {
 export async function resolveServerScopedTransport(params: Readonly<{
     profile: ServerTransportProfile;
     credentials: AuthCredentials;
+    isCurrent?: () => boolean;
+    onCarrier?: (verdict: import('@/sync/runtime/homeCarrierPolicy').AcquiredHomeCarrier) => void;
 }>): Promise<ResolvedServerScopedTransport> {
     const canonicalServerUrl = canonicalizeServerUrl(
         String(params.profile.canonicalServerUrl ?? params.profile.serverUrl),
     );
-    if (!canonicalServerUrl) throw new ServerScopedTransportUnavailableError();
+    if (!canonicalServerUrl || params.isCurrent?.() === false) throw new ServerScopedTransportUnavailableError();
 
     let runtimeOrigin = canonicalServerUrl;
     let carrier: 'https' | 'iroh' = 'https';
     let leaseId: string | undefined;
     let homeCarrier: HomeCarrier | undefined;
     let releaseCarrier = async (): Promise<void> => {};
-    const descriptor = params.profile.homeConnectionDescriptor;
+    const saved = getSavedHomeConnectionSnapshot({ canonicalServerUrl, serverIdentityId: params.profile.serverIdentityId });
+    const descriptor = params.profile.homeConnectionDescriptor ?? saved?.homeConnectionDescriptor;
+
+    const focused = descriptor
+        ? readActiveHomeTransport({ serverIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl })
+        : null;
+    if (focused?.carrier === 'https' && focused.runtimeOrigin) {
+        // The connection owner already verified this Home's HTTPS origin; a read reuses
+        // it rather than re-proving the Home. Only a leaseless origin is reused: callers
+        // such as the scoped socket pool retain their transport, and the owner releases
+        // its Iroh carrier on retry, switch or sign-out, so an Iroh read acquires its own.
+        return { canonicalServerUrl, runtimeOrigin: focused.runtimeOrigin, carrier: 'https', release: async () => {} };
+    }
 
     if (descriptor) {
         const acquired = await acquireEligibleHomeCarrier({
-            mode: 'initial_selection',
             descriptor,
             verification: { kind: 'authenticated', token: params.credentials.token },
             credentials: params.credentials,
         });
+        params.onCarrier?.(acquired);
         if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
             if (acquired.kind === 'unavailable') throw new ServerScopedTransportUnavailableError();
             if (acquired.fallbackAllowed) throw new ServerScopedTransportUnavailableError();
@@ -109,6 +124,8 @@ export async function resolveServerScopedTransport(params: Readonly<{
             leaseId = acquired.lease.leaseId;
             releaseCarrier = acquired.release;
         }
+    } else {
+        runtimeOrigin = saved?.runtimeOrigin ?? canonicalServerUrl;
     }
 
     return {

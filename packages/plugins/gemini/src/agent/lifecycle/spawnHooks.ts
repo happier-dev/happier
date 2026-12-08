@@ -27,20 +27,6 @@ function readStringRecord(value: unknown): Readonly<Record<string, string | unde
   return entries.length > 0 ? Object.fromEntries(entries) : {};
 }
 
-function readMaterializedEnv(
-  event: unknown,
-  context?: GeminiDaemonSpawnHookContext,
-): Readonly<Record<string, string | undefined>> {
-  const eventRecord = readRecord(event);
-  const payload = readRecord(eventRecord?.payload) ?? eventRecord;
-  const runtimeSelection = readRecord(payload?.runtimeSelection) ?? payload;
-  return {
-    ...(context?.processEnv ?? {}),
-    ...(readStringRecord(runtimeSelection?.env) ?? {}),
-    ...(readStringRecord(payload?.env) ?? {}),
-  };
-}
-
 function denyGeminiSpawn(errorMessage: string): GeminiDaemonSpawnPrerequisiteResult {
   return {
     decision: 'deny',
@@ -53,7 +39,18 @@ export async function resolveGeminiDaemonSpawnPrerequisites(
   event: unknown,
   context?: GeminiDaemonSpawnHookContext,
 ): Promise<GeminiDaemonSpawnPrerequisiteResult> {
-  const env = readMaterializedEnv(event, context);
+  const eventRecord = readRecord(event);
+  const payload = readRecord(eventRecord?.payload) ?? eventRecord;
+  const runtimeSelection = readRecord(payload?.runtimeSelection);
+  // The Provider adapter supplies the selected connection's credentials after prerequisites.
+  if (runtimeSelection?.hasExternalModelBinding === true) {
+    return { decision: 'allow' };
+  }
+  const env = {
+    ...(context?.processEnv ?? {}),
+    ...(readStringRecord(runtimeSelection?.env) ?? {}),
+    ...(readStringRecord(payload?.env) ?? {}),
+  };
   try {
     resolveGeminiAuthConfig(env, resolveGeminiApiKeyFromEnv(env));
     return { decision: 'allow' };

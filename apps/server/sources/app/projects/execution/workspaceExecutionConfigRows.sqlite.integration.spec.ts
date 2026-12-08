@@ -78,6 +78,7 @@ describe('workspace execution config reserved rows (SQLite)', () => {
         const stored = new TextEncoder().encode(JSON.stringify({ ...content, futureEnvelope: true, v: { ...content.v, futureSetting: true } }));
         await db.userKVStore.create({ data: { accountId: plain.id, key, version: 4, value: stored } });
         const opaque = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'workspace_execution_config', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
             payload: { rowId, value: content.v }, randomBytes: length => new Uint8Array(length).fill(3),
         }) };

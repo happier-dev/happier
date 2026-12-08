@@ -1,20 +1,25 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
 import axios, { AxiosHeaders } from 'axios';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import * as fs from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo, writeTerminalAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import {
-  resolveDisconnectedTerminalMode,
   resolveDisconnectedTerminalHostResumeGate,
   resolveTrackedSessionTerminalHostExitCandidate,
   shouldRetainTrackedTerminalHostExitMarker,
@@ -42,9 +47,59 @@ function attachment() {
 }
 
 describe('disconnected terminal-host supervision', () => {
+  // The real singleton's shutdown is terminal, not a per-case reset.
+  afterAll(async () => { await pluginReloadController.shutdown(); });
+  it('does not open missing frontend descriptors on subsequent healthy-runner ticks', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'optional-presentation-absent-' }, async ({ homeDir }) => {
+      await writeTerminalAttachmentInfo({ happyHomeDir: homeDir, sessionId: 'metadata-only', terminal: { mode: 'plain' } });
+      const lifetime = new AbortController();
+      const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+      const observe = (happySessionId: string) => superviseTrackedOptionalTerminalPresentation({
+        tracked: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', happySessionId },
+        happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
+        loadTerminalHostAdapters: async () => { throw new Error('No terminal host is attached'); },
+        retireExactTerminalControlServiceability: async () => { throw new Error('No terminal host is attached'); },
+      });
+      await observe('ordinary');
+      await observe('remote:legacy-compatible');
+      const reads = vi.spyOn(fs, 'readFile');
+      try {
+        for (let tick = 0; tick < 10; tick++) {
+          await observe('ordinary');
+          await observe('remote:legacy-compatible');
+          await observe('metadata-only');
+        }
+        expect(reads.mock.calls.filter(([file]) => String(file).startsWith(join(homeDir, 'terminal', 'sessions')))).toHaveLength(0);
+      } finally {
+        reads.mockRestore();
+        lifetime.abort();
+      }
+    });
+  });
+  it('reconciles an exact RemoteDev descriptor at daemon recovery', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'optional-presentation-remote-dev-' }, async ({ homeDir }) => {
+      // The unencoded predecessor path is supported on POSIX. Windows uses the encoded filename.
+      const sessionId = 'remote:retained';
+      const filename = process.platform === 'win32' ? encodeURIComponent(sessionId) : sessionId;
+      const directory = join(homeDir, 'terminal', 'sessions');
+      await fs.mkdir(directory, { recursive: true });
+      await writeFile(join(directory, `${filename}.json`), JSON.stringify({
+        ...attachment(),
+        sessionId,
+        terminal: { mode: 'tmux', tmux: { target: `${handle.sessionName}:${handle.paneId}` } },
+      }));
+      const lifetime = new AbortController();
+      try {
+        const read = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+        await expect(read(sessionId)).resolves.toMatchObject({ attachmentId: handle.attachmentId, version: 2 });
+      } finally {
+        lifetime.abort();
+      }
+    });
+  });
   it.each(['absent', 'unreadable', 'replacement'] as const)('distinguishes missing final-exit attachment from unresolved custody: %s', async state => {
     await withConfiguredDaemonTestHome({ prefix: 'final-host-exit-' }, async ({ homeDir }) => {
-      const tracked = { pid: 999_123_456, startedBy: 'daemon' as const, happySessionId: 'session-live-1',
+      const tracked = { trackingKey: legacyPidSessionTrackingKey(999_123_456), pid: 999_123_456, startedBy: 'daemon' as const, happySessionId: 'session-live-1',
         hostedTerminal: { mode: 'tmux' as const }, publishedTerminalControlServiceabilityAttachmentId: 'old-host' };
       if (state !== 'absent') {
         await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId: tracked.happySessionId, handle });
@@ -61,7 +116,7 @@ describe('disconnected terminal-host supervision', () => {
     await withConfiguredDaemonTestHome({ prefix: 'plain-exit-offline-' }, async ({ homeDir }) => {
       const get = vi.spyOn(axios, 'get').mockRejectedValue(Object.assign(new Error('Home unreachable'), { code: 'ECONNREFUSED' }));
       try {
-        const tracked = { pid: 999_123_456, startedBy: 'daemon' as const, happySessionId: 'plain-offline',
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(999_123_456), pid: 999_123_456, startedBy: 'daemon' as const, happySessionId: 'plain-offline',
           spawnOptions: { directory: homeDir,
             backendTarget: { kind: 'backend' as const, sourceKind: 'built_in' as const, backendId: 'codex' as const },
             runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'acp' } } } };
@@ -81,6 +136,9 @@ describe('disconnected terminal-host supervision', () => {
         const fingerprint = readProcessInstanceFingerprintSync(pid);
         if (!fingerprint) throw new Error('The real native child has no process identity');
         const sessionId = 'session-live-1';
+        const lifetime = new AbortController();
+        const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+        expect(await readAttachment(sessionId)).toBeNull();
         const exactHandle: TerminalHostHandle = { kind: 'herdr', sessionName: 'work', socketPath: api.socketPath,
           terminalId: 'terminal_1', paneId: 'managed',
           attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } };
@@ -99,14 +157,14 @@ describe('disconnected terminal-host supervision', () => {
           success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } } });
         try {
           const observe = () => superviseTrackedOptionalTerminalPresentation({
-            tracked: { pid: process.pid, startedBy: 'daemon', happySessionId: sessionId },
-            happyHomeDir: homeDir, isCurrent: () => true,
+            tracked: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', happySessionId: sessionId },
+            happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
             loadTerminalHostAdapters: async () => { throw new Error('Borrowed client retirement must not dispose the shell'); },
-            probeSessionServiceability: async () => { throw new Error('Native death is not controller death'); },
             retireExactTerminalControlServiceability: fact => retireExactTerminalControlServiceability({
               credentials: { token: 'test-token', encryption: null }, sessionId: fact.sessionId,
               attachmentId: fact.attachmentInfo.attachmentId, terminalMode: fact.terminalMode }),
           });
+          await vi.waitFor(async () => expect(await readAttachment(sessionId)).toMatchObject({ version: 3 }));
           await observe();
           expect(await readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).toMatchObject({
             version: 3, nativeClientProcess: { pid } });
@@ -121,24 +179,66 @@ describe('disconnected terminal-host supervision', () => {
           expect(api.panes.has('managed')).toBe(true);
           expect(api.requests.some(request => request.method === 'pane.close')).toBe(false);
         } finally {
+          lifetime.abort();
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
           get.mockRestore(); patch.mockRestore();
         }
       });
     });
   });
+  it('costs no Session call per heartbeat for a live provider-attach host whose runner is a healthy tracked child', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'optional-presentation-idle-' }, async ({ homeDir }) => {
+      const developmentRoots = createDaemonPluginDevelopmentRootsOwner({ happyHomeDir: homeDir,
+        submitObservation: async () => { throw new Error('This case observes no development sources'); } });
+      const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir: homeDir, generation: 1,
+        resolveDevelopmentSourceAuthority: developmentRoots.resolveDevelopmentSourceAuthority });
+      const adoption = await pluginReloadController.adoptPreparedRuntimeRegistry({ registry, changedPluginIds: [],
+        durableRevision: 1, runningSessionDisposition: 'retainRunningSessions' });
+      if (!adoption.ok) throw new Error('The daemon runtime registry was not adopted');
+      const sessionId = 'session-live-1';
+      await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, handle });
+      const lifetime = new AbortController();
+      const readAttachment = observePublishedTerminalHostAttachments({ happyHomeDir: homeDir, signal: lifetime.signal });
+      expect(await readAttachment(sessionId)).toMatchObject({ version: 2 });
+      const host = adapter({ paneAlive: true, observedAt: 1 });
+      const sessionCalls = vi.fn(async () => ({ state: 'runner_present' as const, control: { state: 'servable' as const } }));
+      const tracked = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon' as const,
+        happySessionId: sessionId, spawnOptions: { directory: homeDir,
+          backendTarget: { kind: 'backend' as const, sourceKind: 'built_in' as const, backendId: 'codex' as const },
+          runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } } } };
+      const reads = vi.spyOn(fs, 'readFile');
+      try {
+        for (let tick = 0; tick < 10; tick += 1) {
+          await superviseTrackedOptionalTerminalPresentation({
+            tracked, happyHomeDir: homeDir, isCurrent: () => true, readAttachment,
+            loadTerminalHostAdapters: async () => ({ tmux: host }),
+            // Supplied anyway: a live host must not reach a Session call even when one is offered.
+            probeSessionServiceability: sessionCalls,
+            retireExactTerminalControlServiceability: async () => { throw new Error('A live host is not retired'); },
+          } as Parameters<typeof superviseTrackedOptionalTerminalPresentation>[0]);
+        }
+        expect(reads.mock.calls.filter(([file]) => String(file).endsWith('.host.json'))).toHaveLength(10);
+      } finally {
+        reads.mockRestore();
+        lifetime.abort();
+      }
+      expect(host.evaluateLiveness).toHaveBeenCalledTimes(10);
+      expect(sessionCalls.mock.calls.length).toBe(0);
+      expect(await readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).toMatchObject({ version: 2 });
+    });
+  });
   it('derives the terminal mode from exact host identity without duplicating platform rules', () => {
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: undefined,
       hostKind: 'tmux',
       attachmentId: 'attachment-tmux',
     })).toBe('tmux');
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: undefined,
       hostKind: 'herdr',
       attachmentId: 'attachment-herdr',
     })).toBe('herdr');
-    expect(resolveDisconnectedTerminalMode({
+    expect(resolveTerminalHostRealizedMode({
       terminal: {
         mode: 'windows_terminal',
         controlServiceabilityV1: {
@@ -148,10 +248,16 @@ describe('disconnected terminal-host supervision', () => {
           observedAt: 1,
         },
       },
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       attachmentId: 'attachment-windows',
     })).toBe('windows_terminal');
-    expect(resolveDisconnectedTerminalMode({
+    // A holder-terminal Session (POSIX pty or Windows ConPTY) records realized mode `pty`.
+    expect(resolveTerminalHostRealizedMode({
+      terminal: { mode: 'pty', pty: { host: 'holder' } },
+      hostKind: 'pty',
+      attachmentId: 'attachment-holder',
+    })).toBe('pty');
+    expect(resolveTerminalHostRealizedMode({
       terminal: {
         mode: 'windows_console',
         controlServiceabilityV1: {
@@ -161,7 +267,7 @@ describe('disconnected terminal-host supervision', () => {
           observedAt: 1,
         },
       },
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       attachmentId: 'attachment-windows',
     })).toBeNull();
   });
@@ -183,7 +289,7 @@ describe('disconnected terminal-host supervision', () => {
   it('fences an exact preserved host that lacks its attachment-bound control descriptor', async () => {
     const hostAdapter = adapter({ paneAlive: true, observedAt: 1 });
     const result = await superviseDisconnectedTerminalHostCandidate({
-      candidate: { sessionId: 'session-live-1', pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle, controlDescriptorAvailable: false },
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle, controlDescriptorAvailable: false },
       terminalHostAdapters: { tmux: hostAdapter },
       readTerminalAttachmentInfo: async () => attachment(),
       probeSessionServiceability: vi.fn(),
@@ -193,37 +299,82 @@ describe('disconnected terminal-host supervision', () => {
     expect(hostAdapter.dispose).not.toHaveBeenCalled();
   });
 
+  // A held Agent's liveness is its holder's (record and PIDs), never the PTY adapter's view in
+  // a process that never owned that terminal (a fresh daemon, or a respawned runner's peer).
+  it('takes a held PTY Agent\'s liveness from its holder, not the adapter', async () => {
+    const ptyHandle = { ...handle, kind: 'pty' as const };
+    const heldAgent = { role: 'primary' as const, socketPath: '/tmp/happy/holder.sock', holderPid: 51001, agentPid: 51002 };
+    const ptyAdapter = { ...adapter({ paneAlive: false, paneDead: true, observedAt: 1 }), kind: 'pty' as const };
+    const removeAttachment = vi.fn(async (_input: unknown) => true);
+    const candidate = { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy',
+      attachmentId: handle.attachmentId, handle: ptyHandle, terminalMode: 'pty' as const, controlDescriptorAvailable: true };
+    const supervise = (input: Readonly<{ held?: typeof heldAgent; alive?: boolean }>) => superviseDisconnectedTerminalHostCandidate({
+      candidate: { ...candidate, ...(input.held ? { heldAgent: input.held } : {}) },
+      terminalHostAdapters: { pty: ptyAdapter },
+      readTerminalAttachmentInfo: async () => ({ ...attachment(), handle: ptyHandle }),
+      removeTerminalAttachmentInfo: removeAttachment,
+      removeSessionMarker: async () => undefined,
+      probeSessionServiceability: async () => ({ state: 'runner_absent' as const }),
+      isHeldAgentAlive: async () => input.alive === true,
+    });
+
+    await expect(supervise({ held: heldAgent, alive: true })).resolves.toEqual({ state: 'recoverable_unservable', reason: 'runner_absent' });
+    await expect(supervise({})).resolves.toEqual({ state: 'unknown', reason: 'probe_inconclusive' });
+    expect(ptyAdapter.evaluateLiveness).not.toHaveBeenCalled();
+    expect(removeAttachment).not.toHaveBeenCalled();
+    await expect(supervise({ held: heldAgent, alive: false })).resolves.toEqual({ state: 'stopped' });
+  });
+
+  // Windows reuses PIDs quickly: present PIDs whose holder does not answer with the recorded
+  // identity are a dead held Agent, never a live one (P03-SPLIT-AUDIT-B S2).
+  it('does not take reused PIDs for a live held PTY Agent', async () => {
+    const ptyHandle = { ...handle, kind: 'pty' as const };
+    const reused = { role: 'primary' as const, socketPath: join('/tmp', 'happy-no-holder', `holder-${process.pid}.sock`),
+      holderPid: process.pid, agentPid: process.pid };
+    const ptyAdapter = { ...adapter({ paneAlive: false, paneDead: true, observedAt: 1 }), kind: 'pty' as const };
+    const result = await superviseDisconnectedTerminalHostCandidate({
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy',
+        attachmentId: handle.attachmentId, handle: ptyHandle, terminalMode: 'pty' as const, controlDescriptorAvailable: true, heldAgent: reused },
+      terminalHostAdapters: { pty: ptyAdapter },
+      readTerminalAttachmentInfo: async () => ({ ...attachment(), handle: ptyHandle }),
+      removeTerminalAttachmentInfo: async () => true,
+      removeSessionMarker: async () => undefined,
+      probeSessionServiceability: async () => ({ state: 'runner_absent' as const }),
+    });
+    expect(result).toEqual({ state: 'stopped' });
+  });
+
   it('retires only a positively dead exact attachment', async () => {
     const hostAdapter = adapter({ paneAlive: false, paneDead: true, observedAt: 1 });
     const removeAttachment = vi.fn(async (_input: unknown) => true);
-    const removeMarker = vi.fn(async (_pid: number) => undefined);
+    const removeMarker = vi.fn(async (_trackingKey: SessionTrackingKey) => undefined);
     const events: string[] = [];
     await expect(superviseDisconnectedTerminalHostCandidate({
-      candidate: { sessionId: 'session-live-1', pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
       terminalHostAdapters: { tmux: hostAdapter },
       readTerminalAttachmentInfo: async () => attachment(),
       removeTerminalAttachmentInfo: async (input) => {
         events.push('local');
         return await removeAttachment(input);
       },
-      removeSessionMarker: async (pid) => {
+      removeSessionMarker: async (trackingKey) => {
         events.push('marker');
-        await removeMarker(pid);
+        await removeMarker(trackingKey);
       },
       retireExactTerminalControlServiceability: async () => {
         events.push('remote');
       },
     })).resolves.toEqual({ state: 'stopped' });
     expect(removeAttachment).toHaveBeenCalled();
-    expect(removeMarker).toHaveBeenCalledWith(42);
+    expect(removeMarker).toHaveBeenCalledWith(legacyPidSessionTrackingKey(42));
     expect(events).toEqual(['remote', 'local', 'marker']);
   });
 
   it('keeps local retry identity when confirmed-dead remote retirement fails', async () => {
     const removeAttachment = vi.fn(async (_input: unknown) => true);
-    const removeMarker = vi.fn(async (_pid: number) => undefined);
+    const removeMarker = vi.fn(async (_trackingKey: SessionTrackingKey) => undefined);
     await expect(superviseDisconnectedTerminalHostCandidate({
-      candidate: { sessionId: 'session-live-1', pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
       terminalHostAdapters: { tmux: adapter({ paneAlive: false, paneDead: true, observedAt: 1 }) },
       readTerminalAttachmentInfo: async () => attachment(),
       removeTerminalAttachmentInfo: removeAttachment,
@@ -267,7 +418,7 @@ describe('disconnected terminal-host supervision', () => {
         await expect(retire()).resolves.toBe('superseded');
         const hostAdapter = adapter({ paneAlive: false, paneDead: true, observedAt: 1 });
         await expect(superviseDisconnectedTerminalHostCandidate({
-          candidate: { sessionId, pid: 42, happyHomeDir: homeDir, attachmentId: handle.attachmentId, handle },
+          candidate: { sessionId, trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: homeDir, attachmentId: handle.attachmentId, handle },
           terminalHostAdapters: { tmux: hostAdapter },
           retireExactTerminalControlServiceability: retire,
         })).resolves.toEqual({ state: 'stopped' });
@@ -286,12 +437,12 @@ describe('disconnected terminal-host supervision', () => {
     const hostAdapter = adapter({ paneAlive: false, probeInconclusive: true, observedAt: 1 });
     const changed = { ...attachment(), attachmentId: 'changed' as typeof handle.attachmentId };
     await expect(superviseDisconnectedTerminalHostCandidate({
-      candidate: { sessionId: 'session-live-1', pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
       terminalHostAdapters: { tmux: hostAdapter },
       readTerminalAttachmentInfo: async () => changed,
     })).resolves.toEqual({ state: 'unknown', reason: 'attachment_changed' });
     await expect(superviseDisconnectedTerminalHostCandidate({
-      candidate: { sessionId: 'session-live-1', pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
+      candidate: { sessionId: 'session-live-1', trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happyHomeDir: '/tmp/happy', attachmentId: handle.attachmentId, handle },
       terminalHostAdapters: { tmux: hostAdapter },
       readTerminalAttachmentInfo: async () => attachment(),
     })).resolves.toEqual({ state: 'unknown', reason: 'probe_inconclusive' });

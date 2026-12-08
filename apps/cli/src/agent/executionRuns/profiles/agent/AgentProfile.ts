@@ -3,9 +3,12 @@ import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execut
 
 import type {
   ExecutionRunIntentProfile,
+  ExecutionRunProfileBoundedCompleteParams,
   ExecutionRunProfileBoundedCompleteResult,
 } from '../ExecutionRunIntentProfile';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult, normalizeExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
+import { invalidProfileResultOutput } from '../shared/invalidResultOutput';
+import { redactExecutionRunResultValue } from '../shared/redactExecutionRunResultValue';
 import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol';
 
 function readAgentIntentInput(value: unknown) {
@@ -22,18 +25,22 @@ function readResultContract(
   return input.resultSchema ? { kind: 'json', schema: input.resultSchema } : undefined;
 }
 
-function invalidAgentOutput(): ExecutionRunProfileBoundedCompleteResult {
+function completeAgentTurn({ start, rawText }: ExecutionRunProfileBoundedCompleteParams): ExecutionRunProfileBoundedCompleteResult {
+  const contract = readResultContract(start.intentInput, start.resultContract);
+  const decoded = decodeExecutionRunProfileResult(rawText, contract);
+  if (!decoded.ok) return invalidProfileResultOutput('Agent output did not match the required result contract', decoded);
+  const value = redactExecutionRunResultValue(decoded.value, contract);
   return {
-    status: 'failed',
-    summary: 'Agent output did not match the required result contract.',
-    toolResultOutput: { error: { code: 'invalid_output' } },
+    status: 'succeeded',
+    summary: typeof value === 'string' ? value : JSON.stringify(value),
+    toolResultOutput: value,
   };
 }
 
 export const AgentProfile: ExecutionRunIntentProfile = {
   intent: 'agent',
   supportsDetached: true,
-  transcriptMaterialization: 'none',
+  transcriptMaterialization: 'completion',
   prepareStartParams: ({ request }) => {
     const input = readAgentIntentInput(request.intentInput);
     const resultContract = normalizeExecutionRunProfileResultContract(
@@ -61,16 +68,6 @@ export const AgentProfile: ExecutionRunIntentProfile = {
     if (resultPrompt) blocks.push(resultPrompt);
     return blocks.filter(Boolean).join('\n\n');
   },
-  onBoundedComplete: ({ start, rawText }) => {
-    const decoded = decodeExecutionRunProfileResult(
-      rawText,
-      readResultContract(start.intentInput, start.resultContract),
-    );
-    if (!decoded.ok) return invalidAgentOutput();
-    return {
-      status: 'succeeded',
-      summary: typeof decoded.value === 'string' ? decoded.value : JSON.stringify(decoded.value),
-      toolResultOutput: decoded.value,
-    };
-  },
+  onBoundedComplete: completeAgentTurn,
+  onTurnComplete: completeAgentTurn,
 };

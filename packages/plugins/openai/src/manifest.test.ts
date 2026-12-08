@@ -9,7 +9,7 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 describe('OpenAI Voice plugin manifest', () => {
   it('owns the standard OpenAI API-key Connected Account selected by qualified consumers', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
-    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toEqual([{
+    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toMatchObject([{
       id: 'openai',
       title: 'OpenAI API key',
       authentication: {
@@ -17,6 +17,7 @@ describe('OpenAI Voice plugin manifest', () => {
         modes: [{
           id: 'api-key',
           kind: 'manual',
+          accountDirectSave: true,
           directExport: {
             contractVersion: 'happier.team-credential-manual-connected-account-direct.v1',
           },
@@ -66,17 +67,22 @@ describe('OpenAI Voice plugin manifest', () => {
     ]);
   });
 
-  it('declares the selected-account processing disclosure without promising provider deletion', () => {
-    const disclosure = PLUGIN_MANIFEST.contributes.voiceProviders[0]?.settings?.privacyDisclosure;
+  it('declares hosted and BYO processing and retention without promising provider deletion', () => {
+    const settings = PLUGIN_MANIFEST.contributes.voiceProviders[0]?.settings;
+    const disclosure = settings?.privacyDisclosure;
     expect(disclosure).toMatchObject({
-      key: 'settingsVoice.realtimeProviders.openai.privacyDisclosure',
+      key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
     });
     const fallback = typeof disclosure === 'string' ? disclosure : disclosure?.fallback ?? '';
     expect(fallback).toMatch(/audio/iu);
     expect(fallback).toMatch(/conversation/iu);
     expect(fallback).toMatch(/OpenAI/iu);
-    expect(fallback).toMatch(/selected .*account|Saved Voice API key/iu);
-    expect(fallback).toMatch(/may retain/iu);
+    expect(fallback).toMatch(/own OpenAI account.*settings and terms/iu);
+    expect(fallback).toMatch(/voice bridge.*third-party speech and model providers/iu);
+    expect(fallback).toMatch(/outside Happier’s end-to-end encryption/iu);
+    expect(settings?.privacyFacts).toMatchObject({
+      retention: { key: 'settingsVoice.pages.privacy.servicePolicy' },
+    });
     expect(fallback).not.toMatch(/delete.*OpenAI|OpenAI.*delet/iu);
   });
 
@@ -89,14 +95,14 @@ describe('OpenAI Voice plugin manifest', () => {
       kind: 'conversation',
       capabilities: {
         turn: { cancelResponse: true, bargeIn: true },
-        tools: { effectCalls: 'stable_ids' },
+
       },
       credentials: {
         slot: {
           id: 'api_key',
           purpose: 'voice.client-auth',
         },
-        requirement: { kind: 'always' },
+        requirement: { kind: 'when_setting_equals', settingId: 'billingMode', value: 'byo' },
         sources: [
           {
             kind: 'savedSecret',

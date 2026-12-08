@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -14,6 +15,10 @@ import {
     type PluginAccountPluginUiArtifactLinkV1,
     type PluginAccountPluginPackageAssetLinkV1,
 } from "@happier-dev/protocol";
+import {
+    digestPluginMachineUiArtifactSetV1,
+    PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+} from "@happier-dev/protocol/plugins/availability/v1";
 import { createFakeRouteApp } from "@/app/api/testkit/routeHarness";
 
 import { registerPluginAvailabilityRoutes } from "./routes";
@@ -21,6 +26,11 @@ import {
     PluginAvailabilityOperationError,
     type PluginAvailabilityOperations,
 } from "./operations";
+
+vi.mock("node:crypto", async (importOriginal) => {
+    const crypto = await importOriginal<typeof import("node:crypto")>();
+    return { ...crypto, hash: vi.fn(crypto.hash) };
+});
 
 const publisherProofMock = vi.hoisted(() => ({
     verify: vi.fn(),
@@ -157,6 +167,9 @@ function createOperations(): BrowserArtifactRouteOperations {
         claimCollectionWriters: vi.fn(async () => {
             throw new Error("claimCollectionWriters is not exercised by route tests");
         }),
+        claimCollectionWritersBatch: vi.fn(async () => {
+            throw new Error("claimCollectionWritersBatch is covered by the composed route test");
+        }),
         publishUiArtifact: vi.fn(async () => ({
             outcome: "created" as const,
             link: uiArtifactLink,
@@ -216,6 +229,9 @@ function replyHarness() {
     const reply = {
         code: vi.fn(function code() { return reply; }),
         header: vi.fn(function header() { return reply; }),
+        type: vi.fn(function type() { return reply; }),
+        elapsedTime: 0,
+        serialize: JSON.stringify,
         send: vi.fn((payload) => payload),
     };
     return reply;
@@ -255,16 +271,51 @@ describe("plugin Availability routes", () => {
         }
     });
 
-    it("mounts Account intent listing as an additive present-user Availability operation", () => {
+    it.each([false, true])("uses native SHA-256 once for the shared census (group report time: %s)", async (groupReportTime) => {
         const app = createFakeRouteApp();
         const operations = createOperations();
+        const identity = materializationsReportInput.snapshot;
+        const row = {
+            serverIdentityId: identity.serverIdentityId,
+            machineId: identity.machineId,
+            materializationId: "installed",
+            pluginId: "com.acme.fixture",
+            version: "1.2.3",
+            sourceClass: "bundledFirstParty",
+            portableRelease: false,
+            enabled: true,
+            trustState: "trusted",
+            observedAt: 1796000000123,
+            uiArtifacts: [uiArtifactSlot],
+        } as const;
+        const snapshots = [
+            { ...identity, materializations: [row, { ...row, materializationId: "also-installed" },
+                { ...row, materializationId: "third-install" }] },
+            { ...identity, machineId: "another-machine", materializations: [
+                { ...row, machineId: "another-machine", uiArtifacts: [{ ...uiArtifactSlot }] },
+            ] },
+        ];
+        vi.mocked(operations.readMaterializations).mockResolvedValueOnce({ availabilityCursor: 1, snapshots });
         registerPluginAvailabilityRoutes(app as never, { operations });
+        const path = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.read"];
+        const reply = replyHarness();
+        vi.mocked(hash).mockClear();
+        await app.routes.get(`POST ${path}`)!.handler({
+            userId: "account-present-user",
+            method: "POST",
+            body: {},
+            query: groupReportTime ? { groupReportTime: "1" } : {},
+            headers: { accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE },
+        }, reply);
 
-        const entry = app.routes.get(`POST ${PluginAvailabilityActionHttpPathsV1[
-            "account.plugins.availability.intents.list"
-        ]}`);
-        expect(entry).toBeDefined();
-        expect(entry?.opts.preHandler).toBe(app.authenticate);
+        expect(hash).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(reply.send.mock.calls[0]![0]);
+        expect(body.uiArtifactSets).toEqual([digestPluginMachineUiArtifactSetV1([uiArtifactSlot])]);
+        expect(body.materializationTemplates).toEqual([expect.objectContaining({ pluginId: row.pluginId, uiArtifactSet: 0 })]);
+        expect(body.snapshots[0].reportObservedAt).toBe(groupReportTime ? row.observedAt : undefined);
+        expect(body.snapshots[0].materializations).toEqual(["installed", "also-installed", "third-install"].map(id =>
+            groupReportTime ? [0, id] : [0, id, row.observedAt]));
+        expect(body.snapshots[1].materializations).toEqual([[0, "installed", row.observedAt]]);
     });
 
     it("routes intent listing through the authenticated Account owner", async () => {
@@ -385,6 +436,7 @@ describe("plugin Availability routes", () => {
         ]}`)!.handler({
             ...request,
             body: {},
+            query: {},
         }, replyHarness());
         await app.routes.get(`POST ${PluginAvailabilityActionHttpPathsV1[
             "account.plugins.availability.uiArtifact.read"

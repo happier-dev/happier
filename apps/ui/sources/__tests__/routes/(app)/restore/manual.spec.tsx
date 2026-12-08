@@ -10,6 +10,8 @@ import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountD
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { encodeBase64 } from '@/encryption/base64';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 
 const navigation = vi.hoisted(() => ({
     back: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(),
@@ -27,7 +29,8 @@ const { initializeAuthRouteRuntimeForTests } = await import('@/dev/testkit/harne
 await initializeAuthRouteRuntimeForTests();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { adoptHomeProfile, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+const { isHomeArrivalMotionPending } = await import('@/components/hub/homeArrival');
+const { adoptHomeProfile, getDeviceDefaultServerId, getTabActiveServerId, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
 const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -57,6 +60,32 @@ async function renderManualRestoreScreen() {
 }
 
 describe('/restore/manual', () => {
+    it('focuses the restored Home only in its full secondary window', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/desktop/app-window' });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        try {
+            const origin = await upsertAndActivateServer({ serverUrl: 'https://main-restore.example.test', scope: 'device' });
+            const fixture = createDirectoryHttpFixture();
+            const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+                source: 'qr', descriptorAuthority: 'current_connection_observation' });
+            navigation.params = { targetServerId: home.id, targetServerUrl: home.serverUrl };
+            let pendingAtDismissal = false;
+            navigation.dismissTo.mockImplementationOnce(() => { pendingAtDismissal = isHomeArrivalMotionPending(); });
+            const screen = await renderManualRestoreScreen();
+            // Authentication itself is covered below; exercise the real post-auth focus handoff.
+            await act(async () => { await screen.find(candidate => candidate.props.target?.serverId === home.id)!.props.onAuthenticated(); });
+            expect(getActiveServerSnapshot().serverUrl).toBe(home.serverUrl);
+            expect(getTabActiveServerId()).toBe(home.id);
+            expect(getDeviceDefaultServerId()).toBe(origin.id);
+            expect(navigation.dismissTo).toHaveBeenCalledWith('/');
+            expect(pendingAtDismissal).toBe(true);
+            await screen.unmount();
+        } finally {
+            vi.unstubAllGlobals();
+            browser.restore();
+        }
+    });
+
     it('fails closed instead of falling back to the active Home when an exact repair target is incomplete', async () => {
         navigation.params = { returnTo: '/settings/account/api-tokens', resumeCreate: '1', targetServerId: 'home-a' };
         const screen = await renderManualRestoreScreen();
@@ -102,10 +131,10 @@ describe('/restore/manual', () => {
         expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
     });
 
-    it('does not auto-capitalize the case-sensitive Secret Key input', async () => {
+    it('uses character capitalization for the printed recovery-key cells', async () => {
         const screen = await renderManualRestoreScreen();
         expect(screen.findByTestId('restore-manual-wizard')).toBeTruthy();
-        expect(screen.findByTestId('restore-manual-secret-input')?.props.autoCapitalize).toBe('none');
+        expect(screen.findByTestId('restore-manual-secret-input')?.props.autoCapitalize).toBe('characters');
         expect(screen.findByTestId('restore-manual-secret-input')?.props.accessibilityLabel).toBe('connect.secretKeyInputLabel');
     });
 
@@ -117,7 +146,9 @@ describe('/restore/manual', () => {
         expect(screen.findByTestId('restore-manual-wizard-progress')).toBeNull();
     });
 
-    it('persists the restored Secret Key and dismisses to Home without dispatching a nested replace', async () => {
+    it('preserves the case of a pasted legacy Base64 key in storage and dismisses to Home without a nested replace', async () => {
+        let pendingAtDismissal = false;
+        navigation.dismissTo.mockImplementationOnce(() => { pendingAtDismissal = isHomeArrivalMotionPending(); });
         const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
         const secret = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
         const authRequests: RequestInit[] = [];
@@ -141,6 +172,7 @@ describe('/restore/manual', () => {
         expect((await getServerFeaturesSnapshot({ serverId: home.id, force: true })).status).toBe('ready');
         const screen = await renderManualRestoreScreen();
         await act(async () => { screen.changeTextByTestId('restore-manual-secret-input', '  ' + secret + '  '); });
+        expect(screen.findByTestId('restore-manual-secret-input')?.props.value?.trim()).toBe(secret);
         await screen.pressByTestIdAsync('restore-manual-submit');
         // The host press starts an async action without returning its promise. Wait for
         // durable browser custody and completion, rather than treating the press as login.
@@ -159,6 +191,7 @@ describe('/restore/manual', () => {
         expect(navigation.back).not.toHaveBeenCalled();
         expect(navigation.replace).not.toHaveBeenCalled();
         expect(navigation.dismissTo).toHaveBeenCalledWith('/');
+        expect(pendingAtDismissal).toBe(true);
         expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('');
     });
 });

@@ -19,6 +19,8 @@ export type FilesystemBrowserWrapContentInput = Readonly<{
 export type FilesystemBrowserListProps = Readonly<{
     nodes: readonly FilesystemBrowserNode[];
     treeRole?: boolean;
+    /** Attributes on the existing inline or scroll tree host. */
+    treeDataSet?: Readonly<Record<string, string>>;
     rootLoading: boolean;
     showInlineLoadingHeader?: boolean;
     rootError: string | null;

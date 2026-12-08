@@ -4,11 +4,15 @@ import { basename, join, relative, sep } from 'node:path';
 import {
   parseCodexRolloutFilename,
   isMatchingCodexRolloutIdentity,
+  readCodexPhysicalRolloutId,
   readCodexSessionMetaFromRollout,
+  readCodexSessionMetaWithStatsFromRollout,
+  selectCodexRolloutDirectoryFiles,
   type CodexSessionMetaCache,
   type CodexSessionMetaPayload,
 } from './indexData.js';
 import {
+  mapCodexExternalSessionWorkWithConcurrency,
   throwIfCodexExternalSessionInvocationStopped,
   type CodexExternalSessionInvocationBounds,
 } from '../../surfaces/sessions/external/invocationBounds.js';
@@ -24,7 +28,7 @@ export type CodexRolloutFile = Readonly<{
   rootSessionId?: string;
 }>;
 
-type CodexRolloutMembership = 'exact_thread' | 'root_session_family';
+type CodexRolloutMembership = 'exact_thread' | 'root_session_family' | 'physical_rollout';
 
 export type CodexSessionRolloutResourceIdentity = Readonly<{
   sourceGeneration: readonly string[];
@@ -63,9 +67,12 @@ function readNonEmptySessionId(value: unknown): string | undefined {
 
 function matchingRolloutSessionIds(filePath: string, sessionMeta: Readonly<{ id?: string; session_id?: string }> | null,
   requestedIds: ReadonlySet<string>, membership: CodexRolloutMembership,
-  filename = parseCodexRolloutFilename(filePath)): string[] {
-  const candidates = [filename?.threadId ?? filename?.sessionId, sessionMeta?.id,
-    ...(membership === 'root_session_family' ? [sessionMeta?.session_id] : [])];
+  filename?: ReturnType<typeof parseCodexRolloutFilename>): string[] {
+  const parsed = filename === undefined && membership !== 'physical_rollout' ? parseCodexRolloutFilename(filePath) : filename;
+  const candidates = membership === 'physical_rollout'
+    ? [readCodexPhysicalRolloutId(filePath)]
+    : [parsed?.threadId ?? parsed?.sessionId, sessionMeta?.id,
+      ...(membership === 'root_session_family' ? [sessionMeta?.session_id] : [])];
   return [...requestedIds].filter(requestedId => candidates.some(candidate => {
     const recordedId = readExactCodexProviderSessionId(candidate);
     return recordedId !== null && isMatchingCodexRolloutIdentity(recordedId, requestedId);
@@ -187,14 +194,14 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
   throwIfCodexExternalSessionInvocationStopped(params);
 
   const matchesBySessionId = new Map<string, CodexRolloutFile[]>();
+  const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
   for (const entry of entries) {
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (!entry.isFile()) continue;
     const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
-    if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+    if (!rolloutNames.has(name)) continue;
 
     const filePath = join(params.dir, name);
-    const sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
+    const sessionMeta = params.membership === 'physical_rollout' ? null : await readCodexSessionMetaFromRollout(filePath, params);
     throwIfCodexExternalSessionInvocationStopped(params);
     const sessionId = readNonEmptySessionId(sessionMeta?.id);
     const rootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
@@ -295,6 +302,11 @@ async function resolveMatchingRolloutFile(params: Readonly<{
   membership: CodexRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRolloutFile | null> {
   throwIfCodexExternalSessionInvocationStopped(params);
+  if (params.membership === 'physical_rollout') {
+    return isMatchingCodexRolloutIdentity(readCodexPhysicalRolloutId(params.filePath), params.remoteSessionId)
+      ? await describeRolloutFile(params)
+      : null;
+  }
   const filename = parseCodexRolloutFilename(params.filePath);
   const matchesByName = isMatchingCodexRolloutIdentity(filename?.threadId ?? filename?.sessionId, params.remoteSessionId);
   if (!matchesByName) {
@@ -368,6 +380,7 @@ async function collectCodexRolloutFilesByMembership(params: Readonly<{
       return;
     }
     throwIfCodexExternalSessionInvocationStopped(params);
+    const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
     for (const entry of entries) {
       throwIfCodexExternalSessionInvocationStopped(params);
       if (entry.isSymbolicLink()) continue;
@@ -377,8 +390,7 @@ async function collectCodexRolloutFilesByMembership(params: Readonly<{
         await walk(full, depth + 1);
         continue;
       }
-      if (!entry.isFile()) continue;
-      if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+      if (!rolloutNames.has(name)) continue;
       const match = await resolveMatchingRolloutFile({
         codexHome: params.codexHome,
         filePath: full,
@@ -418,11 +430,12 @@ type RolloutInventoryEntry = Readonly<{
 async function readRolloutInventoryDirectory(codexHome: string, dir: string): Promise<RolloutInventoryEntry[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   entries.sort((left, right) => String(left.name) < String(right.name) ? -1 : String(left.name) > String(right.name) ? 1 : 0);
+  const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
   return entries.filter(entry => !entry.isSymbolicLink()).map(entry => {
     const name = String(entry.name);
     const filePath = join(dir, name);
     const nativeRelPath = relative(codexHome, filePath);
-    return { kind: entry.isDirectory() ? 'directory' : entry.isFile() && name.startsWith('rollout-') && name.endsWith('.jsonl') ? 'file' : 'other',
+    return { kind: entry.isDirectory() ? 'directory' : rolloutNames.has(name) ? 'file' : 'other',
       filePath, nativeRelPath, fileRelPath: nativeRelPath.split(sep).join('/') };
   });
 }
@@ -575,6 +588,90 @@ export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
     progress.afterPath = path;
     preparation.control.checkWork();
   };
+  // Codex creates a family member (a subagent thread) while an earlier member
+  // is still being written: the spawner records the spawn after the child
+  // exists. Without a resumable preparation cursor, heads past the family's
+  // latest write (plus the local-time filename window) cannot hold a member and
+  // stay unread. Codex resume appends to the thread's existing rollout, which
+  // moves that member's last write. Members named by their file and revert
+  // rollouts are always read, and each member found widens the window, so later
+  // children are still found. Ids without a UUIDv7 start read every head.
+  const deferUnreadHeads = !progress && earliestRequestedStartMs !== null;
+  const deferredHeads: RolloutInventoryEntry[] = [];
+  let familyLastWriteMs = earliestRequestedStartMs ?? 0;
+  const classifyHead = async (entry: RolloutInventoryEntry, knownMetadata: Readonly<{ birthtimeMs: number; mtimeMs: number }> | null): Promise<void> => {
+    const full = entry.filePath;
+    const fileRelPath = entry.fileRelPath;
+    let metadata = knownMetadata;
+    await preparation?.authorize(full);
+    let sessionMeta: CodexSessionMetaPayload | null;
+    let readStats: Stats | null = null;
+    if (entry.facts?.sessionMeta) {
+      sessionMeta = entry.facts.sessionMeta;
+      readStats = entry.facts.metadata;
+    } else {
+      const metaResult = await readCodexSessionMetaWithStatsFromRollout(full, nativeBounds);
+      sessionMeta = metaResult.sessionMeta;
+      readStats = metaResult.metadata;
+    }
+    throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+    const sessionId = readNonEmptySessionId(sessionMeta?.id);
+    const metadataRootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
+    const matchingIds = matchingRolloutSessionIds(full, sessionMeta, inventoryIds, 'root_session_family', entry.filename);
+    try {
+      const current = entry.facts?.metadata ?? readStats ?? await stat(full);
+      // Null/incomplete heads are retried; complete facts belong only to the
+      // live observation demand and invalidate on named writes or topology.
+      if (sessionMeta) entry.facts = { sessionMeta, metadata: current };
+      if (matchingIds.length === 0) {
+        entry.matches = { requested: requestedIdentity, ids: [] };
+        commitFile(fileRelPath); return;
+      }
+      metadata ??= current;
+      throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+      const fromName = entry.fromName;
+      const fromBirth = (
+        Number.isFinite(metadata.birthtimeMs) && metadata.birthtimeMs > 0
+      )
+        ? metadata.birthtimeMs
+        : null;
+      const file = {
+        filePath: full,
+        fileRelPath: entry.nativeRelPath,
+        sortMs: Math.max(
+          fromName ?? 0,
+          fromBirth ?? 0,
+          metadata.mtimeMs,
+        ),
+        mtimeMs: metadata.mtimeMs,
+        ...(sessionId ? { sessionId } : {}),
+        ...(metadataRootSessionId ? { rootSessionId: metadataRootSessionId } : {}),
+      };
+      entry.matches = { requested: requestedIdentity, ids: matchingIds, file };
+      familyLastWriteMs = Math.max(familyLastWriteMs, file.mtimeMs);
+      if (progress) progress.files.push({ ref: { home: progress.home, path: fileRelPath }, matchingIds, generation: formatPhysicalGeneration(current),
+        sortMs: file.sortMs, mtimeMs: file.mtimeMs });
+      else for (const id of matchingIds) filesByRootSessionId.get(id)?.push(file);
+    } catch (error) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+    }
+    commitFile(fileRelPath);
+  };
+  // Codex files a rollout under `sessions/YYYY/MM/DD` for the same local date its
+  // file name carries, so a dated directory that ends before the filename
+  // window of the earliest requested start holds only rollouts the walk skips.
+  const endsBeforeRequestedStart = (dirRelPath: string): boolean => {
+    if (earliestRequestedStartMs === null) return false;
+    const match = /^sessions\/(\d{4})(?:\/(\d{2})(?:\/(\d{2}))?)?$/.exec(dirRelPath);
+    if (!match) return false;
+    const year = Number(match[1]);
+    const month = match[2] === undefined ? null : Number(match[2]);
+    const day = match[3] === undefined ? null : Number(match[3]);
+    const endMs = month === null ? Date.UTC(year + 1, 0, 1)
+      : day === null ? Date.UTC(year, month, 1)
+      : Date.UTC(year, month - 1, day + 1);
+    return endMs <= earliestRequestedStartMs - ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS;
+  };
   const walk = async (dir: string, depth: number): Promise<void> => {
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
     if (depth > 10) return;
@@ -600,13 +697,16 @@ export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
       if (resumeAfter && comparePaths(fileRelPath, resumeAfter) <= 0
         && !(entry.kind === 'directory' && resumeAfter.startsWith(`${fileRelPath}/`))) continue;
       if (entry.kind === 'directory') {
-        await walk(full, depth + 1);
+        if (!endsBeforeRequestedStart(fileRelPath)) await walk(full, depth + 1);
         continue;
       }
       if (entry.kind !== 'file') continue;
       if (entry.facts && entry.matches?.requested === requestedIdentity) {
         const { file, ids } = entry.matches;
-        if (file) for (const id of ids) filesByRootSessionId.get(id)?.push(file);
+        if (file) {
+          familyLastWriteMs = Math.max(familyLastWriteMs, file.mtimeMs);
+          for (const id of ids) filesByRootSessionId.get(id)?.push(file);
+        }
         continue;
       }
       // Parse only past the cursor frontier, retaining the facts for observed
@@ -649,62 +749,162 @@ export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
         }
       }
 
-      await preparation?.authorize(full);
-      const sessionMeta = entry.facts?.sessionMeta ?? await readCodexSessionMetaFromRollout(full, nativeBounds);
-      throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-      const sessionId = readNonEmptySessionId(sessionMeta?.id);
-      const metadataRootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
-      const matchingIds = matchingRolloutSessionIds(full, sessionMeta, inventoryIds, 'root_session_family', entry.filename);
-      try {
-        const current = entry.facts?.metadata ?? await stat(full);
-        // Null/incomplete heads are retried; complete facts belong only to the
-        // live observation demand and invalidate on named writes or topology.
-        if (sessionMeta) entry.facts = { sessionMeta, metadata: current };
-        if (matchingIds.length === 0) {
-          entry.matches = { requested: requestedIdentity, ids: [] };
-          commitFile(fileRelPath); continue;
-        }
-        metadata ??= current;
-        throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-        const fromName = entry.fromName;
-        const fromBirth = (
-          Number.isFinite(metadata.birthtimeMs) && metadata.birthtimeMs > 0
-        )
-          ? metadata.birthtimeMs
-          : null;
-        const file = {
-          filePath: full,
-          fileRelPath: entry.nativeRelPath,
-          sortMs: Math.max(
-            fromName ?? 0,
-            fromBirth ?? 0,
-            metadata.mtimeMs,
-          ),
-          mtimeMs: metadata.mtimeMs,
-          ...(sessionId ? { sessionId } : {}),
-          ...(metadataRootSessionId ? { rootSessionId: metadataRootSessionId } : {}),
-        };
-        entry.matches = { requested: requestedIdentity, ids: matchingIds, file };
-        if (progress) progress.files.push({ ref: { home: progress.home, path: fileRelPath }, matchingIds, generation: formatPhysicalGeneration(current),
-          sortMs: file.sortMs, mtimeMs: file.mtimeMs });
-        else for (const id of matchingIds) filesByRootSessionId.get(id)?.push(file);
-      } catch (error) {
-        throwIfCodexExternalSessionInvocationStopped(params);
+      // A `<thread>_<rollout>` name is a revert's new immutable rollout, written
+      // whenever a thread is reverted, so it is always read.
+      if (deferUnreadHeads && !entry.facts && entry.fromName !== null && !entry.filename?.turnId
+        && matchingRolloutSessionIds(full, null, inventoryIds, 'root_session_family', entry.filename).length === 0) {
+        deferredHeads.push(entry);
+        continue;
       }
-      commitFile(fileRelPath);
+      await classifyHead(entry, metadata);
     }
   };
 
   if (requestedIds.size > 0 && !progress?.complete) {
-    const scan = async () => {
+    if (preparation) {
+      const scan = async () => {
+        // Preserve active-before-archived discovery and its cancellation boundary.
+        await walk(join(params.codexHome, 'sessions'), 0);
+        await walk(join(params.codexHome, 'archived_sessions'), 0);
+        deferredHeads.sort((left, right) => left.fromName! - right.fromName!);
+        for (const entry of deferredHeads) {
+          throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+          if (entry.fromName! > familyLastWriteMs + ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS + ROOT_SESSION_FAMILY_CLOCK_SKEW_MS) break;
+          await classifyHead(entry, null);
+        }
+        if (progress) progress.complete = true;
+        return true;
+      };
+      await preparation.control.prepare(scan);
+    } else {
+      const discoveryConcurrency = 16;
+      const collectTree = async (rootDir: string) => {
+        const immediateHeads: Array<Readonly<{
+          entry: RolloutInventoryEntry;
+          metadata: Readonly<{ birthtimeMs: number; mtimeMs: number }> | null;
+        }>> = [];
+        const sequentialHeads: Array<Readonly<{
+          entry: RolloutInventoryEntry;
+          metadata: Readonly<{ birthtimeMs: number; mtimeMs: number }> | null;
+        }>> = [];
+        const namelessFiles: RolloutInventoryEntry[] = [];
+        let currentDirs: string[] = [rootDir];
+        for (let depth = 0; depth <= 10 && currentDirs.length > 0; depth += 1) {
+          const nextDirs: string[] = [];
+          const dirEntriesList = await mapCodexExternalSessionWorkWithConcurrency(
+            currentDirs,
+            discoveryConcurrency,
+            async (dir) => {
+              try {
+                const entries = params.observationInventory
+                  ? await params.observationInventory.readDirectory(params.codexHome, dir)
+                  : await readRolloutInventoryDirectory(params.codexHome, dir);
+                visitedDirectories.add(dir);
+                return entries;
+              } catch (error) {
+                throwIfCodexExternalSessionInvocationStopped(params);
+                const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+                if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+                return null;
+              }
+            },
+            nativeBounds,
+          );
+          for (const entries of dirEntriesList) {
+            if (!entries) continue;
+            for (const entry of entries) {
+              const full = entry.filePath;
+              const fileRelPath = entry.fileRelPath;
+              if (entry.kind === 'directory') {
+                if (!endsBeforeRequestedStart(fileRelPath)) nextDirs.push(full);
+                continue;
+              }
+              if (entry.kind !== 'file') continue;
+              if (entry.facts && entry.matches?.requested === requestedIdentity) {
+                const { file, ids } = entry.matches;
+                if (file) {
+                  familyLastWriteMs = Math.max(familyLastWriteMs, file.mtimeMs);
+                  for (const id of ids) filesByRootSessionId.get(id)?.push(file);
+                }
+                continue;
+              }
+              if (entry.fromName === undefined) entry.fromName = parseRolloutTimestampFromFilename(full);
+              if (entry.filename === undefined) entry.filename = parseCodexRolloutFilename(full);
+              if (earliestRequestedStartMs !== null) {
+                const fromName = entry.fromName;
+                if (
+                  fromName !== null
+                  && fromName < earliestRequestedStartMs - ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS
+                ) {
+                  continue;
+                }
+                if (fromName === null) {
+                  namelessFiles.push(entry);
+                  continue;
+                }
+              }
+              if (deferUnreadHeads && !entry.facts && entry.fromName !== null && !entry.filename?.turnId
+                && matchingRolloutSessionIds(full, null, inventoryIds, 'root_session_family', entry.filename).length === 0) {
+                deferredHeads.push(entry);
+                continue;
+              }
+              immediateHeads.push({ entry, metadata: null });
+            }
+          }
+          currentDirs = nextDirs;
+        }
+        if (namelessFiles.length > 0 && earliestRequestedStartMs !== null) {
+          for (const entry of namelessFiles) {
+            throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+            try {
+              const metadata = await stat(entry.filePath);
+              const createdAtMs = (Number.isFinite(metadata.birthtimeMs) && metadata.birthtimeMs > 0)
+                ? metadata.birthtimeMs
+                : metadata.mtimeMs;
+              if (createdAtMs < earliestRequestedStartMs - ROOT_SESSION_FAMILY_CLOCK_SKEW_MS) continue;
+              sequentialHeads.push({ entry, metadata });
+            } catch {
+              throwIfCodexExternalSessionInvocationStopped(params);
+            }
+          }
+        }
+        return { immediateHeads, sequentialHeads };
+      };
       // Preserve active-before-archived discovery and its cancellation boundary.
-      await walk(join(params.codexHome, 'sessions'), 0);
-      await walk(join(params.codexHome, 'archived_sessions'), 0);
-      if (progress) progress.complete = true;
-      return true;
-    };
-    if (preparation) await preparation.control.prepare(scan);
-    else await scan();
+      const sessionTree = await collectTree(join(params.codexHome, 'sessions'));
+      const archivedTree = await collectTree(join(params.codexHome, 'archived_sessions'));
+      for (const { entry, metadata } of [...sessionTree.sequentialHeads, ...archivedTree.sequentialHeads]) {
+        throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+        await classifyHead(entry, metadata);
+      }
+      const allImmediateHeads = [...sessionTree.immediateHeads, ...archivedTree.immediateHeads];
+      if (allImmediateHeads.length > 0) {
+        await mapCodexExternalSessionWorkWithConcurrency(
+          allImmediateHeads,
+          discoveryConcurrency,
+          async ({ entry, metadata }) => { await classifyHead(entry, metadata); },
+          nativeBounds,
+        );
+      }
+      deferredHeads.sort((left, right) => left.fromName! - right.fromName!);
+      let deferredIndex = 0;
+      while (deferredIndex < deferredHeads.length) {
+        throwIfCodexExternalSessionInvocationStopped(nativeBounds);
+        const cutoffMs = familyLastWriteMs + ROOT_SESSION_FAMILY_FILENAME_TIMEZONE_WINDOW_MS + ROOT_SESSION_FAMILY_CLOCK_SKEW_MS;
+        const wave: RolloutInventoryEntry[] = [];
+        while (deferredIndex < deferredHeads.length && deferredHeads[deferredIndex]!.fromName! <= cutoffMs) {
+          wave.push(deferredHeads[deferredIndex]!);
+          deferredIndex += 1;
+        }
+        if (wave.length === 0) break;
+        await mapCodexExternalSessionWorkWithConcurrency(
+          wave,
+          discoveryConcurrency,
+          async (entry) => { await classifyHead(entry, null); },
+          nativeBounds,
+        );
+      }
+    }
   }
   params.observationInventory?.retainDirectories(visitedDirectories);
   throwIfCodexExternalSessionInvocationStopped(params);
@@ -743,6 +943,18 @@ export async function collectCodexSessionRolloutFiles(
     ...params,
     membership: 'exact_thread',
   });
+}
+
+/** Resolve an immutable history base in the same store as its referencing rollout. */
+export async function resolveCodexHistoryBaseRollout(
+  params: Readonly<{ codexHome: string; rolloutId: string }> & CodexExternalSessionInvocationBounds,
+): Promise<CodexRolloutFile | null> {
+  const matches = await collectCodexRolloutFilesByMembership({
+    ...params,
+    remoteSessionId: params.rolloutId,
+    membership: 'physical_rollout',
+  });
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 export async function collectCodexRootSessionRolloutFiles(

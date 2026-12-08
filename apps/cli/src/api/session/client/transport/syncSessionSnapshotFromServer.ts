@@ -8,7 +8,7 @@ import type {
     SessionMetadataSharedEditorSnapshot,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { KnownPendingQueueState } from '../../pendingQueueState';
-import { fetchSessionSnapshotUpdateFromServer } from '../../snapshotSync';
+import { fetchSessionSnapshotUpdateFromServer, type AppliedSessionOwnerTuple } from '../../snapshotSync';
 import type { SessionSnapshotRefreshReason } from '../../sessionSnapshotRefreshReason';
 import type { LatestTurnStatusSnapshot } from '../../sessionTurnStatusSnapshot';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -22,6 +22,7 @@ export async function syncSessionSnapshotFromServer(
         credentials?: StoredCredentials | null;
         metadataAuthority?: 'owner' | 'shared_editor';
         accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
+        appliedOwnerTuple?: AppliedSessionOwnerTuple;
         currentMetadataLayoutVersion: number;
         currentMetadataVersion: number;
         currentAgentStateVersion: number;
@@ -33,8 +34,10 @@ export async function syncSessionSnapshotFromServer(
         setAgentStateSnapshot: (agentState: AgentState | null, version: number) => void;
         setArchivedAtSnapshot?: (archivedAt: number | null) => void | Promise<void>;
         setOrganizationSnapshot?: (organization: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>) => void;
+        setProjectKeySnapshot?: (projectKey: V2SessionByIdResponse['session']['projectKey']) => void;
         setMetadataEnvelopeTupleSnapshot: (
             snapshot: SessionMetadataEnvelopeTupleSnapshot,
+            basis?: AppliedSessionOwnerTuple['basis'],
         ) => void;
         setSharedMetadataTupleSnapshot?: (
             snapshot: SessionMetadataSharedEditorSnapshot,
@@ -56,6 +59,7 @@ export async function syncSessionSnapshotFromServer(
         ...(params.mode === 'plain'
             ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: params.ctx }),
+        appliedOwnerTuple: params.appliedOwnerTuple,
         currentMetadataLayoutVersion: params.currentMetadataLayoutVersion,
         currentMetadataVersion: params.currentMetadataVersion,
         currentAgentStateVersion: params.currentAgentStateVersion,
@@ -74,9 +78,10 @@ export async function syncSessionSnapshotFromServer(
 
     if (params.isClosed()) return false;
     if (update.organization) params.setOrganizationSnapshot?.(update.organization);
+    if ('projectKey' in update) params.setProjectKeySnapshot?.(update.projectKey);
 
     if (update.metadataTuple) {
-        params.setMetadataEnvelopeTupleSnapshot(update.metadataTuple);
+        params.setMetadataEnvelopeTupleSnapshot(update.metadataTuple, update.ownerTupleBasis);
     } else if (update.sharedMetadataTuple) {
         params.setSharedMetadataTupleSnapshot?.(update.sharedMetadataTuple);
     } else if (update.metadata) {

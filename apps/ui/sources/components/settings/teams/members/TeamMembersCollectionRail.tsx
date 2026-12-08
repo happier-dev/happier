@@ -1,19 +1,22 @@
 import * as React from 'react';
-import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
+import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1, type TeamMembershipV1 } from '@happier-dev/protocol/teams';
 import { useUnistyles } from 'react-native-unistyles';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { List } from '@happier-dev/plugin-ui/components';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
 import {
   CollectionList,
   collectionListStyles,
+  type CollectionRailRow,
 } from '@/components/ui/lists/collection/CollectionList';
-import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { StatusDot } from '@/components/ui/status/StatusDot';
-import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useTeamBinding, type TeamBinding } from '@/hooks/teams/useTeamBinding';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -23,40 +26,36 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { teamMemberDetailPath } from '../teamsRoutes';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { TeamMemberAddAction } from './TeamMemberAddAction';
 import { teamMemberRowSubtitle } from './teamMemberPresentation';
+import { useMemberRemovalSelection } from './useMemberRemovalSelection';
 
 /** Fits the rail's mark box, so names align with the rest of the rail. */
-const MEMBER_RAIL_AVATAR_SIZE = 28;
-
-type RailRow = Readonly<{ key: string; render: () => React.ReactElement }>;
-const railRowKey = (row: RailRow) => row.key;
-const renderRailRow = ({ item }: Readonly<{ item: RailRow }>) => item.render();
+/** The column's identity-mark box, so names align with the rest of the rail. */
+const MEMBER_RAIL_AVATAR_SIZE = HAPPIER_COLLECTION_LIST_METRICS.markSize;
+const retainOpenMember = () => {};
 
 const MemberRailRow = React.memo(function MemberRailRow(props: Readonly<{
   membership: TeamMembershipV1;
   viewerAccountId?: string;
-  selected: boolean;
   language: string;
   onOpen: (membershipId: string) => void;
 }>) {
   const { membership } = props;
-  const { theme } = useUnistyles();
   const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: props.viewerAccountId });
-  return <Item
+  return <List.Item
+    rowRole="catalogRow"
     testID={`team-members-rail-row:${membership.id}`}
     title={person.name}
     // Suspension leads the rail's one subtitle line instead of squeezing the name with a pill.
     subtitle={membership.status === 'suspended'
       ? `${t('teams.status.suspended')} · ${teamMemberRowSubtitle(membership, person)}`
       : teamMemberRowSubtitle(membership, person)}
-    subtitleLines={1}
-    subtitleLeading={membership.status === 'suspended' ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined}
-    icon={<HappierCollectionListMark><Avatar id={membership.accountId} size={MEMBER_RAIL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} /></HappierCollectionListMark>}
-    selected={props.selected}
+    icon={<HappierCollectionListMark rowRole="catalogRow"><Avatar id={membership.accountId} size={MEMBER_RAIL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} /></HappierCollectionListMark>}
     density="compact"
     showChevron={false}
-    pressableStyle={collectionListStyles.row}
+    style={collectionListStyles.row}
     onPress={() => props.onOpen(membership.id)}
   />;
 });
@@ -75,11 +74,26 @@ export const TeamMembersCollectionRail = React.memo(
       selectedMembershipId: string | null;
     }>,
   ) {
-    const router = useRouter();
-    const { theme } = useUnistyles();
     const binding = useTeamBinding(props.address.serverId, props.address.teamId);
-    const ready =
-      binding.kind === 'bound' && binding.state.kind === 'ready' ? binding : null;
+    const scope = binding.kind === 'bound' ? binding.scope : binding.kind === 'resolving' ? binding.retained?.scope : null;
+    return <MemberRail {...props} binding={binding}
+      key={`${props.address.serverId}:${scope?.accountId}:${props.address.teamId}`} />;
+  },
+);
+
+const MemberRail = React.memo(function MemberRail(props: Readonly<{
+  address: TeamAddress;
+  selectedMembershipId: string | null;
+  binding: TeamBinding;
+}>) {
+    const router = useRouter();
+    const readFailureAction = useTeamReadFailureAction(props.address);
+    const { theme } = useUnistyles();
+    const { binding } = props;
+    // A return mounts the rail again while the Home's credential re-resolves: the projection this device already
+    // holds paints the Team's people at once (reads only; a write waits for the bound credential).
+    const projection = binding.kind === 'bound' ? binding : binding.kind === 'resolving' ? binding.retained : undefined;
+    const ready = projection?.state.kind === 'ready' ? projection : null;
     const team = ready?.state.kind === 'ready' ? ready.state.team : null;
     const state = ready?.state.kind === 'ready' ? ready.state : null;
     const canRead = team?.capabilities.viewRoster === true;
@@ -91,6 +105,9 @@ export const TeamMembersCollectionRail = React.memo(
       query: query.trim(),
       enabled: canRead,
     });
+    const removal = useMemberRemovalSelection({ scope: state?.scope ?? null, address: props.address,
+      teamName: team?.name ?? '', canMutate: binding.kind === 'bound' && state?.mutationsAvailable === true && !state.archived,
+      rows: roster.rows, reload: roster.reload });
     const searching = query.trim().length > 0;
     const language = usePreferredLanguage();
     const addressServerId = props.address.serverId;
@@ -108,19 +125,36 @@ export const TeamMembersCollectionRail = React.memo(
       },
       [addressServerId, teamId, router],
     );
+    const viewerAccountId = state?.scope.accountId;
+    const renderMember = React.useCallback((membership: TeamMembershipV1) => (
+      <MemberRailRow membership={membership} viewerAccountId={viewerAccountId} language={language} onOpen={open} />
+    ), [viewerAccountId, language, open]);
 
-    const rows: RailRow[] = [];
-    const add = (key: string, render: () => React.ReactElement) =>
-      rows.push({ key, render });
-    if (roster.status === 'loading' && roster.rows.length === 0) {
+    const rows: CollectionRailRow[] = [];
+    const add = (key: string, render: () => React.ReactElement, estimatedHeightPx?: number) =>
+      rows.push({ key, render, estimatedHeightPx });
+    // While the first page is read, the people the Team summary counts hold their place in the rail's own rows (the
+    // avatar, the name and role); an unknown count, or a search, reserves nothing rather than a guess.
+    // While the Team itself is read, the row the Teams directory already holds counts them; on a person's own route at
+    // least that person is there, so their place is held rather than an empty rail.
+    const teamPending = projection
+      ? projection.state.kind === 'loading' || projection.state.kind === 'unobserved'
+      : binding.kind === 'resolving';
+    const directoryRow = useTeamsDirectoryRow(projection?.scope ?? null, teamId);
+    const knownMembers = (team ?? directoryRow)?.counts?.members
+      ?? (teamPending && props.selectedMembershipId ? 1 : 0);
+    const reservedPeople = searching ? 0 : Math.min(knownMembers, TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1);
+    if ((teamPending || roster.status === 'loading') && roster.rows.length === 0 && reservedPeople > 0) {
       add('loading', () => (
         <ItemLoadStateRows
           testID="team-members-rail-loading"
           state={{ kind: 'loading' }}
-          rows={4}
+          rows={reservedPeople}
+          rowRole="catalogRow"
+          leadingMark="avatar"
           accessibilityLabel={t('teams.loading')}
         />
-      ));
+      ), reservedPeople * HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight);
     }
     if (searching && roster.status === 'ready' && roster.rows.length === 0) {
       add('search-empty', () => (
@@ -132,27 +166,18 @@ export const TeamMembersCollectionRail = React.memo(
         />
       ));
     }
-    for (const membership of roster.rows) {
-      add(`member:${membership.id}`, () => (
-        <MemberRailRow
-          membership={membership}
-          viewerAccountId={state?.scope.accountId}
-          language={language}
-          selected={props.selectedMembershipId === membership.id}
-          onOpen={open}
-        />
-      ));
-    }
     if (roster.error) {
       const failure = roster.error;
       add('failed', () => (
-        <ItemLoadStateRows
+        <SurfaceStateCard
           testID="team-members-rail-failed"
-          state={{
-            kind: 'failed',
-            reason: teamReadFailureLabel(failure),
-            onRetry: failure.retryable ? roster.reload : undefined,
-          }}
+          kind="error"
+          size="line"
+          title={teamReadFailureLabel(failure)}
+          accessibilitySemantics="alert"
+          action={readFailureAction(failure, {
+            onPress: roster.reload, testIDPrefix: 'team-members-rail-failed', reloadsFirstPage: true,
+          })}
         />
       ));
     } else if (roster.hasMore && roster.rows.length > 0) {
@@ -170,7 +195,7 @@ export const TeamMembersCollectionRail = React.memo(
     }
 
     return (
-      <CollectionList
+      <CorePluginUiPresentationScope><CollectionList
         testID="team-members-rail"
         title={t('teams.tabs.members')}
         count={
@@ -186,6 +211,8 @@ export const TeamMembersCollectionRail = React.memo(
                 address: ready.address,
                 homeName: ready.homeName,
                 team,
+                archived: state.archived,
+                approvalPending: false,
                 canMutate: state.mutationsAvailable && !state.archived,
               }}
             />
@@ -202,18 +229,24 @@ export const TeamMembersCollectionRail = React.memo(
             : null
         }
         scrollContent={
-          <VirtualizedList
+          <List
             testID="team-members-rail-list"
-            data={rows}
-            keyExtractor={railRowKey}
-            renderItem={renderRailRow}
-            extraData={props.selectedMembershipId}
+            items={roster.rows}
+            keyForItem={membership => membership.id}
+            accessibilityLabel={t('teams.tabs.members')}
+            accessibilityPattern="grid"
+            density="flush"
+            selection={{ ...removal.selection, selectedKey: props.selectedMembershipId,
+              onSelectedKeyChange: retainOpenMember }}
+            renderItem={renderMember}
+            header={rows.filter(row => row.key === 'loading' || row.key === 'search-empty').map(row => <React.Fragment key={row.key}>{row.render()}</React.Fragment>)}
+            footer={rows.filter(row => row.key !== 'loading' && row.key !== 'search-empty').map(row => <React.Fragment key={row.key}>{row.render()}</React.Fragment>)}
             style={{ flex: 1, minHeight: 0 }}
             contentContainerStyle={{ paddingBottom: theme.space.s16 }}
-            maintainVisibleContentPosition
           />
         }
-      />
+        footer={<>{removal.outcomeRows}{removal.bar}</>}
+      /></CorePluginUiPresentationScope>
     );
   },
 );

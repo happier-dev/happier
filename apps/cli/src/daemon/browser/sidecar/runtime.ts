@@ -32,35 +32,33 @@ function rejectedLaunchResult(input: Readonly<{
     });
 }
 
-function buildSidecarLaunchArgs(profileDirectory: string): readonly string[] {
+function buildSidecarLaunchArgs(profileDirectory: string, extensionDirectories: readonly string[], presentation: 'headless' | 'window'): readonly string[] {
     return [
-        '--headless=new',
+        ...(presentation === 'headless' ? ['--headless=new'] : []),
         `--user-data-dir=${profileDirectory}`,
-        '--remote-debugging-port=0',
+        '--remote-debugging-pipe',
         '--no-first-run',
         '--no-default-browser-check',
+        // Managed cookie storage must not use the person's login Keychain.
+        // Chromium's fixed mock secret leaves at-rest protection to the profile filesystem.
+        ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+        ...(extensionDirectories.length > 0 ? [
+            `--load-extension=${extensionDirectories.join(',')}`,
+            `--disable-extensions-except=${extensionDirectories.join(',')}`,
+        ] : []),
     ];
 }
 
 export function createSidecarLaunchPlan(params: Readonly<{
     sidecarId: string;
     nowMs: number;
-    featureEnabled: boolean;
-    allowPersistentProfiles: boolean;
     profile: BrowserProfileV1;
     profileDirectory: string;
+    extensionDirectories?: readonly string[];
+    /** Internal launch intent, admitted by the local-window owner before process creation. */
+    presentation?: 'headless' | 'window';
     binaryResolution: SidecarBrowserBinaryResolution;
 }>): SidecarLaunchPlan {
-    if (!params.featureEnabled) {
-        return {
-            publicResult: rejectedLaunchResult({
-                errorCode: 'feature_disabled',
-                disabledReason: 'browser.sidecar feature disabled',
-            }),
-            privateLaunch: null,
-        };
-    }
-
     if (!params.binaryResolution.ok) {
         return {
             publicResult: rejectedLaunchResult({
@@ -73,7 +71,6 @@ export function createSidecarLaunchPlan(params: Readonly<{
 
     const profileResolution = resolveSidecarProfileBinding({
         profile: params.profile,
-        allowPersistentProfiles: params.allowPersistentProfiles,
         profileDirectory: params.profileDirectory,
     });
     if (!profileResolution.ok) {
@@ -99,7 +96,9 @@ export function createSidecarLaunchPlan(params: Readonly<{
         privateLaunch: {
             sidecarId: params.sidecarId,
             executablePath: params.binaryResolution.executablePath,
-            args: buildSidecarLaunchArgs(profileResolution.cleanup.profileDirectory),
+            args: buildSidecarLaunchArgs(profileResolution.cleanup.profileDirectory,
+                params.profile.storageMode === 'user' || params.profile.storageMode === 'plugin' ? params.extensionDirectories ?? [] : [],
+                params.presentation ?? 'headless'),
             source: params.binaryResolution.source,
             profileId: profileResolution.binding.profileId,
             profileDirectory: profileResolution.cleanup.profileDirectory,

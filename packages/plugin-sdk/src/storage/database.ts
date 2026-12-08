@@ -1,5 +1,7 @@
 /** @moduleRealm daemon */
+import type { JsonValue } from '../identity.js';
 import type { StorageScopeService } from '../storage.js';
+export { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 
 /** The closed scalar set admitted by the host-owned SQLite boundary. */
 export type DaemonDatabaseValue = null | string | number | bigint | Uint8Array;
@@ -13,6 +15,10 @@ export type DaemonDatabaseRow = Readonly<Record<string, DaemonDatabaseValue>>;
 export type DaemonDatabaseOperationOptions = Readonly<{
     signal?: AbortSignal;
 }>;
+
+/** A committed retention chunk; keys are the declared textual change-key values. */
+export type DaemonDatabaseRetentionChange = Readonly<{ table: string; keys: readonly string[] }>;
+export type DaemonDatabaseRetentionCallback = (change: DaemonDatabaseRetentionChange) => void;
 
 export type DaemonDatabaseExecutionResult = Readonly<{
     changes: number;
@@ -93,4 +99,10 @@ export interface DaemonDatabaseService {
 }
 
 /** The daemon KV scope extended by its one host-owned database owner. */
-export interface DaemonDatabaseStorageScope extends StorageScopeService, DaemonDatabaseService {}
+export interface DaemonDatabaseStorageScope extends StorageScopeService, DaemonDatabaseService {
+    /** Reads exact keys from one snapshot. Results follow input order and use null for missing keys. */
+    getMany<T extends JsonValue = JsonValue>(
+        keys: readonly string[],
+        options?: { signal?: AbortSignal },
+    ): Promise<readonly (T | null)[]>;
+}

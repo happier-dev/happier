@@ -2,16 +2,17 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { startApi } from '@/app/api/api';
 import { startMetricsServer } from '@/app/monitoring/metrics';
-import { startDatabaseMetricsUpdater, setSocketAdapterModeInfo } from '@/app/monitoring/metrics/index';
+import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/app/monitoring/metrics/index';
 import { auth } from '@/app/auth/auth';
 import { activityCache } from '@/app/presence/sessionCache';
-import { startTimeout } from '@/app/presence/timeout';
+import { preparePresenceTimeouts } from '@/app/presence/timeout';
 import { initEncrypt } from '@/modules/encrypt';
 import { loadFiles, initFilesLocalFromEnv, initFilesS3FromEnv } from '@/storage/blob/files';
 import {
     applySqliteRuntimePragmas,
     createDbSqliteMaintenanceClient,
     db,
+    disconnectDbReadinessProbe,
     getDbProviderFromEnv,
     initDbMysql,
     initDbPostgres,
@@ -19,6 +20,7 @@ import {
     initDbSqlite,
     shutdownDbClient,
     shutdownDbPglite,
+    type SqliteMaintenanceClient,
 } from '@/storage/db';
 import {
     runHomeOwnerClaimCommand,
@@ -26,27 +28,30 @@ import {
     type HomeOwnerClaimRequestV1,
 } from '@/app/home/governance/claimHomeOwnerCommand';
 import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
-import { initializeSessionTurnTranscriptAnchorProjection } from '@/app/session/turns/sessionTurnTranscriptAnchorProjectionBackfill';
 import {
-    resolveSqliteIncrementalVacuumIntervalMsFromEnv,
+    isSqliteIncrementalVacuumEnabledFromEnv,
+    reclaimSqliteFreePages,
     resolveSqliteIncrementalVacuumPagesFromEnv,
     resolveSqliteWalCheckpointBusyTimeoutMsFromEnv,
     resolveSqliteWalCheckpointIntervalMsFromEnv,
-    startSqliteIncrementalVacuumWorker,
     startSqliteWalCheckpointWorker,
 } from '@/storage/sqliteWalCheckpoint';
 import { initializeServerLogging, log } from '@/utils/logging/log';
-import { awaitShutdown, onShutdown, shutdownSignal } from '@/utils/process/shutdown';
+import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 import {
     applyLightDefaultEnv,
     applyPackagedLightRuntimeSqliteDefaults,
     ensureHandyMasterSecret,
+    ensureAuthSigningKeyring,
+    ensureStorageSealingKeyring,
     resolveLightSqliteDatabaseUrl,
 } from '@/flavors/light/env';
 import { applySqliteMigrationsIfNeeded, resolveSqliteDatabaseFilePath } from '@/flavors/light/sqliteMigrations';
 import {
     getFilesBackendFromEnv,
+    getHostedWorkerRolesFromEnv,
+    getServerRoleFromEnv,
     resolveDefaultFilesBackend,
     resolveDefaultSocketAdapter,
     shouldApplyLightDefaultEnv,
@@ -57,13 +62,21 @@ import { createRedisStreamsRoomEmitter } from '@/app/events/createRedisStreamsRo
 import { registerSessionHumanPresenceAccessChangePublisher } from '@/app/session/humanPresence/sessionHumanPresenceService';
 import { eventRouter } from '@/app/events/eventRouter';
 import { getRedisClient } from '@/storage/redis/redis';
-import { shouldConsumePresenceFromRedis, shouldEnableLocalPresenceDbFlush } from '@/app/presence/presenceMode';
+import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { startBillingReconciliationWorker } from '@/app/billing/billingReconciliationWorker';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
+import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
+import { shouldConsumePresenceFromRedis } from '@/app/presence/presenceMode';
 import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
 import { initializeServerSentry } from '@/app/monitoring/sentry';
 import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/publicServerUrlInference';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
-import { startPluginWebhookCredentialRetirementWorker } from '@/app/plugins/webhooks/credentialRetirementWorker';
+import { startInstanceHeartbeat } from '@/app/monitoring/instanceHeartbeat';
 import { startVoiceProviderIdentityBackfillWorker } from '@/app/voice/providerIdentityBackfill/worker';
+import { readHostedVoiceProviderDollarCapSeconds } from '@/app/voice/hostedVoiceQuota';
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
+import { startSessionMessageContentByteUpgrade } from '@/app/session/messages/sessionMessageContentByteUpgrade';
 import { startEnterpriseIdentitySyncWorker } from '@/app/teams/directory/runtime/worker';
 import {
     assertPersonalHomeBootAdmission,
@@ -76,35 +89,22 @@ import { stat } from 'node:fs/promises';
 import { resolveBoundServerListener, writeStartupReceiptFromEnvironment } from '@/app/runtime/startupReceipt';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup } from '@/app/home/settings/homeSettings';
-import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
-import {
-    beginHomeIrohEndpointStartup,
-    ensureHomeIrohEndpoint,
-    markHomeIrohEndpointRetired,
-    markHomeIrohEndpointStartupUnavailable,
-    registerHomeIrohComposition,
-    stopHomeIrohEndpoint,
-} from '@/app/iroh/homeIrohEndpoint';
-import { verifyPersonalHomeExposureProof } from '@/app/iroh/personalHomeExposureProof';
+import { refreshAuthDiagnosticsLogsFlag } from '@/app/home/settings/authDiagnosticsFlag';
+import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { prepareHomeIrohStartup } from '@/app/iroh/startup';
 import { createPersonalHomeAuthenticatedReadiness } from '@/app/runtime/personalHomeReadiness';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
-import { readHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
+import { startHomeDiscordGateway } from '@/app/plugins/webhooks/homeDiscordGateway';
 
 export type ServerFlavor = 'full' | 'light';
-export type ServerRole = 'all' | 'api' | 'worker';
+export { getServerRoleFromEnv } from '@/config/backends';
+export type { ServerRole } from '@/config/backends';
 
 function resolveServerLightDataDir(env: NodeJS.ProcessEnv): string {
     return expandHomeDirPath(
         (env.HAPPIER_SERVER_LIGHT_DATA_DIR ?? env.HAPPY_SERVER_LIGHT_DATA_DIR ?? '').trim(),
         env,
     );
-}
-
-export function getServerRoleFromEnv(env: NodeJS.ProcessEnv): ServerRole {
-    const raw = env.SERVER_ROLE?.trim();
-    if (!raw) return 'all';
-    if (raw === 'api' || raw === 'worker') return raw;
-    return 'all';
 }
 
 function shouldEnableRedisAdapterFromEnv(env: NodeJS.ProcessEnv, flavor: ServerFlavor): boolean {
@@ -180,6 +180,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     process.env.HAPPY_SERVER_FLAVOR = flavor;
     process.env.HAPPIER_SERVER_FLAVOR = flavor;
     const role = getServerRoleFromEnv(process.env);
+    const workerRoles = getHostedWorkerRolesFromEnv(process.env);
     const dbProvider = getDbProviderFromEnv(process.env, resolveDefaultDbProvider(flavor));
     process.env.HAPPY_DB_PROVIDER = dbProvider;
     process.env.HAPPIER_DB_PROVIDER = dbProvider;
@@ -202,6 +203,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         applyLightDefaultEnv(process.env);
         applyPackagedLightRuntimeSqliteDefaults(process.env);
         await ensureHandyMasterSecret(process.env);
+        await ensureStorageSealingKeyring(process.env);
+        await ensureAuthSigningKeyring(process.env);
     }
 
     // Parse the one Collection deployment policy before opening external
@@ -257,26 +260,20 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     const sqliteWalCheckpointIntervalMs = dbProvider === 'sqlite'
         ? resolveSqliteWalCheckpointIntervalMsFromEnv(process.env)
         : null;
-    const sqliteIncrementalVacuumIntervalMs = dbProvider === 'sqlite'
-        ? resolveSqliteIncrementalVacuumIntervalMsFromEnv(process.env)
-        : null;
-    const shouldStartSqliteWalCheckpointWorker =
-        sqliteWalCheckpointIntervalMs !== null && sqliteWalCheckpointIntervalMs > 0;
-    const shouldStartSqliteIncrementalVacuumWorker =
-        sqliteIncrementalVacuumIntervalMs !== null && sqliteIncrementalVacuumIntervalMs > 0;
-    const shouldStartSqliteMaintenanceClient =
-        shouldStartSqliteWalCheckpointWorker || shouldStartSqliteIncrementalVacuumWorker;
+    // The SQLite maintenance connection serves write-armed WAL maintenance and the
+    // retention sweep's free-page reclamation.
+    const shouldStartSqliteMaintenanceClient = dbProvider === 'sqlite';
     const sqliteWalCheckpointBusyTimeoutMs = shouldStartSqliteMaintenanceClient
         ? resolveSqliteWalCheckpointBusyTimeoutMsFromEnv(process.env)
         : null;
-    const sqliteIncrementalVacuumPages = shouldStartSqliteIncrementalVacuumWorker
+    const sqliteIncrementalVacuumPages = shouldStartSqliteMaintenanceClient
+        && isSqliteIncrementalVacuumEnabledFromEnv(process.env)
         ? resolveSqliteIncrementalVacuumPagesFromEnv(process.env)
         : null;
 
     let dbConnected = false;
-    let sqliteWalCheckpointClient: typeof db | null = null;
+    let sqliteWalCheckpointClient: SqliteMaintenanceClient | null = null;
     let sqliteWalCheckpointWorker: ReturnType<typeof startSqliteWalCheckpointWorker> = null;
-    let sqliteIncrementalVacuumWorker: ReturnType<typeof startSqliteIncrementalVacuumWorker> = null;
     let sqliteLifecycleCleanedUp = false;
     const cleanupSqliteLifecycle = async (): Promise<void> => {
         if (sqliteLifecycleCleanedUp) return;
@@ -292,19 +289,17 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
 
         try {
-            await sqliteIncrementalVacuumWorker?.stop();
-        } catch (error) {
-            firstError ??= error;
-        } finally {
-            sqliteIncrementalVacuumWorker = null;
-        }
-
-        try {
             await sqliteWalCheckpointClient?.$disconnect();
         } catch (error) {
             firstError ??= error;
         } finally {
             sqliteWalCheckpointClient = null;
+        }
+
+        try {
+            await disconnectDbReadinessProbe();
+        } catch (error) {
+            firstError ??= error;
         }
 
         if (dbConnected) {
@@ -340,8 +335,15 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
+        if (process.env.HAPPIER_PLANS__CONFIG?.trim() === 'cloud'
+            && isServerFeatureEnabledForRequest('voice.happierVoice', process.env)
+            && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
+            throw new Error('voice_provider_dollar_cap_required');
+        }
         initializeServerLogging(process.env);
         initializeServerSentry(process.env);
+        // Authenticated requests read this flag in-process; the Home settings writer keeps it current.
+        await refreshAuthDiagnosticsLogsFlag();
 
         const filesBackend = getFilesBackendFromEnv(process.env, resolveDefaultFilesBackend(flavor));
         process.env.HAPPY_FILES_BACKEND = filesBackend;
@@ -359,35 +361,24 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             throw new Error(`Unsupported HAPPY_FILES_BACKEND/HAPPIER_FILES_BACKEND: ${String(filesBackend)}`);
         }
         await initializeSessionSystemRecordsProtocolV1Activation(db);
-        await initializeSessionTurnTranscriptAnchorProjection(shutdownSignal);
-        if (shouldStartSqliteMaintenanceClient) {
-            sqliteWalCheckpointClient = await createDbSqliteMaintenanceClient();
-            await sqliteWalCheckpointClient.$connect();
-            await applySqliteRuntimePragmas(sqliteWalCheckpointClient, {
-                ...process.env,
-                HAPPIER_SQLITE_BUSY_TIMEOUT_MS: String(sqliteWalCheckpointBusyTimeoutMs),
-                HAPPY_SQLITE_BUSY_TIMEOUT_MS: String(sqliteWalCheckpointBusyTimeoutMs),
-            });
+        // Freeze the post-startup deployment env snapshot so live request overlays
+        // avoid per-request C++ `process.env` getter scans in feature gates.
+        freezeRuntimeHomeBaseEnv(process.env);
+        onShutdown('runtime-home-base-env', async () => {
+            clearRuntimeHomeBaseEnv();
+        });
+        if (sqliteWalCheckpointBusyTimeoutMs !== null) {
+            sqliteWalCheckpointClient = await createDbSqliteMaintenanceClient(sqliteWalCheckpointBusyTimeoutMs);
+            await applySqliteRuntimePragmas(sqliteWalCheckpointClient, process.env);
         }
 
-        // Actively checkpoint the SQLite WAL so it cannot be starved by long-lived
-        // readers and grow without bound, which slows queries until they hit the
-        // Prisma timeout.
-        if (sqliteWalCheckpointClient && sqliteWalCheckpointIntervalMs !== null) {
+        // Actively checkpoint the SQLite WAL after committed writes so it cannot be
+        // starved by long-lived readers and grow without bound, which slows queries
+        // until they hit the Prisma timeout. An idle database schedules nothing.
+        if (sqliteWalCheckpointClient && sqliteWalCheckpointIntervalMs !== null && sqliteWalCheckpointIntervalMs > 0) {
             sqliteWalCheckpointWorker = startSqliteWalCheckpointWorker({
                 client: sqliteWalCheckpointClient,
                 intervalMs: sqliteWalCheckpointIntervalMs,
-            });
-        }
-        if (
-            sqliteWalCheckpointClient
-            && sqliteIncrementalVacuumIntervalMs !== null
-            && sqliteIncrementalVacuumPages !== null
-        ) {
-            sqliteIncrementalVacuumWorker = startSqliteIncrementalVacuumWorker({
-                client: sqliteWalCheckpointClient,
-                intervalMs: sqliteIncrementalVacuumIntervalMs,
-                pages: sqliteIncrementalVacuumPages,
             });
         }
 
@@ -412,9 +403,14 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         onShutdown('keepAlive:activity-cache', async () => {
             await activityCache.shutdown();
         });
-        if (shouldEnableLocalPresenceDbFlush(process.env)) {
-            activityCache.enableDbFlush();
-        }
+        const presenceTimeouts = preparePresenceTimeouts();
+        onShutdown('keepAlive:presence-timeouts', () => presenceTimeouts.stop());
+        const startPresenceConsumer = async (): Promise<void> => {
+            if (!shouldConsumePresenceFromRedis(process.env)) return;
+            const presenceWorker = startPresenceRedisWorker(readPresenceRedisWorkerConfigFromEnv(process.env));
+            onShutdown('presence-redis-worker', () => presenceWorker.stop());
+            await presenceWorker.ready;
+        };
         await initializeServerIdentityCache(process.env);
 
         // Redis should not be a hard dependency unless explicitly enabled for scale features.
@@ -424,7 +420,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         if (shouldEnableRedisAdapter && role === 'api') {
             log(
                 { module: 'presence' },
-                'Redis adapter is enabled: durable presence writes are consumed by a worker process. Ensure at least one replica runs with SERVER_ROLE=worker.',
+                'Redis adapter is enabled: API presence is committed synchronously; workers consume released API observations and deadline wakes.',
             );
         }
 
@@ -458,12 +454,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             // must still reach the API nodes that own human presence rooms.
             registerSessionHumanPresenceAccessChangePublisher(workerRoomEmitter);
 
-            if (shouldConsumePresenceFromRedis(process.env)) {
-                const presenceWorker = startPresenceRedisWorker(readPresenceRedisWorkerConfigFromEnv(process.env));
-                onShutdown('presence-redis-worker', async () => {
-                    await presenceWorker.stop();
-                });
-            }
+            if (workerRoles.has('connection_worker')) await startPresenceConsumer();
         }
 
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
@@ -474,75 +465,56 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             // Best-effort: warm the read-only public-address inference so the first requests' overlay
             // can publish an inferred address. Cached and single-flight; it never writes the env.
             void resolveInferredPublicServerAccess(process.env).catch(() => null);
-            const shouldPreparePersonalHomeIroh = flavor === 'light'
-                && isPersonalHomeRuntimePurpose(process.env.HAPPIER_MANAGED_RELAY_PURPOSE);
-            // The owner's direct-connection choice (plan 2026-09-26-home-owner-console §3.2, AM-2) is
-            // the source of truth at every start: off means nothing is composed and the retirement
-            // is (re)published, which also completes a turn-off an earlier process did not finish.
-            const personalHomeIrohRetired = shouldPreparePersonalHomeIroh
-                && readServerConfig(await readHomeConfigEnv(), SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === 'disabled';
-            if (shouldPreparePersonalHomeIroh && !personalHomeIrohRetired) {
-                // Close the descriptor-publication retirement window before
-                // HTTP can answer its first features request.
-                beginHomeIrohEndpointStartup();
-            }
+            const composeHomeIroh = prepareHomeIrohStartup(await readHomeConfigEnv());
             const homeConnectionDescriptorContinuityStore =
                 createHomeConnectionDescriptorContinuityStoreForServer(process.env);
             const api = await startApi({
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
-            const listener = resolveBoundServerListener(api);
-
-            // Managed Personal Home / server-light composition: expose the
-            // already-listening loopback API through one persistent Iroh Home
-            // acceptor fixed to 127.0.0.1:<actual bound port>. Never composed
-            // for the full server flavor, a worker-only role, a managed
-            // runtime whose canonical purpose is not Personal Home, or until
-            // the canonical auth-policy owner confirms anonymous signup was
-            // explicitly disabled. Composition always follows a successful
-            // API listen. Failures fail the Iroh composition closed and keep
-            // the ordinary HTTPS Home running; Iroh ingress shutdown is
-            // registered with a priority ahead of api:socket/api:http.
-            if (
-                shouldPreparePersonalHomeIroh
-                && verifyPersonalHomeExposureProof({ env: process.env, listener })
-                && homeConnectionDescriptorContinuityStore
-            ) {
-                onShutdown('iroh', () => stopHomeIrohEndpoint());
-                registerHomeIrohComposition({
-                    env: process.env,
-                    apiPort: listener?.port ?? null,
-                    continuityStore: homeConnectionDescriptorContinuityStore,
-                });
-                if (personalHomeIrohRetired) markHomeIrohEndpointRetired();
-                const irohState = personalHomeIrohRetired
-                    ? null
-                    : await ensureHomeIrohEndpoint({
-                        env: process.env,
-                        apiPort: listener?.port ?? null,
-                        continuityStore: homeConnectionDescriptorContinuityStore,
-                    });
-                if (personalHomeIrohRetired || irohState?.status === 'active') {
-                    // The public features route only projects a committed
-                    // generation. A restarted acceptor may have new direct
-                    // addresses (or the owner retired Iroh), so commit through
-                    // the canonical publisher, over the same configuration
-                    // overlay requests read, before the startup receipt makes
-                    // this Home discoverable.
-                    await readHomeConnectionDescriptor({
-                        env: await readHomeConfigEnv(),
-                        continuityStore: homeConnectionDescriptorContinuityStore,
-                        visibility: 'authenticated',
-                    });
-                }
-            } else if (shouldPreparePersonalHomeIroh) {
-                markHomeIrohEndpointStartupUnavailable();
-            }
+            if (role === 'api' || workerRoles.has('connection_worker')) await startPresenceConsumer();
+            await composeHomeIroh({
+                listener: resolveBoundServerListener(api),
+                ingressPort: api.getDecorator<number | null>('homeIrohIngressPort'),
+                continuityStore: homeConnectionDescriptorContinuityStore,
+                resolveCurrentEnv: () => readHomeConfigEnv(),
+            });
         }
 
-        if (role === 'all' || role === 'worker') {
-            const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({ env: process.env });
+        // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
+        // and recovers failed enrollment on its normal deadline wake.
+        if (role !== 'worker' || workerRoles.has('connection_worker')) void presenceTimeouts.start();
+
+        if (workerRoles.has('connection_worker')) {
+            const discordGateway = startHomeDiscordGateway({ env: process.env, role, redisEnabled: shouldEnableRedisAdapter });
+            if (discordGateway) onShutdown('home-discord-gateway', discordGateway.stop);
+        }
+
+        if (workerRoles.has('monitor_worker')) {
+            const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('home-monitor-worker', homeMonitorWorker.stop);
+        }
+        if (workerRoles.has('growth_worker')) {
+            const growthWorker = startGrowthWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('growth-worker', growthWorker.stop);
+        }
+        if (workerRoles.has('deployment_worker')) {
+            const deploymentWorker = startDeploymentWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('deployment_worker', deploymentWorker.stop);
+        }
+        if (workerRoles.has('runtime_worker')) {
+            const billingReconciliationWorker = startBillingReconciliationWorker();
+            if (billingReconciliationWorker) onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
+            const hostedPresetWorker = startHostedPresetWorker({
+                provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
+                redisEnabled: shouldEnableRedisAdapter,
+                serverRole: role,
+            });
+            onShutdown('hosted-preset-worker', hostedPresetWorker.stop);
+            const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({
+                env: process.env,
+                redisEnabled: shouldEnableRedisAdapter,
+            });
             if (enterpriseIdentitySyncWorker) {
                 onShutdown('enterprise-identity-sync-worker', async () => {
                     await enterpriseIdentitySyncWorker.stop();
@@ -557,25 +529,34 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                     await voiceProviderIdentityBackfillWorker.stop();
                 });
             }
-            const retentionWorker = startRetentionWorker({ readEnv: () => readHomeConfigEnv(process.env) });
+            const sqliteReclaimClient = sqliteWalCheckpointClient;
+            const retentionWorker = startRetentionWorker({
+                readEnv: () => readHomeConfigEnv(process.env),
+                // Free pages appear only when rows are deleted, which the sweep does.
+                ...(sqliteReclaimClient && sqliteIncrementalVacuumPages !== null
+                    ? { reclaimStorage: () => reclaimSqliteFreePages(sqliteReclaimClient, sqliteIncrementalVacuumPages) }
+                    : {}),
+            });
             if (retentionWorker) {
                 onShutdown('retention-worker', async () => {
                     retentionWorker.stop();
                 });
             }
-            const webhookCredentialRetirementWorker = startPluginWebhookCredentialRetirementWorker();
-            if (webhookCredentialRetirementWorker) {
-                onShutdown('plugin-webhook-credential-retirement-worker', async () => {
-                    webhookCredentialRetirementWorker.stop();
-                });
-            }
+            // One-time 0.2 → 0.3 SessionMessage byte encoding; serves both forms while it runs, then ends.
+            const sessionMessageContentByteUpgrade = startSessionMessageContentByteUpgrade();
+            onShutdown('session-message-content-byte-upgrade', sessionMessageContentByteUpgrade.stop);
             // Exact record counts can monopolize the intentionally single-connection
             // SQLite runtime. They are operational metrics, so only collect them when
             // the metrics endpoint is enabled and the database can serve concurrent work.
             if (metricsServerStarted && dbProvider !== 'sqlite') {
-                startDatabaseMetricsUpdater();
+                enableDatabaseRecordCountsOnScrape();
             }
-            startTimeout();
+            const instanceHeartbeat = startInstanceHeartbeat({ flavor, dbProvider });
+            if (instanceHeartbeat) {
+                onShutdown('instance-heartbeat', async () => {
+                    instanceHeartbeat.stop();
+                });
+            }
         }
 
         //
@@ -592,6 +573,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         await awaitShutdown();
         log('Shutting down...');
     } catch (error) {
+        clearRuntimeHomeBaseEnv();
         if (dbProvider === 'sqlite' && !startupCompleted) {
             unregisterDbShutdown();
             try {

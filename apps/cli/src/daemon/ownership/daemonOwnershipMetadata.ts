@@ -1,18 +1,17 @@
 import { z } from 'zod/mini';
-import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { listPublicReleaseRingLabels } from '@happier-dev/release-runtime/releaseRings';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import {
+  MACHINE_DAEMON_STARTUP_SOURCE_VALUES,
+  MachineDaemonStartupSourceSchema,
+} from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 
-export const DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = ['stable', 'preview', 'dev'] as const;
-export const DaemonPublicReleaseChannelLabelSchema = z.nonoptional(MachinePublishedDaemonStateV1Schema.shape.publicReleaseChannel);
+export const DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = listPublicReleaseRingLabels();
+export const DaemonPublicReleaseChannelLabelSchema = lazyZodSchema(() => z.enum(DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS));
 
-export const DAEMON_STARTUP_SOURCE_VALUES = [
-  'manual',
-  'background-service',
-  'self-restart',
-  'installer',
-  'unknown',
-] as const;
+export const DAEMON_STARTUP_SOURCE_VALUES = MACHINE_DAEMON_STARTUP_SOURCE_VALUES;
 
-export const DaemonStartupSourceSchema = z.nonoptional(MachinePublishedDaemonStateV1Schema.shape.startupSource);
+export const DaemonStartupSourceSchema = MachineDaemonStartupSourceSchema;
 
 export type DaemonStartupSource = z.infer<typeof DaemonStartupSourceSchema>;
 

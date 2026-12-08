@@ -1,3 +1,5 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -5,12 +7,14 @@ import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plug
 
 import type { DetectedMcpServerV1, DiscoveryWarning as McpDiscoveryWarningV1 } from '@happier-dev/plugin-sdk/mcp';
 
+export const CODEX_MCP_CONFIG_ENV_KEYS = ['HOME', 'USERPROFILE', 'CODEX_HOME'] as const;
+
 export type ReadCodexMcpConfigServersResult = Readonly<{
     servers: ReadonlyArray<DetectedMcpServerV1>;
     warnings: ReadonlyArray<McpDiscoveryWarningV1>;
 }>;
 
-export function resolveCodexHome(env: NodeJS.ProcessEnv): string {
+export function resolveCodexHome(env: Readonly<Record<string, string | undefined>>): string {
     const codexHome = typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
     const home = resolveHomeDirFromEnvironment(env);
     return codexHome ? expandHomePath(codexHome, home) : join(home, '.codex');
@@ -20,7 +24,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function readCodexMcpConfig(env: NodeJS.ProcessEnv, path = join(resolveCodexHome(env), 'config.toml')): Readonly<{
+function readCodexMcpConfig(env: Readonly<Record<string, string | undefined>>, path = join(resolveCodexHome(env), 'config.toml')): Readonly<{
     path: string;
     entries: Readonly<Record<string, unknown>>;
     warnings: ReadonlyArray<McpDiscoveryWarningV1>;
@@ -39,16 +43,23 @@ function readCodexMcpConfig(env: NodeJS.ProcessEnv, path = join(resolveCodexHome
     }
 }
 
-export function readCodexMcpServerKeysFromConfigToml(env: NodeJS.ProcessEnv): string[] {
+export function readCodexMcpServerKeysFromConfigToml(env: Readonly<Record<string, string | undefined>>): string[] {
     return Object.keys(readCodexMcpConfig(env).entries).sort().map((name) => (
         /^[A-Za-z0-9_-]+$/u.test(name) ? name : JSON.stringify(name)
     ));
 }
 
 export async function readCodexMcpConfigServers(
-    params: Readonly<{ env?: NodeJS.ProcessEnv; directory?: string | null }>,
+    params: Readonly<{
+        env?: Readonly<Record<string, string | undefined>>;
+        exec?: Pick<ExecService, 'readEnvironment'>;
+        directory?: string | null;
+    }>,
 ): Promise<ReadCodexMcpConfigServersResult> {
-    const env = params.env ?? process.env;
+    if (params.env === undefined && params.exec && !params.exec.readEnvironment) {
+        throw new PluginError({ code: 'plugin_service_unavailable', message: 'Inherited invocation environment is unavailable.' });
+    }
+    const env = params.env ?? params.exec?.readEnvironment?.(CODEX_MCP_CONFIG_ENV_KEYS) ?? process.env;
     const directory = params.directory?.trim() ? expandHomePath(params.directory, resolveHomeDirFromEnvironment(env)) : null;
     const candidates = [{ kind: 'user' as const, parsed: readCodexMcpConfig(env) },
         ...(directory ? [{ kind: 'project' as const, parsed: readCodexMcpConfig(env, join(directory, '.codex', 'config.toml')) }] : [])];

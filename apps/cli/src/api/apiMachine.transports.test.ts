@@ -1,10 +1,14 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { currentUiContextReadClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import {
   bindApiSessionSocketMock,
@@ -13,10 +17,20 @@ import {
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { logger } from '@/ui/logger';
 import type { VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
+import { createMachineRoleActivationRuntime } from '@/daemon/roles/machineRoleActivation';
 import { resolveSessionClientDurableMutationJournalPaths } from './session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { ApiMachineClient } from './apiMachine';
 import type { Machine } from './types';
 import { decryptLegacy, decodeBase64 } from './encryption';
+import { publishServerHttpRuntimeOrigin } from './client/serverHttpBaseUrl';
+import tweetnacl from 'tweetnacl';
+import { createMachineContentCodec } from './machine/machineStoredContent';
+import { createMachineLiveStreamRelayTerminator } from '@/daemon/peer/mediation/stream/relay';
+import { MACHINE_LIVE_STREAM_SOCKET_EVENT, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { openMachineLiveStreamEnvelopeV1, sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { registerDaemonLiveStreamRelayHandlers } from '@/rpc/handlers/daemonLiveStreamRelay';
+import type { RpcHandler, RpcHandlerContext } from './rpc/types';
 
 const { configurationMock, mockAxiosIsAxiosError, mockAxiosPost, mockIo } = vi.hoisted(() => ({
   configurationMock: {
@@ -25,13 +39,10 @@ const { configurationMock, mockAxiosIsAxiosError, mockAxiosPost, mockIo } = vi.h
     activeServerId: 'test-server',
     activeServerDir: '',
     currentCliVersion: '0.2.10-test',
+    organizationPolicy: { status: 'absent' },
     happyHomeDir: process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? process.env.TEMP ?? '.',
+    installationIdentityFile: '',
     socketIoTransports: ['polling', 'websocket'] as string[],
-    // Canonical configuration defaults: no execution cap without an operator override.
-    executionRunsMaxConcurrentPerSession: null,
-    oneShotTasksMaxConcurrentPerSession: null,
-    executionBudgetMaxConcurrentTotalPerSession: null,
-    executionBudgetMaxConcurrentByClass: Object.freeze({}),
   },
   mockAxiosIsAxiosError: vi.fn((error: unknown) => (
     typeof error === 'object' && error !== null && (error as { isAxiosError?: unknown }).isAxiosError === true
@@ -51,6 +62,7 @@ vi.mock('socket.io-client', () => ({
 
 vi.mock('axios', () => ({
   default: {
+    defaults: {},
     isAxiosError: mockAxiosIsAxiosError,
     post: mockAxiosPost,
   },
@@ -96,6 +108,7 @@ describe('ApiMachineClient transports', () => {
   beforeEach(async () => {
     transportHome = await mkdtemp(join(tmpdir(), 'api-machine-transports-'));
     configurationMock.happyHomeDir = transportHome;
+    configurationMock.installationIdentityFile = join(transportHome, 'installation-identity.json');
     configurationMock.apiServerUrl = 'http://localhost:3005';
     configurationMock.socketIoTransports = ['polling', 'websocket'];
     mockAxiosPost.mockResolvedValue({ status: 200, data: { success: true, applied: true } });
@@ -187,6 +200,28 @@ describe('ApiMachineClient transports', () => {
     }
   });
 
+  it('records routine current UI availability at debug level while retaining its registration', async () => {
+    const socket = createApiSessionSocketStub({ connected: true });
+    bindApiSessionSocketMock(mockIo, socket);
+    const client = new ApiMachineClient('fake-token', {
+      id: 'test-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+    });
+    client.connect();
+    const method = currentUiContextReadClientRpcMethod();
+    const availability = { method: `test-machine:${method}` };
+    try {
+      socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, availability);
+      expect(client.hasConnectedClientRpcHandler(method)).toBe(true);
+      const describesAvailability = (args: unknown[]) => args.some(value => value !== null
+        && typeof value === 'object' && 'method' in value && value.method === availability.method);
+      expect(vi.mocked(logger.warn).mock.calls.filter(describesAvailability)).toHaveLength(0);
+      expect(vi.mocked(logger.debug).mock.calls.filter(describesAvailability)).toHaveLength(1);
+    } finally {
+      await client.shutdown();
+    }
+  });
+
   it('uses polling-first transports by default (upgrade to websocket when available)', async () => {
     const machine: Machine = {
       id: 'test-machine',
@@ -211,12 +246,18 @@ describe('ApiMachineClient transports', () => {
 
   it('routes a descriptor replacement through the existing connection supervisor', async () => {
     vi.useFakeTimers();
+    const releases = [publishServerHttpRuntimeOrigin('http://127.0.0.1:43235', 'iroh')];
+    let client: ApiMachineClient | undefined;
     try {
       const firstSocket = createApiSessionSocketStub();
       const replacementSocket = createApiSessionSocketStub();
       bindApiSessionSocketSequenceMock(mockIo, [firstSocket, replacementSocket]);
-      const prepareServerTransportForReconnect = vi.fn(async () => ({ status: 'ready' as const }));
-      const client = new ApiMachineClient('fake-token', {
+      const prepareServerTransportForReconnect = vi.fn(async () => {
+        releases.push(publishServerHttpRuntimeOrigin('http://127.0.0.1:40109', 'iroh'));
+        releases[0]();
+        return { status: 'ready' as const };
+      });
+      client = new ApiMachineClient('fake-token', {
         id: 'test-machine',
         encryptionKey: new Uint8Array(32),
         encryptionVariant: 'legacy',
@@ -228,15 +269,58 @@ describe('ApiMachineClient transports', () => {
 
       client.connect({ prepareServerTransportForReconnect });
       expect(mockIo).toHaveBeenCalledTimes(1);
+      expect(mockIo.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43235');
 
       expect(client.requestServerTransportReconnect()).toBe(true);
       await vi.advanceTimersByTimeAsync(300);
 
       expect(prepareServerTransportForReconnect).toHaveBeenCalledOnce();
       expect(mockIo).toHaveBeenCalledTimes(2);
-      await client.shutdown();
+      expect(mockIo.mock.calls[1]?.[0]).toBe('http://127.0.0.1:40109');
     } finally {
+      await client?.shutdown();
+      for (const release of releases.reverse()) release();
       vi.useRealTimers();
+    }
+  });
+
+  it('reconnects the real machine socket through the replacement Home carrier', async () => {
+    const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+    const firstHttp = createServer();
+    const nextHttp = createServer();
+    const firstHome = new Server(firstHttp, { path: '/v1/updates/' });
+    const nextHome = new Server(nextHttp, { path: '/v1/updates/' });
+    const listen = async (server: ReturnType<typeof createServer>) => {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a loopback HTTP listener');
+      return `http://127.0.0.1:${address.port}`;
+    };
+    const releases: Array<() => void> = [];
+    let client: ApiMachineClient | undefined;
+    try {
+      const firstOrigin = await listen(firstHttp);
+      const nextOrigin = await listen(nextHttp);
+      releases.push(publishServerHttpRuntimeOrigin(firstOrigin, 'iroh'));
+      mockIo.mockImplementation((url, options) => io(url, options));
+      client = new ApiMachineClient('fixture-token', {
+        id: 'test-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      });
+      client.connect({ prepareServerTransportForReconnect: async () => {
+        releases.push(publishServerHttpRuntimeOrigin(nextOrigin, 'iroh'));
+        releases[0]();
+        return { status: 'ready' };
+      } });
+      await vi.waitFor(() => expect(firstHome.sockets.sockets.size).toBe(1));
+      await vi.waitFor(() => expect(mockIo.mock.results[0]?.value.connected).toBe(true));
+      expect(client.requestServerTransportReconnect()).toBe(true);
+      await vi.waitFor(() => expect(nextHome.sockets.sockets.size).toBe(1));
+      expect(firstHome.sockets.sockets.size).toBe(0);
+    } finally {
+      await client?.shutdown();
+      for (const release of releases.reverse()) release();
+      await Promise.all([firstHome, nextHome].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
     }
   });
 
@@ -273,6 +357,10 @@ describe('ApiMachineClient transports', () => {
       daemonState: null,
       daemonStateVersion: 0,
     });
+    await expect(client.captureMachineSessionTerminal('s1')).rejects.toThrow('Machine socket is not connected');
+    await expect(client.finalizeMachineSessionTerminal({
+      sessionId: 's1', authority: { kind: 'generation', publisherGeneration: '7' },
+    })).rejects.toThrow('Machine socket is not connected');
     client.connect();
 
     await expect(client.captureMachineSessionTerminal('s1')).resolves.toEqual({
@@ -417,9 +505,57 @@ describe('ApiMachineClient transports', () => {
         }),
       ]);
       await expect(readFile(runtimePaths.queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      client.retireDaemonTerminalSessionMutationOutbox('session-1');
+      expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(1);
     } finally {
       await client.shutdown();
       await rm(tempServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('releases drained terminal mutation journals during 50 Session retirements', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-machine-terminal-journal-churn-'));
+    configurationMock.activeServerDir = activeServerDir;
+    const { ApiMachineClient } = await import('./apiMachine');
+    const client = new ApiMachineClient('fake-token', {
+      id: 'test-machine',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      metadata: null,
+      metadataVersion: 0,
+      daemonState: null,
+      daemonStateVersion: 0,
+    });
+    const stops = Array.from({ length: 50 }, (_, index) => ({
+      v: 1,
+      sessionId: `session-${index}`,
+      mutationId: `daemon-observed-exit:${index}`,
+      action: 'end_session',
+      turnId: `turn-${index}`,
+      observedAt: 1_234,
+    } as const));
+    mockAxiosPost.mockImplementation(async (_path, mutation: typeof stops[number]) => ({
+      status: 200,
+      data: { success: true, receipt: { ...mutation, decision: 'applied', appliedAt: 1_235 } },
+    }));
+
+    try {
+      await Promise.all(stops.map((mutation) => client.enqueueDaemonTerminalExactTurnEnd(mutation)));
+      await vi.waitFor(() => expect(mockAxiosPost).toHaveBeenCalledTimes(50));
+      for (const { sessionId } of stops) {
+        const { queuePath } = resolveSessionClientDurableMutationJournalPaths({ activeServerDir, custody: 'daemon', sessionId });
+        await vi.waitFor(async () => await expect(readFile(queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' }));
+      }
+      await vi.waitFor(() => expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(0));
+      // The same Session can later restart. A new exact Turn still gets a journal.
+      await client.enqueueDaemonTerminalExactTurnEnd({
+        ...stops[0]!, mutationId: 'daemon-observed-exit:restarted', turnId: 'turn-restarted',
+      });
+      await vi.waitFor(() => expect(mockAxiosPost).toHaveBeenCalledTimes(51));
+      await vi.waitFor(() => expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(0));
+    } finally {
+      await client.shutdown();
+      await rm(activeServerDir, { recursive: true, force: true });
     }
   });
 
@@ -749,99 +885,6 @@ describe('ApiMachineClient transports', () => {
     ]);
   });
 
-  it('emits and receives relay v2 envelopes over the machine-scoped socket', async () => {
-    const machineSocket = createApiSessionSocketStub();
-    bindApiSessionSocketMock(mockIo, machineSocket);
-
-    const mod = await import('./apiMachine');
-    const { TRANSFER_RELAY_V2_SOCKET_EVENT } = await import('@happier-dev/protocol');
-
-    const machine: Machine = {
-      id: 'test-machine',
-      encryptionKey: new Uint8Array(32),
-      encryptionVariant: 'legacy',
-      metadata: null,
-      metadataVersion: 0,
-      daemonState: null,
-      daemonStateVersion: 0,
-    };
-
-    const client = new mod.ApiMachineClient('fake-token', machine);
-    const received: unknown[] = [];
-    client.onTransferRelayV2Envelope((payload) => {
-      received.push(payload);
-    });
-    client.connect();
-
-    client.sendTransferRelayV2Envelope({
-      scopeUserId: 'user-1',
-      sender: {
-        kind: 'machine',
-        machineId: 'test-machine',
-      },
-      recipient: {
-        kind: 'user',
-      },
-      envelope: {
-        transferId: 'transfer_1',
-        kind: 'ack',
-        nextSequence: 2,
-      },
-    });
-
-    expect(machineSocket.emit).toHaveBeenCalledWith(TRANSFER_RELAY_V2_SOCKET_EVENT, {
-      scopeUserId: 'user-1',
-      sender: {
-        kind: 'machine',
-        machineId: 'test-machine',
-      },
-      recipient: {
-        kind: 'user',
-      },
-      envelope: {
-        transferId: 'transfer_1',
-        kind: 'ack',
-        nextSequence: 2,
-      },
-    });
-
-    machineSocket.trigger(TRANSFER_RELAY_V2_SOCKET_EVENT, {
-      scopeUserId: 'user-1',
-      sender: {
-        kind: 'user',
-        socketId: 'socket-source',
-      },
-      recipient: {
-        kind: 'machine',
-        machineId: 'test-machine',
-      },
-      envelope: {
-        transferId: 'transfer_1',
-        kind: 'open',
-        recipientPublicKeyBase64: 'YQ==',
-      },
-    });
-
-    expect(received).toEqual([
-      {
-        scopeUserId: 'user-1',
-        sender: {
-          kind: 'user',
-          socketId: 'socket-source',
-        },
-        recipient: {
-          kind: 'machine',
-          machineId: 'test-machine',
-        },
-        envelope: {
-          transferId: 'transfer_1',
-          kind: 'open',
-          recipientPublicKeyBase64: 'YQ==',
-        },
-      },
-    ]);
-  });
-
   it('emits and receives TCP tunnel relay envelopes over the machine-scoped socket', async () => {
     const machineSocket = createApiSessionSocketStub();
     bindApiSessionSocketMock(mockIo, machineSocket);
@@ -896,6 +939,73 @@ describe('ApiMachineClient transports', () => {
     }]);
   });
 
+  it('records each producer stream lifetime egress maximum only in its end event', async () => {
+    const { createDaemonPeerMediationObservabilityStore } = await import('@/daemon/peer/mediation/observability/store');
+    const machineSocket = createApiSessionSocketStub();
+    bindApiSessionSocketMock(mockIo, machineSocket);
+    const client = new ApiMachineClient('fake-token', {
+      id: 'source', encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(7),
+      encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+    });
+    client.connect();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const store = createDaemonPeerMediationObservabilityStore({ nowMs: () => Date.now() });
+    const captures = new Map<string, import('@/daemon/peer/mediation/stream/captureAdapter').MachineLiveStreamCaptureStartInput>();
+    const sends: Promise<unknown>[] = [];
+    const relay = createMachineLiveStreamRelayTerminator({
+      machineId: 'source', nowMs: () => Date.now(),
+      captureAdapter: { async start(input) {
+        captures.set(input.streamId, input);
+        return { ok: true, session: { stop() {} } };
+      } },
+      emitEnvelope: (...args) => { sends.push(client.sendMachineLiveStreamRelayEnvelope(...args)); },
+      observability: { emit: event => { store.publish(event); } },
+    });
+    try {
+      for (const streamId of ['aged', 'fresh', 'empty']) {
+        const payload = { v: 1 as const, grantId: 'grant', accountId: 'owner', sourceMachineId: 'source',
+          targetMachineId: 'viewer', flowKind: 'live_stream' as const, routeKind: 'server_relay' as const,
+          streamId, streamFamily: 'simulator' as const, iat: 1_000, exp: 61_000,
+          aud: 'happier-live-stream-relay-authorization' as const };
+        expect(await relay.start({ v: 1, streamId, streamFamily: 'simulator', routeKind: 'server_relay',
+          sourceMachineId: 'source', targetMachineId: 'viewer', authorization: { payload,
+            signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' } } })).toEqual({ ok: true, streamId });
+      }
+      for (const [streamId, sequence, age] of [['aged', 1, 35], ['fresh', 1, 0], ['aged', 2, 90], ['aged', 3, 20]] as const) {
+        const stamp = 2_000 + sequence * 1_000;
+        clock.mockReturnValue(stamp);
+        expect(captures.get(streamId)?.offerFrame({ v: 1, streamId, sequence, timestampMs: stamp,
+          payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 })).toEqual({ ok: true });
+        // Sealing is asynchronous: advance the real clock boundary before its continuation emits.
+        clock.mockReturnValue(stamp + age);
+        await Promise.all(sends);
+      }
+      expect(store.delta('source', 'owner').events.filter(event => event.kind === 'flow.closed')).toHaveLength(0);
+      const closeLogs = () => vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[DAEMON] Live stream producer closed');
+      expect(closeLogs()).toHaveLength(0);
+      for (const streamId of ['aged', 'fresh', 'empty']) {
+        await relay.stop(streamId);
+        await relay.stop(streamId); // Repeated stop must not duplicate the terminal log.
+      }
+      await Promise.all(sends);
+      const ends = store.delta('source', 'owner').events.filter(event => event.kind === 'flow.closed');
+      expect(ends).toHaveLength(3);
+      const summary = (id: string) => ends.find(event => event.flow.flowId === id)?.data;
+      expect(summary('aged')).toMatchObject({ producerFramesEmitted: 3, producerMaxEgressAgeMs: 90, producerMaxEgressAgeSequence: 2 });
+      expect(summary('fresh')).toMatchObject({ producerFramesEmitted: 1, producerMaxEgressAgeMs: 0, producerMaxEgressAgeSequence: 1 });
+      expect(summary('empty')).toMatchObject({ producerFramesEmitted: null, producerMaxEgressAgeMs: null, producerMaxEgressAgeSequence: null });
+      expect(closeLogs().map(([, data]) => data)).toEqual([
+        { streamId: 'aged', producerFramesEmitted: 3, producerMaxEgressAgeMs: 90, producerMaxEgressAgeSequence: 2 },
+        { streamId: 'fresh', producerFramesEmitted: 1, producerMaxEgressAgeMs: 0, producerMaxEgressAgeSequence: 1 },
+        { streamId: 'empty', producerFramesEmitted: null, producerMaxEgressAgeMs: null, producerMaxEgressAgeSequence: null },
+      ]);
+    } finally {
+      await relay.dispose();
+      clock.mockRestore();
+      await client.shutdown();
+    }
+  });
+
   it('encrypts live-stream pixels before emitting them to the relay', async () => {
     const machineSocket = createApiSessionSocketStub();
     bindApiSessionSocketMock(mockIo, machineSocket);
@@ -932,6 +1042,75 @@ describe('ApiMachineClient transports', () => {
       },
     } })).toEqual({ ok: true, value: envelope });
     await client.shutdown();
+  });
+
+  it('uses the admitted Session key for shared Browser frames and input without exposing the Machine key', async () => {
+    const machineSocket = createApiSessionSocketStub();
+    bindApiSessionSocketMock(mockIo, machineSocket);
+    const machineCodec = createMachineContentCodec({ encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey' });
+    const sessionCodec = createMachineContentCodec({ encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'dataKey' });
+    const content = (codec: typeof sessionCodec) => ({ mode: codec.mode, ...(codec.mode === 'e2ee' ? { cipher: {
+      encryptRaw: codec.encodeRpc, decryptRaw: codec.decodeRpc,
+    } } : {}) });
+    const client = new ApiMachineClient('fake-token', { id: 'source', encryptionMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0,
+      daemonState: null, daemonStateVersion: 0 });
+    const keys = tweetnacl.sign.keyPair();
+    let captures = 0;
+    const relay = createMachineLiveStreamRelayTerminator({ machineId: 'source', accountId: 'owner', sourceMachineInstallationId: 'installation',
+      nowMs: Date.now, emitEnvelope() {}, resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
+      captureAdapter: { async start() { captures++; return { ok: true, session: { stop() {} } }; } } });
+    client.registerLiveStreamRelayRoutes(relay);
+    client.connect();
+    const handlers = new Map<string, RpcHandler>();
+    registerDaemonLiveStreamRelayHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, { relay });
+    const access = { kind: 'session.browser' as const, sessionId: 'session', actorAccountId: 'recipient', custodianAccountId: 'owner',
+      machineId: 'source', installationId: 'installation', effectiveAccess: { v: 1 as const, level: 'view' as const,
+        sources: [{ kind: 'direct' as const, shareId: 'share' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: false,
+          grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } };
+    const payload = { v: 2 as const, grantId: 'grant', accountId: 'owner', sourceMachineId: 'source', targetMachineId: 'source',
+      flowKind: 'live_stream' as const, routeKind: 'server_relay' as const, streamId: 'session-stream', streamFamily: 'browser.streamed',
+      sourceId: 'browser-source', viewerSocketId: 'recipient-tab', viewerAccountId: 'recipient', sourceMachineInstallationId: 'installation',
+      iat: Date.now(), exp: Date.now() + 60_000, aud: 'happier-live-stream-relay-authorization' as const, sessionBrowserAccess: access,
+      personalSourceAdmission: { homeServerIdentityId: 'home', actorAccountId: 'recipient', streamFamily: 'browser.streamed',
+        sourceId: 'browser-source', sourceOccurrenceId: 'occurrence', sessionBrowserSessionId: 'session' } };
+    const request = { protocolVersion: 1, machineId: 'source', startRequest: { v: 1, streamId: payload.streamId, streamFamily: payload.streamFamily,
+      sourceId: payload.sourceId, routeKind: 'server_relay', sourceMachineId: 'source', targetMachineId: 'source', viewerSocketId: payload.viewerSocketId,
+      authorization: { payload, signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } } };
+    const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
+      authorization: access, sessionBrowserContent: sessionCodec };
+    const start = (ingress = context) => handlers.get(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START)?.(request, ingress);
+    const frame = { v: 1 as const, sourceMachineId: 'source', targetMachineId: 'source', viewerSocketId: 'recipient-tab',
+      message: { kind: 'frame' as const, frame: { v: 1 as const, streamId: 'session-stream', sequence: 1, timestampMs: 1_000,
+        payloadKind: 'image_keyframe' as const, payloadEncoding: 'binary_base64' as const, payloadBase64: 'AQID', payloadSizeBytes: 3 } } };
+    try {
+      expect(await start({ ...context, authorization: { ...access, sessionId: 'other-session' } })).toMatchObject({ result: { ok: false } });
+      expect(await start({ ...context, authorization: { ...access, actorAccountId: 'other-recipient' } })).toMatchObject({ result: { ok: false } });
+      expect(await start({ ...context, authorization: { ...access, effectiveAccess: { ...access.effectiveAccess,
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } }))
+        .toMatchObject({ result: { ok: false } });
+      await expect(handlers.get(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START)?.({ ...request,
+        startRequest: { ...request.startRequest, authorization: { ...request.startRequest.authorization,
+          payload: { ...payload, sessionBrowserAccess: undefined } } } }, context)).rejects.toThrow();
+      expect(await start({ ...context, sessionBrowserContent: undefined })).toMatchObject({ result: { ok: false } });
+      expect(captures).toBe(0);
+      expect(await start()).toMatchObject({ result: { ok: true } });
+      expect(captures).toBe(1);
+      expect(await client.sendMachineLiveStreamRelayEnvelope(frame)).toEqual({ ok: true });
+      const wire = machineSocket.emit.mock.calls.find(([event]) => event === MACHINE_LIVE_STREAM_SOCKET_EVENT)?.[1];
+      expect(await openMachineLiveStreamEnvelopeV1(wire, content(sessionCodec))).toEqual({ ok: true, value: frame });
+      expect(await openMachineLiveStreamEnvelopeV1(wire, content(machineCodec))).toMatchObject({ ok: false });
+      const input = { ...frame, message: { kind: 'sideband_control' as const, control: { v: 1 as const, streamId: 'session-stream', sourceId: 'browser-source',
+        eventId: 'wheel', kind: 'browser_input' as const, controlEpoch: 0, event: { kind: 'wheel' as const, target: 'page' as const,
+          x: 0.5, y: 0.5, deltaX: 0, deltaY: 1, sequence: 1 } } } };
+      const sealed = await sealMachineLiveStreamEnvelopeV1(input, content(sessionCodec));
+      if (!sealed.ok) throw new Error(sealed.code);
+      const received: unknown[] = [];
+      client.onMachineLiveStreamRelayEnvelope(value => { received.push(value); });
+      machineSocket.trigger(MACHINE_LIVE_STREAM_SOCKET_EVENT, sealed.value);
+      await vi.waitFor(() => expect(received).toContainEqual(input));
+    } finally { await relay.dispose(); await client.shutdown(); }
   });
 
   it('emits and receives live-stream relay envelopes over the machine-scoped socket', async () => {
@@ -1049,7 +1228,7 @@ describe('ApiMachineClient transports', () => {
     });
   });
 
-  it('serves voice inference status through the registered machine RPC', async () => {
+  it('serves voice inference status through the voice role registered on the machine RPC', async () => {
     const mod = await import('./apiMachine');
 
     const machine: Machine = {
@@ -1065,6 +1244,7 @@ describe('ApiMachineClient transports', () => {
     // The native inference/model worker is the OS boundary; RPC registration and policy remain real.
     const voiceInference: VoiceInferenceWorkerHandle = {
       readProcessRoots: () => [],
+      getPublicModelPacks: async () => null,
       stop: vi.fn(async () => {}),
       getStatus: vi.fn(async () => ({
         serviceState: 'ready' as const,
@@ -1077,6 +1257,8 @@ describe('ApiMachineClient transports', () => {
       })),
       listModels: vi.fn(async () => []),
       getModelsStatus: vi.fn(async () => []),
+      resolveInstalledPack: async () => { throw new Error('test_pack_unavailable'); },
+      runBackgroundRemoval: async () => { throw new Error('test_background_removal_unavailable'); },
       warmModelPack: vi.fn(async () => {}),
       installModel: vi.fn(async () => ({
         packId: 'stt-pack',
@@ -1103,10 +1285,10 @@ describe('ApiMachineClient transports', () => {
         updatedAtMs: 0,
       })),
       removeModel: vi.fn(async () => {}),
-      synthesizeTts: vi.fn(async () => ({
+      synthesizeTts: vi.fn<VoiceInferenceWorkerHandle['synthesizeTts']>(async (_input) => ({
         requestId: 'tts-1',
         output: { codec: 'wav', mimeType: 'audio/wav' } as const,
-        filePath: '/tmp/fake.wav',
+        bytes: new Uint8Array(4),
         sizeBytes: 4,
         name: 'fake.wav',
       })),
@@ -1131,13 +1313,23 @@ describe('ApiMachineClient transports', () => {
     vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
     const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } });
     const client = new mod.ApiMachineClient('fake-token', machine);
+    let roleActivations: ReturnType<typeof createMachineRoleActivationRuntime> | null = null;
     try {
       client.setRPCHandlers({
         spawnSession: async () => ({ type: 'success', sessionId: 'session-1' }),
         stopSession: async () => true,
         requestShutdown: () => {},
-        voiceInference,
       }, { getServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+      roleActivations = createMachineRoleActivationRuntime({
+        rpcHandlerManager: client.getMachineRoleRpcHandlerManager(),
+        roles: { activeRoles: () => new Set(['voice']), subscribe: () => () => {} },
+        context: { machineId: machine.id, accountId: null,
+          startMemoryWorkerForMachine: async () => null,
+          startVoiceInferenceWorkerForMachine: async () => voiceInference,
+          memorySessionEvents: { onSessionDeletedChange: () => () => {}, onSessionAccessRevoked: () => () => {},
+            onSessionAccessReset: () => () => {}, onSessionArchivedStateChange: () => () => {} } },
+      });
+      await roleActivations.start();
 
       await expect(client.invokeLocalMachineAction(RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS, {})).resolves.toEqual({
         ok: true,
@@ -1146,6 +1338,7 @@ describe('ApiMachineClient transports', () => {
         models: [],
       });
     } finally {
+      await roleActivations?.stop();
       await client.shutdown();
       await rm(runtimeHome, { recursive: true, force: true });
     }

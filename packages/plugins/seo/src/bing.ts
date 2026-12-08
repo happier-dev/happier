@@ -1,0 +1,107 @@
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { SEO_PLUGIN_ID } from './seoActionIds.js';
+import { httpUrl, text, type Site } from './sites.js';
+
+export const BING_ORIGIN = 'https://ssl.bing.com';
+export const BING_SERVICE = 'bing';
+export const BING_PURPOSE = 'bing.read';
+const closed = { policy: 'closed' } as const;
+export const bingAccountRef = defineProtocolObject({
+    service: defineProtocolObject({ pluginId: defineProtocolLiteral(SEO_PLUGIN_ID), localId: defineProtocolLiteral(BING_SERVICE) }, closed),
+    accountId: text,
+}, closed);
+const apiKey = 'api-key';
+const mode = 'manual';
+const header = 'x-api-key';
+const missingKey = { code: 'reconnect_required', severity: 'error' as const, message: 'Enter the Bing Webmaster API key.' };
+const runtime: ConnectedAccountRuntime = {
+    authentication: { modes: { [mode]: { kind: 'manual', async complete(input, context, options) {
+        const key = input.fields[apiKey]?.trim();
+        if (!key) return { status: 'rejected', diagnostic: missingKey };
+        await context.attemptCredentials.set(apiKey, key, options);
+        return { status: 'connected', displayName: 'Bing Webmaster', scopes: [] };
+    } } } },
+    async status(context, options) {
+        return await context.credentials.get(apiKey, options)
+            ? { status: 'connected', displayName: 'Bing Webmaster' }
+            : { status: 'reconnectRequired', diagnostic: missingKey };
+    },
+    async refresh(context, options) { return runtime.status(context, options); },
+    async revoke() { return { status: 'remoteUnsupported' }; },
+    async materialize(request, context, options) {
+        if (request.kind !== 'httpHeaders' || request.origin !== BING_ORIGIN || !request.headerNames.includes(header)) {
+            throw new PluginError({ code: 'bing_credential_destination_invalid' });
+        }
+        const key = await context.credentials.get(apiKey, options);
+        if (!key) throw new PluginError({ code: 'reconnect_required' });
+        return { kind: 'httpHeaders', headers: { [header]: key } };
+    },
+};
+export const bingAccount = {
+    declaration: { title: 'Bing Webmaster API key', authentication: {
+        defaultModeId: mode,
+        modes: [{ id: mode, title: 'API key', kind: 'manual' as const, credentialOrigin: 'authentication' as const,
+            outcomeReconciliation: 'none' as const,
+            fields: [{ id: apiKey, title: 'API key', required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } }],
+        }],
+    } }, runtime,
+};
+
+const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const numeric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+function readDate(value: unknown) {
+    if (typeof value !== 'string') return null;
+    const match = /^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/.exec(value);
+    const date = new Date(match ? Number(match[1]) : value);
+    return Number.isFinite(+date) ? date.toISOString().slice(0, 10) : null;
+}
+
+function readMetricRow(value: unknown) {
+    const row = record(value);
+    const clicks = numeric(row.Clicks);
+    const impressions = numeric(row.Impressions);
+    if (clicks === null || impressions === null) throw new PluginError({ code: 'invalid_provider_response' });
+    return { clicks, impressions, ctr: impressions > 0 ? clicks / impressions : null,
+        position: numeric(row.AvgImpressionPosition) };
+}
+
+export async function fetchBing(site: Site, selection: ReturnType<typeof bingAccountRef.parse>, { services, signal }: PluginInvocationContext) {
+    const siteUrl = site.bingProperty && httpUrl(site.bingProperty);
+    if (!siteUrl || siteUrl.origin !== new URL(site.baseUrl).origin || site.bingConnectedAccountId !== selection.accountId) {
+        throw new PluginError({ code: 'bing_connection_required' });
+    }
+    const property = siteUrl.href;
+    const material = await services.connectedAccounts.materialize(BING_PURPOSE, {
+        kind: 'httpHeaders', origin: BING_ORIGIN, headerNames: [header],
+    }, { signal, expectedAccount: selection });
+    const key = material.kind === 'httpHeaders' && material.headers[header];
+    if (!key) throw new PluginError({ code: 'bing_connection_required' });
+    async function request(method: 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats') {
+        const url = new URL('/webmaster/api.svc/json/' + method, BING_ORIGIN);
+        url.search = new URLSearchParams({ siteUrl: property, apikey: key || '' }).toString();
+        const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error' }, { signal });
+        if (response.status === 429) throw new PluginError({ code: 'rate_limited' });
+        if (response.status === 401 || response.status === 403) throw new PluginError({ code: 'bing_access_denied' });
+        if (response.status !== 200) throw new PluginError({ code: 'bing_unavailable' });
+        const rows = record(JSON.parse(new TextDecoder().decode(response.body))).d;
+        if (!Array.isArray(rows)) throw new PluginError({ code: 'invalid_provider_response' });
+        return rows;
+    }
+    const [daily, queries, pages] = await Promise.all([request('GetRankAndTrafficStats'), request('GetQueryStats'), request('GetPageStats')]);
+    return {
+        property,
+        daily: daily.map(row => {
+            const date = readDate(record(row).Date);
+            if (!date) throw new PluginError({ code: 'invalid_provider_response' });
+            return { date, ...readMetricRow(row) };
+        }),
+        dimensions: [queries, pages].flatMap((values, i) => values.map(row => {
+            const key = record(row).Query;
+            if (typeof key !== 'string' || !key) throw new PluginError({ code: 'invalid_provider_response' });
+            return { dimension: i === 0 ? 'query' : 'page', key, windowStart: '', windowEnd: '', incomplete: true, ...readMetricRow(row) };
+        })),
+    };
+}

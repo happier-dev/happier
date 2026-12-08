@@ -4,13 +4,14 @@ import { captureMountedWorkspaceAction, resolveWorkspaceUiActionOutcome } from '
 
 import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
-import { storage, useWorkspaceRefs, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { storage, useWorkspaceRefs, useSetting } from '@/sync/domains/state/storage';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { getDeviceType } from '@/utils/platform/responsive';
 
 import { buildProjectPaneScopeId } from './detail/projectPaneScope';
 import { buildProjectRouteHref, resolveProjectOpenHref, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { createProjectCommitDetailsTab } from './detail/projectDetailsTabBuilders';
+import { PROJECT_USE_SHARED_SETUP_PARAM } from './projectSetup/sharedSetupRoute';
 import { useWorkspaceFileOpener, type WorkspaceFileOpenOptions } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import type { FileTargetAnchor } from '@/utils/url/sessionFileDeepLink';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -18,17 +19,28 @@ import type { FileFindSeed as FindSeed } from '@/components/appShell/panes/fileF
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { readProjectSelectionPreference, resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
-import { readRealmQualifiedMobileSurface, resolveProjectMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
+import { resolveProjectMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
+import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUiState';
+import { readProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 export type OpenProjectOptions = Readonly<{
     serverId?: string;
-    workspaceAddress?: WorkspaceAddressV1;
+    workspaceAddress?: WorkspaceAddressV2;
     activeRootPath?: string;
     attachedDashboard?: ProjectAttachedDashboardSelection;
+    /** Open on one of the person's own dashboards: its layout id, or `null` for the default. */
+    layoutId?: string | null;
     initialResource?: Readonly<{ kind: 'file'; path: string; anchor?: FileTargetAnchor; anchorSource?: ReviewCommentSource; find?: FindSeed }> | Readonly<{ kind: 'commit'; sha: string }>;
+    /** "Use for this project": the checkout's Scripts page opens with this Source's shared setup review. */
+    sharedSetupSourceId?: string;
+    /** Open one of this Project's Environments on its Deployments page (the Projects tree's Environment rows). */
+    environmentId?: string;
+    /** With `environmentId`: one of that Environment's databases, in place (the tree's database rows). */
+    database?: string;
 }>;
 
 /** Opens an existing project through the shared persisted surface/worktree policy. */
@@ -43,9 +55,6 @@ export function useOpenProject(): OpenProject {
     const paneSubscription = React.useContext(AppPaneContext);
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
     const workspaceRefs = useWorkspaceRefs();
-    const lastMobileSurfaceByWorkspaceRefId = useLocalSetting('projectLastMobileSurfaceByWorkspaceRefId');
-    const lastActiveRootPathByWorkspaceRefId = useLocalSetting('projectLastActiveRootPathByWorkspaceRefId');
-    const lastActiveWorktreeIdByWorkspaceRefId = useLocalSetting('projectLastActiveWorktreeIdByWorkspaceRefId');
     const [resolutionIssue, setResolutionIssue] = React.useState<OpenProject['resolution']>(null);
     const issueRef = React.useRef(resolutionIssue);
     const publishIssue = React.useCallback((issue: OpenProject['resolution']) => {
@@ -67,27 +76,38 @@ export function useOpenProject(): OpenProject {
             ? resolveWorkspaceRefByAddress(refs, options.workspaceAddress)
             : resolveWorkspaceRefById(refs, normalizedId, options?.serverId);
         if (resolution.kind !== 'resolved') { publishIssue(resolution); return false; }
-        publishIssue(null);
         const workspaceRef = resolution.ref;
+        publishIssue(null);
         const pageAuthority = captureActiveServerAccountScopeLifetime();
         const pagePreferenceKey = resolveProjectMobileSurfaceStorageKey({ workspaceRefs: refs, workspaceRefId: workspaceRef.id,
             targetServerId: workspaceRef.serverId, activeScope: pageAuthority?.scope, activeServerId: pageAuthority?.scope.serverId });
         const preferenceKeys = resolveProjectSelectionPreferenceKeys(refs, workspaceRef);
-        const persistedActiveRootPath = readProjectSelectionPreference(lastActiveRootPathByWorkspaceRefId, preferenceKeys);
-        const persistedWorktreeId = readProjectSelectionPreference(lastActiveWorktreeIdByWorkspaceRefId, preferenceKeys);
+        const { activeRootPath: persistedActiveRootPath, worktreeId: persistedWorktreeId } = readProjectSelectionUiState(preferenceKeys);
         const scopeId = buildProjectPaneScopeId(workspaceRef.id, workspaceRef.serverId);
-        const activeRootPath = options?.activeRootPath?.trim()
+        const projectScope = workspaceScopeFromProject(workspaceRef, options?.activeRootPath?.trim()
             || persistedActiveRootPath
-            || workspaceRef.rootPath;
+            || workspaceRef.rootPath);
+        const activeRootPath = projectScope.rootPath;
         const activeWorktreeId = activeRootPath === workspaceRef.rootPath
             ? null
             : activeRootPath === persistedActiveRootPath
             ? persistedWorktreeId
             : null;
-        if (options?.attachedDashboard) {
+        if (options?.attachedDashboard || options?.layoutId !== undefined) {
             return await openHref(buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
                 segment: 'overview', activeRootPath, defaultRootPath: workspaceRef.rootPath, activeWorktreeId,
-                attachedDashboard: options.attachedDashboard }));
+                ...(options.attachedDashboard ? { attachedDashboard: options.attachedDashboard } : { layoutId: options.layoutId })}));
+        }
+        if (options?.sharedSetupSourceId) {
+            return await openHref(buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
+                segment: 'scripts', activeRootPath, defaultRootPath: workspaceRef.rootPath, activeWorktreeId,
+                routeParams: { [PROJECT_USE_SHARED_SETUP_PARAM]: options.sharedSetupSourceId } }));
+        }
+        if (options?.environmentId) {
+            return await openHref(buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
+                segment: 'deployments', activeRootPath, defaultRootPath: workspaceRef.rootPath, activeWorktreeId,
+                routeParams: { deploymentEnvironment: options.environmentId,
+                    ...(options.database ? { deploymentService: options.database } : {}) } }));
         }
         if (options?.initialResource) {
             const resource = options.initialResource;
@@ -97,13 +117,13 @@ export function useOpenProject(): OpenProject {
                 find = { query: resource.find.query, options: resource.find.options, target: {
                     kind: 'project-file', workspaceRefId: workspaceRef.id,
                     serverId: resolveServerProfileScopeIdForIdentifier(workspaceRef.serverId),
-                    machineId: workspaceRef.machineId, rootPath: activeRootPath, path: resource.path,
+                    machineId: projectScope.machineId, rootPath: activeRootPath, path: resource.path,
                     ...(resource.find.target.anchor ? { anchor: resource.find.target.anchor } : {}),
                 } };
             }
             if (resource.kind === 'file') {
                 return openFile({ kind: 'project', workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
-                    machineId: workspaceRef.machineId, rootPath: activeRootPath, path: resource.path }, {
+                    machineId: projectScope.machineId, rootPath: activeRootPath, path: resource.path }, {
                     intent: 'pinned', ...(resource.anchor ? { anchor: resource.anchor } : {}),
                     ...(resource.anchorSource ? { anchorSource: resource.anchorSource } : {}), ...(find ? { find } : {}),
                 });
@@ -127,7 +147,7 @@ export function useOpenProject(): OpenProject {
             deviceType,
             cockpitEnabled: isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience }),
             rememberedRightTabId: paneSubscription?.getSnapshot().state.scopes[scopeId]?.right?.activeTabId,
-            persistedMobileSurface: readRealmQualifiedMobileSurface(lastMobileSurfaceByWorkspaceRefId, pagePreferenceKey),
+            persistedMobileSurface: pagePreferenceKey ? projectLastMobileSurfaceState.read(pagePreferenceKey) ?? null : null,
             persistedActiveRootPath: activeRootPath,
             persistedWorktreeId: activeWorktreeId,
         }));
@@ -142,7 +162,7 @@ export function useOpenProject(): OpenProject {
             const result = await execute({ actionId: 'workspace.tabs.open', input: { href, ...(find ? { find } : {}) } });
             return resolveWorkspaceUiActionOutcome(result);
         }
-    }, [mobileWorkspaceExperience, openFile, lastActiveRootPathByWorkspaceRefId, lastActiveWorktreeIdByWorkspaceRefId, lastMobileSurfaceByWorkspaceRefId, paneSubscription, publishIssue, router, workspaceRefs]);
+    }, [mobileWorkspaceExperience, openFile, paneSubscription, publishIssue, router, workspaceRefs]);
     return React.useMemo(() => Object.defineProperties(open, {
         resolution: { configurable: true, get: () => issueRef.current },
         dismissResolution: { configurable: true, value: () => publishIssue(null) },

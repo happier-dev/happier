@@ -1,0 +1,18 @@
+{
+  "id": "homeTeamsVisibilityPolicy",
+  "intent": "As the owner of the disposable Organization Home, require a seeded Team, change Teams visibility from true to false and read the committed setting in a fresh document. Bind the URL-encoded Home id and the seeded Team's unique name in a per-run copy. Reset the Home fixture before each repeat.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if (['REPLACE_WITH_HOME_ID', 'REPLACE_WITH_TEAM_NAME'].some(value => value.startsWith('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable Organization Home and Team'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/settings/home/REPLACE_WITH_HOME_ID/teams?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"home-teams-virtualized-list\"]')?.textContent.includes('REPLACE_WITH_TEAM_NAME')"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"home-policy-teams-visible-to-members\"][role=\"switch\"][aria-checked=\"true\"]:not([aria-disabled=\"true\"])"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"home-policy-teams-visible-to-members\"][role=\"switch\"][aria-checked=\"true\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"home-policy-teams-visible-to-members\"][role=\"switch\"][aria-checked=\"false\"]:not([aria-disabled=\"true\"])"] },
+    { "op": "open", "path": "/settings/home/REPLACE_WITH_HOME_ID/teams?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"home-policy-teams-visible-to-members\"][role=\"switch\"][aria-checked=\"false\"]:not([aria-disabled=\"true\"])"] }
+  ]
+}

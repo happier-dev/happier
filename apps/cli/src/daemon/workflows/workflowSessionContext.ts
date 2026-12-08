@@ -1,17 +1,18 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { readSessionWorkStatePrimaryItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { SessionTurnInitiatorV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
 import { WorkflowSessionContextGoalV1Schema, WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import type { WorkflowSessionContextV1 } from '@happier-dev/protocol/workflows';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getSessionTranscript } from '@/session/services/getSessionTranscript';
+import { getSessionTranscriptWithContext } from '@/session/services/getSessionTranscript';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
@@ -42,18 +43,31 @@ async function readUsage(params: ContextReaderParams, sessionId: string, startMs
   });
   if (response.status !== 200) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
   const query = UsageAnalyticsQueryResponseSchema.parse(response.data);
-  return query.totals.eventCount === 0 ? { kind: 'unavailable' }
-    : { kind: 'accounted', tokensUsed: query.totals.tokens.total };
+  const tokensUsed = resolveUsageMeasuredTokens(query.totals.tokens).total;
+  return query.totals.eventCount === 0 || tokensUsed === null ? { kind: 'unavailable' }
+    : { kind: 'accounted', tokensUsed };
 }
+
+const StrippedWorkflowSessionContextGoalSchema = lazyZodSchema(() => {
+  const strip = <T extends z.ZodMiniObject>(schema: T) =>
+    z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>;
+  return strip(WorkflowSessionContextGoalV1Schema);
+});
+
+const StrippedWorkflowSessionContextGoalCapabilitiesSchema = lazyZodSchema(() => {
+  const strip = <T extends z.ZodMiniObject>(schema: T) =>
+    z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>;
+  return strip(WorkflowSessionContextGoalV1Schema.shape.goalCapabilities._zod.def.innerType);
+});
 
 /** Authorized canonical Session/usage readers, refreshed for each preparation or condition evaluation. */
 export function createProductionWorkflowSessionContextReader(params: ContextReaderParams): Required<Pick<WorkflowValueResolutionRuntime,
-  'resolveSessionContext' | 'resolveSessionContextField'>> {
+  'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver'>> {
   const read = async (recentTurns: number, includeUsage = true): Promise<WorkflowSessionContextV1> => {
     try {
       params.signal?.throwIfAborted();
       if (!params.originSessionId) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      const target = await resolveSessionTransportContext({ credentials: params.credentials, idOrPrefix: params.originSessionId,
+      const target = await resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: params.originSessionId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
@@ -64,23 +78,26 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       const workState = readSessionWorkStateV1FromMetadata(metadata);
       const goalItem = workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter((item) => item.kind === 'goal'), workState.primaryItemId) : null;
       // Project known goal fields through the existing owner schema and exclude native usage.
-      const goal = goalItem ? lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionContextGoalV1Schema)).parse({ ...goalItem,
-        ...(goalItem.goalCapabilities ? { goalCapabilities: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionContextGoalV1Schema.shape.goalCapabilities._zod.def.innerType).parse(goalItem.goalCapabilities) } : {}),
+      const goal = goalItem ? StrippedWorkflowSessionContextGoalSchema.parse({ ...goalItem,
+        ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),
       }) : undefined;
-      const usage = includeUsage ? await readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt)
-        : { kind: 'unavailable' as const };
+      const [usage, projection] = await Promise.all([
+        includeUsage ? readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt) : Promise.resolve({ kind: 'unavailable' as const }),
+        recentTurns > 0
+          ? fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
+              recentCommittedTurns: recentTurns,
+              ...(params.signal ? { signal: params.signal } : {}),
+              ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+            })
+          : Promise.resolve(null),
+      ]);
       const turns: WorkflowSessionContextV1['turns'] = [];
       let truncated = false;
       if (recentTurns > 0) {
-        const projection = await fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
-          ...(params.signal ? { signal: params.signal } : {}),
-          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-        });
         if (!projection) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
         // A committed Turn may contain several user/assistant rows, or tools only.
         // Select Turn records first, then join the canonical transcript within their anchors.
-        const selected = projection.turns.filter((turn) => turn.status !== 'in_progress')
-          .sort((left, right) => left.startedAt - right.startedAt).slice(-recentTurns).map((turn) => {
+        const selected = projection.turns.map((turn) => {
             const initiator = SessionTurnInitiatorV1Schema.safeParse(turn.initiator);
             const anchors = turn.transcriptAnchors;
             const exactSeqs = [...(anchors?.userMessageSeqs ?? []),
@@ -91,29 +108,35 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             if (!initiator.success || !anchors || startSeq === undefined || endSeq == null || endSeq < startSeq) {
               throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
             }
-            return { initiator: initiator.data, exactSeqs, startSeq, endSeq, parts: [] as { seq: number; text: string }[] };
+            return { initiator: initiator.data, exactSeqSet: new Set(exactSeqs), startSeq, endSeq, parts: [] as { seq: number; text: string }[] };
           });
         const oldestStartSeq = selected.length ? Math.min(...selected.map((turn) => turn.startSeq)) : null;
-        let cursor: string | null = null;
+        const newestEndSeq = selected.length ? Math.max(...selected.map((turn) => turn.endSeq)) : null;
+        const exactSeqToTurn = new Map<number, (typeof selected)[number]>();
+        for (const candidate of selected) {
+          for (const seq of candidate.exactSeqSet) {
+            if (!exactSeqToTurn.has(seq)) exactSeqToTurn.set(seq, candidate);
+          }
+        }
+        let cursor: string | null = newestEndSeq === null ? null : String(newestEndSeq + 1);
         let scannedBefore: number | null = null;
         let covered = selected.length === 0;
         while (!covered) {
-          const page: Awaited<ReturnType<typeof getSessionTranscript>> = await getSessionTranscript({ credentials: params.credentials, idOrPrefix: target.sessionId,
+          const page = await getSessionTranscriptWithContext({ credentials: params.credentials,
             limit: SESSION_TRANSCRIPT_GET_MAX_LIMIT, direction: 'before', cursor,
             roles: ['user', 'assistant'], maxCharsPerMessage: null,
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-          });
+          }, target);
           if (!page.ok) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
           for (const item of page.items) {
             if (item.role !== 'user' && item.role !== 'assistant') continue;
-            const turn = selected.find((candidate) => {
-              return item.seq !== undefined && (candidate.exactSeqs.includes(item.seq)
-                || (item.seq >= candidate.startSeq && item.seq <= candidate.endSeq));
-            });
+            const seq = item.seq;
+            const turn = seq === undefined ? undefined
+              : exactSeqToTurn.get(seq) ?? selected.find((candidate) => seq >= candidate.startSeq && seq <= candidate.endSeq);
             if (!turn) continue;
-            if (item.seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
-            turn.parts.push({ seq: item.seq, text: item.text });
+            if (seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+            turn.parts.push({ seq, text: item.text });
             truncated ||= item.truncated === true;
           }
           scannedBefore = page.nextCursor === null ? null : Number(page.nextCursor);
@@ -136,14 +159,31 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
     }
   };
+  const createSessionContextFieldResolver: NonNullable<WorkflowValueResolutionRuntime['createSessionContextFieldResolver']> = () => {
+    let session: Promise<WorkflowSessionContextV1> | undefined;
+    let usage: Promise<WorkflowSessionContextV1['usage']> | undefined;
+    return async field => {
+      try {
+        params.signal?.throwIfAborted();
+        const context = await (session ??= read(0, false));
+        let value = context.goal?.tokenBudget;
+        if (field === 'usage.tokensUsed') {
+          // read established this exact origin before any usage disclosure.
+          const accounted = await (usage ??= readUsage(params, params.originSessionId!, context.goal?.startedAt ?? context.goal?.createdAt));
+          value = accounted.kind === 'accounted' ? accounted.tokensUsed : undefined;
+        }
+        params.signal?.throwIfAborted();
+        if (value === undefined || value === null) throw new WorkflowInputResolutionError('missing_reference');
+        return value;
+      } catch (error) {
+        if (params.signal?.aborted || error instanceof WorkflowInputResolutionError) throw error;
+        throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+      }
+    };
+  };
   return {
     resolveSessionContext: read,
-    resolveSessionContextField: async (field) => {
-      const context = await read(0, field === 'usage.tokensUsed');
-      const value = field === 'goal.tokenBudget' ? context.goal?.tokenBudget
-        : context.usage.kind === 'accounted' ? context.usage.tokensUsed : undefined;
-      if (value === undefined || value === null) throw new WorkflowInputResolutionError('missing_reference');
-      return value;
-    },
+    resolveSessionContextField: field => createSessionContextFieldResolver()(field),
+    createSessionContextFieldResolver,
   };
 }

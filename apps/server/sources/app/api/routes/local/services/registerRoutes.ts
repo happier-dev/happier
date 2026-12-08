@@ -1,6 +1,8 @@
 import type { Fastify } from "@/app/api/types";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { eventRouter } from '@/app/events/connectionEventRouter';
+import { publishLocalServicePublicPreviewChange } from '@/app/local/services/public/changes';
+import { log } from '@/utils/logging/log';
 import { readLocalServicePreviewAdmission } from '@/app/local/services/preview/admission';
 import { readAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
 import { resolveApiTrustProxy } from '@/app/api/utils/apiRateLimitPolicy';
@@ -17,7 +19,8 @@ import {
     createServerFeatureGatedRouteApp,
     isServerFeatureEnabledForHome,
 } from "@/app/features/catalog/serverFeatureGate";
-import { readLocalServicesFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readLocalServicesFeatureEnv, readMachineTunnelFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { isPeerTcpTunnelRelayPortAllowed } from '@/app/machines/peer/mediation/tunnel/authorization';
 import {
     resolveEffectiveSessionAccess,
     type SessionAccessLevel,
@@ -38,6 +41,9 @@ import {
     type LocalServicePublicRuntime,
 } from "@/app/local/services/public/runtime";
 import { createLocalServicePublicAuditRecorder } from "@/app/local/services/public/audit";
+import { isLocalServicePublicAudienceEligible, isLocalServicePublicAudienceMember } from "@/app/local/services/public/peopleAudience";
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
 import { LocalServicePublicPreviewExchangeRequestV1Schema, LocalServicePublicPreviewExchangeResponseV1Schema, resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
@@ -88,8 +94,7 @@ export type LocalServiceRouteSessionAccessPurpose =
     | LocalServicePreviewSessionAccessPurpose
     | "public_exposure"
     | "public_revoke"
-    | "public_status"
-    | "public_access";
+    | "public_status";
 
 export type LocalServiceRouteSessionAccessAuthorizer = (input: Readonly<{
     userId: string;
@@ -168,7 +173,18 @@ export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalSe
             hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
             tokenSecret: resolvePublicTokenSecret(env),
             policy: featureEnv.publicPolicy,
+            onExposureChanged: change => {
+                void publishLocalServicePublicPreviewChange(change).catch(() => {
+                    log({ module: 'local-service-public-preview', level: 'warn' }, 'Exposure change delivery failed');
+                });
+            },
             resolvePreview: (previewId) => preview.resolvePreview(previewId),
+            peopleAdmission: {
+                isInAudience: isLocalServicePublicAudienceMember,
+                // The sharer's Machine admission and the Service's current starter, re-proved once.
+                sharerHoldsService: async ({ sharerAccountId, preview: resource }) => Boolean(
+                    await readLocalServicePreviewAdmission({ accountId: sharerAccountId, resource })),
+            },
             ...publicAuditRecorder,
             ...(publicRateLimitChecker ? { checkRateLimit: publicRateLimitChecker } : {}),
         }),
@@ -179,10 +195,6 @@ export function resolveLocalServiceRouteRequiredAccessLevel(
     purpose: LocalServiceRouteSessionAccessPurpose,
 ): Exclude<SessionAccessLevel, "owner"> {
     if (purpose === "proxy") return "view";
-    // S-2: reaching an `authenticated` exposure is a read of someone's session-bound service, so
-    // it needs the same level as the private preview data plane — not the `admin` level that
-    // creating or revoking the exposure needs.
-    if (purpose === "public_access") return "view";
     if (purpose === "public_exposure" || purpose === "public_revoke" || purpose === "public_status") return "admin";
     return "edit";
 }
@@ -226,14 +238,22 @@ export function registerLocalServiceRoutes(
             routeApp.createPeerTcpTunnelRelayTransport
                 ? createLocalServicePreviewTunnelOpener({
                     env,
-                    resolvePreviewAccountId: (previewId) => runtimes.preview.resolvePreviewContext(previewId)?.accountId ?? null,
+                    resolvePreviewAccountId: (previewId) => runtimes.preview.resolvePreviewContext(previewId)?.custodianAccountId ?? null,
                     createRelayTransport: routeApp.createPeerTcpTunnelRelayTransport,
                 })
                 : undefined
         );
 
     const previewRouteOptions: RegisterLocalServicePreviewRoutesOptions = {
+        isPreviewPortAllowed: (resource, admittedPreview) => {
+            const policy = readMachineTunnelFeatureEnv(env);
+            return isPeerTcpTunnelRelayPortAllowed({
+                port: resource.target.port, grantedPorts: [resource.target.port], serverAllowedPorts: policy.allowedPorts,
+                admittedPreview,
+            });
+        },
         registerPreview: (input) => runtimes.preview.registerPreview(input),
+        retainMachineAccess: (input) => runtimes.preview.retainMachineAccess(input),
         mintNativeDirectAccess: (input) => runtimes.preview.mintNativeDirectAccess(input),
         resolveNativeDirectTarget: (input) => readAvailableMachineIrohEndpointAuthority({ ...input, requiredCapability: 'localServicePreviewNativeAccess' }),
         nativeDirectEnabled: (request) => isServerFeatureEnabledForHome(resolvePeerRouteFeatureId({ flowKind: 'tcp_tunnel', routeKind: 'iroh_peer' }), { env, request }),
@@ -260,16 +280,21 @@ export function registerLocalServiceRoutes(
 
     const publicRouteApp = createServerFeatureGatedRouteApp(app, "localServices.publicPreview", env);
     const publicRouteOptions: RegisterLocalServicePublicRoutesOptions = {
+        retainMachineAccess: input => runtimes.preview.retainMachineAccess(input),
         resolvePreview: (previewId) => runtimes.preview.resolvePreview(previewId),
         getStatus: (request) => runtimes.public.getSnapshot(request),
         createExposure: (input) => runtimes.public.createExposure(input),
+        validateAudience: isLocalServicePublicAudienceEligible,
+        resolveLandingBaseUrl: async (request) => resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request)),
+        admitViewer: (input) => runtimes.public.admitViewer(input),
         resolveExposure: (exposureId) => runtimes.public.resolveExposure(exposureId),
         resolveExposureByHost: (hostname) => runtimes.public.resolveExposureByHost(hostname),
+        isServiceLinkPerson: (exposureId, accountId) => runtimes.public.isServiceLinkPerson(exposureId, accountId),
         trustProxy: resolveApiTrustProxy(env),
         externalProtocol,
-        retainConnection: (exposureId, close, actorAccountId) => {
+        retainConnection: (exposureId, close) => {
             const exposure = runtimes.public.resolveExposure(exposureId);
-            const releaseExposure = runtimes.public.retainConnection(exposureId, close, actorAccountId);
+            const releaseExposure = runtimes.public.retainConnection(exposureId, close);
             const releasePreview = exposure ? runtimes.preview.retainConnection(exposure.previewId, close) : undefined;
             return () => { releaseExposure(); releasePreview?.(); };
         },
@@ -280,13 +305,19 @@ export function registerLocalServiceRoutes(
         authorizeServiceAccess: async ({ userId, preview }) => Boolean(await readLocalServicePreviewAdmission({ accountId: userId, resource: preview })),
         dnsTlsValid: resolveLocalServicePublicDnsTlsValid(env),
         featureEnabled: (request) => isServerFeatureEnabledForHome("localServices.publicPreview", { env, request }),
+        temporaryAdmission: async (request, provider) => {
+            const homeEnv = await readRequestHomeEnv(request);
+            const feature = provider === 'cloudflareQuick' ? 'localServices.temporaryPreview.quickTunnel' : 'localServices.temporaryPreview';
+            if (!await isServerFeatureEnabledForHome(feature, { env, request })) return null;
+            return { maxTtlMs: readLocalServicesFeatureEnv(homeEnv).publicPolicy.maxTtlMs };
+        },
         openTunnel,
         observability: routeApp.peerMediationObservability,
     };
     // Every authenticated control uses one typed refusal; public application traffic stays concealed.
     const { statusCode, ...disabledControl } = resolveLocalServicePublicPreviewCreateFailureV1('public_preview_disabled');
     registerLocalServicePublicRoutes(publicRouteApp, publicRouteOptions,
-        createServerFeatureGatedRouteApp(app, 'localServices.publicPreview', env, disabledControl, statusCode));
+        createServerFeatureGatedRouteApp(app, 'localServices.publicPreview', env, disabledControl, statusCode), app);
     registerLocalServiceHostRoutes(app, featureEnv.previewHostOriginBaseDomain, async (request, reply) => {
         const hostname = readLocalServiceRequestHostname((request as { headers?: Record<string, unknown> }).headers);
         return hostname && runtimes.public.resolveExposureByHost(hostname)
@@ -294,9 +325,8 @@ export function registerLocalServiceRoutes(
             : handleLocalServicePreviewHttpRequest(request, reply, previewRouteOptions);
     });
 
-    // U3: one-time exchange of the capability URL token. Mirrors the private preview
-    // url->cookie rotation: a `secret_link` URL token is validated once and rotated to a
-    // fresh follow-up credential, so the URL is not an indefinitely replayable credential.
+    // Exchange a secret link for a scoped viewer cookie. The link remains valid
+    // for other viewers until the exposure expires or its owner revokes it.
     registerLocalServicePublicExchangeRoute(publicRouteApp, runtimes, env);
 }
 

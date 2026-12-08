@@ -21,7 +21,6 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import type { IconName } from '@/components/ui/icons/Icon';
-import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { t } from '@/text';
 
 import {
@@ -57,9 +56,6 @@ import type {
 export const SELECTION_LIST_STALE_OPTIONS_OPACITY = 0.6;
 
 const dynamicRowStyles = StyleSheet.create(() => ({
-    menuLine: {
-        marginHorizontal: MENU_ROW_METRICS.insetPx,
-    },
     staleSection: {
         opacity: SELECTION_LIST_STALE_OPTIONS_OPACITY,
     },
@@ -149,7 +145,7 @@ export function SelectionListStateLine(props: Readonly<{
         />
     );
     if (props.aria === undefined && !inMenu) return line;
-    return <View {...props.aria} style={inMenu ? dynamicRowStyles.menuLine : undefined}>{line}</View>;
+    return <View {...props.aria}>{line}</View>;
 }
 
 /** Error row — `role="alert"` unless rendered as the identity-free measure mirror. */
@@ -227,6 +223,8 @@ export type SelectionListSectionRenderContext = Readonly<{
     stepId: string;
     selectedOptionIds: ReadonlySet<string>;
     focusedOptionId: string | null;
+    /** The row the list keeps in view (see `SelectionListBody`'s `scrollTargetOptionId`). */
+    scrollTargetOptionId: string | null;
     onSelect: (id: string, option: SelectionListOption) => void;
     onPushStep: (step: SelectionListStep) => void;
     optionPositionById: ReadonlyMap<string, number>;
@@ -267,11 +265,12 @@ export function renderSelectionListSectionNodes(
     virtualizedSectionIds: ReadonlySet<string>,
     ctx: SelectionListSectionRenderContext,
 ): ReadonlyArray<React.ReactNode> {
-    return plan.map((sectionPlan) =>
+    return plan.map((sectionPlan, index) =>
         renderSelectionListSectionElement(
             sectionPlan,
             virtualizedSectionIds.has(sectionPlan.id),
             ctx,
+            index > 0,
         ),
     );
 }
@@ -291,6 +290,7 @@ function renderSelectionListSectionElement(
     sectionPlan: SectionRenderPlan,
     allowVirtualization: boolean,
     ctx: SelectionListSectionRenderContext,
+    followsSection: boolean,
 ): React.ReactElement | null {
     const wrapStyles = sectionWrapStyles;
     const dynStyles = dynamicRowStyles;
@@ -330,6 +330,7 @@ function renderSelectionListSectionElement(
             rightAccessory={renderSelectionListAccessory(sectionPlan.rightAccessory)}
             count={sectionPlan.count}
             action={measureMode ? undefined : sectionPlan.action}
+            followsSection={followsSection}
             {...(headerRowIndex === undefined
                 ? {}
                 : { gridRow: { rowIndex: headerRowIndex, columnCount: ctx.columnCount ?? 1 } })}
@@ -490,18 +491,21 @@ function renderSelectionListSectionElement(
     // declares more than one. `allowVirtualization` is false for those.
     const willVirtualize = eligibleForVirtualization && allowVirtualization;
 
-    if (willVirtualize && !measureMode) {
+    if (willVirtualize) {
         const virtualizedNode = (
             <SelectionListVirtualizedSection
                 section={sectionForRender}
+                followsSection={followsSection}
                 stepId={ctx.stepId}
                 rootTestID={ctx.rootTestID}
+                measureMode={measureMode}
                 selectedOptionIds={ctx.selectedOptionIds}
                 // F4 — thread the keyboard-driven focused option through
                 // so the virtualized renderer can mirror focused styling
                 // AND so it can scroll the focused row into view
                 // (matching the plain mapped path's UX).
                 focusedOptionId={ctx.focusedOptionId}
+                scrollTargetOptionId={ctx.scrollTargetOptionId}
                 // The virtualized rows are `PlanOptionRow`s: they own
                 // activation themselves, so the raw sinks are forwarded
                 // (wrapping them in `activateSelectionListRow` here would
@@ -527,7 +531,7 @@ function renderSelectionListSectionElement(
             && sectionPlan.transitionKey.length > 0
             ? sectionPlan.transitionKey
             : undefined;
-        if (virtualizedTransitionKey !== undefined) {
+        if (virtualizedTransitionKey !== undefined && !measureMode) {
             return (
                 <View
                     key={sectionPlan.id}
@@ -558,8 +562,8 @@ function renderSelectionListSectionElement(
                 {sectionPlan.resultHint ? (
                     <SelectionListResultHintRow
                         hint={sectionPlan.resultHint}
-                        testID={selectionListTestId(sectionTestId, 'resultHint')}
-                        measureMode={false}
+                        testID={measureMode ? undefined : selectionListTestId(sectionTestId, 'resultHint')}
+                        measureMode={measureMode}
                     />
                 ) : null}
             </View>

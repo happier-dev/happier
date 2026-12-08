@@ -7,12 +7,30 @@ import {
 } from './runtimeKinds.js';
 
 describe('runtimeKinds', () => {
+  it('preserves explicit enablement and disablement of native Code Mode across Agent runtime kinds', () => {
+    expect(resolveAgentRuntimeControlSurface('claude', 'agentSdk')?.tools.nativeCodeMode).toBe(false);
+    expect(resolveAgentRuntimeControlSurface('claude', 'unifiedTerminal')?.tools.nativeCodeMode).toBe(true);
+    expect(resolveAgentRuntimeControlSurface('codex', 'appServer')?.tools.nativeCodeMode).toBe(true);
+    expect(resolveAgentRuntimeControlSurface('codex', 'acp')?.tools.nativeCodeMode).toBe(false);
+  });
+
+  it('replaces compaction descriptors atomically for the selected runtime kind', () => {
+    expect(resolveAgentRuntimeControlSurface('claude', 'agentSdk')?.sessionCapabilities.compaction).toEqual({
+      events: true, manual: true, idle: { mode: 'host', defaultEnabled: true, defaultMinContextTokens: 200000 },
+    });
+    expect(resolveAgentRuntimeControlSurface('claude', 'unifiedTerminal')?.sessionCapabilities.compaction).toEqual({
+      events: true, idle: { mode: 'native', defaultEnabled: true, defaultMinContextTokens: 200000, nativeHonorsMinimum: true },
+    });
+    expect(resolveAgentRuntimeControlSurface('codex', 'mcp')?.sessionCapabilities.compaction).toBeNull();
+    expect(resolveAgentRuntimeControlSurface('codex', 'acp')?.sessionCapabilities.compaction).toBeNull();
+    expect(resolveAgentRuntimeControlSurface('opencode', 'acp')?.sessionCapabilities.compaction).toBeNull();
+  });
   it('exposes Codex and OpenCode runtime kind manifests from the shared catalog', () => {
     expect(getAgentRuntimeKindsManifest('codex')).toMatchObject({ defaultKind: 'appServer' });
     expect(getAgentRuntimeKindsManifest('opencode')).toMatchObject({ defaultKind: 'server' });
     expect(resolveDefaultAgentRuntimeKind('codex')).toBe('appServer');
     expect(resolveDefaultAgentRuntimeKind('opencode')).toBe('server');
-    expect(resolveDefaultAgentRuntimeKind('claude')).toBeNull();
+    expect(resolveDefaultAgentRuntimeKind('claude')).toBe('agentSdk');
   });
 
   it('resolves effective Codex runtime capabilities by deep-merging the base agent entry and runtime-kind overrides', () => {

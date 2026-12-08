@@ -1,10 +1,10 @@
-import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { SealedConnectedServiceCredentialV1Schema, type ConnectedServiceCredentialHealthV1, type SealedConnectedServiceCredentialV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { hasValidCredentialHealth, parseConnectedServiceCredentialHealth } from "../credentialHealthMetadata";
 import { isConnectedServiceCredentialRevision } from "../credentials/credentialRevision";
 
 export type ConnectedServiceCredentialMetadataV2 = Readonly<{
     v: 2;
-    format: "account_scoped_v1";
+    format: SealedConnectedServiceCredentialV1['format'];
     kind: "oauth" | "token";
     providerEmail?: string | null;
     providerAccountId?: string | null;
@@ -17,7 +17,7 @@ export function isConnectedServiceCredentialMetadataV2(raw: unknown): raw is Con
     if (!raw || typeof raw !== "object") return false;
     const rec = raw as any;
     return rec.v === 2
-        && rec.format === "account_scoped_v1"
+        && SealedConnectedServiceCredentialV1Schema.shape.format.safeParse(rec.format).success
         && (rec.kind === "oauth" || rec.kind === "token")
         && (rec.credentialRevision === undefined || isConnectedServiceCredentialRevision(rec.credentialRevision))
         && hasValidCredentialHealth(rec.health);

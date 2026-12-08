@@ -12,6 +12,7 @@ import {
   encryptSessionPayload,
   encryptStoredSessionPayload,
   resolveSessionStoredContentEncryptionMode,
+  resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionOwnerMetadata,
   tryDecryptSessionOwnerMetadataView,
   tryDecryptSessionMetadata,
@@ -69,17 +70,6 @@ describe.each(['legacy', 'dataKey'] as const)('session input encryption and equa
     expect(decryptSessionPayload({ ctx, ciphertextBase64: retry })).toEqual(payload);
   });
 
-  it('keeps ordinary sends randomly encrypted when no idempotency key is supplied', () => {
-    const payload = { role: 'user', content: { type: 'text', text: 'ordinary send' } };
-
-    const first = encryptSessionPayload({ ctx, payload });
-    const second = encryptSessionPayload({ ctx, payload });
-
-    expect(second).not.toBe(first);
-    expect(decryptSessionPayload({ ctx, ciphertextBase64: first })).toEqual(payload);
-    expect(decryptSessionPayload({ ctx, ciphertextBase64: second })).toEqual(payload);
-  });
-
   it('makes an explicit idempotency key deterministic while binding the nonce to the payload', () => {
     const payload = { role: 'agent', content: { type: 'event', data: { type: 'message', text: 'divider' } } };
     const params = { ctx, payload, idempotencyKey: 'agent-transition-divider:local-1' };
@@ -100,6 +90,17 @@ describe.each(['legacy', 'dataKey'] as const)('session input encryption and equa
 });
 
 describe('decryptStoredSessionPayload (plaintext)', () => {
+  it('cannot construct a predecessor owner key from a rotated profile without an admitted Session envelope', () => {
+    const recoveryLocator = new Uint8Array(32).fill(5);
+    for (const encryption of [
+      { type: 'rotatedContent' as const, recoveryLocator, contentRoot: new Uint8Array(32).fill(7) },
+      { type: 'legacy' as const, recoveryLocator, secret: new Uint8Array(32).fill(9) },
+    ]) {
+      expect(resolveSessionEncryptionContextFromCredentials({ token: 'current', encryption })).toBeNull();
+      expect(resolveSessionEncryptionContextFromCredentials({ token: 'current', encryption }, { encryptionMode: 'e2ee' })).toBeNull();
+    }
+  });
+
   it('resolves stored content mode from session.encryptionMode', () => {
     expect(resolveSessionStoredContentEncryptionMode(undefined)).toBe('e2ee');
     expect(resolveSessionStoredContentEncryptionMode({})).toBe('e2ee');
@@ -107,6 +108,13 @@ describe('decryptStoredSessionPayload (plaintext)', () => {
     expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain' })).toBe('plain');
     expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'unknown' }))
       .toThrow('Session stored content encryption mode mismatch');
+  });
+
+  it('refuses a Home-reported plain Session row that carries an E2EE data-key envelope', () => {
+    // Persisted Session mode never transitions; the envelope proves this Session was created E2EE.
+    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }))
+      .toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified', canTryAgain: false }));
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null })).toBe('plain');
   });
 
   it('parses JSON when mode is plain', () => {

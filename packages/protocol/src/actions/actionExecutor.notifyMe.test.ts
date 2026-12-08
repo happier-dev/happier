@@ -1,11 +1,52 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec, SignedRootActionIdSchema } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
 describe('Notify me Action', () => {
+  it('reads Account policy once for a present-user Home notification', async () => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
+    const readActionsSettings = vi.fn(() => settings);
+    const readActionApprovalProfileId = vi.fn(async () => undefined);
+    const readSessionApprovalConsents = vi.fn(async () => null);
+    const readApprovalProfile = vi.fn(async () => ({ profile: null, resolution: { status: 'missing' as const, requestedId: 'unused' } }));
+    const parse = vi.spyOn(getActionSpec('notifications.notify_me').inputSchema, 'safeParse');
+    const executor = createActionExecutor({
+      readActionsSettings, readActionApprovalProfileId, readApprovalProfile, readSessionApprovalConsents,
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+    });
+    try {
+      await expect(executor.execute('notifications.notify_me', { message: 'Finished' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      })).resolves.toMatchObject({ ok: true, result: { deliveredChannels: 1 } });
+      expect({
+        settings: readActionsSettings.mock.calls.length,
+        profileId: readActionApprovalProfileId.mock.calls.length,
+        consents: readSessionApprovalConsents.mock.calls.length,
+        profile: readApprovalProfile.mock.calls.length,
+        inputParses: parse.mock.calls.length,
+      }).toEqual({ settings: 1, profileId: 0, consents: 0, profile: 0, inputParses: 1 });
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('resolves Send-to choices for UI authoring and still honors the Action policy', async () => {
+    const options = [{ value: 'builtin:expo_push', label: 'Push notifications' }];
+    const input = { actionId: 'notifications.notify_me', fieldPath: 'channels', draftInput: {} };
+    const executor = createActionExecutor({ notificationChannelsList: async () => ({ items: options }) });
+    await expect(executor.execute('action.options.resolve', input, { surface: 'ui' }))
+      .resolves.toMatchObject({ ok: true, result: { options } });
+
+    const disabled = createActionExecutor({
+      isActionEnabled: id => id !== 'notifications.notify_me',
+      notificationChannelsList: async () => { throw new Error('Disabled Action must not read channels'); },
+    });
+    await expect(disabled.execute('action.options.resolve', input, { surface: 'ui' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  });
   it('keeps result custody separate from default consent and honors a Session caller Require setting before delivery', async () => {
     const actionId = 'notifications.notify_me';
     const spec = getActionSpec(actionId);
@@ -18,15 +59,15 @@ describe('Notify me Action', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1,
       actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } });
     const executor = createActionExecutor({
-      isActionApprovalRequired: (id, caller, input) => isApprovalRequiredByActionsSettings(id, settings, caller, undefined, undefined, input),
+      readActionsSettings: () => (settings),
       approvalsCreate: async ({ request: pending }) => { request = pending; return { artifactId: 'notify-approval' }; },
       approvalsWaitForDecision: async ({ request: pending }) => ({ decision: 'reject', request: pending }),
       approvalsUpdate: async ({ request: settled }) => { request = settled; return { ok: true }; },
       notificationsNotifyMe: async () => { delivered = true; return { attemptedChannels: 1, deliveredChannels: 1 }; },
     });
     expect(await executor.execute(actionId, { message: 'Finished' }, context))
-      .toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-    expect(request).toMatchObject({ actionId, status: 'rejected', approval: { flow: 'blocking', result: 'required' } });
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'notify-approval', actionId } });
+    expect(request).toMatchObject({ actionId, status: 'open', approval: { flow: 'deferred', result: 'required' } });
     expect(delivered).toBe(false);
   });
   it('binds a Session caller to its own session and agent surface before notification delivery', async () => {
@@ -60,7 +101,7 @@ describe('Notify me Action', () => {
     expect(await executor.execute('notifications.notify_me', {
       title: "Review didn't converge", message: 'Open the run.', channels: ['builtin:expo_push'],
     }, context)).toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
-    expect(deliveries).toEqual([{ input: {
+    expect(deliveries).toMatchObject([{ input: {
       title: "Review didn't converge", message: 'Open the run.', channels: ['builtin:expo_push'],
       open: { kind: 'workflow_run', runId: 'workflow-1' },
     }, context }]);
@@ -70,6 +111,35 @@ describe('Notify me Action', () => {
     expect(await executor.execute('action.options.resolve', {
       actionId: 'notifications.notify_me', fieldPath: 'channels', draftInput: {},
     }, { surface: 'agent' })).toMatchObject({ ok: true, result: { options: [{ value: 'builtin:expo_push', label: 'Push notifications' }] } });
+  });
+
+  it('passes HTML and canonical CID attachments through the same Workflow notification owner', async () => {
+    const deliveries: unknown[] = [];
+    const executor = createActionExecutor({ notificationsNotifyMe: async (input: unknown) => {
+      deliveries.push(input);
+      return { attemptedChannels: 1, deliveredChannels: 1 };
+    } } as unknown as ActionExecutorDeps);
+    const attachment = {
+      cid: 'board-report-chart', filename: 'board-report-chart.png', mime: 'image/png', bytesBase64: 'AQID',
+    };
+
+    await expect(executor.execute('notifications.notify_me', {
+      title: 'Board digest', message: 'Board digest is ready.', html: '<p>Board digest</p><img src="cid:board-report-chart">',
+      attachments: [attachment], channels: ['acme.email/digest'],
+    }, {
+      surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
+      } },
+    })).resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+
+    expect(deliveries).toEqual([{
+      title: 'Board digest', message: 'Board digest is ready.', html: '<p>Board digest</p><img src="cid:board-report-chart">',
+      attachments: [attachment], channels: ['acme.email/digest'],
+      open: { kind: 'workflow_run', runId: 'workflow-1' },
+    }]);
+    expect(getActionSpec('notifications.notify_me').inputSchema.safeParse({
+      message: 'Board digest', attachments: [{ ...attachment, bytesBase64: 'not canonical' }],
+    }).success).toBe(false);
   });
 
   it('refuses duplicate channels and another Account selector before delivery', async () => {

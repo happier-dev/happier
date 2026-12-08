@@ -36,9 +36,18 @@ export async function prepareSessionSkillPlan(input: Readonly<{
     ?? input.selected.items.filter(item => !isPluginSkillIdV1(item.id)
       && !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === item.id))
       .map(item => ({ skillId: item.id, name: item.name, updatedAt: undefined }));
+  // Only an admitted fresh start with no consumer can omit native facts. Previews
+  // still need them, and reapply may have an earlier delivery to clear.
+  const shouldScanNative = !(input.purpose === 'start' && !input.selected.items.some(item => item.selected)
+    && input.selected.excludeNativeSkillNames.length === 0);
+  // Native root scanning depends only on local roots and selected ids, so overlap it with Artifact reads.
+  const nativeSkillsPromise = shouldScanNative
+    ? traceSkillPreparationPhase('native_scan', () => scanNativeSkillRoots({ nativeRoots: input.agentSkills.nativeRoots, directory: input.directory, home: input.home,
+      additionalProjectDirectories: input.additionalProjectDirectories }))
+    : Promise.resolve(null);
   // A preview already has headers: open selected bodies through the Artifact
   // owner's batch projection, retaining refused identities as unreadable.
-  const opened = await traceSkillPreparationPhase('selected_artifact_content', async () => {
+  const openedPromise = traceSkillPreparationPhase('selected_artifact_content', async () => {
     if (input.inventory && input.artifacts.readBodies) {
       const selected = input.inventory.filter(item => selectedById.get(item.artifactId)?.selected);
       const bodies = await input.artifacts.readBodies(selected, input.signal).catch(() => []);
@@ -47,7 +56,37 @@ export async function prepareSessionSkillPlan(input: Readonly<{
       const contentById = new Map(bodies.map(item => [item.artifactId, readSkillArtifactContent({ ...item, body: item.body ?? null })]));
       return artifactItems.map(item => contentById.get(item.skillId) ?? null);
     }
-    // Runner demand has no inventory; open only its exact selected references.
+    // Runner demand has no inventory; batch-read exact selected references when the store supports readMany.
+    if (input.artifacts.readMany) {
+      const results: Array<SkillLibraryContent | null> = artifactItems.map(() => null);
+      const selectedEntries: Array<{ item: (typeof artifactItems)[number]; index: number }> = [];
+      for (const [index, item] of artifactItems.entries()) {
+        if (selectedById.get(item.skillId)?.selected) selectedEntries.push({ item, index });
+      }
+      if (selectedEntries.length === 0) return results;
+      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), { signal: input.signal });
+      await input.assertCurrent();
+      input.signal?.throwIfAborted();
+      for (let i = 0; i < selectedEntries.length; i += 1) {
+        const entry = selectedEntries[i]!;
+        const outcome = settled[i];
+        if (!outcome || outcome.status === 'rejected') {
+          results[entry.index] = null;
+          continue;
+        }
+        const artifactContent = outcome.value;
+        // A confirmed missing Artifact makes retained rules/Session references
+        // inert. Failed reads and malformed existing content remain unavailable.
+        if (!artifactContent) missing.add(entry.item.skillId);
+        else {
+          const title = artifactContent.header.title;
+          if (typeof title === 'string' && title.trim()) entry.item.name = title;
+          results[entry.index] = readSkillArtifactContent(artifactContent);
+        }
+      }
+      return results;
+    }
+    // Fallback when a custom store provides only single-id read.
     return Promise.all(artifactItems.map(async item => {
       if (!selectedById.get(item.skillId)?.selected) return null;
       let content: SkillLibraryContent | null = null;
@@ -67,6 +106,7 @@ export async function prepareSessionSkillPlan(input: Readonly<{
       return content;
     }));
   });
+  const [opened, nativeSkills] = await Promise.all([openedPromise, nativeSkillsPromise]);
   for (const [index, item] of artifactItems.entries()) {
     if (missing.has(item.skillId)) continue;
     const content = opened[index];
@@ -88,12 +128,6 @@ export async function prepareSessionSkillPlan(input: Readonly<{
     const item = { ...content.frontmatter, skillId: skill.skillId, description: content.frontmatter.description ?? '', digest: content.digest };
     items.push(item); contents.set(item.skillId, { item, body: content.body });
   }
-  // Only an admitted fresh start with no consumer can omit native facts. Previews
-  // still need them, and reapply may have an earlier delivery to clear.
-  const nativeSkills = input.purpose === 'start' && !input.selected.items.some(item => item.selected)
-    && input.selected.excludeNativeSkillNames.length === 0 ? null
-    : await traceSkillPreparationPhase('native_scan', () => scanNativeSkillRoots({ nativeRoots: input.agentSkills.nativeRoots, directory: input.directory, home: input.home,
-      additionalProjectDirectories: input.additionalProjectDirectories }));
   await input.assertCurrent();
   const plan = resolveSessionSkillPlanV1({ items, selected: input.selected.items, excludeNativeSkillNames: input.selected.excludeNativeSkillNames,
     agentSkills: input.agentSkills, agentHasActionChannel: input.agentHasActionChannel, nativeSkills: nativeSkills ?? { status: 'ok', names: [] } });

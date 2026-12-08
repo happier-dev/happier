@@ -1,4 +1,8 @@
-import type { StoredCredentials } from '@/persistence';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
@@ -12,7 +16,9 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { SpawnFailureSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
+import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -40,11 +46,19 @@ type PendingInactiveSessionActivationResult =
         | 'spawn-rejected';
     }>;
 
+export function assertPendingActivationReceiptApplied(result: PendingInactiveSessionActivationResult): void {
+  if (result.status === 'not-needed'
+    && (result.reason === 'snapshot-stale' || result.reason === 'spawn-retryable' || result.reason === 'spawn-ambiguous')) {
+    throw new Error(`pending_activation_${result.reason}`);
+  }
+}
+
 export type PendingInactiveSessionActivationRejected = Readonly<{
   sessionId: string;
   reason: Extract<PendingInactiveSessionActivationResult, { status: 'rejected' }>['reason'];
   requester?: RequesterWorkAttributionV1;
   failure?: SpawnFailureV1;
+  failureDetails?: PendingActivationFailureDetailsV1;
 }>;
 
 /** Host-private current input demand, supplied only after the Pending owner's reads. */
@@ -54,18 +68,21 @@ export type PendingSessionResumePort = (options: SpawnSessionOptions,
 
 type PendingInactiveSessionActivationParams = Readonly<{
   credentials: StoredCredentials;
+  ownServerId?: string;
   machineId: string;
   sessionId: string;
   requestId: string;
   pendingVersion: number;
   spawnSessionForInternalResume: PendingSessionResumePort;
+  /** Settles when the guest publishes startup isolation, or returns false if the connection retires first. */
+  waitForStartupAgentIsolation?: () => Promise<boolean>;
+  /** This discovery pass may revisit a broker refusal once its endpoint is acknowledged. */
+  retryAfterEndpointPublication?: Promise<boolean>;
   /** Supplied only by the canonical requester runtime resolver, never a pending hint. */
   requester?: Pick<AdmittedRequesterSessionBootstrap, 'attribution' | 'serverHttpBaseUrl' | 'isCurrent'>;
   expectedTarget?: SessionInputMachineTargetV1;
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
-  /** A definite cold preparation refusal, with freshly recovered requester authority. */
-  preparationFailed?: boolean;
 }>;
 
 export async function activatePendingInactiveSession(params: PendingInactiveSessionActivationParams): Promise<PendingInactiveSessionActivationResult> {
@@ -84,12 +101,24 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     && actual.homeId === params.expectedTarget.homeId && actual.accountId === params.expectedTarget.accountId
     && actual.sessionId === params.expectedTarget.sessionId && actual.machineId === params.expectedTarget.machineId
     && actual.installationId === params.expectedTarget.installationId;
+  let ownSelfTarget: SessionInputMachineTargetV1 | undefined;
+  const bindOwnSelfTarget = (dataEncryptionKey: string | null | undefined, target: SessionInputMachineTargetV1 | undefined) => {
+    if (params.requester || !dataEncryptionKey) return true;
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
+    if (!envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) return true;
+    if (!target?.installationId || target.sessionId !== params.sessionId || target.machineId !== params.machineId) return false;
+    ownSelfTarget = target;
+    return true;
+  };
   const isCurrent = async () => {
     try {
-      if (params.expectedTarget) {
+      const target = params.expectedTarget ?? ownSelfTarget;
+      if (target) {
         const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-        if (origin?.serverIdentityId !== params.expectedTarget.homeId || origin.machineId !== params.expectedTarget.machineId) return false;
+        if (origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return false;
       }
+      if (ownSelfTarget && (readAccountIdFromToken(params.credentials.token) !== ownSelfTarget.accountId
+        || readInstallationIdentityIfExistsSync()?.installationId !== ownSelfTarget.installationId)) return false;
       return params.requester ? await params.requester.isCurrent() : true;
     }
     catch { return false; }
@@ -114,6 +143,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     || authorization.requestId !== params.requestId
     || authorization.status !== 'waiting'
     || !matchesTarget(authorization.admittedTarget)
+    || !bindOwnSelfTarget(rawSession.dataEncryptionKey, authorization.admittedTarget)
+    || ownSelfTarget && !await isCurrent()
   ) {
     return { status: 'not-needed', reason: 'authorization-stale' };
   }
@@ -138,7 +169,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       failureDetails,
     });
     if (!report.didFail) return { status: 'not-needed', reason: 'authorization-stale' };
-    if (await isCurrent()) await params.onActivationRejected?.({ sessionId: params.sessionId, reason,
+    if (await isCurrent()) await params.onActivationRejected?.({ sessionId: params.sessionId, reason, failureDetails,
       ...(params.requester ? { requester: params.requester.attribution } : {}), ...(failure ? { failure } : {}) });
     return { status: 'rejected', reason, failureDetails };
   };
@@ -154,6 +185,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if ((rawSession.pendingCount ?? 0) < 1) {
     return { status: 'not-needed', reason: 'pending-resolved' };
   }
+  if (authorization.managedWakeTargetV1 && params.waitForStartupAgentIsolation
+    && !await params.waitForStartupAgentIsolation()) {
+    return { status: 'not-needed', reason: 'spawn-retryable' };
+  }
 
   const pendingEligibility = await readPendingQueueV2ActivationEligibilityFromServer({
     token: params.credentials.token,
@@ -161,14 +196,13 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     requestId: params.requestId,
   });
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
-  if (pendingEligibility === 'missing') {
+  if (pendingEligibility === 'missing' || pendingEligibility === 'claimed') {
     return { status: 'not-needed', reason: 'pending-resolved' };
   }
   if (pendingEligibility === 'ineligible') return await rejectTerminal('ineligible');
-  if (params.preparationFailed && params.requester) return await rejectTerminal('identity-unavailable');
 
   const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
-    token: params.credentials.token,
+    credentials: params.credentials, token: params.credentials.token,
   });
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
 
@@ -198,6 +232,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     || finalAuthorization.status !== 'waiting'
     || !matchesMachine(finalAuthorization)
     || !matchesTarget(finalAuthorization.admittedTarget)
+    || !bindOwnSelfTarget(finalRawSession.dataEncryptionKey, finalAuthorization.admittedTarget)
     || !await isCurrent()
     || params.requester && readSessionAccessProjectionRoleV1(finalRawSession) !== 'owner'
   ) {
@@ -210,8 +245,14 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     return { status: 'not-needed', reason: 'pending-resolved' };
   }
 
+  const credentials = ownSelfTarget && params.ownServerId
+    ? await readCurrentMachineContentRootCredential(params.ownServerId, params.credentials)
+    : params.credentials;
+  if (ownSelfTarget && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) {
+    return { status: 'not-needed', reason: 'snapshot-stale' };
+  }
   const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials,
+    credentials,
     rawSession: finalRawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
   });
@@ -251,24 +292,41 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     requesterWorkAttributionV1: params.requester.attribution,
     verifyRequesterMachineAdmissionCurrent: isCurrent,
   } : options, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt });
-  const failureDetail = result.type === 'error' ? SpawnFailureSpawnErrorDetailSchema.safeParse(result.errorDetail).data : undefined;
+  const errorDetail = result.type === 'error' ? normalizeSpawnSessionErrorDetail(result.errorDetail) : null;
+  const failureDetail = errorDetail?.kind === 'spawn_failure' ? errorDetail : undefined;
   const failure = failureDetail ? { reason: failureDetail.reason, ...(failureDetail.errno ? { errno: failureDetail.errno } : {}) } : undefined;
+  const credentialCause = result.type === 'error' ? readConnectedServiceUxDiagnosticFromError(result)?.code : undefined;
+  const runtimeReason = errorDetail?.kind === 'launch_error' && errorDetail.code === 'no_eligible_member'
+    ? 'no_eligible_member'
+    : credentialCause === 'connected_service_credential_reconnect_required'
+      || credentialCause === 'connected_service_credential_refresh_unavailable'
+      ? credentialCause : result.type === 'error' ? result.runtimeFailureReason : undefined;
   if (
     (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT)
     || (result.type === 'success' && result.sessionId !== params.sessionId)
   ) {
     return { status: 'not-needed', reason: 'spawn-ambiguous' };
   }
-  if (result.type === 'error'
-    && (result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
-      || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
-      && result.runtimeFailureReason === 'transport_unavailable')) {
+  const brokerUnavailable = result.type === 'error' && isSessionSpawnBrokerUnavailable(result);
+  if (brokerUnavailable && await params.retryAfterEndpointPublication) {
+    // Re-enter the existing activation owner for this exact demand, without
+    // repeating discovery or waiting for other Sessions' recovery to settle.
+    return activatePendingInactiveSession({ ...params, retryAfterEndpointPublication: undefined });
+  }
+  if (result.type === 'error' && (
+    result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
+    || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED && (
+      result.runtimeFailureReason === 'transport_unavailable'
+      || readSessionAutoResumeRefusalV1(result.errorDetail) !== null
+    )
+    || brokerUnavailable
+  )) {
     return { status: 'not-needed', reason: 'spawn-retryable' };
   }
   if (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) {
-    return await rejectTerminal('session-directory-missing', failure, result.errorCode, result.runtimeFailureReason);
+    return await rejectTerminal('session-directory-missing', failure, result.errorCode, runtimeReason);
   }
   if (result.type !== 'success') return await rejectTerminal('spawn-rejected', failure, result.type === 'error' ? result.errorCode : undefined,
-    result.type === 'error' ? result.runtimeFailureReason : undefined);
+    runtimeReason);
   return { status: 'activated' };
 }

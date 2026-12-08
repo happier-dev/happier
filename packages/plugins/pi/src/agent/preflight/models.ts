@@ -5,16 +5,18 @@ import { buildPiRuntimeModelsSnapshot } from '../models/catalog.js';
 import { buildPiModelDiscoveryExtensionSource, parsePiModelDiscoveryLine } from '../models/discoveryExtension.js';
 import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, resolvePiRequestAuthExtensionPath } from '../auth/services/requestAuth/index.js';
 import { buildPiCommandCatalogDiscoveryExtensionSource, parsePiPreflightCommandCatalog } from './catalogs.js';
+import { preparePiQualifiedConnectedAccounts } from '../runtime/qualifiedConnectedAccounts.js';
 
 export type PiPreflightModel = AgentSessionModel;
 
 const PI_MODEL_DISCOVERY_ARGS = ['--mode', 'json', '--no-session', '--no-tools'] as const;
 const PI_COMMAND_CATALOG_ARGS = ['--mode', 'json', '--no-session'] as const;
 
-type PiPreflightModelObservation = readonly PiPreflightModel[] | Readonly<{
+type PiPreflightModelObservation = Readonly<{
   availableModels: readonly PiPreflightModel[];
-  source: 'static';
-  refreshError: true;
+  source: 'static' | 'unavailable';
+  refreshError?: true;
+  refreshErrorMessage?: string;
 }> | null;
 
 function parsePiPreflightModelObservation(stderr: string): PiPreflightModelObservation {
@@ -23,10 +25,17 @@ function parsePiPreflightModelObservation(stderr: string): PiPreflightModelObser
     const observation = parsePiModelDiscoveryLine(line);
     if (!observation) continue;
     const localFallback = 'error' in observation && observation.error === 'refresh-unsupported';
-    if (('error' in observation && !localFallback) || !Array.isArray(observation.models)) { result = null; continue; }
+    if (('error' in observation && !localFallback) || !Array.isArray(observation.models)) {
+      result = 'error' in observation && observation.refreshErrorMessage
+        ? { availableModels: [], source: 'unavailable', refreshError: true, refreshErrorMessage: observation.refreshErrorMessage }
+        : null;
+      continue;
+    }
     const models = buildPiRuntimeModelsSnapshot({ state: {}, availableModels: { models: observation.models } })?.models;
-    result = !models ? null
-      : localFallback ? { availableModels: models, source: 'static', refreshError: true } : models;
+    // Registry refresh establishes candidates; it does not verify account entitlement.
+    result = !models ? null : { availableModels: models, source: 'static',
+      ...(localFallback ? { refreshError: true, ...('refreshErrorMessage' in observation
+        ? { refreshErrorMessage: observation.refreshErrorMessage } : {}) } : {}) };
   }
   return result;
 }
@@ -54,6 +63,14 @@ function createPiDiscoveryCommand(
 }
 
 export const PI_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
+  prepareLaunchEnvironment: async ({ environment, connectedAccounts, signal }) => {
+    const prepared = await preparePiQualifiedConnectedAccounts({
+      launchEnvironment: { values: environment, unset: [] },
+      context: { signal, services: { connectedAccounts } },
+    });
+    return { environment: prepared.launchEnvironment.values, unset: prepared.launchEnvironment.unset,
+      dispose: prepared.dispose };
+  },
   models: Object.freeze({
     command: createPiDiscoveryCommand(PI_MODEL_DISCOVERY_ARGS, buildPiModelDiscoveryExtensionSource),
     parseOutput: ({ stderr }) => parsePiPreflightModelObservation(stderr),

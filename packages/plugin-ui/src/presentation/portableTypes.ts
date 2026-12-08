@@ -97,6 +97,8 @@ export type HappierPortableStyle = Readonly<{
   borderBottomColor?: string;
   borderBottomLeftRadius?: number | string;
   borderBottomRightRadius?: number | string;
+  borderBottomStartRadius?: number | string;
+  borderBottomEndRadius?: number | string;
   borderBottomWidth?: number;
   borderColor?: string;
   borderLeftColor?: string;
@@ -104,10 +106,14 @@ export type HappierPortableStyle = Readonly<{
   borderRadius?: number | string;
   borderRightColor?: string;
   borderRightWidth?: number;
+  borderStartWidth?: number;
+  borderEndWidth?: number;
   borderStyle?: 'solid' | 'dotted' | 'dashed';
   borderTopColor?: string;
   borderTopLeftRadius?: number | string;
   borderTopRightRadius?: number | string;
+  borderTopStartRadius?: number | string;
+  borderTopEndRadius?: number | string;
   borderTopWidth?: number;
   borderWidth?: number;
   bottom?: HappierDimension;
@@ -240,6 +246,8 @@ export type HappierTextHostProps = Readonly<{
   accessibilityElementsHidden?: boolean;
   accessibilityLiveRegion?: HappierAccessibilityLiveRegion;
   accessibilityRole?: 'alert' | 'header' | 'link' | 'none' | 'text';
+  /** Heading rank beneath the page title; projected by the shared text host. */
+  'aria-level'?: number;
   allowFontScaling?: boolean;
   ellipsizeMode?: 'clip' | 'head' | 'middle' | 'tail';
   importantForAccessibility?: 'auto' | 'yes' | 'no' | 'no-hide-descendants';

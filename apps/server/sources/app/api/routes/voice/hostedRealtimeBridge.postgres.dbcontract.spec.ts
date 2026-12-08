@@ -1,0 +1,1 @@
+import "./hostedRealtimeBridge.integration.spec";

@@ -61,3 +61,12 @@ html_handling = "auto-trailing-slash"
 # Re-adding the prefix without removing that build step would put a paid hop in
 # front of a file that is already sitting at the right path.
 run_worker_first = ["/ingest/*"]
+
+[env.next]
+name = "happier-docs-next"
+workers_dev = false
+preview_urls = false
+
+[[env.next.routes]]
+pattern = "docs.next.happier.dev"
+custom_domain = true

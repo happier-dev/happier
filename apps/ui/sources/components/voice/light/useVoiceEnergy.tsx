@@ -12,8 +12,8 @@ import {
 
 import { useVoiceLevelSharedValue } from '@/components/voice/surface/useVoiceLevelSharedValue';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
-import { voiceRuntimeLevelStore } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
+import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
+import { VOICE_LEVEL_NOISE_FLOOR, voiceRuntimeLevelStore } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
 
 import { resolveVoiceEnergyActive } from './resolveVoiceEnergyActive';
 
@@ -137,7 +137,7 @@ const PresenceContext = React.createContext<VoiceEnergyPresence | null>(null);
 const TAU_ATTACK = 0.1;
 const TAU_RELEASE = 0.3;
 const TAU_STATE = 0.28;
-const EPSILON = 0.004;
+const EPSILON = VOICE_LEVEL_NOISE_FLOOR;
 
 /**
  * The settle back to still, when the clock stops.
@@ -174,8 +174,8 @@ const INPUT_TAKEOVER_EXIT = 0.035;
 // through the existing SharedValue bridge and never update the app tree.
 function hasAudioAmplitude(): boolean {
     const sample = voiceRuntimeLevelStore.getSnapshot();
-    return (sample.inputSourceActive && sample.inputLevel > 0)
-        || (sample.outputSourceActive && sample.outputLevel > 0);
+    return (sample.inputSourceActive && sample.inputLevel >= EPSILON)
+        || (sample.outputSourceActive && sample.outputLevel >= EPSILON);
 }
 
 function subscribeAmplitudePresence(listener: () => void): () => void {
@@ -217,7 +217,6 @@ export function VoiceEnergyProvider(props: Readonly<{
     children: React.ReactNode;
 }>) {
     const reduced = useReducedMotionPreference();
-    const runtimeMotionActive = useHostActivelyFocused();
     const audioAmplitudePresent = React.useSyncExternalStore(subscribeAmplitudePresence, hasAudioAmplitude, () => false);
     // Two calls, two literal channels. `useVoiceLevelSharedValue` samples the
     // store only at mount and re-binds just the subscription, so a dynamic
@@ -285,10 +284,12 @@ export function VoiceEnergyProvider(props: Readonly<{
     const runtime = props.activation ?? null;
     const attemptActive = runtime?.attemptActive ?? true;
     const micCaptureActive = runtime?.micCaptureActive ?? (preview !== null);
-    const gatesOpen = runtimeMotionActive && (runtime?.providerReady ?? true)
+    // Host focus is the remaining gate. It reaches the two effects below through the host watch, so a window
+    // losing focus stops the clock without rendering this provider.
+    const gatesOpenWhenFocused = (runtime?.providerReady ?? true)
         && motionAllowed && hasVisibleConsumer;
-    const active = resolveVoiceEnergyActive({
-        runtimeMotionActive,
+    const activeWhenFocused = resolveVoiceEnergyActive({
+        runtimeMotionActive: true,
         providerReady: runtime?.providerReady ?? true,
         motionAllowed,
         hasVisibleConsumer,
@@ -335,13 +336,15 @@ export function VoiceEnergyProvider(props: Readonly<{
     }
 
     const frameHandle = React.useRef<ReturnType<typeof useFrameCallback> | null>(null);
+    const silentStopPending = useSharedValue(false);
     const stopSilentFrame = React.useCallback(() => {
         // A newer real sample can wake the owner before this UI→JS callback
         // arrives. Never let an old silence observation stop that new audio.
         if (!hasAudioAmplitude() && level.get() === 0 && history.get().every((slot) => slot === 0)) {
             frameHandle.current?.setActive(false);
         }
-    }, [history, level]);
+        silentStopPending.set(false);
+    }, [history, level, silentStopPending]);
 
     // Hoisted: `useFrameCallback` re-registers the worklet whenever the callback
     // identity changes, so an inline arrow costs three UI-thread round-trips per
@@ -404,13 +407,15 @@ export function VoiceEnergyProvider(props: Readonly<{
             next[HISTORY_SLOTS - 1] = peak;
             history.set(next);
         }
-        if (target === 0 && settled === 0 && history.get().every((slot) => slot === 0)) {
+        if (target === 0 && settled === 0 && !silentStopPending.get() && history.get().every((slot) => slot === 0)) {
+            // Keep only one stop in flight while the JS thread handles it.
+            silentStopPending.set(true);
             runOnJS(stopSilentFrame)();
         }
     }, [
         channel, clock, flow, history,
         historyAt, historyPeak, inputLevel, inputSourceActive, level, luminosity,
-        outputLevel, outputSourceActive, stopSilentFrame, targetLuminosity,
+        outputLevel, outputSourceActive, silentStopPending, stopSilentFrame, targetLuminosity,
     ]);
 
     // Never `autostart`: it is captured in the hook's `useRef` initializer, so the
@@ -423,11 +428,13 @@ export function VoiceEnergyProvider(props: Readonly<{
 
     // No cleanup: `useFrameCallback` unregisters the worklet on unmount itself,
     // and a `setActive(false)` here would only add a redundant transition.
-    React.useEffect(() => {
-        frame.setActive(active);
-    }, [active, audioAmplitudePresent, frame]);
+    useHostActivelyFocusedEffect((focused) => {
+        frame.setActive(focused && activeWhenFocused);
+    }, [activeWhenFocused, audioAmplitudePresent, frame]);
 
-    React.useEffect(() => {
+    useHostActivelyFocusedEffect((focused) => {
+        const active = focused && activeWhenFocused;
+        const gatesOpen = focused && gatesOpenWhenFocused;
         if (active || !motionAllowed) return;
 
         /*
@@ -460,7 +467,7 @@ export function VoiceEnergyProvider(props: Readonly<{
         // ease rather than a cut.
         history.set(EMPTY_HISTORY);
     }, [
-        active, arrival, flow, gatesOpen, history,
+        activeWhenFocused, arrival, flow, gatesOpenWhenFocused, history,
         level, luminosity, motionAllowed, respiration, stateLuminosity,
     ]);
 

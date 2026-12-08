@@ -1,12 +1,20 @@
 import { createHash } from 'node:crypto';
-import { createPluginActionPresentUserGate, projectPluginActionFailureCode, projectPluginActionUnavailableOutcomeCode, type PluginActionInputParserIssue } from '@happier-dev/protocol/plugins/actions/invocation';
-import { ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { logExternalActionCurrentIntentMismatch } from '@/daemon/externalActions/externalActionPhase';
+import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
+import type { ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { readCurrentIntentMismatchFieldV1, type CurrentIntentMismatchV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
+import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ApprovalExecutionOriginV1, ApprovalRequesterConfirmationV1, PluginSourceCustodyV1, TargetActionApprovalReplayPlacementV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
-import { isPluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ActionExecutorContext, ApprovalExecutionOriginV1, ApprovalRequesterConfirmationV1, PluginSourceCustodyV1, TargetActionApprovalReplayPlacementV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import {
   projectTargetActionPresentUserAuthorizationFacts,
@@ -17,26 +25,11 @@ import type {
   ResolveTargetActionHostPolicy,
   TargetActionHostAccessRequest,
 } from '../hostAccess/resolve';
-import { projectPluginFailureText } from '../lifecycle/utils';
 import type { PluginInvocationServiceBinding } from './services/types';
-import { projectTargetActionDiagnosticIssue, readTargetActionDiagnosticConfidentiality } from './diagnostics';
-
-export type TargetActionExecutionResult = Readonly<
-  | { status: 'executed'; value: JsonValue | null }
-  | { status: 'deferred'; artifactId: string }
-  | {
-    status: 'unavailable' | 'invalid' | 'failed';
-    code: string;
-    message: string;
-    issues?: readonly PluginActionInputParserIssue[];
-    /** Failures only, and only for a proven canonical PluginError. */
-    retryable?: boolean;
-    /** Failures only: the target's own published PluginError contract payload. */
-    data?: JsonValue;
-    /** Present only when the generic Action owner proves the target handler never began. */
-    actionHandlerInvocation?: PluginActionHandlerInvocation;
-  }
->;
+import { readTargetActionDiagnosticConfidentiality } from './diagnostics';
+import { projectTargetActionFailure, readTargetActionProjectionCollapseCause, type TargetActionExecutionResult } from '@happier-dev/cli-common/plugins/registration';
+import { projectContributedActionFailure } from './actions/contributedActionFailure';
+export { projectTargetActionFailure, type TargetActionExecutionResult } from '@happier-dev/cli-common/plugins/registration';
 
 export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   pluginId: string;
@@ -47,8 +40,11 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   /** Executable declaration captured by the invocation owner, absent on catalog-only facts. */
   pluginVersion?: string;
   inputSchema?: object;
+  /** Canonical admitted Action declaration; excludes implementation/build identity. */
+  declaration?: object;
   accountId?: string;
   resourceId?: string;
+  environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;
   policyFingerprint: string;
@@ -109,7 +105,10 @@ export type TargetActionCurrentIntentUnavailableReason =
   | 'approval_presentation_unavailable' | 'approval_artifact_create_failed' | 'approval_artifact_id_unavailable';
 
 export type TargetActionCurrentIntentRequest = Readonly<{
-  /** Account execution resumes only in the original captured invoking host. */
+  /** Host-private snapshot and ports retained by the incumbent approval owner. */
+  automaticChecks?: ApprovalAutomaticChecksV1;
+  automationContext?: ActionExecutorContext;
+  /** Private live inputs resume only in their original captured invoking host. */
   approvalInputCustody?: 'live_only';
   action: ResolvedTargetAction;
   fingerprint: string;
@@ -124,32 +123,71 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   requesterConfirmation?: ApprovalRequesterConfirmationV1;
   signal?: AbortSignal;
   reportUnavailable?: (reason: TargetActionCurrentIntentUnavailableReason) => void;
+  /** Host-private: a daemon-held operation reports its live-only Ask before the person decides. */
+  onLiveApprovalRequested?: (artifactId: string) => void | Promise<void>;
 }>;
 
-export type TargetActionCurrentIntentResult = Readonly<
+export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automationNotices'> & Readonly<
   | {
     status: 'approved';
     fingerprint: string;
     /** Durable identity when approval is Artifact-owned. */
     artifactId?: string;
-    /** Live ingress proof retained only by the original invocation. */
-    revalidateRequesterDecision?: () => Promise<boolean>;
-    /** Captured host writer; raw input and handler output never enter this receipt. */
+    /** Witnessed approval identity; null preserves an anonymous historical decision. */
+    actor?: ActionActorV1 | null;
+    /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;
-      execution: Pick<ApprovalExecutionV2, 'ok' | 'effectAttempted' | 'errorCode' | 'operationCredentialUses'>;
+      execution: Omit<ApprovalExecutionV2, 'executedAtMs'>;
     }>) => Promise<void>;
   }
   | { status: 'deferred'; artifactId: string }
-  | { status: 'rejected' | 'unavailable'; code: string }
+  | { status: 'rejected' | 'unavailable'; code: string; mismatch?: CurrentIntentMismatchV1 }
 >;
 
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(',')}}`;
+type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>;
+
+const frozenStableCache = new WeakMap<object, string>();
+
+function stableWithFrozen(value: unknown): Readonly<{ text: string; frozen: boolean }> {
+  if (value === null || typeof value !== 'object') {
+    return { text: JSON.stringify(value) ?? 'undefined', frozen: true };
   }
-  return JSON.stringify(value) ?? 'undefined';
+  const cached = frozenStableCache.get(value);
+  if (cached !== undefined) {
+    return { text: cached, frozen: true };
+  }
+  const selfFrozen = Object.isFrozen(value);
+  let deeplyFrozen = selfFrozen;
+  let text: string;
+  if (Array.isArray(value)) {
+    const parts = new Array<string>(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      const child = stableWithFrozen(value[index]);
+      parts[index] = child.text;
+      if (!child.frozen) deeplyFrozen = false;
+    }
+    text = `[${parts.join(',')}]`;
+  } else {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+    const parts = new Array<string>(keys.length);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      const child = stableWithFrozen(record[key]);
+      parts[index] = `${JSON.stringify(key)}:${child.text}`;
+      if (!child.frozen) deeplyFrozen = false;
+    }
+    text = `{${parts.join(',')}}`;
+  }
+  if (deeplyFrozen) {
+    frozenStableCache.set(value, text);
+  }
+  return { text, frozen: deeplyFrozen };
+}
+
+function stable(value: unknown): string {
+  return stableWithFrozen(value).text;
 }
 
 export function fingerprintTargetActionPolicy(action: NormalizedTargetActionPolicy & Readonly<{
@@ -157,6 +195,7 @@ export function fingerprintTargetActionPolicy(action: NormalizedTargetActionPoli
   secretInputLabels?: Readonly<Record<string, string>>;
   pluginVersion?: string;
   inputSchema?: object;
+  declaration?: object;
 }>): string {
   return createHash('sha256').update(stable({
     qualifiedId: action.qualifiedId,
@@ -170,195 +209,57 @@ export function fingerprintTargetActionPolicy(action: NormalizedTargetActionPoli
     approvalRequiredByActionSettings: action.approvalRequiredByActionSettings,
     secretInputPaths: action.secretInputPaths ?? [],
     ...(action.secretInputLabels === undefined ? {} : { secretInputLabels: action.secretInputLabels }),
-    // Occurrences can repeat after restart. Bind the executable declaration in
-    // the existing durable subject as well as its current policy and source.
-    pluginVersion: action.pluginVersion,
+    // Historical admission provenance; this is not compared again after approval.
     inputSchema: action.inputSchema,
+    declaration: action.declaration,
   })).digest('hex');
 }
 
-function unavailable(code: string): TargetActionExecutionResult {
+function unavailable(code: string, data?: JsonValue): TargetActionExecutionResult {
   return Object.freeze({
     status: 'unavailable',
     code,
     message: code,
     actionHandlerInvocation: 'notStarted',
+    ...(data === undefined ? {} : { data }),
   });
 }
+
+/** The wrapped handler's Protocol-projected cause; only its closed schema fields reach a diagnostic. */
+function readDiagnosticFailureCause(result: TargetActionExecutionResult): Readonly<{ failureCause: ActionFailureCauseV1 }> | Record<string, never> {
+  if (result.status !== 'failed' && result.status !== 'unavailable') return {};
+  const data = 'data' in result ? result.data : undefined;
+  const raw = data && typeof data === 'object' && !Array.isArray(data) ? (data as Readonly<Record<string, unknown>>).failureCause : undefined;
+  const parsed = raw === undefined ? null : ActionFailureCauseV1Schema.safeParse(raw);
+  return parsed?.success ? { failureCause: parsed.data } : {};
+}
+
+/** Closed, content-free facts naming an untyped handler throw for the failure diagnostic only. */
+type UntypedFailureCause = Readonly<{ causeClass: string; causeCode?: string }>;
+const untypedFailureCauses = new WeakMap<object, UntypedFailureCause>();
+const CAUSE_IDENTIFIER = /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/;
 
 function failed(
   code: string,
   error: unknown,
   actionHandlerInvocation?: PluginActionHandlerInvocation,
-): TargetActionExecutionResult {
-  return Object.freeze({
+) {
+  const pluginError = readPluginActionError(error);
+  const result = Object.freeze({
     status: 'failed',
-    code,
-    message: error instanceof Error ? error.message : code,
+    ...(pluginError ?? { code, message: error instanceof Error ? error.message : code }),
     ...(actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation }),
   });
+  if (!pluginError) {
+    const name = error instanceof Error ? error.name : typeof error;
+    const errorCode = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code : undefined;
+    untypedFailureCauses.set(result, { causeClass: CAUSE_IDENTIFIER.test(name) ? name : 'Error',
+      ...(errorCode && CAUSE_IDENTIFIER.test(errorCode) ? { causeCode: errorCode } : {}) });
+  }
+  return result;
 }
 
-/**
- * A target's published failure payload crosses to its caller, so it must not
- * become the one unredacted route out of an invocation whose credential
- * redaction already owns the failure code and message. The same scoped
- * redactor is applied to strings and keys; a redactor failure is
- * caught by the caller, which then withholds the payload entirely.
- *
- * The payload already passed shared Action JSON admission. That carrier has no
- * generic depth quota, so redaction must use an iterative work list rather
- * than treating the JavaScript call stack as a privacy limit.
- */
-function redactTargetActionFailureData(
-  value: JsonValue,
-  redact: (value: string) => string,
-  confidentiality?: ReturnType<typeof readTargetActionDiagnosticConfidentiality>,
-): JsonValue {
-  if (typeof value === 'string') return redact(value);
-  if (value === null || typeof value !== 'object') return value;
-
-  type PendingRedaction =
-    | Readonly<{
-      kind: 'array';
-      source: readonly JsonValue[];
-      destination: JsonValue[];
-      path: readonly string[];
-    }>
-    | Readonly<{
-      kind: 'record';
-      source: Readonly<Record<string, JsonValue>>;
-      destination: Record<string, JsonValue>;
-      path: readonly string[];
-    }>;
-  const isJsonArray = (candidate: JsonValue): candidate is readonly JsonValue[] => (
-    Array.isArray(candidate)
-  );
-  const root: PendingRedaction = isJsonArray(value)
-    ? { kind: 'array', source: value, destination: [], path: [] }
-    : { kind: 'record', source: value, destination: {}, path: [] };
-  const pending: PendingRedaction[] = [root];
-  const confidentialPaths = new Set(confidentiality?.paths);
-  const project = (candidate: JsonValue, path: readonly string[]): JsonValue => {
-    // PluginError owns the outer envelope. Only details carry plugin operands;
-    // its original paths are checked before keys or text are redacted.
-    if (path[0] === 'details' && confidentialPaths.has(path.slice(1).join('.'))) return '[REDACTED]';
-    const issue = path[0] === 'details' && confidentiality
-      ? projectTargetActionDiagnosticIssue(candidate, confidentiality) : null;
-    if (issue) candidate = { path: [...issue.path], code: issue.code, message: issue.message };
-    if (typeof candidate === 'string') return redact(candidate);
-    if (candidate === null || typeof candidate !== 'object') return candidate;
-    if (isJsonArray(candidate)) {
-      const next: PendingRedaction = {
-        kind: 'array',
-        source: candidate,
-        destination: [],
-        path,
-      };
-      pending.push(next);
-      return next.destination;
-    }
-    const next: PendingRedaction = {
-      kind: 'record',
-      source: candidate,
-      destination: {},
-      path,
-    };
-    pending.push(next);
-    return next.destination;
-  };
-
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (!current) continue;
-    if (current.kind === 'array') {
-      for (let index = 0; index < current.source.length; index += 1) {
-        current.destination[index] = project(current.source[index]!, confidentialPaths.size > 0 ? [...current.path, String(index)] : current.path);
-      }
-      continue;
-    }
-    for (const [key, candidate] of Object.entries(current.source)) {
-      current.destination[redact(key)] = project(candidate, confidentialPaths.size > 0 ? [...current.path, key] : current.path);
-    }
-  }
-
-  return root.destination;
-}
-
-/** One diagnostic projection for parser admission and execution failures. */
-export function projectTargetActionFailure(
-  result: TargetActionExecutionResult,
-  redact?: (value: string) => string,
-  confidentialInput?: Readonly<{
-    input: unknown;
-    secretInputPaths: readonly string[];
-    rawConfidentiality?: ReturnType<typeof readTargetActionDiagnosticConfidentiality>;
-  }>,
-): TargetActionExecutionResult {
-  if (result.status === 'executed' || result.status === 'deferred') return result;
-  let code = projectPluginActionFailureCode(result.code);
-  let message = result.message;
-  let data = result.data;
-  let issues = result.issues;
-  let confidentiality: ReturnType<typeof readTargetActionDiagnosticConfidentiality> | undefined;
-  if (confidentialInput) {
-    try {
-      const classified = readTargetActionDiagnosticConfidentiality(
-        confidentialInput.input, confidentialInput.secretInputPaths, confidentialInput.rawConfidentiality,
-      );
-      confidentiality = classified;
-      const { nonStringPaths } = classified;
-      issues = issues?.map(issue => projectTargetActionDiagnosticIssue(issue, classified) ?? issue);
-      const firstIssue = issues?.[0];
-      if (firstIssue && firstIssue !== result.issues?.[0]) message = firstIssue.message;
-      if (nonStringPaths.length > 0 && result.code === 'plugin_action_result_schema_invalid' && !result.issues) {
-        // The Protocol result parser retains only prose, losing issue provenance.
-        // Use its content-free schema failure rather than guessing operand text.
-        message = 'Plugin action result does not match its executable result schema';
-      }
-    } catch {
-      code = 'plugin_action_execution_failed';
-      message = code;
-      data = undefined;
-      issues = undefined;
-    }
-  }
-  if (redact || confidentiality) {
-    const redactText = redact ?? ((value: string) => value);
-    const projected = { code, message, data, issues };
-    code = 'plugin_action_execution_failed';
-    message = code;
-    data = undefined;
-    issues = undefined;
-    try {
-      const redactedCode = redactText(projected.code);
-      code = redactedCode === projected.code ? projectPluginActionFailureCode(projected.code) : code;
-      message = redactText(projected.message);
-      data = projected.data === undefined ? undefined : redactTargetActionFailureData(projected.data, redactText, confidentiality);
-      issues = projected.issues?.map(issue => Object.freeze({
-        path: Object.freeze(issue.path.map(segment => typeof segment === 'string' ? redactText(segment) : segment)),
-        code: redactText(issue.code), message: redactText(issue.message),
-        ...(issue.expected === undefined ? {} : { expected: redactText(issue.expected) }),
-        ...(issue.acceptedValues === undefined ? {} : {
-          acceptedValues: Object.freeze(issue.acceptedValues.map(value => typeof value === 'string' ? redactText(value) : value)),
-        }),
-      }));
-    } catch {
-      // A failed scoped redactor cannot disclose a partially projected diagnostic.
-      code = 'plugin_action_execution_failed';
-      message = code;
-      data = undefined;
-      issues = undefined;
-    }
-  }
-  return Object.freeze({
-    status: result.status, code, message: projectPluginFailureText(new Error(message)),
-    ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
-    ...(data === undefined ? {} : { data }),
-    ...(issues === undefined ? {} : { issues }),
-    ...(result.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: result.actionHandlerInvocation }),
-  });
-}
 
 function isCurrentServiceBinding(
   action: ResolvedTargetAction,
@@ -390,6 +291,7 @@ export function resolvePresentUserGatePolicy(
       ? {}
       : { approvalRequiredByActionSettings: action.approvalRequiredByActionSettings }),
     ...(action.availability === undefined ? {} : { availability: action.availability }),
+    ...(action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
     authorization: Object.freeze(projectTargetActionPresentUserAuthorizationFacts(
       authorization,
       action.hostAccess.map((access) => ({
@@ -399,20 +301,6 @@ export function resolvePresentUserGatePolicy(
         ...(access.code === undefined ? {} : { code: access.code }),
       })),
     )),
-    // The Protocol gate already fingerprints normalized policy facts. Preserve
-    // the daemon-only binding choices that are not expressed by the generic
-    // evaluator so approval cannot authorize a replacement service selection.
-    // Exact API replay placement is instead a durable approval-subject field:
-    // it is captured only after this gate determines that an approval is
-    // needed, then checked again before replay. Including it here would force
-    // a materialized execution origin before an Allowed Action can run.
-    fingerprintContext: Object.freeze({
-      input: action.input,
-      accountId: action.accountId ?? null,
-      resourceId: action.resourceId ?? null,
-      policyFingerprint: action.policyFingerprint,
-      hostAccess: action.hostAccess,
-    }),
   });
 }
 
@@ -426,11 +314,22 @@ export function createTargetActionExecutor(deps: Readonly<{
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   invoke: (action: ResolvedTargetAction, args: Readonly<{ surface: string; sessionId?: string; signal?: AbortSignal;
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
+    /** The gate admitted these exact operands as a host-reviewed child. */
+    reviewedChild?: true;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
-  redactFailureText?: (action: ResolvedTargetAction, value: string) => string;
+  /** Projects failures and, with `purpose: 'result'`, successful values. */
+  redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
+  /** In-process host consumer: return the executed value unredacted as native operands. */
+  hostConsumesExecutedValue?: true;
   /** Captured before executable normalization can consume confidential operands. */
   rawDiagnosticConfidentiality?: ReturnType<typeof readTargetActionDiagnosticConfidentiality>;
-  diagnostic?: (fact: Readonly<{ qualifiedId: string; occurrenceId: string; surface: string; status: string; code?: string }>) => void | Promise<void>;
+  diagnostic?: (fact: Readonly<{ qualifiedId: string; occurrenceId: string; surface: string; status: string; code?: string;
+    /** An untyped handler throw: its class and identifier-like code, never its message or data. */
+    causeClass?: string; causeCode?: string;
+    /** Redaction replaced the handler's code with the stable generic code. */
+    projectionCollapsed?: true;
+    /** The handler wrapper's closed cause (phase, class, code), already projected by the Protocol owner. */
+    failureCause?: ActionFailureCauseV1 }>) => void | Promise<void>;
 }>) {
   type ExecuteArgs = Readonly<{
     pluginId: string;
@@ -443,17 +342,20 @@ export function createTargetActionExecutor(deps: Readonly<{
     signal?: AbortSignal;
     /** Immutable replay subject injected only by the host dispatcher. */
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
-    /** Revalidate a persisted approval even if current policy no longer asks. */
+    /** Require consent for this admission even when the initial policy does not ask. */
     requireCurrentIntent?: true;
+    approvalContext?: ActionExecutorContext;
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   }>;
 
   const prepare = async (args: ExecuteArgs): Promise<Readonly<
-    | { kind: 'settled'; result: TargetActionExecutionResult }
-    | { kind: 'ready'; run: () => Promise<TargetActionExecutionResult> }
+    | { kind: 'settled'; result: TargetActionHostExecutionResult }
+    | { kind: 'ready'; actor?: ActionActorV1 | null; run: () => Promise<TargetActionHostExecutionResult> }
   >> => {
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
+      let actor: ActionActorV1 | null | undefined;
+      let automationNotices: ActionExecuteResult['automationNotices'];
       let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
       const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
       let observingCredentialUse = true;
@@ -465,11 +367,19 @@ export function createTargetActionExecutor(deps: Readonly<{
         }
       };
       const invocationSurface = args.invocationSurface ?? args.surface;
-      const finish = async (result: TargetActionExecutionResult): Promise<TargetActionExecutionResult> => {
+      const finish = async (result: TargetActionExecutionResult): Promise<TargetActionHostExecutionResult> => {
+        if (result.status === 'unavailable' && result.code === 'plugin_action_current_intent_mismatch') {
+          // Emit only the owner's closed category, never either compared value or plugin-authored data.
+          const field = readCurrentIntentMismatchFieldV1(readRecord(readRecord(readRecord(result.data).details).currentIntentMismatch).field);
+          if (field) logExternalActionCurrentIntentMismatch(field);
+        }
         const redactedAction = action;
         const redactFailureText = deps.redactFailureText;
-        const publicResult = projectTargetActionFailure(result, redactedAction && redactFailureText
-          ? value => redactFailureText(redactedAction, value) : undefined,
+        const publicResult = result.status === 'executed' && deps.hostConsumesExecutedValue
+          ? result
+          : projectTargetActionFailure(result, redactedAction && redactFailureText
+          ? value => redactFailureText(redactedAction, value, result.status === 'executed' ? 'result' : undefined)
+          : result.status === 'failed' ? projectPluginFailureMessage : undefined,
           redactedAction ? {
             input: redactedAction.input,
             secretInputPaths: redactedAction.secretInputPaths ?? [],
@@ -480,28 +390,43 @@ export function createTargetActionExecutor(deps: Readonly<{
             qualifiedId: action?.qualifiedId ?? `${args.pluginId}/actions/${args.localId}`,
             occurrenceId: action?.occurrenceId ?? 'unavailable',
             surface: args.surface, status: publicResult.status, ...('code' in publicResult ? { code: publicResult.code } : {}),
+            ...untypedFailureCauses.get(result),
+            ...readTargetActionProjectionCollapseCause(publicResult),
+            ...readDiagnosticFailureCause(publicResult),
+            ...(readTargetActionProjectionCollapseCause(publicResult) || ('code' in result && 'code' in publicResult
+              && result.code !== publicResult.code && publicResult.code === 'plugin_action_execution_failed')
+              ? { projectionCollapsed: true as const } : {}),
           });
         } catch { /* Diagnostics are failure-isolated from authorization and execution. */ }
         observingCredentialUse = false;
         if (settleExecution && approvalArtifactId && publicResult.status !== 'deferred') {
-          const errorCode = publicResult.status === 'executed' ? undefined
-            : publicResult.status === 'unavailable'
-              ? projectPluginActionUnavailableOutcomeCode(publicResult.code, publicResult.actionHandlerInvocation)
-              : publicResult.code;
+          // The caller can receive private operands. The approval Artifact
+          // gets the result only when those operands were absent.
+          const resultIsPrivate = deps.hostConsumesExecutedValue || deps.rawDiagnosticConfidentiality?.paths.length;
+          const execution = publicResult.status === 'executed'
+            ? { ok: true as const, ...(resultIsPrivate ? {} : { result: publicResult.value }) }
+            : projectContributedActionFailure({ ...publicResult, errorCode: publicResult.code, error: publicResult.message });
           try {
             await settleExecution({ artifactId: approvalArtifactId, execution: {
-              ok: publicResult.status === 'executed',
-              effectAttempted: publicResult.status === 'executed' || publicResult.actionHandlerInvocation !== 'notStarted',
-              ...(errorCode === undefined ? {} : { errorCode }),
-              ...(operationCredentialUses.length ? { operationCredentialUses } : {}),
+              ...execution, ...(operationCredentialUses.length ? { operationCredentialUses } : {}),
             } });
           } catch {
             // The effect may have finished before its receipt acknowledgement
             // was lost. Never retry the live operands or claim nonexecution.
-            return Object.freeze({ status: 'failed', code: 'approval_execution_outcome_unknown', message: 'approval_execution_outcome_unknown' });
+            const failure = projectApprovalExecutionOutcomeUnknownV1(execution.ok ? undefined : execution);
+            const details = StrictJsonValueSchema.safeParse(failure.requestId === undefined
+              ? failure.details : { ...readRecord(failure.details), requestId: failure.requestId });
+            return Object.freeze({
+              status: 'failed', code: failure.errorCode, message: failure.error,
+              ...(details.success || failure.failureCause || failure.effectAttempted === true ? { data: {
+                ...(details.success ? { details: details.data } : {}),
+                ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+                ...(failure.effectAttempted === true ? { effectAttempted: true } : {}),
+              } } : {}),
+            });
           }
         }
-        return publicResult;
+        return automationNotices ? { ...publicResult, automationNotices } : publicResult;
       };
       const gate = createPluginActionPresentUserGate<Readonly<{
         action: ResolvedTargetAction;
@@ -512,11 +437,7 @@ export function createTargetActionExecutor(deps: Readonly<{
           try {
             resolved = deps.resolve(args);
           } catch (error) {
-            return Object.freeze({
-              status: 'failed' as const,
-              code: isPluginError(error) ? error.code : 'plugin_action_selection_failed',
-              message: error instanceof Error ? error.message : 'plugin_action_selection_failed',
-            });
+            return failed('plugin_action_selection_failed', error);
           }
           if (!resolved) {
             return Object.freeze({
@@ -532,11 +453,7 @@ export function createTargetActionExecutor(deps: Readonly<{
           try {
             binding = await deps.resolveHostBinding(resolved);
           } catch (error) {
-            return Object.freeze({
-              status: 'failed' as const,
-              code: isPluginError(error) ? error.code : 'plugin_action_selection_failed',
-              message: error instanceof Error ? error.message : 'plugin_action_selection_failed',
-            });
+            return failed('plugin_action_selection_failed', error);
           }
           if (!binding) {
             return Object.freeze({
@@ -544,7 +461,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               code: 'plugin_action_selection_unavailable',
             });
           }
-          const boundAction = bindResolvedPolicy(binding.action);
+          const boundAction = binding.action;
           action = boundAction;
           if (!isCurrentServiceBinding(boundAction, binding.serviceBinding)) {
             return Object.freeze({
@@ -566,17 +483,24 @@ export function createTargetActionExecutor(deps: Readonly<{
           ? {
             requestCurrentIntent: async (request) => {
               const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
-                action: request.action.action,
+                action: bindResolvedPolicy(request.action.action),
                 fingerprint: request.fingerprint,
                 surface: request.surface,
                 invocationSurface: request.invocationSurface,
+                ...(args.approvalContext?.actionAutomationAdmission ? {
+                  automaticChecks: createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
+                    !request.reviewedChild && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)),
+                  automationContext: args.approvalContext,
+                } : {}),
                 ...(args.replayPlacement === undefined
                   ? {}
                   : { replayPlacement: args.replayPlacement }),
                 ...(request.signal === undefined ? {} : { signal: request.signal }),
               });
+              automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
                 approvalArtifactId = intent.artifactId;
+                actor = intent.actor;
                 settleExecution = intent.settleExecution;
               }
               return intent;
@@ -592,12 +516,13 @@ export function createTargetActionExecutor(deps: Readonly<{
         ...(args.sessionId === undefined ? {} : { sessionId: args.sessionId }),
         ...(args.signal === undefined ? {} : { signal: args.signal }),
         ...(args.requireCurrentIntent === true ? { requireCurrentIntent: true as const } : {}),
+        ...(args.approvalContext ? { reviewedChildContext: args.approvalContext } : {}),
       });
       if (admission.status !== 'admitted') {
         if (admission.status === 'failed') {
           return Object.freeze({
             kind: 'settled' as const,
-            result: await finish(failed(admission.code, new Error(admission.message), 'notStarted')),
+            result: await finish({ ...admission, actionHandlerInvocation: 'notStarted' }),
           });
         }
         if (admission.status === 'deferred') {
@@ -608,17 +533,18 @@ export function createTargetActionExecutor(deps: Readonly<{
         }
         return Object.freeze({
           kind: 'settled' as const,
-          result: await finish(unavailable(admission.code)),
+          result: await finish(unavailable(admission.code, admission.data)),
         });
       }
       const { action: admittedAction, serviceBinding } = admission.action;
       action = admittedAction;
       if (settleExecution && admission.artifactId !== approvalArtifactId) {
-        return Object.freeze({ kind: 'settled' as const, result: await finish(unavailable('plugin_action_current_intent_mismatch')) });
+        return Object.freeze({ kind: 'settled' as const, result: await finish(unavailable('plugin_action_current_intent_mismatch',
+          { details: { currentIntentMismatch: { field: 'binding' } } })) });
       }
       approvalArtifactId = admission.artifactId;
-      let runPromise: Promise<TargetActionExecutionResult> | null = null;
-      const run = (): Promise<TargetActionExecutionResult> => {
+      let runPromise: Promise<TargetActionHostExecutionResult> | null = null;
+      const run = (): Promise<TargetActionHostExecutionResult> => {
         if (runPromise) return runPromise;
         runPromise = (async () => {
           if (args.signal?.aborted) return await finish(unavailable('plugin_action_aborted'));
@@ -629,6 +555,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               ...(args.sessionId ? { sessionId: args.sessionId } : {}),
               ...(args.signal ? { signal: args.signal } : {}),
               ...(settleExecution ? { recordOperationCredentialUse } : {}),
+              ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);
@@ -637,12 +564,12 @@ export function createTargetActionExecutor(deps: Readonly<{
         })();
         return runPromise;
       };
-      return Object.freeze({ kind: 'ready' as const, run });
+      return Object.freeze({ kind: 'ready' as const, ...(actor === undefined ? {} : { actor }), run });
   };
 
   return Object.freeze({
     prepare,
-    async execute(args: ExecuteArgs): Promise<TargetActionExecutionResult> {
+    async execute(args: ExecuteArgs): Promise<TargetActionHostExecutionResult> {
       const prepared = await prepare(args);
       return prepared.kind === 'settled' ? prepared.result : await prepared.run();
     },

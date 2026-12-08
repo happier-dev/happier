@@ -4,6 +4,7 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { t } from '@/text';
 
 import {
+  isComposerTrayQuestion,
   isQuestionRoutedToManager,
   resolveAskUserQuestionFooterHint,
   resolveAskUserQuestionLead,
@@ -128,5 +129,16 @@ describe('isQuestionRoutedToManager', () => {
     expect(isQuestionRoutedToManager({ tool: question(), agentState: { requests: { q1: request({ kind: 'person' }) } } as never })).toBe(false);
     expect(isQuestionRoutedToManager({ tool: question({ id: 'q1', status: 'approved', answeredBy: { kind: 'person' } }), agentState: null })).toBe(false);
     expect(isQuestionRoutedToManager({ tool: question(), agentState: null })).toBe(false);
+  });
+});
+
+describe('isComposerTrayQuestion', () => {
+  it('hosts a question that waits for its answer and leaves a question that keeps working in the transcript', () => {
+    expect(isComposerTrayQuestion({ tool: 'AskUserQuestion', kind: 'user_action' })).toBe(true);
+    expect(isComposerTrayQuestion({ tool: 'AskUserQuestion', kind: 'user_action',
+      questionV1: { mode: 'wait', lasting: false } })).toBe(true);
+    expect(isComposerTrayQuestion({ tool: 'AskUserQuestion', kind: 'user_action',
+      questionV1: { mode: 'continue', assumption: 'Fixes', lasting: false } })).toBe(false);
+    expect(isComposerTrayQuestion({ tool: 'Bash', kind: 'permission' })).toBe(false);
   });
 });

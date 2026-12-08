@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_TREE_ROW_METRICS, HappierPressable, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
@@ -24,11 +24,11 @@ import { useWorkspaceEntryHistory } from '@/hooks/workspaces/files/useWorkspaceE
 import { useWorkspaceRepositoryDirectoryRevision } from '@/hooks/workspaces/files/useWorkspaceRepositoryDirectoryRevision';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, CheckoutReachabilityScope, CheckoutUnreachableState, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { isTouchPrimaryPointer } from '@/components/ui/interactiveTargetSize';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { HeaderActionsScope } from '@/components/navigation/stackHeaderActions';
@@ -39,6 +39,7 @@ import { CodeCommitStrip } from './CodeCommitStrip';
 import { CodeEntryHistoryCells } from './CodeEntryHistoryCells';
 import { CodeReadmeCard, findCodeReadmePath } from './CodeReadmeCard';
 import { CODE_ENTRY_HISTORY_PENDING, type CodeEntryHistoryState } from './codeEntryHistoryPresentation';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 /**
  * The per-entry history a Code page shows (plan 13 §5 `scm.history.entries`, through the history
@@ -116,7 +117,7 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     // The checkout's machine isn't answering: said once (here, unless the page above already does),
     // last-known rows stay, and history waits for the machine instead of failing on its own.
     const reachability = useCheckoutReachability(props.scope);
-    const scm = useWorkspaceScmSnapshotController(available && props.history === undefined ? props.scope : null);
+    const scm = useWorkspaceScmSnapshotController((props.scope.workspace || available) && props.history === undefined ? props.scope : null);
     const folder = location.kind === 'folder' ? location.path : location.path.slice(0, Math.max(0, location.path.lastIndexOf('/')));
     const demandedPaths = React.useMemo(() => [location.path, ...(location.kind === 'folder' && visibleDemand?.key === demandKey ? visibleDemand.paths : [])],
         [location.path, location.kind, visibleDemand, demandKey]);
@@ -146,7 +147,7 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     const openFolder = React.useCallback((path: string) => onNavigate({ path, kind: 'folder' }), [onNavigate]);
     const openFile = props.onOpenFile;
     // Go to file is quick open scoped to this project (P3 §3.6): one picker, one ranking.
-    const quickOpenScope = React.useMemo(() => props.scope, [props.scope.serverId, props.scope.machineId, props.scope.rootPath]);
+    const quickOpenScope = React.useMemo(() => props.scope, [workspaceKey]);
     const launchQuickOpen = useQuickOpenFilesLauncher({ scope: quickOpenScope });
     const openQuickOpen = React.useMemo(() => launchQuickOpen ? () => launchQuickOpen() : null, [launchQuickOpen]);
     const onVisibleEntriesChange = props.onVisibleEntriesChange;
@@ -182,7 +183,8 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     const stackedRows = phone || (tableWidth !== null && tableWidth < CODE_TABLE_COLUMNS_MIN_WIDTH_PX);
     // Not a Git checkout (or history otherwise unknowable here): the table keeps the names and drops
     // the commit columns; the strip says why once (lab p-code STATES 2).
-    const historyColumns = history != null && history.current.kind !== 'unavailable';
+    // A folder no commit touches says "No commits yet" once in the strip; its rows don't repeat it.
+    const historyColumns = history != null && history.current.kind !== 'unavailable' && history.current.kind !== 'none';
     const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode) => {
         const current = historyRef.current;
         if (!current || (node.type !== 'file' && node.type !== 'directory')) return null;
@@ -205,7 +207,9 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
         onVisibleNodesChange,
     } : null), [historyColumns, location.kind, location.path, onNodesChange, onVisibleNodesChange, openFolder, renderRowMetadata, renderRowSubtitle]);
 
-    const strip = history && !reachability.unreachable ? (
+    // While the Machine isn't answering, the commit it last named stays above the rows it kept (lab project-offline);
+    // a strip that would only wait or say "unavailable" gives way to the page's one offline line.
+    const strip = history && (!reachability.unreachable || history.current.kind === 'commit') ? (
         <CodeCommitStrip
             testID={`${testID}-strip`}
             state={history.current ?? CODE_ENTRY_HISTORY_PENDING}
@@ -215,11 +219,15 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     ) : null;
 
     const sheetStyle = [styles.sheet, resolveThemeHairlineBorderStyle(theme.colors.border.surface), phone ? styles.sheetPhone : null];
-    const historyFreshness = props.history === undefined && facts.stale && available ? <SurfaceFreshnessLine
+    // A stopped workspace is the explanation the tree already gives with Start; its history didn't drift (lab project-stopped).
+    const workspaceStopped = scm.error?.errorCode === MANAGED_POWER_REQUIRED;
+    const historyFreshness = props.history === undefined && facts.stale && available && !workspaceStopped ? <SurfaceFreshnessLine
         testID={`${testID}-history-stale`} asOf={null}
         reason={t('projects.code.historyChanged')}
         action={{ label: t('common.retry'), onPress: refreshHistory }} /> : null;
-    const reachabilityLine = reachability.unreachable && !reachability.announced
+    // A widget that has never listed this folder has no table to show beside an outage notice.
+    const waitingWithNothing = widget && location.kind === 'folder' && reachability.unreachable && entryCount === null;
+    const reachabilityLine = reachability.unreachable && !reachability.announced && !waitingWithNothing
         ? <CheckoutReachabilityLine scope={props.scope} testID={`${testID}-offline`} /> : null;
     // An unborn repository with nothing in it yet: the page invites the first commit instead of an empty table.
     const emptyRepository = available && location.kind === 'folder' && location.path === '' && entryData?.key === demandKey && entryData.loaded && entryCount === 0 && history?.current.kind === 'none';
@@ -227,6 +235,7 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
         <SurfaceStateCard
             testID={`${testID}-empty-repository`}
             kind="empty"
+            replacesContent={widget}
             iconName="code"
             title={t('projects.code.emptyRepositoryTitle', { name: props.rootLabel })}
             reason={t('projects.code.emptyRepositoryBody')}
@@ -289,14 +298,12 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
                 onRefreshScm={props.history === undefined ? refreshHistory : undefined}
             />
     );
-    // Nothing was ever listed and the machine isn't answering: the widget keeps only its header (the
-    // page's line says why), so no empty sheet is drawn around nothing.
-    const waitingWithNothing = reachability.unreachable && entryCount === null;
-    const body = location.kind === 'folder' ? (widget && !waitingWithNothing ? (
+    const body = location.kind === 'folder' ? (widget ? (waitingWithNothing
+        ? <CheckoutUnreachableState reachability={reachability} silent={reachability.announced} testID={`${testID}-unreachable`} /> : (
         <GlassSurface surfaceGroup="card" nested finishRole="card" testID={`${testID}-table`} style={[sheetStyle, styles.fileSheet]} onLayout={onTableLayout}>
             {folderBrowser}
         </GlassSurface>
-    ) : folderBrowser) : (
+    )) : folderBrowser) : (
         <GlassSurface surfaceGroup="card" nested finishRole="card" testID={`${testID}-file`} style={[sheetStyle, styles.fileSheet]}>
             {strip}
             {/* The reader sits inside the Code page, under the Project's own header: it doesn't take the pane's controls into its band. */}
@@ -378,7 +385,7 @@ function CodeListingSkeleton(props: Readonly<{ testID: string }>) {
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const heights = HAPPIER_TREE_ROW_METRICS.tableMinHeightPx;
-    const minHeight = isTouchPrimaryPointer() ? heights.touch : heights.precise;
+    const minHeight = useHappierTouchPrimaryPointer(Platform.OS) ? heights.touch : heights.precise;
     return (
         <View testID={props.testID} aria-busy>
             {CODE_LISTING_SKELETON_WIDTHS.map((width) => (
@@ -411,7 +418,6 @@ function CodeWidgetFooter(props: Readonly<{
                     testID={`${props.testID}-open`}
                     accessibilityRole="link"
                     onPress={props.onOpenInCode}
-                    hitSlop={8}
                     style={(state) => [
                         styles.footerLink,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
@@ -483,8 +489,9 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
-    // The folder table ends after its rows; a long folder fills the page and scrolls inside.
+    // Web fits short folders to their rows; native recyclers need the page's remaining viewport.
     tableSheet: {
+        flexGrow: Platform.OS === 'web' ? 0 : 1,
         flexShrink: 1,
         minHeight: 0,
     },

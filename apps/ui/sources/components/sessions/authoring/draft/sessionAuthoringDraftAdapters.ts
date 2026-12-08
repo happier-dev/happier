@@ -11,12 +11,13 @@ import {
     parseConnectedServicesBindingsByServiceIdFromAgentOptionState,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { SessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2Schema, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
@@ -25,7 +26,7 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import {
     ConnectedServiceBindingsV2IngressSchema,
     type ConnectedServiceBindingsV2,
@@ -66,6 +67,7 @@ import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import type { SessionAuthoringDraft } from './sessionAuthoringDraft';
+import { resolveSessionModelSelectionForAgentTarget } from '../sessionModelSelectionValue';
 import { readCapabilitySelectionCarrierV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 
 type ExistingSessionAuthoringSnapshotSession = Pick<
@@ -75,6 +77,7 @@ type ExistingSessionAuthoringSnapshotSession = Pick<
     | 'metadataLayoutVersion'
     | 'metadata'
     | 'ownerMetadataView'
+    | 'composerOptionsInput'
     | 'permissionMode'
     | 'permissionModeUpdatedAt'
     | 'modelMode'
@@ -83,8 +86,9 @@ type ExistingSessionAuthoringSnapshotSession = Pick<
 
 export type { ExistingSessionAuthoringSnapshotSession };
 
-type StrictSessionSpawnNewInputV2 = SessionSpawnNewInputV2 & Readonly<{
+type StrictSessionSpawnNewInputV2 = Omit<SessionSpawnNewInputV2, 'agentTarget'> & Readonly<{
     creationKey: SessionCreationKeyV1;
+    agentTarget?: AgentExecutionTargetV1;
 }>;
 
 // Execution APIs retain exact-Machine shapes; authoring and reentry retain
@@ -166,6 +170,7 @@ function buildExistingSessionAuthoringDraftFromSnapshotData(params: Readonly<{
         agentTarget: params.snapshot.agentTarget,
         transcriptStorage: params.snapshot.transcriptStorage,
         profileId: params.snapshot.profileId,
+        approvalProfileId: params.snapshot.approvalProfileId,
         environmentVariables: null,
         resumeSessionId: null,
         permissionMode: params.snapshot.permissionMode,
@@ -216,6 +221,7 @@ export function mergeExistingSessionAuthoringDraftInheritedFields(
         agentTarget: current.agentTarget ?? fallback.agentTarget,
         transcriptStorage: current.transcriptStorage ?? fallback.transcriptStorage,
         profileId: current.profileId ?? fallback.profileId,
+        approvalProfileId: current.approvalProfileId === undefined ? fallback.approvalProfileId : current.approvalProfileId,
         environmentVariables: current.environmentVariables ?? fallback.environmentVariables,
         resumeSessionId: current.resumeSessionId ?? fallback.resumeSessionId,
         permissionMode: current.permissionMode ?? fallback.permissionMode,
@@ -293,17 +299,14 @@ export function resolveDraftBackendTarget(draft: Pick<SessionAuthoringDraft, 'ag
 
 function buildCanonicalDraftModelSelection(params: Readonly<{
     agentTarget: AgentExecutionTargetV1 | null | undefined;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     legacyModelId?: string | null;
     legacyUpdatedAt?: number | null;
-}>): SessionModelSelectionV1 | null {
+}>): SessionModelSelection | null {
     const targetKey = params.agentTarget ? buildBackendTargetKeyV2(params.agentTarget) : null;
     if (params.modelSelection) {
-        const selection = SessionModelSelectionV1Schema.parse(params.modelSelection);
-        if (!targetKey || selection.ref.agentTargetKey !== targetKey) {
-            throw new Error('Session authoring model selection target mismatch');
-        }
-        return selection;
+        const selection = SessionModelSelectionSchema.parse(params.modelSelection);
+        return resolveSessionModelSelectionForAgentTarget(selection, targetKey);
     }
 
     const modelId = normalizeOptionalString(params.legacyModelId);
@@ -311,7 +314,7 @@ function buildCanonicalDraftModelSelection(params: Readonly<{
     if (!targetKey) {
         throw new Error('Session authoring model selection requires backend target');
     }
-    return SessionModelSelectionV1Schema.parse({
+    return SessionModelSelectionSchema.parse({
         v: 1,
         updatedAt: normalizeOptionalNumber(params.legacyUpdatedAt) ?? 0,
         ref: {
@@ -323,11 +326,11 @@ function buildCanonicalDraftModelSelection(params: Readonly<{
 }
 
 export function rekeyCompatibilityModelSelection(
-    selection: SessionModelSelectionV1 | null | undefined,
+    selection: SessionModelSelection | null | undefined,
     agentTarget: AgentExecutionTargetV1 | null,
-): SessionModelSelectionV1 | null | undefined {
+): SessionModelSelection | null | undefined {
     if (!selection || !agentTarget) return selection;
-    return SessionModelSelectionV1Schema.parse({
+    return SessionModelSelectionSchema.parse({
         ...selection,
         ref: {
             ...selection.ref,
@@ -358,7 +361,7 @@ type NewSessionAuthoringDraftParams = Omit<
     'targetType' | 'existingSessionId' | 'sessionEncryptionMode' | 'sessionEncryptionKeyBase64' | 'sessionEncryptionVariant' | 'windowsTerminalWindowName' | 'modelSelection' | 'modelId' | 'modelUpdatedAt'
 > & Readonly<{
     windowsTerminalWindowName?: SessionAuthoringDraft['windowsTerminalWindowName'];
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     modelId?: string | null;
     modelUpdatedAt?: number | null;
 }>;
@@ -383,6 +386,8 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
             initialSessionFacts: SessionIdentityAdditionsV1Schema.parse(params.initialSessionFacts),
         }),
         ...(params.memoryEnabled === undefined ? {} : { memoryEnabled: params.memoryEnabled }),
+        ...(params.isolationOverride === undefined ? {} : { isolationOverride: params.isolationOverride }),
+        ...(params.sessionPlacement === undefined ? {} : { sessionPlacement: params.sessionPlacement }),
         ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(params.promptStack) }),
         ...(params.instructionsDraft === undefined ? {} : { instructionsDraft: readSessionInstructionsAuthoringDraft(params.instructionsDraft) }),
         executionTarget: SessionAuthoringValueV1Schema.shape.executionTarget.parse(params.executionTarget ?? null),
@@ -395,13 +400,18 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         organizationPlacement: normalizeOrganizationPlacement(params.organizationPlacement),
         ...(params.access !== undefined ? { access: params.access } : {}),
         ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
+        ...(params.projectContext !== undefined ? { projectContext: params.projectContext } : {}),
         ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
         ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
         prompt: params.prompt.trim(),
-        displayText: params.displayText.trim(),
+        // The composer's text as written: a seeded lead ends where the person types ("…a workflow
+        // that "), so its trailing space must survive hydration. Sending trims at the send owner.
+        displayText: params.displayText,
         agentTarget: params.agentTarget ? AgentExecutionTargetV1Schema.parse(params.agentTarget) : null,
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId === '' ? '' : normalizeOptionalString(params.profileId),
+        approvalProfileId: params.approvalProfileId,
+        ...(params.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.multiProviderPoolId }),
         environmentVariables: params.environmentVariables ?? null,
         // Agent-issued and opaque: presence only, bytes preserved.
         resumeSessionId: readNonBlankOpaqueIdentifier(params.resumeSessionId),
@@ -429,6 +439,8 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     sessionName?: SessionAuthoringDraft['sessionName'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
+    isolationOverride?: SessionAuthoringDraft['isolationOverride'];
+    sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     promptStack?: SessionAuthoringDraft['promptStack'];
     instructionsDraft?: SessionAuthoringDraft['instructionsDraft'];
     executionTarget?: SessionAuthoringDraft['executionTarget'];
@@ -439,6 +451,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     organizationPlacement?: SessionAuthoringDraft['organizationPlacement'];
     access?: SessionAuthoringDraft['access'];
     primaryTeamId?: SessionAuthoringDraft['primaryTeamId'];
+    projectContext?: SessionAuthoringDraft['projectContext'];
     teamCredentialBindings?: SessionAuthoringDraft['teamCredentialBindings'];
     initialTriggers?: SessionAuthoringDraft['initialTriggers'];
     prompt: string;
@@ -446,11 +459,13 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     agentTarget?: SessionAuthoringDraft['agentTarget'];
     transcriptStorage?: SessionAuthoringDraft['transcriptStorage'];
     profileId?: SessionAuthoringDraft['profileId'];
+    approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
+    multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     environmentVariables?: SessionAuthoringDraft['environmentVariables'];
     resumeSessionId?: SessionAuthoringDraft['resumeSessionId'];
     permissionMode?: SessionAuthoringDraft['permissionMode'];
     permissionModeUpdatedAt?: SessionAuthoringDraft['permissionModeUpdatedAt'];
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     modelId?: SessionAuthoringDraft['modelId'];
     modelUpdatedAt?: SessionAuthoringDraft['modelUpdatedAt'];
     capabilitySelection?: SessionAuthoringDraft['capabilitySelection'];
@@ -472,6 +487,8 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         sessionName: params.sessionName,
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
+        isolationOverride: params.isolationOverride,
+        sessionPlacement: params.sessionPlacement,
         promptStack: params.promptStack,
         instructionsDraft: params.instructionsDraft,
         executionTarget: params.executionTarget ?? null,
@@ -482,6 +499,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         organizationPlacement: params.organizationPlacement ?? { folderId: null, tagIds: [] },
         ...(params.access !== undefined ? { access: params.access } : {}),
         ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
+        ...(params.projectContext !== undefined ? { projectContext: params.projectContext } : {}),
         ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
         ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
         prompt: params.prompt,
@@ -489,6 +507,8 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         agentTarget: params.agentTarget ?? null,
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId ?? null,
+        approvalProfileId: params.approvalProfileId,
+        multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: params.environmentVariables ?? null,
         resumeSessionId: params.resumeSessionId ?? null,
         permissionMode: params.permissionMode ?? null,
@@ -554,6 +574,8 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         sessionName: source.source.sessionName,
         initialSessionFacts: source.source.initialSessionFacts,
         memoryEnabled: source.source.memoryEnabled,
+        isolationOverride: source.source.isolationOverride,
+        sessionPlacement: source.source.sessionPlacement,
         promptStack: source.source.promptStack,
         instructionsDraft: source.source.instructionsDraft,
         executionTarget: source.source.executionTarget !== undefined ? source.source.executionTarget : fromExactMachineTarget(
@@ -564,13 +586,15 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
                 : null
         ),
         temporaryComputerActivationRef: source.source.temporaryComputerActivationRef,
-        // A no-folder seed has no folder to remember; any other seed without one keeps the old fallback.
-        directory: resolveNewSessionSourceDirectory(source) ?? (source.source.directoryKind === 'managed' ? '' : '/'),
+        // An unchosen folder stays unresolved so Machine placement can select
+        // that Machine's recent folder or home; a seed must not invent a root.
+        directory: resolveNewSessionSourceDirectory(source) ?? '',
         ...(source.source.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
         checkoutCreationDraft: source.source.checkoutCreationDraft ?? null,
         organizationPlacement: source.source.organizationPlacement ?? { folderId: null, tagIds: [] },
         ...(source.source.access !== undefined ? { access: source.source.access } : {}),
         ...(source.source.primaryTeamId !== undefined ? { primaryTeamId: source.source.primaryTeamId } : {}),
+        ...(source.source.projectContext !== undefined ? { projectContext: source.source.projectContext } : {}),
         ...(source.source.initialTriggers !== undefined ? { initialTriggers: source.source.initialTriggers } : {}),
         // Only the persisted draft carries device-local Team credential slot
         // intents; the temp-data handoff has no such field to project.
@@ -582,6 +606,8 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         agentTarget,
         transcriptStorage: source.source.transcriptStorage ?? null,
         profileId: resolveNewSessionSourceProfileId(source) ?? null,
+        approvalProfileId: source.source.approvalProfileId,
+        multiProviderPoolId: source.source.multiProviderPoolId,
         environmentVariables: null,
         resumeSessionId: source.source.resumeSessionId ?? null,
         permissionMode: source.source.permissionMode ?? null,
@@ -805,6 +831,7 @@ function resolveSharedSessionAuthoringSpawnFields(draft: SessionAuthoringDraft) 
         memoryEnabled: draft.memoryEnabled,
         promptStack: draft.promptStack,
         profileId: typeof draft.profileId === 'string' ? draft.profileId.trim() : '',
+        approvalProfileId: draft.approvalProfileId,
         resumeSessionId: readNonBlankOpaqueIdentifier(draft.resumeSessionId),
         agentModeId: normalizeOptionalString(draft.acpSessionModeId),
         modelSelection: draft.modelSelection ?? null,
@@ -1018,11 +1045,15 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
                 ...authoringDirectoryFieldsFromIntent(spawn.directory),
                 checkoutCreationDraft: spawn.checkoutCreationDraft ?? null,
                 organizationPlacement: spawn.organizationPlacement ?? { folderId: null, tagIds: [] },
+                projectContext: spawn.projectContext,
+                primaryTeamId: spawn.primaryTeamId,
                 prompt: params.prompt,
                 displayText: params.displayText ?? params.prompt,
                 agentTarget: resolvedAgentTarget.entry.agentTarget,
                 transcriptStorage: spawn.transcriptStorage ?? null,
                 profileId: spawn.profileId ?? null,
+                approvalProfileId: spawn.approvalProfileId,
+                multiProviderPoolId: spawn.multiProviderPoolId,
                 environmentVariables: null,
                 resumeSessionId: spawn.configuration.providerSessionResume?.providerSessionId ?? null,
                 permissionMode: spawn.permissionMode,
@@ -1079,7 +1110,7 @@ export type SessionServerStartSpawnDraftEdits = Readonly<Partial<Pick<
     SessionServerStartSpawnDraftV1,
     | 'executionTarget' | 'directory' | 'agentTarget' | 'permissionMode'
     | 'allowedTools' | 'unlistedTools' | 'organizationPlacement'
-    | 'profileId' | 'modelSelection' | 'capabilitySelection' | 'connectedServices'
+    | 'profileId' | 'approvalProfileId' | 'modelSelection' | 'capabilitySelection' | 'connectedServices' | 'teamCredentialBindings'
     | 'agentModeId' | 'configuration'
 >> & {
     sessionConfigOptionOverrides?: SessionAuthoringDraft['sessionConfigOptionOverrides'];
@@ -1101,18 +1132,21 @@ export function applySessionServerStartSpawnDraftEdits(params: Readonly<{
     const { sessionConfigOptionOverrides, ...edits } = params.edits;
     const next = { ...draft, ...edits };
     if (params.edits.agentTarget && next.modelSelection) {
-        next.modelSelection = {
-            ...next.modelSelection,
-            ref: { ...next.modelSelection.ref, agentTargetKey: buildBackendTargetKeyV2(params.edits.agentTarget) },
-        };
+        const modelSelection = { ...next.modelSelection };
+        modelSelection.ref = { ...modelSelection.ref, agentTargetKey: buildBackendTargetKeyV2(params.edits.agentTarget) };
+        next.modelSelection = modelSelection;
     }
     const updatedAtMs = Math.max(0, Math.floor(params.configurationUpdatedAtMs));
+    const authoredModel = readAuthoredSessionModelSelection(next);
+    const modelWasEdited = ('modelSelection' in params.edits && params.edits.modelSelection !== draft.modelSelection)
+        || ('teamCredentialBindings' in params.edits
+            && authoredModel?.ref.modelId !== readAuthoredSessionModelSelection(draft)?.ref.modelId);
     if ('sessionConfigOptionOverrides' in params.edits) {
         next.configuration = {
             ...(next.configuration ?? {
                 mode: { value: next.agentModeId ?? null, updatedAtMs },
-                model: { value: next.modelSelection?.ref.modelId ?? null,
-                    updatedAtMs: next.modelSelection?.updatedAt ?? updatedAtMs },
+                model: { value: authoredModel?.ref.modelId ?? null,
+                    updatedAtMs: authoredModel?.updatedAt ?? updatedAtMs },
                 permissionIntent: { value: next.permissionMode ?? 'default', updatedAtMs },
             }),
             options: buildServerStartConfigurationOptions(sessionConfigOptionOverrides ?? null),
@@ -1125,9 +1159,8 @@ export function applySessionServerStartSpawnDraftEdits(params: Readonly<{
                 ? { permissionIntent: { value: params.edits.permissionMode, updatedAtMs } } : {}),
             ...('agentModeId' in params.edits && params.edits.agentModeId !== draft.agentModeId
                 ? { mode: { value: params.edits.agentModeId ?? null, updatedAtMs } } : {}),
-            ...('modelSelection' in params.edits && params.edits.modelSelection !== draft.modelSelection
-                ? { model: { value: params.edits.modelSelection?.ref.modelId ?? null,
-                    updatedAtMs: params.edits.modelSelection?.updatedAt ?? updatedAtMs } } : {}),
+            ...(modelWasEdited ? { model: { value: authoredModel?.ref.modelId ?? null,
+                updatedAtMs: authoredModel?.updatedAt ?? updatedAtMs } } : {}),
         };
     }
     // An explicit undefined edit clears an optional choice. Omit the property
@@ -1137,35 +1170,47 @@ export function applySessionServerStartSpawnDraftEdits(params: Readonly<{
     );
 }
 
+/** Credential operands shared by ordinary creation, managed continuation and their inline review. */
+export function buildSessionAuthoringCredentialOperands(
+    draft: Readonly<Pick<SessionAuthoringDraft, 'teamCredentialBindings' | 'connectedServices'>>,
+): Readonly<Partial<Pick<SessionAuthoringDraft, 'teamCredentialBindings' | 'connectedServices'>>> {
+    return {
+        ...(draft.teamCredentialBindings !== undefined ? { teamCredentialBindings: draft.teamCredentialBindings } : {}),
+        ...(draft.connectedServices != null ? { connectedServices: draft.connectedServices } : {}),
+    };
+}
+
 /** The ordinary start and managed continuation share every target-independent authored field. */
 function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftFromAuthoringParams) {
     const fields = resolveSharedSessionAuthoringSpawnFields(params.draft);
+    const authoredModel = readAuthoredSessionModelSelection(params.draft);
     const updatedAtMs = Math.max(0, Math.floor(params.configurationUpdatedAtMs));
     const terminal = buildStrictV2TerminalFromAuthoringDraft(params.draft);
     const options = buildServerStartConfigurationOptions(fields.sessionConfigOptionOverrides ?? null);
 
-    if (!params.draft.agentTarget) {
-        throw new Error('New Session authoring draft requires agentTarget');
-    }
     return {
+        ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
         ...(fields.sessionName ? { title: fields.sessionName } : {}),
         ...(fields.initialSessionFacts === undefined ? {} : { identity: fields.initialSessionFacts }),
         ...(fields.memoryEnabled === undefined ? {} : { memoryEnabled: fields.memoryEnabled }),
         ...(params.draft.primaryTeamId ? { primaryTeamId: params.draft.primaryTeamId } : {}),
-        ...(params.draft.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.draft.teamCredentialBindings } : {}),
+        ...(params.draft.projectContext === undefined ? {} : { projectContext: params.draft.projectContext }),
+        ...buildSessionAuthoringCredentialOperands(params.draft),
+        ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         ...(fields.promptStack === undefined ? {} : { promptStack: fields.promptStack }),
         directory: fields.directory,
         organizationPlacement: normalizeOrganizationPlacement(params.draft.organizationPlacement),
-        agentTarget: params.draft.agentTarget,
+        ...(params.draft.agentTarget ? { agentTarget: params.draft.agentTarget } : {}),
         ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
         ...(fields.profileId ? { profileId: fields.profileId } : {}),
+        ...(fields.approvalProfileId === undefined ? {} : { approvalProfileId: fields.approvalProfileId }),
         permissionMode: params.permissionMode,
         ...(fields.agentModeId ? { agentModeId: fields.agentModeId } : {}),
         configuration: {
             mode: { value: fields.agentModeId, updatedAtMs },
             model: {
-                value: fields.modelSelection?.ref.modelId ?? null,
-                updatedAtMs: fields.modelSelection?.updatedAt ?? updatedAtMs,
+                value: authoredModel?.ref.modelId ?? null,
+                updatedAtMs: authoredModel?.updatedAt ?? updatedAtMs,
             },
             permissionIntent: { value: params.permissionMode, updatedAtMs },
             options,
@@ -1178,7 +1223,6 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
                 }
                 : {}),
         },
-        ...(fields.connectedServices != null ? { connectedServices: fields.connectedServices } : {}),
         ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
         ...(fields.transcriptStorage ? { transcriptStorage: fields.transcriptStorage } : {}),
         ...(terminal ? { terminal } : {}),
@@ -1239,11 +1283,14 @@ export function applyWorkflowSelectionToServerStartSpawnDraftV1(params: Readonly
             : authoringDirectoryFieldsFromIntent(params.spawn.directory)),
         checkoutCreationDraft: params.spawn.checkoutCreationDraft ?? null,
         organizationPlacement: params.spawn.organizationPlacement ?? { folderId: null, tagIds: [] },
+        projectContext: params.spawn.projectContext,
+        primaryTeamId: params.spawn.primaryTeamId,
         prompt: '',
         displayText: '',
         agentTarget,
         transcriptStorage: selection.transcriptStorage ?? params.spawn.transcriptStorage ?? null,
         profileId: selection.profileId ?? params.spawn.profileId ?? null,
+        approvalProfileId: selection.approvalProfileId === undefined ? params.spawn.approvalProfileId : selection.approvalProfileId,
         environmentVariables: null,
         resumeSessionId: params.spawn.configuration?.providerSessionResume?.providerSessionId ?? null,
         permissionMode,
@@ -1308,6 +1355,7 @@ type SessionSpawnNewInputFromAuthoringParams = Readonly<
          * whole request rather than silently creating an unseeded Session.
          */
         sourceContext?: SessionSpawnSourceContextV1 | null;
+        agentInstallConsent?: SessionSpawnNewInputV2['agentInstallConsent'];
         secretReferenceOverlay?: SecretReferenceOverlayV1;
     }
 >;
@@ -1328,6 +1376,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
             } }
             : {}),
         ...(params.sourceContext ? { sourceContext: params.sourceContext } : {}),
+        ...(params.agentInstallConsent ? { agentInstallConsent: params.agentInstallConsent } : {}),
         ...(params.secretReferenceOverlay ? { secretReferenceOverlay: params.secretReferenceOverlay } : {}),
         ...(params.draft.access?.grants.length ? { initialAccess: params.draft.access } : {}),
         ...(params.draft.initialTriggers?.length ? { initialTriggers: params.draft.initialTriggers } : {}),
@@ -1336,12 +1385,21 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
 
 /** Ordinary creation binds the real enrolled execution target. */
 export function buildSessionSpawnNewInputV2FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>,
 ): StrictSessionSpawnNewInputV2 {
-    return { ...SessionSpawnNewInputV2Schema.parse({
-        ...buildSessionServerStartSpawnDraftV1FromAuthoringDraft(params),
+    if (!params.draft.executionTarget) throw new Error('New Session authoring draft requires executionTarget');
+    const executionTarget = requireMachineAuthoringTarget(params.draft.executionTarget);
+    const authored = {
+        ...resolveSessionAuthoringSpawnInput(params),
+        executionTarget: executionTarget.target,
+        ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
         ...resolveSessionAuthoringCreationInput(params),
-    }), creationKey: SessionCreationKeyV1Schema.parse(params.creationKey) };
+        ...(params.managedCreation ? { managedCreation: params.managedCreation } : {}),
+        ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
+    };
+    const { organizationPlacement: _sectionPlacement, ...selection } = projectSessionSpawnNewActionAuthoringInputV2(authored);
+    return { ...selection, executionTarget: executionTarget.target, organizationPlacement: authored.organizationPlacement,
+        creationKey: SessionCreationKeyV1Schema.parse(params.creationKey) };
 }
 
 /** Managed acquire admits submitted Session authoring before a Machine exists. */
@@ -1387,7 +1445,9 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),
+        ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
         ...(params.draft.instructionsDraft === undefined ? {} : { instructionsDraft: params.draft.instructionsDraft }),
         ...(params.draft.executionTarget?.kind === 'machine'
             ? { machineId: params.draft.executionTarget.target.machineId }
@@ -1401,6 +1461,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),
+        ...(params.draft.projectContext !== undefined ? { projectContext: params.draft.projectContext } : {}),
         ...(params.draft.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.draft.teamCredentialBindings } : {}),
         ...(params.draft.initialTriggers !== undefined ? { initialTriggers: params.draft.initialTriggers } : {}),
         checkoutCreationDraft: params.draft.checkoutCreationDraft,
@@ -1408,6 +1469,8 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         agentTarget: params.draft.agentTarget,
         ...(backendTarget ? { backendTarget } : {}),
         selectedProfileId: params.draft.profileId,
+        approvalProfileId: params.draft.approvalProfileId,
+        ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         transcriptStorage: params.draft.transcriptStorage ?? undefined,
         permissionMode: isPermissionMode(params.draft.permissionMode) ? params.draft.permissionMode : undefined,
         modelSelection: params.draft.modelSelection,
@@ -1435,6 +1498,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
     backendNewSessionOptionStateByTargetKey: NewSessionDraft['backendNewSessionOptionStateByTargetKey'];
     composerAttachments?: NewSessionDraft['composerAttachments'];
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     preferredPersistedAgentId?: unknown;
     updatedAt: number;
 }>): NewSessionDraft {
@@ -1472,6 +1536,8 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
+        ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),
         ...(params.draft.instructionsDraft === undefined ? {} : { instructionsDraft: params.draft.instructionsDraft }),
         ...(params.composerAttachments && params.composerAttachments.length > 0
@@ -1480,6 +1546,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.placementCandidates !== undefined
             ? { placementCandidates: params.placementCandidates }
             : {}),
+        ...(params.placementProjectQuery === undefined ? {} : { placementProjectQuery: params.placementProjectQuery }),
         ...(params.managedMachineSelection !== undefined
             ? { managedMachineSelection: params.managedMachineSelection }
             : {}),
@@ -1498,6 +1565,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),
+        ...(params.draft.projectContext !== undefined ? { projectContext: params.draft.projectContext } : {}),
         ...(params.draft.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.draft.teamCredentialBindings } : {}),
         ...(params.draft.initialTriggers !== undefined ? { initialTriggers: params.draft.initialTriggers } : {}),
         ...(targetServerId ? { targetServerId } : {}),
@@ -1505,6 +1573,8 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.entryIntent ? { entryIntent: params.entryIntent } : {}),
         ...(params.draft.checkoutCreationDraft ? { checkoutCreationDraft: params.draft.checkoutCreationDraft } : {}),
         selectedProfileId: params.draft.profileId ?? null,
+        approvalProfileId: params.draft.approvalProfileId,
+        multiProviderPoolId: params.draft.multiProviderPoolId,
         selectedSecretId: params.selectedSecretId,
         ...(params.selectedSecretIdByProfileIdByEnvVarName ? {
             selectedSecretIdByProfileIdByEnvVarName: params.selectedSecretIdByProfileIdByEnvVarName,

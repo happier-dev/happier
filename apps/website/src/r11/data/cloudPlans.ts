@@ -1,0 +1,375 @@
+/**
+ * The website's one reading of the Happier Cloud plans catalog (packages/protocol/src/plans/happierCloudPlansCatalog.ts).
+ * Every plan name, limit and price the site prints comes through here, so the site cannot drift from the app and server.
+ *
+ * Prerender only: page HTML modules (src/r11/pages/html/*.ts) import this, and client scripts read what that markup
+ * carries (data attributes, text). Importing it from a client script would ship the catalog's schema validator.
+ */
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { AccountLimitsV1Schema, type AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+declare const __HAPPIER_PUBLIC_PLANS__: unknown;
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Use only server-published limits; plan and add-on prices stay with the catalog. */
+export function catalogWithPublicLimits(raw: unknown) {
+  if (!record(raw) || raw.v !== 1 || !Array.isArray(raw.plans)
+    || !Number.isInteger(raw.graceDays) || (raw.graceDays as number) < 0) return BASE_CATALOG;
+  const base = AccountLimitsV1Schema.safeParse(raw.baseLimits);
+  if (!base.success) return BASE_CATALOG;
+  const livePlans = new Map<string, AccountLimitsV1>();
+  for (const entry of raw.plans) {
+    if (!record(entry) || typeof entry.id !== 'string') return BASE_CATALOG;
+    const limits = AccountLimitsV1Schema.safeParse(entry.limits);
+    if (!limits.success || livePlans.has(entry.id)) return BASE_CATALOG;
+    livePlans.set(entry.id, limits.data);
+  }
+  if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return BASE_CATALOG;
+  const liveTeam = record(raw.teams) ? raw.teams : null;
+  const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  const publishedAddOns = {
+    extraManagedServer: record(liveAddOns?.extraManagedServer),
+    voicePack: record(liveAddOns?.voicePack),
+    backupVaultStorageGb: Array.isArray(liveAddOns?.backupVault)
+      ? liveAddOns.backupVault.filter(record).map(tier => tier.storageGb).filter((value): value is number => typeof value === 'number')
+      : [],
+  };
+  const freeSeats = liveTeam && Number.isInteger(liveTeam.freeSeats) && (liveTeam.freeSeats as number) >= 0
+    ? liveTeam.freeSeats as number : BASE_CATALOG.team.freeMaxMembers;
+  const teamPlanId = liveTeam && typeof liveTeam.limitsFromPlanId === 'string'
+    && BASE_CATALOG.config.plans.some(plan => plan.id === liveTeam.limitsFromPlanId)
+    ? liveTeam.limitsFromPlanId : BASE_CATALOG.config.teams!.limitsFromPlanId;
+  const teamLimits = livePlans.get(teamPlanId)
+    ?? BASE_CATALOG.config.plans.find(plan => plan.id === teamPlanId)!.limits;
+  const teamAnalytics = liveTeam && Number.isInteger(liveTeam.hostedAnalyticsEventsPerMonthPooled)
+    && (liveTeam.hostedAnalyticsEventsPerMonthPooled as number) >= 0
+    ? liveTeam.hostedAnalyticsEventsPerMonthPooled as number
+    : BASE_CATALOG.team.hostedAnalyticsEventsPerMonthPooled;
+  const analytics = BASE_CATALOG.analytics;
+  const events = (id: string, fallback: number) => livePlans.get(id)?.hostedAnalyticsEventsPerMonth ?? fallback;
+  return {
+    ...BASE_CATALOG,
+    publishedAddOns,
+    free: { ...BASE_CATALOG.free, limits: base.data },
+    config: {
+      ...BASE_CATALOG.config,
+      graceDays: raw.graceDays as number,
+      plans: BASE_CATALOG.config.plans.filter(plan => livePlans.has(plan.id))
+        .map(plan => ({ ...plan, limits: livePlans.get(plan.id)! })),
+      teams: liveTeam ? { ...BASE_CATALOG.config.teams!, freeSeats, limitsFromPlanId: teamPlanId,
+        hostedAnalyticsEventsPerMonthPooled: teamAnalytics } : null,
+    },
+    team: { ...BASE_CATALOG.team, freeMaxMembers: freeSeats,
+      includedManagedServers: teamLimits.includedManagedServers ?? BASE_CATALOG.team.includedManagedServers,
+      voiceMinutesPerMemberPerMonth: teamLimits.voiceMinutesPerMonth ?? BASE_CATALOG.team.voiceMinutesPerMemberPerMonth,
+      hostedAnalyticsEventsPerMonthPooled: teamAnalytics },
+    analytics: {
+      ...analytics,
+      free: { ...analytics.free, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.free.eventsPerMonth },
+      lite: { ...analytics.lite, eventsPerMonth: events('lite', analytics.lite.eventsPerMonth) },
+      plus: { ...analytics.plus, eventsPerMonth: events('plus', analytics.plus.eventsPerMonth) },
+      pro: { ...analytics.pro, eventsPerMonth: events('pro', analytics.pro.eventsPerMonth) },
+      teamFree: { ...analytics.teamFree, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.teamFree.eventsPerMonth },
+      team: { ...analytics.team, eventsPerMonthPooled: teamAnalytics },
+    },
+  };
+}
+
+export const CATALOG = catalogWithPublicLimits(
+  typeof __HAPPIER_PUBLIC_PLANS__ === 'undefined' ? null : __HAPPIER_PUBLIC_PLANS__,
+);
+export const PUBLISHED_ADD_ONS = 'publishedAddOns' in CATALOG ? CATALOG.publishedAddOns : {
+  extraManagedServer: true, voicePack: true,
+  backupVaultStorageGb: BASE_CATALOG.addOns.backupVault.map(tier => tier.storageGb),
+};
+
+
+const CURRENCY_NAME = { usd: 'US dollars' } as const;
+export const CURRENCY_NAME_PLURAL = CURRENCY_NAME[CATALOG.currency];
+
+/** 299 → "$2.99", 1900 → "$19", 100000 → "$1,000". */
+export function money(minor: number): string {
+  const whole = minor % 100 === 0;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: CATALOG.currency.toUpperCase(),
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  }).format(minor / 100);
+}
+
+/** 365 → "1 year", 60 → "60 days". */
+export function retention(days: number | null): string {
+  if (days === null) return 'No limit';
+  return days % 365 === 0
+    ? days === 365
+      ? '1 year'
+      : `${days / 365} years`
+    : `${days} days`;
+}
+
+/** 500 MB, 1 GB, 5 GB (decimal units, as the catalog defines them). */
+export function storage(bytes: number | null): string {
+  if (bytes === null) return 'No limit';
+  return bytes >= 1_000_000_000
+    ? `${bytes / 1_000_000_000} GB`
+    : `${bytes / 1_000_000} MB`;
+}
+
+const count = (n: number) => new Intl.NumberFormat('en-US').format(n);
+
+/** "Pro · Always-On" → the name and its qualifier, the way the app's plan header prints them. */
+function splitName(name: string): { name: string; qualifier?: string } {
+  const [head, ...rest] = name.split(' · ');
+  return rest.length ? { name: head!, qualifier: rest.join(' · ') } : { name };
+}
+
+export type CloudPlanId = 'free' | 'lite' | 'plus' | 'pro' | 'team';
+
+export interface CloudPlanColumn {
+  id: CloudPlanId;
+  name: string;
+  qualifier?: string;
+  priceMinor: number;
+  /** What the price is per. */
+  per: string;
+  limits: AccountLimitsV1;
+  managedServers: number;
+  /** Whether Happier Voice comes with the plan (minute counts stay off the site, owner 12-02). */
+  voiceIncluded: boolean;
+  /** Facts that are per member on a Team. */
+  perMember: boolean;
+}
+
+const plan = (id: string) => {
+  const found = BASE_CATALOG.config.plans.find((p) => p.id === id);
+  if (!found) throw new Error(`Happier Cloud catalog has no plan "${id}"`);
+  return found;
+};
+const monthly = (
+  prices: readonly { interval: string; amountMinor: number }[],
+) => {
+  const price = prices.find((p) => p.interval === CATALOG.billingInterval);
+  if (!price)
+    throw new Error('Happier Cloud catalog plan has no monthly price');
+  return price.amountMinor;
+};
+
+const teams = CATALOG.config.teams;
+const teamLimits = teams ? (CATALOG.config.plans.find(p => p.id === teams.limitsFromPlanId)?.limits
+  ?? plan(teams.limitsFromPlanId).limits) : null;
+
+/** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
+export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
+  {
+    id: 'free',
+    ...splitName(CATALOG.free.name),
+    priceMinor: CATALOG.free.amountMinor,
+    per: 'a month',
+    limits: CATALOG.free.limits,
+    managedServers: CATALOG.free.limits.includedManagedServers ?? 0,
+    voiceIncluded: (CATALOG.free.limits.voiceMinutesPerMonth ?? 0) > 0,
+    perMember: false,
+  },
+  ...CATALOG.config.plans.map((p) => ({
+    id: p.id as CloudPlanId,
+    ...splitName(p.name),
+    priceMinor: monthly(p.prices),
+    per: 'a month',
+    limits: p.limits,
+    managedServers: p.limits.includedManagedServers ?? 0,
+    voiceIncluded: (p.limits.voiceMinutesPerMonth ?? 0) > 0,
+    perMember: false,
+  })),
+  ...(teams && teamLimits ? [{
+    id: 'team',
+    name: 'Team',
+    priceMinor: CATALOG.team.seatPriceMinor,
+    per: 'a seat a month',
+    limits: teamLimits,
+    managedServers: CATALOG.team.includedManagedServers,
+    voiceIncluded: CATALOG.team.voiceMinutesPerMemberPerMonth > 0,
+    perMember: true,
+  } satisfies CloudPlanColumn] : []),
+];
+
+export const PRO_PLAN_NAME = plan('pro').name;
+export const TEAM_LIMITS_PLAN_NAME = plan(teams?.limitsFromPlanId ?? BASE_CATALOG.config.teams!.limitsFromPlanId).name;
+
+export interface PlanFactValue {
+  value: string;
+  sub?: string;
+}
+
+export interface PlanFact {
+  id: string;
+  label: string;
+  sub?: string;
+  /** Shown at rest; the rest open with "Compare every limit", as in the app. */
+  core: boolean;
+  value: (column: CloudPlanColumn) => PlanFactValue;
+}
+
+interface AnalyticsAllowance {
+  eventsPerMonth: number;
+  retentionDays: number;
+}
+
+export type CloudAnalyticsAllowances = Record<Exclude<CloudPlanId, 'team'> | 'teamFree', AnalyticsAllowance> & {
+  team: { eventsPerMonthPooled: number; retentionDays: number };
+};
+
+const selfHost = { value: 'Self-host' };
+const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor);
+
+function analyticsFact(events: number, days: number, pooled = false): PlanFactValue {
+  if (events === 0) return { value: '—' };
+  return {
+    value: `${count(events)} ${pooled ? 'pooled events' : 'events'} / month`,
+    sub: `${retention(days)} retention`,
+  };
+}
+
+/** The rows every column prints, in the app's order (planPrintFacts, then planCompareRows). */
+export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFact[] => [
+  {
+    id: 'history',
+    label: 'Session history',
+    sub: 'After last activity',
+    core: true,
+    value: (c) => ({ value: retention(c.limits.sessionRetentionDays) }),
+  },
+  {
+    id: 'files',
+    label: 'Files',
+    core: true,
+    value: (c) => ({ value: storage(c.limits.artifactStorageBytes) }),
+  },
+  {
+    id: 'pins',
+    label: 'Pins',
+    core: true,
+    value: (c) => ({
+      value:
+        c.limits.pinnedSessions === null
+          ? 'No limit'
+          : count(c.limits.pinnedSessions),
+    }),
+  },
+  {
+    id: 'servers',
+    label: 'Managed servers',
+    sub: 'Run and watched by Happier',
+    core: true,
+    value: (c) =>
+      c.managedServers > 0
+        ? {
+            value: `${c.managedServers} included`,
+            sub: `+${extraServer} a month each`,
+          }
+        : selfHost,
+  },
+  {
+    id: 'voice',
+    label: 'Happier Voice',
+    sub: 'No keys, no setup',
+    core: true,
+    value: (c) =>
+      c.voiceIncluded
+        ? {
+            value: 'Included',
+            sub: c.perMember ? 'For each member' : 'Then voice packs (valid 12 months)',
+          }
+        : { value: 'Local or own key' },
+  },
+  {
+    id: 'subagents',
+    label: 'Subagent transcripts',
+    core: false,
+    value: (c) => ({ value: retention(c.limits.subagentRetentionDays) }),
+  },
+  {
+    id: 'toolOutputs',
+    label: 'Tool outputs',
+    core: false,
+    value: (c) => ({
+      value: retention(c.limits.toolOutputRetentionDays ?? null),
+    }),
+  },
+  {
+    id: 'monitors',
+    label: 'Server monitors',
+    core: false,
+    value: (c) =>
+      (c.limits.includedServerMonitors ?? 0) > 0
+        ? { value: count(c.limits.includedServerMonitors!) }
+        : selfHost,
+  },
+  {
+    id: 'voiceSessions',
+    label: 'Voice sessions at once',
+    core: false,
+    value: (c) =>
+      (c.limits.voiceConcurrentSessions ?? 0) > 0
+        ? { value: count(c.limits.voiceConcurrentSessions!) }
+        : { value: 'Own key' },
+  },
+  {
+    id: 'automationRuns',
+    label: 'Automation runs at once',
+    core: false,
+    value: (c) => {
+            const runs = c.limits.automationConcurrentRuns;
+            return { value: runs === null || runs === undefined ? 'No limit' : count(runs) };
+        },
+  },
+  {
+    id: 'analytics',
+    label: 'Hosted analytics (Preview)',
+    core: false,
+    value: (c) => {
+      const allowance = analytics[c.id];
+      if ('eventsPerMonth' in allowance) {
+        return analyticsFact(allowance.eventsPerMonth, allowance.retentionDays);
+      }
+      const paid = analyticsFact(allowance.eventsPerMonthPooled, allowance.retentionDays, true);
+      const free = analyticsFact(analytics.teamFree.eventsPerMonth, analytics.teamFree.retentionDays);
+      const freeDetail = free.sub ? `${free.value}, ${free.sub}` : free.value;
+      return { value: paid.value, sub: [paid.sub, `Team Free ${freeDetail}`].filter(Boolean).join(' · ') };
+    },
+  },
+];
+
+/** The Supporter Pack and the Company / Self-Hosted Server pass, for /plans, /open and /supporters. */
+export const SUPPORTER_FROM = money(
+  CATALOG.addOns.supporterPack.minimumAmountMinor,
+);
+export const COMPANY_PASS = money(
+  CATALOG.addOns.companySupporterPass.amountMinor,
+);
+
+/** Voice packs: "$12" for 200 minutes. */
+export const VOICE_PACK = {
+  price: money(CATALOG.addOns.voicePack.amountMinor),
+  minutes: count(CATALOG.addOns.voicePack.minutes),
+};
+
+export const EXTRA_SERVER = money(
+  CATALOG.addOns.extraManagedServer.amountMinor,
+);
+export const BACKUP_VAULT = CATALOG.addOns.backupVault.filter(tier =>
+  PUBLISHED_ADD_ONS.backupVaultStorageGb.includes(tier.storageGb)).map((tier) => ({
+  price: money(tier.amountMinor),
+  storage: `${tier.storageGb} GB`,
+}));
+
+/** Monthly prices for page copy and the navigation island's props. */
+export const LITE_PRICE = money(monthly(plan('lite').prices));
+export const PLUS_PRICE = money(monthly(plan('plus').prices));
+
+export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
+export const TEAM_GUESTS_PER_SEAT = CATALOG.team.maxFreeGuestsPerPaidSeat;
+export const TEAM_SEAT_BILLING = `Every active ${new Intl.ListFormat('en', { type: 'conjunction' }).format(CATALOG.team.billableRoles)} has a paid seat. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;
+export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} people, including guests, in ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner. Paid Teams pay ${TEAM_SEAT_PRICE} per active owner, admin or member per month. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;

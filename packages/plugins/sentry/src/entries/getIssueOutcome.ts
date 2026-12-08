@@ -20,6 +20,8 @@
 import { SENTRY_FAILURE_CODES, type SentryFailureV1 } from '../sentryContracts.js';
 import type { SentryApiClientV1, SentryApiOutcomeV1 } from '../api/sentryApiClient.js';
 import { classifySentryFailure } from '../api/sentryFailure.js';
+import { readSentryAssignee } from '../detail/assignment.js';
+import { projectIssueOverview, type SentryIssueOverviewProjectionV1 } from '../detail/detailReads.js';
 import { buildSentryIssueUrl } from '../api/sentryRoutes.js';
 import {
   resolveSentryInvokedScope,
@@ -39,12 +41,14 @@ export type SentryGetOutcomeInputV1 = Readonly<{
   organizationSlug: string | null;
   nowMs: number;
   outcome: SentryApiOutcomeV1;
+  includeOverview?: boolean;
 }>;
 
 export type SentryGetOutcomeV1 =
   | Readonly<{
       kind: 'present'; localRef: SentryLocalRefV1; snapshot: SentryIssueSnapshotV1;
-      /** Source-private confirming facts, never forwarded with the observation. */
+      /** Allowlisted issue overview that the Triage source forwards as detail data. */
+      overview?: SentryIssueOverviewProjectionV1;
       nativeStatus: string;
       nativeSubstatus: string | null;
       assignedTo: Readonly<{ type: 'user' | 'team'; id: string }> | null | undefined;
@@ -122,29 +126,22 @@ export function resolveSentryGetOutcome(input: SentryGetOutcomeInputV1): SentryG
   const mapped = mapSentryIssueForInvokedInstance({
     raw: body,
     configured: input.configured,
-    requestUrl: input.requestUrl,
+    collisionScope: scope.collisionScope,
     organizationSlug: input.organizationSlug,
   });
   if (!mapped.ok) {
-    return unresolved(mapped.reason === 'scope-mismatch'
-      ? mapped.failure
-      : Object.freeze({
-        class: 'unsupportedContract' as const,
-        code: SENTRY_FAILURE_CODES.responseUnparseable,
-      }));
+    return unresolved(Object.freeze({
+      class: 'unsupportedContract' as const,
+      code: SENTRY_FAILURE_CODES.responseUnparseable,
+    }));
   }
 
-  const assignedTo: Extract<SentryGetOutcomeV1, { kind: 'present' }>['assignedTo'] = body.assignedTo === null ? null : (
-    isRecord(body.assignedTo)
-    && (body.assignedTo.type === 'user' || body.assignedTo.type === 'team')
-    && typeof body.assignedTo.id === 'string'
-      ? { type: body.assignedTo.type, id: body.assignedTo.id }
-      : undefined
-  );
+  const assignedTo = readSentryAssignee(body.assignedTo);
   return Object.freeze({
     kind: 'present' as const,
     localRef: mapped.snapshot.localRef,
     snapshot: mapped.snapshot,
+    ...(input.includeOverview ? { overview: projectIssueOverview(body) } : {}),
     nativeStatus: typeof body.status === 'string' ? body.status : '',
     nativeSubstatus: typeof body.substatus === 'string' ? body.substatus : null,
     assignedTo,
@@ -156,10 +153,12 @@ export async function readSentryIssue(
   client: SentryApiClientV1,
   configured: SentryInvokedInstanceV1,
   requestedEntryId: string,
+  options?: Readonly<{ includeOverview: boolean }>,
 ): Promise<SentryGetOutcomeV1> {
   const requestUrl = buildSentryIssueUrl({ instance: configured, entryId: requestedEntryId });
   return resolveSentryGetOutcome({
     requestedEntryId, configured, requestUrl, organizationSlug: null, nowMs: Date.now(),
+    ...(options === undefined ? {} : { includeOverview: options.includeOverview }),
     outcome: await client.request({ url: requestUrl, operation: 'issue' }),
   });
 }

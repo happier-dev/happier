@@ -1,5 +1,5 @@
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import tweetnacl from 'tweetnacl';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { encodeBase64 } from '@/encryption/base64';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 
@@ -25,13 +25,8 @@ export type AuthQrStartResult =
         status: number;
     }>;
 
-export function generateAuthKeyPair(): QRAuthKeyPair {
-    const secret = getRandomBytes(32);
-    const keypair = tweetnacl.box.keyPair.fromSecretKey(secret);
-    return {
-        publicKey: keypair.publicKey,
-        secretKey: keypair.secretKey,
-    };
+export async function generateAuthKeyPair(): Promise<QRAuthKeyPair> {
+    return await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), getRandomBytes);
 }
 
 /**

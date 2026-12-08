@@ -66,6 +66,7 @@ export function bugReportDiagnosticsRoutes(app: Fastify) {
     app.get("/v1/diagnostics/bug-report-snapshot", {
         schema: {
             querystring: z.object({
+                scope: z.optional(z.literal("status")),
                 lines: z.optional(z.coerce.number().check(z.int(), z.minimum(10), z.maximum(500))),
             }),
         },
@@ -104,7 +105,9 @@ export function bugReportDiagnosticsRoutes(app: Fastify) {
             }
         }
 
-        const query = request.query as { lines?: string | number | undefined };
+        const query = request.query as { scope?: "status"; lines?: string | number };
+        if (query?.scope === "status") return reply.code(204).send();
+
         const linesRaw = typeof query?.lines === "number" ? String(query.lines) : query?.lines;
         const lines = parseIntEnv(linesRaw, 120, { min: 10, max: 500 });
         const maxBytes = resolveServerLogMaxBytes(requestHomeEnv.HAPPIER_BUG_REPORTS_SERVER_LOG_MAX_BYTES);

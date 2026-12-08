@@ -9,24 +9,23 @@ import type { ThemePreference } from '@/components/ui/layout/statusBarStyle';
 import { resolveStatusBarStyleForThemePreference } from '@/components/ui/layout/statusBarStyle';
 import {
     runThemePreferenceChange as defaultRunThemePreferenceChange,
-    type ThemeTransitionPlatform,
 } from '@/components/settings/appearance/themePreferenceTransition';
-import {
-    loadLocalSettings as defaultLoadLocalSettings,
-    saveLocalSettings as defaultSaveLocalSettings,
-} from '@/sync/domains/state/persistence';
-import type { LocalSettings } from '@/sync/domains/settings/localSettings';
-import { applyLocalSettings, localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { loadLocalSettings as defaultLoadLocalSettings } from '@/sync/domains/state/persistence';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { addBreadcrumbIfEnabled } from '@/utils/system/sentry';
-import {
-    findActiveThemeProfileForMode,
-    setActiveThemeProfileForMode,
-} from './themeProfilePersistence';
-import { resolveThemeProfile } from './resolveThemeProfile';
+import { findActiveThemeProfileForMode } from './themeProfilePersistence';
+import { createThemeProfileResolver } from './resolveThemeProfile';
 import { applyThemeFontFamilyVariables } from '../themeFontFamilyVariables';
+import { applyThemeStylesheet, type ThemeStylesheetInput } from '../css/themeStylesheet';
+import { readNativeThemeCssLayers } from '../css/prepareThemeCss';
+import { acquireThemeCssParser, isThemeCssParserAcquired } from '../css/cssTreeBoundary';
+import { themeCssLaunch } from '../css/themeCssLaunch';
+import type { PersonalThemeCss } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { ThemeSurfaceStyleTable } from '../css/types';
 import { applyThemeStyleScales, resolveThemeStyleScales, themeStyleSelectionFromSurfaceFinish, type ThemeStyleSelection } from '../themeStyleScales';
 import type { ThemeProfileMode, ThemeProfileSelectionByMode, ThemeProfilesLocalStateV1 } from './themeProfileTypes';
+import type { ThemeTryOnSnapshot } from './themeTryOn';
+import { resolveThemeRuntimeVisualTheme } from '../visualTheme';
 
 type AppThemeName = 'light' | 'dark';
 
@@ -47,7 +46,9 @@ type ApplyThemeRuntimeSelectionInput = Readonly<{
     platform?: string;
     unistylesRuntime?: ThemeRuntimeUnistylesAdapter;
     setSystemBackgroundColor?: (color: string) => Promise<unknown> | void;
-    resolveThemes?: (themeProfiles: ThemeProfilesLocalStateV1) => ThemeRuntimeThemes;
+    resolveThemes?: (themeProfiles: ThemeProfilesLocalStateV1, preview?: ThemeTryOnSnapshot | null) => ThemeRuntimeThemes;
+    preview?: ThemeTryOnSnapshot | null;
+    customCss?: PersonalThemeCss;
     recordBreadcrumb?: (breadcrumb: ThemeRuntimeBreadcrumb) => void;
     /**
      * Shared scales for both themes. Absent uses the device's finish; explicit `null` uses the
@@ -67,6 +68,7 @@ type ThemeRuntimeBreadcrumb = Readonly<{
 }>;
 
 type ResolveThemeRuntimeStartupThemesInput = Readonly<{
+    platform?: string;
     themePreference: ThemePreference;
     themeProfiles: ThemeProfilesLocalStateV1;
     systemTheme?: AppThemeName | null;
@@ -77,33 +79,6 @@ type ResolveThemeRuntimeStartupThemesInput = Readonly<{
 type ThemeRuntimeStartupThemes = Readonly<{
     themes: ThemeRuntimeThemes;
     backgroundColor: string;
-}>;
-
-type ActivateThemeProfileInput = Readonly<{
-    profileId: string | null;
-    profileMode?: ThemeProfileMode | 'all';
-    themePreference?: ThemePreference;
-    forceAnimate?: boolean;
-    reduceMotion?: boolean;
-    systemTheme?: AppThemeName | null;
-    platform?: ThemeTransitionPlatform;
-    loadLocalSettings?: () => Pick<LocalSettings, 'themePreference' | 'themeProfiles'>;
-    saveLocalSettings?: (settings: LocalSettings) => void;
-}>;
-
-type ThemeSelection = Pick<LocalSettings, 'themePreference' | 'themeProfiles'>;
-
-type CommitThemeSelectionInput = Readonly<{
-    currentPreference: ThemePreference;
-    nextPreference: ThemePreference;
-    nextThemeProfiles: ThemeProfilesLocalStateV1;
-    reduceMotion: boolean;
-    writeLocal: (delta: ThemeSelection) => void;
-    /** Rebase profile activation on the settings present when the transition actually commits. */
-    resolveSelection?: () => ThemeSelection;
-    forceAnimate?: boolean;
-    systemTheme?: AppThemeName | null;
-    platform?: ThemeTransitionPlatform;
 }>;
 
 const canonicalBaseThemes: ThemeRuntimeThemes = Object.freeze({
@@ -133,22 +108,20 @@ const warnThemeRuntimeFallback = (error: unknown): void => {
     }
 };
 
-export const resolveThemeRuntimeThemes = (themeProfiles: ThemeProfilesLocalStateV1): ThemeRuntimeThemes => {
+const runtimeThemeResolver = createThemeProfileResolver();
+
+function readRuntimeProfile(profiles: ThemeProfilesLocalStateV1, mode: AppThemeName, preview?: ThemeTryOnSnapshot | null) {
+    return preview?.mode === mode ? preview.document?.profile ?? null : findActiveThemeProfileForMode(profiles, mode);
+}
+
+export const resolveThemeRuntimeThemes = (themeProfiles: ThemeProfilesLocalStateV1, preview?: ThemeTryOnSnapshot | null): ThemeRuntimeThemes => {
     return {
-        light: resolveThemeProfile({ mode: 'light', profile: findActiveThemeProfileForMode(themeProfiles, 'light') }),
-        dark: resolveThemeProfile({ mode: 'dark', profile: findActiveThemeProfileForMode(themeProfiles, 'dark') }),
+        light: runtimeThemeResolver.resolve({ mode: 'light', profile: readRuntimeProfile(themeProfiles, 'light', preview) }),
+        dark: runtimeThemeResolver.resolve({ mode: 'dark', profile: readRuntimeProfile(themeProfiles, 'dark', preview) }),
     };
 };
 
-export const resolveThemeRuntimeVisualTheme = (
-    themePreference: ThemePreference,
-    systemTheme: AppThemeName | null | undefined,
-): AppThemeName => {
-    if (themePreference === 'adaptive') {
-        return systemTheme === 'dark' ? 'dark' : 'light';
-    }
-    return themePreference;
-};
+export { resolveThemeRuntimeVisualTheme };
 
 export const resolveEffectiveThemeRuntimeBackground = (input: Readonly<{
     themes: ThemeRuntimeThemes;
@@ -167,16 +140,59 @@ const resolveCanonicalBaseThemeRuntimeBackground = (
     return canonicalBaseThemes[visualTheme].colors.background.canvas;
 };
 
+/** Profile corners/typeface and device presentation occupy independent slots. */
+const composeRuntimeThemeStyles = (
+    themes: ThemeRuntimeThemes,
+    profiles: ThemeProfilesLocalStateV1,
+    style: ThemeStyleSelection | null,
+    preview?: ThemeTryOnSnapshot | null,
+): ThemeRuntimeThemes => {
+    const compose = (mode: AppThemeName): Theme => applyThemeStyleScales(themes[mode], resolveThemeStyleScales({
+        ...readRuntimeProfile(profiles, mode, preview)?.style,
+        ...style,
+    }));
+    return { light: compose('light'), dark: compose('dark') };
+};
+
+const nativeCssThemes = new WeakMap<Theme, Readonly<{ surfaces: ThemeSurfaceStyleTable; theme: Theme }>>();
+function readRuntimeCss(input: Pick<ApplyThemeRuntimeSelectionInput, 'themeProfiles' | 'preview' | 'customCss'>, mode: AppThemeName): ThemeStylesheetInput | null {
+    const layers = themeCssLaunch.select(() => ({
+        source: readRuntimeProfile(input.themeProfiles, mode, input.preview)?.css ?? '',
+        personal: input.customCss?.enabled ? input.customCss.css : undefined,
+    }));
+    return layers?.source || layers?.personal ? layers : null;
+}
+
+function composeNativeCss(
+    themes: ThemeRuntimeThemes,
+    input: Pick<ApplyThemeRuntimeSelectionInput, 'themeProfiles' | 'preview' | 'customCss'>,
+    mode: AppThemeName,
+    platform: string,
+): ThemeRuntimeThemes {
+    if (platform === 'web') return themes;
+    const layers = readRuntimeCss(input, mode);
+    const surfaces = layers && readNativeThemeCssLayers(layers, mode);
+    if (!surfaces) return themes;
+    const base = themes[mode];
+    const previous = nativeCssThemes.get(base);
+    const theme = previous?.surfaces === surfaces ? previous.theme : { ...base, surfaces };
+    nativeCssThemes.set(base, { surfaces, theme });
+    return { ...themes, [mode]: theme };
+}
+
 export const resolveThemeRuntimeStartupThemes = (
     input: ResolveThemeRuntimeStartupThemesInput,
 ): ThemeRuntimeStartupThemes => {
     const resolveThemes = input.resolveThemes ?? resolveThemeRuntimeThemes;
-    const scales = resolveThemeStyleScales(input.style ?? null);
 
     let themes: ThemeRuntimeThemes;
     try {
         const resolved = resolveThemes(input.themeProfiles);
-        themes = { light: applyThemeStyleScales(resolved.light, scales), dark: applyThemeStyleScales(resolved.dark, scales) };
+        themes = composeNativeCss(
+            composeRuntimeThemeStyles(resolved, input.themeProfiles, input.style ?? null),
+            input, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
+            input.platform ?? Platform.OS,
+        );
     } catch (error) {
         warnThemeRuntimeFallback(error);
         themes = canonicalBaseThemes;
@@ -203,6 +219,19 @@ export const resolveThemeRuntimeStartupThemes = (
 export const readSystemTheme = (): AppThemeName => (Appearance.getColorScheme() === 'dark' ? 'dark' : 'light');
 
 let currentRuntimeSelection: Readonly<{ themes: ThemeRuntimeThemes; input: ApplyThemeRuntimeSelectionInput }> | null = null;
+const runtimeSelections = new WeakMap<ThemeRuntimeUnistylesAdapter, ApplyThemeRuntimeSelectionInput>();
+
+function acquireNativeCss(input: ApplyThemeRuntimeSelectionInput): void {
+    const runtime = input.unistylesRuntime ?? defaultUnistylesRuntimeAdapter;
+    runtimeSelections.set(runtime, input);
+    if (resolveRuntimePlatform(input) === 'web' || isThemeCssParserAcquired()) return;
+    const mode = resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme());
+    if (!readRuntimeCss(input, mode)) return;
+    fireAndForget(acquireThemeCssParser().then(() => {
+        // A newer selection owns the runtime while this first-use chunk loads.
+        if (runtimeSelections.get(runtime) === input) applyThemeRuntimeSelection(input);
+    }), { tag: 'themeProfileRuntime.acquireCss', onError: warnThemeRuntimeFallback });
+}
 let appearanceSubscription: ReturnType<typeof Appearance.addChangeListener> | null = null;
 const systemThemeSubscribers = new Set<() => void>();
 /** OS readers subscribe here, never register another platform listener. */
@@ -219,8 +248,7 @@ function observeSystemTheme(): void {
         const current = currentRuntimeSelection;
         if (!current || current.input.themePreference !== 'adaptive') return;
         const systemTheme = colorScheme === 'dark' ? 'dark' : 'light';
-        applyThemesToUnistyles(current.themes, { ...current.input, systemTheme });
-        setStatusBarStyle(resolveStatusBarStyleForThemePreference('adaptive', systemTheme), true);
+        applyThemeRuntimeSelection({ ...current.input, systemTheme });
     });
 }
 
@@ -228,6 +256,7 @@ function observeSystemTheme(): void {
 export const initializeThemeRuntimeAppearance = (input: ApplyThemeRuntimeSelectionInput, themes: ThemeRuntimeThemes): void => {
     currentRuntimeSelection = { input, themes };
     observeSystemTheme();
+    acquireNativeCss(input);
 };
 
 const resolveRuntimePlatform = (input: ApplyThemeRuntimeSelectionInput): string => input.platform ?? Platform.OS;
@@ -266,18 +295,23 @@ const applyThemesToUnistyles = (
     const systemTheme = input.systemTheme ?? readSystemTheme();
     const visualTheme = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
 
+    if (platform === 'web') {
+        // The sheet owner parses before attachment and retains last-good on failure.
+        applyThemeStylesheet(readRuntimeCss(input, visualTheme), visualTheme);
+    }
+
     // updateTheme notifies every theme subscriber and rebuilds the web CSS sheet even when the
     // resolved tokens are identical. A mode-only flip needs just setTheme's one notification.
     const updateChangedTheme = (name: AppThemeName): void => {
         const next = themes[name];
         const registered = runtime.getTheme(name);
-        if (registered === next || JSON.stringify(registered) === JSON.stringify(next)) return;
+        if (registered === next) return;
         runtime.updateTheme(name, () => next);
     };
 
     recordThemeRuntimeBreadcrumb(input, { phase: 'resolved', platform, systemTheme, visualTheme });
 
-    if (isNativeRuntimePlatform(platform) && input.themePreference !== 'adaptive') {
+    if (isNativeRuntimePlatform(platform)) {
         recordThemeRuntimeBreadcrumb(input, {
             phase: 'update-visual-theme',
             platform,
@@ -297,6 +331,7 @@ const applyThemesToUnistyles = (
     runtime.setAdaptiveThemes(false);
     recordThemeRuntimeBreadcrumb(input, { phase: 'set-theme', platform, systemTheme, visualTheme, themeName: visualTheme });
     runtime.setTheme(visualTheme);
+    setStatusBarStyle(resolveStatusBarStyleForThemePreference(input.themePreference, systemTheme), true);
 
     // Mounted web roots subscribe to the actual theme and resolved material presentation.
     // Imperative web writes here would race that owner and flatten native glass backing.
@@ -317,25 +352,33 @@ const applyThemesToUnistyles = (
     }
 };
 
-export const applyThemeRuntimeSelection = (input: ApplyThemeRuntimeSelectionInput): ThemeRuntimeThemes => {
+const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput) => {
+    const input = requested.preview ? { ...requested, themePreference: requested.preview.mode } : requested;
+    acquireNativeCss(input);
     const resolveThemes = input.resolveThemes ?? resolveThemeRuntimeThemes;
 
-    const styleScales = resolveThemeStyleScales(input.style === undefined
-        ? themeStyleSelectionFromSurfaceFinish(defaultLoadLocalSettings()) : input.style);
+    const style = input.style === undefined
+        ? themeStyleSelectionFromSurfaceFinish(defaultLoadLocalSettings()) : input.style;
     let themes: ThemeRuntimeThemes;
     try {
-        const profileThemes = resolveThemes(input.themeProfiles);
-        themes = {
-            light: applyThemeStyleScales(profileThemes.light, styleScales),
-            dark: applyThemeStyleScales(profileThemes.dark, styleScales),
-        };
+        const profileThemes = resolveThemes(input.themeProfiles, input.preview);
+        themes = composeNativeCss(
+            composeRuntimeThemeStyles(profileThemes, input.themeProfiles, style, input.preview),
+            input, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
+            resolveRuntimePlatform(input),
+        );
     } catch (error) {
         warnThemeRuntimeFallback(error);
         themes = canonicalBaseThemes;
     }
 
+    return { input, themes };
+};
+
+const applyPreparedThemeRuntimeSelection = ({ input, themes }: ReturnType<typeof prepareThemeRuntimeSelection>): ThemeRuntimeThemes => {
     if (resolveRuntimePlatform(input) === 'web') {
-        applyThemeFontFamilyVariables(styleScales.typography);
+        const visualTheme = resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme());
+        applyThemeFontFamilyVariables(themes[visualTheme].typography);
     }
 
     try {
@@ -356,92 +399,39 @@ export const applyThemeRuntimeSelection = (input: ApplyThemeRuntimeSelectionInpu
     }
 };
 
-const applyResolvedThemeRuntimeSelection = (
-    selection: ThemeSelection,
-    systemTheme: AppThemeName,
-): void => {
-    applyThemeRuntimeSelection({ ...selection, systemTheme });
-    setStatusBarStyle(resolveStatusBarStyleForThemePreference(selection.themePreference, systemTheme), true);
+export const applyThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput): ThemeRuntimeThemes => (
+    applyPreparedThemeRuntimeSelection(prepareThemeRuntimeSelection(requested))
+);
+
+/** The text ink of the theme on screen: once a switch has applied, the theme it switched to. Moments drawn over the switch read it. */
+export const readThemeRuntimeInk = (): string => {
+    const current = currentRuntimeSelection;
+    if (!current) return canonicalBaseThemes[readSystemTheme()].colors.text.primary;
+    const mode = resolveThemeRuntimeVisualTheme(current.input.themePreference, current.input.systemTheme ?? readSystemTheme());
+    return current.themes[mode].colors.text.primary;
 };
 
-/** Apply an unconfirmed selection to the running app without storing it. */
-export const previewThemeSelection = (
-    themePreference: ThemePreference,
-    themeProfiles: ThemeProfilesLocalStateV1,
-): void => {
-    applyResolvedThemeRuntimeSelection({ themePreference, themeProfiles }, readSystemTheme());
-};
-
-/** The single selection mutation, transition, runtime and status-bar owner. */
-export const commitThemeSelection = (input: CommitThemeSelectionInput): Promise<void> => {
+/** Discrete palette changes reveal; continuous drafts paint quietly and an already-painted mode/Keep is a no-op. */
+export const transitionThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput, reduceMotion: boolean): Promise<void> => {
+    const prepared = prepareThemeRuntimeSelection(requested);
+    const { input, themes } = prepared;
+    const previous = currentRuntimeSelection;
     const systemTheme = input.systemTheme ?? readSystemTheme();
+    const mode = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
+    const previousMode = previous ? resolveThemeRuntimeVisualTheme(previous.input.themePreference,
+        previous.input.systemTheme ?? systemTheme) : mode;
+    const css = readRuntimeCss(input, mode);
+    const previousCss = previous && readRuntimeCss(previous.input, previousMode);
+    const visibleChanged = previous !== null && (previousMode !== mode || previous.themes[previousMode] !== themes[mode]
+        || previousCss?.source !== css?.source || previousCss?.personal !== css?.personal);
+    if (previous && !visibleChanged && previous.themes.light === themes.light && previous.themes.dark === themes.dark) {
+        currentRuntimeSelection = { input, themes };
+        return Promise.resolve();
+    }
     return defaultRunThemePreferenceChange({
-        currentPreference: input.currentPreference,
-        nextPreference: input.nextPreference,
-        platform: input.platform ?? Platform.OS,
-        reduceMotion: input.reduceMotion,
-        forceAnimate: input.reduceMotion ? false : (input.forceAnimate ?? true),
-        systemTheme,
-        mutation: () => {
-            const selection = input.resolveSelection?.() ?? {
-                themePreference: input.nextPreference,
-                themeProfiles: input.nextThemeProfiles,
-            };
-            input.writeLocal(selection);
-            applyResolvedThemeRuntimeSelection(selection, systemTheme);
-        },
-    });
-};
-
-const resolveActivationModes = (input: Readonly<{
-    profileMode?: ThemeProfileMode | 'all';
-    themePreference?: ThemePreference;
-}>): readonly ThemeProfileMode[] => {
-    if (input.profileMode === 'light' || input.profileMode === 'dark') {
-        return [input.profileMode];
-    }
-    if (input.profileMode === 'all') {
-        return ['light', 'dark'];
-    }
-    const themePreference = input.themePreference;
-    if (themePreference === 'light' || themePreference === 'dark') {
-        return [themePreference];
-    }
-    return ['light', 'dark'];
-};
-
-export const activateThemeProfile = async (input: ActivateThemeProfileInput): Promise<void> => {
-    const loadLocalSettings = input.loadLocalSettings ?? defaultLoadLocalSettings;
-    const saveLocalSettings = input.saveLocalSettings ?? defaultSaveLocalSettings;
-    const currentSettings = loadLocalSettings();
-    const resolveNextThemeProfiles = (
-        themeProfiles: ThemeProfilesLocalStateV1,
-        fallbackThemePreference: ThemePreference,
-    ): ThemeProfilesLocalStateV1 => (
-        resolveActivationModes({
-            profileMode: input.profileMode,
-            themePreference: input.themePreference ?? fallbackThemePreference,
-        }).reduce(
-            (nextThemeProfiles, mode) => setActiveThemeProfileForMode(nextThemeProfiles, mode, input.profileId),
-            themeProfiles,
-        )
-    );
-    const nextThemeProfiles = resolveNextThemeProfiles(currentSettings.themeProfiles, currentSettings.themePreference);
-    await commitThemeSelection({
-        currentPreference: currentSettings.themePreference,
-        nextPreference: input.themePreference ?? currentSettings.themePreference,
-        nextThemeProfiles,
-        reduceMotion: input.reduceMotion ?? false,
-        forceAnimate: input.forceAnimate ?? false,
-        systemTheme: input.systemTheme,
-        platform: input.platform,
-        resolveSelection: () => {
-            const latestSettings = loadLocalSettings();
-            return {
-                themePreference: input.themePreference ?? latestSettings.themePreference,
-                themeProfiles: resolveNextThemeProfiles(latestSettings.themeProfiles, latestSettings.themePreference),
-            };
-        },
-        writeLocal: delta => saveLocalSettings(applyLocalSettings({ ...localSettingsDefaults, ...loadLocalSettings() }, delta)),
+        currentPreference: previousMode, nextPreference: mode, systemTheme,
+        platform: Platform.OS, reduceMotion: reduceMotion || input.preview?.transition === 'none',
+        forceAnimate: visibleChanged,
+        mutation: () => { applyPreparedThemeRuntimeSelection(prepared); },
     });
 };

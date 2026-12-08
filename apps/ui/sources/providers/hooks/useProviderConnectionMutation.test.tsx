@@ -1,11 +1,11 @@
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1 } from '@happier-dev/protocol';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderConnectionMutationResponseV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { createProviderConnectionViewFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { createProviderConnectionsDescribeFixture, createProviderConnectionViewFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderConnectionsCatalogHttpBoundary, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -20,7 +20,9 @@ const account = createProviderSettingsAccountHarness();
 let serverId = '';
 let otherServerId = '';
 const { useProviderConnectionMutation } = await import('./useProviderConnectionMutation');
+const { useProviderEndpointConfiguration } = await import('./useProviderEndpointConfiguration');
 const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
+const { useProviderConnections } = await import('./useProviderConnections');
 const resolveTarget = () => ({ machineId: 'machine-a', serverId });
 function deferred() {
     let resolve!: () => void;
@@ -110,6 +112,88 @@ describe('useProviderConnectionMutation', () => {
         expect(providerHarness.state.requests).toEqual([]);
     });
 
+    it('presents the authoritative policy change before person confirmation and cancels without writing', async () => {
+        const catalog = persistedCatalog();
+        await account.reset();
+        serverId = (await account.restore({ accountId: 'account-policy-confirmation', catalog, waivedActions: [] })).serverId;
+        const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
+        let confirmation: unknown;
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async request => {
+            confirmation = request;
+            return false;
+        } });
+        const result = await executor.execute('providers.connections.endpoint.set', {
+            action: 'setEndpointOverride', connectionId: 'pc_a', expectedRevision: 1, scope: 'account', endpointTemplateId,
+            publicHeaders: { 'x-request-policy': 'deliberate' },
+        }, { surface: 'ui', serverId, authority: 'present_user', actionCaller: { kind: 'host' } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(confirmation).toMatchObject({ preview: { providerEndpointPolicyReview: {
+            scope: 'account', before: { publicHeaders: {} }, after: { publicHeaders: { 'x-request-policy': 'deliberate' } },
+        } } });
+        expect(account.catalogMutations).toHaveLength(0);
+    });
+
+    it.each([false, true])('persists a default endpoint edit through the Account Action while a Machine is selected (approval: %s)', async approvalRequired => {
+        if (approvalRequired) await account.home.requireUiApproval(serverId, 'providers.connections.endpoint.set');
+        const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
+        const connection = createProviderConnectionViewFixture({ connectionId: 'pc_a', revision: 1 });
+        const hook = await renderHook(() => {
+            const mutation = useProviderConnectionMutation({ resolveTarget, serverId, refresh: async () => {} });
+            const actions = useProviderActionClient(serverId);
+            return { ...useProviderEndpointConfiguration({ connection, machineId: 'machine-a', mutation,
+                onChange: () => {} }), ready: actions.ready, describe: actions.describeProviderConnections };
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+        const beta = 'http://100.64.35.88:44557/beta';
+        let saving!: Promise<boolean>;
+        await act(async () => { saving = hook.getCurrent().patch({ endpointTemplateId, scope: 'account', baseUrl: beta }); });
+        if (approvalRequired) {
+            const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+            await waitForHomeGovernance(() => expect(account.home.artifacts(serverId).list()).toHaveLength(1));
+            expect(await decideApprovalAsInbox(serverId, account.home.artifacts(serverId).list()[0]!.id, 'approve'))
+                .toMatchObject({ ok: true, result: { status: 'executed' } });
+        }
+        await act(async () => { expect(await saving).toBe(true); });
+        expect(persistedCatalog().connections.find(row => row.id === 'pc_a')).toMatchObject({ revision: 2,
+            endpointOverrides: [{ endpointTemplateId, baseUrl: beta }] });
+        expect(await hook.getCurrent().describe({ serverId, connectionId: 'pc_a' })).toMatchObject({
+            status: 'success', connections: [{ endpoints: [{ accountOverrideBaseUrl: beta, baseUrl: beta }] }],
+        });
+    });
+
+    it('edits and resets policy independently through the same Account Action without pinning an inherited address', async () => {
+        const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
+        const connection = createProviderConnectionViewFixture({ connectionId: 'pc_a' });
+        const refresh = async () => {};
+        const hook = await renderHook((props: { revision: number }) => {
+            const mutation = useProviderConnectionMutation({ resolveTarget, serverId, refresh });
+            const actions = useProviderActionClient(serverId);
+            return { ...useProviderEndpointConfiguration({ connection: { ...connection, revision: props.revision },
+                machineId: null, mutation, onChange: () => {} }), ready: actions.ready,
+                describe: actions.describeProviderConnections };
+        }, { initialProps: { revision: 1 } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+        expect(account.catalogMutations).toHaveLength(0);
+        expect(hook.getCurrent().endpoints).toBe(connection.endpoints);
+
+        await act(async () => { expect(await hook.getCurrent().patch({ endpointTemplateId, scope: 'account',
+            publicHeaders: { 'x-request-policy': 'deliberate' } })).toBe(true); });
+        expect(persistedCatalog().connections.find(row => row.id === 'pc_a')?.endpointOverrides).toEqual([
+            { endpointTemplateId, publicHeaders: { 'x-request-policy': 'deliberate' } },
+        ]);
+        const view = await hook.getCurrent().describe({ serverId, connectionId: 'pc_a' });
+        expect(view).toMatchObject({ status: 'success', connections: [{ endpoints: [{
+            baseUrl: 'https://models.example.test/v1', publicHeaders: { 'x-request-policy': 'deliberate' },
+            publicHeaderSources: { 'x-request-policy': 'accountOverride' },
+        }] }] });
+
+        await hook.rerender({ revision: 2 });
+        await act(async () => { expect(await hook.getCurrent().patch({ endpointTemplateId, scope: 'account', publicHeaders: null })).toBe(true); });
+        expect(persistedCatalog().connections.find(row => row.id === 'pc_a')?.endpointOverrides ?? []).toEqual([]);
+        expect(providerHarness.state.requests).toEqual([]);
+    });
+
     it('coalesces an identical pending Account edit before issuing a second CAS write', async () => {
         const gate = deferred();
         account.interceptCatalogMutation(async (_input, next) => { await gate.promise; return next(); });
@@ -124,7 +208,7 @@ describe('useProviderConnectionMutation', () => {
             expect(duplicate).toBe(first);
             expect(hook.getCurrent().isPending('delete:pc_a')).toBe(true);
         } finally { await act(async () => { gate.resolve(); await Promise.all([first, duplicate]); }); }
-        expect(refresh).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
         expect(account.readCatalogRow()?.revision).toBe(2);
         expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
     });
@@ -152,7 +236,35 @@ describe('useProviderConnectionMutation', () => {
             await waitForHomeGovernance(() => expect(account.catalogMutations).toHaveLength(1));
             expect(current).toBe(first);
         } finally { await act(async () => { gate.resolve(); await Promise.all([first, current]); }); }
-        expect(refresh).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('refuses a captured peer Account write after credential replacement while admitting the replacement Account', async () => {
+        const peerCatalog = installProviderConnectionsCatalogHttpBoundary({ home: account.home,
+            serverId: otherServerId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 });
+        const hook = await renderHook(() => ({
+            ...useProviderConnectionMutation({ resolveTarget: () => null, serverId: otherServerId, refresh: async () => {} }),
+            client: useProviderActionClient(otherServerId),
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().client).toMatchObject({ ready: true,
+            accountScope: { resolution: { kind: 'bound', scope: { accountId: 'account-b' } } },
+        }));
+        const captured = hook.getCurrent().run;
+        await act(async () => { await account.home.switchAccount(otherServerId, 'replacement-account'); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().client).toMatchObject({ ready: true,
+            accountScope: { resolution: { kind: 'bound', scope: { accountId: 'replacement-account' } } },
+        }));
+        const writes = () => account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
+            .filter(request => ProviderConnectionsRowMutationV1Schema.safeParse(request.input).success);
+        const request = { action: 'createCustom' as const, connectionId: 'pc_peer', template: customTemplate(), savedSecretId: null, enable: true };
+        expect(parseProviderActionRequestV1(PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.createCustom, request).input).toMatchObject(request);
+        await act(async () => { expect(await captured(request)).toBeNull(); });
+        expect(writes()).toHaveLength(0);
+        expect(providerHarness.state.requests).toEqual([]);
+        await act(async () => { expect(await hook.getCurrent().run(request)).toMatchObject({ status: 'success' }); });
+        expect(writes()).toHaveLength(1);
+        expect(peerCatalog.writes).toBe(1);
+        expect(peerCatalog.catalog.connections).toEqual([expect.objectContaining({ id: 'pc_peer' })]);
     });
 
     it('refuses a modal-delayed Machine enable after selection moves to another machine', async () => {
@@ -209,12 +321,22 @@ describe('useProviderConnectionMutation', () => {
         expect(account.catalogMutations).toHaveLength(0);
     });
 
-    it('refuses Machine enable when the selected machine is no longer reachable', async () => {
+    it('retries Machine enable after the selected target finishes becoming reachable', async () => {
         const refresh = vi.fn(async () => undefined);
-        const hook = await renderMutation({ resolveTarget: () => null, serverId, refresh });
+        let target: ReturnType<typeof resolveTarget> | null = null;
+        const hook = await renderMutation({ resolveTarget: () => target, serverId, refresh });
         await act(async () => { await hook.getCurrent().run(machineEnable()); });
         expect(providerHarness.state.requests).toEqual([]);
-        expect(hook.getCurrent().error?.code).toBe('provider_authorization_changed');
+        expect(hook.getCurrent().error?.code).toBe('provider_machine_unavailable');
+        const retry = hook.getCurrent().retry;
+        expect(retry).toBeTypeOf('function');
+        target = resolveTarget();
+        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, {
+            status: 'success', action: 'setEnabled', connection: createProviderConnectionViewFixture({ connectionId: 'pc_a' }),
+        });
+        await act(async () => { await retry?.(); });
+        expect(providerHarness.state.requests).toEqual([expect.objectContaining({ method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, machineId: 'machine-a' })]);
+        expect(hook.getCurrent().error).toBeNull();
     });
 
     it('coalesces canonically equal Account requests but not material differences', async () => {
@@ -284,7 +406,7 @@ describe('useProviderConnectionMutation', () => {
             expect(observed).toEqual([[true, true], [true, true], [true, true], [false, true], [false, false]]);
         } finally { await act(async () => { gates.forEach(gate => gate.resolve()); await Promise.all(executions); }); }
         expect(refreshA).not.toHaveBeenCalled();
-        expect(refreshB).toHaveBeenCalledWith('account');
+        expect(refreshB).not.toHaveBeenCalled();
         expect(account.catalogMutations).toHaveLength(4);
         expect(account.readCatalogRow()?.revision).toBe(2);
         expect(persistedCatalog().connections.map(row => row.id)).toEqual(['pc_a', 'pc_first', 'pc_second', 'pc_other']);
@@ -308,7 +430,7 @@ describe('useProviderConnectionMutation', () => {
         expect(hook.getCurrent().retry).toBeUndefined();
     });
 
-    it('preserves acknowledged Account create, update and delete when only their follow-up read fails', async () => {
+    it('preserves acknowledged Account create, update and delete without attempting their optional follow-up read', async () => {
         const refresh = vi.fn(async () => { throw new Error('catalog refresh unavailable'); });
         const hook = await renderMutation({ resolveTarget, serverId, refresh });
         const requests = [
@@ -320,18 +442,15 @@ describe('useProviderConnectionMutation', () => {
             let result: unknown;
             await act(async () => { result = await hook.getCurrent().run(request); });
             expect(result).toMatchObject({ status: 'success', action: request.action });
-            expect(hook.getCurrent().error?.code).toBe('agent_error');
-            expect(hook.getCurrent().retry).toBeTypeOf('function');
-            const writesBeforeRetry = account.catalogMutations.length;
-            await act(async () => { await expect(hook.getCurrent().retry?.()).rejects.toThrow('catalog refresh unavailable'); });
-            expect(account.catalogMutations).toHaveLength(writesBeforeRetry);
+            expect(hook.getCurrent().error).toBeNull();
+            expect(hook.getCurrent().retry).toBeUndefined();
             if (request.action === 'createCustom') expect(persistedCatalog().connections.find(row => row.id === 'pc_created')?.revision).toBe(0);
             if (request.action === 'update') expect(persistedCatalog().connections.find(row => row.id === 'pc_created'))
                 .toMatchObject({ displayName: 'Updated', revision: 1 });
         }
         expect(persistedCatalog().connections.some(row => row.id === 'pc_created')).toBe(false);
         expect(account.readCatalogRow()?.revision).toBe(4);
-        expect(refresh).toHaveBeenCalledTimes(6);
+        expect(refresh).not.toHaveBeenCalled();
         expect(providerHarness.state.requests).toEqual([]);
     });
 
@@ -372,7 +491,7 @@ describe('useProviderConnectionMutation', () => {
             expect(hook.getCurrent().isPending('delete:pc_a')).toBe(true);
         } finally { await act(async () => { gate.resolve(); result = await execution; }); }
         expect(result).toMatchObject({ status: 'success', action: 'delete' });
-        expect(refresh).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
         expect(persistedCatalog().connections.some(row => row.id === 'pc_a')).toBe(false);
         expect(providerHarness.state.requests).toEqual([]);
         const accountOnly = await renderMutation({ resolveTarget: () => null, serverId, refresh });
@@ -381,19 +500,44 @@ describe('useProviderConnectionMutation', () => {
         expect(providerHarness.state.requests).toEqual([]);
     });
 
-    it('settles an acknowledged Account mutation while its presentation refresh remains pending', async () => {
-        const refreshGate = deferred();
-        const refresh = vi.fn(() => refreshGate.promise);
-        const hook = await renderMutation({ resolveTarget, serverId, refresh });
+    it('settles an ACK while a Machine describe is held and uses that revision for the next edit', async () => {
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () =>
+            createProviderConnectionsDescribeFixture({ connections: [createProviderConnectionViewFixture({ connectionId: 'pc_a' })] }));
+        const hook = await renderHook(() => {
+            const query = useProviderConnections({ enabled: true, machineId: 'machine-a', serverId, connectionId: 'pc_a' });
+            const refresh = React.useCallback(async () => { await query.refresh(); }, [query.refresh]);
+            return { query, mutation: useProviderConnectionMutation({ resolveTarget, serverId, refresh }) };
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().query.data?.connections[0]?.runtime.checkedAt).toBe(1));
+        const pendingReads: Array<(value: ReturnType<typeof createProviderConnectionsDescribeFixture>) => void> = [];
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
+            () => new Promise(resolve => { pendingReads.push(resolve); }));
+        let heldRead!: Promise<unknown>;
         let execution!: Promise<unknown>;
+        let settled = false;
         try {
-            await act(async () => { execution = hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }); });
-            await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledOnce());
-            await act(async () => { await expect(execution).resolves.toMatchObject({ status: 'success', action: 'delete' }); });
-            expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
-            expect(persistedCatalog().connections.some(row => row.id === 'pc_a')).toBe(false);
-        } finally { await act(async () => { refreshGate.resolve(); }); }
-        expect(providerHarness.state.requests).toEqual([]);
+            await act(async () => { heldRead = hook.getCurrent().query.refresh(); });
+            await waitForHomeGovernance(() => expect(pendingReads).toHaveLength(1));
+            await act(async () => { execution = hook.getCurrent().mutation.run({ action: 'update', connectionId: 'pc_a',
+                expectedRevision: 1, displayName: 'First edit', displayNameMode: 'custom' })
+                .finally(() => { settled = true; }); });
+            await waitForHomeGovernance(() => expect(settled).toBe(true));
+            expect(hook.getCurrent().mutation.isPending('update:pc_a')).toBe(false);
+            expect(hook.getCurrent().query.data?.connections[0]).toMatchObject({ revision: 2, displayName: 'First edit' });
+            await act(async () => { await hook.getCurrent().mutation.run({ action: 'update', connectionId: 'pc_a',
+                expectedRevision: hook.getCurrent().query.data!.connections[0]!.revision,
+                displayName: 'Second edit', displayNameMode: 'custom' }); });
+            expect(account.catalogMutations.map(input => input.expectedRevision)).toEqual([1, 2]);
+            expect(persistedCatalog().connections.find(row => row.id === 'pc_a'))
+                .toMatchObject({ revision: 3, displayName: 'Second edit' });
+            expect(pendingReads).toHaveLength(1);
+        } finally {
+            await act(async () => {
+                pendingReads.forEach(resolve => resolve(createProviderConnectionsDescribeFixture({ connections: [] })));
+                await Promise.all([heldRead, execution]);
+            });
+        }
+        await expect(execution).resolves.toMatchObject({ status: 'success', action: 'update' });
     });
 
 });

@@ -6,7 +6,9 @@ import { PasswordField } from '@/components/account/auth/emailPassword/PasswordF
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
-import { recoverPasswordEnvelopeSecret } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { type PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { recoverPasswordEnvelopeSecret, withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import type { ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal';
@@ -17,8 +19,19 @@ type Props = CustomModalInjectedProps & Readonly<{
     /** The sign-in email when the caller knows it; null asks for it (an account-service Account). */
     email: string | null;
     request: ServerFetch;
-    onUnlocked(secret: Uint8Array): void | Promise<void>;
-}>;
+    unlockWithPhone?(signal: AbortSignal, close: () => void): Promise<'cancelled' | 'failed' | 'unlocked'>;
+}> & (Readonly<{
+    onUnlocked(secret: Uint8Array | string): void | Promise<void>;
+    onPasswordVerified?: never;
+}> | Readonly<{
+    onUnlocked?: never;
+    /** The derived keys remain valid only while this callback prepares the replacement. */
+    onPasswordVerified(
+        backup: string,
+        password: Readonly<{ authKey: Uint8Array; wrappingKey: Uint8Array; kdf: PasswordEnvelopeKdfV1 }>,
+        accountId: string,
+    ): Promise<void>;
+}>);
 
 export function RecoveryKeyUnlockModal(props: Props) {
     const { theme } = useUnistyles();
@@ -27,6 +40,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
     const email = props.email ?? typedEmail.trim();
     const [pending, setPending] = React.useState(false);
     const [failed, setFailed] = React.useState(false);
+    const [phoneFailed, setPhoneFailed] = React.useState(false);
     const abortRef = React.useRef<AbortController | null>(null);
     const passwordRef = React.useRef<{ focus(): void } | null>(null);
 
@@ -43,7 +57,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
     }, []);
 
     const submit = React.useCallback(async () => {
-        if (!email || !password || pending) {
+        if (!email || !password || abortRef.current) {
             if (email) passwordRef.current?.focus();
             return;
         }
@@ -51,34 +65,59 @@ export function RecoveryKeyUnlockModal(props: Props) {
         abortRef.current = controller;
         setPending(true);
         setFailed(false);
-        let secret: Uint8Array | undefined;
+        setPhoneFailed(false);
+        let secret: Uint8Array | string | undefined;
         try {
-            secret = await recoverPasswordEnvelopeSecret({
-                request: props.request,
-                email,
-                password,
-                signal: controller.signal,
-            });
-            setPassword('');
-            props.onClose();
-            await props.onUnlocked(secret);
+            const input = { request: props.request, email, password, signal: controller.signal };
+            if (props.onPasswordVerified) {
+                const prepare = props.onPasswordVerified;
+                await withPasswordRecoveryEnvelope(input, async ({ secret, locator, authKey, wrappingKey, kdf, accountId }) => {
+                    if (controller.signal.aborted) return;
+                    setPassword('');
+                    // Keep the modal open while preparing so dismissal still cancels native password work.
+                    await prepare(formatRecoveryKey(secret, locator), { authKey, wrappingKey, kdf }, accountId);
+                    if (!controller.signal.aborted) props.onClose();
+                });
+            } else {
+                secret = await recoverPasswordEnvelopeSecret(input);
+                if (controller.signal.aborted) return;
+                setPassword('');
+                props.onClose();
+                await props.onUnlocked(secret);
+            }
         } catch {
             if (!controller.signal.aborted) {
                 setFailed(true);
                 passwordRef.current?.focus();
             }
         } finally {
-            secret?.fill(0);
+            if (secret instanceof Uint8Array) secret.fill(0);
             if (!controller.signal.aborted) {
                 setPassword('');
                 setPending(false);
             }
             if (abortRef.current === controller) abortRef.current = null;
         }
-    }, [email, password, pending, props]);
+    }, [email, password, props]);
+
+    const submitPhone = React.useCallback(async () => {
+        if (!props.unlockWithPhone || abortRef.current) return;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setPending(true);
+        setPhoneFailed(false);
+        try {
+            const outcome = await props.unlockWithPhone(controller.signal, props.onClose);
+            if (!controller.signal.aborted) setPhoneFailed(outcome === 'failed');
+        } finally {
+            if (!controller.signal.aborted) setPending(false);
+            abortRef.current = null;
+        }
+    }, [props]);
 
     return <View style={styles.body}>
-        <Text style={styles.description}>{t('settingsAccount.nativePassword.currentPasswordRequired')}</Text>
+        <Text style={styles.description}>{t(props.unlockWithPhone
+            ? 'settingsAccount.backupDescription' : 'settingsAccount.nativePassword.currentPasswordRequired')}</Text>
         {props.email === null ? (
             <FieldItem label={t('settingsAccount.nativePassword.email')}>
                 <TextInput
@@ -116,7 +155,14 @@ export function RecoveryKeyUnlockModal(props: Props) {
         {pending ? <Text accessibilityLiveRegion="polite" style={[styles.description, { color: theme.colors.text.secondary }]}>
             {t('settingsAccount.nativePassword.working')}
         </Text> : null}
-        <RoundButton testID="recovery-key-unlock-submit" title={t('settingsAccount.nativePassword.continue')} action={submit} size="normal" />
+        <RoundButton testID="recovery-key-unlock-submit" title={t('settingsAccount.nativePassword.continue')} action={submit} size="normal" disabled={pending} />
+        {props.unlockWithPhone ? (
+            <RoundButton testID="recovery-key-unlock-phone" title={t('settingsAccount.unlockWithPhone')}
+                action={submitPhone} display="secondary" size="normal" disabled={pending} />
+        ) : null}
+        {phoneFailed ? <Text accessibilityLiveRegion="polite" variant="bodySmall">
+            {t('settingsAccount.phoneUnlockFailed')}
+        </Text> : null}
     </View>;
 }
 

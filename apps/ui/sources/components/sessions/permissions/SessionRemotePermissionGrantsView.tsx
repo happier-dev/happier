@@ -12,10 +12,12 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
+import { SessionAllowedActionsSection } from './SessionAllowedActionsSection';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 const REMOTE_PERMISSION_GRANTS_PAGE_SIZE = 50;
 
@@ -54,6 +56,8 @@ function formatActor(grant: OwnerGrant): string {
 export function SessionRemotePermissionGrantsView(props: Readonly<{
     sessionId: string;
     serverId: string | null;
+    /** The Session's Machine, whose contributed Actions the Actions section names. */
+    machineId?: string | null;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const routeKey = props.serverId
@@ -234,20 +238,37 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
         void load(state.nextCursor, true);
     }, [load, state]);
 
+    const actionsAddress = React.useMemo(() => props.serverId
+        ? { serverId: props.serverId, sessionId: props.sessionId } : null, [props.serverId, props.sessionId]);
+    // A Session sub-page names its Session: the page stays "Allowed" (bar, tab, title), and the Session it
+    // belongs to is the header's one fact, so a phone opened straight here still says whose permissions these are.
+    const sessionTitle = useSessionDisplayTitles(React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId }], [props.serverId, props.sessionId]))[0] ?? null;
+    const headerMeta = React.useMemo(() => sessionTitle
+        ? [{ key: 'session', icon: 'chat-circle' as const, text: sessionTitle, testID: 'session-allowed-session' }] : undefined, [sessionTitle]);
     const header = (
         <PageHeader
             title={t('sessionRemotePermissionGrants.title')}
             description={t('sessionPages.permissions.description')}
+            meta={headerMeta}
+            // Back stays in the phone bar on a deep link: the route hands it the way back to this Session.
+            alwaysShowBack
         />
     );
+    // The Session's own Action overrides lead; the native remote grants keep their own section and states.
+    const actions = actionsAddress
+        ? <SessionAllowedActionsSection address={actionsAddress} machineId={props.machineId ?? null} />
+        : null;
+    const grantsTitle = t('sessionRemotePermissionGrants.listTitle');
 
     if (state.kind === 'loading') {
         return (
             <ItemList style={{ paddingTop: 0 }}>
                 {header}
-                <ItemGroup surface="none">
+                {actions}
+                <ItemGroup title={grantsTitle}>
                     <SurfaceStateCard
                         testID="session-remote-permission-grants-loading"
+                        size="line"
                         kind="loading"
                         title={t('sessionRemotePermissionGrants.loadingTitle')}
                         reason={t('sessionRemotePermissionGrants.loadingReason')}
@@ -262,9 +283,11 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
         return (
             <ItemList style={{ paddingTop: 0 }}>
                 {header}
-                <ItemGroup surface="none">
+                {actions}
+                <ItemGroup title={grantsTitle}>
                     <SurfaceStateCard
                         testID="session-remote-permission-grants-unavailable"
+                        size="line"
                         kind="unavailable"
                         title={t('sessionRemotePermissionGrants.unavailableTitle')}
                         reason={t('sessionRemotePermissionGrants.unavailableReason')}
@@ -281,13 +304,14 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
         return (
             <ItemList style={{ paddingTop: 0 }}>
                 {header}
-                <ItemGroup surface="none">
+                {actions}
+                <ItemGroup title={grantsTitle}>
                     <SurfaceStateCard
                         testID="session-remote-permission-grants-empty"
+                        size="line"
                         kind="empty"
                         title={t('sessionRemotePermissionGrants.emptyTitle')}
                         reason={t('sessionRemotePermissionGrants.emptyReason')}
-                        action={{ label: t('sessionRemotePermissionGrants.retry'), onPress: () => load(null, false) }}
                         accessibilitySemantics="status"
                     />
                 </ItemGroup>
@@ -298,6 +322,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
     return (
         <ItemList style={{ paddingTop: 0 }}>
             {header}
+            {actions}
 
             {operationIssue ? (
                 <ItemGroup>
@@ -313,7 +338,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            <ItemGroup title={t('sessionRemotePermissionGrants.listTitle')}>
+            <ItemGroup title={grantsTitle}>
                 {state.grants.map((grant) => {
                     const revoked = grant.revokedAtMs != null;
                     const grantTestId = `session-remote-permission-grant-${grant.grantId}`;

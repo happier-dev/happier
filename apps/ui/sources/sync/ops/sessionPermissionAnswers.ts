@@ -1,25 +1,15 @@
-import { getAgentBehavior, isBundledAgentId } from '@/agents/catalog/catalog';
 import { getPermissionFooterCopy } from '@/agents/catalog/permissionUiCopy';
 import { parseParenIdentifier } from "@happier-dev/session-core/tools";
-import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol';
+import type { NativePermissionChoiceAnswerV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionPermissionResponseParams } from '@/sync/ops/sessions';
 
-/**
- * The three answers every surface may give one pending Session permission
- * request: the Session UI's primary footer decisions and the plugin UI Host API
- * (`respondToSessionPermission`) both go through this one owner, so an answer
- * means the same provider decision wherever the user gave it.
- *
- * Richer footer-only grants (all edits, shell sub-command rules, exec-policy
- * amendments, stop) stay with the footer; they are not part of this shared
- * vocabulary.
- */
+/** Legacy vocabulary retained only for stored requests. */
 export type SessionPermissionAnswer = 'allowOnce' | 'allowForSession' | 'deny';
 
 /**
- * How the live Agent expects an answer to be expressed. `codexDecision` answers
+ * Historical answer encoding. `codexDecision` answers
  * carry an explicit provider decision; `standard` answers express a session
  * allowance as a tool rule (optionally as provider permission updates). An Agent
  * that declares no known prompt protocol (`unavailable`) can only be refused.
@@ -29,22 +19,47 @@ export type SessionPermissionAnswerPolicy = Readonly<{
     usePermissionUpdates: boolean;
 }>;
 
-type SessionPermissionBehavior = ReturnType<typeof getAgentBehavior>['permissions'];
+type SessionPermissionBehavior = Readonly<{
+    promptProtocol?: 'claude' | 'codexDecision';
+    footer?: Readonly<{
+        usePermissionUpdates?: boolean;
+        forceReadOnlyAfterStop?: boolean;
+        supportsExecPolicyAmendment?: boolean;
+        stopHandling?: 'denyOnly' | 'denyAndAbortRun';
+    }>;
+}>;
 
 /**
- * The owning Agent's permission behavior, read on the machine that owns the
- * Session: an installed Agent's descriptor is a per-machine fact, so projected
- * external behavior requires an owning machine and otherwise fails closed.
+ * Frozen predecessor interpretation for occurrences stored without native offers.
  */
 export function resolveSessionPermissionBehavior(input: Readonly<{
     agentId: string | null;
     metadata: unknown;
     accountScope: ServerAccountScope | null | undefined;
 }>): SessionPermissionBehavior | undefined {
-    const owningMachineId = resolveSessionMachineId(input.metadata);
-    return input.agentId && (isBundledAgentId(input.agentId) || owningMachineId !== null)
-        ? getAgentBehavior(input.agentId, owningMachineId, input.accountScope).permissions
-        : undefined;
+    // C6: old occurrences did not save their policy. Freeze their
+    // predecessor interpretation here so removing live declarations cannot
+    // reinterpret retained requests. Native offers bypass this reader entirely.
+    if (input.agentId === 'claude') return { promptProtocol: 'claude', footer: {
+        usePermissionUpdates: true, forceReadOnlyAfterStop: true,
+        supportsExecPolicyAmendment: false, stopHandling: 'denyAndAbortRun',
+    } };
+    if (input.agentId === 'codex') return { promptProtocol: 'codexDecision', footer: {
+        usePermissionUpdates: false, forceReadOnlyAfterStop: false,
+        supportsExecPolicyAmendment: true, stopHandling: 'denyOnly',
+    } };
+    // The predecessor bundled defaults are frozen here, never read from live declarations.
+    switch (input.agentId) {
+        case 'cursor': case 'opencode': case 'antigravity': case 'gemini':
+        case 'grok': case 'auggie': case 'qwen': case 'kimi': case 'kilo':
+        case 'kiro': case 'devin': case 'fx': case 'droid': case 'codebuddy':
+        case 'pi': case 'ohMyPi': case 'copilot': case 'coderabbit': case 'deepsec':
+            return { promptProtocol: 'codexDecision', footer: {
+                usePermissionUpdates: false, forceReadOnlyAfterStop: false,
+                supportsExecPolicyAmendment: false, stopHandling: 'denyAndAbortRun',
+            } };
+    }
+    return undefined;
 }
 
 export function resolveSessionPermissionAnswerPolicy(input: Readonly<{
@@ -95,18 +110,27 @@ export function resolveSessionPermissionAnswers(input: Readonly<{
         : ['allowOnce', 'deny'];
 }
 
-export type AnswerSessionPermissionInput = Readonly<{
+type PermissionAnswerDelivery = Readonly<{
     requestId: string;
     turnId?: string;
+    respondToPermission(params: SessionPermissionResponseParams<'answers'>): Promise<void>;
+}>;
+
+export type AnswerSessionPermissionInput = PermissionAnswerDelivery & (Readonly<{
+    nativeChoice: NativePermissionChoiceAnswerV1;
+}> | Readonly<{
     source?: string;
     toolName: string;
     answer: SessionPermissionAnswer;
     policy: SessionPermissionAnswerPolicy;
-    /** The source owns delivery and scope; this owner retains provider decision policy. */
-    respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void>;
-}>;
+}>);
 
 export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void> {
+    if ('nativeChoice' in input) {
+        await input.respondToPermission({ id: input.requestId,
+            ...(input.turnId !== undefined ? { turnId: input.turnId } : {}), nativeChoice: input.nativeChoice });
+        return;
+    }
     if (input.answer === 'allowForSession' && !supportsSessionPermissionPersistence(input.source)) {
         throw Object.assign(new Error('Permission answer is unavailable for this request'), { code: 'permission_answer_unavailable' });
     }

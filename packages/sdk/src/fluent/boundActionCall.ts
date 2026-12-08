@@ -1,20 +1,7 @@
-import { PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-
 import type { PublicActionId, PublicActionInputById } from '../actions/generated.js';
+import { getPublicActionInputSchema, isPublicActionSpec, loadSdkActionSpec } from '../actions/loadPublicActionSpec.js';
 import { HappierActionError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
-
-type PublicActionInputParser = Readonly<{
-  safeParse(value: unknown):
-    | Readonly<{ success: true; data: unknown }>
-    | Readonly<{ success: false; error: Readonly<{
-        issues: readonly Readonly<{ path: readonly PropertyKey[]; code: string }>[];
-      }> }>;
-}>;
-
-// This dynamic lookup consumes the parser contract, not the union of every
-// Action's Zod internals. The public generic below preserves caller correlation.
-const PUBLIC_ACTION_INPUT_PARSERS: Readonly<Record<PublicActionId, PublicActionInputParser>> = PUBLIC_ACTION_INPUT_SCHEMAS;
 
 /**
  * Physical routing and cancellation for a fluent handle's internal
@@ -36,15 +23,24 @@ export function correspondenceOptions(
  * Action its own public input schema. Type-level omission cannot constrain
  * plain JavaScript, so an unknown or host-only field fails here — with the
  * daemon's own `invalid_parameters` vocabulary — instead of travelling inside
- * a sealed request body. This adds no SDK schema: `PUBLIC_ACTION_INPUT_SCHEMAS`
- * is the same Protocol projection the executor's `api` surface validates with.
+ * a sealed request body. This adds no SDK schema: the family-lazy loader reads
+ * the same Protocol projection the executor's `api` surface validates with.
  */
-export function bindPublicActionInput<K extends PublicActionId>(
+export async function bindPublicActionInput<K extends PublicActionId>(
   actionId: K,
   input: PublicActionInputById[K],
   requestId?: string,
-): PublicActionInputById[K] {
-  const parsed = PUBLIC_ACTION_INPUT_PARSERS[actionId].safeParse(input);
+): Promise<PublicActionInputById[K]> {
+  const spec = await loadSdkActionSpec(actionId);
+  if (!isPublicActionSpec(spec)) {
+    throw new HappierActionError(
+      'invalid_parameters',
+      `The ${actionId} input is not valid on the public Happier API surface.`,
+      undefined,
+      requestId,
+    );
+  }
+  const parsed = getPublicActionInputSchema(spec).safeParse(input);
   // The action id selects the matching schema above, but TypeScript cannot
   // retain that correlation across the generated Action-map union.
   if (parsed.success) return parsed.data as PublicActionInputById[K];

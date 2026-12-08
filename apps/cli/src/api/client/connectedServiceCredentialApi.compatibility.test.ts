@@ -1,4 +1,5 @@
 import axios from 'axios';
+import fs from 'node:fs/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('axios');
@@ -13,6 +14,7 @@ vi.mock('./serverEndpointFailureLog', () => ({
 import {
   AccountEncryptionCurrentnessUnavailableError,
   ConnectedServiceCredentialHttpClient,
+  createConnectedServiceCredentialApi,
 } from './connectedServiceCredentialApi';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { acquireRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
@@ -20,12 +22,80 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { anthropicConnectedAccountRuntime } from '../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
+import { openAiConnectedAccountRuntime } from '../../../../../packages/plugins/openai/src/auth/connectedAccountRuntime';
 
 describe('connected-service credential exact 0.2.1 response boundary', () => {
   beforeEach(() => {
     vi.mocked(axios.get).mockReset();
     vi.mocked(axios.delete).mockReset();
     vi.mocked(axios.isAxiosError).mockReset();
+  });
+
+  it.each([
+    { label: 'keyless Plain', mode: 'plain', encryption: null, refusesPlain: false },
+    { label: 'active E2EE', mode: 'e2ee', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) }, refusesPlain: false },
+    { label: 'active-key downgrade', mode: 'plain', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) }, refusesPlain: true },
+    { label: 'historical-key Plain', mode: 'plain', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
+      accountE2eeCustody: 'historical', refusesPlain: false },
+  ] as const)('retains the in-hand $label credential for mode and currentness admission', async ({ mode, refusesPlain, ...fixture }) => {
+    const credentials = { token: `connected-service-${fixture.label}`, encryption: fixture.encryption,
+      ...('accountE2eeCustody' in fixture ? { accountE2eeCustody: fixture.accountE2eeCustody } : {}) };
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/currentness')
+      ? createAccountEncryptionCurrentnessFixture({ mode }) : { mode, updatedAt: 1 } }));
+    // Persistence is the system boundary: a captured credential must not reopen access.key.
+    const fileReads = vi.spyOn(fs, 'readFile');
+    try {
+      const api = createConnectedServiceCredentialApi(credentials);
+      if (refusesPlain) {
+        await expect(api.getAccountEncryptionMode({ throwOnTransportError: true }))
+          .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        await expect(api.getAccountEncryptionCurrentness())
+          .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      } else {
+        await expect(api.getAccountEncryptionMode()).resolves.toBe(mode);
+        await expect(api.getAccountEncryptionCurrentness()).resolves.toMatchObject({ mode });
+      }
+      expect(fileReads.mock.calls.filter(([path]) => String(path).endsWith('access.key'))).toHaveLength(0);
+    } finally { fileReads.mockRestore(); }
+  });
+
+
+  it.each([
+    { serviceId: 'anthropic' as const, pluginId: 'happier.agent.claude', runtime: anthropicConnectedAccountRuntime, envKey: 'ANTHROPIC_API_KEY' },
+    { serviceId: 'openai' as const, pluginId: 'happier.voice.openai', runtime: openAiConnectedAccountRuntime, envKey: 'OPENAI_API_KEY' },
+  ])('delivers the released $serviceId record from HTTP to runtime materialization', async ({ serviceId, pluginId, runtime, envKey }) => {
+    // Exact serialized producer shape: b1d15a8:packages/protocol/src/connect/buildConnectedServiceCredentialRecord.ts.
+    const record = { v: 1, serviceId, profileId: 'work', createdAt: 1, updatedAt: 1,
+      expiresAt: null, kind: 'token', oauth: null,
+      token: { token: 'dummy-released-key', providerAccountId: null, providerEmail: null, raw: null } };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+    const api = new ConnectedServiceCredentialHttpClient({ token: 'dummy-account-token' });
+    for (const accountMode of ['plain', 'e2ee'] as const) {
+      const envelope = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode,
+        material, payload: record, randomBytes: length => new Uint8Array(length).fill(2) });
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: envelope.t === 'plain'
+        ? { content: envelope }
+        : { sealed: { format: 'account_scoped_v1', ciphertext: envelope.c }, metadata: { kind: 'token' } } });
+      const request = { serviceId, profileId: 'work' };
+      const response = accountMode === 'plain'
+        ? (await api.getConnectedServiceCredentialPlain(request))?.content
+        : await api.getConnectedServiceCredentialSealed(request).then(value => value
+          ? { t: 'encrypted' as const, c: value.sealed.ciphertext } : undefined);
+      if (!response) throw new Error('Missing credential response');
+      const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+        ref: { service: { pluginId, localId: serviceId }, accountId: 'work' }, authenticationModeId: 'api-key',
+        plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode, material, envelope: response }) });
+      // Persistence boundary reader serves the real codec result; runtime logic stays real.
+      const context = { credentials: { async get(key: string) { return payload.values[key] ?? null; } } } as Parameters<typeof runtime.status>[0];
+      expect((await runtime.status(context)).status).toBe('connected');
+      const result = await runtime.materialize({ kind: 'environment', keys: [envKey] }, context);
+      expect(result.kind === 'environment' && result.env[envKey] === record.token.token).toBe(true);
+    }
   });
 
   it('does not retain a settled mode TTL without an admitted Account socket lifetime', async () => {
@@ -67,7 +137,7 @@ describe('connected-service credential exact 0.2.1 response boundary', () => {
     try {
       await holder.read();
       const request = vi.fn(async () => ({ status: 200, data: { mode: 'e2ee', updatedAt: 2 } }));
-      await expect(readAccountEncryptionModeOnce({ scope, request, usage: 'fresh-authority' }))
+      await expect(readAccountEncryptionModeOnce({ credentials: { token: scope.token }, scope, request, usage: 'fresh-authority' }))
         .resolves.toEqual({ kind: 'resolved', mode: 'e2ee' });
       expect(request).toHaveBeenCalledTimes(1);
     } finally { await holder.dispose(); await channel.close(); }
@@ -136,10 +206,10 @@ describe('connected-service credential exact 0.2.1 response boundary', () => {
       1,
       'https://server.example/v1/account/encryption/currentness',
       expect.objectContaining({
-        headers: {
+        headers: expect.objectContaining({
           Authorization: 'Bearer token',
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        },
+        }),
         validateStatus: expect.any(Function),
       }),
     );

@@ -14,7 +14,11 @@ import {
     PluginContributionIdentityV1Schema,
     PluginIdSchema,
 } from '@happier-dev/plugin-sdk/manifest';
-import { PluginWebhookEndpointIdV1JsonSchema } from '@happier-dev/plugin-sdk/webhooks';
+import {
+    PluginWebhookEndpointIdV1JsonSchema,
+    PluginWebhookEndpointSetupV1ProtocolSchema,
+    PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
+} from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     MAX_CONVERSATION_CONNECTION_ID_ASCII_BYTES,
@@ -26,7 +30,6 @@ import {
 } from '../identity.js';
 import { ConversationJsonValueV1ProtocolSchema } from '../json.js';
 import { ConversationQualifiedConnectedAccountRefV1ProtocolSchema } from '../provider/connection.js';
-import { ConversationMaximumObservationAgeV1ProtocolSchema } from '../provider/setup.js';
 
 /**
  * A Channels-owned authority epoch. It is advanced by this package rather
@@ -40,7 +43,6 @@ const authorityEpochV1 = defineProtocolNumber({
 });
 /** Logical connection configuration revision; physical storage CAS is private. */
 const configurationRevision = ConversationCollectionRowRevisionV1ProtocolSchema;
-const observationAgeV1 = ConversationMaximumObservationAgeV1ProtocolSchema;
 const protocolBoolean = defineProtocolUnion([
     defineProtocolLiteral(true),
     defineProtocolLiteral(false),
@@ -57,6 +59,12 @@ export function conversationConnectionWebhookSourceInstanceIdV1(
     return ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema.parse(
         `${CONVERSATION_CONNECTION_WEBHOOK_SOURCE_INSTANCE_ID_PREFIX_V1}${canonicalConnectionId}`,
     );
+}
+
+/** Recover the Channels selector from the host-stamped delivery source. */
+export function parseConversationConnectionWebhookSourceInstanceIdV1(sourceInstanceId: string): string | null {
+    const parsed = ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema.safeParse(sourceInstanceId);
+    return parsed.success ? parsed.data.slice(CONVERSATION_CONNECTION_WEBHOOK_SOURCE_INSTANCE_ID_PREFIX_V1.length) : null;
 }
 
 /** @internal Relative-only Channels-owned webhook source-instance derivation. */
@@ -144,13 +152,6 @@ export const ConversationConnectionWebhookTargetMaterializationV1ProtocolSchema 
         materializationId: defineProtocolString({ minLength: 1, maxLength: 256 }),
     }, { policy: 'closed' });
 
-/** @internal The one endpoint setup arm owned by present-user connection creation. */
-export const ConversationConnectionWebhookEndpointEnsureSetupV1ProtocolSchema =
-    defineProtocolObject({
-        kind: defineProtocolLiteral('accountEndpointV1'),
-        credential: defineProtocolLiteral('serverGenerated'),
-    }, { policy: 'closed' });
-
 const targetedContributionSelectionV1 = PluginTargetedContributionSelectionV1Schema;
 
 const conversationConnectionMutationResultV1 = defineProtocolObject({
@@ -169,7 +170,7 @@ const conversationConnectionEndpointRequiredResultV1 = defineProtocolObject({
     webhookContribution: PluginContributionIdentityV1Schema,
     targetMaterialization: ConversationConnectionWebhookTargetMaterializationV1ProtocolSchema,
     sourceInstanceId: ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema,
-    webhookEndpointSetup: ConversationConnectionWebhookEndpointEnsureSetupV1ProtocolSchema,
+    webhookEndpointSetup: PluginWebhookEndpointSetupV1ProtocolSchema,
     webhookEndpointIdempotencyKey:
         ConversationConnectionWebhookEndpointEnsureIdempotencyKeyV1ProtocolSchema,
 }, { policy: 'closed' });
@@ -240,19 +241,22 @@ const conversationConnectionDeleteResultV1 = defineProtocolObject({
 /**
  * The create contract for every selectable transport. Durable-push endpoint
  * authority remains entirely inside the generic host Action: the mounted UI
- * may relay only the strict endpoint id returned by that Action, never a raw
- * URL, secret, source identity, or ensure identity.
+ * may relay the strict endpoint id and the one-time registration credential.
+ * The callback URL and endpoint authority are resolved by the host.
  */
+const endpointContinuationV1 = defineProtocolObject({
+    connectionId: ConversationConnectionIdV1ProtocolSchema,
+    webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
+    registrationSecret: defineProtocolString({ minLength: 1 }).optional(),
+}, { policy: 'closed' });
+
 const conversationConnectionCreateInputV1 = defineProtocolObject({
     providerSelection: targetedContributionSelectionV1,
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionCreateSelectableTransportV1ProtocolSchema,
-    maximumObservationAgeMs: observationAgeV1,
-    endpointContinuation: defineProtocolObject({
-        connectionId: ConversationConnectionIdV1ProtocolSchema,
-        webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
-    }, { policy: 'closed' }).optional(),
+    installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
+    endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });
 
 /**
@@ -265,7 +269,7 @@ export type ConversationConnectionCreateInputV1 = ReturnType<
     typeof ConversationConnectionCreateInputV1Schema.parse
 >;
 export const ConversationConnectionCreateInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionCreateInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionCreateInputV1Schema.jsonSchema)();
 
 /**
  * A transfer selects a newly admitted provider contribution and setup contract
@@ -279,40 +283,59 @@ export const ConversationConnectionCreateInputV1JsonSchema: PluginJsonSchema =
 export const ConversationConnectionTransferInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     expectedRevision: configurationRevision,
-    expectedAuthorityEpoch: authorityEpochV1,
     providerSelection: targetedContributionSelectionV1,
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionSelectableTransportV1ProtocolSchema,
-    endpointContinuation: defineProtocolObject({
-        connectionId: ConversationConnectionIdV1ProtocolSchema,
-        webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
-    }, { policy: 'closed' }).optional(),
+    installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
+    endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });
 export type ConversationConnectionTransferInputV1 = ReturnType<
     typeof ConversationConnectionTransferInputV1Schema.parse
 >;
 export const ConversationConnectionTransferInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionTransferInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionTransferInputV1Schema.jsonSchema)();
 
 export const ConversationConnectionUpdateInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     expectedRevision: configurationRevision,
     enabled: protocolBoolean,
-    maximumObservationAgeMs: observationAgeV1,
 }, { policy: 'closed' });
 export type ConversationConnectionUpdateInputV1 = ReturnType<
     typeof ConversationConnectionUpdateInputV1Schema.parse
 >;
 export const ConversationConnectionUpdateInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionUpdateInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionUpdateInputV1Schema.jsonSchema)();
 
 export const ConversationConnectionUpdateResultV1Schema = conversationConnectionMutationResultV1;
 export type ConversationConnectionUpdateResultV1 = ReturnType<
     typeof ConversationConnectionUpdateResultV1Schema.parse
 >;
 export const ConversationConnectionUpdateResultV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionUpdateResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionUpdateResultV1Schema.jsonSchema)();
+
+/** Dismisses one current connection notice without changing transport progress. */
+export const ConversationStreamNoticeDismissInputV1Schema = defineProtocolObject({
+    connectionId: ConversationConnectionIdV1ProtocolSchema,
+    expectedRevision: configurationRevision,
+}, { policy: 'closed' });
+export type ConversationStreamNoticeDismissInputV1 = ReturnType<
+    typeof ConversationStreamNoticeDismissInputV1Schema.parse
+>;
+export const ConversationStreamNoticeDismissInputV1JsonSchema: PluginJsonSchema =
+    /* @__PURE__ */ (() => ConversationStreamNoticeDismissInputV1Schema.jsonSchema)();
+
+export const ConversationStreamNoticeDismissResultV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('noticeDismissed'),
+    connectionId: ConversationConnectionIdV1ProtocolSchema,
+    revision: configurationRevision,
+    authorityEpoch: authorityEpochV1,
+}, { policy: 'closed' });
+export type ConversationStreamNoticeDismissResultV1 = ReturnType<
+    typeof ConversationStreamNoticeDismissResultV1Schema.parse
+>;
+export const ConversationStreamNoticeDismissResultV1JsonSchema: PluginJsonSchema =
+    /* @__PURE__ */ (() => ConversationStreamNoticeDismissResultV1Schema.jsonSchema)();
 
 export const ConversationConnectionDeleteInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
@@ -322,21 +345,21 @@ export type ConversationConnectionDeleteInputV1 = ReturnType<
     typeof ConversationConnectionDeleteInputV1Schema.parse
 >;
 export const ConversationConnectionDeleteInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionDeleteInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionDeleteInputV1Schema.jsonSchema)();
 
 export const ConversationConnectionDeleteResultV1Schema = conversationConnectionDeleteResultV1;
 export type ConversationConnectionDeleteResultV1 = ReturnType<
     typeof ConversationConnectionDeleteResultV1Schema.parse
 >;
 export const ConversationConnectionDeleteResultV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionDeleteResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionDeleteResultV1Schema.jsonSchema)();
 
 export const ConversationConnectionCreateResultV1Schema = conversationConnectionCreateResultV1;
 export type ConversationConnectionCreateResultV1 = ReturnType<
     typeof ConversationConnectionCreateResultV1Schema.parse
 >;
 export const ConversationConnectionCreateResultV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionCreateResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionCreateResultV1Schema.jsonSchema)();
 
 export type ConversationConnectionWebhookEndpointSetupRequiredResultV1 = Extract<
     ConversationConnectionCreateResultV1,
@@ -353,4 +376,4 @@ export type ConversationConnectionTransferResultV1 = ReturnType<
     typeof ConversationConnectionTransferResultV1Schema.parse
 >;
 export const ConversationConnectionTransferResultV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionTransferResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionTransferResultV1Schema.jsonSchema)();

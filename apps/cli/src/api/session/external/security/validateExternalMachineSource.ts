@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import {
   admitCallerChosenExternalSessionSourceFields,
@@ -90,7 +89,7 @@ export async function validateExternalMachineSource(params: Readonly<{
   const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue({
     declaration: resolved.declaration,
     requestedSource: resolved.source,
-    agentSettings: getActiveAccountSettingsSnapshot()?.settings,
+    agentSettings: resolved.configuredAgentSettings,
     activeServerId: configuration.activeServerId,
   });
   if (!ungoverned.ok) refuseCallerChosenSourceField(ungoverned.field);
@@ -100,7 +99,7 @@ export async function validateExternalMachineSource(params: Readonly<{
     declaration: resolved.declaration,
     requestedSource: resolved.source,
     canonicalSource: validated.source,
-    agentSettings: getActiveAccountSettingsSnapshot()?.settings,
+    agentSettings: resolved.configuredAgentSettings,
     activeServerId: configuration.activeServerId,
     canonicalize: async (candidate) => {
       // The requested source can itself be the declaration's authorized

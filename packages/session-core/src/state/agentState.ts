@@ -1,13 +1,17 @@
 import { z } from "zod/mini";
 import * as zMini from "zod/mini";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionPermissionAnsweringClientCategoryV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { SessionPermissionAnsweringClientCategoryV1Schema, NativePermissionChoiceAvailabilityV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAnswerV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentationStateV1Schema } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
+import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
+import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 
 const AgentStateObjectSchema = z.looseObject({
+    nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
+    workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
     // Protocol-owned schemas use Zod Mini, whose composition helpers live on the namespace.
     [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: zMini.optional(CurrentSessionPresentationStateV1Schema),
     controlledByUser: z.nullish(z.boolean()),
@@ -19,6 +23,9 @@ const AgentStateObjectSchema = z.looseObject({
         canDetach: z.nullish(z.boolean()),
     })),
     requests: z.nullish(z.record(z.string(), z.object({
+        nativeChoices: z.optional(NativePermissionChoicesV1Schema),
+        nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
+        requesterAccountId: z.catch(z.optional(z.string()), undefined),
         tool: z.string(),
         kind: z.optional(z.string()),
         source: z.optional(z.string()),
@@ -38,6 +45,9 @@ const AgentStateObjectSchema = z.looseObject({
         mcpTool: zMini.catch(zMini.optional(ResolvedMcpToolIdentityV1Schema), undefined),
     }))),
     completedRequests: z.nullish(z.record(z.string(), z.looseObject({
+        nativeChoices: z.optional(NativePermissionChoicesV1Schema),
+        nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
+        nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
         tool: z.string(),
         kind: z.optional(z.string()),
         source: z.optional(z.string()),

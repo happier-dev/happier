@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { renderHook, standardCleanup, createDeferred, createMachineFixture, createSessionAccessFixture } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup, createDeferred, createMachineFixture, createSessionAccessFixture } from '@/dev/testkit';
 import { createSessionListQuerySourceHarness, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -14,7 +15,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getSessionName, getSessionWorkContext } from '@/utils/sessions/sessionUtils';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readableSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -22,8 +23,12 @@ import { selectSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
-import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
+import { SelectionList } from '@/components/ui/selectionList';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -31,7 +36,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 
 let boundary: SessionListQuerySourceHarness;
 beforeEach(async () => { boundary = await createSessionListQuerySourceHarness(); });
-afterEach(async () => { standardCleanup(); await boundary.dispose(); });
+afterEach(async () => { setScreenSharingPrivacyActive(false); await standardCleanup(); await boundary.dispose(); });
 const user = (id: string) => ({ id, firstName: id, lastName: null, avatar: null, username: id, bio: null, status: 'none', publicKey: null });
 async function captureHome(serverId: string) {
     const hook = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
@@ -40,6 +45,212 @@ async function captureHome(serverId: string) {
 }
 
 describe('Discussion Invite source composition', () => {
+    it('keeps the chosen directory person named after clearing search, within the captured Home', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/search', { body: { users: [{ ...user('person'), firstName: 'Ada', username: 'ada' }], nextCursor: null } });
+        function People({ lifetime }: Readonly<{ lifetime: typeof accountLifetime }>) {
+            const [chosen, setChosen] = React.useState<readonly Readonly<{ kind: 'account'; accountId: string }>[]>([]);
+            const [query, setQuery] = React.useState('ada');
+            const who = useExecutableParticipantSections({ accountLifetime: lifetime, enabled: true,
+                sessionsContext: 'Reviewer', onChoose: () => undefined,
+                people: { title: 'People', chosen: chosen.map(ref => presentSharePrincipal({ ref })),
+                    onChoose: ref => { setChosen([ref]); setQuery(''); } } });
+            return <SelectionList testID="chosen-people" inputValue={query} onChangeInputValue={setQuery}
+                rootStep={{ id: 'people', inputPlaceholder: 'Find people', sections: who.peopleSection ? [who.peopleSection] : [] }}
+                onSelect={() => undefined} onRequestClose={() => undefined} />;
+        }
+        const screen = await renderScreen(<People lifetime={accountLifetime} />);
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-person-person')).not.toBeNull());
+        await screen.pressByTestIdAsync('discussion-invite-person-person');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('@ada'));
+        expect(screen.getTextContent()).not.toContain(t('accountDisplay.unnamed'));
+        expect(boundary.http.requests.filter(request => request.path.startsWith('/v1/user/profiles'))).toHaveLength(0);
+        const otherLifetime = await captureHome(boundary.serverIds[0]!);
+        await screen.update(<People lifetime={otherLifetime} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('accountDisplay.unnamed')));
+        expect(screen.getTextContent()).not.toContain('@ada');
+        await screen.unmount();
+    });
+    it.each(['selected', 'unselected'] as const)('loads an uncached Session title from the candidate query for both its picker and sent mention on a %s Home', async (selection) => {
+        const home = boundary.serverIds[1]!;
+        const lifetime = await captureHome(home);
+        if (selection === 'unselected') {
+            await boundary.http.selectHomes([boundary.serverIds[0]!]);
+            const { isConcurrentOrdinarySessionListHome } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+            await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(home)).toBe(false));
+        }
+        const recentActivityAt = Date.now() - 180_000;
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id: 'uncached-reviewer',
+            // The wire record carries no separate activity stamp; list rows fall back to creation time.
+            createdAt: recentActivityAt,
+            metadata: { name: 'Review the opening plan', path: '/shared-folder', host: 'review-box' } });
+        boundary.http.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({
+            sessions: [{ ...record, viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: record.id })) }],
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        }) });
+        expect(selectSessionDisplayNameSource(storage.getState(), record.id, home)).toBeNull();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { executeDiscussionActionInAccountContext } = await import('@/sync/api/discussions/discussionActions');
+        const { DiscussionCandidatesListResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            const outcome = await executeDiscussionActionInAccountContext(account, 'available', {
+                actionId: 'discussion.candidates.list', input: { source: 'sessions' },
+                context: { surface: 'ui', serverId: home },
+            });
+            expect(outcome).not.toMatchObject({ ok: false });
+            const result = DiscussionCandidatesListResultV1Schema.parse(outcome);
+            expect(result.candidates).toContainEqual(expect.objectContaining({ kind: 'session',
+                selection: { kind: 'session', session: { serverId: home, sessionId: record.id } } }));
+            const { readComposerSessionSuggestionDisplay } = await import('@/sync/domains/input/suggestionSession');
+            const { discussionSessionLabel } = await import('./discussionSessionLabel');
+            const display = readComposerSessionSuggestionDisplay({ serverId: home, sessionId: record.id });
+            expect(display?.title).toBe('Review the opening plan');
+            const { getSuggestions } = await import('@/components/autocomplete/suggestions');
+            const suggestions = await getSuggestions(null, '@session:', { kinds: ['session'],
+                catalogs: { sessions: display ? [display] : [] }, signal: new AbortController().signal });
+            expect(suggestions[0]?.label).toBe('Review the opening plan');
+            expect(suggestions[0]?.description).toContain(formatRelativeTimeShort(recentActivityAt, Date.now()));
+            expect(suggestions[0]?.description).toContain('review-box');
+            expect(discussionSessionLabel(selectSessionDisplayNameSource(storage.getState(), record.id, home)))
+                .toBe('Review the opening plan');
+            expect(lifetime.isCurrent()).toBe(true);
+            expect(boundary.http.requests.filter(request => request.serverId === home && request.path === '/v2/sessions/query')).toHaveLength(1);
+        } finally { account.dispose(); }
+    });
+    it('projects Bot identity from the one Session inventory and regroups promotion without another read', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.http.answer(home, '/v1/share-principals', { body: { items: [], nextCursor: null } });
+        const records = [
+            createPlainSessionCurrentProjectionRecordFixture({ id: 'release-bot', metadata: { host: 'laptop', path: '/work', bot: { kind: 'bot' } } }),
+            createPlainSessionCurrentProjectionRecordFixture({ id: 'review-session' }),
+        ].map(record => ({ ...record, viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: record.id })) }));
+        boundary.http.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: records,
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
+        const choose = vi.fn();
+        const hook = await renderHook(() => ({
+            candidates: useDiscussionInviteCandidates({ accountLifetime, availability: 'available', enabled: true }),
+            picker: useExecutableParticipantSections({ accountLifetime, enabled: true, sessionsContext: 'Reviewer', onChoose: choose }),
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().picker.sessions.status).toBe('ready'));
+        const groups = () => hook.getCurrent().picker.sections.filter(section => section.id !== 'agents-models');
+        expect(groups().map(section => [section.id, section.options.map(option => option.id)]))
+            .toEqual([['agents-sessions', ['session:review-session']], ['agents-bots', ['session:release-bot']]]);
+        const findCandidate = (id: string) => hook.getCurrent().candidates.candidates.find(candidate =>
+            candidate.kind === 'session' && candidate.selection.session.sessionId === id);
+        const bot = findCandidate('release-bot');
+        expect(bot).toMatchObject({ kind: 'session', bot: true,
+            selection: { kind: 'session', session: { serverId: home, sessionId: 'release-bot' } } });
+        const botOption = groups()[1]!.options[0]!;
+        expect(botOption.titleAccessory).toBeDefined();
+        await act(async () => botOption.onSelect?.());
+        expect(choose).toHaveBeenCalledWith({ kind: 'session', session: { serverId: home, sessionId: 'release-bot' } });
+        const reads = () => boundary.http.requests.filter(request => request.serverId === home
+            && (request.path === '/v2/sessions/query' || request.path.startsWith('/v2/sessions/'))).length;
+        expect(boundary.http.requests.filter(request => request.serverId === home && request.path === '/v2/sessions/query')).toHaveLength(1);
+        const beforeReads = reads();
+        const beforeCandidates = hook.getCurrent().candidates.candidates;
+        const row = storage.getState().sessionListRowsByServerId[home]!['review-session']!;
+        await act(async () => storage.setState(state => ({ sessionListRowsByServerId: {
+            ...state.sessionListRowsByServerId, [home]: { ...state.sessionListRowsByServerId[home],
+                'review-session': { ...row, metadata: { ...row.metadata!, bot: { kind: 'bot' } } } },
+        } })));
+        expect(groups().find(section => section.id === 'agents-sessions')).toBeUndefined();
+        expect(groups()[0]?.options.map(option => option.id).sort()).toEqual(['session:release-bot', 'session:review-session']);
+        expect(findCandidate('release-bot')).toBe(bot);
+        expect(hook.getCurrent().candidates.candidates).not.toBe(beforeCandidates);
+        await act(async () => storage.setState(state => ({ sessionListRowsByServerId: {
+            ...state.sessionListRowsByServerId, [home]: { ...state.sessionListRowsByServerId[home], 'review-session': row },
+        } })));
+        expect(groups().map(section => section.id)).toEqual(['agents-sessions', 'agents-bots']);
+        expect(reads()).toBe(beforeReads);
+        await act(async () => {
+            storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [home]: ['private'] } });
+            storage.getState().setSessionTagAssignmentsOptimistic(home, 'release-bot', ['private']);
+            setScreenSharingPrivacyActive(true);
+        });
+        expect(groups().flatMap(group => group.options.map(option => option.id))).toEqual(['session:review-session']);
+        await act(async () => setScreenSharingPrivacyActive(false));
+        expect(groups().flatMap(group => group.options.map(option => option.id))).toContain('session:release-bot');
+        await hook.unmount();
+    });
+
+    it('updates participant readiness from exact-Home presence while equal heartbeats stay quiet', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        const foreign = await captureHome(boundary.serverIds[0]!);
+        boundary.http.answer(home, '/v1/share-principals', { body: { items: [], nextCursor: null } });
+        const now = Date.now();
+        await publishMachineInventoryForTest(accountLifetime.scope, [createMachineFixture({ id: 'run-host', active: true, activeAt: now })]);
+        await publishMachineInventoryForTest(foreign.scope, [createMachineFixture({ id: 'run-host', active: true, activeAt: now })]);
+        let renders = 0;
+        const onChoose = vi.fn();
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useExecutableParticipantSections({ accountLifetime, enabled: true, sessionsContext: 'Reviewer', onChoose });
+        });
+        const row = () => hook.getCurrent().sections.flatMap(section => section.options).find(option => option.id === 'model:run-host');
+        await vi.waitFor(() => expect(row()?.readiness).toMatchObject({ status: 'ready' }));
+        const baseline = renders;
+        try {
+            await act(async () => {
+                for (let tick = 1; tick <= 10; tick += 1) storage.getState().applyMachineActivityUpdates([
+                    { id: 'run-host', active: true, activeAt: now + tick },
+                ], { sourceServerId: home, sourceAccountId: accountLifetime.scope.accountId });
+                recordMachineRequestFailed({ ...foreign.scope, machineId: 'run-host' });
+            });
+            expect(renders).toBe(baseline);
+            expect(row()?.readiness).toMatchObject({ status: 'ready' });
+            await act(async () => recordMachineRequestFailed({ ...accountLifetime.scope, machineId: 'run-host' }));
+            expect(row()?.readiness).toMatchObject({ status: 'offline' });
+            await act(async () => clearMachineRequestReachabilityForTest());
+            expect(row()?.readiness).toMatchObject({ status: 'ready' });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            const expiredAt = now + 100_000;
+            vi.setSystemTime(expiredAt);
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: 'run-host', active: false, activeAt: now + 10 }],
+                    { sourceServerId: home, sourceAccountId: accountLifetime.scope.accountId });
+                storage.getState().applyMachineActivityUpdates([{ id: 'run-host', active: true, activeAt: expiredAt }],
+                    { sourceServerId: foreign.scope.serverId, sourceAccountId: foreign.scope.accountId });
+            });
+            expect(row()?.readiness).toMatchObject({ status: 'offline' });
+        } finally { vi.useRealTimers(); clearMachineRequestReachabilityForTest(); }
+    });
+
+    it.each(['codex', 'test.vendor/reviewer'])('indexes the published Session catalog for %s on the selected Run machine', async agentId => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.http.answer(home, '/v1/share-principals', { body: { items: [], nextCursor: null } });
+        const { buildSessionModelsSeedRequest } = await import('@/sync/domains/models/sessionModelsSeed');
+        const seed = buildSessionModelsSeedRequest({ agentId, currentTargetKey: 'catalog-target', preflightTargetKey: 'catalog-target',
+            preflightModels: { availableModels: [{ id: 'gpt-review', name: 'GPT review' }], supportsFreeform: false },
+            currentModelId: 'gpt-review', hasCuratedStaticModels: false, updatedAt: 1 });
+        if (!seed) throw new Error('Expected the model catalog producer to accept its matching target');
+        boundary.setRows(home, ['prior-agent']);
+        const session = createSessionFixture({ id: 'prior-agent', serverId: home, encryptionMode: 'plain',
+            seq: 2, metadataVersion: 2, metadataLayoutVersion: 1,
+            metadata: parseDecryptedSessionMetadata({ v: 1, agentPresentation: { agentId } }, 1),
+            ownerMetadataView: { machineId: 'old-host', path: '/work', host: 'old-host' },
+            composerOptionsInput: { sessionModelsV1: { v: 1, ...seed } },
+            access: createSessionAccessFixture('owner') });
+        await publishMachineInventoryForTest(accountLifetime.scope, [
+            createMachineFixture({ id: 'old-host', active: false, activeAt: 0 }),
+            createMachineFixture({ id: 'run-host', active: true, activeAt: Date.now() }),
+        ]);
+        const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
+            preferredMachineId: 'run-host', query: 'GPT review', sessionsContext: 'Reviewer', onChoose: vi.fn() }));
+        const row = () => hook.getCurrent().sections.flatMap(section => section.options)
+            .find(option => option.id === `model:run-host:${agentId}`);
+        await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
+        await act(async () => storage.getState().applySessions([session]));
+        await vi.waitFor(() => expect(row()?.readiness).toMatchObject({ status: 'ready' }));
+        expect(row()?.searchText).toContain('GPT review');
+    });
+
     it('omits retired model targets and puts scoped available Machines before retained unavailable setup choices', async () => {
         const home = boundary.serverIds[1]!;
         const accountLifetime = await captureHome(home);
@@ -66,6 +277,7 @@ describe('Discussion Invite source composition', () => {
                 sessionsContext: 'Reviewer', onChoose: vi.fn() }));
             const options = () => hook.getCurrent().sections.find(section => section.id === 'agents-models')?.options ?? [];
             const ids = ['model:y-ready', 'model:z-ready', 'model:a-offline', 'model:b-unknown', 'model:c-failed'];
+            await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
             expect(options().map(option => option.id)).toEqual(ids);
             expect(options().map(option => option.readiness && 'status' in option.readiness ? option.readiness.status : null))
                 .toEqual(['ready', 'ready', 'offline', 'unknown', 'offline']);
@@ -77,12 +289,77 @@ describe('Discussion Invite source composition', () => {
         }
     });
 
+    it('says once, at the top of Who answers, that nothing of the viewer\'s can answer while none of their Machines is ready', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        const machine = (id: string, overrides: Parameters<typeof createMachineFixture>[0] = {}) => createMachineFixture({
+            id, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: id }, ...overrides,
+        });
+        // The listed Sessions run on machine-1 (the Session fixture's Machine).
+        const offline = [machine('machine-1', { active: false, activeAt: 0 }), machine('build-box', { active: false, activeAt: 0 })];
+        withdrawMachinePresenceForScope(accountLifetime.scope);
+        captureMachinePresenceObservation(accountLifetime.scope)(offline.map(row => row.id));
+        try {
+            storage.setState({ machineListByServerId: { [home]: offline } });
+            const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
+                sessionsContext: 'Reviewer', onChoose: vi.fn() }));
+            const models = () => hook.getCurrent().sections.find(section => section.id === 'agents-models')?.options ?? [];
+            const statusRows = () => hook.getCurrent().sections.flatMap(section => section.options)
+                .filter(option => option.testID === 'discussion-invite-sessions-unavailable');
+            await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
+            await vi.waitFor(() => expect(hook.getCurrent().sections.find(section => section.id === 'agents-sessions')?.options
+                .some(option => option.id.startsWith('session:'))).toBe(true));
+            // One line, first in the list of new reviewers, and not a choice; each row keeps its own cause.
+            expect(statusRows()).toHaveLength(1);
+            expect(models()[0]).toMatchObject({ testID: 'discussion-invite-sessions-unavailable',
+                label: t('session.collaboration.discussion.secondOpinion.nothingCanAnswer'), disabled: true });
+            expect(models().slice(1).map(option => option.subtitle))
+                .toEqual(models().slice(1).map(() => t('session.collaboration.readiness.cause.machineOffline')));
+            // A Machine of theirs coming back is something that can answer: the line goes.
+            await act(async () => { storage.setState({ machineListByServerId: { [home]: [offline[0]!, machine('build-box')] } }); });
+            expect(statusRows()).toHaveLength(0);
+        } finally {
+            clearMachineRequestReachabilityForTest();
+        }
+    });
+    it('says nothing of the viewer\'s can answer, and how to add a Machine, once their loaded Machine list is empty', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        boundary.setRows(home, []);
+        const statusRows = (hook: { getCurrent: () => ReturnType<typeof useExecutableParticipantSections> }) => hook.getCurrent().sections
+            .flatMap(section => section.options).filter(option => option.testID === 'discussion-invite-sessions-unavailable');
+        // A list that has not loaded is unknown, never "nothing can answer".
+        storage.setState({ machineListByServerId: { [home]: null } });
+        const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
+            sessionsContext: 'Reviewer', onChoose: vi.fn() }));
+        await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
+        expect(statusRows(hook)).toHaveLength(0);
+        expect(hook.getCurrent().offersAgents).toBe(true);
+        // Loaded and empty: one line that leads to adding a Machine, and the search stops promising agents.
+        await act(async () => { storage.setState({ machineListByServerId: { [home]: [] } }); });
+        await vi.waitFor(() => expect(statusRows(hook)).toHaveLength(1));
+        expect(statusRows(hook)[0]).toMatchObject({
+            label: t('session.collaboration.discussion.secondOpinion.nothingCanAnswer'),
+            subtitle: t('addFlows.addMachineDescription') });
+        expect(statusRows(hook)[0]!.disabled).not.toBe(true);
+        expect(typeof statusRows(hook)[0]!.onSelect).toBe('function');
+        expect(hook.getCurrent().offersAgents).toBe(false);
+        // A status line alone is not a list of Sessions: no "how they answer" note above it.
+        expect(hook.getCurrent().sections.find(section => section.id === 'agents-sessions')?.rightAccessory).toBeUndefined();
+    });
     it('projects encrypted title readability from the exact Home title owner and tracks unlock without label heuristics', async () => {
         const [focusedHome, home] = boundary.serverIds as [string, string, string];
         const accountLifetime = await captureHome(home);
         boundary.setRows(home, ['same-id', 'readable']);
         boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
-        const hook = await renderHook(() => useDiscussionInviteCandidates({ accountLifetime, availability: 'available', enabled: true }));
+        let candidatePublications = 0;
+        const hook = await renderHook(() => {
+            const source = useDiscussionInviteCandidates({ accountLifetime, availability: 'available', enabled: true });
+            React.useEffect(() => { candidatePublications += 1; }, [source.candidates]);
+            return source;
+        });
         await vi.waitFor(() => expect(hook.getCurrent().candidates.filter(candidate => candidate.kind === 'session')).toHaveLength(2));
         const readable = createSessionFixture({ id: 'readable', serverId: home, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
             encryptedContentAvailability: 'ready', metadata: parseDecryptedSessionMetadata({ v: 1 }, 1),
@@ -111,16 +388,24 @@ describe('Discussion Invite source composition', () => {
         expect(readableSessionDisplayTitle(lockedSource)).toBeNull();
         expect(lockedCandidate).toMatchObject({ label: sessionDisplayTitle(lockedSource), titleReadable: false });
         const lockedLabel = sessionDisplayTitle(lockedSource)!;
-        await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
-            'same-id': { ...state.sessions['same-id']!, metadata: { name: 'Changed other Home', host: 'other', path: '/other' } },
-        } })); });
+        const publicationsBeforeForeignUpdate = candidatePublications;
+        for (let update = 0; update < 10; update += 1) {
+            await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
+                'same-id': { ...state.sessions['same-id']!, metadata: { name: 'Changed other Home', host: 'other', path: '/other' } },
+            } })); });
+        }
         expect(hook.getCurrent().candidates).toBe(candidates);
+        expect(candidatePublications).toBe(publicationsBeforeForeignUpdate);
         await act(async () => { storage.setState(state => ({ sessionListRowsByServerId: {
             ...state.sessionListRowsByServerId, [home]: { ...state.sessionListRowsByServerId[home],
                 'same-id': buildSessionListRenderableFromSession({ ...locked, encryptedContentAvailability: 'ready',
                     metadata: parseDecryptedSessionMetadata({ v: 1, summary: { text: lockedLabel, updatedAt: 1 } }, 1) }),
             },
         } })); });
+        expect(hook.getCurrent().candidates).not.toBe(candidates);
+        expect(candidatePublications).toBe(publicationsBeforeForeignUpdate + 1);
+        expect(hook.getCurrent().candidates.find(candidate => candidate.key === readableCandidate?.key)).toBe(readableCandidate);
+        expect(hook.getCurrent().candidates.find(candidate => candidate.key === lockedCandidate?.key)).not.toBe(lockedCandidate);
         // A readable title may deliberately have the same words as the locked label.
         expect(hook.getCurrent().candidates.find(candidate => candidate.kind === 'session' && candidate.selection.session.sessionId === 'same-id'))
             .toMatchObject({ key: lockedCandidate?.key, label: lockedLabel, titleReadable: true });
@@ -142,6 +427,7 @@ describe('Discussion Invite source composition', () => {
         const choose = vi.fn();
         const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
             modelOptions: [selected], sessionsContext: 'Answers with its own setup', onChoose: choose }));
+        await vi.waitFor(() => expect(hook.getCurrent().sessions.status).toBe('ready'));
         const option = hook.getCurrent().sections.flatMap(section => section.kind === 'static' ? section.options : [])
             .find(option => option.id === 'model:offline-target');
         expect(option).toMatchObject({ readiness: { status: 'offline', machineId: 'offline-target' }, repair: null });
@@ -165,6 +451,7 @@ describe('Discussion Invite source composition', () => {
         await vi.waitFor(() => expect(hook.getCurrent().sections.flatMap(section => section.kind === 'static' ? section.options : [])
             .some(option => option.id === 'session:same-id')).toBe(true));
         const session = createSessionFixture({ id: 'same-id', serverId: home, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+            meaningfulActivityAt: Date.now() - 180_000,
             metadata: parseDecryptedSessionMetadata({ v: 1, agentPresentation: { agentId: 'codex' } }, 1),
             ownerMetadataView: { name: 'Release review', host: 'review-box', path: '/release' } });
         const row = buildSessionListRenderableFromSession(session);
@@ -180,6 +467,7 @@ describe('Discussion Invite source composition', () => {
         expect(option.label).toBe('Release review');
         expect(option.subtitle).toContain('Codex');
         expect(option.subtitle).toContain('review-box');
+        expect(option.subtitle).toContain(formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now()));
         // How a session takes part is said once, beside the section title, not repeated on every row.
         expect(option.subtitle).not.toContain('Answers with its own setup');
         // The row leads with the Agent's own mark, the identity its byline names, not a generic robot.
@@ -197,9 +485,12 @@ describe('Discussion Invite source composition', () => {
         } })); });
         const unnamedOption = hook.getCurrent().sections.flatMap(section => section.kind === 'static' ? section.options : [])
             .find(option => option.id === 'session:same-id')!;
-        expect(unnamedOption.subtitle).toContain(formatAsOfTime(activityAt));
+        expect(unnamedOption.subtitle).toContain(formatRelativeTimeShort(activityAt, Date.now()));
         expect(unnamedOption.subtitle).not.toContain('review-box');
-        expect((unnamedOption.icon as React.ReactElement<{ name?: string }>).props.name).toBe('robot');
+        // Without a recorded Agent it keeps the Sessions list's own neutral mark (the catalog identity icon with no Agent).
+        const unnamedIcon = unnamedOption.icon as React.ReactElement<{ agentId?: string | null }>;
+        expect(unnamedIcon.type).toBe(SessionAgentCatalogIdentityIcon);
+        expect(unnamedIcon.props.agentId).toBe('');
     });
     it('uses captured-Home people paging and the real existing Session roster without borrowing the focused Home', async () => {
         const [homeA, homeB] = boundary.serverIds as [string, string, string];
@@ -298,12 +589,15 @@ describe('Discussion Invite source composition', () => {
             return { accountLifetime, hook };
         };
 
-        it('shows a terminal first-page refusal on the settling applied Home and retries exactly that request', async () => {
+        it.each([
+            { status: 400, reason: 'invalid_query' },
+            { status: 200, reason: 'response' },
+        ])('shows a terminal first-page HTTP $status failure on the settling applied Home and retries exactly that request', async ({ status, reason }) => {
             const home = boundary.focusedHome();
             const accountLifetime = await captureHome(home);
             boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
             const gate = createDeferred<void>();
-            boundary.http.answer(home, '/v2/sessions/query', { status: 400, body: {}, respondAfter: gate.promise });
+            boundary.http.answer(home, '/v2/sessions/query', { status, body: {}, respondAfter: gate.promise });
             const hook = await renderHook(() => ({
                 ...useExecutableParticipantSections({ accountLifetime, enabled: true,
                     sessionsContext: 'Reviewer', onChoose: vi.fn() }),
@@ -319,7 +613,7 @@ describe('Discussion Invite source composition', () => {
             expect(hook.getCurrent().settlingHome).toBe(home);
             await act(async () => gate.resolve());
             await vi.waitFor(() => expect(hook.getCurrent().sessions.state).toMatchObject({
-                phase: 'error', failureReason: 'invalid_query', failedOperation: 'replace', appliedQueryKey: null,
+                phase: 'error', failureReason: reason, failedOperation: 'replace', appliedQueryKey: null,
             }));
             expect(find(hook.getCurrent().sections, 'discussion-invite-sessions-loading')).toBeUndefined();
             const retry = find(hook.getCurrent().sections, 'discussion-invite-sessions-retry');
@@ -334,7 +628,7 @@ describe('Discussion Invite source composition', () => {
 
             await act(async () => { boundary.socket(home).connect(); });
             await vi.waitFor(() => expect(storage.getState().socketStatus).toBe('connected'));
-            boundary.http.answer(home, '/v2/sessions/query', { body: SessionListQueryResponseV1Schema.parse({
+            boundary.http.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({
                 sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id: 'recovered-terminal' }),
                     viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: 'recovered-terminal' })) }],
                 nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,

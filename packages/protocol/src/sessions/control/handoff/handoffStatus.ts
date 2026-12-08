@@ -1,10 +1,52 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import {
   SessionHandoffRecoveryActionSchema,
   SessionHandoffTransportStrategySchema,
 } from './handoffTypes.js';
+
+/** A failed tracked handoff may carry the source's confirmed stop. */
+export const SessionHandoffSourceStoppedV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session_handoff_source_stopped'),
+}));
+
+const claudeTranscriptLookupCodes = [
+  'transcript_missing', 'root_mismatch', 'permission_denied', 'not_directory',
+  'not_regular_file', 'invalid_session_id', 'lookup_failed',
+] as const;
+const claudeTranscriptPathKinds = ['claude_projects_dir', 'session_dir', 'transcript_file'] as const;
+
+// Closed vocabulary for Claude's transcript export refusal. The filesystem
+// lookup and bundle exporter use the inferred code and path-kind types.
+export const ClaudeHandoffExportDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.enum([...claudeTranscriptLookupCodes, 'working_directory_missing']),
+  details: z.strictObject({
+    pathKind: z.enum([...claudeTranscriptPathKinds, 'linked_source_root']),
+  }),
+}));
+export type ClaudeHandoffExportDiagnosticV1 = z.infer<typeof ClaudeHandoffExportDiagnosticV1Schema>;
+
+export const ClaudeHandoffTargetImportDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.enum([...claudeTranscriptLookupCodes, 'transcript_content_mismatch', 'transcript_identity_changed']),
+  details: z.strictObject({
+    pathKind: z.enum(claudeTranscriptPathKinds),
+  }),
+}));
+export type ClaudeHandoffTargetImportDiagnosticV1 = z.infer<typeof ClaudeHandoffTargetImportDiagnosticV1Schema>;
+
+export const SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE = 'source_export_failed' as const;
+export const SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE = 'target_identity_conflict' as const;
+
+export const SessionHandoffSourceExportFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  diagnostics: z.array(ClaudeHandoffExportDiagnosticV1Schema),
+  handoffRecovery: z.optional(SessionHandoffSourceStoppedV1Schema),
+}));
+
+export const SessionHandoffTargetImportFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  diagnostics: z.array(ClaudeHandoffTargetImportDiagnosticV1Schema),
+  handoffRecovery: z.optional(SessionHandoffSourceStoppedV1Schema),
+}));
 
 const MAX_HANDOFF_ID_LENGTH = 256;
 const MAX_JOB_ID_LENGTH = 256;
@@ -16,7 +58,7 @@ const MAX_RECOVERY_ACTIONS = 50;
 export const SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH = 2_000;
 
 export const SessionHandoffPrepareTargetFailureCodeSchema = lazyZodSchema(() => z.enum([
-  'target_identity_conflict',
+  SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE,
   'agent_version_unsupported',
   'existing_session_state_unavailable',
   'existing_session_state_unsupported',

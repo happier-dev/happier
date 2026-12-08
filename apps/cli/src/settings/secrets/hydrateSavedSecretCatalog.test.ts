@@ -2,6 +2,7 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import {
   AccountSettingsSchema,
+  AIBackendProfileSchema,
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
   encryptSecretStringV1,
   FeaturesResponseSchema,
@@ -23,7 +24,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
-import { refreshSavedSecretCatalogForOperation } from "./hydrateSavedSecretCatalog";
+import { refreshSavedSecretCatalogForOperation, refreshSavedSecretCatalogAdmissionForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperationOwner from './hydrateSavedSecretCatalog';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -33,10 +34,12 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { sameProviderConnectionsCatalogAuthority } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
+import { resolveLaunchProfileSavedSecretEnvironment } from '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 
-vi.mock('axios', () => ({
-  default: { get: vi.fn(), post: vi.fn() },
-}));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), { get: vi.fn(), post: vi.fn() }) };
+});
 
 const persistenceMocks = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
@@ -47,6 +50,37 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 describe('Saved Secret catalog hydration', () => {
+  it('captures reference revisions from metadata without acquiring Secret material', async () => {
+    const token = 'reference-only-token';
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+    const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot,
+      serverHttpBaseUrl: 'https://reference-home.example', isCurrent: async () => true });
+    const ref = 'happier:shared-secret:v1:reference-key';
+    const entry = { ref, source: 'shared_resource', relationship: 'owner', name: 'Reference key', kind: 'token',
+      revision: 7, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } };
+    let resources: unknown[] = [entry];
+    vi.mocked(axios.get).mockImplementation(async url => {
+      expect(url).toBe('https://reference-home.example/v1/account/saved-secrets/resources');
+      return { status: 200, data: { resources } };
+    });
+    expect(await savedSecretOperationOwner.captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
+      references: [ref], operationContext: context })).toEqual({ referencedSavedSecretIds: [ref],
+        savedSecretRevisions: [{ resourceId: 'reference-key', expectedRevision: 7 }] });
+    expect(context.readSnapshot()?.savedSecretResources).toBeUndefined();
+    expect(await savedSecretOperationOwner.captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
+      references: [ref], selectedSecrets: [{ ref, resourceRevision: 6 }], operationContext: context })).toMatchObject({
+      savedSecretRevisions: [{ resourceId: 'reference-key', expectedRevision: 6 }],
+    });
+    for (const unavailable of [[], [{ ...entry, capabilities: { ...entry.capabilities, use: false } }],
+      [{ ...entry, materialStatus: 'temporarily_unavailable' }]]) {
+      resources = unavailable;
+      await expect(savedSecretOperationOwner.captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
+        references: [ref], operationContext: context })).rejects.toMatchObject({ reason: 'reference_unavailable', reference: ref });
+    }
+  });
+
   it('retains one captured holder across source observations and in-flight catalog commits', async () => {
     const token = 'captured-source-token';
     const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({ preferredLanguage: 'en' }), rawSettings: { preferredLanguage: 'en' },
@@ -72,7 +106,10 @@ describe('Saved Secret catalog hydration', () => {
     source = { ...source, loadedAtMs: 5, profileCatalog: profiles };
     expect(context.readSnapshot()).toMatchObject({ settingsVersion: 2, rawSettings: refreshed.rawSettings,
       settings: { preferredLanguage: 'fr' }, profileCatalog: profiles, promptLibraryCatalog: privateCatalog });
-    expect(await context.replaceAccountSettings(initial)).toBe(false);
+    // FIN F2: an older same-scope observation is ignored, not a refusal.
+    const retained = context.readSnapshot();
+    expect(await context.replaceAccountSettings(initial)).toBe(true);
+    expect(context.readSnapshot()).toBe(retained);
     const unavailable = { status: 'unavailable' as const, reason: 'forbidden' as const };
     source = { ...source, promptLibraryCatalog: unavailable };
     expect(context.readSnapshot()?.promptLibraryCatalog).toBe(unavailable);
@@ -89,7 +126,7 @@ describe('Saved Secret catalog hydration', () => {
     expect(context.readSnapshot()?.mcpServerCatalog).toBe(mcpCatalog);
     expect(mcpObservations).toEqual([mcpCatalog]);
     expect(await context.commitMcpCatalog({ ...mcpCatalog, revision: 7 })).toBe(false);
-    expect(await context.commitAcpCatalog({ catalog: { ...acpCatalog, revision: 7 } })).toBe(false);
+    expect(await context.commitAcpCatalog({ catalog: { ...acpCatalog, revision: 7 } })).toBeNull();
     unsubscribe();
     source = { ...source, scopeKey: 'foreign-account' };
     expect(context.readSnapshot()).toBeNull();
@@ -151,6 +188,10 @@ describe('Saved Secret catalog hydration', () => {
     expect(await context.commitConnectedAccountCatalog({ key: 'configurations', catalog: { ...reobserved, revision: 8 } })).toBe(true);
     expect(context.readSnapshot()?.connectedConfigurationCatalog).not.toHaveProperty('cleanup');
     current = false;
+    // A finite catalog read may publish its admitted result. A fresh authority
+    // acquisition retires this context before subsequent work can use it.
+    expect(await context.commitConnectedAccountCatalog({ key: 'configurations', catalog: { ...catalog, revision: 8 } })).toBe(true);
+    expect(await context.isCurrent()).toBe(false);
     expect(await context.commitConnectedAccountCatalog({ key: 'configurations', catalog: { ...catalog, revision: 8 } })).toBe(false);
     expect(context.readSnapshot()).toBeNull();
     expect(axios.post).not.toHaveBeenCalled();
@@ -212,7 +253,7 @@ describe('Saved Secret catalog hydration', () => {
       credentials: { token: bobToken, encryption: hasKey ? { type: 'dataKey', machineKey, publicKey } : null },
       snapshot: { ...alice, settings: AccountSettingsSchema.parse({}), scopeKey }, serverHttpBaseUrl: 'https://bob-home.example', isCurrent: async () => true,
     });
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [{
+    const material = {
       resourceId, encryptionMode: mode,
       entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Bob token', kind: 'token',
         ownerAccountId: 'bob', revision: 3, materialStatus: 'ready',
@@ -224,11 +265,14 @@ describe('Saved Secret catalog hydration', () => {
           randomBytes: (length) => new Uint8Array(length).fill(12),
           content: { v: 1, name: 'Bob token', kind: 'token', value: 'bob-private-material' } }),
       recipientEnvelope: mode === 'plain' ? null : {
-        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey: publicKey,
+        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey,
           randomBytes: (length) => new Uint8Array(length).fill(13) })).toString('base64'),
         recipientContentPublicKeyFingerprint: 'bob-content-fingerprint',
       },
-    }] } });
+    };
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: {
+      resources: String(url).endsWith('/resources') ? [material.entry] : [material],
+    } }));
     const refresh = refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
       references: [{ ref, revision: 3 }], operationContext: context });
     if (mode === 'e2ee' && !hasKey) {
@@ -323,7 +367,7 @@ describe('Saved Secret catalog hydration', () => {
       recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(secret) });
     if (!resourceDataKey) throw new Error('unreadable_owner_envelope');
     expect(openSavedSecretResourceStoredContentV1({ resourceId: encrypted.resourceId, mode: 'e2ee',
-      storedContent: encrypted.storedContent, resourceDataKey })?.value).toBe('private-fixture');
+      storedContent: encrypted.storedContent, resourceDataKey })).toMatchObject({ v: 1, value: 'private-fixture' });
     expect(() => prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'e2ee',
       referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).toThrow();
     expect(() => prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain', accountId: 'other-account',
@@ -418,7 +462,7 @@ describe('Saved Secret catalog hydration', () => {
     expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
   });
 
-  it.each([true, false, null])('hydrates Home-authorized material with Teams enabled=%s', async (teamsEnabled) => {
+  it('hydrates material authorized by the Home resource owner', async () => {
     const token = 'account-token';
     const resourceId = 'resource-1';
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
@@ -469,7 +513,7 @@ describe('Saved Secret catalog hydration', () => {
       },
     });
 
-    await hydrateSavedSecretCatalog({ token, serverFeatures: teamsEnabled === null ? null : serverFeatures(teamsEnabled, false) });
+    await hydrateSavedSecretCatalog({ token });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
@@ -522,7 +566,7 @@ describe('Saved Secret catalog hydration', () => {
       },
     });
 
-    await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+    await hydrateSavedSecretCatalog({ token });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
@@ -598,7 +642,7 @@ describe('Saved Secret catalog hydration', () => {
       },
     });
 
-    const hydrated = await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+    const hydrated = await hydrateSavedSecretCatalog({ token });
 
     expect(hydrated.resources.map((resource) => resource.resourceId)).toEqual([resourceId]);
     const snapshot = getActiveAccountSettingsSnapshot();
@@ -696,7 +740,7 @@ describe('Saved Secret catalog hydration', () => {
       },
     });
 
-    await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+    await hydrateSavedSecretCatalog({ token });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
@@ -744,7 +788,7 @@ describe('Saved Secret catalog hydration', () => {
     });
     vi.mocked(axios.get).mockRejectedValue(new Error('network unavailable'));
 
-    await expect(hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) }))
+    await expect(hydrateSavedSecretCatalog({ token }))
       .rejects.toThrow('network unavailable');
 
     const snapshot = getActiveAccountSettingsSnapshot();
@@ -782,7 +826,7 @@ describe('Saved Secret catalog hydration', () => {
     });
     vi.mocked(axios.get).mockRejectedValue(new Error('observer gap'));
 
-    await expect(hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) }))
+    await expect(hydrateSavedSecretCatalog({ token }))
       .rejects.toThrow('observer gap');
 
     const snapshot = getActiveAccountSettingsSnapshot();
@@ -835,7 +879,6 @@ describe('Saved Secret catalog hydration', () => {
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
     const hydrated = await hydrateSavedSecretCatalog({
       token,
-      serverFeatures: serverFeatures(false, true),
     });
 
     expect(hydrated).toEqual({ resources: [], state: 'ready' });
@@ -850,6 +893,67 @@ describe('Saved Secret catalog hydration', () => {
       source: 'personal',
     });
   });
+
+  it.each([
+    ['revoked', false], ['granted', false], ['rotated', false], ['optional', false],
+    ['revoked', true], ['rotated', true],
+  ] as const)(
+    'admits a persisted Profile through the real current catalog: %s (requester=%s)', async (state, requester) => {
+      const token = 'profile-admission-test-token';
+      const resourceId = 'profile-admission-resource';
+      const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+      const profile = { ...AIBackendProfileSchema.parse({ id: 'profile-admission', name: 'Profile admission',
+        envVarRequirements: [{ name: 'PROFILE_SECRET', kind: 'secret', required: state !== 'optional' }] }),
+        profileRecordRevision: 1, secretBindings: { PROFILE_SECRET: ref } };
+      const resource = (revision: number) => ({ resourceId, ownerAccountId: 'owner-account',
+        displayName: 'Admission fixture', kind: 'token' as const, encryptionMode: 'plain' as const,
+        revision, materialStatus: 'ready' as const, storedContent: sealSavedSecretResourceStoredContentV1({
+          resourceId, mode: 'plain', content: { v: 1, name: 'Admission fixture', kind: 'token', value: `fixture-revision-${revision}` },
+        }) });
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({
+        profiles: [profile], secretBindingsByProfileId: { [profile.id]: { PROFILE_SECRET: ref } },
+      }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+        scopeKey: resolveAccountSettingsScopeKeyForToken(token), savedSecretCatalogState: 'ready', savedSecretResources: [resource(1)] });
+      persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
+      const current = state === 'revoked' || state === 'optional' ? [] : [resource(state === 'rotated' ? 2 : 1)];
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: current.map(row => ({
+        resourceId: row.resourceId,
+        entry: { ref, source: 'shared_resource', ownerAccountId: row.ownerAccountId, name: row.displayName,
+          kind: row.kind, revision: row.revision, materialStatus: row.materialStatus,
+          relationship: 'recipient', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        encryptionMode: row.encryptionMode, storedContent: row.storedContent, recipientEnvelope: null,
+      })) } });
+      const snapshot = getActiveAccountSettingsSnapshot()!;
+      const operationContext = requester ? createInvocationSavedSecretOperationContextV1({
+        credentials: { token, encryption: null }, snapshot,
+        serverHttpBaseUrl: 'https://requester-profile.example', isCurrent: async () => true,
+      }) : undefined;
+      if (requester) {
+        setActiveAccountSettingsSnapshot({ ...snapshot, settings: AccountSettingsSchema.parse({}),
+          scopeKey: 'unrelated-custodian', savedSecretResources: [] });
+      }
+      const ambient = getActiveAccountSettingsSnapshot();
+      const input = { profile, accountSettings: snapshot.settings, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+        savedSecretResources: snapshot.savedSecretResources, foregroundSatisfiedSecretRequirementNames: [],
+        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token), operationContext, secretSources: undefined };
+      const launch = Promise.resolve().then(() => resolveLaunchProfileSavedSecretEnvironment(input));
+      if (state === 'revoked') {
+        await expect(launch).rejects.toMatchObject({ reason: 'reference_forbidden', requirementName: 'PROFILE_SECRET' });
+      } else {
+        await expect(launch).resolves.toEqual(state === 'optional' ? {} : { PROFILE_SECRET: `fixture-revision-${state === 'rotated' ? 2 : 1}` });
+      }
+      // One current authorization read per launch; refusal never creates a Session or retries.
+      expect(axios.get).toHaveBeenCalledTimes(1);
+      // Material authorization comes from that response, without an unrelated feature request.
+      expect(fetch).not.toHaveBeenCalled();
+      expect(axios.post).not.toHaveBeenCalled();
+      if (requester) {
+        expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toBe('https://requester-profile.example/v1/account/saved-secrets/resources/materials');
+        expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
+        expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
+      }
+    },
+  );
 
   it('refreshes shared references at operation admission so a missed invalidation cannot use revoked material', async () => {
     const token = 'account-token';
@@ -889,11 +993,65 @@ describe('Saved Secret catalog hydration', () => {
       expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
       secretReferenceOverlay: overlay,
     })).rejects.toMatchObject({
-      reason: 'reference_stale',
+      reason: 'reference_forbidden',
       reference: ref,
     });
 
     expect(axios.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('acquires only the selected reference batch at operation admission and keeps unselected material', async () => {
+    const token = 'account-token';
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const plainRow = (resourceId: string, revision: number, value: string) => ({
+      resourceId, ownerAccountId: 'owner-account', displayName: resourceId, kind: 'apiKey' as const,
+      encryptionMode: 'plain' as const, revision, materialStatus: 'ready' as const,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: resourceId, kind: 'apiKey', value } }),
+    });
+    const homeRow = (resourceId: string, revision: number, value: string) => {
+      const row = plainRow(resourceId, revision, value);
+      return { resourceId, encryptionMode: 'plain', storedContent: row.storedContent, recipientEnvelope: null,
+        entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId }),
+          source: 'shared_resource', relationship: 'recipient', name: resourceId, kind: 'apiKey',
+          ownerAccountId: 'owner-account', revision, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } };
+    };
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey, savedSecretCatalogState: 'ready',
+      savedSecretResources: [plainRow('selected-a', 4, 'stale-a'), plainRow('unselected-c', 1, 'kept-c')] });
+    persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
+    const homeRows = [homeRow('selected-a', 5, 'fresh-a'), homeRow('selected-b', 2, 'fresh-b'), homeRow('unselected-c', 1, 'kept-c'),
+      ...Array.from({ length: 5 }, (_, index) => homeRow(`unrelated-${index}`, 1, `unrelated-${index}`))];
+    const requested: unknown[] = [];
+    vi.mocked(axios.get).mockImplementation(async (_url, config) => {
+      const selected = (config?.params as { resourceIds?: readonly string[] } | undefined)?.resourceIds;
+      requested.push(selected ?? 'all');
+      return { status: 200, data: { resources: selected ? homeRows.filter(row => selected.includes(row.resourceId)) : homeRows } };
+    });
+    const refA = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'selected-a' });
+    const refB = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'selected-b' });
+    const refC = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'unselected-c' });
+
+    const snapshot = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+      secretReferenceOverlay: { v: 1, bindings: { A: { ref: refA, revision: 5 }, B: { ref: refB, revision: 2 } } } });
+
+    expect(requested).toEqual([['selected-a', 'selected-b']]);
+    expect(snapshot.savedSecretResources?.map(resource => resource.resourceId).sort())
+      .toEqual(['selected-a', 'selected-b', 'unselected-c']);
+    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
+    expect(materializer.resolve(refA)).toMatchObject({ status: 'ready', value: 'fresh-a' });
+    expect(materializer.resolve(refB)).toMatchObject({ status: 'ready', value: 'fresh-b' });
+    expect(materializer.resolve(refC)).toMatchObject({ status: 'ready', value: 'kept-c' });
+
+    // A grant withdrawn since the last read is refused at the next acquisition of that reference.
+    homeRows.splice(homeRows.findIndex(row => row.resourceId === 'selected-b'), 1);
+    await expect(refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+      secretReferenceOverlay: { v: 1, bindings: { B: { ref: refB, revision: 2 } } } })).rejects.toMatchObject({ reference: refB });
+    expect(requested.at(-1)).toEqual(['selected-b']);
+    const after = getActiveAccountSettingsSnapshot();
+    if (!after) throw new Error('expected active Account snapshot');
+    expect(createSavedSecretMaterializerFromSnapshotV1(after).resolve(refC)).toMatchObject({ status: 'ready', value: 'kept-c' });
   });
 
   it('does not contact the shared catalog for a personal-only operation overlay', async () => {
@@ -937,11 +1095,12 @@ describe('Saved Secret catalog hydration', () => {
       scopeKey: resolveAccountSettingsScopeKeyForToken(token),
     });
 
-    const refreshed = await refreshSavedSecretCatalogForOperation({
+    const admission = await refreshSavedSecretCatalogAdmissionForOperation({
       expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
       references: [{ ref }],
     });
-
+    expect(admission.catalogRead).toBe(false);
+    const refreshed = admission.snapshot;
     expect(createSavedSecretMaterializerFromSnapshotV1(refreshed).resolve(ref)).toMatchObject({
       status: 'ready',
       value: 'exact-personal-value',
@@ -1037,6 +1196,8 @@ describe('Saved Secret catalog hydration', () => {
           storedContent: { t: 'encrypted', c: corruptedBytes.toString('base64') },
           recipientEnvelope: {
             encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+              purpose: 'saved-secret',
+              suite: 'legacy',
               dataKey: resourceDataKey,
               recipientPublicKey: accountPublicKey,
               randomBytes: (length) => new Uint8Array(length).fill(13),
@@ -1168,7 +1329,7 @@ describe('Saved Secret catalog hydration', () => {
     });
   });
 
-  it('admits a current persisted Profile shared reference without requiring an overlay revision', async () => {
+  it('admits a current persisted Profile shared reference across unrelated Settings publication without requiring an overlay revision', async () => {
     const token = 'account-token';
     const resourceId = 'resource-profile-current';
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
@@ -1191,7 +1352,11 @@ describe('Saved Secret catalog hydration', () => {
       scopeKey: resolveAccountSettingsScopeKeyForToken(token),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
-    vi.mocked(axios.get).mockResolvedValue({
+    vi.mocked(axios.get).mockImplementation(async () => {
+      const snapshot = getActiveAccountSettingsSnapshot()!;
+      setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: snapshot.settingsVersion + 1,
+        settings: AccountSettingsSchema.parse({ preferredLanguage: 'fr' }), rawSettings: { preferredLanguage: 'fr' } });
+      return {
       status: 200,
       data: {
         resources: [{
@@ -1218,6 +1383,7 @@ describe('Saved Secret catalog hydration', () => {
           recipientEnvelope: null,
         }],
       },
+      };
     });
 
     const refreshed = await refreshSavedSecretCatalogForOperation({
@@ -1227,7 +1393,15 @@ describe('Saved Secret catalog hydration', () => {
 
     expect(createSavedSecretMaterializerFromSnapshotV1(refreshed).resolve(ref))
       .toMatchObject({ status: 'ready', value: 'current-value' });
-    expect(axios.get).toHaveBeenCalledTimes(1);
+    await expect(resolveLaunchProfileSavedSecretEnvironment({
+      profile: { ...AIBackendProfileSchema.parse({ id: 'current-profile', name: 'Current',
+        envVarRequirements: [{ name: 'API_KEY', kind: 'secret', required: true }] }), secretBindings: { API_KEY: ref } },
+      accountSettings: refreshed.settings, settingsSecretsReadKeys: [], foregroundSatisfiedSecretRequirementNames: [],
+      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      secretSources: undefined,
+      isCurrent: () => { throw new Error('The admitted materializer owns lifetime'); },
+    })).resolves.toEqual({ API_KEY: 'current-value' });
+    expect(axios.get).toHaveBeenCalledTimes(2);
   });
 
   it('publishes one Account Settings snapshot per refresh, and only when the authorized catalog changed', async () => {
@@ -1271,20 +1445,29 @@ describe('Saved Secret catalog hydration', () => {
       if (!snapshot) throw new Error('expected active Account snapshot');
       return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
     };
+    const unrelatedId = 'unrelated-credential';
+    const unrelatedRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: unrelatedId });
+    const unrelatedRow = {
+      ...row, resourceId: unrelatedId, entry: { ...row.entry, ref: unrelatedRef, name: 'Unrelated API key' },
+      storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId: unrelatedId, mode: 'plain',
+        content: { v: 1, name: 'Unrelated API key', kind: 'apiKey', value: 'unrelated-value' },
+      }),
+    };
     try {
-      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
-      await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row, unrelatedRow] } });
+      await hydrateSavedSecretCatalog({ token });
       expect(publications).toHaveBeenCalledTimes(1);
       expect(resolveActive()).toMatchObject({ status: 'ready', value: 'shared-value' });
 
       // An AccountChange wake or an operation admission that observes the same
       // authorized catalog must not wake any consumer. While the Home is being
       // observed, a synchronous reader still sees the material withdrawn.
-      vi.mocked(axios.get).mockImplementation(async () => {
+      vi.mocked(axios.get).mockImplementation(async (_url, config) => {
         expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
-        return { status: 200, data: { resources: [row] } };
+        return { status: 200, data: { resources: config?.params?.resourceIds ? [row] : [row, unrelatedRow] } };
       });
-      await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+      await hydrateSavedSecretCatalog({ token });
       await refreshSavedSecretCatalogForOperation({
         expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
         references: [{ ref }],
@@ -1295,29 +1478,31 @@ describe('Saved Secret catalog hydration', () => {
 
       // A real revocation is published once.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
-      await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+      await hydrateSavedSecretCatalog({ token, resourceIds: [resourceId] });
       expect(publications).toHaveBeenCalledTimes(2);
       expect(resolveActive().status).not.toBe('ready');
+      expect(createSavedSecretMaterializerFromSnapshotV1(getActiveAccountSettingsSnapshot()!).resolve(unrelatedRef))
+        .toMatchObject({ status: 'ready', value: 'unrelated-value' });
 
       // A lost observation withdraws and publishes once; repeating it changes nothing.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
-      await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+      await hydrateSavedSecretCatalog({ token });
       expect(publications).toHaveBeenCalledTimes(3);
       vi.mocked(axios.get).mockResolvedValue({ status: 503, data: {} });
-      await expect(hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) }))
+      await expect(hydrateSavedSecretCatalog({ token }))
         .rejects.toThrow('saved_secret_catalog_http_503');
       expect(publications).toHaveBeenCalledTimes(4);
       expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
-      await expect(hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) }))
+      await expect(hydrateSavedSecretCatalog({ token }))
         .rejects.toThrow('saved_secret_catalog_http_503');
       expect(publications).toHaveBeenCalledTimes(4);
 
       // A malformed Home answer also ends the refresh with the withdrawn state published.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
-      await hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) });
+      await hydrateSavedSecretCatalog({ token });
       expect(publications).toHaveBeenCalledTimes(5);
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: 'malformed' } });
-      await expect(hydrateSavedSecretCatalog({ token, serverFeatures: serverFeatures(true) }))
+      await expect(hydrateSavedSecretCatalog({ token }))
         .rejects.toThrow();
       expect(publications).toHaveBeenCalledTimes(6);
       expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });

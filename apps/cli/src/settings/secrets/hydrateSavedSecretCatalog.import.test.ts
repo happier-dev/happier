@@ -3,6 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import {
+  ManagedMachinePresetContentV1Schema,
+  openManagedMachinePresetContentV1,
+  openManagedMachinePresetRecipientProjectionV1,
+  projectManagedMachinePresetForRecipientV1,
+  sealManagedMachinePresetContentV1,
+} from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -26,6 +36,9 @@ import { REMOTE_HOST_ROWS_ROUTE_V1, REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, RemoteHo
   sealRemoteHostCatalogContentV1, openRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NOTIFICATION_CHANNELS_CIPHER_KIND_V1, NotificationChannelCatalogRecordV1Schema,
   sealNotificationChannelCatalogContentV1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import tweetnacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -35,9 +48,33 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalo
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperations from './hydrateSavedSecretCatalog';
+import * as savedSecretCatalogAdmissions from './savedSecretCatalogRead';
+
+function publishUnrelatedAfterCatalogAdmission(when: (
+  input: Parameters<typeof savedSecretCatalogAdmissions.readSavedSecretCatalogAdmissionForOperation>[0],
+  result: Awaited<ReturnType<typeof savedSecretCatalogAdmissions.readSavedSecretCatalogAdmissionForOperation>>,
+) => boolean) {
+  const readAdmission = savedSecretCatalogAdmissions.readSavedSecretCatalogAdmissionForOperation;
+  let published = false;
+  // Only schedule publication between the real producer and its consumer;
+  // catalog hydration and every admission decision remain real.
+  vi.spyOn(savedSecretCatalogAdmissions, 'readSavedSecretCatalogAdmissionForOperation').mockImplementation(async input => {
+    const result = await readAdmission(input);
+    if (!published && when(input, result)) {
+      if (!input.operationContext) throw new Error('Expected captured import Account custody');
+      published = await input.operationContext.commitConnectedAccountCatalog({ key: 'configurations',
+        catalog: { status: 'ready', revision: 17, record: { key: 'configurations', value: { v: 1, entries: [] } } } });
+    }
+    return result;
+  });
+  return () => published;
+}
 
 // HTTP and credential persistence are process-external boundaries; all import decisions remain real.
-vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), { get: vi.fn(), post: vi.fn() }) };
+});
 const persistenceBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn() }));
 vi.mock('@/persistence', async importOriginal => ({ ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: persistenceBoundary.readStoredCredentials }));
@@ -50,13 +87,15 @@ describe('SavedSecret material-demand legacy import', () => {
     persistenceBoundary.readStoredCredentials.mockReset();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     resetActiveAccountSettingsSnapshotForTests();
     vi.unstubAllGlobals();
   });
 
   it.each([['plain', 'chat'], ['e2ee', 'chat'], ['plain', 'nonchat'], ['e2ee', 'nonchat'],
-    ['plain', 'bound-personal'], ['e2ee', 'bound-personal'], ['plain', 'mixed'], ['e2ee', 'mixed'],
-    ['plain', 'mixed-source-drift'], ['e2ee', 'mixed-source-drift']] as const)(
+    ['plain', 'bound-personal'], ['e2ee', 'bound-personal'], ['e2ee', 'opaque-e2ee'], ['e2ee', 'opaque-unavailable'], ['plain', 'mixed'], ['e2ee', 'mixed'],
+    ['plain', 'mixed-source-drift'], ['e2ee', 'mixed-source-drift'], ['plain', 'unrelated-bound-personal'],
+    ['plain', 'after-receipt-catalog']] as const)(
     'promotes original inline Voice in one full source transaction: %s %s', async (mode, origin) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'inline-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
@@ -66,7 +105,8 @@ describe('SavedSecret material-demand legacy import', () => {
       encryptedValue: encryptSecretStringV1('inline-private', deriveSettingsSecretsKeySetV1(material).writeKey,
         length => new Uint8Array(length).fill(12)) } : { _isSecretValue: true as const, value: 'inline-private' };
     const mixed = origin === 'mixed' || origin === 'mixed-source-drift';
-    const boundPersonal = origin === 'bound-personal';
+    const opaquePreset = origin === 'opaque-e2ee' || origin === 'opaque-unavailable';
+    const boundPersonal = origin === 'bound-personal' || origin === 'unrelated-bound-personal' || origin === 'after-receipt-catalog' || opaquePreset;
     const originalSecret = { id: 'custom-eleven-credential', name: 'Personal Eleven credential', kind: 'apiKey' as const,
       createdAt: 7, updatedAt: 9, encryptedValue };
     const neighborRef = 'happier:shared-secret:v1:neighbor-chat';
@@ -90,14 +130,56 @@ describe('SavedSecret material-demand legacy import', () => {
     expect(receipt.encryptedValue).toBe(encryptedValue);
     const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: 'inline-account', source: receipt.source });
     const resourceRef = `happier:shared-secret:v1:${resourceId}`;
+    const opaqueFixture = opaquePreset && material?.type === 'legacy' ? (() => {
+      const accountKey = deriveAccountMachineKeyFromRecoverySecret(material.secret);
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
+      const recipient = {
+        account: { kind: 'account' as const, accountId: 'inline-account', firstName: 'Inline', lastName: null, username: 'inline', avatarUrl: null },
+        readiness: { status: 'available' as const, contentPublicKey: Buffer.from(publicKey).toString('base64'),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+        envelopeStatus: 'missing' as const,
+      };
+      const source = sealManagedMachinePresetContentV1({ presetId: 'opaque-preset', mode: 'e2ee',
+        content: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Opaque source preset',
+          setup: { secretRefs: { v: 1, bindings: { TOKEN: { ref: originalSecret.id } } } } }),
+        recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(61) });
+      const preset = ManagedMachinePresetV1Schema.parse({ id: 'opaque-preset', homeId: 'srv_inline_home', revision: 2,
+        owner: { kind: 'account', accountId: 'inline-account' }, contentEncryptionMode: 'e2ee', content: source.content,
+        recipients: origin === 'opaque-unavailable' ? [] : source.recipients });
+      const projection = projectManagedMachinePresetForRecipientV1({ content: source.content, recipients: source.recipients,
+        recipientAccountId: 'inline-account' });
+      if (projection === null) throw new Error('fixture_missing_opaque_projection');
+      const snapshot = ManagedOpaquePresetReadV1Schema.parse({
+        machine: { id: 'managed-opaque', homeId: 'srv_inline_home', custodianAccountId: 'inline-account',
+          preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'e2ee' }, allocation: 'unsubmitted',
+          creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+          retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        presetContent: projection,
+      });
+      return { accountKey, recipient, source, preset, snapshot };
+    })() : null;
+    if (opaquePreset && !opaqueFixture) throw new Error('fixture_requires_e2ee_legacy_material');
+    const publishedAfterCatalog = origin === 'after-receipt-catalog'
+      ? publishUnrelatedAfterCatalogAdmission(input => input.references?.some(reference => reference.ref === resourceRef && reference.revision === 1) === true)
+      : undefined;
     let raw: Readonly<Record<string, unknown>> = originalRaw;
     let version = 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: raw };
+    let preparedMaterialAuthorityChecks = 0;
+    let unrelatedCatalogPublished = false;
     const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://inline-home.example',
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse(raw), rawSettings: raw, settingsVersion: 4,
-        loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) }, isCurrent: async () => true });
+        loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) },
+      isCurrent: async (): Promise<boolean> => {
+        if (preparedMaterialAuthorityChecks > 0 && --preparedMaterialAuthorityChecks === 0) {
+          unrelatedCatalogPublished = true;
+          await context.commitConnectedAccountCatalog({ key: 'configurations', catalog: { status: 'ready', revision: 7,
+            record: { key: 'configurations', value: { v: 1, entries: [] } } } });
+        }
+        return true;
+      } });
     const resources: unknown[] = [];
     if (mixed) resources.push({ resourceId: 'neighbor-chat', encryptionMode: 'plain', recipientEnvelope: null,
       storedContent: { t: 'plain', v: { v: 1, name: 'Neighbor Chat', kind: 'apiKey', value: 'neighbor-private' } },
@@ -109,7 +191,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const unexpectedReads: string[] = [];
     let historySourceChurn = false;
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
-      features: { teams: { enabled: true } }, capabilities: {} }))));
+      features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_inline_home' } } }))));
     vi.mocked(axios.get).mockImplementation(async url => {
       expect(new URL(String(url)).origin).toBe('https://inline-home.example');
       const path = new URL(String(url)).pathname;
@@ -137,15 +219,76 @@ describe('SavedSecret material-demand legacy import', () => {
       if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`) return { status: 200, data: { status: 'absent' } };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };
-      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources } };
+      if (path === '/v1/account/saved-secrets/resources/materials') {
+        if (origin === 'unrelated-bound-personal' && !unrelatedCatalogPublished && context.readSnapshot()?.profileCatalog) {
+          // Commit admission is the first authority check; preparation then
+          // observes Account authority after capturing this resource snapshot.
+          preparedMaterialAuthorityChecks = 2;
+        }
+        return { status: 200, data: { resources } };
+      }
       unexpectedReads.push(path); throw new Error(`Unexpected inline fixture read ${path}`);
     });
+    let opaqueRecipientCensusRequests = 0;
+    let promoteRequests = 0;
     vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+        expect(body).toEqual({ homeId: 'srv_inline_home', includeArchived: true });
+        return { status: 200, data: { kind: 'listed', presets: opaqueFixture ? [opaqueFixture.preset] : [] } };
+      }
+      if (path === '/v1/machines/presets/recipient-census') {
+        opaqueRecipientCensusRequests++;
+        expect(opaqueFixture).not.toBeNull();
+        expect(body).toEqual({ homeId: 'srv_inline_home', presetId: 'opaque-preset',
+          owner: { kind: 'account', accountId: 'inline-account' } });
+        return { status: 200, data: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [opaqueFixture!.recipient] } };
+      }
+      if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+        expect(body).toEqual({ homeId: 'srv_inline_home', archived: expect.any(Boolean) });
+        return { status: 200, data: { machines: body.archived || !opaqueFixture || origin === 'opaque-unavailable'
+          ? [] : [opaqueFixture.snapshot] } };
+      }
       expect(String(url)).toBe('https://inline-home.example/v1/account/saved-secrets/resources/promote');
+      promoteRequests++;
+      if (opaqueFixture) expect(raw.secrets).toEqual([originalSecret]);
       const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
       expect(mutation.resourceId).toBe(resourceId);
       if (boundPersonal) expect(mutation.personalSecretPromotions).toEqual([{ personalSecretId: originalSecret.id, resourceId }]);
       else expect(mutation.personalSecretPromotions).toBeUndefined();
+      if (opaqueFixture) {
+        expect(mutation.referenceCensus).toMatchObject({ opaquePresetReferences: {
+          presets: [{ presetId: opaqueFixture.preset.id }],
+          snapshots: origin === 'opaque-e2ee' ? [{ managedId: opaqueFixture.snapshot.machine.id, presetId: opaqueFixture.preset.id }] : [],
+        } });
+        expect(mutation.opaquePresetRewrites?.presets).toHaveLength(1);
+        expect(mutation.opaquePresetRewrites?.snapshots).toHaveLength(origin === 'opaque-e2ee' ? 1 : 0);
+        const sourceRewrite = mutation.opaquePresetRewrites?.presets[0];
+        if (!sourceRewrite) throw new Error('fixture_missing_source_preset_rewrite');
+        const openedSource = openManagedMachinePresetContentV1({ presetId: opaqueFixture.preset.id, mode: 'e2ee',
+          content: sourceRewrite.replacement.content, recipients: sourceRewrite.replacement.recipients,
+          accountId: 'inline-account', accountKey: opaqueFixture.accountKey });
+        expect(openedSource?.setup?.secretRefs?.bindings.TOKEN).toEqual({ ref: resourceRef, revision: 1 });
+        const oldDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(opaqueFixture.source.recipients[0]!.envelope.encryptedDataKey, 'base64'),
+          recipientSecretKeyOrSeed: opaqueFixture.accountKey });
+        const freshDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(sourceRewrite.replacement.recipients[0]!.envelope.encryptedDataKey, 'base64'),
+          recipientSecretKeyOrSeed: opaqueFixture.accountKey });
+        expect(freshDataKey).not.toEqual(oldDataKey);
+        if (origin === 'opaque-e2ee') {
+          const snapshotRewrite = mutation.opaquePresetRewrites?.snapshots[0];
+          if (!snapshotRewrite) throw new Error('fixture_missing_snapshot_preset_rewrite');
+          expect(snapshotRewrite.expectedContent).toEqual(opaqueFixture.snapshot.presetContent.content);
+          expect(snapshotRewrite.expectedRecipientEnvelope).toEqual(opaqueFixture.snapshot.presetContent.recipientEnvelope);
+          const openedSnapshot = openManagedMachinePresetRecipientProjectionV1({ presetId: opaqueFixture.preset.id, mode: 'e2ee',
+            projection: { content: snapshotRewrite.replacementContent, recipientEnvelope: snapshotRewrite.expectedRecipientEnvelope },
+            accountId: 'inline-account', accountKey: opaqueFixture.accountKey });
+          expect(openedSnapshot?.setup?.secretRefs?.bindings.TOKEN).toEqual({ ref: resourceRef, revision: 1 });
+        }
+        expect(JSON.stringify(mutation)).not.toContain('inline-private');
+      } else if (boundPersonal) {
+        expect(mutation.opaquePresetRewrites).toEqual({ presets: [], snapshots: [] });
+        expect(mutation.referenceCensus).toMatchObject({ opaquePresetReferences: { presets: [], snapshots: [] } });
+      } else expect(mutation.opaquePresetRewrites).toBeUndefined();
       expect(mutation.displayName).toBe(boundPersonal ? originalSecret.name : receipt.displayName);
       expect(mutation.kind).toBe(boundPersonal ? originalSecret.kind : receipt.kind);
       expect(mutation.expectedSettingsVersion).toBe(4);
@@ -184,8 +327,22 @@ describe('SavedSecret material-demand legacy import', () => {
     const refresh = () => runWithServerHttpBaseUrl('https://unrelated-home.example', () => refreshSavedSecretCatalogForOperation({
       expectedScopeKey: scopeKey, operationContext: context, refreshCatalog: true }));
     const snapshot = await refresh();
+    if (origin === 'opaque-unavailable') {
+      expect(opaqueRecipientCensusRequests).toBe(0);
+      expect(promoteRequests).toBe(0);
+      expect(applied).toHaveLength(0);
+      expect(raw).toEqual(originalRaw);
+      expect(snapshot.savedSecretLegacyImport).toEqual({ status: 'pending', reason: 'source-unavailable' });
+      return;
+    }
+    if (publishedAfterCatalog) expect(publishedAfterCatalog()).toBe(true);
     expect(unexpectedReads).toEqual([]);
     expect(applied).toHaveLength(1);
+    if (origin === 'opaque-e2ee') {
+      expect(opaqueRecipientCensusRequests).toBe(1);
+      expect(promoteRequests).toBe(1);
+    }
+    if (origin === 'unrelated-bound-personal') expect(unrelatedCatalogPublished).toBe(true);
     expect(historyObservedPromotions).not.toHaveLength(0);
     expect(historyObservedPromotions.every(count => count === 1)).toBe(true);
     expect(snapshot.savedSecretLegacyImport).toMatchObject({ status: origin === 'mixed-source-drift' ? 'pending' : 'complete' });
@@ -201,11 +358,11 @@ describe('SavedSecret material-demand legacy import', () => {
 
   it.each([['plain', 'matching', 'chat'], ['e2ee', 'matching', 'chat'], ['plain', 'different-material', 'chat'], ['e2ee', 'different-material', 'chat'],
     ['plain', 'changed-source', 'chat'], ['e2ee', 'changed-source', 'chat'], ['plain', 'use-disabled', 'chat'],
-    ['plain', 'history-source-drift', 'chat'], ['e2ee', 'history-source-drift', 'chat'],
-    ['plain', 'history-resource-absence', 'chat'], ['e2ee', 'history-resource-absence', 'chat'],
+    ['plain', 'source-changed-during-admission', 'chat'], ['e2ee', 'source-changed-during-admission', 'chat'],
+    ['plain', 'resource-withdrawn-during-admission', 'chat'], ['e2ee', 'resource-withdrawn-during-admission', 'chat'],
     ['plain', 'matching', 'nonchat'], ['e2ee', 'matching', 'nonchat'],
     ['plain', 'different-material', 'nonchat'], ['e2ee', 'different-material', 'nonchat'],
-    ['plain', 'history-resource-absence', 'nonchat'], ['e2ee', 'history-resource-absence', 'nonchat']] as const)(
+    ['plain', 'resource-withdrawn-during-admission', 'nonchat'], ['e2ee', 'resource-withdrawn-during-admission', 'nonchat']] as const)(
     'admits original inline Voice with no raw secrets only against matching owned material and source: %s %s %s', async (mode, variant, origin) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'chat-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
@@ -226,7 +383,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let currentRaw = variant === 'changed-source' ? source('newer-chat-private') : originalRaw;
     let currentVersion = variant === 'changed-source' ? 5 : 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: currentRaw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: currentRaw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: currentRaw };
     // This receipt describes the original carrier, not a synthetic personal SavedSecret record.
     const transferSource = readSavedSecretTransferSourceV1(originalRaw);
@@ -240,11 +397,12 @@ describe('SavedSecret material-demand legacy import', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
       features: { teams: { enabled: true } }, capabilities: {} }))));
     const unexpectedReads: string[] = [];
-    let historySourceDriftObserved = false;
+    let sourceDriftObserved = false;
     // A ready row with use:false is a defensive inconsistent-metadata input,
     // not the actual Home owned-Resource absence response used below.
     let resourceUse = variant !== 'use-disabled';
-    let historyUseWithdrawalObserved = false;
+    let useWithdrawalObserved = false;
+    let materialReads = 0;
     vi.mocked(axios.get).mockImplementation(async url => {
       expect(new URL(String(url)).origin).toBe('https://chat-home.example');
       const path = new URL(String(url)).pathname;
@@ -255,18 +413,6 @@ describe('SavedSecret material-demand legacy import', () => {
         updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: currentVersion, content: content() } };
-      if (path === '/v2/account/settings/history') {
-        if (variant === 'history-source-drift') {
-          currentRaw = source('newer-chat-private');
-          currentVersion = 5;
-          historySourceDriftObserved = true;
-        }
-        if (variant === 'history-resource-absence') {
-          resourceUse = false;
-          historyUseWithdrawalObserved = true;
-        }
-        return { status: 200, data: { snapshots: [] } };
-      }
       if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
         complete: true, diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } } };
       if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 3 } };
@@ -278,39 +424,60 @@ describe('SavedSecret material-demand legacy import', () => {
       if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`) return { status: 200, data: { status: 'absent' } };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };
-      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: historyUseWithdrawalObserved ? [] : [{
-        resourceId: 'existing-chat', encryptionMode: 'plain', recipientEnvelope: null,
-        storedContent: { t: 'plain', v: { v: 1, name: 'Voice: openai_compat', kind: 'apiKey',
-          value: variant === 'different-material' ? 'different-resource-private' : 'original-chat-private' } },
-        entry: { ref: resourceRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'chat-account',
-          name: 'Voice: openai_compat', kind: 'apiKey', revision: 7, materialStatus: 'ready',
-          capabilities: { use: resourceUse, rename: true, rotate: true, manageAccess: true, delete: true } },
-      }] } };
+      if (path === '/v1/account/saved-secrets/resources/materials') {
+        materialReads += 1;
+        if (materialReads === 2 && variant === 'source-changed-during-admission') {
+          currentRaw = source('newer-chat-private');
+          currentVersion = 5;
+          sourceDriftObserved = true;
+        }
+        if (materialReads === 2 && variant === 'resource-withdrawn-during-admission') {
+          resourceUse = false;
+          useWithdrawalObserved = true;
+        }
+        return { status: 200, data: { resources: useWithdrawalObserved ? [] : [{
+          resourceId: 'existing-chat', encryptionMode: 'plain', recipientEnvelope: null,
+          storedContent: { t: 'plain', v: { v: 1, name: 'Voice: openai_compat', kind: 'apiKey',
+            value: variant === 'different-material' ? 'different-resource-private' : 'original-chat-private' } },
+          entry: { ref: resourceRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'chat-account',
+            name: 'Voice: openai_compat', kind: 'apiKey', revision: 7, materialStatus: 'ready',
+            capabilities: { use: resourceUse, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] } };
+      }
       unexpectedReads.push(path);
       throw new Error(`Unexpected Chat fixture read ${path}`);
     });
     vi.mocked(axios.post).mockImplementation(async url => { throw new Error(`Unexpected Chat fixture write ${new URL(String(url)).pathname}`); });
-    const snapshot = await runWithServerHttpBaseUrl('https://unrelated-home.example', () => refreshSavedSecretCatalogForOperation({
+    const admission = runWithServerHttpBaseUrl('https://unrelated-home.example', () => refreshSavedSecretCatalogForOperation({
       expectedScopeKey: scopeKey, operationContext: context, refreshCatalog: true,
-      ...(variant === 'history-resource-absence' ? {} : { references: [{ ref: resourceRef, revision: 7 }] }) }));
+      ...(variant === 'resource-withdrawn-during-admission' ? {} : { references: [{ ref: resourceRef, revision: 7 }] }) }));
+    if (variant === 'use-disabled') {
+      await expect(admission).rejects.toMatchObject({ reason: 'reference_forbidden', reference: resourceRef });
+      expect(context.readSnapshot()?.savedSecretLegacyImport).toMatchObject({ status: 'pending' });
+      expect(context.readSnapshot()?.rawSettings).toEqual(originalRaw);
+      expect(unexpectedReads).toEqual([]);
+      expect(axios.post).not.toHaveBeenCalled();
+      return;
+    }
+    const snapshot = await admission;
     expect(unexpectedReads).toEqual([]);
-    if (variant === 'history-source-drift') expect(historySourceDriftObserved).toBe(true);
-    if (variant === 'history-resource-absence') expect(historyUseWithdrawalObserved).toBe(true);
+    if (variant === 'source-changed-during-admission') expect(sourceDriftObserved).toBe(true);
+    if (variant === 'resource-withdrawn-during-admission') expect(useWithdrawalObserved).toBe(true);
     if (variant === 'matching') expect(snapshot.savedSecretLegacyImport).toEqual({ status: 'complete' });
     else expect(snapshot.savedSecretLegacyImport).toMatchObject({ status: 'pending' });
-    if (variant !== 'changed-source' && variant !== 'history-source-drift') {
+    if (variant !== 'changed-source' && variant !== 'source-changed-during-admission') {
       expect(snapshot.rawSettings).toEqual(originalRaw);
       expect(snapshot.settingsVersion).toBe(4);
     }
     expect(snapshot.rawSettings).not.toHaveProperty('secrets');
     const resolved = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => context.readSnapshot() === snapshot }).resolve(resourceRef);
-    expect(resolved).toMatchObject(historyUseWithdrawalObserved ? { status: 'forbidden' }
+    expect(resolved).toMatchObject(useWithdrawalObserved ? { status: 'forbidden' }
       : { status: 'ready', source: 'shared_resource', value: variant === 'different-material'
         ? 'different-resource-private' : 'original-chat-private' });
-    if (historyUseWithdrawalObserved) {
+    if (useWithdrawalObserved) {
       await expect(savedSecretOperations.readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
         operationContext: context, references: [{ ref: resourceRef, revision: 7 }], refreshCatalog: true }))
-        .rejects.toMatchObject({ reason: 'reference_stale', reference: resourceRef });
+        .rejects.toMatchObject({ reason: 'reference_forbidden', reference: resourceRef });
     }
     expect(axios.post).not.toHaveBeenCalled();
   });
@@ -341,7 +508,12 @@ describe('SavedSecret material-demand legacy import', () => {
           createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null,
         updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-      if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`) return { status: 200, data: { status: 'present', revision: 7, content: currentContent } };
+      if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`) {
+        const snapshot = context.readSnapshot()!;
+        await context.replaceAccountSettings({ ...snapshot, settingsVersion: 8,
+          settings: AccountSettingsSchema.parse({ ...raw, preferredLanguage: 'de' }), rawSettings: { ...raw, preferredLanguage: 'de' } });
+        return { status: 200, data: { status: 'present', revision: 7, content: currentContent } };
+      }
       if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
       throw new Error(`Unexpected fixture read ${path}`);
     });
@@ -377,7 +549,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const values = [observed, ...(observed.additionalSavedSecretResources ?? [])].map(created => {
       expect(created.encryptionMode).toBe(mode);
       if (created.encryptionMode === 'plain') return openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId,
-        mode: 'plain', storedContent: created.storedContent })?.value;
+        mode: 'plain', storedContent: created.storedContent });
       if (material?.type !== 'legacy') throw new Error('fixture_missing_account_key');
       const envelope = created.keyEnvelopes?.find(candidate => candidate.recipientAccountId === 'batch-account');
       if (!envelope) throw new Error('fixture_missing_owner_envelope');
@@ -385,9 +557,9 @@ describe('SavedSecret material-demand legacy import', () => {
         recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(material.secret) });
       if (!resourceDataKey) throw new Error('fixture_unreadable_owner_envelope');
       return openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId, mode: 'e2ee',
-        storedContent: created.storedContent, resourceDataKey })?.value;
+        storedContent: created.storedContent, resourceDataKey });
     });
-    expect(values).toEqual(['first-private', 'second-private']);
+    expect(values).toMatchObject([{ v: 1, value: 'first-private' }, { v: 1, value: 'second-private' }]);
     expect(observed.nextSettings).toBeNull();
     expect(observed).not.toHaveProperty('expectedSettingsVersion');
     expect(observed.referenceCensus).toEqual({ scope: 'catalogs', accountMode: mode, catalogs: { connectedConfigurations: 7 } });
@@ -400,7 +572,7 @@ describe('SavedSecret material-demand legacy import', () => {
         first: `happier:shared-secret:v1:${ids[0]}`, second: `happier:shared-secret:v1:${ids[1]}`,
       } }] } } });
     expect(axios.post).toHaveBeenCalledTimes(1);
-    expect(context.readSnapshot()).toMatchObject({ rawSettings: raw, settingsVersion: 4 });
+    expect(context.readSnapshot()).toMatchObject({ rawSettings: { ...raw, preferredLanguage: 'de' }, settingsVersion: 8 });
   });
 
   it('retains available resource material without discarding an uncharacterized legacy source', async () => {
@@ -450,6 +622,7 @@ describe('SavedSecret material-demand legacy import', () => {
     ['plain', false, 'invocation-missing-native-artifact'],
     ['plain', false, 'invocation-colliding-personal-id'], ['e2ee', false, 'invocation-colliding-personal-id'],
     ['plain', false, 'invocation-pinned-source'], ['plain', false, 'invocation-pinned-resource-withdrawal'],
+    ['plain', false, 'invocation-after-history-catalog'], ['plain', false, 'invocation-after-final-catalog'],
     ['plain', false, 'invocation-history-retry'], ['e2ee', false, 'invocation-history-retry'],
     ['plain', false, 'invocation-active-connected'], ['e2ee', false, 'invocation-active-connected'],
     ['plain', false, 'invocation-invalid-active-connected'],
@@ -469,12 +642,19 @@ describe('SavedSecret material-demand legacy import', () => {
     const invocation = custody !== 'ambient';
     const inheritedArtifactBindings = custody === 'invocation-native-artifact';
     const collidingPersonalId = custody === 'invocation-colliding-personal-id';
-    const pinnedImport = custody === 'invocation-pinned-source' || custody === 'invocation-pinned-resource-withdrawal';
+    const pinnedImport = custody === 'invocation-pinned-source' || custody === 'invocation-pinned-resource-withdrawal'
+      || custody === 'invocation-after-final-catalog';
+    const publishedAfterCatalog = custody === 'invocation-after-history-catalog' || custody === 'invocation-after-final-catalog'
+      ? publishUnrelatedAfterCatalogAdmission((input, result) =>
+        (result.snapshot.savedSecretResources?.length ?? 0) > 0 && (custody === 'invocation-after-history-catalog'
+          ? historyAttempts > 0 && input.refreshCatalog === true && input.references === undefined
+          : input.references?.some(reference => reference.revision === 1) === true))
+      : undefined;
     const withdrawPinnedResource = custody === 'invocation-pinned-resource-withdrawal';
     const missingNativeArtifact = custody === 'invocation-missing-native-artifact';
     const nativeArtifact = inheritedArtifactBindings || custody === 'invocation-native-artifact-projection' || missingNativeArtifact;
     const inference = custody === 'invocation-inference-history-retry';
-    const historyRetry = custody === 'invocation-history-retry' || inference;
+    const historyRetry = custody === 'invocation-history-retry' || inference || custody === 'invocation-after-history-catalog';
     const invalidActiveConnected = custody === 'invocation-invalid-active-connected';
     const activeConnected = custody === 'invocation-active-connected' || invalidActiveConnected;
     const partialNotification = custody === 'invocation-partial-notification';
@@ -494,7 +674,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const unknownNotificationRecord = { ...notificationRecord, channels: [...notificationRecord.channels,
       { id: 'future-channel', kind: 'future-channel', signingSecretRef: inheritedRef }] };
     const retainedContent = (kind: typeof REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1 | typeof NOTIFICATION_CHANNELS_CIPHER_KIND_V1,
-      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind, material, payload,
+      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
         randomBytes: length => new Uint8Array(length).fill(11) }) }
       : { t: 'plain' as const, v: payload };
     const remoteHostContent = partialRemoteHost ? retainedContent(REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, unknownRemoteHostRecord)
@@ -549,7 +729,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const storedSettings = (): AccountSettingsStoredContentEnvelope => {
       if (mode === 'plain') return { t: 'plain', v: raw };
       if (!material) throw new Error('missing_fixture_account_encryption_material');
-      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw, randomBytes }) };
+      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes }) };
     };
     let retained: AccountSettingsStoredContentEnvelope | null = storedSettings();
     const historyMutations: ReturnType<typeof AccountSettingsV2HistoryMutationRequestSchema.parse>[] = [];
@@ -559,7 +739,8 @@ describe('SavedSecret material-demand legacy import', () => {
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null,
       updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain'
         ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } };
-    const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} });
+    const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } },
+      capabilities: { serverIdentity: { serverIdentityId: 'srv_import_home' } } });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(features)));
     const ambientCredentials: StoredCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'ambient-account' })).toString('base64url')}.signature`, encryption: null };
     persistenceBoundary.readStoredCredentials.mockResolvedValue(invocation ? ambientCredentials : credentials);
@@ -604,9 +785,24 @@ describe('SavedSecret material-demand legacy import', () => {
       if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources } };
       return { status: 404, data: { error: 'not_found' } };
     });
+    let opaqueCaptureRequests = 0;
     vi.mocked(axios.post).mockImplementation(async (url, body) => {
       expect(new URL(String(url)).origin).toBe('https://import-home.example');
       const path = new URL(String(url)).pathname;
+      if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+        opaqueCaptureRequests++;
+        expect(body).toEqual({ homeId: 'srv_import_home', includeArchived: true });
+        return { status: 200, data: { kind: 'listed', presets: [] } };
+      }
+      if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+        opaqueCaptureRequests++;
+        expect(body).toEqual({ homeId: 'srv_import_home', archived: expect.any(Boolean) });
+        return { status: 200, data: { machines: [] } };
+      }
+      if (path === '/v1/machines/presets/recipient-census') {
+        opaqueCaptureRequests++;
+        throw new Error('inference promotion must not census opaque Presets');
+      }
       if (path === '/v2/account/settings/history/4/mutate') {
         historyAttempts++;
         if (historyRetry && historyAttempts === 1) return { status: 503, data: { error: 'history_unavailable' } };
@@ -623,6 +819,11 @@ describe('SavedSecret material-demand legacy import', () => {
       expect(mutation.expectedSettingsVersion).toBe(version);
       expect(mutation.referenceCensus).toMatchObject({ accountMode: mode, profileTransferRevision: 'absent',
         profiles: { referenceGuardRevision: 3, rows: nativeArtifact ? [{ id: 'p', revision: 2 }] : [] } });
+      if (inference) expect(mutation.opaquePresetRewrites).toBeUndefined();
+      else {
+        expect(mutation.opaquePresetRewrites).toEqual({ presets: [], snapshots: [] });
+        expect(mutation.referenceCensus).toMatchObject({ opaquePresetReferences: { presets: [], snapshots: [] } });
+      }
       if (activeConnected) {
         expect(mutation.catalogMutations?.connectedConfigurations).toBeUndefined();
       }
@@ -710,6 +911,7 @@ describe('SavedSecret material-demand legacy import', () => {
       ? await savedSecretOperations.refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true, operationContext,
           sourceExpectation: { mode, raw: sourceSnapshot.rawSettings, version: sourceSnapshot.settingsVersion } })
       : await refresh();
+    if (publishedAfterCatalog) expect(publishedAfterCatalog()).toBe(custody !== 'invocation-after-history-catalog');
     if (pinnedImport) {
       expect(applied).toHaveLength(1);
       if (withdrawPinnedResource) expect(firstSnapshot.savedSecretLegacyImport).toMatchObject({ status: 'pending' });
@@ -736,9 +938,14 @@ describe('SavedSecret material-demand legacy import', () => {
       notificationChannels: { revision: activeReferenceCatalogs || deletedReferenceCatalogs ? 9 : 'absent', resourceRefs: activeReferenceCatalogs ? [inheritedRef] : [] },
     });
     if (deletedReferenceCatalogs) {
+      const currentnessReads = () => vi.mocked(axios.get).mock.calls
+        .filter(([url]) => new URL(String(url)).pathname === '/v1/account/encryption/currentness').length;
+      const before = currentnessReads();
       const captured = await savedSecretOperations.captureSavedSecretReferenceCatalogsForOperation({ credentials, operationContext });
       expect(captured.catalogs.remoteHostRecords).toBeNull();
       expect(captured.catalogs.notificationChannels).toBeNull();
+      // One identity read in the absence of a connection and one fresh admission before mutation.
+      expect(currentnessReads() - before).toBe(2);
     }
     const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: 'import-account',
       source: inference ? { kind: 'legacy-inference-openai-key' } : { kind: 'personal-saved-secret', secretId: legacy.id } });
@@ -759,6 +966,7 @@ describe('SavedSecret material-demand legacy import', () => {
       ]));
     }
     if (inference) {
+      expect(opaqueCaptureRequests).toBe(0);
       expect(raw).toEqual({ preferredLanguage: 'fr', futureSibling: { preserve: true } });
       expect(applied[0]!.profileMutations).toEqual([]);
     } else expect(raw).toMatchObject({ secrets: retainFuture ? [future] : [],
@@ -790,8 +998,13 @@ describe('SavedSecret material-demand legacy import', () => {
     }
     if (operationContext) expect(getActiveAccountSettingsSnapshot()).toBe(ambientBefore);
     await refresh();
+    if (publishedAfterCatalog) expect(publishedAfterCatalog()).toBe(true);
     expect(applied).toHaveLength(1);
-    expect(historyMutations).toHaveLength(1);
+    expect(historyMutations).toHaveLength(historyRetry ? 0 : 1);
+    if (historyRetry) {
+      expect(historyAttempts).toBe(1);
+      return;
+    }
     expect(historyMutations[0]?.operation).toMatchObject({ kind: 'normalize', removedRoots: activeConnected
       ? ['connectedAccountServiceConfigurationsV1', 'connectedAccountPurposeBindingsV1']
       : activeReferenceCatalogs || deletedReferenceCatalogs ? ['notificationChannelsV1', 'remoteHostsV1']

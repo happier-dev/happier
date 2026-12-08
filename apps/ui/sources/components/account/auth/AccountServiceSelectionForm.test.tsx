@@ -1,23 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 
 const network = vi.hoisted(() => ({ request: vi.fn() }));
 
-vi.mock('@/sync/http/client', async () => {
-    const actual = await vi.importActual<typeof import('@/sync/http/client')>('@/sync/http/client');
-    return {
-        ...actual,
-        createServerFetchAtEndpoint: ({ endpointUrl }: { endpointUrl: string }) => (
-            path: string,
-            init?: RequestInit,
-            options?: unknown,
-        ) => network.request(endpointUrl, path, init, options),
-    };
-});
+import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
+import { selectAccountServiceEndpoint } from '@/sync/ops/accountDirectory/selectAccountServiceEndpoint';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -34,10 +26,56 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
+// Load the real owner graph before installing a native runtime-config boundary fixture.
+await import('./AccountServiceSelectionForm');
+
 describe('AccountServiceSelectionForm', () => {
+    beforeEach(() => setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        return network.request(url.origin, `${url.pathname}${url.search}`, init);
+    }));
     afterEach(() => {
+        resetRuntimeFetch();
         network.request.mockReset();
         standardCleanup();
+        vi.unstubAllGlobals();
+    });
+
+    it('offers the managed service and explains why a different service is disabled', async () => {
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example Co',
+                supportUrl: 'https://support.example.test',
+                accountService: { url: 'https://directory.example.test', locked: true } }),
+        } });
+        const onBack = vi.fn();
+        const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
+        const screen = await renderScreen(<AccountServiceSelectionForm
+            currentEndpoint={{ url: 'https://directory.example.test', source: 'default' }}
+            onBack={onBack} onSelect={vi.fn()}
+        />);
+        expect(screen.findByTestId('account-service-current-choice')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).toContain('organizationPolicy.lockedExplanation');
+        expect(screen.findByTestId('account-service-another-choice')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('account-service-url-input')).toBeNull();
+        expect(screen.findByTestId('organization-policy-accountService')).not.toBeNull();
+        expect(screen.findByTestId('organization-policy-accountService-support')).not.toBeNull();
+        await screen.pressByTestIdAsync('unauth-shell-back-chevron');
+        expect(onBack).toHaveBeenCalledOnce();
+    });
+
+    it('disables URL entry when the organization policy is invalid', async () => {
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson: '{' } });
+        const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
+        const screen = await renderScreen(<AccountServiceSelectionForm
+            currentEndpoint={null} onBack={vi.fn()} onSelect={vi.fn()}
+        />);
+        expect(screen.findByTestId('account-service-url-input')?.props.editable).toBe(false);
+        expect(screen.findByTestId('account-service-url-submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('account-service-another-choice')?.props.disabled).toBe(true);
     });
 
     function supportedAccountService(serverIdentityId: string) {
@@ -71,7 +109,7 @@ describe('AccountServiceSelectionForm', () => {
     }
 
     function supportedAuthEntry() {
-        return {
+        return AuthEntryProjectionV1Schema.parse({
             v: 1,
             state: 'ready',
             scope: { kind: 'home' },
@@ -84,7 +122,7 @@ describe('AccountServiceSelectionForm', () => {
                 presentation: { displayName: 'Recovery key' },
             }],
             autoRedirect: null,
-        } as const;
+        });
     }
 
     function authEntryResponse(): Response {
@@ -105,8 +143,16 @@ describe('AccountServiceSelectionForm', () => {
         retryServerCheck: () => {},
     } satisfies AuthEntryOptions;
 
-    it('retains an unsupported URL and reports the semantic result inline', async () => {
-        const onSelect = vi.fn(async () => ({ kind: 'unsupported' as const }));
+    it('retains the address of a verified Home with sign-in service disabled and explains why it cannot be selected', async () => {
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: {
+                serverIdentity: { serverIdentityId: 'srv_home_only' },
+                server: { canonicalServerUrl: 'https://home.example.test' },
+            },
+        });
+        network.request.mockImplementation(async (_endpoint: string, path: string) => path === '/v1/auth/entry'
+            ? new Response('', { status: 404 }) : Response.json(features));
+        const onSelect = vi.fn(selectAccountServiceEndpoint);
         const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
         const screen = await renderScreen(
             <AccountServiceSelectionForm currentEndpoint={null} onBack={vi.fn()} onSelect={onSelect} />,
@@ -119,6 +165,9 @@ describe('AccountServiceSelectionForm', () => {
             input.props.onChangeText('https://home.example.test');
         });
         await screen.pressByTestIdAsync('account-service-url-submit');
+        // The check's answer is the step's error notice, not a second line of copy under the field.
+        await vi.waitFor(() => expect(screen.findByTestId('account-service-url-error')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('welcome.signInServiceUnsupportedBody');
 
         expect(onSelect).toHaveBeenCalledWith(
             'https://home.example.test',
@@ -127,12 +176,24 @@ describe('AccountServiceSelectionForm', () => {
             }),
         );
         expect(screen.findByTestId('account-service-url-input')?.props.value).toBe('https://home.example.test');
-        expect(screen.findByTestId('account-service-url-error')?.props.children).toBe('welcome.signInServiceUnsupportedBody');
+        expect(screen.getTextContent()).toContain('welcome.signInServiceUnsupportedBody');
+    });
+
+    it('opens URL entry without discovery when the source build has no default service', async () => {
+        const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
+        const screen = await renderScreen(<AccountServiceSelectionForm
+            currentEndpoint={{ url: '', source: 'default' }} onBack={vi.fn()} onSelect={vi.fn()}
+        />);
+        expect(screen.findByTestId('account-service-url-input')).toBeTruthy();
+        expect(screen.findByTestId('account-service-current-choice')).toBeNull();
+        expect(network.request).not.toHaveBeenCalled();
     });
 
     it('selects the current service from its own choice without opening the address form', async () => {
-        const selection = createDeferred<{ kind: 'selected' }>();
-        const onSelect = vi.fn(async () => await selection.promise);
+        const selection = createDeferred<Response>();
+        network.request.mockImplementation(async (_endpoint: string, path: string) => path === '/v1/auth/entry'
+            ? authEntryResponse() : await selection.promise);
+        const onSelect = vi.fn(selectAccountServiceEndpoint);
         const currentEndpoint = {
             url: 'https://current.example.test',
             serverIdentityId: 'srv_current_service',
@@ -152,8 +213,8 @@ describe('AccountServiceSelectionForm', () => {
 
         expect(onSelect).toHaveBeenCalledWith('https://current.example.test', expect.objectContaining({ signal: expect.any(Object) }));
         await act(async () => {
-            selection.resolve({ kind: 'selected' });
-            await selection.promise;
+            selection.resolve(Response.json(supportedAccountService(currentEndpoint.serverIdentityId)));
+            await onSelect.mock.results[0]!.value;
         });
         expect(screen.findByTestId('account-service-url-input')).toBeNull();
         expect(screen.findByTestId('account-service-url-error')).toBeNull();
@@ -272,7 +333,7 @@ describe('AccountServiceSelectionForm', () => {
         });
         await vi.waitFor(() => expect(network.request).toHaveBeenCalledTimes(1));
 
-        await screen.pressByTestIdAsync('account-service-selection-back');
+        await screen.pressByTestIdAsync('unauth-shell-back-chevron');
         response.resolve(new Response(JSON.stringify(supportedAccountService('srv_abandoned_service')), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -294,7 +355,7 @@ describe('AccountServiceSelectionForm', () => {
                     headers: { 'Content-Type': 'application/json' },
                 })
         ));
-        const { OnboardingWizardSurface } = await import('@/components/onboarding/surfaces/OnboardingWizardSurface');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const { selectAccountServiceEndpoint } = await import('@/sync/ops/accountDirectory/selectAccountServiceEndpoint');
         const { resolveSelectedAccountServiceEndpoint } = await import('@/sync/domains/server/serverProfiles');
         const screen = await renderScreen(

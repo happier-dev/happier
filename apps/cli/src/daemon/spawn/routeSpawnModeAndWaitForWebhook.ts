@@ -1,5 +1,6 @@
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
-import type { BackendTargetRefV2, SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { BackendTargetRefV2 } from '@happier-dev/protocol';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { ResolvedTerminalRequest } from '@/terminal/runtime/terminalConfig';
@@ -18,6 +19,9 @@ import type {
 } from '../agentRuntime/sessionBridgeAuthorization';
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import { spawnRegularProcessAndWaitForWebhook } from './spawnRegularProcessAndWaitForWebhook';
+import type { SessionHostAccountCurrentnessSource, DaemonSessionHost } from '../sessionHost/daemonSessionHost';
+import type { SessionAccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
+import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { spawnTmuxHostedSessionAndWaitForWebhook } from './spawnTmuxHostedSessionAndWaitForWebhook';
 import { spawnAdapterHostedSessionAndWaitForWebhook } from './spawnAdapterHostedSessionAndWaitForWebhook';
 import { spawnWindowsHostedSessionAndWaitForWebhook } from './spawnWindowsHostedSessionAndWaitForWebhook';
@@ -37,6 +41,7 @@ import { isBun } from '@/utils/runtime';
 import { resolveLiveRunnerSnapshotFingerprints } from '../sessionRunnerRuntime/resolveLiveRunnerSnapshotFingerprints';
 import type { BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistry';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
+import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 function resolveSourceDevWorkspaceNamesForBackendTarget(
   target: BackendTargetRefV2 | undefined,
@@ -47,7 +52,15 @@ function resolveSourceDevWorkspaceNamesForBackendTarget(
   return workspaceName ? [workspaceName] : undefined;
 }
 
-export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
+export function resolveEffectiveSpawnTerminalRequest(
+  terminalRequest: ResolvedTerminalRequest,
+  terminalPresentation: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>> | undefined,
+): ResolvedTerminalRequest {
+  // Only runner presentation places the controller in a terminal.
+  return terminalPresentation?.kind === 'runner' ? terminalRequest : { requested: 'plain' };
+}
+
+export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
   terminalPresentation?: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>;
   directory: string;
@@ -64,7 +77,7 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
   permissionModeUpdatedAt?: number;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
-  modelSelection?: SessionModelSelectionV1;
+  modelSelection?: SessionModelSelection;
   directoryCreated: boolean;
   extraEnvForChildWithMessage: Record<string, string>;
   unsetEnvKeys?: readonly string[];
@@ -73,12 +86,12 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
   runnerAgentInvocationContext?: RunnerAgentInvocationContext | null;
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir: string;
-  pidToTrackedSession: Map<number, TrackedSession>;
-  pidToAwaiter: Map<number, (session: TrackedSession) => void>;
-  pidToSpawnResultResolver: Map<number, (result: SpawnSessionResult) => void>;
-  pidToSpawnWebhookTimeout: Map<number, NodeJS.Timeout>;
+  trackedSessionsByKey: TrackedSessionMap;
+  spawnAwaiterByKey: Map<SessionTrackingKey, (session: TrackedSession) => void>;
+  spawnResultResolverByKey: Map<SessionTrackingKey, (result: SpawnSessionResult) => void>;
+  spawnWebhookTimeoutByKey: Map<SessionTrackingKey, NodeJS.Timeout>;
   takeoverAdmission?: PersistedTakeoverAdmissionWaitRegistration;
-  resolveCanonicalTrackedSessionId: (pid: number) => string;
+  resolveCanonicalTrackedSessionId: (trackingKey: SessionTrackingKey) => string;
   onChildExited: (pid: number, exit: ChildExit) => void | Promise<void>;
   spawnLifecycleCallbacks: SpawnLifecycleCallbacks;
   cleanupSpawnResources: () => void | Promise<void>;
@@ -90,12 +103,27 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
   onUntrackedHostedChild: () => void;
   readSpawnFailureLimits?: SpawnFailureLimitsReader;
   memoryHighBytes?: number | null;
+  /**
+   * Placement: the daemon's session host when multi-Session hosting is enabled. Only a headless
+   * Session joins it; TTY-bound launches (tmux, Windows terminal, adapter hosts) keep their own process.
+   */
+  sessionHost?: DaemonSessionHost;
+  releaseHostHold?: () => void;
+  /** The Machine Account this launch was admitted under, for the session host's launch record. */
+  sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
+  sessionHostProtectedCurrentness?: SessionHostAccountCurrentnessSource;
+  sessionHostAccountChangesCheckpoint?: SessionAccountChangesCheckpoint;
 }>): Promise<SpawnSessionResult> {
+  // This child is the custodian controller, before native Agent UID delegation.
+  // Keep its physical cwd accessible; the Session carries its admitted directory
+  // to the existing Exec owner, which enters it after switching to the member.
+  const params = { ...input, directory: process.cwd() };
   const revalidateBeforeCommit = withTakeoverAdmissionCommitRevalidation(
     params.takeoverAdmission,
     params.revalidateBeforeCommit,
   );
   const sessionControlArgs = buildHappySessionControlArgs({
+    agentArgs: params.options.agentArgs,
     resume: params.effectiveResume,
     nativeForkSource: params.options.nativeForkSource,
     sessionCreationTag: params.options.sessionCreationTag,
@@ -115,11 +143,7 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
   });
   const terminalPresentation = params.terminalPresentation;
   const terminalPresentationEnabled = terminalPresentation !== undefined && terminalPresentation.kind !== 'none';
-  // Only runner presentation places the controller in a terminal. Managed
-  // terminal and provider-attach runtimes present their own prepared client.
-  const effectiveTerminalRequest = terminalPresentation?.kind === 'runner'
-    ? params.terminalRequest
-    : { requested: 'plain' as const };
+  const effectiveTerminalRequest = resolveEffectiveSpawnTerminalRequest(params.terminalRequest, terminalPresentation);
   const startingMode = terminalPresentation?.startingMode ?? 'remote';
 
   const agentCommand = resolveDaemonCliSubcommandFromBackendTarget(params.effectiveBackendTargetV2);
@@ -147,16 +171,71 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
     }
   }
 
+  const windowsLaunchMode = resolveWindowsRemoteSessionConsoleMode({
+    platform: process.platform,
+    requested: params.options.windowsRemoteSessionLaunchMode ?? params.options.windowsRemoteSessionConsole,
+    env: params.processEnv,
+  });
+  const joiningLiveSessionHost = params.sessionHost?.isRunning?.() === true
+    && (effectiveTerminalRequest.requested === null || effectiveTerminalRequest.requested === 'plain')
+    && windowsLaunchMode !== 'windows_terminal'
+    && windowsLaunchMode !== 'console';
+
+  if (joiningLiveSessionHost) {
+    params.logDebug('[DAEMON RUN] Joining already-live session host (skipping subprocess preflight)');
+    args.push(...sessionControlArgs);
+    return await spawnRegularProcessAndWaitForWebhook({
+      ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
+      ...(params.sessionHostAccountChangesCheckpoint ? { sessionHostAccountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
+      ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
+      memoryHighBytes: params.memoryHighBytes,
+      args,
+      directory: params.directory,
+      options: params.options,
+      trackedSpawnOptions: terminalPresentationEnabled
+        ? params.trackedSpawnOptions
+        : { ...params.trackedSpawnOptions, terminal: { mode: 'plain' } },
+      normalizedExistingSessionId: params.normalizedExistingSessionId,
+      ...(params.sessionCreationOutcome ? { sessionCreationOutcome: params.sessionCreationOutcome } : {}),
+      effectiveResume: params.effectiveResume,
+      directoryCreated: params.directoryCreated,
+      extraEnvForChildWithMessage: params.extraEnvForChildWithMessage,
+      unsetEnvKeys: params.unsetEnvKeys,
+      runnerAgentSessionBootstrapAuthorization:
+        params.runnerAgentSessionBootstrapAuthorization,
+      runnerAgentInvocationContext: params.runnerAgentInvocationContext,
+      processEnv: params.processEnv,
+      trackedSessionsByKey: params.trackedSessionsByKey,
+      spawnAwaiterByKey: params.spawnAwaiterByKey,
+      takeoverAdmission: params.takeoverAdmission,
+      spawnResultResolverByKey: params.spawnResultResolverByKey,
+      spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
+      resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
+      onChildExited: params.onChildExited,
+      spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,
+      cleanupSpawnResources: params.cleanupSpawnResources,
+      logDebug: params.logDebug,
+      warn: params.warn,
+      sanitizeDiagnosticText: params.sanitizeDiagnosticText,
+      createStreamingSanitizer: params.createStreamingSanitizer,
+      readSpawnFailureLimits: params.readSpawnFailureLimits,
+      revalidateBeforeCommit,
+    });
+  }
+
   const sourceDevWorkspaceNames = resolveSourceDevWorkspaceNamesForBackendTarget(params.effectiveBackendTargetV2);
   const sourceDevSharedDepsPreflight = await prepareSourceDevSharedDepsForHappyCliSpawn({
     args,
+    processEnv: params.processEnv,
     launchOptions: { preferWindowsPackagedBinary: true },
-    logDebug: params.logDebug,
     ...(sourceDevWorkspaceNames ? { workspaceNames: sourceDevWorkspaceNames } : {}),
   });
   if (sourceDevSharedDepsPreflight.type === 'error') {
     params.logDebug('[DAEMON RUN] Source-dev CLI shared deps preflight failed before spawn', {
       errorMessage: sourceDevSharedDepsPreflight.errorMessage,
+      code: sourceDevSharedDepsPreflight.code,
+      subtype: sourceDevSharedDepsPreflight.subtype,
     });
     await params.cleanupSpawnResources();
     await params.spawnLifecycleCallbacks.cleanupPendingSessionAttach();
@@ -164,10 +243,16 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: sourceDevSharedDepsPreflight.errorMessage,
+      ...(sourceDevSharedDepsPreflight.code ? { errorDetail: {
+        kind: 'launch_error' as const,
+        code: sourceDevSharedDepsPreflight.code,
+        ...(sourceDevSharedDepsPreflight.subtype ? { subtype: sourceDevSharedDepsPreflight.subtype } : {}),
+        message: sourceDevSharedDepsPreflight.errorMessage,
+      } } : {}),
     };
   }
 
-  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.pidToTrackedSession.values());
+  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.trackedSessionsByKey.values());
   if (isRuntimeBackedHappyCliSubprocess(params.processEnv)) {
     await ensureJavaScriptRuntimeExecutable({
       isBunRuntime: isBun(),
@@ -204,11 +289,11 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
     runnerAgentSessionBootstrapAuthorization:
       params.runnerAgentSessionBootstrapAuthorization,
     runnerAgentInvocationContext: params.runnerAgentInvocationContext,
-    pidToTrackedSession: params.pidToTrackedSession,
-    pidToAwaiter: params.pidToAwaiter,
+    trackedSessionsByKey: params.trackedSessionsByKey,
+    spawnAwaiterByKey: params.spawnAwaiterByKey,
     takeoverAdmission: params.takeoverAdmission,
-    pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-    pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+    spawnResultResolverByKey: params.spawnResultResolverByKey,
+    spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
     resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
     onChildExited: params.onChildExited,
     spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,
@@ -273,10 +358,10 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
     runnerAgentInvocationContext: params.runnerAgentInvocationContext,
     processEnv: params.processEnv,
     happyHomeDir: params.happyHomeDir,
-    pidToTrackedSession: params.pidToTrackedSession,
-    pidToAwaiter: params.pidToAwaiter,
-    pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-    pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+    trackedSessionsByKey: params.trackedSessionsByKey,
+    spawnAwaiterByKey: params.spawnAwaiterByKey,
+    spawnResultResolverByKey: params.spawnResultResolverByKey,
+    spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
     takeoverAdmission: params.takeoverAdmission,
     onChildExited: params.onChildExited,
     spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,
@@ -305,11 +390,6 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
 
   args.push(...sessionControlArgs);
 
-  const windowsLaunchMode = resolveWindowsRemoteSessionConsoleMode({
-    platform: process.platform,
-    requested: params.options.windowsRemoteSessionLaunchMode ?? params.options.windowsRemoteSessionConsole,
-    env: params.processEnv,
-  });
   if (windowsLaunchMode === 'windows_terminal' || windowsLaunchMode === 'console') {
     return await spawnWindowsHostedSessionAndWaitForWebhook({
       readSpawnFailureLimits: params.readSpawnFailureLimits,
@@ -331,11 +411,11 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
       runnerAgentInvocationContext: params.runnerAgentInvocationContext,
       processEnv: params.processEnv,
       happyHomeDir: params.happyHomeDir,
-      pidToTrackedSession: params.pidToTrackedSession,
-      pidToAwaiter: params.pidToAwaiter,
+      trackedSessionsByKey: params.trackedSessionsByKey,
+      spawnAwaiterByKey: params.spawnAwaiterByKey,
       takeoverAdmission: params.takeoverAdmission,
-      pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-      pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+      spawnResultResolverByKey: params.spawnResultResolverByKey,
+      spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
       resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
       onChildExited: params.onChildExited,
       spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,
@@ -349,6 +429,10 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
   }
 
   return await spawnRegularProcessAndWaitForWebhook({
+    ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
+    ...(params.sessionHostAccountChangesCheckpoint ? { sessionHostAccountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
+    ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
     memoryHighBytes: params.memoryHighBytes,
     args,
     directory: params.directory,
@@ -366,11 +450,11 @@ export async function routeSpawnModeAndWaitForWebhook(params: Readonly<{
       params.runnerAgentSessionBootstrapAuthorization,
     runnerAgentInvocationContext: params.runnerAgentInvocationContext,
     processEnv: params.processEnv,
-    pidToTrackedSession: params.pidToTrackedSession,
-    pidToAwaiter: params.pidToAwaiter,
+    trackedSessionsByKey: params.trackedSessionsByKey,
+    spawnAwaiterByKey: params.spawnAwaiterByKey,
     takeoverAdmission: params.takeoverAdmission,
-    pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-    pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+    spawnResultResolverByKey: params.spawnResultResolverByKey,
+    spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
     resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
     onChildExited: params.onChildExited,
     spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,

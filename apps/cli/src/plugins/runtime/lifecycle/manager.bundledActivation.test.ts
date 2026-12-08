@@ -6,19 +6,74 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 
-import { listDeclaredPluginContributionFamilies } from '@happier-dev/protocol';
-
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { createBundledActivationSourceResolver } from '@/plugins/runtime/bundledActivationSource';
 import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 
-import { shouldActivateTargetAtStartup } from './activation/targets';
+import { collectActivationTargets, shouldActivateTargetAtStartup } from './activation/targets';
 import type { TargetInvocationServiceOwner } from './contributions/targetHooks';
 import { activatePluginRuntimeRegistry } from './manager';
 
 describe('bundled PluginApi parity', () => {
+    it('loads and registers current database and telemetry contributions through the real daemon host', async () => {
+        const database = await import('../../../../../../packages/plugins/database-workbench/src/index.js');
+        const telemetry = await import('../../../../../../packages/plugins/telemetry/src/index.js');
+        const loadedPlugins: LoadedPlugin[] = [
+            { name: 'database-workbench', manifest: database.manifest },
+            { name: 'telemetry', manifest: telemetry.manifest },
+        ].map(({ name, manifest: authoredManifest }) => {
+            const pluginRootPath = fileURLToPath(new URL(`../../../../../../packages/plugins/${name}/`, import.meta.url));
+            const packageName = `@happier-dev/plugins-${name}`;
+            const manifest = normalizePluginManifestV2(authoredManifest);
+            return { pluginId: manifest.id, pluginRootPath, manifest,
+                manifestPath: join(pluginRootPath, 'src/manifest.ts'), daemonEntryPath: packageName, devDaemonEntryPath: null,
+                sourceSpec: { kind: 'bundled', locator: packageName, trustPolicy: 'local_trusted', installPolicy: 'link' },
+            } satisfies LoadedPlugin;
+        });
+        const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'external',
+        }));
+        const activated = await activatePluginRuntimeRegistry({
+            contributes, generation: 1, serviceHost: true,
+            resolveActivationSource: createBundledActivationSourceResolver({
+                bundledPackageNames: loadedPlugins.map(plugin => plugin.sourceSpec.locator),
+                bundledDeclarations: loadedPlugins,
+                resolveDevelopmentSourceAuthority: ({ rootPath }) => {
+                    const authority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: rootPath },
+                        resolvedRoot: rootPath, observedRevision: 1 });
+                    return authority.kind === 'development' ? authority : null;
+                },
+            }),
+            invocationServices: {
+                createOrdinaryServiceBinding() { throw new Error('Declaration activation must not invoke services'); },
+                createServices() { throw new Error('Declaration activation must not invoke services'); },
+                resolveInvocationHostPolicy() { throw new Error('Declaration activation must not invoke services'); },
+            } satisfies TargetInvocationServiceOwner,
+        });
+        try {
+            await activated.activateContributionsOnDemand(loadedPlugins.map(plugin => ({
+                pluginId: plugin.pluginId, family: 'actions', localId: plugin.manifest.contributes.actions[0]!.id,
+            })));
+            for (const plugin of loadedPlugins) {
+                expect(activated.pluginDiagnosticsByPluginId[plugin.pluginId] ?? [], plugin.pluginId).toEqual([]);
+                expect(activated.activatedPluginIds.has(plugin.pluginId), plugin.pluginId).toBe(true);
+                const registrations = activated.targetRegistrations.filter(entry => entry.pluginId === plugin.pluginId);
+                expect(registrations.map(({ registration }) => `${registration.family}/${registration.localId}`).sort()).toEqual(
+                    derivePluginDaemonContributionRegistrationRights(plugin.manifest.contributes)
+                        .map(right => `${right.family}/${right.localId}`).sort(),
+                );
+            }
+        } finally {
+            await activated.dispose();
+        }
+    });
+
     it('activates the real frozen bundled Agent on first demand through canonical source custody', async () => {
         const repoDir = fileURLToPath(new URL('../../../../../../', import.meta.url));
         const outputDir = await mkdtemp('/var/tmp/happier-frozen-first-demand-');
@@ -106,7 +161,6 @@ describe('bundled PluginApi parity', () => {
                 return authority.kind === 'development' ? authority : null;
             },
         });
-        let auggiePrepareCalls = 0;
         const activated = await activatePluginRuntimeRegistry({
             contributes,
             generation: 1,
@@ -121,21 +175,7 @@ describe('bundled PluginApi parity', () => {
                     throw new Error('Bundled activation parity does not invoke services');
                 },
             } satisfies TargetInvocationServiceOwner,
-            resolveActivationSource(target) {
-                const source = resolveBundledActivationSource(target);
-                if (!source) return source;
-                if (target.pluginId !== 'happier.agent.auggie') return source;
-                return {
-                    ...source,
-                    async prepare() {
-                        auggiePrepareCalls += 1;
-                        if (auggiePrepareCalls === 1) {
-                            throw new Error('aggregate source-dev preparation selected package isolation');
-                        }
-                        await source.prepare?.();
-                    },
-                };
-            },
+            resolveActivationSource: resolveBundledActivationSource,
         });
 
         const diagnostics = Object.fromEntries(Object.entries(activated.pluginDiagnosticsByPluginId)
@@ -145,29 +185,12 @@ describe('bundled PluginApi parity', () => {
         // synchronous host consumer. A plugin that starts activating here for
         // another reason is a cold-start regression: decide its demand
         // boundary rather than widening this list.
-        const startupTargets = contributes.activationTargets.filter(shouldActivateTargetAtStartup);
+        const startupTargets = collectActivationTargets(contributes).filter(shouldActivateTargetAtStartup);
         const expectedStartupPluginIds = new Set(startupTargets.map((target) => target.pluginId));
-        expect([...expectedStartupPluginIds]).toEqual([
-            'happier.channel.discord',
-            'happier.channel.slack',
-            'happier.channels',
-            'happier.scm.forge.github',
-        ]);
-        expect(startupTargets.map((target) => listDeclaredPluginContributionFamilies(
-            target.manifest.contributes as unknown as Readonly<Record<string, unknown>>,
-        ))).toEqual(expect.arrayContaining([
-            expect.arrayContaining(['backgroundServices']),
-        ]));
+        expect([...expectedStartupPluginIds]).toEqual([]);
+        expect(startupTargets).toEqual([]);
         expect(activated.activatedPluginIds).toEqual(expectedStartupPluginIds);
-        expect(activated.targetRegistrations).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                pluginId: 'happier.channels',
-                registration: expect.objectContaining({
-                    family: 'resources',
-                    localId: 'connections-v1',
-                }),
-            }),
-        ]));
+        expect(activated.targetRegistrations).toEqual([]);
         expect(activated.pluginDiagnosticsByPluginId['happier.voice.google'] ?? []).toEqual([]);
         expect(activated.activatedPluginIds.has('happier.voice.google')).toBe(false);
 
@@ -191,7 +214,6 @@ describe('bundled PluginApi parity', () => {
         }];
         await activated.activateContributionsOnDemand(agentDemand);
 
-        expect(auggiePrepareCalls).toBe(2);
         expect(activated.activatedPluginIds.has(agent.pluginId)).toBe(true);
         expect(activated.targetActivationFacts.filter((fact) => (
             fact.pluginId === agent.pluginId && fact.status === 'active'

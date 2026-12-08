@@ -1,8 +1,13 @@
 import type { ComponentProps } from 'react';
 import { ReactNode, ComponentType } from 'react';
 import type { ModalCardDimensionOptions } from './components/card/useModalCardDimensions';
+import type { ModalCardFlowBack } from './components/card/ModalCardFooterActions';
 import type { ModalPortalTarget } from './portal/ModalPortalTarget';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
+import type { CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 export type ModalType = 'alert' | 'confirm' | 'prompt' | 'custom';
 
@@ -10,7 +15,17 @@ export interface AlertButton {
     text: string;
     onPress?: () => void;
     style?: 'default' | 'cancel' | 'destructive';
+    /** A disclosure beside the decision (Technical details): drawn quieter than the choices that act. Web dialog only. */
+    quiet?: boolean;
 }
+
+export type ModalCommandBridgeProps = Readonly<{
+    children: ReactNode;
+    modalCommands?: Readonly<{
+        commands: readonly CurrentUiContextLocalCommand[];
+        render: (invoke: (key: string, input?: PluginUiJsonValueV1) => unknown) => ReactNode;
+    }>;
+}>;
 
 export interface BaseModalConfig {
     id: string;
@@ -18,6 +33,8 @@ export interface BaseModalConfig {
     accessibilityLabel?: string;
     webPortalTarget?: ModalPortalTarget;
     focusReturnRef?: FocusReturnRef;
+    /** Captures the opener's current-context composition for opted-in modal controls and chrome. */
+    commandBridge?: ComponentType<ModalCommandBridgeProps>;
     /** Web-only placement within the full-screen modal shell. */
     webPlacement?: 'auto' | 'top';
 }
@@ -29,11 +46,20 @@ export interface AlertModalConfig extends BaseModalConfig {
     buttons?: AlertButton[];
 }
 
+export type ConfirmModalToggle = Readonly<{ label: string; description?: string }>;
+
+export type ConfirmModalToggleDecision = Readonly<{ confirmed: boolean; checked: boolean }>;
+
 export interface ConfirmModalConfig extends BaseModalConfig {
     type: 'confirm';
     title: string;
     message?: string;
-    messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean }>[];
+    /** A paragraph may end with one quiet link to where its subject can be checked (a provider console). */
+    messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean; link?: Readonly<{ label: string; onPress: () => void }> }>[];
+    /** What the choice changes, as label and value pairs under the message ("Frees" · "186 MB"). */
+    facts?: readonly Readonly<{ label: string; value: string }>[];
+    /** Optional additional consequence. Every new confirmation starts unchecked. */
+    toggle?: ConfirmModalToggle;
     cancelText?: string;
     confirmText?: string;
     destructive?: boolean;
@@ -48,6 +74,10 @@ export interface PromptModalConfig extends BaseModalConfig {
     cancelText?: string;
     confirmText?: string;
     inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
+    /** The mounted confirm command's actor, before the prompt settles its existing string result. */
+    onConfirmContext?: (context: ActionExecutorContext) => void;
+    /** For a prompt that owns a write, let Confirm return that operation's settlement. */
+    onAnswer?: (value: string | null, context?: ActionExecutorContext) => ReturnType<CurrentUiContextLocalCommand['invoke']>;
 }
 
 export type CustomModalInjectedProps = Readonly<{
@@ -80,23 +110,47 @@ export type CustomModalShowConfig<C extends CustomModalComponentType<any>> = Omi
 
 export type CustomModalChromeCardConfig = Readonly<{
     kind: 'card';
-    /** Forms can request opaque paper while ordinary modal chrome retains the chosen glass material. */
-    material?: 'glass' | 'solid';
+    /** Keep initial content mounted for layout, but reveal the card only when its first screen is ready. */
+    contentReady?: boolean;
+    /**
+     * Forms can request opaque paper while ordinary modal chrome retains the chosen glass material.
+     * `overContent` is that glass hung without a scrim over whatever the page shows (a PDF, a picture, a
+     * shared screen): it takes the live-picture coat, so a white page never washes a dark card grey.
+     */
+    material?: 'glass' | 'solid' | 'overContent';
     /**
      * `none` renders no title band: the content is the top of the card (search, command palette).
      * `title` stays the dialog's accessible name. Esc and the backdrop still close it.
      */
-    header?: 'band' | 'none';
+    header?: 'band' | 'none' | 'question';
+    /**
+     * `header: 'question'` only: the slot above the step's question (`WizardStepDots kind="flow"`, or a result's
+     * `HappierFlowResultLine`). See `ModalCardFrame` `header` for the flow sheet's sizing.
+     */
+    headerTop?: ReactNode;
     /**
      * `wide`: the title band's text and close control stand on the content's own 24 edge instead of the band's
      * 16 (a dialog whose tools band and rows are inset to 24). A phone keeps the page gutter.
      */
     headerInset?: 'wide';
     leading?: ReactNode;
+    /**
+     * `above`: on a phone the leading slot (a way back) takes its own row with the close control and the title
+     * and subtitle stand beneath it on the page gutter, instead of sharing one narrow row.
+     */
+    leadingPlacement?: 'above' | null;
+    /**
+     * A flow's way back one step (`header: 'question'`): the frame draws it as a phone sheet's head chevron, or hands it to
+     * the footer (`ModalCardFooterActions`) as the ghost Back beside the primary.
+     */
+    back?: ModalCardFlowBack;
     title?: ReactNode;
     subtitle?: ReactNode;
-    /** `1`: the subtitle stays on one line and ends in an ellipsis (a subtitle made of facts that can be long). */
-    subtitleLines?: 1;
+    /**
+     * The subtitle ends in an ellipsis after this many lines: `1` for a line of facts that can be long, `2` for a
+     * sentence that quotes a name the user wrote (a Session title) so a long name can't take over the card.
+     */
+    subtitleLines?: 1 | 2;
     actions?: ReactNode;
     footer?: ReactNode;
     /**
@@ -108,6 +162,12 @@ export type CustomModalChromeCardConfig = Readonly<{
      *   scrolls inside it (header and footer stay in view); use it when the content's size varies
      */
     scrollHost?: 'overlay' | 'body' | 'bounded';
+    /**
+     * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
+     * narrowed list never shrinks under the person); a new key, such as a wizard's next step or a settled run,
+     * lets it fit the new content.
+     */
+    screenKey?: string;
     bodyScroll?: 'none' | 'auto';
     testID?: string;
     titleTestID?: string;
@@ -120,6 +180,19 @@ export type CustomModalChromeCardConfig = Readonly<{
      * `fullscreen` fills the phone viewport with opaque page chrome and safe-area-inset content.
      */
     phonePresentation?: 'card' | 'sheet' | 'fullscreen';
+    /**
+     * The control that opened the card. On wide layouts the same card hangs from it as an anchored
+     * popover (below it, flipping or sliding to stay in the window) instead of a centred dialog; a phone
+     * keeps `phonePresentation`. Without it the card stays centred.
+     */
+    anchor?: PopoverAnchor;
+    /**
+     * `picker`: a value picker hung from its field (a saved secret, a folder, a Session). It opens below the field,
+     * above only when that side has more room, and takes the room there with its list scrolling inside, so it never
+     * covers the field. Without it an anchored card is a designed surface that keeps its size and slides inside the
+     * window, over its trigger if it must (Share, Connect).
+     */
+    anchorRole?: 'picker';
 }>;
 
 export type CustomModalChromeStageConfig = Readonly<{
@@ -165,6 +238,11 @@ export interface CustomModalConfig<P extends CustomModalInjectedProps = any> ext
     onHostUnmount?: () => void;
     chrome?: CustomModalChromeConfig;
     /**
+     * `sheet`: the content draws its own bottom sheet on a phone (a story deck), so the modal anchors it to the
+     * bottom edge and leaves the home-indicator inset to it. Card chrome says this with `chrome.phonePresentation`.
+     */
+    phonePresentation?: 'sheet';
+    /**
      * Whether tapping the backdrop should close the modal.
      * Defaults to true.
      */
@@ -172,6 +250,9 @@ export interface CustomModalConfig<P extends CustomModalInjectedProps = any> ext
 }
 
 export type ModalConfig = AlertModalConfig | ConfirmModalConfig | PromptModalConfig | CustomModalConfig<any>;
+
+/** Keep each modal's fields while the provider supplies its id. */
+export type ModalShowConfig<T extends ModalConfig = ModalConfig> = T extends unknown ? Omit<T, 'id'> : never;
 
 export interface ModalState {
     modals: ModalConfig[];
@@ -187,23 +268,25 @@ export interface ModalContextValue {
      */
     isKeyboardLiftSuppressedByModal: boolean;
     state: ModalState;
-    showModal: (config: Omit<ModalConfig, 'id'>) => string;
+    showModal: (config: ModalShowConfig) => string;
     hideModal: (id: string) => void;
     hideAllModals: () => void;
     updateCustomModalProps: (id: string, props: Record<string, unknown>) => void;
 }
 
 export interface IModal {
-    alert(title: string, message?: string, buttons?: AlertButton[]): void;
-    alertAsync(title: string, message?: string, buttons?: AlertButton[]): Promise<void>;
+    alert(title: string, message?: string, buttons?: AlertButton[], options?: Pick<BaseModalConfig, 'commandBridge'>): void;
+    alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Pick<BaseModalConfig, 'commandBridge'>): Promise<void>;
     confirm(title: string, message?: string, options?: {
         cancelText?: string;
         confirmText?: string;
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
+        facts?: ConfirmModalConfig['facts'];
         focusReturnRef?: FocusReturnRef;
         /** Dismiss when the operation that owns this decision can no longer execute. */
         signal?: AbortSignal;
+        commandBridge?: BaseModalConfig['commandBridge'];
     }): Promise<boolean>;
     prompt(title: string, message?: string, options?: {
         placeholder?: string;
@@ -211,6 +294,9 @@ export interface IModal {
         cancelText?: string;
         confirmText?: string;
         inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
+        commandBridge?: BaseModalConfig['commandBridge'];
+        onConfirmContext?: PromptModalConfig['onConfirmContext'];
+        onAnswer?: PromptModalConfig['onAnswer'];
     }): Promise<string | null>;
     show<C extends CustomModalComponentType<any>>(config: CustomModalShowConfig<C>): string;
     update<P extends CustomModalInjectedProps>(

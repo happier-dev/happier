@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from './test_lifecycle_scope.mjs';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -26,6 +27,7 @@ import {
 } from './runtime_state.mjs';
 import {
   getPsEnvLine,
+  isRecordedStackProcessRetired,
   killPidOwnedByStack,
   killProcessGroupOwnedByStack,
   listPsPidsForEnvQueries,
@@ -38,7 +40,9 @@ import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
 import { coercePort } from '../server/port.mjs';
 import { resolveServerShutdownGraceMs } from '../server/shutdown_grace.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
-import { daemonControlPost, pingDaemon } from './daemonControlClient.mjs';
+import { pingDaemon, requestDaemonSessionDrain } from './daemonControlClient.mjs';
+import { createStackRuntimeCleanupIncompleteError } from './stop_failure.mjs';
+export { createStackRuntimeCleanupIncompleteError } from './stop_failure.mjs';
 
 function resolveServerComponentFromStackEnv(env) {
   const v =
@@ -307,24 +311,43 @@ async function requestLifecycleOwnerShutdown(
   });
 }
 
-async function stopDaemonTrackedSessions({ cliHomeDir, serverUrl, env, stackName }) {
-  const control = await pingDaemon({ cliHomeDir, serverUrl, env, stackName });
+function sessionCleanupWarnings(summary, target) {
+  const failures = (summary?.sessionResults ?? [])
+    .filter(({ result }) => result.status !== 'stopped' && result.status !== 'not_found');
+  return (failures.length ? failures : [{ result: { reason: summary?.reason ?? 'session_cleanup_failed' } }])
+    .map(({ sessionId, result }) => ({ code: 'session_cleanup_incomplete',
+      ...(target ? { target } : {}), ...(sessionId ? { sessionId } : {}),
+      reason: /^[a-z][a-z0-9_]*$/.test(result.reason ?? result.status ?? '')
+        ? result.reason ?? result.status : 'session_cleanup_failed', retryable: true }));
+}
+
+async function stopDaemonTrackedSessions({ cliHomeDir, serverUrl, env, stackName, runtimeState }) {
+  // Session drain has no deadline; its control proof must not impose the
+  // shorter listener-observation budget before the lifecycle owner can stop it.
+  const control = await pingDaemon({ cliHomeDir, serverUrl, env, stackName, timeoutMs: null });
+  const pid = Number(control.pid);
+  if (Number.isSafeInteger(pid) && pid > 1 && isRecordedStackProcessRetired(pid, {
+    processInstanceFingerprint: getStackRuntimeProcessInstanceFingerprint(runtimeState, 'daemonPid', pid)
+      ?? getStackRuntimeProcessInstanceFingerprint(runtimeState, 'daemonPids', pid),
+    recordedStartedAt: control.recordedStartedAt ?? control.state?.startedAt ?? (getStackRuntimeProcessEntries(runtimeState)
+      .some(entry => entry.pid === pid && isDaemonRuntimeProcessKey(entry.key)) ? runtimeState?.startedAt : null),
+  })) return { ok: true, skipped: true, reason: 'daemon_not_running', stoppedSessionIds: [] };
   if (!control.ok) {
-    return { ok: control.reason === 'missing_state' || control.reason === 'daemon_not_running', skipped: true, reason: control.reason, stoppedSessionIds: [] };
+    // A daemon that never published its control port has no tracked Sessions.
+    return { ok: control.reason === 'missing_state' || control.reason === 'missing_http_port',
+      skipped: true, reason: control.reason, stoppedSessionIds: [] };
   }
-  if (!isPidAlive(control.pid)) {
-    return { ok: true, skipped: true, reason: 'daemon_not_running', stoppedSessionIds: [] };
-  }
-  const { httpPort, controlToken } = control.state;
   // The daemon quiesces spawn admission and awaits its canonical session-stop
   // owner before acknowledging shutdown. A Stack-owned /list loop would race
   // new admissions and compete with that lifecycle owner.
-  const result = await daemonControlPost({ httpPort, path: '/stop', body: { stopSessions: true }, controlToken, timeoutMs: null });
+  const result = await requestDaemonSessionDrain(control);
   return {
     ok: result?.status === 'stopping',
     skipped: false,
     ...(result?.status === 'stopping' ? {} : { reason: result?.status ?? 'session_cleanup_unavailable' }),
-    stoppedSessionIds: [],
+    stoppedSessionIds: (result?.sessionResults ?? [])
+      .filter(({ result }) => result.status === 'stopped').map(({ sessionId }) => sessionId),
+    ...(result?.sessionResults ? { sessionResults: result.sessionResults } : {}),
   };
 }
 
@@ -348,7 +371,8 @@ async function stopExpoStateDir({ stackName, baseDir, kind, stateFileName, envPa
 
     if (!Number.isFinite(pid) || pid <= 1) continue;
     if (confirmedCleanupPids?.has(pid)) continue;
-    if (!isPidAlive(pid)) continue;
+    if (isRecordedStackProcessRetired(pid, { processInstanceFingerprint: state.processInstanceFingerprint,
+      recordedStartedAt: state.startedAt })) continue;
 
     if (!json) {
       // eslint-disable-next-line no-console
@@ -385,6 +409,10 @@ export function resolveStackCleanupExecutorLockTimeoutMs(input = {}, lockOptions
 }
 
 async function withStackCleanupExecutorLock(input, dependencies, fn) {
+  assertStackTestLifecycleScope(input.env, {
+    baseDir: input.baseDir,
+    runtimeStatePath: input.baseDir ? join(input.baseDir, 'stack.runtime.json') : undefined,
+  });
   const lockOptions = dependencies.cleanupExecutorLockOptions ?? {};
   const lockPath = lockOptions.lockPath ?? resolveStackCleanupExecutorLockPath(input.baseDir);
   const timeoutMs = resolveStackCleanupExecutorLockTimeoutMs(input, lockOptions);
@@ -410,6 +438,28 @@ async function withStackCleanupExecutorLock(input, dependencies, fn) {
   });
 }
 
+async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture, warn, actions }) {
+  try {
+    actions.browsers = await stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }, { capture });
+    for (const warning of actions.browsers.warnings) warn(warning);
+  } catch {
+    warn({ code: 'browser_cleanup_incomplete', reason: 'browser_cleanup_unavailable', retryable: true });
+  }
+}
+
+/** The browser half of a stop that deferred it (`deferBrowserCleanup`), logged
+ * like the stop's own warnings. Called once the restart's replacement launched. */
+export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env }, { runCaptureResultImpl = runCaptureResult } = {}) {
+  assertStackTestLifecycleScope(env, { baseDir });
+  const actions = { warnings: [] };
+  const warn = warning => {
+    actions.warnings.push(warning);
+    console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
+  };
+  await retireStackQaBrowsers({ stackName, baseDir, sourceDir: getRepoDir(rootDir, env), env, capture: runCaptureResultImpl, warn, actions });
+  return actions;
+}
+
 export async function stopStackWithEnv(input = {}, dependencies = {}) {
   return await withStackCleanupExecutorLock(input, dependencies, async () => {
     return await stopStackWithEnvSerialized(input, dependencies);
@@ -433,10 +483,7 @@ export async function stopStackServiceWithEnv(input = {}, stopServiceImpl, depen
     await stopServiceImpl();
     const actions = await stopStackWithEnvSerialized({ ...input, stopAttribution: attribution }, dependencies);
     if (actions.finalization?.finalized !== true) {
-      const error = new Error(`[stack] service cleanup is incomplete (${String(actions.finalization?.reason ?? 'unknown')})`);
-      error.code = 'ESTACKRUNTIMECLEANUPINCOMPLETE';
-      error.actions = actions;
-      throw error;
+      throw createStackRuntimeCleanupIncompleteError(actions, { stackName: input.stackName });
     }
     return actions;
   });
@@ -444,6 +491,7 @@ export async function stopStackServiceWithEnv(input = {}, stopServiceImpl, depen
 
 export async function completeInterruptedStackStopBeforeStart(input = {}, dependencies = {}) {
   const runtimeStatePath = join(input.baseDir, 'stack.runtime.json');
+  assertStackTestLifecycleScope(input.env, { baseDir: input.baseDir, runtimeStatePath });
   const observed = await readStackRuntimeStateFile(runtimeStatePath);
   if (!observed?.stopRequest || typeof observed.stopRequest !== 'object') {
     return { completed: false, reason: 'no_stop_request' };
@@ -465,24 +513,21 @@ export async function completeInterruptedStackStopBeforeStart(input = {}, depend
         requestedBy: String(stopRequest.requestedBy ?? 'startup cleanup continuation'),
         reason: String(stopRequest.reason ?? 'complete interrupted stop before startup'),
       },
-      ...(normalizedOwnerPid && ownerStartedAt
-        ? { expectedOwnerPid: normalizedOwnerPid, expectedOwnerStartedAt: ownerStartedAt }
-        : {}),
+      ...(input.expectedOwnerPid != null || input.expectedOwnerStartedAt != null
+        ? { expectedOwnerPid: input.expectedOwnerPid, expectedOwnerStartedAt: input.expectedOwnerStartedAt }
+        : normalizedOwnerPid && ownerStartedAt
+          ? { expectedOwnerPid: normalizedOwnerPid, expectedOwnerStartedAt: ownerStartedAt }
+          : {}),
     }, dependencies);
     if (actions.finalization?.finalized !== true) {
-      const error = new Error(
-        `[stack] ${String(input.stackName ?? 'stack')} stop cleanup is incomplete (${String(actions.finalization?.reason ?? actions.stopAuthorization?.reason ?? 'unknown')})`,
-      );
-      error.code = 'ESTACKRUNTIMECLEANUPINCOMPLETE';
-      error.actions = actions;
-      throw error;
+      throw createStackRuntimeCleanupIncompleteError(actions, { stackName: input.stackName });
     }
     return { completed: true, waited, ...actions };
   });
 }
 
 async function stopStackWithEnvSerialized(input = {}, dependencies = {}) {
-  if (input.expectedOwnerPid == null) {
+  if (input.expectedOwnerPid == null && input.expectedOwnerStartedAt == null) {
     return await stopStackWithEnvInternal(input, dependencies);
   }
   const resolvedStopAttribution = {
@@ -524,6 +569,7 @@ async function stopStackWithEnvInternal({
   stopAttribution = null,
   expectedOwnerPid = null,
   expectedOwnerStartedAt = null,
+  deferBrowserCleanup = false,
 }, {
   killProcessGroupOwnedByStackImpl = killProcessGroupOwnedByStack,
   stopHappyServerManagedInfraImpl = stopHappyServerManagedInfra,
@@ -555,6 +601,12 @@ async function stopStackWithEnvInternal({
     mobile: [],
     infra: null,
     errors: [],
+    warnings: [],
+  };
+
+  const warn = warning => {
+    actions.warnings.push(warning);
+    console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.sessionId ? ` for Session ${warning.sessionId}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
   };
 
   const serverComponent = resolveServerComponentFromStackEnv(env);
@@ -575,7 +627,8 @@ async function stopStackWithEnvInternal({
   const runtimeStatePath = join(baseDir, 'stack.runtime.json');
   let runtimeState = runtimeStopTransaction?.runtimeState ?? await readStackRuntimeStateFile(runtimeStatePath);
   let expectedStopState = null;
-  if (runtimeStopTransaction || runtimeState || expectedOwnerPid != null) {
+  const hasExpectedOwner = expectedOwnerPid != null || expectedOwnerStartedAt != null;
+  if (runtimeStopTransaction || runtimeState || hasExpectedOwner) {
     let stopTransaction = runtimeStopTransaction;
     try {
       if (!stopTransaction) stopTransaction = await recordStackRuntimeStopRequest(runtimeStatePath, {
@@ -587,17 +640,17 @@ async function stopStackWithEnvInternal({
         expectedOwnerStartedAt,
       });
     } catch (error) {
-      if (expectedOwnerPid != null) {
+      if (hasExpectedOwner) {
         actions.stopAuthorization = { authorized: false, reason: 'authorization_failed' };
         actions.errors.push({ step: 'stop-authorization', error: error instanceof Error ? error.message : String(error) });
         return actions;
       }
     }
-    if (expectedOwnerPid != null && stopTransaction?.authorized !== true) {
+    if (hasExpectedOwner && stopTransaction?.authorized !== true) {
       actions.stopAuthorization = {
         authorized: false,
         reason: stopTransaction?.reason ?? 'authorization_failed',
-        expectedOwnerPid: Number(expectedOwnerPid),
+        expectedOwnerPid: expectedOwnerPid == null ? null : Number(expectedOwnerPid),
         expectedOwnerStartedAt: String(expectedOwnerStartedAt ?? '') || null,
         currentOwnerPid: stopTransaction?.currentOwnerPid ?? null,
         currentOwnerStartedAt: stopTransaction?.currentOwnerStartedAt ?? null,
@@ -613,15 +666,10 @@ async function stopStackWithEnvInternal({
   const runnerPid = Number(runtimeState?.ownerPid);
   const processEntries = getStackRuntimeProcessEntries(runtimeState);
 
-  try {
-    actions.browsers = await stopStackQaBrowsers({ stackName, baseDir,
-      sourceDir, env }, { capture: runCaptureResultImpl });
-    for (const warning of actions.browsers.warnings) console.warn(`[stack] ${warning.code}: ${warning.error}`);
-  } catch (error) {
-    actions.errors.push({ step: 'browsers', error: redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env) });
-    actions.finalization = { finalized: false, reason: 'browser_cleanup_incomplete' };
-    return actions;
-  }
+  // A restart retires browsers after it launched its replacement (an
+  // unreachable host must never delay the reload); see retireStackQaBrowsersAfterStop.
+  if (deferBrowserCleanup) actions.browsers = { deferred: true };
+  else await retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture: runCaptureResultImpl, warn, actions });
 
   // Retire native roles while the controller's forwards still exist. The same
   // target-owned stop guards Sessions. Unreachable targets retain their remote
@@ -639,10 +687,11 @@ async function stopStackWithEnvInternal({
       const prepared = await prepareDevTargetOpenSsh({ targets: loaded.config.targets, mutagenDir: syncRuntime.mutagenDir, env });
       // Retirement controls the already-loaded native runtime. Source sync is
       // startup admission and must not prevent cleanup of existing processes.
-      await retireStackDevTarget({ target, sshArgs: prepared.sshArgs, env: syncRuntime.env,
+      const retirement = await retireStackDevTarget({ target, sshArgs: prepared.sshArgs, env: syncRuntime.env,
         options: { stackName, services: state.services, serverUrl: internalServerUrl,
           runtimeMode, preserveDaemon } },
       { runProcess: input => runDevTargetControlProcess(input, { capture: runCaptureResultImpl }) });
+      actions.warnings.push(...(retirement?.warnings ?? []).map(warning => ({ ...warning, target: name })));
       await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: {
         status: preserveDaemon && state.services.daemon === true ? (state.serviceStatus?.daemon ?? state.status) : 'stopped',
         phase: null, error: null,
@@ -650,14 +699,18 @@ async function stopStackWithEnvInternal({
           .map(([service]) => [service, preserveDaemon && service === 'daemon' ? (state.serviceStatus?.daemon ?? state.status) : 'stopped'])),
       } } });
     } catch (error) {
-      if (error?.code === 'EDEVTARGETUNREACHABLE') {
-        const message = error instanceof Error ? error.message : String(error);
+      if (error?.reason !== 'ssh-authentication-failed') {
+        const message = redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
         deferredRetirements.push({ name, services: state.services, runtimeMode, error: message });
         actions.remoteRetirementPending ??= [];
         actions.remoteRetirementPending.push({ target: name, error: message });
+        if (error.actions?.daemonSessionsStopped?.ok === false) {
+          for (const warning of sessionCleanupWarnings(error.actions.daemonSessionsStopped, name)) warn(warning);
+        } else warn({ code: 'remote_cleanup_incomplete', target: name, reason: error.cause?.code ?? (error?.code === 'EDEVTARGETUNREACHABLE' ? 'target_unreachable' : 'target_cleanup_failed'), retryable: true });
         continue;
       }
       actions.errors.push({ step: 'remote-stop', target: name, error: error instanceof Error ? error.message : String(error) });
+      if (error.actions?.daemonSessionsStopped) actions.daemonSessionsStopped = error.actions.daemonSessionsStopped;
       actions.finalization = { finalized: false, reason: 'remote_cleanup_incomplete' };
       return actions;
     }
@@ -665,23 +718,24 @@ async function stopStackWithEnvInternal({
 
   if (!preserveDaemon) {
     try {
-      actions.daemonSessionsStopped = await stopDaemonTrackedSessions({ cliHomeDir, serverUrl: internalServerUrl, env, stackName });
+      actions.daemonSessionsStopped = await stopDaemonTrackedSessions({ cliHomeDir, serverUrl: internalServerUrl, env, stackName, runtimeState });
     } catch (e) {
-      actions.errors.push({ step: 'daemon-sessions', error: e instanceof Error ? e.message : String(e) });
       actions.daemonSessionsStopped = { ok: false, skipped: false, reason: 'session_cleanup_failed', stoppedSessionIds: [] };
     }
     if (!actions.daemonSessionsStopped.ok) {
-      // Retain both the daemon and the runtime record for an observable retry;
-      // killing the parent here would orphan the unconfirmed session runners.
-      actions.finalization = { finalized: false, reason: 'session_cleanup_incomplete' };
-      return actions;
+      for (const warning of sessionCleanupWarnings(actions.daemonSessionsStopped)) warn(warning);
+      // The daemon owns retained Session markers and retries their retirement on
+      // startup/reconnect. Keep that evidence; continue ordinary Stack shutdown.
     }
   } else if (preserveDaemon) {
     actions.daemonSessionsStopped = { ok: true, skipped: true, reason: 'preserve_daemon', stoppedSessionIds: [] };
   }
 
   actions.runner = { stopped: false, pid: Number.isFinite(runnerPid) ? runnerPid : null, reason: runtimeState ? 'not_running_or_not_owned' : 'missing_state' };
-  if (Number.isFinite(runnerPid) && runnerPid > 1 && isPidAlive(runnerPid)) {
+  if (Number.isFinite(runnerPid) && runnerPid > 1 && !isRecordedStackProcessRetired(runnerPid, {
+    processInstanceFingerprint: getStackRuntimeProcessInstanceFingerprint(runtimeState, 'ownerPid', runnerPid),
+    recordedStartedAt: runtimeState?.startedAt,
+  })) {
     const res = await requestLifecycleOwnerShutdownImpl(runnerPid, {
       stackName,
       envPath,
@@ -706,7 +760,7 @@ async function stopStackWithEnvInternal({
     if (seenProcessPids.has(pid)) continue;
     seenProcessPids.add(pid);
     if (!Number.isFinite(pid) || pid <= 1) continue;
-    if (!isPidAlive(pid)) continue;
+    if (isRecordedStackProcessRetired(pid, { processInstanceFingerprint, recordedStartedAt: runtimeState?.startedAt })) continue;
     // eslint-disable-next-line no-await-in-loop
     const res = await killProcessGroupOwnedByStackImpl(pid, {
       stackName, envPath, cliHomeDir, label: key, json,
@@ -772,7 +826,8 @@ async function stopStackWithEnvInternal({
       });
       actions.daemonStopped = true;
     } catch (e) {
-      actions.errors.push({ step: 'daemon', error: e instanceof Error ? e.message : String(e) });
+      actions.errors.push({ step: 'daemon', error: e instanceof Error ? e.message : String(e),
+        ...(e?.code ? { code: e.code } : {}), ...(e?.reason ? { reason: e.reason } : {}) });
       cleanupResults.push({ ok: false, step: 'daemon', reason: 'cleanup_unconfirmed' });
     }
   }

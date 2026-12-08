@@ -1,11 +1,11 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { PromptStackEntryV1Schema } from './promptStacksV1.js';
 import { PromptFoldersV1RecordSchema } from './promptFoldersV1.js';
 import { PromptInvocationEntryV1Schema } from './promptInvocationsV1.js';
 import { PromptExternalLinkEntryV1Schema, PromptExternalLinksV1Schema } from './promptExternalLinksV1.js';
-import { RegistrySourcesRecordV1Schema, RegistrySourcesReadEnvelopeV1Schema, readRegistrySourcesRecordV1 } from '../../registries/registrySourcesV1.js';
+import { RegistrySourcesRecordV1Schema, RegistrySourcesReadEnvelopeV1Schema, readRegistrySourcesInventoryV1 } from '../../registries/registrySourcesV1.js';
 import { ContextSelectionV1Schema } from './contextSelectionsV1.js';
 import { RoleOverrideRecordV1Schema } from '../roles/roleOverrideRecordV1.js';
 import { SkillRuleV1Schema } from '../../reach/reachRuleV1.js';
@@ -44,11 +44,12 @@ export const PromptLibraryRecordV1Schema = lazyZodSchema(() => z.discriminatedUn
   ) }),
   z.strictObject({ key: z.literal('registry-sources'), value: defineStoredReadProjection(RegistrySourcesRecordV1Schema,
     () => z.pipe((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(RegistrySourcesReadEnvelopeV1Schema), z.transform((value, context) => {
-      try { return readRegistrySourcesRecordV1(value); }
-      catch {
-        context.issues.push({ code: 'custom', message: 'Registry token reference inventory is incomplete', input: context.value });
-        return z.NEVER;
-      }
+      try {
+        const inventory = readRegistrySourcesInventoryV1(value);
+        if (inventory.status === 'ready') return inventory.record;
+      } catch { /* Invalid envelopes or incomplete token references cannot admit authority. */ }
+      context.issues.push({ code: 'custom', message: 'Registry source inventory is incomplete', input: context.value });
+      return z.NEVER;
     }))) }),
   z.strictObject({ key: z.literal('contexts'), value: z.strictObject({ v: z.literal(1), selectionsByKey: z.record(z.string(), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(ContextSelectionV1Schema)) }) }),
   z.strictObject({ key: z.literal('role-overrides'), value: RoleOverrideRecordV1Schema }),
@@ -116,6 +117,32 @@ export const PromptLibraryRowMutationResponseV1Schema = lazyZodSchema(() => z.un
   z.strictObject({ status: z.literal('settings-conflict'), revision }),
   z.strictObject({ status: z.literal('invalid-reference') }),
 ]));
+/** First destination authority for every absent row, admitted together against one captured source version. */
+export const PromptLibraryRowsInitializationV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceSettingsVersion: revision,
+  rows: z.array(z.strictObject({
+    key: PromptLibraryCatalogKeyV1Schema, content: PromptLibraryContentV1Schema,
+    referencedSavedSecretIds: z.optional(McpServerCatalogRowMutationV1Schema.shape.referencedSavedSecretIds._zod.def.innerType),
+    savedSecretRevisions: z.optional(McpServerCatalogRowMutationV1Schema.shape.savedSecretRevisions._zod.def.innerType),
+  })).check(z.minLength(1)),
+}).check(z.superRefine((initialization, context) => {
+  const keys = new Set<string>();
+  for (const [index, row] of initialization.rows.entries()) {
+    if (keys.has(row.key) || (row.content.t === 'plain' && row.content.v.key !== row.key)) {
+      context.addIssue({ code: 'custom', path: ['rows', index, 'key'], message: 'Prompt catalog identity must be unique and match its content' });
+    }
+    keys.add(row.key);
+  }
+})));
+export type PromptLibraryRowsInitializationV1 = z.infer<typeof PromptLibraryRowsInitializationV1Schema>;
+export const PromptLibraryRowsInitializationResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ status: z.literal('updated'), rows: z.array(z.strictObject({ key: PromptLibraryCatalogKeyV1Schema, revision, cursor: revision })) }),
+  z.strictObject({ status: z.literal('conflict'), key: PromptLibraryCatalogKeyV1Schema, revision: z.number().check(z.int(), z.minimum(-1)) }),
+  PromptLibraryRowFailureV1Schema,
+  z.strictObject({ status: z.literal('settings-conflict'), revision }),
+  z.strictObject({ status: z.literal('invalid-reference') }),
+]));
+export type PromptLibraryRowsInitializationResponseV1 = z.infer<typeof PromptLibraryRowsInitializationResponseV1Schema>;
 export const PromptLibraryRowsListResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('listed'), rows: z.array(z.strictObject({
     key: PromptLibraryCatalogKeyV1Schema, revision, content: z.nullable(readContent),

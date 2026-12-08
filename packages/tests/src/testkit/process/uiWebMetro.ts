@@ -14,7 +14,7 @@ import {
   sweepProcessOwnershipLeases,
 } from './processOwnershipLease';
 import { redactHarnessLogText } from './harnessLogRedaction';
-import { applyUiWebExpoNodeHeapEnv, readPositiveEnvInt, resolveUiWebEntryProbeTimeoutMs } from './uiWebEnv';
+import { buildUiWebExpoProcessEnv, readPositiveEnvInt, resolveUiWebEntryProbeTimeoutMs } from './uiWebEnv';
 import { resolveScriptUrlsFromHtml, selectPrimaryAppScriptUrl } from './uiWebHtml';
 import { resolveUiWebSourceFingerprint } from './uiWebSourceFingerprint';
 import { spawnLoggedProcess } from './spawnProcess';
@@ -106,8 +106,12 @@ function resolveUiWebMetroSpawnEnv(params: Readonly<{
   // In "no-dev" mode we force `CI=1` to avoid Expo interactive prompts/noise and to
   // better match production behavior. When running with dev enabled, allow callers
   // to opt out of CI so React errors are not minified and debugging is practical.
-  const baseEnv: NodeJS.ProcessEnv = applyUiWebExpoNodeHeapEnv({
+  const mode = params.noDev ? 'production' : 'development';
+  const baseEnv: NodeJS.ProcessEnv = buildUiWebExpoProcessEnv({
     ...params.env,
+    // Expo preserves inherited NODE_ENV, and Expo Router skips app-root inlining in test mode.
+    NODE_ENV: mode,
+    BABEL_ENV: mode,
     EXPO_NO_TELEMETRY: '1',
     EXPO_NO_INTERACTIVE: '1',
     EXPO_UNSTABLE_WEB_MODAL: '1',
@@ -149,15 +153,12 @@ export function resolveUiWebScriptFetchTotalTimeoutMs(env: NodeJS.ProcessEnv): n
   return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS, 420_000);
 }
 
-export function resolveUiWebMetroWorkspacePrebuildTimeoutMs(env: NodeJS.ProcessEnv): number {
-  return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_METRO_WORKSPACE_PREBUILD_TIMEOUT_MS, 480_000);
-}
-
 export function resolveUiWebMetroBeforeAllTimeoutMs(env: NodeJS.ProcessEnv): number {
   const minTimeoutMs = readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_BEFORE_ALL_MIN_TIMEOUT_MS, 900_000);
   const headroomMs = readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_BEFORE_ALL_HEADROOM_MS, 60_000);
   const requiredBudgetMs =
-    resolveUiWebMetroWorkspacePrebuildTimeoutMs(env)
+    // Retain the existing containing-test budget; prebuild itself has no timer.
+    readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_METRO_WORKSPACE_PREBUILD_TIMEOUT_MS, 480_000)
     + resolveUiWebBaseUrlTimeoutMs(env)
     + resolveUiWebMetroStatusTimeoutMs(env)
     + resolveUiWebScriptFetchTotalTimeoutMs(env)
@@ -874,17 +875,16 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
   const noDev = noDevRaw === '1' || noDevRaw === 'true' || noDevRaw === 'yes' || noDevRaw === 'y';
 
   const uiWorkspaceDir = resolvePath(repoRootDir(), 'apps', 'ui');
-  if (shouldRunWorkspacePrebuild(params)) {
-    await ensureUiWebWorkspacePrebuild({
-      testDir: params.testDir,
-      env: params.env,
-      workspaceRootDir: uiWorkspaceDir,
-      logPrefix: 'ui-web-metro',
-      timeoutMs: resolveUiWebMetroWorkspacePrebuildTimeoutMs(params.env),
-      stdoutPath,
-      stderrPath,
-    });
-  }
+  const expoEnv = shouldRunWorkspacePrebuild(params)
+    ? await ensureUiWebWorkspacePrebuild({
+        testDir: params.testDir,
+        env: params.env,
+        workspaceRootDir: uiWorkspaceDir,
+        logPrefix: 'ui-web-metro',
+        stdoutPath,
+        stderrPath,
+      })
+    : params.env;
 
   const expoCliPath = resolveExpoCliPath({ rootDir: repoRootDir(), uiWorkspaceDir });
   const tmpDir = resolvePath(params.testDir, 'ui.web.tmp');
@@ -909,7 +909,7 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
     command: process.execPath,
     cwd: uiWorkspaceDir,
     env: resolveUiWebMetroSpawnEnv({
-      env: params.env,
+      env: expoEnv,
       tmpDir,
       metroCacheVersionBust,
       noDev,

@@ -3,6 +3,7 @@ import {
   normalizeExecutableParticipantSelectionV1,
   type ExecutableParticipantSelectionV1,
 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
@@ -20,7 +21,7 @@ export function resolveExecutableModelParticipantDisplay(
 ) {
   const agentId = resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity);
   const agentLabel = resolveAgentCatalogTitle(agentId ?? launch.agentTarget.identity.localId);
-  const modelId = launch.modelSelection?.ref.modelId ?? launch.configuration?.model.value;
+  const modelId = readAuthoredSessionModelSelection(launch)?.ref.modelId ?? launch.configuration?.model.value;
   // Match ordinary Session authoring: a selected freeform id remains its label
   // when the Agent catalog supplies none; it is never reinterpreted as default.
   const modelLabel = resolveSessionModelLabel(agentId ?? launch.agentTarget.identity.localId, null, modelId ?? 'default')
@@ -52,11 +53,25 @@ function readSelections(
 export function useExecutableParticipantLabel(
   value: unknown,
   serverId: string | null,
+  enabled = true,
 ): string | undefined {
-  const selections = React.useMemo(() => readSelections(value), [value]);
+  const values = React.useMemo(() => [value], [value]);
+  return useExecutableParticipantLabels(values, serverId, enabled)[0];
+}
+
+/**
+ * The same naming for several participant values at once (one chip per participant input): one
+ * Session-title and one Machine subscription for all of them, one label per value.
+ */
+export function useExecutableParticipantLabels(
+  values: readonly unknown[],
+  serverId: string | null,
+  enabled = true,
+): readonly (string | undefined)[] {
+  const selections = React.useMemo(() => values.map(readSelections), [values]);
   const addresses = React.useMemo(
     () =>
-      selections.flatMap((selection) =>
+      enabled ? selections.flat().flatMap((selection) =>
         selection.kind === 'session'
           ? [
               {
@@ -65,15 +80,15 @@ export function useExecutableParticipantLabel(
               },
             ]
           : [],
-      ),
-    [selections],
+      ) : [],
+    [enabled, selections],
   );
   const titles = useSessionDisplayTitles(addresses);
-  const machines = useMachineListForServer(serverId ?? '');
-  return React.useMemo(() => {
-    if (selections.length === 0) return undefined;
+  const machines = useMachineListForServer(serverId ?? '', enabled && selections.some(entries => entries.some(selection => selection.kind === 'model')));
+  const labels = React.useMemo(() => {
+    if (!enabled) return undefined;
     let sessionIndex = 0;
-    return selections
+    return selections.map(entries => entries.length === 0 ? undefined : entries
       .map((selection) => {
         if (selection.kind === 'session') {
           return (
@@ -90,6 +105,12 @@ export function useExecutableParticipantLabel(
           machine: (machine ? getMachineDisplayName(machine) : null) ?? t('session.collaboration.unnamed'),
         });
       })
-      .join(', ');
-  }, [machines, selections, titles]);
+      .join(', '));
+  }, [enabled, machines, selections, titles]);
+  // A retained field keeps its last labels while its detail subscriptions are withdrawn.
+  const retainedLabels = React.useRef<readonly (string | undefined)[]>(labels ?? EMPTY_LABELS);
+  React.useLayoutEffect(() => { if (labels) retainedLabels.current = labels; }, [labels]);
+  return labels ?? retainedLabels.current;
 }
+
+const EMPTY_LABELS: readonly (string | undefined)[] = Object.freeze([]);

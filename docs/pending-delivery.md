@@ -1,5 +1,44 @@
 # Pending delivery architecture
 
+## Resumed Session input targets (0.3 development)
+
+Machine resume observes the existing native-open attestation before reporting
+success, including when no fresh-creation operation is present. A runner webhook
+alone does not establish an input target. Native construction or authentication
+failure returns the startup owner's typed cause through the ordinary resume result.
+
+Stop and Session archive do not discard retained Pending inputs. Stop withdraws
+runtime execution; archive withdraws Session activation eligibility. Pending keeps
+its queued or blocked custody until its ordinary acceptance, discard, or recovery
+transition; unarchiving alone does not prove delivery.
+
+A definite Machine refusal during resume-and-send settles the carried input as
+failed through the existing Pending discard owner (`resume_failed`), for every
+Agent. The nullable `deliveryFailure` column retains a closed, content-free
+cause (`PendingDeliveryFailureCauseV1`: kind, codes and enums) independently of
+reply observation. The column is plaintext beside an E2EE input, so the CLI
+projects its local spawn detail with `projectPendingDeliveryFailureCauseV1`
+and the route rejects anything else. The server projects it as `failure`;
+the existing terminal storage bucket remains `discarded`, while the UI presents
+this input as failed with its typed cause rather than as a user discard. Restore
+clears the failure. CLI public send errors retain the full local detail in
+`error.details.errorDetail`. Inputs already claimed by a
+runner cannot be retired by this refusal. Transport uncertainty and informational
+deliveries retain their recoverable custody.
+
+UI Pending input and CLI Session input prefer the Session's observed Machine over
+the immutable Machine in its creation recipe. The creation recipe remains a
+fallback when no observed Machine is available; explicit conflicting targets
+still fail, and the server owns exact installation and input admission.
+Deferred approval outcomes use this same Session-input path and the stable
+`approval-result:<artifactId>` identity. Replaying a recorded outcome retries its
+publication without executing the approved Action again. The decision answers
+with its run record; delivery is a separate fact carried beside it as the
+Session sender's own receipt (`delivery`: accepted, held on the Machine path,
+refused with its typed code and sanitized cause, or outcome unknown). A refused
+delivery never turns a recorded run into a failed decision, and nothing re-sends
+it later: the result stays readable on the approval record.
+
 ## Composer send choices (0.3 development)
 
 The existing-session composer's send button offers per-message choices on long
@@ -25,6 +64,69 @@ custom bindings. The existing persisted `composer.sendImmediate` command id now
 names alternate send; `composer.sendPending` remains rebindable with no default,
 and `composer.sendInterrupt` owns the new Shift binding. No settings format or
 Pending wire shape changes. Explicit steering never selects interrupt as a fallback.
+
+## Pending-message edit holds (0.3 development)
+
+Ordinary **Queue for after turn** input remains unclaimed and editable while the
+foreground turn is active. The host projects its existing turn and steering state
+to the server claim owner, which defers ordinary enqueue until the foreground is
+ready. A successful claim transfers custody and displays **Delivering**; editing
+then becomes unavailable even before native acceptance is confirmed.
+
+Opening a queued message for editing first admits an edit declaration through
+the existing human-presence socket owner. That owner checks the Session's input
+capability at admission and retains the admitted hold identity for that socket's
+lifetime. Changes to visibility or typing do not renew or release the edit.
+The presence projection withdraws its live hold when that person loses input
+access, using the same current access decision as typing. Re-granting edit access
+makes a retained declaration live again; it does not re-admit the declaration.
+The composer writes `sessionPendingQueueHoldV1` metadata only when acquiring or
+releasing the hold; a settled edit produces no metadata writes.
+
+The existing Session socket observes the complete live hold identities through
+human-presence snapshots. The provider-input consumer uses those facts for both
+its active-turn pump and ordinary Pending drain. An admitted live edit blocks
+even before its acquire metadata reaches another device. A queue containing a
+retained hold waits for its first observation; ordinary queues without holds do
+not wait for this observation.
+
+The queue observer joins only its handshake-admitted Session's presence room
+after final socket currentness, without a second database admission read. The
+presence projection authorizes each outbound observation and uses its existing
+failure recovery when a read is unavailable, including the first observation
+after connect or reconnect. Unknown liveness remains unknown until that snapshot
+arrives; a failure never becomes an empty live-hold list.
+
+Release or socket disconnection publishes a replacement observation and wakes
+the existing consumer directly, without a presence-triggered HTTP refresh. A
+crashed editor's
+retained metadata is not a live hold, and the old metadata expiry fields are not
+liveness authority. Reconnection re-declares retained edits through admission;
+there is no edit renewal timer, separate lease or hold store. Unsupported or
+refused edit declarations do not acquire metadata holds. Only the Session queue
+observer consumes the live hold identities; ordinary human viewers continue to
+receive the viewer snapshot. This development contract follows the all-component
+one-way 0.3 upgrade, not mixed 0.2/0.3 live-component support.
+
+## Encrypted Account POST replay (0.3 development)
+
+When the host replaces an encrypted Account request with its settled authority
+envelope, Home keeps a digest of the original ciphertext and requested action
+in Pending's existing request-equality record. The transcript carries that
+record through delivery. An authorized retry of the original POST rejoins the
+same local ID while Pending holds it and returns the existing message after
+delivery with `didWrite: false` (`alreadyAccepted` to the caller). A changed
+request under the same local ID returns `session_input_idempotency_conflict`.
+Home compares opaque bytes and derives no plaintext equality from them.
+
+For encrypted main-conversation input admitted by a Machine, the opaque tag
+covers the authored input and its requested action. The delivery action can
+depend on runtime activity when the input is first admitted. An exact replay
+rejoins custody or returns the previously delivered outcome, with the original
+delivery action retained. Home still checks the authenticated target and the
+opaque tag. Older tags generated from an inactive-runtime delivery action can
+conflict when they differ from the authored action. Home has no plaintext
+evidence that would let it distinguish those historical requests.
 
 ## Follow-original replay (0.3 development)
 
@@ -84,8 +186,14 @@ for host admission uses the same exact-input settlement when disposed.
 
 A successor publisher returns only that proven pre-dispatch disposition to the
 existing Pending queue, preserving its local id, content and requested action.
-Inherited delivering claims remain `delivery_outcome_uncertain`; a late
-pre-dispatch settlement cannot overwrite that uncertainty. Historical
+When Home restarts and the same runner reconnects, registration can preserve
+claims for quiet context the runner still holds in its local queue. The runner
+reports exact local IDs from that queue before native dispatch. Home checks
+those IDs against the admitted informational claims and leaves the matching
+rows in the runner's custody for the next natural input. Registration neither
+sends nor acknowledges the context. Every inherited claim without that evidence
+remains `delivery_outcome_uncertain`. A late pre-dispatch settlement cannot
+overwrite that uncertainty. Historical
 `runtime_disposed_before_delivery` rows retain their existing behavior. A failed
 close-time write supplies no replay proof, so replacement keeps the uncertainty
 guard. This development correction requires the composed CLI/daemon replay on
@@ -93,13 +201,73 @@ the loaded runtime; source tests alone do not certify it.
 
 ## First-input admission and storage failures (development)
 
+Main-runner input is committed to the transcript at receiver admission, before
+provider acceptance. This includes legacy input without protected admission
+metadata; it retains its exact original content and does not acquire fabricated
+permission authority. Execution Run input keeps its separate sidechain settlement.
+Provider acceptance retires Pending custody. A provider input refusal before
+acceptance can retain the original blocked input for explicit retry. The
+transcript projection places those Pending controls at the user anchor, before
+the corresponding failure. In 0.3 development, when the transition owner
+confirms a native model apply refusal before prompt dispatch, the current runner
+settles the exact primary Pending input via pre-dispatch rejection. Home retains
+the original content and records `session_model_transition_apply_failed` for
+the sender's exact result. Later Pending input becomes eligible at that
+settlement. A daemon admission refusal with `team_credential_binding_not_current`
+uses the same terminal rejection owner: the refused input remains visible as
+failed, without holding the next input behind a blocked predecessor. The next
+input still opens a fresh Team binding through ordinary admission. Generic
+unavailable admission and ambiguous delivery keep their existing parked states.
+
+In 0.3 development, a typed Team publication refusal during prompt startup also
+uses that terminal path when the prompt-loop owner emits `rejected_before_effect`.
+A publication refusal after native acceptance retains Pending effect uncertainty.
+Both paths carry the existing safe `runtimeIssueV1` metadata projection into the
+original failed reply; exact committed-input observation reads that same cause.
+Private diagnostic prose and credential context do not enter reply custody.
+Older daemons omitting the optional cause retain their existing settlement.
+
+In 0.3 development, blocked custody invalidates an otherwise idle CLI Session
+projection. The existing message-page reader accepts `projection=activity` for
+main-session activity consumers. Its initial whole-session read snapshot includes
+current primary Pending counts and the no-provider-effect blocked subset, plus a
+page-bounded `pendingOwnsTranscript` fact for each provisional committed twin.
+Scoped and backward context pages need only those page-local custody facts and
+skip the aggregate queries. The server and
+UI share the Pending crossover rule; the provider-effect classifier remains the
+single authority for whether a blocked row can represent running work. Ambiguous,
+unknown and access-removed outcomes stay busy. Execution Run input stays outside
+these primary counts and crossover facts.
+
+The CLI reduces those coherent facts with the transcript instead of treating an
+undelivered first user anchor as accepted work or erasing a different accepted
+input. A pending-change push triggers the existing activity recheck, including
+when the aggregate queue remains positive. Only that complete activity read can
+reconcile its awaiting-materialization guard. A strict whole-session read without
+the requested complete activity proof is unavailable. The existing transcript
+publication policy withholds live activity and custody facts from finite published
+transcripts. Regular message pages, Session lists and socket payloads retain their existing
+projection, and the activity read adds no polling or persisted state.
+
+When a generic native runtime-open error occurs after Session creation, the host publishes
+failed lifecycle status immediately and keeps its existing input consumer open
+for the caller's first message. It also offers any retained daemon-bootstrap
+input through the same Pending committer. Once that input is admitted, the host
+settles its retryable refusal, projects the failure after the user anchor, and
+retires so an explicit retry can start a fresh runtime. A blank failed host stays
+stoppable while waiting for input; this path adds no automatic resend or timer.
+Typed permanent startup refusals keep their existing Stop-controlled lifetime.
+
 Pending position allocation runs through `inPendingQueuePositionTx`. Its shared
 `acquireSessionAccountCursorLocksInTx` owner locks the complete publication audience
 in Account id order, including the owner and manager Follow projection recipients.
-On PostgreSQL, it then locks the Session row before admission reads, so concurrent
-startup metadata or activity writes cannot commit between that read and the
-queue-counter update. This Account-before-Session order retains same-Account
-heartbeat protection and avoids owner-first cycles for mutually shared Sessions.
+On PostgreSQL, it then locks the Session row before queue-state reads, so concurrent
+startup metadata or activity writes cannot commit between those reads and the
+queue-counter update. PostgreSQL and SQLite reserve the next position in one
+statement by advancing the larger of the stored counter and the highest still-queued
+position. Discarded positions do not affect it. This Account-before-Session order
+retains same-Account heartbeat protection and avoids owner-first cycles for mutually
+shared Sessions.
 SQLite retains its single-writer transaction behavior. Serialization recovery
 belongs to `inTx`; admission adds no separate retry policy.
 
@@ -117,6 +285,21 @@ uncertain; the expiry classification adds no retry or input redelivery.
 Neither result automatically resends the prompt. A rolled-back first admission
 does not itself make the Session's empty hosted transcript unreadable.
 
+In 0.3 development, changing a retained Pending message's requested action
+(including Retry) preserves the transaction owner's typed storage failure as
+HTTP 503 `transaction-unavailable`, using the existing `Retry-After` response.
+The failed action change leaves the retained message available for another
+explicit attempt. Unclassified failures remain internal errors with their
+originating cause recorded by the Pending service.
+
+For a first turn already presented in the Session, `createPresentedFirstTurnSettlement`
+also reads the canonical Action operation's typed spawn result. A succeeded Action
+can contain a definite spawn refusal: it settles `pendingLaunch.state` as `failed`,
+retains the draft, and preserves the producer's error in `pendingLaunch.failure`,
+including its `code`, `launchError.code` and `launchError.agentIsolationRefusal.remedy`
+when present. That known refusal is not unknown delivery. `unresolved` remains for
+a launch whose outcome is unknown; neither settlement automatically resends input.
+
 ## Caller-owned external handoff (0.3 development)
 
 Voice reserves input with `deliveryMode: external_handoff` before dispatching
@@ -127,6 +310,17 @@ require the transcript carrier's retained main-runner Machine placement to be
 available. The provider or Run ingress still admits actual execution. Ordinary
 runner-bound input retains exact Machine-target admission. The existing handled
 settlement commits the accepted transcript and retires the reservation.
+
+`submitDurableVoiceTextTurn` separates provider acceptance from that settlement
+write. Accepted output can stream while the handled write is in flight; the
+durable submission result still waits for that write. If the provider accepts
+the turn but the handled request fails, its reply
+continues and the result is `accepted_unsettled`, with the settlement error. The
+reservation remains in external handoff; Voice does not redispatch it, block it
+as uncertain execution, or disconnect the call. The owner records a content-free
+settlement diagnostic. A later turn can proceed independently. A rejection before
+provider acceptance and a failure of the actual reply retain their existing
+failure paths; neither is converted into settlement success.
 
 ## Correlated Session answers (0.3 development)
 
@@ -154,6 +348,12 @@ coordination deadline. Run-lifetime waiting remains the distinct
 `execution.run.wait` owner; neither parent idleness nor a Run's terminal status
 substitutes for the exact submitted input's outcome.
 
+When a person Sends with `reply: none` after Stop, an issued Resume whose
+acknowledgement times out leaves the Action's accepted Pending receipt intact.
+That receipt confirms custody. The exact input's delivery status records
+provider consumption. A Resume timeout before dispatch carries the Resume
+phase and the retained admission so the caller can see where progress stopped.
+
 The original Pending input owns optional strict reply progress. Materialization
 carries that progress to the same input's committed `SessionMessage`; there is
 no separate obligation table. It retains admitted source correlation, exact
@@ -161,6 +361,11 @@ accepted turn, one immutable outcome, and inline/return disposition. Result text
 remains in its normal encrypted/plain message envelope. Explicit answers and
 passes name the original input; an unrelated later final or publication cannot
 fulfill it. A committed explicit publication wins over automatic final fallback.
+The host prompt context supplies `reply_session_id` and `request_local_id`
+for that admitted obligation. Role guidance examples are descriptive: callers
+must use those real identities, and prompt text cannot create reply authority.
+An explicit pass uses the same fulfillment owner as an answer; it is not an
+empty final message or a new send back to the requester.
 Failed, cancelled, passed, and terminal-without-result outcomes remain distinct.
 For a cancelled foreground turn with an exact committed assistant-message anchor,
 the outcome retains that result reference. The authorized result reader resolves
@@ -196,7 +401,8 @@ Normal current access and content-mode checks still precede disclosure.
 
 In 0.3 development, `session.input.result.get` with `projection: 'reply'`
 reads that same original reply custody for agents and CLI callers, including
-queued inputs before transcript materialization. It returns the canonical
+queued inputs before transcript materialization. Mounted plugins can read
+reply progress for their own committed original input. The Action returns the canonical
 `available`, `none` or `unavailable` projection without loading answer bodies;
 omitting `projection` keeps the existing native input-result read. Plugin
 callers retain their original producer/receipt check before reading progress.
@@ -353,10 +559,18 @@ outbox. Automation's immutable final-result handoff remains its own contract.
 Protected Pending admission and the native Session Turn owner share one count on
 the admitted input's exchange root. Admission alone does not spend allowance:
 the exact accepted input must join its actual new-turn witness. Same-turn
-supplements, steering and returned answers do not count. At the Account's current
+supplements, steering and returned answers do not count. At the exchange's
 check-in limit, the next autonomous input remains Pending with
-`autonomous_check_in`; the root's person can Continue, allow ten more starts, or
-Stop through the existing revision-bound exchange control.
+`autonomous_check_in`. The root's person can Continue, allow ten more starts, or
+Stop through the existing revision-bound exchange control. A person’s own
+queued input can start a fresh exchange past this hold. It leaves the old
+autonomous original queued under the old exchange’s controls and starts with
+zero autonomous starts.
+
+When Pending initializes a Discussion-origin exchange, it reads the originating
+Discussion's check-in override. An absent override uses the Account setting.
+Later admissions use the value stored on the root. An explicit Never pause
+disables check-ins for the exchange. Spawn depth and authority still apply.
 
 The receiver Account's Pending reader includes `autonomousExchangeRoot:
 {sessionId, localId}` only on a queued `autonomous_check_in` hold whose original
@@ -367,7 +581,11 @@ an older Home leaves those controls unavailable. Continue releases the hold and
 removes the pointer from the Pending projection. No latest-message lookup or new
 exchange authority is introduced.
 
-Within one Account, causal inputs retain their original root. A cross-Account
+Within one Account, causal inputs retain their original root. A Follow wake
+from a person's committed message uses that exact protected input, even while
+the source Turn is still running or its provider acceptance is settling. Wakes
+from terminal Turns or foreground requests inherit the root of the exact Turn
+they name. A person's new input starts a separate exchange. A cross-Account
 agent cause instead joins the receiving Session's current Account-local root.
 If it has no prior local input, the protected incoming input becomes that local
 root. Only the receiver's current check-in setting and native starts apply;
@@ -377,6 +595,10 @@ root read; Discussion source observation no longer holds an otherwise authorized
 original solely because its author belongs to another Account. Pending still
 enforces the receiver's check-in before the effect. This changes autonomous
 start accounting, not the separate cross-Account late-return contract above.
+
+Pending retains a Session Follow wake held with
+`session_input_target_unavailable` and continues admitting later originals
+against their own source facts.
 
 Run-caused Session wakes use the receiving side's exchange: the most recent
 protected person-written input in that Session is their root, not an inherited
@@ -523,6 +745,10 @@ the canonical Pending owner returns it to ordinary delivery admission, including
 `after_runtime_idle`. Explicit steering does not require the foreground or
 background activity summary to become idle first.
 
+The reviewed Session input handoff used by the Database Workbench brief and
+deployment telemetry submits its Send with the existing `enqueue` intent.
+Pending holds that input until the Session is idle.
+
 In 0.3 development source, the Claude plugin's transcript lifecycle mapper treats
 the exact main-chain `[Request interrupted by user]` and
 `[Request interrupted by user for tool use]` markers as foreground aborts on both
@@ -535,12 +761,34 @@ acceptance remain owned by the existing terminal readiness and custody paths.
 Once a provider effect may have occurred, steering failures do not automatically
 replay the prompt through ordinary delivery.
 
+Claude unified-terminal prompt identity uses one normalizer for submission hooks,
+transcript acceptance, and echo suppression. In development source it accounts
+for native paste wrappers, line endings, and Claude's expansion of each pasted
+tab to four spaces (observed in Claude Code 2.1.316). A replay seed containing
+tab-indented history must therefore correlate with the provider's space-expanded
+prompt; other indentation and content differences remain distinct.
+
 ## UI settlement convergence (development)
+
+The UI writes its exact enqueue request to durable outbox custody before POST.
+After an exact Home acknowledgement, enqueue and retry inspect the current row
+and retire an enqueue in one transaction. A persisted cancellation keeps custody
+until Home confirms removal. Quarantine retains its diagnostic row.
 
 Pending provider acceptance carries the exact `localId` through `SessionClient`
 to server settlement. The server transaction
 commits or updates the transcript message and removes that Pending row.
 Transcript and Pending state are then published through separate events.
+
+In 0.3 development, acceptance that names a primary Session turn waits for that
+exact turn row before retiring Pending. Either clear `acceptedTurn` or the
+existing plaintext accepted-delivery envelope supplies the identity. An active
+or already terminal row permits retirement; a missing row returns
+`turn-publication-pending` without changing custody or transcript state. This
+prevents an independently delayed begin from exposing an idle Session after
+its accepted input disappears. Execution Run inputs use their own lifecycle,
+and historical opaque acceptance without a turn identity retains its existing
+settlement behavior. The native begin remains independent of settlement.
 
 Retained next-turn Follow originals and returned answers are informational
 context, not additional native Turn or permission witnesses. The current host
@@ -549,6 +797,12 @@ the primary input's actual native outcome. Their existing Pending settlements
 precede the primary's settlement; an omitted original is not thereby accepted.
 Exact claim, publisher and target checks still precede settlement. The operation-scoped retained-context
 proof is described in [compatibility](compatibility.md#retained-quiet-input-03-development).
+
+In 0.3 development, consecutive Follow update wakes from the same Session can
+share the next native intake. Home keeps each claim in Pending custody. The
+host attaches the queued companions to the same Follow context budget, settles
+the primary wake before its represented companions, and leaves omitted updates
+queued for a later intake. The exact primary supplies the Turn-start witness.
 
 For ACP in 0.3 development source, provider effect correlated to the exact
 dispatched prompt witnesses consumption even before `session/prompt` responds.
@@ -575,6 +829,10 @@ confirmed historical main-conversation input without resending it;
 Pending identity. These dangerous operations default to Ask first. They delegate
 to the existing authenticated Pending routes and `pendingMessageService`
 transitions, preserving their access, idempotence and settlement checks.
+The host claims the replacement through the ordinary Pending wake. Home uses
+the replacement's predecessor to validate any original wait still present in
+the copied envelope. The failed reply stays on the original, and the replacement
+can start its own Turn under the retained requester receipt.
 Dismiss and Send-as-new support exact Execution Run targets; Mark handled has
 no target-run operation. Withdrawal still reports delivered/unknown custody
 instead of substituting for these explicit recovery decisions. Local outbox
@@ -625,6 +883,12 @@ materialization; row retirement still waits for that materialization. Existing
 acceptance and committed-sequence fences continue to protect in-flight sends and
 legitimate durable Pending/transcript coexistence.
 
+In 0.3 development source, opening a Session can reconcile an empty main
+Pending snapshot locally when the scoped Session carries both a queued count
+and a Pending revision of zero. A nonzero revision can still carry recoverable
+discarded inputs when the queued count is zero. Explicit refreshes and exact
+Run reads continue through the server snapshot owner.
+
 In development source, acceptance fences bind to the recipient's refresh
 outstanding when HTTP success arrives. Waiting for response-body identity
 validation cannot attach that earlier acceptance to a newer read that already
@@ -640,10 +904,15 @@ row points to client convergence. Host contention can delay either path and is
 not itself evidence of a projection defect.
 
 Accepted settlement retries transient server `internal` responses, lost ACKs,
-and typed transaction-unavailable responses for the lifetime of the existing
-Session/runtime authority. These retries settle the same exact accepted
+typed transaction-unavailable responses, and `turn-publication-pending` for the
+lifetime of the existing Session/runtime authority. These retries settle the same exact accepted
 `localId`; they never re-inject input into the Agent. The existing typed server
-delay is retained, and internal failures reuse the response-loss retry cadence.
+delay is retained; internal failures reuse the response-loss retry cadence. On
+the first `turn-publication-pending` for a new Turn, the runner waits for its own
+begin for that Turn (which the accepted lifecycle may queue after acceptance) to
+be queued and offered to the Home, then retries at once; only a Turn still
+unpublished after that falls back to the response-loss cadence. The new publication result requires matching 0.3
+development readers and writers under the all-component upgrade contract.
 Retries stop on Session close, connection/consumer replacement, exact retirement,
 or a permanent settlement error. Each retry is recorded in the default Session
 file log without writing to the Agent terminal.
@@ -656,6 +925,23 @@ diagnostic is present at the default session file log level and does not write
 to the Agent's interactive terminal.
 
 ## Composer custody (development)
+
+In current 0.3 development source, `session.pending.edit` owns queued-content
+edits from the Session Composer, Agent/MCP and CLI surfaces. It executes on an
+answering client with that exact Account's Pending input loaded, reusing daemon
+Composer preparation, the existing Pending PATCH writer and accepted/abandoned
+media settlement. A caller supplies raw structured input, never prepared custody.
+A supplied replacement local id is retained through preparation, PATCH and
+settlement. The mounted Composer retains its original editor precondition through
+the existing live Action approval lifetime, so a changed or abandoned edit cannot
+write a successor document after approval or preparation. This process-local
+precondition is not serialized Action input. Without an answering client the ordinary Action client
+routing returns its typed unavailable result; it does not create another writer.
+
+An accepted PATCH remains accepted if post-accept notification fails; the result
+reports failed settlement while the edited Pending row remains authoritative.
+Action Off/Ask/Allowed policy applies before preparation and writing. These
+changes add no Pending persistence format, queue lifecycle or delivery policy.
 
 `submitSessionUserMessage` checks confirmed Pending cancellation before reporting
 outbound handoff. Cancelled input keeps its Composer and review drafts. The
@@ -699,6 +985,10 @@ pending or after native terminal custody is established. Idle/new-turn prompt
 acceptance keeps its existing hook behavior. In-flight acceptance instead uses
 the exact native enqueue/remove/queued-command evidence, or the ordinary native
 user row that consumes an interrupted queued prompt.
+The queued attachment can precede removal, so the plugin's transcript owner joins
+those facts in either order. Cancellation and hook-discard removals do not prove
+acceptance. Native command and delivery identities keep canceled evidence from
+authorizing an identical replacement input.
 
 Claude binds the host's ordered External Session source importer before treating
 its transcript as live acceptance evidence. That importer waits for the canonical durable outbox to receive delivery
@@ -755,6 +1045,14 @@ the person can remove it, or deliberately send it again through the existing
 Send now/Steer now controls. The shared `session.pending.action.set` Action can
 also rearm that same original; it clears the previous provider action and block.
 Resuming the Session alone does none of these things.
+
+A host preparation failure before native turn dispatch releases its local claim
+only after Home acknowledges the exact input's durable block. This lets Send now
+materialize the retained original after access or configuration is repaired,
+then release later queued input in order. Failed block writes retain local
+custody, as do provider paths where late acceptance remains possible. The action
+uses current input authorization and the existing Pending activation owner;
+it adds no recovery poll or runtime supervisor.
 
 `delivery_outcome_uncertain` means an effect may already exist. Its visible
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit
@@ -820,22 +1118,90 @@ continuation isolation remains a separate composed-validation obligation.
 
 This section describes development behavior that is not yet a released contract. Pending Queue V2 remains the sole durable owner of message custody, ordering, and exact-row actions. An inactive-session activation request is a small session-level authorization for one exact eligible queued row; it is not another message-delivery state machine and does not change that row's delivery priority.
 
+Managed-Machine power is separate from the Session automatic-resume preference.
+The existing per-Machine `wakeOnAcceptedMessage` choice defaults ON for eligible
+stopped-cloud input; its exact protected managed wake target remains the owner of
+placement. An authorized running Account daemon consumes that target through the
+same power Action. Already-queued input waits in Pending when automatic wake is
+unavailable. For a new ordinary public Send to an asleep, controller-backed
+Machine, a disabled preference yields `target_unavailable` before Home takes input
+custody. Opening, viewing and prefetching never request power. An explicit app Send
+that needs an approved wake reviews its wake child under the original Action.
+Existing-Session input invokes that exact child after enqueue ACK without a
+second review. During an admitted native Start, an ordinary Account Send can
+enter Pending immediately and arm delivery when its guest is available. A Send
+that needs the installed Action receiver waits on the original invocation for
+guest registration. Both paths use the existing Pending admission and issue no
+additional Start. After a managed wake, the guest's Pending activation waits for
+its startup Agent isolation observation to settle on the current connection.
+Activation re-reads the exact Pending row and authorization before resuming the
+Session. A disconnected guest leaves the input waiting for reconnect recovery.
+New-Session Send uses
+the verified Session-spawn Action as its accepted input before the Session exists;
+the server keeps the encrypted first-message content opaque.
+Null-controller resources use the canonical managed-role custodian decision;
+paired resources retain their existing controller admission for manual power and
+finite Actions outside the Session spawn and ordinary Send paths. Owner-enabled
+accepted input may borrow that controller's wake when its requester has Can use
+on the exact guest Machine; it grants no controller or
+manual-power access. Unattended input uses the existing policy Action and Ask,
+not a second Send review.
+
+Machine reads and existing Machine updates publish the recipient-safe
+`managedInputRuntime` projection from the managed runtime owner. Its `wakeState`
+is `asleep` or `starting` while **Start it for new messages** is enabled; its
+`nativeReady` factors the same runtime decision from guest connectivity. Pending
+activation combines that native qualification with the exact enrolled guest's
+existing reachability. Home Pending owns wake for existing Session input,
+including controllerless wake by a running custodian Account daemon. Optional `newSessionWake` comes from
+`resolveManagedWakeAvailabilityV1`: finite wake requires the assigned controller's
+exact installation to be online, unrevoked and unreplaced now. It is
+`{ kind: 'available' }` or `{ kind: 'unavailable', reason: 'no_controller' | 'controller_unavailable' }`.
+The Home reads only the declared controllers and invalidates enrolled guest
+projections through existing presence/lifecycle changes, not unchanged heartbeats.
+Installation rebinds also publish the affected preset collections, so open offers
+receive the updated installed-controller binding.
+The New Session picker claims
+**Asleep · starts when you send** only with owner-enabled `wakeState` and
+`newSessionWake.kind === 'available'`, without reading the controller's managed
+allocation. Controllerless pre-Session wake is unsupported: start the Machine
+before sending. Missing support facts, or an absent or null projection, make no
+New Session wake claim. Native Asleep remains visible when immediate wake is
+unavailable; this does not withdraw input already accepted into Home Pending.
+Policy, enrollment and native-observation changes use the existing Machine
+invalidation and push path; opening a picker never requests power.
+
+Shared-editor input can arm inactive Session activation through the managed
+Machine's accepted-input wake policy only while it is asleep and
+`wakeOnAcceptedMessage` is enabled.
+Otherwise it stays queued, including on a running managed Machine, just as on an
+ordinary Machine. Owner-authored input retains its existing explicit-resume behavior.
+
 - The resumable inactive composer remains usable while its exact target machine or daemon is offline. Ordinary submissions persist in Pending while the session continues to present its offline status. An input that first requires remote attachment upload or preparation stays in its draft if that step is unavailable; it is not queued with attachments silently omitted.
 - The account preference **Automatic resume after sending** (`sessionInactiveResumePolicy`) has one three-state owner. All ordinary inactive/offline input persists as FIFO `enqueue`. `when_available` additionally arms the exact Session authorization; `online_only` makes at most one user-present UI resume attempt when the exact machine is currently reachable; `manual` only persists the row. The default is `online_only`.
 - Neither `when_available` nor `online_only` changes an ordinary row to `send_now`; that action remains reserved for an explicit immediate-delivery request. If reachability changes or an `online_only` attempt fails, Pending custody remains without authorization for a later unattended start.
 - The user-present public launch request observes the daemon's last physical Stop at invocation. An earlier Processes, Guard or widget Stop does not veto that new request, but a later Stop still retires its launch admission. This is not person Resume intent: native launch still rechecks persisted automatic-resume eligibility and requester custody, and cannot clear a person-Stop hold. Retained internal recovery does not inherit public-request freshness.
 - The banner action **Process when online** re-arms the exact Session authorization. **Retry** uses the existing manual resume action when the machine is reachable. **Keep queued** clears that authorization while preserving FIFO delivery. These actions do not change the account preference or create a second activation path.
+- For confirmed stopped or suspended managed compute with queued input and no submitted native effect, **Process when online** remains available even when the retained authorization still says waiting. A Start Ask can lose its live invocation across restart and settle stale without a remaining invocation to report activation failure. Explicit rearming replaces the accepted origin through the same Pending Action; canonical managed-role admission and the existing Action review still decide power. Inactive held rows use this recovery rather than **Send now**; native progress, lost storage and uncertain delivery retain their existing presentations.
 - The server transaction that mutates Pending rows is the only writer of the current activation authorization. The current main-conversation Pending wire accepts `resumeWhenAvailable` as a mutation command, applies it atomically to the existing Session authorization, and never persists it as a second row-level desired state. Execution-run-targeted input cannot author this Session activation command.
-- UI recovery and Agent/MCP/CLI callers share `session.pending.action.set` (`session pending action set` in the CLI). It updates the exact `sessionId`/`localId` through that existing PATCH owner, preserving `requestedAction` when explicitly rearming with `resumeWhenAvailable: true`. The Action uses the ordinary approval policy; managed wake still requires current Manage and its fire-time policy Ask. Reset holds retain their separate witnessed reset-start Action.
+- Explicit `steer_now` requests authorize runtime activation like `send_now`, unless the mutation sets `resumeWhenAvailable: false`. Inactive and offline composer submission preserves that explicit choice and its non-interrupting delivery action. Ordinary `enqueue` and conditional `steer_if_active` requests need an explicit resume authorization. Existing admission, managed-wake policy, and person-Stop holds still apply.
+- Receiver-controlled Session input, including causal Session Actions, rejects explicit `steer_now` before creating a Pending row. The typed cause is `steering_unavailable`. Ordinary sends continue through the receiver's delivery policy.
+- A person can restart a person-stopped Session through Resume or explicit Send, including an exact host-confirmed plugin Send. In 0.3 development, an Agent acting for the Session owner can use `session.pending.sendNow` with `deliveryIntent: deliver_and_resume` and the exact queued `localId`. The Action follows its existing approval policy. The message stays held while approval is pending. Approving replays delivery of the exact queued message. The daemon compares the row's original queue time with the current Stop and preserves a later Stop as `held_by_person`. The original Pending row retains its identity and content.
+- UI recovery and Agent/MCP/CLI callers share `session.pending.action.set` (`session pending action set` in the CLI). It updates the exact `sessionId`/`localId` through that existing PATCH owner, preserving `requestedAction` when explicitly rearming with `resumeWhenAvailable: true`. The Action uses the ordinary approval policy; unattended managed wake uses canonical managed-role admission and its existing policy Ask. Reset holds retain their separate witnessed reset-start Action.
 - Activation stays bound to its exact `requestId` and `requestedAt`. Publisher registration and keepalive prove process presence before Agent admission; they preserve the authorization so a later definite startup refusal can still settle it.
 - The Pending activation hint is lossy notification only. The durable server-owned session authorization is authoritative, and the daemon consults it both after a live hint and during one finite reconnect scan.
+- In 0.3 development, an owner using an Account token can receive `pendingActivationAuthorization` on the Pending enqueue acknowledgement for the exact input. The app uses that receipt for wake and refreshes the Session when Home omits it. On managed replay, the receipt describes the requested input only when it owns the retained authorization.
+- The ordinary Account Pending enqueue acknowledgement includes `managedActivationLocalId` when Home owns managed wake for that exact input. On replay, an incumbent wake for the same Session and admitted placement can cover the queued input without rearming it. A paired terminal sending to its inactive Session on another Account's Machine prepares the same Home-authorized `session.open` Resume used by the app and dispatches it after Home acknowledges Pending. A terminal also uses this Action for its own reachable managed guest once the native runtime is ready. For a managed guest that is still offline or starting, Home Pending retains the input for the existing wake policy or a person's Start. A refusal to admit immediate Resume returns `session_input_target_unavailable` before Pending. The terminal's signed authority cannot clear a person's Stop hold on another installation.
+- A retained resume recipe may name a replaced Machine. Activation uses the existing authenticated Machine-locality resolver to recognize its successor and targets that daemon without rewriting historical Session metadata. Exact admitted input and managed-wake targets retain their own identities; replacement locality does not retarget those authorizations. An unrelated or unverified Machine remains ineligible to start the Session.
 - The daemon on the session's exact owning machine is the sole unattended starter for modern activation. It re-reads the session and exact Pending row, applies the existing external-session safeguards, and then uses the existing internal automatic-resume port. Retained `user_request` execution authorization identifies the original input; it is not fresh person Resume intent and cannot clear a person-Stop hold. On this unattended path, only the current Pending invocation, after those reads, can restore a Guard-stopped runner; a cached tuple in background spawn options is not current input demand. Both owning-Account and requester recovery retain that distinction, as does automatic Follow intake. The existing person/manager Resume path remains separate. A temporarily unavailable automatic launch leaves activation waiting rather than reporting a terminal startup failure. This mechanism does not take over an external or Direct session.
-- Machine or daemon unreachability leaves the authorization waiting. A genuine terminal start failure is recorded as failed and is not retried merely because a daemon reconnects. When the machine is reachable, explicit **Retry** uses the canonical manual resume action; while it is offline, **Process when online** re-arms the exact authorization. There is no periodic polling, unbounded retry loop, or exactly-once delivery guarantee.
+- Machine or daemon unreachability leaves the authorization waiting. A typed `broker_unavailable` launch refusal also preserves accepted input and activation while the guest or credential broker reconnects; direct UI wake and daemon recovery consume the same broker-failure classification. Existing reconnect, runner recovery and explicit Resume can continue that input without another enqueue. A genuine terminal start failure is recorded as failed and is not retried merely because a daemon reconnects. When the machine is reachable, explicit **Retry** uses the canonical manual resume action; while it is offline, **Process when online** re-arms the exact authorization. There is no periodic polling, unbounded retry loop, or exactly-once delivery guarantee.
 - For an admitted managed wake, the failure writer ignores `runtime_start_failed` while compute is stopped, unknown, lost, or still reconciling a submitted native effect. The authorization and original input remain waiting for the managed policy owner. Its signed reports settle definite Ask or native failures with the managed-start failure codes; ordinary Agent-start failure can settle after compute is observed running.
-- Once compute is observed present and running with no submitted native effect, the controller does not create another Start or Ask for the retained input. An incumbent native reconciliation keeps its existing lifetime until it settles.
+- A waiting Start keeps its original valid origin when other accepted inputs reorder the controller census. Once Home confirms native Start, the accepted inputs for that wake revision wait for guest registration without opening another Start Ask. A later native Stop or inputs admitted against a newer power intent remain eligible for wake.
 - A failed managed-policy census read leaves an existing held invocation waiting. The next successful census can retire a withdrawn or replaced origin; runtime shutdown and explicit operation cancellation still retire it. Approval and native-effect admission revalidate current authority before any power effect.
 - Claiming or resolving the exact Pending row, withdrawing it, or choosing **Keep queued** clears that exact authorization. **Auto-resume options** leads to the account preference for future sends.
 - Modern delegation requires server Pending Input V2 support and activation capability from the session's exact target machine. Older or mixed components retain the existing direct-wake fallback rather than treating unattended daemon activation as available.
+
+In 0.3 development, a fresh Session whose committed runner reports typed `broker_unavailable` before native open still submits its original input through Message admission. Creation settlement identifies the committed Session; it does not attest native readiness. The same Pending activation owner retains and resumes the accepted input, without another enqueue or a separate first-Send retry loop. Other native startup refusals retain their typed failure result.
 
 The durable banner derives the user-facing state from this ownership: waiting while the machine is offline, waiting while the daemon is reachable, queued without activation, or terminal start failure. Pending owns the payload and exact authorization settlement; the daemon owns unattended process start. A stale failure report cannot replace a later rearmed authorization.
 
@@ -849,6 +1215,27 @@ facts once the CAS succeeds. A stale report cannot replace newer activation
 state, and the original Pending input remains in custody. Native error prose,
 paths, credentials and input content are excluded. This is source behavior,
 not evidence that an already-running daemon or server has loaded it.
+
+The shared server writer stores these closed diagnostic values as a JSON tuple
+of failure code, reason, spawn error code and runtime reason (absent optional
+values are null). This preserves every fact within the existing MySQL
+`VARCHAR(191)` column without truncation, and uses the same representation on
+Postgres and SQLite. The owner still reads retained diagnostic objects and plain
+failure codes; Session read projections keep their existing typed shape.
+
+The same terminal failure transaction blocks its exact still-unclaimed main
+Pending row with `session_input_target_unavailable` and publishes the changed
+Pending version and badge. It preserves the failed activation stamp. A row
+already claimed, uncertain, or terminal is not rewritten by a late refusal.
+
+In 0.3 development, when Home reports the target Machine offline during a direct CLI Send wake, Send awaits the same exact-input block before returning the admission receipt. Home retains the original input and exposes `session_input_target_unavailable` while it remains unclaimed.
+
+A failed direct UI wake, including **Send now** for an existing durable input,
+requests that same typed Pending block through the original Account lifetime.
+Home permits this mutation only while the exact main input is unclaimed and
+has no provider action. A claimed or uncertain delivery keeps its runtime-owned
+disposition. A legitimate pending wake keeps waiting; a failed block request
+retains the original visible wake error without an automatic settlement retry.
 
 The existing runner supervisor also settles a definite construction dependency
 failure after the startup webhook. It accepts only a failure from that runner's
@@ -870,12 +1257,16 @@ record the exit phase and shared code-only error projection.
 Cold requester preparation records a failed phase's allowlisted error class,
 code, HTTP status and source frames through the shared code-only diagnostic;
 exception messages, response bodies and schema issue text remain private.
-A known definite Session-read refusal can reach that same failure CAS only
-after fresh requester recovery proves the exact Home, Account, Session,
-Machine and installation, and the current authorization and Pending row still
-match. The failed read itself grants no authority. Unavailable or cancelled
-reads, persistently unreadable authority, changed admission and stale hints
-leave activation waiting. The managed compute guard above still applies.
+A definite cold Machine-admission or Session-read refusal reaches that same
+failure CAS using the retained protected Session-owner bearer and held Home.
+Reporting it does not require a second successful executable recovery. Home
+authenticates the Session owner and matches the exact waiting request stamp;
+the failed read grants no execution authority. A stamped live hint supplies
+the request identity; a reconnect scan reads it with that same owner bearer.
+Unavailable or cancelled reads and stale hints retain waiting custody. The
+code-only failure log correlates Session, request and settlement outcome;
+unavailable reporting is recorded separately from an accepted failure.
+The managed compute guard above still applies.
 This is development source behavior and requires a daemon reload.
 
 ## Execution-run targets
@@ -906,16 +1297,60 @@ The server stores a structurally valid target without knowing whether that `runI
 Classification is driven by the parent Session's existing durable pending-version wake, not by a poller. `ApiSessionClient` observes each canonical pending update, notifies the exact affected run binding, and `ExecutionRunHostBridge.reconcilePendingExecutionRunTarget(runId)` fetches only the queued rows implicated by that wake. The three outcomes are:
 
 - **Unknown stays queued.** No registry entry, a still-loading run, an already-in-progress or superseded resume, resource pressure, transport failure, or another indeterminate resume failure leaves the rows queued and user-discardable. Absence of evidence is never treated as proof of unavailability.
-- **Resumable-but-unloaded stays queued.** A retained running run for this Session with no live controller is restored through the canonical `ensure({ resume: true })` owner while its rows remain queued and visible.
-- **Positively unavailable is blocked.** Proof that the target belongs to another Session, is terminal, is not a retained interactive run (`runClass: 'long_lived'`, `retentionPolicy: 'resumable'`, `ioMode: 'streaming'`), has a cancelled or non-interactive controller, lacks its matching resume handle, or that the canonical ensure/resume owner returns its typed `permanent` classification for unsupported resume moves each queued row into the existing Pending `blocked` lifecycle with reason `session_input_target_unavailable`. The broad transport code `execution_run_not_allowed` is not itself terminal proof.
+- **Resumable-but-unloaded stays queued.** A retained running run for this Session with no live controller is restored through the canonical host-only `ensure({ resume: 'if_running' })` owner while its rows remain queued and visible. This does not authorize terminal recovery.
+- **Positively unavailable ordinary input is blocked.** Proof that the target belongs to another Session, is terminal, is bounded, has a cancelled or non-interactive controller, lacks its matching resume handle, or that the canonical ensure/resume owner returns its typed `permanent` classification for unsupported resume moves each ordinary queued row into the existing Pending `blocked` lifecycle with reason `session_input_target_unavailable`. Live retained interaction does not require resumable retention or streaming IO. The broad transport code `execution_run_not_allowed` is not itself terminal proof.
+
+In 0.3 development, explicit recovery of a failed Session-owned bounded Run uses
+`session.message.send` with the exact Run recipient and
+`requestedAction: { v: 2, kind: 'recover_execution_run' }`, a fresh `localId` and
+a message. The closed new intent is retained in the existing Pending JSON field;
+ordinary V1 intents remain readable and unchanged. Only this intent requires
+the target Machine's input-admission epoch 3. A daemon advertising only 1 or 2
+receives `session_input_target_update_required` before admission, with no row.
+The bridge binds the one explicit recovery input to the existing target consumer
+and calls its canonical `send(resume: true)` owner. Native acceptance commits
+the exact user anchor before output is released. A current delivering claim
+keeps precedence, and old blocked inputs remain blocked. Bare Ensure still
+returns `execution_run_input_required`; `execution.run.send` is not an attached
+recovery route.
 
 Blocking is a lifecycle transition on the existing row, not an effect: it performs no claim, no Provider call, and no transcript write, and the row keeps its ordinary Retry and discard actions. No outcome permits delivery to the parent Session or another run, and no preinsert daemon RPC, server-side run table, or client preflight is an authority for any of them.
+
+An explicit bounded-Run recovery that is positively unavailable retains this same
+unclaimed Pending block. In 0.3 development, `session.input.result.get` reads its
+existing `session_input_target_unavailable` refusal through the exact local-id
+lookup, even though no accepted transcript row exists. The lookup projects only
+that typed disposition; it does not claim input, launch a Provider or change the
+failed Run. A missing or unreadable disposition remains `result_read_failed`.
+Main-queue counts and transcript absence do not establish an exact Run's Pending
+state. Eligible `recoverable_with_input` recovery continues through the existing
+consumer and native acceptance owner above.
+
+An exact Run's `session_input_target_unavailable` block with no provider action
+ends that unclaimed attempt without withholding later input from a recovered Run.
+After explicit recovery, its current consumer can claim a fresh input while the
+original remains visibly blocked with its typed refusal. Recovery never rearms
+that original. A previously claimed input, uncertain delivery, or another block
+reason keeps the ordinary predecessor ordering above.
 
 Reconnect and restart recovery reuse exactly this path: the same registry and the same Pending row, reached through the ordinary wake, with no recovery queue or polling worker. A target row that exists before its run controller does is classified when the wake arrives.
 
 ### Waiting for an exact targeted turn
 
-`reply: 'wait'` on a targeted send extends the existing Session wait coordinator above Pending; predecessor `wait: true` is an ingress spelling for that observation. It binds the admitted `(sessionId, runId, localId)` to the retained runtime's exact sidechain, turn, and occurrence evidence. Parent-Session idle, a sibling run's completion, and a generic or terminal run status never complete it, and it does not call `execution.run.wait`. A timeout stops only the observation — it does not cancel, discard, or replay the admitted input.
+`reply: 'wait'` on a targeted send extends the existing Session wait coordinator above Pending. In the CLI, use `--reply wait` or its `--wait` shorthand. It binds the admitted `(sessionId, runId, localId)` to the retained runtime's exact sidechain, turn, and occurrence evidence. Parent-Session idle, a sibling run's completion, and a generic or terminal run status never complete it, and it does not call `execution.run.wait`. A timeout stops only the observation — it does not cancel, discard, or replay the admitted input.
+
+For this observation, the bound Session host
+or the host holding the original requester's admitted Account custody reads the
+same canonical current/last input-turn projection as Run Get, including after
+Ensure replaces the runtime occurrence. With that custody, a standalone or other-Session sender
+uses that requester's Home and read authority, with currentness checked before
+and after the read; it cannot borrow another Session's local RPC authority.
+Historical
+transcript fallback selects `scope=sidechain` with the admitted input's exact
+`sidechainId`; omitting scope selects the main conversation. Only correlated
+terminal evidence settles that fallback; absent evidence remains unknown.
+Active streaming text is not terminal evidence even when it carries the exact
+input identity; completion needs the owner's completed state or `task_complete`.
 
 `SessionInputAdmissionResultV1` reports the outcome as `accepted`, `alreadyAccepted`, `rejected` with a `SESSION_INPUT_ADMISSION_REJECTION_CODES_V1` code, or `outcomeUnknown`. `outcomeUnknown` retains its `localId` together with a bounded admission code so the caller can reconcile the exact input through the ordinary retry identity; nothing collapses it into a codeless failure, and no wait table, receipt ledger, or per-run completion counter is added.
 
@@ -929,6 +1364,26 @@ The host queue consumes that original receipt, not reconstructed display facts.
 Required Follow originals use the [runtime preparation recovery](runtime-core.md)
 path for transient Home source reads, retaining their exact Pending identity;
 definitive refusals keep the existing terminal settlement.
+
+Terminal Session Follow inputs carry their verified host `sourceTurn` in that
+same receipt and use the existing destination-scoped original input identity.
+Provider acceptance and the Follow ACK settle that exact Turn without consuming
+an unrelated transcript prefix. A late native ready marker therefore reuses the
+accepted Turn original rather than creating another terminal input. Final-result
+hydration uses its exact transcript anchor, not a scan of transcript or Pending
+custody to decide whether a terminal update was already delivered.
+
+The original's stored delivery and receipt are immutable. Each admitted private
+rule witness retains only its selected `wake` or `next_turn` vote for that exact
+original and rule version. At intake, the server merges surviving private votes
+with current ordinary/manager policy and projects `effectiveDelivery` separately.
+A downgrade can withdraw a prepared wake without discarding the original: a
+current quiet selection still joins the next natural turn. A null selection
+cannot cause a provider effect, even when accepted custody remains readable.
+New offers must request the current effective mode before the Pending owner
+can reuse an existing row, so replaying an old wake offer cannot trigger an
+inactive resume after a downgrade. The same original can still be offered for
+natural-turn intake without rewriting its earlier receipt.
 
 Configured Execution Run and Workflow Run Follow inputs retain their exact
 terminal occurrence id or Workflow revision in that receipt. The existing
@@ -944,7 +1399,20 @@ These are development contracts. Target support must be negotiated independently
 
 ## Human authorship in development
 
-The authenticated input-admission receipt records who submitted an accepted human input. Pending admission derives it from the final transaction-scoped Session access decision. Direct authenticated input uses the same admission builder; runtime observations and transcript-only Voice writes do not become human-authored merely because their message role is `user`.
+An ordinary CLI terminal uses Account Pending for direct Session Send. Home
+authorizes the Session relationship and checks the owner's exact Machine
+binding before writing. A missing binding returns
+`session_input_machine_binding_unavailable` to the owner. This leaves
+Session history readable and allows a new Send after access is restored.
+
+A shared Session editor or owner can Send with `reply: wait` from a paired
+terminal. The CLI observes the exact admitted original using the submitting
+Account's socket and reply reads. Home wakes that Account when a terminal
+outcome is committed for its original. The caller's observation budget covers
+Pending delivery and the reply. Expiry returns `session_reply_timeout` and
+leaves accepted input in place.
+
+The authenticated input-admission receipt records who submitted an accepted human input. Pending admission derives it from the request's Session access decision, resolved once before publication locks. Authenticated queue edits and delivery-recovery mutations retain that admission through their transaction; access withdrawal refuses the next request. Direct authenticated input uses the same admission builder; runtime observations and transcript-only Voice writes do not become human-authored merely because their message role is `user`.
 
 `SessionPendingMessage.authorAccountId` and `SessionMessage.authorAccountId` are nullable relational projections of that receipt. The committed projection supports historical-contribution filtering before Session pagination. It does not grant access, assign responsibility, create a participant roster, or enroll anyone for notifications. Pending materialization and provider-anchor rejoin retain the original receipt and refuse a conflicting non-null author projection. Deleting an Account clears its foreign-key projection while preserving the immutable receipt.
 
@@ -1038,3 +1506,13 @@ D2 integrates exact attempt context through Dev's Agent/plugin runtime owners. D
 V1 has no receipt history, provider evidence journal, provider capability ceremony, numeric protocol floor, promotion cohort, second claim gate, caller-local admission switch, mutable row-level attempt lifecycle, provider branch in shared core, or automatic resend after possible write.
 
 Secrets, raw provider evidence, content, and credentials never belong in public state, logs, metrics, transcript metadata, or UI.
+
+## Managed forwarding wake (0.3 development)
+
+Finite CLI/agent Machine forwarding declares runtime demand to the shared
+reviewed wake owner and waits for the enrolled guest before dispatching the
+original work. Public Action Send requires the guest runtime before it can enqueue
+input, so every Send kind uses that shared wake before dispatch. After enqueue and
+ACK, Pending retains its accepted-input activation owner. Passive list/get
+operations do not request power. See
+[Managed runtime demand](actions.md#managed-runtime-demand-03-development).

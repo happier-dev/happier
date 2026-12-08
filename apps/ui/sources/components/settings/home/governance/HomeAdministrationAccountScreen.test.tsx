@@ -31,9 +31,6 @@ import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTest
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -45,8 +42,12 @@ const modalState = vi.hoisted(() => ({
     confirmResult: true,
     /** When set, decides the confirmation instead (a case that acts while the dialog is open). */
     confirmWith: null as null | (() => Promise<boolean>),
-    confirms: [] as Array<{ title: string; body: string }>,
+    confirms: [] as Array<{ title: string; body: string | undefined; options?: Parameters<typeof import('@/modal')['Modal']['confirm']>[2] }>,
     alerts: [] as Array<{ title: string; body: string }>,
+    /** What the person types into the reason prompt; `null` cancels it. */
+    promptResult: 'Impersonation report' as string | null,
+    promptResults: [] as Array<string | null>,
+    prompts: [] as Array<{ title: string; body: string | undefined; defaultValue?: string }>,
 }));
 const routerBack = vi.hoisted(() => vi.fn());
 const announceAccessibilityMessage = vi.hoisted(() => vi.fn());
@@ -71,17 +72,21 @@ installSettingsViewCommonModuleMocks({
     },
     // The modal is a platform presentation boundary; the confirmation decision
     // it returns is what this surface is being tested against.
-    modal: async () => ({
-        Modal: {
-            confirm: async (title: string, body: string) => {
-                modalState.confirms.push({ title, body });
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+        spies: {
+            confirm: async (title, body, options) => {
+                modalState.confirms.push({ title, body, options });
                 return modalState.confirmWith ? await modalState.confirmWith() : modalState.confirmResult;
             },
             alertAsync: async (title: string, body: string) => {
                 modalState.alerts.push({ title, body });
             },
+            prompt: async (title: string, body?: string, options?: { defaultValue?: string }) => {
+                modalState.prompts.push({ title, body, defaultValue: options?.defaultValue });
+                return modalState.promptResults.length ? modalState.promptResults.shift() ?? null : modalState.promptResult;
+            },
         },
-    }),
+    }).module,
 });
 
 const harness = createHomeGovernanceHarness();
@@ -89,7 +94,7 @@ installHomeGovernanceBoundaries(harness);
 
 // Load the real owner after transport setup, outside an individual test's deadline.
 await loadSyncSingletonForTests();
-const [{ HomeAdministrationAccountScreen }, { resetHomeGovernanceEngineForTests }, { ConcurrentSessionCacheRuntime }] = await Promise.all([
+const [{ HomeAdministrationAccountScreen }, { resetHomeGovernanceEngineForTests }, { AuthProvider, ConcurrentSessionCacheRuntime }] = await Promise.all([
     import('./HomeAdministrationAccountScreen'),
     import('@/sync/engine/home/governance/homeGovernanceEngine'),
     import('@/auth/context/AuthContext'),
@@ -102,6 +107,9 @@ const ROLE_PATH = '/v1/home/accounts/role/set';
 const DISABLE_PATH = '/v1/home/accounts/disable';
 const DELETE_PATH = '/v1/home/accounts/delete';
 const SIGN_OUT_PATH = '/v1/home/accounts/sign-out-everywhere';
+const RESTRICT_PATH = '/v1/home/public-profiles/ada/restrict';
+const RESTORE_PATH = '/v1/home/public-profiles/ada/restore';
+const RECLAIM_PATH = '/v1/home/public-profiles/ada/handle-reclaim';
 
 /**
  * The answer the Home actually returns from the disable intent: its declared
@@ -179,6 +187,9 @@ beforeEach(async () => {
     modalState.confirmWith = null;
     modalState.confirms = [];
     modalState.alerts = [];
+    modalState.promptResult = 'Impersonation report';
+    modalState.promptResults = [];
+    modalState.prompts = [];
     routerBack.mockReset();
     announceAccessibilityMessage.mockReset();
     sockets.clear();
@@ -280,6 +291,19 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(request?.token).toBe(createAccountTokenForTests('account-admin', { currentAccount: true }));
     });
 
+    it.each([
+        { route: SIGN_OUT_PATH, button: 'home-account-sign-out-everywhere-button', body: 'homeGovernance.errorAccountSignOutInactive' },
+        { route: DISABLE_PATH, button: 'home-account-disable', body: 'homeGovernance.errorAccountRetired' },
+    ])('explains why an inactive Account refused $route without asking for another write', async ({ route, button, body }) => {
+        const home = await addAdministeredHome();
+        harness.answer(home, route, { status: 409, body: { error: 'home_account_inactive' } });
+        const screen = await renderAccount(home);
+        await screen.pressByTestIdAsync(button);
+        await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+        expect(modalState.alerts[0]?.body).toBe(body);
+        expect(harness.requestsFor(route)).toHaveLength(1);
+    });
+
     it('does nothing when someone else signs in on this Home while the sign-out confirmation is open', async () => {
         const home = await addAdministeredHome();
         harness.answer(home, SIGN_OUT_PATH, { body: homeAccountRowFixture('ada') });
@@ -332,14 +356,15 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(harness.requestsFor(ROLE_PATH)[0]?.input).toEqual({ accountId: 'ada', homeRole: 'admin' });
     });
 
-    it('uses the Action Ask policy for role changes without a caller confirmation or mutation', async () => {
+    it('uses one native Action confirmation for a configured role change', async () => {
         const home = await addAdministeredHome({ currentAccount: true });
         await harness.requireUiApproval(home, 'home.accounts.role.set');
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-role:admin');
-        await waitForHomeGovernance(() => expect(harness.artifacts(home).list()).toHaveLength(1));
-        expect(harness.requestsFor(ROLE_PATH)).toHaveLength(0);
-        expect(modalState.confirms).toHaveLength(0);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(ROLE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(ROLE_PATH)[0]?.input).toEqual({ accountId: 'ada', homeRole: 'admin' });
+        expect(harness.artifacts(home).list()).toHaveLength(0);
+        expect(modalState.confirms).toHaveLength(1);
     });
 
     it('explains the last active owner instead of offering a demotion, disable or delete that would strand the Home', async () => {
@@ -566,6 +591,33 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(routerBack).not.toHaveBeenCalled();
     });
 
+    it.each(['deleted', 'disabled_pending_completion'] as const)('retains its own Account deletion acknowledgement after remote sign-out (%s)', async status => {
+        const home = await addAdministeredHome({
+            projection: { viewer: { accountId: 'account-admin', homeRole: 'owner', status: 'active' } },
+            detail: homeAccountDetailFixture('account-admin', { homeRole: 'owner' }),
+        });
+        harness.answer(home, DELETE_PATH, { select: async () => {
+            const auth = (await import('@/auth/context/currentAuth')).getCurrentAuth();
+            if (!auth) throw new Error('Expected real authenticated Home owner');
+            await auth.logout();
+            return { body: { status } };
+        } });
+        const screen = await renderScreen(<AuthProvider initialCredentials={{ token: createAccountTokenForTests('account-admin', { currentAccount: true }) }}>
+            <HomeAdministrationAccountScreen serverId={home} accountId="account-admin" />
+        </AuthProvider>);
+        await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-account-machines'));
+        await screen.pressByTestIdAsync('home-account-delete');
+        await waitForHomeGovernance(() => {
+            if (status === 'disabled_pending_completion') {
+                expect(modalState.alerts).toContainEqual({ title: 'homeGovernance.deleteIncompleteTitle', body: 'homeGovernance.deleteIncompleteBody' });
+                expect(routerBack).not.toHaveBeenCalled();
+            } else expect(routerBack).toHaveBeenCalled();
+        });
+        expect((await import('@/auth/context/currentAuth')).getCurrentAuth()?.isAuthenticated).toBe(false);
+        expect(harness.requestsFor(DELETE_PATH)[0]?.input).toEqual({ accountId: 'account-admin' });
+        expect(harness.requestsFor(GET_PATH)).toHaveLength(1);
+    });
+
     it('leaves the person page once a deletion actually completed', async () => {
         const home = await addAdministeredHome();
         harness.answer(home, DELETE_PATH, { body: { status: 'deleted' } });
@@ -590,11 +642,9 @@ describe('HomeAdministrationAccountScreen', () => {
             return true;
         };
         await screen.pressByTestIdAsync('home-account-delete');
-        await waitForHomeGovernance(() => expect(harness.requestsFor(DELETE_PATH).length).toBeGreaterThan(0));
-        await flushHookEffects();
-        expect(modalState.confirms).toHaveLength(5);
         await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalled());
-        expect(modalState.confirms[1]?.body).toContain('native-1');
+        expect(modalState.confirms).toHaveLength(5);
+        expect(modalState.confirms[1]?.options?.messageParagraphs?.some(paragraph => paragraph.text.includes('native-1'))).toBe(true);
         expect(harness.requestsFor(DELETE_PATH).map(request => ({ serverId: request.serverId, input: request.input }))).toEqual([
             { serverId: home, input: { accountId: 'ada' } },
             ...resources.map(resource => ({ serverId: home, input: { accountId: 'ada', managedResourceDispositions: [{
@@ -625,9 +675,7 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(announceAccessibilityMessage).not.toHaveBeenCalled();
     });
 
-    it('consumes the real Ask-first refusal into resource review and requires normal approval for the reviewed retry', async () => {
-        // This case observes both Homes over live authenticated sockets. Deliver the external
-        // SDK's successful dial so the real Account-currentness owner can admit its HTTP fact.
+    it('reviews the Home resource refusal and confirms the exact retry on the administered Home', async () => {
         installDisconnectedServerSocketBoundary((socket, url) => {
             captureSocket(socket, url);
             configureConnectedServerSocketBoundary(socket);
@@ -649,51 +697,30 @@ describe('HomeAdministrationAccountScreen', () => {
         });
         const { storage } = await import('@/sync/domains/state/storage');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-        storage.getState().activateProfileScope({ serverId: resolveServerProfileScopeIdForIdentifier(focused), accountId: 'focused-account' });
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const focusedScope = { serverId: resolveServerProfileScopeIdForIdentifier(focused), accountId: 'focused-account' };
+        storage.getState().activateProfileScope(focusedScope);
         const screen = await renderAccount(home, 'ada', true);
         await waitForHomeGovernance(() => expect(sockets.get('https://home-a.example')?.listeners('update').length).toBeGreaterThan(0));
         expect(sockets.get('https://home-a.example')?.connected).toBe(true);
         expect(sockets.get('https://focused-delete.example')?.connected).toBe(true);
-        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const deliverAccountChange = async () => {
-            const socket = sockets.get('https://home-a.example');
-            if (!socket) throw new Error('Expected administered Home observation transport');
-            const observedHomes: string[] = [];
-            const unsubscribe = subscribeHomeAccountChange(event => observedHomes.push(event.serverId));
-            try {
-                await act(async () => { for (const receive of socket.listeners('update')) receive({ body: { t: 'account-change' } }); });
-                expect(observedHomes).toContain(home);
-                expect(observedHomes).not.toContain(focused);
-            } finally { unsubscribe(); }
-        };
+        expect(getActiveServerAccountScope()).toEqual(focusedScope);
+
         await screen.pressByTestIdAsync('home-account-delete');
-        await waitForHomeGovernance(() => expect(harness.artifacts(home).list()).toHaveLength(1));
-        expect(harness.requestsFor(DELETE_PATH)).toEqual([]);
-        const firstApprovalId = harness.artifacts(home).list()[0]!.id;
-        await decideApprovalAsInbox(home, firstApprovalId, 'approve');
-        expect(harness.requestsFor(DELETE_PATH)).toHaveLength(1);
-        const failedArtifactBody = harness.artifacts(home).readPlainBody(firstApprovalId);
-        expect(failedArtifactBody).not.toBeNull();
-        const failedRequest = ApprovalRequestV2Schema.parse(JSON.parse(failedArtifactBody!));
-        expect(failedRequest.status).toBe('failed');
-        expect(readApprovalExecutionFailure(failedRequest)).toMatchObject({
-            errorCode: 'account_erasure_managed_resources_review_required',
-            details: { error: 'account_erasure_managed_resources_review_required', resources: [resource] },
-        });
-        await deliverAccountChange();
-        await flushHookEffects();
-        expect(modalState.confirms).toHaveLength(1);
-        await waitForHomeGovernance(() => expect(harness.artifacts(home).list()).toHaveLength(2));
-        expect(routerBack).not.toHaveBeenCalled();
-        expect(harness.requestsFor(DELETE_PATH)).toHaveLength(1);
-        await decideApprovalAsInbox(home, harness.artifacts(home).list()[1]!.id, 'approve');
-        await deliverAccountChange();
+
         await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalled());
-        expect(harness.requestsFor(DELETE_PATH).map(request => request.input)).toEqual([
-            { accountId: 'ada' }, { accountId: 'ada', managedResourceDispositions: [{ managedId: resource.managedId,
+        expect(getActiveServerAccountScope()).toEqual(focusedScope);
+        expect(harness.artifacts(home).list()).toHaveLength(0);
+        expect(harness.requestsFor(DELETE_PATH).every(request => request.token === createAccountTokenForTests('account-admin', { currentAccount: true }))).toBe(true);
+        // The Action confirms each new operand; the intervening resource review
+        // is the person's separate decision to assume manual responsibility.
+        expect(modalState.confirms).toHaveLength(3);
+        expect(harness.requestsFor(DELETE_PATH).map(request => ({ serverId: request.serverId, input: request.input }))).toEqual([
+            { serverId: home, input: { accountId: 'ada' } },
+            { serverId: home, input: { accountId: 'ada', managedResourceDispositions: [{ managedId: resource.managedId,
                 expectedIntentRevision: resource.intentRevision, expectedAllocation: resource.allocation,
                 expectedResource: resource.resource, expectedNativeOperationRef: resource.nativeOperationRef,
-                expectedRecovery: resource.recovery, responsibility: 'manual' }] },
+                expectedRecovery: resource.recovery, responsibility: 'manual' }] } },
         ]);
     });
 
@@ -763,5 +790,123 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-delete');
         expect(screen.getTextContent()).toContain('homeGovernance.errorTeamOwnerTransferRequired');
         expect(harness.requestsFor(DELETE_PATH)).toHaveLength(0);
+    });
+    describe('public profile moderation', () => {
+        it('uses the server decision even when the general Home projection grants management', async () => {
+            const home = await addAdministeredHome({ detail: homeAccountDetailFixture('ada', {
+                publicProfile: { managementCapability: { status: 'unavailable', reason: 'not_authorized' }, restricted: false },
+            }) });
+            const screen = await renderAccount(home);
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).not.toContain('home-account-public-profile-restrict');
+            expect(ids).not.toContain('home-account-public-profile-restore');
+            expect(ids).not.toContain('home-account-public-profile-reclaim');
+        });
+
+        it('restricts the public profile with the typed reason through the exact Home and refreshes the audit trail', async () => {
+            const home = await addAdministeredHome();
+            harness.answer(home, RESTRICT_PATH, { body: { kind: 'updated', record: null } });
+
+            const screen = await renderAccount(home);
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-public-profile-restore');
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-public-profile-reclaim');
+            await screen.pressByTestIdAsync('home-account-public-profile-restrict');
+
+            await waitForHomeGovernance(() => expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(1));
+            const [request] = harness.requestsFor(RESTRICT_PATH);
+            expect(request?.serverId).toBe(home);
+            // The target Account is the route (`/public-profiles/ada/restrict`); the body carries only the reason.
+            expect(request?.input).toEqual({ reason: 'Impersonation report' });
+            expect(request?.token).toBe(createAccountTokenForTests('account-admin', { currentAccount: true }));
+            expect(harness.requestsFor(RESTORE_PATH)).toHaveLength(0);
+            await waitForHomeGovernance(() => expect(harness.requestsFor(GET_PATH).length).toBeGreaterThan(1));
+        });
+
+        it('restores the public profile with the typed reason', async () => {
+            const home = await addAdministeredHome({ detail: homeAccountDetailFixture('ada', {
+                publicProfile: { managementCapability: { status: 'available' }, restricted: true },
+            }) });
+            harness.answer(home, RESTORE_PATH, { body: { kind: 'updated', record: null } });
+
+            const screen = await renderAccount(home);
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-public-profile-restrict');
+            modalState.promptResult = '  Reviewed, no violation  ';
+            await screen.pressByTestIdAsync('home-account-public-profile-restore');
+
+            await waitForHomeGovernance(() => expect(harness.requestsFor(RESTORE_PATH)).toHaveLength(1));
+            expect(harness.requestsFor(RESTORE_PATH)[0]?.input).toEqual({ reason: 'Reviewed, no violation' });
+            expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
+        });
+
+        it('sends nothing when the reason is cancelled or left blank', async () => {
+            const home = await addAdministeredHome();
+            const screen = await renderAccount(home);
+
+            for (const reason of [null, '   ']) {
+                modalState.promptResult = reason;
+                await screen.pressByTestIdAsync('home-account-public-profile-restrict');
+            }
+            await flushHookEffects();
+
+            expect(modalState.prompts).toHaveLength(2);
+            expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
+        });
+
+        it('hides owner management when the server denies an admin', async () => {
+            const home = await addAdministeredHome({
+                projection: {
+                    viewer: { accountId: 'account-admin', homeRole: 'admin', status: 'active' },
+                    capabilities: { ...homeGovernanceProjectionFixture().capabilities, manageHomeRoles: false },
+                },
+                detail: homeAccountDetailFixture('ada', { homeRole: 'owner', publicProfile: {
+                    managementCapability: { status: 'unavailable', reason: 'not_authorized' }, restricted: false,
+                } }),
+            });
+
+            const screen = await renderAccount(home);
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+
+            expect(ids).not.toContain('home-account-public-profile-restrict');
+            expect(ids).not.toContain('home-account-public-profile-restore');
+            expect(ids).not.toContain('home-account-public-profile-reclaim');
+        });
+
+        it('reclaims the reviewed exact username with reason and notice through the existing Action', async () => {
+            const home = await addAdministeredHome({ detail: homeAccountDetailFixture('ada', {
+                profile: { ...homeAccountDetailFixture('ada').profile, username: 'reviewed_handle' },
+            }) });
+            harness.answer(home, RECLAIM_PATH, { body: { username: null, reclaimed: true } });
+            modalState.promptResults = ['  Impersonation  ', '  Contact this Home operator to appeal.  '];
+            const screen = await renderAccount(home);
+            await screen.pressByTestIdAsync('home-account-public-profile-reclaim');
+            await waitForHomeGovernance(() => expect(harness.requestsFor(RECLAIM_PATH)).toHaveLength(1));
+            expect(harness.requestsFor(RECLAIM_PATH)[0]).toMatchObject({ serverId: home, input: {
+                username: 'reviewed_handle', reason: 'Impersonation', notice: 'Contact this Home operator to appeal.',
+            } });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(GET_PATH).length).toBeGreaterThan(1));
+        });
+
+        it('keeps reclaim reason and notice after a stale-name refusal and cancels without dispatch', async () => {
+            const home = await addAdministeredHome({ detail: homeAccountDetailFixture('ada', {
+                profile: { ...homeAccountDetailFixture('ada').profile, username: 'reviewed_handle' },
+            }) });
+            harness.answer(home, RECLAIM_PATH, { status: 409, body: { error: 'username-changed' } });
+            const screen = await renderAccount(home);
+            modalState.promptResults = ['Impersonation', 'Contact the operator.'];
+            await screen.pressByTestIdAsync('home-account-public-profile-reclaim');
+            await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+            expect(modalState.alerts[0]?.body).toContain('publicProfileReclaimChangedBody');
+            modalState.promptResults = ['Impersonation', null];
+            await screen.pressByTestIdAsync('home-account-public-profile-reclaim');
+            expect(modalState.prompts.slice(-2).map(prompt => prompt.defaultValue)).toEqual(['Impersonation', 'Contact the operator.']);
+            expect(harness.requestsFor(RECLAIM_PATH)).toHaveLength(1);
+        });
+
+        it('does not infer operator authority from a Home answer without profile facts', async () => {
+            const home = await addAdministeredHome({ detail: homeAccountDetailFixture('ada', { publicProfile: undefined }) });
+            const screen = await renderAccount(home);
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-public-profile-reclaim');
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-account-public-profile-restrict');
+        });
     });
 });

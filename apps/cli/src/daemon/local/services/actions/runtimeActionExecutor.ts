@@ -1,4 +1,6 @@
+import { createLocalServiceLauncherSnapshotReader } from '../launch/snapshotReader';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
+import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -9,12 +11,12 @@ import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/s
 import { LocalServiceInventoryCountResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import type { LocalServiceActionRoutes } from './routes';
-import type { LocalServiceActionExecutionContext } from './executor';
 import type { LocalServicesDaemonFeatureGate, LocalServicesDaemonFeatureGateId } from '../featureGate';
 import type { LocalServiceInventoryRoutes } from '../inventory/routes';
 import { projectLocalServiceInventorySnapshotV1 } from '../inventory/wire';
@@ -26,7 +28,7 @@ export type LocalServicesRuntimeActionRoutes = Readonly<{
     inventoryRoutes?: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'> & Partial<Pick<LocalServiceInventoryRoutes, 'getSummary'>>;
     launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves'>>;
     previewRoutes?: Pick<LocalServicePreviewRoutes, 'getSnapshot'> & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke'>>;
-    actionRoutes?: Pick<LocalServiceActionRoutes, 'execute'>;
+    actionRoutes?: Pick<LocalServiceActionRoutes, 'execute'> & Partial<Pick<LocalServiceActionRoutes, 'prepareRestart'>>;
     publicPreviewRoutes?: LocalServicePublicPreviewRoutes;
     relocateService?: (request: ProjectServiceRelocateInputV1, context: RuntimeActionExecuteArgs['context'],
         executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'], ingress?: RpcHandlerContext) => Promise<ActionExecuteResult>;
@@ -36,7 +38,6 @@ type CreateLocalServicesDaemonRuntimeActionExecutorInput = Readonly<{
     routes: LocalServicesRuntimeActionRoutes;
     /** Captured by the receiving host, never reconstructed from Action input/context. */
     ingress?: RpcHandlerContext;
-    prepareStartAction?: LocalServiceActionExecutionContext['prepareStartAction'];
     fallback?: RuntimeActionExecute;
     // Single-owner daemon feature-gate (REQUIRED — mirrors the browser daemon executor). Each
     // local-service action family is refused at the execution boundary when its server feature
@@ -75,7 +76,7 @@ function disabledResult(reason: LocalServicesRuntimeActionDisabledReason) {
 function previewLifecycleDisabledResult(reasonCode: string) {
     return {
         ok: false as const,
-        errorCode: 'runtime_action_disabled',
+        errorCode: reasonCode,
         error: `runtime_action_disabled:localServices:preview_${reasonCode}`,
     };
 }
@@ -135,9 +136,6 @@ function requiredFeatureGateIds(
     if (actionId.startsWith('localServices.preview.')) {
         return ['localServices.preview'];
     }
-    if (actionId.startsWith('localServices.publicPreview.')) {
-        return ['localServices.publicPreview'];
-    }
     if (actionId.startsWith('localServices.actions.')) {
         if (actionId === 'localServices.actions.openPreview') {
             return ['localServices.actions', 'localServices.preview'];
@@ -157,6 +155,10 @@ function resolveFeatureGateRefusal(
     gate: LocalServicesDaemonFeatureGate,
     actionId: RuntimeActionExecuteArgs['actionId'],
 ): LocalServicesDaemonFeatureGateId | null {
+    if (actionId.startsWith('localServices.publicPreview.')) {
+        return gate.isEnabled('localServices.publicPreview') || gate.isEnabled('localServices.temporaryPreview')
+            ? null : 'localServices.publicPreview';
+    }
     for (const featureId of requiredFeatureGateIds(actionId)) {
         if (!gate.isEnabled(featureId)) return featureId;
     }
@@ -180,6 +182,22 @@ const failClosedLocalServicesDaemonFeatureGate: LocalServicesDaemonFeatureGate =
     isEnabled: () => false,
     refresh: async () => {},
 };
+
+/** Native Restart admission prepares its exact replacement before the parent review or Stop. */
+export function createLocalServicesDaemonRestartPreparation(input: Pick<CreateLocalServicesDaemonRuntimeActionExecutorInput,
+    'routes' | 'ingress' | 'featureGate'>): NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']> {
+    return async request => {
+        if (request.actionId !== 'localServices.actions.restartManaged') return null;
+        const refusedFeatureId = resolveFeatureGateRefusal(input.featureGate, request.actionId);
+        if (refusedFeatureId) return featureDisabledResult(refusedFeatureId);
+        const prepare = input.routes.actionRoutes?.prepareRestart;
+        if (!prepare) return { ok: false, errorCode: 'managed_service_restart_admission_required',
+            error: 'managed_service_restart_admission_required' };
+        return prepare(LocalServiceActionRequestV1Schema.parse(request.input), {
+            ingress: input.ingress, actionContext: request.context,
+        });
+    };
+}
 
 export function createLocalServicesDaemonRuntimeActionExecutor(
     input: CreateLocalServicesDaemonRuntimeActionExecutorInput,
@@ -234,8 +252,10 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (!routes) return disabledResult('local_services_launcher_routes_unavailable');
             const lowered = parseLocalServiceDomainActionRpcRequest(args.actionId, parsed.input);
             if (!lowered?.success) return invalidParametersResult;
-            const { machineId: _machineId, ...scope } = DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse(lowered.data);
-            return await routes.getSnapshot(scope);
+            const { machineId, ...scope } = DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse(lowered.data);
+            const reader = await createLocalServiceLauncherSnapshotReader({ feed: routes, machineId, ingress: input.ingress,
+                serverId: args.context.serverId, readScope: 'requester_managed_services' });
+            return await reader.getSnapshot(scope);
         }
 
         if (args.actionId === 'localServices.launcher.start') {
@@ -271,7 +291,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (args.actionId === 'localServices.launcher.registerPreview') {
                 return await leaves.registerPreview(request.data, args.context.signal, input.ingress);
             }
-            return await leaves.clearHistory(request.data);
+            return await leaves.clearHistory(request.data, input.ingress);
         }
 
         if (args.actionId === 'localServices.preview.status') {
@@ -292,7 +312,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             const result = await routes.openOrCreate(request.data, args.context.signal, input.ingress);
             return result.ok
                 ? result.response
-                : previewLifecycleDisabledResult(result.reasonCode);
+                : carryActionFailureDiagnostic(previewLifecycleDisabledResult(result.reasonCode), result);
         }
 
         if (args.actionId === 'localServices.preview.revoke') {
@@ -306,7 +326,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             const result = await routes.revoke(request.data, input.ingress);
             return result.ok
                 ? result.response
-                : previewLifecycleDisabledResult(result.reasonCode);
+                : carryActionFailureDiagnostic(previewLifecycleDisabledResult(result.reasonCode), result);
         }
 
         if (args.actionId === 'localServices.publicPreview.status') {
@@ -382,10 +402,9 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             ) {
                 return invalidParametersResult;
             }
-            const result = await routes.execute(request.data, { ingress: input.ingress, actionContext: args.context,
-                prepareStartAction: input.prepareStartAction });
+            const result = await routes.execute(request.data, { ingress: input.ingress, actionContext: args.context });
             if (args.actionId !== 'localServices.actions.openPreview') return result;
-            if (result.status !== 'succeeded') return previewLifecycleDisabledResult(result.reasonCode ?? 'action_not_allowed');
+            if (result.status !== 'succeeded') return carryActionFailureDiagnostic(previewLifecycleDisabledResult(result.reasonCode ?? 'action_not_allowed'), result);
             const previewRoutes = input.routes.previewRoutes;
             if (!previewRoutes?.openOrCreate) return disabledResult('local_services_preview_routes_unavailable');
             const target = request.data.target;
@@ -399,7 +418,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             });
             if (!previewRequest.success) return invalidParametersResult;
             const opened = await previewRoutes.openOrCreate(previewRequest.data, args.context.signal, input.ingress);
-            return opened.ok ? opened.response : previewLifecycleDisabledResult(opened.reasonCode);
+            return opened.ok ? opened.response : carryActionFailureDiagnostic(previewLifecycleDisabledResult(opened.reasonCode), opened);
         }
 
         return disabledResult('local_services_runtime_action_unbacked');

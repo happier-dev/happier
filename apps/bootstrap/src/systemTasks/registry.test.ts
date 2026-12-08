@@ -1,3 +1,4 @@
+import { createBuiltinRelayAccessSelection as relaySelection, getRelayAccessProviderDescriptor as relayDescriptor } from '@happier-dev/cli-common/relayAccess';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -122,6 +123,62 @@ async function prepareBootstrapPersonalHomeFixture(homeDir: string): Promise<Rea
 }
 
 describe('createHsetupSystemTaskRegistry', () => {
+  it.each([false, true])('discovers local SSH hosts through the native task (configured: %s)', async (configured) => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'hsetup-ssh-catalog-'));
+    // Redirect the OS home boundary; discovery and filesystem reads stay real.
+    const homeEnvKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+    const previousHome = process.env[homeEnvKey];
+    process.env[homeEnvKey] = homeDir;
+    onTestFinished(() => {
+      restoreEnvVar(homeEnvKey, previousHome);
+      rmSync(homeDir, { recursive: true, force: true });
+    });
+    if (configured) {
+      mkdirSync(join(homeDir, '.ssh', 'conf.d'), { recursive: true });
+      writeFileSync(join(homeDir, '.ssh', 'config'), 'Include conf.d/work.conf\n');
+      writeFileSync(join(homeDir, '.ssh', 'conf.d', 'work.conf'), [
+        'Host work',
+        '  HostName work.example.test',
+        '  User deploy',
+        '  Port 2222',
+        '  IdentityFile ~/.ssh/id_ed25519',
+      ].join('\n'));
+      writeFileSync(join(homeDir, '.ssh', 'known_hosts'), 'known.example.test ssh-ed25519 fixture-public-key\n');
+      writeFileSync(join(homeDir, '.ssh', 'id_ed25519'), 'fixture-private-key-must-not-be-returned');
+    }
+    const result = await executeSystemTask({
+      spec: { protocolVersion: 1, kind: 'local.ssh.discoverConfiguredHosts.v1', params: {} },
+      taskId: 'task_ssh_catalog',
+      registry: createHsetupSystemTaskRegistry(),
+      now: () => 1700000000000,
+      emitEvent() {},
+    });
+    expect(result).toEqual({
+      protocolVersion: 1,
+      taskId: 'task_ssh_catalog',
+      ok: true,
+      data: configured ? [
+        {
+          id: expect.any(String), alias: 'work', hostname: 'work.example.test',
+          port: 2222, username: 'deploy', source: 'ssh-config', sourcePath: join(homeDir, '.ssh', 'conf.d', 'work.conf'),
+        },
+        {
+          id: expect.any(String), alias: 'known.example.test', hostname: 'known.example.test',
+          port: null, username: null, source: 'known-hosts', sourcePath: join(homeDir, '.ssh', 'known_hosts'),
+        },
+      ] : [],
+    });
+  });
+
+  it('rejects caller-supplied SSH discovery paths at the native task boundary', async () => {
+    const result = await executeSystemTask({
+      spec: { protocolVersion: 1, kind: 'local.ssh.discoverConfiguredHosts.v1', params: { homeDir: '/other-home' } },
+      taskId: 'task_ssh_catalog_invalid',
+      registry: createHsetupSystemTaskRegistry(),
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+  });
+
   it('runs daemon.service.status.v1 and reports the local daemon status snapshot', async () => {
     const fakeCli = createFakeHappierCli({
       daemonStatuses: [
@@ -199,7 +256,7 @@ describe('createHsetupSystemTaskRegistry', () => {
 
   it.skipIf(process.platform === 'win32')('runs daemon.service.start.v1 and waits for the ready daemon status snapshot', async () => {
     const fakeCli = createFakeHappierCli({
-      daemonStatuses: [
+      daemonStatusesByServerId: { __default__: [
         {
           server: {
             serverUrl: 'https://relay.example.test',
@@ -208,12 +265,12 @@ describe('createHsetupSystemTaskRegistry', () => {
             webappUrl: 'https://app.example.test',
           },
           daemon: {
-            running: true,
-            pid: 4321,
+            running: false,
+            pid: null,
           },
           service: {
             installed: true,
-            running: true,
+            running: false,
           },
           auth: {
             authenticated: true,
@@ -222,29 +279,7 @@ describe('createHsetupSystemTaskRegistry', () => {
             needsAuth: false,
           },
         },
-        {
-          server: {
-            serverUrl: 'https://relay.example.test',
-            localServerUrl: null,
-            publicServerUrl: 'https://relay.example.test',
-            webappUrl: 'https://app.example.test',
-          },
-          daemon: {
-            running: true,
-            pid: 4321,
-          },
-          service: {
-            installed: true,
-            running: true,
-          },
-          auth: {
-            authenticated: true,
-            machineRegistered: true,
-            machineId: 'machine-local-1',
-            needsAuth: false,
-          },
-        },
-      ],
+      ] },
     });
     const previousCliPath = process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
     const previousStatePath = process.env.HAPPIER_FAKE_CLI_STATE_PATH;
@@ -286,11 +321,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonComparableKey: null,
         }),
       });
-      expect(fakeCli.readInvocations()).toEqual([
-        ['daemon', 'status', '--json'],
-        ['service', 'start', '--json'],
-        ['daemon', 'status', '--json'],
-      ]);
+      expect(fakeCli.readInvocations()).toContainEqual(['service', 'start', '--json']);
     } finally {
       restoreEnvVar('HAPPIER_BOOTSTRAP_CLI_PATH', previousCliPath);
       restoreEnvVar('HAPPIER_FAKE_CLI_STATE_PATH', previousStatePath);
@@ -301,7 +332,7 @@ describe('createHsetupSystemTaskRegistry', () => {
 
   it.skipIf(process.platform === 'win32')('runs daemon.service.stop.v1 and stops the local daemon service through the canonical CLI wrapper', async () => {
     const fakeCli = createFakeHappierCli({
-      daemonStatuses: [
+      daemonStatusesByServerId: { __default__: [
         {
           server: {
             serverUrl: 'https://relay.example.test',
@@ -324,29 +355,7 @@ describe('createHsetupSystemTaskRegistry', () => {
             needsAuth: false,
           },
         },
-        {
-          server: {
-            serverUrl: 'https://relay.example.test',
-            localServerUrl: null,
-            publicServerUrl: 'https://relay.example.test',
-            webappUrl: 'https://app.example.test',
-          },
-          daemon: {
-            running: false,
-            pid: null,
-          },
-          service: {
-            installed: true,
-            running: false,
-          },
-          auth: {
-            authenticated: true,
-            machineRegistered: true,
-            machineId: 'machine-local-1',
-            needsAuth: false,
-          },
-        },
-      ],
+      ] },
     });
     const previousCliPath = process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
     const previousStatePath = process.env.HAPPIER_FAKE_CLI_STATE_PATH;
@@ -388,11 +397,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonComparableKey: null,
         }),
       });
-      expect(fakeCli.readInvocations()).toEqual([
-        ['daemon', 'status', '--json'],
-        ['service', 'stop', '--json'],
-        ['daemon', 'status', '--json'],
-      ]);
+      expect(fakeCli.readInvocations()).toContainEqual(['service', 'stop', '--json']);
     } finally {
       restoreEnvVar('HAPPIER_BOOTSTRAP_CLI_PATH', previousCliPath);
       restoreEnvVar('HAPPIER_FAKE_CLI_STATE_PATH', previousStatePath);
@@ -403,7 +408,7 @@ describe('createHsetupSystemTaskRegistry', () => {
 
   it.skipIf(process.platform === 'win32')('runs daemon.service.restart.v1 and restarts the local daemon service through the canonical CLI wrapper', async () => {
     const fakeCli = createFakeHappierCli({
-      daemonStatuses: [
+      daemonStatusesByServerId: { __default__: [
         {
           server: {
             serverUrl: 'https://relay.example.test',
@@ -426,29 +431,7 @@ describe('createHsetupSystemTaskRegistry', () => {
             needsAuth: false,
           },
         },
-        {
-          server: {
-            serverUrl: 'https://relay.example.test',
-            localServerUrl: null,
-            publicServerUrl: 'https://relay.example.test',
-            webappUrl: 'https://app.example.test',
-          },
-          daemon: {
-            running: true,
-            pid: 4321,
-          },
-          service: {
-            installed: true,
-            running: true,
-          },
-          auth: {
-            authenticated: true,
-            machineRegistered: true,
-            machineId: 'machine-local-1',
-            needsAuth: false,
-          },
-        },
-      ],
+      ] },
     });
     const previousCliPath = process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
     const previousStatePath = process.env.HAPPIER_FAKE_CLI_STATE_PATH;
@@ -490,11 +473,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonComparableKey: null,
         }),
       });
-      expect(fakeCli.readInvocations()).toEqual([
-        ['daemon', 'status', '--json'],
-        ['service', 'restart', '--json'],
-        ['daemon', 'status', '--json'],
-      ]);
+      expect(fakeCli.readInvocations()).toContainEqual(['service', 'restart', '--json']);
     } finally {
       restoreEnvVar('HAPPIER_BOOTSTRAP_CLI_PATH', previousCliPath);
       restoreEnvVar('HAPPIER_FAKE_CLI_STATE_PATH', previousStatePath);
@@ -993,6 +972,8 @@ describe('createHsetupSystemTaskRegistry', () => {
   });
 
   it('runs secureAccess.tailscale.v1 with the existing tailnet-only serve URL when tailscale is already ready', async () => {
+    const accessHome = mkdtempSync(join(tmpdir(), 'hsetup-tailscale-ready-selection-'));
+    const previousAccessHome = process.env.HAPPIER_HOME_DIR;
     const fakeCli = createFakeTailscaleCli({
       serveStatuses: [
         [
@@ -1006,6 +987,7 @@ describe('createHsetupSystemTaskRegistry', () => {
     const previousLogPath = process.env.HAPPIER_FAKE_TAILSCALE_LOG_PATH;
     const events: unknown[] = [];
     try {
+      process.env.HAPPIER_HOME_DIR = accessHome;
       process.env.HAPPIER_TAILSCALE_BIN = fakeCli.cliPath;
       process.env.HAPPIER_FAKE_TAILSCALE_STATE_PATH = join(fakeCli.cliPath, '..', 'scenario.json');
       process.env.HAPPIER_FAKE_TAILSCALE_LOG_PATH = join(fakeCli.cliPath, '..', 'invocations.log');
@@ -1047,11 +1029,15 @@ describe('createHsetupSystemTaskRegistry', () => {
         ['status', '--json'],
         ['serve', 'status'],
       ]);
+      expect(JSON.parse(readFileSync(join(accessHome, 'relay', 'access', 'local.json'), 'utf8')))
+        .toEqual(relaySelection('tailscaleServe'));
     } finally {
+      restoreEnvVar('HAPPIER_HOME_DIR', previousAccessHome);
       restoreEnvVar('HAPPIER_TAILSCALE_BIN', previousTailscaleBin);
       restoreEnvVar('HAPPIER_FAKE_TAILSCALE_STATE_PATH', previousStatePath);
       restoreEnvVar('HAPPIER_FAKE_TAILSCALE_LOG_PATH', previousLogPath);
       fakeCli.cleanup();
+      rmSync(accessHome, { recursive: true, force: true });
     }
   });
 
@@ -1505,12 +1491,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           store.config = params.config;
         },
         getProvider: () => ({
-          descriptor: {
-            id: 'cloudflareNamed',
-            title: 'Cloudflare',
-            exposure: 'public',
-            prerequisites: [],
-          },
+          descriptor: relayDescriptor({ kind: 'builtin', id: 'cloudflareNamed' }),
           status: async () => ({
             state: 'enabled',
             shareUrl: 'https://relay.example.test',
@@ -1529,11 +1510,7 @@ describe('createHsetupSystemTaskRegistry', () => {
         kind: 'relay.access.configure.v1',
         params: {
           target: { kind: 'local' },
-          providerId: 'cloudflareNamed',
-          config: {
-            hostname: 'relay.example.test',
-            token: 'super-secret',
-          },
+          config: relaySelection('cloudflareNamed', { hostname: 'relay.example.test' }, [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' } } }]),
         },
       },
       taskId: 'task_relay_access_configure_1',
@@ -1555,6 +1532,7 @@ describe('createHsetupSystemTaskRegistry', () => {
       data: {
         configured: true,
         providerId: 'cloudflareNamed',
+        selection: relaySelection('cloudflareNamed', { hostname: 'relay.example.test' }, [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' } } }]),
         status: {
           state: 'enabled',
           shareUrl: 'https://relay.example.test',
@@ -1574,12 +1552,7 @@ describe('createHsetupSystemTaskRegistry', () => {
         readConfig: async () => null as never,
         writeConfig: async () => {},
         getProvider: () => ({
-          descriptor: {
-            id: 'tailscaleServe',
-            title: 'Tailscale Serve',
-            exposure: 'private',
-            prerequisites: [],
-          },
+          descriptor: relayDescriptor({ kind: 'builtin', id: 'tailscaleServe' }),
           configure: async ({ ctx }) => {
             if (!ctx.runCommand) {
               return { state: 'error', details: { reason: 'missing_run_command' } };
@@ -1606,10 +1579,7 @@ describe('createHsetupSystemTaskRegistry', () => {
         params: {
           target: { kind: 'local' },
           upstreamUrl: 'http://127.0.0.1:3005',
-          providerId: 'tailscaleServe',
-          config: {
-            providerId: 'tailscaleServe',
-          },
+          config: relaySelection('tailscaleServe'),
         },
       },
       taskId: 'task_relay_access_configure_local_runner_1',
@@ -1627,6 +1597,7 @@ describe('createHsetupSystemTaskRegistry', () => {
       data: {
         configured: true,
         providerId: 'tailscaleServe',
+        selection: relaySelection('tailscaleServe'),
         status: {
           state: 'enabled',
           shareUrl: 'https://relay.example.test',
@@ -1648,11 +1619,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           kind: 'relay.access.configure.v1',
           params: {
             target: { kind: 'local' },
-            providerId: 'lan',
-            config: {
-              providerId: 'lan',
-              url: 'http://10.0.0.5:3005',
-            },
+            config: relaySelection('lan', { url: 'http://10.0.0.5:3005' }),
           },
         },
         taskId: 'task_relay_access_persist_1',
@@ -1684,6 +1651,7 @@ describe('createHsetupSystemTaskRegistry', () => {
         data: {
           configured: true,
           providerId: 'lan',
+          selection: relaySelection('lan', { url: 'http://10.0.0.5:3005' }),
           status: {
             state: 'enabled',
             shareUrl: 'http://10.0.0.5:3005',

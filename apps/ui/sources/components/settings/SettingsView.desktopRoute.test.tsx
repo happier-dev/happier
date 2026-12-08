@@ -97,10 +97,6 @@ vi.mock('@/components/sessions/new/components/MachineCliGlyphs', () => ({
 }));
 
 
-vi.mock('@/components/settings/supportUsBehavior', () => ({
-    resolveSupportUsAction: () => 'github',
-}));
-
 vi.mock('@/utils/system/bugReportActionTrail', () => ({
     recordBugReportUserAction: vi.fn(),
 }));

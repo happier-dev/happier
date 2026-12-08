@@ -1,3 +1,6 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
   AutomationEventActionHttpRequestSchemasV1,
   AutomationSourceSelectorIdV1Schema,
@@ -19,7 +22,7 @@ import type { Update } from '@/api/types';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
@@ -116,6 +119,7 @@ function readLoadedExternalPlugin(manifest: unknown): LoadedPlugin {
 function createUnrelatedActionExecutorDeps(): ActionExecutorDeps {
   const empty = async () => ({});
   return {
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"automation.event.admit": Object.keys(ActionSurfaceSchema.shape), "automation.event.source.status.report": Object.keys(ActionSurfaceSchema.shape), "automation.event.sources.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
     executionRunStart: empty,
     executionRunList: empty,
     executionRunGet: empty,
@@ -153,7 +157,7 @@ function createUnrelatedActionExecutorDeps(): ActionExecutorDeps {
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: empty,
     resetGlobalVoiceAgent: async () => {},
-    isActionApprovalRequired: () => false,
+
   } satisfies ActionExecutorDeps;
 }
 
@@ -477,7 +481,14 @@ describe('External plugin as a first-class Automation Event source', () => {
     ]);
     expect(logInfo).toHaveBeenCalledWith('automation_event_source.settled', {
       occurrenceId: 'entry-1',
-      disposition: { kind: 'checkpointSafe' },
+      disposition: { kind: 'checkpointSafe', admissions: [{
+        definition: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
+          triggerRevision: TRIGGER_REVISION, sourceSelectorId },
+        observation: { eventRef, occurrenceId: 'entry-1', sourceContractVersion: 1,
+          sourceInstanceId: 'ledger:main' },
+        result: { kind: 'admitted', runId: 'run-external-1', checkpointSafe: true },
+        scope: { kind: 'checkpointedPull' },
+      }] },
     });
 
     // 7. The committed Run lifecycle reaches the same external plugin: the

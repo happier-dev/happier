@@ -1,22 +1,28 @@
 import * as React from 'react';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { UsageWidgetBodyModel } from '../../useUsageWidgetResource';
+import { useShallow } from 'zustand/react/shallow';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
-import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { useConnectedServiceAccountIdentities } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames, presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { storage, useActiveServerAccountScope, useAllMachines } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useMachineListForServerSelection } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
+import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
+import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveConnectedServiceRegistryEntryDisplayName, resolveQualifiedConnectedServiceRegistryDisplayName, resolveQualifiedConnectedServiceRegistryEntry } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import { isConnectedServiceUsageCapable, type ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { t } from '@/text';
+import { isUsageQuotaOwnershipUnproven } from '../usageBodyKit';
 import {
   projectUsagePlans,
   type UsagePlanAccount,
@@ -24,22 +30,26 @@ import {
 } from './usagePlansModel';
 
 export type UsagePlanAccountName = Readonly<{
-  /** "Claude Pro" when the plan is known, else the account's name through the one naming owner. */
+  /** The account's distinct name through the canonical connected-account naming owner. */
   title: string;
-  /** The account identity and service, quiet beside the title. */
+  /** The original primary for a row that also displays the account identity in its qualifier. */
+  primaryLabel?: string;
+  /** The identity that tells same-name accounts apart, for a consumer that gives it its own line (with `primaryLabel`). */
+  identity?: string;
+  /** The plan and account identity, quiet beside the title. */
   qualifier: string;
+  /** Same names nothing else tells apart: the shared name and the number the title ends with. */
+  numbered?: Readonly<{ label: string; number: number }>;
   serviceLabel: string;
+  service?: PluginContributionIdentityV1;
   legacyServiceId: ConnectedServiceId | null;
 }>;
 
-const accountKeyOf = (
+export const accountKeyOf = (
   service: Readonly<{ pluginId: string; localId: string }>,
   accountId: string,
 ) => `${service.pluginId}/${service.localId}:${accountId}`;
 
-// Observed catalog identity survives route-owned hook mounts and sleeping
-// catalog machines; it does not depend on a service supporting allowance reads.
-const observedServiceNames = new WeakMap<ServerAccountScopeLifetime, Map<string, ConnectedServiceRegistryEntry>>();
 const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
 
 /**
@@ -48,76 +58,63 @@ const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
  * belong to the displayed Usage Resource; no mounted body creates another quota demand.
  * Nothing here ranks or weights accounts.
  */
-export function useUsagePlans(slice: UsageQueryResultSlice, resource: Readonly<{
-  refresh(): Promise<void>;
-  refreshing: boolean;
-}>): Readonly<{
-  projection: UsagePlansProjection;
+export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh']): Readonly<{
+  projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsageQueryResultSlice['pooledHeadline'] }>;
+  selectionPools: UsagePlansProjection['pools'];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
   inUse: ReadonlySet<string>;
-  refresh(): Promise<void>;
-  refreshing: boolean;
+  refresh: UsageWidgetBodyModel['refresh'];
   nowMs: number;
+  projectionNowMs: number;
 }> {
   const nowMs = Date.now();
   const quota = slice.quota;
   // A fresh `now` per render would rebuild the projection on every parent render; minute precision
   // is what the reset/stale wording shows.
-  const minute = Math.floor(nowMs / 60_000);
-  const summaries = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
+  const projectionNowMs = Math.floor(nowMs / 60_000) * 60_000;
+  const accountIdentities = useConnectedServiceAccountIdentities();
   const registry = useProjectedConnectedServicesRegistry();
   const baseProjection = React.useMemo(
-    () => projectUsagePlans(quota, minute * 60_000, slice.pools, slice.sources,
-      service => isConnectedServiceUsageCapable(service, registry)),
-    [quota, minute, slice.pools, slice.sources, registry],
+    () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources),
+    [quota, projectionNowMs, slice.pools, slice.sources],
   );
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const scope = useActiveServerAccountScope();
-  const groups = storage(state => areServerAccountScopesEqual(state.profileScope, scope)
+  const groups = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
     ? state.profile.connectedAccountGroupsV4 : NO_GROUPS);
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
-  const projection = React.useMemo(() => ({ ...baseProjection, pools: baseProjection.pools.filter(pool => groups.some(group =>
+  const admittedPools = React.useMemo(() => baseProjection.pools.filter(pool => groups.some(group =>
     group.ref.groupId === pool.groupId && group.ref.service.pluginId === pool.service.pluginId
-      && group.ref.service.localId === pool.service.localId)).map(pool => ({
+      && group.ref.service.localId === pool.service.localId)), [baseProjection.pools, groups]);
+  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
+    enabled: admittedPools.length > 0,
+  });
+  const pooledHeadline = admittedPools.length === baseProjection.pools.length ? slice.pooledHeadline : undefined;
+  const projection = React.useMemo(() => ({ ...baseProjection, pooledHeadline, pools: admittedPools.map(pool => ({
     ...pool,
     name: presentQualifiedConnectedAccountTarget({ target: { kind: 'group', service: pool.service, groupId: pool.groupId },
       groups, accounts: [], labelsByKey,
       serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, pool.service, t, localizePluginText),
     }).primaryLabel,
-  })) }), [baseProjection, groups, labelsByKey, registry, localizePluginText]);
-  const lifetime = captureActiveServerAccountScopeLifetime();
-  const retainedNames = React.useMemo(() => {
-    if (!lifetime) return new Map<string, ConnectedServiceRegistryEntry>();
-    let names = observedServiceNames.get(lifetime);
-    if (!names) { names = new Map(); observedServiceNames.set(lifetime, names); }
-    return names;
-  }, [lifetime]);
+  })) }), [baseProjection, pooledHeadline, admittedPools, groups, labelsByKey, registry, localizePluginText]);
   const serviceEntryOf = React.useCallback((account: UsagePlanAccount) =>
     resolveQualifiedConnectedServiceRegistryEntry(registry, account.service), [registry]);
-  React.useEffect(() => {
-    if (!lifetime?.isCurrent()) return;
-    for (const account of projection.accounts) {
-      const entry = serviceEntryOf(account);
-      if (entry) retainedNames.set(account.key, entry);
-    }
-  }, [lifetime, projection.accounts, retainedNames, serviceEntryOf]);
   const { present } = useConnectedAccountIdentityPrivacy();
   const summaryByKey = React.useMemo(
     () =>
       new Map(
-        summaries.accountIdentities.map((summary) => [
+        accountIdentities.map((summary) => [
           accountKeyOf(summary.service, summary.profileId),
           summary,
         ]),
       ),
-    [summaries.accountIdentities],
+    [accountIdentities],
   );
   const serviceLabelOf = React.useCallback((account: UsagePlanAccount) => {
     // The catalog establishes identity independently of Usage read availability.
-    const entry = serviceEntryOf(account) ?? (lifetime?.isCurrent() ? retainedNames.get(account.key) : undefined);
+    const entry = serviceEntryOf(account);
     return entry ? resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText)
       : t('connectedServices.fallbackName');
-  }, [registry, localizePluginText, serviceEntryOf, lifetime, retainedNames]);
+  }, [localizePluginText, serviceEntryOf]);
   const names = React.useMemo(
     () =>
       presentConnectedAccountNames(
@@ -126,11 +123,8 @@ export function useUsagePlans(slice: UsageQueryResultSlice, resource: Readonly<{
           return {
             key: account.key,
             serviceTitle: serviceLabelOf(account),
-            displayName:
-              summary?.accountLabel ??
-              summary?.profileLabel ??
-              account.accountLabel ??
-              null,
+            userLabel: summary?.profileLabel,
+            providerDisplayName: summary?.accountLabel ?? account.accountLabel,
             email: summary?.accountEmail ?? null,
             accountId: account.accountId,
             presentIdentity: present,
@@ -147,11 +141,14 @@ export function useUsagePlans(slice: UsageQueryResultSlice, resource: Readonly<{
       const accountName = name?.primaryLabel ?? serviceLabel;
       const plan = account.planLabel;
       return {
-        title: plan ?? accountName,
-        qualifier: [plan ? accountName : null, name?.identityLabel ?? null]
+        title: name?.inlineLabel ?? accountName,
+        ...(name?.inlineLabel ? { primaryLabel: accountName, ...(name.identityLabel ? { identity: name.identityLabel } : {}) } : {}),
+        qualifier: [plan, name?.identityLabel ?? null]
           .filter(Boolean)
           .join(' · '),
+        ...(name?.numbered && !name.inlineLabel ? { numbered: name.numbered } : {}),
         serviceLabel,
+        service: account.service,
         legacyServiceId: summary?.legacyServiceId ?? serviceEntryOf(account)?.legacyServiceId ?? null,
       };
     },
@@ -167,24 +164,51 @@ export function useUsagePlans(slice: UsageQueryResultSlice, resource: Readonly<{
   );
   return {
     projection,
+    selectionPools: baseProjection.pools,
     nameOf,
     inUse,
-    refresh: resource.refresh,
-    refreshing: resource.refreshing,
+    refresh,
     nowMs,
+    projectionNowMs,
   };
 }
 
 /** An online machine of this Home: the daemon whose selector the read projects. */
 export function useUsageSelectorMachineId(): string | null {
-  const machines = useAllMachines();
+  const machines = useActiveMachineFacts();
   const scope = useActiveServerAccountScope();
-  const reachabilityRevision = useMachineReachabilityRevision();
+  const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
   const nowMs = useMachinePresenceNowMs(machines);
   return React.useMemo(
     () => machines.find((machine) => isMachineSelectableForFleet(scope, machine, nowMs))?.id ?? null,
     [machines, scope, reachabilityRevision, nowMs],
   );
+}
+
+function samePoolMachineReachability(left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]): boolean {
+  return left.length === right.length && left.every((summary, index) => summary.reachability === right[index]?.reachability);
+}
+
+/**
+ * The Machines a pool's switching order can be read on under this Machines filter, by the names the
+ * Machines filter shows. Mounted only while a person is asked to choose one (`choose_machine`).
+ */
+export function useUsagePoolMachineChoices(machineIds: readonly string[]): readonly Readonly<{ id: string; name: string }>[] {
+  const lifetime = useActiveServerAccountScopeLifetime();
+  const serverId = lifetime?.scope.serverId ?? '';
+  const selectNames = useShallow(React.useCallback((machines: readonly Machine[]) => {
+    // Peer names can change a displayed suffix; unrelated Machine facts cannot change this selection.
+    const names = resolveMachineDisplayNames(machines);
+    return new Map(machines.filter(machine => !isMachineReplaced(machine)
+      && (machineIds.length === 0 || machineIds.includes(machine.id)))
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map(machine => [machine.id, names.get(machine.id) ?? machine.id] as const));
+  }, [machineIds]));
+  const names = useMachineListForServerSelection(serverId, selectNames);
+  const ids = React.useMemo(() => [...names.keys()], [names]);
+  const presence = useMachinePresenceSummaries(serverId, ids, lifetime, samePoolMachineReachability);
+  return React.useMemo(() => ids.flatMap((id, index) => presence[index]?.reachability === 'reachable'
+    ? [{ id, name: names.get(id) ?? id }] : []), [ids, names, presence]);
 }
 
 type ResolvedPoolSelection = Extract<ConnectedServicePoolSelectionGetResponseV1, { selection: unknown }>;
@@ -193,8 +217,12 @@ export type UsagePoolSelectionState =
   | (ResolvedPoolSelection & Readonly<{ memberStatus: UsagePoolMemberStatus; refreshError?: 'failed' | 'no_machine' }>)
   | Exclude<ConnectedServicePoolSelectionGetResponseV1, ResolvedPoolSelection>
   | 'loading'
+  | 'not_loaded'
   | 'failed'
-  | 'no_machine';
+  | 'no_machine'
+  | 'unsupported'
+  /** Several Machines are in scope and each keeps its own order: the person chooses whose order to see. */
+  | 'choose_machine';
 
 /**
  * The Resource's admitted selector projection. It is evidence, not a controller; this hook creates
@@ -202,16 +230,21 @@ export type UsagePoolSelectionState =
  */
 export function useUsagePoolSelections(
   slice: UsageQueryResultSlice,
-): ReadonlyMap<string, UsagePoolSelectionState> {
-  return React.useMemo(() => new Map<string, UsagePoolSelectionState>((slice.pools ?? []).map(pool => {
+  accounts: readonly UsagePlanAccount[],
+): ReadonlyMap<string, UsagePoolSelectionState> | null {
+  const orderHeldBack = accounts.length > 0 && accounts.every(account => isUsageQuotaOwnershipUnproven(account.state));
+  return React.useMemo(() => orderHeldBack ? null : new Map<string, UsagePoolSelectionState>((slice.pools ?? []).map(pool => {
     const key = `${pool.group.service.pluginId}/${pool.group.service.localId}:${pool.group.groupId}`;
     const selection = pool.selection;
     const state = (selection.value && 'selection' in selection.value
       ? { ...selection.value, ...(selection.errorCode ? {
         refreshError: selection.errorCode === 'no_machine' ? 'no_machine' as const : 'failed' as const,
       } : {}) } : selection.value) ??
-      (selection.status === 'pending' || selection.status === 'not_loaded' ? 'loading' :
-        selection.errorCode === 'no_machine' ? 'no_machine' : 'failed');
+      (selection.status === 'pending' && selection.machineId ? 'loading'
+        : selection.status === 'not_loaded' || selection.status === 'pending' ? 'not_loaded'
+        : selection.errorCode === 'no_machine' ? 'no_machine'
+        : selection.status === 'unknown' && !selection.machineId ? 'choose_machine'
+        : selection.status === 'unsupported' ? 'unsupported' : 'failed');
     if (typeof state === 'string' || 'status' in state) return [key, state] as const;
     const { selected, excluded, decisionTrace } = state.selection;
     // A machine's empty trace is not evidence that the pool's accounts are unusable.
@@ -220,5 +253,5 @@ export function useUsagePoolSelections(
         ? 'all_excluded' : decisionTrace.candidates.length === 0 && excluded.length === 0 ? 'none_known' : 'known'
       : 'known';
     return [key, { ...state, memberStatus }] as const;
-  })), [slice.pools]);
+  })), [orderHeldBack, slice.pools]);
 }

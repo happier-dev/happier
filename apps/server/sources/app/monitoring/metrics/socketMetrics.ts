@@ -45,6 +45,67 @@ const activeSessions = new Map<string, number>();
 const activeMachines = new Map<string, number>();
 const activeTransportCounts = new Map<SocketTransportName, number>();
 const recentDisconnectsByReconnectKey = new Map<string, number>();
+// Min-heap of [disconnectedAtMs, reconnectKey] so pruning expired entries is O(k log N)
+// for k expired entries instead of scanning all N unexpired entries on every connect,
+// even when clock skew or test overrides supply out-of-order timestamps.
+const recentDisconnectExpiryHeap: Array<readonly [number, string]> = [];
+
+function pushRecentDisconnectHeap(entry: readonly [number, string]): void {
+    let index = recentDisconnectExpiryHeap.length;
+    recentDisconnectExpiryHeap.push(entry);
+    while (index > 0) {
+        const parent = (index - 1) >> 1;
+        if (recentDisconnectExpiryHeap[parent]![0] <= entry[0]) break;
+        recentDisconnectExpiryHeap[index] = recentDisconnectExpiryHeap[parent]!;
+        index = parent;
+    }
+    recentDisconnectExpiryHeap[index] = entry;
+}
+
+function popRecentDisconnectHeap(): readonly [number, string] | undefined {
+    const top = recentDisconnectExpiryHeap[0];
+    const last = recentDisconnectExpiryHeap.pop();
+    if (recentDisconnectExpiryHeap.length === 0 || !last) return top;
+    let index = 0;
+    const length = recentDisconnectExpiryHeap.length;
+    while (true) {
+        const left = (index << 1) + 1;
+        const right = left + 1;
+        let smallest = index;
+        if (left < length && recentDisconnectExpiryHeap[left]![0] < recentDisconnectExpiryHeap[smallest]![0]) {
+            smallest = left;
+        }
+        if (right < length && recentDisconnectExpiryHeap[right]![0] < recentDisconnectExpiryHeap[smallest]![0]) {
+            smallest = right;
+        }
+        if (smallest === index) break;
+        recentDisconnectExpiryHeap[index] = recentDisconnectExpiryHeap[smallest]!;
+        index = smallest;
+    }
+    recentDisconnectExpiryHeap[index] = last;
+    return top;
+}
+
+function recordRecentDisconnect(reconnectKey: string, nowMs: number): void {
+    recentDisconnectsByReconnectKey.set(reconnectKey, nowMs);
+    pushRecentDisconnectHeap([nowMs, reconnectKey]);
+}
+
+function pruneExpiredRecentDisconnects(nowMs: number, reconnectWindowMs: number): void {
+    while (recentDisconnectExpiryHeap.length > 0) {
+        const head = recentDisconnectExpiryHeap[0]!;
+        const [timestamp, key] = head;
+        const current = recentDisconnectsByReconnectKey.get(key);
+        if (current !== timestamp) {
+            // Lazy-deleted entry (already reconnected or superseded by a newer disconnect).
+            popRecentDisconnectHeap();
+            continue;
+        }
+        if (nowMs - timestamp <= reconnectWindowMs) break;
+        popRecentDisconnectHeap();
+        recentDisconnectsByReconnectKey.delete(key);
+    }
+}
 
 export const websocketConnectionsGauge = getOrCreateMetric("websocket_connections_total", () => new Gauge({
     name: "websocket_connections_total",
@@ -264,11 +325,7 @@ export function trackWebSocketConnection(params: Readonly<{
     const reconnectWindowMs = params.reconnectWindowMs ?? resolveSocketReconnectWindowMs();
     const transport = normalizeTransportName(params.transport);
 
-    for (const [key, timestamp] of recentDisconnectsByReconnectKey.entries()) {
-        if (nowMs - timestamp > reconnectWindowMs) {
-            recentDisconnectsByReconnectKey.delete(key);
-        }
-    }
+    pruneExpiredRecentDisconnects(nowMs, reconnectWindowMs);
 
     const disconnectedAtMs = recentDisconnectsByReconnectKey.get(reconnectKey);
     if (typeof disconnectedAtMs === "number" && nowMs - disconnectedAtMs <= reconnectWindowMs) {
@@ -456,7 +513,7 @@ export function untrackWebSocketConnection(params: Readonly<{
     decrementRefCount(activeUsers, tracked.userId);
     decrementRefCount(activeSessions, tracked.sessionId);
     decrementRefCount(activeMachines, tracked.machineId);
-    recentDisconnectsByReconnectKey.set(tracked.reconnectKey, params.nowMs ?? Date.now());
+    recordRecentDisconnect(tracked.reconnectKey, params.nowMs ?? Date.now());
 
     if (tracked.transport === "polling") {
         recordSocketTransportUpgradeOutcome({

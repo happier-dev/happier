@@ -20,7 +20,7 @@ import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBr
 import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
 import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
-import { runHostSessionRuntimePlan } from '@/agent/runtime/session/loop/lifecycle';
+import { runHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { prepareManagedAgentCliLaunch } from '@/packagedRuntime/managedTools/prepareManagedAgentCliLaunch';
@@ -181,7 +181,8 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
   const builtInSource = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === reviewed.source.id);
   if (reviewed.source.kind === 'user'
     ? deriveMarketplaceSourceId(reviewed.source.sourceUrl) !== reviewed.source.id
-    : !builtInSource || registryMarketplaceSourceV1(builtInSource).kind !== reviewed.source.kind || builtInSource.url !== reviewed.source.sourceUrl) {
+    // Package-content built-ins have no URL and cannot bind a reviewed sourceUrl.
+    : !builtInSource || !('url' in builtInSource) || registryMarketplaceSourceV1(builtInSource).kind !== reviewed.source.kind || builtInSource.url !== reviewed.source.sourceUrl) {
     throw new Error('runner_reviewed_plugin_source_unbound');
   }
   const registryProfileId = reviewed.source.kind === 'community-npm' ? undefined : input.registryProfileId;
@@ -652,6 +653,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           runtime: providerMachineRuntime,
           resolveTrustRoots: () => trustRoots,
           beginSessionApplicationRequest: sessionId => sessionId === binding.sessionId ? brokerEvidence.beginRequest() : undefined,
+          observeSessionCarrierFailure: (sessionId, read) => { if (sessionId === binding.sessionId) brokerEvidence.observeCarrierFailure(read); },
         });
       } catch (error) {
         await disposeBeforeMachineClient().catch(() => undefined);
@@ -668,10 +670,16 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       let machineRpc: ReturnType<typeof createRestrictedMachineRpcClient>;
       try {
         machineRpc = createRestrictedMachineRpcClient({
+          resolvePreviewApplication: async previewBinding => {
+            const services = machineServicesRegistration.current;
+            if (!services) throw new Error('preview_target_unresolved');
+            return await services.resolvePreviewApplication(previewBinding);
+          },
           principal: materialized.principal,
           homeServerIdentityId: binding.homeServerIdentityId,
           runtimeOrigin: materialized.runtimeOrigin,
           runtimeToken: materialized.runtimeToken,
+          serverFeaturesSnapshot: featureSnapshot,
           transportEnvironment: localState.environment,
           irohEndpoint: providerMachineRuntime.endpoint,
           installationProof: materialized.installationProof,
@@ -687,6 +695,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               sessionId: binding.sessionId,
               runtimeOrigin: materialized.runtimeOrigin,
               runtimeToken: materialized.runtimeToken,
+              serverFeaturesSnapshot: featureSnapshot,
               stopSession: async (sessionId) => {
                 if (sessionId !== binding.sessionId) return { status: 'not_found' };
                 if (runtimeEnded) return { status: 'stopped' };
@@ -910,10 +919,12 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
             if (selectedPluginOccurrenceId === null) {
               throw new Error('runner_reviewed_plugin_occurrence_unavailable');
             }
-            const environmentVariables = await materializeQualifiedConnectedAccountLaunchUses({
+            const launchEnvironment = await materializeQualifiedConnectedAccountLaunchUses({
               connectedAccountsOwner: materialized.connectedAccountsAuthority.owner,
               credentialFileOwner,
               snapshot: connectedAccountSnapshot,
+              processEnvironment: { ...localState.environment,
+                ...filterRunnerReviewedEnvironmentVariablesV1(manifest.preparedAuthoring.authoring.environmentVariables ?? {}) },
               sessionId: binding.sessionId,
               signal: connectedAccountMaterializationAbortController.signal,
               credentialFileScope: {
@@ -930,9 +941,9 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               },
             });
             return Object.freeze({
-              environmentVariables,
-              unsetEnvironmentVariables: Object.freeze([]),
-              sensitiveEnvironmentVariableNames: Object.freeze(Object.keys(environmentVariables)),
+              environmentVariables: launchEnvironment.env,
+              unsetEnvironmentVariables: launchEnvironment.unsetEnvKeys,
+              sensitiveEnvironmentVariableNames: Object.freeze(Object.keys(launchEnvironment.env)),
               sessionConnectedAccounts: materialized.connectedAccountsAuthority.resolveSessionConnectedAccounts(),
             });
           },
@@ -975,7 +986,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               modelId: reviewed.selection.modelId,
               descriptor: reviewed.descriptor,
               sourceFacts: reviewed.sourceFacts,
-              confirmationSource: reviewed.confirmationSource,
               application: manifest.credentialSelectionBinding.application,
               sourceRevision: manifest.credentialSelectionBinding.sourceRevision,
             },
@@ -1021,7 +1031,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           await runHostSessionRuntimePlan({
             ...plan,
             deps: { ...plan.deps, sessionLoopLifecycleDeps: { ...plan.deps?.sessionLoopLifecycleDeps,
-              readTeamCredentialDenial: async turnId => brokerEvidence.readDenial(turnId),
+              readTeamCredentialFailureEvidence: async turnId => brokerEvidence.readFailureEvidence(turnId),
             } },
             config: {
               ...plan.config,

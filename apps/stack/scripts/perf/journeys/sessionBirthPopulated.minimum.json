@@ -1,0 +1,148 @@
+{
+  "basis": "300 Sessions / 6 Machines. Existing enrolled Machine, one short first input and fake first reply. Budgets cover only the selected Machine and newborn Session. Body targets reserve small envelopes and the initial transcript. An observed Project belongs in Session creation. The creator reuses its locally held key when an authenticated new-Session receipt echoes the submitted envelope. Read connected purposes, MCP and Skills only to satisfy a selected capability whose current value is missing. On a settled daemon, the budget for unrelated Memory transcript reads and completed legacy migration reads is zero.",
+  "operations": [
+    {
+      "id": "launch",
+      "consumer": "New Session composer and daemon",
+      "reason": "security",
+      "why": "Admit one launch on the selected Machine with the first input. The daemon admits the Agent CLI once and hands the selected spec to child preparation. A settled-daemon birth has zero reattach censuses. A daemon restart reads one identity batch across candidates, with one targeted command batch only for live markers missing from discovery.",
+      "rpc": [
+        {
+          "endpoint": "RPC session.spawnNew",
+          "count": 1,
+          "bytes": 4096
+        }
+      ]
+    },
+    {
+      "id": "commit-session",
+      "consumer": "Session host and requester",
+      "reason": "correctness",
+      "why": "Persist Session identity, observed Project placement, access and exact change notification atomically.",
+      "http": [
+        {
+          "endpoint": "POST /v1/sessions",
+          "count": 1,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "BEGIN",
+          "table": null,
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "COMMIT",
+          "table": null,
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "SELECT",
+          "table": "Machine",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "INSERT",
+          "table": "Session",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "INSERT",
+          "table": "SessionDataKeyEnvelope",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "UPDATE",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/sessions",
+          "verb": "INSERT",
+          "table": "AccountChange",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "commit-turn",
+      "consumer": "Session transcript and initial-input custody",
+      "reason": "correctness",
+      "why": "Persist the admitted input and first reply and advance the transcript watermark for delivery.",
+      "http": [
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "count": 2,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "verb": "BEGIN",
+          "table": null,
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "verb": "COMMIT",
+          "table": null,
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "verb": "SELECT",
+          "table": "Session",
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "verb": "INSERT",
+          "table": "SessionMessage",
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v2/sessions/:id/messages",
+          "verb": "UPDATE",
+          "table": "Session",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "mount-session",
+      "consumer": "Newborn Session screen",
+      "reason": "feature",
+      "why": "Hydrate the exact Session for its first display when the launch receipt does not already carry the needed view.",
+      "http": [
+        {
+          "endpoint": "GET /v2/sessions/:id",
+          "count": 1,
+          "bytes": 4096
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v2/sessions/:id",
+          "verb": "SELECT",
+          "table": "Session",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "responseBytes": "decodedBytes"
+}

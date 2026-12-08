@@ -1,12 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import * as artifactIntegrity from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import {
     FeaturesResponseSchema,
     PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1,
+    PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
     PluginCollectionMutationRequestV1Schema,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     createAccountScopedCryptoMaterialSnapshotV1,
@@ -37,9 +44,10 @@ import type { StoredCredentials } from '@/persistence';
 import {
     createAccountPluginDataStorageHost,
     type AccountPluginDataHttpClient,
+    type AccountPluginDataStorageHostDependencies,
     type PluginAccountCollectionWatchInvalidation,
 } from './accountPluginDataStorage';
-import { publishPluginAccountAvailabilityChanges, publishPluginAccountCollectionWatchInvalidation, retirePluginAccountCollectionWatchScope } from './pluginAccountSettingsChangeBroker';
+import { publishPluginAccountAvailabilityChanges, publishPluginAccountCollectionWatchInvalidation, publishPluginAccountKvChanges, readPluginAccountCollectionWatchInvalidations, retirePluginAccountCollectionWatchScope } from './pluginAccountSettingsChangeBroker';
 
 const PLUGIN_ID = 'example.tasks';
 const COLLECTION_ID = 'tasks';
@@ -182,6 +190,8 @@ function bindHost(params: Readonly<{
     post: (url: string, body: string, config: Readonly<Record<string, unknown>>) => Promise<Readonly<{ status: number; data: unknown }>>;
     currentness?: (credentials: StoredCredentials) => AccountEncryptionCurrentnessResponse;
     isCurrentAccount?: () => boolean;
+    readTransportIdentity?: () => object | null;
+    isAccountChangesCurrent?: () => boolean;
     subscribeChanges?: (
         subscription: Readonly<{
             accountScopeKey: string;
@@ -195,7 +205,7 @@ function bindHost(params: Readonly<{
     randomBytes?: (length: number) => Uint8Array;
     resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     signal?: AbortSignal;
-    isOccurrenceCurrent?: () => boolean;
+    isOccurrenceCurrent?: () => boolean | Promise<boolean>;
 }>) {
     // Keep the test boundary forward-compatible while the host consumes this
     // optional daemon-cached capability. The production dependency remains
@@ -209,6 +219,8 @@ function bindHost(params: Readonly<{
         isCurrentAccount: params.isCurrentAccount ?? (() => true),
         resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
         resolveBaseUrl: () => 'https://data.example.test',
+        readTransportIdentity: params.readTransportIdentity,
+        isAccountChangesCurrent: params.isAccountChangesCurrent,
         resolveAccountEncryptionCurrentness: async (credentials) => (
             params.currentness?.(credentials) ?? currentnessFor(credentials)
         ),
@@ -240,6 +252,80 @@ function bindHost(params: Readonly<{
 }
 
 describe('Account plugin Data storage host', () => {
+    it('preserves a terminal Collection update refusal with a Machine recovery step', async () => {
+        const account = bindHost({
+            get: async url => url.endsWith('/v1/plugins/data/get')
+                ? { status: 409, data: { error: 'collection_update_required' } }
+                : { status: 200, data: { mode: 'plain', updatedAt: 1 } },
+            post: async () => { throw new Error('Expected a Collection read'); },
+        });
+        await expect(account.collection(collectionDefinition).get('retained')).rejects.toMatchObject({
+            code: 'collection_update_required',
+            retryable: false,
+            message: expect.stringContaining('Update Happier on this Machine'),
+        });
+    });
+
+    it.each([plainCredentials, encryptedCredentials, {
+        token: 'rotated-token',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+            legacyContentKey: encryptedMachineKey },
+    }] satisfies StoredCredentials[])('reads stored union rows with branch-local schemas on $token', async credentials => {
+        const definition = {
+            ...collectionDefinition,
+            schema: {
+                ...collectionDefinition.schema,
+                properties: { ...collectionDefinition.schema.properties, privateNote: {} },
+                oneOf: [
+                    { properties: { status: { const: 'open' }, privateNote: { type: 'string' } } },
+                    { properties: { status: { const: 'closed' }, privateNote: { type: 'string' } } },
+                ],
+            },
+        } satisfies PluginAccountCollectionDefinition;
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: PLUGIN_ID,
+            contribution: { ...definition, migrations: [] } });
+        const value = { id: 'retained-union', status: 'closed', privateNote: 'retained' };
+        const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
+            contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), value,
+            encryptionMode: credentials.encryption ? 'e2ee' : 'plain',
+            material: credentials.encryption ? { type: 'dataKey', machineKey: encryptedMachineKey } : null,
+            randomBytes: length => new Uint8Array(length).fill(3),
+        });
+        if (encoded.status !== 'encoded') throw new Error('Expected the real Collection writer to accept the stored row');
+        const row = { rowId: encoded.rowId, revision: 1, content: encoded.content, projection: encoded.projection };
+        // Only authenticated HTTP is replaced. The producer, wire admission,
+        // encryption codec and stored-read schema all remain real.
+        const account = bindHost({ contracts: [contract], credentials,
+            currentness: () => currentnessFor(credentials.encryption ? encryptedCredentials : plainCredentials),
+            get: async () => ({ status: 200, data: { row, absenceEpoch: 0 } }),
+            post: async () => ({ status: 200, data: { rows: [row], changeCursor: 1 } }),
+        });
+        const collection = account.collection(definition);
+        await expect(collection.get(row.rowId)).resolves.toMatchObject({ value });
+        await expect(collection.query({ index: 'by-status', prefix: ['closed'], order: 'asc' }))
+            .resolves.toMatchObject({ rows: [{ value }] });
+    });
+
+    it('reads physical collection presence without binding, claiming writers, or loading migration modules', async () => {
+        const calls: string[] = [];
+        const host = createAccountPluginDataStorageHost({
+            contracts: [], readCredentials: async () => plainCredentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://data.example.test',
+            resolveReleaseLessDeclaration: () => { throw new Error('Presence must not claim a writer'); },
+            resolveReleaseLessCollectionMigrations: async () => { throw new Error('Presence must not evaluate plugin modules'); },
+            http: { get: async () => { throw new Error('Unexpected GET'); },
+                post: async (url) => { calls.push(url); return { status: 200, data: {
+                    collections: [{ pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, present: false }], changeCursor: 17,
+                } }; },
+            },
+        });
+        const result = await host.readCollectionPresence({ collections: [{ pluginId: PLUGIN_ID, collectionId: COLLECTION_ID }] }, {
+            pluginId: PLUGIN_ID, occurrenceId: '1', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        });
+        expect(result).toEqual({ collections: [{ pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, present: false }], changeCursor: 17, accountScopeKey: ACCOUNT_SCOPE_KEY });
+        expect(calls).toEqual(['https://data.example.test/v1/plugins/data/presence']);
+    });
     describe('authenticated encryption identity admission', () => {
         function createHost(initialCredentials: StoredCredentials = plainCredentials,
             contracts: readonly NormalizedPluginAccountCollectionContractV1[] = [admitted]) {
@@ -657,13 +743,14 @@ describe('Account plugin Data storage host', () => {
             rowId: `task-${index}`, revision: 1, projection: { status: 'open' },
             content: { t: 'plain', v: { privateNote: 'retained', retired: true } },
         }));
+        const requests: unknown[] = [];
         const host = createAccountPluginDataStorageHost({
             contracts: [contract], readCredentials: async () => plainCredentials,
             isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
             resolveBaseUrl: () => 'https://data.example.test',
             resolveAccountEncryptionCurrentness: async () => currentnessFor(plainCredentials),
             http: { get: async () => ({ status: 200, data: {} }),
-                post: async () => ({ status: 200, data: { rows, changeCursor: 1 } }) },
+                post: async (_url, body) => { requests.push(body); return { status: 200, data: { rows, changeCursor: 1 } }; } },
         });
         const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1',
             signal: new AbortController().signal, isOccurrenceCurrent: () => true });
@@ -678,7 +765,10 @@ describe('Account plugin Data storage host', () => {
         Object.defineProperty(validate, 'errors', { configurable: true,
             get: () => errors, set: (value: unknown) => { errors = value; admissions++; } });
         try {
-            const page = await collection.query({ index: 'by-status', prefix: ['open'], order: 'asc', limit: 50 });
+            const prefixes = [['open'], ['closed']];
+            const page = await collection.query({ index: 'by-status', prefixes, order: 'asc', limit: 50 });
+            expect(requests.map(body => typeof body === 'string' ? JSON.parse(body) : body))
+                .toEqual([expect.objectContaining({ indexId: 'by-status', prefixes })]);
             expect(page.rows).toHaveLength(rows.length);
             for (const row of page.rows) expect(row.value).toEqual({
                 id: row.rowId, status: 'open', privateNote: 'retained',
@@ -688,6 +778,59 @@ describe('Account plugin Data storage host', () => {
             if (descriptor) Object.defineProperty(validate, 'errors', descriptor);
             else Reflect.deleteProperty(validate, 'errors');
         }
+    });
+
+    it.each([plainCredentials, encryptedCredentials])('keeps 1000-prefix Collection pages demand-exact and rejects retired authority on $token', async (credentials) => {
+        const prefixes = [['open'], ...Array.from({ length: 999 }, (_, index) => [`unmatched-${index}`])];
+        const content = credentials.encryption === null
+            ? { t: 'plain' as const, v: { privateNote: 'selected page' } }
+            : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
+                payload: { privateNote: 'selected page' },
+                material: { type: 'dataKey', machineKey: encryptedMachineKey },
+                randomBytes: length => new Uint8Array(length).fill(3),
+            }) };
+        let current = true;
+        let gets = 0;
+        const requests: unknown[] = [];
+        const collection = bindHost({ credentials, isCurrentAccount: () => current,
+            get: async () => { gets++; throw new Error('Query must not open row bodies individually'); },
+            post: async (url, body) => {
+                expect(url).toBe(`https://data.example.test${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`);
+                requests.push(JSON.parse(body));
+                return { status: 200, data: {
+                    rows: Array.from({ length: 200 }, (_, index) => ({
+                        rowId: `task-${(requests.length - 1) * 200 + index}`, revision: 1,
+                        projection: { status: 'open' }, content,
+                    })),
+                    ...(requests.length < 5 ? { nextCursor: `page-${requests.length}` } : {}),
+                    changeCursor: 10,
+                } };
+            },
+        }).collection(collectionDefinition);
+        let cursor: string | undefined;
+        const rowIds = new Set<string>();
+        for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+            const page = await collection.query({ index: 'by-status', prefixes, order: 'asc', limit: 200,
+                ...(cursor ? { cursor } : {}) });
+            expect(requests).toHaveLength(pageNumber + 1);
+            expect(requests[pageNumber]).toMatchObject({ indexId: 'by-status', prefixes, order: 'asc', limit: 200,
+                ...(cursor ? { cursor } : {}) });
+            expect(page.rows).toHaveLength(200);
+            for (const row of page.rows) {
+                expect(row.value).toEqual({ id: row.rowId, status: 'open', privateNote: 'selected page' });
+                rowIds.add(row.rowId);
+            }
+            expect(page.changeCursor).toBe(10);
+            cursor = page.nextCursor;
+        }
+        expect(cursor).toBeUndefined();
+        expect(rowIds.size).toBe(1000);
+        expect(gets).toBe(0);
+        current = false;
+        await expect(collection.query({ index: 'by-status', prefixes, order: 'asc', limit: 200 }))
+            .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+        expect(requests).toHaveLength(5);
+        expect(gets).toBe(0);
     });
 
     it.each([plainCredentials, encryptedCredentials])('validates stored Collection rows once per revision across invocation reads on $token', async (credentials) => {
@@ -761,17 +904,21 @@ describe('Account plugin Data storage host', () => {
         } finally { decode.mockRestore(); }
     });
 
-    it.each([plainCredentials, encryptedCredentials])('revalidates changed same-revision content and projection on $token', async credentials => {
+    it.each([plainCredentials, encryptedCredentials])('reuses decoded same-revision rows while checking envelope mode on $token', async credentials => {
         const decode = vi.spyOn(collectionCodec, 'decodePluginCollectionLogicalRowV1');
-        let privateNote: string | number = 'first';
+        let privateNote = 'first';
         let status = 'open';
+        let revision = 3;
+        let wrongEnvelope = false;
         const host = createAccountPluginDataStorageHost({
             contracts: [admitted], readCredentials: async () => credentials,
             isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
             resolveBaseUrl: () => 'https://data.example.test',
             resolveAccountEncryptionCurrentness: async value => currentnessFor(value),
             http: { get: async () => ({ status: 200, data: {} }), post: async () => ({ status: 200, data: {
-                row: { rowId: 'task-witness', revision: 3, projection: { status }, content: credentials.encryption === null
+                row: { rowId: 'task-witness', revision, projection: { status }, content: wrongEnvelope
+                    ? (credentials.encryption === null ? { t: 'encrypted', c: 'invalid' } : { t: 'plain', v: {} })
+                    : credentials.encryption === null
                     ? { t: 'plain', v: { privateNote } }
                     : { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
                         payload: { privateNote }, material: { type: 'dataKey', machineKey: encryptedMachineKey },
@@ -786,19 +933,16 @@ describe('Account plugin Data storage host', () => {
         try {
             expect((await collection.get('task-witness'))?.value.privateNote).toBe('first');
             privateNote = 'second';
-            expect((await collection.get('task-witness'))?.value.privateNote).toBe('second');
-            expect(decode).toHaveBeenCalledTimes(2);
             status = 'closed';
-            expect((await collection.get('task-witness'))?.value.status).toBe('closed');
-            expect(decode).toHaveBeenCalledTimes(3);
-            await collection.get('task-witness');
-            expect(decode).toHaveBeenCalledTimes(3);
-            privateNote = 42;
-            await expect(collection.get('task-witness')).rejects.toBeInstanceOf(PluginError);
-            expect(decode).toHaveBeenCalledTimes(4);
-            privateNote = 'second';
-            expect((await collection.get('task-witness'))?.value.privateNote).toBe('second');
-            expect(decode).toHaveBeenCalledTimes(4); // A rejected envelope did not replace the validated witness.
+            expect((await collection.get('task-witness'))?.value).toEqual({ id: 'task-witness', status: 'open', privateNote: 'first' });
+            expect(decode).toHaveBeenCalledTimes(1);
+            wrongEnvelope = true;
+            await expect(collection.get('task-witness')).rejects.toMatchObject({ code: 'plugin_collection_protocol_invalid' });
+            expect(decode).toHaveBeenCalledTimes(1);
+            wrongEnvelope = false;
+            revision += 1;
+            expect((await collection.get('task-witness'))?.value).toEqual({ id: 'task-witness', status: 'closed', privateNote: 'second' });
+            expect(decode).toHaveBeenCalledTimes(2);
         } finally { decode.mockRestore(); }
     });
 
@@ -943,6 +1087,112 @@ describe('Account plugin Data storage host', () => {
         } satisfies Partial<PluginError>);
         expect(randomBytes).not.toHaveBeenCalled();
         expect(post).not.toHaveBeenCalled();
+    });
+
+
+    it('reuses a decrypted Account KV row across logical reads within one authority', async () => {
+        const transport = {};
+        let revision = 1;
+        const get = vi.fn(async () => ({ status: 200, data: { status: 'present', revision,
+            content: { t: 'plain', v: { v: 1, values: { a: { version: revision, value: 'a' }, b: { version: revision, value: 'b' } } } },
+        } }));
+        let observingChanges = true;
+        const account = bindHost({ get, post: async () => ({ status: 200, data: { status: 'updated', revision: 2 } }),
+            readTransportIdentity: () => transport, isAccountChangesCurrent: () => observingChanges });
+        const change = (pluginId: string, cursor: number) => {
+            const hint = { pluginDomain: 'dataKv' as const, pluginId, keys: ['a'] };
+            publishPluginAccountKvChanges(ACCOUNT_SCOPE_KEY, [{ kind: 'pluginDomain', hint, cursor, changedAt: 1,
+                entityId: buildPluginDomainAccountChangeEntityId(hint) }]);
+        };
+        try {
+            await expect(Promise.all([account.kv.get('a'), account.kv.get('b')])).resolves.toEqual([
+                { version: 1, value: 'a' }, { version: 1, value: 'b' },
+            ]);
+            change('example.unrelated', 2);
+            await account.kv.list();
+            expect(get).toHaveBeenCalledTimes(1);
+            revision = 2;
+            change(PLUGIN_ID, 3);
+            await expect(account.kv.get('a')).resolves.toEqual({ version: 2, value: 'a' });
+            expect(get).toHaveBeenCalledTimes(2);
+            await account.kv.set('a', 'changed', { expectedVersion: 2 });
+            expect(get).toHaveBeenCalledTimes(2);
+            await account.kv.get('a');
+            expect(get).toHaveBeenCalledTimes(3);
+            publishPluginAccountCollectionWatchInvalidation({ kind: 'reset', accountScopeKey: ACCOUNT_SCOPE_KEY, changeCursor: 4 });
+            await account.kv.get('b');
+            expect(get).toHaveBeenCalledTimes(4);
+            observingChanges = false;
+            await account.kv.get('a');
+            await account.kv.get('a');
+            expect(get).toHaveBeenCalledTimes(6);
+        } finally {
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        }
+    });
+    it('coalesces identical pending KV reads and lets fresh demand leave a stalled attempt behind', async () => {
+        const complete = { status: 200, data: { status: 'absent' } };
+        let shouldWait = false;
+        let transport = {};
+        const readSignals: AbortSignal[] = [];
+        const get = vi.fn(async (_url: string, config: Readonly<Record<string, unknown>>) => {
+            const signal = config.signal;
+            if (!(signal instanceof AbortSignal)) throw new Error('Missing transport signal');
+            readSignals.push(signal);
+            if (!shouldWait) return complete;
+            return await new Promise<typeof complete>((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+        });
+        const account = bindHost({ get, post: async () => complete, readTransportIdentity: () => transport });
+
+        const burst = Array.from({ length: 12 }, () => account.kv.get('same'));
+        await expect(Promise.all(burst)).resolves.toEqual(burst.map(() => null));
+        expect(get).toHaveBeenCalledTimes(1);
+
+        shouldWait = true;
+        transport = {};
+        const first = new AbortController();
+        const second = new AbortController();
+        const results = Promise.allSettled([
+            account.kv.get('same', { signal: first.signal }),
+            account.kv.get('same', { signal: second.signal }),
+        ]);
+        try {
+            await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+            first.abort();
+            expect(readSignals[1]?.aborted).toBe(false);
+            shouldWait = false;
+            await expect(account.kv.get('same', { fresh: true })).resolves.toBeNull();
+            expect(get).toHaveBeenCalledTimes(3);
+            expect(readSignals[1]?.aborted).toBe(false);
+            second.abort();
+            expect(await results).toMatchObject([
+                { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+                { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+            ]);
+            expect(readSignals[1]?.aborted).toBe(true);
+        } finally {
+            first.abort();
+            second.abort();
+            await results;
+        }
+
+        shouldWait = true;
+        transport = {};
+        const previousTransport = new AbortController();
+        const oldRead = Promise.allSettled([account.kv.get('same', { signal: previousTransport.signal })]);
+        try {
+            await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
+            transport = {};
+            shouldWait = false;
+            await expect(account.kv.get('same')).resolves.toBeNull();
+            expect(get).toHaveBeenCalledTimes(5);
+            expect(readSignals[3]?.aborted).toBe(false);
+        } finally {
+            previousTransport.abort();
+            await oldRead;
+        }
     });
 
     it('does not seal or mutate Account KV with stale local E2EE material', async () => {
@@ -1307,15 +1557,18 @@ describe('Account plugin Data storage host', () => {
         });
 
         function claimingHost(params: Readonly<{
+            writerClaims?: AccountPluginDataStorageHostDependencies['writerClaims'];
             contracts?: readonly NormalizedPluginAccountCollectionContractV1[];
             resolveReleaseLessDeclaration?: (pluginId: string) => ParsedPluginManifestV2 | null;
             resolveReleaseLessCollectionMigrations?: () => Promise<import('@happier-dev/plugin-sdk').PluginAccountCollectionMigrationRuntimeProjection>;
+            readCredentials?: AccountPluginDataStorageHostDependencies['readCredentials'];
             scopeKey: () => string;
             post: AccountPluginDataHttpClient['post'];
         }>) {
             const host = createAccountPluginDataStorageHost({
+                ...(params.writerClaims ? { writerClaims: params.writerClaims } : {}),
                 contracts: params.contracts ?? [admitted],
-                readCredentials: async () => plainCredentials,
+                readCredentials: params.readCredentials ?? (async () => plainCredentials),
                 isCurrentAccount: () => true,
                 resolveAccountScopeKey: params.scopeKey,
                 resolveBaseUrl: () => 'https://data.example.test',
@@ -1331,16 +1584,20 @@ describe('Account plugin Data storage host', () => {
                     post: params.post,
                 },
             });
-            return (occurrenceId = '1') => {
+            return Object.assign((occurrenceId = '1', consumerId?: string) => {
                 const account = host.bind({
                     pluginId: PLUGIN_ID,
                     occurrenceId,
+                    consumerId,
                     signal: new AbortController().signal,
                     isOccurrenceCurrent: () => true,
                 });
                 if (!account) throw new Error('Expected Account Data host binding');
                 return account;
-            };
+            }, { publish: (occurrenceId = '1') => host.claimReleaseLessDeclaration({
+                pluginId: PLUGIN_ID, occurrenceId, signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+            }) });
         }
 
         function recordingPost(
@@ -1352,38 +1609,55 @@ describe('Account plugin Data storage host', () => {
             return async (url: string, body: string) => {
                 calls.push(url);
                 if (url === CLAIM_URL) {
-                    // The claim carries exactly the admitted manifest; the
-                    // server derives Collections and the declaration from it.
-                    expect(JSON.parse(body)).toEqual({ manifest: JSON.parse(JSON.stringify(manifest)) });
+                    // This Home already holds the admitted declaration.
+                    expect(JSON.parse(body)).toEqual({ pluginId: manifest.id,
+                        manifestDigestSha256: computePluginManifestDigestV2(manifest) });
                     return claimResponse;
                 }
                 return readResponse;
             };
         }
 
-        it('measures a shared background claim wait and its HTTP result without publishing request content', async () => {
+        it('waits once for a shared writer attempt across concurrent demand and reuses its settled result', async () => {
             vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-            const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
             let release!: () => void;
             let started!: () => void;
+            let firstDemandWaiting!: () => void;
             const claimStarted = new Promise<void>(resolve => { started = resolve; });
             const claimBoundary = new Promise<void>(resolve => { release = resolve; });
+            const firstWait = new Promise<void>(resolve => { firstDemandWaiting = resolve; });
+            const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+            const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation((_message, record: unknown) => {
+                if (record && typeof record === 'object' && 'stage' in record && record.stage === 'collection.writer_claim.wait.begin'
+                    && 'rootRequestId' in record && record.rootRequestId === requestId) firstDemandWaiting();
+            });
+            const calls: string[] = [];
             const bind = claimingHost({
                 resolveReleaseLessDeclaration: () => declaredManifest,
                 scopeKey: () => 'private-account-scope-marker',
                 post: async (url) => {
+                    calls.push(url);
                     if (url === CLAIM_URL) { started(); await claimBoundary; return { status: 200, data: {} }; }
+                    if (url.endsWith('/v1/plugins/data/query')) return { status: 200, data: { rows: [], changeCursor: 1 } };
                     return { status: 200, data: { row: null, absenceEpoch: 0 } };
                 },
             });
             try {
-                const collection = bind().collection(collectionDefinition);
+                const collection = bind('1', 'example.tasks:resource:task-list').collection(collectionDefinition);
+                const publication = bind.publish();
                 await claimStarted;
-                const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
                 const pending = runTracedExternalActionStage('action.invoke', `rpc_${requestId}`, 'contributed.target_invoke', () =>
                     collection.get('private-row-marker'));
+                await firstWait;
+                const concurrent = bind().collection(collectionDefinition).get('second-row');
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(calls).toEqual([CLAIM_URL]);
                 release();
                 await expect(pending).resolves.toBeNull();
+                await expect(concurrent).resolves.toBeNull();
+                await publication;
+                await collection.query({ index: 'by-status', order: 'asc' });
+                expect(calls.filter(url => url === CLAIM_URL)).toHaveLength(1);
                 const records = sink.mock.calls.filter(([message]) => message === '[external-action-stage]');
                 const claimHttp = records.find(([, record]) => record && typeof record === 'object'
                     && 'stage' in record && record.stage === 'collection.http.claim.end');
@@ -1394,18 +1668,97 @@ describe('Account plugin Data storage host', () => {
                 const claimId = claimRecord && typeof claimRecord === 'object' && 'claimAttemptId' in claimRecord
                     ? claimRecord.claimAttemptId : undefined;
                 expect(claimId).toEqual(expect.any(String));
+                expect(records.filter(([, record]) => record && typeof record === 'object'
+                    && 'stage' in record && record.stage === 'collection.writer_claim.wait.end')).toHaveLength(1);
                 expect(records).toContainEqual(['[external-action-stage]', expect.objectContaining({
                     rootRequestId: requestId, stage: 'collection.writer_claim.wait.end', claimAttemptId: claimId,
                     elapsedMs: expect.any(Number),
                 })]);
                 expect(records).toContainEqual(['[external-action-stage]', expect.objectContaining({
                     stage: 'collection.writer_claim.start', claimAttemptId: claimId, claimAbsent: true,
+                    pluginId: PLUGIN_ID, claimOccurrenceId: '1', claimProducerPid: process.pid,
+                    claimProducerKind: 'cli',
+                    collectionPreparationTriggerKind: 'declaration-publication',
                 })]);
                 expect(records).toContainEqual(['[external-action-stage]', expect.objectContaining({
                     rootRequestId: requestId, stage: 'collection.http.get.end', httpStatus: 200,
+                    pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, operationId: 'example.tasks:resource:task-list',
+                })]);
+                expect(records).toContainEqual(['[external-action-stage]', expect.objectContaining({
+                    stage: 'collection.http.query.end', httpStatus: 200,
+                    pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, operationId: 'example.tasks:resource:task-list',
                 })]);
                 expect(JSON.stringify(records)).not.toContain('private-');
             } finally { release(); sink.mockRestore(); vi.unstubAllEnvs(); }
+        });
+
+        it.each(['queued', 'in flight'] as const)('settles the demanded Collection while background claims are %s', async (phase) => {
+            const unrelated = PluginManifestV2Schema.parse({ ...declaredManifest, id: 'example.unrelated' });
+            const prepared = Promise.withResolvers<void>();
+            const releaseTransport = Promise.withResolvers<void>();
+            const started = Promise.withResolvers<void>();
+            const releaseResponse = Promise.withResolvers<void>();
+            const calls: HttpCall[] = [];
+            const host = createAccountPluginDataStorageHost({
+                contracts: [admitted],
+                readCredentials: async () => plainCredentials,
+                isCurrentAccount: () => true,
+                resolveAccountScopeKey: () => 'collection-demand-priority',
+                resolveBaseUrl: () => 'https://data.example.test',
+                resolveAccountEncryptionCurrentness: async credentials => currentnessFor(credentials),
+                resolveReleaseLessDeclaration: id => id === PLUGIN_ID ? declaredManifest : unrelated,
+                http: {
+                    get: async () => { throw new Error('Unexpected HTTP GET'); },
+                    post: async (url, body) => {
+                        const payload: unknown = JSON.parse(body);
+                        calls.push({ url, body: payload });
+                        if (url.endsWith(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1)) {
+                            started.resolve();
+                            await releaseResponse.promise;
+                            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(payload);
+                            return { status: 200, data: { results: claims.map(claim => ({
+                                pluginId: 'manifest' in claim ? claim.manifest.id : claim.pluginId,
+                            })) } };
+                        }
+                        if (url === CLAIM_URL) return { status: 200, data: {} };
+                        return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                    },
+                },
+            });
+            const binding = (pluginId: string) => ({
+                pluginId, occurrenceId: 'instrumented-startup', signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+            });
+            if (phase === 'in flight') releaseTransport.resolve();
+            const background = host.claimReleaseLessDeclarations([binding(PLUGIN_ID), binding(unrelated.id)], undefined, {
+                onPrepared: prepared.resolve,
+                transportReady: releaseTransport.promise,
+            });
+            const collection = host.bind(binding(PLUGIN_ID))?.collection(collectionDefinition);
+            if (!collection) throw new Error('Expected Account Data host binding');
+            await (phase === 'in flight' ? started.promise : prepared.promise);
+
+            let receipt: PromiseSettledResult<unknown>[] | undefined;
+            const reads = Promise.allSettled([collection.get('first'), collection.get('second')])
+                .then(results => { receipt = results; });
+            try {
+                await vi.waitFor(() => expect(receipt).toEqual([
+                    { status: 'fulfilled', value: null }, { status: 'fulfilled', value: null },
+                ]));
+                expect(calls.filter(({ url }) => url === CLAIM_URL).map(({ body }) => body)).toEqual([
+                    { pluginId: PLUGIN_ID, manifestDigestSha256: computePluginManifestDigestV2(declaredManifest) },
+                ]);
+            } finally {
+                releaseTransport.resolve();
+                releaseResponse.resolve();
+                await Promise.allSettled([reads, background]);
+            }
+            const batch = calls.find(({ url }) => url.endsWith(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1));
+            const claims = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(batch?.body).claims;
+            expect(claims.map(claim => 'manifest' in claim ? claim.manifest.id : claim.pluginId))
+                .toEqual(phase === 'queued' ? [unrelated.id] : [PLUGIN_ID, unrelated.id]);
+            await expect(collection.get('after-publication')).resolves.toBeNull();
+            expect(calls.filter(({ url }) => url === CLAIM_URL)).toHaveLength(1);
         });
 
         it('claims a daemon-selected plugin declaration once per Account before its first Collection operation', async () => {
@@ -1430,7 +1783,7 @@ describe('Account plugin Data storage host', () => {
             expect(calls.filter((url) => url === CLAIM_URL)).toHaveLength(2);
         });
 
-        it('claims at activation for a plugin whose only Account declarations are webhooks or Events', async () => {
+        it('publishes event-only declarations explicitly without claiming on an unused storage binding', async () => {
             const eventOnlyManifest = PluginManifestV2Schema.parse({
                 ...declaredManifest,
                 contributes: {
@@ -1443,15 +1796,59 @@ describe('Account plugin Data storage host', () => {
                 },
             });
             const calls: string[] = [];
+            const readCredentials = vi.fn(async () => plainCredentials);
             const bind = claimingHost({
                 contracts: [],
+                readCredentials,
                 resolveReleaseLessDeclaration: () => eventOnlyManifest,
                 scopeKey: () => 'account-a',
                 post: recordingPost(calls, { status: 200, data: {} }, eventOnlyManifest),
             });
 
             bind();
-            await vi.waitFor(() => expect(calls).toEqual([CLAIM_URL]));
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(readCredentials).not.toHaveBeenCalled();
+            expect(calls).toEqual([]);
+            await bind.publish();
+            expect(calls).toEqual([CLAIM_URL]);
+        });
+
+        it('does not repeat a failed declaration batch on unchanged background publication ticks', async () => {
+            const writerClaims: NonNullable<AccountPluginDataStorageHostDependencies['writerClaims']> = new Map();
+            let claims = 0;
+            let available = false;
+            const tick = async (occurrenceId: string, manifest = declaredManifest) => {
+                const bind = claimingHost({ writerClaims,
+                    resolveReleaseLessDeclaration: () => manifest,
+                    scopeKey: () => 'failed-publication-account',
+                    post: async url => {
+                        if (url === CLAIM_URL) {
+                            claims += 1;
+                            return available ? { status: 200, data: {} }
+                                : { status: 503, data: { error: 'database_transaction_timeout' } };
+                        }
+                        return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                    },
+                });
+                bind(occurrenceId);
+                await bind.publish(occurrenceId);
+                return bind;
+            };
+            await tick('first');
+            expect(claims).toBe(1);
+            let latest = await tick('reload-1', PluginManifestV2Schema.parse(declaredManifest));
+            for (let index = 2; index <= 8; index += 1) {
+                latest = await tick(`reload-${index}`, PluginManifestV2Schema.parse(declaredManifest));
+            }
+            expect(claims).toBe(1);
+            // A real operation is the recovery boundary, even with unchanged inputs.
+            available = true;
+            await expect(latest('reload-8').collection(collectionDefinition).get('task-1')).resolves.toBeNull();
+            expect(claims).toBe(2);
+            await tick('recovered');
+            expect(claims).toBe(2);
+            await tick('changed', PluginManifestV2Schema.parse({ ...declaredManifest, version: '1.5.0' }));
+            expect(claims).toBe(3);
         });
 
         it.each(['network', '503', '503-with-conflict-body'] as const)('retries a transient %s claim failure on the next operation', async (failure) => {
@@ -1473,14 +1870,17 @@ describe('Account plugin Data storage host', () => {
             });
 
             const collection = bind().collection(collectionDefinition);
-            await expect(collection.get('task-1')).resolves.toBeNull();
+            await Promise.all(Array.from({ length: 8 }, (_, index) =>
+                expect(collection.get(`concurrent-${index}`)).resolves.toBeNull()));
+            expect(calls.filter((url) => url === CLAIM_URL)).toHaveLength(1);
             await collection.get('task-2');
             await collection.get('task-3');
             expect(calls.filter((url) => url === CLAIM_URL)).toHaveLength(2);
         });
 
-        it('uses the admitted declaration identity without hashing or transport reparsing', async () => {
-            const encodedClaim = JSON.stringify({ manifest: declaredManifest });
+        it('sends the canonical declaration digest without transport reparsing', async () => {
+            const encodedClaim = JSON.stringify({ pluginId: declaredManifest.id,
+                manifestDigestSha256: computePluginManifestDigestV2(declaredManifest) });
             const claimBodies: unknown[] = [];
             // Axios's adapter is the actual HTTP boundary. Keep its real request
             // transforms and the host's serializers, validators and retry owner.
@@ -1495,7 +1895,6 @@ describe('Account plugin Data storage host', () => {
             });
             // Passive native-engine observations measure the expensive work
             // itself; neither JSON operation has a substituted implementation.
-            const hash = vi.spyOn(artifactIntegrity, 'computePluginUiArtifactSha256DigestV1');
             const parse = vi.spyOn(JSON, 'parse');
             try {
                 const bind = claimingHost({
@@ -1507,10 +1906,8 @@ describe('Account plugin Data storage host', () => {
                 await expect(collection.get('task-1')).resolves.toBeNull();
                 await expect(collection.get('task-2')).resolves.toBeNull();
                 expect(claimBodies).toEqual([encodedClaim, encodedClaim]);
-                expect(hash).not.toHaveBeenCalled();
                 expect(parse.mock.calls.filter(([value]) => value === encodedClaim)).toHaveLength(0);
             } finally {
-                hash.mockRestore();
                 parse.mockRestore();
             }
         });
@@ -1520,7 +1917,7 @@ describe('Account plugin Data storage host', () => {
             const bind = claimingHost({
                 resolveReleaseLessDeclaration: () => declaredManifest,
                 scopeKey: () => 'gu-refused-account',
-                post: recordingPost(calls, { status: 409, data: { error: 'plugin_collection_contract_conflict' } }, declaredManifest,
+                post: recordingPost(calls, { status: 409, data: { error: 'plugin_collection_contract_conflict', collectionId: 'session-links' } }, declaredManifest,
                     { status: 404, data: { error: 'collection_unavailable' } }),
             });
             const collection = bind().collection(collectionDefinition);
@@ -1532,7 +1929,8 @@ describe('Account plugin Data storage host', () => {
             expect(calls.filter(url => url === CLAIM_URL)).toEqual([CLAIM_URL]);
             expect(first[0]).toMatchObject({ status: 'rejected', reason: {
                 code: 'plugin_collection_contract_conflict',
-                message: expect.stringMatching(/schemaVersion.*migration/i),
+                message: expect.stringMatching(/session-links.*schemaVersion.*migration/i),
+                details: { collectionId: 'session-links' },
             } });
             expect(operations.every((result) => result.status === 'rejected'
                 && result.reason instanceof PluginError
@@ -1573,6 +1971,50 @@ describe('Account plugin Data storage host', () => {
             await expect(bind().collection(collectionDefinition).get('task-1')).rejects.toMatchObject({
                 code: failure === '503-with-read-refusal' ? 'collection_unavailable' : 'plugin_account_storage_unavailable',
             });
+        });
+
+        it('sends no extra claims for unchanged host re-activations and exactly one for a changed declaration', async () => {
+            const writerClaims: NonNullable<AccountPluginDataStorageHostDependencies['writerClaims']> = new Map();
+            let manifest = declaredManifest;
+            let claims = 0;
+            const reactivate = async (occurrenceId: string, declaration = manifest) => {
+                const bind = claimingHost({ writerClaims,
+                    resolveReleaseLessDeclaration: () => declaration,
+                    scopeKey: () => 'reactivation-account',
+                    post: async url => {
+                        if (url === CLAIM_URL) { claims += 1; return { status: 200, data: {} }; }
+                        return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                    },
+                });
+                await expect(bind(occurrenceId).collection(collectionDefinition).get('task-1')).resolves.toBeNull();
+            };
+            await reactivate('first');
+            expect(claims).toBe(1);
+            for (let index = 0; index < 20; index += 1) {
+                manifest = PluginManifestV2Schema.parse(declaredManifest);
+                await reactivate(`unchanged-${index}`);
+            }
+            expect(claims).toBe(1);
+            await Promise.all(Array.from({ length: 10 }, (_, index) => reactivate(
+                `concurrent-${index}`, PluginManifestV2Schema.parse(declaredManifest),
+            )));
+            expect(claims).toBe(1);
+            manifest = PluginManifestV2Schema.parse({ ...declaredManifest, version: '1.5.0',
+                contributes: { ...declaredManifest.contributes, accountCollections: [{ ...contribution, schemaVersion: 2 }] },
+            });
+            await reactivate('changed');
+            expect(claims).toBe(2);
+            await reactivate('changed-again');
+            expect(claims).toBe(2);
+            // Independent hosts still perform their own first admission.
+            const independent = claimingHost({ resolveReleaseLessDeclaration: () => manifest,
+                scopeKey: () => 'reactivation-account', post: async url => {
+                    if (url === CLAIM_URL) { claims += 1; return { status: 200, data: {} }; }
+                    return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                },
+            });
+            await expect(independent().collection(collectionDefinition).get('task-1')).resolves.toBeNull();
+            expect(claims).toBe(3);
         });
 
         it('reclaims a refused declaration only when its declaration, occurrence or Account changes', async () => {
@@ -1704,7 +2146,7 @@ describe('Account plugin Data storage host', () => {
             expect(calls).not.toContain(CLAIM_URL);
         });
 
-        it('prepares a populated release-less upgrade with the declaring callback before claiming its writer', async () => {
+        it.each([false, true])('prepares a populated release-less writer or reports the preparation refusal (refused=%s)', async (preparationRefused) => {
             const targetDeclaration = {
                 ...contribution,
                 schemaVersion: 2,
@@ -1728,10 +2170,10 @@ describe('Account plugin Data storage host', () => {
             const bind = claimingHost({
                 contracts: [target],
                 resolveReleaseLessDeclaration: () => manifest,
-                resolveReleaseLessCollectionMigrations: async () => ({ tasks: [{
+                ...(preparationRefused ? {} : { resolveReleaseLessCollectionMigrations: async () => ({ tasks: [{
                     ...targetDeclaration.migrations[0]!,
-                    migrate: (value) => ({ ...value as Record<string, import('@happier-dev/plugin-sdk').JsonValue>, privateNote: 'migrated' }),
-                }] }),
+                    migrate: (value: import('@happier-dev/plugin-sdk').JsonValue) => ({ ...value as Record<string, import('@happier-dev/plugin-sdk').JsonValue>, privateNote: 'migrated' }),
+                }] }) }),
                 scopeKey: () => 'account-a',
                 post: async (url, body) => {
                     requests.push(url);
@@ -1753,10 +2195,18 @@ describe('Account plugin Data storage host', () => {
                         staged = true;
                         return { status: 200, data: { results: [{ status: 'staged' }] } };
                     }
+                    if (url.endsWith('/v1/plugins/data/mutate')) return { status: 409, data: { error: 'collection_writer_contract_unavailable' } };
                     return { status: 200, data: { row: null, absenceEpoch: 0 } };
                 },
             });
-            await bind().collection({ ...collectionDefinition, schemaVersion: 2, readableSchemaVersions: [1, 2], migrations: [{ ...targetDeclaration.migrations[0]!, migrate: (value) => value }] }).get('task-1');
+            const collection = bind().collection({ ...collectionDefinition, schemaVersion: 2, readableSchemaVersions: [1, 2], migrations: [{ ...targetDeclaration.migrations[0]!, migrate: (value) => value }] });
+            await expect(collection.get('task-1')).resolves.toBeNull();
+            if (preparationRefused) {
+                await expect(collection.put({ id: 'task-1', status: 'open', privateNote: 'pending' }, { expectedRevision: 'absent' }))
+                    .rejects.toMatchObject({ code: 'collection_candidate_preparation_invalid' });
+                expect(promoted).toBe(false);
+                return;
+            }
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(promoted).toBe(true);
         });
@@ -1968,6 +2418,164 @@ describe('Account plugin Data storage host', () => {
         }]);
     });
 
+    it('observes an intrinsic exact row through real AccountChange fanout without unrelated reads', async () => {
+        retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        const definitions = Array.from({ length: 16 }, (_, index) => ({ ...collectionDefinition, id: `tasks-${index}` }));
+        const contracts = definitions.map(definition => normalizePluginAccountCollectionContractV1({
+            pluginId: PLUGIN_ID, contribution: { ...definition, migrations: [] },
+        }));
+        const calls: HttpCall[] = [];
+        const abort = new AbortController();
+        const host = createAccountPluginDataStorageHost({
+            contracts, readCredentials: async () => plainCredentials, isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY, resolveBaseUrl: () => 'https://data.example.test',
+            resolveAccountEncryptionCurrentness: async () => currentnessFor(plainCredentials),
+            http: {
+                get: async () => { throw new Error('Unexpected GET transport'); },
+                post: async (url, body) => {
+                    calls.push({ url, body: JSON.parse(body) });
+                    return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                },
+            },
+        });
+        const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: abort.signal, isOccurrenceCurrent: () => true });
+        if (!account) throw new Error('Expected Account Data binding');
+        const invalidations: unknown[] = [];
+        const reads: Promise<unknown>[] = [];
+        const watchers = definitions.flatMap(definition => [1, 2].map(index => {
+            const collection = account.collection(definition);
+            const rowId = `task-${index}`;
+            return collection.watch({ kind: 'row', rowId }, change => {
+                invalidations.push(change);
+                const read = collection.get(rowId);
+                void read.catch(() => undefined);
+                reads.push(read);
+            });
+        }));
+        const contract = contracts[0]!;
+        const publish = (cursor: number, rowIds: string[]) => {
+            const [hint] = readPluginAccountCollectionWatchInvalidations([{
+                cursor, kind: 'pluginDomain', entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${contract.collectionId}`, changedAt: cursor,
+                hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: contract.collectionId,
+                    contractDigest: contract.contractDigest, revision: cursor, rowIds },
+            }]);
+            if (!hint) throw new Error('Expected admitted Collection hint');
+            publishPluginAccountCollectionWatchInvalidation({ accountScopeKey: ACCOUNT_SCOPE_KEY, ...hint });
+        };
+        try {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+            await vi.advanceTimersByTimeAsync(180_000);
+            expect(calls).toEqual([]);
+            for (let cursor = 1; cursor <= 1_000; cursor++) publish(cursor, [`unrelated-${cursor}`]);
+            await Promise.resolve();
+            expect(invalidations).toEqual([]);
+            expect(calls).toEqual([]);
+            publish(1_001, ['task-1']);
+            await Promise.resolve();
+            await expect(Promise.all(reads)).resolves.toEqual([null]);
+            expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1_001, rowIds: ['task-1'] }]);
+            expect(calls).toEqual([{ url: 'https://data.example.test/v1/plugins/data/get',
+                body: expect.objectContaining({ pluginId: PLUGIN_ID, collectionId: contract.collectionId, rowId: 'task-1' }) }]);
+            expect(() => account.collection(definitions[0]!).watch({ kind: 'row', rowId: '' }, () => undefined)).toThrow();
+            abort.abort();
+            publish(1_002, ['task-1']);
+            await Promise.resolve();
+            expect(invalidations).toHaveLength(1);
+            expect(calls).toHaveLength(1);
+        } finally {
+            for (const watcher of watchers) watcher.dispose();
+            abort.abort();
+            await Promise.allSettled(reads);
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+            vi.useRealTimers();
+        }
+    });
+
+    it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {
+        retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); } });
+        const invalidations: unknown[] = [];
+        const watcher = account.collection(collectionDefinition).watch({ kind: 'collection' }, notice => invalidations.push(notice));
+        const publish = (cursor: number, rowId: string) => {
+            const [hint] = readPluginAccountCollectionWatchInvalidations([{
+                cursor, kind: 'pluginDomain', entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${COLLECTION_ID}`, changedAt: cursor,
+                hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                    contractDigest: admitted.contractDigest, revision: cursor, rowIds: [rowId] },
+            }]);
+            if (!hint) throw new Error('Expected admitted Collection hint');
+            publishPluginAccountCollectionWatchInvalidation({ accountScopeKey: ACCOUNT_SCOPE_KEY, ...hint });
+        };
+        try {
+            publish(1, 'task-1');
+            await Promise.resolve();
+            expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1, rowIds: ['task-1'] }]);
+
+            publish(2, 'task-2');
+            publish(3, 'task-3');
+            await Promise.resolve();
+            expect(invalidations.at(-1)).toEqual({ kind: 'reset', changeCursor: 3 });
+        } finally {
+            watcher.dispose();
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        }
+    });
+
+    it('does not lose an exact row notice while asynchronous occurrence admission is pending', async () => {
+        retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        let admit!: (current: boolean) => void;
+        const admission = new Promise<boolean>(resolve => { admit = resolve; });
+        const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); },
+            isOccurrenceCurrent: () => admission });
+        const invalidations: unknown[] = [];
+        const watcher = account.collection(collectionDefinition).watch({ kind: 'row', rowId: 'task-1' },
+            change => invalidations.push(change));
+        try {
+            const [hint] = readPluginAccountCollectionWatchInvalidations([{
+                cursor: 1, kind: 'pluginDomain', entityId: `pluginDomain/${PLUGIN_ID}/data-collection/${COLLECTION_ID}`, changedAt: 1,
+                hint: { pluginDomain: 'dataCollection', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                    contractDigest: admitted.contractDigest, revision: 1, rowIds: ['task-1'] },
+            }]);
+            if (!hint) throw new Error('Expected admitted Collection hint');
+            publishPluginAccountCollectionWatchInvalidation({ accountScopeKey: ACCOUNT_SCOPE_KEY, ...hint });
+            await Promise.resolve();
+            expect(invalidations).toEqual([]);
+            admit(true);
+            await vi.waitFor(() => expect(invalidations).toEqual([{ kind: 'changed', changeCursor: 1, rowIds: ['task-1'] }]));
+        } finally {
+            watcher.dispose();
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        }
+    });
+
+    it.each(['deny', 'abort'] as const)('withholds pending row callbacks after %s without reads or network registration', async outcome => {
+        retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        let admit!: (current: boolean) => void;
+        const admission = new Promise<boolean>(resolve => { admit = resolve; });
+        const abort = new AbortController();
+        const get = vi.fn(async () => { throw new Error('Unexpected read'); });
+        const post = vi.fn(async () => { throw new Error('Unexpected mutation'); });
+        const account = bindHost({ get, post, signal: abort.signal, isOccurrenceCurrent: () => admission });
+        const listener = vi.fn();
+        const watcher = account.collection(collectionDefinition).watch({ kind: 'row', rowId: 'task-1' }, listener);
+        try {
+            publishPluginAccountCollectionWatchInvalidation({ accountScopeKey: ACCOUNT_SCOPE_KEY, kind: 'collection',
+                pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, contractDigest: admitted.contractDigest,
+                rowIds: ['task-1'], changeCursor: 1 });
+            await Promise.resolve();
+            if (outcome === 'abort') abort.abort();
+            admit(outcome !== 'deny');
+            await admission;
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(listener).not.toHaveBeenCalled();
+            expect(get).not.toHaveBeenCalled();
+            expect(post).not.toHaveBeenCalled();
+        } finally {
+            watcher.dispose();
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        }
+    });
+
     it('uses the dedicated Collection cipher domain and only wakes the matching admitted collection', async () => {
         const changeSubscription: {
             listener: ((hint: PluginAccountCollectionWatchInvalidation) => void) | null;
@@ -2018,6 +2626,7 @@ describe('Account plugin Data storage host', () => {
             collectionId: COLLECTION_ID,
             contractDigest: admitted.contractDigest,
             changeCursor: 17,
+            rowIds: ['task-2'],
         });
         emitChange({
             accountScopeKey: ACCOUNT_SCOPE_KEY,
@@ -2031,7 +2640,7 @@ describe('Account plugin Data storage host', () => {
         watcher.dispose();
 
         expect(invalidations).toEqual([
-            { kind: 'changed', changeCursor: 17 },
+            { kind: 'changed', changeCursor: 17, rowIds: ['task-2'] },
             { kind: 'reset', changeCursor: 19 },
         ]);
     });
@@ -2259,6 +2868,26 @@ describe('Account plugin Data storage host', () => {
             maxCollectionEncodedBytes: PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1.maxAccountBytes,
             basis: 'default',
         });
+    });
+
+    it.each([plainCredentials, encryptedCredentials])('reports oversize private envelopes without a write ($token)', async (credentials) => {
+        const maximum = PLUGIN_COLLECTION_LIMITS_V1.maximumPrivateEnvelopeEncodedBytes;
+        const definition = { ...collectionDefinition, schema: { ...collectionDefinition.schema,
+            properties: { ...collectionDefinition.schema.properties, privateNote: { type: 'string' as const } },
+        } };
+        const post = vi.fn(async () => { throw new Error('Oversize data must never be sent'); });
+        const account = bindHost({ credentials, post, contracts: [normalizePluginAccountCollectionContractV1({
+            pluginId: PLUGIN_ID, contribution: { ...definition, migrations: [] },
+        })] });
+        const collection = account.collection(definition);
+        const operations = [{ kind: 'put' as const, expectedRevision: 1,
+            value: { id: 'oversize', status: 'open' as const, privateNote: 'é'.repeat(maximum / 2) } }];
+        const expected = { code: 'collection_quota_incompatible', retryable: false,
+            details: { dimension: 'maxRowEncodedBytes', effectiveMaximum: maximum } };
+        await expect(collection.measureBatch(operations)).rejects.toMatchObject(expected);
+        await expect(collection.batch(operations)).rejects.toMatchObject(expected);
+        await expect(collection.put(operations[0]!.value, { expectedRevision: 1 })).rejects.toMatchObject(expected);
+        expect(post).not.toHaveBeenCalled();
     });
 
     it('measures a candidate batch through the same sealed request the mutation sends', async () => {

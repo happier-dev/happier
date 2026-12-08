@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { readPublicFile } from "@/storage/blob/files";
@@ -68,11 +69,14 @@ describe("Team logo custody (SQLite integration)", () => {
     it("publishes a square, re-encoded object under the Team's own prefix", async () => {
         const { owner, teamId } = await ownedTeam();
 
-        const result = await setTeamLogo({
-            actorAccountId: owner.id,
-            teamId,
-            image: { mimeType: "image/jpeg", dataBase64: await jpegBase64(1200, 600) },
-        });
+        const image = { mimeType: "image/jpeg" as const, dataBase64: await jpegBase64(1200, 600) };
+        const writerTransactions = new Set<string>();
+        const primaryClient: unknown = Reflect.get(db, "_requestHandler").client;
+        const stop = observeSqliteRequests({ before: ({ client, transactionId }) => {
+            if (client === primaryClient && transactionId) writerTransactions.add(transactionId);
+        } });
+        const result = await setTeamLogo({ actorAccountId: owner.id, teamId, image }).finally(stop);
+        expect(writerTransactions.size).toBe(1);
 
         expect(result.ok).toBe(true);
         if (!result.ok) return;
@@ -84,11 +88,14 @@ describe("Team logo custody (SQLite integration)", () => {
         expect(result.team.logo?.url).toContain(result.team.logo?.path ?? "");
         // The stored value carries no URL: the public base is a deployment fact
         // resolved at projection time, exactly as Account avatars resolve it.
-        const stored = readStoredTeamLogo((await db.team.findUniqueOrThrow({ where: { id: teamId } })).logo);
+        const row = await db.team.findUniqueOrThrow({ where: { id: teamId } });
+        const stored = readStoredTeamLogo(row.logo);
         expect(stored).toMatchObject({ width: 512, height: 512 });
         expect(stored).not.toHaveProperty("url");
 
-        const published = await sharp(Buffer.from(await readPublicFile(stored?.path ?? ""))).metadata();
+        const bytes = await readPublicFile(stored?.path ?? "");
+        expect(row.logoStoredSizeBytes).toBe(BigInt(bytes.byteLength));
+        const published = await sharp(Buffer.from(bytes)).metadata();
         expect(published.width).toBe(512);
         expect(published.height).toBe(512);
     });

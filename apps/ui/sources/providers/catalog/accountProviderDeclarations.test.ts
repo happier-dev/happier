@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit';
 import { buildSessionModelPickerSections } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import {
+    readAccountAgentCatalogConnectedServices,
+    readAccountAgentProviderDeclarations,
     readAccountAgentProviderRequirements,
+    readAccountAgentBrokeredUse,
+    readAccountAgentConnectedAccountServiceKeys,
     readAccountProviderDeclarations,
     readProviderConnectionPickerKind,
     readProviderContributionIcon,
@@ -12,6 +17,66 @@ import {
 } from './accountProviderDeclarations';
 
 describe('admitted Provider declarations', () => {
+    it('derives installed native-login constraints from the same exact declaration as brokered selection', () => {
+        const service = { pluginId: 'acme.login', localId: 'subscription' };
+        const requirements = readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'account' })!;
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
+            native: { id: 'native', identity: { pluginId: 'acme.agent', localId: 'native' }, title: 'Acme Native',
+                connectedAccounts: [{ purpose: 'login', service, materializationKinds: ['environment'] }] },
+            provider: { id: 'provider', identity: { pluginId: 'acme.agent', localId: 'provider' }, title: 'Acme Provider',
+                providerRequirements: requirements, connectedAccounts: [{ purpose: 'login', service, materializationKinds: ['environment'] }] },
+        } });
+        const context: ProviderDeclarationContext = { kind: 'machine', projection };
+        expect(readAccountAgentBrokeredUse('agent:acme.agent/native', context)).toEqual({ kind: 'native_login_required' });
+        expect(readAccountAgentBrokeredUse('agent:acme.agent/provider', context)).toEqual({ kind: 'supported', requirements });
+        expect(readAccountAgentBrokeredUse('agent:missing.plugin/native', context)).toEqual({ kind: 'unknown' });
+    });
+    it('requests selected custom-upstream account catalogs only for the exact Agent declarations', () => {
+        const connected = { source: 'connected' as const, selection: 'profile' as const, profileId: 'selected-account' };
+        const selected = readAccountAgentCatalogConnectedServices('agent:happier.agent.copilot/copilot', { kind: 'account' }, {
+            v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': connected,
+                'happier.voice.openai/openai': connected,
+                'foreign.plugin/undeclared': connected,
+            },
+        });
+        expect(selected?.bindingsByServiceId['happier.agent.codex/openai-codex']).toEqual(connected);
+        expect(selected?.bindingsByServiceId['foreign.plugin/undeclared']).toBeUndefined();
+        expect(readAccountAgentCatalogConnectedServices('agent:happier.agent.copilot/copilot', { kind: 'machine', projection: null },
+            { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': connected } })).toBeNull();
+    });
+    it.each(['ohMyPi', 'ohmypi', 'oh-my-pi', 'omp'])('resolves connected services for legacy bundled routing id %s through its declared identity', (agentId) => {
+        expect(readAccountAgentConnectedAccountServiceKeys(`backend:${agentId}`, { kind: 'account' }))
+            .toContain('happier.agent.claude/anthropic');
+        expect(readAccountAgentConnectedAccountServiceKeys(`backend:${agentId}`, { kind: 'machine', projection: null }))
+            .toBeNull();
+    });
+
+    it('supplements Account facts with admitted dynamic declarations without weakening exact Machine reads', () => {
+        const bundled = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.definition.id === 'deepseek')!;
+        const requirements = readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'account' })!;
+        const contributionKey = 'acme.provider/deepseek';
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { dynamic: { id: 'dynamic', identity: { pluginId: 'acme.agent', localId: 'dynamic' }, providerRequirements: requirements } },
+            familiesById: {
+            providers: { family: 'providers', entriesById: { [contributionKey]: {
+                id: contributionKey, pluginId: 'acme.provider', provenance: 'external', sourceKind: 'path', definition: bundled.definition,
+            } } },
+        } });
+        const context: ProviderDeclarationContext = { kind: 'account', projection };
+        expect(readAccountProviderDeclarations(context).map(row => row.contributionKey)).toEqual(expect.arrayContaining([
+            bundled.contributionKey, contributionKey,
+        ]));
+        expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey }, context)).toBe('frontier');
+        expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey: bundled.contributionKey }, context)).toBe('frontier');
+        expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey: bundled.contributionKey }, { kind: 'machine', projection })).toBeUndefined();
+        expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey }, { kind: 'account' })).toBeUndefined();
+        expect(readAccountAgentProviderDeclarations(context)).toEqual([
+            { agentTargetKey: 'agent:acme.agent/dynamic', requirements },
+        ]);
+        expect(readAccountAgentProviderRequirements('agent:acme.agent/dynamic', context)).toEqual(requirements);
+    });
+
     it('reads only the addressed Provider declaration for kind and icon in a large Machine registry', () => {
         const definition = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.definition.managedRuntime)!.definition;
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {
@@ -75,6 +140,9 @@ describe('admitted Provider declarations', () => {
             } } },
         });
         expect(readAccountAgentProviderRequirements('agent:acme.agent/codex', { kind: 'machine', projection: projection })).toEqual(requirements);
+        expect(readAccountAgentProviderDeclarations({ kind: 'machine', projection })).toEqual([
+            { agentTargetKey: 'agent:acme.agent/codex', requirements },
+        ]);
         expect(readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'machine', projection: projection })).toBeNull();
         const declarations = readAccountProviderDeclarations({ kind: 'machine', projection: projection });
         expect(declarations.find(row => row.contributionKey === 'acme.gateway/managed')).toMatchObject({ provenance: 'external', definition: { id: 'managed' } });
@@ -82,13 +150,14 @@ describe('admitted Provider declarations', () => {
         expect(readProviderContributionIcon('acme.gateway/managed', { kind: 'machine', projection: projection })).toBe('cloud-outline');
         const withdrawn = PluginProjectionV2Schema.parse({ ...projection, agentsById: { installed: { id: 'installed', identity: { pluginId: 'acme.agent', localId: 'codex' } } } });
         expect(readAccountAgentProviderRequirements('agent:acme.agent/codex', { kind: 'machine', projection: withdrawn })).toBeNull();
+        expect(readAccountAgentProviderDeclarations({ kind: 'machine', projection: withdrawn })).toEqual([]);
     });
 
     it('does not admit Team models when the exact Agent requirements are unknown', () => {
         const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' },
             agentTargetKey: 'agent:acme.missing/agent', nativeModels: [], providerGroups: [],
             hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true,
-            teamCredentialResources: [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: 'Models', resourceRevision: 1,
+            teamCredentialResources: [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: teamCredentialDisplayNameFixture('Models'), resourceRevision: 1,
                 readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
                 directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
                 connectedServiceSelections: [], sourcePresentation: { kind: 'provider', provider: {
@@ -106,7 +175,7 @@ describe('admitted Provider declarations', () => {
     it('keeps recovery inert when a retained Team selection has unknown Agent requirements', () => {
         const agentTargetKey = 'agent:acme.missing/agent';
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-            id: 'resource', teamId: 'team', displayName: 'Models', resourceRevision: 1,
+            id: 'resource', teamId: 'team', displayName: teamCredentialDisplayNameFixture('Models'), resourceRevision: 1,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
             sourcePresentation: { kind: 'provider', provider: {

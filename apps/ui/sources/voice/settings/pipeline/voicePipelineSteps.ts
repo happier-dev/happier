@@ -1,4 +1,4 @@
-import type { LocalNeuralExecution } from '@happier-dev/protocol';
+import type { LocalNeuralExecution } from '@happier-dev/protocol/daemon/voiceInference';
 import type { VoiceServiceMark } from '@happier-dev/plugin-sdk/voice';
 
 import { isBundledAgentId } from '@/agents/catalog/catalog';
@@ -7,7 +7,7 @@ import { t } from '@/text';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectVoiceProviderRequirements, type VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { LocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/_types';
 import { getLocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/registry';
@@ -81,7 +81,9 @@ export function buildLocalVoiceConversationSteps(
     const think: VoiceSettingsPipelineStep = adapter.adapterId === 'local_conversation' && adapter.config.conversationMode === 'agent'
         ? {
             roles: ['think'],
-            engine: adapter.config.agent.agentSource === 'agent'
+            engine: thinkReadiness?.selectedAgent
+                ? { kind: 'agent', agentId: thinkReadiness.selectedAgent.runtimeTarget?.agentId, title: thinkReadiness.selectedAgent.title }
+                : adapter.config.agent.agentSource === 'agent'
                 ? { kind: 'agent', agentId: adapter.config.agent.agentId, title: agentTitle(adapter.config.agent.agentId) }
                 : { kind: 'agent', title: t('settingsVoice.pages.pipeline.voiceAgentFollowsSession') },
             placement: onMachine(machine),
@@ -133,6 +135,7 @@ export function buildRealtimeServiceStep(input: Readonly<{
  * single step carries it.
  */
 export function buildVoiceConversationsPipeline(input: Readonly<{
+    credentialResolving?: boolean;
     voice: VoiceSettings;
     serviceTitle: string | null;
     readiness: VoiceRoleReadiness | null;
@@ -149,6 +152,7 @@ export function buildVoiceConversationsPipeline(input: Readonly<{
         const ready = input.readiness?.status === 'ready';
         return {
             pipeline: projectVoiceSettingsPipeline({
+                credentialResolving: input.credentialResolving,
                 mode: 'conversations',
                 providerId,
                 steps: ready ? steps.map((step) => ({
@@ -163,11 +167,13 @@ export function buildVoiceConversationsPipeline(input: Readonly<{
         };
     }
     const entry = registry.get(providerId);
+    const settingsProjection = entry ? projectVoiceProviderSettings(entry, input.voice.providers[providerId] ?? null) : null;
     const requiresMachine = entry
-        ? projectVoiceProviderRequirements(entry, null)?.includes('execution_machine') === true
+        ? projectVoiceProviderRequirements(entry, settingsProjection?.modeId, null, settingsProjection?.requirements)?.includes('execution_machine') === true
         : false;
     return {
         pipeline: projectVoiceSettingsPipeline({
+            credentialResolving: input.credentialResolving,
             mode: 'conversations',
             providerId,
             steps: [buildRealtimeServiceStep({

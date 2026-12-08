@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import {
@@ -17,13 +18,14 @@ import {
   resolveVoiceProviderAvailability,
   type ResolveVoiceProviderAvailabilityInput,
 } from './resolveVoiceProviderAvailability';
-import { projectLocalConversationReadinessFacts } from './projectLocalConversationReadinessFacts';
+import { projectLocalConversationProviderReadiness, projectLocalConversationReadinessFacts } from './projectLocalConversationReadinessFacts';
 import { buildVoiceConversationsPipeline } from './pipeline/voicePipelineSteps';
 import { projectVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { projectVoiceProviderSettings } from '@/voice/registry/providerRegistry';
 import { resolveVoiceRoleReadiness } from '@/voice/registry/readiness';
 import { deriveVoiceSetupFacts } from './setup/voiceSetupFacts';
+import { resolveVoiceReadinessTone } from './pipeline/presentVoicePipeline';
 
 const registry = createDefaultVoiceProviderRegistry();
 const executionMachineId = 'machine-a';
@@ -90,7 +92,7 @@ function addCredential(
   }).settings;
 }
 
-function project(settings: Settings) {
+function project(settings: Settings, voiceAvailability: FeatureAvailabilityArm = 'available') {
   return projectLocalConversationReadinessFacts({
     registry,
     voice: settings.voice,
@@ -101,7 +103,8 @@ function project(settings: Settings) {
     local,
     localInput,
     executionMachineId,
-    voiceAgentEnabled: true,
+    voiceAgentAvailability: 'available',
+    voiceAvailability,
     rawCredentialAuthorizationByContribution: Object.fromEntries(([
       ['happier.voice.google/gemini-stt', { pluginId: 'happier.voice.google', localId: 'gemini-stt' }],
       ['happier.voice.google/google-cloud-tts', { pluginId: 'happier.voice.google', localId: 'google-cloud-tts' }],
@@ -117,6 +120,77 @@ function project(settings: Settings) {
 }
 
 describe('projectLocalConversationReadinessFacts credential readiness', () => {
+  it.each(['missing', 'unknown'] as const)('keeps Same as session Agent readiness %s instead of reporting Ready', (voiceAgentRuntime) => {
+    const settings = createLocalSettings('device', 'device');
+    const current = readLocalConversationVoiceSettings(settings.voice);
+    const voice = writeLocalConversationVoiceSettings(settings.voice, { ...current,
+      conversationMode: 'agent', agent: { ...current.agent, agentSource: 'session' },
+    });
+    const facts = projectLocalConversationReadinessFacts({ registry, voice,
+      voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets, connectedPurposes: { v: 1, bindings: [] },
+      platform: 'web', local, localInput, executionMachineId, voiceAgentAvailability: 'available', voiceAgentRuntime,
+    });
+    expect(facts.thinkReadiness.status).not.toBe('ready');
+    expect(facts.runtime).toBe(voiceAgentRuntime);
+  });
+  it.each([
+    { runtimeState: 'available', modelState: 'ready', status: 'ready', code: 'ready' },
+    { runtimeState: 'unavailable', modelState: 'ready', status: 'needs_setup', code: 'runtime_missing' },
+    { runtimeState: 'available', modelState: 'missing', status: 'needs_setup', code: 'model_missing' },
+  ] as const)('projects selected Kokoro Speak from its own admitted engine facts: $code', (scenario) => {
+    const settings = createLocalSettings('local_neural', 'local_neural');
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    const voice = writeLocalConversationVoiceSettings(settings.voice, {
+      ...config,
+      tts: { ...config.tts, localNeural: { ...config.tts.localNeural, model: 'kokoro', execution: 'daemon' } },
+    });
+    // Recognition is unavailable; it cannot disable independently runnable speech.
+    const input = { ...localInput, daemon: { ...localInput.daemon,
+      runtimeState: 'unavailable' as const, modelState: 'missing' as const,
+      speech: { tts: { runtimeState: scenario.runtimeState, modelState: scenario.modelState } },
+    } };
+    const facts = projectLocalConversationReadinessFacts({
+      registry, voice, voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets,
+      connectedPurposes: null, platform: 'web', executionMachineId, voiceAgentAvailability: 'available',
+      localInput: input,
+      local: resolveVoiceProviderAvailability({ happierVoiceSupported: true, platformOs: 'web', local: input }).local,
+    });
+    expect(facts.speechReadiness.speak).toMatchObject({
+      providerId: 'local_neural', status: scenario.status, code: scenario.code,
+      reasonKey: `voice.readiness.${scenario.code}`,
+    });
+    const pipeline = buildVoiceConversationsPipeline({ voice, registry, serviceTitle: 'Local',
+      machine: { machineId: executionMachineId, machineLabel: 'Computer' }, readiness: null,
+      localSpeechReadiness: facts.speechReadiness, localThinkReadiness: facts.thinkReadiness });
+    expect(pipeline?.pipeline.steps[2]?.readiness).toEqual(facts.speechReadiness.speak);
+  });
+
+  it.each([
+    { arm: 'policy_disabled', code: 'feature_policy_disabled', tone: 'needs_setup', recovery: 'open_features' },
+    { arm: 'server_disabled', code: 'server_feature_disabled', tone: 'waiting', recovery: 'switch_provider' },
+    { arm: 'checking', code: 'server_feature_unknown', tone: 'unknown', recovery: 'switch_provider' },
+    { arm: 'available', code: 'ready', tone: 'ready', recovery: 'none' },
+  ] as const)('preserves the $arm feature arm across the shared hub and Think pipeline', ({ arm, code, tone, recovery }) => {
+    const settings = createLocalSettings('device', 'device');
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    const voice = writeLocalConversationVoiceSettings(settings.voice, {
+      ...config, conversationMode: 'agent', agent: { ...config.agent, agentSource: 'session' },
+    });
+    const facts = projectLocalConversationReadinessFacts({
+      registry, voice, voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets,
+      connectedPurposes: null, platform: 'web', local, localInput, executionMachineId,
+      voiceAgentAvailability: arm, voiceAgentRuntime: 'ready',
+    });
+    expect(facts.thinkReadiness).toMatchObject({ code, recoveryAction: recovery });
+    expect(resolveVoiceReadinessTone(facts.thinkReadiness)).toBe(tone);
+    const pipeline = buildVoiceConversationsPipeline({ voice, registry, serviceTitle: 'Local',
+      machine: { machineId: executionMachineId, machineLabel: 'Computer' }, readiness: null,
+      localSpeechReadiness: facts.speechReadiness, localThinkReadiness: facts.thinkReadiness });
+    expect(pipeline?.pipeline.steps[1]?.readiness).toEqual(facts.thinkReadiness);
+    // Dictation consumes the same speech facts; a Think policy never disables hearing.
+    expect(facts.speechReadiness.hear?.status).toBe('ready');
+  });
+
   it.each([
     { name: 'missing Agent selection', agentId: ' ', enabled: true, selectionKind: 'resolved', code: 'settings_missing_required_setting', recoveryAction: 'open_provider_settings' },
     { name: 'Voice Agent feature disabled', agentId: 'claude', enabled: false, selectionKind: 'resolved', code: 'server_feature_disabled', recoveryAction: 'switch_provider' },
@@ -133,7 +207,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       registry, voice, voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets,
       connectedPurposes: { v: 1, bindings: [] }, platform: 'web', local, localInput,
       executionMachineId, executionMachineSelectionKind: scenario.selectionKind,
-      voiceAgentEnabled: scenario.enabled,
+      voiceAgentAvailability: scenario.enabled ? 'available' : 'server_disabled',
       voiceAgentRuntime: 'ready',
     });
     expect(facts).toMatchObject({ thinkReadiness: { code: scenario.code, recoveryAction: scenario.recoveryAction } });
@@ -155,9 +229,10 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
     const facts = projectLocalConversationReadinessFacts({
       registry, voice, voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets,
       connectedPurposes: null, platform: 'web', local, localInput, executionMachineId,
-      voiceAgentEnabled: true, voiceAgentRuntime: runtime,
+      voiceAgentAvailability: 'available', voiceAgentRuntime: runtime,
     });
-    expect(facts.thinkReadiness).toMatchObject({ code: `runtime_${runtime}`, recoveryAction: 'switch_provider' });
+    // A runtime that could not be checked is checked again; an incompatible one needs another provider.
+    expect(facts.thinkReadiness).toMatchObject({ code: `runtime_${runtime}`, recoveryAction: runtime === 'unknown' ? 'retry' : 'switch_provider' });
     expect(facts.runtime).toBe(runtime);
     expect(facts.speechReadiness).toMatchObject({ hear: { status: 'ready' }, speak: { status: 'ready' } });
   });
@@ -178,11 +253,10 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
     const input = { ...localInput, daemon: { ...localInput.daemon, runtimeState: scenario.runtimeState } };
     const facts = projectLocalConversationReadinessFacts({
       registry, voice, voiceSettingsV1: settings.voiceSettingsV1, secrets: settings.secrets,
-      connectedPurposes: null, platform: 'web', executionMachineId, voiceAgentEnabled: true,
+      connectedPurposes: null, platform: 'web', executionMachineId, voiceAgentAvailability: 'available',
       localInput: input,
       local: resolveVoiceProviderAvailability({ happierVoiceSupported: true, platformOs: 'web', local: input }).local,
-      // Follow session has no fixed Agent selection to resolve in the catalog.
-      voiceAgentRuntime: 'unknown',
+      voiceAgentRuntime: 'ready',
     });
     expect(facts.thinkReadiness).toMatchObject({ status: 'ready' });
     expect(facts.runtime).toBe(scenario.runtime);
@@ -209,6 +283,26 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       entries: null, backendEnabledByTargetKey: null })).toMatchObject({ ok: true, kind: 'legacy', agentId: 'custom-agent' });
   });
 
+  it.each([null, 'off'] as const)('keeps device setup capability but requires explicit Voice selection for read-aloud (%s)', providerId => {
+    const facts = project(settingsParse({ voice: { ...voiceSettingsDefaults, providerId } }));
+    expect(facts.speechReadiness.speak).toMatchObject({ status: 'ready' });
+    expect(facts.readAloudReadiness).toMatchObject({
+      status: 'needs_setup', code: 'provider_unselected', recoveryAction: 'select_provider',
+    });
+  });
+
+  it.each([
+    ['available', 'ready', 'ready', 'none'],
+    ['server_disabled', 'unavailable', 'server_feature_disabled', 'none'],
+    ['policy_disabled', 'needs_setup', 'voice_feature_policy_disabled', 'open_features'],
+    ['unknown', 'unavailable', 'server_feature_unknown', 'none'],
+    ['checking', 'unavailable', 'server_feature_unknown', 'none'],
+  ] as const)('admits configured device read-aloud only when global Voice is available (%s)', (availability, status, code, recoveryAction) => {
+    const facts = project(createLocalSettings('device', 'device'), availability);
+    expect(facts.speechReadiness.speak).toMatchObject({ status: 'ready' });
+    expect(facts.readAloudReadiness).toMatchObject({ status, code, recoveryAction });
+  });
+
   it('makes fresh device defaults runnable where recognition exists and reports setup when it does not', () => {
     const settings = settingsParse({ voice: { ...voiceSettingsDefaults, providerId: 'local_conversation' } });
     expect(project(settings)).toMatchObject({ runtime: 'ready', endpoint: 'ready', credential: 'ready' });
@@ -218,7 +312,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
     expect(projectLocalConversationReadinessFacts({
       registry, voice: settings.voice, voiceSettingsV1: settings.voiceSettingsV1,
       secrets: settings.secrets, connectedPurposes: { v: 1, bindings: [] },
-      platform: 'web', executionMachineId, voiceAgentEnabled: true, localInput: unavailableInput,
+      platform: 'web', executionMachineId, voiceAgentAvailability: 'available', localInput: unavailableInput,
       local: resolveVoiceProviderAvailability({ happierVoiceSupported: true, platformOs: 'web', local: unavailableInput }).local,
     })).toMatchObject({
       runtime: 'missing', endpoint: 'ready', credential: 'ready',
@@ -240,7 +334,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       local,
       localInput,
       executionMachineId,
-      voiceAgentEnabled: false,
+      voiceAgentAvailability: 'server_disabled',
     })).toMatchObject({ serverFeature: 'ready', thinkReadiness: { status: 'ready' } });
 
     const current = readLocalConversationVoiceSettings(direct.voice);
@@ -258,7 +352,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       local,
       localInput,
       executionMachineId,
-      voiceAgentEnabled: false,
+      voiceAgentAvailability: 'server_disabled',
     }).serverFeature).toBe('missing');
   });
 
@@ -344,7 +438,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
         local: relayDisabledLocal,
         localInput: relayDisabledInput,
         executionMachineId,
-        voiceAgentEnabled: true,
+        voiceAgentAvailability: 'available',
       })
     );
 
@@ -380,7 +474,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
         }).local,
         localInput: input,
         executionMachineId: machineId,
-        voiceAgentEnabled: true,
+        voiceAgentAvailability: 'available',
       }).daemonRouteReadiness;
     };
 
@@ -402,6 +496,26 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       status: 'unavailable',
       code: 'server_feature_disabled',
       recoveryAction: 'switch_provider',
+    });
+    const accountDisabled = projectDaemon({
+      ...localInput.daemon,
+      featureEnabled: false,
+      featureAvailability: 'policy_disabled',
+      modelState: 'unknown',
+      runtimeState: 'unknown',
+    }, executionMachineId);
+    expect(accountDisabled).toMatchObject({
+      status: 'needs_setup',
+      code: 'feature_policy_disabled',
+      recoveryAction: 'open_features',
+    });
+    const unknownModel = {
+      role: 'conversation_stt', providerId: 'local_conversation', status: 'unavailable',
+      code: 'model_unknown', reasonKey: 'voice.readiness.model_unknown', recoveryAction: 'switch_provider',
+    } as const;
+    expect(projectLocalConversationProviderReadiness({ daemonRouteReadiness: accountDisabled,
+      thinkReadiness: unknownModel }, unknownModel)).toMatchObject({
+      code: 'feature_policy_disabled', recoveryAction: 'open_features',
     });
   });
 });

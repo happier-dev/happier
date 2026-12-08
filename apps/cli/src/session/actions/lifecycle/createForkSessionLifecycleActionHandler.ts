@@ -6,15 +6,16 @@ import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract
 import { resolveForkCutoffSeqInclusive } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
+import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
-import {
-    evaluateAgentSessionCapabilitySupport,
-    isProviderBoundSessionMetadata,
-} from '@happier-dev/agents';
+import { isSessionReplayEnabled, SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
+import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { evaluateNativeForkEligibility } from '@happier-dev/agents';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
@@ -23,7 +24,7 @@ import { attemptNativeForkOpen } from './fork/attemptNativeForkOpen';
 import { attemptProviderNativeFork } from './fork/attemptProviderNativeFork';
 import { createReplayForkSession } from './fork/createReplayForkSession';
 import type { ForkLifecycleResult } from './fork/forkLifecycleTypes';
-import { readReplayTextLimitFromEnv } from './fork/readReplayTextLimitFromEnv';
+import { readReplayTextLimitFromEnv } from '@/session/replay/readReplayTextLimitFromEnv';
 import type {
     SessionLifecycleActionHandler,
     SessionLifecycleMachineDeps,
@@ -43,6 +44,13 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         ok: false as const,
         errorCode: 'cancelled',
         errorMessage: 'cancelled',
+    });
+
+    const requesterUnavailable = () => ({
+        ok: false as const,
+        errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
+        errorMessage: 'Requester Session authority is unavailable',
+        effectAttempted: false as const,
     });
 
     return async (raw: unknown, context) => {
@@ -76,8 +84,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             spawnSession: params.handlers.spawnSession,
             stopSession: params.handlers.stopSession,
             ...(params.deps?.awaitAgentSessionOpen ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen } : {}),
-            refused: () => ({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Session authority is unavailable' }),
+            refused: requesterUnavailable,
             run: async ({ requester, spawnSession, isCurrent }) => {
         const credentials = requester?.credentials ?? await readStoredCredentials().catch(() => null);
         if (!credentials) {
@@ -92,8 +99,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         let accountEncryptionCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
         try {
             [parentSession, accountEncryptionCurrentness] = await Promise.all([
-                fetchSessionByIdCompat({ token: credentials.token, sessionId: parentSessionId }),
-                fetchAccountEncryptionCurrentness({ token: credentials.token }),
+                fetchSessionByIdCompat({ reason: 'session-replay', token: credentials.token, sessionId: parentSessionId }),
+                fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }),
             ]);
         } catch (error) {
             if (isAuthenticationError(error)) throw error;
@@ -101,11 +108,11 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 ok: false,
                 errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
                 errorMessage: error instanceof Error ? error.message : 'Failed to load parent session',
+                effectAttempted: false,
             };
         }
         if (context?.signal?.aborted) return cancelled();
-        if (!await isCurrent()) return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-            errorMessage: 'Requester Session authority is unavailable' };
+        if (!await isCurrent()) return requesterUnavailable();
         if (!parentSession) {
             return {
                 ok: false,
@@ -127,9 +134,11 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             };
         }
 
-        const directory = typeof parentMetadata.path === 'string' && parentMetadata.path.trim().length > 0
-            ? parentMetadata.path.trim()
-            : '';
+        const directory = resolveSessionMachineWorkspacePath({
+            metadata: parentMetadata,
+            currentMachineId: context?.machineAdmission?.machineId ?? params.deps?.currentMachineId,
+            candidatePath: parentMetadata.path,
+        });
         if (!directory) {
             return {
                 ok: false,
@@ -151,34 +160,37 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         }
 
         const forkAgentId = forkBackendResolution.catalogAgentId;
-        const nativeForkOpenDeclared = forkAgentId !== null
-            && readAgentSessionCapabilities(
-                readAgentCatalogSnapshot().agentDefinitionsById
-                    .get(forkAgentId)
-                    ?.richDefinition
-                    ?.definition,
-            )?.open.includes('fork') === true;
-        const nativeForkOpenSupported = forkAgentId !== null
-            && nativeForkOpenDeclared
-            && evaluateAgentSessionCapabilitySupport({
-                agentId: forkAgentId,
-                capability: forkPoint.type === 'seq'
-                    ? 'sessionFork.fromMessage'
-                    : 'sessionFork.conversation',
-                metadata: parentMetadata,
-                declaredSupport: 'supported',
-            }) === 'supported';
+        const sessionCapabilities = forkAgentId === null ? null : readAgentSessionCapabilities(
+            readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
+        );
+        const nativeFork = evaluateNativeForkEligibility({
+            agentId: forkAgentId,
+            metadata: parentMetadata,
+            forkPoint,
+            sessionCapabilities,
+            requireSessionOpen: true,
+        });
+        const nativeRefusal = nativeFork.strategy === 'replay' ? nativeFork.reason : null;
+        const workspaceRequiresReplay = nativeRefusal === 'workspace';
+        if (workspaceRequiresReplay && requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
+            return {
+                ok: false,
+                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.',
+            };
+        }
         const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
             parentMetadata,
             forkBackendResolution.backendTargetV2,
+            parsed.data.approvalProfileId,
+            {
+                acceptedTeamCredentialBinding: parentSession.acceptedTeamCredentialBinding,
+                primaryTeamId: parentSession.primaryTeamId,
+            },
         );
-        // One shared fact, read by this gate and by the UI's fork-card
-        // availability owner, so the modal can never offer a Native card this
-        // handler will refuse. Equivalent to the previous local derivation from
-        // the inherited overrides: a Provider-bound canonical intent always wins
-        // the effective-source rule, and a mismatched or absent agent target
-        // already threw above.
-        const providerBoundFork = isProviderBoundSessionMetadata(parentMetadata);
+        const providerBoundFork = nativeRefusal === 'provider_bound';
+        // A guest path is usable only through the child launch owner.
+        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
         if (
             providerBoundFork
             && requestedStrategy !== 'auto'
@@ -247,15 +259,16 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         if (context?.signal?.aborted) return cancelled();
 
         const forkPromise = (async (): Promise<ForkLifecycleResult> => {
-            if (!await isCurrent()) return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Session authority is unavailable' };
+            if (!await isCurrent()) return requesterUnavailable();
             const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
             // `native` is the generic user intent the fork strategy modal sends.
             // It enables exactly the native attempts `auto` enables, in the same
             // order; the tail check below is what keeps it from ever falling
             // through to Replay, which the user did not choose.
-            const genericNativeIntent = requestedStrategy === 'auto' || requestedStrategy === 'native';
+            const genericNativeIntent = !workspaceRequiresReplay && (requestedStrategy === 'auto' || requestedStrategy === 'native');
             const shouldAttemptAcpForkLatest =
+                !inPlaceFork &&
+                !workspaceRequiresReplay &&
                 !providerBoundFork &&
                 (genericNativeIntent || requestedStrategy === 'acp_fork_latest') &&
                 forkPoint.type === 'latest' &&
@@ -266,8 +279,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 });
 
             if (
-                !providerBoundFork
-                && nativeForkOpenSupported
+                nativeFork.strategy === 'native'
                 && (genericNativeIntent || requestedStrategy === 'provider_native')
             ) {
                 const nativeForkOpen = await attemptNativeForkOpen({
@@ -296,14 +308,14 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             const maxTextChars = readReplayTextLimitFromEnv();
             const resolveExecutionSurfaces = params.resolveExecutionSurfaces
                 ?? params.sessionHostBridge.resolveExecutionSurfaces.bind(params.sessionHostBridge);
-            const forkSurface = (await resolveExecutionSurfaces(
+            const forkSurface = inPlaceFork ? null : (await resolveExecutionSurfaces(
                 forkBackendResolution.backendTargetV2.backendId,
             )).fork;
 
             // An agent-owned fork surface can implement both native and ACP
             // modes. Route ACP-backed sessions directly to the ACP lifecycle so
             // one surface invocation has one authoritative persisted strategy.
-            if (!providerBoundFork && !(genericNativeIntent && shouldAttemptAcpForkLatest)) {
+            if (!workspaceRequiresReplay && !inPlaceFork && !providerBoundFork && !(genericNativeIntent && shouldAttemptAcpForkLatest)) {
                 const providerNativeFork = await attemptProviderNativeFork({
                     requestedStrategy,
                     credentials,
@@ -356,6 +368,15 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             }
 
             if (context?.signal?.aborted) return cancelled();
+
+            const replayEnabled = requester
+                ? requester.savedSecretOperationContext.readSnapshot()?.settings.sessionReplayEnabled
+                : (getActiveAccountSettingsSnapshot()?.settings.sessionReplayEnabled
+                    ?? ACCOUNT_SETTING_ARTIFACTS.defaults.sessionReplayEnabled);
+            if (replayEnabled === undefined) return requesterUnavailable();
+            if (!isSessionReplayEnabled(replayEnabled)) {
+                return { ok: false, errorCode: 'action_disabled', errorMessage: 'disabled_by_settings', effectAttempted: false };
+            }
 
             return await createReplayForkSession({
                 credentials,

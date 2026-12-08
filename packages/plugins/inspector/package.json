@@ -20,9 +20,10 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "src",
     "dist",
     "assets",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {

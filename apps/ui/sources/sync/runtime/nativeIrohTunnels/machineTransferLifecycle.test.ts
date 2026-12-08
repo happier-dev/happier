@@ -25,6 +25,7 @@ vi.mock('@happier-dev/iroh-native', async (importOriginal) => {
 import { AppState } from 'react-native';
 import {
     getIrohApplicationEndpoint,
+    invalidateIrohMachineTransferLifecycleAvailability,
     isIrohMachineTransferLifecycleAvailable,
     probeIrohMachineTransferLifecycleAvailability,
     readRetainedIrohMachineTransferLeaseIds,
@@ -53,6 +54,7 @@ describe('machine Iroh lifecycle availability and application endpoint ownership
     const originalNavigator = (globalThis as Record<string, unknown>).navigator;
 
     beforeEach(() => {
+        invalidateIrohMachineTransferLifecycleAvailability();
         setRuntimeAppState('active');
         nativeBoundary.current = null;
         delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -92,6 +94,96 @@ describe('machine Iroh lifecycle availability and application endpoint ownership
         expect(isIrohMachineTransferLifecycleAvailable()).toBe(false);
         await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(available);
         expect(isIrohMachineTransferLifecycleAvailable()).toBe(available);
+    });
+
+    it('caches settled desktop availability with no TTL until invalidated by error or restart', async () => {
+        let hostAvailable = true;
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'iroh_get_availability') return { available: hostAvailable };
+            if (command === 'iroh_start_machine_tunnel') throw new Error('endpoint restarted');
+            throw new Error(`unexpected command: ${command}`);
+        });
+        (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke };
+        (globalThis as Record<string, unknown>).navigator = { userAgent: 'Tauri/2.0' };
+
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(true);
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(true);
+        expect(invoke.mock.calls.filter(([cmd]) => cmd === 'iroh_get_availability')).toHaveLength(1);
+
+        // An error on desktop tunnel start invalidates the cached availability.
+        hostAvailable = false;
+        await expect(startIrohMachineTransferTunnel({
+            endpointId: 'a'.repeat(64),
+            handshakeJson: '{}',
+        })).rejects.toThrow('endpoint restarted');
+
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(false);
+        expect(invoke.mock.calls.filter(([cmd]) => cmd === 'iroh_get_availability')).toHaveLength(2);
+    });
+
+    it('does not cache transient desktop availability probe errors and discards stale in-flight probes after invalidation', async () => {
+        let shouldThrow = true;
+        let resolveStaleProbe!: (value: { available: boolean }) => void;
+        let probeCalls = 0;
+        const invoke = vi.fn(async (command: string) => {
+            expect(command).toBe('iroh_get_availability');
+            probeCalls += 1;
+            if (probeCalls === 1 && shouldThrow) throw new Error('transient IPC error');
+            if (probeCalls === 2) return { available: true };
+            if (probeCalls === 3) return await new Promise<{ available: boolean }>(resolve => { resolveStaleProbe = resolve; });
+            return { available: false };
+        });
+        (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke };
+        (globalThis as Record<string, unknown>).navigator = { userAgent: 'Tauri/2.0' };
+
+        // Transient error returns false without poisoning the cache.
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(false);
+        shouldThrow = false;
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(true);
+        expect(probeCalls).toBe(2);
+
+        // Invalidate and start an in-flight probe, then invalidate again before it settles.
+        invalidateIrohMachineTransferLifecycleAvailability();
+        const staleProbe = probeIrohMachineTransferLifecycleAvailability();
+        invalidateIrohMachineTransferLifecycleAvailability();
+        resolveStaleProbe({ available: true });
+        await staleProbe;
+        // Stale in-flight probe must not repopulate the cache.
+        expect(isIrohMachineTransferLifecycleAvailable()).toBe(false);
+        await expect(probeIrohMachineTransferLifecycleAvailability()).resolves.toBe(false);
+        expect(probeCalls).toBe(4);
+    });
+
+    it('reuses an already-resolved mobile applicationEndpoint in startIrohMachineTransferTunnel (1 createEndpoint call)', async () => {
+        const native = {
+            getAvailability: () => ({ available: true }),
+            createEndpoint: createSharedEndpoint(),
+            startMachineTunnel: vi.fn(async () => ({
+                machineTunnelId: 'machine-reused-1',
+                localPort: 48129,
+            })),
+            stopMachineTunnel: vi.fn(async () => undefined),
+        };
+        nativeBoundary.current = native;
+
+        const applicationEndpoint = await getIrohApplicationEndpoint({
+            policy: 'disabled',
+            relayUrls: [],
+        });
+        const lease = await startIrohMachineTransferTunnel({
+            policy: 'disabled',
+            endpointId: 'a'.repeat(64),
+            directAddresses: ['127.0.0.1:48124'],
+            relayUrls: [],
+            handshakeJson: '{}',
+            applicationEndpoint,
+        });
+
+        expect(lease.localOrigin).toBe('http://127.0.0.1:48129');
+        expect(native.createEndpoint).toHaveBeenCalledTimes(1);
+        expect(native.startMachineTunnel).toHaveBeenCalledWith(expect.objectContaining({
+            endpointHandle: 'shared-mobile-endpoint',
+        }));
     });
 
     it('uses the shared mobile application endpoint owner for machine identity and tunnel startup', async () => {
@@ -253,6 +345,7 @@ describe('machine Iroh finite-transfer listener cleanup custody', () => {
     }
 
     beforeEach(() => {
+        invalidateIrohMachineTransferLifecycleAvailability();
         setRuntimeAppState('active');
         nativeBoundary.current = null;
         delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;

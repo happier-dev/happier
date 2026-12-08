@@ -1,4 +1,5 @@
-import { useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
+import { FilesystemTreeRowActive, useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { useFilesystemTreeScrollAnchor } from '@/components/ui/filesystemBrowser/useFilesystemTreeScrollAnchor';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
 import * as React from 'react';
@@ -7,7 +8,8 @@ import type { useUnistyles } from 'react-native-unistyles';
 
 import { FilesystemBrowser } from '@/components/ui/filesystemBrowser/FilesystemBrowser';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { buildRepositoryFileDragItem } from '@/components/appShell/workspace/workspaceEntitySource';
+import { useActiveServerAccountScope, useWorkspaceScmSnapshotError } from '@/sync/domains/state/storage';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { FilesystemBrowserRow, type FilesystemBrowserRowActionsControl } from '@/components/ui/filesystemBrowser/FilesystemBrowserRow';
 import type { FilesystemBrowserRowRenderInput } from '@/components/ui/filesystemBrowser/filesystemBrowserTypes';
@@ -16,6 +18,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWorkspaceRepositoryTreeBrowser } from '@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser';
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { ManagedWorkspaceStoppedState } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
+
 import { t } from '@/text';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useScmTreeBadgeIndex } from '@/components/workspaces/files/repositoryTree/useScmTreeBadgeIndex';
@@ -28,12 +33,12 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import Reanimated, { FadeIn } from 'react-native-reanimated';
+import { createStore, type StoreApi } from 'zustand/vanilla';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLiveFileWriteAgentLabels } from '@/components/workspaces/files/useWorkspaceFileWriteTabPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { HAPPIER_TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { isTouchPrimaryPointer } from '@/components/ui/interactiveTargetSize';
 import type { SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
@@ -42,6 +47,10 @@ import { resolveScmChangeToneColor, resolveScmChangeToneForCode } from '@/scm/sc
 import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
 import { ScmChangeMark } from '@/components/workspaces/scm/changes/ScmChangeMark';
 import { resolveScmChangePathTag } from '@/scm/scmChangePathTag';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+
+/** The typed refusal a controller returns while it cannot yet admit the read (LIFECYCLE `rootErrorCode`). */
+const ADMISSION_UNAVAILABLE = 'admission_unavailable';
 
 export type WorkspaceRepositoryTreeWebDropTarget = RepositoryFileDropTarget;
 export type WorkspaceRepositoryDirectoryState = Readonly<{ loaded: boolean; loading: boolean; error: string | null }>;
@@ -109,6 +118,10 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     /** A second line under the name (a Code folder page on a phone: the entry's latest commit subject). */
     renderRowSubtitle?: ((node: WorkspaceRepositoryTreeNode) => React.ReactNode) | null;
     showInlineLoadingHeader?: boolean;
+    /**
+     * A reload of a root already listed (a refresh): the toolbar's View menu shows it. The first load is the
+     * body's own loading state, so the toolbar keeps its controls as they will stay.
+     */
     onRootLoadingChange?: (loading: boolean) => void;
     /**
      * Changed only (session tabs lab FC): the same tree pruned to the changed files
@@ -199,6 +212,21 @@ const NO_CLOSED_PATHS: ReadonlySet<string> = new Set();
 
 
 /** A change list labels lockfiles and generated output where they appear (the shared path classifier). */
+/**
+ * The open file's mark is read per row: opening a file redraws the previous and the new row, not every
+ * mounted row through the list's shared `extraData`.
+ */
+function RepositoryTreeRowSelection(props: Readonly<{
+    store: StoreApi<string | null>;
+    path: string | null;
+    children: (selected: boolean) => React.ReactElement;
+}>): React.ReactElement {
+    const { store, path } = props;
+    const selected = React.useSyncExternalStore(store.subscribe,
+        () => path !== null && store.getState() === path, () => false);
+    return props.children(selected);
+}
+
 function ScmChangePathTag(props: Readonly<{ path: string; theme: AppTheme }>) {
     const label = resolveScmChangePathTag(props.path);
     if (!label) return null;
@@ -231,6 +259,7 @@ function renderEntryIcon(node: WorkspaceRepositoryTreeNode, theme: AppTheme) {
 }
 
 export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceRepositoryTreeList(props: WorkspaceRepositoryTreeListProps): React.ReactElement | null {
+    const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const { theme, expandedPaths, onExpandedPathsChange, onOpenFile } = props;
     const accountScope = useActiveServerAccountScope();
     const detailsMode = props.detailsMode === true;
@@ -239,7 +268,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         ...(props.revealedPaths ?? []),
         ...(props.scmSnapshot?.entries.flatMap(entry => entry.previousPath ? [entry.path, entry.previousPath] : [entry.path]) ?? []),
     ], [props.revealedPaths, props.scmSnapshot]);
-    const { rootLoading: treeRootLoading, rootError: treeRootError, rootLoaded, nodes: treeNodes, toggleDirectory: toggleTreeDirectory, retryRoot, retryDirectory, gitIgnoreAvailable, liveFileWrites, arrivedPaths } = useWorkspaceRepositoryTreeBrowser({
+    const { rootLoading: treeRootLoading, rootError: treeRootError, rootErrorCode: treeRootErrorCode, rootLoaded, nodes: treeNodes, toggleDirectory: toggleTreeDirectory, retryRoot, retryDirectory, gitIgnoreAvailable, liveFileWrites, arrivedPaths, recoveryInFlight } = useWorkspaceRepositoryTreeBrowser({
         scope: props.scope,
         enabled: props.directoryListing !== false,
         expandedPaths,
@@ -273,12 +302,27 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     const maxRows = props.maxRows ?? null;
     const shownNodes = React.useMemo(() => (maxRows != null && nodes.length > maxRows ? nodes.slice(0, maxRows) : nodes), [maxRows, nodes]);
     const toggleDirectory = changedOnly ? toggleChangedDirectory : toggleTreeDirectory;
-    const rootLoading = changedOnly ? props.scmSnapshot == null : treeRootLoading;
-    const rootError = changedOnly ? null : treeRootError;
+    // The controller came back and the listing is being read again: the rows it had stay, and the table says it is
+    // reconnecting rather than naming the refusal that read is replacing (lab project-reconnecting).
+    const reconnecting = !changedOnly && recoveryInFlight === true && treeNodes.length > 0;
+    // The controller's startup admission refusal (typed `admission_unavailable`) is the read not being admitted yet, not a
+    // failed listing: a cold entry with nothing kept waits in loading until the controller-readiness wake reads again.
+    const admissionPending = !changedOnly && treeRootErrorCode === ADMISSION_UNAVAILABLE && treeNodes.length === 0;
+    const rootLoading = changedOnly ? props.scmSnapshot == null : treeRootLoading || reconnecting || admissionPending;
+    // A stopped workspace over rows the tree kept is said once above them, with Start (lab project-stopped), not as a
+    // listing failure; with nothing kept, the root state below owns it.
+    const hasRetainedRows = !changedOnly && !reconnecting && treeNodes.length > 0;
+    // The shared source watch can report the stop while the last successful listing is still on screen.
+    const sourceError = useWorkspaceScmSnapshotError(hasRetainedRows && props.directoryListing !== false && props.scope.workspace
+        ? props.scope : null);
+    const stoppedOverRows = hasRetainedRows && (treeRootError === MANAGED_POWER_REQUIRED
+        || sourceError?.nextAction?.kind === 'start_workspace');
+    const rootError = changedOnly || reconnecting || stoppedOverRows || admissionPending ? null : treeRootError;
 
+    const rootRefreshing = rootLoading && rootLoaded;
     React.useEffect(() => {
-        props.onRootLoadingChange?.(rootLoading);
-    }, [props.onRootLoadingChange, rootLoading]);
+        props.onRootLoadingChange?.(rootRefreshing);
+    }, [props.onRootLoadingChange, rootRefreshing]);
 
     const onNodesChange = props.onNodesChange;
     React.useEffect(() => {
@@ -322,13 +366,15 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     const badgeIndex = useScmTreeBadgeIndex(props.scmSnapshot ?? null);
     const badgeSignature = buildScmTreeBadgeSignature(props.scmSnapshot ?? null);
     const selectedPath = props.selectedPath ?? null;
+    const [selectedPathStore] = React.useState(() => createStore<string | null>(() => selectedPath));
+    React.useLayoutEffect(() => { selectedPathStore.setState(selectedPath, true); }, [selectedPathStore, selectedPath]);
     const rowRenderState = React.useMemo(() => ({
         accountScope,
         workspaceScope: props.scope,
         treeKeyboard,
         badgeIndex,
         changedOnly,
-        selectedPath,
+        selectedPathStore,
         detailsMode,
         liveFileWrites,
         writerLabels,
@@ -357,7 +403,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         treeKeyboard,
         badgeIndex,
         changedOnly,
-        selectedPath,
+        selectedPathStore,
         detailsMode,
         liveFileWrites,
         writerLabels,
@@ -387,14 +433,12 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.scope.rootPath,
         accountScope?.serverId,
         accountScope?.accountId,
-        treeKeyboard.activePath,
         badgeSignature,
         liveWriteSignature,
         // The web badge index lands a tick after the snapshot (useScmTreeBadgeIndex): mounted rows must
         // redraw when it arrives, or they keep the badge-less first render.
         badgeIndex ? 'badges' : 'no-badges',
         changedOnly ? 'changed' : 'all',
-        selectedPath ?? '',
         detailsMode ? 'details' : 'compact',
         props.renderRowActions ? 'actions' : 'no-actions',
         props.rowSelection ? `select:${props.rowSelection.revision}` : 'no-select',
@@ -406,21 +450,22 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         theme.colors.text?.secondary,
         theme.colors.text?.link,
         theme.colors.surface?.pressed,
-        theme.colors.state?.neutral?.foreground,
-        theme.colors.state?.success?.foreground,
-        theme.colors.state?.danger?.foreground,
+        theme.colors.state?.neutral?.textForeground,
+        theme.colors.state?.success?.textForeground,
+        theme.colors.state?.danger?.textForeground,
+        theme.colors.state?.warning?.textForeground,
+        theme.colors.state.active.foreground,
+        theme.colors.state.active.textForeground,
     ].join('|'), [
         props.scope.serverId,
         props.scope.machineId,
         props.scope.rootPath,
         accountScope?.serverId,
         accountScope?.accountId,
-        treeKeyboard.activePath,
         badgeSignature,
         liveWriteSignature,
         badgeIndex,
         changedOnly,
-        selectedPath,
         detailsMode,
         props.webFileDropEnabled,
         props.renderRowActions,
@@ -429,9 +474,12 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.rowStyle,
         props.folderPage,
         props.webDropHoverPath,
-        theme.colors.state?.danger?.foreground,
-        theme.colors.state?.neutral?.foreground,
-        theme.colors.state?.success?.foreground,
+        theme.colors.state?.danger?.textForeground,
+        theme.colors.state?.neutral?.textForeground,
+        theme.colors.state?.success?.textForeground,
+        theme.colors.state?.warning?.textForeground,
+        theme.colors.state.active.foreground,
+        theme.colors.state.active.textForeground,
         theme.colors.surface?.pressed,
         theme.colors.text?.link,
         theme.colors.text?.secondary,
@@ -441,7 +489,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         metadata: props.renderRowMetadata,
         subtitle: props.renderRowSubtitle,
         visual: rowVisualSignature,
-    }), [props.fileHref, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature]);
+        touchPrimaryPointer,
+    }), [props.fileHref, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
@@ -532,7 +581,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                     // checkbox (the Git tree) the letter moves to the icon slot after it (Git lab TV).
                     <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s6 }}>
                         {rowState.rowProposal?.notes.get(node.path) ? (
-                            <Text testID={`${rowTestId}-proposal-note`} numberOfLines={1} style={{ ...Typography.variant('meta', 'semiBold'), color: rowState.theme.colors.state.active.foreground,  }}>
+                            <Text testID={`${rowTestId}-proposal-note`} numberOfLines={1} style={{ ...Typography.variant('meta', 'semiBold'), color: rowState.theme.colors.state.active.textForeground,  }}>
                                 {rowState.rowProposal.notes.get(node.path)}
                             </Text>
                         ) : null}
@@ -576,32 +625,38 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             <WorkspaceDestinationRow existingMenu={Boolean(rowActions)} href={node.type === 'file' ? rowState.fileHref?.(node.path) ?? null : null}
                 dragSource={rowState.accountScope?.serverId === rowState.workspaceScope.serverId}
                 entityTitle={node.type === 'directory' ? `${node.name}/` : node.name}
-                entityItem={(node.type === 'file' || node.type === 'directory') && rowState.accountScope?.serverId === rowState.workspaceScope.serverId ? {
-                    kind: 'repository-file', scope: rowState.accountScope,
-                    entryKind: node.type,
-                    machineId: rowState.workspaceScope.machineId,
-                    path: resolveMachineAbsolutePath({ rootPath: rowState.workspaceScope.rootPath, requestPath: node.path }),
-                } : null}>
-            <View style={proposalEmphasis === 'in'
-                ? { backgroundColor: rowState.theme.colors.state.active.background }
-                : proposalEmphasis === 'out' ? { opacity: 0.42 } : null}>
+                entityItem={(node.type === 'file' || node.type === 'directory') && rowState.accountScope?.serverId === rowState.workspaceScope.serverId
+                    ? buildRepositoryFileDragItem({
+                        scope: rowState.accountScope, workspace: rowState.workspaceScope, entryKind: node.type,
+                        path: resolveMachineAbsolutePath({ rootPath: rowState.workspaceScope.rootPath, requestPath: node.path }),
+                    }) : null}
+                // Every row mounts again as it scrolls in: the emphasis rides the destination's own host.
+                style={proposalEmphasis === 'in'
+                    ? { backgroundColor: rowState.theme.colors.state.active.background }
+                    : proposalEmphasis === 'out' ? { opacity: 0.42 } : undefined}>
             {proposalEmphasis === 'in' ? (
                 <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 3, bottom: 3, width: 3, borderRadius: 2, zIndex: 1, backgroundColor: rowState.theme.colors.state.active.foreground }} />
             ) : null}
+            <RepositoryTreeRowSelection store={rowState.selectedPathStore} path={node.type === 'file' ? node.path : null}>
+            {(selected) => (
+            <FilesystemTreeRowActive source={rowState.treeKeyboard.activePath} path={node.path}>
+            {(active) => (
             <FilesystemBrowserRow
                 testID={rowTestId}
-                treeItemProps={rowState.treeKeyboard.getRowProps(node,
+                treeItemProps={rowState.treeKeyboard.getRowProps(node, active,
                     node.type === 'directory' ? () => { void rowState.toggleDirectory(node.path); } : undefined,
                     node.type === 'file' ? () => (rowState.onOpenFilePinned ?? rowState.onOpenFile)(node.path) : undefined,
                 )}
                 node={node}
-                title={node.name}
+                title={node.type === 'info' && node.infoKind === 'truncated'
+                    ? t('newSession.pathPicker.truncatedDirectoryInfo', { count: node.entryCount ?? 0 })
+                    : node.name}
                 titleAccessory={rowState.changeRows && node.type === 'directory' && badge ? (
                     <Text testID={`${rowTestId}-count`} style={{ ...Typography.variant('meta'), color: rowState.theme.colors.text.tertiary, fontVariant: ['tabular-nums'],  }}>
                         {formatExactCount(badge.changedCount)}
                     </Text>
                 ) : undefined}
-                selected={node.type === 'file' && node.path === rowState.selectedPath}
+                selected={selected}
                 subtitle={subtitle}
                 icon={rowState.changeRows && node.type === 'file' && badge
                     ? <ScmChangeMark testID={`${rowTestId}-change`} code={badge.kindLetter} color={changeToneColor} size="compact" />
@@ -660,30 +715,20 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 }}
                 wrapContent={
                     Platform.OS === 'web'
-                        ? ({ content }) => {
-                            const shouldWrapDropTarget =
-                                (node.type === 'directory' || node.type === 'file')
-                                && rowState.webFileDropEnabled === true;
-                            const wrappedContent = shouldWrapDropTarget
-                                ? (
-                                    <WebDropTargetView
-                                        repositoryFileDropTarget={buildWebDropTarget(node)}
-                                    >
-                                        {content}
-                                    </WebDropTargetView>
-                                )
-                                : content;
-
-                            return (
-                                <View testID={`${rowTestId}-drop-target`}>
-                                    {wrappedContent}
-                                </View>
-                            );
-                        }
+                        ? ({ content }) => (node.type === 'directory' || node.type === 'file') && rowState.webFileDropEnabled === true
+                            ? (
+                                <WebDropTargetView testID={`${rowTestId}-drop-target`} repositoryFileDropTarget={buildWebDropTarget(node)}>
+                                    {content}
+                                </WebDropTargetView>
+                            )
+                            : <View testID={`${rowTestId}-drop-target`}>{content}</View>
                         : null
                 }
             />
-            </View>
+            )}
+            </FilesystemTreeRowActive>
+            )}
+            </RepositoryTreeRowSelection>
             </WorkspaceDestinationRow>
             </TreeRowArrival>
         );
@@ -711,6 +756,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 <RepositoryTreeRootErrorState
                     error={rootError}
                     machineName={props.machineName}
+                    workspaceScope={props.scope}
                     onRetry={() => {
                         void retryRoot();
                     }}
@@ -722,20 +768,30 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     return (
         <FilesystemBrowser
             treeRole
+            treeDataSet={themeSurfaceDataSet('file-tree', 'root', 'default')}
             presentation={props.presentation}
             listRef={keyboardListRef}
             nodes={shownNodes}
             rootLoading={rootLoading}
             showInlineLoadingHeader={props.showInlineLoadingHeader}
             listFooter={props.listFooter}
-            listHeader={props.listHeader}
+            // A first listing that failed is the whole body: its state names the cause, with nothing summarized above it.
+            listHeader={emptyRootState ? null : stoppedOverRows ? (
+                <>
+                    <ManagedWorkspaceStoppedState testID="repository-tree-stopped" size="line" workspaceName={props.machineName ?? null}
+                        reason={t('files.pane.managedStoppedReason')} workspaceScope={props.scope} />
+                    {props.listHeader}
+                </>
+            ) : props.listHeader}
             listEmpty={emptyRootState ?? props.listEmpty}
             onVisibleNodesChange={onVisibleNodesChange}
             rootError={rootError}
             retryRoot={retryRoot}
             emptyLabel={props.emptyLabel ?? t('files.noFilesInProject')}
             emptyIconName="folder"
-            loadingLabel={t('common.loading')}
+            loadingLabel={reconnecting
+                ? t('files.pane.reconnectingTo', { workspace: props.machineName || t('common.machine') })
+                : t('common.loading')}
             inlineRetryLabel={t('common.retry')}
             renderRow={renderRow}
             extraData={rowVisualExtraData}
@@ -751,7 +807,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 Platform.OS === 'web'
                     ? (_data, index) => {
                         const heights = props.folderPage ? HAPPIER_TREE_ROW_METRICS.tableMinHeightPx : HAPPIER_TREE_ROW_METRICS.minHeightPx;
-                        const length = isTouchPrimaryPointer() ? heights.touch : heights.precise;
+                        const length = touchPrimaryPointer ? heights.touch : heights.precise;
                         return { length, offset: length * index, index };
                     }
                     : undefined

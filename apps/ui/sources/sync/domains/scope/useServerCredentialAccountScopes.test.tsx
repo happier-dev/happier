@@ -57,6 +57,21 @@ describe('useServerCredentialAccountScopes', () => {
         expect(binding.isCurrent()).toBe(false);
         expect(retired).toHaveBeenCalledOnce();
     });
+    it('renders a single-Home consumer twice from mount to bound: the resolving state is not a republish', async () => {
+        await signIn('home-a', 'account-a');
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return useServerCredentialAccountScopeBinding('home-a');
+        });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().binding?.accountId).toBe('account-a'));
+            // Mount (resolving) and bound. A third render would be the same resolving state republished
+            // as a fresh object, multiplied by every row of a picker that reads the scope.
+            expect(renders).toBe(2);
+        } finally { await hook.unmount(); }
+    });
     it('does not reacquire the profile resolver per entry on unchanged credential-scope renders', async () => {
         await signIn('home-a', 'account-a');
         await signIn('home-b', 'account-b');
@@ -139,6 +154,7 @@ describe('useServerCredentialAccountScopes', () => {
         const { createServerAccountScope } = await import('./serverAccountScope');
         const { createTeamAddress } = await import('@/sync/domains/teams/teamAddress');
         const { teamGroupsQueryKeyV1, NO_TEAM_GROUP_CAPABILITIES_V1 } = await import('@happier-dev/protocol/teams');
+        const { teamGroupFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
         // The engine is the effectful owner that retires these rows, and every
         // Teams surface reaches the store through it; importing it here is the
         // same wiring production has rather than a test-only subscription.
@@ -156,7 +172,7 @@ describe('useServerCredentialAccountScopes', () => {
             scope,
             address,
             queryKey: key,
-            items: [{
+            items: [teamGroupFixture({
                 v: 1,
                 id: 'g1',
                 teamId: 'team-1',
@@ -166,7 +182,7 @@ describe('useServerCredentialAccountScopes', () => {
                 memberCount: 1,
                 management: { kind: 'native' },
                 capabilities: NO_TEAM_GROUP_CAPABILITIES_V1,
-            }],
+            })],
             nextCursor: null,
             observedAt: 1,
         });

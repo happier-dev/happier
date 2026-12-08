@@ -1,0 +1,833 @@
+/**
+ * A Project's Design tab: the design system its sessions inherit, its default breakpoints (work → Project → Account →
+ * Happier) and the design works linked to it. Each fact is read from its owner once on open — the Project Source
+ * (`projects.sources.read`), the Account preference (`settings/read`), the design system Artifact and the Project's
+ * Work listing — and every change goes to that owner's Action. Opening a Work, the Soul preview or a system flow
+ * hands off to the hosted Studio through `openSurface`, carrying this Project's facts.
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  ErrorState,
+  Icon,
+  Item,
+  ItemGroup,
+  LoadingState,
+  Row,
+  ScrollArea,
+  Stack,
+  Text,
+  TextField,
+  Toggle,
+  defineUiSurface,
+  useSurfaceContext,
+} from '@happier-dev/plugin-ui';
+import {
+  PROJECT_SOURCE_READ_ACTION_ID_V1,
+  PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+  type ProjectSourceV1,
+} from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import type {
+  PluginUiHostApi,
+  RenderSurface,
+  SurfaceContext,
+} from '@happier-dev/plugin-sdk/ui';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
+import {
+  listDesignArtifacts,
+  readDesignSystemDocument,
+} from '../designArtifactReads.js';
+import { designProjectLabel } from '../designProjects.js';
+import {
+  designStudioProjectPath,
+  designStudioRepoWorkPath,
+  designStudioSystemPath,
+  designStudioWorkPath,
+  type DesignProjectSystemFlow,
+  type DesignStudioLaunch,
+  type DesignStudioProject,
+} from '../designStudioRoutes.js';
+import {
+  BREAKPOINT_LEVEL_NOTE,
+  resolveBreakpointView,
+  savedDesignSystemOutcome,
+} from '../systems/designSystemsModel.js';
+import {
+  designCount,
+  designDateLabel,
+  readDesignCatalogPage,
+  type DesignCatalogRow,
+} from './designCatalog.js';
+import {
+  DesignDeviceGlyph,
+  DesignSystemSpecimen,
+  DesignWorkCoverView,
+  designCoverKey,
+  designSystemFace,
+  useDesignCovers,
+  type DesignCover,
+  type DesignSystemFace,
+} from './DesignSpecimenCards.js';
+import {
+  createAndOpenDesignWork,
+  designExecute,
+  errorText,
+  openDesignStudio,
+} from './designNativeActions.js';
+import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
+
+type Preferences = Readonly<{
+  breakpoints?: readonly number[];
+  alwaysIncludePersonalBreakpoints?: boolean;
+}>;
+type SystemCard = Readonly<{
+  artifactId: string;
+  title: string;
+  provenance: string;
+  face: DesignSystemFace;
+  /** The checkout revision a repo-made system was extracted at; absent when no source is the Project's repo. */
+  repoRevision?: string;
+}>;
+type RefreshState = Readonly<
+  | { state: 'idle' }
+  | { state: 'reading' }
+  | { state: 'current' }
+  | { state: 'failed'; message: string }
+>;
+type SystemState = Readonly<
+  | { state: 'loading' }
+  | { state: 'none' }
+  | { state: 'ready'; card: SystemCard }
+  | { state: 'failed'; message: string }
+>;
+type WorksState = Readonly<{
+  rows: readonly DesignCatalogRow[];
+  cursor?: string;
+  state: 'loading' | 'ready' | 'failed';
+  message?: string;
+}>;
+
+type ProjectTarget = Extract<SurfaceContext['target'], { kind: 'project' }>;
+
+/** This tab's Project as the Studio needs it; the name is the Project's short label, never a key or a path. */
+export function designStudioProjectOf(
+  target: ProjectTarget,
+  serverId: string | undefined,
+): DesignStudioProject {
+  const source =
+    target.source?.serverId === serverId ? target.source?.source : undefined;
+  const label =
+    target.source?.source.name ??
+    target.repository?.repository.split('/').at(-1) ??
+    target.checkout?.rootPath;
+  return {
+    projectKey: target.projectKey,
+    name: label ? designProjectLabel(label) : 'This Project',
+    ...(source ? { sourceId: source.id } : {}),
+    ...(target.checkout
+      ? {
+          checkout: {
+            serverId: target.checkout.serverId,
+            workspaceId: target.checkout.id,
+            machineId: target.checkout.machineId,
+            rootPath: target.checkout.rootPath,
+          },
+        }
+      : {}),
+  };
+}
+
+function provenanceOf(
+  system: Parameters<typeof savedDesignSystemOutcome>[0],
+  projectName: string,
+) {
+  const references = savedDesignSystemOutcome(system, projectName).references;
+  return references.length > 1
+    ? `Blended from ${references.length} references`
+    : `Extracted from ${references[0]?.name ?? 'one source'}`;
+}
+
+/** The revision this Project's checkout had when the system was extracted from it (`workspace:<server>/<workspace>`). */
+function repoRevisionOf(
+  provenance: readonly Readonly<{ source: string; revision: string }>[],
+  checkout: DesignStudioProject['checkout'],
+) {
+  const locator = checkout && `workspace:${checkout.serverId}/${checkout.workspaceId}`;
+  const entry = locator ? provenance.find(({ source }) => source === locator) : undefined;
+  return entry ? { repoRevision: entry.revision } : {};
+}
+
+function SystemSection({
+  system,
+  project,
+  hasRepo,
+  refresh,
+  onFlow,
+  onPreview,
+  onRefresh,
+  onRetry,
+}: Readonly<{
+  system: SystemState;
+  project: DesignStudioProject;
+  hasRepo: boolean;
+  refresh: RefreshState;
+  onFlow(flow: DesignProjectSystemFlow): void;
+  onPreview(artifactId: string): void;
+  onRefresh(card: SystemCard): void;
+  onRetry(): void;
+}>) {
+  // An attached system's card owns its source actions; without one, the band offers the registry beside the invitation.
+  const actions =
+    system.state === 'ready' ? undefined : (
+      <Button
+        title="Add from registry"
+        variant="secondary"
+        size="small"
+        onPress={() => onFlow('registry-add')}
+        testID="design.project.registryAdd"
+      />
+    );
+  let body;
+  if (system.state === 'loading')
+    body = <LoadingState title="Loading the design system" layout="line" />;
+  else if (system.state === 'failed')
+    body = (
+      <ErrorState
+        layout="line"
+        title="The design system could not be opened"
+        description={system.message}
+        onRetry={onRetry}
+      />
+    );
+  else if (system.state === 'none') {
+    body = (
+      <EmptyState
+        icon="edit"
+        title={`Give agents in ${project.name} a sense of taste`}
+        description="A design system tells every session how this product should look: colours, type, spacing and the things it never does."
+        action={
+          <Button
+            title={hasRepo ? 'Extract from repo' : 'New design system'}
+            variant="primary"
+            onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
+            testID="design.project.new"
+          />
+        }
+        {...(hasRepo
+          ? {
+              secondaryAction: (
+                <Button
+                  title="Other sources"
+                  variant="plain"
+                  onPress={() => onFlow('create')}
+                />
+              ),
+            }
+          : {})}
+      />
+    );
+  } else {
+    const { card } = system;
+    const refreshable = hasRepo && card.repoRevision !== undefined;
+    const refreshNote =
+      refresh.state === 'current'
+        ? { tone: 'secondary' as const, text: 'Already matches the repo.' }
+        : refresh.state === 'failed'
+          ? { tone: 'danger' as const, text: refresh.message }
+          : null;
+    body = (
+      <Item
+        title={card.title}
+        subtitle={`${card.provenance} · ${designCount(card.face.tokenCount, 'token')}`}
+        testID="design.project.system"
+        accessoryBelow
+        accessory={
+          <Stack gap="small">
+            <DesignSystemSpecimen face={card.face} layout="band" testID="design.project.specimen" />
+            <Row gap="xsmall" wrap testID="design.project.files">
+              {card.face.markdownSections ? (
+                <Badge tone="neutral">{`DESIGN.md · ${designCount(card.face.markdownSections, 'section')}`}</Badge>
+              ) : null}
+              <Badge tone="neutral">{`tokens.css · ${designCount(card.face.tokenCount, 'token')}`}</Badge>
+            </Row>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value="Every new session in this Project starts with it, for everyone here and every agent. Sessions already running keep the version they started with."
+            />
+            <Row gap="small" wrap>
+              <Button
+                title="Open preview"
+                variant="secondary"
+                size="small"
+                onPress={() => onPreview(card.artifactId)}
+                testID="design.project.preview"
+              />
+              {refreshable ? (
+                <Button
+                  title="Refresh from repo"
+                  variant="plain"
+                  size="small"
+                  icon={<Icon name="refresh" size="small" />}
+                  busy={refresh.state === 'reading'}
+                  disabled={refresh.state === 'reading'}
+                  onPress={() => onRefresh(card)}
+                  testID="design.project.refresh"
+                />
+              ) : (
+                <Button
+                  title="Re-extract"
+                  variant="plain"
+                  size="small"
+                  onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
+                  testID="design.project.reextract"
+                />
+              )}
+              <Button
+                title="Change"
+                variant="plain"
+                size="small"
+                onPress={() => onFlow('registry')}
+                testID="design.project.change"
+              />
+            </Row>
+            {refreshNote ? (
+              <Text
+                variant="meta"
+                tone={refreshNote.tone}
+                value={refreshNote.text}
+                testID="design.project.refresh.note"
+              />
+            ) : null}
+          </Stack>
+        }
+      />
+    );
+  }
+  return (
+    <ItemGroup
+      title="Design system"
+      description="Sessions in this Project design with it."
+      {...(actions ? { action: actions } : {})}
+    >
+      {body}
+    </ItemGroup>
+  );
+}
+
+function BreakpointsSection({
+  project,
+  preferences,
+  canEdit,
+  message,
+  onChange,
+  onAlwaysInclude,
+}: Readonly<{
+  project: readonly number[] | undefined;
+  preferences: Preferences;
+  canEdit: boolean;
+  message?: string;
+  onChange(next: readonly number[]): void;
+  onAlwaysInclude(next: boolean): void;
+}>) {
+  const [draft, setDraft] = useState('');
+  const view = resolveBreakpointView({
+    project: project ? [...project] : undefined,
+    account: preferences.breakpoints ? [...preferences.breakpoints] : undefined,
+    alwaysIncludePersonal: preferences.alwaysIncludePersonalBreakpoints,
+  });
+  const projectWidths = view.chips
+    .filter((chip) => !chip.personal)
+    .map((chip) => chip.width);
+  const personal =
+    preferences.breakpoints?.filter(
+      (width) => !projectWidths.includes(width),
+    ) ?? [];
+  const add = () => {
+    const width = Number(draft);
+    if (Number.isInteger(width) && width > 0)
+      onChange([...new Set([...projectWidths, width])].sort((a, b) => b - a));
+    setDraft('');
+  };
+  return (
+    <ItemGroup
+      title="Default breakpoints"
+      description={BREAKPOINT_LEVEL_NOTE[view.level]}
+    >
+      {view.chips.map((chip) => (
+        <Item
+          key={`${chip.width}-${chip.personal}`}
+          icon={<DesignDeviceGlyph width={chip.width} testID={`design.project.breakpoint.${chip.width}`} />}
+          title={`${chip.width}`}
+          identifier
+          subtitle={chip.personal ? `${chip.label} · yours` : chip.label}
+          {...(canEdit && !chip.personal && projectWidths.length > 1
+            ? {
+                accessory: (
+                  <Button
+                    accessibilityLabel={`Remove ${chip.width}`}
+                    variant="plain"
+                    size="small"
+                    icon={<Icon name="close" size="small" />}
+                    onPress={() =>
+                      onChange(
+                        projectWidths.filter((width) => width !== chip.width),
+                      )
+                    }
+                  />
+                ),
+              }
+            : {})}
+        />
+      ))}
+      {canEdit ? (
+        <Item
+          title="Add a width"
+          accessoryBelow
+          accessory={
+            <Row gap="small" align="center">
+              <Stack grow>
+                <TextField
+                  presentation="field"
+                  label="Width in pixels"
+                  placeholder="Width"
+                  keyboardType="numeric"
+                  value={draft}
+                  onChange={(value) => setDraft(value.replace(/[^0-9]/gu, ''))}
+                  testID="design.project.breakpoint.width"
+                />
+              </Stack>
+              <Button
+                title="Add"
+                accessibilityLabel="Add a width"
+                variant="secondary"
+                size="small"
+                disabled={!draft}
+                onPress={add}
+                testID="design.project.breakpoint.add"
+              />
+            </Row>
+          }
+        />
+      ) : null}
+      {personal.length ? (
+        <Item
+          title="Always include my personal breakpoints"
+          subtitle={`Yours: ${personal.join(', ')}.`}
+          accessory={
+            <Toggle
+              label="Always include my personal breakpoints"
+              value={preferences.alwaysIncludePersonalBreakpoints === true}
+              onChange={onAlwaysInclude}
+              testID="design.project.breakpoint.include"
+            />
+          }
+        />
+      ) : null}
+      {message ? (
+        <Item
+          title={message}
+          tone="danger"
+          testID="design.project.breakpoint.message"
+        />
+      ) : null}
+    </ItemGroup>
+  );
+}
+
+/** A linked Work's row mark: its cover at row size, or the Work glyph while the cover is read (or cannot be drawn). */
+function WorkMark(props: Readonly<{ id: string; cover: DesignCover | undefined }>) {
+  if (props.cover?.kind !== 'work') return <Icon name="edit" />;
+  return (
+    <Stack style={{ width: 56, height: 40, borderRadius: 6, overflow: 'hidden' }}>
+      <DesignWorkCoverView cover={props.cover.cover} aspect={1.4} size="mini" testID={`design.project.work.${props.id}.cover`} />
+    </Stack>
+  );
+}
+
+function WorksSection({
+  works,
+  covers,
+  busy,
+  onOpen,
+  onCreate,
+  onMore,
+  onRetry,
+}: Readonly<{
+  works: WorksState;
+  covers: ReadonlyMap<string, DesignCover>;
+  busy: boolean;
+  onOpen(id: string): void;
+  onCreate(): void;
+  onMore(): void;
+  onRetry(): void;
+}>) {
+  return (
+    <ItemGroup
+      title="Account Works"
+      description="Made for this Project in Design."
+      action={
+        <Button
+          title="New work"
+          variant="secondary"
+          size="small"
+          icon={<Icon name="add" size="small" />}
+          busy={busy}
+          disabled={busy}
+          onPress={onCreate}
+          testID="design.project.newWork"
+        />
+      }
+    >
+      {works.rows.map((row) => {
+        const cover = covers.get(designCoverKey(row));
+        return (
+        <Item
+          key={row.id}
+          title={row.title}
+          subtitle={[
+            'Canvas',
+            cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
+            designDateLabel(row.updatedAt),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          icon={<WorkMark id={row.id} cover={cover} />}
+          showChevron
+          onPress={() => onOpen(row.id)}
+          testID={`design.project.work.${row.id}`}
+        />
+        );
+      })}
+      {works.state === 'ready' && !works.rows.length ? (
+        <EmptyState
+          layout="line"
+          title="No works yet"
+          description="Canvases and screens you make for this Project appear here."
+        />
+      ) : null}
+      {works.state === 'loading' && !works.rows.length ? (
+        <LoadingState title="Loading design works" layout="line" />
+      ) : null}
+      {works.state === 'failed' ? (
+        <ErrorState
+          layout="line"
+          title="Design works could not be listed"
+          description={works.message}
+          onRetry={onRetry}
+        />
+      ) : null}
+      {works.cursor && works.state === 'ready' ? (
+        <Item
+          title="Show more"
+          showChevron
+          onPress={onMore}
+          testID="design.project.more"
+        />
+      ) : null}
+    </ItemGroup>
+  );
+}
+
+export function ProjectDesignPage({
+  hostApi,
+  target,
+}: Readonly<{ hostApi: PluginUiHostApi; target: ProjectTarget }>) {
+  const accountScope = useSurfaceContext().accountScope;
+  const serverId = accountScope?.serverId;
+  const execute = useMemo(() => designExecute(hostApi), [hostApi]);
+  const project = useMemo(
+    () => designStudioProjectOf(target, serverId),
+    [target, serverId],
+  );
+  const launch: DesignStudioLaunch = useMemo(() => ({ project }), [project]);
+  const [source, setSource] = useState<ProjectSourceV1 | undefined>(
+    target.source?.serverId === serverId ? target.source?.source : undefined,
+  );
+  const [canManage, setCanManage] = useState(false);
+  const [preferences, setPreferences] = useState<Preferences>({});
+  const [breakpointMessage, setBreakpointMessage] = useState<string>();
+  const [system, setSystem] = useState<SystemState>({ state: 'loading' });
+  const [works, setWorks] = useState<WorksState>({
+    rows: [],
+    state: 'loading',
+  });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
+  const covers = useDesignCovers(hostApi, works.rows);
+
+  const loadWorks = useCallback(
+    async (after?: string) => {
+      setWorks((current) => ({
+        ...current,
+        state: 'loading',
+        message: undefined,
+      }));
+      try {
+        const result = await listDesignArtifacts(
+          execute,
+          DESIGN_WORK_ARTIFACT_KIND_V1,
+          {
+            projectKey: project.projectKey,
+            ...(after ? { cursor: after } : {}),
+          },
+          { signal: new AbortController().signal },
+        );
+        const page = readDesignCatalogPage(
+          'work',
+          result,
+          'Design work could not be listed.',
+        );
+        setWorks((current) => ({
+          rows: after ? [...current.rows, ...page.rows] : page.rows,
+          state: 'ready',
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        }));
+      } catch (error) {
+        setWorks((current) => ({
+          ...current,
+          state: 'failed',
+          message: errorText(error, 'Design work could not be listed.'),
+        }));
+      }
+    },
+    [execute, project.projectKey],
+  );
+
+  const loadSystem = useCallback(
+    async (current: ProjectSourceV1 | undefined) => {
+      const attachment = current?.attachments?.find(
+        (entry) => entry.purpose === 'design_system',
+      );
+      if (!current || !attachment) {
+        setSystem({ state: 'none' });
+        return;
+      }
+      setSystem({ state: 'loading' });
+      try {
+        const { title, system: parsed } = await readDesignSystemDocument(
+          execute,
+          undefined,
+          attachment.ref.artifactId,
+          { projectSourceId: current.id },
+          { signal: new AbortController().signal },
+        );
+        setSystem({
+          state: 'ready',
+          card: {
+            artifactId: attachment.ref.artifactId,
+            title,
+            provenance: provenanceOf(parsed, project.name),
+            face: designSystemFace(parsed),
+            ...repoRevisionOf(parsed.provenance, project.checkout),
+          },
+        });
+      } catch (error) {
+        setSystem({
+          state: 'failed',
+          message: errorText(error, 'The design system could not be opened.'),
+        });
+      }
+    },
+    [execute, project.name, project.checkout],
+  );
+
+  const loadSource = useCallback(async () => {
+    if (!source) {
+      await loadSystem(undefined);
+      return;
+    }
+    try {
+      const read = (await hostApi.executeAction(
+        PROJECT_SOURCE_READ_ACTION_ID_V1,
+        { serverId: serverId ?? '', sourceId: source.id },
+      )) as {
+        ok?: boolean;
+        source?: ProjectSourceV1;
+        canManage?: boolean;
+      } | null;
+      const current = read?.ok && read.source ? read.source : source;
+      setSource(current);
+      setCanManage(read?.ok === true && read.canManage === true);
+      await loadSystem(current);
+    } catch {
+      await loadSystem(source);
+    }
+  }, [hostApi, loadSystem, serverId, source]);
+
+  useEffect(() => {
+    void hostApi.executeAction(DESIGN_ACTION_IDS.settings, {}).then(
+      (result) => {
+        const parsed = DesignPreferencesSchema.safeParse(
+          (result as { preferences?: unknown } | null)?.preferences,
+        );
+        if (parsed.success) setPreferences(parsed.data);
+      },
+      () => undefined,
+    );
+    void loadWorks();
+    void loadSource();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
+
+  const updateProjectBreakpoints = async (next: readonly number[]) => {
+    if (!source) return;
+    setBreakpointMessage(undefined);
+    try {
+      const result = (await hostApi.executeAction(
+        PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+        {
+          serverId: serverId ?? '',
+          sourceId: source.id,
+          expectedRevision: source.revision,
+          patch: { designBreakpoints: [...next] },
+        },
+      )) as { ok?: boolean; source?: ProjectSourceV1; error?: string } | null;
+      if (!result?.ok || !result.source) {
+        throw new Error(
+          result?.error === 'source_conflict'
+            ? 'This Project changed. Reload the page to edit its breakpoints.'
+            : 'The breakpoints could not be saved.',
+        );
+      }
+      setSource(result.source);
+    } catch (error) {
+      setBreakpointMessage(
+        errorText(error, 'The breakpoints could not be saved.'),
+      );
+    }
+  };
+  const setAlwaysInclude = async (next: boolean) => {
+    const previous = preferences;
+    setPreferences({ ...previous, alwaysIncludePersonalBreakpoints: next });
+    setBreakpointMessage(undefined);
+    try {
+      const result = await hostApi.executeAction(
+        DESIGN_ACTION_IDS.updateSettings,
+        { alwaysIncludePersonalBreakpoints: next },
+      );
+      const parsed = DesignPreferencesSchema.safeParse(
+        (result as { preferences?: unknown } | null)?.preferences,
+      );
+      if (parsed.success) setPreferences(parsed.data);
+    } catch (error) {
+      setPreferences(previous);
+      setBreakpointMessage(
+        errorText(error, 'Your Design preferences could not be saved.'),
+      );
+    }
+  };
+
+  const go = useCallback((subPath: string) => {
+    setNotice(undefined);
+    void openDesignStudio(hostApi, subPath, launch).catch((error) =>
+      setNotice(errorText(error, 'Design could not be opened.')),
+    );
+  }, [hostApi, launch]);
+  const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
+    go(designStudioRepoWorkPath(ref));
+  }, [go]);
+  // One read of the checkout through `sources/extract`: unchanged says so here; changed opens the Studio's repo flow, which
+  // owns blending, review and saving the new revision.
+  const refreshFromRepo = async (card: SystemCard) => {
+    if (!project.checkout || refresh.state === 'reading') return;
+    setRefresh({ state: 'reading' });
+    try {
+      const result = (await hostApi.executeAction(DESIGN_ACTION_IDS.extract, {
+        kind: 'repo',
+        checkout: { projectKey: project.projectKey, workspace: project.checkout },
+      })) as { evidence?: { revision?: unknown } } | null;
+      const revision = result?.evidence?.revision;
+      if (typeof revision !== 'string') throw new Error('The repo could not be read.');
+      if (revision === card.repoRevision) {
+        setRefresh({ state: 'current' });
+        return;
+      }
+      setRefresh({ state: 'idle' });
+      go(designStudioProjectPath('create-repo'));
+    } catch (error) {
+      setRefresh({ state: 'failed', message: errorText(error, 'The repo could not be read.') });
+    }
+  };
+  const createWork = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const created = await createAndOpenDesignWork(hostApi, launch);
+      if (created.kind === 'approval')
+        setNotice('Approve the request to finish creating your design.');
+    } catch (error) {
+      setNotice(errorText(error, 'Design work could not be created.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ScrollArea testID="design.project">
+      <Stack gap="large">
+        {notice ? (
+          <Text
+            variant="meta"
+            tone="danger"
+            value={notice}
+            testID="design.project.notice"
+          />
+        ) : null}
+        <SystemSection
+          system={system}
+          project={project}
+          hasRepo={project.checkout !== undefined}
+          refresh={refresh}
+          onFlow={(flow) => go(designStudioProjectPath(flow))}
+          onPreview={(id) => go(designStudioSystemPath(id))}
+          onRefresh={(card) => void refreshFromRepo(card)}
+          onRetry={() => void loadSystem(source)}
+        />
+        <BreakpointsSection
+          project={source?.designBreakpoints}
+          preferences={preferences}
+          canEdit={canManage && source !== undefined}
+          message={breakpointMessage}
+          onChange={(next) => void updateProjectBreakpoints(next)}
+          onAlwaysInclude={(next) => void setAlwaysInclude(next)}
+        />
+        <WorksSection
+          works={works}
+          covers={covers}
+          busy={busy}
+          onOpen={(id) => go(designStudioWorkPath(id))}
+          onCreate={() => void createWork()}
+          onMore={() => void loadWorks(works.cursor)}
+          onRetry={() => void loadWorks()}
+        />
+        {project.checkout ? (
+          <ProjectRepositoryDesigns
+            key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.checkout.serverId,
+              project.checkout.workspaceId, project.checkout.machineId, project.checkout.rootPath])}
+            hostApi={hostApi}
+            checkout={project.checkout}
+            onOpen={openRepoWork}
+          />
+        ) : null}
+      </Stack>
+    </ScrollArea>
+  );
+}
+
+export const renderSurface: RenderSurface = defineUiSurface(function ProjectDesignSurface({
+  hostApi,
+  surface,
+}) {
+  if (surface.target.kind !== 'project')
+    return <ErrorState kind="unavailable" title="Open Design from a Project" />;
+  return <ProjectDesignPage hostApi={hostApi} target={surface.target} />;
+});
+
+export default renderSurface;

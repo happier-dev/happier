@@ -1,6 +1,8 @@
+import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { constants } from 'node:os';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type {
   ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
@@ -11,10 +13,10 @@ import type {
 } from '@happier-dev/plugin-sdk/managed-services';
 import { PROVIDER_WIRE_PROTOCOL_LIMITS_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 
 import type { ResolvedManagedProviderRuntime } from '@/plugins/projection/registry/types';
+import { logger } from '@/ui/logger';
 
 import type {
   ProviderLaunchCleanup,
@@ -30,8 +32,7 @@ export type PublicManagedProviderRuntimeStartFailureCode =
   | 'managed_provider_start_failed'
   | 'managed_provider_result_invalid'
   | 'managed_provider_endpoint_access_unavailable'
-  | 'managed_provider_custody_adoption_failed'
-  | 'managed_provider_cleanup_failed';
+  | 'managed_provider_custody_adoption_failed';
 
 export type PublicManagedProviderRuntimeStartFailure = Readonly<{
   ok: false;
@@ -42,13 +43,16 @@ export type PublicManagedProviderRuntimeStartFailure = Readonly<{
 export type PublicManagedProviderRuntimeStartupFailure = Readonly<{
   phase: 'runtime_start';
   errorClass: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1>['errorClass'];
+  failureCause: ActionFailureCauseV1;
   errorCode?: string;
+  message?: string;
+  stderrLine?: string;
   exitCode?: number;
   signal?: string;
 }>;
 
 // Public ManagedServices translates supervisor failures into this host-owned
-// vocabulary. PluginError's arbitrary code/message/details are not log data.
+// vocabulary. Diagnostic prose passes through the native failure projection.
 const MANAGED_START_ERROR_CODES: ReadonlySet<string> = new Set([
   'plugin_managed_service_establishment_failed', 'plugin_managed_service_health_timeout',
   'plugin_managed_service_spec_invalid', 'plugin_managed_service_unavailable',
@@ -71,8 +75,14 @@ function readStartupFailure(error: unknown): PublicManagedProviderRuntimeStartup
     ? establishment : null;
   const exitCode = terminal && 'exitCode' in terminal ? terminal.exitCode : undefined;
   const signal = terminal && 'signal' in terminal ? terminal.signal : undefined;
+  const message = readNativeStartupFailureDetail(cause).providerErrorMessage;
+  const stderrLine = terminal && 'lastStderrLine' in terminal
+    ? readNativeStartupFailureDetail(terminal.lastStderrLine).providerErrorMessage : undefined;
   return Object.freeze({
     phase: 'runtime_start', errorClass: diagnostic.errorClass,
+    failureCause: normalizeActionExecutorThrownError(cause, 'providers.runtime_start').failureCause,
+    ...(message ? { message } : {}),
+    ...(stderrLine ? { stderrLine } : {}),
     ...(errorCode ? { errorCode } : {}),
     ...(typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
     ...(typeof signal === 'string' && Object.hasOwn(constants.signals, signal) ? { signal } : {}),
@@ -143,57 +153,30 @@ function readsCurrent(check: () => boolean): boolean {
   }
 }
 
-function sameRuntime(
-  left: ResolvedManagedProviderRuntime,
-  right: ResolvedManagedProviderRuntime | null,
-): boolean {
-  return right !== null
-    && right.runtime === left.runtime
-    && right.activationOccurrenceId === left.activationOccurrenceId
-    && pluginSourceCustodyV1Equal(right.sourceCustody, left.sourceCustody)
-    && readsCurrent(left.isCurrent)
-    && readsCurrent(right.isCurrent);
-}
-
-function hasExactRequestKeys(
-  value: object,
-  keys: readonly string[],
-): boolean {
-  const actual = Object.keys(value);
-  return actual.length === keys.length
-    && keys.every((key) => Object.hasOwn(value, key));
-}
-
-function readDataRecord(
-  value: unknown,
-  keys: readonly string[],
-): Readonly<Record<string, unknown>> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  try {
-    const record: Record<string, unknown> = {};
-    for (const key of keys) record[key] = Reflect.get(value, key);
-    return record;
-  } catch {
-    return null;
-  }
+function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Readonly<Record<string, unknown>>
+    : null;
 }
 
 function isManagedServiceHandle(value: unknown): value is ManagedServiceHandle {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return typeof Reflect.get(value, 'snapshot') === 'function'
-    && typeof Reflect.get(value, 'observe') === 'function'
-    && typeof Reflect.get(value, 'waitUntilHealthy') === 'function'
-    && typeof Reflect.get(value, 'request') === 'function'
-    && typeof Reflect.get(value, 'stop') === 'function'
-    && typeof Reflect.get(value, 'dispose') === 'function';
+  const handle = readRecord(value);
+  return !!handle
+    && typeof handle.snapshot === 'function'
+    && typeof handle.observe === 'function'
+    && typeof handle.waitUntilHealthy === 'function'
+    && typeof handle.request === 'function'
+    && typeof handle.stop === 'function'
+    && typeof handle.dispose === 'function';
 }
 
 function normalizeStartRequest(
   request: ManagedProviderStartRequest,
 ): ManagedProviderStartRequest | null {
-  if (!request || typeof request !== 'object' || Array.isArray(request)) return null;
-  const reason: unknown = Reflect.get(request, 'reason');
-  const rawEndpointTemplateIds: unknown = Reflect.get(request, 'endpointTemplateIds');
+  const record = readRecord(request);
+  if (!record) return null;
+  const reason = record.reason;
+  const rawEndpointTemplateIds = record.endpointTemplateIds;
   if (
     !Array.isArray(rawEndpointTemplateIds)
     || rawEndpointTemplateIds.length < 1
@@ -207,22 +190,10 @@ function normalizeStartRequest(
     ))
   ) return null;
   const endpointTemplateIds = Object.freeze([...rawEndpointTemplateIds]);
-  if (reason === 'explicitStartLocal') {
-    return hasExactRequestKeys(request, ['reason', 'endpointTemplateIds'])
-      ? Object.freeze({ reason, endpointTemplateIds })
-      : null;
-  }
+  if (reason === 'explicitStartLocal') return Object.freeze({ reason, endpointTemplateIds });
   if (reason !== 'catalogProbe' && reason !== 'sessionDemand') return null;
-  if (!hasExactRequestKeys(request, [
-    'reason',
-    'connectionId',
-    'connectionRevision',
-    'endpointTemplateIds',
-  ])) return null;
-  const connectionId = ProviderConnectionIdSchema.safeParse(
-    Reflect.get(request, 'connectionId'),
-  );
-  const connectionRevision: unknown = Reflect.get(request, 'connectionRevision');
+  const connectionId = ProviderConnectionIdSchema.safeParse(record.connectionId);
+  const connectionRevision = record.connectionRevision;
   if (
     !connectionId.success
     || typeof connectionRevision !== 'number'
@@ -278,24 +249,20 @@ function projectEndpointPaths(input: Readonly<{
   const projected: PublicManagedProviderEndpointPath[] = [];
   let previousRequestedIndex = -1;
   for (let index = 0; index < input.endpoints.length; index += 1) {
-    const value = readDataRecord(
-      input.endpoints[index],
-      ['endpointTemplateId', 'endpoint'],
-    );
+    const value = readRecord(input.endpoints[index]);
     if (!value) return null;
     const endpointTemplateId = value.endpointTemplateId;
     if (typeof endpointTemplateId !== 'string') return null;
     const requestedIndex = input.endpointTemplateIds.indexOf(endpointTemplateId);
     if (requestedIndex <= previousRequestedIndex) return null;
     previousRequestedIndex = requestedIndex;
-    const endpoint = readDataRecord(value.endpoint, ['kind', 'path']);
+    const endpoint = readRecord(value.endpoint);
     if (!endpoint) return null;
     const servicePath = endpoint.path;
     if (
       endpoint.kind !== 'servicePath'
       || typeof servicePath !== 'string'
       || servicePath.length < 1
-      || servicePath.length > 2_048
       || servicePath !== servicePath.trim()
       || !servicePath.startsWith('/')
       || servicePath.includes('?')
@@ -326,39 +293,21 @@ function matchesExactAdoptedPublicOutcome(input: Readonly<{
   serviceId: string;
   endpoints: readonly PublicManagedProviderEndpointPath[];
 }>): boolean {
+  const outcome = readRecord(input.outcome);
+  if (!outcome || outcome.serviceId !== input.serviceId) return false;
+  const { endpointTemplateIds, endpoints } = outcome;
   if (
-    !input.outcome
-    || typeof input.outcome !== 'object'
-    || Array.isArray(input.outcome)
+    !Array.isArray(endpointTemplateIds)
+    || !Array.isArray(endpoints)
+    || endpointTemplateIds.length !== input.endpoints.length
+    || endpoints.length !== input.endpoints.length
   ) return false;
-  try {
-    if (Reflect.get(input.outcome, 'serviceId') !== input.serviceId) {
-      return false;
-    }
-    const endpointTemplateIds = Reflect.get(
-      input.outcome,
-      'endpointTemplateIds',
-    );
-    const endpoints = Reflect.get(input.outcome, 'endpoints');
-    if (
-      !Array.isArray(endpointTemplateIds)
-      || !Array.isArray(endpoints)
-      || endpointTemplateIds.length !== input.endpoints.length
-      || endpoints.length !== input.endpoints.length
-    ) return false;
-    return input.endpoints.every((expected, index) => {
-      const actual = endpoints[index];
-      return endpointTemplateIds[index] === expected.endpointTemplateId
-        && !!actual
-        && typeof actual === 'object'
-        && !Array.isArray(actual)
-        && Reflect.get(actual, 'endpointTemplateId')
-          === expected.endpointTemplateId
-        && Reflect.get(actual, 'servicePath') === expected.servicePath;
-    });
-  } catch {
-    return false;
-  }
+  return input.endpoints.every((expected, index) => {
+    const actual = readRecord(endpoints[index]);
+    return endpointTemplateIds[index] === expected.endpointTemplateId
+      && actual?.endpointTemplateId === expected.endpointTemplateId
+      && actual.servicePath === expected.servicePath;
+  });
 }
 
 async function revalidate(
@@ -370,15 +319,11 @@ async function revalidate(
 ): Promise<'current' | 'aborted' | 'changed'> {
   if (input.signal.aborted) return 'aborted';
   if (!readsCurrent(input.isAuthorizationCurrent)) return 'changed';
-  try {
-    const current = await input.revalidateAuthorization();
-    if (input.signal.aborted) return 'aborted';
-    return current && readsCurrent(input.isAuthorizationCurrent)
-      ? 'current'
-      : 'changed';
-  } catch {
-    return input.signal.aborted ? 'aborted' : 'changed';
-  }
+  const current = await input.revalidateAuthorization();
+  if (input.signal.aborted) return 'aborted';
+  return current && readsCurrent(input.isAuthorizationCurrent)
+    ? 'current'
+    : 'changed';
 }
 
 function revalidationFailureCode(
@@ -413,14 +358,15 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     retireInvocation?.();
     try {
       await input.launchResourceScope.release();
-      return Object.freeze({ ok: false, code, ...(startupFailure ? { startupFailure } : {}) });
-    } catch {
-      return Object.freeze({
-        ok: false,
-        code: 'managed_provider_cleanup_failed',
-        ...(startupFailure ? { startupFailure } : {}),
-      });
+    } catch (error) {
+      const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+      try {
+        logger.warnLocalFile('[Provider] Managed runtime rollback failed', { startFailureCode: code, errorClass, errorCode });
+      } catch {
+        // The startup result survives a failure to write its diagnostics.
+      }
     }
+    return Object.freeze({ ok: false, code, ...(startupFailure ? { startupFailure } : {}) });
   };
 
   let request: ManagedProviderStartRequest | null = null;
@@ -456,8 +402,8 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
       pluginId: input.identity.pluginId,
       localId: input.identity.localId,
     }));
-  } catch {
-    acquired = null;
+  } catch (error) {
+    return await fail(input.signal.aborted ? 'managed_provider_start_aborted' : 'managed_provider_runtime_unavailable', readStartupFailure(error));
   }
   if (input.signal.aborted) {
     return await fail('managed_provider_start_aborted');
@@ -465,9 +411,15 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
   if (!acquired || !readsCurrent(acquired.isCurrent)) {
     return await fail('managed_provider_runtime_unavailable');
   }
-  const initialAuthorization = await revalidate(input);
-  if (initialAuthorization !== 'current') {
-    return await fail(revalidationFailureCode(initialAuthorization));
+  // Admit this finite start once, before the effect. Runtime identity and local
+  // cancellation remain current; later operations receive their own admission.
+  try {
+    const initialAuthorization = await revalidate(input);
+    if (initialAuthorization !== 'current') {
+      return await fail(revalidationFailureCode(initialAuthorization));
+    }
+  } catch (error) {
+    return await fail(input.signal.aborted ? 'managed_provider_start_aborted' : 'managed_provider_authorization_changed', readStartupFailure(error));
   }
 
   let endpoint: Awaited<ReturnType<typeof acquired.runtime.start>>;
@@ -492,14 +444,15 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
   let endpoints: readonly PublicManagedProviderEndpointPath[] | null;
   let custodyProvedUnadoptedCleanup = false;
   try {
-    if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint)) {
+    const result = readRecord(endpoint);
+    if (!result) {
       return await fail(
         input.signal.aborted
           ? 'managed_provider_start_aborted'
           : 'managed_provider_result_invalid',
       );
     }
-    const candidateService = Reflect.get(endpoint, 'service');
+    const candidateService = result.service;
     if (!isManagedServiceHandle(candidateService)) {
       return await fail(
         input.signal.aborted
@@ -526,43 +479,29 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     }
     endpoints = projectEndpointPaths({
       service,
-      endpoints: Reflect.get(endpoint, 'endpoints'),
+      endpoints: result.endpoints,
       endpointTemplateIds: request.endpointTemplateIds,
     });
-  } catch {
+  } catch (error) {
     return await fail(
       input.signal.aborted
         ? 'managed_provider_start_aborted'
         : 'managed_provider_result_invalid',
+      readStartupFailure(error),
     );
   }
   if (!endpoints) return await fail('managed_provider_result_invalid');
-
-  let settledRuntime: ResolvedManagedProviderRuntime | null;
-  try {
-    settledRuntime = await input.acquireRuntime(Object.freeze({
-      pluginId: input.identity.pluginId,
-      localId: input.identity.localId,
-    }));
-  } catch {
-    settledRuntime = null;
-  }
-  if (input.signal.aborted) {
-    return await fail('managed_provider_start_aborted');
-  }
-  if (!sameRuntime(acquired, settledRuntime)) {
-    return await fail('managed_provider_authorization_changed');
-  }
-  const settledAuthorization = await revalidate(input);
-  if (settledAuthorization !== 'current') {
-    return await fail(revalidationFailureCode(settledAuthorization));
-  }
 
   const isRuntimeCurrent = (): boolean => (
     !invocationAbort.signal.aborted
     && readsCurrent(input.isAuthorizationCurrent)
     && readsCurrent(acquired.isCurrent)
   );
+  // The admitted start keeps its admission; only the local liveness of the
+  // acquired runtime and Account custody (the "still active" read) is consulted.
+  if (!isRuntimeCurrent()) {
+    return await fail(input.signal.aborted ? 'managed_provider_start_aborted' : 'managed_provider_authorization_changed');
+  }
   let projection: PublicManagedProviderEndpointAccessProjection<TAccess> | null;
   try {
     projection = await input.custody.projectEndpointAccess({
@@ -571,8 +510,8 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
       signal: invocationAbort.signal,
       isCurrent: isRuntimeCurrent,
     });
-  } catch {
-    projection = null;
+  } catch (error) {
+    return await fail(input.signal.aborted ? 'managed_provider_start_aborted' : 'managed_provider_endpoint_access_unavailable', readStartupFailure(error));
   }
   if (!projection) {
     return await fail(
@@ -593,18 +532,6 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
         : 'managed_provider_authorization_changed',
     );
   }
-  const projectedAuthorization = await revalidate(input);
-  if (projectedAuthorization !== 'current') {
-    return await fail(revalidationFailureCode(projectedAuthorization));
-  }
-  if (!isCurrent()) {
-    return await fail(
-      input.signal.aborted
-        ? 'managed_provider_start_aborted'
-        : 'managed_provider_authorization_changed',
-    );
-  }
-
   if (request.reason === 'sessionDemand' && input.custody.lifetime !== 'sharedConsumer') {
     const adoptService = input.custody.adoptService;
     if (!adoptService) {
@@ -612,7 +539,7 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     }
     try {
       await adoptService(service.snapshot().id);
-    } catch {
+    } catch (error) {
       const readAdoptedPublicOutcome =
         input.custody.readAdoptedPublicOutcome;
       let adoptedPublicOutcome: unknown = undefined;
@@ -636,7 +563,7 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
         custodyProvedUnadoptedCleanup =
           adoptionOutcomeReadCompleted
           && adoptedPublicOutcome === null;
-        return await fail('managed_provider_custody_adoption_failed');
+        return await fail('managed_provider_custody_adoption_failed', readStartupFailure(error));
       }
     }
   }

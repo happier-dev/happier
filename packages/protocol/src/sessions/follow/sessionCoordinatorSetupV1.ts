@@ -38,7 +38,7 @@ function isHomeWide(filter: SessionListFilterV1, serverId: string): boolean {
   // every other field, including future restrictions, in the comparison.
   const effective = { ...filter,
     projects: filter.projects && (filter.projects.include.length > 0 || filter.projects.exclude.length > 0) ? filter.projects : undefined,
-    statuses: filter.statuses?.length ? filter.statuses : undefined,
+    statuses: filter.statuses && (filter.statuses.include.length > 0 || filter.statuses.exclude.length > 0) ? filter.statuses : undefined,
   };
   return sameStrictJsonValue(projectNativeJsonValueForTransport(effective), baseline);
 }
@@ -90,7 +90,7 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
     roleId: input.settings.coordinationCoordinatorRoleId,
     answersWorkerQuestions: input.settings.coordinationCoordinatorAnswersWorkerQuestions,
     keepPreference: input.settings.coordinationCoordinatorKeep,
-    keep: resolveCoordinatorKeepDefault(input.settings.coordinationCoordinatorKeep, input.scope),
+    keep: resolveCoordinatorKeepDefault(input.settings.coordinationCoordinatorKeep),
     ruleSuggestions,
     managedBySessionId: suggestManager(serverId, input.sessionId, input.ruleCensus),
   };

@@ -1,30 +1,32 @@
 import * as React from 'react';
-import { getPreferredLanguage } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 
 import {
+    getMachineContributionRegistryProjectionAuthorityRevision,
     getMachineContributionRegistryProjectionRevision,
     subscribeMachineContributionRegistryProjectionInvalidation,
     type MachineContributionRegistryProjectionFailureReason,
 } from '@/sync/ops/machineContributionRegistryProjection';
-import {
-    captureActiveServerAccountScopeLifetime,
-    type ActiveServerAccountScopeLifetime,
-} from '@/sync/domains/scope/activeServerAccountScope';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
 import {
     loadDaemonMergedProjectionCacheEntry,
     readCachedDaemonMergedProjectionCacheEntry,
     readReusableDaemonMergedProjectionCacheEntry,
+    readObservedDaemonMergedProjectionCacheEntry,
     subscribeDaemonMergedProjectionSummary,
     captureDaemonMergedProjectionReader,
     type DaemonMergedProjectionInputs,
     type DaemonMergedProjectionSummary,
+    type DaemonProjectionSectionDemand,
 } from './loadDaemonMergedProjectionInputs';
 
 /**
@@ -49,8 +51,10 @@ function normalizeKeyPart(value: string | null | undefined): string {
 export function useDaemonMergedProjectionSummary(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
+    gate?: ActiveSignal;
 }>): DaemonMergedProjectionSummary {
     useSetting('preferredLanguage');
+    const gate = params.gate ?? ALWAYS_ACTIVE;
     const machineId = normalizeKeyPart(params.machineId);
     const serverId = normalizeKeyPart(params.serverId);
     const active = useActiveServerSnapshot(!serverId);
@@ -58,7 +62,7 @@ export function useDaemonMergedProjectionSummary(params: Readonly<{
     const profilesGeneration = useServerProfilesGeneration();
     const reader = React.useMemo(() => captureDaemonMergedProjectionReader({ machineId, serverId: effectiveServerId }),
         [effectiveServerId, machineId, profilesGeneration]);
-    return React.useSyncExternalStore(reader.subscribeSummary, reader.readSummary, reader.readSummary);
+    return useActiveGatedExternalStore(gate, reader.subscribeSummary, reader.readSummary);
 }
 
 export function useDaemonMergedProjectionInputs(params: Readonly<{
@@ -67,7 +71,11 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
     enabled?: boolean;
-    staleMs?: number;
+    /**
+     * Explicit fresh demand only (`0`): re-read on mount. Mounted readers never
+     * impose an age boundary; the Machine projection revision owns currentness.
+     */
+    staleMs?: 0;
     refreshKey?: unknown;
     /**
      * Keeps the last projection available as stale metadata while a route-driven scope
@@ -79,26 +87,38 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
      * that should not start daemon work). Defaults to loading when stale or missing.
      */
     load?: boolean;
+    /**
+     * Required: the sections this reader's fields read, or `'complete'` for a
+     * reader that presents the whole catalogue. Base facts and installed
+     * packages always load (`demandedDaemonProjectionSections`).
+     */
+    sections: DaemonProjectionSectionDemand;
+    /**
+     * `false`: a demand-only caller that reads nothing back. It acquires and re-asks exactly the same,
+     * but the cache's answers (other readers' included) do not re-render it.
+     */
+    observe?: boolean;
 }>): DaemonMergedProjectionInputsState {
-    // Settings updates also arrive remotely; subscribe only to the language field.
-    useSetting('preferredLanguage');
-    const locale = getPreferredLanguage();
+    const sectionsKey = params.sections === 'complete' ? null : params.sections.join('\0');
+    const sections = React.useMemo(() => sectionsKey === null ? undefined : sectionsKey === '' ? [] : sectionsKey.split('\0'), [sectionsKey]);
+    const stateSectionsKeyRef = React.useRef(sectionsKey);
     const enabled = params.enabled !== false;
     const machineId = normalizeKeyPart(params.machineId);
     const serverId = normalizeKeyPart(params.serverId);
-    const staleMs = typeof params.staleMs === 'number' && Number.isFinite(params.staleMs) && params.staleMs >= 0
-        ? Math.max(0, Math.floor(params.staleMs))
-        : 60_000;
-    const routedBindings = useServerCredentialAccountScopeBindings(
-        params.accountLifetime === undefined && serverId ? [serverId] : [],
+    const staleMs = params.staleMs;
+    const hasProjectionScope = enabled && Boolean(machineId);
+    const locale = usePreferredLanguage(hasProjectionScope);
+    const routedStates = useServerCredentialAccountScopeStates(
+        params.accountLifetime === undefined && hasProjectionScope && serverId ? [serverId] : [],
     );
     // A routed projection uses that Home's credential-bound lifetime, even
     // while another Home is focused. The binding is itself the lifetime.
-    const routedAccountLifetime: ActiveServerAccountScopeLifetime | null = routedBindings.values().next().value ?? null;
+    const routedState = routedStates.values().next().value;
+    const routedAccountLifetime: ActiveServerAccountScopeLifetime | null = routedState?.binding ?? null;
+    const activeAccountLifetime = useActiveServerAccountScopeLifetime(hasProjectionScope && params.accountLifetime === undefined && !serverId);
     const accountLifetime = params.accountLifetime !== undefined ? params.accountLifetime : serverId
         ? routedAccountLifetime
-        : captureActiveServerAccountScopeLifetime();
-    const hasProjectionScope = enabled && Boolean(machineId);
+        : activeAccountLifetime;
     const projectionScope = React.useMemo(() => (
         enabled && machineId
             ? { machineId, serverId: serverId || null }
@@ -122,12 +142,14 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
 
     const refreshKeyRef = React.useRef(params.refreshKey);
     const projectionRevisionRef = React.useRef(projectionRevision);
+    const authorityRevisionRef = React.useRef(machineId ? getMachineContributionRegistryProjectionAuthorityRevision({ machineId, serverId: serverId || null }) : 0);
     const localeRef = React.useRef(locale);
     const machineIdRef = React.useRef(machineId);
     const serverIdRef = React.useRef(serverId);
     const hasProjectionScopeRef = React.useRef(hasProjectionScope);
 
-    const [state, setState] = React.useState<DaemonMergedProjectionInputsState>(() => {
+    const observes = params.observe !== false;
+    const [state, replaceObservedState] = React.useState<DaemonMergedProjectionInputsState>(() => {
         if (!hasProjectionScope) {
             return { phase: 'idle', inputs: null };
         }
@@ -139,9 +161,10 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             serverId: serverId || null,
             accountLifetime,
             staleMs,
+            sections,
         });
         if (!cached) {
-            const stale = readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId: serverId || null });
+            const stale = readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId: serverId || null, sections });
             return { phase: 'loading', inputs: stale?.kind === 'ready' || stale?.kind === 'error' ? stale.inputs ?? null : null };
         }
         if (cached.kind === 'ready') {
@@ -149,50 +172,68 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         }
         return { phase: cached.kind, inputs: null };
     });
+    const replaceState = React.useCallback((update: React.SetStateAction<DaemonMergedProjectionInputsState>) => {
+        if (observes) replaceObservedState(update);
+    }, [observes]);
+    // Cache observation and this reader's own load can deliver the same answer.
+    // Keep one publication boundary for both, including warm cached demand.
+    const setState = React.useCallback((update: React.SetStateAction<DaemonMergedProjectionInputsState>) => {
+        replaceState(previous => {
+            const next = typeof update === 'function' ? update(previous) : update;
+            return previous.phase === next.phase && previous.inputs === next.inputs
+                && previous.failureReason === next.failureReason ? previous : next;
+        });
+    }, [replaceState]);
     // A response is never visible under a successor Account. The effect below
     // publishes the new Account's state; this render-time fence prevents one
     // stale render before that effect has run.
     const stateAccountLifetimeRef = React.useRef<ActiveServerAccountScopeLifetime | null>(accountLifetime);
 
     const readObservedCacheState = React.useCallback((): DaemonMergedProjectionInputsState | null => {
-        const reusable = readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId, accountLifetime, staleMs });
+        const reusable = readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId, accountLifetime, staleMs, sections });
         if (reusable?.kind === 'ready') return { phase: 'ready', inputs: reusable.inputs };
         if (reusable?.kind === 'unsupported') return { phase: 'unsupported', inputs: null };
-        const cached = readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId });
+        const cached = readObservedDaemonMergedProjectionCacheEntry({ machineId, serverId, accountLifetime, sections });
         // A failed read is observable state, never an answer that suppresses
         // renewed demand. All mounted readers must withdraw its old authority.
-        if (cached?.kind === 'error'
-            && cached.projectionRevision === getMachineContributionRegistryProjectionRevision({ machineId, serverId })
-            && cached.locale === getPreferredLanguage()
-            && accountLifetime?.isCurrent()
-            && areServerAccountScopesEqual(cached.accountScope, accountLifetime.scope)
-            && cached.accountCurrentness?.isCurrent() !== false) {
+        if (cached?.kind === 'error') {
             return { phase: 'error', inputs: cached.inputs ?? null, failureReason: cached.reason };
         }
         return null;
-    }, [accountLifetime, machineId, serverId, staleMs]);
+    }, [accountLifetime, machineId, serverId, staleMs, sections]);
 
     React.useEffect(() => {
-        if (!hasProjectionScope || !accountLifetime) return;
+        if (!observes || !hasProjectionScope || !accountLifetime) return;
         // App-shell and detail readers publish through this same cache. A
         // mounted reader must observe their answers even when it owns no RPC.
         return subscribeDaemonMergedProjectionSummary({ machineId, serverId }, () => {
             const observed = readObservedCacheState();
             if (!observed) return;
             stateAccountLifetimeRef.current = accountLifetime;
-            setState((previous) => previous.phase === observed.phase
-                && previous.inputs === observed.inputs && previous.failureReason === observed.failureReason
-                ? previous : observed);
+            setState(observed);
         });
-    }, [accountLifetime, hasProjectionScope, machineId, readObservedCacheState, serverId]);
+    }, [accountLifetime, hasProjectionScope, machineId, observes, readObservedCacheState, serverId, setState]);
 
     React.useEffect(() => {
-        const forceReload = refreshKeyRef.current !== params.refreshKey
-            || projectionRevisionRef.current !== projectionRevision
-            || localeRef.current !== locale;
+        const refreshRequested = refreshKeyRef.current !== params.refreshKey;
+        const authorityRevision = machineId ? getMachineContributionRegistryProjectionAuthorityRevision({ machineId, serverId: serverId || null }) : 0;
+        // Revalidating a held answer under the same authority, locale and explicit refresh
+        // (a content refresh or an aged answer) keeps it; an authority change withdraws it.
+        const sameAuthority = !refreshRequested && localeRef.current === locale
+            && authorityRevisionRef.current === authorityRevision;
+        authorityRevisionRef.current = authorityRevision;
+        const forceReload = refreshRequested || localeRef.current !== locale;
+        const scopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
+            || machineIdRef.current !== machineId
+            || serverIdRef.current !== serverId
+            || stateSectionsKeyRef.current !== sectionsKey;
+        stateSectionsKeyRef.current = sectionsKey;
         const previousMachineId = machineIdRef.current;
         const previousServerId = serverIdRef.current;
         const accountLifetimeChanged = stateAccountLifetimeRef.current !== accountLifetime;
+        // A changed scope must settle the render-time fence even when its
+        // cached payload is shared with the previous scope.
+        const publishState = scopeChanged || accountLifetimeChanged ? replaceState : setState;
         refreshKeyRef.current = params.refreshKey;
         projectionRevisionRef.current = projectionRevision;
         localeRef.current = locale;
@@ -201,10 +242,13 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         hasProjectionScopeRef.current = hasProjectionScope;
         if (!hasProjectionScope || !machineId) {
             stateAccountLifetimeRef.current = accountLifetime;
-            setState({ phase: 'idle', inputs: null });
+            publishState({ phase: 'idle', inputs: null });
             return;
         }
         if (!accountLifetime) {
+            if (refreshRequested && serverId && routedState?.resolution.kind === 'unavailable') {
+                retryServerCredentialAccountScope(serverId);
+            }
             const previousStateServerId = stateAccountLifetimeRef.current?.scope.serverId;
             const retainRouteMetadata = params.retainInputsAcrossScopeChange === true
                 && Boolean(serverId && (
@@ -214,42 +258,53 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             // A route replacement may keep inert catalog labels while its Home
             // binds. A missing binding on the same Home withdraws Account data.
             stateAccountLifetimeRef.current = accountLifetime;
-            setState((previous) => ({
-                phase: 'loading',
-                inputs: retainRouteMetadata ? previous.inputs : null,
-            }));
+            if (routedState && routedState.resolution.kind !== 'resolving') {
+                publishState({
+                    phase: 'error', inputs: null,
+                    failureReason: routedState.resolution.kind === 'signed_out'
+                        ? 'authentication-required' : 'authentication-unavailable',
+                });
+            } else {
+                publishState(previous => ({ phase: 'loading', inputs: retainRouteMetadata ? previous.inputs : null }));
+            }
             return;
         }
 
         const cached = readCachedDaemonMergedProjectionCacheEntry({
             machineId,
             serverId: serverId || null,
+            sections,
         });
         const reusable = readReusableDaemonMergedProjectionCacheEntry({
             machineId,
             serverId: serverId || null,
             accountLifetime,
             staleMs,
+            sections,
         });
         if (params.load === false) {
             stateAccountLifetimeRef.current = accountLifetime;
-            setState(readObservedCacheState()
+            publishState(readObservedCacheState()
                 ?? { phase: 'idle', inputs: cached?.kind === 'ready' || cached?.kind === 'error' ? cached.inputs ?? null : null });
             return;
         }
         if (cached) {
             stateAccountLifetimeRef.current = accountLifetime;
-            if (forceReload || !reusable) {
-                setState({
+            if ((forceReload || !reusable) && cached.kind === 'ready' && sameAuthority && !scopeChanged && !accountLifetimeChanged) {
+                // Keep only the ready answer this reader already holds for this Account and scope.
+                const revalidating: DaemonMergedProjectionInputsState = { phase: 'loading', inputs: cached.inputs };
+                publishState(previous => previous.phase === 'ready' ? previous : revalidating);
+            } else if (forceReload || !reusable) {
+                publishState({
                     phase: 'loading',
                     inputs: cached.kind === 'ready' || cached.kind === 'error'
                         ? (cached.inputs ?? null)
                         : null,
                 });
             } else if (cached.kind === 'ready') {
-                setState({ phase: 'ready', inputs: cached.inputs });
+                publishState({ phase: 'ready', inputs: cached.inputs });
             } else {
-                setState({ phase: cached.kind, inputs: null });
+                publishState({ phase: cached.kind, inputs: null });
             }
             // `unsupported` is a real daemon answer and keeps the freshness gate;
             // a cached failure never suppresses revalidation.
@@ -258,7 +313,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             }
         } else {
             stateAccountLifetimeRef.current = accountLifetime;
-            setState((previous) => ({
+            publishState((previous) => ({
                 phase: 'loading',
                 inputs: params.retainInputsAcrossScopeChange === true
                     || (!accountLifetimeChanged
@@ -274,27 +329,37 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
             try {
                 const entry = await loadDaemonMergedProjectionCacheEntry({
                     machineId,
+                    sections: sections ?? 'complete',
+                    reuseFreshReady: !forceReload && readReusableDaemonMergedProjectionCacheEntry({
+                        machineId, serverId: serverId || null, accountLifetime, staleMs, sections: [],
+                    }) !== null,
                     serverId: serverId || null,
                     ...(accountLifetime ? { accountLifetime } : {}),
                     signal: abort.signal,
                 });
-                if (!alive || !entry) return;
+                if (!alive || !accountLifetime.isCurrent()) return;
                 stateAccountLifetimeRef.current = accountLifetime;
-                if (entry.kind === 'ready') {
-                    setState({ phase: 'ready', inputs: entry.inputs });
+                if (!entry) {
+                    // The shared read may be interrupted while this reader is still mounted.
+                    // Settle its pending UI while preserving any ready answer already observed.
+                    publishState(previous => previous.phase === 'ready' ? previous : {
+                        phase: 'error', inputs: previous.inputs, failureReason: 'aborted',
+                    });
+                } else if (entry.kind === 'ready') {
+                    publishState({ phase: 'ready', inputs: entry.inputs });
                 } else if (entry.kind === 'error') {
-                    setState((previous) => ({
+                    publishState((previous) => ({
                         phase: 'error',
                         inputs: entry.inputs ?? previous.inputs,
                         failureReason: entry.reason,
                     }));
                 } else {
-                    setState({ phase: entry.kind, inputs: null });
+                    publishState({ phase: entry.kind, inputs: null });
                 }
             } catch {
                 if (!alive) return;
                 stateAccountLifetimeRef.current = accountLifetime;
-                setState((previous) => ({
+                publishState((previous) => ({
                     phase: 'error',
                     inputs: previous.inputs,
                 }));
@@ -310,6 +375,9 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         hasProjectionScope,
         locale,
         machineId,
+        replaceState,
+        setState,
+        routedState?.resolution.kind,
         params.load,
         params.refreshKey,
         params.retainInputsAcrossScopeChange,
@@ -317,6 +385,8 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         readObservedCacheState,
         serverId,
         staleMs,
+        sections,
+        sectionsKey,
     ]);
 
     if (hasProjectionScope && stateAccountLifetimeRef.current !== accountLifetime) {
@@ -330,7 +400,8 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     // consumer cannot start work for B with A's still-ready projection.
     const scopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
         || machineIdRef.current !== machineId
-        || serverIdRef.current !== serverId;
+        || serverIdRef.current !== serverId
+        || stateSectionsKeyRef.current !== sectionsKey;
     if (scopeChanged) {
         return {
             phase: 'loading',
@@ -339,7 +410,8 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     }
     if (
         refreshKeyRef.current !== params.refreshKey
-        || projectionRevisionRef.current !== projectionRevision
+        || (projectionRevisionRef.current !== projectionRevision && authorityRevisionRef.current !== (machineId
+            ? getMachineContributionRegistryProjectionAuthorityRevision({ machineId, serverId: serverId || null }) : 0))
         || localeRef.current !== locale
     ) {
         return { phase: 'loading', inputs: state.inputs };

@@ -1,18 +1,31 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import type { View } from 'react-native';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { AutomationDefinitionDetailsRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import {
+    createWorkflowAutomationHttpBoundary,
+    createWorkflowAutomationTriggerDetailFixture,
+} from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 // HTTP, credentials, native rendering and Metro loading are external boundaries.
 // Account currentness, the Action front door, trigger reads and rendering stay real.
 installDisconnectedServerSocketBoundary();
 // Runtime consumers load after the boundary so they bind the disconnected socket.
-const { AccountTriggersSection } = await import('./AccountTriggersSection');
+const { AccountTriggersSection, NewAccountTriggerPopover } = await import('./AccountTriggersSection');
 const { ScheduledWorkflowSection } = await import('./ScheduledWorkflowSection');
+const { SubjectTriggersSection, SubjectTriggersSectionContent } = await import('./SubjectTriggersSection');
+const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -28,9 +41,10 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
     status, headers: { 'Content-Type': 'application/json' },
 });
 /** The Home's plain-Account HTTP answers; only the Automation read is supplied by the caller. */
-function homeRequest(automations: () => Promise<Response>) {
-    return async (url: unknown) => {
-        const path = new URL(String(url)).pathname;
+function homeRequest(automations: (url: URL, init?: RequestInit) => Promise<Response>) {
+    return async (url: unknown, init?: RequestInit) => {
+        const requestUrl = new URL(String(url));
+        const path = requestUrl.pathname;
         if (path === '/health') return json({});
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse();
@@ -47,7 +61,7 @@ function homeRequest(automations: () => Promise<Response>) {
             recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
         if (path === '/v2/account/settings') return json({ content: null, version: 0 });
         if (path === '/v1/artifacts') return json([]);
-        if (path === '/v3/automations') return automations();
+        if (path === '/v3/automations' || path === '/v3/automations/query') return automations(requestUrl, init);
         return json({ error: 'route_not_found' }, 404);
     };
 }
@@ -59,13 +73,349 @@ afterEach(async () => {
 });
 
 describe('Account trigger HTTP read failure and recovery', () => {
+    it('opens the saved Event editor with one Account currentness read and no intake reads while closed', async () => {
+        await loadSyncSingletonForTests();
+        const { ModalProvider } = await import('@/modal');
+        const { TriggerPopover } = await import('./TriggerPopover');
+        const automations = createWorkflowAutomationHttpBoundary();
+        const eventRef = { pluginId: 'com.acme.events', localId: 'deployment-failed' };
+        for (const [id, sourceInstanceId] of [['automation-a', 'production'], ['automation-b', 'staging']] as const) {
+            automations.rows.set(id, {
+                id, name: sourceInstanceId, description: null, enabled: true, workflowDefinitionId: null,
+                scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1,
+                lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+                observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                triggers: [createWorkflowAutomationTriggerDetailFixture(id, {
+                    kind: 'new', triggerId: AutomationTriggerIdSchema.parse(`event-${id}`),
+                    trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
+                        sourceConfig: {}, displayLabel: sourceInstanceId, filter: null, maximumObservationAgeMs: null,
+                        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                            pluginId: eventRef.pluginId, machineId: 'observer', materializationId: 'watcher',
+                        } },
+                    },
+                })],
+            });
+        }
+        const reads: string[] = [];
+        const fallback = homeRequest(async () => json({ automations: [], nextCursor: null }));
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://event-intake-count-${crypto.randomUUID()}.test`, accountId: 'event-intake-count',
+            request: async (url, init) => {
+                const parsed = new URL(String(url));
+                if (parsed.pathname === '/v1/account/encryption/currentness'
+                    || parsed.pathname === '/v3/automations/query'
+                    || /^\/v3\/automations\/automation-[ab]$/.test(parsed.pathname)) reads.push(parsed.pathname);
+                return await automations.handle(parsed, init) ?? await fallback(url, init);
+            },
+        });
+        disposals.push(() => account.dispose());
+        const restorePopover = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopover());
+        const anchorRef = React.createRef<View>();
+        const view = (open: boolean) => <ModalProvider>{open
+            ? <NewAccountTriggerPopover anchorRef={anchorRef} onRequestClose={() => {}} eventSeed={{
+                eventRef, sourceInstanceId: 'production', setupInput: {},
+            }} />
+            : null}</ModalProvider>;
+        await flushHookEffects();
+        const closedReads = reads.length;
+        const screen = await renderScreen(view(false));
+        disposals.push(() => screen.unmount());
+        await flushHookEffects();
+        expect(reads).toHaveLength(closedReads);
+
+        await act(async () => screen.update(view(true)));
+        await waitForHomeGovernance(() => expect(screen.findByType(TriggerPopover).props.eventEdit)
+            .toEqual({ automationId: 'automation-a', triggerId: 'event-automation-a' }));
+        const openReads = reads.slice(closedReads);
+        expect(openReads.filter(path => path.startsWith('/v3/automations/automation-')).sort())
+            .toEqual(['/v3/automations/automation-a', '/v3/automations/automation-b']);
+        // Account inventory may make its own observations before Event intake starts.
+        const intakeReads = openReads.slice(openReads.findIndex(path => path.startsWith('/v3/automations/automation-')));
+        expect(intakeReads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(1);
+
+        await act(async () => screen.update(view(false)));
+        await flushHookEffects();
+        expect(reads.slice(closedReads)).toEqual(openReads);
+    });
+
+    it('carries the compact scheduled Builder’s selected machine and its default folder into the editor', async () => {
+        await loadSyncSingletonForTests();
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://schedule-placement-${crypto.randomUUID()}.test`, accountId: 'schedule-placement',
+            request: homeRequest(async () => json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 })),
+        });
+        disposals.push(() => account.dispose());
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null) throw new Error('Expected the Builder Account lifetime');
+        const machine = createMachineFixture({ id: 'schedule-machine', activeAt: Date.now() });
+        await publishMachineInventoryForTest(lifetime.scope, [machine]);
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={React.createRef<View>()}
+            intent={{ name: 'Scheduled workflow', trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '30 2 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } } }}
+            accountLifetime={lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {},
+                removeEventListener() {},
+                measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        disposals.push(() => screen.unmount());
+        await screen.pressByTestIdAsync('workflow-builder-sentence-machine');
+        await screen.pressByTestIdAsync(`workflow-builder-sentence-machine-option:${machine.id}`);
+        await screen.pressByTestIdAsync('workflow-builder-open-editor');
+        const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor handoff');
+        const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), lifetime.scope);
+        expect(seed?.project).toEqual({ machineId: machine.id, directory: '~' });
+    });
+
+    it('binds a selected Event field in the compact command Builder and carries it into the editor', async () => {
+        await loadSyncSingletonForTests();
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://sentence-event-${crypto.randomUUID()}.test`, accountId: 'sentence-event',
+            request: homeRequest(async () => json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 })),
+        });
+        disposals.push(() => account.dispose());
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null) throw new Error('Expected the Builder Account lifetime');
+        const event = { pluginId: 'com.acme.events', localId: 'deployment-failed' };
+        const binding = { kind: 'trigger_event', event, path: ['state'] };
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={React.createRef<View>()}
+            intent={{
+                name: 'Deployment failed',
+                trigger: { kind: 'pluginEvent', enabled: true, eventRef: event, sourceInstanceId: 'environment',
+                    sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Deployment failed', filter: null,
+                    maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                        pluginId: event.pluginId, machineId: 'machine-a', materializationId: 'watcher',
+                    } } },
+                payloadSchema: { type: 'object', properties: { state: { type: 'string', title: 'State' } } },
+                step: { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {
+                    command: { kind: 'literal', value: 'echo receipt' }, stdin: { kind: 'literal', value: '' },
+                } },
+            }} accountLifetime={lifetime} onRequestClose={() => {}} />);
+        disposals.push(() => screen.unmount());
+        const picker = screen.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === 'workflow-builder-action-command-field-stdin-input-0-value');
+        if (picker === undefined) throw new Error('Expected the command value picker');
+        const option = JSON.stringify(binding);
+        expect(picker.props.items).toContainEqual(expect.objectContaining({ id: option, title: 'State' }));
+        await act(async () => picker.props.onSelect(option));
+        await screen.pressByTestIdAsync('workflow-builder-open-editor');
+        const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor handoff');
+        const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), lifetime.scope);
+        expect(seed?.draft?.blocks).toMatchObject([{ id: 'command', input: { stdin: binding } }]);
+    });
+
+    it('keeps a conditional Builder editable through its branch selections and full-editor handoff', async () => {
+        await loadSyncSingletonForTests();
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://conditional-sentence-${crypto.randomUUID()}.test`, accountId: 'conditional-sentence',
+            request: homeRequest(async () => json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 })),
+        });
+        disposals.push(() => account.dispose());
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { ScopedAuthoringComposer } = await import('@/components/sessions/authoring/ScopedAuthoringComposer');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { readComposerPresentationSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null) throw new Error('Expected the Builder Account lifetime');
+        const command = (id: string) => ({ kind: 'action', id, actionId: 'machines.command.run', input: {
+            machineId: { kind: 'literal', value: 'machine-a' }, command: { kind: 'literal', value: `echo ${id}` },
+        } });
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{
+            kind: 'if', id: 'gate', when: { kind: 'exists', value: { kind: 'input', name: 'goal' } },
+            then: [{ kind: 'step', id: 'deep', document: { text: 'Review the change', references: [], attachments: [] },
+                input: [], result: { kind: 'text' } }], otherwise: [command('quick')],
+        }], inputs: [{ name: 'goal', valueType: 'string', required: true }] });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={React.createRef<View>()}
+            intent={{ name: 'Review changes', definition }} accountLifetime={lifetime} onRequestClose={() => {}} />, {
+            // Test Renderer supplies host geometry and DOM events used by the real dropdown and step card.
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {},
+                removeEventListener() {},
+                measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        disposals.push(() => screen.unmount());
+        await flushHookEffects();
+        expect(screen.findHostByTestId('workflow-builder')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-builder-sentence-if:gate');
+        await screen.pressByTestIdAsync('workflow-builder-if-gate-summary');
+        await screen.pressByTestIdAsync('workflow-builder-inspector-condition-test-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-builder-inspector-condition-test-not_exists')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-builder-inspector-condition-test-not_exists');
+        await screen.pressByTestIdAsync('workflow-builder-inspector-done');
+        for (const id of ['deep', 'quick']) {
+            expect(screen.findHostByTestId(`workflow-builder-sentence-step:${id}`)).not.toBeNull();
+            await screen.pressByTestIdAsync(`workflow-builder-sentence-step:${id}`);
+            await flushHookEffects();
+            expect(screen.findHostByTestId(`workflow-builder-sentence-step:${id}`)?.props.accessibilityState?.selected).toBe(true);
+            const other = id === 'deep' ? 'quick' : 'deep';
+            expect(screen.findHostByTestId(`workflow-builder-sentence-step:${other}`)?.props.accessibilityState?.selected).toBe(false);
+        }
+        await screen.pressByTestIdAsync('workflow-builder-sentence-step:deep');
+        const composer = screen.findByType(ScopedAuthoringComposer);
+        const composerRef = (composer.props as React.ComponentProps<typeof ScopedAuthoringComposer>).custody.ref;
+        expect(readComposerPresentationSnapshot(composerRef)?.text).toBe('Review the change');
+        const editedText = 'Review the change carefully';
+        const caret = { start: 7, end: 10 };
+        await act(async () => {
+            const input = screen.findByType(AgentInput);
+            input.props.onChangeText(editedText);
+            input.props.inputPersistence.onSelectionChangePersist(caret, editedText.length);
+        });
+        expect(readComposerPresentationSnapshot(composerRef)).toMatchObject({ text: editedText, selection: caret });
+        await screen.pressByTestIdAsync('workflow-builder-sentence-step:quick');
+        await screen.pressByTestIdAsync('workflow-builder-sentence-step:deep');
+        expect(readComposerPresentationSnapshot(composerRef)).toMatchObject({ text: editedText, selection: caret });
+        expect(screen.findByType(AgentInput).props.value).toBe(editedText);
+        await screen.pressByTestIdAsync('workflow-builder-open-editor');
+        const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor handoff');
+        const editedBlocks = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), lifetime.scope)?.draft?.blocks;
+        expect(editedBlocks).toMatchObject([{
+            kind: 'if', id: 'gate',
+            when: { kind: 'not', condition: { kind: 'exists', value: { kind: 'input', name: 'goal' } } },
+            then: [{ kind: 'step', id: 'deep', document: { text: editedText, references: [], attachments: [] } }],
+            otherwise: [command('quick')],
+        }]);
+    });
+
+    it('opens subject starters in place and retains their draft in the full editor without enrolling a trigger', async () => {
+        await loadSyncSingletonForTests();
+        let writes = 0;
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://subject-sentence-${crypto.randomUUID()}.test`, accountId: 'subject-sentence',
+            request: homeRequest(async (_url, init) => {
+                if (init?.method !== undefined && init.method !== 'GET' && !String(_url).includes('/query')) writes++;
+                return json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+            }),
+        });
+        disposals.push(() => account.dispose());
+        const { router } = await import('expo-router');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page">
+            <SubjectTriggersSection subject={{ kind: 'service', machineId: 'machine-a', serviceId: 'web' }} subjectName="Web" />
+            </ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider>);
+        disposals.push(() => screen.unmount());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-add'), screen.getTextContent()).toBeTruthy());
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        for (const id of ['subject-triggers-add', 'subject-triggers-starter:healthFailed', 'subject-triggers-starter:nightly']) {
+            const before = vi.mocked(router.push).mock.calls.length;
+            await act(async () => screen.findByTestId(id)!.props.onPress());
+            expect(screen.findByTestId('workflow-builder'), screen.getTextContent()).toBeTruthy();
+            expect(vi.mocked(router.push).mock.calls).toHaveLength(before);
+            expect(writes).toBe(0);
+            await act(async () => screen.findByTestId('workflow-builder-open-editor')!.props.onPress());
+            expect(vi.mocked(router.push).mock.calls).toHaveLength(before + 1);
+            const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+            if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected a sentence route');
+            const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId));
+            expect(seed).toMatchObject({ name: 'Web', initialView: 'sentence', project: { machineId: 'machine-a', directory: '~' } });
+            expect(seed?.definition).toBeUndefined();
+            if (id.endsWith('healthFailed')) expect(seed?.incompleteTriggers?.pending).toEqual([
+                expect.objectContaining({ eventSeed: expect.objectContaining({ setupInput: expect.objectContaining({
+                    serverId: account.serverId,
+                    nativeSourceInstanceId: expect.stringMatching(/^health:/),
+                }) }) }),
+            ]);
+            if (id.endsWith('nightly')) expect(seed?.triggers?.rows).toEqual([
+                expect.objectContaining({ trigger: expect.objectContaining({ kind: 'schedule', schedule: expect.objectContaining({ scheduleExpr: '0 3 * * *' }) }) }),
+            ]);
+        }
+        expect(writes).toBe(0);
+    });
+    it('Session attachment reads follow the layout presentation owner', async () => {
+        await loadSyncSingletonForTests();
+        let reads = 0;
+        const accountDetailsQuery = JSON.stringify(AutomationDefinitionDetailsRequestSchema.parse({ details: true }));
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://session-trigger-demand-${crypto.randomUUID()}.test`,
+            serverIdentityId: 'srv_session-trigger-demand', accountId: 'session-trigger-demand',
+            request: homeRequest(async (url, init) => {
+                if (url.pathname === '/v3/automations/query') {
+                    const query = AutomationDefinitionDetailsRequestSchema.safeParse(JSON.parse(String(init?.body)));
+                    if (query.success && JSON.stringify(query.data) === accountDetailsQuery) reads++;
+                }
+                return json({ automations: [], nextCursor: null });
+            }),
+        });
+        disposals.push(() => account.dispose());
+        const sessionSection = { subject: { kind: 'session' as const, serverId: 'srv_session-trigger-demand', sessionId: 'demand-session' } };
+        function SessionAttachmentRead() {
+            useResourceAutomationsSection(sessionSection);
+            return null;
+        }
+        const content = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <SessionAttachmentRead />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(content(false));
+        await flushHookEffects();
+        expect(reads).toBe(0);
+        await act(async () => screen.update(content(true)));
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        await screen.unmount();
+    });
+    it('resource attachment reads follow the layout presentation owner without an active prop', async () => {
+        await loadSyncSingletonForTests();
+        let reads = 0;
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://subject-trigger-demand-${crypto.randomUUID()}.test`,
+            accountId: 'subject-trigger-demand',
+            request: homeRequest(async (url, init) => {
+                // Bootstrap's managed-target migration shares this endpoint; only the
+                // selected-subject query belongs to the mounted section.
+                if (url.pathname === '/v3/automations/query'
+                    && 'subject' in JSON.parse(String(init?.body))) reads++;
+                return json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+            }),
+        });
+        disposals.push(() => account.dispose());
+        const subject = { kind: 'machine' as const, machineId: 'demand-machine' };
+        const content = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <SubjectTriggersSection subject={subject} subjectName="Demand Machine" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(content(false));
+        await flushHookEffects();
+        expect(reads).toBe(0);
+        await act(async () => screen.update(content(true)));
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        await screen.unmount();
+    });
     it.each([
         { surface: 'triggers', failure: 'offline', Component: AccountTriggersSection, readId: 'account-triggers-read', retryId: 'account-triggers-read-retry', sectionId: 'workflows-column:group:triggers' },
         { surface: 'triggers', failure: 'unavailable', Component: AccountTriggersSection, readId: 'account-triggers-read', retryId: 'account-triggers-read-retry', sectionId: 'workflows-column:group:triggers' },
         { surface: 'scheduled', failure: 'offline', Component: ScheduledWorkflowSection, readId: 'scheduled-workflow-read', retryId: 'scheduled-workflow-read-action', sectionId: 'workflows-column:group:scheduled' },
         { surface: 'scheduled', failure: 'unavailable', Component: ScheduledWorkflowSection, readId: 'scheduled-workflow-read', retryId: 'scheduled-workflow-read-action', sectionId: 'workflows-column:group:scheduled' },
-    ] as const)('keeps $surface visible after a $failure remount and retries through its Account owner', async ({ failure, Component, readId, retryId, sectionId }) => {
+    ] as const)('keeps $surface visible after a $failure read and retries through its Account owner', async ({ surface, failure, Component, readId, retryId, sectionId }) => {
         await loadSyncSingletonForTests();
+        const { storage } = await import('@/sync/domains/state/storageStore');
         let fail = false;
         let gate = createDeferred<void>();
         let reads = 0;
@@ -85,15 +435,29 @@ describe('Account trigger HTTP read failure and recovery', () => {
         // Establish an empty successful observation before the offline remount,
         // matching the browser's previously hidden empty Account section.
         const initial = await renderScreen(<Component />);
-        await vi.waitFor(() => expect(initial.findByTestId(readId)).not.toBeNull());
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        // Empty secondary sections reserve no body while their first read is pending.
+        expect(initial.findByTestId(readId)).toBeNull();
+        expect(initial.findByTestId(sectionId)).toBeNull();
         await act(async () => gate.resolve());
+        await vi.waitFor(() => expect(storage.getState().workflowTriggerSetIdsByQuery[
+            Component === AccountTriggersSection ? 'account_inline' : 'account_all'
+        ]).toEqual([]));
         await vi.waitFor(() => expect(initial.findByTestId(readId)).toBeNull());
         await initial.unmount();
 
         fail = true;
         gate = createDeferred<void>();
+        const beforeRemount = reads;
         const screen = await renderScreen(<Component />);
-        await vi.waitFor(() => expect(screen.findByTestId(readId)).not.toBeNull());
+        if (surface === 'scheduled') {
+            await flushHookEffects();
+            expect(reads).toBe(beforeRemount);
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            await act(async () => publishHomeAccountChange(account.serverId, undefined, { workflowTriggersAffect: true }));
+        }
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(beforeRemount));
+        expect(screen.findByTestId(readId)).toBeNull();
         await act(async () => gate.resolve());
         await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
         expect(screen.getTextContent()).toContain('workflows.triggers.section.accountLoadFailed');
@@ -102,10 +466,105 @@ describe('Account trigger HTTP read failure and recovery', () => {
         fail = false;
         const beforeRetry = reads;
         await screen.pressByTestIdAsync(retryId);
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(beforeRetry));
+        await flushHookEffects();
         await vi.waitFor(() => expect(screen.findByTestId(readId)).toBeNull());
-        expect(reads).toBeGreaterThan(beforeRetry);
         expect(screen.findByTestId(sectionId)).toBeNull();
         await screen.unmount();
+    });
+});
+
+describe('Resource Automations section read states', () => {
+    it.each(['work-add', 'exact-turn', 'hook-work-add'] as const)('opens %s through the shared Session sentence and retains its typed intake in the full editor', async (source) => {
+        await loadSyncSingletonForTests();
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://shared-session-entry-${crypto.randomUUID()}.test`,
+            serverIdentityId: 'srv_shared-session-home', accountId: 'shared-session-entry',
+            request: homeRequest(async () => json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 })),
+        });
+        disposals.push(() => account.dispose());
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const subject = { kind: 'session' as const, serverId: 'srv_shared-session-home', sessionId: 'shared-session' };
+        const exactTurnPrefill = source === 'exact-turn' ? { sourceSessionId: subject.sessionId,
+            sourceServerId: subject.serverId, sourceTurnId: 'observed-turn', events: ['parentTurnCompleted'] as const } : undefined;
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        // Work's + › Add a trigger arrives as the route's one-shot token; the exact turn as its prefill.
+        const openNewToken = source === 'exact-turn' ? undefined : 'press-1';
+        const sectionProps = { subject, subjectName: 'Shared Session', accountLifetime: lifetime, openNewToken, exactTurnPrefill };
+        function MountedSessionIntake() {
+            const automations = useResourceAutomationsSection(sectionProps);
+            return <SubjectTriggersSectionContent {...sectionProps} automations={automations} />;
+        }
+        const content = () => <PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page">
+                {source === 'work-add' ? <SubjectTriggersSection {...sectionProps} /> : <MountedSessionIntake />}
+            </ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(content());
+        disposals.push(() => screen.unmount());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-builder'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-builder-open-editor');
+        const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected shared sentence editor route');
+        const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId));
+        expect(seed).toMatchObject({ lifetimeSession: { sessionId: subject.sessionId },
+            startContext: { session: { subject } }, triggers: { rows: [expect.objectContaining({ trigger: expect.objectContaining({
+                kind: 'sessionLifecycle', subject,
+                policy: source === 'exact-turn' ? { kind: 'currentTurn', sourceTurnId: 'observed-turn' } : { kind: 'everyMatch' },
+            }) })] } });
+        if (source === 'exact-turn') {
+            await act(async () => screen.update(content()));
+            expect(screen.findByTestId('workflow-builder')).toBeNull();
+        }
+    });
+
+    it('keeps its place while the first read is pending and offers Retry in place when it fails', async () => {
+        await loadSyncSingletonForTests();
+        let fail = true;
+        let gate = createDeferred<void>();
+        let reads = 0;
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://subject-trigger-states-${crypto.randomUUID()}.test`,
+            accountId: 'subject-trigger-states',
+            request: homeRequest(async (url, init) => {
+                if (url.pathname === '/v3/automations/query' && 'subject' in JSON.parse(String(init?.body))) {
+                    reads++;
+                    await gate.promise;
+                    if (fail) return json({ error: 'temporarily_unavailable' }, 503);
+                    return json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+                }
+                return json({ automations: [], nextCursor: null });
+            }),
+        });
+        disposals.push(() => account.dispose());
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page">
+                <SubjectTriggersSection subject={{ kind: 'machine', machineId: 'machine-states' }} subjectName="Studio" />
+            </ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider>);
+        disposals.push(() => screen.unmount());
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        // Pending: the section is already there, holding placeholder rows rather than appearing later.
+        expect(screen.findByTestId('subject-triggers')).not.toBeNull();
+        expect(screen.findByTestId('subject-triggers-read')).not.toBeNull();
+        expect(screen.findByTestId('subject-triggers-read-retry')).toBeNull();
+        await act(async () => gate.resolve());
+        await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-read-retry')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.triggers.section.automationsLoadFailed');
+        expect(screen.findByTestId('subject-triggers-starter:nightly')).toBeNull();
+
+        fail = false;
+        gate = createDeferred<void>();
+        gate.resolve();
+        const beforeRetry = reads;
+        await screen.pressByTestIdAsync('subject-triggers-read-retry');
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(beforeRetry));
+        await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-starter:nightly')).not.toBeNull());
+        expect(screen.findByTestId('subject-triggers-read')).toBeNull();
     });
 });
 
@@ -130,8 +589,8 @@ describe('Account triggers while the Account is still being established', () => 
     });
 });
 
-describe('Account triggers while the Home is still being reached', () => {
-    it('reads a failed read as loading until the Home answers, then reports it once it has settled', async () => {
+describe('Account triggers while the Home reconnects', () => {
+    it('keeps a settled read failure actionable while reconnecting and retries once the Home answers', async () => {
         await loadSyncSingletonForTests();
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -149,10 +608,11 @@ describe('Account triggers while the Home is still being reached', () => {
         // The Home is unreachable and the read fails: that is a settled failure with its retry.
         await vi.waitFor(() => expect(screen.findByTestId('account-triggers-read-retry')).not.toBeNull());
 
-        // The same failure while the Home is still being connected (right after sign-in) has not settled.
+        // Reconnecting does not erase an already-settled failure or its recovery control.
+        // The owner-level trigger-read suite covers the same retained-failure contract.
         await act(async () => storage.setState({ endpointStatus: 'connecting', socketStatus: 'connecting' }));
-        expect(screen.findByTestId('account-triggers-read-retry')).toBeNull();
-        expect(screen.getTextContent()).not.toContain('workflows.triggers.section.accountLoadFailed');
+        expect(screen.findByTestId('account-triggers-read-retry')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.triggers.section.accountLoadFailed');
 
         // Once the Home has answered the read is made again, and a failure that persists is reported.
         const beforeSettled = reads;

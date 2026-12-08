@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -13,10 +14,52 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 }));
 
 describe('session handoff UI request client', () => {
-    it.each(['returned', 'thrown'] as const)('preserves the target preflight refusal and repair reason (%s)', async mode => {
-        const refusal = { errorCode: 'workspace_root_unsafe', error: 'Workspace target parent cannot be inspected' };
+    it.each(['returned', 'thrown'] as const)('keeps the handoff refusal cause and opaque details without adding absent details (%s)', async mode => {
+        const details: ActionExecuteFailure['details'] = {
+            diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }],
+        };
+        for (const carriedDetails of [details, undefined]) {
+            const refusal = {
+                ok: false,
+                errorCode: 'source_export_failed',
+                error: 'Source export failed',
+                failureCause: { phase: 'session_handoff.source_export', errorClass: 'Error', errorCode: 'handoff_failed', httpStatus: null },
+                ...(carriedDetails === undefined ? {} : { details: carriedDetails }),
+            } satisfies ActionExecuteFailure;
+            if (mode === 'returned') machineRpc.mockResolvedValueOnce(refusal);
+            else machineRpc.mockRejectedValueOnce(Object.assign(new Error(refusal.error), refusal, { rpcErrorCode: refusal.errorCode }));
+            const { startSessionHandoff } = await import('./sessionHandoffs');
+            const result = await startSessionHandoff({ sourceMachineId: 'source-1', sessionId: 'session-1',
+                targetMachineId: 'target-1', serverId: 'srv_fx14_owned' });
+            expect(result).toEqual({ ok: false, errorCode: refusal.errorCode, errorMessage: refusal.error,
+                failureCause: refusal.failureCause, ...(carriedDetails === undefined ? {} : { details: carriedDetails }) });
+            if (carriedDetails === undefined) expect(result).not.toHaveProperty('details');
+            else expect(result).toHaveProperty('details', carriedDetails);
+        }
+    });
+
+    it.each([undefined, 'owned-handoff-request'])('admits an uncancelled handoff with its transport operation identity (%s)', async actionRequestId => {
+        // The remote coordinator requires a transport request id as its operation id;
+        // a same-named semantic payload field does not populate RPC context.
+        machineRpc.mockImplementationOnce(async request => request.requestId ? {
+            ok: true,
+            handoffId: request.requestId,
+            status: { handoffId: request.requestId, status: 'completed', phase: 'finalizing', recoveryActions: [] },
+            workspace: { kind: 'none' },
+        } : { ok: false, errorCode: 'invalid_input', error: 'invalid_input' });
+        const { startSessionHandoff } = await import('./sessionHandoffs');
+        const result = await startSessionHandoff({ sourceMachineId: 'source-1', sessionId: 'session-1',
+            targetMachineId: 'target-1', serverId: 'srv_fx14_owned', workspaceAction: { kind: 'none' },
+            ...(actionRequestId ? { actionRequestId } : {}) });
+        expect(result).toMatchObject({ ok: true, result: { handoffId: actionRequestId ?? expect.any(String) } });
+    });
+
+    it.each(['returned', 'thrown'] as const)('keeps target preflight refusal evidence (%s)', async mode => {
+        const failureCause = { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'workspace_root_unsafe', httpStatus: null } as const;
+        const refusal = { errorCode: 'workspace_root_unsafe', error: 'Workspace target parent cannot be inspected', failureCause,
+            requestId: 'target-preflight-request', effectAttempted: false };
         if (mode === 'returned') machineRpc.mockResolvedValueOnce(refusal);
-        else machineRpc.mockRejectedValueOnce(Object.assign(new Error(refusal.error), { rpcErrorCode: refusal.errorCode }));
+        else machineRpc.mockRejectedValueOnce(Object.assign(new Error(refusal.error), refusal, { rpcErrorCode: refusal.errorCode }));
         await expect(preflightWorkspaceDestinationReplacement({ serverId: 'srv_fx14_owned', targetMachineId: 'target-1',
             targetPath: '/worker/copies/project', operationId: 'create-worker', workspaceAction: { kind: 'none' },
             destinationIntent: 'materialize_from_source_workspace' })).resolves.toEqual({

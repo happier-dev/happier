@@ -1,4 +1,6 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import * as privacyKit from 'privacy-kit';
@@ -6,13 +8,16 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { ArtifactHttpHeaderReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ArtifactKindCoverageV1Schema, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres, prismaRuntime } from '@/storage/db';
-import { listArtifactHeadersForCallerInTx } from './artifactAccessService';
+import { listArtifactHeadersForCallerInTx, readArtifactCandidateAccess } from './artifactAccessService';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createArtifact } from './artifactWriteService';
 import * as resourceGrants from '@/app/teams/resourceGrantAccess';
 
@@ -66,7 +71,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
                 kinds: ['approval_request.v1', 'target_action_approval.v1', 'account_notice.v1'], approvalStates: ['open'] });
             expect(new Set(selected.map(row => row.id))).toEqual(new Set(created.slice(1)));
             expect(observed.rows.flatMap(row => row.ids)).toHaveLength(3);
-            expect(selected.every(row => row.body === undefined)).toBe(true);
+            expect(selected.every(row => !('body' in row))).toBe(true);
             const related = observePrismaReads(tx, ['artifact']);
             const receipts = await listArtifactHeadersForCallerInTx(related.tx, { actorAccountId: owner.id, cursor: null, limit: 500,
                 kinds: ['approval_request.v1', 'target_action_approval.v1'],
@@ -91,6 +96,96 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
             expect(new Set(receipts.json().items.map((row: { id: string }) => row.id))).toEqual(new Set([created[1], created[2]]));
         });
         expect(await db.artifact.count({ where: { accountId: owner.id } })).toBe(10004);
+    });
+
+    it('keeps Environment-indexed approvals in family and status reads within their Account', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const create = async (accountId: string, status: 'open' | 'canceled') => {
+            const request = ApprovalRequestV1Schema.parse({ v: 1, status, createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId: 'deployments.deploy',
+                actionArgs: { serverId: 'home', environmentId: 'production' }, summary: 'Deploy' });
+            const header = buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: 'home' });
+            const artifactId = randomUUID();
+            expect(await createArtifact({ actorUserId: accountId, artifactId, header: bytes(header), body: bytes(request),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
+            return { artifactId, header };
+        };
+        const open = await create(owner.id, 'open');
+        const settled = await create(owner.id, 'canceled');
+        await create(stranger.id, 'open');
+        await db.$transaction(async tx => {
+            const family = await listArtifactHeadersForCallerInTx(tx, { actorAccountId: owner.id, cursor: null, limit: 500,
+                kinds: ['approval_request.v1'] });
+            expect(new Set(family.map(row => row.id))).toEqual(new Set([open.artifactId, settled.artifactId]));
+            const active = await listArtifactHeadersForCallerInTx(tx, { actorAccountId: owner.id, cursor: null, limit: 500,
+                approvalStates: ['open'] });
+            expect(active.map(row => row.id)).toEqual([open.artifactId]);
+            const exact = await listArtifactHeadersForCallerInTx(tx, { actorAccountId: owner.id, cursor: null, limit: 500,
+                kinds: [`approval_request.v1#${String(open.header.approvalSubjectKey)}`], approvalStates: ['open'] });
+            expect(exact.map(row => row.id)).toEqual([open.artifactId]);
+        });
+    });
+
+    it('answers an exact open approval subject without counting unrelated unclassified rows', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const subject = 'managed-power:fixture';
+        const header = { kind: 'approval_request.v1', subjectIndexKey: subject, approvalStatus: 'open', title: 'Start' };
+        const base = { accountId: owner.id, body: new Uint8Array([0xff]),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 };
+        const id = randomUUID();
+        await db.artifact.createMany({ data: [
+            { ...base, id, kind: deriveArtifactStoredKindV1(header), header: bytes(header), approvalState: 'open' },
+            { ...base, id: randomUUID(), kind: deriveArtifactStoredKindV1(header),
+                header: bytes({ ...header, approvalStatus: 'canceled' }), approvalState: 'canceled' },
+            { ...base, id: randomUUID(), kind: null, header: bytes({ title: 'Unclassified' }) },
+        ] });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = async (accountId: string, subjectKey: string) => {
+                const query = new URLSearchParams({ kinds: JSON.stringify([`approval_request.v1#${subjectKey}`]), approvalStates: '["open"]' });
+                const response = await app.inject({ method: 'GET', url: `/v1/artifacts?${query}`, headers: {
+                    'x-test-user-id': accountId,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+                } });
+                expect(response.statusCode).toBe(200);
+                return pageSchema.parse(response.json());
+            };
+            const found = await read(owner.id, subject);
+            expect(found.items.map(row => row.id)).toEqual([id]);
+            expect(found.coverage).toEqual({ status: 'complete', unclassifiedCount: 0 });
+            const empty = await read(owner.id, 'managed-power:absent');
+            expect(empty.items).toEqual([]);
+            expect(await read(viewer.id, subject)).toEqual(empty);
+        });
+        if (provider === 'postgres') {
+            const unrelatedHeader = { title: 'Unrelated', kind: 'approval_request.v1', approvalStatus: 'open', subjectIndexKey: 'managed-power:other' };
+            await db.artifact.createMany({ data: Array.from({ length: 5000 }, () => ({ ...base, id: randomUUID(),
+                kind: deriveArtifactStoredKindV1(unrelatedHeader), header: bytes(unrelatedHeader), approvalState: 'open' })) });
+            await db.$executeRaw`ANALYZE "Artifact"`;
+            const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
+            try {
+                const queries: Prisma.QueryEvent[] = [];
+                onDbClientQuery(client, query => queries.push(query));
+                const rows = await client.$transaction(tx => listArtifactHeadersForCallerInTx(tx, {
+                    actorAccountId: owner.id, kinds: [`approval_request.v1#${subject}`], approvalStates: ['open'], cursor: null, limit: 500,
+                }));
+                expect(rows.map(row => row.id)).toEqual([id]);
+                const selected = queries.find(query => /FROM "public"\."Artifact"/u.test(query.query) && /"header"/u.test(query.query));
+                if (!selected) throw new Error('Expected the actual PostgreSQL header selection');
+                expect(selected.query).not.toMatch(/"body"/u);
+                const parameters: unknown = JSON.parse(selected.params);
+                if (!Array.isArray(parameters)) throw new Error('Expected PostgreSQL query parameters');
+                const plan: unknown = await client.$queryRawUnsafe(`EXPLAIN (FORMAT JSON) ${selected.query}`, ...parameters);
+                // Inspect the chosen path, with default planner settings, for the real header query.
+                expect(plan).toEqual(expect.any(Array));
+                const details = JSON.stringify(plan);
+                expect(details).toMatch(/"Index Name":"Artifact_accountId_kind[^"\s]*"/u);
+                expect(details).not.toMatch(/"Node Type":"Seq Scan"[^}]*"Relation Name":"Artifact"/u);
+            } finally {
+                await client.$disconnect();
+            }
+        }
     });
 
     it('preserves raw exact kinds that resemble encoded storage values', async () => {
@@ -186,18 +281,18 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
         const groupDocument = await makeDocument(owner.id);
         const denied = await makeDocument(owner.id);
         const unreadable = await makeDocument(owner.id, true);
-        for (const document of [direct, unreadable]) await db.artifactAccountGrant.create({ data: {
+        for (const document of [direct, unreadable]) await db.artifactGrant.create({ data: { principalKind: 'account',
             artifactId: document.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
         } });
         const team = await db.team.create({ data: { name: 'Artifact access contract' } });
         const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: otherMember.id, role: 'member' } });
-        await db.artifactTeamGrant.create({ data: { artifactId: teamDocument.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: teamDocument.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const groupTeam = await db.team.create({ data: { name: 'Artifact Group access contract' } });
         const groupMember = await db.teamMembership.create({ data: { teamId: groupTeam.id, accountId: reader.id, role: 'member' } });
-        const group = await db.teamGroup.create({ data: { teamId: groupTeam.id, name: 'Artifact Group', nameKey: randomUUID() } });
+        const group = await db.teamGroup.create({ data: { teamId: groupTeam.id, name: storedPlainPrivateLabel('Artifact Group') } });
         await db.teamGroupMembership.create({ data: { teamId: groupTeam.id, teamGroupId: group.id, teamMembershipId: groupMember.id } });
-        await db.artifactGroupGrant.create({ data: { artifactId: groupDocument.id, teamGroupId: group.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'group', artifactId: groupDocument.id, teamGroupId: group.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const allIds = [owned, direct, teamDocument, groupDocument, denied, unreadable].map(row => row.id);
         const verify = async (expectedIds: readonly string[]) => db.$transaction(async tx => {
             const table = prismaRuntime.raw(provider === 'mysql' ? '`Artifact`' : '"Artifact"');
@@ -205,7 +300,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
                 SELECT a.id FROM ${table} a WHERE a.id IN (${prismaRuntime.join(allIds)})
                 AND ${resourceGrants.resourceGrantAccessSqlPredicate({ actorAccountId: reader.id,
                     resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' })}`);
-            const canonical = await tx.artifact.findMany({ where: { id: { in: allIds }, ...resourceGrants.resourceGrantAccessWhere(reader.id) }, select: { id: true } });
+            const access = readArtifactCandidateAccess(reader.id);
+            const canonical = await tx.artifact.findMany({ where: { id: { in: allIds }, OR: [access.owned!, ...access.received] }, select: { id: true } });
             expect(new Set(candidates.map(row => row.id))).toEqual(new Set(expectedIds));
             expect(new Set(canonical.map(row => row.id))).toEqual(new Set(expectedIds));
             // Candidate discovery never replaces current private-content admission.
@@ -232,7 +328,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
         await db.account.update({ where: { id: reader.id }, data: { status: 'suspended' } });
         await verify([owned.id]);
         await db.account.update({ where: { id: reader.id }, data: { status: 'active' } });
-        await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: direct.id, accountId: reader.id } } });
+        await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: direct.id, accountId: reader.id } } });
         await verify(initial.filter(id => id !== direct.id));
         await db.teamGroupMembership.delete({ where: { teamGroupId_teamMembershipId: { teamGroupId: group.id, teamMembershipId: groupMember.id } } });
         await verify([owned.id, teamDocument.id, unreadable.id]);
@@ -247,7 +343,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
             ...data, id: randomUUID(), accountId: owner.id, updatedAt: new Date(index < 3 ? 0 : 1),
         } })));
         const shared = await db.artifact.create({ data: { ...data, id: randomUUID(), accountId: foreign.id } });
-        await db.artifactAccountGrant.create({ data: { artifactId: shared.id, accountId: owner.id,
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: shared.id, accountId: owner.id,
             accessLevel: 'view', createdByAccountId: foreign.id } });
         const seen: string[] = [];
         let cursor: Parameters<typeof listArtifactHeadersForCallerInTx>[1]['cursor'] = null;

@@ -11,6 +11,7 @@ on:
         options:
           - preview
           - dev
+          - alpha
           - stable
       source_ref:
         description: "Source ref to publish (auto => dev:dev, preview:preview, stable:main)"
@@ -49,6 +50,14 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      trust_roots_result:
+        required: false
+        default: ""
+        type: string
+      source_contracts_result:
+        required: false
+        default: ""
+        type: string
       channel:
         required: true
         type: string
@@ -83,7 +92,7 @@ on:
     outputs:
       version:
         description: Exact immutable UI web version published by this invocation
-        value: ${{ jobs.publish.outputs.version || jobs.release_actor_guard.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -92,42 +101,62 @@ concurrency:
   group: publish-ui-web-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
 
+env:
+  HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
+  HAPPIER_RELEASE_TRUST_ROOTS_RESULT: ${{ inputs.trust_roots_result }}
+
 jobs:
   trusted_ref_guard:
     name: Trust called workflow repository and ref
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - name: Reject cross-repository or untrusted workflow control
         env:
-          CHANNEL: ${{ inputs.channel }}
           CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in
-            stable|preview|dev) ;;
-            *) echo "Noncanonical UI-web publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/main") ;;
             *) echo "Untrusted UI-web publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard]
+  prepare:
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - trusted_ref_guard
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.version.outputs.version }}
+      base_version: ${{ steps.candidate_base.outputs.base_version }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      app_env: ${{ steps.channel_meta.outputs.app_env }}
+      expo_updates_channel: ${{ steps.channel_meta.outputs.expo_updates_channel }}
+      app_scheme: ${{ steps.channel_meta.outputs.app_scheme }}
+      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
       resume_version: ${{ steps.resume.outputs.version }}
     steps:
+      - name: Validate publisher inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable|preview|dev|alpha) ;;
+            *) echo "Noncanonical UI-web publisher channel: $CHANNEL" >&2; exit 1 ;;
+          esac
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -147,6 +176,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Install trusted release tooling dependencies
+        if: ${{ inputs.resume_version != '' }}
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          release-tooling: "true"
       - name: Verify resumed immutable UI-web candidate
         id: resume
         if: ${{ inputs.resume_version != '' }}
@@ -165,46 +199,22 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  prepare:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      base_version: ${{ steps.candidate_base.outputs.base_version }}
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      app_env: ${{ steps.channel_meta.outputs.app_env }}
-      expo_updates_channel: ${{ steps.channel_meta.outputs.expo_updates_channel }}
-      app_scheme: ${{ steps.channel_meta.outputs.app_scheme }}
-      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
-    steps:
-      - name: Enforce stable publishing gate
-        if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
-        run: |
-          echo "Stable ui web bundle publishing is disabled. Re-run with allow_stable=true if intentional." >&2
-          exit 1
-
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+      - name: Enforce stable publishing gate
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
+        run: |
+          echo "Stable ui web bundle publishing is disabled. Re-run with allow_stable=true if intentional." >&2
+          exit 1
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -216,7 +226,7 @@ jobs:
             --channel "$CHANNEL" \
             --source-ref "$REQUESTED_SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Checkout exact source as inert data
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -225,21 +235,20 @@ jobs:
           path: .candidate-source
           fetch-depth: 0
           persist-credentials: false
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze source SHA
         id: source
         run: |
           set -euo pipefail
           echo "source_sha=$(git -C .candidate-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce caller-authorized source SHA
-        if: ${{ inputs.authorized_sha != '' }}
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.authorized_sha != '') }}
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           test "$(git -C .candidate-source rev-parse HEAD)" = "$AUTHORIZED_SHA"
-
       - name: Read candidate base version as data
         id: candidate_base
         run: |
@@ -253,7 +262,7 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
           '
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Allocate exact UI-web version
         id: version
         env:
@@ -268,7 +277,7 @@ jobs:
             --base-version "$CANDIDATE_BASE_VERSION" \
             --resolve-version-only \
             --github-output "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -278,7 +287,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/ui-web-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -286,12 +295,15 @@ jobs:
           path: ${{ runner.temp }}/ui-web-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    name: Prepare authorized publisher source and version
 
   build_candidate:
     name: Build unsigned UI-web candidate
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
-    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     permissions: {}
     env:
       EXPO_UNSTABLE_WEB_MODAL: "1"
@@ -388,9 +400,10 @@ jobs:
           retention-days: 2
 
   publish:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
-    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: write
@@ -487,21 +500,23 @@ jobs:
           node scripts/pipeline/release/publish-ui-web.mjs \
             --channel "$CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
-            --release-message "$RELEASE_MESSAGE" \
+            --release-message="$RELEASE_MESSAGE" \
             --phase "$PUBLISH_PHASE" \
             --base-version "$BASE_VERSION" \
             --version "$VERSION" \
             --authorized-sha "$AUTHORIZED_SHA" \
             --prepared-artifacts \
             --github-output "$GITHUB_OUTPUT" \
-            --run-contracts "true" \
+            --run-contracts auto \
             --check-installers "true"
 
   promote_existing:
     name: Recover rolling UI web projection
-    if: ${{ inputs.retry_version != '' && inputs.resume_version == '' }}
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
+    needs:
+      - prepare
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: write
@@ -555,7 +570,7 @@ jobs:
           node scripts/pipeline/release/publish-ui-web.mjs \
             --channel "$CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
-            --release-message "$RELEASE_MESSAGE" \
+            --release-message="$RELEASE_MESSAGE" \
             --phase promote-rolling \
             --version "$RETRY_VERSION" \
             --authorized-sha "$AUTHORIZED_SHA" \

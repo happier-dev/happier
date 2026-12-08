@@ -1,3 +1,4 @@
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -77,7 +78,6 @@ describe('provider spawn runtime catalog bridge', () => {
           lastAccessedAt: 20,
         },
       ],
-      installationChecks: [],
       modelLoadStates: [{
         key: {
           machineId: 'machine-a',
@@ -179,7 +179,6 @@ describe('provider spawn runtime catalog bridge', () => {
         },
         lastAccessedAt: 30,
       }],
-      installationChecks: [],
       modelLoadStates: [{
         key: {
           machineId: 'machine-a',
@@ -240,7 +239,6 @@ describe('provider spawn runtime catalog bridge', () => {
           lastAccessedAt: 20,
         },
       ],
-      installationChecks: [],
       modelLoadStates: [],
     });
     const lookup = (modelId: string) => selectProviderRuntimeCatalogModel({
@@ -274,7 +272,6 @@ describe('provider spawn runtime catalog bridge', () => {
         },
         lastAccessedAt: 30,
       }],
-      installationChecks: [],
       modelLoadStates: [],
     });
 
@@ -315,7 +312,6 @@ describe('provider spawn runtime catalog bridge', () => {
         },
         lastAccessedAt: 20,
       })),
-      installationChecks: [],
       modelLoadStates: [],
     });
     const original = String.prototype.localeCompare;
@@ -379,27 +375,27 @@ describe('provider spawn runtime catalog bridge', () => {
           parser: 'openai-models',
         }],
       },
+      connectedAccounts: [{
+        purpose: 'upstream',
+        service: {
+          pluginId: 'happier.connected-account.example',
+          localId: 'example',
+        },
+        required: true,
+        materializationKinds: ['httpHeaders'],
+      }],
+      requestAuthUses: [{
+        purpose: 'upstream',
+        materialization: {
+          kind: 'httpHeaders',
+          origin: 'https://api.example.test',
+          headerNames: ['authorization'],
+        },
+      }],
       managedRuntime: {
         kind: 'managed',
         sharing: 'connectionMachine',
         endpointTemplateIds: ['responses'],
-        connectedAccounts: [{
-          purpose: 'upstream',
-          service: {
-            pluginId: 'happier.connected-account.example',
-            localId: 'example',
-          },
-          required: true,
-          materializationKinds: ['httpHeaders'],
-        }],
-        requestAuthUses: [{
-          purpose: 'upstream',
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://api.example.test',
-            headerNames: ['authorization'],
-          },
-        }],
       },
       discovery: {
         v: 1,
@@ -418,7 +414,7 @@ describe('provider spawn runtime catalog bridge', () => {
     if (!managedRuntime) {
       throw new Error('Expected public managed runtime declaration');
     }
-    const connectedAccountService = managedRuntime.connectedAccounts?.[0]?.service;
+    const connectedAccountService = definition.connectedAccounts?.[0]?.service;
     if (!connectedAccountService) {
       throw new Error('Expected public managed connected-account declaration');
     }
@@ -549,7 +545,6 @@ describe('provider spawn runtime catalog bridge', () => {
         },
         lastAccessedAt: 20,
       }],
-      installationChecks: [],
       modelLoadStates: [],
     });
     const resolveManagedPurposeBindingIntent = vi.fn<
@@ -594,7 +589,17 @@ describe('provider spawn runtime catalog bridge', () => {
       });
     };
 
-    await expect(resolveProviderRuntimeCatalogModel({
+    await expect(resolveProviderRuntimeCatalogModel(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: authorizedResolution.record.connectionId, modelId: 'managed-model' } },
+      machineId: 'machine-a', accountSettings: { providerSettingsV1: providerSettings }, providerSettings, registry,
+      dnsEvidenceByEndpointUrl: new Map(), runtimeStateStore: { read: readRuntimeState },
+      resolveManagedPurposeBindingIntent: async () => { throw new TypeError('private-fixture'); },
+      ...(placement === 'remote' ? { readModelProjection, signal: new AbortController().signal } : {}),
+    }))).rejects.toMatchObject({ code: 'provider_connection_invalid',
+      failureCause: { errorClass: 'TypeError', errorCode: null } });
+
+    await expect(resolveProviderRuntimeCatalogModel(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -614,28 +619,28 @@ describe('provider spawn runtime catalog bridge', () => {
         read: readRuntimeState,
       },
       ...(placement === 'remote' ? { readModelProjection, signal: new AbortController().signal } : {}),
-    })).resolves.toEqual({
+    }))).resolves.toEqual({
       id: 'managed-model',
       name: 'Managed model',
     });
     if (placement === 'remote') {
       expect(readRuntimeState).not.toHaveBeenCalled();
       projectionCold = true;
-      await expect(resolveProviderRuntimeCatalogModel({
+      await expect(resolveProviderRuntimeCatalogModel(withSavedSecretMaterializer({
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'managed-model' } },
         machineId: 'machine-a', accountSettings: { providerSettingsV1: providerSettings }, providerSettings, registry,
         dnsEvidenceByEndpointUrl: new Map(), resolveManagedPurposeBindingIntent,
         runtimeStateStore: { read: readRuntimeState }, readModelProjection, signal: new AbortController().signal,
-      })).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+      }))).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
       expect(upstreamCatalogReads).toBe(0);
       projectionCold = false;
       projectionStale = true;
-      await expect(resolveProviderRuntimeCatalogModel({
+      await expect(resolveProviderRuntimeCatalogModel(withSavedSecretMaterializer({
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'managed-model' } },
         machineId: 'machine-a', accountSettings: { providerSettingsV1: providerSettings }, providerSettings, registry,
         dnsEvidenceByEndpointUrl: new Map(), resolveManagedPurposeBindingIntent,
         runtimeStateStore: { read: readRuntimeState }, readModelProjection, signal: new AbortController().signal,
-      })).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+      }))).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
       return;
     }
     expect(resolveManagedPurposeBindingIntent).toHaveBeenCalledWith({
@@ -649,7 +654,7 @@ describe('provider spawn runtime catalog bridge', () => {
       new Error('connected account binding unavailable'),
     );
     readRuntimeState.mockClear();
-    await expect(resolveProviderRuntimeCatalogModel({
+    await expect(resolveProviderRuntimeCatalogModel(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -668,7 +673,7 @@ describe('provider spawn runtime catalog bridge', () => {
       runtimeStateStore: {
         read: readRuntimeState,
       },
-    })).resolves.toBeNull();
+    }))).rejects.toMatchObject({ code: 'provider_connection_invalid', failureCause: { errorClass: 'Error', errorCode: null } });
     expect(readRuntimeState).not.toHaveBeenCalled();
   });
 });

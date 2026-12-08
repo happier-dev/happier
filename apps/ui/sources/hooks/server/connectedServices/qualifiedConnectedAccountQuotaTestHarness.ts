@@ -1,29 +1,37 @@
 import { vi } from 'vitest';
 import { createMachineFixture, createRootLayoutFeaturesResponse } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
     ConnectedAccountControlCommandRequestSchema,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+    type ConnectedAccountDaemonControlResponse} from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import {
     QualifiedConnectedAccountQuotaResponseV4Schema,
+    type QualifiedConnectedAccountQuotaSnapshotV4,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import {
     QualifiedConnectedAccountRefSchema,
-    parseQualifiedConnectedAccountV4StructuredQueryValue,
+    type QualifiedConnectedAccountRef} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import {
+    parseQualifiedConnectedAccountV4StructuredQueryValue} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import {
     buildProviderAccountUsageRecordId,
     ProviderAccountUsageSnapshotV1Schema,
-    type ProviderAccountUsageSnapshotV1,
-    type ConnectedAccountDaemonControlResponse,
-    type QualifiedConnectedAccountRef,
-    type QualifiedConnectedAccountQuotaSnapshotV4,
-} from '@happier-dev/protocol';
+    type ProviderAccountUsageSnapshotV1} from '@happier-dev/protocol/connect/account-usage-primitives';
 
 export const quotaTestRef = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
 export const quotaTestSnapshot: QualifiedConnectedAccountQuotaSnapshotV4 = {
@@ -64,22 +72,30 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     serverUrl?: string;
     serverIdentityId?: string;
     snapshot?: QualifiedConnectedAccountQuotaSnapshotV4;
+    accountId?: string;
     credentials?: AuthCredentials;
     accountMode?: 'plain' | 'e2ee';
-    /** A successful predecessor feature response has no qualified-accounts capability. */
-    qualifiedAccountsProtocol?: 4 | null;
+    /** Null models a predecessor Home, other versions are sent through the real wire decoder. */
+    qualifiedAccountsProtocol?: number | null;
     request?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
     configureSocket?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']>;
 }> = {}) {
     const serverUrl = options.serverUrl ?? 'https://qualified-quota-fixture.test';
     const serverIdentityId = options.serverIdentityId ?? 'srv_qualified_quota_fixture';
+    const accountId = options.accountId ?? 'quota-account';
     const requests: Array<{ path: string; method: string }> = [];
-    const features = vi.fn(async () => new Response(JSON.stringify(createRootLayoutFeaturesResponse({
+    const protocolVersion = options.qualifiedAccountsProtocol === undefined ? 4 : options.qualifiedAccountsProtocol;
+    const featureResponse = createRootLayoutFeaturesResponse({
         capabilities: { serverIdentity: { serverIdentityId }, connectedServices: {
             credentialDelete: { revisionGuard: true },
-            ...(options.qualifiedAccountsProtocol === null ? {} : { qualifiedAccounts: { protocolVersion: 4 } }),
         } },
-    })), { status: 200 }));
+    });
+    const features = vi.fn(async () => Response.json(protocolVersion === null ? featureResponse : {
+        ...featureResponse,
+        capabilities: { ...featureResponse.capabilities, connectedServices: {
+            ...featureResponse.capabilities.connectedServices, qualifiedAccounts: { protocolVersion },
+        } },
+    }));
     const read = vi.fn(async (_ref: QualifiedConnectedAccountRef): Promise<Response> => new Response(JSON.stringify(quotaTestResponse(options.snapshot)), { status: 200 }));
     const refresh = vi.fn(async (_ref: QualifiedConnectedAccountRef): Promise<Response> => new Response(JSON.stringify({ success: true }), { status: 200 }));
     const usageRead = vi.fn(async (_recordId: string): Promise<Response> => Response.json(quotaTestProviderUsageResponse()));
@@ -93,7 +109,7 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
         occurrenceId: 'occurrence-1', sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'npm' },
         accounts: [], operationTransport: { kind: 'v4' },
     }));
-    const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'quota-account', credentials: options.credentials,
+    const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials: options.credentials,
         configureSocket: options.configureSocket,
         request: async (input, init) => {
             const url = new URL(String(input));
@@ -101,16 +117,21 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
             if (url.pathname === '/v1/features') return features();
             const customResponse = await options.request?.(input, init);
             if (customResponse) return customResponse;
-            // A restored Home can finish reconnect catch-up after the quota read.
-            // Serve its real empty frontier so a missing fixture route does not
-            // trigger a fallback snapshot refresh and unrelated quota invalidation.
-            if (url.pathname === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
-            if (url.pathname === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+            if ((options.accountMode ?? 'plain') === 'plain') {
+                const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname);
+                if (currentness) return currentness;
+            }
+            if (url.pathname === '/v1/account/profile') {
+                return Response.json(AccountProfileSchema.parse({ id: accountId }));
+            }
+            if (url.pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
+                return Response.json(AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }));
+            }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: options.accountMode ?? 'plain', updatedAt: 0 });
             // Real reconnect catch-up must see the same live census as initial fixture admission.
             if (url.pathname === '/v1/machines') return Response.json([
-                createPlainMachineRowFixture({ id: 'machine-first', accountId: 'quota-account' }),
-                createPlainMachineRowFixture({ id: 'machine-selected', accountId: 'quota-account' }),
+                createPlainMachineRowFixture({ id: 'machine-first', accountId }),
+                createPlainMachineRowFixture({ id: 'machine-selected', accountId }),
             ]);
             if (url.pathname === '/v4/connect/qualified/provider-account-usage/record') return usageRead(url.searchParams.get('recordId')!);
             if (url.pathname === '/v4/connect/qualified/quotas' && (init?.method ?? 'GET') === 'GET') {
@@ -119,13 +140,17 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
             if (url.pathname === '/v4/connect/qualified/quotas/refresh') {
                 return refresh(QualifiedConnectedAccountRefSchema.parse(JSON.parse(String(init?.body)).ref));
             }
-            return new Response('{}', { status: 404 });
+            return createEmptyAccountBootstrapHttpResponse(url.pathname, init);
         },
     });
+    if (!await getSyncSingleton().awaitBootstrapForegroundAcquisition()) {
+        await account.dispose();
+        throw new Error('Qualified quota test Home did not finish foreground acquisition');
+    }
     const active = getActiveServerSnapshot();
-    storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'quota-account' });
-    await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'quota-account' });
-    storage.getState().applyProfile({ ...profileDefaults, id: 'quota-account' });
+    storage.getState().activateProfileScope({ serverId: active.serverId, accountId });
+    await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId });
+    storage.getState().applyProfile({ ...profileDefaults, id: accountId });
     storage.getState().applySettings({ ...settingsDefaults, machineAdministrationTargetsLocalV1: {
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-selected' },
     } }, 1);

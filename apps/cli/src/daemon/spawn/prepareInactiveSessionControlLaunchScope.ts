@@ -1,4 +1,9 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -10,10 +15,10 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { bindAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { readAccountLaunchProfiles, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
-import { resolveLaunchProfileSavedSecretEnvironment } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
+import { LaunchSecretReferenceOverlayError, createLaunchSecretReferenceOverlayProviderErrorV1,
+  resolveLaunchProfileSavedSecretEnvironment } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
-import { scopeConnectedAccountSessionPurposeBindingLease } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { scopeConnectedAccountPurposeBindingLease } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { activateConnectedAccountRequestAuthForSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import type { ConnectedAccountRequestAuthSubjectRegistry } from '../connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/registry';
@@ -22,22 +27,26 @@ import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 import type { ResolveInactiveSessionControlLaunchScope, InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
+import { createAgentIsolationOperationContext, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
+import { projectMemberNativeOperationSnapshot } from '../agentIsolation/agentIsolationLaunchPolicy';
+import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
 
 type ConnectedAdmission = Parameters<typeof prepareDaemonConnectedServices>[0];
 type ProviderAdmission = Parameters<typeof prepareDaemonProviderLaunch>[0];
 
 export type InactiveSessionControlLaunchAdmission = Pick<ConnectedAdmission,
   'credentials' | 'api' | 'activeServerDir' | 'connectedServicesMaterializationBaseDir'
-  | 'connectedServiceRefreshCoordinator' | 'qualifiedConnectedAccountApi' | 'connectedAccountsOwner'
-  | 'activatePurposeBindings' | 'processEnv' | 'serverContract'
-  | 'providerAccountUsageStore' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard'> & Pick<ProviderAdmission,
+  | 'connectedServiceRefreshCoordinator' | 'qualifiedConnectedAccountApi'
+  | 'activatePurposeBindings' | 'processEnv' | 'serverContract' | 'prepareAgentIsolationMember'
+  | 'providerAccountUsageStore' | 'createConnectedServiceLaunchAuthGroupCoordinator' | 'predictiveSwitchGuard'> & Pick<ProviderAdmission,
   'savedSecretOperationContext' | 'providerRuntimeHomeDir' | 'resolveProvidersFeatureEnabled'
-  | 'resolveManagedPurposeBindingIntent' | 'readModelProjection'> & Readonly<{
+  | 'resolveManagedPurposeBindingIntent' | 'resolveManagedPurposeBindingIntentSelection' | 'managedProviderAccountAuthority' | 'readModelProjection'> & Readonly<{
+    connectedAccountsOwner?: InactiveSessionControlLaunchScope['connectedAccountsOwner'];
+    agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     assertCurrent(): Promise<void>;
     readAccountSettingsSnapshot: NonNullable<ProviderAdmission['readAccountSettingsSnapshot']>;
     readAccountLaunchProfiles?: () => ReturnType<typeof readAccountLaunchProfiles>;
     requesterSessionBootstrap?: import('../sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
-    activateSessionPurposeBindings?: ConnectedAccountPurposeBindingOwner['activateSessionPurposeBindings'];
     connectedAccountRequestAuthRegistry?: Pick<ConnectedAccountRequestAuthSubjectRegistry, 'activate' | 'retire'>;
     connectedAccountRequestAuthHttpPort?: number;
   }>;
@@ -73,7 +82,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
       : undefined;
     await assertCurrent();
-    const snapshot = admission.readAccountSettingsSnapshot();
+    let snapshot = admission.readAccountSettingsSnapshot();
     const profile = resolveSpawnLaunchProfileDefaults({ options, effectiveBackendTarget: backendTarget,
       rawSettings: readProfileSettingsFromAccountSnapshot(snapshot), profileCatalog: snapshot?.profileCatalog,
       artifactsById: profiles?.artifactsById, profilesSnapshot: profiles });
@@ -83,9 +92,12 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (options.profileId) {
       const selected = profiles?.visibleProfiles.filter(candidate => candidate.id === options!.profileId);
       if (selected?.length !== 1 || !snapshot) unavailable();
-      const secrets = resolveLaunchProfileSavedSecretEnvironment({ profile: selected[0]!, accountSettings: snapshot.settings,
+      const secrets = await resolveLaunchProfileSavedSecretEnvironment({ profile: selected[0]!, accountSettings: snapshot.settings,
+        expectedScopeKey: snapshot.scopeKey ?? '', operationContext: admission.savedSecretOperationContext, signal,
+        secretSources: registry.secretSources,
         settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys, savedSecretResources: snapshot.savedSecretResources,
         foregroundSatisfiedSecretRequirementNames: [], secretReferenceOverlay: options.secretReferenceOverlay });
+      snapshot = admission.readAccountSettingsSnapshot();
       redaction.add(Object.values(secrets));
       profileEnvironment = { ...profileEnvironment, ...secrets };
     }
@@ -108,8 +120,15 @@ export async function prepareInactiveSessionControlLaunchScope(
     // owner. Without that final scope, a control cannot borrow native defaults.
     if (provider.attempt && !('materializeAfterHooks' in provider.attempt)) unavailable();
     await assertCurrent();
+    let nativeIdentity: PreparedRequesterNativeIdentity | undefined;
     const connected = await prepareDaemonConnectedServices({
-      ...admission, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options,
+      ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options,
+      providerMaterialization: provider.attempt?.authorization.sessionBindingMetadata.materialization,
+      profileEnvironmentVariables: profileEnvironment,
+      prepareAgentIsolationMember: async request => {
+        nativeIdentity = await admission.prepareAgentIsolationMember?.(request);
+        return nativeIdentity;
+      },
       normalizedExistingSessionId: adapterParams.sessionId, requestedSessionId: '',
       effectiveResume: options.resume ?? '', catalogAgentId: agentId, pluginRuntimeRegistry: registry,
       isAccountRuntimeCurrent: async () => { await assertCurrent(); return true; },
@@ -120,21 +139,17 @@ export async function prepareInactiveSessionControlLaunchScope(
       onExit: async () => { await auth?.cleanupOnExit?.(); } });
     resources.register(() => auth?.materializationPurposeLease?.dispose());
     const purposes = connected.qualifiedPurposeBindingSnapshot;
-    let exactPurposeBindingSubjectId = auth?.materializationPurposeLease?.subjectId;
+    const exactPurposeBindingSubjectId = auth?.materializationPurposeLease?.subjectId;
     if (purposes?.purposes.length) {
-      if (!admission.activateSessionPurposeBindings) unavailable();
-      const lease = admission.activateSessionPurposeBindings({ sessionId: adapterParams.sessionId,
-        purposes: purposes.purposes, bindings: purposes.bindings,
-        ...(purposes.directMaterialOrigins ? { directMaterialOrigins: purposes.directMaterialOrigins } : {}) });
-      resources.register(() => lease.dispose());
-      exactPurposeBindingSubjectId = lease.subjectId;
+      const lease = auth?.materializationPurposeLease;
+      if (!lease) unavailable();
       if (purposes.requestAuthUses?.length) {
         const root = auth?.requestAuthMaterializedRoot;
         const port = admission.connectedAccountRequestAuthHttpPort;
         if (!root || !port || !admission.connectedAccountRequestAuthRegistry) unavailable();
         await activateConnectedAccountRequestAuthForSpawn({ materializationId: connected.materializationKey,
           materializedRootDir: root, httpPort: port, registry: admission.connectedAccountRequestAuthRegistry,
-          launchResourceScope: resources, subject: scopeConnectedAccountSessionPurposeBindingLease({
+          launchResourceScope: resources, subject: scopeConnectedAccountPurposeBindingLease({
             lease, subjectId: lease.subjectId, parentSessionId: adapterParams.sessionId, uses: purposes.requestAuthUses,
             ...(isLegacyServiceKeyedCompatibilityCatalogAgent(catalogEntry) ? { legacyServiceKeyedCompatibility: true } : {}),
             registerRedaction: redaction.add,
@@ -142,6 +157,10 @@ export async function prepareInactiveSessionControlLaunchScope(
       }
     }
     const child = await prepareDaemonSpawnChildEnvironment({
+      providerToolPrerequisitesAdmitted: provider.providerToolPrerequisitesAdmitted,
+      memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connected.agentLaunchMaterials,
+        managedHappierBinaryPath: selectManagedHappierBinaryPath(admission.agentIsolation,
+          connected.agentLaunchMaterials?.memberIdentity, admission.agentIsolation?.managedHappierBinaryPath), signal }),
       savedSecretOperationContext: admission.savedSecretOperationContext,
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
@@ -154,7 +173,15 @@ export async function prepareInactiveSessionControlLaunchScope(
       providerBindingAttempt: provider.attempt, providerAgentTargetKey: provider.agentTargetKey,
       providerDiagnosticRedactionLease: redaction, launchResourceScope: resources,
     });
-    if (!child.ok) unavailable();
+    if (!child.ok) {
+      if (child.result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
+        && child.result.errorMessage === 'agent_cli_not_runnable') {
+        throw new PluginError({ code: child.result.errorMessage, retryable: false,
+          message: readSessionStartupFailurePreview(child.result.errorMessage, resolveAgentDisplayTitle(agentId))!,
+          details: { agentId, remedy: 'install_managed_runtime' } });
+      }
+      unavailable();
+    }
     if (provider.attempt && !(await provider.attempt.revalidateBeforeEffect(signal)).ok) unavailable();
     await assertCurrent();
     const selections = readConnectedServiceChildSelectionsFromEnv(child.extraEnvForChild);
@@ -172,9 +199,30 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (!identity) unavailable();
     const agentCliLaunch = child.spawnEnvironment.agentCliLaunchSpec
       ? bindAgentCliLaunchSpec({ localAgentId: identity.localId, spec: child.spawnEnvironment.agentCliLaunchSpec }) : undefined;
+    let nativeOperation: InactiveSessionControlLaunchScope['nativeOperation'];
+    if (nativeIdentity) {
+      const preparedIdentity = nativeIdentity;
+      const machine = admission.agentIsolation;
+      const target = child.agentLaunchMaterials;
+      const managedHappierBinaryPath = selectManagedHappierBinaryPath(machine,
+        preparedIdentity.kind === 'member' ? preparedIdentity.identity : undefined, machine?.managedHappierBinaryPath);
+      if (!machine || !managedHappierBinaryPath || !target) unavailable();
+      const material = { materializationKey: connected.materializationKey, environment: { ...environment, ...target.environment },
+        selectedMaterials: target.selectedMaterials,
+        ...(target.accountSettingsApplication ? { accountSettingsApplication: target.accountSettingsApplication } : {}) };
+      const operation = { machine: { ...machine, read: () => preparedIdentity.kind === 'member'
+          ? projectMemberNativeOperationSnapshot(preparedIdentity.snapshot)
+          : preparedIdentity.snapshot },
+        managedHappierBinaryPath,
+        requesterIdentity: nativeIdentity.requesterIdentity, signal, readMaterial: () => material, readTarget: () => target };
+      nativeOperation = createAgentIsolationOperationContext(nativeIdentity.kind === 'member'
+        ? { ...operation, memberIdentity: nativeIdentity.identity, daemonObservation: nativeIdentity.daemonObservation }
+        : { ...operation, nativeIdentity: nativeIdentity.identity });
+    }
     resources.register(provider.attempt?.takeCleanupOnExit());
     const dispose = resources.transfer();
     return { environment, connectedAccounts, ...(exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId } : {}),
+      ...(nativeOperation ? { nativeOperation } : {}),
       ...(agentCliLaunch ? { agentCliLaunch } : {}), providerBindingActive: provider.attempt !== null,
       ...(admission.connectedAccountsOwner ? { connectedAccountsOwner: admission.connectedAccountsOwner } : {}),
       assertCurrent,
@@ -182,6 +230,12 @@ export async function prepareInactiveSessionControlLaunchScope(
   } catch (error) {
     await resources.retire();
     signal.throwIfAborted();
+    if (isPluginError(error) && error.code === 'agent_cli_not_runnable') throw error;
+    if (error instanceof LaunchSecretReferenceOverlayError) {
+      const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
+      throw new PluginError({ code: providerError.code, details: { providerError: normalizeStrictJsonValue(providerError) },
+        message: 'The Session Profile Saved Secret could not be admitted' }, { cause: error });
+    }
     unavailable(error);
   }
 }

@@ -94,6 +94,10 @@ import {
     useTranscriptNavigationVisibilityHasSubscribers,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
 import {
+    getTranscriptLeadingRowStore,
+    publishTranscriptLeadingRow,
+} from '@/components/sessions/transcript/viewport/visibility/transcriptLeadingRowStore';
+import {
     publishTranscriptNavigationVisibility,
     readRendererVisibleSourceIndexRange,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityPublish';
@@ -109,6 +113,8 @@ type ExplicitJumpTakeoverEffects = ReturnType<TranscriptLifecycleHost['planExpli
 type ActiveExplicitJumpOperation = Readonly<{
     releaseTakeover(): void;
     signal?: AbortSignal;
+    /** False for a Find reveal: the landed match's own fill is the cue, so the row attention ring stays off. */
+    landingCue: boolean;
 }>;
 type PendingJumpLandingNotification = Readonly<{
     operation: ActiveExplicitJumpOperation | null;
@@ -355,7 +361,7 @@ export type TranscriptJumpHost = Readonly<{
     jumpToBottomAffordance: ReturnType<typeof resolveJumpToBottomAffordanceState>;
     jumpToTranscriptTarget(
         target: TranscriptJumpTarget,
-        options?: Readonly<{ align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; signal?: AbortSignal }>,
+        options?: Readonly<{ align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; signal?: AbortSignal; landingCue?: boolean }>,
     ): Promise<TranscriptJumpResult>;
     preemptExplicitJumpForUserTakeover(): void;
     /**
@@ -457,7 +463,10 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         wantsPinnedRef,
     } = deps;
 
-    const [jumpToBottomDistanceFromBottom, setJumpToBottomDistanceFromBottom] = React.useState(0);
+    const [jumpToBottomGeometry, setJumpToBottomGeometry] = React.useState({
+        distanceFromBottom: 0,
+        viewportHeightPx: listLayoutHeight,
+    });
     const jumpToBottomDistanceFromBottomRef = React.useRef(0);
     const consumedRouteJumpRef = React.useRef<RouteJumpOperation | null>(null);
     const inFlightRouteJumpRef = React.useRef<RouteJumpOperation | null>(null);
@@ -486,7 +495,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         typeof transcriptScrollJumpToBottomRevealViewportRatio === 'number' && Number.isFinite(transcriptScrollJumpToBottomRevealViewportRatio)
             ? Math.max(0, Math.min(TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO_MAX, transcriptScrollJumpToBottomRevealViewportRatio))
             : settingsDefaults.transcriptScrollJumpToBottomRevealViewportRatio;
-    const jumpRevealOffsetThresholdPx = Math.max(pinThresholdPx, Math.trunc(listLayoutHeight * jumpRevealViewportRatio));
+    const jumpRevealOffsetThresholdPx = Math.max(pinThresholdPx, Math.trunc(jumpToBottomGeometry.viewportHeightPx * jumpRevealViewportRatio));
     const jumpAnimateScroll = transcriptScrollJumpToBottomAnimateScroll !== false;
 
     const resolveRouteMessageIdForMessageId = React.useCallback((messageId: string): string | null => {
@@ -645,16 +654,21 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         });
     }, [listData, messagesById, sessionId]);
 
-    const commitJumpToBottomDistanceForVisibility = React.useCallback((distanceFromBottom: number) => {
+    const commitJumpToBottomDistanceForVisibility = React.useCallback((distanceFromBottom: number, viewportHeightPx = listLayoutHeight) => {
         jumpToBottomDistanceFromBottomRef.current = distanceFromBottom;
-        setJumpToBottomDistanceFromBottom((previousCommittedDistance) =>
-            resolveNextJumpToBottomDistanceVisibilityState({
-                previousCommittedDistance,
+        setJumpToBottomGeometry((previous) => {
+            const viewportHeight = viewportHeightPx || previous.viewportHeightPx;
+            const distance = resolveNextJumpToBottomDistanceVisibilityState({
+                previousCommittedDistance: previous.distanceFromBottom,
                 nextDistance: distanceFromBottom,
-                revealThresholdPx: jumpRevealOffsetThresholdPx,
-            })
-        );
-    }, [jumpRevealOffsetThresholdPx]);
+                revealThresholdPx: Math.max(pinThresholdPx, Math.trunc(viewportHeight * jumpRevealViewportRatio)),
+                viewportHeightPx: viewportHeight,
+            });
+            return distance === previous.distanceFromBottom && viewportHeight === previous.viewportHeightPx
+                ? previous
+                : { distanceFromBottom: distance, viewportHeightPx: viewportHeight };
+        });
+    }, [jumpRevealViewportRatio, listLayoutHeight, pinThresholdPx]);
 
     const promotePendingJumpSeqViewportSnapshot = React.useCallback((params: Readonly<{
         distanceFromBottom: number;
@@ -835,25 +849,28 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         sessionId,
     ]);
 
-    React.useEffect(() => {
-        setJumpToBottomDistanceFromBottom((previousCommittedDistance) =>
-            resolveNextJumpToBottomDistanceVisibilityState({
-                previousCommittedDistance,
-                nextDistance: jumpToBottomDistanceFromBottomRef.current,
-                revealThresholdPx: jumpRevealOffsetThresholdPx,
-            })
+    // An existing streamed row can grow without a new activity id or scroll
+    // event. Web's scroll node also owns the viewport when host onLayout is 0.
+    const refreshJumpToBottomVisibility = React.useCallback(() => {
+        const metrics = platformOS === 'web' ? resolveWebScrollMetrics() : null;
+        commitJumpToBottomDistanceForVisibility(
+            metrics ? getWebTranscriptDistanceFromBottom(metrics) : jumpToBottomDistanceFromBottomRef.current,
+            metrics?.clientHeight ?? listLayoutHeight,
         );
-    }, [jumpRevealOffsetThresholdPx]);
+    }, [commitJumpToBottomDistanceForVisibility, listLayoutHeight, platformOS, resolveWebScrollMetrics]);
+    React.useEffect(() => {
+        refreshJumpToBottomVisibility();
+    }, [listContentHeight, refreshJumpToBottomVisibility]);
 
     const jumpToBottomAffordance = resolveJumpToBottomAffordanceState({
-        distanceFromBottom: jumpToBottomDistanceFromBottom,
+        distanceFromBottom: jumpToBottomGeometry.distanceFromBottom,
         enabled: jumpEnabled,
         hasMoreNewerBeyondRenderedWindow: targetWindowHasNewerBeyondRenderedWindow,
         isPinned: scrollPin.isPinned,
         minNewActivityCount: jumpMinNewCount,
         newActivityCount: scrollPin.newActivityCount,
         revealThresholdPx: jumpRevealOffsetThresholdPx,
-        viewportHeightPx: listLayoutHeight,
+        viewportHeightPx: jumpToBottomGeometry.viewportHeightPx,
     });
 
     const transcriptNavigationRuntimeAnchors = React.useMemo(
@@ -913,6 +930,11 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
             store: getTranscriptNavigationVisibilityStore(sessionId),
         });
+        // The same frame's leading row, for the pinned plan-step title.
+        publishTranscriptLeadingRow({
+            readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+            store: getTranscriptLeadingRowStore(sessionId),
+        });
     }, [
         listRef,
         sessionId,
@@ -952,11 +974,13 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         // Scroll/route settlement must release its own entry gate immediately.
         // The landing feedback waits for that gate's real presentation release,
         // otherwise its highlight can expire beneath the first-paint cover.
+        const operation = currentExplicitJumpOperationRef.current;
+        if (operation?.landingCue === false) return;
         if (isTranscriptPresentedRef.current) {
             onJumpLanded?.(result);
         } else {
             pendingJumpLandingNotificationRef.current = {
-                operation: currentExplicitJumpOperationRef.current,
+                operation,
                 result,
                 serverId: transcriptSource.serverId,
                 sessionId,
@@ -1036,7 +1060,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
 
     const jumpToTranscriptTarget = React.useCallback(async (
         target: TranscriptJumpTarget,
-        options?: Readonly<{ align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; signal?: AbortSignal }>,
+        options?: Readonly<{ align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; signal?: AbortSignal; landingCue?: boolean }>,
     ): Promise<TranscriptJumpResult> => {
         if (options?.signal?.aborted) return { status: 'aborted' };
         const targetRequest = resolveTranscriptJumpTargetRequest(target);
@@ -1055,7 +1079,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             if (writeBarrierStarted) endExplicitJumpWriteBarrier();
             rendererTakeoverRelease?.();
         };
-        const operation: ActiveExplicitJumpOperation = { releaseTakeover, signal: options?.signal };
+        const operation: ActiveExplicitJumpOperation = { releaseTakeover, signal: options?.signal, landingCue: options?.landingCue !== false };
         pendingJumpLandingNotificationRef.current = null;
         const previousRenderWait = pendingTargetRenderRef.current;
         pendingTargetRenderRef.current = null;
@@ -1520,6 +1544,14 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         sessionId,
     ]);
 
+    // A content height the host measured but did not commit as render state still moves the
+    // distance from the bottom and the visible range: apply the two effects that height would
+    // otherwise have triggered, without rendering the host.
+    const observeUncommittedContentHeight = React.useCallback(() => {
+        refreshJumpToBottomVisibility();
+        observeTranscriptNavigationVisibilityForSession();
+    }, [observeTranscriptNavigationVisibilityForSession, refreshJumpToBottomVisibility]);
+
     return React.useMemo(() => ({
         commitJumpToBottomDistanceForVisibility,
         flushPendingJumpSeqViewportPromotionForExit,
@@ -1529,6 +1561,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         jumpToBottomAffordance,
         jumpToTranscriptTarget,
         observeTranscriptNavigationVisibilityForSession,
+        observeUncommittedContentHeight,
         onScrollToIndexFailed,
         preemptExplicitJumpForUserTakeover,
         promotePendingJumpSeqViewportSnapshot,
@@ -1542,6 +1575,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         jumpToBottomAffordance,
         jumpToTranscriptTarget,
         observeTranscriptNavigationVisibilityForSession,
+        observeUncommittedContentHeight,
         onScrollToIndexFailed,
         preemptExplicitJumpForUserTakeover,
         promotePendingJumpSeqViewportSnapshot,

@@ -5,7 +5,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 // The real store, controller and hook run; only the credential, feature and transport
 // boundaries are stand-ins.
@@ -162,8 +162,8 @@ const QUERY: SessionListQueryV1 = {
     includeInactive: true,
     scope: 'all_accessible',
     attention: 'any',
-    audiences: [{ kind: 'team', teamId: 'team-a' }],
-    tagIds: [],
+    audiences: { include: [{ kind: 'team', teamId: 'team-a' }], exclude: [] },
+    tagIds: { include: [], exclude: [] },
     includeAttention: false,
 };
 

@@ -115,6 +115,26 @@ func vitalsSampleCommand(args []string) error {
 	return emit(map[string]any{"t": "vitals-sample", "sample": sample})
 }
 
+func platformFactsCommand(args []string) error {
+	if len(args) == 1 {
+		switch args[0] {
+		case "volumes":
+			volumes, err := readNativeVitalsVolumes()
+			if err != nil {
+				return err
+			}
+			if volumes == nil {
+				volumes = []vitalsVolume{}
+			}
+			return emit(map[string]any{"t": "platform-facts", "volumes": volumes})
+		case "power":
+			power, _ := readNativeVitalsPower(false)
+			return emit(map[string]any{"t": "platform-facts", "power": power})
+		}
+	}
+	return fmt.Errorf("platform-facts requires a volumes or power argument")
+}
+
 func windowsProcessorTicks(idle, kernel, user uint64) map[string]uint64 {
 	system := uint64(0)
 	if kernel >= idle {

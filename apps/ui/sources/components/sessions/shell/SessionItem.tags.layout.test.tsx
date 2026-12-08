@@ -49,7 +49,6 @@ installSessionShellCommonModuleMocks({
                 useSetting: createUseSettingMock({ fallback: (key) => {
                     if (key === 'sessionListIdentityDisplay') return 'avatar';
                     if (key === 'sessionListActiveColorModeV1') return 'activityAndAttention';
-                    if (key === 'sessionListNarrowWorkingIndicatorStyle') return 'spinner';
                     return undefined;
                 } }),
                 useProfile: () => ({
@@ -109,9 +108,6 @@ vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => vi.fn(),
 }));
 
-vi.mock('@/utils/platform/responsive', () => ({
-    useIsTablet: () => false,
-}));
 
 vi.mock('@/hooks/ui/useHappyAction', () => ({
     useHappyAction: (fn: any) => [false, fn],
@@ -129,6 +125,8 @@ vi.mock('@/sync/ops', () => ({
 
 vi.mock('@/utils/time/formatShortRelativeTime', () => ({
     formatShortRelativeTime: () => '1m',
+    formatShortRelativeTimeAt: () => '1m',
+    readShortRelativeTimeRefreshAtMs: () => null,
 }));
 
 vi.mock('./sessionPinIcons', () => ({
@@ -158,11 +156,14 @@ function createSession() {
     });
 }
 
+// Loaded once at collection: the module graph is heavy and must not count against a test's own timeout.
+const { SessionItem: SessionItemModule } = await import('./SessionItem');
+
 async function importSessionItem() {
-    const { SessionItem } = await import('./SessionItem');
+    const SessionItem = SessionItemModule;
     return createModelBackedSessionItemTestComponent(SessionItem, {
         defaultRowViewModelOverrides: {
-            activityTimeLabel: '1m',
+            activityAt: Date.now() - 60_000,
         },
     });
 }
@@ -182,10 +183,6 @@ describe('SessionItem tags (layout)', () => {
                 serverName="Server A"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 tagsEnabled={true}
                 tags={['tag-a']}
@@ -211,10 +208,6 @@ describe('SessionItem tags (layout)', () => {
                 serverName="Server A"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={true}
                 compactMinimal={true}
                 tagsEnabled={true}
@@ -240,10 +233,6 @@ describe('SessionItem tags (layout)', () => {
                 serverName="Server A"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={true}
                 compactMinimal={true}
                 tagsEnabled={true}
@@ -270,10 +259,6 @@ describe('SessionItem tags (layout)', () => {
                 session={createSession()}
                 serverId="server_a"
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={true}
                 tagsEnabled={true}
                 tags={['v2']}
@@ -299,10 +284,6 @@ describe('SessionItem tags (layout)', () => {
                 serverName="Server A"
                 showServerBadge={true}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 tagsEnabled={true}
                 onSetTags={onSetTags}
@@ -341,10 +322,6 @@ describe('SessionItem tags (layout)', () => {
                     serverName="Server A"
                     showServerBadge={true}
                     selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
                     compact={false}
                     tagsEnabled={true}
                     onSetTags={onSetTags}

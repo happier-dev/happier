@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -8,6 +9,12 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { LaunchProfileV2Schema } from '../profiles/v2/schema.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
+import { getActionSpec } from '../actions/actionSpecs.js';
+import { ActionIdSchema } from '../actions/actionIds.js';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
+import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import type { JsonValue } from '../json/strictJsonValue.js';
+import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const context = {
@@ -25,6 +32,78 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
+  it('leaves a composed Review starter to its concrete child materialization', async () => {
+    const address = { serverId: 'home', sessionId: 'origin' };
+    const result = await materialize({ definition: REVIEW_AND_CONVERGE_WORKFLOW_V1,
+      context: { ...context, inputs: { reviewSession: address, reviewers: [
+        { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) },
+        { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) },
+      ] } }, roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+      effects: { resolveTargetAvailability: available,
+        resolveSessionTarget: async () => ({ address, machineId: 'machine' }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    });
+    expect(result).toMatchObject({ ok: true, agentStartLeaves: [] });
+  });
+
+  it('admits a launch Profile on a background step, which its Run start carries, without a Session transcript choice', async () => {
+    const agentKey = 'agent:happier.agent.codex/codex';
+    const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('run-profile'), codingPromptBehaviorOverrides: {},
+      defaultPersistenceModeByTargetKey: { [agentKey]: 'direct' } });
+    const detached = { ...context, executionTarget: { kind: 'detached_run' as const } };
+    const withProfile = { ...definition, defaults: { ...definition.defaults, profileId: 'run-profile' } };
+    const result = await materialize({ definition: withProfile, context: detached,
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile } });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ executionTarget: { kind: 'detached_run' },
+      selection: { profileId: 'run-profile' } }] } });
+    if (result.ok) expect(result.snapshot.materializedLeaves[0]?.selection).not.toHaveProperty('transcriptStorage');
+    const withEnvironment = LaunchProfileV2Schema.parse({ ...profile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'x' }] });
+    expect(await materialize({ definition: withProfile, context: detached,
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => withEnvironment } }))
+      .toMatchObject({ ok: false, error: { code: 'target_unavailable', blockId: 'work' } });
+  });
+
+  it.each(['project_checkout', 'new_worktree'] as const)('admits a fresh model participant with an explicit %s workspace', async kind => {
+    const launch = projectDiscussionModelParticipantLaunchV1({ executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' }, agentTarget });
+    const workspace = kind === 'new_worktree' ? { kind, source: { kind: 'original' as const } } : { kind };
+    const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
+      inputType: { hostType: 'agentParticipant' } }], blocks: [{ ...definition.blocks[0],
+      execution: { participant: { kind: 'input', name: 'chosen' }, workspace } }] };
+    const result = await materialize({ definition: authored, context: { ...context,
+      inputs: { chosen: { kind: 'model', launch } }, workspaceTarget: { ...context.workspaceTarget, originalCommittedRevision: 'a'.repeat(40) } } });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      participant: { kind: 'model', launch }, authoredWorkspace: workspace,
+    }] } });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(await materialize({ definition: authored, context: { ...context, inputs: result.snapshot.inputs,
+      workspaceTarget: result.snapshot.workspaceTarget }, replay: { snapshot: result.snapshot } })).toMatchObject({ ok: true });
+    const session = { serverId: 'home', sessionId: 'existing' };
+    expect(await materialize({ definition: authored, context: { ...context, inputs: { chosen: { kind: 'session', session } } },
+      effects: { resolveTargetAvailability: available, resolveSessionTarget: async () => ({ address: session, machineId: 'machine' }) } }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'work' } });
+  });
+  it.each([
+    { defaults: {}, execution: undefined, expected: 'profile:origin' },
+    { defaults: { approvalProfileId: 'profile:default' }, execution: undefined, expected: 'profile:default' },
+    { defaults: { approvalProfileId: 'profile:default' }, execution: { approvalProfileId: 'profile:step' }, expected: 'profile:step' },
+    { defaults: { approvalProfileId: 'profile:default' }, execution: { approvalProfileId: null }, expected: null },
+    { defaults: { approvalProfileId: null }, execution: undefined, expected: null },
+  ])('freezes one reference for Agent and Action leaves with step/default/origin precedence ($expected)', async ({ defaults, execution, expected }) => {
+    const accepted = await materialize({ definition: { ...definition, defaults: { agentTarget, ...defaults }, blocks: [
+      { ...definition.blocks[0], execution },
+      { kind: 'action', id: 'list', actionId: 'workflow.trigger.list', execution,
+        input: { scope: { kind: 'literal', value: 'account_all' } } },
+    ] }, context: { ...context, origin: { kind: 'direct', actionPolicy: {
+      authority: 'account_automation', approvalProfileId: 'profile:origin',
+    } } }, effects: { resolveTargetAvailability: available, readActionContract: async () =>
+      freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('workflow.trigger.list'))) },
+    });
+    expect(accepted).toMatchObject({ ok: true });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    expect(accepted.snapshot.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual([expected, expected]);
+  });
   it.each(['literal', 'input', 'item', 'model', 'child'] as const)('demands the selected Role at the canonical %s resolution and freezes its layered facts', async (kind) => {
     const roleId = 'selected-role';
     const reads: string[] = [];
@@ -32,7 +111,7 @@ describe('accepted Workflow selection bindings', () => {
       engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'session' },
       workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
     const withRole = { ...definition, roles: [{ roleId, workspaceWrites: 'deny' }],
-      defaults: { engine: { role: roleId } } };
+      defaults: { roleId: roleId } };
     const launch = { executionTarget: { serverId: 'home', machineId: 'machine' },
       directory: { kind: 'path', path: '/project' }, agentTarget, roleId };
     const authored = kind === 'literal' ? withRole : kind === 'child' ? { ...definition,
@@ -50,7 +129,8 @@ describe('accepted Workflow selection bindings', () => {
       : kind === 'model' ? { chosen: { kind: 'model', launch } } : {};
     const effects = { resolveTargetAvailability: available,
       readWorkflowDefinition: async () => ({ definition: withRole, sourceKey: 'builtin:selected-child' }),
-      readRoleSelection: async (selectedId: string) => {
+      readRoleSelection: async (selectedId?: string) => {
+        if (selectedId === undefined) return {};
         reads.push(selectedId);
         return { settingsRoles: { [selectedId]: source },
           settingsOverrides: { [selectedId]: { roleId: selectedId, instructionsOverride: 'Fresh settings instructions' } } };
@@ -67,9 +147,43 @@ describe('accepted Workflow selection bindings', () => {
     reads.length = 0;
     const replay = await materialize({ definition: authored, context: { ...context, inputs },
       replay: { snapshot: accepted.snapshot }, effects: { ...effects,
-        readRoleSelection: async (selectedId: string) => { reads.push(selectedId); throw new Error('Live Role source is unavailable'); } } });
+        readRoleSelection: async (selectedId?: string) => {
+          if (selectedId === undefined) return {};
+          reads.push(selectedId); throw new Error('Live Role source is unavailable');
+        } } });
     expect(replay).toMatchObject({ ok: true });
     expect(reads).toEqual([]);
+  });
+
+  it('inherits the ambient launch Profile when a named Role consumes origin defaults', async () => {
+    const authored = { ...definition, defaults: { roleId: 'scout' } };
+    const result = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readRoleSelection: async roleId => roleId === undefined
+        ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, defaultProfileId: 'origin-profile' }
+        : {},
+      readLaunchProfile: async () => emptyProfile('origin-profile'),
+    } });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      role: { roleId: 'scout' }, selection: { profileId: 'origin-profile' },
+    }] } });
+  });
+
+  it('keeps a Role model participant\'s source-aware model selection in the frozen launch', async () => {
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'native' as const, agentTargetKey, modelId: 'model-a' } };
+    const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: 'Role', engine: { agentTargetKey, modelId: 'model-a' },
+      runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
+    const launch = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
+      agentTarget, roleId: 'selected-role', modelSelection };
+    const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
+      inputType: { hostType: 'agentParticipant' } }],
+      blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] };
+    const accepted = await materialize({ definition: authored, context: { ...context, inputs: { chosen: { kind: 'model', launch } } },
+      effects: { resolveTargetAvailability: available, readRoleSelection: async (id?: string) => id ? { settingsRoles: { [id]: role } } : {} } });
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    expect(accepted.snapshot.materializedLeaves[0]?.participant).toMatchObject({ kind: 'model', launch: { modelSelection } });
   });
 
   it('preserves a configured Agent identity from an engine option key through admission', async () => {
@@ -152,7 +266,7 @@ describe('accepted Workflow selection bindings', () => {
       .toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } });
   });
 
-  it('freezes the complete model launch for each admitted item choice', async () => {
+  it.each(['profile:step', null] as const)('freezes the complete model launch and approval reference for each admitted item choice (%s)', async approvalProfileId => {
     const launch = { executionTarget: { serverId: 'home-b', machineId: 'machine' },
       directory: { kind: 'path', path: '/review' }, agentTarget, permissionMode: 'read-only',
       profileId: 'review-profile', title: 'Reviewer', primaryTeamId: 'team-a' };
@@ -160,12 +274,14 @@ describe('accepted Workflow selection bindings', () => {
     const authored = { version: 1, defaults: {}, inputs: [{ name: 'reviewers', valueType: 'json', multiple: true, required: true,
       inputType: { hostType: 'agentParticipant' } }], blocks: [{ kind: 'loop', id: 'opinions',
       repetition: { kind: 'items', items: { kind: 'input', name: 'reviewers' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
-      body: [{ ...definition.blocks[0], execution: { participant: { kind: 'item', field: 'value' } } }] }] };
+      body: [{ ...definition.blocks[0], execution: { participant: { kind: 'item', field: 'value' }, approvalProfileId } }] }] };
     const result = await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [participant] } },
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => emptyProfile('review-profile') } });
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) return;
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse(result.snapshot);
+    expect(resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, participant, accepted.inputs).selection.approvalProfileId)
+      .toEqual(approvalProfileId);
     expect(resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, participant, accepted.inputs).participant)
       .toEqual(participant);
     expect(() => resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, {
@@ -199,6 +315,40 @@ describe('accepted Workflow selection bindings', () => {
       context: contextWithChoice })).toMatchObject({ ok: true,
         snapshot: { materializedLeaves: [{ selection: { permissionMode: 'read-only' } }] },
         agentStartLeaves: [{ facts: { permissionMode: 'yolo' } }] });
+  });
+
+  it.each(['profile', 'role'] as const)('keeps a binding-only participant Team model through %s admission and replay', async scenario => {
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'credential',
+      expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'team',
+      providerModelSelection: { agentTargetKey, modelId: 'team-model' } }];
+    const roleId = 'participant-role';
+    const launch = { executionTarget: { serverId: 'home-b', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' }, agentTarget, profileId: 'profile', teamCredentialBindings,
+      ...(scenario === 'role' ? { roleId } : {}) };
+    const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('profile'),
+      preferredModelSelection: { v: 1, updatedAt: 1, ref: { providerConnectionId: 'profile-connection', agentTargetKey, modelId: 'profile-model' } } });
+    const authored = { version: 1, defaults: {},
+      roles: [{ roleId, name: 'Participant', instructions: 'Review', runsAs: { kind: 'session' }, profileId: profile.id }],
+      inputs: [{ name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } }],
+      blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] };
+    const chosenContext = { ...context, inputs: { chosen: { kind: 'model', launch } } };
+    const accepted = await materialize({ definition: authored, context: chosenContext,
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile } });
+    const expected = { ok: true, agentStartLeaves: [{ facts: {
+      modelSelection: { ref: { source: 'team_resource', modelId: 'team-model', resourceId: 'credential' } },
+    } }], snapshot: { materializedLeaves: [{
+      participant: { kind: 'model', launch: { teamCredentialBindings } },
+      selection: { teamCredentialBindings },
+      ...(scenario === 'role' ? { role: { roleId, engine: { modelId: 'team-model' } } } : {}),
+    }] } };
+    expect(accepted, accepted.ok ? undefined : JSON.stringify(accepted.error)).toMatchObject(expected);
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    expect(resolveWorkflowAcceptedStepSelectionV1(accepted.snapshot.materializedLeaves[0]!, undefined, accepted.snapshot.inputs)
+      .selection.teamCredentialBindings).toEqual(teamCredentialBindings);
+    expect(await materialize({ definition: authored, context: chosenContext, replay: { snapshot: accepted.snapshot },
+      roleSelection: { settingsOverrides: { [roleId]: { roleId, engine: { agentTargetKey, modelId: 'changed-model' } } } },
+    })).toMatchObject(expected);
   });
 
   it('freezes ordinary role model, profile and effort without dropping Team binding intent', async () => {
@@ -256,7 +406,8 @@ describe('accepted Workflow selection bindings', () => {
         { kind: 'workflow_run_leaf', leaf }, { caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },
           baseline: { machineId: 'machine', directory: '/project', configuration: { agentTarget, permissionMode: 'default' } },
           ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' }) } }))
-      .toMatchObject({ ok: false, error: { code: 'permission_exceeds_ceiling' } });
+      .toMatchObject({ ok: false, error: { code: 'definition_exceeds_authority',
+        cause: { code: 'permission_exceeds_ceiling' } } });
     if (!accepted.ok) return;
     const changedProfile = { ...profile, defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'read-only' as const } };
     expect(await materialize({ definition: authored, context: chosenContext, replay: { snapshot: accepted.snapshot },
@@ -285,6 +436,44 @@ describe('accepted Workflow selection bindings', () => {
       .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participant: { kind: 'model', launch: {
         permissionMode: 'default',
       } } }] } });
+  });
+
+  it.each(['roster', 'named'] as const)('retains an admitted Review roster on replay and refuses an unsupported or enlarged roster: %s', async witness => {
+    const address = { serverId: 'home', sessionId: 'review-target' };
+    const authored = { version: 1, defaults: {}, inputs: [{ name: 'reviewers', valueType: 'json', required: true },
+      ...(witness === 'named' ? [{ name: 'reviewSession', valueType: 'json', required: true, inputType: { hostType: 'session' } }] : [])],
+      blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+        reviewers: { kind: 'input', name: 'reviewers' }, instructions: { kind: 'literal', value: 'Inspect the repository.' },
+        target: { kind: 'literal', value: { kind: 'detached' } }, cwd: { kind: 'literal', value: '/project' },
+      } }] };
+    const acceptedContext = { ...context, inputs: { reviewers: [{ kind: 'session', session: address }], ...(witness === 'named' ? { reviewSession: address } : {}) } };
+    const effects: MaterializeWorkflowAcceptedSnapshotV1Input['effects'] = { resolveTargetAvailability: available,
+      resolveSessionTarget: async value => {
+        const parsed = ActionSessionAddressV1Schema.safeParse(value);
+        return parsed.success ? { address: parsed.data, machineId: 'machine' } : null;
+      },
+      admitSessionAuthority: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const result = await materialize({ definition: authored, context: acceptedContext, effects });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ sessionAuthorityBindings: expect.arrayContaining([
+      { targets: [{ address, machineId: 'machine' }] },
+    ]) }] } });
+    if (!result.ok) throw new Error(result.error.code);
+    const replay = (snapshot = result.snapshot, inputs = acceptedContext.inputs) => materialize({
+      definition: snapshot.authoredDefinition, context: { ...acceptedContext, inputs }, replay: { snapshot }, effects });
+    expect(await replay()).toMatchObject({ ok: true });
+    if (witness === 'named') {
+      const predecessor = structuredClone(result.snapshot);
+      predecessor.materializedLeaves[0]!.sessionAuthorityBindings = predecessor.materializedLeaves[0]!.sessionAuthorityBindings!
+        .filter(binding => binding.inputName !== undefined);
+      expect(await replay(predecessor)).toMatchObject({ ok: true });
+    }
+    const withoutWitness = structuredClone(result.snapshot);
+    delete withoutWitness.materializedLeaves[0]!.sessionAuthorityBindings;
+    expect(await replay(withoutWitness)).toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'review' } });
+    expect(await replay(result.snapshot, { ...acceptedContext.inputs, reviewers: [{ kind: 'session', session: { ...address, sessionId: 'other' } }] }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'review' } });
   });
 
   it.each(['constrained', 'automation', 'revoked'] as const)('checks current typed Session targets for %s authority without inventing a host grant', async scenario => {
@@ -335,7 +524,7 @@ describe('accepted Workflow selection bindings', () => {
   });
   it('refuses Review & converge without an explicit or context-bound reviewSession at its input path', async () => {
     const result = await materialize({ definition: REVIEW_AND_CONVERGE_WORKFLOW_V1,
-      context: { ...context, inputs: { engines: ['external.review/engine'] } } });
+      context: { ...context, inputs: { reviewers: [{ kind: 'engine', engineId: 'external.review/engine' }] } } });
     expect(result).toMatchObject({ ok: false, error: { code: 'invalid_input', issues: [
       { code: 'missing_reference', path: '/inputs/reviewSession' },
     ] } });
@@ -422,6 +611,38 @@ describe('accepted Workflow selection bindings', () => {
     ] } });
     expect(await materialize({ definition: authored, context: { ...context, inputs: { ...inputs, answerer: { agentTarget: reviewer, unexpected: true } } } }))
       .toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'work' } });
+  });
+
+  it.each(['ordinary step', 'bound engine'] as const)('keeps the Team model ahead of the Profile default for the %s', async scenario => {
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const modelSelection = { v: 2 as const, updatedAt: 0, ref: {
+      source: 'team_resource' as const, teamId: 'team', resourceId: 'credential', expectedResourceRevision: 3,
+      deliveryMode: 'brokered' as const, agentTargetKey, modelId: 'team-model',
+    } };
+    const teamCredentialBindings = [sessionModelSelectionV2TeamBindingIntent(modelSelection)];
+    const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('profile'),
+      preferredModelSelection: { v: 1, updatedAt: 1, ref: { providerConnectionId: 'profile-connection', agentTargetKey, modelId: 'profile-model' } } });
+    const effects = { resolveTargetAvailability: available, readLaunchProfile: async () => profile };
+    const expected = { ok: true, agentStartLeaves: [{ facts: { modelSelection } }] };
+
+    if (scenario === 'ordinary step') {
+      const authored = { ...definition, defaults: { agentTarget, profileId: profile.id, teamCredentialBindings } };
+      const result = await materialize({ definition: authored, effects });
+      expect(result).toMatchObject({ ...expected, snapshot: { materializedLeaves: [{ selection: { teamCredentialBindings } }] } });
+      return;
+    }
+
+    const authored = { version: 1, inputs: [{ name: 'engines', valueType: 'json', required: true }],
+      defaults: { profileId: profile.id }, blocks: [{
+        kind: 'loop', id: 'panel', repetition: { kind: 'items', items: { kind: 'input', name: 'engines' },
+          execution: 'parallel', failurePolicy: 'collect_outcomes' },
+        body: [{ ...definition.blocks[0], execution: { engine: { kind: 'item', field: 'value' } } }],
+      }] };
+    const admit = (engines: JsonValue[]) => materialize({ definition: authored, context: { ...context, inputs: { engines } }, effects });
+    expect(await admit([{ agentTarget, teamCredentialBindings }])).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await admit([{ agentTarget, modelSelection }])).toMatchObject({ ...expected, snapshot: { materializedLeaves: [
+      { engineBindings: { selections: [{ selection: { modelSelection } }] } },
+    ] } });
   });
 
   it('admits every finite item-bound engine and rejects items outside the accepted choices', async () => {

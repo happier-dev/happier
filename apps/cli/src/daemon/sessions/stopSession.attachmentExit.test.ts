@@ -13,6 +13,7 @@ import type { TrackedSession } from '../types';
 import { createStopSession } from './stopSession';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -73,7 +74,7 @@ describe('Stop attachment retirement after real runner exit', () => {
       const identity = await readProcessIdentityByPid(child.pid);
       if (typeof identity?.processStartTimeMs !== 'number') throw new Error('missing real process generation');
       const tracked: TrackedSession = {
-        startedBy: 'daemon', pid: child.pid, childProcess: child, happySessionId: sessionId,
+        trackingKey: legacyPidSessionTrackingKey(child.pid), startedBy: 'daemon', pid: child.pid, childProcess: child, happySessionId: sessionId,
         processStartTimeMs: identity.processStartTimeMs,
         spawnOptions: { directory: home, terminal: { mode: 'herdr' } },
       };
@@ -93,7 +94,7 @@ describe('Stop attachment retirement after real runner exit', () => {
           } });
       }
       const stop = createStopSession({
-        pidToTrackedSession: new Map([[child.pid, tracked]]),
+        trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
         terminalHostAdapters: { herdr: adapter },
         expectedTerminalAttachmentId: attachment.attachmentId,
         ...(serviceabilitySuperseded ? {
@@ -111,9 +112,11 @@ describe('Stop attachment retirement after real runner exit', () => {
         },
       });
       await expect(stop(sessionId)).resolves.toEqual(descriptor === 'unreadable'
-        ? { status: 'incomplete', reason: 'missing_topology_proof' }
+        ? { status: 'incomplete', reason: 'missing_topology_proof',
+            failureCause: expect.objectContaining({ phase: 'terminal_host.disposition.read', errorClass: 'Error' }) }
         : descriptor === 'present-readonly'
-          ? { status: 'incomplete', reason: 'terminal_attachment_descriptor_retirement_failed' }
+          ? { status: 'incomplete', reason: 'terminal_attachment_descriptor_retirement_failed',
+              failureCause: expect.objectContaining({ phase: 'terminal_host.disposition.descriptor_retirement', errorClass: 'Error' }) }
         : { status: 'stopped' });
       expect(events).toEqual(lifecycle === 'owned' ? ['exited', 'dispose'] : ['exited']);
       await expect(readTerminalHostAttachmentState({ happyHomeDir: home, sessionId })).resolves.toMatchObject({

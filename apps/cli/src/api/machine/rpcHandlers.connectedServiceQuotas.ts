@@ -26,8 +26,23 @@ export function registerMachineConnectedServiceQuotaRpcHandlers(params: Readonly
       if (!request.success) return failure('invalid_parameters');
       try {
         const daemonResponse = await notifyDaemonConnectedServiceQuotaRecoveryCreditConsume(request.data);
-        if (daemonResponse?.error) {
-          return failure('daemon_control_failed', String(daemonResponse.error));
+        if (daemonResponse && typeof daemonResponse === 'object' && 'error' in daemonResponse) {
+          const errorCode = 'errorCode' in daemonResponse && typeof daemonResponse.errorCode === 'string'
+            ? daemonResponse.errorCode : undefined;
+          if (errorCode === 'outcome_unknown') {
+            const { idempotencyKey, providerCreditId } = request.data;
+            return {
+              ok: false,
+              errorCode: 'outcome_unknown',
+              error: 'outcome_unknown',
+              receipt: {
+                idempotencyKey,
+                ...(providerCreditId ? { providerCreditId } : {}),
+                status: 'unknown_after_timeout',
+              },
+            };
+          }
+          return failure(errorCode || 'daemon_control_failed', String(daemonResponse.error));
         }
         const parsed = ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.safeParse(unwrapDaemonResult(daemonResponse));
         if (!parsed.success) return failure('invalid_daemon_response');

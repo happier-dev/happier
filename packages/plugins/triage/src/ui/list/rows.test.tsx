@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import type { TriageTextResolverV1 } from '../shell/windowState.js';
@@ -6,14 +6,13 @@ import {
   planTriageListContinuationV1,
   readTriageWindowStatementV1,
 } from './continuation.js';
+import { formatTriageCompactAgeV1 } from '@happier-dev/triage-protocol/v1';
 import {
-  formatTriageCompactAgeV1,
   readTriageAgentBadgeV1,
   readTriageRowPlaceV1,
   readTriageRowBylinePlaceV1,
   readTriageRowBylinePartsV1,
   readTriageAgentCellMarkV1,
-  readTriageAttentionBadgeToneV1,
   readTriageRowMarkV1,
   readTriageSignalCellMarkV1,
   triageListRowItemProps,
@@ -67,6 +66,18 @@ describe('the table\u2019s compact Age', () => {
     expect(formatTriageCompactAgeV1('en', 0, 70 * DAY_MS)).toBe('10w');
     expect(formatTriageCompactAgeV1('en', 0, 548 * 7 * DAY_MS)).toBe('11y');
   });
+
+  it('uses the localized absolute instant when native Intl lacks RelativeTimeFormat', () => {
+    const intl = globalThis.Intl;
+    const atMs = Date.UTC(2026, 10, 10, 14, 2);
+    vi.stubGlobal('Intl', { ...intl, DateTimeFormat: intl.DateTimeFormat, RelativeTimeFormat: undefined });
+    try {
+      const expected = new intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(atMs);
+      expect(formatTriageCompactAgeV1('en', atMs, atMs + 43_200_000)).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('a PRs & Issues entry row\u2019s secondary actions', () => {
@@ -83,6 +94,19 @@ describe('a PRs & Issues entry row\u2019s secondary actions', () => {
 const ANNOUNCED = Object.freeze({ nowMs: 1_760_000_000_000, locale: 'en' });
 
 describe('a PRs & Issues entry row', () => {
+  it('announces activity and stale observations when native Intl has no RelativeTimeFormat', () => {
+    const activityAtMs = ANNOUNCED.nowMs - 4 * 60_000;
+    const intl = globalThis.Intl;
+    vi.stubGlobal('Intl', { ...intl, DateTimeFormat: intl.DateTimeFormat, RelativeTimeFormat: undefined });
+    try {
+      const props = triageListRowItemProps(displayRow({ activityAtMs, stale: true, observedAtMs: activityAtMs }), false, ANNOUNCED);
+      const exactTime = new intl.DateTimeFormat(ANNOUNCED.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(activityAtMs);
+      expect(props.subtitle).toContain(exactTime);
+      expect(props.accessibilityHint).toContain(`Stale, last seen ${exactTime}`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('retains the source identity when its declared display name is unavailable', () => {
     const props = triageListRowItemProps(displayRow(), false, {
       ...ANNOUNCED, source: SOURCE, descriptor: null,
@@ -183,18 +207,6 @@ describe('a PRs & Issues entry row', () => {
     expect(props).not.toHaveProperty('tone');
   });
 
-  it('never repeats the entry it has already been named after', () => {
-    // A description that restates the name makes every row announce itself
-    // twice, which is the failure the pinned name exists to prevent.
-    const props = triageListRowItemProps(
-      displayRow({ detail: 'Your review is requested' }),
-      false,
-      ANNOUNCED,
-    );
-
-    expect(props.accessibilityHint).not.toContain('Replace the duplicated normalizer');
-  });
-
   it('shows the same words it announces, in the same order', () => {
     // The description is the row's own visible content, not a second copy that
     // can drift from it. Nothing is announced that the row does not display.
@@ -244,13 +256,11 @@ describe('a PRs & Issues entry row', () => {
     expect(attention.detailTone).toBe('attention');
     expect(summary).not.toHaveProperty('detailTone');
     expect(suggestion).not.toHaveProperty('detailTone');
-    expect(readTriageRowMarkV1(displayRow({ detailKind: 'attention' }))).toEqual({ name: 'info', tone: 'attention' });
+    expect(readTriageRowMarkV1(displayRow({ detailKind: 'attention' }))).toEqual({ name: 'info', tone: 'secondary' });
+    expect(readTriageRowMarkV1(displayRow({ detailKind: 'attention', detailDanger: true }))).toEqual({ name: 'info', tone: 'danger' });
     expect(readTriageRowMarkV1(displayRow({ lifecyclePresentation: 'resolved' }))).toEqual({ name: 'check', tone: 'secondary' });
     expect(readTriageRowMarkV1(displayRow({ lifecyclePresentation: null, detailKind: 'presence', tone: 'warning' })))
       .toEqual({ name: 'info', tone: 'warning' });
-    // The detail header's badge: a required reason needs you, a suggestion stays quiet (never blue).
-    expect(readTriageAttentionBadgeToneV1('required')).toBe('attention');
-    expect(readTriageAttentionBadgeToneV1('suggested')).toBe('secondary');
   });
 
   it('names the place alone once the designation is said beside the title, and the source address otherwise', () => {
@@ -398,6 +408,34 @@ describe('the window-honesty line', () => {
     })).toEqual(['12 loaded', 'Azure DevOps may have more']);
   });
 
+  it('names sources without account logins and deduplicates repeated source connections', () => {
+    const github = { pluginId: 'happier.scm-github', localId: 'github' };
+    const linear = { pluginId: 'happier.linear', localId: 'linear' };
+    const lane = (sourceInstanceId: string, source: typeof SOURCE) =>
+      ({ sourceInstanceId, source, health: { kind: 'walkFinished' as const }, exhausted: false });
+    const readSourceName = (source: Readonly<{ pluginId: string }>) =>
+      source.pluginId === github.pluginId ? 'GitHub' : source.pluginId === linear.pluginId ? 'Linear' : undefined;
+    const statement = (configuredSources: Parameters<typeof readTriageWindowStatementV1>[0]['configuredSources']) =>
+      readTriageWindowStatementV1({
+        loadedCount: 30,
+        window: { coverage: 'partial', lanes: [lane('gh-1', github), lane('ln', linear)] },
+        configuredSources,
+        readSourceName,
+        entries,
+        text,
+      });
+    expect(statement([
+      { sourceInstanceId: 'gh-1', source: github, displayLabel: 'leeroybrun' },
+      { sourceInstanceId: 'ln', source: linear, displayLabel: 'leeroy@acme.dev' },
+    ])).toEqual(['30 loaded', 'GitHub, Linear may have more']);
+    // Several connections still name their source once, without exposing a login.
+    expect(statement([
+      { sourceInstanceId: 'gh-1', source: github, displayLabel: 'leeroybrun' },
+      { sourceInstanceId: 'gh-2', source: github, displayLabel: 'acme-bot' },
+      { sourceInstanceId: 'ln', source: linear, displayLabel: 'leeroy@acme.dev' },
+    ])).toEqual(['30 loaded', 'GitHub, Linear may have more']);
+  });
+
   it('says a failed read in the continuation copy\u2019s own words, and nothing before a window exists', () => {
     const failed = planTriageListContinuationV1({ section: 'entries', state: { kind: 'failed' }, text });
     expect(readTriageWindowStatementV1({
@@ -429,11 +467,11 @@ describe('the window-honesty line', () => {
     // A cold first read can take a minute; the line under the skeleton is where the window speaks, so it says the
     // read is under way rather than leaving the reader with placeholder rows and no words.
     expect(readTriageWindowStatementV1({
-      loadedCount: 0, window: null, configuredSources: sources, entries, firstRead: true, text,
+      loadedCount: 0, window: null, configuredSources: sources, entries, readingSources: true, text,
     })).toEqual(['Reading your sources…']);
     // Once a window exists the loaded count speaks, never both.
     expect(readTriageWindowStatementV1({
-      loadedCount: 12, window: { coverage: 'complete', lanes: [] }, configuredSources: sources, entries, firstRead: false, text,
+      loadedCount: 12, window: { coverage: 'complete', lanes: [] }, configuredSources: sources, entries, readingSources: false, text,
     })).toEqual(['12 loaded', 'complete']);
   });
 

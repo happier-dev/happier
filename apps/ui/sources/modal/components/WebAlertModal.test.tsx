@@ -42,6 +42,87 @@ function getNodeByTestID(screen: { findByTestId: (testID: string) => any }, test
 }
 
 describe('WebAlertModal', () => {
+    it('uses text ink for irreversible copy and destructive choices', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const { lightTheme } = await import('@/theme');
+        const { StyleSheet } = await import('react-native');
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'contrast', type: 'confirm', title: 'Delete',
+            messageParagraphs: [{ text: 'Cannot undo', irreversible: true }],
+            confirmText: 'Delete', destructive: true,
+        }} onClose={() => {}} />);
+        const ink = (text: string) => {
+            const node = screen.findAllByType('Text').find(node => node.props.children === text);
+            return StyleSheet.flatten(node?.props.style)?.color;
+        };
+        expect(ink('Cannot undo')).toBe(lightTheme.colors.state.warning.textForeground);
+        expect(ink('Delete')).toBe(lightTheme.colors.text.primary);
+        const { ModalChoiceRow } = await import('./card/ModalChoiceRow');
+        const row = await renderScreen(<ModalChoiceRow choices={[{ text: 'Remove', role: 'destructive', onPress: () => {} }]} />);
+        const label = row.findAllByType('Text').find(node => node.props.children === 'Remove');
+        expect(StyleSheet.flatten(label?.props.style)?.color).toBe(lightTheme.colors.state.danger.textForeground);
+    });
+
+    it('draws a confirmation\'s option title in text ink so it reads on a dark card', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const { lightTheme } = await import('@/theme');
+        const { StyleSheet } = await import('react-native');
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'toggle', type: 'confirm', title: 'Sign out everywhere', message: 'All sessions end.',
+            toggle: { label: 'Also revoke all API tokens', description: 'Scripts stop working.' },
+            confirmText: 'Sign out everywhere', destructive: true,
+        }} onClose={() => {}} />);
+        const label = screen.findAllByType('Text').find(node => node.props.children === 'Also revoke all API tokens');
+        expect(StyleSheet.flatten(label?.props.style)?.color).toBe(lightTheme.colors.text.primary);
+    });
+
+    it('stacks a pair of choices once a label wraps beside the other, the decision above Cancel', async () => {
+        const { ModalChoiceRow } = await import('./card/ModalChoiceRow');
+        const { StyleSheet } = await import('react-native');
+        const { act } = await import('react');
+        const row = await renderScreen(<ModalChoiceRow choices={[
+            { text: 'Cancel', role: 'cancel', onPress: () => {} },
+            { text: 'Sign out everywhere', role: 'destructive', onPress: () => {} },
+        ]} />);
+        const direction = () => StyleSheet.flatten(row.findAllByType('View')[0]?.props.style)?.flexDirection;
+        const labels = () => row.findAllByType('Text').map(node => node.props.children);
+        expect(direction()).toBe('row');
+        const layout = (text: string, height: number) => row.findAllByType('Text')
+            .find(node => node.props.children === text)?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 100, height } } });
+        await act(async () => { layout('Cancel', 20); layout('Sign out everywhere', 40); });
+        expect(direction()).toBe('column');
+        expect(labels()).toEqual(['Sign out everywhere', 'Cancel']);
+    });
+
+    it('keeps a pair side by side while both labels sit on one line', async () => {
+        const { ModalChoiceRow } = await import('./card/ModalChoiceRow');
+        const { StyleSheet } = await import('react-native');
+        const { act } = await import('react');
+        const row = await renderScreen(<ModalChoiceRow choices={[
+            { text: 'Cancel', role: 'cancel', onPress: () => {} },
+            { text: 'Delete', role: 'destructive', onPress: () => {} },
+        ]} />);
+        const layout = (text: string, height: number) => row.findAllByType('Text')
+            .find(node => node.props.children === text)?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 60, height } } });
+        await act(async () => { layout('Cancel', 20); layout('Delete', 20); });
+        expect(StyleSheet.flatten(row.findAllByType('View')[0]?.props.style)?.flexDirection).toBe('row');
+    });
+
+    it('draws a confirmation\'s facts as label and value pairs after its message', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'facts', type: 'confirm', title: 'Delete 11 old versions?',
+            messageParagraphs: [{ text: 'The current version stays.' }],
+            facts: [{ label: 'Frees', value: '186 MB' }, { label: 'Artifact limit after', value: '3.57 GB left of 5 GB' }],
+            confirmText: 'Delete versions', destructive: true,
+        }} onClose={() => {}} />);
+        const texts = screen.findAllByType('Text').map(node => node.props.children);
+        // Each fact is its own label and value, in order, after the message (lab storage-view scene 3).
+        expect(texts.indexOf('Frees')).toBeGreaterThan(texts.indexOf('The current version stays.'));
+        expect(texts[texts.indexOf('Frees') + 1]).toBe('186 MB');
+        expect(texts[texts.indexOf('Artifact limit after') + 1]).toBe('3.57 GB left of 5 GB');
+    });
+
     it('wraps the dialog content in the shared card frame and keeps backdrop dismissal disabled', async () => {
         const { WebAlertModal } = await import('./WebAlertModal');
 

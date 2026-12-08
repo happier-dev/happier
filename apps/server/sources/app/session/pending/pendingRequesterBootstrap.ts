@@ -1,0 +1,67 @@
+import { SessionPendingStartupCustodyV1Schema, type SessionPendingRequesterBootstrapRequestV1,
+    type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+
+/** Only the admitted installation can recover opaque birth custody, then acknowledge its local persistence. */
+export async function accessPendingRequesterBootstrap(input: Readonly<{
+    custodianAccountId: string;
+    machineId: string;
+    installationId: string;
+    request: SessionPendingRequesterBootstrapRequestV1;
+}>): Promise<SessionPendingRequesterBootstrapResponseV1> {
+    const capture = input.request.operation === 'consume' ? inTx : inReadSnapshot;
+    return capture<SessionPendingRequesterBootstrapResponseV1>(async tx => {
+        const machine = await tx.machine.findFirst({ where: { id: input.machineId, accountId: input.custodianAccountId,
+            installationId: input.installationId }, select: { id: true } });
+        if (!machine) return { v: 1, ok: false };
+
+        // AccessKey's Machine index discovers only this host's Session bindings;
+        // the relation keeps a reconnect free of inventory-sized bind lists.
+        const rows = await tx.sessionPendingMessage.findMany({ where: {
+            ...(input.request.sessionId ? { sessionId: input.request.sessionId } : {}),
+            ...(input.request.operation === 'consume' ? { localId: input.request.requestId } : {}),
+            status: 'queued', targetExecutionRunId: null, providerAction: null,
+            requesterBootstrap: { not: getActivePrismaRuntime().DbNull },
+            OR: [{ deliveryState: null }, { deliveryState: 'blocked' }],
+            session: { accessKeys: { some: { machineId: input.machineId } } },
+        }, select: { id: true, sessionId: true, localId: true, inputAdmissionReceipt: true, requesterBootstrap: true,
+            session: { select: { accountId: true } } } });
+        const bootstraps: Extract<SessionPendingRequesterBootstrapResponseV1, { bootstraps: unknown }>['bootstraps'] = [];
+        const startupRows = rows.map(row => ({ ...row, bootstrap: SessionPendingStartupCustodyV1Schema.safeParse(row.requesterBootstrap) }));
+        const ownSessionIds = pqcWriterActivationEnabled ? startupRows.flatMap(row =>
+            row.session.accountId === input.custodianAccountId && row.bootstrap.success
+            && row.bootstrap.data.kind === 'own_content_root_v1' && row.bootstrap.data.installationId === input.installationId
+                ? [row.sessionId] : []) : [];
+        const ownSessionKeys = ownSessionIds.length > 0 && await readOwnSessionContentRootTargetInTx(tx, {
+            accountId: input.custodianAccountId, machineId: input.machineId, installationId: input.installationId,
+        }) === 'ready' ? await tx.sessionDataKeyEnvelope.findMany({ where: {
+            sessionId: { in: ownSessionIds }, recipientAccountId: input.custodianAccountId,
+        }, select: { sessionId: true, encryptedDataKey: true } }) : [];
+        const ownSelfSessions = new Set(ownSessionKeys.filter(row =>
+            readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey) === ENCRYPTED_DATA_KEY_SELF_TAG).map(row => row.sessionId));
+        for (const row of startupRows) {
+            const target = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.admittedTarget;
+            if (!target || target.machineId !== input.machineId || target.installationId !== input.installationId
+                || target.sessionId !== row.sessionId || target.accountId !== row.session.accountId) continue;
+            const { bootstrap } = row;
+            if (bootstrap.success && bootstrap.data.kind === 'own_content_root_v1'
+                && (bootstrap.data.installationId !== target.installationId || target.accountId !== input.custodianAccountId
+                    || !ownSelfSessions.has(target.sessionId))) continue;
+            if (input.request.operation === 'consume') {
+                await tx.sessionPendingMessage.update({ where: { id: row.id },
+                    data: { requesterBootstrap: getActivePrismaRuntime().DbNull } });
+                return { v: 1, ok: true };
+            }
+            if (bootstrap.success && bootstrap.data.installationId === target.installationId) {
+                bootstraps.push({ target, requestId: row.localId, requesterBootstrap: bootstrap.data });
+            }
+        }
+        return input.request.operation === 'consume' ? { v: 1, ok: false } : { v: 1, ok: true, bootstraps };
+    });
+}

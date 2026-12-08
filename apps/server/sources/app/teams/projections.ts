@@ -2,12 +2,12 @@ import { z } from "zod/mini";
 import type { Prisma } from "@prisma/client";
 
 import { resolveTeamAdmissionProjectionV1, type TeamSummaryCountsV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
-import { type TeamCapabilitiesV1, type TeamPolicyV1 } from '@happier-dev/protocol/teams';
+import { isTeamPrincipalRoleV1, readManagedDefaultsV1, type TeamCapabilitiesV1, type TeamPolicyV1 } from '@happier-dev/protocol/teams';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 
 import type { HomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { projectTeamDirectoryMembershipFact, type DirectoryMembershipProjectionRow } from "./directory/directorySourceProjection";
-import { getPublicUrl } from "@/storage/blob/files";
+import { projectPublicImageRef } from "@/storage/blob/files";
 import type {
     SessionHistoryAccess,
     TeamAdmissionMode,
@@ -22,14 +22,19 @@ import type {
  */
 export const TEAM_PROJECTION_SELECT = {
     id: true,
+    paidSeats: true,
+    autoApproveSeats: true,
+    planEndsAt: true,
     name: true,
     description: true,
     logo: true,
     sessionCreationPolicy: true,
+    reviewCreationPolicy: true,
     externalSharingPolicy: true,
     defaultSessionHistoryAccess: true,
     admissionMode: true,
     authenticationPolicy: true,
+    managedDefaults: true,
     archivedAt: true,
     directorySources: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -47,14 +52,19 @@ export const TEAM_PROJECTION_SELECT = {
 
 export type TeamRecord = Readonly<{
     id: string;
+    paidSeats: number;
+    autoApproveSeats: boolean;
+    planEndsAt: Date | null;
     name: string;
     description: string | null;
     logo: unknown;
     sessionCreationPolicy: TeamSessionCreationPolicy;
+    reviewCreationPolicy: TeamSessionCreationPolicy;
     externalSharingPolicy: TeamExternalSharingPolicy;
     defaultSessionHistoryAccess: SessionHistoryAccess;
     admissionMode: TeamAdmissionMode;
     authenticationPolicy: unknown;
+    managedDefaults?: unknown;
     archivedAt: Date | null;
     directorySources?: readonly DirectoryMembershipProjectionRow[];
 }>;
@@ -97,12 +107,12 @@ export function readStoredTeamLogo(value: unknown, teamId?: string): StoredTeamL
  * it through here, so no second parser can disagree about what a logo is.
  */
 export function projectTeamLogoRefV1(team: Pick<TeamRecord, "id" | "logo">): TeamSummaryV1["logo"] {
-    const logo = readStoredTeamLogo(team.logo, team.id);
-    return logo === null ? null : { ...logo, url: getPublicUrl(logo.path) };
+    return projectPublicImageRef(readStoredTeamLogo(team.logo, team.id));
 }
 
 /** The closed policy projection; the stored columns are already the contract. */
-export function projectTeamPolicyV1(team: TeamRecord): TeamPolicyV1 {
+export function projectTeamPolicyV1(team: TeamRecord, homeDefaults?: TeamPolicyV1['homeDefaults']): TeamPolicyV1 {
+    const managedDefaults = readManagedDefaultsV1(team.managedDefaults ?? null);
     const parsedAuthenticationPolicy = team.authenticationPolicy === null
         ? null
         : TeamAuthenticationPolicyV1Schema.safeParse(team.authenticationPolicy);
@@ -114,6 +124,7 @@ export function projectTeamPolicyV1(team: TeamRecord): TeamPolicyV1 {
     return {
         v: 1,
         sessionCreationPolicy: team.sessionCreationPolicy,
+        reviewCreationPolicy: team.reviewCreationPolicy,
         externalSharingPolicy: team.externalSharingPolicy,
         defaultSessionHistoryAccess: team.defaultSessionHistoryAccess,
         admissionMode: team.admissionMode,
@@ -121,6 +132,9 @@ export function projectTeamPolicyV1(team: TeamRecord): TeamPolicyV1 {
         authenticationPolicyStatus: parsedAuthenticationPolicy !== null && !parsedAuthenticationPolicy.success
             ? "repair_required"
             : "available",
+        managedDefaults: managedDefaults.defaults,
+        managedDefaultsStatus: managedDefaults.status,
+        ...(homeDefaults !== undefined ? { homeDefaults } : {}),
     };
 }
 
@@ -155,13 +169,15 @@ export type TeamSummaryCountFacts = Readonly<Omit<TeamSummaryCountsV1, "groups" 
 /**
  * The one Team summary builder used by `teams.get`, `teams.list`, and every
  * mutation result, so a client never has to reconcile two shapes of the same
- * Team. Capabilities arrive already decided; nothing here compares a role.
+ * Team. Capabilities arrive already decided; Team-default eligibility uses the protocol role owner.
  * Counts arrive unqualified from `readTeamSummaryCountsInTx` and are narrowed
  * here to what those capabilities may read.
  */
 export function projectTeamSummaryV1(input: Readonly<{
     team: TeamRecord;
     viewerRole: TeamRole | null;
+    viewerJoinedAt?: number | null;
+    hasSetup?: boolean | null;
     capabilities: TeamCapabilitiesV1;
     ownerRequired: boolean;
     homeAuthority: Pick<HomeGovernanceAuthority, "manageAllTeams">;
@@ -171,7 +187,22 @@ export function projectTeamSummaryV1(input: Readonly<{
      */
     teamCapabilities: TeamCapabilitiesV1;
     counts: TeamSummaryCountFacts;
+    managedDefaultsGroupIds?: readonly string[];
+    homeDefaults?: TeamPolicyV1['homeDefaults'];
 }>): TeamSummaryV1 {
+    const policy = projectTeamPolicyV1(input.team, input.homeDefaults);
+    if (!input.capabilities.viewTeam) {
+        policy.managedDefaults = null;
+        policy.homeDefaults = null;
+    } else if (input.viewerRole !== null && !isTeamPrincipalRoleV1(input.viewerRole)) {
+        policy.managedDefaults = null;
+    } else if (policy.managedDefaults && !input.capabilities.manageSettings && !input.teamCapabilities.manageGroups) {
+        const applicable = new Set(input.managedDefaultsGroupIds ?? []);
+        policy.managedDefaults = {
+            team: policy.managedDefaults.team,
+            groups: Object.fromEntries(Object.entries(policy.managedDefaults.groups).filter(([id]) => applicable.has(id))),
+        };
+    }
     return {
         id: input.team.id,
         name: input.team.name,
@@ -184,11 +215,14 @@ export function projectTeamSummaryV1(input: Readonly<{
                 canAppointOwner: input.homeAuthority.manageAllTeams,
             }
             : null,
-        policy: projectTeamPolicyV1(input.team),
+        policy,
+        managedDefaultsGroupIds: input.capabilities.viewTeam ? [...(input.managedDefaultsGroupIds ?? [])] : [],
         ...(input.capabilities.viewTeam && input.team.directorySources !== undefined ? {
             directoryMembership: projectTeamDirectoryMembershipFact(input.team.directorySources),
         } : {}),
         viewerRole: input.viewerRole,
+        viewerJoinedAt: input.capabilities.viewTeam ? input.viewerJoinedAt ?? null : null,
+        hasSetup: input.capabilities.viewTeam ? input.hasSetup ?? null : null,
         capabilities: input.capabilities,
         admission: resolveTeamAdmissionProjectionV1(),
         counts: projectTeamSummaryCountsV1({

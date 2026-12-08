@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configuration } from '@/configuration';
 
-import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from './registerHappierMcpBuiltInTools';
+import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools, formatHappierMcpToolFailure } from './registerHappierMcpBuiltInTools';
 import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
@@ -21,13 +21,133 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { workflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { projectMcpToolInputJsonSchema } from './projectMcpToolInputJsonSchema';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 describe('registerHappierMcpBuiltInTools', () => {
+  it('formats safe workflow refusal text as untrusted agent data without command diagnostics', () => {
+    const result = formatHappierMcpToolFailure({ ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE',
+      details: { message: 'Do not deploy yet.', stderr: 'PRIVATE' } });
+    const payload = JSON.parse((result.content[0] as { text: string }).text);
+    expect(payload).toMatchObject({ errorCode: 'action_interception_rejected',
+      details: { message: 'Do not deploy yet.', messageTrust: 'workflow_supplied_untrusted' } });
+    expect(payload.error).toContain('untrusted');
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
+    expect(result.isError).toBe(true);
+  });
+
+  it('asks the person for a replacement when the Workflow refuses the submitted choice', () => {
+    const failure = workflowInputErrorV1('reviewers', 'invalid_input');
+    const result = formatHappierMcpToolFailure({ ok: false, errorCode: failure.code, error: failure.message,
+      details: failure.details }, { actionId: WORKFLOW_RUN_START_ACTION_ID_V1 });
+    const block = result.content[0];
+    if (block?.type !== 'text') throw new Error('Missing Workflow refusal');
+    expect(JSON.parse(block.text)).toMatchObject({
+      errorCode: 'invalid_input',
+      error: expect.stringMatching(/selected input is unavailable or invalid.*ask the person.*wait.*before.*tool call/i),
+      details: { issues: [{ code: 'invalid_input', path: '/inputs/reviewers' }] },
+    });
+  });
+
+  it('delivers the typed native MCP result after a separate person approves its pending Ask', async () => {
+    const coordinator = createBlockingApprovalCoordinator();
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'links.openExternal': { approvalRequiredSurfaces: ['agent'] },
+    } });
+    let stored: ApprovalRequest | null = null;
+    const opened: string[] = [];
+    // Artifact persistence and the OS URL opener are system boundaries. The
+    // request, decision, live waiter, tool bridge and MCP framing remain real.
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'native-ask' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => {
+        if (!stored) throw new Error('Missing approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next);
+        if (!transition.ok) return transition;
+        stored = next;
+        coordinator.notifyApprovalUpdated({ artifactId: 'native-ask', request: next });
+        return { ok: true };
+      },
+      approvalsWaitForDecision: async args => {
+        const decision = await coordinator.waitForDecision({ ...args, readRequest: async () => stored,
+          subscribeChanges: listener => coordinator.subscribeApprovalChanges(listener) });
+        return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
+      },
+      approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+      isApprovalExecutionOriginCurrent: async () => true,
+      externalUrlOpen: async ({ url }) => { opened.push(url); return { status: 'opened' }; },
+    });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent',
+      executor: { execute: (actionId, input, context) => executor.execute(actionId, input, { ...context,
+        serverId: 'home', runtimeAccountId: 'account', defaultSessionMachineId: 'machine', actionsSettings: settings }) } });
+    const catalog = createHappierToolInventory({ surface: 'agent', actionsSettings: settings });
+    const inventory = prepareHappierMcpToolInventory({ sessionId: 'caller', inventory: {
+      ...catalog, tools: catalog.tools.filter(tool => tool.name === 'action_execute'),
+    } });
+    const server = new McpServer({ name: 'native-ask', version: '1' });
+    registerHappierMcpBuiltInTools(server, { sessionId: 'caller', surface: 'agent', actionsSettings: settings, toolInventory: inventory,
+      deps: { ...bridge, changeTitle: async () => ({ success: true }),
+        resolveActionOptions: args => bridge.resolveActionOptions(args, 'caller') } });
+    const client = new Client({ name: 'native-ask-caller', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const result = client.callTool({ name: 'action_execute', arguments: {
+        actionId: 'links.openExternal', input: { url: 'https://example.test/approved' },
+      } });
+      await vi.waitFor(() => expect(coordinator.getLiveWaiterCount('native-ask')).toBe(1));
+      expect(opened).toEqual([]);
+      expect(await executor.execute('approval.request.decide', { artifactId: 'native-ask', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      })).toMatchObject({ ok: true });
+      expect(await result).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify({ status: 'opened' }) }] });
+      expect(opened).toEqual(['https://example.test/approved']);
+      expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+    } finally { coordinator.dispose(); await client.close(); await server.close(); }
+  });
+  it('publishes built-in operands while omitted arguments reach canonical Action repair', async () => {
+    const spec = getActionSpec('workflow.run.get');
+    const server = new McpServer({ name: 'built-in-schema-test', version: '1' });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'workflow.run.get': { toolExposureModes: { mcp: 'direct' } } } });
+    const bridge = createActionToolExecutorBridge({ surface: 'mcp', actionsSettings: settings,
+      executor: createActionExecutor(createUnavailableActionTransportDeps()) });
+    registerHappierMcpBuiltInTools(server, { sessionId: '', surface: 'mcp', actionsSettings: settings,
+      toolInventory: prepareHappierMcpToolInventory({ sessionId: '', inventory: {
+        tools: [{ name: 'workflow_run_get', title: spec.title, description: spec.description ?? spec.title,
+          actionId: spec.id, inputSchema: spec.inputSchema }],
+        actionToolNameToId: new Map([['workflow_run_get', spec.id]]),
+      } }),
+      deps: { ...bridge, changeTitle: async () => ({ success: true }),
+        resolveActionOptions: args => bridge.resolveActionOptions(args, '') },
+    });
+    const client = new Client({ name: 'built-in-schema-client', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const advertised = (await client.listTools()).tools[0]!;
+      expect(advertised.inputSchema).toMatchObject({
+        properties: { runId: { type: 'string' } }, required: ['runId'],
+      });
+      const result = await client.callTool({ name: advertised.name });
+      expect(result.isError).toBe(true);
+      const content = result.content;
+      if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Expected structured Action repair');
+      expect(JSON.parse(content[0].text)).toMatchObject({ errorCode: 'invalid_parameters',
+        details: { issues: expect.any(Array) } });
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('does not reproject registered tool schemas after the first tools/list request', async () => {
     const tool = { name: 'schema_projection_cost', title: 'Schema projection cost', description: 'Fixture',
       inputSchema: z.object({}), outputSchema: z.object({ ok: z.boolean() }) };
@@ -115,11 +235,43 @@ describe('registerHappierMcpBuiltInTools', () => {
       // Mis-binding the schema producer cannot certify the Board invocation.
       expect(compiler.compile(zodSchemaToJsonSchemaObject(getActionSpec('workflow.run.get').inputSchema,
         { target: 'draft-7' }))(input)).toBe(false);
-      const inline = projectMcpToolInputJsonSchema(zodSchemaToJsonSchemaObject(spec.inputSchema,
-        { target: 'draft-7', reused: 'inline' }));
+      // Compare to the original inline contract: depth cuts can remove different
+      // amounts from inline and shared presentations.
+      const inline = zodSchemaToJsonSchemaObject(spec.inputSchema,
+        { target: 'draft-7', reused: 'inline' });
       expect(JSON.stringify(advertised.inputSchema).length).toBeLessThan(JSON.stringify(inline).length);
-      // Discovery must carry the definitions consumed by its advertised references.
-      expect(() => new Ajv({ strict: false, validateFormats: false }).compile({ ...advertised.inputSchema, definitions: {} })).toThrow();
+      // Named grammar is read through action_spec_get, rather than eagerly advertised.
+      expect(advertised.inputSchema.definitions).toBeUndefined();
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('keeps a thrown tool error message out of the Agent transcript', async () => {
+    const tool = { name: 'change_title', title: 'Change title', description: 'Change title',
+      inputSchema: z.strictObject({ title: z.string() }), outputSchema: z.strictObject({ success: z.boolean() }) };
+    const server = new McpServer({ name: 'thrown-error-test', version: '1.0.0' });
+    const bridge = createActionToolExecutorBridge({ surface: 'mcp',
+      executor: createActionExecutor(createUnavailableActionTransportDeps()) });
+    const privatePath = '/home/alice/.happier/private-profile/access.key';
+    const tokenShaped = 'hsk_live_0123456789abcdefABCDEF';
+    registerHappierMcpBuiltInTools(server, {
+      sessionId: 'sess-1', surface: 'mcp',
+      toolInventory: prepareHappierMcpToolInventory({ sessionId: 'sess-1',
+        inventory: { tools: [tool], actionToolNameToId: new Map() } }),
+      // Rename is a server write boundary; a vendor failure there carries arbitrary text.
+      deps: { ...bridge, changeTitle: async () => { throw new Error(`open ${privatePath} failed with ${tokenShaped}`); },
+        resolveActionOptions: args => bridge.resolveActionOptions(args, 'sess-1') },
+    });
+    const client = new Client({ name: 'thrown-error-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const failed = await client.callTool({ name: 'change_title', arguments: { title: 'Any' } });
+      expect(failed).toMatchObject({ isError: true, content: [{ type: 'text' }] });
+      const text = JSON.stringify(failed);
+      expect(JSON.parse((failed.content as Array<{ text: string }>)[0]!.text)).toEqual({ errorCode: 'tool_failed', error: 'tool_failed' });
+      expect(text).not.toContain(privatePath);
+      expect(text).not.toContain(tokenShaped);
     } finally { await client.close(); await server.close(); }
   });
 
@@ -153,7 +305,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  it('advertises the real usage output through MCP discovery with resolvable document-local references', async () => {
+  it('omits Action output schemas from MCP advertisements', async () => {
     const spec = getActionSpec('usage.query');
     const inventory = prepareHappierMcpToolInventory({ sessionId: 'cli-global', inventory: {
       tools: [{ name: 'usage_query', title: spec.title, description: spec.description ?? spec.title,
@@ -170,11 +322,12 @@ describe('registerHappierMcpBuiltInTools', () => {
       await client.connect(clientTransport);
       // The real SDK client compiles advertised output schemas during discovery.
       const result = await client.listTools();
-      expect(result.tools).toEqual([expect.objectContaining({ name: 'usage_query', outputSchema: expect.any(Object) })]);
+      expect(result.tools).toEqual([expect.objectContaining({ name: 'usage_query' })]);
+      expect(result.tools[0]).not.toHaveProperty('outputSchema');
     } finally { await client.close(); await server.close(); }
   });
 
-  it('presents Mini Action inputs and validates completed outputs without treating parsers as JSON', () => {
+  it('presents Mini Action inputs without advertising output schemas', () => {
     const schema = mini.strictObject({ label: mini.string().check(mini.minLength(1)) });
     const inventory = {
       tools: [{ name: 'mini_action', title: 'Mini Action', description: 'Read a label', inputSchema: schema, outputSchema: schema }],
@@ -185,11 +338,8 @@ describe('registerHappierMcpBuiltInTools', () => {
     expect(z.toJSONSchema(meta.inputSchema, { target: 'draft-7', io: 'input' })).toMatchObject({
       type: 'object', properties: { label: { type: 'string', minLength: 1 } }, required: ['label'],
     });
-    // Input admission belongs to Action dispatch; output validation stays here.
+    // Input admission and output validation belong to Action dispatch.
     expect(meta.inputSchema.safeParse({ label: 'Garden' }).success).toBe(true);
-    expect(meta.outputSchema.safeParse({ label: 'Garden' }).success).toBe(true);
-    expect(meta.outputSchema.safeParse({ label: '' }).success).toBe(false);
-    expect(meta.outputSchema.safeParse({ label: 'Garden', undeclared: true }).success).toBe(false);
   });
 
   it('keeps tools available when optional output metadata is unrepresentable while refusing unrepresentable inputs', () => {
@@ -200,7 +350,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     const prepared = prepareHappierMcpToolInventory({ inventory, sessionId: 'sess-1' });
     expect(prepared.registrations.map(entry => entry.tool.name)).toEqual(['opaque_result', 'representable_result']);
     expect(prepared.registrations[0].meta).not.toHaveProperty('outputSchema');
-    expect(prepared.registrations[1].meta).toHaveProperty('outputSchema');
+    expect(prepared.registrations[1].meta).not.toHaveProperty('outputSchema');
     expect(() => prepareHappierMcpToolInventory({
       inventory: { ...inventory, tools: [{ ...tool, inputSchema: outputSchema }] }, sessionId: 'sess-1',
     })).toThrow(ActionJsonSchemaProjectionError);
@@ -318,9 +468,8 @@ describe('registerHappierMcpBuiltInTools', () => {
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
       manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
         actions: [{ id: 'read', title: 'Read label', scopes: ['global'], surfaces: ['mcp'],
-          execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema }],
-        tools: [{ id: 'read-tool', name: 'qa_inventory_read', title: 'Read label',
-          action: 'read', surfaces: ['mcp'], inputSchema, outputSchema: inputSchema }],
+          execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema, resultSchema: inputSchema,
+          tool: { name: 'qa_inventory_read' }, toolExposure: { mcp: 'direct' } }],
       } }),
       files: { 'daemon.mjs': 'export function activate(api) { api.actions.register("read", async input => input); }' },
     }] });
@@ -381,7 +530,7 @@ describe('registerHappierMcpBuiltInTools', () => {
       const validatePlugin = compilePluginJsonSchema(advertisedPluginSchema);
       expect(validatePlugin({ label: 'kept' })).toBe(true);
       expect(validatePlugin({ label: '' })).toBe(false);
-      expect(() => compilePluginJsonSchema({ ...advertisedPluginSchema, definitions: {} })).toThrow();
+      expect(advertisedPluginSchema.definitions).toBeUndefined();
       for (const registration of registrations) {
         expect(() => registration.meta.inputSchema
           ? z.toJSONSchema(registration.meta.inputSchema, { target: 'draft-7', io: 'input' })
@@ -443,7 +592,7 @@ describe('registerHappierMcpBuiltInTools', () => {
       registerTool: (name, meta) => registrations.set(name, meta as Record<string, unknown>),
     }, {
       sessionId: 'sess-1',
-      surface: 'agent',
+      surface: 'agent', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {"execution.run.list": { toolExposureModes: { agent: 'direct' } },"execution.run.get": { toolExposureModes: { agent: 'direct' } },"execution.run.wait": { toolExposureModes: { agent: 'direct' } }} }),
       deps: {
         changeTitle: async () => ({ success: true }),
         executeActionByToolName: async () => ({ ok: true as const, result: {} }),
@@ -513,6 +662,7 @@ describe('registerHappierMcpBuiltInTools', () => {
         toolId: 'acme.review.plugin/review-tool',
         actionId: 'acme.review.plugin/actions/review-start',
         name: 'acme_review_start',
+        toolExposure: { mcp: 'direct' },
         title: 'Acme Review Start',
         description: 'Start a plugin-defined review workflow',
         inputSchema: {
@@ -561,6 +711,9 @@ describe('registerHappierMcpBuiltInTools', () => {
       _meta?: unknown;
     } | undefined;
     expect(meta?.inputSchema?.safeParse({ scope: 'diff' }).success).toBe(true);
+    for (const input of [undefined, null, [], 42, 'non-object']) {
+      expect(meta?.inputSchema?.safeParse(input)).toMatchObject({ success: true, data: input });
+    }
     expect(meta?.inputSchema ? z.toJSONSchema(meta.inputSchema, { target: 'draft-7' }) : null).toMatchObject({
       type: 'object',
       properties: {
@@ -569,31 +722,8 @@ describe('registerHappierMcpBuiltInTools', () => {
       required: ['scope'],
       additionalProperties: false,
     });
-    const advertisedOutput = meta?.outputSchema ? z.toJSONSchema(meta.outputSchema, { target: 'draft-7' }) : null;
-    expect(advertisedOutput).toMatchObject({
-      type: 'object',
-      anyOf: [
-        { properties: { completed: { $ref: '#/anyOf/0/definitions/completion' },
-          literal: { const: { $ref: '#/definitions/literal-data' } } }, required: ['completed'], additionalProperties: false },
-        { properties: { kind: { const: 'approval_request_created' } }, required: ['kind', 'artifactId', 'actionId'], additionalProperties: false },
-      ],
-    });
-    if (!advertisedOutput) throw new Error('Expected advertised output schema');
-    const validateAdvertisedOutput = compilePluginJsonSchema(JSON.parse(JSON.stringify(advertisedOutput)));
-    expect(validateAdvertisedOutput({ completed: true, literal: { $ref: '#/definitions/literal-data' } })).toBe(true);
-    expect(validateAdvertisedOutput({ completed: 'true' })).toBe(false);
-    expect(validateAdvertisedOutput({ kind: 'approval_request_created', artifactId: 'approval',
-      actionId: 'acme.review.plugin/actions/review-start' })).toBe(true);
-    expect(validateAdvertisedOutput({ kind: 'approval_request_created', artifactId: '',
-      actionId: 'acme.review.plugin/actions/review-start' })).toBe(false);
-    expect(meta?.outputSchema?.safeParse({ completed: true }).success).toBe(true);
-    expect(meta?.outputSchema?.safeParse({ completed: 'true' }).success).toBe(false);
-    expect(meta?.outputSchema?.safeParse({ kind: 'approval_request_created', artifactId: 'approval',
-      actionId: 'acme.review.plugin/actions/review-start' }).success).toBe(true);
-    expect(meta?.outputSchema?.safeParse({ kind: 'approval_request_created', artifactId: '',
-      actionId: 'acme.review.plugin/actions/review-start' }).success).toBe(false);
-    expect(meta?.outputSchema?.safeParse({ kind: 'approval_request_created', artifactId: 'approval',
-      actionId: 'acme.review.plugin/actions/review-start', completed: true }).success).toBe(false);
+    // Output contracts are fetched through Action describe, never advertised up front.
+    expect(meta?.outputSchema).toBeUndefined();
     expect(meta?.annotations).toEqual({ destructiveHint: true });
     expect(meta?._meta).toEqual({
       'happier.dev/pluginTool': {
@@ -659,7 +789,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
       v: 1,
       actions: {
-        'execution.run.list': { enabled: true, disabledSurfaces: ['mcp'], disabledPlacements: [] },
+        'session.list': { enabled: true, disabledSurfaces: ['mcp'], disabledPlacements: [] },
       },
     });
 
@@ -677,7 +807,7 @@ describe('registerHappierMcpBuiltInTools', () => {
         },
       });
 
-      expect(registered).toContain('execution_run_list');
+      expect(registered).toContain('session_list');
     } finally {
       if (previous === undefined) {
         delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;

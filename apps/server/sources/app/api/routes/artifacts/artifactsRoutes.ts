@@ -1,9 +1,12 @@
-import { createArtifactHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
+import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
+import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
-import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactKindWriteBatchInputV1Schema,
-    ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactKindWriteBatchResponseV1, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
+import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
+import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
+    ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { registerArtifactEditProposalRoutes } from './artifactEditProposalRoutes';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
 import { eventRouter, buildNewArtifactUpdate, buildUpdateArtifactUpdate, buildDeleteArtifactUpdate } from "@/app/events/eventRouter";
@@ -15,36 +18,70 @@ import {
     readArtifactForCaller,
     readArtifactBatchForCaller,
     readArtifactRecipientCensus,
+    listOwedArtifactRecipientCensusesForCaller,
     removeArtifactAccessGrantInTx,
     setArtifactAccessGrantInTx,
-    type ArtifactForCaller,
+    reportArtifactTemplateAcceptedVersionInTx,
     type ArtifactListItemForCaller,
+    type ArtifactInventoryItemForCaller,
 } from "@/app/artifacts/artifactAccessService";
-import { ArtifactHttpReadV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
+import { parseArtifactListCursor } from "@/app/artifacts/artifactListCursor";
+import { ArtifactHttpReadV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
 import { z } from "zod/mini";
+import { ArtifactRestoreHttpSuccessV1Schema } from "@happier-dev/protocol/artifacts/artifactRevisionV1";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { log } from "@/utils/logging/log";
+import { log, warn } from "@/utils/logging/log";
 import * as privacyKit from "privacy-kit";
 import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
-import { listArtifactBodyRevisions, restoreArtifactBodyRevision } from "@/app/artifacts/artifactRevisionService";
-import { ArtifactStorageSizeUnavailableError, readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
+import { listArtifactBodyRevisions, listArtifactRevisionHeaders, restoreArtifactBodyRevision, trimArtifactRevisions } from "@/app/artifacts/artifactRevisionService";
+import { ArtifactStorageSizeUnavailableError, InvalidStorageInventoryCursorError, readArtifactStorageUsageInTx, readStorageInventoryInTx } from "@/app/artifacts/artifactStorageService";
+import { readDiscussionStorageInventoryInTx } from "@/app/artifacts/discussionStorageInventory";
+import { resolveDiscussionContextInTx } from '@/app/discussions/access';
 import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
-import { resolveIsolatedStoredContentPublicShareOrigin } from '@/app/share/storedContentPublicShareOrigin';
-import { registerArtifactHtmlViewerRoutes } from '../share/registerPublicShareViewerRoutes';
-import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
+import { ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionAuthority';
+import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactRevisionListResponseV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ArtifactBlobWriteV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactHtmlPreviewResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
+    STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryHttpRefusalSchemasV1,
+    StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
-import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
-import { ApprovalArtifactQueryHintsV1Schema, ApprovalArtifactStateV1Schema, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { ApprovalArtifactStateV1Schema, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { createArtifactUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
+import { createArtifactCreateHttpInputV1Schema } from '@happier-dev/protocol';
+import type { FastifyRequest } from 'fastify';
+import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
+import { createDeploymentCandidateArtifactMutationGuard, isDeploymentCandidatePublicationEffect } from '@/app/deployments/deploymentPreparationAuthorization';
+import { ArtifactTemplateAcceptedVersionInputV1Schema, ArtifactTemplateAcceptedVersionResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+
+import { ProjectSourcePublicationPatchV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ResourceOwedRecipientCensusQueryV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 
 const DEFAULT_ARTIFACT_LIST_LIMIT = ARTIFACT_LIST_PAGE_MAX_ITEMS_V1;
+const artifactMutationUnavailableResponse = z.union([
+    z.object({ error: z.enum(['database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable']), statusCode: z.literal(503) }),
+    PrivateBinaryStorageUnavailableResponseV1Schema,
+]);
+
+/** Only the authentication decorator's verified binding can carry native publication custody. */
+function candidateMutationGuard(request: FastifyRequest, artifactId: string) {
+    const binding = request.externalActionExecutionAuthorizationBinding;
+    if (request.externalActionExecutionAuthorized !== true || !binding
+        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '')) return undefined;
+    return createDeploymentCandidateArtifactMutationGuard({ binding, artifactId,
+        effectActionId: request.externalActionEffectActionId ?? '',
+        proof: { method: request.method, path: request.url, body: request.body },
+    });
+}
 
 const artifactListItemSchema = z.object({
     id: z.string(), kind: z.nullable(ArtifactCoarseKindV1Schema), header: z.string(), headerVersion: z.number(),
@@ -52,14 +89,23 @@ const artifactListItemSchema = z.object({
     body: z.optional(z.string()), bodyVersion: z.number(), provenance: z.optional(z.nullable(z.string())),
     provenanceDataEncryptionKey: z.optional(z.nullable(z.string())), dataEncryptionKey: z.string(), seq: z.number(),
     createdAt: z.number(), updatedAt: z.number(), ownerAccountId: z.string(), access: ArtifactCallerAccessV1Schema,
+    ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
     publicAudience: z.enum(['retained', 'none']),
+    sharedTeamIds: z.optional(z.array(z.string())),
+    sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope,
     encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
+    storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
 });
 
-function projectArtifactListItem(artifact: ArtifactListItemForCaller) {
+const artifactInventoryItemSchema = z.union([artifactListItemSchema, ArtifactHttpLockedListItemV1Schema]);
+
+function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
     return {
+        ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ownerAccountId: artifact.ownerAccountId, access: artifact.access,
         publicAudience: artifact.publicAudience,
+        ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
+        ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
         encryptionMode: artifact.encryptionMode, header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         ...(artifact.body === undefined ? {} : { body: privacyKit.encodeBase64(artifact.body) }), bodyVersion: artifact.bodyVersion,
         provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
@@ -69,17 +115,16 @@ function projectArtifactListItem(artifact: ArtifactListItemForCaller) {
     };
 }
 
-/** Both read transports project the same caller-authorized bytes and exposure facts. */
-function projectArtifactHttpRead(artifact: ArtifactForCaller & { publicAudience: 'retained' | 'none' }) {
-    return {
-        id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ownerAccountId: artifact.ownerAccountId, access: artifact.access, encryptionMode: artifact.encryptionMode,
-        header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
-        body: privacyKit.encodeBase64(artifact.body), bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
-        provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
-        provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,
-        dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey), seq: artifact.seq,
-        createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime(),
-    };
+function projectArtifactListItem(artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }) {
+    const size = artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes };
+    if (!('availability' in artifact)) return { ...projectArtifactReadableListItem(artifact), ...size };
+    return { id: artifact.id, kind: artifact.kind, kindHint: artifact.kindHint,
+        ownerAccountId: artifact.ownerAccountId, ownerDisplayName: artifact.ownerDisplayName,
+        access: artifact.access, publicAudience: artifact.publicAudience,
+        ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
+        sharedWithTeamScope: artifact.sharedWithTeamScope, encryptionMode: artifact.encryptionMode,
+        availability: artifact.availability, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
+        seq: artifact.seq, createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime(), ...size };
 }
 
 /** Retain the exact read's owner recovery versus granted-caller refusal semantics. */
@@ -97,25 +142,10 @@ function artifactAccessHttpFailureStatus(error: string) {
             : error === 'artifact_content_unavailable' || error === 'artifact_data_key_changed' ? 409 as const : 400 as const;
 }
 
-function parseArtifactListCursor(value: string | undefined): { updatedAt: Date; id: string } | null {
-    if (!value) return null;
-    try {
-        const decoded = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as unknown;
-        if (!decoded || typeof decoded !== "object") return null;
-        const record = decoded as Record<string, unknown>;
-        const updatedAt = new Date(Number(record.updatedAt));
-        return typeof record.id === "string" && Number.isFinite(updatedAt.getTime())
-            ? { updatedAt, id: record.id }
-            : null;
-    } catch {
-        return null;
-    }
-}
-
 export function artifactsRoutes(app: Fastify) {
+    registerScheduledArtifactRecipientRoute(app);
     registerArtifactEditProposalRoutes(app);
     registerArtifactUploadRoutes(app);
-    registerArtifactHtmlViewerRoutes(app);
     app.get('/v1/account/encryption/artifacts', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
@@ -127,22 +157,6 @@ export function artifactsRoutes(app: Fastify) {
         const inventory = await inReadSnapshot(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: request.userId,
             afterId: request.query.afterId, limit: request.query.limit ?? DEFAULT_ARTIFACT_LIST_LIMIT }));
         return inventory ? reply.send(inventory) : reply.code(503).send({ error: 'artifact_content_unavailable' });
-    });
-    app.get('/v1/artifacts/:id/html-preview', {
-        preHandler: app.authenticate,
-        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
-        schema: { params: z.strictObject({ id: z.string().check(z.minLength(1)) }), response: {
-            200: ArtifactHtmlPreviewResponseV1Schema,
-            404: z.object({ error: z.literal('Artifact not found') }),
-            503: z.object({ error: z.enum(['artifact_content_unavailable', 'artifact_html_isolation_unavailable']) }),
-        } },
-    }, async (request, reply) => {
-        const read = await readArtifactForCaller({ actorAccountId: request.userId, artifactId: request.params.id });
-        if (!read.ok) return read.error === 'artifact_not_found'
-            ? reply.code(404).send({ error: 'Artifact not found' }) : reply.code(503).send({ error: 'artifact_content_unavailable' });
-        const origin = resolveIsolatedStoredContentPublicShareOrigin(request.params.id, await readHomeConfigEnv());
-        if (!origin) return reply.code(503).send({ error: 'artifact_html_isolation_unavailable' });
-        return reply.send({ url: `${origin}/a/${encodeURIComponent(request.params.id)}` });
     });
     app.get('/v1/artifacts/:id/blobs/:blobId', {
         preHandler: app.authenticate,
@@ -163,49 +177,122 @@ export function artifactsRoutes(app: Fastify) {
     app.get('/v1/artifacts/storage/usage', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
-        schema: { response: { 200: ArtifactStorageUsageV1Schema,
-            503: z.object({ error: z.literal('storage_size_out_of_range') }) } },
+        schema: { querystring: z.strictObject({ inventory: z.optional(z.literal('true')), paged: z.optional(z.literal('true')),
+                discussionId: z.optional(z.string().check(z.minLength(1))), kinds: z.optional(z.string()),
+                sort: z.optional(z.literal('size_desc')), cursor: z.optional(z.string().check(z.minLength(1))) }),
+            response: { 200: z.union([ArtifactStorageUsageV1Schema, StorageInventoryV1Schema, StorageInventoryContinuationV1Schema]),
+                ...StorageInventoryHttpRefusalSchemasV1 } },
     }, async (request, reply) => {
-        try { return reply.send(await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, request.userId))); }
+        const query = request.query;
+        const kinds = z.array(StorageInventoryKindV1Schema).safeParse(query.kinds ? query.kinds.split(',') : []);
+        if (!kinds.success) return reply.code(400).send({ error: 'invalid_storage_inventory_kinds' });
+        try {
+            if (query.inventory !== 'true') return reply.send(await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, request.userId)));
+            const scoped = query.discussionId;
+            const paged = query.paged === 'true' || scoped !== undefined;
+            const rowsOnly = request.headers.accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1;
+            const result = await inReadSnapshot(async tx => {
+                const selection = { kinds: query.kinds === undefined ? undefined : kinds.data, cursor: query.cursor };
+                if (!scoped) {
+                    if (!paged) return readStorageInventoryInTx(tx, request.userId);
+                    return readStorageInventoryInTx(tx, request.userId, selection, rowsOnly);
+                }
+                if (!await isServerFeatureEnabledForHome('sessions.conversations', { tx })) return null;
+                const authentication = readSessionAccessAuthenticationFromRequest(request);
+                const discussion = await resolveDiscussionContextInTx(tx, { discussionId: scoped, accountId: request.userId, authentication });
+                if (!discussion?.keyReadiness) return null;
+                return readDiscussionStorageInventoryInTx(tx, { accountId: request.userId, authentication, discussion, ...selection }, rowsOnly);
+            });
+            return result ? reply.send(result) : reply.code(404).send({ error: 'discussion_not_found' });
+        }
         catch (error) {
+            if (error instanceof InvalidStorageInventoryCursorError) return reply.code(400).send({ error: error.code });
             if (error instanceof ArtifactStorageSizeUnavailableError) return reply.code(503).send({ error: error.code });
             throw error;
         }
     });
 
+    const projectRevision = (revision: Readonly<{
+        bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number;
+    }>) => ({
+        ...revision, body: privacyKit.encodeBase64(revision.body), createdAt: revision.createdAt.getTime(),
+        provenance: revision.provenance ? privacyKit.encodeBase64(revision.provenance) : null,
+    });
+    const revisionParams = z.object({ id: z.string(), bodyVersion: z.coerce.number().check(z.int(), z.minimum(1)) });
+
     app.get('/v1/artifacts/:id/revisions', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
-        schema: { params: z.object({ id: z.string() }), response: {
-            200: ArtifactRevisionListResponseV1Schema,
+        schema: { params: z.object({ id: z.string() }), querystring: z.strictObject({ projection: z.optional(z.literal('headers')) }), response: {
+            200: z.union([ArtifactRevisionListResponseV1Schema, ArtifactRevisionHeadersResponseV1Schema]),
             404: z.object({ error: z.literal('Artifact not found') }),
             503: z.object({ error: z.literal('artifact_content_unavailable') }),
         } },
     }, async (request, reply) => {
+        if (request.query.projection === 'headers') {
+            const result = await listArtifactRevisionHeaders({ actorAccountId: request.userId, artifactId: request.params.id });
+            if (!result.ok) return result.error === 'artifact_not_found'
+                ? reply.code(404).send({ error: 'Artifact not found' })
+                : reply.code(503).send({ error: 'artifact_content_unavailable' });
+            return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions });
+        }
         const result = await listArtifactBodyRevisions({ actorAccountId: request.userId, artifactId: request.params.id });
         if (!result.ok) return result.error === 'artifact_not_found'
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
-        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(revision => ({
-            ...revision, body: privacyKit.encodeBase64(revision.body), createdAt: revision.createdAt.getTime(),
-            provenance: revision.provenance ? privacyKit.encodeBase64(revision.provenance) : null,
-        })) });
+        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
+    });
+
+    app.get('/v1/artifacts/:id/revisions/:bodyVersion', {
+        preHandler: app.authenticate,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
+        schema: { params: revisionParams, response: {
+            200: ArtifactStoredBodyRevisionV1Schema,
+            404: z.object({ error: z.literal('Artifact not found') }),
+            503: z.object({ error: z.literal('artifact_content_unavailable') }),
+        } },
+    }, async (request, reply) => {
+        const result = await listArtifactBodyRevisions({ actorAccountId: request.userId,
+            artifactId: request.params.id, bodyVersion: request.params.bodyVersion });
+        if (!result.ok && result.error !== 'artifact_not_found')
+            return reply.code(503).send({ error: 'artifact_content_unavailable' });
+        const revision = result.ok ? result.revisions[0] : undefined;
+        return revision ? reply.send(projectRevision(revision)) : reply.code(404).send({ error: 'Artifact not found' });
+    });
+
+    app.delete('/v1/artifacts/:id/revisions', {
+        preHandler: [app.authenticate, requireRouteActionAuthority(ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1)],
+        schema: { params: z.object({ id: z.string() }), response: {
+            200: ArtifactRevisionTrimResultV1Schema,
+            403: PresentUserRequiredResponseSchema,
+            404: z.object({ error: z.literal('Artifact not found') }),
+            503: z.object({ error: z.literal('artifact_content_unavailable') }),
+        } },
+    }, async (request, reply) => {
+        try {
+            const result = await trimArtifactRevisions({ actorAccountId: request.userId, artifactId: request.params.id });
+            return result ? reply.send(result) : reply.code(404).send({ error: 'Artifact not found' });
+        } catch (error) {
+            log({ module: 'api', level: 'error', error }, 'Failed to clear Artifact history');
+            return reply.code(503).send({ error: 'artifact_content_unavailable' });
+        }
     });
 
     app.post('/v1/artifacts/:id/revisions/:bodyVersion/restore', {
         preHandler: app.authenticate,
         schema: {
-            params: z.object({ id: z.string(), bodyVersion: z.coerce.number().check(z.int(), z.minimum(1)) }),
+            params: revisionParams,
             body: z.strictObject({ header: z.string(), body: z.optional(z.string()), kind: z.optional(ArtifactStoredKindV1Schema),
                 provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
                 expectedHeaderVersion: z.number().check(z.int(), z.minimum(1)), expectedBodyVersion: z.number().check(z.int(), z.minimum(1)) }),
             response: {
                 200: z.union([
-                    z.object({ success: z.literal(true), headerVersion: z.number(), bodyVersion: z.number() }),
+                    ArtifactRestoreHttpSuccessV1Schema,
                     z.object({ success: z.literal(false), error: z.literal('version-mismatch'), currentHeaderVersion: z.number(),
                         currentBodyVersion: z.number(), currentHeader: z.string(), currentBody: z.string() }),
                 ]),
                 400: z.object({ error: z.string() }),
+                403: z.object({ error: z.literal('artifact_access_forbidden') }),
                 404: z.object({ error: z.literal('Artifact not found') }),
                 413: ArtifactQuotaExceededV1Schema,
                 500: z.object({ error: z.literal('Failed to restore artifact') }),
@@ -213,7 +300,7 @@ export function artifactsRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const result = await restoreArtifactBodyRevision({ actorUserId: request.userId, artifactId: request.params.id,
-            kind: request.body.kind,
+            authentication: readSessionAccessAuthenticationFromRequest(request), kind: request.body.kind,
             bodyVersion: request.params.bodyVersion, header: privacyKit.decodeBase64(request.body.header),
             ...(request.body.body !== undefined ? { body: privacyKit.decodeBase64(request.body.body) } : {}),
             ...(request.body.provenance == null ? {} : { provenance: privacyKit.decodeBase64(request.body.provenance) }),
@@ -224,20 +311,21 @@ export function artifactsRoutes(app: Fastify) {
             if (result.error === 'quota_exceeded') return reply.code(413).send({ error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
             if (result.error === 'not-found') return reply.code(404).send({ error: 'Artifact not found' });
             if (result.error === 'invalid-params') return reply.code(400).send({ error: 'Invalid parameters' });
+            if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
             if (result.error === 'version-mismatch' && result.current?.body !== undefined) return reply.send({ success: false as const,
                 error: 'version-mismatch' as const, currentHeaderVersion: result.current.headerVersion, currentBodyVersion: result.current.bodyVersion,
                 currentHeader: privacyKit.encodeBase64(new Uint8Array(result.current.header)), currentBody: privacyKit.encodeBase64(new Uint8Array(result.current.body)) });
             return reply.code(500).send({ error: 'Failed to restore artifact' });
         }
-        if (!result.header || !result.body) return reply.code(500).send({ error: 'Failed to restore artifact' });
-        for (const recipient of result.recipientUpdates) {
+        if (!result.header || !result.body || !result.persisted) return reply.code(500).send({ error: 'Failed to restore artifact' });
+        for (const recipient of result.legacySocketPublication ? result.recipientUpdates : []) {
             eventRouter.emitUpdate({ userId: recipient.accountId,
                 payload: buildUpdateArtifactUpdate(request.params.id, recipient.cursor.resolveCursor(), randomKeyNaked(12),
                     { value: privacyKit.encodeBase64(new Uint8Array(result.header.bytes)), version: result.header.version },
                     { value: privacyKit.encodeBase64(new Uint8Array(result.body.bytes)), version: result.body.version }, recipient),
                 recipientFilter: { type: 'user-scoped-only' } });
         }
-        return reply.send({ success: true as const, headerVersion: result.header.version, bodyVersion: result.body.version });
+        return reply.send({ success: true as const, headerVersion: result.header.version, bodyVersion: result.body.version, persisted: result.persisted });
     });
 
     // GET /v1/artifacts - List all artifacts for the account
@@ -251,7 +339,11 @@ export function artifactsRoutes(app: Fastify) {
                 limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
                 cursor: z.optional(z.string().check(z.minLength(1))),
                 includeBody: z.optional(z.literal('true')),
+                includeStoredSize: z.optional(z.literal('true')),
                 ownerAccountId: z.optional(z.string()),
+                audience: z.optional(z.literal('received')),
+                sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
+                teamResourceKind: z.optional(ArtifactTeamResourceKindV1Schema),
                 kind: z.optional(ArtifactCoarseKindV1Schema),
                 kinds: z.optional(z.string()),
                 approvalStates: z.optional(z.string()),
@@ -260,19 +352,22 @@ export function artifactsRoutes(app: Fastify) {
                 unclassified: z.optional(z.enum(['true', 'coarse', 'approval'])),
             }),
             response: {
-                200: z.union([z.array(artifactListItemSchema), z.object({ items: z.array(artifactListItemSchema), hasUnclassified: z.boolean(),
+                200: z.union([z.array(artifactInventoryItemSchema), z.object({ items: z.array(artifactInventoryItemSchema), hasUnclassified: z.boolean(),
                     coverage: z.optional(ArtifactKindCoverageV1Schema) })]),
                 400: z.object({ error: z.literal('Failed to get artifacts') }),
+                503: z.object({ error: z.literal('artifact_content_unavailable') }),
             }
         }
     }, async (request, reply) => {
         const userId = request.userId;
-        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; ownerAccountId?: string;
+        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; ownerAccountId?: string; audience?: 'received';
+            sharedWithTeamId?: string; teamResourceKind?: ArtifactTeamResourceKindV1;
             kind?: ArtifactCoarseKindV1; kinds?: string; approvalStates?: string; approvalSessionIds?: string;
             browserListed?: 'true'; unclassified?: 'true' | 'coarse' | 'approval' };
         const listLimit = typeof query.limit === "number" ? query.limit : DEFAULT_ARTIFACT_LIST_LIMIT;
         const cursor = parseArtifactListCursor(query.cursor);
         if (query.cursor && !cursor) return reply.code(400).send({ error: 'Failed to get artifacts' });
+        if (query.teamResourceKind !== undefined && query.sharedWithTeamId === undefined) return reply.code(400).send({ error: 'Failed to get artifacts' });
         if ([query.kind !== undefined, query.kinds !== undefined, query.browserListed !== undefined, query.unclassified !== undefined].filter(Boolean).length > 1
             || (query.unclassified !== undefined && query.includeBody === 'true')) return reply.code(400).send({ error: 'Failed to get artifacts' });
         let kinds: string[] | undefined;
@@ -301,36 +396,44 @@ export function artifactsRoutes(app: Fastify) {
         }
 
         const page = await listArtifactHeaderPageForCaller({ actorAccountId: userId, limit: listLimit, cursor,
-            includeBody: query.includeBody === 'true', ownerAccountId: query.ownerAccountId, kind: query.kind, kinds,
+            sharedWithTeamId: query.sharedWithTeamId, teamResourceKind: query.teamResourceKind,
+            ...(query.sharedWithTeamId && request.authAuthority
+                ? { authentication: readTeamOperationAuthenticationFromRequest(request) } : {}),
+            includeBody: query.includeBody === 'true', includeStoredSize: query.includeStoredSize === 'true',
+            ownerAccountId: query.ownerAccountId, audience: query.audience, kind: query.kind, kinds,
             approvalStates, approvalSessionIds,
             ...(query.browserListed ? { browserListed: true } : {}),
-            unclassified: query.unclassified === 'coarse' || query.unclassified === 'approval' ? query.unclassified : query.unclassified === 'true' });
+            unclassified: query.unclassified === 'coarse' || query.unclassified === 'approval' ? query.unclassified : query.unclassified === 'true' })
+            .catch((error: unknown) => {
+                if (error instanceof ArtifactStorageSizeUnavailableError
+                    || (error && typeof error === 'object' && 'code' in error && error.code === 'source_unavailable')) return null;
+                throw error;
+            });
+        if (page === null) return reply.code(503).send({ error: 'artifact_content_unavailable' });
 
         const projected = page.items.map(projectArtifactListItem);
         if (query.kind === undefined && kinds === undefined && query.browserListed === undefined && query.unclassified === undefined
-            && approvalStates === undefined && approvalSessionIds === undefined) return reply.send(projected);
+            && approvalStates === undefined && approvalSessionIds === undefined && query.audience === undefined
+            && query.sharedWithTeamId === undefined) return reply.send(projected);
         return reply.send({ items: projected, hasUnclassified: page.hasUnclassified,
             ...(kinds !== undefined || query.browserListed !== undefined || query.unclassified !== undefined
-                || approvalStates !== undefined || approvalSessionIds !== undefined ? { coverage: page.coverage } : {}) });
+                || approvalStates !== undefined || approvalSessionIds !== undefined || query.audience !== undefined
+                || query.sharedWithTeamId !== undefined ? { coverage: page.coverage } : {}) });
     });
 
-    // A transport batch reuses independent canonical CAS transactions and publication.
     createServerFeatureGatedRouteApp(app, 'artifacts.queryHints').post('/v1/artifacts/query-hints/batch', {
         preHandler: app.authenticate,
-        schema: { body: ArtifactKindWriteBatchInputV1Schema, response: { 200: ArtifactKindWriteBatchResponseV1Schema,
-            404: z.object({ error: z.literal('not_found') }) } },
+        schema: { body: ArtifactKindWriteBatchInputV1Schema, response: {
+            200: ArtifactKindWriteBatchResponseV1Schema,
+            400: z.object({ error: z.literal('duplicate_artifact_id') }),
+            404: z.object({ error: z.literal('not_found') }),
+            500: z.object({ error: z.literal('Failed to update artifact') }),
+            503: artifactMutationUnavailableResponse,
+        } },
     }, async (request, reply) => {
-        const items: ArtifactKindWriteBatchResponseV1['items'] = [];
-        for (const item of request.body.items) {
-            const result = await updateArtifactHttpMutation(request.userId, item.artifactId,
-                { kind: item.kind, approvalState: item.approvalState, approvalSessionId: item.approvalSessionId,
-                    expectedHeaderVersion: item.expectedHeaderVersion });
-            items.push('success' in result.body && result.body.success
-                ? { artifactId: item.artifactId, success: true }
-                : { artifactId: item.artifactId, success: false, error: 'error' in result.body
-                    ? result.body.error : 'Failed to update artifact' });
-        }
-        return reply.send({ items });
+        const result = await updateArtifactHintsBatchHttpMutation(request.userId, request.body,
+            readSessionAccessAuthenticationFromRequest(request), request.authTokenKind);
+        return reply.code(result.statusCode).send(result.body);
     });
 
     // Selected details and current recipient facts share a read-only capture.
@@ -358,7 +461,7 @@ export function artifactsRoutes(app: Fastify) {
                 continue;
             }
             if ('projection' in response) {
-                response.items.push({ artifactId, ok: true, artifact: projectArtifactListItem(read.artifact) });
+                response.items.push({ artifactId, ok: true, artifact: projectArtifactReadableListItem(read.artifact) });
                 continue;
             }
             if (read.artifact.body === undefined) throw new Error('Full Artifact read did not capture its body');
@@ -378,12 +481,13 @@ export function artifactsRoutes(app: Fastify) {
             params: z.object({
                 id: z.string()
             }),
+            querystring: z.strictObject({ projectSourceId: z.optional(z.string().check(z.minLength(1))) }),
             response: {
                 200: ArtifactHttpReadV1Schema,
                 404: z.object({
                     error: z.literal('Artifact not found')
                 }),
-                409: z.object({ error: z.literal("artifact_content_unavailable") }),
+                409: z.object({ error: z.enum(["artifact_content_unavailable", PROJECT_SETUP_REVIEW_UNAVAILABLE_V1]) }),
                 500: z.object({
                     error: z.literal('Failed to get artifact')
                 })
@@ -393,9 +497,17 @@ export function artifactsRoutes(app: Fastify) {
         const userId = request.userId;
         const { id } = request.params;
 
-        const read = await readArtifactForCaller({ actorAccountId: userId, artifactId: id });
+        const admission = request.externalActionDeploymentChildArtifactRead;
+        const read = admission && 'artifact' in admission ? admission
+            : await readArtifactForCaller({ actorAccountId: userId, artifactId: id,
+                projectSourceId: request.query.projectSourceId, admittedContent: admission });
         if (!read.ok) {
+            if (read.reason) return reply.code(409).send({ error: read.reason });
             const refusal = projectArtifactHttpReadFailure(read, userId);
+            if (refusal.status === 500) {
+                warn({ module: 'artifact-read', statusCode: refusal.status, reason: read.error, artifactId: id,
+                    httpRequestId: request.id, requestId: request.externalActionExecutionRequestId }, 'Artifact content unavailable');
+            }
             return reply.code(refusal.status).send({ error: refusal.error });
         }
         return reply.send(projectArtifactHttpRead(read.artifact));
@@ -405,11 +517,27 @@ export function artifactsRoutes(app: Fastify) {
     const accessError = z.strictObject({ error: ArtifactAccessErrorCodeV1Schema });
     const accessErrors = { 400: accessError, 403: accessError, 404: accessError, 409: accessError };
     const accessErrorStatus = artifactAccessHttpFailureStatus;
+    app.put('/v1/artifacts/:id/access/accepted-version', {
+        preHandler: app.authenticate,
+        schema: { params: accessParams, body: ArtifactTemplateAcceptedVersionInputV1Schema,
+            response: { 200: ArtifactTemplateAcceptedVersionResponseV1Schema, ...accessErrors } },
+    }, async (request, reply) => {
+        if (request.body.artifactId !== request.params.id) return reply.code(400).send({ error: 'artifact_not_found' });
+        const result = await inTx(tx => reportArtifactTemplateAcceptedVersionInTx(tx, { ...request.body, actorAccountId: request.userId }), {
+            transactionClass: 'artifact-template-accepted-version',
+        });
+        return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
+    });
     app.get('/v1/artifacts/:id/access/grants', {
         preHandler: app.authenticate,
-        schema: { params: accessParams, response: { 200: ArtifactAccessGrantsListResponseV1Schema, ...accessErrors } },
+        schema: { params: accessParams, querystring: z.strictObject({
+            requestedAudience: z.optional(z.pipe(z.pipe(z.string(), z.transform(value => {
+                try { return JSON.parse(value) as unknown; } catch { return value; }
+            })), z.array(PrincipalRefV1Schema))),
+        }), response: { 200: ArtifactAccessGrantsListResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
-        const result = await listArtifactAccessGrants({ actorAccountId: request.userId, artifactId: request.params.id });
+        const result = await listArtifactAccessGrants({ actorAccountId: request.userId, artifactId: request.params.id,
+            ...(request.query.requestedAudience === undefined ? {} : { requestedAudience: request.query.requestedAudience }) });
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
     });
     app.put('/v1/artifacts/:id/access/grants', {
@@ -421,7 +549,9 @@ export function artifactsRoutes(app: Fastify) {
         // The Artifact owner admits and rechecks the audience before its parent
         // lock, fencing mode/key changes. A Serializable snapshot instead goes
         // stale whenever a peer publishes on those same Account rows.
-        const result = await inTx(tx => setArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId }), {
+        const mutationGuard = candidateMutationGuard(request, request.params.id);
+        const result = await inTx(tx => setArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) }, mutationGuard), {
             isolationLevel: "ReadCommitted", transactionClass: "artifact-access-grant-set",
         });
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
@@ -432,16 +562,28 @@ export function artifactsRoutes(app: Fastify) {
             response: { 200: ArtifactAccessGrantMutationResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         if (request.body.artifactId !== request.params.id) return reply.code(400).send({ error: "artifact_not_found" });
-        const result = await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId }), {
+        const result = await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...request.body, actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) }), {
             isolationLevel: "ReadCommitted", transactionClass: "artifact-access-grant-remove",
         });
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
     });
+    // The owner's later-member repair asks only what its owned, granted Artifacts owe (owner-only by query).
+    app.get('/v1/artifacts/access/recipients/owed', {
+        preHandler: app.authenticate,
+        schema: { querystring: ResourceOwedRecipientCensusQueryV1Schema, response: { 200: ArtifactOwedRecipientCensusPageV1Schema } },
+    }, async (request, reply) => reply.send(await listOwedArtifactRecipientCensusesForCaller({
+        actorAccountId: request.userId, cursor: request.query.cursor })));
     app.get('/v1/artifacts/:id/access/recipients', {
         preHandler: app.authenticate,
-        schema: { params: accessParams, response: { 200: ArtifactAccessRecipientCensusResponseV1Schema, ...accessErrors } },
+        schema: { params: accessParams, querystring: z.strictObject({ projectSourceId: z.optional(z.string().check(z.minLength(1))),
+            projectSourcePatch: z.optional(z.pipe(z.pipe(z.string(), z.transform(value => {
+                try { return JSON.parse(value) as unknown; } catch { return value; }
+            })), ProjectSourcePublicationPatchV1Schema)) }), response: { 200: ArtifactAccessRecipientCensusResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
-        const result = await readArtifactRecipientCensus({ actorAccountId: request.userId, artifactId: request.params.id });
+        const result = await readArtifactRecipientCensus({ actorAccountId: request.userId, artifactId: request.params.id,
+            projectSourceId: request.query.projectSourceId, projectSourcePatch: request.query.projectSourcePatch },
+            candidateMutationGuard(request, request.params.id));
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
     });
     app.post('/v1/artifacts/:id/access/key-envelopes', {
@@ -450,7 +592,8 @@ export function artifactsRoutes(app: Fastify) {
             response: { 200: ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         if (request.body.artifactId !== request.params.id) return reply.code(400).send({ error: "artifact_not_found" });
-        const result = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...request.body, actorAccountId: request.userId }), {
+        const mutationGuard = candidateMutationGuard(request, request.params.id);
+        const result = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...request.body, actorAccountId: request.userId }, mutationGuard), {
             isolationLevel: "ReadCommitted", transactionClass: "artifact-recipient-key-envelopes-commit",
         });
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
@@ -460,38 +603,9 @@ export function artifactsRoutes(app: Fastify) {
     const registerCreateArtifactRoute = (url: string, requiresBlob: boolean, requiresMemoryDecisionSource = false) => app.post(url, {
         preHandler: app.authenticate,
         schema: {
-            body: z.strictObject({
-                id: z.string().check(z.uuid()),
-                kind: z.optional(ArtifactStoredKindV1Schema),
-                approvalState: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalState),
-                approvalSessionId: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalSessionId),
-                header: z.string(),
-                body: z.string(),
-                dataEncryptionKey: z.string(),
-                blob: z.optional(ArtifactBlobWriteV1Schema),
-                memoryDecisionSource: requiresMemoryDecisionSource ? CoordinationMessageRefV1Schema : z.optional(z.never()),
-                provenance: z.optional(z.nullable(z.string())),
-                provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
-            }).check(z.refine(value => requiresBlob ? value.blob !== undefined : value.blob === undefined)),
+            body: createArtifactCreateHttpInputV1Schema({ requiresBlob, requiresMemoryDecisionSource }),
             response: {
-                200: z.object({
-                    id: z.string(),
-                    kind: z.nullable(ArtifactCoarseKindV1Schema),
-                    kindHint: z.optional(z.nullable(z.string())),
-                    header: z.string(),
-                    headerVersion: z.number(),
-                    body: z.string(),
-                    bodyVersion: z.number(),
-                    provenance: z.optional(z.nullable(z.string())),
-                    provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
-                    dataEncryptionKey: z.string(),
-                    seq: z.number(),
-                    createdAt: z.number(),
-                    updatedAt: z.number(),
-                    ownerAccountId: z.string(),
-                    access: ArtifactCallerAccessV1Schema,
-                    encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
-                }),
+                200: ArtifactCreateHttpResponseV1Schema,
                 403: z.object({ error: z.string() }),
                 404: z.object({ error: z.literal('memory_decision_source_unavailable') }),
                 409: z.object({ error: z.enum(['Artifact with this ID already exists for another account', 'memory_decision_source_unsupported']) }),
@@ -502,12 +616,13 @@ export function artifactsRoutes(app: Fastify) {
                 500: z.object({
                     error: z.literal('Failed to create artifact')
                 }),
-                503: z.object({ error: z.enum(['database_transaction_conflict_exhausted', 'database_connection_unavailable']), statusCode: z.literal(503) }),
+                503: artifactMutationUnavailableResponse,
             }
         }
     }, async (request, reply) => {
         const result = await createArtifactHttpMutation(request.userId, request.body,
-            request.body.memoryDecisionSource === undefined ? undefined : readSessionAccessAuthenticationFromRequest(request));
+            readSessionAccessAuthenticationFromRequest(request),
+            candidateMutationGuard(request, request.body.id), request.authTokenKind);
         return reply.code(result.statusCode).send(result.body);
     });
 
@@ -522,19 +637,7 @@ export function artifactsRoutes(app: Fastify) {
             params: z.object({
                 id: z.string()
             }),
-            body: z.strictObject({
-                header: z.optional(z.string()),
-                kind: z.optional(ArtifactStoredKindV1Schema),
-                approvalState: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalState),
-                approvalSessionId: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalSessionId),
-                expectedHeaderVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
-                body: z.optional(z.string()),
-                expectedBodyVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
-                provenance: z.optional(z.nullable(z.string())),
-                provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
-                blob: z.optional(z.nullable(ArtifactBlobWriteV1Schema)),
-                memoryDecisionSource: requiresMemoryDecisionSource ? CoordinationMessageRefV1Schema : z.optional(z.never()),
-            }).check(z.refine(value => requiresBlob ? value.blob !== undefined : value.blob === undefined)),
+            body: createArtifactUpdateHttpInputV1Schema({ requiresBlob, requiresMemoryDecisionSource }),
             response: {
                 200: z.union([
                     z.object({
@@ -561,12 +664,13 @@ export function artifactsRoutes(app: Fastify) {
                 500: z.object({
                     error: z.literal('Failed to update artifact')
                 }),
-                503: z.object({ error: z.enum(['database_transaction_conflict_exhausted', 'database_connection_unavailable']), statusCode: z.literal(503) }),
+                503: artifactMutationUnavailableResponse,
             }
         }
     }, async (request, reply) => {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
-            request.body.memoryDecisionSource === undefined ? undefined : readSessionAccessAuthenticationFromRequest(request));
+            readSessionAccessAuthenticationFromRequest(request),
+            candidateMutationGuard(request, request.params.id), request.authTokenKind);
         return reply.code(result.statusCode).send(result.body);
     });
 

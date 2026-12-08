@@ -1,22 +1,29 @@
 import * as React from 'react';
-import { I18nManager, Platform, Pressable, ScrollView, View } from 'react-native';
+import { I18nManager, Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, useHappierMaterialColorResolver, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { resolveHappierFocusRingVisible, resolveHappierTabKeySelection } from '@happier-dev/plugin-ui/presentation';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
+    PluginUiEphemeralInputSettlementV1Schema,
     PluginUiLaunchInputV1Schema,
     type PluginUiDestinationReferenceV1,
     type PluginUiInstanceKeyV1,
     type PluginUiLaunchInputV1,
     type PluginUiTargetKindV1,
 } from '@happier-dev/protocol/plugins/ui';
+import {
+    createPluginSurfaceHostApiError,
+    type PluginSurfaceHostApiMethodHandler,
+} from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import { composeMountedHostApiHandlerFactories } from '@/components/plugins/surfaces/composeMountedHostApiHandlers';
+import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { Typography } from '@/constants/Typography';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
@@ -54,7 +61,7 @@ import {
     selectPluginDestinationSurfacePlacements,
     selectPluginSurfacePlacementsByDestination,
 } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
-import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { createPluginLocalizedTextResolver, usePluginLocalizedText, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -558,15 +565,19 @@ export function usePluginDetailsPaneLaunchStaging(): Readonly<{
 
 export type PluginDetailsDestinationOpenSurfaceCallbacks = Readonly<{
     /** The existing Details workspace tab owner; no plugin tab reducer exists. */
-    openTab?: DetailsSurfaceHostCallbacksV1['openTab'];
+    openTab?: (...args: Parameters<NonNullable<DetailsSurfaceHostCallbacksV1['openTab']>>) => void | Promise<PluginSurfaceOpenOutcome>;
     /** The existing Details workspace overlay owner; no plugin overlay store exists. */
-    openOverlay?: DetailsSurfaceHostCallbacksV1['openOverlay'];
+    openOverlay?: (...args: Parameters<NonNullable<DetailsSurfaceHostCallbacksV1['openOverlay']>>) => boolean | Promise<boolean | PluginSurfaceOpenOutcome>;
+    openTabWindow?: (tab: Parameters<NonNullable<DetailsSurfaceHostCallbacksV1['openTab']>>[0]) => Promise<PluginSurfaceOpenOutcome>;
+    openOverlayWindow?: (overlay: Parameters<NonNullable<DetailsSurfaceHostCallbacksV1['openOverlay']>>[0]) => Promise<PluginSurfaceOpenOutcome>;
 }>;
 
 export type PluginDetailsDestinationOpenSurfaceAdapterInput = Readonly<{
     targetKind: PluginDetailsDestinationTargetKind;
     projection: PluginUiProjectionModel | null | undefined;
     mount: PluginDetailsDestinationMountProps;
+    localize?: PluginLocalizedTextResolver;
+    demandTranslations?: (pluginIds: readonly string[]) => Promise<void>;
 }> & PluginDetailsDestinationOpenSurfaceCallbacks;
 
 function unavailableDetailsDestination(reason: string): PluginSurfaceOpenOutcome {
@@ -582,6 +593,8 @@ function unavailableDetailsDestination(reason: string): PluginSurfaceOpenOutcome
 export type PluginDetailsDestinationNavigationOwners = Readonly<{
     detailsTab: PluginSurfaceDestinationContainerHandler;
     detailsPane: PluginSurfaceDestinationContainerHandler;
+    detailsTabWindow?: PluginSurfaceDestinationContainerHandler;
+    detailsPaneWindow?: PluginSurfaceDestinationContainerHandler;
 }>;
 
 /**
@@ -593,13 +606,13 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
     store: PluginDetailsDestinationLaunchStore;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
 }> & PluginDetailsDestinationOpenSurfaceAdapterInput): PluginDetailsDestinationNavigationOwners {
-    const localizePluginText = createPluginLocalizedTextResolver({ projection: input.projection });
+    const localizePluginText = input.localize ?? createPluginLocalizedTextResolver({ projection: input.projection });
     const scopedLaunchFacts = createPluginDetailsDestinationLaunchScopeFacts({
         projection: input.projection,
         mount: input.mount,
     });
-    const openDetailsTab = (resolution: PluginSurfaceDestinationOpenResolution): PluginSurfaceOpenOutcome => {
-        if (!input.openTab) {
+    const openDetailsTab = (resolution: PluginSurfaceDestinationOpenResolution, window = false): PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome> => {
+        if (window ? !input.openTabWindow : !input.openTab) {
             return unavailableDetailsDestination('details_destination_tab_owner_unavailable');
         }
         const receipt = stagePluginDetailsDestinationLaunch({
@@ -613,11 +626,21 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
         });
         if (!receipt) return unavailableDetailsDestination('details_destination_not_current');
         try {
-            input.openTab(createPluginDetailsDestinationTab({
+            const tab = createPluginDetailsDestinationTab({
                 destination: receipt.resource.destination,
                 ...(receipt.resource.instanceKey === undefined ? {} : { instanceKey: receipt.resource.instanceKey }),
                 title: resolvePluginSurfaceDestinationLabel(resolution.placement, localizePluginText),
-            }));
+            });
+            if (window && input.openTabWindow) return input.openTabWindow(tab).catch(() => {
+                input.store.retire();
+                return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
+            });
+            const origin = resolution.openerRegion;
+            const opened = input.openTab?.(tab, origin === 'main' || origin === 'side' ? { origin } : undefined);
+            if (opened) return opened.catch(() => {
+                input.store.retire();
+                return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
+            });
         } catch {
             // The stage/open pair is atomic from the caller's point of view:
             // a failed incumbent owner cannot leave a private input eligible for
@@ -627,8 +650,8 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
         }
         return { ok: true };
     };
-    const openDetailsPane = (resolution: PluginSurfaceDestinationOpenResolution): PluginSurfaceOpenOutcome => {
-        if (!input.openOverlay) {
+    const openDetailsPane = (resolution: PluginSurfaceDestinationOpenResolution, window = false): PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome> => {
+        if (window ? !input.openOverlayWindow : !input.openOverlay) {
             return unavailableDetailsDestination('details_destination_overlay_owner_unavailable');
         }
         const receipt = stagePluginDetailsPaneLaunch({
@@ -642,10 +665,28 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
         });
         if (!receipt) return unavailableDetailsDestination('details_destination_not_current');
         try {
-            input.openOverlay({
+            const overlay = {
                 destination: receipt.destination,
                 ...(receipt.instanceKey === undefined ? {} : { instanceKey: receipt.instanceKey }),
+            };
+            if (window && input.openOverlayWindow) return input.openOverlayWindow(overlay).catch(() => {
+                input.store.retire();
+                return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
             });
+            const opened = input.openOverlay?.(overlay);
+            if (opened instanceof Promise) return opened.then(result => {
+                if (typeof result !== 'boolean') return result;
+                if (result) return { ok: true as const };
+                input.store.retire();
+                return unavailableDetailsDestination('details_destination_overlay_owner_unavailable');
+            }).catch(() => {
+                input.store.retire();
+                return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
+            });
+            if (opened !== true) {
+                input.store.retire();
+                return unavailableDetailsDestination('details_destination_overlay_owner_unavailable');
+            }
         } catch {
             input.store.retire();
             return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
@@ -653,8 +694,16 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
         return { ok: true };
     };
     return Object.freeze({
-        detailsTab: openDetailsTab,
+        detailsTab: input.demandTranslations ? async (resolution: PluginSurfaceDestinationOpenResolution) => {
+            await input.demandTranslations?.([resolution.placement.pluginId]);
+            return openDetailsTab(resolution);
+        } : openDetailsTab,
         detailsPane: openDetailsPane,
+        ...(input.openTabWindow ? { detailsTabWindow: async (resolution: PluginSurfaceDestinationOpenResolution) => {
+            await input.demandTranslations?.([resolution.placement.pluginId]);
+            return openDetailsTab(resolution, true);
+        } } : {}),
+        ...(input.openOverlayWindow ? { detailsPaneWindow: (resolution: PluginSurfaceDestinationOpenResolution) => openDetailsPane(resolution, true) } : {}),
     });
 }
 
@@ -688,6 +737,7 @@ export function createPluginDetailsDestinationOpenSurfaceHandler(input: Readonly
                 }
         ),
         handlers: owners,
+        windowHandlers: { detailsTab: owners.detailsTabWindow, detailsPane: owners.detailsPaneWindow },
     });
 }
 
@@ -700,10 +750,13 @@ export function usePluginDetailsDestinationOpenSurfaceHandler(
     input: PluginDetailsDestinationOpenSurfaceAdapterInput,
 ): PluginSurfaceOpenHandler | undefined {
     const scope = React.useContext(PluginDetailsDestinationLaunchScopeContext);
+    const { localize, demandTranslations } = usePluginLocalizedText({ projection: input.projection });
     return React.useMemo(() => {
         if (!scope) return undefined;
         return createPluginDetailsDestinationOpenSurfaceHandler({
             ...input,
+            localize,
+            demandTranslations,
             store: scope.store,
             accountLifetime: scope.accountLifetime,
         });
@@ -717,8 +770,12 @@ export function usePluginDetailsDestinationOpenSurfaceHandler(
         input.mount.serverId,
         input.openOverlay,
         input.openTab,
+        input.openOverlayWindow,
+        input.openTabWindow,
         input.projection,
         input.targetKind,
+        localize,
+        demandTranslations,
         scope,
     ]);
 }
@@ -731,10 +788,13 @@ export function usePluginDetailsDestinationNavigationOwners(
     input: PluginDetailsDestinationOpenSurfaceAdapterInput,
 ): PluginDetailsDestinationNavigationOwners | undefined {
     const scope = React.useContext(PluginDetailsDestinationLaunchScopeContext);
+    const { localize, demandTranslations } = usePluginLocalizedText({ projection: input.projection });
     return React.useMemo(() => {
         if (!scope) return undefined;
         return createPluginDetailsDestinationNavigationOwners({
             ...input,
+            localize,
+            demandTranslations,
             store: scope.store,
             accountLifetime: scope.accountLifetime,
         });
@@ -746,8 +806,12 @@ export function usePluginDetailsDestinationNavigationOwners(
         input.mount.serverId,
         input.openOverlay,
         input.openTab,
+        input.openOverlayWindow,
+        input.openTabWindow,
         input.projection,
         input.targetKind,
+        localize,
+        demandTranslations,
         scope,
     ]);
 }
@@ -760,11 +824,37 @@ export function usePluginDetailsDestinationNavigationOwners(
 export function bindPluginDetailsDestinationOpenSurface(input: Readonly<{
     binding?: BoundPluginSurfaceBinding;
     openSurface?: PluginSurfaceOpenHandler;
+    /**
+     * A tab opened with a one-shot launch is that launch's mount: settling it hands the tab back to this Details
+     * owner, which closes it exactly as its own close control does (the pane returns to what it showed before).
+     */
+    closeOwnTab?: () => void;
 }>): BoundPluginSurfaceBinding | undefined {
-    if (!input.binding && !input.openSurface) return undefined;
+    if (!input.binding && !input.openSurface && !input.closeOwnTab) return undefined;
+    const closeOwnTab = input.closeOwnTab;
+    // Settling hands the tab back once per physical mount; any staged handlers stay installed beside it.
+    const settleOwnTab: BoundPluginSurfaceMountedHostApiHandlersFactory | undefined = closeOwnTab ? (mount) => {
+        let settled = false;
+        return Object.freeze({ handlers: Object.freeze({
+            settleEphemeralInput: (request: Parameters<PluginSurfaceHostApiMethodHandler>[0]) => {
+                if (!mount.isCurrent() || settled) {
+                    return createPluginSurfaceHostApiError('stale_surface', ['ephemeral_input_mount_retired']);
+                }
+                if (!PluginUiEphemeralInputSettlementV1Schema.safeParse(request.payload).success) {
+                    return createPluginSurfaceHostApiError('invalid_payload', ['ephemeral_input_settlement_invalid']);
+                }
+                settled = true;
+                closeOwnTab();
+                return null;
+            },
+        }) });
+    } : undefined;
+    const createMountedHostApiHandlers = composeMountedHostApiHandlerFactories(
+        input.binding?.createMountedHostApiHandlers, settleOwnTab);
     return Object.freeze({
         ...(input.binding ?? {}),
         ...(input.openSurface ? { openSurface: input.openSurface } : {}),
+        ...(createMountedHostApiHandlers ? { createMountedHostApiHandlers } : {}),
     });
 }
 
@@ -853,10 +943,10 @@ export function usePluginDetailsPaneLaunch(input: Readonly<{
         if (staged && scope) {
             setDelivered(staged);
             scope.store.settle(staged);
-        } else if (delivered !== null && !deliveredIsCurrent) {
+        } else if (delivered !== null && !deliveredIsCurrent && input.mount.projectionPhase !== 'establishing') {
             setDelivered(null);
         }
-    }, [scope, staged, delivered, deliveredIsCurrent]);
+    }, [scope, staged, delivered, deliveredIsCurrent, input.mount.projectionPhase]);
     return staged ?? (deliveredIsCurrent ? delivered : null);
 }
 
@@ -963,15 +1053,16 @@ const viewerChoiceStylesheet = StyleSheet.create((theme) => ({
     root: {
         borderBottomColor: theme.colors.border.default,
         borderBottomWidth: 1,
-        backgroundColor: theme.colors.surface.inset,
+        backgroundColor: theme.colors.surface.base,
         paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s6,
     },
-    // One band height: a choice without an attribution line stands as tall as its neighbours.
+    // One band height: a choice without an attribution line stands as tall as its neighbours. The band's
+    // vertical padding sits inside the scroller, which clips, so a choice's hit area can reach into it.
     choices: {
         alignItems: 'stretch',
         gap: theme.space.s8,
         paddingRight: theme.space.s10,
+        paddingVertical: theme.space.s6,
     },
     choice: {
         maxWidth: 220,
@@ -1022,8 +1113,7 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const [pending, setPending] = React.useState(false);
-    const tabRefs = React.useRef(new Map<string, React.ElementRef<typeof Pressable> | null>());
-    const minimumInteractiveTargetSize = resolveMinimumInteractiveTargetSize(Platform.OS);
+    const tabRefs = React.useRef(new Map<string, HappierFocusable>());
 
     const selectCandidate = React.useCallback((candidate: PluginDetailsViewerChoice) => {
         if (pending || candidate.disabled === true || candidate.selected) return;
@@ -1040,9 +1130,8 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
         });
     }, [pending, props.model]);
 
-    const handleTabKeyDown = React.useCallback((candidateIndex: number, event: any) => {
-        if (Platform.OS !== 'web') return;
-        const key = event?.nativeEvent?.key ?? event?.key;
+    // Returns whether the key was a tab-selection key: the shared pressable then consumes the event.
+    const handleTabKeyDown = React.useCallback((candidateIndex: number, key: string): boolean => {
         const nextIndex = resolveHappierTabKeySelection({
             tabs: props.model.candidates.map((candidate) => ({
                 disabled: pending || candidate.disabled === true,
@@ -1051,19 +1140,19 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
             key,
             rtl: I18nManager.isRTL,
         });
-        if (nextIndex === null || nextIndex < 0) return;
+        if (nextIndex === null || nextIndex < 0) return false;
         const nextCandidate = props.model.candidates[nextIndex];
-        if (!nextCandidate) return;
-        event?.preventDefault?.();
+        if (!nextCandidate) return false;
         selectCandidate(nextCandidate);
         if (nextIndex !== candidateIndex) tabRefs.current.get(nextCandidate.id)?.focus?.();
+        return true;
     }, [pending, props.model.candidates, selectCandidate]);
 
     if (props.model.candidates.length === 0) return null;
 
     return (
         <View
-            style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.inset, 'transparent') }]}
+            style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}
             accessibilityRole="tablist"
             accessibilityLabel={t('common.fileViewer')}
         >
@@ -1074,44 +1163,36 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
             >
                 {props.model.candidates.map((candidate, candidateIndex) => {
                     const disabled = pending || candidate.disabled === true;
-                    const webKeyDownProps = Platform.OS === 'web'
-                        ? ({ onKeyDown: (event: any) => handleTabKeyDown(candidateIndex, event) } as Record<string, unknown>)
-                        : {};
                     const accessibilityLabel = candidate.detail
                         ? `${candidate.label} · ${candidate.detail}`
                         : candidate.label;
                     return (
-                        <Pressable
+                        <HappierPressable
                             key={candidate.id}
-                            ref={(node) => {
+                            controlRef={(node) => {
                                 if (node) tabRefs.current.set(candidate.id, node);
                                 else tabRefs.current.delete(candidate.id);
                             }}
                             testID={`plugin-details-viewer-choice:${candidate.id}`}
                             accessibilityRole="tab"
                             accessibilityLabel={accessibilityLabel}
-                            accessibilityState={{ selected: candidate.selected, disabled }}
-                            aria-selected={candidate.selected}
+                            selected={candidate.selected}
                             disabled={disabled}
                             tabIndex={Platform.OS === 'web' ? (candidate.selected && !disabled ? 0 : -1) : undefined}
-                            {...webKeyDownProps}
+                            onKeyDown={Platform.OS === 'web' ? (key) => handleTabKeyDown(candidateIndex, key) : undefined}
                             onPress={() => selectCandidate(candidate)}
-                            style={(interactionState) => {
-                                const webState = interactionState as typeof interactionState & { focused?: boolean };
-                                return [
-                                    styles.choice,
-                                    {
-                                        minWidth: minimumInteractiveTargetSize,
-                                        minHeight: minimumInteractiveTargetSize,
-                                    },
-                                    candidate.selected ? styles.choiceSelected : null,
-                                    candidate.selected ? { backgroundColor: materialColor(theme.colors.surface.base) } : null,
-                                    disabled ? styles.choiceDisabled : null,
-                                    !disabled && interactionState.pressed ? styles.choicePressed : null,
-                                    // Inset: a choice fills its horizontal scroller's height, which clips outside it.
-                                    focusRingStyle({ focused: resolveHappierFocusRingVisible(webState.focused), color: theme.colors.border.focus, placement: 'inset' }),
-                                ];
-                            }}
+                            // The choices sit one gap apart in a clipping scroller: the hit area takes half the gap
+                            // sideways and the band's padding above and below.
+                            hitReach={{ left: theme.space.s8 / 2, right: theme.space.s8 / 2, top: theme.space.s6, bottom: theme.space.s6 }}
+                            style={(interactionState) => [
+                                styles.choice,
+                                candidate.selected ? styles.choiceSelected : null,
+                                candidate.selected ? { backgroundColor: materialColor(theme.colors.surface.base) } : null,
+                                disabled ? styles.choiceDisabled : null,
+                                !disabled && interactionState.pressed ? styles.choicePressed : null,
+                                // Inset: a choice fills its horizontal scroller's height, which clips outside it.
+                                focusRingStyle({ focused: resolveHappierFocusRingVisible(interactionState.focused), color: theme.colors.border.focus, placement: 'inset' }),
+                            ]}
                         >
                             <View style={styles.choiceContent}>
                                 <Text
@@ -1135,7 +1216,7 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
                                     </Text>
                                 ) : null}
                             </View>
-                        </Pressable>
+                        </HappierPressable>
                     );
                 })}
             </ScrollView>
@@ -1259,6 +1340,16 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         tabKey,
     });
     const launch = staged ?? (deliveredIsCurrent ? delivered : null);
+    // A tab opened with a one-shot launch may settle back to this owner; one stable binding per launch, so the
+    // mount's handlers (and its single settlement) survive re-renders.
+    const closeTab = props.details.callbacks.closeTab;
+    const launchBinding = launch?.binding;
+    const launched = launch?.input !== undefined;
+    const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
+        binding: launchBinding,
+        openSurface,
+        ...(launched && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
+    }), [closeTab, launchBinding, launched, openSurface, tabKey]);
     const deviceType = useDeviceType();
     // Resolve current authority and the exact private handoff before granting
     // the File host's phone placement. A durable tab/input is not that custody.
@@ -1309,10 +1400,10 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         if (staged && scope) {
             setDelivered(staged);
             scope.store.settle(staged);
-        } else if (delivered !== null && !deliveredIsCurrent) {
+        } else if (delivered !== null && !deliveredIsCurrent && props.mount.projectionPhase !== 'establishing') {
             setDelivered(null);
         }
-    }, [scope, staged, delivered, deliveredIsCurrent]);
+    }, [scope, staged, delivered, deliveredIsCurrent, props.mount.projectionPhase]);
     React.useEffect(() => {
         if (!fallback || !fallbackLaunch?.unavailableFallback) return;
         const prior = fallbackInvocationRef.current;
@@ -1328,12 +1419,6 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
             // retired private ref or replace the canonical tombstone.
         }
     }, [fallback, fallbackLaunch]);
-    React.useEffect(() => {
-        if (delivered !== null && !deliveredIsCurrent) {
-            setDelivered(null);
-        }
-    }, [delivered, deliveredIsCurrent]);
-
     if (fallback) {
         return <>{props.renderFallback(fallback)}</>;
     }
@@ -1360,22 +1445,25 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     } catch {
         header = null;
     }
+    // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
+    // toolbars, sheets and editors stand on the page edge its header already keeps.
     const placementHost = (
         <PluginSurfaceFocusEligibilityProvider active>
+            <View style={pluginPageContentFrameStyle}>
+            <PluginPageColumnEdges>
             <PluginSurfacePlacementHost
                 {...props.mount}
                 placement={resolution.placement}
                 pluginUiProjection={props.projection}
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
-                binding={bindPluginDetailsDestinationOpenSurface({
-                    binding: launch?.binding,
-                    openSurface,
-                })}
+                binding={surfaceBinding}
                 launchInput={launch?.input}
                 mountInstanceKey={resource.instanceKey}
                 subPath={undefined}
             />
+            </PluginPageColumnEdges>
+            </View>
         </PluginSurfaceFocusEligibilityProvider>
     );
     return viewerChoice || header

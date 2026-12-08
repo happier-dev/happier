@@ -1,29 +1,32 @@
 import { Readable } from 'node:stream';
-import { readFile, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { encodeBase64 } from 'privacy-kit';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
+import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema,
+    DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { readDiscussionAttachmentAgentPublicationV1, verifyDiscussionAttachmentAgentUploadV1,
     type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, decodeDiscussionUploadMetadataV1, readBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransferConfig } from '@happier-dev/transfers/node';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { assertPrivateStorageAvailable, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveDiscussionContextInTx } from '@/app/discussions/access';
 import { createDiscussion, postDiscussionMessage, createDiscussionInTx, postPreparedDiscussionMessageInTx,
     prepareDiscussionCreationMutationAccounts, prepareDiscussionPostMutationAccounts } from '@/app/discussions/mutations';
 import { reconcileDiscussionCreationIdentityRace } from '@/app/discussions/createIdentityReconciliation';
-import { hasCurrentSessionActionRpcSourceBinding, hasCurrentSessionActionRpcSourceBindingInTx } from '@/app/api/socket/sessionScopedBinding';
-import { isSessionInputSourceCurrentInTx } from '@/app/session/messages/sessionMessageReply';
+import { hasCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
+import { admitInstalledDiscussionPublisherInTx } from '@/app/discussions/installedPublisherAdmission';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readDiscussionAttachment, prepareDiscussionAttachmentWrite, discardDiscussionAttachmentCandidate,
+import { readDiscussionAttachment, removeDiscussionAttachment, prepareDiscussionAttachmentWrite, discardDiscussionAttachmentCandidate,
     cleanupRejectedDiscussionAttachmentUploads, type PreparedDiscussionAttachmentWrite } from '@/app/discussions/attachmentService';
 import { stageDiscussionAttachmentAccountEncryptionConversion, cancelDiscussionAttachmentAccountEncryptionConversion } from '@/app/discussions/attachmentEncryptionConversion';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
 import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionAuthority';
+import { DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import type { DiscussionFailureCode } from '@/app/discussions/serviceTypes';
@@ -47,31 +50,29 @@ class DiscussionUploadRefusal extends Error {
 /** The installed host attests the admitted publication, never caller-authored provenance. */
 async function isCurrentAgentUploadInTx(tx: Tx, input: Readonly<{
     accountId: string; homeId: string; metadata: DiscussionAttachmentUploadRequestV1;
-    publication: DiscussionAgentPublisherPublicationV1; lockAuthority?: true;
+    publication: DiscussionAgentPublisherPublicationV1;
 }>): Promise<boolean> {
     const { metadata } = input;
     if (metadata.operation === 'encryption-conversion' || !metadata.agent) return false;
     const agent = metadata.agent;
     const publication = input.publication;
-    if (!await hasCurrentSessionActionRpcSourceBindingInTx(tx, { accountId: input.accountId,
-        machineId: agent.machineId, installationId: agent.installationId, sourceSessionId: publication.sessionId,
-        ...(input.lockAuthority ? { lockAuthority: true } : {}) })) return false;
+    const admitted = await admitInstalledDiscussionPublisherInTx(tx, { accountId: input.accountId,
+        machineId: agent.machineId, installationId: agent.installationId,
+        source: { sessionId: publication.sessionId, sourceSession: publication.sourceSession } });
+    if (!admitted.ok) return false;
     const machine = await tx.machine.findUnique({ where: { id: agent.machineId }, select: {
         installationId: true, installationPublicKey: true,
     } });
     if (!machine || machine.installationId !== agent.installationId || !machine.installationPublicKey
         || !verifyDiscussionAttachmentAgentUploadV1({ homeId: input.homeId, accountId: input.accountId,
             metadata, publicKey: machine.installationPublicKey, signature: agent.signature })) return false;
-    const session = await tx.session.findUnique({ where: { id: publication.sessionId }, select: { archivedAt: true } });
-    return Boolean(session && !session.archivedAt && (!publication.sourceSession
-        || publication.sourceSession.sourceSessionId === publication.sessionId
-            && await isSessionInputSourceCurrentInTx(tx, input.accountId, publication.sourceSession)));
+    return true;
 }
 
-/** Prepared bytes enter the same publisher transaction and retry reconciliation as socket posts. */
+/** Admitted bytes enter the same publisher transaction and retry reconciliation as socket posts. */
 async function publishAgentUpload(input: Readonly<{
-    accountId: string; homeId: string; authentication: SessionAccessAuthentication;
-    metadata: DiscussionAttachmentUploadRequestV1; publication: DiscussionAgentPublisherPublicationV1;
+    accountId: string; authentication: SessionAccessAuthentication;
+    publication: DiscussionAgentPublisherPublicationV1;
     preparedAttachments: readonly PreparedDiscussionAttachmentWrite[];
 }>) {
     const publication = input.publication;
@@ -83,24 +84,18 @@ async function publishAgentUpload(input: Readonly<{
             ...(publication.toolCallId ? { toolCallId: publication.toolCallId } : {}) } };
     if ('operation' in publication) {
         const creation = { ...actor, request: publication.request };
-        return reconcileDiscussionCreationIdentityRace(() => inTx(async tx => {
-            if (!await isCurrentAgentUploadInTx(tx, { ...input, lockAuthority: true }))
-                throw new DiscussionUploadRefusal('discussion_post_denied');
-            return createDiscussionInTx(tx, creation);
-        }, { prepare: () => prepareDiscussionCreationMutationAccounts(creation) }));
+        return reconcileDiscussionCreationIdentityRace(() => inTx(tx => createDiscussionInTx(tx, creation),
+            { prepare: () => prepareDiscussionCreationMutationAccounts(creation) }), creation.request.anchor?.kind === 'task');
     }
     const append = { ...actor, discussionId: publication.discussionId, request: publication.request,
         ...(publication.draftReview ? { draftReview: publication.draftReview } : {}),
         ...(publication.terminalReturn ? { terminalReturn: publication.terminalReturn } : {}),
         ...(publication.replyReturn ? { replyReturn: publication.replyReturn } : {}) };
-    return inTx(async tx => {
-        if (!await isCurrentAgentUploadInTx(tx, { ...input, lockAuthority: true }))
-            throw new DiscussionUploadRefusal('discussion_post_denied');
-        return postPreparedDiscussionMessageInTx(tx, append);
-    }, { prepare: () => prepareDiscussionPostMutationAccounts(append) });
+    return inTx(tx => postPreparedDiscussionMessageInTx(tx, append),
+        { prepare: () => prepareDiscussionPostMutationAccounts(append) });
 }
 
-/** Initial byte admission narrows custody; the ordinary message writer re-admits at commit. */
+/** Byte admission binds custody and mode; the ordinary message writer owns append validity. */
 async function admitUpload(accountId: string, authentication: SessionAccessAuthentication, metadata: DiscussionAttachmentUploadRequestV1) {
     return inReadSnapshot(async tx => {
         if (metadata.operation === 'create') {
@@ -144,7 +139,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
         const routes = createServerFeatureGatedRouteApp(scoped, 'sessions.conversations', process.env, { error: 'discussions_unavailable' });
         const rateLimit = resolveApiHotEndpointRateLimit(process.env, 'session.discussions');
         const config = readFiniteTransferConfig(process.env);
-        const store = new TransferSessionStore({ ttlMs: config.ttlMs, expiryTrigger: 'self' });
+        const store = new TransferSessionStore({ ttlMs: config.ttlMs });
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: config.chunkSizeBytes });
         scoped.addHook('onClose', async () => { await store.dispose(); });
         scoped.addContentTypeParser(DISCUSSION_UPLOAD_CONTENT_TYPE_V1, (_request, payload, done) => done(null, payload));
@@ -153,6 +148,17 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                 response: { 200: DiscussionAttachmentReadResponseV1Schema, ...DiscussionAttachmentErrorResponses } },
         }, async (request, reply) => {
             const result = await readDiscussionAttachment({ ...request.params, ...request.query, actorAccountId: request.userId,
+                authentication: readSessionAccessAuthenticationFromRequest(request) });
+            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
+        });
+        routes.delete(DISCUSSION_HTTP_PATHS_V1.attachment, {
+            preHandler: [scoped.authenticate, requireRouteActionAuthority(DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1)],
+            config: { rateLimit }, errorHandler,
+            schema: { params: DiscussionAttachmentReadRequestV1Schema,
+                response: { 200: DiscussionAttachmentRemovedV1Schema, ...DiscussionAttachmentErrorResponses,
+                    403: z.union([DiscussionErrorResponseV1Schema, PresentUserRequiredResponseSchema]) } },
+        }, async (request, reply) => {
+            const result = await removeDiscussionAttachment({ ...request.params, actorAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
             return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
         });
@@ -181,7 +187,6 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                 if (!(request.body instanceof Readable)) throw new DiscussionUploadRefusal('discussion_invalid_content');
                 let ownerAccountId = request.userId;
                 let destination: DiscussionAttachmentUploadRequestV1 | undefined;
-                let agentHomeId: string | undefined;
                 let agentPublication: DiscussionAgentPublisherPublicationV1 | null = null;
                 const metadata = await readBinaryUploadFrameV1(request.body, {
                     metadataMaxBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
@@ -192,10 +197,10 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                             // Like the trusted socket publisher, this installed-host
                             // carrier attests upstream Action approval and provenance.
                             // Raw credentials cannot supply that publisher authority.
-                            if (request.authTokenKind !== 'account' || request.externalActionExecutionAuthorized)
+                            if ((request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')
+                                || request.externalActionExecutionAuthorized)
                                 throw new DiscussionUploadRefusal('discussion_post_denied');
                             const homeId = await getOrCreateServerIdentityId();
-                            agentHomeId = homeId;
                             const publication = readDiscussionAttachmentAgentPublicationV1(value);
                             if (!publication) throw new DiscussionUploadRefusal('discussion_post_denied');
                             agentPublication = publication;
@@ -218,7 +223,10 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                             if (reply.sent || authority !== undefined) throw new DiscussionUploadRefusal('discussion_post_denied');
                         }
                         ownerAccountId = await admitUpload(request.userId, authentication, value);
-                        await cleanupRejectedDiscussionAttachmentUploads(ownerAccountId);
+                        if (value.attachments.length > 0) {
+                            assertPrivateStorageAvailable();
+                            await cleanupRejectedDiscussionAttachmentUploads(ownerAccountId);
+                        }
                         return value.attachments;
                     },
                     onSegment: async (index, chunks) => {
@@ -228,12 +236,10 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         const opened = await lifecycle.openUploadTransferSession({ target: {
                             destPath: ownerAccountId, destDisplayPath: segment.blobId, overwrite: false,
                             expectedSizeBytes: segment.storedSizeBytes,
-                            finalizeUpload: async ({ tempPath, sizeBytes }) => {
+                            finalizeUpload: async ({ tempPath, sizeBytes, sha256 }) => {
                                 try {
                                     if (canceled) throw new Error('Discussion upload canceled');
-                                    const bytes = await readFile(tempPath);
-                                    const content = segment.t === 'plain' ? { t: 'plain' as const, v: encodeBase64(bytes) }
-                                        : { t: 'encrypted' as const, c: encodeBase64(bytes) };
+                                    const content = { t: segment.t, staged: { tempPath, sizeBytes, sha256 } };
                                     if (target.operation === 'encryption-conversion') {
                                         const stage = await stageDiscussionAttachmentAccountEncryptionConversion({ accountId: request.userId,
                                             ...target.input, content });
@@ -249,24 +255,28 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                             },
                         } });
                         uploadIds.push(opened.uploadId);
-                        let chunkIndex = 0;
-                        for await (const chunk of chunks) for (let offset = 0; offset < chunk.byteLength; offset += config.chunkSizeBytes) {
-                            if (canceled) throw new Error('Discussion upload canceled');
-                            const written = await lifecycle.writeUploadTransferChunk({ uploadId: opened.uploadId, index: chunkIndex++,
-                                contentBase64: encodeBase64(new Uint8Array(chunk.subarray(offset, offset + config.chunkSizeBytes))) });
-                            if (!written.success) throw new Error('Discussion upload chunk refused');
-                        }
-                        const finalized = await lifecycle.finalizeUploadTransferSession({ uploadId: opened.uploadId });
-                        if (!finalized.success) throw new Error('Discussion upload incomplete');
-                        if (target.operation === 'encryption-conversion') conversionResult = finalized.finalized.result;
+                        // The request owns this segment across waits for its next bytes.
+                        const releaseUpload = store.beginUploadSessionOperation(opened.uploadId)?.release;
+                        try {
+                            let chunkIndex = 0;
+                            for await (const chunk of chunks) for (let offset = 0; offset < chunk.byteLength; offset += config.chunkSizeBytes) {
+                                if (canceled) throw new Error('Discussion upload canceled');
+                                const written = await lifecycle.writeUploadTransferChunk({ uploadId: opened.uploadId, index: chunkIndex++,
+                                    contentBytes: chunk.subarray(offset, offset + config.chunkSizeBytes) });
+                                if (!written.success) throw new Error('Discussion upload chunk refused');
+                            }
+                            const finalized = await lifecycle.finalizeUploadTransferSession({ uploadId: opened.uploadId });
+                            if (!finalized.success) throw new Error('Discussion upload incomplete');
+                            if (target.operation === 'encryption-conversion') conversionResult = finalized.finalized.result;
+                        } finally { releaseUpload?.(); }
                     },
                 });
                 if (canceled) throw new DiscussionUploadRefusal('discussion_invalid_content');
                 if (metadata.operation === 'encryption-conversion') response = { statusCode: 200, body: conversionResult };
                 else {
-                    const result = metadata.agent && agentHomeId && agentPublication
-                        ? await publishAgentUpload({ accountId: request.userId, homeId: agentHomeId, authentication,
-                            metadata, publication: agentPublication, preparedAttachments: prepared })
+                    const result = metadata.agent && agentPublication
+                        ? await publishAgentUpload({ accountId: request.userId, authentication,
+                            publication: agentPublication, preparedAttachments: prepared })
                         : metadata.operation === 'create'
                         ? await createDiscussion({ actorAccountId: request.userId, authentication, request: metadata.input, preparedAttachments: prepared })
                         : await (() => {
@@ -278,11 +288,12 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         : { statusCode: statusForFailure(result.error), body: { error: result.error } };
                 }
             } catch (error) {
-                if (!(error instanceof DiscussionUploadRefusal))
-                    logUnexpectedRequestError(error, { module: 'fastify-error', httpRequestId: request.id });
+                const refusal = error instanceof DiscussionUploadRefusal ? error.code
+                    : error instanceof PrivateStorageUnavailableError ? 'discussion_content_unavailable' : undefined;
+                if (!refusal) logUnexpectedRequestError(error, { module: 'fastify-error', httpRequestId: request.id });
                 await cancelStage();
                 if (reply.sent) return;
-                const code = error instanceof DiscussionUploadRefusal ? error.code : 'discussion_invalid_content';
+                const code = refusal ?? 'discussion_invalid_content';
                 response = { statusCode: statusForFailure(code), body: { error: code } };
             } finally {
                 request.raw.off('aborted', onAbort);

@@ -1,12 +1,16 @@
 import type { ReactNode } from 'react';
 import type { ManagedCreationSelectionV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
-import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
+import type { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import type { ManagedConfiguratorDraft } from '@/components/settings/machines/managed/managedConfiguratorModel';
 
 export {
     createManagedMachineSelectionDraft,
@@ -15,17 +19,62 @@ export {
     type ManagedMachineSelectionDraft,
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 
-/** Recipe offers are presentation, never enrolled Machines or published Runner artifacts. */
+/**
+ * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors; a failed one-off's
+ * Edit settings hands back everything its receipt reviewed (owner ruling 2026-12-05). Ordinary pickers supply none.
+ */
+export type ManagedMachineConfigurationContinuation = ManagedProvisionerSelection & Readonly<{
+    optionsSelectors?: Readonly<Record<string, unknown>>;
+    name?: string;
+    credentials?: ManagedConfiguratorDraft['credentials'];
+    enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+    archiveEffect?: ManagedMachineSelectionDraft['archiveEffect'];
+}>;
+
+/** A one-off draft's step two, seeded again with its reviewed provider, controller, choices, name, accounts and Keep it. */
+export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraft | null | undefined,
+    serverId: string | null | undefined): ManagedMachineConfigurationContinuation | undefined {
+    if (!draft || !serverId || isDeferredManagedMachineAuthorPresetDraft(draft) || draft.selection.kind !== 'one-off') return undefined;
+    const { launch, controller } = draft.receipt;
+    const choices = launch.choices;
+    return { serverId, provisioner: buildQualifiedPluginContributionKey(launch.provider),
+        ...(controller ? { controller } : {}),
+        // Only an object of choices is a query the provider can answer again.
+        ...(typeof choices === 'object' && choices !== null && !Array.isArray(choices)
+            ? { optionsSelectors: choices as Readonly<Record<string, unknown>> } : {}),
+        name: launch.name,
+        ...(launch.credentials?.length ? { credentials: launch.credentials } : {}),
+        ...(draft.enrollmentIdentity ? { enrollmentIdentity: draft.enrollmentIdentity } : {}),
+        archiveEffect: draft.archiveEffect };
+}
+
+/** A reviewed receipt may continue through the composer's ordinary creation owner. */
+export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;
+export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions) => void;
+
+/** Preset offers are presentation, never enrolled Machines or published Runner artifacts. */
 export type ManagedMachineSelectionOffer = Readonly<{
     id: string;
     homeId: string;
+    /** Stable preset identity; revision is resolved by the existing current offer/configurator. */
+    presetId?: string;
     /** A saved preset, or the one-off configuration entry. */
     kind?: 'preset' | 'one-off';
     title: string;
-    /** Controller/Keep facts only; prices belong to the shared reviewed receipt. */
+    /** What it makes and its Keep it rule (lab m-pick: "CX32 · Falkenstein · Until I delete it"); the searchable text. */
     subtitle?: string;
+    /** The drawn line, led by its provider (lab m-pick: "Hetzner · CX32 · …"); `extra` ends it. */
+    subtitleLine?: (extra?: string) => ReactNode;
     /** A preset's provider mark; the one-off entry has none. */
     mark?: ReactNode;
+    /** The composer picker's size columns for a preset ("2 vCPU", its memory and disk, "—" when unknown), or on a phone one fact. */
+    columns?: ReactNode;
+    /** The composer picker's line under the name: where it runs and its Keep it rule, its size being in the columns. */
+    columnsLine?: ReactNode;
+    /** What the preset makes, beside its name ("Vercel sandbox"). */
+    kindTag?: ReactNode;
+    /** What its provider makes, for the picker's Kind filter: a sandbox, a cloud machine, or neither. */
+    provisionerKind?: 'sandbox' | 'cloud' | null;
     draft?: ManagedMachineSelectionDraft;
     disabled?: boolean;
     unavailableText?: string;
@@ -38,9 +87,9 @@ export type ManagedMachineDestinationProjection = Readonly<{
     rowCount: number;
 }>;
 
-/** Live controller admission, never stored with a recipe or paid acquisition. */
+/** Live controller admission, never stored with a launch snapshot or paid acquisition. */
 export type ManagedMachineArchiveChoiceAvailability = Readonly<{
-    controllerMachineId: string;
+    controllerMachineId?: string;
     controllerName?: string;
     custodian?: NonNullable<Machine['access']>['custodian'];
     custodianAccountId?: string;
@@ -49,7 +98,7 @@ export type ManagedMachineArchiveChoiceAvailability = Readonly<{
     nativeUnsupportedEffects: readonly ('stop' | 'delete')[];
 }>;
 
-/** Scope rules execute on the controller and share the ordinary trigger-purpose decision. */
+/** The reviewed creation chooses retention; it grants no ordinary controller access. */
 export function resolveManagedMachineArchiveChoiceAvailability(input: Readonly<{
     draft: ManagedMachineSelectionDraft;
     controller?: Machine;
@@ -57,13 +106,17 @@ export function resolveManagedMachineArchiveChoiceAvailability(input: Readonly<{
     controllerOwnership?: 'owned' | 'shared';
     custodianAccountId?: string;
 }>): ManagedMachineArchiveChoiceAvailability {
-    const controllerMachineId = input.draft.receipt.controller.machineId;
-    const controller = input.controller?.id === controllerMachineId ? input.controller : undefined;
+    const receipt = readManagedMachineSelectionReceipt(input.draft);
+    const pair = receipt?.controller;
+    const controllerMachineId = pair?.machineId;
+    const candidate = input.controller;
+    const controller = pair && candidate?.id === pair.machineId
+        && candidate.installationId === pair.installationId ? candidate : undefined;
     const custodianAccountId = controller?.access?.custodian.accountId ?? input.custodianAccountId;
-    const eligibility = controller || input.controllerOwnership
-        ? resolveMachineDestinationPurposeEligibility('trigger', input.controllerOwnership ? { ownership: input.controllerOwnership } : undefined, controller, null)
+    const eligibility = pair && (controller || input.controllerOwnership)
+        ? { eligible: true as const }
         : { eligible: false as const, reason: 'access_unavailable' as const };
-    const nativeEffects = supportedMachineRetentionEffectsV1(input.draft.receipt.retentionCapabilities.supportedIntents);
+    const nativeEffects = receipt ? supportedMachineRetentionEffectsV1(receipt.retentionCapabilities.supportedIntents) : [];
     return {
         controllerMachineId,
         ...(controller ? { controllerName: getMachineDisplayName(controller) } : {}),
@@ -81,25 +134,53 @@ export function managedMachineSelectionOptionId(selection: ManagedCreationSelect
         : `managed-machine:${selection.homeId}:one-off`;
 }
 
-/** Current-Home recipes open the shared review; no offer admits native effects. */
+type UnopenedManagedMachinePresetV1 = Exclude<ManagedMachinePresetListEntryV1, OpenedManagedMachinePresetV1>;
+
+/**
+ * Current-Home presets open the shared review; no offer admits native effects. A preset this Account cannot open yet
+ * keeps its place as an unavailable offer when its presenter can say why (`describeUnopened`); otherwise it is left out.
+ */
 export function buildManagedMachineSelectionOffers(params: Readonly<{
     homeId: string;
-    presets: readonly ManagedMachinePresetV1[];
+    presets: readonly ManagedMachinePresetListEntryV1[];
     oneOffTitle: string;
     oneOffSubtitle?: string;
-    describeController?: (preset: ManagedMachinePresetV1) => string | undefined;
-    markFor?: (preset: ManagedMachinePresetV1) => ReactNode;
-    onConfigure: (preset: ManagedMachinePresetV1 | null) => void;
+    describeOffer?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => string | undefined;
+    describeUnavailable?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => string | undefined;
+    describeUnopened?: (preset: UnopenedManagedMachinePresetV1) => Readonly<{ title: string; reason: string }> | null;
+    markFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => ReactNode;
+    lineFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1, extra?: string) => ReactNode;
+    /** The composer picker's parts for a preset row: its kind beside the name, its line and its size columns. */
+    pickerPartsFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => Pick<ManagedMachineSelectionOffer, 'kindTag' | 'columnsLine' | 'columns' | 'provisionerKind'>;
+    onConfigure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
-    return [...params.presets.filter(preset => preset.homeId === params.homeId && preset.archivedAt === undefined).map(preset => ({
-        id: managedMachineSelectionOptionId({ kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision }),
-        homeId: preset.homeId,
-        kind: 'preset' as const,
-        title: preset.name,
-        subtitle: params.describeController?.(preset),
-        ...(params.markFor ? { mark: params.markFor(preset) } : {}),
-        onSelect: () => params.onConfigure(preset),
-    })), {
+    return [...params.presets.flatMap((entry): ManagedMachineSelectionOffer[] => {
+        if (entry.homeId !== params.homeId || entry.archivedAt !== undefined) return [];
+        if (!isOpenedManagedMachinePresetV1(entry)) {
+            const unopened = params.describeUnopened?.(entry);
+            return unopened ? [{
+                id: managedMachineSelectionOptionId({ kind: 'preset', homeId: entry.homeId, id: entry.id, revision: entry.revision }),
+                homeId: entry.homeId, presetId: entry.id, kind: 'preset', title: unopened.title,
+                disabled: true, unavailableText: unopened.reason,
+            }] : [];
+        }
+        if (!hasOpenedManagedMachinePresetCreationV1(entry)) return [];
+        const preset = entry;
+        const unavailableText = params.describeUnavailable?.(preset);
+        return [{
+            id: managedMachineSelectionOptionId({ kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision }),
+            homeId: preset.homeId,
+            presetId: preset.id,
+            kind: 'preset' as const,
+            title: preset.name,
+            subtitle: params.describeOffer?.(preset),
+            ...(unavailableText === undefined ? {} : { disabled: true, unavailableText }),
+            ...(params.markFor ? { mark: params.markFor(preset) } : {}),
+            ...(params.lineFor ? { subtitleLine: (extra?: string) => params.lineFor!(preset, extra) } : {}),
+            ...(params.pickerPartsFor ? params.pickerPartsFor(preset) : {}),
+            onSelect: () => params.onConfigure(preset),
+        }];
+    }), {
         id: `managed-machine:${params.homeId}:one-off`, homeId: params.homeId, kind: 'one-off' as const,
         title: params.oneOffTitle, subtitle: params.oneOffSubtitle,
         onSelect: () => params.onConfigure(null),

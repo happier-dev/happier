@@ -1,9 +1,11 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { composeUsageRecap } from '@happier-dev/protocol';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageRecapPrivateComposeInputSchema } from '@happier-dev/protocol/usage/usageRecap';
-import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildUsageStatCardModel } from './usageStatCardModel';
@@ -26,26 +28,113 @@ const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
 });
 const composed = composeUsageRecap({
     input: UsageRecapPrivateComposeInputSchema.parse({ query, style: 'daybreak', format: 'square', selectedFields: ['tokens', 'activeDays', 'agentMix', 'rhythm'] }),
-    snapshot: resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: accounting, status: 'available' }] }).results[0]!,
+    snapshot: resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: accounting, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]!,
 });
 if (composed.kind !== 'composed') throw new Error('The canonical recap producer must admit the renderer fixture');
 
 const FORMATS = ['square', 'story', 'link-preview'] as const;
 
 describe('private stat card renderer', () => {
+    it('labels scalar measured floors when token headlines are not selected', async () => {
+        const parts = { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+        const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting,
+            breakdowns: { agent: [{ key: 'codex', eventCount: 1, tokens: parts, cost: accounting.totals.cost }] },
+            series: [{ bucketStartMs: query.period.startMs, bucketEndMs: query.period.endMs,
+                eventCount: 1, tokens: parts, cost: accounting.totals.cost }],
+        });
+        const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields: ['agentMix', 'highlights'] }),
+            snapshot: resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]! });
+        if (result.kind !== 'composed') throw new Error('Expected admitted scalar-parts recap');
+        const model = buildUsageStatCardModel(result);
+        const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="scalar-parts" />);
+        try {
+            expect(model.headline).toBeNull();
+            expect(screen.findByTestId('scalar-parts')!.props.accessibilityLabel).toContain(t('usage.board.page.tokensFromParts'));
+            expect(screen.getTextContent()).toContain(t('usage.board.page.tokensFromParts'));
+        } finally { standardCleanup(); }
+    });
+    it('sets a lower bound\'s "at least" small with the headline figure, and says it in the card\'s name (82 R2)', async () => {
+        const base = buildUsageStatCardModel(composed);
+        const model = { ...base, headline: { ...base.headline!, qualifier: t('usage.board.page.atLeast') } };
+        const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="bound" />);
+        try {
+            const texts = screen.findByTestId('bound')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
+            // The qualifier leads the figure on its line, before the value and never after the card's last line.
+            expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeGreaterThanOrEqual(0);
+            expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeLessThan(texts.indexOf(base.headline!.value));
+            expect(screen.findByTestId('bound')!.props.accessibilityLabel).toContain(`${t('usage.board.page.atLeast')} ${base.headline!.value}`);
+        } finally { standardCleanup(); }
+    });
+    it('renders measured token parts from the canonical recap composer with their qualifier', async () => {
+        const parts = { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+        const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, totals: { ...accounting.totals, tokens: parts } });
+        const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields: ['tokens'] }),
+            snapshot: resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]! });
+        if (result.kind !== 'composed') throw new Error('Expected admitted measured-parts recap');
+        const model = buildUsageStatCardModel(result);
+        const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="measured-parts" />);
+        try {
+            const { formatTokenCount } = await import('@/utils/format/usageNumbers');
+            expect(screen.getTextContent()).toContain(formatTokenCount(1713));
+            expect(screen.findByTestId('measured-parts')!.props.accessibilityLabel).toContain(t('usage.board.page.tokensFromParts'));
+        } finally { standardCleanup(); }
+    });
+    it('renders observed All days while retaining the admitted private artifact period', async () => {
+        const endMs = Date.UTC(2026, 8, 4);
+        const firstMs = Date.UTC(2026, 8, 1, 12);
+        const selected = normalizeUsageQuery({ period: { endMs }, timeZoneOffsetMinutes: 0,
+            includeActivity: true, includeInsights: true });
+        const rich = UsageAnalyticsQueryResponseSchema.parse({ ...accounting,
+            insights: { ...accounting.insights, activeDays: 2, longestStreakDays: 1 },
+            activity: { calendarDays: [{ date: '2026-09-01', eventCount: 2 },
+                { date: '2026-09-02', eventCount: 0 }, { date: '2026-09-03', eventCount: 2 }], weekdayHourBuckets: [] },
+            coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [], sources: [],
+                range: { startMs: 0, endMs, complete: true } },
+            contributions: [firstMs, Date.UTC(2026, 8, 3, 12)].map((observedAtMs, index) => ({
+                id: `observed-all-${index}`, observedAtMs, eventCount: 2, sessionId: null, turnId: null,
+                agentId: 'codex', modelId: null, machineId: null, projectKey: null, workspaceId: null,
+                source: 'runtime', tokens, cost: accounting.totals.cost,
+            })),
+        });
+        const value = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(selected, endMs));
+        const snapshot = resolveUsagePageAggregation({ queries: [selected],
+            accounting: [{ query: selected, value, status: 'available', asOfMs: endMs }],
+            howYouWork: [{ query: selected, detail: { status: 'partial', facts: [{
+                workId: 'observed-private', machineId: null, agentId: 'codex', evidenceId: 'busy', kind: 'busy',
+                startMs: firstMs, endMs: firstMs + 3000,
+            }] } }],
+        }, bundledUsageModelPriceCatalog).results[0]!;
+        const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({
+            query: selected, selectedFields: ['activeDays', 'streak', 'rhythm', 'parallel'],
+        }), snapshot });
+        expect(result).toMatchObject({ kind: 'composed', period: { startMs: 0, endMs } });
+        if (result.kind !== 'composed') throw new Error('Expected admitted All recap');
+        const model = buildUsageStatCardModel(result);
+        expect(model.days).toEqual([2, 0, 2]);
+        expect(model.stats).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'activeDays', value: '2' }),
+            expect.objectContaining({ id: 'streak', value: t('usage.board.recap.daysValue', { count: 1 }) }),
+        ]));
+        const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="all-observed" />);
+        try {
+            const label = screen.findByTestId('all-observed')!.props.accessibilityLabel;
+            expect(label).toContain(`2 ${t('usage.board.recap.statActiveDays')}`);
+            expect(label).toContain(`${t('usage.board.recap.daysValue', { count: 1 })} ${t('usage.board.recap.statStreak')}`);
+        } finally { standardCleanup(); }
+    });
     it('names the public Agent with Names off and exposes formatted amounts rather than share fractions', async () => {
         const agent = { ...accounting.breakdowns!.agent![0]!, key: 'claude', label: 'Claude' };
         const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields: ['agentMix'] }),
-            snapshot: { ...resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: accounting, status: 'available' }] }).results[0]!,
+            snapshot: { ...resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: accounting, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]!,
                 accounting: { ...accounting, breakdowns: { agent: [agent, { ...agent, key: 'codex', label: 'Codex', tokens: { ...tokens, total: 1 } }] } } } });
         if (result.kind !== 'composed') throw new Error('Expected composed Agent mix');
         const model = buildUsageStatCardModel(result);
-        expect(model.mixGroups[0]?.rows[0]).toMatchObject({ agentId: 'claude', label: t('agentInput.agent.claude') });
+        expect(model.mixGroups[0]?.rows[0]).toMatchObject({ agentId: 'claude', label: agent.label });
         const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="agent-identity" />);
         try {
             const labels = screen.tree.root.findAll(node => node.props.accessibilityRole === 'listitem' || node.props.role === 'listitem')
                 .map(node => node.props.accessibilityLabel).filter(Boolean).join(' ');
-            expect(screen.getTextContent()).toContain(t('agentInput.agent.claude'));
+            expect(screen.getTextContent()).toContain(agent.label);
             expect(labels).not.toContain('0.75');
             expect(labels).toContain('75%');
         } finally { standardCleanup(); }
@@ -81,7 +170,7 @@ describe('private stat card renderer', () => {
         });
         // Use the transported accounting slice: pricing and source reconciliation have already run.
         const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({ query, format, selectedFields: ['dollars'] }),
-            snapshot: { ...resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }).results[0]!, accounting: value } });
+            snapshot: { ...resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]!, accounting: value } });
         if (result.kind !== 'composed') throw new Error('Expected admitted money facts');
         const model = buildUsageStatCardModel(result);
         const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="money" />);
@@ -105,7 +194,7 @@ describe('private stat card renderer', () => {
     it.each(['cache', 'highlights'] as const)('draws selected %s facts as visible text through compose → model → card', async field => {
         const value = { ...accounting, series: [{ bucketStartMs: Date.UTC(2026, 6, 1), bucketEndMs: Date.UTC(2026, 8, 30),
             eventCount: 2, tokens: { ...tokens, total: 12345 }, cost: accounting.totals.cost }] };
-        const snapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }).results[0]!;
+        const snapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]!;
         const result = composeUsageRecap({ input: UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields: [field] }), snapshot });
         if (result.kind !== 'composed') throw new Error('Expected admitted selected facts');
         const screen = await renderScreen(<UsageStatCard model={buildUsageStatCardModel(result)} tone="dark" testID="selected" />);
@@ -114,7 +203,7 @@ describe('private stat card renderer', () => {
             if (field === 'cache') {
                 expect(text).toContain('600');
                 expect(text).toContain('100');
-            } else expect(text).toContain('12.3k');
+            } else expect(text).toContain('12.3K');
             expect(text).not.toContain('Private Agent');
         } finally { standardCleanup(); }
     });

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ImageRefSchema } from '../common/imageRef.js';
 import { TeamCapabilitiesV1Schema } from './capabilities.js';
@@ -9,6 +9,7 @@ import {
   readTeamKeysetIdV1,
   readTeamKeysetTextV1,
 } from './cursor.js';
+import { TeamErrorCodeV1Schema } from './errors.js';
 import { isTeamPrincipalRoleV1, TeamPolicyV1Schema, TeamRoleV1Schema } from './team.js';
 
 /**
@@ -97,7 +98,22 @@ export const TeamSummaryV1Schema = lazyZodSchema(() => z.strictObject({
     canAppointOwner: z.boolean(),
   })),
   policy: TeamPolicyV1Schema,
+  /** Effective Group membership identities, decided by the server's membership owner. */
+  managedDefaultsGroupIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   viewerRole: z.nullable(TeamRoleV1Schema),
+  /** The viewer's membership lifetime; omission by an older Home is unknown. */
+  viewerJoinedAt: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
+  /** The current viewer's projection-read decision. Omission by an older Home is unknown. */
+  authenticationQualification: z.optional(z.discriminatedUnion('ok', [
+    z.strictObject({ ok: z.literal(true) }),
+    z.strictObject({
+      ok: z.literal(false),
+      error: z.enum(TeamErrorCodeV1Schema.options.filter(code =>
+        code === 'team_authentication_required' || code === 'team_authentication_unavailable')),
+    }),
+  ])),
+  /** Accessible Source hint; omission/null is unknown. */
+  hasSetup: z.optional(z.nullable(z.boolean())),
   capabilities: TeamCapabilitiesV1Schema,
   admission: TeamAdmissionProjectionV1Schema,
   counts: z.nullable(TeamSummaryCountsV1Schema),
@@ -122,6 +138,24 @@ export type TeamSummaryV1 = z.infer<typeof TeamSummaryV1Schema>;
  * filter DSL is explicitly out of scope.
  */
 export const TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1 = 100;
+
+export const TEAM_SUMMARIES_READ_BATCH_PATH_V1 = '/v1/teams/read-batch';
+
+export const TeamSummariesReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamIds: z.array(TeamSummaryV1Schema.shape.id).check(z.minLength(1), z.maxLength(TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1)),
+}));
+
+export const TeamSummariesReadBatchResultV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  results: z.array(z.union([
+    TeamSummaryV1Schema,
+    z.strictObject({
+      teamId: TeamSummaryV1Schema.shape.id,
+      error: z.enum(['team_not_found', 'team_authentication_required', 'team_authentication_unavailable']),
+    }),
+  ])),
+}));
 export const TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 = 50;
 
 export const TeamsListInputV1Schema = lazyZodSchema(() => z.strictObject({

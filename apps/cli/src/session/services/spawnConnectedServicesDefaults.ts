@@ -2,29 +2,60 @@ import {
   resolveConnectedServiceSessionSelection,
 } from '@happier-dev/agents';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { TeamCredentialResourceEntitledPageV1Schema, resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { ConnectedAccountCatalogSnapshotV1, ConnectedAccountCatalogUnavailableReasonV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
+import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorDeps, AgentConnectedAccountPurposeDefault, QualifiedConnectedAccountPurposeV1, ConnectedServiceBindingSelectionV1, ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
-import { SessionTeamCredentialBindingIntentsV1Schema, sessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { resolveLaunchPurposeDeclarations, resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
+import { projectTeamCredentialLaunchReadinessRefusal, type readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { readSpawnConnectedServicesTeamResources } from './sessionTeamCredentialCatalog';
+import { createTeamCredentialLaunchFailureCause, readTeamCredentialLaunchFailureCode, type TeamCredentialLaunchFailureCode,
+  type TeamCredentialLaunchFailurePhase, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 
-export function agentSupportsSpawnConnectedServicesDefaults(agentId: string): boolean {
-  return resolveCatalogAgentConnectedAccountServiceIds(agentId).length > 0;
+export { readSpawnConnectedServicesTeamResources } from './sessionTeamCredentialCatalog';
+export { readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+
+/** Standalone CLI reads and Session launch defaulting share declared purposes. */
+function readDefaultPurposeDeclarations(agentId: string, contributions: AgentSpawnPurposeContributions,
+  catalogEntry?: AgentCatalogEntry | null, purposeDemand?: 'agent', bindings?: ConnectedServiceBindingsV2) {
+  return contributions.agentDefinitionsById.has(agentId)
+    ? resolveLaunchPurposeDeclarations({ agentId, contributions, catalogEntry, purposeDemand, bindings })
+    : resolveSystemToolLaunchPurposeDeclarations(contributions).filter(({ consumer }) =>
+        buildQualifiedPluginContributionKey(consumer) === agentId);
+}
+
+function readSpawnConnectedAccountServiceIds(agentId: string, catalogEntry: AgentCatalogEntry | null | undefined,
+  contributions: AgentSpawnPurposeContributions = readCurrentContributionRegistry(), bindings?: ConnectedServiceBindingsV2) {
+  const agentServices = catalogEntry === undefined
+    ? resolveCatalogAgentConnectedAccountServiceIds(agentId)
+    : readDeclaredCatalogConnectedAccountServiceIds(catalogEntry);
+  const launchServices = readDefaultPurposeDeclarations(agentId, contributions, catalogEntry, undefined, bindings)
+    .flatMap(declaration => declaration.snapshot.authorizedPurposes.flatMap(scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey)));
+  return [...new Set([...agentServices, ...launchServices])];
+}
+
+export function agentSupportsSpawnConnectedServicesDefaults(agentId: string, catalogEntry?: AgentCatalogEntry | null,
+  contributions?: AgentSpawnPurposeContributions): boolean {
+  return readSpawnConnectedAccountServiceIds(agentId, catalogEntry, contributions).length > 0;
 }
 
 export type SpawnConnectedServicesDefaultDisposition =
@@ -32,10 +63,13 @@ export type SpawnConnectedServicesDefaultDisposition =
   | Readonly<{ kind: 'native' }>
   | Readonly<{
       kind: 'unavailable';
+      catalogReason?: ConnectedAccountCatalogUnavailableReasonV1;
+      failureCause?: ReturnType<typeof createTeamCredentialLaunchFailureCause>;
       reason:
         | 'connected_services_default_settings_invalid'
         | 'connected_account_purpose_catalog_unavailable'
-        | 'connected_services_team_default_requires_current_resource';
+        | 'connected_services_team_default_requires_current_resource'
+        | NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>>;
     }>;
 
 export type SpawnConnectedServicesTeamResourceCatalog = Readonly<{
@@ -46,52 +80,21 @@ export type SpawnConnectedServicesTeamResourceCatalog = Readonly<{
 
 export type ResolveSpawnConnectedServicesTeamResourceCatalog = (params: Readonly<{
   teamIds: readonly string[];
+  resourceId?: string;
   application?: ProviderBrokerApplicationBindingV1;
   signal?: AbortSignal;
 }>) => Promise<SpawnConnectedServicesTeamResourceCatalog | null>;
-
-function readRecipientCatalogNextCursor(page: object): string | null {
-  if (!('nextCursor' in page)) return null;
-  return typeof page.nextCursor === 'string' ? page.nextCursor : null;
-}
 
 export function createSpawnConnectedServicesTeamResourceCatalogResolver(params: Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   serverId: string;
   accountId: string;
+  executionMachineId?: string;
 }>): ResolveSpawnConnectedServicesTeamResourceCatalog {
   return async (request) => {
     const resources = await readSpawnConnectedServicesTeamResources({ ...params, ...request });
     return resources ? { serverId: params.serverId, accountId: params.accountId, resources } : null;
   };
-}
-
-/** The shared paginated recipient read, through the already Home-bound Action transport. */
-export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
-  homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
-  serverId?: string;
-  teamIds: readonly string[];
-  application?: ProviderBrokerApplicationBindingV1;
-  signal?: AbortSignal;
-}>): Promise<readonly TeamCredentialResourceCatalogEntryV1[] | null> {
-    const resources: TeamCredentialResourceCatalogEntryV1[] = [];
-    for (const teamId of params.teamIds) {
-      let cursor: string | null = null;
-      do {
-        const raw = await params.homeDomainAction({
-          actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
-            ...(params.application ? { application: params.application } : {}) },
-          context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        if (raw && typeof raw === 'object' && 'ok' in raw && raw.ok === false) return null;
-        const parsed = TeamCredentialResourceEntitledPageV1Schema.safeParse(raw);
-        if (!parsed.success) return null;
-        resources.push(...parsed.data.resources);
-        cursor = readRecipientCatalogNextCursor(parsed.data);
-      } while (cursor);
-    }
-    return resources;
 }
 
 /**
@@ -117,14 +120,141 @@ export function createCredentialsSpawnConnectedServicesTeamResourceCatalogResolv
 }
 
 export class ConnectedServicesDefaultUnavailableError extends Error {
-  readonly code = 'connected_services_default_unavailable';
+  readonly code: 'connected_services_default_unavailable' | TeamCredentialLaunchFailureCode;
+  readonly details: Readonly<{ v: 1; source: 'team_credential' }> | ConnectedServicesDefaultUnavailableDetailsV1;
+  readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> & Readonly<{ code: string }>;
 
-  constructor(readonly reason:
-    | 'connected_services_default_settings_invalid'
-    | 'connected_account_purpose_catalog_unavailable'
-    | 'connected_services_team_default_requires_current_resource') {
+  constructor(readonly reason: Extract<SpawnConnectedServicesDefaultDisposition, { kind: 'unavailable' }>['reason'] | TeamCredentialLaunchFailureCode,
+    readonly phase: TeamCredentialLaunchFailurePhase = 'purpose_binding',
+    readonly catalogReason?: ConnectedAccountCatalogUnavailableReasonV1,
+    failureCause?: ReturnType<typeof createTeamCredentialLaunchFailureCause>) {
     super(reason);
+    this.code = reason === 'connected_services_team_default_requires_current_resource'
+      ? 'resource_unavailable'
+      : reason === 'connected_services_default_settings_invalid' || reason === 'connected_account_purpose_catalog_unavailable'
+        ? 'connected_services_default_unavailable'
+        : readTeamCredentialLaunchFailureCode(reason) ?? 'connected_services_default_unavailable';
+    this.details = reason === 'connected_services_default_settings_invalid' || reason === 'connected_account_purpose_catalog_unavailable'
+      ? { v: 1, source: 'account_default', reason, phase: 'purpose_binding', ...(catalogReason ? { catalogReason } : {}) }
+      : { v: 1, source: 'team_credential' };
+    this.failureCause = failureCause ?? (this.code === 'connected_services_default_unavailable'
+      ? { code: reason, phase: 'authentication', failureReason: 'unknown',
+          ...(this.details.source === 'account_default' ? { connectedServicesDefault: this.details } : {}) }
+      : createTeamCredentialLaunchFailureCause(this.code, phase));
   }
+}
+
+/** Admit the authoritative purpose row for any Session or Run launch. */
+export async function requireSessionSpawnConnectedServicesPurposeCatalog(params: Readonly<{
+  credentials: StoredCredentials;
+  operationContext: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+}>) {
+  const catalog = await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' });
+  if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
+    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+      catalog.status === 'unavailable' ? catalog.reason : undefined);
+  }
+  return catalog;
+}
+
+type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
+  credentials: StoredCredentials;
+  signal?: AbortSignal;
+  operationContext?: SavedSecretOperationContextV1;
+}>;
+
+type SessionSpawnConnectedServicesDefaultContext = Readonly<{
+  settings: NonNullable<ReturnType<SavedSecretOperationContextV1['readSnapshot']>>['settings'];
+  purposeCatalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>;
+  operationContext: SavedSecretOperationContextV1;
+}>;
+
+/** Open the acting Account's current purpose row before applying launch defaults. */
+export async function withSessionSpawnConnectedServicesDefaultContext<T>(
+  params: SessionSpawnConnectedServicesDefaultAccount,
+  use: (context: SessionSpawnConnectedServicesDefaultContext) => T | Promise<T>,
+): Promise<T> {
+  const scope = params.credentials.requesterSessionCredentialScope;
+  const requesterHome = scope?.requesterSession ? scope.serverHttpBaseUrl : undefined;
+  const admittedHome = params.operationContext?.serverHttpBaseUrl ?? requesterHome;
+  const resolve = async () => {
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    try {
+      const accountSettingsContext = await bootstrapAccountSettingsContext({
+        credentials: params.credentials,
+        ...(params.signal ? { signal: params.signal } : {}),
+        mode: 'blocking',
+        publication: 'invocation',
+        deps: { applySideEffects: () => undefined },
+      });
+      const operationContext = params.operationContext ?? createInvocationSavedSecretOperationContextV1({
+        credentials: params.credentials, snapshot: accountSettingsContext, serverHttpBaseUrl,
+        // Private Session custody carries the admitted requester and Home into
+        // detached work. The catalog read authenticates that requester at Home.
+        isCurrent: async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
+          && (requesterHome !== undefined || (await readStoredCredentials())?.token === params.credentials.token),
+      });
+      if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext)) {
+        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
+      }
+      const purposeCatalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
+        credentials: params.credentials, operationContext, signal: params.signal,
+      });
+      const admittedSnapshot = operationContext.readSnapshot();
+      if (!admittedSnapshot || !await operationContext.isCurrent(params.signal)) {
+        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
+      }
+      return await use({ settings: admittedSnapshot.settings, purposeCatalog, operationContext });
+    } catch (error) {
+      if (isAccountSettingsContentInvalidError(error)) {
+        throw new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid');
+      }
+      if (error instanceof ConnectedServicesDefaultUnavailableError) throw error;
+      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+        readConnectedAccountCatalogUnavailableReason(error, params.signal));
+    }
+  };
+  return admittedHome ? runWithServerHttpBaseUrl(admittedHome, resolve) : resolve();
+}
+
+type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
+  agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
+  catalogEntry?: AgentCatalogEntry | null;
+  explicitBindings?: ConnectedServiceBindingsV2;
+  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
+}>;
+
+function prepareDefaultingTarget(params: SessionSpawnConnectedServicesDefaultTarget) {
+  const agentId = params.agentId.trim();
+  const explicitEntries = Object.entries(params.explicitBindings?.bindingsByServiceId ?? {});
+  if (!explicitEntries.length && !agentSupportsSpawnConnectedServicesDefaults(agentId, params.catalogEntry, params.contributions)) return null;
+  return { ...params, agentId, explicitEntries };
+}
+
+async function applyAdmittedSpawnConnectedServicesDefaults(
+  target: NonNullable<ReturnType<typeof prepareDefaultingTarget>>,
+  purposeCatalog: SessionSpawnConnectedServicesDefaultContext['purposeCatalog'],
+  signal?: AbortSignal,
+) {
+  const purposeDefaults = readAgentPurposeDefaults({ agentId: target.agentId, purposeCatalog,
+    contributions: target.contributions, catalogEntry: target.catalogEntry });
+  const declaredServices = new Set(purposeDefaults.map(entry => buildQualifiedPluginContributionKey(entry.service)));
+  for (const [serviceId, binding] of target.explicitEntries) {
+    if (binding.source === 'team_resource' || !declaredServices.has(serviceId)) {
+      throw new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid');
+    }
+  }
+  return await materializeSessionSpawnConnectedServicesDefaults({
+    agentId: target.agentId,
+    catalogEntry: target.catalogEntry,
+    purposeDefaults: purposeDefaults.filter(entry =>
+      !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
+    explicitBindings: target.explicitBindings,
+    ...(target.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: target.resolveTeamCredentialResourceCatalog } : {}),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 /**
@@ -142,13 +272,9 @@ export class ConnectedServicesDefaultUnavailableError extends Error {
  * so missing or stale current-resource evidence throws the typed unavailable
  * error instead of silently falling back to native authentication.
  */
-export async function resolveSessionSpawnConnectedServicesDefaultsPayload(params: Readonly<{
-  agentId: string;
-  credentials: StoredCredentials;
-  signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1;
-  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
-}>): Promise<Readonly<{
+export async function resolveSessionSpawnConnectedServicesDefaultsPayload(
+  params: SessionSpawnConnectedServicesDefaultTarget & SessionSpawnConnectedServicesDefaultAccount,
+): Promise<Readonly<{
   connectedServices: ConnectedServiceBindingsV2;
   connectedServicesUpdatedAt: number;
   /**
@@ -159,133 +285,105 @@ export async function resolveSessionSpawnConnectedServicesDefaultsPayload(params
    */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
 }> | null> {
-  const agentId = params.agentId.trim();
-  if (!agentSupportsSpawnConnectedServicesDefaults(agentId)) return null;
-
-  const resolve = async () => {
-  const serverHttpBaseUrl = params.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  try {
-    const accountSettingsContext = await bootstrapAccountSettingsContext({
-      credentials: params.credentials,
-      ...(params.signal ? { signal: params.signal } : {}),
-      mode: 'blocking',
-      publication: 'invocation',
-      deps: { applySideEffects: () => undefined },
-    });
-    const operationContext = params.operationContext ?? createInvocationSavedSecretOperationContextV1({
-      credentials: params.credentials, snapshot: accountSettingsContext, serverHttpBaseUrl,
-      isCurrent: async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
-        && (await readStoredCredentials())?.token === params.credentials.token,
-    });
-    if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext)) {
-      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
-    }
-    const purposeCatalog = await refreshConnectedAccountCatalogForAdmission({ credentials: params.credentials,
-      key: 'purposes', operationContext, ...(params.signal ? { signal: params.signal } : {}) });
-    if (purposeCatalog.status !== 'ready' || purposeCatalog.record.key !== 'purposes') {
-      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
-    }
-    const admittedSnapshot = operationContext.readSnapshot();
-    if (!admittedSnapshot || !await operationContext.isCurrent()) {
-      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
-    }
-    const accountSettings = admittedSnapshot.settings;
-    const teamIds = readTeamResourceDefaultTeamIds({
-      accountSettings,
-      agentId, purposeCatalog,
-    });
-    let teamCredentialResourceCatalog: SpawnConnectedServicesTeamResourceCatalog | undefined;
-    if (teamIds.length > 0) {
-      try {
-        teamCredentialResourceCatalog = await params.resolveTeamCredentialResourceCatalog?.({ teamIds, signal: params.signal }) ?? undefined;
-      } catch {
-        throw new ConnectedServicesDefaultUnavailableError(
-          'connected_services_team_default_requires_current_resource',
-        );
-      }
-      if (!teamCredentialResourceCatalog) {
-        throw new ConnectedServicesDefaultUnavailableError(
-          'connected_services_team_default_requires_current_resource',
-        );
-      }
-    }
-    const disposition = resolveSpawnConnectedServicesDefaultDisposition({
-      accountSettings,
-      agentId, purposeCatalog,
-      ...(teamCredentialResourceCatalog ? { teamCredentialResourceCatalog } : {}),
-    });
-    if (disposition.kind === 'unavailable') {
-      throw new ConnectedServicesDefaultUnavailableError(disposition.reason);
-    }
-    if (disposition.kind === 'native') return null;
-    const teamCredentialBindings = resolvePurposeTeamCredentialBindingIntents({
-      teamResourceSelections: readAgentPurposeDefaults({ accountSettings, agentId, purposeCatalog })
-        .flatMap((entry) => (
-          entry.teamResource
-            ? [{ purpose: entry.purpose, services: [entry.service], ...entry.teamResource }]
-            : []
-        )),
-      teamCredentialResourceCatalog,
-    });
+  const target = prepareDefaultingTarget(params);
+  if (!target) return null;
+  return await withSessionSpawnConnectedServicesDefaultContext(params, async ({ purposeCatalog, operationContext }) => {
+    const payload = await applyAdmittedSpawnConnectedServicesDefaults(target, purposeCatalog, params.signal);
+    if (!payload) return null;
     if (!await operationContext.isCurrent()) {
-      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
+      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
     }
-    return {
-      connectedServices: disposition.bindings,
-      connectedServicesUpdatedAt: Date.now(),
-      ...(teamCredentialBindings.length > 0 ? { teamCredentialBindings } : {}),
-    };
-  } catch (error) {
-    if (isAccountSettingsContentInvalidError(error)) {
-      throw new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid');
+    return payload;
+  });
+}
+
+/** Compare alternate launch targets against one current Account Settings and purpose read. */
+export async function readSessionSpawnConnectedServicesDefaultOptions(
+  params: SessionSpawnConnectedServicesDefaultAccount,
+  targets: readonly SessionSpawnConnectedServicesDefaultTarget[],
+) {
+  const prepared = targets.map(prepareDefaultingTarget);
+  if (!prepared.some(Boolean)) return targets.map(() => null);
+  return await withSessionSpawnConnectedServicesDefaultContext(params, async ({ purposeCatalog, operationContext }) => {
+    const results = await Promise.allSettled(prepared.map(target => target
+      ? applyAdmittedSpawnConnectedServicesDefaults(target, purposeCatalog, params.signal)
+      : null));
+    if (!await operationContext.isCurrent(params.signal)) {
+      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
     }
-    if (error instanceof ConnectedServicesDefaultUnavailableError) throw error;
-    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
-  }
-  };
-  return params.operationContext ? runWithServerHttpBaseUrl(params.operationContext.serverHttpBaseUrl, resolve) : resolve();
+    return results.map(result => result.status === 'fulfilled' ? result.value : null);
+  });
 }
 
 /**
  * The Agent's default authentication, read through the one owner
- * (the opened purpose catalog, with released service-keyed defaults migrated
- * forward on read). The Agent's purposes come from its current
- * contribution projection — the same declarations its Session materializes.
+ * (the opened purpose catalog). The Agent's purposes come from its current
+ * contribution projection — or its retained launch projection when supplied —
+ * the same declarations its Session materializes.
  */
-function readAgentPurposeDefaults(params: Readonly<{
-  accountSettings: unknown;
+export function readAgentPurposeDefaults(params: Readonly<{
+  onlySavedDefaults?: boolean;
+  purposeDemand?: 'agent';
   agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
+  catalogEntry?: AgentCatalogEntry | null;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
 }>): readonly AgentConnectedAccountPurposeDefault[] {
-  const snapshot = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
-    agentId: params.agentId,
-    contributions: readCurrentContributionRegistry(),
-  });
-  const consumer = snapshot?.authorizedPurposes[0]?.purpose.consumer;
-  if (!snapshot || !consumer) return [];
-  const settings = params.accountSettings && typeof params.accountSettings === 'object' && !Array.isArray(params.accountSettings)
-    ? params.accountSettings as Readonly<Record<string, unknown>>
-    : {};
-  return resolveAgentConnectedAccountPurposeDefaults({
-    settings,
+  const declarations = readDefaultPurposeDeclarations(params.agentId,
+    params.contributions ?? readCurrentContributionRegistry(), params.catalogEntry, params.purposeDemand);
+  return declarations.flatMap(({ consumer, snapshot }) => resolveAgentConnectedAccountPurposeDefaults({
+    ...(params.onlySavedDefaults ? { onlySavedDefaults: true } : {}),
     ...(params.purposeCatalog?.status === 'ready' && params.purposeCatalog.record.key === 'purposes'
       ? { purposeBindings: params.purposeCatalog.record.value } : {}),
-    agentId: params.agentId,
     consumer,
     declarations: snapshot.authorizedPurposes.flatMap((scope) => (
       scope.serviceRefs[0] ? [{ purpose: scope.purpose.purpose, service: scope.serviceRefs[0] }] : []
     )),
-  });
+  }));
 }
 
-function readTeamResourceDefaultTeamIds(params: Readonly<{
-  accountSettings: unknown;
+/** Materialize already resolved purposes through the same Team readiness and slot owners. */
+export async function materializeSessionSpawnConnectedServicesDefaults(params: Readonly<{
   agentId: string;
-  purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
-}>): readonly string[] {
-  return Array.from(new Set(readAgentPurposeDefaults(params).flatMap((entry) => (
-    entry.teamResource ? [entry.teamResource.teamId] : []
-  ))));
+  catalogEntry?: AgentCatalogEntry | null;
+  purposeDefaults: readonly AgentConnectedAccountPurposeDefault[];
+  explicitBindings?: ConnectedServiceBindingsV2;
+  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{
+  connectedServices: ConnectedServiceBindingsV2;
+  connectedServicesUpdatedAt: number;
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+}> | null> {
+  const teamIds = [...new Set(params.purposeDefaults.flatMap(entry => entry.teamResource ? [entry.teamResource.teamId] : []))];
+  let teamCredentialResourceCatalog: SpawnConnectedServicesTeamResourceCatalog | undefined;
+  if (teamIds.length > 0) {
+    try {
+      teamCredentialResourceCatalog = await params.resolveTeamCredentialResourceCatalog?.({ teamIds, signal: params.signal }) ?? undefined;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      throw new ConnectedServicesDefaultUnavailableError(readTeamCredentialLaunchFailureCode(error) ?? 'provider_catalog_unavailable',
+        error instanceof SessionTeamCredentialLaunchUnavailableError ? error.phase : 'resource_catalog');
+    }
+    if (!teamCredentialResourceCatalog) throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
+  }
+  const disposition = resolveSpawnConnectedServicesDefaultDisposition({
+    agentId: params.agentId, accountSettings: {}, purposeDefaults: params.purposeDefaults,
+    catalogEntry: params.catalogEntry,
+    explicitBindings: params.explicitBindings,
+    ...(teamCredentialResourceCatalog ? { teamCredentialResourceCatalog } : {}),
+  });
+  if (disposition.kind === 'unavailable') {
+    throw new ConnectedServicesDefaultUnavailableError(disposition.reason, 'purpose_binding', disposition.catalogReason, disposition.failureCause);
+  }
+  if (disposition.kind === 'native') return null;
+  const teamCredentialBindings = resolvePurposeTeamCredentialBindingIntents({
+    teamResourceSelections: params.purposeDefaults.flatMap(entry => entry.teamResource
+      ? [{ purpose: entry.purpose, services: [entry.service], ...entry.teamResource }] : []),
+    teamCredentialResourceCatalog,
+  });
+  return { connectedServices: disposition.bindings, connectedServicesUpdatedAt: Date.now(),
+    ...(teamCredentialBindings.length > 0 ? { teamCredentialBindings } : {}) };
 }
 
 function normalizeBindingForSpawn(
@@ -307,15 +405,6 @@ function normalizeBindingForSpawn(
  * while the settings' own Home still offers that exact selection from the
  * named Team. The catalog is read from the same Home the settings came from.
  */
-function resolveCurrentTeamResourceDefaultBinding(params: Readonly<{
-  serviceId: string;
-  teamId: string;
-  selection: TeamResourceConnectedServiceSelectionV2;
-  catalog: SpawnConnectedServicesTeamResourceCatalog | undefined;
-}>): TeamResourceConnectedServiceSelectionV2 | null {
-  return resolveCurrentTeamResourceDefault(params)?.selection ?? null;
-}
-
 function resolveCurrentTeamResourceDefault(params: Readonly<{
   serviceId: string | readonly string[];
   teamId: string;
@@ -331,7 +420,6 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
 
   const services = serviceIds.map(parseQualifiedPluginContributionKey).filter(service => service !== null);
   for (const resource of catalog.resources) {
-    if (resource.readiness.kind !== 'available') continue;
     const offeredSelection = resolveTeamResourceConnectedServiceSelectionV1({ resource, teamId: params.teamId, selection, services });
     if (offeredSelection) return { resource, selection: offeredSelection };
   }
@@ -375,6 +463,8 @@ export function resolvePurposeTeamCredentialBindingIntents(params: Readonly<{
         'connected_services_team_default_requires_current_resource',
       );
     }
+    const refusal = projectTeamCredentialLaunchReadinessRefusal(resolved.resource, resolved.selection.deliveryMode, 'purpose_binding');
+    if (refusal) throw new ConnectedServicesDefaultUnavailableError(refusal.code, 'purpose_binding', undefined, refusal.failureCause);
     intents.push({
       v: 1,
       slot: { kind: 'connected_service_purpose', purpose: entry.purpose },
@@ -387,22 +477,40 @@ export function resolvePurposeTeamCredentialBindingIntents(params: Readonly<{
   return SessionTeamCredentialBindingIntentsV1Schema.parse(intents);
 }
 
-/**
- * A Session's creation-time Team slot bindings: an explicit binding the
- * caller chose for a slot wins; admitted durable defaults fill the others.
- */
-export function mergeSessionTeamCredentialBindingIntents(params: Readonly<{
-  explicit: SessionTeamCredentialBindingIntentListV1 | undefined;
-  admitted: SessionTeamCredentialBindingIntentListV1 | null;
-}>): SessionTeamCredentialBindingIntentListV1 | undefined {
-  if (!params.admitted || params.admitted.length === 0) return params.explicit;
-  const explicitSlotKeys = new Set(
-    (params.explicit ?? []).map((intent) => sessionTeamCredentialSlotKeyV1(intent.slot)),
-  );
-  return SessionTeamCredentialBindingIntentsV1Schema.parse([
-    ...(params.explicit ?? []),
-    ...params.admitted.filter((intent) => !explicitSlotKeys.has(sessionTeamCredentialSlotKeyV1(intent.slot))),
-  ]);
+/** Resolve the exact borrowed group member through ordinary Team purpose admission. */
+export async function resolveTeamConnectedAccountGroupMemberForSession(input: Readonly<{
+  teamId: string;
+  resourceId: string;
+  service: Readonly<{ pluginId: string; localId: string }>;
+  purposes: readonly QualifiedConnectedAccountPurposeV1[];
+  resolveTeamCredentialResourceCatalog: ResolveSpawnConnectedServicesTeamResourceCatalog | undefined;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{
+  selection: TeamResourceConnectedServiceSelectionV2;
+  intents: SessionTeamCredentialBindingIntentListV1;
+}>> {
+  let catalog: SpawnConnectedServicesTeamResourceCatalog | null = null;
+  try {
+    catalog = await input.resolveTeamCredentialResourceCatalog?.({
+      teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
+    }) ?? null;
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    throw new ConnectedServicesDefaultUnavailableError(readTeamCredentialLaunchFailureCode(error) ?? 'provider_catalog_unavailable',
+      error instanceof SessionTeamCredentialLaunchUnavailableError ? error.phase : 'resource_catalog');
+  }
+  const resource = catalog?.resources.find(resource => resource.id === input.resourceId && resource.teamId === input.teamId);
+  const selection = resource?.connectedServiceSelections.map(selection => resolveTeamResourceConnectedServiceSelectionV1({
+    resource, teamId: input.teamId, selection, services: [input.service],
+  })).find(selection => selection !== null);
+  if (!selection || input.purposes.length === 0) {
+    throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
+  }
+  const intents = resolvePurposeTeamCredentialBindingIntents({
+    teamResourceSelections: input.purposes.map(purpose => ({ purpose, services: [input.service], teamId: input.teamId, selection })),
+    teamCredentialResourceCatalog: catalog ?? undefined,
+  });
+  return { selection, intents };
 }
 
 export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params: Readonly<{
@@ -420,8 +528,12 @@ export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params:
   let catalog: SpawnConnectedServicesTeamResourceCatalog | null = null;
   try {
     catalog = await params.resolveTeamCredentialResourceCatalog?.({ teamIds, signal: params.signal }) ?? null;
-  } catch {
-    catalog = null;
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    throw new ConnectedServicesDefaultUnavailableError(
+      readTeamCredentialLaunchFailureCode(error) ?? 'provider_catalog_unavailable',
+      error instanceof SessionTeamCredentialLaunchUnavailableError ? error.phase : 'resource_catalog',
+    );
   }
   return resolvePurposeTeamCredentialBindingIntents({
     teamResourceSelections: params.teamResourceSelections,
@@ -432,22 +544,39 @@ export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params:
 export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly<{
   accountSettings: unknown;
   agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
+  catalogEntry?: AgentCatalogEntry | null;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   teamCredentialResourceCatalog?: SpawnConnectedServicesTeamResourceCatalog;
+  purposeDefaults?: readonly AgentConnectedAccountPurposeDefault[];
+  explicitBindings?: ConnectedServiceBindingsV2;
 }>): SpawnConnectedServicesDefaultDisposition {
-  const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(params.agentId);
-  if (supportedServiceIds.length === 0) return { kind: 'native' };
+  const declaredServiceIds = [...new Set([
+    ...readSpawnConnectedAccountServiceIds(params.agentId, params.catalogEntry, params.contributions),
+    ...(params.purposeDefaults ?? []).map(entry => buildQualifiedPluginContributionKey(entry.service)),
+  ])];
+  if (declaredServiceIds.length === 0) return { kind: 'native' };
 
   if (params.purposeCatalog && (params.purposeCatalog.status !== 'ready' || params.purposeCatalog.record.key !== 'purposes')) {
     return {
       kind: 'unavailable',
       reason: 'connected_account_purpose_catalog_unavailable',
+      ...(params.purposeCatalog.status === 'unavailable' ? { catalogReason: params.purposeCatalog.reason } : {}),
     };
   }
 
-  const defaults = readAgentPurposeDefaults(params);
-  const configuredBindings = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults)
-    ?.bindingsByServiceId ?? {};
+  const defaults = params.purposeDefaults ?? readAgentPurposeDefaults(params);
+  const configuredBindings = {
+    ...projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults)?.bindingsByServiceId,
+    ...params.explicitBindings?.bindingsByServiceId,
+  };
+  const selectedBindings = { v: 2 as const, bindingsByServiceId: configuredBindings };
+  // Optional process tools participate only when explicitly selected; required
+  // Agent purposes retain their native entries through the declaration owner.
+  const supportedServiceIds = [...new Set([
+    ...readSpawnConnectedAccountServiceIds(params.agentId, params.catalogEntry, params.contributions, selectedBindings),
+    ...Object.keys(configuredBindings).filter(serviceId => configuredBindings[serviceId]?.source !== 'native'),
+  ])];
   const teamIdByServiceId = new Map(defaults.flatMap((entry) => (
     entry.teamResource
       ? [[buildQualifiedPluginContributionKey(entry.service), entry.teamResource.teamId] as const]
@@ -461,7 +590,7 @@ export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly
     if (configuredBinding?.source === 'team_resource') {
       const teamId = teamIdByServiceId.get(serviceId);
       const resolved = teamId
-        ? resolveCurrentTeamResourceDefaultBinding({
+        ? resolveCurrentTeamResourceDefault({
             serviceId,
             teamId,
             selection: configuredBinding,
@@ -474,7 +603,10 @@ export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly
           reason: 'connected_services_team_default_requires_current_resource',
         };
       }
-      bindingsByServiceId[serviceId] = resolved;
+      const refusal = projectTeamCredentialLaunchReadinessRefusal(resolved.resource, resolved.selection.deliveryMode, 'purpose_binding');
+      if (refusal) return { kind: 'unavailable', reason: refusal.code,
+        ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };
+      bindingsByServiceId[serviceId] = resolved.selection;
       hasNonNativeBinding = true;
       continue;
     }
@@ -501,6 +633,8 @@ export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly
 export function resolveSpawnConnectedServicesDefaults(params: Readonly<{
   accountSettings: unknown;
   agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
+  catalogEntry?: AgentCatalogEntry | null;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   teamCredentialResourceCatalog?: SpawnConnectedServicesTeamResourceCatalog;
 }>): ConnectedServiceBindingsV2 | null {

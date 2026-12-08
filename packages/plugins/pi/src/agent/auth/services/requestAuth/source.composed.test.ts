@@ -1,9 +1,14 @@
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { activate, PLUGIN_MANIFEST } from '../../../../index.js';
+import { PI_PROVIDER_ID } from '../../../providerBinding.js';
 
 import {
   createConnectedAccountRequestAuthService,
@@ -15,6 +20,7 @@ import {
 } from '../../../../../../../../apps/cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthRecovery.ts';
 import { PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from './purposes.js';
 import { buildPiRequestAuthExtensionSource } from './source.js';
+import { createPiRequestAuthTestWorkspace, PI_REQUEST_AUTH_TEST_PACKAGE_DIRECTORY } from './workspace.testkit.js';
 
 type PiVersion = '0.81.0' | '0.81.1' | '0.82.0' | '0.82.1';
 type ProviderId = 'anthropic' | 'openai-codex';
@@ -86,20 +92,7 @@ const PURPOSES = Object.freeze({
   },
 });
 
-const PACKAGE_DIRECTORY = fileURLToPath(new URL('../../../../../', import.meta.url));
-const COMPOSED_TEST_WORKSPACE_PARENT = join(
-  PACKAGE_DIRECTORY,
-  'node_modules',
-  '.cache',
-  'happier-tests',
-  'pi-request-auth',
-);
 const require = createRequire(import.meta.url);
-
-async function createComposedTestWorkspace(): Promise<string> {
-  await mkdir(COMPOSED_TEST_WORKSPACE_PARENT, { recursive: true });
-  return await mkdtemp(join(COMPOSED_TEST_WORKSPACE_PARENT, 'composed-'));
-}
 
 // Adding a supported Pi version requires an exact coding-agent alias, an exact pi-ai alias,
 // retained terminal signatures, and this complete matrix passing before Level B is enabled.
@@ -430,21 +423,8 @@ function tokenFor(providerId: ProviderId, accountId: string): string {
   return `header.${encoded}.signature`;
 }
 
-function pinned(
-  version: PiVersion,
-  provider: ProviderId,
-  signatureId: string,
-): Readonly<Record<string, unknown>> {
-  return {
-    kind: 'pinnedProviderTerminal',
-    producer: 'pi',
-    producerVersion: version,
-    provider,
-    signatureId,
-  };
-}
 
-function scenarios(version: PiVersion): readonly Scenario[] {
+function scenarios(): readonly Scenario[] {
   return [
     {
       id: 'terminal-rate-enabled',
@@ -466,7 +446,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'rate_limit',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-429-rate-limit-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     },
@@ -491,7 +471,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'rate_limit',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-429-rate-limit-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
         promptBoundaries: [
           { attempts: 1, lookups: 1, reports: 1 },
@@ -520,7 +500,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'rate_limit',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-429-rate-limit-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
         finalDiagnosticIncludes: 'rate limit exceeded',
       },
@@ -544,7 +524,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 529,
           limitCategory: 'capacity',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-529-overloaded-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
         finalDiagnosticIncludes: 'final diagnostic after retry',
         finalDiagnosticExcludes: 'Overloaded',
@@ -570,13 +550,13 @@ function scenarios(version: PiVersion): readonly Scenario[] {
             httpStatus: 529,
             limitCategory: 'capacity',
             quotaScope: 'unknown',
-            evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-529-overloaded-v1'),
+            evidenceSource: { kind: 'structured' },
           },
           {
             httpStatus: 429,
             limitCategory: 'rate_limit',
             quotaScope: 'unknown',
-            evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-429-rate-limit-v1'),
+            evidenceSource: { kind: 'structured' },
           },
         ],
         finalDiagnosticIncludes: 'rate limit exceeded',
@@ -601,7 +581,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'usage_limit',
           quotaScope: 'account',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-429-account-exhaustion-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     },
@@ -623,7 +603,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 401,
           limitCategory: 'auth_invalid',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-401-authentication-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     },
@@ -647,7 +627,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 529,
           limitCategory: 'capacity',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-529-overloaded-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     },
@@ -669,7 +649,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 529,
           limitCategory: 'capacity',
           quotaScope: 'unknown',
-          evidenceSource: pinned(version, 'anthropic', 'anthropic-sdk-529-overloaded-v1'),
+          evidenceSource: { kind: 'structured' },
         }],
         finalDiagnosticIncludes: 'Overloaded',
       },
@@ -693,11 +673,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 503,
           limitCategory: 'capacity',
           quotaScope: 'unknown',
-          evidenceSource: pinned(
-            version,
-            'anthropic',
-            'anthropic-sdk-503-api-error-v1',
-          ),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     },
@@ -739,11 +715,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 503,
           limitCategory: 'capacity',
           quotaScope: 'unknown',
-          evidenceSource: pinned(
-            version,
-            'anthropic',
-            'anthropic-sdk-503-api-error-v1',
-          ),
+          evidenceSource: { kind: 'structured' },
         }],
         finalDiagnosticIncludes: 'service unavailable',
       },
@@ -864,11 +836,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
             httpStatus: 429,
             limitCategory: 'usage_limit',
             quotaScope: 'account',
-            evidenceSource: pinned(
-              version,
-              'openai-codex',
-              'openai-codex-chatgpt-usage-limit-v1',
-            ),
+            evidenceSource: { kind: 'structured' },
           },
           {
             httpStatus: 400,
@@ -899,21 +867,13 @@ function scenarios(version: PiVersion): readonly Scenario[] {
             httpStatus: 429,
             limitCategory: 'usage_limit',
             quotaScope: 'account',
-            evidenceSource: pinned(
-              version,
-              'openai-codex',
-              'openai-codex-chatgpt-usage-limit-v1',
-            ),
+            evidenceSource: { kind: 'structured' },
           },
           {
             httpStatus: 429,
             limitCategory: 'usage_limit',
             quotaScope: 'account',
-            evidenceSource: pinned(
-              version,
-              'openai-codex',
-              'openai-codex-chatgpt-usage-limit-v1',
-            ),
+            evidenceSource: { kind: 'structured' },
           },
         ],
         finalDiagnosticIncludes: 'You have hit your ChatGPT usage limit.',
@@ -943,11 +903,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'usage_limit',
           quotaScope: 'account',
-          evidenceSource: pinned(
-            version,
-            'openai-codex',
-            'openai-codex-chatgpt-usage-limit-v1',
-          ),
+          evidenceSource: { kind: 'structured' },
         }],
         finalDiagnosticIncludes: 'You have hit your ChatGPT usage limit.',
       },
@@ -974,11 +930,7 @@ function scenarios(version: PiVersion): readonly Scenario[] {
           httpStatus: 429,
           limitCategory: 'usage_limit',
           quotaScope: 'account',
-          evidenceSource: pinned(
-            version,
-            'openai-codex',
-            'openai-codex-chatgpt-usage-limit-v1',
-          ),
+          evidenceSource: { kind: 'structured' },
         }],
       },
     })),
@@ -1070,7 +1022,7 @@ async function runScenario(
   modules: ExactPiModules,
   scenario: Scenario,
 ): Promise<void> {
-  const root = await createComposedTestWorkspace();
+  const root = await createPiRequestAuthTestWorkspace('composed-');
   const extensionPath = join(root, 'request-auth.mjs');
   const generated = buildPiRequestAuthExtensionSource({
     purposes: { [scenario.providerId]: PURPOSES[scenario.providerId] },
@@ -1195,18 +1147,19 @@ async function runScenario(
   };
   const requestAuthOwner = createConnectedAccountRequestAuthService({
     resolveCurrentBinding,
-    materializeBearer: async ({ resolved }) => ({
-      accessToken: tokenFor(scenario.providerId, resolved.account.accountId),
-      ...(scenario.providerId === 'openai-codex'
-        ? {
-          requiredHeaders: {
+    materializeHeaders: async ({ resolved }) => ({
+      headers: {
+        authorization: `Bearer ${tokenFor(scenario.providerId, resolved.account.accountId)}`,
+        ...(scenario.providerId === 'openai-codex'
+          ? {
             'ChatGPT-Account-ID':
               scenario.corruptReplayCodexHeader && state.recoveryEffects.length > 0
                 ? 'different-account'
                 : resolved.account.accountId,
-          },
-        }
-        : {}),
+          }
+          : {}),
+      },
+      facts: {},
     }),
     refreshAfterAuthFailure: async ({ resolved, failure }) => (
       await applyRealRecovery(resolved, failure)
@@ -1415,9 +1368,9 @@ async function runScenario(
 
 describe('Pi request-auth composed test workspace', () => {
   it('keeps generated extensions outside source while preserving package module resolution', async () => {
-    const root = await createComposedTestWorkspace();
+    const root = await createPiRequestAuthTestWorkspace('composed-');
     try {
-      expect(root.startsWith(`${join(PACKAGE_DIRECTORY, 'node_modules')}${sep}`)).toBe(true);
+      expect(root.startsWith(`${join(PI_REQUEST_AUTH_TEST_PACKAGE_DIRECTORY, 'node_modules')}${sep}`)).toBe(true);
       const resolutionProbePath = join(root, 'resolution-probe.mjs');
       await writeFile(
         resolutionProbePath,
@@ -1435,15 +1388,20 @@ describe('Pi request-auth composed test workspace', () => {
 });
 
 describe('Pi request-auth exact-version AgentSession composed matrix', () => {
-  it.each<PiVersion>(['0.81.0', '0.81.1', '0.82.0', '0.82.1'])(
-    'pins producer %s across AgentSession and request-auth recovery policy',
-    async (version) => {
+  it.each<{ version: PiVersion; toolOwnedPiAiVersion: PiVersion }>([
+    { version: '0.81.0', toolOwnedPiAiVersion: '0.81.1' },
+    { version: '0.81.1', toolOwnedPiAiVersion: '0.81.1' },
+    { version: '0.82.0', toolOwnedPiAiVersion: '0.82.1' },
+    { version: '0.82.1', toolOwnedPiAiVersion: '0.82.1' },
+  ])(
+    'pins producer $version across AgentSession and request-auth recovery policy',
+    async ({ version, toolOwnedPiAiVersion }) => {
       const modules = await loadExactPiModules(version);
       expect(await readAliasedVersion(modules.codingAlias)).toBe(version);
       expect(await readAliasedVersion(modules.providerAlias)).toBe(version);
       expect(await readToolOwnedPiAiContract(modules.codingAlias)).toEqual({
         dependencyRange: `^${version}`,
-        version,
+        version: toolOwnedPiAiVersion,
         exportsRoot: true,
         exportsProviders: true,
       });
@@ -1451,7 +1409,7 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
       const previousVersion = process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION;
       process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION = version;
       try {
-        for (const scenario of scenarios(version)) {
+        for (const scenario of scenarios()) {
           await runScenario(version, modules, scenario);
         }
       } finally {
@@ -1463,5 +1421,60 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
       }
     },
     120_000,
+  );
+});
+
+describe('Pi selected Provider native model configuration', () => {
+  it.each<PiVersion>(['0.81.0', '0.81.1', '0.82.0', '0.82.1'])(
+    '%s resolves the materialized sparse selected model and credential through native owners',
+    async (version) => {
+      const root = await createPiRequestAuthTestWorkspace('composed-');
+      const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+      const previousKey = process.env.HAPPIER_PI_PROVIDER_API_KEY;
+      try {
+        const adapter = fixture.registration('agents', 'pi')?.providerBinding;
+        if (!adapter) throw new Error('Selected Provider binding must be registered');
+        const model = { id: 'publisher/raw-selected-model', name: 'Selected model' };
+        const transport = { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+        const input: AgentProviderBindingMaterializeInput = {
+          v: 1,
+          prepared: adapter.prepare({ v: 1, agentTargetKey: 'agent-target', connectionId: 'gateway', model }),
+          binding: { v: 1, agentTargetKey: 'agent-target', contributionKey: null,
+            selection: { connectionId: 'gateway', model },
+            endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'http://127.0.0.1:7777/v1',
+              protocol: 'openai-responses', publicHeaders: { 'x-source': 'selected', 'x-literal': '!do-not-execute $HOME' } },
+            runtimeCredentialTransport: transport, compatibilityFingerprint: 'admitted' },
+          credential: { kind: 'apiKey', transport, value: 'fake-native-registry-key' },
+        };
+        const materialized = await adapter.materialize(input);
+        if (materialized.kind !== 'configFile') throw new Error('Expected native model configuration');
+        for (const file of materialized.files) await writeFile(join(root, file.relativePath), file.utf8, 'utf8');
+        const key = materialized.env.find(entry => entry.name === 'HAPPIER_PI_PROVIDER_API_KEY')?.value;
+        if (typeof key !== 'string') throw new Error('Expected selected Provider credential environment');
+        process.env.HAPPIER_PI_PROVIDER_API_KEY = key;
+        await writeFile(join(root, 'auth.json'), '{}', 'utf8');
+        const modules = await loadExactPiModules(version);
+        const runtime = await modules.coding.ModelRuntime.create({
+          authPath: join(root, 'auth.json'), modelsPath: join(root, 'models.json'),
+          modelsStorePath: join(root, 'model-store.json'), allowModelNetwork: false,
+        });
+        const registry = new modules.coding.ModelRegistry(runtime);
+        expect(registry.getError()).toBeUndefined();
+        const selected = registry.find(PI_PROVIDER_ID, model.id);
+        expect(selected).toMatchObject({ provider: PI_PROVIDER_ID, id: model.id,
+          api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl });
+        if (!selected) throw new Error('Selected model was not admitted by the native registry');
+        expect(await registry.getApiKeyAndHeaders(selected)).toMatchObject({
+          ok: true, apiKey: 'fake-native-registry-key',
+          headers: { 'x-source': 'selected', 'x-literal': '!do-not-execute $HOME' },
+        });
+      } finally {
+        if (previousKey === undefined) delete process.env.HAPPIER_PI_PROVIDER_API_KEY;
+        else process.env.HAPPIER_PI_PROVIDER_API_KEY = previousKey;
+        await fixture.dispose();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
   );
 });

@@ -73,17 +73,20 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         return resolveWidgetConnectedAccountOptionsV1({ descriptor, resources: Object.values(runtime.projection?.resourcesById ?? {}),
             profile, path: fieldPath, now: Date.now() }) ?? unavailable;
     };
-    const executor = createActionExecutor({ ...deps, widgetConnectedAccountOptions });
+    const optionsDeps: ActionExecutorDeps = Object.setPrototypeOf({ widgetConnectedAccountOptions }, deps);
+    const executor = createActionExecutor(optionsDeps);
     type Request = Parameters<WidgetActionInputResolverV1['resolve']>[0];
     const descriptors = new WeakMap<Request, WidgetCandidate>();
-    // The resolver creates a new Request for each resolution. Group context and
-    // descriptor admission consume that same placement, never another invocation's
-    // authority or a read captured before the person's approval.
+    // Group context and descriptor resolution consume the executor's admitted
+    // placement. Direct resolver calls admit once here; no read survives another
+    // invocation or the person's approval.
     const surfaceAdmissions = new WeakMap<Request, ReturnType<typeof readWidgetActionSurfaceAdmissionV1>>();
     const readSurfaceAdmission = (request: Request) => {
         let pending = surfaceAdmissions.get(request);
         if (!pending) {
-            pending = readWidgetActionSurfaceAdmissionV1(deps, request.ref.surface, { ...request.context, signal: request.signal });
+            pending = request.admittedSurfaceRead
+                ? Promise.resolve({ ok: true as const, read: request.admittedSurfaceRead })
+                : readWidgetActionSurfaceAdmissionV1(deps, request.ref.surface, { ...request.context, signal: request.signal });
             surfaceAdmissions.set(request, pending);
         }
         return pending;
@@ -100,7 +103,8 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         account.assertCurrent();
         request.signal?.throwIfAborted();
         return isCurrent() && read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
-            ? findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context : undefined;
+            ? (request.ref.surface.owner.kind === 'workBoard' ? read.data.context
+                : findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context) : undefined;
     };
     const readContext = (request: Request): Readonly<Record<string, readonly JsonValue[]>> => {
         account.assertCurrent();
@@ -180,6 +184,12 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 const descriptor = describeAuthoredWidgetDefinitionV1(authored, reference);
                 const targetDeclaration = readWidgetInputTargetV1(descriptor);
                 if (targetDeclaration.kind === 'invalid') return null;
+                // Self-contained bodies carry their own input metadata. Only
+                // Resource consumers need declarations from a Machine registry.
+                if (!descriptor.resources?.length) {
+                    descriptors.set(request, descriptor);
+                    return descriptor;
+                }
                 const targetInput = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor,
                     providedContext: await readProvidedContext(request), viewerValues: {} });
                 const selected = targetDeclaration.kind === 'session' && targetInput.status === 'ready'
@@ -194,9 +204,10 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 descriptors.set(request, hydrated);
                 return hydrated;
             }
-            const candidates = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, undefined, deps);
-            if ('ok' in candidates) return null;
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
+            const candidates = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, undefined, deps,
+                definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
+            if ('ok' in candidates) return null;
             const matches = (candidate: typeof candidates[number]) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
             let candidate = candidates.find(matches);
             if (!candidate) {

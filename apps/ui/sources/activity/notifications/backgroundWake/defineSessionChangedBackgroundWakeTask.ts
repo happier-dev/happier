@@ -5,16 +5,15 @@ import { Platform } from 'react-native';
 import { parseSessionChangedWakeV1, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
-import { withMutedActivityLocalNotifications } from '../runtime/activityLocalNotificationBus';
+import { notifyActivityReady, withMutedActivityLocalNotifications } from '../runtime/activityLocalNotificationBus';
 import { resolveIncomingMachineRemoteAlert } from '../remoteAlerts/machineRemoteAlertRouting';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { readExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { loadExpoNotifications, type ExpoNotificationsModule } from '@/utils/platform/loadExpoNotifications';
 import { reconcileGuardStopWarningNotifications } from '../guardStopWarningLifecycle';
-import { parseNotificationTap } from '../notificationRouting';
 import { PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS } from '../permission/pushNotificationAccess';
 import { withTimeout } from '@/utils/timing/time';
-import { executeNotificationPermissionAction, isNotificationPermissionAction } from '../runtime/notificationPermissionActions';
+import { handleNotificationBackgroundTask } from '../runtime/notificationPermissionActions';
 
 declare const require: (id: string) => unknown;
 
@@ -132,7 +131,7 @@ async function reconcileExactHomeSession(wake: SessionChangedWakeV1): Promise<bo
     const result = await getSyncSingleton().ensureSessionVisibleForMessageRoute(wake.sessionId, {
         forceRefresh: true,
         hydrateMessages: true,
-        ...(wake.alert === 'muted' ? { awaitMessageHydration: true } : {}),
+        ...(wake.alert === 'muted' || wake.finished ? { awaitMessageHydration: true } : {}),
         ...(wake.serverId ? { serverId: wake.serverId } : {}),
     });
     return result.kind === 'available';
@@ -183,6 +182,13 @@ export async function applySessionChangedBackgroundWakePayload(params: Readonly<
         }, () => reconcile(wake))
         : await reconcile(wake);
     if (!reconciled) return { action: 'ignore', reason: 'session_unavailable' };
+    if (wake.serverId && wake.finished && wake.alert !== 'muted') {
+        const scope = await resolveServerCredentialAccountScope(wake.serverId);
+        if (scope.kind === 'bound' && scope.scope.accountId === wake.finished.accountId) {
+            notifyActivityReady({ serverId: wake.serverId, sessionId: wake.sessionId }, undefined,
+                { sequenceDomain: 'session_transcript', sequence: wake.finished.occurrence.messageSeq }, wake.finished.occurrence.localId);
+        }
+    }
     if (wake.serverId) await reconcileGuardStopWarningNotifications({ notifications: params.notifications,
         session: { serverId: wake.serverId, sessionId: wake.sessionId } });
     return {
@@ -256,10 +262,8 @@ export function defineSessionChangedBackgroundWakeTask(params: Readonly<{
         async ({ data, error }) => {
             if (error) return notifications.BackgroundNotificationTaskResult.Failed;
             if (platformOS === 'android') {
-                const parsed = parseNotificationTap({ response: data,
-                    defaultActionIdentifier: 'expo.modules.notifications.actions.DEFAULT' });
-                if (parsed && isNotificationPermissionAction(parsed)) {
-                    const outcome = await executeNotificationPermissionAction(parsed);
+                const outcome = await handleNotificationBackgroundTask({ data });
+                if (outcome.status !== 'ignored') {
                     return outcome.status === 'confirmed' ? notifications.BackgroundNotificationTaskResult.NewData
                         : notifications.BackgroundNotificationTaskResult.Failed;
                 }

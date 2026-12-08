@@ -4,6 +4,7 @@ import { decodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKe
 import {
     TeamErrorV1Schema,
     TeamMemberAddInputV1Schema,
+    TeamMemberMutationResultV1Schema,
     TeamMemberGroupsListInputV1Schema,
     TeamMemberManagementSetInputV1Schema,
     TeamMemberRefInputV1Schema,
@@ -16,6 +17,7 @@ import {
     TeamRefInputV1Schema,
     teamErrorHttpStatusV1,
     type TeamErrorCodeV1,
+    type TeamErrorV1,
 } from "@happier-dev/protocol/teams";
 
 import type { Fastify } from "@/app/api/types";
@@ -26,7 +28,7 @@ import {
     readMembershipSessionDataKeyEnvelopePage,
     MEMBERSHIP_SESSION_DATA_KEY_ENVELOPE_ERROR_RESPONSES,
 } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import {
@@ -62,7 +64,7 @@ import { createTeamRouteApp } from "../teamRouteApp";
  */
 type TeamErrorReply = Readonly<{
     code: (status: 400 | 403 | 404 | 409 | 503) => {
-        send: (payload: Readonly<{ error: TeamErrorCodeV1 }>) => void;
+        send: (payload: TeamErrorV1) => void;
     };
 }>;
 
@@ -96,8 +98,8 @@ const MembershipEnvelopeParamsSchema = z.strictObject({
 export function registerTeamMemberRoutes(app: Fastify) {
     const teamsApp = createTeamRouteApp(app);
 
-    function fail(reply: TeamErrorReply, error: TeamErrorCodeV1): void {
-        reply.code(teamErrorHttpStatusV1(error)).send({ error });
+    function fail(reply: TeamErrorReply, error: TeamErrorCodeV1, details?: TeamErrorV1["details"]): void {
+        reply.code(teamErrorHttpStatusV1(error)).send({ error, ...(details === undefined ? {} : { details }) });
     }
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.list", "POST"), {
@@ -112,7 +114,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamMembersForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => listTeamMembersForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -134,7 +136,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => getTeamMemberForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => getTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -153,7 +155,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx((tx) => listTeamMemberGroupsForActorInTx(tx, {
+        const result = await inReadSnapshot((tx) => listTeamMemberGroupsForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -170,7 +172,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: {
             body: TeamMemberAddInputV1Schema,
-            response: { 200: TeamMembershipV1Schema, ...TEAM_ERROR_RESPONSES },
+            response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES },
         },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
@@ -185,14 +187,18 @@ export function registerTeamMemberRoutes(app: Fastify) {
             role: request.body.role,
             historyAccess: request.body.historyAccess,
         }), { isolationLevel: "ReadCommitted" /* Exclusive complete Team/Session/Machine audience precedes authority and eligibility reads. */ });
-        if (!result.ok) return fail(reply, result.error);
-        return reply.send(result.value);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
+        if ("outcome" in result && result.outcome === "seat_pending") {
+            return reply.send({ outcome: result.outcome, requestId: result.requestId });
+        }
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.role.set", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamMemberRoleSetInputV1Schema, response: { 200: TeamMembershipV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamMemberRoleSetInputV1Schema, response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the
@@ -206,7 +212,11 @@ export function registerTeamMemberRoutes(app: Fastify) {
             role: request.body.role,
         }), { isolationLevel: "ReadCommitted" /* The canonical Team row lock precedes fresh authority and surviving-owner census reads. */ });
         if (!result.ok) return fail(reply, result.error);
-        return reply.send(result.value);
+        if ("outcome" in result && result.outcome === "seat_pending") {
+            return reply.send({ outcome: result.outcome, requestId: result.requestId });
+        }
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.suspend", "POST"), {
@@ -231,7 +241,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     teamsApp.post(homeDomainActionPathForMethod("teams.members.reactivate", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamMemberRefInputV1Schema, response: { 200: TeamMembershipV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamMemberRefInputV1Schema, response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the
@@ -243,8 +253,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
             authentication: readTeamOperationAuthenticationFromRequest(request),
             membershipId: request.body.membershipId,
         }), { isolationLevel: "Serializable" /* Member reactivation participates in Team eligibility and directory contribution admission. */ });
-        if (!result.ok) return fail(reply, result.error);
-        return reply.send(result.value);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
+        if ("outcome" in result && result.outcome === "seat_pending") {
+            return reply.send({ outcome: result.outcome, requestId: result.requestId });
+        }
+        if ("value" in result) return reply.send(result.value);
+        throw new Error("team_member_result_unexpected");
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.members.remove", "POST"), {

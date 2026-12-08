@@ -56,6 +56,7 @@ export function resolvePluginsFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDe
             plugins: {
                 enabled: config.enabled,
                 webhooks: { enabled: config.webhooksEnabled },
+                githubChannelsApp: { enabled: config.githubChannelsAppEnabled },
                 ui: {
                     enabled: config.uiEnabled,
                     hostedWeb: { enabled: config.uiHostedWebEnabled },

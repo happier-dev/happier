@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
-import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import type { CodeEditorDocumentChange, EditorDocumentHistory, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { usePublishCodeEditorHandle } from '@/components/ui/code/editor/usePublishCodeEditorHandle';
 import { CommandMenu } from '@/components/ui/commandMenu';
 import { LinkBubble } from '@/components/ui/linkBubble';
@@ -13,14 +13,17 @@ import {
     reattachFrontMatter,
 } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
 import { useMarkdownLinkBubble } from '@/components/ui/markdown/editor/linkBubble/useMarkdownLinkBubble';
+import { useMarkdownSelectionBubble } from '@/components/ui/markdown/editor/selectionBubble/useMarkdownSelectionBubble';
 import type {
     MarkdownEditorCommand,
     MarkdownEditorController,
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
 import { isMutatingMarkdownEditorCommand } from '@/components/ui/markdown/editor/markdownEditorTypes';
+import { resolveMarkdownRichProseLayout } from '@/components/ui/markdown/editor/markdownEditorTheme';
 import { useMarkdownSlashMenu } from '@/components/ui/markdown/editor/slash/useMarkdownSlashMenu';
 import { MarkdownEditorToolbar } from '@/components/ui/markdown/editorChrome/MarkdownEditorToolbar';
+import { MarkdownSelectionBubble } from '@/components/ui/markdown/editorChrome/MarkdownSelectionBubble';
 import { Text } from '@/components/ui/text/Text';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Typography } from '@/constants/Typography';
@@ -51,8 +54,8 @@ import { t } from '@/text';
  *    `onUnavailable` fallback — so the full document is always preserved
  *    byte-for-byte.
  *
- * The `frontmatter` value is kept in a ref (updated each render) so the wrapped
- * handle reads the current frontmatter even though it is created once.
+ * The current frontmatter is projected from the seed and shared-history edits,
+ * so an unrelated render cannot replace live bytes with an older seed.
  *
  * Props mirror `FileEditorPanel` (resetKey/editorRef/value/onChange) plus
  * `onUnavailable`, which the native surface uses to hand the freshest markdown
@@ -64,16 +67,23 @@ import { t } from '@/text';
  * (the app's standard theme hook) rather than taking a `theme` prop — keeping
  * the public surface free of an untyped `theme: any` escape hatch.
  */
-const FRAMED_PANEL_STYLE = { flex: 1, paddingHorizontal: 16, paddingVertical: 12 } as const;
-const CANVAS_PANEL_STYLE = { flex: 1 } as const;
+const FRAMED_PANEL_STYLE = panelStyle('framed');
+const CANVAS_PANEL_STYLE = panelStyle('canvas');
+
+function panelStyle(presentation: 'framed' | 'canvas') {
+    const { panel } = resolveMarkdownRichProseLayout(presentation);
+    return { flex: 1, paddingHorizontal: panel.horizontal, paddingVertical: panel.vertical } as const;
+}
 
 function RichMarkdownEditorPanelImpl(props: Readonly<{
     resetKey: string;
     editorRef: Readonly<React.MutableRefObject<TextEditorHandle | null>>;
     onEditorHandleChange?: (handle: TextEditorHandle | null) => void;
     value: string;
-    onChange: (next: string) => void;
+    onChange: (next: string, change?: CodeEditorDocumentChange) => void;
+    history?: EditorDocumentHistory;
     onUnavailable?: (latestMarkdown: string) => void;
+    onReady?: () => void;
     readOnly?: boolean;
     changeDebounceMs?: number;
     bridgeMaxChunkBytes?: number;
@@ -93,6 +103,11 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     onControllerChange?: (controller: MarkdownEditorController | null) => void;
     /** `canvas`: the document is the page — no frame and no inset of its own. Default framed. */
     presentation?: 'framed' | 'canvas';
+    /**
+     * Formatting rides a bubble over the selected text instead of a toolbar (a document editor, polish lab
+     * §4). Shown where the surface reports its selection (web); never while read-only.
+     */
+    selectionBubble?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
@@ -103,12 +118,40 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     // sees `body`; `frontmatter` is shown read-only and re-prepended on every
     // markdown hand-off (S1 / §5.3). Memoized on `props.value` so a stable seed
     // is fed to the surface across unrelated re-renders.
-    const { frontmatter, body } = React.useMemo(() => extractFrontMatter(props.value), [props.value]);
+    const { frontmatter: seedFrontmatter, body } = React.useMemo(() => extractFrontMatter(props.value), [props.value]);
+    const [frontmatter, setFrontmatter] = React.useState(seedFrontmatter);
 
-    // The wrapped handle / onChange are created once but must always reattach the
-    // CURRENT frontmatter, so mirror it into a ref updated on every render.
+    // Hosts may keep a stable seed while live text belongs to an external store.
+    // Adopt a new seed only when it changes; Undo can update frontmatter in between.
     const frontmatterRef = React.useRef<string | null>(frontmatter);
-    frontmatterRef.current = frontmatter;
+    const frontmatterSeedRef = React.useRef({ value: props.value, resetKey: props.resetKey });
+    if (frontmatterSeedRef.current.value !== props.value || frontmatterSeedRef.current.resetKey !== props.resetKey) {
+        frontmatterSeedRef.current = { value: props.value, resetKey: props.resetKey };
+        frontmatterRef.current = seedFrontmatter;
+        setFrontmatter(seedFrontmatter);
+    }
+    const updateFrontmatter = React.useCallback((next: string | null) => {
+        frontmatterRef.current = next;
+        setFrontmatter(next);
+    }, []);
+    const bodyHistory = React.useMemo<EditorDocumentHistory | undefined>(() => props.history ? {
+        getSnapshot: () => props.history!.getSnapshot(),
+        subscribe: listener => props.history!.subscribe(listener),
+        undo: value => {
+            const result = props.history!.undo(reattachFrontMatter(frontmatterRef.current, value));
+            if (result === null) return null;
+            const next = extractFrontMatter(result);
+            updateFrontmatter(next.frontmatter);
+            return next.body;
+        },
+        redo: value => {
+            const result = props.history!.redo(reattachFrontMatter(frontmatterRef.current, value));
+            if (result === null) return null;
+            const next = extractFrontMatter(result);
+            updateFrontmatter(next.frontmatter);
+            return next.body;
+        },
+    } : undefined, [props.history, updateFrontmatter]);
 
     // Publish a WRAPPED handle onto the parent's CodeEditorHandle ref. The surface
     // returns body-only markdown, so the wrapper reattaches frontmatter before the
@@ -124,13 +167,21 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
             flushPendingChange: () => instance.flushPendingChange(),
             focus: () => instance.focus?.(),
             find: instance.find,
+            runCommand: command => {
+                if (typeof command === 'object' && 'replaceDocument' in command) {
+                    const next = extractFrontMatter(command.replaceDocument);
+                    instance.runTextCommand?.({ ...command, replaceDocument: next.body }, () => updateFrontmatter(next.frontmatter));
+                } else instance.runTextCommand?.(command);
+            },
+            subscribeHistory: instance.subscribeHistory,
         });
-    }, [publishEditorHandle]);
+    }, [publishEditorHandle, updateFrontmatter]);
 
     // Reattach frontmatter to the body-only markdown the surface emits before it
     // flows up to the host (keeps the host's tracked text + dirty state correct).
-    const handleSurfaceChange = React.useCallback((next: string) => {
-        props.onChange(reattachFrontMatter(frontmatterRef.current, next));
+    const handleSurfaceChange = React.useCallback((next: string, change?: CodeEditorDocumentChange) => {
+        if (change) props.onChange(reattachFrontMatter(frontmatterRef.current, next), change);
+        else props.onChange(reattachFrontMatter(frontmatterRef.current, next));
     }, [props.onChange]);
 
     // Native fallback: the surface hands its freshest body-only markdown; reattach
@@ -181,6 +232,9 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         subscribeLinkBubble: (callback) => {
             return surfaceRef.current?.subscribeLinkBubble?.(callback) ?? (() => {});
         },
+        subscribeSelectionRect: (callback) => {
+            return surfaceRef.current?.subscribeSelectionRect?.(callback) ?? (() => {});
+        },
     }), []);
 
     // Publish the controller to an interested ancestor on mount; clear on unmount
@@ -195,10 +249,10 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     }, [controller, onControllerChange]);
 
     const slashMenu = useMarkdownSlashMenu(props.readOnly ? null : controller);
-    const linkBubble = useMarkdownLinkBubble(controller);
+    const panelRef = React.useRef<View>(null);
 
     return (
-        <View style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
+        <View ref={panelRef} style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
             {frontmatter !== null ? (
                 <View
                     testID="file-details-rich-editor-frontmatter"
@@ -240,7 +294,9 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                     resetKey={props.resetKey}
                     value={body}
                     onChange={handleSurfaceChange}
+                    history={bodyHistory}
                     onUnavailable={handleSurfaceUnavailable}
+                    onReady={props.onReady}
                     readOnly={props.readOnly}
                     changeDebounceMs={props.changeDebounceMs}
                     bridgeMaxChunkBytes={props.bridgeMaxChunkBytes}
@@ -264,8 +320,27 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 placement="bottom"
                 testID="markdown-slash-menu"
             />
+            <MarkdownEditorBubbles controller={controller} editorRef={panelRef}
+                selectionBubble={props.selectionBubble === true && props.readOnly !== true} />
+        </View>
+    );
+}
+
+/**
+ * The bubbles over the text, in one leaf so selection and caret movement re-render only them. While a text
+ * selection shows the formatting bubble (which offers the link itself), the caret's link bubble waits.
+ */
+function MarkdownEditorBubbles(props: Readonly<{
+    controller: MarkdownEditorController;
+    selectionBubble: boolean;
+    editorRef: React.RefObject<View | null>;
+}>) {
+    const linkBubble = useMarkdownLinkBubble(props.controller);
+    const selection = useMarkdownSelectionBubble(props.selectionBubble ? props.controller : null);
+    return (
+        <>
             <LinkBubble
-                open={linkBubble.open}
+                open={linkBubble.open && !selection.open}
                 anchor={linkBubble.anchor}
                 href={linkBubble.href}
                 onOpenLink={linkBubble.onOpenLink}
@@ -274,7 +349,17 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 onRequestClose={linkBubble.onRequestClose}
                 testID="markdown-link-bubble"
             />
-        </View>
+            {props.selectionBubble ? (
+                <MarkdownSelectionBubble
+                    controller={props.controller}
+                    open={selection.open}
+                    anchor={selection.anchor}
+                    onRequestClose={selection.onRequestClose}
+                    interactionBoundaryRef={props.editorRef}
+                    testID="markdown-selection-bubble"
+                />
+            ) : null}
+        </>
     );
 }
 

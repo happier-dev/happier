@@ -1,5 +1,6 @@
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Tx } from "@/storage/inTx";
 
 /**
@@ -29,7 +30,9 @@ export type SessionOrganizationChangeScope =
     | "tagAssignments"
     | "order"
     | "labels"
-    | "attentionStandings";
+    | "attentionStandings"
+    | "sessionAppearances"
+    | "resourceSpaceMemberships";
 
 export function buildSessionOrganizationHint(params: Readonly<{
     scope: SessionOrganizationChangeScope;
@@ -38,6 +41,8 @@ export function buildSessionOrganizationHint(params: Readonly<{
     tagIds?: readonly string[];
     deletedTagIds?: readonly string[];
     scopeKeys?: readonly string[];
+    spaceIds?: readonly string[];
+    resourceIds?: readonly string[];
 }>) {
     return {
         sessionOrganization: true,
@@ -47,6 +52,8 @@ export function buildSessionOrganizationHint(params: Readonly<{
         ...(params.tagIds ? { tagIds: [...params.tagIds] } : {}),
         ...(params.deletedTagIds ? { deletedTagIds: [...params.deletedTagIds] } : {}),
         ...(params.scopeKeys ? { scopeKeys: [...params.scopeKeys] } : {}),
+        ...(params.spaceIds ? { spaceIds: [...params.spaceIds] } : {}),
+        ...(params.resourceIds ? { resourceIds: [...params.resourceIds] } : {}),
     };
 }
 
@@ -99,13 +106,21 @@ export async function markSessionOrganizationChanged(
         tagIds?: readonly string[];
         deletedTagIds?: readonly string[];
         scopeKeys?: readonly string[];
+        spaceIds?: readonly string[];
+        resourceIds?: readonly string[];
+        skipCheckpointBump?: boolean;
     }>,
 ): Promise<AccountChangePublication> {
-    await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+    if (!params.skipCheckpointBump) {
+        await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+    }
     return await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "account",
-        entityId: "session-organization",
+        // Folder structure and Workflow moves must survive later Session-only edits in the coalesced feed.
+        entityId: params.scope === "folders" ? SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1
+            : params.scope === "folderAssignments" && params.resourceIds?.length === 1
+                ? buildWorkflowFolderAssignmentChangeEntityIdV1(params.resourceIds[0]!) : "session-organization",
         hint: buildSessionOrganizationHint(params),
     });
 }
@@ -117,12 +132,21 @@ export async function markSessionOrganizationDisplayMigrationChanged(
         folderIds: readonly string[];
         tagIds: readonly string[];
         scopeKeys: readonly string[];
+        sessionIds?: readonly string[];
     }>,
 ): Promise<void> {
+    if (params.sessionIds?.length) {
+        await markAccountChanged(tx, {
+            accountId: params.accountId,
+            kind: "account",
+            entityId: "session-organization-appearances",
+            hint: buildSessionOrganizationHint({ scope: "sessionAppearances", sessionIds: params.sessionIds }),
+        });
+    }
     await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "account",
-        entityId: "session-organization-folders",
+        entityId: SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
         hint: buildSessionOrganizationHint({
             scope: "folders",
             folderIds: params.folderIds,

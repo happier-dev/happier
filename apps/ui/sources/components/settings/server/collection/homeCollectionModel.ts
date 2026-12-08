@@ -17,7 +17,6 @@ import { t } from '@/text';
 import type { CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 
 export const HOMES_COLLECTION_ROOT = SETTINGS_ROUTES.servers;
-export const HOMES_ADD_ROUTE = `${HOMES_COLLECTION_ROOT}/add` as const;
 export const HOMES_DEVICE_ROUTE = `${HOMES_COLLECTION_ROOT}/device` as const;
 export const HOMES_GROUP_NEW_ROUTE = `${HOMES_COLLECTION_ROOT}/groups/new` as const;
 
@@ -84,16 +83,15 @@ export function buildHomeCollection(input: Readonly<{
     servers: readonly ServerProfile[];
     groups: readonly ServerSelectionGroup[];
     activeServerId: string;
-    activeTargetKey: string | null;
+    activeGroupId: string | null;
     deviceDefaultServerId: string | null;
     authStatusByServerId: Readonly<Record<string, 'signedIn' | 'signedOut' | 'unknown'>>;
     homeConnectionSummaryByServerId: Readonly<Record<string, HomeConnectionSummary>>;
 }>): HomeCollection {
     const rows = input.servers.map((profile): HomeCollectionRow => {
         const id = resolveServerProfileScopeId(profile);
-        const current = input.activeTargetKey
-            ? input.activeTargetKey === `server:${id}`
-            : id === input.activeServerId || profile.id === input.activeServerId;
+        const current = areServerProfileIdentifiersEquivalent(id, input.activeServerId)
+            || areServerProfileIdentifiersEquivalent(profile.id, input.activeServerId);
         const authStatus = input.authStatusByServerId[id] ?? input.authStatusByServerId[profile.id] ?? 'unknown';
         const summary = input.homeConnectionSummaryByServerId[id]
             ?? input.homeConnectionSummaryByServerId[profile.id]
@@ -101,7 +99,7 @@ export function buildHomeCollection(input: Readonly<{
         return {
             id,
             profile,
-            title: resolveHomeDisplayLabel(profile, profile.id),
+            title: resolveHomeDisplayLabel(profile, profile.id, input.activeServerId),
             serverUrl: profile.canonicalServerUrl ?? profile.serverUrl,
             current,
             deviceDefault: input.deviceDefaultServerId != null
@@ -120,7 +118,7 @@ export function buildHomeCollection(input: Readonly<{
             group,
             title: group.name,
             count: group.serverIds.length,
-            current: input.activeTargetKey === `group:${group.id}`,
+            current: input.activeGroupId === group.id,
         })),
     };
 }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { ProjectServicePlacementGetResultV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
-import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useProjectServiceManagedMachine } from './useProjectServiceManagedMachine';
@@ -13,9 +13,8 @@ import { actionOperationSelectors, compareProjectServiceActionOperations } from 
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/store/hooks';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
-import { createProjectServiceStartApprovalArtifactIdsSelector } from '@/sync/domains/artifacts/approvalArtifacts';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -23,14 +22,13 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import type { ServiceRelocationOutcome } from './serviceRelocationAction';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { invalidateLocalServiceLauncherStores } from '@/sync/domains/local/services/launch/sharedStore';
-import { executeProjectWorkerActionV1 } from '@/sync/ops/actions/projectWorkerActions';
-import { resolveMachinePool } from '@/sync/ops/machinePools';
-import { randomUUID } from '@/platform/randomUUID';
 import { LocalServiceManagedServiceActionTargetV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
+import { deriveProjectServiceStartApprovalSubjectKeyV1, readProjectServiceStartApprovalDisplayV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { selectApprovalSubjectRows } from '@/sync/store/domains/artifactInventoryIndex';
+import { sync } from '@/sync/sync';
+
+const pendingStartApprovalStates = ['approved', 'executing'] as const;
 
 export type ProjectServicePlacementOperationAttachment = Readonly<{
   operationId: string;
@@ -59,13 +57,14 @@ type ObservationContext = Readonly<{
   observePlacement: (name: string, placement: ReadyPlacement | null) => void;
   executeMove: (serviceName: string, destination: ProjectExecutionChoiceV1,
     execute: (signal: AbortSignal, onApprovalPending: (registration: ActionApprovalRegistration) => void) => Promise<ServiceRelocationOutcome>) => Promise<ServiceRelocationOutcome | null>;
-  runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+  runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   managedSelections: ReadonlyMap<string, ManagedSelection>;
   managedContinuations: ReadonlyMap<string, ManagedContinuation>;
   selectManaged: (name: string, scopeKey: string, draft: ManagedMachineSelectionDraft | null, purpose: 'start' | 'move') => void;
   observeManaged: (name: string, scopeKey: string) => () => void;
   resolveStart: (target: LocalServiceLaunchTarget, signal?: AbortSignal) => Promise<ProjectExecutionChoiceV1 | null> | undefined;
   executeStart: (target: LocalServiceLaunchTarget, choice: ProjectExecutionChoiceV1 | undefined,
+    resolveDestination: (choice?: ProjectExecutionChoiceV1) => Promise<ProjectExecutionChoiceV1 | undefined>,
     execute: (choice?: ProjectExecutionChoiceV1) => Promise<unknown>, signal?: AbortSignal) => Promise<unknown>;
 }>;
 const Context = React.createContext<ObservationContext | null>(null);
@@ -75,7 +74,7 @@ const StartContext = React.createContext<ObservationContext['executeStart'] | un
 function ServiceManagedMachineObserver(props: Readonly<{
   source: ProjectServiceSource;
   binding: ServerCredentialAccountScopeBinding | null;
-  runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+  runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   name: string;
   selection: ManagedSelection;
   publish: (name: string, value: ManagedContinuation) => void;
@@ -135,78 +134,35 @@ function ServiceMoveApprovalObserver(props: Readonly<{
   return null;
 }
 
-/** Header-only socket updates wake the existing exact-Home Artifact body reader. */
-function ServiceStartApprovalObserver(props: Readonly<{
-  artifactId: string;
-  source: ProjectServiceSource;
-  binding: ServerCredentialAccountScopeBinding;
-  publish: (artifactId: string, start: ApprovedStart | null) => void;
-}>) {
-  const { artifact } = useApprovalArtifact({ artifactId: props.artifactId, serverId: props.source.serverId,
-    scope: props.binding.scope, observeWhileUnfocused: true });
-  React.useLayoutEffect(() => {
-    let start: ApprovedStart | null = null;
-    const parsed = artifact?.isDecrypted !== false && typeof artifact?.body === 'string'
-      ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (props.binding.isCurrent() && parsed?.family === 'built_in' && parsed.request.v === 2
-      && parsed.request.actionId === 'localServices.launcher.start'
-      && (parsed.request.status === 'approved' || parsed.request.status === 'executing')
-      && parsed.request.executionOriginV1.accountId === props.binding.accountId
-      && areServerProfileIdentifiersEquivalent(parsed.request.executionOriginV1.serverIdentityId
-        ?? parsed.request.executionOriginV1.serverId, props.source.serverId)) {
-      const preview = parsed.request.preview;
-      const review = LocalServiceStartApprovalReviewV1Schema.safeParse(preview && typeof preview === 'object'
-        && 'serviceStartReview' in preview ? preview.serviceStartReview : undefined);
-      const declaration = review.success ? review.data.request.declaration : null;
-      if (review.success && sameStrictJsonValue(review.data.request, parsed.request.actionArgs)
-        && declaration?.selection.kind === 'manifest' && declaration.workspaceRefId === props.source.refId
-        && review.data.request.workspace?.machineId === props.source.machineId
-        && areServerProfileIdentifiersEquivalent(review.data.target.serverId, props.source.serverId)) {
-        start = { serviceName: declaration.selection.name, machineId: review.data.target.machineId,
-          requestId: parsed.request.executionOriginV1.requestId };
-      }
-    }
-    props.publish(props.artifactId, start);
-  }, [artifact, props.artifactId, props.binding, props.publish, props.source.machineId, props.source.refId, props.source.serverId]);
-  React.useEffect(() => () => props.publish(props.artifactId, null), [props.artifactId, props.publish]);
-  return null;
-}
-
+/** Project Start presentation observes its indexed headers without opening approval bodies. */
 function ScopedObservationProvider(props: Readonly<{
   source: ProjectServiceSource;
   binding: ServerCredentialAccountScopeBinding | null;
-  runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+  runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   children: React.ReactNode;
 }>) {
   const [retainedEntries, setEntries] = React.useState<ReadonlyMap<string, Entry>>(() => new Map());
   const activeScope = useActiveServerAccountScope();
-  const [approvalObservations, setApprovalObservations] = React.useState<ReadonlyMap<string, ApprovedStart>>(() => new Map());
-  const publishApproval = React.useCallback((artifactId: string, start: ApprovedStart | null) => setApprovalObservations(current => {
-    const previous = current.get(artifactId);
-    if (previous?.serviceName === start?.serviceName && previous?.machineId === start?.machineId
-      && previous?.requestId === start?.requestId) return current;
-    const next = new Map(current);
-    if (start) next.set(artifactId, start); else next.delete(artifactId);
-    return next;
-  }), []);
-  const selectApprovalIds = React.useMemo(() => createProjectServiceStartApprovalArtifactIdsSelector(props.source),
-    [props.source.serverId, props.source.machineId, props.source.refId]);
-  const approvalIds = storage(useShallow(state => props.binding?.isCurrent() && activeScope?.accountId === props.binding.accountId
+  const startKind = approvalArtifactSubjectIndexedKindV1(deriveProjectServiceStartApprovalSubjectKeyV1(props.source));
+  React.useEffect(() => {
+    if (!props.binding?.isCurrent() || !activeScope || activeScope.accountId !== props.binding.accountId
+      || !areServerProfileIdentifiersEquivalent(activeScope.serverId, props.source.serverId)) return;
+    return sync.observeArtifactInventory(activeScope, { kinds: [startKind], approvalStates: pendingStartApprovalStates }, { refreshOnAdmission: true });
+  }, [props.binding, activeScope?.serverId, activeScope?.accountId, props.source.serverId, startKind]);
+  const approvalHeaders = useStorage(useShallow(state => props.binding?.isCurrent() && activeScope?.accountId === props.binding.accountId
     && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.source.serverId)
-    ? selectApprovalIds(state.artifacts)
+    ? selectApprovalSubjectRows(state, startKind, pendingStartApprovalStates).map(row => row.header)
     : []));
-  const previousApprovedStarts = React.useRef<ReadonlyMap<string, ApprovedStart>>(new Map());
   const approvedStarts = React.useMemo(() => {
     const result = new Map<string, ApprovedStart>();
-    for (const id of approvalIds) {
-      const start = approvalObservations.get(id);
-      if (start && !result.has(start.serviceName)) result.set(start.serviceName, start);
+    for (const header of approvalHeaders) {
+      const start = readProjectServiceStartApprovalDisplayV1(header);
+      if (start && start.accountId === props.binding?.accountId
+        && areServerProfileIdentifiersEquivalent(start.serverId, props.source.serverId)
+        && !result.has(start.serviceName)) result.set(start.serviceName, start);
     }
-    const previous = previousApprovedStarts.current;
-    if (previous.size === result.size && [...result].every(([name, start]) => previous.get(name) === start)) return previous;
-    previousApprovedStarts.current = result;
     return result;
-  }, [approvalIds, approvalObservations]);
+  }, [approvalHeaders, props.binding?.accountId, props.source.serverId]);
   const cleared = React.useRef(new Set<string>());
   const received = useProjectServiceActionOperations({ ...props.source, accountId: props.binding?.accountId ?? null });
   const entries = React.useMemo(() => {
@@ -300,50 +256,28 @@ function ScopedObservationProvider(props: Readonly<{
     const selected = selectedRef.current.get(name);
     if (selected) return selected.purpose === 'start' ? managedRef.current.get(name)?.acquire(signal) ?? Promise.resolve(null)
       : Promise.resolve(null);
-    // The declaration belongs to SOURCE; its saved next-start placement owns the
-    // receiving address. Resolve it before constructing the native Start request.
-    return (async () => {
-      const binding = props.binding;
-      const assertCurrent = () => {
-        if (signal?.aborted || !binding?.isCurrent()) throw new Error('project_service_placement_unavailable');
-      };
-      assertCurrent();
-      const workspace = { serverId: props.source.serverId, refId: props.source.refId };
-      const placement = await executeProjectWorkerActionV1('projects.service.placement.get', { workspace, serviceName: name },
-        { expectedAccountId: binding!.accountId, signal });
-      assertCurrent();
-      if (placement.status !== 'ready') throw new Error('project_service_placement_unavailable');
-      const choice = placement.placement.runsOn;
-      if (choice.kind !== 'workers' || choice.destination.kind !== 'pool') return choice;
-      if (choice.destination.selection === 'ask') throw new Error('choice_required');
-      const resolved = await resolveMachinePool(props.source.serverId, { poolId: choice.destination.poolId,
-        purpose: 'service-start', workspace, requestKey: randomUUID() }, { expectedAccountId: binding!.accountId });
-      assertCurrent();
-      if (resolved.kind !== 'resolved') {
-        if (placement.placement.unavailable === 'primary') return { kind: 'primary' as const };
-        throw new Error(resolved.reason);
-      }
-      return { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: resolved.machineId } };
-    })();
-  }, [props.binding, props.source.machineId, props.source.refId, props.source.serverId]);
-  const executeStart = React.useCallback<ObservationContext['executeStart']>(async (target, choice, execute, signal) => {
+    return undefined;
+  }, [props.source.machineId, props.source.refId, props.source.serverId]);
+  const executeStart = React.useCallback<ObservationContext['executeStart']>(async (target, choice, resolveDestination, execute, signal) => {
     const declaration = target.declaration;
     if (!target.workspace || declaration?.selection.kind !== 'manifest'
       || declaration.workspaceRefId !== props.source.refId || target.workspace.machineId !== props.source.machineId
-      || !areServerProfileIdentifiersEquivalent(target.workspace.serverId, props.source.serverId)) return execute(choice);
+      || !areServerProfileIdentifiersEquivalent(target.workspace.serverId, props.source.serverId)) return execute(await resolveDestination(choice));
     const name = declaration.selection.name;
     // This is the existing local Start invocation's lifetime. Native operations
     // take over its presentation as soon as they are observed.
     setStartRequests(current => new Map(current).set(name, choice ?? observedPlacements.current.get(name)?.placement.runsOn ?? null));
     try {
-      const resolved = choice ?? await resolveStart(target, signal);
-      if (!resolved || signal?.aborted || !props.binding?.isCurrent()) return undefined;
+      const selected = choice ?? await resolveStart(target, signal);
+      if (selected === null || signal?.aborted) return undefined;
+      const resolved = await resolveDestination(selected);
+      if (!resolved || signal?.aborted) return undefined;
       setStartRequests(current => new Map(current).set(name, resolved));
       return await execute(resolved);
     } finally {
       setStartRequests(current => { const next = new Map(current); next.delete(name); return next; });
     }
-  }, [props.binding, props.source.machineId, props.source.refId, props.source.serverId, resolveStart]);
+  }, [props.source.machineId, props.source.refId, props.source.serverId, resolveStart]);
   React.useEffect(() => {
     const retirement = props.binding?.onRetire(() => setEntries(new Map()));
     return () => retirement?.dispose();
@@ -408,8 +342,6 @@ function ScopedObservationProvider(props: Readonly<{
     runtimeActionExecute: props.runtimeActionExecute }),
     [source, attach, clear, acknowledgeBinding, executeMove, pendingRequests, approvedStarts, startRequests, observePlacement, executeStart, entries, resolveStart, managedSelections, managedContinuations, selectManaged, observeManaged, props.runtimeActionExecute]);
   return <StartContext.Provider value={executeStart}><Context.Provider value={context}>
-    {props.binding ? approvalIds.map(artifactId => <ServiceStartApprovalObserver key={artifactId} artifactId={artifactId}
-      source={source} binding={props.binding!} publish={publishApproval} />) : null}
     {[...approvals].map(([serviceName, registration]) => <ServiceMoveApprovalObserver key={serviceName}
       source={props.source} serviceName={serviceName} registration={registration} />)}
     {[...managedSelections].map(([name, selection]) => <ServiceManagedMachineObserver key={name} source={props.source}
@@ -424,7 +356,7 @@ function ScopedObservationProvider(props: Readonly<{
 /** The retained Services host owns attachment lifetime; phone Back only replaces its presentation. */
 export function ProjectServicePlacementObservationProvider(props: Readonly<{
   source: ProjectServiceSource;
-  runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+  runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   children: React.ReactNode;
 }>) {
   const { binding } = useServerCredentialAccountScopeBinding(props.source.serverId);

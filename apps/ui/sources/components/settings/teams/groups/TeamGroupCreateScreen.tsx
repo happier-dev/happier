@@ -5,6 +5,7 @@ import {
     validateTeamGroupDescriptionV1,
     validateTeamGroupNameV1,
 } from '@happier-dev/protocol/teams';
+import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -13,6 +14,10 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { randomUUID } from '@/platform/randomUUID';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
+import { sealTeamGroupCreateLabels } from '@/sync/ops/teams/teamGroupLabels';
 import { createTeamGroup } from '@/sync/ops/teams/teamGroupOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -21,7 +26,17 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
-import { teamGroupDetailPath } from '../teamsRoutes';
+import { teamGroupDetailPath, teamGroupsPath } from '../teamsRoutes';
+import { teamSignInFailureAction } from '../useTeamReadFailureAction';
+
+type CreateSubmissionIdentity = Readonly<{
+    name: string;
+    description: string | null;
+    groupId: string;
+    requestKey: string;
+    sealedName: PrivateLabelStoredV1 | null;
+    sealedDescription: PrivateLabelStoredV1 | null;
+}>;
 
 const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
     context: TeamSectionContext;
@@ -32,7 +47,7 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
     const [name, setName] = React.useState('');
     const [description, setDescription] = React.useState('');
     const [submitting, setSubmitting] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     const submitInFlightRef = React.useRef(false);
     const nameInputRef = React.useRef<React.ComponentRef<typeof FieldTextInput> | null>(null);
     const descriptionInputRef = React.useRef<React.ComponentRef<typeof FieldTextInput> | null>(null);
@@ -41,12 +56,10 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
         submitInFlightRef.current = false;
     }, []);
 
-    // One retry identity per submission; a lost response must not create two
-    // Groups, and it is regenerated only when the payload changes.
-    const requestKey = React.useRef(randomUUID());
-    React.useEffect(() => {
-        requestKey.current = randomUUID();
-    }, [name, description]);
+    // One retry identity and cipher binding per exact payload. A lost response
+    // must not create two Groups, and retries cannot reseal a new ciphertext
+    // against the same server-side payload digest.
+    const submissionRef = React.useRef<CreateSubmissionIdentity | null>(null);
 
     const nameValidation = validateTeamGroupNameV1(name);
     const descriptionValidation = validateTeamGroupDescriptionV1(description);
@@ -81,17 +94,50 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
         }
         submitInFlightRef.current = true;
         setSubmitting(true);
-        setError(null);
+        setFailure(null);
+        const canonicalName = nameValidation.name;
+        const canonicalDescription = descriptionValidation.description;
+        let submission = submissionRef.current;
+        if (!submission
+            || submission.name !== canonicalName
+            || submission.description !== canonicalDescription) {
+            submission = {
+                name: canonicalName,
+                description: canonicalDescription,
+                groupId: randomUUID(),
+                requestKey: randomUUID(),
+                sealedName: null,
+                sealedDescription: null,
+            };
+            submissionRef.current = submission;
+        }
         let outcome: Awaited<ReturnType<typeof createTeamGroup>>;
         try {
+            let { sealedName, sealedDescription } = submission;
+            if (!sealedName) {
+                const sealed = await sealTeamGroupCreateLabels({
+                    client: createPrivateLabelClient(context.scope),
+                    teamId: context.address.teamId,
+                    groupId: submission.groupId,
+                    name: submission.name,
+                    description: submission.description,
+                });
+                if (!sealed) throw new Error('Group labels unavailable');
+                ({ sealedName, sealedDescription } = sealed);
+                submission = { ...submission, ...sealed };
+                submissionRef.current = submission;
+            }
             outcome = await createTeamGroup({
                 scope: context.scope,
                 address: context.address,
-                name: nameValidation.name,
-                description: descriptionValidation.description,
-                requestKey: requestKey.current,
+                groupId: submission.groupId,
+                name: sealedName,
+                description: sealedDescription,
+                requestKey: submission.requestKey,
                 onApprovalSucceeded: openCreatedGroup,
-                onApprovalFailed: () => setError(t('teams.errors.generic')),
+                onApprovalFailed: (code, typedFailure) => setFailure(typedFailure
+                    ? homeDomainFailureFromActionFailure(typedFailure, 'teams.groups.create')
+                    : { kind: 'unknown', code, retryable: false }),
             });
         } catch (cause) {
             submitInFlightRef.current = false;
@@ -103,7 +149,7 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
                 // the Group when the approval is granted.
                 context.requestApproval(cause.registration);
             } else {
-                setError(t('teams.errors.generic'));
+                setFailure({ kind: 'unknown', code: null, retryable: false });
             }
             return;
         }
@@ -113,14 +159,22 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
             openCreatedGroup(outcome.value);
             return;
         }
-        // A name collision inside this Team is the one failure worth naming
-        // precisely; the form is preserved either way.
-        setError(outcome.failure.kind === 'conflict'
-            ? t('teams.groups.nameTaken')
-            : outcome.failure.kind === 'invalid'
-                ? t('teams.errors.invalidName')
-                : teamMutationFailureLabel(outcome.failure));
+        setFailure(outcome.failure);
     }, [context, nameValidation, descriptionValidation, openCreatedGroup]);
+
+    const signInAction = failure
+        ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-group-create-refusal')
+        : undefined;
+    const recoveryAction = failure?.code === 'team_conflict'
+        ? {
+            label: t('teams.tabs.groups'),
+            testID: 'team-group-create-refusal-groups',
+            onPress: () => router.push(teamGroupsPath(context.address)),
+        }
+        : signInAction;
+    let error = failure ? teamMutationFailureLabel(failure) : null;
+    if (failure?.code === 'invalid_team_input') error = t('teams.groups.invalidDetails');
+    if (failure?.code === 'team_conflict') error = t('teams.groups.createRequestConflict');
 
     if (!context.team.capabilities.manageGroups) {
         return (
@@ -177,20 +231,26 @@ const CreateGroupForm = React.memo(function CreateGroupForm(props: Readonly<{
 
             <ItemGroup surface="none">
                 <SectionButtonRow footnote={error} footnoteTone="danger" footnoteTestID="team-group-create-error">
-                    <RoundButton
-                        testID="team-group-create-submit"
-                        size="small"
-                        title={t('teams.groups.submit')}
-                        loading={submitting}
-                        // The description is as much a reason to withhold Create as
-                        // the name: the text is preserved, the field says what is
-                        // wrong, and no request is issued that the Home would refuse.
-                        disabled={nameValidation.status !== 'ok'
-                            || descriptionValidation.status !== 'ok'
-                            || submitting
-                            || !context.canMutate}
-                        onPress={() => void submit()}
-                    />
+                    {recoveryAction ? (
+                        <RoundButton
+                            testID={recoveryAction.testID}
+                            size="small"
+                            title={recoveryAction.label}
+                            onPress={recoveryAction.onPress}
+                        />
+                    ) : (
+                        <RoundButton
+                            testID="team-group-create-submit"
+                            size="small"
+                            title={t('teams.groups.submit')}
+                            loading={submitting}
+                            disabled={nameValidation.status !== 'ok'
+                                || descriptionValidation.status !== 'ok'
+                                || submitting
+                                || !context.canMutate}
+                            onPress={() => void submit()}
+                        />
+                    )}
                 </SectionButtonRow>
             </ItemGroup>
         </>

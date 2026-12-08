@@ -16,7 +16,7 @@
 
 import { createTriageSourceSettingsSurface } from '@happier-dev/triage-sources/ui';
 
-import { BITBUCKET_PLUGIN_ID } from '../../bitbucketContracts.js';
+import { BITBUCKET_PLUGIN_ID, BITBUCKET_TRIAGE_CONTRIBUTION_ID } from '../../bitbucketContracts.js';
 import {
   BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID,
   BITBUCKET_CONNECTED_ACCOUNT_PURPOSE,
@@ -26,6 +26,7 @@ import {
 
 export const renderSurface = createTriageSourceSettingsSurface({
   pluginId: BITBUCKET_PLUGIN_ID,
+  sourceLocalId: BITBUCKET_TRIAGE_CONTRIBUTION_ID,
   listInstancesLocalActionId: BITBUCKET_TRIAGE_ACTION_IDS.listInstances,
   connectedAccountServiceLocalId: BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID,
   connectedAccountPurpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE,

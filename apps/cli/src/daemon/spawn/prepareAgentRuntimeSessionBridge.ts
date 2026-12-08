@@ -1,6 +1,8 @@
+import type { RequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
+import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { randomBytes } from 'node:crypto';
 
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol';
 import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -11,7 +13,8 @@ import type {
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { configuration } from '@/configuration';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity, resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 
 import {
   createForegroundAgentRuntimeBootstrapAuthorization,
@@ -27,6 +30,7 @@ export async function prepareForegroundAgentRuntimeBootstrapForLease(input: Read
   target: BackendTargetRefV2;
   lease: PluginRuntimeRegistryLease;
   launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+  requesterCatalogs?: RequesterLaunchCatalogDemand;
 }>) {
   const descriptor =
     await resolveRunnerAgentSessionDescriptorForLease(input);
@@ -36,6 +40,7 @@ export async function prepareForegroundAgentRuntimeBootstrapForLease(input: Read
     publicReleaseRing: configuration.publicReleaseRing,
     capability: randomBytes(32).toString('base64url'),
     descriptor,
+    requesterCatalogs: input.requesterCatalogs,
     ...(input.launch ? { launch: input.launch } : {}),
   });
 }
@@ -97,14 +102,27 @@ export async function resolveRunnerAgentSessionDescriptorForLease(
     backendId,
   ) : null;
   if (!backend) {
+    const unavailable = lease.registry.contributes.unavailableAgentPluginsByBackendId?.[input.target.backendId];
+    const pluginId = unavailable?.pluginId ?? (selected?.kind === 'agent' ? selected.identity.pluginId : null);
+    const enablement = pluginId ? lease.registry.contributes.pluginEnablementById?.[pluginId] : undefined;
+    if (pluginId && (unavailable || enablement?.enabled === false)) {
+      const code = unavailable?.code ?? enablement?.unavailableCode ?? 'plugin_disabled';
+      const message = code === 'plugin_disabled'
+        ? 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.'
+        : code === 'plugin_limited_to_other_projects'
+          ? 'This plugin is limited to other projects.' : 'Account plugin execution is unavailable.';
+      throw createPluginEnablementUnavailableError(unavailable ?? enablement!, message);
+    }
     if (isConfigured) return null;
     throw new Error(
       `Runner Agent backend '${input.target.backendId}' is unavailable in the admitted plugin registry`,
     );
   }
-  await activateAgentRuntimeContributionOnDemand(lease.registry, backend.agentId);
+  const activation = await activateAgentRuntimeContributionOnDemand(lease.registry, backend.agentId);
   const registration = lease.registry.agentRuntimesByAgentId.get(backend.agentId);
   if (!registration?.hasPrimaryRuntime) {
+    const diagnostic = activation.find(result => result.pluginId === backend.pluginId)?.diagnostics[0];
+    if (diagnostic) throw new PluginDiagnosticError(diagnostic);
     throw new Error(
       `Runner Agent runtime '${backend.pluginId ?? 'unknown'}/${backend.agentId}' was not published by activation`,
     );
@@ -144,11 +162,7 @@ export async function resolveRunnerAgentSessionDescriptorForLease(
     // corridor's descriptor carries exactly that routing id. The manifest-local
     // id is reserved for contributor factory construction; the always-qualified
     // activation/service key travels only on the runner binding.
-    agentId: resolveContributedAgentRoutingId({
-      pluginId: registration.pluginId,
-      localId: agent.identity.localId,
-      provenance: agent.provenance,
-    }),
+    agentId: agent.id,
     backendId: backend.id,
     occurrenceId: registration.occurrenceId,
     sourceCustody: registration.sourceCustody,

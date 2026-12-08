@@ -1,3 +1,7 @@
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
+import type { ScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
     AES256Encryption,
@@ -5,12 +9,13 @@ import {
     SecretBoxEncryption,
     Encryptor,
     Decryptor,
+    Base64Decryptor,
     DEFAULT_AES_BATCH_CONCURRENCY_LIMIT,
     normalizeAesBatchConcurrencyLimit,
 } from "./encryptor";
 import { encodeHex } from "@/encryption/hex";
 import { EncryptionCache } from "./encryptionCache";
-import { DataKeyOpenings } from './dataKeyOpenings';
+import { DataKeyOpeningCancelledError, DataKeyOpenings } from './dataKeyOpenings';
 import { createUiAccountKvCipher } from './accountKvCipher';
 import { mapCryptoBatchWithYield } from "./cryptoBatchYield";
 import { SessionEncryption } from "./sessionEncryption";
@@ -21,15 +26,21 @@ import { decryptBox, encryptBox } from "@/encryption/libsodium";
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1, type AutomationTriggerDefinitionBindingV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationEncryptedTriggerDefinitionEnvelopeV1Schema, type AutomationEncryptedTriggerDefinitionEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { createNativeCryptoWorker } from './nativeCryptoWorker/nativeCryptoWorker';
+import { openOtherDataKeyEnvelopeBatch } from './nativeCryptoWorker/openOtherDataKeyEnvelopeBatch';
 import {
     bytesToCryptoWorkerBase64,
     cryptoWorkerBase64ToBytes,
@@ -61,6 +72,14 @@ import {
 export type EncryptionScopeInput = Readonly<{
     accountId?: string;
     serverId?: string | null;
+    /**
+     * Names one Session for a generation capture: that Session's key replacement, rebind or
+     * removal also ends the captured scope. Openings and native work ignore it.
+     */
+    sessionId?: string;
+    dataKeyPurpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+    /** New key delivery may use only the current Account binding. */
+    currentDataKeyOnly?: boolean;
     signal?: AbortSignal;
     shouldContinue?: () => boolean;
     /** Explicit control demand must not wait for inventory envelope hydration. */
@@ -98,6 +117,9 @@ export type EncryptionGenerationScope = Readonly<{
     accountId: string;
     serverId: string | null;
     generation: number;
+    /** Present when captured for one Session (`EncryptionScopeInput.sessionId`). */
+    sessionId?: string;
+    sessionGeneration?: number;
 }>;
 
 /**
@@ -176,15 +198,31 @@ function getDataKeyFingerprint(dataKey: Uint8Array | null): string {
     return dataKey ? encodeBase64(dataKey, 'base64') : NO_KEY_FINGERPRINT;
 }
 
+async function deriveContentKeyPair(masterSecret: Uint8Array): Promise<LibsodiumKeyPair> {
+    const seed = await deriveKey(masterSecret, 'Happy EnCoder', ['content']);
+    try {
+        return sodium.crypto_box_seed_keypair(seed);
+    } finally {
+        seed.fill(0);
+    }
+}
+
+/** The legacy recovery secret's content binding, without an Encryption runtime. */
+export async function deriveContentPublicKey(masterSecret: Uint8Array): Promise<Uint8Array> {
+    const pair = await deriveContentKeyPair(masterSecret);
+    pair.privateKey.fill(0);
+    return pair.publicKey;
+}
+
+/** The original Account content key retained by recovery history. */
+export async function deriveLegacyAccountContentKey(masterSecret: Uint8Array): Promise<Uint8Array> {
+    return (await deriveContentKeyPair(masterSecret)).privateKey;
+}
+
 export class Encryption {
 
     static async create(masterSecret: Uint8Array) {
-
-        // Derive content data key to open session and machine records
-        const contentDataKey = await deriveKey(masterSecret, 'Happy EnCoder', ['content']);
-
-        // Derive content data key keypair
-        const contentKeyPair = sodium.crypto_box_seed_keypair(contentDataKey);
+        const contentKeyPair = await deriveContentKeyPair(masterSecret);
 
         // Derive anonymous ID
         const anonID = encodeHex((await deriveKey(masterSecret, 'Happy Coder', ['analytics', 'id']))).slice(0, 16).toLowerCase();
@@ -193,28 +231,38 @@ export class Encryption {
         return new Encryption(anonID, masterSecret, contentKeyPair);
     }
 
-    static async createFromContentKeyPair(params: { publicKey: Uint8Array; machineKey: Uint8Array }) {
+    static async createFromContentKeyPair(params: { publicKey: Uint8Array; machineKey: Uint8Array; contentRoot?: Uint8Array }) {
         // Best-effort: we don't have the original secret seed in dataKey mode.
         // Using machineKey as the legacy secret keeps legacy fallback deterministic while
         // ensuring content-key based encryption/decryption works.
         const fallbackKey = params.machineKey;
         const anonID = encodeHex((await deriveKey(fallbackKey, 'Happy Coder', ['analytics', 'id']))).slice(0, 16).toLowerCase();
         const contentKeyPair: LibsodiumKeyPair = { publicKey: params.publicKey, privateKey: params.machineKey };
-        return new Encryption(anonID, fallbackKey, contentKeyPair, true);
+        return new Encryption(anonID, fallbackKey, contentKeyPair, true, params.contentRoot?.slice());
     }
 
-    private readonly fallbackEncryption: Encryptor & Decryptor;
+    static createForRotatedAccount(params: Readonly<{
+        readContentRoot: () => Promise<Uint8Array>;
+        readHistory?: ScopedRecoveryHistoryReader;
+        contentKeyFingerprint?: string;
+    }>): Encryption {
+        return new Encryption('', null, null, false, undefined, params.readHistory, params.readContentRoot, params.contentKeyFingerprint);
+    }
+
+    private readonly fallbackEncryption: (Encryptor & Decryptor) | null;
     // Automation templates must be decryptable by the daemon across credential modes.
     // We always seal them with secretbox using the master secret (legacy) or machine key (dataKey).
-    private readonly automationTemplateEncryption: Encryptor & Decryptor;
-    private readonly contentKeyPair: LibsodiumKeyPair;
+    private readonly contentKeyPair: LibsodiumKeyPair | null;
     // The secret behind `fallbackEncryption`. Sessions opened without their own
     // data key are sealed with it, so it is also their input-equality material.
-    private readonly masterSecret: Uint8Array;
-    private readonly accountScopedCryptoMaterial: AccountScopedCryptoMaterial;
-    private readonly rawAccountCipher: ReturnType<typeof createUiAccountKvCipher>;
+    private readonly masterSecret: Uint8Array | null;
+    private readonly accountScopedCryptoMaterial: AccountScopedCryptoMaterial | null;
+    private readonly rawAccountCipher: ReturnType<typeof createUiAccountKvCipher> | null;
     readonly anonID: string;
-    readonly contentDataKey: Uint8Array;
+    get contentDataKey(): Uint8Array {
+        if (!this.contentKeyPair) throw new AccountEncryptionMaterialUnavailableError('The current Account has no legacy content write key');
+        return this.contentKeyPair.publicKey;
+    }
 
     // Session and machine encryption management
     private sessionEncryptions = new Map<string, SessionEncryption>();
@@ -226,9 +274,15 @@ export class Encryption {
     // The Account encryption owner retains successful pure envelope work in the
     // same scope as in-flight work. This never grants access to a row; callers
     // still admit its mode, access and current envelope before requesting a key.
-    private readonly dataKeyOpenings = new DataKeyOpenings();
-    private dataKeyOpeningRecipient: Uint8Array;
+    private readonly historicalDataKeys = new WeakSet<Uint8Array>();
+    private readonly dataKeyOpenings = new DataKeyOpenings(key => {
+        const copy = key.slice();
+        if (this.historicalDataKeys.has(key)) this.historicalDataKeys.add(copy);
+        return copy;
+    });
+    private dataKeyOpeningRecipient: Uint8Array | undefined;
     private readonly accountMaterialLifetime = new AbortController();
+    private rotatedContentRoot: Uint8Array | Promise<Uint8Array | undefined> | undefined;
     private accountMaterialCurrentness: () => boolean = () => true;
     private cache: EncryptionCache;
     private aesBatchConcurrencyLimit = DEFAULT_AES_BATCH_CONCURRENCY_LIMIT;
@@ -243,31 +297,37 @@ export class Encryption {
     private nativeCryptoWorkerServerId: string | null = null;
     private nativeCryptoWorkerGenerations = new Map<string, number>();
     private sessionEncryptionScopes = new Map<string, ResolvedEncryptionScope>();
+    // Per-Session reader generation. Kept (never deleted) so a removed-then-reinstalled
+    // Session cannot return to a generation an earlier capture still holds.
+    private sessionReaderGenerations = new Map<string, number>();
 
     private constructor(
         anonID: string,
-        masterSecret: Uint8Array,
-        contentKeyPair: LibsodiumKeyPair,
-        useDataKeyFallback = false
+        masterSecret: Uint8Array | null,
+        contentKeyPair: LibsodiumKeyPair | null,
+        private readonly useDataKeyFallback = false,
+        private readonly pairedContentRoot?: Uint8Array,
+        private readonly readRecoveryHistory?: ScopedRecoveryHistoryReader,
+        private readonly loadRotatedContentRoot?: () => Promise<Uint8Array>,
+        private readonly rotatedContentKeyFingerprint?: string,
     ) {
         this.anonID = anonID;
         this.contentKeyPair = contentKeyPair;
-        this.dataKeyOpeningRecipient = contentKeyPair.privateKey.slice();
+        this.dataKeyOpeningRecipient = contentKeyPair?.privateKey.slice();
         this.masterSecret = masterSecret;
-        this.accountScopedCryptoMaterial = useDataKeyFallback
+        this.accountScopedCryptoMaterial = !masterSecret ? null : useDataKeyFallback
             ? { type: 'dataKey', machineKey: masterSecret }
             : { type: 'legacy', secret: masterSecret };
-        this.rawAccountCipher = createUiAccountKvCipher('e2ee', this.accountScopedCryptoMaterial);
-        this.fallbackEncryption = useDataKeyFallback
+        this.rawAccountCipher = this.accountScopedCryptoMaterial
+            ? createUiAccountKvCipher('e2ee', this.accountScopedCryptoMaterial) : null;
+        this.fallbackEncryption = !masterSecret ? null : useDataKeyFallback
             ? new AES256Encryption(masterSecret, {
                 nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(),
             })
             : new SecretBoxEncryption(masterSecret, {
                 nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(),
             });
-        this.automationTemplateEncryption = new SecretBoxEncryption(masterSecret);
         this.cache = new EncryptionCache();
-        this.contentDataKey = contentKeyPair.publicKey;
     }
 
     configureAesBatchConcurrencyLimit(limit: number): void {
@@ -286,6 +346,9 @@ export class Encryption {
     /** Credential withdrawal retires existing readers and pending pure openings together. */
     retireAccountMaterial(): void {
         this.accountMaterialLifetime.abort();
+        this.pairedContentRoot?.fill(0);
+        if (this.rotatedContentRoot instanceof Uint8Array) this.rotatedContentRoot.fill(0);
+        this.rotatedContentRoot = undefined;
         this.dataKeyOpenings.clear();
         this.machineEncryptionContexts.clear();
         this.machineEncryptionOpenings.clear();
@@ -321,7 +384,7 @@ export class Encryption {
             const generation = Math.max(0, Math.trunc(Number.isFinite(params.scope.generation) ? params.scope.generation : 0));
             const key = getScopeKey(scope);
             if (generation > this.getGenerationForScope(scope)) {
-                this.dataKeyOpenings.delete(`${key}\u0000${this.getGenerationForScope(scope)}`);
+                this.dataKeyOpenings.deleteGeneration(`${key}\u0000${this.getGenerationForScope(scope)}`);
             }
             this.nativeCryptoWorkerGenerations.set(key, Math.max(this.nativeCryptoWorkerGenerations.get(key) ?? 0, generation));
         }
@@ -361,12 +424,43 @@ export class Encryption {
     }
 
     getContentPrivateKey(): Uint8Array {
+        if (!this.contentKeyPair) throw new AccountEncryptionMaterialUnavailableError('The current Account has no legacy content write key');
         return this.contentKeyPair.privateKey;
     }
 
+    openStoredAccountSettingsSecret(input: SecretStringV1): string | null {
+        if (!this.isAccountMaterialCurrent()) return null;
+        const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;
+        return this.deriveFromContentRoot(
+            contentRoot => decryptSecretValueForAccount(input, { type: 'contentRoot', contentRoot }),
+            rotatedRoot,
+        ) ?? null;
+    }
+
+    openStoredAccountSettings(ciphertext: string) {
+        if (!this.isAccountMaterialCurrent()) return null;
+        const settingsMaterial = this.accountScopedCryptoMaterial;
+        const open = (material: AccountScopedContentCryptoMaterial) => openAccountScopedBlobCiphertext({
+            kind: 'account_settings',
+            source: 'trusted_stored_field',
+            material,
+            ciphertext,
+        });
+        if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+            const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;
+            const opened = this.deriveFromContentRoot(contentRoot => open(
+                settingsMaterial ? { ...settingsMaterial, contentRoot } : { type: 'contentRoot', contentRoot },
+            ), rotatedRoot);
+            if (opened !== undefined) return opened;
+        }
+        return settingsMaterial ? open(settingsMaterial) : null;
+    }
+
     openActionOperationSnapshotRaw(ciphertext: string): unknown | null {
+        if (!this.accountScopedCryptoMaterial) return null;
         return openAccountScopedBlobCiphertext({
             kind: 'action_operation_snapshot',
+            source: 'trusted_stored_field',
             material: this.accountScopedCryptoMaterial,
             ciphertext,
         })?.value ?? null;
@@ -384,7 +478,7 @@ export class Encryption {
     }
 
     private bumpGenerationForScope(scope: ResolvedEncryptionScope): void {
-        this.dataKeyOpenings.delete(`${getScopeKey(scope)}\u0000${this.getGenerationForScope(scope)}`);
+        this.dataKeyOpenings.deleteGeneration(`${getScopeKey(scope)}\u0000${this.getGenerationForScope(scope)}`);
         this.nativeCryptoWorkerGenerations.set(getScopeKey(scope), this.getGenerationForScope(scope) + 1);
     }
 
@@ -402,7 +496,13 @@ export class Encryption {
     }
 
     getCurrentEncryptionGenerationScope(scope: EncryptionScopeInput = {}): EncryptionGenerationScope {
-        return this.getCurrentNativeCryptoWorkerScope(scope);
+        const current = this.getCurrentNativeCryptoWorkerScope(scope);
+        if (scope.sessionId === undefined) return current;
+        return {
+            ...current,
+            sessionId: scope.sessionId,
+            sessionGeneration: this.sessionReaderGenerations.get(scope.sessionId) ?? 0,
+        };
     }
 
     isCurrentNativeCryptoWorkerScope(scope: CryptoWorkerScope): boolean {
@@ -417,15 +517,20 @@ export class Encryption {
     }
 
     isCurrentEncryptionGenerationScope(scope: EncryptionGenerationScope): boolean {
-        return this.isCurrentNativeCryptoWorkerScope(scope);
+        if (!this.isCurrentNativeCryptoWorkerScope(scope)) return false;
+        return scope.sessionId === undefined
+            || (this.sessionReaderGenerations.get(scope.sessionId) ?? 0) === scope.sessionGeneration;
     }
 
-    private createNativeJsonDecryptWorkerBinding(scopeInput: EncryptionScopeInput = {}) {
+    private createNativeJsonDecryptWorkerBinding(
+        scopeInput: EncryptionScopeInput = {},
+        isReaderCurrent: () => boolean = () => true,
+    ) {
         return {
             getWorker: () => this.nativeCryptoWorker,
             getRouting: () => this.nativeCryptoWorkerRouting,
             getScope: () => this.getCurrentNativeCryptoWorkerScope(scopeInput),
-            isScopeCurrent: (scope: CryptoWorkerScope) => this.isCurrentNativeCryptoWorkerScope(scope),
+            isScopeCurrent: (scope: CryptoWorkerScope) => this.isCurrentNativeCryptoWorkerScope(scope) && isReaderCurrent(),
         };
     }
 
@@ -433,14 +538,56 @@ export class Encryption {
     // Core encryption opening
     //
 
-    async openEncryption(dataEncryptionKey: Uint8Array | null, scopeInput: EncryptionScopeInput = {}): Promise<Encryptor & Decryptor> {
+    /**
+     * `isReaderCurrent` narrows the encryptor's native work to its own reader: a Session
+     * encryptor stops when that Session's reader is replaced or removed, without moving
+     * the Account generation that every other reader shares.
+     */
+    async openEncryption(
+        dataEncryptionKey: Uint8Array | null,
+        scopeInput: EncryptionScopeInput = {},
+        isReaderCurrent?: () => boolean,
+    ): Promise<Encryptor & Decryptor> {
         if (!dataEncryptionKey) {
-            return this.fallbackEncryption;
+            if (this.fallbackEncryption) return this.fallbackEncryption;
+            // Only a scoped Session reader may use the recovery-only inner key.
+            if (!isReaderCurrent) throw new AccountEncryptionMaterialUnavailableError('This legacy content requires historical custody');
+            const readSecretbox = this.readRecoveryHistory?.readSecretbox;
+            return {
+                encrypt: async () => { throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only'); },
+                decrypt: async (data, options) => {
+                    if (data.length === 0) return [];
+                    if (!readSecretbox || options?.historicalSessionDemand !== true || !isReaderCurrent()) {
+                        return data.map(() => null);
+                    }
+                    const cancellation = mergeAbortSignals([options.signal, this.accountMaterialLifetime.signal]);
+                    try {
+                        const root = await this.readRotatedContentRoot();
+                        if (!root || cancellation.signal.aborted || !isReaderCurrent()) return data.map(() => null);
+                        const key = await readSecretbox(cancellation.signal);
+                        if (!key) return data.map(() => null);
+                        try {
+                            if (cancellation.signal.aborted || !isReaderCurrent()) return data.map(() => null);
+                            return await new SecretBoxEncryption(key).decrypt(data, { ...options, signal: cancellation.signal });
+                        } finally {
+                            key.fill(0);
+                        }
+                    } finally {
+                        cancellation.dispose();
+                    }
+                },
+            };
         }
-        return new AES256Encryption(dataEncryptionKey, {
+        const cipher = new AES256Encryption(dataEncryptionKey, {
             batchConcurrencyLimit: this.aesBatchConcurrencyLimit,
-            nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(scopeInput),
+            nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(scopeInput, isReaderCurrent),
         });
+        if (!this.historicalDataKeys.has(dataEncryptionKey)) return cipher;
+        return {
+            encrypt: async () => { throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only'); },
+            decrypt: cipher.decrypt.bind(cipher),
+            decryptBase64: cipher.decryptBase64.bind(cipher),
+        } satisfies Encryptor & Decryptor & Base64Decryptor;
     }
 
     //
@@ -464,7 +611,9 @@ export class Encryption {
             sessionId: string;
             dataKey: Uint8Array | null;
             fingerprint: string;
+            historicalReadOnly: boolean;
             encryptor: Encryptor & Decryptor;
+            reader: { current: SessionEncryption | null };
         }>> = [];
         for (const [sessionId, dataKey] of sessions) {
             if (!shouldContinue()) return null;
@@ -477,47 +626,52 @@ export class Encryption {
                 ? previousScope.accountId !== scope.accountId || previousScope.serverId !== scope.serverId
                 : false;
             // Skip only when both key and owner scope are unchanged; scope changes need a fresh native binding.
-            if (existing && existingFingerprint === fingerprint && !scopeChanged) {
+            const historicalReadOnly = dataKey ? this.historicalDataKeys.has(dataKey) : this.fallbackEncryption === null;
+            if (existing && existingFingerprint === fingerprint && !scopeChanged
+                && existing.historicalReadOnly === historicalReadOnly) {
                 continue;
             }
 
-            // Create appropriate encryptor based on data key
-            const encryptor = await this.openEncryption(dataKey, scope);
+            // The encryptor's native work lives exactly as long as the reader installed below.
+            const reader: { current: SessionEncryption | null } = { current: null };
+            const encryptor = await this.openEncryption(
+                dataKey,
+                scope,
+                () => reader.current !== null && this.sessionEncryptions.get(sessionId) === reader.current,
+            );
             if (!shouldContinue()) return null;
 
             pending.push({
                 sessionId,
                 dataKey,
                 fingerprint,
+                historicalReadOnly,
                 encryptor,
+                reader,
             });
         }
 
         // Opening may yield, so currentness is checked above before any mutation. Apply the
-        // prepared replacements synchronously after that check: a key change intentionally
-        // advances the owning generation, but must not cancel the same guarded replacement that
-        // caused the advance. The returned post-commit scope lets callers keep guarding later
-        // cache publication without mistaking this owner-authored advance for an Account switch.
+        // prepared replacements synchronously after that check. Installing, replacing or
+        // rebinding a Session key changes no Account material, so it never moves the Account
+        // generation: the replaced reader retires on its own (`SessionEncryption` currentness
+        // and its encryptor's native work), and unrelated pending work (pure data-key openings,
+        // other Sessions) keeps running. Only that Session's reader generation advances, which
+        // ends captures taken for it (`sessionId`). The returned post-commit scope lets the caller
+        // that caused the advance adopt it.
         for (const entry of pending) {
             if (scopeInput.isSessionCurrent?.(entry.sessionId) === false) continue;
             // Another initializer may have committed while this entry's encryptor was opening.
-            // Re-read the owner and key at the synchronous commit boundary so displacing that
-            // initializer invalidates the scope it actually installed, not only the pre-await view.
+            // Re-read the installed reader at the synchronous commit boundary.
             const currentExisting = this.sessionEncryptions.get(entry.sessionId);
-            const currentFingerprint = this.sessionKeyFingerprints.get(entry.sessionId);
             const currentScope = this.sessionEncryptionScopes.get(entry.sessionId);
-            const currentScopeChanged = currentScope
-                ? currentScope.accountId !== scope.accountId || currentScope.serverId !== scope.serverId
-                : false;
-            if (currentScopeChanged && currentScope) {
-                this.bumpGenerationForScope(currentScope);
+            if (currentExisting && this.sessionKeyFingerprints.get(entry.sessionId) === entry.fingerprint
+                && currentExisting.historicalReadOnly === entry.historicalReadOnly
+                && currentScope?.accountId === scope.accountId && currentScope.serverId === scope.serverId) {
+                continue;
             }
-
-            if (
-                currentExisting
-                && currentFingerprint !== entry.fingerprint
-            ) {
-                this.bumpGenerationForScope(scope);
+            if (currentExisting) {
+                this.sessionReaderGenerations.set(entry.sessionId, (this.sessionReaderGenerations.get(entry.sessionId) ?? 0) + 1);
             }
 
             // Create and cache session encryption
@@ -531,7 +685,9 @@ export class Encryption {
                 // A retired/replaced reader must not refill the shared plaintext cache
                 // when an already-running platform decrypt completes.
                 () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc,
+                entry.historicalReadOnly,
             );
+            entry.reader.current = sessionEnc;
             this.sessionEncryptions.set(entry.sessionId, sessionEnc);
             this.sessionKeyFingerprints.set(entry.sessionId, entry.fingerprint);
             this.sessionEncryptionScopes.set(entry.sessionId, scope);
@@ -544,7 +700,7 @@ export class Encryption {
                 this.cache.clearSessionCache(entry.sessionId);
             }
         }
-        return this.getCurrentEncryptionGenerationScope(scope);
+        return this.getCurrentEncryptionGenerationScope({ ...scope, sessionId: scopeInput.sessionId });
     }
 
     /**
@@ -559,24 +715,23 @@ export class Encryption {
      * Remove session encryption from memory when a Session is deleted or its key
      * stops opening.
      *
-     * Symmetric with `initializeSessions`: clearing a live reader intentionally
-     * advances the owning generation, and the post-commit scope is returned so the
-     * caller that *caused* the advance can adopt it instead of reading its own
-     * clear as another writer's Account switch. `null` means nothing was removed
-     * and no generation moved.
+     * Symmetric with `initializeSessions`: the removed reader retires on its own, only this
+     * Session's reader generation advances, and the Account generation does not move. Returns
+     * the post-commit scope for this Session so the caller that caused the advance can adopt
+     * it; `null` when no reader was removed.
      */
     removeSessionEncryption(sessionId: string): EncryptionGenerationScope | null {
         const existing = this.sessionEncryptions.get(sessionId);
         const scope = this.sessionEncryptionScopes.get(sessionId);
-        if (existing && scope) {
-            this.bumpGenerationForScope(scope);
+        if (existing) {
+            this.sessionReaderGenerations.set(sessionId, (this.sessionReaderGenerations.get(sessionId) ?? 0) + 1);
         }
         this.sessionEncryptions.delete(sessionId);
         this.sessionKeyFingerprints.delete(sessionId);
         this.sessionEncryptionScopes.delete(sessionId);
         // Also clear any cached data for this session
         this.cache.clearSessionCache(sessionId);
-        return existing && scope ? this.getCurrentEncryptionGenerationScope(scope) : null;
+        return existing && scope ? this.getCurrentEncryptionGenerationScope({ ...scope, sessionId }) : null;
     }
 
     //
@@ -697,6 +852,7 @@ export class Encryption {
             'sync.encryption.account.encryptRaw',
             { items: 1 },
             async () => {
+                if (!this.rawAccountCipher) throw new AccountEncryptionMaterialUnavailableError('Legacy Account writes are unavailable after rotation');
                 return await this.rawAccountCipher.seal(data);
             },
         );
@@ -707,9 +863,9 @@ export class Encryption {
             const opened = await syncPerformanceTelemetry.measureAsync(
                 'sync.encryption.account.decryptRaw',
                 { items: 1 },
-                async () => this.rawAccountCipher.open(encrypted),
+                async () => this.rawAccountCipher?.open(encrypted),
             );
-            return opened.value;
+            return opened?.value ?? null;
         } catch (error) {
             return null;
         }
@@ -722,6 +878,7 @@ export class Encryption {
             async () => {
                 const machineKey = this.getContentPrivateKey();
                 return sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload',
                     material: { type: 'dataKey', machineKey },
                     payload: data,
@@ -740,6 +897,7 @@ export class Encryption {
         binding: AutomationTriggerDefinitionBindingV1;
         definition: AutomationEventTriggerDefinitionStoredPayloadV1;
     }>): AutomationEncryptedTriggerDefinitionEnvelopeV1 {
+        if (!this.accountScopedCryptoMaterial) throw new AccountEncryptionMaterialUnavailableError('Legacy Account writes are unavailable after rotation');
         return AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
             sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 mode: 'e2ee',
@@ -752,29 +910,17 @@ export class Encryption {
     }
 
     async decryptAutomationTemplateRaw(encrypted: string): Promise<any | null> {
+        const material = this.accountScopedCryptoMaterial;
+        if (!material) return null;
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.decryptAutomationTemplateRaw',
             { items: 1 },
-            async () => {
-                const machineKey = this.getContentPrivateKey();
-                const opened = openAccountScopedBlobCiphertext({
-                    kind: 'automation_template_payload',
-                    material: { type: 'dataKey', machineKey },
-                    ciphertext: encrypted,
-                });
-                if (opened) return opened.value ?? null;
-
-                try {
-                    const encryptedData = decodeBase64(encrypted, 'base64');
-                    const machineDecrypted = await new SecretBoxEncryption(machineKey).decrypt([encryptedData]);
-                    if (machineDecrypted[0]) return machineDecrypted[0];
-
-                    const decrypted = await this.automationTemplateEncryption.decrypt([encryptedData]);
-                    return decrypted[0] || null;
-                } catch {
-                    return null;
-                }
-            },
+            async () => openAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload',
+                material,
+                ciphertext: encrypted,
+                source: 'trusted_stored_field',
+            })?.value ?? null,
         );
     }
 
@@ -782,14 +928,28 @@ export class Encryption {
     // Data Encryption Key decryption
     //
 
-    async decryptEncryptionKey(encrypted: string, scope?: EncryptionScopeInput) {
-        const [decrypted] = await this.decryptEncryptionKeys([encrypted], scope);
+    /** Same outcomes as `decryptEncryptionKeys`: null is a refusal, cancellation rejects. */
+    async decryptEncryptionKey(encrypted: string, scope: EncryptionScopeInput = {}) {
+        const exactSuite = scope.dataKeyPurpose && scope.workClass === 'interactive'
+            ? decodeEncryptedDataKeyEnvelopeV1Base64(encrypted)?.[0]
+            : undefined;
+        const otherPurpose = exactSuite === ENCRYPTED_DATA_KEY_OTHER_TAG ? scope.dataKeyPurpose : undefined;
+        if (exactSuite === ENCRYPTED_DATA_KEY_SELF_TAG && this.useDataKeyFallback && !this.pairedContentRoot) {
+            if (this.accountMaterialLifetime.signal.aborted || scope.signal?.aborted || scope.shouldContinue?.() === false) {
+                throw new DataKeyOpeningCancelledError();
+            }
+            throw new PairingContentRelinkRequiredError();
+        }
+        const [decrypted] = await this.borrowDataKeyOpenings([encrypted], scope, otherPurpose);
         return decrypted ?? null;
     }
 
     /** Owner material is transferable only when C40 rules out historical Account borrowing. */
     async readTransferableMachineDataKey(encrypted: string, scope?: EncryptionScopeInput): Promise<Uint8Array | null> {
-        const key = await this.decryptEncryptionKey(encrypted, scope);
+        const key = await this.decryptEncryptionKey(encrypted, {
+            ...scope, dataKeyPurpose: 'machine', workClass: 'interactive', currentDataKeyOnly: true,
+        });
+        if (!this.accountScopedCryptoMaterial) return key;
         return isMachineDataEncryptionKeyTransferableV1({ publishedDataEncryptionKey: encrypted,
             openedDataEncryptionKey: key, accountScopedMaterial: this.accountScopedCryptoMaterial }) ? key : null;
     }
@@ -798,8 +958,10 @@ export class Encryption {
     async prepareMachineContentKey(params: Readonly<{
         machineId: string;
         custodianAccountId: string;
-        /** Only predecessor rows without explicit resource mode need Account mode. */
+        /** Persisted Account mode admitted by the captured credential transport. */
         readAccountMode: () => Promise<'plain' | 'e2ee'>;
+        /** This device's custody of the Account keys; an own row's plain mode is admitted with it. */
+        accountE2eeCustody: AccountE2eeCustody;
         observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
         transition: (input: MachineContentKeyTransitionInputV1, signal?: AbortSignal) => Promise<MachineContentKeyTransitionResultV1<MachinePublishedRowV1>>;
         isCurrent: () => boolean;
@@ -809,92 +971,263 @@ export class Encryption {
         const scope = { accountId: params.custodianAccountId, signal: params.signal, shouldContinue: params.isCurrent };
         const decodeStored = async (opened: Opened, ciphertext: string): Promise<unknown> => {
             if (opened.encryptionMode === 'plain') return decodePlainMachineStoredContent(ciphertext);
-            const codec = opened.legacy ? this.fallbackEncryption : await this.openEncryption(opened.encryptionKey ?? null, scope);
+            const codec = await this.openEncryption(opened.legacy ? null : opened.encryptionKey ?? null, scope);
             const [value] = await codec.decrypt([decodeBase64(ciphertext)], { signal: params.signal });
             return value;
         };
-        return await prepareMachineContentKeyV1<Opened>({ ...params, material: this.accountScopedCryptoMaterial,
-            ...(this.accountScopedCryptoMaterial.type === 'dataKey' ? { dataKeyPublicKey: this.contentKeyPair.publicKey } : {}), randomBytes: getRandomBytes,
-            open: async row => {
-                const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey, scope) : null;
-                const resolution = resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
-                    expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? await params.readAccountMode(), viewerAccountId: params.custodianAccountId });
-                if (resolution.status === 'unavailable') throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-                const opened: Opened = resolution.status === 'plain' ? { row, encryptionMode: 'plain' }
-                    : { row, encryptionMode: 'e2ee', encryptionKey: resolution.status === 'e2ee' ? resolution.dataKey
-                        : this.accountScopedCryptoMaterial.type === 'dataKey' ? this.accountScopedCryptoMaterial.machineKey : this.accountScopedCryptoMaterial.secret,
-                        ...(resolution.status === 'legacy' ? { legacy: true } : {}) };
-                if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
-                    || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-                return opened;
-            },
-            decodeStored,
-            encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
-        });
+        const targetMode = await params.readAccountMode();
+        const accountMaterial = this.accountScopedCryptoMaterial;
+        if (!accountMaterial) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+        // The shared producer seals a current-format owner proposal from the admitted content root.
+        const contentRoot = this.deriveFromContentRoot(root => root.slice(), await this.readRotatedContentRoot());
+        const material = contentRoot ? { ...accountMaterial, contentRoot } : accountMaterial;
+        try {
+            return await prepareMachineContentKeyV1<Opened>({ ...params, targetMode, material,
+                ...(material.type === 'dataKey' ? { dataKeyPublicKey: this.contentDataKey } : {}), randomBytes: getRandomBytes,
+                open: async row => {
+                    const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey,
+                        { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;
+                    const resolution = resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
+                        expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? targetMode, viewerAccountId: params.custodianAccountId });
+                    if (resolution.status === 'unavailable') throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                    if (resolution.status === 'plain') {
+                        try {
+                            admitMachineRowPlainMode({ access: row.access, viewerAccountId: params.custodianAccountId, custody: params.accountE2eeCustody });
+                        } catch {
+                            throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                        }
+                    }
+                    const opened: Opened = resolution.status === 'plain' ? { row, encryptionMode: 'plain' }
+                        : { row, encryptionMode: 'e2ee', encryptionKey: resolution.status === 'e2ee' ? resolution.dataKey
+                            : material.type === 'dataKey' ? material.machineKey : material.secret,
+                            ...(resolution.status === 'legacy' ? { legacy: true } : {}) };
+                    if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
+                        || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                    return opened;
+                },
+                decodeStored,
+                encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
+            });
+        } finally {
+            contentRoot?.fill(0);
+        }
     }
 
+    /**
+     * Opens data-key envelopes. Three distinct outcomes: a key; `null` for a completed
+     * cryptographic refusal (this recipient cannot open it); and a rejection. A stopped
+     * opening (caller signal or currentness, generation, recipient or Account material
+     * change) rejects with `DataKeyOpeningCancelledError`, so it is never read as a
+     * refusal; any other rejection is a runtime failure.
+     */
     async decryptEncryptionKeys(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput = {}): Promise<Array<Uint8Array | null>> {
+        return await this.borrowDataKeyOpenings(encryptedValues, scopeInput);
+    }
+
+    private async borrowDataKeyOpenings(
+        encryptedValues: readonly string[],
+        scopeInput: EncryptionScopeInput,
+        otherPurpose?: EncryptionScopeInput['dataKeyPurpose'],
+    ): Promise<Array<Uint8Array | null>> {
         if (encryptedValues.length === 0) return [];
-        if (this.dataKeyOpeningRecipient.length !== this.contentKeyPair.privateKey.length
-            || !this.dataKeyOpeningRecipient.every((byte, index) => byte === this.contentKeyPair.privateKey[index])) {
+        const currentRecipient = this.contentKeyPair?.privateKey;
+        if (currentRecipient && !this.dataKeyOpeningRecipient?.every((byte, index) => byte === currentRecipient[index])) {
             this.dataKeyOpenings.clear();
-            this.dataKeyOpeningRecipient = this.contentKeyPair.privateKey.slice();
+            this.dataKeyOpeningRecipient = currentRecipient.slice();
         }
         const scope = this.getCurrentNativeCryptoWorkerScope(scopeInput);
         const recipient = this.dataKeyOpeningRecipient;
         const isScopeCurrent = () => this.isCurrentNativeCryptoWorkerScope(scope)
             && this.dataKeyOpeningRecipient === recipient
-            && recipient.every((byte, index) => byte === this.contentKeyPair.privateKey[index]);
-        const scopeKey = `${getScopeKey(scope)}\u0000${scope.generation}`;
+            && (!recipient || recipient.every((byte, index) => byte === currentRecipient?.[index]));
+        const currentDataKeyOnly = this.readRecoveryHistory !== undefined && scopeInput.currentDataKeyOnly === true;
+        const suiteScope = otherPurpose ? '\u0000other' : '';
+        const custodyScope = currentDataKeyOnly ? '\u0000current' : '';
+        const scopeKey = `${getScopeKey(scope)}\u0000${scope.generation}\u0000${scopeInput.dataKeyPurpose ?? ''}${suiteScope}${custodyScope}`;
         return await this.dataKeyOpenings.open(encryptedValues, {
             scopeKey, isScopeCurrent, signal: scopeInput.signal,
             shouldContinue: scopeInput.shouldContinue, workClass: scopeInput.workClass,
             open: (values, signal) => this.openDataKeyEnvelopes(values, {
                 ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,
-            }),
+                dataKeyPurpose: scopeInput.dataKeyPurpose, currentDataKeyOnly,
+            }, otherPurpose),
         });
     }
 
-    private async openDataKeyEnvelopes(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput): Promise<Array<Uint8Array | null>> {
+    private async openDataKeyEnvelopes(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput,
+        otherPurpose?: EncryptionScopeInput['dataKeyPurpose']): Promise<Array<Uint8Array | null>> {
         // Nothing to open. Short-circuited before routing so an empty call is not
         // recorded as a routing decision it never made.
         if (encryptedValues.length === 0) return [];
         const cancellation = mergeAbortSignals([scopeInput.signal, this.accountMaterialLifetime.signal]);
         try {
-            return await this.runDataKeyEnvelopeBatch(encryptedValues, { ...scopeInput, signal: cancellation.signal });
+            const batchScope = { ...scopeInput, signal: cancellation.signal };
+            const opened = await this.runDataKeyEnvelopeBatch(encryptedValues, batchScope, otherPurpose);
+            if (scopeInput.workClass !== 'interactive' || scopeInput.currentDataKeyOnly
+                || !this.readRecoveryHistory) return opened;
+            const pending = encryptedValues.flatMap((encoded, index) => {
+                if (opened[index]) return [];
+                const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encoded);
+                const tag = envelope?.[0];
+                if (!envelope || (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG
+                    && (tag !== ENCRYPTED_DATA_KEY_SELF_TAG || !scopeInput.dataKeyPurpose)
+                    && (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !otherPurpose))) return [];
+                return [{ envelope, index }];
+            });
+            if (pending.length === 0) return opened;
+            const root = await this.readRotatedContentRoot();
+            if (!root || cancellation.signal.aborted || scopeInput.shouldContinue?.() === false) {
+                throw new DataKeyOpeningCancelledError();
+            }
+            const history = await this.readRecoveryHistory.readContent(root, cancellation.signal);
+            if (cancellation.signal.aborted || scopeInput.shouldContinue?.() === false) {
+                history?.legacyContentKey.fill(0);
+                for (const root of history?.predecessorContentRoots ?? []) root.fill(0);
+                throw new DataKeyOpeningCancelledError();
+            }
+            if (!history) return opened;
+            try {
+                for (const { envelope, index } of pending) {
+                    if (envelope[0] !== ENCRYPTED_DATA_KEY_LEGACY_TAG) continue;
+                    opened[index] = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: history.legacyContentKey });
+                }
+                for (const [historyIndex, root] of history.predecessorContentRoots.entries()) {
+                    const remaining = pending.filter(({ index, envelope }) => !opened[index] && envelope[0] !== ENCRYPTED_DATA_KEY_LEGACY_TAG);
+                    if (remaining.length === 0) break;
+                    if (otherPurpose) {
+                        const keys = await this.runDataKeyEnvelopeBatch(remaining.map(({ index }) => encryptedValues[index]!),
+                            batchScope, otherPurpose, { root, index: historyIndex });
+                        remaining.forEach(({ index }, offset) => { opened[index] = keys[offset] ?? null; });
+                    } else if (scopeInput.dataKeyPurpose) {
+                        const wrappingKey = deriveDataKeySelfWrappingKeyV1(root, scopeInput.dataKeyPurpose);
+                        try {
+                            for (const { envelope, index } of remaining) {
+                                opened[index] = openEncryptedDataKeyEnvelopeV1({ envelope, selfWrappingKey: wrappingKey });
+                            }
+                        } finally { wrappingKey.fill(0); }
+                    }
+                }
+                for (const { index } of pending) {
+                    const key = opened[index];
+                    if (key) this.historicalDataKeys.add(key);
+                }
+                return opened;
+            } finally {
+                history.legacyContentKey.fill(0);
+                for (const root of history.predecessorContentRoots) root.fill(0);
+            }
         } finally { cancellation.dispose(); }
     }
 
-    private async runDataKeyEnvelopeBatch(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput): Promise<Array<Uint8Array | null>> {
+    /** The rotated key is admitted once by the first real content demand. */
+    private async readRotatedContentRoot(): Promise<Uint8Array | undefined> {
+        if (!this.loadRotatedContentRoot || !this.isAccountMaterialCurrent()) return undefined;
+        return await (this.rotatedContentRoot ??= this.loadRotatedContentRoot().then(root => {
+            if (this.isAccountMaterialCurrent()) {
+                this.rotatedContentRoot = root;
+                return root;
+            }
+            root.fill(0);
+            return undefined;
+        }).catch(error => {
+            this.rotatedContentRoot = undefined;
+            throw error;
+        }));
+    }
+
+    /** Borrows the read-only root for a finite operation. Only the Account owner clears it. */
+    async borrowAdmittedRotatedContentRoot(fingerprint: string): Promise<Uint8Array | undefined> {
+        if (this.rotatedContentKeyFingerprint !== fingerprint) return undefined;
+        const root = await this.readRotatedContentRoot();
+        return this.isAccountMaterialCurrent() ? root : undefined;
+    }
+
+    async readAdmittedAccountResealHistory(fingerprint: string, signal: AbortSignal) {
+        const readSelected = this.readRecoveryHistory?.readSelected;
+        if (!readSelected || signal.aborted) return null;
+        const root = await this.borrowAdmittedRotatedContentRoot(fingerprint);
+        if (!root || signal.aborted) return null;
+        const history = await readSelected(root, signal);
+        if (this.isAccountMaterialCurrent() && !signal.aborted) return history;
+        history?.legacyContentKey.fill(0);
+        history?.legacySecretboxKey?.fill(0);
+        for (const predecessor of history?.predecessorContentRoots ?? []) predecessor.fill(0);
+        return null;
+    }
+
+    private deriveFromContentRoot<T>(
+        derive: (root: Uint8Array) => T,
+        rotatedRoot?: Uint8Array,
+    ): T | undefined {
+        const admittedRoot = rotatedRoot ?? this.pairedContentRoot;
+        if (admittedRoot) return derive(admittedRoot);
+        if (this.useDataKeyFallback || !this.masterSecret) return undefined;
+        const root = deriveAccountContentRootV2(this.masterSecret);
+        try {
+            return derive(root);
+        } finally {
+            root.fill(0);
+        }
+    }
+
+    private async runDataKeyEnvelopeBatch(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput,
+        otherPurpose?: EncryptionScopeInput['dataKeyPurpose'],
+        historicalRecipient?: Readonly<{ root: Uint8Array; index: number }>): Promise<Array<Uint8Array | null>> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.decryptDataKey',
             { items: encryptedValues.length },
             async () => {
                 const routing = normalizeNativeCryptoWorkerRouting(this.nativeCryptoWorkerRouting);
+                const purpose = scopeInput.dataKeyPurpose;
+                const recipientSecretKeyOrSeed = this.contentKeyPair?.privateKey;
+                let rotatedRoot: Uint8Array | undefined;
+                if (this.loadRotatedContentRoot && !historicalRecipient) {
+                    const tag = otherPurpose ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_SELF_TAG;
+                    const size = 4 * Math.ceil(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[tag].bytes / 3);
+                    if (!purpose || !encryptedValues.some(value => value.length === size
+                        && decodeEncryptedDataKeyEnvelopeV1Base64(value)?.[0] === tag)) {
+                        return encryptedValues.map(() => null);
+                    }
+                    rotatedRoot = await this.readRotatedContentRoot();
+                    if (!rotatedRoot || scopeInput.signal?.aborted || scopeInput.shouldContinue?.() === false) {
+                        throw new DataKeyOpeningCancelledError();
+                    }
+                }
+                const selfWrappingKey = !otherPurpose && purpose
+                    ? this.deriveFromContentRoot(root => deriveDataKeySelfWrappingKeyV1(root, purpose), rotatedRoot) : undefined;
+                const otherSeed = otherPurpose ? this.deriveFromContentRoot(
+                    deriveAccountXWingSeedV1, historicalRecipient?.root ?? rotatedRoot) : undefined;
+                if (otherPurpose && !otherSeed) throw new PairingContentRelinkRequiredError();
                 // One asymmetric envelope open per item: on a cold start with a large account this is
                 // thousands of curve25519 scalar mults, so the pass releases the JS thread between
                 // chunks instead of holding it for the whole batch.
-                const referenceRun = async () => mapCryptoBatchWithYield(encryptedValues, (value) => {
-                    try {
-                        const encryptedKey = decodeBase64(value, 'base64');
+                const referenceRun = async () => {
+                    if (otherPurpose && otherSeed) {
+                        const opened = await openOtherDataKeyEnvelopeBatch(encryptedValues.map(decodeEncryptedDataKeyEnvelopeV1Base64),
+                            otherSeed, otherPurpose, scopeInput.signal);
+                        return opened.map(bytes => bytes ? bytesToCryptoWorkerBase64(bytes) : null);
+                    }
+                    return mapCryptoBatchWithYield(encryptedValues, (value) => {
+                        const envelope = cryptoWorkerBase64ToBytes(value);
+                        if (!envelope) return null;
                         const opened = openEncryptedDataKeyEnvelopeV1({
-                            envelope: encryptedKey,
-                            recipientSecretKeyOrSeed: this.contentKeyPair.privateKey,
+                            envelope, recipientSecretKeyOrSeed, selfWrappingKey,
                         });
                         return opened ? bytesToCryptoWorkerBase64(opened) : null;
-                    } catch {
-                        return null;
-                    }
-                });
+                    });
+                };
                 // No pre-gate here. `runNativeCryptoWorkerBatch` is the single owner of
                 // "does this batch reach the worker", and a copy of half its thresholds
                 // at this call site would take the JS path without the owner ever
                 // recording which branch chose it.
+                const carriedRecipient = otherSeed ?? recipientSecretKeyOrSeed;
                 const payloadBytes = estimateCryptoWorkerBatchBridgeBytes(encryptedValues).totalBridgeBytes
-                    + estimateCryptoWorkerRawBytesBridgeBytes(this.contentKeyPair.privateKey).totalBridgeBytes * encryptedValues.length;
+                    + (carriedRecipient ? estimateCryptoWorkerRawBytesBridgeBytes(carriedRecipient).totalBridgeBytes : 0)
+                    + (selfWrappingKey ? estimateCryptoWorkerRawBytesBridgeBytes(selfWrappingKey).totalBridgeBytes : 0);
                 let capturedScope: CryptoWorkerScope | null = null;
                 const result = await runNativeCryptoWorkerBatch<string | null>({
                     operation: NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
+                    opensXWing: otherPurpose !== undefined,
                     routing,
                     itemCount: encryptedValues.length,
                     payloadBytes,
@@ -905,13 +1238,17 @@ export class Encryption {
                         const serializeStartedAtMs = shouldMeasureSerialization ? nowMs() : 0;
                         let serializeMs = 0;
                         let bytesOut = 0;
-                        const recipientSecretKeyOrSeedBase64 = bytesToCryptoWorkerBase64(this.contentKeyPair.privateKey);
+                        const material = otherSeed ? {} : {
+                            ...(recipientSecretKeyOrSeed
+                                ? { recipientSecretKeyOrSeedBase64: bytesToCryptoWorkerBase64(recipientSecretKeyOrSeed) } : {}),
+                            ...(selfWrappingKey ? { selfWrappingKeyBase64: bytesToCryptoWorkerBase64(selfWrappingKey) } : {}),
+                        };
+                        const other = otherPurpose && otherSeed
+                            ? { recipientSeedBase64: bytesToCryptoWorkerBase64(otherSeed), purpose: otherPurpose }
+                            : undefined;
                         const scope = this.getCurrentNativeCryptoWorkerScope(scopeInput);
                         capturedScope = scope;
-                        const nativeItems = encryptedValues.map((envelopeBase64) => ({
-                            envelopeBase64,
-                            recipientSecretKeyOrSeedBase64,
-                        }));
+                        const nativeItems = encryptedValues.map((envelopeBase64) => ({ envelopeBase64 }));
                         serializeMs = shouldMeasureSerialization ? Math.max(0, nowMs() - serializeStartedAtMs) : 0;
                         const refreshCancellation = () =>
                             scopeInput.shouldContinue?.() === false || scopeInput.signal?.aborted === true;
@@ -920,9 +1257,11 @@ export class Encryption {
                                 return nativeItems.map(() => null);
                             }
                             const items = await runNativeCryptoWorkerQueuedBatch({
-                                owner: this.nativeCryptoWorker,
+                                owner: this,
                                 operation: NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
                                 scope,
+                                // The signed recovery history fixes the predecessor order for this Account binding.
+                                purpose: otherPurpose ? `other:${otherPurpose}:${historicalRecipient?.index ?? 'current'}` : purpose,
                                 maxBatchSize: routing.maxBatchSize,
                                 items: nativeItems,
                                 telemetry: syncPerformanceTelemetry,
@@ -941,6 +1280,8 @@ export class Encryption {
                                     const nativeResult = await this.nativeCryptoWorker.decryptDataKeyEnvelopeV1({
                                         scope,
                                         items: queuedItems,
+                                        material,
+                                        other,
                                         signal: context.signal,
                                         workClass: scopeInput.workClass,
                                         startupTimeoutMs: routing.timeoutMs,
@@ -975,9 +1316,14 @@ export class Encryption {
                     referenceRun,
                     isScopeCurrent: () => capturedScope !== null && this.isCurrentNativeCryptoWorkerScope(capturedScope),
                     signal: scopeInput.signal,
+                }).finally(() => {
+                    selfWrappingKey?.fill(0);
+                    otherSeed?.fill(0);
                 });
-                if (result.status !== 'ok') {
-                    return encryptedValues.map(() => null);
+                // A stopped batch (cancelled, stale scope, or a borrower that stopped while its
+                // dispatch returned placeholder items) opened nothing: it is not a refusal.
+                if (result.status !== 'ok' || scopeInput.shouldContinue?.() === false || scopeInput.signal?.aborted === true) {
+                    throw new DataKeyOpeningCancelledError();
                 }
                 return result.items.map((value) => {
                     if (!value) return null;
@@ -991,15 +1337,26 @@ export class Encryption {
         );
     }
 
-    async encryptEncryptionKey(key: Uint8Array): Promise<Uint8Array> {
-        return syncPerformanceTelemetry.measure(
+    async encryptEncryptionKey(key: Uint8Array, {
+        suite, purpose,
+    }: Readonly<{ suite: 'legacy' | 'self'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
+        return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.encryptDataKey',
             { items: 1 },
-            () => {
-                // Use public key for encryption (encrypt TO ourselves)
+            async () => {
+                if (suite === 'self') {
+                    const rotatedRoot = await this.readRotatedContentRoot();
+                    const envelope = this.deriveFromContentRoot(contentRoot => sealEncryptedDataKeyEnvelopeV1({
+                        suite, purpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
+                    }), rotatedRoot);
+                    if (!envelope) throw new PairingContentRelinkRequiredError();
+                    return envelope;
+                }
                 return sealEncryptedDataKeyEnvelopeV1({
+                    suite,
+                    purpose,
                     dataKey: key,
-                    recipientPublicKey: this.contentKeyPair.publicKey,
+                    recipientPublicKey: this.contentDataKey,
                     randomBytes: getRandomBytes,
                 });
             },

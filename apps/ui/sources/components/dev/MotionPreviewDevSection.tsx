@@ -1,3 +1,4 @@
+import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import * as React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -264,7 +265,7 @@ function MotionVariantsPreviewModal(props: Readonly<{ onClose: () => void }>): R
         <View style={styles.modal}>
             <View style={styles.header}>
                 <Text style={styles.headerTitle}>Motion primitives - variants</Text>
-                <Pressable onPress={props.onClose} style={styles.closeButton}>
+                <Pressable accessibilityLabel={t('common.close')} onPress={props.onClose} style={styles.closeButton}>
                     <Icon name="x" size={20} color={theme.colors.text.primary} />
                 </Pressable>
             </View>

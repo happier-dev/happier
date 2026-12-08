@@ -1,5 +1,6 @@
+import { ScmGitIdentitySchema, ScmGitIdentityResolutionSchema } from './gitIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 export { resolveScmBackendCapabilities } from './resolveScmBackendCapabilities.js';
 export { scmPathMatchesScopePath } from './pathScope.js';
@@ -20,7 +21,7 @@ import {
 } from './operationError.js';
 import { ScmRequestBaseSchema } from './requestBase.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
-import { ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
+import { ScmComparisonFileSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
 import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
 import { ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema } from './commitPublication.js';
 import { ScmRepositoryOperationKindSchema } from './operationState.js';
@@ -29,6 +30,7 @@ export { admitScmRemotePolicy, type ScmRemotePolicy } from './remotePolicy.js';
 export * from './operationOutcome.js';
 export * from './entriesHistoryV1.js';
 export * from './fileAtRevision.js';
+export * from './fileViewed.js';
 export * from './commitPublication.js';
 export * from './branches.js';
 export * from './stash.js';
@@ -40,9 +42,11 @@ export * from './diffSummaryResult.js';
 export { executeScmDiffSummaryClear } from './clearSavedResults.js';
 export * from './diffSummaryCommitPlan.js';
 export * from './repositoryProvisioning.js';
+export * from './repositoryDiscovery.js';
 export * from './repositoryClone.js';
 export * from './worktrees.js';
 export * from './fileChangesScope.js';
+export * from './workspaceWatch.js';
 import {
   ScmBranchSourceRefSchema,
   ScmRemoteManagementNameSchema,
@@ -59,6 +63,7 @@ import {
   ScmOperationStateSchema,
   ScmRepoModeSchema,
   ScmRemoteInfoSchema,
+  ScmSnapshotDetailSchema,
   ScmWorkingEntrySchema,
   ScmWorkingSnapshotSchema,
   type ScmWorkingSnapshot,
@@ -120,6 +125,7 @@ export {
   type ScmRemoteUrl,
   type ScmRemoteUrlNormalizationResult,
 } from './remoteNormalization.js';
+export { resolveScmRemoteWebLink, type ScmRemoteWebLink } from './remoteWebUrl.js';
 export {
   ScmRemoteResponseSchema,
   type ScmRemoteResponse,
@@ -176,6 +182,8 @@ export const ScmBackendDescribeRequestSchema = ScmRequestBaseSchema;
 export type ScmBackendDescribeRequest = z.infer<typeof ScmBackendDescribeRequestSchema>;
 
 export const ScmBackendDescribeResponseSchema = lazyZodSchema(() => z.object({
+  gitIdentity: z.optional(z.nullable(ScmGitIdentitySchema)),
+  gitIdentityResolution: z.optional(ScmGitIdentityResolutionSchema),
   success: z.boolean(),
   backendId: z.optional(ScmBackendIdSchema),
   repoMode: z.optional(ScmRepoModeSchema),
@@ -186,9 +194,22 @@ export const ScmBackendDescribeResponseSchema = lazyZodSchema(() => z.object({
 }));
 export type ScmBackendDescribeResponse = z.infer<typeof ScmBackendDescribeResponseSchema>;
 
+export * from './changeCounting.js';
 export const ScmStatusSnapshotRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
   includeWorktreeStatus: z.optional(z.boolean()),
   operationStateVersion: z.optional(z.literal(1)),
+  // Delivery follows consumption. Absent: the full changed-file list (Git/Review while presented).
+  // 'summary': counts and line totals only (composer, headers). 'facts': root, branch, worktrees
+  // and remotes from cheap queries, no working-copy scan (checkout pickers). See `detail` on the reply.
+  detail: z.optional(ScmSnapshotDetailSchema),
+  entriesPage: z.optional(z.strictObject({
+    limit: z.number().check(z.int(), z.positive()),
+    cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
+    path: z.optional(z.string().check(z.minLength(1))),
+  })),
+  // The `listRevision` of the full changed-file list the caller already holds. When a fresh scan
+  // delivers the same list, the reply is `{ success: true, unchanged: true }` without a snapshot.
+  knownListRevision: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ScmStatusSnapshotRequest = z.infer<typeof ScmStatusSnapshotRequestSchema>;
 
@@ -235,6 +256,8 @@ export type ScmWorktreesEnrichmentResponse = z.infer<typeof ScmWorktreesEnrichme
 
 export const ScmStatusSnapshotResponseSchema = lazyZodSchema(() => z.object({
   success: z.boolean(),
+  // Answer to `knownListRevision`: the held full list is still current, so no snapshot is sent.
+  unchanged: z.optional(z.literal(true)),
   snapshot: z.optional(ScmWorkingSnapshotSchema),
   freshness: z.optional(VcsLocalStateFreshnessSchema),
   refreshPolicy: z.optional(ProviderRefreshPolicySchema),
@@ -248,13 +271,42 @@ export type ScmStatusSnapshotTransportResponse = Omit<z.input<typeof ScmStatusSn
 
 export const ScmDiffFileRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
   path: z.string(),
+  /** Snapshot rename source, needed alongside the destination for Git rename detection. */
+  previousPath: z.optional(z.string()),
   area: z.optional(ScmDiffAreaSchema),
 }));
 export type ScmDiffFileRequest = z.infer<typeof ScmDiffFileRequestSchema>;
 
+const ScmCapturedDiffFileRequestSchema = lazyZodSchema(() => z.strictObject({
+  ...ScmRequestBaseSchema.shape, captured: z.strictObject({
+    comparisonId: z.string().check(z.regex(/^[a-f0-9]{64}$/)), source: ScmComparisonSourceSchema,
+    path: z.string().check(z.minLength(1)), sessionId: z.optional(z.string().check(z.minLength(1))),
+  }),
+}));
+const ScmLegacyDiffFileActionRequestSchema = lazyZodSchema(() => z.extend(ScmDiffFileRequestSchema, {
+  captured: z.optional(z.never()),
+  renamed: z.optional(z.never()),
+  previousPath: z.optional(z.never()),
+}));
+const ScmRenamedDiffFileActionRequestSchema = lazyZodSchema(() => z.strictObject({
+  ...ScmRequestBaseSchema.shape,
+  renamed: z.strictObject({ path: z.string(), previousPath: z.string() }),
+  area: z.optional(ScmDiffAreaSchema),
+}));
+export type ScmLiveDiffFileRequest = z.infer<typeof ScmLegacyDiffFileActionRequestSchema> | z.infer<typeof ScmRenamedDiffFileActionRequestSchema>;
+/** Named arms bound declaration inference without widening either wire contract.
+ * Missing legacy path makes old daemons refuse rather than return live worktree bytes. */
+export const ScmDiffFileActionRequestSchema: z.ZodMiniUnion<[
+  typeof ScmCapturedDiffFileRequestSchema, typeof ScmRenamedDiffFileActionRequestSchema, typeof ScmLegacyDiffFileActionRequestSchema,
+]> = lazyZodSchema(() => z.union([
+  ScmCapturedDiffFileRequestSchema, ScmRenamedDiffFileActionRequestSchema, ScmLegacyDiffFileActionRequestSchema,
+]));
+export type ScmDiffFileActionRequest = z.infer<typeof ScmDiffFileActionRequestSchema>;
+
 export const ScmDiffFileResponseSchema = lazyZodSchema(() => z.object({
   success: z.boolean(),
   diff: z.optional(z.string()),
+  capturedFile: z.optional(ScmComparisonFileSchema),
   reviewUnits: z.optional(z.array(z.strictObject({
     key: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
     hunkIndex: z.number().check(z.int(), z.nonnegative()),
@@ -662,8 +714,11 @@ export const ScmLogListRequestSchema = lazyZodSchema(() => (<T extends z.ZodMini
   range: z.optional(z.literal('incoming')),
   /** Exact pinned range, never HEAD; absent producer evidence means unsupported. */
   revisionRange: z.optional(ScmRevisionRangeV1Schema),
-})).check(z.refine(request => !request.revisionRange || (request.range === undefined && request.query === undefined),
-  'Exact revision ranges cannot be combined with another log selector')));
+  /** Resolve this selected Source ref once; the response attests the selected immutable range. */
+  revisionRangeFromRef: z.optional(z.strictObject({ baseOid: ScmCommitOidSchema, headRef: ScmBranchSourceRefSchema })),
+})).check(z.refine(request => !(request.revisionRange && request.revisionRangeFromRef)
+  && (!(request.revisionRange || request.revisionRangeFromRef) || (request.range === undefined && request.query === undefined)),
+  'Revision range selection cannot be combined with another log selector')));
 export type ScmLogListRequest = z.infer<typeof ScmLogListRequestSchema>;
 
 export const ScmLogListResponseSchema = lazyZodSchema(() => z.strictObject({
@@ -679,6 +734,7 @@ export const ScmLogListResponseSchema = lazyZodSchema(() => z.strictObject({
   /** Endpoint attestation and full-history proof are distinct from page exhaustion. */
   revisionRange: z.optional(z.strictObject({
     kind: z.literal('revisionRange'), baseOid: ScmCommitOidSchema, headOid: ScmCommitOidSchema, historyComplete: z.boolean(),
+    headRef: z.optional(ScmBranchSourceRefSchema),
     graphRelation: z.optional(z.enum(['equal', 'forward', 'diverged'])),
     totalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     nextSkip: z.optional(z.number().check(z.int(), z.minimum(0))),
@@ -1001,7 +1057,7 @@ export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {
   if (lower.includes('gpg failed to sign') || lower.includes('failed to sign the data') || lower.includes('signing failed')) {
     return SCM_OPERATION_ERROR_CODES.COMMIT_SIGNING_FAILED;
   }
-  if (lower.includes('author identity unknown') || lower.includes('committer identity unknown') || lower.includes('unable to auto-detect email address')) {
+  if (lower.includes('empty ident name') || lower.includes('empty ident email') || lower.includes('author identity unknown') || lower.includes('committer identity unknown') || lower.includes('unable to auto-detect email address')) {
     return SCM_OPERATION_ERROR_CODES.COMMIT_IDENTITY_REQUIRED;
   }
   if (lower.includes('index.lock') && (lower.includes('file exists') || lower.includes('unable to create'))) {
@@ -1030,6 +1086,7 @@ export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {
   if (
     lower.includes('authentication failed') ||
     lower.includes('permission denied') ||
+    lower.includes('the requested url returned error: 403') ||
     lower.includes('could not read username') ||
     lower.includes('terminal prompts disabled') ||
     lower.includes('support for password authentication was removed')
@@ -1071,3 +1128,6 @@ export {
   sameScmHostingRepositoryIdentity,
   type ScmHostingRepositoryIdentityV1,
 } from './hostingRepositoryIdentity.js';
+export * from './suggestions.js';
+export * from './workEvidence.js';
+export * from './pullRequestLifecycleV1.js';

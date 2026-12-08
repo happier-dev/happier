@@ -5,8 +5,11 @@ import type {
     ConnectedServicesProfileOption,
     ConnectedServicesProfileOptionsByServiceId,
 } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
+import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents';
 import { isConnectedServiceProfileOptionSelectable } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import type { ConnectedAccountPurposeTargetChoice } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { presentConnectedAccountPurposeTeamResource } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 export type ConnectedServicesAuthLabelModel = Readonly<{
     label: string;
@@ -51,6 +54,9 @@ export type ResolveConnectedServicesAuthLabelParams = Readonly<{
     formatConnectedCountLabel: (count: number) => string;
     bindingPresentation?: 'effective' | 'requested';
     teamResourceChoicesByServiceId?: Readonly<Record<string, Pick<ConnectedAccountPurposeTargetChoice, 'presentation' | 'eligibility'> | undefined>>;
+    teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
+    teamNameById?: Readonly<Record<string, string>>;
 }>;
 
 export function resolveConnectedServicesAuthWarningTranslationKey(
@@ -80,6 +86,11 @@ function resolveProfileLabel(option: ConnectedServicesProfileOption): string {
     if (providerEmail) return providerEmail;
 
     return option.profileId;
+}
+
+/** "Muse · Work", but a label that only repeats its service title ("Muse") names it once. */
+function joinServiceTitle(serviceTitle: string, label: string): string {
+    return label.toLocaleLowerCase() === serviceTitle.trim().toLocaleLowerCase() ? serviceTitle : `${serviceTitle} · ${label}`;
 }
 
 function appendWarning(
@@ -161,14 +172,17 @@ function resolveConnectedBindingState(
             option.groupId === explicitGroupId
         );
         const activeProfileId = (group?.activeProfileId ?? '').trim();
-        if (group && group.status === 'ready' && activeProfileId && connectedProfileIds.includes(activeProfileId)) {
+        if (group && resolveConnectedServiceSessionSelection({
+            serviceId, binding,
+            availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions: [group] },
+        }).status === 'valid_selection') {
             return {
                 requestedSource: 'connected',
                 requestedSelection: 'group',
                 effectiveSource: 'connected',
                 effectiveSelection: 'group',
                 groupId: explicitGroupId,
-                profileId: activeProfileId,
+                ...(!group.activeSharedSource ? { profileId: readOptionalString(binding.appliedProfileId) || activeProfileId } : {}),
             };
         }
         return {
@@ -227,8 +241,20 @@ function resolveConnectedBindingLabel(
 ): string | null {
     if (state.effectiveSource === 'team_resource'
         || (params.bindingPresentation === 'requested' && state.requestedSource === 'team_resource')) {
-        return params.teamResourceChoicesByServiceId?.[serviceId]?.presentation.accessibilityLabel
-            ?? params.resolveServiceTitle(serviceId);
+        const choice = params.teamResourceChoicesByServiceId?.[serviceId];
+        if (choice) return choice.presentation.accessibilityLabel;
+        const binding = params.bindingsByServiceId[serviceId];
+        const resource = binding?.source === 'team_resource'
+            ? params.teamCredentialResources?.find(resource => resource.id === binding.resourceId) : undefined;
+        return resource && binding?.source === 'team_resource'
+            ? presentConnectedAccountPurposeTeamResource({
+                teamResource: { teamId: resource.teamId, selection: binding },
+                teamResourceDisplayNames: params.teamCredentialDisplayNames,
+                teamResources: params.teamCredentialResources ?? [],
+                teamNameById: params.teamNameById,
+                serviceTitle: params.resolveServiceTitle(serviceId),
+            }).accessibilityLabel
+            : params.resolveServiceTitle(serviceId);
     }
     const requested = params.bindingPresentation === 'requested' && state.requestedSource === 'connected';
     if (state.effectiveSource !== 'connected' && !requested) return null;
@@ -237,14 +263,21 @@ function resolveConnectedBindingLabel(
         const group = (params.accountGroupOptionsByServiceId?.[serviceId] ?? []).find((option) =>
             option.groupId === state.groupId
         );
-        return group ? `${params.resolveServiceTitle(serviceId)} · ${group.label}`
+        const poolLabel = group ? `${params.resolveServiceTitle(serviceId)} · ${group.label}`
             : requested ? `${params.resolveServiceTitle(serviceId)} · ${state.groupId}` : null;
+        const binding = params.bindingsByServiceId[serviceId];
+        const appliedProfileId = binding?.source === 'connected' && binding.selection === 'group'
+            ? readOptionalString(binding.appliedProfileId) : '';
+        if (!poolLabel || !appliedProfileId) return poolLabel;
+        const profile = (params.profileOptionsByServiceId[serviceId] ?? [])
+            .find((option) => option.profileId === appliedProfileId);
+        return `${poolLabel} · ${profile ? resolveProfileLabel(profile) : appliedProfileId}`;
     }
 
     if ((requested ? state.requestedSelection : state.effectiveSelection) === 'profile' && state.profileId) {
         const profile = (params.profileOptionsByServiceId[serviceId] ?? [])
             .find((option) => isConnectedServiceProfileOptionSelectable(option) && option.profileId === state.profileId);
-        return profile ? `${params.resolveServiceTitle(serviceId)} · ${resolveProfileLabel(profile)}`
+        return profile ? joinServiceTitle(params.resolveServiceTitle(serviceId), resolveProfileLabel(profile))
             : requested ? `${params.resolveServiceTitle(serviceId)} · ${state.profileId}` : null;
     }
 

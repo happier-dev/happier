@@ -1,15 +1,22 @@
 import {
     defineContributionPoint,
     defineContributionProtocol,
+    type ContributionAdmittedEntry,
+    type ContributionProtocol,
+    type TargetedContributionPointRef,
 } from '@happier-dev/plugin-sdk/contributions';
 
 import {
+    CONVERSATION_CORE_PLUGIN_ID_V1,
+    CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
     CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
     CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
 } from '../bounds.js';
 import {
     ConversationProviderAutomationEventAdmitInputV1Schema,
     ConversationProviderAutomationEventAdmitResultV1Schema,
+    ConversationProviderMessageObservationSourcesInputV1Schema,
+    ConversationProviderMessageObservationSourcesResultV1Schema,
 } from './automationEvents.js';
 import {
     ConversationDeliveryInputV1Schema,
@@ -35,9 +42,13 @@ import {
 import {
     ConversationProviderSetupOutcomeV1Schema,
     ConversationProviderSetupRemediationResultV1Schema,
+    ConversationProviderWebhookRegistrationInputV1Schema,
+    ConversationProviderWebhookRegistrationResultV1Schema,
 } from './setup.js';
 import { ConversationAttachmentFetchInputV1Schema, ConversationAttachmentFetchResultV1Schema } from './attachments.js';
 import { ConversationProviderDescriptorV1Schema } from './descriptor.js';
+import { ConversationSessionStatusInputV1Schema } from './status.js';
+import { ConversationNotificationDestinationSetupInputV1Schema, ConversationNotificationDestinationSetupResultV1Schema } from './notifications.js';
 
 /**
  * The V1 provider presentation and role contract. Its arbitrary provider-local
@@ -48,11 +59,17 @@ export const ConversationProvidersContributionProtocolV1 = defineContributionPro
     version: CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
     descriptor: ConversationProviderDescriptorV1Schema,
     operations: {
+        notificationDestinationSetup: {
+            required: false,
+            input: { kind: 'protocolDefined', schema: ConversationNotificationDestinationSetupInputV1Schema },
+            resultSchema: ConversationNotificationDestinationSetupResultV1Schema,
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
+        },
         setup: {
             required: true,
             input: { kind: 'contributorDefined' },
             resultSchema: ConversationProviderSetupOutcomeV1Schema,
-            action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
         },
         /**
          * Optional, provider-owned remote remediation for a safe setup result
@@ -65,25 +82,31 @@ export const ConversationProvidersContributionProtocolV1 = defineContributionPro
             required: false,
             input: { kind: 'contributorDefined' },
             resultSchema: ConversationProviderSetupRemediationResultV1Schema,
-            action: { surfaces: ['plugin', 'ui'], dangerLevel: 'writesRemote' },
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'writesRemote' },
+        },
+        webhookRegistration: {
+            required: false,
+            input: { kind: 'protocolDefined', schema: ConversationProviderWebhookRegistrationInputV1Schema },
+            resultSchema: ConversationProviderWebhookRegistrationResultV1Schema,
+            action: { surfaces: ['plugin'], dangerLevel: 'writesRemote' },
         },
         connectionTest: {
             required: true,
             input: { kind: 'protocolDefined', schema: ConversationConnectionTestInputV1Schema },
             resultSchema: ConversationConnectionTestResultV1Schema,
-            action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
         },
         endpointResolve: {
             required: false,
             input: { kind: 'protocolDefined', schema: ConversationEndpointResolveInputV1Schema },
             resultSchema: ConversationEndpointResolveResultV1Schema,
-            action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
         },
         principalResolve: {
             required: false,
             input: { kind: 'protocolDefined', schema: ConversationPrincipalResolveInputV1Schema },
             resultSchema: ConversationPrincipalResolveResultV1Schema,
-            action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' },
+            action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe' },
         },
         observationsPoll: {
             required: false,
@@ -108,9 +131,21 @@ export const ConversationProvidersContributionProtocolV1 = defineContributionPro
             resultSchema: ConversationProviderAutomationEventAdmitResultV1Schema,
             action: { surfaces: ['plugin'], dangerLevel: 'writesRemote' },
         },
+        messageObservationSources: {
+            required: false,
+            input: { kind: 'protocolDefined', schema: ConversationProviderMessageObservationSourcesInputV1Schema },
+            resultSchema: ConversationProviderMessageObservationSourcesResultV1Schema,
+            action: { surfaces: ['plugin'], dangerLevel: 'safe' },
+        },
         messageDeliver: {
             required: true,
             input: { kind: 'protocolDefined', schema: ConversationDeliveryInputV1Schema },
+            resultSchema: ConversationDeliveryResultV1Schema,
+            action: { surfaces: ['plugin'], dangerLevel: 'writesRemote' },
+        },
+        sessionStatus: {
+            required: false,
+            input: { kind: 'protocolDefined', schema: ConversationSessionStatusInputV1Schema },
             resultSchema: ConversationDeliveryResultV1Schema,
             action: { surfaces: ['plugin'], dangerLevel: 'writesRemote' },
         },
@@ -120,6 +155,7 @@ export const ConversationProvidersContributionProtocolV1 = defineContributionPro
             resultSchema: ConversationDeliveryResultV1Schema,
             action: { surfaces: ['plugin'], dangerLevel: 'safe' },
         },
+        // Retained declaration grammar only; Channels no longer invokes this role.
         connectionStop: {
             required: false,
             input: { kind: 'protocolDefined', schema: ConversationProviderConnectionStopInputV1Schema },
@@ -134,3 +170,14 @@ export const ConversationProvidersContributionPointV1 = defineContributionPoint(
     [ConversationProvidersContributionProtocolV1],
     { maxContributionsPerContributor: 1 },
 );
+
+export type ConversationProviderContributionV1 = typeof ConversationProvidersContributionProtocolV1 extends ContributionProtocol<
+    infer Operations, infer Surfaces, infer Descriptor, infer _Id, infer _Version
+> ? ContributionAdmittedEntry<Operations, Surfaces, Descriptor, typeof CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1> : never;
+
+/** Portable equality-qualified discovery; operation authority remains host-issued. */
+export const CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1: TargetedContributionPointRef<ConversationProviderContributionV1> = Object.freeze({
+    targetPluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+    id: CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
+    protocol: Object.freeze({ id: ConversationProvidersContributionProtocolV1.id, version: ConversationProvidersContributionProtocolV1.version }),
+});

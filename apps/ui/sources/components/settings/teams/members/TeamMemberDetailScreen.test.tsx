@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -35,6 +36,7 @@ installHomeGovernanceBoundaries(harness);
 vi.doUnmock('@/sync/domains/state/storage');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { TeamMemberDetailScreen } = await import('./TeamMemberDetailScreen');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const MEMBER_GET_PATH = '/v1/teams/members/get';
@@ -78,18 +80,21 @@ function directorySource(id: string, displayName: string) {
 }
 
 async function renderDetail(serverId: string) {
-    const { TeamMemberDetailScreen } = await import('./TeamMemberDetailScreen');
     return renderScreen(
         <TeamMemberDetailScreen serverId={serverId} teamId="team-1" membershipId="membership-1" />,
     );
 }
 
-async function addHome(team: ReturnType<typeof teamSummaryFixture>): Promise<string> {
+async function addHome(
+    team: ReturnType<typeof teamSummaryFixture>,
+    options: Readonly<{ plansEnabled?: boolean }> = {},
+): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         accountId: 'account-ada',
         teamsEnabled: true,
+        ...(options.plansEnabled ? { plansEnabled: true } : {}),
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
@@ -120,6 +125,7 @@ async function waitForTestId(
 }
 
 beforeEach(async () => {
+    const { Modal } = await import('@/modal');
     resetTeamsSnapshotsForTests();
     resetTeamsDirectoryEngineForTests();
     await harness.reset();
@@ -132,10 +138,11 @@ afterEach(() => {
 });
 
 describe('TeamMemberDetailScreen management source', () => {
-    it('removes a member only after shared Action confirmation and preserves a declined removal', async () => {
+    it('confirms an explicit Ask member removal locally and preserves a declined removal', async () => {
         const serverId = await addHome(teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }),
         }));
+        await harness.requireUiApproval(serverId, 'teams.members.remove');
         harness.answer(serverId, MEMBER_GET_PATH, {
             body: teamMembershipFixture({ capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true } }),
         });
@@ -313,7 +320,7 @@ describe('TeamMemberDetailScreen management source', () => {
 });
 
 describe('TeamMemberDetailScreen current membership', () => {
-    it('refreshes the point detail for the exact Home Team AccountChange', async () => {
+    it('refreshes point detail only for its Team or an unaddressed wake', async () => {
         const serverId = await addHome(teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageMembers: true }),
         }));
@@ -336,18 +343,24 @@ describe('TeamMemberDetailScreen current membership', () => {
             }),
         });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1} = await import('@happier-dev/protocol/changes');
 
         publishHomeAccountChange('another-home', [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
         publishHomeAccountChange(serverId, ['home-governance']);
         await Promise.resolve();
         expect(harness.requestsFor(MEMBER_GET_PATH)).toHaveLength(1);
 
-        await act(async () => {
-            publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
-        });
+        for (const [label, teamIds, expected] of [
+            ['other Team', ['team-2'], 0],
+            ['exact Team', ['team-1'], 1],
+            ['gap', undefined, 1],
+        ] as const) {
+            const before = harness.requestsFor(MEMBER_GET_PATH).length;
+            await act(async () => publishHomeAccountChange(serverId,
+                label === 'gap' ? undefined : [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { teamIds }));
+            expect.soft(harness.requestsFor(MEMBER_GET_PATH).length - before, label).toBe(expected);
+        }
         await waitForTestId(screen, 'team-member-reactivate');
-        expect(harness.requestsFor(MEMBER_GET_PATH)).toHaveLength(2);
     });
 
     it('says a suspended membership is suspended at the head of the page, without also saying Active', async () => {
@@ -378,7 +391,7 @@ describe('TeamMemberDetailScreen current membership', () => {
 
         harness.answer(serverId, MEMBER_GET_PATH, { status: 503, body: { error: 'unavailable' } });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1} = await import('@happier-dev/protocol/changes');
         await act(async () => {
             publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
         });
@@ -399,7 +412,7 @@ describe('TeamMemberDetailScreen current membership', () => {
 
         harness.answer(serverId, MEMBER_GET_PATH, { status: 403, body: { error: 'forbidden' } });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1} = await import('@happier-dev/protocol/changes');
         await act(async () => {
             publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
         });
@@ -407,7 +420,7 @@ describe('TeamMemberDetailScreen current membership', () => {
         await waitForTestId(screen, 'team-member-unavailable');
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-identity');
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-retry');
-        expect(screen.getTextContent()).toContain('teams.errors.forbidden');
+        expect(screen.getTextContent()).toContain('errors.permissionDenied');
     });
 
 });
@@ -579,7 +592,21 @@ describe('TeamMemberDetailScreen role picker', () => {
 
 describe('TeamMemberDetailScreen effective Groups', () => {
     it.each([
-        { status: 403, label: 'teams.errors.forbidden' },
+        { status: 403, code: 'team_authentication_required', message: 'session.access.authenticationRequired', signIn: true },
+        { status: 503, code: 'team_authentication_unavailable', message: 'teams.credentials.externalApi.authenticationUnavailable', signIn: false },
+    ])('offers the working recovery when member details return $code', async ({ status, code, message, signIn }) => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }));
+        harness.answer(serverId, MEMBER_GET_PATH, { status, body: { error: code } });
+
+        const screen = await renderDetail(serverId);
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('team-member-unavailable'));
+        expect(screen.getTextContent()).toContain(message);
+        expect(screen.getTextContent().includes('teams.errors.signInRequiredAction')).toBe(signIn);
+        expect(screen.getTextContent()).not.toContain('teams.unavailable.retry');
+    });
+
+    it.each([
+        { status: 403, label: 'errors.permissionDenied' },
         { status: 404, label: 'teams.unavailable.updateRequired' },
     ])('explains an initial Group read refusal ($status) without offering an ineffective retry', async ({ status, label }) => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }));
@@ -663,5 +690,181 @@ describe('TeamMemberDetailScreen effective Groups', () => {
         const screen = await renderDetail(serverId);
         await waitForTestId(screen, 'team-member-groups-empty');
         expect(screen.getTextContent()).toContain('teams.members.detailGroupsEmpty');
+    });
+});
+
+describe('TeamMemberDetailScreen first frame', () => {
+    it('opens a person the roster already holds under their own header, and says "no Groups" at once for a Team that counts none', async () => {
+        const serverId = await addHome(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ viewRoster: true }),
+            counts: { members: 2, suspendedMembers: 0, groups: 0, waitingInvitations: null },
+        }));
+        // The person's own read and their Groups are held: only last-known facts can paint the first frame.
+        harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture(), respondAfter: new Promise<void>(() => {}) });
+        harness.answer(serverId, MEMBER_GROUPS_PATH, { body: { items: [], nextCursor: null }, respondAfter: new Promise<void>(() => {}) });
+        const { applyTeamMembersPage, teamMembersQueryKey } = await import('@/sync/store/teams/teamsSnapshots');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
+        applyTeamMembersPage({
+            scope: { serverId: scopeServerId, accountId: 'account-ada' },
+            address: { serverId: scopeServerId, teamId: 'team-1' },
+            queryKey: teamMembersQueryKey('all'),
+            items: [teamMembershipFixture()],
+            nextCursor: null,
+        });
+        const screen = await renderDetail(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(MEMBER_GET_PATH).length).toBeGreaterThan(0));
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids).toContain('team-member-identity');
+        expect(ids).not.toContain('team-member-loading');
+        expect(ids).toContain('team-member-groups-empty');
+        expect(ids.filter((id) => id.startsWith('team-member-groups-loading'))).toEqual([]);
+    });
+});
+
+describe('TeamMemberDetailScreen cold load onto a person', () => {
+    it.each(['team', 'person'] as const)('holds the person page header shape while the %s is read', async (held) => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+        if (held === 'team') {
+            harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture(), respondAfter: new Promise<void>(() => {}) });
+        }
+        harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture(), respondAfter: new Promise<void>(() => {}) });
+        const screen = await renderDetail(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(held === 'team' ? TEAM_GET_PATH : MEMBER_GET_PATH).length).toBeGreaterThan(0));
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        // The person's own header (their avatar's place and a pending name), never the Members sub-page header.
+        expect(ids).toContain('team-member-identity-loading');
+        expect(ids).toContain('team-member-identity-loading-avatar');
+        expect(ids).not.toContain('team-page-header');
+        expect(ids).not.toContain('team-member-header');
+    });
+});
+
+
+describe('Team member administration HTTP refusals', () => {
+    const ownerCases = [
+        { code: 'invalid_team_input', message: 'homeGovernance.invalidRead', destination: /\/team-1\/members$/u },
+        { code: 'teams_unavailable', message: 'teams.unavailable.disabled' },
+        { code: 'team_not_found', message: 'teams.errors.notFound', destination: '/settings/teams' },
+        { code: 'team_archived', message: 'teams.errors.archived', destination: /\/team-1\/settings$/u },
+        { code: 'team_forbidden', message: 'teams.errors.forbidden' },
+        { code: 'team_forbidden', details: { reason: 'legacy_home_credential' }, message: 'teams.errors.signInOutdated', destination: '/settings/account' },
+        { code: 'team_authentication_required', message: 'teams.errors.authenticationRequired', destination: '/teams/team-1/sign-in' },
+        { code: 'team_authentication_unavailable', message: 'teams.credentials.externalApi.authenticationUnavailable' },
+    ] as const;
+    const absentMember = {
+        code: 'membership_not_found', message: 'teams.members.memberUnavailable', destination: /\/team-1\/members$/u,
+    } as const;
+    const managedMember = { code: 'managed_by_directory', message: 'teams.members.managedReadOnly' } as const;
+    const lastOwner = {
+        code: 'team_owner_transfer_required', message: 'teams.members.lastOwnerBlocked', destination: /\/team-1\/members$/u,
+    } as const;
+    const operations = [
+        {
+            path: MEMBER_ROLE_SET_PATH, submit: 'team-member-role:member',
+            refusals: [...ownerCases, absentMember, lastOwner, { code: 'account_ineligible', message: 'teams.members.accountInactive' }],
+        },
+        { path: MEMBER_SUSPEND_PATH, submit: 'team-member-suspend', refusals: [...ownerCases, absentMember, managedMember, lastOwner] },
+        { path: '/v1/teams/members/reactivate', submit: 'team-member-reactivate', refusals: [...ownerCases, absentMember, managedMember] },
+        { path: MEMBER_REMOVE_PATH, submit: 'team-member-remove', refusals: [...ownerCases, managedMember, lastOwner] },
+    ] as const;
+
+    it.each(operations.flatMap(({ path, submit, refusals }) => refusals.map((refusal) => ({
+        path, submit, refusal, code: refusal.code,
+    }))))('presents $code once at $path', async ({ path, submit, refusal }) => {
+        const reactivating = path.endsWith('/reactivate');
+        const serverId = await addHome(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }),
+        }));
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({
+                role: 'owner',
+                status: reactivating ? 'suspended' : 'active',
+                capabilities: {
+                    ...NO_MEMBER_CAPABILITIES, setRole: true, assignableRoles: ['owner', 'member'],
+                    suspend: !reactivating, reactivate: reactivating, remove: true,
+                },
+            }),
+        });
+        harness.answer(serverId, path, {
+            status: teamErrorHttpStatusV1(refusal.code),
+            body: { error: refusal.code, ...('details' in refusal ? { details: refusal.details } : {}) },
+        });
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, submit);
+        await screen.pressByTestIdAsync(submit);
+        await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent().split(refusal.message)).toHaveLength(2));
+
+        const action = screen.findByTestId('team-member-refusal-action');
+        if ('destination' in refusal) {
+            expect(action).not.toBeNull();
+            await screen.pressByTestIdAsync('team-member-refusal-action');
+            const pathname = new URL(routerPush.mock.lastCall?.[0] ?? '', 'https://app.example').pathname;
+            expect(pathname).toMatch(refusal.destination);
+        } else {
+            expect(action).toBeNull();
+        }
+        expect(screen.getTextContent()).not.toContain('teams.unavailable.retry');
+        expect(harness.requestsFor(path)).toHaveLength(1);
+    });
+});
+
+describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
+    const USAGE_PATH = '/v1/teams/usage';
+    const usage = {
+        quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [
+            { metric: 'hosted_ingress_events', used: 3_900, baseLimit: 25_000, granted: 0, limit: 25_000, remaining: 21_100 },
+        ] },
+        members: [{ accountId: 'account-chloe', meters: [{ metric: 'hosted_ingress_events', reserved: 0, settled: 3_900 }] }],
+    };
+    const lifecycle = { ...NO_MEMBER_CAPABILITIES, suspend: true, remove: true };
+    const adminTeam = () => teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
+
+    it('says which roles hold a seat, this member’s own use this month, and that leaving frees the seat', async () => {
+        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        harness.answer(serverId, USAGE_PATH, { body: usage });
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-seat-usage');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.memberMeter('));
+
+        const text = screen.getTextContent();
+        expect(text).toContain('teams.billing.roleSeatDescription');
+        expect(text).toContain('teams.billing.footnoteSeat');
+        expect(text).not.toContain('teams.members.lifecycleFootnote');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(1);
+    });
+
+    it('tells a guest’s admin that removing them bills nothing, and reads no Team use for them', async () => {
+        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'guest', accountId: 'account-eva', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-seat-none');
+
+        expect(screen.getTextContent()).toContain('teams.billing.footnoteGuest');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+    });
+
+    it('keeps the page as it was on a Home that sells no plans', async () => {
+        const serverId = await addHome(adminTeam());
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
+        });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-remove');
+
+        const text = screen.getTextContent();
+        expect(text).toContain('teams.members.lifecycleFootnote');
+        expect(text).not.toContain('teams.billing.roleSeatDescription');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-seat');
+        expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
     });
 });

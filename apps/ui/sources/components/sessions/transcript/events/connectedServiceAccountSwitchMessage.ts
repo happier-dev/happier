@@ -1,12 +1,14 @@
-import type { ConnectedServiceId } from '@happier-dev/protocol';
+import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import {
     resolveConnectedServiceShortName,
     resolveQualifiedConnectedServiceRegistryDisplayName,
 } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getConnectedServiceRegistrySnapshot, resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveConnectedServiceProfileLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { presentConnectedAccountNames, type QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import type { ConnectedAccountIdentityPresenter } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { t } from '@/text';
 
 type ConnectedServiceAccountSwitchEvent = Readonly<{
@@ -51,40 +53,43 @@ function resolveSwitchServiceDisplay(serviceId: string): string {
     return resolveConnectedServiceShortName(serviceId as ConnectedServiceId, t);
 }
 
-function resolveSwitchProfileLabel(params: Readonly<{
-    serviceId: string;
-    profileId: string | null;
-    profileLabel?: string | null;
-    labelsByKey: Readonly<Record<string, string | undefined>>;
-}>): string {
-    if (params.profileId === null || params.profileId.trim().length === 0) {
-        return t('connectedServices.authChip.nativeLabel');
-    }
-    return readDisplayLabel(params.profileLabel) ?? resolveConnectedServiceProfileLabel({
-        labelsByKey: params.labelsByKey,
-        serviceId: params.serviceId,
-        profileId: params.profileId,
-    }) ?? params.profileId;
-}
-
 export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     event: ConnectedServiceAccountSwitchEvent;
     labelsByKey: Readonly<Record<string, string | undefined>> | undefined;
+    accounts?: readonly QualifiedConnectedAccountPresentationAccount[];
+    presentIdentity?: ConnectedAccountIdentityPresenter;
 }>): string {
     const labelsByKey = params.labelsByKey ?? {};
     const provider = resolveSwitchServiceDisplay(params.event.serviceId);
-    const from = resolveSwitchProfileLabel({
-        serviceId: params.event.serviceId,
-        profileId: params.event.fromProfileId,
-        profileLabel: params.event.fromProfileLabel,
-        labelsByKey,
-    });
-    const to = resolveSwitchProfileLabel({
-        serviceId: params.event.serviceId,
-        profileId: params.event.toProfileId,
-        profileLabel: params.event.toProfileLabel,
-        labelsByKey,
-    });
+    const serviceKey = resolveQualifiedConnectedAccountServiceKey(params.event.serviceId);
+    const service = serviceKey ? parseQualifiedPluginContributionKey(serviceKey) : null;
+    const accounts = service ? (params.accounts ?? []).filter(account => account.ref.service.pluginId === service.pluginId
+        && account.ref.service.localId === service.localId) : [];
+    const accountsById = new Map(accounts.map(account => [account.ref.accountId, account] as const));
+    const nameEntry = (profileId: string | null, profileLabel?: string | null) => {
+        const accountId = readDisplayLabel(profileId);
+        const account = accountId ? accountsById.get(accountId) : undefined;
+        return {
+            key: accountId ? `account:${accountId}` : 'native', serviceTitle: provider, accountId,
+            userLabel: accountId ? resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: serviceKey ?? params.event.serviceId, profileId: accountId })
+                ?? resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: params.event.serviceId, profileId: accountId })
+                : t('connectedServices.authModal.nativeAuthTitle'),
+            providerDisplayName: account?.displayName ?? readDisplayLabel(profileLabel),
+            email: account?.providerIdentity?.email,
+            providerAccountId: account?.providerIdentity?.accountId,
+            presentIdentity: params.presentIdentity,
+        };
+    };
+    const sides = [
+        nameEntry(params.event.fromProfileId, params.event.fromProfileLabel),
+        nameEntry(params.event.toProfileId, params.event.toProfileLabel),
+    ];
+    // A third account can share an endpoint's name even when the two switched names differ.
+    const names = presentConnectedAccountNames([...sides, ...accounts.map(account => nameEntry(account.ref.accountId))]);
+    const fromName = names.get(sides[0]!.key)!;
+    const toName = names.get(sides[1]!.key)!;
+    const from = fromName.inlineLabel ?? fromName.primaryLabel;
+    const to = toName.inlineLabel ?? toName.primaryLabel;
     const groupId = readDisplayLabel(params.event.groupId);
     if (groupId !== null) {
         return t('message.connectedServiceGroupAccountSwitch', {

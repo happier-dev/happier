@@ -23,13 +23,20 @@ describe('desktop glass material', () => {
         expect(host.invoke).toHaveBeenCalledWith('desktop_apply_glass_material', { enabled: true, blur: 'strong' });
     });
 
-    it('never treats refused, malformed, reduced-transparency or inactive effects as live', async () => {
+    // Owner 2026-11-11: the window's glass went fully opaque whenever it lost focus. An unfocused window keeps it.
+    it('keeps the window material live while the window is unfocused', async () => {
+        host.isDesktop.mockReturnValue(true);
+        const { readDesktopGlassState } = await import('./desktopGlassMaterial');
+        host.invoke.mockResolvedValue({ ...live, windowActive: false });
+        expect((await readDesktopGlassState()).materialLive).toBe(true);
+    });
+
+    it('never treats refused, malformed or reduced-transparency effects as live', async () => {
         host.isDesktop.mockReturnValue(true);
         const { readDesktopGlassState } = await import('./desktopGlassMaterial');
         for (const payload of [
             { ...live, materialLive: false },
             { ...live, reduceTransparency: true },
-            { ...live, windowActive: false },
             { ...live, supported: false },
             { ...live, materialLive: 'true' },
         ]) {
@@ -65,6 +72,29 @@ describe('desktop glass material', () => {
         expect(listener).toHaveBeenLastCalledWith({ ...live, materialLive: false, reduceTransparency: true });
         dispose();
         expect(unlisten).toHaveBeenCalledOnce();
+    });
+
+    it('follows the main window from a glass panel: its own event, the projected settings, and its card shape', async () => {
+        host.isDesktop.mockReturnValue(true);
+        const settings = { glassBlurEnabled: true, glassBlurIntensity: 'strong', glassTintIntensity: 30, glassSurfaceMaterials: null };
+        host.invoke.mockResolvedValue({ ...live, settings });
+        let deliver: ((value: unknown) => void) | undefined;
+        host.listen.mockImplementation(async (_name: string, listener: (value: unknown) => void) => {
+            deliver = listener;
+            return () => {};
+        });
+        const { subscribeDesktopGlassState, setDesktopGlassPanelShape } = await import('./desktopGlassMaterial');
+        const listener = vi.fn();
+        await subscribeDesktopGlassState(listener, 'capture');
+        expect(host.listen).toHaveBeenCalledWith('desktopGlass://state/capture', expect.any(Function));
+        expect(listener).toHaveBeenLastCalledWith({ ...live, settings });
+        deliver?.({ ...live, materialLive: false, settings: { ...settings, glassBlurEnabled: false } });
+        expect(listener).toHaveBeenLastCalledWith({ ...live, materialLive: false, settings: { ...settings, glassBlurEnabled: false } });
+        // A malformed projection is ignored rather than guessed at; the panel keeps its own store.
+        deliver?.({ ...live, settings: { glassBlurEnabled: 'yes' } });
+        expect(listener).toHaveBeenLastCalledWith({ ...live, settings: null });
+        await setDesktopGlassPanelShape(null);
+        expect(host.invoke).toHaveBeenLastCalledWith('desktop_set_glass_panel_shape', { radius: null });
     });
 
     it('reports whether the host opened the OS transparency settings, including failure and browser fallback', async () => {

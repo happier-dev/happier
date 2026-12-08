@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { createFeatureDecision } from '@happier-dev/protocol';
+import { createFeatureDecision } from '@happier-dev/protocol/features/decision';
 import type { VerifiedRunnerArtifactV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 
 import { renderHook } from '@/dev/testkit';
@@ -140,6 +140,29 @@ describe('Temporary computer eligibility', () => {
         }));
         expect(boundary.observedScopes).toContainEqual({ serverId: 'server-b', accountId: 'account-b' });
         await hook.unmount();
+    });
+
+    it('loads artifacts only while the docked composer needs this projection', async () => {
+        const listArtifacts = vi.fn(async () => ({ artifacts: [] }));
+        boundary.listArtifactsByEndpoint.set(profile.serverUrl, listArtifacts);
+        const hook = await renderHook(({ enabled }: { enabled: boolean }) => useTemporaryComputerAvailability({
+            serverId: profile.id,
+            accountScope: { serverId: profile.id, accountId: 'account-a' },
+            profile,
+            interactive: true,
+            enabled,
+        }), { initialProps: { enabled: false } });
+        try {
+            expect(listArtifacts).not.toHaveBeenCalled();
+            await hook.rerender({ enabled: true });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                status: 'unavailable', reason: 'artifact_unavailable',
+            }));
+            await hook.rerender({ enabled: false });
+            expect(listArtifacts).toHaveBeenCalledTimes(1);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('fails closed without reading artifacts when the Account scope belongs to another Home', async () => {

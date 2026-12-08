@@ -1,9 +1,11 @@
 import type { SpawnCapabilitiesPreviewOutputV1, SessionCapabilitiesGetOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
-import { applySessionSelectionV1, readSessionCapabilityOverrideV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { readSessionCapabilityOverrideV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { resolveSessionCapabilityItemSelected } from '@/sync/domains/capabilities/session/sessionCapabilitiesQuery';
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import type { CapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
+import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
 import { pickMostBlockingCapabilityStatus, presentCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { shortWhereItsOn, type WhereItsOnNames } from '@/components/capabilities/where/whereItsOnPresentation';
@@ -17,7 +19,10 @@ export type SessionCapabilityRowModel = Readonly<{
     line2: Readonly<{ kind: 'status'; status: CapabilityStatus }> | Readonly<{ kind: 'change'; change: 'added' | 'turned_off' }>
         | Readonly<{ kind: 'cost'; cost: CapabilityCost }> | null;
     scope: string;
-    action: Readonly<{ kind: 'fix'; status: CapabilityStatus }> | Readonly<{ kind: 'turn_on' | 'remove' | 'none' }>;
+    action: Readonly<{ kind: 'fix'; status: CapabilityStatus }> | Readonly<{ kind: 'turn_on'; state: 'inherit' | 'on' }>
+        | Readonly<{ kind: 'remove' | 'none' }>;
+    mixedLabel?: string;
+    removalState?: 'off';
     dimmed: boolean; readOnlyReason: 'viewer' | 'new_sessions_only' | 'masked' | 'native_disable_unsupported' | null;
 }>;
 /**
@@ -43,11 +48,19 @@ export type SessionCapabilitiesModel = Readonly<{
 export type SessionCapabilitiesModelInput = Readonly<{
     view: SessionCapabilitiesViewInput | null; state: SessionCapabilitiesModel['state'];
     selection?: SessionCapabilitySelectionV1; context?: ReachContextV1;
+    /** Several Sessions edited at once: an item that differs between them reads "On in 2 of 6 sessions". */
+    bulk?: Readonly<{
+        selections: readonly SessionCapabilitySelectionV1[];
+        policyPreviews?: readonly SessionCapabilitiesViewInput[];
+        sharedNativeSource?: boolean;
+    }>;
     skillPlan?: SessionSkillPlanV1 | null;
     mcpStatus(serverId: string): readonly CapabilityStatus[];
     skillStatus(skillId: string): readonly CapabilityStatus[];
     /** Null means the catalog has no known value yet, rather than a known empty rules list. */
     rules(kind: 'skill' | 'mcp_server', id: string): ReachRulesV1 | null;
+    /** Plugin Account intent. Undefined means its project scope is still unknown. */
+    mcpProjectScope?: (serverId: string) => PluginProjectScopeV1 | null | undefined;
     cost?: (kind: 'skill' | 'mcp_server', id: string) => CapabilityCost | null;
     names: WhereItsOnNames; readOnly: boolean;
     nativeSkills?: Readonly<{ items: readonly Readonly<{ name: string; path: string }>[]; canDisable: boolean; machineName: string; agentName: string;
@@ -63,24 +76,108 @@ function formatTokenCount(value: number): string {
     return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value).toLowerCase();
 }
 
+export type SessionCapabilitiesChipSummary = Readonly<{
+    chipLabel: string;
+    counts: Readonly<{ skills: number; mcp: number }>;
+    attention: boolean;
+    applyNotice: SessionCapabilityApplyNotice | null;
+    state: SessionCapabilitiesModel['state'];
+}>;
+
+/**
+ * Scalar chip summary for the always-mounted closed composer chip: counts, attention bit, and apply line
+ * using the exact same selection and notice owners as `buildSessionCapabilitiesModel`, without building
+ * groups, rows, sorting, scope words, or add items.
+ */
+export function buildSessionCapabilitiesChipSummary(input: SessionCapabilitiesModelInput): SessionCapabilitiesChipSummary {
+    let skillCount = 0;
+    let mcpCount = 0;
+    let attention = false;
+    const plan = input.skillPlan ?? input.view?.skills.plan;
+    if (input.view) {
+        for (const item of input.view.skills.items) {
+            const override = input.selection
+                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+                : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
+            const selected = input.selection
+                ? resolveSessionCapabilityItemSelected(item, override, true)
+                : item.selected;
+            if (selected) skillCount += 1;
+            if (!attention && (selected || override === 'off')) {
+                const masked = plan?.items.some(fact => fact.skillId === item.id && fact.state === 'masked_by_native') === true;
+                const statuses = input.skillStatus(item.id);
+                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row')
+                    ?? (masked ? { kind: 'masked' as const, ...(input.machineName ? { machineName: input.machineName } : {}) } : null);
+                if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
+            }
+        }
+        for (const item of input.view.mcp.items) {
+            const override = input.selection
+                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+                : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
+            const selected = input.selection
+                ? resolveSessionCapabilityItemSelected(item, override, input.selection.mcp?.managedServersEnabled !== false)
+                : item.selected;
+            if (selected) mcpCount += 1;
+            if (!attention && (selected || override === 'off')) {
+                const statuses = input.mcpStatus(item.id);
+                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row');
+                if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
+            }
+        }
+    }
+    const pendingApply = input.applyState?.pendingApply ?? (input.view && 'pendingApply' in input.view ? input.view.pendingApply : { mcp: false, skills: false });
+    const timing = input.applyState?.applyTiming ?? input.view?.applyTiming ?? null;
+    const applyTiming = timing && input.change?.kind === 'native_skill'
+        ? { ...timing, skills: input.nativeSkills?.applyTiming ?? timing.mcp } : timing;
+    const applyNotice = sessionCapabilityApplyNotice({
+        pendingApply,
+        applyTiming,
+        change: input.change ?? null,
+        machineOnline: input.machineOnline === undefined ? true : input.machineOnline,
+        machineName: input.machineName ?? '',
+        turnSettled: input.turnSettled === true,
+    });
+    return {
+        chipLabel: t('capabilities.session.counts', { skills: skillCount, mcp: mcpCount }),
+        counts: { skills: skillCount, mcp: mcpCount },
+        attention,
+        applyNotice,
+        state: input.state,
+    };
+}
+
 /** Presentation only. Reach, optimistic overrides, statuses and apply timing retain their existing owners. */
 export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInput): SessionCapabilitiesModel {
     const skills: SessionCapabilityRowModel[] = [], mcp: SessionCapabilityRowModel[] = [], addItems: SessionCapabilityAddItem[] = [];
     let attention = false, skillCount = 0, mcpCount = 0, perTurn = 0, costKnown = input.view !== null;
     const plan = input.skillPlan ?? input.view?.skills.plan;
+    const policyItems = new Map<SessionCapabilitiesViewInput, ReadonlyMap<string, SessionCapabilitiesViewInput['skills']['items'][number] | SessionCapabilitiesViewInput['mcp']['items'][number]>>();
+    for (const policy of input.bulk?.policyPreviews ?? []) {
+        if (!policyItems.has(policy)) policyItems.set(policy, new Map([...policy.skills.items, ...policy.mcp.items].map(item => [`${item.kind}:${item.id}`, item])));
+    }
     for (const item of [...input.view?.skills.items ?? [], ...input.view?.mcp.items ?? []]) {
         const rules = input.rules(item.kind, item.id);
         const override = input.selection ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
             : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
         // The Machine preview owns reach (including its normalized workspace). Both
         // chip and sheet overlay the same optimistic Session selection on that fact.
-        const selected = input.selection ? applySessionSelectionV1({ reach: { enabled: item.selected, decidedBy: item.decidedBy },
-            selectable: item.selectable, forceIncluded: override === 'on', forceExcluded: override === 'off',
-            managedEnabled: item.kind !== 'mcp_server' || input.selection.mcp?.managedServersEnabled !== false }).selected : item.selected;
+        const selected = input.selection ? resolveSessionCapabilityItemSelected(item, override,
+            item.kind !== 'mcp_server' || input.selection.mcp?.managedServersEnabled !== false) : item.selected;
+        const itemKey = `${item.kind}:${item.id}`;
+        const onIn = input.bulk?.selections.reduce((count, selection, index) => {
+            const policy = input.bulk?.policyPreviews?.[index];
+            const policyItem = (policy && policyItems.get(policy)?.get(itemKey)) ?? item;
+            return count + Number(resolveSessionCapabilityItemSelected(policyItem,
+                readSessionCapabilityOverrideV1(selection, item.kind, item.id),
+                item.kind !== 'mcp_server' || selection.mcp?.managedServersEnabled !== false));
+        }, 0);
+        const mixed = onIn !== undefined && onIn > 0 && onIn < input.bulk!.selections.length;
         const timing = input.view?.applyTiming[item.kind === 'mcp_server' ? 'mcp' : 'skills'];
         const masked = item.kind === 'skill' && plan?.items.some(fact => fact.skillId === item.id && fact.state === 'masked_by_native') === true;
-        const readOnlyReason = input.readOnly ? 'viewer' : masked ? 'masked' : timing?.t === 'new_sessions_only' ? 'new_sessions_only' : null;
-        if (!selected && override !== 'off') {
+        const readOnlyReason = input.readOnly || (input.bulk?.policyPreviews && !item.selectable) ? 'viewer'
+            : masked ? 'masked' : timing?.t === 'new_sessions_only' ? 'new_sessions_only' : null;
+        if (!mixed && !selected && override !== 'off') {
             addItems.push({ kind: item.kind, id: item.id, title: item.title ?? item.name,
                 readOnlyReason: !item.selectable ? 'viewer' : readOnlyReason });
             continue;
@@ -97,15 +194,38 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
         const change = override === 'on' ? 'added' : override === 'off' ? 'turned_off' : null;
         const decidedBy = item.decidedBy;
         const decidingRule = decidedBy ? rules?.find(rule => rule.id === decidedBy.ruleId) : null;
-        const row: SessionCapabilityRowModel = { key: `${item.kind}:${item.id}`, id: item.id, kind: item.kind, title: item.title ?? item.name,
+        let scopeLabel = '';
+        if (override === 'on') {
+            scopeLabel = t('capabilities.session.thisSession');
+        } else if (rules !== null && (!decidedBy || decidingRule)) {
+            if (item.kind === 'mcp_server' && item.source === 'plugin' && decidingRule?.target.t === 'allMachines'
+                && decidingRule.enabled && decidingRule.agentId === undefined) {
+                // An Everywhere binding applies only where the plugin itself is admitted.
+                const projectScope = input.mcpProjectScope?.(item.id);
+                if (projectScope) {
+                    scopeLabel = t('settingsPlugins.surfaces.projectScopeOnly', {
+                        projects: projectScope.projectKeys.map(input.names.projectName).join(', '),
+                    });
+                } else if (projectScope === null) {
+                    scopeLabel = shortWhereItsOn([decidingRule], input.names);
+                }
+            } else {
+                scopeLabel = shortWhereItsOn(decidingRule ? [decidingRule] : [], input.names);
+            }
+        }
+        const row: SessionCapabilityRowModel = { key: itemKey, id: item.id, kind: item.kind, title: item.title ?? item.name,
             mark: item.kind === 'mcp_server' ? { mcpServerId: item.id } : 'none',
             line2: status ? { kind: 'status', status } : change ? { kind: 'change', change } : cost ? { kind: 'cost', cost } : null,
-            scope: override === 'on' ? t('capabilities.session.thisSession') : rules === null || (decidedBy && !decidingRule) ? ''
-                : shortWhereItsOn(decidingRule ? [decidingRule] : [], input.names),
+            scope: scopeLabel,
             // An item's own fix (Sign in, Add key) is an Account action, so a row read-only for this session keeps it.
             action: readOnlyReason !== 'viewer' && status?.fix ? { kind: 'fix', status } : readOnlyReason ? { kind: 'none' }
-                : selected ? { kind: 'remove' } : { kind: 'turn_on' },
-            dimmed: !selected, readOnlyReason };
+                : !mixed && selected ? { kind: 'remove' } : { kind: 'turn_on',
+                    // Clear a removal only when the Machine's deciding rule gives ON.
+                    // An OFF/no-rule baseline needs a Session include to actually turn on.
+                    state: !input.bulk && (decidingRule?.enabled ?? item.reason === 'rule_on') ? 'inherit' : 'on' },
+            ...(mixed && input.bulk ? { mixedLabel: t('session.participants.bulk.onInSessions', { count: onIn ?? 0, total: input.bulk.selections.length }) } : {}),
+            ...(input.bulk && (mixed || selected) ? { removalState: 'off' as const } : {}),
+            dimmed: !mixed && !selected, readOnlyReason };
         (item.kind === 'skill' ? skills : mcp).push(row);
     }
     const order = (left: SessionCapabilityRowModel, right: SessionCapabilityRowModel) => {
@@ -115,12 +235,18 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
     skills.sort(order); mcp.sort(order); addItems.sort((a, b) => a.title.localeCompare(b.title));
     const nativeRows = input.nativeSkills?.items.map((item): SessionCapabilityRowModel => {
         const off = input.selection?.skills?.excludeNativeSkillNames.includes(item.name) === true;
+        const onIn = input.bulk?.selections.filter(selection =>
+            readSessionCapabilityOverrideV1(selection, 'native_skill', item.name) !== 'off').length ?? 0;
+        const mixed = input.bulk?.selections.some(selection =>
+            (readSessionCapabilityOverrideV1(selection, 'native_skill', item.name) === 'off') !== off) ?? false;
         const readOnlyReason = input.readOnly ? 'viewer' : input.nativeSkills!.applyTiming.t === 'new_sessions_only' ? 'new_sessions_only'
             : !input.nativeSkills!.canDisable ? 'native_disable_unsupported' : null;
         return { key: `native_skill:${item.name}`, id: item.name, kind: 'native_skill', title: item.name, mark: 'none',
             line2: off ? { kind: 'change', change: 'turned_off' } : null, scope: input.nativeSkills!.machineName,
-            dimmed: off, readOnlyReason,
-            action: readOnlyReason ? { kind: 'none' } : { kind: off ? 'turn_on' : 'remove' } };
+            ...(mixed && input.bulk ? { mixedLabel: t('session.participants.bulk.onInSessions', { count: onIn, total: input.bulk.selections.length }),
+                removalState: 'off' as const } : {}),
+            dimmed: !mixed && off, readOnlyReason,
+            action: readOnlyReason ? { kind: 'none' } : mixed || off ? { kind: 'turn_on', state: 'inherit' } : { kind: 'remove' } };
     });
     const pendingApply = input.applyState?.pendingApply ?? (input.view && 'pendingApply' in input.view ? input.view.pendingApply : { mcp: false, skills: false });
     const timing = input.applyState?.applyTiming ?? input.view?.applyTiming ?? null;

@@ -14,28 +14,40 @@ import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+import { formatPriceUnit } from '@/components/ui/presentation/providerCostPresentation';
 import {
   countryFlag,
   managedImageLabel,
   type ManagedImageOption,
   type ManagedLocationOption,
+  type ManagedNetworkOption,
   type ManagedSizeOption,
 } from './managedMachineDisplay';
 
 /**
- * The configurator's three kinds of choice (plan 51 §8): size is a comparison, so it is a table; the
+ * The configurator's three kinds of choice: size compares specifications and rates; the
  * system is something you can see, so it is a card; a place is a short list of named regions.
  */
 
 const keyOfSize = (size: ManagedSizeOption) => size.id;
 const NOOP_OPEN = () => undefined;
+const NUMBER_COLUMN_MIN_WIDTH_PX = 64;
+/** Size names are short codes ("cpx31", "Medium"): the rate columns keep the room a sentence title would take (lab m-config/A). */
+const SIZE_TITLE_MIN_WIDTH_PX = 120;
+/**
+ * The rates outrank the single choice's reason column (Collection's `reason` slot, priority 5): where both don't
+ * fit beside the receipt, the comparison keeps its prices; an unavailable size stays unselectable and names its
+ * reason to assistive technology.
+ */
+const RATE_COLUMN_PRIORITY = 6;
 
-/** The size comparison: the public Collection table with one radio column and tabular numbers. */
+/** Specifications stay together as the last comparison column to yield to the narrow list. */
 export const ManagedSizeTable = React.memo(function ManagedSizeTable(
   props: Readonly<{
     sizes: readonly ManagedSizeOption[];
@@ -62,36 +74,21 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
     props.headroomTitle !== undefined &&
     props.sizes.some((size) => size.headroom !== undefined);
   const anatomy = React.useMemo((): CollectionAnatomy<ManagedSizeOption> => {
-    const fields: CollectionField<ManagedSizeOption>[] = [
-      numberField(
-        'cpu',
-        t('managedMachines.config.columns.cpu'),
-        (size) => size.cpu,
-        4,
-      ),
-      numberField(
-        'memory',
-        t('managedMachines.config.columns.memory'),
-        (size) => size.memory,
-        3,
-      ),
-    ];
-    // Disk stays a column wherever the table has room; the table's own priorities drop it, not a device label.
-    fields.push(
-      numberField(
-        'disk',
-        t('managedMachines.config.columns.disk'),
-        (size) => size.disk,
-        2,
-      ),
-    );
+    const fields: CollectionField<ManagedSizeOption>[] = [numberField(
+      'spec',
+      [t('managedMachines.config.columns.cpu'), t('managedMachines.config.columns.memory'), t('managedMachines.config.columns.disk')].join(' · '),
+      size => sizeByline(size, true),
+      // A rate or refusal alone cannot replace the machine's resource facts (CLOUD40).
+      Number.POSITIVE_INFINITY,
+      3 * NUMBER_COLUMN_MIN_WIDTH_PX,
+    )];
     if (hasHourly)
       fields.push(
         numberField(
           'hourly',
           t('managedMachines.config.columns.perHour'),
           (size) => size.hourly ?? t('common.unknown'),
-          5,
+          RATE_COLUMN_PRIORITY + 1,
         ),
       );
     if (hasMonthly)
@@ -100,7 +97,7 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
           'monthly',
           t('managedMachines.config.columns.perMonth'),
           (size) => size.monthly ?? t('common.unknown'),
-          1,
+          RATE_COLUMN_PRIORITY,
         ),
       );
     if (hasHeadroom)
@@ -116,12 +113,15 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
     return {
       glyph: () => null,
       title: (size) => size.name,
+      // Specifications never compete with the rate or refusal columns for visibility.
+      byline: size => sizeByline(size),
       fields,
       accessibilityLabel: (size) =>
-        [size.name, size.spec, size.hourly, size.unavailableReason]
+        [size.name, sizeByline(size), size.unavailableReason, size.warning]
           .filter(Boolean)
           .join(', '),
       testID: (size) => `${props.testID}:${size.id}`,
+      titleMinWidth: SIZE_TITLE_MIN_WIDTH_PX,
       columnTitles: { title: t('managedMachines.config.columns.size') },
     };
   }, [
@@ -139,8 +139,8 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
         onValueChange: props.onChange,
         isItemSelectable: (size: ManagedSizeOption) =>
           size.selectable ?? size.unavailableReason === undefined,
-        unavailableReason: (size: ManagedSizeOption) =>
-          size.unavailableReason ?? null,
+        // The memory advice is one line under the table, not repeated on each low row.
+        unavailableReason: (size: ManagedSizeOption) => size.unavailableReason ?? null,
       },
     }),
     [props.onChange, props.value],
@@ -151,6 +151,10 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
     props.compact && props.headroomTitle !== undefined
       ? props.sizes.find((size) => size.id === props.value)?.headroom
       : undefined;
+  // One advice for the table: the chosen size's, or, before a choice, the advice the low sizes share.
+  const chosen = props.sizes.find((size) => size.id === props.value);
+  const memoryWarning = chosen ? chosen.warning
+    : props.sizes.find((size) => size.warning !== undefined)?.warning;
   return (
     <>
       <CoreCollectionScope>
@@ -178,16 +182,31 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
           rightElement={<TabularCell text={selectedHeadroom} />}
         />
       ) : null}
+      {memoryWarning ? (
+        <SurfaceStateCard kind="warning" size="line" title={memoryWarning} testID={`${props.testID}:memory-warning`} />
+      ) : null}
     </>
   );
 });
+
+function sizeByline(size: ManagedSizeOption, fieldColumns = false): string {
+  const cores = Number(size.cpu);
+  return [
+    size.cpu === '' ? null : Number.isFinite(cores) ? t('managedMachines.receipt.cores', { count: cores }) : size.cpu,
+    size.memory,
+    size.disk,
+    fieldColumns || size.hourly === undefined ? null : `${size.hourly} ${formatPriceUnit('hour')}`,
+  ]
+    .filter((part) => part !== null && part !== '')
+    .join(' · ');
+}
 
 function numberField(
   key: string,
   title: string,
   read: (size: ManagedSizeOption) => string,
   priority: number,
-  minWidth = 64,
+  minWidth = NUMBER_COLUMN_MIN_WIDTH_PX,
 ): CollectionField<ManagedSizeOption> {
   return {
     key,
@@ -317,6 +336,50 @@ export const ManagedLocationGroup = React.memo(function ManagedLocationGroup(
 
 /** A city and its country on one line each; narrower than this, a region takes the full row. */
 const LOCATION_TILE_MIN_WIDTH_PX = 200;
+
+/** The provider's networking variants as short named cells of one sheet, side by side where there is room. */
+export const ManagedNetworkGroup = React.memo(function ManagedNetworkGroup(
+  props: Readonly<{
+    title: string;
+    description?: string;
+    networks: readonly ManagedNetworkOption[];
+    value: string | null;
+    onChange: (id: string) => void;
+    testID: string;
+  }>,
+) {
+  const options = React.useMemo(
+    () =>
+      props.networks.map((network) => ({
+        id: network.id,
+        title: network.name,
+        subtitle: network.unavailableReason,
+        disabled: !(network.selectable ?? network.unavailableReason === undefined),
+      })),
+    [props.networks],
+  );
+  return (
+    <ItemGroup title={props.title} description={props.description}>
+      <SelectionTiles<string>
+        surface="sheet"
+        density="compact"
+        maximumColumns={3}
+        minimumTileWidth={NETWORK_TILE_MIN_WIDTH_PX}
+        subtitleLines={1}
+        accessibilityLabel={props.title}
+        testIdPrefix={props.testID}
+        options={options}
+        value={props.value}
+        onChange={(next) => {
+          if (next) props.onChange(next);
+        }}
+      />
+    </ItemGroup>
+  );
+});
+
+/** A short name such as "IPv4 and IPv6" fits three across; narrower than this, a variant takes the full row. */
+const NETWORK_TILE_MIN_WIDTH_PX = 150;
 
 const styles = StyleSheet.create((theme) => ({
   tabular: {

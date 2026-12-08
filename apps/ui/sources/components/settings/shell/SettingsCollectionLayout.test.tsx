@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +15,9 @@ installSettingsViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
-            useWindowDimensions: () => ({ width: windowState.width, height: windowState.height, scale: 1, fontScale: windowState.fontScale }),
+            Dimensions: {
+                get: () => ({ width: windowState.width, height: windowState.height, scale: 1, fontScale: windowState.fontScale }),
+            },
         });
     },
     router: async () => {
@@ -24,9 +26,9 @@ installSettingsViewCommonModuleMocks({
     },
 });
 
+const { HorizontalSafeAreaProvider } = await import('@/components/navigation/safeArea/HorizontalSafeArea');
 const { SettingsCollectionLayout } = await import('./SettingsCollectionLayout');
 const { SettingsFloatingControlsHost } = await import('./SettingsModalFloatingControls');
-const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { COLLECTION_RAIL_MIN_WIDTH_PX, useHappierCollectionLayout } = await import('@happier-dev/plugin-ui/presentation');
 const { HAPPIER_COLLECTION_RAIL_WIDTH_PX } = await import('@happier-dev/plugin-ui/advanced');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -76,11 +78,61 @@ function currentMode(screen: Awaited<ReturnType<typeof renderCollection>>): unkn
 }
 
 describe('SettingsCollectionLayout', () => {
+    it.each(['band', 'wallpaper'] as const)('inherits the page reading coat over a %s without hiding it behind collection paint', async (atmosphereBehind) => {
+        const { GlassSurface } = await import('@/components/ui/glass/GlassSurface');
+        const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('@/components/ui/glass/useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
+        const scene = (backing: 'band' | 'wallpaper' | 'none') => <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('everywhere') }}>
+            <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: backing }}>
+                <GlassSurface plane surfaceGroup="content" atmosphereCoat={backing === 'none' ? undefined : 'reading'}>
+                    <SettingsCollectionLayout navigator="machines" rootPathname="/settings/machines"
+                        resolveChildRoute={() => '[id]'} rail={<View />} railWidth="standard"
+                        detailMinWidthPx={480} testID="settings-machines" detailTop={<DetailProbe />} />
+                </GlassSurface>
+            </GlassRuntimeEnvironmentProvider>
+        </GlassMaterialSettingsProvider>;
+        const screen = await renderScreen(scene(atmosphereBehind));
+        const collectionGround = () => {
+            let node = screen.findHostByTestId('settings-machines-layout')?.parent;
+            while (node && typeof node.type !== 'string') node = node.parent;
+            // Web binds this paint to the containing surface's plane variable, which that surface clears over a backing.
+            expect(flattenTestStyle(node?.props.style).backgroundColor).toContain('var(--happier-glass-content-plane-background-color,');
+            while (node && flattenTestStyle(node.props.style)['--happier-glass-content-plane-background-color'] === undefined) node = node.parent;
+            return flattenTestStyle(node?.props.style)['--happier-glass-content-plane-background-color'];
+        };
+        expect(collectionGround()).toBe('transparent');
+        const mounted = detailMounts.count;
+        await screen.update(scene('none'));
+        expect(collectionGround()).not.toBe('transparent');
+        expect(detailMounts.count).toBe(mounted);
+    });
     beforeEach(() => {
         windowState.fontScale = 1;
         windowState.width = 1200;
         windowState.height = 800;
         getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: {} });
+    });
+
+    it('keeps intrinsic collection chrome safe while the surrounding planes reach the window edge', async () => {
+        const screen = await renderScreen(<HorizontalSafeAreaProvider value={{ left: 16, right: 84, padded: false }}>
+            <SettingsCollectionLayout navigator="machines" rootPathname="/settings/machines"
+                resolveChildRoute={() => '[id]'} rail={<View />} railWidth="standard"
+                detailMinWidthPx={480} testID="settings-machines"
+                detailTop={<View testID="collection-detail-notice" />} />
+        </HorizontalSafeAreaProvider>);
+        await layoutAt(screen, 1200);
+        const paddingAt = (testID: string) => {
+            const insets = { left: 0, right: 0 };
+            for (let node: ReactTestInstance | null = screen.findHostByTestId(testID); node; node = node.parent) {
+                if (typeof node.type !== 'string') continue;
+                const style = flattenTestStyle(node.props.style);
+                if (typeof style.paddingLeft === 'number') insets.left += style.paddingLeft;
+                if (typeof style.paddingRight === 'number') insets.right += style.paddingRight;
+            }
+            return insets;
+        };
+        expect(paddingAt('collection-detail-notice')).toEqual({ left: 0, right: 84 });
     });
 
     it('restores each navigator width and keeps the preference when a narrow pane temporarily clamps it', async () => {
@@ -134,7 +186,7 @@ describe('SettingsCollectionLayout', () => {
             ?.props.options as Record<string, unknown> | undefined;
     }
 
-    it('leaves the phone header untitled on an entity page that names itself, and titles every other page', async () => {
+    it('leaves the phone header untitled on every collection subpage, entity or list, keeping its Back control', async () => {
         windowState.width = 390;
         windowState.height = 844;
         const renderAt = (childRoute: string) => renderScreen(
@@ -160,9 +212,10 @@ describe('SettingsCollectionLayout', () => {
             act(() => screen.tree.unmount());
         }
 
-        // A collection page keeps its title in the phone header.
+        // A collection page names itself too: every Settings subpage leaves the phone bar to Back (one title on the page).
         const members = await renderAt('[serverId]/[teamId]/members/index');
-        expect(outerHeaderOptions(members)?.headerTitle).toBe('teams.tabs.members');
+        expect(outerHeaderOptions(members)?.headerTitle).toBe('');
+        expect(outerHeaderOptions(members)?.headerLeft).toBeDefined();
     });
 
     it('puts the rail beside the detail when both fit, and shows the detail stack alone when they do not, keeping the detail mounted', async () => {
@@ -182,6 +235,25 @@ describe('SettingsCollectionLayout', () => {
         expect(currentMode(screen)).toBe('stacked');
         // ... and the open detail kept its state across the change.
         expect(detailMounts.count).toBe(1);
+    });
+
+    // SHELL-ACCEPT-1116 (a): the Machines rail beside its detail showed an open "Search machines" field while every
+    // shell column waits behind its magnifier (A5). A collection's rail is a column too: the list decides it once.
+    it('keeps the search of a list in the rail beside its detail behind the magnifier until pressed', async () => {
+        const { CollectionList } = await import('@/components/ui/lists/collection/CollectionList');
+        const search = { value: '', onChangeText: () => {}, placeholder: 'Search machines', testID: 'rail-search' };
+        const screen = await renderScreen(
+            <SettingsCollectionLayout navigator="machines" rootPathname="/settings/machines"
+                resolveChildRoute={() => '[id]'} rail={<CollectionList testID="machines-rail" title="Machines" search={search} />}
+                railWidth="standard" detailMinWidthPx={480} testID="settings-machines"
+                detailTop={<DetailProbe />}
+            />,
+        );
+        await layoutAt(screen, 1200);
+        expect(currentMode(screen)).toBe('split');
+        expect(screen.findByTestId('rail-search')).toBeNull();
+        await screen.pressByTestIdAsync('rail-search:toggle');
+        expect(screen.findByTestId('rail-search')).not.toBeNull();
     });
 
     it('keeps shared detail content mounted while measuring and across width changes', async () => {
@@ -262,26 +334,6 @@ describe('SettingsCollectionLayout', () => {
         expect(hostByTestID(screen, 'machines-rail')).not.toBeNull();
     });
 
-    it('keeps the collection header free of a back control: the collection is the page, its list sits beside the detail', async () => {
-        const screen = await renderScreen(
-            <SettingsFloatingControlsHost enabled>
-                <SettingsCollectionLayout
-                    navigator="machines"
-                    rootPathname="/settings/machines"
-                    resolveChildRoute={() => '[id]'}
-                    rail={<View testID="machines-rail" />}
-                    railWidth="standard"
-                    detailMinWidthPx={480}
-                    testID="settings-machines"
-                    collectionHeader={<PageHeader testID="collection-header" title="Machines" />}
-                />
-            </SettingsFloatingControlsHost>,
-        );
-        await layoutAt(screen, 1200);
-        const header = screen.root.findAll((node) => node.props?.testID === 'collection-header')[0];
-        expect(header).toBeDefined();
-        expect(header!.findAll((node) => node.props?.testID === 'settings-modal-back')).toHaveLength(0);
-    });
     it('keeps the shell\'s canvas tail from a pane host inside the detail: the detail is one pane of a split, not the page sheet', async () => {
         const tailsSeen: unknown[] = [];
         function TailProbe() {
@@ -289,7 +341,7 @@ describe('SettingsCollectionLayout', () => {
             return null;
         }
         await renderScreen(
-            <AppShellTailContext.Provider value={{ placement: 'canvas', rightHost: null, railHost: null, containerWidthPx: 1104 }}>
+            <AppShellTailContext.Provider value={{ placement: 'canvas', divider: 'line', railOnCanvas: true, rightHost: null, railHost: null, railMoreHost: null, containerWidthPx: 1104 }}>
                 <SettingsCollectionLayout navigator="machines" rootPathname="/settings/machines"
                     resolveChildRoute={() => '[id]'} rail={<View />} railWidth="standard" detailMinWidthPx={480}
                     testID="settings-machines" detailTop={<TailProbe />} />

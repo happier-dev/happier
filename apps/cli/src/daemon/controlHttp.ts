@@ -1,9 +1,13 @@
 import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/runs/capabilityToken';
-import { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
+import { classifyActionTransportFailure, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { loadUndici } from '@/utils/loadUndici';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+
+export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
 
 export type DaemonControlRequestOptions = {
   timeoutMs?: number | null;
@@ -16,6 +20,8 @@ type DaemonPostOptions = DaemonControlRequestOptions & {
   mutation?: boolean;
   authScope?: 'daemon-control' | 'connected-service-run-materialize';
   authTokenOverride?: string;
+  includeFailureDiagnostics?: true;
+  onJsonLine?: (value: unknown) => void;
 };
 
 /** The containing operation owns the deadline, including human approval waits. */
@@ -25,20 +31,57 @@ export async function readDaemonControlHttpResponse(params: Readonly<{
   body: unknown;
   headers: Readonly<Record<string, string>>;
   signal?: AbortSignal;
+  onJsonLine?: (value: unknown) => void;
 }>): Promise<Readonly<{ ok: boolean; status: number; body: string }>> {
   params.signal?.throwIfAborted();
-  const { Agent } = await loadUndici();
+  const { Agent, fetch: fetchWithDispatcher } = await loadUndici();
   params.signal?.throwIfAborted();
   const dispatcher = new Agent({ connect: { timeout: 0 }, headersTimeout: 0, bodyTimeout: 0 });
   try {
     const options = {
       method: 'POST', headers: params.headers, body: JSON.stringify(params.body),
     };
-    // Node fetch consumes the package-owned dispatcher and the actual caller
-    // signal even when ambient Node/DOM declarations come from different graphs.
+    // Keep fetch and its dispatcher on the same Undici ABI. The guest's native
+    // fetch may use a newer handler contract than the bundled package.
     Object.assign(options, { dispatcher, ...(params.signal ? { signal: params.signal } : {}) });
-    const response = await fetch(`http://127.0.0.1:${params.httpPort}${params.path}`, options);
-    return { ok: response.ok, status: response.status, body: await response.text() };
+    const response = await fetchWithCredentialRedirectRefusal(
+      `http://127.0.0.1:${params.httpPort}${params.path}`, options,
+      // This boundary sends URL strings and JSON strings; Undici returns the standard Fetch response.
+      fetchWithDispatcher as unknown as typeof fetch,
+      new Set([DAEMON_CONTROL_TOKEN_HEADER]),
+    );
+    if (!params.onJsonLine || !response.ok || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/x-ndjson' || !response.body) {
+      return { ok: response.ok, status: response.status, body: await response.text() };
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    let lastLine = '';
+    const consumeLine = (line: string) => {
+      if (!line.trim()) return;
+      let value: unknown;
+      try { value = JSON.parse(line); }
+      catch { throw new Error('Invalid daemon control progress'); }
+      params.onJsonLine!(value);
+      lastLine = line;
+    };
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        buffered += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        let newline: number;
+        while ((newline = buffered.indexOf('\n')) !== -1) {
+          consumeLine(buffered.slice(0, newline));
+          buffered = buffered.slice(newline + 1);
+        }
+        if (done) break;
+      }
+      consumeLine(buffered);
+      return { ok: response.ok, status: response.status, body: lastLine };
+    } catch (error) {
+      await reader.cancel().catch(() => undefined);
+      throw error;
+    } finally { reader.releaseLock(); }
   } finally {
     await dispatcher.close();
   }
@@ -49,6 +92,10 @@ function positiveTimeout(raw: string | number | undefined, fallback: number, max
   return Number.isFinite(parsed) ? Math.min(max, Math.max(100, Math.trunc(parsed))) : fallback;
 }
 
+export function resolveDaemonPingTimeoutMs(): number {
+  return positiveTimeout(process.env.HAPPIER_DAEMON_PING_TIMEOUT_MS, 3_000, 300_000);
+}
+
 async function resolveTimeout(path: string, options: DaemonControlRequestOptions): Promise<number | null> {
   if (options.timeoutMs === null) return null;
   if (options.timeoutMs !== undefined) {
@@ -57,23 +104,27 @@ async function resolveTimeout(path: string, options: DaemonControlRequestOptions
   }
   // Runner exit and terminal retirement belong to the daemon Stop lifecycle.
   // Explicit caller deadlines and cancellation still apply.
-  if (path === '/stop-session') return null;
+  if (path === '/stop-session' || path === '/stop') return null;
   // Catalog preparation follows its request lifetime. A loaded daemon may
   // take longer than the generic control wait without being unavailable.
   if (path === '/plugins/catalog/read') return null;
   // Source reconciliation may await current Account rules and Home reads.
   // Its operation lifetime, not the generic control wait, bounds completion.
   if (path === '/session-activity-changed') return null;
+  // Turn marker custody must settle before the runner publishes its Turn.
+  // The Session/caller lifetime owns this write, not the generic control wait.
+  if (path === '/connected-service-turn-lifecycle') return null;
   // Applied Account/currentness reads serve the containing Session or Run
   // operation. A generic control wait is not evidence of retired authority.
   if (path === '/connected-service-run/applied-parent-selection'
     || path === '/connected-service-run/generation-current') return null;
+  const env = sessionProcessEnvironment();
   if (path === '/spawn-session') {
     const { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnBudget');
-    const raw = process.env.HAPPIER_DAEMON_SPAWN_HTTP_TIMEOUT;
-    return positiveTimeout(raw?.trim() ? raw : process.env.HAPPIER_DAEMON_HTTP_TIMEOUT, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, 300_000);
+    const raw = env.HAPPIER_DAEMON_SPAWN_HTTP_TIMEOUT;
+    return positiveTimeout(raw?.trim() ? raw : env.HAPPIER_DAEMON_HTTP_TIMEOUT, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, 300_000);
   }
-  return positiveTimeout(process.env.HAPPIER_DAEMON_HTTP_TIMEOUT, 10_000, 300_000);
+  return positiveTimeout(env.HAPPIER_DAEMON_HTTP_TIMEOUT, 10_000, 300_000);
 }
 
 async function logControlError(message: string): Promise<void> {
@@ -88,7 +139,7 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);
-    return { error };
+    return { error, ...(options.includeFailureDiagnostics ? { errorCode: 'daemon_unavailable' } : {}) };
   }
   let requestIssued = false;
   let cancelDeadline: (() => void) | undefined;
@@ -109,8 +160,10 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     const response = await readDaemonControlHttpResponse({ httpPort: state.httpPort, path, body: body || {}, headers: {
         ...buildDaemonControlHttpHeaders(authToken),
         ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
+        ...(options.onJsonLine ? { Accept: 'application/x-ndjson' } : {}),
       },
       ...(signal ? { signal } : {}),
+      ...(options.onJsonLine ? { onJsonLine: options.onJsonLine } : {}),
     });
     const raw = response.body;
     let parsed: unknown = null;
@@ -119,21 +172,32 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     }
     if (response.ok) return parsed ?? {};
     const object = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
-    if (object && typeof object.success === 'boolean') return object;
+    const diagnostic = options.includeFailureDiagnostics ? { httpStatus: response.status } : {};
+    if (object && typeof object.success === 'boolean') return { ...object, ...diagnostic };
+    if (object?.ok === false && typeof object.code === 'string' && typeof object.message === 'string') {
+      return { ...object, ...diagnostic };
+    }
     const errorCode = typeof object?.errorCode === 'string' ? object.errorCode : undefined;
     const detail = typeof object?.error === 'string' ? object.error : typeof object?.message === 'string' ? object.message : undefined;
     const suffix = [errorCode, detail].filter(Boolean).join(': ');
     const error = `Request failed: ${path}, HTTP ${response.status}${suffix ? ` (${suffix})` : ''}`;
     await logControlError(error);
-    return { error, errorCode, response: parsed };
+    return { error, errorCode, response: parsed, ...diagnostic };
   } catch (cause) {
+    if (cause instanceof CredentialRequestRedirectError) {
+      return { error: cause.message, errorCode: cause.code, retryable: cause.retryable, status: cause.status };
+    }
     const error = `Request failed: ${path}, ${cause instanceof Error ? cause.message : 'Unknown error'}`;
     await logControlError(error);
     const failure = classifyActionTransportFailure(cause, {
       mutation: options.mutation === true, requestIssued,
       cancelled: options.signal?.aborted === true,
     });
-    return { error, ...(failure && failure !== 'network' ? { errorCode: failure } : {}) };
+    const connectionCode = readNormalizedConnectionErrorCode(cause);
+    const transportErrorCode = isNetworkConnectionErrorCode(connectionCode) ? connectionCode : failure;
+    return { error, ...(failure && failure !== 'network' ? { errorCode: failure } : {}),
+      ...(options.includeFailureDiagnostics && transportErrorCode ? { transportErrorCode } : {}),
+    };
   } finally {
     cancelDeadline?.();
   }
@@ -147,7 +211,7 @@ export function buildDaemonControlHttpHeaders(
     Connection: 'close',
   };
   if (controlToken) {
-    headers['x-happier-daemon-token'] = controlToken;
+    headers[DAEMON_CONTROL_TOKEN_HEADER] = controlToken;
   }
   return headers;
 }

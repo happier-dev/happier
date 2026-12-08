@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { AIBackendProfileSchema } from '@happier-dev/protocol';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 
 const baseOptions: SpawnSessionOptions = {
@@ -28,6 +30,23 @@ const profile = {
 };
 
 describe('resolveSpawnLaunchProfileDefaults', () => {
+  it('restores retained legacy profile environment on resume through the admitted profile snapshot', () => {
+    const legacy = AIBackendProfileSchema.parse({ id: 'custom-profile', name: 'Custom provider',
+      environmentVariables: [{ name: 'CUSTOM_ENDPOINT', value: 'https://provider.example' }], createdAt: 0, updatedAt: 0 });
+    const rawSettings = { profiles: [legacy] };
+    const result = resolveSpawnLaunchProfileDefaults({
+      options: { ...baseOptions, existingSessionId: 'session', profileId: legacy.id },
+      effectiveBackendTarget: baseOptions.backendTarget!, rawSettings,
+      profilesSnapshot: readProfilesFromAccountSettings(rawSettings),
+    });
+    expect(result).toMatchObject({ ok: true, options: { environmentVariables: { CUSTOM_ENDPOINT: 'https://provider.example' } } });
+  });
+
+  it('allows an unspecified native target and applies its profile environment', () => {
+    const result = resolveSpawnLaunchProfileDefaults({ options: baseOptions,
+      effectiveBackendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'claude' }, rawSettings: { profiles: [profile] } });
+    expect(result).toMatchObject({ ok: true, options: { environmentVariables: { TEAM_FLAG: 'profile' } } });
+  });
   it('fills absent spawn fields from the canonical V2 profile', () => {
     expect(resolveSpawnLaunchProfileDefaults({
       options: baseOptions,
@@ -44,6 +63,19 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
         modelSelection: profile.preferredModelSelection,
       },
     });
+  });
+
+  it('uses other Profile defaults while the Team binding owns model selection', () => {
+    const teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'] = [{
+      v: 1, slot: { kind: 'provider_model' }, resourceId: 'team-provider', teamId: 'team', expectedResourceRevision: 1,
+      deliveryMode: 'brokered', providerModelSelection: { agentTargetKey: profile.preferredAgentTargetKey, modelId: 'team-model' },
+    }];
+    const result = resolveSpawnLaunchProfileDefaults({
+      options: { ...baseOptions, teamCredentialBindings },
+      effectiveBackendTarget: baseOptions.backendTarget!, rawSettings: { profiles: [profile] },
+    });
+    expect(result).toMatchObject({ ok: true, options: { teamCredentialBindings, permissionMode: 'acceptEdits' } });
+    expect(result).not.toHaveProperty('options.modelSelection');
   });
 
   it('preserves every explicit sparse spawn override', () => {
@@ -67,10 +99,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
       ok: true,
       options: {
         ...explicit,
-        // Profile-owned names stay canonical so the daemon's existing profile
-        // validator cannot disagree with this defaulting pass. Explicit
-        // non-conflicting environment survives.
-        environmentVariables: { TEAM_FLAG: 'profile', LOCAL: '1' },
+        environmentVariables: { TEAM_FLAG: 'caller-substituted', LOCAL: '1' },
       },
     });
   });

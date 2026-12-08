@@ -1,17 +1,188 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { beginPendingSourceStart, readPendingSourcePreparation, SOURCE_START_SUPERSEDED_MARKER } from './pending_source_start.mjs';
+import { beginPendingSourceStart, releasePendingSourceSelection, readPendingSourcePreparation, emitSourcePreparationPhase, parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER } from './pending_source_start.mjs';
+import { prepareSourceComponent } from '../../utils/dev/devReloadCoordinator.mjs';
+import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
+import { prepareDependencyConsumersForRefresh } from '../../utils/proc/dependency_consumers.mjs';
 import { fileURLToPath } from 'node:url';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
+
+test('source preparation can register after a failed install so its producer can repair it', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-pending-install-retry-', registerCleanup: false });
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('stacks', 'preparing');
+  let start;
+  t.after(async () => { await start?.dispose(); await fixture.cleanup(); });
+  for (const project of ['cli', 'ui']) {
+    await mkdir(join(repoDir, 'apps', project), { recursive: true });
+    await writeFile(join(repoDir, 'apps', project, 'package.json'), JSON.stringify({ name: `@fixture/${project}` }));
+  }
+  await mkdir(join(repoDir, 'packages'));
+  await mkdir(join(repoDir, 'node_modules'));
+  const env = sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir });
+  await assert.rejects(withDependencyRefresh({ installDir: repoDir, force: true, env }, async () => {
+    throw Object.assign(new Error('ERR_PNPM_OUTDATED_LOCKFILE'), { code: 'ERR_PNPM_OUTDATED_LOCKFILE' });
+  }), { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED', pnpmErrorCode: 'ERR_PNPM_OUTDATED_LOCKFILE' });
+
+  start = await beginPendingSourceStart({ stackBaseDir, repoDir, env });
+  assert.deepEqual(await readPendingSourcePreparation({ stackBaseDir }), { phase: 'preparing' });
+});
+
+test('failed source preparation releases refresh while its input watcher remains ready to retry', { timeout: 15000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-failed-source-preparation-' });
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('stacks', 'preparing');
+  for (const project of ['cli', 'ui']) {
+    await mkdir(join(repoDir, 'apps', project, 'scripts'), { recursive: true });
+    await writeFile(join(repoDir, 'apps', project, 'package.json'), JSON.stringify({ name: `@fixture/${project}` }));
+  }
+  await mkdir(join(repoDir, 'packages'));
+  await mkdir(join(repoDir, 'node_modules'));
+  const source = join(repoDir, 'apps/cli/scripts/input.mjs');
+  await writeFile(source, 'export const ready = ;');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_ENV_FILE: '',
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.path('cache'), HAPPIER_STACK_REPO_DIR: repoDir };
+  const start = await beginPendingSourceStart({ stackBaseDir, repoDir, env });
+  const abort = new AbortController();
+  let completion;
+  t.after(async () => { abort.abort(); await completion; await start.dispose(); });
+  await writeFile(join(stackBaseDir, 'env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
+  await assert.doesNotReject(prepareDependencyConsumersForRefresh({ installDir: repoDir, env }),
+    'pending preparation remains observable without excluding dependency writers');
+  let failed;
+  const failure = new Promise(resolve => { failed = resolve; });
+  let attempts = 0;
+  completion = prepareSourceComponent({ repoDir, target: 'daemon', preparation: start, env, signal: abort.signal,
+    logger: { log() {}, warn() {}, error() { failed(); } },
+    async prepare() {
+      attempts++;
+      await start.setPhase({ phase: 'queued', component: 'daemon' });
+      const result = await runNodeCapture(['--check', source]);
+      if (result.code) throw Object.assign(new Error(result.stderr), { code: result.code });
+      return { ready: true };
+    },
+  }).then(result => ({ result }), error => ({ error }));
+  assert.equal(await Promise.race([failure.then(() => 'waiting-for-input'), completion]), 'waiting-for-input');
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir }), null);
+  assert.equal(attempts, 1, 'a settled failure does not hot-retry');
+  let installs = 0;
+  const refresh = await withDependencyRefresh({ installDir: repoDir, force: true, env }, async () => { installs++; });
+  assert.equal(refresh.refreshed, true);
+  assert.equal(installs, 1, 'one refresh proceeds without waiting for an input correction');
+  await writeFile(source, 'export const ready = true;');
+  assert.deepEqual(await completion, { result: { ready: true } });
+  assert.equal(start.signal.aborted, false, 'failure does not retire or supersede the request');
+  assert.ok(attempts >= 2, 'the existing input watcher retries the same request, including dependency-input changes');
+});
+
+test('remote failed preparation is observable but not pending, and another active target still gates', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-remote-failed-preparation-' });
+  const start = await beginPendingSourceStart({ stackBaseDir: fixture.root });
+  t.after(() => start.dispose());
+  await start.setPhase({ phase: 'queued', component: 'daemon' }, 'daemon-host');
+  let line;
+  const stdout = t.mock.method(process.stdout, 'write', value => { line = value; return true; });
+  try { emitSourcePreparationPhase({ phase: 'failed', component: 'daemon' }); }
+  finally { stdout.mock.restore(); }
+  const failure = parseSourcePreparationPhaseLine(line.trimEnd());
+  assert.deepEqual(failure, { phase: 'failed', component: 'daemon' });
+  await start.setPhase(failure, 'daemon-host');
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
+  await start.setPhase({ phase: 'building', component: 'server' }, 'server-host');
+  assert.deepEqual((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).targets,
+    { 'server-host': { phase: 'building', component: 'server' } });
+  await start.setPhase({ phase: 'queued', component: 'daemon' }, 'daemon-host');
+  assert.equal((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).targets['daemon-host'].phase, 'queued');
+  await start.setPhase({ phase: 'failed', component: 'daemon' });
+  assert.equal((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).targets['server-host'].phase, 'building',
+    'a local failure cannot hide another target that is still building');
+  await start.setPhase({ phase: 'failed', component: 'server' }, 'server-host');
+  await start.setPhase(failure, 'daemon-host');
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
+  await start.setPhase({ phase: 'preparing', component: 'daemon' });
+  assert.deepEqual(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), { phase: 'preparing', component: 'daemon' },
+    'a new local attempt is pending even while completed target failures remain recorded');
+});
+
+test('concurrent source preparation reports active local work until every unfinished component is waiting', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-concurrent-source-preparation-' });
+  const start = await beginPendingSourceStart({ stackBaseDir: fixture.root });
+  t.after(() => start.dispose());
+  await start.setPhase({ phase: 'building', component: 'server' });
+  await start.setPhase({ phase: 'building', component: 'daemon' });
+  await start.setPhase({ phase: 'failed', component: 'daemon' });
+  assert.deepEqual(await readPendingSourcePreparation({ stackBaseDir: fixture.root }),
+    { phase: 'building', component: 'server' }, 'one failure cannot hide a sibling that still needs dependency custody');
+  await start.setPhase({ phase: 'prepared', component: 'server' });
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null,
+    'an immutable completed sibling must not turn a failed input wait back into active preparation');
+  await start.setPhase({ phase: 'preparing', component: 'daemon' });
+  assert.deepEqual(await readPendingSourcePreparation({ stackBaseDir: fixture.root }),
+    { phase: 'preparing', component: 'daemon' });
+  await start.setPhase({ phase: 'prepared', component: 'daemon' });
+  assert.equal((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).phase, 'prepared');
+});
+
+test('concurrent source preparation does not count completed local or remote siblings as active after failure', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-concurrent-remote-preparation-' });
+  const start = await beginPendingSourceStart({ stackBaseDir: fixture.root });
+  t.after(() => start.dispose());
+  await start.setPhase({ phase: 'building', component: 'server' });
+  await start.setPhase({ phase: 'failed', component: 'daemon' }, 'remote');
+  assert.equal((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).phase, 'building');
+  await start.setPhase({ phase: 'prepared', component: 'server' });
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
+  await start.setPhase({ phase: 'failed', component: 'server' });
+  await start.setPhase({ phase: 'prepared', component: 'daemon' }, 'remote');
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
+  await start.setPhase({ phase: 'checking' });
+  assert.equal((await readPendingSourcePreparation({ stackBaseDir: fixture.root })).phase, 'checking',
+    'the composed smoke phase is active after components are ready');
+});
+
+test('failed source preparation cannot leave a competing preparing reload diagnostic', { timeout: 10000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-preparation-diagnostic-' });
+  await mkdir(fixture.path('apps/stack/scripts'), { recursive: true });
+  await writeFile(fixture.path('apps/stack/scripts/stack.mjs'), 'export {};');
+  let prepared;
+  const ready = new Promise(resolve => { prepared = resolve; });
+  let activate;
+  const activation = new Promise(resolve => { activate = resolve; });
+  // No services are requested: exercise the real reload/marker composition
+  // while holding only its existing caller-controlled activation boundary.
+  const reloading = prepareSourceRuntimeReload({ stackName: 'diagnostic', stackBaseDir: fixture.root,
+    repoDir: fixture.root, args: ['--no-dev-targets', '--no-daemon', '--no-ui', '--server-url=http://127.0.0.1:1'],
+    env: { ...process.env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light' },
+    activation, onPrepared: prepared }).then(result => ({ result }), error => ({ error }));
+  try {
+    await Promise.race([ready, reloading.then(result => { throw result.error ?? new Error('reload exited before activation'); })]);
+    const diagnostic = JSON.parse(await readFile(fixture.path('source-runtime/reload.json'), 'utf8'));
+    assert.equal(typeof diagnostic.logPath, 'string');
+    assert.equal(diagnostic.status, undefined, 'the live marker alone owns preparation status');
+  } finally {
+    activate(false);
+    await reloading;
+  }
+  const { error } = await reloading;
+  assert.match(error.message, /cancelled before selection/);
+  const { logPath } = JSON.parse(await readFile(fixture.path('source-runtime/reload.json'), 'utf8'));
+  const log = await readFile(logPath, 'utf8');
+  for (const phase of ['setup', 'component-preparation', 'web-selection', 'replacement-checks', 'activation-wait', 'total']) {
+    assert.match(log, new RegExp(`\\[source-reload\\] phase=${phase} elapsedMs=\\d+`));
+  }
+});
 
 test('real source runner keeps its pending marker through server spawn and cleans up failed readiness', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-start-readiness-' });
@@ -79,7 +250,7 @@ test('real source runner keeps its pending marker through server spawn and clean
     .then(refreshed => ({ refreshed: refreshed.refreshed, stacksNeedingRestart: refreshed.stacksNeedingRestart }),
       error => ({ code: error.code }));
   assert.deepEqual({ atSpawn: JSON.parse(await readFile(observation, 'utf8')), afterStartup: outcome }, {
-    atSpawn: { pending: true, refreshCode: 'HAPPIER_DEPENDENCY_STACK_START_IN_PROGRESS' },
+    atSpawn: { pending: true, refreshCode: null },
     afterStartup: { refreshed: true, stacksNeedingRestart: [stackName] },
   });
 });
@@ -160,6 +331,34 @@ test('a delegated process shares its parent start without superseding or retirin
     { code: 'ESOURCESTARTSUPERSEDED' }, 'a stale delegated half cannot overwrite a genuine successor');
   await assert.rejects(parent.publish(async () => {}), { code: 'ESOURCESTARTSUPERSEDED' });
   await successor.publish(async () => {});
+});
+
+test('a newer reload preparation refuses, never cancels, a live activation of the previous reload', async (t) => {
+  // 2026-11-17 agent-qa-usage-insights: reload 202's preparation superseded reload 201's
+  // activation a minute after its replacement server began serving; the Stack had no server.
+  const fixture = await createTempFixture(t, { prefix: 'hstack-pending-source-activation-', registerCleanup: false });
+  const activation = await beginPendingSourceStart({ stackBaseDir: fixture.root, activation: true });
+  const started = [];
+  t.after(async () => {
+    await activation.dispose();
+    for (const start of started) await start.dispose();
+    await fixture.cleanup();
+  });
+  const begin = async options => { const start = await beginPendingSourceStart(options); started.push(start); return start; };
+  // Execution-host preparation (inherited request) and controller preparation (fresh request).
+  await assert.rejects(begin({ stackBaseDir: fixture.root, requestId: 'next-reload', replacePending: true }),
+    { code: 'ESOURCEACTIVATIONINPROGRESS' });
+  await assert.rejects(begin({ stackBaseDir: fixture.root }), { code: 'ESOURCEACTIVATIONINPROGRESS' });
+  assert.equal(activation.signal.aborted, false, 'the activating replacement keeps starting');
+  await activation.publish(async () => {});
+  const next = await begin({ stackBaseDir: fixture.root });
+  await next.publish(async () => writeFile(fixture.path('next-published'), 'yes'));
+  assert.equal(await readFile(fixture.path('next-published'), 'utf8'), 'yes');
+  // An activation whose owner died retired nothing it still serves: preparation proceeds.
+  await writeFile(fixture.path('source-runtime/start.pending.json'),
+    JSON.stringify({ requestId: 'dead-activation', pid: 2 ** 22 + 7, phase: 'preparing', activation: true }));
+  const afterDead = await begin({ stackBaseDir: fixture.root });
+  await afterDead.publish(async () => {});
 });
 
 test('a delegated remote start replaces abandoned preparation and keeps its retry in the same request', async (t) => {
@@ -322,4 +521,50 @@ test('publication checks the marker even before a supersession event is observed
   await first.dispose();
   await current.publish(async () => writeFile(fixture.path('selected'), 'current'));
   assert.equal(await readFile(fixture.path('selected'), 'utf8'), 'current');
+});
+
+
+test('source reload stays queued on dirty install inputs and selects after the cut is clean', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-pnpm-wait-' });
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('stack');
+  await mkdir(join(repoDir, 'apps/stack/scripts'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/stack/scripts/stack.mjs'), 'export {};');
+  const lockfile = join(repoDir, 'pnpm-lock.yaml');
+  const basis = 'lockfileVersion: 9.0\n';
+  await writeFile(lockfile, basis);
+  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
+  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { stdio: 'pipe' });
+  git('init', '--quiet');
+  git('add', '-A');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'cut');
+  await writeFile(lockfile, `${basis}importers: {}\n`);
+  const queued = Promise.withResolvers();
+  const phases = [];
+  const reloading = prepareSourceRuntimeReload({ stackName: 'waiting', stackBaseDir, repoDir,
+    args: ['--rev=HEAD', '--no-dev-targets', '--no-daemon', '--no-ui', '--server-url=http://127.0.0.1:1'],
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+      HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light' },
+    onPhase: phase => { phases.push(phase.phase); if (phase.phase === 'queued') queued.resolve(); },
+  });
+  try {
+    await Promise.race([queued.promise, reloading.then(() => assert.fail('reload selected while the lockfile was dirty'))]);
+    assert.equal(phases.includes('prepared'), false);
+    assert.equal((await readPendingSourcePreparation({ stackBaseDir })).phase, 'queued');
+  } finally { await writeFile(lockfile, basis); }
+  await reloading;
+  assert.equal(phases.includes('prepared'), true);
+  assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8')).status, 'ready');
+});
+
+
+test('terminal stop revokes a queued source reload through its pending request', async t => {
+  const fixture = await createTempFixture(t);
+  const start = await beginPendingSourceStart({ stackBaseDir: fixture.root, repoDir: fixture.root });
+  t.after(() => start.dispose());
+  await start.setPhase({ phase: 'queued' });
+  await releasePendingSourceSelection({ stackBaseDir: fixture.root });
+  assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
+  if (!start.signal.aborted) await new Promise(resolve => start.signal.addEventListener('abort', resolve, { once: true }));
+  assert.equal(start.signal.reason.code, 'ESOURCESTARTSUPERSEDED');
 });

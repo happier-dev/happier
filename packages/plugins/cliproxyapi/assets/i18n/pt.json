@@ -1,4 +1,11 @@
 {
   "managedPurpose.openai.title": "Conta ou grupo do ChatGPT",
-  "managedPurpose.anthropic.title": "Conta ou grupo do Claude"
+  "managedPurpose.anthropic.title": "Conta ou grupo do Claude",
+  "managedPurpose.meta.title": "Conta Muse ou grupo",
+  "managedPurpose.gemini.title": "Conta ou grupo com chave de API Gemini",
+  "managedPurpose.antigravity.title": "Conta ou grupo do Antigravity",
+  "managedPurpose.kimi.title": "Conta ou grupo do Kimi Code",
+  "managedPurpose.xai.title": "Conta ou grupo do xAI",
+  "managedPurpose.devin.title": "Conta ou grupo do Devin",
+  "managedPurpose.unavailable.sdkRegistration": "O gateway ainda não pode usar estas contas. Usa-as com o próprio agente."
 }

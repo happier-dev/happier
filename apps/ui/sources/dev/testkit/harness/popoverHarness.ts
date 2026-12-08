@@ -38,6 +38,8 @@ function installPopoverWebGlobals(options: PopoverWebGlobalsOptions = {}): () =>
         removeEventListener: vi.fn(),
         setTimeout: globalThis.setTimeout.bind(globalThis),
         clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        // Every browser window has a document address; web route owners read it (plugin page ingress).
+        location: { href: 'http://localhost/', origin: 'http://localhost', pathname: '/', search: '', hash: '' },
     };
     const customFrameScheduler = options.frameScheduler ?? options.requestAnimationFrame;
     (globalThis as Record<string, unknown>).requestAnimationFrame = customFrameScheduler
@@ -112,7 +114,9 @@ export function findPopoverContentView(
     childType: string = 'PopoverChild',
 ): ReactTestInstance | null {
     const child = findFirstByType(tree, childType);
-    return child ? findNearestHostParent(child) : null;
+    const parent = child ? findNearestHostParent(child) : null;
+    // A phone popover wraps its content in its push host's root; the positioned view is the one around it.
+    return parent?.props?.testID === 'popover-push.root' ? findNearestHostParent(parent) : parent;
 }
 
 export function findHostNodesByTestId(tree: TreeLike, testID: string): ReactTestInstance[] {

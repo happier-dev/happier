@@ -15,19 +15,26 @@ export type RunnerCreatorCurrentness =
     | Readonly<{ status: 'ready'; creatorTokenEpoch: number; endpointFactsRecipient: RunnerEndpointFactsRecipientV1 }>
     | Readonly<{ status: 'creator_unavailable' | 'recipient_mismatch' }>;
 
-/** Observing a locked waiting attempt acknowledges revocation/expiry under Account admission. */
-export async function reconcileRunnerActivationCurrentnessInTx(tx: Tx, row: ActivationRow, current: RunnerCreatorCurrentness): Promise<ActivationRow> {
-    if (!PREMATERIALIZED_RUNNER_ACTIVATION_STATES.includes(row.state)) return row;
-    const reason = current.status !== 'ready' || current.creatorTokenEpoch !== row.creatorTokenEpoch
+export function readRunnerActivationInvalidationReason(
+    row: ActivationRow,
+    current: RunnerCreatorCurrentness,
+): 'revoked' | 'expired' | null {
+    if (!PREMATERIALIZED_RUNNER_ACTIVATION_STATES.includes(row.state)) return null;
+    return current.status !== 'ready' || current.creatorTokenEpoch !== row.creatorTokenEpoch
         || !pluginJsonValuesEqual(current.endpointFactsRecipient, row.endpointFactsRecipient)
         ? 'revoked'
         : row.activationExpiresAt !== null && row.activationExpiresAt.getTime() <= Date.now() ? 'expired' : null;
+}
+
+/** Observing a locked waiting attempt acknowledges revocation/expiry under Account admission. */
+export async function reconcileRunnerActivationCurrentnessInTx(tx: Tx, row: ActivationRow, current: RunnerCreatorCurrentness): Promise<ActivationRow> {
+    const reason = readRunnerActivationInvalidationReason(row, current);
     if (reason === null) return row;
     await closeEphemeralRunnerActivationInTx(tx, { activationId: row.id, creatorAccountId: row.creatorAccountId, reason });
     return { ...row, state: 'closed', closeReason: reason };
 }
 
-/** Adapts the existing Account authority while the caller holds Account admission. */
+/** Reads the Account authority inside the caller’s transaction view. */
 export async function readRunnerCreatorCurrentnessInTx(tx: Tx, creatorAccountId: string): Promise<RunnerCreatorCurrentness> {
     const account = await tx.account.findUnique({ where: { id: creatorAccountId },
         select: { id: true, status: true, tokenEpoch: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } });

@@ -1,60 +1,98 @@
-import axios, { type AxiosResponse } from 'axios';
+import axios from '@/api/client/credentialAxios';
+import { type AxiosResponse } from 'axios';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { randomBytes } from 'node:crypto';
 import {
     PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1,
-    ProjectTrustListResponseV1Schema, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema,
+    ProjectTrustListResponseV1Schema, ProjectTrustMutationResponseV1Schema,
     ProjectTrustReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
-    StoredProjectTrustValueV1Schema,
-    assertProjectTrustValueForProjectV1,
-    type ProjectTrustContentV1, type ProjectTrustMutationResponseV1, type ProjectTrustValueV1, type QualifiedProjectTrustProjectV1,
+    ProjectWorkflowTrustReadResponseV1Schema, ProjectWorkflowTrustValueV1Schema,
+    StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema,
+    assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
+    PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, createRepositoryWorkflowTrustApprovalHttpProofV1,
+    type ProjectTrustContentV1, type ProjectTrustRowContentV1, type ProjectTrustRowMutationRequestV1, type ProjectTrustMutationResponseV1,
+    type ProjectTrustValueV1, type ProjectWorkflowTrustContentV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
 import type { StoredCredentials } from '@/persistence';
-import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 const StoredTrustReadResponseSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
 const StoredTrustListResponseSchema = createStoredReadSchema(ProjectTrustListResponseV1Schema);
+const StoredWorkflowTrustReadResponseSchema = createStoredReadSchema(ProjectWorkflowTrustReadResponseV1Schema);
 
 export type OpenedProjectTrustRead =
     | Readonly<{ status: 'present'; revision: number; value: ProjectTrustValueV1 }>
     | Readonly<{ status: 'absent' }>
     | Readonly<{ status: 'deleted'; revision: number }>;
 
+type ProjectSetupRememberedConsent =
+    | Readonly<{ kind: 'trusted'; reviewedEffectDigest: string }>
+    | Readonly<{ kind: 'pendingApproval'; code: 'project_setup_consent_required'; reviewedEffectDigest: string }>;
+export type ProjectCheckoutTeardownConsent = (reviewedEffectDigest: string) => Promise<ProjectSetupRememberedConsent>;
+export type ProjectWorkflowTrustSnapshot = Readonly<{
+    project: QualifiedProjectTrustProjectV1;
+    expectedRevision: number | 'absent';
+    digestsByPath: Readonly<Record<string, string>>;
+}>;
+type ProjectTrustReviewedEffect = Readonly<ProjectTrustValueV1 & {
+    purpose?: never; expectedRevision: number | 'absent'; authority: ActionRequiredAuthority; currentEffectDigest: string;
+}> | Readonly<{
+    purpose: typeof PROJECT_WORKFLOW_TRUST_PURPOSE_V1; snapshot: ProjectWorkflowTrustSnapshot;
+    reviewedDigestsByPath: Readonly<Record<string, string>>; authority: ActionRequiredAuthority;
+    approvalArtifactId?: string;
+}>;
+
+export function resolveProjectTeardownConsent(trust: ProjectTrustValueV1 | null, reviewedEffectDigest: string): ProjectSetupRememberedConsent {
+    return trust?.reviewedEffectDigest === reviewedEffectDigest
+        ? { kind: 'trusted', reviewedEffectDigest }
+        : { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest };
+}
+
 function fail(code: string): never {
     throw Object.assign(new Error(code), { code });
 }
+function requirePresentUserConsent(authority: ActionRequiredAuthority, refusal: 'project_setup_consent_required' | 'present_user_required'): void {
+    if (authority !== 'present_user') fail(refusal);
+}
 /** The same mode/binding codec serves ordinary and admitted private requester custody. */
-export function createProjectSetupTrustRowCipher(input: Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>) {
+export function createProjectSetupTrustRowCipher(input: Readonly<{
+    mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; accountScopedWriteV2At: number | null;
+}>) {
+    function openPayload(content: ProjectTrustRowContentV1): unknown {
+        try { assertProjectTrustRowContentForModeV1(content, input.mode); }
+        catch { return fail('project_trust_content_mode_mismatch'); }
+        if (content.t === 'plain') return content.v;
+        if (!input.material) return fail('project_trust_encryption_material_unavailable');
+        return openAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, ciphertext: content.c })?.value;
+    }
+    function bindOpened<T extends { project: QualifiedProjectTrustProjectV1 }>(
+        parsed: { success: true; data: T } | { success: false }, project: QualifiedProjectTrustProjectV1,
+    ): T {
+        if (!parsed.success) return fail('project_trust_storage_unavailable');
+        try { return assertProjectTrustValueBindingV1(parsed.data, project); }
+        catch { return fail('project_trust_identity_mismatch'); }
+    }
+    function sealPayload<T extends ProjectTrustValueV1 | ProjectWorkflowTrustValueV1>(payload: T): { t: 'plain'; v: T } | { t: 'encrypted'; c: string } {
+        return input.mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material ?? fail('project_trust_encryption_material_unavailable'),
+            payload, randomBytes: size => new Uint8Array(randomBytes(size)), writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: input.accountScopedWriteV2At }),
+        }) };
+    }
     return {
-        open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1 {
-            if ((input.mode === 'plain' && content.t !== 'plain') || (input.mode === 'e2ee' && content.t !== 'encrypted')) return fail('project_trust_content_mode_mismatch');
-            let payload: unknown;
-            if (content.t === 'plain') payload = content.v;
-            else {
-                if (!isAccountScopedBlobCiphertextForKind({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ciphertext: content.c })) return fail('project_trust_content_mode_mismatch');
-                if (!input.material) return fail('project_trust_encryption_material_unavailable');
-                payload = openAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, ciphertext: content.c })?.value;
-            }
-            const parsed = StoredProjectTrustValueV1Schema.safeParse(payload);
-            if (!parsed.success) return fail('project_trust_storage_unavailable');
-            try { return assertProjectTrustValueForProjectV1(parsed.data, project); }
-            catch { return fail('project_trust_identity_mismatch'); }
-        },
-        seal(value: ProjectTrustValueV1): ProjectTrustContentV1 {
-            const payload = ProjectTrustValueV1Schema.parse(value);
-            return input.mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material ?? fail('project_trust_encryption_material_unavailable'),
-                payload, randomBytes: size => new Uint8Array(randomBytes(size)),
-            }) };
-        },
+        open: (project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1 =>
+            bindOpened(StoredProjectTrustValueV1Schema.safeParse(openPayload(content)), project),
+        seal: (value: ProjectTrustValueV1): ProjectTrustContentV1 => sealPayload(ProjectTrustValueV1Schema.parse(value)),
+        openWorkflows: (project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): ProjectWorkflowTrustValueV1 =>
+            bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(openPayload(content)), project),
+        sealWorkflows: (value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1 => sealPayload(ProjectWorkflowTrustValueV1Schema.parse(value)),
     };
 }
 
@@ -67,7 +105,9 @@ export type ProjectSetupTrustClientInput = Readonly<{
     signal?: AbortSignal;
 }>;
 export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInput) {
-    const baseUrl = input.serverHttpBaseUrl.replace(/\/$/u, '');
+    // Keep the signed headers and destination on the same admitted Home transport.
+    const requesterHttp = input.authorization?.requesterHttpProjection;
+    const baseUrl = (requesterHttp?.serverHttpBaseUrl ?? input.serverHttpBaseUrl).replace(/\/$/u, '');
     const options = {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials?.token ?? ''}` },
         validateStatus: () => true,
@@ -78,33 +118,37 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             return;
         }
         const account = input.authorization.requesterAccountProjection;
-        const http = input.authorization.requesterHttpProjection;
-        if (!account || !http || account.accountId !== input.authorization.binding.accountId || account.accountId !== http.accountId
-            || account.serverId !== http.serverId || http.serverHttpBaseUrl.replace(/\/$/u, '') !== baseUrl
-            || !await account.isCurrent() || !await http.isCurrent() || input.signal?.aborted) return fail('project_trust_storage_unavailable');
+        if (!account || !requesterHttp || account.accountId !== input.authorization.binding.accountId || account.accountId !== requesterHttp.accountId
+            || account.serverId !== requesterHttp.serverId || !await account.isCurrent() || !await requesterHttp.isCurrent()
+            || input.signal?.aborted) return fail('project_trust_storage_unavailable');
     }
     async function modeContext() {
         await assertCurrent();
         const projection = input.authorization?.requesterAccountProjection;
-        const result = projection ? { kind: 'resolved' as const, mode: projection.accountEncryptionMode }
-            : await readAccountEncryptionModeOnce({ request: () => axios.get(`${baseUrl}/v1/account/encryption`, options)
-                .catch(() => fail('project_trust_storage_unavailable')) });
-        if (result.kind !== 'resolved') return fail('project_trust_storage_unavailable');
-        if (projection?.projectTrustRowCipher) return { mode: result.mode, cipher: projection.projectTrustRowCipher };
-        let material: AccountScopedCryptoMaterial | undefined;
-        if (result.mode === 'e2ee') {
-            if (!input.credentials || !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) return fail('project_trust_encryption_material_unavailable');
-            const encryption = input.credentials.encryption;
-            material = encryption.type === 'legacy' ? { type: 'legacy', secret: encryption.secret } : { type: 'dataKey', machineKey: encryption.machineKey };
+        if (projection) {
+            const mode = projection.accountEncryptionMode;
+            const cipher = await projection.resolveProjectTrustRowCipher?.().catch(() => fail('project_trust_encryption_material_unavailable'));
+            if (cipher) return { mode, cipher };
+            if (mode === 'e2ee') return fail('project_trust_encryption_material_unavailable');
+            return { mode, cipher: createProjectSetupTrustRowCipher({ mode, material: null, accountScopedWriteV2At: null }) };
         }
-        return { mode: result.mode, cipher: createProjectSetupTrustRowCipher({ mode: result.mode, material: material ?? null }) };
+        const credentials = input.credentials ?? fail('project_trust_encryption_material_unavailable');
+        const currentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, serverBaseUrl: baseUrl, signal: input.signal })
+            .catch(() => fail('project_trust_storage_unavailable'));
+        const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal: input.signal, predecessor: 'read' })
+            .catch(() => fail('project_trust_encryption_material_unavailable'));
+        return { mode: admitted.mode, cipher: createProjectSetupTrustRowCipher({
+            mode: admitted.mode, material: admitted.material,
+            accountScopedWriteV2At: admitted.mode === 'e2ee' ? admitted.writePolicy.accountScopedWriteV2At : null,
+        }) };
     }
-    async function request(operation: 'read' | 'list' | 'mutate', body: unknown): Promise<unknown> {
+    async function request(operation: 'read' | 'list' | 'mutate', body: unknown, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<unknown> {
         await assertCurrent();
         const path = `${PROJECT_TRUST_ROUTE_V1}/${operation}`;
-        const requesterHeaders = input.authorization ? await input.authorization.requesterHttpProjection!.createRequestHeaders({
+        const requesterHeaders = input.authorization ? await requesterHttp!.createRequestHeaders({
             effectActionId: input.effectActionId ?? input.authorization.binding.actionId, method: 'POST', path, body,
             ...(input.signal ? { signal: input.signal } : {}),
+            ...(reviewedChild ? { reviewedChild } : {}),
         }) : null;
         if (input.authorization && !requesterHeaders) return fail('project_trust_storage_unavailable');
         let response: AxiosResponse<unknown>;
@@ -119,40 +163,57 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         await assertCurrent();
         return response.data;
     }
-    async function mutate(body: ReturnType<typeof ProjectTrustMutationRequestV1Schema.parse>): Promise<ProjectTrustMutationResponseV1> {
-        const parsed = ProjectTrustMutationResponseV1Schema.safeParse(await request('mutate', body));
+    async function mutate(body: ProjectTrustRowMutationRequestV1, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<ProjectTrustMutationResponseV1> {
+        const parsed = ProjectTrustMutationResponseV1Schema.safeParse(await request('mutate', body, reviewedChild));
         if (!parsed.success) return fail('outcome_unknown');
         return parsed.data;
     }
     function open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1, context: Awaited<ReturnType<typeof modeContext>>): ProjectTrustValueV1 {
         return context.cipher.open(project, content);
     }
-    async function read(projectInput: QualifiedProjectTrustProjectV1): Promise<OpenedProjectTrustRead> {
+    async function qualifyProject(projectInput: QualifiedProjectTrustProjectV1): Promise<QualifiedProjectTrustProjectV1> {
         const project = QualifiedProjectTrustProjectV1Schema.parse(projectInput);
         if (input.authorization) {
             const profileId = input.authorization.requesterAccountProjection?.serverId;
             if (!profileId || !await isServerProfileHomeIdentity(profileId, project.serverId)) return fail('project_trust_identity_mismatch');
         }
+        return project;
+    }
+    async function read(projectInput: QualifiedProjectTrustProjectV1, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<OpenedProjectTrustRead> {
+        const project = await qualifyProject(projectInput);
         const context = await modeContext();
-        const parsed = StoredTrustReadResponseSchema.safeParse(await request('read', { project }));
+        const parsed = StoredTrustReadResponseSchema.safeParse(await request('read', { project }, reviewedChild));
         if (!parsed.success) return fail('project_trust_storage_unavailable');
         const row = parsed.data;
         return row.status === 'present' ? { status: 'present', revision: row.revision, value: open(project, row.content, context) } : row;
     }
+    async function readCheckoutTeardownTrust(project: QualifiedProjectTrustProjectV1): Promise<ProjectTrustValueV1 | null> {
+        const binding = input.authorization?.binding;
+        const proof = binding && isProjectCheckoutRemovalActionIdV1(binding.actionId) ? {
+            actionId: binding.actionId, role: PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1,
+            inputDigest: binding.requestEnvelopeDigest,
+        } : undefined;
+        const row = await read(project, proof);
+        return row.status === 'present' ? row.value : null;
+    }
     return {
-        read,
-        async resolveConsent(project: QualifiedProjectTrustProjectV1, reviewedEffectDigest: string): Promise<
-            Readonly<{ kind: 'trusted'; reviewedEffectDigest: string }>
-            | Readonly<{ kind: 'pendingApproval'; code: 'project_setup_consent_required'; reviewedEffectDigest: string }>
-        > {
+        read: (project: QualifiedProjectTrustProjectV1) => read(project),
+        async resolveConsent(project: QualifiedProjectTrustProjectV1, reviewedEffectDigest: string): Promise<ProjectSetupRememberedConsent> {
             if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
             const row = await read(project);
-            return row.status === 'present' && row.value.reviewedEffectDigest === reviewedEffectDigest
-                ? { kind: 'trusted', reviewedEffectDigest }
-                : { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest };
+            return resolveProjectTeardownConsent(row.status === 'present' ? row.value : null, reviewedEffectDigest);
         },
-        async list(projectInput?: QualifiedProjectTrustProjectV1): Promise<Array<Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>>> {
-            const project = projectInput === undefined ? undefined : QualifiedProjectTrustProjectV1Schema.parse(projectInput);
+        readCheckoutTeardownTrust,
+        /** The accepted checkout supplies the Project before teardown can retire its rows. */
+        captureCheckoutTeardownConsent(project: QualifiedProjectTrustProjectV1): ProjectCheckoutTeardownConsent {
+            let trust: Promise<ProjectTrustValueV1 | null> | undefined;
+            return async reviewedEffectDigest => {
+                if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
+                trust ??= readCheckoutTeardownTrust(project);
+                return resolveProjectTeardownConsent(await trust, reviewedEffectDigest);
+            };
+        },
+        async list(project?: QualifiedProjectTrustProjectV1): Promise<Array<Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>>> {
             const context = await modeContext();
             const parsed = StoredTrustListResponseSchema.safeParse(await request('list', project ? { project } : {}));
             if (!parsed.success) return fail('project_trust_storage_unavailable');
@@ -161,24 +222,43 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 return row.content === null ? [] : [{ project: row.project, revision: row.revision, value: open(row.project, row.content, context) }];
             });
         },
-        async approveReviewedEffect(decision: Readonly<ProjectTrustValueV1 & {
-            expectedRevision: number | 'absent'; authority: ActionRequiredAuthority; currentEffectDigest: string;
-        }>): Promise<ProjectTrustMutationResponseV1> {
+        async approveReviewedEffect(decision: ProjectTrustReviewedEffect): Promise<ProjectTrustMutationResponseV1> {
             // Only the human-decision consumer calls this producer; Action input has no grant arm.
-            if (decision.authority !== 'present_user') return fail('project_setup_consent_required');
+            if (decision.purpose === PROJECT_WORKFLOW_TRUST_PURPOSE_V1) {
+                requirePresentUserConsent(decision.authority, 'present_user_required');
+                const { snapshot, reviewedDigestsByPath } = decision;
+                const { cipher } = await modeContext();
+                if (!cipher.sealWorkflows) return fail('project_trust_encryption_material_unavailable');
+                const content = cipher.sealWorkflows({ project: snapshot.project, digestsByPath: { ...snapshot.digestsByPath, ...reviewedDigestsByPath } });
+                const mutation = { project: snapshot.project, purpose: decision.purpose, expectedRevision: snapshot.expectedRevision, content };
+                const reviewedChild = decision.approvalArtifactId ? createRepositoryWorkflowTrustApprovalHttpProofV1({
+                    accountId: input.authorization?.binding.accountId ?? fail('present_user_required'),
+                    artifactId: decision.approvalArtifactId, mutation,
+                }) : undefined;
+                return mutate(mutation, reviewedChild);
+            }
+            requirePresentUserConsent(decision.authority, 'project_setup_consent_required');
             if (decision.reviewedEffectDigest !== decision.currentEffectDigest) return fail('project_setup_effect_changed');
-            const value = ProjectTrustValueV1Schema.parse({ project: decision.project, reviewedEffectDigest: decision.reviewedEffectDigest, approvedAtMs: decision.approvedAtMs });
+            const value: ProjectTrustValueV1 = { project: decision.project, reviewedEffectDigest: decision.reviewedEffectDigest, approvedAtMs: decision.approvedAtMs };
             const context = await modeContext();
             const content = context.cipher.seal(value);
-            const body = ProjectTrustMutationRequestV1Schema.parse({ project: value.project, expectedRevision: decision.expectedRevision, content });
-            return mutate(body);
+            return mutate({ project: value.project, expectedRevision: decision.expectedRevision, content });
+        },
+        async readWorkflowTrust(projectInput: QualifiedProjectTrustProjectV1): Promise<ProjectWorkflowTrustSnapshot> {
+            const project = await qualifyProject(projectInput);
+            const { cipher } = await modeContext();
+            const parsed = StoredWorkflowTrustReadResponseSchema.safeParse(await request('read', { project, purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 }));
+            if (!parsed.success) return fail('project_trust_storage_unavailable');
+            const row = parsed.data;
+            if (row.status !== 'present') return { project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, digestsByPath: {} };
+            if (!cipher.openWorkflows) return fail('project_trust_encryption_material_unavailable');
+            return { project, expectedRevision: row.revision, digestsByPath: cipher.openWorkflows(project, row.content).digestsByPath };
         },
         async revoke(revocation: Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number; expectedEffectDigest: string }>): Promise<ProjectTrustMutationResponseV1 | Readonly<{ status: 'notFound' }>> {
             const row = await read(revocation.project);
             if (row.status !== 'present') return { status: 'notFound' };
             if (row.revision !== revocation.expectedRevision || row.value.reviewedEffectDigest !== revocation.expectedEffectDigest) return { status: 'conflict', revision: row.revision };
-            const body = ProjectTrustMutationRequestV1Schema.parse({ project: row.value.project, expectedRevision: row.revision, content: null });
-            return mutate(body);
+            return mutate({ project: row.value.project, expectedRevision: row.revision, content: null });
         },
     };
 }

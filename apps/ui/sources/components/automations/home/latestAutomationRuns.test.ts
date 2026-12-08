@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AutomationDefinitionListItemSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol';
+import { AutomationDefinitionListItemSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import type { AutomationDefinition, AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
@@ -8,7 +8,6 @@ import {
     automationRunStatusTone,
     automationRunTone,
     projectLatestAutomationRuns,
-    selectLatestRunAutomationIds,
 } from './latestAutomationRuns';
 
 function automation(id: string, lastRunAt: number | null, name = id): AutomationDefinition {
@@ -57,14 +56,13 @@ function run(id: string, automationId: string, at: number, state: AutomationDefi
 }
 
 describe('latest Automation runs', () => {
-    it('reads the Automations that settled a Run most recently, never ones that have not run', () => {
-        const ids = selectLatestRunAutomationIds([
-            automation('never', null),
-            automation('old', 100),
-            automation('newest', 900),
-            automation('middle', 500),
-        ], 2);
-        expect(ids).toEqual(['newest', 'middle']);
+    it.each(['interrupted', 'waiting_for_review'] as const)('keeps a Workflow %s Run out of active motion', (workflowRunState) => {
+        const rows = projectLatestAutomationRuns({
+            automations: [automation('triage', 900)],
+            runs: [{ ...run('held', 'triage', 900, 'running'), workflowRunState }],
+            count: 1,
+        });
+        expect(rows[0]?.tone).toBe('attention');
     });
 
     it('interleaves Runs of several Automations newest first, repeating an Automation when it ran twice', () => {
@@ -72,13 +70,14 @@ describe('latest Automation runs', () => {
         const rows = projectLatestAutomationRuns({
             automations,
             runs: [
+                { ...run('d-now', 'deps', 950, 'running'), cause: { kind: 'manual', invokedAt: 25 } },
                 run('t-today', 'triage', 900),
                 run('t-yesterday', 'triage', 100),
-                run('d-now', 'deps', 950, 'running'),
                 run('d-old', 'deps', 50, 'failed'),
             ],
             count: 3,
         });
+        expect(rows.map(row => row.at)).toEqual([950, 900, 100]);
         expect(rows.map((row) => [row.run.id, row.automationName, row.tone])).toEqual([
             ['d-now', 'Nightly deps', 'active'],
             ['t-today', 'Morning triage', 'succeeded'],
@@ -86,13 +85,13 @@ describe('latest Automation runs', () => {
         ]);
     });
 
-    it('drops a Run whose Automation is no longer in the Account', () => {
+    it('retains a visible Run whose Automation definition page was not loaded', () => {
         const rows = projectLatestAutomationRuns({
             automations: [automation('kept', 10)],
-            runs: [run('gone-run', 'deleted', 999), run('kept-run', 'kept', 10)],
+            runs: [run('unresolved-run', 'automation-on-a-later-page', 999), run('kept-run', 'kept', 10)],
             count: 4,
         });
-        expect(rows.map((row) => row.run.id)).toEqual(['kept-run']);
+        expect(rows.map((row) => row.run.id)).toEqual(['unresolved-run', 'kept-run']);
     });
 
     it('reads every state the Protocol publishes as one of the glance tones, as the shared work status vocabulary does', () => {

@@ -110,6 +110,53 @@ describe('finalizeRuntimeArtifactPayload', () => {
         await expect(stat(join(root, 'node_modules/bare-url/node_modules/bare-path/prebuilds/linux-arm64/bare-path.bare'))).resolves.toBeDefined();
     });
 
+    it.each(CLI_BINARY_TARGETS)('ships one esbuild native command for $os-$arch when the entry is an identical copy', async (target) => {
+        const root = await createTempDir();
+        const esbuild = join(root, 'node_modules/esbuild');
+        const platform = target.os === 'windows' ? 'win32' : target.os;
+        const targetCommand = `node_modules/@esbuild/${platform}-${target.arch}/${platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild'}`;
+        const originalCommand = 'bin/esbuild';
+        const sameTargetBytes = 'matching published esbuild executable';
+        const entryBytes = platform === 'win32' ? '#!/usr/bin/env node\n// esbuild Windows shim' : sameTargetBytes;
+        await mkdir(join(esbuild, 'bin'), { recursive: true });
+        await mkdir(join(esbuild, targetCommand, '..'), { recursive: true });
+        await writeFile(join(esbuild, 'package.json'), JSON.stringify({ name: 'esbuild', bin: { esbuild: originalCommand } }));
+        await writeFile(join(esbuild, originalCommand), entryBytes, { mode: 0o755 });
+        await writeFile(join(esbuild, targetCommand), sameTargetBytes, { mode: 0o755 });
+
+        await finalizeRuntimeArtifactPayload(root, target);
+        await finalizeRuntimeArtifactPayload(root, target);
+
+        const manifest = JSON.parse(await readFile(join(esbuild, 'package.json'), 'utf8'));
+        const expectedCommand = platform === 'win32' ? originalCommand : targetCommand;
+        expect(manifest.bin.esbuild).toBe(expectedCommand);
+        await expect(readFile(join(esbuild, expectedCommand), 'utf8')).resolves.toBe(entryBytes);
+        await expect(readFile(join(esbuild, targetCommand), 'utf8')).resolves.toBe(sameTargetBytes);
+        if (platform !== 'win32') {
+            await expect(stat(join(esbuild, originalCommand))).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+    });
+
+    it('keeps a distinct POSIX esbuild command even when its size and mode match the target executable', async () => {
+        const root = await createTempDir();
+        const esbuild = join(root, 'node_modules/esbuild');
+        const target = CLI_BINARY_TARGETS[0];
+        const originalCommand = 'bin/esbuild';
+        const targetCommand = `node_modules/@esbuild/${target.os}-${target.arch}/bin/esbuild`;
+        await mkdir(join(esbuild, 'bin'), { recursive: true });
+        await mkdir(join(esbuild, targetCommand, '..'), { recursive: true });
+        await writeFile(join(esbuild, 'package.json'), JSON.stringify({ name: 'esbuild', bin: { esbuild: originalCommand } }));
+        await writeFile(join(esbuild, originalCommand), 'original', { mode: 0o755 });
+        await writeFile(join(esbuild, targetCommand), 'optional', { mode: 0o755 });
+
+        await finalizeRuntimeArtifactPayload(root, target);
+
+        const manifest = JSON.parse(await readFile(join(esbuild, 'package.json'), 'utf8'));
+        expect(manifest.bin.esbuild).toBe(originalCommand);
+        await expect(readFile(join(esbuild, originalCommand), 'utf8')).resolves.toBe('original');
+        await expect(readFile(join(esbuild, targetCommand), 'utf8')).resolves.toBe('optional');
+    });
+
     it.each(CLI_BINARY_TARGETS)('projects native packages for $os-$arch without pruning SDK or sidecar formats', async (target) => {
         const root = await createTempDir();
         const platform = target.os === 'windows' ? 'win32' : target.os;
@@ -126,6 +173,8 @@ describe('finalizeRuntimeArtifactPayload', () => {
                 for (const pkg of ['node_modules/node-pty', 'node_modules/@homebridge/node-pty-prebuilt-multiarch']) {
                     await put(`${pkg}/prebuilds/${os}-${arch}/pty.node`);
                     await put(`${pkg}/prebuilds/${os}-${arch}/spawn-helper`);
+                    // Homebridge 0.15 also ships musl builds its loader never selects.
+                    if (os === 'linux') await put(`${pkg}/prebuilds/linux-musl-${arch}/pty.node`);
                 }
             }
         }
@@ -633,6 +682,44 @@ describe('finalizeRuntimeArtifactPayload', () => {
         const { createRequire } = await import('node:module');
         const resolved = createRequire(join(nested, '../../consumer.cjs')).resolve('ajv');
         expect(await realpath(resolved)).toBe(await realpath(join(survivor, 'index.cjs')));
+    });
+
+    it('shares identical transitive packages while preserving divergent peers and absent optionals', async () => {
+        const root = await createTempDir();
+        const modules = join(root, 'node_modules');
+        const put = async (path: string, name: string, source: string, edges = {}) => {
+            const dir = join(modules, path);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.cjs', ...edges }));
+            await writeFile(join(dir, 'index.cjs'), source);
+        };
+        for (const parent of ['compiler-a', 'compiler-b']) {
+            await put(parent, parent, 'module.exports = [require("@example/common"), require("extension")]', {
+                dependencies: { '@example/common': '1.0.0', extension: '1.0.0', adapter: '1.0.0' },
+            });
+            await put(`${parent}/node_modules/@example/common`, '@example/common', 'module.exports = "common"');
+            await put(`${parent}/node_modules/optional-bridge`, 'optional-bridge', 'module.exports = "bridge"');
+            await put(`${parent}/node_modules/extension`, 'extension', 'module.exports = require("adapter")', {
+                peerDependencies: { adapter: '*' },
+            });
+            await put(`${parent}/node_modules/adapter`, 'adapter', `module.exports = "${parent}"`);
+        }
+        await put('unrelated', 'unrelated', 'try { module.exports = require("optional-bridge") } catch { module.exports = "absent" }', {
+            optionalDependencies: { 'optional-bridge': '1.0.0' },
+        });
+
+        await finalizeRuntimeArtifactPayload(root, CLI_BINARY_TARGETS[0]);
+
+        const { createRequire } = await import('node:module');
+        const load = createRequire(join(root, 'entry.cjs'));
+        for (const parent of ['compiler-a', 'compiler-b']) {
+            await expect(stat(join(modules, parent, 'node_modules', '@example', 'common'))).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(load(parent)).toEqual(['common', parent]);
+            expect(load.resolve(`${parent}/node_modules/extension`)).toContain(parent);
+            await expect(stat(join(modules, parent, 'node_modules', 'optional-bridge'))).resolves.toBeDefined();
+        }
+        expect(load('@example/common')).toBe('common');
+        expect(load('unrelated')).toBe('absent');
     });
 
     it('retains MCP divergent and peer-shadowed Zod copies', async () => {

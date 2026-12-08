@@ -1,14 +1,13 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { LinearSourceContext } from './api.js';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
 import {
   TriageGetInputV1Schema, TriageListInstancesInputV1Schema, TriageScanInputV1Schema,
   TriageListInstancesResultV1Schema, TriageGetResultV1Schema, TriageScanResultV1Schema,
-  TriageEntryLocatorV1Schema, MAX_TRIAGE_TEXT_UTF8_BYTES_V1, MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1, MAX_TRIAGE_ROW_FACTS_V1,
+  TriageEntryLocatorV1Schema, MAX_TRIAGE_TEXT_UTF8_BYTES_V1, MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
   TriageListScopeUnitsConnectedAccountInputV1Schema, TriageListScopeUnitsResultV1Schema,
   type TriageListScopeUnitsResultV1, type TriageListScopeUnitsInputV1,
   projectTriageDisplayTextV1,
-  triageTaskTransitionCapabilitiesV1,
   type TriageGetResultV1, type TriageListInstancesResultV1, type TriageScanResultV1,
   type TriageConfiguredSourceInstanceV1, type TriageSourceEntryLocalRefV1, type TriageRowFactV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -16,7 +15,7 @@ import { advanceCursorCycleWalkV1, type CursorCycleWalkV1, deriveTriageConfigure
 import { fitActionResultPageV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 import { fitActionResultTextV1 } from '@happier-dev/triage-sources/projection/actionResultText';
 import {
-  LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_PURPOSE, LINEAR_SERVICE_ID, LinearTeamSchema,
+  LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_PURPOSE, LINEAR_SERVICE_ID, LINEAR_SORT_COLUMNS, LinearTeamSchema,
   LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS,
   readLinearConfiguration, linearIncludesTeam, linearConfiguredTeamUnits, LinearTeamCursorSchema, LinearContinuationSchema, LinearIssueSchema,
   LinearDetailInputSchema, LinearDetailResultSchema, LinearRelatedIssueSchema,
@@ -44,7 +43,7 @@ function admitLinearScopeDraft(draft: Pick<TriageListScopeUnitsInputV1['draft'],
   catch { throw linearFailure('configurationInvalid'); }
 }
 
-export async function listLinearScopeUnits(input: unknown, context: PluginInvocationContext): Promise<TriageListScopeUnitsResultV1> {
+export async function listLinearScopeUnits(input: unknown, context: LinearSourceContext): Promise<TriageListScopeUnitsResultV1> {
   const parsed = TriageListScopeUnitsConnectedAccountInputV1Schema.parse(input);
   try {
     const { account, configuration } = admitLinearScopeDraft(parsed.draft);
@@ -69,14 +68,14 @@ export async function listLinearScopeUnits(input: unknown, context: PluginInvoca
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-async function viewerId(context: PluginInvocationContext, account: ConnectedAccountRef): Promise<string> {
+async function viewerId(context: LinearSourceContext, account: ConnectedAccountRef): Promise<string> {
   const data = await requestLinearGraphql({ context, account, operationName: 'LinearViewer', query: 'query LinearViewer { viewer { id } }' });
   const id = record(data.viewer).id;
   if (typeof id !== 'string' || id.length === 0) throw linearFailure('viewerInvalid');
   return id;
 }
 
-export async function listLinearInstances(input: unknown, context: PluginInvocationContext): Promise<TriageListInstancesResultV1> {
+export async function listLinearInstances(input: unknown, context: LinearSourceContext): Promise<TriageListInstancesResultV1> {
   TriageListInstancesInputV1Schema.parse(input);
   const listing = await readTriageSourceAccountListingV1({ connectedAccounts: context.services.connectedAccounts, purpose: LINEAR_PURPOSE, signal: context.signal });
   if (listing.kind === 'unbound') return { kind: 'complete', candidates: [], failures: [] };
@@ -121,10 +120,6 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
   add('parent', 'Parent issue', issue.parent?.identifier);
   add('due', 'Due date', issue.dueDate);
   if (issue.estimate !== null) add('estimate', 'Estimate', String(issue.estimate));
-  if (facts.length > MAX_TRIAGE_ROW_FACTS_V1) {
-    facts.splice(MAX_TRIAGE_ROW_FACTS_V1);
-    truncated = true;
-  }
   const involvement: ('author' | 'assignee' | 'subscribed')[] = [];
   if (issue.creator?.id === currentViewer) involvement.push('author');
   if (issue.assignee?.id === currentViewer) involvement.push('assignee');
@@ -143,6 +138,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
       ...(text(issue.identifier) ? { designation: text(issue.identifier) } : {}),
       scopeLabel: text(issue.team.name) || text(issue.team.key) || issue.team.id, scopeUnitId: issue.team.id,
       ...(issue.creator?.name && text(issue.creator.name) ? { authorLabel: text(issue.creator.name) } : {}),
+      assigneeLabel: issue.assignee === null ? null : text(issue.assignee.name) || undefined,
       ...(Number.isFinite(createdAtMs) ? { createdAtMs } : {}),
       ...(Number.isFinite(dueAtMs) ? { dueDate: issue.dueDate } : {}),
       ...(issue.state.type === 'completed' && Number.isFinite(completedAtMs) ? { completedAtMs } : {}),
@@ -180,27 +176,33 @@ function involvementFilter(kind: LinearConfiguration['involvement'], viewer: str
   return kind === 'mine' ? { or: [assignee, author, subscribed] } : kind === 'assignee' ? assignee : kind === 'author' ? author : kind === 'subscribed' ? subscribed : {};
 }
 
-export async function scanLinearSource(input: unknown, context: PluginInvocationContext): Promise<TriageScanResultV1> {
+export async function scanLinearSource(input: unknown, context: LinearSourceContext): Promise<TriageScanResultV1> {
   const parsed = TriageScanInputV1Schema.parse(input);
   try {
     const { account, configuration } = admitLinearInstance(parsed.instance);
+    const sort = parsed.sort ?? { field: 'created', direction: 'desc' } as const;
+    const column = LINEAR_SORT_COLUMNS.get(sort.field);
+    if (column === undefined) throw linearFailure('sortUnsupported');
+    const backward = sort.direction === 'asc';
     const digest = deriveTriageConfiguredSourceInstanceDigestV1(parsed.instance);
     const continuation = parsed.page.kind === 'continuation' ? LinearContinuationSchema.parse(JSON.parse(parsed.page.continuation.token)) : undefined;
     const completedSinceMs = parsed.completed?.kindIds.includes('issue') ? parsed.completed.sinceMs : undefined;
-    if (continuation && continuation.digest !== digest) throw linearFailure('continuationChanged');
+    if (continuation && (continuation.digest !== digest || continuation.sort.field !== sort.field
+      || continuation.sort.direction !== sort.direction)) throw linearFailure('continuationChanged');
     if (continuation && continuation.completedSinceMs !== completedSinceMs) throw linearFailure('continuationChanged');
     const viewer = continuation?.viewerId ?? await viewerId(context, account);
     const limit = continuation?.limit ?? (parsed.page.kind === 'initial' ? parsed.page.limit : 1);
     const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssues',
-      query: `query LinearIssues($filter: IssueFilter!, $after: String, $first: Int!, $viewerId: ID!) {
-        issues(filter: $filter, first: $first, after: $after, orderBy: createdAt) { nodes { ${LINEAR_ISSUE_FIELDS} } ${LINEAR_PAGE_INFO} }
+      query: `query LinearIssues($filter: IssueFilter!, ${backward ? '$before: String, $last: Int!' : '$after: String, $first: Int!'}, $viewerId: ID!) {
+        issues(filter: $filter, ${backward ? 'last: $last, before: $before' : 'first: $first, after: $after'}, orderBy: ${column}) { nodes { ${LINEAR_ISSUE_FIELDS} } ${backward ? 'pageInfo { hasPreviousPage startCursor }' : LINEAR_PAGE_INFO} }
       }`, variables: { filter: { ...(configuration.teams.kind === 'all' ? {} : { team: { id: configuration.teams.unitIds.length === 1
         ? { eq: configuration.teams.unitIds[0] } : { in: configuration.teams.unitIds } } }),
         ...(completedSinceMs === undefined ? involvementFilter(configuration.involvement, viewer) : { and: [
           involvementFilter(configuration.involvement, viewer),
           { or: [{ state: { type: { neq: 'completed' } } }, { completedAt: { gte: new Date(completedSinceMs).toISOString() } }] },
-        ] }) }, after: continuation?.after, first: Math.min(limit, LINEAR_PAGE_SIZE), viewerId: viewer } });
-    const page = connection(data.issues);
+        ] }) }, ...(backward ? { before: continuation?.after, last: Math.min(limit, LINEAR_PAGE_SIZE) }
+          : { after: continuation?.after, first: Math.min(limit, LINEAR_PAGE_SIZE) }), viewerId: viewer } });
+    const page = connection(data.issues, backward ? 'backward' : 'forward');
     const observations = [];
     let omitted = 0;
     for (const raw of page.nodes) {
@@ -213,14 +215,14 @@ export async function scanLinearSource(input: unknown, context: PluginInvocation
       : page.after !== undefined ? { kind: 'partial', reason: 'linear/pageContinues' } : { kind: 'walkFinished' };
     if (page.after !== undefined) {
       if (page.after === continuation?.after) throw linearFailure('cursorNotAdvancing');
-      return TriageScanResultV1Schema.parse({ kind: 'page', observations, evidence, continuation: { v: 1, token: JSON.stringify({ v: 1, digest, after: page.after, viewerId: viewer, limit,
+      return TriageScanResultV1Schema.parse({ kind: 'page', observations, evidence, continuation: { v: 1, token: JSON.stringify({ v: 1, digest, after: page.after, viewerId: viewer, limit, sort,
         ...(completedSinceMs === undefined ? {} : { completedSinceMs }) }) } });
     }
     return TriageScanResultV1Schema.parse({ kind: 'complete', observations, evidence });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-export async function readLinearIssue(input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>, context: PluginInvocationContext, includeDescription = false): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
+export async function readLinearIssue(input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>, context: LinearSourceContext, includeDescription = false): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
   const { account, configuration } = admitLinearInstance(input.instance, input.localRef);
   const viewer = await viewerId(context, account);
   const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue', query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${includeDescription ? 'description' : ''} } }`, variables: { id: input.localRef.entryId, viewerId: viewer } });
@@ -232,7 +234,7 @@ export async function readLinearIssue(input: Readonly<{ instance: TriageConfigur
   return { issue, viewer };
 }
 
-export async function getLinearEntry(input: unknown, context: PluginInvocationContext): Promise<TriageGetResultV1> {
+export async function getLinearEntry(input: unknown, context: LinearSourceContext): Promise<TriageGetResultV1> {
   const parsed = TriageGetInputV1Schema.parse(input);
   try {
     const read = await readLinearIssue(parsed, context, true);
@@ -255,10 +257,10 @@ export async function getLinearEntry(input: unknown, context: PluginInvocationCo
         ...(children === undefined ? {} : { children: { total: children.length, entries: children.map((entry) => linearEntryRef(entry.id)), complete: true as const } }),
         ...(blockedBy === undefined ? {} : { blockedBy: blockedBy.map((entry) => linearEntryRef(entry.id)) }),
       },
-      taskCapabilities: { ...observation.snapshot.taskCapabilities, ...(states === undefined ? {} : triageTaskTransitionCapabilitiesV1(
-        states.map((state) => ({ id: state.id, label: projectTriageDisplayTextV1(state.title).value || state.id,
+      taskCapabilities: { ...observation.snapshot.taskCapabilities, ...(states === undefined ? {} : {
+        transitions: states.map((state) => ({ id: state.id, label: projectTriageDisplayTextV1(state.title).value || state.id,
           state: linearState({ type: state.body ?? '', name: state.title }) })),
-      )) },
+      }) },
     } };
     context.signal.throwIfAborted();
     if (isExternalActionResultWithinResponseEnvelopeLimitV1(enriched)) return TriageGetResultV1Schema.parse(enriched);
@@ -271,7 +273,7 @@ export async function getLinearEntry(input: unknown, context: PluginInvocationCo
   catch (error) { return { kind: 'unresolved', localRef: parsed.localRef, failure: failureFrom(error, context.signal) }; }
 }
 
-export async function collectLinearDetail(input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>, section: LinearDetailInput['section'], context: PluginInvocationContext): Promise<Extract<LinearDetailResult, { kind: 'ready' }>['entries']> {
+export async function collectLinearDetail(input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>, section: LinearDetailInput['section'], context: LinearSourceContext): Promise<Extract<LinearDetailResult, { kind: 'ready' }>['entries']> {
   const entries = [];
   let after: string | undefined;
   let walk: CursorCycleWalkV1 | null = null;
@@ -290,7 +292,7 @@ export async function collectLinearDetail(input: Readonly<{ instance: TriageConf
   return entries;
 }
 
-export async function readLinearDetail(input: unknown, context: PluginInvocationContext): Promise<LinearDetailResult> {
+export async function readLinearDetail(input: unknown, context: LinearSourceContext): Promise<LinearDetailResult> {
   const parsed = LinearDetailInputSchema.parse(input);
   try {
     const { account, configuration } = admitLinearInstance(parsed.instance, parsed.localRef);
@@ -341,7 +343,11 @@ export async function readLinearDetail(input: unknown, context: PluginInvocation
       if (parsed.section === 'comments') {
         if (typeof row.body !== 'string' || typeof row.createdAt !== 'string') throw linearFailure('responseInvalid');
         const user = row.user === null ? undefined : record(row.user).name;
-        return [{ id: row.id, title: `${typeof user === 'string' ? user : 'Linear'} · ${row.createdAt}`, body: row.body }];
+        const atMs = Date.parse(row.createdAt);
+        return [{
+          id: row.id, title: typeof user === 'string' ? user : 'Linear', body: row.body,
+          ...(typeof user === 'string' ? { author: user } : {}), ...(Number.isFinite(atMs) ? { atMs } : {}),
+        }];
       }
       if (typeof row.name !== 'string') throw linearFailure('responseInvalid');
       return [{ id: row.id, title: row.name, ...(parsed.section === 'transitions' && typeof row.type === 'string' ? { body: row.type } : {}) }];

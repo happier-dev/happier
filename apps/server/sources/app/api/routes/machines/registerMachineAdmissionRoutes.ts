@@ -1,25 +1,34 @@
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof, SessionApprovalDecisionCurrentnessV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
-    WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
+    WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
+    isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { verifyWorkspaceSyncHandoffSourceAuthorization, readCurrentWorkspaceSyncHandoffWriterTarget,
+    readCurrentWorkspaceSyncCopyRetirementAuthorization,
+    resolveWorkspaceSyncSourceWriterCleanupDestination,
     verifyWorkspaceSyncProjectSourceAuthorization, readCurrentWorkspaceSyncProjectSourceAuthorization,
-    hasCurrentExternalActionSessionSource, readCurrentWorkspaceSyncSeedAuthorization, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
+    hasCurrentExternalActionSessionSource, readCurrentWorkspaceSyncSeedAuthorization, verifyExternalActionMachineRpcExecution,
+    verifyWorkspaceSyncSeedKeyCustody,
+    resolveReceivingMachineRpcAdmission,
+    prefetchWorkspaceSyncMachines } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveMachineAdmission, resolveMachineAdmissionInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
+import { buildMachineAdmissionFactsSelect, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { hasCurrentMachineWorkspaceSyncStorageInTx, readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { inTx } from '@/storage/inTx';
+import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
+import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
+import { inReadSnapshot } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
-import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
-import { auth } from '@/app/auth/auth';
+import { readCurrentSessionScopedMachineAccessFactsInTx } from '@/app/api/socket/sessionScopedBinding';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import type { Fastify } from '../../types';
 
 /** Rechecks existing installation-signed RPC or requester Session facts; never issues an admission credential. */
@@ -33,7 +42,6 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 context: SocketRpcMachineAdmissionContextV1Schema,
                 method: z.optional(z.string().check(z.minLength(1))),
                 purpose: z.optional(RequesterSessionCurrentnessPurposeV1Schema),
-                sessionDecision: z.optional(SessionApprovalDecisionCurrentnessV1Schema),
                 workspaceSyncSourceRouting: z.optional(WorkspaceSyncSourceRoutingV1Schema),
                 workspaceSyncTargetRouting: z.optional(WorkspaceSyncTargetRoutingV1Schema),
                 workspaceSyncSourceWriterTargetRouting: z.optional(WorkspaceSyncSourceWriterTargetRoutingV1Schema),
@@ -48,110 +56,132 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
         const { context, proof, purpose, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncTargetRouting,
             workspaceSyncSourceWriterTargetRouting: writerRouting, callerInputAuthorization, workspaceSyncSourceExecution, workspaceSyncSeedRouting } = request.body;
         const method = request.body.method ?? '';
-        const sessionDecision = request.body.sessionDecision;
-        if (sessionDecision) {
-            if (purpose || custodySubjectAccountId || workspaceSyncSourceRouting || workspaceSyncTargetRouting || writerRouting
-                || callerInputAuthorization || workspaceSyncSourceExecution || workspaceSyncSeedRouting
-                || method !== `${sessionDecision.sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`
-                || context.actorAccountId !== request.userId || context.custodianAccountId !== request.userId
-                || context.machineId !== request.params.id || context.role !== 'manage') {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            const machine = await db.machine.findUnique({ where: { id: request.params.id } });
-            if (!machine?.installationPublicKey || machine.accountId !== request.userId
-                || machine.installationId !== context.installationId || classifyMachineAvailabilityState(machine) !== 'available'
-                || !verifyMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
-                    installationId: context.installationId, accountId: request.userId, rpcAdmission: { context, method, sessionDecision } },
-                    proof, publicKey: encodeBase64(machine.installationPublicKey, 'base64url') })) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            const current = await resolveMachineAdmission({ actorAccountId: request.userId, machineId: machine.id, requiredRole: 'manage' });
-            const session = await db.session.findUnique({ where: { id: sessionDecision.sessionId }, select: { accountId: true } });
-            if (current.kind !== 'admitted' || current.installationId !== context.installationId
-                || current.encryptionMode !== context.encryptionMode || session?.accountId !== request.userId
-                || !app.resolveCurrentSessionMachine
-                || await app.resolveCurrentSessionMachine({ accountId: request.userId, sessionId: sessionDecision.sessionId }) !== machine.id) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            if (!await auth.isSignedCredentialCurrent(db, sessionDecision.actor.accountId, sessionDecision.authentication.tokenEpoch)) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            // Reuse the deciding credential's exact evidence; the canonical Team
-            // qualifier checks the referenced authentication methods again.
-            const access = await resolveSessionAccessForOperation(db, { accountId: sessionDecision.actor.accountId,
-                sessionId: sessionDecision.sessionId, capability: 'submitAgentInput', authentication: {
-                    env: process.env, authority: 'present_user', tokenEpoch: sessionDecision.authentication.tokenEpoch,
-                    authenticationEvidence: sessionDecision.authentication.evidence?.evidence,
-                } });
-            const relationship = access.status === 'allowed' && access.access.level === 'owner' ? 'owner' : 'sharedApprover';
-            if (access.status !== 'allowed' || relationship !== sessionDecision.actor.relationship) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            return reply.send({ v: 1, ok: true });
-        }
-        if (workspaceSyncSourceExecution?.originalActionEnvelope) {
+        if (workspaceSyncSourceExecution?.originalActionEnvelope || workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution) {
             const packet = workspaceSyncSourceExecution;
-            if (!callerInputAuthorization || !(callerInputAuthorization.binding.actionId === 'projects.service.relocate'
-                || callerInputAuthorization.binding.actionId === 'discussion.second_opinion.start'
-                    && packet.externalActionExecution.effectActionId === 'session.spawn_new'
-                    && (method === `${request.params.id}:${RPC_METHODS.SESSION_SPAWN_NEW}`
-                      || method === `${request.params.id}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`))
+            const archiveMethod = packet.externalActionExecution.deploymentChildExecution
+                ? readDeploymentArchiveRpcEffectV1(method.slice(method.indexOf(':') + 1)) : null;
+            // The one cross-Machine child owner names the family; the archive packet keeps its own path.
+            const childFamily = callerInputAuthorization ? readReviewedMachineRpcChildFamilyV1({ binding: callerInputAuthorization.binding,
+                effectActionId: packet.externalActionExecution.effectActionId, method: method.slice(method.indexOf(':') + 1),
+                target: context, reviewedChild: packet.externalActionExecution.reviewedChild }) : null;
+            const childOperand = childFamily === 'stop' ? isSessionStopChildV1({ rootActionId: callerInputAuthorization?.binding.actionId ?? '',
+                    effectActionId: packet.externalActionExecution.effectActionId, method: RPC_METHODS.STOP_SESSION,
+                    target: packet.externalActionExecution.target, params: packet.params })
+                : childFamily === 'deployment' ? packet.externalActionExecution.deploymentChildRouting !== undefined
+                : childFamily === 'setup_plan' || childFamily === 'backup_receiver_setup' ? context.role === 'manage'
+                : childFamily !== null;
+            if (!callerInputAuthorization || !(childOperand
+                || (callerInputAuthorization.binding.deploymentChildRoot === true) && archiveMethod !== null)
                 || !isDeepStrictEqual(packet.externalActionExecution.authorization, callerInputAuthorization)
                 || packet.method !== method || !method.startsWith(`${request.params.id}:`)
-                || context.machineId !== request.params.id || context.actorAccountId !== callerInputAuthorization.binding.accountId
+                || context.machineId !== request.params.id
                 || purpose || custodySubjectAccountId || workspaceSyncSourceRouting || workspaceSyncTargetRouting || writerRouting || workspaceSyncSeedRouting) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const receiver = await db.machine.findUnique({ where: { id: request.params.id } });
+            const receiver = await db.machine.findUnique({ where: { id: request.params.id },
+                select: withMachineContentSelect({ ...buildMachineAdmissionFactsSelect(context.actorAccountId), installationPublicKey: true }) }).then(decodeMachineStoredContent);
             if (!receiver?.installationId || !receiver.installationPublicKey || receiver.accountId !== request.userId
                 || receiver.installationId !== context.installationId || receiver.accountId !== context.custodianAccountId
                 || classifyMachineAvailabilityState(receiver) !== 'available'
                 || !verifyMachineInstallationProof({ payload: { version: 1, machineId: receiver.id,
                     installationId: receiver.installationId, accountId: request.userId,
                     rpcAdmission: { context, method, callerInputAuthorization, workspaceSyncSourceExecution: packet } },
-                    proof, publicKey: encodeBase64(receiver.installationPublicKey, 'base64url') })
-                || !await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
-                    method: packet.method, requestId: packet.requestId, params: packet.params,
-                    originalActionEnvelope: packet.originalActionEnvelope, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine })) {
+                    proof, publicKey: encodeBase64(receiver.installationPublicKey, 'base64url') })) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const current = await resolveMachineAdmission({ actorAccountId: context.actorAccountId, machineId: receiver.id, requiredRole: context.role });
+            const verified = await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
+                    method: packet.method, requestId: packet.requestId, params: packet.params,
+                    originalActionEnvelope: packet.originalActionEnvelope, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
+            if (!verified || context.actorAccountId !== (verified.deploymentChildSigner?.custodianAccountId ?? verified.binding.accountId)) {
+                return reply.code(403).send({ error: 'access_denied' });
+            }
+            if (verified.sessionAgentReadinessAdmission) {
+                const { kind: _kind, ...expected } = verified.sessionAgentReadinessAdmission;
+                return isDeepStrictEqual(context, expected) ? reply.send({ v: 1, ok: true })
+                    : reply.code(403).send({ error: 'access_denied' });
+            }
+            if (archiveMethod && verified.deploymentChildCodecAdmission) {
+                const expected = { ...verified.deploymentChildCodecAdmission, actorAccountId: context.actorAccountId, role: 'use' as const };
+                return isDeepStrictEqual(context, expected) ? reply.send({ v: 1, ok: true })
+                    : reply.code(403).send({ error: 'access_denied' });
+            }
+            const child = verified.deploymentChildAdmission;
+            if (child && child.routing.kind !== 'prepare' && child.routing.kind !== 'review'
+                && child.routing.kind !== 'domainDiscover' && child.routing.kind !== 'domainReview'
+                && (child.routing.kind !== 'domain' || child.routing.actionId !== 'deployments.domains.verify')) {
+                // This exact job was already admitted above. The receiver proves
+                // its own installation; the original requester is attribution.
+                return reply.send({ v: 1, ok: true });
+            }
+            const current = await resolveMachineAdmissionFromFactsInTx(db, receiver, { actorAccountId: context.actorAccountId, machineId: receiver.id,
+                callerAuthority: verified.effectiveAuthority, sessionActionOrigin: verified.binding.sessionActionOrigin,
+                executionBinding: verified.binding,
+                operationRpcMethod: method.slice(method.indexOf(':') + 1),
+                ...(archiveMethod ? { rpcMethod: method.slice(method.indexOf(':') + 1) } : { requiredRole: context.role }) });
             if (current.kind !== 'admitted' || current.installationId !== context.installationId
-                || current.custodianAccountId !== context.custodianAccountId || current.encryptionMode !== context.encryptionMode) {
+                || current.custodianAccountId !== context.custodianAccountId || current.encryptionMode !== context.encryptionMode
+                || archiveMethod && current.role !== context.role) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             return reply.send({ v: 1, ok: true });
         }
-        const targetPhaseMethods = { preflight: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
-            prepare: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
-            release: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE };
+        if (workspaceSyncTargetRouting && isWorkspaceSyncSourceWriterCleanupPhaseV1(workspaceSyncTargetRouting.phase)
+            && workspaceSyncTargetRouting.phase !== 'release') {
+            return reply.code(403).send({ error: 'access_denied' });
+        }
         if (workspaceSyncSeedRouting) {
-            if (!callerInputAuthorization || !workspaceSyncSourceExecution || purpose || custodySubjectAccountId
+            if (!callerInputAuthorization || purpose || custodySubjectAccountId
                 || workspaceSyncSourceRouting || workspaceSyncTargetRouting || writerRouting
                 || !isDeepStrictEqual(context, workspaceSyncSeedRouting.sourceWriterTarget.source.sourceContext.machineAdmission)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const signer = await db.machine.findUnique({ where: { id: request.params.id } });
+            const { sourceWriter } = workspaceSyncSeedRouting.sourceWriterTarget;
+            const prefetchedMachines = await prefetchWorkspaceSyncMachines([
+                request.params.id,
+                callerInputAuthorization.binding.machineId,
+                workspaceSyncSeedRouting.sourceWriterTarget.source.sourceMachineId,
+                sourceWriter.machineId,
+                workspaceSyncSeedRouting.target.targetMachineId,
+            ]);
+            const signer = prefetchedMachines.get(request.params.id) ?? null;
             if (!signer?.installationId || !signer.installationPublicKey || signer.accountId !== request.userId
                 || classifyMachineAvailabilityState(signer) !== 'available'
                 || !verifyMachineInstallationProof({ payload: { version: 1, machineId: signer.id, installationId: signer.installationId,
                     accountId: request.userId, rpcAdmission: { context, method, workspaceSyncSeedRouting, callerInputAuthorization, workspaceSyncSourceExecution } },
                     proof, publicKey: encodeBase64(signer.installationPublicKey, 'base64url') })) return reply.code(403).send({ error: 'access_denied' });
-            const admitted = await readCurrentWorkspaceSyncSeedAuthorization(callerInputAuthorization, workspaceSyncSeedRouting,
-                workspaceSyncSourceExecution, app.resolveCurrentSessionMachine);
-            const route = admitted?.physicalTarget;
-            if (!admitted || !route || method !== `${admitted.writer.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`
-                || (signer.id === admitted.writer.machineId ? signer.installationId !== admitted.writer.installationId
-                    : signer.id !== route.machineId || signer.installationId !== route.installationId)) {
+            const callerIsTarget = signer.id === workspaceSyncSeedRouting.target.targetMachineId && signer.id !== sourceWriter.machineId;
+            let receivingMachineAdmission;
+            if (callerIsTarget) {
+                if (!await verifyWorkspaceSyncSeedKeyCustody({ authorization: callerInputAuthorization,
+                    routing: workspaceSyncSeedRouting, sourceExecution: workspaceSyncSourceExecution, method,
+                    signer: { machineId: signer.id, installationId: signer.installationId, custodianAccountId: signer.accountId },
+                    prefetchedMachines })
+                    || signer.managedResource !== null && !await hasCurrentMachineWorkspaceSyncStorageInTx(db, {
+                        accountServerId: workspaceSyncSeedRouting.target.accountServerId, machine: signer })) {
+                    return reply.code(403).send({ error: 'access_denied' });
+                }
+            } else {
+                // Direct receiver ingress still has to admit the execution itself.
+                if (signer.id !== sourceWriter.machineId || signer.installationId !== sourceWriter.installationId
+                    || method !== `${sourceWriter.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`) {
+                    return reply.code(403).send({ error: 'access_denied' });
+                }
+                const admitted = await readCurrentWorkspaceSyncSeedAuthorization(callerInputAuthorization, workspaceSyncSeedRouting,
+                    workspaceSyncSourceExecution, app.resolveCurrentSessionMachine, prefetchedMachines);
+                if (!admitted) return reply.code(403).send({ error: 'access_denied' });
+                receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
+                    actorAccountId: admitted.verified.binding.accountId, rpcMethod: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
+                    receiver: admitted.writer, admitted: admitted.receivingMachineAdmission ?? context,
+                    prefetchedMachines,
+                });
+            }
+            const destination = callerIsTarget ? prefetchedMachines.get(sourceWriter.machineId) ?? null : signer;
+            if (!destination?.installationPublicKey || destination.installationId !== sourceWriter.installationId
+                || classifyMachineAvailabilityState(destination) !== 'available') {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const destination = await db.machine.findUnique({ where: { id: admitted.writer.machineId } });
-            if (!destination?.installationPublicKey || destination.installationId !== admitted.writer.installationId
-                || classifyMachineAvailabilityState(destination) !== 'available'
-                || !await hasCurrentExternalActionSessionSource(admitted.verified.binding, app.resolveCurrentSessionMachine)) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
+            return reply.send({ v: 1, ok: true, ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
+                destinationInstallation: { machineId: destination.id,
                 installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
         }
         if (!writerRouting && (workspaceSyncSourceExecution || workspaceSyncSourceRouting?.originalActionEnvelope)) {
@@ -166,7 +196,14 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 || !isDeepStrictEqual(context, workspaceSyncSourceRouting.sourceContext?.machineAdmission)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const writer = await db.machine.findUnique({ where: { id: request.params.id } });
+            const methodTargetMachineId = method.indexOf(':') > 0 ? method.slice(0, method.indexOf(':')) : null;
+            const prefetchedMachines = await prefetchWorkspaceSyncMachines([
+                request.params.id,
+                callerInputAuthorization.binding.machineId,
+                workspaceSyncSourceRouting.sourceMachineId,
+                methodTargetMachineId,
+            ]);
+            const writer = prefetchedMachines.get(request.params.id) ?? null;
             if (!writer?.installationId || !writer.installationPublicKey || writer.accountId !== request.userId
                 || !workspaceSyncSourceExecution && writer.accountId !== callerInputAuthorization.binding.custodianAccountId
                 || !workspaceSyncSourceExecution && (writer.id !== callerInputAuthorization.binding.machineId
@@ -181,30 +218,55 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             }
             const admitted = workspaceSyncSourceExecution
                 ? await verifyWorkspaceSyncProjectSourceAuthorization(callerInputAuthorization,
-                    workspaceSyncSourceRouting, workspaceSyncSourceExecution, app.resolveCurrentSessionMachine)
+                    workspaceSyncSourceRouting, workspaceSyncSourceExecution, app.resolveCurrentSessionMachine, prefetchedMachines)
                 : await readCurrentWorkspaceSyncProjectSourceAuthorization(callerInputAuthorization, workspaceSyncSourceRouting,
-                    method.slice(0, method.indexOf(':')), app.resolveCurrentSessionMachine);
+                    method.slice(0, method.indexOf(':')), app.resolveCurrentSessionMachine, prefetchedMachines);
             if (!admitted || workspaceSyncSourceExecution && (admitted.route.parentMachineId !== writer.id
                 || admitted.route.parentInstallationId !== writer.installationId
                 || admitted.route.custodianAccountId !== writer.accountId)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const destination = await db.machine.findUnique({ where: { id: admitted.route.parentMachineId } });
+            const destination = prefetchedMachines.has(admitted.route.parentMachineId)
+                ? prefetchedMachines.get(admitted.route.parentMachineId) ?? null
+                : await db.machine.findUnique({ where: { id: admitted.route.parentMachineId } }).then(decodeMachineStoredContent);
             if (!destination?.installationId || !destination.installationPublicKey
                 || destination.installationId !== admitted.route.parentInstallationId
                 || classifyMachineAvailabilityState(destination) !== 'available') return reply.code(403).send({ error: 'access_denied' });
-            return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
+            const receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
+                actorAccountId: admitted.verified.binding.accountId, rpcMethod: method.slice(method.indexOf(':') + 1),
+                receiver: { machineId: destination.id, installationId: destination.installationId },
+                admitted: admitted.receivingMachineAdmission,
+                prefetchedMachines });
+            return reply.send({ v: 1, ok: true, ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
+                destinationInstallation: { machineId: destination.id,
                 installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
         }
         if (writerRouting) {
-            const release = writerRouting.target.phase === 'release';
+            const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(writerRouting, callerInputAuthorization);
+            const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(writerRouting.target.phase) && !signedHandoffRelease;
             if (purpose || custodySubjectAccountId || workspaceSyncSourceRouting
                 || writerRouting.source.accountServerId !== await getOrCreateServerIdentityId()
-                || method.slice(method.indexOf(':') + 1) !== targetPhaseMethods[writerRouting.target.phase]
-                || (release ? Boolean(callerInputAuthorization || workspaceSyncTargetRouting || workspaceSyncSourceExecution) : !callerInputAuthorization)) {
+                || !isWorkspaceSyncSourceWriterTargetMethodV1(writerRouting.target.phase, method.slice(method.indexOf(':') + 1))
+                || (cleanup ? Boolean(workspaceSyncTargetRouting || workspaceSyncSourceExecution)
+                    || (!callerInputAuthorization && writerRouting.target.phase === 'remove') : !callerInputAuthorization)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const receiver = await db.machine.findUnique({ where: { id: request.params.id } });
+            const methodMachineId = method.indexOf(':') > 0 ? method.slice(0, method.indexOf(':')) : null;
+            const prefetchedMachines = await prefetchWorkspaceSyncMachines([
+                request.params.id,
+                callerInputAuthorization?.binding.machineId,
+                writerRouting.source.sourceMachineId,
+                writerRouting.sourceWriter.machineId,
+                writerRouting.target.targetMachineId,
+                workspaceSyncTargetRouting?.targetMachineId,
+                methodMachineId,
+            ]);
+            const retirement = callerInputAuthorization && (writerRouting.target.phase === 'inspect' || writerRouting.target.phase === 'remove')
+                ? await readCurrentWorkspaceSyncCopyRetirementAuthorization(callerInputAuthorization, writerRouting, app.resolveCurrentSessionMachine, prefetchedMachines) : null;
+            if (cleanup && callerInputAuthorization && !retirement) {
+                return reply.code(403).send({ error: 'access_denied' });
+            }
+            const receiver = prefetchedMachines.get(request.params.id) ?? null;
             if (!receiver || receiver.accountId !== request.userId || !receiver.installationId || !receiver.installationPublicKey
                 || classifyMachineAvailabilityState(receiver) !== 'available'
                 || !verifyMachineInstallationProof({ payload: { version: 1, machineId: receiver.id,
@@ -216,24 +278,43 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     publicKey: encodeBase64(receiver.installationPublicKey, 'base64url') })) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const writer = await resolveMachineAdmission({ actorAccountId: writerRouting.source.sourceContext.machineAdmission.custodianAccountId,
-                machineId: writerRouting.sourceWriter.machineId, requiredRole: 'manage' });
-            if (writer.kind !== 'admitted' || writer.installationId !== writerRouting.sourceWriter.installationId) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
-            if (release) {
-                // The receiver's existing retained operation owns past target custody.
-                // This Home proof authenticates only current writer/receiver transport.
-                const { kind: _kind, ...transport } = writer;
-                if (method !== `${receiver.id}:${targetPhaseMethods.release}` || !isDeepStrictEqual(context, transport)) {
+            if (cleanup) {
+                const cleanupAdmitted = await resolveWorkspaceSyncSourceWriterCleanupDestination({
+                    routing: writerRouting,
+                    method,
+                    retirementActorAccountId: retirement?.binding.accountId ?? null,
+                    prefetchedMachines,
+                });
+                if (!cleanupAdmitted) {
+                    return reply.code(403).send({ error: 'access_denied' });
+                }
+                const { kind: _kind, ...transport } = cleanupAdmitted.writer;
+                if (!isDeepStrictEqual(context, transport)) {
+                    return reply.code(403).send({ error: 'access_denied' });
+                }
+                if (receiver.id === cleanupAdmitted.writer.machineId
+                    && receiver.installationId === cleanupAdmitted.writer.installationId) {
+                    const { destination } = cleanupAdmitted;
+                    return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
+                        installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
+                }
+                if (receiver.id !== cleanupAdmitted.destination.id
+                    || receiver.installationId !== cleanupAdmitted.destination.installationId) {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
                 return reply.send({ v: 1, ok: true });
             }
+            const writer = await resolveMachineAdmissionFromFactsInTx(db, prefetchedMachines.get(writerRouting.sourceWriter.machineId) ?? null, {
+                actorAccountId: writerRouting.source.sourceContext.machineAdmission.custodianAccountId,
+                machineId: writerRouting.sourceWriter.machineId, requiredRole: 'manage',
+            });
+            if (writer.kind !== 'admitted' || writer.installationId !== writerRouting.sourceWriter.installationId) {
+                return reply.code(403).send({ error: 'access_denied' });
+            }
             const admitted = callerInputAuthorization
                 && await readCurrentWorkspaceSyncHandoffWriterTarget(callerInputAuthorization, writerRouting, app.resolveCurrentSessionMachine,
                     workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: method.slice(0, method.indexOf(':')) } : undefined,
-                    workspaceSyncSourceExecution);
+                    workspaceSyncSourceExecution, prefetchedMachines);
             if (!admitted) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
@@ -248,22 +329,33 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 // The chosen D can ask Home for its physical P2 before sending
                 // the second hop. The same paired purpose also admits P2's
                 // receiver-side proof; neither changes the original Root.
-                if (method !== `${route.parentMachineId}:${targetPhaseMethods[writerRouting.target.phase]}`
+                if (method !== `${route.parentMachineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
                     || (receiver.id === target.machineId ? receiver.installationId !== target.installationId
                         : receiver.id !== route.parentMachineId || receiver.installationId !== route.parentInstallationId)) {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
                 destinationId = route.parentMachineId;
                 destinationInstallationId = route.parentInstallationId;
+            } else if (signedHandoffRelease
+                && receiver.id === target.machineId && receiver.installationId === target.installationId) {
+                const { kind: _kind, ...targetAdmission } = target;
+                if (method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
+                    || !isDeepStrictEqual(context, targetAdmission)) {
+                    return reply.code(403).send({ error: 'access_denied' });
+                }
+                return reply.send({ v: 1, ok: true });
             } else if (receiver.id !== writer.machineId || receiver.installationId !== writer.installationId
-                || method !== `${target.machineId}:${targetPhaseMethods[writerRouting.target.phase]}`
+                || method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
                 || !isDeepStrictEqual(context, writerRouting.source.sourceContext.machineAdmission)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const destination = await db.machine.findUnique({ where: { id: destinationId } });
+            const destination = prefetchedMachines.has(destinationId)
+                ? prefetchedMachines.get(destinationId) ?? null
+                : await db.machine.findUnique({ where: { id: destinationId } }).then(decodeMachineStoredContent);
             if (!destination?.installationId || destination.installationId !== destinationInstallationId || !destination.installationPublicKey
                 || classifyMachineAvailabilityState(destination) !== 'available'
-                || !await hasCurrentExternalActionSessionSource(admitted.verified.binding, app.resolveCurrentSessionMachine)) {
+                || !admitted.verified.binding.handoffAdmission
+                    && !await hasCurrentExternalActionSessionSource(admitted.verified.binding, app.resolveCurrentSessionMachine)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,
@@ -280,7 +372,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
         const isWorkspaceSyncSource = workspaceSyncSourceRouting !== undefined
             && method === `${prefix}${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
         const isWorkspaceSyncTarget = workspaceSyncTargetRouting !== undefined
-            && method === `${prefix}${targetPhaseMethods[workspaceSyncTargetRouting.phase]}`;
+            && method === `${prefix}${readWorkspaceSyncTargetMethodV1(workspaceSyncTargetRouting.phase)}`;
         const isWorkspaceSyncChild = isWorkspaceSyncSource || isWorkspaceSyncTarget;
         const workspaceSyncRouting = workspaceSyncSourceRouting ?? workspaceSyncTargetRouting;
         const workspaceSyncContext = workspaceSyncSourceRouting?.sourceContext ?? workspaceSyncTargetRouting?.targetContext;
@@ -288,8 +380,11 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
         const childRootPath = workspaceSyncSourceRouting?.sourceRootPath ?? workspaceSyncTargetRouting?.targetRootPath;
         const isWorkspaceSyncChildRelease = isWorkspaceSyncChild && (workspaceSyncRouting?.phase === 'commit'
             || workspaceSyncRouting?.phase === 'abort' || workspaceSyncRouting?.phase === 'release');
+        const requester = { callerAuthority: workspaceSyncContext?.callerAuthority
+                ?? readTeamOperationAuthenticationFromRequest(request).authenticationAuthority,
+            sessionActionOrigin: workspaceSyncContext?.sessionActionOrigin };
         if ((!isWorkspaceSyncChild && context.machineId !== request.params.id)
-            || request.userId !== context.custodianAccountId
+            || !isWorkspaceSyncChild && request.userId !== context.custodianAccountId
             || (isRequesterSessionCurrentness
                 ? request.body.method !== undefined || custodySubjectAccountId !== undefined
                     || workspaceSyncSourceRouting !== undefined || workspaceSyncTargetRouting !== undefined
@@ -304,16 +399,27 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 || (workspaceSyncContext && !isDeepStrictEqual(workspaceSyncContext.machineAdmission, context))))) {
             return refuse('request_binding');
         }
-        const machine = await db.machine.findUnique({ where: { id: request.params.id },
-            select: { accountId: true, installationId: true, installationPublicKey: true } });
+        const reuseMachineAdmissionFacts = !isWorkspaceSyncChild && !purpose && !callerInputAuthorization;
+        const admissionFacts = reuseMachineAdmissionFacts
+            ? await db.machine.findUnique({
+                where: { id: request.params.id },
+                select: withMachineContentSelect({ ...buildMachineAdmissionFactsSelect(context.actorAccountId), installationPublicKey: true }),
+            }).then(decodeMachineStoredContent)
+            : undefined;
+        const machine = admissionFacts !== undefined
+            ? admissionFacts
+            : await db.machine.findUnique({
+                where: { id: request.params.id },
+                select: { accountId: true, installationId: true, installationPublicKey: true },
+            });
         if (!machine
-            || machine.accountId !== context.custodianAccountId
+            || machine.accountId !== request.userId
             || !machine.installationId
             || (!isWorkspaceSyncChild && machine.installationId !== context.installationId)
             || !machine.installationPublicKey
             || !verifyMachineInstallationProof({
                 payload: { version: 1, machineId: request.params.id, installationId: machine.installationId,
-                    accountId: context.custodianAccountId, rpcAdmission: { context,
+                    accountId: machine.accountId, rpcAdmission: { context,
                         ...(purpose ? { purpose } : { method }),
                         ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
                         ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),
@@ -324,50 +430,56 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             })) {
             return refuse('installation_proof');
         }
-        if (callerInputAuthorization && (!workspaceSyncSourceRouting
-            || !await verifyWorkspaceSyncHandoffSourceAuthorization(callerInputAuthorization, workspaceSyncSourceRouting, app.resolveCurrentSessionMachine))) {
-            return reply.code(403).send({ error: 'access_denied' });
-        }
-        const current = await resolveMachineAdmission({ actorAccountId: isWorkspaceSyncChildRelease
-            ? context.custodianAccountId : context.actorAccountId,
+        const verifiedSource = callerInputAuthorization && workspaceSyncSourceRouting
+            ? await verifyWorkspaceSyncHandoffSourceAuthorization(callerInputAuthorization, workspaceSyncSourceRouting) : null;
+        if (callerInputAuthorization && !verifiedSource) return reply.code(403).send({ error: 'access_denied' });
+        const operation = {
+            actorAccountId: isWorkspaceSyncChildRelease ? context.custodianAccountId : context.actorAccountId,
+            ...requester,
             machineId: context.machineId,
-            ...(isWorkspaceSyncChild || isRequesterSessionCurrentness ? { requiredRole: 'use' as const } : { rpcMethod: method.slice(prefix.length) }) });
-        if (current.kind !== 'admitted'
-            || current.custodianAccountId !== context.custodianAccountId
+            operationRpcMethod: method.slice(prefix.length),
+        };
+        const current = purpose ? await inReadSnapshot(async tx => {
+            const access = await readCurrentSessionScopedMachineAccessFactsInTx({
+                tx, accountId: context.actorAccountId, machineId: context.machineId, sessionId: purpose.sessionId,
+            });
+            if (!access || access.session.accountId !== context.actorAccountId) return null;
+            return resolveMachineAdmissionFromFactsInTx(tx, access.machine, {
+                ...operation, requiredRole: context.role, actionId: 'session.open',
+            });
+        }) : verifiedSource?.sourceMachineAdmission ?? (admissionFacts !== undefined
+            ? await resolveMachineAdmissionFromFactsInTx(db, admissionFacts, {
+                ...operation, rpcMethod: operation.operationRpcMethod,
+            })
+            : await resolveMachineAdmission({
+                ...operation,
+                ...(isWorkspaceSyncChild ? { requiredRole: 'use' as const } : { rpcMethod: operation.operationRpcMethod }),
+            }));
+        if (!current) return refuse('session_binding');
+        if (current.kind !== 'admitted' || !verifiedSource && (
+            current.custodianAccountId !== context.custodianAccountId
             || current.installationId !== context.installationId
             || current.encryptionMode !== context.encryptionMode
-            || ((isRequesterSessionCurrentness || isWorkspaceSyncChild && !isWorkspaceSyncChildRelease)
-                && context.role === 'manage' && current.role !== 'manage')) {
-            return refuse('machine_admission');
-        }
-        if (purpose) {
-            const sessionCurrent = await inTx(async tx => {
-                if (!await hasCurrentSessionScopedMachineAccessInTx({ tx,
-                    accountId: context.actorAccountId, machineId: context.machineId, sessionId: purpose.sessionId })) return false;
-                const final = await resolveMachineAdmissionInTx(tx, { actorAccountId: context.actorAccountId,
-                    machineId: context.machineId, requiredRole: context.role });
-                return final.kind === 'admitted' && final.custodianAccountId === context.custodianAccountId
-                    && final.installationId === context.installationId && final.encryptionMode === context.encryptionMode;
-            });
-            if (!sessionCurrent) return refuse('session_binding');
-        }
+            || (isWorkspaceSyncChild && !isWorkspaceSyncChildRelease && context.role === 'manage' && current.role !== 'manage')
+        )) return refuse('machine_admission');
         if (workspaceSyncRouting && childMachineId && childRootPath) {
             const route = await readMachineDevcontainerWorkspaceSyncRouteInTx(db, {
                 accountServerId: workspaceSyncRouting.accountServerId,
+                operation: { actorAccountId: isWorkspaceSyncChildRelease ? context.custodianAccountId : context.actorAccountId,
+                    ...requester,
+                    rpcMethod: method.slice(prefix.length) },
                 childMachineId, childRootPath,
                 parentMachineId: request.params.id,
                 releaseOnly: isWorkspaceSyncChildRelease,
             });
-            if (!route || route.custodianAccountId !== context.custodianAccountId
+            if (!route || route.custodianAccountId !== machine.accountId
                 || route.parentInstallationId !== machine.installationId) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
         }
-        if (custodySubjectAccountId && await inTx(tx => resolveEffectiveMachineRoleInTx(tx, {
+        if (custodySubjectAccountId && await inReadSnapshot(tx => resolveEffectiveMachineRoleInTx(tx, {
             actorAccountId: custodySubjectAccountId, machineId: context.machineId,
         })) !== null) return reply.code(403).send({ error: 'access_denied' });
-        if (callerInputAuthorization && !await hasCurrentExternalActionSessionSource(callerInputAuthorization.binding,
-            app.resolveCurrentSessionMachine)) return reply.code(403).send({ error: 'access_denied' });
         return reply.send({ v: 1, ok: true });
     });
 }

@@ -1,15 +1,20 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadDevTargetsConfig, parseDevTargetsConfig } from './config.mjs';
+import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRootDir, getRepoDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { hasRetainedServerData } from './retained_server_data.mjs';
+import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
+import { assertPinnedHostMemoryFloor } from '../proc/admission_client.mjs';
 
-export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl1', 'nl2', 'linux3', 'linux2', 'linux1']);
+export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1']);
+// Managed QA browsers may also run on the Mac host (owner 2026-11-16, ORCH-TOP 11:52Z RULING; first
+// verified start 13:37Z) to take Chrome load off nl3. QA daemons keep DEFAULT_QA_TARGET_NAMES.
+export const DEFAULT_QA_BROWSER_TARGET_NAMES = Object.freeze([...DEFAULT_QA_TARGET_NAMES, 'mac-host']);
 
 /** Commands follow the service's observed placement, including local fallback. */
 export function resolveObservedDevTargetService({ config, runtimeState, service }) {
@@ -46,8 +51,14 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
     env: { ...env, ...(sourceDir ? { HAPPIER_STACK_REPO_DIR: sourceDir } : {}) }, createRepoIdentityIfMissing: false });
   const isProducer = stackName === authority.producerStackName;
   const own = await loadDevTargetsConfig({ stackName, env, logger,
-    ...(!isProducer ? { buildPlacementOwnerPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
+    ...(!isProducer ? { buildPlacementOwnerPath: join(authority.producerStackBaseDir, 'dev-targets.json'),
+      registryPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
   });
+  if (own.registryReconciled) {
+    const persisted = { ...own.config, runtimePlacement: { ...own.config.runtimePlacement } };
+    if (!own.daemonExplicitlySet) delete persisted.runtimePlacement.daemon;
+    await writeDevTargetsConfigFile(own.path, persisted);
+  }
   const qaExplicitlySet = own.config.runtimePlacement?.qa != null;
   if (preserveLocalPlacement && own.config.runtimePlacement?.server?.mode !== 'prefer-target') {
     const explicitLocalQa = qaExplicitlySet && own.config.runtimePlacement.qa.mode === 'local';
@@ -60,7 +71,7 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
       localPlacementReason: localData ? 'retained-local-data' : 'explicit-local' };
     }
   }
-  const producer = await loadDevTargetsConfig({ stackName: authority.producerStackName, env });
+  const producer = own.config.targets.length ? own : await loadDevTargetsConfig({ stackName: authority.producerStackName, env });
   const targets = own.config.targets.length ? own.config.targets : producer.config.targets;
   // Commands can move between workers; a Machine's sessions and workspace
   // cannot. Only this consumer's explicit daemon pin can place its Machine.
@@ -81,7 +92,7 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
     if (!selected) throw new Error('[dev-targets] no QA daemon host has a valid available-memory observation; no Machine pin was written');
     config = parseDevTargetsConfig({ ...config, runtimePlacement: { ...config.runtimePlacement,
       daemon: { mode: 'prefer-target', target: selected.target.name, fallback: 'local' } } });
-    await writeJsonAtomic(own.path, config);
+    await writeDevTargetsConfigFile(own.path, config);
     return { ...loaded, config, daemonExplicitlySet: true, initializedQaDaemonPlacement: selected };
   }
   return loaded;
@@ -96,13 +107,13 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
   const daemon = loaded.config.runtimePlacement.daemon;
   if (!['prefer-target', 'local'].includes(daemon.mode)) throw new Error('[dev-targets] QA browser requires one fixed daemon host or a local daemon');
   const names = targetName ? [targetName] : qaTargetNames(env,
-    qaTargetNames(env, DEFAULT_QA_TARGET_NAMES.filter(name => loaded.config.targets.some(target => target.name === name))),
+    qaTargetNames(env, DEFAULT_QA_BROWSER_TARGET_NAMES.filter(name => loaded.config.targets.some(target => target.name === name))),
     'HAPPIER_STACK_QA_BROWSER_TARGETS');
   assertQaPoolEligibility(loaded.config.targets, names, 'browser');
   sourceDir ||= getRepoDir(getRootDir(import.meta.url), env);
   const selected = await selectControlledTarget({ loaded, config: loaded.config,
     qa: { mode: 'prefer-target', targets: names }, retained: null,
-    authorityLabel: 'browser', selectMostAvailableMemory: !targetName,
+    authorityLabel: 'browser', selectMostAvailableMemory: !targetName, enforcePinnedFloor: Boolean(targetName),
     sourceDir, env, logger, runCaptureResultImpl });
   if (!selected) throw new Error('[dev-targets] no QA browser host has a valid available-memory observation; controller-local browser fallback is disabled');
   return { ...loaded, ...selected };
@@ -110,7 +121,7 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
 
 // Awaited at the supervisor's server dispatch boundary, before the child can
 // create data. An uncertain dispatch must retain the selected data authority.
-export async function persistControlledServerPlacement({ stackName, sourceDir, targetName, env = process.env }) {
+export async function persistControlledServerPlacement({ stackName, sourceDir, targetName, dataObserved = false, env = process.env }) {
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, env });
   const retained = loaded.config.runtimePlacement.server;
   if (retained.mode === 'prefer-target' && retained.target !== targetName) {
@@ -121,11 +132,14 @@ export async function persistControlledServerPlacement({ stackName, sourceDir, t
   }
   const persisted = parseDevTargetsConfig({ ...loaded.config,
     runtimePlacement: { ...loaded.config.runtimePlacement,
-      server: { mode: 'prefer-target', target: targetName, fallback: 'local' },
+      // A dispatch may fail before the server creates data: keep a creation pin's
+      // `awaitingData` until the host is observed holding data.
+      server: { mode: 'prefer-target', target: targetName, fallback: 'local',
+        ...(!dataObserved && retained.mode === 'prefer-target' && retained.awaitingData === true ? { awaitingData: true } : {}) },
     },
   });
   if (!loaded.daemonExplicitlySet) delete persisted.runtimePlacement.daemon;
-  await writeJsonAtomic(loaded.path, persisted);
+  await writeDevTargetsConfigFile(loaded.path, persisted);
 }
 
 function qaProbeFailure(message, result, env) {
@@ -148,16 +162,15 @@ async function probeControlledPlacement({ config, sourceDir, env, targetName, ob
     await writeJsonAtomic(path, parseDevTargetsConfig({ ...config, commandExecution }));
     return await runCaptureResultImpl(join(sourceDir, 'apps/stack/bin/hstack-exec'), [
       ...(targetName ? [`--target=${targetName}`] : []), '--', 'node', '-e',
-      'const cp=require("node:child_process");const memory=' + (observeMemory
-        ? '(()=>{const result=cp.spawnSync("./apps/stack/bin/hstack-exec",["--heavyweight-memory-sample"],{encoding:"utf8"});if(result.status!==0)throw new Error("Host memory observation unavailable: "+result.stderr);return JSON.parse(result.stdout)})()' : '{}')
-        + ';process.stdout.write("HSTACK_QA_HOST="+JSON.stringify({platform:process.platform,arch:process.arch,remote:process.env.HAPPIER_DEV_TARGET_EXECUTION==="1",...memory})+"\\n")',
+      HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
     ], { cwd: sourceDir, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir, excludeTargetNames = [], env = process.env },
+export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir,
+  excludeTargetNames = [], daemonLaunchRequested = false, env = process.env },
   { runCaptureResult: runCaptureResultImpl = runCaptureResult, logger = console } = {}) {
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
   sourceDir ||= getRepoDir(getRootDir(import.meta.url), env);
@@ -189,7 +202,8 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   const daemon = daemonOverride?.mode === 'prefer-target'
     ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ loaded, config,
       qa: { mode: 'prefer-target', targets: [daemonOverride.target], fallback: 'error' },
-      retained: daemonOverride.target, authorityLabel: 'daemon', sourceDir, env, logger, runCaptureResultImpl }) : null;
+      retained: daemonOverride.target, authorityLabel: 'daemon', sourceDir, env, logger, runCaptureResultImpl,
+      enforcePinnedFloor: daemonLaunchRequested && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
   const policy = { server: target ? { mode: 'prefer-target', target: target.name, fallback: 'error' } : { mode: 'local' },
     daemons: daemon ? { mode: 'prefer-target', target: daemon.target.name, fallback: 'error' } : { mode: 'local' },
     expo: { mode: 'local' }, commands: { mode: 'local' } };
@@ -199,7 +213,8 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
     daemonTarget: daemon?.target ?? null, daemonRuntimeTarget: daemon?.runtimeTarget ?? null };
 }
 
-async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server', selectMostAvailableMemory = false, sourceDir, env, logger, runCaptureResultImpl }) {
+async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server',
+  selectMostAvailableMemory = false, enforcePinnedFloor = false, sourceDir, env, logger, runCaptureResultImpl }) {
   const attempts = qa.mode === 'auto' ? [null] : qa.targets;
   let best = null;
   for (const targetName of attempts) {
@@ -210,9 +225,11 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
       return probeError;
     };
     try {
+      const pinnedFloor = enforcePinnedFloor
+        ? config.targets.find(target => target.name === targetName)?.autoHostMemoryFloorKiB : 0;
       result = await probeControlledPlacement({ config: retained ? config : { ...config, runtimePlacement: { ...config.runtimePlacement, qa } },
         syncStackBaseDir: loaded.authority.producerStackBaseDir, sourceDir, env, targetName,
-        observeMemory: selectMostAvailableMemory }, runCaptureResultImpl);
+        observeMemory: selectMostAvailableMemory || pinnedFloor > 0 }, runCaptureResultImpl);
       const diagnostic = redactFailureDiagnostic(result.err, env);
       if (diagnostic) logger.warn?.(diagnostic);
       if (!result.ok) {
@@ -243,10 +260,22 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
         throw failure('QA host probe did not identify a configured selected target');
       }
       const candidate = { target, runtimeTarget: { platform: host.platform, arch: host.arch } };
-      if (!selectMostAvailableMemory) return candidate;
+      if (!selectMostAvailableMemory) {
+        if (host.platform === 'linux') {
+          assertPinnedHostMemoryFloor(pinnedFloor, { machine: target.name,
+            availableMemoryKiB: host.hostAvailableMemoryKiB ?? NaN });
+        }
+        return candidate;
+      }
+      if (target.autoHostMemoryFloorKiB > 0
+        && !(host.hostAvailableMemoryKiB >= target.autoHostMemoryFloorKiB)) {
+        logger.warn?.(`[dev-targets] QA browser host ${target.name} below the configured ${target.autoHostMemoryFloorKiB} KiB available-memory floor`);
+        continue;
+      }
       if (!best || host.unreservedMemoryKiB > best.unreservedMemoryKiB) best = { ...candidate, unreservedMemoryKiB: host.unreservedMemoryKiB };
     } catch (error) {
       const message = error === probeError ? error.message : redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
+      if (error.code === 'HSTACK_HOST_MEMORY_FLOOR') throw error;
       if (retained) throw new Error(`[dev-targets] persisted ${authorityLabel} placement is authoritative and ${retained} is unavailable: ${message}`);
       logger.warn?.(selectMostAvailableMemory
         ? `[dev-targets] QA ${authorityLabel} host skipped; no controller-local fallback: ${message}`

@@ -1,10 +1,8 @@
 import { BrowserSidecarRuntimeStatusV1Schema } from '@happier-dev/protocol/browser/sidecar/v1';
 import type { BrowserSidecarRuntimeStatusV1 } from '@happier-dev/protocol';
 
-import {
-    discoverBrowserSidecarCdpEndpoint,
-    type BrowserSidecarCdpEndpointSource,
-} from './cdpEndpoint';
+import { Readable, Writable, type Stream } from 'node:stream';
+import type { BrowserSidecarCdpPipe } from './cdpTransport';
 import type { SidecarPrivateLaunchPlan } from './runtime';
 
 export type SidecarProcessStderr = Readonly<{
@@ -16,6 +14,7 @@ export type SidecarProcessStderr = Readonly<{
 export type SidecarSpawnedProcess = Readonly<{
     pid?: number;
     stderr?: SidecarProcessStderr | null;
+    stdio?: readonly (Stream | null | undefined)[];
     once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
     once(event: 'error', listener: (error: Error) => void): unknown;
     kill(signal?: NodeJS.Signals): boolean;
@@ -27,8 +26,8 @@ export type SidecarProcessResult =
     | Readonly<{ ok: true; status: BrowserSidecarRuntimeStatusV1 }>
     | Readonly<{ ok: false; status: BrowserSidecarRuntimeStatusV1; error: Error }>;
 
-export type SidecarProcessEndpointSourceResult =
-    | Readonly<{ ok: true; endpointSource: BrowserSidecarCdpEndpointSource }>
+export type SidecarProcessPipeResult =
+    | Readonly<{ ok: true; pipe: BrowserSidecarCdpPipe }>
     | Readonly<{
         ok: false;
         errorCode: 'cdp_unavailable';
@@ -36,23 +35,17 @@ export type SidecarProcessEndpointSourceResult =
         sandboxUnavailable?: boolean;
     }>;
 
-type EndpointWaiter = Readonly<{
-    sidecarId: string;
-    dispose: () => void;
-    resolve: (result: SidecarProcessEndpointSourceResult) => void;
-}>;
-
 type ActiveSidecarProcess = Readonly<{
     plan: SidecarPrivateLaunchPlan;
     process: SidecarSpawnedProcess;
-    stderrPreview: { value: string };
-    endpointWaiters: Set<EndpointWaiter>;
+    launchDiagnostics: { sandboxUnavailable: boolean };
+    pipe: BrowserSidecarCdpPipe | null;
     disposeStderr: () => void;
     settled: Promise<void>;
     resolveSettled: () => void;
 }>;
 
-const MAX_STDERR_PREVIEW_CHARS = 64 * 1024;
+const SANDBOX_UNAVAILABLE_MESSAGE = 'No usable sandbox!';
 
 function statusForPlan(
     plan: SidecarPrivateLaunchPlan,
@@ -84,74 +77,30 @@ function unavailableStatus(updatedAtMs: number): BrowserSidecarRuntimeStatusV1 {
     });
 }
 
-function cdpUnavailable(stderr = ''): SidecarProcessEndpointSourceResult {
+function cdpUnavailable(sandboxUnavailable = false): SidecarProcessPipeResult {
     return {
         ok: false,
         errorCode: 'cdp_unavailable',
-        disabledReason: 'Browser sidecar CDP endpoint is unavailable.',
-        ...(stderr.includes('No usable sandbox!') ? { sandboxUnavailable: true } : {}),
+        disabledReason: 'Browser sidecar CDP pipe is unavailable.',
+        ...(sandboxUnavailable ? { sandboxUnavailable: true } : {}),
     };
-}
-
-function normalizeEndpointTimeoutMs(input: number | undefined): number | undefined {
-    return typeof input === 'number' && Number.isFinite(input) && input > 0
-        ? Math.trunc(input)
-        : undefined;
-}
-
-function appendStderrPreview(current: string, chunk: string | Uint8Array): string {
-    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
-    const next = `${current}${text}`;
-    return next.length > MAX_STDERR_PREVIEW_CHARS
-        ? next.slice(next.length - MAX_STDERR_PREVIEW_CHARS)
-        : next;
-}
-
-function endpointSourceForPreview(preview: string): BrowserSidecarCdpEndpointSource | null {
-    const endpointSource = {
-        kind: 'devtoolsStderr',
-        stderr: preview,
-    } as const satisfies BrowserSidecarCdpEndpointSource;
-    return discoverBrowserSidecarCdpEndpoint(endpointSource).ok ? endpointSource : null;
-}
-
-function resolveEndpointWaiter(
-    activeProcess: ActiveSidecarProcess,
-    waiter: EndpointWaiter,
-    result: SidecarProcessEndpointSourceResult,
-): void {
-    if (!activeProcess.endpointWaiters.delete(waiter)) return;
-    waiter.dispose();
-    waiter.resolve(result);
-}
-
-function resolveEndpointWaiters(activeProcess: ActiveSidecarProcess, result: SidecarProcessEndpointSourceResult): void {
-    for (const waiter of [...activeProcess.endpointWaiters]) {
-        resolveEndpointWaiter(activeProcess, waiter, result);
-    }
-}
-
-function notifyEndpointWaiters(activeProcess: ActiveSidecarProcess): void {
-    const endpointSource = endpointSourceForPreview(activeProcess.stderrPreview.value);
-    if (!endpointSource) return;
-    resolveEndpointWaiters(activeProcess, {
-        ok: true,
-        endpointSource,
-    });
 }
 
 function createActiveSidecarProcess(
     plan: SidecarPrivateLaunchPlan,
     process: SidecarSpawnedProcess,
 ): ActiveSidecarProcess {
-    const stderrPreview = { value: '' };
-    const endpointWaiters = new Set<EndpointWaiter>();
+    const launchDiagnostics = { sandboxUnavailable: false };
+    let stderrSuffix = '';
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
     const stderr = process.stderr ?? null;
     const listener = (chunk: string | Uint8Array): void => {
-        stderrPreview.value = appendStderrPreview(stderrPreview.value, chunk);
-        notifyEndpointWaiters(activeProcess);
+        if (launchDiagnostics.sandboxUnavailable) return;
+        const text = stderrSuffix + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        launchDiagnostics.sandboxUnavailable = text.includes(SANDBOX_UNAVAILABLE_MESSAGE);
+        // Only a possible cross-chunk prefix is needed; raw stderr is never published.
+        stderrSuffix = launchDiagnostics.sandboxUnavailable ? '' : text.slice(-(SANDBOX_UNAVAILABLE_MESSAGE.length - 1));
     };
     const disposeStderr = (): void => {
         stderr?.off?.('data', listener);
@@ -160,8 +109,9 @@ function createActiveSidecarProcess(
     const activeProcess: ActiveSidecarProcess = {
         plan,
         process,
-        stderrPreview,
-        endpointWaiters,
+        launchDiagnostics,
+        pipe: process.stdio?.[3] instanceof Writable && process.stdio?.[4] instanceof Readable
+            ? { writable: process.stdio[3], readable: process.stdio[4] } : null,
         disposeStderr,
         settled,
         resolveSettled,
@@ -173,7 +123,8 @@ function createActiveSidecarProcess(
 
 function disposeActiveSidecarProcess(activeProcess: ActiveSidecarProcess): void {
     activeProcess.disposeStderr();
-    resolveEndpointWaiters(activeProcess, cdpUnavailable(activeProcess.stderrPreview.value));
+    activeProcess.pipe?.writable.destroy();
+    activeProcess.pipe?.readable.destroy();
     activeProcess.resolveSettled();
 }
 
@@ -183,7 +134,7 @@ export function createSidecarProcessController(params: Readonly<{
 }>): SidecarProcessController {
     let active: ActiveSidecarProcess | null = null;
     let status = unavailableStatus(params.nowMs());
-    let endpointFailure = cdpUnavailable();
+    let pipeFailure = cdpUnavailable();
 
     function setStatus(nextStatus: BrowserSidecarRuntimeStatusV1): BrowserSidecarRuntimeStatusV1 {
         status = nextStatus;
@@ -193,7 +144,7 @@ export function createSidecarProcessController(params: Readonly<{
     function handleExit(plan: SidecarPrivateLaunchPlan, code: number | null, signal: NodeJS.Signals | null): void {
         const current = active;
         if (current?.plan.sidecarId !== plan.sidecarId) return;
-        endpointFailure = cdpUnavailable(current.stderrPreview.value);
+        pipeFailure = cdpUnavailable(current.launchDiagnostics.sandboxUnavailable);
         disposeActiveSidecarProcess(current);
         active = null;
         const expectedStop = status.state === 'stopping' && (code === 0 || signal === 'SIGTERM');
@@ -227,7 +178,7 @@ export function createSidecarProcessController(params: Readonly<{
             }
 
             try {
-                endpointFailure = cdpUnavailable();
+                pipeFailure = cdpUnavailable();
                 const spawnedProcess = params.spawnProcess(plan.executablePath, plan.args);
                 active = createActiveSidecarProcess(plan, spawnedProcess);
                 spawnedProcess.once('exit', (code, signal) => handleExit(plan, code, signal));
@@ -273,42 +224,19 @@ export function createSidecarProcessController(params: Readonly<{
             if (!stopped.ok) throw stopped.error;
             await current?.settled;
         },
+        async waitForExit() {
+            await active?.settled;
+        },
         getStatus() {
             return status;
         },
         getPid: () => active?.process.pid ?? null,
-        async waitForDevToolsEndpointSource(input) {
-            if (input.signal?.aborted) return cdpUnavailable();
+        getCdpPipe(input) {
             const current = active;
-            if (!current || current.plan.sidecarId !== input.sidecarId) {
-                return endpointFailure;
-            }
-
-            const endpointSource = endpointSourceForPreview(current.stderrPreview.value);
-            if (endpointSource) {
-                return {
-                    ok: true,
-                    endpointSource,
-                };
-            }
-
-            return await new Promise<SidecarProcessEndpointSourceResult>((resolve) => {
-                const cancelled = (): void => {
-                    resolveEndpointWaiter(current, waiter, cdpUnavailable(current.stderrPreview.value));
-                };
-                const timeoutMs = normalizeEndpointTimeoutMs(input.timeoutMs);
-                const timeout = timeoutMs === undefined ? undefined : setTimeout(cancelled, timeoutMs);
-                const waiter: EndpointWaiter = {
-                    sidecarId: input.sidecarId,
-                    resolve,
-                    dispose: () => {
-                        clearTimeout(timeout);
-                        input.signal?.removeEventListener('abort', cancelled);
-                    },
-                };
-                current.endpointWaiters.add(waiter);
-                input.signal?.addEventListener('abort', cancelled, { once: true });
-            });
+            if (!current || current.plan.sidecarId !== input.sidecarId) return pipeFailure;
+            return current.pipe
+                ? { ok: true, pipe: current.pipe }
+                : cdpUnavailable(current.launchDiagnostics.sandboxUnavailable);
         },
     };
     return controller;
@@ -318,12 +246,9 @@ export type SidecarProcessController = Readonly<{
     launch: (plan: SidecarPrivateLaunchPlan) => SidecarProcessResult;
     stop: () => SidecarProcessResult;
     stopAndWait: () => Promise<void>;
+    waitForExit: () => Promise<void>;
     getStatus: () => BrowserSidecarRuntimeStatusV1;
     /** Private actual-child fact; it remains retained until the exit is observed. */
     getPid?: () => number | null;
-    waitForDevToolsEndpointSource: (input: Readonly<{
-        sidecarId: string;
-        timeoutMs?: number;
-        signal?: AbortSignal;
-    }>) => Promise<SidecarProcessEndpointSourceResult>;
+    getCdpPipe: (input: Readonly<{ sidecarId: string }>) => SidecarProcessPipeResult;
 }>;

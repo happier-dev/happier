@@ -3,20 +3,29 @@ import { readWidgetInputTargetV1, type WidgetInputDescriptorV1 } from './widgetI
 import type { WidgetDefinitionRefV1, WidgetInstanceV1 } from './widgetInstanceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WidgetSizeDeclarationV1 } from './widgetPresentationV1.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
-import { WorkspaceRefV1WriteSchema } from '../workspaces/workspaceRefV1.js';
+import { WorkspaceRefV2WriteSchema } from '../workspaces/workspaceRefV1.js';
 import type { WidgetLayoutWidgetV1 } from './widgetLayoutItemV1.js';
 import { USAGE_QUERY_INPUT_FIELDS, USAGE_MULTI_BREAKDOWN_INPUT_FIELD, UsageAccountingMetricSchema, UsageQuerySchema, UsageSourceInventoryScopeSchema } from '../inputs/usageQuery.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
-import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 import type { InputFieldHint } from '../inputs/inputFields.js';
+import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, SavedHealthCheckRefV1Schema } from '../inputs/savedHealthCheckOptions.js';
+
+export { USAGE_BREAKDOWN_DIMENSION_HEADING, readUsageBreakdownsInstanceTitleV1 } from './usageBreakdownTitleV1.js';
 
 /** Native Session content identities; presentation references and configured copies share this owner. */
-export const SESSION_COMPANION_BUILTIN_ITEM_IDS = ['session_summary', 'agent_plan', 'changes', 'local_services'] as const;
-export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes'] as const;
+export const SESSION_COMPANION_BUILTIN_ITEM_IDS = ['session_summary', 'agent_plan', 'changes', 'local_services', 'environment', 'running', 'usage', 'links'] as const;
+export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
+/** Project widgets that read the logical Project itself (its surface target), not one bound checkout. */
+export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations'] as const;
+export type ProjectSurfaceBuiltinWidgetIdV1 = (typeof PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1)[number];
+export function isProjectSurfaceBuiltinWidgetIdV1(id: string): id is ProjectSurfaceBuiltinWidgetIdV1 {
+    return (PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 as readonly string[]).includes(id);
+}
 export const USAGE_BUILTIN_WIDGET_IDS_V1 = ['usage_daily', 'usage_period_summary', 'usage_cost_facts', 'usage_flow', 'usage_efficiency', 'usage_breakdowns',
     'usage_capacity', 'usage_projections', 'usage_resets', 'usage_plan_fit', 'usage_project_ledger', 'usage_session_value', 'usage_outcomes', 'usage_coach',
     'usage_rhythm', 'usage_parallel', 'usage_human_loop', 'usage_night_shift', 'usage_recap', 'usage_footprint', 'usage_sources', 'usage_source_coverage', 'usage_unpriced',
@@ -28,13 +37,21 @@ export type UsageBuiltinWidgetIdV1 = (typeof USAGE_BUILTIN_WIDGET_IDS_V1)[number
 export const MACHINE_BUILTIN_WIDGET_IDS_V1 = ['machine_vitals', 'machine_fleet', 'machine_metric', 'machine_top_consumers',
     'machine_left_behind', 'machine_storage', 'machine_worktrees', 'machine_guard', 'machine_activity', 'machine_cleanup_suggestion'] as const;
 export type MachineBuiltinWidgetIdV1 = (typeof MACHINE_BUILTIN_WIDGET_IDS_V1)[number];
-/** Home atmosphere widgets: the Home as a planet with its machines as moons (atmosphere plan U9). */
-export const HOME_BUILTIN_WIDGET_IDS_V1 = ['your_home'] as const;
+/** No-input Home reads; a separate Services identity preserves saved Session-scoped copies. */
+export const HOME_BUILTIN_WIDGET_IDS_V1 = ['your_home', 'local_services_app'] as const;
 export type HomeBuiltinWidgetIdV1 = (typeof HOME_BUILTIN_WIDGET_IDS_V1)[number];
-export type BuiltinWidgetIdV1 = SessionBuiltinWidgetIdV1 | ProjectBuiltinWidgetIdV1 | UsageBuiltinWidgetIdV1 | MachineBuiltinWidgetIdV1 | HomeBuiltinWidgetIdV1;
+/** One saved Check, drawn by the Check owners (D32 key flows and every other kind). */
+export const HEALTH_BUILTIN_WIDGET_IDS_V1 = ['service_check'] as const;
+export type HealthBuiltinWidgetIdV1 = (typeof HEALTH_BUILTIN_WIDGET_IDS_V1)[number];
+/** Creator's published Community Store listings, admitted onto public profiles through widgetPublicProfileAdmissionV1. */
+export const STORE_BUILTIN_WIDGET_IDS_V1 = ['store_published'] as const;
+export type StoreBuiltinWidgetIdV1 = (typeof STORE_BUILTIN_WIDGET_IDS_V1)[number];
+export type BuiltinWidgetIdV1 = SessionBuiltinWidgetIdV1 | ProjectBuiltinWidgetIdV1 | UsageBuiltinWidgetIdV1 | MachineBuiltinWidgetIdV1 | HomeBuiltinWidgetIdV1
+    | HealthBuiltinWidgetIdV1 | StoreBuiltinWidgetIdV1;
 /** Saved executable declarations accept only identities owned by this catalog. */
 export const BuiltinWidgetIdV1Schema = z.enum([...SESSION_COMPANION_BUILTIN_ITEM_IDS, ...PROJECT_BUILTIN_WIDGET_IDS_V1,
-    ...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1, ...HOME_BUILTIN_WIDGET_IDS_V1]);
+    ...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1, ...HOME_BUILTIN_WIDGET_IDS_V1, ...HEALTH_BUILTIN_WIDGET_IDS_V1,
+    ...STORE_BUILTIN_WIDGET_IDS_V1]);
 
 /** Copied public presentation declarations, not a second catalog or disclosure-policy owner. */
 function usagePublicPresentation(id: UsageBuiltinWidgetIdV1) {
@@ -73,6 +90,18 @@ export const BuiltinUsagePublicPresentationV1Schema = lazyDefinition(() => z.uni
     return declaration ? [declaration] : [];
 })));
 export type BuiltinUsagePublicPresentationV1 = z.infer<typeof BuiltinUsagePublicPresentationV1Schema>;
+/** Closed public presentation for the creator's Published in Store widget (no private inputs). */
+export const BuiltinStorePublishedPublicPresentationV1Schema = lazyDefinition(() => z.strictObject({
+    kind: z.literal('store_published'),
+    widgetId: z.literal('store_published'),
+    inputs: z.strictObject({}),
+}));
+export type BuiltinStorePublishedPublicPresentationV1 = z.infer<typeof BuiltinStorePublishedPublicPresentationV1Schema>;
+export const BuiltinPublicPresentationV1Schema = lazyDefinition(() => z.union([
+    BuiltinUsagePublicPresentationV1Schema,
+    BuiltinStorePublishedPublicPresentationV1Schema,
+]));
+export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentationV1Schema>;
 
 /**
  * Missing default Overview only: render without writing, then retain the whole layout on its first edit.
@@ -80,18 +109,32 @@ export type BuiltinUsagePublicPresentationV1 = z.infer<typeof BuiltinUsagePublic
  */
 export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
     return [
+        { kind: 'widget', area: 'aside', instance: { v: 1, id: 'readiness',
+            definition: { kind: 'builtin', id: 'project_readiness' }, bindings: {} } },
+        ...[
         ...(['code', 'readme'] as const).map(id => ({ id, area: 'main' as const })),
-        ...(['about', 'changes', 'checkouts', 'scripts', 'sessions'] as const).map(id => ({ id, area: 'aside' as const })),
-    ].map(({ id, area }) => ({ kind: 'widget' as const, area, instance: {
-        v: 1, id, definition: { kind: 'builtin', id: `project_${id}` }, bindings: { checkout: { kind: 'context', slot: 'checkout' } },
-    } }));
+        ...(['sessions', 'changes', 'scripts', 'automations', 'checkouts', 'about'] as const).map(id => ({ id, area: 'aside' as const })),
+    ].map(({ id, area }): WidgetLayoutWidgetV1 => ({ kind: 'widget', area, instance: {
+        v: 1, id, definition: { kind: 'builtin', id: `project_${id}` },
+        // A Project-surface widget reads the Project itself; the others read the selected checkout.
+        bindings: isProjectSurfaceBuiltinWidgetIdV1(`project_${id}`) ? {} : { checkout: { kind: 'context', slot: 'checkout' } },
+    } })),
+    ];
 }
 
+const localServicesMetadata = { title: 'Local services', titleKey: 'widgetGlances.localServicesTitle', icon: 'hard-drives' } as const;
 const nativeMetadata = {
+    project_readiness: { title: 'Readiness', titleKey: 'projects.readiness.title', icon: 'list-checks' },
     session_summary: { title: 'Session summary', titleKey: 'sessionBoard.companion.summary.title', icon: 'stack' },
     agent_plan: { title: 'Agent plan', titleKey: 'sessionCompanion.plan.title', icon: 'list-checks' },
     changes: { title: 'Changes', titleKey: 'widgetGlances.changesTitle', icon: 'git-branch' },
-    local_services: { title: 'Local services', titleKey: 'widgetGlances.localServicesTitle', icon: 'hard-drives' },
+    local_services: localServicesMetadata,
+    local_services_app: localServicesMetadata,
+    // The Companion's row sections (crows B): one glance each over facts the Session's owners already hold.
+    environment: { title: 'Environment', titleKey: 'sessionCompanion.sections.environment', icon: 'desktop' },
+    running: { title: 'Running', titleKey: 'sessionCompanion.sections.running', icon: 'play' },
+    usage: { title: 'Usage', titleKey: 'sessionCompanion.sections.usage', icon: 'speedometer' },
+    links: { title: 'Links', titleKey: 'sessionCompanion.sections.links', icon: 'link' },
     project_about: { title: 'About', titleKey: 'projects.widgets.about', icon: 'info' },
     project_code: { title: 'Code', titleKey: 'projects.pages.code', icon: 'code' },
     project_readme: { title: 'README', titleKey: 'projects.widgets.readme', icon: 'file-text' },
@@ -99,13 +142,14 @@ const nativeMetadata = {
     project_scripts: { title: 'Scripts', titleKey: 'projects.pages.scripts', icon: 'play' },
     project_sessions: { title: 'Sessions', titleKey: 'projects.widgets.sessions', icon: 'chats-circle' },
     project_changes: { title: 'Local changes', titleKey: 'projects.widgets.localChanges', icon: 'git-branch' },
-    usage_daily: { title: 'Daily usage', titleKey: 'usage.widgets.usage_daily', descriptionKey: 'usage.board.page.purposeDaily', icon: 'chart-bar' },
+    project_automations: { title: 'Automations', titleKey: 'workflows.triggers.section.title', icon: 'tree-structure' },
+    usage_daily: { title: 'Usage over time', titleKey: 'usage.widgets.usage_daily', descriptionKey: 'usage.board.page.purposeDaily', icon: 'chart-bar' },
     usage_period_summary: { title: 'Period summary', titleKey: 'usage.widgets.usage_period_summary', descriptionKey: 'usage.board.page.purposeSummary', icon: 'squares-four' },
     usage_cost_facts: { title: 'Cost facts', titleKey: 'usage.widgets.usage_cost_facts', descriptionKey: 'usage.board.page.purposeCostFacts', icon: 'currency-dollar' },
     usage_flow: { title: 'Usage flow', titleKey: 'usage.widgets.usage_flow', descriptionKey: 'usage.board.page.purposeFlow', icon: 'chart-line' },
     usage_efficiency: { title: 'Efficiency', titleKey: 'usage.widgets.usage_efficiency', descriptionKey: 'usage.board.page.purposeEfficiency', icon: 'pulse' },
     usage_breakdowns: { title: 'Breakdowns', titleKey: 'usage.widgets.usage_breakdowns', descriptionKey: 'usage.board.page.purposeBreakdowns', icon: 'list-bullets' },
-    usage_capacity: { title: 'Capacity', titleKey: 'usage.widgets.usage_capacity', descriptionKey: 'usage.board.page.purposeCapacity', icon: 'speedometer' },
+    usage_capacity: { title: 'Limits', titleKey: 'usage.widgets.usage_capacity', descriptionKey: 'usage.board.page.purposeCapacity', icon: 'speedometer' },
     usage_projections: { title: 'Projections', titleKey: 'usage.widgets.usage_projections', descriptionKey: 'usage.board.page.purposeProjections', icon: 'hourglass' },
     usage_resets: { title: 'Resets', titleKey: 'usage.widgets.usage_resets', descriptionKey: 'usage.board.page.purposeResets', icon: 'timer' },
     usage_plan_fit: { title: 'Plan fit', titleKey: 'usage.widgets.usage_plan_fit', descriptionKey: 'usage.board.page.purposePlanFit', icon: 'currency-dollar' },
@@ -141,6 +185,8 @@ const nativeMetadata = {
     machine_activity: { title: 'Activity', titleKey: 'machines.widgets.machine_activity', descriptionKey: 'machines.widgets.body.purpose.machine_activity', icon: 'clock' },
     machine_cleanup_suggestion: { title: 'Suggestion', titleKey: 'machines.widgets.machine_cleanup_suggestion', descriptionKey: 'machines.widgets.body.purpose.machine_cleanup_suggestion', icon: 'sparkle' },
     your_home: { title: 'Your Home', titleKey: 'homeWidgets.yourHomeTitle', descriptionKey: 'homeWidgets.yourHomeDescription', icon: 'house' },
+    service_check: { title: 'Check', titleKey: 'projects.deployments.monitoring.widgetTitle', descriptionKey: 'projects.deployments.monitoring.widgetDescription', icon: 'pulse' },
+    store_published: { title: 'Published in Store', titleKey: 'capabilities.store.publishedInStore', icon: 'storefront' },
 } as const;
 
 /** Gallery/default block titles and input schemas use the same declaration that admits the copy. */
@@ -152,6 +198,18 @@ export function readBuiltinUsagePublicPresentationDescriptorV1(widgetId: string)
     } : null;
 }
 
+/** Canonical public-profile presentation descriptor for all admitted built-in widgets (Usage + Published in Store). */
+export function readBuiltinPublicPresentationDescriptorV1(widgetId: string) {
+    if (widgetId === 'store_published') {
+        return {
+            ...nativeMetadata.store_published,
+            widgetId: 'store_published' as const,
+            inputSchema: PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(z.strictObject({}), { target: 'draft-7' })),
+        };
+    }
+    return readBuiltinUsagePublicPresentationDescriptorV1(widgetId);
+}
+
 const inputs: InputHints = { fields: [{ path: 'session', title: 'Session', prompt: 'Which session?', description: 'The session it shows; it reads that session where it runs.', widget: 'select', inputType: { hostType: 'session' }, required: true, optionsSourceId: 'sessions' }] };
 const sessionInputs: WidgetInputDescriptorV1 = {
     inputs,
@@ -161,7 +219,7 @@ const sessionInputs: WidgetInputDescriptorV1 = {
 };
 const nativeSizeDeclaration = { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1;
 const workspaceInputSchema = lazyDefinition(() => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(z.strictObject({
-    checkout: WorkspaceRefV1WriteSchema,
+    checkout: WorkspaceRefV2WriteSchema,
 }), { target: 'draft-7' })));
 const workspaceInputs: WidgetInputDescriptorV1 = {
     inputs: { fields: [{ path: 'checkout', title: 'Checkout', prompt: 'Which checkout?', widget: 'select', inputType: { hostType: 'workspace' }, required: true }] },
@@ -208,12 +266,16 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
     if (id === 'usage_rhythm') fields.push({ path: 'colourBy', title: 'Colour by', widget: 'select', contextMode: 'own',
         visibleWhen: { op: 'eq', path: 'style', value: 'sky' },
         options: [{ value: 'intensity', label: 'Intensity' }, { value: 'leadingAgent', label: 'Leading Agent' }] });
+    const shippedColours = [{ value: 'accent', label: 'Accent' }, { value: 'agent', label: 'Agent' }] as const;
+    if (id === 'usage_outcomes') fields.push({ path: 'colourBy', title: 'Colour by', widget: 'select', contextMode: 'own',
+        visibleWhen: { op: 'eq', path: 'style', value: 'shipped' }, options: [...shippedColours] });
     if (id === 'usage_parallel' || id === 'usage_score') fields.push({ path: 'day', title: 'Day', widget: 'text', contextMode: 'own' });
     return { inputs: { fields }, inputSchema: lazyDefinition(() => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(
         z.extend(UsageQuerySchema, {
             ...(id === 'usage_rhythm' ? { metric: z._default(UsageQuerySchema.shape.metric._zod.def.innerType, 'busy'),
                 colourBy: z._default(z.enum(['intensity', 'leadingAgent']), 'intensity') }
                 : { metric: z._default(UsageAccountingMetricSchema, 'tokens') }),
+            ...(id === 'usage_outcomes' ? { colourBy: z._default(z.enum(shippedColours.map(option => option.value)), 'agent') } : {}),
             ...(styles ? { style: z._default(z.enum(styles), styles[0]) } : {}),
             ...(id === 'usage_parallel' || id === 'usage_score' ? { day: z.optional(z.iso.date()) } : {}),
         }), { target: 'draft-7' }))) };
@@ -255,7 +317,7 @@ function machineWidgetContract(id: MachineBuiltinWidgetIdV1): WidgetInputDescrip
     } else if (id === 'machine_top_consumers') {
         const session = { op: 'eq' as const, path: 'scope', value: 'session' };
         fields.push({ path: 'scope', title: 'Scope', widget: 'select', contextMode: 'own', options: choices(['machine', 'session']) },
-            { path: 'session', title: 'Session', widget: 'json', contextMode: 'follow', visibleWhen: session, requiredWhen: session });
+            { path: 'session', title: 'Session', widget: 'select', optionsSourceId: 'sessions', contextMode: 'follow', visibleWhen: session, requiredWhen: session });
         schema = z.strictObject({ machine: MachineTargetV1Schema, scope: z._default(z.enum(['machine', 'session']), 'machine'),
             session: z.optional(VoiceTrackedSessionAddressV1Schema) });
     } else if (id === 'machine_worktrees') {
@@ -268,6 +330,15 @@ function machineWidgetContract(id: MachineBuiltinWidgetIdV1): WidgetInputDescrip
         sizeDeclaration: { sizes: fourSizes ? ['small', 'medium', 'wide', 'full'] : nativeSizeDeclaration.sizes, defaultSize } };
 }
 
+/** The Check widget names one saved Check by its address; its name, rule and results stay in the viewer's own reads. */
+const serviceCheckInputs: WidgetInputDescriptorV1 = {
+    inputs: { fields: [{ path: 'check', title: 'Check', prompt: 'Which check?', widget: 'select', contextMode: 'own', required: true,
+        optionsSourceId: SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 }] },
+    inputSchema: lazyDefinition(() => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(z.strictObject({
+        check: SavedHealthCheckRefV1Schema,
+    }), { target: 'draft-7' }))),
+};
+
 /** Descriptor projection only: execution, data and Actions stay with the existing native domains. */
 type NativeDescriptor = WidgetInputDescriptorV1 & Readonly<{
     sizeDeclaration: WidgetSizeDeclarationV1;
@@ -277,15 +348,16 @@ type NativeDescriptor = WidgetInputDescriptorV1 & Readonly<{
     /** The one question the widget answers, for the gallery; definitions without one show their provenance. */
     descriptionKey?: Extract<(typeof nativeMetadata)[BuiltinWidgetIdV1], { descriptionKey: string }>['descriptionKey'];
     icon: (typeof nativeMetadata)[BuiltinWidgetIdV1]['icon'];
-    key: string; target: 'session' | 'app'; homeDefault: 'available'; availability: 'available';
+    key: string; target: 'session' | 'app' | 'project'; homeDefault: 'available'; availability: 'available';
 }>;
-export const BUILTIN_WIDGET_DESCRIPTORS_V1 = Object.freeze([...SESSION_COMPANION_BUILTIN_ITEM_IDS.map((id): NativeDescriptor => Object.freeze({
+// Build only after module evaluation: machine contracts can be reached through cyclic entry graphs.
+export const BUILTIN_WIDGET_DESCRIPTORS_V1 = lazyDefinition(() => Object.freeze([...SESSION_COMPANION_BUILTIN_ITEM_IDS.map((id): NativeDescriptor => Object.freeze({
     ...sessionInputs, ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
     sizeDeclaration: nativeSizeDeclaration,
     key: `builtin:${id}`, target: readWidgetInputTargetV1(sessionInputs).kind === 'session' ? 'session' : 'app', homeDefault: 'available' as const, availability: 'available' as const,
 })), ...PROJECT_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
-    ...workspaceInputs, ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
-    sizeDeclaration: nativeSizeDeclaration, key: `builtin:${id}`, target: readWidgetInputTargetV1(workspaceInputs).kind === 'session' ? 'session' : 'app',
+    ...(isProjectSurfaceBuiltinWidgetIdV1(id) ? {} : workspaceInputs), ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
+    sizeDeclaration: nativeSizeDeclaration, key: `builtin:${id}`, target: isProjectSurfaceBuiltinWidgetIdV1(id) ? 'project' : 'app',
     homeDefault: 'available' as const, availability: 'available' as const,
 })), ...USAGE_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
     ...(id === 'usage_sources' ? sourceInventoryInputs : usageInputs(id)), ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
@@ -302,7 +374,16 @@ export const BUILTIN_WIDGET_DESCRIPTORS_V1 = Object.freeze([...SESSION_COMPANION
     // An App read with no inputs, at the four sizes the lab composes.
     sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1,
     key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
-}))]);
+})), ...HEALTH_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
+    ...serviceCheckInputs, ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
+    // A glance at one Check (state, latest value, recent bars): a card, never a page-wide block.
+    sizeDeclaration: { sizes: ['small', 'medium', 'wide'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1,
+    key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
+})), ...STORE_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
+    ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
+    sizeDeclaration: { sizes: ['medium', 'wide', 'full'], defaultSize: 'full' } satisfies WidgetSizeDeclarationV1,
+    key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
+}))]));
 export type BuiltinWidgetDescriptorV1 = NativeDescriptor;
 
 export function readBuiltinWidgetDescriptorV1(definition: WidgetDefinitionRefV1): BuiltinWidgetDescriptorV1 | null {

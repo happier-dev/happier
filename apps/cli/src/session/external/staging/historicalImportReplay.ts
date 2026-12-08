@@ -1,3 +1,4 @@
+import type { ExternalSessionOperationSocketResponseErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionOperationSocketBatchItemV1Schema, makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import type { ExternalSessionOperationSocketBatchItemV1, ExternalSessionRequiredItemDiagnosticV1, ExternalSessionRequiredItemFailuresV1 } from '@happier-dev/protocol/sessions';
@@ -18,7 +19,7 @@ type HistoricalImportBatchWriteResult =
     }>
     | Readonly<{
         ok: false;
-        error: string;
+        error: ExternalSessionOperationSocketResponseErrorCodeV1;
     }>;
 
 export type ExternalSessionHistoricalImportReplay = Readonly<{
@@ -41,6 +42,7 @@ export type ExternalSessionHistoricalImportReplay = Readonly<{
                 | 'required_items_failed';
             acceptedThroughServerSeq: number | null;
             requiredItemFailures?: ExternalSessionRequiredItemFailuresV1;
+            publicationErrorCode?: ExternalSessionOperationSocketResponseErrorCodeV1;
         }>
         | Readonly<{
             status: 'discard_required';
@@ -55,26 +57,28 @@ type HistoricalImportBatch = Readonly<{
 }>;
 
 function isWellFormedUnicode(value: string): boolean {
-    for (let index = 0; index < value.length; index += 1) {
-        const codeUnit = value.charCodeAt(index);
-        if (codeUnit >= 0xD800 && codeUnit <= 0xDBFF) {
-            const next = value.charCodeAt(index + 1);
-            if (!(next >= 0xDC00 && next <= 0xDFFF)) return false;
-            index += 1;
-            continue;
-        }
-        if (codeUnit >= 0xDC00 && codeUnit <= 0xDFFF) return false;
-    }
-    return true;
+    return value.isWellFormed();
 }
 
 function containsOnlyWellFormedUnicode(value: unknown): boolean {
     if (typeof value === 'string') return isWellFormedUnicode(value);
-    if (Array.isArray(value)) return value.every(containsOnlyWellFormedUnicode);
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index += 1) {
+            if (!containsOnlyWellFormedUnicode(value[index])) return false;
+        }
+        return true;
+    }
     if (value === null || typeof value !== 'object') return true;
-    return Object.entries(value).every(
-        ([key, entry]) => isWellFormedUnicode(key) && containsOnlyWellFormedUnicode(entry),
-    );
+    for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (
+            !isWellFormedUnicode(key)
+            || !containsOnlyWellFormedUnicode((value as Record<string, unknown>)[key])
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 type PreparedHistoricalImportItemResult =
@@ -184,13 +188,20 @@ async function restorePreparedReplayItems(input: Readonly<{
     }
     return Object.freeze({
         ...input.current,
-        items: Object.freeze(input.current.items.map((entry, index) => Object.freeze({
-            ...entry,
-            item: Object.freeze({
-                ...entry.item,
-                content: prepared.items[index]!.item.content,
-            }),
-        }))),
+        items: Object.freeze(input.current.items.map((entry, index) => {
+            const { toolOutputPart: _currentPart, legacyInlineContentDigest, ...current } = entry.item;
+            const stored = prepared.items[index]!.item;
+            return Object.freeze({
+                ...entry,
+                item: Object.freeze({
+                    ...current,
+                    content: stored.content,
+                    usageTimingV1: stored.usageTimingV1,
+                    ...(stored.toolOutputPart ? { toolOutputPart: stored.toolOutputPart } : {}),
+                    ...(stored.toolOutputPart && legacyInlineContentDigest ? { legacyInlineContentDigest } : {}),
+                }),
+            });
+        })),
     });
 }
 
@@ -236,58 +247,81 @@ function packBatchItems(input: Readonly<{
     }
 
     const batches: HistoricalImportBatch[] = [];
-    let currentItems: ExternalSessionOperationSocketBatchItemV1[] = [];
     const individuallyOversizeItemIndexes: number[] = [];
+    const makeBatch = (slice: readonly ExternalSessionOperationSocketBatchItemV1[]): HistoricalImportBatch => Object.freeze({
+        batchId: makeExternalSessionHistoricalImportBatchIdV1(
+            slice.map((candidateItem) => candidateItem.localId),
+        ),
+        items: Object.freeze(slice),
+    });
 
-    for (const entry of input.items) {
-        const item = entry.item;
-        const candidateItems = Object.freeze([...currentItems, item]);
-        const candidate = Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                candidateItems.map((candidateItem) => candidateItem.localId),
-            ),
-            items: candidateItems,
-        });
-        if (
-            candidate.items.length <= input.maxBatchItems
-            && input.isBatchWithinSerializedByteLimit(candidate)
-        ) {
-            currentItems = [...currentItems, item];
-            continue;
-        }
-
-        if (currentItems.length > 0) {
-            batches.push(Object.freeze({
-                batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                    currentItems.map((currentItem) => currentItem.localId),
-                ),
-                items: Object.freeze(currentItems),
-            }));
-            currentItems = [];
-        }
-
-        const singleItemBatch = Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1([item.localId]),
-            items: Object.freeze([item]),
-        });
-        if (
-            input.maxBatchItems < 1
-            || !input.isBatchWithinSerializedByteLimit(singleItemBatch)
-        ) {
+    if (input.maxBatchItems < 1) {
+        for (const entry of input.items) {
             individuallyOversizeItemIndexes.push(entry.sourceItemIndex);
-            continue;
         }
-        currentItems = [item];
+        return Object.freeze({
+            batches: Object.freeze([]),
+            individuallyOversizeItemIndexes: Object.freeze(individuallyOversizeItemIndexes),
+        });
     }
 
-    if (currentItems.length > 0) {
-        batches.push(Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                currentItems.map((currentItem) => currentItem.localId),
-            ),
-            items: Object.freeze(currentItems),
-        }));
+    let cursor = 0;
+    while (cursor < input.items.length) {
+        const remaining = input.items.length - cursor;
+        const maxCount = Math.min(remaining, input.maxBatchItems);
+        const sliceItems = (count: number) => input.items.slice(cursor, cursor + count).map((entry) => entry.item);
+
+        // If we are past the start and the entire remaining tail fits in one batch,
+        // accept it in a single probe instead of galloping from 1.
+        if (cursor > 0) {
+            const remainderBatch = makeBatch(sliceItems(maxCount));
+            if (input.isBatchWithinSerializedByteLimit(remainderBatch)) {
+                batches.push(remainderBatch);
+                cursor += maxCount;
+                continue;
+            }
+        }
+
+        const firstBatch = makeBatch([input.items[cursor]!.item]);
+        if (!input.isBatchWithinSerializedByteLimit(firstBatch)) {
+            individuallyOversizeItemIndexes.push(input.items[cursor]!.sourceItemIndex);
+            cursor += 1;
+            continue;
+        }
+
+        let bestCount = 1;
+        let bestBatch = firstBatch;
+        let high = 2;
+        while (high <= maxCount) {
+            const candidate = makeBatch(sliceItems(high));
+            if (input.isBatchWithinSerializedByteLimit(candidate)) {
+                bestCount = high;
+                bestBatch = candidate;
+                if (high === maxCount) break;
+                high = Math.min(maxCount, high * 2);
+            } else {
+                break;
+            }
+        }
+
+        let low = bestCount + 1;
+        let upper = Math.min(high - 1, maxCount);
+        while (low <= upper) {
+            const mid = Math.floor((low + upper) / 2);
+            const candidate = makeBatch(sliceItems(mid));
+            if (input.isBatchWithinSerializedByteLimit(candidate)) {
+                bestCount = mid;
+                bestBatch = candidate;
+                low = mid + 1;
+            } else {
+                upper = mid - 1;
+            }
+        }
+
+        batches.push(bestBatch);
+        cursor += bestCount;
     }
+
     return Object.freeze({
         batches: Object.freeze(batches),
         individuallyOversizeItemIndexes: Object.freeze(individuallyOversizeItemIndexes),
@@ -564,20 +598,12 @@ export function createExternalSessionHistoricalImportReplay(input: Readonly<{
                 }
                 for (const [batchIndex, batch] of packed.batches.entries()) {
                     if (shouldPersistGroupPreparedReplay && batchIndex === 0) {
-                        const persisted = await input.staging.persistPreparedReplayGroup({
+                        await input.staging.persistPreparedReplayGroup({
                             operationId,
                             captureIndex: group.captureIndex,
                             groupId: group.groupId,
-                            items: parsed.items.map((entry) => entry.item),
+                            items: parsed.items.map(({ item: { legacyInlineContentDigest: _comparisonOperand, ...prepared } }) => prepared),
                         });
-                        if (persisted.status === 'refused') {
-                            await Promise.all(parsed.items.map((entry) => entry.cleanup?.()));
-                            return Object.freeze({
-                                status: 'awaiting_user_resume' as const,
-                                reason: 'historical_import_failed' as const,
-                                acceptedThroughServerSeq,
-                            });
-                        }
                         preparedReplayStored = true;
                         preparedReplayPersistedThisAttempt = true;
                     }
@@ -639,6 +665,7 @@ export function createExternalSessionHistoricalImportReplay(input: Readonly<{
                         return Object.freeze({
                             status: 'awaiting_user_resume' as const,
                             reason: 'historical_import_failed' as const,
+                            publicationErrorCode: acknowledged.error,
                             acceptedThroughServerSeq,
                         });
                     }

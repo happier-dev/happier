@@ -3,6 +3,8 @@ import type { CliAcquisitionPhase, CliAcquisitionProgress } from '@happier-dev/p
 export type FirstPartyAcquisitionOptions = Readonly<{
   signal?: AbortSignal;
   onProgress?: (progress: CliAcquisitionProgress) => void;
+  /** Optional cleanup could not complete; defaults to a visible warning on stderr. */
+  onWarning?: (message: string) => void;
 }>;
 
 /** Keep diagnostic context without exposing signed download URLs or URL credentials. */
@@ -29,6 +31,7 @@ export class FirstPartyAcquisitionError extends Error {
 }
 
 export function readAcquisitionFailureCause(error: unknown): string {
+  if (error instanceof FirstPartyAcquisitionError) return error.failureCause;
   if (error instanceof Error && error.cause) return readAcquisitionFailureCause(error.cause);
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
     return /^[a-z0-9_-]+$/iu.test(error.code) ? error.code : 'unknown';

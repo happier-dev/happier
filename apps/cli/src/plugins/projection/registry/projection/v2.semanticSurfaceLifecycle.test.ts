@@ -9,7 +9,7 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { createTargetActionHostBindingResolver, createTargetActionHostPolicyResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { buildTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
@@ -60,7 +60,7 @@ function externalManifestText(version: string): string {
         id: PLUGIN_ID,
         version,
         displayName: 'Acme preview',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [{ kind: 'startup' }] },
@@ -186,7 +186,7 @@ function executableRegistry(params: Readonly<{
         activateContributionsOnDemand: params.activated.activateContributionsOnDemand,
         readPluginOccurrenceId: params.activated.readPluginOccurrenceId,
         readPluginSourceCustody: params.activated.readPluginSourceCustody,
-        targetActionInvocations: buildTargetActionInvocationRegistry({
+        targetActionInvocations: buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             contributes: params.registry,
             targetRegistrations: params.targetRegistrations ?? params.activated.targetRegistrations,
             readCurrentPluginOccurrenceId: (pluginId) => params.activated.readPluginOccurrenceId(pluginId),

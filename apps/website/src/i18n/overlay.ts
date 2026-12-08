@@ -1,3 +1,5 @@
+import { formatAgentCounts } from '../r11/agentRoster';
+
 /**
  * The one walk over a data module, used by BOTH the build-time extractor and the
  * runtime overlay.
@@ -251,7 +253,7 @@ export function applyOverlay<T>(node: T, overrides: Readonly<Record<string, stri
     if (typeof node === 'string') {
         if (!looksTranslatable(node) && !forcedCopy(prefix)) return node;
         const replacement = overrides[prefix];
-        return (replacement && replacement.trim() !== '' ? replacement : node) as unknown as T;
+        return (replacement && replacement.trim() !== '' ? formatAgentCounts(replacement) : node) as unknown as T;
     }
     if (Array.isArray(node)) {
         let changed = false;

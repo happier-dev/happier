@@ -1,10 +1,13 @@
 import {
-    DoctorSnapshotSchema,
     sanitizeDoctorSnapshotUrls,
     type DoctorSnapshot,
 } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { MachineDoctorDiagnosticsSnapshotSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
+import { MACHINE_DOCTOR_SNAPSHOT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
-import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { machineCollectLegacyDoctorDiagnostics } from '@/sync/ops/machines';
 import { t } from '@/text';
 
 import {
@@ -79,14 +82,6 @@ export function seedMachineDoctorSnapshotState(machineRefs: readonly MachineDoct
     return next;
 }
 
-function readDiagnosticsDoctorSnapshot(diagnostics: unknown): unknown | null {
-    if (!diagnostics || typeof diagnostics !== 'object') {
-        return null;
-    }
-
-    return 'doctorSnapshot' in diagnostics ? (diagnostics as { doctorSnapshot?: unknown }).doctorSnapshot ?? null : null;
-}
-
 const inFlightSnapshots = new Map<string, Promise<MachineDoctorSnapshotState>>();
 
 export function fetchMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInput): Promise<MachineDoctorSnapshotState> {
@@ -100,25 +95,47 @@ export function fetchMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInpu
     return pending;
 }
 
+function isDoctorActionPredecessorFallbackCode(errorCode: string | undefined): boolean {
+    return errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
+        || errorCode === 'method_not_found'
+        || errorCode === 'rpc_method_not_available';
+}
+
 async function collectMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInput): Promise<MachineDoctorSnapshotState> {
-    const diagnostics = await machineCollectBugReportDiagnostics(input.machineId, {
-        timeoutMs: input.timeoutMs,
-        serverId: input.serverId,
-    });
-    const rawDoctorSnapshot = readDiagnosticsDoctorSnapshot(diagnostics);
+    const deadline = Date.now() + input.timeoutMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), input.timeoutMs);
+    let rawDoctorSnapshot: DoctorSnapshot | null = null;
+    try {
+        const execution = await createDefaultActionExecutor().execute(
+            MACHINE_DOCTOR_SNAPSHOT_ACTION_ID,
+            { machineId: input.machineId, serverId: input.serverId },
+            { surface: 'ui', serverId: input.serverId, signal: controller.signal },
+        );
+        if (execution.ok) {
+            const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(execution.result);
+            rawDoctorSnapshot = parsed.success ? (parsed.data.doctorSnapshot ?? null) : null;
+        } else if (isDoctorActionPredecessorFallbackCode(execution.errorCode)) {
+            const remainingMs = deadline - Date.now();
+            if (!controller.signal.aborted && remainingMs > 0) {
+                rawDoctorSnapshot = await machineCollectLegacyDoctorDiagnostics(input.machineId, {
+                    timeoutMs: remainingMs,
+                    serverId: input.serverId,
+                    signal: controller.signal,
+                });
+            }
+        }
+    } catch {
+        rawDoctorSnapshot = null;
+    } finally {
+        clearTimeout(timer);
+    }
     if (!rawDoctorSnapshot) {
         const cachedState = readCachedMachineDoctorSnapshotState(input);
         if (cachedState) return cachedState;
         return { status: 'error', detail: t('common.unavailable') };
     }
-    const parsed = DoctorSnapshotSchema.safeParse(rawDoctorSnapshot);
-    if (!parsed.success) {
-        const cachedState = readCachedMachineDoctorSnapshotState(input);
-        if (cachedState) return cachedState;
-        return { status: 'error', detail: t('systemStatus.machine.fetchDoctorSnapshot.invalid') };
-    }
-
-    const snapshot = sanitizeDoctorSnapshotUrls(parsed.data);
+    const snapshot = sanitizeDoctorSnapshotUrls(rawDoctorSnapshot);
     const cachedAt = Date.now();
     writeCachedMachineDoctorSnapshot({
         serverId: input.serverId,

@@ -10,23 +10,27 @@ import type {
   BundledRetiringDirectMediaTranscriptDrain,
 } from './bundledConversationRuntimeContract';
 import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
+import { resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { resolveVoiceActionExecution, VoiceActionExecuteInputSchema, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
+import { decodeVoiceToolInput, resolveVoiceActionExecution, VoiceActionExecuteInputSchema, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { VoiceRealtimeJsonValueSchema, type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
+import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { projectActionSchemaForToolAdvertisement } from '@happier-dev/protocol/actions/actionSpecSections';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
 import { createRealtimeReadOnlyClientTools } from '@/realtime/realtimeClientTools';
 import { fetchHappierVoiceToken, completeHappierVoiceSession, releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
 import { apiSocket } from '@/sync/api/session/apiSocket';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
+import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
   readLocalConversationVoiceSettings,
   readVoiceSettingsInput,
@@ -48,15 +52,17 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { applyVoiceSessionTargetSelection } from '@/voice/binding/applyVoiceSessionTargetSelection';
+import { resolveToolSessionAddress } from '@/voice/tools/resolveToolSessionId';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { voiceSessionBindingManager } from '@/voice/binding/voiceConversationBindingRuntime';
+import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
 import {
   bindVoiceRuntimeAttemptBinding,
   createVoiceRuntimeAttemptBindingOwner,
   unbindVoiceRuntimeAttemptBindingIfOwned,
   voiceSessionBindingStore,
 } from '@/voice/binding/voiceConversationBindingStore';
-import { redactVoiceToolResultForProvider, redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
+import { projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import {
   createCurrentUiContextAutomaticUpdateProjector,
   voiceHooks,
@@ -108,7 +114,6 @@ import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import {
   isCurrentUiContextVoiceAction,
   isVoiceActionAvailableInState,
-  resolveEnabledVoiceSdkSafeToolActionSpecsFromState,
   resolveEnabledVoiceToolActionSpecsFromState,
 } from '@/voice/tools/resolveDisabledVoiceActionIds';
 import {
@@ -162,7 +167,6 @@ import {
   type AgentRealtimeSessionAvailability,
   type AgentRealtimeVoiceBindingDeclineCode,
 } from './resolveAgentRealtimeVoiceConversationBinding';
-import { startHostedConversationWithPaywall } from './startHostedConversationWithPaywall';
 
 type ContributionRef = Readonly<{ pluginId: string; localId: string }>;
 
@@ -173,14 +177,16 @@ function hostedConversationUnavailable(code: string): Error {
 /**
  * Narrow public projection of the existing hosted Voice authority.
  *
- * The caller must already have been admitted by the generated bundled
- * contribution owner. This factory adds attempt cancellation and current Voice
+ * The caller must already hold the host's first-party Voice grant.
+ * This factory adds attempt cancellation and current Voice
  * generation fencing, while the existing token/completion APIs remain the only
  * lease, quota, subscription, verification, usage, and billing owners.
  */
 export function createBundledHostedConversationService(input: Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
+  purpose?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['purpose'];
+  personaId?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['personaId'];
 }>): VoiceHostedConversationService {
   const controller = new AbortController();
   let state: 'idle' | 'starting' | 'started' | 'terminal' = 'idle';
@@ -188,6 +194,7 @@ export function createBundledHostedConversationService(input: Readonly<{
   let providerConversationId: string | null = null;
   let admittedCredentials: AuthCredentials | null = null;
   let admittedRequest: ServerFetch | null = null;
+  let admittedBalanceAccount: ActiveServerAccountScopeLifetime | null = null;
   let settlementPromise: Promise<void> | null = null;
   let upstreamAbortAttached = false;
 
@@ -208,6 +215,11 @@ export function createBundledHostedConversationService(input: Readonly<{
   const assertCurrent = (): void => {
     if (!input.isCurrent()) throw hostedConversationUnavailable('hosted_conversation_generation_revoked');
   };
+  const markSettled = (): void => {
+    state = 'terminal';
+    leaseId = null;
+    invalidateHostedVoiceBalance(admittedBalanceAccount);
+  };
 
   const complete: VoiceHostedConversationService['complete'] = async (request) => {
     if (state === 'terminal') return;
@@ -227,12 +239,25 @@ export function createBundledHostedConversationService(input: Readonly<{
     settlementPromise = completeHappierVoiceSession(admittedCredentials, {
       leaseId: completingLeaseId,
       providerConversationId,
-    }, { request: admittedRequest }).then(() => {
-      // Until attested settlement succeeds, the same identity remains retryable
-      // through the canonical idempotent endpoint, including after `processing`.
+    }, { request: admittedRequest }).then(markSettled).finally(() => { settlementPromise = null; });
+    await settlementPromise;
+  };
+
+  const abort: VoiceHostedConversationService['abort'] = async () => {
+    if (state === 'terminal') return;
+    if (providerConversationId) return await complete({ providerConversationId });
+    const releasingLeaseId = leaseId;
+    controller.abort();
+    detachUpstreamAbort();
+    if (!releasingLeaseId) {
       state = 'terminal';
-      leaseId = null;
-    }).finally(() => { settlementPromise = null; });
+      return;
+    }
+    if (settlementPromise) return await settlementPromise;
+    if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
+    settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
+      .then(markSettled)
+      .finally(() => { settlementPromise = null; });
     await settlementPromise;
   };
 
@@ -250,6 +275,7 @@ export function createBundledHostedConversationService(input: Readonly<{
       try {
         const endpoint = getActiveServerSnapshot();
         const homeCarrier = getActiveServerHomeCarrier();
+        const balanceAccount = captureActiveServerAccountScopeLifetime();
         const credentials = await TokenStorage.getCredentials();
         assertCurrent();
         if (controller.signal.aborted) {
@@ -260,31 +286,25 @@ export function createBundledHostedConversationService(input: Readonly<{
           return Object.freeze({ allowed: false as const, reason: 'authentication_required' });
         }
         admittedCredentials = credentials;
+        admittedBalanceAccount = balanceAccount;
         admittedRequest = createServerFetchAtEndpoint({
           endpointUrl: endpoint.serverUrl,
           serverId: endpoint.serverId,
           credentials,
           ...(homeCarrier ? { homeCarrier } : {}),
         });
-        const response = await startHostedConversationWithPaywall({
+        assertCurrent();
+        if (controller.signal.aborted) {
+          throw hostedConversationUnavailable('hosted_conversation_attempt_aborted');
+        }
+        const personaId = input.purpose === 'dictation' ? undefined
+          : input.personaId ?? storage.getState().settings.voice.personaId;
+        const response = await fetchHappierVoiceToken(credentials, {
+          sessionId: request.sessionId,
+          ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+          ...(personaId && personaId !== defaultHappierVoicePersonaId ? { personaId } : {}),
           signal: controller.signal,
-          start: async () => {
-            assertCurrent();
-            if (controller.signal.aborted) {
-              throw hostedConversationUnavailable('hosted_conversation_attempt_aborted');
-            }
-            return await fetchHappierVoiceToken(credentials, {
-              sessionId: request.sessionId,
-              signal: controller.signal,
-              request: admittedRequest!,
-            });
-          },
-          presentPaywall: async () => {
-            assertCurrent();
-            const result = await sync.presentPaywall();
-            assertCurrent();
-            return Object.freeze({ purchased: result.purchased === true });
-          },
+          request: admittedRequest!,
         });
         if (response.allowed) {
           leaseId = response.leaseId;
@@ -298,36 +318,30 @@ export function createBundledHostedConversationService(input: Readonly<{
           state = 'idle';
           return response;
         }
+        if (input.purpose === 'dictation' && response.purpose !== 'dictation') {
+          throw hostedConversationUnavailable('provider_response_invalid');
+        }
         return Object.freeze({
           allowed: true as const,
           token: response.token,
           leaseId: response.leaseId,
           bindingNonce: response.bindingNonce,
           expiresAtMs: response.expiresAtMs,
+          ...(response.endpointUrl === undefined ? {} : { endpointUrl: response.endpointUrl }),
+          ...(response.purpose === undefined ? {} : { purpose: response.purpose }),
+          ...(response.reservedSeconds === undefined ? {} : { reservedSeconds: response.reservedSeconds }),
         });
       } catch (error) {
+        if (leaseId) {
+          await abort()
+            .catch(() => undefined);
+        }
         if (state === 'starting') state = 'idle';
         throw error;
       }
     },
     complete,
-    async abort() {
-      if (state === 'terminal') return;
-      if (providerConversationId) return await complete({ providerConversationId });
-      const releasingLeaseId = leaseId;
-      controller.abort();
-      detachUpstreamAbort();
-      if (!releasingLeaseId) {
-        state = 'terminal';
-        return;
-      }
-      if (settlementPromise) return await settlementPromise;
-      if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
-      settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
-        .then(() => { state = 'terminal'; leaseId = null; })
-        .finally(() => { settlementPromise = null; });
-      await settlementPromise;
-    },
+    abort,
   });
 }
 
@@ -464,7 +478,7 @@ function createRealtimeClientToolParameters(
   // Action schemas are host-generated strict JSON metadata. The realtime
   // argument/result bounds apply to live provider values, not to the depth of
   // this canonical schema description.
-  const value = StrictJsonValueSchema.parse(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' }));
+  const value = StrictJsonValueSchema.parse(projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' })));
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('voice_client_tool_parameters_invalid');
   }
@@ -627,12 +641,11 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         providerConfig: readVoiceProviderSettingsConfig(voice, providerId),
       });
     },
-    getRealtimeClientToolDefinitions({ effectCalls, exposure, sessionMetadata }) {
-      const canRunEffects = effectCalls === 'stable_ids';
-      const scope = sessionMetadata === undefined ? undefined : { sessionMetadata };
-      const enabledSpecs = canRunEffects
-        ? resolveEnabledVoiceToolActionSpecsFromState(storage.getState(), scope)
-        : resolveEnabledVoiceSdkSafeToolActionSpecsFromState(storage.getState(), scope);
+    getRealtimeClientToolDefinitions({ exposure, controlSessionId, adapterId }) {
+      const readBinding = () => controlSessionId
+        ? voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId, adapterId }) : null;
+      const binding = readBinding();
+      const enabledSpecs = resolveEnabledVoiceToolActionSpecsFromState(storage.getState());
       // An attached Agent session already owns cross-session, machine, server,
       // activity, and transcript discovery through its canonical tools. Its
       // realtime surface receives only the current-UI tools the Voice
@@ -642,9 +655,13 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec)
           || spec.id === 'action.spec.search' || spec.id === 'action.spec.get');
       // A direct SDK callback has no response/call identity. It therefore
-      // remains strictly read-only even when the provider separately declares
-      // stable effect custody for canonical `tool_calls` below.
+      // remains strictly read-only; effects use canonical `tool_calls` below.
       const directHandlers = createRealtimeReadOnlyClientTools({
+        currentServerId: binding?.conversationSessionAddress.serverId,
+        resolveCurrentSessionAddress: async () => {
+          const liveBinding = readBinding();
+          return liveBinding ? resolveToolSessionAddress({ binding: liveBinding }) : null;
+        },
         ...(input.currentUiContext ? { currentUiContext: input.currentUiContext } : {}),
       });
       const definitions = actionSpecs.flatMap((spec) => {
@@ -655,15 +672,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         return [Object.freeze({
           name,
           description: describeActionForVoiceTool(spec),
-          parameters: createRealtimeClientToolParameters(spec.inputSchema),
+          parameters: createRealtimeClientToolParameters(resolveActionCatalogSurfaceProjection(spec, 'voice').inputSchema),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
-            if (!isVoiceActionAvailableInState(storage.getState(), spec.id as ActionId, scope)) {
+            if (!isVoiceActionAvailableInState(storage.getState(), spec.id as ActionId)) {
               throw new Error('voice_action_unavailable');
             }
             if (!isReadOnly) throw directVoiceEffectExecutionUnavailable();
             if (typeof handler !== 'function') throw new Error('voice_read_tool_unavailable');
-            const raw = await handler(parameters);
+            const admitted = decodeVoiceToolInput(name, parameters);
+            if (!admitted.ok) throw new Error('invalid_parameters');
+            const raw = await handler(admitted.arguments);
             let value: unknown = raw;
             try {
               value = JSON.parse(raw);
@@ -672,17 +691,15 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               // JSON scalar after the host privacy boundary below.
             }
             const privacy = readVoicePrivacySettings(storage.getState().settings);
-            return VoiceRealtimeJsonValueSchema.parse(redactVoiceToolResultForProvider(
-              name,
-              value,
-              {
+            return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
+              { t: admitted.toolName, args: admitted.arguments, result: value },
+            ], {
                 shareFilePaths: privacy.shareFilePaths,
                 shareSessionSummary: privacy.shareSessionSummary,
                 sharePermissionRequests: privacy.sharePermissionRequests,
                 shareDeviceInventory: privacy.shareDeviceInventory,
                 shareRecentMessages: privacy.shareRecentMessages,
-              },
-            ));
+              })[0]!.result);
           },
         })];
       });
@@ -693,9 +710,11 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           parameters: createRealtimeClientToolParameters(VoiceActionExecuteInputSchema),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
-            const target = resolveVoiceActionExecution(parameters);
+            const admitted = decodeVoiceToolInput(VOICE_ACTION_EXECUTE_TOOL_NAME, parameters);
+            if (!admitted.ok) throw new Error('invalid_parameters');
+            const target = resolveVoiceActionExecution(admitted.arguments);
             if (!target) throw new Error('invalid_parameters');
-            if (!isVoiceActionAvailableInState(storage.getState(), target.spec.id as ActionId, scope)) {
+            if (!isVoiceActionAvailableInState(storage.getState(), target.spec.id as ActionId)) {
               throw new Error('voice_action_unavailable');
             }
             if (!isVoiceSdkSafeActionSpec(target.spec)) throw directVoiceEffectExecutionUnavailable();
@@ -705,9 +724,9 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             const privacy = readVoicePrivacySettings(storage.getState().settings);
             const result = value && typeof value === 'object' && 'ok' in value && value.ok === false
               ? value : { ok: true, result: value };
-            return VoiceRealtimeJsonValueSchema.parse(redactVoiceActionExecutionResultForProvider(
-              target.toolName, result, privacy,
-            ));
+            return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
+              { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: admitted.arguments, result },
+            ], privacy)[0]!.result);
           },
         }));
       }
@@ -795,13 +814,18 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     createWebSocketPcmConnection,
     createWebSocketPcmMedia,
     createToolBarrier: ({ controlSessionId, adapterId, ...deps }) => {
-      const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId, adapterId });
-      // Capture the connected attempt's Home/Session, not later navigation or
-      // target selection. Home Voice still has an Account-owned carrier address.
-      const currentSessionAddress = binding?.conversationSessionAddress ?? null;
+      const readBinding = () => voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId, adapterId });
+      const binding = readBinding();
+      const serverId = binding?.conversationSessionAddress.serverId;
       return createDefaultRealtimeToolBarrier({
         ...deps,
-        currentSessionAddress,
+        voiceSessionBinding: binding,
+        resolveCurrentSessionAddress: async () => {
+          const liveBinding = readBinding();
+          return liveBinding ? resolveToolSessionAddress({ binding: liveBinding }) : null;
+        },
+        currentServerId: serverId,
+        currentExecutionTarget: readAdmittedVoiceSessionExecutionTarget({ adapterId, controlSessionId, serverId }),
         ...(input.currentUiContext ? { currentUiContext: input.currentUiContext } : {}),
       });
     },
@@ -811,13 +835,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     },
     createMicSession: createRealtimeMicSession,
     openLevelWriter: (input: Parameters<typeof voiceRuntimeLevelStore.open>[0]) => voiceRuntimeLevelStore.open(input),
-    ensureBound: (input: Readonly<{ adapterId: string; controlSessionId: string; requestedTargetSessionAddress: SessionAddress | null; signal?: AbortSignal }>) => {
+    ensureBound: (input: Readonly<{ adapterId: string; controlSessionId: string; requestedTargetSessionAddress: SessionAddress | null; signal?: AbortSignal;
+      conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+      onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void }>) => {
       if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
       return voiceSessionBindingManager.ensureBound({
         adapterId: input.adapterId,
         controlSessionId: input.controlSessionId,
         requestedTargetSessionId: input.requestedTargetSessionAddress?.sessionId ?? null,
         requestedTargetServerId: input.requestedTargetSessionAddress?.serverId ?? null,
+        conversationSelection: input.conversationSelection,
+        onConversationSelection: input.onConversationSelection,
         signal: input.signal,
       });
     },
@@ -1120,6 +1148,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       });
     },
     async resolveAgentRealtimeVoiceConversationBinding(input: Readonly<{
+      conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+      onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
       provider: ContributionRef;
       agent: ContributionRef;
       controlSessionId: string;
@@ -1139,7 +1169,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           try { return await inspectAgentRealtimeSession({ ...inspection, signal: lifetime.signal }); }
           finally { lifetime.dispose(); }
         },
-        ensureGlobalConversation: async ({ agent, isReusableSession }) => {
+        ensureGlobalConversation: async ({ agent }) => {
           const voice = voiceSettingsParse(
             input.settings && typeof input.settings === 'object'
               ? (input.settings as Readonly<{ voice?: unknown }>).voice
@@ -1159,8 +1189,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             // No exact resolved Codex runtime/version currently has provider-boundary
             // proof of first-turn model visibility after cold resume.
             coldResumeStartupInstructionsEffective: false,
-            isReusableSession,
-          }, input.signal);
+          }, input.signal, input.conversationSelection, input.onConversationSelection);
         },
       });
     },
@@ -1380,18 +1409,30 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     },
     presentHostedLeaseNotice(input: Readonly<{
       controlSessionId: string;
+      attemptId: number;
       providerId: string;
       phase: 'started' | 'expiring' | 'expired';
       remainingMs: number;
+      reservedSeconds?: number;
     }>) {
       generation.runIfCurrent(() => {
+        if (input.phase === 'expiring' && input.remainingMs > 0) {
+          voiceConversationRuntimeMachine.setHostedLeaseWarning({
+            controlSessionId: input.controlSessionId,
+            adapterId: input.providerId,
+            attemptId: input.attemptId,
+            minutes: Math.ceil(input.remainingMs / 60_000),
+          });
+        }
         const conversationSessionId = voiceConversationBindingResolver.resolveByControlSessionId({
           controlSessionId: input.controlSessionId,
           adapterId: input.providerId,
         })?.conversationSessionId ?? null;
         if (!conversationSessionId) return;
         const text = input.phase === 'started'
-          ? t('errors.voiceSessionLimitStarted', { duration: formatHostedLeaseDuration(input.remainingMs) })
+          ? t('errors.voiceSessionLimitStarted', { duration: formatHostedLeaseDuration(
+              input.reservedSeconds === undefined ? input.remainingMs : input.reservedSeconds * 1_000,
+            ) })
           : input.phase === 'expiring'
             ? t('errors.voiceSessionLimitExpiring', { duration: formatHostedLeaseDuration(input.remainingMs) })
             : t('errors.voiceSessionLimitExpired');

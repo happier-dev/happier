@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +15,7 @@ import { browserControlActionId } from '@/sync/domains/browser/actions/controlAc
 import { SessionViewerBodyPresentation, useOptionalSessionViewerController, type SessionViewerPresenceStore } from '@/components/sessions/viewer/SessionViewerController';
 import { SessionViewerControllerProvider } from '@/components/sessions/viewer/SessionViewerControllerProvider';
 
+import { BrowserPresenceCapsule } from './BrowserPresenceCapsule';
 import { BrowserShellPresence } from './BrowserShellPresence';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -108,6 +110,66 @@ describe('BrowserShellPresence daemon takeover', () => {
         await screen.update(<Tree presentation={null} />);
         expect(store?.get('browser')).toBeNull();
     });
+    it('publishes the page\'s own shape to the viewer, so its frame and phone dock hold the picture without letterboxing', async () => {
+        let controller: ReturnType<typeof useOptionalSessionViewerController> = null;
+        function ReadFacts() { controller = useOptionalSessionViewerController(); return null; }
+        const currentView = view('agent', 1);
+        // Drawn contain-fitted into a squarer box; the page itself is 780 x 493.
+        const fitted = { x: 0, y: 40.5, width: 356, height: 225 };
+        function Tree({ pageSize }: Readonly<{ pageSize: { width: number; height: number } | null }>) {
+            return <SessionViewerControllerProvider sessionId="session_1" serverId="server_1"
+                phone={false} canPresentSource={() => true} openDocked={() => {}}>
+                <ReadFacts />
+                <SessionViewerBodyPresentation presentation="viewer">
+                    <BrowserShellPresence view={currentView} controlService={null} agent={null} testID="p"
+                        pageRect={{ ...fitted, pageSize }} />
+                </SessionViewerBodyPresentation>
+            </SessionViewerControllerProvider>;
+        }
+        const screen = await renderScreen(<Tree pageSize={{ width: 780, height: 493 }} />);
+        expect(controller!.facts.browser?.aspectRatio).toBeCloseTo(780 / 493);
+        // Before the first frame is measured the page has no shape yet: the frame keeps its default.
+        await screen.update(<Tree pageSize={null} />);
+        expect(controller!.facts.browser?.aspectRatio ?? null).toBeNull();
+    });
+    it('reserves its own footer below the page instead of floating over the streamed input controls', async () => {
+        const screen = await renderScreen(<Surface currentView={view('human', 5)} />);
+        // A dock over the page covers the stream's control bar (Escape, keyboard) along the page's
+        // bottom edge; the footer sits in flow under it, as the Computer viewer's does.
+        const frame = screen.findHostByTestId('p-frame');
+        expect(frame).not.toBeNull();
+        expect(StyleSheet.flatten(frame!.props.style)?.position ?? 'relative').not.toBe('absolute');
+        expect(screen.root.findByType(BrowserPresenceCapsule).props.placement).toBe('inline');
+        await screen.pressByTestIdAsync('p-hand-back');
+        // Nobody acting draws no empty band under the page.
+        await screen.update(<Surface currentView={{ ...view('human', 5), automationController: undefined }} />);
+        expect(screen.findHostByTestId('p-frame')).toBeNull();
+    });
+    it('shows the Machine’s typed takeover refusal in the existing recovery row', async () => {
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        const failure = { ok: false, errorCode: 'action_forbidden', error: 'Private takeover diagnostic',
+            requestId: 'takeover-owner-refusal', effectAttempted: false,
+            failureCause: { phase: 'action.owner', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+        } as const;
+        rpc.mockReset();
+        rpc.mockResolvedValue(failure);
+        const screen = await renderScreen(<Surface currentView={view('agent', 4)} />);
+        try {
+            await screen.pressByTestIdAsync('p-take-control');
+            await flushHookEffects({ cycles: 1, advanceTimersMs: slideTransitionTokens.routine.timed.durationMs.enter });
+            expect(screen.getTextContent()).toContain('errors.permissionDenied');
+            expect(screen.getTextContent()).not.toContain(failure.error);
+            expect(screen.findHostByTestId('p-human')).toBeNull();
+            await screen.pressByTestIdAsync('p-failure-details');
+            expect(alert.mock.calls[0]?.[1]).toContain(failure.requestId);
+            expect(alert.mock.calls[0]?.[1]).not.toContain(failure.error);
+        } finally {
+            await screen.unmount();
+            alert.mockRestore();
+        }
+    });
+
     it('does not take control or hand back when the existing Action policy refuses UI admission', async () => {
         rpc.mockReset();
         const screen = await renderScreen(<Surface currentView={view('agent', 4)} enabled={false} />);

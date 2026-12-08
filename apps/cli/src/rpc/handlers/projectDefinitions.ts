@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS, type ProjectDefinitionActionId, type ProjectDefinitionWorkspace } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -7,7 +8,11 @@ import { readProjectDefinitionFile } from '@/workspaces/projectSetup/nativeDefin
 import { readProjectManifest, updateProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import type { ProjectNativeCommandIo } from '@/workspaces/projectSetup/projectNativeResolution';
 import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSystemIo';
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { getHostWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { validatePath, validateWorkspaceInspectionPath } from './pathSecurity';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { registerActionSpecRpcHandlers, type ActionSpecRpcRegistrar } from './registerActionSpecRpcHandlers';
@@ -17,9 +22,15 @@ import type { ProjectSetupInspection } from '@/workspaces/projectSetup/projectSe
 import { projectSetupInspectionFailure } from '@/workspaces/projectSetup/projectSetupInspectionFailure';
 import { isReviewedServiceMoveChild } from '@/api/externalActionExecutionAuthorization';
 import { logger } from '@/ui/logger';
+import { projectSetupExportV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupExportV1';
+import { selectProjectDefinitionRead } from '@/workspaces/projectSetup/projectDefinitionRead';
+import { inspectProjectEnvironmentImport } from '@/workspaces/projectSetup/projectDotenv';
+import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
+import type { ProjectManifestInspectionSnapshot, ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 
 type NativeInspectionRuntimeLease = Readonly<{
-  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'resolveProjectNativeAdapter'>;
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'resolveProjectNativeAdapter'>
+    & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>;
   release(): Promise<void>;
 }>;
 
@@ -60,7 +71,7 @@ async function inspectNativeAdapters(root: string, detection: ProjectDefinitionD
           signal?.throwIfAborted();
           if (!selected.lease.isCurrent()) { diagnose(files[0]!.file, 'native_adapter_retired'); continue; }
           detection.entries.push(...detected.entries);
-          detection.environments.push(...detected.environments);
+          detection.toolchains.push(...detected.toolchains);
           detection.devcontainers.push(...detected.devcontainers);
           detection.diagnostics.push(...detected.diagnostics);
           if (detected.tools) (detection.tools ??= []).push(...detected.tools);
@@ -79,6 +90,12 @@ export function createProjectDefinitionAction(params: Readonly<{
   serverId: string; machineId: string; workingDirectory: string; accessPolicy: FilesystemAccessPolicy;
   acquirePluginRuntime?: () => Promise<NativeInspectionRuntimeLease>;
   nativeIo?: ProjectNativeCommandIo;
+  getTerminalSessions?: () => TerminalPtySessionManager | null;
+  readActiveProjectCommands?: () => ReturnType<import('@/daemon/actionOperations/actionOperationStore').ActionOperationStore['readActiveProjectCommands']> | null;
+  readEffectiveDefinition?: (input: Readonly<{ workspace: ProjectDefinitionWorkspace; context: ActionExecutorContext;
+    repositorySnapshot: ProjectManifestInspectionSnapshot; reviewSharedSetup?: Readonly<{ sourceId: string }> }>) => Promise<Readonly<{
+      effectiveDefinition: ProjectEffectiveDefinitionV1; sharedSetupChange?: ProjectDefinitionInspectOutput['sharedSetupChange'];
+    }>>;
   /** Captured requester/private-review boundary; the host owns its native lifetime and uses inspectProjectSetupReadiness. */
   inspectSetup?: (input: Readonly<{ workspace: ProjectDefinitionWorkspace; root: string; context: ActionExecutorContext;
     reviewSetupConsent?: true }>) => Promise<ProjectSetupInspection>;
@@ -111,26 +128,120 @@ export function createProjectDefinitionAction(params: Readonly<{
     if (!authorized.valid || !authorized.resolvedPath) return failure('access_denied');
     context.signal?.throwIfAborted();
     const root = authorized.resolvedPath;
+    if (actionId === PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID) {
+      // Admission consumes installed lifetime facts once. The port owner receives the decision.
+      let runtime: NativeInspectionRuntimeLease | undefined;
+      try {
+        const source = currentWorkspaceSource();
+        // Target sources traverse one admitted checkout; local custody also matches physical aliases.
+        const matchesAcceptedWorkspace = (workspaceRefId: string) => source.kind === 'local' || workspaceRefId === workspace.workspaceId;
+        const physicalRoot = await source.realpath(root);
+        const commands = params.readActiveProjectCommands?.();
+        if (!commands) return { kind: 'unavailable' as const, code: 'project_worktree_ports_unavailable' as const, reason: 'activity_unavailable' as const };
+        for (const command of commands) {
+          // The attachment starts at the accepted root, then follows the current native step's cwd.
+          if (command.machineId === params.machineId
+            && matchesAcceptedWorkspace(command.workspaceRefId)
+            && isCanonicalAbsolutePathInsideRoot(physicalRoot, await source.realpath(command.cwd))) {
+            return await getHostWorktreePortsOwner().reassign({ rootPath: physicalRoot, isActive: true });
+          }
+        }
+        const terminals = params.getTerminalSessions?.();
+        if (!terminals) return { kind: 'unavailable' as const, code: 'project_worktree_ports_unavailable' as const, reason: 'activity_unavailable' as const };
+        const terminalActivity = await terminals.getLiveWorkProducer().read();
+        if (terminalActivity.coverage !== 'complete') return { kind: 'unavailable' as const, code: 'project_worktree_ports_unavailable' as const, reason: 'activity_unavailable' as const };
+        for (const terminal of terminals.readGuardResources()) {
+          if (!terminal.custody || terminal.custody.kind !== undefined
+            || !matchesAcceptedWorkspace(terminal.custody.workspaceRefId)
+            || !terminalActivity.items.some(item => item.ownerRef === terminal.terminalId && item.state !== 'settled')) continue;
+          if (canonicalAbsolutePathsEqual(physicalRoot, await source.realpath(terminal.custody.rootPath))) {
+            return await getHostWorktreePortsOwner().reassign({ rootPath: physicalRoot, isActive: true });
+          }
+        }
+        if (!params.acquirePluginRuntime) return { kind: 'unavailable' as const, code: 'project_worktree_ports_unavailable' as const, reason: 'activity_unavailable' as const };
+        runtime = await params.acquirePluginRuntime();
+        const services = runtime.registry.projectManagedServices;
+        if (!services) return { kind: 'unavailable' as const, code: 'project_worktree_ports_unavailable' as const, reason: 'activity_unavailable' as const };
+        const isActive = !await services.isWorkspaceStopped(physicalRoot);
+        return await getHostWorktreePortsOwner().reassign({ rootPath: physicalRoot, isActive,
+          ...(context.signal ? { signal: context.signal } : {}) });
+      } catch (error) {
+        const causeCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+        return { kind: 'unavailable' as const, code: context.signal?.aborted ? 'cancelled' as const : 'project_worktree_ports_unavailable' as const,
+          reason: context.signal?.aborted ? 'cancelled' as const : 'activity_unavailable' as const,
+          ...(causeCode ? { causeCode } : {}) };
+      } finally { await runtime?.release(); }
+    }
     if (actionId === 'projects.manifest.update') {
       const request = PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS[actionId].parse(input);
       return await updateProjectManifest({ root, expectedBasis: request.expectedBasis, bytes: request.bytes });
     }
-    const [definition, detection] = await phase('definition_files', () => Promise.all([readProjectManifest({ root }), inspectProjectDefinitions(root)]));
+    const request = PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS['projects.inspect'].parse(input);
+    const needsDiscovery = !['editor', 'export', 'detail', 'setup', 'placement', 'execution'].includes(request.read?.kind ?? 'scripts');
+    const [definition, detection] = await phase('definition_files', () => Promise.all([readProjectManifest({ root }),
+      needsDiscovery ? inspectProjectDefinitions(root, { preparationFacts: request.read?.kind === 'applications' }) : Promise.resolve<ProjectDefinitionDetectionV1>({
+        entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
+      })]));
     context.signal?.throwIfAborted();
-    if (params.acquirePluginRuntime) await phase('native_adapters', () => inspectNativeAdapters(root, detection, params.acquirePluginRuntime!, context.signal));
+    if (needsDiscovery && params.acquirePluginRuntime) await phase('native_adapters', () => inspectNativeAdapters(root, detection, params.acquirePluginRuntime!, context.signal));
     context.signal?.throwIfAborted();
-    const facts = await phase('execution_facts', () => inspectProjectDefinitionExecutionFacts({ root, detection, io: params.nativeIo ?? projectNativeSystemIo,
-      ...(definition.document?.status === 'valid' ? { manifest: definition.document.manifest } : {}),
-      ...(context.signal ? { signal: context.signal } : {}) }));
+    let effectiveDefinition: ProjectEffectiveDefinitionV1 | undefined;
+    let sharedSetupChange: ProjectDefinitionInspectOutput['sharedSetupChange'];
+    const repositoryOnly = request.read?.kind === 'editor' && request.read.target === 'repository';
+    if (params.readEffectiveDefinition && !repositoryOnly && definition.document?.status !== 'invalid') {
+      try {
+        const observation = await params.readEffectiveDefinition({ workspace, context, repositorySnapshot: definition,
+          ...(request.reviewSharedSetup ? { reviewSharedSetup: request.reviewSharedSetup } : {}) });
+        effectiveDefinition = observation.effectiveDefinition;
+        sharedSetupChange = observation.sharedSetupChange;
+      }
+      catch (error) { return failure(error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'project_setup_review_unavailable'); }
+    }
+    const selection = selectProjectDefinitionRead(definition, detection, request.read, effectiveDefinition);
+    const facts = selection.candidateEntries.length > 0 || selection.commandManifest || selection.includeTools || selection.includeExecutionInputs
+      ? await phase('execution_facts', () => inspectProjectDefinitionExecutionFacts({ root,
+      detection: { ...selection.detection, entries: request.read?.kind === 'detail' ? selection.entries : detection.entries },
+      io: params.nativeIo ?? projectNativeSystemIo,
+      ...(selection.commandManifest ? { manifest: selection.commandManifest } : {}),
+      entries: selection.candidateEntries, includeTools: selection.includeTools, includeExecutionInputs: selection.includeExecutionInputs,
+      includeInvocation: selection.includeInvocation,
+      ...(request.read?.kind === 'execution' && request.read.command ? { command: request.read.command } : {}),
+      ...(context.signal ? { signal: context.signal } : {}) })) : { importCandidates: [], commands: [], tools: [] };
     context.signal?.throwIfAborted();
     let setup: ProjectSetupInspection = { setupReadiness: { kind: 'unknown', code: 'project_setup_requester_review_unavailable' } };
-    if (params.inspectSetup) {
+    if (params.inspectSetup && (selection.includeSetup || request.reviewSetupConsent)) {
       try { setup = await phase('setup_readiness', () => params.inspectSetup!({ workspace, root, context,
         ...('reviewSetupConsent' in parsed.data && parsed.data.reviewSetupConsent ? { reviewSetupConsent: true as const } : {}) })); }
       catch (error) { setup = projectSetupInspectionFailure(error, context.signal); }
     }
     context.signal?.throwIfAborted();
-    return { definition, detection, ...facts, ...setup };
+    const { setupReadiness, setupReview, setupConsent } = setup;
+    const importedEnvironment = selection.read.kind === 'imports'
+      ? await phase('environment_import', () => inspectProjectEnvironmentImport(root)) : undefined;
+    const environmentImport = importedEnvironment?.kind === 'environment' ? importedEnvironment
+      : importedEnvironment?.kind === 'refused' ? { kind: 'environment' as const, file: '.env.example' as const,
+        requirements: [], diagnostics: [{ code: importedEnvironment.code }] } : undefined;
+    context.signal?.throwIfAborted();
+    // The share sheet and agents read one export decision over the same composed definition.
+    const setupExport = selection.read.kind === 'export'
+      ? projectSetupExportV1(selection.effectiveDefinitionForExport, selection.read.select) : undefined;
+    const output = { definition: selection.definition,
+      ...(setupExport ? { setupExport } : {}),
+      ...(!repositoryOnly ? { effectiveDefinition: selection.effectiveDefinition } : {}),
+      ...(sharedSetupChange ? { sharedSetupChange } : {}),
+      ...(selection.definitionScope ? { definitionScope: selection.definitionScope } : {}), detection: selection.detection,
+      ...(environmentImport ? { environmentImport } : {}),
+      ...(selection.read.kind === 'scripts' || selection.read.kind === 'guidance'
+        || (selection.read.kind === 'overview' || selection.read.kind === 'rail') && definition.document?.status !== 'valid'
+        ? { detectionSummary: selection.detectionSummary } : {}), ...facts,
+      ...(selection.read.kind === 'tools' ? { importCandidates: [], commands: [] } : {}),
+      ...(selection.includeSetup || request.reviewSetupConsent ? { setupReadiness } : {}),
+      ...(request.reviewSetupConsent || selection.read.kind === 'setup' ? { setupReview, setupConsent } : {}) };
+    // Revalidation still observes the checkout afresh; an equal projection is not resent. The
+    // hash covers the serialized bytes this producer would send, in its fixed field order.
+    const revision = `sha256:${createHash('sha256').update(JSON.stringify(output)).digest('hex')}`;
+    return request.ifRevision === revision ? { unchanged: true as const, revision } : { revision, ...output };
   };
 }
 

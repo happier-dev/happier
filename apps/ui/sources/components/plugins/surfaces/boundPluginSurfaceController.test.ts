@@ -1,17 +1,32 @@
 import {
-    createActionExecutor,
+    createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import {
+    DATABASE_EDITS_APPLY_ACTION_ID_V1,
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
+import {
     DaemonPluginActionSchemasReadResponseSchema,
-    type PluginContributionIdentityV1,
-    type PluginProjectedActionV2,
+    type PluginProjectedActionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import {
     type PluginResourceContextV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/v2';
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, createWidgetActionInputResolverV1, readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPluginActionInputSelectionFactsPublication } from './pluginActionInputSelectionFacts';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
+    replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
@@ -22,16 +37,19 @@ import {
 import { Linking } from 'react-native';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
-import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { log } from '@/log';
 import { t } from '@/text';
 import { settlePluginSurfaceHostApiRequest } from './createPluginSurfaceHostApi';
+import { registerShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { storage } from '@/sync/domains/state/storageStore';
+import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
 import {
     createBoundPluginSurfaceController,
     useBoundPluginSurfaceController,
@@ -40,8 +58,11 @@ import {
     type BoundPluginSurfaceFacts,
     type BoundPluginSurfaceMountedHostApiHandlersFactory,
 } from './boundPluginSurfaceController';
+import { resolvePluginSidebarResourceContext } from './pluginSurfaceMountBinding';
 import type { PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import type { PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
+
+import { Modal } from '@/modal';
 
 const clipboard = vi.hoisted(() => ({
     getStringAsync: vi.fn(),
@@ -140,8 +161,222 @@ const FACTS = {
 } as const;
 
 const TARGETED_RESOURCE_MOUNT_INSTANCE_KEY = 'targeted-surface:v1:review:mount-a';
+beforeEach(() => {
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState(previous));
+    const machine = createMachineFixture({ id: FACTS.machineId, isShared: false });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [machine] },
+        machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
+});
+
+it.each(['own', 'parent'] as const)('keeps a Can-use plugin view readable while withdrawing unscoped execution (%s binding)', async bindingOwner => {
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState(previous));
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] }, machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
+    const parent = bindingOwner === 'parent' ? createBoundPluginSurfaceController({ facts: FACTS }) : null;
+    const controller = createBoundPluginSurfaceController({ facts: parent
+        ? { ...FACTS, machineId: null, executionOrigin: null, parentLifetime: parent }
+        : FACTS });
+    onTestFinished(() => { controller.dispose(); parent?.dispose(); });
+    expect(controller.installedMethods).toContain('readResource');
+    expect(controller.installedMethods).toContain('context');
+    expect(controller.installedMethods).not.toContain('executeAction');
+    if (parent) {
+        expect(controller.installedMethods).not.toContain('actionControl');
+    } else {
+        expect(controller.installedMethods).toContain('actionControl');
+        await expect(Promise.resolve(controller.hostApi.handleRequest(request('actionControl', { kind: 'bind',
+            subscriptionId: 'unscoped', action: 'projects.compute.exec', presentation: { title: 'Run' } }), {
+            actionControlSubscription: { retain: () => {}, publish: () => {} },
+        }))).resolves.toMatchObject({ code: 'unavailable' });
+    }
+    expect(controller.actionsReadOnly).toBe(true);
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [{ ...shared, access: { ...shared.access!, role: 'manage' } }] } });
+    expect(controller.installedMethods).toContain('executeAction');
+    expect(controller.actionsReadOnly).toBe(false);
+});
+
+it('admits Can-use executeAction only for a database Action on an Environment database target', async () => {
+    // P3 M7: Home carries an Environment database Action with Machine Use; the mount consumes the same
+    // projector decision instead of withdrawing every Action for a chosen editor.
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState(previous));
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] }, machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
+    const controller = createBoundPluginSurfaceController({ facts: FACTS });
+    onTestFinished(() => controller.dispose());
+    const methodRefusal = { code: 'unavailable', diagnostics: ['host_api_method_unavailable:executeAction'] };
+    const environmentTarget = { kind: 'deployment_service', environment: { serverId: 'home', projectSourceId: 'source',
+        environmentId: 'environment' }, deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'database', database: 'app' };
+    const database = (localId: string, input: unknown) => Promise.resolve(controller.hostApi.handleRequest(request('executeAction', {
+        action: { pluginId: 'happier.database', localId }, input })));
+    await expect(database('describe', { operation: 'describe', target: environmentTarget })).resolves.not.toMatchObject(methodRefusal);
+    await expect(database('targets/list', { scope: { kind: 'environment', environment: environmentTarget.environment } }))
+        .resolves.not.toMatchObject(methodRefusal);
+    await expect(database('describe', { operation: 'describe', target: { kind: 'manual', associationId: 'association' } }))
+        .resolves.toMatchObject(methodRefusal);
+    await expect(Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'install', input: {} }))))
+        .resolves.toMatchObject(methodRefusal);
+});
+
+it('runs and applies through a Can-use mount, including inline commits and typed refusals', async () => {
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    const owned = storage.getState().machineListByServerId[FACTS.serverId]!;
+    const runReference = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const applyReference = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1);
+    if (!runReference || !applyReference) throw new Error('Invalid database Action identity');
+    const run = runReference;
+    const apply = applyReference;
+    const target = { kind: 'deployment_service', environment: { serverId: FACTS.serverId, projectSourceId: 'source',
+        environmentId: 'environment' }, deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'database', database: 'app' };
+    const statement = { target, mode: 'read', operation: 'statement.run',
+        statement: { sql: 'SELECT 1', parameters: [] } };
+    const manualStatement = { ...statement, target: {
+        kind: 'manual', accountId: CURRENT_ACCOUNT_LIFETIME.scope.accountId,
+        workspace: { serverId: FACTS.serverId, machineId: FACTS.machineId, workspaceId: 'workspace-a', rootPath: '/work' },
+        installationId: 'installation', projectKey: 'project', savedSecretId: 'secret-ref',
+    } };
+    const manageRefusal = { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+        effectAttempted: false, failureCause: { phase: 'execution_authorization', errorClass: 'Error',
+            errorCode: 'machine_manage_required', httpStatus: null } } as const;
+    const reviewed = { target, operation: 'edits.apply', relation: { schema: 'public', name: 'dbw_f3' },
+        changes: [{ kind: 'insert', values: [{ column: 'id', value: { kind: 'default' } }] }] };
+    let revoked = false;
+    const effects: string[] = [];
+    const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+        invokeContributedAction: async ({ action, input, context }) => {
+            expect(context).toMatchObject({ authority: 'present_user', actionCaller: { kind: 'host' } });
+            expect(context).not.toHaveProperty('chosenMachine');
+            if (sameStrictJsonValue(input, manualStatement)) return manageRefusal;
+            if (action.localId === apply.localId) {
+                expect(context.presentUserApproval).toMatchObject({ actionId: ACTION_INVOKE_ACTION_ID_V1 });
+                if (revoked) return { ok: false, errorCode: 'database_not_an_editor', error: 'database_not_an_editor', effectAttempted: false };
+            }
+            effects.push(action.localId);
+            return { ok: true, result: null };
+        },
+    }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
+    const execute = createFrontDoorActionExecute(executor);
+    async function exercise(editor: boolean) {
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: editor ? [shared] : owned } });
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...FACTS, pluginId: run.pluginId, executionOrigin: {
+                ...FACTS.executionOrigin, materializationRef: { ...FACTS.executionOrigin.materializationRef, pluginId: run.pluginId },
+            }, resolveContributedAction: identity => ({
+                ...resolveDaemonTargetAction(identity), occurrenceId: FACTS.occurrenceId,
+                ...(identity.localId === apply.localId ? { confirmation: { title: 'Apply', mountedReview: 'exact_input' } } : {}),
+            }) },
+            binding: { executeHostAction: execute },
+        });
+        const controlRequest = (payload: unknown) => ({ ...request('actionControl', payload),
+            surface: controller.surfaceContext });
+        let input: PluginUiJsonValueV1 = statement;
+        const events: PluginUiActionControlEventV1[] = [];
+        async function bind(id: string, action: string, title: string) {
+            const binding = await controller.hostApi.handleRequest(controlRequest({ kind: 'bind',
+                subscriptionId: id, action, presentation: { title } }), { actionControlSubscription: {
+                retain: () => {},
+                publish: event => {
+                    events.push(event);
+                    if (event.kind === 'prepare') void controller.hostApi.handleRequest(controlRequest({ kind: 'prepared',
+                        subscriptionId: id, requestId: event.requestId, preparation: { input } }));
+                },
+            } });
+            expect(binding).toBeNull();
+        }
+        try {
+            // Review evidence belongs to the Action's author, as in the linked Workbench.
+            const controls = controller.actionControls!;
+            await bind('run', run.localId, 'Run');
+            await bind('apply', apply.localId, 'Apply to Production');
+            expect(controls.getSnapshot()).toMatchObject([{ id: 'run' }, { id: 'apply' }]);
+            await controls.press('run');
+            expect(events.at(-1), JSON.stringify(events.at(-1))).toMatchObject({ kind: 'settled', execution: { ok: true } });
+            input = reviewed;
+            await controls.press('apply', reviewed);
+            expect(events.at(-1), JSON.stringify(events.at(-1))).toMatchObject({ kind: 'settled', execution: { ok: true } });
+            if (editor) {
+                input = { ...reviewed, changes: [] };
+                await controls.press('apply', reviewed);
+                expect(events.at(-1)).toMatchObject({ execution: { ok: false, errorCode: 'approval_stale' } });
+                input = manualStatement;
+                await controls.press('run');
+                expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: manageRefusal });
+                const inline = await controls.commit({
+                    actions: { run: run.localId },
+                    prepare: sql => ({ action: 'run', input: { ...statement, statement: { sql, parameters: [] } } }),
+                    onSettled: execution => execution,
+                }, 'SELECT 2');
+                expect(inline).toMatchObject({ ok: true });
+                revoked = true;
+                input = reviewed;
+                await controls.press('apply', reviewed);
+                expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: { ok: false, errorCode: 'database_not_an_editor' } });
+            }
+        } finally { controller.dispose(); }
+    }
+    await exercise(false);
+    await exercise(true);
+    expect(effects).toEqual([run.localId, apply.localId, run.localId, apply.localId, run.localId]);
+});
 
 describe('mounted host Resource admission', () => {
+    it('reads global and surface Resources from an app page with partial declaration coverage', async () => {
+        const page = normalizePluginUiDestinationBindingV1({ pluginId: FACTS.pluginId, destinationId: FACTS.contributionId,
+            rendererId: 'native', container: 'appPage', target: { kind: 'app' }, instancePolicy: 'singleton' })!;
+        const mount = resolvePluginSidebarResourceContext({ binding: page, launchInput: { view: 'coach' } })!;
+        const declaration = (id: string, scope: 'global' | 'surface' | 'session') => ({
+            id, pluginId: FACTS.pluginId, occurrenceId: FACTS.occurrenceId,
+            resourceKind: 'config' as const, scope,
+        });
+        const finding = declaration('finding', 'global');
+        const panel = declaration('panel-state', 'surface');
+        const sessionOnly = declaration('session-state', 'session');
+        const readResource: PluginSurfaceResourceReadTransport = async (_machineId, request) => {
+            const expected = request.resource.localId === finding.id ? { kind: 'global' } : mount;
+            if (!sameStrictJsonValue(request.context, expected)) {
+                return { supported: true, result: { ok: false, code: 'plugin_resource_context_unavailable', reason: 'unavailable' } };
+            }
+            return { supported: true, result: { ok: true, resource: request.resource, kind: 'config',
+                contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`, bytesBase64: 'e30=' } };
+        };
+        const watchResource: PluginSurfaceResourceWatchTransport = {
+            open: async (_machineId, request) => {
+                if (request.context?.kind !== 'global') {
+                    return { supported: true, result: { ok: false, code: 'plugin_resource_context_unavailable', reason: 'unavailable' } };
+                }
+                return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId,
+                    digest: `sha256:${'a'.repeat(64)}` } };
+            },
+            next: async () => await new Promise<never>(() => {}),
+            close: async () => {},
+        };
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS, resourceContext: mount,
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById: {
+                [`${FACTS.pluginId}/${finding.id}`]: finding,
+                [`${FACTS.pluginId}/${panel.id}`]: panel,
+                [`${FACTS.pluginId}/${sessionOnly.id}`]: sessionOnly,
+            } },
+        }, binding: { readResource, watchResource } });
+        try {
+            await expect(controller.hostApi.handleRequest(request('readResource', { resource: panel.id })))
+                .resolves.toMatchObject({ bytesBase64: 'e30=' });
+            await expect(controller.hostApi.handleRequest(request('readResource', { resource: finding.id })))
+                .resolves.toMatchObject({ bytesBase64: 'e30=' });
+            await expect(controller.hostApi.handleRequest(request('readResource', { resource: sessionOnly.id })))
+                .resolves.toMatchObject({ code: 'plugin_resource_context_unavailable' });
+            await expect(controller.hostApi.handleRequest(request('watchResource', { resource: finding.id, subscriptionId: 'finding' })))
+                .resolves.toMatchObject({ subscriptionId: 'finding' });
+            await expect(controller.hostApi.handleRequest(request('watchResource', { resource: sessionOnly.id, subscriptionId: 'session-only' })))
+                .resolves.toMatchObject({ code: 'plugin_resource_context_unavailable' });
+        } finally { controller.dispose(); }
+    });
+
     it('distinguishes complete current full-describe Resource sets from absent, partial and retired sources', async () => {
         const installed = { ...widgetInstalledPackage('acme.browser', 'Browser'), occurrenceId: FACTS.occurrenceId };
         const orphanRows = { 'acme.browser/stale': {
@@ -169,7 +404,7 @@ describe('mounted host Resource admission', () => {
                 const result = await controller.hostApi.handleRequest(request('readResource', { resource: 'state' }));
                 expect(readResource.mock.calls.length, fixture.name).toBe(fixture.complete ? 0 : 1);
                 expect(result, fixture.name).toMatchObject(fixture.complete
-                    ? { code: 'unavailable', diagnostics: ['plugin_resource_not_found'] }
+                    ? { code: 'plugin_resource_not_found', diagnostics: [] }
                     : { contentType: 'application/json', bytesBase64: 'e30=' });
             } finally { controller.dispose(); }
         }
@@ -188,7 +423,7 @@ describe('mounted host Resource admission', () => {
         }, binding: { readResource } });
         try {
             await expect(controller.hostApi.handleRequest(request('readResource', { resource: 'state' }))).resolves.toMatchObject({
-                code: 'unavailable', diagnostics: ['plugin_resource_not_found'],
+                code: 'plugin_resource_not_found', diagnostics: [],
             });
             expect(readResource).not.toHaveBeenCalled();
         } finally { controller.dispose(); }
@@ -298,7 +533,435 @@ function request(method: string, payload?: unknown) {
     } as never;
 }
 
+describe('mounted checkout file picker', () => {
+    function mount(kind: 'project' | 'session' | 'services' | 'app' = 'project') {
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('checkout-picker');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        const project = { kind: 'project' as const, projectKey: 'project-a', checkout: {
+            id: 'checkout-b', serverId: FACTS.serverId, machineId: 'checkout-machine',
+            rootPath: 'C:\\Repos\\Worktree', createdAtMs: 1,
+        } };
+        const surfaceTarget = kind === 'project' ? project
+            : kind === 'session' ? { kind, sessionId: 'session-a', project }
+            : kind === 'services' ? { kind, project } : { kind };
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, surfaceTarget } });
+        onTestFinished(() => {
+            controller.dispose();
+            show.mockRestore();
+            hide.mockRestore();
+        });
+        return { controller, show, hide };
+    }
+
+    it.each([
+        ['services', 'c:/repos/worktree/Seeds/Init.sql', { kind: 'picked', relativePath: 'Seeds/Init.sql' }],
+        ['session', 'C:/Repos/Worktree-other/Init.sql', { kind: 'unavailable', reason: 'outside_checkout' }],
+        ['project', null, { kind: 'cancelled' }],
+    ] as const)('settles a %s file picker selection or dismissal (%s)', async (kind, path, expected) => {
+        const { controller, show } = mount(kind);
+        const pending = controller.hostApi.handleRequest(request('pickWorkspaceFile', {}));
+        expect(controller.hostApi.installedMethods).toContain('pickWorkspaceFile');
+        const modal = show.mock.lastCall?.[0];
+        expect(modal?.props).toMatchObject({
+            machineId: 'checkout-machine', serverId: FACTS.serverId,
+            rootDirectoryPath: 'C:/Repos/Worktree', selectionMode: 'file', allowMachineChange: false,
+        });
+        if (path === null) {
+            modal?.onRequestClose?.();
+        } else {
+            const resolve = modal?.props && Reflect.get(modal.props, 'onResolve');
+            if (typeof resolve === 'function') resolve(path);
+        }
+        await expect(pending).resolves.toEqual(expected);
+    });
+
+    it('reports an unavailable checkout without opening a browser', async () => {
+        const { controller, show } = mount('app');
+        await expect(controller.hostApi.handleRequest(request('pickWorkspaceFile', {})))
+            .resolves.toEqual({ kind: 'unavailable', reason: 'checkout_unavailable' });
+        expect(show).not.toHaveBeenCalled();
+    });
+
+    it('retires the modal when its mount is disposed', async () => {
+        const { controller, show, hide } = mount();
+        const pending = controller.hostApi.handleRequest(request('pickWorkspaceFile', {}));
+        expect(show).toHaveBeenCalled();
+        controller.dispose();
+        await expect(pending).resolves.toEqual({ kind: 'cancelled' });
+        expect(hide).toHaveBeenCalledWith('checkout-picker');
+    });
+});
+
 describe('BoundPluginSurfaceController (§3.1)', () => {
+    it('keeps page tab Actions on the parent owner while an embedded Session borrows chrome', async () => {
+        const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
+        installDisconnectedServerSocketBoundary();
+        const http = createHomeHubArtifactHttpBoundary('account-a');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://page-tabs-parent-home.test',
+            accountId: 'account-a', request: http.request });
+        storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
+            [connection.home.id]: [createMachineFixture({ id: FACTS.machineId, isShared: false })] },
+            machineListStatusByServerId: { ...storage.getState().machineListStatusByServerId, [connection.home.id]: 'idle' } });
+        let selected = 'session';
+        const unregister = registerShellColumnActionOwner('main', () => ({ present: true, visible: true, available: true,
+            tabs: ['chat'], activeTab: 'chat', selectTab: () => {}, setVisible: () => {} }));
+        const pageOwner = { kind: 'shell.columns' as const, columns: { main: () => ({ present: true, visible: true, available: true,
+            tabs: ['overview', 'session'], activeTab: selected, selectTab: (tab: string) => { selected = tab; }, setVisible: () => {} }) } };
+        // Keep the default controller, scoped executor and scope Action owner real;
+        // only the Account HTTP/socket boundary belongs to the fixture.
+        const facts = { ...FACTS, serverId: connection.home.id, accountLifetime: { ...CURRENT_ACCOUNT_LIFETIME,
+            scope: { serverId: connection.home.id, accountId: 'account-a' } } };
+        const controllers = [false, true].map(addressed => createBoundPluginSurfaceController({ facts,
+            binding: addressed ? { scopeActionOwner: pageOwner } : {} }));
+        const invocation = request('executeAction', { action: 'shell.column.set', input: { column: 'main', visible: true, tab: 'overview' } });
+        try {
+            expect(await settlePluginSurfaceHostApiRequest(invocation, () => controllers[0]!.hostApi.handleRequest(invocation)))
+                .toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: ['client_control_unavailable'] } });
+            expect(selected).toBe('session');
+            expect(await settlePluginSurfaceHostApiRequest(invocation, () => controllers[1]!.hostApi.handleRequest(invocation)))
+                .toMatchObject({ kind: 'result' });
+            expect(selected).toBe('overview');
+            controllers[1]!.dispose();
+            expect(await settlePluginSurfaceHostApiRequest(invocation, () => controllers[1]!.hostApi.handleRequest(invocation)))
+                .toMatchObject({ kind: 'error', payload: { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] } });
+        } finally { controllers.forEach(controller => controller.dispose()); unregister(); await connection.dispose(); }
+    });
+    it('reaches the mounted Collector for review before its Action projection is loaded', async () => {
+        const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const displayName = 'Telemetry';
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: action.pluginId,
+            version: '1.0.0', displayName, runtime: { apiVersion: 1 }, contributes: {} });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
+            pluginVersion: manifest.version, displayName, packageName: '@happier-dev/plugins-telemetry',
+            normalizedManifest: manifest, entriesById: {} }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Telemetry Account fixture unavailable: ${custody.code}`);
+        const operand = { serverId: FACTS.serverId, environmentId: 'environment', issueId: 'issue', action: 'resolve' };
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            invokeContributedAction: async request => {
+                // The transport has the collector's current Action even while the surface lacks its declaration.
+                const target = request.context.externalActionTarget;
+                if (target?.kind !== 'machine' || target.machineId !== FACTS.machineId) {
+                    return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+                }
+                expect(request.action).toEqual(action);
+                expect(request.input).toEqual(operand);
+                expect(request.context).toMatchObject({ authority: 'present_user', actionCaller: { kind: 'host' } });
+                expect(request.context.expectedContributedActionOccurrenceId).toBeUndefined();
+                return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                    details: { reviewDigest: 'fixture-review' }, effectAttempted: false };
+            },
+        }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...FACTS, pluginId: action.pluginId, occurrenceId: custody.custodyId, executionOrigin: undefined,
+                accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+                resolveContributedAction: () => null },
+            binding: { executeHostAction: createFrontDoorActionExecute(executor) },
+        });
+        try {
+            const controlRequest = (payload: PluginUiJsonValueV1) => ({
+                version: 1,
+                requestId: 'req:actionControl',
+                surface: controller.surfaceContext,
+                method: 'actionControl',
+                payload,
+            } as const);
+            const events: PluginUiActionControlEventV1[] = [];
+            await controller.hostApi.handleRequest(controlRequest({
+                kind: 'bind', subscriptionId: 'resolve', action, presentation: { title: 'Resolve' },
+            }), { actionControlSubscription: {
+                retain: () => {},
+                publish: event => {
+                    events.push(event);
+                    if (event.kind === 'prepare') void controller.hostApi.handleRequest(controlRequest({
+                        kind: 'prepared', subscriptionId: 'resolve', requestId: event.requestId, preparation: { input: operand },
+                    }));
+                },
+            } });
+            await controller.actionControls!.press('resolve');
+            expect(events.at(-1)).toMatchObject({ kind: 'settled',
+                execution: { ok: false, errorCode: 'action_interactive_review_required', effectAttempted: false } });
+        } finally { controller.dispose(); }
+    });
+
+    it('withdraws a pending host preparation when the mounted Machine binding changes', async () => {
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [
+            createMachineFixture({ id: FACTS.machineId, isShared: false }),
+            createMachineFixture({ id: 'machine_2', isShared: false }),
+        ] } });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
+        const binding = { executeHostAction: executor.execute };
+        let machineId = 'machine_1';
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...FACTS, readActionInputFacts: () => ({ machineId }) }, binding,
+        });
+        const events: import('@happier-dev/protocol/plugins/ui').PluginUiActionControlEventV1[] = [];
+        let pending: Promise<void> | undefined;
+        try {
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'run',
+                action: 'projects.compute.exec', presentation: { title: 'Run' } }), { actionControlSubscription: {
+                retain: () => {}, publish: event => { events.push(event); },
+            } });
+            pending = controller.actionControls!.press('run');
+            expect(events[0]).toMatchObject({ kind: 'prepare' });
+            machineId = 'machine_2';
+            expect(controller.updateMountedBindings?.({})).toBe(true);
+            await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ kind: 'settled',
+                execution: { ok: false, errorCode: 'stale_surface' } }));
+            await pending;
+            expect(controller.actionControls!.getSnapshot()).toMatchObject([{ id: 'run', busy: false }]);
+        } finally { controller.dispose(); await pending; }
+    });
+    it.each([false, true])('awaits one inline preparation and respects cancellation before admission (%s)', async cancelled => {
+        let effects = 0;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ projectAction: async () => {
+            effects++; return { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
+        } }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const input = { workspace: { serverId: 'server-1', machineId: 'machine_1', workspaceId: 'workspace-a', rootPath: '/work' },
+            executable: 'act', argv: [], cwd: '/work' };
+        let prepare!: (value: { input: typeof input }) => void;
+        const preparation = new Promise<{ input: typeof input }>(resolve => { prepare = resolve; });
+        const settled: unknown[] = [];
+        const pending = controller.actionControls!.commit({ action: 'projects.compute.exec', prepare: () => preparation,
+            onSettled: execution => { settled.push(execution); return execution.ok; } }, 'done');
+        try {
+            await Promise.resolve();
+            expect(effects).toBe(0);
+            if (cancelled) controller.dispose();
+            prepare({ input });
+            expect(await pending).toBe(!cancelled);
+            expect(effects).toBe(cancelled ? 0 : 1);
+            expect(settled).toHaveLength(1);
+        } finally { controller.dispose(); }
+    });
+    it.each(['stop', 'withdraw'] as const)('cancels inline async preparation on %s without admitting an effect', async mode => {
+        let effects = 0;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: async () => {
+            effects++; return { ok: true, result: null };
+        } }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const stop = new AbortController(); const withdrawal = new AbortController();
+        let finish!: (value: { input: {} }) => void;
+        const held = new Promise<{ input: {} }>(resolve => { finish = resolve; });
+        let preparationSignal: AbortSignal | undefined;
+        const settled: unknown[] = [];
+        const pending = controller.actionControls!.commit({ action: { pluginId: FACTS.pluginId, localId: 'labels.setColor' },
+            signal: stop.signal, prepare: (_value, options) => { preparationSignal = options?.signal; return held; },
+            onSettled: execution => { settled.push(execution); return execution.ok; },
+        }, 'done', { signal: withdrawal.signal });
+        try {
+            expect(preparationSignal).toBeInstanceOf(AbortSignal);
+            (mode === 'stop' ? stop : withdrawal).abort();
+            expect(preparationSignal?.aborted).toBe(true);
+            finish({ input: {} });
+            expect(await pending).toBe(false);
+            expect(effects).toBe(0);
+            expect(settled).toEqual([expect.objectContaining({ ok: false, errorCode: 'aborted' })]);
+        } finally { finish({ input: {} }); await pending; controller.dispose(); }
+    });
+    it('lets Stop cancel an admitted inline Action while withdrawal only retires preparation', async () => {
+        const stop = new AbortController(); const withdrawal = new AbortController();
+        let executionSignal: AbortSignal | undefined; let finish!: () => void;
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: async ({ context }) => {
+            executionSignal = context.signal; await held;
+            return { ok: true, result: null };
+        } }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const settled: unknown[] = [];
+        const pending = controller.actionControls!.commit({ action: { pluginId: FACTS.pluginId, localId: 'labels/set-color' },
+            signal: stop.signal, prepare: () => ({ input: {} }), onSettled: execution => { settled.push(execution); return execution.ok; },
+        }, 'done', { signal: withdrawal.signal });
+        try {
+            await vi.waitFor(() => { expect(settled).toEqual([]); expect(executionSignal).toBeDefined(); });
+            withdrawal.abort(); expect(executionSignal?.aborted).toBe(false);
+            stop.abort(); expect(executionSignal?.aborted).toBe(true);
+            finish(); await pending; expect(settled).toHaveLength(1);
+        } finally { finish(); await pending; controller.dispose(); }
+    });
+    it.each([false, true])('returns an admitted control settlement after withdrawal without retaining press authority (Stop=%s)', async stopped => {
+        let effects = 0;
+        let finish!: () => void;
+        let actionSignal: AbortSignal | undefined;
+        const stop = new AbortController();
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ projectAction: async ({ context }) => {
+            effects++; actionSignal = context.signal;
+            await held;
+            return { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
+        } }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const input = { workspace: { serverId: 'server-1', machineId: 'machine_1', workspaceId: 'workspace-a', rootPath: '/work' },
+            executable: 'act', argv: [], cwd: '/work' };
+        let withdraw!: () => void;
+        let response: Promise<unknown> | undefined;
+        try {
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'save',
+                action: 'projects.compute.exec', presentation: { title: 'Save' } }), { actionControlSubscription: {
+                retain: release => { withdraw = release; }, publish: event => {
+                    if (event.kind === 'prepare') response = Promise.resolve(controller.hostApi.handleRequest(request('actionControl', {
+                        kind: 'prepared', subscriptionId: 'save', requestId: event.requestId, preparation: { input },
+                    }), { signal: stop.signal }));
+                },
+            } });
+            const pressed = controller.actionControls!.press('save');
+            await vi.waitFor(() => expect(effects).toBe(1));
+            withdraw();
+            expect(controller.actionControls!.getSnapshot()).toEqual([]);
+            await controller.actionControls!.press('save');
+            expect(effects).toBe(1);
+            expect(actionSignal?.aborted).toBe(false);
+            if (stopped) { stop.abort(); expect(actionSignal?.aborted).toBe(true); }
+            finish();
+            await pressed;
+            expect(await response).toMatchObject({ ok: true });
+        } finally { finish(); controller.dispose(); }
+    });
+    it.each(['set', 'clear', 'undeclared', 'toString'] as const)('selects only declared Action keys (%s)', async key => {
+        const invoked: string[] = [];
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: async ({ action }) => {
+            invoked.push(action.localId); return { ok: true, result: null };
+        } }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const settled: unknown[] = [];
+        try {
+            const result = await controller.actionControls!.commit({ actions: {
+                set: { pluginId: FACTS.pluginId, localId: 'labels/set-color' },
+                clear: { pluginId: FACTS.pluginId, localId: 'labels/clear-color' },
+            }, prepare: () => ({ action: key, input: {} }), onSettled: execution => {
+                settled.push(execution); return execution.ok;
+            } }, key);
+            if (key === 'set' || key === 'clear') expect(settled).toEqual([{ ok: true, result: null }]);
+            expect(result).toBe(key === 'set' || key === 'clear');
+            expect(invoked).toEqual(key === 'set' ? ['labels/set-color'] : key === 'clear' ? ['labels/clear-color'] : []);
+            expect(settled).toHaveLength(1);
+            if (key === 'undeclared' || key === 'toString') expect(settled[0]).toMatchObject({ ok: false, errorCode: 'invalid_action' });
+        } finally { controller.dispose(); }
+    });
+    it('commits an inline host binding through person admission while raw execution stays automation', async () => {
+        let effects = 0;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            projectAction: async () => { effects++; return { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed-setup' }; },
+        }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const input = { workspace: { serverId: 'server-1', machineId: 'machine_1', workspaceId: 'workspace-a', rootPath: '/work' },
+            executable: 'act', argv: [], cwd: '/work' };
+        let prepared = 0;
+        let settled: unknown;
+        const binding = { action: 'projects.compute.exec' as const,
+            prepare(value: string) { prepared++; expect(value).toBe('done'); return { input }; },
+            onSettled(execution: unknown) { settled = execution; return execution; } };
+        try {
+            expect(effects).toBe(0);
+            await controller.actionControls!.commit(binding, 'done');
+            expect(prepared).toBe(1);
+            expect(effects).toBe(1);
+            expect(settled).toMatchObject({ ok: true });
+            const raw = request('executeAction', { action: binding.action, input });
+            await settlePluginSurfaceHostApiRequest(raw, () => controller.hostApi.handleRequest(raw));
+            expect(effects).toBe(1);
+        } finally { controller.dispose(); }
+    });
+    it('prepares one person invocation from a mounted host control while raw requests retain approval', async () => {
+        let launches = 0;
+        const setupHold = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed-setup' } as const;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            projectAction: async () => { launches += 1; return setupHold; },
+        }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS,
+            binding: { executeHostAction: executor.execute } });
+        try {
+            expect(controller.installedMethods).toContain('actionControl');
+            const input = { workspace: { serverId: 'server-1', machineId: 'machine_1', workspaceId: 'workspace-a', rootPath: '/work' },
+                executable: 'act', argv: ['--rm=true', '--reuse=false'], cwd: '/work' };
+            const events: import('@happier-dev/protocol/plugins/ui').PluginUiActionControlEventV1[] = [];
+            let prepared = 0;
+            const release: (() => void)[] = [];
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'run',
+                action: 'projects.compute.exec', presentation: { title: 'Run' } }), { actionControlSubscription: {
+                retain: cleanup => release.push(cleanup),
+                publish: event => {
+                    events.push(event);
+                    if (event.kind === 'prepare') {
+                        prepared += 1;
+                        void controller.hostApi.handleRequest(request('actionControl', { kind: 'prepared', subscriptionId: 'run',
+                            requestId: event.requestId, preparation: { input } }));
+                    }
+                },
+            } });
+            expect(launches).toBe(0);
+            expect(prepared).toBe(0);
+            const snapshot = controller.actionControls!.getSnapshot();
+            const publication = vi.fn();
+            const unsubscribe = controller.actionControls!.subscribe(publication);
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'update', subscriptionId: 'run', presentation: { title: 'Run' } }));
+            expect(controller.actionControls!.getSnapshot()).toBe(snapshot);
+            expect(publication).not.toHaveBeenCalled();
+            unsubscribe();
+            const managed = storage.getState().machineListByServerId[FACTS.serverId]!;
+            const useOnly = createMachineFixture({ id: FACTS.machineId, isShared: true,
+                access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+            storage.setState({ machineListByServerId: { [FACTS.serverId]: [useOnly] } });
+            expect(controller.actionControls!.getSnapshot()).toHaveLength(0);
+            await controller.actionControls!.press('run');
+            expect(prepared).toBe(0);
+            storage.setState({ machineListByServerId: { [FACTS.serverId]: managed } });
+            expect(controller.actionControls!.getSnapshot()).toBe(snapshot);
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'prepared', subscriptionId: 'run',
+                requestId: 'forged', preparation: { input } }));
+            expect(launches).toBe(0);
+            await expect(controller.hostApi.handleRequest(request('executeAction', { action: 'projects.compute.exec', input })))
+                .resolves.toMatchObject({ code: 'unavailable', diagnostics: ['approvals_not_supported'] });
+            await controller.actionControls!.press('run');
+            expect(prepared).toBe(1);
+            expect(launches).toBe(1);
+            expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: { ok: true, result: setupHold } });
+            release.forEach(cleanup => cleanup());
+            expect(controller.actionControls!.getSnapshot()).toHaveLength(0);
+        } finally { controller.dispose(); }
+    });
+    it.each(['cancel', 'misbound', 'retire'] as const)('never executes a withdrawn or mis-bound host preparation (%s)', async disposition => {
+        let effects = 0;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            projectAction: async () => { effects += 1; return { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'setup' }; },
+        }));
+        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: { executeHostAction: executor.execute } });
+        const events: import('@happier-dev/protocol/plugins/ui').PluginUiActionControlEventV1[] = [];
+        try {
+            await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'run',
+                action: 'projects.compute.exec', presentation: { title: 'Run' } }), { actionControlSubscription: {
+                retain: () => {}, publish: event => { events.push(event); },
+            } });
+            const pending = controller.actionControls!.press('run');
+            const event = events[0]!;
+            if (event.kind !== 'prepare') throw new Error('Host did not request preparation');
+            const reply = { kind: 'prepared', subscriptionId: 'run', requestId: event.requestId,
+                preparation: { input: { workspace: { serverId: 'server-1', machineId: 'machine_1', workspaceId: 'workspace-a', rootPath: '/work' },
+                    executable: 'act', argv: [], cwd: '/work' } } };
+            if (disposition === 'retire') {
+                controller.retire();
+                expect(await controller.hostApi.handleRequest(request('actionControl', reply))).toMatchObject({ code: 'stale_surface' });
+                controller.dispose();
+            } else {
+                if (disposition === 'misbound') {
+                    expect(await controller.hostApi.handleRequest(request('actionControl', { ...reply, requestId: 'other-gesture' })))
+                        .toMatchObject({ code: 'invalid_payload' });
+                    expect(effects).toBe(0);
+                }
+                await controller.hostApi.handleRequest(request('actionControl', { ...reply, preparation: null }));
+            }
+            await pending;
+            expect(effects).toBe(0);
+            expect(events.filter(event => event.kind === 'settled')).toEqual([]);
+        } finally { controller.dispose(); }
+    });
     it('answers an external plugin call entered while connecting after the committed connection settles', async () => {
         const executeContributedAction = vi.fn(async () => ({
             supported: true as const, result: { ok: true as const, result: { refreshed: true } },
@@ -356,7 +1019,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             executionOriginSelectionKind: 'selectionRequired',
         } });
         try {
-            for (const method of ['readStoredImage', 'watchLiveStream', 'selectActionInput', 'readResource', 'watchResource'] as const) {
+            for (const method of ['readStoredImage', 'watchLiveStream', 'readResource', 'watchResource'] as const) {
                 expect(controller.admissionMethods).toContain(method);
                 expect(controller.installedMethods).not.toContain(method);
                 const invocation = request(method);
@@ -407,6 +1070,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     });
 
     it('names the unavailable Run-on Machine supplied by the surface host without a bound execution origin', async () => {
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [
+            createMachineFixture({ id: 'machine_pinned_offline', isShared: false }),
+        ] } });
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: 'machine_pinned_offline', machineDisplayName: 'Old laptop',
             occurrenceId: null, executionOrigin: null, daemonInteractionEnabled: false,
@@ -422,6 +1088,21 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
     });
 
+    it('does not diagnose a reachable Machine as unavailable when declaration admission refuses an Action', async () => {
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS, machineDisplayName: 'Studio Mac', daemonReachable: true,
+            daemonInteractionEnabled: false,
+        } });
+        try {
+            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
+            const result = await settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation));
+            expect(result).toMatchObject({ kind: 'error', payload: {
+                code: 'unavailable', diagnostics: expect.arrayContaining(['plugin_surface_contributed_action_unavailable']),
+            } });
+            expect(result).not.toHaveProperty('payload.message');
+        } finally { controller.dispose(); }
+    });
+
     it('preserves a failed target read through Action and Resource refusals instead of claiming Machine incapability', async () => {
         let failed = true;
         let pending = true;
@@ -431,7 +1112,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             isDaemonConnectionPending: () => pending,
             get daemonInteractionEnabled() { return !failed; },
             get daemonConnectionFailure() {
-                return failed ? { code: 'timeout' as const, reasonCode: 'targeted_contributions_timeout' } : undefined;
+                return failed ? { code: 'timeout' as const, reasonCode: 'targeted_contributions_timeout',
+                    layer: 'target' as const, phase: 'admission' as const, retryable: true } : undefined;
             },
         };
         const executeContributedAction = vi.fn(async () => ({ supported: true as const, result: { ok: true as const, result: { refreshed: true } } }));
@@ -441,7 +1123,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             const waitingResult = settlePluginSurfaceHostApiRequest(waiting, () => controller.hostApi.handleRequest(waiting));
             pending = false;
             controller.hostApi.notifyConnectionSettled?.();
-            await expect(waitingResult).resolves.toMatchObject({ kind: 'error', payload: { code: 'timeout',
+            await expect(waitingResult).resolves.toMatchObject({ kind: 'error', payload: { code: 'targeted_contributions_timeout',
+                layer: 'target', phase: 'admission', retryable: true,
                 diagnostics: expect.arrayContaining(['targeted_contributions_timeout']) } });
             for (const [method, payload] of [
                 ['executeAction', { action: 'refresh-index', input: {} }],
@@ -450,7 +1133,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 const invocation = request(method, payload);
                 const result = await settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation));
                 expect(result).toMatchObject({ kind: 'error', payload: {
-                    code: 'timeout', diagnostics: expect.arrayContaining(['targeted_contributions_timeout']),
+                    code: 'targeted_contributions_timeout', diagnostics: expect.arrayContaining(['targeted_contributions_timeout']),
                     message: t('pluginRuntime.transportUnavailable'),
                 } });
             }
@@ -507,6 +1190,30 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.unmount();
     });
 
+    it('lends the no-Machine notice to its widget frame as soon as no Machine can run it, without waiting for a refused call (owner 1111)', async () => {
+        // A fresh Account's glance knows nothing will load and asks nothing; its frame still learns what to say.
+        const lend = vi.fn();
+        type Phase = 'connecting' | 'settled' | 'interactive';
+        const facts = (phase: Phase) => ({
+            ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
+            daemonInteractionEnabled: phase === 'interactive', executionOriginSelectionKind: 'unavailable' as const,
+            isDaemonConnectionPending: () => phase === 'connecting',
+        });
+        const hook = await renderHook((phase: Phase) => useBoundPluginSurfaceController({ facts: facts(phase) }),
+            { initialProps: 'connecting' as Phase, wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
+        // While it is still connecting there is nothing to say yet.
+        expect(lend.mock.calls.filter(([source]) => typeof source === 'function')).toHaveLength(0);
+        await hook.rerender('settled');
+        const lent = lend.mock.calls.map(([source]) => source).filter((source): source is WidgetFrameBodyNoticeSource => typeof source === 'function');
+        expect(lent).toHaveLength(1);
+        expect(lent[0]!()).toEqual({ sentence: t('settingsPlugins.targetSelection.noMachine'), addMachine: true });
+        // Once the mount can interact (its glance reads what it has), the notice it lent leaves the frame.
+        await hook.rerender('interactive');
+        expect(lend).toHaveBeenLastCalledWith(null);
+        await hook.unmount();
+        expect(lend).toHaveBeenLastCalledWith(null);
+    });
+
     it('says none of the Home’s machines runs the plugin, and leads to the plugin, when machines exist but none can', async () => {
         const lend = vi.fn();
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
@@ -519,6 +1226,27 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const describe = lend.mock.calls[0]![0] as WidgetFrameBodyNoticeSource;
         expect(describe()).toEqual({ sentence: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'PRs & Issues' }), managePluginId: FACTS.pluginId });
         await hook.unmount();
+    });
+
+    it('names the plugin and Machine behind a refused Collection write, and leads to the plugin to update it', async () => {
+        const lend = vi.fn();
+        const executeContributedAction = vi.fn(async () => ({ supported: true as const,
+            result: { ok: false as const, code: 'collection_writer_contract_unavailable' } }));
+        const hook = await renderHook(() => useBoundPluginSurfaceController({
+            facts: { ...FACTS, machineDisplayName: 'Studio Mac', pluginDisplayName: 'PRs & Issues' },
+            binding: { executeContributedAction },
+        }), { wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
+        const sentence = t('settingsPlugins.surfaces.pluginNeedsUpdate', { plugin: 'PRs & Issues', machine: 'Studio Mac' });
+        try {
+            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
+            await expect(settlePluginSurfaceHostApiRequest(invocation, () => hook.getCurrent().hostApi.handleRequest(invocation)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
+                    diagnostics: expect.arrayContaining(['collection_writer_contract_unavailable']), message: sentence } });
+            expect(executeContributedAction).toHaveBeenCalledTimes(1);
+            expect(lend).toHaveBeenCalledTimes(1);
+            expect((lend.mock.calls[0]![0] as WidgetFrameBodyNoticeSource)()).toEqual({ sentence, managePluginId: FACTS.pluginId });
+        } finally { await hook.unmount(); }
+        expect(lend).toHaveBeenLastCalledWith(null);
     });
 
     describe('a Machine that has the plugin but cannot run it', () => {
@@ -750,6 +1478,70 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(row).toBe(before);
         expect(createBoundPluginSurfaceController({ facts: FACTS }).installedMethods).not.toContain('widgetArea');
     });
+    it.each(['absent', 'retired'] as const)('settles an initially missing mounted Action without replay after %s', async settlement => {
+        const executeContributedAction = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>(
+            async () => ({ supported: true, result: { ok: true, result: null } }));
+        const hook = await renderHook((pending: boolean) => useBoundPluginSurfaceController({ facts: {
+            ...FACTS, isDaemonConnectionPending: () => pending, resolveContributedAction: () => null,
+        }, binding: { executeContributedAction } }), { initialProps: true });
+        try {
+            const controller = hook.getCurrent();
+            let settled = false;
+            const read = Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'missing', input: {} })));
+            void read.then(() => { settled = true; });
+            await act(async () => {});
+            expect(settled).toBe(false);
+            if (settlement === 'retired') controller.dispose();
+            else expect(await hook.rerender(false)).toBe(controller);
+            await expect(read).resolves.toEqual(settlement === 'retired'
+                ? { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] }
+                : { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'] });
+            controller.hostApi.notifyConnectionSettled?.();
+            controller.hostApi.notifyConnectionSettled?.();
+            expect(executeContributedAction).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
+    });
+
+    it('runs a parked missing Action once its projection arrives while the Machine is still connecting', async () => {
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: false,
+            access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })] } });
+        const executeContributedAction = vi.fn(async () => ({
+            supported: true as const, result: { ok: true as const, result: { refreshed: true } },
+        }));
+        const hook = await renderHook((projected: boolean) => useBoundPluginSurfaceController({ facts: {
+            ...FACTS, isDaemonConnectionPending: () => true,
+            resolveContributedAction: projected ? resolveDaemonTargetAction : () => null,
+        }, binding: { executeContributedAction } }), { initialProps: false });
+        try {
+            const controller = hook.getCurrent();
+            let settled = false;
+            const read = Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'refresh-index', input: {} })));
+            void read.then(() => { settled = true; });
+            await act(async () => {});
+            expect(settled).toBe(false);
+            // The refusal was the absent projection; its arrival, not an unrelated Machine prerequisite, releases the call.
+            expect(await hook.rerender(true)).toBe(controller);
+            await act(async () => {});
+            expect(settled).toBe(true);
+            await expect(read).resolves.toEqual({ refreshed: true });
+            expect(executeContributedAction).toHaveBeenCalledTimes(1);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['equal', 'replacement'] as const)('fences Action admission by executable identity rather than descriptor allocation (%s)', async change => {
+        let occurrenceId = 'daemon-action-occurrence-a';
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity), occurrenceId }),
+        } });
+        try {
+            const admission = controller.hostApi.handleRequest({ version: 1, requestId: 'exact-action-admission',
+                surface: controller.surfaceContext, method: 'admitAction', payload: { action: 'refresh-index', input: {} } });
+            if (change === 'replacement') occurrenceId = 'daemon-action-occurrence-b';
+            await expect(admission).resolves.toEqual(change === 'equal' ? { admitted: true }
+                : { code: 'stale_surface', diagnostics: ['plugin_ui_generation_retired'] });
+        } finally { controller.dispose(); }
+    });
+
     it('passes the raw client target to the canonical dispatcher before daemon availability', async () => {
         const executeContributedAction = vi.fn();
         const controller = createBoundPluginSurfaceController({
@@ -1577,8 +2369,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
 
         await expect(pending).resolves.toEqual({
-            code: 'unavailable',
-            diagnostics: ['plugin_surface_retired'],
+            code: 'plugin_surface_retired',
+            diagnostics: [],
+            message: 'plugin_surface_retired',
         });
         await hook.unmount();
     });
@@ -1618,8 +2411,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(original.isCurrent()).toBe(true);
         expect(resourceSignal?.aborted).toBe(true);
         await expect(pending).resolves.toEqual({
-            code: 'unavailable',
-            diagnostics: ['plugin_surface_retired'],
+            code: 'plugin_surface_retired',
+            diagnostics: [],
+            message: 'plugin_surface_retired',
         });
         await hook.unmount();
     });
@@ -1739,6 +2533,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
         expect(executeContributedAction).toHaveBeenCalledWith('machine_1', {
             serverId: 'server-1',
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: `${FACTS.pluginId}/self-check`,
             signal: expect.any(AbortSignal),
@@ -1984,7 +2779,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(wrongTarget.installedMethods).toContain('selectActionInput');
     });
 
-    it('keeps the mounted Channels caller binding while its selected provider form consumes only host-resolved Connected Account options', async () => {
+    it.each(['ready', 'late'] as const)('keeps the mounted Channels caller binding while its %s provider form consumes only host-resolved Connected Account options', async (delivery) => {
         const account = {
             service: { pluginId: 'happier.channel.discord', localId: 'discord-bot' },
             accountId: 'account-discord-a',
@@ -2124,12 +2919,17 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
         const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
         try {
+            let currentSelection: Partial<BoundPluginSurfaceFacts> = delivery === 'late'
+                ? { pluginProjectionById: null, targetedContributions: null, machineId: null,
+                    executionOrigin: null, daemonOccurrenceId: null }
+                : { pluginProjectionById, targetedContributions };
+            let machineReady = delivery === 'ready';
             const controller = createBoundPluginSurfaceController({
                 facts: {
                     ...channelsFacts,
                     machineDisplayName: 'Development Mac',
-                    pluginProjectionById,
-                    targetedContributions,
+                    readActionInputFacts: () => currentSelection,
+                    isDaemonInteractionEnabled: () => machineReady,
                 },
                 binding: { executeContributedAction: executeContributedAction as never },
             });
@@ -2150,6 +2950,12 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 ...(payload === undefined ? {} : { payload }),
             }) as never;
 
+            if (delivery === 'late') {
+                expect(show).not.toHaveBeenCalled();
+                currentSelection = { ...channelsFacts, pluginProjectionById, targetedContributions };
+                machineReady = true;
+                controller.updateMountedBindings?.({});
+            }
             const selecting = controller.hostApi.handleRequest(channelsRequest('selectActionInput', { operation }));
             await vi.waitFor(() => expect(form).toBeDefined());
             form!.replaceInput({ credentialRef: account });
@@ -2196,11 +3002,13 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                     providerSetupInput: selection.input,
                     credentialRef: account,
                 },
-            }))).resolves.toEqual({ prepared: true });
+            }), { targetedOperation: operation, selectedActionInput: selection })).resolves.toEqual({ prepared: true });
             expect(executeContributedAction).toHaveBeenCalledWith('machine_1', {
                 serverId: 'server-1',
+                accountLifetime: CURRENT_ACCOUNT_LIFETIME,
                 expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
                 qualifiedActionId: 'happier.channels/connection/prepare-v1',
+                selectedActionInputCarrier: { operation, result: selection },
                 signal: expect.any(AbortSignal),
                 isCurrent: expect.any(Function),
                 input: {
@@ -2415,7 +3223,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     });
 
     it('keeps canonical Connected Accounts navigation available without daemon interaction', async () => {
-        const openConnectedAccounts = vi.fn(async () => undefined);
+        const openConnectedAccounts = vi.fn(async () => ({ kind: 'dismissed' as const }));
         const controller = createBoundPluginSurfaceController({
             facts: { ...FACTS, interactionEnabled: false, daemonInteractionEnabled: false },
             binding: { openConnectedAccounts },
@@ -2425,7 +3233,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await expect(controller.hostApi.handleRequest(request('openConnectedAccounts', {
             service: { pluginId: 'happier.scm.github', localId: 'github-account' },
             accountId: 'github:work',
-        }))).resolves.toBeNull();
+        }))).resolves.toEqual({ kind: 'dismissed' });
         expect(openConnectedAccounts).toHaveBeenCalledWith({
             service: { pluginId: 'happier.scm.github', localId: 'github-account' },
             accountId: 'github:work',
@@ -2433,8 +3241,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     });
 
     it('updates Connected Accounts navigation only on commit without replacing its physical caller', async () => {
-        const firstOpen = vi.fn(async () => undefined);
-        const secondOpen = vi.fn(async () => undefined);
+        const firstOpen = vi.fn(async () => ({ kind: 'dismissed' as const }));
+        const secondOpen = vi.fn(async () => ({ kind: 'dismissed' as const }));
         let openConnectedAccounts = firstOpen;
         let suspend = false;
         let attempted = 0;
@@ -2463,7 +3271,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             });
             expect(attempted).toBeGreaterThan(0);
             expect(screen.findHostByTestId('pending-navigation')).toBeNull();
-            await expect(first.hostApi.handleRequest(request('openConnectedAccounts', payload))).resolves.toBeNull();
+            await expect(first.hostApi.handleRequest(request('openConnectedAccounts', payload))).resolves.toEqual({ kind: 'dismissed' });
             expect(firstOpen).toHaveBeenCalledOnce();
             expect(secondOpen).not.toHaveBeenCalled();
             suspend = false;
@@ -2473,13 +3281,36 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             openConnectedAccounts = secondOpen;
             await screen.update(render());
             expect(current).toBe(first);
-            await expect(first.hostApi.handleRequest(request('openConnectedAccounts', payload))).resolves.toBeNull();
+            await expect(first.hostApi.handleRequest(request('openConnectedAccounts', payload))).resolves.toEqual({ kind: 'dismissed' });
             expect(firstOpen).toHaveBeenCalledOnce();
             expect(secondOpen).toHaveBeenCalledExactlyOnceWith(payload);
         } finally {
             await screen.unmount();
             await act(async () => { pending.resolve(); });
         }
+    });
+
+    it('opens typed resources through the same core preference owner from a plugin mount', async () => {
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        onTestFinished(publishCommittedAppShellPluginUiProjection(() => createPluginUiResourceProjection()));
+        const previous = storage.getState().settings;
+        storage.setState({ settings: { ...previous, scmResourceOpenLocation: 'happier' } });
+        onTestFinished(() => storage.setState({ settings: previous }));
+        const launches: unknown[] = [];
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...FACTS, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION },
+            binding: { resourceNavigation: { targetKind: 'session', openSurface: launch => {
+                launches.push(launch); return { ok: true };
+            } } },
+        });
+        onTestFinished(() => controller.dispose());
+        const resource = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' };
+        await expect(controller.hostApi.handleRequest(request('openResource', resource))).resolves.toBeNull();
+        expect(launches).toEqual([{ destination: { pluginId: 'acme.forge', localId: 'details' },
+            instanceKey: resource.url, input: { resource } }]);
+        await expect(controller.hostApi.handleRequest(request('openResource', { ...resource, kind: 'repository' })))
+            .resolves.toMatchObject({ code: 'invalid_payload' });
+        expect(launches).toHaveLength(1);
     });
 
     it('keeps locally served host methods when only the daemon binding is unavailable', async () => {
@@ -2500,23 +3331,28 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // local context, feedback and host-Action presentation. It must not
         // advertise a daemon-contributed Action merely because the renderer is
         // mounted; that binding requires the exact daemon admission separately.
-        // `openNewSession` is locally served from the current Account lifetime,
-        // so it stays installed beside the other local methods, as are the
+        // `selectActionInput` and `openNewSession` are locally served from the current Account lifetime,
+        // so they stay installed beside the other local methods, as are the
         // client-realm linked-Session methods served from the Account's own
         // Session store.
         expect(controller.installedMethods).toEqual([
             'context',
             'executeAction',
+            'actionControl',
             'admitAction',
             'readResource',
             'watchResource',
+            'openResource',
+            'deviceState',
             'notify',
             'confirm',
             'diagnostic',
             'readClipboard',
             'writeClipboard',
             'openExternalLink',
+            'selectActionInput',
             'openNewSession',
+            'openAutomationEvent',
             'readSession',
             'readMachineDisplayName',
             'revealSessionInput',
@@ -2552,12 +3388,15 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
         await expect(controller.hostApi.handleRequest(request('writeClipboard', {
             value: 'review link',
-        }))).resolves.toBeNull();
-        expect(clipboard.setStringAsync).toHaveBeenCalledWith('review link');
+        }))).rejects.toMatchObject({ message: 'action_home_not_found' });
+        // Native copies retain Action settings/approval even without a daemon.
+        // This mount has no registered Home for admitting that Action.
+        expect(clipboard.setStringAsync).not.toHaveBeenCalled();
         await expect(controller.hostApi.handleRequest(request('openExternalLink', {
             url: 'https://example.test/reviews/7',
-        }))).resolves.toBeNull();
-        expect(openUrl).toHaveBeenCalledWith('https://example.test/reviews/7');
+        }))).rejects.toMatchObject({ message: 'action_home_not_found' });
+        // Being locally installed is not approval or an authenticated Action binding.
+        expect(openUrl).not.toHaveBeenCalled();
         diagnosticLog.mockRestore();
         openUrl.mockRestore();
         vi.unstubAllGlobals();
@@ -2705,6 +3544,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
         expect(executeContributedAction).toHaveBeenCalledWith('machine_1', {
             serverId: 'server-1',
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.browser/save',
             signal: expect.any(AbortSignal),
@@ -2759,7 +3599,38 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
     });
 
-    it.each(['submit', 'cancel', 'retire', 'hydrate'] as const)('collects omitted declarative Action input before mounted dispatch (%s)', async (settlement) => {
+    it('forwards a Connected Account options refusal through the mounted declarative Action', async () => {
+        const inputHints = { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select' as const, connectedAccountOptions: true as const }] };
+        const action = { id: 'connect', occurrenceId: 'daemon-action-occurrence-a', title: 'Connect',
+            description: null, icon: null, scopes: ['session'], surfaces: ['ui'], placementBindings: [], slash: null,
+            priority: null, dangerLevel: 'safe', confirmation: null, available: true, inputHints } satisfies PluginProjectionEntry['actions'][number];
+        const plugin = { pluginId: FACTS.pluginId, immutableGenerationId: FACTS.occurrenceId, title: 'Connections',
+            description: null, version: '1.0.0', enabled: true, generation: 12, generationLabel: '12', status: null,
+            provenance: null, diagnostics: [], actions: [action], resources: [], editableSettingsGroups: [] } satisfies PluginProjectionEntry;
+        const rpc = await import('@/sync/ops/machineContributionRegistryProjection');
+        const schemas = vi.spyOn(rpc, 'machinePluginActionSchemasRead').mockResolvedValue({ supported: true,
+            result: DaemonPluginActionSchemasReadResponseSchema.parse({ ok: true, inputSchema: { type: 'object' } }) });
+        const options = vi.spyOn(rpc, 'machinePluginActionFormConnectedAccountOptionsResolve').mockResolvedValue({
+            supported: true, result: { ok: true, options: [] },
+        });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            (config.props as Readonly<{ form: import('@/components/plugins/actions/pluginContributedActionController').PluginContributedActionSelectionForm }>).form.cancel();
+            return 'connected-account-picker';
+        });
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, sessionId: 'session-connect',
+            pluginProjectionById: { [FACTS.pluginId]: plugin },
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity), inputHints }) } });
+        try {
+            await expect(controller.dispatchAction({ pluginId: FACTS.pluginId, localId: action.id })).resolves.toBeNull();
+            options.mockResolvedValue({ supported: true, result: { ok: false, code: 'credential_scope_denied' } });
+            await expect(controller.dispatchAction({ pluginId: FACTS.pluginId, localId: action.id }))
+                .resolves.toMatchObject({ code: 'credential_scope_denied', diagnostics: ['credential_scope_denied'] });
+        } finally {
+            controller.dispose(); schemas.mockRestore(); options.mockRestore(); show.mockRestore();
+        }
+    });
+
+    it.each(['submit', 'cancel', 'retire', 'hydrate', 'unavailable'] as const)('collects omitted declarative Action input before mounted dispatch (%s)', async (settlement) => {
         const action = {
             id: 'launch', occurrenceId: 'daemon-action-occurrence-a', title: 'Launch a worker',
             description: null, icon: null, scopes: ['session'], surfaces: ['ui'],
@@ -2797,21 +3668,35 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 inputHints: action.inputHints }) };
         let currentActionFacts: Pick<BoundPluginSurfaceFacts, 'pluginProjectionById' | 'resolveContributedAction'> =
             settlement === 'hydrate' ? { ...actionFacts, pluginProjectionById: null } : actionFacts;
+        const triggerAnchor = { kind: 'rect', rect: { left: 16, top: 48, width: 120, height: 32 } } as const;
+        let currentAnchor: import('@/components/ui/popover').PopoverAnchor | undefined = triggerAnchor;
         const controller = createBoundPluginSurfaceController({
             facts: { ...FACTS, ...currentActionFacts, sessionId: 'session-worker',
+                daemonInteractionEnabled: settlement !== 'unavailable',
                 readActionInputFacts: () => currentActionFacts },
-            binding: { executeContributedAction },
+            binding: { executeContributedAction, readActionInputAnchor: () => currentAnchor },
         });
         try {
             currentActionFacts = actionFacts;
             const pending = controller.dispatchAction({ pluginId: FACTS.pluginId, localId: action.id });
+            // The press ends while schema admission is pending; presentation keeps its captured anchor.
+            currentAnchor = undefined;
+            if (settlement === 'unavailable') {
+                await expect(pending).resolves.toEqual({ code: 'unavailable', diagnostics: ['plugin_mounted_caller_unavailable'] });
+                expect(show).not.toHaveBeenCalled();
+                expect(readSchemas).not.toHaveBeenCalled();
+                expect(executeContributedAction).not.toHaveBeenCalled();
+                return;
+            }
             await vi.waitFor(() => expect(form).toBeDefined());
             expect(form!.getFields().map(field => field.path)).toEqual(['name']);
+            expect(show.mock.calls[0]?.[0].chrome).toMatchObject({ anchor: triggerAnchor, phonePresentation: 'sheet' });
             expect(executeContributedAction).not.toHaveBeenCalled();
             if (settlement === 'submit') {
                 form!.replaceInput({ name: 'Research' });
                 await form!.submit();
                 await expect(pending).resolves.toEqual({ launched: true });
+                expect(executeContributedAction).toHaveBeenCalledOnce();
                 expect(executeContributedAction).toHaveBeenCalledWith('machine_1', expect.objectContaining({
                     input: { name: 'Research' }, sessionId: 'session-worker',
                     invocation: { kind: 'mountedPluginSurface', mountedBinding: expect.objectContaining({
@@ -2888,6 +3773,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
         expect(executeContributedAction).toHaveBeenCalledWith('machine_1', {
             serverId: 'server-1',
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.reviewer/publish',
             input: { source: 'mounted-surface' },
@@ -2925,6 +3811,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
         expect(executeContributedAction).toHaveBeenCalledWith('machine_1', {
             serverId: 'server-1',
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.reviewer/publish',
             input: { source: 'bound-session' },
@@ -2942,6 +3829,30 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 },
             },
         });
+    });
+
+    it('gives the mounted Database Workbench its existing connection Resource transport', () => {
+        const pluginId = 'happier.database';
+        const controller = createBoundPluginSurfaceController({
+            facts: {
+                ...FACTS, pluginId, contributionId: 'sqlite-project-file', placement: 'projectSurface',
+                surfaceTarget: { kind: 'project', installationId: 'installation', projectKey: 'project',
+                    checkout: { id: 'checkout', serverId: FACTS.serverId, machineId: FACTS.machineId, rootPath: '/repo', createdAtMs: 1 } },
+                executionOrigin: { ...FACTS.executionOrigin,
+                    materializationRef: { ...FACTS.executionOrigin.materializationRef, pluginId } },
+            },
+            binding: {
+                openableContent: {
+                    ref: { kind: 'workspaceFile', handle: 'workspaceFile_opaque' },
+                    workspaceFile: { target: { machineId: FACTS.machineId, rootPath: '/repo' }, path: 'example.db' },
+                    stat: async () => ({ status: 'unsupported' }),
+                    read: async () => ({ status: 'unsupported' }),
+                },
+            },
+        });
+        try {
+            expect(controller.admissionMethods).toEqual(expect.arrayContaining(['readResource', 'watchResource', 'executeAction']));
+        } finally { controller.dispose(); }
     });
 
     it('installs bounded openable-content handlers only for the selected reference', async () => {
@@ -3370,6 +4281,87 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await expect(controller.hostApi.handleRequest(request('disposeHostResource', {
             subscriptionId: 'dynamic-resource',
         }))).resolves.toBeNull();
+    });
+
+    it('settles pending Send and Resource calls on Account retirement and serves the next calls in the same mount', async () => {
+        const { useActiveServerAccountScopeLifetime } = await import('@/sync/store/hooks');
+        const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot }
+            = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../reactNative/hostApi');
+        const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+        const previousSnapshot = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        onTestFinished(() => {
+            retireActiveServerAccountScopeLifetime();
+            publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailability);
+        });
+        storage.setState({ profileScope: CURRENT_ACCOUNT_LIFETIME.scope });
+        publishAppliedActiveServerSnapshot({ serverId: FACTS.serverId, serverUrl: 'https://bound-host.test', generation: 1 });
+
+        const sent = { supported: true, result: { ok: true, result: { sent: true } } } as const;
+        const read = { supported: true, result: { ok: true,
+            resource: { pluginId: FACTS.pluginId, localId: 'review-summary' }, kind: 'asset',
+            contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`, bytesBase64: 'e30=',
+        } } as const;
+        const pendingSend = createDeferred<typeof sent>();
+        const pendingRead = createDeferred<typeof read>();
+        const executeContributedAction = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>()
+            .mockImplementationOnce(() => pendingSend.promise).mockResolvedValue(sent);
+        const readResource = vi.fn<PluginSurfaceResourceReadTransport>()
+            .mockImplementationOnce(() => pendingRead.promise).mockResolvedValue(read);
+        const hook = await renderHook(() => {
+            const accountLifetime = useActiveServerAccountScopeLifetime();
+            const controller = useBoundPluginSurfaceController({
+                facts: { ...FACTS, accountLifetime },
+                binding: { executeContributedAction, readResource },
+            });
+            return React.useMemo(() => createCanonicalPluginReactNativeHostApiAdapter({
+                surface: createPluginSurfaceContextFixture({
+                    mount: { kind: 'destination', destination: { pluginId: FACTS.pluginId, localId: FACTS.contributionId }, container: 'appPage' },
+                }),
+                requestSurface: controller.surfaceContext,
+                handleRequest: controller.hostApi.handleRequest,
+                installedMethods: controller.installedMethods,
+                isCurrent: controller.isCurrent,
+            }), [controller]);
+        });
+        const old = hook.getCurrent();
+        let sendOutcome: unknown = 'pending';
+        let readOutcome: unknown = 'pending';
+        const send = (api: typeof old.api) => api.executeAction('send', {});
+        const readSummary = (api: typeof old.api) => api.readResource('review-summary');
+        try {
+            const oldSend = send(old.api).then(value => { sendOutcome = value; }, error => { sendOutcome = error; });
+            const oldRead = readSummary(old.api).then(value => { readOutcome = value; }, error => { readOutcome = error; });
+            await act(async () => {});
+            expect(executeContributedAction).toHaveBeenCalledTimes(1);
+            expect(readResource).toHaveBeenCalledTimes(1);
+            expect(sendOutcome).toBe('pending');
+            expect(readOutcome).toBe('pending');
+
+            await act(async () => { retireActiveServerAccountScopeLifetime(); });
+            expect.soft(sendOutcome).toMatchObject({ code: 'stale_surface' });
+            expect.soft(readOutcome).toMatchObject({ code: 'stale_surface' });
+            await expect(send(old.api)).rejects.toMatchObject({ code: 'stale_surface' });
+            const rebound = hook.getCurrent();
+            await expect(send(rebound.api)).resolves.toEqual({ sent: true });
+            await expect(readSummary(rebound.api)).resolves.toMatchObject({ bytes: new Uint8Array([123, 125]) });
+            expect(executeContributedAction).toHaveBeenCalledTimes(2);
+            expect(readResource).toHaveBeenCalledTimes(2);
+
+            pendingSend.resolve(sent);
+            pendingRead.resolve(read);
+            await Promise.all([oldSend, oldRead]);
+            expect(sendOutcome).toMatchObject({ code: 'stale_surface' });
+            expect(readOutcome).toMatchObject({ code: 'stale_surface' });
+            rebound.dispose();
+        } finally {
+            pendingSend.resolve(sent);
+            pendingRead.resolve(read);
+            old.dispose();
+            await hook.unmount();
+        }
     });
 
     it('fences the facade when the captured Account lifetime retires', async () => {

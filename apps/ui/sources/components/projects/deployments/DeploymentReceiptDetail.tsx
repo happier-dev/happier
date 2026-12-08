@@ -1,0 +1,1279 @@
+import type { DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type {
+  DeploymentReadControllerV1,
+  DeploymentReadDemandV1,
+  DeploymentReceiptFactsV1,
+} from '@happier-dev/deployments';
+import { isDeploymentRollbackSourceEligibleV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
+import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
+import { randomUUID } from '@/platform/randomUUID';
+import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
+import {
+  PageHeader,
+  PageHeaderPlaceholder,
+  type PageHeaderMetaFact,
+} from '@/components/ui/layout/PageHeader';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { DeploymentNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
+import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
+import { InvestigationAgentActionButtons } from '@/components/inbox/detail/InvestigationAgentActionButtons';
+import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
+import { useAccountNoticeInvestigation } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
+import { useInvestigationSessionResult } from '@/hooks/inbox/useInvestigationSessionResult';
+import { OperationsOutcomeGroup } from '@/components/workflows/run/OperationsOutcomeGroup';
+import { Item } from '@/components/ui/lists/Item';
+import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Typography } from '@/constants/Typography';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { Modal } from '@/modal';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { t } from '@/text';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { DeploymentVersionComparison } from './DeploymentVersionComparison';
+import { DeploymentPendingRequest } from './DeploymentPendingRequest';
+import { DeploymentVolumeRemovalFact } from './DeploymentVolumeRemovalFact';
+
+import {
+  readDeploymentPromotionTarget,
+  deploymentDeployAvailability,
+  readHostedDeploymentTarget,
+  readHostedDeploymentSource,
+  deploymentFailureTitle,
+  deploymentHealthFact,
+  deploymentEnvironmentHealthKind,
+  deploymentMachineHealthLabel,
+  deploymentOperationLabel,
+  deploymentRevisionLabel,
+  deploymentSettledReceiptState,
+  deploymentStateLabel,
+  deploymentStateNotice,
+  deploymentWorkStatus,
+  deploymentActorIsViewer,
+  deploymentActorLabel,
+  keptForRollbackValue,
+  readDeploymentRefusalRecovery,
+  deploymentReceiptPageTitle,
+  deploymentEnvironmentSubject,
+  formatDeploymentClockTime,
+  readDeploymentMachineOfflineSinceMs,
+  readDeploymentMachineOnline,
+  deploymentRemovalVolumes,
+  deploymentRemovalSteps,
+} from './deploymentPresentation';
+import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { describeReceipt, DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
+import { hasDeploymentPressAttention, useDeploymentPress, type DeploymentRecoveryTarget } from './deploymentActionOutcome';
+import { useDeploymentCancellation } from './useDeploymentCancellation';
+import type { createDeploymentActions } from './deploymentActions';
+import { useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
+import { DeploymentStepLogs } from './DeploymentStepLogs';
+import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
+import { deploymentAddressExpected, deploymentLiveAddressDemand, formatDeploymentLiveAddress, resolveDeploymentLiveAddress, type DeploymentLiveAddress } from './deploymentLiveAddressFacts';
+import { DomainStateLine } from './DeploymentDomainRow';
+import { DeploymentUploadProvenance } from './DeploymentUploadProvenance';
+import { showDeploymentPromotionSheet, type DeploymentPromotionDestination } from './DeploymentPromotionSheet';
+import { useDeploymentPlatformTargets, useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
+import { readDeploymentRailpackRecovery } from './DeploymentRailpackFields';
+import { useDeploymentNoticeHeaders } from '@/hooks/inbox/useDeploymentNoticeHeaders';
+import type { DeploymentReadLogs } from './useDeploymentStepLog';
+
+/**
+ * One immutable receipt (lab d3 `failed|success|unknown|live`): what happened to which version, the outcome it
+ * left (the live address and its health, or what failed, what it left serving and the log's last lines), the
+ * few facts that say how it is now, then the steps on each Machine in order. Everything historical comes from
+ * the receipt's own facts; current health is the Environment's, joined beside it. An uncertain outcome says so
+ * once and never offers a blind retry.
+ */
+/** The receipt draws the person's Investigate plus its own records; an unresolved placement opens the composer. */
+const RECEIPT_AGENT_ACTIONS = { agentActions: 'withDefault' } as const;
+
+export const DeploymentReceiptDetail = React.memo(
+  function DeploymentReceiptDetail(
+    props: Readonly<{
+      controller: DeploymentReadControllerV1;
+      environmentId: string;
+      deploymentId: string;
+      workspaceRef?: WorkspaceRefV1 | null;
+      environmentName: string | null;
+      /** The Project's name, so a removal reads by what it removed ("Team Wiki Production removed"). */
+      projectName?: string | null;
+      demand: DeploymentReadDemandV1;
+      accountId: string;
+      /** The viewer's Account lifetime: who acted is named through the shared actor display owner under it. */
+      lifetime?: ServerAccountScopeLifetime | null;
+      onBack: () => void;
+      /** Leaves the receipt for one of its Environment's pages (a recovery's next action: Variables, History, Logs). */
+      onOpenEnvironmentTab?: (next: DeploymentEnvironmentDestinationV1) => void;
+      /** The Action owner's rollback; absent while the Source's Account is not current. */
+      rollback: ReturnType<typeof createDeploymentActions>['rollback'] | null;
+      /** The Action owner's cancel, offered only while the receipt read says this receipt is cancellable. */
+      cancel: ReturnType<typeof createDeploymentActions>['cancel'] | null;
+      /** The Action owner's Deploy, for "Deploy again" of a failed receipt's own commit. */
+      deploy: ReturnType<typeof createDeploymentActions>['deploy'] | null;
+      /** Resumes this teardown receipt through the same Action owner. */
+      teardown?: ReturnType<typeof createDeploymentActions>['teardown'] | null;
+      promote?: ReturnType<typeof createDeploymentActions>['promote'] | null;
+      onOpenPromotionReceipt?: (environmentId: string, deploymentId: string) => void;
+      onCreateProduction?: (onCreated: (environmentId: string) => void) => void;
+      phone: boolean;
+      /** This receipt's in-app path, for Copy link; null where it has no stable address. */
+      linkPath: string | null;
+      review: DeploymentReviewHandle;
+      onOpenReceipt: (deploymentId: string) => void;
+      serverId: string;
+      /** The Action owner's per-step stage-log read; absent while the Source's Account is not current. */
+      readLogs: DeploymentReadLogs | null;
+      /** Opens the Environment where a failure's canonical next action points (RECOVERY-COPY); absent, it is not offered. */
+      onOpenRecoveryDestination?: (destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void;
+    }>,
+  ) {
+    const [latestPress, setLatestPress] = React.useState<'rollback' | 'deploy' | 'cancel' | null>(null);
+    // The version a press is rolling back to, said while it runs (R17-D7) instead of a bare spinner.
+    const rollbackPress = useDeploymentPress(props.review, props.onOpenReceipt);
+    const againPress = useDeploymentPress(props.review, props.onOpenReceipt);
+    const receipt = useDeploymentReceipt(
+      props.controller,
+      props.environmentId,
+      props.deploymentId,
+      props.demand,
+    );
+    const environmentValue = receipt.environmentSnapshot.value;
+    const activeId = environmentValue?.runtimeTargetLink?.activeDeploymentId ?? null;
+    const value = receipt.snapshot.value;
+    const opened = value?.content ? value : null;
+    const runtime = environmentValue?.runtimeTargetLink;
+    const platformRef = runtime?.source.kind === 'plugin' && opened?.deployment.targetLinkId === runtime.id
+      ? runtime.source.contribution : null;
+    const running = value?.deployment.state === 'running' || value?.deployment.state === 'queued';
+    const platforms = useDeploymentPlatformTargets(platformRef && (running || props.promote || props.rollback)
+      && props.demand.mounted && props.demand.visible ? props.lifetime ?? null : null);
+    // The platform's own name, for what the receipt says built it and what a failure left on it (R9 D1, D2).
+    const platformTitleOf = useDeploymentPlatformTargetTitles(props.lifetime ?? null,
+      platformRef !== null && props.demand.mounted && props.demand.visible);
+    const platformTitle = platformRef ? platformTitleOf({ contribution: platformRef }) : null;
+    const platformTarget = platforms.state.status === 'ready' && platformRef
+      ? platforms.state.targets.find(target => target.pluginId === platformRef.pluginId
+        && target.targetId === platformRef.localId && target.targetKind === runtime?.targetKind)
+      : undefined;
+    const serving = value !== null && activeId === value.deployment.id
+      && environmentValue?.runtimeTargetLink?.id === value.deployment.targetLinkId;
+    // Native addresses belong to current Domains; a historical receipt never borrows them.
+    // The live-address owner decides which serving receipts read current Domains, as it does for the Overview.
+    const nativeAddressDemand = deploymentLiveAddressDemand(opened, serving);
+    const domains = useDeploymentEnvironmentDomains(nativeAddressDemand ? props.controller : null,
+      nativeAddressDemand ? props.environmentId : null, props.demand);
+    const { press: cancelPress, canCancel, cancelRequested, pressCancel } = useDeploymentCancellation({
+      receipt: value, cancel: props.cancel, review: props.review, onOpenReceipt: props.onOpenReceipt,
+      onRequest: () => setLatestPress('cancel'),
+    });
+    // The line the failed step's log opens on, which the failure banner leads with (R10 D8); the log reads it once.
+    const [logCause, setLogCause] = React.useState<string | null>(null);
+    const pressed = latestPress === 'rollback' ? rollbackPress : latestPress === 'deploy' ? againPress : cancelPress;
+    const pressAttention = latestPress !== null && hasDeploymentPressAttention(pressed.banner, latestPress);
+    // Who acted is the receipt's captured actor through the one actor display owner; the requester is audit only.
+    const receiptActors = React.useMemo(() => [opened?.facts.actor ?? null], [opened?.facts.actor]);
+    const [actorPresentation] = useDeploymentActorPresentations({ actors: receiptActors,
+      scope: props.lifetime?.scope ?? NO_ACTOR_SCOPE, accountLifetime: props.lifetime ?? null, active: props.lifetime != null });
+    const cleanupAddress = opened && props.demand.visible && props.demand.focused
+      ? { serverId: props.serverId, operationId: opened.deployment.actionOperationId } : null;
+    const operationSummary = useActionOperation(cleanupAddress);
+    const summary = operationSummary?.snapshot;
+    const scopeMatches = summary && summary.scope.accountId === props.accountId
+      && summary.scope.machineId === opened?.deployment.acceptedExecution?.controller.machineId;
+    // Read the owner's full settlement only for this visible Receipt. The
+    // Account list deliberately omits terminal payloads.
+    const operation = useActionOperation(cleanupAddress, scopeMatches && summary
+      && (summary.state === 'succeeded' || summary.state === 'failed')
+      && isDeploymentActionIdV1(summary.actionId) && summary.scope.machineId && props.lifetime
+      ? { machineId: summary.scope.machineId, actionId: summary.actionId, lifetime: props.lifetime }
+      : undefined);
+    const warnings = React.useMemo(() => {
+      if (!operation || !scopeMatches || !opened || !isDeploymentActionIdV1(operation.snapshot.actionId)) return [];
+      const result = readActionOperationTerminalResultV1(operation.snapshot);
+      if (!result) return [];
+      const settlement = result.ok ? DeploymentReceiptAcceptedResultV1Schema.safeParse(result.result).data
+        : DeploymentExecutionFailureDetailsV1Schema.safeParse(result.details).data;
+      return settlement && 'deploymentId' in settlement && settlement.deploymentId === opened.deployment.id
+        && settlement.environmentId === props.environmentId ? settlement.nativeCleanupWarnings ?? [] : [];
+    }, [opened, operation, props.environmentId, scopeMatches]);
+    const nativeCleanupWarnings = React.useMemo(
+      () => [...(opened?.facts.failure?.nativeCleanupWarnings ?? []), ...warnings],
+      [opened?.facts.failure?.nativeCleanupWarnings, warnings],
+    );
+    const machineIds = React.useMemo(
+      () => [...new Set([...(opened?.content.machines ?? []), ...(opened?.content.buildMachineId ? [opened.content.buildMachineId] : []),
+        ...nativeCleanupWarnings.map(warning => warning.machineId)])],
+      [opened?.content.machines, opened?.content.buildMachineId, nativeCleanupWarnings],
+    );
+    const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
+    const { theme } = useUnistyles();
+    const onBack = props.onBack;
+    const backControl = usePageBackControl('project-deployments.receipt.back', onBack);
+    const router = useRouter();
+    // Promote reopens on the destination chosen last, after the person adds what it lacks.
+    const promotionDestination = React.useRef<DeploymentPromotionDestination | null>(null);
+    // A failed receipt is evidence: Investigate hands this exact receipt to configured Triage (D5),
+    // through the Account's one investigation owner, never a page-local investigator.
+    const failed = opened?.deployment.state === 'failed';
+    // Start reading the receipt's notice headers as soon as a failed receipt settles so it overlaps
+    // pending environment and history reads instead of waiting for recoveryLeads.
+    const noticeHeaders = useDeploymentNoticeHeaders(
+      props.controller?.scope ?? null,
+      props.environmentId,
+      value?.deployment.state === 'failed' && props.demand.mounted && props.demand.visible,
+      props.deploymentId,
+    );
+    const investigateSubject = React.useMemo(() => failed ? { kind: 'deploymentReceipt' as const,
+      serverId: props.serverId, environmentId: props.environmentId, deploymentId: props.deploymentId } : null,
+    [failed, props.serverId, props.environmentId, props.deploymentId]);
+    // The person's Investigate and this receipt's own records; an unresolved placement opens the composer.
+    // The receipt's controller is evidence, not the viewer's execution placement.
+    // The Account investigation owner uses the viewer's configured context.
+    const investigationOptions = RECEIPT_AGENT_ACTIONS;
+    const investigation = useInvestigateFailure(investigateSubject, investigationOptions);
+    const investigationOwner = useAccountNoticeInvestigation();
+    const showInvestigationOutcome = investigation.showOutcome;
+    const persistedInvestigation = useInvestigationSessionResult(investigationOwner, investigateSubject, investigation.outcome, investigationOptions);
+    const outcomeInput = React.useMemo(() => persistedInvestigation && investigateSubject ? {
+      subject: investigateSubject,
+      finding: { kind: 'investigate' as const, ...persistedInvestigation },
+      produced: persistedInvestigation.produced,
+      subjectReceipt: value?.deployment ?? null,
+      healthServerId: props.serverId,
+      health: receipt.environmentSnapshot.value,
+    } : null, [persistedInvestigation, investigateSubject, value?.deployment, props.serverId, receipt.environmentSnapshot.value]);
+    // An in-progress or outcome-unknown deploy on one offline Machine shows the in-sheet offline state line (f-e6).
+    const singleMachineId = (running || opened?.deployment.state === 'outcome_unknown') && opened?.content.machines.length === 1
+      ? opened.content.machines[0]! : null;
+    const singleMachineOnline = useServerScopedMachine(props.serverId, singleMachineId, readDeploymentMachineOnline);
+    const singleMachineOfflineSinceMs = useServerScopedMachine(props.serverId, singleMachineId, readDeploymentMachineOfflineSinceMs);
+    const { onOpenReceipt, onOpenPromotionReceipt } = props;
+    // A remediation can land on another Environment of this Project; both open through this page's own receipt navigation.
+    const openOutcomeReceipt = React.useMemo(() => ({ serverId: props.serverId,
+      open: (environmentId: string, deploymentId: string) => {
+        if (environmentId === props.environmentId) onOpenReceipt(deploymentId);
+        else onOpenPromotionReceipt?.(environmentId, deploymentId);
+      } }), [props.serverId, props.environmentId, onOpenReceipt, onOpenPromotionReceipt]);
+
+    if (!value) {
+      return (
+        <ItemList testID="project-deployments.receipt.state">
+          {receipt.snapshot.status === 'unavailable' ? (
+            <SurfaceStateCard
+              kind="error"
+              title={t('projects.deployments.environmentErrorTitle')}
+              diagnosticCode={receipt.snapshot.failure?.code ?? null}
+              action={{
+                label: t('common.retry'),
+                onPress: () => {
+                  void receipt.refresh();
+                },
+              }}
+            />
+          ) : (
+            // A receipt still reading holds its own header's place (R18-D7), so opening the one a rollback starts
+            // never passes through another page's words.
+            <PageHeaderPlaceholder testID="project-deployments.receipt.state.header" alwaysShowTitle />
+          )}
+        </ItemList>
+      );
+    }
+    // The running receipt's one action (lab d3 `live`): Cancel in the header, or spanning a phone's pinned bar.
+    // Cancel leads only while the work runs; an unconfirmed receipt the server still lets you cancel keeps it in ⋯.
+    const { phone } = props;
+    const cancelLeads = canCancel && deploymentInProgressStates().includes(value.deployment.state);
+    const cancelButton = cancelLeads || (!opened && canCancel) ? (
+      <RoundButton
+        testID="project-deployments.receipt.cancel"
+        size="normal"
+        display="secondary"
+        style={phone ? styles.phoneAction : undefined}
+        title={t('common.cancel')}
+        leading={<Icon name="stop-circle" size={14} color={theme.colors.text.secondary} />}
+        loading={cancelPress.running || cancelRequested}
+        disabled={cancelPress.running || cancelRequested || cancelPress.reviewPending}
+        onPress={pressCancel}
+      />
+    ) : null;
+    if (!opened) {
+      const { deployment } = value;
+      const actor = deployment.requestedByAccountId === null ? t('projects.deployments.receipt.removedPerson') : null;
+      return (
+        <NavigationBackChromeProvider control={backControl}>
+          <View style={styles.page}>
+            <ItemList testID="project-deployments.receipt">
+              <PageHeader
+                testID="project-deployments.receipt.header"
+                title={deploymentOperationLabel(deployment.operation)}
+                alwaysShowTitle
+                description={t('projects.deployments.receipt.detailsRemoved')}
+                meta={[
+                  { key: 'outcome', text: deploymentStateLabel(deployment.state) },
+                  { key: 'when', text: describeReceipt(deployment, actor) },
+                ]}
+                actions={phone ? undefined : cancelButton}
+                actionsPlacement="page"
+              />
+              {pressAttention && !phone ? (
+                <DeployOutcomeBanner controller={cancelPress.banner} machine={null} copy="cancel" />
+              ) : null}
+            </ItemList>
+            {phone && (cancelButton || pressAttention) ? (
+              <KeyboardStickyFooter>
+                <PagePinnedBar testID="project-deployments.receipt.bar" style={styles.bar}>
+                  {pressAttention ? <DeployOutcomeBanner controller={cancelPress.banner} machine={null} copy="cancel" placement="inline" /> : null}
+                  {cancelButton}
+                </PagePinnedBar>
+              </KeyboardStickyFooter>
+            ) : null}
+          </View>
+        </NavigationBackChromeProvider>
+      );
+    }
+    const { deployment, content, facts } = opened;
+    const sourceLabel = facts.source ? deploymentRevisionLabel(facts.source) : null;
+    // Where it ran is the facts owner's answer (placement), never re-read from the content here.
+    const platform = facts.placement === 'platform';
+    // The canonical remedy and next action for the recorded cause (RECOVERY-COPY); no page-local copy.
+    const railpackRecovery = deployment.state === 'failed'
+      ? readDeploymentRailpackRecovery(facts.failure?.code) : null;
+    const recovery = deployment.state === 'failed' && facts.failure && !railpackRecovery
+      ? readDeploymentRefusalRecovery(facts.failure.code, facts.failure, undefined, undefined,
+        { machine: machineNames[content.buildMachineId ?? content.machines[0] ?? ''] ?? undefined }) : null;
+    const failureCause = facts.failure?.failureCause;
+    const failureCode = failureCause?.errorCode ?? facts.failure?.code;
+    const homeStorageUnavailable = deployment.state === 'failed'
+      && failureCause?.errorCode === 'database_connection_unavailable' && failureCause.httpStatus === 503;
+    const nativeComposeCause = deployment.state === 'failed'
+      && facts.failure?.nativeCompose
+      && (facts.failure.code === 'native_build_failed' || Boolean(facts.failure.nativeCompose.stderrTail))
+      ? readNativeComposeFailureCauseLine(facts.failure.nativeCompose, facts.failure.code)
+      : null;
+    const recordedCause = deployment.state !== 'failed' ? null
+      : homeStorageUnavailable ? t('projects.deployments.receipt.homeStorageUnavailable')
+      : railpackRecovery?.text
+      ?? nativeComposeCause
+      ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
+      : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
+      : t('workflows.recovery.causeNotRecorded'));
+    // A failed step whose log this page opens says the cause itself: from first paint the banner drops the remedy that only
+    // says to read the logs (no sentence that is then swapped out), and leads with the log's cause line once it reads.
+    const causeInLog = deployment.state === 'failed' && recovery?.nextAction.destination === 'logs' && !nativeComposeCause
+      && props.readLogs !== null && facts.steps.some(step => step.state === 'failed' && (step.stageLogs?.length ?? 0) > 0);
+    const causeFromLog = causeInLog ? logCause : null;
+    const { deploy, teardown, promote, environmentId } = props;
+    const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
+    const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
+    const rollback = mayDeploy && (!platform || (platformTarget?.rollback
+      && (providerEnvironment === 'production' || providerEnvironment === 'script'))) ? props.rollback : null;
+    const openedReceipt = {
+      ...value,
+      deployment: { ...deployment, contentArtifactId: deployment.contentArtifactId ?? '' },
+      content,
+    };
+    const promotionTarget = readDeploymentPromotionTarget(openedReceipt, environmentValue, platformTarget?.promote);
+    // Source eligibility is shared with admission; the serving release needs no rollback.
+    const retainedTarget = facts.retainedRollbackTarget;
+    const { review } = props;
+    const requestingRollback = rollbackPress.running;
+    const reviewPending = rollbackPress.reviewPending;
+    // Every press is reviewed or refused by the Action owner (the approval page is its confirmation); none here.
+    const hosted = readHostedDeploymentTarget(environmentValue);
+    const rollBack = (deploymentId: string, restoreBackupId?: string) => {
+      if (!rollback) return;
+      setLatestPress('rollback');
+      if (rollbackPress.outcome?.kind === 'refused' && rollbackPress.outcome.code === ROLLBACK_RESPONSE_UNAVAILABLE) {
+        void rollbackPress.banner.retry();
+        return;
+      }
+      const operation: UiActionOperation = { actionRequestId: randomUUID(), rollbackResponseRecovery: {} };
+      void rollbackPress.press(() => rollback({ environmentId, deploymentId,
+        ...(hosted ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
+    };
+    // Deploy again builds this receipt's own source through the Environment's runtime link, as "Redeploy" does.
+    const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
+    const hostedSource = hosted ? readHostedDeploymentSource(content.sourceIntent) : null;
+    const againSha = content.sourceIntent?.kind === 'repository' ? content.sourceIntent.sha : null;
+    const againSourceIntent = content.sourceIntent && content.sourceIntent.kind !== 'repository'
+      && content.sourceIntent.kind !== 'repositoryRef'
+      ? content.sourceIntent : null;
+    // A kept-for-rollback release restarts as it was (Roll back); one that was cleaned up can only be built again
+    // (lab rollback/pruned). Its history must be complete before "not kept" is a fact rather than a gap.
+    const releasePruned = isDeploymentRollbackSourceEligibleV1(deployment.state) && activeId !== null
+      && activeId !== deployment.id && facts.retainedRollbackTarget === null && facts.retainedPreviousCount !== null;
+    const retryTeardown = deployment.operation === 'teardown'
+      && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
+      && teardown != null && content.teardown !== undefined;
+    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null
+      && (hosted ? hostedSource !== null : againSha !== null || againSourceIntent !== null)
+      && availability?.kind === 'ready' ? availability.targetLinkId : null;
+    const pressAgain = () => {
+      if (retryTeardown && teardown && content.teardown) {
+        const reason = content.teardown.reason;
+        setLatestPress('deploy');
+        void againPress.press(() => teardown({ environmentId, targetLinkId: deployment.targetLinkId,
+          requestKey: deployment.requestKey, reason }, { confirmed: true }));
+        return;
+      }
+      if (!deploy || !againTarget) return;
+      setLatestPress('deploy');
+      if (hosted && hostedSource) {
+        void againPress.press(() => deploy({ environmentId, ...hosted, ...hostedSource }));
+      } else if (againSha) {
+        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      } else if (againSourceIntent) {
+        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sourceIntent: againSourceIntent,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      }
+    };
+    const machineName = (machineId: string) =>
+      machineNames[machineId] ?? t('projects.deployments.aMachine');
+    const images = 'images' in content ? content.images : NO_IMAGES;
+    const currentHealth = serving ? environmentValue?.healthAggregate : undefined;
+    const unchecked = serving && !(hosted && content.platform?.observation.state === 'succeeded')
+      && deploymentEnvironmentHealthKind(currentHealth) === 'unchecked';
+    const noticeState = unchecked ? 'running_unverified' : deploymentSettledReceiptState(deployment.state);
+    const notice = deploymentStateNotice(noticeState, facts.failure);
+    // Domains are read only while this receipt serves natively, so a historical one never borrows them.
+    const live = resolveDeploymentLiveAddress({ ...openedReceipt, facts }, nativeAddressDemand ? domains.result.items : [], serving);
+    const outcomeUrl = live?.url ?? null;
+    const firstMachine = machineName(content.machines[0] ?? '');
+    // A failed deploy's way back is the incumbent it recorded; the rollback Action decides admission at the press.
+    const target = facts.rollbackTarget;
+    const restored = facts.restoration.kind === 'succeeded';
+    const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
+    const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
+    const backupId = content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId;
+    const needsBackupChoice = migrationRan && (migrationPolicy === 'ask' || migrationPolicy === 'restoreBackupAndRollbackCode');
+    // Restoring code does not restore migrated data, even when the incumbent is already serving again.
+    const missingRollbackContent = facts.retainedRollbackContentMissing;
+    const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && rollback !== null
+      && target?.deploymentId !== missingRollbackContent ? target : null;
+    const codeTarget = (!migrationRan || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
+      && deployment.state === 'failed' && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
+    const rollbackTarget = backupTarget ?? codeTarget;
+    const retryRollbackTo = deployment.state === 'failed' && deployment.operation === 'rollback' && rollback !== null
+      && !rollbackTarget && deployment.rollbackOfDeploymentId !== missingRollbackContent
+      ? deployment.rollbackOfDeploymentId ?? null : null;
+    const rollbackUnavailable = rollback !== null && !rollbackTarget && !retryRollbackTo && missingRollbackContent
+      ? readDeploymentRefusalRecovery('deployment_content_unavailable')?.remedy : null;
+    // Deploy again leads the failure when nothing better does; a phone already holds it in its pinned bar.
+    const bannerAgain = deployment.state === 'failed' && !rollbackTarget && !retryRollbackTo && againTarget !== null && !phone;
+    const chooseRecovery = () => {
+      if (!rollbackTarget) return;
+      if (backupTarget && migrationPolicy === 'ask') {
+        Modal.alert(t('projects.deployments.chooseRecovery'), t('projects.deployments.chooseRecoveryBody'), [
+          { text: t('projects.deployments.restoreBackupAndCode'), onPress: () => rollBack(backupTarget.deploymentId, backupId) },
+          ...(codeTarget ? [{ text: t('projects.deployments.rollbackCodeOnly'), onPress: () => rollBack(codeTarget.deploymentId) }] : []),
+          { text: t('common.cancel'), style: 'cancel' },
+        ]);
+      } else rollBack(rollbackTarget.deploymentId, backupTarget ? backupId : undefined);
+    };
+    const stripFacts = receiptFacts({
+      facts,
+      // A succeeded receipt says its address in the outcome row; any other live one says it here.
+      address: outcomeUrl && deployment.state !== 'succeeded' ? formatDeploymentLiveAddress(outcomeUrl) : null,
+      // Only an address that is coming is "not available yet"; a database on a Machine has none to wait for.
+      addressPending: outcomeUrl === null && !facts.publicAddressFailure
+        && deploymentAddressExpected({ ...openedReceipt, facts }, nativeAddressDemand ? domains.result.items : [], serving),
+      // A version running without a health check has its notice below say so; the facts don't repeat it.
+      healthSaidByNotice: unchecked && notice !== null,
+      serving,
+      health: currentHealth,
+      retainPolicy: environmentValue?.content.retainPreviousDeployments,
+      // The failure card names the version that serves again; a second "Previous version" beside it would disagree.
+      restoredSaid: deployment.state === 'failed' && restored,
+    });
+    // A rollback is the failure's one filled way back (lab d3d `failed`); finding out why stays beside it, quiet.
+    // Without one, Investigate leads and Deploy again stays quiet (K12-6).
+    const recoveryLeads = rollbackTarget !== null || retryRollbackTo !== null;
+    const bannerRollbackId = pressAttention ? null : rollbackTarget?.deploymentId ?? retryRollbackTo;
+    // A narrow banner stacks its ways forward; the split controls stack with them at the same width.
+    // The cause's own fix leads when the receipt names one (R15-D7); Investigate is then the quiet way to find out more.
+    const investigateControl = ({ stacked }: Readonly<{ stacked: boolean }>) => (
+      <InvestigationAgentActionButtons
+        actions={investigation.actions ?? []}
+        pending={investigation.pending}
+        catalogOutcome={investigation.catalogOutcome}
+        onRetry={investigation.retryCatalog}
+        compact={phone || stacked}
+        emphasis={recoveryLeads || recoveryNext !== null ? 'secondary' : 'primary'}
+        onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }}
+      />
+    );
+    const showLogs = deployment.state === 'failed' || deployment.state === 'outcome_unknown'
+      || deployment.state === 'cancelled';
+    // With a reader, the existing viewer opens operation references even when no steps were recorded.
+    const logs = showLogs && !props.readLogs ? facts.logs.filter((log) => log.excerpt !== null) : [];
+    const meta: PageHeaderMetaFact[] = [
+      {
+        key: 'when',
+        text: describeReceipt(
+          deployment,
+          deploymentActorIsViewer(facts.actor, props.accountId) ? t('projects.deployments.byYou')
+            : actorPresentation ? deploymentActorLabel(actorPresentation, facts.actor, props.accountId) : null,
+        ),
+      },
+      ...(props.environmentName
+        ? [
+            {
+              key: 'environment',
+              text: props.environmentName,
+              icon: 'hard-drives' as const,
+            },
+          ]
+        : []),
+    ];
+    // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
+    const perMachine = content.machineResults.length > 1;
+    // A native removal records its settled steps as signed proofs, not deploy steps (R21-D4).
+    const removalSteps = deployment.operation === 'teardown' && content.steps.length === 0
+      ? deploymentRemovalSteps(content.teardown, machineName) : [];
+    // A failure that put the previous version back needs no rollback from its header: an older release is History's.
+    const restoredAfterFailure = deployment.state === 'failed' && restored;
+    // While the Machine is not answering a rollback could only wait for it, so it is not this page's lead.
+    const machineUnreachable = singleMachineId !== null && singleMachineOnline === false;
+    const rollbackButton = retainedTarget && rollback && retainedTarget.deploymentId !== bannerRollbackId && !restoredAfterFailure
+      && !machineUnreachable ? (
+      <RoundButton
+        testID="project-deployments.receipt.rollback"
+        display="inverted"
+        title={t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(retainedTarget.revision) })}
+        loading={requestingRollback}
+        disabled={requestingRollback || reviewPending}
+        onPress={() => { rollBack(retainedTarget.deploymentId); }}
+      />
+    ) : null;
+    const againLabel = retryTeardown || homeStorageUnavailable ? t('common.retry') : t('projects.deployments.deployAgain');
+    // A failed receipt's way forward beside Roll back (lab d3 `failed` header).
+    const againButton = retryTeardown || (againTarget && deployment.state === 'failed') ? (
+      <RoundButton
+        testID="project-deployments.receipt.deployAgain"
+        size="normal"
+        display="secondary"
+        style={phone ? styles.phoneAction : undefined}
+        title={againLabel}
+        leading={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
+        loading={againPress.running}
+        disabled={againPress.running || againPress.reviewPending}
+        onPress={pressAgain}
+      />
+    ) : null;
+    const pinned = cancelButton ?? againButton;
+    const pressInPinnedBar = phone && (latestPress === 'cancel' ? cancelButton !== null
+      : latestPress === 'deploy' && cancelButton === null && againButton !== null);
+    const menu = (
+      <ReceiptMenu
+        onCancel={canCancel && !cancelLeads ? pressCancel : undefined}
+        linkPath={props.linkPath}
+        environmentName={props.environmentName}
+        onOpenEnvironment={onBack}
+        // A non-Production Environment promotes only to its Production: the item says so, as the sheet's title does.
+        promoteToProduction={environmentValue?.environment.protection === 'nonProduction'}
+        onPromote={environmentValue && promotionTarget && promote
+          ? () => showDeploymentPromotionSheet({ controller: props.controller, serverId: props.serverId,
+              target: promotionTarget, initialDestination: promotionDestination.current,
+              ...(environmentValue.environment.protection === 'nonProduction'
+                ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
+              onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
+              sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
+              name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
+              promote, review: props.review,
+              onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
+            }) : undefined}
+      />
+    );
+    // A failed deploy's notice offers its recovery choices on this, its one page; when the failure card already leads
+    // with the rollback they would repeat, the card's own button is that choice.
+    // A notice that offers its own rollback replaces the header's: one Roll back per page (R14-D5).
+    const noticeRecovery = !pressAttention && deployment.state === 'failed' && !recoveryLeads && !restoredAfterFailure
+      ? <DeploymentNoticeRecoveryChoices scope={props.controller?.scope ?? null} environmentId={environmentId}
+          deploymentId={deployment.id} notices={noticeHeaders.items} testID="project-deployments.receipt.noticeRecovery" fallback={rollbackButton} onReview={review.request} /> : null;
+    const headerRecovery = noticeRecovery ?? rollbackButton;
+    const headerActions = phone ? (
+      <View style={styles.headerActions}>{headerRecovery}{menu}</View>
+    ) : (
+      <View style={styles.headerActions}>
+        {headerRecovery}
+        {cancelButton}
+        {bannerAgain ? null : againButton}
+        {menu}
+      </View>
+    );
+    // The canonical next action opens where the cause is fixed; it never retries anything.
+    // A failed step's logs are on this page, right under the card: opening them here would point at itself (R14-D5).
+    const recoveryNext = railpackRecovery && props.onOpenRecoveryDestination ? {
+      label: t(railpackRecovery.kind === 'setup'
+        ? 'projects.deployments.preparation.railpack.reviewSetup'
+        : 'projects.deployments.preparation.railpack.editOverride'),
+      testID: 'project-deployments.receipt.outcome.failed.recovery',
+      onPress: () => {
+        if (railpackRecovery.kind === 'setup') {
+          const machineId = content.buildMachineId ?? content.machines[0];
+          if (machineId) props.onOpenRecoveryDestination?.('buildMachineSetup', { machineId });
+          else props.onOpenRecoveryDestination?.('buildMachineSetup');
+          return;
+        }
+        props.onOpenRecoveryDestination?.('deploy');
+      },
+    } : recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs' ? {
+      label: recovery.nextAction.label,
+      testID: 'project-deployments.receipt.outcome.failed.recovery',
+      // The build Machine's setup, or the one Machine the cause is fixed on.
+      onPress: () => {
+        const destination = recovery.nextAction.destination;
+        const storedDefinition = environmentValue?.content?.definition.kind === 'stored';
+        const at = recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
+          : destination === 'source' && storedDefinition ? { storedDefinition: true }
+          : destination === 'buildMachineSetup' && content.buildMachineId ? { machineId: content.buildMachineId }
+          : destination === 'machines' && content.machines.length === 1 ? { machineId: content.machines[0]! } : null;
+        if (at) props.onOpenRecoveryDestination?.(destination, at);
+        else props.onOpenRecoveryDestination?.(destination);
+      },
+    } : null;
+    const againAction = bannerAgain ? {
+      label: againLabel,
+      icon: 'arrow-clockwise' as const,
+      loading: againPress.running,
+      disabled: againPress.running || againPress.reviewPending,
+      onPress: pressAgain,
+    } : null;
+    const outcomeBanner = (
+      press: ReturnType<typeof useDeploymentPress>,
+      copy: 'deploy' | 'rollback' | 'cancel',
+      placement?: 'inline',
+    ) => press.outcome ? (
+      <DeployOutcomeBanner
+        controller={press.banner}
+        machine={content.machines[0] ? firstMachine : null}
+        copy={copy}
+        placement={placement}
+      />
+    ) : null;
+    // Each step's own masked log (DEP-43); receipts whose steps carry no refs keep the tail above.
+    const stepLogs = {
+      facts,
+      running,
+      followLog: !platform || platformTarget !== undefined && platformTarget.logFollow !== false,
+      serverId: props.serverId,
+      readLogs: props.readLogs,
+      fileStem: `deploy-${deployment.id}`,
+    };
+    return (
+      <NavigationBackChromeProvider control={backControl}>
+        <View style={styles.page}>
+          <ItemList testID="project-deployments.receipt">
+            <PageHeader
+              testID="project-deployments.receipt.header"
+              // A removed Environment may have left the Project's list: its own record still names it.
+              title={deploymentReceiptPageTitle(deployment, sourceLabel,
+                deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content.name))}
+              alwaysShowTitle
+              // The commit's own subject says what this version is; a stored definition has none.
+              description={facts.commitSubject ?? undefined}
+              descriptionLines={2}
+              meta={meta}
+              actions={headerActions}
+              // A phone's lone ⋯ hangs from the title line (lab d3p); a wider Roll back still wraps beneath.
+              actionsLayout={phone && !rollbackButton && !noticeRecovery ? 'hang' : undefined}
+              actionsPlacement="page"
+            />
+            {!pressAttention && deploymentInProgressStates().includes(deployment.state)
+              ? <DeploymentPendingRequest pending={environmentValue?.pendingDeployment} serverId={props.serverId} /> : null}
+            {pressAttention && latestPress && !pressInPinnedBar ? outcomeBanner(pressed, latestPress) : null}
+            {!pressAttention && releasePruned && againTarget && sourceLabel !== null ? (
+              <AttentionBanner
+                testID="project-deployments.receipt.pruned"
+                tone="neutral"
+                title={t('projects.deployments.receipt.prunedTitle')}
+                description={t('projects.deployments.receipt.prunedBody', { sha: sourceLabel })}
+                action={{
+                  label: t('projects.deployments.receipt.deployShaAgain', { sha: sourceLabel }),
+                  icon: 'arrow-clockwise',
+                  testID: 'project-deployments.receipt.pruned.deployAgain',
+                  loading: againPress.running,
+                  disabled: againPress.running || againPress.reviewPending,
+                  onPress: pressAgain,
+                }}
+              />
+            ) : null}
+            {!pressAttention && deployment.state === 'failed' ? (
+              <AttentionBanner
+                testID="project-deployments.receipt.outcome.failed"
+                tone="danger"
+                iconName="x-circle"
+                title={deploymentFailureTitle(facts.failure, deployment.operation)}
+                // Cause, consequence and remedy each stand on their own line: a consequence can be a fragment without a
+                // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
+                // A failed step's log names the cause itself (R10 D8): its line leads, and the remedy that only says to read
+                // the logs and fix the cause gives way to it, since that log opens on it below.
+                description={[causeInLog ? causeFromLog : recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
+                  issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
+                  failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  causeInLog ? null : recovery?.remedy, rollbackUnavailable]
+                  .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
+                // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
+                actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
+                action={rollbackTarget ? {
+                  label: backupTarget ? t(migrationPolicy === 'ask' ? 'projects.deployments.chooseRecovery' : 'projects.deployments.restoreBackupAndCode')
+                    : migrationRan ? t('projects.deployments.rollbackCodeOnly')
+                      : t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(rollbackTarget.revision) }),
+                  icon: 'arrow-arc-left',
+                  display: 'default',
+                  loading: requestingRollback,
+                  disabled: requestingRollback || reviewPending,
+                  onPress: chooseRecovery,
+                } : retryRollbackTo ? {
+                  // A failed rollback's way forward is the same rollback again, to the release it was restoring.
+                  label: sourceLabel === null ? t('projects.deployments.rollback')
+                    : t('projects.deployments.rollbackTo', { version: sourceLabel }),
+                  icon: 'arrow-arc-left',
+                  display: 'default',
+                  loading: requestingRollback,
+                  disabled: requestingRollback || reviewPending,
+                  onPress: () => rollBack(retryRollbackTo),
+                } : recoveryNext ? { ...recoveryNext, display: 'default' } : againAction}
+                // Recovery leads when there is one; finding out why is the way forward beside it.
+                control={investigateControl}
+                // One way forward leads (lab envFail: Investigate, then the cause's fix, then a quiet Deploy again):
+                // beside a rollback the cause's fix stays quiet; beside the cause's fix, Deploy again does.
+                moreActions={rollbackTarget || retryRollbackTo ? (recoveryNext ? [recoveryNext] : undefined)
+                  : recoveryNext && againAction ? [{ ...againAction, testID: 'project-deployments.receipt.outcome.failed.deployAgain' }]
+                  : undefined}
+                details={failureCode ? [failureCode] : undefined}
+              />
+            ) : deployment.state === 'succeeded' && deployment.operation === 'teardown' && content.teardown?.machines.length ? (
+              // A removal leads with what it stopped, what it did to each volume and what stays (R20-D4).
+              <RemovalOutcome teardown={content.teardown} machineName={machineName} />
+            ) : deployment.state === 'succeeded' && deployment.operation !== 'teardown' ? (
+              // A removal's title already says it removed; what happened to its data follows, never a "Deployed" card.
+              <SucceededOutcome
+                serverId={props.serverId}
+                accountId={props.accountId}
+                facts={facts}
+                live={live}
+                machine={firstMachine}
+                serving={serving}
+                platform={platform}
+                onOpenDomains={props.onOpenRecoveryDestination ? () => props.onOpenRecoveryDestination?.('domains') : undefined}
+              />
+            ) : null}
+            {nativeCleanupWarnings.length ? (
+              <AttentionBanner
+                testID="project-deployments.receipt.cleanupWarning"
+                tone="warning"
+                title={t('projects.deployments.receipt.cleanupWarningTitle')}
+                description={t('projects.deployments.receipt.cleanupWarningBody', {
+                  machines: [...new Set(nativeCleanupWarnings.map(warning => machineName(warning.machineId)))].join(', '),
+                })}
+                details={[...new Set(nativeCleanupWarnings.map(warning => `${machineName(warning.machineId)} · ${warning.code}`))]}
+              />
+            ) : null}
+            {showInvestigationOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome} serverId={props.serverId}
+              testID="project-deployments.receipt.investigate" onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending} /> : null}
+            {requestingRollback && !pressAttention ? (
+              <AttentionBanner
+                testID="project-deployments.receipt.requestingRollback"
+                tone="neutral"
+                title={t('projects.deployments.receipt.requestingRollback')}
+              />
+            ) : null}
+            {!pressAttention && !requestingRollback && machineUnreachable && singleMachineId ? (
+              <ItemGroup header="none" testID="project-deployments.receipt.machineOffline">
+                <View style={styles.machineOfflineLine}>
+                  <StatusDot color={theme.colors.text.tertiary} size={6} />
+                  <Text variant="body" style={styles.machineOfflineText}>
+                    {t('projects.deployments.receipt.machineOfflineWaiting', { machine: machineName(singleMachineId) })}
+                  </Text>
+                  {singleMachineOfflineSinceMs !== null ? (
+                    <Text variant="meta" style={styles.machineOfflineSince} testID="project-deployments.receipt.machineOffline.since">
+                      {t('projects.deployments.receipt.sinceTime', { time: formatDeploymentClockTime(singleMachineOfflineSinceMs) })}
+                    </Text>
+                  ) : null}
+                </View>
+              </ItemGroup>
+            ) : null}
+            {!pressAttention && !requestingRollback && notice && !(machineUnreachable && noticeState === 'outcome_unknown') ? (
+              <AttentionBanner
+                testID={`project-deployments.receipt.notice.${noticeState}`}
+                tone={notice.tone}
+                title={deploymentStateLabel(noticeState)}
+                description={notice.text}
+                // An unknown outcome is settled by looking at what runs: the Machine's Services say it.
+                {...(deployment.state === 'outcome_unknown' && content.machines.length === 1 ? { action: {
+                  label: t('projects.deployments.openMachineServices'),
+                  onPress: () => router.push(machinePageHref({ door: 'rail',
+                    target: { machineId: content.machines[0]!, serverId: props.serverId }, tab: { id: 'services' } }) as never),
+                } } : {})}
+                // Running without a health check is fixed in the Compose file: a stored one is edited in Settings (lab d3d
+                // `unverified`); a repository's lives in its repository, so there is nothing here to open.
+                {...(unchecked && environmentValue?.content.definition.kind === 'stored'
+                  && props.onOpenEnvironmentTab ? { action: {
+                  label: t('projects.deployments.openComposeFile'),
+                  icon: 'file-text' as const,
+                  onPress: () => props.onOpenEnvironmentTab?.({ tab: 'settings', section: null }),
+                } } : {})}
+              />
+            ) : null}
+            {/* The agent's finding follows what failed: it is the answer the page exists for, read before the record. */}
+            {outcomeInput ? <OperationsOutcomeGroup input={outcomeInput} testID="project-deployments.receipt.outcome" openReceipt={openOutcomeReceipt} /> : null}
+            <DeploymentVolumeRemovalFact phase="receipt" volumeRemoval={content.platform?.observation.volumeRemoval}
+              serverId={props.serverId} accountId={props.accountId} testID="project-deployments.receipt.volumeRemoval" />
+            {stripFacts.length > 0 ? (
+              <ItemGroup surface="none" testID="project-deployments.receipt.facts">
+                <View style={styles.facts}>
+                  <FactStrip facts={stripFacts} />
+                </View>
+              </ItemGroup>
+            ) : null}
+            {/* What happened comes first (lab d3d): the log and steps, then the record of what was deployed. */}
+            {logs.map((log) => (
+              <ItemGroup
+                key={`${log.reference.machineId}:${log.reference.installationId}`}
+                testID="project-deployments.receipt.log"
+                title={t('projects.deployments.logTitle')}
+                description={platform || log.reference.machineId === undefined ? undefined : log.excerpt!.truncated
+                  ? t('projects.deployments.logTail', { machine: machineName(log.reference.machineId) })
+                  : t('projects.deployments.logWhole', { machine: machineName(log.reference.machineId) })}
+                surface="none"
+              >
+                <CodeBlockView code={log.excerpt!.text} showHeaderRow={false} wrap showCopyButton />
+              </ItemGroup>
+            ))}
+            {perMachine ? (
+              content.machineResults.map((result) => (
+                <DeploymentStepLogs
+                  key={result.machineId}
+                  testID={`project-deployments.receipt.machine.${result.machineId}`}
+                  title={t('projects.deployments.stepsOn', { machine: machineName(result.machineId) })}
+                  machineName={machineName(result.machineId)}
+                  machineNames={machineNames}
+                  outcome={machineOutcome(result) ?? undefined}
+                  machineId={result.machineId}
+                  steps={result.steps}
+                  {...stepLogs}
+                />
+              ))
+            ) : (
+              <DeploymentStepLogs
+                testID="project-deployments.receipt.steps"
+                title={t('projects.deployments.steps')}
+                // The outcome above already says what this Machine was left with; the steps only name where they ran.
+                machineName={content.machineResults[0] ? machineName(content.machineResults[0].machineId) : firstMachine}
+                machineNames={machineNames}
+                machineId={content.steps.length > 0 || removalSteps.length > 0 ? undefined : content.machineResults[0]?.machineId}
+                steps={removalSteps.length > 0 ? removalSteps : facts.steps}
+                {...stepLogs}
+                onCause={setLogCause}
+              />
+            )}
+            <DeploymentUploadProvenance testID="project-deployments.receipt.upload"
+              receipt={opened} serverId={props.serverId} platformTitle={platformTitle} />
+            {content.ownServer?.railpackBuilds?.length ? <ItemGroup testID="project-deployments.receipt.railpack"
+              title={t('projects.deployments.preparation.railpack.buildPlan')}>
+              {content.ownServer.railpackBuilds.map(build => <React.Fragment key={`${build.service}:${build.platform}`}>
+                <Item mode="info" title={`${build.service} · ${build.platform}`}
+                  subtitle={`Railpack ${build.railpackVersion} · ${build.frontend}`} detail={build.manifestDigest} />
+                <Item mode="info" title={t('projects.deployments.preparation.railpack.root')} detail={build.root} />
+                {build.framework ? <Item mode="info" title={t('projects.deployments.preparation.framework')} detail={build.framework} /> : null}
+                <Item mode="info" title={t('projects.deployments.preparation.railpack.start')} detail={build.start} />
+                <Item mode="info" title={t('projects.deployments.preparation.listeningPort')} detail={String(build.port)} />
+                {build.plan.steps.map((step, index) => <Item key={`${step.name}:${index}`} mode="info" title={step.name}
+                  subtitle={step.secretNames.length > 0 ? step.secretNames.join(', ') : undefined} />)}
+              </React.Fragment>)}
+            </ItemGroup> : null}
+            {content.sourceIntent ? <DeploymentVersionComparison source={content.sourceIntent}
+              revision={facts.source}
+              current={environmentValue?.content.definition ?? null} workspaceRef={props.workspaceRef}
+              serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
+            {content.buildMachineId !== undefined && deployment.operation !== 'teardown' ? <ItemGroup testID="project-deployments.receipt.storage"
+              title={t('projects.deployments.editors.runtimeData')} description={t('projects.deployments.editors.runtimeDataDescription')}>
+              <Item title={t('projects.deployments.review.engineNative')} subtitle={t('projects.deployments.editors.survival')} showChevron={false} />
+              {content.ownServer?.sources?.flatMap(source => source.sharedBinds?.map(bind => <Item
+                key={`${source.machineId}:${source.installationId}:${source.deploymentId}:${bind.relativePath}`}
+                title={bind.relativePath} detail={bind.services.join(', ')} showChevron={false} />) ?? [])}
+            </ItemGroup> : null}
+            {images.length > 0 ? (
+              // The exact images this release ran (lab `rollback/image`): what a rollback to it starts again.
+              <ItemGroup
+                testID="project-deployments.receipt.images"
+                title={t('projects.deployments.receipt.imagesTitle')}
+                description={t('projects.deployments.receipt.imagesDescription')}
+              >
+                {images.map((image) => (
+                  <Item
+                    key={`${image.service}:${image.platform}`}
+                    testID={`project-deployments.receipt.image.${image.service}.${image.platform}`}
+                    title={image.service}
+                    subtitle={image.registryReference ?? image.configDigest}
+                    subtitleStyle={styles.mono}
+                    subtitleLines={phone ? 2 : 1}
+                    detail={image.platform}
+                    showChevron={false}
+                  />
+                ))}
+              </ItemGroup>
+            ) : null}
+          </ItemList>
+          {phone && pinned ? (
+            <KeyboardStickyFooter>
+              <PagePinnedBar testID="project-deployments.receipt.bar" style={styles.bar}>
+                {pressAttention && latestPress && pressInPinnedBar ? outcomeBanner(pressed, latestPress, 'inline') : null}
+                {pinned}
+              </PagePinnedBar>
+            </KeyboardStickyFooter>
+          ) : null}
+        </View>
+      </NavigationBackChromeProvider>
+    );
+  },
+);
+
+/** The receipt header's ⋯ (lab d3): its link, and the Environment it belongs to. */
+function ReceiptMenu(props: Readonly<{
+  linkPath: string | null;
+  environmentName: string | null;
+  onOpenEnvironment: () => void;
+  onPromote?: () => void;
+  promoteToProduction?: boolean;
+  onCancel?: () => void;
+}>) {
+  const { theme } = useUnistyles();
+  const [open, setOpen] = React.useState(false);
+  const writeClipboard = useClipboardWrite(undefined, { enabled: open });
+  const { linkPath, environmentName } = props;
+  const items = React.useMemo((): readonly DropdownMenuItem[] => [
+    ...(props.onCancel ? [{ id: 'cancel', testID: 'project-deployments.receipt.menu.cancel', title: t('common.cancel'),
+      icon: <Icon name="stop-circle" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
+    ...(props.onPromote ? [{ id: 'promote', testID: 'project-deployments.receipt.promote',
+      title: t(props.promoteToProduction ? 'projects.deployments.menuDeployProduction' : 'projects.deployments.promotion.open'),
+      icon: <Icon name="arrow-up-right" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
+    ...(linkPath ? [{
+      id: 'copy',
+      testID: 'project-deployments.receipt.menu.copy',
+      title: t('shareSheet.copyLink'),
+      icon: <Icon name="link" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
+    ...(environmentName ? [{
+      id: 'environment',
+      testID: 'project-deployments.receipt.menu.environment',
+      title: t('projects.deployments.menuOpenEnvironment', { name: environmentName }),
+      icon: <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
+  ], [environmentName, linkPath, props.onPromote, props.promoteToProduction, props.onCancel, theme.colors.text.secondary]);
+  if (items.length === 0) return null;
+  const copy = async (path: string) => {
+    const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
+    if (!copied) {
+      Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
+      return;
+    }
+    announceAccessibilityMessage(t('shareSheet.linkCopied'));
+  };
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={setOpen}
+      items={items}
+      matchTriggerWidth={false}
+      placement="bottom"
+      popoverAccessibilityLabel={t('common.more')}
+      onSelect={(id) => {
+        if (id === 'cancel') props.onCancel?.();
+        else if (id === 'promote') props.onPromote?.();
+        else if (id === 'copy' && linkPath) void copy(linkPath);
+        else if (id === 'environment') props.onOpenEnvironment();
+      }}
+      trigger={({ toggle }) => (
+        <IconButton
+          testID="project-deployments.receipt.menu"
+          iconName="dots-three"
+          variant="plain"
+          accessibilityLabel={t('common.more')}
+          onPress={toggle}
+        />
+      )}
+    />
+  );
+}
+
+/**
+ * A successful deploy's outcome is the thing itself (lab d3 `success`): the address it recorded, or the Machine
+ * it serves on, with the health it had when it settled and the downtime it took.
+ */
+/** A finished removal in the person's terms: where it stopped, each volume deleted or kept by name, what stays. */
+function RemovalOutcome(props: Readonly<{
+  teardown: DeploymentTeardownContentV1;
+  machineName: (machineId: string) => string;
+}>) {
+  const { deleted, kept } = deploymentRemovalVolumes(props.teardown);
+  const machines = [...new Set(props.teardown.machines.map(member => props.machineName(member.machineId)))].join(', ');
+  return (
+    <ItemGroup testID="project-deployments.receipt.outcome.removed">
+      <Item
+        testID="project-deployments.receipt.outcome.removed.row"
+        leftElement={<WorkStatusGlyph status={deploymentWorkStatus('succeeded')} testIDSuffix="deployment-outcome" />}
+        title={t('projects.deployments.removedOutcomeStoppedOn', { machine: machines })}
+        subtitle={[
+          deleted.length ? t('projects.deployments.removedOutcomeDeleted', { names: deleted.join(', '), count: deleted.length }) : null,
+          kept.length ? t('projects.deployments.removedOutcomeKept', { names: kept.join(', ') }) : null,
+          t('projects.deployments.removedOutcomeStays'),
+        ].filter(Boolean).join('\n')}
+        subtitleLines={0}
+        mode="info"
+      />
+    </ItemGroup>
+  );
+}
+
+const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
+  facts: DeploymentReceiptFactsV1;
+  live: DeploymentLiveAddress | null;
+  machine: string;
+  serving: boolean;
+  platform: boolean;
+  onOpenDomains?: () => void;
+  serverId: string;
+  accountId: string;
+}>) {
+  const url = props.live?.url ?? null;
+  const attention = props.live?.attention ?? null;
+  const address = url ? formatDeploymentLiveAddress(url) : null;
+  const publicAddressFailure = props.facts.publicAddressFailure;
+  const needsDomain = props.platform && props.serving && !props.live && !publicAddressFailure && props.facts.urls?.length === 0;
+  const members = props.facts.health.members;
+  const parts: string[] = [];
+  if (members.length > 0 && members.every((member) => member.health === 'healthy')) parts.push(t('projects.deployments.receiptHealthPassed'));
+  else if (members.some((member) => member.health === 'unhealthy')) parts.push(t('projects.deployments.receiptHealthFailed'));
+  if (props.facts.downtime === 'stopThenStart') parts.push(t('projects.deployments.downtimeBrief'));
+  return (
+    // The outcome is its own card (lab d3 `success` hero), like the failure notice in the same place.
+    <ItemGroup testID="project-deployments.receipt.outcome.succeeded">
+      <Item
+        testID="project-deployments.receipt.outcome.succeeded.row"
+        leftElement={<WorkStatusGlyph status={deploymentWorkStatus('succeeded')} testIDSuffix="deployment-outcome" />}
+        title={address
+          ? t('projects.deployments.liveAt', { address })
+          // A platform release has no Machine to name: it simply deployed (the facts owner says where it ran).
+          : props.facts.placement === 'platform'
+            ? publicAddressFailure ? t('projects.deployments.receipt.publicAddressFailed') : t('projects.deployments.stateSucceeded')
+            : props.serving
+              ? t('projects.deployments.servingOn', { machine: props.machine })
+              : t('projects.deployments.ranOn', { machine: props.machine })}
+        // A Domain that needs a look says so first, as the Domains tab does; Open then steps back.
+        onPress={needsDomain ? props.onOpenDomains : undefined}
+        subtitle={publicAddressFailure ? t('projects.deployments.receipt.publicAddressHttpError', {
+          address: formatDeploymentLiveAddress(publicAddressFailure.url), status: publicAddressFailure.httpStatus,
+        }) : needsDomain ? t('projects.deployments.receipt.platformDomainRequired')
+          : attention ? <DomainStateLine state={attention} route={parts.join(' · ') || null} />
+          : parts.length > 0 ? parts.join(' · ') : undefined}
+        rightElement={url ? (
+          <DeploymentLiveAddressActions url={url} serverId={props.serverId} accountId={props.accountId}
+            testIDPrefix="project-deployments.receipt.outcome" openEmphasis={attention ? 'secondary' : 'primary'} />
+        ) : undefined}
+        // Copy and Open move under the address when the row is too narrow for both, as the deploy card puts them, so a
+        // phone's long host does not wrap to three lines beside them (R10 D12).
+        accessoryLayout="adaptive"
+        mode="info"
+      />
+    </ItemGroup>
+  );
+});
+
+/**
+ * What the failure left, in one sentence: whether the incumbent is back (named by its own identity; there is no
+ * ordinal), that nothing served before (the receipt admitted no incumbent), or that nothing changed where it runs when
+ * it failed before the roll-out. Silent when the receipt recorded none of it.
+ */
+function failureConsequence(
+  facts: DeploymentReceiptFactsV1,
+  deployment: Pick<DeploymentReceiptHeaderV1, 'predecessorDeploymentId'>,
+  /** Where it runs: the Machine's name, or the platform's; null when that name is not known. */
+  place: string | null,
+): string | null {
+  const sha = facts.rollbackTarget ? deploymentRevisionLabel(facts.rollbackTarget.revision) : null;
+  if (facts.restoration.kind === 'failed') {
+    return sha ? t('projects.deployments.failureRestoreFailed', { sha }) : t('projects.deployments.restoreFailed');
+  }
+  if (facts.restoration.kind === 'outcome_unknown') return t('projects.deployments.failureRestoreUnknown');
+  if (facts.restoration.kind === 'succeeded') {
+    // What serves now is the Environment's Health to say; the card says only which version came back.
+    return sha ? t('projects.deployments.failureRestored', { sha }) : t('projects.deployments.restoredPrevious');
+  }
+  // The Home admitted it with nothing serving: whichever phase it failed in, there was nothing to keep (R9 D2).
+  if (!deployment.predecessorDeploymentId) return t('projects.deployments.failureFirstDeploy');
+  const phase = facts.failure?.phase;
+  if (phase === 'source' || phase === 'build' || phase === 'admission') {
+    return place ? t('projects.deployments.failureNothingChanged', { machine: place }) : null;
+  }
+  // It failed after the roll-out and nothing restored the incumbent: say so, so the way back reads as needed.
+  if (sha && (phase === 'activate' || phase === 'observe')) return t('projects.deployments.failureNotRestored', { sha });
+  return null;
+}
+
+/**
+ * The receipt's few facts beside its outcome (the Environment overview's `fc-facts`): current health and address
+ * while it serves, the version it replaced and what the Environment keeps for rollback. A missing
+ * address stays explicit when neither the receipt nor its current native Domain supplies one.
+ */
+function receiptFacts(input: Readonly<{
+  facts: DeploymentReceiptFactsV1;
+  address: string | null;
+  addressPending: boolean;
+  healthSaidByNotice: boolean;
+  serving: boolean;
+  health: Parameters<typeof deploymentHealthFact>[0];
+  /** How many earlier releases the Environment keeps; unknown until its read answers. */
+  retainPolicy: number | undefined;
+  restoredSaid: boolean;
+}>): FactStripFact[] {
+  const list: FactStripFact[] = [];
+  if (input.serving) {
+    if (!input.healthSaidByNotice) list.push({ key: 'health', testID: 'project-deployments.receipt.facts.health',
+      label: t('projects.deployments.factHealthNow'), ...deploymentHealthFact(input.health) });
+    if (input.address || input.addressPending) {
+      list.push({ key: 'address', label: t('projects.deployments.factAddress'),
+        value: input.address ?? t('projects.deployments.factNotAvailable') });
+    }
+  }
+  const target = input.facts.previousVersion;
+  const servingVersion = input.facts.servingVersion;
+  if (servingVersion && !input.restoredSaid) {
+    list.push({ key: 'serving-version', label: t('projects.deployments.servingNow'),
+      value: deploymentRevisionLabel(servingVersion.revision) });
+  } else if (target !== undefined && !input.restoredSaid) {
+    list.push({ key: 'previous', testID: 'project-deployments.receipt.facts.previous',
+      label: t('projects.deployments.factPrevious'),
+      value: target ? deploymentRevisionLabel(target.revision) : t('projects.deployments.factFirstDeploy') });
+  }
+  if (input.facts.retainedPreviousCount !== null) {
+    list.push({ key: 'kept', label: t('projects.deployments.keptForRollback'),
+      value: keptForRollbackValue(input.facts.retainedPreviousCount, input.retainPolicy) });
+  }
+  return list;
+}
+
+/** What happened on one Machine, once there is something to say: restored, else its known health. */
+function machineOutcome(result: DeploymentMachineResultV1): string | null {
+  return restorationLabel(result.restoration)
+    ?? (result.health === 'unknown' ? null : deploymentMachineHealthLabel(result));
+}
+
+function restorationLabel(
+  restoration:
+    | 'succeeded'
+    | 'failed'
+    | 'unreachable'
+    | 'outcome_unknown'
+    | undefined,
+): string | null {
+  if (restoration === 'succeeded')
+    return t('projects.deployments.restoredPrevious');
+  if (restoration === 'failed' || restoration === 'unreachable')
+    return t('projects.deployments.restoreFailed');
+  if (restoration === 'outcome_unknown')
+    return t('projects.deployments.stateUnknown');
+  return null;
+}
+
+function readNativeComposeFailureCauseLine(
+  nativeCompose: NonNullable<NonNullable<DeploymentReceiptFactsV1['failure']>['nativeCompose']>,
+  code: string,
+): string | null {
+  const raw = nativeCompose.stderrTail?.trim() ?? '';
+  if (!raw) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (!lines.length) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const isBoilerplate = (line: string) =>
+    /^-{3,}$/u.test(line)
+    || /^\d+\s*\|\s*/u.test(line)
+    || /^Dockerfile(?:\.[^:\s]*)?:\d+$/u.test(line)
+    || /^>\s*\[/u.test(line);
+  const stepOutput = [...lines].reverse().find(line => /^(?:#\d+\s+)?\d+(?:\.\d+)?\s+\S/u.test(line));
+  const errorLine = [...lines].reverse().find(line => /^(?:#\d+\s+)?ERROR:\s*\S/iu.test(line));
+  const fallbackLine = [...lines].reverse().find(line => !isBoilerplate(line)) ?? lines.at(-1)!;
+  const chosen = (stepOutput ?? errorLine ?? fallbackLine)
+    .replace(/^(?:#\d+\s+)?\d+(?:\.\d+)?\s+/u, '')
+    .trim();
+  if (!chosen) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const concise = chosen.length > 240 ? `${chosen.slice(0, 239)}…` : chosen;
+  return /\bexit\s+(?:code|status)\b/iu.test(concise)
+    ? concise
+    : `${concise} (exit code ${nativeCompose.exitStatus})`;
+}
+
+const NO_IMAGES: readonly never[] = Object.freeze([]);
+
+const styles = StyleSheet.create((theme) => ({
+  mono: Typography.mono(),
+  page: { flex: 1, minHeight: 0 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  phoneAction: { flexGrow: 1 },
+  bar: { gap: theme.space.s12 },
+  // The strip sits in a sheetless section, so it starts on the section's own edge like the title above it.
+  facts: {
+    paddingBottom: theme.space.s8,
+  },
+  machineOfflineLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+  },
+  machineOfflineText: {
+    color: theme.colors.text.secondary,
+    flex: 1,
+    minWidth: 0,
+  },
+  machineOfflineSince: {
+    color: theme.colors.text.tertiary,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+}));
+
+/** Read nothing without a lifetime: the actor owner is inactive then, so this scope is never queried. */
+const NO_ACTOR_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: '' });

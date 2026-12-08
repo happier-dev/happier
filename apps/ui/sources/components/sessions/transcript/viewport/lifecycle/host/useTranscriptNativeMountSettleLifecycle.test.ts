@@ -22,6 +22,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 
 import { createSessionOpenLatch } from '@/components/sessions/transcript/viewport/sessionOpen/sessionOpenLatch';
 import { createTranscriptLifecycleHost } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHost';
+import { createEntryRestoreOwner } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreOwner';
 import { useTranscriptNativeMountSettleLifecycle } from './useTranscriptNativeMountSettleLifecycle';
 
 const MOUNT_SETTLE_QUIESCENT_WINDOW_MS = 120;
@@ -157,6 +158,53 @@ describe('useTranscriptNativeMountSettleLifecycle', () => {
         expect(harness.setNativeMountSettleStable).not.toHaveBeenCalled();
         expect(harness.setNativeMountSettleDeadlineReached).not.toHaveBeenCalled();
         expect(harness.nativeMountSettleDeadlineReachedRef.current).toBe(false);
+
+        await hook.unmount();
+    });
+
+    // A streamed row re-wraps many times a second. On web each content-height commit re-rendered
+    // the whole transcript host although, once the open has settled, render only reads whether
+    // the transcript fits the pane (or the Find ruler, while Find is open).
+    it('commits streamed web content heights only when a render consumer can change', async () => {
+        const harness = createHarness({ platformOS: 'web' });
+        const latch = harness.params.sessionOpenLatch;
+        latch.arm({ entryKind: 'bottom', nativeFirstPaintFallbackDelayMs: 0, nowMs: Date.now(), platform: 'web',
+            sessionId: SESSION_ID, shouldFollowBottom: true, webOpenPhaseDeadlineDelayMs: 60_000 });
+        latch.markInitialFillInProgress(SESSION_ID);
+        const transcriptFindOpenRef = { current: false };
+        const entryRestoreOwner = createEntryRestoreOwner();
+        let committed = 300;
+        const hook = await renderHook(() => useTranscriptNativeMountSettleLifecycle({
+            ...harness.params,
+            committedListContentHeight: committed,
+            entryRestoreOwner,
+            transcriptFindOpenRef,
+        }));
+        const stream = (heights: readonly number[]) => {
+            let commits = 0;
+            for (const height of heights) {
+                if (hook.getCurrent().shouldCommitContentHeightState(height)) {
+                    commits += 1;
+                    committed = height;
+                }
+            }
+            return commits;
+        };
+
+        // While the open is still filling, every height is a placement fact.
+        expect(stream([320, 340])).toBe(2);
+        latch.onInitialFillSettled({ nowMs: Date.now(), sessionId: SESSION_ID });
+        await hook.rerender();
+
+        // Settled and pinned: 40 line wraps of an already scrollable transcript render nothing.
+        const wraps = Array.from({ length: 40 }, (_, index) => 900 + index * 20);
+        expect(stream([700])).toBe(1); // 340 fits the 600px pane; 700 no longer does.
+        await hook.rerender();
+        expect(stream(wraps)).toBe(0);
+
+        // Find's ruler draws against the content height while it is open.
+        transcriptFindOpenRef.current = true;
+        expect(stream([1800, 1820])).toBe(2);
 
         await hook.unmount();
     });

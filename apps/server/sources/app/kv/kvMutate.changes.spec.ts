@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '@happier-dev/protocol/account/accountJsonKv';
+
 import { eventRouter } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -27,14 +29,14 @@ describe("kvMutate (AccountChange integration)", () => {
         ]);
     });
 
-    it.each([2, 51])("publishes the committed row versions, cursor and bounded hint for %i keys", async keyCount => {
+    it.each([2, ACCOUNT_KV_MUTATION_BATCH_MAX])("publishes the committed row versions, cursor and bounded hint for %i keys", async keyCount => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const mutations = Array.from({ length: keyCount }, (_, index) => ({ key: `k${index}`, value: "dmFs", version: -1 }));
         expect(await kvMutate({ uid: account.id }, mutations)).toMatchObject({ success: true });
         const accountRow = await db.account.findUniqueOrThrow({ where: { id: account.id } });
         const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: "kv" } });
         expect(change.cursor).toBe(accountRow.seq);
-        expect(change.hint).toEqual(keyCount <= 50 ? { keys: mutations.map(mutation => mutation.key) } : { full: true });
+        expect(change.hint).toEqual({ keys: mutations.map(mutation => mutation.key) });
         const expectedChanges = mutations.map(mutation => ({ key: mutation.key, value: mutation.value, version: 0 }));
         expect(await db.userKVStore.count({ where: { accountId: account.id, version: 0 } })).toBe(keyCount);
         expect(socketEmit.mock.calls).toContainEqual(["update", expect.objectContaining({ seq: accountRow.seq,

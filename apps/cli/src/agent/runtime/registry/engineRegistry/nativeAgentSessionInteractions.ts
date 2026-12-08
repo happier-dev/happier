@@ -1,5 +1,5 @@
 import type { PluginServiceId, PluginServices } from '@happier-dev/plugin-sdk';
-import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
+import type { SessionMediaService, SessionPermissionsService } from '@happier-dev/plugin-sdk/sessions';
 import type {
     HostCurrentSessionInteractionsService as PluginCurrentSessionInteractionsService,
     HostCurrentSessionUiServices,
@@ -19,12 +19,14 @@ import {
     type PluginMachineMaterializationRefV1,
 } from '@happier-dev/protocol';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { toStructuredQuestionPermissionInput } from '@/agent/permissions/structuredQuestionPermissionInput';
 import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/permissions/structuredQuestionAnswers';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
+import { createPluginInteractionsService, readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
+import type { ExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { StoredCredentials } from '@/persistence';
 import {
@@ -32,7 +34,7 @@ import {
     createPluginSessionsInventory,
     readPluginSessionsSubagentObservation,
 } from '@/session/services/pluginSessionsInventory';
-import { createPluginSessionHandleCapabilitiesFactory } from '@/session/services/pluginSessionHandleCapabilities';
+import { combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -110,11 +112,13 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     /** The daemon's already-retained snapshot for this exact Home. */
     resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     readPermissionMode?: () => string;
+    applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
     media?: SessionMediaService;
     presentation?: HostCurrentSessionUiServices['presentation'];
     currentSessionUi?: HostCurrentSessionUiServices;
     resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
+    onUnavailable?(): void;
 }>;
 
 export type NativeAgentExecutionRunInteractionParams = Omit<
@@ -137,7 +141,8 @@ function readPluginGenerationState(isCurrent: (() => boolean) | undefined): Plug
 }
 
 type NativePermissionPresentationContext = Readonly<{
-    permissionContext: NonNullable<HostSessionInteractionOptions['permissionContext']>;
+    permissionContext?: HostSessionInteractionOptions['permissionContext'];
+    buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
 }>;
 
 function defaultRequester(
@@ -195,10 +200,16 @@ async function presentBoundPermissionRequest(
         request: InteractionTransientRequestV1;
         signal: AbortSignal;
         permissionContext?: HostSessionInteractionOptions['permissionContext'];
+        buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
+        applyPermissionModeIntent?: NativeAgentSessionInteractionParams['applyPermissionModeIntent'];
     }>,
 ): Promise<InteractionTransientResultV1> {
     const { request } = params;
     const permissionContext = params.permissionContext;
+    const requireExplicitApproval = permissionContext?.requireExplicitApproval;
+    if (requireExplicitApproval === true && (request.kind !== 'approval' || request.allowedPersistenceScopes?.includes('session'))) {
+        return unavailable(request, request.requestId);
+    }
     const hasCausalPermissionAuthority = permissionContext !== undefined
         && Object.hasOwn(permissionContext, 'causalPermissionAuthority');
     const hasTurnId = permissionContext !== undefined
@@ -206,6 +217,9 @@ async function presentBoundPermissionRequest(
     const toolName = request.kind === 'approval'
         ? request.subject.name
         : 'AskUserQuestion';
+    const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
+        applyPermissionModeIntent: params.applyPermissionModeIntent,
+    });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {
         result = await params.permissionHandler.handleToolCall(
@@ -217,6 +231,10 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
+                ...(request.kind === 'approval' && request.nativeChoices !== undefined
+                    ? { nativeChoices: request.nativeChoices } : {}),
+                ...(request.kind === 'approval' && params.buildNativeChoices
+                    ? { buildNativeChoices: params.buildNativeChoices } : {}),
                 ...(request.kind === 'questions' && permissionContext?.lifetime === 'occurrence'
                     ? { origin: 'host_occurrence_question' as const }
                     : permissionContext?.origin ? { origin: permissionContext.origin } : {}),
@@ -227,6 +245,7 @@ async function presentBoundPermissionRequest(
                 ...(hasCausalPermissionAuthority && permissionContext
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
                 owner: permissionContext?.owner ?? {
@@ -235,6 +254,7 @@ async function presentBoundPermissionRequest(
                     runtimeId: request.requester.invocationId,
                 },
                 signal: params.signal,
+                ...(acknowledgeDecisionApplication ? { acknowledgeDecisionApplication } : {}),
             },
         );
     } catch (error) {
@@ -244,12 +264,19 @@ async function presentBoundPermissionRequest(
     if (!result || typeof result !== 'object' || typeof result.decision !== 'string') {
         return unavailable(request, request.requestId);
     }
-    if (result.execPolicyAmendment !== undefined) return unavailable(request, request.requestId);
+    if (result.execPolicyAmendment !== undefined && !(request.kind === 'approval' && result.nativeChoice)) {
+        return unavailable(request, request.requestId);
+    }
     const decision = result.decision;
     if (request.kind === 'approval') {
-        if (decision === 'abort') return Object.freeze({ requestId: request.requestId, kind: 'approval', status: 'userCancelled' });
-        if (decision === 'denied') return Object.freeze({ requestId: request.requestId, kind: 'approval', status: 'declined' });
-        if (decision !== 'approved' && decision !== 'approved_for_session') {
+        const nativeAnswer = result.nativeChoice ? { nativeChoice: result.nativeChoice } : {};
+        if (decision === 'abort') return Object.freeze({ requestId: request.requestId, kind: 'approval', status: 'userCancelled', ...nativeAnswer });
+        if (decision === 'denied') return Object.freeze({
+            requestId: request.requestId, kind: 'approval', status: 'declined', ...nativeAnswer,
+            ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        });
+        if (decision !== 'approved' && decision !== 'approved_for_session'
+            && !(decision === 'approved_execpolicy_amendment' && result.nativeChoice)) {
             return unavailable(request, request.requestId);
         }
         const canPersistSession = decision === 'approved_for_session'
@@ -262,6 +289,7 @@ async function presentBoundPermissionRequest(
             kind: 'approval',
             status: 'approved',
             persistence: canPersistSession ? 'session' : 'once',
+            ...nativeAnswer,
         });
     }
     if (decision === 'abort' || decision === 'denied') {
@@ -288,6 +316,7 @@ async function presentBoundPermissionRequest(
     const answers = normalizeQuestionAnswers(
         interactionQuestions(request),
         Object.fromEntries(answerEntries) as Record<string, QuestionAnswerWireValue>,
+        result.answerDetails,
     );
     if (!answers) return unavailable(request, request.requestId);
     if (request.kind === 'questions') {
@@ -324,12 +353,11 @@ function createNativeCurrentSessionInteractionOwner(
             permissionHandler,
             request,
             signal: options.signal,
+            applyPermissionModeIntent: params.applyPermissionModeIntent,
             ...(options.presentationContext === undefined
                 ? {}
                 : {
-                    permissionContext: (
-                        options.presentationContext as NativePermissionPresentationContext
-                    ).permissionContext,
+                    ...options.presentationContext as NativePermissionPresentationContext,
                 }),
         }),
     });
@@ -355,12 +383,11 @@ function createNativeCurrentExecutionRunInteractionOwner(
             permissionHandler,
             request,
             signal: options.signal,
+            applyPermissionModeIntent: params.applyPermissionModeIntent,
             ...(options.presentationContext === undefined
                 ? {}
                 : {
-                    permissionContext: (
-                        options.presentationContext as NativePermissionPresentationContext
-                    ).permissionContext,
+                    ...options.presentationContext as NativePermissionPresentationContext,
                 }),
         }),
     });
@@ -371,7 +398,7 @@ class NativeAgentCurrentSessionInteractionAdapter implements PluginCurrentSessio
     private readonly owner: CurrentSessionInteractionOwner;
     private readonly requester: InteractionTransientRequesterV1;
 
-    constructor(params: NativeAgentSessionInteractionParams) {
+    constructor(private readonly params: NativeAgentSessionInteractionParams) {
         this.owner = createNativeCurrentSessionInteractionOwner(params);
         this.requester = defaultRequester(params);
     }
@@ -383,13 +410,18 @@ class NativeAgentCurrentSessionInteractionAdapter implements PluginCurrentSessio
         request: PluginSessionApprovalRequest | PluginSessionQuestionsRequest | PluginSessionConfirmationRequest,
         options?: HostSessionInteractionOptions,
     ): Promise<InteractionResult> {
-        return await this.owner.request(request, {
+        const result = await this.owner.request(request, {
             requester: options?.requester ?? this.requester,
             ...(options?.signal ? { signal: options.signal } : {}),
-            ...(options?.permissionContext === undefined
+            ...(options?.permissionContext === undefined && options?.buildNativeChoices === undefined
                 ? {}
-                : { presentationContext: Object.freeze({ permissionContext: options.permissionContext }) }),
+                : { presentationContext: Object.freeze({
+                    ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
+                    ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
+                }) }),
         }) as InteractionResult;
+        if (result.status === 'unavailable') this.params.onUnavailable?.();
+        return result;
     }
 }
 
@@ -397,7 +429,7 @@ class NativeAgentCurrentExecutionRunInteractionAdapter implements PluginCurrentS
     private readonly owner: CurrentSessionInteractionOwner;
     private readonly requester: InteractionTransientRequesterV1;
 
-    constructor(params: NativeAgentExecutionRunInteractionParams) {
+    constructor(private readonly params: NativeAgentExecutionRunInteractionParams) {
         this.owner = createNativeCurrentExecutionRunInteractionOwner(params);
         this.requester = defaultRequester(params);
     }
@@ -409,13 +441,18 @@ class NativeAgentCurrentExecutionRunInteractionAdapter implements PluginCurrentS
         request: PluginSessionApprovalRequest | PluginSessionQuestionsRequest | PluginSessionConfirmationRequest,
         options?: HostSessionInteractionOptions,
     ): Promise<InteractionResult> {
-        return await this.owner.request(request, {
+        const result = await this.owner.request(request, {
             requester: options?.requester ?? this.requester,
             ...(options?.signal ? { signal: options.signal } : {}),
-            ...(options?.permissionContext === undefined
+            ...(options?.permissionContext === undefined && options?.buildNativeChoices === undefined
                 ? {}
-                : { presentationContext: Object.freeze({ permissionContext: options.permissionContext }) }),
+                : { presentationContext: Object.freeze({
+                    ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
+                    ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
+                }) }),
         }) as InteractionResult;
+        if (result.status === 'unavailable') this.params.onUnavailable?.();
+        return result;
     }
 }
 
@@ -436,6 +473,55 @@ export function createNativeAgentCurrentExecutionRunUiServices(
         interactions: Object.freeze(new NativeAgentCurrentExecutionRunInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
     });
+}
+
+/** The admitted Run binds its existing pending owner without manufacturing a Session handle. */
+export function createNativeAgentExecutionRunPermissions(
+    params: Pick<NativeAgentExecutionRunInteractionParams, 'pluginId' | 'runtimeId' | 'signal' | 'isCurrent' | 'readActiveTurnAdmissionWitness' | 'onUnavailable'> & Readonly<{
+        permissionHandler: Pick<ExecutionRunPermissionHandler, 'handleToolCall' | 'settleObservedDecision'>;
+        readPermissionMode: () => string;
+    }>,
+): SessionPermissionsService {
+    const owner = Object.freeze({ kind: 'plugin' as const, pluginId: params.pluginId, runtimeId: params.runtimeId });
+    const assertCurrent = (): void => {
+        params.signal?.throwIfAborted();
+        if (readPluginGenerationState(params.isCurrent) !== 'current') {
+            throw Object.assign(new Error('Execution-run permission interaction target is unavailable'),
+                { code: 'execution_run_interaction_unavailable' });
+        }
+    };
+    return Object.freeze({
+        async requestDecision(request, options) {
+            try {
+                assertCurrent();
+                const result = await requestNativePermissionDecision({
+                    permissionHandler: params.permissionHandler, owner, request,
+                    signal: combineSignals(params.signal, options?.signal),
+                    permissionContext: readActiveTurnPermissionContext(params),
+                    acknowledgeDecisionApplication: options?.acknowledgeDecisionApplication,
+                    buildNativeChoices: options?.buildNativeChoices,
+                });
+                assertCurrent();
+                return result;
+            } catch (error) {
+                if (error !== null && typeof error === 'object' && 'code' in error
+                    && error.code === 'execution_run_interaction_unavailable') params.onUnavailable?.();
+                throw error;
+            }
+        },
+        async settleObservedDecision(request) {
+            assertCurrent();
+            const result = await params.permissionHandler.settleObservedDecision({
+                ...readNativeObservedPermissionDecision(request), owner,
+            });
+            assertCurrent();
+            return result;
+        },
+        getMode() {
+            assertCurrent();
+            return params.readPermissionMode();
+        },
+    } satisfies SessionPermissionsService);
 }
 
 /** Native Session custody owns live capabilities; invocation services retain external operations. */
@@ -547,6 +633,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                                         ...(permissionHandler ? { permissionHandler } : {}),
                                         interactions,
                                         readPermissionMode: params.readPermissionMode ?? (() => 'unavailable'),
+                                        ...(params.applyPermissionModeIntent ? { applyPermissionModeIntent: params.applyPermissionModeIntent } : {}),
                                         ...(params.readActiveTurnAdmissionWitness
                                             ? { readActiveTurnAdmissionWitness: params.readActiveTurnAdmissionWitness }
                                             : {}),

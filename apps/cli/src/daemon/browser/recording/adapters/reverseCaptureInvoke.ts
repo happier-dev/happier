@@ -1,6 +1,6 @@
 import { UiBrowserRecordingCaptureFrameRequestV1Schema, UiBrowserRecordingCaptureFrameResponseV1Schema } from '@happier-dev/protocol/browser/recording/reverseCaptureV1';
 import type { UiBrowserRecordingCaptureFrameRequestV1 } from '@happier-dev/protocol';
-import { isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import type {
   DesktopBrowserRecordingFrameCaptureInvoke,
@@ -20,6 +20,7 @@ import type {
  */
 export type ReverseDesktopBrowserRecordingCaptureUiCall = (
   request: UiBrowserRecordingCaptureFrameRequestV1,
+  principalAccountId: string | undefined,
 ) => Promise<unknown>;
 
 export type CreateReverseDesktopBrowserRecordingNativeViewCaptureInvokeOptions = Readonly<{
@@ -40,14 +41,15 @@ const INVALID_RESPONSE_ERROR_CODE = 'desktop_browser_recording_capture_ui_invali
  *
  * Reference-only end to end (BRW-15): only a local `path` + metadata cross back; no pixel bytes. When
  * no desktop UI is reachable (RPC method-not-found / transport throw) the invoke fails closed, so the
- * recording producer honestly reports `browser_recording_capture_adapter_missing` rather than
- * pretending a frame exists.
+ * recording producer reports UI unavailability rather than pretending a frame exists. Other typed
+ * refusals retain their error code.
  */
 export function createReverseDesktopBrowserRecordingNativeViewCaptureInvoke(
   options: CreateReverseDesktopBrowserRecordingNativeViewCaptureInvokeOptions,
 ): DesktopBrowserRecordingFrameCaptureInvoke {
   return async (
     request: DesktopBrowserRecordingFrameCaptureRequest,
+    principalAccountId?: string,
   ): Promise<DesktopBrowserRecordingFrameCaptureResult> => {
     const payload = UiBrowserRecordingCaptureFrameRequestV1Schema.parse({
       protocolVersion: 1,
@@ -56,12 +58,11 @@ export function createReverseDesktopBrowserRecordingNativeViewCaptureInvoke(
       navigationGeneration: request.navigationGeneration,
       captureRequestId: request.captureRequestId,
       outputPath: request.outputPath,
-      maxBytes: request.maxBytes,
     });
 
     let raw: unknown;
     try {
-      raw = await options.callUi(payload);
+      raw = await options.callUi(payload, principalAccountId);
     } catch {
       return { ok: false, errorCode: UI_UNAVAILABLE_ERROR_CODE };
     }
@@ -77,6 +78,11 @@ export function createReverseDesktopBrowserRecordingNativeViewCaptureInvoke(
 
     const result = parsed.data.result;
     if (!result.ok) {
+      if (result.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
+        || result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || result.errorCode === 'machine_socket_unavailable') {
+        return { ok: false, errorCode: UI_UNAVAILABLE_ERROR_CODE };
+      }
       return { ok: false, errorCode: result.errorCode };
     }
 

@@ -61,7 +61,13 @@ function createRuntimeRegistry(
     contributes: ResolvedExecutablePluginRuntimeRegistry['contributes'],
 ): ResolvedExecutablePluginRuntimeRegistry {
     return {
+        ...managedServicesFixture.registry,
         claimReleaseLessDeclarations: async () => undefined,
+        startConfiguredActivation: async () => undefined,
+        activatePluginsForValidation: async () => [],
+        recordPluginActivationFailure: () => { throw new Error('Activation failure is outside this fixture'); },
+        prepareDaemonDatabases: async () => { throw new Error('Daemon databases are outside this fixture'); },
+        quiesceDaemonDatabases: async () => { throw new Error('Daemon databases are outside this fixture'); },
         contributes,
         declarationContributes: contributes,
         projectManagedServices: managedServicesFixture.registry.projectManagedServices,

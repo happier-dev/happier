@@ -4,14 +4,14 @@ import sodium from '@/encryption/libsodium.lib';
 
 import {
     authChallenge,
-    authChallengeV2,
+    authChallengeProofV3,
     deriveAccountSigningPublicKey,
     signAccountPayload,
 } from './challenge';
 import {
     createExpectedAccountKeyChallengeSigningInputV1,
-    createKeyChallengeV2SigningInput,
-} from '@happier-dev/protocol';
+    createKeyChallengeProofSigningInputV3,
+} from '@happier-dev/protocol/auth/keyChallenge';
 import {
     HOME_ADDRESS_MISMATCH_AUTH_CODE,
     HOME_IDENTITY_MISMATCH_AUTH_CODE,
@@ -65,7 +65,7 @@ describe('Account signing', () => {
         ).toBe(false);
     });
 
-    it('refuses an issued v2 address the caller has not accepted', () => {
+    it('refuses an issued v2 address the caller has not accepted', async () => {
         const secret = new Uint8Array(32).fill(9);
         const challenge = {
             challengeId: 'challenge-123',
@@ -80,8 +80,8 @@ describe('Account signing', () => {
 
         let thrown: unknown;
         try {
-            authChallengeV2(secret, {
-                challenge,
+            await authChallengeProofV3(secret, {
+                challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
                 expectedAudience: {
                     origin: 'http://192.168.1.5:3005',
                     serverIdentityId: 'srv_selected',
@@ -98,7 +98,7 @@ describe('Account signing', () => {
         });
     });
 
-    it('signs the issued v2 audience when the same Home is reached through another accepted origin', () => {
+    it('signs the issued v2 audience when the same Home is reached through another accepted origin', async () => {
         const secret = new Uint8Array(32).fill(9);
         const challenge = {
             challengeId: 'challenge-123',
@@ -111,8 +111,8 @@ describe('Account signing', () => {
             },
         };
 
-        const result = authChallengeV2(secret, {
-            challenge,
+        const result = await authChallengeProofV3(secret, {
+            challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
             // Same Home, reached over the LAN instead of its canonical origin.
             expectedAudience: {
                 origin: 'http://192.168.1.5:3005',
@@ -124,13 +124,15 @@ describe('Account signing', () => {
         expect(
             sodium.crypto_sign_verify_detached(
                 result.signature,
-                createKeyChallengeV2SigningInput(challenge),
+                createKeyChallengeProofSigningInputV3({
+                    proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: result.publicKey, challenge,
+                }),
                 result.publicKey,
             ),
         ).toBe(true);
     });
 
-    it('refuses a v2 challenge issued by a different Home identity', () => {
+    it('refuses a v2 challenge issued by a different Home identity', async () => {
         const secret = new Uint8Array(32).fill(9);
         const challenge = {
             challengeId: 'challenge-123',
@@ -145,8 +147,8 @@ describe('Account signing', () => {
 
         let thrown: unknown;
         try {
-            authChallengeV2(secret, {
-                challenge,
+            await authChallengeProofV3(secret, {
+                challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
                 expectedAudience: {
                     // Identical origin, different Home: a relayed challenge.
                     origin: 'https://selected.example.test',

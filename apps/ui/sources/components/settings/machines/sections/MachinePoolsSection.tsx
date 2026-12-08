@@ -1,20 +1,27 @@
 import * as React from 'react';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol';
+import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { isMachinePoolHomeOffline, isMachinePoolRefreshFailed } from '../pools/machinePoolEditorModel';
-import { buildMachinePoolRowPresentations, resolveMachinePoolEnabledMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
+import { buildMachinePoolRowPresentations, describeMachinePoolAvailability, resolveMachinePoolEnabledMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { machinePoolCollectionHref } from '../collection/machineCollectionModel';
+import { machinePoolCollectionHref, matchesMachineCollectionQuery, normalizeMachineCollectionQuery } from '../collection/machineCollectionModel';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { Icon } from '@/components/ui/icons/Icon';
+
+const FIRST_READ = Object.freeze({ kind: 'loading' } as const);
 
 const MEMBER_PREVIEW_LIMIT = 2;
 
@@ -40,13 +47,8 @@ export function resolveMachinePoolDeleteFocusTargetTestId(
         : machinePoolSettingsAddTestId(serverId);
 }
 
-function availabilityText(view: MachinePoolViewV1): string {
-    return view.availability.state === 'known'
-        ? t('machinePools.availabilityKnown', { connected: view.availability.connectedCount, enabled: view.availability.enabledCount })
-        : t('machinePools.availabilityUnknown');
-}
-
 function memberPreview(view: MachinePoolViewV1, machines: ReadonlyArray<Machine>): string {
+    if (view.access?.canViewMembers === false) return t('machinePools.membersPrivate');
     return resolveMachinePoolEnabledMemberLabels(view, machines, { limit: MEMBER_PREVIEW_LIMIT }).join(', ');
 }
 
@@ -59,6 +61,9 @@ export function machinePoolCollectionKey(serverId: string, poolId: string): stri
  * (rows push the editor, and an Add row starts a pool); `rail` is the same list in the Machines
  * collection rail beside the open detail (rows replace the detail; adding goes through the rail's "+").
  */
+const EMPTY_GROUPS: readonly ActiveSelectionMachineGroup[] = Object.freeze([]);
+const EMPTY_POOLS: readonly [] = Object.freeze([]);
+
 export const MachinePoolsSection = React.memo(function MachinePoolsSection(props: Readonly<{
     groups: readonly ActiveSelectionMachineGroup[];
     variant?: 'page' | 'rail';
@@ -66,17 +71,42 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
     selectedKey?: string | null;
     /** Opens a pool's page from outside the collection (the rail popover closes, then navigates). */
     onOpen?: (href: string) => void;
+    /** The collection's search: only the Pools it matches are listed, through the collection's own match (TH MB-5). */
+    query?: string;
+    /** Optional pre-read projections shared from the parent collection/index to avoid duplicate subscriptions. */
+    projections?: ReturnType<typeof useMachinePoolProjections>;
+    /** Rail only: drawn before each Home's pools when they show (the Machines popover's one hairline between sections). */
+    leading?: React.ReactNode;
 }>) {
     const router = useRouter();
+    const { theme } = useUnistyles();
     const door = useMachinesDoor();
     const rail = props.variant === 'rail';
-    const projections = useMachinePoolProjections(props.groups);
+    const query = normalizeMachineCollectionQuery(props.query);
+    const ownProjections = useMachinePoolProjections(props.projections ? EMPTY_GROUPS : props.groups);
+    const projections = props.projections ?? ownProjections;
     const focusReturnReady = projections.every((projection) => Boolean(
         projection
         && projection.featureStatus !== 'loading'
         && (projection.status !== 'loading' || projection.pools.length > 0),
     ));
     const navigateWithFocusReturn = useNavigationFocusReturn({ ready: focusReturnReady });
+    const rowsByServerId = React.useMemo(() => {
+        const map = new Map<string, ReturnType<typeof buildMachinePoolRowPresentations>>();
+        for (let index = 0; index < props.groups.length; index++) {
+            const group = props.groups[index]!;
+            const projection = projections[index];
+            const rows = buildMachinePoolRowPresentations(
+                projection?.pools ?? EMPTY_POOLS,
+                (view) => memberPreview(view, group.machines),
+            );
+            map.set(
+                group.serverId,
+                query ? rows.filter(row => matchesMachineCollectionQuery(query, row.view.pool.name)) : rows,
+            );
+        }
+        return map;
+    }, [projections, props.groups, query]);
 
     return <>
         {props.groups.map((group, index) => {
@@ -92,7 +122,9 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
             const refreshFailed = featureEnabled && !homeOffline
                 && (isMachinePoolRefreshFailed(group.status) || isMachinePoolRefreshFailed(projection.status));
             const unavailable = !featureEnabled || homeOffline || refreshFailed;
-            const rows = buildMachinePoolRowPresentations(projection?.pools ?? [], (view) => memberPreview(view, group.machines));
+            const rows = rowsByServerId.get(group.serverId) ?? [];
+            // A search lists what it matched: a Home whose Pools it left out has nothing to say here.
+            if (query && rows.length === 0) return null;
             // A settled disabled Home has no Pool administration surface. Cold discovery and cold
             // discovery failure also stay absent: without an enabled decision or retained Pool row,
             // Settings must not advertise administration that this Home may not support. Once the
@@ -109,51 +141,36 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 else navigateWithFocusReturn.navigateFrom(rowTestId, () => router.push(href as never));
             };
             const statusRows = <>
-                {featurePending ? <EmptyState
-                    testID={`settings.machinePools.featureLoading.${group.serverId}`}
-                    layout="line" lineLoading
-                    title={t('common.loading')}
-                /> : null}
-                {featureError ? <Item
+                {/* The first read reserves its row quietly, never a "Loading…" line (TH D12). */}
+                {featurePending ? <ItemLoadStateRows state={FIRST_READ} rows={1} lines={1} shape={rail ? 'list' : undefined}
+                    accessibilityLabel={t('machinePools.title')}
+                    testID={`settings.machinePools.featureLoading.${group.serverId}`} /> : null}
+                {/* A failed read says so once, with its Retry inline: the one shared inline notice (OWNER-UI-1115B A2). */}
+                {featureError ? <SurfaceStateCard
                     testID={`settings.machinePools.featureFailed.${group.serverId}`}
-                    pressableStyle={rail ? collectionListStyles.row : undefined}
+                    size="line"
+                    kind="error"
                     title={t('machinePools.refreshFailed')}
-                    density={rail ? 'compact' : undefined}
-                    mode="info"
+                    accessibilitySemantics="alert"
+                    action={{ label: t('common.retry'), onPress: retry, testID: `settings.machinePools.featureRetry.${group.serverId}` }}
                 /> : null}
-                {featureError ? <Item
-                    testID={`settings.machinePools.featureRetry.${group.serverId}`}
-                    title={t('common.retry')}
-                    density={rail ? 'compact' : undefined}
-                    pressableStyle={rail ? collectionListStyles.row : undefined}
-                    showChevron={!rail}
-                    onPress={retry}
-                /> : null}
-                {homeOffline ? <Item
+                {homeOffline ? <SurfaceStateCard
                     testID={`settings.machinePools.unavailable.${group.serverId}`}
-                    pressableStyle={rail ? collectionListStyles.row : undefined}
+                    size="line"
+                    kind="unavailable"
                     title={t('machinePools.homeOffline')}
-                    density={rail ? 'compact' : undefined}
-                    mode="info"
                 /> : null}
-                {refreshFailed ? <Item
+                {refreshFailed ? <SurfaceStateCard
                     testID={`settings.machinePools.refreshFailed.${group.serverId}`}
-                    pressableStyle={rail ? collectionListStyles.row : undefined}
+                    size="line"
+                    kind="error"
                     title={t('machinePools.refreshFailed')}
-                    density={rail ? 'compact' : undefined}
-                    mode="info"
-                /> : null}
-                {refreshFailed ? <Item
-                    testID={`settings.machinePools.retry.${group.serverId}`}
-                    title={t('common.retry')}
-                    density={rail ? 'compact' : undefined}
-                    pressableStyle={rail ? collectionListStyles.row : undefined}
-                    showChevron={!rail}
-                    onPress={retry}
+                    accessibilitySemantics="alert"
+                    action={{ label: t('common.retry'), onPress: retry, testID: `settings.machinePools.retry.${group.serverId}` }}
                 /> : null}
             </>;
             const poolRows = rows.map(({ view, memberPreview: preview, identityDetail, accessibilityName }) => {
-                const availability = availabilityText(view);
+                const availability = describeMachinePoolAvailability(view.availability);
                 const rowTestId = machinePoolSettingsRowTestId(group.serverId, view.pool.id);
                 // A Home that is signed out or failed to refresh keeps its last known rows;
                 // the row says so instead of presenting a stale connection count as current.
@@ -163,12 +180,19 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 ].filter(Boolean).join(' · ');
                 const openable = featureEnabled && !homeOffline;
                 return <Item
+                    rowRole="catalogRow"
                     key={view.pool.id}
                     testID={rowTestId}
                     pressableRef={openable && !rail
                         ? navigateWithFocusReturn.targetRef(rowTestId)
                         : undefined}
                     title={view.pool.name}
+                    // A pool's mark is the one its draft carries, beside every other row's mark.
+                    icon={(
+                        <HappierCollectionListMark rowRole="catalogRow">
+                            <Icon name="stack" size={20} color={theme.colors.text.secondary} />
+                        </HappierCollectionListMark>
+                    )}
                     // The rail shows the members, or what keeps the pool from use, plus
                     // the identity that tells same-named pools apart (present only for duplicates).
                     subtitle={rail
@@ -176,7 +200,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                         : (preview || t('machinePools.noMembers'))}
                     // The identity suffix is what tells duplicates apart, so it may wrap rather than be clipped.
                     subtitleLines={rail && identityDetail ? 0 : undefined}
-                    detail={rail ? undefined : detail}
+                    // Private machines leave nothing to count: the subtitle already says so, alone on a phone too.
+                    detail={rail || view.access?.canViewMembers === false ? undefined : detail}
                     accessibilityLabel={[
                         accessibilityName,
                         preview,
@@ -192,8 +217,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 />;
             });
             const loadingRow = rows.length === 0 && featureEnabled && projection.status === 'loading'
-                ? <EmptyState layout="line" lineLoading title={t('common.loading')}
-                    />
+                ? <ItemLoadStateRows state={FIRST_READ} rows={1} lines={1} shape={rail ? 'list' : undefined}
+                    accessibilityLabel={t('machinePools.title')} />
                 : null;
             if (rail) {
                 // Adding goes through the rail's "+": a Home with nothing to list shows no heading.
@@ -201,7 +226,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 if (rows.length === 0 && !hasStatus) return null;
                 return (
                     <React.Fragment key={group.serverId}>
-                        <CollectionListGroupLabel title={title} count={rows.length > 0 ? rows.length : undefined} />
+                        {props.leading}
+                        <CollectionListGroupLabel first={props.leading !== undefined} title={title} count={rows.length > 0 ? rows.length : undefined} />
                         {statusRows}
                         {poolRows}
                         {loadingRow}

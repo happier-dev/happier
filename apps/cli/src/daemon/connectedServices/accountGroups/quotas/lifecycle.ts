@@ -16,7 +16,6 @@ import {
 } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import {
   mergePersistedMemberRuntimeState,
-  normalizeConnectedServiceAuthGroupPolicy,
 } from '../switching/buildConnectedServiceAuthGroupSwitchState';
 import type {
   ConnectedServiceAuthGroupAccountUsageView,
@@ -78,7 +77,6 @@ function readMemberRuntimeStates(input: Readonly<{
   changedGroupGeneration: number;
   snapshotsByProfileId: ReadonlyMap<string, ProviderAccountUsageSnapshotV1>;
   nowMs: number;
-  quotaFreshnessMs: number;
   allowUnconfirmedConfidence?: boolean;
 }>): Readonly<
   | { status: 'ready'; memberStatesByProfileId: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState> }
@@ -97,7 +95,6 @@ function readMemberRuntimeStates(input: Readonly<{
       expectedGroupGeneration: input.group.generation,
       observedGroupGeneration: input.changedGroupGeneration,
       nowMs: input.nowMs,
-      quotaFreshnessMs: input.quotaFreshnessMs,
       allowUnconfirmedConfidence: input.allowUnconfirmedConfidence,
     });
     if (!decision.ok) return { status: 'insufficient_evidence', decision };
@@ -129,7 +126,6 @@ export function evaluateConnectedServiceAuthGroupQuotaLifecycle(input: Readonly<
   snapshotsByProfileId: ReadonlyMap<string, ProviderAccountUsageSnapshotV1>;
   activeSessionIds: ReadonlyArray<string>;
   nowMs: number;
-  quotaFreshnessMs: number;
   allowUnconfirmedConfidence?: boolean;
 }>): ConnectedServiceAuthGroupQuotaLifecycleEvaluation {
   void input.changedProfileId;
@@ -142,17 +138,15 @@ export function evaluateConnectedServiceAuthGroupQuotaLifecycle(input: Readonly<
     changedGroupGeneration: input.changedGroupGeneration,
     snapshotsByProfileId: input.snapshotsByProfileId,
     nowMs: input.nowMs,
-    quotaFreshnessMs: input.quotaFreshnessMs,
     allowUnconfirmedConfidence: input.allowUnconfirmedConfidence,
   });
   if (evidence.status !== 'ready') return noEdge(input.previousState);
 
-  const policy = normalizeConnectedServiceAuthGroupPolicy(input.group.policy);
+  const policy = input.group.policy;
   if (policy.strategy === 'manual') return noEdge({ status: 'unblocked' });
 
   const selection = selectConnectedServiceAuthGroupCandidate({
     nowMs: input.nowMs,
-    quotaFreshnessMs: input.quotaFreshnessMs,
     activeProfileId: input.group.activeProfileId,
     policy,
     lastSwitchReason: input.group.lastSwitchReason,

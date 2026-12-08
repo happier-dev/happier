@@ -1,9 +1,10 @@
-import type { ExternalSessionCandidateThreadV1 } from '@happier-dev/protocol';
+import type { ExternalSessionCandidateThreadV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { t } from '@/text';
-import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatSessionPath, readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 
 type ExternalSessionIdentityTranslationKey =
     | 'sessionsList.storageExternalFilter'
@@ -82,6 +83,7 @@ export function resolveExternalSessionBrowseCandidateIdentityPresentation(
         title?: string;
         path: string | null;
         homeDir?: string | null;
+        firstActivityAtMs?: number;
         agentLabel?: string | null;
         machineLabel?: string | null;
         thread?: ExternalSessionCandidateThreadV1;
@@ -92,9 +94,17 @@ export function resolveExternalSessionBrowseCandidateIdentityPresentation(
     const pathLabel = input.path
         ? formatSessionPath(input.path, input.homeDir ?? undefined).trim() || null
         : null;
+    const firstActivityAtMs = input.firstActivityAtMs;
+    const fallbackTitle = !meaningfulTitle && firstActivityAtMs !== undefined && firstActivityAtMs > 0
+        ? joinIdentityLabels([
+            // The year only when it is not this one: a list of this year's sessions never repeats it (82B #12).
+            formatCalendarDate(firstActivityAtMs, getPreferredLanguage()),
+            input.path ? readSessionPathName(input.path) : null,
+        ])
+        : null;
     const identityLabel = joinDistinctIdentityLabels([input.agentLabel, input.machineLabel]);
     return {
-        title: meaningfulTitle ?? t('session.untitled'),
+        title: meaningfulTitle ?? fallbackTitle ?? t('session.untitled'),
         pathLabel,
         identityLabel,
         threadLabel,

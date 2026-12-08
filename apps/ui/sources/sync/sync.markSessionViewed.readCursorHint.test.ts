@@ -225,6 +225,24 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
         expect(storage.getState().sessions[sessionId]?.lastViewedSessionSeq).toBeUndefined();
     });
 
+    it('acknowledges read cursor advances on the active Home over its live socket, without re-reading the held credential or opening a socket', async () => {
+        // The desktop app read the stored credential (secure-storage IPC) and dialed a new socket on every
+        // turn the viewed Session advanced (P03-DESKTOP-MEMORY-3: 6 reads in a 40 s stream, no HTTP).
+        const sessionId = 'active-home-advances';
+        storage.getState().applySessions([createPlainSession({ sessionId })]);
+        const { sync } = await import('./sync');
+        const reads = boundary.credentialRequests.length;
+        const sockets = boundary.socketBoundaries.length;
+        for (const seq of [4, 5, 6]) {
+            storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, seq }]);
+            await sync.markSessionViewed(activeAddress(sessionId), { sessionSeq: seq });
+        }
+        expect(emitWithAckMock.mock.calls.filter(([event]) => event === 'update-read-cursor').map(([, payload]) => payload))
+            .toEqual([4, 5, 6].map(lastViewedSessionSeq => ({ sid: sessionId, lastViewedSessionSeq })));
+        expect(boundary.credentialRequests.length - reads).toBe(0);
+        expect(boundary.socketBoundaries.length - sockets).toBe(0);
+    });
+
     it('does not maintain a second read frontier in owner metadata', async () => {
         const sessionId = 'metadata-contraction';
         storage.getState().applySessions([createPlainSession({ sessionId })]);
@@ -311,6 +329,35 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
             resolveSnapshot(new Response('{}', { status: 404 }));
             await refresh.catch(() => undefined);
         }
+    });
+
+    it('acknowledges read cursor advances on a streaming Session without re-reading the Session list', async () => {
+        const { sync } = await import('./sync');
+        const sessionId = 'viewer-streaming';
+        const viewerAt = (lastViewedSessionSeq: number) => ({
+            latestFailureSeq: null,
+            readState: { state: 'tracking' as const, lastViewedSessionSeq, unreadSince: null },
+            relevance: { relevant: true, reasons: ['owned_by_me' as const] },
+            attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' as const },
+            follow: { follows: false as const, notificationLevel: null },
+            notification: { level: 'important' as const, source: 'owner' as const },
+        });
+        storage.getState().applySessions([{ ...createPlainSession({ sessionId }), viewer: viewerAt(3), lastViewedSessionSeq: 3 }]);
+        await sync.refreshSessions();
+        requestMock.mockClear();
+        // Settles whatever full Session list refresh an acknowledgement scheduled, without starting one.
+        const sessionsQueue = Reflect.get(sync, 'sessionsSync') as { awaitQueue(): Promise<unknown> };
+        // A viewer reading a streaming Session acknowledges each newly committed message.
+        for (let seq = 4; seq <= 9; seq += 1) {
+            emitReadCursorWithServerScopeMock.mockResolvedValueOnce({ result: 'success', lastViewedSessionSeq: seq, viewer: viewerAt(seq) });
+            await sync.markSessionViewed(activeAddress(sessionId), { sessionSeq: seq });
+            await sessionsQueue.awaitQueue();
+        }
+        expect(storage.getState().sessions[sessionId]?.viewer).toEqual(viewerAt(9));
+        expect(storage.getState().sessions[sessionId]?.lastViewedSessionSeq).toBe(9);
+        const listReads = requestMock.mock.calls.map(([path]) => String(path))
+            .filter((path) => path === '/v2/sessions' || path === '/v2/sessions/query' || path === '/v2/session-organization');
+        expect(listReads).toEqual([]);
     });
 
     it('does not apply an old Account acknowledgement to a replacement Account session', async () => {

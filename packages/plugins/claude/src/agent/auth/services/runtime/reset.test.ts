@@ -54,6 +54,23 @@ describe('parseClaudeUsageLimitReset', () => {
     }
   });
 
+  it('resolves a yearless dated reset to its nearest occurrence across the year boundary', () => {
+    const nowMs = Date.UTC(2026, 11, 31, 23, 0);
+    expect(parseClaudeUsageLimitReset({
+      nowMs,
+      body: { result: "You've hit your limit · resets Jan 1 at 1am (UTC)" },
+    })).toEqual({
+      retryAfterMs: 2 * 60 * 60 * 1000,
+      resetAtMs: Date.UTC(2027, 0, 1, 1, 0),
+    });
+    // A dated reset that elapsed minutes ago stays in the current year.
+    const justAfterMs = Date.UTC(2026, 10, 28, 17, 5);
+    expect(parseClaudeUsageLimitReset({
+      nowMs: justAfterMs,
+      body: { result: "You've hit your limit · resets Nov 28 at 5pm (UTC)" },
+    }).resetAtMs).toBe(Date.UTC(2026, 10, 28, 17, 0));
+  });
+
   it('rejects a delay when its reset timestamp cannot be represented safely', () => {
     expect(parseClaudeUsageLimitReset({
       nowMs: Number.MAX_SAFE_INTEGER - 500,

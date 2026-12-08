@@ -84,8 +84,8 @@ export function ServerScopedMachineSelector<
     TMachine extends ServerScopedMachinePresentation = ServerScopedMachine,
 >(props: ServerScopedMachineSelectorProps<TMachine>) {
     const { theme } = useUnistyles();
-    useMachineReachabilityRevision();
     const bindings = useServerCredentialAccountScopeBindings(props.groups.map(group => group.serverId));
+    useMachineReachabilityRevision(true, [...bindings.values()].map(binding => binding.scope));
     const optionTestIdPrefix = props.testIdPrefix ? `${props.testIdPrefix}-option` : undefined;
     const readinessTestIdPrefix = props.testIdPrefix ? `${props.testIdPrefix}-readiness` : undefined;
 

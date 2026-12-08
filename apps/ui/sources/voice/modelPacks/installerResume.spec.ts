@@ -3,12 +3,12 @@ import { getModelPackInstallSummary, removeModelPack } from '@/voice/modelPacks/
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ModelPackManifest } from '@happier-dev/protocol';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import {
   deriveModelPackStagingPlan,
   installModelPackWithHost,
   MODEL_PACK_PROMOTION_INTENT_MAX_BYTES,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import { createExpoModelPackInstallerHost, reconcileExpoModelPackPromotion } from '@/voice/modelPacks/installer/host.native';
 import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';

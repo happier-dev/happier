@@ -73,8 +73,8 @@ async function createAccount(homeRole: "owner" | "member") {
         data: { publicKey: `managed-provider-route-${sequence}`, encryptionMode: "plain", homeRole },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
-    const automationToken = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    const automationToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "terminal",
         authority: "account_automation",
     });
@@ -592,7 +592,7 @@ describe("Home managed identity-provider routes", () => {
         // credential has not supplied qualifying evidence for the Team policy.
         expect(unqualifiedList.statusCode).toBe(403);
         expect(unqualifiedList.json()).toEqual({ error: "team_authentication_required" });
-        const qualifiedAutomationToken = await auth.createToken(owner.id, undefined, {
+        const qualifiedAutomationToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
             authenticationEvidence: [{

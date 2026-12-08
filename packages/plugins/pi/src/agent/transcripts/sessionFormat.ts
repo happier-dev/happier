@@ -57,7 +57,7 @@ function readPiV3Header(record: unknown): PiV3SessionHeader | null {
   };
 }
 
-function readTreeEntry(record: unknown): PiV3SessionTreeEntry | null {
+export function readPiV3TreeEntry(record: unknown): PiV3SessionTreeEntry | null {
   if (!isRecord(record)) return null;
   const type = readString(record.type) ?? '';
   const id = readString(record.id);
@@ -81,7 +81,7 @@ function readTreeEntry(record: unknown): PiV3SessionTreeEntry | null {
  * this tree and are represented by source offset in the external projection.
  */
 export function isPiV3SessionFileRecord(record: unknown): boolean {
-  return readPiV3Header(record) !== null || readTreeEntry(record) !== null;
+  return readPiV3Header(record) !== null || readPiV3TreeEntry(record) !== null;
 }
 
 /**
@@ -94,7 +94,7 @@ export function foldPiV3SessionTree(
 ): PiV3SessionTreeFold {
   const header = records.map(readPiV3Header).find((candidate) => candidate !== null) ?? null;
   const entries = records.flatMap((record) => {
-    const entry = readTreeEntry(record);
+    const entry = readPiV3TreeEntry(record);
     return entry ? [entry] : [];
   });
   const byId = new Map<string, PiV3SessionTreeEntry>();

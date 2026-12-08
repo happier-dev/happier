@@ -4,7 +4,7 @@ import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHel
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -20,17 +20,24 @@ import type { NewSessionAutomationDraft } from '@/sync/domains/automations/autom
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { normalizeSessionAuthoringConnectedServices } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
 import {
-    buildBackendTargetKey,
-    buildBackendTargetKeyV2,
-    buildQualifiedPluginContributionKey,
+    buildBackendTargetKey} from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import {
+    buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import {
+    buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import {
     buildMentionRefForKindV1,
-    MENTION_KIND_V1,
-    SessionModelSelectionV1Schema,
+    MENTION_KIND_V1} from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import {
+    SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
+import {
     SessionSpawnNewInputV2Schema,
-    type SessionCapabilitySelectionV1,
-    type SessionSpawnNewInputV2,
+    type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import {
+    type SessionCapabilitySelectionV1} from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import {
     type SessionSpawnNewResultV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
@@ -47,7 +54,6 @@ import {
     ProfileRowReadResponseV1Schema, type ProfileRecordV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome } from './newSessionScreenModelTestHelpers';
 
@@ -183,6 +189,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     let scopeStorage: (typeof import('@/sync/domains/state/storageStore'))['storage'];
     const modalAlertSpy = vi.fn((..._args: unknown[]) => {});
     const modalConfirmSpy = vi.fn(async () => false);
+    let poolResolveMachineId: string | null = null;
+    const poolResolveRequests: unknown[] = [];
     const captureSessionSpawnNewRequest = (request: SessionSpawnNewRpcRequest): void => {
         sessionSpawnNewRpcRequest.value = request;
         captured.value = request.payload;
@@ -238,7 +246,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         if (artifactResponse) return await artifactResponse;
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse();
-            return Response.json({ ...features, capabilities: { ...features.capabilities,
+            return Response.json({ ...features, features: { ...features.features,
+                machines: { ...features.features.machines, pools: { enabled: true } } }, capabilities: { ...features.capabilities,
                 serverIdentity: { serverIdentityId: null } } });
         }
         if (path === '/v1/account/profile') return Response.json({ id: accountId });
@@ -258,7 +267,7 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         if ((path === '/v2/sessions' || path === '/v2/sessions/active') && method === 'GET') {
-            return Response.json(V2SessionListResponseSchema.parse({
+            return Response.json(createSessionListSourceFixture({
                 sessions: [...createdSessions.values()], nextCursor: null, hasNext: false,
             }));
         }
@@ -275,6 +284,13 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         }
         if (path === '/v1/machines/read-batch' && method === 'POST') {
             return createMachineReadBatchResponseFixture(init?.body, id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId }) : null);
+        }
+        if (path === '/v1/machines/pools/resolve' && method === 'POST' && poolResolveMachineId) {
+            const body = input instanceof Request ? await input.clone().text() : String(init?.body);
+            const request = JSON.parse(body) as Readonly<{ poolId: string }>;
+            poolResolveRequests.push(request);
+            return Response.json({ kind: 'resolved', poolId: request.poolId,
+                machineId: poolResolveMachineId, priorityTier: 0, repositoryLocality: 'matched' });
         }
         if (url.endsWith('/v1/machines/m1')) {
             return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId }) });
@@ -521,6 +537,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             captured.value = null;
             spawnActions.length = 0;
             sessionSpawnNewRpcRequest.value = null;
+            poolResolveMachineId = null;
+            poolResolveRequests.length = 0;
             lastCreatedAutomation = null;
             automationWriteRequests.length = 0;
             sessionSpawnNewRpcSpy.mockReset().mockImplementation(defaultSpawn);
@@ -590,6 +608,9 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             }),
         ),
         spawnActions,
+        fetchSpy,
+        poolResolveRequests,
+        setPoolResolveMachineId(machineId: string) { poolResolveMachineId = machineId; },
         storage: scopeStorage,
         setLocalSearchParams(nextParams: Record<string, string | string[] | undefined>) {
             routerSearchParamsState.value = { ...nextParams };
@@ -699,7 +720,7 @@ describe('useCreateNewSession permission seeding', () => {
         }
     });
 
-    it('passes a canonical permission mode and timestamp into the strict Action request', async () => {
+    it.each([true, false])('passes continuation intent and canonical permissions into the strict Action request (%s)', async continuation => {
         const { useCreateNewSession, captured, modalAlertSpy } = await setupUseCreateNewSessionHarness();
 
         let handleCreateSession: null | (() => Promise<void>) = null;
@@ -726,10 +747,13 @@ describe('useCreateNewSession permission seeding', () => {
                 profileMap: new Map(),
                 recentMachinePaths: [],
                 agentType: 'codex',
+                backendTarget: { kind: 'backend', backendId: 'codex' },
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
                 promptStore: createNewSessionPromptStore(''),
                 resumeSessionId: '',
+                sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'parent', forkPoint: { type: 'latest' } },
+                continuationSourceSessionId: continuation ? 'parent' : null,
                 agentNewSessionOptions: null,
                 machineEnvPresence,
                 secrets: [],
@@ -747,12 +771,26 @@ describe('useCreateNewSession permission seeding', () => {
 
         await renderScreen(React.createElement(Test));
 
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const writes = vi.spyOn(getPersistenceStorage(), 'set');
+
         await act(async () => {
             await handleCreateSession?.();
         });
 
         expect(captured.value, JSON.stringify(modalAlertSpy.mock.calls)).not.toBeNull();
+        expect(writes.mock.calls.map(([key]) => key).filter(key => key === 'settings' || key.startsWith('account-settings:'))).toEqual([]);
+        const { renderHook } = await import('@/dev/testkit');
+        const { useNewSessionBackendTargetState } = await import('./screenModel/useNewSessionBackendTargetState');
+        const next = await renderHook(() => useNewSessionBackendTargetState({ entries: [], projectionPhase: 'ready' }));
+        const { resolveBackendTargetKeyV2 } = await import('@/agents/backendCatalog/backendTargetKeyV2');
+        expect(resolveBackendTargetKeyV2(next.getCurrent().backendTarget)).toBe(
+            buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }),
+        );
+        await next.unmount();
         expect(captured.value?.permissionMode).toBe('safe-yolo');
+        expect(captured.value?.sourceContext).toEqual({ v: 1, kind: 'session_replay', sourceSessionId: 'parent',
+            forkPoint: { type: 'latest' }, ...(continuation ? { continuation: true } : {}) });
         expect(typeof captured.value?.configuration?.permissionIntent.updatedAtMs).toBe('number');
         expect(Number.isFinite(captured.value?.configuration?.permissionIntent.updatedAtMs)).toBe(true);
         expect((captured.value?.configuration?.permissionIntent.updatedAtMs ?? 0)).toBeGreaterThan(0);
@@ -1140,6 +1178,65 @@ describe('useCreateNewSession permission seeding', () => {
         }
     });
 
+    it.each(['m1', 'm2'] as const)('uses repository Pool resolution without mixing Machine facts (%s)', async resolvedMachineId => {
+        const { useCreateNewSession, captured, setPoolResolveMachineId, poolResolveRequests, sessionSpawnNewRpcSpy, modalAlertSpy, fetchSpy } = await setupUseCreateNewSessionHarness();
+        const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
+        const selectedMachine = createMachineFixture({ id: 'm1' });
+        const onResolvedPoolMachine = vi.fn();
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
+            displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/web', defaultBranch: 'main' }, protocol: 'https' as const };
+        const authoringDraft = buildNewSessionAuthoringDraft({
+            executionTarget: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                selectionOrigin: { kind: 'machine_pool', poolId } },
+            sessionPlacement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                projectFiles: { kind: 'git_clone', source, branch: 'main' } },
+            directory: '/tmp', checkoutCreationDraft: null, organizationPlacement: { folderId: null, tagIds: [] },
+            prompt: 'hello', displayText: 'hello',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            transcriptStorage: null, profileId: null, environmentVariables: null, resumeSessionId: null,
+            permissionMode: 'default', permissionModeUpdatedAt: null, capabilitySelection: null,
+            connectedServices: null, terminal: null, windowsRemoteSessionLaunchMode: null,
+            windowsRemoteSessionConsole: null, acpSessionModeId: null, sessionConfigOptionOverrides: null, automation: null,
+        });
+        setPoolResolveMachineId(resolvedMachineId);
+        let send: (() => Promise<void>) | null = null;
+        function Test() {
+            const hook = useCreateNewSession({
+                launchIntentSignature: 'pool-repository-change', router: { push: vi.fn(), replace: vi.fn() },
+                selectedMachineId: 'm1', selectedPath: '/tmp', selectedMachine,
+                setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(), useProfiles: false,
+                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                agentType: 'codex', permissionMode: 'default', modelMode: 'default',
+                promptStore: createNewSessionPromptStore('hello'), resumeSessionId: '', agentNewSessionOptions: null,
+                machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+                secrets: [], secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+                sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: null,
+                targetServerId: 'server-a', allowedTargetServerIds: ['server-a'], authoringDraft,
+                draftId: 'draft-pool-repo', onResolvedPoolMachine,
+            });
+            send = hook.handleCreateSession as () => Promise<void>;
+            return React.createElement('View');
+        }
+        await renderScreen(React.createElement(Test));
+        await act(async () => { await send?.(); });
+        expect(poolResolveRequests, JSON.stringify({ alerts: modalAlertSpy.mock.calls,
+            paths: fetchSpy.mock.calls.map(([url]) => String(url instanceof Request ? url.url : url)) })).toEqual([expect.objectContaining({
+            poolId, repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/web' },
+        })]);
+        if (resolvedMachineId === 'm2') {
+            expect(onResolvedPoolMachine).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-a', poolId, machineId: 'm2' });
+            expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+            expect(captured.value).toBeNull();
+        } else {
+            expect(onResolvedPoolMachine).not.toHaveBeenCalled();
+            expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+            expect(captured.value).toMatchObject({ executionTarget: { serverId: 'server-a', machineId: 'm1' },
+                sessionPlacement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                    projectFiles: { kind: 'git_clone', source, branch: 'main' } } });
+        }
+    });
+
     it.each(['/h.runs', '/pet'])('runs %s for the created session without sending the slash text as the first message', async (command) => {
         const {
             useCreateNewSession,
@@ -1189,6 +1286,8 @@ describe('useCreateNewSession permission seeding', () => {
                 selectedMachineCapabilities: null,
                 targetServerId: 'server-a',
                 allowedTargetServerIds: ['server-a'],
+                // The Runs feature decision reaches the launcher as this flag, not through settings.
+                executionRunsEnabled: true,
             });
 
             handleCreateSession = hook.handleCreateSession as () => Promise<void>;
@@ -1350,8 +1449,15 @@ describe('useCreateNewSession permission seeding', () => {
         });
     });
 
-    it('passes transcriptStorage through to the strict Action request when requested', async () => {
-        const { useCreateNewSession, captured } = await setupUseCreateNewSessionHarness();
+    // The hook accepts every `BackendTargetRefV2Input`, including the string key form; reading
+    // the consent definition id must not assume an object target.
+    it.each([
+        ['the default object target', undefined],
+        ['a string backend target key', 'backend:claude'],
+    ] as const)('passes transcriptStorage and vendor-recipe consent through the strict Action request (%s)', async (_label, spawnBackendTarget) => {
+        const { useCreateNewSession, captured, modalConfirmSpy } = await setupUseCreateNewSessionHarness();
+        // Claude installs through its vendor's recipe: Create asks once before an Agent the Machine lacks.
+        modalConfirmSpy.mockResolvedValueOnce(true);
 
         let handleCreateSession: null | (() => Promise<void>) = null;
         const settings = { experiments: false } as unknown as Settings;
@@ -1391,6 +1497,7 @@ describe('useCreateNewSession permission seeding', () => {
                 selectedMachineCapabilities: null,
                 targetServerId: undefined,
                 allowedTargetServerIds: ['server-a'],
+                ...(spawnBackendTarget ? { spawnBackendTarget } : {}),
             } as any);
 
             handleCreateSession = hook.handleCreateSession as () => Promise<void>;
@@ -1404,6 +1511,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         expect(captured.value?.transcriptStorage).toBe('direct');
+        expect(captured.value?.agentInstallConsent).toEqual({ vendorRecipe: true });
     });
 
     it('routes spawn to the target server without switching global active server', async () => {
@@ -1529,7 +1637,8 @@ describe('useCreateNewSession permission seeding', () => {
             await handleCreateSession?.();
         });
 
-        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'newSession.failedToStart');
+        // The launch dialog passes its optional buttons through; `undefined` keeps the default OK.
+        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'newSession.failedToStart', undefined);
         expect(captured.value).toBeNull();
     });
 
@@ -2146,7 +2255,7 @@ describe('useCreateNewSession permission seeding', () => {
             await handleCreateSession?.();
         });
 
-        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'newSession.aiBackendNotCompatibleWithSelectedProfile');
+        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'newSession.aiBackendNotCompatibleWithSelectedProfile', undefined);
         expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
         expect(syncSendMessageSpy).not.toHaveBeenCalled();
     });

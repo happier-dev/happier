@@ -1,10 +1,13 @@
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import type { HappierCollectionLayoutMode } from '../collection/collectionLayout.js';
 
+/** What only the owner sees on their own page: a block or figure visitors don't see stays in place, quieted. */
+export const HAPPIER_PUBLIC_PROFILE_OWNER_METRICS = Object.freeze({ quietedOpacity: 0.45 });
+
 /** Shared profile band geometry (lab `pphero`) for measured hosts and cold raster adapters. */
 export const HAPPIER_PUBLIC_PROFILE_HERO_METRICS = Object.freeze({
   bandHeightPx: Object.freeze({ wide: 420, phone: 300 }),
-  avatarPx: Object.freeze({ wide: 84, phone: 64 }),
+  avatarPx: Object.freeze({ wide: 84, phone: 64, paused: 40 }),
   /** Paint at 1× and 2×; the selected edition covers the reserved band. */
   rasterWidthPx: Object.freeze({ wide: 1440, phone: 390 }),
   /** Existing owner-preview recomposition threshold. */
@@ -44,6 +47,9 @@ export function resolveHappierRowTitleMetaPlacement(input: Readonly<{
   return titleNeeds + HAPPIER_ROW_TITLE_META_GAP_PX + input.metaNaturalWidthPx <= input.rowContentWidthPx ? 'inline' : 'beneath';
 }
 
+const SHEET_INSET_PX = 16;
+const HEADING_OPTICAL_INSET_PX = 4;
+
 /**
  * Geometry of the configuration-page anatomy, for Happier core and plugin pages.
  *
@@ -68,14 +74,25 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   cardPaddingPx: 16,
   /** Between cards or tiles in a grid. */
   cardGapPx: 12,
+  /** Shared plugin card anatomy: the internal rhythm used by cards, rows, headers and action groups. */
+  cardContentGapPx: 8,
+  cardSectionGapPx: 10,
+  /** A card's corner: the `xl` step of the one radius base, as a sheet's. */
+  cardRadiusPx: HAPPIER_RADIUS_V1.xl,
+  rowContentGapPx: 8,
+  rowCompactGapPx: 6,
+  rowInsetPx: 10,
+  headerGapPx: 8,
+  actionGapPx: 8,
+  actionCompactGapPx: 4,
   /** A long reading block inside a sheet (a skill's instructions) shows this much before "Show all". */
   readingClipHeightPx: 420,
   /** Settings lab .page/.detail: 80px; work-document lab: 60px. Pages use the settings measure. */
   pagePaddingBottomPx: 80,
   /**
    * The band a column opens with on a desktop: the session header and a side pane's header, read
-   * through `calculateHeaderHeight`. Unified-work lab `.uw-phd` and app-surfaces `.am-pin` (56); the
-   * app-surfaces main header `.am-head` (52) is a page title strip, not this band.
+   * through `calculateHeaderHeight` (unified-work lab `.uw-phd`, app-surfaces `.am-pin`). Every title in
+   * the shell centres on the middle of this band (`resolveHappierTitleRowInsetPx`).
    */
   paneHeaderHeightPx: 56,
   /** An iPhone's band (app-surfaces `.phone .am-phn`), the native navigation bar's height. */
@@ -83,20 +100,28 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   controlHeightPx: 32,
   /** The dense control inside a row, card or detail header (settings lab `.btn.sm`): a small button draws this tall. */
   smallControlHeightPx: 28,
-  /**
-   * A Collection toolbar's row: the inline find capsule (the search field that leads it) is its tallest control,
-   * and the host's loading identity for a toolbar page holds the same height so the title does not move.
-   */
+  /** The inline Find capsule, which includes its match controls. */
   collectionToolbarHeightPx: 36,
   /**
    * From the column's edge to a sheet's edge. On every platform Happier's
    * grouped list container padding plus its card margin sum to this.
    */
-  sheetInsetPx: 16,
+  sheetInsetPx: SHEET_INSET_PX,
+  /**
+   * A page beside a collection's list keeps this much between the list's edge and its column, so a page wider
+   * than its pane (a `wide` home or account page in a settings detail at 1440) does not hug the list. Store lab
+   * `t-providers` stands its sheets 40 px from the divider: this plus `sheetInsetPx`. A column narrower than the
+   * pane is centred as before and lands where it did.
+   */
+  detailSideInsetPx: 24,
   /** Added to the sheet inset so a heading sits just inside the sheet edge, not flush with it. */
-  headingOpticalInsetPx: 2,
-  /** From the column's edge to the page title, its purpose line and every section title. */
-  pageTextInsetPx: 18,
+  headingOpticalInsetPx: HEADING_OPTICAL_INSET_PX,
+  /**
+   * From the column's edge to the page title, its purpose line and every section title: the sheet inset plus the
+   * heading's optical inset. It is also a navigation column's text edge (`HAPPIER_COLLECTION_LIST_METRICS.contentInset`),
+   * so the sidebar and the page beside it start their text the same distance from their edges (owner, 2026-12-01).
+   */
+  pageTextInsetPx: SHEET_INSET_PX + HEADING_OPTICAL_INSET_PX,
   pageHeaderPaddingTopPx: 32,
   /** The header's top padding when navigation chrome (a native header) already shows the title. */
   pageHeaderUnderChromePaddingTopPx: 12,
@@ -108,15 +133,32 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    * lines content up under the title (a document's chips and steps) reads the title's edge from it.
    */
   pageHeaderColumnGapPx: 14,
+  /** A page header's leading mark → its title block: close enough that mark, title and purpose read as one unit. */
+  pageHeaderMarkGapPx: 10,
   /**
    * A page header's leading mark: a square slot with one stable footprint for the thing the page is
    * about, and the glyph drawn inside it. Core's identity header and a plugin's own header both use it,
    * so the title never moves when a loading page swaps one for the other.
    */
-  pageHeaderMarkSlotPx: 44,
+  pageHeaderMarkSlotPx: 40,
   pageHeaderMarkGlyphPx: 28,
+  /** Above and below a page's tab bar: it belongs to neither the header above it nor the content below it. */
+  pageTabsGapPx: 12,
   sectionGapPx: 28,
   sectionHeaderGapPx: 10,
+  /**
+   * A section heading inside a column (a side pane's sections, a list's group headings, a sidebar
+   * section label): this much above the heading and this much below it, before its description or
+   * first row. The one heading rhythm for every column that stacks headed groups (owner, 2026-12-01).
+   */
+  sectionHeadingGapAbovePx: 16,
+  sectionHeadingGapBelowPx: 4,
+  /**
+   * Above and below the plain hairline that parts a record or create page's self-naming groups
+   * (`HappierSectionRule`): the same room on both sides, `phone` on a compact viewport (coherence lab
+   * r3d `.sep3d`, owner-approved 2026-12-03).
+   */
+  sectionRuleGapPx: Object.freeze({ wide: 32, phone: 24 }),
   /** Sheets are cards: the `xl` step of the one radius base. */
   sheetRadiusPx: HAPPIER_RADIUS_V1.xl,
   rowPaddingHorizontalPx: 16,
@@ -131,14 +173,28 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   rowPaddingVerticalPx: 14,
   rowMinHeightPx: 52,
   /**
-   * A page row's leading column: one icon size in a fixed column, so the titles
-   * of a section line up whether a row carries a glyph, an identity mark (which
-   * may grow the column) or nothing. The glyph fills the column: beside a title
-   * and its description an 18px glyph read as undersized.
+   * A browse row: a record in a collection that indexes entities on the page (Services, Machines, Checks) keeps
+   * the row's 52 floor but sits on s8, denser than a sheet's preference row (pfc-system `sy-row`/`sy-tr`,
+   * approved pfc-redesign round 4 and monitoring-1115: a two-line record row is 54, not 66).
    */
-  rowIconGlyphPx: 20,
-  rowLeadingColumnPx: 20,
-  rowLeadingGapPx: 12,
+  browseRowPaddingVerticalPx: 8,
+  /**
+   * A page row's leading column: one icon size in a fixed column, so the titles
+   * of every sheet start on one edge (phone: 68) whether a row carries a glyph,
+   * an identity mark or nothing. The glyph fills the column: beside a title and
+   * its description an 18px glyph read as undersized, and a 20 glyph 12 from the
+   * text still read small and cramped on the phone (owner, 2026-11-10; lab
+   * `settings-row-icon-1110` B over 20/12, 24/14 and 24/16).
+   */
+  rowIconGlyphPx: 22,
+  rowLeadingColumnPx: 22,
+  rowLeadingGapPx: 14,
+  /**
+   * An identity mark in a page row's leading column (a person's or Team's avatar, an Agent or role mark):
+   * centred on the glyph axis, 1 past the column on each side, so it never moves the title edge and keeps
+   * 13 to the title (phone-system lab, PHONE-GEOMETRY-1110).
+   */
+  rowIdentityMarkPx: 24,
   /**
    * A row whose leading element is a picture of the thing itself (a window's or a screen's thumbnail,
    * a file's preview) rather than a glyph: a landscape box, so the picture reads at a glance. Computer
@@ -163,8 +219,27 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    * `CollectionToolbar` folds into its two calm rows instead of wrapping control by control — a list narrowed
    * beside a details pane, a small window, a phone. It is the least fold width: a page whose real controls need more
    * (a long freshness, Run on) reports its wrapped row and `Collection` folds at that measured width instead.
+   * Bounded by the two widths it separates: a list narrowed beside a details pane at 1440 (about 780) folds, and
+   * a page beside the open Projects column (about 1030; lab a2 draws its one row at about 930) keeps its row.
    */
-  toolbarFoldBelowWidthPx: 1080,
+  toolbarFoldBelowWidthPx: 900,
+  /**
+   * The narrowest a Collection toolbar's search gives way to and still reads (lab a2 draws the wide row's field at
+   * about this width), at 100% text. The wide row folds before its field gets narrower; folded, the page's name takes
+   * its own line rather than leave the field less than this beside it.
+   */
+  toolbarSearchMinWidthPx: 220,
+  /**
+   * Between the pieces of a Collection's header: its toolbar, a banner the page puts under it (Actions' "A deployment
+   * is waiting for you"), a stale-data line. Lab a2 `.fc-banner` stands 16 below the toolbar.
+   */
+  collectionHeaderGapPx: 16,
+  /**
+   * From a count or filter line standing right above a page's table to the table's sheet: the table stays with what
+   * counts and narrows it (lab storage-view-1119 `.sv-cnt`, s12; LAYOUT-ACCEPT-1120). Under the page's purpose line the
+   * sheet is the page's first group and keeps `sectionGapPx` instead (Collection `sheetAfter`).
+   */
+  collectionLineSheetGapPx: 12,
   /**
    * The narrowest a section title and description may get beside the section's
    * action (the label column above). By default, a compact action ("Cancel", "Add")
@@ -192,14 +267,22 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
  * The list column of a settings collection beside its detail, by role instead of one number per page,
  * so every collection's rail is the same width unless its rows need more room. `standard` is the
  * one-line row (a name, a glyph and a quiet fact); `detailed` is for rows that carry a description or
- * a facts line of their own. Host-internal: no plugin draws a settings collection's rail.
+ * a facts line of their own; `compact` is a short list of names beside a detail that needs the room (a Project's
+ * Environments: production, staging). Host-internal: no plugin draws a settings collection's rail.
  */
 export const HAPPIER_COLLECTION_RAIL_WIDTH_PX = Object.freeze({
+  compact: 232,
   standard: 272,
   detailed: 320,
 } as const);
 
 export type HappierCollectionRailWidth = keyof typeof HAPPIER_COLLECTION_RAIL_WIDTH_PX;
+
+/**
+ * The shell column's width until the person drags it (calm-shell lab: the column beside the rail is 320). Its own value,
+ * not a settings rail's: the column holds every destination's list, not one collection beside its detail.
+ */
+export const HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX = 320;
 
 export type HappierPageBackPlacement = 'gutter' | 'above-title';
 
@@ -242,12 +325,10 @@ export function resolveHappierPageBackMeasuringLine(input: Readonly<{
 
 /**
  * Whether a section's action drops beneath its title and description. Inline
- * and adaptive actions preserve `sectionTextMinWidthPx`; adaptive actions also
- * follow the existing narrow page-control rule. Until the action is measured it
- * follows that rule too, so the first measured paint is never squeezed. A
- * `trailing` action (a quiet icon cluster) never drops. On a narrow (phone)
- * header a labelled action beside a description drops too: next to wrapped
- * explanation lines it reads as part of the text, not the section's action.
+ * and adaptive actions on title-only sections preserve `sectionTextMinWidthPx`.
+ * A section with a description uses the column's narrow-page rule from the start,
+ * keeping the explanation at full width on a phone. An explicit `trailing` icon
+ * action always stays on the title line.
  */
 export function isHappierSectionActionStacked(input: Readonly<{
   headerWidthPx: number | null;
@@ -265,7 +346,11 @@ export function isHappierSectionActionStacked(input: Readonly<{
   // A trailing icon cluster needs no text column of its own: the title beside it shrinks instead.
   if (input.actionLayout === 'trailing') return false;
   if (typeof headerWidthPx !== 'number' || !Number.isFinite(headerWidthPx) || headerWidthPx <= 0) return false;
-  if ((input.actionLayout === 'adaptive' || input.hasDescription === true) && isHappierPageRowNarrow(headerWidthPx)) return true;
+  if (input.hasDescription === true) return isHappierPageRowNarrow(headerWidthPx);
+  // A lone icon control (a "+", an ⓘ) is no wider than one control's square: like a trailing cluster it
+  // keeps its place at the title line's end, where a labelled action would sit against wrapped lines.
+  if (typeof actionWidthPx === 'number' && actionWidthPx > 0 && actionWidthPx <= HAPPIER_PAGE_METRICS.controlHeightPx) return false;
+  if (input.actionLayout === 'adaptive' && isHappierPageRowNarrow(headerWidthPx)) return true;
   if (typeof actionWidthPx !== 'number' || !Number.isFinite(actionWidthPx) || actionWidthPx <= 0) {
     return isHappierPageRowNarrow(headerWidthPx);
   }
@@ -273,7 +358,7 @@ export function isHappierSectionActionStacked(input: Readonly<{
   if (roomBesideActionPx >= HAPPIER_PAGE_METRICS.sectionTextMinWidthPx) return false;
   // A title that already fills the room beside the action is wrapping there: it keeps the rule above.
   const titleWidthPx = input.titleWidthPx;
-  return !(input.hasDescription !== true && typeof titleWidthPx === 'number' && titleWidthPx > 0
+  return !(typeof titleWidthPx === 'number' && titleWidthPx > 0
     && titleWidthPx < roomBesideActionPx - 0.5);
 }
 
@@ -318,17 +403,22 @@ export const HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE = 0.5;
  *
  * Either moves beneath when it is wider than its share of a wide row. Unmeasured, a control stays inline,
  * because only the inline position reports its natural width.
+ *
+ * A row with a body (content under its title, such as a change's diff) gives that body the row on a narrow row:
+ * its operation moves beneath, since the label column test cannot see the body it would squeeze.
  */
 export function isHappierPageRowAccessoryStacked(input: Readonly<{
   kind: 'operation' | 'adaptive';
   rowWidthPx: number | null;
   accessoryWidthPx: number | null;
   menuRow?: boolean;
+  body?: boolean;
 }>): boolean {
   const { rowWidthPx, accessoryWidthPx } = input;
   const measured = rowWidthPx !== null && accessoryWidthPx !== null;
   const overflows = measured && accessoryWidthPx > rowWidthPx * HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE;
   if (input.kind === 'operation') {
+    if (input.body === true && isHappierPageRowNarrow(rowWidthPx)) return true;
     return overflows || (measured
       && rowWidthPx - accessoryWidthPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx < HAPPIER_PAGE_METRICS.sectionTextMinWidthPx);
   }

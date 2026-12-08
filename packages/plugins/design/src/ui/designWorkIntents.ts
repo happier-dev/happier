@@ -1,0 +1,255 @@
+import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
+
+import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
+import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import type { DesignMarkupStroke } from './editor/designEditorParts.js';
+
+/**
+ * Add Dark mode: one `dark` mode whose tokens start from the light (or first) mode's values, so every colour token has
+ * a Dark value to edit. `null` when the Work already has a Dark mode.
+ */
+export function designThemeModesWithDark(
+  work: Pick<DesignWorkV1, 'themeModes'>,
+): DesignWorkV1['themeModes'] | null {
+  const modes = work.themeModes;
+  if (modes.some((mode) => mode.kind === 'dark')) return null;
+  const base = modes.find((mode) => mode.kind === 'light') ?? modes[0];
+  let id = 'dark';
+  for (let suffix = 2; modes.some((mode) => mode.id === id); suffix++)
+    id = `dark-${suffix}`;
+  return [
+    ...modes,
+    { id, name: 'Dark', kind: 'dark', tokens: { ...base?.tokens } },
+  ];
+}
+
+/** A Work size row for the Work menu's Formats: the social presets, then the Work's own sizes. */
+export type DesignFormatRow = Readonly<{
+  id: string; name: string; width: number; height: number;
+  on: boolean;
+  /** On, and a frame is drawn in it (or it is the last size): it stays. */
+  kept: boolean;
+  /** One of the Work's own sizes rather than a preset: it can be renamed, resized and deleted. */
+  custom: boolean;
+}>;
+
+/** One `viewports/update` change, decided against the Work as the write queue holds it. */
+export type DesignViewportsChange = (work: Pick<DesignWorkV1, 'viewports' | 'frames'>) => DesignWorkV1['viewports'] | null;
+
+/** A size the person typed: a name and whole-pixel width and height. `null` when any part is missing. */
+export type DesignViewportSize = Readonly<{ name: string; width: number; height: number }>;
+function validSize({ name, width, height }: DesignViewportSize) {
+  const trimmed = name.trim();
+  return trimmed && Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0
+    ? { name: trimmed, width, height } : null;
+}
+
+/** Add a custom size (`viewports/update`); `null` for an incomplete size. */
+export function designAddedViewport(size: DesignViewportSize): DesignViewportsChange {
+  return (work) => {
+    const valid = validSize(size);
+    if (!valid) return null;
+    let id = `vp-${valid.width}x${valid.height}`;
+    for (let n = 2; work.viewports.some((viewport) => viewport.id === id); n++) id = `vp-${valid.width}x${valid.height}-${n}`;
+    return [...work.viewports, { id, ...valid }];
+  };
+}
+
+/** Rename or resize one of the Work's own sizes; frames drawn in it follow the new size. `null` when nothing changes. */
+export function designEditedViewport(id: string, size: DesignViewportSize): DesignViewportsChange {
+  return (work) => {
+    const valid = validSize(size);
+    const current = work.viewports.find((viewport) => viewport.id === id);
+    if (!valid || !current || isPreset(id)) return null;
+    if (current.name === valid.name && current.width === valid.width && current.height === valid.height) return null;
+    return work.viewports.map((viewport) => viewport.id === id ? { ...viewport, ...valid } : viewport);
+  };
+}
+
+/** Turn a size on or off: the change behind each Formats row. */
+export function designToggledViewport(id: string): DesignViewportsChange {
+  return (work) => designToggledViewports(work, id);
+}
+
+function isPreset(id: string) {
+  return DESIGN_FRAME_PRESETS.some((preset) => preset.id === id);
+}
+
+function viewportKept(work: Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> }, id: string) {
+  return work.viewports.length === 1 || Object.values(work.frames).some(frame => frame.viewportId === id);
+}
+
+export function designFormatRows(work: Pick<DesignWorkV1, 'viewports' | 'frames'>): readonly DesignFormatRow[] {
+  const presets = new Set<string>(DESIGN_FRAME_PRESETS.map(preset => preset.id));
+  const row = (viewport: DesignWorkV1['viewports'][number], on: boolean) => ({
+    id: viewport.id, name: viewport.name, width: viewport.width, height: viewport.height, on, kept: on && viewportKept(work, viewport.id),
+    custom: !presets.has(viewport.id),
+  });
+  return [
+    ...DESIGN_FRAME_PRESETS.map(preset => row(preset, work.viewports.some(viewport => viewport.id === preset.id))),
+    ...work.viewports.filter(viewport => !presets.has(viewport.id)).map(viewport => row(viewport, true)),
+  ];
+}
+
+/**
+ * Turn one size on or off (`viewports/update`): a preset is added as a Work viewport; a size is removed only when no
+ * frame is drawn in it and it is not the last one. `null` when nothing changes.
+ */
+export function designToggledViewports(
+  work: Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> },
+  id: string,
+): DesignWorkV1['viewports'] | null {
+  if (work.viewports.some(viewport => viewport.id === id)) {
+    return viewportKept(work, id) ? null : work.viewports.filter(viewport => viewport.id !== id);
+  }
+  const preset = DESIGN_FRAME_PRESETS.find(candidate => candidate.id === id);
+  if (!preset) return null;
+  const { id: presetId, name, width, height } = preset;
+  return [...work.viewports, { id: presetId, name, width, height }];
+}
+
+/** Draw → Send: the person's note and the marked regions (design pixels) as one Session handoff for this Work. */
+export function designMarkupHandoff(
+  input: Readonly<{
+    title: string;
+    artifactId?: string;
+    note: string;
+    strokes: readonly DesignMarkupStroke[];
+  }>,
+): Readonly<{
+  actionId: typeof SESSION_INPUT_HANDOFF_ACTION_ID_V1;
+  input: JsonValue;
+}> {
+  const regions = input.strokes.flatMap(({ points }) => {
+    if (!points.length) return [];
+    const xs = points.map(([x]) => x);
+    const ys = points.map(([, y]) => y);
+    const left = Math.round(Math.min(...xs));
+    const top = Math.round(Math.min(...ys));
+    return [
+      `${left},${top} ${Math.round(Math.max(...xs)) - left}×${Math.round(Math.max(...ys)) - top}`,
+    ];
+  });
+  const work = input.artifactId
+    ? `"${input.title}" (Design Work ${input.artifactId})`
+    : `"${input.title}"`;
+  const text = [
+    `Change ${work}: ${input.note.trim() || 'see the marked areas.'}`,
+    ...(regions.length
+      ? [
+          `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
+        ]
+      : []),
+  ].join('\n');
+  return {
+    actionId: SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+    input: {
+      v: 1,
+      sessionChoice: { kind: 'configured' },
+      delivery: 'configured',
+      input: { text },
+      idempotencyKey: `design-markup:${globalThis.crypto.randomUUID()}`,
+    },
+  };
+}
+
+/** Happier Social's Posts page, which opens a new post from `compose.media` (Social's `socialComposeLaunchInput`). */
+export const SOCIAL_POSTS_SURFACE = {
+  pluginId: 'happier.social',
+  localId: 'posts',
+} as const;
+
+const SHA256 = /^[a-f0-9]{64}$/u;
+
+export function readDesignCaptureReceipt(result: unknown) {
+  if (!isRecord(result) || !isRecord(result.artifactRef)) return null;
+  const { artifactId, revision } = result.artifactRef;
+  const { digest, mime, byteSize } = result;
+  if (typeof artifactId !== 'string' || typeof digest !== 'string' || !SHA256.test(digest)
+      || mime !== 'image/png' || typeof byteSize !== 'number' || !Number.isSafeInteger(byteSize) || byteSize <= 0) return null;
+  const exact = ArtifactRevisionV1Schema.safeParse(revision);
+  return exact.success ? { artifactId, artifactRevision: exact.data, sha256: digest, mimeType: mime, size: byteSize } : null;
+}
+
+/**
+ * Send to Social: each `screenshot` capture saved as an Artifact, with the digest and MIME type the capture reported
+ * (`designRenderActions.ts`), and its alt text, as the Posts page's launch input. Social attaches them through
+ * `media/prepare` without reading the images again. `null` when a capture is not an exact saved Artifact with its
+ * digest, so nothing is handed over that Social would have to download and hash. `text` is the post text Social's
+ * Design visual carried in (`readDesignSocialDraft`); the new post opens with it.
+ */
+export function designSocialLaunch(
+  captures: readonly Readonly<{ result: unknown; altText?: string }>[],
+  text?: string,
+): JsonValue | null {
+  const media: JsonValue[] = [];
+  for (const { result, altText } of captures) {
+    const receipt = readDesignCaptureReceipt(result);
+    if (!receipt) return null;
+    const alt = altText?.trim();
+    media.push({
+      ...receipt,
+      ...(alt ? { altText: alt } : {}),
+    });
+  }
+  if (!media.length) return null;
+  return { compose: { ...(text?.trim() ? { text } : {}), media } };
+}
+
+/** Start a Design panel (`panel/start`): the brief, this Work's frame at its current revision, and the chosen models. */
+export function designPanelStartInput(
+  input: Readonly<{
+    sessionId: string;
+    brief: string;
+    ref: Readonly<{ serverId: string; artifactId: string }>;
+    revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    frame: Readonly<{ frameId: string; frameRevision: number }>;
+    engines: readonly string[];
+    judge?: string;
+  }>,
+): JsonValue {
+  const { serverId, artifactId } = input.ref;
+  const { headerVersion, bodyVersion } = input.revision;
+  return {
+    runId: globalThis.crypto.randomUUID(),
+    sessionId: input.sessionId,
+    brief: input.brief.trim(),
+    target: {
+      ref: { serverId, artifactId },
+      revision: { headerVersion, bodyVersion },
+      frames: [{ frameId: input.frame.frameId, frameRevision: input.frame.frameRevision }],
+    },
+    engines: [...input.engines],
+    ...(input.judge ? { judgeEngine: input.judge } : {}),
+  };
+}
+
+/** A model the panel can run, from the Session's enabled backends (`execution.backends.enabled`). */
+export type DesignPanelEngine = Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>;
+
+export function designPanelEngines(result: unknown): readonly DesignPanelEngine[] {
+  if (!isRecord(result) || !Array.isArray(result.options)) return [];
+  return result.options.flatMap((option) => {
+    if (!isRecord(option) || typeof option.value !== 'string' || typeof option.label !== 'string') return [];
+    return [{
+      value: option.value, label: option.label,
+      ...(typeof option.description === 'string' ? { description: option.description } : {}),
+      ...(option.disabled === true ? { disabled: true } : {}),
+    }];
+  });
+}
+
+/**
+ * The models a panel in this Session can run: the core options resolver over the panel's `engines` source
+ * (`execution.backends.enabled`, read for the Session's Machine). The id is the SDK's typed host Action.
+ */
+export function designPanelEnginesRequest(sessionId: string): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
+  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionId } };
+}
+
+/** The frames a panel can start from, by the title the canvas shows. */
+export function designPanelFrames(work: Pick<DesignWorkV1, 'frames' | 'nodes'>): readonly Readonly<{ frameId: string; title: string }>[] {
+  return Object.keys(work.frames).map((frameId) => ({ frameId, title: work.nodes[frameId]?.title || frameId }));
+}

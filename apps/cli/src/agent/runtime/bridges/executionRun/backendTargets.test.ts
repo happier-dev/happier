@@ -4,6 +4,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 
 import {
   areExecutionRunBackendTargetsEqual,
+  resolveExecutionRunPublicBackendId,
   resolveExecutionRunRuntimeBackendTarget,
 } from './backendTargets';
 
@@ -39,6 +40,16 @@ describe('areExecutionRunBackendTargetsEqual', () => {
 });
 
 describe('resolveExecutionRunRuntimeBackendTarget', () => {
+  it('uses the admitted catalog routing id when an installed plugin replaces a bundled Agent', () => {
+    const identity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
+    const catalog = { agentDefinitionsById: new Map([['happier.review.deepsec/deepsec', {
+      id: 'happier.review.deepsec/deepsec', identity,
+    }]]) };
+    expect(resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity }, catalog))
+      .toEqual({ kind: 'builtInAgent', agentId: 'happier.review.deepsec/deepsec' });
+    expect(resolveExecutionRunRuntimeBackendTarget({ kind: 'builtInAgent', agentId: 'deepsec' }, catalog))
+      .toEqual({ kind: 'builtInAgent', agentId: 'happier.review.deepsec/deepsec' });
+  });
   it('resolves a canonical installed Agent identity to the retained runtime target', () => {
     expect(resolveExecutionRunRuntimeBackendTarget({
       kind: 'agent',
@@ -58,5 +69,16 @@ describe('resolveExecutionRunRuntimeBackendTarget', () => {
       kind: 'builtInAgent',
       agentId: 'acme.review-plugin/review-agent',
     });
+  });
+});
+
+describe('resolveExecutionRunPublicBackendId', () => {
+  it('names an admitted external Agent by its qualified routing id, matching the runtime lowering', () => {
+    const external = { kind: 'agent', identity: { pluginId: 'acme.review-plugin', localId: 'review-agent' } } as const;
+    expect(resolveExecutionRunPublicBackendId(external)).toBe('acme.review-plugin/review-agent');
+    expect(resolveExecutionRunPublicBackendId({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }))
+      .toBe('opencode');
+    expect(resolveExecutionRunPublicBackendId({ kind: 'backend', backendId: 'definition-a',
+      configuredBackendId: 'definition-a', sourceKind: 'configured' })).toBe('definition-a');
   });
 });

@@ -1,76 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { delimiter, join } from 'node:path';
 
-import { ensureReactNativeLibsodiumNativeBuild } from './libsodiumNativeBuild.mjs';
+import { ensurePinnedAndroidNdk, ensureReactNativeLibsodiumNativeBuild } from './libsodiumNativeBuild.mjs';
+import { LIBSODIUM_VERSION } from './libsodiumRelease.mjs';
 
-const execFileAsync = promisify(execFile);
-
-async function writeJson(path, value) {
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
-}
-
-async function fileExists(path) {
-  try {
-    await readFile(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-test('ensureReactNativeLibsodiumNativeBuild repairs a partial XCFramework missing the simulator slice', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'hs-libsodium-partial-xcframework-'));
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-
-  await mkdir(join(root, 'apps', 'ui'), { recursive: true });
-  await mkdir(join(root, 'apps', 'cli'), { recursive: true });
-  await mkdir(join(root, 'apps', 'server'), { recursive: true });
-  await writeJson(join(root, 'package.json'), { name: 'repo', private: true });
-  await writeFile(join(root, 'pnpm-lock.yaml'), '# lock\n', 'utf-8');
-  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
-
-  const packageDir = join(root, 'apps', 'ui', 'node_modules', '@more-tech', 'react-native-libsodium');
+test('native preparation rejects a tampered signed-source archive before exposing build inputs', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hs-libsodium-tampered-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectDir = join(root, 'apps', 'ui');
+  const packageDir = join(projectDir, 'node_modules', '@more-tech', 'react-native-libsodium');
   const libsodiumDir = join(packageDir, 'libsodium');
-  const xcframeworkDir = join(libsodiumDir, 'build', 'libsodium-apple', 'Clibsodium.xcframework');
-  const deviceHeadersDir = join(xcframeworkDir, 'ios-arm64_arm64e', 'Headers');
-  await mkdir(deviceHeadersDir, { recursive: true });
-  await writeJson(join(packageDir, 'package.json'), { name: '@more-tech/react-native-libsodium' });
-  await writeFile(join(deviceHeadersDir, 'sodium.h'), '/* partial */\n', 'utf-8');
+  await mkdir(libsodiumDir, { recursive: true });
+  await writeFile(join(packageDir, 'package.json'), '{}');
 
-  const stagedBuildDir = join(root, 'staged-libsodium-build');
-  const simulatorHeadersDir = join(
-    stagedBuildDir,
-    'build',
-    'libsodium-apple',
-    'Clibsodium.xcframework',
-    'ios-arm64_arm64e_x86_64-simulator',
-    'Headers',
-  );
-  await mkdir(simulatorHeadersDir, { recursive: true });
-  await writeFile(join(simulatorHeadersDir, 'sodium.h'), '/* simulator */\n', 'utf-8');
-  await writeFile(
-    join(stagedBuildDir, 'build', 'libsodium-apple', 'Clibsodium.xcframework', 'ios-arm64_arm64e_x86_64-simulator', 'libsodium.a'),
-    'simulator',
-    'utf-8',
-  );
-  await execFileAsync('tar', ['-czf', join(libsodiumDir, 'build.tgz'), '-C', stagedBuildDir, 'build']);
-
-  const result = await ensureReactNativeLibsodiumNativeBuild({
-    projectDir: join(root, 'apps', 'ui'),
-    runnerDir: root,
-    quiet: true,
+  const cacheDir = join(root, 'cache');
+  const archive = `libsodium-${LIBSODIUM_VERSION}.tar.gz`;
+  const prepare = fetchImpl => ensureReactNativeLibsodiumNativeBuild({
+    projectDir, platform: 'android', cacheDir, fetchImpl, quiet: true,
   });
+  await assert.rejects(prepare(async () => new Response('tampered')), /source SHA-256 mismatch/);
+  await assert.rejects(readFile(join(cacheDir, archive)), { code: 'ENOENT' });
 
-  assert.equal(result.repaired, true);
-  assert.equal(
-    await fileExists(join(xcframeworkDir, 'ios-arm64_arm64e_x86_64-simulator', 'Headers', 'sodium.h')),
-    true,
-  );
+  // A corrupted cached tarball must also stop the build, even with no network.
+  await mkdir(cacheDir);
+  await writeFile(join(cacheDir, archive), 'tampered');
+  await assert.rejects(prepare(() => assert.fail('cached archive must be checked before refetch')), /source SHA-256 mismatch/);
+  await assert.rejects(readFile(join(libsodiumDir, 'build', 'libsodium-android-armv8-a+crypto', 'lib', 'libsodium.so')), { code: 'ENOENT' });
+});
+
+test('native preparation installs the required NDK when the runner only has a different revision', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hs-libsodium-android-sdk-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const log = join(root, 'sdkmanager.log');
+  const revision = '27.1.12297006';
+  const ndk = join(root, 'ndk', revision);
+  await mkdir(bin);
+  await mkdir(join(root, 'ndk', '27.3.13750724'), { recursive: true });
+  await writeFile(join(bin, 'sdkmanager'), `#!/bin/sh
+set -eu
+[ "$#" = 3 ]
+[ "$1" = "--sdk_root=$PQC_TEST_SDK_HOME" ]
+[ "$2" = "--install" ]
+[ "$3" = "ndk;${revision}" ]
+printf 'sdkmanager ran\n' >> "$PQC_TEST_SDK_LOG"
+mkdir -p "$PQC_TEST_SDK_HOME/ndk/${revision}"
+printf 'Pkg.Revision = ${revision}\n' > "$PQC_TEST_SDK_HOME/ndk/${revision}/source.properties"
+`, { mode: 0o755 });
+  const options = { cwd: root, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    PQC_TEST_SDK_HOME: root, PQC_TEST_SDK_LOG: log }, stdio: 'ignore' };
+
+  assert.equal(await ensurePinnedAndroidNdk(root, options), ndk);
+  assert.equal(await ensurePinnedAndroidNdk(root, options), ndk);
+  await writeFile(join(ndk, 'source.properties'), 'Pkg.Revision = 27.3.13750724\n');
+  await assert.rejects(ensurePinnedAndroidNdk(root, options), /requires Android NDK 27\.1\.12297006/);
+  assert.equal(await readFile(log, 'utf8'), 'sdkmanager ran\n');
 });

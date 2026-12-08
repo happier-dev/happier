@@ -1,41 +1,89 @@
-import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import type { ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { ManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createKeepAwake, type KeepAwake } from '@/integrations/keepAwake';
 import { logger } from '@/ui/logger';
 import type { MachineResourcesPolicyRuntime } from './machineResourcesPolicy';
+import type { createDaemonStorageVitalsBindings } from './createDaemonStorageVitalsBindings';
 
-/** Resources metadata is the sole mode authority; vitals owns power and retry decision edges. */
+/** Resources policy selects the demand source for the daemon-owned inhibitor. */
 export function createDaemonKeepAwake(input: Readonly<{
     policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe'>;
-    vitals: Pick<MachineVitalsSampler, 'latest' | 'subscribe'>;
+    power: Pick<ReturnType<typeof createDaemonStorageVitalsBindings>, 'readOnAC' | 'refreshPower' | 'subscribePower'>;
     holder?: KeepAwake;
 }>) {
     const holder = input.holder ?? createKeepAwake();
-    let releaseVitals: (() => void) | null = null;
+    let releasePower: (() => void) | undefined;
+    let activity: ManagedActivityInventory | undefined;
+    let releaseActivity: (() => void) | undefined;
+    let workDemand: boolean | undefined;
     let stopped = false;
-    const readAC = () => input.vitals.latest()?.power?.onAC ?? null;
+    const mode = () => {
+        const snapshot = input.policy.read();
+        return snapshot.status === 'ready' ? snapshot.policy.guard.keepAwake : 'off';
+    };
+    let activeMode: ReturnType<typeof mode> | undefined;
+    const updateOnPower = () => holder.update('on_power', input.power.readOnAC());
+    const reportActivityError = (error: unknown) => logger.warn('[keep awake] Activity reconciliation failed', error);
+    const updateWorkDemand = async (decision: ActivityDecisionV1 | undefined) => {
+        // An unbound or incomplete inventory cannot prove that the Machine is idle.
+        const next = decision?.kind !== 'idle';
+        if (next === workDemand) return;
+        workDemand = next;
+        await holder.update(next ? 'on' : 'off');
+    };
+    const observeActivity = () => {
+        const current = activity?.getCurrentDecision();
+        if (activity && !releaseActivity) {
+            releaseActivity = activity.subscribe(decision => { void updateWorkDemand(decision).catch(reportActivityError); });
+            // A previously accepted busy or idle decision already has live producers.
+            if (current?.kind === 'unknown') void activity.read('changed').catch(reportActivityError);
+        }
+        return updateWorkDemand(current);
+    };
+    const detachActivity = () => {
+        releaseActivity?.();
+        releaseActivity = undefined;
+        workDemand = undefined;
+    };
     const refresh = async () => {
         if (stopped) return;
-        const snapshot = input.policy.read();
-        const mode = snapshot.status === 'ready' ? snapshot.policy.guard.keepAwake : 'off';
-        if (mode !== 'off' && !releaseVitals) {
-            let previous = readAC();
-            releaseVitals = input.vitals.subscribe(() => {
-                const next = readAC();
-                const current = input.policy.read();
-                const currentMode = current.status === 'ready' ? current.policy.guard.keepAwake : 'off';
-                const powerChanged = currentMode === 'on_power' && next !== previous;
-                // Reuse the existing sample edge after holder failure. No timer,
-                // sampling demand or immediate acquisition-failure loop is added.
-                const retry = !holder.read().holding && (currentMode === 'on' || currentMode === 'on_power' && next === true);
-                previous = next;
-                if (powerChanged || retry) void refresh().catch(error => logger.warn('[keep awake] Reconciliation failed', error));
+        const next = mode();
+        if (next === activeMode) return;
+        activeMode = next;
+        if (next !== 'on_power') { releasePower?.(); releasePower = undefined; }
+        if (next === 'while_working') {
+            await observeActivity();
+            return;
+        }
+        detachActivity();
+        if (next === 'on_power') {
+            await input.power.refreshPower();
+            if (stopped || activeMode !== 'on_power' || releasePower) return;
+            releasePower = input.power.subscribePower(() => {
+                void updateOnPower().catch(error => logger.warn('[keep awake] Reconciliation failed', error));
             });
-        } else if (mode === 'off') { releaseVitals?.(); releaseVitals = null; }
-        await holder.update(mode, readAC());
+            await updateOnPower();
+        } else await holder.update(next);
     };
     const releasePolicy = input.policy.subscribe(() => {
         void refresh().catch(error => logger.warn('[keep awake] Policy change failed', error));
     });
-    return { read: holder.read, subscribe: holder.subscribe, start: refresh,
-        async stop() { stopped = true; releasePolicy(); releaseVitals?.(); releaseVitals = null; await holder.release(); } };
+    return {
+        read: holder.read,
+        subscribe: holder.subscribe,
+        start: refresh,
+        bindActivity(inventory: ManagedActivityInventory) {
+            if (stopped) return;
+            activity = inventory;
+            if (workDemand !== undefined) void observeActivity().catch(reportActivityError);
+        },
+        async stop() {
+            stopped = true;
+            releasePolicy();
+            releasePower?.();
+            releasePower = undefined;
+            detachActivity();
+            await holder.release();
+        },
+    };
 }

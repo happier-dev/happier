@@ -51,6 +51,10 @@ For a multi-replica deployment, each Happier process should run with:
 - `METRICS_ENABLED=true`
 - `METRICS_PORT=9090`
 
+In 0.3 development builds, the server logs event-loop stalls over 500 ms during
+HTTP and socket work, even with `METRICS_ENABLED=false`. The warning lists
+registered HTTP route templates and socket event names that were in flight.
+
 Prometheus should scrape:
 
 - every API replica directly

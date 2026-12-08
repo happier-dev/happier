@@ -10,19 +10,31 @@ export type ClaudePermissionModeInput = Readonly<{
 
 type PermissionIntent = NonNullable<ReturnType<typeof parsePermissionIntentAlias>>;
 
+/** Preserve live SDK mode switching without making ordinary root launches fail. */
+export function shouldAllowClaudePermissionBypass(env: Readonly<Record<string, string | undefined>>): boolean {
+    // Claude checks capability enablement too. Honor only existing child sandbox assertions.
+    return process.platform === 'win32'
+        || process.getuid?.() !== 0
+        || env.IS_SANDBOX === '1'
+        || env.CLAUDE_CODE_BUBBLEWRAP === '1';
+}
+
 export function mapToClaudePermissionMode(mode: string | null | undefined): ClaudeProviderPermissionMode {
     const mapping: Readonly<Record<string, ClaudeProviderPermissionMode>> = CLAUDE_NATIVE_PERMISSION_MODES;
     return typeof mode === 'string' && Object.hasOwn(mapping, mode) ? mapping[mode] : 'default';
 }
 
 /**
- * Build an explicit Claude permission override only when Happier selected a non-default mode.
- * Claude's `default` CLI flag overrides `permissions.defaultMode` from settings, so provider
- * default semantics require omitting the flag rather than spelling the default value.
+ * Omit Claude's default override when inheriting native settings. An admitted
+ * Machine policy can require spelling out default so native settings cannot
+ * choose a different starting mode.
  */
-export function buildClaudePermissionModeArgs(mode: string | null | undefined): readonly string[] {
+export function buildClaudePermissionModeArgs(
+    mode: string | null | undefined,
+    { explicitDefault = false } = {},
+): readonly string[] {
     const providerMode = mapToClaudePermissionMode(mode);
-    return providerMode === 'default' ? [] : ['--permission-mode', providerMode];
+    return providerMode === 'default' && !explicitDefault ? [] : ['--permission-mode', providerMode];
 }
 
 export function resolveClaudePermissionModeFromRuntimeMode(mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode {

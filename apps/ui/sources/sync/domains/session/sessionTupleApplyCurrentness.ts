@@ -1,6 +1,11 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { SESSION_OWNER_METADATA_PROJECTION } from './readSessionOwnerMetadataView';
+import {
+    SESSION_LIST_DOCUMENT_ADMISSION, admitOpenedSessionListAgentState,
+    areSessionListDocumentAdmissionsEqual, mergeSessionListDocumentObservations,
+} from './sessionDocumentAdmission';
+import type { CollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
 
 export type SessionTupleApplyCurrentness = Readonly<{
     metadataCurrent: boolean;
@@ -46,7 +51,11 @@ export function classifySessionTupleApplyCurrentness(
     }
 
     const previousLayoutVersion = readSessionMetadataLayoutVersion(previousSession.metadataLayoutVersion);
-    const incomingLayoutVersion = readSessionMetadataLayoutVersion(incomingSession.metadataLayoutVersion);
+    // Partial update-session publications need not assert a layout. Absence
+    // preserves the retained layout; only an explicit value can regress it.
+    const incomingLayoutVersion = incomingSession.metadataLayoutVersion === undefined
+        ? previousLayoutVersion
+        : readSessionMetadataLayoutVersion(incomingSession.metadataLayoutVersion);
     const metadataLayoutVersionsValid = previousLayoutVersion >= 0 && incomingLayoutVersion >= 0;
     // Layout-1 socket frames carry no access projection. The layout transition
     // itself is the privacy contraction, including when its tuple versions reset.
@@ -81,6 +90,8 @@ type SessionRequestProjection = SessionTupleOrderingFields & Partial<Pick<Sessio
 >> & {
     hasPendingPermissionRequests?: boolean;
     hasPendingUserActionRequests?: boolean;
+    currentRequestRef?: CollectionSessionRequestIdentity | null;
+    asksTopic?: string;
 };
 
 export function shouldPreserveSessionRequestProjection(
@@ -92,8 +103,9 @@ export function shouldPreserveSessionRequestProjection(
     // A newly admitted tuple (including a privacy contraction with reset versions)
     // owns its whole request projection, regardless of the request's creation time.
     if (previous.agentStateVersion !== incoming.agentStateVersion
-        || readSessionMetadataLayoutVersion(previous.metadataLayoutVersion)
-            !== readSessionMetadataLayoutVersion(incoming.metadataLayoutVersion)) return false;
+        || (incoming.metadataLayoutVersion !== undefined
+            && readSessionMetadataLayoutVersion(previous.metadataLayoutVersion)
+                !== readSessionMetadataLayoutVersion(incoming.metadataLayoutVersion))) return false;
     const previousAt = normalizeOrderingNumber(previous.pendingRequestObservedAt);
     const incomingAt = normalizeOrderingNumber(incoming.pendingRequestObservedAt);
     return previousAt !== null && incomingAt !== null && incomingAt < previousAt;
@@ -117,15 +129,25 @@ export function reconcileSessionRequestProjection<T extends SessionRequestProjec
     }
     for (const key of [
         'pendingPermissionRequestCount', 'pendingUserActionRequestCount',
-        'hasPendingPermissionRequests', 'hasPendingUserActionRequests', 'pendingRequestObservedAt',
+        'hasPendingPermissionRequests', 'hasPendingUserActionRequests', 'pendingRequestObservedAt', 'currentRequestRef',
+        'asksTopic',
     ] as const) preserve(key);
     return next;
 }
 
+/** Tuple-owned facts retain their independent revision/layout admission in enclosing updates. */
+export const sessionTupleProjectionFields = [
+    'agentState', 'agentStateVersion', 'pendingPermissionRequestCount', 'pendingUserActionRequestCount',
+    'pendingRequestObservedAt', 'hasPendingPermissionRequests', 'hasPendingUserActionRequests', 'currentRequestRef',
+    'asksTopic',
+    'metadataLayoutVersion', 'metadataProjection', 'metadata', 'metadataVersion',
+    'ownerMetadataView', SESSION_OWNER_METADATA_PROJECTION, 'composerOptionsInput',
+] as const satisfies readonly (keyof SessionTupleProjection)[];
+
 type SessionTupleProjection = SessionRequestProjection & Partial<Pick<Session,
-    | 'metadata' | 'metadataProjection' | 'ownerMetadataView' | 'composerOptionsInput'
-    | typeof SESSION_OWNER_METADATA_PROJECTION
->>;
+    | 'metadataProjection' | 'ownerMetadataView' | 'composerOptionsInput'
+    | typeof SESSION_OWNER_METADATA_PROJECTION | typeof SESSION_LIST_DOCUMENT_ADMISSION
+>> & { metadata?: unknown };
 
 /** Merge independently versioned tuple fields before any queue can discard a newer snapshot. */
 export function reconcileSessionTupleProjection<T extends SessionTupleProjection>(
@@ -133,13 +155,35 @@ export function reconcileSessionTupleProjection<T extends SessionTupleProjection
     incoming: T,
 ): T {
     let next = reconcileSessionRequestProjection(previous, incoming);
-    if (!previous || classifySessionTupleApplyCurrentness(previous, incoming).metadataCurrent) return next;
-    for (const key of [
-        'metadataLayoutVersion', 'metadataProjection', 'metadata', 'metadataVersion',
-        'ownerMetadataView', SESSION_OWNER_METADATA_PROJECTION, 'composerOptionsInput',
-    ] as const) {
-        if ((key in previous || key in next) && next[key] !== previous[key]) {
-            next = { ...next, [key]: previous[key] };
+    if (!previous) return next;
+    const currentness = classifySessionTupleApplyCurrentness(previous, incoming);
+    if (!currentness.metadataCurrent) {
+        for (const key of [
+            'metadataLayoutVersion', 'metadataProjection', 'metadata', 'metadataVersion',
+            'ownerMetadataView', SESSION_OWNER_METADATA_PROJECTION, 'composerOptionsInput',
+        ] as const) {
+            if ((key in previous || key in next) && next[key] !== previous[key]) {
+                next = { ...next, [key]: previous[key] };
+            }
+        }
+    }
+    const previousAdmission = previous[SESSION_LIST_DOCUMENT_ADMISSION];
+    const incomingAdmission = incoming[SESSION_LIST_DOCUMENT_ADMISSION];
+    if (previousAdmission && incomingAdmission
+        && areSessionListDocumentAdmissionsEqual(previousAdmission, incomingAdmission)) {
+        // Custody follows each selected document, independently of the enclosing response.
+        let admission = mergeSessionListDocumentObservations(
+            currentness.metadataCurrent ? incomingAdmission : previousAdmission,
+            currentness.metadataCurrent ? previousAdmission : incomingAdmission,
+        );
+        const openedAgentStateVersion = (currentness.agentStateCurrent ? incomingAdmission : previousAdmission).openedAgentStateVersion;
+        if (admission.openedAgentStateVersion !== openedAgentStateVersion) {
+            admission = openedAgentStateVersion === undefined
+                ? Object.freeze({ ...admission, openedAgentStateVersion })
+                : admitOpenedSessionListAgentState(admission, openedAgentStateVersion);
+        }
+        if (next[SESSION_LIST_DOCUMENT_ADMISSION] !== admission) {
+            next = { ...next, [SESSION_LIST_DOCUMENT_ADMISSION]: admission };
         }
     }
     return next;

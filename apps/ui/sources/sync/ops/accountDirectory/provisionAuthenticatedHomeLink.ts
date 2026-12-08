@@ -1,4 +1,4 @@
-import type { AccountDirectoryCapabilities } from '@happier-dev/protocol';
+import type { AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { publishAccountServiceHomeLink } from '@happier-dev/cli-common/accountService';
 import {
     deleteHomeDirectoryLink,
@@ -158,7 +158,10 @@ export async function provisionAuthenticatedHomeLink(
             ).catch(() => null),
             readAccountServiceCredential: async (identity) =>
                 identity === selectedIssuerIdentity ? input.session : null,
-            readAccountSubject: async (session) => (await session.readAccountSummary()).accountId,
+            readAccountSubject: async (session) => {
+                const { accountId, encryptionMode } = await session.readAccountSummary();
+                return { accountId, encryptionMode };
+            },
             publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => {
                 const resolvedTransport = await resolveHomeEnrollmentTransport(descriptor, {
                     verification: { kind: 'authenticated', token: credential.token },

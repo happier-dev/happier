@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
     installRestoreRouteCommonModuleMocks,
 } from './restoreRouteTestHelpers';
@@ -88,9 +88,10 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: () => ({ state: 'enabled' }),
 }));
 
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ login: vi.fn(async () => {}), isAuthenticated: false, credentials: null }),
-}));
+vi.mock('@/auth/context/AuthContext', () => {
+    const signedOut = { login: vi.fn(async () => {}), isAuthenticated: false, credentials: null };
+    return { useAuth: () => signedOut, useOptionalAuth: () => signedOut };
+});
 
 vi.mock('@/components/ui/buttons/RoundButton', () => ({
     RoundButton: 'RoundButton',
@@ -152,35 +153,14 @@ describe('/restore (mobile)', () => {
 
     it('shows canonical update-required guidance from a secret-free native-intent marker', async () => {
         restoreMobileRouteState.params = { legacyPairingUpdateRequired: '1' };
-        restoreMobileRouteState.replaceSpy.mockImplementation((path: unknown) => {
-            if (path === '/restore') restoreMobileRouteState.params = {};
-        });
         modalAlertSpy.mockClear();
 
         const screen = await renderScreen(<Screen />);
-        expect(screen.findByTestId('legacy-pairing-update-required-route')).not.toBeNull();
-        await flushHookEffects({ cycles: 2, turns: 2 });
-
-        expect(modalAlertSpy).toHaveBeenCalledWith(
-            'connect.updateRequiredTitle',
-            'connect.legacyPairingUpdateRequiredBody',
-            [
-                expect.objectContaining({ text: 'connect.scanNewQr' }),
-                expect.objectContaining({ text: 'common.cancel', style: 'cancel' }),
-            ],
-        );
+        expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull();
         expect(screen.findByTestId('restore-show-qr-instead')).toBeNull();
-        expect(restoreMobileRouteState.replaceSpy).toHaveBeenCalledWith('/restore');
-        expect(restoreMobileRouteState.replaceSpy.mock.invocationCallOrder[0]).toBeLessThan(
-            modalAlertSpy.mock.invocationCallOrder[0]!,
-        );
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('restore-enrollment-scan-new');
+        expect(screen.findByTestId('restore-enter-pairing-link')).not.toBeNull();
         expect(restoreMobileRouteState.backSpy).not.toHaveBeenCalled();
-        expect(JSON.stringify(modalAlertSpy.mock.calls)).not.toContain('stack.example.test');
-
-        await screen.unmount();
-        const remounted = await renderScreen(<Screen />);
-        await flushHookEffects({ cycles: 2, turns: 2 });
-        expect(modalAlertSpy).toHaveBeenCalledTimes(1);
-        expect(remounted.findByTestId('restore-show-qr-instead')).toBeNull();
     });
 });

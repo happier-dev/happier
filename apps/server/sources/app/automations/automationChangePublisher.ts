@@ -1,7 +1,16 @@
+import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+import {
+    markAccountChanged,
+    markAccountProjectionChanges,
+    type AccountChangePublication,
+} from '@/app/changes/markAccountChanged';
+import type { Tx } from '@/storage/inTx';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { eventRouter } from "@/app/events/eventRouter";
+import { eventRouter, type UpdatePayload } from "@/app/events/eventRouter";
 import type { AutomationRunStateChangedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { WorkflowRequesterScopeV1 } from '@happier-dev/protocol/updates';
+import type { ActionAutomationIndexChangeV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
 import type {
     AutomationListItem,
@@ -11,11 +20,49 @@ import type {
 } from "./automationTypes";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
 import { projectAutomationRunState } from "./automationTypes";
+import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
+
+export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    automationId: string;
+    runId: string;
+}>): Promise<AccountChangePublication> {
+    return markAccountChanged(tx, {
+        accountId: params.accountId,
+        kind: 'automation',
+        entityId: buildAutomationRunSummaryChangeEntityIdV1(params.automationId, params.runId),
+    });
+}
+
+export async function markAutomationRunSummariesChangedTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    runs: readonly Readonly<{ automationId: string; runId: string }>[];
+}>): Promise<ReadonlyMap<string, AccountChangePublication>> {
+    if (params.runs.length === 0) return new Map();
+    const recipientsByEntity = new Map<string, readonly string[]>();
+    const entityIdByRunId = new Map<string, string>();
+    for (const run of params.runs) {
+        const entityId = buildAutomationRunSummaryChangeEntityIdV1(run.automationId, run.runId);
+        entityIdByRunId.set(run.runId, entityId);
+        if (!recipientsByEntity.has(entityId)) {
+            recipientsByEntity.set(entityId, [params.accountId]);
+        }
+    }
+    const sortedEntityIds = [...recipientsByEntity.keys()].sort();
+    const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity);
+    const publicationByEntityId = new Map<string, AccountChangePublication>(
+        sortedEntityIds.map((entityId, index) => [entityId, publications[index]!]),
+    );
+    return new Map(
+        params.runs.map((run) => [run.runId, publicationByEntityId.get(entityIdByRunId.get(run.runId)!)!]),
+    );
+}
 
 export function emitAutomationUpsert(params: {
     accountId: string;
     automation: Pick<AutomationListItem, "id" | "templateVersion" | "enabled" | "updatedAt">;
     cursor: number;
+    actionIndex?: ActionAutomationIndexChangeV1;
 }): void {
     eventRouter.emitUpdate({
         userId: params.accountId,
@@ -28,10 +75,11 @@ export function emitAutomationUpsert(params: {
                 version: params.automation.templateVersion,
                 enabled: params.automation.enabled,
                 updatedAt: params.automation.updatedAt.getTime(),
+                ...(params.actionIndex ? { actionIndex: params.actionIndex } : {}),
             },
             createdAt: Date.now(),
         },
-        recipientFilter: { type: "user-scoped-only" },
+        recipientFilter: { type: params.actionIndex ? "all-user-authenticated-connections" : "user-scoped-only" },
     });
 }
 
@@ -53,7 +101,7 @@ export function emitAutomationDelete(params: {
             },
             createdAt: Date.now(),
         },
-        recipientFilter: { type: "user-scoped-only" },
+        recipientFilter: { type: "all-user-authenticated-connections" },
     });
 }
 
@@ -62,6 +110,7 @@ export function emitAutomationRunUpdated(params: {
     run: AutomationRunItem | AutomationRunWithAutomation;
     cursor: number;
 }): void {
+    if (params.run.replyHandoffState === "ready") emitAutomationReplyHandoffWake();
     eventRouter.emitUpdate({
         userId: params.accountId,
         payload: {
@@ -170,33 +219,45 @@ export function emitAutomationRunUpdatedToMachineOnly(params: {
     cursor: number;
     workflowControl?: "cancel_requested" | "review_resolved";
     managedWakeTargetV1?: ManagedWakeTargetV1;
+    requesterScope?: WorkflowRequesterScopeV1;
+    workflowAutomationRequesterAccountId?: string;
 }): void {
-    const projectedState = projectAutomationRunState(params.run.state);
-    if (projectedState === null) throw new Error("Automation Run state is unavailable");
     eventRouter.emitUpdate({
         userId: params.accountId,
-        payload: {
-            id: randomKeyNaked(12),
-            seq: params.cursor,
-            body: {
-                t: "automation-run-updated",
-                runId: params.run.id,
-                automationId: params.run.automationId,
-                state: projectedState,
-                scheduledAt: params.run.scheduledAt.getTime(),
-                startedAt: params.run.startedAt ? params.run.startedAt.getTime() : null,
-                finishedAt: params.run.finishedAt ? params.run.finishedAt.getTime() : null,
-                updatedAt: params.run.updatedAt.getTime(),
-                machineId: params.run.claimedByMachineId,
-                attempt: params.run.attempt,
-                targetMachineId: params.machineId,
-                ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
-                ...(params.managedWakeTargetV1 ? { managedWakeTargetV1: params.managedWakeTargetV1 } : {}),
-            },
-            createdAt: Date.now(),
-        },
+        payload: buildAutomationRunMachineWakeUpdate(params),
         recipientFilter: { type: "machine-only", machineId: params.machineId },
     });
+}
+
+/** Live publication and authenticated reconnect replay share the same non-content carrier. */
+export function buildAutomationRunMachineWakeUpdate(
+    params: Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0],
+): UpdatePayload {
+    const projectedState = projectAutomationRunState(params.run.state);
+    if (projectedState === null) throw new Error("Automation Run state is unavailable");
+    return {
+        id: randomKeyNaked(12),
+        seq: params.cursor,
+        body: {
+            t: "automation-run-updated",
+            runId: params.run.id,
+            automationId: params.run.automationId,
+            state: projectedState,
+            scheduledAt: params.run.scheduledAt.getTime(),
+            startedAt: params.run.startedAt ? params.run.startedAt.getTime() : null,
+            finishedAt: params.run.finishedAt ? params.run.finishedAt.getTime() : null,
+            updatedAt: params.run.updatedAt.getTime(),
+            machineId: params.run.claimedByMachineId,
+            attempt: params.run.attempt,
+            targetMachineId: params.machineId,
+            ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
+            ...(params.managedWakeTargetV1 ? { managedWakeTargetV1: params.managedWakeTargetV1 } : {}),
+            ...(params.requesterScope ? { requesterScope: params.requesterScope } : {}),
+            ...(params.workflowAutomationRequesterAccountId
+                ? { workflowAutomationRequesterAccountId: params.workflowAutomationRequesterAccountId } : {}),
+        },
+        createdAt: Date.now(),
+    };
 }
 
 export function emitAutomationAssignmentUpdated(params: {
@@ -204,6 +265,7 @@ export function emitAutomationAssignmentUpdated(params: {
     machineId: string;
     automationId: string;
     enabled: boolean;
+    reconcile?: 'machine';
     cursor: number;
     updatedAt: Date;
 }): void {
@@ -217,6 +279,7 @@ export function emitAutomationAssignmentUpdated(params: {
                 machineId: params.machineId,
                 automationId: params.automationId,
                 enabled: params.enabled,
+                ...(params.reconcile === "machine" ? {} : { reconcile: "automation" }),
                 updatedAt: params.updatedAt.getTime(),
             },
             createdAt: Date.now(),

@@ -9,8 +9,9 @@ import { createProfileDuplicateDraftV1 } from '../../profiles/profileOperations.
 import { readAiLaunchProfileRecords } from '../../profiles/read.js';
 import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1 } from '../../profiles/v2/schema.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../settings/v1.js';
+import { ProviderConnectionV1Schema } from '../connections/v1.js';
 import { deleteProviderConnectionV1 } from '../settings/operationsV1.js';
-import { migrateProviderAccountSettingsV1 } from './accountSettingsV1.js';
+import { migrateProviderAccountSettingsV1, type ProviderAccountSettingsMigrationCandidateV1 } from './accountSettingsV1.js';
 
 import {
   confirmLegacyAiLaunchProfileMigrationV1,
@@ -26,7 +27,7 @@ function connectionCandidate(sourceProfileId: string, connectionId: string, secr
   return {
     kind: 'connection' as const,
     sourceProfileId,
-    connection: {
+    connection: ProviderConnectionV1Schema.parse({
       v: 1 as const,
       id: connectionId,
       source: { kind: 'contribution' as const, contributionKey: 'happier.provider.deepseek/deepseek' },
@@ -36,13 +37,13 @@ function connectionCandidate(sourceProfileId: string, connectionId: string, secr
       revision: 0,
       createdAt: 10,
       updatedAt: 10,
-    },
+    }),
     secretBindings: { account: { apiKey: secretId } },
     manualModels: [{ id: 'deepseek-reasoner', addedAt: 10 }],
     selectedModel: { agentTargetKey: 'agent:claude', modelId: 'deepseek-reasoner' },
     movedSecretBindingEnvironmentVariableNames: ['DEEPSEEK_AUTH_TOKEN'],
     removedEnvironmentVariableNames: ['DEEPSEEK_AUTH_TOKEN'],
-  };
+  } satisfies Extract<ProviderAccountSettingsMigrationCandidateV1, { kind: 'connection' }>;
 }
 
 it.each(['azure-openai', 'gemini-api-key', 'gemini-vertex'])('duplicates the actual %s preset only after the incumbent Provider translator produces current selection', id => {
@@ -75,6 +76,53 @@ it.each(['azure-openai', 'gemini-api-key', 'gemini-vertex'])('duplicates the act
 });
 
 describe('migrateLegacyAiLaunchProfilesV1', () => {
+  it('converts a default-only predecessor profile without dropping its configured target', () => {
+    const { selectedModel: _selection, ...candidate } = connectionCandidate('work', 'pc-work');
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'acpBackend:review', createdAt: 1, updatedAt: 2 }] };
+    const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
+      migratedAt: 20, candidates: [candidate], pendingCustomProfileIds: [],
+    }, { lastUsedProfile: null });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.settings.profiles).toEqual([expect.objectContaining({ v: 2, id: 'work',
+      preferredAgentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:review' })]);
+  });
+
+  it.each(['agent:claude', 'agent:acme.agent/native'])('keeps a matching predecessor preference beside its migrated Provider model: %s', agentTargetKey => {
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: agentTargetKey, createdAt: 1, updatedAt: 2 }] };
+    const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
+      migratedAt: 20, candidates: [{ ...connectionCandidate('work', 'pc-work'), selectedModel: { agentTargetKey, modelId: 'deepseek-reasoner' } }], pendingCustomProfileIds: [],
+    }, { lastUsedProfile: null });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.settings.profiles).toEqual([expect.objectContaining({
+      preferredAgentTargetKey: normalizeBackendTargetKeyV2Input(agentTargetKey),
+      preferredModelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'deepseek-reasoner' }) }),
+    })]);
+  });
+
+  it('keeps retained configured-container compatibility representable during Provider conversion', () => {
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:claude',
+      compatibilityByTargetKey: { 'agent:custom-acp': false }, createdAt: 1, updatedAt: 2 }] };
+    const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
+      migratedAt: 20, candidates: [connectionCandidate('work', 'pc-work')], pendingCustomProfileIds: [],
+    }, { lastUsedProfile: null });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.settings.profiles).toEqual([expect.objectContaining({
+      defaultBackendTargetKey: 'agent:happier.agent.claude/claude', compatibilityByTargetKey: { 'agent:custom-acp': false },
+    })]);
+  });
+
+  it('refuses conflicting predecessor Agent and Provider model migration without losing either intent', () => {
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:codex', createdAt: 1, updatedAt: 2 }] };
+    const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
+      migratedAt: 20, candidates: [connectionCandidate('work', 'pc-work')], pendingCustomProfileIds: [],
+    }, { lastUsedProfile: null });
+    expect(result).toMatchObject({ ok: false, changed: false, reason: 'migration_conflict', settings: raw,
+      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1 });
+  });
+
   it('keeps deletion guards only while the actual current builtin remains selectable from source evidence', () => {
     const sourceId = 'gemini-api-key';
     const preset = getBuiltInBackendProfile(sourceId);

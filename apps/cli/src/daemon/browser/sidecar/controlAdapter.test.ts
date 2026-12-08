@@ -108,6 +108,58 @@ function createTransport(overrides: Partial<SidecarCdpControlTransport> = {}): S
 }
 
 describe('browser sidecar CDP control adapter', () => {
+    it('retains the current target when native target navigation is not acknowledged', async () => {
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+            transport: createTransport({ dispatchPageCommand: async input => {
+                if (input.method === 'Page.navigate') throw new Error('CDP connection lost');
+                return {};
+            } }) });
+        const open = externalOpenViewCommand();
+        await adapter.dispatchCommand(open);
+        const handle = adapter.resolvePageHandle(open);
+        const result = await adapter.dispatchCommand({ kind: 'setTarget', commandId: 'change-target',
+            browserSessionId: open.browserSessionId, viewId: open.viewId,
+            target: { kind: 'externalUrl', targetId: 'changed', url: 'https://browser.example.test/changed' } });
+        expect(result).toMatchObject({ status: 'failed', completion: 'unknown' });
+        expect(adapter.resolvePageHandle(open)).toEqual(handle);
+        expect(adapter.listViews?.(open.browserSessionId)[0]?.events)
+            .toContainEqual(expect.objectContaining({ kind: 'viewOpened', target: open.target }));
+        adapter.dispose();
+    });
+
+    it('publishes current adapter and diagnostic facts for every discovered view', async () => {
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+            transport: createTransport() });
+        await adapter.dispatchCommand(externalOpenViewCommand());
+        const snapshot = adapter.listViews?.('browser_session_1')[0];
+        expect(snapshot?.events.find(event => event.kind === 'viewOpened')).toMatchObject({
+            target: externalOpenViewCommand().target, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
+            adapterCapabilities: { supportedTargetKinds: ['externalUrl'], supportsPopups: true,
+                contextKinds: ['browserPageReference', 'browserScreenshot', 'browserAnnotation'],
+                diagnosticsFidelityByFamily: { console: 'cdp', network: 'cdp', pageError: 'cdp', pageInfo: 'cdp' } },
+        });
+        adapter.dispose();
+    });
+
+    it('keeps discovery events stable across equal reads and publishes only changed navigation', async () => {
+        let listener: BrowserSidecarCdpEventSubscriber | undefined;
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: callback => { listener = callback; return () => undefined; } } });
+        await adapter.dispatchCommand(externalOpenViewCommand());
+        const before = adapter.listViews?.('browser_session_1')[0]?.events;
+        for (let refresh = 0; refresh < 3; refresh += 1) {
+            expect(adapter.listViews?.('browser_session_1')[0]?.events).toEqual(before);
+        }
+        const events: unknown[] = [];
+        adapter.subscribeBrowserEvents(event => events.push(event));
+        const title = { method: 'Target.targetInfoChanged', params: { targetInfo: { targetId: 'cdp_target_secret', title: 'Changed' } } };
+        listener?.(title);
+        listener?.(title);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ kind: 'navigationStateChanged', title: 'Changed' });
+        expect(adapter.listViews?.('browser_session_1')[0]?.events.filter(event => event.kind === 'navigationStateChanged')).toEqual(events);
+        adapter.dispose();
+    });
     it('retains the confidential page binding when an in-flight replacement opens late', async () => {
         const control = createSurfaceInputControl();
         const transport = createTransport();
@@ -121,14 +173,16 @@ describe('browser sidecar CDP control adapter', () => {
         const replacement = adapter.dispatchCommand(externalOpenViewCommand());
         await control.beginConfidentialityHold();
         finishOpen({ targetId: 'replacement_target', sessionId: 'replacement_session' });
-        expect(await replacement).toMatchObject({ status: 'failed' });
+        expect(await replacement).toMatchObject({ status: 'failed', completion: 'unknown',
+            error: { code: 'permission_denied', retryable: false } });
         expect(adapter.resolvePageHandle({ browserSessionId: 'browser_session_1', viewId: 'view_1' })).toEqual({
             targetId: 'cdp_target_secret', sessionId: 'cdp_session_secret',
         });
         expect(transport.dispatchBrowserCommand).toHaveBeenCalledWith(expect.objectContaining({
             method: 'Target.closeTarget', params: { targetId: 'replacement_target' },
         }));
-        expect(await adapter.dispatchCommand(externalOpenViewCommand())).toMatchObject({ status: 'failed' });
+        expect(await adapter.dispatchCommand(externalOpenViewCommand())).toMatchObject({ status: 'failed', completion: 'known',
+            error: { code: 'permission_denied', retryable: false } });
         expect(transport.openPage).toHaveBeenCalledTimes(2);
         adapter.dispose();
     });
@@ -194,6 +248,176 @@ describe('browser sidecar CDP control adapter', () => {
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'late', url: 'https://late.test/' } } });
         expect(events).toHaveLength(count);
     });
+    it.each(['acknowledged', 'failed', 'newer navigation'] as const)(
+        'publishes stopped readiness only for the acknowledged document (%s)', async outcome => {
+            let listener!: BrowserSidecarCdpEventSubscriber;
+            let settleStop!: () => void;
+            const acknowledgement = new Promise<void>((resolve, reject) => {
+                settleStop = () => outcome === 'failed' ? reject(new Error('CDP stop rejected')) : resolve();
+            });
+            const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+                transport: { ...createTransport(), subscribeCdpEvents: callback => { listener = callback; return () => undefined; },
+                    dispatchPageCommand: async command => {
+                        if (command.method === 'Page.stopLoading') return acknowledgement;
+                        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+                            id: 'main', loaderId: 'original', url: 'https://browser.example.test/start',
+                        } } };
+                        return {};
+                    },
+                },
+            });
+            try {
+                await adapter.dispatchCommand(externalOpenViewCommand());
+                const events: unknown[] = [];
+                adapter.subscribeBrowserEvents(event => events.push(event));
+                const command = { kind: 'stop', commandId: 'stop', browserSessionId: 'browser_session_1', viewId: 'view_1' } as const;
+                const stopped = adapter.dispatchCommand(command);
+                expect(adapter.getNavigationState(command)?.loadingState).toBe('loading');
+                if (outcome === 'newer navigation') listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret',
+                    params: { frame: { id: 'main', loaderId: 'next', url: 'https://browser.example.test/next' } } });
+                events.length = 0;
+                settleStop();
+                const result = await stopped;
+                const ready = outcome === 'acknowledged';
+                expect(adapter.getNavigationState(command)).toMatchObject({ loadingState: ready ? 'ready' : 'loading',
+                    navigationGeneration: outcome === 'newer navigation' ? 1 : 0 });
+                if (outcome === 'failed') expect(result).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+                else expect(result).toMatchObject({ status: 'dispatched', events: expect.arrayContaining([
+                    expect.objectContaining({ kind: 'navigationStateChanged', loadingState: ready ? 'ready' : 'loading' }),
+                ]) });
+                expect(events).toEqual(ready ? [expect.objectContaining({ kind: 'navigationStateChanged', loadingState: 'ready' })] : []);
+            } finally { adapter.dispose(); }
+        },
+    );
+
+    it.each(['live', 'bootstrap'] as const)('publishes the attempted address for a Chromium error document (%s)', async admission => {
+        let listener!: BrowserSidecarCdpEventSubscriber;
+        const failedUrl = 'http://q94-unavailable.invalid/';
+        const frame = { id: 'main', loaderId: 'error_document', url: 'chrome-error://chromewebdata/', unreachableUrl: failedUrl };
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: callback => { listener = callback; return () => undefined; },
+                dispatchPageCommand: async command => command.method === 'Page.getFrameTree'
+                    ? { frameTree: { frame: admission === 'bootstrap' ? frame
+                        : { id: 'main', loaderId: 'original', url: 'https://browser.example.test/start' } } } : {},
+            },
+        });
+        try {
+            const opened = await adapter.dispatchCommand(externalOpenViewCommand());
+            const events: unknown[] = [];
+            adapter.subscribeBrowserEvents(event => events.push(event));
+            if (admission === 'live') listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame } });
+            listener({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
+            expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' }))
+                .toMatchObject({ currentUrl: failedUrl, loadingState: 'ready', navigationGeneration: admission === 'live' ? 1 : 0 });
+            expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: failedUrl });
+            if (admission === 'bootstrap') expect(opened).toMatchObject({ events: expect.arrayContaining([
+                expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: failedUrl }),
+            ]) });
+        } finally { adapter.dispose(); }
+    });
+
+    it.each([
+        { completion: 'BackForwardCacheRestore', readyState: 'complete' },
+        { completion: 'loadEventFired', readyState: 'complete' },
+        { completion: 'navigatedWithinDocument', readyState: 'complete' },
+        { completion: 'navigatedWithinDocument', readyState: 'loading' },
+    ] as const)(
+        'publishes current history after Back completes through $completion ($readyState) without frameStoppedLoading',
+        async ({ completion, readyState }) => {
+            let listener!: BrowserSidecarCdpEventSubscriber;
+            let currentIndex = 2;
+            const entries = ['a', 'b', 'c'].map((path, index) => ({
+                id: index + 10, url: `https://browser.example.test/${path}`, title: `Page ${path}`,
+            }));
+            const adapter = createBrowserSidecarCdpControlAdapter({
+                browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+                transport: {
+                    ...createTransport(),
+                    subscribeCdpEvents: callback => { listener = callback; return () => undefined; },
+                    dispatchPageCommand: async command => {
+                        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+                            id: 'main', loaderId: 'document_c', url: entries[2]!.url,
+                        } } };
+                        if (command.method === 'Runtime.evaluate') return { result: { type: 'string', value: readyState } };
+                        if (command.method === 'Page.getNavigationHistory') return { currentIndex, entries };
+                        if (command.method === 'Page.navigateToHistoryEntry') {
+                            currentIndex = 1;
+                            if (completion === 'navigatedWithinDocument') {
+                                listener({ method: 'Page.navigatedWithinDocument', sessionId: 'cdp_session_secret', params: {
+                                    frameId: 'main', url: entries[1]!.url, navigationType: 'historyApi',
+                                } });
+                            } else {
+                                listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: {
+                                    frame: { id: 'main', loaderId: 'document_b', url: entries[1]!.url },
+                                    type: completion === 'BackForwardCacheRestore' ? completion : 'Navigation',
+                                } });
+                                if (completion === 'loadEventFired') {
+                                    listener({ method: 'Page.loadEventFired', sessionId: 'cdp_session_secret', params: { timestamp: 1 } });
+                                }
+                            }
+                        }
+                        return {};
+                    },
+                },
+            });
+            try {
+                await adapter.dispatchCommand(externalOpenViewCommand());
+                expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' }))
+                    .toMatchObject({ loadingState: readyState === 'complete' ? 'ready' : 'loading', canGoForward: false });
+                const events: unknown[] = [];
+                adapter.subscribeBrowserEvents(event => events.push(event));
+                expect(await adapter.dispatchCommand({ kind: 'goBack', commandId: 'back',
+                    browserSessionId: 'browser_session_1', viewId: 'view_1' })).toMatchObject({ status: 'dispatched' });
+                // Flush the native event's asynchronous history reply, without a second command or discovery refresh.
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' }))
+                    .toMatchObject({ currentUrl: entries[1]!.url, loadingState: readyState === 'complete' ? 'ready' : 'loading', navigationGeneration: 1,
+                        canGoBack: true, canGoForward: true });
+                expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: entries[1]!.url,
+                    loadingState: readyState === 'complete' ? 'ready' : 'loading', navigationGeneration: 1, canGoBack: true, canGoForward: true });
+            } finally {
+                adapter.dispose();
+            }
+        },
+    );
+
+    it('overlaps initial history with pending readiness after frame bootstrap', async () => {
+        let releaseReadiness!: (value: unknown) => void;
+        let releaseHistory!: (value: unknown) => void;
+        const readiness = new Promise<unknown>(resolve => { releaseReadiness = resolve; });
+        const history = new Promise<unknown>(resolve => { releaseHistory = resolve; });
+        const methods: string[] = [];
+        // CDP is the external Chromium boundary; observation and state publication stay real.
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: () => () => undefined,
+                dispatchPageCommand: async command => {
+                    methods.push(command.method);
+                    if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+                        id: 'main', loaderId: 'initial', url: 'https://browser.example.test/start',
+                    } } };
+                    if (command.method === 'Runtime.evaluate') return readiness;
+                    if (command.method === 'Page.getNavigationHistory') return history;
+                    return {};
+                },
+            },
+        });
+        const command = externalOpenViewCommand();
+        const opening = adapter.dispatchCommand(command);
+        try {
+            await vi.waitFor(() => expect(methods).toContain('Page.getNavigationHistory'));
+            expect(methods.slice(0, 2)).toEqual(['Page.enable', 'Page.getFrameTree']);
+            expect(adapter.getNavigationState(command)).toMatchObject({ loadingState: 'loading' });
+        } finally {
+            releaseReadiness({ result: { type: 'string', value: 'complete' } });
+            releaseHistory({ currentIndex: 1, entries: [{ id: 1 }, { id: 2, title: 'Initial page' }, { id: 3 }] });
+            const opened = BrowserCommandDispatchResultV1Schema.parse(await opening);
+            expect(opened).toMatchObject({ status: 'dispatched', events: expect.arrayContaining([expect.objectContaining({
+                kind: 'navigationStateChanged', loadingState: 'ready', title: 'Initial page', canGoBack: true, canGoForward: true,
+            })]) });
+            adapter.dispose();
+        }
+    });
+
     it.each(['complete', 'loading'])('bootstraps a page whose initial load preceded event admission (%s)', async readyState => {
         const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
             transport: { ...createTransport(), subscribeCdpEvents: () => () => undefined,
@@ -207,9 +431,9 @@ describe('browser sidecar CDP control adapter', () => {
             },
         });
         const opened = BrowserCommandDispatchResultV1Schema.parse(await adapter.dispatchCommand(externalOpenViewCommand()));
-        expect(opened).toMatchObject({ status: 'dispatched', events: [expect.objectContaining({
-            loadingState: readyState === 'complete' ? 'ready' : 'loading', navigationGeneration: 0,
-        })] });
+        expect(opened).toMatchObject({ status: 'dispatched', events: expect.arrayContaining([expect.objectContaining({
+            kind: 'navigationStateChanged', loadingState: readyState === 'complete' ? 'ready' : 'loading', navigationGeneration: 0,
+        })]) });
         adapter.dispose();
     });
 

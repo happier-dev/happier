@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { HappierWorkRowShell, HappierWorkSummary, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
-import { WORK_HOST, useWorkTheme } from '@/components/work/map/WorkMapView';
+import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
+import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
+import { useInboxRowSelection } from './InboxSelection';
 
 /**
  * Inbox binds the Work anatomy; request classification and answer controls remain with their owners.
@@ -8,12 +10,11 @@ import { WORK_HOST, useWorkTheme } from '@/components/work/map/WorkMapView';
  * Every Inbox row needs the person, so none draws the attention dot in its mark's corner: being in the
  * Inbox says it, and the strong title and the state word carry it (lab `inbox-I1`/`inbox-I2`). On the
  * Inbox page (a page sheet) the rows take the page density and its row hairlines; the rail popover
- * keeps the compact Work density.
+ * keeps the compact Work density. A wide row's date closes the row in its own column, so every date in
+ * a sheet lines up whatever its row's state word and control are.
  */
 export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     testID: string; title: string; facts?: readonly React.ReactNode[]; mark?: React.ReactNode;
-    /** Where it comes from, above the title (lab coordination P4); omit when it would repeat the title. */
-    source?: string | null;
     /** Who it involves, under the facts. */
     byline?: HappierWorkSummaryProps['byline'];
     phase?: HappierWorkSummaryProps['phase']; status?: HappierWorkSummaryProps['trailingState']; time?: React.ReactNode;
@@ -37,12 +38,26 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     const density = useHappierPageSection() ? 'page' : 'pane';
     const label = props.accessibilityLabel ?? joinHappierFacts(props.title, props.status?.word,
         ...(props.facts ?? []).filter((fact): fact is string => typeof fact === 'string'));
-    const facts = props.narrow && props.time ? [...(props.facts ?? []), <React.Fragment key="age">{props.time}</React.Fragment>] : props.facts ?? [];
+    // A narrow row's age is the line's tail: a long fact truncates before the age does.
+    const facts = props.facts ?? [];
+    // A failure is said once, by the row's rose mark: its state word keeps the quiet ink (UI refinements
+    // ruling 2026-11-21, contrast Decision C).
+    const status = props.status?.tone === 'danger' ? { word: props.status.word, tone: 'neutral' as const } : props.status;
+    // The Inbox selection draws as every Collection row's does: the selected fill, and a checkbox in the mark's
+    // slot only while a set is being built (a modifier click, a long press or Space starts one).
+    const selection = useInboxRowSelection();
+    const selecting = selection.isSelectionMode;
+    const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
     return <HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
-        onPress={props.onPress} trailingAccessory={props.trailingAccessory} belowAccessory={props.belowAccessory} accessibilityActions={props.accessibilityActions}
-        onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider} theme={theme}>
+        checked={selecting ? selection.isSelected : undefined} controlRef={selection.pressableRef}
+        onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
+        onFocusChange={focused => { if (focused) selection.onFocus(); }}
+        onPress={onPress} trailingAccessory={props.trailingAccessory} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
+        belowAccessory={props.belowAccessory} accessibilityActions={props.accessibilityActions}
+        onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
+        multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
-            mark={props.mark} facts={facts} source={props.source && props.source !== props.title ? props.source : undefined} byline={props.byline} trailingState={props.narrow ? null : props.status} trailingTime={props.narrow ? undefined : props.time}
+            mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell>;

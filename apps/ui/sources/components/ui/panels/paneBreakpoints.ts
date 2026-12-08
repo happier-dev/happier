@@ -36,6 +36,8 @@ export type ResolvePaneLayoutInput = Readonly<{
      * Same as `rightPreferOverlayWhenPreferredDoesNotFit`, but for the details pane.
      */
     detailsPreferOverlayWhenPreferredDoesNotFit?: boolean;
+    /** An item opened over its page: it never docks, so the page keeps its width and scroll at every size. */
+    detailsOverPage?: boolean;
     /** Where Details was opened from, when both side columns are open and cannot all dock. */
     detailsOpenedFrom?: DetailsOpenerRegion | null;
     mainMinPx?: number;
@@ -59,10 +61,12 @@ export const DEFAULT_SESSION_WIDTH_PX = 440;
 export const DEFAULT_RIGHT_MIN_PX = 260;
 export const DEFAULT_DETAILS_MIN_PX = 320;
 /**
- * The right sidebar's width until the user drags it (the labs' side column, 340 px). It stays this
- * width at every window size, clamped only by the measured dock budget.
+ * The right sidebar's width until the user drags it (calm-shell `csinfo`/`csrail` side panel, 380 px):
+ * the panel sheet's own width; on the canvas its gap to the page is added outside it. A wider window
+ * gives it the canvas beyond the main column's reading width (`resolveRightDockPreferredPx`); it is
+ * clamped by the measured dock budget, and a saved width wins.
  */
-export const DEFAULT_RIGHT_PREFERRED_PX = 340;
+export const DEFAULT_RIGHT_PREFERRED_PX = 380;
 
 export function resolvePaneLayout(input: ResolvePaneLayoutInput): ResolvedPaneLayout {
     const width = input.containerWidthPx;
@@ -74,6 +78,20 @@ export function resolvePaneLayout(input: ResolvePaneLayoutInput): ResolvedPaneLa
         return { main, kind: side === 'docked' ? 'threePane' : 'twoPane', right: side, details: 'docked' };
     }
     return { main: 'docked', ...resolveSessionPaneLayout(input) };
+}
+
+/**
+ * A page whose detail is its content (an entry beside its list) with a companion open beside that detail:
+ * when the three cannot all dock, the list steps aside (the main column hides, as when the person hides it)
+ * and the detail keeps its own column. The detail never becomes a drawer over a dimmed list. Auxiliary
+ * Details (a Session's file viewer) keep the ordinary rules above.
+ */
+export function resolveDestinationListYields(
+    layout: ResolvedPaneLayout,
+    input: Pick<ResolvePaneLayoutInput, 'destinationOwnsDetails' | 'rightOpen' | 'detailsOpen'>,
+): boolean {
+    return input.destinationOwnsDetails === true && input.rightOpen && input.detailsOpen
+        && layout.kind !== 'single' && (layout.details !== 'docked' || layout.right !== 'docked');
 }
 
 function resolveSessionPaneLayout(input: ResolvePaneLayoutInput): Omit<ResolvedPaneLayout, 'main'> {
@@ -101,6 +119,11 @@ function resolveSessionPaneLayout(input: ResolvePaneLayoutInput): Omit<ResolvedP
     const detailsOpen = input.detailsOpen;
 
     const fitsMainPlusRight = width >= mainMinPx + rightMinPx;
+    if (detailsOpen && input.detailsOverPage === true) {
+        return rightOpen && fitsMainPlusRight
+            ? { kind: 'twoPane', right: 'docked', details: 'overlay' }
+            : { kind: 'overlayStack', right: 'hidden', details: 'overlay' };
+    }
     const fitsMainPlusDetails = width >= mainMinPx + detailsMinPx;
     const fitsThreeDocked = width >= mainMinPxThreePane + rightMinPx + detailsMinPx;
 
@@ -110,14 +133,22 @@ function resolveSessionPaneLayout(input: ResolvePaneLayoutInput): Omit<ResolvedP
 
     if (rightOpen && detailsOpen) {
         if (fitsThreeDockedPreferred) return { kind: 'threePane', right: 'docked', details: 'docked' };
+        // The opener is transient and absent after restore. Stored preferred widths alone
+        // must not float a restored tab; clamp all three columns unless a live resize opts out.
+        if (input.detailsOpenedFrom == null && input.destinationOwnsDetails !== true && fitsThreeDocked
+            && !input.rightPreferOverlayWhenPreferredDoesNotFit && !input.detailsPreferOverlayWhenPreferredDoesNotFit) {
+            return { kind: 'threePane', right: 'docked', details: 'docked' };
+        }
         // Opened from the transcript: the side column folds to its rail (it stays open, only
         // hidden, so closing Details brings it back) and Details docks beside what was clicked.
         if (input.detailsOpenedFrom === 'main' && fitsMainPlusDetails) {
             return { kind: 'twoPane', right: 'hidden', details: 'docked' };
         }
-        // Opened from the side column's list: the list stays and Details is a drawer over main.
-        if (input.detailsOpenedFrom === 'side' && fitsMainPlusRight) {
-            return { kind: 'twoPane', right: 'docked', details: 'overlay' };
+        // Opened from the side column's list: the list stays. Details docks between main and the list
+        // whenever all three fit at their minimums (dbRail/table lab); only below that is it a drawer over main.
+        if (input.detailsOpenedFrom === 'side') {
+            if (fitsThreeDocked) return { kind: 'threePane', right: 'docked', details: 'docked' };
+            if (fitsMainPlusRight) return { kind: 'twoPane', right: 'docked', details: 'overlay' };
         }
         // If the user has expressed a preference that cannot fit with three docked panes, prefer
         // keeping one pane docked while presenting the other as an overlay. This avoids forcing

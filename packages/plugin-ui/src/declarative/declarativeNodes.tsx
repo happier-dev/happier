@@ -1,7 +1,8 @@
 import * as React from 'react';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import { HappierActionPanel, HappierActionPanelSection } from '../presentation/interaction/ActionPanel.js';
 import { HappierDataChart } from '../presentation/data/Chart.js';
-import { StackedSeriesChart } from '../presentation/data/StackedSeriesChart.js';
+import { StackedSeriesChart, type StackedSeriesPlot } from '../presentation/data/StackedSeriesChart.js';
 import type { HappierSeriesPoint } from '../presentation/data/dataModel.js';
 import { HappierDataMetric } from '../presentation/data/Metric.js';
 import { HappierDataRows, HappierDataTable } from '../presentation/data/DataRows.js';
@@ -12,7 +13,7 @@ import { HappierMarkdown } from '../presentation/content/Markdown.js';
 import { HappierStack, resolveHappierLayoutGap } from '../presentation/layout/Layout.js';
 import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
-import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
@@ -45,9 +46,7 @@ export type DeclarativeTextResolver = (value: unknown) => string;
  * happens to be installed when the message is replayed.
  */
 export function readDeclarativeText(value: unknown): string {
-    if (typeof value === 'string') return value;
-    const candidate = readDeclarativeRecord(value);
-    return typeof candidate?.fallback === 'string' ? candidate.fallback : '';
+    return resolvePluginLocalizedStringV2Text(value);
 }
 
 export type DeclarativeFindTextBlock = Readonly<{
@@ -101,7 +100,7 @@ export function createDeclarativeTextResolver(
         const candidate = readDeclarativeRecord(value);
         const fallback = typeof candidate?.fallback === 'string' ? candidate.fallback : '';
         const key = typeof candidate?.key === 'string' ? candidate.key : '';
-        return key ? translate(key, fallback) : fallback;
+        return resolvePluginLocalizedStringV2Text(value, key ? translate(key, fallback) : fallback);
     };
 }
 
@@ -192,6 +191,8 @@ export type DeclarativeRenderingHost = Readonly<{
     readDataField: (value: unknown, field: Extract<PluginDeclarativeNodeV2, { kind: 'metric' }>['value']) => string | number | boolean;
     readDataRows: (value: unknown, field: readonly string[]) => readonly unknown[];
     renderAction: (node: RecordValue, affordance: DeclarativeActionAffordance, context: DeclarativeNodeRenderContext, label: React.ReactNode) => React.ReactNode;
+    /** The host's all-series lens over each chart's plot (crosshair and exact values); inert hosts omit it. */
+    renderSeriesLens?: (plot: StackedSeriesPlot) => React.ReactNode;
 }>;
 
 export type DeclarativeNodeRenderContext = Readonly<{
@@ -246,6 +247,12 @@ export type DeclarativeNodeRenderContext = Readonly<{
      * source stay two nodes.
      */
     renderDataNode?: (node: RecordValue, path: string) => React.ReactNode;
+    /**
+     * The host's first read of this live data node is still in flight. The node then draws its own loading shape
+     * (a metric's lines, rows' and a table's rows, a chart's frame) from its authored fields, so the read lands in
+     * place; it never shows data.
+     */
+    dataPending?: boolean;
     /**
      * Only a live mounted surface can supply the target-local bridge. Immutable
      * transcript rendering deliberately leaves it absent, so a persisted node
@@ -364,16 +371,41 @@ const containerDisplayText: DeclarativeNodeDescriptor['text'] = (node, localize)
  * host's `renderDataNode`; a node whose frozen bytes no longer match its fields draws nothing rather
  * than a guessed value.
  */
+/** The rows a collection's first read reserves: its length is the source's, so the same few rows every widget had. */
+const DECLARATIVE_DATA_PENDING_ROWS = 3;
+
 const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
     const key = readDeclarativePath(value, context.nodePath);
     if (context.renderDataNode) return context.renderDataNode(value, key);
     const { path: _path, order: _order, ...authored } = value;
     const node = context.host.readDataNode(authored);
-    if (!node || !('data' in node) || node.data.kind !== 'value') return null;
-    const data = node.data.value;
-    const { readDataField: readPluginDeclarativeDataFieldV1, readDataRows: readPluginDeclarativeDataRowsV1 } = context.host;
+    if (!node || !('data' in node)) return null;
     const testID = `plugin-declarative-${node.kind}`;
     const theme = context.presentationTheme;
+    const columns = node.kind === 'rows' || node.kind === 'table' ? node.columns.map((column) => ({ label: context.localize(column.label),
+        ...(column.priority ? { priority: column.priority } : {}), ...(column.proportion ? { proportion: true } : {}) })) : [];
+    const collection = node.kind === 'rows' || node.kind === 'table' ? { testID, theme, columns,
+        ...(node.label ? { label: context.localize(node.label) } : {}),
+        ...(node.incomplete ? { incomplete: context.host.incompleteText } : {}) } : null;
+    if (node.data.kind !== 'value') {
+        if (!context.dataPending) return null;
+        if (node.kind === 'metric') {
+            return <HappierDataMetric key={key} testID={testID} theme={theme} label={context.localize(node.label)} value="" pending
+                {...(node.comparison ? { comparison: { value: '', label: context.localize(node.comparison.label), meaning: node.comparison.meaning } } : {})} />;
+        }
+        if (node.kind === 'chart') {
+            return 'series' in node
+                ? <StackedSeriesChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} variant={node.style}
+                    size="full" barEmphasis="none" viewportHeight={context.widgetPresentation?.geometry?.height} series={[]} pending />
+                : <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
+                    viewportHeight={context.widgetPresentation?.geometry?.height} points={[]} pending />;
+        }
+        // A collection's length is the source's; a first read reserves the shared few rows, in the rows' own shape.
+        const reserved = { ...collection!, rows: [], pendingRows: DECLARATIVE_DATA_PENDING_ROWS };
+        return node.kind === 'table' ? <HappierDataTable key={key} {...reserved} /> : <HappierDataRows key={key} {...reserved} />;
+    }
+    const data = node.data.value;
+    const { readDataField: readPluginDeclarativeDataFieldV1, readDataRows: readPluginDeclarativeDataRowsV1 } = context.host;
     try {
         if (node.kind === 'metric') {
             return <HappierDataMetric key={key} testID={testID} theme={theme} label={context.localize(node.label)}
@@ -383,6 +415,8 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
         }
         const rows = readPluginDeclarativeDataRowsV1(data, node.rows);
         if (node.kind === 'chart') {
+            // Each bucket opens the host's lens, the same owner its Usage charts use.
+            const renderPlotOverlay = context.host.renderSeriesLens;
             if ('series' in node) {
                 const series = new Map<string, { id: string; label: string; points: HappierSeriesPoint[] }>();
                 for (const row of rows) {
@@ -394,26 +428,23 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                     entry.points.push({ id: JSON.stringify(x), x, y: Number(readPluginDeclarativeDataFieldV1(row, node.value)) });
                 }
                 return <StackedSeriesChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} variant={node.style}
-                    size="full" barEmphasis="none" viewportHeight={context.widgetPresentation?.geometry?.height} series={[...series.values()]} />;
+                    size="full" barEmphasis="none" viewportHeight={context.widgetPresentation?.geometry?.height} series={[...series.values()]}
+                    renderPlotOverlay={renderPlotOverlay} />;
             }
             return <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
-                viewportHeight={context.widgetPresentation?.geometry?.height}
+                viewportHeight={context.widgetPresentation?.geometry?.height} renderPlotOverlay={renderPlotOverlay}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);
                     return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)) };
                 })} />;
         }
-        const columns = node.columns.map((column) => ({ label: context.localize(column.label),
-            ...(column.priority ? { priority: column.priority } : {}), ...(column.proportion ? { proportion: true } : {}) }));
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));
-        const shared = { testID, theme, columns, rows: cells,
+        const shared = { ...collection!, rows: cells,
             ...(node.mark ? { marks: rows.map(row => {
                 const passed = readPluginDeclarativeDataFieldV1(row, node.mark!.field) === true;
                 const state = passed ? node.mark!.whenTrue : node.mark!.whenFalse;
                 return { passed, label: context.localize(state.label), meaning: state.meaning };
-            }) } : {}),
-            ...(node.label ? { label: context.localize(node.label) } : {}),
-            ...(node.incomplete ? { incomplete: context.host.incompleteText } : {}) };
+            }) } : {}) };
         return node.kind === 'table' ? <HappierDataTable key={key} {...shared} /> : <HappierDataRows key={key} {...shared} />;
     } catch {
         return null;
@@ -538,6 +569,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
         const description = readDisplayText(context, 'description');
         const iconToken = typeof node.icon === 'string' ? node.icon : null;
         const color = resolveDeclarativeToneColor(context.presentationTheme, presentation.tone);
+        const textColor = resolveHappierToneTextColor(context.presentationTheme, resolveDeclarativePresentationTone(presentation.tone));
         const path = readDeclarativePath(node, context.nodePath);
         if (context.stateLine) {
             const lineColor = presentation.tone === 'danger' ? color : context.presentationTheme.colors.secondaryText;
@@ -552,7 +584,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
                             : <HappierSpinner color={context.presentationTheme.colors.secondaryText} animationEnabled={false} />
                         : (iconToken ? context.host.renderIcon(iconToken, 'small', lineColor, context.direction) : undefined)}
                 >
-                    <context.host.Text style={{ color: lineColor, ...HAPPIER_STATE_LINE_METRICS.text }}>
+                    <context.host.Text style={{ color: presentation.tone === 'danger' ? textColor : lineColor, ...HAPPIER_STATE_LINE_METRICS.text }}>
                         {renderDisplayText(context, 'title')}{description ? ' · ' : null}{description ? renderDisplayText(context, 'description') : null}
                     </context.host.Text>
                 </HappierStateLine>
@@ -574,7 +606,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
                         : (iconToken
                             ? context.host.renderIcon(iconToken, 'large', color, context.direction)
                             : undefined)}
-                    title={<context.host.Text style={{ color }}>{renderDisplayText(context, 'title')}</context.host.Text>}
+                    title={<context.host.Text style={{ color: textColor }}>{renderDisplayText(context, 'title')}</context.host.Text>}
                     description={description ? <context.host.Text style={{ color: context.presentationTheme.colors.secondaryText }}>{renderDisplayText(context, 'description')}</context.host.Text> : undefined}
                 />
             </HappierInfoState>
@@ -625,7 +657,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
                 testID={`plugin-declarative-text:${readDeclarativePath(node, context.nodePath)}`}
                 selectable
                 {...(toneLabel ? { accessibilityLabel: `${toneLabel}: ${text}` } : {})}
-                style={{ color: resolveDeclarativeToneColor(context.presentationTheme, node.tone) }}
+                style={{ color: resolveHappierToneTextColor(context.presentationTheme, resolveDeclarativePresentationTone(node.tone)) }}
             >
                 {renderDisplayText(context, 'text')}
             </context.host.Text>
@@ -662,7 +694,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
                     <context.host.Text
                         testID={`plugin-declarative-status-value:${readDeclarativePath(node, context.nodePath)}`}
                         selectable
-                        style={{ color: resolveDeclarativeToneColor(context.presentationTheme, node.tone) }}
+                        style={{ color: resolveHappierToneTextColor(context.presentationTheme, resolveDeclarativePresentationTone(node.tone)) }}
                     >
                         {renderDisplayText(context, 'value')}
                     </context.host.Text>

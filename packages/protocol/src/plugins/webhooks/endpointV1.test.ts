@@ -7,11 +7,15 @@ import {
   PluginWebhookEndpointIdV1JsonSchema,
   PluginWebhookDeliveryMovePendingInputV1Schema,
   PluginWebhookEndpointCheckCorrespondenceInputV1Schema,
+  PluginWebhookEndpointCheckCorrespondenceResultV1Schema,
   PluginWebhookEndpointEnsureInputV1Schema,
   PluginWebhookEndpointEnsureResultV1Schema,
   PluginWebhookEndpointIdV1Schema,
+  PluginWebhookHeartbeatReadInputV1Schema,
+  PluginWebhookHeartbeatReceiptHintV1Schema,
   PluginWebhookEndpointReadResultV1Schema,
   PluginWebhookEndpointRetargetInputV1Schema,
+  PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema,
   PluginWebhookEndpointRevokeInputV1Schema,
   PluginWebhookPublicUrlV1Schema,
 } from './endpointV1.js';
@@ -87,6 +91,34 @@ const targetMaterialization = {
 } as const;
 
 describe('plugin webhook endpoint lifecycle wire contracts', () => {
+  it.each([
+    ['emailSenderAllowListV1', 'sender@example.test'],
+    ['slackSenderAllowListV1', 'U123'],
+    ['discordSenderAllowListV1', '123'],
+    ['linearActorAllowListV1', '00000000-0000-0000-0000-000000000001'],
+  ] as const)('accepts exact %s senders and an empty removal policy', (kind, senderId) => {
+    const identity = { webhookEndpointId: endpointId, expectedRevision: 1 };
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: [senderId] },
+    }).routingPolicy).toEqual({ kind, allowedSenderIds: [senderId] });
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: [] },
+    }).routingPolicy).toEqual({ kind, allowedSenderIds: [] });
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.safeParse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: ['*'] },
+    }).success).toBe(false);
+  });
+
+  it('preserves the saved health check identity through enrollment, receipt reads and hints', () => {
+    const checkId = `心拍:${'x'.repeat(1500)}`;
+    const setup = { kind: 'capabilityUrlV1', checkId };
+    expect(PluginWebhookEndpointEnsureInputV1Schema.parse({ webhookContribution, targetMaterialization,
+      sourceInstanceId: 'health:subject', setup, idempotencyKey: 'health-enrollment-0001' }).setup).toEqual(setup);
+    const selector = { webhookEndpointId: endpointId, sourceInstanceId: 'health:subject', checkId };
+    expect(PluginWebhookHeartbeatReadInputV1Schema.parse(selector)).toEqual(selector);
+    expect(PluginWebhookHeartbeatReceiptHintV1Schema.parse({ ...selector, lastAcceptedAt: 123 }).checkId).toBe(checkId);
+  });
+
   it('admits HTTPS public endpoints and only the explicit HTTP loopback development exception', () => {
     expect(Protocol.PluginWebhookPublicUrlV1Schema).toBe(PluginWebhookPublicUrlV1Schema);
     for (const value of [
@@ -208,6 +240,23 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
     }).success).toBe(true);
   });
 
+  it('accepts optional verified readiness without turning attachment into provider confirmation', () => {
+    const attached = { kind: 'ready', webhookEndpointId: endpointId, revision: 1 } as const;
+    expect(PluginWebhookEndpointCheckCorrespondenceResultV1Schema.parse(attached)).toEqual(attached);
+    for (const readiness of ['ready', 'providerConfirmationRequired'] as const) {
+      expect(PluginWebhookEndpointCheckCorrespondenceResultV1Schema.parse({ ...attached, readiness }))
+        .toEqual({ ...attached, readiness });
+    }
+    // Nonsecret binding observations let the monitor keep its exact identity
+    // checks while using the plugin-safe correspondence principal.
+    const binding = { contribution: webhookContribution, targetMaterialization,
+      sourceInstanceId: 'channel:github:primary', readiness: 'ready' } as const;
+    expect(PluginWebhookEndpointCheckCorrespondenceResultV1Schema.parse({ ...attached, ...binding }))
+      .toEqual({ ...attached, ...binding });
+    expect(PluginWebhookEndpointCheckCorrespondenceResultV1Schema.safeParse({ ...attached, readiness: 'guessed' }).success).toBe(false);
+    expect(PluginWebhookEndpointCheckCorrespondenceResultV1Schema.safeParse({ ...attached, oneTimeGeneratedSecret: 'secret' }).success).toBe(false);
+  });
+
   it('keeps correspondence input exact and authority-free', () => {
     const input = {
       webhookEndpointId: endpointId,
@@ -217,7 +266,6 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
       setup: {
         kind: 'githubSharedInstallationV1',
         installationId: '123',
-        installationAuthorizationRef: 'authorization-ref',
       },
     } as const;
     expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.parse(input)).toEqual(input);
@@ -230,6 +278,10 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
     expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.safeParse({
       ...input,
       accountId: 'account-1',
+    }).success).toBe(false);
+    expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.safeParse({
+      ...input,
+      setup: { ...input.setup, installationAuthorizationRef: 'authorization-ref' },
     }).success).toBe(false);
   });
 });

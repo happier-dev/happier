@@ -1,10 +1,11 @@
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
-import type { AuthContextType } from '@/auth/context/AuthContext';
-import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import { getCurrentAuth } from '@/auth/context/currentAuth';
+import { AuthProvider } from '@/auth/context/AuthContext';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -13,22 +14,39 @@ import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/proto
 import { SESSION_FOLLOW_RULES_ROUTE_V1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storage';
+import { disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { ActionsSettingsV1Schema, AutomationTriggerIdSchema, openAutomationTemplateStoredV1, serializeAutomationStoredDefinitionExecutionRecipeV1,
-    serializeAutomationStoredWorkflowDefinitionRecipeV2, type AccountEncryptionMigrateRequest,
-    type AccountEncryptionMigrateAutomationsInventoryResponse, type ArtifactAccountEncryptionMigrationInventoryV1,
-    decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
+import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { openAutomationTemplateStoredV1} from '@happier-dev/protocol/automations/automationTemplateStoredV1';
+import { serializeAutomationStoredDefinitionExecutionRecipeV1} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import {
+    serializeAutomationStoredWorkflowDefinitionRecipeV2} from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+    type AccountEncryptionMigrateRequest,
+    type AccountEncryptionMigrateAutomationsInventoryResponse, AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ArtifactAccountEncryptionMigrationInventoryV1Schema, type ArtifactAccountEncryptionMigrationInventoryV1, type ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import {
+    decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from '@happier-dev/protocol/plugins/availability';
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { buildArtifactReviewGraphAccountEncryptionMigration } from '@/sync/ops/account/buildArtifactReviewGraphAccountEncryptionMigration';
+import { buildReviewCommentEventRequestBindingV1, buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { Modal } from '@/modal';
+import { getActiveServerAccountScope, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { Modal, ModalProvider } from '@/modal';
 import { act } from 'react-test-renderer';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -49,53 +67,50 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, DEFAULT_PROVIDER_CONNECTIONS_CATALO
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
+import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+    ConnectedPresentationRecordV1Schema, ConnectedAcknowledgementsRecordV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+
+import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 const D10_CATALOGS = [
     { field: 'remoteHosts', route: REMOTE_HOST_ROWS_ROUTE_V1, kind: 'account_remote_host_catalog', collection: 'hosts',
-        record: { v: 1, hosts: [{ id: 'host-a', name: 'Work', ssh: { target: 'dev@example.com', authMode: 'agent' },
-            createdAt: 1, updatedAt: 2, lastUsedAt: null }] } },
+        record: RemoteHostCatalogRecordV1Schema.parse({ v: 1, hosts: [{ id: 'host-a', name: 'Work', ssh: { target: 'dev@example.com', authMode: 'agent' },
+            createdAt: 1, updatedAt: 2, lastUsedAt: null }] }) },
     { field: 'notificationChannels', route: NOTIFICATION_CHANNELS_ROUTE_V1, kind: 'account_notification_channels', collection: 'channels',
-        record: { v: 1, channels: [{ v: 1, id: 'channel-a', kind: 'webhook', enabled: true,
+        record: NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [{ v: 1, id: 'channel-a', kind: 'webhook', enabled: true,
             topics: { ready: true, permissionRequest: false, userActionRequest: true, connectedServiceAccountSwitch: false,
                 connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: true, connectedServiceUsage: false, machines: false },
-            readyIncludeMessageText: false, requestIncludeMessageText: false, url: 'https://hooks.example.test', signingSecretRef: null }] } },
+            readyIncludeMessageText: false, requestIncludeMessageText: false, url: 'https://hooks.example.test', signingSecretRef: null }] }) },
     { field: 'connectedPresentation', route: CONNECTED_PRESENTATION_ROWS_ROUTE_V1, kind: 'account_connected_presentation_catalog', collection: 'entries',
-        record: { v: 1, entries: [{ v: 1, subject: { kind: 'account', account: {
-            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'default' } }, label: 'Work' }] } },
+        record: ConnectedPresentationRecordV1Schema.parse({ v: 1, entries: [{ v: 1, subject: { kind: 'account', account: {
+            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'default' } }, label: 'Work' }] }) },
     { field: 'connectedAcknowledgements', route: CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, kind: 'account_connected_acknowledgement_catalog', collection: 'entries',
-        record: { v: 1, entries: [{ v: 1, subject: { kind: 'warning', warningId: 'installation',
-            scope: { kind: 'machine', machineId: 'exact-machine' } }, acknowledged: false }] } },
+        record: ConnectedAcknowledgementsRecordV1Schema.parse({ v: 1, entries: [{ v: 1, subject: { kind: 'warning', warningId: 'installation',
+            scope: { kind: 'machine', machineId: 'exact-machine' } }, acknowledged: false }] }) },
 ] as const;
 
-const auth = vi.hoisted(() => ({ credentials: null as AuthCredentials | null,
-    loginWithCredentials: vi.fn<(credentials: AuthCredentials) => Promise<{ kind: 'completed' }>>(async () => ({ kind: 'completed' })),
-}));
-// Auth credentials and credential persistence are the device-storage boundary.
-vi.mock('@/auth/context/AuthContext', () => ({ useAuth: () => ({
-    credentials: auth.credentials, isAuthenticated: true, loginWithCredentials: auth.loginWithCredentials,
-}) }));
-installDisconnectedServerSocketBoundary((socket) => {
-    socket.connect = vi.fn<typeof socket.connect>(() => {
-        socket.connected = true;
-        for (const listener of socket.listeners('connect')) listener();
-        return socket;
-    });
-});
+installTokenStorageWebPlatformMocks();
+installTokenStorageTestIsolation('account-encryption-retained-material', { preserveGenerations: true });
+const auth = { get credentials() { return getCurrentAuth()?.credentials ?? null; } };
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module);
 // The native Markdown package is a rendering boundary, not part of Account custody.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 let restoreExecutorModuleLoader: (() => void) | null = null;
-let previousAuth: AuthContextType | null;
+let restoreStorage: (() => void) | undefined;
+let restoreLocks: (() => void) | undefined;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 type TemplateRow = AccountEncryptionMigrateAutomationsInventoryResponse['templates'][number];
@@ -104,9 +119,22 @@ const row = (automationId: string, templateCiphertext = AUTOMATION_TEMPLATE_V02_
     automationId, expectedTemplateVersion: 2, templateCiphertext, triggerDefinitionEnvelopes: [],
 });
 function retainedSession(sessionId: string, encryptionMode: 'plain' | 'e2ee') {
-    return { id: sessionId, encryptionMode, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+    return V2SessionRecordSchema.parse({ id: sessionId, encryptionMode, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
         metadata: 'metadata', metadataVersion: 1, agentState: null, agentStateVersion: 1,
-        dataEncryptionKey: null, share: null };
+        dataEncryptionKey: null, share: null });
+}
+
+/** Replacement Homes have real token-only Accounts and complete empty bootstrap replies. */
+function restoreOtherHome(serverUrl: string) {
+    return restoreServerAccountForTest({ serverUrl, request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/account/encryption') return json(AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }));
+        if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a' }));
+        if (path === '/v2/account/settings') return json(AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }));
+        return createEmptyAccountBootstrapHttpResponse(path, init) ?? createEmptyAccountMigrationCensusHttpResponse(path, init);
+    } });
 }
 
 async function mount(params: Readonly<{
@@ -114,11 +142,17 @@ async function mount(params: Readonly<{
     runs?: RunRow[];
     failInventory?: boolean; conflict?: boolean; beforeInventory?: () => Promise<void>; waitForControls?: boolean;
     initialMode?: 'plain' | 'e2ee';
+    modeAfterRestore?: 'plain' | 'e2ee';
+    /** Answers the Account mode on whichever read carries it: the mode route or the observation's currentness read. */
+    modeReadResponse?: (mode: 'plain' | 'e2ee') => Promise<Response | undefined> | Response | undefined;
+    managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
+    /** This device's custody of its keys; a plain fixture defaults to retained history. */
+    initialCustody?: 'active' | 'historical';
     currentnessOverride?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture> | null;
+    readAccountVersion?: () => number;
     afterCommitArchivedSessions?: ReturnType<typeof retainedSession>[];
     afterCommitInventoryFails?: boolean;
-    beforeRetirementCurrentness?: () => Promise<void>;
-    beforeCredentialAdoption?: () => Promise<void>;
+    beforeMigrationAcknowledgement?: () => void | Promise<void>;
     artifactRows?: ArtifactAccountEncryptionMigrationInventoryV1['items'];
     beforeArtifactInventory?: () => Promise<void>;
     promptLibraryRows?: readonly Readonly<{ key: PromptLibraryCatalogKeyV1; revision: number; content: PromptLibraryContentV1 | null }>[];
@@ -129,6 +163,7 @@ async function mount(params: Readonly<{
     beforeD10Read?: () => Promise<void>;
     settingsVersion?: number;
     rawSettings?: Readonly<Record<string, unknown>>;
+    settingsHistoryPages?: readonly Readonly<{ items: readonly unknown[]; nextBeforeVersion: number | null }>[];
 }> = {}) {
     await loadSyncSingletonForTests();
     restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
@@ -137,53 +172,70 @@ async function mount(params: Readonly<{
     const migrations: AccountEncryptionMigrateRequest[] = [];
     const unmatchedHttpRequests: Array<Readonly<{ path: string; method: string }>> = [];
     const d10CatalogReads: string[] = [];
+    const settingsHistoryReads: (string | null)[] = [];
     let promptLibraryRows = PromptLibraryCatalogKeyV1Schema.options.map(key =>
         params.promptLibraryRows?.find(row => row.key === key) ?? { key, revision: 1, content: null });
     let providerConnectionsRow = params.providerConnectionsRow;
     const d10CatalogRows = new Map(Object.entries(params.d10CatalogRows ?? {}));
     let mode = params.initialMode ?? 'plain';
-    let inventoryReads = 0;
+    let committedAccountVersion: number | null = null;
+    let settingsVersion = params.settingsVersion ?? 0;
+    const accountVersion = () => committedAccountVersion ?? params.readAccountVersion?.() ?? 1;
     const createdSessions: Array<Omit<ReturnType<typeof retainedSession>, 'dataEncryptionKey'> & { dataEncryptionKey: string | null }> = [];
-    const initialCredentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+    const initialCredentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+        ...((params.initialCustody ?? (mode === 'plain' ? 'historical' : 'active')) === 'historical' ? { custody: 'historical' as const } : {}) };
     const seed = new Uint8Array(32).fill(7);
     const contentBinding = await buildContentKeyBinding(seed);
     const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(seed));
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(contentBinding.contentPublicKey));
     let settingsContent = params.rawSettings === undefined ? null : mode === 'plain'
         ? { t: 'plain' as const, v: params.rawSettings }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
             material: resolveAccountScopedCryptoMaterialFromCredentials(initialCredentials), payload: params.rawSettings,
             randomBytes: length => new Uint8Array(length).fill(8) }) };
     const restored = await restoreServerAccountForTest({ serverUrl: `https://retained-${crypto.randomUUID()}.test`,
-        ...(mode === 'e2ee' ? { credentials: initialCredentials } : {}),
+        credentials: initialCredentials,
         request: async (url, init) => {
             const target = new URL(String(url));
             if (target.pathname === '/health') return json({});
             if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse({
                 features: { encryption: { accountOptOut: { enabled: true }, plaintextStorage: { enabled: true } } },
             }));
-            if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 1 });
+            if (target.pathname === '/v1/account/encryption') return (await params.modeReadResponse?.(mode)) ?? json(AccountEncryptionModeResponseSchema.parse({ mode, updatedAt: 1 }));
             if (target.pathname === '/v1/account/encryption/currentness') {
+                const answered = await params.modeReadResponse?.(mode);
+                if (answered) return answered;
                 const overridden = params.currentnessOverride?.();
                 if (overridden) return json(overridden);
-                if (inventoryReads >= 2) await params.beforeRetirementCurrentness?.();
-                return json({ mode, version: 1,
+                return json(AccountEncryptionCurrentnessResponseSchema.parse({ mode, version: accountVersion(),
                 updatedAt: 1, signingKeyFingerprint, contentKeyFingerprint,
-                recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } });
+                recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } }));
             }
             if (target.pathname === '/v1/account/security') return json({ v: 1, encryptionMode: mode,
-                terminalPresentUserPolicy: 'allowed', nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
+                nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
             if (target.pathname === '/v1/kv') return json({ items: [] });
+            if (target.pathname === '/v1/account/encryption/migrate/settings-history/inventory') {
+                settingsHistoryReads.push(target.searchParams.get('beforeVersion'));
+                return json(params.settingsHistoryPages?.[settingsHistoryReads.length - 1] ?? { items: [], nextBeforeVersion: null });
+            }
             if (target.pathname === '/v1/account/encryption/migrate/review-comments/inventory') return json({ v: 1, items: [] });
+            if (target.pathname === '/v1/account/encryption/migrate/managed-machine-presets/inventory') {
+                return json(ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema.parse(params.managedMachinePresetsInventory ?? { presets: [], snapshots: [] }));
+            }
             if (target.pathname === '/v1/account/encryption/migrate/discussions/inventory')
                 return json(DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [] }));
             if (target.pathname === SESSION_FOLLOW_RULES_ROUTE_V1)
                 return json(ListSessionFollowRulesResponseV1Schema.parse({ rules: [] }));
             if (target.pathname === '/v1/account/encryption/migrate/session-organization/inventory') return json({ version: 0, folders: [], tags: [], labels: [] });
             if (target.pathname === '/v1/account/encryption/migrate' && init?.method === 'POST') {
-                const migration = JSON.parse(String(init.body)) as AccountEncryptionMigrateRequest;
+                const migration = AccountEncryptionMigrateRequestSchema.parse(JSON.parse(String(init.body)));
                 migrations.push(migration);
+                if (params.readAccountVersion && migration.expectedAccountVersion !== params.readAccountVersion()) {
+                    return json({ error: 'invalid-params', reason: 'migration_inventory_changed' }, 400);
+                }
                 mode = migration.toMode;
+                committedAccountVersion = migration.expectedAccountVersion + 1;
+                settingsVersion += 1;
                 settingsContent = migration.settingsContent ?? null;
                 if (migration.promptLibrary) promptLibraryRows = promptLibraryRows.map(row => {
                     const replacement = migration.promptLibrary!.items.find(item => item.key === row.key);
@@ -200,7 +252,10 @@ async function mount(params: Readonly<{
                         : { status: 'present', revision, content: directive.content });
                     return [[field, { revision, content: directive.content }]];
                 }));
-                return json({ success: true, mode, accountVersion: 2, settingsVersion: 1,
+                await params.beforeMigrationAcknowledgement?.();
+                // The browser transport rejects an aborted pending response even after the server commits.
+                if (init.signal?.aborted) throw init.signal.reason;
+                return json(AccountEncryptionMigrateSuccessResponseSchema.parse({ success: true, mode, accountVersion: committedAccountVersion, settingsVersion,
                     ...d10Results,
                     ...(migration.providerConnections ? { providerConnections: { row: providerConnectionsRow ?? null } } : {}),
                     ...(migration.promptLibrary ? { promptLibrary: { rows: migration.promptLibrary.items.map(item => ({
@@ -208,7 +263,7 @@ async function mount(params: Readonly<{
                     })) } } : {}),
                     ...(migration.profileRows ? { profileRows: { rows: [], referenceGuardRevision: 'absent',
                         transferControl: { status: 'absent' } } } : {}),
-                });
+                }));
             }
             if (target.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return json({ status: 'listed', rows: promptLibraryRows });
             if (target.pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
@@ -218,8 +273,8 @@ async function mount(params: Readonly<{
                     if (mutation.expectedRevision !== currentRevision) return json(ProviderConnectionsRowMutationResponseV1Schema.parse({
                         status: 'conflict', revision: providerConnectionsRow?.revision ?? -1,
                     }));
-                    if (mutation.sourceSettingsVersion !== undefined && mutation.sourceSettingsVersion !== (params.settingsVersion ?? 0)) {
-                        return json(ProviderConnectionsRowMutationResponseV1Schema.parse({ status: 'settings-conflict', revision: params.settingsVersion ?? 0 }));
+                    if (mutation.sourceSettingsVersion !== undefined && mutation.sourceSettingsVersion !== settingsVersion) {
+                        return json(ProviderConnectionsRowMutationResponseV1Schema.parse({ status: 'settings-conflict', revision: settingsVersion }));
                     }
                     const revision = (providerConnectionsRow?.revision ?? -1) + 1;
                     providerConnectionsRow = { revision, content: mutation.content };
@@ -247,10 +302,9 @@ async function mount(params: Readonly<{
             if (target.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` || target.pathname === WORKSPACE_EXECUTION_CONFIG_ROUTE_V1)
                 return json({ rows: [] });
             if (target.pathname === '/v1/account/encryption/migrate/automations/inventory') {
-                inventoryReads += 1;
                 await params.beforeInventory?.();
                 if (params.failInventory || (params.afterCommitInventoryFails && migrations.length > 0)) return json({ error: 'unavailable' }, 503);
-                return json({ templates, runs: params.runs ?? [] });
+                return json(AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse({ templates, runs: params.runs ?? [] }));
             }
             // Session creation/listing is an HTTP boundary; stored ciphertext uses the real codec.
             if (target.pathname === '/v1/sessions' && init?.method === 'POST') {
@@ -278,43 +332,40 @@ async function mount(params: Readonly<{
             if (target.pathname === '/v1/machines') return json([]);
             if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: 'account-a' });
             if (target.pathname === '/v1/artifacts') return json([]);
+            if (target.pathname === '/v1/account/encryption/migrate/todos/inventory') return json(AccountEncryptionMigrateTodosInventoryResponseSchema.parse({ items: [] }));
+            if (target.pathname === '/v1/account/saved-secrets/resources/materials') return json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }));
             if (target.pathname === '/v1/account/encryption/artifacts') {
                 await params.beforeArtifactInventory?.();
                 const rows = params.artifactRows ?? [];
                 const afterId = target.searchParams.get('afterId');
                 const offset = afterId === null ? 0 : rows.findIndex(row => row.id === afterId) + 1;
                 const items = rows.slice(offset, offset + Number(target.searchParams.get('limit')));
-                return json({ ownerAccountId: 'account-a', encryptionMode: mode, items,
-                    nextCursor: offset + items.length < rows.length ? items.at(-1)!.id : null });
+                return json(ArtifactAccountEncryptionMigrationInventoryV1Schema.parse({ ownerAccountId: 'account-a', encryptionMode: mode, items,
+                    nextCursor: offset + items.length < rows.length ? items.at(-1)!.id : null }));
             }
             if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
-            if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
-            if (target.pathname === '/v2/account/settings') return json({ content: settingsContent, version: params.settingsVersion ?? 0 });
+            if (target.pathname === '/v2/account/settings') return json({ content: settingsContent, version: settingsVersion });
+            const emptyCensus = createEmptyAccountBootstrapHttpResponse(target.pathname, init)
+                ?? createEmptyAccountMigrationCensusHttpResponse(target.pathname, init);
+            if (emptyCensus) return emptyCensus;
             unmatchedHttpRequests.push({ path: target.pathname, method: init?.method ?? 'GET' });
             return json({ error: 'not_found' }, 404);
         } });
-    auth.credentials = initialCredentials;
-    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url) => url === restored.home.serverUrl ? auth.credentials : null);
-    auth.loginWithCredentials.mockReset();
-    auth.loginWithCredentials.mockImplementation(async credentials => {
-        await params.beforeCredentialAdoption?.();
-        auth.credentials = credentials;
-        return { kind: 'completed' as const };
-    });
-    setCurrentAuth({
-        isAuthenticated: true,
-        get credentials() { return auth.credentials; },
-        credentialAuthorityKind: readCredentialAuthorityKind(initialCredentials.token),
-        loginWithCredentials: auth.loginWithCredentials,
-        login: async () => { throw new Error('Unexpected password login in historical custody fixture'); },
-        logout: async () => { throw new Error('Unexpected logout in historical custody fixture'); },
-        refreshFromActiveServer: async () => {},
-    } satisfies AuthContextType);
+    if (params.modeAfterRestore) {
+        mode = params.modeAfterRestore;
+        invalidateAccountEncryptionModeCache();
+    }
     storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }), experiments: true, featureToggles: { 'encryption.accountOptOut': true },
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: restored.home.id }), { scope: 'tab' });
     const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
-    const screen = await renderSettingsView(<AccountEncryptionSettingsSection />);
+    const rendered = await renderSettingsView(<AuthProvider initialCredentials={initialCredentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    const screen = { ...rendered, unmount: async () => {
+        await rendered.unmount();
+        // Auth's credential adoption can still be switching the live Account.
+        // Settle that owner before restored.dispose removes its HTTP boundary.
+        await disconnectActiveServerConnection();
+    } };
     try {
         if (params.waitForControls !== false) await vi.waitFor(() => expect(screen.findAll((node) => node.props.testID === 'settings-account-encryption-mode-switch'
             && typeof node.props.onValueChange === 'function' && node.props.disabled === false && node.props.value === (mode === 'e2ee')).length).toBeGreaterThan(0), { timeout: 5000 });
@@ -324,26 +375,151 @@ async function mount(params: Readonly<{
     vi.mocked(Modal.alertAsync).mockClear();
     const request = createServerFetchAtEndpoint({ endpointUrl: restored.home.serverUrl,
         serverId: restored.home.id, credentials: initialCredentials });
-    return { screen, restored, writes, migrations, request, createdSessions, unmatchedHttpRequests, d10CatalogReads };
+    const readCredentials = () => TokenStorage.getCredentialsForServerUrl(restored.home.serverUrl, { serverId: restored.home.id });
+    const expectCredentialsUnchanged = async () => { expect(await readCredentials()).toEqual(initialCredentials); };
+    return { screen, restored, writes, migrations, request, createdSessions, unmatchedHttpRequests, d10CatalogReads, settingsHistoryReads,
+        readCredentials, expectCredentialsUnchanged,
+        /** Another device moved the Account mode; its owner publishes the change for this Home. */
+        publishModeChangedElsewhere: (nextMode: 'e2ee' | 'plain') => {
+            mode = nextMode;
+            invalidateAccountEncryptionModeCache({ serverId: restored.home.id });
+        } };
 }
 
-beforeEach(() => { previousAuth = getCurrentAuth(); });
+/** Answer the carried review through its real public approval control. */
+async function completeActionReview(screen: Awaited<ReturnType<typeof mount>>['screen'], invoke: () => unknown,
+    review?: () => Promise<'approve' | 'reject'>): Promise<void> {
+    let completion!: Promise<unknown>;
+    let settled = false;
+    await act(async () => {
+        completion = Promise.resolve(invoke());
+        void completion.then(() => { settled = true; }, () => { settled = true; });
+    });
+    await vi.waitFor(() => expect(settled || screen.findByTestId('actions.confirmation-review.decision-approve') !== null).toBe(true));
+    if (review) expect(settled).toBe(false);
+    if (!settled) await screen.pressByTestIdAsync(`actions.confirmation-review.decision-${await review?.() ?? 'approve'}`);
+    await act(async () => { await completion; });
+}
+
+async function convertWithReview(screen: Awaited<ReturnType<typeof mount>>['screen'], enabled: boolean,
+    review?: () => Promise<'approve' | 'reject'>): Promise<void> {
+    const toggle = screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+        && typeof node.props.onValueChange === 'function')[0]!;
+    await completeActionReview(screen, () => toggle.props.onValueChange(enabled), review);
+}
+
+async function forgetWithReview(screen: Awaited<ReturnType<typeof mount>>['screen']): Promise<void> {
+    const button = screen.findAll(node => node.props.testID === 'settings-account-encryption-forget-key'
+        && typeof node.props.action === 'function')[0]!;
+    await completeActionReview(screen, () => button.props.action());
+}
+
+/** The converting device keeps its key bytes and only reclassifies them as history. */
+async function expectKeysKeptAsHistory(h: Awaited<ReturnType<typeof mount>>): Promise<void> {
+    expect(await h.readCredentials()).toEqual({ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
+        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical' });
+    expect(auth.credentials).toEqual(await h.readCredentials());
+}
+
+beforeEach(() => {
+    restoreStorage = installLocalStorageMock().restore;
+    restoreLocks = installWebLockManagerMock().restore;
+});
 afterEach(async () => {
     restoreExecutorModuleLoader?.(); restoreExecutorModuleLoader = null;
-    setCurrentAuth(previousAuth); await standardCleanup(); invalidateAccountEncryptionModeCache(); vi.restoreAllMocks(); });
+    await standardCleanup(); invalidateAccountEncryptionModeCache(); vi.restoreAllMocks();
+    restoreLocks?.(); restoreStorage?.();
+});
 
 describe('Account encryption historical material custody', () => {
-    it('publishes the observed Account mode when conversion preparation refuses a moved mode', async () => {
+    it('seals personal presets and retained acquisitions through the actual Account mode switch', async () => {
+        const source = { contentEncryptionMode: 'plain' as const, recipientEnvelope: null,
+            content: { t: 'plain' as const, v: { v: 1 as const, name: 'Private preset recipe',
+                setup: { scripts: [{ body: 'printf retained-private-setup' }] } } } };
+        const h = await mount({ initialMode: 'plain', managedMachinePresetsInventory: {
+            presets: [{ presetId: 'personal-preset', expectedRevision: 7, ...source }],
+            snapshots: [{ managedId: 'retained-guest', presetId: 'personal-preset', ...source }],
+        } });
+        try {
+            await convertWithReview(h.screen, true);
+            expect(h.migrations, JSON.stringify({ alerts: vi.mocked(Modal.alertAsync).mock.calls,
+                unmatched: h.unmatchedHttpRequests })).toHaveLength(1);
+            const directive = h.migrations[0]!.managedMachinePresets;
+            expect(directive?.presets[0]).toMatchObject({ presetId: 'personal-preset', expectedRevision: 7 });
+            expect(directive?.snapshots[0]).toMatchObject({ managedId: 'retained-guest', presetId: 'personal-preset',
+                expectedContentEncryptionMode: 'plain', expectedContent: source.content, expectedRecipientEnvelope: null });
+            if (!directive || !auth.credentials) throw new Error('Expected the captured preset conversion');
+            const encryption = await createEncryptionFromAuthCredentials(auth.credentials);
+            if (!encryption) throw new Error('Expected the converted Account encryption material');
+            for (const { replacement } of [...directive.presets, ...directive.snapshots]) {
+                expect(replacement.content.t).toBe('encrypted');
+                expect(JSON.stringify(replacement)).not.toContain('retained-private-setup');
+                const envelope = replacement.recipients.find(row => row.accountId === 'account-a')?.envelope;
+                const sourceDataKey = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey) : null;
+                if (!sourceDataKey || !envelope) throw new Error('Expected the converted owner envelope');
+                expect(transitionManagedMachinePresetContentEncryptionModeV1({
+                    presetId: 'personal-preset', fromMode: 'e2ee', toMode: 'plain',
+                    source: { content: replacement.content, recipientEnvelope: envelope }, sourceDataKey,
+                })).toEqual({ content: source.content, recipients: [] });
+            }
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it.each(['e2ee', 'plain'] as const)('captures the Account version after catalog admission while converting from %s', async initialMode => {
+        let accountVersion = 5;
+        const h = await mount({ initialMode, readAccountVersion: () => accountVersion,
+            beforeD10Read: async () => { accountVersion = 15; } });
+        try {
+            await convertWithReview(h.screen, initialMode === 'plain');
+            expect(h.migrations).toHaveLength(1);
+            expect(h.migrations[0]!.expectedAccountVersion).toBe(15);
+            expect(h.migrations[0]!.settingsContent).toBeNull();
+            expect(vi.mocked(Modal.alertAsync)).not.toHaveBeenCalled();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('pages retained Settings history once per cursor through the real Settings Action before submitting exact restore content', async () => {
+        const raw = { schemaVersion: 1, unknownRetainedRoot: { items: [false, null, 3] }, executionRunsGuidanceEnabled: 'historical' };
+        const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
+        const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+            payload: raw, randomBytes: length => new Uint8Array(length).fill(15) }) };
+        const createdAt = '2026-10-01T01:02:03.000Z';
+        const h = await mount({ initialMode: 'e2ee', settingsHistoryPages: [
+            { items: [{ version: 8, createdAt, encryptionMode: 'e2ee', content }], nextBeforeVersion: 8 },
+            { items: [{ version: 7, createdAt, encryptionMode: 'e2ee', content: null }], nextBeforeVersion: null },
+        ] });
+        try {
+            await convertWithReview(h.screen, false);
+            expect(h.settingsHistoryReads).toEqual([null, '8']);
+            expect(h.migrations.length).toBe(1);
+            const items = h.migrations[0]!.settingsHistory?.items;
+            expect(items?.map(row => row.version)).toEqual([8, 7]);
+            expect(JSON.stringify(items?.[0]?.content) === JSON.stringify({ t: 'plain', v: raw })).toBe(true);
+            expect(items?.[0]?.expectedContent).toEqual(content);
+            expect(items?.[1]).toEqual({ version: 7, expectedContent: null, content: null });
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it.each(['mixed-mode', 'corrupt'] as const)('refuses %s Settings history without a conversion POST', async failure => {
+        const h = await mount({ initialMode: 'e2ee', settingsHistoryPages: [{ items: [{ version: 8,
+            createdAt: '2026-10-01T01:02:03.000Z', encryptionMode: 'e2ee', content: failure === 'mixed-mode'
+                ? { t: 'plain', v: {} } : { t: 'encrypted', c: 'invalid-ciphertext' } }], nextBeforeVersion: null }] });
+        try {
+            await convertWithReview(h.screen, false);
+            expect(h.settingsHistoryReads).toEqual([null]);
+            expect(h.migrations.length).toBe(0);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('locks instead of following a moved plain mode while this device holds active keys', async () => {
         let moved = false;
         const h = await mount({ initialMode: 'e2ee', currentnessOverride: () => moved ? createPlainAccountEncryptionCurrentnessFixture() : null });
         try {
             moved = true;
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations).toEqual([]);
-            expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!.props.value).toBe(false);
+            await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-downgrade')).not.toHaveLength(0));
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -353,11 +529,10 @@ describe('Account encryption historical material custody', () => {
             storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
                 v: 1, actions: { 'settings.invoke': { enabled: false } },
             }) });
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations).toEqual([]);
             expect(h.d10CatalogReads).toEqual([]);
+            expect(Modal.alertAsync).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -368,13 +543,11 @@ describe('Account encryption historical material custody', () => {
         const d10CatalogRows = Object.fromEntries(D10_CATALOGS.map(({ field, kind, record }) => [field,
             state === 'deleted' ? { status: 'deleted', revision: 7 } : { status: 'present', revision: 7,
                 content: initialMode === 'plain' ? { t: 'plain', v: record }
-                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, material, payload: record,
+                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record,
                         randomBytes: length => new Uint8Array(length).fill(36) }) } }]));
         const h = await mount({ initialMode, d10CatalogRows });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(initialMode === 'plain'); });
+            await convertWithReview(h.screen, initialMode === 'plain');
             expect(h.migrations, JSON.stringify({ alerts: vi.mocked(Modal.alertAsync).mock.calls,
                 unmatchedHttpRequests: h.unmatchedHttpRequests, d10CatalogReads: h.d10CatalogReads })).toHaveLength(1);
             if (!auth.credentials) throw new Error('Missing conversion credentials');
@@ -389,9 +562,11 @@ describe('Account encryption historical material custody', () => {
                         ciphertext: directive.content.c })?.value).toEqual(record);
                 }
             }
-            const completedToggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            expect(completedToggle.props.value, JSON.stringify(vi.mocked(Modal.alertAsync).mock.calls)).toBe(initialMode === 'plain');
+            await vi.waitFor(() => {
+                const completedToggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                    && typeof node.props.onValueChange === 'function')[0]!;
+                expect(completedToggle.props.value, JSON.stringify(vi.mocked(Modal.alertAsync).mock.calls)).toBe(initialMode === 'plain');
+            });
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -399,17 +574,15 @@ describe('Account encryption historical material custody', () => {
         const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture-token', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
         const entries: readonly unknown[] = 'hosts' in record ? record.hosts : 'channels' in record ? record.channels : record.entries;
         const h = await mount({ initialMode: 'e2ee', d10CatalogRows: {
-            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, material,
+            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material,
                 payload: { ...record, [collection]: [...entries, { malformed: true }] }, randomBytes: length => new Uint8Array(length).fill(36),
             }) } },
         } });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.d10CatalogReads, JSON.stringify(h.unmatchedHttpRequests)).toContain(field);
             expect(h.migrations).toHaveLength(0);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -420,16 +593,14 @@ describe('Account encryption historical material custody', () => {
         const h = await mount({ initialMode: 'e2ee', beforeD10Read: async () => {
             if (!startSwitch || switched) return;
             switched = true;
-            other = await restoreServerAccountForTest({ serverUrl: `https://other-d10-${crypto.randomUUID()}.test` });
+            other = await restoreOtherHome(`https://other-d10-${crypto.randomUUID()}.test`);
         } });
         try {
             startSwitch = true;
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(switched).toBe(true);
             expect(h.migrations).toHaveLength(0);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await other?.dispose(); await h.restored.dispose(); }
     });
 
@@ -446,9 +617,7 @@ describe('Account encryption historical material custody', () => {
             material: initialMode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
         const h = await mount({ initialMode, providerConnectionsRow: { revision: 7, content } });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(initialMode === 'plain'); });
+            await convertWithReview(h.screen, initialMode === 'plain');
             expect(h.migrations, JSON.stringify(vi.mocked(Modal.alertAsync).mock.calls)).toHaveLength(1);
             const directive = h.migrations[0]!.providerConnections;
             expect(directive?.expectedRevision).toBe(7);
@@ -472,9 +641,7 @@ describe('Account encryption historical material custody', () => {
             // The displayed facade can lag the captured server baseline. Its
             // preference and revision must not be paired with a fresh CAS basis.
             storage.getState().applySettings({ ...storage.getState().settings, preferredLanguage: 'en' }, 3);
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(initialMode === 'plain'); });
+            await convertWithReview(h.screen, initialMode === 'plain');
             expect(h.migrations, JSON.stringify(vi.mocked(Modal.alertAsync).mock.calls)).toHaveLength(1);
             const item = h.migrations[0]!.promptLibrary?.items[0];
             expect(item).toMatchObject({ key: 'folders', expectedRevision: 4 });
@@ -511,11 +678,65 @@ describe('Account encryption historical material custody', () => {
             { key: 'voice', revision: 5, content },
         ] });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations).toHaveLength(0);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('discloses collaborator Review content before approving the complete owned Artifact conversion and rejects without migration', async () => {
+        const reviewId = '00000000-0000-4000-8000-000000000001';
+        const comment = buildReviewCommentFixture({ accountId: 'account-a', reviewId,
+            author: { kind: 'user', userId: 'recipient' }, body: 'Recipient finding', transitions: [] });
+        const event: ReviewCommentEventV1 = { eventId: 'recipient-event', commentId: comment.id, accountId: 'account-a', reviewId,
+            projectId: comment.projectId, eventKind: 'created', actor: { kind: 'user', userId: 'recipient' }, createdAt: 1,
+            serverRevision: 1, event: { clientMutationId: 'recipient-mutation' } };
+        const requestBinding = buildReviewCommentEventRequestBindingV1({ accountId: 'recipient', reviewId,
+            projectId: comment.projectId, actor: event.actor, actionId: 'reviews.comments.create',
+            input: { reviewId, projectId: comment.projectId, clientMutationId: 'recipient-mutation' } });
+        const verdict = { reviewId, roundOrdinal: 1, accountId: 'recipient', revision: 1 };
+        const graph: ArtifactReviewGraphAccountEncryptionMigrationV1 = {
+            comments: [{ stored: storePlainReviewCommentFixture(comment), events: [{ event,
+                sensitiveEnvelope: bindReviewCommentEventSensitiveEnvelopeV1({ event, requestBinding, sensitive: { t: 'plain',
+                    v: buildReviewCommentEventSensitivePayloadV1({ event, requestBinding, details: { ...event.event, reason: 'Recipient evidence' } }) } }) }] }],
+            verdicts: [{ ...verdict, content: { t: 'plain', v: { ...verdict, body: 'Recipient verdict' } } }],
+        };
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+        const artifactEncryption = new ArtifactEncryption(dataKey);
+        const encryptedGraph = await buildArtifactReviewGraphAccountEncryptionMigration({ reviewId, graph,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: artifactEncryption });
+        const h = await mount({ initialMode: 'e2ee', artifactRows: [{ id: reviewId, ownership: { kind: 'ordinary' },
+            publicAudience: 'none', headerVersion: 1, bodyVersion: 1,
+            header: await artifactEncryption.encryptHeader({ kind: 'review.v1', title: 'Shared Review' }),
+            body: await artifactEncryption.encryptBody({ body: 'Review' }), revisions: [], reviewGraph: encryptedGraph,
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') }] });
+        const expectDisclosureBeforeMutation = async () => {
+            expect(h.screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull();
+            // The canonical Modal boundary receives the actual mounted review's header.
+            const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome;
+            const disclosure = chrome && 'subtitle' in chrome ? chrome.subtitle : null;
+            expect(disclosure).toMatch(/Home.*read/i);
+            expect(disclosure).toMatch(/Artifacts.*own/i);
+            expect(disclosure).toMatch(/Review comments.*event details.*verdict.*collaborators/i);
+            expect(disclosure).toMatch(/after.*access.*removed/i);
+            expect(h.migrations).toEqual([]);
+        };
+        try {
+            await convertWithReview(h.screen, false, async () => {
+                await expectDisclosureBeforeMutation();
+                return 'reject';
+            });
+            expect(h.migrations).toEqual([]);
+            await h.expectCredentialsUnchanged();
+            await convertWithReview(h.screen, false, async () => {
+                await expectDisclosureBeforeMutation();
+                return 'approve';
+            });
+            expect(h.migrations).toHaveLength(1);
+            // Both census and migration cross JSON HTTP boundaries; absent optional fields have no undefined members.
+            expect(h.migrations[0]!.artifacts).toMatchObject({ action: 'migrate', items: [{ artifactId: reviewId,
+                reviewGraph: JSON.parse(JSON.stringify({ expected: encryptedGraph, target: graph })) }] });
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -529,10 +750,10 @@ describe('Account encryption historical material custody', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
         const artifactEncryption = new ArtifactEncryption(dataKey);
-        const ordinary = { ownership: { kind: 'ordinary' as const }, headerVersion: 1, bodyVersion: 2,
+        const ordinary = { ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, headerVersion: 1, bodyVersion: 2,
             header: await artifactEncryption.encryptHeader({ title: 'Document' }),
             body: await artifactEncryption.encryptBody({ body: 'Content' }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'), revisions: [] };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'), revisions: [] };
         const archiveBody = { body: encodePackageAssetArchiveBodyV1(archive.body) };
         const protectedRow = { ...ordinary, id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
             ownership: { kind: 'packageAsset' as const, pluginId: 'com.acme.archive', descriptor: archive.descriptor },
@@ -542,9 +763,7 @@ describe('Account encryption historical material custody', () => {
             id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}` })), protectedRow];
         const h = await mount({ initialMode: 'e2ee', artifactRows: rows });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations, JSON.stringify(vi.mocked(Modal.alertAsync).mock.calls)).toHaveLength(1);
             const converted = h.migrations[0]!.artifacts;
             if (!converted || converted.action !== 'migrate') throw new Error('Missing Artifact conversion');
@@ -557,12 +776,10 @@ describe('Account encryption historical material custody', () => {
     it('does not submit a transition after Home changes during Artifact inventory', async () => {
         let other: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
         const h = await mount({ initialMode: 'e2ee', beforeArtifactInventory: async () => {
-            other = await restoreServerAccountForTest({ serverUrl: `https://other-artifacts-${crypto.randomUUID()}.test` });
+            other = await restoreOtherHome(`https://other-artifacts-${crypto.randomUUID()}.test`);
         } });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations).toEqual([]);
         } finally { await h.screen.unmount(); await other?.dispose(); await h.restored.dispose(); }
     });
@@ -575,8 +792,8 @@ describe('Account encryption historical material custody', () => {
             } }) });
             await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             expect(h.writes).toEqual([]);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
-            expect(Modal.alertAsync).toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
+            expect(Modal.alertAsync).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -586,25 +803,23 @@ describe('Account encryption historical material custody', () => {
             storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
                 'account.encryption.historicalKey.forget': { enabled: false },
             } }) });
-            await h.screen.pressByTestIdAsync('settings-account-encryption-forget-key');
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await forgetWithReview(h.screen);
+            await h.expectCredentialsUnchanged();
             expect(Modal.confirm).not.toHaveBeenCalled();
-            expect(Modal.alertAsync).toHaveBeenCalled();
+            expect(Modal.alertAsync).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it('keeps historical credentials when opening a plain Account with archived encrypted Sessions', async () => {
         const h = await mount({ archivedSessions: [retainedSession('session-old', 'e2ee')], waitForControls: false });
-        try { expect(auth.loginWithCredentials).not.toHaveBeenCalled(); }
+        try { await h.expectCredentialsUnchanged(); }
         finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it('recovers a plain-target template only on explicit action, through template CAS', async () => {
         const current = [serializeAutomationStoredDefinitionExecutionRecipeV1({ v: 1, templateVersion: 2,
             template: { t: 'plain', v: { v: 1, prompt: 'Current task' } }, triggerEvidence: null,
-            target: { kind: 'executionRun', request: { intent: 'task',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } } }),
+            target: { kind: 'existingSession', sessionId: 'session-1' } }),
         serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 2,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
             triggerEvidence: null })].map((serialized, index) => {
@@ -615,14 +830,14 @@ describe('Account encryption historical material custody', () => {
         const h = await mount({ templates: [row('plain-target'), ...current] });
         try {
             expect(h.writes).toEqual([]);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             expect(getActiveServerAccountScope()).toMatchObject({ accountId: 'account-a' });
             await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             await vi.waitFor(() => expect(h.writes).toHaveLength(1));
             expect(h.writes[0]).toMatchObject({ id: 'plain-target', expectedTemplateVersion: 2 });
             expect(openAutomationTemplateStoredV1({ accountMode: 'plain', templateCiphertext: h.writes[0]!.templateCiphertext })).toMatchObject({ ok: true });
             await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalled());
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             expect(current.map(template => template.templateCiphertext)).toEqual(originalCurrentBytes);
             expect(h.writes).toHaveLength(1);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
@@ -637,7 +852,7 @@ describe('Account encryption historical material custody', () => {
         try {
             await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalled());
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             expect(h.writes).toEqual([]);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
@@ -657,67 +872,93 @@ describe('Account encryption historical material custody', () => {
         try {
             await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalled());
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             expect(h.writes).toHaveLength(content === 'retained-summary' ? 0 : 1);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it.each(['e2ee', 'plain'] as const)('follows the published Account mode from %s in both directions without remounting', async initialMode => {
+        const h = await mount({ initialMode, initialCustody: 'historical' });
+        try {
+            for (const nextMode of initialMode === 'e2ee' ? ['plain', 'e2ee'] as const : ['e2ee', 'plain'] as const) {
+                await act(async () => { h.publishModeChangedElsewhere(nextMode); });
+                await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                    && node.props.value === (nextMode === 'e2ee') && node.props.disabled === false).length).toBeGreaterThan(0));
+            }
+            expect(h.migrations).toEqual([]);
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('shows no downgrade lock while its own conversion to plain reclassifies this device\'s keys', async () => {
+        let screen: Awaited<ReturnType<typeof mount>>['screen'] | null = null;
+        const lockSamples: boolean[] = [];
+        const h = await mount({ initialMode: 'e2ee', modeReadResponse: () => {
+            // The commit's withdrawal reaches mode readers before custody is reclassified.
+            if (screen) lockSamples.push(screen.findAll(node => node.props.testID === 'settings-account-encryption-downgrade').length > 0);
+            return undefined;
+        } });
+        try {
+            screen = h.screen;
+            await convertWithReview(h.screen, false);
+            await expectKeysKeptAsHistory(h);
+            await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                && node.props.value === false && node.props.disabled === false).length).toBeGreaterThan(0));
+            expect(lockSamples.length).toBeGreaterThan(0);
+            expect(lockSamples).not.toContain(true);
+            expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-downgrade')).toHaveLength(0);
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+        } finally { screen = null; await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it('keeps historical material after switching to plain while an archived E2EE Session remains', async () => {
         const h = await mount({ initialMode: 'e2ee', archivedSessions: [retainedSession('session-old', 'e2ee')] });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             await vi.waitFor(() => expect(h.migrations).toHaveLength(1));
             expect(h.migrations[0]?.toMode).toBe('plain');
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await expectKeysKeptAsHistory(h);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
     it('does not retire material when a retained E2EE Session appears after the migration census', async () => {
         const h = await mount({ initialMode: 'e2ee', afterCommitArchivedSessions: [retainedSession('session-concurrent', 'e2ee')] });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             await vi.waitFor(() => expect(h.migrations).toHaveLength(1));
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await expectKeysKeptAsHistory(h);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it.each([false, true])('retains material after migration even with no current dependencies (inventory failure: %s)', async (afterCommitInventoryFails) => {
         const h = await mount({ initialMode: 'e2ee', afterCommitInventoryFails });
         try {
-            const toggle = h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
-                && typeof node.props.onValueChange === 'function')[0]!;
-            await act(async () => { await toggle.props.onValueChange(false); });
+            await convertWithReview(h.screen, false);
             expect(h.migrations).toHaveLength(1);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await expectKeysKeptAsHistory(h);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it('does not recover or retire material after the captured Home changes during inventory', async () => {
         const switched: { current: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null } = { current: null };
         const h = await mount({ templates: [row('old')], beforeInventory: async () => {
-            switched.current = await restoreServerAccountForTest({ serverUrl: `https://other-${crypto.randomUUID()}.test` });
+            switched.current = await restoreOtherHome(`https://other-${crypto.randomUUID()}.test`);
         } });
         try {
             await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             expect(h.writes).toEqual([]);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await switched.current?.dispose(); await h.restored.dispose(); }
     });
 
     it('keeps a concurrently created encrypted Session usable after recovery, until confirmed forgetting', async () => {
-        const currentness = createDeferred<void>();
-        const resumeCurrentness = createDeferred<void>();
-        const adoption = createDeferred<void>();
-        const resumeAdoption = createDeferred<void>();
-        const h = await mount({ templates: [row('old')], beforeRetirementCurrentness: async () => {
-            currentness.resolve();
-            await resumeCurrentness.promise;
-        }, beforeCredentialAdoption: async () => {
-            adoption.resolve();
-            await resumeAdoption.promise;
+        const inventory = createDeferred<void>();
+        const resumeInventory = createDeferred<void>();
+        let holdInventory = false;
+        const h = await mount({ templates: [row('old')], beforeInventory: async () => {
+            if (!holdInventory) return;
+            inventory.resolve();
+            await resumeInventory.promise;
         } });
         try {
             const encryption = await createEncryptionFromAuthCredentials(auth.credentials!);
@@ -725,27 +966,27 @@ describe('Account encryption historical material custody', () => {
             const cipher = await encryption.openEncryption(dataKey);
             const [encryptedHistory] = await cipher.encrypt([{ text: 'Retained session history' }]);
             const history = encodeBase64(encryptedHistory!, 'base64');
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+            holdInventory = true;
             const recovery = h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
-            // Old code waits after its final census. The corrected path finishes without that read.
-            await Promise.race([currentness.promise, recovery]);
+            await inventory.promise;
             const response = await h.request('/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ tag: 'session-concurrent', encryptionMode: 'e2ee', metadata: history, dataEncryptionKey: envelope }) });
             expect(response.ok).toBe(true);
-            resumeCurrentness.resolve();
-            await Promise.race([adoption.promise, recovery]);
-            resumeAdoption.resolve();
+            holdInventory = false;
+            resumeInventory.resolve();
             await recovery;
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             const reopened = await createEncryptionFromAuthCredentials(auth.credentials!);
             const reopenedKey = await reopened.decryptEncryptionKey(envelope);
             expect(reopenedKey).toEqual(dataKey);
             expect(await (await reopened.openEncryption(reopenedKey)).decrypt([encryptedHistory!])).toEqual([{ text: 'Retained session history' }]);
             vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
-            await h.screen.pressByTestIdAsync('settings-account-encryption-forget-key');
-            expect(auth.credentials).toEqual({ token: h.restored.credentials.token });
+            await forgetWithReview(h.screen);
+            expect(await h.readCredentials()).toEqual({ token: h.restored.credentials.token });
+            expect(auth.credentials).toEqual(await h.readCredentials());
             await expect(createEncryptionFromAuthCredentials(auth.credentials!)).rejects.toThrow('token-only');
-        } finally { resumeCurrentness.resolve(); resumeAdoption.resolve(); await h.screen.unmount(); await h.restored.dispose(); }
+        } finally { resumeInventory.resolve(); await h.screen.unmount(); await h.restored.dispose(); }
     });
 
     it('lists affected encrypted Sessions, templates and run history; cancelling keeps their key', async () => {
@@ -756,13 +997,13 @@ describe('Account encryption historical material custody', () => {
                 executionInputEnvelope: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null }] });
         try {
             vi.mocked(Modal.confirm).mockImplementation(async title => title !== 'settingsAccount.forgetEncryptionKeyConfirm');
-            await h.screen.pressByTestIdAsync('settings-account-encryption-forget-key');
+            await forgetWithReview(h.screen);
             const message = vi.mocked(Modal.confirm).mock.calls.find(([title]) => title === 'settingsAccount.forgetEncryptionKeyConfirm')?.[1];
             expect(message).toContain('session-old');
             expect(message).toContain('trigger-old');
             expect(message).toContain('run-old');
             expect(message).not.toContain('session-plain');
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
@@ -770,9 +1011,9 @@ describe('Account encryption historical material custody', () => {
         const h = await mount({ failInventory: true });
         try {
             vi.mocked(Modal.confirm).mockClear();
-            await h.screen.pressByTestIdAsync('settings-account-encryption-forget-key');
+            await forgetWithReview(h.screen);
             expect(vi.mocked(Modal.confirm).mock.calls.filter(([title]) => title === 'settingsAccount.forgetEncryptionKeyConfirm')).toEqual([]);
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await h.expectCredentialsUnchanged();
             expect(Modal.alertAsync).toHaveBeenCalled();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
@@ -782,11 +1023,125 @@ describe('Account encryption historical material custody', () => {
         const other: { current: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null } = { current: null };
         try {
             vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
-                other.current = await restoreServerAccountForTest({ serverUrl: `https://forget-other-${crypto.randomUUID()}.test` });
+                other.current = await restoreOtherHome(`https://forget-other-${crypto.randomUUID()}.test`);
                 return true;
             });
-            await h.screen.pressByTestIdAsync('settings-account-encryption-forget-key');
-            expect(auth.loginWithCredentials).not.toHaveBeenCalled();
+            await forgetWithReview(h.screen);
+            await h.expectCredentialsUnchanged();
         } finally { await h.screen.unmount(); await other.current?.dispose(); await h.restored.dispose(); }
+    });
+
+    it('keeps the downgrade lock shown while a later withdrawal re-reads the mode', async () => {
+        let screen: Awaited<ReturnType<typeof mount>>['screen'] | null = null;
+        let sampling = false;
+        const lockSamples: boolean[] = [];
+        const lockRows = () => screen?.findAll(node => node.props.testID === 'settings-account-encryption-downgrade') ?? [];
+        const h = await mount({ initialMode: 'e2ee', modeReadResponse: async () => {
+            if (sampling) lockSamples.push(lockRows().length > 0);
+            await Promise.resolve();
+            return undefined;
+        } });
+        try {
+            screen = h.screen;
+            await act(async () => { h.publishModeChangedElsewhere('plain'); });
+            await vi.waitFor(() => expect(lockRows()).not.toHaveLength(0));
+            sampling = true;
+            await act(async () => { invalidateAccountEncryptionModeCache({ serverId: h.restored.home.id, reason: 'transport-withdrawal' }); });
+            await vi.waitFor(() => expect(lockSamples.length).toBeGreaterThan(0));
+            await vi.waitFor(() => expect(lockRows()).not.toHaveLength(0));
+            expect(lockSamples).not.toContain(false);
+            expect(h.migrations).toEqual([]);
+            await h.expectCredentialsUnchanged();
+        } finally { screen = null; await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('locks a device holding active keys when the Home reports plain, and keeps its keys as history only on the person\'s tap', async () => {
+        const h = await mount({ initialMode: 'e2ee', modeAfterRestore: 'plain', initialCustody: 'active', waitForControls: false });
+        try {
+            await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-downgrade')).not.toHaveLength(0));
+            expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-forget-key')).toHaveLength(0);
+            await h.expectCredentialsUnchanged();
+            await h.screen.pressByTestIdAsync('settings-account-encryption-keep-key');
+            await vi.waitFor(async () => expect(await h.readCredentials()).toEqual({ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
+                secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical' }));
+            expect(h.migrations).toEqual([]);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it.each(['retired', 'denied'] as const)('keeps the committed conversion and retained keys after a %s post-conversion mode read', async refusal => {
+        let armed = false;
+        let readAfterConversion = false;
+        const h = await mount({ initialMode: 'e2ee', modeReadResponse: async () => {
+            if (!armed) return undefined;
+            readAfterConversion = true;
+            if (refusal === 'denied') return json({ error: 'forbidden' }, 403);
+            // A second push withdraws this read in flight. The real readiness owner
+            // must refuse its otherwise valid response without disclosing it.
+            armed = false;
+            await Promise.resolve();
+            invalidateAccountEncryptionModeCache();
+            return undefined;
+        } });
+        const offSwitch = () => h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+            && node.props.value === false && node.props.disabled === false);
+        try {
+            await convertWithReview(h.screen, false);
+            expect(h.migrations).toHaveLength(1);
+            expect(h.migrations[0]?.toMode).toBe('plain');
+            await vi.waitFor(() => expect(offSwitch().length).toBeGreaterThan(0));
+            // The Home publishes the committed mode; the section reads it again.
+            armed = true;
+            await act(async () => { h.publishModeChangedElsewhere('plain'); });
+            await vi.waitFor(() => expect(readAfterConversion).toBe(true));
+            await expectKeysKeptAsHistory(h);
+            if (refusal === 'retired') {
+                expect(Modal.alertAsync).not.toHaveBeenCalled();
+            } else {
+                // Authorization denials keep their visible error path.
+                await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalled());
+            }
+            await vi.waitFor(() => expect(offSwitch().length).toBeGreaterThan(0));
+            expect(h.migrations).toHaveLength(1);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('keeps a committed conversion successful when its Account lifetime retires before the POST acknowledgement', async () => {
+        const h = await mount({ initialMode: 'plain',
+            beforeMigrationAcknowledgement: () => {
+                retireActiveServerAccountScopeLifetime();
+            } });
+        try {
+            await convertWithReview(h.screen, true);
+            expect(h.migrations).toHaveLength(1);
+            expect(h.migrations[0]?.toMode).toBe('e2ee');
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                && node.props.value === true).length).toBeGreaterThan(0);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('does not replace the newly selected Home mode with an old Home conversion acknowledgement', async () => {
+        let other: Awaited<ReturnType<typeof restoreOtherHome>> | undefined;
+        const h = await mount({ initialMode: 'plain', beforeMigrationAcknowledgement: async () => {
+            other = await restoreOtherHome(`https://conversion-ack-other-${crypto.randomUUID()}.test`);
+        } });
+        try {
+            await convertWithReview(h.screen, true);
+            expect(h.migrations).toHaveLength(1);
+            expect(h.migrations[0]?.toMode).toBe('e2ee');
+            await vi.waitFor(() => expect(h.screen.findAll(node => node.props.testID === 'settings-account-encryption-mode-switch'
+                && node.props.value === false && node.props.disabled === false).length).toBeGreaterThan(0));
+        } finally { await h.screen.unmount(); await other?.dispose(); await h.restored.dispose(); }
+    });
+
+    it('makes retained keys active again when this device re-enables end-to-end encryption', async () => {
+        const h = await mount({ initialMode: 'plain' });
+        try {
+            await convertWithReview(h.screen, true);
+            await vi.waitFor(() => expect(h.migrations).toHaveLength(1));
+            expect(h.migrations[0]?.toMode).toBe('e2ee');
+            await vi.waitFor(async () => expect(await h.readCredentials()).toEqual({ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
+                secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }));
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 });

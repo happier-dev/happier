@@ -16,8 +16,19 @@ import type {
   AgentSessionModelsSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { InteractionTransientAuthorRequestV1Schema } from '@happier-dev/plugin-sdk/interactions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
+import { toNativeAgentUsageObservation, buildNativeAgentUsageAccountingMetadata } from '@/usage/nativeAgentUsageObservation';
+import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -26,11 +37,15 @@ import {
 } from '../../auth/services/requestAuth/index.js';
 import { buildPiCompletedContextCompactionPayload, type PiRuntimeEvent } from './events.js';
 import { createPiExecutionRunConversation, createPiRuntimeOperations } from './operations.js';
+import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../tools/extensionSource.js';
+import recordedMcp from '../../transcripts/__fixtures__/pi-rpc-mcp-0.82.1.json';
+import recordedDelivery from '../../transcripts/__fixtures__/pi-rpc-mcp-delivery-0.82.1.json';
 
 type Capture = {
   initialRecords?: readonly unknown[];
   specs: Extract<PluginProtocolClientSpec, { kind: 'jsonStream' }>[];
   written: unknown[];
+  acceptModelCommands?: boolean;
   availableCommands?: readonly Readonly<{
     name: string;
     description?: string;
@@ -57,6 +72,7 @@ type Capture = {
   systemToolGate?: Promise<void>;
   systemToolSignal?: AbortSignal;
   spawnGate?: Promise<void>;
+  promptWriteError?: Error;
   spawnSignal?: AbortSignal;
   handleDisposeCount?: number;
 };
@@ -98,6 +114,10 @@ function createRuntimeContext(capture: Capture) {
         return;
       }
       capture.written.push(record);
+      if (isRecord(record) && record.type === 'prompt' && capture.promptWriteError) throw capture.promptWriteError;
+      if (capture.acceptModelCommands && isRecord(record) && record.type === 'set_model') {
+        await capture.listener?.({ type: 'response', id: record.id, command: 'set_model', success: true });
+      }
     },
     dispose: async () => undefined,
   };
@@ -110,6 +130,7 @@ function createRuntimeContext(capture: Capture) {
       pid: 123,
       write: async () => undefined,
       closeStdin: async () => undefined,
+      async waitForExit() { return (await this.wait()).termination; },
       wait: () => exit,
       onOutput: () => ({ dispose: () => undefined }),
       dispose: async () => undefined,
@@ -323,6 +344,243 @@ function configuration(options: Readonly<Record<string, string>>): AgentSessionC
 }
 
 describe('createPiRuntimeOperations', () => {
+  it.each([
+    ['session', 'session'], ['executionRun', 'session'], ['session', 'action'], ['executionRun', 'action'], ['session', 'raw'], ['executionRun', 'raw'],
+  ] as const)('preserves typed prompt transport failures through the %s rejection (%s cause)', async (kind, causeKind) => {
+    const actionCause = { phase: 'providers.launch', errorClass: 'TypeError', errorCode: null, httpStatus: 503 } as const;
+    const rawActionCause = { phase: 'agent.turn', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const failureCause = causeKind === 'raw'
+      ? { phase: 'turn_start', failureReason: 'unknown', providerErrorCode: 'ECONNRESET', actionCause: rawActionCause } as const
+      : causeKind === 'session'
+      ? { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const
+      : { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'unknown', httpStatus: 503, actionCause } as const;
+    const capture: Capture = { specs: [], written: [], promptWriteError: causeKind === 'raw' ? new TypeError('Native prompt refused', { cause: Object.assign(new Error('Native peer reset'), { code: 'ECONNRESET' }) }) : Object.assign(new Error('Native prompt refused'), {
+      code: 'provider_endpoint_unavailable', failureCause: causeKind === 'session' ? failureCause : actionCause,
+    }) };
+    const params = { ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {}, initialSessionId: 'native-pi' };
+    const runtime = kind === 'session'
+      ? await createPiRuntimeOperations({ ...params, sessionId: 'typed-cause-session' })
+      : await createPiExecutionRunConversation(params);
+    try {
+      await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { details: { failureCause } },
+      });
+    } finally { await runtime.dispose(); }
+  });
+  it.each([true, false])('replays real native delivery with complete=%s, without inventing configured zeros', async delivered => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({ ...createRuntimeContext(capture),
+      cwd: '/tmp/pi-workspace', env: {}, sessionId: 'mcp-session', initialSessionId: 'pi-native-session', mcpServerNames: ['a', 'b'] });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'replay delivered MCP');
+      await waitForWrittenCount(capture, 1); await ackLastCommand(capture); await prompt;
+      for (const frame of recordedDelivery.frames) {
+        if (!delivered && frame.type === 'happier-pi-mcp-delivery') continue;
+        if (frame.type === 'tool_execution_start') {
+          for (let index = 0; index < 128; index++) {
+            const call = { ...frame, toolCallId: `delivery-${index}` };
+            await emit(capture, call); await emit(capture, call);
+          }
+        } else await emit(capture, frame);
+      }
+      const usage = parseEvents(events).filter(event => event.kind === 'mcp-tool-usage');
+      expect(usage).toMatchObject([{ coverage: delivered ? 'complete' : 'partial', servers: [
+        { serverName: 'a', toolCallCount: 128, schemaBytes: null },
+        ...(delivered ? [{ serverName: 'b', toolCallCount: 0, schemaBytes: null }] : []),
+      ] }]);
+      expect(usage).toHaveLength(1);
+      expect(usage[0]?.kind === 'mcp-tool-usage' && usage[0].servers).toHaveLength(delivered ? 2 : 1);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('counts recorded native MCP calls once per completed window without configured zero claims', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({ ...createRuntimeContext(capture),
+      cwd: '/tmp/pi-workspace', env: {}, sessionId: 'mcp-session', initialSessionId: 'pi-native-session', mcpServerNames: ['a', 'b'] });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'replay native MCP');
+      await waitForWrittenCount(capture, 1); await ackLastCommand(capture); await prompt;
+      for (const frame of recordedMcp.frames) {
+        if (frame.type === 'tool_execution_start') {
+          // Scale only correlation IDs at the genuine RPC boundary; duplicate delivery
+          // must not multiply the number of native invocations in the window.
+          for (let index = 0; index < 128; index++) {
+            const call = { ...frame, toolCallId: 'replayed-' + index };
+            await emit(capture, call); await emit(capture, call);
+          }
+          expect(events.filter(event => event.kind === 'mcp-tool-usage')).toEqual([]);
+        } else await emit(capture, frame);
+      }
+      const usage = parseEvents(events).filter(event => event.kind === 'mcp-tool-usage');
+      expect(usage).toMatchObject([{ turnId: 'pi-turn-1', coverage: 'partial',
+        servers: [{ serverName: 'a', toolCallCount: 128, schemaBytes: null }] }]);
+      expect(usage).toHaveLength(1);
+      expect(events.findIndex(event => event.kind === 'mcp-tool-usage'))
+        .toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each(['cancelled', 'empty'] as const)('discards native MCP observations from a %s window before the next window', async outcome => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({ ...createRuntimeContext(capture),
+      cwd: '/tmp/pi-workspace', env: {}, sessionId: 'mcp-session', initialSessionId: 'pi-native-session', mcpServerNames: ['a', 'b'] });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'interrupted MCP');
+      await waitForWrittenCount(capture, 1); await ackLastCommand(capture); await prompt;
+      const call = recordedMcp.frames.find(frame => frame.type === 'tool_execution_start')!;
+      const end = recordedMcp.frames.find(frame => frame.type === 'agent_end')!;
+      await emit(capture, call);
+      if (outcome === 'cancelled') {
+        const cancelling = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+        await waitForWrittenCount(capture, 2); await emit(capture, end); await ackLastCommand(capture); await cancelling;
+      } else await emit(capture, end);
+      expect(events.filter(event => event.kind === 'mcp-tool-usage')).toEqual([]);
+      const writes = capture.written.length;
+      const next = sendPrompt(runtime, 'complete next window', { delivery: { kind: 'newTurn', turnId: 'next-window' } });
+      await waitForWrittenCount(capture, writes + 1); await ackLastCommand(capture); await next;
+      for (const frame of recordedMcp.frames) await emit(capture, frame);
+      expect(parseEvents(events).filter(event => event.kind === 'mcp-tool-usage')).toMatchObject([
+        { turnId: 'next-window', coverage: 'partial', servers: [{ serverName: 'a', toolCallCount: 1, schemaBytes: null }] },
+      ]);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('replays retained facts to a late watcher in their source order and preserves their sequences', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const first: AgentSessionRuntimeEvent[] = [];
+    const late: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => first.push(event));
+    await emit(capture, { type: 'runtime_event', event: { kind: 'available-commands', commands: [], emittedAtMs: 1 } });
+    await emit(capture, { type: 'runtime_event', event: { kind: 'provider-session-id', providerSessionId: 'late-native-session', emittedAtMs: 2 } });
+    runtime.watch((event) => late.push(event));
+    expect(first.map((event) => event.kind)).toEqual(['available-commands', 'provider-session-id']);
+    expect(late).toEqual(first);
+    expect(late[0]).toBe(first[0]);
+    expect(late[1]).toBe(first[1]);
+    expect(late[0]!.sequence).toBeLessThan(late[1]!.sequence);
+    await runtime.dispose();
+  });
+  it('keeps a selected Provider model on its source through updates and the next prompt', async () => {
+    const capture: Capture = { specs: [], written: [], acceptModelCommands: true };
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'bound-session', initialSessionId: 'pi-provider-session-1', providerModelId: 'vendor/selected-model',
+    });
+    const update = runtime.updateConfiguration!({ ...configuration({}), model: { value: 'vendor/selected-model', updatedAtMs: 1 } });
+    await waitForWrittenCount(capture, 1);
+    expect(capture.written[0]).toMatchObject({ type: 'set_model', provider: 'happier-provider', modelId: 'vendor/selected-model' });
+    await expect(update).resolves.toMatchObject({ status: 'applied' });
+    await expect(runtime.updateConfiguration!({ ...configuration({}),
+      model: { value: 'openai/ambient-model', updatedAtMs: 2 } }))
+      .resolves.toMatchObject({ status: 'rejected' });
+    const prompt = sendPrompt(runtime, 'Use the selected model.');
+    await waitForWrittenCount(capture, 2);
+    expect(capture.written.map(command => isRecord(command) ? command.type : undefined)).toEqual(['set_model', 'prompt']);
+    await ackLastCommand(capture);
+    await expect(prompt).resolves.toMatchObject({ status: 'admitted' });
+    await emit(capture, { type: 'agent_end', willRetry: false });
+    await runtime.dispose();
+  });
+
+  it('fans out one validated event identity and sequence to real watchers through malformed input and ordered close', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const first: AgentSessionRuntimeEvent[] = [];
+    const second: AgentSessionRuntimeEvent[] = [];
+    const firstWatch = runtime.watch((event) => first.push(event));
+    runtime.watch((event) => second.push(event));
+    expect(capture.specs).toHaveLength(1);
+    // Pass-through instrumentation measures boundary validation without replacing the real parser.
+    const parse = vi.spyOn(AgentSessionRuntimeEventSchema, 'parse');
+    const safeParse = vi.spyOn(AgentSessionRuntimeEventSchema, 'safeParse');
+    let validations = 0;
+    try {
+      await emit(capture, { type: 'runtime_event', event: { kind: 'runtime-activity-snapshot', state: 'idle', activeCount: 0, emittedAtMs: 10 } });
+      validations = parse.mock.calls.length + safeParse.mock.calls.length;
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
+    expect(validations).toBe(1);
+    expect(first.at(-1)).toMatchObject({ kind: 'runtime-activity-snapshot', state: 'idle' });
+    expect(first.at(-1)).toBe(second.at(-1));
+    expect(first.at(-1)?.sequence).toBe(second.at(-1)?.sequence);
+    firstWatch.dispose();
+    await emit(capture, { type: 'runtime_event', event: { kind: 'runtime-activity-snapshot', state: 'idle', activeCount: 0, emittedAtMs: -1 } });
+    expect(second.at(-1)).toMatchObject({ kind: 'runtime-ended', cause: 'protocolError' });
+    expect(second.every((event, index) => index === 0 || event.sequence > second[index - 1]!.sequence)).toBe(true);
+    const count = second.length;
+    await emitExit(capture, { exitCode: 17, signal: null, stdout: '', stderr: '' });
+    expect(second).toHaveLength(count);
+    expect(first.at(-1)?.kind).toBe('runtime-activity-snapshot');
+    await runtime.dispose();
+  });
+  it.each(['dispose', 'exit'] as const)('settles idle compaction once on %s', async (boundary) => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    const compact = runtime.compact!({ compactionId: 'interrupted-idle', trigger: 'idle' });
+    await waitForWrittenCount(capture, 1);
+    await emit(capture, { type: 'compaction_start', reason: 'manual' });
+    await ackLastCommand(capture);
+    await expect(compact).resolves.toMatchObject({ status: 'admitted' });
+    if (boundary === 'exit') {
+      await emitExit(capture, { exitCode: 17, signal: null, stdout: '', stderr: '' });
+    }
+    await runtime.dispose();
+    await runtime.dispose();
+    expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { compactionId: 'interrupted-idle', trigger: 'idle', phase: 'started' },
+      { compactionId: 'interrupted-idle', trigger: 'idle', phase: boundary === 'exit' ? 'failed' : 'cancelled' },
+    ]);
+    expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
+  });
+
+  it('host idle compaction settles native manual completion and accepts the next prompt', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    expect(runtime.runtimeCapabilities?.sessionCapabilities?.compaction).toMatchObject({
+      events: true, manual: true, idle: { mode: 'host', defaultEnabled: false },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    const compact = runtime.compact!({ compactionId: 'idle-compact', trigger: 'idle' });
+    await waitForWrittenCount(capture, 1);
+    expect(capture.written.map(command => isRecord(command) ? command.type : undefined)).toEqual(['compact']);
+    await emit(capture, { type: 'compaction_start', reason: 'manual' });
+    await ackLastCommand(capture);
+    await expect(compact).resolves.toMatchObject({ status: 'admitted' });
+    await emit(capture, { type: 'compaction_end', reason: 'manual', aborted: false,
+      result: { summary: 'compacted', firstKeptEntryId: 'kept-entry', tokensBefore: 150000, tokensAfter: 10000 } });
+    expect(parseEvents(events).filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { phase: 'started', trigger: 'idle', compactionId: 'idle-compact' },
+      { phase: 'completed', trigger: 'idle', compactionId: 'idle-compact' },
+    ]);
+    expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
+    const again = runtime.compact!({ compactionId: 'manual-after-idle', trigger: 'manual' });
+    await waitForWrittenCount(capture, 2);
+    expect(capture.written.map(command => isRecord(command) ? command.type : undefined)).toEqual(['compact', 'compact']);
+    await emit(capture, { type: 'compaction_start', reason: 'manual' });
+    await ackLastCommand(capture);
+    await expect(again).resolves.toMatchObject({ status: 'admitted' });
+    await emit(capture, { type: 'compaction_end', reason: 'manual', aborted: true });
+    const prompt = sendPrompt(runtime, 'next prompt');
+    await waitForWrittenCount(capture, 3);
+    await ackLastCommand(capture);
+    await expect(prompt).resolves.toMatchObject({ status: 'admitted' });
+    await emit(capture, { type: 'agent_end', willRetry: false });
+    await runtime.dispose();
+  });
+
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -342,7 +600,7 @@ describe('createPiRuntimeOperations', () => {
     await emit(capture, { type: 'agent_start' });
     await emit(capture, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'startup answer' } });
     await emit(capture, { type: 'agent_end' });
-    await ackLastCommand(capture, { sessionId: 'startup-native-session' });
+    await ackLastCommand(capture, { sessionId: 'startup-native-session', messageCount: 2 });
     const runtime = await opening;
     try {
       clock.mockReturnValue(observedAtMs + 1_000);
@@ -431,6 +689,7 @@ describe('createPiRuntimeOperations', () => {
         expect(flagIndex).toBeGreaterThan(0);
         const configPath = args[flagIndex + 1]!;
         const extensionPath = args[flagIndex - 1]!;
+        expect(capture.specs[0]!.launch).toMatchObject({ requiredFiles: [extensionPath, configPath] });
         expect(readFileSync(extensionPath, 'utf8')).toContain('happy-pi-user-input');
         expect(JSON.parse(readFileSync(configPath, 'utf8'))).toMatchObject({ directory: root, tools: [], mcpServers: {} });
         expect(existsSync(join(root, 'agent'))).toBe(false);
@@ -700,6 +959,43 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
+  it('surfaces an Agent adopted mid-turn as one provider-started turn that completes', async () => {
+    // A respawned runner adopted a held Pi whose turn the crashed runner started:
+    // the replay begins after `agent_start`, which the old runner already received.
+    const adopting = async (capture: Capture) => await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {}, sessionId: 'happier-session-1',
+      initialSessionId: 'pi-provider-session-1', adoptsHeldAgent: true,
+    });
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await adopting(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(event));
+    await emit(capture, {
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'rest of the answer' },
+    });
+    await emit(capture, { type: 'agent_end' });
+    const parsed = parseEvents(events);
+    const starts = parsed.filter((event) => event.kind === 'turn-start');
+    expect(starts).toEqual([expect.objectContaining({ startedBy: 'provider' })]);
+    expect(parsed.filter((event) => event.kind === 'message-delta'))
+      .toEqual([expect.objectContaining({ turnId: starts[0]!.turnId })]);
+    expect(parsed.filter((event) => event.kind === 'turn-complete'))
+      .toEqual([expect.objectContaining({ turnId: starts[0]!.turnId })]);
+    await runtime.dispose();
+
+    // Only the turn end was left to replay: its answer reached the crashed runner,
+    // so the adopted turn completes rather than failing as an empty response.
+    const tailCapture: Capture = { specs: [], written: [] };
+    const tail = await adopting(tailCapture);
+    const tailEvents: AgentSessionRuntimeEvent[] = [];
+    tail.watch((event) => tailEvents.push(event));
+    await emit(tailCapture, { type: 'agent_end' });
+    expect(parseEvents(tailEvents).filter((event) => event.kind.startsWith('turn-')).map((event) => event.kind))
+      .toEqual(['turn-start', 'turn-complete']);
+    await tail.dispose();
+  });
+
   it('suppresses the echo of host-submitted prompts and keeps only injected user prompts', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
@@ -950,12 +1246,23 @@ describe('createPiRuntimeOperations', () => {
     await ackLastCommand(capture);
     await prompt;
     await emit(capture, { type: 'tool_execution_start', toolCallId: 'native-a', toolName: 'mcp__a__echo', args: { text: 'actual-a' } });
-    await emit(capture, { type: 'tool_execution_start', toolCallId: 'native-b', toolName: 'mcp__b__echo', args: { text: 'actual-b' } });
+    await emit(capture, { type: 'happier-pi-mcp-delivery', tools: ['mcp__h__alias'], aliases: { mcp__h__alias: 'mcp__b__echo' } });
+    await emit(capture, { type: 'tool_execution_start', toolCallId: 'native-b', toolName: 'mcp__h__alias', args: { text: 'actual-b' } });
     await emit(capture, { type: 'extension_ui_request', id: 'dialog-b', method: 'confirm',
       title: 'happier:mcp-approval:native-b', message: '{"text":"untrusted-dialog-text"}' });
     await vi.waitFor(() => expect(capture.approvalRequests).toHaveLength(1));
     expect(capture.approvalRequests?.[0]).toMatchObject({ kind: 'approval',
-      subject: { kind: 'tool', name: 'mcp__b__echo', input: { text: 'actual-b' } } });
+      subject: { kind: 'tool', name: 'mcp__b__echo', input: { text: 'actual-b' } },
+      nativeChoices: {
+        requirementId: 'dialog-b', source: 'pi',
+        choices: [
+          { id: 'allow', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+          { id: 'allow_session', decision: 'approved_for_session', scope: 'session',
+            response: { approved: true, decision: 'approved_for_session', allowedTools: ['mcp__b__echo'] } },
+          { id: 'deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+          { id: 'stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+        ],
+      } });
     expect(capture.questionRequests).toEqual([]);
     await vi.waitFor(() => expect(capture.written).toContainEqual({ type: 'extension_ui_response', id: 'dialog-b', confirmed: true }));
     await emit(capture, { type: 'tool_execution_end', toolCallId: 'native-b', toolName: 'mcp__b__echo', result: {} });
@@ -976,6 +1283,56 @@ describe('createPiRuntimeOperations', () => {
     const admitted = InteractionTransientAuthorRequestV1Schema.parse(capture.approvalRequests?.[1]);
     expect(admitted).toMatchObject({ kind: 'approval', subject: { name: longName, input: { text: 'long' } } });
     await runtime.dispose();
+  });
+
+  it.each([
+    ['allow', true], ['allow_session', true], ['deny', false], ['stop', false], ['mcp_always_allow', true],
+  ] as const)('applies the stored Pi %s offer through authenticated permission ingress to its native confirmation', async (choiceId, confirmed) => {
+    const rpc = new ServerBoundPermissionRpcHandlerManager('pi-offered-session');
+    const session = createMutableApiSessionClientFixture({ sessionId: 'pi-offered-session', overrides: {
+      rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
+    } });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Pi offered permission]', getWorkspaceWrites: () => 'allow', getMcpToolContext: () => ({
+        mcpServerIdentities: { a: { serverId: 'catalog-docs', serverTitle: 'Docs' } },
+        catalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, bindings: [], servers: [{
+          id: 'catalog-docs', name: 'docs', transport: 'stdio', stdio: { command: 'docs-mcp', args: [] },
+          env: {}, createdAt: 1, updatedAt: 1, tools: { default: 'ask', overrides: {} },
+        }] } },
+      }) });
+    const lifetime = new AbortController();
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.pi', contributionId: 'pi', runtimeId: 'pi/runtime',
+      sessionId: session.sessionId, occurrenceId: 'pi-offered-occurrence', signal: lifetime.signal, isCurrent: () => true });
+    const capture: Capture = { specs: [], written: [] };
+    const fixtureContext = createRuntimeContext(capture);
+    const context = { ...fixtureContext, services: { ...fixtureContext.services,
+      interactions: { ...fixtureContext.services.interactions, requestApproval: services.interactions.requestApproval } } };
+    const runtime = await createPiRuntimeOperations({ ...context, cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', initialSessionId: 'pi-provider-session-1' });
+    try {
+      const prompt = sendPrompt(runtime, 'Use MCP');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await prompt;
+      await emit(capture, { type: 'tool_execution_start', toolCallId: 'native-call', toolName: 'mcp__a__echo', args: { text: 'actual' } });
+      await emit(capture, { type: 'extension_ui_request', id: 'dialog/opaque', method: 'confirm', title: 'happier:mcp-approval:native-call', message: 'untrusted' });
+      await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+      const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+      expect(request.nativeChoices).toMatchObject({ requirementId: 'dialog/opaque', source: 'pi' });
+      if (choiceId === 'mcp_always_allow') expect(request.nativeChoices?.choices.find(choice => choice.id === choiceId)).toMatchObject({
+        scope: 'localPersistent', followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-docs', tools: { echo: 'allow' } } },
+      });
+      const respond = rpc.handlers.get('session.permission.respond');
+      if (!respond) throw new Error('Authenticated permission response unavailable');
+      expect(await respond({ id, nativeChoice: { requirementId: 'dialog/opaque', choiceId } })).toBeUndefined();
+      await vi.waitFor(() => expect(capture.written).toContainEqual({ type: 'extension_ui_response', id: 'dialog/opaque', confirmed }));
+      expect(capture.written.filter(record => isRecord(record) && record.type === 'extension_ui_response')).toHaveLength(1);
+    } finally {
+      lifetime.abort();
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+      await runtime.dispose();
+      await session.close();
+    }
   });
 
   it('preserves editor prefill as editable initial content', async () => {
@@ -1607,7 +1964,13 @@ describe('createPiRuntimeOperations', () => {
     ]));
   });
 
-  it('publishes canonical context usage after a completed Pi turn', async () => {
+  it.each([
+    { hasTool: false, delayedAck: false },
+    { hasTool: true, delayedAck: false },
+    { hasTool: false, delayedAck: true },
+    { hasTool: true, delayedAck: true },
+  ])('publishes the ingress clock without extra stats reads (tool: $hasTool, delayed ACK: $delayedAck)', async ({ hasTool, delayedAck }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
     const capture: Capture = {
       specs: [],
       written: [],
@@ -1621,21 +1984,139 @@ describe('createPiRuntimeOperations', () => {
 
     const prompt = sendPrompt(runtime, 'hello');
     await waitForWrittenCount(capture, 1);
-    await ackLastCommand(capture);
-    await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    if (!delayedAck) {
+      await ackLastCommand(capture);
+      await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    }
+    clock.mockReturnValue(150);
+    await emit(capture, { type: 'message_start', message: { role: 'assistant', content: [] } });
+    if (hasTool) {
+      clock.mockReturnValue(200);
+      await emit(capture, { type: 'tool_execution_end', toolCallId: 'clock-tool', toolName: 'Read', result: {} });
+      clock.mockReturnValue(300);
+      await emit(capture, { type: 'message_start', message: { role: 'assistant', content: [] } });
+    }
+    clock.mockReturnValue(1000);
+    await emit(capture, {
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: 'done' },
+      message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    });
     await emit(capture, { type: 'agent_end', willRetry: false });
+    if (delayedAck) {
+      expect(events.some((event) => event.kind === 'usage-observed')).toBe(false);
+      expect(capture.sessionStatsRequestCount ?? 0).toBe(0);
+      clock.mockReturnValue(2000);
+      await ackLastCommand(capture);
+      await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    }
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'usage-observed')).toBe(true));
 
     expect(parseEvents(events)).toContainEqual(expect.objectContaining({
       kind: 'usage-observed',
       sessionId: 'happier-session-1',
+      promptCache: { lastUseAtMs: hasTool ? 200 : 100 },
       context: expect.objectContaining({
         usedTokens: 12_345,
         windowTokens: 200_000,
       }),
     }));
 
+    expect(capture.sessionStatsRequestCount).toBe(1);
+    expect(events.some((event) => event.kind === 'turn-complete')).toBe(true);
+
     await runtime.dispose();
+  });
+
+  it('attributes live Pi usage to two successive Happier turns and a resumed turn', async () => {
+    const nativeSessionId = 'pi-provider-session-1';
+    const assistantEnd = (input: number) => ({
+      type: 'message_end',
+      message: { role: 'assistant', model: 'openai/gpt-4.1-mini',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { input, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input + 4 } },
+    });
+    const stats = (input: number, output: number) => ({
+      sessionId: nativeSessionId,
+      tokens: { input, output, cacheRead: 0, cacheWrite: 0, total: input + output },
+      contextUsage: { tokens: input + output, contextWindow: 1047576 },
+      cost: 0,
+    });
+
+    async function runTurns(capture: Capture, turns: Array<{
+      id: string; inputs: number[]; stats: ReturnType<typeof stats>;
+    }>) {
+      const runtime = await createRuntime(capture);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const invariant = createAgentSessionTurnInvariant({ sessionId: 'happier-session-1' });
+      const rejected: unknown[] = [];
+      runtime.watch((event) => {
+        const result = invariant.observe(event);
+        if (result.status === 'rejected') rejected.push(result.diagnostic);
+        else if (result.status === 'accepted') events.push(result.event);
+      });
+      try {
+        for (const [index, turn] of turns.entries()) {
+          capture.sessionStats = turn.stats;
+          const prompt = sendPrompt(runtime, 'hello', {
+            inputIds: [`input-${turn.id}`],
+            delivery: { kind: 'newTurn', turnId: turn.id },
+          });
+          await waitForWrittenCount(capture, index + 1);
+          await emit(capture, { type: 'agent_start' });
+          for (const input of turn.inputs) {
+            const record = assistantEnd(input);
+            await emit(capture, record);
+            await emit(capture, { ...record, type: 'turn_end' });
+          }
+          for (const [call, input] of turn.inputs.entries()) {
+            const { model, usage } = assistantEnd(input).message;
+            await emit(capture, { type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId,
+              inferenceId: `${turn.id}-${call}`, model, usage, timestamp: 100 + call });
+          }
+          await emit(capture, { type: 'agent_end', willRetry: false });
+          await ackLastCommand(capture);
+          await expect(prompt).resolves.toEqual({ status: 'admitted' });
+          await vi.waitFor(() => expect(events.filter(e =>
+            e.kind === 'usage-observed' && e.scope === 'session_cumulative')).toHaveLength(index + 1));
+        }
+        expect(rejected).toEqual([]);
+        expect(capture.sessionStatsRequestCount).toBe(turns.length);
+        return parseEvents(events).filter(e => e.kind === 'usage-observed').map(event =>
+          buildUsageEventIngestRequest({
+            sessionId: event.sessionId, observedAt: event.emittedAtMs,
+            turnId: event.turnId, externalKey: event.observationId,
+            observation: toNativeAgentUsageObservation(event, 'pi'),
+            metadata: buildNativeAgentUsageAccountingMetadata(event),
+          }));
+      } finally {
+        await runtime.dispose();
+      }
+    }
+
+    const fresh = await runTurns({ specs: [], written: [] }, [
+      { id: 'first', inputs: [3305, 90], stats: stats(3395, 8) },
+      { id: 'second', inputs: [80], stats: stats(3475, 12) },
+    ]);
+    const resumed = await runTurns({ specs: [], written: [], initialRecords: [assistantEnd(3475)] }, [
+      { id: 'resumed', inputs: [50], stats: stats(3525, 16) },
+    ]);
+
+    expect([...fresh, ...resumed].filter(e => e.scope === 'turn_delta')).toMatchObject([
+      { turnId: 'first', tokens: { total: 3309, reasoning: 0 },
+        modelId: 'openai/gpt-4.1-mini', metadata: { usageAccounting: { nativeSessionId, inferenceId: 'first-0' } } },
+      { turnId: 'first', tokens: { total: 94 } },
+      { turnId: 'second', tokens: { total: 84 } },
+      { turnId: 'resumed', tokens: { total: 54 } },
+    ]);
+    expect(fresh.filter(e => e.scope === 'session_cumulative')).toMatchObject([
+      { turnId: null, tokens: { total: 3403 }, modelId: 'openai/gpt-4.1-mini',
+        metadata: { usageAccounting: { nativeSessionId, historyComplete: true } } },
+      { turnId: null, tokens: { total: 3487 } },
+    ]);
+    expect(resumed.filter(e => e.scope === 'session_cumulative')).toMatchObject([
+      { turnId: null, tokens: { total: 3541 }, metadata: { usageAccounting: { historyComplete: false } } },
+    ]);
   });
 
   it('gives each fetched usage snapshot a distinct identity after reopening the same Session', async () => {
@@ -2380,6 +2861,53 @@ describe('createPiRuntimeOperations', () => {
     });
   });
 
+  it('publishes only valid native response retries for the active host turn without settling it', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(event));
+
+    await emit(capture, { type: 'auto_retry_start', attempt: 1 });
+    expect(events.filter(event => event.kind === 'turn-progress')).toEqual([]);
+
+    const prompt = sendPrompt(runtime, 'hello', {
+      delivery: { kind: 'newTurn', turnId: 'host-retry-turn' },
+    });
+    await waitForWrittenCount(capture, 1);
+    await ackLastCommand(capture);
+    await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    for (const attempt of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '2']) {
+      await emit(capture, { type: 'auto_retry_start', attempt });
+    }
+    await emit(capture, { type: 'summarization_retry_scheduled', attempt: 1 });
+    await emit(capture, { type: 'summarization_retry_attempt_start', source: 'compaction', reason: 'threshold' });
+    expect(events.filter(event => event.kind === 'turn-progress')).toEqual([]);
+
+    // Pi 0.82.1 increments _retryAttempt before emitting auto_retry_start.
+    await emit(capture, {
+      type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000,
+      errorMessage: 'Provider failure detail must remain private',
+    });
+    await emit(capture, { type: 'auto_retry_start', attempt: 2 });
+    expect(parseEvents(events).filter(event => event.kind === 'turn-progress')).toEqual([
+      expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
+        retry: { attempt: 1, reason: 'unknown' } }),
+      expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
+        retry: { attempt: 2, reason: 'unknown' } }),
+    ]);
+    expect(events.some(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toBe(false);
+    await emit(capture, {
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: 'Recovered' },
+    });
+    await emit(capture, { type: 'agent_end', willRetry: false });
+    expect(parseEvents(events)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'message-delta', turnId: 'host-retry-turn', text: 'Recovered' }),
+      expect.objectContaining({ kind: 'turn-complete', turnId: 'host-retry-turn' }),
+    ]));
+    await runtime.dispose();
+  });
+
   it('withholds a retrying Provider diagnostic and publishes only eventual success', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
@@ -2554,7 +3082,121 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
+  it.each(['admitted', 'rejected'] as const)('preserves a wrapped Copilot HTTP refusal through a %s prompt into the transcript', async disposition => {
+    const capture: Capture = { specs: [], written: [], warnings: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    // The sanitized native Row38 refusal, with no grant or request body.
+    const errorMessage = 'OAuth refresh failed for github-copilot: 403 Forbidden: 403 Forbidden. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).';
+    try {
+      const prompt = sendPrompt(runtime, 'hello');
+      await waitForWrittenCount(capture, 1);
+      if (disposition === 'admitted') {
+        await ackLastCommand(capture);
+        await expect(prompt).resolves.toMatchObject({ status: 'admitted' });
+        await emit(capture, { type: 'message_end', message: {
+          role: 'assistant', provider: 'github-copilot', content: [], stopReason: 'error', errorMessage,
+        } });
+        await emit(capture, { type: 'agent_end', willRetry: false });
+      } else {
+        await failLastCommand(capture, errorMessage);
+        await expect(prompt).resolves.toMatchObject({ status: 'rejected', retryable: false });
+      }
+      const failure = events.find(event => event.kind === (disposition === 'admitted' ? 'turn-failed' : 'input-rejected'));
+      if (!failure || (failure.kind !== 'turn-failed' && failure.kind !== 'input-rejected')) throw new Error('Missing Pi failure');
+      const writes: unknown[] = [];
+      const project = createRuntimeFailureTranscriptProjector({ provider: 'pi', providerName: 'Pi',
+        session: { sessionId: 'happier-session-1', enqueueAgentMessageCommitted: async (_provider, body, options) => {
+          writes.push({ body, meta: options.meta });
+          return { persisted: true, delivered: true, committedSequence: writes.length };
+        } },
+      });
+      await project(failure);
+      expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
+        expect.objectContaining({ source: 'auth_error',
+          failureCause: expect.objectContaining({ httpStatus: 403 }) }),
+      }) }));
+      expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each([
+    { disposition: 'admitted', providerCode: 'API_KEY_INVALID', knownCause: false, source: 'auth_error', failureReason: 'authentication_required' },
+    { disposition: 'rejected', providerCode: 'API_KEY_INVALID', knownCause: false, source: 'auth_error', failureReason: 'authentication_required' },
+    { disposition: 'admitted', providerCode: 'SERVICE_DISABLED', knownCause: false, source: 'agent_session_error', failureReason: 'unknown' },
+    { disposition: 'admitted', providerCode: 'API_KEY_INVALID', knownCause: true, source: 'agent_session_error', failureReason: 'permission_denied' },
+  ] as const)('preserves a Gemini invalid-key cause through a $disposition Pi prompt ($providerCode, known=$knownCause) and recovers', async ({ disposition, providerCode, knownCause, source, failureReason }) => {
+    const privateText = 'PI_PRIVATE_PROVIDER_ECHO_SENTINEL';
+    // Recorded r1115b Google error shape; only the external Pi process is substituted.
+    const providerError = JSON.stringify({ error: {
+      code: 400,
+      message: privateText,
+      status: 'INVALID_ARGUMENT',
+      details: [
+        { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: providerCode,
+          domain: 'googleapis.com', metadata: { service: 'generativelanguage.googleapis.com' } },
+        { '@type': 'type.googleapis.com/google.rpc.LocalizedMessage', locale: 'en-US', message: privateText },
+      ],
+    } });
+    const capture: Capture = { specs: [], written: [], warnings: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'hello');
+      await waitForWrittenCount(capture, 1);
+      if (disposition === 'admitted') {
+        await ackLastCommand(capture);
+        await expect(prompt).resolves.toEqual({ status: 'admitted' });
+        await emit(capture, { type: 'message_end',
+          ...(knownCause ? { failureCause: { phase: 'turn', failureReason: 'permission_denied', providerErrorCode: 'known_denial' } } : {}),
+          message: {
+          role: 'assistant', provider: 'google', content: [], stopReason: 'error', errorMessage: providerError,
+        } });
+        await emit(capture, { type: 'agent_end', willRetry: false });
+      } else {
+        await failLastCommand(capture, providerError);
+        await expect(prompt).resolves.toMatchObject({ status: 'rejected', retryable: false });
+      }
+      const failure = events.find(event => event.kind === (disposition === 'admitted' ? 'turn-failed' : 'input-rejected'));
+      if (!failure || (failure.kind !== 'turn-failed' && failure.kind !== 'input-rejected')) throw new Error('Missing Pi failure');
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'pi', error: failure.diagnostic });
+      expect(issue).toMatchObject({ source, failureCause: {
+        phase: source === 'auth_error' ? 'authentication' : 'turn', failureReason,
+        providerErrorCode: knownCause ? 'known_denial' : providerCode,
+        ...(knownCause ? {} : { httpStatus: 400 }),
+      } });
+      expect(JSON.stringify(issue.failureCause)).not.toContain(privateText);
+      expect(JSON.stringify(capture.warnings)).not.toContain(privateText);
+      expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
+      const writes: unknown[] = [];
+      const project = createRuntimeFailureTranscriptProjector({ provider: 'pi', providerName: 'Pi',
+        session: { sessionId: 'happier-session-1', enqueueAgentMessageCommitted: async (_provider, body, options) => {
+          writes.push({ body, meta: options.meta });
+          return { persisted: true, delivered: true, committedSequence: writes.length };
+        } },
+      });
+      await project(failure);
+      expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
+        expect.objectContaining({ source, failureCause: issue.failureCause }),
+      }) }));
+
+      const next = sendPrompt(runtime, 'try the corrected credential');
+      await waitForWrittenCount(capture, 2);
+      await ackLastCommand(capture);
+      await expect(next).resolves.toEqual({ status: 'admitted' });
+      await emit(capture, { type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: 'recovered' },
+        message: { role: 'assistant', content: [{ type: 'text', text: 'recovered' }] },
+      });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      expect(events.some(event => event.kind === 'turn-complete')).toBe(true);
+    } finally { await runtime.dispose(); }
+  });
+
   it('publishes and logs only the normalized safe fields from a structured Provider failure', async () => {
+    const failureCause = { phase: 'turn', failureReason: 'permission_denied', providerErrorCode: 'provider_auth_failed', httpStatus: 401 } as const;
     const echoedPromptSentinel = 'PI_PROMPT_SENTINEL_ACCEPTED_TURN_9B4D';
     const capture: Capture = { specs: [], written: [], warnings: [] };
     const runtime = await createRuntime(capture);
@@ -2568,6 +3210,7 @@ describe('createPiRuntimeOperations', () => {
 
     await emit(capture, {
       type: 'message_end',
+      failureCause,
       message: {
         role: 'assistant',
         provider: 'openai-codex',
@@ -2587,6 +3230,7 @@ describe('createPiRuntimeOperations', () => {
           code: 'provider_auth_failed',
           severity: 'error',
           message: expect.stringContaining(echoedPromptSentinel),
+          details: { failureCause },
         },
       }),
     ]));
@@ -2643,6 +3287,11 @@ describe('createPiRuntimeOperations', () => {
           code: 'rate_limit_exceeded',
           severity: 'error',
           message: 'Service temporarily unavailable. Please retry.',
+          // Decoded vendor codes survive alongside the raw Action diagnostic.
+          details: { failureCause: { phase: 'turn', failureReason: 'unknown', httpStatus: 429,
+            providerErrorCode: 'rate_limit_exceeded', retryable: true,
+            actionCause: { phase: 'agent.turn', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: 429 },
+          } },
         },
       }),
     ]));
@@ -3188,6 +3837,7 @@ describe('createPiRuntimeOperations', () => {
     await waitForWrittenCount(capture, 1);
     await ackLastCommand(capture);
     await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    await emit(capture, { type: 'agent_start', turnId: 'provider-exit-turn' });
     await emit(capture, {
       type: 'message_update',
       assistantMessageEvent: { type: 'text_delta', delta: 'partial' },
@@ -3208,6 +3858,7 @@ describe('createPiRuntimeOperations', () => {
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: 'turn-failed',
+        agentTurnId: 'provider-exit-turn',
         diagnostic: expect.objectContaining({
           message: expect.stringMatching(/exit code 17.*nested Pi child failure/u),
         }),
@@ -3281,15 +3932,6 @@ describe('createPiRuntimeOperations', () => {
         code: 'malformed_runtime_event',
       },
     });
-    if (malformedResult.data.kind !== 'runtime-ended') return;
-    const details = malformedResult.data.diagnostic?.details;
-    expect(isRecord(details)).toBe(true);
-    if (!isRecord(details) || !Array.isArray(details.issues)) return;
-    expect(details.issues.length).toBeGreaterThan(0);
-    expect(details.issues.every((issue) => (
-      isRecord(issue) && Object.keys(issue).length === 1 && typeof issue.message === 'string'
-    ))).toBe(true);
-    expect(JSON.stringify(malformedResult.data)).toContain('message-delta');
   });
 
   it('rejects child transcript user text runtime events without stable local ids', async () => {
@@ -3322,44 +3964,64 @@ describe('createPiRuntimeOperations', () => {
         code: 'malformed_runtime_event',
       },
     });
-    expect(JSON.stringify(malformedResult.data)).toContain('transcript-user-text');
   });
 
-  it('validates projected Pi runtime events before publishing them', async () => {
+  it.each(['projected', 'vendor', 'unknown-kind', 'oversized-native-id'] as const)('fails the active turn before ending after a malformed %s Pi event', async source => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
     const events: AgentSessionRuntimeEvent[] = [];
-    runtime.watch((event) => events.push(event));
+    const invariant = createAgentSessionTurnInvariant({ sessionId: 'happier-session-1' });
+    const observations: string[] = [];
+    runtime.watch((event) => {
+      events.push(event);
+      observations.push(invariant.observe(event).status);
+    });
     const send = sendPrompt(runtime, 'hello');
     await waitForWrittenCount(capture, 1);
     await ackLastCommand(capture);
     await expect(send).resolves.toEqual({ status: 'admitted' });
+    await emit(capture, { type: 'agent_start', turnId: 'provider-malformed-turn' });
     events.length = 0;
 
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValueOnce(-1).mockReturnValue(1);
+    const nowSpy = source === 'projected' ? vi.spyOn(Date, 'now').mockReturnValue(-1) : null;
     try {
-      await emit(capture, {
+      await emit(capture, source === 'oversized-native-id' ? {
+        type: 'agent_start',
+        turnId: 'n'.repeat(AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.providerIdMaxCodeUnits + 1),
+      } : source !== 'projected' ? {
+        type: 'runtime_event',
+        event: {
+          kind: source === 'unknown-kind'
+            ? 'unknown-kind'
+            : 'message-delta',
+          turnId: 'pi-turn-1', text: 123,
+        },
+      } : {
         type: 'message_update',
         assistantMessageEvent: { type: 'text_delta', delta: 'invalid-time' },
         message: { role: 'assistant', content: [{ type: 'text', text: 'invalid-time' }] },
       });
     } finally {
-      nowSpy.mockRestore();
+      nowSpy?.mockRestore();
     }
 
-    expect(events).toHaveLength(1);
-    const malformedResult = AgentSessionRuntimeEventSchema.safeParse(events[0]);
+    expect(events.map(event => event.kind)).toEqual(['turn-failed', 'runtime-ended']);
+    expect(observations.every(status => status === 'accepted')).toBe(true);
+    expect(events[0]).toMatchObject({ kind: 'turn-failed', turnId: 'pi-turn-1',
+      diagnostic: { code: 'malformed_runtime_event' } });
+    await expect(runtime.cancel({ turnId: 'pi-turn-1', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+    const malformedResult = AgentSessionRuntimeEventSchema.safeParse(events[1]);
     expect(malformedResult.success).toBe(true);
     if (!malformedResult.success) return;
     expect(malformedResult.data).toMatchObject({
       kind: 'runtime-ended',
       sessionId: 'happier-session-1',
-      emittedAtMs: 1,
+      emittedAtMs: source === 'projected' ? 0 : expect.any(Number),
       diagnostic: {
         code: 'malformed_runtime_event',
       },
     });
-    expect(JSON.stringify(malformedResult.data)).toContain('message-delta');
+    expect(malformedResult.data.kind === 'runtime-ended' && malformedResult.data.diagnostic?.details).toBeUndefined();
   });
 
   it('publishes a diagnostic for non-object vendor runtime event payloads', async () => {

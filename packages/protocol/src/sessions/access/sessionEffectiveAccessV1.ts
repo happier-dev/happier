@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 /** A server decision projected for presentation; mutation authority is always rechecked. */
 export const SessionAccessCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
@@ -49,6 +49,11 @@ export type SessionCapabilityV1 = keyof SessionAccessCapabilitiesV1;
 
 export type SessionAccessProjectionRoleV1 = 'owner' | 'recipient' | 'unavailable';
 
+/** Role of an already-validated current access level. */
+export function sessionAccessProjectionRoleFromLevelV1(level: EffectiveSessionAccessLevelV1): 'owner' | 'recipient' {
+  return level === 'owner' ? 'owner' : 'recipient';
+}
+
 /**
  * Canonical role classification for current Session projections and the
  * released owner/direct compatibility marker. This is representation
@@ -62,7 +67,7 @@ export function readSessionAccessProjectionRoleV1(input: Readonly<{
   if (input.effectiveAccess !== undefined) {
     const parsed = SessionEffectiveAccessV1Schema.safeParse(input.effectiveAccess);
     if (!parsed.success) return 'unavailable';
-    return parsed.data.level === 'owner' ? 'owner' : 'recipient';
+    return sessionAccessProjectionRoleFromLevelV1(parsed.data.level);
   }
   if (input.share === null) return 'owner';
   if (input.share !== undefined) return 'recipient';
@@ -84,7 +89,10 @@ export const SESSION_CAPABILITY_RULES = {
     assignResponsibility: { level: "admin", delegation: false },
     stopSession: { level: "owner", delegation: false },
     deleteSession: { level: "owner", delegation: false },
-} as const;
+} as const satisfies Record<SessionCapabilityV1, Readonly<{
+  level: EffectiveSessionAccessLevelV1;
+  delegation: boolean;
+}>>;
 export const SESSION_ACCESS_LEVEL_ORDER: readonly EffectiveSessionAccessLevelV1[] = ["view", "edit", "admin", "owner"];
 
 export type SessionAccessGrantCapabilityValueV1 = Readonly<{

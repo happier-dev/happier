@@ -1,7 +1,8 @@
+import { SelectionTiles } from './SelectionTiles';
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { installFormsCommonModuleMocks } from './formsTestHelpers';
 
 (
@@ -57,7 +58,6 @@ vi.mock('@/components/ui/text/Text', () => ({
 
 describe('SelectionTiles', () => {
   it('keeps a four-option visual fill picker to two readable columns', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
     const screen = await renderScreen(
       <SelectionTiles
         variant="visual"
@@ -86,8 +86,38 @@ describe('SelectionTiles', () => {
     expect(basis.endsWith('%')).toBe(true);
     expect(Number.parseFloat(basis) * 3).toBeGreaterThanOrEqual(100);
   });
+  it('sizes a fill preview from its measured tile, so a narrow phone tile never widens to keep the preview\'s height (D9)', async () => {
+    const { StyleSheet } = await import('react-native');
+    const screen = await renderScreen(
+      <SelectionTiles
+        variant="visual"
+        tileSizing="fill"
+        options={['adaptive', 'light', 'dark'].map((id) => ({
+          id,
+          title: id,
+          preview: React.createElement('Preview', { kind: id }),
+        }))}
+        value="adaptive"
+        onChange={vi.fn()}
+        testIdPrefix="theme"
+      />,
+    );
+    // A phone sheet's row: 402 − 2 × 16 sheet inset − 2 × 16 row padding.
+    const grid = screen.root.findAll((node) => typeof node.props.onLayout === 'function')[0]!;
+    await act(async () => {
+      grid.props.onLayout({ nativeEvent: { layout: { width: 338, height: 0, x: 0, y: 0 } } });
+    });
+    const frame = screen.root.findAll((node) => node.props.pointerEvents === 'none'
+      && node.findAll((child) => String(child.type) === 'Preview' && child.props.kind === 'dark').length > 0)[0]!;
+    const style = StyleSheet.flatten(frame.props.style);
+    // Native layout derives a width from aspectRatio once a min height wins, pushing the preview past its tile
+    // and the screen edge; the frame's height is decided from the measured column instead.
+    expect(style.aspectRatio).toBeUndefined();
+    expect(typeof style.height).toBe('number');
+    const tileWidth = (338 - 2 * 10) / 3;
+    expect(style.height).toBeLessThanOrEqual(tileWidth);
+  });
   it('announces the selected radio even when every option has an identity mark', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
     const screen = await renderScreen(
       <SelectionTiles
         options={[
@@ -107,12 +137,18 @@ describe('SelectionTiles', () => {
     ).toBe(false);
     expect(screen.findByTestId('identity:a')!.props['aria-checked']).toBe(true);
   });
-  it('marks a chosen single-choice card with the filled radio of its group, keeping the check for multiple choice', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
+  it('marks only the chosen card, with a check on its ink outline; unchosen cards carry no mark (lab f1src)', async () => {
     const options = [
       { id: 'fsn1', title: 'Falkenstein' },
       { id: 'hel1', title: 'Helsinki' },
     ];
+    const checks = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+      screen.findByTestId(`radio:${id}`)!.findAll((node) => node.props.name === 'check').length;
+    const none = await renderScreen(
+      <SelectionTiles options={options} value={null} onChange={vi.fn()} testIdPrefix="radio" />,
+    );
+    expect(checks(none, 'fsn1') + checks(none, 'hel1')).toBe(0);
+    await none.unmount();
     const single = await renderScreen(
       <SelectionTiles
         options={options}
@@ -121,9 +157,8 @@ describe('SelectionTiles', () => {
         testIdPrefix="radio"
       />,
     );
-    expect(
-      single.root.findAll((node) => node.props.name === 'check'),
-    ).toHaveLength(0);
+    expect(checks(single, 'fsn1')).toBeGreaterThan(0);
+    expect(checks(single, 'hel1')).toBe(0);
     await single.unmount();
     const multiple = await renderScreen(
       <SelectionTiles
@@ -141,7 +176,6 @@ describe('SelectionTiles', () => {
   });
   it('supports single selection mode', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     const screen = await renderScreen(
@@ -194,7 +228,6 @@ describe('SelectionTiles', () => {
         );
       },
     );
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     const screen = await renderScreen(
       <SelectionTiles
@@ -215,7 +248,6 @@ describe('SelectionTiles', () => {
   });
 
   it('keeps a long description to the asked lines while the tile is announced with all of it', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
     const subtitle =
       'Through Happier with Happier Pro, or your own ElevenLabs account';
     const screen = await renderScreen(
@@ -237,8 +269,26 @@ describe('SelectionTiles', () => {
     expect(shown.every((node) => node.props.numberOfLines === 1)).toBe(true);
   });
 
+  it('shows a card\'s title note on its title line and announces it with the choice (Deploy an app Where: Last used)', async () => {
+    const screen = await renderScreen(
+      <SelectionTiles
+        options={[
+          { id: 'vercel', title: 'Vercel', subtitle: 'Hosting from the makers of Next.js', note: 'Last used' },
+          { id: 'workers', title: 'Cloudflare Workers', subtitle: 'Runs at the edge' },
+        ]}
+        value="vercel"
+        onChange={vi.fn()}
+        testIdPrefix="where"
+      />,
+    );
+    const noted = screen.findByTestId('where:vercel')!;
+    expect(noted.props.accessibilityLabel).toBe('Vercel, Last used, Hosting from the makers of Next.js');
+    expect(noted.findAll((node) => node.props.children === 'Last used' && typeof node.type === 'string').length).toBeGreaterThan(0);
+    const plain = screen.findByTestId('where:workers')!;
+    expect(plain.findAll((node) => node.props.children === 'Last used').length).toBe(0);
+  });
+
   it('drops to one column when two tiles would be narrower than the asked minimum', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
     const options = [
       { id: 'a', title: 'A', subtitle: 'first' },
       { id: 'b', title: 'B', subtitle: 'second' },
@@ -273,11 +323,65 @@ describe('SelectionTiles', () => {
       return width;
     };
     expect(await tileWidth()).toBeLessThan(220);
-    expect(await tileWidth(220)).toBe(400);
+    // Full rows fill their frame, so resizing does not wait on a new layout measurement.
+    expect(await tileWidth(220)).toBe('100%');
+  });
+
+  it('lets the option a choice leads with span its row, and sets descriptions under the title row when asked (journey-deploy where)', async () => {
+    const options = [
+      { id: 'machine', title: 'A machine', subtitle: 'One of your Machines runs it', span: 'row' as const },
+      { id: 'more', title: 'More platforms', subtitle: 'Turn on another plugin' },
+      { id: 'other', title: 'Other', subtitle: 'Another target' },
+    ];
+    const screen = await renderScreen(
+      <SelectionTiles options={options} value="machine" onChange={vi.fn()} maximumColumns={2}
+        descriptionPlacement="below" testIdPrefix="where" />,
+    );
+    const grid = screen.tree.findByType('View' as never);
+    await act(async () => {
+      grid.props.onLayout?.({ nativeEvent: { layout: { width: 600, height: 300, x: 0, y: 0 } } });
+    });
+    const widthOf = (id: string) => {
+      const pressable = screen.tree.findAll((node) => node.props?.testID === `where:${id}` && typeof node.props?.style === 'function')[0]!;
+      const resolved = pressable.props.style({ pressed: false });
+      return Object.assign({}, ...(Array.isArray(resolved) ? resolved.filter(Boolean) : [resolved])).width;
+    };
+    expect(widthOf('machine'), 'the spanning tile follows the full row').toBe('100%');
+    expect(widthOf('more'), 'the rest keep the grid').toBe((600 - 10) / 2);
+    // The description is the card's body under the title row, not the title column beside the icon.
+    const description = screen.tree.findAll((node) => node.props?.testID === 'where:machine:description');
+    expect(description.length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+
+  it('leads a regular card with its preview when its body sits below, and keeps compact previews beside the title (agent theme options)', async () => {
+    const preview = (id: string) => <PreviewMark testID={`preview:${id}`} />;
+    const options = [
+      { id: 'notebook', title: 'Notebook', subtitle: 'Cream page', preview: preview('notebook') },
+      { id: 'linen', title: 'Linen', subtitle: 'Off-white', preview: preview('linen') },
+    ];
+    const regular = await renderScreen(
+      <SelectionTiles options={options} value="linen" onChange={vi.fn()} descriptionPlacement="below" testIdPrefix="opt" />,
+    );
+    expect(regular.tree.findAll((node) => node.props?.testID === 'preview:notebook').length, 'a regular below-card shows its preview').toBeGreaterThan(0);
+    await regular.unmount();
+    const beside = await renderScreen(
+      <SelectionTiles options={options} value="linen" onChange={vi.fn()} testIdPrefix="opt" />,
+    );
+    expect(beside.tree.findAll((node) => node.props?.testID === 'preview:notebook').length, 'a regular card without the below body keeps today\'s anatomy').toBe(0);
+    await beside.unmount();
+  });
+
+  it('keeps every existing card the same when neither option is used', async () => {
+    const screen = await renderScreen(
+      <SelectionTiles options={[{ id: 'a', title: 'A', subtitle: 'first' }, { id: 'b', title: 'B', subtitle: 'second' }]}
+        value={null} onChange={vi.fn()} testIdPrefix="plain" />,
+    );
+    expect(screen.tree.findAll((node) => node.props?.testID === 'plain:a:description')).toHaveLength(0);
+    await screen.unmount();
   });
 
   it('lays a sheet choice out as cells of one sheet: no outlines or gaps, hairlines between columns and rows, one per line when narrow', async () => {
-    const { SelectionTiles } = await import('./SelectionTiles');
     const options = [
       { id: 'fsn1', title: 'Falkenstein', subtitle: 'Germany' },
       { id: 'nbg1', title: 'Nuremberg', subtitle: 'Germany' },
@@ -342,7 +446,7 @@ describe('SelectionTiles', () => {
       true,
     ]);
     const narrow = await cells(358);
-    expect(narrow.map((cell) => cell.width)).toEqual([358, 358, 358]);
+    expect(narrow.map((cell) => cell.width)).toEqual(['100%', '100%', '100%']);
     expect(narrow.map((cell) => Boolean(cell.frame.borderLeftWidth))).toEqual([
       false,
       false,
@@ -358,7 +462,6 @@ describe('SelectionTiles', () => {
   it('lets footer switches trigger their own change handlers', async () => {
     const onChange = vi.fn();
     const onFooterChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
     const { Pressable } = await import('react-native');
 
     const screen = await renderScreen(
@@ -392,7 +495,6 @@ describe('SelectionTiles', () => {
 
   it('supports multiple selection mode and toggles selected values', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     const screen = await renderScreen(
@@ -434,7 +536,6 @@ describe('SelectionTiles', () => {
 
   it('does not toggle disabled options', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     const screen = await renderScreen(
@@ -467,7 +568,6 @@ describe('SelectionTiles', () => {
 
   it('assigns stable tile test ids when a prefix is provided', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     tree = (
@@ -494,7 +594,6 @@ describe('SelectionTiles', () => {
 
   it('uses two columns for medium-width compact three-option layouts', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     tree = (
@@ -540,7 +639,6 @@ describe('SelectionTiles', () => {
 
   it('uses a multi-column compact fallback before a layout measurement is available on web', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     tree = (
@@ -598,9 +696,24 @@ describe('SelectionTiles', () => {
     expect(frameStyle.flexShrink).toBe(0);
   });
 
+  it('keeps a lone card at its column width when the group asks for two columns, so sibling groups share one tile width (Deploy an app step 1)', async () => {
+    const screen = await renderScreen(
+      <SelectionTiles options={[{ id: 'a', title: 'A', subtitle: 'only' }]} density="compact" value={null} onChange={vi.fn()}
+        minimumColumns={2} maximumColumns={2} testIdPrefix="lone" />,
+    );
+    const grid = screen.tree.findByType('View' as never);
+    await act(async () => {
+      grid.props.onLayout?.({ nativeEvent: { layout: { width: 400, height: 120, x: 0, y: 0 } } });
+    });
+    const pressable = screen.tree.findAll((node) => node.props?.testID === 'lone:a' && typeof node.props?.style === 'function')[0]!;
+    const resolved = pressable.props.style({ pressed: false });
+    const style = Object.assign({}, ...(Array.isArray(resolved) ? resolved.filter(Boolean) : [resolved]));
+    expect(style.width).toBe(195);
+    await screen.unmount();
+  });
+
   it('keeps a forced two-column compact layout at narrower measured widths for popover model grids', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
 
     let tree!: renderer.ReactTestRenderer;
     tree = (
@@ -648,7 +761,6 @@ describe('SelectionTiles', () => {
 
   it('renders a visual picker whose tiles show the real preview and still behave as one radio group', async () => {
     const onChange = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
     const screen = await renderScreen(
       <SelectionTiles
         variant="visual"
@@ -693,9 +805,42 @@ describe('SelectionTiles', () => {
     expect(onChange).toHaveBeenCalledWith('detailed');
   });
 
+  it('draws a visual tile\'s own operations beside the choice, revealed on the chosen tile and on hover', async () => {
+    const onChange = vi.fn();
+    const screen = await renderScreen(
+      <SelectionTiles
+        variant="visual"
+        accessibilityLabel="Themes"
+        options={[
+          { id: 'paper', title: 'Paper', preview: React.createElement('Preview') },
+          { id: 'ink', title: 'Ink', preview: React.createElement('Preview') },
+        ]}
+        value="ink"
+        onChange={onChange}
+        testIdPrefix="theme"
+        renderOptionAccessory={({ option, revealed }) => revealed
+          ? React.createElement('Accessory', { testID: `menu:${option.id}` })
+          : null}
+      />,
+    );
+
+    // Only the chosen tile shows its "…" at rest; the operations never sit inside the radio.
+    expect(screen.findByTestId('menu:ink')).not.toBeNull();
+    expect(screen.findByTestId('menu:paper')).toBeNull();
+    const paper = screen.findHostByTestId('theme:paper')!;
+    // The web host mock exposes DOM events as props on the containing view.
+    let frame = paper.parent;
+    while (frame && typeof frame.type !== 'string') frame = frame.parent;
+    await act(async () => { invokeTestInstanceHandler(frame, 'onMouseEnter'); });
+    expect(screen.findByTestId('menu:paper')).not.toBeNull();
+    expect(paper.findAll((node) => node.props?.testID === 'menu:paper')).toHaveLength(0);
+    await act(async () => { invokeTestInstanceHandler(frame, 'onMouseLeave'); });
+    expect(screen.findByTestId('menu:paper')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('renders action tiles as buttons that run their action and never hold a selection', async () => {
     const onPress = vi.fn();
-    const { SelectionTiles } = await import('./SelectionTiles');
     const screen = await renderScreen(
       <SelectionTiles
         variant="action"
@@ -750,8 +895,7 @@ describe('SelectionTiles', () => {
       'moves the %s radio selection with the arrow keys and keeps one tab stop',
       async (variant) => {
         const onChange = vi.fn();
-        const { SelectionTiles } = await import('./SelectionTiles');
-        const screen = await renderScreen(
+      const screen = await renderScreen(
           <SelectionTiles
             variant={variant}
             accessibilityLabel="Theme"
@@ -793,7 +937,6 @@ describe('SelectionTiles', () => {
 
     it('selects the focused tile with Space', async () => {
       const onChange = vi.fn();
-      const { SelectionTiles } = await import('./SelectionTiles');
       const screen = await renderScreen(
         <SelectionTiles
           variant="visual"
@@ -815,7 +958,6 @@ describe('SelectionTiles', () => {
 
     it('toggles a checkbox tile with Space and leaves each one in the tab order', async () => {
       const onChange = vi.fn();
-      const { SelectionTiles } = await import('./SelectionTiles');
       const screen = await renderScreen(
         <SelectionTiles
           selectionMode="multiple"
@@ -833,3 +975,7 @@ describe('SelectionTiles', () => {
     });
   });
 });
+
+function PreviewMark(props: Readonly<{ testID: string }>) {
+  return <React.Fragment>{React.createElement('View', { testID: props.testID })}</React.Fragment>;
+}

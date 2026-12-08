@@ -11,6 +11,7 @@ This workspace uses `@happier-dev/plugin-sdk@0.0.0`, derived from the public too
 
 Before choosing an SDK import, read `node_modules/@happier-dev/plugin-sdk/API.md`. That generated inventory is the current public API contract; do not guess names or copy a versioned export list into this skill.
 Before adopting a contribution or service family, read `node_modules/@happier-dev/plugin-sdk/capability-matrix.json`. It is the sole product-availability authority: a `deferred` row is conformance-only reference material, not a supported product lifecycle. Its source API and consumer fields do not by themselves establish loaded-platform or release availability.
+Follow the installed package's `types` entries into `dist/` for exact signatures.
 Use only the package entrypoints documented there. Do not reach into host source, private aliases, or another installed plugin artifact.
 
 ## Named tools and CLI commands
@@ -120,6 +121,29 @@ When deliberately preparing from an approved registry origin, pass `--sdk-regist
 5. Adapt the smallest maintained repository example through documented SDK exports. Installed copies in `node_modules/@happier-dev/plugin-sdk/examples/` are release snapshots. For a custom persistent Session Agent, start with `happier plugins create <name> --template session-agent`; the maintained session-agent example is the richer deterministic lifecycle reference. Use advanced-package-root only when the same package also needs External Sessions, a Provider, Connected Accounts, Resources, or background work.
 
 The daemon owns prepared-change custody and activation. A failed in-process replacement keeps the incumbent plugin occurrence active only while that daemon lives. After a daemon restart, Happier rebuilds the current source; if it cannot build and activate, the development plugin is unavailable until corrected. Fix the source and let the normal development cycle retry; do not start another watcher or loader.
+
+## Bundled repository plugins
+
+The public scaffold creates an independent author project; it does not enroll a
+plugin in Happier's bundled workspaces. For a shippable `packages/plugins/<id>`
+integration, use the canonical bundled membership owner
+`apps/cli/scripts/build-owned/bundledPluginMembership.ts`. A plugin with nonempty
+executable UI graphs (including Account runtime and connected-account
+authentication artifacts) also needs its exact package version in
+`apps/ui/package.json` dependencies. Follow the root Dependency inputs rule:
+apply workspace wiring, run `pnpm install --lockfile-only`, and install through
+the dependency-refresh owner with a real installer; never run a raw install.
+
+After the batch's source and membership changes settle, run the CLI's canonical
+bundled generator once on the controller, last, as documented in
+`apps/cli/AGENTS.md`. Semantic publication does not prepare ignored package
+artifacts; when the existing packaged UI check needs those inputs, use that
+same publisher's `--package-artifacts` option. Then run the existing
+`pnpm --dir apps/ui run check:bundled-plugin-ui-artifacts` and entry-loads before
+reporting the bundled integration complete. Public author typecheck/build/test
+alone cannot validate host dependency wiring or app-preseed artifact membership.
+Do not add another gate or teach the independent-project scaffold to mutate a
+Happier host checkout.
 
 ## Explicit development install
 

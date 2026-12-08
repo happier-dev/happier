@@ -113,6 +113,20 @@ describe('createOpenAiCodexQuotaFetcher', () => {
     }
   });
 
+  it('does not invent an unknown window beside the exact one that already covers it', () => {
+    // A plan whose only window is weekly reports it as the primary window: one weekly meter, not a second unknown one.
+    expect(parseOpenAiCodexConnectedAccountQuotaLimits({ rate_limit: {
+      primary_window: { used_percent: 100, limit_window_seconds: 604_800 },
+    } })).toEqual([
+      expect.objectContaining({ id: 'session', label: 'Weekly', windowDurationMs: 604_800_000, confidence: 'exact' }),
+    ]);
+    expect(parseOpenAiCodexConnectedAccountQuotaLimits({ rate_limit: {
+      secondary_window: { used_percent: 40, limit_window_seconds: 18_000 },
+    } })).toEqual([
+      expect.objectContaining({ id: 'weekly', label: '5-hour', windowDurationMs: 18_000_000, confidence: 'exact' }),
+    ]);
+  });
+
   it('returns a provider-neutral public usage observation from the private quota fetcher', async () => {
     const now = 1_000_000;
     const record = buildConnectedServiceCredentialRecord({
@@ -164,7 +178,7 @@ describe('createOpenAiCodexQuotaFetcher', () => {
       source: 'providerHttp',
       confidence: 'confirmed',
       state: 'loaded_data',
-      planLabel: 'pro',
+      planLabel: 'ChatGPT Pro (More)',
       accountLabel: 'user@example.com',
       meters: expect.arrayContaining([
         expect.objectContaining({ meterId: 'session', utilizationPct: 12 }),
@@ -241,7 +255,7 @@ describe('createOpenAiCodexQuotaFetcher', () => {
     const fetcher = createOpenAiCodexQuotaFetcher();
     const snapshot = await fetcher.loadQuota({ record, now, signal: new AbortController().signal });
 
-    expect(snapshot?.planLabel).toBe('pro');
+    expect(snapshot?.planLabel).toBe('ChatGPT Pro (More)');
     expect(snapshot?.accountSubject).toEqual({ kind: 'providerSubject', id: 'acct' });
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://chatgpt.com/backend-api/wham/usage');
   });
@@ -410,7 +424,7 @@ describe('createOpenAiCodexQuotaFetcher', () => {
     expect(snapshot).toMatchObject({
       providerId: 'openai-codex',
       recordKey: { providerId: 'openai-codex', accountSubjectId: 'acct' },
-      planLabel: 'pro',
+      planLabel: 'ChatGPT Pro (More)',
       meters: [
         expect.objectContaining({ meterId: 'session' }),
         expect.objectContaining({ meterId: 'weekly' }),
@@ -509,7 +523,7 @@ describe('createOpenAiCodexQuotaFetcher', () => {
     });
 
     const snapshot = await fetcher.loadQuota({ record, now, signal: new AbortController().signal });
-    expect(snapshot?.planLabel).toBe('pro');
+    expect(snapshot?.planLabel).toBe('ChatGPT Pro (More)');
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://chatgpt.com/backend-api/wham/usage');
 
     const init: unknown = fetchMock.mock.calls[0]?.[1];

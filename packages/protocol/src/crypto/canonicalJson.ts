@@ -1,43 +1,56 @@
-import {
-  normalizeStrictJsonValue,
-  type JsonValue,
-} from '../json/strictJsonValue.js';
-
-function canonicalizeJsonValue(value: JsonValue): JsonValue {
-  let output: JsonValue = null;
-  const pending: { value: JsonValue; assign: (value: JsonValue) => void }[] = [
-    { value, assign: (canonical) => { output = canonical; } },
-  ];
-  while (pending.length > 0) {
-    const task = pending.pop()!;
-    if (Array.isArray(task.value)) {
-      const array: JsonValue[] = new Array(task.value.length);
-      task.assign(array);
-      for (let index = task.value.length - 1; index >= 0; index -= 1) {
-        const position = index;
-        pending.push({ value: task.value[index]!, assign: (canonical) => { array[position] = canonical; } });
-      }
-    } else if (task.value !== null && typeof task.value === 'object') {
-      const record = task.value as Readonly<Record<string, JsonValue>>;
-      const keys = Object.keys(record).sort();
-      // Define data properties (including __proto__) just like Object.fromEntries.
-      const object: Record<string, JsonValue> = Object.fromEntries(keys.map((key) => [key, null]));
-      task.assign(object);
-      for (let index = keys.length - 1; index >= 0; index -= 1) {
-        const key = keys[index]!;
-        pending.push({ value: record[key]!, assign: (canonical) => { object[key] = canonical; } });
-      }
-    } else {
-      task.assign(task.value);
-    }
-  }
-  return output;
-}
+import { cloneCanonicalStrictPluginJsonValue } from '../plugins/contributions/strictJsonValue.js';
 
 export function createCanonicalJsonSigningInput(value: unknown): string {
-  const serialized = JSON.stringify(canonicalizeJsonValue(normalizeStrictJsonValue(value)));
+  const serialized = JSON.stringify(cloneCanonicalStrictPluginJsonValue(value, 'value'));
   if (typeof serialized !== 'string') {
     throw new TypeError('Canonical JSON serialization did not produce a string');
   }
   return serialized;
+}
+
+
+/**
+ * Prove that decoded, unmodified transport JSON and an admitted value have the
+ * same canonical spelling without building and sorting a second snapshot.
+ * This only permits reuse when neither side needs further normalization.
+ */
+export function matchesDecodedJsonCanonicalSigningInput(decoded: unknown, admitted: unknown): boolean {
+  const pending = [{ decoded, admitted }];
+  while (pending.length > 0) {
+    const { decoded: left, admitted: right } = pending.pop()!;
+    if (left === null || typeof left !== 'object') {
+      if (left !== right || (typeof left === 'number' && !Number.isFinite(left))) return false;
+      continue;
+    }
+    if (right === null || typeof right !== 'object') return false;
+    if (Object.getOwnPropertySymbols(right).some(key => Object.prototype.propertyIsEnumerable.call(right, key))) {
+      return false;
+    }
+    if (Array.isArray(left)) {
+      if (!Array.isArray(right) || Object.getPrototypeOf(right) !== Array.prototype
+        || left.length !== right.length || Object.getOwnPropertyNames(right).length !== left.length + 1) return false;
+      for (let index = 0; index < left.length; index += 1) {
+        const member = Object.getOwnPropertyDescriptor(right, index);
+        if (!member?.enumerable || !('value' in member)) return false;
+        pending.push({ decoded: left[index], admitted: member.value });
+      }
+      continue;
+    }
+
+    const prototype = Object.getPrototypeOf(right);
+    if (prototype !== Object.prototype && prototype !== null) return false;
+    const record = left as Readonly<Record<string, unknown>>;
+    let matched = 0;
+    for (const key of Object.getOwnPropertyNames(right)) {
+      const member = Object.getOwnPropertyDescriptor(right, key);
+      if (!member?.enumerable || !('value' in member)) return false;
+      if (member.value === undefined) continue;
+      // The legacy publisher writer omits this special key; strict JSON retains it.
+      if (key === '__proto__' || !Object.hasOwn(record, key)) return false;
+      matched += 1;
+      pending.push({ decoded: record[key], admitted: member.value });
+    }
+    if (matched !== Object.keys(record).length) return false;
+  }
+  return true;
 }

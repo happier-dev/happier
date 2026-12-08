@@ -1,5 +1,6 @@
+import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { type HomeAuthenticationPolicyProjectionV1, type HomeAuthenticationOptionsV1, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeGovernanceEligibilityV1, type HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance/projection';
 
@@ -30,8 +31,18 @@ import {
     assertTeamOwnershipAllowsAccountErasureInTx,
     readTeamOwnershipErasureDecisionsInTx,
 } from "@/app/teams/memberships/erasurePrecondition";
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
+import { applyUsageGrantInTx, applyUsageGrantsInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
+import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { countEffectiveAccountPlansInTx, readEffectiveAccountPlanPageInTx } from "@/app/plans/accountEntitlementSql";
+import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/plans/planQuotaSnapshot";
+import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
+import { reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
+import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { readBillingQueueFactsInTx, type BillingQueueFacts } from "@/app/billing/billingQueueFacts";
+import { readPlansConfig } from "@/app/plans/plansConfig";
+import { resolveLimitTable } from "@/app/plans/accountLimits";
 
 import {
     listHomeAdministrationEventsInTx,
@@ -53,16 +64,22 @@ import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "./governancePolicy";
 import {
+    ACTIVE_HOME_OWNER_WHERE,
     assertHomeOwnershipSurvivesTransitionInTx,
     authorizeHomeAccountErasureActorInTx,
     authorizeHomeGovernanceMutationInTx,
     countActiveHomeOwnersInTx,
     readHomeGovernanceAccountInTx,
     resolveHomeAccountMutationCapabilitiesV1,
+    resolveHomePublicProfileManagementCapabilityV1,
     resolveHomeCapabilitiesV1,
     resolveHomeGovernanceAuthority,
     type HomeGovernanceAccountFacts,
 } from "./homeCapabilities";
+
+function homeGovernanceSqlIdentifier(name: string, provider: ReturnType<typeof getDbProviderFromEnv>) {
+    return prismaRuntime.raw(provider === "mysql" ? `\`${name}\`` : `"${name}"`);
+}
 
 /** One server-authoritative answer for the empty Personal Home affordance. */
 export async function readHomeEmptinessInTx(tx: Tx, input: Readonly<{ actorAccountId: string }>): Promise<
@@ -72,12 +89,18 @@ export async function readHomeEmptinessInTx(tx: Tx, input: Readonly<{ actorAccou
     if (actor.status === "rejected") return { status: "forbidden" };
     // Invitations belong to Teams, so an existing Team already makes the Home
     // nonempty regardless of whether its invitations are pending or accepted.
-    const [session, otherAccount, team] = await Promise.all([
-        tx.session.findFirst({ select: { id: true } }),
-        tx.account.findFirst({ where: { id: { not: input.actorAccountId } }, select: { id: true } }),
-        tx.team.findFirst({ select: { id: true } }),
-    ]);
-    return { status: "ok", isEmpty: !session && !otherAccount && !team };
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const identifier = (name: string) => homeGovernanceSqlIdentifier(name, provider);
+    const [presence] = await tx.$queryRaw<readonly Readonly<{
+        has_session: boolean | number | bigint;
+        has_other_account: boolean | number | bigint;
+        has_team: boolean | number | bigint;
+    }>[]>(prismaRuntime.sql`
+        SELECT EXISTS (SELECT 1 FROM ${identifier("Session")}) AS has_session,
+            EXISTS (SELECT 1 FROM ${identifier("Account")} WHERE ${identifier("id")} <> ${input.actorAccountId}) AS has_other_account,
+            EXISTS (SELECT 1 FROM ${identifier("Team")}) AS has_team
+    `);
+    return { status: "ok", isEmpty: !presence.has_session && !presence.has_other_account && !presence.has_team };
 }
 
 /** Every rejection these services can produce, as the wire already names them. */
@@ -87,11 +110,501 @@ export type HomeGovernanceRejectionCode =
     | "home_account_not_found"
     | "home_account_inactive"
     | "home_owner_transfer_required"
-    | "invalid_home_cursor";
+    | "invalid_home_cursor"
+    | "home_billing_invalid_meter"
+    | "home_billing_invalid_plan"
+    | "home_billing_provider_managed"
+    | "home_billing_operation_unsupported"
+    | "home_billing_provider_unavailable"
+    | "home_billing_batch_conflict"
+    | "home_billing_quota_unavailable"
+    | "home_billing_credit_conflict";
 
 export type HomeGovernanceResult<T> =
     | Readonly<{ status: "ok"; result: T }>
     | Readonly<{ status: "rejected"; code: HomeGovernanceRejectionCode }>;
+
+/** Who a Billing row is about, so the owner's lists name people without a read per row. */
+const HOME_BILLING_PERSON_ROW_SELECT = { ...ACCOUNT_DISPLAY_PROFILE_SELECT, homeRole: true, status: true } as const;
+
+function projectHomeBillingPersonV1(row: AccountDisplayProfileRow & Readonly<{
+    homeRole: HomeRoleV1; status: HomeAccountRowV1["status"];
+}>) {
+    return { accountId: row.id, homeRole: row.homeRole, status: row.status, profile: projectAccountDisplayProfileV1(row) };
+}
+
+type HomeBillingPeopleFilter = Readonly<{ planId?: string; source?: string; nearLimit?: boolean }>;
+
+export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    filter: HomeBillingPeopleFilter & Readonly<{ accountIds?: readonly string[] }>;
+    cursor?: string | null;
+    limit?: number;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<HomeBillingPeopleListResultV1>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) return { status: "rejected", code: "invalid_home_cursor" };
+    const queryKey = `home-billing-people:v1:${input.filter.planId ?? ""}:${input.filter.source ?? ""}`
+        + (input.filter.nearLimit === true ? ":near" : "")
+        + (input.filter.accountIds ? `:ids:${[...input.filter.accountIds].sort().join(",")}` : "");
+    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
+    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
+        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
+    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" };
+    const effective = await readEffectiveAccountPlanPageInTx(tx, {
+        ...input.filter, env: input.env, now: input.now, take: limit + 1,
+        ...(afterId ? { afterAccountId: afterId } : {}),
+    });
+    if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const page = effective.rows.slice(0, limit);
+    const accounts = await tx.account.findMany({ where: { id: { in: page.map(row => row.accountId) } },
+        select: HOME_BILLING_PERSON_ROW_SELECT });
+    const byId = new Map(accounts.map(row => [row.id, row]));
+    const last = page.at(-1);
+    return { status: "ok", result: {
+        items: page.flatMap((row) => {
+            const account = byId.get(row.accountId);
+            return account ? [{ ...projectHomeBillingPersonV1(account), planId: row.effectivePlanId,
+                source: row.effectivePlanSource, planEndsAt: row.effectivePlanEndsAt?.getTime() ?? null }] : [];
+        }),
+        nextCursor: effective.rows.length > limit && last
+            ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
+    } };
+}
+
+type BillingQueueIssue = "provider_recovery" | "duplicate_subscriptions" | "past_due" | "cancelling" | "vault_lapsed" | "grace" | "near_limit" | "quota_unavailable";
+
+function billingQueueIssues(facts: BillingQueueFacts, inGrace: boolean): BillingQueueIssue[] {
+    const issues: BillingQueueIssue[] = [];
+    if (facts.provider.state === "recovery_needed") issues.push("provider_recovery");
+    for (const health of [facts.provider.polar, facts.provider.revenueCat]) {
+        if (!health) continue;
+        if (health.livePlanSubscriptionCount !== null && health.livePlanSubscriptionCount > 1) issues.push("duplicate_subscriptions");
+        if (health.pastDue) issues.push("past_due");
+        if (health.cancelling) issues.push("cancelling");
+    }
+    if (facts.vault.state === "lapsed") issues.push("vault_lapsed");
+    if (inGrace) issues.push("grace");
+    return [...new Set(issues)];
+}
+
+/** Scans bounded Account pages until the requested issue page is full or exhausted. */
+export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+    cursor?: string | null;
+    limit?: number;
+    issuesOnly?: boolean;
+}>) {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" } as const;
+    }
+    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) {
+        return { status: "rejected", code: "invalid_home_cursor" } as const;
+    }
+    const queryKey = `home-billing-queue:v1:${input.issuesOnly === true}`;
+    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
+    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
+        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
+    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
+    const matched: Array<{ accountId: string; provider: BillingQueueFacts["provider"];
+        vault: BillingQueueFacts["vault"]; graceEndsAt: number | null; issueReasons: BillingQueueIssue[];
+        planId: string | null; source: string | null }> = [];
+    let scanAfterId = afterId ?? undefined;
+    let exhausted = false;
+    while (matched.length <= limit) {
+        const page = await readAccountEntitlementPageInTx(tx, {
+            env: input.env, now: input.now, take: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1,
+            ...(scanAfterId ? { afterAccountId: scanAfterId } : {}),
+        });
+        if (page.length === 0) { exhausted = true; break; }
+        const facts = await readBillingQueueFactsInTx(tx, { accountIds: page.map(row => row.accountId) });
+        const factsById = new Map(facts.map(row => [row.accountId, row]));
+        const nearLimit = await readEffectiveAccountPlanPageInTx(tx, {
+            env: input.env, now: input.now, nearLimit: true, take: page.length, accountIds: page.map(row => row.accountId),
+        });
+        if (!nearLimit.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+        const nearLimitIds = new Set(nearLimit.rows.map(row => row.accountId));
+        for (const row of page) {
+            const fact = factsById.get(row.accountId);
+            if (!fact) continue;
+            const issueReasons = billingQueueIssues(fact, row.inGrace);
+            if (nearLimitIds.has(row.accountId)) issueReasons.push("near_limit");
+            if (!row.planConfigAvailable) issueReasons.push("quota_unavailable");
+            if (input.issuesOnly && issueReasons.length === 0) continue;
+            matched.push({ accountId: row.accountId, provider: fact.provider, vault: fact.vault,
+                graceEndsAt: row.graceEndsAt?.getTime() ?? null, issueReasons,
+                planId: row.effectivePlanId, source: row.effectivePlanSource });
+            if (matched.length > limit) break;
+        }
+        scanAfterId = page.at(-1)!.accountId;
+        if (page.length < HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) { exhausted = true; break; }
+    }
+    const items = matched.slice(0, limit);
+    const accounts = await tx.account.findMany({ where: { id: { in: items.map(item => item.accountId) } },
+        select: HOME_BILLING_PERSON_ROW_SELECT });
+    const byId = new Map(accounts.map(row => [row.id, row]));
+    const last = items.at(-1);
+    return { status: "ok", result: {
+        // The queue scans entitlement rows inside this snapshot, so every matched Account has its row here.
+        items: items.flatMap((item) => {
+            const account = byId.get(item.accountId);
+            return account ? [{ ...item, ...projectHomeBillingPersonV1(account) }] : [];
+        }),
+        nextCursor: last && (!exhausted || matched.length > limit)
+            ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
+    } } as const;
+}
+
+/** Payer facts are disclosed only from the Billing owner's verified persisted candidates. */
+export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>) {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" } as const;
+    }
+    const effective = await readEffectiveAccountPlanPageInTx(tx, {
+        env: input.env, now: input.now, accountIds: [input.accountId], take: 1,
+    });
+    if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+    const account = effective.rows[0];
+    if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
+    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId);
+    const quota = await readAccountQuotaSnapshotInTx(tx, {
+        accountId: account.accountId, env: input.env, now: input.now,
+    });
+    return { status: "ok", result: {
+        accountId: account.accountId,
+        effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
+            endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
+        providerFactsVerified: provider?.verified === true,
+        providerPlans: provider?.verified ? provider.candidates.map((candidate) => ({
+            planId: candidate.planId, source: candidate.source,
+            endsAt: candidate.endsAt?.getTime() ?? null, renews: candidate.renews,
+        })) : [],
+        quota,
+    } } as const;
+}
+
+export async function authorizeHomeBillingPersonInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; accountId: string;
+}>): Promise<HomeGovernanceResult<Readonly<{ accountId: string }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
+    return target
+        ? { status: "ok", result: { accountId: target.id } }
+        : { status: "rejected", code: "home_account_not_found" };
+}
+
+function isResettableUsageMetric(meter: string): meter is ResettableUsageMetric {
+    return (RESETTABLE_USAGE_METRICS as readonly string[]).includes(meter);
+}
+
+export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    filter: HomeBillingPeopleFilter;
+    meter: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ matchCount: number }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    if (!isResettableUsageMetric(input.meter)) {
+        return { status: "rejected", code: "home_billing_invalid_meter" };
+    }
+    const matches = await countEffectiveAccountPlansInTx(tx, { ...input.filter, env: input.env, now: input.now });
+    if (!matches.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    return { status: "ok", result: { matchCount: matches.count } };
+}
+
+/** A persisted cursor lets a retry continue the same whole-filter grant batch. */
+export async function applyHomeBillingBulk(input: Readonly<{
+    actorAccountId: string;
+    filter: HomeBillingPeopleFilter;
+    meter: string;
+    amount: number;
+    note?: string;
+    batchId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ batchId: string; affectedCount: number }>>> {
+    const selection = { filter: input.filter, note: input.note };
+    const admitted = await inTx(async (tx) => {
+        const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+        if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+            return { status: "rejected", code: "home_governance_forbidden" } as const;
+        }
+        if (!isResettableUsageMetric(input.meter)) {
+            return { status: "rejected", code: "home_billing_invalid_meter" } as const;
+        }
+        const existing = await tx.usageGrantBatch.findUnique({ where: { id: input.batchId } });
+        if (existing && (existing.issuedByAccountId !== input.actorAccountId
+            || existing.meter !== input.meter || existing.amount !== input.amount
+            || JSON.stringify(existing.selection) !== JSON.stringify(selection))) {
+            return { status: "rejected", code: "home_billing_batch_conflict" } as const;
+        }
+        const batch = existing ?? await tx.usageGrantBatch.create({ data: {
+            id: input.batchId,
+            meter: input.meter, amount: input.amount, status: "running",
+            selection, issuedByAccountId: input.actorAccountId,
+        } });
+        return { status: "ok", batch, meter: input.meter } as const;
+    });
+    if (admitted.status === "rejected") return admitted;
+    const batchId = admitted.batch.id;
+    let cursor = admitted.batch.cursor;
+    let completed = admitted.batch.status === "completed";
+    while (true) {
+        const currentCursor: string | null = cursor;
+        const step = await inTx(async (tx) => {
+            if (completed) {
+                return { status: "done", affectedCount: await tx.usageGrant.count({ where: { batchId } }) } as const;
+            }
+            const rows = await readAccountEntitlementPageInTx(tx, {
+                ...input.filter, env: input.env, now: input.now, take: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE,
+                ...(currentCursor ? { afterAccountId: currentCursor } : {}),
+            });
+            if (rows.some((row) => !row.planConfigAvailable)) {
+                return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+            }
+            const nextCursor = rows.at(-1)?.accountId ?? currentCursor;
+            const isLastPage = rows.length < USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE;
+            // Advance from the admitted or last committed cursor. Only a competing retry needs a fresh batch read.
+            const advanced = await tx.usageGrantBatch.updateMany({ where: { id: batchId, cursor: currentCursor, status: "running" },
+                data: { cursor: nextCursor, ...(isLastPage ? { status: "completed", completedAt: input.now } : {}) } });
+            if (advanced.count === 0) {
+                const batch = await tx.usageGrantBatch.findUniqueOrThrow({ where: { id: batchId }, select: { cursor: true, status: true } });
+                return { status: "next", cursor: batch.cursor, completed: batch.status === "completed" } as const;
+            }
+            const accountOwnerIds = new Set<string>();
+            const teamOwnerIds = new Set<string>();
+            for (const row of rows) {
+                if (input.meter === "voice_seconds") accountOwnerIds.add(row.accountId);
+                else if (row.ownerKind === 'team') teamOwnerIds.add(row.ownerId);
+                else accountOwnerIds.add(row.ownerId);
+            }
+            await applyUsageGrantsInTx(tx, {
+                owners: [
+                    ...[...accountOwnerIds].map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
+                    ...[...teamOwnerIds].map((ownerId) => ({ ownerKind: "team" as const, ownerId })),
+                ], meter: admitted.meter,
+                amount: input.amount, now: input.now, batchId,
+            });
+            if (!isLastPage) return { status: "next", cursor: nextCursor, completed: false } as const;
+            const affectedCount = await tx.usageGrant.count({ where: { batchId } });
+            await recordHomeAdministrationEventInTx(tx, {
+                actor: { kind: "account", accountId: input.actorAccountId }, target: null,
+                detail: { action: "billing.bulk.apply", summary: {
+                    meter: input.meter, amount: input.amount, affectedCount, note: input.note,
+                } },
+            });
+            return { status: "done", affectedCount } as const;
+        });
+        if (step.status === "rejected") return step;
+        if (step.status === "done") return { status: "ok", result: { batchId, affectedCount: step.affectedCount } };
+        cursor = step.cursor;
+        completed = step.completed;
+    }
+}
+
+/** One owner-authorized reset and one audit event commit together. */
+export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    meter: string;
+    amount: number;
+    reason?: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ grantId: string; expiresAt: number }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    if (!isResettableUsageMetric(input.meter)) {
+        return { status: "rejected", code: "home_billing_invalid_meter" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const limits = await readHostedAccountLimitsInTx(tx, target.id, input.env, input.now, { includeVoiceBilling: false });
+    if (!limits.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const owner = resolveAccountQuotaOwner(target.id, limits.team, input.meter);
+    const grant = await applyUsageGrantInTx(tx, {
+        ...owner,
+        meter: input.meter, amount: input.amount, now: input.now,
+    });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.reset.grant", summary: {
+            meter: input.meter, amount: input.amount, reason: input.reason,
+        } },
+    });
+    return { status: "ok", result: { grantId: grant.id, expiresAt: grant.expiresAt!.getTime() } };
+}
+
+/** Local grant and effective Billing state are one Account transaction. */
+export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    planId: string;
+    effectiveAt?: "now" | "renewal";
+    reason?: string;
+    endsAt?: number | null;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const catalog = readPlansConfig(input.env);
+    if (!catalog.ok || !catalog.config?.plans.some((plan) => plan.id === input.planId)
+        || (input.endsAt !== undefined && input.endsAt !== null && input.endsAt <= input.now.getTime())) {
+        return { status: "rejected", code: "home_billing_invalid_plan" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId },
+        select: { id: true, planSource: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    if (input.effectiveAt === "renewal" && target.planSource !== "polar") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    const provider = await readProviderPlanCandidatesInTx(tx, target.id);
+    if ((provider?.verified ? provider.candidates : provider?.fallback ?? []).some((candidate) => candidate.source === "polar")) {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (!provider?.verified && target.planSource === "polar") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (!provider?.verified && (target.planSource === "app_store" || target.planSource === "play"
+        || (provider?.fallback ?? []).some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
+        return { status: "rejected", code: "home_billing_provider_unavailable" };
+    }
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const order = table.planOrder;
+    if (provider?.verified && provider.candidates.some((candidate) =>
+        (candidate.source === "app_store" || candidate.source === "play")
+        && order.indexOf(candidate.planId) >= order.indexOf(input.planId))) {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
+        data: { revokedAt: input.now } });
+    const grant = await tx.planGrant.create({ data: {
+        accountId: target.id, planId: input.planId, source: "home_admin", startsAt: input.now,
+        endsAt: input.endsAt == null ? null : new Date(input.endsAt),
+    } });
+    const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.plan.set", summary: {
+            planId: input.planId, reason: input.reason, grantId: grant.id, effectiveAt: "now",
+        } },
+    });
+    return { status: "ok", result: { kind: "grant", grantId: grant.id,
+        providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
+}
+
+/** Execute a local grant cancellation, or admit the confirmed Polar target for provider execution after commit. */
+export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: HomeBillingPlanCancelInputV1 & Readonly<{
+    actorAccountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Extract<HomeBillingPlanCancelResultV1, { kind: 'grant' }>
+    | Readonly<{ kind: 'polar'; accountId: string }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
+    const polar = target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id);
+    if (polar) {
+        return input.target === 'grant'
+            ? { status: 'rejected', code: 'home_billing_provider_managed' }
+            : { status: 'ok', result: { kind: 'polar', accountId: target.id } };
+    }
+    const active = await tx.planGrant.count({ where: { accountId: target.id, revokedAt: null,
+        startsAt: { lte: input.now }, OR: [{ endsAt: null }, { endsAt: { gt: input.now } }] } });
+    if (active === 0 && target.planSource !== "manual") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (input.refundLastOrder || input.timing === "period_end") {
+        return { status: "rejected", code: "home_billing_operation_unsupported" };
+    }
+    const revoked = await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
+        data: { revokedAt: input.now } });
+    const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.plan.cancel", summary: { reason: input.reason, revoked: revoked.count } },
+    });
+    return { status: "ok", result: { kind: "grant", revoked: revoked.count,
+        providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
+}
+
+export async function adjustHomeBillingCreditsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    meter: PrepaidCreditMeter;
+    amount: number;
+    key: string;
+    reason?: string;
+}>): Promise<HomeGovernanceResult<Readonly<{ balance: number }>>> {
+    const authorized = await authorizeHomeBillingPersonInTx(tx, input);
+    if (authorized.status === "rejected") return authorized;
+    let created: boolean;
+    try {
+        ({ created } = await adjustPrepaidCreditsInTx(tx, {
+            accountId: input.accountId, meter: input.meter, amount: input.amount, key: input.key,
+        }));
+    } catch (error) {
+        if (error instanceof RangeError) return { status: "rejected", code: "home_billing_credit_conflict" };
+        throw error;
+    }
+    if (created) await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: input.accountId },
+        detail: { action: "billing.credits.adjust", summary: {
+            meter: input.meter, amount: input.amount, reason: input.reason, key: input.key,
+        } },
+    });
+    return { status: "ok", result: { balance: await readPrepaidBalanceInTx(tx, {
+        accountId: input.accountId, meter: input.meter,
+    }) } };
+}
+
+/** Called only after an authorized plan mutation reports provider management. */
+export async function hasHomeBillingPolarPayerInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: { planSource: true } });
+    return account?.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, accountId);
+}
+
+async function hasPolarProviderCandidateInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const provider = await readProviderPlanCandidatesInTx(tx, accountId);
+    const candidates = provider?.verified ? provider.candidates : provider?.fallback ?? [];
+    return candidates.some((candidate) => candidate.source === 'polar');
+}
 
 /**
  * Flattens the stored authentication narrowing for the administration surface.
@@ -133,6 +646,7 @@ export function projectHomeGovernancePolicyV1(
         authentication: projectHomeAuthenticationPolicyV1(record.authentication),
         teamProviders: record.teamProviders,
         identityNetwork: record.identityNetwork,
+        sessionDefaults: record.sessionDefaults ?? null,
     };
 }
 
@@ -258,32 +772,59 @@ async function projectHomeAuthenticationOptionsV1(
 /**
  * The Home Administration snapshot for one viewer of one explicit Home.
  *
- * Only a current administrator may read it. Ordinary members use the separate
- * minimum eligibility projection, so policy and deployment facts never cross
- * this boundary and depend on client-side filtering for privacy.
+ * Administration stays admin-only. The explicit session_defaults projection
+ * authorizes active Home membership once and discloses no other policy fields.
  */
-export async function readHomeGovernanceProjectionInTx(tx: Tx, input: Readonly<{
-    viewerAccountId: string;
+type HomeGovernanceAdministrationInputs = Readonly<{
     teamsEnabled: boolean;
     env: NodeJS.ProcessEnv;
     emailDeliveryReady: boolean;
-}>): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1>> {
+}>;
+type HomeGovernanceReadInput = Readonly<{ viewerAccountId: string }> & (
+    | (HomeGovernanceAdministrationInputs & Readonly<{ projection?: 'administration_with_ownership' }>)
+    | (Partial<HomeGovernanceAdministrationInputs> & Readonly<{ projection: 'session_defaults' }>)
+);
+/**
+ * How the administration read answers one viewer. Eligibility reports the same answer as
+ * `homeAdministration`, so clients ask only a Home that will answer them.
+ */
+async function admitHomeGovernanceAdministrationReadInTx(tx: Tx, viewerAccountId: string) {
     // Ownerless Homes are a deployment-recovery state, not an authorization
     // opportunity. Return only the typed setup signal before reading policy,
     // provider/network configuration, or any other administration fact.
     const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
     if (activeOwnerCount === 0) {
-        return { status: "rejected", code: "home_governance_setup_required" };
+        return { activeOwnerCount, authorization: { status: "rejected", code: "home_governance_setup_required" } as const };
     }
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-        actorAccountId: input.viewerAccountId,
+        actorAccountId: viewerAccountId,
         request: { operation: "view" },
     });
+    return { activeOwnerCount, authorization };
+}
+
+export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection: 'session_defaults' }): Promise<HomeGovernanceResult<HomeSessionDefaultsProjectionV1>>;
+export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection?: 'administration_with_ownership' }): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1>>;
+export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1>>;
+export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1>> {
+    if (input.projection === 'session_defaults') {
+        const member = await readHomeGovernanceAccountInTx(tx, input.viewerAccountId);
+        if (!member || !isActiveHomeAccountStatus(member.status)) {
+            return { status: 'rejected', code: 'home_governance_forbidden' };
+        }
+        const policy = await readHomeGovernancePolicyInTx(tx);
+        return { status: 'ok', result: { homeDefaults: policy.sessionDefaults ?? null } };
+    }
+    const { activeOwnerCount, authorization } = await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId);
     if (authorization.status === "rejected") return authorization;
     const viewer = authorization.actor;
     const policy = await readHomeGovernancePolicyInTx(tx);
     const authenticationOptions = await projectHomeAuthenticationOptionsV1(tx, input.env, input.emailDeliveryReady, policy);
+    const ownership = input.projection === 'administration_with_ownership' && authorization.authority.manageAccounts
+        ? await readHomeOverviewOwnershipInTx(tx)
+        : undefined;
     return { status: "ok", result: {
+        ...ownership,
         identityServices: projectHomeIdentityDeploymentServicesV1(input.env),
         viewer: { accountId: viewer.accountId, homeRole: viewer.homeRole, status: viewer.status },
         capabilities: resolveHomeCapabilitiesV1({
@@ -293,10 +834,29 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: Readonly<{
         }),
         policy: projectHomeGovernancePolicyV1(policy),
         setupState: "owned",
-        activeOwnerCount,
+        activeOwnerCount: ownership?.activeOwners.length ?? activeOwnerCount,
         teamsEnabled: input.teamsEnabled,
         authenticationOptions,
     } };
+}
+
+async function readHomeOverviewOwnershipInTx(tx: Tx) {
+    const [owners, counts] = await Promise.all([
+        tx.account.findMany({
+            where: ACTIVE_HOME_OWNER_WHERE,
+            select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        }),
+        tx.account.groupBy({ by: ["homeRole"], _count: { _all: true } }),
+    ]);
+    return {
+        activeOwners: owners.map(owner => ({
+            accountId: owner.id,
+            profile: projectAccountDisplayProfileV1(owner),
+        })),
+        totalAccountCount: counts.reduce((total, row) => total + row._count._all, 0),
+        totalAdminCount: counts.find(row => row.homeRole === "admin")?._count._all ?? 0,
+    };
 }
 
 /**
@@ -310,6 +870,8 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: Readonly<{
  * emails), so a member who cannot create a Team is told whom to ask, and
  * whether its Teams destination is shown. That disclosure is a 2026-09-26 user
  * ruling; an Account that is not active on this Home receives none of it.
+ * Every viewer also learns whether the administration read would serve it
+ * (P03 ORCH ruling 2026-12-01), which is its own answer and no one else's.
  */
 export async function readHomeGovernanceEligibilityInTx(tx: Tx, input: Readonly<{
     viewerAccountId: string;
@@ -323,7 +885,10 @@ export async function readHomeGovernanceEligibilityInTx(tx: Tx, input: Readonly<
         teamCreationPolicy: policy.teamCreationPolicy,
         teamsEnabled: input.teamsEnabled,
     }).createTeam;
+    // Only the viewer's own answer: whether the administration read would serve it.
+    const administration = (await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId)).authorization;
     return {
+        homeAdministration: administration.status === "authorized" || administration.code === "home_governance_setup_required",
         teamsEnabled: input.teamsEnabled,
         createTeam,
         // Managed creation must name its first owner (`createTeamInTx` refuses it
@@ -515,7 +1080,7 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
     const sql = prismaRuntime.sql;
     const provider = getDbProviderFromEnv(process.env, "postgres");
     const postgres = provider === "postgres" || provider === "pglite";
-    const identifier = (name: string) => prismaRuntime.raw(provider === "mysql" ? `\`${name}\`` : `"${name}"`);
+    const identifier = (name: string) => homeGovernanceSqlIdentifier(name, provider);
     // Match the display-label owner's JavaScript trim, including whitespace-only
     // names falling back to username. SQL TRIM's default only removes spaces.
     const whitespace = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
@@ -573,8 +1138,16 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
     });
 
     const last = positions.length > limit ? positions[limit - 1] : undefined;
-    const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
-    const total = await tx.account.count();
+    // PostgreSQL enums need an explicit cast when compared to bound strings.
+    const censusColumn = (column: string) => postgres ? sql`CAST(${identifier(column)} AS TEXT)` : identifier(column);
+    const [census] = await tx.$queryRaw<readonly Readonly<{ total: bigint; active_owners: bigint }>[]>(sql`
+        SELECT COUNT(*) AS total,
+            COUNT(CASE WHEN ${censusColumn("homeRole")} = ${ACTIVE_HOME_OWNER_WHERE.homeRole}
+                AND ${censusColumn("status")} = ${ACTIVE_HOME_OWNER_WHERE.status} THEN 1 END) AS active_owners
+        FROM ${identifier("Account")}
+    `);
+    const total = Number(census.total);
+    const activeOwnerCount = Number(census.active_owners);
     const teamOwnership = actorAuthority.eraseAccounts
         ? await readTeamOwnershipErasureDecisionsInTx(tx, { accountIds: page.map((row) => row.id) })
         : null;
@@ -763,7 +1336,7 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
             detail: { action: "account.role.set", summary: { from: target.homeRole, to: input.homeRole } },
         });
         await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
-        await publishHomeGovernanceChangedInTx(tx, { excludeAccountIds: [target.accountId] });
+        await publishHomeGovernanceChangedInTx(tx, { facet: "roster", excludeAccountIds: [target.accountId] });
     }
 
     const row = await tx.account.findUniqueOrThrow({
@@ -813,7 +1386,10 @@ export async function readHomeAccountDetailInTx(tx: Tx, input: Readonly<{
     if (!actor || !resolveHomeGovernanceAuthority(actor).viewAdministration) {
         return { status: "rejected", code: "home_governance_forbidden" };
     }
-    const row = await tx.account.findUnique({ where: { id: input.accountId }, select: HOME_ACCOUNT_ROW_SELECT });
+    const row = await tx.account.findUnique({ where: { id: input.accountId }, select: {
+        ...HOME_ACCOUNT_ROW_SELECT,
+        publicProfile: { select: { removedAt: true } },
+    } });
     if (!row) return { status: "rejected", code: "home_account_not_found" };
 
     const authentication = (await readHomeAccountAuthenticationByIdInTx(tx, {
@@ -851,6 +1427,12 @@ export async function readHomeAccountDetailInTx(tx: Tx, input: Readonly<{
         status: "ok",
         result: {
             ...account,
+            publicProfile: {
+                managementCapability: resolveHomePublicProfileManagementCapabilityV1({ actor, target: {
+                    accountId: row.id, homeRole: row.homeRole, status: row.status,
+                } }),
+                restricted: row.publicProfile?.removedAt != null,
+            },
             authentication: {
                 ...account.authentication,
                 linkedProviderIds: [...authentication.linkedProviderIds],

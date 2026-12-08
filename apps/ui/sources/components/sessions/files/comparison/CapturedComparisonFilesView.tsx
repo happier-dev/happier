@@ -1,33 +1,46 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import type { ScmComparison } from '@happier-dev/protocol';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 
 import { ChangedFilesReview } from '@/components/workspaces/scm/review/ChangedFilesReview';
 import { ScmComparisonHeader } from './ScmComparisonHeader';
+import { ScmComparisonHeaderToggle } from './ScmComparisonBar';
 import { buildCapturedComparisonFiles } from './capturedComparisonFiles';
 import { resolveFilesComparisonLabel } from './filesComparison';
 import { scmReviewComparisonOfCaptured } from '@/sync/domains/scm/diffSummary/selection';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import type { ScmReviewedMarks } from './useScmReviewedMarks';
+import { useScmReviewedMarks, type ScmReviewedMarks } from './useScmReviewedMarks';
+import { projectScmViewedFiles } from '@happier-dev/protocol/scm/reviewedMarks';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewListHunkReview } from '@/components/workspaces/scm/review/hunkReview/useReviewListHunkReview';
+import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+import { useCapturedComparisonEvidence } from './useCapturedComparisonEvidence';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 type ReviewProps = React.ComponentProps<typeof ChangedFilesReview>;
+type ViewedControls = Pick<ReviewProps, 'localViewedPaths' | 'localChangedSinceViewedCount' | 'viewedFilter' | 'hideViewed' | 'onShowViewed'>;
+const HIDE_VIEWED_COMMAND = 'review.detail.hide_viewed';
 const NO_ATTRIBUTED_FILES: ReviewProps['sessionAttributedFiles'] = [];
 const NO_FILES: ReviewProps['repositoryOnlyFiles'] = [];
+const NO_DRAFTS: NonNullable<ReviewProps['reviewCommentDrafts']> = [];
 const doNotOpenWorkingFile = () => {};
 
 /** The Files renderer for immutable captured evidence, shared by PR, branch, commit and pinned routes. */
 export function CapturedComparisonFilesView(props: Readonly<{
     comparison: ScmComparison;
+    active?: boolean;
     sessionId?: string;
     reviewScopeKey?: string;
     comparisonChrome?: ReviewProps['comparisonChrome'];
+    onOpenFile?: (path: string) => void;
     maxFiles: number;
     maxChangedLines: number;
     initialCollapsedPaths?: readonly string[] | null;
@@ -39,11 +52,40 @@ export function CapturedComparisonFilesView(props: Readonly<{
     marks?: ScmReviewedMarks;
     discardEnabled?: boolean;
     onRefresh?: () => void;
+    serverId?: string | null;
+    host?: ScmDiffSummaryHost;
+    comparisonSessionId?: string;
+    page?: Readonly<{ totalFiles: number; nextCursor: number | null }> | null;
+    onLoadMore?: () => Promise<void>;
+    loadingMore?: boolean;
+    error?: string | null;
+    reviewComments?: ReviewProps['reviewComments'];
+    onUpsertReviewCommentDraft?: ReviewProps['onUpsertReviewCommentDraft'];
+    onReviewCommentError?: ReviewProps['onReviewCommentError'];
 }>) {
     const { theme } = useUnistyles();
-    const projected = React.useMemo(() => buildCapturedComparisonFiles(props.comparison), [props.comparison]);
+    const host = props.host ?? (props.sessionId ? { sessionId: props.sessionId }
+        : props.workspaceScope ? { machineId: props.workspaceScope.machineId } : null);
+    const evidence = useCapturedComparisonEvidence(props.comparison, {
+        host, serverId: props.serverId ?? props.workspaceScope?.serverId, comparisonSessionId: props.comparisonSessionId,
+    });
+    const comparison = evidence.comparison ?? props.comparison;
+    const evidenceKey = evidence.key;
+    const previousProjection = React.useRef<ReturnType<typeof buildCapturedComparisonFiles> | undefined>(undefined);
+    const projected = React.useMemo(() => {
+        const next = buildCapturedComparisonFiles(comparison);
+        // Captured and working-copy lists share the Review's scroll/paging owner.
+        // The transport cursor is independent of the capture's evidence completeness.
+        if (props.page) next.snapshot.entriesPage = props.page;
+        next.files = retainDeep(previousProjection.current?.files, next.files);
+        next.snapshot = retainDeep(previousProjection.current?.snapshot, next.snapshot);
+        previousProjection.current = next;
+        return next;
+    }, [comparison, props.page]);
     const initiallyCollapsed = React.useMemo(() => props.initialCollapsedPaths ?? props.comparison.inventory.files
         .filter((file) => file.generated || file.lockfile).map((file) => file.path), [props.initialCollapsedPaths, props.comparison]);
+    const resolvingEvidence = evidence.resolution.kind === 'resolving'
+        && comparison.inventory.files.some(file => file.evidence.state === 'deferred');
     const providedNotes = props.comparisonChrome?.renderFileNotes;
     const renderFileNotes = React.useCallback((path: string, placement: 'column' | 'inline') => {
         const reason = projected.unavailableByPath.get(path);
@@ -59,41 +101,101 @@ export function CapturedComparisonFilesView(props: Readonly<{
         const source = scmReviewComparisonOfCaptured(props.comparison);
         const scopeLabel = source ? resolveFilesComparisonLabel(source, null) : t('scmComparison.view.files');
         const renderHeader: NonNullable<ReviewProps['comparisonChrome']>['renderHeader'] = props.comparisonChrome?.renderHeader
-            ?? ((coverage) => <ScmComparisonHeader viewLabel={t('scmComparison.view.files')} scopeLabel={scopeLabel} coverage={coverage} />);
+            ?? ((coverage, facts) => <ScmComparisonHeader viewLabel={t('scmComparison.view.files')} scopeLabel={scopeLabel} coverage={coverage}
+                reviewed={facts?.viewed ?? null} accessory={facts?.viewedFilter ?? null} accessoryPlacement="below"
+                changedSinceViewedCount={facts?.changedSinceViewedCount} />);
         return { renderBarLeading: () => null,
             indexPlacement: 'stream', ...props.comparisonChrome, rootPath: props.comparison.repository.rootPath, renderFileNotes,
-            renderHeader };
-    }, [props.comparison, props.comparisonChrome, renderFileNotes, theme.colors.text.secondary]);
+            renderHeader, onPhoneFilePress: props.onOpenFile ?? props.comparisonChrome?.onPhoneFilePress };
+    }, [props.comparison, props.comparisonChrome, props.onOpenFile, renderFileNotes, theme.colors.text.secondary]);
+    const readEvidence = evidence.read;
     const fetchCapturedDiff = React.useCallback<NonNullable<ReviewProps['fetchUnifiedDiffForPath']>>(async ({ path }) => {
-        const diff = projected.diffByPath.get(path);
-        return typeof diff === 'string' ? { success: true, diff }
-            : { success: false, error: projected.unavailableByPath.get(path) ?? t('scmComparison.unsupportedReason') };
-    }, [projected]);
-    const renderReview = (hunkReview?: ReviewProps['hunkReview']) => <ChangedFilesReview activeReviewFile={props.activeReviewFile} theme={theme} sessionId={props.sessionId}
-            reviewScopeKey={props.reviewScopeKey ?? props.sessionId ?? props.comparison.id}
+        const response = await readEvidence(path);
+        return response.success && typeof response.diff === 'string' ? { success: true, diff: response.diff }
+            : { success: false, errorCode: response.errorCode ?? 'invalid_action_output', error: response.error ?? t('scmComparison.unsupportedReason') };
+    }, [readEvidence]);
+    const unavailableEmpty = comparison.inventory.state !== 'complete' && comparison.inventory.files.length === 0;
+    const emptyState = unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
+        title={comparison.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')}
+        action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : undefined;
+    const renderReview = (hunkReview?: ReviewProps['hunkReview'], viewed?: ViewedControls) => <ChangedFilesReview activeReviewFile={props.activeReviewFile} theme={theme} sessionId={props.sessionId} fileViewedTotal={props.page?.totalFiles}
+            {...viewed}
+            reviewScopeKey={JSON.stringify([props.reviewScopeKey ?? props.sessionId, evidenceKey])}
             snapshot={projected.snapshot} changedFilesViewMode="repository"
+            onLoadMore={props.onLoadMore} loadingMore={props.loadingMore}
+            emptyState={emptyState}
             allRepositoryChangedFiles={projected.files} sessionAttributedFiles={NO_ATTRIBUTED_FILES} repositoryOnlyFiles={NO_FILES}
             maxFiles={props.maxFiles} maxChangedLines={props.maxChangedLines} onFilePress={doNotOpenWorkingFile}
             evidenceOnly workspaceScope={props.workspaceScope} hunkReview={hunkReview}
+            reviewCommentsEnabled={!!props.onUpsertReviewCommentDraft} reviewCommentDrafts={NO_DRAFTS}
+            reviewComments={props.reviewComments}
+            onUpsertReviewCommentDraft={props.onUpsertReviewCommentDraft} onReviewCommentError={props.onReviewCommentError}
             comparisonChrome={chrome} providerDiffByPath={projected.diffByPath} fetchUnifiedDiffForPath={fetchCapturedDiff}
-            comparisonFiles={props.comparison.inventory.files}
+            comparisonFiles={comparison.inventory.files}
             initialCollapsedPaths={initiallyCollapsed} onCollapsedPathsChange={props.onCollapsedPathsChange}
             initialScrollTop={props.initialScrollTop} onScrollTopChange={props.onScrollTopChange} rowDensity="compact" />;
     return <View testID="captured-comparison-files" style={{ flex: 1, minHeight: 0 }}>
-        {props.comparison.inventory.state !== 'complete' ? <AttentionBanner presentation="strip" testID="captured-inventory-incomplete" tone="warning"
+        {props.error ? <SurfaceFreshnessLine testID="captured-comparison-refresh-error" tone="warning" reason={props.error}
+            action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : null}
+        {props.comparison.inventory.state !== 'complete' && !unavailableEmpty ? <AttentionBanner presentation="strip" testID="captured-inventory-incomplete" tone="warning"
             title={t('walkthrough.evidence.unavailable', { reason: props.comparison.inventory.reasons.join(' · ') })} /> : null}
         {props.comparison.freshness === 'stale' || props.comparison.freshness === 'unknown' ? <SurfaceFreshnessLine testID="captured-comparison-freshness" tone="warning"
             reason={t(props.comparison.freshness === 'stale' ? 'scmComparison.capturedStale' : 'scmComparison.capturedFreshnessUnknown')} /> : null}
-        {props.workspaceScope ? <CapturedReviewControls scope={props.workspaceScope} comparison={props.comparison}
-            sessionId={props.sessionId} marks={props.marks} discard={props.discardEnabled === true}
+        {resolvingEvidence ? <SurfaceStateCard kind="loading" title={t('common.loading')} />
+            : props.workspaceScope ? <CapturedReviewControls key={JSON.stringify([evidenceKey, comparison.endpoints.after])} scope={props.workspaceScope} comparison={comparison}
+            active={props.active !== false}
+            sessionId={props.sessionId} host={props.host} comparisonSessionId={props.comparisonSessionId}
+            marks={props.marks} discard={props.discardEnabled === true}
             refresh={props.onRefresh ?? doNotOpenWorkingFile}>{renderReview}</CapturedReviewControls> : renderReview()}
     </View>;
 }
 
 function CapturedReviewControls(props: Readonly<{
     scope: WorkspaceScopeBase; comparison: ScmComparison; sessionId?: string; marks?: ScmReviewedMarks;
-    discard: boolean; refresh: () => void; children: (review: NonNullable<ReviewProps['hunkReview']>) => React.ReactNode;
+    host?: ScmDiffSummaryHost; comparisonSessionId?: string;
+    active?: boolean;
+    discard: boolean; refresh: () => void;
+    children: (review: NonNullable<ReviewProps['hunkReview']>, viewed?: ViewedControls) => React.ReactNode;
 }>) {
-    const review = useReviewListHunkReview(props);
-    return props.children(review);
+    const local = props.comparison.source.kind !== 'pullRequest';
+    const ownedMarks = useScmReviewedMarks({
+        comparison: local && !props.marks && props.active !== false ? props.comparison : null,
+        serverId: props.scope.serverId ?? null,
+        host: props.host ?? (props.sessionId ? { sessionId: props.sessionId } : { machineId: props.scope.machineId }),
+        comparisonSessionId: props.comparisonSessionId,
+        observation: 'keyed',
+    });
+    const marks = props.marks ?? (local ? ownedMarks : undefined);
+    const review = useReviewListHunkReview({ ...props, marks });
+    const source = local && props.active !== false ? marks?.recordSource : undefined;
+    const getRecord = React.useCallback(() => source ? source.getSnapshot() : local ? marks?.record ?? null : null,
+        [source, local, marks]);
+    const record = React.useSyncExternalStore(source?.subscribe ?? doNotSubscribe, getRecord, getRecord);
+    const localViewed = React.useMemo(() => local ? projectScmViewedFiles(props.comparison, record) : undefined,
+        [local, props.comparison, record]);
+    const [hideViewed, setHideViewed] = React.useState(false);
+    const viewedActions = props.comparison.source.kind === 'pullRequest' ? props.comparison.source.locator.fileViewedActions : undefined;
+    const available = props.active !== false && (local || (props.comparison.freshness !== 'stale' && viewedActions !== undefined));
+    const commands = useCurrentUiContextLocalCommands(available ? [{
+        key: HIDE_VIEWED_COMMAND,
+        title: t('hunkReview.hideViewed'),
+        description: 'Hide or show the viewed files in this captured comparison with {value: boolean}.',
+        invoke(input) {
+            if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
+            setHideViewed(input.value);
+        },
+    }] : [], { unbound: 'local' });
+    const onChange = React.useCallback((value: boolean) => {
+        void commands.invoke(HIDE_VIEWED_COMMAND, { value });
+    }, [commands]);
+    const onShow = React.useCallback(() => onChange(false), [onChange]);
+    const filter = React.useMemo(() => available ? <ScmComparisonHeaderToggle testID={local ? "scm-comparison:hide-viewed" : "review-changes:hide-viewed"}
+        icon="eye-slash" label={t('hunkReview.hideViewed')} value={hideViewed} onChange={onChange} /> : null,
+    [available, hideViewed, local, onChange]);
+    return props.children(review, available ? {
+        localViewedPaths: localViewed?.viewedPaths, localChangedSinceViewedCount: localViewed?.changedSinceViewedCount,
+        viewedFilter: filter, hideViewed, onShowViewed: onShow,
+    } : undefined);
 }
+
+const doNotSubscribe = () => () => {};

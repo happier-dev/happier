@@ -32,7 +32,7 @@ export function createTestWorkflowCoordinator(deps: Parameters<typeof createWork
           const spec = getActionSpec(ActionIdSchema.parse(id));
           return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
         } } });
-    if (!accepted.ok) throw new Error(`workflow_fixture_not_materialized:${accepted.error.code}`);
+    if (!accepted.ok) throw new Error(`workflow_fixture_not_materialized:${JSON.stringify(accepted.error)}`);
     return coordinator.run({ ...accepted.snapshot, ...input,
       authoredDefinition: input.authoredDefinition ?? accepted.snapshot.authoredDefinition,
       materializedLeaves: accepted.snapshot.materializedLeaves,
@@ -68,19 +68,25 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
     readControl: async () => 'running',
     confirmReviewHolds: async ({ recordIds }) => ({ revision: 0, control: 'running',
       rows: [...records.values()].filter((record) => recordIds.includes(record.recordId)) }),
-    admitReviewReplacement: async ({ prior, recordId, input }) => {
+    admitReplacement: async (request) => {
+      const { prior, recordId } = request;
       const current = records.get(prior.key);
-      if (!current || current.lifecycle !== 'waiting_for_review' || current.contentRevision !== prior.contentRevision) {
+      if (!current || current.lifecycle !== (request.kind === 'review' ? 'waiting_for_review' : 'failed')
+        || current.contentRevision !== prior.contentRevision) {
         throw new Error('workflow_invocation_fact_conflict');
       }
       records.set(prior.key, { ...current, lifecycle: 'superseded', contentRevision: String(BigInt(current.contentRevision ?? '0') + 1n) });
       const replacement: WorkflowCoordinatorInvocation = {
         key: workflowInvocationKey({ runId: prior.runId, blockId: prior.blockId, scope: prior.path.scope, attempt: prior.attempt + 1 }),
-        recordId, runId: prior.runId, blockId: prior.blockId, parentKey: prior.parentKey, memberOrdinal: prior.memberOrdinal,
+        recordId, sequence: String(nextSequence++), runId: prior.runId, blockId: prior.blockId, blockKind: prior.blockKind,
+        parentKey: prior.parentKey, memberOrdinal: prior.memberOrdinal,
         path: prior.path, attempt: prior.attempt + 1, acceptedAtMs: Date.now(), contentRevision: '0',
         logicalInvocationRecordId: prior.logicalInvocationRecordId ?? prior.recordId, lifecycle: 'pending',
-        previousAttemptRecordId: prior.recordId, recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: input } },
-        ...(prior.workspace ? { workspace: prior.workspace } : {}), input,
+        previousAttemptRecordId: prior.recordId,
+        recovery: { conversation: 'same_conversation',
+          input: request.kind === 'review' ? { kind: 'replacement', value: request.input } : { kind: 'original' } },
+        ...(prior.workspace ? { workspace: prior.workspace } : {}),
+        ...(request.kind === 'review' ? { input: request.input } : prior.input ? { input: prior.input } : {}),
       };
       records.set(replacement.key, replacement);
       return replacement;
@@ -163,10 +169,11 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       return admitted;
     },
     readContainerResult: async (record, resolveWorkflowOutput) => await materializeWorkflowContainerResult(record, store, resolveWorkflowOutput),
-    commitContainerResult: async ({ key }) => {
+    commitContainerResult: async ({ key, container }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       const committed = { ...existing, lifecycle: 'completed' as const,
+        ...(container ? { container } : {}),
         containerResult: { kind: 'container' as const, containerRecordId: existing.recordId } };
       records.set(key, committed);
       return committed;
@@ -192,7 +199,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         } });
       }
     },
-    commitFact: async ({ key, lifecycle, result, replyOutcome, usage, reason, reasonMessage, reasonDetails, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance }) => {
+    commitFact: async ({ key, lifecycle, result, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       if (existing.lifecycle === 'completed' || existing.lifecycle === 'failed'
@@ -207,12 +214,14 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       }
       const committed = { ...existing, lifecycle, contentRevision: String(BigInt(existing.contentRevision ?? '0') + 1n),
         ...(resultProvenance ? { resultProvenance: mergeWorkflowResultProvenanceV1(existing.resultProvenance, resultProvenance) } : {}),
+        ...(alertConditionStates ? { alertConditionStates: { ...existing.alertConditionStates, ...alertConditionStates } } : {}),
         ...(review ? { review } : {}), ...(result === undefined ? {} : { result }), ...(usage === undefined ? {} : { usage }), ...(reason ? { reason } : {}), ...(execution ? { execution } : {}), ...(sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: { ...existing.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId } } : {}), ...(observationDeadline ? { observationDeadline } : {}), ...(input ? { input } : {}), ...(workspace ? { workspace: { ...existing.workspace, ...workspace } } : {}), ...(container ? { container } : {}), ...(containerResult ? { containerResult } : {}) };
       const withContract = resultContract === undefined ? committed : { ...committed, resultContract };
       const withMessage = { ...withContract, ...(reasonMessage === undefined ? {} : { reasonMessage }),
         ...(discussionReplyTo ? { discussionReplyTo } : {}),
         ...(replyOutcome ? { replyOutcome } : {}),
         ...(reasonDetails === undefined ? {} : { reasonDetails }),
+        ...(failureCause === undefined ? {} : { failureCause }),
         ...(runtimeIssueV1 === undefined ? {} : { runtimeIssueV1 }),
         ...(validationIssues === undefined ? {} : { validationIssues }) };
       records.set(key, withMessage);

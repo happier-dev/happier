@@ -56,7 +56,6 @@ import type {
   ConnectedServiceMaterializedHomeFreshness,
 } from '@/daemon/connectedServices/materialization/materializedHomeFreshness';
 import type { ConnectedServiceRefreshCoordinator } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator';
-import type { ConnectedServiceQuotaFetcherDescriptor } from '@/daemon/connectedServices/quotas/types';
 import type { ConnectedServiceProviderRuntimeAuthAdapter } from '@/daemon/connectedServices/runtimeAuth/types';
 import type {
   ConnectedServiceDaemonAuthBridgeRefreshRequest,
@@ -93,10 +92,6 @@ export type ProviderSessionRuntimePreferences = AgentCliSessionCommandOptionsV1;
 export type ProviderSessionRuntimePreferencesResolver = (
   params: AgentCliSessionCommandBuildInputV1,
 ) => ProviderSessionRuntimePreferences | Promise<ProviderSessionRuntimePreferences>;
-
-export type SessionHandoffAgentBundleRecordExtractor = (
-  agentBundle: Readonly<Record<string, unknown>>,
-) => readonly unknown[];
 
 export type ConnectedServiceStateSharingDescriptorEntry =
   AgentConnectedAccountStateSharingDescriptorEntryV1;
@@ -197,19 +192,6 @@ export type ConnectedServiceDaemonAuthBridgeRefresh = (input: Readonly<{
   refreshCoordinator: ConnectedServiceRefreshCoordinator;
 }>) => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> | ConnectedServiceDaemonAuthBridgeRefreshResult;
 
-export type CliDetectSpec = Readonly<{
-  /**
-   * Candidate argv lists to try for `--version` probing.
-   * The first matching semver is returned (best-effort).
-   */
-  versionArgsToTry?: ReadonlyArray<ReadonlyArray<string>>;
-  /**
-   * Optional argv for best-effort "am I logged in?" probing.
-   * When omitted/undefined, the snapshot returns null (unknown/unsupported).
-   */
-  loginStatusArgs?: ReadonlyArray<string> | null;
-}>;
-
 export type ProviderDeferredSessionStartupParams = AgentDeferredStartupEligibilityInputV1;
 
 export type AgentCatalogEntry = Readonly<{
@@ -219,6 +201,7 @@ export type AgentCatalogEntry = Readonly<{
   mcpToolControl?: import('@happier-dev/protocol').PluginAgentToolsCapabilityV2['mcpToolControl'];
   mcpToolLoading?: import('@happier-dev/protocol').PluginAgentToolsCapabilityV2['mcpToolLoading'];
   mcpToolCallIdMetaKey?: import('@happier-dev/protocol').PluginAgentToolsCapabilityV2['mcpToolCallIdMetaKey'];
+  nativeCodeMode?: import('@happier-dev/protocol').PluginAgentToolsCapabilityV2['nativeCodeMode'];
   /** Agent-declared session-private skills and native discovery facts. */
   skills?: PluginAgentSkillsCapabilityV2;
   /** Provider-owned authoritative Runtime Activity characterization. */
@@ -232,6 +215,7 @@ export type AgentCatalogEntry = Readonly<{
   connectedAccountRequestAuthUses?: readonly ConnectedAccountRequestAuthUseV1[];
   connectedAccountFileEnvironmentUses?: readonly AgentConnectedAccountFileEnvironmentUseV1[];
   connectedAccountEnvironmentUses?: readonly AgentConnectedAccountEnvironmentUseV1[];
+  prepareConnectedAccountLaunchEnvironment?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentConnectedAccountLaunchContributionV1['prepareEnvironment']>;
   connectedAccountEnvironmentUnsetUses?: readonly AgentConnectedAccountEnvironmentUseV1[];
   connectedAccountSwitchContinuity?: AgentConnectedAccountSwitchContinuityV1;
   cliSubcommand: CatalogAgentLookupId;
@@ -250,7 +234,6 @@ export type AgentCatalogEntry = Readonly<{
   rootHelpDescription?: string;
   rootHelpDetail?: string;
   allowTmux?: boolean;
-  getCliDetect?: () => Promise<CliDetectSpec>;
   getCliAuthSpec?: () => Promise<CliAuthSpec>;
   /**
    * Host projection of the public Agent CLI Session-options composer for
@@ -310,14 +293,6 @@ export type AgentCatalogEntry = Readonly<{
   getConnectedServiceDaemonAuthBridgeRefresh?: (
     serviceId: ConnectedServiceId,
   ) => Promise<ConnectedServiceDaemonAuthBridgeRefresh | null>;
-  /**
-   * Optional provider-owned quota fetcher descriptor.
-   *
-   * Quota probing is daemon-owned orchestration; service-specific HTTP/API
-   * semantics stay in the plugin/provider leaf and are discovered through this
-   * catalog hook instead of static daemon imports.
-   */
-  getConnectedServiceQuotaFetcherDescriptor?: () => Promise<ConnectedServiceQuotaFetcherDescriptor | null>;
   /**
    * Optional provider-owned connected-service state/config sharing descriptor.
    */
@@ -385,13 +360,6 @@ export type AgentCatalogEntry = Readonly<{
    */
   getTerminalPromptSubmitVerificationPolicy?: () => Promise<TerminalPromptSubmitVerificationPolicy | null>;
   /**
-   * Optional provider-owned handoff provider-bundle record extractor.
-   *
-   * Shared media continuity code applies provider-agnostic path validation after this hook
-   * extracts provider-specific transcript/export records.
-   */
-  getSessionHandoffAgentBundleRecordExtractor?: () => Promise<SessionHandoffAgentBundleRecordExtractor | null>;
-  /**
    * Optional Agent-owned derivation of this Agent's own session log for a vendor
    * resume id.
    *
@@ -418,8 +386,16 @@ export type AgentCatalogEntry = Readonly<{
    */
   needsAccountSettingsForProbes?: boolean;
   preparePreflightLaunchEnvironment?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentPreflightSessionControlsContributionV1['prepareLaunchEnvironment']>;
+  resolveNativeCatalogSettingSources?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentPreflightSessionControlsContributionV1['resolveNativeCatalogSettingSources']>;
   resolveNativeSkillDirectories?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentPreflightSessionControlsContributionV1['resolveNativeSkillDirectories']>;
   resolveNativePluginSkillRoots?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>;
+  resolveAccountSettingsApplication?: (
+    context?: Readonly<{ pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null }>,
+  ) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>;
+  applyAccountSettings?: (
+    targets: readonly Readonly<{ id: string; directory: string }>[],
+    context?: Readonly<{ pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null }>,
+  ) => Promise<import('@happier-dev/protocol/json/strictJsonValue').JsonValue>;
   resolveProbePluginSettings?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>;
   /**
    * Optional cache-variant shaper for the dynamic models probe.
@@ -458,6 +434,12 @@ export type AgentCatalogEntry = Readonly<{
    * Keep provider-specific implementations in the backend folder and expose them via this catalog hook.
    */
   getPreflightSessionControlsProbeAdapter?: () => Promise<PreflightSessionControlsProbeAdapter | null>;
+  /** Agent runtime limit, independent of offered-model capabilities. */
+  resolveRuntimeMaxInputUnicodeCharacters?: (params: Readonly<{
+    runtimeDescriptorV1?: RuntimeDescriptorV1;
+    runtimeKindOverride?: string;
+    accountSettings?: Readonly<Record<string, unknown>> | null;
+  }>) => number | null | Promise<number | null>;
 }>;
 
 export type {

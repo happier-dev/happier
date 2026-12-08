@@ -1,3 +1,4 @@
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
@@ -43,6 +44,16 @@ function makeDeepSeekProfile() {
 }
 
 describe('buildProfileEnvOverlay', () => {
+  it('seeds permissions for the exact configured target rather than its carrier', async () => {
+    const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const result = await buildProfileEnvOverlay({ agentId: 'custom-acp',
+      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'chosen' },
+      profile: { v: 2, id: 'configured', name: 'Configured', extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'on' }],
+        defaultPermissionModeByTargetKey: { 'agent:happier.agent.custom-acp/custom-acp:definition:chosen': 'read-only' },
+        defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 },
+      processEnv: {}, promptSecretFn: null, reservedEnvironmentVariableNames: new Set(), requiredSecretRequirementNamesMissingBinding: new Set() });
+    expect(result).toMatchObject({ permissionModeSeed: 'read-only', envOverlayRaw: { TEAM_FLAG: 'on' } });
+  });
   it('applies a slim profile without invoking legacy secret resolution', async () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     const result = await buildProfileEnvOverlay({
@@ -65,12 +76,6 @@ describe('buildProfileEnvOverlay', () => {
       permissionModeSeed: 'acceptEdits',
     });
   });
-  it('exports buildProfileEnvOverlay', async () => {
-    await expect(import('./buildProfileEnvOverlay.js')).resolves.toMatchObject({
-      buildProfileEnvOverlay: expect.any(Function),
-    });
-  });
-
   it('rejects adapter-owned environment keys from the authoritative runtime projection before resolving secrets', async () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     await expect(buildProfileEnvOverlay({
@@ -226,7 +231,7 @@ describe('buildProfileEnvOverlay', () => {
       (length) => new Uint8Array(length).fill(3),
     );
 
-    const result = resolveForegroundProfileSavedSecretEnvironment({
+    const result = resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({
       profile,
       accountSettings: {
         secrets: [
@@ -243,7 +248,7 @@ describe('buildProfileEnvOverlay', () => {
       },
       settingsSecretsReadKeys: [canonicalKey],
       foregroundSatisfiedSecretRequirementNames: [],
-    });
+    }));
 
     expect(result.DEEPSEEK_AUTH_TOKEN).toBe('sk-from-canonical-saved');
   });
@@ -258,7 +263,7 @@ describe('buildProfileEnvOverlay', () => {
     const profile = makeDeepSeekProfile();
     let thrown: unknown = null;
     try {
-      resolveForegroundProfileSavedSecretEnvironment({
+      resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({
         profile,
         accountSettings: {
           secrets: [{
@@ -278,7 +283,7 @@ describe('buildProfileEnvOverlay', () => {
         },
         settingsSecretsReadKeys: [new Uint8Array(32).fill(1)],
         foregroundSatisfiedSecretRequirementNames: [],
-      });
+      }));
     } catch (error) {
       thrown = error;
     }
@@ -303,7 +308,7 @@ describe('buildProfileEnvOverlay', () => {
         required: false,
       }],
     });
-    expect(resolveForegroundProfileSavedSecretEnvironment({
+    expect(resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({
       profile,
       accountSettings: {
         secrets: [{
@@ -323,7 +328,7 @@ describe('buildProfileEnvOverlay', () => {
       },
       settingsSecretsReadKeys: [new Uint8Array(32).fill(1)],
       foregroundSatisfiedSecretRequirementNames: [],
-    })).toEqual({});
+    }))).toEqual({});
   });
 
   it('rejects noncanonical foreground secret requirement names', async () => {
@@ -331,14 +336,14 @@ describe('buildProfileEnvOverlay', () => {
       await import(
         '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment'
       );
-    expect(() => resolveForegroundProfileSavedSecretEnvironment({
+    expect(() => resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({
       profile: makeDeepSeekProfile(),
       accountSettings: {},
       settingsSecretsReadKeys: [],
       foregroundSatisfiedSecretRequirementNames: [
         'deepseek_auth_token',
       ],
-    })).toThrow(/canonical requirement names/);
+    }))).toThrow(/canonical requirement names/);
   });
 
   it('fails fast when a required secret is missing in non-interactive mode', async () => {

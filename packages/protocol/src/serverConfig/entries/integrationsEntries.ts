@@ -6,8 +6,25 @@ import { defineServerConfigRegistry } from '../serverConfigEntry.js';
  * Push, Live Activities, voice, billing, connected services, plugins and other integrations:
  * credentials of external services, their limits, and server-resource tuning.
  */
-
 export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
+    HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: {
+        type: 'json', sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Private database hostnames and CIDRs allowed for hosted PostgreSQL and MySQL Data Views on a self-hosted Home.',
+        docs: 'self-hosting/env#hosted-database-private-allowlist',
+    },
+    HAPPIER_CONNECTED_SERVICES_PUBLIC_OAUTH_CLIENTS: {
+        type: 'json', default: [], sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Public OAuth client IDs keyed by qualified Connected Account service and authentication mode. Use null for a mode’s declared scopes, or provide the exact registered scope IDs.',
+        docs: 'self-hosting/env#public-oauth-clients',
+    },
+    HAPPIER_GSC_OAUTH_WEB_CLIENT: {
+        type: 'json', sensitivity: 'secret', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
+        docs: 'self-hosting/env#google-search-console-web-oauth-client',
+    },
     // Live Activity remote updates.
     HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: {
         type: 'boolean',
@@ -321,11 +338,11 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
     REVENUECAT_SECRET_KEY: {
         type: 'string',
         sensitivity: 'secret',
-        apply: 'live',
+        apply: 'restart',
         editable: 'home',
         section: 'server',
-        group: 'voice',
-        description: 'RevenueCat secret key used to check voice subscriptions when a subscription is required.',
+        group: 'billing',
+        description: 'RevenueCat secret key used to reconcile native store purchases.',
     },
     VOICE_FREE_SESSIONS_PER_MONTH: {
         type: 'int',

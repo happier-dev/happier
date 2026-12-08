@@ -22,8 +22,6 @@ import { DragSource, DropTarget } from '@happier-dev/plugin-ui/components';
 import {
     HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE,
     HappierUiEnvironmentProvider,
-    HappierUiPaletteProvider,
-    HappierUiTypographyProvider,
     resolveHappierUiPresentationTheme,
     type HappierUiAccessibility,
     type HappierUiEnvironment,
@@ -46,7 +44,7 @@ import { PluginSurfaceInteractionBoundary } from '@/components/plugins/shared/Pl
 import { PluginSettingDaemonSecretField } from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { isSegmentedChoiceOptionCount, SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SchemaFieldRow } from '@/components/settings/schemaFields/SchemaFieldRow';
 import {
     DECLARATIVE_BUTTON_GEOMETRY,
@@ -58,6 +56,7 @@ import {
     type DeclarativeTextResolver,
 } from '@/components/plugins/shared/declarativeNodes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMountedPluginSettingsActionAdapter } from '@/components/settings/plugins/model/useMountedPluginSettingsActionAdapter';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import {
@@ -95,7 +94,7 @@ import {
     resolvePluginSurfaceDestinationIcon,
     resolvePluginSurfaceDestinationLabel,
 } from './pluginSurfaceDestinations';
-import { usePluginUiHostPalette, readPluginUiHostTypography, usePluginUiTheme } from './pluginUiThemeProjection';
+import { usePluginUiTheme } from './pluginUiThemeProjection';
 import { getPreferredLanguage, t } from '@/text';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -559,6 +558,71 @@ function readCollectionRowCommandPendingState(input: Readonly<{
     return pendingActionIds.length > 0 ? pendingActionIds.join('\u0000') : null;
 }
 
+function DeclarativeSettingSelect(props: Readonly<{
+    optionValues: unknown;
+    nodePath: string;
+    fieldTestID: string;
+    row: Readonly<{ testID: string; title: string; hint?: string }>;
+    localized: DeclarativeTextResolver;
+    value: unknown;
+    disabled: boolean;
+    theme: ReturnType<typeof resolveHappierUiPresentationTheme>;
+    onChange: (value: PluginJsonValueV2) => void;
+}>) {
+    const options = React.useMemo(() => (Array.isArray(props.optionValues) ? props.optionValues : [])
+        .flatMap((optionValue, index): (HappierSelectOption<PluginJsonValueV2> & Readonly<{ id: string }>)[] => {
+            const option = record(optionValue);
+            const parsedValue = PluginJsonValueV2Schema.safeParse(option?.value);
+            if (!option || !parsedValue.success) return [];
+            return [{
+                id: String(index),
+                value: parsedValue.data,
+                label: props.localized(option.label),
+                testID: `${props.fieldTestID}:option:${index}`,
+            }];
+        }), [props.localized, props.optionValues, props.fieldTestID]);
+    const parsedValue = PluginJsonValueV2Schema.safeParse(props.value);
+    const selectOption = useEventCallback((id: string) => {
+        const option = options.find((candidate) => candidate.id === id);
+        if (option && !props.disabled) props.onChange(option.value);
+    });
+    // Two to four short options are one segmented choice beside the label, like every
+    // Happier setting; more stay a list of choices beneath it.
+    if (isSegmentedChoiceOptionCount(options.length)) {
+        const selected = parsedValue.success
+            ? options.find((option) => sameStrictJsonValue(option.value, parsedValue.data))
+            : undefined;
+        return (
+            <SegmentedChoiceItem<string>
+                testID={props.row.testID}
+                title={props.row.title}
+                subtitle={props.row.hint}
+                options={options}
+                value={selected?.id ?? ''}
+                disabled={props.disabled}
+                testIDPrefix={`${props.fieldTestID}:option`}
+                onChange={selectOption}
+            />
+        );
+    }
+
+    return (
+        <SchemaFieldRow {...props.row} layout="stacked" disabled={props.disabled} control={(
+            <HappierSelect<PluginJsonValueV2>
+                testID={props.fieldTestID}
+                label={props.row.title}
+                options={options}
+                value={parsedValue.success ? parsedValue.data : undefined}
+                disabled={props.disabled}
+                theme={props.theme}
+                isEqual={sameStrictJsonValue}
+                keyForOption={(_option, index) => `${props.nodePath}:${index}`}
+                onChange={props.onChange}
+            />
+        )} />
+    );
+}
+
 export function DeclarativePluginSurface(props: Readonly<{
     /** Complete mounted environment shared by every declarative root family. */
     environment?: HappierUiEnvironment;
@@ -594,6 +658,7 @@ export function DeclarativePluginSurface(props: Readonly<{
     dispatchAction: BoundPluginSurfaceController['dispatchAction'];
     /** Its factual installation result, after capability/origin/currentness admission. */
     actionAvailable: boolean;
+    actionsReadOnly?: boolean;
     /** Host-private Composer scope supplied only by an exact Composer mount. */
     composerRef?: ComposerRefV1;
     /** The mounted controller's canonical Composer mutation facade. */
@@ -648,7 +713,6 @@ export function DeclarativePluginSurface(props: Readonly<{
     contrast?: HappierUiAccessibility['contrast'];
 }>) {
     const { theme } = useUnistyles();
-    const hostPalette = usePluginUiHostPalette(theme);
     const hostActivelyViewed = useHostActivelyViewed();
     const widgetPresentation = useWidgetPresentation();
     const activeServer = useActiveServerSnapshot();
@@ -893,7 +957,7 @@ export function DeclarativePluginSurface(props: Readonly<{
      * agree with the current occurrenceId stays visible but inert, so a stale
      * projection cannot dispatch.
      */
-    const resolveAction = React.useCallback((node: RecordValue): DeclarativeActionAffordance => {
+    const resolveAction = React.useCallback((node: RecordValue): DeclarativeActionAffordance | null => {
         const composerApply = readComposerApplyBinding(node);
         if (composerApply !== null) {
             const key = `composerApply:${typeof node.path === 'string' ? node.path : 'invalid'}`;
@@ -911,6 +975,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 onPress: () => runComposerApply(composerApply, true, key),
             };
         }
+        if (props.actionsReadOnly) return null;
         const binding = readActionBinding(node, occurrenceId);
         const key = binding?.qualifiedActionId ?? `invalid:${String(node.path)}`;
         const busy = binding !== null && pendingActions.has(binding.qualifiedActionId);
@@ -929,6 +994,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         occurrenceId,
         pendingActions,
         props.actionAvailable,
+        props.actionsReadOnly,
         props.applyComposer,
         props.composerApplyAvailable,
         props.composerRef,
@@ -959,6 +1025,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             if (!command) return null;
 
             if (command.kind === 'action') {
+                if (props.actionsReadOnly) return null;
                 const action = collectionCommandCatalog.actions.get(command.action.qualifiedId);
                 if (!action?.title) return null;
                 const pendingKey = rowCommandPendingKey(action, context);
@@ -1019,6 +1086,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         collectionCommandCatalog.destinations,
         occurrenceId,
         props.actionAvailable,
+        props.actionsReadOnly,
         props.daemonInteractionEnabled,
         props.openSurface,
         props.openSurfaceAvailable,
@@ -1219,63 +1287,24 @@ export function DeclarativePluginSurface(props: Readonly<{
         }
 
         if (control?.kind === 'select') {
-            const options = (Array.isArray(control.options) ? control.options : [])
-                .flatMap((optionValue, index): (HappierSelectOption<PluginJsonValueV2> & Readonly<{ id: string }>)[] => {
-                    const option = record(optionValue);
-                    const parsedValue = PluginJsonValueV2Schema.safeParse(option?.value);
-                    if (!option || !parsedValue.success) return [];
-                    return [{
-                        id: String(index),
-                        value: parsedValue.data,
-                        label: localized(option.label),
-                        testID: `${fieldTestID}:option:${index}`,
-                    }];
-                });
-            const parsedValue = PluginJsonValueV2Schema.safeParse(value);
-            const commitChoice = (nextValue: PluginJsonValueV2) => {
-                void fieldModel?.commit({
-                    draft: nextValue,
-                    ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
-                });
-            };
-            // Two to four short options are one segmented choice beside the label, like every
-            // Happier setting; more stay a list of choices beneath it.
-            if (options.length >= 2 && options.length <= 4) {
-                const selected = parsedValue.success
-                    ? options.find((option) => sameStrictJsonValue(option.value, parsedValue.data))
-                    : undefined;
-                return (
-                    <SegmentedChoiceItem<string>
-                        key={nodePath}
-                        testID={settingRowProps.testID}
-                        title={label}
-                        subtitle={description}
-                        options={options.map((option) => ({ id: option.id, label: option.label }))}
-                        value={selected?.id ?? ''}
-                        disabled={disabled}
-                        testIDPrefix={`${fieldTestID}:option`}
-                        onChange={(id) => {
-                            const option = options.find((candidate) => candidate.id === id);
-                            if (option && !disabled) commitChoice(option.value);
-                        }}
-                    />
-                );
-            }
-
             return (
-                <SchemaFieldRow key={nodePath} {...settingRowProps} layout="stacked" disabled={disabled} control={(
-                    <HappierSelect<PluginJsonValueV2>
-                        testID={fieldTestID}
-                        label={label}
-                        options={options}
-                        value={parsedValue.success ? parsedValue.data : undefined}
-                        disabled={disabled}
-                        theme={presentationTheme}
-                        isEqual={sameStrictJsonValue}
-                        keyForOption={(_option, index) => `${nodePath}:${index}`}
-                        onChange={(next) => { commitChoice(next as PluginJsonValueV2); }}
-                    />
-                )} />
+                <DeclarativeSettingSelect
+                    key={nodePath}
+                    optionValues={control.options}
+                    nodePath={nodePath}
+                    fieldTestID={fieldTestID}
+                    row={settingRowProps}
+                    localized={localized}
+                    value={value}
+                    disabled={disabled}
+                    theme={presentationTheme}
+                    onChange={(draft) => {
+                        void fieldModel?.commit({
+                            draft,
+                            ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
+                        });
+                    }}
+                />
             );
         }
 
@@ -1579,19 +1608,12 @@ export function DeclarativePluginSurface(props: Readonly<{
             )}
         </PluginSurfaceInteractionBoundary>
     );
-    // The declarative renderer is same-realm: its shared text owners read the
-    // host's real type roles and page colours, exactly as an executable plugin surface does.
-    const typedSurface = (
-        <HappierUiTypographyProvider typography={readPluginUiHostTypography()}>
-            <HappierUiPaletteProvider palette={hostPalette}>{renderedSurface}</HappierUiPaletteProvider>
-        </HappierUiTypographyProvider>
-    );
     return props.environment
         ? <HappierUiEnvironmentProviderWithPresentationActivity
             environment={props.environment}
             presentationActive={hostActivelyViewed && props.interactionEnabled && props.focusEligible !== false}
         >
-            {typedSurface}
+            {renderedSurface}
         </HappierUiEnvironmentProviderWithPresentationActivity>
-        : typedSurface;
+        : renderedSurface;
 }

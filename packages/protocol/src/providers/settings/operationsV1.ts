@@ -5,7 +5,9 @@ import {
   canonicalizeProviderContributionKeyV1,
 } from '../contributionIdentityV1.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
+import { selectProviderSecurityFingerprintProjectionV1 } from '../fingerprints.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
+import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 import {
   ModelVisibilityRefV1Schema,
   deserializeModelVisibilityRefV1,
@@ -13,7 +15,6 @@ import {
   type ModelVisibilityRefV1,
 } from '../selection/v1.js';
 import {
-  PROVIDER_SETTINGS_LIMITS_V1,
   ProviderSettingsV1Schema,
   assertProviderSettingsV1WithinLimits,
   type ProviderSettingsV1,
@@ -261,14 +262,31 @@ export type ProviderGrantResolutionV1 =
         | 'provider_machine_grant_stale';
     }>;
 
+type ProviderGrantFingerprintProjectionV1 = Readonly<{
+  connectionSecurityFingerprint: string;
+  endpointSetFingerprint: string;
+  legacyGrantFingerprints?: Readonly<{ connectionSecurityFingerprint: string; endpointSetFingerprint: string }>;
+}>;
+
+export function resolveProviderAccountGrantV1(
+  grant: ProviderAccountGrantV1 | undefined,
+  input: ProviderGrantFingerprintProjectionV1 | null,
+): ProviderGrantResolutionV1 {
+  if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_connection_disabled' };
+  if (!input) return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
+  const expected = selectProviderSecurityFingerprintProjectionV1(grant.connectionSecurityFingerprint, input);
+  if (grant.connectionSecurityFingerprint !== expected.connectionSecurityFingerprint) {
+    return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
+  }
+  return { state: 'valid', authorized: true, grantKind: 'account' };
+}
+
 export function resolveProviderGrantV1(
   settings: ProviderSettingsV1,
-  input: Readonly<{
+  input: ProviderGrantFingerprintProjectionV1 & Readonly<{
     scope: 'account' | 'machine';
     connectionId: string;
     machineId: string;
-    connectionSecurityFingerprint: string;
-    endpointSetFingerprint: string;
   }>,
 ): ProviderGrantResolutionV1 {
   const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
@@ -276,19 +294,15 @@ export function resolveProviderGrantV1(
     return { state: 'absent', authorized: false, errorCode: 'provider_connection_not_found' };
   }
   if (input.scope === 'account') {
-    const grant = settings.accountGrants.find((candidate) => candidate.connectionId === connectionId);
-    if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_connection_disabled' };
-    if (grant.connectionSecurityFingerprint !== input.connectionSecurityFingerprint) {
-      return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
-    }
-    return { state: 'valid', authorized: true, grantKind: 'account' };
+    return resolveProviderAccountGrantV1(settings.accountGrants.find(candidate => candidate.connectionId === connectionId), input);
   }
   const machineId = ProviderMachineIdSchema.parse(input.machineId);
   const grant = settings.machineGrants.find((candidate) =>
     candidate.connectionId === connectionId && candidate.machineId === machineId);
   if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_not_enabled_on_machine' };
-  if (grant.connectionSecurityFingerprint !== input.connectionSecurityFingerprint
-    || grant.endpointSetFingerprint !== input.endpointSetFingerprint) {
+  const expected = selectProviderSecurityFingerprintProjectionV1(grant.connectionSecurityFingerprint, input);
+  if (grant.connectionSecurityFingerprint !== expected.connectionSecurityFingerprint
+    || grant.endpointSetFingerprint !== expected.endpointSetFingerprint) {
     return { state: 'stale', authorized: false, errorCode: 'provider_machine_grant_stale' };
   }
   return { state: 'valid', authorized: true, grantKind: 'machine' };
@@ -312,10 +326,27 @@ export function resolveSavedSecretSlotBindingIdV1(
 ): string | null {
   const machineId = ProviderMachineIdSchema.parse(machineIdInput);
   const credentialSlot = ProviderLocalIdSchema.parse(credentialSlotId);
-  const machineBindings = readOwnRecordValue(bindings?.byMachineId, machineId);
-  return readOwnRecordValue(machineBindings, credentialSlot)
-    ?? readOwnRecordValue(bindings?.account, credentialSlot)
-    ?? null;
+  return readSavedSecretSlotBindingIdAtScopeV1(bindings, machineId, credentialSlot)
+    ?? readSavedSecretSlotBindingIdAtScopeV1(bindings, null, credentialSlot);
+}
+
+/** Read an admitted slot at one scope. A null Machine ID selects the Account. */
+export function readSavedSecretSlotBindingIdAtScopeV1(
+  bindings: SavedSecretSlotBindingsV1 | null | undefined,
+  machineId: string | null,
+  credentialSlotId: string,
+): string | null {
+  const slots = machineId === null ? bindings?.account : readOwnRecordValue(bindings?.byMachineId, machineId);
+  return readOwnRecordValue(slots, credentialSlotId) ?? null;
+}
+
+export function removeProviderMachineGrantV1(
+  settings: ProviderSettingsV1,
+  connectionId: string,
+  machineId: string,
+): ProviderSettingsV1 {
+  const machineGrants = settings.machineGrants.filter(grant => grant.connectionId !== connectionId || grant.machineId !== machineId);
+  return machineGrants.length === settings.machineGrants.length ? settings : { ...settings, machineGrants };
 }
 
 export function removeProviderMachineStateV1(
@@ -388,13 +419,10 @@ export function deleteProviderConnectionV1(
       deletedAt,
     },
   ].sort((a, b) => a.deletedAt - b.deletedAt || compareProviderCanonicalStringsV1(a.id, b.id));
-  const retainedTombstones = connectionTombstones.slice(
-    Math.max(0, connectionTombstones.length - PROVIDER_SETTINGS_LIMITS_V1.connectionTombstones),
-  );
   return ProviderSettingsV1Schema.parse({
     ...settings,
     connections: settings.connections.filter((candidate) => candidate.id !== connectionId),
-    connectionTombstones: retainedTombstones,
+    connectionTombstones,
     accountGrants: settings.accountGrants.filter((grant) => grant.connectionId !== connectionId),
     machineGrants: settings.machineGrants.filter((grant) => grant.connectionId !== connectionId),
     secretBindingsByConnectionId,

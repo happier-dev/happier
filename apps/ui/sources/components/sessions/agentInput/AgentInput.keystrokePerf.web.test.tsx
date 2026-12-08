@@ -7,7 +7,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 import { createComposerTextStore } from './composerTextStore';
 import type { ComposerStructuredInputMention } from './structuredInputMentions';
-import { projectAgentInputAttachmentRowItems } from './agentInputContracts';
+import { projectAgentInputAttachmentRowItems, type AgentInputAttachmentsRowItem } from './agentInputContracts';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Resolve the browser platform input exactly as Metro does; all editor logic stays real.
@@ -27,6 +27,7 @@ const { AgentInput } = await import('./AgentInput');
 const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput.web');
 const mapping = await import('@/components/ui/forms/composerEditor/composerTextDocMapping');
 const mentionsOwner = await import('./structuredInputMentions');
+const chipRowReach = await import('./definitions/agentInputChipRowReach');
 const detection = await import('@/components/autocomplete/findActiveWord');
 const recent = await import('@/components/sessions/composer/composerRecentReferences');
 const chips = await import('@/components/ui/forms/composerEditor/ComposerChipView.web');
@@ -73,7 +74,7 @@ describe('Session composer keystroke work', () => {
             const persistence = useSessionAgentInputComposerPersistence({ sessionId: 's1', accountLifetime: lifetime, textStore: store });
             const draft = useDraft('s1', store, { accountLifetime: lifetime, session: storage.getState().sessions.s1, active: true });
             const attachments = useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024 });
-            return <SessionComposerAgentInput textStore={store} pendingText={null} sessionId="s1" onChangeText={draft.setDraftValue}
+            return <SessionComposerAgentInput value={store} sessionId="s1" onChangeText={draft.setDraftValue}
                 onSend={() => {}} placeholder="Message" autocompleteKinds={[]} autocompleteSuggestions={async () => []}
                 inputPersistence={persistence.inputPersistence} structuredInputPersistence={persistence.structuredInputPersistence}
                 onStructuredInputMentionsChange={persistence.structuredInputPersistence.onMentionsChange}
@@ -124,7 +125,7 @@ describe('Session composer keystroke work', () => {
             const persistence = useSessionAgentInputComposerPersistence({ sessionId: 's1', accountLifetime: lifetime, textStore: store });
             const draft = useDraft('s1', store, { accountLifetime: lifetime, session: storage.getState().sessions.s1, active: true });
             return <React.Profiler id="AgentInput" onRender={() => counts.commits++}>
-                <SessionComposerAgentInput textStore={store} pendingText={null} sessionId="s1" onChangeText={draft.setDraftValue}
+                <SessionComposerAgentInput value={store} sessionId="s1" onChangeText={draft.setDraftValue}
                     onSend={onSend} placeholder="Message" autocompleteKinds={kinds} autocompleteSuggestions={suggestions}
                     inputPersistence={persistence.inputPersistence} structuredInputPersistence={persistence.structuredInputPersistence}
                     onStructuredInputMentionsChange={persistence.structuredInputPersistence.onMentionsChange} />
@@ -138,6 +139,20 @@ describe('Session composer keystroke work', () => {
         await act(async () => {
             editor.focus();
         });
+        const typeKey = async (key: string) => {
+            await act(async () => {
+                editor.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+                // jsdom has no default text-edit action; emulate that browser boundary only.
+                const selection = window.getSelection()!;
+                const typed = document.createTextNode(key);
+                selection.getRangeAt(0).insertNode(typed);
+                selection.collapse(typed, 1);
+                editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: key }));
+                await new Promise<void>(resolve => queueMicrotask(resolve));
+            });
+        };
+        // The first key after focus marks the text as edited (one render); the contract is the steady-state key.
+        await typeKey('w');
         const nodes = [...editor.querySelectorAll('[data-composer-chip]')];
         const map = vi.spyOn(mapping, 'mapComposerDoc');
         const rebuild = vi.spyOn(mapping, 'composerTextToDoc');
@@ -153,16 +168,7 @@ describe('Session composer keystroke work', () => {
         const draftFlushes = vi.spyOn(drafts, 'flushSessionDraft');
         const decorations = vi.spyOn(DecorationSet, 'create');
         const before = { ...counts };
-        await act(async () => {
-            editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
-            // jsdom has no default text-edit action; emulate that browser boundary only.
-            const selection = window.getSelection()!;
-            const typed = document.createTextNode('x');
-            selection.getRangeAt(0).insertNode(typed);
-            selection.collapse(typed, 1);
-            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
-            await new Promise<void>(resolve => queueMicrotask(resolve));
-        });
+        await typeKey('x');
         const work = { hostRenders: counts.hostRenders - before.hostRenders, commits: counts.commits - before.commits,
             maps: map.mock.calls.length, rebuilds: rebuild.mock.calls.length, reconciles: reconcile.mock.calls.length,
             detections: detect.mock.calls.length, recent: recentBuild.mock.calls.length, suggestions: suggestions.mock.calls.length,
@@ -170,7 +176,7 @@ describe('Session composer keystroke work', () => {
             draftWrites: draftWrites.mock.calls.length, draftFlushes: draftFlushes.mock.calls.length,
             decorations: decorations.mock.calls.length };
         console.info('composer-keystroke-work', position, JSON.stringify(work));
-        expect(store.getPrompt()).toBe(position === 'before' ? `x${text}` : `${text}x`);
+        expect(store.getPrompt()).toBe(position === 'before' ? `wx${text}` : `${text}wx`);
         const currentNodes = [...editor.querySelectorAll('[data-composer-chip]')];
         expect(currentNodes).toHaveLength(nodes.length);
         currentNodes.forEach((node, index) => expect(node).toBe(nodes[index]));
@@ -185,5 +191,88 @@ describe('Session composer keystroke work', () => {
         expect(work.rebuilds).toBe(0);
         expect(work.maps).toBeLessThanOrEqual(2);
         expect(work.commits).toBeLessThanOrEqual(2);
+    });
+    it('re-renders the text leaf and not the composer chrome on an ordinary key', async () => {
+        Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+        Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect(25, 35, 0, 18) });
+        vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+        const store = createComposerTextStore('Explain this');
+        const chipRail = vi.spyOn(chipRowReach, 'AgentInputChipRowReach');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        function SessionHost() {
+            const persistence = useSessionAgentInputComposerPersistence({ sessionId: 's1', accountLifetime: lifetime, textStore: store });
+            const draft = useDraft('s1', store, { accountLifetime: lifetime, session: storage.getState().sessions.s1, active: true });
+            return <SessionComposerAgentInput value={store} sessionId="s1" onChangeText={draft.setDraftValue}
+                onSend={() => {}} placeholder="Message" autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                inputPersistence={persistence.inputPersistence} structuredInputPersistence={persistence.structuredInputPersistence}
+                onStructuredInputMentionsChange={persistence.structuredInputPersistence.onMentionsChange} />;
+        }
+        container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+        await act(async () => { root!.render(<runtime.Wrapper><SessionHost /></runtime.Wrapper>); });
+        const editor = container.querySelector<HTMLElement>('[data-happier-text-input]')!;
+        await act(async () => { editor.focus(); });
+        const typeKey = async (key: string) => {
+            await act(async () => {
+                editor.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+                const selection = window.getSelection()!;
+                const typed = document.createTextNode(key);
+                selection.getRangeAt(0).insertNode(typed);
+                selection.collapse(typed, 1);
+                editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: key }));
+                await new Promise<void>(resolve => queueMicrotask(resolve));
+            });
+        };
+        // The first key after focus marks the text as edited (one render); the contract is the steady-state key.
+        await typeKey('w');
+        type RenderProbe = { render: (...args: unknown[]) => React.ReactNode };
+        const inputRender = vi.spyOn(MultiTextInput as unknown as RenderProbe, 'render');
+        // The chrome's chip rail is part of the footer; it must have rendered at mount for the probe to mean anything.
+        expect(chipRail.mock.calls.length).toBeGreaterThan(0);
+        chipRail.mockClear();
+        await typeKey('x');
+        expect(store.getPrompt()).toContain('wx');
+        expect(inputRender.mock.calls.length).toBeGreaterThan(0);
+        expect(chipRail.mock.calls.length).toBe(0);
+    });
+    it('updates plugin attachment badges without rendering the text and selection owner (QB-40)', async () => {
+        Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+        Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect(25, 35, 0, 18) });
+        vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+        const store = createComposerTextStore('Explain this');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        // A plugin attachment (a Triage entry) reaches the composer as a host badge with no tray identity.
+        const badge = (key: string, label: string): AgentInputAttachmentsRowItem => ({ kind: 'badge', key, label });
+        let setAttachments!: (items: readonly AgentInputAttachmentsRowItem[]) => void;
+        // A real host keeps these stable across its renders; only the attachment row changes below.
+        const kinds: React.ComponentProps<typeof AgentInput>['autocompleteKinds'] = [];
+        const suggestions = async () => [];
+        const onSend = () => {};
+        function SessionHost() {
+            const [items, setItems] = React.useState<readonly AgentInputAttachmentsRowItem[]>([]);
+            setAttachments = setItems;
+            const persistence = useSessionAgentInputComposerPersistence({ sessionId: 's1', accountLifetime: lifetime, textStore: store });
+            const draft = useDraft('s1', store, { accountLifetime: lifetime, session: storage.getState().sessions.s1, active: true });
+            return <SessionComposerAgentInput value={store} sessionId="s1" onChangeText={draft.setDraftValue}
+                onSend={onSend} placeholder="Message" autocompleteKinds={kinds} autocompleteSuggestions={suggestions}
+                inputPersistence={persistence.inputPersistence} structuredInputPersistence={persistence.structuredInputPersistence}
+                onStructuredInputMentionsChange={persistence.structuredInputPersistence.onMentionsChange}
+                attachmentRowItems={items} />;
+        }
+        container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+        await act(async () => { root!.render(<runtime.Wrapper><SessionHost /></runtime.Wrapper>); });
+        const editor = container.querySelector<HTMLElement>('[data-happier-text-input]')!;
+        await act(async () => { editor.focus(); });
+        type RenderProbe = { render: (...args: unknown[]) => React.ReactNode };
+        const agentRender = vi.spyOn((AgentInput as unknown as { type: RenderProbe }).type, 'render');
+        const inputRender = vi.spyOn(MultiTextInput as unknown as RenderProbe, 'render');
+        // Zero, one, then many: each is an attachment-only change to the composer.
+        for (const items of [[badge('triage:1', 'Fix the login loop')], [badge('triage:1', 'Fix the login loop'), badge('triage:2', 'Crash on save')], []]) {
+            await act(async () => { setAttachments(items); });
+            expect(container.textContent).toContain(items.length === 0 ? 'Explain this' : items.at(-1)!.label);
+        }
+        // The chrome takes the new row; the text and selection owner does not render for it.
+        expect(agentRender.mock.calls.length).toBeGreaterThan(0);
+        expect(inputRender.mock.calls.length).toBe(0);
+        expect(store.getPrompt()).toBe('Explain this');
     });
 });

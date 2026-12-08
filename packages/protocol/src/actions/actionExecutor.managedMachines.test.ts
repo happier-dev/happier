@@ -3,30 +3,111 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { ApprovalRequestV1Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
+import { ManagedAcquireInputV1Schema, MachineSetupApplyInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { normalizeActionExecutorThrownError } from './executor/resultProjection.js';
+import { readMachineActionRpcResult } from './executor/actionFailureEnvelope.js';
+import { ActionOperationFailureV1Schema } from './operations/v1.js';
+import { MachineProvisionerContributionV1Schema } from '../plugins/contributions/machineProvisioners.js';
+import { ACTION_IDS } from './actionIds.js';
+import { createRpcCallError, RpcError } from '../rpc/errors.js';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } } as const;
 
-describe('machine environment apply admission', () => {
+describe('unexpected Action failure diagnostics', () => {
+  it('preserves admitted public RPC failure details through thrown-error normalization', () => {
+    const details = { field: 'encryptionMode' };
+    let thrown: unknown;
+    try {
+      readMachineActionRpcResult({ error: 'RPC client temporarily unavailable', errorCode: 'RPC_CLIENT_NOT_AVAILABLE', details });
+    } catch (error) { thrown = error; }
+    expect(normalizeActionExecutorThrownError(thrown)).toMatchObject({ errorCode: 'RPC_CLIENT_NOT_AVAILABLE', details });
+  });
+  it('preserves schema-validated Machine availability diagnostics from the RPC boundary', () => {
+    const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+    const failure = normalizeActionExecutorThrownError(createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable', details }));
+    expect(failure).toMatchObject({ errorCode: 'target_unavailable', details });
+    const malformed = normalizeActionExecutorThrownError(createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable',
+      details: { ...details, token: 'PRIVATE_TOKEN' } }));
+    expect(malformed).not.toHaveProperty('details');
+    expect(JSON.stringify(malformed)).not.toContain('PRIVATE_TOKEN');
+  });
+  it('does not give arbitrary RpcError details public diagnostic authority', () => {
+    const failure = normalizeActionExecutorThrownError(Object.assign(new RpcError('token=PRIVATE_TOKEN', 'RPC_FORBIDDEN'), {
+      details: { token: 'PRIVATE_TOKEN' },
+    }));
+    expect(failure).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+    expect(failure).not.toHaveProperty('details');
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_TOKEN');
+  });
+  it('retains a closed child failureCause and enrollment phase while redacting the message and dropping opaque details', () => {
+    const error = Object.assign(new Error('token=PRIVATE_TOKEN'), { name: 'ManagedMachineControllerError', code: 'RPC_FORBIDDEN',
+      details: { token: 'PRIVATE_TOKEN' },
+      failureCause: { errorClass: 'ManagedMachineControllerError', errorCode: 'RPC_FORBIDDEN',
+        httpStatus: null, phase: 'machines.agentIsolation.preview' } });
+    const failure = normalizeActionExecutorThrownError(error);
+    expect(failure).toMatchObject({ errorCode: 'RPC_FORBIDDEN', failureCause: error.failureCause });
+    expect(failure).not.toHaveProperty('details');
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_TOKEN');
+    // The adapter carries a private symbol sidecar; JSON retains only the public failure.
+    expect(ActionOperationFailureV1Schema.parse(failure)).toEqual(JSON.parse(JSON.stringify(failure)));
+    const privateFields = normalizeActionExecutorThrownError(Object.assign(new TypeError('token=PRIVATE_TOKEN'), {
+      code: 'token=PRIVATE_TOKEN', details: { token: 'PRIVATE_TOKEN', phase: 'PRIVATE_PHASE' },
+    }));
+    expect(privateFields).toMatchObject({ errorCode: 'action_failed',
+      failureCause: { errorClass: 'TypeError', errorCode: null, httpStatus: null } });
+    expect(privateFields).not.toHaveProperty('details');
+    expect(JSON.stringify(privateFields)).not.toMatch(/PRIVATE_/);
+  });
+});
+
+describe('machine setup apply admission', () => {
+  it('dispatches only a matching reviewed updates plan after confirmation', async () => {
+    const actionId = ACTION_IDS.find(id => String(id) === 'machines.setup.updates.apply');
+    expect(actionId).toBeDefined();
+    if (!actionId) return;
+    const applied: unknown[] = [];
+    const deps: ActionExecutorDeps & { machineSetupUpdatesApply: (request: { input: unknown }) => Promise<unknown> } = {
+      machineSetupUpdatesApply: async request => { applied.push(request.input); return { operationId: 'updates-operation' }; },
+    };
+    const executor = createActionExecutor(deps);
+    const input = { homeId: 'home', machineId: 'guest', scope: 'security', plan: {
+      v: 1, basis: { kind: 'updates', machineId: 'guest', scope: 'security' }, steps: [], nativeFacts: [], planDigest: 'a'.repeat(64),
+    } };
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, presentUserConfirmation: { actionId } };
+    expect(await executor.execute(actionId, input, context)).toEqual({ ok: true, result: { operationId: 'updates-operation' } });
+    expect(await executor.execute(actionId, { ...input, scope: 'all' }, context)).toMatchObject({ ok: false });
+    expect(applied).toEqual([input]);
+  });
   it('runs only the reviewed preset revision after confirmation through the machine transport', async () => {
     const applied: unknown[] = [];
-    const executor = createActionExecutor({ machineEnvironmentApply: async request => {
+    const executor = createActionExecutor({ machineSetupApply: async request => {
       applied.push(request.input);
       return { operationId: 'environment-operation', terminalId: 'environment-output' };
     } } as ActionExecutorDeps);
-    const input = { homeId: 'home', machineId: 'guest', presetId: 'preset', presetRevision: 4 };
-    expect(await executor.execute('machines.environment.apply', input, { surface: 'cli', authority: 'present_user',
-      presentUserConfirmation: { actionId: 'machines.environment.apply' } }))
+    const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'guest', targets: [{
+      homeId: 'home', machineId: 'guest', desiredRevision: 0, recipePlans: [], sources: [
+      { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'e2ee' },
+      { kind: 'direct', setup: {} },
+    ] }] });
+    expect(await executor.execute('machines.setup.apply', input, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.setup.apply' } }))
       .toEqual({ ok: true, result: { operationId: 'environment-operation', terminalId: 'environment-output' } });
     expect(applied).toEqual([input]);
-    expect(await executor.execute('machines.environment.apply', { ...input, environment: { setupScript: 'unreviewed' } },
-      { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.environment.apply' } }))
+    expect(await executor.execute('machines.setup.apply', { ...input, setup: { scripts: [{ body: 'unreviewed' }] } },
+      { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.setup.apply' } }))
       .toMatchObject({ ok: false });
     expect(applied).toEqual([input]);
   });
 });
 const acquireInput = {
+  enrollmentIdentity: { kind: 'existingUser', role: 'adopted' },
   selection: { kind: 'one-off', homeId: 'home', controller: { machineId: 'controller', installationId: 'installation' },
     launch: { provider: { pluginId: 'machine.example', localId: 'vm' }, schemaVersion: 1, name: 'Work VM', choices: {} },
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
@@ -43,6 +124,293 @@ const agentContext = {
 } as const;
 
 describe('managed Machine Action executor', () => {
+  function portableAcquireInput() {
+    const provisioner = MachineProvisionerContributionV1Schema.parse({ id: 'vm', title: 'Cloud', icon: 'server', resourceKind: 'vm',
+      schemaVersion: 1, launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+      resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], browserReachable: true,
+      prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['delete'] },
+      actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' } });
+    const { controller: _nativeController, ...selection } = acquireInput.selection;
+    return ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: acquireInput.enrollmentIdentity, selection,
+      reviewedFacts: { launch: selection.launch, provisioner, optionStatus: 'current', billing: provisioner.billing,
+        prerequisites: [], retentionCapabilities: provisioner.retention, retention: selection.retention, wakeOnAcceptedMessage: false } });
+  }
+
+  it('passes only the selected provisioner role through the existing reviewed-child issuer', async () => {
+    const input = portableAcquireInput();
+    const action = { pluginId: input.reviewedFacts!.launch.provider.pluginId, localId: 'acquire' };
+    const execute = (selected: typeof action) => createActionExecutor({ managedMachineAction: async ({ context }) => {
+      if (!context.hostReviewedChild) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+      return await context.hostReviewedChild.invoke({ action: selected, role: 'acquire', input: { launch: {}, managedId: 'retained' } });
+    } }).execute('machines.managed.acquire', input, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner',
+      serverId: 'home', serverIdentityId: 'home', actionCaller: { kind: 'host' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } });
+    // The contributed runtime is the missing external boundary here: reaching it
+    // proves the real issuer admitted the declared role instead of denying scope.
+    expect(await execute(action)).toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
+    expect(await execute({ ...action, pluginId: 'other.provider' })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
+
+  it('folds selected provider Require policy into the parent before admitting paid work', async () => {
+    let admitted = 0;
+    const executor = createActionExecutor({ managedMachineAction: async () => { admitted++; return { managedId: 'retained' }; } });
+    const result = await executor.execute('machines.managed.acquire', portableAcquireInput(), {
+      surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+      actionCaller: { kind: 'host' }, interactivePresentation: 'unavailable', bypassApprovals: true,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'machine.example/actions/acquire': { approvalRequiredSurfaces: ['cli'] },
+      } }), presentUserConfirmation: { actionId: 'machines.managed.acquire' },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    expect(admitted).toBe(0);
+  });
+
+  it('keeps opaque preset child declarations with the custodian that opens the private declaration', async () => {
+    const demanded = ['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set',
+      'machines.setup.plan', 'machines.setup.apply', 'session.spawn_new'] as const;
+    let approval: ApprovalRequest | undefined;
+    let entered = 0;
+    const executor = createActionExecutor({
+      // The installed controller and Artifact storage are Protocol's genuine
+      // process boundaries; declaration, preparation and policy remain real.
+      managedMachineAction: async () => { entered++; return { managedId: 'managed' }; },
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'parent-review' }; },
+    });
+    const input = ManagedAcquireInputV1Schema.parse({
+      selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+      controller: acquireInput.selection.controller, retention: acquireInput.selection.retention, wakeOnAcceptedMessage: false,
+      agentStart: { directory: { kind: 'managed' }, agentTarget },
+      presetContentOverride: { content: { t: 'plain', v: {
+        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'private-user', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' },
+        reviewedFacts: { launch: acquireInput.selection.launch, controller: acquireInput.selection.controller,
+          optionStatus: 'current', billing: { location: 'unknown', stoppedBilling: 'unknown' }, prerequisites: [],
+          retentionCapabilities: { supportedIntents: ['start', 'delete'] }, retention: acquireInput.selection.retention,
+          wakeOnAcceptedMessage: false, preset: { id: 'preset', revision: 1 }, setup: {} },
+      } } },
+    });
+    const result = await executor.execute('machines.managed.acquire', input, {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+      serverId: 'home', serverIdentityId: 'home', actionRequestId: 'acquire-review', defaultSessionMachineId: 'controller',
+      externalActionTarget: { kind: 'machine', machineId: 'controller' }, bypassApprovals: true,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: Object.fromEntries(demanded.map(id => [id, { approvalRequiredSurfaces: ['cli'] }])) }),
+    });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'machines.managed.acquire', artifactId: 'parent-review' } });
+    expect(entered).toBe(0);
+    expect(approval?.preview).toMatchObject({ hostReviewedChildren: { children: [
+      { action: 'session.spawn_new', role: 'session.spawn_new' },
+    ] } });
+    const preview = approval?.preview as { hostReviewedChildren?: { children: readonly { input?: unknown }[] } } | undefined;
+    expect(preview?.hostReviewedChildren?.children.every(child => child.input === undefined)).toBe(true);
+    expect(JSON.stringify(approval?.preview)).not.toContain('private-user');
+  });
+
+  it('does not ask for unused managed roles or infer Setup from a preset address alone', async () => {
+    const demanded = ['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set',
+      'machines.setup.plan', 'machines.setup.apply', 'session.spawn_new'] as const;
+    let entered = 0;
+    let approvals = 0;
+    const executor = createActionExecutor({ managedMachineAction: async () => { entered++; return { managedId: 'managed' }; },
+      approvalsCreate: async () => { approvals++; return { artifactId: 'unused-child-review' }; } });
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+      serverId: 'home', serverIdentityId: 'home', defaultSessionMachineId: 'controller', bypassApprovals: true,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: Object.fromEntries(demanded.map(id => [id, { approvalRequiredSurfaces: ['cli'] }])) }) } as const;
+    for (const input of [acquireInput, {
+      selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 }, controller: acquireInput.selection.controller,
+      retention: acquireInput.selection.retention, wakeOnAcceptedMessage: false,
+      presetContentOverride: { content: { t: 'plain', v: {} } } }]) {
+      expect(await executor.execute('machines.managed.acquire', input, context)).toMatchObject({ ok: true, result: { managedId: 'managed' } });
+    }
+    expect(entered).toBe(2);
+    expect(approvals).toBe(0);
+  });
+
+  it('preserves the closed controller authority comparison after prepared-task serialization', () => {
+    const message = 'The acquired enrollment runtime does not match the resolved Home authority (authorityReason descriptor; authorityPhase controller_approval; authorityCarrier https; authorityDescriptorPresent false).';
+    const failure = normalizeActionExecutorThrownError({ code: 'HOME_AUTHORITY_MISMATCH', message,
+      url: 'https://private', token: 'private' });
+    expect(ActionOperationFailureV1Schema.parse(failure)).toEqual({ errorCode: 'HOME_AUTHORITY_MISMATCH', error: message,
+      failureCause: { phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'HOME_AUTHORITY_MISMATCH', httpStatus: null },
+      details: { kind: 'homeAuthorityMismatch', authorityReason: 'descriptor', authorityPhase: 'controller_approval',
+        authorityCarrier: 'https', authorityDescriptorPresent: false } });
+    const rejected = normalizeActionExecutorThrownError({ code: 'HOME_AUTHORITY_MISMATCH', message: message + ' token=PRIVATE_TOKEN' });
+    expect(rejected).not.toHaveProperty('details');
+    expect(JSON.stringify(rejected)).not.toContain('PRIVATE_TOKEN');
+  });
+  it.each([
+    { code: 'auth_enrollment_timeout', category: 'enrollment_deadline' },
+    { code: 'auth_request_expired', category: 'pairing_deadline' },
+    { code: 'cancelled', category: 'caller_abort' },
+  ])('keeps the controller $category diagnostic and refusal code in the Action and operation', async ({ code, category }) => {
+    const message = `Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus unknown; signal unknown; stdoutPresent unknown; stderrPresent unknown; elapsedBucket under_1s; requestEventSeen false; finalResultEventSeen false; guestCliCode unknown; guestAuthCategory unknown; controllerAbortCategory ${category})`;
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error(message), { code });
+    } } as ActionExecutorDeps);
+    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } }))
+      .toEqual({ ok: false, errorCode: code, error: message,
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: code, httpStatus: null } });
+  });
+  it.each([
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 1; signal unknown; stdoutPresent true; stderrPresent true; elapsedBucket at_least_600s; requestEventSeen true; finalResultEventSeen false; guestCliCode AUTH_ENROLL_REMOTE_TIMEOUT; guestAuthCategory deadline_elapsed; controllerAbortCategory none)', valid: true },
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 1; signal unknown; stdoutPresent true; stderrPresent true; elapsedBucket private_secret; requestEventSeen true; finalResultEventSeen false; guestCliCode AUTH_ENROLL_REMOTE_TIMEOUT; guestAuthCategory deadline_elapsed; controllerAbortCategory none)', valid: false },
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 137; signal SIGKILL-compatible; stdoutPresent false; stderrPresent false)', valid: true },
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 1; signal unknown; stdoutPresent false; stderrPresent true)', valid: true },
+    { message: 'Remote Home enrollment failed. (phase auth.request; exitStatus 137; signal SIGKILL-compatible; stdoutPresent false; stderrPresent false)', valid: true },
+    { message: 'Remote Home enrollment failed during auth wait (exit 1; code HOME_FEATURES_NETWORK; category auth_error).', valid: true },
+    { message: 'Remote Home enrollment failed during auth wait (exit 1; code private_secret; category auth_error).', valid: false },
+    { message: 'private stderr and pairing secrets', valid: false },
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 1; signal SIGKILL-compatible; stdoutPresent false; stderrPresent false)', valid: false },
+    { message: 'Remote Home enrollment failed. (phase private.secret; exitStatus 137; signal SIGKILL-compatible; stdoutPresent false; stderrPresent false)', valid: false },
+    { message: 'Remote Home enrollment failed. (phase auth.enroll-remote; exitStatus 137; signal SIGKILL-compatible; stdoutPresent false; stderrPresent false) private stderr', valid: false },
+  ])('retains only closed enrollment process facts at Action settlement ($valid)', async ({ message, valid }) => {
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error(message), { code: 'remote_command_failed' });
+    } } as ActionExecutorDeps);
+    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } }))
+      .toEqual({ ok: false, errorCode: 'remote_command_failed', error: valid ? message : 'Remote command failed.',
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: 'remote_command_failed', httpStatus: null } });
+  });
+
+  it.each([
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent true; stderrPresent false; guestCliCode service_start_timeout; serviceStep bootstrap; serviceStepStatus deadline_elapsed)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent true; stderrPresent false; guestCliCode service_ownership_failed; serviceStep wait; serviceStepStatus failed; serviceReason launchd_exited)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent true; stderrPresent false; guestCliCode private_secret; serviceStep bootstrap; serviceStepStatus failed)', valid: false },
+    { message: 'The SSH command failed. (phase auth.status; exitStatus 1; stdoutPresent true; stderrPresent false; guestCliCode service_start_timeout; serviceStep bootstrap; serviceStepStatus deadline_elapsed)', valid: false },
+    { message: 'The SSH command failed. (phase daemon.service.install; exitStatus 1; stdoutPresent false; stderrPresent true)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus unknown; stdoutPresent unknown; stderrPresent unknown)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent false; stderrPresent true; reason launchctl_io_error)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent false; stderrPresent true; reason launchctl_domain_unsupported)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent false; stderrPresent true; reason launchctl_service_missing)', valid: true },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent false; stderrPresent true; reason private_secret)', valid: false },
+    { message: 'The SSH command failed. (phase auth.status; exitStatus 1; stdoutPresent false; stderrPresent true; reason launchctl_io_error)', valid: false },
+    { message: 'The SSH command failed. (phase daemon.service.start; exitStatus 1; stdoutPresent false; stderrPresent true; reason launchctl_io_error) private stderr', valid: false },
+    { message: 'private output /Users/person/secret', valid: false },
+    { message: 'The SSH command failed. (phase private.secret; exitStatus 1; stdoutPresent false; stderrPresent true)', valid: false },
+    { message: 'The SSH command failed. (phase daemon.service.install; exitStatus 9007199254740992; stdoutPresent false; stderrPresent true)', valid: false },
+    { message: 'The SSH command failed. (phase daemon.service.install; exitStatus 1; stdoutPresent false; stderrPresent true) private output', valid: false },
+    { message: 'The SSH command failed. (phase daemon.service.install; exitStatus 1; stdoutPresent secret; stderrPresent true)', valid: false },
+  ])('retains only closed SSH command facts at public Action settlement ($valid, $message)', async ({ message, valid }) => {
+    // The installed CLI controller is outside Protocol's process boundary.
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error(message), { code: 'ssh_command_failed' });
+    } } as ActionExecutorDeps);
+    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } }))
+      .toEqual({ ok: false, errorCode: 'ssh_command_failed', error: valid ? message : 'The SSH command failed.',
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: 'ssh_command_failed', httpStatus: null } });
+  });
+
+  it('keeps a closed Home refusal readable in Acquire and still removes credential-shaped content', async () => {
+    const errorCode = 'action_forbidden';
+    const failureCause = { phase: 'home.authorization.resolved_target', errorClass: 'HttpStatusError',
+      errorCode, httpStatus: 403 };
+    const reason = 'action_forbidden (home_signed_authorization_rejected:resolved_target)';
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw createActionExecuteFailureError({ ok: false, errorCode, error: message, failureCause });
+    } } as ActionExecutorDeps);
+    const context = { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } } as const;
+    let message = reason;
+    expect.soft(await executor.execute('machines.managed.acquire', acquireInput, context))
+      .toMatchObject({ ok: false, errorCode, error: reason, failureCause });
+
+    message = 'action_forbidden (home_signed_authorization_rejected:PRIVATE_PROOF) token=PRIVATE_TOKEN';
+    const unsafe = await executor.execute('machines.managed.acquire', acquireInput, context);
+    expect(unsafe).toMatchObject({ ok: false, errorCode, failureCause });
+    expect(JSON.stringify(unsafe)).not.toMatch(/PRIVATE_PROOF|PRIVATE_TOKEN/);
+  });
+
+  it('retains the unreachable Home address without exposing native enrollment diagnostics', async () => {
+    let details: unknown = { kind: 'managedGuestHome', homeOrigin: 'https://home.example.test:9443' };
+    // The installed controller is an external host boundary of Protocol's executor.
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error('private enrollment diagnostic'), { code: 'home_not_guest_reachable', details });
+    } } as ActionExecutorDeps);
+    const context = { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } } as const;
+    const result = await executor.execute('machines.managed.acquire', acquireInput, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'home_not_guest_reachable', details });
+    expect(JSON.stringify(result)).not.toContain('private enrollment diagnostic');
+    details = { kind: 'managedGuestHome', homeOrigin: 'https://home.example.test?token=PRIVATE' };
+    const invalid = await executor.execute('machines.managed.acquire', acquireInput, context);
+    expect(invalid).not.toHaveProperty('details');
+    expect(JSON.stringify(invalid)).not.toContain('PRIVATE');
+  });
+
+  it('retains closed bootstrap interpreter facts at public Action settlement without native content', async () => {
+    const diagnostic = { kind: 'managedBootstrap', phase: 'check', response: 'missing_result', exitStatus: 127,
+      stdoutPresent: false, stderrPresent: true };
+    let details: unknown = diagnostic;
+    // The installed controller is an external host boundary of Protocol's executor.
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error('token=PRIVATE_BOOTSTRAP_TOKEN'), { code: 'bootstrap_effect_unconfirmed', details });
+    } } as ActionExecutorDeps);
+    const input = { homeId: 'home', managedId: 'managed', expectedIntentRevision: 1 };
+    const context = { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.bootstrap.retry' } } as const;
+    const result = await executor.execute('machines.managed.bootstrap.retry', input, context);
+    expect(result).toEqual({ ok: false, errorCode: 'bootstrap_effect_unconfirmed', error: 'bootstrap_effect_unconfirmed', details,
+      failureCause: { phase: 'machines.managed.bootstrap.retry', errorClass: 'Error', errorCode: 'bootstrap_effect_unconfirmed', httpStatus: null } });
+    expect(JSON.stringify(result)).not.toContain('private interpreter stderr');
+    details = { ...diagnostic, stderr: 'private interpreter stderr' };
+    const invalid = await executor.execute('machines.managed.bootstrap.retry', input, context);
+    expect(invalid).toMatchObject({ errorCode: 'bootstrap_effect_unconfirmed', failureCause: { errorClass: 'Error', errorCode: 'bootstrap_effect_unconfirmed' } });
+    expect(invalid).not.toHaveProperty('details');
+    expect(JSON.stringify(invalid)).not.toContain('PRIVATE_BOOTSTRAP_TOKEN');
+  });
+  it.each(['native_resource_unavailable', 'native_action_failed'])('keeps terminal native bootstrap reasons without forwarding diagnostics (%s)', async code => {
+    let entered = false;
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      entered = true;
+      throw Object.assign(new Error('private native diagnostic'), { code });
+    } } as ActionExecutorDeps);
+    const result = await executor.execute('machines.managed.bootstrap.retry', { homeId: 'home', managedId: 'managed', expectedIntentRevision: 0 },
+      { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.managed.bootstrap.retry' } });
+    expect(entered).toBe(true);
+    expect(result).toEqual({ ok: false, errorCode: code, error: code,
+      failureCause: { phase: 'machines.managed.bootstrap.retry', errorClass: 'Error', errorCode: code, httpStatus: null } });
+  });
+
+  it.each([
+    ['ssh_password_expired', 'The SSH login account requires a password change.'],
+    ['ssh_host_key_changed', 'The SSH host key could not be verified.'],
+    ['ssh_host_key_unverified', 'The SSH host key could not be verified.'],
+    ['ssh_command_failed', 'The SSH command failed.'],
+  ])('keeps SSH failure codes and fixed messages across the host boundary (%s)', async (code, message) => {
+    // The installed CLI controller is outside Protocol's process boundary.
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error('private host diagnostic'), { code });
+    } } as ActionExecutorDeps);
+    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } }))
+      .toEqual({ ok: false, errorCode: code, error: message,
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: code, httpStatus: null } });
+  });
+  it.each([
+    { code: 'provider_unavailable', nativeCause: { httpStatusClass: '4xx', code: 'uniqueness_error' } },
+    { code: 'provider_unavailable', nativeCause: { localCause: 'native_options_changed' } },
+    { code: 'native_action_failed', nativeCause: { httpStatusClass: '5xx', code: 'service_error' } },
+    { code: 'native_access_refused', nativeCause: { grpcStatusCode: 7 } },
+    { code: 'native_access_refused', nativeCause: { sdkError: 'NotFoundError' } },
+  ] as const)('retains closed managed native diagnostics at Action settlement ($code, $nativeCause)', async ({ code, nativeCause }) => {
+    // The installed controller is an external host boundary of Protocol's executor.
+    let details: unknown = { kind: 'managedNative', nativeCause };
+    const executor = createActionExecutor({ managedMachineAction: async () => {
+      throw Object.assign(new Error('token=PRIVATE_NATIVE_TOKEN'), { code, details });
+    } } as ActionExecutorDeps);
+    const context = { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'machines.managed.acquire' } } as const;
+    expect(await executor.execute('machines.managed.acquire', acquireInput, context))
+      .toEqual({ ok: false, errorCode: code, error: code, details,
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: code, httpStatus: null } });
+    details = { kind: 'managedNative', nativeCause: { ...nativeCause, message: 'private native response' } };
+    const invalid = await executor.execute('machines.managed.acquire', acquireInput, context);
+    expect(invalid).not.toHaveProperty('details.nativeCause');
+    expect(JSON.stringify(invalid)).not.toMatch(/nativeCause|PRIVATE_NATIVE_TOKEN/);
+  });
+
   it('retires only exact-target Delete approvals without opening unrelated bodies across pages', async () => {
     const actionArgs = { homeId: 'home', managedId: 'managed', when: 'now', expectedRevision: 4,
       intent: 'delete', reviewedDependencies: true } as const;
@@ -79,7 +447,7 @@ describe('managed Machine Action executor', () => {
       managedMachineReferences: async () => ({ homeId: 'home', machineId: 'guest', coverage: 'complete', references: [], unavailable: [] }),
       managedMachineAction: async () => ({ kind: 'accepted', managedId: 'managed', intentRevision: 5,
         operation: { operationId: 'delete-operation' } }),
-      approvalsList, approvalsGet, approvalsUpdate, isActionApprovalRequired: () => false,
+      approvalsList, approvalsGet, approvalsUpdate,
     } as unknown as ActionExecutorDeps);
 
     expect(await executor.execute('machines.managed.delete', actionArgs, { surface: 'ui', authority: 'present_user',
@@ -118,7 +486,7 @@ describe('managed Machine Action executor', () => {
         nextCursor: null, queryPlan: { kind: 'bounded_approval_artifact_header_scan',
           boundedBy: 'exact approval subject key', hydratedTranscripts: false } };
       },
-      approvalsGet: async () => stored, approvalsUpdate, isActionApprovalRequired: () => false,
+      approvalsGet: async () => stored, approvalsUpdate,
     } as unknown as ActionExecutorDeps);
     const execute = () => executor.execute('machines.managed.delete', actionArgs, { surface: 'ui', authority: 'present_user',
       serverId: 'home', presentUserConfirmation: { actionId: 'machines.managed.delete' } });
@@ -164,7 +532,7 @@ describe('managed Machine Action executor', () => {
       },
       approvalsUpdate,
       recordApprovalRetirementWarning,
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     expect(await executor.execute('machines.managed.delete', actionArgs, { surface: 'ui', authority: 'present_user',
@@ -187,7 +555,7 @@ describe('managed Machine Action executor', () => {
       approvalsGet: async () => null,
       approvalsUpdate: async () => ({ ok: true }),
       recordApprovalRetirementWarning: listFailureWarning,
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
     expect(await listFailureExecutor.execute('machines.managed.delete', actionArgs, { surface: 'ui', authority: 'present_user',
       serverId: 'home', presentUserConfirmation: { actionId: 'machines.managed.delete' } }))
@@ -270,9 +638,13 @@ describe('managed Machine Action executor', () => {
 
   it('refuses a known external Agent continuation before compute when its original grant cannot start on new compute', async () => {
     const managedMachineAction = vi.fn(async () => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
-    const executor = createActionExecutor({ managedMachineAction, isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({
+      managedMachineAction,
+      actionAutomations: createEmptyActionAutomationPortV1(),
+    });
     const start = { creationKey: 'start', directory: { kind: 'managed' }, agentTarget };
     const context = { surface: 'api' as const, authority: 'account_automation' as const,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['api'] } }),
       externalActionTarget: { kind: 'machine' as const, machineId: 'controller' },
       externalActionCredential: { accountId: 'account', principalId: 'account', credentialId: 'pat', grant: {
         ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['machines.managed.acquire'] },
@@ -285,7 +657,8 @@ describe('managed Machine Action executor', () => {
       } },
     })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(managedMachineAction).not.toHaveBeenCalled();
-    expect(await executor.execute('machines.managed.acquire', acquireInput, context)).toMatchObject({ ok: true });
+    expect(await executor.execute('machines.managed.acquire', acquireInput, context))
+      .toEqual({ ok: true, result: { managedId: 'managed', operation: { operationId: 'operation' } } });
   });
   it('cancels an admitted unsubmitted row after ordinary confirmation without controller or online context', async () => {
     const canceled = { id: 'waiting', homeId: 'home', custodianAccountId: 'account',
@@ -307,13 +680,13 @@ describe('managed Machine Action executor', () => {
     })).toEqual({ ok: true, result: { machine: canceled } });
   });
   it('validates provisioner results through the canonical family output contract', async () => {
-    let networkResult: unknown = { choices: [] };
-    const executor = createActionExecutor({ managedMachineAction: async () => networkResult,
-      isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const dimensions = { size: [], image: [], location: [], network: [], duration: [] };
+    let networkResult: unknown = { dimensions };
+    const executor = createActionExecutor({ managedMachineAction: async () => networkResult } as unknown as ActionExecutorDeps);
     const input = { homeId: 'home', controller: acquireInput.selection.controller,
       contribution: acquireInput.selection.launch.provider, selectors: {} };
     expect(await executor.execute('machines.provisioners.options', input, { surface: 'cli' }))
-      .toMatchObject({ ok: true, result: { choices: [] } });
+      .toMatchObject({ ok: true, result: { dimensions } });
     networkResult = { choices: 'malformed' };
     expect(await executor.execute('machines.provisioners.options', input, { surface: 'cli' }))
       .toEqual({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
@@ -323,27 +696,26 @@ describe('managed Machine Action executor', () => {
     // Durable acquisition and approval storage are network/persistence boundaries.
     const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
     const approvalsCreate = vi.fn();
-    const executor = createActionExecutor({ managedMachineAction, approvalsCreate,
-      isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({ managedMachineAction, approvalsCreate } as unknown as ActionExecutorDeps);
     expect(await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
       creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget,
     } }, { ...agentContext, sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
-    } })).toMatchObject({ ok: false, errorCode: 'policy_denied_field',
-      details: { field: 'executionTarget.machineId' } });
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
+    } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied',
+      details: { code: 'machine_reach_denied' } });
     expect(managedMachineAction).not.toHaveBeenCalled();
     expect(approvalsCreate).not.toHaveBeenCalled();
-    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli' }))
+    expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }) }))
       .toMatchObject({ ok: true, result: { managedId: 'managed', operation: { operationId: 'operation' } } });
   });
 
   it('retains admitted child depth and role selection at the real acquisition transport boundary', async () => {
     const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
-    const executor = createActionExecutor({ managedMachineAction,
-      isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({ managedMachineAction } as unknown as ActionExecutorDeps);
     const result = await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
       creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget, roleId: 'worker',
-    } }, { ...agentContext, agentStartContext: { ...agentContext.agentStartContext, roles: {
+    } }, { ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }), agentStartContext: { ...agentContext.agentStartContext, roles: {
       worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
         engine: { agentTargetKey: 'agent:role.agent/worker', modelId: 'role-model' },
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
@@ -357,19 +729,73 @@ describe('managed Machine Action executor', () => {
     });
   });
 
+  it('projects the source admission stamp from a reviewed Agent-start acquire before signing', async () => {
+    const executor = createActionExecutor({ managedMachineAction: vi.fn() } as unknown as ActionExecutorDeps);
+    const prepared = await executor.prepare('machines.managed.acquire', { ...acquireInput, agentStart: {
+      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget, roleId: 'worker',
+    } }, { ...agentContext, actionCaller: agentContext.agentStartContext.caller, agentStartContext: { ...agentContext.agentStartContext, roles: {
+      worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
+        engine: { agentTargetKey: 'agent:role.agent/worker', modelId: 'role-model' },
+        runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
+    } }, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }) },
+    { reviewOnly: true });
+    expect(prepared).toMatchObject({ kind: 'ready', operation: {
+      agentStartAdmission: { workDepth: 1, workspaceWrites: 'deny' },
+      normalizedInput: { agentStart: { agentTarget: { kind: 'agent', identity: { pluginId: 'role.agent', localId: 'worker' } } } },
+    } });
+  });
+
+  it('consumes the signed Session-origin admission stamp without a second Agent-start admission', async () => {
+    const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
+    const input = { ...acquireInput, agentStart: { creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget } };
+    const signedRoot = (originCaller: typeof caller | Readonly<{ kind: 'session'; sessionId: string; starterDepth: number; turnDepth: number }>) => {
+      const target = { kind: 'machine', machineId: 'controller' } as const;
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'member-acquire', target, input });
+      const sessionActionOrigin = { v: 1, caller: originCaller, sourceTurnId: 'turn', requestId: 'member-acquire',
+        callerPermissionMode: 'yolo', agentStartAdmission: { workDepth: 2, workspaceWrites: 'deny' } } as const;
+      return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-member-root', binding: {
+        serverIdentityId: 'home', accountId: 'member', authentication: { kind: 'account', tokenEpoch: 0 },
+        sessionActionOrigin, custodianAccountId: 'owner',
+        sessionActionSource: { machineId: 'source', installationId: 'source-installation' },
+        accountEncryptionMode: 'plain', actionId: 'machines.managed.acquire', requestId: envelope.requestId,
+        machineId: 'controller', installationId: 'installation', target, admittedMachineRole: 'use', managedAcquireDelegation: true,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+    };
+    // The controller holds no requester policy: any second admission refuses here.
+    const controllerContext = { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'yolo',
+      causalPermissionAuthority: agentContext.causalPermissionAuthority, defaultSessionId: 'lead', actionCaller: caller,
+      actionRequestId: 'member-acquire', externalActionContinuation: true,
+      sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' } },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }),
+    } as const;
+    const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
+    const executor = createActionExecutor({ managedMachineAction } as unknown as ActionExecutorDeps);
+    expect(await executor.execute('machines.managed.acquire', input, { ...controllerContext,
+      externalActionExecutionAuthorization: signedRoot(caller) })).toMatchObject({ ok: true });
+    expect(managedMachineAction.mock.calls[0]?.[0]).toMatchObject({
+      context: { agentStartWorkDepth: 2, agentStartWorkspaceWrites: 'deny' } });
+    // Another Session's stamp is not this caller's admission.
+    managedMachineAction.mockClear();
+    expect(await executor.execute('machines.managed.acquire', input, { ...controllerContext,
+      externalActionExecutionAuthorization: signedRoot({ ...caller, sessionId: 'other-session' }) })).toMatchObject({ ok: false });
+    expect(managedMachineAction).not.toHaveBeenCalled();
+  });
+
   it('fails closed for unsupported hosts and preserves typed transport refusals', async () => {
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({  } as unknown as ActionExecutorDeps);
     expect(await executor.execute('machines.managed.list', { homeId: 'home' }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
-    const refused = createActionExecutor({ isActionApprovalRequired: () => false,
+    const refused = createActionExecutor({
       managedMachineAction: async () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' }),
     } as unknown as ActionExecutorDeps);
     expect(await refused.execute('machines.managed.get', { homeId: 'home', managedId: 'managed' }, { surface: 'cli' }))
       .toEqual({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
     const unavailable = createActionExecutor({ managedMachineAction: async () => {
-      throw Object.assign(new Error('private diagnostics'), { code: 'controller_unavailable' });
+      throw Object.assign(new Error('Controller unavailable at /repo/workspace'), { code: 'controller_unavailable' });
     } } as unknown as ActionExecutorDeps);
     expect(await unavailable.execute('machines.managed.list', { homeId: 'home' }, { surface: 'cli' }))
-      .toEqual({ ok: false, errorCode: 'controller_unavailable', error: 'controller_unavailable' });
+      .toEqual({ ok: false, errorCode: 'controller_unavailable', error: 'Controller unavailable at /repo/workspace',
+        failureCause: { phase: 'machines.managed.list', errorClass: 'Error', errorCode: 'controller_unavailable', httpStatus: null } });
   });
 });

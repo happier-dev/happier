@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
+import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from "../messages/messageTypes.js";
+import { AgentStateSchema } from '../state/agentState.js';
 import { readSharedMetadataActionConfirmationState } from "./readSharedMetadataPendingRequestFacts.js";
 import {
     collectTranscriptRequestStates,
     deriveLatestPendingRequestObservedAt,
     derivePendingRequestFlags,
     listPendingRequests,
+    projectSessionStatusPendingRequestsV1,
     comparePendingRequestsByAge,
     selectOldestPendingRequest,
     shouldReadTranscriptForPendingRequests,
@@ -20,9 +24,13 @@ function createPendingFacts(overrides: Partial<PendingRequestFacts> = {}): Pendi
     return { sessionId: 'session-1', active: false, agentState: null, actionConfirmations: null, presentationCompletedRequests: null, projected: null, ...overrides };
 }
 
-const localPermissionBridgeCoverageOptions = resolveAgentStateRequestCoverageOptions({ kind: 'localPermissionBridge' });
-const LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE = localPermissionBridgeCoverageOptions.equivalentSources?.[0] ?? '';
-const LOCAL_PERMISSION_BRIDGE_STOPPED_REASON = localPermissionBridgeCoverageOptions.equivalentCompletedReasons?.[0] ?? '';
+const localPermissionBridgeCoverageOptions = {
+    equivalentSources: ['test_local_bridge'],
+    equivalentCompletedStatuses: ['canceled'],
+    equivalentCompletedReasons: ['Test bridge stopped'],
+} satisfies AgentStateRequestCoverageOptions;
+const LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE = localPermissionBridgeCoverageOptions?.equivalentSources?.[0] ?? '';
+const LOCAL_PERMISSION_BRIDGE_STOPPED_REASON = localPermissionBridgeCoverageOptions?.equivalentCompletedReasons?.[0] ?? '';
 
 const SHARED_ACTION_REQUEST = {
     tool: 'Happier Action confirmation' as const,
@@ -47,7 +55,201 @@ const SHARED_ACTION_REQUEST = {
     },
 };
 
+describe('public status pending request projection', () => {
+    it('retains server question attention without a held ledger only while running and unarchived', () => {
+        const facts = createPendingFacts({ active: true, agentState: null,
+            projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });
+        expect(derivePendingRequestFlags(facts, []).hasPendingUserActionRequests).toBe(true);
+        expect(derivePendingRequestFlags({ ...facts, archivedAt: 300 }, []).hasPendingUserActionRequests).toBe(false);
+        expect(derivePendingRequestFlags({ ...facts, active: false }, []).hasPendingUserActionRequests).toBe(false);
+        expect(listPendingRequests(facts, [])).toEqual([]);
+    });
+
+    // SEC-COORD-OPUS-1126H: continue/lasting questions outlive successful or failed raising Turns.
+    it.each([
+        { mode: 'continue', lasting: false, status: 'completed' },
+        { mode: 'continue', lasting: false, status: 'failed' },
+        { mode: 'continue', lasting: true, status: 'completed' },
+        { mode: 'continue', lasting: true, status: 'failed' },
+        { mode: 'wait', lasting: true, status: 'completed' },
+        { mode: 'wait', lasting: true, status: 'failed' },
+        { mode: 'continue', lasting: true, status: 'cancelled' },
+    ] as const)('projects $mode lasting=$lasting after $status, including Unarchive', ({ mode, lasting, status }) => {
+        for (const active of [true, false]) {
+            const facts = createPendingFacts({ active, archivedAt: null, latestTurnId: 'raising-turn', latestTurnStatus: status,
+                agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',
+                    source: 'session.needs_you.raise', turnId: 'raising-turn', createdAt: 100, arguments: {},
+                    questionV1: { mode, lasting, type: 'decision', ...(mode === 'continue' ? { assumption: 'assume yes' } : {}) },
+                } } } });
+            const expected = status === 'cancelled' ? [] : ['question'];
+            expect(listPendingRequests(facts, []).map(request => request.id)).toEqual(expected);
+            expect(derivePendingRequestFlags(facts, []).hasPendingUserActionRequests).toBe(status !== 'cancelled');
+            expect(listPendingRequests({ ...facts, archivedAt: 300 }, [])).toEqual([]);
+            expect(listPendingRequests({ ...facts, archivedAt: null }, []).map(request => request.id)).toEqual(expected);
+        }
+    });
+
+    it.each([true, false])('closes archived and cancelled-Turn questions across pending projections (active %s)', active => {
+        const facts = createPendingFacts({ active, agentState: { requests: {
+            question: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'older-turn', createdAt: 100, arguments: {} },
+        } }, projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });
+        for (const status of ['waiting', 'in_progress', 'completed', 'cancelled', 'failed'] as const) {
+            const current = { ...facts, archivedAt: null, latestTurnId: 'newer-turn', latestTurnStatus: 'completed' as const,
+                sessionTurns: buildSessionTurnsProjectionV1({ sessionId: facts.sessionId, updatedAt: 200,
+                    turns: [{ turnId: 'older-turn', status, startedAt: 1, updatedAt: 200 }] }) };
+            const open = status !== 'cancelled';
+            expect(listPendingRequests(current, []).map(request => request.id), status).toEqual(open ? ['question'] : []);
+            expect(derivePendingRequestFlags(current, []).hasPendingUserActionRequests, status).toBe(open);
+            expect(deriveLatestPendingRequestObservedAt(current, []), status).toBe(open ? 100 : null);
+            const archived = { ...current, archivedAt: 300 };
+            expect(listPendingRequests(archived, []), status).toEqual([]);
+            expect(derivePendingRequestFlags(archived, []).hasPendingUserActionRequests, status).toBe(false);
+            expect(deriveLatestPendingRequestObservedAt(archived, []), status).toBeNull();
+        }
+    });
+
+    it('hides a lasting question only while archived and requires Agent State membership for transcript questions', () => {
+        const facts = createPendingFacts({ active: true, agentState: { requests: {
+            lasting: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100, arguments: {} },
+        } } });
+        const archived = { ...facts, archivedAt: 300 };
+        expect(listPendingRequests(archived, [])).toEqual([]);
+        expect(listPendingRequests({ ...archived, archivedAt: null }, []).map(request => request.id)).toEqual(['lasting']);
+        const transcript: Message = { id: 'question-message', kind: 'tool-call', localId: null, createdAt: 100,
+            tool: { id: 'transcript-question', name: 'AskUserQuestion', input: {}, state: 'running', createdAt: 100,
+                startedAt: null, completedAt: null, description: null,
+                permission: { id: 'absent-request', status: 'pending', kind: 'user_action' } }, children: [] };
+        expect(listPendingRequests({ ...facts, agentState: { requests: {} } }, [transcript])).toEqual([]);
+        expect(derivePendingRequestFlags({ ...facts, agentState: { requests: {} } }, [transcript]).hasPendingUserActionRequests).toBe(false);
+    });
+
+    it('carries the authorized owner label with a disabled native choice through public status', () => {
+        const nativeChoices = { requirementId: 'owner-label', source: 'native', choices: [
+            { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,
+                response: { approved: true } },
+        ] };
+        const facts = { ...createPendingFacts({ active: true, permissionRelationship: 'sharedApprover',
+            agentState: { requests: { request: { tool: 'Shell', arguments: {}, nativeChoices } } } }),
+            permissionOwnerLabel: 'Ada Lovelace' };
+        expect(projectSessionStatusPendingRequestsV1(listPendingRequests(facts, []))).toEqual([
+            expect.objectContaining({ permissionOwnerLabel: 'Ada Lovelace', nativeChoiceAvailability: [
+                { choiceId: 'remember', allowed: false, reason: 'owner_required' },
+            ] }),
+        ]);
+    });
+    it('exposes fresh native operands without a transcript while preserving offered choices and caller refusals', () => {
+        const nativeChoices = { requirementId: 'requirement', source: 'native-agent', choices: [
+            { id: 'persistent-choice', label: 'Remember for this Machine', decision: 'approved' as const,
+                scope: 'localPersistent' as const, response: { approved: true as const, decision: 'approved' as const } },
+        ] };
+        const nativeChoiceAvailability = [{ choiceId: 'persistent-choice', allowed: false, reason: 'owner_required' as const }];
+        // READY249's pending native request exists before its durable tool-call message.
+        const requestId = 'call_01a1e79eef8876fb9111655565682b8a';
+        const turnId = 'native-turn-3e8d86af-dfdb-47ab-bc1e-1fd12d447097-1';
+        const argumentsValue = { command: 'git status --short --untracked-files=all' };
+        const facts = createPendingFacts({ active: true, permissionRelationship: 'sharedApprover', agentState: {
+            requests: { [requestId]: { tool: 'Bash', kind: 'permission', turnId, createdAt: 1,
+                arguments: argumentsValue, nativeChoices } },
+        } });
+        expect(SessionStatusResultSchema.shape.pendingRequests.parse(projectSessionStatusPendingRequestsV1(listPendingRequests(facts, []))))
+            .toEqual([{ requestId, turnId, kind: 'permission', tool: 'Bash', arguments: argumentsValue,
+                nativeChoices, nativeChoiceAvailability }]);
+        // Older AgentState producers may publish a pending request without operands.
+        expect(projectSessionStatusPendingRequestsV1(listPendingRequests(createPendingFacts({ active: true,
+            agentState: { requests: { legacy: { tool: 'Bash' } } },
+        }), []))).toEqual([{ requestId: 'legacy', kind: 'permission', tool: 'Bash' }]);
+        expect(projectSessionStatusPendingRequestsV1([])).toEqual([]);
+    });
+});
+
 describe('oldest pending request', () => {
+    it.each(['owner', 'sharedApprover'] as const)('preserves host refusals while applying the %s viewer relationship', permissionRelationship => {
+        const request = {
+            id: 'request', tool: 'Shell', kind: 'permission' as const, arguments: {}, createdAt: 1,
+            nativeChoices: { requirementId: 'native', source: 'native', choices: [
+                { id: 'bypass', label: 'Bypass', decision: 'approved' as const, scope: 'session' as const,
+                    response: { approved: true, mode: 'bypassPermissions' as const } },
+                { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,
+                    response: { approved: true } },
+                { id: 'once', label: 'Once', decision: 'approved' as const, scope: 'once' as const,
+                    response: { approved: true } },
+            ] },
+            nativeChoiceAvailability: [
+                { choiceId: 'bypass', allowed: false as const, reason: 'permission_exceeds_ceiling' as const },
+                { choiceId: 'remember', allowed: true as const },
+            ],
+        };
+        const cache: TranscriptRequestStatesCache = { states: new Map([
+            [request.id, { status: 'pending', createdAt: 1, request }],
+        ]) };
+        const facts = createPendingFacts({ active: true, permissionRelationship });
+        expect(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability).toEqual([
+            { choiceId: 'bypass', allowed: false, reason: 'permission_exceeds_ceiling' },
+            permissionRelationship === 'owner' ? { choiceId: 'remember', allowed: true }
+                : { choiceId: 'remember', allowed: false, reason: 'owner_required' },
+            { choiceId: 'once', allowed: true },
+        ]);
+        const agentFacts = { ...facts, agentState: AgentStateSchema.parse({ requests: { request } }) };
+        expect(listPendingRequests(agentFacts, [])[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+        const messages: Message[] = [{ id: 'message', localId: null, kind: 'tool-call', createdAt: 1,
+            tool: { id: 'tool', name: request.tool, input: {}, state: 'running', createdAt: 1,
+                startedAt: null, completedAt: null, description: null,
+                permission: { status: 'pending', ...request } }, children: [] }];
+        expect(listPendingRequests(facts, messages)[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+        expect(listPendingRequests(agentFacts, messages)[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+    });
+
+    it.each([true, false])('uses selected custom coverage for equivalent cancellations without applying it to other agents (active %s)', active => {
+        const requestCoverage = {
+            equivalentSources: ['custom_bridge'],
+            equivalentCompletedStatuses: ['canceled'],
+            equivalentCompletedReasons: ['Custom bridge stopped'],
+        };
+        const request = { tool: 'Shell', kind: 'user_action' as const, arguments: { command: 'pwd' }, createdAt: 10_500, source: 'custom_bridge' };
+        const facts = {
+            ...createPendingFacts({ active, agentState: {
+                requests: { pending: request },
+                completedRequests: { pending: { ...request, createdAt: 1_000, completedAt: 10_000,
+                    status: 'canceled' as const, reason: 'Custom bridge stopped' } },
+            } }),
+            requestCoverage,
+        };
+        expect(listPendingRequests(facts, [])).toEqual([]);
+        expect(deriveLatestPendingRequestObservedAt(facts, [])).toBeNull();
+        expect(listPendingRequests({ ...facts, requestCoverage: undefined }, []).map(request => request.id)).toEqual(['pending']);
+    });
+
+    it('preserves native choice identity and child origin from the stored occurrence', () => {
+        const nativeChoices = {
+            requirementId: 'requirement-2', source: 'native', origin: { sessionId: 'parent', subagentId: 'child', subagentLabel: 'Review the API' },
+            choices: [{ id: 'custom-allow', label: 'Allow this command', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } }],
+        };
+        const pending = listPendingRequests(createPendingFacts({ active: true, agentState: {
+            requests: { request: { tool: 'Shell', arguments: {}, createdAt: 1, nativeChoices } },
+        } }), []);
+        expect(pending[0]?.nativeChoices).toEqual(nativeChoices);
+    });
+
+    it('projects native choice availability from trusted relationship without changing the offer', () => {
+        const nativeChoices = { requirementId: 'native', source: 'native', choices: [
+            { id: 'once', label: 'Once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
+            { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const, response: { approved: true as const } },
+            { id: 'mode', label: 'Mode', decision: 'approved' as const, scope: 'session' as const, response: { approved: true as const, mode: 'acceptEdits' } },
+        ] };
+        const facts = createPendingFacts({ active: true, agentState: { requests: { request: { tool: 'Shell', arguments: {}, nativeChoices } } } });
+        expect(listPendingRequests(facts, [])[0]?.nativeChoiceAvailability).toEqual([
+            { choiceId: 'once', allowed: true },
+            { choiceId: 'remember', allowed: false, reason: 'owner_required' },
+            { choiceId: 'mode', allowed: false, reason: 'owner_required' },
+        ]);
+        expect(listPendingRequests({ ...facts, permissionRelationship: 'owner' }, [])[0]?.nativeChoiceAvailability)
+            .toEqual(nativeChoices.choices.map(choice => ({ choiceId: choice.id, allowed: true })));
+        expect(listPendingRequests(facts, [])[0]?.nativeChoices).toEqual(nativeChoices);
+    });
+
     it('orders questions and permissions by creation time, with unknown last and stable identity ties', () => {
         const requests = listPendingRequests(createPendingFacts({ active: true, agentState: {
             requests: {
@@ -64,10 +266,13 @@ describe('oldest pending request', () => {
 });
 
 describe('shared Action confirmation projection', () => {
-    it('renders an Action-only request without exposing owner AgentState', () => {
+    it.each([true, false])('renders an archived Action-only request independently of question openness (active %s)', active => {
         const session = createPendingFacts({
             sessionId: 'session-action',
-            active: true,
+            active,
+            archivedAt: 300,
+            latestTurnId: 'turn-action',
+            latestTurnStatus: 'cancelled',
             agentState: null,
             actionConfirmations: readSharedMetadataActionConfirmationState({
                 v: 1,
@@ -176,7 +381,7 @@ describe('derivePendingRequestFlags', () => {
         });
     });
 
-    it('uses projected pending counts and timestamps before stale hydrated request details', () => {
+    it('does not manufacture a question from projected counts without Agent State membership', () => {
         const session = createPendingFacts({
             active: true,
             agentState: {
@@ -195,9 +400,9 @@ describe('derivePendingRequestFlags', () => {
 
         expect(derivePendingRequestFlags(session)).toEqual({
             hasPendingPermissionRequests: false,
-            hasPendingUserActionRequests: true,
+            hasPendingUserActionRequests: false,
         });
-        expect(deriveLatestPendingRequestObservedAt(session)).toBe(5_000);
+        expect(deriveLatestPendingRequestObservedAt(session)).toBeNull();
     });
 
     it('keeps a hydrated native permission visible when projected zero counts have no observation or predate it', () => {
@@ -360,6 +565,7 @@ describe('derivePendingRequestFlags', () => {
     it('does not surface a generated local-bridge request covered by a recent canonical cancellation', () => {
         const question = { questions: [{ question: 'How should I proceed?', options: [{ label: 'Continue' }] }] };
         const session = createPendingFacts({
+            requestCoverage: localPermissionBridgeCoverageOptions,
             active: true,
             agentState: {
                 requests: {

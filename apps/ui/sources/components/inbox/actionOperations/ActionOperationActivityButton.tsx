@@ -1,15 +1,15 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
-import Animated from 'react-native-reanimated';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { usePressFeedback } from '@/components/ui/interactions/usePressFeedback';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { AppRailBadge } from '@/components/navigation/shell/appRail/AppRailBadge';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { t } from '@/text';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { classifyActionOperationSection, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -31,9 +31,10 @@ export type ActionOperationActivityButtonViewProps = Readonly<{
     onDismissOperation?: (operation: ActionOperationProjection) => void;
     onMarkVisibleTerminalSeen: () => void;
     onClearRecent?: () => void;
-    tintColor?: string;
     buttonSize?: number;
     iconSize?: number;
+    /** The gap this control's row leaves to its neighbour: its hit area reaches half of it sideways. */
+    interactiveTargetGapPx?: number;
     testID?: string;
 }>;
 
@@ -51,16 +52,16 @@ type ActionOperationActivityButtonChromeProps = Readonly<{
     activeCount: number;
     hasAttention: boolean;
     renderDetails: (placement: ActionOperationActivityPopoverPlacement) => React.ReactNode;
-    tintColor?: string;
+    onOpen: () => void;
     buttonSize?: number;
     iconSize?: number;
+    interactiveTargetGapPx?: number;
     testID?: string;
 }>;
 
 const ActionOperationActivityButtonChrome = React.memo(function ActionOperationActivityButtonChrome(
     props: ActionOperationActivityButtonChromeProps,
 ) {
-    const { theme } = useUnistyles();
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
     const [webAnchorRect, setWebAnchorRect] = React.useState<Readonly<{
@@ -71,23 +72,23 @@ const ActionOperationActivityButtonChrome = React.memo(function ActionOperationA
     }> | null>(null);
     const visible = props.hasAttention || open;
     const handleRequestClose = React.useCallback(() => setOpen(false), []);
-    // Icon-sized mark: the glyph mode pairs the scale with the opacity dip.
-    const feedback = usePressFeedback({ glyph: true });
-
     if (!visible) return null;
+    const label = t('inbox.updates');
 
-    const tintColor = props.tintColor ?? theme.colors.chrome.header.foreground;
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor}>
-            <Pressable
+            <IconButton
                 testID={props.testID ?? 'action-operation-activity-button'}
-                accessibilityRole="button"
-                accessibilityLabel={t('inbox.updates')}
-                accessibilityState={{ expanded: open }}
-                hitSlop={8}
-                onPress={(event) => {
+                variant="plain"
+                size={props.buttonSize}
+                accessibilityLabel={label}
+                tooltip={label}
+                expanded={open}
+                interactiveTargetGapPx={props.interactiveTargetGapPx}
+                onPress={() => {
                     if (!open && Platform.OS === 'web') {
-                        const target = event?.currentTarget as unknown as {
+                        // The anchor wraps the button's own box, so its rect is the button's.
+                        const target = anchorRef.current as unknown as {
                             getBoundingClientRect?: () => Readonly<{
                                 left: number;
                                 top: number;
@@ -105,31 +106,24 @@ const ActionOperationActivityButtonChrome = React.memo(function ActionOperationA
                             });
                         }
                     }
+                    if (!open) props.onOpen();
                     setOpen((current) => !current);
                 }}
-                onPressIn={feedback.onPressIn}
-                onPressOut={feedback.onPressOut}
-                style={[
-                    styles.button,
-                    props.buttonSize != null ? {
-                        width: props.buttonSize,
-                        height: props.buttonSize,
-                        borderRadius: props.buttonSize / 2,
-                    } : null,
-                ]}
-            >
-                <Animated.View style={[styles.glyph, feedback.animatedStyle]}>
-                    <Icon name="pulse" size={props.iconSize ?? ICON_SIZE.md} color={tintColor} />
-                    {/* A glyph on the chrome canvas takes the rail's badge: a neutral count, or an attention dot. */}
-                    {props.activeCount > 0 ? (
-                        <AppRailBadge testID="action-operation-activity-count" glyphSizePx={props.iconSize ?? ICON_SIZE.md}
-                            signal={{ kind: 'count', value: props.activeCount, tone: 'neutral' }} />
-                    ) : (
-                        <AppRailBadge testID="action-operation-activity-attention-dot" glyphSizePx={props.iconSize ?? ICON_SIZE.md}
-                            signal={{ kind: 'dot', tone: 'attention' }} />
-                    )}
-                </Animated.View>
-            </Pressable>
+                icon={(
+                    <View style={styles.glyph}>
+                        {/* The chrome glyph ink: quiet at rest whatever its badge says, up while engaged. */}
+                        <ChromeGlyph name="pulse" size={props.iconSize ?? ICON_SIZE.md} />
+                        {/* A glyph on the chrome canvas takes the rail's badge: a neutral count, or an attention dot. */}
+                        {props.activeCount > 0 ? (
+                            <AppRailBadge testID="action-operation-activity-count" glyphSizePx={props.iconSize ?? ICON_SIZE.md}
+                                signal={{ kind: 'count', value: props.activeCount, tone: 'neutral' }} />
+                        ) : (
+                            <AppRailBadge testID="action-operation-activity-attention-dot" glyphSizePx={props.iconSize ?? ICON_SIZE.md}
+                                signal={{ kind: 'dot', tone: 'attention' }} />
+                        )}
+                    </View>
+                )}
+            />
             {open ? props.renderDetails({
                 anchorRef,
                 anchor: webAnchorRect ? {
@@ -150,16 +144,12 @@ type ActionOperationActivityDetailsViewProps = Pick<
     | 'onOpenOperation'
     | 'onCancelOperation'
     | 'onDismissOperation'
-    | 'onMarkVisibleTerminalSeen'
     | 'onClearRecent'
 > & ActionOperationActivityPopoverPlacement;
 
 const ActionOperationActivityDetailsView = React.memo(function ActionOperationActivityDetailsView(
     props: ActionOperationActivityDetailsViewProps,
 ) {
-    React.useEffect(() => {
-        props.onMarkVisibleTerminalSeen();
-    }, [props.onMarkVisibleTerminalSeen, props.operations]);
     const handleOpenOperation = React.useCallback((operation: ActionOperationProjection) => {
         props.onRequestClose();
         props.onOpenOperation(operation);
@@ -176,6 +166,9 @@ const ActionOperationActivityDetailsView = React.memo(function ActionOperationAc
             anchor={props.anchor}
             boundaryRef={null}
             placement="bottom"
+            // Phones read the ledger as the titled Activity sheet (lab L3 ledgerp); wider screens keep the anchored list.
+            phonePresentation="sheet"
+            accessibilityLabel={t('inbox.updates')}
             edgePadding={{ horizontal: 12, vertical: 12 }}
             portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false, anchorAlign: 'end' }}
             maxWidthCap={420}
@@ -210,8 +203,8 @@ export const ActionOperationActivityButtonView = React.memo(function ActionOpera
 ) {
     const activeCount = props.operations.reduce(
         (count, operation) => count + (
-            (operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running')
-            && operation.observation === 'available'
+            operation.observation === 'available'
+            && classifyActionOperationSection(operation.snapshot, operation.observation, operation.followUpAttention) === 'inProgress'
                 ? 1
                 : 0
         ),
@@ -225,9 +218,10 @@ export const ActionOperationActivityButtonView = React.memo(function ActionOpera
             activeCount={activeCount}
             hasAttention={props.hasAttention}
             renderDetails={renderDetails}
-            tintColor={props.tintColor}
+            onOpen={props.onMarkVisibleTerminalSeen}
             buttonSize={props.buttonSize}
             iconSize={props.iconSize}
+            interactiveTargetGapPx={props.interactiveTargetGapPx}
             testID={props.testID}
         />
     );
@@ -237,9 +231,6 @@ const ActionOperationActivityDetails = React.memo(function ActionOperationActivi
     props: ActionOperationActivityPopoverPlacement & Readonly<{ preferredSessionAddress?: SessionAddress | null }>,
 ) {
     const operations = useAllActionOperations();
-    const markVisibleTerminalSeen = React.useCallback(() => {
-        actionOperationStore.markAllTerminalSeen();
-    }, []);
     const stopOperation = React.useCallback(async (operation: ActionOperationProjection, context?: ActionOperationStopContext) => {
         return await requestAcceptedActionOperationStop(operation, context);
     }, []);
@@ -250,10 +241,9 @@ const ActionOperationActivityDetails = React.memo(function ActionOperationActivi
             preferredSessionAddress={props.preferredSessionAddress}
             onOpenOperation={openActionOperation}
             onCancelOperation={stopOperation}
-            onDismissOperation={(operation) => actionOperationStore.dismissUnavailable(
+            onDismissOperation={(operation) => actionOperationStore.dismissOperation(
                 actionOperationAddress(operation.serverId, operation.snapshot.operationId),
             )}
-            onMarkVisibleTerminalSeen={markVisibleTerminalSeen}
             onClearRecent={actionOperationStore.dismissRecentSucceeded}
         />
     );
@@ -261,12 +251,13 @@ const ActionOperationActivityDetails = React.memo(function ActionOperationActivi
 
 export const ActionOperationActivityButton = React.memo(function ActionOperationActivityButton(props: Readonly<{
     preferredSessionAddress?: SessionAddress | null;
-    tintColor?: string;
     buttonSize?: number;
     iconSize?: number;
+    interactiveTargetGapPx?: number;
     testID?: string;
 }>) {
     const summary = useActionOperationActivitySummary();
+    const markVisibleTerminalSeen = React.useCallback(() => { actionOperationStore.markAllTerminalSeen(); }, []);
     const renderDetails = React.useCallback((placement: ActionOperationActivityPopoverPlacement) => (
         <ActionOperationActivityDetails
             {...placement}
@@ -277,9 +268,10 @@ export const ActionOperationActivityButton = React.memo(function ActionOperation
         <ActionOperationActivityButtonChrome
             {...summary}
             renderDetails={renderDetails}
-            tintColor={props.tintColor}
+            onOpen={markVisibleTerminalSeen}
             buttonSize={props.buttonSize}
             iconSize={props.iconSize}
+            interactiveTargetGapPx={props.interactiveTargetGapPx}
             testID={props.testID}
         />
     );
@@ -289,13 +281,6 @@ const styles = StyleSheet.create((theme) => ({
     anchor: {
         alignItems: 'center',
         justifyContent: 'center',
-    },
-    button: {
-        width: 44,
-        height: 44,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderRadius: 22,
     },
     glyph: {
         position: 'relative',

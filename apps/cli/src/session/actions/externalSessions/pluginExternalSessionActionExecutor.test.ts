@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import axios from 'axios';
 
 import {
   ExternalSessionOperationRecordV1Schema,
@@ -12,10 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
-  fetchAccountEncryptionCurrentness: vi.fn(),
   callMachineRpc: vi.fn(),
 }));
 
@@ -23,9 +24,6 @@ const mocks = vi.hoisted(() => ({
 // admission decisions run through their production owners.
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: mocks.fetchSessionById,
-}));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: mocks.fetchAccountEncryptionCurrentness,
 }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({
   callMachineRpc: mocks.callMachineRpc,
@@ -77,6 +75,7 @@ function sessionRecord(metadata: Record<string, unknown> = {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
@@ -86,7 +85,13 @@ afterEach(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchSessionById.mockResolvedValue(sessionRecord());
-  mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain' });
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    if (new URL(url).pathname !== '/v1/account/encryption/currentness'
+      || config?.headers?.Authorization !== `Bearer ${credentials.token}`) {
+      throw new Error('Unexpected Account currentness HTTP request');
+    }
+    return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+  });
 });
 
 function materializeInput(idempotencyKey: string) {
@@ -266,6 +271,7 @@ describe('plugin External Session action executor', () => {
     });
 
     expect(mocks.fetchSessionById).toHaveBeenCalledWith({
+      reason: 'session-control',
       token: credentials.token,
       sessionId: 'session-1',
       signal,
@@ -302,7 +308,7 @@ describe('plugin External Session action executor', () => {
       input,
       credentials,
       pluginId: 'author.example',
-    }, { activeServerDir, nowMs: () => 25_000 });
+    }, { activeServerDir });
 
     expect(mocks.callMachineRpc).toHaveBeenCalledWith({
       credentials,
@@ -313,7 +319,7 @@ describe('plugin External Session action executor', () => {
   });
 
   it.each(['completed', 'cancelled', 'discarded'] as const)(
-    'returns an unexpired %s terminal receipt through recipient-safe status without machine RPC',
+    'returns a retained %s terminal receipt through recipient-safe status without machine RPC',
     async (status) => {
       const activeServerDir = await createOperationRoot();
       const receipt = await seedTerminalReceipt({ activeServerDir, status });
@@ -323,7 +329,7 @@ describe('plugin External Session action executor', () => {
         input: receipt.reference,
         credentials,
         pluginId: 'author.example',
-      }, { activeServerDir, nowMs: () => receipt.expiresAtMs - 1 });
+      }, { activeServerDir });
 
       expect(result).toEqual({
         ok: true,
@@ -343,6 +349,7 @@ describe('plugin External Session action executor', () => {
       ]);
       expect(receipt.presentation.status).toBe(status);
       expect(mocks.fetchSessionById).toHaveBeenCalledWith({
+        reason: 'session-control',
         token: credentials.token,
         sessionId: receipt.reference.sessionId,
       });
@@ -363,7 +370,7 @@ describe('plugin External Session action executor', () => {
       input: { sessionId: 'session-1', operationId, revision: 6 },
       credentials,
       pluginId: 'author.example',
-    }, { activeServerDir, nowMs: () => 25_000 });
+    }, { activeServerDir });
 
     expect(result).toEqual({
       ok: false,
@@ -389,7 +396,7 @@ describe('plugin External Session action executor', () => {
       input: { sessionId: 'session-1', operationId: 'operation-other', revision: 6 },
       expectedCode: 'operation_not_found',
     },
-  ])('does not disclose or alias an unexpired receipt for $name input', async ({
+  ])('does not disclose or alias a retained receipt for $name input', async ({
     input,
     expectedCode,
   }) => {
@@ -401,7 +408,7 @@ describe('plugin External Session action executor', () => {
       input,
       credentials,
       pluginId: 'author.example',
-    }, { activeServerDir, nowMs: () => receipt.expiresAtMs - 1 });
+    }, { activeServerDir });
 
     expect(result).toMatchObject({
       ok: true,
@@ -410,24 +417,28 @@ describe('plugin External Session action executor', () => {
     expect(mocks.callMachineRpc).not.toHaveBeenCalled();
   });
 
-  it('treats expired and missing receipt references as unavailable without machine RPC', async () => {
+  it('retains old terminal outcomes while a missing reference stays unavailable without machine RPC', async () => {
     const activeServerDir = await createOperationRoot();
     const receipt = await seedTerminalReceipt({ activeServerDir });
 
-    for (const [input, nowMs] of [
-      [receipt.reference, receipt.expiresAtMs],
-      [{ ...receipt.reference, operationId: 'operation-missing' }, receipt.expiresAtMs - 1],
-    ] as const) {
-      await expect(executePluginExternalSessionAction({
+    await expect(executePluginExternalSessionAction({
+      actionId: 'sessions.external.operation.status.get',
+      input: receipt.reference,
+      credentials,
+      pluginId: 'author.example',
+    }, { activeServerDir })).resolves.toMatchObject({
+      ok: true,
+      result: { ok: true, operation: receipt.reference, presentation: receipt.presentation },
+    });
+    await expect(executePluginExternalSessionAction({
         actionId: 'sessions.external.operation.status.get',
-        input,
+        input: { ...receipt.reference, operationId: 'operation-missing' },
         credentials,
         pluginId: 'author.example',
-      }, { activeServerDir, nowMs: () => nowMs })).resolves.toMatchObject({
+      }, { activeServerDir })).resolves.toMatchObject({
         ok: true,
         result: { ok: false, error: { code: 'operation_not_found' } },
       });
-    }
     expect(mocks.callMachineRpc).not.toHaveBeenCalled();
   });
 
@@ -446,7 +457,7 @@ describe('plugin External Session action executor', () => {
       input: { sessionId: 'session-1', operationId, revision: 6 },
       credentials,
       pluginId: 'author.example',
-    }, { activeServerDir, nowMs: () => 25_000 });
+    }, { activeServerDir });
 
     expect(result).toMatchObject({
       ok: true,
@@ -617,7 +628,7 @@ describe('plugin External Session action executor', () => {
       input: materializeInput('same-key'),
       credentials,
       pluginId: 'author.example',
-    }, { materializeStart, activeServerDir, nowMs: () => receipt.expiresAtMs - 1 });
+    }, { materializeStart, activeServerDir });
     const first = await run();
     const second = await run();
 

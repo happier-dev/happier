@@ -1,8 +1,11 @@
-import { spawn } from 'node:child_process';
+import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from './identity_daemon_reload.mjs';
+import { spawnChildWithLauncherLifeline } from '../utils/execution_host/foreground_child.mjs';
 import { open } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { buildConfigureServerLinks } from '@happier-dev/cli-common/links';
+import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 
 import { checkDaemonStatePingAware } from '../daemon.mjs';
 import { findExistingStackCredentialPath } from '../utils/auth/credentials_paths.mjs';
@@ -14,9 +17,12 @@ import {
 import { ensureDir } from '../utils/fs/ops.mjs';
 import { readLastLines } from '../utils/fs/tail.mjs';
 import { isTcpPortFree, pickNextFreeTcpPort } from '../utils/net/ports.mjs';
+import { readStackPortAllocations, selectStackServicePort } from '../utils/stack/runtime_ports.mjs';
+export { selectStackServicePort as allocateFreshEphemeralServerPort } from '../utils/stack/runtime_ports.mjs';
 import { getComponentDir, getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { resolveLocalhostHost } from '../utils/paths/localhost_host.mjs';
-import { killProcessTree, run, runCaptureResult } from '../utils/proc/proc.mjs';
+import { killProcessTree, redactFailureDiagnostic, run, runCaptureResult } from '../utils/proc/proc.mjs';
+import { createWorkspaceBuildWaitNotifier } from '../utils/proc/workspaceBuildWaitNotifier.mjs';
 import {
   DEFAULT_CLI_DIST_BUILD_LOCK_TIMEOUT_MS,
   observeCliDistBuildLock,
@@ -24,7 +30,7 @@ import {
 } from '../utils/proc/cliDistBuildLock.mjs';
 import { coercePort } from '../utils/server/port.mjs';
 import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
-import { waitForHappierHealthOk } from '../utils/server/server.mjs';
+import { getServerComponentName, waitForServerReady } from '../utils/server/server.mjs';
 import { resolveStackOwnedListenPid } from '../utils/server/listener_ownership.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { resolveDevServerConnection } from '../utils/dev/resolveDevServerConnection.mjs';
@@ -33,31 +39,66 @@ import { pruneStackRunnerLogs } from '../utils/stack/runner_log_retention.mjs';
 import { resolveVerifiedStackServerEndpoint, resolveVerifiedStackUiEndpoint } from '../utils/stack/verified_endpoints.mjs';
 import { resolveExpoTailscaleEnabled } from '../utils/dev/expo_dev_tailscale.mjs';
 import {
-  deleteStackRuntimeStateIfOwnedBy,
+  finalizeStackRuntimeOwnerShutdown,
   getStackRuntimeProcessInstanceFingerprint,
   getStackRuntimeProcessEntries,
   getStackRuntimeStatePath,
   isPidAlive,
   isStackRuntimeProcessTrusted,
   readStackRuntimeStateFile,
+  waitForStackRuntimeDependencies,
   withStackRuntimeStartClaim,
 } from '../utils/stack/runtime_state.mjs';
 import { normalizeStackRuntimeOwnerStartedAt } from '../utils/stack/runtime_owner_incarnation.mjs';
 import { listAllStackNames } from '../utils/stack/stacks.mjs';
-import { completeInterruptedStackStopBeforeStart, stopStackWithEnv } from '../utils/stack/stop.mjs';
+import { completeInterruptedStackStopBeforeStart, createStackRuntimeCleanupIncompleteError, retireStackQaBrowsersAfterStop, stopStackWithEnv } from '../utils/stack/stop.mjs';
 import { openUrlInBrowser } from '../utils/ui/browser.mjs';
 
 import { collectReservedStackPorts, getDefaultPortStart } from './port_reservation.mjs';
 import { withStackEnv } from './stack_environment.mjs';
+import { readBackgroundServicePublication } from './background_server_publication.mjs';
+import { spawnBackgroundStackRunner } from './background_runner.mjs';
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
-import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
+import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
+import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
+import { restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveControlledRuntimePlacement, resolveDevTargetServicePlans } from '../utils/dev_targets/service_placement.mjs';
 import { ensureDevTargetSyncProject, flushDevTargetSync, runDevTargetControlProcess } from '../utils/dev_targets/sync_project.mjs';
+import { repairRecoverableDevTargetSyncConflicts } from '../utils/dev_targets/sync_service.mjs';
 
 const DEFAULT_BACKGROUND_READY_TIMEOUT_MS = 600_000;
+
+/** The start's readiness budget: how long a started Stack may take to answer once preparation settled.
+ * `--verify` runs its post-start probes inside the same budget. */
+export function resolveBackgroundReadyTimeoutMs(env = process.env) {
+  const configured = Number(String(env.HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS ?? '').trim());
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_BACKGROUND_READY_TIMEOUT_MS;
+}
+
+
+async function readBackgroundRunnerFailure(error, { logPath, sourceSnapshot, env }) {
+  // Keep the original outcome on its own line before attaching a runner tail.
+  console.error(`[stack] readiness failed${error?.code ? ` reason=${error.code}` : ''}${error?.phase ? ` phase=${error.phase}` : ''}`);
+  console.error(`[stack] readiness error: ${
+    redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env)
+  }`);
+  try {
+    const tail = await readLastLines(logPath, 160);
+    // Background runners write their canonical terminal marker to their log.
+    // Restore its typed result so the existing CLI emitter can carry it over
+    // stdout without letting an obsolete controller retry or retire a successor.
+    if (sourceSnapshot && tail?.split(/\r?\n/).includes(SOURCE_START_SUPERSEDED_MARKER)) return supersededError();
+    if (tail && error instanceof Error) error.message = `${error.message}\n\n[stack] last runner log lines:\n${tail}`;
+  } catch {
+    // Diagnostic I/O must not replace the runner's original failure.
+  }
+  return error;
+}
 
 function createStackReadinessPendingError(message) {
   const error = new Error(message);
@@ -86,24 +127,30 @@ function shouldAwaitRequestedDaemonForBackgroundStart({
   args = [],
   env = {},
   internalServerUrl = '',
-  runtimeBackedStart = false,
+  runtimeState = null,
+  serverReadiness = null,
 } = {}) {
   if (scriptPath !== 'run.mjs' && scriptPath !== 'dev.mjs') return false;
   if (!resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') })) return false;
-  if (isAuthFlowEnabled(env)) return false;
-  if (!runtimeBackedStart) return true;
-
+  // A separate native host must publish its connection before login can use
+  // it. Its sign-in requirement settles readiness without a running daemon.
+  if (resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon').target) return true;
+  if (serverReadiness?.status === 'sign-in-required' || isAuthFlowEnabled(env)) return false;
   const stackBaseDir = resolveStackEnvPath(stackName, env).baseDir;
   const cliHomeDir = getCliHomeDirFromEnvOrDefault({ stackBaseDir, env });
   return daemonStartGate({ env, cliHomeDir, serverUrl: internalServerUrl }).ok;
 }
 
-async function waitForCanonicalServerHealth(baseUrl, options = {}) {
-  const ready = await waitForHappierHealthOk(baseUrl, options);
-  if (!ready) {
-    throw createStackReadinessPendingError(
-      `Timed out waiting for Happier server health at ${baseUrl}`,
-    );
+async function waitForCanonicalServerReadiness(baseUrl, options = {}) {
+  try {
+    return await waitForServerReady(baseUrl, options);
+  } catch (error) {
+    // Preserve the background launcher's existing pending result for an
+    // exhausted readiness budget; identity refusals stay terminal.
+    if (error?.message === `Timed out waiting for server at ${baseUrl}`) {
+      throw createStackReadinessPendingError(error.message);
+    }
+    throw error;
   }
 }
 
@@ -121,59 +168,58 @@ export async function waitForBackgroundStackReadiness({
   args = [],
   env,
   runtimeStatePath,
+  expectedRuntimeState = null,
   internalServerUrl,
-  runtimeBackedStart = false,
   expectedDaemonDistClosureFingerprint = null,
   sourceDaemonLaunchAttempt = null,
   timeoutMs = DEFAULT_BACKGROUND_READY_TIMEOUT_MS,
-  preparationTimeoutMs = DEFAULT_CLI_DIST_BUILD_LOCK_TIMEOUT_MS,
   checkDaemonStateImpl = checkDaemonStatePingAware,
   isRunnerAlive = null,
-  waitForServerReadyImpl = waitForCanonicalServerHealth,
+  waitForServerReadyImpl = waitForCanonicalServerReadiness,
   isDaemonPreparationActiveImpl = isSourceDaemonPreparationActive,
 } = {}) {
   const readyTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
     ? Number(timeoutMs)
     : DEFAULT_BACKGROUND_READY_TIMEOUT_MS;
-  const daemonPreparationTimeoutMs =
-    Number.isFinite(Number(preparationTimeoutMs)) && Number(preparationTimeoutMs) > 0
-      ? Number(preparationTimeoutMs)
-      : DEFAULT_CLI_DIST_BUILD_LOCK_TIMEOUT_MS;
   const readinessServerUrl = resolveBackgroundReadinessServerUrl({
     scriptPath,
     args,
     env,
     localServerUrl: internalServerUrl,
   });
-  await waitForServerReadyImpl(readinessServerUrl, {
-    timeoutMs: readyTimeoutMs,
-    intervalMs: 300,
-  });
-
-  if (!shouldAwaitRequestedDaemonForBackgroundStart({
-    stackName,
-    scriptPath,
-    args,
-    env,
-    internalServerUrl: readinessServerUrl,
-    runtimeBackedStart,
-  })) return;
-
-  // Server startup, source CLI preparation, and daemon publication are sequential, independently
-  // bounded phases. The build lock can appear after the first daemon observation or hand off
-  // between valid owners, so suspend publication while the finite preparation window is active.
-  let daemonReadyStartedAt = Date.now();
-  let preparationOverallStartedAt = null;
-  let preparationOwnerStartedAt = null;
-  let preparationOwnerId = null;
-  let preparationObserved = false;
-  let preparationCompleted = false;
+  const serverReadyDeadline = Date.now() + readyTimeoutMs;
   const stackBaseDir = resolveStackEnvPath(stackName, env).baseDir;
   const cliHomeDir = getCliHomeDirFromEnvOrDefault({ stackBaseDir, env });
+  const serverConnection = scriptPath === 'dev.mjs' || scriptPath === 'run.mjs'
+    ? resolveDevServerConnection({ ...parseArgs(args), env, resolvedLocalUrls: {
+      internalServerUrl: readinessServerUrl, publicServerUrl: readinessServerUrl,
+      defaultPublicUrl: readinessServerUrl,
+    } })
+    : { startServer: true };
+  let serverPublished = !expectedRuntimeState || !serverConnection.startServer;
+  let serverReadiness;
+  let awaitDaemon = false;
+  if (serverPublished) {
+    serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
+      timeoutMs: readyTimeoutMs, intervalMs: 300, env, cliHomeDir,
+    });
+    awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
+      stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl,
+      serverReadiness,
+    });
+    if (!awaitDaemon) return serverReadiness;
+  }
+
+  // Build admission owns preparation's lifetime. Only begin the daemon
+  // publication window after preparation settles; its lock acquisition
+  // timeout is not a deadline for an admitted build.
+  let daemonReadyStartedAt = Date.now();
+  let preparationObserved = false;
+  let preparationCompleted = false;
   const expectedFingerprint = String(expectedDaemonDistClosureFingerprint ?? '').trim().toLowerCase();
   const observesSourcePreparation = !expectedFingerprint;
   // Runtime-backed launches bring an immutable expected fingerprint. Source launches instead
-  // correlate the authenticated daemon fingerprint/process incarnation with this runner's
+  // correlate the authenticated daemon process incarnation with this runner's
   // runtime publication, and a true restart must retire the captured incumbent incarnation.
   const sourceLaunchAdmission =
     observesSourcePreparation && sourceDaemonLaunchAttempt && typeof sourceDaemonLaunchAttempt === 'object'
@@ -196,42 +242,50 @@ export async function waitForBackgroundStackReadiness({
   let lastObservation = null;
   while (true) {
     if (typeof isRunnerAlive === 'function' && !isRunnerAlive()) {
-      throw new Error(`[stack] ${stackName}: runner exited before requested daemon readiness was published.`);
+      throw new Error(`[stack] ${stackName}: runner exited before ${serverPublished ? 'requested daemon readiness' : 'server ownership'} was published.`);
     }
 
     const now = Date.now();
     let runtimeState = await readStackRuntimeStateFile(runtimeStatePath);
+    if (!serverPublished) {
+      // The native supervisor owns remote authentication and loaded identity.
+      // Consume that publication instead of probing with the controller's home.
+      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState);
+      if (publication.status === 'failed') throw publication.error;
+      if (publication.status === 'pending') {
+        const remainingMs = observesSourcePreparation
+          && resolveRuntimeRemoteServiceObservation(runtimeState, 'server').status === 'starting'
+          ? readyTimeoutMs : serverReadyDeadline - Date.now();
+        if (remainingMs <= 0) throw createStackReadinessPendingError(
+          `[stack] ${stackName}: owned-server readiness publication is still pending.`,
+        );
+        await delay(Math.min(250, remainingMs));
+        continue;
+      }
+      serverPublished = true;
+      if (!publication.remote) serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
+        timeoutMs: Math.max(1, serverReadyDeadline - Date.now()), intervalMs: 300, env, cliHomeDir,
+      });
+      awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
+        stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl, runtimeState,
+        serverReadiness,
+      });
+      if (!awaitDaemon) return serverReadiness;
+      daemonReadyStartedAt = Date.now();
+    }
     const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
     const preparationObservation =
       observesSourcePreparation
-      && !remoteDaemon.target
       && !preparationCompleted
-      && await isDaemonPreparationActiveImpl({ env });
+      && (remoteDaemon.target
+        ? remoteDaemon.status === 'starting'
+        : await isDaemonPreparationActiveImpl({ env }));
     const preparationActive = typeof preparationObservation === 'object'
       ? preparationObservation?.active === true
       : preparationObservation === true;
-    const observedPreparationOwnerId = typeof preparationObservation === 'object'
-      ? String(preparationObservation?.ownerId ?? '').trim() || null
-      : null;
     if (preparationActive) {
       preparationObserved = true;
-      preparationOverallStartedAt ??= now;
-      if (preparationOwnerStartedAt === null || observedPreparationOwnerId !== preparationOwnerId) {
-        preparationOwnerStartedAt = now;
-        preparationOwnerId = observedPreparationOwnerId;
-      }
-      const ownerExpired = now - preparationOwnerStartedAt >= daemonPreparationTimeoutMs;
-      // The canonical lock timeout bounds acquisition, not the acquired build callback. Permit
-      // an observed incumbent plus the startup's successor build, while retaining one finite
-      // acquisition-plus-build ceiling even if unrelated owners continue handing off the lock.
-      const overallExpired =
-        now - preparationOverallStartedAt >= daemonPreparationTimeoutMs * 2;
-      if (ownerExpired || overallExpired) {
-        throw createStackReadinessPendingError(
-          `[stack] ${stackName}: CLI preparation did not complete before timeout ` +
-            `(${JSON.stringify(lastObservation)}).`,
-        );
-      }
+      daemonReadyStartedAt = now;
     } else if (preparationObserved && !preparationCompleted) {
       preparationCompleted = true;
       daemonReadyStartedAt = now;
@@ -241,14 +295,14 @@ export async function waitForBackgroundStackReadiness({
 
     const remainingMs = Math.max(
       100,
-      preparationActive
-        ? Math.min(
-          daemonPreparationTimeoutMs - (now - preparationOwnerStartedAt),
-          daemonPreparationTimeoutMs * 2 - (now - preparationOverallStartedAt),
-        )
-        : readyTimeoutMs - (now - daemonReadyStartedAt),
+      readyTimeoutMs - (now - daemonReadyStartedAt),
     );
     if (remoteDaemon.target) {
+      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState, 'daemon');
+      if (publication.status === 'failed') throw publication.error;
+      if (publication.status === 'published' && publication.readiness === 'sign-in-required') {
+        return { status: publication.readiness };
+      }
       const target = runtimeState.remoteTargets?.[remoteDaemon.target];
       const identity = runtimeState.sourceRuntimeIdentities?.daemon;
       const remoteIdentity = target?.sourceRuntimeIdentities?.daemon;
@@ -299,8 +353,8 @@ export async function waitForBackgroundStackReadiness({
         !observedProcessInstanceFingerprint
         || observedProcessInstanceFingerprint === runtimeDaemonProcessInstanceFingerprint
       )
-      && Boolean(observedFingerprint)
-      && runtimeDaemonDistClosureFingerprint === observedFingerprint
+      // Source daemons authenticate their new owned process incarnation.
+      // An explicitly expected immutable build is checked separately below.
       && !incumbentStillObserved
     );
     lastObservation = {
@@ -321,6 +375,9 @@ export async function waitForBackgroundStackReadiness({
       && runtimeDaemonPid === daemonPid
       && (!expectedFingerprint || observedFingerprint === expectedFingerprint)
       && sourceLaunchAuthenticated
+      && (runtimeState?.runtimeMode !== 'source-snapshot' || Boolean(
+        runtimeState.sourceRuntimeIdentities?.daemon?.selected
+        && runtimeState.sourceRuntimeIdentities.daemon.loaded === runtimeState.sourceRuntimeIdentities.daemon.selected))
     ) {
       return;
     }
@@ -377,33 +434,6 @@ export function shouldReuseRuntimePortsOnRestart({ wantsRestart = false, runtime
   return Boolean(wantsRestart && (wasRunning || hasRecordedRuntimePortsForRestart(runtimeState)));
 }
 
-// A runtime-state port belongs to the previous lifecycle. A distinct non-restart launch must
-// select anew rather than treating that record as a pin. The second check closes the normal
-// bind-probe race without ever claiming or terminating a foreign listener.
-export async function allocateFreshEphemeralServerPort({
-  startPort,
-  staleRuntimeServerPort = null,
-  reservedPorts = new Set(),
-  isTcpPortFreeImpl = isTcpPortFree,
-  pickNextFreeTcpPortImpl = pickNextFreeTcpPort,
-} = {}) {
-  const stalePort = coercePort(staleRuntimeServerPort);
-  if (stalePort) reservedPorts.add(stalePort);
-
-  let selectedPort = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    selectedPort = await pickNextFreeTcpPortImpl(startPort, { reservedPorts });
-    // eslint-disable-next-line no-await-in-loop
-    if (await isTcpPortFreeImpl(selectedPort)) return selectedPort;
-    reservedPorts.add(selectedPort);
-  }
-
-  throw new Error(
-    `[stack] unable to allocate a free server port after a bounded retry (last candidate ${selectedPort ?? 'unknown'})`,
-  );
-}
-
 export function resolveRequestedStackServeUi({ args = [], env = {} } = {}) {
   return !args.includes('--no-ui') && String(env.HAPPIER_STACK_SERVE_UI ?? '1').trim() !== '0';
 }
@@ -414,7 +444,7 @@ function resolveBackgroundReadinessServerUrl({
   env = {},
   localServerUrl,
 } = {}) {
-  if (scriptPath !== 'dev.mjs') return localServerUrl;
+  if (scriptPath !== 'dev.mjs' && scriptPath !== 'run.mjs') return localServerUrl;
   const { flags, kv } = parseArgs(args);
   return resolveDevServerConnection({
     flags,
@@ -434,6 +464,7 @@ export function createOuterStackRuntimeStartPublication({
   ephemeral,
   ownerPid,
   ports,
+  portAllocations,
   runtimeSnapshotId,
   args = [],
   env = {},
@@ -445,6 +476,7 @@ export function createOuterStackRuntimeStartPublication({
     ephemeral: Boolean(ephemeral),
     ownerPid,
     ports,
+    ...(portAllocations ? { portAllocations } : {}),
     runtimeSnapshotId,
     serveUi: resolveRequestedStackServeUi({ args, env }),
     // Recovery must carry the prior execution evidence through this outer
@@ -463,7 +495,7 @@ export async function terminateSpawnedRunnerForBootFailure(
     expectedRuntimeState = null,
     preserveRuntimeState = false,
     killProcessTreeImpl = killProcessTree,
-    deleteStackRuntimeStateIfOwnedByImpl = deleteStackRuntimeStateIfOwnedBy,
+    finalizeStackRuntimeOwnerShutdownImpl = finalizeStackRuntimeOwnerShutdown,
   } = {},
 ) {
   const termination = await killProcessTreeImpl(child, 'SIGTERM');
@@ -474,7 +506,7 @@ export async function terminateSpawnedRunnerForBootFailure(
     && child?.pid
     && Number(expectedRuntimeState?.ownerPid) === Number(child.pid)
   ) {
-    await deleteStackRuntimeStateIfOwnedByImpl(runtimeStatePath, expectedRuntimeState);
+    await finalizeStackRuntimeOwnerShutdownImpl(runtimeStatePath, expectedRuntimeState);
   }
   return termination;
 }
@@ -638,18 +670,38 @@ export async function cleanupFailedRestartAttempt({
   return { cleaned: false, reason: stopResult?.finalization?.reason ?? 'cleanup_incomplete' };
 }
 
+// Hold the producer's publication lease through retirement so admitting a
+// build cannot race the restart. Release it before the replacement starts.
+async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env, signal }, stop) {
+  const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
+    createRepoIdentityIfMissing: false });
+  if (authority.producerStackName !== stackName) return await stop();
+  const { sourceRuntimeProducerBuildLockPath } = await import('../build/build_source_runtime.mjs');
+  return await withWorkspaceBundleLock(stop, {
+    lockPath: sourceRuntimeProducerBuildLockPath(baseDir),
+    env,
+    signal,
+    // The lock owner's ordinary wait keeps its priority through publication contention.
+    timeoutMs: null,
+    staleAfterMs: Infinity,
+    onWait: createWorkspaceBuildWaitNotifier({ env, label: 'restart source-bundle producer', kind: 'lock' }),
+  });
+}
+
 export async function stopObservedStackForRestart({
   rootDir,
   stackName,
   baseDir,
   env,
   incumbentRuntimeState = null,
+  scriptPath,
   json = false,
   preserveDaemon = true,
+  preparationSignal,
 } = {}) {
-  const expectedOwnerPid = Number(incumbentRuntimeState?.ownerPid);
+  const expectedOwnerPid = incumbentRuntimeState?.ownerPid == null ? null : Number(incumbentRuntimeState.ownerPid);
   const expectedOwnerStartedAt = normalizeStackRuntimeOwnerStartedAt(incumbentRuntimeState?.startedAt);
-  if (!Number.isFinite(expectedOwnerPid) || expectedOwnerPid <= 1 || !expectedOwnerStartedAt) {
+  if ((expectedOwnerPid !== null && (!Number.isFinite(expectedOwnerPid) || expectedOwnerPid <= 1)) || !expectedOwnerStartedAt) {
     return {
       stopAuthorization: {
         authorized: false,
@@ -658,7 +710,7 @@ export async function stopObservedStackForRestart({
     };
   }
 
-  return await stopStackWithEnv({
+  const input = {
     rootDir,
     stackName,
     baseDir,
@@ -670,7 +722,35 @@ export async function stopObservedStackForRestart({
     preserveDaemon,
     expectedOwnerPid,
     expectedOwnerStartedAt,
-  });
+    // The restart owner retires browsers after it launched the replacement.
+    deferBrowserCleanup: true,
+  };
+  // Restart depends on terminal cleanup, not the standalone Stop command's
+  // lock-acquisition deadline. Reuse the executor's file-change completion signal.
+  const dependencies = { cleanupExecutorLockOptions: { timeoutMs: Number.POSITIVE_INFINITY } };
+  const stop = async () => {
+    preparationSignal?.throwIfAborted();
+    const stopped = await stopStackWithEnv(input, dependencies);
+    if (stopped.stopAuthorization?.authorized === true && stopped.finalization?.finalized !== true) {
+      const reusePreparedSource = env?.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
+      // A confirmed cleanup failure is not a late lifecycle projection. Retain
+      // incumbent custody and prepared source; only an explicit recovery retries it.
+      if (['session_cleanup_incomplete', 'remote_cleanup_incomplete', 'browser_cleanup_incomplete'].includes(stopped.finalization?.reason)) {
+        throw createStackRuntimeCleanupIncompleteError(stopped, { stackName, restart: reusePreparedSource });
+      }
+      // Shutdown projections can advance after Stop captures its snapshot. Continue
+      // that same incarnation; a successor's stop marker must remain fenced.
+      try {
+        const completion = await completeInterruptedStackStopBeforeStart(input, dependencies);
+        if (completion.finalization) return completion;
+      } catch (error) {
+        if (error?.code !== 'ESTACKRUNTIMECLEANUPINCOMPLETE') throw error;
+        throw createStackRuntimeCleanupIncompleteError(error.actions, { stackName, restart: reusePreparedSource });
+      }
+    }
+    return stopped;
+  };
+  return scriptPath === 'dev.mjs' ? await withDevRestartProducerLease({ ...input, signal: preparationSignal }, stop) : await stop();
 }
 
 export function shouldPreserveDaemonForRestart({
@@ -706,22 +786,50 @@ async function assertOccupiedRecoveryAuxiliaryPortOwnedByStack({
   );
 }
 
-async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode },
+async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode, prepareLocalServer },
   { runCaptureResult: capture, runProcess }) {
-  if (args.includes('--no-dev-targets')) return;
+  const targetsEnabled = !args.includes('--no-dev-targets');
   const sourceDir = getRepoDir(rootDir, env);
+  const flushRequiredTargets = async (targets, requiredTargets) => {
+    if (!requiredTargets.length) return;
+    const sync = await ensureDevTargetSyncProject({ stackBaseDir: baseDir, sourceDir,
+      targets, requiredTargets, ownerId: process.pid,
+      allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
+    for (const target of requiredTargets) {
+      if (scriptPath === 'run.mjs' && runtimeMode?.mode === 'source-snapshot'
+        && sync.unhealthyTargets.get(target.name) === 'unhealthy') {
+        const recovery = await repairRecoverableDevTargetSyncConflicts({ target, stackBaseDir: baseDir,
+          sourceDir, env: sync.env }, { runControl: runProcess });
+        if (recovery.repaired) continue;
+      }
+      await flushDevTargetSync({ target, env: sync.env }, { runProcess });
+    }
+  };
   if (scriptPath === 'run.mjs') {
+    if (!targetsEnabled) return;
     if (runtimeMode?.mode !== 'source') {
       // Source preparation may have finished hours ago. Probe the same current
       // placement/sync owner as run.mjs, even for an already-prepared reload.
-      await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env },
+      const placement = await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
+        daemonLaunchRequested: resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') }) },
         { runCaptureResult: capture });
+      if (runtimeMode?.mode === 'source-snapshot') {
+        // The replacement's supervisor flushes these targets before it can
+        // start; do that wait while the incumbent still serves (reload 201
+        // waited ~10 min here after retirement). Its own flush then converges.
+        await flushRequiredTargets(placement.config?.targets ?? [], (placement.targetPlans ?? [])
+          .filter(plan => Object.values(plan.services ?? {}).some(Boolean)).map(plan => plan.target));
+      }
     }
     return;
   }
   const { flags, kv } = parseArgs(args);
   const connection = resolveDevServerConnection({ flags, kv, env,
     resolvedLocalUrls: { internalServerUrl: '', publicServerUrl: '' } });
+  if (!targetsEnabled) {
+    if (connection.startServer) await prepareLocalServer(kv);
+    return;
+  }
   const { config } = await loadDevTargetsConfig({ stackName, env, allowMissing: true });
   const policy = resolveDevTargetExecutionPolicy(config, { serverRequested: connection.startServer });
   const borrowedExpo = isBorrowedExpoConsumer({ consumerStackName: stackName,
@@ -730,35 +838,64 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
     requested: { server: connection.startServer,
       daemon: resolveStackDaemonStartRequested({ env, noDaemon: flags.has('--no-daemon') }),
       expo: !borrowedExpo && (!flags.has('--no-ui') || isMobileRequestedForDevScript({ args, env })) } });
-  const requiredTargets = plans.targets.filter(plan => Object.values(plan.services).some(Boolean)).map(plan => plan.target);
-  if (!requiredTargets.length) return;
-  const sync = await ensureDevTargetSyncProject({ stackBaseDir: baseDir, sourceDir,
-    targets: config.targets, requiredTargets, ownerId: process.pid,
-    allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
-  // This borrows the producer's project: no session/config creation or repair.
-  // Use the existing native flush admission, not a new readiness/retry policy.
-  for (const target of requiredTargets) {
-    await flushDevTargetSync({ target, env: sync.env }, { runProcess });
+  if (plans.local.server) await prepareLocalServer(kv);
+  await flushRequiredTargets(config.targets,
+    plans.targets.filter(plan => Object.values(plan.services).some(Boolean)).map(plan => plan.target));
+}
+
+/**
+ * Start-like scripts through the restart owner. A source reload whose prepared
+ * replacement fails start or readiness after the incumbent's retirement
+ * restarts the incumbent's revision once (still prepared: its selection was
+ * recorded before activation), then reports the reload's failure.
+ */
+export async function runStackScriptWithStackEnv(input, dependencies = {}) {
+  try {
+    return await runStackScriptWithStackEnvOnce(input, dependencies);
+  } catch (error) {
+    const rollback = error?.sourceReloadRollback;
+    if (!rollback) throw error;
+    delete error.sourceReloadRollback;
+    const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    console.error(`[reload] replacement failed after the incumbent was retired (${reason}); restarting the incumbent revision`);
+    try {
+      await restoreSourceSelectionRollback({ stackBaseDir: rollback.baseDir });
+      await runStackScriptWithStackEnvOnce({ ...input, args: rollback.args,
+        extraEnv: { ...input.extraEnv, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1', HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } },
+      dependencies);
+    } catch (rollbackError) {
+      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not restart: ${
+        rollbackError instanceof Error ? rollbackError.message.split('\n')[0] : String(rollbackError)}`, { cause: error }),
+      { code: 'ESOURCERELOADROLLBACKFAILED', reason: rollbackError?.code ?? null });
+    }
+    throw Object.assign(new Error(`[reload] replacement failed after retirement; the incumbent revision is serving again: ${reason}`,
+      { cause: error }), { code: 'ESOURCERELOADROLLEDBACK', reason: error?.code ?? null });
   }
 }
 
-export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPath, args, extraEnv = {}, background = false },
+async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, args, extraEnv = {}, background = false },
   { runCaptureResult: capture = runCaptureResult, runProcess = runDevTargetControlProcess } = {}) {
   const isStartLikeScript = scriptPath === 'dev.mjs' || scriptPath === 'run.mjs';
   const isStartLikeJsonDryRun = isStartLikeScript && args.includes('--json');
-  await withStackEnv({
+  return await withStackEnv({
     stackName,
     extraEnv,
     reconcileDaemonRuntimeState: !isStartLikeJsonDryRun,
     beforeRuntimeReconcile: isStartLikeScript && !isStartLikeJsonDryRun
-      ? async ({ env }) => {
-          await completeInterruptedStackStopBeforeStart({
+      ? async ({ env, initialRuntimeState }) => {
+          const input = {
             rootDir,
             stackName,
             baseDir: resolveStackEnvPath(stackName, env).baseDir,
             env,
             json: args.includes('--json'),
-          });
+          };
+          const complete = () => completeInterruptedStackStopBeforeStart(input);
+          if (scriptPath === 'dev.mjs' && args.includes('--restart') && initialRuntimeState?.stopRequest) {
+            await withDevRestartProducerLease(input, complete);
+          } else {
+            await complete();
+          }
         }
       : null,
     fn: async ({ env, envPath, stackEnv, runtimeStatePath, runtimeState }) => {
@@ -770,6 +907,16 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
           throw new Error('[reload] prepared activation is restricted to the remote source restart owner');
         }
         env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD = '1';
+      }
+      if (args.includes('--source-selection-rollback')) {
+        if (env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1') {
+          throw new Error('[reload] an incumbent revision restart is restricted to the source restart owner');
+        }
+        // The controller is restarting the incumbent revision after its
+        // replacement failed: this host selects it again before starting.
+        await restoreSourceSelectionRollback({ stackBaseDir: resolveStackEnvPath(stackName, env).baseDir });
+        env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK = '1';
+        args = args.filter(arg => arg !== '--source-selection-rollback');
       }
       if (isStartLikeJsonDryRun) {
         // Dry-run JSON must never allocate ports, write runtime state, or wait for readiness.
@@ -820,8 +967,34 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
         serverComponent === 'happier-server'
           ? (stackEnv.HAPPIER_STACK_MANAGED_INFRA ?? '1').toString().trim() !== '0'
           : false;
+      // A background start reports a readiness budget it left pending on a live runner.
+      let startOutcome = { readiness: 'ready' };
+      // Set when a source reload retires its incumbent: from then on a failure
+      // restarts the incumbent's revision (see runStackScriptWithStackEnv). On
+      // an execution host the controller's restart owner decides both: a host
+      // keeps its record (released by its next reload) for that restart.
+      let retiredForSourceReload = false;
+      let restartDeferredBrowserCleanup = false;
+      const ownsSourceReloadRollback = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
+      const settleSourceReload = async readyOwnerPid => {
+        if (scriptPath !== 'run.mjs' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
+          || startOutcome.readiness !== 'ready') return;
+        try {
+          if (ownsSourceReloadRollback) await settleSourceSelectionRollback({ stackBaseDir: baseDir });
+          const { releaseStackSourceTrees } = await import('../build/source_revision_tree.mjs');
+          await releaseStackSourceTrees({ stackBaseDir: baseDir, readyOwnerPid });
+        } catch (error) {
+          // The replacement already serves. A cleanup error must not undo it.
+          console.error(`[reload] ${stackName}: source tree retirement failed: ${redactFailureDiagnostic(error.message, env)}`);
+        }
+      };
       let preservedDaemonForRestart = false;
       let preserveDaemonForRestart = true;
+      let pendingDevSource;
+      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
+      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
+      let restartIdentityDaemons = [];
+      const skippedIdentityDaemons = [];
 
       try {
         // If this is an ephemeral-port stack and it's already running, avoid spawning a second copy.
@@ -845,13 +1018,25 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
 
         // Restart semantics (stack mode):
         // - Non-watch source starts preflight before stopping the old stack.
-        // - Watch starts admit valid prior source outputs first; the dev owner refreshes source in the background.
+        // - The local repo-dev producer prepares its current server bundle before retiring the old stack.
         // - Recheck current placement/sync readiness after preparation, before retiring the incumbent.
         // - Stop only stack-owned processes (runner, daemon, Expo, etc.)
         // - Never kill arbitrary port listeners
         // - Preserve previous runtime ports in memory so a true restart can reuse them
-        if (wantsRestart && !wantsJson) {
-          if (scriptPath === 'run.mjs' && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
+        // A plain start of a stopped Stack that names `--rev`/`--overlay`, or that has
+        // never selected source (its first start), selects source exactly like a
+        // restart: the controller resolves the committed revision plus the declared
+        // overlay and ships its description to execution hosts, whose mirrors carry no
+        // Git objects. No start path captures other lanes' uncommitted checkout bytes.
+        const requestedSource = resolveSourceRuntimeReloadArguments({ args });
+        const recordedSourceSelection = ['server', 'daemon'].some(component =>
+          existsSync(join(baseDir, 'source-runtime', `selected-${component}.json`)));
+        const selectsSource = wantsRestart || (!wasRunning
+          && (Boolean(requestedSource.rev || requestedSource.overlay?.length) || requestedSource.kv.get('--ui') === 'export' || !recordedSourceSelection));
+        if (selectsSource && !wantsJson) {
+          // Recovery explicitly selects the already-recorded source. Only an
+          // owner-requested fresh selection may capture and select current source.
+          if (scriptPath === 'run.mjs' && !args.includes('--reuse-source-runtime') && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
               && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1') {
             const prepared = await prepareSourceRuntimeReload({ stackName, stackBaseDir: baseDir,
               repoDir: env.HAPPIER_STACK_REPO_DIR, args, env });
@@ -865,24 +1050,63 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
               ...(prepared.ui ? [`--source-ui-dir=${prepared.ui.uiDir}`] : [])];
             env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD = '1';
           }
+        }
+        if (wantsRestart && !wantsJson) {
           if (isTrueRestart) {
-            // A failed preflight must escape before either retirement path or
-            // replacement publication can touch the incumbent lifecycle.
+            // Keep the incumbent serving through dependency, source and target preparation.
+            await waitForStackRuntimeDependencies(runtimeStatePath, { env });
+            let preparedDevServer;
+            const prepareLocalServer = async kv => {
+              if (!wasRunning || !isRepoStackIdentityName(stackName)) return;
+              const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
+                createRepoIdentityIfMissing: false });
+              if (authority.producerStackName !== stackName) return;
+              const repoDir = getRepoDir(rootDir, env);
+              pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
+              const serverComponentName = getServerComponentName({ kv, env });
+              const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
+              preparedDevServer = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
+                serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
+                env, pending: pendingDevSource });
+            };
             await preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env,
-              runtimeMode: runtimeLaunchContext.runtimeMode }, { runCaptureResult: capture, runProcess });
-            try {
-              const stopResult = await stopObservedStackForRestart({
-                rootDir,
-                stackName,
-                baseDir,
-                env,
-                incumbentRuntimeState: runtimeState,
-                preserveDaemon: preserveDaemonForRestart,
-              });
-              preservedDaemonForRestart = preserveDaemonForRestart
-                && stopResult?.stopAuthorization?.authorized === true;
-            } catch {
-              // ignore (fail-closed below on port checks)
+              runtimeMode: runtimeLaunchContext.runtimeMode, prepareLocalServer }, { runCaptureResult: capture, runProcess });
+            const identityEndpoint = await resolveStackServerEndpoint({ env, stackName, runtimeState });
+            // The source run owner refreshes preserved identities with its exact
+            // selected launch, including retained-runtime adoption. Other paths
+            // still capture before retirement and restore after readiness here.
+            const runnerRefreshesIdentities = scriptPath === 'run.mjs'
+              && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
+              && preserveDaemonForRestart;
+            restartIdentityDaemons = runnerRefreshesIdentities ? [] : await readRunningStackIdentityDaemons({
+              skipped: skippedIdentityDaemons,
+              runtimeState,
+              cliHomeDir: getCliHomeDirFromEnvOrDefault({ stackBaseDir: baseDir, env }),
+              stackName,
+              serverUrl: identityEndpoint.internalServerUrl,
+              env,
+            });
+            retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
+            restartDeferredBrowserCleanup = true;
+            const stopResult = await stopObservedStackForRestart({
+              rootDir,
+              stackName,
+              baseDir,
+              env,
+              incumbentRuntimeState: runtimeState,
+              scriptPath,
+              preserveDaemon: preserveDaemonForRestart,
+              preparationSignal: pendingDevSource?.signal,
+            });
+            preservedDaemonForRestart = preserveDaemonForRestart
+              && stopResult?.stopAuthorization?.authorized === true;
+            if (preparedDevServer) {
+              if (stopResult?.stopAuthorization?.authorized !== true) throw supersededError('Dev restart lost its incumbent');
+              const { activatePreparedSourceRuntimeSelection } = await import('../build/build_source_runtime.mjs');
+              await activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir,
+                components: { server: preparedDevServer }, pending: pendingDevSource });
+              env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY = preparedDevServer.identity;
+              env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST = pendingDevSource.requestId;
             }
           }
         }
@@ -969,12 +1193,17 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
           return Number.isFinite(n) && n > 0 ? n : null;
         };
         // Port reuse:
-        // - Hard reuse: `--restart` (fail-closed if ports are occupied unless we can prove stack ownership).
+        // - Restart keeps auxiliary ports fail closed; automatic controller ports may move around a foreign listener.
         // - Recovery reuse: retain a proven stack-owned server while only its requested UI/mobile
-        //   companion is missing. A stopped runtime record is not a pin for a new launch.
+        //   companion is missing. Remembered choices are preferences, never ownership.
         const wantsHardReuse = isTrueRestart;
         const adoptOccupiedRuntimePorts = shouldAdoptOccupiedRuntimePortsForRecovery(existingRuntimeStatus);
         const wantsRecoveryReuse = !wantsRestart && adoptOccupiedRuntimePorts;
+        let controllerAllocation = readStackPortAllocations(runtimeState)?.controller ?? null;
+        const selectControllerPort = preferredServerPort => selectStackServicePort({
+          startPort, preferredServerPort, reservedPorts: reserved,
+          onPortChange: allocation => { controllerAllocation = allocation; },
+        });
 
         const candidatePorts =
           (wantsHardReuse || wantsRecoveryReuse) && existingPorts
@@ -1006,6 +1235,12 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             }
           }
 
+          // A replacement controller must not take one of this same stack's
+          // retained auxiliary ports while its services are stopped.
+          for (const [portName, port] of Object.entries(ports)) {
+            if (portName !== 'server') reserved.add(port);
+          }
+
           // Fail-closed if any of the reused ports are unexpectedly occupied (prevents cross-stack collisions).
           const toCheck = Object.entries(ports)
             .map(([portName, value]) => ({ portName, port: Number(value) }))
@@ -1025,22 +1260,24 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                 }
                 continue;
               }
+              if (portName === 'server') {
+                ports.server = await selectControllerPort(p);
+                continue;
+              }
               if (isTrueRestart && !wantsJson) {
                 // Try one more safe cleanup of stack-owned processes and re-check.
-                try {
-                  const stopResult = await stopObservedStackForRestart({
-                    rootDir,
-                    stackName,
-                    baseDir,
-                    env,
-                    incumbentRuntimeState: runtimeState,
-                    preserveDaemon: preserveDaemonForRestart,
-                  });
-                  preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
-                    && stopResult?.stopAuthorization?.authorized === true);
-                } catch {
-                  // ignore
-                }
+                restartDeferredBrowserCleanup = true;
+                const stopResult = await stopObservedStackForRestart({
+                  rootDir,
+                  stackName,
+                  baseDir,
+                  env,
+                  incumbentRuntimeState: runtimeState,
+                  scriptPath,
+                  preserveDaemon: preserveDaemonForRestart,
+                });
+                preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
+                  && stopResult?.stopAuthorization?.authorized === true);
                 // eslint-disable-next-line no-await-in-loop
                 if (await isTcpPortFree(p)) {
                   continue;
@@ -1054,11 +1291,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             }
           }
         } else {
-          ports.server = await allocateFreshEphemeralServerPort({
-            startPort,
-            reservedPorts: reserved,
-            staleRuntimeServerPort: wantsHardReuse ? null : existingPorts?.server,
-          });
+          ports.server = await selectControllerPort(controllerAllocation?.port ?? existingPorts?.server);
           reserved.add(ports.server);
 
           if (serverComponent === 'happier-server') {
@@ -1147,13 +1380,16 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
               }).catch(() => null);
             }
             const logHandle = background ? await open(logPath, 'a') : null;
-            const outFd = logHandle?.fd ?? null;
-            const child = spawn(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], {
+            const runner = background ? spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
+              rootDir,
+              env: { ...childEnv, HAPPIER_STACK_RUNNER_LOG_PATH: logPath },
+              logFd: logHandle.fd,
+            }) : null;
+            const child = runner?.child ?? spawnChildWithLauncherLifeline(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], {
               cwd: rootDir,
-              env: { ...childEnv, ...(background ? { HAPPIER_STACK_RUNNER_LOG_PATH: logPath } : {}) },
-              stdio: background ? ['ignore', outFd ?? 'ignore', outFd ?? 'ignore'] : 'inherit',
+              env: childEnv,
+              stdio: 'inherit',
               shell: false,
-              detached: background && process.platform !== 'win32',
             });
             let startedRuntime = null;
             try {
@@ -1163,6 +1399,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                 ephemeral: true,
                 ownerPid: child.pid,
                 ports,
+                portAllocations: controllerAllocation ? { controller: controllerAllocation } : null,
                 runtimeSnapshotId,
                 args,
                 env: childEnv,
@@ -1175,10 +1412,10 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             } finally {
               await logHandle?.close().catch(() => {});
             }
-            return { child, logPath, expectedRuntimeState: startedRuntime };
+            return { child, release: runner?.release, logPath, expectedRuntimeState: startedRuntime };
           },
         );
-        const { child, logPath, expectedRuntimeState } = launched;
+        const { child, release, logPath, expectedRuntimeState } = launched;
         restartCleanupExpectedRuntimeState = expectedRuntimeState;
 
         if (background) {
@@ -1210,21 +1447,15 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
               });
             });
             const readyPromise = (async () => {
-              const timeoutMsRaw = (
-                process.env.HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS
-                ?? String(DEFAULT_BACKGROUND_READY_TIMEOUT_MS)
-              ).toString().trim();
-              const timeoutMs = timeoutMsRaw
-                ? Number(timeoutMsRaw)
-                : DEFAULT_BACKGROUND_READY_TIMEOUT_MS;
+              const timeoutMs = resolveBackgroundReadyTimeoutMs(process.env);
               await waitForBackgroundStackReadiness({
                 stackName,
                 scriptPath,
                 args,
                 env: childEnv,
                 runtimeStatePath,
+                expectedRuntimeState,
                 internalServerUrl,
-                runtimeBackedStart: Boolean(runtimeLaunchContext.snapshot),
                 expectedDaemonDistClosureFingerprint: runtimeLaunchContext.snapshot?.daemonDistClosureFingerprint ?? null,
                 sourceDaemonLaunchAttempt: createSourceDaemonLaunchAttempt({
                   runtimeSnapshotId,
@@ -1254,23 +1485,19 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                   `[stack] log: ${logPath}`
               );
             }
+            await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             // Attach some log context so failures are debuggable even when a higher-level
             // command cleans up the sandbox directory afterwards.
-            try {
-              const tail = await readLastLines(logPath, 160);
-              if (tail && e instanceof Error) {
-                e.message = `${e.message}\n\n[stack] last runner log lines:\n${tail}`;
-              }
-            } catch {
-              // ignore
-            }
+            e = await readBackgroundRunnerFailure(e, { logPath, env: childEnv,
+              sourceSnapshot: runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot' });
             if (shouldPreserveBackgroundRunnerAfterReadinessFailure(e, {
               runnerAlive: isPidAlive(child.pid),
             })) {
               console.warn(
                 `[stack] ${stackName}: readiness is still pending; leaving live runner pid=${child.pid} active. log: ${logPath}`,
               );
+              startOutcome = { readiness: 'pending', runnerPid: child.pid };
             } else {
               await terminateSpawnedRunnerForBootFailure(child, {
                 runtimeStatePath,
@@ -1284,12 +1511,9 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
           if (!wantsJson) {
             console.log(`[stack] ${stackName}: logs: ${logPath}`);
           }
-          try {
-            child.unref();
-          } catch {
-            // ignore
-          }
-          return;
+          release();
+          await settleSourceReload(child.pid);
+          return startOutcome;
         }
 
         let exit = { code: null, sig: null, ok: false };
@@ -1314,7 +1538,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             const portOccupied = Number.isFinite(port) && port > 0 ? !(await isTcpPortFree(port, { host: '127.0.0.1' }).catch(() => true)) : false;
 
             if (!anyAlive && !portOccupied) {
-              await deleteStackRuntimeStateIfOwnedBy(runtimeStatePath, expectedRuntimeState);
+              await finalizeStackRuntimeOwnerShutdown(runtimeStatePath, expectedRuntimeState);
             } else if (!wantsJson) {
               console.warn(
                 `[stack] ${stackName}: preserving ${runtimeStatePath} after runner exit (child processes still alive). ` +
@@ -1341,7 +1565,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
 
         const stackBaseDir = resolveStackEnvPath(stackName).baseDir;
         const logsDir = join(stackBaseDir, 'logs');
-        const { child, logPath, expectedRuntimeState } = await withStackRuntimeStartClaim(
+        const { child, release, logPath, expectedRuntimeState } = await withStackRuntimeStartClaim(
           runtimeStatePath,
           { stackName },
           async ({ recordStart }) => {
@@ -1352,12 +1576,10 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
               preservePaths: [runtimeState?.logs?.runner],
             }).catch(() => null);
             const logHandle = await open(logPath, 'a');
-            const child = spawn(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], {
-              cwd: rootDir,
+            const { child, release } = spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
+              rootDir,
               env: { ...env, HAPPIER_STACK_RUNNER_LOG_PATH: logPath },
-              stdio: ['ignore', logHandle.fd, logHandle.fd],
-              shell: false,
-              detached: process.platform !== 'win32',
+              logFd: logHandle.fd,
             });
             let startedRuntime = null;
             try {
@@ -1379,7 +1601,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             } finally {
               await logHandle.close().catch(() => {});
             }
-            return { child, logPath, expectedRuntimeState: startedRuntime };
+            return { child, release, logPath, expectedRuntimeState: startedRuntime };
           },
         );
         restartCleanupExpectedRuntimeState = expectedRuntimeState;
@@ -1416,8 +1638,8 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
               args,
               env,
               runtimeStatePath,
+              expectedRuntimeState,
               internalServerUrl,
-              runtimeBackedStart: Boolean(runtimeLaunchContext.snapshot),
               expectedDaemonDistClosureFingerprint: runtimeLaunchContext.snapshot?.daemonDistClosureFingerprint ?? null,
               sourceDaemonLaunchAttempt: createSourceDaemonLaunchAttempt({
                 runtimeSnapshotId,
@@ -1445,21 +1667,17 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                 `[stack] log: ${logPath}`
             );
           }
+          await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
         } catch (e) {
-          try {
-            const tail = await readLastLines(logPath, 160);
-            if (tail && e instanceof Error) {
-              e.message = `${e.message}\n\n[stack] last runner log lines:\n${tail}`;
-            }
-          } catch {
-            // ignore
-          }
+          e = await readBackgroundRunnerFailure(e, { logPath, env,
+            sourceSnapshot: runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot' });
           if (shouldPreserveBackgroundRunnerAfterReadinessFailure(e, {
             runnerAlive: isPidAlive(child.pid),
           })) {
             console.warn(
               `[stack] ${stackName}: readiness is still pending; leaving live runner pid=${child.pid} active. log: ${logPath}`,
             );
+            startOutcome = { readiness: 'pending', runnerPid: child.pid };
           } else {
             await terminateSpawnedRunnerForBootFailure(child, {
               runtimeStatePath,
@@ -1473,12 +1691,9 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
         if (!wantsJson) {
           console.log(`[stack] ${stackName}: logs: ${logPath}`);
         }
-        try {
-          child.unref();
-        } catch {
-          // ignore
-        }
-        return;
+        release();
+        await settleSourceReload(child.pid);
+        return startOutcome;
         }
         if (isTrueRestart && !wantsJson) {
         const pinnedPort = coercePort(env.HAPPIER_STACK_SERVER_PORT);
@@ -1489,7 +1704,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
           );
         }
         }
-        await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env });
+        await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env, followLauncher: true });
       } catch (error) {
         if (preservedDaemonForRestart) {
           await cleanupFailedRestartAttempt({
@@ -1502,7 +1717,19 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
             wantsJson,
           });
         }
+        if (retiredForSourceReload && ownsSourceReloadRollback && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1'
+          && error?.code !== 'ESOURCESTARTSUPERSEDED' && error && typeof error === 'object') {
+          // The incumbent revision restarts with the same reuse arguments; the
+          // replacement's prepared UI directory is not the incumbent's.
+          error.sourceReloadRollback = { baseDir, args: args.filter(arg => !arg.startsWith('--source-ui-dir=')) };
+        }
         throw error;
+      } finally {
+        await pendingDevSource?.dispose();
+        // Deferred by the restart's stop: never on the reload's critical path.
+        if (restartDeferredBrowserCleanup) {
+          await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env });
+        }
       }
     },
   });

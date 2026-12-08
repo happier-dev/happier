@@ -1,12 +1,16 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
+
 import { resolveJavaScriptRuntimeExecutable } from './resolveJavaScriptRuntimeExecutable';
+import { requireJavaScriptRuntimeExecutable } from './requireJavaScriptRuntimeExecutable';
 
 const envKeys = [
   'HAPPIER_MANAGED_NODE_BIN',
@@ -27,6 +31,34 @@ describe('resolveJavaScriptRuntimeExecutable', () => {
       removeTempDirSync(dir);
     }
     tempDirs.clear();
+  });
+
+  it('resolves hook forwarders and required scripts from each interleaved Session runtime environment', async () => {
+    const roots = ['a', 'b'].map(id => {
+      const root = createTempDirSync(`happier-js-session-${id}-`);
+      tempDirs.add(root);
+      const executable = join(root, process.platform === 'win32' ? 'node.cmd' : 'node');
+      writeFileSync(executable, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+      if (process.platform !== 'win32') chmodSync(executable, 0o755);
+      return { root, executable };
+    });
+    const values = await Promise.all(roots.map(({ root, executable }) => runAddedHostedSession({
+      environment: { NODE_ENV: 'test', HAPPIER_MANAGED_NODE_BIN: `./${basename(executable)}` }, workingDirectory: root, end() {},
+    }, async () => {
+      await Promise.resolve();
+      const hooks = createSessionHooksService({ happyHomeDir: root, hasCapability: () => true,
+        addDisposable: disposable => disposable });
+      const assets = await hooks.resolveForwarderAssets();
+      expect(resolveJavaScriptRuntimeExecutable({ isBunRuntime: false, processEnv: {
+        NODE_ENV: 'test',
+        HAPPIER_MANAGED_NODE_BIN: process.execPath,
+      } })).toBe(process.execPath);
+      const requiredExecutable = await requireJavaScriptRuntimeExecutable({ isBunRuntime: false, targetLabel: 'Session script' });
+      expect(await requireJavaScriptRuntimeExecutable({ isBunRuntime: false, targetLabel: 'Explicit script',
+        processEnv: { NODE_ENV: 'test', HAPPIER_MANAGED_NODE_BIN: process.execPath } })).toBe(process.execPath);
+      return [assets.nodeExecutable, requiredExecutable];
+    })));
+    expect(values).toEqual(roots.map(({ executable }) => [executable, executable]));
   });
 
   it('prefers an explicit managed node override', () => {
@@ -50,6 +82,30 @@ describe('resolveJavaScriptRuntimeExecutable', () => {
     });
 
     expect(resolveJavaScriptRuntimeExecutable({ isBunRuntime: false })).toBe(process.execPath);
+  });
+
+  it('runs Happier scripts on the Happier single executable without a managed runtime', () => {
+    const happyHomeDir = createTempDirSync('happier-js-runtime-single-executable-');
+    tempDirs.add(happyHomeDir);
+    const executable = join(happyHomeDir, 'versions', '0.3.0', process.platform === 'win32' ? 'happier.exe' : 'happier');
+    mkdirSync(join(executable, '..'), { recursive: true });
+    writeFileSync(executable, process.platform === 'win32' ? '' : '#!/bin/sh\n', 'utf8');
+    if (process.platform !== 'win32') chmodSync(executable, 0o755);
+    envScope.patch({
+      HAPPIER_MANAGED_NODE_BIN: undefined,
+      HAPPIER_JS_RUNTIME_PATH: undefined,
+      HAPPIER_NODE_PATH: undefined,
+      HAPPIER_HOME_DIR: happyHomeDir,
+      PATH: '',
+    });
+    const execPath = Object.getOwnPropertyDescriptor(process, 'execPath')!;
+    // The running Node process is the single executable (a platform fact, not internal logic).
+    Object.defineProperty(process, 'execPath', { ...execPath, value: executable });
+    try {
+      expect(resolveJavaScriptRuntimeExecutable({ isBunRuntime: false, processEnv: { ...process.env } })).toBe(executable);
+    } finally {
+      Object.defineProperty(process, 'execPath', execPath);
+    }
   });
 
   it('prefers an installed managed JavaScript runtime wrapper under bun', () => {

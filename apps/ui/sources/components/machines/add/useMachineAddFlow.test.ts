@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { withHomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
 
 const harness = createHomeGovernanceHarness();
@@ -39,7 +41,7 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock().module;
 });
 const { useMachineAddFlow, useMachineAddDraftRow, discardMachineAdd } = await import('./useMachineAddFlow');
-const sshPolicy = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { 'machines.add.ssh.start': ['ui' as const], 'machines.add.ssh.respond': ['ui' as const] } };
+const sshPolicy = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { 'machines.add.ssh.start': ['ui' as const], 'machines.add.ssh.respond': ['ui' as const], 'machines.add.local.start': ['ui' as const] } };
 
 async function admitSsh(serverId: string, accountId: string) {
     const scope = createAccountSettingsScope(serverId, accountId);
@@ -50,11 +52,298 @@ async function admitSsh(serverId: string, accountId: string) {
     harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1: sshPolicy } }, version: 1 } });
     storage.setState({ settingsScope: { serverId, accountId }, profileScope: { serverId, accountId },
         settings: { ...storage.getState().settings, actionsSettingsV1: sshPolicy }, machineListByServerId: { [serverId]: [] } });
+    await publishMachineInventoryForTest({ serverId, accountId }, []);
 }
 
-beforeEach(async () => { await harness.reset(); });
+beforeEach(async () => { await harness.reset(); await selectActiveTestHomeForTests(); });
 afterEach(async () => { await act(async () => discardMachineAdd()); publishAppliedActiveServerRuntimeAvailability(false); vi.useRealTimers(); standardCleanup(); });
 describe('machine add flow lifetime', () => {
+
+    it('uses the URL Home guest CLI identity for copied commands and follows its pushed changes', async () => {
+        const serverId = await harness.addHome({ serverUrl: 'https://source-home.example.test', name: 'Source Home',
+            accountId: 'alice', currentAccount: true });
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev' },
+        } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const manual = createManualSystemTaskRunner();
+        const hook = await renderHook(() => useMachineAddFlow({ serverId, runner: manual.runner,
+            initialPath: 'anotherComputer', initialCreating: false }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().path).toBe('anotherComputer'));
+            expect(hook.getCurrent().commands).toBeNull();
+            const publicFeatures = { ...features, capabilities: { ...features.capabilities,
+                guestCli: { source: 'public-release' as const, line: '0.3', channel: 'stable' as const } } };
+            await act(async () => primeServerFeaturesSnapshot({ serverId,
+                snapshot: { status: 'ready', features: publicFeatures } }));
+            await vi.waitFor(() => expect(hook.getCurrent().commands?.linux).toContain('--home-url https://source-home.example.test'));
+            await act(async () => primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+                features: { ...publicFeatures, capabilities: { ...publicFeatures.capabilities, guestCli: undefined } } } }));
+            expect(hook.getCurrent().commands).toBeNull();
+            expect(manual.bridge.start).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { name: 'Create', initialPath: 'ssh', initialCreating: true, connectionPathVisible: true },
+        { name: 'Another computer', initialPath: 'anotherComputer', initialCreating: false, connectionPathVisible: true },
+        { name: 'undecided ways', initialPath: undefined, initialCreating: null, connectionPathVisible: true },
+        { name: 'phone ways menu with a retained SSH path', initialPath: 'ssh', initialCreating: false, connectionPathVisible: false },
+    ] as const)('loads local status and saved SSH hosts only when their path is selected from $name', async ({ initialPath, initialCreating, connectionPathVisible }) => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://add-demand.example.test', name: 'Add demand', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('tauri');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ features: { remoteHosts: { management: { enabled: true }, secretMaterial: { enabled: false } } } });
+        const catalogPath = '/v1/account/entity-rows/remote-hosts';
+        vi.stubGlobal('isTauri', true);
+        let unmount: (() => Promise<void>) | undefined;
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            harness.answer(serverId, '/v1/features', { body: features });
+            harness.answer(serverId, '/v1/features/authenticated', { body: features });
+            harness.answer(serverId, catalogPath, { body: { status: 'present', revision: 1,
+                content: { t: 'plain', v: { v: 1, hosts: [{ id: 'saved-box', name: 'Saved box',
+                    createdAt: 1, updatedAt: 1, lastUsedAt: null, ssh: { target: 'alice@box', authMode: 'agent' } }] } } } });
+            let visible = connectionPathVisible;
+            const hook = await renderHook(() => useMachineAddFlow({ serverId, runner: manual.runner, initialPath, initialCreating, connectionPathVisible: visible }));
+            unmount = () => hook.unmount();
+            const statusReads = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'daemon.service.status.v1');
+            const configuredSshReads = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'local.ssh.discoverConfiguredHosts.v1');
+            expect({ localStatusReads: statusReads().length, sshCatalogReads: harness.requestsFor(catalogPath).length })
+                .toEqual({ localStatusReads: 0, sshCatalogReads: 0 });
+            expect(configuredSshReads()).toHaveLength(0);
+
+            // The real selection owner publishes the chosen connection path, leaving Create.
+            visible = true;
+            await act(async () => updateMachineAddFlowDraft(current => ({ ...current, creating: false, path: 'thisComputer' })));
+            await vi.waitFor(() => expect(statusReads()).toHaveLength(1));
+            const taskId = 'personal-home-task-1';
+            await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true,
+                data: { serviceInstalled: false, daemonRunning: false, needsAuth: true, machineId: null } }));
+            expect(hook.getCurrent().thisComputer.kind).toBe('needsAuth');
+            expect(harness.requestsFor(catalogPath)).toHaveLength(0);
+
+            await act(async () => hook.getCurrent().choosePath('ssh'));
+            await vi.waitFor(() => expect(hook.getCurrent().ssh.suggestions.some(host => host.id === 'saved-box')).toBe(true));
+            expect({ localStatusReads: statusReads().length, sshCatalogReads: harness.requestsFor(catalogPath).length })
+                .toEqual({ localStatusReads: 1, sshCatalogReads: 1 });
+            expect(configuredSshReads()).toHaveLength(1);
+        } finally { await unmount?.(); await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
+    it('carries the mounted SSH review identity through its real Action start and secure continuation', async () => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://mounted-identity.example.test', name: 'Mounted identity', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('native');
+        const { Modal } = await import('@/modal');
+        let unmount: (() => Promise<void>) | undefined;
+        vi.stubGlobal('isTauri', true);
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'ssh' }));
+            unmount = () => hook.unmount();
+            const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server',
+                adminAccessAtCreation: 'ask', administrator: { username: 'operator' } } as const;
+            await act(async () => hook.getCurrent().ssh.setDraft({ ...hook.getCurrent().ssh.draft, host: 'server', username: 'root',
+                enrollmentIdentity }));
+            await act(async () => hook.getCurrent().startSsh());
+            await vi.waitFor(() => expect(readMachineAddFlowDraft().sshTask?.taskId).toBeTruthy());
+            const taskId = readMachineAddFlowDraft().sshTask!.taskId!;
+            expect(manual.bridge.start.mock.calls.find(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1')?.[0])
+                .toMatchObject({ params: { enrollmentIdentity } });
+            await act(async () => manual.emitEvent(taskId, { type: 'prompt', message: 'Establish administrator', data: {
+                kind: 'administrator.establish', promptId: 'mounted-establish', administratorUsername: 'operator' } }));
+            vi.mocked(Modal.prompt).mockResolvedValueOnce('fixture-mounted-password');
+            await act(async () => hook.getCurrent().continueSshPrompt());
+            await vi.waitFor(() => expect(manual.bridge.respond).toHaveBeenLastCalledWith(taskId, { password: 'fixture-mounted-password' }));
+        } finally { await unmount?.(); await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
+    it.each(['another_account', 'read_failed'] as const)('reads cold local daemon facts before an agent can move This computer away from another Account (%s)', async outcome => {
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://cold-local.example.test', name: 'Cold local', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('tauri');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture(createMachineConnectionActionDeps({ runner: manual.runner })));
+            const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.add.local.start': ['agent'] } });
+            const execution = executor.execute('machines.add.local.start', { serverId }, { surface: 'agent', authority: 'account_automation', serverId, actionsSettings });
+            await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'daemon.service.status.v1' })));
+            manual.emitResult('personal-home-task-1', outcome === 'read_failed'
+                ? { protocolVersion: 1, taskId: 'personal-home-task-1', ok: false,
+                    error: { code: 'service_inventory_unavailable', message: 'Service inventory unavailable' } }
+                : { protocolVersion: 1, taskId: 'personal-home-task-1', ok: true,
+                data: { serviceInstalled: true, daemonRunning: true, needsAuth: false, machineId: 'bobs-machine',
+                    daemonServerUrl: 'https://cold-local.example.test', daemonAccountId: 'bob', daemonAccountLabel: 'Bob' } });
+            expect(await execution).toMatchObject({ ok: false, errorCode: outcome === 'read_failed' ? 'machine_enroll_not_started' : 'cancelled' });
+            expect(manual.bridge.start.mock.calls.some(([spec]) => spec.kind === 'setup.thisComputer.v1')).toBe(false);
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); }
+    });
+
+    it('admits This computer setup through the same client Action for agents and retains the private native task', async () => {
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const { Modal } = await import('@/modal');
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://local-action.example.test', name: 'Local setup', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('tauri');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture(createMachineConnectionActionDeps({ runner: manual.runner })));
+            const context = { surface: 'agent', authority: 'account_automation', serverId } as const;
+            expect(await executor.execute('machines.add.local.start', { serverId }, context))
+                .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+            expect(manual.bridge.start).not.toHaveBeenCalled();
+            const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                'machines.add.local.start': ['agent'], 'machines.add.local.cancel': ['agent'],
+            } });
+            expect(await executor.execute('machines.add.local.start', { serverId, password: 'private' }, { ...context, actionsSettings }))
+                .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            publishLocalDaemonStatus(manual.runner, { serviceInstalled: true, daemonRunning: true, needsAuth: false,
+                daemonServerUrl: 'https://local-action.example.test', daemonAccountId: 'bob', daemonAccountLabel: 'Bob' });
+            expect(await executor.execute('machines.add.local.start', { serverId }, { ...context, actionsSettings }))
+                .toMatchObject({ ok: false, errorCode: 'cancelled' });
+            expect(manual.bridge.start).not.toHaveBeenCalled();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            expect(await executor.execute('machines.add.local.start', { serverId }, { ...context, actionsSettings }))
+                .toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+            expect(manual.bridge.start).toHaveBeenCalledOnce();
+            expect(manual.bridge.start.mock.calls[0]?.[0]).toMatchObject({ kind: 'setup.thisComputer.v1', params: {
+                activeRelayUrl: 'https://local-action.example.test', activeAccountId: 'alice', installService: true, startService: true, verifyService: true,
+            } });
+            expect(readMachineAddFlowDraft()).toMatchObject({ serverId, path: 'thisComputer', thisComputerTask: { taskId: 'personal-home-task-1', starting: false } });
+            const cancelContext = { ...context, actionsSettings };
+            expect(await executor.execute('machines.add.local.cancel', { taskId: 'another-task' }, cancelContext))
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(await executor.execute('machines.add.local.cancel', { taskId: 'personal-home-task-1' }, { ...cancelContext, expectedAccountId: 'bob' }))
+                .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+            expect(manual.bridge.cancel).not.toHaveBeenCalled();
+            expect(await executor.execute('machines.add.local.cancel', { taskId: 'personal-home-task-1' }, cancelContext))
+                .toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+            expect(manual.bridge.cancel).toHaveBeenCalledWith('personal-home-task-1');
+            expect(readMachineAddFlowDraft().startedAtMs).toBeNull();
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); }
+    });
+
+    it('reconsiders CLI management through the admitted local setup Action without accepting arbitrary native tasks', async () => {
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://cli-choice.example.test', name: 'CLI choice', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('tauri');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            publishLocalDaemonStatus(manual.runner, { serviceInstalled: true, daemonRunning: true, needsAuth: false,
+                daemonServerUrl: 'https://cli-choice.example.test', daemonAccountId: 'alice' });
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture(createMachineConnectionActionDeps({ runner: manual.runner })));
+            const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.add.local.start': ['agent'] } });
+            const context = { surface: 'agent', authority: 'account_automation', serverId, actionsSettings } as const;
+            for (const input of [{ serverId, reconsiderCli: 'yes' }, { serverId, reconsiderCli: true, command: 'arbitrary' },
+                { serverId, reconsiderCli: true, installService: false }]) {
+                expect(await executor.execute('machines.add.local.start', input, context))
+                    .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            }
+            expect(manual.bridge.start).not.toHaveBeenCalled();
+            expect(await executor.execute('machines.add.local.start', { serverId, reconsiderCli: true }, context))
+                .toEqual({ ok: true, result: { taskId: 'personal-home-task-1' } });
+            expect(manual.bridge.start.mock.calls[0]?.[0]).toMatchObject({ kind: 'setup.thisComputer.v1', params: {
+                activeRelayUrl: 'https://cli-choice.example.test', activeAccountId: 'alice', reconsiderCli: true,
+                installService: true, startService: true, verifyService: true,
+            } });
+            const cancelInput = { taskId: 'personal-home-task-1' };
+            expect(await executor.execute('machines.add.local.cancel', cancelInput, context))
+                .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+            const cancelContext = { ...context, actionsSettings: normalizeActionsSettingsV1({
+                v: 1, approvalWaivedSurfaces: { 'machines.add.local.cancel': ['agent'] },
+            }) };
+            expect(await executor.execute('machines.add.local.cancel', cancelInput, { ...cancelContext, expectedAccountId: 'bob' }))
+                .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+            expect(manual.bridge.cancel).not.toHaveBeenCalled();
+            expect(await executor.execute('machines.add.local.cancel', cancelInput, cancelContext))
+                .toEqual({ ok: true, result: cancelInput });
+            expect(manual.bridge.cancel).toHaveBeenCalledWith(cancelInput.taskId);
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); }
+    });
+
+    it.each([
+        { name: 'Create', creating: true, connectionPathVisible: true },
+        { name: 'phone ways menu', creating: false, connectionPathVisible: false },
+    ])('runs admitted This computer setup through the mounted executor and retains its outcome without local reads on $name', async ({ creating, connectionPathVisible }) => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://mounted-local.example.test', name: 'Mounted local', accountId: 'alice' });
+        vi.stubGlobal('isTauri', true);
+        const manual = createManualSystemTaskRunner('tauri');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'thisComputer' }));
+            // The real page offers setup after its existing native preflight settles.
+            await act(async () => manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: true,
+                data: { serviceInstalled: false, daemonRunning: false, needsAuth: true, machineId: null } }));
+            await act(async () => hook.getCurrent().startThisComputer());
+            await vi.waitFor(() => expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBeTruthy());
+            const taskId = readMachineAddFlowDraft().thisComputerTask!.taskId!;
+            expect(manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'setup.thisComputer.v1')).toHaveLength(1);
+            await hook.unmount();
+            expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe(taskId);
+            expect(manual.bridge.cancel).not.toHaveBeenCalledWith(taskId);
+            const resumed = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialCreating: true, connectionPathVisible: false }));
+            expect(readMachineAddFlowDraft().creating).toBe(false);
+            expect(resumed.getCurrent().run).toMatchObject({ kind: 'thisComputer', running: true });
+            await resumed.unmount();
+            expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe(taskId);
+            expect(manual.bridge.cancel).not.toHaveBeenCalledWith(taskId);
+            await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false,
+                error: { code: 'cancelled', message: 'Setup cancelled' } }));
+            await act(async () => updateMachineAddFlowDraft(current => ({ ...current, creating })));
+            const statusReads = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'daemon.service.status.v1').length;
+            const readsBeforeOutcome = statusReads();
+            const outcome = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialCreating: creating, connectionPathVisible }));
+            try {
+                expect(outcome.getCurrent().run).toMatchObject({ kind: 'thisComputer', running: false });
+                expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBe(taskId);
+                expect(statusReads()).toBe(readsBeforeOutcome);
+            } finally { await outcome.unmount(); }
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
+    it('enforces disabled This computer Action policy before the mounted Add flow starts setup', async () => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://disabled-local.example.test', name: 'Disabled local', accountId: 'alice' });
+        vi.stubGlobal('isTauri', true);
+        const manual = createManualSystemTaskRunner('tauri');
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'machines.add.local.start': { enabled: false } } });
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 } });
+            storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } });
+            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'thisComputer' }));
+            await act(async () => hook.getCurrent().startThisComputer());
+            await vi.waitFor(() => expect(hook.getCurrent().run?.failure?.body).toBe('actionConfirmations.turnedOffUnnamedMessage'));
+            expect(manual.bridge.start.mock.calls.some(([spec]) => spec.kind === 'setup.thisComputer.v1')).toBe(false);
+            await hook.unmount();
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
     it.each([
         { kind: 'auth.approveRemoteProvisioning', approved: true },
         { kind: 'daemon.replaceRemoteBackgroundServices', replaceExistingServices: true },
@@ -122,7 +411,7 @@ describe('machine add flow lifetime', () => {
             await act(async () => manual.emitResult(taskId!, { protocolVersion: 1, taskId: taskId!, ok: true, data: { machineId: 'ssh-joined' } }));
             expect(resumed.getCurrent().arrived).toBeNull();
             expect(resumed.getCurrent().watch.status).toBe('watching');
-            await act(async () => storage.setState({ machineListByServerId: { [home.id]: [createMachineFixture({ id: 'ssh-joined', activeAt: Date.now() })] } }));
+            await act(async () => publishMachineInventoryForTest({ serverId: home.id, accountId: 'fixture-account' }, [createMachineFixture({ id: 'ssh-joined', activeAt: Date.now() })]));
             expect(resumed.getCurrent().arrived?.machineId).toBe('ssh-joined');
             expect(manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1')).toHaveLength(1);
             await resumed.unmount();
@@ -151,6 +440,8 @@ describe('machine add flow lifetime', () => {
             await act(async () => hook.getCurrent().ssh.setDraft({ ...hook.getCurrent().ssh.draft, host: 'pending-box' }));
             await act(async () => hook.getCurrent().startSsh());
             await vi.waitFor(() => expect(readMachineAddFlowDraft().sshTask?.starting).toBe(true));
+            // Plan 71:584 distinguishes pre-dispatch refusal from cancellation of an issued OS start.
+            await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({ kind: 'remote.ssh.bootstrapMachine.v1' })));
             expect(hook.getCurrent().run?.running).toBe(true);
             await act(async () => discardMachineAdd());
             await act(async () => finishStart('pending-ssh-task'));
@@ -166,37 +457,45 @@ describe('machine add flow lifetime', () => {
             vi.unstubAllGlobals();
         }
     });
-    it.each(['cancel', 'discard', 'addAnother'] as const)('applies SSH cancel policy to pending %s and cancels its eventual native task only after admission', async (operation) => {
+    it.each((['ssh', 'thisComputer'] as const).flatMap(path => (['cancel', 'discard', 'addAnother'] as const).map(operation => ({ path, operation }))))('applies $path cancel policy to pending $operation and cancels its eventual native task only after admission', async ({ path, operation }) => {
         const previous = storage.getState();
         const serverId = await harness.addHome({ serverUrl: 'https://pending-cancel.example.test', name: 'Pending cancel', accountId: 'alice' });
         await admitSsh(serverId, 'alice');
-        const manual = createManualSystemTaskRunner('native');
+        const manual = createManualSystemTaskRunner('tauri');
         vi.stubGlobal('isTauri', true);
         let finishStart!: (id: string) => void;
         const pending = new Promise<string>(resolve => { finishStart = resolve; });
         const originalStart = manual.bridge.start.getMockImplementation()!;
-        manual.bridge.start.mockImplementation(spec => spec.kind === 'remote.ssh.bootstrapMachine.v1' ? pending : originalStart(spec));
-        const policy = ActionsSettingsV1Schema.parse({ ...sshPolicy, actions: { 'machines.add.ssh.cancel': { enabled: false } } });
+        manual.bridge.start.mockImplementation(spec => spec.kind === 'remote.ssh.bootstrapMachine.v1' || spec.kind === 'setup.thisComputer.v1' ? pending : originalStart(spec));
+        const cancelAction = path === 'ssh' ? 'machines.add.ssh.cancel' : 'machines.add.local.cancel';
+        const key = path === 'ssh' ? 'sshTask' : 'thisComputerTask';
+        const policy = ActionsSettingsV1Schema.parse({ ...sshPolicy, actions: { [cancelAction]: { enabled: false } } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1: policy } }, version: 1 } });
         storage.getState().applySettingsForScope({ serverId, accountId: 'alice' }, { ...storage.getState().settings, actionsSettingsV1: policy }, 1);
         try {
-            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'ssh' }));
-            await act(async () => hook.getCurrent().ssh.setDraft({ ...hook.getCurrent().ssh.draft, host: 'pending-box' }));
-            await act(async () => hook.getCurrent().startSsh());
-            await vi.waitFor(() => expect(manual.bridge.start.mock.calls.some(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1')).toBe(true));
+            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: path }));
+            if (path === 'ssh') {
+                await act(async () => hook.getCurrent().ssh.setDraft({ ...hook.getCurrent().ssh.draft, host: 'pending-box' }));
+                await act(async () => hook.getCurrent().startSsh());
+            } else {
+                await act(async () => manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: true,
+                    data: { serviceInstalled: false, daemonRunning: false, needsAuth: true, machineId: null } }));
+                await act(async () => hook.getCurrent().startThisComputer());
+            }
+            await vi.waitFor(() => expect(manual.bridge.start.mock.calls.some(([spec]) => spec.kind === (path === 'ssh' ? 'remote.ssh.bootstrapMachine.v1' : 'setup.thisComputer.v1'))).toBe(true));
             if (operation === 'addAnother') {
                 // Arrival can precede the native setup result; the visible Add another still retires that task.
-                await act(async () => storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'joined-while-starting', activeAt: Date.now() })] } }));
+                await act(async () => publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({ id: 'joined-while-starting', activeAt: Date.now() })]));
                 expect(hook.getCurrent().arrived?.machineId).toBe('joined-while-starting');
             }
-            const promise = readMachineAddFlowDraft().sshTask?.startPromise;
+            const promise = readMachineAddFlowDraft()[key]?.startPromise;
             await act(async () => { await hook.getCurrent()[operation](); });
-            await vi.waitFor(() => expect(readMachineAddFlowDraft().sshTask?.startError).toBe('action_disabled'));
-            expect(readMachineAddFlowDraft().sshTask?.startPromise).toBe(promise);
+            await vi.waitFor(() => expect(hook.getCurrent().run?.failure?.body).toBe('actionConfirmations.turnedOffUnnamedMessage'));
+            expect(readMachineAddFlowDraft()[key]?.startPromise).toBe(promise);
             harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1: sshPolicy } }, version: 2 } });
             await act(async () => { storage.getState().applySettingsForScope({ serverId, accountId: 'alice' }, { ...storage.getState().settings, actionsSettingsV1: sshPolicy }, 2); });
             await act(async () => { await hook.getCurrent()[operation](); });
-            await vi.waitFor(() => expect(readMachineAddFlowDraft().sshTask).toBeNull());
+            await vi.waitFor(() => expect(readMachineAddFlowDraft()[key]).toBeNull());
             await act(async () => finishStart('pending-cancel-task'));
             await vi.waitFor(() => expect(manual.bridge.cancel).toHaveBeenCalledWith('pending-cancel-task'));
             expect(hook.getCurrent().watch.status).toBe('idle');
@@ -216,7 +515,7 @@ describe('machine add flow lifetime', () => {
             const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'ssh' }));
             await act(async () => hook.getCurrent().ssh.setDraft({ ...hook.getCurrent().ssh.draft, host: 'box' }));
             await act(async () => hook.getCurrent().startSsh());
-            await vi.waitFor(() => expect(readMachineAddFlowDraft().sshTask?.startError).toBe('action_disabled'));
+            await vi.waitFor(() => expect(hook.getCurrent().run?.failure?.body).toBe('actionConfirmations.turnedOffUnnamedMessage'));
             expect(manual.bridge.start.mock.calls.some(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1')).toBe(false);
             await hook.unmount();
         } finally { storage.setState(previous); vi.unstubAllGlobals(); }
@@ -253,6 +552,44 @@ describe('machine add flow lifetime', () => {
             storage.setState(previous); vi.unstubAllGlobals();
         }
     });
+    it('does not publish a machine draft while choosing what to create or after abandoning Create', async () => {
+        const serverId = await harness.addHome({ serverUrl: 'https://initial-create.example.test', name: 'Create', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('native');
+        const frames: (ReturnType<typeof useMachineAddDraftRow>)[] = [];
+        const rail = await renderHook(() => { const row = useMachineAddDraftRow(); frames.push(row); return row; });
+        let initialCreating: boolean | null = null;
+        const flow = await renderHook(() => {
+            const options = { serverId, runner: manual.runner, initialCreating };
+            return useMachineAddFlow(options);
+        });
+        try {
+            expect(readMachineAddFlowDraft().path).toBeNull();
+            expect(rail.getCurrent()).toBeNull();
+            initialCreating = true;
+            await flow.rerender();
+            expect(rail.getCurrent()).toBeNull();
+            expect(frames.every(row => row === null)).toBe(true);
+            await flow.unmount();
+            await rail.rerender();
+            expect(rail.getCurrent()).toBeNull();
+        } finally { await flow.unmount(); await rail.unmount(); }
+    });
+
+    it('keeps an idle add draft idle across rail remounts until arrival watching starts', async () => {
+        const { t } = await import('@/text');
+        await act(async () => updateMachineAddFlowDraft((draft) => ({ ...draft, path: 'anotherComputer' })));
+        const first = await renderHook(() => useMachineAddDraftRow());
+        expect(first.getCurrent()).toMatchObject({ status: t('common.draft'), tone: 'draft' });
+        await first.unmount();
+        const resumed = await renderHook(() => useMachineAddDraftRow());
+        try {
+            expect(resumed.getCurrent()).toMatchObject({ status: t('common.draft'), tone: 'draft' });
+            await act(async () => updateMachineAddFlowDraft((draft) => ({ ...draft, startedAtMs: Date.now() })));
+            expect(resumed.getCurrent()).toMatchObject({ status: t('machineAdd.waiting'), tone: 'waiting' });
+            await act(async () => updateMachineAddFlowDraft((draft) => ({ ...draft, startedAtMs: null, creating: true })));
+            expect(resumed.getCurrent()).toBeNull();
+        } finally { await resumed.unmount(); }
+    });
     it('projects the retained SSH run in the rail without mounting the flow or reacting to password edits', async () => {
         const manual = createManualSystemTaskRunner('native');
         let renders = 0;
@@ -274,20 +611,20 @@ describe('machine add flow lifetime', () => {
     });
     it('keeps its Home and arrival baseline when the presenter leaves and remounts', async () => {
         const previous = storage.getState();
-        const home = await upsertServerProfile({ serverUrl: 'https://flow-home.example.test', name: 'Flow Home' });
+        const home = { id: await harness.addHome({ serverUrl: 'https://flow-home.example.test', name: 'Flow Home', accountId: 'fixture-account' }) };
         let discard: (() => void) | undefined;
         try {
-            storage.setState({ machineListByServerId: { [home.id]: [createMachineFixture({ id: 'existing', activeAt: Date.now() })] } });
+            await publishMachineInventoryForTest({ serverId: home.id, accountId: 'fixture-account' }, [createMachineFixture({ id: 'existing', activeAt: Date.now() })]);
             const first = await renderHook(() => useMachineAddFlow({ serverId: home.id }));
             discard = first.getCurrent().discard;
             await act(async () => { first.getCurrent().choosePath('anotherComputer'); first.getCurrent().startWatching(); });
             const startedAtMs = first.getCurrent().watch.startedAtMs;
             expect(first.getCurrent().watch.status).toBe('watching');
             await first.unmount();
-            storage.setState({ machineListByServerId: { [home.id]: [
+            await publishMachineInventoryForTest({ serverId: home.id, accountId: 'fixture-account' }, [
                 createMachineFixture({ id: 'existing', activeAt: Date.now() }),
                 createMachineFixture({ id: 'new-computer', activeAt: Date.now() }),
-            ] } });
+            ]);
             const resumed = await renderHook(() => useMachineAddFlow({ serverId: home.id }));
             expect(resumed.getCurrent().path).toBe('anotherComputer');
             expect(resumed.getCurrent().watch).toMatchObject({ status: 'arrived', startedAtMs });
@@ -303,12 +640,12 @@ describe('machine add flow lifetime', () => {
     });
     it('reports not-seeing after five minutes without abandoning the watch, and discard stops it', async () => {
         const previous = storage.getState();
-        const home = await upsertServerProfile({ serverUrl: 'https://flow-clock.example.test', name: 'Clock Home' });
+        const serverId = await harness.addHome({ serverUrl: 'https://flow-clock.example.test', name: 'Clock Home' });
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         let discard: (() => void) | undefined;
         try {
-            storage.setState({ machineListByServerId: { [home.id]: [] } });
-            const hook = await renderHook(() => useMachineAddFlow({ serverId: home.id }));
+            storage.setState({ machineListByServerId: { [serverId]: [] } });
+            const hook = await renderHook(() => useMachineAddFlow({ serverId }));
             discard = hook.getCurrent().discard;
             await act(async () => { hook.getCurrent().choosePath('anotherComputer'); hook.getCurrent().startWatching(); });
             await act(async () => { vi.advanceTimersByTime(5 * 60_000 - 1); });
@@ -317,14 +654,14 @@ describe('machine add flow lifetime', () => {
             expect(hook.getCurrent().watch).toMatchObject({ status: 'watching', notSeeing: true });
             await act(async () => { await hook.getCurrent().discard(); });
             expect(hook.getCurrent().watch).toMatchObject({ status: 'idle', notSeeing: false });
-            await act(async () => storage.setState({ machineListByServerId: { [home.id]: [createMachineFixture({ id: 'late', activeAt: Date.now() })] } }));
+            await act(async () => storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'late', activeAt: Date.now() })] } }));
             expect(hook.getCurrent().watch.status).toBe('idle');
             await hook.unmount();
         } finally {
             await act(async () => discard?.());
             vi.useRealTimers();
             storage.setState(previous);
-            await removeServerProfile(home.id);
+            await removeServerProfile(serverId);
         }
     });
 });

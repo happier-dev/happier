@@ -3,11 +3,9 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
-import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
-
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 
 export const NO_DISCLOSURE: ReadonlyMap<string, boolean> = new Map();
 
@@ -26,10 +24,6 @@ export function resolveWorkflowInspectorGroupExpanded(params: Readonly<{
     return params.recorded ?? params.initialValueSet;
 }
 
-export function issuesUnder(issues: readonly WorkflowValidationIssue[], prefixes: readonly string[]): boolean {
-    return issues.some((issue) => prefixes.some((prefix) => issue.path === prefix || issue.path.startsWith(`${prefix}/`)));
-}
-
 /**
  * One settings group as a disclosure whose closed line is its effective values
  * (04 §5.2, D10). Its open state follows `resolveWorkflowInspectorGroupExpanded`.
@@ -37,7 +31,7 @@ export function issuesUnder(issues: readonly WorkflowValidationIssue[], prefixes
 export function WorkflowInspectorGroup(props: Readonly<{
     groupId: string;
     title: string;
-    summary: string;
+    summary: React.ReactNode;
     description?: string;
     attention: boolean;
     valueSet: boolean;
@@ -80,7 +74,7 @@ export function WorkflowInspectorGroup(props: Readonly<{
                     <ItemGroup
                         title={props.title}
                         description={expanded ? props.description : props.summary}
-                        action={<Icon name={expanded ? 'caret-up' : 'caret-down'} size={14} color={theme.colors.text.secondary} />}
+                        action={<DisclosureCaret expanded={expanded} size={14} />}
                         // The disclosure caret is a trailing mark, never a control that drops beneath a
                         // narrow pane's summary line (live Workflow settings, DESIGN-13).
                         actionLayout="trailing"

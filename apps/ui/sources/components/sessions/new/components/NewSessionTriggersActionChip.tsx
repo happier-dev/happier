@@ -3,6 +3,8 @@ import { Pressable, View } from 'react-native';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
+import { getNewSessionTriggersActionChipPlacement, NEW_SESSION_TRIGGERS_CHIP_KEY as CHIP_KEY } from '../newSessionActionChipPlacements';
+export { getNewSessionTriggersActionChipPlacement } from '../newSessionActionChipPlacements';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -29,8 +31,6 @@ type InitialTriggersProps = Readonly<{
     serverId: string | null;
 }>;
 
-const CHIP_KEY = 'new-session-triggers';
-
 /** Draft-only consumer. Session birth is the sole trigger writer. */
 export function createNewSessionTriggersActionChip(props: InitialTriggersProps): AgentInputExtraActionChip {
     const label = props.initialTriggers.length === 0 ? t('workflows.triggers.section.title')
@@ -38,6 +38,7 @@ export function createNewSessionTriggersActionChip(props: InitialTriggersProps):
     return {
         key: CHIP_KEY,
         controlId: 'automation',
+        placement: getNewSessionTriggersActionChipPlacement(),
         stabilityKey: JSON.stringify([props.initialTriggers, props.machineId, props.serverId]),
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
@@ -96,8 +97,8 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
                     : current.map((value, index) => index === editing ? entry : value));
             }}
             {...(original ? {
-                onToggleEnabled: async (enabled: boolean) => props.onInitialTriggersChange((current) => current.map((entry, index) =>
-                    index === editing ? { ...entry, trigger: { ...entry.trigger, enabled } } : entry)),
+                onToggleEnabled: { enabled: original.trigger.enabled, onPress: () => props.onInitialTriggersChange((current) => current.map((entry, index) =>
+                    index === editing ? { ...entry, trigger: { ...entry.trigger, enabled: !original.trigger.enabled } } : entry)) },
                 onDelete: async () => props.onInitialTriggersChange((current) => current.filter((_, index) => index !== editing)),
             } : {})} />;
     }

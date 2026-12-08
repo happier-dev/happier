@@ -10,9 +10,27 @@ const selectedMessages: ReadonlyArray<TranscriptSelectionToolbarMessage> = [
 ];
 
 describe('sendTranscriptSelectionToSession', () => {
-    it('formats messages, applies the template, writes sessionInitialPromptV1, and navigates to the destination session', async () => {
+    it('hands several chosen Sessions and the formatted text to the bulk composer without touching any draft', async () => {
+        const targets = [{ serverId: 'server-a', sessionId: 'one' }, { serverId: 'server-b', sessionId: 'two' }];
+        const appendToDraft = vi.fn(async () => undefined);
+        const navigateToSession = vi.fn();
+        const openBulkComposer = vi.fn();
+        const result = await sendTranscriptSelectionToSession({
+            sourceSessionId: 'source', sourceServerId: 'server-a', sourceMachineId: null, sourceSessionName: 'Source session',
+            selectedMessages, bulkCopyFormat: 'plain', template: '{{MESSAGES}}',
+            roleLabels: { user: 'You', assistant: 'Assistant' },
+            chooseDestinationSessionId: vi.fn(async (): Promise<SendTranscriptSelectionDestination> => ({ kind: 'bulk', targets })),
+            appendToDraft, openNewSession: vi.fn(async () => true), openBulkComposer, navigateToSession,
+        });
+        expect(result).toBe(true);
+        expect(openBulkComposer).toHaveBeenCalledWith({ targets, text: expect.stringContaining('Question') });
+        expect(appendToDraft).not.toHaveBeenCalled();
+        expect(navigateToSession).not.toHaveBeenCalled();
+    });
+
+    it('formats messages, appends to the destination draft, and then navigates', async () => {
         const chooseDestinationSessionId = vi.fn(async (): Promise<SendTranscriptSelectionDestination> => ({ kind: 'existingSession', sessionId: 'dest', serverId: 'server-b' }));
-        const writeInitialPrompt = vi.fn(async () => undefined);
+        const appendToDraft = vi.fn(async () => undefined);
         const openNewSession = vi.fn(async () => true);
         const navigateToSession = vi.fn();
 
@@ -25,10 +43,10 @@ describe('sendTranscriptSelectionToSession', () => {
             bulkCopyFormat: 'markdown_labeled',
             template: 'Review these from {{SOURCE_SESSION_NAME}}:\n\n{{MESSAGES}}',
             roleLabels: { user: 'You', assistant: 'Assistant' },
-            nowMs: () => 123,
             chooseDestinationSessionId,
-            writeInitialPrompt,
+            appendToDraft,
             openNewSession,
+            openBulkComposer: vi.fn(),
             navigateToSession,
         });
 
@@ -38,25 +56,20 @@ describe('sendTranscriptSelectionToSession', () => {
             sourceSessionId: 'source',
             sourceServerId: 'server-a',
             previewText: expectedPromptText,
+            selectedCount: 2,
         });
-        expect(writeInitialPrompt).toHaveBeenCalledWith({
-            destinationSessionId: 'dest',
+        expect(appendToDraft).toHaveBeenCalledWith({
+            sessionId: 'dest',
             serverId: 'server-b',
-            prompt: {
-                v: 1,
-                text: expectedPromptText,
-                mode: 'append',
-                createdAtMs: 123,
-                sourceMessageIds: ['m1', 'm2'],
-                sourceSessionId: 'source',
-            },
+            text: expectedPromptText,
+            sourceSessionId: 'source',
         });
         expect(openNewSession).not.toHaveBeenCalled();
         expect(navigateToSession).toHaveBeenCalledWith({ sessionId: 'dest', serverId: 'server-b' });
     });
 
     it('does nothing when the picker is cancelled', async () => {
-        const writeInitialPrompt = vi.fn(async () => undefined);
+        const appendToDraft = vi.fn(async () => undefined);
         const navigateToSession = vi.fn();
 
         const result = await sendTranscriptSelectionToSession({
@@ -68,21 +81,21 @@ describe('sendTranscriptSelectionToSession', () => {
             bulkCopyFormat: 'plain',
             template: '{{MESSAGES}}',
             roleLabels: { user: 'You', assistant: 'Assistant' },
-            nowMs: () => 123,
             chooseDestinationSessionId: vi.fn(async () => null),
-            writeInitialPrompt,
+            appendToDraft,
             openNewSession: vi.fn(async () => true),
+            openBulkComposer: vi.fn(),
             navigateToSession,
         });
 
         expect(result).toBe(false);
-        expect(writeInitialPrompt).not.toHaveBeenCalled();
+        expect(appendToDraft).not.toHaveBeenCalled();
         expect(navigateToSession).not.toHaveBeenCalled();
     });
 
     it('opens New Session through the canonical seed owner when the picker chooses a new session', async () => {
         const chooseDestinationSessionId = vi.fn(async (): Promise<SendTranscriptSelectionDestination> => ({ kind: 'newSession' }));
-        const writeInitialPrompt = vi.fn(async () => undefined);
+        const appendToDraft = vi.fn(async () => undefined);
         const openNewSession = vi.fn(async () => true);
         const navigateToSession = vi.fn();
 
@@ -95,10 +108,10 @@ describe('sendTranscriptSelectionToSession', () => {
             bulkCopyFormat: 'plain',
             template: '{{MESSAGES}}',
             roleLabels: { user: 'You', assistant: 'Assistant' },
-            nowMs: () => 789,
             chooseDestinationSessionId,
-            writeInitialPrompt,
+            appendToDraft,
             openNewSession,
+            openBulkComposer: vi.fn(),
             navigateToSession,
         });
 
@@ -112,7 +125,7 @@ describe('sendTranscriptSelectionToSession', () => {
                 machineId: 'machine-a',
             },
         });
-        expect(writeInitialPrompt).not.toHaveBeenCalled();
+        expect(appendToDraft).not.toHaveBeenCalled();
         expect(navigateToSession).not.toHaveBeenCalled();
     });
 
@@ -128,10 +141,10 @@ describe('sendTranscriptSelectionToSession', () => {
             bulkCopyFormat: 'plain',
             template: '{{MESSAGES}}',
             roleLabels: { user: 'You', assistant: 'Assistant' },
-            nowMs: () => 789,
             chooseDestinationSessionId: vi.fn(async () => ({ kind: 'newSession' as const })),
-            writeInitialPrompt: vi.fn(async () => undefined),
+            appendToDraft: vi.fn(async () => undefined),
             openNewSession,
+            openBulkComposer: vi.fn(),
             navigateToSession: vi.fn(),
         });
 

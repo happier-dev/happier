@@ -1,13 +1,16 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
-import { derivePluginSessionInputLocalIdV1, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -15,11 +18,13 @@ import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@
 import { buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { projectSessionAttachmentInputV1 } from '@/session/attachments/projectRawIngressSessionAttachmentsV1';
-import type { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isWithdrawnTeamTurnPublication } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import type { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { admitPluginSessionInputAttachmentsV1, buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import type { sendSessionMessage, waitForSessionInputResult, SendSessionMessageResult } from '@/session/services/sendSessionMessage';
@@ -35,6 +40,7 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
 type LifecycleHookSessionContext = Readonly<{
@@ -42,19 +48,32 @@ type LifecycleHookSessionContext = Readonly<{
     cwd?: string;
     workspaceId?: string;
   }>;
-type MessageActionDeps = Pick<ActionExecutorDeps, 'sessionSendMessage' | 'sessionMessageReply'>;
+type MessageActionDeps = Required<Pick<ActionExecutorDeps, 'sessionSendMessage'>> & Pick<ActionExecutorDeps, 'sessionMessageReply'>;
 
 
 /**
  * Projects the low-level send wrapper onto the one public Action result.
- * Admission evidence is authoritative even when acknowledgement or waiting
- * failed after a durable effect. A successful unprotected send predates the
+ * Waiting outcomes preserve admitted custody separately from the failure.
+ * Admission evidence remains authoritative after an ambiguous acknowledgement.
+ * A successful unprotected send predates the
  * admission envelope, so its resolved local id is projected as accepted.
  */
 function projectSessionMessageSendActionResult(
   result: SendSessionMessageResult,
 ): SessionMessageSendResultV1 | null {
-  if (!result.ok && result.settlementResult) return result.settlementResult;
+  if (!result.ok && result.settlementResult) {
+    // Home's exact withdrawal settles the wait even if Pending cannot establish native effects.
+    if (result.admissionResult?.status === 'outcomeUnknown'
+      && result.settlementResult.code === 'session_input_turn_failed'
+      && !isWithdrawnTeamTurnPublication(result.settlementResult.runtimeIssueV1?.failureCause)) {
+      return { ...result.admissionResult, settlementResult: result.settlementResult };
+    }
+    return result.settlementResult;
+  }
+  // An admitted input remains in custody when observation times out, but its
+  // receipt must not hide the waiting caller's timeout or cancellation.
+  if (!result.ok && (result.code === 'timeout' || result.code === 'cancelled')
+    && (result.admissionResult?.status === 'accepted' || result.admissionResult?.status === 'alreadyAccepted')) return null;
   if (result.admissionResult) return result.admissionResult;
   if (result.ok) return { status: 'accepted', localId: result.localId };
   return null;
@@ -64,7 +83,7 @@ export function createCliMessageActionDeps(
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
     assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
-    callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
+    callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authorityCeiling?: 'account_automation') => Promise<unknown>;
     dispatchSessionLifecycleHookEvent: (event: Readonly<{
     eventId: SessionBridgeLifecycleHookEventIdV1;
     happySessionId: string;
@@ -86,6 +105,7 @@ export function createCliMessageActionDeps(
   return {
     sessionSendMessage: async ({
       callerInputConstraints,
+      inputAdmission,
       context,
       sessionId,
       message,
@@ -94,17 +114,18 @@ export function createCliMessageActionDeps(
       messageMeta,
       requestedAction,
       actionCaller,
+      authoredInput,
       idempotencyKey,
       localId,
       source,
       attachments,
       reply,
       returnToSessionId,
-      wait,
       timeoutSeconds,
       permissionModeOverride,
       modelOverride,
       providerConnectionId,
+      modelSelection,
       sessionInputSource,
       callerSurface,
       serverId,
@@ -112,8 +133,7 @@ export function createCliMessageActionDeps(
     }) => {
       const pluginCaller = actionCaller?.kind === 'plugin' ? actionCaller : null;
       if (callerInputConstraints && typeof permissionModeOverride === 'string' && permissionModeOverride.trim()) {
-        const { parsePermissionIntentAlias } = await import("@happier-dev/agents");
-        const requestedMode = parsePermissionIntentAlias(permissionModeOverride.trim());
+        const requestedMode = parseAgentPermissionIntentV1Alias(permissionModeOverride.trim());
         if (!requestedMode || !isPermissionModeGrantedV1(callerInputConstraints, requestedMode)) {
           return { status: 'rejected' as const, code: 'session_input_invalid' as const };
         }
@@ -124,13 +144,13 @@ export function createCliMessageActionDeps(
           code: 'session_input_invalid' as const,
         };
       }
-      if (!params.credentials) {
+      const credentials = params.credentials;
+      if (!credentials) {
         return pluginCaller
           ? { status: 'rejected' as const, code: 'session_input_unauthorized' as const }
           : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
 
-      const normalizedWait = reply === undefined && wait === true;
       const normalizedTimeoutSeconds =
         typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
           ? timeoutSeconds
@@ -153,14 +173,14 @@ export function createCliMessageActionDeps(
         && (normalizedModelOverride === undefined || normalizedModelOverride === null)) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
-      const modelSelectionInput = normalizedModelOverride === undefined
+      const modelSelectionInput = modelSelection?.ref ?? (normalizedModelOverride === undefined
         ? undefined
         : {
             ...(normalizedProviderConnectionId !== undefined
               ? { providerConnectionId: normalizedProviderConnectionId }
               : {}),
             modelId: normalizedModelOverride,
-          };
+          });
 
       const externalActionRequest = context?.externalActionCredential !== undefined
         || context?.externalActionExecutionAuthorization !== undefined;
@@ -208,7 +228,7 @@ export function createCliMessageActionDeps(
             idempotencyKey: idempotencyKey!,
           })
         : undefined;
-      const [{ buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@/daemon/sessionEncryption/requesterAccountActionProjection"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
+      const [{ buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@/daemon/sessionEncryption/requesterAccountActionProjection"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
       const pluginInputAdmission = pluginCaller
         ? buildPluginSessionInputAdmissionV1({
             caller: pluginCaller,
@@ -222,10 +242,16 @@ export function createCliMessageActionDeps(
       if (admittedCaller && (!admittedCaller.success || admittedCaller.data.sessionId !== sessionInputSource?.sourceSessionId)) {
         return { status: 'rejected' as const, code: 'session_input_untrusted_assertion' as const };
       }
-      const turnDepth = sessionInputSource ? params.getCurrentTurnWorkDepth?.(sessionInputSource.sourceTurnId) : undefined;
+      // An approved replay consumes the depths its original admission stamped;
+      // the source Turn's live witness has ended by the time a person decides.
+      const replayedCaller = admittedCaller?.success
+        && sameStrictJsonValue(context?.approvedActionReplay?.origin?.caller, actionCaller) ? admittedCaller.data : undefined;
+      const turnDepth = replayedCaller ? replayedCaller.turnDepth
+        : sessionInputSource ? params.getCurrentTurnWorkDepth?.(sessionInputSource.sourceTurnId) : undefined;
       // Credentialed daemon execution has an exact-turn reader but no bound
       // Session starter-depth getter. Agent admission consumes this same caller.
-      const starterDepth = sessionInputSource
+      const starterDepth = replayedCaller ? replayedCaller.starterDepth
+        : sessionInputSource
         ? params.getCurrentSessionWorkDepth ? params.getCurrentSessionWorkDepth()
           : admittedCaller?.success ? admittedCaller.data.starterDepth : undefined
         : undefined;
@@ -263,6 +289,68 @@ export function createCliMessageActionDeps(
         return { ok: false, errorCode: 'session_reply_source_unavailable', error: 'session_reply_source_unavailable' };
       }
 
+      const canRouteOriginalAccountInput = hasStoredSessionCredentialProvenance(credentials)
+        && !externalActionRequest && !context?.rpcSessionAuthorization && !sessionInputSource;
+      const dispatchOriginalInput = async (input: Readonly<Record<string, unknown>>): Promise<ActionExecuteResult> => {
+        if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false };
+        const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
+        if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
+        const { resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget } = await import('@/session/services/sessionInputAdmissionIdentity');
+        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
+          decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
+            accountEncryptionMode: transport.accountEncryptionCurrentness.mode }) });
+        const selectedTarget = context?.externalActionTarget;
+        if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
+          ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
+          return { ok: true, result: rejectUnavailableSessionInputV1('session.message.requester_machine_target') };
+        }
+        const { projectExternalActionRequesterInvocationV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const accountId = readAccountIdFromToken(credentials.token);
+        const homeId = context?.serverId ?? params.serverId ?? configuration.activeServerId;
+        const serverIdentityId = context?.serverIdentityId ?? params.serverIdentityId;
+        const invocation = accountId ? projectExternalActionRequesterInvocationV1({
+          actionId: 'session.message.send',
+          context: { ...context, surface: callerSurface ?? context?.surface ?? 'cli', actionCaller: actionCaller ?? { kind: 'host' } },
+          account: { accountId, serverId: homeId, serverIdentityId },
+          target: { kind: 'machine', machineId },
+        }) : null;
+        if (!invocation) return { ok: true, result: { status: 'rejected', code: 'session_input_unauthorized' } };
+        return await dispatchOriginalAccountAction({
+          actionId: 'session.message.send',
+          input: { ...input, sessionId: transport.sessionId },
+          requestId: pluginCaller ? randomUUID() : context?.actionRequestId ?? randomUUID(),
+          target: resolveProtectedSessionInputActionTarget({ sessionId: transport.sessionId, machineId,
+            active: transport.rawSession.active !== false, privateInvocation: invocation }),
+          invocation, credentials, authority: invocation.authority,
+          serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+          serverIdentityId,
+          ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      };
+
+      if (pluginLocalId && authoredInput && !params.machineAdmissionTransport && canRouteOriginalAccountInput) {
+        // The selected daemon prepares attachments and admits the original
+        // input. The relay keeps the plugin's idempotency key and authority.
+        const execution = await dispatchOriginalInput(authoredInput);
+        if (execution.ok) return execution.result;
+        if (execution.effectAttempted === false) {
+          const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(execution.errorCode);
+          if (rejection.success && rejection.data !== 'session_input_target_unavailable') {
+            return { status: 'rejected' as const, code: rejection.data };
+          }
+          if (execution.errorCode === 'cancelled') return { status: 'rejected' as const, code: 'session_input_cancelled' as const };
+          if (execution.errorCode === 'credential_scope_denied' || execution.errorCode === 'not_authenticated') {
+            return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
+          }
+          return rejectUnavailableSessionInputV1('session.message.requester_dispatch', execution);
+        }
+        if (isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
+          return { status: 'outcomeUnknown' as const, localId: pluginLocalId, code: execution.errorCode };
+        }
+        return execution;
+      }
+
       const authoredMessageText = String(message ?? '');
 
       // Declared attachments reach the canonical structured-input admission
@@ -274,7 +362,17 @@ export function createCliMessageActionDeps(
       let admittedComposerAttachments: readonly ComposerAttachmentInputV1[] = [];
       let admittedMessageText = authoredMessageText;
       let rejoinedMessageMeta: Record<string, unknown> | undefined;
+      const prepareAttachmentTransport = async () => {
+        const transport = await resolveTransportForSession(sessionId, signal,
+          externalActionRequest && messageContext ? { context: messageContext, actionId: preparationActionId } : undefined,
+          context?.expectedSessionAddress);
+        if (transport.ok) return transport;
+        if (transport.code === 'not_authenticated') return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
+        return rejectUnavailableSessionInputV1('session.message.attachment_target_lookup', { code: transport.code });
+      };
       const composerAttachmentRegistry = params.resolveComposerAttachmentSendPreparation?.() ?? null;
+      const prepareAttachmentsOnSession = params.composerAttachmentPreparationTarget === 'session';
+      let notifySessionAttachmentAcceptance: (() => Promise<unknown>) | undefined;
       if (attachments && attachments.length > 0) {
         if (!pluginCaller || !pluginLocalId) {
           return {
@@ -282,31 +380,24 @@ export function createCliMessageActionDeps(
             code: 'session_input_untrusted_assertion' as const,
           };
         }
-        const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
-        if (!transport.ok) {
-          return {
-            status: 'rejected' as const,
-            code: 'session_input_target_unavailable' as const,
-          };
-        }
+        const transport = await prepareAttachmentTransport();
+        if ('status' in transport) return transport;
         const { buildPluginSessionInputAttachmentDraftsV1 } = await import("@/session/composer/admitPluginSessionInputAttachmentsV1");
-        let rawAttachmentMeta: Record<string, unknown>;
+        let attachmentDrafts: ReturnType<typeof buildPluginSessionInputAttachmentDraftsV1>;
         try {
-          rawAttachmentMeta = {
-            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
-              v: 1 as const,
-              composerAttachments: buildPluginSessionInputAttachmentDraftsV1({
-                caller: pluginCaller,
-                attachments: composerAttachmentRegistry,
-                messageLocalId: pluginLocalId,
-                authored: attachments,
-              }),
-            },
-          };
+          attachmentDrafts = buildPluginSessionInputAttachmentDraftsV1({
+            caller: pluginCaller,
+            attachments: composerAttachmentRegistry,
+            messageLocalId: pluginLocalId,
+            authored: attachments,
+          });
         } catch {
-          return { status: 'rejected' as const,
-            code: composerAttachmentRegistry ? 'session_input_invalid' as const : 'session_input_target_unavailable' as const };
+          return composerAttachmentRegistry
+            ? { status: 'rejected' as const, code: 'session_input_invalid' as const }
+            : rejectUnavailableSessionInputV1('session.message.attachment_registry');
         }
+        const structuredInput = { v: 1 as const, composerAttachments: attachmentDrafts };
+        const rawAttachmentMeta = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput };
         let persisted: Awaited<ReturnType<typeof findPersistedSessionUserMessageAdmission>>;
         try {
           const { findPersistedSessionUserMessageAdmission } = await import("@/api/session/client/transcript/sessionUserMessageAdmissionRejoin");
@@ -314,6 +405,8 @@ export function createCliMessageActionDeps(
             token: params.credentials.token,
             sessionId: transport.sessionId,
             localId: pluginLocalId,
+            ...(signal ? { signal } : {}),
+            ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
             queryContext: transport.mode === 'plain'
               ? { encryptionMode: 'plain' }
               : {
@@ -322,7 +415,10 @@ export function createCliMessageActionDeps(
                   encryptionVariant: transport.ctx.encryptionVariant,
                 },
           });
-        } catch {
+        } catch (error) {
+          if (isAuthenticationError(error)) {
+            return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
+          }
           return {
             status: 'outcomeUnknown' as const,
             localId: pluginLocalId,
@@ -345,6 +441,49 @@ export function createCliMessageActionDeps(
           admittedMessageText = persisted.text;
           rejoinedMessageMeta = persisted.meta;
           admittedComposerAttachments = persisted.composerAttachments;
+        } else if (prepareAttachmentsOnSession) {
+          const rawResponse = await callSessionRpcForTransport(transport,
+            SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
+            { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, 'account_automation');
+          const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.safeParse(rawResponse);
+          if (!response.success || !response.data.ok) {
+            const code = response.success && !response.data.ok ? response.data.errorCode : readRpcErrorCode(rawResponse);
+            if (code === 'composer_attachment_admission_failed') {
+              return { status: 'rejected' as const, code: 'session_input_invalid' as const };
+            }
+            return code === 'not_authenticated'
+              ? { status: 'rejected' as const, code: 'session_input_unauthorized' as const }
+              : rejectUnavailableSessionInputV1('session.message.attachment_prepare', { code });
+          }
+          const prepared = response.data;
+          try {
+            const { admitSessionStructuredInputV1 } = await import("@/session/services/admitSessionStructuredInputV1");
+            // Check the Session's response against the qualified drafts at the transport boundary.
+            // The Session's daemon has already run the plugin callback.
+            const admitted = admitSessionStructuredInputV1({
+              text: prepared.text,
+              meta: {
+                [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+                  ...prepared.structuredInput, composerAttachments: attachmentDrafts,
+                },
+                ...(prepared.sessionMediaMetadata
+                  ? { [prepared.sessionMediaMetadata.key]: prepared.sessionMediaMetadata.envelope } : {}),
+              },
+              preparedComposerAttachments: prepared.structuredInput.composerAttachments ?? [],
+            });
+            admittedMessageText = admitted.text;
+            admittedAttachmentMeta = admitted.meta;
+          } catch {
+            return { status: 'rejected' as const, code: 'session_input_invalid' as const };
+          }
+          notifySessionAttachmentAcceptance = () => callSessionRpcForTransport(transport,
+            SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1, {
+              sessionId: transport.sessionId, localId: pluginLocalId,
+              structuredInput: prepared.structuredInput, stagedMediaHandles: prepared.stagedMediaHandles,
+              ...(prepared.stagedMediaReleaseIntents
+                ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents } : {}),
+              ...(prepared.sessionMediaMetadata ? { sessionMediaMetadata: prepared.sessionMediaMetadata } : {}),
+            }, undefined, undefined, 'account_automation');
         } else {
           const { admitPluginSessionInputAttachmentsV1 } = await import("@/session/composer/admitPluginSessionInputAttachmentsV1");
           const attachmentAdmission = await admitPluginSessionInputAttachmentsV1({
@@ -357,7 +496,7 @@ export function createCliMessageActionDeps(
             ...(signal ? { signal } : {}),
           });
           if (attachmentAdmission.status === 'rejected') {
-            return { status: 'rejected' as const, code: attachmentAdmission.code };
+            return attachmentAdmission;
           }
           admittedAttachmentMeta = attachmentAdmission.meta;
           admittedComposerAttachments = attachmentAdmission.attachments;
@@ -371,8 +510,8 @@ export function createCliMessageActionDeps(
           return { status: 'rejected' as const, code: 'session_input_invalid' as const };
         }
         localId = preparationLocalId;
-        const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
-        if (!transport.ok) return { status: 'rejected' as const, code: 'session_input_target_unavailable' as const };
+        const transport = await prepareAttachmentTransport();
+        if ('status' in transport) return transport;
         const legacyMeta = { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
           v: 1 as const, sessionAttachments: ingress.data.sessionAttachments,
         } };
@@ -427,8 +566,16 @@ export function createCliMessageActionDeps(
       // `sharing.session` for a Home it never observed.
       const sendServerFeaturesSnapshot = await readServerFeaturesSnapshot();
       const sendModelSelection = {
+        serverIdentityId: context?.serverIdentityId ?? params.serverIdentityId,
         ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
         ...(modelSelectionInput ? { modelSelectionInput } : {}),
+        // Full selections spent admission in the Action executor. Flat aliases
+        // consume the same membership owner once their receiver identity is known.
+        ...(!modelSelection && normalizedModelOverride !== undefined ? { modelInputConstraints: [
+          context?.callerInputConstraints, callerInputConstraints ?? context?.externalActionCredential?.grant,
+        ] } : {}),
+        ...(normalizedPermissionModeOverride ? { permissionModeOverride: normalizedPermissionModeOverride } : {}),
+        ...(modelSelection ? { modelSelectionUpdatedAt: modelSelection.updatedAt } : {}),
       } as const;
       const explicitForgeEvidence = readSessionInputForgeEvidenceV1(messageMeta);
       const sendMessageMeta = messageMeta || admittedAttachmentMeta || displayText ? {
@@ -440,8 +587,26 @@ export function createCliMessageActionDeps(
         ...(explicitForgeEvidence ? { forgeEvidence: explicitForgeEvidence } : {}),
       } : undefined;
 
-      const protectedInputAdmission = pluginInputAdmission ?? causalSessionInputAdmission;
+      const workflowCaller = actionCaller?.kind === 'workflowRun' ? actionCaller : null;
+      const workflow = workflowCaller ? context?.workflowSessionInput : undefined;
+      if (workflowCaller && (!workflow || workflow.runId !== workflowCaller.runId)) {
+        return { status: 'rejected' as const, code: 'session_input_untrusted_assertion' as const };
+      }
+      const workflowPermissionCeiling = normalizedPermissionModeOverride
+        ? parseAgentPermissionIntentV1Alias(normalizedPermissionModeOverride) : workflowCaller?.authorization.admittedPermissionCeiling;
+      if (workflowCaller && !workflowPermissionCeiling) {
+        return { status: 'rejected' as const, code: 'session_input_invalid' as const };
+      }
+      const workflowInputAdmission = workflow && workflowCaller && workflowPermissionCeiling
+        ? buildWorkflowSessionInputAdmissionV2(workflow, { requestedPermissionCeiling: workflowPermissionCeiling,
+            ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
+            ...(workflowCaller.authorization.sourceAuthority ? { sourceAuthority: workflowCaller.authorization.sourceAuthority } : {}),
+            ...(context?.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}),
+          }) : undefined;
+      const workflowLocalId = workflow ? deriveWorkflowSessionInputLocalIdV2(workflow) : undefined;
+      const protectedInputAdmission = pluginInputAdmission ?? causalSessionInputAdmission ?? workflowInputAdmission;
       const replyCredentials = params.credentials;
+      let resolvedSendSessionTarget: import('@/session/services/sendSessionMessage').ResolvedSessionTransportTarget | undefined;
       const settleCanonicalReply = async (sent: Extract<SendSessionMessageResult, { ok: true }>, admission: SessionMessageSendResultV1) => {
         if ((reply !== 'wait' && reply !== 'return') || (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted')) return admission;
         const address = { credentials: replyCredentials, sessionId: sent.sessionId, localId: admission.localId,
@@ -474,18 +639,42 @@ export function createCliMessageActionDeps(
           return { ok: false as const, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
             details: { admission } };
         }
+        const failObservation = async (errorCode: string) => {
+          await release();
+          const error = errorCode === 'permission_mode_not_granted'
+            ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
+            : errorCode;
+          return { ok: false as const, errorCode, error, details: { admission } };
+        };
+        const accountPending = context?.accountPendingSessionId === sent.sessionId;
         try {
           const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
+            observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
+            ...(resolvedSendSessionTarget && replyCredentials === params.credentials
+              ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
+            ...(recipient?.kind === 'execution_run' ? { recipient } : {}),
+            ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
             ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
             observation: timeoutSeconds === undefined ? { kind: 'no_deadline' }
-              : { kind: 'after_input', timeoutMs: timeoutSeconds * 1000 },
+              : accountPending ? { kind: 'absolute_deadline', deadlineMs: Date.now() + timeoutSeconds * 1000 }
+                : { kind: 'after_input', timeoutMs: timeoutSeconds * 1000 },
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
             ...(signal ? { signal } : {}),
           });
-          if (!observed.ok) { await release(); return admission; }
+          if (!observed.ok) return failObservation(observed.code);
+          const blocked = observed.blockedSend && projectSessionMessageSendActionResult(observed.blockedSend);
+          if (blocked) {
+            await release();
+            return blocked;
+          }
+          if (observed.pendingSendToolOutcome) {
+            await release();
+            return { status: 'replied', localId: admission.localId, outcome: observed.pendingSendToolOutcome,
+              ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
+          }
           const result = observed.result;
           const saved = observed.replyOutcome;
           const outcome = result.kind === 'final_text' && result.messageRef
@@ -497,16 +686,17 @@ export function createCliMessageActionDeps(
               && saved?.kind === 'cancelled' && 'result' in saved
               && saved.result.sessionId === result.messageRef.session.sessionId && saved.result.messageId === result.messageRef.messageId
               ? { kind: 'cancelled' as const, partialText: result.partialText, messageRef: result.messageRef }
+            : result.kind === 'failed' && saved?.kind === 'failed'
+              ? (result.runtimeIssueV1 ? { kind: 'failed' as const, runtimeIssueV1: result.runtimeIssueV1 } : { kind: 'failed' as const })
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
-          if (!outcome) { await release(); return admission; }
+          if (!outcome) return failObservation('session_reply_unavailable');
           const consumed = await observe('inline', signal);
-          if (!consumed.ok) { await release(); return admission; }
+          if (!consumed.ok) return failObservation(consumed.error);
           return { status: 'replied', localId: admission.localId, outcome,
             ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
         } catch {
-          await release();
-          return admission;
+          return failObservation(signal?.aborted ? 'cancelled' : 'session_reply_unavailable');
         }
       };
       // Local authority stays bound to its own Session. Standalone/other-Session
@@ -535,11 +725,21 @@ export function createCliMessageActionDeps(
             if (!await requester.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
             return result.ok ? result.data : { ok: false, errorCode: result.code };
           } : undefined;
+      const directTarget = params.machineActionDirectTargetTransport;
+      const machineResumeTransport: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'] = directTarget
+        ? (method, request, options) => directTarget.invoke(method, request, context?.authority === 'present_user'
+          ? { ...options, localActionContext: context }
+          : options)
+        : undefined;
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         const protectedResult = await sendSessionMessage({
+          onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
           ...(readExecutionRun ? { readExecutionRun } : {}),
-          ...(context?.authority ? { executionAuthority: context.authority } : {}),
+          explicitMessageSend: source?.recovery?.kind !== 'emptyReply',
+          ...(source?.recovery ? { recovery: source.recovery } : {}),
+          ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
+          executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
           ...(context?.externalActionExecutionAuthorization ? { callerInputAuthorization: context.externalActionExecutionAuthorization } : {}),
           credentials: params.credentials,
           idOrPrefix: sessionId,
@@ -548,11 +748,11 @@ export function createCliMessageActionDeps(
           message: admittedMessageText,
           ...(recipient ? { recipient } : {}),
           requestedAction,
-          wait: normalizedWait,
+          wait: false,
           timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
           ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
-          ...(pluginLocalId
-            ? { localId: pluginLocalId }
+          ...(pluginLocalId ?? workflowLocalId
+            ? { localId: pluginLocalId ?? workflowLocalId }
             : typeof localId === 'string' && localId.trim().length > 0
               ? { localId }
               : {}),
@@ -566,22 +766,23 @@ export function createCliMessageActionDeps(
             ? { machineAdmissionTransport: params.machineAdmissionTransport }
             : {}),
           ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-          ...(params.machineActionDirectTargetTransport
-            ? { machineResumeTransport: params.machineActionDirectTargetTransport.invoke }
-            : {}),
+          ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
           ...sendModelSelection,
           ...(signal ? { signal } : {}),
         });
-        if (!protectedResult.ok && protectedResult.code === 'machine_admission_transport_unavailable') {
+        if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
+          || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'timeout' && protectedResult.failureCause)) {
           return {
             ok: false,
             errorCode: protectedResult.code,
             error: protectedResult.message ?? protectedResult.code,
+            ...(protectedResult.failureCause ? { failureCause: protectedResult.failureCause } : {}),
+            ...(protectedResult.admissionResult ? { details: { admission: protectedResult.admissionResult } } : {}),
           };
         }
         const admissionResult = projectSessionMessageSendActionResult(protectedResult);
         if (!admissionResult) {
-          return { status: 'rejected' as const, code: 'session_input_target_unavailable' as const };
+          return rejectUnavailableSessionInputV1('session.message.protected_admission_result', { code: protectedResult.ok ? undefined : protectedResult.code });
         }
         if (!protectedResult.ok || protectedResult.suppressed) return admissionResult;
         const canonicalSessionId = typeof protectedResult.sessionId === 'string'
@@ -590,6 +791,7 @@ export function createCliMessageActionDeps(
           : sessionId;
         if (
           composerAttachmentRegistry
+          && !prepareAttachmentsOnSession
           && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
         ) {
           const { notifyComposerAttachmentsAfterMessageAccepted } = await import("@/session/composer/notifyComposerAttachmentsAfterMessageAccepted");
@@ -607,6 +809,9 @@ export function createCliMessageActionDeps(
             signal: signal ?? new AbortController().signal,
           });
         }
+        if (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted') {
+          void notifySessionAttachmentAcceptance?.().catch(() => undefined);
+        }
         await dispatchMessageHook(canonicalSessionId, pluginCaller ? 'plugin' : 'user');
         return settleCanonicalReply(protectedResult, admissionResult);
       }
@@ -615,7 +820,9 @@ export function createCliMessageActionDeps(
         ? (typeof localId === 'string' && localId.trim().length > 0 ? localId : randomUUID())
         : undefined;
       const result = await sendSessionMessage({
+        onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
         ...(readExecutionRun ? { readExecutionRun } : {}),
+        explicitMessageSend: true,
         ...(context?.authority ? { executionAuthority: context.authority } : {}),
         ...(context?.externalActionExecutionAuthorization ? { callerInputAuthorization: context.externalActionExecutionAuthorization } : {}),
         credentials: params.credentials,
@@ -629,16 +836,16 @@ export function createCliMessageActionDeps(
         // Original Session input and the shared root-bounded Refine child are
         // protected host producers regardless of their original surface.
         // Session/plugin callers retain their causal proofs above.
-        ...((reply !== undefined || callerSurface === 'cli' || context?.externalActionExecutionAuthorization
+        ...(inputAdmission ? { inputAdmission } : (reply !== undefined || callerSurface === 'cli' || callerSurface === 'ui' || callerSurface === 'voice' || context?.externalActionExecutionAuthorization
           && (isOriginalSessionInputExternalActionCustody(context.externalActionExecutionAuthorization.binding)
             || isScmRefineInputPurposeV1({ authorization: context.externalActionExecutionAuthorization,
               effectActionId: 'session.message.send', sessionId, localId, requestedAction, recipient,
               machineId: context.defaultSessionMachineId
                 ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined) })))
           && (!actionCaller || actionCaller.kind === 'host')
-          ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(callerSurface) }
+          ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(callerSurface, context?.actionRequestAttributionV1) }
           : {}),
-        wait: normalizedWait,
+        wait: false,
         timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
         ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
         ...(context?.authority ? { executionAuthority: context.authority } : {}),
@@ -650,53 +857,27 @@ export function createCliMessageActionDeps(
           : typeof localId === 'string' && localId.trim().length > 0
             ? { localId }
             : {}),
-        ...(normalizedPermissionModeOverride ? { permissionModeOverride: normalizedPermissionModeOverride } : {}),
         ...sendModelSelection,
         ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
         ...(params.machineAdmissionTransport
           ? { machineAdmissionTransport: params.machineAdmissionTransport }
           : {}),
-        ...(params.machineActionDirectTargetTransport
-          ? { machineResumeTransport: params.machineActionDirectTargetTransport.invoke }
-          : {}),
+        ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
         ...(signal ? { signal } : {}),
       });
       if (!result.ok && result.code === 'machine_admission_transport_unavailable'
-        && callerSurface === 'cli' && (!actionCaller || actionCaller.kind === 'host')
-        && hasStoredSessionCredentialProvenance(params.credentials)
-        && !context?.externalActionCredential && !context?.externalActionExecutionAuthorization
-        && !context?.rpcSessionAuthorization && !sessionInputSource) {
-        // No input was issued: the standalone CLI has no authenticated Machine
-        // socket. Its host children use the same original-Account ingress as a
-        // top-level protected Send, preserving input identity and caller authority.
-        const [{ resolveSessionTransportContext }, { resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget }] = await Promise.all([import("@/session/services/resolveSessionTransportContext"), import("@/session/services/sessionInputAdmissionIdentity")]);
-        const transport = await resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials, idOrPrefix: sessionId,
-          ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
-          ...(signal ? { signal } : {}) });
-        if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
-        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
-          decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials: params.credentials, rawSession: transport.rawSession,
-            accountEncryptionMode: transport.accountEncryptionCurrentness.mode }) });
-        const selectedTarget = context?.externalActionTarget;
-        if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
-          ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
-          return { status: 'rejected' as const, code: 'session_input_target_unavailable' as const };
-        }
-        const execution = await dispatchOriginalAccountAction({ actionId: 'session.message.send',
-          input: { sessionId: transport.sessionId, message: admittedMessageText, requestedAction,
-            ...(recipient ? { recipient } : {}), ...(executionRunLocalId ? { localId: executionRunLocalId } : localId ? { localId } : {}),
-            ...(messageMeta || admittedAttachmentMeta ? { messageMeta: { ...(messageMeta ?? {}), ...(admittedAttachmentMeta ?? {}) } } : {}), ...(displayText ? { displayText } : {}),
-            ...(permissionModeOverride ? { permissionModeOverride } : {}),
-            ...(modelOverride !== undefined ? { modelOverride } : {}), ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
-            ...(reply === undefined ? { wait: normalizedWait, timeoutSeconds: normalizedTimeoutSeconds }
-              : { reply, ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }) }) },
-          requestId: context?.actionRequestId ?? randomUUID(),
-          target: resolveProtectedSessionInputActionTarget({ sessionId: transport.sessionId, machineId, active: transport.rawSession.active !== false }),
-          credentials: params.credentials, authority: context?.authority,
-          serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-          serverIdentityId: context?.serverIdentityId ?? params.serverIdentityId,
-          ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
-          ...(signal ? { signal } : {}) });
+        && (!actionCaller || actionCaller.kind === 'host')
+        && canRouteOriginalAccountInput) {
+        // Standalone host children use the same ingress as a top-level
+        // protected Send when no authenticated Machine socket is available.
+        const execution = await dispatchOriginalInput({ message: admittedMessageText, requestedAction,
+          ...(recipient ? { recipient } : {}), ...(executionRunLocalId ? { localId: executionRunLocalId } : localId ? { localId } : {}),
+          ...(messageMeta || admittedAttachmentMeta ? { messageMeta: { ...(messageMeta ?? {}), ...(admittedAttachmentMeta ?? {}) } } : {}),
+          ...(displayText ? { displayText } : {}),
+          ...(permissionModeOverride ? { permissionModeOverride } : {}),
+          ...(modelOverride !== undefined ? { modelOverride } : {}), ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
+          ...(reply === undefined ? { timeoutSeconds: normalizedTimeoutSeconds }
+            : { reply, ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }) }) });
         return execution.ok ? execution.result : execution;
       }
       const admissionResult = projectSessionMessageSendActionResult(result);
@@ -708,7 +889,9 @@ export function createCliMessageActionDeps(
           error: result.code,
           ...(result.candidates ? { candidates: result.candidates } : {}),
           ...(result.message ? { message: result.message } : {}),
-          ...(result.providerError ? { details: result.providerError } : {}),
+          ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+          ...(result.providerError ? { details: result.providerError }
+            : result.failureCause && result.admissionResult ? { details: { admission: result.admissionResult } } : {}),
         };
       }
       const canonicalSessionId = typeof result.sessionId === 'string' && result.sessionId.trim().length > 0

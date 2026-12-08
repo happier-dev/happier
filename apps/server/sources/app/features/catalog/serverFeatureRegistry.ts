@@ -1,12 +1,14 @@
 import type { FeaturesPayloadDelta, FeaturesResponse } from '../types';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { FEATURE_CONFIG } from './featureServerConfig';
 import { resolveArtifactQueryHintsFeature } from '../artifactQueryHintsFeature';
 
-import { resolveAutomationsFeature } from '../automationsFeature';
 import { resolveWorkflowsFeature } from '../workflowsFeature';
 import { resolvePublicProfilesFeature } from '../publicProfilesFeature';
 import { resolveBugReportsFeature } from '../bugReportsFeature';
 import { resolveSharingFeature } from '../sharingFeature';
 import { resolveVoiceFeature } from '../voiceFeature';
+import { resolvePlansFeature } from '../plansFeature';
 import { resolveFriendsFeature } from '../friendsFeature';
 import { resolveOAuthFeature } from '../oauthFeature';
 import { resolveAuthFeature } from '../authFeature';
@@ -34,6 +36,7 @@ import { resolveSessionFollowingFeature } from '../sessionFollowingFeature';
 import { resolveSessionFilteredListingFeature } from '../sessionFilteredListingFeature';
 import { resolveSessionEphemeralRunnerFeature } from '../sessionEphemeralRunnerFeature';
 import { resolveSessionAgentSwitchingFeature } from '../sessionAgentSwitchingFeature';
+import { resolveSessionCodeModeFeature } from '../sessionCodeModeFeature';
 import { resolveSessionHandoffFeature } from '../sessionHandoffFeature';
 import { resolveSessionUsageLimitRecoveryFeature } from '../sessionUsageLimitRecoveryFeature';
 import { resolveTerminalFeature } from '../terminalFeature';
@@ -62,6 +65,7 @@ function register(
 }
 
 export const serverFeatureRegistry = Object.freeze([
+    register([], () => ({ capabilities: { changes: { cursorHeaderVersion: 1 } } })),
     register(['artifacts'], () => resolveArtifactQueryHintsFeature()),
     register(['account'], (env) => resolvePublicProfilesFeature(env)),
     register([], () => resolveAccountStoredContentCompatibilityFeature()),
@@ -69,12 +73,14 @@ export const serverFeatureRegistry = Object.freeze([
     register([], () => resolveSessionProtocolCapabilitiesFeature()),
     register([], (env) => resolveServerUrlCapabilitiesFeature(env)),
     register([], (env) => resolveServerRetentionCapabilitiesFeature(env)),
-    register([], () => resolveServerUsageAnalyticsCapabilitiesFeature()),
+    register(['usage'], () => resolveServerUsageAnalyticsCapabilitiesFeature()),
     register([], (env) => resolveLiveActivityRemoteUpdatesFeature(env)),
     register(['bugReports'], (env) => resolveBugReportsFeature(env)),
-    register(['automations'], (env) => resolveAutomationsFeature(env)),
     register(['workflows'], (env) => resolveWorkflowsFeature(env)),
+    register(['deployments'], (env) => ({ features: { deployments: { enabled: readServerConfig(env, FEATURE_CONFIG.deploymentsEnabled) } } })),
+    register(['bots'], (env) => ({ features: { bots: { enabled: readServerConfig(env, FEATURE_CONFIG.botsEnabled) } } })),
     register(['sharing'], (_env) => resolveSharingFeature()),
+    register(['plans', 'supporter'], resolvePlansFeature),
     register(['voice'], (env) => resolveVoiceFeature(env)),
     register(['connectedServices'], (env) => resolveConnectedServicesFeature(env)),
     register(['updates'], (env) => resolveUpdatesFeature(env)),
@@ -84,6 +90,20 @@ export const serverFeatureRegistry = Object.freeze([
     register(['machines'], (env) => resolveMachineTunnelFeature(env)),
     register(['machines'], (env) => resolvePeerMediationFeature(env)),
     register(['localServices'], (env) => resolveLocalServicesFeature(env)),
+    register(['communityIndex'], (env) => ({
+        features: { communityIndex: { enabled: readServerConfig(env, FEATURE_CONFIG.communityIndexEnabled) } },
+    })),
+    register(['happierCloud'], (env) => ({
+        features: {
+            happierCloud: {
+                recommendSignIn: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudRecommendSignInEnabled) },
+                publishToCommunity: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudPublishToCommunityEnabled) },
+                hostLinks: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudHostLinksEnabled) },
+                suggest: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudSuggestEnabled) },
+                builtInContentServices: { enabled: readServerConfig(env, FEATURE_CONFIG.happierCloudBuiltInContentServicesEnabled) },
+            },
+        },
+    })),
     register(['providers'], (env) => resolveProvidersFeature(env)),
     register(['search'], (env) => resolveSearchFeature(env)),
     register(['teams'], (env) => resolveTeamsFeature(env)),
@@ -102,6 +122,7 @@ export const serverFeatureRegistry = Object.freeze([
     register(['sessions'], (env) => resolveSessionFilteredListingFeature(env)),
     register(['sessions'], (env) => resolveSessionEphemeralRunnerFeature(env)),
     register(['sessions'], (env) => resolveSessionAgentSwitchingFeature(env)),
+    register(['sessions'], resolveSessionCodeModeFeature),
     register(['sessions'], (env) => resolveSessionHandoffFeature(env)),
     register(['sessions'], (env) => resolveSessionUsageLimitRecoveryFeature(env)),
     register(['terminal'], (env) => resolveTerminalFeature(env)),

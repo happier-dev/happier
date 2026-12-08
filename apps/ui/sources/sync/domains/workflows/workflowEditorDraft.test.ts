@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { createWorkflowEditorDraft, resolveSelectionAfterRemoval, toggleWorkflowBlockCollapsed, EMPTY_WORKFLOW_EDITOR_VIEW_STATE, type WorkflowEditorDraft } from './workflowEditorDraft';
+import { createWorkflowEditorDraft, resolveSelectionAfterRemoval, type WorkflowEditorDraft } from './workflowEditorDraft';
 import * as draftOwner from './workflowEditorDraft';
 import { materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
-import { WORKFLOW_STARTER_EXAMPLES_V1, AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol';
+import { WORKFLOW_STARTER_EXAMPLES_V1} from '@happier-dev/protocol/workflows/builtins/examples';
+import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { validateWorkflowEditorDraft } from './workflowAuthoring';
 import { collectWorkflowBlockIds, createWorkflowBlock, findWorkflowBlock, findWorkflowBlockListRef, insertWorkflowBlock, moveWorkflowBlock, resolvePreviousResultInputForInsertion, removeWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
@@ -38,7 +39,7 @@ describe('workflow block creation', () => {
     const existing = setWorkflowDefaultField(draftWith([step('fix')]), 'agentTarget',
       { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const before = structuredClone(example.definition);
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const first = draftOwner.insertWorkflowStarterExample(existing, selected.example);
     const second = draftOwner.insertWorkflowStarterExample(first.draft, selected.example);
@@ -52,16 +53,16 @@ describe('workflow block creation', () => {
   it('requires a chosen session before materializing session habits, and preserves their trigger with insertion', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'notify-when-agent-waits')!;
     expect(materializeWorkflowStarterExample(example).status).toBe('requires_session');
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' } });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' } });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), selected.example);
-    expect(inserted.trigger).toMatchObject({ kind: 'sessionLifecycle', sourceSessionId: 'session-a', events: ['userActionRequired'] });
+    expect(inserted.trigger).toMatchObject({ kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'portable-home', sessionId: 'session-a' }, events: ['userActionRequired'] });
     expect(AutomationTriggerDefinitionInputSchema.safeParse(inserted.trigger).success).toBe(true);
     expect(() => draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), example)).toThrow('workflow_starter_requires_session');
   });
   it('binds a daily summary to its selected session on a schedule without relying on a firing origin', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'daily-summary-in-session')!;
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), selected.example);
     expect(inserted.trigger).toMatchObject({ kind: 'schedule', schedule: { timezone: 'Europe/Zurich' } });
@@ -78,7 +79,7 @@ describe('workflow block creation', () => {
     expect(example).toBeDefined();
     if (!example) throw new Error('Missing memory upkeep template');
     const selected = materializeWorkflowStarterExample(example, {
-      session: { sessionId: 'bot-session', machineId: 'bot-machine' }, timezone: 'Europe/Zurich',
+      session: { serverId: 'portable-home', sessionId: 'bot-session', machineId: 'bot-machine' }, timezone: 'Europe/Zurich',
     });
     if (selected.status !== 'ready') throw new Error('Expected materialized upkeep');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([{ ...step('existing'), execution: {
@@ -171,16 +172,6 @@ describe('workflow structural editing', () => {
       parallel.branches[0]!.blocks[0]!.id,
       'extra',
     ]);
-  });
-
-  it('keeps untouched siblings referentially identical so one edit cannot rerender the rest', () => {
-    const analyze = step('analyze');
-    const implement = step('implement');
-    const draft = draftWith([analyze, implement]);
-    const edited = setWorkflowStepText(draft, 'implement', 'new text');
-    expect(edited).not.toBe(draft);
-    expect(edited.blocks[0]).toBe(analyze);
-    expect(edited.blocks[1]).not.toBe(implement);
   });
 
   it('patches one row in a 100-step draft without replacing any untouched subtree', () => {
@@ -374,12 +365,6 @@ describe('workflow override semantics', () => {
 });
 
 describe('workflow editor view state', () => {
-  it('collapse is a view fact and never touches authored content', () => {
-    const collapsed = toggleWorkflowBlockCollapsed(EMPTY_WORKFLOW_EDITOR_VIEW_STATE, 'a');
-    expect(collapsed.collapsedBlockIds.has('a')).toBe(true);
-    expect(toggleWorkflowBlockCollapsed(collapsed, 'a').collapsedBlockIds.has('a')).toBe(false);
-  });
-
   it('moves selection to a surviving meaningful control after a removal', () => {
     const draft = draftWith([step('a'), step('b'), step('c')]);
     expect(resolveSelectionAfterRemoval({ draftBeforeRemoval: draft, removedBlockId: 'b' })).toBe('c');

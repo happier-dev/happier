@@ -1,7 +1,7 @@
-import { buildSessionRunnerRuntimeRefreshRequestV1, readSessionRunnerRestartIdentityGuardV1, RestartSessionRunnerResultV1Schema, type RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
-import { RestartSessionRunnerRequestV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
-import { SessionProviderBindingSecurityChangeConfirmationV1Schema, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { SessionRunnerRuntimeStateV1Schema, SessionRunnerStatusGetRequestV1Schema, type SessionRunnerRuntimeStateV1, type SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema, type RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
+import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import type { SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema, SessionRunnerStatusGetRequestV1Schema, type SessionRunnerRuntimeStateV1, type SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { SessionRunnerRuntimeStatusV2Schema, type SessionRunnerProcessIdentityV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
 import {
     isRpcMethodNotFoundResult,
@@ -9,7 +9,6 @@ import {
     RPC_METHODS,
     SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
 } from '@happier-dev/protocol/rpc';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveMachineRpcTargetServerId } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineRpcTargetServerId';
@@ -31,8 +30,7 @@ type RestartSessionRunnerInput = Readonly<{
 export type RestartStaleSessionRunnerResult = RestartSessionRunnerResultV1;
 
 type RestartSessionRunnerForProviderBindingChangeInput = RestartSessionRunnerInput & Readonly<{
-    launchBinding?: SessionProviderBindingMetadataV1 | null;
-    nextBindingSecurityFingerprint?: string | null;
+    providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
     runnerProcessIdentity: SessionRunnerProcessIdentityV2 | null;
 }>;
 
@@ -64,20 +62,12 @@ function buildResult(input: Readonly<{
 }
 
 function isUnsupportedDaemonError(error: unknown): boolean {
-    const rpcErrorCode = readRpcErrorCode(error);
-    if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND || rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
-        return true;
-    }
-    if (error && typeof error === 'object') {
-        const code = (error as { errorCode?: unknown; code?: unknown; status?: unknown }).errorCode
-            ?? (error as { code?: unknown }).code
-            ?? (error as { status?: unknown }).status;
-        return code === RPC_ERROR_CODES.METHOD_NOT_FOUND
-            || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-            || code === 'METHOD_NOT_FOUND'
-            || code === 'METHOD_NOT_AVAILABLE';
-    }
-    return false;
+    return projectSessionRunnerReadFailureV1('status-read', error).status === 'unsupported_daemon';
+}
+
+function isRestartMethodUnavailable(error: unknown): boolean {
+    const code = projectSessionRunnerReadFailureV1('restart', error).diagnostics?.errorCode;
+    return code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === 'METHOD_NOT_AVAILABLE';
 }
 
 function buildUnsupportedDaemonResult(sessionId: string): RestartSessionRunnerResultV1 {
@@ -86,12 +76,6 @@ function buildUnsupportedDaemonResult(sessionId: string): RestartSessionRunnerRe
         status: 'unsupported_daemon',
         reasonCode: 'unsupported_daemon_version',
     });
-}
-
-function readNonEmptyString(value: unknown): string | null {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
 }
 
 // Preserve the source restart owner's observation policy for delayed daemon publication.
@@ -109,7 +93,7 @@ async function sendSessionRunnerRestartRequest<Request>(input: RestartSessionRun
 }>): Promise<RestartSessionRunnerResultV1> {
     input.signal?.throwIfAborted();
     const machineId = input.runtimeState.machineId?.trim() ?? '';
-    if (machineId.length === 0) return buildUnsupportedDaemonResult(input.runtimeState.sessionId);
+    if (machineId.length === 0) return projectSessionRunnerReadFailureV1(input.runtimeState.sessionId, null);
     const unsupported = () => input.fallbackMethod
         ? sendSessionRunnerRestartRequest({ ...input, method: input.fallbackMethod, fallbackMethod: undefined })
         : Promise.resolve(buildUnsupportedDaemonResult(input.runtimeState.sessionId));
@@ -128,34 +112,26 @@ async function sendSessionRunnerRestartRequest<Request>(input: RestartSessionRun
                 sessionId: input.runtimeState.sessionId,
             },
         });
-        if (isUnsupportedDaemonError(raw) || (!input.fallbackMethod && isRpcMethodNotFoundResult(raw))) {
+        if (isUnsupportedDaemonError(raw) || (input.fallbackMethod && isRestartMethodUnavailable(raw))
+            || (!input.fallbackMethod && isRpcMethodNotFoundResult(raw))) {
             return await unsupported();
         }
 
         const parsed = RestartSessionRunnerResultV1Schema.safeParse(raw);
         result = parsed.success && parsed.data.sessionId === input.runtimeState.sessionId
-            ? parsed.data
-            : buildResult({
-                sessionId: input.runtimeState.sessionId,
-                status: 'partial_failure',
-                diagnostics: { errorCode: 'invalid_response' },
-            });
+            ? parsed.data : projectSessionRunnerReadFailureV1(input.runtimeState.sessionId, raw);
     } catch (error) {
         input.signal?.throwIfAborted();
-        if (isUnsupportedDaemonError(error)) {
+        if (isUnsupportedDaemonError(error) || (input.fallbackMethod && isRestartMethodUnavailable(error))) {
             return await unsupported();
         }
-        result = buildResult({
-            sessionId: input.runtimeState.sessionId,
-            status: 'partial_failure',
-            diagnostics: {
-                errorCode: error instanceof Error ? error.message : 'request_failed',
-            },
-        });
+        result = projectSessionRunnerReadFailureV1(input.runtimeState.sessionId, error);
     }
 
     // Exact-process replacement cannot prove that a requested provider binding was
     // applied: V2 runtime status carries no binding evidence. Keep that failure closed.
+    if (result.diagnostics?.errorCode === RPC_ERROR_CODES.FORBIDDEN
+        || result.diagnostics?.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return result;
     if (!input.reconcileMode || result.ok || ![
         'partial_failure', 'stop_failed', 'spawn_failed', 'runner_identity_changed', 'not_found',
     ].includes(result.status)) return result;
@@ -249,36 +225,8 @@ export async function restartSessionRunnerOnCurrentRuntime(
 export async function restartSessionRunnerForProviderBindingChange(
     input: RestartSessionRunnerForProviderBindingChangeInput,
 ): Promise<RestartSessionRunnerResultV1 | null> {
-    if (!input.runnerProcessIdentity) {
-        return buildUnsupportedDaemonResult(input.runtimeState.sessionId);
-    }
-    const identityGuard = readSessionRunnerRestartIdentityGuardV1(input.runtimeState);
-    if ('ok' in identityGuard) return identityGuard;
-    // Never combine a runtime guard with another process's birth witness.
-    if (identityGuard.expectedRunnerPid !== input.runnerProcessIdentity.pid) {
-        return buildResult({ sessionId: input.runtimeState.sessionId, status: 'runner_identity_changed' });
-    }
-    const nextFingerprint = readNonEmptyString(input.nextBindingSecurityFingerprint);
-    const confirmation = input.launchBinding && nextFingerprint
-        ? SessionProviderBindingSecurityChangeConfirmationV1Schema.parse({
-            v: 1,
-            sessionId: input.runtimeState.sessionId,
-            connectionId: input.launchBinding.connectionId,
-            previousBindingSecurityFingerprint: input.launchBinding.bindingSecurityFingerprint,
-            nextBindingSecurityFingerprint: nextFingerprint,
-        })
-        : undefined;
-    const request = RestartSessionRunnerRequestV2Schema.parse({
-        v: 2,
-        sessionId: input.runtimeState.sessionId,
-        mode: 'force_current_cli',
-        reason: 'provider_binding_change_recovery',
-        expectedRunnerPid: identityGuard.expectedRunnerPid,
-        expectedProcessCommandHash: identityGuard.expectedProcessCommandHash,
-        expectedRunnerEntrypointIdentity: identityGuard.expectedRunnerEntrypointIdentity,
-        expectedRunnerProcessIdentity: input.runnerProcessIdentity,
-        ...(confirmation ? { providerBindingSecurityChangeConfirmationV1: confirmation } : {}),
-    });
+    const request = buildSessionRunnerProviderBindingRestartRequestV2(input);
+    if ('ok' in request) return request;
     return await restartSessionRunnerWithBackgroundWorkConfirmation({
         runtimeState: input.runtimeState,
         serverId: input.serverId,
@@ -297,7 +245,7 @@ export async function getSessionRunnerRuntimeStatus(
 async function getSessionRunnerRuntimeStatusV1Fallback(
     input: GetSessionRunnerRuntimeStatusInput,
     payload: SessionRunnerStatusGetRequestV1,
-): Promise<FetchedSessionRunnerRuntimeStatus | null> {
+): Promise<FetchedSessionRunnerRuntimeStatus | RestartSessionRunnerResultV1> {
     try {
         const raw = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId: input.machineId,
@@ -306,19 +254,27 @@ async function getSessionRunnerRuntimeStatusV1Fallback(
             payload,
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        if (isRpcMethodNotFoundResult(raw) || isUnsupportedDaemonError(raw)) return null;
         const parsed = SessionRunnerRuntimeStateV1Schema.safeParse(raw);
-        if (!parsed.success || parsed.data.sessionId !== payload.sessionId) return null;
-        return { state: parsed.data, runnerProcessIdentity: null };
-    } catch {
+        if (!parsed.success) return projectSessionRunnerReadFailureV1(input.sessionId, raw);
+        const state = readSessionRunnerRuntimeStateForRestartV1(parsed.data, input);
+        return 'ok' in state ? state : { state, runnerProcessIdentity: null };
+    } catch (error) {
         input.signal?.throwIfAborted();
-        return null;
+        return projectSessionRunnerReadFailureV1(input.sessionId, error);
     }
 }
 
 export async function getSessionRunnerRuntimeStatusSnapshot(
     input: GetSessionRunnerRuntimeStatusInput,
 ): Promise<FetchedSessionRunnerRuntimeStatus | null> {
+    const result = await getSessionRunnerRuntimeStatusSnapshotResult(input);
+    return 'state' in result ? result : null;
+}
+
+/** Mutations retain the typed refusal; read-only status consumers retain their nullable projection. */
+export async function getSessionRunnerRuntimeStatusSnapshotResult(
+    input: GetSessionRunnerRuntimeStatusInput,
+): Promise<FetchedSessionRunnerRuntimeStatus | RestartSessionRunnerResultV1> {
     const payload = SessionRunnerStatusGetRequestV1Schema.parse({
         sessionId: input.sessionId,
     } satisfies SessionRunnerStatusGetRequestV1);
@@ -332,15 +288,21 @@ export async function getSessionRunnerRuntimeStatusSnapshot(
         });
         if (!isRpcMethodNotFoundResult(raw) && !isUnsupportedDaemonError(raw)) {
             const parsed = SessionRunnerRuntimeStatusV2Schema.safeParse(raw);
-            if (parsed.success && parsed.data.state.sessionId === payload.sessionId) {
+            if (parsed.success) {
+                const state = readSessionRunnerRuntimeStateForRestartV1(parsed.data.state, input);
+                if ('ok' in state) return state;
                 return {
-                    state: parsed.data.state,
+                    state,
                     runnerProcessIdentity: parsed.data.runnerProcessIdentity,
                 };
             }
+            if (raw && typeof raw === 'object' && 'errorCode' in raw) {
+                return projectSessionRunnerReadFailureV1(input.sessionId, raw);
+            }
         }
-    } catch {
+    } catch (error) {
         input.signal?.throwIfAborted();
+        if (!isUnsupportedDaemonError(error)) return projectSessionRunnerReadFailureV1(input.sessionId, error);
         // Additive V2 may be absent on supported older daemons; V1 remains the status fallback.
     }
     return await getSessionRunnerRuntimeStatusV1Fallback(input, payload);

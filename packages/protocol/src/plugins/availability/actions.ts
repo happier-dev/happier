@@ -1,20 +1,25 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import * as mini from 'zod/mini';
+import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
+import { z } from '../../zodRuntimePolicy.js';
+import * as mini from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
+import { createDecodedPluginJsonSchemaAdmissionContext } from '../contributions/jsonSchema.js';
 
 import { PluginCollectionContractRefV1Schema } from '../data/collectionContractRefV1.js';
 import { PluginAccountCollectionContributionV1Schema } from '../data/collectionContributionV1.js';
 import { PluginCollectionCandidatePreparationBindingV1Schema } from '../data/collectionsV1.js';
 import { PluginIdSchema } from '../pluginId.js';
 import { PluginUiArtifactDigestV1Schema } from '../ui/artifactIntegrity.js';
+import { PluginProjectScopeV1Schema } from './accountIntentV1.js';
 import {
   PluginAccountAvailabilityIntentReadResponseV1Schema,
   PluginAccountAvailabilityIntentsListResponseV1Schema,
   PluginAccountAvailabilityMaterializationsReadResponseV1Schema,
+  PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
   PluginAccountAvailabilityReleaseReadResponseV1Schema,
+  PluginAvailabilityPortableReleaseSourceClassV1Schema,
   PluginAccountPluginIntentV1Schema,
   PluginAccountPluginPackageAssetLinkV1Schema,
   PluginAccountPluginUiArtifactLinkV1Schema,
@@ -23,6 +28,7 @@ import {
   PluginReleaseFactsV1Schema,
   PluginReleaseRefV1Schema,
   PluginUiReleaseSlotV1Schema,
+  type PluginAccountAvailabilityReleaseReadResponseV1,
 } from './v1.js';
 
 const ArtifactIdSchema = lazyZodSchema(() => z.string().check(z.uuid()));
@@ -30,14 +36,13 @@ const Base64BytesSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const IntentRevisionSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(128)));
 
 /**
- * These are Account control-plane operation names, not plugin-contributed
- * Actions. They identify the one Availability API family without creating a
- * second generic Artifact transport or a release-allocation protocol.
+ * These names identify the Availability HTTP operations. The public Project
+ * scope Action shares the intent-set name but accepts only a Project scope edit.
  */
 export const PLUGIN_AVAILABILITY_ACTION_IDS_V1 = Object.freeze([
   'account.plugins.availability.intent.read',
   'account.plugins.availability.intents.list',
-  'account.plugins.availability.intent.set',
+  PLUGIN_PROJECT_SCOPE_SET_ACTION_ID,
   'account.plugins.availability.collectionWriters.claim',
   'account.plugins.availability.release.read',
   'account.plugins.availability.release.publish',
@@ -62,7 +67,7 @@ export type PluginAvailabilityActionIdV1 = z.infer<typeof PluginAvailabilityActi
 export const PluginAvailabilityActionHttpPathsV1 = Object.freeze({
   'account.plugins.availability.intent.read': '/v1/plugins/availability/intents/read',
   'account.plugins.availability.intents.list': '/v1/plugins/availability/intents/list',
-  'account.plugins.availability.intent.set': '/v1/plugins/availability/intents/set',
+  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: '/v1/plugins/availability/intents/set',
   'account.plugins.availability.collectionWriters.claim': '/v1/plugins/availability/collection-writers/claim',
   'account.plugins.availability.release.read': '/v1/plugins/availability/releases/read',
   'account.plugins.availability.release.publish': '/v1/plugins/availability/releases/publish',
@@ -81,6 +86,10 @@ export type PluginAvailabilityActionHttpPathV1 =
 
 export const PluginAvailabilityIntentReadActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
+  /** The caller needs intent and release facts without Machine declaration bodies or digests. */
+  omitDeclarations: z.optional(z.literal(true)),
+  /** Release-less declaration bodies the caller consumes and does not hold, by canonical digest. */
+  declarationDigests: z.optional(z.readonly(z.array(PluginUiArtifactDigestV1Schema).check(z.minLength(1)))),
   includeManagedResources: z.optional(z.literal(true)),
   controller: mini.optional(ManagedControllerV1Schema),
   homeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -91,6 +100,9 @@ export const PluginAvailabilityIntentReadActionInputV1Schema = lazyZodSchema(() 
   }
   if (input.homeId !== undefined && input.controller === undefined) {
     context.addIssue({ code: 'custom', path: ['homeId'], message: 'Local resource review requires its controller installation.' });
+  }
+  if (input.declarationDigests !== undefined && input.omitDeclarations === true) {
+    context.addIssue({ code: 'custom', path: ['declarationDigests'], message: 'Declaration bodies require the declaration read.' });
   }
 })));
 export type PluginAvailabilityIntentReadActionInputV1 = z.infer<typeof PluginAvailabilityIntentReadActionInputV1Schema>;
@@ -107,7 +119,19 @@ export type PluginAvailabilityIntentReadActionOutputV1 = z.infer<typeof PluginAv
 export const PluginAvailabilityIntentsListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   knownPluginIds: z.optional(z.readonly(z.array(asProtocolZod(PluginIdSchema)))),
   cursor: mini.optional(asProtocolZod(PluginIdSchema)),
-}));
+  /**
+   * An exact named read: the intent.read projection of exactly these plugins
+   * (absent intents read as `intent: null`), one page, no Account census.
+   */
+  pluginIds: z.optional(z.readonly(z.array(asProtocolZod(PluginIdSchema))
+    .check(z.minLength(1), z.maxLength(PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE)))),
+  /** The caller reads intent and release facts only: no declaration body or digest is projected or sent. */
+  omitDeclarations: z.optional(z.literal(true)),
+}).check(z.superRefine((input, context) => {
+  if (input.pluginIds !== undefined && (input.knownPluginIds !== undefined || input.cursor !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['pluginIds'], message: 'An exact named read is not a census page.' });
+  }
+})));
 export type PluginAvailabilityIntentsListActionInputV1 = z.infer<typeof PluginAvailabilityIntentsListActionInputV1Schema>;
 
 export const PluginAvailabilityIntentsListActionOutputV1Schema =
@@ -123,6 +147,8 @@ export const PluginAvailabilityIntentSetActionInputV1Schema = lazyZodSchema(() =
   pluginId: asProtocolZod(PluginIdSchema),
   desiredVersion: z.nullable(PluginReleaseRefV1Schema.shape.version),
   enabled: z.boolean(),
+  /** Omission keeps the existing scope. Null restores access in every Project. */
+  projectScope: z.optional(z.nullable(PluginProjectScopeV1Schema)),
   offlineUiHosting: z.enum(['disabled', 'enabled']),
   writableCollections: z.array(PluginCollectionContractRefV1Schema),
   expectedRevision: z.nullable(IntentRevisionSchema),
@@ -145,13 +171,32 @@ export type PluginAvailabilityIntentSetActionOutputV1 = z.infer<typeof PluginAva
  * `intent.set`, never overrides a present-user release selection, and never
  * lowers a collection's schemaVersion or the declaration version.
  */
-export const PluginAvailabilityCollectionWritersClaimActionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  manifest: PluginPortableReleaseManifestV1Schema,
-  /** Read exact incumbent declarations/bindings without moving the writer. */
-  prepare: z.optional(z.literal(true)),
-}));
+export const PluginAvailabilityCollectionWritersClaimActionInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    pluginId: asProtocolZod(PluginIdSchema),
+    manifestDigestSha256: PluginUiArtifactDigestV1Schema,
+    prepare: z.optional(z.literal(true)),
+  }),
+  z.strictObject({
+    manifest: PluginPortableReleaseManifestV1Schema,
+    /** Read exact incumbent declarations/bindings without moving the writer. */
+    prepare: z.optional(z.literal(true)),
+  }),
+]));
 export type PluginAvailabilityCollectionWritersClaimActionInputV1 =
   z.infer<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema>;
+
+/** Admit a signed exact claim from decoded JSON with the same scheduler as batch claims. */
+export async function parseDecodedPluginAvailabilityCollectionWritersClaimV1(
+  input: unknown,
+  yieldToHost: () => Promise<void>,
+): Promise<PluginAvailabilityCollectionWritersClaimActionInputV1 | null> {
+  await yieldToHost();
+  const parsed = await PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParseAsync(
+    input, createDecodedPluginJsonSchemaAdmissionContext(yieldToHost),
+  );
+  return parsed.success ? parsed.data : null;
+}
 
 export const PluginAvailabilityCollectionWritersClaimActionOutputV1Schema =
   lazyZodSchema(() => z.extend(PluginAvailabilityIntentSetActionOutputV1Schema, {
@@ -163,13 +208,88 @@ export const PluginAvailabilityCollectionWritersClaimActionOutputV1Schema =
 export type PluginAvailabilityCollectionWritersClaimActionOutputV1 =
   z.infer<typeof PluginAvailabilityCollectionWritersClaimActionOutputV1Schema>;
 
-/** The only source kinds eligible to bind a portable Account release. */
-export const PluginAvailabilityPortableReleaseSourceClassV1Schema = lazyZodSchema(() => z.enum([
-  'registryPackage',
-  'versionedArchive',
-]));
-export type PluginAvailabilityPortableReleaseSourceClassV1 =
-  z.infer<typeof PluginAvailabilityPortableReleaseSourceClassV1Schema>;
+/** Transport for a daemon publishing the startup set. Preparation remains exact. */
+export const PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 =
+  '/v1/plugins/availability/collection-writers/claim-batch';
+
+const CollectionWritersClaimBatchEnvelopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ claims: z.array(z.unknown()).check(z.minLength(1)) }));
+
+// A rejected manifest can still identify its receipt. The outer claim must be unambiguous.
+const CollectionWritersClaimManifestIdentityV1Schema = lazyZodSchema(() =>
+  z.strictObject({ manifest: z.object({ id: asProtocolZod(PluginIdSchema) }) }));
+
+function collectionWritersClaimPluginId(claim: PluginAvailabilityCollectionWritersClaimActionInputV1): string {
+  return 'manifest' in claim ? claim.manifest.id : claim.pluginId;
+}
+
+function findInvalidCollectionWritersClaimIndex(claims: readonly { pluginId: string; prepare?: true | undefined }[]) {
+  const seen = new Set<string>();
+  return claims.findIndex(({ pluginId, prepare }) => {
+    if (prepare || seen.has(pluginId)) return true;
+    seen.add(pluginId);
+    return false;
+  });
+}
+
+export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZodSchema(() =>
+  z.extend(CollectionWritersClaimBatchEnvelopeV1Schema, {
+    claims: z.array(PluginAvailabilityCollectionWritersClaimActionInputV1Schema).check(z.minLength(1)),
+  }).check(z.superRefine(({ claims }, context) => {
+    const index = findInvalidCollectionWritersClaimIndex(claims.map(claim =>
+      ({ pluginId: collectionWritersClaimPluginId(claim), prepare: claim.prepare })));
+    if (index >= 0) context.addIssue({ code: 'custom', path: ['claims', index], message: 'Expected one publication per plugin' });
+  })));
+
+type CollectionWritersClaimBatchEntry = Readonly<{
+  pluginId: string;
+  input: PluginAvailabilityCollectionWritersClaimActionInputV1 | null;
+}>;
+
+/** Validate claims independently and reject ambiguous batches before side effects. */
+export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
+  input: unknown,
+  yieldToHost: () => Promise<void>,
+  options?: Readonly<{
+    decodedJson: true;
+    onManifestAdmitted?: (wireManifest: unknown, claim: Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { manifest: unknown }>) => void;
+  }>,
+): Promise<{ claims: CollectionWritersClaimBatchEntry[] } | null> {
+  const envelope = CollectionWritersClaimBatchEnvelopeV1Schema.safeParse(input);
+  if (!envelope.success) return null;
+  const schemaAdmission = options?.decodedJson ? createDecodedPluginJsonSchemaAdmissionContext(yieldToHost) : undefined;
+  const claims: CollectionWritersClaimBatchEntry[] = [];
+  for (const raw of envelope.data.claims) {
+    await yieldToHost();
+    const claim = await PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParseAsync(raw, schemaAdmission);
+    if (!claim.success) {
+      const identity = CollectionWritersClaimManifestIdentityV1Schema.safeParse(raw);
+      if (!identity.success) return null;
+      claims.push({ pluginId: identity.data.manifest.id, input: null });
+      continue;
+    }
+    if (options?.onManifestAdmitted && 'manifest' in claim.data && raw !== null
+      && typeof raw === 'object' && 'manifest' in raw) {
+      await yieldToHost();
+      options.onManifestAdmitted(raw.manifest, claim.data);
+    }
+    claims.push({ pluginId: collectionWritersClaimPluginId(claim.data), input: claim.data });
+  }
+  const index = findInvalidCollectionWritersClaimIndex(claims.map(({ pluginId, input }) =>
+    ({ pluginId, prepare: input?.prepare })));
+  return index < 0 ? { claims } : null;
+}
+
+export const PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema = lazyZodSchema(() =>
+  z.strictObject({
+    results: z.array(z.union([
+      z.strictObject({ pluginId: asProtocolZod(PluginIdSchema) }),
+      z.strictObject({ pluginId: asProtocolZod(PluginIdSchema), error: z.string(),
+        collectionId: z.optional(z.string()), retryable: z.optional(z.literal(true)) }),
+    ])),
+  }));
+export type PluginAvailabilityCollectionWritersClaimBatchOutputV1 =
+  z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema>;
 
 export const PluginAvailabilityReleasePublishActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   facts: PluginReleaseFactsV1Schema,
@@ -198,10 +318,9 @@ export const PluginAvailabilityReleaseReadActionInputV1Schema = lazyZodSchema(()
 export type PluginAvailabilityReleaseReadActionInputV1 =
   z.infer<typeof PluginAvailabilityReleaseReadActionInputV1Schema>;
 
-export const PluginAvailabilityReleaseReadActionOutputV1Schema: typeof PluginAccountAvailabilityReleaseReadResponseV1Schema =
+export type PluginAvailabilityReleaseReadActionOutputV1 = PluginAccountAvailabilityReleaseReadResponseV1;
+export const PluginAvailabilityReleaseReadActionOutputV1Schema: z.ZodMiniType<PluginAvailabilityReleaseReadActionOutputV1> =
   PluginAccountAvailabilityReleaseReadResponseV1Schema;
-export type PluginAvailabilityReleaseReadActionOutputV1 =
-  z.infer<typeof PluginAvailabilityReleaseReadActionOutputV1Schema>;
 
 export const PluginAvailabilityMaterializationsReportActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
@@ -216,6 +335,8 @@ export const PluginAvailabilityMaterializationsReportActionOutputV1Schema = lazy
 export type PluginAvailabilityMaterializationsReportActionOutputV1 = z.infer<typeof PluginAvailabilityMaterializationsReportActionOutputV1Schema>;
 
 export const PluginAvailabilityMaterializationsReadActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  /** A reader that needs only these plugins (e.g. a Session's selected plugin skills) names them; omitted reads every materialization. */
+  pluginIds: z.optional(z.readonly(z.array(asProtocolZod(PluginIdSchema)))),
 }));
 export type PluginAvailabilityMaterializationsReadActionInputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionInputV1Schema>;
 
@@ -394,7 +515,7 @@ export const PluginAvailabilityActionInputSchemasV1: Readonly<
 > = Object.freeze({
   'account.plugins.availability.intent.read': PluginAvailabilityIntentReadActionInputV1Schema,
   'account.plugins.availability.intents.list': PluginAvailabilityIntentsListActionInputV1Schema,
-  'account.plugins.availability.intent.set': PluginAvailabilityIntentSetActionInputV1Schema,
+  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: PluginAvailabilityIntentSetActionInputV1Schema,
   'account.plugins.availability.collectionWriters.claim': PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
   'account.plugins.availability.release.read': PluginAvailabilityReleaseReadActionInputV1Schema,
   'account.plugins.availability.release.publish': PluginAvailabilityReleasePublishActionInputV1Schema,
@@ -414,7 +535,7 @@ export const PluginAvailabilityActionOutputSchemasV1: Readonly<
 > = Object.freeze({
   'account.plugins.availability.intent.read': PluginAvailabilityIntentReadActionOutputV1Schema,
   'account.plugins.availability.intents.list': PluginAvailabilityIntentsListActionOutputV1Schema,
-  'account.plugins.availability.intent.set': PluginAvailabilityIntentSetActionOutputV1Schema,
+  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: PluginAvailabilityIntentSetActionOutputV1Schema,
   'account.plugins.availability.collectionWriters.claim': PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
   'account.plugins.availability.release.read': PluginAvailabilityReleaseReadActionOutputV1Schema,
   'account.plugins.availability.release.publish': PluginAvailabilityReleasePublishActionOutputV1Schema,
@@ -428,3 +549,5 @@ export const PluginAvailabilityActionOutputSchemasV1: Readonly<
   'account.plugins.availability.packageAsset.read': PluginAvailabilityPackageAssetReadActionOutputV1Schema,
   'account.plugins.availability.packageAsset.remove': PluginAvailabilityPackageAssetRemoveActionOutputV1Schema,
 });
+
+export { PluginAvailabilityPortableReleaseSourceClassV1Schema, type PluginAvailabilityPortableReleaseSourceClassV1 } from './v1.js';

@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from './actionSpecs.js';
 import { describeApprovalActionFields, describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
@@ -16,8 +17,8 @@ const cases: readonly (readonly [McpServerActionIdV1, unknown, readonly string[]
   ['mcp.servers.update', { entry, expectedRevision: 1 }, ['issue-mcp', '--workspace', 'Issue tracker']],
   ['mcp.servers.duplicate', { serverId: 'original' }, ['original', 'Everywhere']],
   ['mcp.servers.delete', { serverId: 'mcp-a', removeBindings: true, expectedRevision: 1 }, ['mcp-a', 'Remove rules']],
-  ['mcp.servers.tools.set', { serverId: 'mcp-a', default: 'allow_read_only', tools: { delete_issue: 'allow', search: 'off', list: 'inherit' } },
-    ['delete_issue', 'Allow', 'search', 'Off', 'Use server default', 'Allow read-only']],
+  ['mcp.servers.tools.set', { serverId: 'mcp-a', default: 'allow_read_only', loading: 'on_demand', tools: { delete_issue: 'allow', search: 'off', list: 'inherit' } },
+    ['delete_issue', 'Allow', 'search', 'Off', 'Use server default', 'Allow read-only', 'On demand']],
   ['mcp.servers.test', { t: 'byId', machineId: 'machine-a', directory: '/work', serverId: 'mcp-a' }, ['mcp-a', 'machine-a', '/work']],
   ['mcp.servers.signIn.start', { serverId: 'mcp-a', stepUp: true }, ['mcp-a', 'More access']],
   ['mcp.servers.import', { source: { kind: 'paste', text: JSON.stringify({ mcpServers: { issues: {
@@ -41,6 +42,22 @@ const cases: readonly (readonly [McpServerActionIdV1, unknown, readonly string[]
 
 describe('MCP danger approval review', () => {
   it.each([
+    ['mcp.servers.tools.set', { serverId: 'mcp-a', default: 'allow_read_only', loading: 'on_demand', tools: { read: 'allow', write: 'off', old: 'inherit' } },
+      { default: 'allow_read_only', loading: 'on_demand', tools: { read: 'allow', write: 'off', old: 'inherit' } }],
+    ['mcp.servers.delete', { serverId: 'mcp-a', expectedRevision: 1, removeBindings: true }, { removeBindings: true }],
+    ['mcp.servers.delete', { serverId: 'mcp-a', expectedRevision: 1, removeBindings: false }, { removeBindings: false }],
+    ['mcp.servers.signIn.start', { serverId: 'mcp-a', stepUp: true }, { stepUp: true }],
+    ['mcp.servers.signIn.start', { serverId: 'mcp-a', stepUp: false }, { stepUp: false }],
+    ['mcp.servers.import', { source: { kind: 'paste', text: '{}' }, dryRun: true, where }, { dryRun: true, where }],
+    ['mcp.servers.import', { source: { kind: 'paste', text: '{}' }, dryRun: false, where }, { dryRun: false, where }],
+  ] as const)('%s retains non-content control operands in public observations', (actionId, raw, controls) => {
+    const spec = getActionSpec(actionId);
+    const admitted = spec.inputSchema.parse(raw);
+    expect(spec.projectObservationInput?.(admitted)).toMatchObject(controls);
+    const reviewed = spec.approvalPresentation?.projectInput?.(admitted);
+    expect(spec.projectObservationInput?.(reviewed)).toMatchObject(controls);
+  });
+  it.each([
     [undefined, undefined],
     [{ clientId: 'public-app' }, { oauthApp: 'set', clientId: 'public-app' }],
     [{ clientId: 'replacement-app', clientSecret: 'private-secret-sentinel' }, { oauthApp: 'set', clientId: 'replacement-app' }],
@@ -52,7 +69,7 @@ describe('MCP danger approval review', () => {
     } }) };
     const spec = getActionSpec('mcp.servers.signIn.start');
     let stored: import('../approvals/approvalRequestV1.js').ApprovalRequestV2 | undefined;
-    const executor = createActionExecutor({ isActionApprovalRequired: () => true,
+    const executor = createActionExecutor({ readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { [spec.id]: { approvalRequiredSurfaces: [context.surface] } } }),
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'oauth-review' }; },
       approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request: { ...request, status: 'rejected' } }),
     });
@@ -84,7 +101,7 @@ describe('MCP danger approval review', () => {
     const raw = cases.find(([id]) => id === spec.id)![1];
     let stored: import('../approvals/approvalRequestV1.js').ApprovalRequestV2 | undefined;
     const executor = createActionExecutor({
-      isActionApprovalRequired: () => true,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { [spec.id]: { approvalRequiredSurfaces: [context.surface] } } }),
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'import-review' }; },
       approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request: { ...request, status: 'rejected' } }),
     });
@@ -103,8 +120,9 @@ describe('MCP danger approval review', () => {
     // though its safe presentation remains available.
     const retired = createActionExecutor({ approvalsGet: async () => ({ ...stored!, status: 'approved',
       decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } }), approvalsUpdate: async () => ({ ok: true }) });
-    await expect(retired.replayApprovedApprovalRequest({ artifactId: 'import-review', callerAuthority: 'present_user' }))
-      .resolves.toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } } });
+    const replay = await retired.replayApprovedApprovalRequest({ artifactId: 'import-review', callerAuthority: 'present_user' });
+    expect(replay, JSON.stringify(replay))
+      .toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable', details: { reason: 'live_invocation_unavailable' } });
   });
   it.each(cases)('%s preserves the reviewed operation privately and in settled history', (actionId, raw, expected) => {
     const spec = getActionSpec(actionId);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import type { HomeAdministrationEventV1 } from '@happier-dev/protocol/home/governance';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -8,24 +9,18 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
-import { useHomePagedList, type HomePageReader } from '@/hooks/home/useHomePagedList';
-import { listHomeAudit } from '@/sync/ops/home/homeGovernanceOperations';
+import { useHomeAuditList } from '@/hooks/home/useHomePagedList';
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
+import { HomePagedReadFailure } from './HomePagedReadFailure';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { presentHomeAuditEvent, type HomeAuditNames } from './homeAuditPresentation';
-
-const ACTOR_MARK_SIZE = 28;
-
-const readAuditPage: HomePageReader<HomeAdministrationEventV1> = (scope, cursor) => listHomeAudit({
-    scope,
-    ...(cursor ? { cursor } : {}),
-});
 
 /** One administration event: who, what, the changed values, and when. Shared with the person page. */
 export const HomeActivityRow = React.memo(function HomeActivityRow(props: Readonly<{
@@ -46,7 +41,7 @@ export const HomeActivityRow = React.memo(function HomeActivityRow(props: Readon
         <Item
             testID={`home-activity-row:${props.event.id}`}
             leftElement={row.actorAccount
-                ? <Avatar id={row.actorAccount.id} size={ACTOR_MARK_SIZE} imageUrl={row.actorAccount.avatarUrl} />
+                ? <Avatar id={row.actorAccount.id} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.actorAccount.avatarUrl} monogram={row.actor} />
                 : <Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
             title={`${row.actor} ${row.verb}`}
             titleLines={0}
@@ -66,10 +61,9 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
     const { context, targetId } = props;
     const canView = context.projection.capabilities.viewAdministration;
     // Opened from a person's page, the list is about that person only (`home.audit.list{targetId}`).
-    const readPage = React.useMemo<HomePageReader<HomeAdministrationEventV1>>(() => (targetId
-        ? (scope, cursor) => listHomeAudit({ scope, targetId, ...(cursor ? { cursor } : {}) })
-        : readAuditPage), [targetId]);
-    const audit = useHomePagedList(context.scope, canView, readPage);
+    const audit = useHomeAuditList({
+        scope: context.scope, enabled: canView, lifetime: context.credentialLifetime, ...(targetId ? { targetId } : {}),
+    });
     const now = Date.now();
     const methods = context.projection.authenticationOptions.methods;
     const names = React.useMemo<HomeAuditNames>(() => {
@@ -91,6 +85,19 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         );
     }
 
+    const readFailure = audit.failure ? (
+        <ItemGroup>
+            <HomePagedReadFailure
+                testID="home-activity"
+                failure={audit.failure}
+                fallback={t('homeGovernance.activity.loadFailed')}
+                reload={audit.reload}
+                retry={audit.hasMore ? audit.loadMore : audit.reload}
+                serverId={context.scope.serverId}
+            />
+        </ItemGroup>
+    ) : null;
+
     if (audit.rows.length === 0) {
         // The first page's rows hold their place while it is read.
         if (audit.status === 'loading') {
@@ -105,20 +112,8 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
                 </ItemGroup>
             );
         }
-        if (audit.error) {
-            return (
-                <ItemGroup>
-                    <ItemLoadStateRows
-                        testID="home-activity"
-                        state={{
-                            kind: 'failed',
-                            reason: t('homeGovernance.activity.loadFailed'),
-                            onRetry: audit.reload,
-                            homeServerIds: [context.scope.serverId],
-                        }}
-                    />
-                </ItemGroup>
-            );
+        if (audit.failure) {
+            return readFailure;
         }
         return (
             <ItemGroup>
@@ -135,22 +130,12 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
 
     return (
         <>
-            <ItemGroup description={t('homeGovernance.activity.footnote')}>
-                {audit.rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={context.scope.accountId} names={names} />)}
+            <ItemGroup surface="none" description={t('homeGovernance.activity.footnote')}>
+                <CollectionRows>
+                    {audit.rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={context.scope.accountId} names={names} />)}
+                </CollectionRows>
             </ItemGroup>
-            {audit.error ? (
-                <ItemGroup>
-                    <ItemLoadStateRows
-                        testID="home-activity"
-                        state={{
-                            kind: 'failed',
-                            reason: t('homeGovernance.activity.loadFailed'),
-                            onRetry: audit.loadMore,
-                            homeServerIds: [context.scope.serverId],
-                        }}
-                    />
-                </ItemGroup>
-            ) : audit.hasMore ? (
+            {readFailure ?? (audit.hasMore ? (
                 // A quiet button under the list (lab `hcActivity-A`), the control Groups and Teams use.
                 <ItemGroup surface="none">
                     <SectionButtonRow>
@@ -165,7 +150,7 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
                         />
                     </SectionButtonRow>
                 </ItemGroup>
-            ) : null}
+            ) : null)}
         </>
     );
 });

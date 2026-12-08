@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -11,8 +11,16 @@ import { sha256 } from '@noble/hashes/sha2';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
+import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionV1.js';
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
+import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
+import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
+export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
+  classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
+export type { SessionMessageReplyPublicationV1, SessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
 
 export const SessionMessageReplyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), protocolVersions: z.tuple([z.literal(1)]),
@@ -27,18 +35,42 @@ export const SessionMessageExplicitReplyV1Schema = lazyZodSchema(() => z.discrim
 export type SessionMessageExplicitReplyV1 = z.infer<typeof SessionMessageExplicitReplyV1Schema>;
 
 export const SessionMessageReplyTerminalOutcomeV1Schema = lazyZodSchema(() =>
-  z.strictObject({ kind: z.enum(['pass', 'failed', 'cancelled', 'terminal_no_result', 'declined']) }));
+  z.union([
+    z.strictObject({ kind: z.literal('failed'), runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
+    z.strictObject({ kind: z.enum(['pass', 'cancelled', 'terminal_no_result', 'declined']) }),
+  ]));
 
 const SessionMessageReplyResultV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema), messageId: z.string().check(z.minLength(1)),
 }));
+
+/** Correlated Pending Send tool observations do not settle the original reply custody. */
+export const SessionPendingSendToolOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('action_refused'), actionId: z.literal(SESSION_PENDING_SEND_NOW_ACTION_ID_V1),
+    code: z.union([
+      SessionAutoResumeRefusalV1Schema,
+      z.enum(['permission_exceeds_ceiling', 'client_not_connected', 'target_unavailable', 'pending_message_not_loaded', 'forbidden']),
+    ]),
+  }),
+  z.strictObject({
+    kind: z.literal('waiting_for_approval'),
+    approval: ActionApprovalRequestCreatedResultSchema.check(z.refine(
+      receipt => receipt.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+    )),
+  }),
+]));
+export type SessionPendingSendToolOutcomeV1 = z.infer<typeof SessionPendingSendToolOutcomeV1Schema>;
 
 /** Authorized inline projection; text never enters original-input progress. */
 export const SessionMessageReplyResolvedOutcomeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('answer'), text: z.string(), messageRef: SessionMessageRefV1Schema }),
   z.strictObject({ kind: z.literal('answer'), publicationRef: CoordinationMessageRefV1Schema }),
   z.strictObject({ kind: z.literal('cancelled'), partialText: z.string(), messageRef: SessionMessageRefV1Schema }),
+  // The accepted turn's typed cause; persisted reply custody stays code-only.
+  z.strictObject({ kind: z.literal('failed'), runtimeIssueV1: SessionRuntimeIssueV1Schema }),
   SessionMessageReplyTerminalOutcomeV1Schema,
+  SessionPendingSendToolOutcomeV1Schema,
 ]));
 export type SessionMessageReplyResolvedOutcomeV1 = z.infer<typeof SessionMessageReplyResolvedOutcomeV1Schema>;
 
@@ -76,6 +108,7 @@ export const SessionMessageReplyProgressV1Schema = lazyZodSchema(() => z.strictO
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   acceptedTurnId: z.optional(TurnIdSchema),
   outcome: z.optional(SessionMessageReplyOutcomeV1Schema),
+  returnPublication: z.optional(SessionMessageReplyPublicationV1Schema),
   disposition: z.enum(['observing', 'inline', 'return_pending', 'returned', 'released']),
   returnedInputLocalId: z.optional(PendingLocalIdSchema),
 }).check(z.refine(value => value.mode !== 'return' || value.sourceSession !== undefined || value.discussion !== undefined || value.humanOrigin !== undefined, 'Return requires an admitted destination'),
@@ -108,6 +141,17 @@ export type SessionMessageReplyObservationRequestV1 = z.infer<typeof SessionMess
 /** Account observations and non-publishing private review use the same original-input mutation. */
 export const SessionMessageReplyAccountMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['inline', 'release']) }),
+  z.strictObject({
+    kind: z.literal('discussion_publication'),
+    discussionId: DiscussionAddressingV1Schema.shape.discussionId,
+    messageId: DiscussionAddressingV1Schema.shape.messageId,
+    acceptedTurnId: z.optional(TurnIdSchema),
+    publication: SessionMessageReplyPublicationV1Schema,
+    approvalArtifactId: z.optional(z.string().check(z.minLength(1))),
+  }).check(z.refine(value => value.publication.kind === 'approval_pending'
+    ? value.approvalArtifactId === undefined
+    : value.publication.failure.code !== 'approval_rejected' && value.publication.failure.code !== 'approval_canceled'
+      || value.approvalArtifactId !== undefined, 'A publication decision names its exact approval')),
   z.strictObject({
     kind: z.literal('discussion_review'),
     discussionId: DiscussionAddressingV1Schema.shape.discussionId,
@@ -196,6 +240,7 @@ export type SessionMessageReplyMachinePendingPageV1 = z.infer<typeof SessionMess
 export const SessionMessageReplyPendingHintV1Schema = lazyZodSchema(() => z.strictObject({
   type: z.literal('session-message-reply-pending-v1'), v: z.literal(1),
   sessionId: asProtocolZod(SessionIdSchema), requestLocalId: PendingLocalIdSchema,
+  workflowRunId: z.optional(WorkflowRunIdV1Schema),
 }));
 export type SessionMessageReplyPendingHintV1 = z.infer<typeof SessionMessageReplyPendingHintV1Schema>;
 export const SessionMessageReplyMutationResultV1Schema = lazyZodSchema(() => z.union([

@@ -4,22 +4,23 @@ import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { t } from '@/text';
 import { BundledConversationSettingsSection } from '@/voice/settings/panels/BundledConversationSettingsSection';
 import { LocalConversationSection } from '@/voice/settings/panels/LocalConversationSection';
-import { LocalDirectSection } from '@/voice/settings/panels/LocalDirectSection';
 import { VoiceExecutionMachineSection } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { VoiceConversationLanguageSection } from '@/voice/settings/panels/VoiceConversationLanguageSection';
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
-import { VoiceAgentApprovalsSection, VoiceProviderSection } from '@/voice/settings/panels/VoiceProviderSection';
+import { VoiceDuringConversationSection, VoiceProviderSection } from '@/voice/settings/panels/VoiceProviderSection';
 import {
-  resolveVoiceSettingsRecoveryFocus,
+  resolveVoiceSettingsRecoveryTarget,
   resolveVoiceSettingsRouteFocus,
 } from '@/voice/settings/voiceSettingsRouteFocus';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
+import { useVoiceProviderSettingsRecovery } from '@/voice/settings/panels/realtime/VoiceProviderSettingsActions';
 
 export function VoiceConversationsSettingsScreen() {
   const routeParams = useLocalSearchParams<{ focus?: string | string[] }>();
@@ -35,19 +36,20 @@ export function VoiceConversationsSettingsScreen() {
     () => focusRegistry.registerItemLayout('provider'),
     [focusRegistry.registerItemLayout],
   );
-  const onExecutionMachineSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('execution_machine'),
-    [focusRegistry.registerItemLayout],
-  );
   const onLocalSectionLayout = React.useMemo(
     () => focusRegistry.registerItemLayout('local'),
     [focusRegistry.registerItemLayout],
   );
-  const focusRecovery = React.useCallback((action: Parameters<typeof resolveVoiceSettingsRecoveryFocus>[0]) => {
-    const focus = resolveVoiceSettingsRecoveryFocus(action);
-    if (focus) router.setParams({ focus });
-  }, [router]);
   const [voice, setVoice] = useVoiceSettingsMutable();
+  const recoverProviderSettings = useVoiceProviderSettingsRecovery(voice);
+  const focusRecovery = React.useCallback((action: Parameters<typeof resolveVoiceSettingsRecoveryTarget>[0]) => {
+    if (recoverProviderSettings(action)) return;
+    const target = resolveVoiceSettingsRecoveryTarget(action, voice.providerId);
+    if (typeof target === 'string') router.push(target);
+    // A target on this page focuses it in place; another page (the Voice machine lives in Advanced) is pushed.
+    else if (target && target.pathname !== SETTINGS_ROUTES.voiceConversations) router.push(target);
+    else if (target) router.setParams(target.params ?? {});
+  }, [recoverProviderSettings, router, voice.providerId]);
   const {
     happierVoiceSupported,
     executionMachine,
@@ -67,20 +69,7 @@ export function VoiceConversationsSettingsScreen() {
           onScroll={focusRegistry.onScroll}
           scrollEventThrottle={16}
         >
-          <SettingsPageHeader
-            description={t('settingsVoice.pages.conversations.description')}
-            actions={(
-              <View testID="settings.voice.section.executionMachine" onLayout={onExecutionMachineSectionLayout}>
-                <VoiceExecutionMachineSection
-                  voice={voice}
-                  setVoice={setVoice}
-                  intent="conversations"
-                  presentation="chip"
-                  popoverBoundaryRef={popoverBoundaryRef}
-                />
-              </View>
-            )}
-          />
+          <SettingsPageHeader description={t('settingsVoice.pages.conversations.description')} />
           <View
             testID="settings.voice.section.provider"
             onLayout={onProviderSectionLayout}
@@ -95,6 +84,17 @@ export function VoiceConversationsSettingsScreen() {
               executionMachineSelectionKind={executionMachine.selectionKind}
               popoverBoundaryRef={popoverBoundaryRef}
               onRecoveryAction={focusRecovery}
+              // Your own stack opens inside its mode row (lab v12); the focus registry still finds it as "local".
+              localStack={(
+                <View testID="settings.voice.section.local" onLayout={onLocalSectionLayout}>
+                  <LocalConversationSection
+                    voice={voice}
+                    setVoice={setVoice}
+                    popoverBoundaryRef={popoverBoundaryRef}
+                    daemonRouteDiagnosticReason={daemonRouteDiagnosticReason}
+                  />
+                </View>
+              )}
               // One Account section: Pay with leads the service's own account group.
               renderServiceSettings={(accountLead) => (
                 <BundledConversationSettingsSection
@@ -105,23 +105,11 @@ export function VoiceConversationsSettingsScreen() {
               )}
             />
           </View>
+          {/* An External Realtime service that runs through a machine names it in place (lab v12: no header chip). */}
+          <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="conversations" presentation="inline" />
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
-          <View testID="settings.voice.section.local" onLayout={onLocalSectionLayout}>
-            <LocalDirectSection
-              voice={voice}
-              setVoice={setVoice}
-              popoverBoundaryRef={popoverBoundaryRef}
-              daemonRouteDiagnosticReason={daemonRouteDiagnosticReason}
-            />
-            <LocalConversationSection
-              voice={voice}
-              setVoice={setVoice}
-              popoverBoundaryRef={popoverBoundaryRef}
-              daemonRouteDiagnosticReason={daemonRouteDiagnosticReason}
-            />
-          </View>
-          <VoiceAgentApprovalsSection voice={voice} setVoice={setVoice} />
+          <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
         </ItemList>
       </DaemonVoiceModelCatalogProvider>
     </View>

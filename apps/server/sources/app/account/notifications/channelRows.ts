@@ -11,7 +11,8 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { AccountSettingsPublicationConflict, validateAccountSettingsVersionAtPublicationInTx, writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx,
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
+  readReservedAccountScopedKvRowInTx,
   readReservedAccountScopedKvRowMutationConflict,
   type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -41,7 +42,7 @@ export const notificationChannelCatalogRowDomain = {
 } satisfies ReservedAccountScopedKvRowDomain<NotificationChannelCatalogReadContentV1>;
 
 export async function readNotificationChannelCatalogInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-  const row = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+  const row = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
     physicalKey: NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1, domain: notificationChannelCatalogRowDomain });
   return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
 }
@@ -104,7 +105,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
     ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
     ...(input.settingsMutation === undefined ? {} : { settingsMutation: input.settingsMutation }),
     savedSecretRevisions: input.savedSecretRevisions });
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   if (mutation.expectedRevision === 'absent' && fence.account.settingsVersion !== mutation.sourceSettingsVersion)
@@ -133,9 +134,11 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
     envelope: mutation.content, domain: { ...notificationChannelCatalogRowDomain,
       // Replacement and tombstones require the same complete credential inventory as migration.
       parseStoredEnvelope: notificationChannelCatalogRowDomain.parseMigrationStoredEnvelope },
+    admission: { fence },
     markChanged: ({ tx: changeTx, revision }) => markNotificationChannelCatalogRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
   if (result.status !== 'updated' || !mutation.settingsMutation) return result;
   const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+    authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
     expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
     next: { kind: 'v2', content: mutation.settingsMutation.content, remoteAlertPolicy: mutation.settingsMutation.remoteAlertPolicy } });
   if (settings.status !== 'success') throw new NotificationChannelCatalogPairedMutationRejected(settings.status === 'version_mismatch'

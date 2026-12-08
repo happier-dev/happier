@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import type {
   UsageCoachConceptEvaluation,
   UsageCoachDetectorId,
@@ -12,27 +13,34 @@ import type {
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
+import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import type { UsageCoachRemedy } from '@happier-dev/protocol/usage/coach/coachRemedy';
+import { countUsageCheckedSessions } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { Item } from '@/components/ui/lists/Item';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
 import {
   UsageBodyInsufficient,
@@ -40,37 +48,26 @@ import {
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
-  SETTLED_COACH_STRIP_BODY_PX,
-  usagePeriodPhrase,
-  useSettledBodyHeightFloor,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
-import { formatUsageDuration, formatUsageLookbackPeriod } from './usageHowYouWorkPresentation';
+import { formatUsageDuration, formatUsageDurationExact, formatUsageLookbackPeriod } from './usageHowYouWorkPresentation';
 import {
   createUsageCoachController,
   type UsageCoachAppliedEntry,
   type UsageCoachController,
   type UsageCoachSnapshot,
 } from './usageCoachController';
-import { projectUsageCoachFindings, readUsageCoachState } from './usageCoachPresentation';
+import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
+import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
+export { isUsageCoachStrip };
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useUsageDisclosureCommand } from './usageMountedControls';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-/** Below this body width the Overview strip's three columns would crush their titles; it lists instead. */
-const STRIP_MIN_WIDTH_PX = 760;
 const STRIP_FINDINGS = 3;
-/**
- * Where the Coach lists instead of striping (a phone), its reading state holds the two finding rows its
- * evidence usually settles with (measured at 390 px: 195 px for one, 334 px for two), so a second finding
- * arriving fills the room instead of pushing every card below it.
- */
-const SETTLED_COACH_LIST_BODY_PX = 334;
-/** On Overview, at the strip's width, the Coach is three findings in a row; its loading state holds that room. */
-export function isUsageCoachStrip(presentation: ReturnType<typeof useWidgetPresentation>): boolean {
-  return presentation?.size !== undefined && presentation.size !== 'large'
-    && (presentation.geometry?.width ?? 0) >= STRIP_MIN_WIDTH_PX;
-}
 const DETECTOR_GLYPHS: Readonly<Record<UsageCoachDetectorId, IconName>> = {
   duplicated_instructions: 'file-text',
   model_misfit: 'cpu',
@@ -99,10 +96,42 @@ const EMPTY_SNAPSHOT: UsageCoachSnapshot = {
 /** The finding's own line names its leading measurements; every measurement stays listed under Why. */
 const COACH_LINE_MEASUREMENTS = 3;
 
+function formatExactCoachValue(value: number, unit: UsageCoachFinding['measurements'][number]['unit'], currency?: string): string {
+  return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataValue(value, getPreferredLanguage())}`
+    : unit === 'milliseconds' ? formatUsageDurationExact(value)
+      : unit === 'bytes' ? formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 })
+        : formatHappierDataValue(value, getPreferredLanguage());
+}
+
+type CoachMetric = UsageCoachFinding['measurements'][number]['metric'];
+/** Measurements that count things: their noun agrees with the count in every locale ("1 approval request", r230 #85). */
+const COUNTED_COACH_METRICS = ['permission_requests', 'compactions', 'duplicate_injections', 'unchanged_reads',
+  'failed_repetitions', 'unused_mcp_bindings'] as const satisfies readonly CoachMetric[];
+type CountedCoachMetric = (typeof COUNTED_COACH_METRICS)[number];
+const isCountedCoachMetric = (metric: CoachMetric): metric is CountedCoachMetric =>
+  (COUNTED_COACH_METRICS as readonly CoachMetric[]).includes(metric);
+
+function coachMetricLabel(measurement: UsageCoachFinding['measurements'][number]): string {
+  const { metric } = measurement;
+  return isCountedCoachMetric(metric) ? t(`usage.board.coach.metric_${metric}`, { count: measurement.value })
+    : t(`usage.board.coach.metric_${metric as Exclude<CoachMetric, CountedCoachMetric>}`);
+}
+
 function formatMeasurement(
   measurement: UsageCoachFinding['measurements'][number],
+  precision?: 'exact',
 ): string {
-  const value =
+  if (precision === 'exact') {
+    const value = measurement.metric === 'cache_hit_ratio' ? formatHappierDataExactShare(measurement.value, getPreferredLanguage())
+      : formatExactCoachValue(measurement.value, measurement.unit, measurement.currency);
+    return `${value} ${coachMetricLabel(measurement)}`;
+  }
+  return `${formatMeasurementValue(measurement)} ${coachMetricLabel(measurement)}`;
+}
+
+/** The figure alone, as a chart mark says it: the finding's line beside it already names the measure. */
+function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][number]): string {
+  return (
     measurement.unit === 'currency'
       ? formatUsageCost(measurement.value, measurement.currency ?? 'USD')
       : measurement.unit === 'bytes'
@@ -114,32 +143,53 @@ function formatMeasurement(
             : measurement.metric === 'cache_hit_ratio'
               // A ratio reads as the share it is ("0% of input from cache"), never a bare "0".
               ? `${Math.round(measurement.value * 100)}%`
-              : new Intl.NumberFormat().format(measurement.value);
-  return `${value} ${t(`usage.board.coach.metric_${measurement.metric}`)}`;
+              : formatWithCachedNumberFormatter(measurement.value));
 }
 
+function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
+  const value = measurement.unit === 'milliseconds' ? measurement.value / 1000
+    : measurement.metric === 'cache_hit_ratio' ? measurement.value * 100 : measurement.value;
+  return !formatMeasurement(measurement).includes(formatHappierDataValue(value, getPreferredLanguage()));
+}
+
+/** One point per 5 px of the 180 px trend column: a dense series reads as its envelope, not a solid block. */
+const TREND_POINTS = 36;
+
 /**
- * The finding's own measured samples (lab d2coach-A mini chart): its first series as a quiet line with the
- * latest value under it. A single sample is one observation, not a trend, so it draws nothing here.
+ * The finding's own measured samples (lab d2coach-A mini chart): its first series as a quiet line with its peak as a
+ * dot on the line and one caption line naming that figure. When it was seen is the chart's press and hover detail,
+ * never a second caption line (82D Coach: one label layer per card). A single sample is one observation, not a trend,
+ * so it draws nothing.
  */
-function UsageCoachFindingTrend(props: Readonly<{ finding: UsageCoachFinding; testID: string }>) {
+function UsageCoachFindingTrend(props: Readonly<{ finding: UsageCoachFinding; testID: string; layout: 'side' | 'below' }>) {
   const chartTheme = useUsagePluginTheme();
   const { theme } = useUnistyles();
   const metrics = usePageRowMetrics('standard');
   const sample = props.finding.evidenceSeries?.find(entry => entry.points.length > 1);
-  if (!sample) return null;
-  const last = sample.points[sample.points.length - 1]!;
-  // The headline measurement is the finding's own figure; this line is the series' latest sample, which may differ.
-  // Dated, so a latest reading of 0 beside a headline of 56.3k reads as a later moment, not a contradiction.
-  const caption = t('usage.board.coach.latestSample', {
-    value: `${formatMeasurement({ ...sample, value: last.value })} · ${formatUsageObservedAt(last.observedAtMs)}`,
-  });
+  const trend = React.useMemo(() => sample ? projectUsageCoachTrend(sample, TREND_POINTS) : null, [sample]);
+  if (!sample || !trend) return null;
+  const peakValue = formatMeasurementValue({ ...sample, value: trend.peak.value });
+  const caption = t('usage.board.coach.peakSample', { value: peakValue });
+  const observedAt = formatUsageObservedAt(trend.peak.observedAtMs);
+  const label = `${t('usage.board.coach.peakSample', { value: formatMeasurement({ ...sample, value: trend.peak.value }) })} · ${observedAt}`;
+  // The domain ends at the peak, so its dot sits on the plot's top edge at the peak's own bucket.
+  const peakIndex = trend.points.reduce((best, point, index) => point.y > trend.points[best]!.y ? index : best, 0);
+  const dot = HAPPIER_DATA_METRICS.lineStrokePx * 2 + 1;
   return (
-    <View style={styles.trend} testID={props.testID}>
-      <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={caption}
-        series={[{ id: sample.metric, label: caption, color: theme.colors.text.secondary,
-          points: sample.points.map(point => ({ id: point.evidenceId, x: point.observedAtMs, y: point.value })) }]} />
-      <Text style={[styles.quiet, { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight }]}>{caption}</Text>
+    <View style={props.layout === 'side' ? styles.trend : styles.trendBelow} testID={props.testID}>
+      <View accessible accessibilityLabel={label}>
+        <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={label}
+          domain={{ min: 0, max: trend.peak.value }}
+          series={[{ id: sample.metric, label, color: theme.colors.text.secondary, points: trend.points }]}
+          renderPlotOverlay={plot => plot.centers[peakIndex] === undefined ? null : <View pointerEvents="none" testID={`${props.testID}.peakDot`}
+            style={{ position: 'absolute', width: dot, height: dot, borderRadius: dot / 2, backgroundColor: theme.colors.text.primary,
+              left: Math.min(Math.max(0, plot.centers[peakIndex]! - dot / 2), plot.width - dot), top: 0 }} />} />
+      </View>
+      {/* The caption is the press target for when the peak was seen; the chart itself stays a picture, never a button
+          inside a button. */}
+      <ChartDatum testID={`${props.testID}.peak`} datum={{ label: formatMeasurement({ ...sample, value: trend.peak.value }), value: observedAt }}>
+        <Text style={[styles.quiet, { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight }]} numberOfLines={1}>{caption}</Text>
+      </ChartDatum>
     </View>
   );
 }
@@ -209,7 +259,6 @@ function useUsageCoachController(
     scopeKey: JSON.stringify([viewer?.serverId ?? null, viewer?.accountId ?? null]),
     serverId: viewer?.serverId ?? '',
     onExecuted: () => settled.current(),
-    openOnRequest: true,
   });
   const requestApproval = React.useRef(approvals.requestApproval);
   requestApproval.current = approvals.requestApproval;
@@ -240,6 +289,19 @@ function useUsageCoachController(
   return { controller, snapshot };
 }
 
+/** A finding's own outcome line: a failed Action says so (announced), a waiting approval says it is waiting. */
+function CoachNotice(props: Readonly<{ kind: 'error' | 'pending'; message: string; testID?: string }>) {
+  const { theme } = useUnistyles();
+  const line = props.kind === 'error' ? (
+    <NoticeLine testID={props.testID ?? 'usage-coach-error'} iconName="warning"
+      iconColor={theme.colors.state.danger.foreground} title={props.message} />
+  ) : (
+    <NoticeLine testID={props.testID ?? 'usage-coach-approval-pending'} iconName="info"
+      iconColor={theme.colors.text.secondary} title={props.message} />
+  );
+  return props.kind === 'error' ? <View accessibilityRole="alert">{line}</View> : line;
+}
+
 /**
  * Coach: each evidence-backed finding with what was seen, how complete it is and, only where an owner
  * admitted one, its Apply and exact Undo. Insufficient evidence is a visible result, never a finding.
@@ -250,49 +312,45 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const coach = props.slice.coach;
   const { refresh } = props.model;
   const { controller, snapshot } = useUsageCoachController(refresh);
+  const openNewSession = useOpenNewSession();
   // Anywhere but its own view (size Large) the Coach is a glance: up to three findings, the rest of
   // the Coach (hidden, checks, digest, preferences) stays on the Coach view.
-  const glance = presentation?.size !== undefined && presentation.size !== 'large';
+  const glance = isUsageCoachGlance(presentation);
   const strip = isUsageCoachStrip(presentation);
-  // The strip holds its populated height while the evidence it reads is outstanding, so the loading
-  // state, the "need more evidence" line and the findings come and go inside one height; once settled it
-  // keeps the tallest height it has drawn, so a re-read never moves what sits below.
+  const activeScope = useActiveServerAccountScope(props.serverId);
+  const hasPools = useStorage(state => areServerAccountScopesEqual(state.profileScope, activeScope)
+    && state.profile.connectedAccountGroupsV4.length > 0);
+  const pooledValueDetails = hasPools && !glance
+    ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
+    : null;
   const reading = readUsageCoachState(props.slice) === 'reading';
-  const floor = useSettledBodyHeightFloor(!reading, `${glance}:${strip}`);
-  // The held room is a wrapper's min height and the body inside it is what gets measured, so the floor can follow
-  // the drawn height down once at the first settle instead of measuring itself.
-  const heldRoom = reading && glance
-    ? { minHeight: strip ? SETTLED_COACH_STRIP_BODY_PX : SETTLED_COACH_LIST_BODY_PX }
-    : floor.minHeight !== undefined ? { minHeight: floor.minHeight } : null;
+  // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
   const configuration = <UsagePlanDisclosure title={t('usage.board.coach.configure')} testID={`${props.testID}.configure`}>
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
   const nowMs = Date.now();
-  useWidgetFrameBodyCaption(
-    coach
-      ? t('usage.board.coach.caption', {
-          checks: coach.evaluations.filter(row => row.status !== 'disabled').length,
-          period: usagePeriodPhrase(props.query),
-        })
-      : null,
-  );
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(
+    coach ? t('usage.board.coach.caption', { checks: coach.evaluations.filter(row => row.status !== 'disabled').length }) : null,
+    period,
+  ));
   if (!coach)
     return (
-      <View style={heldRoom}>
-        <View style={styles.body} onLayout={floor.onLayout}>
-          <UsageBodyInsufficient
-            testID={`${props.testID}.unavailable`}
-            title={t('usage.board.coach.unavailableTitle')}
-          />
+      <View style={styles.body}>
+          {reading ? <UsageBodyReading testID={`${props.testID}.loading`} shape={COACH_READING_SHAPE} /> :
+            <UsageBodyInsufficient
+              testID={`${props.testID}.unavailable`}
+              title={t('usage.board.coach.unavailableTitle')}
+            />}
           {configuration}
+          {pooledValueDetails}
           <UsageCoverageLine
             slice={props.slice}
-            sources={['how_you_work', 'accounting']}
+            sources={USAGE_COACH_COVERAGE_SOURCES}
             onRetry={refresh}
             testID={`${props.testID}.coverage`}
           />
-        </View>
       </View>
     );
   const { visible, suppressed, appliedOnly } = projectUsageCoachFindings(coach.findings, snapshot, nowMs);
@@ -309,13 +367,17 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   // What the checks found, as one row of facts (lab d2coach "This week"). Savings are never summed:
   // overlapping estimates would double count, so the band counts findings and checks only.
   const checked = coach.evaluations.length - disabled.length;
+  const firstUse = insufficient.length > 0 && insufficient.length === checked;
+  // The band holds only what is known (owner ruling 11-13: unknown is never the lead row). Listed findings are
+  // counted from the list itself, even while another source still reads; an unread check is not one that needs
+  // more evidence, and an unknown session count leaves the band rather than standing in it as a dash.
+  const sessionsChecked = reading ? undefined : countUsageCheckedSessions(coach.sessionCoverage);
   const summary = [
-    { key: 'findings', label: t('usage.board.coach.summaryFindings'), value: visible.length,
-      caption: t('usage.board.coach.summaryOfChecks', { count: checked }) },
-    ...(props.slice.accounting ? [{ key: 'sessions', label: t('usage.board.coach.summarySessions'), value: coach.sessionCoverage?.admitted ?? '—',
-      caption: usagePeriodPhrase(props.query) }] : []),
-    { key: 'insufficient', label: t('usage.board.coach.summaryNeedEvidence'), value: insufficient.length,
-      caption: clear.length ? t('usage.board.coach.summaryClearCaption', { count: clear.length }) : undefined },
+    // The findings are listed below and count themselves; a figure over them repeated the list's length (82F N6). With
+    // none, the empty or first-use line says so, so an unknown count takes no slot (USAGE-DESIGN-PASS-57 #13).
+    // How many sessions were read and how many checks wait for evidence are method, said once inside Show all checks:
+    // at rest they grew the band from one fact to three as the reads landed, and the phone showed what the desktop did
+    // not (82D Coach).
     ...(disabled.length ? [{ key: 'disabled', label: t('usage.board.coach.summaryOff'), value: disabled.length }] : []),
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.
@@ -325,6 +387,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       key={finding.evidenceKey}
       finding={finding}
       layout={strip ? 'card' : 'row'}
+      evaluationAsOfMs={coach.asOfMs}
       applied={
         snapshot.applied.find(
           (entry) => entry.evidenceKey === finding.evidenceKey,
@@ -337,12 +400,18 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     />
   );
   return (
-    <View style={heldRoom}>
-      <View style={styles.body} onLayout={floor.onLayout} testID={`${props.testID}.coach`}>
+    <View style={styles.body} testID={`${props.testID}.coach`}>
         {/* The facts band belongs to the Coach view; the Overview strip is the findings alone (lab wgusage-CD). */}
-        {glance ? null : <UsageCoachSummaryBand facts={summary} testID={`${props.testID}.summary`} />}
+        {glance || summary.length === 0 ? null : <UsageCoachSummaryBand facts={summary} testID={`${props.testID}.summary`} />}
         {visible.length === 0 && appliedOnly.length === 0 ? (
-          reading ? <UsageBodyReading testID={`${props.testID}.loading`} {...(strip ? { shape: { kind: 'strip' as const } } : {})} /> :
+          reading ? <UsageBodyReading testID={`${props.testID}.loading`} shape={COACH_READING_SHAPE} /> :
+          firstUse ? <UsageBodyInsufficient
+            testID={`${props.testID}.empty`}
+            replacesContent={false}
+            title={t('usage.board.coach.firstUseTitle')}
+            {...(glance ? {} : { reason: t('usage.board.coach.firstUseReason'),
+              action: { label: t('usage.board.coach.firstUseAction'), onPress: () => openNewSession() } })}
+          /> :
           <SurfaceStateCard
             testID={`${props.testID}.empty`}
             kind="empty"
@@ -368,34 +437,35 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
           title={t('usage.board.coach.hiddenFindings', { count: suppressed.length })}>
-          {suppressed.map(finding => <View key={finding.evidenceKey} style={styles.hiddenRow}>
-            <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
-            <View style={styles.hiddenText}>
-              <Text style={styles.checkName} numberOfLines={2}>{t(`usage.board.coach.summary_${finding.summaryCode}`)}</Text>
-              <Text style={styles.quiet}>{finding.state.snoozedUntilMs !== null && finding.state.snoozedUntilMs > nowMs
-                ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(finding.state.snoozedUntilMs) })
-                : t('usage.board.coach.hiddenDismissed')}</Text>
-            </View>
-            <RoundButton size="small" display="secondary" testID={`${props.testID}.hidden.${finding.detectorId}.restore`}
-              title={t('common.restore')} disabled={!controller || snapshot.retired || snapshot.pending.some(row => row.evidenceKey === finding.evidenceKey)}
-              action={async () => {
-                if (!controller) return;
-                if (finding.state.snoozedUntilMs !== null && finding.state.snoozedUntilMs > nowMs) {
-                  await controller.snooze(props.query, finding.evidenceKey, null);
-                } else {
-                  await controller.dismiss(props.query, finding.evidenceKey, false);
-                }
-              }} />
-            {snapshot.error?.evidenceKey === finding.evidenceKey ? <Text accessibilityRole="alert" style={styles.error}>
-              {t('usage.board.coach.actionFailed')}</Text> : null}
-            {snapshot.approval?.evidenceKey === finding.evidenceKey ? <Text style={styles.pendingNote}>
-              {t('usage.board.coach.approvalPending')}</Text> : null}
-          </View>)}
+          {suppressed.map(hidden => {
+            const { finding, snoozedUntilMs } = hidden;
+            return <View key={finding.evidenceKey} style={styles.hiddenRow}>
+              <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
+              <View style={styles.hiddenText}>
+                <Text style={styles.checkName} numberOfLines={2}>{t(`usage.board.coach.summary_${finding.summaryCode}`)}</Text>
+                <Text style={styles.quiet}>{snoozedUntilMs !== null
+                  ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
+                  : t('usage.board.coach.hiddenDismissed')}</Text>
+              </View>
+              <RoundButton size="small" display="secondary" testID={`${props.testID}.hidden.${finding.detectorId}.restore`}
+                title={t('common.restore')} disabled={!controller || snapshot.retired || snapshot.pending.some(row => row.evidenceKey === finding.evidenceKey)}
+                action={async () => {
+                  if (!controller) return;
+                  await restoreUsageCoachFinding(controller, props.query, hidden);
+                }} />
+              {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error" message={t('usage.board.coach.actionFailed')} /> : null}
+              {snapshot.approval?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="pending" message={t('usage.board.coach.approvalPending')} /> : null}
+            </View>;
+          })}
         </UsagePlanDisclosure> : null}
         {!glance && insufficient.length + clear.length > 0 ? (
           <UsageCoachChecks
             insufficient={insufficient}
             clear={clear}
+            facts={[
+              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, getPreferredLanguage())}${period ? ` · ${period}` : ''}`] : []),
+              ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
+            ].join(' · ')}
             testID={`${props.testID}.checks`}
           />
         ) : null}
@@ -410,13 +480,13 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           />
         ) : null}
         {glance ? null : configuration}
+        {pooledValueDetails}
         <UsageCoverageLine
           slice={props.slice}
-          sources={['how_you_work', 'accounting']}
+          sources={USAGE_COACH_COVERAGE_SOURCES}
           onRetry={refresh}
           testID={`${props.testID}.coverage`}
         />
-      </View>
     </View>
   );
 }
@@ -439,6 +509,20 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
   const approval = snapshot.approval?.evidenceKey === suggestion.queryKey ? snapshot.approval : null;
   const error = snapshot.error?.evidenceKey === suggestion.queryKey;
   const created = snapshot.digest?.queryKey === suggestion.queryKey ? snapshot.digest.result : null;
+  const canConfigure = controller !== null && !snapshot.retired && !pending;
+  const commands = useCurrentUiContextLocalCommands([
+    ...(!created && canConfigure ? [{ key: 'configure', title: t('usage.board.coach.digestConfigure'),
+      invoke: () => setEditing(true) }] : []),
+    ...(editing ? [{ key: 'close', title: `${t('usage.board.coach.digestTitle')}: ${t('common.close')}`,
+      invoke: () => setEditing(false) }] : []),
+    ...(approval ? [{ key: 'approval', title: t('detailPages.approval.requestTitle'), invoke: () => {
+      router.push(`/inbox/approvals/${encodeURIComponent(approval.request.artifactId)}?serverId=${encodeURIComponent(props.serverId)}`);
+    } }] : []),
+    ...(approval || created ? [{ key: 'manage', title: t('automations.pluralEditor.triggersTitle'), invoke: () => {
+      router.push(resolveTriggerEditorHref({ serverId: props.serverId,
+        ...(created ? { automationId: created.set.automationId, scopeSessionId: created.set.scopeSessionId } : {}) }));
+    } }] : []),
+  ], { contextKey: suggestion.queryKey });
   const subtitle = { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight };
   return (
     // A quiet offer on one line beside its action, not a second section inside the widget (QA-V F19).
@@ -452,42 +536,38 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
       {approval ? (
         <View style={styles.appliedRow}>
           <RoundButton size="small" display="secondary" title={t('detailPages.approval.requestTitle')}
-            testID={`${props.testID}.approval`} onPress={() => router.push(
-              `/inbox/approvals/${encodeURIComponent(approval.request.artifactId)}?serverId=${encodeURIComponent(props.serverId)}`,
-            )} />
+            testID={`${props.testID}.approval`} onPress={() => { void commands.invoke('approval'); }} />
           <RoundButton size="small" display="secondary" title={t('automations.pluralEditor.triggersTitle')}
-            testID={`${props.testID}.manage`} onPress={() => router.push(resolveTriggerEditorHref({ serverId: props.serverId }))} />
+            testID={`${props.testID}.manage`} onPress={() => { void commands.invoke('manage'); }} />
         </View>
       ) : null}
-      {error && !editing ? <Text style={[styles.error, subtitle]} testID={`${props.testID}.error`}>
-        {t('usage.board.coach.actionFailed')}</Text> : null}
+      {error && !editing ? <CoachNotice kind="error" testID={`${props.testID}.error`} message={t('usage.board.coach.actionFailed')} /> : null}
       {created ? (
         <View style={styles.appliedRow}>
           <Text style={[styles.applied, subtitle]}>{t('usage.board.coach.digestCreated')}</Text>
           <RoundButton size="small" display="secondary" title={t('automations.pluralEditor.triggersTitle')}
-            testID={`${props.testID}.manage`} onPress={() => router.push(resolveTriggerEditorHref({
-              automationId: created.set.automationId, serverId: props.serverId,
-              scopeSessionId: created.set.scopeSessionId,
-            }))} />
+            testID={`${props.testID}.manage`} onPress={() => { void commands.invoke('manage'); }} />
         </View>
       ) : (
         <View ref={anchorRef} style={styles.appliedRow}>
           <RoundButton size="small" display="secondary" title={t('usage.board.coach.digestConfigure')}
-            testID={`${props.testID}.configure`} disabled={!controller || snapshot.retired || pending}
-            onPress={() => setEditing(true)} />
+            testID={`${props.testID}.configure`} disabled={!canConfigure}
+            onPress={() => { void commands.invoke('configure'); }} />
         </View>
       )}
       {editing ? (
-        <TriggerPopover anchorRef={anchorRef} onRequestClose={() => setEditing(false)}
+        <TriggerPopover anchorRef={anchorRef} onRequestClose={() => { void commands.invoke('close'); }}
+          currentUiContextCommandScope={`${props.testID}.editor`}
           testID={`${props.testID}.editor`} whenKinds={['schedule']} sessionId={null} initial={null}
           workflowOptions={[]} showThen={false} newTitle={t('usage.board.coach.digestTitle')}
           submitLabel={t('usage.board.coach.digestCreate')} serverId={props.serverId} machineId={project?.machineId}
           hostComplete={project !== null && controller !== null && !snapshot.retired}
           setRows={<TriggerRunsOnRow target={project} onChange={setProject} testID={`${props.testID}.project`}
+            currentUiContextCommandScope={`${props.testID}.project`}
             description={t('workflows.triggers.editor.runsOnDescription')} />}
-          onSubmit={async (_value, write) => {
+          onSubmit={async (_value, write, context) => {
             if (!controller || !project || write.trigger?.kind !== 'schedule') throw new Error(t('usage.board.coach.actionFailed'));
-            const result = await controller.createDigest(suggestion, project, write.trigger);
+            const result = await controller.createDigest(suggestion, project, write.trigger, context);
             if (!result.ok) throw new Error(t('usage.board.coach.actionFailed'));
             setEditing(false);
           }}
@@ -511,11 +591,24 @@ function UsageCoachSummaryBand(props: Readonly<{ facts: readonly Readonly<{ key:
   );
 }
 
+/** A finding's next step when it is a decision the person makes elsewhere: one navigation row, also a page command. */
+function UsageCoachNextStep(props: Readonly<{ testID: string }>) {
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const title = t('usage.board.coach.nextStep_approval_friction');
+  const commands = useCurrentUiContextLocalCommands([{ key: 'open', title,
+    invoke: () => { router.push(SETTINGS_ROUTES.permissions as Parameters<typeof router.push>[0]); return true; } }]);
+  return <Item testID={props.testID} title={title} icon={<Icon name="shield-check" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+    onPress={() => { void commands.invoke('open'); }} />;
+}
+
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   props: Readonly<{
     finding: UsageCoachFinding;
     /** `row` lists findings (the Coach view); `card` is one of the Overview strip's columns. */
     layout: 'row' | 'card';
+    /** The evaluation's own read time, which the page header already says ("As of …"). */
+    evaluationAsOfMs: number | null;
     applied: UsageCoachAppliedEntry | null;
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
@@ -526,7 +619,12 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const { theme } = useUnistyles();
   const metrics = usePageRowMetrics('standard');
   const presentation = useWidgetPresentation();
-  const wide = props.layout === 'row' && (presentation?.geometry?.width ?? 0) >= 560;
+  // Until the frame measures the body, a full-width cell is already wide, so the row is drawn at its final shape
+  // (trend in place) on first paint and never settles when the measurement lands (R141).
+  const phone = useDeviceType() === 'phone';
+  const measuredWidth = presentation?.geometry?.width;
+  const wide = props.layout === 'row' && (measuredWidth !== undefined ? measuredWidth >= 560
+    : presentation?.footprint?.width === 'full' && !phone);
   const { finding, applied, controller, snapshot } = props;
   // A finding can rest on hundreds of observations: Why leads with a few and folds the rest behind Show all.
   const [evidenceExpanded, setEvidenceExpanded] = React.useState(false);
@@ -538,6 +636,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     snapshot.error?.evidenceKey === finding.evidenceKey ? snapshot.error : null;
   const approval = snapshot.approval?.evidenceKey === finding.evidenceKey;
   const title = t(`usage.board.coach.summary_${finding.summaryCode}`);
+  const [optionsOpen, setOptionsOpen] = React.useState(false);
+  const toggleOptions = useUsageDisclosureCommand(t('usage.board.coach.findingOptions', { title }), optionsOpen,
+    () => setOptionsOpen(value => !value), controller !== null);
   const comparison = finding.modelComparison;
   const qualifiedModel = comparison ? [t('usage.board.coach.modelQualified', {
     model: comparison.modelId, candidate: comparison.candidateModelId,
@@ -547,10 +648,16 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   }), t('usage.board.coach.modelN1Cache')].join(' ') : null;
   // The finding's line is what was measured (lab d2coach-A: kind, headline, one line, value, action). How it
   // was established (observation count, coverage, an older reading's time) is method, said under Why.
+  // An older reading's time is said on the line only when it differs from the page's own "As of" (USAGE-ACCEPT #9).
+  const ownAsOf = finding.asOfMs === null ? null : formatAsOfTime(finding.asOfMs);
+  const pageAsOf = props.evaluationAsOfMs === null ? null : formatAsOfTime(props.evaluationAsOfMs);
+  const lineMeasurements = finding.measurements
+    .filter(measurement => measurement.unit !== 'currency' || measurement.value !== 0)
+    .slice(0, COACH_LINE_MEASUREMENTS);
   const evidence = [
-    ...finding.measurements.slice(0, COACH_LINE_MEASUREMENTS).map(formatMeasurement),
-    ...(finding.currentness === 'stale' && finding.asOfMs !== null
-      ? [t('surfaceState.asOf', { time: formatAsOfTime(finding.asOfMs) })]
+    ...lineMeasurements.map(measurement => formatMeasurement(measurement)),
+    ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
+      ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
   ].join(' · ');
   const method = [
@@ -568,6 +675,16 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
       ? formatUsageCost(estimate.value, estimate.currency ?? 'USD')
       : formatHappierDataBytes(estimate.value, { kind: 'storage' })
     : null;
+  const withEstimateDetail = (visual: React.ReactNode) => estimate && estimateValue
+    && !estimateValue.includes(formatHappierDataValue(estimate.value, getPreferredLanguage()))
+    ? <ChartDatum testID={`${props.testID}.estimate.detail`} datum={{ label: t(`usage.board.coach.estimate_${estimate.kind}`, { value: '' }),
+      value: formatExactCoachValue(estimate.value, estimate.unit, estimate.currency),
+      subtitle: [t(`usage.board.coach.method_${estimate.method}`), ...estimate.assumptions].join(' · ') }}>{visual}</ChartDatum> : visual;
+  const withModelDetail = (visual: React.ReactNode) => comparison && [comparison.modelCost, comparison.candidateCost].some(value =>
+    !formatUsageCost(value, comparison.currency).includes(formatHappierDataValue(value, getPreferredLanguage())))
+    ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
+      value: `${comparison.modelId}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${comparison.candidateModelId}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
+      subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;
   const canApply =
     finding.action !== null &&
     finding.remedy !== null &&
@@ -581,6 +698,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     fontSize: metrics[size].fontSize,
     lineHeight: metrics[size].lineHeight,
   });
+  const evidenceInk = <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{evidence}</Text>;
   const action =
     canApply && controller ? (
       <RoundButton
@@ -640,14 +758,20 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         />
       </View>
       <View style={styles.main}>
-        <Text style={[styles.category, text('subtitle')]}>
-          {t(`usage.board.coach.detector_${finding.detectorId}`)}
-        </Text>
+        {/* The title says what the check found and the glyph names its kind, so no kind label stands above it: "Waiting on
+            you" over "Agents waited on your approvals" said one thing twice (82D Coach, 82F N6). */}
         <Text style={[styles.title, text('title')]} accessibilityRole="header">
           {title}
         </Text>
-        {qualifiedModel ? <Text style={[styles.evidence, text('subtitle')]}>{qualifiedModel}</Text> : null}
-        {evidence ? <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{evidence}</Text> : null}
+        {qualifiedModel ? withModelDetail(<Text style={[styles.evidence, text('subtitle')]}>{qualifiedModel}</Text>) : null}
+        {evidence ? lineMeasurements.some(measurementHidesPrecision)
+          ? <ChartDatum testID={`${props.testID}.meta.detail`} datum={{ label: title,
+            value: lineMeasurements.map(measurement => formatMeasurement(measurement, 'exact')).join(' · '),
+            subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
+        {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
+        {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
+        {/* Approval friction has no Apply by design: its next step is the page where the person decides it. */}
+        {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
         <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
         <View testID={`${props.testID}.evidence`} style={styles.why}>
           <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.methodTitle')}</Text>
@@ -658,9 +782,12 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
           {estimate?.assumptions.map((assumption, index) => <Text key={index} style={[styles.quiet, text('subtitle')]}>{assumption}</Text>)}
           <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.observationsTitle')}</Text>
           <View testID={`${props.testID}.evidence.measurements`}>
-            {finding.measurements.map((measurement, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>
-              {formatMeasurement(measurement)}
-            </Text>)}
+            {finding.measurements.map((measurement, index) => {
+              const visual = <Text style={[styles.evidence, text('subtitle')]}>{formatMeasurement(measurement)}</Text>;
+              return measurementHidesPrecision(measurement) ? <ChartDatum key={index} testID={`${props.testID}.measurement.${index}.detail`}
+                datum={{ label: coachMetricLabel(measurement), value: formatMeasurement(measurement, 'exact') }}>{visual}</ChartDatum>
+                : <React.Fragment key={index}>{visual}</React.Fragment>;
+            })}
           </View>
           {ledEvidence.rows.map(reference => <Text key={`${reference.kind}:${reference.id}`}
             testID={`${props.testID}.evidence.${reference.id}`} selectable style={[styles.evidence, text('subtitle')]}>
@@ -688,46 +815,41 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         </View>
         </UsagePlanDisclosure>
         {!wide && estimate && estimateValue ? (
-          <Text style={[styles.estimate, text('subtitle')]}>
+          withEstimateDetail(<Text style={[styles.estimate, text('subtitle')]}>
             {t(`usage.board.coach.estimate_${estimate.kind}`, {
               value: estimateValue,
             })}
             <Text
               style={styles.quiet}
             >{` · ${t(`usage.board.coach.method_${estimate.method}`)}`}</Text>
-          </Text>
+          </Text>)
         ) : null}
-        {approval ? (
-          <Text style={[styles.pendingNote, text('subtitle')]}>
-            {t('usage.board.coach.approvalPending')}
-          </Text>
-        ) : null}
+        {approval ? <CoachNotice kind="pending" message={t('usage.board.coach.approvalPending')} /> : null}
         {error ? (
-          <Text
-            style={[styles.error, text('subtitle')]}
+          <CoachNotice
+            kind="error"
             testID={`${props.testID}.error`}
-          >
-            {error.actionId === 'usage.coach.undo' &&
-            error.failure.errorCode.endsWith('conflict')
-              ? t('usage.board.coach.undoConflict')
-              : t('usage.board.coach.actionFailed')}
-          </Text>
+            message={t(readUsageCoachFailureMessage(error))}
+          />
         ) : null}
         {wide ? null : <View style={styles.actionsBelow}>{action}</View>}
       </View>
       {/* Wide rows read across: what was found · what was measured · what it costs · what to do (lab d2coach-A). */}
-      {wide ? <UsageCoachFindingTrend finding={finding} testID={`${props.testID}.trend`} /> : null}
-      {wide ? <View style={styles.impact}>
+      {wide ? <UsageCoachFindingTrend finding={finding} layout="side" testID={`${props.testID}.trend`} /> : null}
+      {/* Without an estimate the column stays empty (it keeps the row's columns aligned): no unlabeled dash. */}
+      {wide ? <View style={styles.impact} testID={`${props.testID}.impact`}>
         {estimate && estimateValue ? <>
-          <Text style={[styles.impactValue, text('title')]}>{estimateValue}</Text>
+          {withEstimateDetail(<Text style={[styles.impactValue, text('title')]}>{estimateValue}</Text>)}
           <Text style={[styles.quiet, text('subtitle')]} numberOfLines={2}>{t(`usage.board.coach.method_${estimate.method}`)}</Text>
-        </> : <Text style={[styles.quiet, text('subtitle')]}>—</Text>}
+        </> : null}
       </View> : null}
       {wide ? <View style={styles.actionsSide}>{action}</View> : null}
       {controller ? (
         <ItemRowActions
           title={title}
           compactThreshold={Number.POSITIVE_INFINITY}
+          overflowOpen={optionsOpen}
+          onOverflowOpenChange={next => { if (next !== optionsOpen) toggleOptions(); }}
           overflowTriggerTestID={`${props.testID}.more`}
           overflowTriggerAccessibilityLabel={t(
             'usage.board.coach.findingOptions',
@@ -771,6 +893,8 @@ function UsageCoachChecks(
       { status: 'insufficient_evidence' }
     >[];
     clear: readonly UsageCoachConceptEvaluation[];
+    /** Sessions read and checks waiting for evidence: the method behind the list, one line at its head. */
+    facts?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -782,6 +906,7 @@ function UsageCoachChecks(
   return (
     <UsagePlanDisclosure title={t('usage.board.coach.showChecks')} testID={props.testID}>
         <View style={styles.checksList} testID={`${props.testID}.list`}>
+          {props.facts ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts}</Text> : null}
           {props.insufficient.map((row) => (
             <View key={row.detectorId} style={styles.checkRow}>
               <Icon
@@ -859,11 +984,11 @@ const styles = StyleSheet.create((theme) => ({
   stripRule: { width: StyleSheet.hairlineWidth, marginHorizontal: 18, backgroundColor: theme.colors.border.default },
   impact: { width: 120, alignItems: 'flex-end', gap: 1 },
   trend: { width: 180, gap: theme.space.s4, justifyContent: 'center' },
+  trendBelow: { width: '100%', maxWidth: 240, marginTop: theme.space.s4 },
 
-  impactValue: { ...Typography.default('semiBold'), color: theme.colors.state.success.foreground, fontVariant: ['tabular-nums'] },
+  impactValue: { ...Typography.default('semiBold'), color: theme.colors.state.success.textForeground, fontVariant: ['tabular-nums'] },
   glyph: { paddingTop: theme.space.s2 },
   main: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-  category: { ...Typography.default(), color: theme.colors.text.tertiary },
   title: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,
@@ -879,14 +1004,6 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   quiet: { ...Typography.default(), color: theme.colors.text.tertiary },
-  pendingNote: {
-    ...Typography.default(),
-    color: theme.colors.state.warning.foreground,
-  },
-  error: {
-    ...Typography.default(),
-    color: theme.colors.state.danger.foreground,
-  },
   actionsBelow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -914,3 +1031,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
 }));
+
+/** Every Coach first read holds its one-line floor (`UsageBodyReadingRoom`); findings grow the card from there. */
+const COACH_READING_SHAPE = Object.freeze({ kind: 'stateLine' as const });

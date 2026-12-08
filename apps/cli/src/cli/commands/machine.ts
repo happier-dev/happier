@@ -1,29 +1,12 @@
 import type { CommandContext } from '@/cli/commandRegistry';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { cmd, createOutputBuilder, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
-import { buildSshTarget, parseSshTarget } from '@happier-dev/cli-common/systemTasks';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
-import { configuration } from '@/configuration';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { parseCliHomeTargetArgs } from '@/server/homeTargetCliArgs';
-import { isLoopbackServerHost } from '@/server/serverUrlClassification';
-import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
-import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { promptSecret } from '@/terminal/prompts/promptSecret';
-import { parseApproveRemoteProvisioningPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
+import type { parseCliHomeTargetArgs } from '@/server/homeTargetCliArgs';
 import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol';
 
 import { showMachineHelp } from './machine/help';
-import {
-  answerRemoteBackgroundServiceReplacementPrompt,
-  answerSshHostTrustPrompt,
-  isSshHostTrustPromptKind,
-  normalizeTrustedHostKeyFlag,
-} from './sshHostTrustPrompt';
-import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
+import type { CliSystemTasksRunnerAdapter } from './systemTaskCliRunner';
 
 export type MachineCommandDeps = Readonly<{
   createRunner: () => CliSystemTasksRunnerAdapter;
@@ -40,37 +23,36 @@ export type MachineCommandDeps = Readonly<{
   sleep: (ms: number) => Promise<void>;
 }>;
 
-const DEFAULT_DEPS: MachineCommandDeps = {
-  createRunner: () => {
-    const runner = getLiveSystemTasksRunnerAdapter();
-    return {
-      start: async (params) => await runner.start(params as never) as Readonly<{ taskId: string }>,
-      poll: async (params) => await runner.poll(params as never) as Readonly<{
-        events: SystemTaskEvent[];
-        nextCursor: number;
-        result: SystemTaskResult | null;
-        pendingPrompt: Readonly<{ kind: string; data: SystemTaskJsonObject }> | null;
-      }>,
-      respond: async (params) => {
-        await runner.respond(params as never);
-      },
-      cancel: async (params) => {
-        await runner.cancel(params as never);
-      },
-    };
-  },
-  readRelaySelection: () => ({
-    relayUrl: configuration.serverUrl,
-    webappUrl: configuration.webappUrl,
-    ...(configuration.publicServerUrl && configuration.publicServerUrl !== configuration.serverUrl
-      ? { publicRelayUrl: configuration.publicServerUrl }
-      : {}),
-  }),
-  resolveHomeTarget: resolveCurrentCliHomeTarget,
-  parseHomeTargetArgs: parseCliHomeTargetArgs,
-  promptInput,
-  promptSecret,
-  isInteractiveTerminal,
+function createLazyDefaultRunner(): CliSystemTasksRunnerAdapter {
+  let runnerPromise: Promise<ReturnType<typeof import('@/capabilities/systemTasks/liveSystemTasksRunner').getLiveSystemTasksRunnerAdapter>> | null = null;
+  const getRunner = async () => {
+    runnerPromise ??= import('@/capabilities/systemTasks/liveSystemTasksRunner')
+      .then((mod) => mod.getLiveSystemTasksRunnerAdapter());
+    return await runnerPromise;
+  };
+  return {
+    start: async (params) => await (await getRunner()).start(params as never) as Readonly<{ taskId: string }>,
+    poll: async (params) => await (await getRunner()).poll(params as never) as Readonly<{
+      events: SystemTaskEvent[];
+      nextCursor: number;
+      result: SystemTaskResult | null;
+      pendingPrompt: Readonly<{ kind: string; data: SystemTaskJsonObject }> | null;
+    }>,
+    respond: async (params) => {
+      await (await getRunner()).respond(params as never);
+    },
+    cancel: async (params) => {
+      await (await getRunner()).cancel(params as never);
+    },
+  };
+}
+
+const DEFAULT_DEPS: Omit<MachineCommandDeps, 'readRelaySelection' | 'isInteractiveTerminal'> = {
+  createRunner: createLazyDefaultRunner,
+  resolveHomeTarget: async () => await (await import('@/server/homeTarget')).resolveCurrentCliHomeTarget(),
+  parseHomeTargetArgs: async (...args) => await (await import('@/server/homeTargetCliArgs')).parseCliHomeTargetArgs(...args),
+  promptInput: async (...args) => await (await import('@/terminal/prompts/promptInput')).promptInput(...args),
+  promptSecret: async (...args) => await (await import('@/terminal/prompts/promptSecret')).promptSecret(...args),
   sleep: async (ms) => {
     await new Promise((resolve) => setTimeout(resolve, ms));
   },
@@ -130,7 +112,8 @@ function normalizeSshAuth(raw: string | null): 'agent' | 'keyfile' | 'password' 
   throw new Error(`Unsupported SSH auth mode: ${raw}`);
 }
 
-function normalizeTaskChannel(args: readonly string[]): 'stable' | 'preview' | 'dev' {
+async function normalizeTaskChannel(args: readonly string[]): Promise<'stable' | 'preview' | 'dev'> {
+  const { resolveManagedCliReleaseChannelSync } = await import('@happier-dev/cli-common/firstPartyRuntime');
   return resolveManagedCliReleaseChannelSync({
     args,
     argv: process.argv,
@@ -139,15 +122,17 @@ function normalizeTaskChannel(args: readonly string[]): 'stable' | 'preview' | '
   }).label;
 }
 
-function buildMachineSetupSpec(params: Readonly<{
+async function buildMachineSetupSpec(params: Readonly<{
   args: string[];
+  interactive: boolean;
+  promptInput: MachineCommandDeps['promptInput'];
   homeTarget: ResolvedHomeTarget;
   relaySelection: Readonly<{
     relayUrl: string;
     webappUrl: string;
     publicRelayUrl?: string;
   }>;
-}>): SystemTaskSpec {
+}>) {
   let args = [...params.args];
   const json = takeFlag(args, '--json');
   args = json.rest;
@@ -171,6 +156,7 @@ function buildMachineSetupSpec(params: Readonly<{
   if (ssh.value && (sshUser.value || sshHost.value)) {
     throw new Error('Do not combine --ssh with --ssh-user/--ssh-host.');
   }
+  const { buildSshTarget, parseSshTarget } = await import('@happier-dev/cli-common/systemTasks');
   const parsedLegacyTarget = parseSshTarget(ssh.value ?? '');
   const parsedHostTarget = parseSshTarget(sshHost.value ?? '');
   const sshTargetUsername = ssh.value
@@ -220,6 +206,12 @@ function buildMachineSetupSpec(params: Readonly<{
   args = trustedHostKey.rest;
   const serviceMode = takeFlagValue(args, '--service-mode');
   args = serviceMode.rest;
+  const role = takeFlagValue(args, '--role');
+  args = role.rest;
+  const adminAccess = takeFlagValue(args, '--admin-access');
+  args = adminAccess.rest;
+  const administrator = takeFlagValue(args, '--administrator');
+  args = administrator.rest;
   const relayRuntimeMode = takeFlagValue(args, '--relay-runtime-mode');
   args = relayRuntimeMode.rest;
   const installRelayRuntime = takeFlag(args, '--install-relay-runtime');
@@ -238,7 +230,35 @@ function buildMachineSetupSpec(params: Readonly<{
     throw new Error('--ssh-auth=keyfile requires --identity-file <path>.');
   }
   const sshAuthMode = explicitSshAuth ?? (identityFile.value && identityFile.value.trim() ? 'keyfile' : 'agent');
+  const [{ normalizeTrustedHostKeyFlag }, { ManagedMachineEnrollmentIdentityV1Schema }] = await Promise.all([
+    import('./sshHostTrustPrompt'),
+    import('@happier-dev/protocol/machines/managed/managedMachineV1'),
+  ]);
   const normalizedTrustedHostKey = normalizeTrustedHostKeyFlag(trustedHostKey.value);
+  const selectedRole = role.value?.trim() ?? 'personal';
+  const dedicated = selectedRole === 'server' || selectedRole === 'deployTarget';
+  if (dedicated && serviceMode.value !== null) {
+    throw new Error('Dedicated servers use a user service. Do not combine --role server/deployTarget with --service-mode.');
+  }
+  if (!dedicated && (adminAccess.value !== null || administrator.value !== null)) {
+    throw new Error('--admin-access and --administrator require --role server or --role deployTarget.');
+  }
+  const selectedAdminAccess = adminAccess.value?.trim() ?? 'ask';
+  let administratorUsername = administrator.value?.trim()
+    || (selectedAdminAccess === 'ask' ? sshTargetUsername : undefined);
+  if (dedicated && selectedAdminAccess === 'ask' && administrator.value === null && params.interactive
+    && (!administratorUsername || administratorUsername.toLowerCase() === 'root')) {
+    administratorUsername = (await params.promptInput('Name a non-root administrator for Ask access (or cancel and choose --admin-access preauthorized/none): ')).trim();
+  }
+  const enrollmentIdentity = ManagedMachineEnrollmentIdentityV1Schema.parse(dedicated
+    ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: selectedRole,
+        adminAccessAtCreation: selectedAdminAccess,
+        ...(administratorUsername ? { administrator: { username: administratorUsername } } : {}) }
+    : selectedRole === 'sandbox' ? { kind: 'guestProcess', role: selectedRole }
+      : { kind: 'existingUser', role: selectedRole });
+  if (enrollmentIdentity.kind === 'dedicatedDaemonUser' && enrollmentIdentity.adminAccessAtCreation === 'ask' && !params.interactive) {
+    throw new Error('Ask administrator access requires an interactive terminal. Choose --admin-access preauthorized or --admin-access none for headless or JSON enrollment.');
+  }
 
   return {
     protocolVersion: 1,
@@ -261,8 +281,9 @@ function buildMachineSetupSpec(params: Readonly<{
         ...(params.relaySelection.publicRelayUrl ? { publicRelayUrl: params.relaySelection.publicRelayUrl } : {}),
       },
       homeTarget: params.homeTarget,
+      enrollmentIdentity,
       ...(requireLocalApproval.present ? { requireLocalApproval: true } : {}),
-      channel: normalizeTaskChannel([
+      channel: await normalizeTaskChannel([
         ...(preview.present ? ['--preview'] : []),
         ...(dev.present ? ['--dev'] : []),
         ...(channel.value ? [`--channel=${channel.value}`] : []),
@@ -279,11 +300,12 @@ function buildMachineSetupSpec(params: Readonly<{
           }
         : {}),
     },
-  };
+  } satisfies SystemTaskSpec;
 }
 
-function formatPromptMessage(prompt: Readonly<{ kind: string; data: SystemTaskJsonObject }>, fallbackMessage = ''): string {
+async function formatPromptMessage(prompt: Readonly<{ kind: string; data: SystemTaskJsonObject }>, fallbackMessage = ''): Promise<string> {
   if (prompt.kind === 'auth.approveRemoteProvisioning') {
+    const { parseApproveRemoteProvisioningPromptData } = await import('@happier-dev/protocol/system/tasks/promptPayloadContracts');
     const parsed = parseApproveRemoteProvisioningPromptData(prompt.data);
     return [
       fallbackMessage || 'Approve remote machine pairing?',
@@ -303,6 +325,11 @@ async function resolvePromptAnswer(params: Readonly<{
   /** The task's own prompt message, before command-local formatting. */
   eventMessage: string;
 }>): Promise<unknown> {
+  const {
+    answerRemoteBackgroundServiceReplacementPrompt,
+    answerSshHostTrustPrompt,
+    isSshHostTrustPromptKind,
+  } = await import('./sshHostTrustPrompt');
   // Host identity is decided by the one CLI prompt policy `happier home` also
   // uses, so `--yes` cannot mean "trust a changed key" on one command and
   // "refuse it" on another.
@@ -310,6 +337,7 @@ async function resolvePromptAnswer(params: Readonly<{
     if (!params.assumeYes && !params.interactive) {
       throw new Error('Non-interactive mode requires --yes for setup prompts.');
     }
+    const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
     return await answerSshHostTrustPrompt({
       prompt: { kind: params.prompt.kind, data: params.prompt.data },
       assumeYes: params.assumeYes,
@@ -328,6 +356,7 @@ async function resolvePromptAnswer(params: Readonly<{
     if (!params.assumeYes && !params.interactive) {
       throw new Error('Non-interactive mode requires --yes for setup prompts.');
     }
+    const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
     return await answerRemoteBackgroundServiceReplacementPrompt({
       data: params.prompt.data,
       assumeYes: params.assumeYes,
@@ -341,12 +370,19 @@ async function resolvePromptAnswer(params: Readonly<{
     });
   }
 
-  const message = formatPromptMessage(params.prompt, params.eventMessage);
+  const message = await formatPromptMessage(params.prompt, params.eventMessage);
   if (params.prompt.kind === 'ssh.password') {
     if (!params.interactive) {
       throw new Error('Non-interactive mode requires an interactive terminal for SSH password auth.');
     }
     const password = await params.promptSecret(`${message}\nSSH password: `);
+    return { password };
+  }
+  if (params.prompt.kind === 'administrator.establish') {
+    if (!params.interactive) {
+      throw new Error('Administrator establishment requires an interactive terminal.');
+    }
+    const password = await params.promptSecret(`${message}\nPassword for the new administrator account: `);
     return { password };
   }
 
@@ -382,25 +418,57 @@ function printHumanEvent(event: SystemTaskEvent): void {
   }
 }
 
-async function runEnrollSubcommand(argsRaw: string[], deps: MachineCommandDeps): Promise<void> {
-  const parsedTargetArgs = await deps.parseHomeTargetArgs(argsRaw);
+async function runEnrollSubcommand(argsRaw: string[], deps: Partial<MachineCommandDeps>): Promise<void> {
+  const effectiveCreateRunner = deps.createRunner ?? DEFAULT_DEPS.createRunner;
+  const effectiveParseHomeTargetArgs = deps.parseHomeTargetArgs ?? DEFAULT_DEPS.parseHomeTargetArgs;
+  const effectivePromptInput = deps.promptInput ?? DEFAULT_DEPS.promptInput;
+  const effectivePromptSecret = deps.promptSecret ?? DEFAULT_DEPS.promptSecret;
+  const effectiveSleep = deps.sleep ?? DEFAULT_DEPS.sleep;
+  const effectiveIsInteractiveTerminal = deps.isInteractiveTerminal
+    ?? (await import('@/terminal/prompts/promptInput')).isInteractiveTerminal;
+  const testRelaySelection = deps.readRelaySelection?.();
+  const effectiveResolveHomeTarget = deps.resolveHomeTarget
+    ?? (testRelaySelection
+      ? async () => await (await import('@/server/homeTarget')).resolveCliHomeTarget({
+          kind: 'https_url',
+          url: testRelaySelection.relayUrl,
+        })
+      : DEFAULT_DEPS.resolveHomeTarget);
+  const parsedTargetArgs = await effectiveParseHomeTargetArgs(argsRaw);
   let args = parsedTargetArgs.rest;
   const yes = takeFlag(args, '--yes');
   args = yes.rest;
   const json = wantsJson(args);
   const homeTarget = parsedTargetArgs.target
-    ? await resolveCliHomeTarget(parsedTargetArgs.target)
-    : await deps.resolveHomeTarget();
-  const spec = buildMachineSetupSpec({
+    ? await (await import('@/server/homeTarget')).resolveCliHomeTarget(parsedTargetArgs.target)
+    : await effectiveResolveHomeTarget();
+  const relaySelection = testRelaySelection ?? await (async () => {
+    const { configuration } = await import('@/configuration');
+    return {
+      relayUrl: configuration.serverUrl,
+      webappUrl: configuration.webappUrl,
+      ...(configuration.publicServerUrl && configuration.publicServerUrl !== configuration.serverUrl
+        ? { publicRelayUrl: configuration.publicServerUrl }
+        : {}),
+    };
+  })();
+  const spec = await buildMachineSetupSpec({
     args,
+    interactive: effectiveIsInteractiveTerminal() && !json,
+    promptInput: effectivePromptInput,
     homeTarget,
-    relaySelection: deps.readRelaySelection(),
+    relaySelection,
   });
-  const runner = deps.createRunner();
+  if (!json && spec.params.enrollmentIdentity.kind === 'dedicatedDaemonUser'
+    && spec.params.enrollmentIdentity.adminAccessAtCreation === 'none') {
+    console.log(warn('With no administrator access, later administrator work requires an administrator terminal or console recovery.'));
+  }
+  const runner = effectiveCreateRunner();
+  const { runSystemTaskToCompletion } = await import('./systemTaskCliRunner');
   const result = await runSystemTaskToCompletion({
     runner,
     spec,
-    sleep: deps.sleep,
+    sleep: effectiveSleep,
     onEvent: async (event) => {
       if (event.type === 'prompt') {
         if (json) {
@@ -416,10 +484,10 @@ async function runEnrollSubcommand(argsRaw: string[], deps: MachineCommandDeps):
     },
     onPrompt: async (prompt, eventMessage) => await resolvePromptAnswer({
       prompt,
-      interactive: deps.isInteractiveTerminal() && !json,
+      interactive: effectiveIsInteractiveTerminal() && !json,
       assumeYes: yes.present,
-      promptInput: deps.promptInput,
-      promptSecret: deps.promptSecret,
+      promptInput: effectivePromptInput,
+      promptSecret: effectivePromptSecret,
       eventMessage,
     }),
   });
@@ -451,7 +519,9 @@ async function runEnrollSubcommand(argsRaw: string[], deps: MachineCommandDeps):
   if (relayRuntimeUrl) {
     details.push({ label: 'Remote relay URL', value: relayRuntimeUrl });
   }
-  const relayRuntimeIsLoopback = relayRuntimeUrl ? isLoopbackServerHost(relayRuntimeUrl) : false;
+  const relayRuntimeIsLoopback = relayRuntimeUrl
+    ? (await import('@/server/serverUrlClassification')).isLoopbackServerHost(relayRuntimeUrl)
+    : false;
   const out = createOutputBuilder();
   out.line(ok('Remote machine ready.'));
   if (details.length > 0) {
@@ -470,21 +540,6 @@ async function runEnrollSubcommand(argsRaw: string[], deps: MachineCommandDeps):
 }
 
 export async function handleMachineCommand(args: string[], deps: Partial<MachineCommandDeps> = {}): Promise<void> {
-  const testRelaySelection = deps.readRelaySelection?.();
-  const effectiveDeps: MachineCommandDeps = {
-    ...DEFAULT_DEPS,
-    ...deps,
-    ...(deps.resolveHomeTarget
-      ? { resolveHomeTarget: deps.resolveHomeTarget }
-      : testRelaySelection
-        ? {
-            resolveHomeTarget: async () => await resolveCliHomeTarget({
-              kind: 'https_url',
-              url: testRelaySelection.relayUrl,
-            }),
-          }
-        : {}),
-  };
   const json = wantsJson(args);
   const subcommand = args[0];
 
@@ -498,9 +553,10 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
       throw new Error(`Unknown machine subcommand: ${subcommand}`);
     }
 
-    await runEnrollSubcommand(args.slice(1), effectiveDeps);
+    await runEnrollSubcommand(args.slice(1), deps);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {

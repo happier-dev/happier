@@ -1,15 +1,22 @@
 import {
+    createDaemonDatabaseWorkerWireCodec,
     decodeLineFrames as decodeDaemonDatabaseWorkerLineFrames,
-    decodeDatabaseValue as decodeDaemonDatabaseWorkerValue,
     encodeLine as encodeDaemonDatabaseWorkerLine,
-    encodeDatabaseRow as encodeDaemonDatabaseWorkerRow,
     encodeDatabaseValue as encodeDaemonDatabaseWorkerValue,
     type DaemonDatabaseWorkerResultLimits,
     type WorkerRequest as DaemonDatabaseWorkerRequest,
     type WorkerResponse as DaemonDatabaseWorkerResponse,
-} from './daemonDatabaseWorkerProtocol';
-import { openSqliteDatabaseSync, type SqliteDatabaseSync } from '@/daemon/persistence/sqliteSync';
-import { PluginContextServiceError } from './errors';
+} from './daemonDatabaseWorkerWire';
+import { openSqliteDatabaseSyncLeaf, type SqliteDatabaseSync } from '@/daemon/persistence/openSqliteSyncLeaf';
+
+function workerServiceError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { code });
+}
+
+const {
+    decodeDatabaseValue: decodeDaemonDatabaseWorkerValue,
+    encodeDatabaseRow: encodeDaemonDatabaseWorkerRow,
+} = createDaemonDatabaseWorkerWireCodec(workerServiceError);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -28,7 +35,7 @@ function isResultLimits(value: unknown): value is DaemonDatabaseWorkerResultLimi
 function encodedRowByteLength(row: unknown): number {
     const encoded = JSON.stringify(row);
     if (typeof encoded !== 'string') {
-        throw new PluginContextServiceError(
+        throw workerServiceError(
             'daemon_database_result_invalid',
             'SQLite query returned an invalid row',
         );
@@ -54,8 +61,10 @@ function parseRequest(value: unknown): DaemonDatabaseWorkerRequest | null {
                 : null;
         case 'all':
             return typeof value.sql === 'string' && Array.isArray(value.values) && isResultLimits(value.resultLimits)
+                && typeof value.includeChanges === 'boolean'
                 ? value as unknown as DaemonDatabaseWorkerRequest
                 : null;
+        case 'readPageAccounting':
         case 'close':
             return value as unknown as DaemonDatabaseWorkerRequest;
         default:
@@ -65,7 +74,11 @@ function parseRequest(value: unknown): DaemonDatabaseWorkerRequest | null {
 
 function serializeError(error: unknown): Readonly<{ message: string; code: string | null }> {
     const message = error instanceof Error ? error.message : String(error ?? 'SQLite database worker failed');
-    const candidateCode = error instanceof Error ? (error as Error & { code?: unknown }).code : null;
+    const native = error instanceof Error ? error as Error & { code?: unknown; errcode?: unknown } : null;
+    // node:sqlite exposes SQLITE_FULL as errcode 13; Bun exposes its symbolic code.
+    const candidateCode = native?.errcode === 13 || native?.code === 'SQLITE_FULL'
+        ? 'daemon_database_quota_exceeded'
+        : native?.code;
     return {
         message: message.trim().length > 0 ? message : 'SQLite database worker failed',
         code: typeof candidateCode === 'string' && candidateCode.trim().length > 0 ? candidateCode : null,
@@ -97,7 +110,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
             switch (request.kind) {
                 case 'open': {
                     if (database) throw new Error('daemon_database_worker_already_open');
-                    database = openSqliteDatabaseSync(request.filePath);
+                    database = openSqliteDatabaseSyncLeaf(request.filePath);
                     write({ id: request.id, ok: true, result: { kind: 'void' } });
                     return;
                 }
@@ -119,8 +132,20 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                     write({
                         id: request.id,
                         ok: true,
-                        result: { kind: 'row', row: row === undefined ? null : encodeDaemonDatabaseWorkerRow(row) },
+                        result: { kind: 'row', row: row == null ? null : encodeDaemonDatabaseWorkerRow(row) },
                     });
+                    return;
+                }
+                case 'readPageAccounting': {
+                    if (!database) throw new Error('daemon_database_worker_not_open');
+                    // Direct pragmas keep quota accounting independent of plugin-owned schema names.
+                    const pageSize = database.prepare('PRAGMA page_size').get();
+                    const pageCount = database.prepare('PRAGMA page_count').get();
+                    const row = {
+                        ...(pageSize == null ? {} : encodeDaemonDatabaseWorkerRow(pageSize)),
+                        ...(pageCount == null ? {} : encodeDaemonDatabaseWorkerRow(pageCount)),
+                    };
+                    write({ id: request.id, ok: true, result: { kind: 'row', row } });
                     return;
                 }
                 case 'all': {
@@ -131,7 +156,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                         ...request.values.map(decodeDaemonDatabaseWorkerValue),
                     )) {
                         if (rows.length >= request.resultLimits.maximumResultRows) {
-                            throw new PluginContextServiceError(
+                            throw workerServiceError(
                                 'daemon_database_result_too_large',
                                 'SQLite query returned too many rows',
                             );
@@ -143,7 +168,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                             encodedBytes + separatorBytes + rowBytes
                             > request.resultLimits.maximumResultBytes
                         ) {
-                            throw new PluginContextServiceError(
+                            throw workerServiceError(
                                 'daemon_database_result_too_large',
                                 'SQLite query result exceeds the daemon database limit',
                             );
@@ -151,16 +176,18 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                         rows.push(row);
                         encodedBytes += separatorBytes + rowBytes;
                     }
-                    const changesRow = database.prepare('SELECT changes() AS changes').get() as Readonly<{
-                        changes: Parameters<typeof encodeDaemonDatabaseWorkerValue>[0];
-                    }>;
+                    const changesRow = request.includeChanges
+                        ? database.prepare('SELECT changes() AS changes').get() as Readonly<{
+                            changes: Parameters<typeof encodeDaemonDatabaseWorkerValue>[0];
+                        }>
+                        : undefined;
                     write({
                         id: request.id,
                         ok: true,
                         result: {
                             kind: 'rows',
                             rows,
-                            changes: encodeDaemonDatabaseWorkerValue(changesRow.changes),
+                            changes: changesRow ? encodeDaemonDatabaseWorkerValue(changesRow.changes) : null,
                         },
                     });
                     return;

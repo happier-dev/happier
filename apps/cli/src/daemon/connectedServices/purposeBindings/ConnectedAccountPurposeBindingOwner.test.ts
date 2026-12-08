@@ -1,18 +1,26 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
   QualifiedConnectedAccountPurposeBindingsV1,
   QualifiedConnectedAccountPurposeBindingTargetV1,
+  QualifiedConnectedAccountProfileV4,
+  QualifiedConnectedAccountGroupV4,
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { CONNECTED_ACCOUNT_METADATA_LIST_MAX_LIMIT } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
+import { ConnectedAccountRequestAuthError, createConnectedAccountRequestAuthService } from '../requestAuth/ConnectedAccountRequestAuthService';
+import { createDaemonQualifiedRequestAuthCallbacks } from '../requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import {
   composeConnectedAccountSessionPurposeBindingSnapshot,
   createConnectedAccountPurposeBindingOwner,
   type ConnectedAccountPurposeBindingOwnerDependencies,
   type ConnectedAccountPurposeBindingOwner,
   type ConnectedAccountPurposeBindingStore,
+  scopeConnectedAccountPurposeBindingLease,
 } from './ConnectedAccountPurposeBindingOwner';
 
 const purpose = {
@@ -27,6 +35,65 @@ const otherService = {
   pluginId: 'happier.connected-account.other',
   localId: 'subscription',
 } as const;
+
+it('selects native credentials only for an unbound purpose and never for unavailable admitted selections', async () => {
+  const { owner, store } = createOwner();
+  const signal = new AbortController().signal;
+  const request = { purpose, serviceRefs: [service], signal };
+  expect(await owner.getBinding(request)).toBeNull();
+  expect(await owner.resolveSelection!(request)).toEqual({ credentialSource: 'machineLogin' });
+  await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'selected' } } }] }));
+  expect(await owner.resolveSelection!(request)).toMatchObject({ credentialSource: 'connectedAccount', binding: { account: { accountId: 'selected' } } });
+  await expect(owner.resolveSelection!({ ...request, serviceRefs: [otherService] })).rejects.toMatchObject({
+    code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'scope_unauthorized' },
+  });
+  const missing = createOwner({ store, resolveAvailable: () => false }).owner;
+  await expect(missing.resolveSelection!(request)).rejects.toMatchObject({
+    code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' },
+  });
+  await expect(owner.resolveSelection!({ ...request, exactPurposeBindingSubjectId: 'retired-run' })).rejects.toMatchObject({
+    code: 'plugin_connected_account_binding_unavailable',
+  });
+});
+
+it('uses an explicit finite Account selection without replacing the default, and retires it after disposal', async () => {
+  const { owner, store } = createOwner();
+  const signal = new AbortController().signal;
+  const selected = await owner.prepareOperationSelection!({ purpose, serviceRefs: [service],
+    account: { service, accountId: 'work' }, operationId: 'explicit-clone', signal });
+  expect(await selected.owner.getBinding({ purpose, serviceRefs: [service], signal })).toMatchObject({ account: { accountId: 'work' } });
+  const request = { purpose, serviceRefs: [service], signal,
+    request: { kind: 'environment' as const, keys: ['TOKEN'] } };
+  expect(await selected.owner.materialize(request)).toMatchObject({ env: { TOKEN: 'token:work' } });
+  expect(store.current()).toEqual({ v: 1, bindings: [] });
+  selected.dispose();
+  await expect(selected.owner.materialize(request)).rejects.toThrow();
+  await expect(owner.prepareOperationSelection!({ purpose, serviceRefs: [service],
+    account: { service: otherService, accountId: 'foreign' }, operationId: 'wrong-service', signal })).rejects.toThrow();
+});
+
+const testAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+  id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+  fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+}] });
+
+function accountProfiles(accountIds: readonly string[]) {
+  return accountIds.map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+    ref: { service, accountId }, authenticationModeId: 'token', status: 'connected',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    configurationReady: true, configurationRevision: null, scopes: [], displayName: `Account ${accountId}`,
+  }));
+}
+
+function accountTargetResolver(accountIds: readonly string[]) {
+  // V4 metadata transport supplies validated rows; target resolution remains real.
+  const profiles = accountProfiles(accountIds);
+  return createPurposeTargetResolver({ available: true,
+    resolveService: async ref => ref.pluginId === service.pluginId && ref.localId === service.localId
+      ? { service, authentication: testAuthentication } : null,
+    listAccounts: async () => profiles,
+  });
+}
 
 function memoryStore(): ConnectedAccountPurposeBindingStore & Readonly<{
   current(): QualifiedConnectedAccountPurposeBindingsV1;
@@ -68,6 +135,7 @@ function createOwner(input: Readonly<{
   ];
   materializeAccount?: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'];
   materializeNative?: ConnectedAccountPurposeBindingOwnerDependencies['materializeNative'];
+  subscribeInvalidations?: ConnectedAccountPurposeBindingOwnerDependencies['subscribeInvalidations'];
   credentialOwnerAccountId?: string;
 }> = {}) {
   const store = input.store ?? memoryStore();
@@ -101,6 +169,7 @@ function createOwner(input: Readonly<{
     resolveCredentialRevision: input.resolveCredentialRevision,
     materializeAccount,
     materializeNative: input.materializeNative,
+    subscribeInvalidations: input.subscribeInvalidations,
     credentialOwnerAccountId: input.credentialOwnerAccountId,
     async projectTargetAccounts() {
       throw new Error('target-scoped listing is outside this binding-lifecycle fixture');
@@ -118,7 +187,319 @@ const authorized = {
   assertGenerationCurrent: () => undefined,
 } as const;
 
+
+describe('Session request-auth register-then-serve', () => {
+    const lease = { isCurrent: () => true, requestAuth: {}, resolvePurposeBinding: () => null } as never;
+    it('serves a subject whose consumer writes no transcript without any runner channel', async () => {
+        const subject = scopeConnectedAccountPurposeBindingLease({
+            lease, subjectId: 'run:no-transcript', uses: [], registerRedaction: () => undefined,
+        });
+        await expect(subject.registerRedaction(['dummy-no-transcript-credential'])).resolves.toBeUndefined();
+    });
+
+    it("refuses a Session subject's serve when the runtime that writes its transcript is unreachable", async () => {
+        const subject = scopeConnectedAccountPurposeBindingLease({
+            lease, subjectId: 'session:unhosted', uses: [], registerRedaction: () => undefined,
+            transcriptSessionId: 'sess-without-reachable-runtime',
+        });
+        // The owner's typed refusal: the helper's closed vocabulary maps it to request_auth_unavailable,
+        // and the daemon log keeps the cause.
+        const refusal = await subject.registerRedaction(['dummy-unregistered-credential']).then(() => null, (error: unknown) => error);
+        expect(refusal).toBeInstanceOf(ConnectedAccountRequestAuthError);
+        expect(refusal).toMatchObject({ code: 'request_auth_credential_unavailable',
+            diagnostic: { causeCode: 'session_transcript_runtime_unavailable' } });
+    });
+});
+
 describe('ConnectedAccountPurposeBindingOwner', () => {
+  it('reads the recorded group and profile revisions without selecting or materializing credentials', async () => {
+    const profiles = accountProfiles(['alpha', 'beta']);
+    const beta = profiles[1];
+    if (beta?.revisionSemantics !== 'revisioned') throw new Error('Fixture profiles are revisioned');
+    profiles[1] = { ...beta, credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS',
+      configurationRevision: 'configuration-beta' };
+    const group: QualifiedConnectedAccountGroupV4 = { v: 1, ref: { service, groupId: 'observed' },
+      incarnation: 'group-row', displayName: 'Observed', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+      activeConnectedAccountId: 'beta', generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+      members: ['alpha', 'beta'].map(connectedAccountId => ({ v: 1 as const, connectedAccountId,
+        priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
+    };
+    const listAccounts = vi.fn(async () => profiles);
+    const readGroup = vi.fn(async () => group);
+    const selectTarget = vi.fn(async () => ({ kind: 'account' as const, account: profiles[0].ref }));
+    const resolveCredentialRevision = vi.fn(async () => profiles[0].credentialRevision);
+    const { owner, store, materializeAccount } = createOwner({ selectTarget, resolveCredentialRevision,
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }), listAccounts, readGroup }),
+    });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'group', service, groupId: 'observed' } }] }));
+    const observed = await owner.readBindingObservation({ ...authorized, signal: new AbortController().signal });
+    expect(observed).toMatchObject({ account: profiles[1].ref, group: { groupId: 'observed', generation: 7 },
+      credentialRevision: profiles[1].credentialRevision, configurationRevision: 'configuration-beta' });
+    expect(listAccounts).toHaveBeenCalledOnce();
+    expect(readGroup).toHaveBeenCalledOnce();
+    expect(selectTarget).not.toHaveBeenCalled();
+    expect(materializeAccount).not.toHaveBeenCalled();
+    expect(resolveCredentialRevision).not.toHaveBeenCalled();
+  });
+
+  it('returns absent for a pool with no recorded usable member in one metadata observation', async () => {
+    const profiles = accountProfiles(['alpha']);
+    const listAccounts = vi.fn(async () => profiles);
+    const readGroup = vi.fn(async (): Promise<QualifiedConnectedAccountGroupV4> => ({
+      v: 1, ref: { service, groupId: 'unselected' }, incarnation: 'group-row', displayName: 'Unselected',
+      policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, activeConnectedAccountId: null,
+      generation: 0, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: 'alpha', priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
+    }));
+    const { owner, store, materializeAccount } = createOwner({
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }), listAccounts, readGroup }),
+    });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'group', service, groupId: 'unselected' } }] }));
+    await expect(owner.readBindingObservation({ ...authorized, signal: new AbortController().signal })).resolves.toBeNull();
+    expect(listAccounts).toHaveBeenCalledOnce();
+    expect(readGroup).toHaveBeenCalledOnce();
+    expect(materializeAccount).not.toHaveBeenCalled();
+  });
+
+  it('observes the explicit binding instead of durable defaults only on demand', async () => {
+    const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const resolveCredentialRevision = vi.fn(async () => revision);
+    const { owner, store, materializeAccount } = createOwner({ resolveCredentialRevision,
+      resolveTarget: accountTargetResolver(['default', 'explicit']) });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'default' } } }] }));
+    const lease = owner.activatePurposeBindings({
+      subject: { kind: 'agent_catalog_observation', operationId: 'observe', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'explicit' } } }],
+    });
+    const input = { ...authorized, exactPurposeBindingSubjectId: lease.subjectId, signal: new AbortController().signal };
+    try {
+      const ordinary = await owner.getBinding(input);
+      expect(ordinary).toMatchObject({ account: { accountId: 'explicit' } });
+      expect(ordinary).not.toHaveProperty('credentialRevision');
+      expect(resolveCredentialRevision).not.toHaveBeenCalled();
+      await expect(owner.getBinding({ ...input, observation: true })).resolves.toMatchObject({
+        account: { accountId: 'explicit' }, credentialRevision: revision,
+      });
+      expect(resolveCredentialRevision).not.toHaveBeenCalled();
+      expect(materializeAccount).not.toHaveBeenCalled();
+    } finally { lease.dispose(); }
+  });
+
+  it.each(['selection', 'reconciliation'] as const)(
+    'reads published bindings without waiting for an in-flight %s writer', async (writerKind) => {
+      const store = memoryStore();
+      const signal = new AbortController().signal;
+      const binding = { purpose, target: { kind: 'account' as const, account: { service, accountId: 'retained' } } };
+      await store.update(() => ({ v: 1, bindings: [binding] }));
+      let releaseWrite!: () => void;
+      let markWriting!: () => void;
+      const writing = new Promise<void>(resolve => { markWriting = resolve; });
+      const writeReleased = new Promise<void>(resolve => { releaseWrite = resolve; });
+      const { owner } = createOwner({ store: {
+        ...store,
+        async update(mutate, updateSignal) {
+          markWriting();
+          await writeReleased;
+          return store.update(mutate, updateSignal);
+        },
+      }, resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS' });
+      const lease = owner.activatePurposeBindings({
+        subject: { kind: 'operation', operationId: `slow-${writerKind}`, consumer: purpose.consumer, isCurrent: () => true },
+        purposes: [purpose], bindings: [binding],
+      });
+      const retained = { ...authorized, exactPurposeBindingSubjectId: lease.subjectId, signal };
+      let published = false;
+      const writer = writerKind === 'selection'
+        ? owner.requestSelection({ ...authorized, signal, reason: 'Change default' })
+        : owner.reconcileAuthorizedPurposes({ consumerScopes: [{ consumer: purpose.consumer, authorizedPurposes: [] }],
+          signal, publish: () => { published = true; } });
+      await writing;
+      let completedReads = 0;
+      const counted = async <T>(read: Promise<T>): Promise<T> => { const result = await read; completedReads++; return result; };
+      const reads = Promise.all([
+        counted(owner.getBinding(retained)),
+        counted(owner.materialize({ ...retained, nativeService: service, request: { kind: 'environment', keys: ['TOKEN'] } })),
+        counted(owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes: [authorized], signal })),
+        counted(owner.resolveCurrentRequestAuthBinding({ subjectId: lease.subjectId, binding, signal })),
+      ]);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        // Four reads, zero mutation-tail releases: no read may depend on the writer's I/O.
+        expect(completedReads).toBe(4);
+        expect(published).toBe(false);
+      } finally {
+        releaseWrite();
+        await writer;
+        await reads;
+        lease.dispose();
+      }
+      const [summary, materialized, snapshot, requestAuth] = await reads;
+      expect(summary?.account.accountId).toBe('retained');
+      expect(materialized).toMatchObject({ kind: 'environment', env: { TOKEN: 'token:retained' } });
+      expect(snapshot.bindings).toEqual([binding]);
+      expect(requestAuth?.account.accountId).toBe('retained');
+      // A subsequent read consumes the real default change rather than a new cache.
+      const next = await owner.getBinding({ ...authorized, signal });
+      if (writerKind === 'selection') expect(next?.account.accountId).toBe('fixed');
+      else expect(next).toBeNull();
+    },
+  );
+
+  it('serializes two selection writers while the first catalog commit is in flight', async () => {
+    const store = memoryStore();
+    let releaseFirst!: () => void;
+    let markFirst!: () => void;
+    const firstStarted = new Promise<void>(resolve => { markFirst = resolve; });
+    const firstReleased = new Promise<void>(resolve => { releaseFirst = resolve; });
+    let updates = 0;
+    let selections = 0;
+    const { owner } = createOwner({
+      selectTarget: async () => ({ kind: 'account', account: { service, accountId: `selected-${++selections}` } }),
+      store: { ...store, async update(mutate, signal) {
+        if (++updates === 1) { markFirst(); await firstReleased; }
+        return store.update(mutate, signal);
+      } },
+    });
+    const input = { ...authorized, signal: new AbortController().signal, reason: 'Choose account' };
+    const first = owner.requestSelection(input);
+    await firstStarted;
+    const second = owner.requestSelection(input);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(updates).toBe(1);
+    } finally { releaseFirst(); }
+    await expect(first).resolves.toMatchObject({ account: { accountId: 'selected-1' } });
+    await expect(second).resolves.toMatchObject({ account: { accountId: 'selected-2' } });
+    expect(updates).toBe(2);
+    expect(store.current().bindings[0]?.target).toMatchObject({ account: { accountId: 'selected-2' } });
+  });
+
+  it('uses one published catalog for a Session snapshot while defaults change during target I/O', async () => {
+    const store = memoryStore();
+    const bindings = [purpose, { ...purpose, purpose: 'second-request' }].map((purpose, index) => ({
+      purpose, target: { kind: 'account' as const, account: { service, accountId: `snapshot-${index}` } },
+    }));
+    await store.update(() => ({ v: 1, bindings }));
+    let markResolving!: () => void;
+    let releaseResolution!: () => void;
+    const resolving = new Promise<void>(resolve => { markResolving = resolve; });
+    const released = new Promise<void>(resolve => { releaseResolution = resolve; });
+    let catalogReads = 0;
+    const { owner } = createOwner({
+      store: { ...store, async read(signal) { catalogReads++; return store.read(signal); } },
+      resolveTarget: async target => {
+        if (target.kind !== 'account') throw new Error('Expected account target');
+        if (target.account.accountId === 'snapshot-0') { markResolving(); await released; }
+        return { account: target.account, displayName: target.account.accountId };
+      },
+    });
+    const snapshot = owner.resolveCurrentSessionPurposeBindingSnapshot({
+      authorizedPurposes: bindings.map(binding => ({ ...authorized, purpose: binding.purpose })),
+      signal: new AbortController().signal,
+    });
+    await resolving;
+    // This persistent-store publication models another client's acknowledged defaults.
+    await store.update(() => ({ v: 1, bindings: bindings.map(binding => ({ ...binding,
+      target: { kind: 'account' as const, account: { service, accountId: 'next' } },
+    })) }));
+    releaseResolution();
+    await expect(snapshot).resolves.toMatchObject({ bindings });
+    expect(catalogReads).toBe(1);
+  });
+
+  it('materializes a finite operation’s exact account without fetching the admitted account inventory again', async () => {
+    let inventoryReads = 0;
+    let credentialReads = 0;
+    const { owner } = createOwner({
+      resolveTarget: async target => {
+        inventoryReads++;
+        if (target.kind !== 'account') throw new Error('Expected one exact account');
+        return { account: target.account, displayName: 'Exact account' };
+      },
+      materializeAccount: async ({ account }) => {
+        credentialReads++;
+        if (credentialReads === 2) throw new Error('credential revoked at acquisition');
+        return { kind: 'environment', env: { TOKEN: account.accountId } };
+      },
+    });
+    const signal = new AbortController().signal;
+    const selection = await owner.resolveBindingIntentSelection({ purpose,
+      target: { kind: 'account', account: { service, accountId: 'exact' } }, serviceRefs: [service], signal });
+    const lease = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'read-exact', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+    });
+    const request = { ...authorized, exactPurposeBindingSubjectId: lease.subjectId, signal,
+      request: { kind: 'environment' as const, keys: ['TOKEN'] } };
+    try {
+      await expect(owner.materialize(request)).resolves.toEqual({ kind: 'environment', env: { TOKEN: 'exact' } });
+      await expect(owner.materialize(request)).rejects.toThrow('credential revoked at acquisition');
+      expect({ inventoryReads, credentialReads }).toEqual({ inventoryReads: 1, credentialReads: 2 });
+    } finally { lease.dispose(); }
+  });
+
+  it('retains an admitted group selection through materialization without treating inventory invalidation as reselection', async () => {
+    let generation = 1;
+    const { owner, store, materializeAccount } = createOwner({ resolveTarget: async target => ({
+      displayName: 'Selected group', account: { service, accountId: 'alpha' },
+      ...(target.kind === 'group' ? { group: { groupId: target.groupId, generation } } : {}),
+    }) });
+    const signal = new AbortController().signal;
+    const selection = await owner.resolveBindingIntentSelection({ purpose,
+      target: { kind: 'group', service, groupId: 'fallbacks' }, serviceRefs: [service], signal });
+    const lease = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'retained-group', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+    });
+    const request = { ...authorized, exactPurposeBindingSubjectId: lease.subjectId, signal,
+      request: { kind: 'environment' as const, keys: ['TOKEN'] } };
+    store.invalidate();
+    await expect(owner.materialize(request)).resolves.toMatchObject({ kind: 'environment', env: { TOKEN: 'token:alpha' } });
+    materializeAccount.mockClear();
+    generation++;
+    await expect(owner.materialize(request)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(materializeAccount).not.toHaveBeenCalled();
+    lease.dispose();
+  });
+  it('refuses a durable Team default outside an admitted Session without erasing it or opening credentials', async () => {
+    const { owner, store, materializeAccount } = createOwner();
+    const durable: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [], teamResourceSelections: [{
+      purpose, teamId: 'compute-team', selection: { source: 'team_resource', resourceId: 'company-native', deliveryMode: 'brokered' },
+    }] };
+    await store.update(() => durable);
+    await expect(owner.getBinding({ ...authorized, signal: new AbortController().signal })).rejects.toMatchObject({
+      code: 'plugin_connected_account_team_resource_unavailable', details: { reason: 'session_required' },
+    });
+    expect(store.current()).toEqual(durable);
+    expect(materializeAccount).not.toHaveBeenCalled();
+  });
+
+  it('refuses a snapshot when a retained direct Team choice leaves the declared service scope', async () => {
+    const { owner, store } = createOwner({ resolveTarget: accountTargetResolver(['personal']) });
+    const selection = { source: 'team_resource' as const, resourceId: 'company-credential', deliveryMode: 'direct' as const,
+      disclosedMember: { service, accountId: 'shared-account' } };
+    const durable: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [], teamResourceSelections: [{
+      purpose, teamId: 'compute-team', selection,
+    }] };
+    await store.update(() => durable);
+    const signal = new AbortController().signal;
+    await expect(owner.resolveCurrentSessionPurposeBindingSnapshot({
+      authorizedPurposes: [{ purpose, serviceRefs: [otherService] }], signal,
+    })).rejects.toMatchObject({ code: 'plugin_connected_account_team_resource_unavailable',
+      details: { reason: 'scope_unauthorized' } });
+    expect(store.current()).toEqual(durable);
+    await expect(owner.resolveCurrentSessionPurposeBindingSnapshot({
+      authorizedPurposes: [{ purpose, serviceRefs: [service] }], signal,
+    })).resolves.toMatchObject({
+      bindings: [{ purpose, target: { kind: 'account', account: selection.disclosedMember } }],
+      directMaterialOrigins: [{ purpose, teamId: 'compute-team', resourceId: selection.resourceId,
+        disclosedMember: selection.disclosedMember }],
+      teamResourceSelections: [{ purpose, teamId: 'compute-team', selection }],
+    });
+  });
+
   it.each(['subject_absent', 'subject_retired', 'purpose_unauthorized', 'scope_unauthorized', 'target_unavailable', 'unselected'] as const)(
     'classifies a required native-home binding read as %s without falling back to durable defaults', async reasonCode => {
       const { owner, store } = createOwner({ resolveAvailable: () => reasonCode !== 'target_unavailable' });
@@ -139,6 +520,13 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
         await expect(owner.getBinding({ ...request, requireSelected: true })).rejects.toMatchObject({
           code: 'plugin_connected_account_binding_unavailable', details: { reasonCode },
         });
+        if (reasonCode === 'unselected') {
+          await expect(owner.resolveSelection!(request)).resolves.toEqual({ credentialSource: 'machineLogin' });
+        } else {
+          await expect(owner.resolveSelection!(request)).rejects.toMatchObject({
+            code: 'plugin_connected_account_binding_unavailable', details: { reasonCode },
+          });
+        }
         expect(store.current().bindings[0]?.target).toMatchObject({ account: { accountId: 'durable' } });
       } finally { lease.dispose(); }
     },
@@ -175,9 +563,56 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     lease.dispose();
   });
 
-  it.each(['retired', 'failed'] as const)('does not record credential use when materialization is %s', async failure => {
+  it('reads the original Session selection for associated processes without acquiring or borrowing defaults', async () => {
+    const { owner, store, materializeAccount } = createOwner();
+    const selected = { purpose, target: { kind: 'account' as const, account: { service, accountId: 'session-selected' } } };
+    const lease = owner.activateSessionPurposeBindings({ sessionId: 'original-session', purposes: [purpose], bindings: [selected] });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'later-default' } } }] }));
+    const readDefaults = vi.spyOn(store, 'read');
+    try {
+      const snapshot = owner.readSessionPurposeBindingSnapshot('original-session');
+      expect(snapshot).toEqual({ subjectId: lease.subjectId, purposes: [purpose], bindings: [selected] });
+      expect(owner.readSessionPurposeBindingSnapshot('different-session')).toBeNull();
+      expect(readDefaults).not.toHaveBeenCalled();
+      expect(materializeAccount).not.toHaveBeenCalled();
+      await expect(owner.materialize({ ...authorized, exactPurposeBindingSubjectId: snapshot!.subjectId,
+        signal: new AbortController().signal, request: { kind: 'environment', keys: ['GH_TOKEN'] } }))
+        .resolves.toMatchObject({ env: { GH_TOKEN: 'token:session-selected' } });
+      expect(materializeAccount).toHaveBeenCalledOnce();
+    } finally { lease.dispose(); }
+    expect(owner.readSessionPurposeBindingSnapshot('original-session')).toBeNull();
+    const native = owner.activateSessionPurposeBindings({ sessionId: 'native-session', purposes: [purpose], bindings: [] });
+    try {
+      expect(owner.readSessionPurposeBindingSnapshot('native-session'))
+        .toEqual({ subjectId: native.subjectId, purposes: [purpose], bindings: [] });
+      expect(readDefaults).not.toHaveBeenCalled();
+    } finally { native.dispose(); }
+  });
+
+  it.each(['operation', 'action_operation'] as const)('admits a %s across its host-declared consumers while refusing an undeclared consumer', async kind => {
+    const { owner } = createOwner();
+    const cliPurpose = { consumer: { pluginId: 'happier.scm.forge.github', localId: 'gh' }, purpose: 'github.cli' };
+    const input = { subject: { kind, operationId: 'agent-and-cli', actionId: 'acme.actions/setup', pluginVersion: '1.0.0', consumer: purpose.consumer,
+      consumers: [purpose.consumer, cliPurpose.consumer], isCurrent: () => true }, purposes: [purpose, cliPurpose],
+      bindings: [{ purpose: cliPurpose, target: { kind: 'account' as const, account: { service, accountId: 'selected' } } }] };
+    const lease = owner.activatePurposeBindings(input);
+    try {
+      await expect(owner.materialize({ purpose: cliPurpose, serviceRefs: [service], exactPurposeBindingSubjectId: lease.subjectId,
+        request: { kind: 'environment', keys: ['GH_TOKEN'] }, signal: new AbortController().signal }))
+        .resolves.toMatchObject({ kind: 'environment', env: { GH_TOKEN: 'token:selected' } });
+    } finally { lease.dispose(); }
+    expect(() => owner.activatePurposeBindings({ ...input, subject: { ...input.subject, operationId: 'undeclared-cli', consumers: [purpose.consumer] } }))
+      .toThrow('connected_account_operation_binding_consumer_mismatch');
+    expect(() => owner.activatePurposeBindings({ ...input, subject: { ...input.subject, operationId: 'ordinary-action', consumers: undefined } }))
+      .toThrow('connected_account_operation_binding_consumer_mismatch');
+    expect(() => owner.activatePurposeBindings({ ...input, subject: { ...input.subject, operationId: 'unrelated-consumer' },
+      purposes: [...input.purposes, { consumer: { pluginId: 'acme.unrelated', localId: 'tool' }, purpose: 'not-admitted' }] }))
+      .toThrow('connected_account_operation_binding_consumer_mismatch');
+  });
+
+  it.each(['retired', 'failed'] as const)('settles admitted credential use when materialization is %s', async failure => {
     let current = true;
-    const { owner } = createOwner({ materializeAccount: async () => {
+    const { owner, materializeAccount } = createOwner({ resolveTarget: accountTargetResolver(['selected']), materializeAccount: async () => {
       if (failure === 'failed') throw new Error('materializer unavailable');
       current = false;
       return { kind: 'environment', env: { TOKEN: 'private-token' } };
@@ -188,10 +623,66 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
       purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'selected' } } }],
       recordOperationCredentialUse,
     });
-    await expect(owner.materialize({ ...authorized, exactPurposeBindingSubjectId: lease.subjectId,
-      signal: new AbortController().signal, request: { kind: 'environment', keys: ['TOKEN'] } })).rejects.toThrow();
-    expect(recordOperationCredentialUse).not.toHaveBeenCalled();
+    const input = { ...authorized, exactPurposeBindingSubjectId: lease.subjectId,
+      signal: new AbortController().signal, request: { kind: 'environment' as const, keys: ['TOKEN'] } };
+    const result = owner.materialize(input);
+    if (failure === 'failed') {
+      await expect(result).rejects.toThrow('materializer unavailable');
+      expect(recordOperationCredentialUse).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toEqual({ kind: 'environment', env: { TOKEN: 'private-token' } });
+      expect(recordOperationCredentialUse).toHaveBeenCalledOnce();
+      await expect(owner.materialize(input)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      expect(materializeAccount).toHaveBeenCalledOnce();
+    }
     lease.dispose();
+  });
+
+  it.each(['completed', 'cancelled', 'missingReceipt'] as const)('settles one admitted Account acquisition without postread policy: %s', async outcome => {
+    const store = memoryStore();
+    const selected = { service, accountId: 'selected' };
+    const next = { service, accountId: 'next' };
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: selected } }] }));
+    const readBindings = vi.spyOn(store, 'read');
+    const cancellation = new AbortController();
+    const captureCredentialRevision = vi.fn();
+    const recordOperationCredentialUse = vi.fn();
+    let readsAtAcquisition = 0;
+    const { owner, materializeAccount } = createOwner({ store, credentialOwnerAccountId: 'owner',
+      resolveTarget: accountTargetResolver(['selected', 'next']),
+      materializeAccount: async ({ account, credentialRevisionBasis }) => {
+        readsAtAcquisition = readBindings.mock.calls.length;
+        await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: next } }] }));
+        if (outcome === 'cancelled') cancellation.abort();
+        if (outcome !== 'missingReceipt') credentialRevisionBasis?.captureCredentialRevision('csr_0123456789ABCDEFGHJKMNPQRS');
+        return { kind: 'environment', env: { TOKEN: account.accountId } };
+      },
+    });
+    const input = { ...authorized, expectedAccount: selected, signal: cancellation.signal,
+      request: { kind: 'environment' as const, keys: ['TOKEN'] }, recordOperationCredentialUse,
+      credentialRevisionBasis: { expectedCredentialRevision: null, captureCredentialRevision } };
+    const result = owner.materialize(input);
+    if (outcome === 'cancelled') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    else if (outcome === 'missingReceipt') await expect(result).rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
+    else await expect(result).resolves.toEqual({ kind: 'environment', env: { TOKEN: 'selected' } });
+    expect(materializeAccount).toHaveBeenCalledOnce();
+    expect(readBindings.mock.calls.length).toBe(readsAtAcquisition);
+    if (outcome === 'completed') {
+      expect(captureCredentialRevision).toHaveBeenCalledOnce();
+      expect(captureCredentialRevision).toHaveBeenCalledWith('csr_0123456789ABCDEFGHJKMNPQRS');
+      expect(recordOperationCredentialUse).toHaveBeenCalledOnce();
+      expect(recordOperationCredentialUse).toHaveBeenCalledWith(expect.objectContaining({ label: 'Account selected' }));
+      await expect(owner.materialize({ ...input, signal: new AbortController().signal }))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      expect(materializeAccount).toHaveBeenCalledOnce();
+      await expect(owner.materialize({ ...input, expectedAccount: next, signal: new AbortController().signal }))
+        .resolves.toEqual({ kind: 'environment', env: { TOKEN: 'next' } });
+      expect(materializeAccount).toHaveBeenCalledTimes(2);
+      expect(readBindings).toHaveBeenCalledTimes(3);
+    } else {
+      expect(captureCredentialRevision).not.toHaveBeenCalled();
+      expect(recordOperationCredentialUse).not.toHaveBeenCalled();
+    }
   });
 
   it('reads and updates a stored purpose catalog with retired nested fields', async () => {
@@ -229,6 +720,40 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(JSON.stringify(store.current())).not.toContain('secret');
   });
 
+  it('retires an unbound native read authority when its material changes', async () => {
+    let nativeLogin = 'synthetic-login-first';
+    const sourceChanges = new EventEmitter();
+    const { owner, store } = createOwner({
+      // Only the machine credential boundary is substituted. The real owner
+      // must not prove native authority unchanged merely from two null bindings.
+      materializeNative: async () => ({ kind: 'httpHeaders', headers: { authorization: nativeLogin } }),
+      // Machine credential-change notifications are an external system boundary.
+      subscribeInvalidations(listener) {
+        sourceChanges.on('change', listener);
+        return { dispose: () => { sourceChanges.off('change', listener); } };
+      },
+    });
+    const input = { ...authorized, nativeService: service,
+      request: { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] },
+      signal: new AbortController().signal };
+    const listener = vi.fn();
+    const subscription = owner.watch({ ...authorized, listener });
+    try {
+      await expect(owner.getBinding(input)).resolves.toBeNull();
+      await expect(owner.materialize(input)).resolves.toMatchObject({ headers: { authorization: 'synthetic-login-first' } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      nativeLogin = 'synthetic-login-second';
+      await expect(owner.materialize(input)).resolves.toMatchObject({ headers: { authorization: 'synthetic-login-second' } });
+      // An unchanged persisted binding is distinct from native source authority.
+      store.invalidate();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(listener).not.toHaveBeenCalled();
+      sourceChanges.emit('change');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ authorityChanged: true }));
+    } finally { subscription.dispose(); }
+  });
+
   it('preserves failed explicit intent through ordinary reads and repeated native materialization until explicitly cleared', async () => {
     let available = true;
     const materializeNative = vi.fn(async () => ({ kind: 'environment' as const, env: { TOKEN: 'native-secret' } }));
@@ -238,7 +763,7 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     available = false;
     const nativeInput = { ...authorized, nativeService: service, request: { kind: 'environment' as const, keys: ['TOKEN'] }, signal };
     await expect(owner.materialize(nativeInput)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
-    await expect(owner.listAccounts({ ...authorized, limit: CONNECTED_ACCOUNT_METADATA_LIST_MAX_LIMIT, signal })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    await expect(owner.listAccounts({ ...authorized, signal })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
     await expect(owner.getBinding({ ...authorized, signal })).resolves.toBeNull();
     await expect(owner.materialize({ ...authorized, request: nativeInput.request, signal })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
     await expect(owner.materialize(nativeInput)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
@@ -268,20 +793,26 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(materializeNative).not.toHaveBeenCalled();
   });
 
-  it('refuses a native result when an explicit binding appears while materialization is pending', async () => {
+  it('finishes admitted native material then observes a new explicit binding at the next acquisition', async () => {
     let finish!: () => void;
     const materializeNative = vi.fn(async () => {
       await new Promise<void>((resolve) => { finish = resolve; });
       return { kind: 'environment' as const, env: { TOKEN: 'native-secret' } };
     });
-    const { owner } = createOwner({ materializeNative });
+    const { owner, store } = createOwner({ materializeNative,
+      resolveTarget: createPurposeTargetResolver({ available: false,
+        resolveService: async () => null, listAccounts: async () => [] }),
+    });
     const signal = new AbortController().signal;
     const pending = owner.materialize({ ...authorized, nativeService: service, request: { kind: 'environment', keys: ['TOKEN'] }, signal });
-    const observed = pending.then(() => null, (error: unknown) => error);
     await vi.waitFor(() => expect(materializeNative).toHaveBeenCalledOnce());
-    await owner.requestSelection({ ...authorized, reason: 'explicit', signal });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'fixed' } } }] }));
     finish();
-    expect(await observed).toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    await expect(pending).resolves.toEqual({ kind: 'environment', env: { TOKEN: 'native-secret' } });
+    await expect(owner.materialize({ ...authorized, nativeService: service,
+      request: { kind: 'environment', keys: ['TOKEN'] }, signal }))
+      .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(materializeNative).toHaveBeenCalledOnce();
   });
 
   it('refuses native materialization outside service authority or with account revision preconditions', async () => {
@@ -463,7 +994,11 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
 
   it('witnesses the exact member selected by a logical group intent and detects canonical reselection', async () => {
     let currentGroupAccountId = 'alpha';
-    const { owner, store } = createOwner({ currentGroupAccountId: () => currentGroupAccountId });
+    let targetReadFailure: Error | null = null;
+    const { owner, store } = createOwner({ currentGroupAccountId: () => {
+      if (targetReadFailure) throw targetReadFailure;
+      return currentGroupAccountId;
+    } });
     const caller = new AbortController();
     const signal = caller.signal;
     const selection = await owner.resolveBindingIntentSelection({
@@ -486,6 +1021,10 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     caller.abort();
     await expect(selection.isCurrent()).resolves.toBe(false);
     const retainedRead = new AbortController();
+    await expect(selection.isCurrent(retainedRead.signal)).resolves.toBe(true);
+    targetReadFailure = new Error('Home unavailable');
+    await expect(selection.isCurrent(retainedRead.signal)).rejects.toBe(targetReadFailure);
+    targetReadFailure = null;
     await expect(selection.isCurrent(retainedRead.signal)).resolves.toBe(true);
     currentGroupAccountId = 'beta';
     await expect(selection.isCurrent(retainedRead.signal)).resolves.toBe(false);
@@ -613,8 +1152,8 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
       },
       signal,
     })).resolves.toEqual({
-      accessToken: `external-account-${revision}`,
-      requiredHeaders: { 'x-account': 'external-account' },
+      headers: { authorization: `Bearer external-account-${revision}`, 'x-account': 'external-account' },
+      facts: {},
     });
     expect(materializeAccount).toHaveBeenCalledWith(expect.objectContaining({
       account: externalBinding.target.account,
@@ -625,14 +1164,74 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     lease.dispose();
   });
 
-  it.each(['current', 'revision_changed', 'invalid_bearer'] as const)('records request-auth use only after final admission and bearer parsing: %s', async outcome => {
+  it.each([
+    { kind: 'account', coldInventoryReads: 6, coldGroupReads: 0, coldRevisionReads: 3, warmGroupReads: 0 },
+    { kind: 'group', coldInventoryReads: 8, coldGroupReads: 8, coldRevisionReads: 4, warmGroupReads: 2 },
+  ] as const)('reuses the cold materialization inventory for a $kind request', async ({
+    kind, coldInventoryReads, coldGroupReads, coldRevisionReads, warmGroupReads,
+  }) => {
+    const account = { service, accountId: 'selected' };
+    const groupRef = { service, groupId: 'pool' };
+    const group: QualifiedConnectedAccountGroupV4 = {
+      v: 1, ref: groupRef, incarnation: 'pool-row', displayName: 'Pool',
+      activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
+      policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
+    };
+    let revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const listAccounts = vi.fn(async () => accountProfiles([account.accountId]));
+    const readGroup = vi.fn(async () => group);
+    const readCredentialRevision = vi.fn(async () => revision);
+    const { owner } = createOwner({
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }), listAccounts, readGroup }),
+      resolveCredentialRevision: readCredentialRevision,
+      materializeAccount: async ({ credentialRevisionBasis }) => {
+        credentialRevisionBasis?.captureCredentialRevision(revision);
+        return { kind: 'httpHeaders', headers: { authorization: `Bearer fixture-${revision}` } };
+      },
+    });
+    const binding = { purpose, target: kind === 'account' ? { kind, account } : { kind, ...groupRef } };
+    const lease = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'request-auth-cost', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [binding],
+    });
+    try {
+      const materialization = { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] };
+      const subject = scopeConnectedAccountPurposeBindingLease({
+        lease, subjectId: lease.subjectId, uses: [{ purpose, materialization }], registerRedaction: () => undefined,
+      });
+      const requestAuth = createConnectedAccountRequestAuthService({
+        ...createDaemonQualifiedRequestAuthCallbacks({}),
+        refreshAfterAuthFailure: async () => ({ status: 'current_unchanged' }),
+        reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
+      });
+      const lookup = () => requestAuth.lookupRequestAuth({ subject, purpose });
+      await expect(lookup()).resolves.toMatchObject({ credentialContext: { account, credentialRevision: revision } });
+      expect([listAccounts.mock.calls.length, readGroup.mock.calls.length, readCredentialRevision.mock.calls.length])
+        .toEqual([coldInventoryReads, coldGroupReads, coldRevisionReads]);
+      listAccounts.mockClear();
+      readGroup.mockClear();
+      readCredentialRevision.mockClear();
+      await expect(lookup()).resolves.toMatchObject({ credentialContext: { account, credentialRevision: revision } });
+      expect([listAccounts.mock.calls.length, readGroup.mock.calls.length, readCredentialRevision.mock.calls.length])
+        .toEqual([2, warmGroupReads, 1]);
+      revision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+      await expect(lookup()).resolves.toMatchObject({ headers: { authorization: `Bearer fixture-${revision}` },
+        credentialContext: { account, credentialRevision: revision } });
+    } finally {
+      lease.dispose();
+    }
+  });
+
+  it.each(['current', 'revision_changed', 'invalid_headers'] as const)('records request-auth use only after final admission and header validation: %s', async outcome => {
     const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     let reads = 0;
     const { owner } = createOwner({
       resolveCredentialRevision: async () => outcome === 'revision_changed' && ++reads >= 3 ? 'csr_abcdefghijklmnopqrstuv' : revision,
       materializeAccount: async ({ credentialRevisionBasis }) => {
         credentialRevisionBasis?.captureCredentialRevision(revision);
-        return { kind: 'httpHeaders', headers: { authorization: outcome === 'invalid_bearer' ? 'invalid' : 'Bearer private-token' } };
+        return { kind: 'httpHeaders', headers: { authorization: outcome === 'invalid_headers' ? 'Bearer private-token\r\nInjected: invalid' : 'Bearer private-token' } };
       },
     });
     const recordOperationCredentialUse = vi.fn();
@@ -647,7 +1246,7 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     const pending = owner.materializeRequestAuthBearer({ subjectId: lease.subjectId, binding, resolved: resolved!,
       materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] }, signal });
     if (outcome === 'current') {
-      await expect(pending).resolves.toMatchObject({ accessToken: 'private-token' });
+      await expect(pending).resolves.toEqual({ headers: { authorization: 'Bearer private-token' }, facts: {} });
       expect(recordOperationCredentialUse.mock.calls).toEqual([[{
         v: 1, kind: 'connected_account', label: 'Account selected', owner: null, service,
         why: { kind: 'purpose_binding', purpose, target: 'account' }, currentness: { kind: 'current_at_materialization' },
@@ -804,7 +1403,7 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     replacement.dispose();
   });
 
-  it('reads one managed Provider operation only from its immutable subject and never falls back to durable selection', async () => {
+  it.each(['configuration-1', null, undefined])('reads one managed Provider operation from its immutable subject and retains configuration basis %s', async revision => {
     const store = memoryStore();
     await store.update(() => ({
       v: 1,
@@ -816,7 +1415,14 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
         },
       }],
     }));
-    const { owner, materializeAccount } = createOwner({ store });
+    let currentRevision = revision ?? null;
+    const { owner, materializeAccount } = createOwner({ store, materializeAccount: async input => {
+      // The external credential transport rejects a changed admitted configuration.
+      if (input.expectedConfigurationRevision !== undefined && input.expectedConfigurationRevision !== currentRevision) {
+        throw new Error('configuration_changed');
+      }
+      return { kind: 'environment', env: { TOKEN: `token:${input.account.accountId}` } };
+    } });
     let operationCurrent = true;
     const lease = owner.activatePurposeBindings({
       subject: {
@@ -824,6 +1430,10 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
         operationId: 'catalog-probe-1',
         pluginId: purpose.consumer.pluginId,
         providerLocalId: purpose.consumer.localId,
+        credentialConfigurations: [
+          { account: { service: otherService, accountId: 'captured-operation' }, revision: 'other-service-configuration' },
+          ...(revision === undefined ? [] : [{ account: { service, accountId: 'captured-operation' }, revision }]),
+        ],
         isCurrent: () => operationCurrent,
       },
       purposes: [purpose],
@@ -854,6 +1464,12 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(materializeAccount).toHaveBeenCalledWith(expect.objectContaining({
       account: { service, accountId: 'captured-operation' },
     }));
+
+    currentRevision = 'changed-configuration';
+    const changed = owner.materialize({ ...exact, request: { kind: 'environment', keys: ['TOKEN'] } });
+    if (revision === undefined) {
+      await expect(changed).resolves.toMatchObject({ kind: 'environment' });
+    } else await expect(changed).rejects.toThrow('configuration_changed');
 
     operationCurrent = false;
     await expect(owner.getBinding(exact)).resolves.toBeNull();
@@ -1383,8 +1999,14 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(materializeAccount).not.toHaveBeenCalled();
   });
 
-  it('refuses Account A through the canonical owner before an external opener when its group switches during materialization', async () => {
-    let currentAccountId = 'alpha';
+  it('opens the admitted group Account and observes a switched member at the next acquisition', async () => {
+    const profiles = accountProfiles(['alpha', 'beta']);
+    let group: QualifiedConnectedAccountGroupV4 = { v: 1, ref: { service, groupId: 'fallbacks' },
+      incarnation: 'group-row', displayName: 'Fallbacks', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+      activeConnectedAccountId: 'alpha', generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+      members: ['alpha', 'beta'].map((connectedAccountId, index) => ({ v: 1 as const, connectedAccountId,
+        priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
+    };
     let markMaterializationStarted!: () => void;
     const materializationStarted = new Promise<void>((resolve) => {
       markMaterializationStarted = resolve;
@@ -1393,9 +2015,12 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     const materializationReleased = new Promise<void>((resolve) => {
       releaseMaterialization = resolve;
     });
-    const { owner } = createOwner({
+    const { owner, materializeAccount } = createOwner({
       selected: { kind: 'group', service, groupId: 'fallbacks' },
-      currentGroupAccountId: () => currentAccountId,
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }),
+        listAccounts: async () => profiles, readGroup: async () => group,
+      }),
       materializeAccount: async ({ account, request }) => {
         markMaterializationStarted();
         await materializationReleased;
@@ -1413,24 +2038,31 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     const openWithCapturedBinding = async (): Promise<void> => {
       const binding = await owner.getBinding({ ...authorized, signal });
       if (!binding) throw new Error('Expected an Account A binding');
-      await owner.materialize({
+      const material = await owner.materialize({
         ...authorized,
         expectedAccount: binding.account,
         request: { kind: 'environment', keys: ['TOKEN'] },
         signal,
       });
-      externalOpen();
+      externalOpen({ account: binding.account, material });
     };
 
     const pending = openWithCapturedBinding();
     await materializationStarted;
-    currentAccountId = 'beta';
+    group = { ...group, activeConnectedAccountId: 'beta', generation: 2 };
     releaseMaterialization();
 
-    await expect(pending).rejects.toMatchObject({
-      code: 'plugin_host_access_resource_not_selected',
-    });
-    expect(externalOpen).not.toHaveBeenCalled();
+    await expect(pending).resolves.toBeUndefined();
+    expect(externalOpen).toHaveBeenCalledOnce();
+    expect(externalOpen).toHaveBeenCalledWith({ account: { service, accountId: 'alpha' },
+      material: { kind: 'environment', env: { TOKEN: 'token:alpha' } } });
+    await expect(owner.materialize({ ...authorized, expectedAccount: { service, accountId: 'alpha' },
+      request: { kind: 'environment', keys: ['TOKEN'] }, signal }))
+      .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(materializeAccount).toHaveBeenCalledOnce();
+    await expect(owner.materialize({ ...authorized, expectedAccount: { service, accountId: 'beta' },
+      request: { kind: 'environment', keys: ['TOKEN'] }, signal }))
+      .resolves.toEqual({ kind: 'environment', env: { TOKEN: 'token:beta' } });
   });
 
   it('does not treat a legacy account field as selection authority', async () => {
@@ -1449,7 +2081,7 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(materializeAccount).not.toHaveBeenCalled();
   });
 
-  it('rejects an operation-bound target retired while provider materialization is pending', async () => {
+  it('finishes admitted operation material and refuses unavailable metadata at the next acquisition', async () => {
     let retiredAvailable = true;
     let markMaterializationStarted!: () => void;
     const materializationStarted = new Promise<void>((resolve) => {
@@ -1459,12 +2091,12 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     const materializationReleased = new Promise<void>((resolve) => {
       releaseMaterialization = resolve;
     });
+    const profiles = accountProfiles(['retired']);
     const { owner, materializeAccount } = createOwner({
-      resolveTarget: async (target) => {
-        if (target.kind !== 'account') return null;
-        if (target.account.accountId === 'retired' && !retiredAvailable) return null;
-        return { displayName: target.account.accountId, account: target.account };
-      },
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }),
+        listAccounts: async () => retiredAvailable ? profiles : [],
+      }),
       materializeAccount: async ({ account, request }) => {
         markMaterializationStarted();
         await materializationReleased;
@@ -1488,78 +2120,24 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
         target: { kind: 'account', account: { service, accountId: 'retired' } },
       }],
     });
-    const pending = owner.materialize({
+    const input = {
       ...authorized,
       exactPurposeBindingSubjectId: lease.subjectId,
-      request: { kind: 'environment', keys: ['TOKEN'] },
+      request: { kind: 'environment' as const, keys: ['TOKEN'] },
       signal: new AbortController().signal,
-    });
+    };
+    const pending = owner.materialize(input);
     await materializationStarted;
     retiredAvailable = false;
     releaseMaterialization();
 
-    await expect(pending).rejects.toMatchObject({
-      code: 'plugin_host_access_resource_not_selected',
-    });
+    await expect(pending).resolves.toEqual({ kind: 'environment', env: { TOKEN: 'token:retired' } });
+    await expect(owner.materialize(input)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(materializeAccount).toHaveBeenCalledOnce();
     expect(materializeAccount).toHaveBeenCalledWith(expect.objectContaining({
       account: { service, accountId: 'retired' },
     }));
     lease.dispose();
-  });
-
-  it('rejects stale material when a group switches accounts while provider materialization is pending', async () => {
-    let currentAccountId = 'alpha';
-    let markMaterializationStarted!: () => void;
-    const materializationStarted = new Promise<void>((resolve) => {
-      markMaterializationStarted = resolve;
-    });
-    let releaseMaterialization!: () => void;
-    const materializationReleased = new Promise<void>((resolve) => {
-      releaseMaterialization = resolve;
-    });
-    const { owner, materializeAccount } = createOwner({
-      selected: {
-        kind: 'group',
-        service,
-        groupId: 'fallbacks',
-      },
-      currentGroupAccountId: () => currentAccountId,
-      materializeAccount: async ({ account, request }) => {
-        markMaterializationStarted();
-        await materializationReleased;
-        if (request.kind !== 'environment') {
-          throw new Error('test only supports environment');
-        }
-        return {
-          kind: 'environment',
-          env: Object.fromEntries(
-            request.keys.map((key) => [key, `token:${account.accountId}`]),
-          ),
-        };
-      },
-    });
-    const signal = new AbortController().signal;
-    await owner.requestSelection({
-      ...authorized,
-      reason: 'Choose fallback group',
-      signal,
-    });
-
-    const pending = owner.materialize({
-      ...authorized,
-      request: { kind: 'environment', keys: ['TOKEN'] },
-      signal,
-    });
-    await materializationStarted;
-    currentAccountId = 'beta';
-    releaseMaterialization();
-
-    await expect(pending).rejects.toMatchObject({
-      code: 'plugin_host_access_resource_not_selected',
-    });
-    expect(materializeAccount).toHaveBeenCalledWith(expect.objectContaining({
-      account: { service, accountId: 'alpha' },
-    }));
   });
 
   it('fails materialization closed when unbound and watches only changes to its own purpose', async () => {
@@ -1588,6 +2166,77 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     subscription.dispose();
     store.invalidate();
     expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes selected credential authority from profile presentation and unrelated profiles', async () => {
+    const store = memoryStore();
+    let selected: QualifiedConnectedAccountProfileV4 = {
+      ref: { service, accountId: 'fixed' }, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: 'configuration-one',
+      authenticationModeId: 'token', configurationReady: true, status: 'connected', scopes: ['read'],
+      displayName: 'Personal',
+    };
+    let peer: QualifiedConnectedAccountProfileV4 = { ...selected, ref: { service, accountId: 'peer' } };
+    const { owner } = createOwner({ store, resolveTarget: async () => ({
+      account: selected.ref, displayName: selected.displayName ?? 'Selected',
+      observation: { authentication: testAuthentication, profiles: [selected, peer] },
+    }) });
+    await owner.requestSelection({ ...authorized, reason: 'Select account', signal: new AbortController().signal });
+    const listener = vi.fn();
+    const subscription = owner.watch({ ...authorized, listener });
+    const invalidate = async () => {
+      listener.mockClear();
+      store.invalidate();
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    try {
+      await invalidate();
+      expect(listener).not.toHaveBeenCalled();
+      selected = { ...selected, displayName: 'Renamed', lastUsedAt: 123,
+        providerIdentity: { email: 'new-label@example.test' } };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ account: selected.ref, authorityChanged: false });
+      peer = { ...peer, credentialRevision: 'csr_bcdefghijklmnopqrstuvw' };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: false });
+      peer = { ...peer, revisionSemantics: 'legacy_unfenced', credentialRevision: null };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: false });
+      selected = { ...selected, credentialRevision: 'csr_bcdefghijklmnopqrstuvw' };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+      selected = { ...selected, configurationRevision: 'configuration-two' };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+      selected = { ...selected, scopes: ['read', 'write'], configurationRevision: 'configuration-three' };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+      selected = { ...selected, revisionSemantics: 'legacy_unfenced', credentialRevision: null };
+      await invalidate();
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+    } finally { subscription.dispose(); }
+  });
+
+  it('fails watch authority closed when selected credentials are unversioned or resolution fails', async () => {
+    const store = memoryStore();
+    let available = true;
+    const { owner } = createOwner({ store, resolveTarget: async () => {
+      if (!available) throw new Error('source unavailable');
+      return { account: { service, accountId: 'fixed' }, displayName: 'Selected' };
+    } });
+    await owner.requestSelection({ ...authorized, reason: 'Select account', signal: new AbortController().signal });
+    const listener = vi.fn();
+    const subscription = owner.watch({ ...authorized, listener });
+    try {
+      store.invalidate();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+      available = false;
+      listener.mockClear();
+      store.invalidate();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(listener.mock.calls.at(-1)?.[0]).toMatchObject({ authorityChanged: true });
+    } finally { subscription.dispose(); }
   });
 
   it('retains a persisted selection when its account is unavailable', async () => {

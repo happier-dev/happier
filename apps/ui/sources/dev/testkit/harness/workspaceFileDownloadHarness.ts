@@ -2,6 +2,7 @@ import type { NativeIrohModule } from '@happier-dev/iroh-native';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { FilesystemDownloadInputSchema, FilesystemUploadInputSchema, FilesystemUploadOutputSchema, type FilesystemUploadInput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -12,9 +13,12 @@ import { vi } from 'vitest';
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
+import { createDesktopSecureStorageBoundary } from '../mocks/desktopSecureStorage';
+import { createDesktopHostInternals } from './desktopHttpHost';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from './serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { createExternalActionAccountHttpBoundary } from './externalActionAccountHttpBoundary';
+import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 
 type WorkspaceStatFileResponse = Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime').callDaemonWorkspaceStatFileRpc>>;
 
@@ -52,14 +56,46 @@ function configureWorkspaceDownloadSocketBoundary() {
 }
 
 export async function createWorkspaceFileDownloadHarness(options: Readonly<{
+    host?: 'desktop';
     name?: string;
     bytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
+    downloadChunkSizeBytes?: number;
     downloadEndpointPorts?: readonly number[];
     preparedHttpResponse?: (request: Readonly<{ path: string; signal?: AbortSignal | null }>, response: Response) => Response | Promise<Response>;
     composerInspection?: Readonly<{ id: string; sizeBytes?: number }>;
     onCompleted?: () => void;
+    /** Provider Action schemas at the genuine daemon transport boundary. */
+    downloadActionInputSchema?: object;
 }> = {}) {
+    const nativeTunnelStarts: unknown[] = [];
+    const nativeTunnelStops: string[] = [];
+    const endpointId = 'b'.repeat(64);
+    const localPort = 48126;
+    function startTunnel(request: unknown) {
+        nativeTunnelStarts.push(request);
+        return { leaseId: `workspace-download-lease-${nativeTunnelStarts.length}`, localPort };
+    }
+
+    if (options.host === 'desktop') {
+        const secureStorage = createDesktopSecureStorageBoundary();
+        const desktop = createDesktopHostInternals(({ command, args }) => {
+            switch (command) {
+                case 'iroh_get_availability': return { available: true };
+                case 'iroh_get_application_endpoint': return { endpointId };
+                case 'iroh_start_machine_tunnel': return startTunnel(args.request);
+                case 'iroh_stop_machine_tunnel': {
+                    if (typeof args.leaseId !== 'string') throw new TypeError('Missing desktop tunnel lease id');
+                    nativeTunnelStops.push(args.leaseId);
+                    return null;
+                }
+                default:
+                    if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
+                    throw new Error(`Unexpected desktop IPC: ${command}`);
+            }
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
+    }
     configureWorkspaceDownloadSocketBoundary();
     const { createHomeGovernanceHarness } = await import('./homeGovernanceHarness');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -75,6 +111,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const homes = createHomeGovernanceHarness();
     const serverId = await homes.addHome({ name: 'Workspace download', serverUrl: 'https://workspace-download.example.test',
         serverIdentityId: 'srv_workspace_download', accountId, currentAccount: true });
+    // Transfer and media Actions share the Account's index from their first admission (72aafe1653c).
+    homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
     const scope = { serverId, machineId: 'workspace-download-machine', rootPath: '/repo' };
     const features = createRootLayoutFeaturesResponse();
     for (const id of ['machines.transfer', 'machines.transfer.directPeer', 'machines.peerMediation'] as const) {
@@ -110,8 +148,6 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] } });
     const requests: { method: string; url: string; signal: AbortSignal | null | undefined }[] = [];
     const rpcRequests: { machineId: string; method: string; payload: unknown }[] = [];
-    const nativeTunnelStarts: unknown[] = [];
-    const nativeTunnelStops: string[] = [];
     let statResponse: WorkspaceStatFileResponse = { success: true, exists: true, kind: 'file', sizeBytes: bytes.byteLength, modifiedMs: 1 };
     let transferCount = 0;
     let failChunk = false;
@@ -191,10 +227,12 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 return json({ success: true });
             } finally { deferred?.settle(); }
         }
-        const match = /^\/machine-transfers\/direct\/([^/]+)\/(open|chunks\/0|complete)$/.exec(path);
+        const match = /^\/machine-transfers\/direct\/([^/]+)\/(open|chunks\/(0|[1-9]\d*)|complete)$/.exec(path);
         if (!match || !publications.has(match[1]!)) throw new Error(`Unexpected prepared transfer path: ${path}`);
         const transferId = publications.get(match[1]!)!;
-        if (match[2] === 'open') return json({ transferId, manifestHash, totalChunks: 1, sizeBytes: advertisedSizeBytes });
+        const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, bytes.byteLength);
+        const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+        if (match[2] === 'open') return json({ transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes });
         if (match[2] === 'complete') {
             if (!body || typeof body !== 'object' || !('success' in body) || body.success !== false) options.onCompleted?.();
             return json({ success: true });
@@ -204,8 +242,11 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         if (deferred) { deferred.enter(); await deferred.wait; }
         try {
             if (failChunk) { failChunk = false; return json({ error: 'read_failed' }, 500); }
-            const envelope = await createEncryptedTransferChunkEnvelope({ transferId, sequence: 0, payload: bytes, recipientPublicKeyBase64 });
-            return json({ transferId, kind: 'chunk', sequence: 0, ...envelope });
+            const sequence = Number(match[3]);
+            if (sequence >= totalChunks) throw new Error(`Unexpected prepared transfer chunk: ${path}`);
+            const payload = bytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
+            const envelope = await createEncryptedTransferChunkEnvelope({ transferId, sequence, payload, recipientPublicKeyBase64 });
+            return json({ transferId, kind: 'chunk', sequence, ...envelope });
         } finally { deferred?.settle(); }
     }
     // Fault injection stays at the actual HTTP response boundary, after the
@@ -216,14 +257,14 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     }
     const native: NativeIrohModule = {
         getAvailability: () => ({ available: true }),
-        createEndpoint: async () => ({ endpointHandle: 'workspace-download-endpoint', endpointId: 'b'.repeat(64), relayPolicy: 'automatic', relayMode: 'custom', capProfile: 'machineBulk', relayUrls: [] }),
+        createEndpoint: async () => ({ endpointHandle: 'workspace-download-endpoint', endpointId, relayPolicy: 'automatic', relayMode: 'custom', capProfile: 'machineBulk', relayUrls: [] }),
         shutdownEndpoint: async () => {},
         ensureHomeTunnel: async () => { throw new Error('Unexpected Home tunnel'); },
         releaseHomeTunnel: async () => {},
         getTunnelStatus: async () => null,
         startMachineTunnel: async (input) => {
-            nativeTunnelStarts.push(input);
-            return { machineTunnelId: `workspace-download-lease-${nativeTunnelStarts.length}`, endpointHandle: input.endpointHandle, localPort: 48126, connectionActive: true, remoteEndpointId: input.endpointId, observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null };
+            const { leaseId, localPort } = startTunnel(input);
+            return { machineTunnelId: leaseId, endpointHandle: input.endpointHandle, localPort, connectionActive: true, remoteEndpointId: input.endpointId, observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null };
         },
         stopMachineTunnel: async (id) => { nativeTunnelStops.push(id); },
     };
@@ -232,6 +273,9 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         async machineRPC(machineId, method, payload, rpcOptions) {
             rpcOptions?.onIssued?.();
             rpcRequests.push({ machineId, method, payload });
+            if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ && options.downloadActionInputSchema) {
+                return { ok: true, inputSchema: options.downloadActionInputSchema };
+            }
             if (method === RPC_METHODS.STAT_FILE) return statResponse;
             if (method === 'daemon.filesystem.upload') {
                 const envelope = TargetedActionRpcRequestV1Schema.parse(payload);
@@ -305,7 +349,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     homes.answer(serverId, '/v1/machines', { body: [admittedMachineRow] });
     homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [admittedMachineRow] });
     installed.current = owner;
-    setRuntimeFetch(async (input, init) => {
+    const request: RuntimeFetch = async (input, init) => {
         const url = new URL(String(input));
         requests.push({ method: (init?.method ?? 'GET').toUpperCase(), url: url.toString(), signal: init?.signal });
         if (url.pathname.startsWith('/v1/actions/')) {
@@ -329,9 +373,16 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         }
         return await respondPrepared(url.pathname, new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '',
             typeof init?.body === 'string' && init.body.length > 0 ? JSON.parse(init.body) : undefined, init?.signal);
-    });
+    };
+    setRuntimeFetch(request);
     return {
-        scope, composerHandle, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
+        scope, composerHandle, request, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
+        /** Models the provider's accepted publication after real client Action admission. */
+        prepareDownloadReceipt(destinationId: string) {
+            return { success: true as const, status: 'accepted' as const, operationId: 'provider-download', destinationId,
+                prepared: preparePublication() };
+        },
+        switchAccount: async () => { await homes.switchAccount(serverId, 'replacement-download-account', { currentAccount: true }); },
         setStatResponse(response: WorkspaceStatFileResponse) { statResponse = response; },
         failNextChunk() { failChunk = true; },
         failNextUploadFinalize() {

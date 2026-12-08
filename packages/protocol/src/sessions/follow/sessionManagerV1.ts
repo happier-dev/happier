@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionFollowSourceKeyPreparationResultV1Schema, type SessionFollowSourceKeyPreparationResultV1 } from './sessionFollowSourceKeyPreparationV1.js';
@@ -91,3 +91,25 @@ export function readSessionManagerSessionIdV1(session: Readonly<{ manager?: Read
   return session?.manager?.sessionId ?? null;
 }
 
+
+export const SESSION_MANAGER_NOTICE_HTTP_PATH_V1 = '/v1/sessions/manager-notices';
+
+export function sessionManagerNoticeAcknowledgementPathV1(sessionId: string): string {
+  return `/v1/sessions/${encodeURIComponent(sessionId)}/manager-notices/ack`;
+}
+
+export const SessionManagerNoticeAcknowledgementV1Schema = lazyZodSchema(() => z.strictObject({
+  revision: z.number().check(z.int(), z.minimum(1)),
+}));
+
+export const SessionManagerPendingNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: SessionIdV1Schema,
+  revision: SessionManagerNoticeAcknowledgementV1Schema.shape.revision,
+  state: z.literal('pending'),
+}));
+export type SessionManagerPendingNoticeV1 = z.infer<typeof SessionManagerPendingNoticeV1Schema>;
+
+export const SessionManagerPendingNoticesPageV1Schema = lazyZodSchema(() => z.strictObject({
+  notices: z.array(SessionManagerPendingNoticeV1Schema),
+  nextCursor: z.nullable(SessionIdV1Schema),
+}));

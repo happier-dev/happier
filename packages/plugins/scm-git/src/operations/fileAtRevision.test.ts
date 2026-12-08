@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ScmFileAtRevisionRequest } from '@happier-dev/plugin-sdk/scm';
+import { ScmDiffFileRequestSchema, ScmFileAtRevisionRequestSchema } from '@happier-dev/protocol/scm';
 import { resolveBackendCommandMaxOutputBytes } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { createGitScmBackendRuntimeRegistration } from '../backend.js';
@@ -35,6 +36,27 @@ describe('Git file-at-revision bytes through backend registration and the real p
     });
     afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
+    it.each(['included', 'both', 'pending'] as const)('preserves both sides of a renamed file in the %s layer', async (area) => {
+        const before = Array.from({ length: 30 }, (_, i) => `Fixture line ${i + 1}\n`).join('');
+        await writeFile(join(root, 'a.txt'), before);
+        git(root, ['add', 'a.txt']);
+        git(root, ['commit', '--quiet', '-m', 'before rename']);
+        git(root, ['mv', 'a.txt', 'renamed.txt']);
+        await writeFile(join(root, 'renamed.txt'), before.replace('Fixture line 11\n', 'Fixture edited rename line\n'));
+        if (area !== 'pending') git(root, ['add', 'renamed.txt']);
+        const handler = createGitScmBackendRuntimeRegistration().handlers.read?.diffFile;
+        if (!handler) throw new Error('Missing registered file diff reader');
+        const request = ScmDiffFileRequestSchema.parse({ path: 'renamed.txt', previousPath: 'a.txt', area });
+        const result = await runWithRealGitScmRuntime(() => handler({ context: { cwd: root, projectKey: root,
+            detection: { isRepo: true, rootPath: root, mode: '.git' } }, request }));
+        expect(result.success).toBe(true);
+        const beforePath = area === 'pending' ? 'renamed.txt' : 'a.txt';
+        expect(result.diff).toContain(`--- a/${beforePath}\n+++ b/renamed.txt`);
+        expect(result.diff).toContain('-Fixture line 11\n+Fixture edited rename line');
+        expect(result.diff).not.toContain('+Fixture line 1\n');
+        expect(await read({ path: beforePath, selector: { side: 'before', area } })).toEqual(expected(Buffer.from(before)));
+    });
+
     it('distinguishes HEAD, index and working-tree bytes, preserving binary bytes and full SHA256', async () => {
         const path = 'photo.bin';
         const committed = Buffer.from([0, 255, 128, 13, 10, 1]);
@@ -51,6 +73,37 @@ describe('Git file-at-revision bytes through backend registration and the real p
             expect(await read({ path, selector: { side: 'before', area } })).toEqual(expected(committed));
         }
         expect(await read({ path, selector: { blobId } })).toEqual(expected(committed));
+    });
+
+    it('reads a pinned commit after HEAD advances and ignores replacement refs', async () => {
+        await writeFile(join(root, 'file.bin'), 'first');
+        git(root, ['add', 'file.bin']);
+        git(root, ['commit', '--quiet', '-m', 'first']);
+        const commit = git(root, ['rev-parse', 'HEAD']);
+        await writeFile(join(root, 'file.bin'), 'second');
+        git(root, ['add', 'file.bin']);
+        git(root, ['commit', '--quiet', '-m', 'second']);
+        git(root, ['replace', commit, git(root, ['rev-parse', 'HEAD'])]);
+        await writeFile(join(root, 'file.bin'), 'working tree');
+        const request = ScmFileAtRevisionRequestSchema.parse({ path: 'file.bin', selector: { commit } });
+        expect(await read(request)).toEqual(expected(Buffer.from('first')));
+    });
+
+    it('keeps HEAD replacement selection separate from a pinned immutable blob read', async () => {
+        const original = Buffer.from('original A');
+        const current = Buffer.from('current B');
+        await writeFile(join(root, 'file.bin'), original);
+        git(root, ['add', 'file.bin']);
+        git(root, ['commit', '--quiet', '-m', 'A']);
+        const firstCommit = git(root, ['rev-parse', 'HEAD']);
+        await writeFile(join(root, 'file.bin'), current);
+        git(root, ['add', 'file.bin']);
+        git(root, ['commit', '--quiet', '-m', 'B']);
+        const currentCommit = git(root, ['rev-parse', 'HEAD']);
+        const currentBlob = git(root, ['rev-parse', 'HEAD:file.bin']);
+        git(root, ['replace', currentCommit, firstCommit]);
+        expect(await read({ path: 'file.bin', selector: { side: 'before', area: 'included' } })).toEqual(expected(original));
+        expect(await read({ path: 'file.bin', selector: { blobId: currentBlob } })).toEqual(expected(current));
     });
 
     it('uses literal repository-root paths, including magic, whitespace and leading dashes', async () => {
@@ -90,7 +143,7 @@ describe('Git file-at-revision bytes through backend registration and the real p
     });
 
     it('honors only the caller admission budget and reads objects beyond the ordinary SCM command cap', async () => {
-        const bytes = Buffer.alloc(resolveBackendCommandMaxOutputBytes() + 17, 255);
+        const bytes = Buffer.alloc(resolveBackendCommandMaxOutputBytes({ defaultMaxOutputBytes: 4 * 1024 * 1024 }) + 17, 255);
         await writeFile(join(root, 'large.bin'), bytes);
         git(root, ['add', 'large.bin']);
         const selector = { side: 'before', area: 'pending' } as const;

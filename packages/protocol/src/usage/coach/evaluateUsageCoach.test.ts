@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import { applyUsageCoachPreferences, evaluateUsageCoach } from './evaluateUsageCoach.js';
 import { USAGE_COACH_DETECTOR_IDS, UsageCoachEvaluationSchema, type UsageCoachEvaluationInput,
     type UsageCoachDetectorId } from './coachFinding.js';
@@ -7,11 +9,11 @@ import type { UsageMcpBindingUsage } from './usageMcpBindingUsage.js';
 import { getUsageQueryKey, normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { UsageCoachRemedySchema } from './coachRemedy.js';
 import { SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
+import { UsageAnalyticsQueryResponseSchema, UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
 
 const base: UsageCoachEvaluationInput = { queryKey: 'q', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' };
 const result = (input: Partial<UsageCoachEvaluationInput>, id: UsageCoachDetectorId) =>
-    evaluateUsageCoach({ ...base, ...input }).evaluations.find(row => row.detectorId === id)!;
+    evaluateUsageCoach({ ...base, ...input }, bundledUsageModelPriceCatalog).evaluations.find(row => row.detectorId === id)!;
 const component: UsagePromptComposition['components'][number] = { sourceId: '1'.repeat(64), kind: 'instructions',
     digest: 'a'.repeat(64), location: 'system', byteLength: 20, tokenCount: null, tokenizerId: null, cacheClass: 'unknown', overlap: 'none' };
 const composition: UsagePromptComposition = { v: 1, evidenceId: 'prompt', sessionId: 's', turnId: 't', inputId: 'i',
@@ -19,13 +21,46 @@ const composition: UsagePromptComposition = { v: 1, evidenceId: 'prompt', sessio
     components: [component], nativePrefix: null, contextWindowTokens: null };
 
 describe('evidence-bound usage coach', () => {
+    it('sends one canonical SHA-256 input per finding to the native digest and preserves its full key and state', async () => {
+        const duplicate = { ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] };
+        const input = { ...base, composition: [duplicate, { ...duplicate, evidenceId: 'earlier', observedAtMs: 8 }],
+            admittedRemedies: [{ detectorId: 'duplicated_instructions', evidenceIds: ['earlier', duplicate.evidenceId],
+                remedy: { kind: 'setting', anchor: 'instructions', value: true } }],
+        } satisfies UsageCoachEvaluationInput;
+        const portable = evaluateUsageCoach(input, bundledUsageModelPriceCatalog);
+        expect(portable.findings).toHaveLength(1);
+        const suppression = { suppressions: [{ kind: 'snoozed' as const, untilMs: 2_000, evidenceKey: portable.findings[0]!.evidenceKey }] };
+        const calls: Uint8Array[] = [];
+        const nativeSha256 = async (bytes: Uint8Array) => {
+            calls.push(bytes);
+            return createHash('sha256').update(bytes).digest();
+        };
+        const evaluateNative = (evidence: typeof input.composition, previousEvaluation?: typeof portable) => evaluateUsageCoach(
+            { ...input, composition: evidence, previousEvaluation }, bundledUsageModelPriceCatalog, undefined, nativeSha256);
+        const native = await evaluateNative([...input.composition].reverse());
+        expect(calls).toHaveLength(1);
+        expect(native).toEqual(portable);
+        expect(native.findings[0]?.action?.evidenceKey).toBe(portable.findings[0]?.evidenceKey);
+        expect(applyUsageCoachPreferences(native, suppression, 1_000).findings[0]?.state.snoozedUntilMs).toBe(2_000);
+
+        const progressed = await evaluateUsageCoach({ ...input, asOfMs: (input.asOfMs ?? 0) + 1,
+            previousEvaluation: native }, bundledUsageModelPriceCatalog, undefined, nativeSha256);
+        expect(progressed.asOfMs).toBe((input.asOfMs ?? 0) + 1);
+        expect(progressed.findings[0]?.evidenceKey).toBe(native.findings[0]?.evidenceKey);
+        expect(calls, 'progress with the same bound facts must reuse its admitted digest').toHaveLength(1);
+
+        const changed = await evaluateNative([{ ...duplicate, evidenceId: 'replacement' }, input.composition[1]!], progressed);
+        expect(calls).toHaveLength(2);
+        expect(changed.findings[0]?.action).toBeNull();
+        expect(applyUsageCoachPreferences(changed, suppression, 1_000).findings[0]?.state.snoozedUntilMs).toBeNull();
+    });
     it('does not inspect disabled check evidence, including model Off', () => {
         const detail = { coverage: 'partial' as const, get modelRequests(): never { throw new Error('Disabled model was evaluated'); } };
-        expect(result({ detail, preferences: { v: 1, suppressions: [], disabledChecks: [], modelSuggestion: 'off' } }, 'model_misfit').status).toBe('disabled');
-        expect(result({ detail, preferences: { v: 1, suppressions: [], disabledChecks: ['model_misfit'], modelSuggestion: 'suggest_with_estimates' } }, 'model_misfit').status).toBe('disabled');
+        expect(result({ detail, preferences: { v: 1, disabledChecks: [], modelSuggestion: 'off' } }, 'model_misfit').status).toBe('disabled');
+        expect(result({ detail, preferences: { v: 1, disabledChecks: ['model_misfit'], modelSuggestion: 'suggest_with_estimates' } }, 'model_misfit').status).toBe('disabled');
         expect(result({ detail, preferences: null }, 'model_misfit').status).toBe('insufficient_evidence');
         const disabled = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [{ ...component, byteLength: -1 }] }],
-            preferences: { v: 1, suppressions: [], disabledChecks: [...USAGE_COACH_DETECTOR_IDS], modelSuggestion: 'suggest_with_estimates' } });
+            preferences: { v: 1, disabledChecks: [...USAGE_COACH_DETECTOR_IDS], modelSuggestion: 'suggest_with_estimates' } }, bundledUsageModelPriceCatalog);
         expect(disabled.evaluations.every(row => row.status === 'disabled')).toBe(true);
         expect(disabled.findings).toEqual([]);
         expect(UsageCoachEvaluationSchema.safeParse(disabled).success).toBe(true);
@@ -55,6 +90,7 @@ describe('evidence-bound usage coach', () => {
             detail: { coverage: 'partial', modelRequests } }, 'model_misfit');
         expect(read()).toMatchObject({ status: 'finding', finding: {
             summaryCode: 'comparable_completed_request_cost_difference', coverage: 'partial',
+            classification: 'cost_linked', severity: 'warning',
             evidence: expect.arrayContaining([{ kind: 'accounting', id: 'high', observedAtMs: 90 },
                 { kind: 'model_comparison', id: 'light-request', observedAtMs: 200 }]),
             modelComparison: { basis: 'matched_completed_host_request_v1', sessionId: 's', modelId: 'heavy',
@@ -66,12 +102,15 @@ describe('evidence-bound usage coach', () => {
             { ...accounting.contributions![1]!, modelId: 'unknown' }] }).status).toBe('insufficient_evidence');
         expect(read(requests, { ...accounting, contributions: [accounting.contributions![0]!,
             { ...accounting.contributions![1]!, cost: { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' } }] }).status).toBe('insufficient_evidence');
+        expect(read(requests, { ...accounting, contributions: accounting.contributions!.map(row => ({
+            ...row, cost: { ...row.cost, costSource: 'provider_reported_api_equivalent' },
+        })) })).toMatchObject({ status: 'finding', finding: { classification: 'informational', severity: 'info' } });
         const partial = { ...accounting, coverage: { ...accounting.coverage!, status: 'partial' as const },
             contributions: accounting.contributions!.map(row => ({ ...row, providerConnectionId: undefined, providerAttribution: undefined })) };
         expect(read(requests, partial)).toMatchObject({ status: 'finding', finding: { coverage: 'partial',
             modelComparison: { costCoverage: 'partial', providerAttribution: 'unknown', modelCost: 4, candidateCost: 1 } } });
         expect(result({ accounting: partial, detail: { coverage: 'partial', modelRequests: requests },
-            preferences: { v: 1, suppressions: [], disabledChecks: [], modelSuggestion: 'complete_only' } }, 'model_misfit').status).toBe('insufficient_evidence');
+            preferences: { v: 1, disabledChecks: [], modelSuggestion: 'complete_only' } }, 'model_misfit').status).toBe('insufficient_evidence');
         const account = { service: { pluginId: 'example.auth', localId: 'native' }, accountId: 'request-account' };
         const attributed = { ...accounting, contributions: accounting.contributions!.map(row => ({ ...row,
             providerSource: 'native' as const, connectedAccount: account })) };
@@ -80,6 +119,28 @@ describe('evidence-bound usage coach', () => {
             modelResponseSource: { kind: 'native', connectedAccount: account },
             candidateResponseSource: { kind: 'native', connectedAccount: account }, providerConnectionId: null,
         } } });
+        const richHistory = attributed.contributions.flatMap(row => Array.from({ length: 64 }, (_, index) => ({
+            ...row, id: `${row.id}-${index}`, cost: { ...row.cost, reportedUsd: row.cost.reportedUsd! / 64 },
+        })));
+        const admitSource = vi.spyOn(UsageRequestAttributionSchema.shape.source, 'safeParse');
+        try {
+            const rich = read(requests, { ...attributed, contributions: richHistory });
+            expect(rich).toMatchObject({ status: 'finding', finding: { modelComparison: {
+                modelResponseSource: { kind: 'native', connectedAccount: account },
+                candidateResponseSource: { kind: 'native', connectedAccount: account }, modelCost: 4, candidateCost: 1,
+            } } });
+            expect.soft(admitSource).toHaveBeenCalledTimes(2);
+            admitSource.mockClear();
+            const mixed = read(requests, { ...attributed, contributions: richHistory.map((row, index) =>
+                index === 1 ? { ...row, providerSource: 'unknown' } : row) });
+            expect(mixed).toMatchObject({ status: 'finding', finding: { modelComparison: {
+                providerAttribution: 'unknown', candidateResponseSource: { kind: 'native', connectedAccount: account },
+            } } });
+            expect(mixed.status === 'finding' && mixed.finding.modelComparison?.modelResponseSource).toBeUndefined();
+            expect(admitSource).toHaveBeenCalledTimes(2);
+        } finally {
+            admitSource.mockRestore();
+        }
         const switched = read(requests, { ...attributed, contributions: attributed.contributions.map(row => ({ ...row,
             connectedAccount: { ...account, accountId: 'switched-request-account' } })) });
         expect(observed.status === 'finding' && switched.status === 'finding'
@@ -99,7 +160,7 @@ describe('evidence-bound usage coach', () => {
         const large = result({ accounting: { ...accounting, contributions: history },
             detail: { coverage: 'partial', modelRequests: [...requests, ...Array.from({ length: 128 }, (_, index) => ({
                 ...requests[0]!, evidenceId: `unmatched-${index}`, turnId: `unmatched-${index}`,
-            }))] }, preferences: { v: 1, suppressions: [],
+            }))] }, preferences: { v: 1,
                 disabledChecks: USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'model_misfit'), modelSuggestion: 'suggest_with_estimates' },
         }, 'model_misfit');
         expect(large).toEqual(original);
@@ -148,7 +209,7 @@ describe('evidence-bound usage coach', () => {
             title: 'Unrelated birth configuration' } }).success).toBe(false);
     });
     it('names all eleven capabilities and keeps missing detail insufficient rather than zero', () => {
-        const evaluation = UsageCoachEvaluationSchema.parse(evaluateUsageCoach(base));
+        const evaluation = UsageCoachEvaluationSchema.parse(evaluateUsageCoach(base, bundledUsageModelPriceCatalog));
         expect(evaluation.evaluations.map(row => row.detectorId)).toEqual([...USAGE_COACH_DETECTOR_IDS]);
         expect(evaluation.evaluations.every(row => row.status === 'insufficient_evidence' && row.requiredEvidence.length > 0)).toBe(true);
         expect(evaluation.findings).toEqual([]);
@@ -164,6 +225,22 @@ describe('evidence-bound usage coach', () => {
             reason: 'redundant' }] } }, 'repeated_file_reads');
         expect(found).toMatchObject({ status: 'finding', finding: { summaryCode: 'redundant_unchanged_read_observed',
             measurements: [{ metric: 'unchanged_reads', value: 1, unit: 'count' }] } });
+    });
+    it('visits compaction facts once per evidence set when matching redundant reads', () => {
+        const turns = 128;
+        let comparisons = 0;
+        const compactions = Array.from({ length: turns }, (_, index) => ({
+            evidenceId: `compact-${index}`, sessionId: 'session', observedAtMs: 15,
+            get turnId() { comparisons++; return `other-turn-${index}`; },
+        }));
+        const fileReads = Array.from({ length: turns }, (_, index) => {
+            const before = { evidenceId: `read-${index}`, observedAtMs: 10, turnId: `turn-${index}`,
+                fileKey: 'file', selectionKey: 'all', versionDigest: 'same', reason: 'redundant' as const };
+            return [before, { ...before, evidenceId: `reread-${index}`, observedAtMs: 20 }];
+        }).flat();
+        const detector = result({ detail: { coverage: 'complete', compactions, fileReads } }, 'repeated_file_reads');
+        expect(detector).toMatchObject({ status: 'finding', finding: { measurements: [{ value: turns }] } });
+        expect(comparisons).toBeLessThanOrEqual(turns * 2);
     });
     it('reports witnessed compaction thrash without fabricating savings and deduplicates facts', () => {
         const c = { evidenceId: 'c1', observedAtMs: 10, sessionId: 's', turnId: 't', immediateRefillToLimit: true };
@@ -227,6 +304,24 @@ describe('evidence-bound usage coach', () => {
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }] };
         expect(result({ accounting }, 'outside_usage')).toMatchObject({ status: 'finding', finding: {
             summaryCode: 'outside_happier_usage_observed', measurements: [{ metric: 'outside_tokens', value: 100, unit: 'tokens' }] } });
+        let partsReads = 0;
+        let otherReads = 0;
+        const mixed = result({ accounting: { ...accounting, contributions: [
+            { ...accounting.contributions[0]!, id: 'parts', get tokens() { partsReads++; return { ...tokens, total: null }; } },
+            { ...accounting.contributions[0]!, id: 'aggregate', tokens: { ...tokens, total: 10, measured: { total: 60, fromParts: true } } },
+            { ...accounting.contributions[0]!, id: 'zero', tokens: { ...tokens, total: 0 } },
+            { ...accounting.contributions[0]!, id: 'unknown', tokens: { input: null, output: null, reasoning: null,
+                cacheRead: null, cacheWrite: null, total: null } },
+            { ...accounting.contributions[0]!, id: 'happier', sourceContext: { path: 'native', execution: 'happier' },
+                get tokens() { otherReads++; return tokens; } },
+        ] } }, 'outside_usage');
+        expect(mixed).toMatchObject({ status: 'finding', finding: {
+            measurements: [{ metric: 'outside_tokens', value: 160, unit: 'tokens' }],
+            evidenceSeries: [{ metric: 'outside_tokens', points: [
+                { evidenceId: 'aggregate', value: 60 }, { evidenceId: 'parts', value: 100 }, { evidenceId: 'zero', value: 0 },
+            ] }],
+        } });
+        expect([partsReads, otherReads]).toEqual([1, 0]);
         expect(result({ accounting: { ...accounting, coverage: undefined } }, 'outside_usage').status).toBe('insufficient_evidence');
         const readExecution = (execution: 'happier' | 'outside' | 'unknown') => result({ accounting: { ...accounting,
             contributions: [{ ...accounting.contributions[0]!, sourceContext: { path: 'native', execution } }] } }, 'outside_usage');
@@ -234,6 +329,15 @@ describe('evidence-bound usage coach', () => {
         expect(readExecution('unknown').status).toBe('insufficient_evidence');
         expect(result({ accounting: { ...accounting, contributions: [{ ...accounting.contributions[0]!,
             sourceContext: undefined }] } }, 'outside_usage').status).toBe('insufficient_evidence');
+
+        const evaluate = (input: typeof accounting) => evaluateUsageCoach({ ...base, accounting: input }, bundledUsageModelPriceCatalog);
+        const finding = (result: ReturnType<typeof evaluate>) => result.findings.find(row => row.detectorId === 'outside_usage')!;
+        const initial = finding(evaluate(accounting));
+        const stored = JSON.stringify({ suppressions: [{ kind: 'dismissed', evidenceKey: initial.evidenceKey }] });
+        const reloaded: typeof accounting = JSON.parse(JSON.stringify(accounting));
+        expect(finding(applyUsageCoachPreferences(evaluate(reloaded), JSON.parse(stored), 1_000)).state.dismissed).toBe(true);
+        const replacement = { ...reloaded, contributions: [{ ...reloaded.contributions[0]!, id: 'replacement' }] };
+        expect(finding(applyUsageCoachPreferences(evaluate(replacement), JSON.parse(stored), 1_000)).state.dismissed).toBe(false);
     });
     it('never proves a negative from partial detail or includes facts outside the requested period', () => {
         expect(result({ detail: { coverage: 'partial', compactions: [] } }, 'compaction_storms').status).toBe('insufficient_evidence');
@@ -288,7 +392,7 @@ describe('evidence-bound usage coach', () => {
         expect(first.status).toBe('finding');
         expect(second).toMatchObject({ status: 'finding', finding: { currentness: 'stale' } });
         if (first.status === 'finding' && second.status === 'finding') expect(first.finding.evidenceKey).toBe(second.finding.evidenceKey);
-        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base), arbitrary: {} }).success).toBe(false);
+        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base, bundledUsageModelPriceCatalog), arbitrary: {} }).success).toBe(false);
     });
     it('keeps open-query evidence identity stable across witnessed rereads, but not changed facts', () => {
         const query = normalizeUsageQuery({ period: { startMs: 0 }, session: 's' });
@@ -297,12 +401,12 @@ describe('evidence-bound usage coach', () => {
             toolId: 'shell', answeringClientCategory: null };
         const prompt = { ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] };
         const evidence = { composition: [prompt], detail: { coverage: 'partial' as const, permissions: [permission] } };
-        const first = evaluateUsageCoach({ ...base, ...evidence, queryKey, asOfMs: 100, period: { startMs: 0, endMs: 100 } });
+        const first = evaluateUsageCoach({ ...base, ...evidence, queryKey, asOfMs: 100, period: { startMs: 0, endMs: 100 } }, bundledUsageModelPriceCatalog);
         const second = evaluateUsageCoach({ ...base, ...evidence, queryKey: getUsageQueryKey(normalizeUsageQuery(query)),
-            asOfMs: 200, period: { startMs: 0, endMs: 200 } });
+            asOfMs: 200, period: { startMs: 0, endMs: 200 } }, bundledUsageModelPriceCatalog);
         const changed = evaluateUsageCoach({ ...base, queryKey, asOfMs: 200, period: { startMs: 0, endMs: 200 },
             composition: [{ ...prompt, evidenceId: 'next-prompt', observedAtMs: 20 }],
-            detail: { coverage: 'partial', permissions: [{ ...permission, decidedAtMs: 50 }] } });
+            detail: { coverage: 'partial', permissions: [{ ...permission, decidedAtMs: 50 }] } }, bundledUsageModelPriceCatalog);
         for (const detectorId of ['duplicated_instructions', 'approval_friction'] as const) {
             const key = (evaluation: typeof first) => evaluation.findings.find(row => row.detectorId === detectorId)!.evidenceKey;
             expect(key(second)).toBe(key(first));
@@ -311,10 +415,10 @@ describe('evidence-bound usage coach', () => {
     });
     it('refuses a serialized public result that swaps evidence, remedy identity or evaluated concepts', () => {
         // These are transport tamper cases: a typed finding must not advertise another finding's Apply.
-        const value = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [component, component] }] });
+        const value = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [component, component] }] }, bundledUsageModelPriceCatalog);
         const transport: typeof value = JSON.parse(JSON.stringify(value));
-        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base), asOfMs: null, currentness: 'unknown' }).success).toBe(true);
-        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base), asOfMs: null, currentness: 'current' }).success).toBe(false);
+        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base, bundledUsageModelPriceCatalog), asOfMs: null, currentness: 'unknown' }).success).toBe(true);
+        expect(UsageCoachEvaluationSchema.safeParse({ ...evaluateUsageCoach(base, bundledUsageModelPriceCatalog), asOfMs: null, currentness: 'current' }).success).toBe(false);
         expect(UsageCoachEvaluationSchema.safeParse({ ...transport, evaluations: transport.evaluations.slice(1) }).success).toBe(false);
         expect(UsageCoachEvaluationSchema.safeParse({ ...transport, evaluations: [transport.evaluations[0], ...transport.evaluations.slice(0, -1)] }).success).toBe(false);
         const index = transport.evaluations.findIndex(row => row.status === 'finding');
@@ -334,8 +438,8 @@ describe('evidence-bound usage coach', () => {
         expect(UsageCoachEvaluationSchema.safeParse(replaceFinding({ ...finding, period: { startMs: 0, endMs: 999 } })).success).toBe(false);
         expect(UsageCoachEvaluationSchema.safeParse(replaceFinding({ ...finding, evidenceKey: 'plugin-owned-opaque-key' })).success).toBe(true);
     });
-    it('applies Account preferences only to exact finding evidence and expires snooze at the explicit clock', () => {
-        const evaluation = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [component, component] }] });
+    it('applies Coach KV suppressions only to exact finding evidence and expires snooze at the explicit clock', () => {
+        const evaluation = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [component, component] }] }, bundledUsageModelPriceCatalog);
         const key = evaluation.findings[0]!.evidenceKey;
         const preferences = { v: 1 as const, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' as const,
             suppressions: [{ kind: 'dismissed' as const, evidenceKey: key }] };
@@ -345,7 +449,7 @@ describe('evidence-bound usage coach', () => {
         const snoozed = { ...preferences, suppressions: [{ kind: 'snoozed' as const, evidenceKey: key, untilMs: 40 }] };
         expect(applyUsageCoachPreferences(evaluation, snoozed, 30).findings[0]!.state.snoozedUntilMs).toBe(40);
         expect(applyUsageCoachPreferences(evaluation, snoozed, 40).findings[0]!.state.snoozedUntilMs).toBeNull();
-        const changed = evaluateUsageCoach({ ...base, composition: [{ ...composition, evidenceId: 'changed', components: [component, component] }] });
+        const changed = evaluateUsageCoach({ ...base, composition: [{ ...composition, evidenceId: 'changed', components: [component, component] }] }, bundledUsageModelPriceCatalog);
         expect(applyUsageCoachPreferences(changed, preferences, 30).findings[0]!.state.dismissed).toBe(false);
     });
 });

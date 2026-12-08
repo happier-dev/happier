@@ -5,9 +5,9 @@ import {
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
-import type { SessionDeleteResult } from '@/sync/ops/sessions';
-import { compareTranscriptMessagesOldestFirst } from "@happier-dev/session-core/messages";
+import { compareVoiceTranscriptOrder } from '@/voice/transcript/voiceTranscriptOrder';
 import type { TranscriptOlderPageLoadResult } from "@happier-dev/session-core/messages";
+import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 
 export type VoiceHistoryProviderSource = NonNullable<ConversationTurnOriginV1['source']>;
 
@@ -26,6 +26,17 @@ export type VoiceHistorySnapshot = Readonly<{
   loadedRowCount: number;
   hasMore: boolean | null;
 }>;
+
+export type VoiceHistoryReadState = 'idle' | 'loading' | 'ready' | 'error' | 'superseded';
+
+export const VOICE_HISTORY_LOADING_CODE = 'voice_history_loading';
+export const VOICE_HISTORY_LOAD_FAILED_CODE = 'voice_history_load_failed';
+
+/** The read owner still supplies the pending/failed state through its subscription. */
+export function isVoiceHistoryReadStateError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error
+    && (error.code === VOICE_HISTORY_LOADING_CODE || error.code === VOICE_HISTORY_LOAD_FAILED_CODE);
+}
 
 export type VoiceHistoryExportArtifact = Readonly<{
   fileName: string;
@@ -76,7 +87,7 @@ export type VoiceHistoryConsumerDeps<
 > = Readonly<{
   readScopeKey(): string | null;
   captureScope(): Promise<TScope | null>;
-  discoverHistorySession(scope: TScope): Promise<string | null>;
+  discoverHistorySession(scope: TScope): Promise<string | readonly string[] | null>;
   refreshSessionMessages(sessionId: string, scope: TScope): Promise<void>;
   loadOlderMessages(sessionId: string, scope: TScope): Promise<VoiceHistoryPageResult>;
   readMessages(sessionId: string): readonly Message[];
@@ -97,14 +108,10 @@ export type VoiceHistoryConsumerDeps<
    * The consumer republishes it as its own revision, so an open History
    * observes live writes instead of showing whatever the last read returned.
    */
-  subscribeHistorySources(listener: () => void): () => void;
+  subscribeHistorySources(listener: () => void, sessionId: string | null): () => void;
   resolveProviderLabel(source: VoiceHistoryProviderSource | null): string;
-  deleteSession(
-    sessionId: string,
-    scope: TScope,
-  ): Promise<SessionDeleteResult>;
   /**
-   * Retires the local half of the deletion the scoped server DELETE above just
+   * Retires the local half of the deletion the admitted Session Action just
    * performed, by the same exact address: the same Session id can be cached from
    * another Home, whose carrier this clear never touched.
    */
@@ -118,19 +125,14 @@ export function projectVoiceHistoryRows(
   resolveProviderLabel: VoiceHistoryConsumerDeps['resolveProviderLabel'],
   query = '',
 ): readonly VoiceHistoryRow[] {
-  const rows = [...messages]
-    .sort(compareTranscriptMessagesOldestFirst)
+  const rows = [...messages].sort(compareVoiceTranscriptOrder)
     .flatMap((message): VoiceHistoryRow[] => {
       if (message.kind !== 'user-text' && message.kind !== 'agent-text') return [];
       if (message.kind === 'agent-text' && message.isThinking === true) return [];
       const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
-      if (
-        origin?.channel !== 'realtime_conversation'
-        || origin.modality !== 'voice'
-      ) {
-        return [];
-      }
-      const source = origin.source ?? null;
+      // Membership is decided by the conversation owner, not by a message's
+      // transport provenance. Executable Voice uses ordinary Agent turns.
+      const source = origin?.source ?? null;
       return [{
         id: message.id,
         role: message.kind === 'user-text' ? 'user' : 'assistant',
@@ -186,15 +188,16 @@ function* serializeVoiceHistoryExport(input: Readonly<{
 
 export type VoiceHistoryConsumer = Readonly<{
   open(query?: string): Promise<VoiceHistorySnapshot>;
-  /** Discover on first use; warm search only filters already-loaded rows. */
+  /** Start discovery on first use; search filters loaded rows while the read progresses. */
   search(query?: string, refresh?: boolean): Promise<VoiceHistorySnapshot>;
+  getReadState(): VoiceHistoryReadState;
   read(query?: string): VoiceHistorySnapshot;
   loadOlder(query?: string): Promise<VoiceHistorySnapshot>;
   exportHistory(input: Readonly<{ range: 'loaded' | 'all'; query?: string }>): Promise<VoiceHistoryExportArtifact>;
-  clear(): Promise<Readonly<{ cleared: boolean }>>;
+  clear(deleteSession: (sessionId: string) => Promise<void>): Promise<Readonly<{ cleared: boolean }>>;
   /**
-   * External-store pair for the rendered History snapshot. `getRevision`
-   * changes exactly when a further `read()` could answer differently — the
+   * External-store pair for the rendered History snapshot and read lifecycle.
+   * `getRevision` changes when `read()` or `getReadState()` could answer differently — the
    * bound session, its message revision, provider projections, the pagination
    * ceiling, or the active scope — so an open screen re-reads on a live write
    * and ignores every unrelated one.
@@ -207,16 +210,21 @@ export function createVoiceHistoryConsumer<
   TScope extends VoiceHistoryCapturedScope,
 >(deps: VoiceHistoryConsumerDeps<TScope>): VoiceHistoryConsumer {
   let sessionId: string | null = null;
+  let sessionIds: readonly string[] = [];
+  const pagesBySession = new Map<string, boolean | null>();
   let scopeKey: string | null = null;
   let capturedScope: TScope | null = null;
   let hasMore: boolean | null = null;
   let operationEpoch = 0;
+  let readState: VoiceHistoryReadState = 'idle';
+  let pendingOpen: Promise<VoiceHistorySnapshot> | null = null;
   let deferredExportProjectionEpoch: number | null = null;
   let projectedSessionId: string | null = null;
   let projectedMessagesRevision: string | number | null = null;
   let projectedRevision: string | number | null = null;
   let projectedRows: readonly VoiceHistoryRow[] = Object.freeze([]);
   const listeners = new Set<() => void>();
+  let unsubscribeSources: (() => void) | undefined;
 
   /*
    * Emitted only from an operation's own continuation, never from `read()`.
@@ -226,6 +234,15 @@ export function createVoiceHistoryConsumer<
    */
   const emit = (): void => {
     for (const listener of [...listeners]) listener();
+  };
+
+  const updateSourceDemand = (): void => {
+    unsubscribeSources?.();
+    if (!listeners.size) { unsubscribeSources = undefined; return; }
+    const subscriptions = (sessionIds.length ? sessionIds : [null])
+      .flatMap(id => [deps.subscribeHistorySources(emit, id),
+        ...(id ? [registerSessionRealtimeTranscriptConsumer(id)] : [])]);
+    unsubscribeSources = () => { for (const unsubscribe of subscriptions) unsubscribe(); };
   };
 
   const resetProjection = (): void => {
@@ -243,9 +260,14 @@ export function createVoiceHistoryConsumer<
   const resetBinding = () => {
     capturedScope?.release?.();
     sessionId = null;
+    sessionIds = [];
+    pagesBySession.clear();
     scopeKey = null;
     capturedScope = null;
     hasMore = null;
+    pendingOpen = null;
+    readState = 'idle';
+    updateSourceDemand();
     resetProjection();
   };
 
@@ -283,7 +305,7 @@ export function createVoiceHistoryConsumer<
 
   const read = (query = ''): VoiceHistorySnapshot => {
     if (!sessionId || !isScopeCurrent()) return empty();
-    const messagesRevision = deps.readMessagesRevision(sessionId);
+    const messagesRevision = JSON.stringify(sessionIds.map(id => deps.readMessagesRevision(id)));
     const revision = deps.readProjectionRevision?.() ?? 0;
     const projectionIsDeferredForExport = deferredExportProjectionEpoch !== null;
     if (
@@ -297,12 +319,12 @@ export function createVoiceHistoryConsumer<
       projectedMessagesRevision = messagesRevision;
       projectedRevision = revision;
       projectedRows = projectVoiceHistoryRows(
-        deps.readMessages(sessionId),
+        sessionIds.flatMap(id => [...deps.readMessages(id)]),
         deps.resolveProviderLabel,
       );
     }
     return {
-      sessionId,
+      sessionId: sessionIds.length === 1 ? sessionId : null,
       rows: filterVoiceHistoryRows(projectedRows, query),
       loadedRowCount: projectedRows.length,
       hasMore,
@@ -318,18 +340,30 @@ export function createVoiceHistoryConsumer<
     }
     let retained = false;
     try {
-      const discoveredSessionId = String(await deps.discoverHistorySession(nextScope) ?? '').trim();
+      const discovered = await deps.discoverHistorySession(nextScope);
+      const discoveredSessionIds = [...new Set((typeof discovered === 'string' ? [discovered] : discovered ?? [])
+        .map(id => id.trim()).filter(Boolean))];
       assertOperationCurrent(epoch);
       if (deps.readScopeKey() !== nextScope.key) {
         resetBinding();
         throw new VoiceHistoryOperationSupersededError();
       }
+      if (scopeKey !== nextScope.key) pagesBySession.clear();
       capturedScope?.release?.();
       scopeKey = nextScope.key;
       capturedScope = nextScope;
       retained = true;
-      sessionId = discoveredSessionId || null;
-      hasMore = null;
+      sessionIds = discoveredSessionIds;
+      sessionId = sessionIds[0] ?? null;
+      const membership = new Set(sessionIds);
+      for (const id of pagesBySession.keys()) {
+        if (!membership.has(id)) pagesBySession.delete(id);
+      }
+      for (const id of sessionIds) {
+        if (!pagesBySession.has(id)) pagesBySession.set(id, null);
+      }
+      hasMore = [...pagesBySession.values()].some(value => value !== false) ? null : false;
+      updateSourceDemand();
       emit();
       return sessionId;
     } finally {
@@ -345,33 +379,47 @@ export function createVoiceHistoryConsumer<
     assertOperationCurrent(epoch);
     if (sessionId !== expectedSessionId || !capturedScope || !isScopeCurrent()) return null;
     const operationScope = capturedScope;
-    const result = await deps.loadOlderMessages(expectedSessionId, operationScope);
-    assertOperationCurrent(epoch);
-    if (sessionId !== expectedSessionId) {
-      throw new VoiceHistoryOperationSupersededError();
+    let loaded = 0;
+    for (const id of sessionIds) {
+      if (pagesBySession.get(id) === false) continue;
+      const result = await deps.loadOlderMessages(id, operationScope);
+      assertOperationCurrent(epoch);
+      if (sessionId !== expectedSessionId) throw new VoiceHistoryOperationSupersededError();
+      if (!isScopeCurrent()) return null;
+      if (result.status === 'retryable_error') {
+        // The canonical pager ATTEMPTED the read and it FAILED, retaining rows and
+        // the older cursor so the same read can be retried. Returning it as an
+        // ordinary unchanged page made "Load older" look like a successful no-op
+        // and silently truncated an all-history export. Nothing changed, so the
+        // pagination ceiling and the projection are left exactly as they were.
+        throw new Error('Voice History could not load an older page');
+      }
+      if (result.status === 'not_ready' || result.status === 'in_flight') return result;
+      pagesBySession.set(id, result.hasMore);
+      loaded += result.loaded;
     }
-    if (!isScopeCurrent()) return null;
-    if (result.status === 'retryable_error') {
-      // The canonical pager ATTEMPTED the read and it FAILED, retaining rows and
-      // the older cursor so the same read can be retried. Returning it as an
-      // ordinary unchanged page made "Load older" look like a successful no-op
-      // and silently truncated an all-history export. Nothing changed, so the
-      // pagination ceiling and the projection are left exactly as they were.
-      throw new Error('Voice History could not load an older page');
-    }
-    hasMore = result.hasMore;
+    hasMore = [...pagesBySession.values()].some(value => value !== false);
     // The canonical message owner may append into its existing array while
     // paging. This operation is the mutation boundary, so invalidate here
     // without imposing a second message-version owner on History.
     if (publish) publishProjection();
-    return result;
+    return { loaded, hasMore, status: hasMore ? 'loaded' : 'no_more' };
   };
 
-  const open = async (query = ''): Promise<VoiceHistorySnapshot> => {
+  const refreshMessages = async (epoch: number): Promise<void> => {
+    if (!capturedScope) return;
+    for (const id of sessionIds) {
+      await deps.refreshSessionMessages(id, capturedScope);
+      assertOperationCurrent(epoch);
+    }
+  };
+
+  const load = async (query: string): Promise<VoiceHistorySnapshot> => {
     const epoch = beginOperation();
+    pagesBySession.clear();
     const discoveredSessionId = await discover(epoch);
     if (!discoveredSessionId || !capturedScope) return empty();
-    await deps.refreshSessionMessages(discoveredSessionId, capturedScope);
+    await refreshMessages(epoch);
     assertOperationCurrent(epoch);
     if (sessionId !== discoveredSessionId) throw new VoiceHistoryOperationSupersededError();
     if (!isScopeCurrent()) return empty();
@@ -379,16 +427,37 @@ export function createVoiceHistoryConsumer<
     return read(query);
   };
 
+  const open = (query = ''): Promise<VoiceHistorySnapshot> => {
+    const reading = load(query);
+    const epoch = operationEpoch;
+    pendingOpen = reading;
+    readState = 'loading';
+    emit();
+    const settled = (state: VoiceHistoryReadState) => {
+      if (pendingOpen === reading) pendingOpen = null;
+      if (epoch !== operationEpoch) return;
+      readState = state;
+      emit();
+    };
+    void reading.then(() => settled('ready'), error => settled(
+      isVoiceHistoryOperationSupersededError(error) ? 'superseded' : 'error',
+    ));
+    return reading;
+  };
+
   return Object.freeze({
     subscribe(listener: () => void) {
       listeners.add(listener);
-      const unsubscribeSources = deps.subscribeHistorySources(listener);
+      if (listeners.size === 1) updateSourceDemand();
       return () => {
         listeners.delete(listener);
-        unsubscribeSources();
-        if (listeners.size === 0 && capturedScope) {
-          operationEpoch += 1;
-          resetBinding();
+        if (listeners.size === 0) {
+          unsubscribeSources?.();
+          unsubscribeSources = undefined;
+          if (capturedScope) {
+            operationEpoch += 1;
+            resetBinding();
+          }
         }
       };
     },
@@ -396,17 +465,31 @@ export function createVoiceHistoryConsumer<
       return [
         deps.readScopeKey() ?? '',
         sessionId ?? '',
-        sessionId ? deps.readMessagesRevision(sessionId) : '',
+        ...sessionIds.map(id => `${id}:${deps.readMessagesRevision(id)}`),
         deps.readProjectionRevision?.() ?? 0,
         hasMore === null ? '' : String(hasMore),
+        readState,
       ].join('\u0001');
     },
     open,
+    getReadState() {
+      return scopeKey && deps.readScopeKey() !== scopeKey ? 'superseded' : readState;
+    },
     async search(query = '', refresh = false) {
-      return !refresh && isScopeCurrent() ? read(query) : await open(query);
+      if (refresh) return await open(query);
+      const current = isScopeCurrent();
+      // Search answers from the current projection. The read publishes its own
+      // pending/failure state; only an explicit refresh retries a failed read.
+      if (!current && !pendingOpen && readState === 'idle') void open(query);
+      return read(query);
     },
     read,
     async loadOlder(query = '') {
+      if (pendingOpen) {
+        const readEpoch = operationEpoch;
+        await pendingOpen;
+        assertOperationCurrent(readEpoch);
+      }
       const epoch = beginOperation();
       const expectedSessionId = sessionId;
       if (!expectedSessionId || !isScopeCurrent()) return read(query);
@@ -415,7 +498,18 @@ export function createVoiceHistoryConsumer<
       return read(query);
     },
     async exportHistory(input) {
+      if (pendingOpen) {
+        const readEpoch = operationEpoch;
+        await pendingOpen;
+        assertOperationCurrent(readEpoch);
+      }
       const epoch = beginOperation();
+      // Admit the complete current membership once; warm search only filters
+      // the previously loaded slice and is not an all-history admission.
+      if (input.range === 'all') {
+        await discover(epoch);
+        await refreshMessages(epoch);
+      }
       const expectedSessionId = sessionId;
       if (input.range === 'all' && expectedSessionId && isScopeCurrent()) {
         // "All" means all of it. There is no page, row or byte ceiling: a
@@ -490,59 +584,62 @@ export function createVoiceHistoryConsumer<
         range: input.range,
       };
     },
-    async clear() {
+    async clear(deleteSession) {
       const epoch = beginOperation();
-      return await deps.runCarrierOperation(async () => {
-        if (!sessionId) {
-          await discover(epoch);
-        }
+      pendingOpen = null;
+      readState = 'ready';
+      emit();
+      const result = await deps.runCarrierOperation(async () => {
+        await discover(epoch);
         assertOperationCurrent(epoch);
         if (!sessionId || !capturedScope || !isScopeCurrent()) return { cleared: false };
-        const deletingSessionId = sessionId;
         const deletingScope = capturedScope;
-        const result = await deps.deleteSession(deletingSessionId, deletingScope);
-        // `session_absent` is the server confirming that this exact carrier is
-        // gone or was never ours, so it joins the deleted path: the binding and
-        // its decrypted rows must be retired even when no socket deletion update
-        // ever reaches this device. Every other failure — a lost delete
-        // condition above all — leaves the carrier alive and retryable, so local
-        // history is preserved rather than discarded on a transient conflict.
-        if (!result.success && result.code !== 'session_absent') {
-          assertOperationCurrent(epoch);
-          throw new Error(result.message || 'Voice History could not be cleared');
-        }
-        const isExactDeletedBindingCurrent = () => (
-          sessionId === deletingSessionId
-          && scopeKey === deletingScope.key
-          && capturedScope?.key === deletingScope.key
-          && deps.readScopeKey() === deletingScope.key
-        );
-        const retireExactDeletedBinding = (): boolean => {
-          if (!isExactDeletedBindingCurrent()) return false;
-          try {
-            deps.retireLocalSession(deletingSessionId, deletingScope);
-          } finally {
-            if (isExactDeletedBindingCurrent()) {
-              resetBinding();
+        for (const deletingSessionId of [...sessionIds]) {
+          // Session deletion owns active→Stop→delete and already-absent success.
+          // A typed refusal escapes unchanged and leaves this carrier retryable.
+          await deleteSession(deletingSessionId);
+          const isExactDeletedBindingCurrent = () => (
+            sessionIds.includes(deletingSessionId)
+            && scopeKey === deletingScope.key
+            && capturedScope?.key === deletingScope.key
+            && deps.readScopeKey() === deletingScope.key
+          );
+          const retireExactDeletedBinding = (): boolean => {
+            if (!isExactDeletedBindingCurrent()) return false;
+            try {
+              deps.retireLocalSession(deletingSessionId, deletingScope);
+            } finally {
+              if (isExactDeletedBindingCurrent()) {
+                sessionIds = sessionIds.filter(id => id !== deletingSessionId);
+                pagesBySession.delete(deletingSessionId);
+                sessionId = sessionIds[0] ?? null;
+                if (!sessionId) resetBinding();
+                else { resetProjection(); updateSourceDemand(); }
+              }
+              emit();
             }
-            emit();
-          }
-          return true;
-        };
+            return true;
+          };
 
-        if (epoch !== operationEpoch) {
+          if (epoch !== operationEpoch) {
+            retireExactDeletedBinding();
+            assertOperationCurrent(epoch);
+          }
+          if (deps.readScopeKey() !== deletingScope.key) {
+            resetBinding();
+            return { cleared: true };
+          }
+          // The server-side carrier is already gone. Never retain authority to
+          // page, export, or delete that exact id if local cache cleanup fails.
           retireExactDeletedBinding();
-          assertOperationCurrent(epoch);
         }
-        if (deps.readScopeKey() !== deletingScope.key) {
-          resetBinding();
-          return { cleared: true };
-        }
-        // The server-side carrier is already gone. Never retain authority to
-        // page, export, or delete that exact id if local cache cleanup fails.
-        retireExactDeletedBinding();
         return { cleared: true };
       });
+      if (epoch === operationEpoch) {
+        readState = 'ready';
+        emit();
+      }
+      return result;
     },
   });
 }

@@ -3,6 +3,26 @@ import { ProjectSourceRepositorySelectorV1Schema } from '@happier-dev/protocol/p
 import { describeProjectSourceRow, formatProjectSourceAddress } from './projectSourceAddress';
 
 describe('Source address presentation', () => {
+    // A row's title is already the name; without an address the line says so, and names a Team owner, so two
+    // same-named Sources still read apart. Stale ref or folder values are never invented into it.
+    it('describes a repository-less Source by its missing address, not its name or stale ref and folder', () => {
+        const source = { name: 'Production', defaultRef: 'old-main', subdir: 'old-folder' };
+        expect(describeProjectSourceRow(source)).toBe('No address');
+    });
+    it('tells a Team-owned repository-less Source apart from a same-named personal one', () => {
+        const personal = describeProjectSourceRow({ owner: { kind: 'account', accountId: 'a' } });
+        const team = describeProjectSourceRow({ owner: { kind: 'team', teamId: 't' } });
+        expect(team).toBe('No address · Owned by the Team');
+        expect(personal).not.toBe(team);
+    });
+    // Same name, same owner, no repository: when the server says when each was added, the line says it.
+    it('tells same-owner repository-less Sources apart by when they were added', () => {
+        const owner = { kind: 'team', teamId: 't' } as const;
+        const earlier = describeProjectSourceRow({ owner, createdAt: Date.UTC(2025, 2, 3, 12) });
+        const later = describeProjectSourceRow({ owner, createdAt: Date.UTC(2025, 8, 21, 12) });
+        expect(earlier).not.toBe(later);
+        expect(earlier).toContain('Owned by the Team');
+    });
     // A list row speaks only what tells Sources apart: the whole repository is the quiet default (lab p-sources LIST,
     // "happier-dev/happier · v0.3"); a folder is named only when one is chosen.
     it.each([undefined, '.', './', ''])('leaves a whole-repository selection unsaid in a row (%j)', subdir => {
@@ -19,5 +39,18 @@ describe('Source address presentation', () => {
         });
         expect(formatProjectSourceAddress(repository)).toBe('forge:8080/gitlab/group/repo');
         expect(describeProjectSourceRow({ repository, defaultRef: 'v0.3', subdir: 'apps/ios' })).toBe('group/repo · v0.3 · apps/ios');
+    });
+    // The Team a Source is shared with is the row's last fact, so a narrow rail shortens it before the name or the
+    // repository; the title line keeps the whole name (L12 design review 11-19 F1). A named Team replaces the
+    // unnamed "Owned by the Team".
+    it('names the Team it is shared with after the repository facts', () => {
+        const repository = ProjectSourceRepositorySelectorV1Schema.parse({
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'happier-dev/happier' }, protocol: 'https',
+        });
+        expect(describeProjectSourceRow({ repository, defaultRef: 'v0.3' }, { team: 'Acme' }))
+            .toBe('happier-dev/happier · v0.3 · Shared with Acme');
+        expect(describeProjectSourceRow({ owner: { kind: 'team', teamId: 't' } }, { team: 'Acme' }))
+            .toBe('No address · Shared with Acme');
     });
 });

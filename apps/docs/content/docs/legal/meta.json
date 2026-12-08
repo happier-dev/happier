@@ -3,6 +3,13 @@
   "pages": [
     "index",
     "terms",
-    "privacy"
+    "privacy",
+    "terms-of-sale",
+    "refunds",
+    "acceptable-use",
+    "dpa",
+    "subprocessors",
+    "security",
+    "imprint"
   ]
 }

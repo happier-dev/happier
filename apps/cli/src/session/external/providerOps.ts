@@ -14,11 +14,34 @@ import type {
   AgentExternalSessionTerminalObservation,
   AgentExternalSessionCandidateIndexState,
   AgentExternalSessionsTranscriptPage,
+  AgentExternalSessionCandidate,
+  AgentLocalHistoryContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 export type IndexedExternalSessionCandidate = ExternalSessionCandidateV1 & Readonly<{
   /** Private Agent checkpoint consumed and persisted only by candidateQuery. */
   candidateIndexState?: AgentExternalSessionCandidateIndexState;
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
+  resolvedSource?: AgentExternalSessionCandidate['resolvedSource'];
+}>;
+
+type LocalHistoryRequest<T> = Omit<T, 'source' | 'signal' | 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'logger' | 'readAccountSettings'> &
+  Readonly<{ source: ExternalSessionsSource; signal?: AbortSignal }>;
+type LocalHistoryOperation<T> = NonNullable<T> extends (request: infer Request) => infer Result
+  ? (request: LocalHistoryRequest<Request>) => Promise<Extract<Awaited<Result>, { ok: true }>['value']>
+  : never;
+
+export type ExternalSessionLocalHistoryOperations = Readonly<{
+  storage: AgentLocalHistoryContribution['storage'];
+  describeLogs: LocalHistoryOperation<AgentLocalHistoryContribution['describeLogs']>;
+  resolveRoots?: LocalHistoryOperation<AgentLocalHistoryContribution['resolveRoots']>;
+  findCandidates?: LocalHistoryOperation<AgentLocalHistoryContribution['findCandidates']>;
+  retention?: {
+    read: LocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['read']>;
+    write: LocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['write']>;
+  };
+  keep?: LocalHistoryOperation<AgentLocalHistoryContribution['keep']>;
+  remove?: LocalHistoryOperation<AgentLocalHistoryContribution['remove']>;
 }>;
 
 export type ExternalSessionCandidatesPage = Readonly<{
@@ -26,11 +49,6 @@ export type ExternalSessionCandidatesPage = Readonly<{
   nextCursor: string | null;
   searchIncomplete?: boolean;
   contentCoverage?: 'complete' | 'partial' | 'unsupported';
-  preparation?: Readonly<{
-    kind: 'building_candidate_index';
-    scanned: number;
-    total?: number;
-  }>;
 }>;
 
 export type ExternalSessionTranscriptPage = TranscriptSourcePage<ExternalSessionTranscriptRawMessageV1 | AgentExternalSessionTerminalObservation>
@@ -38,23 +56,17 @@ export type ExternalSessionTranscriptPage = TranscriptSourcePage<ExternalSession
 
 export type ExternalSessionTranscriptReadAfter =
   | Readonly<{ outcome: 'already_current' }>
-  | Readonly<{
+  | (Readonly<{
     outcome: 'advanced';
     items: readonly (ExternalSessionTranscriptRawMessageV1 | AgentExternalSessionTerminalObservation)[];
     nextCursor: string;
     boundary: string;
     hasMore: boolean;
-    diagnostics?: readonly Readonly<{
-      code: string;
-      severity: 'benign' | 'required';
-      count: number;
-      positions: readonly number[];
-    }>[];
-  }>
+  }> & Pick<AgentExternalSessionsTranscriptPage, 'diagnostics'>)
   | Readonly<{ outcome: 'gap_or_cursor_expired' }>
   | Readonly<{ outcome: 'source_replaced' }>
   | Readonly<{ outcome: 'source_unavailable' }>
-  | Readonly<{ outcome: 'read_failed' }>;
+  | (Readonly<{ outcome: 'read_failed' }> & Pick<AgentExternalSessionsTranscriptPage, 'diagnostics'>);
 
 export type ExternalSessionLinkIdentity = Readonly<{
   remoteSessionId: string;
@@ -77,6 +89,7 @@ export type ExternalSessionSourceValidationResult =
   | Readonly<{ ok: false; error: string }>;
 
 export type ExternalSessionProviderOps = Readonly<{
+  localHistory?: ExternalSessionLocalHistoryOperations;
   /** Positive source-declaration evidence; missing is unsupported. */
   contentSearch?: boolean;
   /**
@@ -105,6 +118,8 @@ export type ExternalSessionProviderOps = Readonly<{
     searchMode?: 'fast' | 'full';
     searchTarget?: 'metadata' | 'content';
     includeThreads?: boolean;
+    includeTitles?: boolean;
+    logFacts?: true;
     maxBytes?: number;
     signal?: AbortSignal;
     /** Containing caller's hard invocation deadline. */
@@ -121,10 +136,21 @@ export type ExternalSessionProviderOps = Readonly<{
     signal?: AbortSignal;
     deadlineAtMs?: number;
   }>) => Promise<readonly IndexedExternalSessionCandidate[]>;
+  materializeTranscriptMedia?: (params: Readonly<{
+    source: ExternalSessionsSource;
+    remoteSessionId: string;
+    itemId: string;
+    sourceMessageId: string;
+    toolCallId: string;
+    cursor: string;
+    signal?: AbortSignal;
+    deadlineAtMs?: number;
+  }>) => Promise<void>;
   pageTranscript: (params: Readonly<{
     projection?: 'terminal';
     source: ExternalSessionsSource;
     remoteSessionId: string;
+    sourceItemId?: string;
     direction: 'older' | 'newer';
     cursor?: string;
     maxBytes: number;
@@ -189,6 +215,21 @@ export class ExternalSessionProviderFailureError extends Error {
 
 export function isExternalSessionProviderFailureError(error: unknown): error is ExternalSessionProviderFailureError {
   return error instanceof ExternalSessionProviderFailureError;
+}
+
+export function readExternalSessionJsonlRecordLimit(error: unknown): Readonly<{
+  code: 'JSONL_RECORD_TOO_LARGE';
+  message: string;
+}> | null {
+  if (!isExternalSessionProviderFailureError(error) || error.code !== 'JSONL_RECORD_TOO_LARGE') return null;
+  // Only the scanner's numeric boundary may cross the host's public error surfaces.
+  const boundary = / at (backward|forward) offset (\d{1,16})\./u.exec(error.message);
+  return {
+    code: error.code,
+    message: boundary
+      ? `JSONL record exceeds the read limit at ${boundary[1]} offset ${boundary[2]}.`
+      : 'JSONL record exceeds the read limit.',
+  };
 }
 
 export type ExternalSessionExecutionSurface = Readonly<Partial<ExternalSessionProviderOps>>;

@@ -1,14 +1,71 @@
 import { describe, expect, it } from 'vitest';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { t } from '@/text';
 
 import {
     formatWorkspaceSyncRelationshipTitle,
+    presentWorkspaceSyncFailure,
+    readWorkspaceSyncErrorCode,
     resolveWorkspaceSyncErrorTranslationKey,
     resolveWorkspaceSyncModeTranslationKey,
     resolveWorkspaceSyncRelationshipStateLabel,
     resolveWorkspaceSyncStateTranslationKey,
 } from './workspaceSyncPresentation';
 
+/** The house rule: the sentence ends at its full stop; the typed code sits under Technical details. */
+function failure(message: string, code: string) {
+    return { message, code, technicalDetails: [{ key: 'code', label: t('workflows.run.technical.failureCode'), value: code }] };
+}
+
 describe('workspaceSyncPresentation', () => {
+    it('keeps the redacted originating create message under Technical details', () => {
+        const error = { code: 'workspace_sync_unavailable', error: 'Native create failed: no space left on device; token=fixture-sync-secret',
+            requestId: 'private-request-reference', failureCause: { phase: 'dispatch', errorClass: 'Error',
+                errorCode: 'workspace_sync_unavailable', httpStatus: null } };
+        const presented = presentWorkspaceSyncFailure(error, 'source_relationship');
+        expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'reason',
+            value: expect.stringContaining('no space left on device') }));
+        expect(JSON.stringify(presented)).not.toContain('fixture-sync-secret');
+        expect(presented?.message).not.toContain('private-request-reference');
+        expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
+    });
+
+    it('explains unavailable requester access while preserving the original relationship refusal', () => {
+        const code = 'relationship_not_owned';
+        expect(resolveWorkspaceSyncErrorTranslationKey(code)).toBe('workspaceSync.error.requesterAccessUnavailable');
+        expect(presentWorkspaceSyncFailure(new RpcError('Private requester diagnostic', code))).toEqual(failure(
+            t('workspaceSync.error.requesterAccessUnavailable'), code,
+        ));
+    });
+
+    it('shows the original RPC failure code even when it has no translated explanation', () => {
+        const error = new RpcError('Untranslated diagnostic', 'project_requester_authority_unavailable');
+        expect(readWorkspaceSyncErrorCode(error)).toBe('project_requester_authority_unavailable');
+        expect(presentWorkspaceSyncFailure(error)?.code).toBe('project_requester_authority_unavailable');
+        expect(presentWorkspaceSyncFailure(error)?.message).not.toContain('project_requester_authority_unavailable');
+        expect(presentWorkspaceSyncFailure({ code: 'relationship_not_ready' })?.technicalDetails)
+            .toEqual(failure('', 'relationship_not_ready').technicalDetails);
+    });
+    // R126S3: a Manage owner got Can use guidance plus raw "false · dispatch · Error" diagnostics.
+    const nativeRefusal = { code: 'workspace_private_checkout_review_required', effectAttempted: false, requestId: 'request-r126s3',
+        failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'workspace_private_checkout_review_required', httpStatus: null } };
+    it('never gives a Manage placement the Can use own-folder guidance', () => {
+        expect(presentWorkspaceSyncFailure(nativeRefusal, 'source_relationship'))
+            .toMatchObject({ message: t('workspaceSync.error.needsAttention'), code: 'workspace_private_checkout_review_required' });
+        expect(presentWorkspaceSyncFailure(nativeRefusal, 'destination_open'))
+            .toMatchObject({ message: t('workspaceSync.error.ownFolderOnly'), code: 'workspace_private_checkout_review_required' });
+    });
+
+    it('shows the human message for the typed cause and keeps diagnostics and the request id off the screen', () => {
+        const homeRefusal = { code: 'credential_scope_denied', requestId: 'request-home', details: { reason: 'target_not_authorized' },
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } };
+        expect(presentWorkspaceSyncFailure(homeRefusal, 'destination_open'))
+            .toMatchObject({ message: t('workspaceSync.error.manageRequired'), code: 'machine_manage_required', technicalDetails: expect.arrayContaining([expect.objectContaining({ key: 'requestId', value: 'request-home' }), expect.objectContaining({ key: 'causePhase', value: 'execution_authorization' })]) });
+        expect(presentWorkspaceSyncFailure(nativeRefusal, 'destination_open')?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'effectAttempted', value: 'false' }));
+        const message = presentWorkspaceSyncFailure(nativeRefusal, 'destination_open')?.message ?? '';
+        for (const diagnostic of ['dispatch', ' · ', 'Error', 'request-r126s3', 'false']) expect(message).not.toContain(diagnostic);
+    });
+
     it('uses directional relationship titles for immutable one-way and two-way modes', () => {
         expect(formatWorkspaceSyncRelationshipTitle({
             alphaLabel: 'Source',
@@ -68,39 +125,86 @@ describe('workspaceSyncPresentation', () => {
             enabled: false,
             statusState: undefined,
             errorCode: undefined,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.paused');
         expect(resolveWorkspaceSyncRelationshipStateLabel({
             enabled: false,
             statusState: null,
             errorCode: null,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.paused');
         // Live daemon projection owns the row state whenever it carries one.
         expect(resolveWorkspaceSyncRelationshipStateLabel({
             enabled: false,
             statusState: 'watching',
             errorCode: undefined,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.watching');
         expect(resolveWorkspaceSyncRelationshipStateLabel({
             enabled: false,
             statusState: 'stopped',
             errorCode: undefined,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.stopped');
         expect(resolveWorkspaceSyncRelationshipStateLabel({
             enabled: false,
             statusState: 'paused',
             errorCode: undefined,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.paused');
         // An enabled relationship with no readable state is still loading, not paused.
         expect(resolveWorkspaceSyncRelationshipStateLabel({
             enabled: true,
             statusState: undefined,
             errorCode: undefined,
-            statusPhaseHasError: false,
+            statusPhase: 'idle',
         })).toBe('workspaceSync.state.loading');
+    });
+
+    // The relationship owner's carried refusals (51a0fa64abf) each say what happened and the one thing to do.
+    it.each([
+        ['project_workspace_changed', 'workspaceSync.error.projectWorkspaceChanged'],
+        ['relationship_provenance_conflict', 'workspaceSync.error.provenanceConflict'],
+        ['workspace_copy_not_worker', 'workspaceSync.error.notWorkerCopy'],
+        ['workspace_unavailable', 'workspaceSync.error.workspaceUnavailable'],
+    ] as const)('explains the carried %s refusal in words', (code, key) => {
+        const presented = presentWorkspaceSyncFailure(new RpcError('Private owner diagnostic', code));
+        expect(presented).toEqual(failure(t(key), code));
+        expect(JSON.stringify(presented)).not.toContain('Private owner diagnostic');
+    });
+
+    it('tells a person whose reviewed folder changed to review it again, keeping the reason out of the sentence', () => {
+        const error = Object.assign(new RpcError('approval stale', 'approval_stale'), { failureCause: {
+            phase: 'workspace_sync.target_bootstrap', errorClass: 'Error', errorCode: 'approval_stale', httpStatus: null,
+            nativeErrorReason: 'root_fingerprint.absence_vs_presence',
+        } });
+        const presented = presentWorkspaceSyncFailure(error);
+        expect(presented).toMatchObject({ message: t('workspaceSync.error.reviewedFolderChanged'), code: 'approval_stale' });
+        expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'causePhase', value: 'workspace_sync.target_bootstrap' }));
+        expect(presented?.message).not.toContain('root_fingerprint');
+        expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'nativeErrorReason', value: 'root_fingerprint.absence_vs_presence' }));
+    });
+
+    it('says how to bring a copy when the handoff link owner refused it, from its carried cause', () => {
+        const refusal = { code: 'RPC_FORBIDDEN', failureCause: { phase: 'workspace_sync.relationship_owner.select', errorClass: 'Error',
+            errorCode: 'workspace_sync_requester_link_unavailable', httpStatus: null } };
+        expect(presentWorkspaceSyncFailure(refusal))
+            .toMatchObject({ message: t('workspaceSync.error.requesterLinkUnavailable'), code: 'workspace_sync_requester_link_unavailable' });
+        expect(presentWorkspaceSyncFailure(refusal)?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'code', value: 'RPC_FORBIDDEN' }));
+    });
+
+    it('says a Fresh copy was kept when its dependency check was refused, and keeps the surface fallback for unknown codes', () => {
+        const refusal = { code: 'workspace_sync_dependencies_unavailable', failureCause: { phase: 'workspace_sync.retirement.dependencies',
+            errorClass: 'Error', errorCode: 'workspace_sync_dependencies_unavailable', httpStatus: null, nativeErrorCode: 'RPC_FORBIDDEN' } };
+        expect(presentWorkspaceSyncFailure(refusal, undefined, 'fallback')?.message).toBe(t('workspaceSync.error.dependenciesUnavailable'));
+        expect(presentWorkspaceSyncFailure(refusal)?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'nativeErrorCode', value: 'RPC_FORBIDDEN' }));
+        expect(presentWorkspaceSyncFailure({ code: 'something_new' }, undefined, 'fallback')?.message).toBe('fallback');
+    });
+
+    it('settles a completed observation with no engine session as unavailable', () => {
+        expect(resolveWorkspaceSyncRelationshipStateLabel({
+            enabled: true, statusState: null, errorCode: null,
+            statusPhase: 'ready',
+        })).toBe('workspaceSync.state.controllerUnavailable');
     });
 });

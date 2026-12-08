@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierUiTypographyProvider } from '../../environment/context.js';
@@ -108,6 +108,19 @@ describe('segmented choice row', () => {
     ).toBeUndefined();
   });
 
+  it('selects nothing and keeps the row description while the choice is not made yet', () => {
+    const model = resolveHappierSegmentedChoiceRow({
+      options: [
+        { id: 'web-01', label: 'web-01', description: 'Runs beside production' },
+        { id: 'web-02', label: 'web-02' },
+      ],
+      value: null,
+      description: 'Pick where previews run',
+    });
+    expect(model.segments.map((segment) => segment.selected)).toEqual([false, false]);
+    expect(model.detail).toBe('Pick where previews run');
+  });
+
   it('attaches each reason to its option only when several options are unavailable for different reasons', () => {
     const model = resolveHappierSegmentedChoiceRow({
       options: [
@@ -140,12 +153,13 @@ describe('segmented choice row', () => {
       <HappierSegmentedChoiceRow
         testID="width"
         label="Width"
-        options={WIDTHS}
+        options={[...WIDTHS, { id: 'compact', label: 'Compact' }]}
         value="full"
         onChange={onChange}
         colors={COLORS}
       />,
     );
+    onTestFinished(() => view.unmount());
     const segment = (id: string) =>
       view.container.querySelector<HTMLElement>(`[data-testid="width:${id}"]`)!;
     expect(
@@ -159,6 +173,8 @@ describe('segmented choice row', () => {
       segment('full').click();
     });
     expect(onChange).not.toHaveBeenCalled();
+    act(() => { segment('compact').click(); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('compact');
   });
   it('draws the chosen label in the host semibold face, never a numeric weight over the regular face', () => {
     // A same-realm host whose faces encode their weight (Inter registered at normal weight): a
@@ -180,6 +196,7 @@ describe('segmented choice row', () => {
         <HappierSegmentedChoiceRow testID="width" label="Width" options={WIDTHS} value="full" onChange={() => undefined} colors={COLORS} />
       </HappierUiTypographyProvider>,
     );
+    onTestFinished(() => view.unmount());
     const label = (id: string) => [...view.container.querySelectorAll<HTMLElement>(`[data-testid="width:${id}"] *`)]
       .find((node) => node.textContent === (id === 'full' ? 'Full' : 'Half') && node.children.length === 0)!;
     expect(label('full').style.fontFamily).toBe('Face-SemiBold');

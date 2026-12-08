@@ -1,7 +1,12 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
+import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
+import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
-import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { resolveRemoteHomeApplicationCarrier } from '../../homeEnrollment/homeCarrierPolicy.js';
 import {
   assertResolvedHomeTargetIdentity,
   createTransferableHomeTargetInput,
@@ -9,10 +14,12 @@ import {
   type ResolvedHomeTarget,
 } from '../../homeTarget/homeTarget.js';
 import type { HappierJsonExecutor } from '../executors/happierJsonExecutor.js';
-import { createSetupMachineRecipeExecutorFromHappierJsonExecutor } from '../executors/setupMachineRecipeExecutor.js';
+import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '../executors/enrollMachineFlowExecutor.js';
+import { readLocalServerProfileIdentity } from '../executors/serverProfileScope.js';
 import { resolveDaemonServiceInstallConflictPlan } from '../../happierRuntime/daemonInstallConflict.js';
 import type { HappierService, HappierServicePlatform } from '../../happierRuntime/types.js';
 import { resolveDaemonServiceBackend } from '../setupServiceGuidance/buildBackgroundServiceSetupGuidance.js';
+import { installRemoteDaemonLifecycle } from './remoteDaemonLifecycle.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import {
   redactSensitiveSystemTaskJsonValue,
@@ -20,32 +27,43 @@ import {
   type InteractiveSystemTaskKind,
 } from '../interactiveTaskKinds.js';
 import {
-  resolveSetupMachineReadiness,
-  runSetupMachineRecipe,
-  type SetupMachineRecipeExecutor,
-} from '../recipes/setupMachineRecipe.js';
-import { runRemoteHomeEnrollmentRecipe } from '../recipes/remoteHomeEnrollmentRecipe.js';
+  resolveEnrollMachineReadiness,
+  runEnrollMachineFlow,
+  type EnrollMachineFlowExecutor,
+  type EnrollMachineFlowResult,
+  type EnrollMachineAuthStatus,
+} from '../flows/enrollMachineFlow.js';
+import { runRemoteHomeEnrollmentFlow } from '../flows/remoteHomeEnrollmentFlow.js';
 import {
-  createRemoteSetupMachineRecipeHappierExecutor,
-  createSetupMachineRecipeExecutorFromRemoteCommandRunner,
+  createRemoteEnrollMachineFlowHappierExecutor,
+  createEnrollMachineFlowExecutorFromRemoteCommandRunner,
   normalizeRemoteBootstrapCliJsonResult,
-} from '../executors/remoteSetupMachineRecipeExecutor.js';
+} from '../executors/remoteEnrollMachineFlowExecutor.js';
 import {
   parseSystemTaskSshConfig,
   type RelayRuntimeTaskParams,
   type SystemTaskSshConnectionConfig,
 } from './relayRuntimeKinds.js';
 
-const REMOTE_MACHINE_ENROLLMENT_TIMEOUT_MS = 10 * 60_000;
-
 type RemoteCommandResult = Readonly<{
   ok: boolean;
   data: Record<string, unknown>;
 }>;
 
+// The SSH install path still supports the three pre-alpha lanes.
+export type RemoteSshTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+
+export function readRemoteSshTaskChannel(raw: unknown): RemoteSshTaskChannel {
+  const channel = normalizePublicReleaseRingLabel(raw);
+  if (channel === 'alpha') {
+    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for remote SSH setup and management.');
+  }
+  return channel || 'stable';
+}
+
 export type RemoteBootstrapExistingDaemonServiceSummary = Readonly<{
   label: string;
-  releaseChannel: 'stable' | 'preview' | 'dev' | null;
+  releaseChannel: PublicReleaseRingLabel | null;
   targetMode: 'default-following' | 'pinned' | null;
   running: boolean;
 }>;
@@ -59,7 +77,7 @@ export type RemoteSshAuth =
   | Readonly<{ mode: 'password'; password: string }>;
 
 export type RemoteSshBootstrapHappierJsonExecutor = Readonly<{
-  runHappierJson: (params: Readonly<{ args: readonly string[] }>) => Promise<RemoteCommandResult>;
+  runHappierJson: (params: Readonly<{ args: readonly string[]; timeoutMs?: number | null }>) => Promise<RemoteCommandResult>;
 }>;
 
 function isLoopbackRelayUrl(url: string): boolean {
@@ -166,7 +184,7 @@ function readRemoteServicePlatform(value: unknown): HappierServicePlatform | nul
  */
 function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
   data: Record<string, unknown>;
-  targetReleaseChannel: 'stable' | 'preview' | 'dev';
+  targetReleaseChannel: PublicReleaseRingLabel;
   mode: 'user' | 'system';
 }>): boolean {
   const entries = (Array.isArray(params.data.services) ? params.data.services : [])
@@ -222,7 +240,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
 export async function preflightRemoteBackgroundServiceReplacement(params: Readonly<{
   ctx: Pick<InteractiveSystemTaskContext, 'prompt'>;
   listServices: () => Promise<Record<string, unknown>>;
-  targetReleaseChannel: 'stable' | 'preview' | 'dev';
+  targetReleaseChannel: PublicReleaseRingLabel;
   targetServerUrl: string | null;
   mode: 'user' | 'system';
   stepId: string;
@@ -258,6 +276,9 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
 }
 
 export interface RemoteBootstrapMachineParams {
+  /** Internal result of transport installation. The request parser never reads this field. */
+  installedBinaryPath?: string;
+  guestCli?: import('@happier-dev/protocol/features').GuestCliIdentityV1;
   ssh: SystemTaskSshConnectionConfig;
   identityPrivateKey?: string;
   relay: Readonly<{
@@ -266,9 +287,14 @@ export interface RemoteBootstrapMachineParams {
     publicRelayUrl?: string;
   }>;
   homeTarget?: ResolvedHomeTarget;
-  managedEnrollment?: ManagedEnrollmentCorrelationV1;
+  managedEnrollment?: MachineEnrollmentCorrelationV1;
+  /** Initial managed-guest presentation, not an update to an incumbent Machine name. */
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  deploymentAppBinding?: DeploymentAppMachineBindingV1;
+  enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
   requireLocalApproval?: boolean;
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RemoteSshTaskChannel;
   serviceMode?: 'user' | 'none';
   knownHostsMode?: 'app' | 'system';
   relayRuntime?: Readonly<{
@@ -302,13 +328,23 @@ export type RemoteHostTrustResolution =
     }>;
 
 export type RemoteSshBootstrapMachineDeps = Readonly<{
+  /** In-process admitted Create or Retry; public task params cannot supply this proof. */
+  reviewedChild?: HostReviewedChildPortV1;
   /** Host SSH transports materialize keys; native transports keep them in memory. */
   materializeIdentityPrivateKey?: (params: Readonly<{ privateKey: string; prefix?: string }>) => Promise<Readonly<{
     identityFilePath: string;
     cleanup: () => Promise<void>;
   }>>;
   onEnrollmentDeadline?: (deadlineMs: number) => void;
-  assertManagedEnrollmentCurrent?: (correlation: ManagedEnrollmentCorrelationV1) => Promise<void>;
+  /** A managed Retry can resume service setup after Home registered this Machine. */
+  resumeMachineId?: string;
+  /** Recheck once before pairing approval can register the guest. */
+  assertManagedEnrollmentCurrent?: (correlation: MachineEnrollmentCorrelationV1) => Promise<void>;
+  /** Current requesting client's approval replaces local sealing; context stays only in this closure. */
+  deliverAuthApproval?: (input: Readonly<{
+    request: unknown; publicKey: string; homeServerIdentityId: string; pairing?: unknown;
+    supportsTokenOnly?: boolean; signal?: AbortSignal;
+  }>) => Promise<SystemTaskJsonValue>;
   resolveHostTrust: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     knownHostsMode: 'app' | 'system';
@@ -318,8 +354,9 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     parsed: RemoteBootstrapMachineParams;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
+    context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>;
     signal?: AbortSignal;
-  }>) => Promise<void>;
+  }>) => Promise<void | Readonly<{ binaryPath: string }>>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     homeServerIdentityId: string;
@@ -360,6 +397,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     data?: Record<string, unknown>;
     signal?: AbortSignal;
+    timeoutMs?: number | null;
   }>) => Promise<RemoteCommandResult>;
 }>;
 
@@ -375,21 +413,13 @@ export function createRemoteSshBootstrapMachineTaskKind(
 }>> {
   return {
     async run(ctx) {
-      const runRemoteCommand: RemoteSshBootstrapMachineDeps['runRemoteCommand'] = async (params) => (
-        await (async () => {
-          if (params.parsed.managedEnrollment) {
-            if (!deps.assertManagedEnrollmentCurrent) throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Managed enrollment requires current host admission.');
-            await deps.assertManagedEnrollmentCurrent(params.parsed.managedEnrollment);
-          }
-          return await deps.runRemoteCommand({ ...params, signal: ctx.signal });
-        })()
-      );
+      const runRemoteCommand: RemoteSshBootstrapMachineDeps['runRemoteCommand'] = async (params) => {
+        ctx.signal?.throwIfAborted();
+        return await deps.runRemoteCommand({ ...params, signal: ctx.signal });
+      };
       const installRemoteCli: RemoteSshBootstrapMachineDeps['installRemoteCli'] = async (params) => {
-        if (params.parsed.managedEnrollment) {
-          if (!deps.assertManagedEnrollmentCurrent) throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Managed enrollment requires current host admission.');
-          await deps.assertManagedEnrollmentCurrent(params.parsed.managedEnrollment);
-        }
-        await deps.installRemoteCli({ ...params, signal: ctx.signal });
+        ctx.signal?.throwIfAborted();
+        return await deps.installRemoteCli({ ...params, signal: ctx.signal, context: ctx });
       };
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
       try {
@@ -412,15 +442,22 @@ export function createRemoteSshBootstrapMachineTaskKind(
         let parsedLocalForApproval = parsedRaw;
 
         const relayRuntimeEnabled = parsedRemote.relayRuntime?.enabled === true;
-        if (
-          isLoopbackRelayUrl(parsedRemote.relay.relayUrl)
-          && !relayRuntimeEnabled
-          && !parsedRemote.homeTarget?.descriptor
-        ) {
-          throw new SystemTaskExecutionError(
-            'relay_url_unreachable',
-            'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
-          );
+        // Creating a Home on this host, and managed guests with provider-owned local
+        // bridges, retain their existing topology. Ordinary SSH guests need a route
+        // from the admitted Home descriptor before any SSH contact or installation.
+        if (!relayRuntimeEnabled && !parsedRemote.managedEnrollment) {
+          const descriptor = parsedRemote.homeTarget?.descriptor;
+          const carrier = resolveRemoteHomeApplicationCarrier(descriptor ?? {
+            endpoints: [{ kind: 'https', url: parsedRemote.relay.relayUrl }],
+          });
+          if (carrier.kind === 'unavailable') {
+            throw new SystemTaskExecutionError(
+              descriptor ? carrier.code : 'relay_url_unreachable',
+              descriptor
+                ? 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.'
+                : 'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
+            );
+          }
         }
         const knownHostsMode = parsedRemote.knownHostsMode ?? 'app';
         const authResolution = await resolveRemoteSshAuth({
@@ -442,34 +479,18 @@ export function createRemoteSshBootstrapMachineTaskKind(
         knownHostsMode,
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
-      const trust = trustResolution.status === 'prompt'
-        ? normalizeRemoteHostTrustResolution(trustResolution)
-        : trustResolution;
+      await settleRemoteSshHostTrust(ctx, trustResolution, parsedRemote);
 
-      if (trust.status === 'prompt') {
-        if (shouldAutoAcceptHostTrust(parsedRemote, trust)) {
-          await trust.accept();
-        } else {
-          const answer = await ctx.prompt({
-            kind: trust.promptKind,
-            stepId: 'ssh.hostTrust',
-            message: trust.promptMessage,
-            data: trust.promptData,
-          }) as { trusted?: boolean };
-          if (answer?.trusted !== true) {
-            await trust.decline?.();
-            throw new SystemTaskExecutionError('host_trust_declined', 'SSH host trust was declined.');
-          }
-          await trust.accept();
+        if (!deps.resumeMachineId) {
+          ctx.emit({
+            type: 'progress',
+            stepId: 'ssh.installCli',
+            message: 'Ensuring Happier is installed on the remote machine',
+          });
+          const installed = await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
+          if (installed) parsedRemote = { ...parsedRemote, installedBinaryPath: installed.binaryPath };
+          ctx.emit({ type: 'progress', stepId: 'ssh.payload.ready', message: 'Remote Happier payload ready' });
         }
-      }
-
-        ctx.emit({
-          type: 'progress',
-          stepId: 'ssh.installCli',
-          message: 'Ensuring Happier is installed on the remote machine',
-        });
-        await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
 
         let relayRuntime: Readonly<{ relayUrl: string; mode: 'user' | 'system' }> | undefined;
         let relayRuntimeLocalServerUrl: string | undefined;
@@ -545,7 +566,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
         localServerUrl: relayRuntimeLocalServerUrl ?? null,
       } as const;
 
-      const remoteHappierExecutor = createRemoteSetupMachineRecipeHappierExecutor({
+      const remoteHappierExecutor = createRemoteEnrollMachineFlowHappierExecutor({
         parsed: parsedRemote,
         auth,
         knownHostsMode,
@@ -555,7 +576,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
         ...(deps.createHappierJsonExecutor ? { createHappierJsonExecutor: deps.createHappierJsonExecutor } : {}),
       });
 
-      const serviceRecipeExecutor = createSetupMachineRecipeExecutorFromRemoteCommandRunner({
+      const serviceFlowExecutor = createEnrollMachineFlowExecutorFromRemoteCommandRunner({
         parsed: parsedRemote,
         auth,
         knownHostsMode,
@@ -568,11 +589,14 @@ export function createRemoteSshBootstrapMachineTaskKind(
       return await runRemoteMachineBootstrapRecipe({
         ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
         onEnrollmentDeadline: deps.onEnrollmentDeadline,
-        remoteHappierExecutor, serviceRecipeExecutor,
+        resumeMachineId: deps.resumeMachineId,
+        remoteHappierExecutor, serviceFlowExecutor,
         createRemoteEnrollmentExecutor: () => deps.createRemoteEnrollmentExecutor?.({
           parsed: parsedRemote, auth, knownHostsMode, signal: ctx.signal,
         }),
         approveLocalAuthRequest: (request) => deps.approveLocalAuthRequest({ ...request, parsed: parsedLocalForApproval }),
+        deliverAuthApproval: deps.deliverAuthApproval,
+        reviewedChild: deps.reviewedChild,
         assertCurrent: parsedRemote.managedEnrollment
           ? async () => {
               if (!deps.assertManagedEnrollmentCurrent) throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Managed enrollment requires current host admission.');
@@ -625,9 +649,14 @@ export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootst
       ...(typeof relayRecord.publicRelayUrl === 'string' ? { publicRelayUrl: relayRecord.publicRelayUrl } : {}),
     },
     ...(value.homeTarget !== undefined ? { homeTarget: parseResolvedHomeTarget(value.homeTarget) } : {}),
-    ...(value.managedEnrollment !== undefined ? { managedEnrollment: ManagedEnrollmentCorrelationV1Schema.parse(value.managedEnrollment) } : {}),
+    ...(value.guestCli !== undefined ? { guestCli: GuestCliIdentityV1Schema.parse(value.guestCli) } : {}),
+    ...(value.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(value.deploymentAppBinding) } : {}),
+    ...(value.managedEnrollment !== undefined ? { managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(value.managedEnrollment) } : {}),
+    ...(value.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(value.initialMachineMetadata) } : {}),
+    ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachinePublishedMetadataV1Schema.shape.displayName.parse(value.machineDisplayName) } : {}),
+    ...(value.enrollmentIdentity !== undefined ? { enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema.parse(value.enrollmentIdentity) } : {}),
     requireLocalApproval: value.requireLocalApproval === true,
-    channel: normalizePublicReleaseRingLabel(value.channel) || 'stable',
+    channel: readRemoteSshTaskChannel(value.channel),
     serviceMode: value.serviceMode === 'none' ? 'none' : 'user',
     knownHostsMode: value.knownHostsMode === 'system' ? 'system' : 'app',
     ...(relayRuntime
@@ -775,7 +804,7 @@ function parseRemoteBootstrapPromptResolution(
 }
 
 function shouldAutoAcceptHostTrust(
-  parsed: RemoteBootstrapMachineParams,
+  parsed: Pick<RemoteBootstrapMachineParams, 'promptResolution'>,
   trust: Extract<RemoteHostTrustResolution, { status: 'prompt' }>,
 ): boolean {
   const resolution = parsed.promptResolution?.hostTrust;
@@ -863,20 +892,34 @@ type RemoteMachineBootstrapRecipeParams = Readonly<{
   relayRuntime?: Readonly<{ relayUrl: string; mode: 'user' | 'system' }>;
   relayRuntimeLocalServerUrl?: string;
   remoteHappierExecutor: RemoteSshBootstrapHappierJsonExecutor;
-  serviceRecipeExecutor: SetupMachineRecipeExecutor;
+  serviceFlowExecutor: EnrollMachineFlowExecutor;
   createRemoteEnrollmentExecutor(): HappierJsonExecutor | undefined;
   approveLocalAuthRequest(request: Omit<Parameters<RemoteSshBootstrapMachineDeps['approveLocalAuthRequest']>[0], 'parsed'> & { parsed: RemoteBootstrapMachineConfiguration }): Promise<void>;
+  /** Host-private admission port; never part of serialized task configuration. */
+  approveAdmittedEnrollmentRequest?: RemoteMachineBootstrapRecipeParams['approveLocalAuthRequest'];
+  initialAuthStatus?: EnrollMachineAuthStatus;
+  resumeMachineId?: string;
+  deliverAuthApproval?: RemoteSshBootstrapMachineDeps['deliverAuthApproval'];
+  reviewedChild?: HostReviewedChildPortV1;
   assertCurrent?: () => Promise<void>;
   enrollmentProcessIO?: 'streaming' | 'buffered';
-  enrollmentDeadlineMs?: number;
   onEnrollmentDeadline?: (deadlineMs: number) => void;
+  /** Native persistent guests configure their existing process boot owner. */
+  startDaemonProcess?: (options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => Promise<void>;
 }>;
 
 async function runRemoteMachineBootstrapRecipe({
   ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
-  remoteHappierExecutor, serviceRecipeExecutor, createRemoteEnrollmentExecutor, approveLocalAuthRequest, assertCurrent, enrollmentProcessIO, enrollmentDeadlineMs, onEnrollmentDeadline,
+  remoteHappierExecutor, serviceFlowExecutor, createRemoteEnrollmentExecutor, approveLocalAuthRequest, approveAdmittedEnrollmentRequest, initialAuthStatus, resumeMachineId, deliverAuthApproval, reviewedChild, assertCurrent, enrollmentProcessIO, onEnrollmentDeadline, startDaemonProcess,
 }: RemoteMachineBootstrapRecipeParams) {
-  let deadlineMs = enrollmentDeadlineMs ?? Date.now() + REMOTE_MACHINE_ENROLLMENT_TIMEOUT_MS;
+  // The host-issued Create or Retry admission covers its managed pairing.
+  // A correlation, a projected parent or a public task option cannot grant it.
+  const reviewedActionId = reviewedChild
+    ? (await import('@happier-dev/protocol/actions/executor/deploymentRoleChild')).readHostAdmittedReviewedParentV1(reviewedChild)?.actionId
+    : undefined;
+  const requireLocalApproval = !approveAdmittedEnrollmentRequest && (!parsedRemote.managedEnrollment
+    || (reviewedActionId !== 'machines.managed.acquire' && reviewedActionId !== 'machines.managed.bootstrap.retry'));
+  let deadlineMs: number | undefined;
   const updateEnrollmentDeadline = (nextDeadlineMs: number): void => {
     if (deadlineMs === nextDeadlineMs) return;
     deadlineMs = nextDeadlineMs;
@@ -884,9 +927,10 @@ async function runRemoteMachineBootstrapRecipe({
   };
   const remainingEnrollmentMs = () => {
     ctx.signal?.throwIfAborted();
+    if (deadlineMs === undefined) return undefined;
     const remaining = deadlineMs - Date.now();
-    if (remaining <= 0) throw new SystemTaskExecutionError('auth_enrollment_timeout',
-      'Remote Home enrollment timed out. Retry setup to request fresh approval.');
+    if (remaining <= 0) throw new SystemTaskExecutionError('auth_request_expired',
+      'Remote machine pairing approval expired. Retry setup to request fresh approval.');
     return remaining;
   };
   const webappUrl = deriveWebappUrl(parsedRemote.relay.relayUrl, parsedRemote.relay.webappUrl);
@@ -895,34 +939,42 @@ async function runRemoteMachineBootstrapRecipe({
     localServerUrl: relayRuntimeLocalServerUrl ?? null,
   };
       let enrolledRemoteProfileId: string | null = null;
-      const recipeExecutor: SetupMachineRecipeExecutor = {
-        ...serviceRecipeExecutor,
+      const flowExecutor: EnrollMachineFlowExecutor = {
+        ...serviceFlowExecutor,
         readAuthStatus: async () => {
-          await assertCurrent?.();
-          return await serviceRecipeExecutor.readAuthStatus();
+          ctx.signal?.throwIfAborted();
+          return await serviceFlowExecutor.readAuthStatus();
         },
-        ...(serviceRecipeExecutor.installDaemonService ? { installDaemonService: async (options) => {
-          await assertCurrent?.();
-          await serviceRecipeExecutor.installDaemonService!({ ...options, timeoutMs: remainingEnrollmentMs() });
+        ...(serviceFlowExecutor.installDaemonService ? { installDaemonService: async (options) => {
+          ctx.signal?.throwIfAborted();
+          await serviceFlowExecutor.installDaemonService!({ ...options, timeoutMs: remainingEnrollmentMs() });
         } } : {}),
-        ...(serviceRecipeExecutor.startDaemonService ? { startDaemonService: async (options) => {
-          await assertCurrent?.();
-          await serviceRecipeExecutor.startDaemonService!({ ...options, timeoutMs: remainingEnrollmentMs() });
+        ...(serviceFlowExecutor.startDaemonService ? { startDaemonService: async (options) => {
+          ctx.signal?.throwIfAborted();
+          await serviceFlowExecutor.startDaemonService!({ ...options, timeoutMs: remainingEnrollmentMs() });
         } } : {}),
-        ...(serviceRecipeExecutor.restartDaemonService ? { restartDaemonService: async () => {
-          await assertCurrent?.();
-          await serviceRecipeExecutor.restartDaemonService!({ timeoutMs: remainingEnrollmentMs() });
+        ...(serviceFlowExecutor.restartDaemonService ? { restartDaemonService: async () => {
+          ctx.signal?.throwIfAborted();
+          await serviceFlowExecutor.restartDaemonService!({ timeoutMs: remainingEnrollmentMs() });
+        } } : {}),
+        ...(serviceFlowExecutor.waitForReadyDaemon ? { waitForReadyDaemon: async (options) => {
+          ctx.signal?.throwIfAborted();
+          // A live local PID cannot receive the creation-policy child until
+          // Home admits its socket and acknowledges machine-control RPCs.
+          return await serviceFlowExecutor.waitForReadyDaemon!({ ...options,
+            timeoutMs: remainingEnrollmentMs() ?? (resumeMachineId && ctx.signal ? null : undefined),
+            requireMachineControlReady: parsedRemote.managedEnrollment !== undefined });
         } } : {}),
         configureRelay: async (profile) => {
-          await assertCurrent?.();
-          const configuredProfileId = await serviceRecipeExecutor.configureRelay(profile);
+          ctx.signal?.throwIfAborted();
+          const configuredProfileId = await serviceFlowExecutor.configureRelay(profile);
           if (typeof configuredProfileId === 'string' && configuredProfileId.trim()) {
             enrolledRemoteProfileId = configuredProfileId.trim();
           }
           return configuredProfileId;
         },
         enrollAuthPairing: async ({ approvePairingRequest }) => {
-          await assertCurrent?.();
+          ctx.signal?.throwIfAborted();
           const enrollmentExecutor = createRemoteEnrollmentExecutor();
           if (!enrollmentExecutor) {
             throw new SystemTaskExecutionError(
@@ -931,16 +983,15 @@ async function runRemoteMachineBootstrapRecipe({
             );
           }
           let publicKey: string | null = null;
-          const result = await runRemoteHomeEnrollmentRecipe({
+          const result = await runRemoteHomeEnrollmentFlow({
             executor: enrollmentExecutor,
             processIO: enrollmentProcessIO,
             homeTargetInput: parsedRemote.homeTarget
               ? createTransferableHomeTargetInput(parsedRemote.homeTarget)
               : { kind: 'https_url', url: parsedRemote.relay.relayUrl },
             signal: ctx.signal,
-            timeoutMs: remainingEnrollmentMs(),
             onEnrollmentDeadline: updateEnrollmentDeadline,
-            ...(parsedRemote.managedEnrollment ? { managedEnrollment: parsedRemote.managedEnrollment } : {}),
+            ...(parsedRemote.managedEnrollment ? { managedEnrollment: parsedRemote.managedEnrollment, machineDisplayName: parsedRemote.machineDisplayName, initialMachineMetadata: parsedRemote.initialMachineMetadata, deploymentAppBinding: parsedRemote.deploymentAppBinding } : {}),
             approvePairingRequest: async (request) => {
               publicKey = request.publicKey;
               if (!approvePairingRequest) {
@@ -957,12 +1008,38 @@ async function runRemoteMachineBootstrapRecipe({
         },
       };
 
-      const shouldManageService = (parsedRemote.serviceMode ?? 'user') !== 'none';
+      // The admitted identity owns its daemon lifecycle, independent of the
+      // native/SSH carrier. Personal enrollment retains its explicit choice.
+      const lifecycle = parsedRemote.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? 'service'
+        : parsedRemote.enrollmentIdentity?.kind === 'guestProcess' || startDaemonProcess ? 'process'
+          : (parsedRemote.serviceMode ?? 'user') === 'none' ? 'none' : 'service';
+      let processManaged = lifecycle === 'process';
+      const shouldManageService = lifecycle === 'service';
+      if (resumeMachineId) {
+        const executor = createRemoteEnrollmentExecutor();
+        const home = parsedRemote.homeTarget;
+        if (!executor || !home || !parsedRemote.managedEnrollment) {
+          throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Resuming setup requires the retained managed Home.');
+        }
+        const profile = await readLocalServerProfileIdentity(executor, { serverUrl: home.canonicalAuthUrl,
+          serverIdentityId: parsedRemote.managedEnrollment.homeId, requireRecordedHomeIdentity: true });
+        if (!profile.serverId || profile.serverId !== profile.activeServerId) {
+          throw new SystemTaskExecutionError('home_identity_mismatch', 'The retained Machine is not using the selected Home.');
+        }
+        const status = resolveEnrollMachineReadiness(await flowExecutor.readAuthStatus());
+        if (status.credentialState !== 'valid' || status.machineRegistrationState !== 'server-confirmed') {
+          throw new SystemTaskExecutionError('machine_registration_unconfirmed', 'The selected Home did not confirm the remote machine registration.');
+        }
+        if (status.machineId !== resumeMachineId) {
+          throw new SystemTaskExecutionError('machine_identity_mismatch', 'The selected Home confirmed a different remote machine identity.');
+        }
+        enrolledRemoteProfileId = profile.serverId;
+      }
       if (shouldManageService && await preflightRemoteBackgroundServiceReplacement({
         ctx,
         listServices: async () => requireOk(
           await (async () => {
-            await assertCurrent?.();
+            ctx.signal?.throwIfAborted();
             return await remoteHappierExecutor.runHappierJson({ args: ['service', 'list', '--json'] });
           })(),
           'daemon.service.list',
@@ -974,18 +1051,20 @@ async function runRemoteMachineBootstrapRecipe({
       })) {
         // The remote CLI has no per-service uninstall; replacement removes every
         // remote daemon service, exactly as the canonical setup owner does.
-        await assertCurrent?.();
+        ctx.signal?.throwIfAborted();
         requireOk(
           await remoteHappierExecutor.runHappierJson({ args: ['service', 'uninstall', '--all', '--yes', '--json'] }),
           'daemon.service.uninstallAll',
         );
       }
 
-      await assertCurrent?.();
-      const recipeResult = await runSetupMachineRecipe({
+      ctx.signal?.throwIfAborted();
+      const flowResult: EnrollMachineFlowResult = resumeMachineId ? { machineId: resumeMachineId, publicKey: null } : await runEnrollMachineFlow({
         relayProfile,
-        executor: recipeExecutor,
-        ...(parsedRemote.homeTarget?.descriptor
+        executor: flowExecutor,
+        // Explicit Home enrollment selects the guest profile from pairing authority.
+        // A URL-only `server set` would select a credential scope before that identity is known.
+        ...(initialAuthStatus ? { initialAuthStatus } : parsedRemote.homeTarget
           ? {
               initialAuthStatus: {
                 authenticated: false,
@@ -996,10 +1075,10 @@ async function runRemoteMachineBootstrapRecipe({
             }
           : {}),
         steps: {
-          configureRelay: !parsedRemote.homeTarget?.descriptor,
-          installService: shouldManageService,
-          startService: shouldManageService,
-          verifyService: shouldManageService,
+          configureRelay: !parsedRemote.homeTarget,
+          installService: false,
+          startService: false,
+          verifyService: false,
         },
         stepIds: {
           authRequest: 'ssh.auth.request',
@@ -1034,7 +1113,7 @@ async function runRemoteMachineBootstrapRecipe({
             }
           }
           const approvalPayload = redactRemoteBootstrapPayload(requestPayload);
-          if (!shouldAutoApproveAuthRequest(parsedRemote, approvalPayload)) {
+          if (deliverAuthApproval || requireLocalApproval && !shouldAutoApproveAuthRequest(parsedRemote, approvalPayload)) {
             const approval = await ctx.prompt({
               kind: 'auth.approveRemoteProvisioning',
               stepId: 'ssh.auth.approval',
@@ -1042,15 +1121,27 @@ async function runRemoteMachineBootstrapRecipe({
                 ? 'Sign this managed machine into your Account for Account-wide automation?'
                 : 'Approve remote machine pairing',
               data: parsedRemote.managedEnrollment ? { ...approvalPayload, credentialScope: 'account', credentialAuthority: 'account_automation' } : approvalPayload,
+              ...(deliverAuthApproval ? { deliver: async (request: unknown) => {
+                // Releasing pairing context lets the requester approve while
+                // the streaming guest is already waiting to claim/register.
+                await assertCurrent?.();
+                remainingEnrollmentMs();
+                return await deliverAuthApproval({ request, publicKey, homeServerIdentityId,
+                  pairing: requestPayload.pairing, supportsTokenOnly: requestPayload.supportsTokenOnly === true, signal: ctx.signal });
+              } } : {}),
             }) as { approved?: boolean };
             if (approval?.approved !== true) {
               throw new SystemTaskExecutionError('approval_declined', 'Remote machine pairing was not approved');
             }
           }
 
+          ctx.signal?.throwIfAborted();
+          // The requesting client has submitted the ordinary Home approval.
+          // Guest claim/registration verifies it; never fall back to local credentials.
+          if (deliverAuthApproval) return;
           await assertCurrent?.();
           try {
-            await approveLocalAuthRequest({
+            await (approveAdmittedEnrollmentRequest ?? approveLocalAuthRequest)({
               publicKey,
               homeServerIdentityId,
               parsed: parsedLocalForApproval,
@@ -1077,8 +1168,60 @@ async function runRemoteMachineBootstrapRecipe({
         },
       });
 
+      if (!resumeMachineId) {
+        ctx.emit({ type: 'progress', stepId: 'ssh.enrollment.ready', message: 'Remote machine enrollment completed' });
+      }
+      let daemonStatus = flowResult.daemonStatus;
+      if (shouldManageService) {
+        processManaged = await installRemoteDaemonLifecycle({ preferProcess: false, installService: async () => {
+          ctx.emit({ type: 'progress', stepId: 'daemon.service.install', message: 'Installing background service' });
+          await flowExecutor.installDaemonService?.();
+        } }) === 'process';
+        if (!processManaged) {
+          // The dedicated user's install activates its new unit. A second lifecycle
+          // command can restart the daemon while its first Home registration is in flight.
+          if (parsedRemote.enrollmentIdentity?.kind !== 'dedicatedDaemonUser') {
+            ctx.emit({ type: 'progress', stepId: 'daemon.service.start', message: 'Starting background service' });
+            await flowExecutor.startDaemonService?.();
+          }
+          ctx.emit({ type: 'progress', stepId: 'daemon.service.verify', message: 'Verifying background service' });
+          daemonStatus = await flowExecutor.waitForReadyDaemon?.({ signal: ctx.signal });
+          if (daemonStatus && (!daemonStatus.serviceInstalled || !daemonStatus.daemonRunning || daemonStatus.needsAuth)) {
+            throw new SystemTaskExecutionError('daemon_service_not_ready', 'Background service did not reach a ready state.');
+          }
+        }
+      }
+      if (processManaged) {
+        const executor = createRemoteEnrollmentExecutor();
+        if (!executor) throw new SystemTaskExecutionError('remote_cli_update_required', 'Remote enrollment requires the canonical CLI executor.');
+        const options = { signal: ctx.signal, timeoutMs: remainingEnrollmentMs() };
+        ctx.emit({ type: 'progress', stepId: 'daemon.start', message: 'Starting daemon process' });
+        if (startDaemonProcess) await startDaemonProcess(options);
+        else {
+          try {
+            await executor.runHappierJson(['daemon', 'start', '--json'], options);
+          } catch (error) {
+            if (!(error instanceof SystemTaskExecutionError) || error.code !== 'cli_command_failed') throw error;
+            throw new SystemTaskExecutionError('daemon_process_start_failed',
+              'The remote daemon process could not start. Run "happier daemon start --json" on the SSH host as the enrollment user and inspect the reported daemon log.',
+              { details: error.details });
+          }
+        }
+        ctx.emit({ type: 'progress', stepId: 'daemon.process.verify', message: 'Verifying daemon process' });
+        daemonStatus = await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).waitForReadyDaemon!({
+          signal: ctx.signal, timeoutMs: remainingEnrollmentMs(), requireServiceInstalled: false,
+          requireMachineControlReady: parsedRemote.managedEnrollment !== undefined,
+        });
+        if (!daemonStatus.daemonRunning || daemonStatus.needsAuth) throw new SystemTaskExecutionError(
+          'daemon_service_not_ready', 'The enrolled daemon did not reach a ready state.');
+      }
+
       if (parsedRemote.homeTarget) {
-        const confirmed = resolveSetupMachineReadiness(await recipeExecutor.readAuthStatus());
+        // Daemon status already reads the active Home's credential and registration owner.
+        // Standalone enrollment and older daemon status replies still need auth status.
+        const confirmed = daemonStatus?.credentialState !== undefined && daemonStatus.machineRegistrationState !== undefined
+          ? daemonStatus
+          : resolveEnrollMachineReadiness(await flowExecutor.readAuthStatus());
         if (
           confirmed.credentialState !== 'valid'
           || confirmed.machineRegistrationState !== 'server-confirmed'
@@ -1089,16 +1232,16 @@ async function runRemoteMachineBootstrapRecipe({
             'The selected Home did not confirm the remote machine registration.',
           );
         }
-        if (recipeResult.machineId && recipeResult.machineId !== confirmed.machineId) {
+        if (flowResult.machineId && flowResult.machineId !== confirmed.machineId) {
           throw new SystemTaskExecutionError(
             'machine_identity_mismatch',
             'The selected Home confirmed a different remote machine identity.',
           );
         }
         if (
-          shouldManageService
+          (shouldManageService || processManaged)
           && enrolledRemoteProfileId
-          && recipeResult.daemonStatus?.activeServerId !== enrolledRemoteProfileId
+          && daemonStatus?.activeServerId !== enrolledRemoteProfileId
         ) {
           throw new SystemTaskExecutionError(
             'daemon_home_mismatch',
@@ -1107,7 +1250,7 @@ async function runRemoteMachineBootstrapRecipe({
         }
       }
 
-      await assertCurrent?.();
+      ctx.signal?.throwIfAborted();
       ctx.emit({
         type: 'progress',
         stepId: 'ssh.complete',
@@ -1115,40 +1258,41 @@ async function runRemoteMachineBootstrapRecipe({
       });
 
         return {
-          ...(recipeResult.publicKey ? { publicKey: recipeResult.publicKey } : {}),
-          machineId: recipeResult.machineId,
+          ...(flowResult.publicKey ? { publicKey: flowResult.publicKey } : {}),
+          machineId: flowResult.machineId,
           ...(relayRuntime ? { relayRuntime } : {}),
         };
 }
 
-/** Native IO joins the same installer/enrollment/service recipe as SSH. */
+/** Native IO joins the same installer/enrollment/service flow as SSH. */
 export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
   onEnrollmentDeadline?: (deadlineMs: number) => void;
+  startDaemonProcess?: RemoteMachineBootstrapRecipeParams['startDaemonProcess'];
   configuration: RemoteBootstrapMachineConfiguration;
-  installRemoteCli(signal?: AbortSignal): Promise<void>;
+  installRemoteCli(signal?: AbortSignal, context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>): Promise<void>;
   executor: HappierJsonExecutor;
   approveLocalAuthRequest: RemoteMachineBootstrapRecipeParams['approveLocalAuthRequest'];
+  approveAdmittedEnrollmentRequest?: RemoteMachineBootstrapRecipeParams['approveAdmittedEnrollmentRequest'];
+  /** Native retained Homes use the same readiness observation after payload installation. */
+  readInitialAuthStatus?(): Promise<EnrollMachineAuthStatus>;
+  reviewedChild?: HostReviewedChildPortV1;
+  deliverAuthApproval?: RemoteSshBootstrapMachineDeps['deliverAuthApproval'];
+  /** Pairing authority boundary only; installation uses the task's abort signal. */
   assertCurrent(): Promise<void>;
 }>): InteractiveSystemTaskKind<Readonly<{ publicKey?: string; machineId: string | null }>> {
   return {
     async run(ctx) {
-      // Installation authority reads consume the same finite request budget
-      // as sign-in. Starting sign-in must not renew that budget.
-      const enrollmentDeadlineMs = Date.now() + REMOTE_MACHINE_ENROLLMENT_TIMEOUT_MS;
-      input.onEnrollmentDeadline?.(enrollmentDeadlineMs);
-      await input.assertCurrent();
       ctx.signal?.throwIfAborted();
       ctx.emit({ type: 'progress', stepId: 'ssh.installCli', message: 'Ensuring Happier is installed on the remote machine' });
-      await input.installRemoteCli(ctx.signal);
-      await input.assertCurrent();
+      await input.installRemoteCli(ctx.signal, ctx);
+      ctx.emit({ type: 'progress', stepId: 'ssh.payload.ready', message: 'Remote Happier payload ready' });
+      ctx.signal?.throwIfAborted();
       const executor: HappierJsonExecutor = {
         runHappierText: async (args, options) => {
-          await input.assertCurrent();
           ctx.signal?.throwIfAborted();
           return await input.executor.runHappierText(args, { ...options, signal: options?.signal ?? ctx.signal });
         },
         runHappierJson: async (args, options) => {
-          await input.assertCurrent();
           ctx.signal?.throwIfAborted();
           return await input.executor.runHappierJson(args, { ...options, signal: options?.signal ?? ctx.signal });
         },
@@ -1159,14 +1303,45 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
           const result = await executor.runHappierJson(args);
           return normalizeRemoteBootstrapCliJsonResult(result, args[0] === 'auth' && args[1] === 'status');
         } },
-        serviceRecipeExecutor: createSetupMachineRecipeExecutorFromHappierJsonExecutor({ executor }),
+        serviceFlowExecutor: createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }),
         createRemoteEnrollmentExecutor: () => executor,
         approveLocalAuthRequest: input.approveLocalAuthRequest,
+        approveAdmittedEnrollmentRequest: input.approveAdmittedEnrollmentRequest,
+        initialAuthStatus: await input.readInitialAuthStatus?.(),
+        deliverAuthApproval: input.deliverAuthApproval,
+        reviewedChild: input.reviewedChild,
         assertCurrent: input.assertCurrent,
         enrollmentProcessIO: 'buffered',
-        enrollmentDeadlineMs,
         onEnrollmentDeadline: input.onEnrollmentDeadline,
+        startDaemonProcess: input.startDaemonProcess,
       });
     },
   };
+}
+
+/** Settle the existing SSH host question without installing or enrolling a machine. */
+export async function settleRemoteSshHostTrust(ctx: Pick<InteractiveSystemTaskContext, 'prompt'>,
+  trustResolution: RemoteHostTrustResolution, parsed: Pick<RemoteBootstrapMachineParams, 'promptResolution'> = {}): Promise<void> {
+  const trust = trustResolution.status === 'prompt'
+    ? normalizeRemoteHostTrustResolution(trustResolution)
+    : trustResolution;
+
+  if (trust.status === 'prompt') {
+    if (shouldAutoAcceptHostTrust(parsed, trust)) {
+      await trust.accept();
+    } else {
+      const answer = await ctx.prompt({
+        kind: trust.promptKind,
+        stepId: 'ssh.hostTrust',
+        message: trust.promptMessage,
+        data: trust.promptData,
+      }) as { trusted?: boolean };
+      if (answer?.trusted !== true) {
+        await trust.decline?.();
+        throw new SystemTaskExecutionError('host_trust_declined', 'SSH host trust was declined.');
+      }
+      await trust.accept();
+    }
+  }
+
 }

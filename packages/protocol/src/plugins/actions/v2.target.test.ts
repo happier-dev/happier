@@ -4,15 +4,15 @@ import {
   PluginActionContributionV2Schema,
   PluginActionExecutionV2Schema,
   PluginActionInputHintsV2Schema,
-  PluginToolContributionV2Schema,
+  normalizePluginActionInputHintsV2,
   normalizePluginActionSlashV2,
   type PluginActionInputHintsV2,
-  type PluginToolContributionV2,
 } from './v2.js';
-import { PluginCommandContributionV2Schema } from '../contributions/v2.js';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from './protocolComposableSchema.js';
 import type { PluginLocalizedStringV2 } from '../contributions/publicTypes.js';
 import type { InputOptionValue } from '../../inputs/inputFields.js';
+import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import {
   PluginActionExecutionV2Schema as RootPluginActionExecutionV2Schema,
   PluginActionInputHintsV2Schema as RootPluginActionInputHintsV2Schema,
@@ -23,6 +23,74 @@ const localized = { key: 'plugin.title', fallback: 'Title' };
 const daemonExecution = { target: 'daemon' } as const;
 
 describe('plugin executable contribution target grammar', () => {
+  it('preserves preparation role and point grammar in native and projected Account execution', () => {
+    const execution = {
+      target: 'account',
+      account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
+      agentInvokingUi: {
+        when: { op: 'eq', path: 'prepare', value: true },
+        preparation: {
+          point: { pointId: 'connections', protocol: { id: 'happier.test/connections', version: 1 } },
+          role: 'connectionTest',
+        },
+      },
+    };
+    expect(PluginActionExecutionV2Schema.parse(execution)).toEqual(execution);
+    const validate = compileProtocolJsonSchema(
+      zodSchemaToJsonSchemaObject(PluginActionExecutionV2Schema, { target: 'draft-7' }),
+      'draft-07',
+    );
+    expect(validate(execution)).toBe(true);
+    for (const preparation of [
+      { ...execution.agentInvokingUi.preparation, role: 'bad role' },
+      { ...execution.agentInvokingUi.preparation, point: { ...execution.agentInvokingUi.preparation.point, pointId: 'bad.point' } },
+    ]) {
+      const invalid = { ...execution, agentInvokingUi: { ...execution.agentInvokingUi, preparation } };
+      expect(PluginActionExecutionV2Schema.safeParse(invalid).success).toBe(false);
+      expect(validate(invalid)).toBe(false);
+    }
+  });
+
+  it('declares Environment approval independently of contextual placement scopes', () => {
+    const action = {
+      id: 'preview-status', title: localized, scopes: ['global'], surfaces: ['agent'],
+      execution: daemonExecution, dangerLevel: 'writesRemote', approvalScope: 'environment',
+      confirmation: { title: localized, body: localized },
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: { serverId: { type: 'string' }, environmentId: { type: 'string' } },
+        required: ['serverId', 'environmentId'],
+      },
+    };
+    expect(PluginActionContributionV2Schema.parse(action)).toMatchObject({
+      approvalScope: 'environment', scopes: ['global'], dangerLevel: 'writesRemote',
+    });
+    expect(PluginActionContributionV2Schema.safeParse({ ...action, approvalScope: 'account' }).success).toBe(false);
+    expect(PluginActionContributionV2Schema.safeParse({ ...action, scopes: ['environment'] }).success).toBe(false);
+  });
+
+  it('declares named tools and CLI paths on the Action without a second schema or policy', () => {
+    const action = {
+      id: 'save-note', title: localized, scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
+      execution: daemonExecution, dangerLevel: 'safe',
+      inputSchema: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
+      tool: { name: 'notes_add', description: 'Save a note' },
+      toolExposure: { mcp: 'direct' },
+      cli: { path: ['notes', 'add'], aliases: [['note', 'save']], visibility: 'advanced', tmux: 'inherit' },
+    };
+    expect(PluginActionContributionV2Schema.safeParse(action).success).toBe(true);
+    for (const tool of [
+      { ...action.tool, inputSchema: { type: 'object' } },
+      { ...action.tool, availability: { when: { fact: 'plugin.enabled', operator: 'equals', value: false } } },
+      { ...action.tool, safety: 'safe' },
+    ]) expect(PluginActionContributionV2Schema.safeParse({ ...action, tool }).success).toBe(false);
+    expect(PluginActionContributionV2Schema.safeParse({ ...action,
+      cli: { ...action.cli, arguments: { type: 'object' } },
+    }).success).toBe(false);
+    expect(PluginActionContributionV2Schema.safeParse({ ...action,
+      tool: { ...action.tool, toolExposure: { mcp: 'direct' } },
+    }).success).toBe(false);
+  });
   it('carries explicit confirmation facts through the closed plugin declaration', () => {
     const action = {
       id: 'delete', title: localized, scopes: ['session'], surfaces: ['agent'],
@@ -98,6 +166,14 @@ describe('plugin executable contribution target grammar', () => {
     }).success).toBe(false);
   });
 
+  it('resolves scalar parameters before publishing portable Action input hints', () => {
+    const title = { key: 'review.scope', fallback: 'Scope for {target}', params: { target: 'changes' } };
+    const hints = PluginActionInputHintsV2Schema.parse({ fields: [{ path: 'scope', title, widget: 'text' }] });
+    expect(normalizePluginActionInputHintsV2(hints)).toMatchObject({
+      fields: [{ path: 'scope', title: 'Scope for changes', widget: 'text' }],
+    });
+  });
+
   it('accepts only declared root string fields as host-stamped contextual defaults', () => {
     const action = {
       id: 'search-memory',
@@ -133,14 +209,7 @@ describe('plugin executable contribution target grammar', () => {
     }).success).toBe(false);
   });
 
-  it('keeps Tool input hints structurally static-only', () => {
-    expectTypeOf<NonNullable<PluginToolContributionV2['inputHints']>['fields'][number]>()
-      .not.toHaveProperty('optionsSourceId');
-    expectTypeOf<NonNullable<PluginToolContributionV2['inputHints']>['fields'][number]>()
-      .not.toHaveProperty('connectedAccountOptions');
-  });
-
-  it('keeps Action invocation surfaces independent from Tool surfaces and resolves the execution realm', () => {
+  it('keeps Action invocation surfaces explicit and resolves the execution realm', () => {
     const daemonVoiceAction = {
       id: 'start-voice-note',
       title: localized,
@@ -167,13 +236,6 @@ describe('plugin executable contribution target grammar', () => {
     expect(PluginActionContributionV2Schema.safeParse({
       ...daemonVoiceAction,
       execution: { target: 'daemon', client: { artifactId: 'a', exportName: 'a' } },
-    }).success).toBe(false);
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'voice-tool',
-      name: 'Voice tool',
-      title: localized,
-      action: 'start-voice-note',
-      surfaces: ['voice'],
     }).success).toBe(false);
   });
 
@@ -679,6 +741,34 @@ describe('plugin executable contribution target grammar', () => {
     }] }).success).toBe(false);
   });
 
+  it('lets a Connected Account select bind an optional nullable exact account leaf, and nothing looser', () => {
+    const exactRef = {
+      type: 'object' as const,
+      properties: {
+        service: {
+          type: 'object' as const,
+          properties: { pluginId: { type: 'string' as const }, localId: { type: 'string' as const } },
+          required: ['pluginId', 'localId'],
+          additionalProperties: false,
+        },
+        accountId: { type: 'string' as const },
+      },
+      required: ['service', 'accountId'],
+      additionalProperties: false,
+    };
+    const actionWith = (credentialRef: unknown) => ({
+      id: 'prepare-repository', title: localized, scopes: ['machine'], surfaces: ['plugin'],
+      execution: daemonExecution, dangerLevel: 'safe',
+      inputSchema: {
+        type: 'object', properties: { repository: { type: 'string' }, credentialRef },
+        required: ['repository'], additionalProperties: false,
+      },
+      inputHints: { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true }] },
+    });
+    expect(PluginActionContributionV2Schema.safeParse(actionWith({ anyOf: [exactRef, { type: 'null' }] })).success).toBe(true);
+    expect(PluginActionContributionV2Schema.safeParse(actionWith({ anyOf: [{ type: 'string' }, { type: 'null' }] })).success).toBe(false);
+  });
+
   it('admits only the dedicated purpose-derived Connected Account field capability on exact account leaves', () => {
     expect(PluginActionInputHintsV2Schema.safeParse({
       fields: [{
@@ -954,129 +1044,14 @@ describe('plugin executable contribution target grammar', () => {
     }).success).toBe(true);
   });
 
-  it('accepts structured tool authoring fields and rejects open legacy shapes', () => {
-    expect(PluginToolContributionV2Schema.parse({
-      id: 'summarize-tool',
-      name: 'summarize',
-      title: localized,
-      action: { pluginId: 'com.acme.other', localId: 'summarize' },
-      compatibility: { minimumVersion: 2, streaming: true },
-      examples: { voice: { argsExample: '{"scope":"session"}' } },
-      inputHints: {
-        title: localized,
-        fields: [{
-          path: 'scope',
-          title: 'Scope',
-          widget: 'select',
-          options: [{ value: 'session', label: 'Session' }],
-        }],
-      },
-    })).toMatchObject({ name: 'summarize' });
-
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'ui-tool',
-      name: 'ui_tool',
-      title: 'UI tool',
-      surfaces: ['ui'],
-      action: 'run',
-    }).success).toBe(false);
-
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'duplicate-tool-input',
-      name: 'duplicate_tool_input',
-      title: 'Duplicate tool input',
-      action: 'run',
-      inputHints: {
-        fields: [{
-          path: 'scope',
-          title: localized,
-          widget: 'select',
-          options: [{ value: 'session', label: localized }],
-        }, {
-          path: 'scope',
-          title: localized,
-          widget: 'select',
-          options: [{ value: 'project', label: localized }],
-        }],
-      },
-    }).success).toBe(false);
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'plugin-tool',
-      name: 'plugin_tool',
-      title: 'Plugin tool',
-      surfaces: ['plugin'],
-      action: 'run',
-    }).success).toBe(false);
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'connected-account-tool',
-      name: 'connected_account_tool',
-      title: 'Connected Account tool',
-      action: 'run',
-      inputHints: {
-        fields: [{
-          path: 'credentialRef',
-          title: localized,
-          widget: 'select',
-          connectedAccountOptions: true,
-        }],
-      },
-    }).success).toBe(false);
-
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'bad-tool',
-      name: 'bad',
-      title: 'Bad',
-      action: 'run',
-      compatibility: ['v2'],
-    }).success).toBe(false);
-    expect(PluginToolContributionV2Schema.safeParse({
-      id: 'bad-example',
-      name: 'bad_example',
-      title: 'Bad',
-      action: 'run',
-      examples: { voice: { argsExample: '{}', extra: true } },
-    }).success).toBe(false);
-
-    for (const nonObjectSchema of [
-      { type: 'string' as const },
-      { type: 'array' as const, items: { type: 'string' as const } },
-    ]) {
-      expect(PluginToolContributionV2Schema.safeParse({
-        id: 'non-object-input',
-        name: 'non_object_input',
-        title: 'Non-object input',
-        action: 'run',
-        inputSchema: nonObjectSchema,
-      }).success).toBe(false);
-      expect(PluginToolContributionV2Schema.safeParse({
-        id: 'non-object-output',
-        name: 'non_object_output',
-        title: 'Non-object output',
-        action: 'run',
-        outputSchema: nonObjectSchema,
-      }).success).toBe(false);
-    }
-  });
-
-  it('keeps commands strict and limited to public visibility values', () => {
-    expect(PluginCommandContributionV2Schema.parse({
-      id: 'summarize-command',
-      title: localized,
-      path: ['summarize'],
-      action: 'summarize',
-      visibility: 'advanced',
-      arguments: { type: 'object' },
-      availability: { when: { fact: 'host.feature', operator: 'enabled', value: 'summary' } },
-    })).toMatchObject({ visibility: 'advanced' });
-
-    for (const extra of [{ visibility: 'internal' }, { command: 'bad' }]) {
-      expect(PluginCommandContributionV2Schema.safeParse({
-        id: 'bad-command',
-        title: 'Bad',
-        path: ['bad'],
-        action: 'bad',
-        ...extra,
-      }).success).toBe(false);
+  it('keeps named-tool presentation and CLI metadata closed on the Action', () => {
+    const action = { id: 'run', title: localized, scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
+      execution: daemonExecution, dangerLevel: 'safe' };
+    expect(PluginActionContributionV2Schema.safeParse({ ...action, tool: {
+      name: 'run', examples: { mcp: { argsExample: '{}', extra: true } },
+    } }).success).toBe(false);
+    for (const cli of [{ path: [] }, { path: ['run'], visibility: 'internal' }, { path: ['run'], aliases: [[]] }]) {
+      expect(PluginActionContributionV2Schema.safeParse({ ...action, cli }).success).toBe(false);
     }
   });
 });

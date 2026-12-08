@@ -6,9 +6,15 @@ import type {
   SessionPermissionFollowUpPromptIntent as SessionPermissionFollowUpPromptIntentV1,
 } from '@happier-dev/plugin-sdk/sessions';
 import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 export type AcpPermissionDecisionResult = Readonly<{
   decision: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
+  nativeChoice?: NativePermissionChoiceAnswerV1;
+  mode?: SessionPermissionRespondRpcParamsV1['mode'];
+  allowedTools?: readonly string[];
+  updatedPermissions?: unknown;
+  execPolicyAmendment?: SessionPermissionRespondRpcParamsV1['execPolicyAmendment'];
   rationale?: string;
   followUpPrompt?: SessionPermissionFollowUpPromptIntentV1;
 }>;
@@ -20,16 +26,23 @@ export type AcpPermissionDecisionResult = Readonly<{
 export type AcpPermissionCausalAuthority = SessionInputCausalPermissionAuthorityV1;
 
 export type AcpPermissionCallContext = Readonly<{
+  buildNativeChoices?: import('@happier-dev/agents').SessionPermissionChoicesProducerV1;
+  nativeChoices?: NativePermissionChoicesV1;
+  /** This offer answers a native plan review and cannot establish a lasting tool grant. */
+  nativePlanReview?: true;
   /** Cancellation of this exact native ACP request, independent of its turn. */
   signal?: AbortSignal;
-  /** Host-only child Run policy input; never an admitted user-input authority. */
+  /** Host-only managed MCP policy input. */
   mcpToolPolicy?: Readonly<{
     permissionMode: string;
     readContext: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
+    selectedTool?: import('@/mcp/runtime/resolveMcpToolIdentity').SelectedMcpToolPolicyInput;
   }>;
   origin?: 'host_acp_fs_write' | 'host_occurrence_question';
   /** Request lifetime is independent of the causal turn's permission authority. */
   lifetime?: 'turn' | 'occurrence';
+  /** Authenticated Home requester for a person-initiated MCP App tool call. */
+  requesterAccountId?: string;
   /**
    * Exact host turn that admitted this permission request. ACP transports this
    * host-stamped identity; providers and plugins never create or infer it.
@@ -41,8 +54,20 @@ export type AcpPermissionCallContext = Readonly<{
    * must fail closed rather than inherit mutable Session mode.
    */
   causalPermissionAuthority?: AcpPermissionCausalAuthority | null;
+  /** True admits unattributed native work. A provider prompt still uses the turn's causal authority. */
+  requireExplicitApproval?: true | 'provider';
+  /**
+   * Host-only: the request belongs to the user's own Session turn, so it answers to the Session's permission mode as
+   * the user changes it, pending requests included. Background, continuation and Execution Run work never carries it
+   * and keeps the ceiling it was admitted under.
+   */
+  followsSessionPolicy?: true;
   /** Host-private current caller mode; the original admitted ceiling remains immutable. */
   callerPermissionMode?: string | null;
+}>;
+
+export type AcpElicitationCallContext = AcpPermissionCallContext & Readonly<{
+  toolCallInput?: unknown;
 }>;
 
 /**
@@ -90,7 +115,7 @@ export interface AcpPermissionHandler {
    */
   handleElicitation?(
     request: CreateElicitationRequest,
-    context?: AcpPermissionCallContext,
+    context?: AcpElicitationCallContext,
   ): Promise<CreateElicitationResponse>;
 
   /**
@@ -100,5 +125,11 @@ export interface AcpPermissionHandler {
    */
   abortPendingRequestAndFlush?(requestId: string, reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void>;
 
-  abortPendingRequestsAndFlush?(reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void>;
+  abortPendingRequestsAndFlush?(
+    reason: string,
+    options?: Readonly<{ preserveQuestions?: boolean; keepRetainedPastTurn?: boolean }>,
+  ): Promise<void>;
+
+  /** Keep one pending request through the end of its turn because the provider keeps waiting on it. */
+  retainPendingRequestPastTurn?(toolCallId: string): boolean;
 }

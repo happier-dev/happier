@@ -1,10 +1,11 @@
+import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import * as React from 'react';
-import { usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
+import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
+import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute, resolvePluginsSurfaceHost } from './model/pluginsSurfaceRoutes';
-import { useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
-import { ScrollView, View } from 'react-native';
+import { Status, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginProjectionDiagnostic } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -14,7 +15,6 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -23,18 +23,19 @@ import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Text } from '@/components/ui/text/Text';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Typography } from '@/constants/Typography';
-import { t, type TranslationKeyNoParams } from '@/text';
+import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 import { PluginMark } from './PluginMark';
-import { PluginCardStatus } from './collection/PluginCardStatus';
 import { PluginsPageCollection } from './collection/PluginsPageCollection';
 import { buildPluginMarketplaceDiscoverIssues } from './model/pluginMarketplaceDiscoverIssues';
-import { PLUGIN_KIND_SHELF_ORDER, pluginKindShelfTitle, resolvePluginKindShelf, type PluginKindShelfKey } from './model/pluginContributionKindLabel';
+import { PLUGIN_KIND_SHELF_ORDER, pluginKindShelfTitle, pluginListingAdds, resolvePluginKindShelf, type PluginKindShelfKey } from './model/pluginContributionKindLabel';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 
 /** The machine's contribution projection facts a plugin row reads: its Agent mark and what it adds. */
@@ -48,27 +49,37 @@ import type {
     PluginMarketplaceNonInstallableListing,
 } from './readPluginMarketplaceCatalog';
 import { Icon } from '@/components/ui/icons/Icon';
-import type { InstalledPluginActionId, PluginRoutineOperationSettlement } from './model/usePluginSettingsScreenState';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
+import { executeWorkspaceUiAction } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactSource } from '@/hooks/inbox/useInboxArtifactSource';
+import { listOpenPluginApprovalArtifactsForMachine } from '@/sync/domains/artifacts/approvalArtifacts';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { InstalledPluginActionId, PluginRoutineOperationSettlement, PluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 import {
     catalogReviewStatusLabel,
-    projectBrowseShelves,
-    formatPendingPluginChangeSubtitle,
-    formatPendingPluginChangeTitle,
+    projectBrowseSections,
     projectDevelopmentPluginPresentation,
     projectInstalledPluginLifecycleCapabilities,
+    resolveInstalledPluginEnablementToggle,
     projectInstalledPluginPresentation,
     installedPluginVersionLabel,
     isPluginIncludedWithHappier,
+    indexInstalledPluginIdsByCatalogEntry,
     partitionInstalledPlugins,
-    readPendingPluginChangeListingId,
     type DevelopmentPluginEntry,
-    type DiscoverShelf,
     type InstalledPluginEntry,
     type PendingPluginChangeListing,
-    type PluginMarketplaceActionRequest,
+    describePluginContentCounts,
 } from './model/pluginMarketplaceModel';
 import type { DevelopmentStartUnavailableReason } from './development/developmentStartAvailability';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { StoreInstalledPluginSelection } from '@/components/store/StoreInstalledPluginSelection';
 
 /** Grid (cards, the default) or List (rows) — the Plugins page's two presentations of one collection. */
 export type PluginsCollectionPresentation = 'grid' | 'list';
@@ -85,6 +96,7 @@ export type PluginsCollectionPresentation = 'grid' | 'list';
  */
 export function InstalledPluginsSection(props: Readonly<{
     collectionState: PluginsCollectionState;
+    noTargetMessage?: string;
     /** The plugins the search and filter leave visible. */
     installedPlugins: readonly InstalledPluginEntry[];
     presentation: PluginsCollectionPresentation;
@@ -110,7 +122,7 @@ export function InstalledPluginsSection(props: Readonly<{
     onNavigateToPlugin: (pluginId: string) => void;
     /** The open plugin closes (Escape inside the collection). */
     onClosePlugin?: () => void;
-    onRunAction: (action: InstalledPluginActionId, pluginId: string) => void;
+    onRunAction: (action: InstalledPluginActionId, pluginId: string) => void | Promise<PluginRoutineOperationSettlement | null>;
     /** The page above and below the plugins, in the page's one scroller. */
     header?: React.ReactNode;
     footer?: React.ReactNode;
@@ -120,8 +132,41 @@ export function InstalledPluginsSection(props: Readonly<{
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const ready = props.collectionState === 'ready' || props.collectionState === 'offline';
     const offline = props.collectionState === 'offline';
-    const rows = ready ? projectInstalledPluginRows(props, offline) : NO_INSTALLED_ROWS;
-    const { onNavigateToPlugin, onClosePlugin } = props;
+    const {
+        installedPlugins,
+        projectionByPluginId,
+        presentation,
+        machineCoverageByPluginId,
+        canRunActions,
+        isPluginActionInFlight,
+        onNavigateToPlugin,
+        onClosePlugin,
+        onRunAction,
+    } = props;
+    const rows = React.useMemo(
+        () => (ready ? projectInstalledPluginRows({
+            installedPlugins,
+            projectionByPluginId,
+            presentation,
+            machineCoverageByPluginId,
+            canRunActions,
+            isPluginActionInFlight,
+            onNavigateToPlugin,
+            onRunAction,
+        }, offline) : NO_INSTALLED_ROWS),
+        [
+            ready,
+            offline,
+            installedPlugins,
+            projectionByPluginId,
+            presentation,
+            machineCoverageByPluginId,
+            canRunActions,
+            isPluginActionInFlight,
+            onNavigateToPlugin,
+            onRunAction,
+        ],
+    );
     const onOpenChange = React.useCallback((key: string | null) => {
         if (key === null) onClosePlugin?.();
         else onNavigateToPlugin(key);
@@ -129,13 +174,13 @@ export function InstalledPluginsSection(props: Readonly<{
     // What ships with Happier waits behind one quiet line; a search or filter opens it, so a match is never hidden.
     const [includedShown, setIncludedShown] = React.useState(false);
     const includedOpen = includedShown || props.filtering === true;
-    const groups = React.useMemo(() => buildInstalledPluginShelves(rows, includedOpen), [rows, includedOpen]);
+    const includedCount = rows.filter((row) => row.group === 'included').length;
+    const groups = React.useMemo(() => buildInstalledPluginShelves(rows, includedOpen, includedCount), [rows, includedOpen, includedCount]);
     const filter = React.useMemo(
         () => (includedOpen ? undefined : (row: InstalledPluginRow) => row.group === 'added'),
         [includedOpen],
     );
     const filtering = props.filtering === true;
-    const includedCount = rows.filter((row) => row.group === 'included').length;
     // A quiet text action on the line, like Browse's "See all": the line is a disclosure, not a button bar.
     const groupAction = React.useCallback((groupKey: string) => (groupKey !== INCLUDED_SHELF || filtering ? null : {
         label: includedShown
@@ -149,6 +194,7 @@ export function InstalledPluginsSection(props: Readonly<{
     const model = useHappierCollection<InstalledPluginRow>({
         items: rows,
         keyOf: readInstalledPluginRowKey,
+        selection: 'multiple',
         groups,
         order: orderInstalledPluginRows,
         ...(filter ? { filter } : {}),
@@ -160,6 +206,10 @@ export function InstalledPluginsSection(props: Readonly<{
         () => new Map(rows.map((row) => [row.entry.pluginId, row.control] as const)),
         [rows],
     );
+    const selection = React.useMemo(
+        () => ({ multiple: { store: model.selectionStore!, isItemSelectable: isInstalledPluginSelectable } }),
+        [model.selectionStore],
+    );
     const empty = (() => {
         switch (props.collectionState) {
             case 'noTarget':
@@ -167,7 +217,7 @@ export function InstalledPluginsSection(props: Readonly<{
                     <ItemGroup>
                         <Item
                             testID="settings.plugins.marketplace.installed.noTarget"
-                            title={t('settingsPlugins.surfaces.chooseMachineInstalled')}
+                            title={props.noTargetMessage ?? t('settingsPlugins.surfaces.chooseMachineInstalled')}
                             mode="info"
                             showChevron={false}
                         />
@@ -232,12 +282,19 @@ export function InstalledPluginsSection(props: Readonly<{
             <PluginsPageCollection<InstalledPluginRow>
                 testID="settings.plugins.marketplace.installed"
                 model={model}
+                selection={selection}
                 anatomy={anatomy}
                 presentation={props.presentation}
                 accessibilityLabel={t('settingsPlugins.surfaces.navigationTitle')}
                 // Nothing added yet: the invitation leads, above the line that holds what ships with Happier.
                 header={nothingAdded && !filtering ? <>{props.header}{installedInvite(props.onDiscover, maxWidthStyle, true)}</> : props.header}
-                footer={props.footer}
+                footer={<>
+                    <StoreInstalledPluginSelection key={`${props.serverId}:${props.machineId}`} store={model.selectionStore!}
+                        plugins={props.installedPlugins} enabled={props.canRunActions && ready && !offline}
+                        isPluginActionInFlight={props.isPluginActionInFlight} onRunAction={props.onRunAction}
+                        renderOutcome={renderInstalledPluginOutcome} />
+                    {props.footer}
+                </>}
                 groupAction={groupAction}
                 loading={props.collectionState === 'loading'}
                 {...(empty === undefined ? {} : { empty })}
@@ -259,9 +316,11 @@ function installedInvite(onDiscover: () => void, maxWidthStyle: ReturnType<typeo
                 title={nothingAdded ? t('settingsPlugins.surfaces.nothingAddedTitle') : t('settingsPlugins.surfaces.emptyTitle')}
                 subtitle={t('settingsPlugins.surfaces.emptyBody')}
                 action={(
+                    // The page header's Add is the page's one primary; the invitation's way in stays secondary.
                     <RoundButton
                         testID="settings.plugins.marketplace.installed.empty.browse"
                         size="normal"
+                        display="secondary"
                         title={t('settingsPlugins.surfaces.browsePlugins')}
                         onPress={onDiscover}
                     />
@@ -287,6 +346,11 @@ const NO_INSTALLED_ROWS: readonly InstalledPluginRow[] = Object.freeze([]);
 const NO_ROW_ACTIONS = Object.freeze({});
 
 const readInstalledPluginRowKey = (row: InstalledPluginRow) => row.entry.pluginId;
+const isInstalledPluginSelectable = (row: InstalledPluginRow) => {
+    const capabilities = projectInstalledPluginLifecycleCapabilities(row.entry);
+    return capabilities.canUpdate || capabilities.canUninstall;
+};
+const renderInstalledPluginOutcome = (settlement: PluginRoutineOperationSettlement) => <PluginRoutineOperationSettlementRow settlement={settlement} scope="installed" />;
 
 /**
  * Within a shelf, plugins that say what they are for come first, then compact tiles, each in their given
@@ -300,23 +364,29 @@ type InstalledPluginShelfKey = 'added' | 'included' | PluginKindShelfKey;
 
 const INCLUDED_SHELF = 'included';
 const INCLUDED_REST_SHELF = 'includedRest';
+/** Names the closed included line shows before "and N more" when no kinds are known. */
+const INCLUDED_NAMES_SHOWN = 3;
 
 /**
  * What the user added, then one quiet line for what ships with Happier, named by the kinds it holds. Opened,
  * that line is followed by a shelf per kind (Agents, Machines, Code hosting…) and the included plugins whose
  * kind is not known; with no kinds known at all, those sit under the line itself.
  */
-function buildInstalledPluginShelves(rows: readonly InstalledPluginRow[], includedOpen: boolean) {
+function buildInstalledPluginShelves(rows: readonly InstalledPluginRow[], includedOpen: boolean, includedCount: number) {
     const present = new Set(rows.map((row) => row.shelf));
     const kindShelves = PLUGIN_KIND_SHELF_ORDER.filter((key) => present.has(key));
-    const hasIncluded = rows.some((row) => row.group === 'included');
-    const axis: { key: string; title: string; description?: string }[] = [];
+    const axis: { key: string; title: string; count?: number; description?: string }[] = [];
     if (present.has('added')) axis.push({ key: 'added', title: t('settingsPlugins.surfaces.addedGroup') });
-    if (hasIncluded) {
+    if (includedCount > 0) {
         axis.push({
             key: INCLUDED_SHELF,
             title: t('settingsPlugins.rowSource.bundled'),
-            ...(kindShelves.length > 0 ? { description: kindShelves.map(pluginKindShelfTitle).join(' · ') } : {}),
+            count: includedCount,
+            // Closed, the line still says what it holds: its kinds, or (none known yet) the first few by name.
+            description: kindShelves.length > 0
+                ? kindShelves.map(pluginKindShelfTitle).join(' · ')
+                : formatAgentNameListFolded(rows.filter((row) => row.group === 'included')
+                    .sort(orderInstalledPluginRows).map((row) => row.entry.title), INCLUDED_NAMES_SHOWN),
         });
     }
     if (includedOpen) {
@@ -359,9 +429,8 @@ function projectInstalledPluginRows(
     const { added, included } = partitionInstalledPlugins(props.installedPlugins);
     /** `sectionNamesSource`: the group header already says where these plugins come from. */
     const project = (entry: InstalledPluginEntry, group: InstalledPluginRow['group']): InstalledPluginRow => {
-        const capabilities = projectInstalledPluginLifecycleCapabilities(entry);
-        const toggleAction = entry.enabled ? 'disable' as const : 'enable' as const;
-        const canToggle = entry.enabled ? capabilities.canDisable : capabilities.canEnable;
+        // The detail head's own switch decision, so the card and the detail never disagree.
+        const { value: machineEnabled, action: toggleAction, canToggle } = resolveInstalledPluginEnablementToggle(entry);
         const busy = props.isPluginActionInFlight(entry.pluginId);
         const presentation = projectInstalledPluginPresentation(entry);
         const observedOnly = entry.accountInstallations !== undefined;
@@ -375,6 +444,9 @@ function projectInstalledPluginRows(
             ? null
             : offline
             ? t('settingsPlugins.surfaces.lastKnown', { status: presentation.status.label })
+            // The switch is this machine's; when the Account keeps the plugin off, that is the reason to name.
+            : !needsDecision && entry.accountEnabled === false
+                ? t('settingsPlugins.rowStatus.offInAccount')
             : presentation.status.id === 'enabled' && props.presentation === 'list'
                 ? null : presentation.attentionLabel ?? presentation.status.label;
         // A healthy, enabled plugin says where it runs; anything else keeps its own status.
@@ -400,15 +472,15 @@ function projectInstalledPluginRows(
         ) : (
             <Switch
                 testID={`settings.plugins.marketplace.installed.${entry.pluginId}.action.${toggleAction}`}
-                value={entry.enabled}
+                value={machineEnabled}
                 disabled={offline || !canToggle || !props.canRunActions || busy}
                 onValueChange={() => props.onRunAction(toggleAction, entry.pluginId)}
-                accessibilityLabel={buildActionRowAccessibilityLabel([t('common.enabled'), entry.title])}
+                accessibilityLabel={buildActionRowAccessibilityLabel([
+                    entry.machineEnabled === undefined ? t('common.enabled') : t('settingsPlugins.enablement.machine'), entry.title,
+                ])}
             />
         );
-        // A plugin that ships with Happier and cannot be switched off says so quietly instead of
-        // showing a switch that does nothing.
-        const locked = !showReview && !canToggle && isPluginIncludedWithHappier({ installed: entry });
+        const includedWithHappier = isPluginIncludedWithHappier({ installed: entry });
         const kindShelf = group === 'included'
             ? resolvePluginKindShelf(props.projectionByPluginId?.[entry.pluginId]?.contributionKinds)?.key ?? null
             : null;
@@ -416,11 +488,12 @@ function projectInstalledPluginRows(
             entry,
             group,
             shelf: group === 'added' ? 'added' : kindShelf ?? 'included',
-            // An included plugin that cannot be switched off has no control to label: while it is healthy it
-            // says nothing, rather than "Enabled" on every card.
-            statusLabel: coverage ?? (locked && !observedOnly && entry.enabled && !needsDecision && !offline ? null : statusLabel),
+            // Healthy included plugins stay quiet; their switch conveys the Machine setting.
+            statusLabel: coverage ?? (includedWithHappier && !observedOnly && entry.enabled && !needsDecision && !offline ? null : statusLabel),
             statusTone,
-            control: locked || observedOnly ? null : control,
+            // Every card keeps the Enabled switch in its footer (lab cplugins G1/G2); one this machine has not
+            // described shows it unavailable, as the detail head does.
+            control,
             byline: group === 'included' ? null : presentation.sourceLabel,
         };
     };
@@ -431,9 +504,9 @@ function projectInstalledPluginRows(
 function useInstalledPluginAnatomy(projectionByPluginId: PluginProjectionFactsById | undefined, machineId: string | null | undefined, serverId: string | null | undefined, presentation: PluginsCollectionPresentation): CollectionAnatomy<InstalledPluginRow> {
     const host = resolvePluginsSurfaceHost(usePathname());
     return React.useMemo(() => ({
-        wrapItem: (row, content) => <WorkspaceDestinationRow href={buildPluginsHomeRoute(host, {
+        destination: (row) => ({ href: buildPluginsHomeRoute(host, {
             view: 'installed', open: { kind: 'installed', pluginId: row.entry.pluginId },
-        })}>{content}</WorkspaceDestinationRow>,
+        }) }),
         glyph: (row) => (
             <PluginMark title={row.entry.title} pluginId={row.entry.pluginId} iconAgentId={projectionByPluginId?.[row.entry.pluginId]?.iconAgentId ?? null}
                 installedPackage={projectionByPluginId?.[row.entry.pluginId]?.installedPackage} machineId={machineId} serverId={serverId} />
@@ -445,9 +518,10 @@ function useInstalledPluginAnatomy(projectionByPluginId: PluginProjectionFactsBy
         // card composes it as a compact tile instead of reserving an empty band (R-APP-14).
         description: (row) => row.entry.description ?? null,
         reason: (row) => (row.statusLabel
-            ? <PluginCardStatus label={row.statusLabel} tone={row.statusTone} />
+            ? <Status label={row.statusLabel} tone={row.statusTone === 'quiet' ? 'secondary' : row.statusTone}
+                presentation="inline" indicator={row.statusTone !== 'quiet'} />
             : null),
-        // A card's control sits in its footer; a list row's is its row action (`useInstalledPluginRowActions`),
+        // A card's control uses the shared action slot; a list row's is its row action (`useInstalledPluginRowActions`),
         // which the Collection draws in every list geometry, so the list does not draw it a second time.
         ...(presentation === 'grid' ? { action: (row: InstalledPluginRow) => row.control } : {}),
         accessibilityLabel: (row) => buildActionRowAccessibilityLabel([row.entry.title, t('common.details')]) ?? row.entry.title,
@@ -484,100 +558,150 @@ function PluginsNoMatch(props: Readonly<{
     );
 }
 
-/**
- * The decisions this machine's daemon is holding for the present user.
- *
- * This is the app half of the agent-authored plugin loop: an Agent can prepare
- * a plugin change but cannot approve source-root or package trust, so without
- * this section its change is invisible and expires unanswered. The section is
- * rendered only when something is actually waiting, as one tinted notice at
- * the top of the page, so it reads as attention rather than as furniture.
- */
+/** Ordinary Inbox reviews and daemon-owned applying facts for the selected Machine. */
 export function PendingPluginChangesSection(props: Readonly<{
     pendingChanges: readonly PendingPluginChangeListing[];
-    canRunActions: boolean;
-    isPluginActionInFlight: (pendingChangeId: string) => boolean;
-    onDecide: (pendingChangeId: string, decision: 'approve' | 'reject') => void;
+    active: boolean;
+    target: Readonly<{ serverId: string; machineId: string }> | null;
 }>) {
-    const { theme } = useUnistyles();
-    const styles = sectionStylesheet;
-    if (props.pendingChanges.length === 0) return null;
+    const activeScope = useActiveServerAccountScope();
+    const currentTarget = React.useRef(props.target);
+    currentTarget.current = props.active ? props.target : null;
+    React.useEffect(() => {
+        currentTarget.current = props.active ? props.target : null;
+        return () => { currentTarget.current = null; };
+    }, [props.active, props.target?.serverId, props.target?.machineId]);
+    if (!props.active || !props.target) return null;
+    const target = props.target;
+    const scope = selectActiveServerAccountScopeForServer(activeScope, target.serverId);
+    // The existing Inbox inventory belongs to the active Account; foreign targets
+    // retain daemon applying facts without introducing another approval source.
+    if (!scope) return <PendingPluginChangesRows pendingChanges={props.pendingChanges} approvalRows={[]} sourceUnavailable={false} />;
+    return <InboxArtifactSourceBoundary>
+        <PendingPluginChangesContent pendingChanges={props.pendingChanges} scope={scope} target={target}
+            isCurrentTarget={() => currentTarget.current?.serverId === target.serverId
+                && currentTarget.current?.machineId === target.machineId} />
+    </InboxArtifactSourceBoundary>;
+}
+
+function PendingPluginChangesContent(props: Readonly<{
+    pendingChanges: readonly PendingPluginChangeListing[];
+    scope: ServerAccountScope;
+    target: Readonly<{ serverId: string; machineId: string }>;
+    isCurrentTarget: () => boolean;
+}>) {
+    const router = useRouter();
+    // Plugin approvals are matched by their request body.
+    useInboxArtifactBodyDemand();
+    const { openApprovals } = useInboxArtifactItems();
+    const source = useInboxArtifactSource();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const approvals = listOpenPluginApprovalArtifactsForMachine(openApprovals, {
+        ...props.scope, machineId: props.target.machineId,
+    });
+    const approvalRows = approvals.map(entry => ({ id: entry.artifact.id, entry,
+        onReview: async () => {
+            if (!props.isCurrentTarget() || !lifetime?.isCurrent()) return;
+            await executeWorkspaceUiAction({ actionId: 'workspace.tabs.open',
+                input: { href: buildApprovalHref(entry.artifact.id, props.target.serverId) } }, router.push);
+        } }));
+    return <PendingPluginChangesRows serverId={props.target.serverId} pendingChanges={props.pendingChanges} approvalRows={approvalRows}
+        sourceUnavailable={source.phase === 'failed' || source.phase === 'partial'} onRetry={source.retry} />;
+}
+
+type PendingPluginApproval = ReturnType<typeof listOpenPluginApprovalArtifactsForMachine>[number];
+
+function PendingPluginChangesRows(props: Readonly<{
+    serverId?: string;
+    pendingChanges: readonly PendingPluginChangeListing[];
+    approvalRows: readonly Readonly<{ id: string; entry: PendingPluginApproval; onReview: () => Promise<void> }>[];
+    sourceUnavailable: boolean;
+    onRetry?: () => void;
+}>) {
+    const applying = props.pendingChanges.flatMap(entry => entry.kind === 'applying' ? [entry.pendingChangeId] : []);
+    const confirmed = props.approvalRows.length > 0 || applying.length > 0;
+    if (!confirmed && !props.sourceUnavailable) return null;
     return (
         <View
             testID="settings.plugins.management.pendingChanges"
             accessibilityLiveRegion="polite"
         >
+            {/* The heading claims changes are waiting; a failed read with nothing retained confirms none, so it shows
+                only its failure and Retry. */}
             <ItemGroup
-                title={t('settingsPlugins.pendingChangesTitle')}
-                description={t('settingsPlugins.pendingChangesFooter')}
-                containerStyle={styles.pendingNotice}
+                title={confirmed ? t('settingsPlugins.pendingChangesTitle') : undefined}
+                description={confirmed ? t('settingsPlugins.pendingChangesFooter') : undefined}
             >
-                {props.pendingChanges.map((entry) => {
-                    const pendingChangeId = readPendingPluginChangeListingId(entry);
-                    const busy = props.isPluginActionInFlight(pendingChangeId);
-                    // Local flight suppresses duplicate interaction only. The
-                    // daemon listing is the sole owner of apply state.
-                    const applying = entry.kind === 'applying';
-                    const decidable = !applying;
-                    return (
-                        <Item
-                            key={pendingChangeId}
-                            testID={`settings.plugins.management.pendingChanges.${pendingChangeId}`}
-                            title={formatPendingPluginChangeTitle(entry)}
-                            subtitle={entry.kind === 'applying'
-                                ? undefined
-                                : formatPendingPluginChangeSubtitle(entry)}
-                            subtitleLines={0}
-                            icon={<Icon
-                                name="shield-check"
-                                size={20}
-                                color={applying ? theme.colors.text.secondary : theme.colors.state.info.foreground}
-                            />}
-                            showChevron={false}
-                            loading={applying}
-                            mode="info"
-                            accessoryLayout="adaptive"
-                            rightElementOutsidePressable
-                            rightElement={decidable ? (
-                                // The row action opens the full install-and-trust
-                                // review (or, for a source-root change, the folder
-                                // trust confirmation) before anything is decided;
-                                // nothing has been approved yet, so the label says
-                                // Review, and the reject action — which discards
-                                // without ever opening the review — does not claim
-                                // that it shows one.
-                                <ItemRowActions
-                                    title={formatPendingPluginChangeTitle(entry)}
-                                    compactActionIds={['review', 'reject']}
-                                    overflowTriggerTestID={`settings.plugins.management.pendingChanges.${pendingChangeId}.actions.overflow`}
-                                    actions={[
-                                        {
-                                            id: 'review',
-                                            title: t('settingsPlugins.pendingChangeReviewAction'),
-                                            subtitle: t('settingsPlugins.pendingChangesReviewHint'),
-                                            icon: 'eye',
-                                            inlineTestID: `settings.plugins.management.pendingChanges.${pendingChangeId}.action.review`,
-                                            disabled: !props.canRunActions || busy,
-                                            onPress: () => props.onDecide(pendingChangeId, 'approve'),
-                                        },
-                                        {
-                                            id: 'reject',
-                                            title: t('approvals.reject'),
-                                            subtitle: t('settingsPlugins.pendingChangeRejectHint'),
-                                            icon: 'x-circle',
-                                            destructive: true,
-                                            inlineTestID: `settings.plugins.management.pendingChanges.${pendingChangeId}.action.reject`,
-                                            disabled: !props.canRunActions || busy,
-                                            onPress: () => props.onDecide(pendingChangeId, 'reject'),
-                                        },
-                                    ]}
-                                />
-                            ) : undefined}
-                        />
-                    );
-                })}
+                {/* The Inbox's own words for a partial source: retained rows stay at full strength under the line. */}
+                {props.sourceUnavailable ? (confirmed ? <SurfaceFreshnessOnSheetProvider><SurfaceFreshnessLine
+                    testID="settings.plugins.management.pendingChanges.approvalsUnavailable"
+                    reason={t('inbox.work.stale.sources')}
+                    action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined} /></SurfaceFreshnessOnSheetProvider> : <SurfaceStateCard
+                    testID="settings.plugins.management.pendingChanges.approvalsUnavailable"
+                    size="line" kind="unavailable" title={t('inbox.work.stale.sources')}
+                    action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined} />) : null}
+                {props.approvalRows.map((row) => (
+                    <PendingPluginApprovalRow key={`approval:${row.id}`} id={row.id} entry={row.entry}
+                        serverId={props.serverId ?? null} onReview={row.onReview} />
+                ))}
+                {applying.map((id) => (
+                    <PendingPluginChangeRow key={`applying:${id}`} id={id} title={t('settingsPlugins.pendingChangeApplying')} />
+                ))}
             </ItemGroup>
         </View>
+    );
+}
+
+/** Named by the approval's one title owner, the same words as its Inbox row and page. */
+function PendingPluginApprovalRow(props: Readonly<{
+    id: string;
+    entry: PendingPluginApproval;
+    serverId: string | null;
+    onReview: () => Promise<void>;
+    showDivider?: boolean;
+}>) {
+    const { title } = useApprovalRequestTitle(readApprovalArtifactTitleInput(
+        { header: props.entry.artifact.header, title: null },
+        { family: 'built_in', request: props.entry.approval },
+    ), props.serverId);
+    return <PendingPluginChangeRow id={props.id} title={title} onReview={props.onReview} showDivider={props.showDivider} />;
+}
+
+/** A waiting change speaks in the attention amber; one being applied is already out of the person's hands. */
+function PendingPluginChangeRow(props: Readonly<{
+    id: string;
+    title: string;
+    onReview?: () => Promise<void>;
+    showDivider?: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    return (
+        <Item
+            testID={`settings.plugins.management.pendingChanges.${props.id}`}
+            title={props.title}
+            icon={<Icon
+                name="shield-check"
+                size={20}
+                color={props.onReview ? theme.colors.state.attention.foreground : theme.colors.text.secondary}
+            />}
+            showChevron={false}
+            showDivider={props.showDivider}
+            loading={!props.onReview}
+            mode="info"
+            // A row's one action stays at its end on a phone; beneath the title it became a full-width bar per row.
+            accessoryLayout="inline"
+            rightElementOutsidePressable
+            rightElement={props.onReview ? (
+                <RoundButton
+                    testID={`settings.plugins.management.pendingChanges.${props.id}.action.review`}
+                    size="small"
+                    display="secondary"
+                    title={t('settingsPlugins.pendingChangeReviewAction')}
+                    accessibilityHint={t('settingsPlugins.pendingChangesReviewHint')}
+                    onPress={props.onReview}
+                />
+            ) : undefined}
+        />
     );
 }
 
@@ -587,21 +711,33 @@ export function PluginRoutineOperationSettlementRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     if (props.settlement?.scope !== props.scope) return null;
+    const errorCode = props.settlement.errorCode;
     return (
         <View
             testID={`settings.plugins.${props.scope}.operationSettlement`}
             accessibilityLiveRegion="polite"
             aria-live="polite"
         >
-            <Item
-                testID={`settings.plugins.${props.scope}.operationSettlement.row`}
-                title={props.settlement.message}
-                subtitle={props.settlement.detail}
-                subtitleLines={0}
-                icon={<Icon name="check-circle" size={29} color={theme.colors.state.success.foreground} />}
-                showChevron={false}
-                mode="info"
-            />
+            {/* A group, so the outcome sits on the page column with the sections it follows. */}
+            <ItemGroup>
+                <Item
+                    testID={`settings.plugins.${props.scope}.operationSettlement.row`}
+                    title={props.settlement.message}
+                    subtitle={props.settlement.detail}
+                    rightElement={errorCode ? <TextLinkButton testID={`settings.plugins.${props.scope}.operationSettlement.details`}
+                        label={t('approvals.technicalDetails')} onPress={() => showActionFailureDetails({ code: errorCode })} /> : undefined}
+                    subtitleLines={0}
+                    icon={props.settlement.outcome === 'withdrawn'
+                        // Nothing changed: a quiet mark, never the success check.
+                        ? <Icon name="info" size={29} color={theme.colors.text.secondary} />
+                        : props.settlement.outcome === 'failed' || props.settlement.outcome === 'unknown'
+                            // It needs the person: the one place a state colour speaks.
+                            ? <Icon name="warning" size={29} color={theme.colors.state.warning.foreground} />
+                            : <Icon name="check-circle" size={29} color={theme.colors.state.success.foreground} />}
+                    showChevron={false}
+                    mode="info"
+                />
+            </ItemGroup>
         </View>
     );
 }
@@ -647,6 +783,7 @@ export function DevelopmentPluginsSection(props: Readonly<{
     onCreateWithAgentFromCreated: (created: Readonly<{ pluginId: string; sourceRootPath: string }>) => void;
     onDevelopSourceRoot: () => void;
     onEditWithAgent: (pluginId: string) => void;
+    onPublish?: (sourceRootPath: string) => void;
     onRunAction: (action: 'test' | 'pack' | 'unregister', sourceRootPath: string) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -824,6 +961,14 @@ export function DevelopmentPluginsSection(props: Readonly<{
                                         disabled: !props.canRunActions || !entry.actions.test || busy,
                                         onPress: () => props.onRunAction('test', sourceRootPath),
                                     },
+                                    ...(props.onPublish ? [{
+                                        id: 'publish',
+                                        title: t('settingsPlugins.publish.title'),
+                                        icon: 'upload' as const,
+                                        inlineTestID: `settings.plugins.management.development.${rowId}.action.publish`,
+                                        disabled: !props.canRunActions || busy,
+                                        onPress: () => props.onPublish?.(sourceRootPath),
+                                    }] : []),
                                     {
                                         id: 'pack',
                                         title: t('settingsPlugins.developmentPack'),
@@ -919,6 +1064,8 @@ export function PluginDiagnosticsSnapshotSection(props: Readonly<{
 export function DiscoverStatusSummary(props: Readonly<{
     loading: boolean;
     error: string | null;
+    failureStatus?: RegistryFailureStatus | null;
+    sources?: readonly Readonly<{ title: string }>[];
     stale: boolean;
     entryCount: number;
     sourceStatuses: readonly PluginMarketplaceDiscoverSourceStatus[];
@@ -943,10 +1090,13 @@ export function DiscoverStatusSummary(props: Readonly<{
     const waitingForQuery = props.searchText === null && !props.loading && props.error === null && !props.noTarget;
     // One issue per source (and one for the index), however many ways the daemon reported it.
     const issues = React.useMemo(
-        () => buildPluginMarketplaceDiscoverIssues({ sourceStatuses: props.sourceStatuses, diagnostics: props.diagnostics }),
-        [props.diagnostics, props.sourceStatuses],
+        () => buildPluginMarketplaceDiscoverIssues({ sourceStatuses: props.sourceStatuses, diagnostics: props.diagnostics,
+            ...(props.error !== null && !props.loading ? { readFailure: { status: props.failureStatus ?? null,
+                sourceTitle: props.selectedSourceTitle ?? (props.sources?.map(source => source.title).join(', ') || null) } } : {}) }),
+        [props.diagnostics, props.sourceStatuses, props.error, props.loading, props.failureStatus, props.selectedSourceTitle, props.sources],
     );
-    const sourceIssueCount = issues.filter((issue) => issue.sourceId !== null).length;
+    const unreachableIssues = issues.filter((issue) => issue.sourceId !== null && !issue.reachable);
+    const attentionIssues = issues.filter((issue) => issue.sourceId === null || issue.reachable);
     // Unanswered sources cannot establish an empty catalog or a no-match search.
     // With no retained rows, the source notices own the cause and recovery.
     const sourceFailureWithoutResults = issues.length > 0 && props.entryCount === 0
@@ -961,26 +1111,18 @@ export function DiscoverStatusSummary(props: Readonly<{
         ? props.selectedSourceTitle === null
             ? t('settingsPlugins.discover.status.loading')
             : t('settingsPlugins.discover.status.loadingSource', { source: props.selectedSourceTitle })
-        : props.error !== null
-            ? t('settingsPlugins.discover.status.errorTitle')
-            : props.entryCount === 0 && props.nonInstallable.length > 0
+        : props.entryCount === 0 && props.nonInstallable.length > 0
                 ? t('settingsPlugins.discover.status.nonInstallable', { count: props.nonInstallable.length })
                 : props.entryCount === 0
                     ? searched
                         ? t('settingsPlugins.surfaces.noMatch', { query: (props.searchText ?? '').trim() })
                         : t('settingsPlugins.surfaces.browseEmpty')
-                    : t('settingsPlugins.discover.status.results', {
-                        count: props.entryCount,
-                        sources: props.sourceStatuses.length,
-                    });
+                    // Results that came back are their own statement: a healthy count says nothing new.
+                    : null;
     // Qualifiers, in the order a reader needs them: what they are looking at is
     // out of date, then what was missing, then what could not be acted on.
     const qualifiers = [
-        ...(props.error !== null && !props.loading ? [props.error] : []),
         ...(props.stale && !props.loading ? [t('settingsPlugins.discover.status.stale')] : []),
-        ...(sourceIssueCount > 0
-            ? [t('settingsPlugins.discover.status.partial', { count: sourceIssueCount })]
-            : []),
         ...(props.nonInstallable.length > 0 && props.entryCount > 0
             ? [t('settingsPlugins.discover.status.nonInstallable', { count: props.nonInstallable.length })]
             : []),
@@ -1001,35 +1143,55 @@ export function DiscoverStatusSummary(props: Readonly<{
               * qualifier. It is the pane's only live region; the rows below it
               * stay outside so each one can be traversed on its own.
               */}
-            {noMatch || waitingForQuery || sourceFailureWithoutResults || (pageNoticeActive && props.entryCount === 0 && !props.loading) ? null : (<View
+            {noMatch || waitingForQuery || sourceFailureWithoutResults
+                || (pageNoticeActive && props.entryCount === 0 && !props.loading) ? null
+                // Healthy results say nothing (Store fix 6), but the live region stays mounted, empty and unseen, so
+                // the next status is announced.
+                : message === null && qualifiers.length === 0 ? <View accessibilityLiveRegion="polite" />
+                : (<View
                 style={[styles.statusLine, maxWidthStyle]}
                 accessible
                 accessibilityRole={props.error === null ? 'text' : 'alert'}
                 accessibilityLiveRegion="polite"
-                accessibilityLabel={[message, ...qualifiers].join(' ')}
+                accessibilityLabel={[message, ...qualifiers].filter(Boolean).join(' ')}
             >
                 {props.loading ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null}
                 <View style={styles.statusText}>
-                    <Text
-                        testID="settings.plugins.marketplace.discover.status.summary"
-                        style={[styles.statusMessage, props.error === null ? null : styles.statusMessageError]}
-                    >
-                        {message}
-                    </Text>
+                    {message !== null ? (
+                        <Text
+                            testID="settings.plugins.marketplace.discover.status.summary"
+                            style={[styles.statusMessage, props.error === null ? null : styles.statusMessageError]}
+                        >
+                            {message}
+                        </Text>
+                    ) : null}
                     {qualifiers.length > 0 ? (
                         <Text style={styles.statusQualifier}>{qualifiers.join('\n')}</Text>
                     ) : null}
                 </View>
             </View>)}
-            {issues.map((issue) => (
+            {/* A catalog that didn't answer doesn't need the person: the one quiet outage line every Store page uses. */}
+            <RegistrySourcesUnavailable
+                testID="settings.plugins.marketplace.discover.sources"
+                size={sourceFailureWithoutResults ? 'page' : 'line'}
+                failures={unreachableIssues.map((issue) => {
+                    const source = issue.sourceTitle ?? issue.sourceId!;
+                    const reason = t('settingsPlugins.discover.diagnostic.unreachableTitle', { source });
+                    return { key: issue.id, message: issue.summary ?? reason,
+                        details: issue.details.flatMap((detail) => [
+                            detail.message,
+                            t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
+                        ]),
+                        onRetry: props.onRetry ?? (() => {}) };
+                })}
+            />
+            {attentionIssues.map((issue) => (
                 <AttentionBanner
                     key={issue.id}
                     testID={`settings.plugins.marketplace.discover.issue.${issue.sourceId ?? 'index'}`}
-                    title={issue.sourceId === null
+                    title={issue.summary ?? (issue.sourceId === null
                         ? t('settingsPlugins.discover.diagnostic.indexTitle')
-                        : issue.reachable
-                            ? t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId })
-                            : t('settingsPlugins.discover.diagnostic.unreachableTitle', { source: issue.sourceTitle ?? issue.sourceId })}
+                        : t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId }))}
                     description={issue.sourceId === null || props.entryCount === 0
                         ? undefined : t('settingsPlugins.discover.diagnostic.otherSourcesShown')}
                     action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : null}
@@ -1066,25 +1228,11 @@ export function DiscoverStatusSummary(props: Readonly<{
     );
 }
 
-const SHELF_COPY = {
-    curated: {
-        title: 'settingsPlugins.surfaces.shelfCurated',
-        description: 'settingsPlugins.surfaces.shelfCuratedDescription',
-    },
-    user: {
-        title: 'settingsPlugins.surfaces.shelfUser',
-        description: 'settingsPlugins.surfaces.shelfUserDescription',
-    },
-    'community-npm': {
-        title: 'settingsPlugins.surfaces.shelfCommunity',
-        description: 'settingsPlugins.surfaces.shelfCommunityDescription',
-    },
-} as const satisfies Record<DiscoverShelf['id'], Readonly<{ title: TranslationKeyNoParams; description: TranslationKeyNoParams }>>;
-
 /**
- * Browse: the loaded results as shelves (curated, your sources, community), each compact until the reader asks
- * for all of it, filtered by a category chip, as the same page-sized Collection as Installed — one grid, one list.
- * Each listing says its review state and offers Install (or Open, once installed); its body opens the listing.
+ * Browse: the loaded results in category sections (lab ideas-1118-platform scene 1 B), each one row of cards until the
+ * reader asks for all of it, as the same page-sized Collection as Installed — one grid, one list. Source stays the
+ * toolbar filter and the first word of each card's facts. Each card installs with "+" or says Installed; its body
+ * opens the listing.
  */
 export function DiscoverListingsSection(props: Readonly<{
     entries: readonly PluginMarketplaceCatalogEntry[];
@@ -1098,10 +1246,14 @@ export function DiscoverListingsSection(props: Readonly<{
     /** Listings of installed plugins that contribute an Agent show that Agent's logo. */
     projectionByPluginId?: PluginProjectionFactsById;
     machineId?: string | null;
+    machineName?: string | null;
     serverId?: string | null;
     canRunActions: boolean;
-    isPluginActionInFlight: (pluginId: string) => boolean;
-    onAction: (request: PluginMarketplaceActionRequest) => void;
+    installDisabledReason?: string | null;
+    isPluginActionInFlight: PluginSettingsScreenState['isPluginActionInFlight'];
+    /** The last install's outcome; a card whose install failed or could not be confirmed says so in place. */
+    settlement?: PluginRoutineOperationSettlement | null;
+    installFromBrowse: PluginSettingsScreenState['installFromBrowse'];
     onLoadMore: () => void;
     onNavigateToPlugin: (pluginId: string) => void;
     onOpenListing: (entry: PluginMarketplaceCatalogEntry) => void;
@@ -1114,30 +1266,23 @@ export function DiscoverListingsSection(props: Readonly<{
     const styles = sectionStylesheet;
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const presentation = props.presentation ?? 'grid';
-    // Presentation only: which slice of the loaded results the page shows. The query and its results stay with
-    // the Discover owner.
-    const [category, setCategory] = React.useState<string | null>(null);
-    const [focusedShelfId, setFocusedShelfId] = React.useState<DiscoverShelf['id'] | null>(null);
-    const view = projectBrowseShelves(props.entries, { category, focusedShelfId });
-    // A chip or focus the new results dropped is forgotten, so it cannot return unasked later.
+    // Presentation only: which section the page shows whole. The query and its results stay with the Discover owner.
+    const [focusedSectionId, setFocusedSectionId] = React.useState<string | null>(null);
+    const view = projectBrowseSections(props.entries, { focusedSectionId });
+    // A focus the new results dropped is forgotten, so it cannot return unasked later.
     React.useEffect(() => {
-        if (category !== view.category) setCategory(view.category);
-        if (focusedShelfId !== view.focusedShelfId) setFocusedShelfId(view.focusedShelfId);
-    }, [category, focusedShelfId, view.category, view.focusedShelfId]);
-    const shelves = view.shelves;
-    const activeCategory = view.category ?? DISCOVER_ALL_CATEGORIES_ID;
+        if (focusedSectionId !== view.focusedSectionId) setFocusedSectionId(view.focusedSectionId);
+    }, [focusedSectionId, view.focusedSectionId]);
+    const sections = view.sections;
     const items = React.useMemo(
-        () => shelves.flatMap((shelf) => shelf.entries.map((entry): DiscoverListingItem => ({ entry, shelfId: shelf.id }))),
-        [shelves],
+        () => sections.flatMap((section) => section.entries.map((entry): DiscoverListingItem => ({ entry, sectionId: section.id }))),
+        [sections],
     );
     const groups = React.useMemo(() => ({
-        axis: shelves.map((shelf) => ({
-            key: shelf.id,
-            title: t(SHELF_COPY[shelf.id].title),
-            description: t(SHELF_COPY[shelf.id].description),
-        })),
-        groupOf: (item: DiscoverListingItem) => item.shelfId,
-    }), [shelves]);
+        // A compact section's header counts everything it holds, not the cards on screen (STORE-ACCEPT-1119 fix 2).
+        axis: sections.map((section) => ({ key: section.id, title: section.title, count: section.entries.length + section.hiddenCount })),
+        groupOf: (item: DiscoverListingItem) => item.sectionId,
+    }), [sections]);
     const { onOpenListing, onCloseListing } = props;
     const onOpenChange = React.useCallback((key: string | null) => {
         if (key === null) {
@@ -1154,43 +1299,26 @@ export function DiscoverListingsSection(props: Readonly<{
         openKey: props.selectedListing ? `${props.selectedListing.sourceId}:${props.selectedListing.pluginId}` : null,
         onOpenChange,
     });
-    const anatomy = useDiscoverListingAnatomy(props, presentation);
+    const installedIdForEntry = React.useMemo(
+        () => indexInstalledPluginIdsByCatalogEntry(props.installedPluginById),
+        [props.installedPluginById],
+    );
+    const anatomy = useDiscoverListingAnatomy(props, presentation, installedIdForEntry);
     const controls = React.useMemo(() => new Map(items.map((item) => [
         readDiscoverListingKey(item),
-        discoverListingControl(item.entry, props),
-    ] as const)), [items, props]);
-    // "See all" on a shelf the page shortened, "All results" on the one it focused.
-    const groupAction = React.useCallback((shelfId: string) => {
-        if (view.focusedShelfId === shelfId) {
-            return { label: t('settingsPlugins.surfaces.allResults'), onPress: () => setFocusedShelfId(null) };
+        discoverListingControl(item.entry, props, installedIdForEntry(item.entry) !== null),
+    ] as const)), [installedIdForEntry, items, props]);
+    // "All" on a section the page shortened, "All results" on the one it focused.
+    const groupAction = React.useCallback((sectionId: string) => {
+        if (view.focusedSectionId === sectionId) {
+            return { label: t('settingsPlugins.surfaces.allResults'), onPress: () => setFocusedSectionId(null) };
         }
-        const shelf = shelves.find((candidate) => candidate.id === shelfId);
-        return shelf && shelf.hiddenCount > 0
-            ? { label: t('settingsPlugins.surfaces.seeAll'), onPress: () => setFocusedShelfId(shelf.id) }
+        const section = sections.find((candidate) => candidate.id === sectionId);
+        return section && section.hiddenCount > 0
+            ? { label: t('settingsPlugins.surfaces.seeAll'), onPress: () => setFocusedSectionId(section.id) }
             : null;
-    }, [shelves, view.focusedShelfId]);
-    const header = (
-        <>
-            {props.header}
-            {view.categories.length > 0 ? (
-                <View style={[styles.chips, maxWidthStyle]}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                        <SegmentedTabBar
-                            tabs={[
-                                { id: DISCOVER_ALL_CATEGORIES_ID, label: t('settingsPlugins.discoverSourceAll') },
-                                ...view.categories.map((id) => ({ id, label: id })),
-                            ]}
-                            activeTabId={activeCategory}
-                            onSelectTab={(id) => setCategory(id === DISCOVER_ALL_CATEGORIES_ID ? null : id)}
-                            testIDPrefix="settings.plugins.marketplace.category"
-                            accessibilityLabel={t('settingsPlugins.surfaces.categoriesLabel')}
-                            segmentSizing="content"
-                        />
-                    </ScrollView>
-                </View>
-            ) : null}
-        </>
-    );
+    }, [sections, view.focusedSectionId]);
+    const header = props.header;
     const footer = (
         <>
             {props.canLoadMore ? (
@@ -1220,10 +1348,8 @@ export function DiscoverListingsSection(props: Readonly<{
     );
 }
 
-/** The "All" category chip: no category filter. Not a category id, so it cannot collide with one. */
-const DISCOVER_ALL_CATEGORIES_ID = '__all__';
 
-type DiscoverListingItem = Readonly<{ entry: PluginMarketplaceCatalogEntry; shelfId: DiscoverShelf['id'] }>;
+type DiscoverListingItem = Readonly<{ entry: PluginMarketplaceCatalogEntry; sectionId: string }>;
 
 const readDiscoverListingKey = (item: DiscoverListingItem) => `${item.entry.sourceId}:${item.entry.id}`;
 
@@ -1236,39 +1362,58 @@ function useDiscoverListingRowActions(item: DiscoverListingItem): CollectionRowA
 
 type DiscoverListingActionInputs = Readonly<{
     machineId?: string | null;
+    machineName?: string | null;
+    settlement?: PluginRoutineOperationSettlement | null;
     serverId?: string | null;
-    installedPluginById: ReadonlyMap<string, InstalledPluginEntry>;
     canRunActions: boolean;
+    installDisabledReason?: string | null;
     loading: boolean;
-    isPluginActionInFlight: (pluginId: string) => boolean;
-    onAction: (request: PluginMarketplaceActionRequest) => void;
+    isPluginActionInFlight: PluginSettingsScreenState['isPluginActionInFlight'];
+    installFromBrowse: PluginSettingsScreenState['installFromBrowse'];
     onNavigateToPlugin: (pluginId: string) => void;
 }>;
 
+function discoverListingControl(entry: PluginMarketplaceCatalogEntry, props: DiscoverListingActionInputs, installed: boolean): React.ReactNode {
+    if (installed || !entry.installable) return null;
+    return <DiscoverQuickInstall
+        key={JSON.stringify([props.serverId, props.machineId, entry.sourceId, entry.id, entry.itemId, entry.version])}
+        entry={entry}
+        machineName={props.machineName}
+        disabled={!props.canRunActions || props.isPluginActionInFlight(entry.id) || props.loading}
+        pending={props.isPluginActionInFlight(entry.id, entry.sourceId)}
+        disabledReason={props.installDisabledReason ?? undefined}
+        installFromBrowse={props.installFromBrowse}
+    />;
+}
+
 /**
- * A listing's one action: Install, or Open once installed. "Installed" stays a status and never turns into an
- * uninstall affordance.
+ * Browse's "+": "Install on <machine>". Pressing it is the consent, as Install & Trust on the listing is (owner
+ * 2026-11-19, UI refinements 11-20), so it installs at once; while the install runs the "+" is busy, and its outcome
+ * reads on the card (`reason`) through the same settlement as the listing.
  */
-function discoverListingControl(entry: PluginMarketplaceCatalogEntry, props: DiscoverListingActionInputs): React.ReactNode {
-    const installed = props.installedPluginById.has(entry.id);
-    if (!installed && !entry.installable) return null;
-    const action = installed ? 'manage' : 'install';
-    const installDisabled = !props.canRunActions || props.isPluginActionInFlight(entry.id) || props.loading;
+function DiscoverQuickInstall({ entry, machineName, disabled, pending, disabledReason, installFromBrowse }: Readonly<{
+    entry: PluginMarketplaceCatalogEntry;
+    machineName?: string | null;
+    disabled: boolean;
+    /** This plugin's install is in flight: the "+" shows it is working. */
+    pending: boolean;
+    disabledReason?: string;
+    installFromBrowse: PluginSettingsScreenState['installFromBrowse'];
+}>) {
+    const testID = `settings.plugins.marketplace.action.install.${entry.sourceId}.${entry.id}`;
+    const label = machineName ? t('settingsPlugins.surfaces.quickInstallLabel', { machine: machineName }) : t('settingsPlugins.installAndTrust');
     return (
-        <RoundButton
-            size="small"
-            display="secondary"
-            testID={`settings.plugins.marketplace.action.${action}.${entry.sourceId}.${entry.id}`}
-            title={installed ? t('settingsPlugins.surfaces.open') : t('common.install')}
-            accessibilityLabel={buildActionRowAccessibilityLabel([
-                installed ? t('settingsPlugins.managePlugin') : t('settingsPlugins.installAndTrust'),
-                entry.title, entry.sourceTitle,
-            ])}
-            accessibilityHint={installed ? undefined : t('settingsPlugins.discover.installSubtitle', { source: entry.sourceTitle })}
-            disabled={!installed && installDisabled}
-            onPress={() => installed ? props.onNavigateToPlugin(entry.id) : props.onAction({
-                method: 'install', pluginId: entry.id, sourceId: entry.sourceId,
-            })}
+        <IconButton
+            testID={testID}
+            iconName="plus"
+            variant="plain"
+            tooltip={label}
+            disabledReason={disabledReason}
+            busy={pending}
+            accessibilityLabel={buildActionRowAccessibilityLabel([label, entry.title, entry.sourceTitle]) ?? label}
+            accessibilityHint={t('settingsPlugins.discover.installSubtitle', { source: entry.sourceTitle })}
+            disabled={disabled}
+            onPress={() => installFromBrowse({ pluginId: entry.id, sourceId: entry.sourceId })}
         />
     );
 }
@@ -1276,46 +1421,60 @@ function discoverListingControl(entry: PluginMarketplaceCatalogEntry, props: Dis
 /** One anatomy for the grid's cards and the list's rows. A withdrawal outranks "Installed". */
 function useDiscoverListingAnatomy(props: DiscoverListingActionInputs & Readonly<{
     projectionByPluginId?: PluginProjectionFactsById;
-}>, presentation: PluginsCollectionPresentation): CollectionAnatomy<DiscoverListingItem> {
+}>, presentation: PluginsCollectionPresentation, installedIdForEntry: ReturnType<typeof indexInstalledPluginIdsByCatalogEntry>): CollectionAnatomy<DiscoverListingItem> {
     const host = resolvePluginsSurfaceHost(usePathname());
-    const { installedPluginById, projectionByPluginId } = props;
+    const { projectionByPluginId } = props;
     return React.useMemo(() => ({
-        wrapItem: ({ entry }, content) => <WorkspaceDestinationRow href={buildPluginsHomeRoute(host, {
-            view: 'browse', open: { kind: 'listing', sourceId: entry.sourceId, pluginId: entry.id },
-        })}>{content}</WorkspaceDestinationRow>,
-        glyph: ({ entry }) => (
-            <PluginMark title={entry.title} pluginId={entry.id} iconAgentId={projectionByPluginId?.[entry.id]?.iconAgentId ?? null}
-                installedPackage={projectionByPluginId?.[entry.id]?.installedPackage} machineId={props.machineId} serverId={props.serverId} />
-        ),
+        destination: ({ entry }) => ({ href: buildPluginsHomeRoute(host, {
+            view: 'browse', open: { kind: 'listing', sourceId: entry.sourceId, pluginId: entry.id,
+                ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) },
+        }) }),
+        glyph: ({ entry }) => {
+            const pluginId = installedIdForEntry(entry) ?? entry.id;
+            return <PluginMark title={entry.title} pluginId={pluginId} iconAgentId={projectionByPluginId?.[pluginId]?.iconAgentId ?? null}
+                installedPackage={projectionByPluginId?.[pluginId]?.installedPackage} machineId={props.machineId} serverId={props.serverId} />;
+        },
         title: ({ entry }) => entry.title,
         // A registry the install needs is the one fact to read before installing, on cards and rows alike; it
         // takes the byline's place until the listing is installed.
-        where: ({ entry }) => (!installedPluginById.has(entry.id) && entry.registrySelectionOrigin !== null
+        where: ({ entry }) => (installedIdForEntry(entry) === null && entry.registrySelectionOrigin !== null
             ? t('settingsPlugins.discover.registrySelectionRequired', { origin: entry.registrySelectionOrigin })
-            : `${entry.publisher.displayName} · ${entry.sourceTitle}`),
-        // The grid-only slot keeps its two-line place without inventing unavailable catalog copy.
-        description: ({ entry }) => entry.description ?? '',
-        reason: ({ entry }) => (installedPluginById.has(entry.id) && entry.warning !== 'withdrawn' ? (
-            <PluginCardStatus
-                testID={`settings.plugins.marketplace.installedStatus.${entry.sourceId}.${entry.id}`}
-                label={t('settingsPlugins.surfaces.installed')}
-                tone="quiet"
+            // Where it comes from first, then what it adds (lab ideas-1118-platform scene 1).
+            : [entry.sourceTitle, ...(entry.vendorPlugin?.contentCounts
+                ? describePluginContentCounts(entry.vendorPlugin.contentCounts)
+                : pluginListingAdds(entry.contributions).map((add) => add.title))].filter(Boolean).join(' · ')),
+        description: ({ entry }) => entry.description || null,
+        // Healthy is quiet: only a withdrawal or "Installed" speaks; a withdrawal outranks "Installed".
+        reason: ({ entry }) => props.settlement?.pluginId === entry.id && props.settlement.sourceId === entry.sourceId
+            && (props.settlement.outcome === 'failed' || props.settlement.outcome === 'unknown') && installedIdForEntry(entry) === null ? (
+            <Status
+                testID={`settings.plugins.marketplace.installOutcome.${entry.sourceId}.${entry.id}`}
+                // The owner's cause sentence when it has one; otherwise what happened and what to do.
+                label={props.settlement.detail ?? (props.settlement.outcome === 'unknown'
+                    ? t('settingsPlugins.surfaces.cardInstallUnknown') : t('settingsPlugins.surfaces.cardInstallFailed'))}
+                tone="warning" presentation="inline" indicator
             />
-        ) : (
-            <PluginCardStatus
+        ) : entry.warning === 'withdrawn' ? (
+            <Status
                 testID={`settings.plugins.marketplace.reviewStatus.${entry.sourceId}.${entry.id}`}
                 label={catalogReviewStatusLabel(entry)}
-                tone={entry.warning === 'withdrawn' ? 'warning' : 'quiet'}
+                tone="warning" presentation="inline" indicator
             />
-        )),
+        ) : installedIdForEntry(entry) !== null ? (
+            <Status
+                testID={`settings.plugins.marketplace.installedStatus.${entry.sourceId}.${entry.id}`}
+                label={t('settingsPlugins.surfaces.installed')}
+                tone="secondary" presentation="inline" indicator={false}
+            />
+        ) : null,
         // A card's control sits in its footer; a list row's is its row action (`useDiscoverListingRowActions`),
         // which the Collection draws in every list geometry, so the list does not draw it a second time.
-        ...(presentation === 'grid' ? { action: (item: DiscoverListingItem) => discoverListingControl(item.entry, props) } : {}),
+        ...(presentation === 'grid' ? { action: (item: DiscoverListingItem) => discoverListingControl(item.entry, props, installedIdForEntry(item.entry) !== null) } : {}),
         accessibilityLabel: ({ entry }) => buildActionRowAccessibilityLabel([entry.title, t('common.details'), entry.sourceTitle]) ?? entry.title,
         testID: ({ entry }) => `settings.plugins.marketplace.entry.${entry.sourceId}.${entry.id}`,
         columnTitles: { title: t('settingsPlugins.surfaces.navigationTitle') },
     // `props` carries the action inputs `discoverListingControl` reads; its identity is the render's.
-    }), [host, installedPluginById, presentation, projectionByPluginId, props]);
+    }), [host, installedIdForEntry, presentation, projectionByPluginId, props]);
 }
 
 const sectionStylesheet = StyleSheet.create((theme) => ({
@@ -1336,10 +1495,6 @@ const sectionStylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         maxWidth: 140,
     },
-    pendingNotice: {
-        backgroundColor: theme.colors.state.info.background,
-        borderColor: theme.colors.state.info.border,
-    },
     statusLine: {
         width: '100%',
         alignSelf: 'center',
@@ -1359,17 +1514,11 @@ const sectionStylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     statusMessageError: {
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
     },
     statusQualifier: {
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
-    },
-    chips: {
-        width: '100%',
-        alignSelf: 'center',
-        paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
-        paddingTop: theme.space.s8,
     },
     loadMore: {
         width: '100%',

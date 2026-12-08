@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -60,39 +60,29 @@ describe('SessionListSelectionCheckbox', () => {
 
         const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
         const rootStyle = StyleSheet.flatten(checkbox.props.style);
-        const visibleBox = checkbox.findByType(View);
-        const boxStyle = StyleSheet.flatten(visibleBox.props.style);
 
         // The root is the row's identity slot, never a touch-sized box; the hit area is the pressable's.
         expect(rootStyle.width).toBeLessThan(40);
         expect(rootStyle.height).toBeLessThan(40);
-        expect(boxStyle.width).toBeLessThan(24);
-        expect(boxStyle.height).toBeLessThan(24);
+        expect(checkbox.findByType('Icon').props.size).toBeLessThan(24);
     });
 
-    it('keeps the checked fill optically aligned to the unchecked inner circle', async () => {
+    it('draws the one shared list selection mark: an ink ring, an ink filled check once selected', async () => {
         const screen = await renderScreen(
             <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['server-a:session-a']}>
                 <SessionListSelectionCheckbox sessionId="session-a" selectionKey="server-a:session-a" />
             </SessionListSelectionProvider>,
         );
 
-        const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
-        const uncheckedBox = checkbox.findByType(View);
-        const uncheckedBoxStyle = StyleSheet.flatten(uncheckedBox.props.style);
+        const checkbox = () => screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
+        expect(checkbox().findByType('Icon').props.name).toBe('circle');
 
         await act(async () => {
-            checkbox.props.onPress();
+            checkbox().props.onPress();
         });
 
-        const selectedInner = screen.findByProps({ testID: 'session-list-selection-checkbox-inner-session-a' });
-        const selectedInnerStyle = StyleSheet.flatten(selectedInner.props.style);
-
-        expect(selectedInnerStyle.width).toBe(
-            Number(uncheckedBoxStyle.width) - Number(uncheckedBoxStyle.borderWidth) * 2,
-        );
-        expect(selectedInnerStyle.height).toBe(
-            Number(uncheckedBoxStyle.height) - Number(uncheckedBoxStyle.borderWidth) * 2,
-        );
+        const mark = checkbox().findByType('Icon');
+        expect(mark.props.name).toBe('check-circle');
+        expect(mark.props.weight).toBe('fill');
     });
 });

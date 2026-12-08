@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TeamCredentialSourceBindingV1Schema } from "@happier-dev/protocol/teams";
+import { ProviderBindingAuthorizationTicketV1Schema, projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
 
 import {
     projectTeamCredentialProviderModels,
@@ -44,6 +45,7 @@ function response(fingerprint: typeof source.connectionSecurityFingerprint = sou
                 descriptor: {
                     id: "gpt-5",
                     name: "GPT-5",
+                    upstreamRef: { vendor: 'openai', vendorModelId: 'gpt-5' },
                     capabilities: { reasoningControls: "supported" as const },
                     modelOptions: [{
                         id: "reasoning_effort",
@@ -101,6 +103,48 @@ function response(fingerprint: typeof source.connectionSecurityFingerprint = sou
 }
 
 describe("projectTeamCredentialProviderModels", () => {
+    it('projects only the native source comparison and requires that exact source evidence', () => {
+        const ticket = ProviderBindingAuthorizationTicketV1Schema.parse({ connectionId: source.connectionId, connectionRevision: 1,
+            machineId: 'controller', connectionSecurityFingerprint: source.connectionSecurityFingerprint,
+            bindingSecurityFingerprint: 'binding', grantFingerprint: 'grant', selectedSecretBindingId: 'private-selected-secret',
+            selectedSecretRecordFingerprint: 'private-secret-record' });
+        const providerTicket = projectProviderBindingAuthorizationTicketReferenceV1(ticket);
+        const current = response();
+        const nativeResponse = { ...current, groups: current.groups.map(group => ({ ...group,
+            rows: group.rows.map(row => ({ ...row, nativeSource: { authorizationTicket: ticket, providerTicket,
+                endpoint: row.directMaterialization.endpoint, credentialTransport: row.directMaterialization.credentialTransport } })),
+        })) };
+        const input = { resourceId: 'resource-1', teamId: 'team-1', resourceRevision: 7,
+            agentTargetKey: application.agentTargetKey, application, source, allowedModelIds: null,
+            deliveryMode: 'vendor-native' as const };
+        const projected = projectTeamCredentialProviderModels({ ...input, response: nativeResponse });
+        expect(projected).toMatchObject({ status: 'success', models: [{ selection: { deliveryMode: 'vendor-native' },
+            nativeSource: { providerTicket }, sourceRevision: 'source-1', availability: 'available' }] });
+        expect(JSON.stringify(projected)).not.toContain('authorizationTicket');
+        expect(JSON.stringify(projected)).not.toContain('private-selected-secret');
+        expect(projectTeamCredentialProviderModels({ ...input, response: current })).toMatchObject({
+            status: 'success', models: [{ availability: 'source_owner_required' }],
+        });
+    });
+
+    it("preserves source catalog identity and uncertainty independently of route availability", () => {
+        const observed = response();
+        Object.assign(observed.groups[0]!.rows[0]!, { confidence: 'account_unverified',
+            confirmationSource: { connectionId: source.connectionId, catalogSourceKey: 's'.repeat(43) } });
+        const projected = projectTeamCredentialProviderModels({
+            response: observed, resourceId: 'resource-1', teamId: 'team-1', resourceRevision: 7,
+            agentTargetKey: application.agentTargetKey, application, source,
+            allowedModelIds: null, deliveryMode: 'brokered',
+        });
+        expect(projected).toMatchObject({ status: 'success', models: [{
+            confidence: 'account_unverified', sources: { manual: false, static: true, probe: false },
+            descriptor: { upstreamRef: { vendor: 'openai', vendorModelId: 'gpt-5' } },
+            availability: 'available',
+        }] });
+        expect(projected.models[0]).not.toHaveProperty('confirmationSource');
+        expect(projected.models[0]).not.toHaveProperty('experimentalBindingConfirmations');
+    });
+
     it("keeps a malformed or denied source projection distinct from a current empty catalog", () => {
         const input = {
             resourceId: "resource-1", teamId: "team-1", resourceRevision: 7,
@@ -218,12 +262,17 @@ describe("projectTeamCredentialRequestPolicySupportModels", () => {
 
     it("projects only exact enforceable protocol and reasoning facts from current model rows", () => {
         const row = response().groups[0]!.rows[0]!;
+        const sourceApplication = {
+            implementationIdentity: application.implementationIdentity,
+            endpointTemplateId: application.endpointTemplateId,
+            protocol: application.protocol,
+        };
         expect(projectTeamCredentialRequestPolicySupportModels({
             status: "success",
-            models: [{ ...row.requestPolicySupport, descriptor: row.descriptor }],
+            models: [{ ...row.requestPolicySupport, application: sourceApplication, descriptor: row.descriptor }],
         })).toEqual([expect.objectContaining({
             descriptor: expect.objectContaining({ id: "gpt-5" }),
-            application,
+            application: sourceApplication,
             sourceRevision: "source-1",
             allowedProtocolKinds: ["openai_responses"],
             reasoningEffort: { allowedValues: ["low", "medium"], defaultValue: "medium" },

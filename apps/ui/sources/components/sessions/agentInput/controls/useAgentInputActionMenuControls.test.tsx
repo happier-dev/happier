@@ -6,6 +6,11 @@ import { renderHook } from '@/dev/testkit';
 
 import { useAgentInputSelectionOverlayController } from '../selection/useAgentInputSelectionOverlayController';
 import { useAgentInputActionMenuControls } from './useAgentInputActionMenuControls';
+import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
+
+const resolved = (collapsed: readonly string[]): AgentInputResolvedControlLines => ({
+    header: [], primary: [], secondary: [], collapsed, accessories: [], hidden: [], controls: [], effectivePlacements: {},
+});
 
 vi.mock('@/components/ui/theme/haptics', () => ({
     hapticsLight: vi.fn(),
@@ -16,13 +21,35 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
-vi.mock('@/agents/catalog/catalog', () => ({
-    AGENT_IDS: ['codex', 'claude', 'opencode', 'gemini'],
-    DEFAULT_AGENT_ID: 'codex',
-    getAgentCore: () => ({ displayNameKey: 'agents.codex' }),
-}));
 
 describe('useAgentInputActionMenuControls', () => {
+    it('builds no overflow items while closed and builds only effective overflow on open', async () => {
+        let builds = 0;
+        const chip = (id: string) => ({
+            key: id, controlId: 'shortcuts' as const, placement: { id, title: id }, render: () => null,
+            collapsedAction: () => {
+                builds += 1;
+                return { id, label: id, icon: null, onPress: () => {} };
+            },
+        });
+        const chips = [chip('shortcuts:first'), chip('shortcuts:hidden'), chip('shortcuts:second')];
+        const controlLines = resolved(['shortcuts:second', 'shortcuts:first']);
+        const hook = await renderHook(({ open }: { open: boolean }) => useAgentInputActionMenuControls({
+            resolvedControls: controlLines, actionMenuOpen: open, setShowActionMenu: vi.fn(),
+            closeSelectionOverlay: vi.fn(), openSelectionOverlay: vi.fn(), resetSelectionOverlays: vi.fn(),
+            inputRef: { current: null }, hasAgentPickerOptions: false, tint: '#fff', agentId: 'codex',
+            profileLabel: null, profileIcon: 'user-circle', openCollapsedOptionsPopover: vi.fn(),
+            extraActionChips: chips, hasProfile: false, hasEnvVars: false, hasAgent: false,
+        }), { initialProps: { open: false } });
+        expect(hook.getCurrent().hasActionMenuPopoverSections).toBe(true);
+        expect(hook.getCurrent().actionMenuActions).toEqual([]);
+        expect(builds).toBe(0);
+        await hook.rerender({ open: true });
+        expect(builds).toBe(2);
+        expect(hook.getCurrent().actionMenuActions.map((item) => item.id)).toEqual(['shortcuts:second', 'shortcuts:first']);
+        await hook.unmount();
+    });
+
     it('opens the collapsed Agent picker when Agent options are available', async () => {
         const hook = await renderHook(() => {
             const controller = useAgentInputSelectionOverlayController({
@@ -39,15 +66,14 @@ describe('useAgentInputActionMenuControls', () => {
             return {
                 ...controller,
                 ...useAgentInputActionMenuControls({
-                    showActionMenu: true,
+                    resolvedControls: resolved(['engine']),
+                    actionMenuOpen: true,
                     setShowActionMenu: vi.fn(),
                     closeSelectionOverlay: controller.closeSelectionOverlay,
                     openSelectionOverlay: controller.openSelectionOverlay,
                     resetSelectionOverlays: controller.resetSelectionOverlays,
                     inputRef: { current: { blur: vi.fn() } } as React.RefObject<{ blur?: () => void } | null>,
                     hasAgentPickerOptions: true,
-                    actionBarIsCollapsed: true,
-                    hasAnyActions: true,
                     tint: '#fff',
                     agentId: 'codex',
                     profileLabel: null,
@@ -55,9 +81,6 @@ describe('useAgentInputActionMenuControls', () => {
                     openCollapsedOptionsPopover: () => {},
                     sessionModeLabel: null,
                     sessionModeChipInteraction: null,
-                    shouldExposeSessionModeAction: false,
-                    canStop: false,
-                    onStop: () => {},
                     hasProfile: false,
                     hasEnvVars: false,
                     hasAgent: true,
@@ -65,11 +88,14 @@ describe('useAgentInputActionMenuControls', () => {
             };
         });
 
+        const agentAction = hook.getCurrent().actionMenuActions.find((action) => action.id === 'agent');
+        // The engine row opens its picker beside the menu (a submenu), not in place of it.
+        expect(agentAction?.opensPicker).toBe(true);
         await act(async () => {
-            hook.getCurrent().actionMenuActions.find((action) => action.id === 'agent')?.onPress?.();
+            agentAction?.onPress?.();
         });
 
-        expect(hook.getCurrent().activeSelectionOverlay).toEqual({ id: 'agent', anchor: 'actionMenu' });
+        expect(hook.getCurrent().activeSelectionOverlay).toEqual({ id: 'agent', anchor: 'actionMenuRow' });
         await hook.unmount();
     });
 
@@ -90,7 +116,8 @@ describe('useAgentInputActionMenuControls', () => {
             });
 
             const menu = useAgentInputActionMenuControls({
-                showActionMenu: true,
+                resolvedControls: resolved(['path']),
+                actionMenuOpen: true,
                 setShowActionMenu: vi.fn(),
                 closeSelectionOverlay: controller.closeSelectionOverlay,
                 openSelectionOverlay: controller.openSelectionOverlay,
@@ -99,8 +126,6 @@ describe('useAgentInputActionMenuControls', () => {
                 pathPopover: { renderContent: () => null },
                 hasAgentPickerOptions: false,
                 onPathClick,
-                actionBarIsCollapsed: true,
-                hasAnyActions: true,
                 tint: '#fff',
                 agentId: 'codex' as never,
                 profileLabel: null,
@@ -109,9 +134,6 @@ describe('useAgentInputActionMenuControls', () => {
                 openCollapsedOptionsPopover: () => {},
                 sessionModeLabel: null,
                 sessionModeChipInteraction: null,
-                shouldExposeSessionModeAction: false,
-                canStop: false,
-                onStop: () => {},
                 onMachineClick: undefined,
                 onResumeClick: undefined,
                 onFileViewerPress: undefined,
@@ -127,7 +149,7 @@ describe('useAgentInputActionMenuControls', () => {
         });
 
         const pathAction = hook.getCurrent().actionMenuActions.find((action) => action.id === 'path');
-        expect(pathAction).toBeTruthy();
+        expect(pathAction?.opensPicker).toBe(true);
 
         await act(async () => {
             pathAction?.onPress?.();
@@ -136,7 +158,7 @@ describe('useAgentInputActionMenuControls', () => {
         expect(onPathClick).not.toHaveBeenCalled();
         expect(hook.getCurrent().activeSelectionOverlay).toEqual({
             id: 'path',
-            anchor: 'actionMenu',
+            anchor: 'actionMenuRow',
         });
 
         await hook.unmount();

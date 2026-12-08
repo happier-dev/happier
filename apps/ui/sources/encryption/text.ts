@@ -1,9 +1,14 @@
+let sharedTextEncoder: TextEncoder | undefined;
+let sharedTextDecoder: TextDecoder | undefined;
+
 export function encodeUTF8(value: string) {
-    return new TextEncoder().encode(value);
+    sharedTextEncoder ??= new TextEncoder();
+    return sharedTextEncoder.encode(value);
 }
 
 export function decodeUTF8(value: Uint8Array) {
-    return new TextDecoder().decode(value);
+    sharedTextDecoder ??= new TextDecoder();
+    return sharedTextDecoder.decode(value);
 }
 
 export function normalizeNFKD(value: string) {

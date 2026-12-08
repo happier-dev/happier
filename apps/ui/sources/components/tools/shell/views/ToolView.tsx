@@ -1,17 +1,24 @@
-import { useSessionTranscriptSource, useTranscriptVisualContext } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { TranscriptToolResultCard } from '@/components/sessions/transcript/references/TranscriptToolResultCard';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useOpenSubAgentRun } from '@/components/tools/renderers/workflow/useOpenSubAgentRun';
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveToolRowPaint } from './toolRowPaint';
 import { View, TouchableOpacity, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 import { getToolViewComponent } from '@/components/tools/renderers/core/_registry';
 import { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
-import { PermissionFooter } from '../permissions/PermissionFooter';
+import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { ApprovalPromptCard } from '../approvals/ApprovalPromptCard';
+import { ScriptChildPrompt } from './ScriptChildPrompt';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 import { t } from '@/text';
 import { resolveToolViewDetailLevel, type ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
@@ -32,7 +39,7 @@ import {
     type ToolViewExpandedDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
-import { resolvePermissionPromptSurface, shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
@@ -45,11 +52,11 @@ import { Typography } from '@/constants/Typography';
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
-import { buildApprovalToolCallLocation, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
-import { readCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { useCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/transcriptRowActionVisibility';
 import type { ToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -57,19 +64,19 @@ import {
     TranscriptRowSeqProvider,
     useHistoricalTranscriptAgentId,
 } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
-import { SessionBoardActionResultReference } from '@/components/sessions/transcript/references/SessionBoardActionResultReference';
-import { WorkflowRunActionResultReference } from '@/components/sessions/transcript/references/WorkflowRunActionResultReference';
-import { WorkflowDefinitionActionResultReference } from '@/components/sessions/transcript/references/WorkflowDefinitionActionResultReference';
-import { BrowserActionResultReference } from '@/components/sessions/transcript/references/BrowserActionResultReference';
-import { ComputerActionResultReference } from '@/components/sessions/transcript/references/ComputerActionResultReference';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 const TOOL_VIEW_HIGHLIGHT_RADIUS = 12;
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 
 interface ToolViewProps {
+    /** Result content mounted only while this tool's existing disclosure is expanded. */
+    children?: React.ReactNode;
     metadata: Metadata | null;
     tool: ToolCall;
     messages?: Message[];
@@ -118,7 +125,6 @@ const ToolViewWithStoreSettings = React.memo<ToolViewProps>((props) => {
 const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDisplaySettings }>((props) => {
     const { tool, onPress, sessionId, messageId } = props;
     const contentDemand = useTranscriptRowContentDemand();
-    const visualContext = useTranscriptVisualContext();
     // The canonical transcript row sequence. It already reaches this component
     // for jump targeting; historical Agent attribution is its second reader, and
     // it is published to the whole tool subtree so the body, the permission
@@ -131,6 +137,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const transcriptSource = useSessionTranscriptSource();
     const sourceInteraction = transcriptSource.useInteraction();
     const interaction = props.interaction ?? sourceInteraction;
+    // Whether this viewer can answer a prompt on this card: its footers' controls and its needs-you edge read it.
+    const viewerCanAnswer = interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null;
     const { theme } = useUnistyles();
     const [isExpanded, setIsExpanded] = React.useState(false);
     const find = useTranscriptFindRow(messageId);
@@ -163,14 +171,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         toolViewExpandedDetailLevelDefault === 'full'
             ? toolViewExpandedDetailLevelDefault
             : 'default';
-    const resolvedDetailLevelDefault = resolveToolViewDetailLevelDefaultForChromeMode({
-        chromeMode: 'cards',
-        setting: normalizedToolViewDetailLevelDefaultSetting,
-    });
-    const resolvedExpandedDetailLevelDefault = resolveToolViewExpandedDetailLevelDefaultForChromeMode({
-        chromeMode: 'cards',
-        setting: normalizedToolViewExpandedDetailLevelDefaultSetting,
-    });
 
     const toolForSession = React.useMemo(() => {
         return resolveInactiveSessionToolCallFailure({
@@ -187,8 +187,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             iconColorPrimary: theme.colors.text.primary,
             iconColorSecondary: theme.colors.text.secondary,
             historicalAgentId,
+            messages: props.messages,
         });
-    }, [historicalAgentId, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+    }, [historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
 
     const toolForRendering = headerModel.toolForRendering;
     const isWaitingForPermission = headerModel.isWaitingForPermission;
@@ -222,9 +223,12 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         });
     }, [messageId, toolForRendering.id]);
 
+    const openRun = useOpenSubAgentRun({ tool: toolForRendering, sessionId, serverId: props.serverId, navigate: transcriptSource.navigate });
     const handleOpen = React.useCallback(() => {
         if (transcriptSource.navigate === null) return;
-        if (onPress) {
+        if (openRun) {
+            openRun();
+        } else if (onPress) {
             onPress();
         } else if (sessionId && routeMessageId) {
             navigateWithBlurOnWeb(() => {
@@ -235,9 +239,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 }));
             });
         }
-    }, [onPress, props.serverId, routeMessageId, transcriptSource, sessionId]);
+    }, [onPress, openRun, props.serverId, routeMessageId, transcriptSource, sessionId]);
 
-    const canOpen = transcriptSource.navigate !== null && !!(onPress || (sessionId && routeMessageId));
+    const canOpen = transcriptSource.navigate !== null && !!(openRun || onPress || (sessionId && routeMessageId));
 
     const description: string | null = headerModel.subtitle;
     const status: string | null = headerModel.statusText;
@@ -266,19 +270,32 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         : resolveToolViewDetailLevel({
               toolName: normalizedToolName,
               toolInput: toolForRendering.input,
-              detailLevelDefault: resolvedDetailLevelDefault,
+              detailLevelDefault: resolveToolViewDetailLevelDefaultForChromeMode({
+                  chromeMode: 'cards',
+                  setting: normalizedToolViewDetailLevelDefaultSetting,
+                  toolName: normalizedToolName,
+              }),
               detailLevelDefaultLocalControl: toolViewDetailLevelDefaultLocalControl,
               detailLevelByToolName: toolViewDetailLevelByToolName as Record<string, ToolViewDetailLevel> | null | undefined,
           });
 
     const expandedDetailLevel: 'summary' | 'full' =
-        (toolViewExpandedDetailLevelByToolName as Record<string, 'summary' | 'full'> | null | undefined)?.[normalizedToolName] ?? resolvedExpandedDetailLevelDefault;
+        (toolViewExpandedDetailLevelByToolName as Record<string, 'summary' | 'full'> | null | undefined)?.[normalizedToolName]
+        ?? resolveToolViewExpandedDetailLevelDefaultForChromeMode({
+            chromeMode: 'cards',
+            setting: normalizedToolViewExpandedDetailLevelDefaultSetting,
+            toolName: normalizedToolName,
+        });
 
     const effectiveDetailLevel = isExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
 
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
     }, [normalizedToolName, toolForRendering]);
+    const sidechainIds = React.useMemo(
+        () => (transcriptSidechainId ? [transcriptSidechainId] : EMPTY_SIDECHAIN_IDS),
+        [transcriptSidechainId],
+    );
 
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
@@ -287,7 +304,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             isSubAgentTranscriptToolName(normalizedToolName),
         sessionId,
         loadSidechain: transcriptSource.loadSidechain,
-        sidechainIds: [transcriptSidechainId],
+        sidechainIds,
     });
 
     const inlineDetailLevel =
@@ -308,15 +325,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const { density: timelineDensity, iconSize } = deriveToolTimelineDensity(effectiveDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return headerModel.icon;
-        return buildToolHeaderModel({
-            tool,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [headerModel.icon, historicalAgentId, iconSize, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, tool]);
+        return React.isValidElement<{ size?: number }>(headerModel.icon)
+            ? React.cloneElement(headerModel.icon, { size: iconSize })
+            : headerModel.icon;
+    }, [headerModel.icon, iconSize]);
 
     // Apply the per-tool detail level preference for the timeline card.
     // - title: hide the tool body
@@ -344,7 +356,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
     // A typed refusal is the product working as designed: quiet ink, not the failure rose.
     const isRefusal = statusKind === 'error' && resolveToolActionFailure(toolForRendering)?.outcome === 'refused';
-    if (statusKind === 'permission_blocked') {
+    if (statusKind === 'permission_blocked' || statusKind === 'stopped') {
         statusIcon = <Icon name="minus-circle" size={20} color={theme.colors.text.secondary} />;
     } else if (statusKind === 'permission_pending') {
         statusIcon = <Icon name="lock" size={20} color={theme.colors.state.neutral.foreground} />;
@@ -390,6 +402,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const isBodyVisible = effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
+    const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
+        requests: props.approvalRequests, sessionId, messageId, parentToolCallId: toolForRendering.id,
+    }) : undefined;
     const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
     const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
     if (isBodyVisible) {
@@ -428,6 +443,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     );
     const errorSummary =
         statusKind === 'error' && !bodyStatesError ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error')) : null;
+    const coarsePrimaryPointer = useCoarsePrimaryPointer();
 
     return (
         <TranscriptRowSeqProvider value={transcriptSeq}>
@@ -436,8 +452,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             routeMessageId={messageId ?? null}
             seq={transcriptSeq}
             radius={TOOL_VIEW_HIGHLIGHT_RADIUS}
-            viewProps={{ testID: 'tool-view-container', ...headerActionHost.hoverProps }}
-            style={[styles.container, props.embedded ? styles.containerEmbedded : null]}
+            viewProps={{ testID: 'tool-view-container', ...headerActionHost.hoverProps, ...{ dataSet: themeSurfaceDataSet('tool-row', 'root', 'default') } }}
+            style={[styles.container, props.embedded ? styles.containerEmbedded : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
         >
             <View style={[styles.header, timelineDensity === 'compact' ? styles.headerCompact : null]}>
                 <TouchableOpacity
@@ -446,21 +462,21 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                     onPress={primaryOnPress}
                     activeOpacity={0.8}
                 >
-                    <View style={[styles.iconContainer, timelineDensity === 'compact' ? styles.iconContainerCompact : null]}>
+                    <View {...{ dataSet: themeSurfaceDataSet('tool-row', 'icon', 'default') }} style={[styles.iconContainer, timelineDensity === 'compact' ? styles.iconContainerCompact : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'icon', state: 'default' })]}>
                         {icon}
                     </View>
                     <View style={styles.titleContainer}>
-                        <Text style={styles.toolName} numberOfLines={find?.reveal?.blockId && ['tool-title', 'tool-subtitle', 'tool-status'].includes(find.reveal.blockId) ? undefined : 1}>
+                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'title', 'default') }} style={[styles.toolName, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]} numberOfLines={find?.reveal?.blockId && ['tool-title', 'tool-subtitle', 'tool-status'].includes(find.reveal.blockId) ? undefined : 1}>
                             {findRanges('tool-title')?.length ? <FindHighlightedText text={toolTitle} ranges={findRanges('tool-title')} /> : toolTitle}
-                            {headerStatusText ? <Text style={styles.status}> {findRanges('tool-status')?.length ? <FindHighlightedText text={headerStatusText} ranges={findRanges('tool-status')} /> : headerStatusText}</Text> : null}
+                            {headerStatusText ? <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.status, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]}> {findRanges('tool-status')?.length ? <FindHighlightedText text={headerStatusText} ranges={findRanges('tool-status')} /> : headerStatusText}</Text> : null}
                             {showSubtitleInline && headerDescription ? (
-                                <Text style={styles.compactSubtitle} numberOfLines={find?.reveal?.blockId === 'tool-subtitle' ? undefined : 1}>
+                                <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.compactSubtitle, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={find?.reveal?.blockId === 'tool-subtitle' ? undefined : 1}>
                                     {' · '}{findRanges('tool-subtitle')?.length ? <FindHighlightedText text={headerDescription} ranges={findRanges('tool-subtitle')} /> : headerDescription}
                                 </Text>
                             ) : null}
                         </Text>
                         {!showSubtitleInline && headerDescription ? (
-                            <Text testID="tool-card-subtitle" style={styles.toolDescription} numberOfLines={find?.reveal?.blockId === 'tool-subtitle' ? undefined : 1}>
+                            <Text testID="tool-card-subtitle" {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.toolDescription, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={find?.reveal?.blockId === 'tool-subtitle' ? undefined : 1}>
                                 {findRanges('tool-subtitle')?.length ? <FindHighlightedText text={headerDescription} ranges={findRanges('tool-subtitle')} /> : headerDescription}
                             </Text>
                         ) : null}
@@ -487,8 +503,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             revealed={shouldShowTranscriptRowPinAction({
                                 platformOS: Platform.OS,
                                 isRowHovered: headerActionHost.isHovered,
-                                isActionHovered: false,
-                                coarsePrimaryPointer: readCoarsePrimaryPointer(),
+                                coarsePrimaryPointer,
                                 pinned: props.headerAction.pinned,
                             })}
                             style={styles.headerActionsContainer}
@@ -504,12 +519,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                     ) : null}
 
                     {secondaryOnPress ? (
-                        <TouchableOpacity
+                        <HappierPressable
                             testID="tool-view-header-secondary"
                             onPress={secondaryOnPress}
-                            activeOpacity={0.8}
-                            style={styles.secondaryAction}
-                            hitSlop={15}
+                            style={({ pressed }) => [styles.secondaryAction, pressed ? { opacity: 0.8 } : null]}
                             accessibilityRole="button"
                             accessibilityLabel={secondaryTapAction === 'open' ? t('toolView.open') : t('toolView.expand')}
                         >
@@ -522,7 +535,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                                     color={theme.colors.text.secondary}
                                 />
                             )}
-                        </TouchableOpacity>
+                        </HappierPressable>
                     ) : null}
                 </View>
             </View>
@@ -541,7 +554,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                         tool={toolForRendering}
                         normalizedToolName={normalizedToolName}
                         metadata={props.metadata}
-                        messages={props.messages ?? []}
+                        messages={normalizedToolName !== 'Script' || isBodyVisible ? props.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES}
                         sessionId={sessionId}
                         serverId={props.serverId}
                         messageId={messageId}
@@ -551,46 +564,20 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                         setHeaderActions={setHeaderActions}
                         declinedApprovalShown={declinedApprovalShown}
                     />
+                    {isExpanded ? props.children : null}
                 </View>
             </TranscriptCollapsible>
 
-            {/*
-              * The managed workflow Run this call admitted, if it admitted one:
-              * the same row-level OUTCOME placement, linking the exact Run.
-              */}
-            <WorkflowRunActionResultReference
-                tool={toolForRendering}
-                serverId={props.serverId}
-            />
-            <WorkflowDefinitionActionResultReference tool={toolForRendering} serverId={props.serverId} />
-            <BrowserActionResultReference
-                tool={toolForRendering}
-                sessionId={sessionId}
-                serverId={props.serverId}
-                mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true}
-            />
-            <ComputerActionResultReference
-                tool={toolForRendering}
-                sessionId={sessionId}
-                serverId={props.serverId}
-                mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true}
-            />
-
-            {/* Permission footer - rendered for most tools */}
-            {/* AskUserQuestion and ExitPlanMode have custom action UIs */}
-            {showPermissionPromptsInTranscript && isWaitingForPermission && toolForRendering.permission && sessionId && shouldShowGenericPermissionPromptForRequest({ toolName: toolForRendering.name, requestKind: toolForRendering.permission.kind }) && (
-                <PermissionFooter
-                    permission={toolForRendering.permission}
-                    messageId={messageId}
-                    sessionId={sessionId}
-                    serverId={props.serverId}
-                    toolName={normalizedToolName}
-                    toolInput={toolForRendering.input}
-                    metadata={props.metadata}
-                    canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
-                    disabledReason={interaction.permissionDisabledReason}
-                />
-            )}
+            {renderToolPermissionFooter({
+                tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
+                metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
+                showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+            })}
+            {normalizedToolName === 'Script' && sessionId ? (
+                <ScriptChildPrompt sessionId={sessionId} serverId={props.serverId} metadata={props.metadata}
+                    sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
+                    canApprovePermissions={viewerCanAnswer} disabledReason={interaction.permissionDisabledReason} />
+            ) : null}
             {matchingApprovalRequests.map((request) => (
                 <ApprovalPromptCard
                     key={request.artifact.id}
@@ -598,32 +585,24 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                     artifact={request.artifact}
                     approval={request.approval}
                     location={approvalLocation}
+                    contentDemand={contentDemand}
                     toolOutput={declinedApprovalShown ? readToolOutputText(toolForRendering) : null}
                     sessionId={sessionId ?? request.approval.origin?.sessionId ?? ''}
                     metadata={props.metadata}
-                    canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
+                    canApprovePermissions={viewerCanAnswer}
                     disabledReason={interaction.permissionDisabledReason}
                 />
             ))}
-            {statusKind === 'permission_pending' ? (
+            {statusKind === 'permission_pending' && viewerCanAnswer ? (
                 // Waiting for the person: the one attention edge every tool card shares (lab P6), drawn over
-                // the card so it never shifts layout when the wait starts or ends.
+                // the card so it never shifts layout when the wait starts or ends. A viewer who cannot answer
+                // sees a quiet card, as on the approval card (`PermissionPromptCard` tone).
                 <View testID="tool-view-waiting-edge" pointerEvents="none" style={styles.waitingEdge} />
             ) : null}
         </TranscriptJumpAttention>
-        {/*
-          * The Board item this call created, if it created one, is the call's OUTCOME: the agent's visual
-          * reply. It stands in the reply column below the card rather than inside its inset well, so it
-          * reads as the reply and the call above it stays a quiet line (an MCP-named tool collapses to its
-          * title by default). Inside the card it read as tool output.
-          */}
-        <SessionBoardActionResultReference
-            tool={toolForRendering}
-            sessionId={sessionId}
-            serverId={props.serverId}
-            contentDemand={contentDemand}
-            visualContext={visualContext}
-        />
+        <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId}
+            approvalRequests={matchingApprovalRequests}
+            mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
     );
 });
@@ -636,7 +615,7 @@ function ElapsedView(props: { from: number }) {
 
 const styles = StyleSheet.create((theme) => ({
     container: {
-        backgroundColor: theme.colors.surface.inset,
+        backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors),
         borderRadius: theme.parts.toolCard.radius,
         marginVertical: theme.space.s4,
         overflow: 'hidden'
@@ -650,15 +629,16 @@ const styles = StyleSheet.create((theme) => ({
     containerEmbedded: {
         // Inside a tool-calls group card the unit card already paints a continuous
         // inset background; dropping the outer margin keeps grouped tools flush so no
-        // page background shows between them.
+        // page background shows between them. The group card owns the fill, so over glass this one clears.
         marginVertical: 0,
+        backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors, { nested: true }),
     },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         padding: theme.space.s12,
-        backgroundColor: theme.colors.surface.elevated,
+        backgroundColor: glassContentFill(theme.colors.surface.elevated, theme.colors, { nested: true }),
     },
     headerCompact: {
         paddingHorizontal: theme.space.s10,
@@ -684,7 +664,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     headerErrorText: {
         ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
     headerErrorTextQuiet: {
         color: theme.colors.text.secondary,
@@ -723,20 +703,24 @@ const styles = StyleSheet.create((theme) => ({
     },
     toolName: {
         ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.primary,
+        color: resolveToolRowPaint(theme, 'title').foreground.color,
     },
     status: {
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        color: resolveToolRowPaint(theme, 'detail').foreground.color,
     },
     toolDescription: {
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        // Counts and durations change while a call runs; equal-width digits keep the line still.
+        fontVariant: ['tabular-nums'],
+        color: resolveToolRowPaint(theme, 'detail').foreground.color,
         marginTop: theme.space.s2,
     },
     compactSubtitle: {
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        // Counts and durations change while a call runs; equal-width digits keep the line still.
+        fontVariant: ['tabular-nums'],
+        color: resolveToolRowPaint(theme, 'detail').foreground.color,
     },
     content: {
         paddingHorizontal: theme.space.s12,

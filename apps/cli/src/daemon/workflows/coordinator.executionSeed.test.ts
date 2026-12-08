@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowInvocationKey, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+
+const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
+const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } as const;
+const sourceRunId = 'c0c01212-9bc5-4efe-a8ed-b8ff8a399914';
+const targetRunId = 'd47661d6-e1fd-482b-8fa4-9da4683ef74a';
+const firstPath = { blockId: 'first', scope: [] };
+const secondPath = { blockId: 'second', scope: [] };
+
+function step(id: string, input: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }>['input'] = []) {
+  return { kind: 'step' as const, id, document: { text: id, references: [], attachments: [] }, input,
+    execution: { conversation: { kind: 'fresh' as const } }, result: { kind: 'text' as const } };
+}
+
+function definition(blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 {
+  return { version: 1, inputs: [], defaults: { agentTarget }, blocks };
+}
+
+const previous = { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } satisfies
+  Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }>['input'][number];
+
+function coordinator(store = createInMemoryWorkflowCoordinatorStore(), executeStep: WorkflowStepExecutor) {
+  const owner = createTestWorkflowCoordinator({ store, executeStep, resolveWorkspace: async () => ({ ok: true, workspace }) });
+  return { store, run: (input: Pick<Parameters<typeof owner.run>[0], 'runId' | 'definition' | 'inputs'> & { executionSeed?: WorkflowRunExecutionSeedV1 }) => owner.run({
+    ...input, executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    materializedLeaves: walkWorkflowBlocks(input.definition.blocks).flatMap(block => block.kind === 'step' ? [{
+      sourceKey: '$root', blockId: block.id, kind: 'step', selection: { agentTarget, conversation: { kind: 'fresh' } },
+      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
+    }] : []),
+  }) };
+}
+
+async function sourceFacts(workflow: WorkflowDefinitionV1, inputs: Parameters<ReturnType<typeof coordinator>['run']>[0]['inputs']) {
+  const source = coordinator(undefined, async ({ step, invocation, beforeInputAdmission }) => {
+    await beforeInputAdmission();
+    const iteration = invocation.invocationPath.scope.find(part => part.kind === 'iteration');
+    return { kind: 'completed', result: iteration ? `${step.id}:${iteration.index}` : step.id };
+  });
+  await expect(source.run({ runId: sourceRunId, definition: workflow, inputs })).resolves.toMatchObject({ state: 'succeeded' });
+  const ids = source.store.list().map(row => row.recordId);
+  const rootId = workflowInvocationKey({ runId: sourceRunId, blockId: '$root', scope: [], attempt: 0 });
+  const facts = await Promise.all([...new Set([rootId, ...ids])].map(async id => {
+    const { index, progress } = (await source.store.readInvocationBindingRow(id))!;
+    const { attempt, blockKind, invocationPath, frame, container, result } = progress;
+    return { index, progress: { attempt, blockKind, invocationPath, frame, container, result } };
+  }));
+  return { seededFromRunId: sourceRunId, definition: workflow, frozenChildren: {}, inputs, facts };
+}
+
+describe('occurrence-seeded workflow execution', () => {
+  it('uses the exact prior result without admitting either upstream invocation', async () => {
+    const workflow = definition([step('first'), step('second'), step('third', [{ ...previous }])]);
+    const source = await sourceFacts(workflow, {});
+    const fromOccurrencePath = { blockId: 'third', scope: [] };
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'third')!.index.id;
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(target.run({ runId: targetRunId, inputs: {}, definition: workflow,
+      executionSeed: { kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['third', ['first']]]);
+    expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['third']);
+  });
+
+  it('refuses changed captured upstream input before admitting effects', async () => {
+    const workflow = { ...definition([step('first', [{ kind: 'input', name: 'value' }]), step('second')]),
+      inputs: [{ name: 'value', valueType: 'string', required: true }] } satisfies WorkflowDefinitionV1;
+    const source = await sourceFacts(workflow, { value: 'captured' });
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const target = coordinator(undefined, async () => ({ kind: 'completed', result: 'should not execute' }));
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: { value: 'changed' },
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
+    })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_input_changed' });
+    expect(target.store.list()).toEqual([]);
+  });
+
+  it('refuses an attempt from a different occurrence even when the block id matches', async () => {
+    const workflow = definition([{ kind: 'loop', id: 'loop', body: [step('first')],
+      repetition: { kind: 'count', count: { kind: 'literal', value: 2 } } }]);
+    const source = await sourceFacts(workflow, {});
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'first')!.index.id;
+    const target = coordinator(undefined, async () => ({ kind: 'completed', result: 'should not execute' }));
+    await expect(target.run({ runId: targetRunId, inputs: {}, definition: workflow,
+      executionSeed: { kind: 'replay', fromOccurrencePath: { blockId: 'first', scope: [{ kind: 'iteration', blockId: 'loop', index: 1 }] },
+        source: { ...source, sourceAttemptId } },
+    })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(target.store.list()).toEqual([]);
+  });
+
+  it('refuses a Test Step in a failure handler before admitting the failed leaf', async () => {
+    const workflow = definition([{ ...step('first'), onFailure: { then: 'continue', steps: [step('handler')] } }]);
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: 'should not execute' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath: { blockId: 'handler', scope: [] } },
+    })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(calls).toEqual([]);
+    expect(target.store.list()).toEqual([]);
+  });
+
+  it('uses the exact loop occurrence on both sides of reclaim', async () => {
+    const workflow = definition([{ kind: 'loop', id: 'loop', body: [step('first'), step('second', [{ ...previous }])],
+      repetition: { kind: 'count', count: { kind: 'literal', value: 3 } } }]);
+    const source = await sourceFacts(workflow, {});
+    const fromOccurrencePath = { blockId: 'second', scope: [{ kind: 'iteration', blockId: 'loop', index: 1 }] } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second'
+      && row.progress.invocationPath.scope.some(part => part.kind === 'iteration' && part.index === 1))!.index.id;
+    const seed = { kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId } } satisfies WorkflowRunExecutionSeedV1;
+    const calls: unknown[] = [];
+    const execute: WorkflowStepExecutor = async ({ step, iteration, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, iteration?.index, input.values]);
+      return { kind: 'completed', result: `${step.id}:target` };
+    };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const commit = store.commitFact;
+    let interrupted = false;
+    const first = coordinator({ ...store, commitFact: async (fact) => {
+      const row = await commit(fact);
+      if (!interrupted && row.lifecycle === 'completed' && row.blockId === 'second') {
+        interrupted = true;
+        throw new WorkflowRuntimeInterruption();
+      }
+      return row;
+    } }, execute);
+    const run = { runId: targetRunId, definition: workflow, inputs: {}, executionSeed: seed };
+    await first.run(run).catch(error => { if (!(error instanceof WorkflowRuntimeInterruption)) throw error; });
+    expect(interrupted).toBe(true);
+    await expect(coordinator(store, execute).run(structuredClone(run))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['second', 1, ['first:1']], ['first', 2, []], ['second', 2, ['first:target']]]);
+  });
+
+  it('lets a one-off mock replace the prior result and runs only the draft step', async () => {
+    const workflow = definition([step('first'), step('second', [{ ...previous }]), step('third')]);
+    const source = await sourceFacts(workflow, {});
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const calls: unknown[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let interrupted = false;
+    const execute: WorkflowStepExecutor = async ({ step, input, beforeInputAdmission }) => {
+      if (!interrupted) {
+        interrupted = true;
+        throw new WorkflowRuntimeInterruption();
+      }
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    };
+    const run = { runId: targetRunId, inputs: {}, definition: workflow,
+      executionSeed: { kind: 'test_step', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId },
+        mockOutputs: [{ occurrencePath: firstPath, output: 'pinned' }] },
+    } satisfies Parameters<ReturnType<typeof coordinator>['run']>[0];
+    await expect(coordinator(store, execute).run(run)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    await expect(coordinator(store, execute).run(structuredClone(run))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['second', ['pinned']]]);
+    expect(store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['second']);
+  });
+
+  it('distinguishes the same Test Step in separate child calls', async () => {
+    const childRef = 'builtin:seed-child';
+    const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);
+    const left = { kind: 'workflow', id: 'left', workflowRef: childRef, input: {} } as const;
+    const right = { ...left, id: 'right' } as const;
+    const workflow = definition([left, right, step('after')]);
+    const calls: unknown[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const owner = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, invocation, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        calls.push([step.id, invocation.invocationPath.scope, input.values]);
+        return { kind: 'completed', result: 'new' };
+      } });
+    const scope = [{ kind: 'workflow', blockId: 'right' }] satisfies WorkflowInvocationPathV1['scope'];
+    const leaf = { selection: { agentTarget, conversation: { kind: 'fresh' } }, authoredWorkspace: { kind: 'inherit' },
+      executionTarget: { kind: 'session' } } as const;
+    await expect(owner.run({ runId: targetRunId, definition: workflow, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } }, frozenChildren: { [childRef]: child },
+      materializedLeaves: [
+        ...[left, right].map(block => ({ ...leaf, kind: 'workflow' as const, sourceKey: '$root', blockId: block.id, childRef })),
+        ...child.blocks.map(block => ({ ...leaf, kind: 'step' as const, sourceKey: childRef, blockId: block.id })),
+      ],
+      executionSeed: { kind: 'test_step', fromOccurrencePath: { ...secondPath, scope },
+        mockOutputs: [{ occurrencePath: { ...firstPath, scope }, output: 'right only' }] },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['second', scope, ['right only']]]);
+    expect(store.list().filter(row => row.blockKind === 'workflow').map(row => row.blockId)).toEqual(['right']);
+  });
+});

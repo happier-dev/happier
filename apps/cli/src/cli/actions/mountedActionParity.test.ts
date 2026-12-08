@@ -11,6 +11,12 @@ const scope = { serverId: 'home-a', accountId: 'account-a' };
 const composer = { scope, ref: { kind: 'newSession', instanceId: 'composer-a' } };
 const position = { anchorId: null, placement: 'before' };
 const cases = [
+  { id: 'shell.column.get', input: { column: 'main' }, result: { present: true, visible: true, available: true, tabs: ['overview', 'changes'], activeTab: 'overview' } },
+  { id: 'shell.column.set', input: { column: 'main', visible: true, tab: 'changes' }, result: { ok: true } },
+  { id: 'session.list.view.reset', input: {}, result: { ok: true } },
+  { id: 'discussion.list.view.reset', input: scope, result: { ok: true } },
+  { id: 'notifications.webhooks.list', input: {}, result: { items: [] } },
+  { id: 'notifications.push.tokens.list', input: {}, result: { tokens: [] } },
   { id: 'session.work.get', input: { sessionId: 'session-a' }, result: { status: 'ready', sessionId: 'session-a',
     summary: { outstanding: 0, needsYou: 0, stalled: 0, sessions: 0, runs: 0 }, items: [],
     managedRuns: { phase: 'loaded', refreshFailed: false } } },
@@ -24,6 +30,7 @@ const cases = [
   { id: 'session.draft.directory.set', input: { ref: composer.ref, directory: { kind: 'path', path: '/checkout' } }, result: { status: 'applied' } },
   { id: 'session.organization.move', input: { scope, sourceRowId: 'session-a', sourceKind: 'leaf', instructionKind: 'move-to-root', targetRowId: null, containerId: null, parentRowId: null, depth: null, edge: null }, result: { status: 'applied' } },
   { id: 'session.pending.reorder', input: { scope, sourceId: 'pending-a', position, sessionId: 'session-a', recipient: null }, result: { status: 'applied' } },
+  { id: 'session.pending.retry', input: { sessionId: 'session-a', localId: 'pending-a' }, result: { status: 'retry_requested' } },
   { id: 'workflow.authoring.conversation.bind', input: { scope, draftId: 'draft-a', stepId: null, address: { serverId: 'home-a', sessionId: 'session-a' } }, result: { status: 'applied' } },
   { id: 'composer.transaction.apply', input: { ...composer, transaction: { expectedRevision: 1, operations: [{ kind: 'text.set', text: 'Context' }] } }, result: { status: 'applied', revision: 2 } },
   { id: 'composer.attachments.pick', input: composer, result: { status: 'opened' } },
@@ -55,10 +62,10 @@ const commands = listCompiledActionCliCommands();
 const contextFor = (id: ActionId) => id === 'inbox.get' ? { ...context, runtimeAccountId: scope.accountId } : context;
 
 describe('mounted Action CLI parity', () => {
-  it('does not expose undeclared client scope Actions', () => {
-    for (const id of ['session.list.view.get', 'session.list.view.set', 'session.list.view.reset', 'shell.column.get', 'shell.column.set'] as const) {
-      expect(getActionSpec(id).surfaces.cli).toBe(false);
-      expect(commands.some(command => command.actionId === id)).toBe(false);
+  it('exposes column read/select through canonical CLI declarations', () => {
+    for (const id of ['shell.column.get', 'shell.column.set'] as const) {
+      expect(getActionSpec(id).surfaces.cli).toBe(true);
+      expect(commands.some(command => command.actionId === id && command.visibility === 'canonical')).toBe(true);
     }
   });
   it.each(cases)('$id admits CLI input and preserves the mounted responder outcome', async ({ id, input, result }) => {
@@ -93,7 +100,7 @@ describe('mounted Action CLI parity', () => {
     });
     const expected = id === 'session.presentation.apply'
       ? { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${id}` }
-      : id === 'session.draft.delete'
+      : id === 'session.draft.delete' || id === 'session.pending.retry'
         ? { ok: false, errorCode: 'unavailable', error: 'noClient', details: { reason: 'client_unavailable',
           recovery: { kind: 'connect_client', rpcMethod: 'ui.actions.execute.v1', instruction: expect.any(String) } } }
       : id === 'workflow.authoring.conversation.bind' || id === 'session.work.get' || id === 'inbox.get'
@@ -112,7 +119,7 @@ describe('named area layout selection CLI dispatch', () => {
 
   it('forwards the selection to the mounted client rather than reading an Account layout', async () => {
     const result = getActionSpec('widgets.area.layout.select').outputSchema!.parse({
-      surface, instances: [], items: [], canEdit: true, isShared: false, state: 'missing', revision: null,
+      surface,
     });
     const delivered: unknown[] = [];
     const ports = { ...scopePorts, clientActionExecute: async (args) => {

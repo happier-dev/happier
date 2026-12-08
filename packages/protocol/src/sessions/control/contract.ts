@@ -1,8 +1,17 @@
+import { SessionControlErrorCodeSchema } from './errorCode.js';
+export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
+import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
+import { MachineDeletedSessionLifecycleReasonSchema } from '../metadata/sessionDisplaySchemasV1.js';
+import { createSessionSystemSessionV1Schema } from '../metadata/systemSessionV1.js';
+export { createSessionSystemSessionV1Schema, SessionSystemSessionV1Schema, readSystemSessionMetadataFromMetadata, isHiddenSystemSession, buildSystemSessionMetadataV1, type SessionSystemSessionV1 } from '../metadata/systemSessionV1.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS } from '../external/candidatePageLimit.js';
+import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
 import { SessionTeamCredentialBindingIntentV1Schema } from '../../teams/credentials/sessionBindingIntentV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { SessionExternalIdentityTagV1Schema } from './externalIdentityTagV1.js';
 import { SessionManagerV1Schema, SessionManagedSessionsV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionEffectiveAccessV1Schema, type SessionEffectiveAccessV1 } from '../access/sessionEffectiveAccessV1.js';
 import { SessionAccessAccountSummaryV1Schema } from '../access/sessionAccessPrincipalV1.js';
@@ -12,6 +21,10 @@ import { SessionAwarenessOriginV1Schema, SessionAwarenessProjectionV1Schema } fr
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
 import { SessionReadinessV1Schema } from './sessionReadinessV1.js';
+import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
+import { SessionAcceptedWorkspaceV1Schema } from '../../workspaces/workspaceRefV1.js';
+import { ProjectContextSourceResolutionV1Schema } from '../../projects/projectListProjectionV1.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessV1.js';
 export type { SessionReadinessV1, SessionReadinessFactsV1, SessionCredentialReadinessV1, SessionReadinessRepairV1 } from './sessionReadinessV1.js';
 
@@ -23,12 +36,15 @@ import {
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { SessionPermissionRequestIdV1Schema } from '../permissions/v1.js';
+import { AgentSessionCompactionAvailabilityV1Schema } from './sessionCompactionAvailabilityV1.js';
+import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '../permissions/respondRpcParamsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOrganizationPlacementV1Schema } from '../creation/sessionSpawnNewResultV1.js';
 import { ExternalSessionStorageStateV1Schema } from '../external/operationV1.js';
 import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
 import { SubAgentRunResultV2Schema } from '../../tools/v2/schemas.js';
-import { StopSessionIncompleteReasonSchema } from '../../sessionStop.js';
+import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema } from '../../sessionStop.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { ActionDefinitionIdV1Schema, ActionDefinitionSummaryV1Schema } from '../../actions/actionDefinitionV1.js';
 import {
@@ -63,7 +79,8 @@ import {
   createSessionWorkspaceLocationV1Schema,
 } from '../metadata/sessionWorkspaceLocationV1.js';
 import {
-  SessionMetadataRecipientProjectionV1Schema,
+  validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1,
+  SessionMetadataMutationFailureCodeV1Schema,
   StoredSessionOwnerMetadataEnvelopeV1Schema,
   type SessionOwnerMetadataEnvelopeV1,
 } from '../metadata/sessionMetadataSchemasV1.js';
@@ -75,6 +92,7 @@ import {
 import {
   refineRuntimeActivityProjectionFields,
   SessionRuntimeActivityStateSchema,
+  SessionRuntimeScheduledWakeSchema,
 } from '../runtime/activity/sessionRuntimeActivity.js';
 export {
   ExactSessionTurnEndMutationV1Schema,
@@ -176,34 +194,6 @@ export {
   type TurnTerminalStatusV1,
 } from './runtimeIssueV1.js';
 
-export const SessionControlErrorCodeSchema = lazyZodSchema(() => z.enum([
-  'not_authenticated',
-  'server_unreachable',
-  'session_not_found',
-  'not_found',
-  'session_id_ambiguous',
-  'session_active',
-  'execution_run_not_found',
-  'execution_run_action_not_supported',
-  'execution_run_invalid_action_input',
-  'execution_run_stream_not_found',
-  'execution_run_not_allowed',
-  'subagent_write_forbidden',
-  'subagent_not_found',
-  'subagent_parent_session_required',
-  'subagent_capacity_exceeded',
-  'subagent_watch_capacity_exceeded',
-  'subagent_session_scope_forbidden',
-  'run_depth_exceeded',
-  'conflict',
-  'timeout',
-  'invalid_arguments',
-  'unsupported',
-  'unknown_error',
-  'already_exists',
-]));
-export type SessionControlErrorCode = z.infer<typeof SessionControlErrorCodeSchema>;
-
 export const SessionControlErrorSchema = lazyZodSchema(() => z.looseObject({
   code: SessionControlErrorCodeSchema,
   message: z.optional(z.string()),
@@ -236,7 +226,7 @@ export type SessionControlEnvelopeBase = z.infer<typeof SessionControlEnvelopeBa
 export const AuthStatusResultSchema = lazyZodSchema(() => z.looseObject({
   authenticated: z.literal(true),
   encryption: z.looseObject({
-    type: z.enum(['legacy', 'dataKey']),
+    type: z.enum(['legacy', 'dataKey', 'none']),
   }),
   machineRegistered: z.boolean(),
   machineId: z.optional(z.string().check(z.minLength(1))),
@@ -246,30 +236,13 @@ export const AuthStatusResultSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type AuthStatusResult = z.infer<typeof AuthStatusResultSchema>;
 
-/**
- * Factory form (accepts a caller-provided `z`) for nohoist/multi-zod-instance repos.
- * Consumers that need to embed the schema into their own Zod objects should use this
- * instead of importing `SessionSystemSessionV1Schema` directly.
- */
-export function createSessionSystemSessionV1Schema(zod: typeof z) {
-  return zod.looseObject({
-    v: zod.literal(1),
-    key: zod.string(),
-    hidden: zod.optional(zod.boolean()),
-  });
-}
 
-export const SessionSystemSessionV1Schema = lazyZodSchema(() => createSessionSystemSessionV1Schema(z));
-export type SessionSystemSessionV1 = z.infer<typeof SessionSystemSessionV1Schema>;
-
-export const VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG =
-  'system:voice-transcript-history:v1';
-export const VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY =
-  'voice_transcript_history';
+export { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY } from '../../voice/sessionBinding.js';
 
 export function createSessionMetadataSchema(zod: typeof z) {
   return zod.looseObject({
       systemSessionV1: zod.optional(createSessionSystemSessionV1Schema(zod)),
+      sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
       [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: z.optional(SessionUsageLimitRecoveryV1Schema),
       [SESSION_RUNNER_RUNTIME_METADATA_KEY]: z.optional(SessionRunnerRuntimeStateV1Schema),
       [SESSION_PENDING_QUEUE_HOLD_METADATA_KEY]: z.optional(SessionPendingQueueHoldV1Schema),
@@ -285,34 +258,6 @@ export function createSessionMetadataSchema(zod: typeof z) {
 export const SessionMetadataSchema = lazyZodSchema(() => createSessionMetadataSchema(z));
 export type SessionMetadata = z.infer<typeof SessionMetadataSchema>;
 
-export function readSystemSessionMetadataFromMetadata(params: Readonly<{ metadata: unknown }>): SessionSystemSessionV1 | null {
-  // Hot path: this runs inside per-session loops on store notifications (session list
-  // filtering, voice lookups, CLI row building). Parse only the marker field itself —
-  // validating the whole metadata blob here is both wasteful and wrong (a malformed
-  // sibling field must not hide a system session).
-  const metadata = params.metadata;
-  if (typeof metadata !== 'object' || metadata === null) return null;
-  const marker = (metadata as Record<string, unknown>).systemSessionV1;
-  if (typeof marker !== 'object' || marker === null) return null;
-  const parsed = SessionSystemSessionV1Schema.safeParse(marker);
-  return parsed.success ? parsed.data : null;
-}
-
-export function isHiddenSystemSession(params: Readonly<{ metadata: unknown }>): boolean {
-  const systemSession = readSystemSessionMetadataFromMetadata(params);
-  return Boolean(systemSession && systemSession.hidden === true);
-}
-
-export function buildSystemSessionMetadataV1(params: Readonly<{ key: string; hidden?: boolean }>): { systemSessionV1: SessionSystemSessionV1 } {
-  const hidden = params.hidden;
-  return {
-    systemSessionV1: {
-      v: 1,
-      key: params.key,
-      ...(typeof hidden === 'boolean' ? { hidden } : {}),
-    },
-  };
-}
 
 export const SessionShareSchema = lazyZodSchema(() => z.looseObject({
     accessLevel: z.enum(['view', 'edit', 'admin']),
@@ -412,7 +357,7 @@ function refineV2SessionMetadataRecipientFields(
     || value.displayProjectionV1.sourceMetadataVersion !== value.metadataVersion)) {
     context.addIssue({ code: 'custom', path: ['displayProjectionV1'], message: 'Display projection must match its metadata tuple' });
   }
-  const parsed = SessionMetadataRecipientProjectionV1Schema.safeParse(projection);
+  const parsed = validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1(projection);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       context.addIssue({
@@ -445,14 +390,23 @@ function refineSessionResponsibilityFields(value: {
 }
 
 export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
+    /** Home-projected routing hint for a Session participant who already holds Machine Manage. */
+    computerMachineBinding: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) })),
     displayProjectionV1: z.optional(SessionDisplayProjectionV1Schema),
     /** Owner detail only: Home-written inference selection witness, never caller metadata or current broker authority. */
     acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
+    /** Owner detail only: the Session's Team context as Home holds it (a Fork child is created in it). */
+    primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     id: z.string().check(z.minLength(1)),
     /** Canonical immutable Session owner, absent on Homes predating this projection. */
     ownerAccountId: z.optional(z.string().check(z.minLength(1))),
     /** Home-local accepted Project identity; absent/null means not yet published. */
+    botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
     projectKey: z.optional(z.nullable(z.string())),
+    /** Opaque exact checkout relationship hint; null or omission means legacy/unclassified. */
+    workspaceId: z.optional(z.nullable(z.string())),
+    /** The owner published that this Session belongs to no Project; absent means a key or not yet classified. */
+    projectKeyNone: z.optional(z.literal(true)),
     origin: z.optional(SessionAwarenessOriginV1Schema),
     workDepth: z.optional(SessionWorkDepthV1Schema),
     manager: z.optional(SessionManagerV1Schema),
@@ -460,6 +414,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Viewer-private derived rule membership. Omitted when its authority is unavailable. */
     receivedRuleCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingReviewRuns: z.optional(z.number().check(z.int(), z.nonnegative())),
+    /** Owner runtime detail. Absent when Home cannot attest to the Workflow origin binding. */
+    workflowOriginBound: z.optional(z.boolean()),
     seq: z.number().check(z.int(), z.nonnegative()),
     createdAt: z.number().check(z.int(), z.nonnegative()),
     updatedAt: z.number().check(z.int(), z.nonnegative()),
@@ -506,10 +462,14 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Safe audience-existence signal; never a roster or authorization input. */
     hasOtherNamedCollaborator: z.optional(z.boolean()),
     latestTurnId: z.optional(z.nullable(TurnIdSchema)),
+    /** Home's Finished verdict on the exact current turn, requested by the runtime publisher. */
+    finishedTurnId: z.optional(z.nullable(TurnIdSchema)),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
+    lifecycleStateReason: z.optional(MachineDeletedSessionLifecycleReasonSchema),
+    runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
     runtimeActivityActiveCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     runtimeActivityObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     runtimeActivityRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -561,24 +521,90 @@ export const V2SessionListRowSchema = lazyZodSchema(() => z.looseObject({
   })));
 export type V2SessionListRow = z.infer<typeof V2SessionListRowSchema>;
 
+/** Ordinary lookups also cover one external conversation's canonical and released tag aliases. */
 export const SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 = 4;
+export const SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 =
+  EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS * SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2;
 export const SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2 = 256;
+
+export function resolveSessionLookupByTagsLimitV2(matchExternalIdentity: boolean): number {
+  return matchExternalIdentity ? SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 : SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2;
+}
 
 const SessionLookupTagV2Schema = lazyZodSchema(() => z
   .string().check(z.minLength(1), maxCodeUnits(SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2)));
 
+/**
+ * The Session's server-owned "which external conversation is this" fact: the
+ * opaque `direct:v1:<sha256>` identity the owning daemon derives for an
+ * external conversation (Machine, Agent, native session id, Agent source key).
+ * It is distinct from the immutable creation `tag`, unique per Account, and
+ * replaceable only by the Session that holds it.
+ */
+export { SessionExternalIdentityTagV1Schema };
+export type { SessionExternalIdentityTagV1 } from './externalIdentityTagV1.js';
+
 export const SessionLookupByTagsRequestV2Schema = lazyZodSchema(() => z.strictObject({
     tags: z
-      .array(SessionLookupTagV2Schema).check(z.minLength(1), z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2), z.refine((tags) => new Set(tags).size === tags.length, {
+      .array(SessionLookupTagV2Schema).check(z.minLength(1), z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2), z.refine((tags) => new Set(tags).size === tags.length, {
         message: 'Session lookup tags must be unique',
       })),
-  }));
+    /**
+     * 0.3: also match Sessions whose recorded external identity is one of
+     * `tags`, and answer `externalIdentities` for every returned row. Absent
+     * keeps the released tag-only lookup.
+     */
+    matchExternalIdentity: z.optional(z.literal(true)),
+  }).check(z.refine(({ matchExternalIdentity, tags }) =>
+    tags.length <= resolveSessionLookupByTagsLimitV2(matchExternalIdentity === true),
+    { path: ['tags'], message: 'Too many tags for a creation-tag lookup' })));
 export type SessionLookupByTagsRequestV2 = z.infer<typeof SessionLookupByTagsRequestV2Schema>;
 
-export const SessionLookupByTagsResponseV2Schema = lazyZodSchema(() => z.strictObject({
-    sessions: z.array(V2SessionRecordSchema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2)),
+/** Why one returned row matched an external-identity lookup. */
+export const SessionLookupExternalIdentityV2Schema = lazyZodSchema(() => z.strictObject({
+    sessionId: z.string().check(z.minLength(1)),
+    /** The row's recorded external identity, or null when none is recorded yet. */
+    externalIdentityTag: z.nullable(SessionExternalIdentityTagV1Schema),
+    /** True when the row's immutable creation tag is one of the requested tags. */
+    tagMatched: z.boolean(),
   }));
+export type SessionLookupExternalIdentityV2 = z.infer<typeof SessionLookupExternalIdentityV2Schema>;
+
+export const SessionLookupByTagsResponseV2Schema = lazyZodSchema(() => z.strictObject({
+    sessions: z.array(V2SessionRecordSchema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2)),
+    /** Present exactly when the request set `matchExternalIdentity`; one entry per returned row. */
+    externalIdentities: z.optional(z.array(SessionLookupExternalIdentityV2Schema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2))),
+  }).check(z.refine(({ externalIdentities, sessions }) =>
+    sessions.length <= resolveSessionLookupByTagsLimitV2(externalIdentities !== undefined),
+    { path: ['sessions'], message: 'Too many Sessions for a creation-tag lookup' })));
 export type SessionLookupByTagsResponseV2 = z.infer<typeof SessionLookupByTagsResponseV2Schema>;
+
+/**
+ * `PATCH /v2/sessions/:sessionId` mode that records the Session's external
+ * identity. A Session may replace its own recorded identity (it moved to
+ * another native thread or Machine); the server never lets two Sessions of
+ * one Account hold the same identity (by recorded identity or creation tag).
+ */
+export const SessionExternalIdentityClaimRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    externalIdentityTag: SessionExternalIdentityTagV1Schema,
+  }));
+export type SessionExternalIdentityClaimRequestV1 = z.infer<typeof SessionExternalIdentityClaimRequestV1Schema>;
+
+export const SessionExternalIdentityClaimResponseV1Schema = lazyZodSchema(() => z.strictObject({
+    /**
+     * `claimed`: recorded now. `already_claimed`: this Session already held it.
+     * `replaced`: this Session's previous identity was replaced and no longer resolves to it.
+     */
+    externalIdentity: z.enum(['claimed', 'already_claimed', 'replaced']),
+  }));
+export type SessionExternalIdentityClaimResponseV1 = z.infer<typeof SessionExternalIdentityClaimResponseV1Schema>;
+
+/** 409 typed refusal: `taken` = another Session of the Account holds the identity. */
+export const SessionExternalIdentityClaimConflictV1Schema = lazyZodSchema(() => z.strictObject({
+    code: z.literal('session_external_identity_conflict'),
+    reason: z.literal('taken'),
+  }));
+export type SessionExternalIdentityClaimConflictV1 = z.infer<typeof SessionExternalIdentityClaimConflictV1Schema>;
 
 /**
  * The canonical server-owned proof used only to admit one new
@@ -595,6 +621,8 @@ export type V2SessionResourceAccessResponse = z.infer<typeof V2SessionResourceAc
 
 export const V2SessionListResponseSchema = lazyZodSchema(() => z.looseObject({
     sessions: z.array(V2SessionListRowSchema),
+    /** Account change cut captured with these rows, not at response completion. */
+    observationCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
     nextCursor: z.optional(z.nullable(z.string())),
     hasNext: z.optional(z.boolean()),
     attentionNextCursor: z.optional(z.nullable(z.string())),
@@ -609,10 +637,21 @@ export type V2SessionListResponse = z.infer<typeof V2SessionListResponseSchema>;
 
 export const V2SessionByIdResponseSchema = lazyZodSchema(() => z.looseObject({
     session: V2SessionRecordSchema,
+    /** Absent for older producers and restricted Session credentials. */
+    observationCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
     created: z.optional(z.boolean()),
     organizationPlacement: z.optional(SessionOrganizationPlacementV1Schema),
   }));
 export type V2SessionByIdResponse = z.infer<typeof V2SessionByIdResponseSchema>;
+
+/**
+ * `GET /v2/sessions/:id?projection=runtime-snapshot`: the shared-state read for consumers that read
+ * only shared Session state (the Session runner's snapshot, Memory). The record omits the viewer's
+ * personal projection (viewer facts, read state, received rule count, named collaborators) and the
+ * owner's accepted Team credential binding and pending activation authorization.
+ */
+export const SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION = 'runtime-snapshot';
+export const SESSION_DETAIL_FINISHED_TURN_PROJECTION = 'finished-turn';
 
 export const V2SessionByIdNotFoundSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Session not found'),
@@ -632,6 +671,10 @@ export type V2SessionMessageResponse = z.infer<typeof V2SessionMessageResponseSc
 
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
+  compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
+  acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV1Schema),
+  projectContextSource: z.optional(ProjectContextSourceResolutionV1Schema),
+  agentTarget: z.optional(AgentExecutionTargetV1Schema),
   // Content-free Session selection; omitted when its owner metadata cannot be opened.
   connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
   readiness: z.optional(SessionReadinessV1Schema),
@@ -642,6 +685,11 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
     turnId: z.optional(TurnIdSchema),
     kind: z.enum(['permission', 'user_action']),
     tool: z.string(),
+    // Opened Session content, already redacted by the publishing owner; absent in older projections.
+    arguments: z.optional(z.unknown()),
+    nativeChoices: z.optional(NativePermissionChoicesV1Schema),
+    nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
+    permissionOwnerLabel: z.optional(z.string()),
   }))),
   agentState: z.nullish(z.looseObject({
     controlledByUser: z.optional(z.boolean()),
@@ -655,6 +703,8 @@ export const SessionStatusActionResultV1Schema = lazyZodSchema(() => z.union([
   z.looseObject({ ...SessionStatusResultSchema.shape, ok: z.optional(z.literal(true)) }),
   z.strictObject({ ok: z.literal(false), code: z.string(), candidates: z.optional(z.array(z.string())) }),
 ]));
+export type SessionStatusActionResultV1 = z.infer<typeof SessionStatusActionResultV1Schema>;
+export const SessionStatusActionResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(SessionStatusActionResultV1Schema));
 
 export const SessionCreateResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
@@ -725,12 +775,16 @@ export const SessionStopOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion
   z.strictObject({
     status: z.literal('physical_stop_unconfirmed'),
     reason: SessionStopPhysicalUnconfirmedReasonSchema,
+    processFailure: z.optional(SessionStopProcessFailureSchema),
   }),
 ]));
 export type SessionStopOutcome = z.infer<typeof SessionStopOutcomeSchema>;
 
 const SessionStopResultBaseSchema = lazyZodSchema(() => z.object({
   sessionId: z.string().check(z.minLength(1)),
+  // Omitted on the unchanged successful-hold and resource-Stop paths.
+  holdRecorded: z.optional(z.literal(false)),
+  holdFailure: z.optional(SessionMetadataMutationFailureCodeV1Schema),
 }));
 
 export const SessionStopResultSchema = lazyZodSchema(() => z.discriminatedUnion('stopped', [
@@ -742,6 +796,9 @@ export const SessionStopResultSchema = lazyZodSchema(() => z.discriminatedUnion(
     // cli-v0.2.0 and cli-v0.2.1 emitted `{ stopped: false }`; keep reading that
     // released shape while current writers add the structured reason.
     stopOutcome: z.optional(SessionStopOutcomeSchema),
+    processFailure: z.optional(SessionStopProcessFailureSchema),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    effectAttempted: z.optional(z.boolean()),
   })),
 ]));
 export type SessionStopResult = z.infer<typeof SessionStopResultSchema>;
@@ -767,6 +824,7 @@ export function isSessionStopConfirmed(result: SessionStopResult): boolean {
 export const SessionArchiveResultSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.string().check(z.minLength(1)),
   archivedAt: z.number().check(z.int(), z.nonnegative()),
+  stopOutcome: z.optional(SessionStopOutcomeSchema),
 }));
 export type SessionArchiveResult = z.infer<typeof SessionArchiveResultSchema>;
 
@@ -786,7 +844,7 @@ const SessionArchiveReportIdentityV1 = {
   title: z.optional(z.string()),
 };
 export const SessionArchiveReportOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ ...SessionArchiveReportIdentityV1, status: z.literal('archived') }),
+  z.strictObject({ ...SessionArchiveReportIdentityV1, status: z.literal('archived'), stopOutcome: z.optional(SessionStopOutcomeSchema) }),
   z.strictObject({ ...SessionArchiveReportIdentityV1, status: z.literal('failed'), errorCode: z.string(), error: z.string() }),
   z.strictObject({ ...SessionArchiveReportIdentityV1, status: z.literal('approval_pending'), artifactId: z.string().check(z.minLength(1)) }),
 ]));
@@ -795,10 +853,18 @@ export const SessionArchiveActionResultV1Schema = lazyZodSchema(() => z.strictOb
   success: z.literal(true),
   sessionId: z.string().check(z.minLength(1)),
   archivedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  stopOutcome: z.optional(SessionStopOutcomeSchema),
   reports: z.optional(z.array(SessionArchiveReportOutcomeV1Schema)),
   reportsError: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
 }));
 export type SessionArchiveActionResultV1 = z.infer<typeof SessionArchiveActionResultV1Schema>;
+
+/** Home deletion may settle while the offline Machine retains its managed files. */
+export const SessionDeleteResultSchema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true),
+  filesNotRemoved: z.optional(z.strictObject({ machineId: z.string().check(z.minLength(1)) })),
+}));
+export type SessionDeleteResult = z.infer<typeof SessionDeleteResultSchema>;
 
 export const SessionUnarchiveResultSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.string().check(z.minLength(1)),

@@ -64,7 +64,7 @@ export async function resolveManagedDaemonServiceShimPath(params: Readonly<{
   if (readHappierCliChoiceSync({ processEnv: params.processEnv })?.mode === 'own') {
     return null;
   }
-  if (params.targetMode === 'default-following') {
+  if (params.targetMode === 'default-following' && params.channel !== 'alpha') {
     return await resolveDefaultFollowingManagedShimPath(params.processEnv);
   }
   return params.channel

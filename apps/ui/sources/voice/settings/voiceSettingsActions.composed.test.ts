@@ -36,6 +36,181 @@ async function pressTtsSample(screen: Awaited<ReturnType<typeof renderScreen>>) 
 }
 
 describe('Voice declarations through the default Settings Action and Account persistence', () => {
+    it('keeps the reply language live in both directions and binds every writable Voice declaration', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            voice: { providerId: 'local_conversation' },
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
+        }));
+        onTestFinished(account.dispose);
+        const { VoiceConversationLanguageSection } = await import('./panels/VoiceConversationLanguageSection');
+        const { useVoiceSettingsMutable } = await import('./useVoiceSettingsMutable');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { getSettingsPageDeclarations } = await import('@/components/settings/catalog/settingsPageDeclarations');
+        function Language() {
+            const [voice, setVoice] = useVoiceSettingsMutable();
+            return React.createElement(VoiceConversationLanguageSection, { voice, setVoice });
+        }
+        const screen = await renderScreen(React.createElement(Language));
+        onTestFinished(() => screen.unmount());
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        const anchor = 'voiceConversations.assistantLanguage';
+        const writesBefore = account.writes.length;
+        await act(async () => {
+            expect(await executor.execute('settings.set', { anchor, value: 'fr-FR' }, context)).toMatchObject({ ok: true });
+        });
+        expect(screen.tree.root.findByType(DropdownMenu).props.selectedId).toBe('fr-FR');
+        expect(account.persistedSettings.voice.assistantLanguage).toBe('fr-FR');
+        await act(async () => {
+            screen.tree.root.findByType(DropdownMenu).props.onSelect('de-DE');
+            await vi.waitFor(() => expect(account.persistedSettings.voice.assistantLanguage).toBe('de-DE'));
+        });
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { value: 'de-DE' } });
+        expect(account.writes).toHaveLength(writesBefore + 2);
+        const pages = getSettingsPageDeclarations(undefined, account.settings).filter(page => page.pageId.startsWith('voice'));
+        for (const pageId of new Set(pages.map(page => page.pageId))) {
+            const listed = await executor.execute('settings.list', { pageId }, context);
+            expect(listed.ok).toBe(true);
+            if (!listed.ok) throw new Error('Missing Voice descriptors');
+            const { items } = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(listed.result);
+            for (const ref of pages.filter(page => page.pageId === pageId).flatMap(page => Object.values(page.settings))) {
+                if (ref.storage?.access !== 'read_write') continue;
+                expect(items.find(item => item.anchor === ref.anchor), ref.anchor)
+                    .toMatchObject({ readable: true, writable: true });
+            }
+        }
+        expect(account.writes).toHaveLength(writesBefore + 2);
+    });
+
+    it('selects native and Provider-bound role models through canonical settings Actions', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            voice: { providerId: 'local_conversation' },
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
+        }));
+        onTestFinished(account.dispose);
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        for (const role of ['chat', 'commit'] as const) {
+            for (const selection of [
+                { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'native-model' },
+                { agentTargetKey: 'agent:claude', providerConnectionId: 'voice-provider', modelId: 'chosen-model' },
+                { kind: 'team_credential_provider_model', resourceId: 'voice-resource', teamId: 'voice-team',
+                    expectedResourceRevision: 1, agentTargetKey: 'agent:claude', modelId: 'team-model', deliveryMode: 'brokered' },
+            ]) {
+                const value = { source: 'custom', model: selection };
+                const anchor = `voiceConversations.${role}ModelId`;
+                expect(await executor.execute('settings.set', { anchor, value }, context)).toMatchObject({ ok: true });
+                expect(readLocalConversationVoiceSettings(account.persistedSettings.voice).agent[`${role}ModelSelection`]).toEqual(selection);
+                expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { value } });
+            }
+        }
+    });
+    it('retains a saved Voice binding across predecessor ingress without a write on load', async () => {
+        const { normalizeVoiceSettingsServerDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'voice-pool' },
+        } };
+        const saved = settingsParse({ voice: { providerId: 'local_conversation',
+            providers: { local_conversation: { schemaVersion: 1, config: { agent: { connectedServices } } } } },
+        });
+        // Construct a predecessor adapter write that omits the new optional choice.
+        const predecessor = settingsParse({ voice: { providerId: 'local_conversation' } });
+        const raw = { ...normalizeVoiceSettingsServerDelta(saved), voice: {
+            providerId: 'local_conversation', adapters: {
+                local_conversation: readLocalConversationVoiceSettings(predecessor.voice),
+            },
+        } };
+        const account = await createVoiceSettingsAccountTestHarness(saved, { mode: 'plain', rawSettings: raw });
+        onTestFinished(account.dispose);
+        const { syncSettings } = await import('@/sync/engine/settings/syncSettings');
+        await syncSettings({ credentials: account.credentials, encryption: account.encryption,
+            settingsScope: account.scope, pendingSettings: {}, clearPendingSettings: () => {} });
+        expect(readLocalConversationVoiceSettings(account.settings.voice).agent.connectedServices).toEqual(connectedServices);
+        expect(account.writes).toHaveLength(0);
+        await syncSettings({ credentials: account.credentials, encryption: account.encryption,
+            settingsScope: account.scope, pendingSettings: { analyticsOptOut: true }, clearPendingSettings: () => {} });
+        expect(account.writes).toHaveLength(1);
+        expect(readLocalConversationVoiceSettings(account.persistedSettings.voice).agent.connectedServices).toEqual(connectedServices);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('persists Local Voice connected selections without automatic follow-up writes (%s)', async (mode) => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
+            voice: { providerId: 'local_conversation' },
+        }), { mode });
+        onTestFinished(account.dispose);
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        const anchor = 'voiceConversations.connectedServices';
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { unset: true } });
+        for (const value of [{ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'voice-pool' },
+        } }, null]) {
+            const writesBeforeSave = account.writes.length;
+            expect(await executor.execute('settings.set', { anchor, value }, context)).toMatchObject({ ok: true });
+            expect(account.writes).toHaveLength(writesBeforeSave + 1);
+            const { syncSettings } = await import('@/sync/engine/settings/syncSettings');
+            await syncSettings({ credentials: account.credentials, encryption: account.encryption,
+                settingsScope: account.scope, pendingSettings: {}, clearPendingSettings: () => {} });
+            expect(account.writes).toHaveLength(writesBeforeSave + 1);
+            expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { value } });
+            const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            expect(readLocalConversationVoiceSettings(account.persistedSettings.voice).agent.connectedServices).toEqual(value);
+        }
+    });
+
+    it('reads History through the default Settings Action without mounting Privacy', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation' } }));
+        onTestFinished(account.dispose);
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags'
+            ? Response.json({ sessions: [] }) : request(input, init));
+        const result = await createDefaultActionExecutor().execute('settings.invoke', { anchor: 'voicePrivacy.voiceHistory' }, {
+            surface: 'ui', authority: 'present_user', serverId: account.scope.serverId, expectedAccountId: account.scope.accountId,
+            presentUserConfirmation: { actionId: 'settings.invoke' },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'completed', value: { rows: [] } } });
+        expect(account.writes).toHaveLength(0);
+    });
+
+    it('VI-LIFE lifetime is one Account preference through agent Settings Actions', async () => {
+        const released = { actionsSettingsV1: {
+            v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] },
+        }, voice: { providerId: 'local_conversation', privacy: { shareToolNames: false },
+            providers: { local_conversation: { schemaVersion: 1, config: {
+                agent: { rootSessionPolicy: 'keep_warm', maxWarmRoots: 5, idleTtlSeconds: 900 },
+            } } },
+        } };
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse(released), { rawSettings: released });
+        onTestFinished(account.dispose);
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        const anchor = 'voiceConversations.rootSessionPolicy';
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({
+            ok: true, result: { value: 'continue' },
+        });
+        expect(await executor.execute('settings.set', { anchor, value: 'new' }, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({
+            ok: true, result: { value: 'new' },
+        });
+        const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        expect(readLocalConversationVoiceSettings(account.persistedSettings.voice).agent).toMatchObject({
+            rootSessionPolicy: 'new', idleTtlSeconds: 900,
+        });
+        expect(account.persistedSettings.voice.privacy.shareToolNames).toBe(false);
+        // Released shapes are accepted on read, never offered as current writes.
+        expect(await executor.execute('settings.set', { anchor, value: 'keep_warm' }, context)).toMatchObject({ ok: false });
+        // The retired pool is not another person/agent-editable lifetime control.
+        expect(await executor.execute('settings.set', {
+            anchor: 'voiceConversations.maxWarmRoots', value: 6,
+        }, context)).toMatchObject({ ok: false });
+    });
     it('persists the person-controlled Voice approval preference without replacing unrelated values', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['voice'] },
@@ -57,12 +232,12 @@ describe('Voice declarations through the default Settings Action and Account per
         const before = account.persistedSettings;
         const writes = account.writes.length;
         expect(await executor.execute('settings.set', { anchor, value: 'false' }, context)).toMatchObject({ ok: false });
-        expect(await executor.execute('settings.set', { anchor, value: true }, {
-            ...context, surface: 'voice', authority: 'account_automation',
-        })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
         expect(account.writes).toHaveLength(writes);
         expect(account.persistedSettings).toEqual(before);
-        expect(await executor.execute('settings.set', { anchor, value: true }, context)).toMatchObject({ ok: true });
+        // Surface defaults are user-changeable: the explicit Voice-surface waiver admits this write.
+        expect(await executor.execute('settings.set', { anchor, value: true }, {
+            ...context, surface: 'voice', authority: 'account_automation',
+        })).toMatchObject({ ok: true });
         expect(account.persistedSettings.voice).toMatchObject({ canApproveRequests: true,
             assistantLanguage: 'de', privacy: { shareToolNames: false } });
     });
@@ -126,7 +301,7 @@ describe('Voice declarations through the default Settings Action and Account per
     });
     it('lists and retries the selected local-neural voice catalog for Agents without starting playback', async () => {
         const { filesystem } = speech.reset();
-        const { parseModelPackManifest } = await import('@happier-dev/protocol/voice/modelPacks/manifest');
+        const { parseModelPackManifest } = await import('@happier-dev/protocol/modelPacks/manifest');
         const packId = 'settings-catalog-kokoro';
         const manifest = parseModelPackManifest({ packId, kind: 'tts_sherpa', model: 'kokoro', version: '1', frontend: { lang: 'en' },
             voices: [{ id: 'am_adam', title: 'Adam', sid: 0 }], defaultVoiceId: 'am_adam',

@@ -318,6 +318,31 @@ describe('createPublicAcpPermissionHandler', () => {
     return { session, permissionHandler, handler, publishedRequest, answer };
   }
 
+  it.each([
+    { tool: 'Bash', context: { requireExplicitApproval: 'provider' } },
+    { tool: 'ExitPlanMode', context: { nativePlanReview: true } },
+  ] as const)('presents the native $tool decision under Happier YOLO', async ({ tool, context }) => {
+    const { session, permissionHandler, handler, publishedRequest } = await elicitationFixture('yolo');
+    const nativeChoices = {
+      requirementId: 'native-review', source: 'kimi', choices: [{
+        id: 'allow', label: 'Allow', decision: 'approved', scope: 'once',
+        response: { approved: true, decision: 'approved' },
+      }, {
+        id: 'deny', label: 'Deny', decision: 'denied', scope: 'once',
+        response: { approved: false, decision: 'denied' },
+      }],
+    } as const;
+    const pending = handler.handleToolCall('native-request', tool, {}, { ...context, nativeChoices });
+    try {
+      const { id } = await publishedRequest();
+      const respond = session.rpcHandlerManager.handlers.get('session.permission.respond');
+      expect(respond).toBeDefined();
+      const nativeChoice = { requirementId: 'native-review', choiceId: 'deny' };
+      await expect(respond!({ id, turnId: 'turn-1', nativeChoice })).resolves.toBeUndefined();
+      await expect(pending).resolves.toEqual({ decision: 'denied', nativeChoice });
+    } finally { await permissionHandler.reset(); }
+  });
+
   it('preserves an opaque elicitation tool call identity through turn custody and the real permission interaction', async () => {
     const toolCallId = ' \tcall/工具+=\n ';
     const turnCustody = new Map([[toolCallId, {

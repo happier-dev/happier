@@ -1,13 +1,11 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { showExternalSessionTakeoverDialog } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { Modal } from '@/modal';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
-import {
-    machineExternalSessionTakeoverStart,
-    machineExternalSessionTakeoverPersist,
-} from '@/sync/ops/machineExternalSessions';
+import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { randomUUID } from '@/platform/randomUUID';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -18,6 +16,7 @@ import { t } from '@/text';
 import {
     createExternalSessionTranscriptLiveSourceKeyFromLink,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
+import { tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { resolveExternalSessionTakeoverTargetDirectory } from '@/components/sessions/external/takeover/resolveExternalSessionTakeoverTargetDirectory';
 
 type DirectTakeoverMode = 'direct' | 'persisted';
@@ -40,13 +39,12 @@ type UseExternalSessionTakeoverParams = Readonly<{
 type UseExternalSessionTakeoverResult = Readonly<{
     takeoverInFlight: DirectTakeoverMode | null;
     takeoverPreflightInFlight: boolean;
-    requestTakeover: (mode: DirectTakeoverMode, targetDirectory: string) => Promise<boolean>;
     requestTakeoverPreflight: () => Promise<boolean>;
     ensureReadyForSend: () => Promise<boolean>;
 }>;
 
 export function useExternalSessionTakeover(params: UseExternalSessionTakeoverParams): UseExternalSessionTakeoverResult {
-    const presentationActive = useLayoutPresentationActive();
+    const presentationActiveSignal = useLayoutPresentationSignal();
     const requestControllerRef = React.useRef<AbortController | null>(null);
     const [takeoverInFlight, setTakeoverInFlight] = React.useState<DirectTakeoverMode | null>(null);
     const [takeoverPreflightInFlight, setTakeoverPreflightInFlight] = React.useState(false);
@@ -95,34 +93,46 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     ]);
 
     React.useEffect(() => {
-        mountedRef.current = presentationActive;
-        const controller = new AbortController();
-        requestControllerRef.current = controller;
-        const lifetime = params.accountLifetime === undefined
-            ? captureActiveServerAccountScopeCurrentness() : params.accountLifetime;
-        const retirement = lifetime?.onRetire(() => controller.abort());
-        preflightGenerationRef.current += 1;
-        preflightPromiseRef.current = null;
-        takeoverIdempotencyKeysRef.current = {
-            direct: null,
-            persisted: null,
-        };
-        setTakeoverInFlight(null);
-        setTakeoverPreflightInFlight(false);
-        return () => {
-            controller.abort();
-            retirement?.dispose();
-            mountedRef.current = false;
+        // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
+        const start = (presentationActive: boolean): (() => void) | void => {
+            mountedRef.current = presentationActive;
+            const controller = new AbortController();
+            requestControllerRef.current = controller;
+            const lifetime = params.accountLifetime === undefined
+                ? captureActiveServerAccountScopeCurrentness() : params.accountLifetime;
+            const retirement = lifetime?.onRetire(() => controller.abort());
             preflightGenerationRef.current += 1;
             preflightPromiseRef.current = null;
+            takeoverIdempotencyKeysRef.current = {
+                direct: null,
+                persisted: null,
+            };
+            setTakeoverInFlight(null);
+            setTakeoverPreflightInFlight(false);
+            return () => {
+                controller.abort();
+                retirement?.dispose();
+                mountedRef.current = false;
+                preflightGenerationRef.current += 1;
+                preflightPromiseRef.current = null;
+            };
         };
-    }, [takeoverScopeKey, params.accountLifetime, params.externalSessionRuntime.sessionServerId, presentationActive]);
+        let current = presentationActiveSignal.get();
+        let stop = start(current);
+        const unsubscribe = presentationActiveSignal.subscribe(() => {
+            if (presentationActiveSignal.get() === current) return;
+            current = presentationActiveSignal.get();
+            stop?.();
+            stop = start(current);
+        });
+        return () => { unsubscribe(); stop?.(); };
+    }, [takeoverScopeKey, params.accountLifetime, params.externalSessionRuntime.sessionServerId, presentationActiveSignal]);
 
     const readLatestStatus = React.useCallback(async () => {
         return await params.externalSessionRuntime.refreshNow();
     }, [params.externalSessionRuntime]);
 
-    const requestTakeover = React.useCallback(async (
+    const requestConfirmedTakeover = React.useCallback(async (
         mode: DirectTakeoverMode,
         targetDirectory: string,
     ): Promise<boolean> => {
@@ -163,52 +173,9 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             return false;
         }
 
-        let latestStatus: Awaited<ReturnType<typeof readLatestStatus>>;
-        try {
-            latestStatus = await readLatestStatus();
-        } catch (error) {
-            if (!isRequestCurrent()) {
-                return false;
-            }
-            if (isTerminalAuthError(error)) {
-                throw error;
-            }
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-            return false;
-        }
-        if (!isRequestCurrent()) {
-            return false;
-        }
-        if (!latestStatus) {
-            // The user already confirmed a takeover mode and directory, so a
-            // silent `false` here would read as a dead button after an explicit
-            // choice. Report it exactly like the preflight and send-preflight
-            // paths do; the dialog's Check Again route stays available.
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-            return false;
-        }
-        if (!latestStatus.machineOnline) {
-            Modal.alert(t('common.error'), t('chatFooter.externalSessionMachineOffline'));
-            return false;
-        }
-
         setTakeoverInFlight(mode);
         try {
             const serverId = params.externalSessionRuntime.sessionServerId;
-            const qualifiedIdentity = externalSessionLink.qualifiedIdentity;
-            const linkedAtMs = externalSessionLink.linkedAtMs;
-            if (
-                !qualifiedIdentity
-                || typeof linkedAtMs !== 'number'
-                || !Number.isFinite(linkedAtMs)
-                || linkedAtMs < 0
-            ) {
-                Modal.alert(
-                    t('common.error'),
-                    t('chatFooter.externalSessionStatusUnavailable'),
-                );
-                return false;
-            }
             const existingIdempotencyEntry = takeoverIdempotencyKeysRef.current[mode];
             const idempotencyEntry = existingIdempotencyEntry?.targetDirectory === normalizedTargetDirectory
                 ? existingIdempotencyEntry
@@ -216,20 +183,11 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     targetDirectory: normalizedTargetDirectory,
                     idempotencyKey: randomUUID(),
                 };
-            takeoverIdempotencyKeysRef.current[mode] = idempotencyEntry;
-            const takeoverInput = {
-                machineId: externalSessionLink.machineId,
+            const input = {
                 request: {
                     v: 1 as const,
                     idempotencyKey: idempotencyEntry.idempotencyKey,
                     sessionId: normalizedSessionId,
-                    source: {
-                        machineId: externalSessionLink.machineId,
-                        remoteSessionId:
-                            externalSessionLink.remoteSessionId,
-                        qualifiedIdentity,
-                        linkGeneration: String(linkedAtMs),
-                    },
                     plan: 'takeover' as const,
                     targetStorageMode: mode === 'persisted'
                         ? 'persisted' as const
@@ -238,18 +196,18 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     targetRuntimeMode: 'terminal' as const,
                 },
             };
+            const captured = captureExternalSessionTakeoverStartInputV1(input, externalSessionLink);
+            if (!captured) {
+                Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
+                return false;
+            }
+            takeoverIdempotencyKeysRef.current[mode] = idempotencyEntry;
             if (!isRequestCurrent()) {
                 return false;
             }
-            const result = mode === 'persisted'
-                ? await machineExternalSessionTakeoverPersist({
-                    machineId: externalSessionLink.machineId,
-                    request: takeoverInput.request,
-                }, { serverId, signal: requestControllerRef.current?.signal, ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}) })
-                : await machineExternalSessionTakeoverStart(
-                    takeoverInput,
-                    { serverId, signal: requestControllerRef.current?.signal, ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}) },
-                );
+            const result = await startConfirmedUiExternalSessionTakeover(input, {
+                source: captured.request.source, accountLifetime: params.accountLifetime ?? undefined,
+            }, { serverId, signal: requestControllerRef.current?.signal });
             if (
                 takeoverIdempotencyKeysRef.current[mode]?.idempotencyKey
                     === idempotencyEntry.idempotencyKey
@@ -266,20 +224,13 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return false;
             }
 
-            // The typed `ok` result IS the accepted durable outcome. Projection
-            // refresh below is best-effort read-side catch-up owned by the status
-            // and session readers, which retry on their own cadence; a refresh
-            // failure must never present an accepted takeover as failed and send
-            // the user into a Retry that collides with the live operation.
-            await Promise.all([
-                params.externalSessionRuntime.refreshNow(),
-                sync.refreshSessionMessages(normalizedSessionId),
-                sync.refreshSessions(),
-            ]).catch(() => {});
+            // Start publishes the durable operation. Resume owns runtime
+            // admission. A transcript catch-up failure cannot undo Start.
+            await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
 
             return true;
         } catch (error) {
-            if (isRequestCurrent()) {
+            if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSwitchControl'));
             }
             return false;
@@ -288,7 +239,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 setTakeoverInFlight(null);
             }
         }
-    }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.targetMachineHomeDir, readLatestStatus, takeoverScopeKey]);
+    }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.targetMachineHomeDir, takeoverScopeKey]);
 
     const ensureReadyForSend = React.useCallback(async (): Promise<boolean> => {
         const requestGeneration = preflightGenerationRef.current;
@@ -358,12 +309,12 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!resolution.targetDirectory) {
             return false;
         }
-        await requestTakeover(resolution.action, resolution.targetDirectory);
+        await requestConfirmedTakeover(resolution.action, resolution.targetDirectory);
         // Start only creates/returns the durable operation. Admission and
         // spawn require an explicit operation Resume, so this send attempt
         // must not emit output against the still-linked external authority.
         return false;
-    }, [params.externalSessionRuntime, readLatestStatus, requestTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
 
     const requestTakeoverPreflight = React.useCallback((): Promise<boolean> => {
         if (preflightPromiseRef.current) {
@@ -449,10 +400,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 if (!resolution.targetDirectory) {
                     return false;
                 }
-                return requestTakeover(
-                    resolution.action,
-                    resolution.targetDirectory,
-                );
+                return requestConfirmedTakeover(resolution.action, resolution.targetDirectory);
             }
         })().finally(() => {
             if (preflightPromiseRef.current !== preflightPromise) return;
@@ -464,17 +412,15 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [readLatestStatus, requestTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,
         takeoverPreflightInFlight,
-        requestTakeover,
         requestTakeoverPreflight,
         ensureReadyForSend,
     }), [
         ensureReadyForSend,
-        requestTakeover,
         requestTakeoverPreflight,
         takeoverInFlight,
         takeoverPreflightInFlight,

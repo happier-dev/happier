@@ -53,7 +53,7 @@ describe('Agent personal Session pin composition', () => {
                 metadata: JSON.stringify({ bot: { kind: 'bot' } }), encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
             const bot = caller;
             await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: caller.id, data: 'source' } });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const homeId = await getOrCreateServerIdentityId();
             const profileId = 'pin-local-profile';
             app.decorate('resolveCurrentSessionMachine', async () => publisherCurrent ? machine.id : null);

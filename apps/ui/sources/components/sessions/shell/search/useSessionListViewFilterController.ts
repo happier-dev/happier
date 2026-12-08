@@ -1,18 +1,25 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
-import { useSessionListStorageKind } from '@/components/sessions/model/useSessionListStorageKind';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { listServerProfileScopeIds } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { getDefaultCollectionSpaceIdV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { useCollectionSpaceBinding } from '@/components/ui/lists/collection/useCollectionSpaceBinding';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { t } from '@/text';
 
 import {
     useSessionListQueryHomeSupportByServerId,
     useSessionListFeatureHomeSupportByServerId,
     type SessionListQueryHomeInput,
 } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { resolveOrdinarySessionListHomeOwner } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 
 import {
     buildSessionListFilterQueryHomes,
@@ -20,6 +27,7 @@ import {
     isSessionListEmptyQuerySelectionComplete,
     resolveSessionListFilterOrdinaryPageAdapter,
     resolveSessionListViewContextDefaults,
+    normalizeSessionListViewFilters,
     shouldUseSessionListFilterQuerySource,
     type SessionListViewContext,
     type SessionListViewFilters,
@@ -28,11 +36,16 @@ import {
     buildSessionListViewCredentialScopeKey,
     useSessionListViewFilters,
 } from './useSessionListViewFilters';
+import { toStoredSessionListFilter } from './storedSessionListFilter';
+import type { SessionListSpaceMembership } from '@/sync/domains/session/listing/sessionListWorkFilter';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { projectSessionSpaceMemberships, selectSessionSpaceMembershipTags } from '@/sync/domains/session/organization/spaceMembership';
 
 export type SessionListCorpusStorage = 'active' | 'archived';
 export type SessionListCorpusPresentation = 'semantic_query' | 'legacy_owner_or_direct';
 
 const GLOBAL_SESSION_LIST_VIEW_CONTEXT: SessionListViewContext = { kind: 'global' };
+const DEFAULT_SESSION_SPACE_ID = getDefaultCollectionSpaceIdV1('sessionWork');
 
 export function resolveSelectedHomeFeatureAvailability(
     selectedServerIds: readonly string[],
@@ -41,7 +54,7 @@ export function resolveSelectedHomeFeatureAvailability(
     return selectedServerIds.some((serverId) => supportByServerId[serverId] === true);
 }
 
-/** The Home facet's options: each Home by its profile name, for any surface that edits a Sessions filter. */
+/** The Home facet's options: each Home by its canonical label (`resolveHomeDisplayLabel`), for any surface that edits a Sessions filter. */
 export function buildSessionListFilterHomeOptions(
     serverIds: readonly string[],
 ): readonly Readonly<{ serverId: string; label: string }>[] {
@@ -51,25 +64,27 @@ export function buildSessionListFilterHomeOptions(
     ]));
     return serverIds.map((serverId) => ({
         serverId,
-        label: profilesById.get(serverId)?.name?.trim() || serverId,
+        label: resolveHomeDisplayLabel(profilesById.get(serverId), serverId),
     }));
 }
 
 export type SessionListViewFilterController = Readonly<{
     filters: SessionListViewFilters;
+    displayFilters: SessionListViewFilters;
+    spaceMembership?: SessionListSpaceMembership;
+    savedSpaceHasUnavailableHomes?: boolean;
     defaultFilters: SessionListViewFilters;
+    contextDefaultFilters: SessionListViewFilters;
     updateFilters: React.Dispatch<React.SetStateAction<SessionListViewFilters>>;
     setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
     removeAuthoritativelyDeletedSelections: ReturnType<typeof useSessionListViewFilters>['removeAuthoritativelyDeletedSelections'];
     resetFilters(): void;
+    navigationRequest: ReturnType<typeof useSessionListViewFilters>['navigationRequest'];
+    acknowledgeNavigationRequest(): void;
     includeInactive: boolean;
     corpusStorage: SessionListCorpusStorage;
     setIncludeInactive(includeInactive: boolean): void;
-    /**
-     * Writes the Source facet through the device-local `sessionsListStorageFilter`
-     * preference that seeds it, so the choice survives a restart instead of living
-     * only in this surface's retained view state.
-     */
+    /** Edits this retained filter; Settings alone changes the device default. */
     setSource(source: SessionListViewFilters['source']): void;
     queryEnabled: boolean;
     corpusPresentation: SessionListCorpusPresentation;
@@ -93,6 +108,17 @@ export type SessionListViewFilterController = Readonly<{
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
     fixedShow?: SessionListViewFilters['show'];
+    spaces: readonly CollectionSpaceV1<'sessionWork'>[];
+    selectedSpaceId: string;
+    selectedSpace: CollectionSpaceV1<'sessionWork'> | null;
+    activeSpace: CollectionSpaceV1<'sessionWork'> | null;
+    spacesEnabled: boolean;
+    spacesReady: boolean;
+    spaceSettingsScope: AccountSettingsScope | null;
+    includeNeedsYouEverywhere: boolean;
+    isSpaceModified: boolean;
+    /** When unavailable, the pane retains the mounted list and its recovery controls. */
+    filterControlsRequired?: boolean;
 }>;
 
 /**
@@ -105,15 +131,10 @@ export function useSessionListViewFilterController(
     corpusStorage: SessionListCorpusStorage = 'active',
     viewContext: SessionListViewContext = GLOBAL_SESSION_LIST_VIEW_CONTEXT,
     fixedShow?: SessionListViewFilters['show'],
+    options: Readonly<{ holdSpaceQuery?: boolean }> = {},
 ): SessionListViewFilterController {
     const selection = useSessionListSelectionState();
-    const [hideInactiveSessions, setHideInactiveSessions] = useSettingMutable('hideInactiveSessions');
-    const { externalSessionsEnabled, storageKind, setStorageKind } = useSessionListStorageKind();
-    // Source has one device-local owner, so this controller seeds it rather than
-    // taking a per-surface default: mount order can no longer decide which default
-    // the shared global context gets. With no Home exposing external Sessions the
-    // facet cannot mean anything, so the corpus stays unnarrowed.
-    const defaultSource: SessionListViewFilters['source'] = externalSessionsEnabled ? storageKind : 'all';
+    const hideInactiveSessions = useSetting('hideInactiveSessions');
     const serverProfilesGeneration = useServerProfilesGeneration();
     const mountedHomeServerIds = React.useMemo(() => {
         const values = selection.allowedServerIds?.length
@@ -131,42 +152,65 @@ export function useSessionListViewFilterController(
             ...(selection.activeServerId ? [selection.activeServerId] : []),
         ])];
     }, [selection.activeServerId, serverProfilesGeneration]);
-    const baseContext = resolveSessionListViewContextDefaults(
-        viewContext,
-        mountedHomeServerIds,
-        defaultSource,
-    );
-    const context = fixedShow ? {
-        contextKey: `${baseContext.contextKey}:show:${fixedShow}`,
-        defaults: { ...baseContext.defaults, show: fixedShow },
-    } : baseContext;
+    const teamServerId = viewContext.kind === 'team' ? viewContext.team.serverId : undefined;
+    const teamId = viewContext.kind === 'team' ? viewContext.team.teamId : undefined;
+    const context = React.useMemo(() => {
+        const base = resolveSessionListViewContextDefaults(viewContext, mountedHomeServerIds, 'all');
+        return fixedShow ? { contextKey: `${base.contextKey}:show:${fixedShow}`, defaults: { ...base.defaults, show: fixedShow } } : base;
+    }, [fixedShow, mountedHomeServerIds, teamId, teamServerId, viewContext.kind]);
+    const defaultSpaceName = t('sessionsList.filtersMyWork');
+    const defaultSpaceFilter = React.useMemo(() => toStoredSessionListFilter(context.defaults), [context.defaults]);
+    const { spaces: catalogSpaces, selectedSpaceId, selectedSpace: catalogSelectedSpace, activeSpace: catalogActiveSpace, spacesEnabled, spacesReady, spaceSettingsScope, spaceAccountScopeKey, admittedSpaces, savedSpace }
+        = useCollectionSpaceBinding('sessionWork', { defaultName: defaultSpaceName, defaultFilter: defaultSpaceFilter });
     const credentialServerIds = React.useMemo(() => viewContext.kind === 'team'
         ? [viewContext.team.serverId]
         : authoritativeHomeServerIds,
     [authoritativeHomeServerIds, viewContext]);
     const accountScopeResolutions = useServerCredentialAccountScopeResolutions(credentialServerIds);
+    const viewerAccountIdByServerId = React.useMemo(() => new Map([...accountScopeResolutions].flatMap(([serverId, resolution]) =>
+        resolution.kind === 'bound' ? [[serverId, resolution.scope.accountId] as const] : [])), [accountScopeResolutions]);
+    const membershipTags = useStorage(useShallow(state => selectSessionSpaceMembershipTags(state.sessionOrganizationTagsByTagKey, spaceSettingsScope)));
+    const spaces = React.useMemo(() => projectSessionSpaceMemberships(catalogSpaces, membershipTags, viewerAccountIdByServerId),
+        [catalogSpaces, membershipTags, viewerAccountIdByServerId]);
+    const selectedSpace = spaces.find(space => space.id === catalogSelectedSpace?.id) ?? null;
+    const activeSpace = spaces.find(space => space.id === catalogActiveSpace?.id) ?? null;
+    const contextDefaultFilters = React.useMemo(() => normalizeSessionListViewFilters(context.defaults, viewContext, fixedShow,
+        corpusStorage === 'archived' ? true : undefined), [context.defaults, corpusStorage, fixedShow, teamId, teamServerId, viewContext.kind]);
+    const retainedContextKey = corpusStorage === 'archived' ? `${context.contextKey}:archived` : context.contextKey;
     const participatingServerIds = viewContext.kind === 'team'
         ? [viewContext.team.serverId]
         : mountedHomeServerIds;
     const retentionScopeKey = buildSessionListViewCredentialScopeKey(
-        context.contextKey,
+        retainedContextKey,
         accountScopeResolutions,
         participatingServerIds,
     );
     const retained = useSessionListViewFilters({
-        contextKey: context.contextKey,
-        defaults: context.defaults,
+        contextKey: retainedContextKey,
+        defaults: contextDefaultFilters,
         viewContext,
         fixedShow,
+        fixedIncludeInactive: corpusStorage === 'archived' ? true : undefined,
         accountScopeResolutions,
         // Global Homes mount asynchronously; a Team context is fixed to its Home.
-        followDefaultHomeSelection: viewContext.kind === 'global',
+        followDefaultHomeSelection: viewContext.kind === 'global'
+            && (!activeSpace || activeSpace.id === DEFAULT_SESSION_SPACE_ID && !admittedSpaces.spaces.some(space => space.id === DEFAULT_SESSION_SPACE_ID)),
         authoritativeHomeServerIds,
+        savedSpace: spacesReady ? savedSpace ?? null : undefined,
+        spaceSettingsAccountScopeKey: spaceSettingsScope ? spaceAccountScopeKey : null,
     });
+    const defaultFilters = (activeSpace && retained.savedLens) || contextDefaultFilters;
     // Archived Sessions are inactive by definition, so the active list's
     // `Hide inactive sessions` preference cannot narrow this corpus: applying it
     // would make the archived destination authoritatively empty.
-    const includeInactive = corpusStorage === 'archived' ? true : hideInactiveSessions !== true;
+    const includeInactive = corpusStorage === 'archived'
+        ? true
+        : retained.filters.includeInactive ?? (hideInactiveSessions !== true);
+    const membership = activeSpace?.membership;
+    const { savedMembershipFilter } = retained;
+    const spaceMembership = React.useMemo<SessionListSpaceMembership | undefined>(() => membership && savedMembershipFilter
+        ? { filter: savedMembershipFilter, membership } : undefined, [membership, savedMembershipFilter]);
+    const displayFilters = spaceMembership ? retained.refinements : retained.filters;
     // Admission is decided per exact Home. One capable Home mounts the filtered
     // corpus for the whole surface; the remaining Homes contribute their own
     // truthful loading, disabled, unsupported or offline state instead of
@@ -178,8 +222,8 @@ export function useSessionListViewFilterController(
     // not of the current selection, and deriving it from the post-facet set would
     // make the tag facet's own meaning depend on itself.
     const selectedHomeServerIds = React.useMemo(
-        () => mountedHomeServerIds.filter((serverId) => retained.filters.homeServerIds.includes(serverId)),
-        [mountedHomeServerIds, retained.filters.homeServerIds],
+        () => mountedHomeServerIds.filter((serverId) => displayFilters.homeServerIds.includes(serverId)),
+        [mountedHomeServerIds, displayFilters.homeServerIds],
     );
     const homeSupportByServerId = useSessionListQueryHomeSupportByServerId(selectedHomeServerIds, true);
     const followingSupportByServerId = useSessionListFeatureHomeSupportByServerId(
@@ -195,8 +239,12 @@ export function useSessionListViewFilterController(
     const queryEnabled = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, homeSupportByServerId);
     const followingAvailable = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, followingSupportByServerId);
     const sourceAvailable = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, sourceSupportByServerId);
+    // A selected Project asks its Home for every key its Sessions may carry (owner 11-08); no census read otherwise.
+    const workspaceRefs = useWorkspaceRefs();
+    const projectRefs = displayFilters.projects?.include.length || displayFilters.projects?.exclude.length ? workspaceRefs : undefined;
     const queryHomes = React.useMemo(
-        () => buildSessionListFilterQueryHomes(retained.filters, {
+        () => buildSessionListFilterQueryHomes(displayFilters, {
+            workspaceRefs: projectRefs,
             storage: corpusStorage,
             // Completed step Sessions still belong beneath their Run. The query
             // keeps them available; the list's canonical activity projection
@@ -206,23 +254,39 @@ export function useSessionListViewFilterController(
             // No selected Home can express tags structurally, so the released GET
             // adapter serves the corpus and the qualified tag selection narrows its
             // loaded rows locally instead of producing an unanswerable request.
-            tagFacet: queryEnabled ? 'query' : 'local',
+            tagFacet: queryEnabled || spaceMembership ? 'query' : 'local',
+            sectionFacet: queryEnabled || spaceMembership ? 'query' : 'local',
+            spaceMembership,
+            viewerAccountIdByServerId,
         }).map((home) => ({
             ...home,
-            ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(retained.filters, home.query),
+            ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(displayFilters, home.query,
+                // On an already active mixed-Home query, keep the incumbent
+                // legacy corpus available across every Source value.
+                queryEnabled && homeSupportByServerId[home.serverId] === false
+                    && resolveOrdinarySessionListHomeOwner(home.serverId) !== null),
         })),
-        [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, retained.filters],
+        [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.show,
+            displayFilters, spaceMembership, viewerAccountIdByServerId, projectRefs],
     );
-    const useQuerySource = shouldUseSessionListFilterQuerySource(retained.filters, {
+    const useQuerySource = Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
         mountedHomeServerIds,
         queryEnabled,
         hasOrdinaryAdapter: queryHomes.some((home) => home.ordinaryAdapter !== null),
     });
-    const pagingHomes = useQuerySource ? queryHomes : undefined;
-    const corpusPresentation: SessionListCorpusPresentation = queryEnabled
+    // While a saved desktop Home selection is unresolved, keep the query surface pending
+    // so a slow Settings reply cannot briefly reveal the personal list in its place.
+    const savedSpacePending = options.holdSpaceQuery !== undefined && !spacesReady && selectedSpaceId !== DEFAULT_SESSION_SPACE_ID;
+    const holdSpaceQuery = options.holdSpaceQuery === true && spaceMembership !== undefined;
+    const pagingHomes = React.useMemo(() => {
+        if (savedSpacePending) return [];
+        if (!useQuerySource) return undefined;
+        return holdSpaceQuery ? queryHomes.map((home) => ({ ...home, deferRead: true })) : queryHomes;
+    }, [holdSpaceQuery, queryHomes, savedSpacePending, useQuerySource]);
+    const corpusPresentation: SessionListCorpusPresentation = queryEnabled || spaceMembership
         ? 'semantic_query'
         : 'legacy_owner_or_direct';
-    const emptyQuerySelectionComplete = isSessionListEmptyQuerySelectionComplete({
+    const emptyQuerySelectionComplete = !savedSpacePending && isSessionListEmptyQuerySelectionComplete({
         useQuerySource,
         mountedHomeCount: mountedHomeServerIds.length,
         queryHomeCount: queryHomes.length,
@@ -246,19 +310,36 @@ export function useSessionListViewFilterController(
             : undefined,
         [viewContext],
     );
+    const updateFilters = retained.updateFilters;
     const setIncludeInactive = React.useCallback((value: boolean) => {
         if (corpusStorage === 'archived') return;
-        setHideInactiveSessions(!value);
-    }, [corpusStorage, setHideInactiveSessions]);
-    const updateFilters = retained.updateFilters;
+        updateFilters(current => current.includeInactive === value ? current : { ...current, includeInactive: value });
+    }, [corpusStorage, updateFilters]);
     const setSource = React.useCallback((source: SessionListViewFilters['source']) => {
-        setStorageKind(source);
         updateFilters((current) => (current.source === source ? current : { ...current, source }));
-    }, [setStorageKind, updateFilters]);
+    }, [updateFilters]);
 
     return React.useMemo(() => ({
         ...retained,
-        defaultFilters: context.defaults,
+        displayFilters,
+        spaceMembership,
+        defaultFilters,
+        contextDefaultFilters,
+        spaces,
+        selectedSpaceId,
+        selectedSpace,
+        activeSpace,
+        spacesEnabled,
+        spacesReady,
+        spaceSettingsScope,
+        includeNeedsYouEverywhere: activeSpace?.includeNeedsYouEverywhere ?? false,
+        isSpaceModified: !sameStrictJsonValue(toStoredSessionListFilter(retained.filters), toStoredSessionListFilter(defaultFilters)),
+        // All accessible broadens the default corpus; other edits still need
+        // their controls when empty, including conditions stored in a Space.
+        filterControlsRequired: corpusStorage === 'archived' || retained.savedSpaceHasUnavailableHomes || retained.filters.searchQuery.trim().length > 0
+            || !sameStrictJsonValue({ ...retained.filters, searchQuery: '',
+                scope: retained.filters.scope === 'all_accessible' ? contextDefaultFilters.scope : retained.filters.scope,
+            }, contextDefaultFilters),
         includeInactive,
         corpusStorage,
         setIncludeInactive,
@@ -279,6 +360,15 @@ export function useSessionListViewFilterController(
         fixedShow,
     }), [
         context.defaults,
+        defaultFilters,
+        contextDefaultFilters,
+        spaces,
+        selectedSpaceId,
+        selectedSpace,
+        activeSpace,
+        spacesEnabled,
+        spacesReady,
+        spaceSettingsScope,
         context.contextKey,
         corpusStorage,
         fixedAudienceKeys,
@@ -293,6 +383,8 @@ export function useSessionListViewFilterController(
         corpusPresentation,
         queryHomes,
         retained,
+        displayFilters,
+        spaceMembership,
         retentionScopeKey,
         setIncludeInactive,
         setSource,

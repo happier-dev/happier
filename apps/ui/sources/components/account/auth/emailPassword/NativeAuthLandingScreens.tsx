@@ -1,14 +1,13 @@
-import { Typography } from '@/constants/Typography';
 import * as React from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useAuth } from '@/auth/context/AuthContext';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
-import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { fetchAuthEntry, fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import {
     projectAuthEntryMethodCapabilities,
@@ -32,9 +31,17 @@ import {
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
+import { AuthRouteStepFrame, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
+import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import type { IconName } from '@/components/ui/icons/Icon';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Typography } from '@/constants/Typography';
+import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { Text } from '@/components/ui/text/Text';
-import { layout } from '@/components/ui/layout/layout';
 import { t } from '@/text';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
 
 import { PasswordField } from './PasswordField';
@@ -63,6 +70,7 @@ type NativeAuthLandingTargetState =
     | Readonly<{
         kind: 'ready';
         target: HomeTargetInput;
+        authenticationTarget: ResolvedHomeAuthenticationTarget;
         endpointUrl: string;
         serverId: string;
         homeServerIdentityId: string;
@@ -101,6 +109,7 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
         return {
             kind: 'ready',
             target: resolution.target,
+            authenticationTarget: target,
             endpointUrl: target.endpointUrl,
             serverId: target.serverId,
             homeServerIdentityId: target.serverIdentityId,
@@ -144,7 +153,25 @@ function LandingRetryAction(props: Readonly<{ testID: string; onPress: () => voi
     );
 }
 
-function LandingShell(props: Readonly<{ title: string; children: React.ReactNode; testID: string }>) {
+function moveLandingStep(kind: 'step' | 'back', commit: () => void) {
+    runStepMove({ kind, layer: 'workflow', commit });
+}
+
+function LandingShell(props: Readonly<{
+    title: string;
+    homeLabel?: string;
+    children: React.ReactNode;
+    testID: string;
+    stepId?: string;
+    /** The step's purpose under its title (lab direction A). */
+    subtitle?: string;
+    subtitleTestID?: string;
+    /** The round mark naming what the step is about (a dead link, a done change). */
+    mark?: IconName;
+    /** The step's one action and its quiet second way, drawn by the step frame. */
+    primary?: AuthRouteStepAction;
+    secondary?: AuthRouteStepAction;
+}>) {
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const activeActionRef = React.useRef<string | null>(null);
     const mountedRef = React.useRef(true);
@@ -168,15 +195,21 @@ function LandingShell(props: Readonly<{ title: string; children: React.ReactNode
             }
         },
     }), [pendingActionId]);
+    // A mailed link opens one more step of sign-in: signed out it sits in the welcome split's
+    // pane like every other standalone auth route, signed in it takes the same focused card.
     return (
-        <ScrollView contentContainerStyle={[styles.scroll, { maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }]} testID={props.testID}>
+        <AuthRouteStepFrame testID={props.testID} stepId={props.stepId} title={props.title}
+            subtitle={props.subtitle}
+            subtitleTestID={props.subtitleTestID}
+            mark={props.mark ? <StepMark iconName={props.mark} /> : undefined}
+            primary={props.primary}
+            secondary={props.secondary}
+            // The link's Home, so a reset link for another Home reads as such (security S6).
+            context={props.homeLabel ? <HomeContextLine testID={`${props.testID}-home`} label={props.homeLabel} /> : undefined}>
             <WelcomeActionList admission={admission}>
-                <View style={styles.card}>
-                    <Text style={styles.title}>{props.title}</Text>
-                    {props.children}
-                </View>
+                <View style={styles.card}>{props.children}</View>
             </WelcomeActionList>
-        </ScrollView>
+        </AuthRouteStepFrame>
     );
 }
 
@@ -219,7 +252,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
     const authenticationRead = useLandingReadRetry();
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
-        onFocused: React.useCallback(() => router.replace('/'), [router]),
+        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace }), [router]),
     });
     const readyPreview = state.kind === 'ready' ? state.preview : null;
     const verificationContinuation = state.kind === 'ready'
@@ -352,7 +385,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         return resolved ? (
             // The panel titles itself ("Create your account"); the page keeps the landing's own title so
             // the two headings never repeat.
-            <LandingShell testID="native-auth-verify-account-service" title={t('settingsAccount.nativePassword.verifyTitle')}>
+            <LandingShell testID="native-auth-verify-account-service" stepId="account-service" title={t('settingsAccount.nativePassword.verifyTitle')}>
                 <EmailPasswordSetupSteps step="password" inset={false} />
                 <EmailPasswordAuthPanel
                     target={resolved}
@@ -385,7 +418,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                             },
                         });
                     }}
-                    onBack={() => setAdmissionOpen(false)}
+                    onBack={() => moveLandingStep('back', () => setAdmissionOpen(false))}
                 />
             </LandingShell>
         ) : null;
@@ -397,40 +430,43 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         && landingTarget.kind === 'ready'
         && authActions?.provision) {
         return (
-            <HomeAuthenticationFlow
-                target={landingTarget.target}
-                actions={[authActions.provision]}
-                returnTo="/"
-                nativeAdmission={verificationContinuation?.admission
-                    ? { ...verificationContinuation.admission, emailVerificationToken: props.token }
-                    : { kind: 'native_email_verification', token: props.token }}
-                // The mailbox this landing just proved. Without it the panel asks for the
-                // address again on the very screen that verified it.
-                {...(verificationContinuation ? { initialEmail: verificationContinuation.normalizedEmail } : {})}
-                homeLabel={landingTarget.homeLabel}
-                keyChallengeV2Available={false}
-                onAuthenticated={async ({ teamId }) => {
-                    if (verificationContinuation) {
-                        clearNativeEmailVerificationContinuation(verificationContinuation);
-                    }
-                    // The Account was created on this exact Home while another
-                    // may be focused. Landing on the previous Home would read as
-                    // the creation having silently failed — and that is just as
-                    // true of the Team the same operation atomically admitted, so
-                    // both destinations wait for the one focus.
-                    setAdmissionOpen(false);
-                    await destination.continueToHome(
-                        landingTarget.serverId,
-                        teamId
-                            ? () => router.replace(teamDetailPath({
-                                serverId: resolveServerProfileScopeIdForIdentifier(landingTarget.serverId),
-                                teamId,
-                            }))
-                            : undefined,
-                    );
-                }}
-                onBack={() => setAdmissionOpen(false)}
-            />
+            <LandingShell testID="native-auth-verify" stepId="home-admission" homeLabel={landingTarget.homeLabel}
+                title={t('settingsAccount.nativePassword.verifyTitle')}>
+                <HomeAuthenticationFlow
+                    target={landingTarget.target}
+                    actions={[authActions.provision]}
+                    returnTo="/"
+                    nativeAdmission={verificationContinuation?.admission
+                        ? { ...verificationContinuation.admission, emailVerificationToken: props.token }
+                        : { kind: 'native_email_verification', token: props.token }}
+                    // The mailbox this landing just proved. Without it the panel asks for the
+                    // address again on the very screen that verified it.
+                    {...(verificationContinuation ? { initialEmail: verificationContinuation.normalizedEmail } : {})}
+                    homeLabel={landingTarget.homeLabel}
+                    keyChallengeV2Available={false}
+                    onAuthenticated={async ({ teamId }) => {
+                        if (verificationContinuation) {
+                            clearNativeEmailVerificationContinuation(verificationContinuation);
+                        }
+                        // The Account was created on this exact Home while another
+                        // may be focused. Landing on the previous Home would read as
+                        // the creation having silently failed — and that is just as
+                        // true of the Team the same operation atomically admitted, so
+                        // both destinations wait for the one focus.
+                        setAdmissionOpen(false);
+                        await destination.continueToHome(
+                            landingTarget.serverId,
+                            teamId
+                                ? () => router.replace(teamDetailPath({
+                                    serverId: resolveServerProfileScopeIdForIdentifier(landingTarget.serverId),
+                                    teamId,
+                                }))
+                                : undefined,
+                        );
+                    }}
+                    onBack={() => moveLandingStep('back', () => setAdmissionOpen(false))}
+                />
+            </LandingShell>
         );
     }
 
@@ -445,36 +481,39 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         && authActions
         && authActions.login.length > 0) {
         return (
-            <HomeAuthenticationFlow
-                target={landingTarget.target}
-                actions={authActions.login}
-                returnTo={buildEmailVerificationReturnTo(props.token, props.homeTarget)}
-                homeLabel={landingTarget.homeLabel}
-                onAuthenticated={async ({ credentials }) => {
-                    try {
-                        if (state.preview.continuation === 'sign_in_email_change') {
-                            await changeAccountSignInEmail(
-                                landingTarget.createAuthenticatedRequest(credentials),
-                                { verificationToken: props.token! },
+            <LandingShell testID="native-auth-verify" stepId="verify-authentication" homeLabel={landingTarget.homeLabel}
+                title={t('settingsAccount.nativePassword.verifyTitle')}>
+                <HomeAuthenticationFlow
+                    target={landingTarget.target}
+                    actions={authActions.login}
+                    returnTo={buildEmailVerificationReturnTo(props.token, props.homeTarget)}
+                    homeLabel={landingTarget.homeLabel}
+                    onAuthenticated={async ({ credentials }) => {
+                        try {
+                            if (state.preview.continuation === 'sign_in_email_change') {
+                                await changeAccountSignInEmail(
+                                    landingTarget.createAuthenticatedRequest(credentials),
+                                    { verificationToken: props.token! },
+                                );
+                            }
+                            // Whatever this bearer authorized has now committed, so the
+                            // authentication step is retired before the destination is
+                            // attempted. Leaving it mounted would hide a blocked exact-Home
+                            // activation behind a sign-in form that proves nothing further.
+                            setAuthenticationOpen(false);
+                            await continueToExactHomeAccountSecurity(
+                                state.preview.continuation === 'password_enrollment'
+                                    ? props.token ?? undefined
+                                    : undefined,
                             );
+                        } catch (cause) {
+                            setProblem(describeEmailPasswordFailure(cause));
+                            setAuthenticationOpen(false);
                         }
-                        // Whatever this bearer authorized has now committed, so the
-                        // authentication step is retired before the destination is
-                        // attempted. Leaving it mounted would hide a blocked exact-Home
-                        // activation behind a sign-in form that proves nothing further.
-                        setAuthenticationOpen(false);
-                        await continueToExactHomeAccountSecurity(
-                            state.preview.continuation === 'password_enrollment'
-                                ? props.token ?? undefined
-                                : undefined,
-                        );
-                    } catch (cause) {
-                        setProblem(describeEmailPasswordFailure(cause));
-                        setAuthenticationOpen(false);
-                    }
-                }}
-                onBack={() => setAuthenticationOpen(false)}
-            />
+                    }}
+                    onBack={() => moveLandingStep('back', () => setAuthenticationOpen(false))}
+                />
+            </LandingShell>
         );
     }
 
@@ -483,7 +522,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
     // here with a retry rather than being dropped onto the Home it came from.
     if (destination.state.kind !== 'idle') {
         const destinationState = destination.state;
-        return <LandingShell testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
             <ExactHomeDestinationNotice
                 testID="native-auth-verify-destination-home"
                 state={destinationState}
@@ -499,34 +538,39 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
     }
 
     if (state.kind === 'loading') {
-        return <LandingShell testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
             <Text style={styles.body}>{t('settingsAccount.nativePassword.working')}</Text>
         </LandingShell>;
     }
 
     if (state.kind === 'invalid' || state.kind === 'unavailable') {
-        return <LandingShell testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
-            <Text testID="native-auth-verify-invalid" accessibilityRole="alert" style={[styles.body, { color: theme.colors.status.error }]}>
-                {state.kind === 'invalid' ? t('settingsAccount.nativePassword.linkExpired') : problemMessage ?? t('settingsAccount.nativePassword.serverUnavailable')}
-            </Text>
-            {landingTarget.kind === 'unavailable' && landingTarget.retry ? (
-                <LandingRetryAction testID="native-auth-verify-retry-home" onPress={landingTarget.retry} />
-            ) : state.kind === 'unavailable' && landingTarget.kind === 'ready' ? (
-                // The Home is already acquired; only the preview read failed,
-                // so this is not a dead end.
-                <LandingRetryAction testID="native-auth-verify-retry" onPress={previewRead.retry} />
-            ) : null}
-            <WelcomeActionCard
-                testID="native-auth-verify-return"
-                title={t('settingsAccount.nativePassword.returnToSignIn')}
-                iconName="arrow-left"
-                onPress={() => router.replace('/')}
+        // The same problem step as a reset link's (lab direction A): the mail mark, what went wrong as the notice
+        // line with its retry when there is one, and the quiet way back to sign in.
+        const retry = landingTarget.kind === 'unavailable' && landingTarget.retry
+            ? { testID: 'native-auth-verify-retry-home', onPress: landingTarget.retry }
+            : state.kind === 'unavailable' && landingTarget.kind === 'ready'
+                // The Home is already acquired; only the preview read failed, so this is not a dead end.
+                ? { testID: 'native-auth-verify-retry', onPress: previewRead.retry }
+                : null;
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify"
+            mark="envelope"
+            title={t('settingsAccount.nativePassword.verifyTitle')}
+            secondary={{ testID: 'native-auth-verify-return', label: t('settingsAccount.nativePassword.returnToSignIn'), onPress: () => router.replace('/') }}>
+            <SurfaceStateCard
+                testID="native-auth-verify-invalid"
+                size="line"
+                lineLayout="notice"
+                kind="warning"
+                title={state.kind === 'invalid' ? t('settingsAccount.nativePassword.linkExpired') : problemMessage ?? t('settingsAccount.nativePassword.serverUnavailable')}
+                accessibilitySemantics="alert"
+                actionGlyph={retry ? 'retry' : undefined}
+                action={retry ? { testID: retry.testID, label: t('common.retry'), onPress: retry.onPress } : undefined}
             />
         </LandingShell>;
     }
 
     const preview = state.preview;
-    return <LandingShell testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
+    return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify" title={t('settingsAccount.nativePassword.verifyTitle')}>
         <Text testID="native-auth-verify-destination" style={styles.body}>
             {preview.maskedDestination
                 ? t('settingsAccount.nativePassword.verifyDestination', { email: preview.maskedDestination })
@@ -567,7 +611,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                             title={t('settingsAccount.nativePassword.signInFirst')}
                             iconName="sign-in"
                             primary
-                            onPress={() => setAuthenticationOpen(true)}
+                            onPress={() => moveLandingStep('step', () => setAuthenticationOpen(true))}
                         />
                     ) : null}
                 </>
@@ -595,7 +639,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                             title={t('settingsAccount.nativePassword.signInFirst')}
                             iconName="sign-in"
                             primary
-                            onPress={() => setAuthenticationOpen(true)}
+                            onPress={() => moveLandingStep('step', () => setAuthenticationOpen(true))}
                         />
                     ) : null}
                 </>
@@ -606,7 +650,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 title={t('settingsAccount.nativePassword.continue')}
                 iconName="arrow-right"
                 primary
-                onPress={() => setAdmissionOpen(true)}
+                onPress={() => moveLandingStep('step', () => setAdmissionOpen(true))}
             />
         ) : (
             // Account admission consumes this bearer inside its own creation
@@ -645,13 +689,14 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [busy, setBusy] = React.useState(false);
+    const [retryForgotOpen, setRetryForgotOpen] = React.useState(false);
     const [authenticationOpen, setAuthenticationOpen] = React.useState(false);
     const [loginActions, setLoginActions] = React.useState<readonly HomeAuthenticationAction[] | null | undefined>(undefined);
     const previewRead = useLandingReadRetry();
     const authenticationRead = useLandingReadRetry();
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
-        onFocused: React.useCallback(() => router.replace('/'), [router]),
+        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace }), [router]),
     });
     const passwordRef = React.useRef<{ focus: () => void } | null>(null);
     const confirmRef = React.useRef<{ focus: () => void } | null>(null);
@@ -722,6 +767,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
         setProblem(null);
         setBusy(false);
         setAuthenticationOpen(false);
+        setRetryForgotOpen(false);
     }, [routeKey]);
 
     const problemMessage = problem ? resolveEmailPasswordProblemMessage(problem) : null;
@@ -756,26 +802,67 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
     }, [busy, draft, landingTarget, props.token, routeKey]);
 
     if (state.kind === 'loading') {
-        return <LandingShell testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
             <Text style={styles.body}>{t('settingsAccount.nativePassword.working')}</Text>
         </LandingShell>;
     }
 
+    const emailLogin = loginActions?.find(({ execution }) => execution.kind === 'email_password')?.execution;
+    if (state.kind === 'invalid' && retryForgotOpen && landingTarget.kind === 'ready' && emailLogin?.kind === 'email_password') {
+        return <LandingShell testID="native-auth-reset" stepId="reset-request" title="">
+            <EmailPasswordAuthPanel
+                presentation="step"
+                target={landingTarget.authenticationTarget}
+                recoveryTarget={landingTarget.homeServerIdentityId}
+                homeLabel={landingTarget.homeLabel}
+                action="login"
+                mode={emailLogin.mode}
+                passwordReset={emailLogin.passwordReset}
+                initialView="forgot"
+                onAuthenticated={() => {}}
+                onBack={() => moveLandingStep('back', () => setRetryForgotOpen(false))}
+            />
+        </LandingShell>;
+    }
+
     if (state.kind === 'invalid' || state.kind === 'unavailable') {
-        return <LandingShell testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
-            <Text testID="native-auth-reset-invalid" accessibilityRole="alert" style={[styles.body, { color: theme.colors.status.error }]}>
-                {state.kind === 'invalid' ? t('settingsAccount.nativePassword.linkExpired') : problemMessage ?? t('settingsAccount.nativePassword.serverUnavailable')}
-            </Text>
-            {landingTarget.kind === 'unavailable' && landingTarget.retry ? (
-                <LandingRetryAction testID="native-auth-reset-retry-home" onPress={landingTarget.retry} />
-            ) : state.kind === 'unavailable' && landingTarget.kind === 'ready' ? (
-                <LandingRetryAction testID="native-auth-reset-retry" onPress={previewRead.retry} />
-            ) : null}
-            <WelcomeActionCard
-                testID="native-auth-reset-return"
-                title={t('settingsAccount.nativePassword.returnToSignIn')}
-                iconName="arrow-left"
-                onPress={() => router.replace('/')}
+        const retry = landingTarget.kind === 'unavailable' && landingTarget.retry
+            ? { testID: 'native-auth-reset-retry-home', onPress: landingTarget.retry }
+            : state.kind === 'unavailable' && landingTarget.kind === 'ready'
+                ? { testID: 'native-auth-reset-retry', onPress: previewRead.retry }
+                : null;
+        const returnToSignIn = { testID: 'native-auth-reset-return', label: t('settingsAccount.nativePassword.returnToSignIn'), onPress: () => router.replace('/') };
+        const emailReset = emailLogin?.kind === 'email_password' && emailLogin.passwordReset === 'email';
+        // A dead link says so in its title and offers the next step (lab direction A "Reset link · expired or used").
+        if (state.kind === 'invalid') {
+            return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
+                mark="link"
+                title={t('settingsAccount.nativePassword.resetLinkInvalidTitle')}
+                subtitle={t('settingsAccount.nativePassword.linkExpired')}
+                subtitleTestID="native-auth-reset-invalid"
+                primary={emailLogin?.kind === 'email_password' ? {
+                    testID: 'native-auth-reset-request-new-link',
+                    label: t(emailReset ? 'settingsAccount.nativePassword.requestNewLink' : 'settingsAccount.nativePassword.useRecoveryKey'),
+                    iconName: emailReset ? undefined : 'key',
+                    onPress: () => moveLandingStep('step', () => setRetryForgotOpen(true)),
+                } : returnToSignIn}
+                secondary={emailLogin?.kind === 'email_password' ? returnToSignIn : undefined}>
+                {retry ? <LandingRetryAction testID={retry.testID} onPress={retry.onPress} /> : null}
+            </LandingShell>;
+        }
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
+            mark="link"
+            title={t('settingsAccount.nativePassword.resetLinkUnavailableTitle')}
+            secondary={returnToSignIn}>
+            <SurfaceStateCard
+                testID="native-auth-reset-invalid"
+                size="line"
+                lineLayout="notice"
+                kind="warning"
+                title={problemMessage ?? t('settingsAccount.nativePassword.serverUnavailable')}
+                accessibilitySemantics="alert"
+                actionGlyph={retry ? 'retry' : undefined}
+                action={retry ? { testID: retry.testID, label: t('common.retry'), onPress: retry.onPress } : undefined}
             />
         </LandingShell>;
     }
@@ -786,7 +873,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
         // dropped onto whichever Home it came from.
         if (destination.state.kind !== 'idle') {
             const destinationState = destination.state;
-            return <LandingShell testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
+            return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
                 <Text testID="native-auth-reset-done" style={styles.body}>{t('settingsAccount.nativePassword.resetComplete')}</Text>
                 <ExactHomeDestinationNotice
                     testID="native-auth-reset-destination-home"
@@ -802,89 +889,98 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
             </LandingShell>;
         }
         if (authenticationOpen && landingTarget.kind === 'ready' && loginActions && loginActions.length > 0) {
-            return <HomeAuthenticationFlow
-                target={landingTarget.target}
-                actions={loginActions}
-                returnTo="/"
-                homeLabel={landingTarget.homeLabel}
-                onAuthenticated={async () => {
-                    // The new password signs in to the Home the reset link named,
-                    // which need not be the focused one. Only move on once this
-                    // device is actually on it.
-                    setAuthenticationOpen(false);
-                    await destination.continueToHome(landingTarget.serverId);
-                }}
-                onBack={() => setAuthenticationOpen(false)}
-            />;
-        }
-        return <LandingShell testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
-            <Text testID="native-auth-reset-done" style={styles.body}>{t('settingsAccount.nativePassword.resetComplete')}</Text>
-            {landingTarget.kind === 'ready' && loginActions && loginActions.length > 0 ? (
-                <WelcomeActionCard
-                    testID="native-auth-reset-sign-in"
-                    title={t('settingsAccount.nativePassword.returnToSignIn')}
-                    iconName="sign-in"
-                    primary
-                    onPress={() => setAuthenticationOpen(true)}
+            return <LandingShell testID="native-auth-reset" stepId="reset-authentication" homeLabel={landingTarget.homeLabel}
+                title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
+                <HomeAuthenticationFlow
+                    target={landingTarget.target}
+                    actions={loginActions}
+                    returnTo="/"
+                    homeLabel={landingTarget.homeLabel}
+                    onAuthenticated={async () => {
+                        // The new password signs in to the Home the reset link named,
+                        // which need not be the focused one. Only move on once this
+                        // device is actually on it.
+                        setAuthenticationOpen(false);
+                        await destination.continueToHome(landingTarget.serverId);
+                    }}
+                    onBack={() => moveLandingStep('back', () => setAuthenticationOpen(false))}
                 />
-            ) : (
-                <Text accessibilityRole="alert" style={[styles.body, { color: theme.colors.status.error }]}>
-                    {loginActions === undefined
+            </LandingShell>;
+        }
+        const canSignIn = landingTarget.kind === 'ready' && loginActions && loginActions.length > 0;
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
+            mark="check"
+            title={t('settingsAccount.nativePassword.resetCompleteTitle')}
+            subtitle={t('settingsAccount.nativePassword.resetComplete')}
+            subtitleTestID="native-auth-reset-done"
+            primary={canSignIn ? {
+                testID: 'native-auth-reset-sign-in',
+                label: t('settingsAccount.nativePassword.returnToSignIn'),
+                onPress: () => moveLandingStep('step', () => setAuthenticationOpen(true)),
+            } : undefined}>
+            {canSignIn ? null : (
+                <SurfaceStateCard
+                    testID="native-auth-reset-auth-state"
+                    size="line"
+                    lineLayout="notice"
+                    kind={loginActions === undefined ? 'loading' : 'warning'}
+                    title={loginActions === undefined
                         ? t('settingsAccount.nativePassword.working')
                         : t('settingsAccount.nativePassword.serverUnavailable')}
-                </Text>
+                    accessibilitySemantics={loginActions === undefined ? 'status' : 'alert'}
+                    actionGlyph={loginActions === null && landingTarget.kind === 'ready' ? 'retry' : undefined}
+                    action={loginActions === null && landingTarget.kind === 'ready'
+                        ? { testID: 'native-auth-reset-retry-auth', label: t('common.retry'), onPress: authenticationRead.retry }
+                        : undefined}
+                />
             )}
-            {loginActions === null && landingTarget.kind === 'ready' ? (
-                <LandingRetryAction testID="native-auth-reset-retry-auth" onPress={authenticationRead.retry} />
-            ) : null}
         </LandingShell>;
     }
 
-    return <LandingShell testID="native-auth-reset" title={t('settingsAccount.nativePassword.resetTitle')}>
-        <Text style={styles.body}>{t('settingsAccount.nativePassword.resetChooseNew')}</Text>
-        <PasswordField
-            testID="native-auth-reset-password"
-            inputRef={passwordRef}
-            label={t('settingsAccount.nativePassword.newPassword')}
-            value={draft.password}
-            onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
-            autoComplete="new-password"
-            supportingText={t('settingsAccount.nativePassword.passwordRequirements')}
-            error={problem?.field === 'password' ? problemMessage : null}
-            editable={!busy}
-            returnKeyType="next"
-            onSubmitEditing={() => confirmRef.current?.focus()}
-        />
-        <PasswordField
-            testID="native-auth-reset-confirm"
-            inputRef={confirmRef}
-            label={t('settingsAccount.nativePassword.confirmPassword')}
-            value={draft.confirmPassword}
-            onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
-            autoComplete="new-password"
-            error={problem?.field === 'confirmPassword' ? problemMessage : null}
-            editable={!busy}
-            returnKeyType="go"
-            onSubmitEditing={submit}
-        />
-        {problem?.field === 'form' && problemMessage ? (
-            <Text testID="native-auth-reset-error" accessibilityRole="alert" accessibilityLiveRegion="polite"
-                style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
-        ) : null}
-        <Text style={styles.body}>{t('settingsAccount.nativePassword.resetSignsOutOtherDevices')}</Text>
-        <WelcomeActionCard
-            testID="native-auth-reset-submit"
-            title={t('settingsAccount.nativePassword.setNewPassword')}
-            iconName="check"
-            primary
-            onPress={submit}
-        />
+    return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
+        title={t('settingsAccount.nativePassword.resetTitle')}
+        subtitle={t('settingsAccount.nativePassword.resetChooseNew')}
+        primary={{ testID: 'native-auth-reset-submit', label: t('settingsAccount.nativePassword.setNewPassword'), onPress: () => { void submit(); }, disabled: busy }}>
+        <StepForm>
+            <PasswordField
+                testID="native-auth-reset-password"
+                inputRef={passwordRef}
+                label={t('settingsAccount.nativePassword.newPassword')}
+                labelStyle={stepFieldLabelStyle()}
+                value={draft.password}
+                onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
+                autoComplete="new-password"
+                supportingText={t('settingsAccount.nativePassword.passwordRequirements')}
+                error={problem?.field === 'password' ? problemMessage : null}
+                editable={!busy}
+                returnKeyType="next"
+                onSubmitEditing={() => confirmRef.current?.focus()}
+            />
+            <PasswordField
+                testID="native-auth-reset-confirm"
+                inputRef={confirmRef}
+                label={t('settingsAccount.nativePassword.confirmPassword')}
+                labelStyle={stepFieldLabelStyle()}
+                value={draft.confirmPassword}
+                onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
+                autoComplete="new-password"
+                error={problem?.field === 'confirmPassword' ? problemMessage : null}
+                editable={!busy}
+                returnKeyType="go"
+                onSubmitEditing={submit}
+            />
+            {problem?.field === 'form' && problemMessage ? (
+                <Text testID="native-auth-reset-error" accessibilityRole="alert" accessibilityLiveRegion="polite"
+                    style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
+            ) : null}
+        </StepForm>
+        {/* The consequence stands right above the button it belongs to (lab direction A). */}
+        <Text style={styles.consequence}>{t('settingsAccount.nativePassword.resetSignsOutOtherDevices')}</Text>
     </LandingShell>;
 });
 
 const styles = StyleSheet.create((theme) => ({
-    scroll: { paddingHorizontal: theme.space.s20, paddingVertical: theme.space.s32, gap: theme.space.s16 },
     card: { gap: 14, width: '100%' },
-    title: { ...Typography.variant('title'),  color: theme.colors.text.primary },
     body: { fontSize: 14, color: theme.colors.text.secondary },
+    consequence: { ...Typography.variant('meta'), color: theme.colors.text.secondary, textAlign: 'center' },
 }));

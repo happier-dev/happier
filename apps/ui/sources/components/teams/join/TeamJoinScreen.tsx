@@ -1,11 +1,7 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TeamInvitationTokenV1Schema, type TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams';
 
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
 
 import {
@@ -14,7 +10,8 @@ import {
 } from './teamJoinTarget';
 import { TeamAuthEntrySurface } from '@/components/teams/entry/TeamAuthEntrySurface';
 import type { TeamAuthEntrySelection } from '@/components/teams/entry/TeamAuthEntrySurface';
-import { TeamEntryShell } from '@/components/teams/entry/TeamEntryShell';
+import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
+import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
@@ -24,12 +21,15 @@ import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { teamDetailPath, teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { IconName } from '@/components/ui/icons/Icon';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { parseToken } from '@/utils/auth/parseToken';
 import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
-import { TeamJoinedCard } from './TeamJoinedCard';
+import { TeamJoinedContent } from './TeamJoinedContent';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { openAddHome } from '@/components/homes/add/openAddHome';
 
 function accountIdFromToken(token: string): string | null {
     try {
@@ -39,16 +39,31 @@ function accountIdFromToken(token: string): string | null {
     }
 }
 
-function TeamJoinTerminalState(props: React.PropsWithChildren) {
+/** A terminal answer about the link or its Home, read as one step of the Team join route. */
+function TeamJoinStateStep(props: Readonly<{
+    stepId: string;
+    testID: string;
+    title: string;
+    subtitle: string;
+    /** Which dead end it is, as the mark over the heading. */
+    glyph: IconName;
+    onBack: () => void;
+    primary?: AuthRouteStepAction;
+    secondary?: AuthRouteStepAction;
+}>) {
     return (
-        <View
-            accessibilityRole="text"
-            accessibilityLiveRegion="polite"
-            aria-live="polite"
-            role="status"
-        >
-            {props.children}
-        </View>
+        <UnauthenticatedRouteStep
+            shellTestID="team-join-shell"
+            stepId={props.stepId}
+            testID={props.testID}
+            title={props.title}
+            subtitle={props.subtitle}
+            onBack={props.onBack}
+            primary={props.primary}
+            secondary={props.secondary}
+            mark={<StepMark iconName={props.glyph} />}
+            status
+        />
     );
 }
 
@@ -57,7 +72,7 @@ function TeamJoinStateShell(props: Readonly<{
     stepId: string;
     onBack: () => void;
 }>) {
-    return <TeamEntryShell testID="team-join-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</TeamEntryShell>;
+    return <UnauthenticatedRouteShell testID="team-join-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
 }
 
 /**
@@ -131,17 +146,16 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             await getCurrentAuth()?.refreshFromActiveServer();
         }, []),
     });
-    const openTeamOnExactHome = React.useCallback(async (
+    const openTeamOnExactHome = React.useCallback((
         serverId: string,
         teamId: string,
-    ): Promise<void> => {
-        await destination.continueToHome(serverId, () => {
-            routerRef.current.replace(teamDetailPath({
-                serverId: resolveServerProfileScopeIdForIdentifier(serverId),
-                teamId,
-            }));
-        });
-    }, [destination.continueToHome]);
+        page: 'team' | 'setup' = 'team',
+    ) => destination.continueToHome(serverId, () => {
+        routerRef.current.replace((page === 'setup' ? teamSetupPath : teamDetailPath)({
+            serverId: resolveServerProfileScopeIdForIdentifier(serverId),
+            teamId,
+        }));
+    }), [destination.continueToHome]);
 
     React.useEffect(() => {
         navigation?.setOptions?.({ title: t('teams.title') });
@@ -170,16 +184,14 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
 
     if ((!tokenParse.success || !targetBindingValid) && !props.postAuthContinuation) {
         return (
-            <TeamJoinStateShell stepId="invalid" onBack={exit}>
-                <TeamJoinTerminalState>
-                    <ItemList>
-                        <ItemGroup description={t('teams.join.askForNew')}>
-                            <Item testID="team-join-invalid" title={t('teams.join.invalidTitle')} showChevron={false} />
-                            <Item testID="team-join-back" title={t('common.back')} onPress={exit} />
-                        </ItemGroup>
-                    </ItemList>
-                </TeamJoinTerminalState>
-            </TeamJoinStateShell>
+            <TeamJoinStateStep
+                stepId="invalid"
+                testID="team-join-invalid"
+                title={t('teams.join.invalidTitle')}
+                subtitle={t('teams.join.askForNew')}
+                glyph="link"
+                onBack={exit}
+            />
         );
     }
 
@@ -191,22 +203,14 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     // the person completes it, so reopening this link afterwards continues here.
     if (target.kind === 'unresolved' || target.kind === 'ambiguous') {
         return (
-            <TeamJoinStateShell stepId={`target-${target.kind}`} onBack={exit}>
-                <TeamJoinTerminalState>
-                    <ItemList>
-                        <ItemGroup description={t('teams.join.unresolvedHomeBody')}>
-                            <Item
-                                testID={target.kind === 'ambiguous'
-                                    ? 'team-join-ambiguous-home'
-                                    : 'team-join-unresolved-home'}
-                                title={t('teams.join.unresolvedHomeTitle')}
-                                showChevron={false}
-                            />
-                            <Item testID="team-join-back" title={t('common.back')} onPress={exit} />
-                        </ItemGroup>
-                    </ItemList>
-                </TeamJoinTerminalState>
-            </TeamJoinStateShell>
+            <TeamJoinStateStep
+                stepId={`target-${target.kind}`}
+                testID={target.kind === 'ambiguous' ? 'team-join-ambiguous-home' : 'team-join-unresolved-home'}
+                title={t('teams.join.unresolvedHomeTitle')}
+                subtitle={t('teams.join.unresolvedHomeBody')}
+                glyph="link-break"
+                onBack={exit}
+            />
         );
     }
 
@@ -228,66 +232,30 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
 
     if (target.kind === 'acquisition_failed') {
         return (
-            <TeamJoinStateShell stepId="acquisition-failed" onBack={exit}>
-                <TeamJoinTerminalState>
-                    <ItemList>
-                        <ItemGroup description={t('server.notificationAddServerHint')}>
-                            <Item
-                                testID="team-join-unreachable-home"
-                                title={t('teams.join.unknownHomeTitle')}
-                                showChevron={false}
-                            />
-                            <Item testID="team-join-retry-home" title={t('common.retry')} onPress={target.retry} />
-                            <Item
-                                testID="team-join-add-home"
-                                title={t('server.addServerTitle')}
-                                onPress={() => router.push('/server')}
-                            />
-                            <Item testID="team-join-back" title={t('common.back')} onPress={exit} />
-                        </ItemGroup>
-                    </ItemList>
-                </TeamJoinTerminalState>
-            </TeamJoinStateShell>
+            <TeamJoinStateStep
+                stepId="acquisition-failed"
+                testID="team-join-unreachable-home"
+                title={t('teams.join.unknownHomeTitle')}
+                subtitle={`${target.canonicalServerUrl}\n${t('teams.join.unknownHomeBody')}`}
+                glyph="house"
+                onBack={exit}
+                primary={{ testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
+                secondary={{ testID: 'team-join-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+            />
         );
     }
 
-    if (target.kind === 'unknown_home') {
+    if (target.kind === 'unknown_home' || scopeResolution.kind === 'unknown_home') {
         return (
-            <TeamJoinStateShell stepId="unknown-home" onBack={exit}>
-                <TeamJoinTerminalState>
-                    <ItemList>
-                        <ItemGroup description={t('server.notificationAddServerHint')}>
-                            <Item
-                                testID="team-join-unknown-home"
-                                title={t('teams.join.unknownHomeTitle')}
-                                showChevron={false}
-                            />
-                            <Item
-                                testID="team-join-add-home"
-                                title={t('server.addServerTitle')}
-                                onPress={() => router.push('/server')}
-                            />
-                            <Item testID="team-join-back" title={t('common.back')} onPress={exit} />
-                        </ItemGroup>
-                    </ItemList>
-                </TeamJoinTerminalState>
-            </TeamJoinStateShell>
-        );
-    }
-
-    if (scopeResolution.kind === 'unknown_home') {
-        return (
-            <TeamJoinStateShell stepId="scope-unknown-home" onBack={exit}>
-                <TeamJoinTerminalState>
-                    <ItemList>
-                        <ItemGroup description={t('server.notificationAddServerHint')}>
-                            <Item testID="team-join-unknown-home" title={t('teams.join.unknownHomeTitle')} showChevron={false} />
-                            <Item testID="team-join-add-home" title={t('server.addServerTitle')} onPress={() => router.push('/server')} />
-                            <Item testID="team-join-back" title={t('common.back')} onPress={exit} />
-                        </ItemGroup>
-                    </ItemList>
-                </TeamJoinTerminalState>
-            </TeamJoinStateShell>
+            <TeamJoinStateStep
+                stepId={target.kind === 'unknown_home' ? 'unknown-home' : 'scope-unknown-home'}
+                testID="team-join-unknown-home"
+                title={t('teams.join.unknownHomeTitle')}
+                subtitle={t('teams.join.unknownHomeBody')}
+                glyph="house"
+                onBack={exit}
+                primary={{ testID: 'team-join-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+            />
         );
     }
 
@@ -341,8 +309,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     if (completedAdmission) {
         return (
             <TeamJoinStateShell stepId="admission-complete" onBack={exit}>
-                <TeamJoinedCard
-                    testID="team-auth-entry-admission-complete"
+                <TeamJoinedContent
                     result={completedAdmission}
                     teamName={completedAdmission.teamName}
                     accountScope={completedAdmission.accountId ? {
@@ -350,6 +317,10 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
                         accountId: completedAdmission.accountId,
                     } : null}
                     onOpenTeam={() => openTeamOnExactHome(target.serverId, completedAdmission.teamId)}
+                    setupContinuation={{
+                        label: t('teams.join.setUpForTeam', { team: completedAdmission.teamName }),
+                        onContinue: () => openTeamOnExactHome(target.serverId, completedAdmission.teamId, 'setup'),
+                    }}
                 />
             </TeamJoinStateShell>
         );
@@ -448,9 +419,8 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             // changes which Home is focused.
             onRecoverIdentity={recoveringIdentity ? undefined : () => setRecoveringIdentity(true)}
             onSelectAction={(next) => setSelection(next)}
-            onAdmissionComplete={(result) => {
-                void openTeamOnExactHome(target.serverId, result.teamId);
-            }}
+            onAdmissionComplete={(result) => openTeamOnExactHome(target.serverId, result.teamId)}
+            onSetupTeam={(result) => openTeamOnExactHome(target.serverId, result.teamId, 'setup')}
         />
     );
 });

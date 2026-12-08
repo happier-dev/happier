@@ -1,0 +1,392 @@
+import crypto from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './workflowTriggerAccountHost.js';
+import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
+import type { AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationDefinitionReconcileRequest } from '../../automations/automationApiV3.js';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
+import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+
+const definition = WorkflowDefinitionV1Schema.parse({
+  version: 1,
+  defaults: {},
+  blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Hello' } } }],
+});
+
+const e2eeEncryption: AvailableAutomationAccountEncryptionV1 = {
+  kind: 'available',
+  witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+  material: createAccountScopedCryptoMaterialSnapshotV1({
+    accountEncryptionMode: 'e2ee',
+    material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+  }),
+};
+
+function createPluginEventTrigger(overrides?: Partial<{ enabled: boolean; sourceInstanceId: string; sourceConfig: Record<string, unknown> }>) {
+  return {
+    kind: 'pluginEvent' as const,
+    enabled: overrides?.enabled ?? true,
+    eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' },
+    sourceContractVersion: 1,
+    sourceInstanceId: overrides?.sourceInstanceId ?? 'src-1',
+    sourceConfig: overrides?.sourceConfig ?? { url: 'https://example.test/a' },
+    displayLabel: 'Repository',
+    observationTransport: {
+      kind: 'checkpointedPull' as const,
+      watcherMaterializationRef: { machineId: 'machine-one', pluginId: 'happier.scm.forge.github', materializationId: 'services' },
+    },
+    filter: null,
+    maximumObservationAgeMs: null,
+  };
+}
+
+function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
+  const rows = new Map<string, AutomationDefinitionDetail>(initialRows.map(row => [row.id, row]));
+  let nextId = 0;
+  let now = 1_700_000_000_000;
+
+  const toSummary = (row: AutomationDefinitionDetail) => ({
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    enabled: row.enabled,
+    templateVersion: row.templateVersion,
+    workflowDefinitionId: row.workflowDefinitionId,
+    scopeSessionId: row.scopeSessionId,
+    executionRecipe: row.executionRecipe,
+    triggers: row.triggers.map(trigger => ({
+      id: trigger.id,
+      revision: trigger.revision,
+      kind: trigger.kind,
+      enabled: trigger.enabled,
+      ...(trigger.kind === 'pluginEvent' ? { eventRef: trigger.eventRef, sourceContractVersion: trigger.sourceContractVersion } : {}),
+    })),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+
+  const buildDetail = (id: string, templateVersion: number, input: Pick<AutomationDefinitionCreateRequest, 'name' | 'description' | 'enabled' | 'workflowDefinitionId' | 'scopeSessionId' | 'executionRecipe' | 'assignments'>, triggers: AutomationDefinitionDetail['triggers']): AutomationDefinitionDetail => ({
+    id,
+    name: input.name,
+    description: input.description ?? null,
+    enabled: input.enabled,
+    templateVersion,
+    workflowDefinitionId: input.workflowDefinitionId ?? null,
+    scopeSessionId: input.scopeSessionId ?? null,
+    executionRecipe: input.executionRecipe ?? null,
+    assignments: (input.assignments ?? []).map(a => ({
+      machineId: a.machineId,
+      enabled: a.enabled ?? true,
+      priority: a.priority ?? 0,
+      updatedAt: now,
+    })),
+    triggers,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const convertTrigger = (item: AutomationDefinitionCreateRequest['triggers'][number], revision = 0): AutomationDefinitionDetail['triggers'][number] => {
+    const t = item.trigger;
+    if (t.kind === 'pluginEvent') {
+      return {
+        id: item.triggerId,
+        revision,
+        kind: 'pluginEvent',
+        enabled: t.enabled,
+        eventRef: t.eventRef,
+        sourceContractVersion: t.sourceContractVersion,
+        sourceSelectorId: 'sourceSelectorId' in t ? t.sourceSelectorId : '',
+        observation: t.observationTransport.kind === 'durablePush'
+          ? { kind: 'durablePush' }
+          : { kind: 'checkpointedPull', watcher: t.observationTransport.watcherMaterializationRef },
+        triggerDefinitionEnvelope: 'triggerDefinitionEnvelope' in t ? JSON.stringify(t.triggerDefinitionEnvelope) : '{}',
+      } as AutomationDefinitionDetail['triggers'][number];
+    }
+    return {
+      id: item.triggerId,
+      revision,
+      kind: t.kind,
+      enabled: t.enabled,
+      ...(t.kind === 'schedule' ? { schedule: t.schedule } : {}),
+    } as AutomationDefinitionDetail['triggers'][number];
+  };
+
+  const resolveEncryption = vi.fn(async () => e2eeEncryption);
+  const resolveReadEncryption = vi.fn(async () => e2eeEncryption);
+  const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition }));
+  const resolveWorkflows = vi.fn(async (refs: readonly string[]) => new Map(
+    refs.map(ref => [ref, { status: 'fulfilled' as const, value: { definition } }] as const),
+  ));
+  const randomBytes = vi.fn((length: number) => new Uint8Array(length).fill(3));
+  const list = vi.fn(async () => ({ automations: [...rows.values()].map(toSummary) as never, nextCursor: null }));
+  const listDetails = vi.fn(async (input: Readonly<Record<string, unknown>>) => {
+    const ids = Array.isArray(input.automationIds) ? new Set(input.automationIds as string[]) : null;
+    const matched = [...rows.values()].filter(row => !ids || ids.has(row.id));
+    return { automations: matched, nextCursor: null };
+  });
+  const get = vi.fn(async (automationId: string) => rows.get(automationId) ?? null);
+  const create = vi.fn(async (input: AutomationDefinitionCreateRequest) => {
+    now += 10;
+    const row = buildDetail(input.automationId, input.executionRecipe?.templateVersion ?? 1, input, input.triggers.map(item => convertTrigger(item, 0)));
+    rows.set(row.id, row);
+    return row;
+  });
+  const reconcile = vi.fn(async (automationId: string, input: AutomationDefinitionReconcileRequest) => {
+    now += 10;
+    const prev = rows.get(automationId)!;
+    const nextTriggers = input.triggers.map(item => {
+      if (item.kind === 'new') return convertTrigger(item, 0);
+      const existing = prev.triggers.find(t => t.id === item.triggerId)!;
+      if (item.trigger) return convertTrigger({ triggerId: item.triggerId, trigger: { ...item.trigger, enabled: item.enabled ?? existing.enabled } }, existing.revision + 1);
+      return { ...existing, enabled: item.enabled ?? existing.enabled, revision: item.enabled !== undefined && item.enabled !== existing.enabled ? existing.revision + 1 : existing.revision };
+    });
+    const row = buildDetail(automationId, prev.templateVersion + 1, {
+      name: input.name,
+      description: input.description,
+      enabled: input.enabled,
+      workflowDefinitionId: input.workflowDefinitionId ?? prev.workflowDefinitionId,
+      scopeSessionId: prev.scopeSessionId,
+      executionRecipe: input.executionRecipe ?? prev.executionRecipe,
+      assignments: input.assignments,
+    }, nextTriggers);
+    rows.set(row.id, row);
+    return row;
+  });
+  const del = vi.fn(async (automationId: string) => { rows.delete(automationId); return { ok: true as const }; });
+
+  const params: WorkflowTriggerAccountHostParams = {
+    resolveEncryption,
+    randomBytes,
+    newId: () => crypto.randomUUID(),
+    resolveWorkflow,
+    resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/workspace' }, nativeGoalOwner: null }),
+    automations: { list, listDetails, get, create, reconcile, delete: del },
+  };
+
+  return {
+    actions: createAccountWorkflowTriggerActions(params),
+    createActionsWithOverrides: (overrides: Partial<WorkflowTriggerAccountHostParams>) =>
+      createAccountWorkflowTriggerActions({ ...params, ...overrides }),
+    spies: { resolveEncryption, resolveReadEncryption, resolveWorkflow, resolveWorkflows, randomBytes, list, listDetails, get, create, reconcile },
+    rows,
+  };
+}
+
+describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
+  it('memoizes resolveEncryption to 1 call and skips Account-wide source census on simple enabled toggles', async () => {
+    const { actions, spies } = createInMemoryHost();
+    // Seed 3 pluginEvent automations
+    const first = await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'src-1', sourceConfig: { url: 'https://a.test' } }),
+    });
+    await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'src-2', sourceConfig: { url: 'https://b.test' } }),
+    });
+
+    vi.clearAllMocks();
+
+    // Toggle enabled on the first automation (no trigger event source changed)
+    const updated = await actions.update({
+      automationId: first.set.automationId,
+      expectedRevision: first.set.revision,
+      triggerId: first.triggerId,
+      patch: { enabled: false },
+    });
+
+    expect(updated.set.triggers[0]?.enabled).toBe(false);
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.list).toHaveBeenCalledTimes(0);
+    expect(spies.listDetails).toHaveBeenCalledTimes(0);
+    // Zero N+1 sibling gets (every get is only for the target automation)
+    expect(spies.get.mock.calls.every(([id]) => id === first.set.automationId)).toBe(true);
+  });
+
+  it('seals workflow context once on add without encrypt-decrypt-reencrypt and uses 1 resolveEncryption', async () => {
+    const { actions, spies } = createInMemoryHost();
+
+    await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger(),
+    });
+
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    // 1 encryption nonce for the workflow context + 1 for the private pluginEvent trigger (no second re-encrypt for private display)
+    expect(spies.randomBytes).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects conflicting pluginEvent sourceConfig using batched listDetails instead of serial automations.get', async () => {
+    const { actions, spies } = createInMemoryHost();
+    await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'src-shared', sourceConfig: { url: 'https://one.test' } }),
+    });
+    await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'src-other', sourceConfig: { url: 'https://two.test' } }),
+    });
+
+    vi.clearAllMocks();
+
+    await expect(actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'src-shared', sourceConfig: { url: 'https://conflict.test' } }),
+    })).rejects.toMatchObject({
+      code: 'invalid_input',
+      details: { issues: [expect.objectContaining({ path: '/trigger/sourceConfig' })] },
+    });
+
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.get).toHaveBeenCalledTimes(0);
+    expect(spies.listDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('W7-03: read callbacks invoke resolveReadEncryption (0 resolveEncryption calls) while write callbacks still invoke resolveEncryption', async () => {
+    const { createActionsWithOverrides, spies } = createInMemoryHost();
+    const actions = createActionsWithOverrides({ resolveReadEncryption: spies.resolveReadEncryption });
+
+    const created = await actions.add({
+      lifetimeSession: { sessionId: 'session-w703' },
+      target: { kind: 'inline', definition },
+      trigger: {
+        kind: 'schedule',
+        enabled: true,
+        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null },
+      },
+    });
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.resolveReadEncryption).toHaveBeenCalledTimes(0);
+
+    vi.clearAllMocks();
+
+    const listed = await actions.sessionList({ sessionId: 'session-w703' });
+    expect(listed.sets).toHaveLength(1);
+    expect(listed.sets[0]?.health).toBe('available');
+    expect(spies.resolveReadEncryption.mock.calls.length).toBeGreaterThan(0);
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(0);
+
+    vi.clearAllMocks();
+
+    const updated = await actions.update({
+      automationId: created.set.automationId,
+      expectedRevision: created.set.revision,
+      triggerId: created.triggerId,
+      patch: { enabled: false },
+    });
+    expect(updated.set.triggers[0]?.enabled).toBe(false);
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.resolveReadEncryption).toHaveBeenCalledTimes(0);
+  });
+
+  it('W7-05: list() batch-reads unique saved workflow refs once via resolveWorkflows and deduplicates fallback resolveWorkflow', async () => {
+    const { createActionsWithOverrides, spies } = createInMemoryHost();
+    const batchedActions = createActionsWithOverrides({
+      resolveWorkflows: spies.resolveWorkflows,
+    });
+
+    const scheduleTrigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+    const wf1 = '00000000-0000-4000-8000-000000000001';
+    const wf2 = '00000000-0000-4000-8000-000000000002';
+    const wf3 = '00000000-0000-4000-8000-000000000003';
+
+    for (const [ref, everyMs] of [
+      [wf1, 60_000],
+      [wf2, 120_000],
+      [wf3, 180_000],
+    ] as const) {
+      await batchedActions.add({
+        target: { kind: 'workflow', ref },
+        project: { machineId: 'machine-one', directory: '/workspace-a' },
+        trigger: { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs } },
+      });
+    }
+    await batchedActions.add({
+      lifetimeSession: { sessionId: 'session-w705' },
+      target: { kind: 'workflow', ref: wf1 },
+      trigger: { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs: 240_000 } },
+    });
+
+    vi.clearAllMocks();
+
+    const listed = await batchedActions.list({ scope: 'account_all' });
+    expect(listed.sets).toHaveLength(4);
+    expect(listed.sets.every(set => set.health === 'available')).toBe(true);
+    expect(spies.resolveWorkflows).toHaveBeenCalledTimes(1);
+    expect([...(spies.resolveWorkflows.mock.calls[0]?.[0] ?? [])].sort()).toEqual([wf1, wf2, wf3]);
+    expect(spies.resolveWorkflow).toHaveBeenCalledTimes(0);
+
+    // Without resolveWorkflows, list() still deduplicates repeated saved workflow refs across rows.
+    const unbatchedActions = createActionsWithOverrides({});
+    vi.clearAllMocks();
+
+    const listedFallback = await unbatchedActions.list({ scope: 'account_all' });
+    expect(listedFallback.sets).toHaveLength(4);
+    expect(listedFallback.sets.every(set => set.health === 'available')).toBe(true);
+    expect(spies.resolveWorkflow).toHaveBeenCalledTimes(3);
+  });
+
+  it('SEC47-M1/L2: list() preserves typed per-ref rejections from resolveWorkflows and avoids unhandled rejections', async () => {
+    const { createActionsWithOverrides } = createInMemoryHost();
+    const wfTypedError = '00000000-0000-4000-8000-000000000011';
+    const wfSourceMissing = '00000000-0000-4000-8000-000000000012';
+    const scheduleTrigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+
+    const seedActions = createActionsWithOverrides({});
+    await seedActions.add({
+      target: { kind: 'workflow', ref: wfTypedError },
+      project: { machineId: 'machine-one', directory: '/workspace-a' },
+      trigger: scheduleTrigger,
+    });
+
+    // 1) A typed error (e.g. content_unavailable) must rethrow unchanged instead of collapsing to source_unavailable.
+    const typedErrorActions = createActionsWithOverrides({
+      resolveWorkflows: async (refs) => new Map(refs.map(ref => [
+        ref,
+        { status: 'rejected' as const, reason: Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' }) },
+      ])),
+    });
+    await expect(typedErrorActions.list({ scope: 'account_all' })).rejects.toMatchObject({ code: 'content_unavailable' });
+
+    // 2) A source_unavailable rejection still projects health: 'source_unavailable'.
+    const missingActions = createActionsWithOverrides({
+      resolveWorkflows: async (refs) => new Map(refs.map(ref => [
+        ref,
+        { status: 'rejected' as const, reason: Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }) },
+      ])),
+    });
+    const missingListed = await missingActions.list({ scope: 'account_all' });
+    expect(missingListed.sets).toHaveLength(1);
+    expect(missingListed.sets[0]?.health).toBe('source_unavailable');
+
+    // 3) Batch rejection with an unused ref (e.g. missing row filter) does not trigger unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const rejectingActions = createActionsWithOverrides({
+        resolveWorkflows: async () => Promise.reject(Object.assign(new Error('transport_down'), { code: 'transport_down' })),
+      });
+      await expect(rejectingActions.list({ scope: 'account_all' })).rejects.toMatchObject({ code: 'transport_down' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      expect(wfSourceMissing).toBeTruthy();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});

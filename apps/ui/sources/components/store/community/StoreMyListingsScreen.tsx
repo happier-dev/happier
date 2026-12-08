@@ -1,0 +1,826 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { List } from '@happier-dev/plugin-ui/components';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import type {
+  CommunityIndexMetadataPatchV1,
+  RegistryKindV1,
+} from '@happier-dev/protocol/registries';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { Modal } from '@/modal';
+import {
+  readMyCommunityListings,
+  updateCommunityListingMetadata,
+  withdrawCommunityListing,
+  type CommunityIndexPublisherFailure,
+} from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { StoreItemMark } from '../catalog/StoreItemMark';
+import { ROW_MARK_PX } from '../StoreKindPage';
+import { storeKindWord } from '../catalog/storeKindCopy';
+import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
+import {
+  readStoreListingTags,
+  readStorePublishLicence,
+  STORE_PUBLISH_LICENCES,
+  storePublishFailureMessage,
+  storePublishLicenceName,
+  type StorePublishDraft,
+  type StorePublishLicence,
+} from '../publish/storePublication';
+import { showStoreAppealSheet } from './StoreAppealSheet';
+
+type MyListing = Extract<
+  Awaited<ReturnType<typeof readMyCommunityListings>>,
+  Readonly<{ ok: true }>
+>['value']['listings'][number];
+type ListingStatus = MyListing['status'];
+type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
+
+const HEADER_MARK_PX = 40;
+const LIST_LAYOUT = {
+  estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight,
+};
+function asStoreKind(kind: RegistryKindV1): StoreKind | null {
+  return STORE_KIND_ORDER.find((candidate) => candidate === kind) ?? null;
+}
+
+function listingKindWord(kind: RegistryKindV1): string {
+  if (kind === 'designTemplate' || kind === 'workflow') return storeKindWord(kind);
+  const storeKind = asStoreKind(kind);
+  return storeKind ? storeKindWord(storeKind) : kind;
+}
+
+function ListingMark(props: Readonly<{ listing: MyListing; size: number }>) {
+  const { theme } = useUnistyles();
+  const { kind } = props.listing;
+  const storeKind = kind === 'designTemplate' || kind === 'workflow' ? kind : asStoreKind(kind);
+  if (storeKind)
+    return (
+      <StoreItemMark
+        facts={{ kind: storeKind, title: props.listing.title, listing: true }}
+        size={props.size}
+      />
+    );
+  return (
+    <Icon
+      name="squares-four"
+      size={Math.min(props.size, ICON_SIZE.md)}
+      color={theme.colors.text.secondary}
+    />
+  );
+}
+
+/** The newest version is the one the listing serves. */
+function currentVersion(listing: MyListing) {
+  return listing.versions.reduce<MyListing['versions'][number] | null>(
+    (latest, version) =>
+      latest === null || version.createdAt > latest.createdAt
+        ? version
+        : latest,
+    null,
+  );
+}
+
+function StatusBadge(
+  props: Readonly<{ status: ListingStatus; testID: string }>,
+) {
+  const label = t(`capabilities.store.community.mine.status.${props.status}`);
+  // Live is the quiet default; only a state that needs the publisher speaks.
+  if (props.status === 'live')
+    return (
+      <StatusPill
+        testID={props.testID}
+        variant="neutral"
+        chrome="plain"
+        hideDot
+        label={label}
+      />
+    );
+  return (
+    <StatusPill
+      testID={props.testID}
+      variant={props.status === 'restricted' ? 'danger' : 'neutral'}
+      hideDot
+      label={label}
+    />
+  );
+}
+
+type ListingsState = Readonly<{
+  listings: readonly MyListing[] | null;
+  failure: CommunityIndexPublisherFailure | null;
+  loading: boolean;
+}>;
+
+/** One read of the publisher's listings per open; mutations patch the held list so nothing refetches. */
+function useMyListings(scope: ServerAccountScope | null, enabled: boolean) {
+  const [state, setState] = React.useState<ListingsState>({
+    listings: null,
+    failure: null,
+    loading: false,
+  });
+  const serverId = scope?.serverId;
+  const accountId = scope?.accountId;
+  const load = React.useCallback(async () => {
+    if (!serverId || !accountId) return;
+    // The last list stays while a retry or refresh runs.
+    setState((current) => ({ ...current, loading: true }));
+    const result = await readMyCommunityListings({ serverId, accountId });
+    setState((current) =>
+      result.ok
+        ? { listings: result.value.listings, failure: null, loading: false }
+        : { listings: current.listings, failure: result, loading: false },
+    );
+  }, [accountId, serverId]);
+  React.useEffect(() => {
+    if (enabled) void load();
+  }, [enabled, load]);
+  const patch = React.useCallback(
+    (slug: string, change: (listing: MyListing) => MyListing) => {
+      setState((current) => ({
+        ...current,
+        listings:
+          current.listings?.map((listing) =>
+            listing.slug === slug ? change(listing) : listing,
+          ) ?? null,
+      }));
+    },
+    [],
+  );
+  return { ...state, reload: load, patch };
+}
+
+/**
+ * Store → My listings (`/plugins?view=mine`, Plan B FB5): what this Account published to its Home's Community
+ * Index, with each listing's status and reports. A listing opens its own page (`&listing=<slug>`) for details,
+ * versions, an appeal when restricted, and withdrawal.
+ */
+export function StoreMyListingsScreen(
+  props: Readonly<{ slug: string | null }>,
+): React.ReactNode {
+  const scope = useAccountSettingsScope();
+  const available = useFeatureEnabled('communityIndex', {
+    scopeKind: 'spawn',
+    serverId: scope?.serverId,
+  });
+  const mine = useMyListings(scope, available);
+  const router = useRouter();
+  const go = React.useCallback(
+    (href: string) => {
+      const result = runGuardedNavigation(() =>
+        router.push(href as NavigationHref),
+      );
+      if (result !== true)
+        fireAndForget(result, { tag: 'StoreMyListingsScreen.go' });
+    },
+    [router],
+  );
+  const listing =
+    props.slug === null
+      ? null
+      : (mine.listings?.find((row) => row.slug === props.slug) ?? null);
+
+  let body: React.ReactNode;
+  if (!scope || !available)
+    body = (
+      <SurfaceStateCard
+        testID="store.mine.unavailable"
+        size="page"
+        kind="unavailable"
+        title={t('capabilities.store.community.publish.errors.not_found')}
+      />
+    );
+  else if (mine.listings === null && mine.failure)
+    body = (
+      <SurfaceStateCard
+        testID="store.mine.failed"
+        size="page"
+        kind="error"
+        title={t('capabilities.store.community.mine.loadFailed')}
+        reason={storePublishFailureMessage(mine.failure)}
+        action={{
+          label: t('capabilities.store.retry'),
+          onPress: () => void mine.reload(),
+          testID: 'store.mine.retry',
+        }}
+      />
+    );
+  else if (mine.listings === null) body = null;
+  else if (props.slug !== null)
+    return listing ? (
+      <ListingDetail
+        key={listing.slug}
+        scope={scope}
+        listing={listing}
+        onChange={(change) => mine.patch(listing.slug, change)}
+      />
+    ) : (
+      <ItemList pageColumn="wide" testID="store.mine.detail">
+        <PageContentColumn>
+          <SurfaceStateCard
+            testID="store.mine.detail.missing"
+            size="page"
+            kind="unavailable"
+            title={t('capabilities.store.community.publish.errors.not_found')}
+          />
+        </PageContentColumn>
+      </ItemList>
+    );
+  else if (mine.listings.length === 0)
+    body = (
+      <SurfaceStateCard
+        testID="store.mine.empty"
+        size="page"
+        kind="empty"
+        replacesContent
+        title={t('capabilities.store.community.mine.empty')}
+        reason={t('capabilities.store.community.mine.emptyHint')}
+      />
+    );
+  else
+    body = (
+      <ItemGroup surface="none" testID="store.mine.list">
+        <List
+          testID="store.mine.rows"
+          items={mine.listings}
+          keyForItem={(row) => row.slug}
+          pageLayout={LIST_LAYOUT}
+          renderItem={(row) => (
+            <ListingRow
+              listing={row}
+              onOpen={() =>
+                go(
+                  buildPluginsHomeRoute('app', {
+                    view: 'mine',
+                    listing: row.slug,
+                  }),
+                )
+              }
+            />
+          )}
+        />
+      </ItemGroup>
+    );
+
+  const restricted =
+    mine.listings?.find((row) => row.status === 'restricted') ?? null;
+  return (
+    <CorePluginUiPresentationScope>
+      <ItemList
+        pageColumn="wide"
+        keyboardShouldPersistTaps="handled"
+        testID="store.mine"
+      >
+        <PageContentColumn>
+          <PageHeader
+            testID="store.mine.header"
+            title={t('capabilities.store.community.mine.title')}
+            alwaysShowTitle
+            description={t('capabilities.store.community.mine.subtitle')}
+          />
+          {mine.listings === null && mine.loading && !mine.failure ? (
+            <ItemGroup surface="none" testID="store.mine.loading">
+              <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
+            </ItemGroup>
+          ) : null}
+          {scope && restricted ? (
+            <View style={styles.inset}>
+              <RestrictedNotice scope={scope} listing={restricted} />
+            </View>
+          ) : null}
+          {mine.listings !== null && mine.failure ? (
+            <View style={styles.inset}>
+              <SurfaceStateCard
+                testID="store.mine.refreshFailed"
+                size="line"
+                kind="warning"
+                title={t('capabilities.store.community.mine.loadFailed')}
+                action={{
+                  label: t('capabilities.store.retry'),
+                  onPress: () => void mine.reload(),
+                }}
+              />
+            </View>
+          ) : null}
+          {body === null ? null : (
+            <View
+              style={
+                mine.listings === null || mine.listings.length === 0
+                  ? styles.inset
+                  : null
+              }
+            >
+              {body}
+            </View>
+          )}
+        </PageContentColumn>
+      </ItemList>
+    </CorePluginUiPresentationScope>
+  );
+}
+
+function ListingRow(
+  props: Readonly<{ listing: MyListing; onOpen: () => void }>,
+) {
+  const { listing } = props;
+  const version = currentVersion(listing)?.version ?? '';
+  return (
+    <CapabilityRow
+      testID={`store.mine.row.${listing.slug}`}
+      title={listing.title}
+      description={t('capabilities.store.community.mine.row', {
+        kind: listingKindWord(listing.kind),
+        version,
+        licence: listing.license,
+      })}
+      mark={<ListingMark listing={listing} size={ROW_MARK_PX} />}
+      dimmed={listing.status === 'withdrawn'}
+      divider={false}
+      stackActionWhenNarrow
+      action={
+        <View style={styles.rowFacts}>
+          <StatusBadge
+            status={listing.status}
+            testID={`store.mine.row.${listing.slug}.status`}
+          />
+          {listing.reportCount > 0 ? (
+            <Text
+              variant="meta"
+              style={styles.quiet}
+              testID={`store.mine.row.${listing.slug}.reports`}
+            >
+              {t('capabilities.store.community.mine.reports', {
+                count: listing.reportCount,
+              })}
+            </Text>
+          ) : null}
+        </View>
+      }
+      onPress={props.onOpen}
+    />
+  );
+}
+
+/** A restricted listing says why and how to answer, once, above everything else. */
+function RestrictedNotice(
+  props: Readonly<{ scope: ServerAccountScope; listing: MyListing }>,
+) {
+  const { scope, listing } = props;
+  return (
+    <SurfaceStateCard
+      testID="store.mine.restricted"
+      size="line"
+      kind="warning"
+      title={t('capabilities.store.community.mine.restrictedTitle', {
+        name: listing.title,
+      })}
+      reason={t('capabilities.store.community.mine.restrictedBody', {
+        reason:
+          listing.restrictionReason ??
+          t('capabilities.store.community.listing.restrictedFallback'),
+      })}
+      action={{
+        label: t('capabilities.store.community.mine.appeal'),
+        onPress: () => showStoreAppealSheet({ scope, slug: listing.slug }),
+        testID: 'store.mine.appeal',
+      }}
+    />
+  );
+}
+
+type DetailsDraft = StorePublishDraft;
+
+function draftOf(listing: MyListing): DetailsDraft {
+  return {
+    title: listing.title,
+    summary: listing.summary,
+    description: listing.markdownDescription,
+    tags: listing.tags.join(', '),
+    ...readStorePublishLicence(listing.license),
+    byline: listing.publisherByline,
+  };
+}
+
+/** Only the fields the person changed; the listing's kind and versions are never part of a details save. */
+function patchOf(
+  listing: MyListing,
+  draft: DetailsDraft,
+): CommunityIndexMetadataPatchV1 | null {
+  const patch: {
+    -readonly [
+      K in keyof CommunityIndexMetadataPatchV1
+    ]: CommunityIndexMetadataPatchV1[K];
+  } = {};
+  const title = draft.title.trim();
+  if (title !== listing.title) patch.title = title;
+  if (draft.summary.trim() !== listing.summary)
+    patch.summary = draft.summary.trim();
+  if (draft.description !== listing.markdownDescription)
+    patch.markdownDescription = draft.description;
+  const tags = readStoreListingTags(draft.tags);
+  if (tags.join('\n') !== listing.tags.join('\n')) patch.tags = tags;
+  const license = storePublishLicenceName(draft);
+  if (license !== listing.license) patch.license = license;
+  const byline = draft.byline.trim();
+  if (byline !== listing.publisherByline) patch.publisherByline = byline;
+  if (!title || !license || !byline) return null;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+type SavePhase =
+  | Readonly<{ kind: 'idle' }>
+  | Readonly<{ kind: 'saving' }>
+  | Readonly<{ kind: 'saved' }>
+  | Readonly<{ kind: 'failed'; failure: CommunityIndexPublisherFailure }>;
+
+function ListingDetail(
+  props: Readonly<{
+    scope: ServerAccountScope;
+    listing: MyListing;
+    onChange: (change: (listing: MyListing) => MyListing) => void;
+  }>,
+) {
+  const { scope, listing, onChange } = props;
+  const { theme } = useUnistyles();
+  const [draft, setDraft] = React.useState<DetailsDraft>(() =>
+    draftOf(listing),
+  );
+  const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
+  const [withdrawFailure, setWithdrawFailure] =
+    React.useState<CommunityIndexPublisherFailure | null>(null);
+  const update = React.useCallback(
+    <K extends keyof DetailsDraft>(key: K, value: DetailsDraft[K]) => {
+      setDraft((current) =>
+        current[key] === value ? current : { ...current, [key]: value },
+      );
+      setSave((current) =>
+        current.kind === 'saving' ? current : { kind: 'idle' },
+      );
+    },
+    [],
+  );
+  const editable = listing.status === 'live' && save.kind !== 'saving';
+  const patch = patchOf(listing, draft);
+  const current = currentVersion(listing);
+  const versions = [...listing.versions].sort(
+    (a, b) => b.createdAt - a.createdAt,
+  );
+
+  const saveDetails = async () => {
+    if (!patch) return;
+    setSave({ kind: 'saving' });
+    const result = await updateCommunityListingMetadata(
+      scope,
+      listing.slug,
+      patch,
+    );
+    if (!result.ok) {
+      setSave({ kind: 'failed', failure: result });
+      return;
+    }
+    onChange((held) => ({
+      ...held,
+      ...(patch.title === undefined ? {} : { title: patch.title }),
+      ...(patch.summary === undefined ? {} : { summary: patch.summary }),
+      ...(patch.markdownDescription === undefined
+        ? {}
+        : { markdownDescription: patch.markdownDescription }),
+      ...(patch.tags === undefined ? {} : { tags: patch.tags }),
+      ...(patch.license === undefined ? {} : { license: patch.license }),
+      ...(patch.publisherByline === undefined
+        ? {}
+        : { publisherByline: patch.publisherByline }),
+    }));
+    setSave({ kind: 'saved' });
+  };
+
+  const withdraw = async () => {
+    const confirmed = await Modal.confirm(
+      t('capabilities.store.community.mine.withdrawTitle', {
+        name: listing.title,
+      }),
+      t('capabilities.store.community.mine.withdrawBody'),
+      {
+        confirmText: t('capabilities.store.community.mine.withdraw'),
+        destructive: true,
+      },
+    );
+    if (!confirmed) return;
+    const result = await withdrawCommunityListing(scope, listing.slug);
+    if (!result.ok) {
+      setWithdrawFailure(result);
+      return;
+    }
+    setWithdrawFailure(null);
+    onChange((held) => ({ ...held, status: 'withdrawn' }));
+  };
+
+  const licenceOptions = STORE_PUBLISH_LICENCES.map((id) => ({
+    id,
+    label: t(`capabilities.store.community.publish.licences.${id}.title`),
+  }));
+  const status = t(
+    `capabilities.store.community.mine.status.${listing.status}`,
+  );
+  return (
+    <CorePluginUiPresentationScope>
+      <ItemList
+        pageColumn="wide"
+        keyboardShouldPersistTaps="handled"
+        testID="store.mine.detail"
+      >
+        <PageContentColumn>
+          <PageHeader
+            testID="store.mine.detail.header"
+            title={listing.title}
+            alwaysShowTitle
+            alwaysShowBack
+            leading={
+              <PageHeaderMarkSlot>
+                <ListingMark listing={listing} size={HEADER_MARK_PX} />
+              </PageHeaderMarkSlot>
+            }
+            meta={[
+              { key: 'status', text: status },
+              ...(current
+                ? [
+                    {
+                      key: 'version',
+                      text: t(
+                        'capabilities.store.community.mine.versionLabel',
+                        { version: current.version },
+                      ),
+                    },
+                  ]
+                : []),
+              { key: 'kind', text: listingKindWord(listing.kind) },
+            ]}
+          />
+          {listing.status === 'restricted' ? (
+            <View style={styles.inset}>
+              <RestrictedNotice scope={scope} listing={listing} />
+            </View>
+          ) : null}
+
+          <ItemGroup
+            testID="store.mine.details"
+            title={t('capabilities.store.community.mine.detailsTitle')}
+            description={t('capabilities.store.community.mine.detailsHint')}
+          >
+            <Item
+              title={t('capabilities.store.community.publish.titleLabel')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.title"
+                  value={draft.title}
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.titleLabel',
+                  )}
+                  onChangeText={(value) => update('title', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.summaryLabel')}
+              subtitle={t('capabilities.store.community.publish.summaryHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.summary"
+                  value={draft.summary}
+                  multiline
+                  growWithText
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.summaryLabel',
+                  )}
+                  onChangeText={(value) => update('summary', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.tagsLabel')}
+              subtitle={t('capabilities.store.community.publish.tagsHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.tags"
+                  value={draft.tags}
+                  autoCapitalize="none"
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.tagsLabel',
+                  )}
+                  onChangeText={(value) => update('tags', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.descriptionLabel')}
+              subtitle={t(
+                'capabilities.store.community.publish.descriptionHint',
+              )}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <MarkdownCodeEditorField
+                  value={draft.description}
+                  onChange={(value) => update('description', value)}
+                  resetKey={`store-mine:${listing.slug}`}
+                  language="markdown"
+                  readOnly={!editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.descriptionLabel',
+                  )}
+                />
+              }
+            />
+            <SegmentedChoiceItem<StorePublishLicence>
+              testIDPrefix="store.mine.details.licence"
+              title={t('capabilities.store.community.publish.licenceLabel')}
+              accessoryLayout="adaptive"
+              value={draft.licence}
+              options={licenceOptions.map((option) =>
+                editable ? option : { ...option, disabled: true },
+              )}
+              onChange={(value) => update('licence', value)}
+            />
+            {draft.licence === 'custom' ? (
+              <Item
+                title={t(
+                  'capabilities.store.community.publish.customLicenceLabel',
+                )}
+                showChevron={false}
+                accessoryLayout="stacked"
+                rightElement={
+                  <FieldTextInput
+                    testID="store.mine.details.customLicence"
+                    value={draft.customLicence}
+                    editable={editable}
+                    accessibilityLabel={t(
+                      'capabilities.store.community.publish.customLicenceLabel',
+                    )}
+                    onChangeText={(value) => update('customLicence', value)}
+                  />
+                }
+              />
+            ) : null}
+            <Item
+              title={t('capabilities.store.community.publish.bylineLabel')}
+              subtitle={t('capabilities.store.community.publish.bylineHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.byline"
+                  value={draft.byline}
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.bylineLabel',
+                  )}
+                  onChangeText={(value) => update('byline', value)}
+                />
+              }
+            />
+            <Item
+              testID="store.mine.details.kind"
+              title={t('capabilities.store.community.mine.kindLabel')}
+              subtitle={t('capabilities.store.community.mine.kindLocked')}
+              detail={listingKindWord(listing.kind)}
+              mode="info"
+              showChevron={false}
+              rightElement={
+                <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+              }
+            />
+          </ItemGroup>
+          <View style={[styles.inset, styles.saveRow]}>
+            {save.kind === 'failed' ? (
+              <View style={styles.saveNote}>
+                <SurfaceStateCard
+                  testID="store.mine.details.failure"
+                  kind="error"
+                  size="line"
+                  title={storePublishFailureMessage(save.failure)}
+                />
+              </View>
+            ) : save.kind === 'saved' ? (
+              <Text
+                variant="meta"
+                style={[styles.quiet, styles.saveNote]}
+                testID="store.mine.details.saved"
+              >
+                {t('capabilities.store.community.mine.saved')}
+              </Text>
+            ) : (
+              <View style={styles.saveNote} />
+            )}
+            <RoundButton
+              title={t('capabilities.store.community.mine.save')}
+              testID="store.mine.details.save"
+              disabled={!editable || patch === null}
+              loading={save.kind === 'saving'}
+              onPress={() => void saveDetails()}
+            />
+          </View>
+
+          <ItemGroup
+            testID="store.mine.versions"
+            title={t('capabilities.store.community.mine.versionsTitle')}
+            description={t('capabilities.store.community.mine.versionsHint')}
+          >
+            {versions.map((version) => (
+              <Item
+                key={version.version}
+                testID={`store.mine.version.${version.version}`}
+                title={t('capabilities.store.community.mine.versionLabel', {
+                  version: version.version,
+                })}
+                subtitle={version.changelog ?? undefined}
+                detail={new Intl.DateTimeFormat(undefined, {
+                  dateStyle: 'medium',
+                }).format(version.createdAt)}
+                titleAccessory={
+                  version.version === current?.version ? (
+                    <StatusPill
+                      testID={`store.mine.version.${version.version}.current`}
+                      variant="neutral"
+                      hideDot
+                      label={t('capabilities.store.community.mine.current')}
+                    />
+                  ) : undefined
+                }
+                mode="info"
+                showChevron={false}
+              />
+            ))}
+          </ItemGroup>
+
+          {listing.status === 'withdrawn' ? null : (
+            <ItemGroup testID="store.mine.withdrawGroup">
+              <Item
+                testID="store.mine.withdraw"
+                title={t('capabilities.store.community.mine.withdraw')}
+                subtitle={
+                  withdrawFailure
+                    ? storePublishFailureMessage(withdrawFailure)
+                    : t('capabilities.store.community.mine.withdrawBody')
+                }
+                destructive
+                showChevron={false}
+                onPress={() => void withdraw()}
+              />
+            </ItemGroup>
+          )}
+        </PageContentColumn>
+      </ItemList>
+    </CorePluginUiPresentationScope>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
+  rowFacts: { alignItems: 'flex-end', gap: theme.space.s2 },
+  quiet: { color: theme.colors.text.secondary },
+  saveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: theme.space.s12,
+    paddingBottom: theme.space.s16,
+  },
+  saveNote: { flex: 1, minWidth: 0 },
+}));

@@ -5,47 +5,41 @@ import { View } from 'react-native';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { HomeHero, useHomeHeroFrame } from './HomeHero';
-import { HomePlanet } from '@/components/atmosphere/HomePlanet';
-import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
-import type { HomePlanetPlacement } from '@/components/atmosphere/homePlanetPlacement';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
 
-it('keeps a mounted planet fade aligned with the section moved by Corner → Rise → Side → Rise', async () => {
-    const pane = { width: 1104, height: 852 };
-    let nextTop = 472;
-    function Home({ placement }: { placement: HomePlanetPlacement }) {
+it('names Home with its level-one heading', async () => {
+    function Home() {
         const frame = useHomeHeroFrame({ active: true, focused: true, phone: false });
-        return <View testID="measured-home" ref={frame.paneRef} onLayout={frame.measure}>
-            <HomePlanet pane={frame.pane} hero={frame.hero} placement={placement} style="rich" digits
-                theme="dark" phone={false} hidden={false} leave="fade" reducedMotion={false} />
-            <HomeHero title="Home" phone={false} paneHeight={frame.pane.height} rise={placement === 'rise'}
-                suggestions="links" showComposer={false} frame={frame} />
-            <View testID="next-section" ref={frame.nextRef} onLayout={frame.measure} />
-        </View>;
+        return <HomeHero title="Good evening" phone={false} paneHeight={frame.pane.height} rise={false}
+            suggestions="none" showComposer={false} frame={frame} />;
     }
-    // Native/browser measurement is the boundary. Rise changes padding, not content-box size:
-    // web's ResizeObserver emits no event for the hero, its headline or the moved sibling.
-    const screen = await renderScreen(<Home placement="corner" />, { createNodeMock: element => ({
-        measureInWindow(done: (x: number, y: number, width: number, height: number) => void) {
-            if (element.props.testID === 'measured-home') done(328, 40, pane.width, pane.height);
-            else if (element.props.testID === 'next-section') done(328, 40 + nextTop, pane.width, 40);
-            else done(328, 374, pane.width, 36);
-        },
+    const screen = await renderScreen(<Home />);
+    try {
+        const headings = screen.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'header');
+        expect(headings.map(node => [node.props.children, node.props['aria-level']])).toEqual([['Good evening', 1]]);
+    } finally { await screen.unmount(); }
+});
+
+it('reports an excluded visible unfocused Home without a headline, and withdraws its backing when hidden', async () => {
+    function Home() {
+        const frame = useHomeHeroFrame({ active: false, focused: false, phone: false });
+        return <View testID="excluded-home" ref={frame.paneRef} onLayout={frame.measure} />;
+    }
+    const scene = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+        tabId: 'excluded-home', ref: { kind: 'home', params: {} }, pathname: '/', visible, focused: false, isFocused: () => false,
+    }}><Home /></DestinationInstanceContext.Provider>;
+    const screen = await renderScreen(scene(true), { createNodeMock: () => ({
+        measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(400, 20, 600, 800),
     }) });
     try {
-        await act(async () => { screen.findHostByTestId('measured-home')!.props.onLayout(); });
-        const mountedCanvas = screen.findByType(PlanetCanvas);
-        expect(mountedCanvas.props.fade).toBeUndefined();
-        for (const [placement, position] of [['rise', 672], ['side', 472], ['rise', 752]] as const) {
-            nextTop = position;
-            await screen.update(<Home placement={placement} />);
-            const canvas = screen.findByType(PlanetCanvas);
-            expect(canvas).toBe(mountedCanvas);
-            if (placement === 'rise') {
-                // The ordered fade ends before the section in the CURRENT layout, not the old hero.
-                expect(canvas.props.fade.to).toBe(nextTop - 6);
-                expect(canvas.props.options.view.h).toBe(canvas.props.height);
-            } else expect(canvas.props.fade).toBeUndefined();
-        }
+        await act(async () => { screen.findHostByTestId('excluded-home')!.props.onLayout(); });
+        expect(atmosphereStageStore.get().excludedPanes).toEqual([expect.objectContaining({
+            surface: 'home', geometry: expect.objectContaining({ rect: { x: 400, y: 20, width: 600, height: 800 } }),
+        })]);
+        expect(atmosphereStageStore.get().stage).toBeNull();
+        await screen.update(scene(false));
+        expect(atmosphereStageStore.get().excludedPanes).toHaveLength(0);
     } finally { await screen.unmount(); }
 });
 
@@ -70,14 +64,18 @@ describe('Home atmosphere geometry while the composer is focused', () => {
         const measure = async () => act(async () => { hook.getCurrent().measure(); });
         await measure();
         const before = hook.getCurrent().hero;
+        // The measured band starts at 300; its resting card starts below the padding and instrument strip.
+        expect(before?.composerTop).toBe(336);
+        await measure();
+        expect(hook.getCurrent().hero).toBe(before);
         await act(async () => { hook.getCurrent().onComposerFocus(); });
         composerHeight = 70;
         composerTop = 285;
         await measure();
-        expect(hook.getCurrent().hero).toEqual(before);
+        expect(hook.getCurrent().hero).toBe(before);
         composerHeight = 230;
         await measure();
-        expect(hook.getCurrent().hero).toEqual(before);
+        expect(hook.getCurrent().hero).toBe(before);
         paneHeight = 600;
         await measure();
         expect(hook.getCurrent().hero?.aboveBottom).toBe(559);

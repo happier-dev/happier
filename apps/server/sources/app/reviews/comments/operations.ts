@@ -25,12 +25,12 @@ export type ReviewCommentCreateOperationParams = ReviewCommentPrincipal & Readon
     input: ReviewCommentCreateRequestV1;
 }>;
 
-export type ReviewCommentGetOperationParams = Pick<ReviewCommentPrincipal, "accountId"> & Partial<Pick<ReviewCommentPrincipal, "actor" | "workflowOriginSessionId" | "workflowScope" | "ledSubtreeSessionIds" | "storageMode">> & Readonly<{
+export type ReviewCommentGetOperationParams = Pick<ReviewCommentPrincipal, "accountId"> & Partial<Pick<ReviewCommentPrincipal, "actor" | "workflowOriginSessionId" | "workflowScope" | "ledSubtreeSessionIds" | "storageMode" | "reviewAccess">> & Readonly<{
     accountId: string;
     input: ReviewCommentGetRequestV1;
 }>;
 
-export type ReviewCommentListOperationParams = Pick<ReviewCommentPrincipal, "accountId"> & Partial<Pick<ReviewCommentPrincipal, "actor" | "workflowOriginSessionId" | "workflowScope" | "ledSubtreeSessionIds" | "storageMode">> & Readonly<{
+export type ReviewCommentListOperationParams = Pick<ReviewCommentPrincipal, "accountId"> & Partial<Pick<ReviewCommentPrincipal, "actor" | "workflowOriginSessionId" | "workflowScope" | "ledSubtreeSessionIds" | "storageMode" | "reviewAccess">> & Readonly<{
     accountId: string;
     input: ReviewCommentListRequestV1;
 }>;
@@ -42,6 +42,7 @@ export type ReviewCommentMutationOperationParams<TInput> = ReviewCommentPrincipa
 export interface ReviewCommentOperations {
     prepareMutation(params: ReviewCommentPrincipal & Readonly<{ input: ReviewCommentPrepareMutationRequestV1 }>): Promise<ReviewCommentPrepareMutationResponseV1>;
     commitMutation(params: ReviewCommentPrincipal & Readonly<{ input: ReviewCommentCommitMutationRequestV1 }>): Promise<ReviewCommentCommitMutationResponseV1>;
+    commitCreateBatch(items: readonly Readonly<{ principal: ReviewCommentPrincipal; input: ReviewCommentCommitMutationRequestV1 }>[]): ReturnType<ReturnType<typeof createReviewCommentCanonicalMutations>['commitCreateBatch']>;
     getStored(params: ReviewCommentGetOperationParams): Promise<{ comment: ReviewCommentStoredSourceV1 }>;
     listStored(params: ReviewCommentListOperationParams): Promise<{ items: ReviewCommentStoredSourceV1[]; cursor: string | null }>;
     create(params: ReviewCommentCreateOperationParams): Promise<ReviewCommentCreateResponseV1>;
@@ -59,8 +60,9 @@ export interface ReviewCommentOperations {
     ): Promise<ReviewCommentPublicationTransportResponseV1>;
 }
 
-async function requireComment(store: ReviewCommentStore, accountId: string, commentId: string): Promise<ReviewCommentV1> {
-    const comment = await store.get({ accountId, commentId });
+async function requireComment(store: ReviewCommentStore, principal: ReviewCommentGetOperationParams): Promise<ReviewCommentV1> {
+    const commentId = principal.input.commentId;
+    const comment = await store.get({ ...principal, commentId });
     if (!comment) {
         throw new ReviewCommentOperationError("review_comment_not_found", `Review comment not found: ${commentId}`);
     }
@@ -124,12 +126,15 @@ export function assertReviewCommentCurrentIntent(params: Omit<ReviewCommentCreat
     if (
         !intent
         || !(actor.kind === "agent" ? intent.agentId === actor.agentId && intent.sessionId === actor.sessionId
+            : actor.kind === "executionRun" ? intent.kind === "review_findings_materialization"
+                && intent.runId === actor.runId && intent.agentId === actor.agentId
+                && intent.sessionId === undefined && intent.workflowRunId === undefined
             : actor.kind === "workflow" && intent.kind === "review_findings_materialization" && intent.workflowRunId === actor.runId)
         || intent.projectId !== input.projectId
         || (intent.kind === "execution_run_host_action" && intent.workspaceId !== input.workspaceId)
         || (intent.kind === "review_findings_materialization"
             && (intent.workspace?.machineId !== input.workspace?.machineId || intent.workspace?.path !== input.workspace?.path))
-        || (intent.kind === "review_findings_materialization" && (!input.findingIdentity || !input.engineId))
+        || (intent.kind === "review_findings_materialization" && (!input.findingIdentity || !input.engineId || intent.agentId !== input.engineId))
         || intent.sessionId !== input.sessionId
         || intent.runId !== input.runId
         || (intent.kind === "execution_run_host_action" && intent.pluginId !== input.engineId)
@@ -151,8 +156,9 @@ export function createReviewCommentOperations(
     return {
         prepareMutation: (params) => canonical.prepare(params, params.input),
         commitMutation: (params) => canonical.commit(params, params.input),
+        commitCreateBatch: (items) => canonical.commitCreateBatch(items),
         async getStored(params) {
-            const comment = await store.getSource({ accountId: params.accountId, commentId: params.input.commentId });
+            const comment = await store.getSource({ ...params, commentId: params.input.commentId });
             if (!comment) throw new ReviewCommentOperationError("review_comment_not_found", "Review comment not found");
             assertReviewCommentOrdinarySourceAdmission(comment, params.storageMode ?? "plain");
             if (params.actor) assertReviewCommentSessionScope({ ...params, actor: params.actor }, comment.structural.sessionId);
@@ -161,7 +167,7 @@ export function createReviewCommentOperations(
         async listStored(params) {
             const sessionId = params.input.sessionId ?? (params.actor ? reviewCommentPrincipalSessionId({ ...params, actor: params.actor }) : undefined);
             if (params.actor && params.input.sessionId !== undefined) assertReviewCommentSessionScope({ ...params, actor: params.actor }, params.input.sessionId);
-            const result = await store.listSources({ accountId: params.accountId, filters: { ...params.input, ...(sessionId ? { sessionId: params.input.sessionId ?? sessionId } : {}) } });
+            const result = await store.listSources({ ...params, filters: { ...params.input, ...(sessionId ? { sessionId: params.input.sessionId ?? sessionId } : {}) } });
             for (const item of result.items) {
                 assertReviewCommentOrdinarySourceAdmission(item, params.storageMode ?? "plain");
             }
@@ -169,7 +175,7 @@ export function createReviewCommentOperations(
         },
         async create(params) {
             assertValidReviewCommentSnapshot(params.input.snapshot);
-            if (params.actor.kind !== "user" && (params.input.authorIntent === "open" || params.actor.kind === "agent" || params.actor.kind === "workflow")) assertReviewCommentCurrentIntent(params);
+            if (params.actor.kind !== "user" && (params.input.authorIntent === "open" || params.actor.kind === "agent" || params.actor.kind === "workflow" || params.actor.kind === "executionRun")) assertReviewCommentCurrentIntent(params);
             const result = await plain(params, "reviews.comments.create", reviewCommentCreateRequestFingerprint(params));
             return { comment: result.comments[0]!, replayed: result.replayed };
         },
@@ -177,12 +183,12 @@ export function createReviewCommentOperations(
             assertPlainReadMode(params.storageMode);
             const sessionId = params.input.sessionId ?? (params.actor ? reviewCommentPrincipalSessionId({ ...params, actor: params.actor }) : undefined);
             if (params.actor && params.input.sessionId !== undefined) assertReviewCommentSessionScope({ ...params, actor: params.actor }, params.input.sessionId);
-            const result = await store.list({ accountId: params.accountId, filters: { ...params.input, ...(sessionId ? { sessionId: params.input.sessionId ?? sessionId } : {}) } });
+            const result = await store.list({ ...params, filters: { ...params.input, ...(sessionId ? { sessionId: params.input.sessionId ?? sessionId } : {}) } });
             return { items: [...result.items], cursor: result.cursor };
         },
         async get(params) {
             assertPlainReadMode(params.storageMode);
-            const comment = await requireComment(store, params.accountId, params.input.commentId);
+            const comment = await requireComment(store, params);
             if (params.actor) assertReviewCommentSessionScope({ ...params, actor: params.actor }, comment.sessionId);
             return { comment };
         },
@@ -197,9 +203,13 @@ export function createReviewCommentOperations(
             params: ReviewCommentMutationOperationParams<ReviewCommentPublicationTransportRequestV1>,
         ): Promise<ReviewCommentPublicationTransportResponseV1> {
             if (params.actor.kind === "workflow") throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review authority does not include publication");
+            if (params.reviewAccess?.level === "view") throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to publish findings");
             const input = ReviewCommentPublicationTransportRequestV1Schema.parse(params.input);
+            const comments = new Map((await store.getSources({ ...params,
+                commentIds: input.entries.map(entry => entry.happierCommentId),
+            })).map(comment => [comment.structural.id, comment]));
             for (const entry of input.entries) {
-                const comment = await store.getSource({ accountId: params.accountId, commentId: entry.happierCommentId });
+                const comment = comments.get(entry.happierCommentId);
                 if (!comment) throw new ReviewCommentOperationError("review_comment_not_found", "Review comment not found");
                 assertReviewCommentSessionScope(params, comment.structural.sessionId);
             }
@@ -210,6 +220,7 @@ export function createReviewCommentOperations(
             }));
             const claim = await store.claimPublicationDispatch({
                 accountId: params.accountId,
+                ...(params.reviewAccess ? { reviewAccess: params.reviewAccess } : {}),
                 storageMode: input.mode,
                 contentPublicKeyFingerprint: input.contentPublicKeyFingerprint,
                 entries: input.entries.map((entry, index) => ({

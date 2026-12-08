@@ -1,4 +1,5 @@
-import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 export type HomeEnrollmentPresentationPhase =
     | 'generating'
@@ -8,6 +9,8 @@ export type HomeEnrollmentPresentationPhase =
     | 'retryable_error'
     | 'expired'
     | 'invalid_request'
+    | 'pairing_disabled'
+    | 'code_generation_failed'
     | 'update_required'
     | 'succeeded'
     | 'partial_commit';
@@ -21,9 +24,13 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.homeAddedPreservedFocusBody'
         | 'connect.homeEnrollmentPartialCommitBody'
         | 'connect.homeEnrollmentRetryBody'
+        | 'connect.legacyPairingUpdateRequiredBody'
         | 'connect.pairingAlreadyRequestedBody'
+        | 'connect.pairingApproverRelinkRequiredBody'
+        | 'connect.pairingInvalidTitle'
         | 'connect.pairingRejectedBody'
         | 'connect.pairingQrExpired'
+        | 'connect.requesterCodeUnavailableBody'
         | 'connect.requesterDeviceAddedBody'
         | 'connect.requesterDeviceQrExpiredBody'
         | 'connect.requesterDeviceRequestInvalidBody'
@@ -36,12 +43,32 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.unsupportedEnrollmentResponseBody'
         | 'connect.updateRequiredBody'
         | 'connect.wrongHomeBody'
-        | 'errors.operationFailed';
+        | 'errors.operationFailed'
+        | 'terminal.invalidConnectionLinkDescription';
     contextualFacts: 'none' | 'target' | 'target_and_expiry' | 'target_and_requester';
-    recoveryAction: 'none' | 'automatic_retry' | 'retry' | 'create_new_qr';
+    /**
+     * The one way forward this state offers. `retry` returns the scanner to the same code;
+     * an expired code instead needs a fresh one, scanned (`scan_new_code`) or pasted (`enter_new_link`).
+     */
+    recoveryAction: 'none' | 'automatic_retry' | 'retry' | 'retry_retained_home' | 'create_new_qr' | 'scan_new_code' | 'enter_new_link';
     liveRegion: 'none' | 'polite' | 'assertive';
     activity: boolean;
 }>;
+
+export type HomeEnrollmentScannerResult =
+    | 'succeeded'
+    | 'partial_commit'
+    | 'retryable_error'
+    | 'expired'
+    | 'invalid_request'
+    | 'already_requested'
+    | 'rejected'
+    | 'wrong_target'
+    | 'malformed_response'
+    | Exclude<PairingProvisioningFailure, 'expired'>
+    | typeof PAIRING_CONTENT_RELINK_REQUIRED
+    | 'legacy_pairing'
+    | 'update_required';
 
 type HomeEnrollmentPresentationSource =
     | Readonly<{
@@ -50,30 +77,24 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'update_required' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'succeeded';
         partialCommit?: boolean;
+        failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
+        canRetryRetainedHome?: boolean;
     }>
     | Readonly<{
         kind: 'scanner';
         phase: 'idle' | 'requesting' | 'securing';
         direction?: 'trusted_home_displays' | 'requester_displays';
-        result?:
-            | 'succeeded'
-            | 'partial_commit'
-            | 'retryable_error'
-            | 'expired'
-            | 'invalid_request'
-            | 'already_requested'
-            | 'rejected'
-            | 'wrong_target'
-            | 'malformed_response'
-            | 'update_required';
+        /** How the current code arrived: from the camera, or as a pasted or opened link. */
+        inviteOrigin?: 'scanned' | 'link';
+        /** Whether the host can take a pasted link (the only way to replace a link without a camera). */
+        linkEntryAvailable?: boolean;
+        canRetryRetainedHome?: boolean;
+        result?: HomeEnrollmentScannerResult;
     }>;
 
-const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
-    NonNullable<Extract<HomeEnrollmentPresentationSource, { kind: 'scanner' }>['result']>,
-    HomeEnrollmentPresentationModel
->> = {
+const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResult, HomeEnrollmentPresentationModel>> = {
     succeeded: {
         phase: 'succeeded',
         primaryTranslationKey: 'connect.homeAddedPreservedFocusBody',
@@ -102,13 +123,13 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
         phase: 'expired',
         primaryTranslationKey: 'connect.pairingQrExpired',
         contextualFacts: 'target',
-        recoveryAction: 'retry',
+        recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
         activity: false,
     },
     invalid_request: {
         phase: 'invalid_request',
-        primaryTranslationKey: 'connect.scanComputerQrUnavailableBody',
+        primaryTranslationKey: 'terminal.invalidConnectionLinkDescription',
         contextualFacts: 'target',
         recoveryAction: 'retry',
         liveRegion: 'assertive',
@@ -118,7 +139,7 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
         phase: 'invalid_request',
         primaryTranslationKey: 'connect.pairingAlreadyRequestedBody',
         contextualFacts: 'target',
-        recoveryAction: 'retry',
+        recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
         activity: false,
     },
@@ -130,11 +151,35 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
         liveRegion: 'assertive',
         activity: false,
     },
+    [PAIRING_CONTENT_RELINK_REQUIRED]: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.pairingApproverRelinkRequiredBody',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'assertive',
+        activity: false,
+    },
     wrong_target: {
         phase: 'invalid_request',
         primaryTranslationKey: 'connect.wrongHomeBody',
         contextualFacts: 'target',
-        recoveryAction: 'retry',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    unknown_pairing_envelope: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    wrong_pairing_transcript: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.pairingInvalidTitle',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
         activity: false,
     },
@@ -143,6 +188,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
         primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody',
         contextualFacts: 'target',
         recoveryAction: 'retry',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    legacy_pairing: {
+        phase: 'update_required',
+        primaryTranslationKey: 'connect.legacyPairingUpdateRequiredBody',
+        contextualFacts: 'none',
+        recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
         activity: false,
     },
@@ -160,10 +213,10 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<
  * On the reverse direction the scanner is the approving, already-enrolled
  * device, so joiner/restore guidance is false for it. Results not listed here
  * (update_required) are direction-neutral; the approver never publishes the
- * joiner-only results (partial_commit, already_requested, rejected, ...).
+ * joiner-only results (partial_commit, rejected, ...).
  */
 const APPROVER_SCANNER_TRANSLATION_KEYS: Readonly<Partial<Record<
-    NonNullable<Extract<HomeEnrollmentPresentationSource, { kind: 'scanner' }>['result']>,
+    HomeEnrollmentScannerResult,
     HomeEnrollmentPresentationModel['primaryTranslationKey']
 >>> = {
     succeeded: 'connect.requesterDeviceAddedBody',
@@ -171,7 +224,19 @@ const APPROVER_SCANNER_TRANSLATION_KEYS: Readonly<Partial<Record<
     wrong_target: 'connect.requesterDeviceWrongHomeBody',
     expired: 'connect.requesterDeviceQrExpiredBody',
     invalid_request: 'connect.requesterDeviceRequestInvalidBody',
+    already_requested: 'connect.requesterDeviceRequestInvalidBody',
 };
+
+/**
+ * Replace an unusable code by the route it came in. A pasted link is replaced by pasting
+ * a new link where the host takes one.
+ */
+function resolveScannerReplacement(
+    source: Extract<HomeEnrollmentPresentationSource, { kind: 'scanner' }>,
+): 'scan_new_code' | 'enter_new_link' {
+    const openedAsLink = source.inviteOrigin === 'link';
+    return openedAsLink && source.linkEntryAvailable === true ? 'enter_new_link' : 'scan_new_code';
+}
 
 /**
  * Pure semantic projection shared by the three QR surfaces. It deliberately
@@ -181,16 +246,21 @@ export function resolveHomeEnrollmentPresentation(
     source: HomeEnrollmentPresentationSource,
 ): HomeEnrollmentPresentationModel {
     if (source.kind === 'scanner') {
-        if (source.direction === 'requester_displays' && source.result) {
-            const approverTranslationKey = APPROVER_SCANNER_TRANSLATION_KEYS[source.result];
-            if (approverTranslationKey) {
-                return {
-                    ...TERMINAL_SCANNER_PRESENTATIONS[source.result],
-                    primaryTranslationKey: approverTranslationKey,
-                };
-            }
+        if (source.result) {
+            const presentation = TERMINAL_SCANNER_PRESENTATIONS[source.result];
+            const roleCopy = source.direction === 'requester_displays'
+                ? APPROVER_SCANNER_TRANSLATION_KEYS[source.result]
+                : undefined;
+            return {
+                ...presentation,
+                primaryTranslationKey: roleCopy ?? presentation.primaryTranslationKey,
+                recoveryAction: source.result === 'partial_commit' && source.canRetryRetainedHome
+                    ? 'retry_retained_home'
+                    : presentation.recoveryAction === 'scan_new_code'
+                        ? resolveScannerReplacement(source)
+                        : presentation.recoveryAction,
+            };
         }
-        if (source.result) return TERMINAL_SCANNER_PRESENTATIONS[source.result];
         if (source.phase === 'idle') {
             return {
                 phase: 'ready',
@@ -234,7 +304,7 @@ export function resolveHomeEnrollmentPresentation(
             return source.partialCommit
                 ? {
                     phase: 'partial_commit', primaryTranslationKey: 'connect.homeEnrollmentPartialCommitBody', contextualFacts: 'target',
-                    recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                    recoveryAction: source.canRetryRetainedHome ? 'retry_retained_home' : 'none', liveRegion: 'assertive', activity: false,
                 }
                 : {
                     phase: 'retryable_error', primaryTranslationKey: 'connect.homeEnrollmentRetryBody', contextualFacts: 'target',
@@ -247,16 +317,25 @@ export function resolveHomeEnrollmentPresentation(
                 recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
             };
         }
+        if (source.phase === 'rejected') {
+            return { ...TERMINAL_SCANNER_PRESENTATIONS.rejected, recoveryAction: 'create_new_qr' };
+        }
         if (source.phase === 'invalid') {
+            if (source.failure) {
+                return { ...TERMINAL_SCANNER_PRESENTATIONS[source.failure], recoveryAction: 'create_new_qr' };
+            }
             return {
-                phase: 'invalid_request', primaryTranslationKey: 'connect.scanComputerQrUnavailableBody', contextualFacts: 'target',
-                recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
+                phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'target',
+                recoveryAction: 'none', liveRegion: 'assertive', activity: false,
             };
         }
-        if (source.phase === 'update_required') {
+        if (source.phase === 'pairing_disabled' || source.phase === 'code_generation_failed') {
             return {
-                phase: 'update_required', primaryTranslationKey: 'connect.updateRequiredBody', contextualFacts: 'target',
-                recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                phase: source.phase,
+                primaryTranslationKey: source.phase === 'pairing_disabled'
+                    ? 'connect.scanComputerQrUnavailableBody'
+                    : 'connect.requesterCodeUnavailableBody',
+                contextualFacts: 'target', recoveryAction: 'none', liveRegion: 'assertive', activity: false,
             };
         }
         return {

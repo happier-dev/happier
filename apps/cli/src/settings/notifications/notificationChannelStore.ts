@@ -1,6 +1,6 @@
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -10,13 +10,12 @@ import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV
   sealNotificationChannelCatalogContentV1, type NotificationChannelCatalogSnapshotV1,
 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
+import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -44,9 +43,10 @@ export function createCliNotificationChannelStore(input: Readonly<{
     : getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
   const assertCurrent = async () => {
     input.signal?.throwIfAborted();
-    if (!isCurrent() || operation && !await operation.isCurrent()) {
+    if (!isCurrent() || operation && !await operation.isCurrent(input.signal)) {
       throw Object.assign(new Error('Captured notification Account retired'), { code: 'scope-retired' });
     }
+    input.signal?.throwIfAborted();
   };
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' };
@@ -83,11 +83,11 @@ export function createCliNotificationChannelStore(input: Readonly<{
     if (!incumbent || incumbent.settingsVersion > version) return;
     const next: ActiveAccountSettingsSnapshot = { ...incumbent, source: 'network', rawSettings: raw,
       settings: accountSettingsParse(raw), settingsVersion: version, loadedAtMs: Date.now() };
-    if (operation) await operation.replaceAccountSettings(next);
+    if (operation) await operation.replaceAccountSettings(next, input.signal);
     else commitActiveAccountSettingsSnapshot(next);
   };
   const readCapturedNotificationChannelCatalog = async (onReady?: (catalog: NotificationChannelCatalogSnapshotV1) => Promise<void>,
-    maintainSource = true) => {
+    maintainSource = true, cleanupActiveSource?: false) => {
     const context = await readStorageContext('identity');
     const accountId = readAccountIdFromToken(input.credentials.token);
     if (!accountId) throw Object.assign(new Error('Account identity unavailable'), { code: 'unauthorized' });
@@ -96,20 +96,39 @@ export function createCliNotificationChannelStore(input: Readonly<{
       if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
       return current;
     };
+    // Read publication borrows identity even when the independent source maintenance runs.
+    const reobserveReadMode = async () => {
+      const current = await readStorageContext('identity');
+      if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
+      return current;
+    };
     let capturedSource: Awaited<ReturnType<typeof readAccountSettingsV2Raw>> | undefined;
-    const readSourceSnapshot = async () => {
-      const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-        resolveAccountEncryptionMode: async () => (await reobserveMode()).mode,
-        fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
-      } });
-      await publishSource(source.raw, source.version);
-      capturedSource = source;
-      return source;
+    let modeVerifiedAtReady = false;
+    const readSourceSnapshot = async (freshAuthority = false) => {
+      try {
+        const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
+          // A background projection can open the captured envelope. Every
+          // source or destination mutation still obtains its own fresh authority.
+          resolveAccountEncryptionMode: async () => freshAuthority || operation || !onReady
+            ? (await reobserveMode()).mode : context.mode,
+          fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+        } });
+        await publishSource(source.raw, source.version);
+        capturedSource = source;
+        return source;
+      } catch (error) {
+        modeVerifiedAtReady = false;
+        throw error;
+      }
     };
     const catalog = await loadNotificationChannelCatalogV1({ ...context, signal: input.signal,
       settingsSecretsReadKeys: readSnapshot()?.settingsSecretsReadKeys,
-      readRow,
-      ...(onReady ? { onReadyBeforeCleanup: async catalog => { await reobserveMode(); await onReady(catalog); } } : {}),
+      readRow, ...(cleanupActiveSource === false ? { cleanupActiveSource } : {}),
+      ...(onReady ? { onReadyBeforeCleanup: async catalog => {
+        await reobserveReadMode();
+        await onReady(catalog);
+        modeVerifiedAtReady = true;
+      } } : {}),
       transfer: maintainSource ? {
         accountId,
         readSourceSnapshot,
@@ -129,8 +148,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
               || preparation.referenceCensus.notificationChannels?.revision !== 'absent') {
               throw new Error('Notification signing source changed during capture');
             }
-            const materializer = createSavedSecretMaterializerFromSnapshotV1(preparation.resources,
-              { isCurrent: () => isCurrent() && readSnapshot() === preparation.resources });
+            const materializer = createSavedSecretMaterializerFromSnapshotV1(preparation.resources, { operationContext: operation });
             const resources = value.signingSecrets.flatMap(secret => {
               const existing = preparation.resources.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId);
               if (existing) {
@@ -149,7 +167,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
               content: sealNotificationChannelCatalogContentV1({ ...context, record: value.record }),
               savedSecretRevisions: value.signingSecrets.map(secret => ({ resourceRef: formatSharedSavedSecretRefV1(secret.resourceId),
                 revision: preparation.resources.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId)?.revision ?? 1 })) });
-            const beforeDispatch = await readSourceSnapshot();
+            const beforeDispatch = await readSourceSnapshot(true);
             const beforeDispatchStorage = await reobserveMode();
             if (beforeDispatchStorage.mode !== preparation.source.mode
               || !isDeepStrictEqual(beforeDispatchStorage.material, preparation.source.material)
@@ -190,6 +208,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
           });
         },
         replaceSource: async value => {
+          modeVerifiedAtReady = false;
           const current = await reobserveMode();
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
             signal: input.signal, raw: value.raw, expectedVersion: value.expectedVersion,
@@ -203,7 +222,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
             : result.error === 'version-mismatch' ? { status: 'conflict', currentSettingsVersion: result.currentVersion } : { status: 'rejected' };
         },
         normalizeHistory: async value => {
-          const source = await readSourceSnapshot();
+          const source = await readSourceSnapshot(true);
           const resources = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
             refreshCatalog: true, signal: input.signal, operationContext: operation })).then(snapshot =>
             (snapshot.savedSecretResources ?? []).filter(resource => resource.ownerAccountId === accountId && resource.materialStatus === 'ready')
@@ -215,60 +234,46 @@ export function createCliNotificationChannelStore(input: Readonly<{
               return [];
             });
           await reobserveMode();
-          return normalizeAccountSettingsHistoryClientV1({ destinationAuthority: value, savedSecretRecovery: {
-            accountId, source: { raw: source.raw, version: source.version }, resources,
-            resolveResourceValue: async resourceId => {
-              await reobserveMode();
-              const captured = resources.find(resource => resource.resourceId === resourceId);
-              if (!captured) return null;
-              try {
-                const snapshot = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
-                  refreshCatalog: true, signal: input.signal, operationContext: operation,
-                  references: [{ ref: formatSharedSavedSecretRefV1(resourceId), revision: captured.revision }] }));
-                await reobserveMode();
-                const resource = snapshot.savedSecretResources?.find(resource => resource.resourceId === resourceId);
-                if (resource?.ownerAccountId !== accountId || resource.materialStatus !== 'ready' || resource.revision !== captured.revision) return null;
-                const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot,
-                  { isCurrent: () => isCurrent() && readSnapshot() === snapshot });
-                const opened = materializer.resolve(formatSharedSavedSecretRefV1(resourceId));
-                await assertCurrent();
-                return opened.status === 'ready' ? opened.value : null;
-              } catch {
-                await assertCurrent();
-                return null;
-              }
-            },
-          }, ports: {
-            request: (path, value) => requestResponse(path, value.body),
-            readCurrentness: () => fetchAccountEncryptionCurrentness({ token: input.credentials.token, serverBaseUrl: base,
-              authorizationHeaders: headers, signal: input.signal }),
+          return normalizeCliAccountSettingsHistoryAfterTransfer({
+            credentials: input.credentials,
+            serverBaseUrl: base,
             isCurrent,
-            resolveTransferMaterial: async mode => {
-              const current = await reobserveMode();
-              if (current.mode !== mode) throw new Error('Account history mode changed');
-              return current.material;
+            ...(input.signal ? { signal: input.signal } : {}),
+            destinationAuthority: value,
+            savedSecretRecovery: {
+              accountId, source: { raw: source.raw, version: source.version }, resources,
+              resolveResourceValue: async resourceId => {
+                await reobserveMode();
+                const captured = resources.find(resource => resource.resourceId === resourceId);
+                if (!captured) return null;
+                try {
+                  const snapshot = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+                    refreshCatalog: true, signal: input.signal, operationContext: operation,
+                    references: [{ ref: formatSharedSavedSecretRefV1(resourceId), revision: captured.revision }] }));
+                  await reobserveMode();
+                  const resource = snapshot.savedSecretResources?.find(resource => resource.resourceId === resourceId);
+                  if (resource?.ownerAccountId !== accountId || resource.materialStatus !== 'ready' || resource.revision !== captured.revision) return null;
+                  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: operation });
+                  const opened = materializer.resolve(formatSharedSavedSecretRefV1(resourceId));
+                  await assertCurrent();
+                  return opened.status === 'ready' ? opened.value : null;
+                } catch {
+                  await assertCurrent();
+                  return null;
+                }
+              },
             },
-            openSnapshot: async content => (await parseSettingsFromContent({ content, credentials: input.credentials,
-              emptyEnvelopeKind: content.t === 'plain' ? 'plain' : 'encrypted' })).raw,
-            resealSnapshot: (raw, recorded) => {
-              if (recorded.t === 'plain') return { t: 'plain', v: raw };
-              const encryption = input.credentials.encryption;
-              if (!encryption) throw new Error('Account history material unavailable');
-              const material = encryption.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-                : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-              return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
-                payload: raw, randomBytes: length => new Uint8Array(randomBytes(length)) }) };
-            },
-            unavailable: (_status, message) => { throw new Error(message); },
-          } });
+          });
         },
       } : undefined });
-    await reobserveMode();
+    if (!modeVerifiedAtReady || operation || catalog.status !== 'ready') await reobserveReadMode();
+    else await assertCurrent();
     return catalog;
   };
+  /** `cleanupActiveSource: false` = a channel reader: an already active catalog costs only its row read. */
   const readNotificationChannelCatalog = async (onReady?: (catalog: NotificationChannelCatalogSnapshotV1) => Promise<void>,
-    options?: Readonly<{ maintainSource?: false }>): Promise<NotificationChannelCatalogSnapshotV1> => {
-    try { return await readCapturedNotificationChannelCatalog(onReady, options?.maintainSource !== false); }
+    options?: Readonly<{ maintainSource?: false; cleanupActiveSource?: false }>): Promise<NotificationChannelCatalogSnapshotV1> => {
+    try { return await readCapturedNotificationChannelCatalog(onReady, options?.maintainSource !== false, options?.cleanupActiveSource); }
     catch (error) {
       const code = error instanceof Error && 'code' in error ? error.code : undefined;
       return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : !isCurrent() ? 'scope-retired'

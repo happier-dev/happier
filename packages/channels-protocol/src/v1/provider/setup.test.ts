@@ -66,7 +66,7 @@ describe('Channels V1 provider setup outcomes', () => {
         } as const;
 
         expect(ConversationProviderSetupResultV1Schema.parse(durablePush)).toEqual(durablePush);
-        const longFreshness = { ...durablePush, recommendedMaximumObservationAgeMs: 31 * 86_400_000 };
+        const longFreshness = { ...durablePush, };
         expect(ConversationProviderSetupResultV1Schema.parse(longFreshness)).toEqual(longFreshness);
         const { outboundTextLimit: _nativeLimit, ...unlimited } = durablePush;
         expect(ConversationProviderSetupResultV1Schema.parse(unlimited)).toEqual(unlimited);
@@ -88,8 +88,12 @@ describe('Channels V1 provider setup outcomes', () => {
         }).success).toBe(true);
         expect(ConversationProviderSetupResultV1Schema.safeParse({
             ...durablePush,
-            overlapSafety: 'destructive',
+            overlapSafety: 'providerExclusive',
         }).success).toBe(true);
+        expect(ConversationProviderSetupResultV1Schema.safeParse({
+            ...durablePush,
+            overlapSafety: 'destructive',
+        }).success).toBe(false);
         expect(ConversationProviderSetupResultV1Schema.safeParse({
             ...durablePush,
             webhookEndpointSetup: { kind: 'legacy-owner' },

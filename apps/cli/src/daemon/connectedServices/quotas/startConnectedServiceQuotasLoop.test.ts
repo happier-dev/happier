@@ -5,13 +5,57 @@ import { ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoord
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 
 describe('startConnectedServiceQuotasLoop', () => {
+  it('aborts awaited account HTTP before stop finishes and does not publish another tick', async () => {
+    let release: () => void = () => {};
+    let requestSignal: AbortSignal | undefined;
+    let requestStarted = false;
+    let stopped = false;
+    const observations: string[] = [];
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      credentials: { token: 'quota-cancellation-account', encryption: null },
+      now: () => 500, randomBytes: length => new Uint8Array(length),
+      // Account HTTP is the boundary; the coordinator and loop remain real.
+      api: {
+        getAccountEncryptionMode: async options => {
+          requestSignal = options?.signal;
+          requestStarted = true;
+          await new Promise<void>((resolve, reject) => {
+            release = resolve;
+            requestSignal?.addEventListener('abort', () => reject(requestSignal!.reason), { once: true });
+          });
+          return 'plain';
+        },
+        getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null,
+      },
+    });
+    const handle = startConnectedServiceQuotasLoop({
+      enabled: true, tickMs: 10_000, coordinator, onTickError: () => {},
+      setTimeoutFn: () => 1, clearTimeoutFn: () => {},
+    })!;
+    handle.subscribeAfterTick(() => { observations.push('settled'); });
+    handle.wake();
+    expect(requestStarted).toBe(true);
+    const stopping = handle.stop().then(() => { stopped = true; });
+    try {
+      await vi.waitFor(() => {
+        expect(requestSignal?.aborted).toBe(true);
+        expect(stopped).toBe(true);
+      });
+      expect(observations).toEqual([]);
+    } finally {
+      release();
+      await stopping;
+    }
+  });
+
   it('reconciles a parked owner on runtime registration and releases its subscription on stop', async () => {
     vi.useFakeTimers();
     const registry = new ConnectedServiceRuntimeRegistry();
     let ticks = 0;
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-registry-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false, runtimeRegistry: registry,
+      runtimeRegistry: registry,
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
       api: { getAccountEncryptionMode: async () => 'plain',
@@ -19,7 +63,7 @@ describe('startConnectedServiceQuotasLoop', () => {
         getConnectedServiceCredentialSealed: async () => null },
     });
     const handle = startConnectedServiceQuotasLoop({ enabled: true, tickMs: 50, coordinator,
-      subscribeWake: listener => registry.subscribeTargetRegistrations(listener), onTickError: () => {} });
+      subscribeWake: listener => registry.subscribeTargetRegistrations(() => listener()), onTickError: () => {} });
     try {
       handle?.wake();
       await vi.advanceTimersByTimeAsync(0);
@@ -40,7 +84,6 @@ describe('startConnectedServiceQuotasLoop', () => {
     let ticks = 0;
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false,
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
       api: {
@@ -69,15 +112,21 @@ describe('startConnectedServiceQuotasLoop', () => {
 
   it('wakes the existing loop after profile changes without overlapping ticks', async () => {
     let ticks = 0;
+    let firstRead = true;
     let release: () => void = () => {};
     // The real coordinator owns discovery; only its clock and account HTTP are controlled.
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false,
       now: () => { ticks += 1; return 500; },
       randomBytes: length => new Uint8Array(length),
       api: {
-        getAccountEncryptionMode: async () => { await new Promise<void>(resolve => { release = resolve; }); return 'plain'; },
+        getAccountEncryptionMode: async () => {
+          if (firstRead) {
+            firstRead = false;
+            await new Promise<void>(resolve => { release = resolve; });
+          }
+          return 'plain';
+        },
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,
       },
@@ -112,7 +161,7 @@ describe('startConnectedServiceQuotasLoop', () => {
     const observations: string[] = [];
     // Account HTTP and clock are external boundaries; keep the real coordinator beneath them.
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      credentials: { token: 'quota-loop-account', encryption: null }, quotaFetchers: [], discoveryEnabled: false,
+      credentials: { token: 'quota-loop-account', encryption: null },
       now: () => { if (fail) throw new Error('clock unavailable'); return 500; },
       randomBytes: length => new Uint8Array(length),
       api: {

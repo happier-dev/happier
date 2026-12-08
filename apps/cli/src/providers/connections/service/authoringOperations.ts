@@ -1,5 +1,7 @@
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
-import { ProviderSettingsLimitError, ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
+import { readProviderAdditionalCredentialSlotsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import { patchProviderEndpointOverrideV1, resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
 import { createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -102,11 +104,10 @@ function candidateSelections(input: Readonly<{
       );
     }
     const declaredEndpointIds = new Set(contribution.endpointTemplates.map((endpoint) => endpoint.id));
-    if (input.request.endpointOverrides.length !== declaredEndpointIds.size
-      || input.request.endpointOverrides.some((override) =>
+    if (input.request.endpointOverrides.some((override) =>
         !declaredEndpointIds.has(override.endpointTemplateId))) {
       throw new ProviderConnectionValidationError(
-        'Explicit Provider authoring requires one override for every declared endpoint',
+        'Explicit Provider authoring references an undeclared endpoint',
       );
     }
     return [{
@@ -264,7 +265,9 @@ async function resolvedContributionAuthoringPreview(input: Readonly<{
   }
   const contribution = source.definition;
   const credential = contribution.credential
-    ? { slotId: 'apiKey' as const, label: 'api_key' as const, required: contribution.credential.required }
+    ? { slotId: 'apiKey' as const, label: 'api_key' as const, required: contribution.credential.required,
+        ...(contribution.credential.authorityDescription ? { authorityDescription: contribution.credential.authorityDescription } : {}),
+        ...(readProviderAdditionalCredentialSlotsV1(contribution.credential).length ? { additionalCredentials: readProviderAdditionalCredentialSlotsV1(contribution.credential) } : {}) }
     : null;
   const machineId = resolution.record.scope === 'machine' ? input.request.machineId : null;
   const endpoints = resolution.record.endpoints.map((endpoint) => ({
@@ -376,7 +379,7 @@ async function prepareContributionAuthoringPreview(input: Readonly<{
   };
 }
 
-/** Runtime credential readiness is admission evidence, not Account configuration semantics. */
+/** Existing references are admitted by the catalog writer. */
 function validateCreatedConnectionSecret(
   input: ProviderConnectionCreateInput,
   connection: ProviderConnectionV1,
@@ -388,9 +391,8 @@ function validateCreatedConnectionSecret(
   if (input.enable && credential?.required === true && input.savedSecretId === null) {
     throw createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: input.machineId });
   }
-  if (input.savedSecretId !== null) requireSavedSecretReferenceReady({
-    rawAccountSettings: snapshot.rawAccountSettings, savedSecretId: input.savedSecretId,
-    savedSecretResources: snapshot.savedSecretResources, savedSecretCatalogState: snapshot.savedSecretCatalogState,
+  if (input.preparedSavedSecret && input.savedSecretId !== null) requireSavedSecretReferenceReady({
+    savedSecretId: input.savedSecretId, savedSecretMaterializer: snapshot.savedSecretMaterializer,
     connectionId: connection.id, machineId: input.machineId, preparedSavedSecret: input.preparedSavedSecret,
   });
 }
@@ -549,7 +551,6 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
           }
           return providerSettings;
         }
-        validateCreatedConnectionSecret(input, mutation.connection, snapshot);
         let next = mutation.settings;
         if (input.enable) {
           const candidateRaw = next;
@@ -577,7 +578,7 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
           });
         }
         return next;
-      }, { preparedSavedSecret: input.preparedSavedSecret });
+      }, { preparedSavedSecret: input.preparedSavedSecret, selectedSavedSecretId: input.savedSecretId });
       if (!persistedConnectionId) throw new TypeError('Provider connection mutation did not commit');
       if (created && input.enable && deps.refreshOnEnable) {
         await deps.refreshOnEnable(
@@ -601,18 +602,14 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
     } catch (error) {
       const providerError = parseProviderError(error);
       if (providerError) return { status: 'error', error: providerError };
-      if (error instanceof ProviderSettingsLimitError) {
-        return { status: 'error', error: createProviderErrorV1('provider_settings_limit_exceeded', {
-          connectionId: input.connectionId, machineId: input.machineId,
-        }) };
-      }
       throw error;
     }
   }
 
   async function setEndpointOverride(input: Readonly<{
     action: 'setEndpointOverride'; machineId: string; connectionId: string; expectedRevision: number;
-    scope: 'account' | 'machine'; endpointTemplateId: string; baseUrl: string | null;
+    scope: 'account' | 'machine'; endpointTemplateId: string; baseUrl?: string | null;
+    publicHeaders?: Readonly<Record<string, string>> | null;
   }>): Promise<ProviderConnectionServiceResult<ProviderConnectionView>> {
     if (!deps.featureGate.isEnabled('providers')) return { status: 'error', error: featureError(input.connectionId) };
     const machineError = assertMachine(input.machineId, input.connectionId);
@@ -635,20 +632,17 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
         conflict = true;
         return providerSettings;
       }
-      const endpointIds = new Set(current.source.kind === 'custom'
-        ? current.source.template.endpointTemplates.map((endpoint) => endpoint.id)
+      const templates = current.source.kind === 'custom'
+        ? current.source.template.endpointTemplates
         : getProviderContribution(snapshot.registry, current.source.contributionKey)
-            ?.definition.endpointTemplates.map((endpoint) => endpoint.id) ?? []);
-      if (!endpointIds.has(input.endpointTemplateId)) {
+            ?.definition.endpointTemplates ?? [];
+      const template = templates.find(endpoint => endpoint.id === input.endpointTemplateId);
+      if (!template) {
         throw new ProviderConnectionValidationError('Provider endpoint override references an undeclared endpoint');
       }
-      const upsert = (values: readonly Readonly<{ endpointTemplateId: string; baseUrl: string }>[] | undefined) => {
-        const next = (values ?? []).filter((entry) => entry.endpointTemplateId !== input.endpointTemplateId);
-        if (input.baseUrl !== null) next.push({ endpointTemplateId: input.endpointTemplateId, baseUrl: input.baseUrl });
-        return next.sort((a, b) => compareProviderCanonicalStringsV1(a.endpointTemplateId, b.endpointTemplateId));
-      };
       const endpointOverridesByMachineId = { ...(current.endpointOverridesByMachineId ?? {}) };
-      const next = upsert(endpointOverridesByMachineId[input.machineId]);
+      const next = patchProviderEndpointOverrideV1(endpointOverridesByMachineId[input.machineId], input);
+      if (JSON.stringify(next) === JSON.stringify(endpointOverridesByMachineId[input.machineId] ?? [])) return providerSettings;
       if (next.length === 0) delete endpointOverridesByMachineId[input.machineId];
       else endpointOverridesByMachineId[input.machineId] = next;
       const candidate = ProviderConnectionV1Schema.parse({
@@ -658,6 +652,7 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
         revision: current.revision + 1,
         updatedAt: deps.now(),
       });
+      resolveEffectiveProviderEndpointV1({ connection: candidate, template, machineId: input.machineId });
       return ProviderSettingsV1Schema.parse({
         ...settings,
         connections: settings.connections.map((entry) => entry.id === input.connectionId ? candidate : entry),

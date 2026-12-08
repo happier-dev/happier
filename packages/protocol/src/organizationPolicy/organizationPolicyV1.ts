@@ -1,0 +1,233 @@
+import { z } from 'zod';
+import { FEATURE_ID_ENUM } from '../features/featureIds.js';
+import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
+import { BuildDefaultProfileFields } from './buildDefaultProfile.js';
+import { createServerUrlComparableKey } from '../server/urls/serverUrlComparableKey.js';
+import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
+import { AgentIdV1Schema } from '../agents/agentIdV1.js';
+import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivilege.js';
+import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
+import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
+
+export const OrganizationPolicyV1Schema = z.object({
+  schemaVersion: z.literal(1),
+  organization: z.string().trim().min(1),
+  supportUrl: z.string().url().refine((value) => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+    } catch { return false; }
+  }).optional(),
+  features: z.object({ deny: z.array(z.enum(FEATURE_ID_ENUM)) }).strict().optional(),
+  accountService: BuildDefaultProfileFields.accountService.unwrap().extend({ locked: z.boolean() }).optional(),
+  home: BuildDefaultProfileFields.home.unwrap().omit({ webappUrl: true }).extend({ locked: z.boolean() }).optional(),
+  personalHome: BuildDefaultProfileFields.personalHome.unwrap().extend({ locked: z.boolean() }).optional(),
+  relays: z.object({
+    policy: z.enum(['automatic', 'disabled']),
+    urls: IrohEndpointDescriptorV1Schema.shape.relayUrls,
+  }).strict().refine((value) => value.policy !== 'disabled' || !value.urls?.length, { path: ['urls'] }).optional(),
+}).strict();
+
+export type OrganizationPolicyV1 = Readonly<z.infer<typeof OrganizationPolicyV1Schema>>;
+const OrganizationPolicySessionDefaultsSchema = z.object({ values: ManagedSessionDefaultsV1Schema, locked: z.boolean() }).strict();
+export const OrganizationPolicyV2Schema = OrganizationPolicyV1Schema.extend({
+  schemaVersion: z.literal(2),
+  sessionDefaults: OrganizationPolicySessionDefaultsSchema,
+});
+export type OrganizationPolicyV2 = Readonly<z.infer<typeof OrganizationPolicyV2Schema>>;
+export const OrganizationPolicyLimitsV3Schema = z.object({
+  allowedAgents: z.array(AgentIdV1Schema).optional(),
+  permissionCeiling: z.enum(SESSION_PERMISSION_MODES).optional(),
+}).strict();
+export type OrganizationPolicyLimitsV3 = Readonly<z.infer<typeof OrganizationPolicyLimitsV3Schema>>;
+
+export const OrganizationPolicyV3Schema = OrganizationPolicyV2Schema.extend({
+  schemaVersion: z.literal(3),
+  sessionDefaults: OrganizationPolicySessionDefaultsSchema.optional(),
+  limits: OrganizationPolicyLimitsV3Schema.optional(),
+}).superRefine(({ sessionDefaults, limits }, ctx) => {
+  const ceiling = limits?.permissionCeiling;
+  if (!sessionDefaults?.locked || ceiling === undefined) return;
+  const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
+  if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
+    ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
+  }
+});
+export type OrganizationPolicyV3 = Readonly<z.infer<typeof OrganizationPolicyV3Schema>>;
+const OrganizationPolicySchema = z.discriminatedUnion('schemaVersion', [OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema]);
+export type OrganizationPolicy = Readonly<z.infer<typeof OrganizationPolicySchema>>;
+export const OrganizationPolicySourceSchema = z.object({
+  kind: z.enum(['file', 'macos_managed']),
+  shadowedFile: z.boolean(),
+}).strict();
+export type OrganizationPolicySource = Readonly<z.infer<typeof OrganizationPolicySourceSchema>>;
+export type OrganizationPolicyReadError = Readonly<{ path: string; code: string }>;
+/** Disclosure uses schema paths only. Local operator diagnostics can keep native paths. */
+export function projectOrganizationPolicyDiagnostic({ path, code }: OrganizationPolicyReadError): Readonly<{ path: string; issueCode: string }> {
+  return { path: /[\\/]/u.test(path) ? '$' : path, issueCode: code };
+}
+export type OrganizationPolicyLoadResult =
+  | Readonly<{ status: 'absent' }>
+  | Readonly<{ status: 'loaded'; policy: OrganizationPolicy; source?: OrganizationPolicySource }>
+  | Readonly<{ status: 'invalid'; error: OrganizationPolicyReadError; source?: OrganizationPolicySource }>;
+export type OrganizationPolicySourceContent<Raw extends string | Uint8Array | readonly number[] = string | Uint8Array | readonly number[]> =
+  | Readonly<{ status: 'absent' }>
+  | Readonly<{ status: 'present'; raw: Raw; path?: string }>
+  | Readonly<{ status: 'unreadable'; path: string }>
+  | Readonly<{ status: 'path_unavailable' }>
+  | Readonly<{ status: 'invalid'; error: OrganizationPolicyReadError }>;
+export const ORGANIZATION_POLICY_FIELDS = ['accountService', 'home', 'personalHome'] as const;
+export const ORGANIZATION_POLICY_LOCKED_FIELDS = [...ORGANIZATION_POLICY_FIELDS, 'sessionDefaults'] as const;
+export type OrganizationPolicyField = typeof ORGANIZATION_POLICY_FIELDS[number];
+export type OrganizationPolicyLockedField = typeof ORGANIZATION_POLICY_LOCKED_FIELDS[number];
+export type OrganizationPolicyLock = Readonly<{ organization: string; supportUrl?: string }>;
+
+export const MACOS_ORGANIZATION_POLICY_DOMAIN = 'dev.happier.app';
+export const MACOS_ORGANIZATION_POLICY_KEY = 'OrganizationPolicy';
+
+export function decodeOrganizationPolicySource(content: OrganizationPolicySourceContent): OrganizationPolicyLoadResult {
+  if (content.status === 'unreadable') return { status: 'invalid', error: { path: content.path, code: 'file_unreadable' } };
+  if (content.status === 'path_unavailable') return { status: 'invalid', error: { path: '$', code: 'path_unavailable' } };
+  if (content.status !== 'present') return content;
+  if (typeof content.raw === 'string') return parseOrganizationPolicyV1(content.raw);
+  let raw: string;
+  try {
+    const bytes = content.raw instanceof Uint8Array ? content.raw : Uint8Array.from(content.raw);
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  }
+  catch { return { status: 'invalid', error: { path: content.path ?? '$', code: 'invalid_utf8' } }; }
+  return parseOrganizationPolicyV1(raw);
+}
+
+/** Native adapters supply observations. This policy owner selects and decodes the effective source. */
+export function resolveInstalledOrganizationPolicy(params: Readonly<{
+  file: OrganizationPolicySourceContent;
+  macosManaged?: OrganizationPolicySourceContent;
+}>): OrganizationPolicyLoadResult {
+  if (params.macosManaged && params.macosManaged.status !== 'absent') {
+    const result = decodeOrganizationPolicySource(params.macosManaged);
+    if (result.status === 'absent') return result;
+    return { ...result, source: { kind: 'macos_managed', shadowedFile: params.file.status !== 'absent' } };
+  }
+  const result = decodeOrganizationPolicySource(params.file);
+  return result.status === 'absent' || params.file.status === 'path_unavailable'
+    ? result : { ...result, source: { kind: 'file', shadowedFile: false } };
+}
+
+/** Diagnostics contain schema locations and codes, never input values or Zod messages. */
+export function parseOrganizationPolicyV1(raw: string): OrganizationPolicyLoadResult {
+  let value: unknown;
+  try { value = JSON.parse(raw); }
+  catch { return { status: 'invalid', error: { path: '$', code: 'invalid_json' } }; }
+  const parsed = OrganizationPolicySchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    // Session defaults include arbitrary record keys supplied by the draft.
+    const path = issue.path[0] === 'sessionDefaults' && issue.path[1] === 'values'
+      ? issue.path.slice(0, 3) : issue.path;
+    return { status: 'invalid', error: { path: path.join('.') || '$', code: issue.code } };
+  }
+  return { status: 'loaded', policy: parsed.data };
+}
+
+export function getOrganizationPolicyLock(result: OrganizationPolicyLoadResult, field: OrganizationPolicyField): OrganizationPolicyLock | null {
+  if (result.status !== 'loaded' || result.policy[field]?.locked !== true) return null;
+  return { organization: result.policy.organization, ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}) };
+}
+
+export function getOrganizationPolicySessionDefaults(result: OrganizationPolicyLoadResult):
+  (OrganizationPolicyV2['sessionDefaults'] & OrganizationPolicyLock) | null {
+  if (result.status !== 'loaded' || result.policy.schemaVersion === 1 || !result.policy.sessionDefaults) return null;
+  return {
+    ...result.policy.sessionDefaults,
+    organization: result.policy.organization,
+    ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}),
+  };
+}
+
+export function getOrganizationPolicyLimits(result: OrganizationPolicyLoadResult): OrganizationPolicyLimitsV3 | undefined {
+  return result.status === 'loaded' && result.policy.schemaVersion === 3 ? result.policy.limits : undefined;
+}
+
+export function getOrganizationPolicyLockedFields(result: OrganizationPolicyLoadResult): OrganizationPolicyLockedField[] {
+  if (result.status !== 'loaded') return [];
+  return ORGANIZATION_POLICY_LOCKED_FIELDS.filter(field => field === 'sessionDefaults'
+    ? getOrganizationPolicySessionDefaults(result)?.locked === true
+    : result.policy[field]?.locked === true);
+}
+
+export function getOrganizationPolicyDisplaySupportUrl(result: OrganizationPolicyLoadResult): string | undefined {
+  if (result.status !== 'loaded' || !result.policy.supportUrl) return undefined;
+  const url = new URL(result.policy.supportUrl);
+  url.search = '';
+  url.hash = '';
+  return url.href;
+}
+
+export type OrganizationPolicyLaunchDecision =
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; code: 'permission_exceeds_ceiling' | 'policy_denied_field'; path: string; issueCode?: string }>;
+
+/** The daemon supplies its resolved identity matcher from the Agent routing catalog. */
+export function evaluateOrganizationPolicyLaunchCeiling(
+  policyResult: OrganizationPolicyLoadResult,
+  agentIdentity: Readonly<{ matchesRoutingId: (configuredId: string) => boolean }> | null,
+  resolvedPermission: AgentPermissionIntentV1 | null,
+): OrganizationPolicyLaunchDecision {
+  const limits = getOrganizationPolicyLimits(policyResult);
+  if (limits?.allowedAgents && (!agentIdentity || !limits.allowedAgents.some(agentIdentity.matchesRoutingId))) {
+    return { ok: false, code: 'policy_denied_field', path: 'limits.allowedAgents' };
+  }
+  return evaluateOrganizationPolicyPermissionCeiling(policyResult, resolvedPermission);
+}
+
+/** Launch and the Session host use the same Machine policy decision. */
+export function evaluateOrganizationPolicyPermissionCeiling(
+  policyResult: OrganizationPolicyLoadResult,
+  resolvedPermission: unknown,
+): OrganizationPolicyLaunchDecision {
+  if (policyResult.status === 'invalid') {
+    return { ok: false, code: 'policy_denied_field', ...projectOrganizationPolicyDiagnostic(policyResult.error) };
+  }
+  const ceiling = getOrganizationPolicyLimits(policyResult)?.permissionCeiling;
+  if (ceiling !== undefined) {
+    const comparison = assertNonEscalatingPermissionMode({ requestedMode: resolvedPermission, callerMode: ceiling });
+    if (!comparison.ok) {
+      return {
+        ok: false,
+        code: comparison.reason === 'permission_escalation_denied' ? 'permission_exceeds_ceiling' : 'policy_denied_field',
+        path: 'limits.permissionCeiling',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export class OrganizationPolicyActionError extends Error {
+  readonly name = 'OrganizationPolicyActionError';
+  constructor(
+    readonly code: 'organization_policy_invalid' | 'organization_policy_locked' | 'organization_policy_off',
+    readonly path: string,
+    readonly issueCode?: string,
+  ) {
+    super(`${code} at ${path}${issueCode ? `: ${issueCode}` : ''}`);
+  }
+}
+
+/** Selection writes fail closed; reads continue so existing work remains recoverable. */
+export function assertOrganizationPolicyActionAllowed(result: OrganizationPolicyLoadResult, field: OrganizationPolicyField): void {
+  if (result.status === 'invalid') throw new OrganizationPolicyActionError('organization_policy_invalid', result.error.path, result.error.code);
+  if (getOrganizationPolicyLock(result, field)) throw new OrganizationPolicyActionError('organization_policy_locked', field);
+}
+
+/** Admission may keep using a locked endpoint; it cannot redirect its authority. */
+export function assertOrganizationPolicyEndpointAllowed(result: OrganizationPolicyLoadResult, field: 'accountService' | 'home', endpoint: string): void {
+  if (result.status === 'invalid') throw new OrganizationPolicyActionError('organization_policy_invalid', result.error.path, result.error.code);
+  if (result.status !== 'loaded' || !result.policy[field]?.locked) return;
+  try {
+    if (createServerUrlComparableKey(endpoint) === createServerUrlComparableKey(result.policy[field].url)) return;
+  } catch {
+    // A malformed candidate cannot satisfy a locked endpoint.
+  }
+  throw new OrganizationPolicyActionError('organization_policy_locked', field);
+}

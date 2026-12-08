@@ -14,10 +14,25 @@ import {
   WorkflowRunOriginV1Schema,
   WorkflowActionFailureV1Schema,
   parseWorkflowRunStartActionResultReferenceV1,
+  projectWorkflowRunMembershipV1,
   validateWorkflowDefinition,
 } from './index.js';
 
 describe('workflow Action contracts', () => {
+  it('uses the same checkout-relative YAML reference for discovery, validation, authoring, and start', () => {
+    const workflow = 'repo:.happier/workflows/check.yml';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    expect(WorkflowActionInputSchemasV1['workflow.definition.list'].safeParse({ includeRepo: true }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.definition.get'].safeParse({ workflow }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.validate'].safeParse({ workflow }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.definition.update'].safeParse({ workflow, expectedHash: 'a'.repeat(64),
+      definition: { blocks: ['Check'] } }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.run.start'].safeParse({ runId, source: { kind: 'repo', workflow } }).success).toBe(true);
+    for (const invalid of ['repo:.happier/workflows/../check.yaml', 'repo:.happier/workflows/nested/check.yaml',
+      'repo:.happier\\workflows\\check.yaml', 'repo:/tmp/check.yaml', 'repo:.happier/workflows/check.json']) {
+      expect(WorkflowActionInputSchemasV1['workflow.definition.get'].safeParse({ workflow: invalid }).success).toBe(false);
+    }
+  });
   it('projects the recursive authored ingress while retaining the shallow transport and path-addressed validator', () => {
     const schema = WorkflowActionInputSchemasV1['workflow.validate'];
     const validate = new Ajv({ strict: false, validateFormats: false }).compile(z.toJSONSchema(schema, {
@@ -53,12 +68,12 @@ describe('workflow Action contracts', () => {
     expect(schema.safeParse({ runs: [] }).success).toBe(false);
     expect(schema.safeParse({ runs: [], metadataByRunId: {} }).success).toBe(true);
   });
-  it('restricts content-free membership to public attention queries and identifies its result', () => {
+  it('admits content-free activity membership while rejecting private selection and identifies its result', () => {
     const input = WorkflowActionInputSchemasV1['workflow.run.list'];
     const request = { attention: 'required', projection: 'membership' };
     expect(input.parse(request)).toEqual(request);
+    expect(input.parse({ projection: 'membership' })).toEqual({ projection: 'membership' });
     for (const invalid of [
-      { projection: 'membership' },
       { ...request, originDiscussionId: 'discussion-1' },
       { ...request, targetSessionId: 'session-1' },
       { ...request, underSessionId: 'session-1' },
@@ -107,20 +122,35 @@ describe('workflow Action contracts', () => {
     expect(schema?.safeParse({ sourceArtifactIds: ['definition-1', 'definition-1'], recent: 3 }).success).toBe(false);
     expect(schema?.safeParse({ sourceArtifactIds: ['definition-1'], recent: 0 }).success).toBe(false);
   });
-  it('selects latest Automation statuses exclusively without changing saved-source summaries', () => {
+  it('selects latest Automation statuses individually or combined without loosening malformed mixes', () => {
     const input = WorkflowActionInputSchemasV1['workflow.run.summaries'];
+    const output = WorkflowActionOutputSchemasV1['workflow.run.summaries'];
     expect(input.parse({ automationIds: ['habit-a', 'habit-b'] })).toEqual({ automationIds: ['habit-a', 'habit-b'] });
+    const combinedInput = { sourceArtifactIds: ['definition-a'], recent: 1, automationIds: ['habit-a'] };
+    expect(input.parse(combinedInput)).toEqual(combinedInput);
     for (const invalid of [
       { automationIds: ['habit-a', 'habit-a'] },
       { automationIds: ['habit-a'], recent: 1 },
-      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a'], recent: 1 },
+      { sourceArtifactIds: ['definition-a'] },
+      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a'] },
+      { automationIds: ['habit-a', 'habit-a'], sourceArtifactIds: ['definition-a'], recent: 1 },
+      { automationIds: ['habit-a'], sourceArtifactIds: ['definition-a', 'definition-a'], recent: 1 },
     ]) expect(input.safeParse(invalid).success).toBe(false);
     const result = { automationSummaries: [{ automationId: 'habit-a', lastRun: {
       id: 'run-a', state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
+      failureUnseen: false, invocationAttentionRequired: false,
       createdAt: '2026-10-21T00:00:00.000Z',
+      startedAt: '2026-10-21T00:01:00.000Z',
     } }, { automationId: 'habit-b', lastRun: null }], remainingAutomationIds: [] };
-    expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].parse(result)).toEqual(result);
-    expect(WorkflowActionOutputSchemasV1['workflow.run.summaries'].safeParse({ ...result, remainingSourceArtifactIds: [] }).success).toBe(false);
+    expect(output.parse(result)).toEqual(result);
+    expect(output.safeParse({ ...result, remainingSourceArtifactIds: [] }).success).toBe(false);
+    const combinedResult = {
+      summaries: [{ sourceArtifactId: 'definition-a', lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null }],
+      remainingSourceArtifactIds: [],
+      ...result,
+    };
+    expect(output.parse(combinedResult)).toEqual(combinedResult);
+    expect(output.safeParse({ summaries: combinedResult.summaries, remainingSourceArtifactIds: [], automationSummaries: combinedResult.automationSummaries }).success).toBe(false);
   });
   it('preserves canonical opaque Automation identity at the summary request and result boundary', () => {
     const automationIds = ['a'.repeat(256), 'e\u0301'];
@@ -174,44 +204,6 @@ describe('workflow Action contracts', () => {
       details: { runId: 'run-1' },
     }).success).toBe(false);
   });
-  it('owns the Run/validation and definition Actions including typed partial edits', () => {
-    expect(WORKFLOW_ACTION_IDS_V1).toEqual([
-      'workflow.validate',
-      'workflow.run.start',
-      'workflow.run.list',
-      'workflow.run.summaries',
-      'workflow.run.get',
-      'workflow.run.wait',
-      'workflow.run.pause',
-      'workflow.run.resume',
-      'workflow.run.cancel',
-      'workflow.run.invocations.list',
-      'workflow.run.invocations.get',
-      'workflow.run.invocations.retry',
-      'workflow.run.delete',
-      'workflow.run.invocations.publish_draft',
-      'workflow.run.invocations.complete_review',
-      'workflow.definition.list',
-      'workflow.definition.get',
-      'workflow.definition.create',
-      'workflow.definition.update',
-      'workflow.definition.edit',
-      'workflow.definition.delete',
-      'workflow.definition.import',
-      'workflow.definition.export',
-      'workflow.definition.capture',
-      'workflow.trigger.list',
-      'workflow.trigger.add',
-      'workflow.trigger.update',
-      'workflow.trigger.remove',
-      'workflow.trigger.run_now',
-      'session.trigger.list',
-      'session.trigger.add',
-      'session.trigger.update',
-      'session.trigger.remove',
-    ]);
-  });
-
   it('initializes the canonical workflow definition schema through the workflow public barrel', () => {
     expect(WORKFLOW_ACTION_IDS_V1).toContain('workflow.validate');
     expect(WorkflowActionInputSchemasV1['workflow.validate'].safeParse({}).success).toBe(false);
@@ -343,6 +335,7 @@ describe('workflow Action contracts', () => {
 
   it('projects accepted execution context without the admitted authorization', () => {
     const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       id: 'run-1', origin: { kind: 'direct' }, state: 'succeeded', revision: 1,
       machineId: 'machine-1', workflowCustodyState: 'settled', originDeliveryAckRevision: null,
       availability: {
@@ -394,10 +387,15 @@ describe('workflow Action contracts', () => {
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       },
     }).success).toBe(false);
+    expect(projectWorkflowRunMembershipV1({
+      ...run,
+      usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 },
+    })).not.toHaveProperty('usageSummary');
   });
 
   it('keeps public Run summaries title-free while carrying private display metadata beside list rows', () => {
     const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       id: 'run-1', origin: { kind: 'direct' }, state: 'running', revision: 1,
       machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: true, resumeBoundary: false,
@@ -509,6 +507,7 @@ describe('workflow Action contracts', () => {
 
     const response = {
       run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+        attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
         id: start.runId,
         origin: { kind: 'direct', originSessionId: 'sess-7' },
         state: 'running', revision: 3, machineId: 'machine-1',

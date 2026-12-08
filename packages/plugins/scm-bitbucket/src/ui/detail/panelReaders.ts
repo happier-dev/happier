@@ -1,3 +1,5 @@
+import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectTriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useExecutePluginAction, useTabPanelActivity } from '@happier-dev/plugin-ui';
 import { useTriageDetailRequest } from '@happier-dev/triage-sources/ui';
@@ -54,16 +56,11 @@ const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
   code: 'bitbucket-detail-result-unreadable',
 });
 
-function dispatchFailure(status: string, code: string): TriageSourceFailureV1 {
-  return Object.freeze({
-    class: status === 'error' ? 'transient' : 'unknown',
-    code: status === 'idle' || status === 'pending'
-      ? 'bitbucket-detail-read-not-dispatched'
-      : code,
-  });
+function dispatchFailure(execution: ExecuteResult, fallbackCode: string, sourceFailure?: TriageSourceFailureV1): TriageSourceFailureV1 {
+  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'bitbucket-detail-read-not-dispatched', sourceFailure);
 }
 
-type ExecuteResult = Readonly<{ status: string; result?: unknown; code?: string }>;
+type ExecuteResult = PluginActionExecution;
 
 /** Provider routing changes independently of the canonical request authority. */
 function useBitbucketLocator(input: TriageDetailSurfaceInputV1) {
@@ -254,13 +251,13 @@ export function useBitbucketActivity(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'bitbucket-detail-read-failed'),
+        failure: dispatchFailure(execution, 'bitbucket-detail-read-failed'),
       };
     }
     const parsed = BitbucketActivityResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, lastKnownLocator, instance, localRef]);
@@ -317,13 +314,13 @@ export function useBitbucketBuilds(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'bitbucket-detail-read-failed'),
+        failure: dispatchFailure(execution, 'bitbucket-detail-read-failed'),
       };
     }
     const parsed = BitbucketBuildsResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
     }
     const page = parsed.data;
     if (continuation === null) {
@@ -371,13 +368,13 @@ export function useBitbucketComments(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'bitbucket-detail-read-failed'),
+        failure: dispatchFailure(execution, 'bitbucket-detail-read-failed'),
       };
     }
     const parsed = BitbucketCommentsResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, lastKnownLocator, instance, localRef]);
@@ -437,8 +434,8 @@ export function useBitbucketOverview(
         setResult(parsed.data);
       } else {
         setFailure(parsed?.success === true && parsed.data.kind === 'unavailable'
-          ? parsed.data.failure
-          : dispatchFailure(execution.status, execution.code ?? 'bitbucket-overview-read-failed'));
+          ? dispatchFailure(execution, 'bitbucket-overview-read-failed', parsed.data.failure)
+          : dispatchFailure(execution, 'bitbucket-overview-read-failed'));
       }
       setPending(false);
     });
@@ -486,14 +483,14 @@ export function useBitbucketDiff(
     }, { signal }) as ExecuteResult;
     if (execution.status !== 'success') {
       return { kind: 'failed' as const, failure: dispatchFailure(
-        execution.status,
-        execution.code ?? 'bitbucket-diff-read-failed',
+        execution,
+        'bitbucket-diff-read-failed',
       ) };
     }
     const parsed = BitbucketDiffResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
     }
     if (!signal.aborted && continuation === null) setRaw(parsed.data.raw ?? null);
     return { kind: 'page' as const, page: toPage({

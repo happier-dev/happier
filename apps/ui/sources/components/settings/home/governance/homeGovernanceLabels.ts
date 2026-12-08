@@ -1,8 +1,13 @@
+import { AccountErasureDeploymentBlockerV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '@happier-dev/protocol/home/governance';
+import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE } from '@happier-dev/protocol/auth/accountErasureReview';
 import type {
     AccountStatusV1,
     HomeAdmissionModeV1,
     HomeAuthenticationPolicyV1,
+    HomeGovernancePolicyFieldV1,
+    HomeIdentityNetworkPolicyV1,
     HomeRoleV1,
+    HomeSettingsInvalidReasonV1,
     TeamCreationPolicyV1,
 } from '@happier-dev/protocol/home/governance';
 
@@ -14,6 +19,31 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readHomeSettingsInvalidFailure } from '@/sync/ops/home/homeGovernanceOperations';
+
+export const HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS = {
+    public_only: 'homeGovernance.signInProviders.privateEndpointsPublicOnlyShort',
+    private_allowlist: 'homeGovernance.signInProviders.privateEndpointsAllowlistShort',
+} as const satisfies Record<HomeIdentityNetworkPolicyV1['mode'], string>;
+
+export function homeGovernancePolicyFieldLabel(field: HomeGovernancePolicyFieldV1): string {
+    switch (field) {
+        case 'teamCreationPolicy':
+            return t('homeGovernance.teamCreation');
+        case 'teamsVisibleToMembers':
+            return t('homeGovernance.teamsVisibleToMembers');
+        case 'authenticationPolicy':
+            return t('homeGovernance.signInTitle');
+        case 'teamProviderPolicy':
+            return t('homeGovernance.activity.fieldTeamProviders');
+        case 'identityNetworkPolicy':
+            return t('homeGovernance.privateEndpoints');
+        case 'sessionDefaults':
+            return t('settingsAgents.detailPage.sessionDefaultsTitle');
+    }
+}
 
 /**
  * The one place a Home-governance enum becomes words.
@@ -132,9 +162,21 @@ export function homeActionUnavailableReasonLabel(reason: HomeAccountActionUnavai
  */
 export function homeGovernanceFailureNotice(
     failure: HomeDomainFailure,
-    context?: Readonly<{ effect: 'read' | 'write' }>,
+    context?: Readonly<{ effect: 'read' | 'write'; accountAction?: 'signOutEverywhere' | 'disable' | 'enable' }>,
 ): Readonly<{ title: string; body: string }> {
     const effect = context?.effect ?? 'write';
+    if (failure.code === 'home_iroh_needs_public_address') {
+        return Object.freeze({
+            title: t('homeGovernance.reach.irohNeedsAddressTitle'),
+            body: t('homeGovernance.reach.irohNeedsAddressBody'),
+        });
+    }
+    if (failure.code === 'username-changed') {
+        return Object.freeze({
+            title: t('homeGovernance.person.publicProfileReclaimChangedTitle'),
+            body: t('homeGovernance.person.publicProfileReclaimChangedBody'),
+        });
+    }
     if (effect === 'write' && failure.code === null && failure.kind === 'outcome_unknown') {
         return Object.freeze({
             title: t('homeGovernance.errorOutcomeUnknownTitle'),
@@ -143,31 +185,62 @@ export function homeGovernanceFailureNotice(
     }
     return Object.freeze({
         title: effect === 'read' ? t('homeGovernance.unavailableTitle') : t('homeGovernance.changeFailedTitle'),
-        body: homeGovernanceFailureBody(failure, effect),
+        body: homeGovernanceFailureBody(failure, effect, context?.accountAction),
     });
 }
 
-/**
- * What a refused self-deletion is called.
- *
- * The Home answers the last active Home owner, or the last owner of a staffed
- * Team, with the same typed ownership-transfer verdicts it gives an
- * administrator, so they are shown with the same words: the deletion was
- * answered, repeating it cannot succeed, and the actionable step is to make
- * someone else an owner first. A known encryption-cleanup refusal instead
- * explains that the same deletion can be retried. An answer without one of
- * these typed verdicts — including a request that never left or whose answer
- * was lost — keeps the "not
- * confirmed" notice, because that is the one case in which the deletion may
- * still have happened.
- */
-export function accountErasureFailureNotice(error: unknown): Readonly<{ title: string; body: string }> {
-    if (error instanceof HappyError && error.code === 'account_erasure_transition_cleanup_pending') {
-        return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code });
+export function homePagedReadFailureLabel(failure: HomeDomainFailure, fallback: string): string {
+    switch (failure.code) {
+        case 'invalid_home_cursor': return t('homeGovernance.peopleCursorExpired');
+        case null: return fallback;
+        default: return homeGovernanceFailureNotice(failure, { effect: 'read' }).body;
+    }
+}
+
+export function accountErasureDeploymentRecovery(error: unknown) {
+    if (!(error instanceof HappyError) || error.code !== 'account_erasure_deployment_cleanup_required') return null;
+    const blocker = readErasureDeploymentBlocker(error.details);
+    return blocker ? projectAccountErasureDeploymentActionDetailsV1(blocker) : null;
+}
+
+function readErasureDeploymentBlocker(details: unknown) {
+    const parsed = AccountErasureDeploymentBlockerV1Schema.safeParse(
+        details && typeof details === 'object' && 'blocker' in details ? details.blocker : undefined,
+    );
+    return parsed.success ? parsed.data : null;
+}
+
+type ErasureDeploymentNames = Readonly<{ name?: string; targetName?: string; platform?: string }>;
+
+/** Self-erasure uses the Home's typed verdict and labels read in that same Account scope. */
+export function accountErasureFailureNotice(error: unknown, deployment?: ErasureDeploymentNames): Readonly<{ title: string; body: string }> {
+    if (error instanceof HappyError && error.code === ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE) {
+        return { title: t('homeGovernance.erasureReviewUnavailableTitle'), body: t('homeGovernance.erasureReviewUnavailable') };
+    }
+    if (error instanceof HappyError && error.code === 'account_erasure_deployment_cleanup_required') {
+        const blocker = readErasureDeploymentBlocker(error.details);
+        return {
+            title: t('homeGovernance.changeFailedTitle'),
+            body: blocker ? erasureDeploymentBlockerBody(blocker, { self: true, deployment })
+                : t('homeGovernance.erasureDeploymentBlockerUnavailable'),
+        };
+    }
+    if (error instanceof HappyError && (error.code === 'account_erasure_transition_cleanup_pending'
+        || error.code === 'account_erasure_upload_pending')) {
+        return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
     }
     if (error instanceof HappyError
         && (error.code === 'home_owner_transfer_required' || error.code === 'team_owner_transfer_required')) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: false, code: error.code });
+    }
+    if (error instanceof HappyError && error.code
+        && error.code !== 'account_delete_failed' && error.code !== 'account_delete_invalid_response'
+        && error.code !== 'action_failed'
+        && !isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        return Object.freeze({
+            title: t('homeGovernance.changeFailedTitle'),
+            body: resolveActionExecutionErrorMessage(error, t('homeGovernance.errorGeneric')),
+        });
     }
     return Object.freeze({
         title: t('settingsAccount.deleteAccountFailedTitle'),
@@ -175,10 +248,52 @@ export function accountErasureFailureNotice(error: unknown): Readonly<{ title: s
     });
 }
 
-function homeGovernanceFailureBody(failure: HomeDomainFailure, effect: 'read' | 'write'): string {
+function erasureDeploymentBlockerBody(blocker: NonNullable<ReturnType<typeof readErasureDeploymentBlocker>>,
+    context?: Readonly<{ self: true; deployment?: ErasureDeploymentNames }>): string {
+    const { reason } = blocker;
+    const self = context?.self && (reason === 'source_sharing' || reason === 'environment_dependencies' || reason === 'graph_dependencies');
+    const message = self ? t(`homeGovernance.selfErasureDeploymentBlocker.${reason}`)
+        : t(`homeGovernance.erasureDeploymentBlocker.${reason}`);
+    const { name, targetName, platform } = context?.deployment ?? {};
+    const target = targetName && platform ? t('homeGovernance.erasureDeploymentTarget', { name: targetName, platform }) : targetName;
+    if (name || target) return [name, target, message].filter(Boolean).join('\n\n');
+    const reference = blocker.targetLinkId
+        ? [platform ?? blocker.targetKind, blocker.targetLinkId].filter(Boolean).join(' ')
+        : blocker.deploymentId ?? blocker.environmentId ?? blocker.projectSourceId ?? blocker.artifactId;
+    return reference ? `${message} (${reference})` : message;
+}
+
+type HomeSettingsFieldReason = Extract<HomeSettingsInvalidReasonV1, 'invalid_type' | 'out_of_bounds' | 'required'>;
+
+/** Only value refusals can be corrected in the field that was submitted. */
+export function homeSettingsFieldFailure(failure: HomeDomainFailure): Readonly<{ key: string; reason: HomeSettingsFieldReason }> | null {
+    const invalid = readHomeSettingsInvalidFailure(failure);
+    if (!invalid) return null;
+    const { key, reason } = invalid;
+    switch (reason) {
+        case 'invalid_type':
+        case 'out_of_bounds':
+        case 'required':
+            return { key, reason };
+        default:
+            return null;
+    }
+}
+
+function homeGovernanceFailureBody(
+    failure: HomeDomainFailure,
+    effect: 'read' | 'write',
+    accountAction?: 'signOutEverywhere' | 'disable' | 'enable',
+): string {
     switch (failure.code) {
+        case 'invalid_home_input':
+            return t('homeGovernance.invalidRead');
+        case 'home_iroh_not_available':
+            return t('homeGovernance.reach.irohChangeUnavailable');
+        case 'home_settings_revision_conflict':
+            return t('homeGovernance.reach.conflict');
         case 'home_governance_forbidden':
-            return t('homeGovernance.errorForbidden');
+            return effect === 'read' ? t('homeGovernance.forbiddenBody') : t('homeGovernance.errorForbidden');
         case 'home_owner_transfer_required':
             return t('homeGovernance.errorOwnerTransferRequired');
         case 'team_owner_transfer_required':
@@ -186,24 +301,78 @@ function homeGovernanceFailureBody(failure: HomeDomainFailure, effect: 'read' | 
         case 'home_account_not_found':
             return t('homeGovernance.errorAccountNotFound');
         case 'home_account_inactive':
+            if (accountAction === 'signOutEverywhere') return t('homeGovernance.errorAccountSignOutInactive');
+            if (accountAction === 'disable' || accountAction === 'enable') return t('homeGovernance.errorAccountRetired');
             return t('homeGovernance.errorAccountInactive');
         case 'home_policy_revision_conflict':
             return t('homeGovernance.revisionConflictBody');
+        case 'home_policy_invalid':
+            return t('homeGovernance.invalidPolicy');
+        case 'home_settings_invalid': {
+            switch (readHomeSettingsInvalidFailure(failure)?.reason) {
+                case 'unknown_key': return t('homeSettings.refused.unknownKey');
+                case 'not_home_editable': return t('homeSettings.refused.notEditable');
+                case 'secret_in_values': return t('homeSettings.refused.secretInValues');
+                case 'not_secret': return t('homeSettings.refused.notSecret');
+                default: return t('homeSettings.row.invalid');
+            }
+        }
         case 'account_erasure_transition_cleanup_pending':
             return t('homeGovernance.errorErasureTransitionCleanupPending');
+        case 'account_erasure_upload_pending':
+            return t('homeGovernance.errorErasureUploadPending');
+        case 'account_erasure_deployment_cleanup_required': {
+            const blocker = readErasureDeploymentBlocker(failure.details);
+            return blocker ? erasureDeploymentBlockerBody(blocker) : t('homeGovernance.errorErasureDeploymentCleanupRequired');
+        }
         case 'home_policy_widening_unconfirmed':
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'home_plans_unavailable':
+            return t('homeGovernance.billing.sheets.refused.plansUnavailable');
+        case 'home_billing_provider_managed':
+            return t('homeGovernance.billing.sheets.refused.providerManaged');
+        case 'home_billing_provider_unavailable':
+            return t('homeGovernance.billing.sheets.refused.providerUnavailable');
+        case 'home_billing_provider_rejected':
+            return t('homeGovernance.billing.sheets.refused.providerRejected');
+        case 'home_billing_invalid_plan':
+            return t('homeGovernance.billing.sheets.refused.invalidPlan');
+        case 'home_billing_invalid_meter':
+            return t('homeGovernance.billing.sheets.refused.invalidMeter');
+        case 'home_billing_credit_conflict':
+            return t('homeGovernance.billing.sheets.refused.creditConflict');
+        case 'home_billing_quota_unavailable':
+            return t('homeGovernance.billing.sheets.refused.quotaUnavailable');
+        case 'home_billing_operation_unsupported':
+            return t('homeGovernance.billing.sheets.refused.operationUnsupported');
+        case 'home_billing_batch_conflict':
+            return t('homeGovernance.billing.sheets.refused.batchConflict');
+        // A Home's plan limits (Home → Plans). No refusal names the limit it is about, so each says what to do next.
+        case 'invalid_plan_change':
+        case 'invalid_plan_field':
+        case 'invalid_plan_limit':
+            return t('homeGovernance.plansEditor.refused.invalidValues');
+        case 'invalid_effective_at':
+            return t('homeGovernance.plansEditor.refused.invalidDate');
+        case 'plans_overrides_deployment_locked':
+            return t('homeGovernance.plansEditor.locked.body');
+        case 'plans_config_invalid':
+            return t('homeGovernance.plansEditor.configInvalid.title');
         default:
             break;
+    }
+    if (failure.code) {
+        const message = resolveActionExecutionErrorMessage({ code: failure.code, details: failure.details }, '');
+        if (message) return message;
     }
     switch (failure.kind) {
         case 'unreachable':
             return t('homeGovernance.reasonHomeUnreachable');
         case 'unauthorized':
         case 'forbidden':
-            return t('homeGovernance.errorForbidden');
+            return effect === 'read' ? t('homeGovernance.forbiddenBody') : t('homeGovernance.errorForbidden');
         case 'unsupported':
             return t('homeGovernance.unsupportedBody');
         case 'conflict':

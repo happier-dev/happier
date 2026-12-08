@@ -1,8 +1,12 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
+import { resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
+import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 
 import { OPENCODE_SERVER_PASSWORD_ENV_KEY } from './endpoint.js';
 import { buildOpenCodePermissionEnv } from '../../permissions/policy.js';
 import {
+  OPENCODE_CONFIG_CONTENT_ENV_KEY,
   OPENCODE_PROVIDER_OWNED_ENV_KEYS,
 } from '../../providerBinding/adapter.js';
 import {
@@ -51,14 +55,14 @@ export function buildOpenCodeConfigLaunchEnvironment(
   env: Readonly<Record<string, string>> | undefined,
   configParts: readonly OpenCodeConfigPart[] = [],
 ): Readonly<Record<string, string>> {
-  const { OPENCODE_CONFIG_CONTENT: baseContent, ...values } = env ?? {};
+  const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: baseContent, ...values } = env ?? {};
   const parts = [
     ...(baseContent === undefined ? [] : [readOpenCodeConfigPart(baseContent)]),
     ...configParts,
   ];
   return Object.freeze({
     ...values,
-    ...(parts.length === 0 ? {} : { OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent(parts) }),
+    ...(parts.length === 0 ? {} : { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: mergeOpenCodeConfigContent(parts) }),
   });
 }
 
@@ -67,17 +71,21 @@ export function buildOpenCodeManagedLaunchEnvironment(
   permissionMode: string | null | undefined,
   configParts: readonly OpenCodeConfigPart[] = [],
   additionalEnv?: Readonly<Record<string, string>>,
+  workspaceWrites?: 'allow' | 'deny',
 ): Readonly<Record<string, string>> {
-  const { OPENCODE_CONFIG_CONTENT: additionalContent, ...additionalValues } = additionalEnv ?? {};
+  const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: additionalContent, ...additionalValues } = additionalEnv ?? {};
+  const permissionEnv = buildOpenCodePermissionEnv(permissionMode, workspaceWrites);
   return buildOpenCodeConfigLaunchEnvironment({
     ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => (
       typeof env?.[key] === 'string' ? [[key, env[key]]] : []
     ))),
-    ...buildOpenCodePermissionEnv(permissionMode),
+    ...permissionEnv,
     ...additionalValues,
+    ...(workspaceWrites === 'deny' ? permissionEnv : {}),
   }, [
     ...configParts,
     ...(additionalContent === undefined ? [] : [readOpenCodeConfigPart(additionalContent)]),
+    ...(workspaceWrites === 'deny' ? [{ permission: resolveOpenCodeStylePermissions(permissionMode, workspaceWrites) }] : []),
   ]);
 }
 
@@ -99,10 +107,23 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
   systemToolId: OpenCodeSystemToolId;
   env?: Readonly<Record<string, string>>;
   permissionMode?: string | null;
+  workspaceWrites?: 'allow' | 'deny';
   configParts?: readonly OpenCodeConfigPart[];
   additionalEnv?: Readonly<Record<string, string>>;
   durableLog?: boolean;
 }>): ManagedServiceSpec {
+  const env = buildOpenCodeManagedLaunchEnvironment(params.env, params.permissionMode,
+    params.configParts, params.additionalEnv, params.workspaceWrites);
+  const configHome = env.XDG_CONFIG_HOME;
+  const plugins = env[OPENCODE_CONFIG_CONTENT_ENV_KEY] === undefined ? undefined
+    : readOpenCodeConfigPart(env[OPENCODE_CONFIG_CONTENT_ENV_KEY]).plugins;
+  // Materialization owns these generated plugin paths. Declare the source file
+  // used by the selected native dialect; the native file owner alone admits it.
+  const requiredFiles = configHome && Array.isArray(plugins)
+    ? OPEN_CODE_REQUEST_AUTH_PROVIDERS.filter(provider => plugins.includes(resolveOpenCodeRequestAuthV2PluginDir(configHome, provider)))
+      .map(provider => params.dialect === 'v1' ? resolveOpenCodeRequestAuthPluginPath(configHome, provider)
+        : resolveOpenCodeRequestAuthV2PluginSourcePath(configHome, provider))
+    : [];
   return {
     id: params.id,
     mode: {
@@ -118,12 +139,8 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
           '127.0.0.1',
         ],
         cwd: { root: 'workspace', relativePath: '' },
-        env: buildOpenCodeManagedLaunchEnvironment(
-          params.env,
-          params.permissionMode,
-          params.configParts,
-          params.additionalEnv,
-        ),
+        env,
+        requiredFiles,
       },
       endpoint: {
         kind: 'assignAndInject',

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
-import { nestSessionListReports } from './nestSessionListReports';
+import { nestSessionListReports, projectOlderSessionRows } from './nestSessionListReports';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 
 function session(sessionId: string, groupKey = 'g1'): SessionListIndexItem {
@@ -26,6 +26,50 @@ function shape(items: SessionListIndexItem[]) {
 }
 
 describe('nestSessionListReports', () => {
+    it('folds two eligible leaves and protects current work, recent focus, undated rows and ancestors while folding old rows', () => {
+        const nowMs = 200_000_000;
+        const day = 24 * 60 * 60 * 1_000;
+        const ids = ['stale', 'focused', 'active', 'needs-you', 'selected', 'undated', 'lead', 'child'];
+        const items = nestSessionListReports([header('g1'), ...ids.map(id => session(id))], rows({ lead: null, child: 'lead' }));
+        const readFacts = (item: Extract<SessionListIndexItem, { type: 'session' }>) => ({
+            settledAt: item.sessionId === 'undated' ? null : nowMs - day,
+            lastFocusedAt: item.sessionId === 'focused' ? nowMs - day + 1 : null,
+            active: item.sessionId === 'active',
+            needsYou: item.sessionId === 'needs-you',
+            selected: item.sessionId === 'selected',
+        });
+        const folded = (input: Parameters<typeof projectOlderSessionRows>[0]) => [...projectOlderSessionRows(input).values()]
+            .flatMap(group => group.rows.map(row => row.sessionId));
+        expect(folded({ items, nowMs, readFacts })).toEqual(['stale', 'child']);
+        const previous = projectOlderSessionRows({ items, nowMs, readFacts });
+        expect(folded({ items, nowMs: nowMs + 1, readFacts: item => ({
+            ...readFacts(item), active: item.sessionId === 'stale' || readFacts(item).active,
+        }), frozen: previous })).toEqual([]);
+    });
+    it('preserves a filed child membership and execution workspace when its lead owns display placement', () => {
+        const lead = { ...session('lead', 'lead-project'), type: 'session' as const, sessionId: 'lead',
+            folderId: null, workspace: { t: 'workspaceScope' as const, serverId: 'home', machineId: 'lead-machine', rootPath: '/lead' } };
+        const child = { ...session('child', 'filed-section'), type: 'session' as const, sessionId: 'child', folderId: 'launch',
+            workspace: { t: 'workspaceScope' as const, serverId: 'home', machineId: 'child-machine', rootPath: '/child' } };
+        const nested = nestSessionListReports([header('lead-project'), lead, header('filed-section'), child],
+            rows({ lead: null, child: 'lead' }));
+        expect(nested[2]).toMatchObject({ sessionId: 'child', reportsDepth: 1, groupKey: 'lead-project',
+            folderId: 'launch', workspace: child.workspace });
+    });
+
+    it('keeps attention shortcuts flat while the base child nests under its visible lead', () => {
+        const child = { ...session('child'), type: 'session' as const, sessionId: 'child', occurrenceRole: 'needsYou' as const, groupKey: 'attention' };
+        const lead = { ...session('lead'), type: 'session' as const, sessionId: 'lead', occurrenceRole: 'working' as const, groupKey: 'working' };
+        const nested = nestSessionListReports([
+            header('attention'), child, header('working'), lead,
+            header('base'), session('lead', 'base'), session('child', 'filed-section'),
+        ], rows({ lead: null, child: 'lead' }));
+        expect(nested[1]).toBe(child);
+        expect(nested[3]).toBe(lead);
+        expect(shape(nested)).toEqual(['# attention', 'child:0', '# working', 'lead:0', '# base', 'lead:0', 'child:1']);
+        expect(nested[5]).toMatchObject({ reportsParent: true });
+    });
+
     it('projects Bot child disclosure from the admitted parent marker and clears it after demotion', () => {
         const resolve = rows({ bot: null, worker: 'bot', ordinary: null, other: 'ordinary' });
         const items = [session('bot'), session('worker'), session('ordinary'), session('other')];
@@ -79,6 +123,19 @@ describe('nestSessionListReports', () => {
         const nested = nestSessionListReports([header('g1'), session('a'), session('b'), header('g2'), session('solo', 'g2')],
             rows({ a: 'b', b: 'a', solo: null }));
         expect(shape(nested)).toEqual(['# g1', 'a:0', 'b:1', '# g2', 'solo:0']);
+    });
+
+    it('moves the whole descendant subtree to a new manager on warm reprojection', () => {
+        const items = [header('old'), session('first', 'old'), session('child', 'old'),
+            session('grandchild', 'old'), session('leaf', 'old'), header('new'), session('second', 'new')];
+        const before = nestSessionListReports(items, rows({ first: null, second: null,
+            child: 'first', grandchild: 'child', leaf: 'grandchild' }));
+        expect(shape(before)).toEqual(['# old', 'first:0', 'child:1', 'grandchild:2', 'leaf:3', '# new', 'second:0']);
+        const moved = nestSessionListReports(before, rows({ first: null, second: null,
+            child: 'second', grandchild: 'child', leaf: 'grandchild' }));
+        expect(shape(moved)).toEqual(['# old', 'first:0', '# new', 'second:0', 'child:1', 'grandchild:2', 'leaf:3']);
+        expect(moved.filter(item => item.type === 'session').map(item => [item.sessionId, item.groupKey]))
+            .toEqual([['first', 'old'], ['second', 'new'], ['child', 'new'], ['grandchild', 'new'], ['leaf', 'new']]);
     });
 
     it('returns a report to its own level once it is detached', () => {

@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ActionExecuteAfterHookPayloadSchema,
   ActionExecuteBeforeHookPayloadSchema,
 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 const mocks = vi.hoisted(() => ({
   intercept: vi.fn(),
@@ -20,13 +21,90 @@ vi.mock('@/plugins/runtime/hooks/execution/dispatchExecutionInterceptionHooks', 
 }));
 
 import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
+import * as plainData from '@/plugins/runtime/plainData';
 
 describe('createActionExecutionHookDeps', () => {
+  beforeEach(() => vi.clearAllMocks());
+  it('delivers a completed Review only to a plugin runtime for its invoking Account', async () => {
+    mocks.tryAcquireLease.mockReturnValue({
+      registry: { hookHandlersByHookId: new Map([['action.execute.after', [{}]]]), contributes: { activationTargets: [] } },
+      release: mocks.release,
+    });
+    const deps = createActionExecutionHookDeps();
+    if (!deps.observeActionExecution) throw new Error('expected the Action observer');
+    const signal = new AbortController().signal;
+    const observe = (actorAccountId: string, surface: 'ui' | 'cli') => deps.observeActionExecution?.({
+      actionId: 'review.start',
+      input: { source: { kind: 'pullRequest' } },
+      context: { surface, signal, machineAdmission: { actorAccountId, custodianAccountId: 'owner',
+        machineId: 'machine-1', installationId: 'installation-1', role: 'use', encryptionMode: 'plain' } },
+      caller: { kind: 'host' },
+      result: { ok: true, result: { reviewRound: { roundId: 'round-1' } } },
+    });
+
+    await observe('guest', 'ui');
+    expect(mocks.observe).not.toHaveBeenCalled();
+    await observe('owner', 'ui');
+    expect(mocks.observe).toHaveBeenCalledTimes(1);
+    expect(mocks.observe).toHaveBeenLastCalledWith(expect.objectContaining({ signal, actionMachineId: 'machine-1' }));
+    await observe('owner', 'cli');
+    expect(mocks.observe).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a verified guest binding out of the installed Review hook', async () => {
+    mocks.tryAcquireLease.mockReturnValue({
+      registry: { hookHandlersByHookId: new Map([['action.execute.after', [{}]]]), contributes: { activationTargets: [] } },
+      release: mocks.release,
+    });
+    const binding = {
+      custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine-1',
+      installationId: 'installation-1', actionId: 'review.start', requestId: 'request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' },
+      authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', admittedMachineRole: 'use',
+    } as const;
+    const deps = createActionExecutionHookDeps();
+    const { observeActionExecution } = deps;
+    if (!observeActionExecution) throw new Error('expected the Action observer');
+    const observe = (accountId: string) => observeActionExecution({
+      actionId: 'review.start',
+      input: { source: { kind: 'pullRequest' } },
+      context: { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'verified-home-root', binding: { ...binding, accountId },
+      }) },
+      caller: { kind: 'host' },
+      result: { ok: true, result: { reviewRound: { roundId: 'round-1' } } },
+    });
+    await observe('guest');
+    expect(mocks.observe).not.toHaveBeenCalled();
+    await observe('owner');
+    expect(mocks.observe).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not clone Action input or result when the runtime has no hook consumers', async () => {
+    const clones = vi.spyOn(plainData, 'clonePluginPlainData');
+    mocks.tryAcquireLease.mockReturnValue({
+      registry: { hookHandlersByHookId: new Map(), contributes: { activationTargets: [] } },
+      release: mocks.release,
+    });
+    const input = { sessionId: 'session-1', title: 'Title' };
+    const context = { surface: 'cli' as const };
+    const caller = { kind: 'host' as const };
+    const deps = createActionExecutionHookDeps();
+    try {
+      await deps.interceptActionExecution?.({ actionId: 'session.title.set', input, context, caller });
+      await deps.observeActionExecution?.({ actionId: 'session.title.set', input, context, caller,
+        result: { ok: true, result: { updated: true } } });
+      expect(clones).not.toHaveBeenCalled();
+    } finally { clones.mockRestore(); }
+  });
   it('projects a full internal plugin caller to the strict public caller shape for before and after hooks', async () => {
     let beforePayload: unknown;
     let afterPayload: unknown;
     mocks.tryAcquireLease.mockReturnValue({
-      registry: {} as never,
+      registry: { hookHandlersByHookId: new Map([
+        ['action.execute.before', [{}]], ['action.execute.after', [{}]],
+      ]), contributes: { activationTargets: [] } },
       release: mocks.release,
     });
     mocks.intercept.mockImplementation(async (params: Readonly<{ payload: unknown }>) => {
@@ -95,7 +173,9 @@ describe('createActionExecutionHookDeps', () => {
   it('preserves the api surface in before and after hook payloads', async () => {
     const observedSurfaces: string[] = [];
     mocks.tryAcquireLease.mockReturnValue({
-      registry: {} as never,
+      registry: { hookHandlersByHookId: new Map([
+        ['action.execute.before', [{}]], ['action.execute.after', [{}]],
+      ]), contributes: { activationTargets: [] } },
       release: mocks.release,
     });
     mocks.intercept.mockImplementation(async (params: Readonly<{ payload: unknown }>) => {

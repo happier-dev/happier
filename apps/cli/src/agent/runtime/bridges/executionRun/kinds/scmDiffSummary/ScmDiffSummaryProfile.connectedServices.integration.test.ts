@@ -1,3 +1,4 @@
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { execFileSync } from 'node:child_process';
 
 import { describe, expect, it } from 'vitest';
@@ -23,6 +24,7 @@ const connectedRoute: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: 
 
 describe('saved SCM generator credential routing', () => {
   it('persists a late-resolved route through the live Run publisher', async () => {
+    return runWithScmAccountScope('account', async () => {
     await withTempDir('happier-scm-live-route-', async cwd => {
       execFileSync('git', ['init', '-q'], { cwd });
       const captured = await captureScmComparison({ cwd, source: { kind: 'workingTree' } });
@@ -46,15 +48,19 @@ describe('saved SCM generator credential routing', () => {
       const saved = ScmDiffSummaryResultResponseSchema.parse(await scmDiffSummaryResultStore.read({ cwd, resultId: output.resultId! }));
       expect(saved).toMatchObject({ success: true, result: { generator: { connectedServices: connectedRoute } } });
     });
+    });
   });
   it.each([connectedRoute, null])('persists the admitted route through profile preparation and the saved-result reader (%j)', async connectedServices => {
+    return runWithScmAccountScope('account', async () => {
     await withTempDir('happier-scm-route-', async cwd => {
       execFileSync('git', ['init', '-q'], { cwd });
       const captured = await captureScmComparison({ cwd, source: { kind: 'workingTree' } });
+      const sessionConfigOptionOverrides = { v: 1 as const, updatedAt: 1,
+        overrides: { reasoning_effort: { updatedAt: 1, value: 'minimal' } } };
       const request = {
         backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' }, intent: 'scm_diff_summary' as const,
         permissionMode: 'read_only', retentionPolicy: 'resumable' as const, runClass: 'long_lived' as const, ioMode: 'streaming' as const,
-        modelId: 'admitted-model', connectedServices,
+        modelId: 'admitted-model', connectedServices, sessionConfigOptionOverrides,
         intentInput: { cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['summary'] },
       };
       const prepared = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: null, request });
@@ -67,10 +73,12 @@ describe('saved SCM generator credential routing', () => {
       }, rawText: '', finishedAtMs: 1 });
       const output = ScmDiffSummaryGenerateOutputSchema.parse(initial?.toolResultOutput);
       const saved = ScmDiffSummaryResultResponseSchema.parse(await scmDiffSummaryResultStore.read({ cwd, resultId: output.resultId! }));
-      expect(saved).toMatchObject({ success: true, result: { generator: { connectedServices } } });
+      expect(saved).toMatchObject({ success: true, result: { generator: { connectedServices, sessionConfigOptionOverrides } } });
+    });
     });
   });
   it.each([connectedRoute, null])('retains the captured route on the first Review continuation (%j)', async connectedServices => {
+    return runWithScmAccountScope('account', async () => {
     await withTempDir('happier-review-route-', async cwd => {
       execFileSync('git', ['init', '-q'], { cwd });
       const captured = await captureScmComparison({ cwd, source: { kind: 'workingTree' } });
@@ -95,6 +103,7 @@ describe('saved SCM generator credential routing', () => {
       expect(saved).toMatchObject({ success: true, result: { generator: {
         modelId: modelSelection.modelId, modelSelection, connectedServices,
       }, output: { runId: run.runId } } });
+    });
     });
   });
 });

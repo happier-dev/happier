@@ -1,33 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecutor, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { logger as fileLogger } from '@/ui/logger';
 
 import { RpcHandlerManager } from './RpcHandlerManager';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
+import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { decodeBase64, encodeBase64, encrypt, decrypt } from '@/api/encryption';
 import type { Socket } from 'socket.io-client';
 import type { RpcHandlerContext } from './types';
-import { computeExternalActionSocketRpcRequestDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, computeExternalActionSocketRpcRequestDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, readMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
   WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
-import axios from 'axios';
+import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
+import axios, { CanceledError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/externalActions/executeExternalAction';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -40,7 +53,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
-import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 
 it.each(['registered', 'retained'] as const)('closes selected receiving admission while existing creation drains, then reopens on release (%s handler)', async binding => {
   const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
@@ -103,7 +117,23 @@ it('preserves closed-gate no-Run evidence through the bound encrypted transport 
 const bindingCallId = '0123456789abcdef0123456789abcdef';
 const boundWorkspaceModel = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'codex', providerConnectionId: null, modelId: 'bound-model' });
 
-it.each(['source-owner', 'controller-owner'])('admits finite prepare-between on installed SOURCE routing with a retained worker packet (%s)', async controllerCustodian => {
+it.each<{
+  controllerCustodian: string; member: boolean; receivingRole?: 'manage' | 'use';
+  receivingMismatch?: 'actorAccountId' | 'machineId' | 'installationId';
+  sourceRole?: 'manage' | 'use'; viaSocket?: boolean; untrustedReceiving?: boolean;
+}>([
+  { controllerCustodian: 'source-owner', member: false },
+  { controllerCustodian: 'controller-owner', member: false },
+  { controllerCustodian: 'source-owner', member: true },
+  { controllerCustodian: 'controller-owner', member: true },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage' },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage', viaSocket: true },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'use', sourceRole: 'manage' },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage', receivingMismatch: 'actorAccountId' },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage', receivingMismatch: 'machineId' },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage', receivingMismatch: 'installationId' },
+  { controllerCustodian: 'controller-owner', member: true, receivingRole: 'manage', untrustedReceiving: true },
+])('admits owner or verified receiving Manage for finite prepare-between, refusing Use/foreign claims ($controllerCustodian, member=$member, receiving=$receivingRole, mismatch=$receivingMismatch, socket=$viaSocket, untrusted=$untrustedReceiving)', async ({ controllerCustodian, member, receivingRole, receivingMismatch, sourceRole, viaSocket, untrustedReceiving }) => {
   const [{ PROJECT_ACTION_INPUT_SCHEMAS_V1 }, { ExternalActionRequestEnvelopeV1Schema }, signing, installedContent,
     { computeExternalActionRequestEnvelopeDigestV1 }] = await Promise.all([
     import('@happier-dev/protocol/actions/projectActionFamily'), import('@happier-dev/protocol/actions/externalActionApi'),
@@ -112,23 +142,30 @@ it.each(['source-owner', 'controller-owner'])('admits finite prepare-between on 
   ]);
   const controller = tweetnacl.sign.keyPair();
   const worker = tweetnacl.sign.keyPair();
-  const admission = { actorAccountId: 'borrower', custodianAccountId: 'source-owner', machineId: 'source',
-    installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
+  const actorAccountId = member ? 'borrower' : controllerCustodian;
+  const admission = { actorAccountId, custodianAccountId: 'source-owner', machineId: 'source',
+    installationId: 'source-installation', role: sourceRole ?? (member ? 'use' as const : 'manage' as const), encryptionMode: 'plain' as const };
   const input = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({ workspace: { serverId: 'home',
     workspaceId: 'source-ref', machineId: 'source', rootPath: '/source' }, selection: { kind: 'named', name: 'test' } });
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'run', input,
     target: { kind: 'machine', machineId: 'worker' } });
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'finite-root', binding: {
-    accountId: 'borrower', custodianAccountId: 'worker-owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
+    accountId: actorAccountId, custodianAccountId: 'worker-owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
     accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'worker', installationId: 'worker-installation',
     actionId: 'projects.script.run', requestId: 'run', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     target: envelope.target,
+    // Home binds the admitted Sync source into every Project preparation root (62e7ae8da3f).
+    workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId('run'), sourceWorkspaceRefId: 'source-ref',
+      source: admission },
   } });
   const source = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: 'sync-run',
     accountServerId: 'home', sourceMachineId: 'source', sourceRootPath: '/source', originalActionEnvelope: envelope,
     sourceContext: { machineAdmission: admission, callerAuthority: 'account_automation', workspaceWrites: 'allow' } });
   const destination = { machineId: 'controller', installationId: 'controller-installation',
     installationPublicKey: encodeBase64(controller.publicKey, 'base64url') };
+  const receiving = receivingRole ? { actorAccountId, custodianAccountId: controllerCustodian,
+    machineId: destination.machineId, installationId: destination.installationId, role: receivingRole,
+    encryptionMode: 'plain' as const, ...(receivingMismatch ? { [receivingMismatch]: 'foreign' } : {}) } : undefined;
   const method = `controller:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN}`;
   const content = installedContent.createWorkspaceSyncTargetContent({ destination, method, routing: source });
   const params = { sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'worker-ref' };
@@ -147,14 +184,15 @@ it.each(['source-owner', 'controller-owner'])('admits finite prepare-between on 
       payload: { version: 1, machineId: 'controller', installationId: destination.installationId,
         accountId: controllerCustodian, rpcAdmission: { context: admission, method, callerInputAuthorization: root,
           workspaceSyncSourceRouting: source, workspaceSyncSourceExecution: packet } } })).toBe(true);
-    return { status: 200, data: { v: 1, ok: true } };
+    return { status: 200, data: { v: 1, ok: true,
+      ...(receiving && !untrustedReceiving ? { receivingMachineAdmission: receiving } : {}) } };
   });
   const rpc = new RpcHandlerManager({ scopePrefix: 'controller', localMachineId: 'controller', encryptionMode: 'plain',
-    logger: () => {}, authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'controller',
+    logger: () => {}, authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: 'controller',
       resolveCustodianAccountId: async () => controllerCustodian, resolveInstallationId: () => destination.installationId,
-      verifyMachineAdmission: received => verifyMachineRpcAdmissionCurrent({ ...received, privateKey: controller.secretKey,
+      verifyMachineAdmission: received => readMachineRpcAdmissionCurrent({ ...received, privateKey: controller.secretKey,
         daemonToken: 'controller-token', serverHttpBaseUrl: 'https://home.invalid',
-        workspaceSyncSourceReceiver: { machineId: 'controller', installationId: destination.installationId, accountId: controllerCustodian } }) }) });
+        workspaceSyncSourceReceiver: { machineId: 'controller', installationId: destination.installationId, accountId: controllerCustodian } }) }, source) });
   let effects = 0;
   rpc.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN, (body, context) => {
     expect(body).toEqual(params);
@@ -164,14 +202,23 @@ it.each(['source-owner', 'controller-owner'])('admits finite prepare-between on 
     return { prepared: true };
   });
   const request = { method, params: encoded, machineAdmission: admission, callerAuthority: 'account_automation' as const,
-    callerInputAuthorization: root, workspaceSyncSourceRouting: source, workspaceSyncSourceExecution: packet };
+    callerInputAuthorization: root, workspaceSyncSourceRouting: source, workspaceSyncSourceExecution: packet,
+    ...(receiving && (viaSocket || untrustedReceiving) ? { receivingMachineAdmission: receiving } : {}) };
   const invoke = async (value: typeof request) => {
-    const result = await rpc.handleRequest(value);
+    const result = await rpc.handleRequest(value, undefined, viaSocket ? 'authenticated_home_socket' : undefined);
     if (result && typeof result === 'object' && 'errorCode' in result) return result;
     return socketRpcCodec.decodeResult(content, { ok: true, result }, bindingCallId);
   };
   try {
+    const receivingManager = receivingRole === 'manage' && !receivingMismatch && !untrustedReceiving;
+    if (member && !receivingManager) {
+      expect(await invoke(request)).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+      expect(effects).toBe(0);
+      expect(post).toHaveBeenCalledTimes(viaSocket ? 0 : 1);
+      return;
+    }
     expect(await invoke(request)).toEqual({ prepared: true });
+    expect(post).toHaveBeenCalledTimes(viaSocket ? 0 : 1);
     const changed = await socketRpcCodec.encodeParams(content, { ...params, sourceWorkspaceRefId: 'other-source' },
       { method, callId: bindingCallId });
     const changedPacket = WorkspaceSyncSourceExecutionV1Schema.parse({ ...packet, params: changed,
@@ -185,7 +232,9 @@ it.each(['source-owner', 'controller-owner'])('admits finite prepare-between on 
   } finally { post.mockRestore(); identity.mockRestore(); }
 });
 
-it('admits only the installed Project seed purpose with the original SOURCE actor and retained proofs', async () => {
+it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
+  { member: false }, { member: true }, { member: true, receivingRole: 'manage' }, { member: true, receivingRole: 'use' },
+])('admits owner or receiving Manage for Project seed, refusing Use with retained proofs (member=$member, receiving=$receivingRole)', async ({ member, receivingRole }) => {
   const [{ OpenProjectInputV1Schema }, { ExternalActionRequestEnvelopeV1Schema }, signing, installedContent] = await Promise.all([
     import('@happier-dev/protocol/projects/openProjectV1'), import('@happier-dev/protocol/actions/externalActionApi'),
     import('@/api/externalActionExecutionAuthorization'), import('./workspaceSyncTargetContent'),
@@ -194,22 +243,27 @@ it('admits only the installed Project seed purpose with the original SOURCE acto
   const chosen = tweetnacl.sign.keyPair();
   const homeId = 'srv_installed_seed_home';
   const writer = { machineId: 'physical-source-parent', installationId: 'physical-source-installation' };
-  const admission = { actorAccountId: 'borrower', custodianAccountId: 'source-owner', machineId: 'source-child',
-    installationId: 'source-child-installation', role: 'use' as const, encryptionMode: 'plain' as const };
+  const actorAccountId = member ? 'borrower' : 'source-owner';
+  const admission = { actorAccountId, custodianAccountId: 'source-owner', machineId: 'source-child',
+    installationId: 'source-child-installation', role: member ? 'use' as const : 'manage' as const, encryptionMode: 'plain' as const };
   const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [] as string[], extraIncludePatterns: [] as string[] };
   const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
   const input = OpenProjectInputV1Schema.parse({ serverId: homeId, machineId: 'chosen-target',
     source: { kind: 'workspace', workspaceId: 'logical-source', checkout: { serverId: homeId,
       workspaceId: 'logical-source', machineId: admission.machineId, rootPath: '/source/workspace' } },
     materialization: { kind: 'sync', targetPath: '/chosen/workspace', workspaceAction: { kind: 'copy_once', contentPolicy } } });
-  const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'project-request',
+  const requestId = 'project-request';
+  const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
     target: { kind: 'machine', machineId: input.machineId }, input });
   const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'current-project-root', binding: {
-    accountId: 'borrower', principalId: 'borrower', credentialId: 'pat', grant: API_TOKEN_FULL_GRANT_V1,
+    accountId: actorAccountId, principalId: actorAccountId, credentialId: 'pat', grant: API_TOKEN_FULL_GRANT_V1,
     custodianAccountId: 'target-owner', serverIdentityId: homeId, machineId: input.machineId,
     installationId: 'chosen-installation', actionId: 'projects.open', requestId: envelope.requestId,
-    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target } });
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+    // Home binds the admitted Sync source into every Project Sync Open root (62e7ae8da3f).
+    workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId),
+      sourceWorkspaceRefId: 'logical-source', source: admission } } });
   const constraints = { models: API_TOKEN_FULL_GRANT_V1.models, permissionModes: API_TOKEN_FULL_GRANT_V1.permissionModes };
   const source = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: 'workspace-operation',
     accountServerId: homeId, sourceMachineId: admission.machineId, sourceRootPath: '/source/workspace', originalActionEnvelope: envelope,
@@ -246,12 +300,14 @@ it('admits only the installed Project seed purpose with the original SOURCE acto
     expect(verifyMachineInstallationProof({ publicKey: parent.publicKey, proof: body.proof, payload: { version: 1,
       ...writer, accountId: 'source-owner', rpcAdmission: { context: admission, method, callerInputAuthorization: root,
         workspaceSyncSeedRouting: seed, workspaceSyncSourceExecution: packet } } })).toBe(true);
-    return current ? { status: 200, data: { v: 1, ok: true } } : { status: 403, data: { error: 'access_denied' } };
+    return current ? { status: 200, data: { v: 1, ok: true,
+      ...(receivingRole ? { receivingMachineAdmission: { ...admission, ...writer, role: receivingRole } } : {}) } }
+      : { status: 403, data: { error: 'access_denied' } };
   });
   const rpc = new RpcHandlerManager({ scopePrefix: writer.machineId, localMachineId: writer.machineId,
     encryptionMode: 'plain', logger: () => {}, authorizeRequest: request => authorizeMachineRpcRequest(request, {
       machineId: writer.machineId, resolveCustodianAccountId: async () => 'source-owner', resolveInstallationId: () => writer.installationId,
-      verifyMachineAdmission: request => verifyMachineRpcAdmissionCurrent({ ...request,
+      verifyMachineAdmission: request => readMachineRpcAdmissionCurrent({ ...request,
         workspaceSyncSeedReceiver: { ...writer, accountId: 'source-owner' }, privateKey: parent.secretKey,
         daemonToken: 'source-owner-token', serverHttpBaseUrl: 'https://installed-seed-home.invalid' }) }) });
   let executions = 0;
@@ -274,7 +330,12 @@ it('admits only the installed Project seed purpose with the original SOURCE acto
     return await socketRpcCodec.decodeResult(content, { ok: true, result }, bindingCallId);
   };
   try {
-    expect(await invoke()).toEqual({ prepared: true, actorAccountId: 'borrower' });
+    if (member && receivingRole !== 'manage') {
+      expect(await invoke()).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+      expect(executions).toBe(0);
+      return;
+    }
+    expect(await invoke()).toEqual({ prepared: true, actorAccountId });
     expect(await invoke({}, { ...params, t: 'workspace_file_download_v1' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     expect(await invoke({}, { ...params, operationId: 'unrelated-operation' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     expect(await invoke({ callerInputAuthorization: { ...root, token: 'forged-root' } })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -300,8 +361,10 @@ it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'phys
   const recipientMachineId = physicalParent ? 'physical-target-parent' : targetMachineId;
   const recipientInstallationId = physicalParent ? 'physical-target-installation' : targetInstallationId;
   const homeId = 'srv_installed_target_home';
+  // A Manage borrower keeps native placement on the chosen target (owner ruling 2026-11-15);
+  // a Can use borrower needs its own member capture, covered by the handoff capture suites.
   const machineAdmission = { actorAccountId: 'borrower', custodianAccountId: 'target-owner', machineId: targetMachineId,
-    installationId: targetInstallationId, role: 'use' as const, encryptionMode: 'e2ee' as const };
+    installationId: targetInstallationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
   const constraints = { models: [boundWorkspaceModel], permissionModes: null };
   // Home issuance/current grants are independently exercised by the server integration suite.
   // This owner test mocks only the Home HTTP transport and the installed-key OS reader.
@@ -563,9 +626,9 @@ it.each(['scoped PAT', 'terminal', 'narrowed Account'] as const)(
 it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody through the existing RPC carrier and real credential factory', async mode => {
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
   const machineKey = new Uint8Array(32).fill(7);
-  const credentials: StoredCredentials = { token: 'bob-private', encryption: mode === 'plain' ? null
+  const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: mode === 'plain' ? null
     : { type: 'legacy', secret: new Uint8Array(32).fill(29) } };
-  const encodedCredentials = { ...encodeStoredCredentials(credentials), token: credentials.token };
+  const encodedCredentials = { ...encodeRequesterCredentials(credentials), token: credentials.token };
   const method = 'machine:machines.managed.list';
   const purposeMethod = 'machines.managed.list';
   const params = { homeId: 'home' };
@@ -586,7 +649,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
   let current = true;
   let retired: (() => Promise<boolean>) | undefined;
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-    expect(config?.headers?.Authorization).toBe('Bearer bob-private');
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
     if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: settings, version: 1 } };
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -595,6 +658,14 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
         tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret)).publicKey) : null, updatedAt: 1,
     } };
     throw new Error('Unexpected requester HTTP read');
+  });
+  const index = vi.spyOn(axios, 'request').mockImplementation(async request => {
+    if (request.url === `https://bob-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
+      expect(request.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      return { status: 200, data: { v: 1, rows: [] } };
+    }
+    expect(request.url).toBe(`https://bob-home.test${managedMachineActionEndpointPathV1('machines.managed.list')}`);
+    return { status: 200, data: { machines: [] } };
   });
   const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
     expect(String(url)).toContain('/execution-authorization/verify');
@@ -657,7 +728,8 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
   };
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
-    expect(await run()).toMatchObject({ ok: true, result: { machines: [] } });
+    const admittedControl = await run();
+    expect(admittedControl, JSON.stringify(admittedControl)).toMatchObject({ ok: true, result: { machines: [] } });
     expect(await retired?.()).toBe(false);
     expect(await run(seal(authorization, params, method))).toMatchObject({ ok: true, result: { machines: [] } });
     expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -687,6 +759,148 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
       params: mode === 'plain' ? resume : await sealRpcRequest(machineKey, freshMethod, resume) });
     expect(mode === 'plain' ? resumeResponse : await openRpcResponse(machineKey, resumeResponse)).toMatchObject({ type: 'success' });
     expect(freshSpawnEffects).toBe(1);
+    const sessionRpc = new RpcHandlerManager({ ...config, scopePrefix: 'original-session', scopeKind: 'session' });
+    const sessionMethod = `original-session:${SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND}`;
+    sessionRpc.registerHandler(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND,
+      (_input, context) => ({ accepted: true, authority: context?.callerAuthority }));
+    for (const kind of ['account', 'terminal'] as const) {
+      const sessionRoot = ExternalActionExecutionAuthorizationV1Schema.parse(sealExternalActionRequesterAccountContextV1({
+        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+          ...transition, binding: { ...transition.binding, authentication: { kind, tokenEpoch: 1 },
+            target: { kind: 'session', sessionId: 'original-session' } },
+        }), credentials: encodedCredentials, invocation,
+        purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, params: {} },
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }));
+      const response = await sessionRpc.handleRequest({ method: sessionMethod, requestId: `transition-${kind}`,
+        callerAuthority: kind === 'terminal' ? 'account_automation' : 'present_user', callerInputAuthorization: sessionRoot,
+        params: mode === 'plain' ? {} : await sealRpcRequest(machineKey, sessionMethod, {}) });
+      expect(mode === 'plain' ? response : await openRpcResponse(machineKey, response), kind)
+        .toMatchObject({ accepted: true, authority: 'account_automation' });
+    }
+    const voiceInvocation = { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' } as const;
+    const voiceStart = ExecutionRunStartRequestSchema.parse({ intent: 'voice_agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read-only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none' });
+    for (const target of [{ kind: 'machine', machineId: 'machine' },
+      { kind: 'session', sessionId: 'original-session' }] as const) {
+      for (const [actionId, runMethod] of [
+        ['execution.run.start', SESSION_RPC_METHODS.EXECUTION_RUN_START],
+        ['execution.run.ensure', SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE],
+        ['execution.run.ensure_or_start', SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START],
+      ] as const) {
+        sessionRpc.registerHandler(runMethod, (_input, context) => {
+          const admitted = buildActionExecutorContextForRpc(context!);
+          return { admitted: true, surface: admitted.surface, authority: admitted.authority, caller: admitted.actionCaller };
+        });
+        const runInput = actionId === 'execution.run.start' ? voiceStart : actionId === 'execution.run.ensure'
+          ? { runId: 'voice-run' } : { runId: 'voice-run', start: voiceStart };
+        const runRoot = sealExternalActionRequesterAccountContextV1({ authorization: {
+          ...authorization, binding: { ...authorization.binding, actionId, custodianAccountId: 'bob', target },
+        }, credentials: encodedCredentials, invocation: voiceInvocation,
+          purpose: { kind: 'machine_rpc', method: runMethod, params: runInput },
+          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+        const fullMethod = `original-session:${runMethod}`;
+        const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: `voice-${runMethod}`,
+          authorization: { kind: 'session.write', sessionId: 'original-session' },
+          callerAuthority: 'present_user', callerInputAuthorization: runRoot,
+          params: mode === 'plain' ? runInput : await sealRpcRequest(machineKey, fullMethod, runInput) });
+        expect(mode === 'plain' ? response : await openRpcResponse(machineKey, response), actionId)
+          .toMatchObject({ admitted: true, surface: 'voice', authority: 'present_user', caller: { kind: 'host' } });
+      }
+    }
+    // The source selects Before checks once; the Session receiver consumes that
+    // admitted exact effect after opening the purpose-bound requester carrier.
+    for (const rootActionId of ['execution.run.start', 'action.invoke'] as const) {
+      let automationReads = 0;
+      let nativeStarts = 0;
+      const nativeResponse = ExecutionRunStartResponseSchema.parse({ runId: 'finite-admitted-run',
+        callId: 'finite-call', sidechainId: 'finite-call' });
+      const runMethod = SESSION_RPC_METHODS.EXECUTION_RUN_START;
+      const fullMethod = `original-session:${runMethod}`;
+      const root = { ...authorization, binding: { ...authorization.binding,
+        actionId: rootActionId, custodianAccountId: 'bob',
+        target: { kind: 'machine' as const, machineId: 'machine' } } };
+      // Native execution is the process boundary. No model or vendor is invoked.
+      const receiver = createActionExecutor({ executionRunStart: async () => {
+        nativeStarts++;
+        return nativeResponse;
+      } });
+      sessionRpc.registerHandler(runMethod, (input, context) => receiver.execute('execution.run.start', input,
+        { ...buildActionExecutorContextForRpc({ ...context, actionId: 'execution.run.start' }), bypassApprovals: true }));
+      const source = createActionExecutor({
+        actionAutomations: createActionAutomationPortV1({ accountId: 'bob',
+          // The Home Automation index is the network boundary; selection stays real.
+          seed: async () => { automationReads++; return { v: 1, rows: [] }; },
+          start: async () => ({ runs: [], notices: [] }),
+          settle: async () => [],
+        }),
+        executionRunStart: async (_sessionId, start) => {
+          const input = { ...start, sessionId: 'original-session' };
+          const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
+            credentials: encodedCredentials, invocation: voiceInvocation,
+            purpose: { kind: 'machine_rpc', method: runMethod, params: input },
+            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: `continued-${rootActionId}`,
+            authorization: { kind: 'session.write', sessionId: 'original-session' },
+            callerAuthority: 'present_user', callerInputAuthorization: sealed,
+            params: mode === 'plain' ? input : await sealRpcRequest(machineKey, fullMethod, input) });
+          const result = mode === 'plain' ? response : await openRpcResponse(machineKey, response);
+          expect(result, `${rootActionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: true, result: { runId: 'finite-admitted-run' } });
+          return nativeResponse;
+        },
+      });
+      const result = await source.execute('execution.run.start', { ...voiceStart, sessionId: 'original-session' }, {
+        surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
+        runtimeAccountId: 'bob', serverId: 'profile', serverIdentityId: 'home',
+        externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target,
+      });
+      expect(result, `${rootActionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: true });
+      expect(nativeStarts, rootActionId).toBe(1);
+      expect(automationReads, rootActionId).toBe(1);
+      if (rootActionId === 'action.invoke') {
+        for (const variant of ['wrong_method', 'foreign_credential'] as const) {
+          const method = variant === 'wrong_method' ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE : runMethod;
+          const input = variant === 'wrong_method' ? { runId: nativeResponse.runId }
+            : { ...voiceStart, sessionId: 'original-session' };
+          const sealed = sealExternalActionRequesterAccountContextV1({ authorization: variant === 'foreign_credential'
+            ? { ...root, binding: { ...root.binding, accountId: 'foreign-person' } } : root,
+            credentials: encodedCredentials, invocation: voiceInvocation,
+            purpose: { kind: 'machine_rpc', method, params: input },
+            installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          const fullMethod = `original-session:${method}`;
+          const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: variant,
+            authorization: { kind: 'session.write', sessionId: 'original-session' },
+            callerAuthority: 'present_user', callerInputAuthorization: sealed,
+            params: mode === 'plain' ? input : await sealRpcRequest(machineKey, fullMethod, input) });
+          expect(mode === 'plain' ? response : await openRpcResponse(machineKey, response), variant)
+            .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+          expect(nativeStarts, variant).toBe(1);
+        }
+      }
+    }
+    const runBinding = { ...authorization.binding, actionId: 'execution.run.start', custodianAccountId: 'bob',
+      target: { kind: 'machine', machineId: 'machine' } as const };
+    for (const binding of [
+      { ...runBinding, machineId: 'another-machine' },
+      { ...runBinding, target: { kind: 'machine', machineId: 'another-machine' } as const },
+      { ...runBinding, target: { kind: 'session', sessionId: 'another-session' } as const },
+      { ...runBinding, actionId: 'execution.run.ensure' },
+    ]) {
+      const runInput = voiceStart;
+      const method = `original-session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+      const root = sealExternalActionRequesterAccountContextV1({ authorization: { ...authorization, binding },
+        credentials: encodedCredentials, invocation: voiceInvocation,
+        purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.EXECUTION_RUN_START, params: runInput },
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      get.mockClear(); post.mockClear();
+      const response = await sessionRpc.handleRequest({ method, requestId: 'wrong-run-binding',
+        authorization: { kind: 'session.write', sessionId: 'original-session' },
+        callerAuthority: 'present_user', callerInputAuthorization: root,
+        params: mode === 'plain' ? runInput : await sealRpcRequest(machineKey, method, runInput) });
+      expect(mode === 'plain' ? response : await openRpcResponse(machineKey, response))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+      expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
+    }
     expect(await run(seal(), { homeId: 'other' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     expect(await run({ ...seal(), token: 'swapped-root' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     get.mockClear();
@@ -695,7 +909,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     expect(get).not.toHaveBeenCalled();
     current = false;
     expect(await run()).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-  } finally { await channel.close(); get.mockRestore(); post.mockRestore(); }
+  } finally { await channel.close(); get.mockRestore(); post.mockRestore(); index.mockRestore(); }
 });
 
 it('refuses unverified physical TARGET routing before exposing the existing preflight receiver', async () => {
@@ -734,7 +948,7 @@ it('refuses the private workspace SOURCE member without Home-verified child rout
   ]) expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
 
-it('opens protected current-service admission on E2EE Machines and keeps its exact witness current', async () => {
+it('keeps admitted current-service preparation on E2EE Machines while refusing the next withdrawn request', async () => {
   const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine-a',
     installationId: 'installation-a', role: 'use' as const, encryptionMode: 'e2ee' as const };
   const authorization = { kind: 'localServices.preview.admission.serverOrigin' as const };
@@ -757,7 +971,9 @@ it('opens protected current-service admission on E2EE Machines and keeps its exa
   });
   const params = { v: 1, kind: 'read', target: { kind: 'managed_service', machineId: 'machine-a', managedServiceId: 'web' } };
   expect(await rpc.handleRequest({ method: `machine-a:${method}`, params, authorization, machineAdmission }))
-    .toEqual({ params, sameWitness: true, initiallyCurrent: true, currentAfterAwait: false });
+    .toEqual({ params, sameWitness: true, initiallyCurrent: true, currentAfterAwait: true });
+  expect(await rpc.handleRequest({ method: `machine-a:${method}`, params, authorization, machineAdmission }))
+    .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
 
 it('refuses stamped current-service admission without Machine proof or a verifier', async () => {
@@ -844,7 +1060,163 @@ it('admits caller-local Home labels but refuses a payload for another Machine be
   } finally { network.mockRestore(); }
 });
 
-it('rechecks the exact stamped Machine authority after asynchronous handler preparation', async () => {
+it('admits authenticated socket work once but freshly admits local children and rejects foreign or unadmitted requesters', async () => {
+  const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine-a',
+    installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'plain' as const };
+  const method = RPC_METHODS.SCM_BACKEND_DESCRIBE;
+  const prefixedMethod = `machine-a:${method}`;
+  const key = tweetnacl.sign.keyPair();
+  let current = true;
+  let admissions = 0;
+  let handled = 0;
+  let admittedContext: RpcHandlerContext | undefined;
+  // Only Home HTTP is substituted. The real authorizer still selects the
+  // requester and verifies the installed daemon's real signed admission proof.
+  const network = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+    expect(String(url)).toBe('https://daemon-home.invalid/v1/machines/machine-a/admission/verify');
+    const body = raw as { context: unknown; proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
+    const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
+    expect(verifyMachineInstallationProof({ publicKey: key.publicKey, proof: body.proof, payload: {
+      version: 1, machineId: 'machine-a', installationId: 'installation-a', accountId: 'alice',
+      rpcAdmission: { context, method: prefixedMethod },
+    } })).toBe(true);
+    const allowed = current && context.actorAccountId === 'alice';
+    return { status: allowed ? 200 : 403, data: { v: 1, ok: allowed } };
+  });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionMode: 'plain', logger: () => {},
+    authorizeRequest: (request, source) => {
+      admissions++;
+      return authorizeMachineRpcRequest(request, { machineId: 'machine-a',
+        resolveHomeServerIdentityId: async () => 'home', resolveCustodianAccountId: async () => 'alice',
+        resolveInstallationId: () => 'installation-a', verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({
+          ...input, privateKey: key.secretKey, daemonToken: 'daemon-token', serverHttpBaseUrl: 'https://daemon-home.invalid',
+        }),
+      }, source);
+    } });
+  rpc.registerHandler(method, async (_input, context) => {
+    handled++;
+    admittedContext = context;
+    return { actor: context?.machineAdmission?.actorAccountId,
+      current: await context?.verifyMachineAdmissionCurrent?.(), stillCurrent: await context?.verifyMachineAdmissionCurrent?.() };
+  });
+  const request = { method: prefixedMethod, params: {}, machineAdmission, callerAuthority: 'present_user' as const };
+  try {
+    expect(await rpc.handleRequest(request, undefined, 'authenticated_home_socket'))
+      .toEqual({ actor: 'alice', current: true, stillCurrent: true });
+    expect(admissions).toBe(1);
+    expect(network).not.toHaveBeenCalled();
+    if (!admittedContext) throw new Error('The socket owner was not reached');
+    current = false;
+    // Reusing the handler context does not carry an admission result into a
+    // separate request, even though the original finite lifetime remains active.
+    expect(await rpc.invokeLocal(method, {}, { rpcContext: admittedContext }))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(network).toHaveBeenCalledTimes(1);
+    current = true;
+    expect(await rpc.invokeLocal(method, {}, { rpcContext: { ...admittedContext,
+      machineAdmission: { ...machineAdmission, actorAccountId: 'foreign-account' } } }))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(await rpc.handleRequest({ ...request, machineAdmission: { ...machineAdmission, installationId: 'other-installation' } },
+      undefined, 'authenticated_home_socket')).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(await rpc.invokeLocal(method, { machineId: 'other-machine' }, { rpcContext: admittedContext }))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(await rpc.invokeLocal(method, { machineAdmission }, { localActionContext: { authority: 'account_automation' } }))
+      .toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+    expect(handled).toBe(1);
+  } finally { network.mockRestore(); }
+});
+
+it('consumes Home socket admission once and freshly verifies peer requests carrying the same or copied facts', async () => {
+  const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine-a',
+    installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'plain' as const };
+  const method = RPC_METHODS.SCM_BACKEND_DESCRIBE;
+  const prefixedMethod = `machine-a:${method}`;
+  const key = tweetnacl.sign.keyPair();
+  let current = true;
+  let handled = 0;
+  // Only Home HTTP is substituted; the real admission reader signs the exact
+  // requester/method tuple and the real authorizer decides each peer request.
+  const network = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+    expect(String(url)).toBe('https://daemon-home.invalid/v1/machines/machine-a/admission/verify');
+    const body = raw as { context: unknown; proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
+    const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
+    expect(verifyMachineInstallationProof({ publicKey: key.publicKey, proof: body.proof, payload: {
+      version: 1, machineId: 'machine-a', installationId: 'installation-a', accountId: 'alice',
+      rpcAdmission: { context, method: prefixedMethod },
+    } })).toBe(true);
+    return current ? { status: 200, data: { v: 1, ok: true } } : { status: 403, data: { error: 'access_denied' } };
+  });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionMode: 'plain', logger: () => {},
+    authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: 'machine-a',
+      resolveHomeServerIdentityId: async () => 'home',
+      resolveCustodianAccountId: async () => 'alice', resolveInstallationId: () => 'installation-a',
+      verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: key.secretKey,
+        daemonToken: 'daemon-token', serverHttpBaseUrl: 'https://daemon-home.invalid' }),
+    }, source) });
+  rpc.registerHandler(method, (_input, context) => {
+    handled++;
+    return { actor: context?.machineAdmission?.actorAccountId };
+  });
+  const request = { method: prefixedMethod, params: {}, machineAdmission, receivingMachineAdmission: machineAdmission,
+    callerAuthority: 'present_user' as const };
+  try {
+    expect(await rpc.handleRequest(request, undefined, 'authenticated_home_socket')).toEqual({ actor: 'alice' });
+    expect(network).not.toHaveBeenCalled();
+    expect(handled).toBe(1);
+    expect(await rpc.handleRequest(request)).toEqual({ actor: 'alice' });
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(handled).toBe(2);
+    current = false;
+    expect(await rpc.handleRequest({ ...request, receivingMachineAdmission: { ...machineAdmission } }))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(handled).toBe(2);
+  } finally { network.mockRestore(); }
+});
+
+it.each([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE])(
+  'reuses admitted Session wake authority without admitting the private raw transport (%s)', async method => {
+    let active = true;
+    let rawAdmissions = 0;
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'machine-a',
+        resolveCustodianAccountId: async () => 'alice', resolveInstallationId: () => 'installation-a',
+        // Home refuses direct raw spawn for a grantee; the Action ingress has
+        // already admitted Use. Only this genuine network boundary is replaced.
+        verifyMachineAdmission: async () => { rawAdmissions++; return false; },
+      }) });
+    rpc.registerHandler(method, async (_input, context) => ({ type: 'success', sessionId: 'session-a',
+      actor: context?.machineAdmission?.actorAccountId }));
+    const request = { type: 'resume-session', sessionId: 'session-a', directory: '/repo' };
+    for (const actor of ['bob', 'alice']) {
+      const rpcContext = { machineAdmission: { actorAccountId: actor, custodianAccountId: 'alice',
+        machineId: 'machine-a', installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const },
+        verifyMachineAdmissionCurrent: async () => active };
+      expect(await rpc.invokeLocal(method, request, { rpcContext }))
+        .toEqual({ type: 'success', sessionId: 'session-a', actor });
+      expect(rawAdmissions).toBe(0);
+      active = false;
+      expect(await rpc.invokeLocal(method, request, { rpcContext })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      active = true;
+      expect(await rpc.invokeLocal(method, { ...request, machineId: 'foreign-machine' }, { rpcContext }))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(await rpc.invokeLocal(method, request, { rpcContext: { ...rpcContext,
+        machineAdmission: { ...rpcContext.machineAdmission, installationId: 'replaced-installation' } } }))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
+    const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine-a',
+      installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const };
+    expect(await rpc.invokeLocal(method, request, { rpcContext: { machineAdmission } }))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(await rpc.invokeLocal(method, { directory: '/repo' }, { rpcContext: { machineAdmission,
+      verifyMachineAdmissionCurrent: async () => true } })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(rawAdmissions).toBe(2);
+  },
+);
+
+it('finishes admitted Machine preparation and refuses the next request after authority withdrawal', async () => {
   const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine-a',
     installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const };
   let current = true;
@@ -859,10 +1231,12 @@ it('rechecks the exact stamped Machine authority after asynchronous handler prep
     return { effectAllowed: await context?.verifyMachineAdmissionCurrent?.() };
   });
   expect(await rpc.handleRequest({ method: 'machine-a:prepare-effect', params: {}, machineAdmission }))
-    .toEqual({ effectAllowed: false });
+    .toEqual({ effectAllowed: true });
+  expect(await rpc.handleRequest({ method: 'machine-a:prepare-effect', params: {}, machineAdmission }))
+    .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
 
-it('retains a live Machine authority verifier for accepted work after transport cancellation', async () => {
+it('keeps accepted work on local cancellation after Machine authority withdrawal', async () => {
   const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine-a',
     installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const };
   let current = true;
@@ -880,22 +1254,23 @@ it('retains a live Machine authority verifier for accepted work after transport 
   rpc.onSocketConnect(boundary.socket);
   const response = rpc.handleRequest({ method: 'machine-a:accepted-work', params: {}, machineAdmission, requestId: 'accepted-request' });
   await vi.waitFor(() => expect(handlerContext).toBeDefined());
+  current = false;
+  expect(await handlerContext?.verifyMachineAdmissionCurrent?.()).toBe(true);
   boundary.trigger('rpc-cancel', { requestId: 'accepted-request' });
   expect(await response).toEqual({ accepted: true });
   expect(await handlerContext?.verifyMachineAdmissionCurrent?.()).toBe(false);
-  expect(await handlerContext?.verifyMachineAuthorityCurrent?.()).toBe(true);
-  current = false;
-  expect(await handlerContext?.verifyMachineAuthorityCurrent?.()).toBe(false);
 });
 
-it.each(['plain', 'e2ee'] as const)('does not disclose confidential continuation errors in %s responses or logs', async (mode) => {
+it.each((['plain', 'e2ee'] as const).flatMap(mode => [
+  { mode, method: 'daemon.approval.request.secretContinue.v1' },
+  { mode, method: 'daemon.secrets.source.invoke.v1' },
+]))('does not disclose confidential $method errors in $mode responses or logs', async ({ mode, method }) => {
   const secret = 'd26-recognizable-private-value';
   const logs: unknown[] = [];
   const key = new Uint8Array(32).fill(19);
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a',
     ...(mode === 'plain' ? { encryptionMode: 'plain' as const } : { encryptionKey: key, encryptionVariant: 'dataKey' as const }),
     logger: (message, data) => logs.push({ message, data }) });
-  const method = 'daemon.approval.request.secretContinue.v1';
   rpc.registerHandler(method, () => { throw new Error(`native input echoed ${secret}`); });
   const request = { method: `machine-a:${method}`, params: mode === 'plain'
     ? { choice: { kind: 'once', value: secret } }
@@ -905,7 +1280,81 @@ it.each(['plain', 'e2ee'] as const)('does not disclose confidential continuation
   expect(JSON.stringify({ opened, logs })).not.toContain(secret);
   expect(opened).toMatchObject({ errorCode: 'confidential_continuation_failed' });
 });
-function rpcContent(key: Uint8Array): SocketRpcContent {
+it('negotiates compressed Machine RPC results and keeps the encrypted envelope explicit', async () => {
+  const { StoredJsonContentEnvelopeSchema } = await import('@happier-dev/protocol');
+  const { openSessionDataKeyBundle, openSessionDataKeyBundleV0 } = await import('@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto');
+  const key = new Uint8Array(32).fill(19);
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionKey: key,
+    encryptionVariant: 'dataKey', logger: () => {} });
+  const readResults = [
+    [RPC_METHODS.SCM_STATUS_SNAPSHOT, { success: true, snapshot: { entries: Array.from({ length: 20000 }, (_, i) =>
+      ({ path: `packages/workspace-module-${i}/src/runtime/entry.ts`, status: 'modified', staged: false, additions: 18, deletions: 4 })) } }],
+    [RPC_METHODS.SCM_DIFF_COMMIT, { success: true, diff: '+export const runtimeRegistration = registerRuntimeEntry();\n'.repeat(24000) }],
+    [RPC_METHODS.SCM_LOG_LIST, { success: true, entries: Array.from({ length: 2500 }, (_, i) =>
+      ({ sha: i.toString(16).padStart(40, '0'), subject: 'refactor(runtime): preserve registration', author: 'Fixture' })) }],
+    [RPC_METHODS.SCM_FILE_READ, { success: true, contentBase64: Buffer.from('export const runtimeRegistration = registerRuntimeEntry();\n'.repeat(10000)).toString('base64') }],
+  ] as const;
+  const { createServer } = await import('node:http');
+  const { Server } = await import('socket.io');
+  const { io: openSocket } = await import('socket.io-client');
+  const { callSocketRpc } = await import('@happier-dev/sync-client');
+  const http = createServer();
+  const io = new Server(http, { transports: ['websocket'] });
+  let reply: unknown;
+  io.on('connection', socket => {
+    socket.on(SOCKET_RPC_EVENTS.CALL, (request, ack) => {
+      void rpc.handleRequest(request, result => {
+        reply = result;
+        ack({ ok: true, result });
+      }, 'authenticated_home_socket');
+    });
+  });
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const address = http.address();
+  if (!address || typeof address === 'string') throw new Error('Missing loopback address');
+  const caller = openSocket(`http://127.0.0.1:${address.port}`, { transports: ['websocket'], autoConnect: false });
+  const measurements = [];
+  try {
+    await new Promise<void>(resolve => {
+      caller.once('connect', resolve);
+      caller.connect();
+    });
+    let ackBytes = 0;
+    caller.io.engine.on('packet', packet => {
+      // Engine.IO removes its one-byte message discriminator before delivery.
+      if (packet.type === 'message' && typeof packet.data === 'string') ackBytes = 1 + Buffer.byteLength(packet.data);
+    });
+    for (const [method, value] of readResults) {
+      rpc.registerHandler(method, () => value);
+      const content = rpcContent(key);
+      const call = (version?: 1) => callSocketRpc({
+        socket: caller,
+        target: { kind: 'machine', id: 'machine-a' },
+        method,
+        params: {},
+        content: { ...content, ...(version === 1 ? { responseContentVersion: 1 } : {}) },
+      });
+      await expect(call()).resolves.toEqual(value);
+      const before = ackBytes;
+      if (typeof reply !== 'string') throw new Error('Expected legacy ciphertext');
+      expect(await openSessionDataKeyBundleV0(decodeBase64(reply), key)).toMatchObject({ status: 'authenticated', value: { r: value } });
+      await expect(call(1)).resolves.toEqual(value);
+      const envelope = StoredJsonContentEnvelopeSchema.parse({ t: 'encrypted', c: reply });
+      expect(StoredJsonContentEnvelopeSchema.safeParse({ t: 'encrypted', v: reply }).success).toBe(false);
+      if (envelope.t !== 'encrypted') throw new Error('Expected encrypted fixture');
+      const bytes = decodeBase64(envelope.c);
+      measurements.push({ method, before, after: ackBytes, version: bytes[0] });
+      expect(await openSessionDataKeyBundle(bytes, key)).toMatchObject({ status: 'authenticated', value: { r: value } });
+    }
+  } finally {
+    caller.close();
+    await io.close();
+  }
+  console.info('P03_NET_WIRE_RPC_ACK_BYTES', JSON.stringify(measurements));
+  expect(measurements.map(({ version }) => version)).toEqual([1, 1, 1, 1]);
+});
+
+function rpcContent(key: Uint8Array): Extract<SocketRpcContent, { mode: 'e2ee' }> {
   return { mode: 'e2ee', cipher: {
     encryptRaw: async value => encodeBase64(encrypt(key, 'dataKey', value)),
     decryptRaw: async value => decrypt(key, 'dataKey', decodeBase64(value)),
@@ -1127,6 +1576,76 @@ function createSocketEventBoundary(clientType?: 'machine-scoped' | 'session-scop
 }
 
 describe('RpcHandlerManager registration receipts', () => {
+  it.each(['batch', 'legacy', 'legacy-rejection'] as const)('settles each method through a %s registration receipt', async (receipt) => {
+    const accepted = vi.fn();
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {},
+      onRegistrationAcknowledged: accepted });
+    const methods = Array.from({ length: 200 }, (_, index) => `method-${index}`);
+    for (const method of methods) rpc.registerHandler(method, () => null);
+    const boundary = createSocketEventBoundary('machine-scoped');
+    rpc.onSocketConnect(boundary.socket, { offerRegistrationBatch: true });
+    // An old Home reads just the first method and sends its existing receipt.
+    const [first, ...remaining] = methods.map(method => `machine-1:${method}`);
+    if (receipt === 'batch') {
+      expect(boundary.emit.mock.calls).toEqual([['rpc-register', {
+        method: first, batch: { v: 1, remainingMethods: remaining },
+      }]]);
+      boundary.trigger('rpc-registered-batch', { v: 1, registered: [first, ...remaining], rejected: [] });
+      expect(boundary.emit.mock.calls).toHaveLength(1);
+    } else {
+      if (receipt === 'legacy') boundary.trigger('rpc-registered', { method: first });
+      else boundary.trigger('rpc-error', { type: 'register', error: 'Forbidden' });
+      for (const method of remaining) boundary.trigger('rpc-registered', { method });
+      expect(boundary.emit.mock.calls.map(([, body]) => body.method)).toEqual([first, ...remaining]);
+    }
+    await expect(rpc.waitForRegisteredHandlers(receipt === 'legacy-rejection' ? methods.slice(1) : methods, { timeoutMs: 1000 })).resolves.toEqual({ status: 'ready' });
+    expect(accepted.mock.calls.flat()).toEqual(receipt === 'legacy-rejection' ? remaining : [first, ...remaining]);
+  });
+
+  it.each(['direct', 'owned'] as const)('publishes method additions and reconnects without republishing %s handler replacements', async (registration) => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
+    const methods = Array.from({ length: 24 }, (_, index) => `core.method-${index}`);
+    const register = (revision: number) => {
+      const registerHandlers = () => {
+        for (const method of methods) rpc.registerHandler(method, () => ({ revision }));
+      };
+      if (registration === 'owned') rpc.replaceOwnedHandlers('machine-surface', registerHandlers);
+      else registerHandlers();
+    };
+    register(0);
+    const boundary = createSocketEventBoundary();
+    const registrations = () => boundary.emit.mock.calls
+      .filter(([event]) => event === SOCKET_RPC_EVENTS.REGISTER)
+      .map(([, payload]) => payload.method);
+    rpc.onSocketConnect(boundary.socket);
+    expect(registrations()).toEqual(methods.map(method => `machine-1:${method}`));
+    // Keep one receipt pending: replacing a handler is not a registration retry.
+    for (const method of methods.slice(1)) {
+      boundary.trigger(SOCKET_RPC_EVENTS.REGISTERED, { method: `machine-1:${method}` });
+    }
+    boundary.emit.mockClear();
+    for (let revision = 1; revision <= 10; revision++) register(revision);
+    expect(registrations()).toEqual([]);
+    await expect(rpc.invokeLocal(methods[0], {})).resolves.toEqual({ revision: 10 });
+    await expect(rpc.waitForRegisteredHandlers(methods.slice(1), { timeoutMs: 1_000 }))
+      .resolves.toEqual({ status: 'ready' });
+    expect(rpc.replayUnacknowledgedHandlerRegistrations()).toEqual([methods[0]]);
+
+    boundary.emit.mockClear();
+    rpc.registerHandler('core.added', () => ({ revision: 1 }));
+    expect(registrations()).toEqual(['machine-1:core.added']);
+    boundary.emit.mockClear();
+    rpc.unregisterHandler(methods[0]);
+    rpc.registerHandler(methods[0], () => ({ revision: 11 }));
+    expect(registrations()).toEqual([`machine-1:${methods[0]}`]);
+
+    rpc.onSocketDisconnect();
+    boundary.emit.mockClear();
+    rpc.onSocketConnect(boundary.socket);
+    expect(registrations().sort()).toEqual([...methods, 'core.added'].map(method => `machine-1:${method}`).sort());
+    await expect(rpc.invokeLocal(methods[0], {})).resolves.toEqual({ revision: 11 });
+  });
+
   it.each(['machine-scoped', 'session-scoped'] as const)(
     'publishes only handlers owned by the %s socket across connect, late registration and replay',
     async (clientType) => {
@@ -1207,6 +1726,9 @@ describe('RpcHandlerManager registration receipts', () => {
       type: 'register', method: 'machine-1:daemon.connectedAccounts.control.command',
       error: 'Machine unavailable', retryable: true,
     });
+    boundary.emit.mockClear();
+    rpc.registerHandler('session.unlisted', () => null);
+    expect(boundary.emit.mock.calls).toEqual([]);
     expect(rpc.replayUnacknowledgedHandlerRegistrations()).toEqual(['daemon.connectedAccounts.control.command']);
     rpc.onSocketDisconnect();
     boundary.emit.mockClear();
@@ -1219,7 +1741,7 @@ describe('RpcHandlerManager registration receipts', () => {
     ]);
     boundary.emit.mockClear();
     rpc.registerHandler('session.unlisted', () => null);
-    expect(boundary.emit.mock.calls).toEqual([[SOCKET_RPC_EVENTS.REGISTER, { method: 'machine-1:session.unlisted' }]]);
+    expect(boundary.emit.mock.calls).toEqual([]);
     // An older relay has no retry classification; an uncorrelated refusal
     // cannot turn a legitimate registration into a permanent denial.
     boundary.trigger(SOCKET_RPC_EVENTS.ERROR, { type: 'register', error: 'Forbidden' });
@@ -1497,7 +2019,8 @@ describe('RpcHandlerManager.handleRequest (plaintext)', () => {
     await expect(rpc.handleRequest({
       method: 'sess_1:demo.failure',
       params: {},
-    })).resolves.toEqual({ error: 'handler failed' });
+    })).resolves.toEqual({ error: 'handler failed',
+      failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null } });
 
     expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({
       method: 'demo.failure', requestId: expect.any(String), outcomeCode: 'unclassified_error',
@@ -1536,30 +2059,102 @@ describe('RpcHandlerManager.handleRequest (plaintext)', () => {
     if (outcomeCode === 'unclassified_error') expect(JSON.stringify(logger.mock.calls)).not.toContain(error);
   });
 
-  it('projects only explicit protocol RPC error codes into the plaintext response', async () => {
+  it.each(['plain', 'e2ee'] as const)('preserves RPC codes and native causes through redacted %s responses', async mode => {
+    const key = new Uint8Array(32).fill(23);
+    const content: SocketRpcContent = mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', cipher: {
+      encryptRaw: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+      decryptRaw: async value => decrypt(key, 'dataKey', decodeBase64(value)),
+    } };
     const rpc = new RpcHandlerManager({
       scopePrefix: 'sess_1',
-      encryptionMode: 'plain',
+      ...(mode === 'plain' ? { encryptionMode: 'plain' as const } : { encryptionKey: key, encryptionVariant: 'dataKey' as const }),
       logger: () => {},
     });
     rpc.registerHandler('demo.typedFailure', async () => {
       throw new RpcError('workspace root is unsafe', 'workspace_root_unsafe');
     });
     rpc.registerHandler('demo.filesystemFailure', async () => {
-      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      throw Object.assign(new Error('permission denied token=PRIVATE_TOKEN'), { code: 'EACCES' });
     });
-
-    await expect(rpc.handleRequest({
-      method: 'sess_1:demo.typedFailure',
-      params: {},
-    })).resolves.toEqual({
+    const finiteDetails = { kind: 'finiteCommand' as const, phase: 'teardown' as const, step: 1, exitCode: 7, signal: null };
+    rpc.registerHandler('demo.teardownFailure', async () => {
+      throw Object.assign(new RpcError('project_setup_step_failed', 'project_setup_step_failed'), { details: finiteDetails });
+    });
+    rpc.registerHandler('demo.invalidTeardownFailure', async () => {
+      throw Object.assign(new RpcError('project_setup_step_failed', 'project_setup_step_failed'), {
+        details: { ...finiteDetails, output: 'PRIVATE_PLUGIN_DETAILS' },
+      });
+    });
+    const producerCause = ActionFailureCauseV1Schema.parse({ phase: 'machine.setup.apply', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null });
+    rpc.registerHandler('demo.pluginFailure', async () => {
+      throw new PluginError({ code: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', message: 'Provider acknowledgment pending token=PRIVATE_TOKEN',
+        retryable: true, failureCause: producerCause,
+        details: { reason: 'PRIVATE_PLUGIN_DETAILS' } });
+    });
+    const businessFailure = { error: 'Business refusal', errorCode: 'business_refusal', failureCause: producerCause };
+    rpc.registerHandler('demo.businessFailure', async () => businessFailure);
+    const pluginLookalike = { name: 'PluginError', code: 'business_refusal', retryable: 'true' };
+    rpc.registerHandler('demo.pluginLookalike', async () => pluginLookalike);
+    rpc.registerHandler('demo.forwardedFailure', async () => {
+      throw Object.assign(new Error('setup failed token=PRIVATE_TOKEN'), { failureCause: producerCause });
+    });
+    rpc.registerHandler('demo.activityFailure', async () => {
+      throw Object.assign(new RpcError('setup failed token=PRIVATE_TOKEN', 'activity_unavailable', producerCause), {
+        requestId: 'retained-activity-request', effectAttempted: false,
+        details: { reason: 'PRIVATE_PLUGIN_DETAILS' },
+      });
+    });
+    rpc.registerHandler('demo.attemptedFailure', async () => {
+      throw Object.assign(new RpcError('activity failed', 'activity_unavailable', producerCause), {
+        requestId: 'retained-attempted-request', effectAttempted: true,
+      });
+    });
+    rpc.registerHandler('demo.invalidFailureMetadata', async () => {
+      throw Object.assign(new RpcError('activity failed', 'activity_unavailable', producerCause), {
+        requestId: { secret: 'PRIVATE_PLUGIN_DETAILS' }, effectAttempted: 'true',
+      });
+    });
+    const invoke = async (name: string) => {
+      const method = `sess_1:${name}`;
+      const callId = '0123456789abcdef0123456789abcdef';
+      const params = await socketRpcCodec.encodeParams(content, {}, { method, callId });
+      const result = await rpc.handleRequest({ method, params });
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_TOKEN');
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_PLUGIN_DETAILS');
+      return socketRpcCodec.decodeResult(content, { ok: true, result }, callId);
+    };
+    await expect(invoke('demo.typedFailure')).resolves.toEqual({
       error: 'workspace root is unsafe',
       errorCode: 'workspace_root_unsafe',
+      failureCause: { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'workspace_root_unsafe', httpStatus: null },
     });
-    await expect(rpc.handleRequest({
-      method: 'sess_1:demo.filesystemFailure',
-      params: {},
-    })).resolves.toEqual({ error: 'permission denied' });
+    await expect(invoke('demo.teardownFailure')).resolves.toMatchObject({
+      errorCode: 'project_setup_step_failed', details: finiteDetails,
+    });
+    const invalidFinite = await invoke('demo.invalidTeardownFailure');
+    expect(invalidFinite).toMatchObject({ errorCode: 'project_setup_step_failed' });
+    expect(invalidFinite).not.toHaveProperty('details');
+    await expect(invoke('demo.pluginFailure')).rejects.toMatchObject({
+      code: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', failureCause: producerCause,
+      message: expect.stringContaining('Provider acknowledgment pending'),
+    });
+    await expect(invoke('demo.businessFailure')).resolves.toEqual(businessFailure);
+    await expect(invoke('demo.pluginLookalike')).resolves.toEqual(pluginLookalike);
+    const native = await invoke('demo.filesystemFailure');
+    expect(native).toMatchObject({ error: expect.stringContaining('permission denied'),
+      failureCause: { phase: 'rpc.handler', errorCode: 'EACCES', httpStatus: null } });
+    expect(native).not.toHaveProperty('errorCode');
+    expect(JSON.stringify(native)).not.toContain('PRIVATE_TOKEN');
+    await expect(invoke('demo.forwardedFailure')).resolves.toEqual({ error: expect.stringContaining('setup failed'), failureCause: producerCause });
+    const forwarded = await invoke('demo.activityFailure');
+    expect(forwarded).toEqual({ error: expect.stringContaining('setup failed'), errorCode: 'activity_unavailable',
+      requestId: 'retained-activity-request', effectAttempted: false, failureCause: producerCause });
+    expect(JSON.stringify(forwarded)).not.toContain('PRIVATE_TOKEN');
+    expect(JSON.stringify(forwarded)).not.toContain('PRIVATE_PLUGIN_DETAILS');
+    await expect(invoke('demo.attemptedFailure')).resolves.toEqual({ error: 'activity failed', errorCode: 'activity_unavailable',
+      requestId: 'retained-attempted-request', effectAttempted: true, failureCause: producerCause });
+    await expect(invoke('demo.invalidFailureMetadata')).resolves.toEqual({ error: 'activity failed', errorCode: 'activity_unavailable',
+      failureCause: producerCause });
   });
 
   it.each(['plain', 'e2ee'] as const)('refuses an unavailable private continuation without disclosing its operand in %s replies or logs', async mode => {
@@ -1581,6 +2176,31 @@ describe('RpcHandlerManager.handleRequest (plaintext)', () => {
     expect(JSON.stringify({ res, opened, logs })).not.toContain(value);
     if (mode === 'e2ee') expect(typeof res).toBe('string');
   });
+
+  it.each(['plain', 'e2ee'] as const)(
+    'keeps private browser credential exchanges out of receipts and exception replies in %s', async mode => {
+    for (const method of [RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ, RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY,
+      RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY]) {
+      const logs: unknown[] = [];
+      const receipt = vi.fn(() => null);
+      const key = new Uint8Array(32).fill(19);
+      const rpc = new RpcHandlerManager({ scopePrefix: 'machine',
+        ...(mode === 'plain' ? { encryptionMode: 'plain' as const } : { encryptionKey: key, encryptionVariant: 'dataKey' as const }),
+        logger: (message, data) => logs.push({ message, data }), projectTransportAcknowledgement: receipt });
+      rpc.registerHandler(method, () => { throw new Error('COOKIE_SENTINEL /native/path'); });
+      const params = { value: 'COOKIE_SENTINEL' };
+      const failureResponse = await rpc.handleRequest({ method: `machine:${method}`,
+        params: mode === 'plain' ? params : await sealRpcRequest(key, `machine:${method}`, params) });
+      const failure = mode === 'plain' ? failureResponse : await openRpcResponse(key, failureResponse);
+      expect(failure).toEqual({ error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
+      expect(JSON.stringify({ failure, logs })).not.toContain('COOKIE_SENTINEL');
+      rpc.registerHandler(method, () => ({ status: 'ready', cookies: [{ value: 'COOKIE_SENTINEL' }] }));
+      const response = await rpc.handleRequest({ method: `machine:${method}`,
+        params: mode === 'plain' ? {} : await sealRpcRequest(key, `machine:${method}`, {}), transportResponseEnvelopeVersion: 1 });
+      if (mode === 'e2ee') expect(JSON.stringify(response)).not.toContain('COOKIE_SENTINEL');
+      expect(receipt).not.toHaveBeenCalled();
+    }
+    });
 
   it('passes a server-stamped permission actor to the transport handler but never fabricates one locally', async () => {
     const rpc = new RpcHandlerManager({
@@ -1737,9 +2357,12 @@ describe('RpcHandlerManager.handleRequest (encrypted)', () => {
       params: rawEnvelope,
     } as Parameters<typeof rpc.handleRequest>[0]);
     expect(missingOrigin).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    // Typed admission refusals carry no-effect evidence and their admission phase (3d0ffa407d4).
     expect(await openRpcResponse(encryptionKey, missingOrigin as string)).toEqual({
       error: RPC_ERROR_MESSAGES.FORBIDDEN,
       errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      effectAttempted: false,
+      failureCause: expect.objectContaining({ phase: 'rpc.admission.reserved_server_origin', errorCode: RPC_ERROR_CODES.FORBIDDEN }),
     });
     expect(handler).toHaveBeenCalledTimes(1);
   });
@@ -1806,6 +2429,8 @@ describe('RpcHandlerManager.handleRequest (encrypted)', () => {
       expect(await openRpcResponse(encryptionKey, response as string)).toEqual({
         error: RPC_ERROR_MESSAGES.FORBIDDEN,
         errorCode: RPC_ERROR_CODES.FORBIDDEN,
+        effectAttempted: false,
+        failureCause: expect.objectContaining({ phase: 'rpc.admission.reserved_server_origin', errorCode: RPC_ERROR_CODES.FORBIDDEN }),
       });
     }
 
@@ -1873,6 +2498,33 @@ describe('RpcHandlerManager.handleRequest (encrypted)', () => {
     ).toEqual({ status: 'stopped' });
   });
 
+  it.each([
+    [undefined, 'session_authorization'],
+    [{ kind: 'session.write', sessionId: 'other-session' } as const, 'session_target'],
+  ])('returns the daemon admission cause for rejected Stop with proof %j', async (authorization, predicate) => {
+    const encryptionKey = new Uint8Array(32).fill(11);
+    const method = `machine_1:${RPC_METHODS.STOP_SESSION}`;
+    const rpc = new RpcHandlerManager({
+      scopePrefix: 'machine_1', encryptionKey, encryptionVariant: 'dataKey',
+      authorizeRequest: (request) => authorizeMachineRpcRequest(request), logger: () => {},
+    });
+    rpc.registerHandler(RPC_METHODS.STOP_SESSION, async () => ({ status: 'stopped' }));
+
+    const response = await rpc.handleRequest({
+      method,
+      params: await sealRpcRequest(encryptionKey, method, { sessionId: 'sess_1' }),
+      authorization,
+      transportResponseEnvelopeVersion: 1,
+    });
+
+    expect(response).toMatchObject({ v: 1 });
+    expect(await openRpcResponse(encryptionKey, (response as { result: string }).result)).toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      effectAttempted: false,
+      failureCause: { phase: `rpc.admission.${predicate}`, errorCode: RPC_ERROR_CODES.FORBIDDEN },
+    });
+  });
+
   it('rejects encrypted requests when the authorization hook rejects', async () => {
     const encryptionKey = new Uint8Array(32).fill(11);
     const rpc = new RpcHandlerManager({
@@ -1912,6 +2564,7 @@ describe('RpcHandlerManager.handleRequest (encrypted)', () => {
     expect(await openRpcResponse(encryptionKey, encryptedResult as string)).toEqual({
       error: RPC_ERROR_MESSAGES.FORBIDDEN,
       errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      effectAttempted: false,
     });
   });
 
@@ -2164,7 +2817,161 @@ describe('RpcHandlerManager in-flight request tracking', () => {
   });
 });
 
+describe('RpcHandlerManager external Action cancellation', () => {
+  it.each([
+    { scenario: 'projects caller cancellation while signed Home verification is pending', outcome: 'cancelled' },
+    { scenario: 'preserves a signed Home refusal determined before caller cancellation', outcome: 'credential_scope_denied' },
+    { scenario: 'preserves an invalid encrypted envelope determined before caller cancellation', outcome: 'invalid_encrypted_envelope' },
+    { scenario: 'opens a valid Action after signed Home verification', outcome: 'ok' },
+  ])('$scenario', async ({ outcome }) => {
+    const accountId = 'requester';
+    const target = { kind: 'machine' as const, machineId: 'receiver' };
+    const installationId = 'test-installation';
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
+    const credentials = { token: 'test-credential', encryption: { ...material,
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } };
+    const binding = { actionId: 'browser.diagnostics.snapshot', target, accountId,
+      requestId: 'external-action-request', serverIdentityId: 'srv_requester',
+      authentication: { kind: 'account' as const, tokenEpoch: 3 } };
+    const envelope = sealExternalActionRequestV2({ binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      material: outcome === 'invalid_encrypted_envelope' ? { ...material, machineKey: new Uint8Array(32).fill(20) } : material,
+      input: { browserSessionId: 'browser-session', viewId: 'browser-view' }, randomBytes: tweetnacl.randomBytes });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-root', binding: { ...binding,
+      custodianAccountId: accountId, machineId: target.machineId, installationId, accountEncryptionMode: 'e2ee',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+    const completion = vi.fn();
+    const rpc = new RpcHandlerManager({ scopePrefix: target.machineId, encryptionKey: material.machineKey,
+      encryptionVariant: 'dataKey', logger: completion });
+    const boundary = createSocketEventBoundary();
+    rpc.onSocketConnect(boundary.socket);
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const cancel = vi.fn(() => boundary.trigger(SOCKET_RPC_EVENTS.CANCEL, { requestId }));
+    const verifying = createDeferredVoid();
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, options) => {
+      expect(new URL(String(url)).pathname).toContain('/execution-authorization/verify');
+      if (outcome === 'credential_scope_denied') {
+        throw readSignedHomeAuthorizationHttpError(403, { error: 'credential_scope_denied' }, String(url));
+      }
+      if (outcome === 'cancelled') {
+        const signal = options?.signal;
+        if (!(signal instanceof AbortSignal)) throw new Error('Missing verification cancellation signal');
+        const waiting = new Promise<never>((_, reject) =>
+          signal.addEventListener('abort', () => reject(new CanceledError()), { once: true }));
+        verifying.resolve();
+        return await waiting;
+      }
+      return { status: 200, data: { ok: true } };
+    });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(String(url)).pathname) {
+        case '/v1/account/profile': return { status: 200, data: { id: accountId } };
+        case '/v1/account/encryption/currentness': return { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
+          signingKeyFingerprint: null,
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey), updatedAt: 1 } };
+        case '/v2/account/settings': return { status: 200, data: { version: 1,
+          content: prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' }) } };
+        default: throw new Error('Unexpected requester read');
+      }
+    });
+    const diagnostic = vi.spyOn(fileLogger, 'warnLocalFile').mockImplementation((_message, data) => {
+      // Strict open and the verifier report the refusal before projecting the reply.
+      if (data && typeof data === 'object' && 'phase' in data &&
+        ((outcome === 'invalid_encrypted_envelope' && 'refusalBranch' in data && data.refusalBranch === 'strict_open')
+          || (outcome === 'credential_scope_denied' && data.phase === 'signed_root_http_status'))) cancel();
+    });
+    const serverHttpBaseUrl = 'https://requester-home.invalid';
+    const verify = (request: Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0]['signal']) =>
+      verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: binding.actionId, target,
+        installationId, privateKey: installation.secretKey, serverHttpBaseUrl, signal: request });
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    registerExternalActionRpcHandler(rpc, { machineId: target.machineId, currentServerId: 'home-profile',
+      currentServerHttpBaseUrl: serverHttpBaseUrl, resolveAccountId: async () => accountId,
+      resolveInstallationId: () => installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+      verifyExecutionAuthorization: request => verify(request.signal), resolveTarget: async () => target, executor,
+      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,
+        purpose: { kind: 'external_action' }, machineId: target.machineId, installationId,
+        installationPrivateKey: installation.secretKey, serverId: 'home-profile', serverIdentityId: binding.serverIdentityId,
+        serverHttpBaseUrl, ownCredentials: credentials, isCurrent: () => verify(request.signal),
+        createExecutor: () => executor }),
+    });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      const pending: Promise<unknown> = rpc.handleRequest({ method: `${target.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+        requestId, authorization: { kind: 'action.api.serverOrigin' }, params: {
+          actionId: binding.actionId, envelope, principal: { accountId, authentication: binding.authentication, authority: 'present_user' },
+          placement: { machineId: target.machineId, target }, executionAuthorization: authorization,
+        } }, undefined, 'authenticated_home_socket');
+      if (outcome === 'cancelled') {
+        await Promise.race([verifying.promise, pending]);
+        cancel();
+      }
+      const result = parseExternalActionDaemonDispatchResult(await pending);
+      const phases = diagnostic.mock.calls.flatMap(([, data]) =>
+        data && typeof data === 'object' && 'phase' in data && typeof data.phase === 'string' ? [data.phase] : []);
+      if (outcome === 'ok') expect(result?.kind, phases.join(', ')).toBe('response');
+      else {
+        expect(cancel, phases.join(', ')).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ kind: 'invalid_request', errorCode: outcome, requestId: binding.requestId });
+      }
+      expect(completion).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({ outcomeCode: outcome,
+        ...(outcome === 'cancelled' ? { effectAttempted: false } : {}) }));
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
+      diagnostic.mockRestore();
+      await channel.close();
+    }
+  });
+});
+
 describe('RpcHandlerManager request lifetime', () => {
+  it.each([
+    { when: 'during handler execution', outcome: 'success', succeeded: true },
+    { when: 'during response encoding', outcome: 'success', succeeded: true },
+    { when: 'during handler execution', outcome: 'failure', succeeded: false },
+    { when: 'during response encoding', outcome: 'failure', succeeded: false },
+  ])('preserves the settled $outcome RPC result after cancellation $when', async ({ when, succeeded }) => {
+    const encryptionKey = new Uint8Array(32).fill(13);
+    const logger = vi.fn();
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-settlement', encryptionKey,
+      encryptionVariant: 'dataKey', logger });
+    const boundary = createSocketEventBoundary();
+    const requestId = 'settled-action-request';
+    const result = succeeded ? { ok: true, result: { environmentRemoved: true } }
+      : { ok: false, errorCode: 'native_refused', error: 'native_refused' };
+    const entered = createDeferredVoid();
+    let cancelled = false;
+    rpc.registerHandler('demo.settle', async (_input: unknown, context?: RpcHandlerContext) => {
+      if (!context) throw new Error('Missing receiving context');
+      const aborted = new Promise<void>(resolve => context.signal.addEventListener('abort', () => {
+        cancelled = true;
+        resolve();
+      }, { once: true }));
+      entered.resolve();
+      if (when === 'during handler execution') await aborted;
+      else {
+        // Let the handler return before cancellation reaches the real async codec.
+        queueMicrotask(() => queueMicrotask(() => boundary.trigger('rpc-cancel', { requestId })));
+      }
+      return result;
+    });
+    rpc.onSocketConnect(boundary.socket);
+    const callback = vi.fn();
+    const pending = rpc.handleRequest({ method: 'machine-settlement:demo.settle', requestId,
+      params: await sealRpcRequest(encryptionKey, 'machine-settlement:demo.settle', {}) }, callback);
+    await entered.promise;
+    if (when === 'during handler execution') boundary.trigger('rpc-cancel', { requestId });
+    const response: unknown = await pending;
+    expect(cancelled).toBe(true);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(response);
+    expect(typeof response).toBe('string');
+    expect(await openRpcResponse(encryptionKey, response as string)).toEqual(result);
+    expect(logger).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
+      outcomeCode: succeeded ? 'ok' : 'native_refused',
+    }));
+  });
+
   it.each(['demo.page', 'demo.unrelated'])('gives every handler the full receipt-anchored forwarded budget (%s)', async method => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);

@@ -1,0 +1,251 @@
+import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import {
+  happierVoicePersonas,
+  type HappierVoicePersonaId,
+} from '@happier-dev/protocol/voice/hostedVoice';
+import {
+  applyVoiceConversationsMode,
+  resolveVoiceConversationsMode,
+  type VoiceConversationsMode,
+} from '@happier-dev/protocol/voice/settings/providerSelection';
+
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon } from '@/components/ui/icons/Icon';
+import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { t } from '@/text';
+import {
+  selectVoiceProviderOption,
+  type VoiceProviderSelectionRow,
+} from '@/voice/registry/providerSelection';
+import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+
+const OFF_ID = 'off' as const;
+type ModeChoiceId = VoiceConversationsMode | typeof OFF_ID;
+
+/**
+ * The mode a selection row belongs to, decided by the protocol mode owner on the settings that choosing the row
+ * would produce — never a second classification here.
+ */
+export function resolveVoiceSelectionRowMode(
+  voice: VoiceSettings,
+  registry: VoiceProviderRegistry,
+  row: Pick<VoiceProviderSelectionRow, 'providerId' | 'optionId'>,
+): VoiceConversationsMode | null {
+  const chosen = selectVoiceProviderOption(
+    voice,
+    registry,
+    row.providerId,
+    row.optionId,
+  );
+  return chosen ? resolveVoiceConversationsMode(chosen, registry) : null;
+}
+
+/**
+ * Voice conversations' three ways to talk (lab v12 "Conversations"): Happier Voice, Your own stack and External
+ * Realtime as choice rows, the chosen one tinted edge to edge and opening its own settings in place, then Off.
+ * Choosing a mode goes through the protocol mode owner, so each mode keeps its own setup.
+ */
+export function VoiceConversationModeChoices(
+  props: Readonly<{
+    voice: VoiceSettings;
+    registry: VoiceProviderRegistry;
+    onSelectVoice: (next: VoiceSettings) => void;
+    hostedDetail: React.ReactNode;
+    localDetail: React.ReactNode;
+    externalDetail: React.ReactNode;
+    /**
+     * What the chosen mode still needs and the action that fixes each fact (the pipeline's readiness), first in that
+     * mode's row: the row already names what hears, thinks and speaks, so no card above repeats it.
+     */
+    readiness?: React.ReactNode;
+    /** The External Realtime services this account can choose, by name, for the row's one-line description. */
+    externalServiceTitles: readonly string[];
+    /**
+     * Whether a mode can be chosen now, from the readiness model's own row selectability (never re-decided here),
+     * and why not: an unavailable mode stays visible, refuses the press and says the reason in its description.
+     */
+    availability?: Partial<Record<VoiceConversationsMode, Readonly<{ selectable: boolean; reason?: string }>>>;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const current: ModeChoiceId =
+    props.voice.providerId === null
+      ? OFF_ID
+      : (resolveVoiceConversationsMode(props.voice, props.registry) ?? OFF_ID);
+  const glyph = (name: 'stack' | 'radio' | 'x') => (
+    <Icon name={name} size={16} color={theme.colors.text.secondary} />
+  );
+  const choosable = (mode: VoiceConversationsMode) =>
+    current === mode ||
+    (props.availability?.[mode]?.selectable !== false &&
+      applyVoiceConversationsMode(props.voice, props.registry, mode) !== null);
+  const unavailableReason = (mode: VoiceConversationsMode) =>
+    current !== mode && props.availability?.[mode]?.selectable === false
+      ? props.availability[mode]?.reason
+      : undefined;
+  // The chosen mode's row opens its readiness first, then its own settings.
+  const withReadiness = (mode: VoiceConversationsMode, detail: React.ReactNode) =>
+    current === mode && props.readiness ? <>{props.readiness}{detail}</> : detail;
+  const externalSubtitle = t(
+    'settingsVoice.pages.conversations.externalModeSubtitle',
+  );
+  const options = [
+    {
+      id: 'hosted' as const,
+      title: t('settingsVoice.pages.conversations.hostedModeTitle'),
+      description:
+        unavailableReason('hosted') ??
+        t('settingsVoice.pages.conversations.hostedModeSubtitle'),
+      leading: <VoiceMarkArt pose="ready" size={16} still />,
+      disabled: !choosable('hosted'),
+      detail: withReadiness('hosted', props.hostedDetail),
+      testID: 'settings.voice.mode.hosted',
+    },
+    {
+      id: 'local' as const,
+      title: t('settingsVoice.pages.conversations.localModeTitle'),
+      description:
+        unavailableReason('local') ??
+        t('settingsVoice.pages.conversations.localModeSubtitle'),
+      leading: glyph('stack'),
+      disabled: !choosable('local'),
+      detail: withReadiness('local', props.localDetail),
+      testID: 'settings.voice.mode.local',
+    },
+    {
+      id: 'external' as const,
+      title: t('settingsVoice.pages.conversations.externalModeTitle'),
+      description:
+        props.externalServiceTitles.length > 0
+          ? `${externalSubtitle} · ${props.externalServiceTitles.join(', ')}`
+          : externalSubtitle,
+      leading: glyph('radio'),
+      disabled: !choosable('external'),
+      detail: withReadiness('external', props.externalDetail),
+      testID: 'settings.voice.mode.external',
+    },
+    {
+      id: OFF_ID,
+      title: t('settingsVoice.mode.off'),
+      description: t('settingsVoice.pages.conversations.offDescription'),
+      leading: glyph('x'),
+      testID: 'settings.voice.mode.off',
+    },
+  ];
+  const choose = (id: ModeChoiceId) => {
+    if (id === current) return;
+    if (id === OFF_ID) {
+      props.onSelectVoice({ ...props.voice, providerId: null });
+      return;
+    }
+    const next = applyVoiceConversationsMode(props.voice, props.registry, id);
+    if (next) props.onSelectVoice(next);
+  };
+  return (
+    <CorePluginUiPresentationScope>
+      <HappierRadioChoiceList<ModeChoiceId>
+        presentation="rows"
+        accessibilityLabel={t('settingsVoice.pages.conversations.serviceTitle')}
+        value={current}
+        onChange={choose}
+        theme={pluginTheme}
+        options={options}
+      />
+    </CorePluginUiPresentationScope>
+  );
+}
+
+const PERSONA_IDS = Object.keys(
+  happierVoicePersonas,
+) as HappierVoicePersonaId[];
+
+/** Happier Voice's voice: a persona by name and character, never a vendor voice. */
+export function HappierVoicePersonaField(
+  props: Readonly<{
+    voice: VoiceSettings;
+    setVoice: (next: VoiceSettings) => void;
+    popoverBoundaryRef?: React.RefObject<any> | null;
+  }>,
+) {
+  const [open, setOpen] = React.useState(false);
+  const selected = props.voice.personaId;
+  return (
+    <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.personaId}>
+      <DropdownMenu
+        testID="settings.voice.hosted.persona"
+        open={open}
+        onOpenChange={setOpen}
+        variant="selectable"
+        search={false}
+        selectedId={selected}
+        showCategoryTitles={false}
+        matchTriggerWidth={true}
+        connectToTrigger={true}
+        rowKind="item"
+        popoverBoundaryRef={props.popoverBoundaryRef}
+        itemTrigger={{
+          title: t('settingsVoice.pages.conversations.voiceTitle'),
+          detailFormatter: () => happierVoicePersonas[selected].displayName,
+          showSelectedSubtitle: false,
+        }}
+        items={PERSONA_IDS.map((id) => ({
+          id,
+          title: happierVoicePersonas[id].displayName,
+          subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
+        }))}
+        onSelect={(id) => {
+          setOpen(false);
+          const personaId = PERSONA_IDS.find((candidate) => candidate === id);
+          if (personaId && personaId !== selected)
+            props.setVoice({ ...props.voice, personaId });
+        }}
+      />
+    </SettingAnchor>
+  );
+}
+
+export type ExternalVoiceServiceChoice = Readonly<{
+  /** The service's selection row identity; its tile test id stays the service's identity on the page. */
+  providerId: string;
+  title: string;
+  /** What it needs before it can run, or what it is, in one line. */
+  description?: string;
+  disabled: boolean;
+  testID: string;
+}>;
+
+/**
+ * External Realtime's nested picker (lab v12): each connected-provider service with its readiness in one line, the
+ * chosen one marked. A service that cannot be chosen yet stays visible and says why.
+ */
+export function ExternalVoiceServiceChoices(props: Readonly<{
+  services: readonly ExternalVoiceServiceChoice[];
+  selectedProviderId: string | null;
+  onChoose: (providerId: string) => void;
+}>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  return (
+    <HappierRadioChoiceList<string>
+      accessibilityLabel={t('settingsVoice.pages.conversations.providerTitle')}
+      value={props.selectedProviderId}
+      onChange={props.onChoose}
+      theme={pluginTheme}
+      options={props.services.map((service) => ({
+        id: service.providerId,
+        title: service.title,
+        ...(service.description ? { description: service.description } : {}),
+        disabled: service.disabled,
+        testID: service.testID,
+      }))}
+    />
+  );
+}

@@ -1,12 +1,55 @@
+import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
+import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
-import { doesArtifactInventorySelectionMatchHeader, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
-import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded } from '../../domains/artifacts/artifactInventory';
+import { patchInboxArtifactOrder, readInboxArtifactEntry, type InboxArtifactEntry, type InboxArtifactOrderChange } from '../../domains/artifacts/inboxArtifacts';
+import type { ListedOpenApproval, OpenApprovalInboxEntry } from '../../domains/artifacts/approvalArtifactAdmission';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { StoreGet, StoreSet } from './_shared';
 import type { ServerAccountScope } from '../../domains/scope/serverAccountScope';
 import { reconcileFailedApprovalDismissals, retireFailedApprovalDismissals } from '../../domains/state/failedApprovalUiState';
+import { readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
+  readWorkflowPublicationApprovalRunId } from '../../domains/artifacts/approvalArtifactAdmission';
+import { projectArtifactInventoryIndex, selectArtifactInventoryRows, type ArtifactInventoryIndex } from './artifactInventoryIndex';
+import { projectWidgetAreaLayoutPublications, type WidgetAreaLayoutPublications } from './widgetAreaLayoutPublications';
+
+type ApprovalArtifactGroups = Record<string, Record<string, DecryptedArtifact>>;
+
+/** Patch only the relationships of the admitted changed row. Home matching remains live at read time. */
+function patchApprovalArtifactGroups(
+  groups: ApprovalArtifactGroups,
+  baseline: ApprovalArtifactGroups,
+  id: string,
+  previousKeys: readonly string[],
+  nextKeys: readonly string[],
+  artifact: DecryptedArtifact | null,
+  projection: 'session' | 'discussion' | 'workflow',
+  removedGroups: Set<string>,
+): ApprovalArtifactGroups {
+  for (const key of new Set([...previousKeys, ...nextKeys])) {
+    const current = groups[key];
+    const next = artifact && nextKeys.includes(key) ? artifact : null;
+    if (next ? current?.[id] === next : !current?.[id]) continue;
+    const previous = current?.[id];
+    // Session readers consume the admitted request/relationship, not freshness or
+    // grant-enrichment carriers. Decisions still read the current Artifact by id.
+    // Discussion receipts consume the full revision record and never use this projection.
+    if (projection !== 'discussion' && previous && next && previous.header === next.header && previous.body === next.body
+      && previous.sessions === next.sessions && previous.sourceServerId === next.sourceServerId
+      && previous.draft === next.draft && previous.isDecrypted === next.isDecrypted) continue;
+    if (groups === baseline) groups = { ...groups };
+    const rows = !current || current === baseline[key] ? { ...current } : current;
+    if (next) rows[id] = next;
+    else {
+      delete rows[id];
+      removedGroups.add(key);
+    }
+    groups[key] = rows;
+  }
+  return groups;
+}
 
 function retainArtifactSlices(previous: DecryptedArtifact | undefined, incoming: DecryptedArtifact): DecryptedArtifact {
   if (!previous?.isDecrypted || !incoming.isDecrypted) return incoming;
@@ -43,14 +86,17 @@ function retainOpenedContent(previous: DecryptedArtifact | undefined, incoming: 
   // Known grant changes still invalidate all retained content above.
   const retainProvenance = incoming.access === previous.access && incoming.ownerAccountId === previous.ownerAccountId
     && !Object.hasOwn(incoming, 'provenance') && Object.hasOwn(previous, 'provenance');
-  if (!retainBody && !retainProvenance) return incoming;
+  const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
+  if (!retainBody && !retainProvenance && !retainAdmission) return incoming;
   return { ...incoming, ...(retainBody ? { body: previous.body } : {}),
-    ...(retainProvenance ? { provenance: previous.provenance } : {}) };
+    ...(retainProvenance ? { provenance: previous.provenance } : {}),
+    ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) };
 }
 
 function reconcileArtifacts(
   previous: Record<string, DecryptedArtifact>,
   incoming: readonly DecryptedArtifact[],
+  newArtifactsChangeStorage = true,
 ): Readonly<{ artifacts: Record<string, DecryptedArtifact>; storageChanged: boolean; changedIds: readonly string[] }> {
   let next = previous;
   let storageChanged = false;
@@ -67,16 +113,22 @@ function reconcileArtifacts(
     const missingKnownAccess = before && (
       (incomingArtifact.access === undefined && before.access !== undefined)
       || (incomingArtifact.ownerAccountId === undefined && before.ownerAccountId !== undefined)
+      || (incomingArtifact.sourceServerId === undefined && before.sourceServerId !== undefined)
     );
     const withKnownAccess = missingKnownAccess ? {
       ...incomingArtifact,
       ...(before.access !== undefined ? { access: incomingArtifact.access ?? before.access } : {}),
       ...(before.ownerAccountId !== undefined ? { ownerAccountId: incomingArtifact.ownerAccountId ?? before.ownerAccountId } : {}),
+      ...(before.sourceServerId !== undefined ? { sourceServerId: incomingArtifact.sourceServerId ?? before.sourceServerId } : {}),
     } : incomingArtifact;
-    const artifact = retainArtifactSlices(before, retainOpenedContent(before, withKnownAccess));
+    const retainSize = before?.storedSizeBytes !== undefined && withKnownAccess.storedSizeBytes === undefined
+      && withKnownAccess.headerVersion === before.headerVersion && withKnownAccess.bodyVersion === before.bodyVersion
+      && withKnownAccess.ownerAccountId === before.ownerAccountId && withKnownAccess.storageMode === before.storageMode;
+    const artifact = retainArtifactSlices(before, retainOpenedContent(before, retainSize
+      ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess));
     if (sameStrictJsonValue(before, artifact)) continue;
-    if (!before || before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
-      || before.storageMode !== artifact.storageMode) storageChanged = true;
+    if (before ? before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
+      || before.storageMode !== artifact.storageMode : newArtifactsChangeStorage) storageChanged = true;
     if (next === previous) next = { ...previous };
     next[artifact.id] = artifact;
     changedIds.add(artifact.id);
@@ -99,46 +151,118 @@ function inventoryUnready(artifact: DecryptedArtifact | undefined): boolean {
     && (!artifact.isDecrypted || !artifact.rawHeader || artifact.access === undefined);
 }
 
-/** Missing opaque classification cannot establish whether a retained row belongs to the browser. */
-function browserMembership(artifact: DecryptedArtifact): boolean | null {
-  const header = artifact.rawHeader ?? artifact.header;
-  if (header) return getArtifactKindPolicyV1(header.kind).browserListed;
-  return Object.hasOwn(artifact, 'kindHint') && artifact.kindHint !== undefined
-    ? getArtifactKindPolicyV1(artifact.kindHint).browserListed : null;
-}
-
 function browserUnready(artifact: DecryptedArtifact | undefined): boolean {
-  return artifact !== undefined && browserMembership(artifact) !== false
+  return artifact !== undefined && readArtifactBrowserMembership(artifact) !== false
     && (!artifact.isDecrypted || !artifact.rawHeader);
 }
 
-function isOpenWorkflowPublicationCandidate(artifact: DecryptedArtifact | undefined): boolean {
-  return artifact?.isDecrypted === true && !artifact.draft
-    && (artifact.header?.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn || artifact.header?.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction)
-    && artifact.header.approvalStatus === 'open';
+function approvalArtifactCandidate(artifact: DecryptedArtifact | undefined): DecryptedArtifact | null {
+  return artifact && !artifact.draft
+    && Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind) ? artifact : null;
 }
 
 /** Publish narrow inventory inputs at the same ingress as the admitted Artifact rows. */
 function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<string, DecryptedArtifact>, changedIds: Iterable<string>) {
   let revisions = state.artifactSkillRevisions;
+  let retainedContentIds: Set<string> | undefined;
   let unreadyCount = state.artifactInventoryUnreadyCount;
   let browserLoaded = state.artifactBrowserLoaded;
-  let publications = state.artifactOpenWorkflowPublicationArtifacts;
+  let workflowApprovals = state.artifactWorkflowPublicationArtifactsByRunId;
+  let unclassifiedWorkflowApprovals = state.artifactUnclassifiedWorkflowPublicationArtifacts;
+  const removedWorkflowGroups = new Set<string>();
+  let inbox = state.artifactInboxEntries;
+  const inboxOrderChanges: InboxArtifactOrderChange[] = [];
+  let openApprovals = state.artifactOpenApprovalEntries;
+  let listedApprovals = state.artifactListedOpenApprovals;
+  let discussionAttention = state.artifactDiscussionAttentionEntries;
+  let incompleteInbox = state.artifactIncompleteInboxArtifacts;
+  let browser = state.artifactBrowserArtifacts;
+  let prompts = state.artifactPromptLibraryArtifacts;
+  let themes = state.artifactThemeLibraryArtifacts;
+  let sessionApprovals = state.artifactApprovalArtifactsBySessionId;
+  let discussionApprovals = state.artifactApprovalArtifactsByDiscussionId;
+  const removedSessionGroups = new Set<string>();
+  const removedDiscussionGroups = new Set<string>();
   for (const id of changedIds) {
     const artifact = artifacts[id];
-    // This is discovery membership only. The approval owner admits matching
-    // header/body revisions before a publication can be associated with a Run.
-    const candidate = artifact && isOpenWorkflowPublicationCandidate(artifact) ? artifact : null;
-    const before = state.artifacts[id];
-    const wasCandidate = isOpenWorkflowPublicationCandidate(before);
-    if (candidate !== null || wasCandidate) {
-      if (!candidate || before?.header !== candidate.header || before?.body !== candidate.body
-        || before?.isDecrypted !== candidate.isDecrypted || before?.draft !== candidate.draft) {
-        publications = candidate ? wasCandidate
-          ? publications.map(entry => entry.id === id ? candidate : entry)
-          : [...publications, candidate]
-          : publications.filter(entry => entry.id !== id);
+    const hasContent = Boolean(artifact && !artifact.draft && (artifact.body !== undefined || artifact.provenance !== undefined));
+    if (hasContent !== state.artifactRetainedContentIds.has(id)) {
+      retainedContentIds ??= new Set(state.artifactRetainedContentIds);
+      if (hasContent) retainedContentIds.add(id); else retainedContentIds.delete(id);
+    }
+    const beforeApproval = approvalArtifactCandidate(state.artifacts[id]);
+    const approval = approvalArtifactCandidate(artifact);
+    if (approval || beforeApproval) {
+      sessionApprovals = patchApprovalArtifactGroups(sessionApprovals, state.artifactApprovalArtifactsBySessionId, id,
+        beforeApproval ? readApprovalArtifactHeaderSessionIds(beforeApproval) : [],
+        approval ? readApprovalArtifactHeaderSessionIds(approval) : [], approval, 'session', removedSessionGroups);
+      const beforeDiscussion = beforeApproval ? readDiscussionRequesterApprovalFact(beforeApproval)?.discussion.discussionId : undefined;
+      const discussion = approval ? readDiscussionRequesterApprovalFact(approval)?.discussion.discussionId : undefined;
+      discussionApprovals = patchApprovalArtifactGroups(discussionApprovals, state.artifactApprovalArtifactsByDiscussionId, id,
+        beforeDiscussion ? [beforeDiscussion] : [], discussion ? [discussion] : [], approval, 'discussion', removedDiscussionGroups);
+    }
+    const inboxEntry = artifact ? readInboxArtifactEntry(artifact) : null;
+    const openApproval = inboxEntry?.openApproval ?? null;
+    if (openApproval || openApprovals[id]) {
+      if (openApprovals === state.artifactOpenApprovalEntries) openApprovals = { ...openApprovals };
+      if (openApproval) openApprovals[id] = openApproval; else delete openApprovals[id];
+    }
+    const listed = inboxEntry?.listedApproval ?? null;
+    if (listed || listedApprovals[id]) {
+      if (listedApprovals === state.artifactListedOpenApprovals) listedApprovals = { ...listedApprovals };
+      if (listed) listedApprovals[id] = listed; else delete listedApprovals[id];
+    }
+    const attention = listed?.discussionAttention ? listed : null;
+    if (attention || discussionAttention[id]) {
+      if (discussionAttention === state.artifactDiscussionAttentionEntries) discussionAttention = { ...discussionAttention };
+      if (attention) discussionAttention[id] = attention; else delete discussionAttention[id];
+    }
+    const incomplete = inboxEntry && !inboxEntry.complete ? artifact : null;
+    if (incomplete || incompleteInbox[id]) {
+      if (incompleteInbox === state.artifactIncompleteInboxArtifacts) incompleteInbox = { ...incompleteInbox };
+      if (incomplete) incompleteInbox[id] = incomplete; else delete incompleteInbox[id];
+    }
+    if (inboxEntry || inbox[id]) {
+      if (inbox === state.artifactInboxEntries) inbox = { ...inbox };
+      inboxOrderChanges.push({ previous: state.artifactInboxEntries[id], next: inboxEntry ?? undefined });
+      if (inboxEntry) inbox[id] = inboxEntry; else delete inbox[id];
+    }
+    const browserRow = artifact && doesArtifactInventoryViewMatchRow('browserListed', artifact) ? artifact : null;
+    if (browserRow || browser[id]) {
+      if (browser === state.artifactBrowserArtifacts) browser = { ...browser };
+      if (browserRow) browser[id] = browserRow; else delete browser[id];
+    }
+    const promptRow = artifact && doesArtifactInventoryViewMatchRow('promptLibrary', artifact) ? artifact : null;
+    if (promptRow || prompts[id]) {
+      if (prompts === state.artifactPromptLibraryArtifacts) prompts = { ...prompts };
+      if (promptRow) prompts[id] = promptRow; else delete prompts[id];
+    }
+    const themeHeader = artifact?.rawHeader ?? artifact?.header;
+    const themeRow = artifact?.isDecrypted && !artifact.draft && themeHeader?.kind === THEME_ARTIFACT_KIND ? artifact : null;
+    const previousTheme = themes[id];
+    const sameThemeHeader = previousTheme && themeRow && previousTheme.header === themeRow.header
+      && previousTheme.rawHeader === themeRow.rawHeader && previousTheme.ownerAccountId === themeRow.ownerAccountId
+      && previousTheme.access === themeRow.access && previousTheme.sourceServerId === themeRow.sourceServerId;
+    if (!sameThemeHeader && (themeRow || previousTheme)) {
+      if (themes === state.artifactThemeLibraryArtifacts) themes = { ...themes };
+      if (themeRow) themes[id] = { isDecrypted: true, id: themeRow.id, title: themeRow.title,
+        header: themeRow.header, rawHeader: themeRow.rawHeader, headerVersion: themeRow.headerVersion,
+        bodyVersion: themeRow.bodyVersion, seq: themeRow.seq, createdAt: themeRow.createdAt, updatedAt: themeRow.updatedAt,
+        sourceServerId: themeRow.sourceServerId, ownerAccountId: themeRow.ownerAccountId, access: themeRow.access };
+      else delete themes[id];
+    }
+    const beforeRunId = readWorkflowPublicationApprovalRunId(state.artifacts[id]);
+    const runId = readWorkflowPublicationApprovalRunId(artifact);
+    workflowApprovals = patchApprovalArtifactGroups(workflowApprovals, state.artifactWorkflowPublicationArtifactsByRunId, id,
+      typeof beforeRunId === 'string' ? [beforeRunId] : [], typeof runId === 'string' ? [runId] : [],
+      artifact ?? null, 'workflow', removedWorkflowGroups);
+    const unclassified = runId === undefined ? artifact : undefined;
+    if (unclassifiedWorkflowApprovals[id] !== unclassified) {
+      if (unclassifiedWorkflowApprovals === state.artifactUnclassifiedWorkflowPublicationArtifacts) {
+        unclassifiedWorkflowApprovals = { ...unclassifiedWorkflowApprovals };
       }
+      if (unclassified) unclassifiedWorkflowApprovals[id] = unclassified;
+      else delete unclassifiedWorkflowApprovals[id];
     }
     const revision = skillRevision(artifacts[id]);
     if (revision !== revisions[id]) {
@@ -148,14 +272,57 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
     unreadyCount += Number(inventoryUnready(artifacts[id])) - Number(inventoryUnready(state.artifacts[id]));
     if (browserLoaded && browserUnready(artifacts[id])) browserLoaded = false;
   }
+  // Relationship removals share this synchronous publication. Retire each
+  // touched bucket only after its complete changed-id batch has applied.
+  for (const [groups, removedGroups] of [[sessionApprovals, removedSessionGroups], [discussionApprovals, removedDiscussionGroups],
+    [workflowApprovals, removedWorkflowGroups]] as const) {
+    for (const key of removedGroups) if (Object.keys(groups[key]!).length === 0) delete groups[key];
+  }
   return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount, artifactBrowserLoaded: browserLoaded,
-    artifactOpenWorkflowPublicationArtifacts: publications };
+    artifactRetainedContentIds: retainedContentIds ?? state.artifactRetainedContentIds,
+    artifactInventoryIndex: projectArtifactInventoryIndex(state.artifactInventoryIndex, state.artifacts, artifacts, changedIds),
+    artifactWidgetAreaLayoutPublications: projectWidgetAreaLayoutPublications(state.artifactWidgetAreaLayoutPublications, state.artifacts, artifacts, changedIds),
+    artifactApprovalArtifactsBySessionId: sessionApprovals,
+    artifactApprovalArtifactsByDiscussionId: discussionApprovals,
+    artifactInboxEntries: inbox, artifactInboxOrder: patchInboxArtifactOrder(state.artifactInboxOrder, inboxOrderChanges),
+    artifactOpenApprovalEntries: openApprovals,
+    artifactListedOpenApprovals: listedApprovals,
+    artifactDiscussionAttentionEntries: discussionAttention, artifactIncompleteInboxArtifacts: incompleteInbox,
+    artifactBrowserArtifacts: browser, artifactPromptLibraryArtifacts: prompts, artifactThemeLibraryArtifacts: themes,
+    artifactWorkflowPublicationArtifactsByRunId: workflowApprovals,
+    artifactUnclassifiedWorkflowPublicationArtifacts: unclassifiedWorkflowApprovals };
 }
 
 export type ArtifactsDomain = {
   artifacts: Record<string, DecryptedArtifact>;
-  /** Open Run-request candidates, maintained only from changed Artifact ids at ingress. */
-  artifactOpenWorkflowPublicationArtifacts: readonly DecryptedArtifact[];
+  artifactRetainedContentIds: ReadonlySet<string>;
+  /** Changed-id query membership; selected refreshes never enumerate the retained Account map. */
+  artifactInventoryIndex: ArtifactInventoryIndex;
+  artifactWidgetAreaLayoutPublications: WidgetAreaLayoutPublications;
+  /** Raw approval relationship buckets, maintained from changed ids by the Artifact owner. */
+  artifactApprovalArtifactsBySessionId: ApprovalArtifactGroups;
+  artifactApprovalArtifactsByDiscussionId: ApprovalArtifactGroups;
+  /** Selection membership is projected once at admission, never by whole-inventory subscribers. */
+  artifactBrowserArtifacts: Record<string, DecryptedArtifact>;
+  artifactPromptLibraryArtifacts: Record<string, DecryptedArtifact>;
+  /** Theme headers only; body hydration retains this list input identity. */
+  artifactThemeLibraryArtifacts: Record<string, DecryptedArtifact>;
+  artifactInboxEntries: Record<string, InboxArtifactEntry>;
+  /** The same entries newest first, merged per applied page; retained entries are never re-sorted. */
+  artifactInboxOrder: readonly InboxArtifactEntry[];
+  /** Private C1 health relationships, keyed by authenticated Home/Account/Environment. */
+  /** Strictly admitted open requests; notices and settled receipt changes retain this identity. */
+  artifactOpenApprovalEntries: Record<string, OpenApprovalInboxEntry>;
+  /** Listed open requests (header facts; body admission once read): the Inbox list's approval rows. */
+  artifactListedOpenApprovals: Record<string, ListedOpenApproval>;
+  /** Actual Discussion links only (header list facts); unrelated open requests retain this input identity. */
+  artifactDiscussionAttentionEntries: Record<string, ListedOpenApproval>;
+  /** Incomplete admissions only; completed open requests never restart body selection. */
+  artifactIncompleteInboxArtifacts: Record<string, DecryptedArtifact>;
+  /** Header-selected Run relationships; strict body admission remains at the approval owner. */
+  artifactWorkflowPublicationArtifactsByRunId: ApprovalArtifactGroups;
+  /** Only legacy headers without a classified Run relation still need discovery bodies. */
+  artifactUnclassifiedWorkflowPublicationArtifacts: Record<string, DecryptedArtifact>;
   /** Content revisions only; unrelated Artifacts and body hydration retain this identity. */
   artifactSkillRevisions: Record<string, string>;
   /** Potential Skill bundles (including unknown rows) whose membership/access is not yet readable. */
@@ -177,18 +344,35 @@ export type ArtifactsDomain = {
     inventorySelection?: ArtifactInventorySelection, publication?: ArtifactInventoryPublication) => void;
   addArtifact: (artifact: DecryptedArtifact) => void;
   updateArtifact: (artifact: DecryptedArtifact) => void;
-  deleteArtifact: (artifactId: string) => void;
+  evictArtifactContent: (ids: readonly string[]) => void;
+  deleteArtifact: (artifactId: string, reason?: 'deleted' | 'unavailable') => void;
 };
 
 export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope?: ServerAccountScope | null }>({
   set,
+  get,
 }: {
   set: StoreSet<S>;
   get: StoreGet<S>;
 }): ArtifactsDomain {
   return {
     artifacts: {},
-    artifactOpenWorkflowPublicationArtifacts: [],
+    artifactRetainedContentIds: new Set<string>(),
+    artifactInventoryIndex: new Map(),
+    artifactWidgetAreaLayoutPublications: { byArtifactId: new Map(), bySurface: new Map() },
+    artifactApprovalArtifactsBySessionId: {},
+    artifactApprovalArtifactsByDiscussionId: {},
+    artifactBrowserArtifacts: {},
+    artifactPromptLibraryArtifacts: {},
+    artifactThemeLibraryArtifacts: {},
+    artifactInboxEntries: {},
+    artifactInboxOrder: [],
+    artifactOpenApprovalEntries: {},
+    artifactListedOpenApprovals: {},
+    artifactDiscussionAttentionEntries: {},
+    artifactIncompleteInboxArtifacts: {},
+    artifactWorkflowPublicationArtifactsByRunId: {},
+    artifactUnclassifiedWorkflowPublicationArtifacts: {},
     artifactSkillRevisions: {},
     artifactInventoryUnreadyCount: 0,
     artifactsLoaded: false,
@@ -206,7 +390,10 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         // inventory member from a socket/create/update that raced that read.
         const admitted = inventoryReadStartedWith ? artifacts.filter(artifact =>
           !(inventoryReadStartedWith[artifact.id] && !state.artifacts[artifact.id])) : artifacts;
-        const merged = reconcileArtifacts(state.artifacts, admitted);
+        // First inventory discovery hydrates existing storage; the mounted meter already reads its total.
+        // Later membership changes and live creates still invalidate it, as do changed known revisions.
+        const merged = reconcileArtifacts(state.artifacts, admitted,
+          inventoryReadStartedWith === undefined || isArtifactInventoryLoaded(state, inventorySelection));
         let reconciled = merged.artifacts;
         let removed = false;
         const retiredIds: string[] = [];
@@ -217,21 +404,19 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         const observesBrowser = inventorySelection === undefined || inventorySelection === 'browserListed';
         let browserOpaqueSurvivor = false;
         if (inventoryReadStartedWith && members) {
-          for (const [id, artifact] of Object.entries(state.artifacts)) {
-            const selected = inventorySelection === 'browserListed' ? browserMembership(artifact) === true
-              : doesArtifactInventorySelectionMatchHeader(inventorySelection, artifact.rawHeader ?? artifact.header ?? {});
-            if (selected && !members.has(id) && artifact === inventoryReadStartedWith[id]) {
+          for (const [id, artifact] of Object.entries(selectArtifactInventoryRows(state, inventorySelection))) {
+            if (!members.has(id) && artifact === inventoryReadStartedWith[id]) {
               if (reconciled === state.artifacts) reconciled = { ...reconciled };
               delete reconciled[id];
               retiredIds.push(id);
               changedIds.add(id);
               removed = true;
-            } else if (observesBrowser && browserUnready(reconciled[id])) {
-              // Retained unresolved rows remain visible in the shared browser
-              // projection, so their counts cannot be certified as complete.
-              browserOpaqueSurvivor = true;
             }
           }
+          // Unknown retained rows may be browser members without being selected
+          // for absence reconciliation. Private approval history is not a browser input.
+          if (observesBrowser) browserOpaqueSurvivor = Object.keys(state.artifactBrowserArtifacts)
+            .some(id => browserUnready(reconciled[id]));
         }
         if (complete && members && inventorySelection === undefined) {
           reconcileFailedApprovalDismissals(state.profileScope, id => members.has(id) || Object.hasOwn(reconciled, id));
@@ -297,10 +482,33 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           artifactsStorageRevision: state.artifactsStorageRevision + Number(updated.storageChanged),
         };
       }),
-    deleteArtifact: (artifactId) =>
+    evictArtifactContent: ids =>
+      set(state => {
+        const evicted = ids.filter(id => state.artifactRetainedContentIds.has(id));
+        if (evicted.length === 0) return state;
+        const artifacts = { ...state.artifacts };
+        for (const id of evicted) {
+          const artifact = artifacts[id];
+          if (!artifact) continue;
+          // Dropping private bytes cannot change a rejected approval into a provisional open entry.
+          let evictedOpenApprovalAdmission = artifact.evictedOpenApprovalAdmission;
+          if (artifact.body !== undefined && artifact.header?.approvalStatus === 'open' && approvalArtifactCandidate(artifact)) {
+            const approval = readOpenApprovalInboxAdmission(artifact);
+            evictedOpenApprovalAdmission = approval.disposition === 'unreadable' ? 'unreadable'
+              : approval.disposition === 'not_presented' ? approval.reason : undefined;
+          }
+          artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
+        }
+        return { ...state, artifacts, ...projectArtifactInventory(state, artifacts, evicted) };
+      }),
+
+    deleteArtifact: (artifactId, reason = 'deleted') => {
+      const current = get();
+      retireFailedApprovalDismissals(current.profileScope, [artifactId]);
+      if (!Object.prototype.hasOwnProperty.call(current.artifacts, artifactId)) return;
+      // A failed read retires a local row without changing the person's selected layout.
+      if (reason === 'deleted') settleMountedWidgetAreaLayoutDeletion(artifactId);
       set((state) => {
-        retireFailedApprovalDismissals(state.profileScope, [artifactId]);
-        if (!Object.prototype.hasOwnProperty.call(state.artifacts, artifactId)) return state;
         const { [artifactId]: _, ...remainingArtifacts } = state.artifacts;
 
         return {
@@ -309,6 +517,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           ...projectArtifactInventory(state, remainingArtifacts, [artifactId]),
           artifactsStorageRevision: state.artifactsStorageRevision + 1,
         };
-      }),
+      });
+    },
   };
 }

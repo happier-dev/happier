@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import {
     createReviewCommentLinkedIssueIdV1,
@@ -37,6 +38,25 @@ const publicationPlan = {
 };
 
 describe('review comment helpers', () => {
+    it('rejects reversed ranges through the canonical publication entry parser', () => {
+        const plan = { ...publicationPlan, entries: [{ happierCommentId: 'range', expectedServerRevision: 1,
+            anchor: { kind: 'range', filePath: 'src/main.ts', startLine: 10, endLine: 2 },
+            snapshot: { kind: 'none', capturedAt: 1 }, body: 'Invalid range.' }] };
+        expect(() => parseReviewCommentPublicationPlanV1(plan)).toThrow();
+        expect(ReviewCommentPublicationPlanV1ProtocolSchema.safeParse(plan).success).toBe(false);
+        expect(defineReviewCommentRevisionedPublicationPlanV1ProtocolSchema(defineProtocolString()).safeParse(plan).success).toBe(false);
+    });
+
+    it('deduplicates canonically equivalent messages after a cross-round line shift', () => {
+        const first = createReviewCommentFingerprintV1({ message: '  Cafe\u0301   is missing ',
+            anchor: { kind: 'line', filePath: 'src/main.ts', line: 2 }, engineId: 'first' });
+        const shifted = createReviewCommentFingerprintV1({ message: 'CAFÉ IS MISSING',
+            anchor: { kind: 'range', filePath: 'src/main.ts', startLine: 20, endLine: 21 }, engineId: 'second' });
+        expect(first.normalizedMessageHash).toBe(createReviewFindingMessageHashV1('CAFÉ IS MISSING'));
+        expect(createReviewFindingIdentityV1({ path: 'src/main.ts', title: 'Missing value', fingerprint: first }))
+            .toBe(createReviewFindingIdentityV1({ path: 'src/main.ts', title: 'Missing value', fingerprint: shifted }));
+        expect(shifted.lineRange).toEqual({ startLine: 20, endLine: 21 });
+    });
     it('admits canonical snapshot-less conversation publication without synthetic file content', () => {
         const plan = {
             ...publicationPlan,
@@ -75,6 +95,50 @@ describe('review comment helpers', () => {
             { ...nativePlan.target, nativeService: { ...nativePlan.target.nativeService, token: 'secret' } },
         ]) {
             expect(ReviewCommentPublicationPlanV1ProtocolSchema.safeParse({ ...nativePlan, target }).success).toBe(false);
+        }
+    });
+
+    it('admits an anchored hosted patch snapshot without the full file length', () => {
+        const snapshot = {
+            kind: 'text',
+            selectedLines: ['return subtotal'],
+            beforeContext: [],
+            afterContext: [],
+            selectedLinesHash: 'selected-lines-hash',
+            contextWindowHash: 'context-window-hash',
+            capturedAt: 1,
+            source: 'diffSide',
+            isUncommitted: false,
+            isUntracked: false,
+            truncated: false,
+            hasBidiControls: false,
+            likelyMinified: false,
+            diffContext: { side: 'after', baseSha: 'abcdef1', headSha: '1234567' },
+        };
+        const plan = {
+            ...publicationPlan,
+            baseRevision: 'abcdef1',
+            headRevision: '1234567',
+            entries: [{
+                happierCommentId: 'hosted-patch-finding',
+                expectedServerRevision: 1,
+                anchor: { kind: 'line', filePath: 'totals.py', line: 3, side: 'after' },
+                snapshot,
+                body: 'Include the final price in the total.',
+            }],
+        };
+        const schema = defineReviewCommentRevisionedPublicationPlanV1ProtocolSchema(
+            defineProtocolString({ pattern: '^[0-9a-f]{7,64}$' }),
+        );
+        const canonical = parseReviewCommentPublicationPlanV1(plan);
+        expect(schema.safeParse(canonical)).toEqual({ success: true, data: canonical });
+
+        for (const fileLength of [3, -1]) {
+            const candidate = {
+                ...plan,
+                entries: [{ ...plan.entries[0], snapshot: { ...snapshot, fileLength } }],
+            };
+            expect(schema.safeParse(candidate).success).toBe(fileLength >= 0);
         }
     });
 
@@ -173,6 +237,9 @@ describe('review comment helpers', () => {
             entries: [singleEntry],
             verdict: null,
         }).success).toBe(true);
+        const summaryPlan = { ...publicationPlan, baseRevision: 'abcdef1', headRevision: '1234567',
+            entries: [{ ...singleEntry, placement: 'summary' }] };
+        expect(githubRevisioned.parse(summaryPlan)).toEqual(parseReviewCommentPublicationPlanV1(summaryPlan));
         expect(githubSingleComment.safeParse({
             ...publicationPlan,
             baseRevision: 'abcdef1',
@@ -288,7 +355,7 @@ describe('review comment helpers', () => {
         expect(redacted).not.toContain('custom-secret');
     });
 
-    it('builds stable fingerprints from normalized message and anchor content', () => {
+    it('builds stable fingerprints from redacted canonical message content', () => {
         const first = createReviewCommentFingerprintV1({
             ruleId: ' Security ',
             anchor: { kind: 'line', filePath: ' src/auth.ts ', line: 42 },
@@ -304,7 +371,7 @@ describe('review comment helpers', () => {
 
         expect(first.normalizedMessageHash).toMatch(/^[a-f0-9]{64}$/);
         expect(first.normalizedMessageHash).toBe(
-            '4c4ce31d82f3ba5bbc1ab4b5b65216a5efd413dc6571556108d0bb219ba907de',
+            createReviewFindingMessageHashV1(redactReviewCommentSensitiveText('Validate TOKEN=first before use.')),
         );
         expect(first.normalizedMessageHash).toBe(second.normalizedMessageHash);
         expect(first.lineRange).toEqual({ startLine: 42, endLine: 42 });

@@ -4,7 +4,8 @@ import type { SessionMobileSurface } from './sessionCockpitState';
 
 type SessionCockpitSurfaceNavigation = Readonly<{
     switchSurface: (surface: SessionMobileSurface) => void;
-    returnToPreviousSurface: () => void;
+    /** True when Back was handled inside the Session; false leaves its outer route to handle Back. */
+    returnToPreviousSurface: () => boolean | void;
 }>;
 
 const SessionCockpitSurfaceNavigationContext = React.createContext<SessionCockpitSurfaceNavigation | null>(null);

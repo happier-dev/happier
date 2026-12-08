@@ -1,16 +1,25 @@
-import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
-import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import type { ActivityAttentionItem, ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivitySurfacePolicy, ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
+import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { readLiveActivityAskRequest } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import {
     buildActivitySurfaceViewModels,
+    buildActivitySurfaceItemViewModels,
     resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
-import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
+import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import { t } from '@/text';
+import { readSessionListIdentityFacts } from '@/components/sessions/shell/SessionListIdentity';
+import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { readSessionListPresentationDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { resolveSessionContextLine } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { getSettledMachineDisplayName, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { NotchBotFaces, PinnedDesktopOverlayConversation } from './notchBotTypes';
 
 import type { DesktopActivityOverlaySource } from '../runtime/useDesktopActivityOverlaySource';
 import type { DesktopOverlayPolicy } from '../runtime/resolveDesktopOverlayPolicy';
@@ -20,6 +29,7 @@ import { buildDesktopActivityOverlayOverviewFromSource } from './snapshot/buildD
 import { buildDesktopActivityOverlayQuotaSummarySnapshots } from './snapshot/buildDesktopActivityOverlayQuotaSummarySnapshots';
 import { buildDesktopActivityOverlayRequestSnapshots } from './snapshot/buildDesktopActivityOverlayRequestSnapshots';
 import type {
+    DesktopActivityOverlayRequestSnapshot,
     DesktopActivityOverlaySnapshot,
     DesktopActivityOverlaySnapshotLabels,
     DesktopActivityOverlaySessionSnapshot,
@@ -38,14 +48,73 @@ export type {
 function buildDesktopActivityOverlaySnapshotLabels(): DesktopActivityOverlaySnapshotLabels {
     return {
         sessionsTitle: t('tabs.sessions'),
-        emptyTitle: t('tabs.sessions'),
+        emptyTitle: t('components.emptySessionsTablet.noActiveSessions'),
     };
+}
+
+export type DesktopActivityOverlayMachineDisplays = Readonly<Record<string, Readonly<Record<string, MachineNameSource>>>>;
+
+/**
+ * Where an asking Session runs: its project and Machine, plus whatever else its context says. The Machine
+ * name comes from the same resolver as the Machine pickers, told apart only from the other listed Machines
+ * (owner 11-19: the "· 2f4e" suffix appears only when two listed Machines share a name). Null when neither
+ * is known, so the row keeps its ordinary context line.
+ */
+function resolveAskerContextLine(
+    candidate: SessionActivityAttention,
+    machineId: string | null | undefined,
+    machineDisplays: DesktopActivityOverlayMachineDisplays[string] | undefined,
+    listedMachines: readonly MachineNameSource[],
+    showHome: boolean,
+): string | null {
+    const machine = machineId ? machineDisplays?.[machineId] : undefined;
+    const machineName = machine ? getSettledMachineDisplayName(machine, listedMachines) : null;
+    if (!machineName && !candidate.context?.workspace) return null;
+    const context = resolveSessionContextLine(candidate.context, { showWorkspace: true, showHome });
+    return [context, machineName].filter(Boolean).join(' · ');
+}
+
+/**
+ * The where-line facts decided once for the whole rendered list (owner 11-19): the Home speaks only when the
+ * listed Sessions span more than one Home, and a Machine is told apart only from the other listed Machines.
+ */
+function resolveDesktopActivityOverlayListWhere(
+    candidates: readonly SessionActivityAttention[],
+    machineDisplaysByServerId: DesktopActivityOverlayMachineDisplays | undefined,
+): Readonly<{ showHome: boolean; listedMachinesByServerId: ReadonlyMap<string, readonly MachineNameSource[]> }> {
+    const homes = new Set<string | null>();
+    const listed = new Map<string, MachineNameSource[]>();
+    for (const candidate of candidates) {
+        const serverId = candidate.address?.serverId ?? candidate.serverId ?? candidate.session.serverId ?? null;
+        homes.add(serverId);
+        const machineId = readSessionListIdentityFacts(candidate.session, candidate.presentationSource).machineId;
+        const machine = serverId && machineId ? machineDisplaysByServerId?.[serverId]?.[machineId] : undefined;
+        if (!serverId || !machine) continue;
+        const machines = listed.get(serverId) ?? [];
+        if (!machines.includes(machine)) machines.push(machine);
+        listed.set(serverId, machines);
+    }
+    return { showHome: homes.size > 1, listedMachinesByServerId: listed };
 }
 
 function buildDesktopActivityOverlaySessionSnapshots(
     sessionViewModels: readonly ActivitySurfaceSessionViewModel[],
     candidates: readonly SessionActivityAttention[],
+    requests: readonly DesktopActivityOverlayRequestSnapshot[],
+    machineDisplaysByServerId: DesktopActivityOverlayMachineDisplays | undefined,
+    where: ReturnType<typeof resolveDesktopActivityOverlayListWhere>,
+    resolvePrivacyMode: ActivitySurfaceCandidatePrivacyModeResolver | undefined,
 ): readonly DesktopActivityOverlaySessionSnapshot[] {
+    // A request snapshot exists only where the privacy gates let the ask itself show, so that one
+    // decision also admits saying where it comes from.
+    const requestsByAddress = new Map<string, DesktopActivityOverlayRequestSnapshot[]>();
+    for (const request of requests) {
+        if (!request.serverId) continue;
+        const key = sessionAddressKey({ serverId: request.serverId, sessionId: request.sessionId });
+        const addressed = requestsByAddress.get(key);
+        if (addressed) addressed.push(request);
+        else requestsByAddress.set(key, [request]);
+    }
     const candidateByAddress = new Map<string, SessionActivityAttention>();
     for (const candidate of candidates) {
         if (candidate.address) {
@@ -59,22 +128,39 @@ function buildDesktopActivityOverlaySessionSnapshots(
     };
 
     return sessionViewModels.map((viewModel) => {
-        const candidate = viewModel.serverId
-            ? candidateByAddress.get(sessionAddressKey({
-                serverId: viewModel.serverId,
-                sessionId: viewModel.sessionId,
-            }))
+        const address = viewModel.serverId
+            ? sessionAddressKey({ serverId: viewModel.serverId, sessionId: viewModel.sessionId }) : null;
+        const candidate = address
+            ? candidateByAddress.get(address)
             : resolveLegacyCandidate(viewModel.sessionId);
+        const identity = candidate ? readSessionListIdentityFacts(candidate.session, candidate.presentationSource) : null;
+        const addressed = address ? requestsByAddress.get(address) : undefined;
+        const reduced = candidate && resolvePrivacyMode?.(candidate) === 'status_only';
+        const ask = candidate && (addressed || reduced) ? readLiveActivityAskRequest(candidate) : null;
+        const projectedAsk = ask && addressed?.find(request => request.requestId === ask.id);
+        const askerContext = candidate && viewModel.serverId && addressed
+            ? resolveAskerContextLine(candidate, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
+                where.listedMachinesByServerId.get(viewModel.serverId) ?? [], where.showHome)
+            : null;
         return {
             sessionId: viewModel.sessionId,
             serverId: viewModel.serverId,
             title: viewModel.title,
-            subtitle: viewModel.contextLine ?? viewModel.subtitle ?? null,
+            subtitle: askerContext ?? viewModel.contextLine ?? viewModel.subtitle ?? null,
             statusText: viewModel.statusText ?? null,
+            ...(viewModel.statusLabelKey && { statusLabelKey: viewModel.statusLabelKey }),
             previewText: viewModel.previewText ?? null,
             attentionState: viewModel.attentionState,
+            ...(viewModel.executionRun && { executionRun: viewModel.executionRun }),
+            ...(projectedAsk?.askHeadline && { askHeadline: projectedAsk.askHeadline }),
+            ...(projectedAsk?.askSinceMs !== undefined && { askSinceMs: projectedAsk.askSinceMs }),
+            ...(reduced && ask && projectLocalActivityAskFacts({ sinceMs: ask.createdAt }, 'status_only', false)),
             active: (candidate?.presentationSource?.lifecycle.active ?? candidate?.session.active) === true,
             updatedAt: viewModel.updatedAt,
+            tone: candidate?.workStatus.tone ?? 'neutral',
+            ...identity,
+            botFace: candidate ? readSessionBotFaceFacts(candidate.presentationSource
+                ? readSessionListPresentationDisplay(candidate.presentationSource) : candidate.session, viewModel.serverId ?? null) : null,
         };
     });
 }
@@ -88,6 +174,11 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
     previousPrimaryChangedAtMs?: number | null;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePrivacyMode | null;
+    bots?: NotchBotFaces;
+    conversation?: PinnedDesktopOverlayConversation | null;
+    pinnedCandidate?: SessionActivityAttention;
+    machineDisplaysByServerId?: DesktopActivityOverlayMachineDisplays;
 }>): DesktopActivityOverlaySnapshot {
     const nowMs = params.nowMs ?? Date.now();
     const overview = params.sourceOverview ?? buildDesktopActivityOverlayOverviewFromSource({
@@ -107,29 +198,44 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         previousPrimaryChangedAtMs: params.previousPrimaryChangedAtMs ?? null,
         nowMs,
     });
+    const pinnedCandidate = params.conversation ? params.pinnedCandidate : undefined;
+    // The pinned header reads this same row projection even outside the overview slots.
+    const presentedCandidates = pinnedCandidate && !slots.selectedSessions.includes(pinnedCandidate)
+        ? [...slots.selectedSessions, pinnedCandidate] : slots.selectedSessions;
+    const where = resolveDesktopActivityOverlayListWhere(presentedCandidates, params.machineDisplaysByServerId);
     const selectedSessions = buildActivitySurfaceViewModels({
-        candidates: slots.selectedSessions,
+        candidates: presentedCandidates,
+        showHome: where.showHome,
         policy: params.activityPolicy,
         showMachinePath: true,
-        showPreviewText: params.desktopPolicy.showPreviewText,
+        // Expanded detail uses the admitted privacy policy, never the retired collapsed-preview preference.
+        showPreviewText: true,
         nowMs,
+        resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
+    });
+    const requestSnapshots = buildDesktopActivityOverlayRequestSnapshots({
+        candidates: presentedCandidates,
+        audienceScopes: params.source.audienceScopes,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
     });
     const desktopSessions = buildDesktopActivityOverlaySessionSnapshots(
         selectedSessions,
-        slots.selectedSessions,
+        presentedCandidates,
+        [...requestSnapshots.permissionRequests, ...requestSnapshots.userQuestions],
+        params.machineDisplaysByServerId,
+        where,
+        params.resolveCandidatePrivacyMode,
     );
-    const requestSnapshots = buildDesktopActivityOverlayRequestSnapshots({
-        candidates: slots.selectedSessions,
-        resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
-    });
     const quotaSummaries = buildDesktopActivityOverlayQuotaSummarySnapshots(params.source.quotaSummaries);
     const completionStates = buildDesktopActivityOverlayCompletionSnapshots({
         candidates: slots.selectedSessions,
         sessionViewModels: selectedSessions,
         nowMs,
     });
-    const state = slots.selectedSessions.length > 0 ? 'content' : 'idle';
+    const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates,
+        policy: params.activityPolicy, resolveItemPrivacyMode: params.resolveItemPrivacyMode });
+    const state = slots.selectedCandidates.length > 0 ? 'content' : 'idle';
+    const otherItems = buildOtherActivityItemForms(slots, slots.selectedCandidates[0]);
 
     return {
         version: 1,
@@ -139,6 +245,10 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         summaryCounts: buildActivitySurfaceCountsViewModel(overview.counts),
         primary: desktopSessions[0] ?? null,
         sessions: desktopSessions,
+        ...(items.length ? { items } : {}),
+        ...(otherItems && { otherItems }),
+        bots: params.bots ?? { faces: [], overflowCount: 0 },
+        conversation: params.conversation ?? null,
         permissionRequests: requestSnapshots.permissionRequests,
         userQuestions: requestSnapshots.userQuestions,
         quotaSummaries,

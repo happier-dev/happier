@@ -1,54 +1,99 @@
+import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import tweetnacl from 'tweetnacl';
-import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { readMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { matchesRotatedTerminalProvisioningCurrentness } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 import { ApiClient } from '@/api/api';
+import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
+import { writeAppliedMachineRoles } from '@/daemon/roles/machineRolesRuntime';
 import {
   prepareCredentialsTokenOnlyForServerId,
-  readSettings,
-  readStoredCredentialsForServerId,
+  readStoredCredentialCustodyForServerId,
   writeCredentialsDataKey,
   writeCredentialsTokenOnly,
+  writeRotatedTerminalCredentials,
   type StoredCredentials,
 } from '@/persistence';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { retryHomeOperation, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
 
-export async function persistTerminalEnrollmentCredential(params: Readonly<{
+type TerminalEnrollmentCredentialInput = Readonly<{
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   previousAccountId?: string | null;
-}>): Promise<Readonly<{
+  runtimeOrigin?: string;
+  signal?: AbortSignal;
+}>;
+
+type TerminalEnrollmentCredential = Readonly<{
   credentials: StoredCredentials;
   encryptionType: 'dataKey' | 'tokenOnly';
-}>> {
-  const prepared = createTerminalEnrollmentCredential(params);
-  const { encryption } = prepared.credentials;
-  if (encryption?.type === 'dataKey') {
-    await writeCredentialsDataKey({ publicKey: encryption.publicKey, machineKey: encryption.machineKey, token: params.token });
-  } else {
-    await writeCredentialsTokenOnly({ token: params.token }, { previousAccountId: params.previousAccountId });
-  }
-  const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
-  if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
-  return { ...prepared, credentials };
+}>;
+
+export async function persistTerminalEnrollmentCredential(
+  params: TerminalEnrollmentCredentialInput,
+): Promise<TerminalEnrollmentCredential> {
+  const prepared = await prepareTerminalEnrollmentCredential(params);
+  return { encryptionType: prepared.encryptionType, credentials: await prepared.persist() };
 }
 
-export function createTerminalEnrollmentCredential(params: Readonly<{
-  token: string;
-  opened: OpenTerminalProvisioningResponseResult;
-}>): Readonly<{ credentials: StoredCredentials; encryptionType: 'dataKey' | 'tokenOnly' }> {
+export async function prepareTerminalEnrollmentCredential(
+  params: TerminalEnrollmentCredentialInput,
+): Promise<TerminalEnrollmentCredential & Readonly<{ persist: () => Promise<StoredCredentials> }>> {
+  const prepared = createTerminalEnrollmentCredential(params);
+  const { encryption } = prepared.credentials;
+  const serverId = configuration.activeServerId;
+  if (encryption?.type === 'rotatedContent') {
+    // OOB authentication establishes the approver; this exact claimed Home
+    // establishes which Account content root and locator the requester may keep.
+    if (!params.runtimeOrigin) throw new PairingContentRelinkRequiredError();
+    const currentness = await fetchAccountEncryptionCurrentnessFromServer({
+      token: params.token, serverBaseUrl: params.runtimeOrigin,
+      allowCredentialRecovery: false, signal: params.signal,
+    });
+    if (currentness.mode !== 'e2ee' || !await matchesRotatedTerminalProvisioningCurrentness(encryption, currentness)) {
+      throw new PairingContentRelinkRequiredError();
+    }
+  }
+  return { ...prepared, persist: async () => {
+    params.signal?.throwIfAborted();
+    if (serverId !== configuration.activeServerId) throw new Error('Terminal enrollment Home selection changed');
+    if (encryption?.type === 'dataKey') {
+      await writeCredentialsDataKey({ ...encryption, token: params.token });
+    } else if (encryption?.type === 'rotatedContent') {
+      await writeRotatedTerminalCredentials(params.token, encryption);
+    } else {
+      await writeCredentialsTokenOnly({ token: params.token }, { previousAccountId: params.previousAccountId });
+    }
+    const credentials = await readStoredCredentialCustodyForServerId(serverId);
+    if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
+    return credentials;
+  } };
+}
+
+function createTerminalEnrollmentCredential(params: TerminalEnrollmentCredentialInput): TerminalEnrollmentCredential {
+  if (params.opened.type === 'rotatedContent') {
+    const { contentRoot, recoveryLocator } = params.opened;
+    return {
+      credentials: { token: params.token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator } },
+      encryptionType: 'dataKey',
+    };
+  }
   if (params.opened.type === 'dataKey') {
     const machineKey = params.opened.key;
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     return {
       credentials: {
         token: params.token,
-        encryption: { type: 'dataKey', publicKey, machineKey },
+        encryption: { type: 'dataKey', publicKey, machineKey, contentRoot: params.opened.contentRoot },
       },
       encryptionType: 'dataKey',
     };
@@ -65,31 +110,37 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   runtimeOrigin: string;
-  managedEnrollment: ManagedEnrollmentCorrelationV1;
+  managedEnrollment: MachineEnrollmentCorrelationV1;
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  deploymentAppBinding?: DeploymentAppMachineBindingV1;
   homeRetry: HomeOperationRetry;
   assertCurrent(): void;
 }>): Promise<Readonly<{ machineId: string; encryptionType: 'dataKey' | 'tokenOnly' }>> {
   params.assertCurrent();
   // Machine registration updates lastTokenSub. Capture the predecessor's scope
   // first so a tokenless historical key can never be rebound to a new Account.
-  const previousAccountId = (await readSettings()).lastTokenSubByServerId?.[configuration.activeServerId] ?? null;
+  const previousAccountId = (await readMachineRegistration()).accountId ?? null;
   params.assertCurrent();
-  const prepared = createTerminalEnrollmentCredential(params);
+  const prepared = await prepareTerminalEnrollmentCredential({ ...params, previousAccountId });
   const credentials = prepared.encryptionType === 'tokenOnly'
     ? await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: params.token }, { previousAccountId })
     : prepared.credentials;
   params.assertCurrent();
-  const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment, params.homeRetry);
+  const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment, params.homeRetry, params.machineDisplayName, params.deploymentAppBinding, params.initialMachineMetadata);
   params.assertCurrent();
-  await persistTerminalEnrollmentCredential({ ...params, previousAccountId });
+  await prepared.persist();
   return { machineId, encryptionType: prepared.encryptionType };
 }
 
 export async function registerTerminalEnrollmentMachine(
   credentials: StoredCredentials,
   runtimeOrigin: string,
-  managedEnrollment?: ManagedEnrollmentCorrelationV1,
+  managedEnrollment?: MachineEnrollmentCorrelationV1,
   homeRetry?: HomeOperationRetry,
+  machineDisplayName?: string,
+  deploymentAppBinding?: DeploymentAppMachineBindingV1,
+  enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1,
 ): Promise<string> {
   const register = async () => await runWithServerHttpBaseUrl(runtimeOrigin, async () => {
     const { machineId } = await ensureMachineIdForCredentials(credentials);
@@ -97,10 +148,20 @@ export async function registerTerminalEnrollmentMachine(
     const registered = await ensureMachineRegistered({
       api,
       machineId,
-      metadata: initialMachineMetadata,
+      metadata: { ...initialMachineMetadata, ...enrollmentMetadata,
+        ...(machineDisplayName === undefined ? {} : { displayName: machineDisplayName }),
+        ...(deploymentAppBinding === undefined ? {} : { deploymentApp: deploymentAppBinding }),
+      },
       caller: 'auth.wait',
       ...(managedEnrollment ? { managedEnrollment } : {}),
     });
+    if (enrollmentMetadata?.rolesV1) {
+      // Startup applies this snapshot before the Machine can read Home or activate roles.
+      // Registration is create-only: an existing Machine's explicit policy wins.
+      const roles = readMachineRolesV1(registered.machine.metadata);
+      if (roles.status !== 'ready' || roles.source !== 'stored') throw new Error('Machine roles unavailable at enrollment');
+      await writeAppliedMachineRoles(configuration.activeServerId, registered.machineId, roles.policy.active);
+    }
     return registered.machineId;
   });
   return await (homeRetry ? retryHomeOperation(homeRetry, register) : register());

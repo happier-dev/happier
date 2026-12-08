@@ -20,6 +20,16 @@ type AdmittedConsumerSession = Readonly<{
     latestTurnStatus: string | null;
 }>;
 
+/** Presence expiry preserves the current publisher fence so its next heartbeat
+ * can restore reachability. Both refusals keep the broker closed. */
+export function classifyProviderBrokerSessionPresence(session: Readonly<{
+    active: boolean;
+    publisherFenceCurrent: boolean;
+}>): 'session_not_active' | 'broker_unavailable' | null {
+    if (session.active) return null;
+    return session.publisherFenceCurrent ? 'broker_unavailable' : 'session_not_active';
+}
+
 /** Capture custody during preparation, then admit the complete Account cohort
  * before final deciding reads. Serializing admission excludes grant/lifecycle
  * publication (NO KEY UPDATE) and physical erasure (UPDATE), while reusing the
@@ -33,13 +43,15 @@ export async function acquireProviderBrokerConsumerAdmissionInTx(tx: Tx, input: 
     });
 }
 
-/** The peer carrier requires distinct Machine and advertised endpoint identities.
+/** A Machine can broker through its own active carrier admission. Endpoint
+ * identity must agree with Machine identity: another Machine cannot claim that
+ * endpoint, and a self placement cannot redirect to a different endpoint.
  * Endpoint availability remains the transport admission owner's separate check. */
 export function admitProviderBrokerTopology(
     initiator: Readonly<{ machineId: string; endpointId: string }>,
     target: Readonly<{ machineId: string; endpointId: string | null }>,
 ): Readonly<{ ok: true }> | Readonly<{ ok: false; reasonCode: 'resource_unavailable' }> {
-    return initiator.machineId === target.machineId || initiator.endpointId === target.endpointId
+    return (initiator.machineId === target.machineId) !== (initiator.endpointId === target.endpointId)
         ? { ok: false, reasonCode: 'resource_unavailable' }
         : { ok: true };
 }
@@ -76,6 +88,27 @@ export async function readProviderBrokerInitiatorEndpointInTx(
     return endpoint ? { ...endpoint, machineKind: machine.kind, custodianAccountId: machine.accountId } : null;
 }
 
+/** Read whether an already-admitted Session is still active for the owning Account. */
+export async function readActiveProviderBrokerSessionInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    sessionId: string;
+}>): Promise<Readonly<{ ok: true; session: AdmittedConsumerSession }> | Readonly<{ ok: false; reasonCode: ProviderBrokerAdmissionFailureCodeV1 }>> {
+    const observed = await tx.session.findUnique({ where: { id: input.sessionId }, select: {
+        accountId: true, active: true, archivedAt: true, primaryTeamId: true, latestTurnId: true, latestTurnStatus: true,
+        lastActiveAt: true, publisherGenerationLastActiveAt: true,
+    } });
+    if (!observed || observed.accountId !== input.accountId || observed.archivedAt !== null) {
+        return { ok: false, reasonCode: 'session_not_active' };
+    }
+    const { lastActiveAt, publisherGenerationLastActiveAt, ...sessionFacts } = observed;
+    const refusal = classifyProviderBrokerSessionPresence({
+        active: sessionFacts.active,
+        publisherFenceCurrent: publisherGenerationLastActiveAt?.getTime() === lastActiveAt.getTime(),
+    });
+    if (refusal) return { ok: false, reasonCode: refusal };
+    return { ok: true, session: sessionFacts };
+}
+
 /** Session/Run identity and Machine access are independent of the source arm.
  * Team entitlement and the hub's private catalog remain their own authorities. */
 export async function admitProviderBrokerConsumerInTx(tx: Tx, input: Readonly<{
@@ -90,12 +123,9 @@ export async function admitProviderBrokerConsumerInTx(tx: Tx, input: Readonly<{
     const sessionId = input.consumer.kind === 'session' ? input.consumer.sessionId : input.executionRun?.parentSessionId;
     let session: AdmittedConsumerSession | null = null;
     if (sessionId) {
-        session = await tx.session.findUnique({ where: { id: sessionId }, select: {
-            accountId: true, active: true, archivedAt: true, primaryTeamId: true, latestTurnId: true, latestTurnStatus: true,
-        } });
-        if (!session || session.accountId !== input.accountId || !session.active || session.archivedAt !== null) {
-            return { ok: false, reasonCode: 'session_not_active' };
-        }
+        const activeSession = await readActiveProviderBrokerSessionInTx(tx, { accountId: input.accountId, sessionId });
+        if (!activeSession.ok) return activeSession;
+        session = activeSession.session;
         if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: input.accountId,
             machineId: input.initiatorMachineId, sessionId })) return { ok: false, reasonCode: 'resource_forbidden' };
     }

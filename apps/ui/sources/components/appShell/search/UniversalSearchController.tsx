@@ -1,11 +1,14 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import * as React from 'react';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { Platform, View } from 'react-native';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { COMMAND_SURFACE_DETAIL_PANE, type CommandSurfaceLayout } from '@/modal/components/card/commandSurfaceCard';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutAssignment } from '@/components/settings/keyboard/useKeyboardShortcutAssignment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 
@@ -15,11 +18,14 @@ import { normalizeMemorySearchSessionId } from '@/sync/domains/memory/applyMemor
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginUiClientExecutableRegistrationRevision } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { PLUGIN_SEARCH_SECTIONS, useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { Command } from '@/components/appShell/commandPalette/types';
+import { readCommandPaletteOptionCommand, type CommandPaletteOptionActions } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 import { Modal } from '@/modal';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import type { ResolvedSettingsPageNode } from '@/components/settings/catalog/types';
@@ -32,17 +38,19 @@ import {
     type SelectionListFilter,
     type SelectionListInputBehavior,
     type SelectionListStep,
+    type SelectionListSectionDescriptor,
 } from '@/components/ui/selectionList';
 import {
-    useAllMachines,
-    useAllSessions,
-    useSessionListRowsByServerId,
+    useSessionJoinFacts,
     useSessionOrganizationProjection,
+    useSessionOrganizationProjections,
+    useActiveMachineFacts,
+    useMachineListByServerId,
 } from '@/sync/store/hooks';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areServerAccountScopesEqual, createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
-import { useWorkspaceRefs, storage } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, storage, useStorage } from '@/sync/domains/state/storage';
+
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -64,7 +72,7 @@ import {
     captureMemorySearchSessionReadAuthority,
     readMemorySearchSessionForServerScope,
 } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
-import { searchWorkspaceFiles, workspaceFileSearchCache, WorkspaceFileSearchUnavailableError } from '@/sync/domains/workspaces/files/workspaceFileSearch';
+import { searchWorkspaceFiles, workspaceFileSearchCache } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import { searchWorkspaceFileContents } from '@/sync/domains/workspaces/files/workspaceFileContentSearch';
 import { useWorkspaceReplace, type WorkspaceReplaceMatcher } from '@/sync/domains/workspaces/files/workspaceFileReplace';
 import { unsavedWorkspaceFilePaths } from '@/components/appShell/panes/details/workspace/detailsTabChrome';
@@ -73,26 +81,30 @@ import { useReplaceUndoOnClose } from './replace/useReplaceUndoOnClose';
 import { buildReplaceReviewSections, REPLACE_OPTION_PREFIX, ReplaceField, ReplaceFooterAction, ReplaceResultSummary } from './replace/replaceReview';
 import { boundedReplyHints } from './searchBoundedReplyHints';
 import { parseSearchFileTarget } from '@/utils/url/sessionFileDeepLink';
+import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { isAbsoluteLocalPath, resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { Text } from '@/components/ui/text/Text';
 import { searchWorkspaceCommits } from '@/scm/search/searchWorkspaceCommits';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
-import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { createWorkspaceRefScopeFinder, findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { useMachinePresenceSummaries, useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isWorkspaceScopeReachable } from '@/sync/domains/workspaces/workspaceReachability';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { useSessionSearchInventory } from './useSessionSearchInventory';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { Icon } from '@/components/ui/icons/Icon';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { transcriptSearchUnavailableHint } from './transcriptSearchUnavailableHint';
-import { presentCommitSearchFailure, presentContentSearchError, workspaceFolderMissingFailure } from './universalSearchMachineFailures';
+import { presentCommitSearchFailure, presentContentSearchError, presentFileSearchError } from './universalSearchMachineFailures';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import {
     buildCanonicalSessionListPrimarySearchText,
     buildCanonicalSessionListSearchText,
@@ -106,6 +118,8 @@ import { useTerminalJumpScopeChrome } from '@/components/sessions/terminal/jump/
 import { activateUniversalSearchResult } from './activateUniversalSearchResult';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import {
+    applyUniversalSearchQueryPresentation,
+    buildUniversalSearchBaseSections,
     buildUniversalSearchSections,
     EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
     ALL_FILE_MATCHES_OPTION_ID,
@@ -122,6 +136,7 @@ import { ExternalConversationSearchResults, type ExternalConversationSearchResul
 import { buildPluginSearchProviderSections, type PluginSearchActivationOutcome } from './pluginSearchProviderSections';
 import {
     buildUniversalSearchScopeKey,
+    buildUniversalSearchWorkspaceScopeKey,
     buildUniversalSearchSessionTitleKey,
     buildUniversalSearchOptionId,
     UNIVERSAL_SEARCH_SOURCE_IDS,
@@ -138,10 +153,10 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { resolveOpenDetailsFilePath } from '@/components/workspaces/files/resolveOpenDetailsFilePath';
-import { createWorkspaceFileSearchIndex, normalizeFileSearchText, rankFileSearchResults, matchWorkspaceFileNames } from '@/sync/domains/workspaces/files/workspaceFileSearchMatcher';
+import { matchWorkspaceFileNames } from '@/sync/domains/workspaces/files/workspaceFileSearchMatcher';
 import { selectRecentWorkspaceFiles, workspacePathToFileSearchItem } from '@/sync/domains/workspaces/files/recentWorkspaceFiles';
 import { resolveWorkspaceFileQueryLimit, resolveWorkspaceFileSearchPageAvailability, type WorkspaceFileQueryPaging } from '@/sync/domains/workspaces/files/workspaceFileSearchPaging';
-import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { createWorkspaceSymbolSearchSource, type WorkspaceSymbolSearchInput } from './workspaceSymbolSearchSource';
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -169,7 +184,6 @@ const styles = StyleSheet.create(() => ({
 }));
 
 type PendingActivation = () => Promise<unknown>;
-const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
 
 function useUniversalSearchDynamicCache(
@@ -190,6 +204,23 @@ function useUniversalSearchDynamicCache(
         };
     }, [cache, credentialBinding, key, pluginAccountLifetime]);
     return cache;
+}
+
+const EMPTY_SESSION_ENTITIES: readonly UniversalSearchSessionEntity[] = [];
+
+/**
+ * Per-row results kept while every other input of their derivation is unchanged. The store keeps an
+ * unchanged Session row's identity, so a list publish derives again only the rows it replaced.
+ */
+function useRowDerivationCache<Value>(inputs: readonly unknown[]): WeakMap<object, Value> {
+    const cache = React.useRef<Readonly<{ inputs: readonly unknown[]; byRow: WeakMap<object, Value> }> | null>(null);
+    const current = cache.current;
+    if (current && current.inputs.length === inputs.length && current.inputs.every((input, index) => input === inputs[index])) {
+        return current.byRow;
+    }
+    const byRow = new WeakMap<object, Value>();
+    cache.current = { inputs, byRow };
+    return byRow;
 }
 
 function useCurrentPluginAccountLifetime(): Readonly<{
@@ -249,11 +280,15 @@ export type UniversalSearchControllerProps = Readonly<{
     initialReplace?: boolean;
     activeSessionId?: string | null;
     initialScope?: UniversalSearchScopeSeed;
+    /** Generic palette discovery spans credential-bound Homes; explicit source searches retain their scope. */
+    sessionDiscoveryScope?: 'allHomes';
     /** Open in the Terminals scope of this session pane (Jump to a terminal, terminal lab B4). */
     terminalJump?: TerminalJumpTarget;
     presentation: 'modal' | 'route';
     /** The frame the card needs: compact for everything, `detail` while a detail column sits beside the list. */
     onSurfaceLayoutChange?(layout: CommandSurfaceLayout): void;
+    /** Demand saved workflow definitions lazily once a query needs them. */
+    onDemandSavedWorkflows?(): void;
     onRequestClose(): void;
 }>;
 
@@ -275,22 +310,27 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const openFile = props.openWorkspaceFile ?? inheritedOpenFile;
     const deviceType = useDeviceType();
     const textInFilesShortcut = useKeyboardShortcutLabel('search.textInFiles');
+    const { assignShortcut } = useKeyboardShortcutAssignment();
     const [scope, setScope] = React.useState<UniversalSearchScopeSeed>(() => resolveInitialScope(props));
+    const [scopeChosen, setScopeChosen] = React.useState(false);
+    const [scopePickerOpen, setScopePickerOpen] = React.useState(false);
     const startsInSymbols = props.initialSource === 'files' && props.initialQuery?.startsWith('@') === true;
     const [query, setQuery] = React.useState(() => startsInSymbols ? props.initialQuery!.slice(1) : props.initialQuery ?? '');
     const [source, setSource] = React.useState<UniversalSearchSourceFocus | undefined>(startsInSymbols ? 'symbols' : props.initialSource);
     const activationGeneration = React.useRef(0);
-    const changeQuery = React.useCallback((value: string) => {
+    // Handlers handed to the list keep one identity for the controller's lifetime: every row receives
+    // `onSelect`, so a new identity on any controller render would re-render each visible row.
+    const changeQuery = useEventCallback((value: string) => {
         activationGeneration.current += 1;
         if (source === 'files' && value.startsWith('@')) {
             setSource('symbols');
             setQuery(value.slice(1));
         } else setQuery(value);
-    }, [source]);
-    const requestClose = React.useCallback(() => {
+    });
+    const requestClose = useEventCallback(() => {
         activationGeneration.current += 1;
         props.onRequestClose();
-    }, [props.onRequestClose]);
+    });
     const [matchCase, setMatchCase] = React.useState(false);
     const [regex, setRegex] = React.useState(false);
     // Opening Replace explicitly arms the review, including deletion with an empty replacement.
@@ -298,17 +338,20 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const [replacement, setReplacement] = React.useState('');
     const replaceToggledOpen = React.useRef(false);
     const [selectedOptionId, setSelectedOptionId] = React.useState<string | null>(null);
-    const [sessionInventoryStatus, setSessionInventoryStatus] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
     const [externalConversationSearch, setExternalConversationSearch] = React.useState<Pick<ExternalConversationSearchResultsProps, 'target' | 'query' | 'machineLabel' | 'accountLifetime'> | null>(null);
     // The Terminals scope (Jump): one session's terminals until the person drops the scope with ⌫
     // on an empty field or the chip's ×, then the ordinary search over everything.
     const [terminalScope, setTerminalScope] = React.useState<TerminalJumpTarget | null>(() => props.terminalJump ?? null);
     const terminalJump = useTerminalJumpStep({ target: terminalScope, query });
     const committedResultRef = React.useRef<UniversalSearchResult | null>(null);
+    const commitSearchResult = React.useCallback((result: UniversalSearchResult) => {
+        committedResultRef.current = result;
+    }, []);
     const committedPluginActivationRef = React.useRef<PendingActivation | null>(null);
     const profilesGeneration = useServerProfilesGeneration();
     const profiles = React.useMemo(() => listServerProfiles(), [profilesGeneration]);
-    const credentialBindings = useServerCredentialAccountScopes(profiles.map(resolveServerProfileScopeId));
+    const profileServerIds = React.useMemo(() => profiles.map(resolveServerProfileScopeId), [profiles]);
+    const credentialBindings = useServerCredentialAccountScopes(profileServerIds);
     const selectedCredentialBinding = scope.serverId
         ? credentialBindings.get(scope.serverId) ?? null
         : null;
@@ -325,9 +368,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ? { ...current, accountId: selectedCredentialBinding.accountId }
             : current);
     }, [scope.accountId, scope.serverId, selectedCredentialBinding]);
+    const hasRemoteSearchQuery = query.trim().length > 0;
+    const hasSessionDiscoveryQuery = source === undefined && terminalScope === null && hasRemoteSearchQuery;
     const memoryProvider = useMemorySearchProvider(scope.serverId
         ? { kind: 'exact', serverId: scope.serverId, machineId: scope.machineId }
-        : { kind: 'none' }, { corpora: MEMORY_SEARCH_CORPORA, conversationSearch: true });
+        : { kind: 'none' }, { enabled: hasSessionDiscoveryQuery, corpora: MEMORY_SEARCH_CORPORA, conversationSearch: true });
     const homeCredentialRevision = selectedCredentialBinding?.revision ?? -1;
     const pluginAccount = useCurrentPluginAccountLifetime();
     const dynamicSectionCache = useUniversalSearchDynamicCache(
@@ -341,31 +386,41 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const router = useRouter();
     const openProject = useOpenProject();
     const settingsCatalog = useResolvedSettingsPageCatalog();
-    const sessions = useAllSessions();
-    const sessionListRowsByServerId = useSessionListRowsByServerId();
-    const dirtyTargetMachineLists = storage(state => state.machineListByServerId);
-    const dirtyTargetMachineListStatus = storage(state => state.machineListStatusByServerId);
-    const workspaceRefs = useWorkspaceRefs();
+    const sessions = useSessionJoinFacts();
+    const isSessionVisible = useSessionRecordingVisibility();
     const canonicalScopeServerId = scope.serverId
         ? resolveServerProfileScopeIdForIdentifier(scope.serverId)
         : null;
-    // Results name Sessions from encrypted content: the undecided ones are demanded like visible list rows.
-    const undecidedSessions = React.useMemo(() => Object.values(readSessionListRowsForServerId(sessionListRowsByServerId, canonicalScopeServerId) ?? {})
-        .filter(row => typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)
-            && (source === undefined || row.id === scope.sessionId))
-        .map((row): SessionAddress => ({ serverId: canonicalScopeServerId ?? '', sessionId: row.id })), [canonicalScopeServerId, scope.sessionId, sessionListRowsByServerId, source]);
-    useSessionContentDemand(canonicalScopeServerId ? undecidedSessions : NO_SESSION_ADDRESSES, { tag: 'search.hydrateSessionRows', hydrate: 'unsettled' });
+    const allHomeSessions = props.sessionDiscoveryScope === 'allHomes' && !scopeChosen && hasSessionDiscoveryQuery;
+    const sessionCredentialBindings = React.useMemo(() => allHomeSessions
+        ? [...credentialBindings.values()].filter(binding => binding.isCurrent())
+        : selectedCredentialIsCurrent && selectedCredentialBinding ? [selectedCredentialBinding] : [],
+    [allHomeSessions, credentialBindings, selectedCredentialBinding, selectedCredentialIsCurrent]);
+    const [discoverHydratedSessions, setDiscoverHydratedSessions] = React.useState(false);
+    const { rows: sessionListRowsByServerId, serverIds: sessionSearchServerIds, status: sessionInventoryStatus } = useSessionSearchInventory({
+        bindings: sessionCredentialBindings, discover: hasSessionDiscoveryQuery,
+        discoverHydrated: discoverHydratedSessions,
+        sourceScoped: source !== undefined, sessionId: scope.sessionId,
+    });
+    const dirtyTargetMachineLists = useMachineListByServerId();
+    const dirtyTargetMachineListStatus = useStorage(state => state.machineListStatusByServerId);
+    const workspaceRefs = useWorkspaceRefs();
     const sessionOrganizationProjection = useSessionOrganizationProjection(canonicalScopeServerId);
-    const sessionOrganizationListViewState = React.useMemo(() => buildSessionOrganizationListViewState({
-        serverId: canonicalScopeServerId ?? '',
-        projection: sessionOrganizationProjection,
-    }), [canonicalScopeServerId, sessionOrganizationProjection]);
-    const appShellPluginProjection = useAppShellPluginUiProjection();
-    const scopedPluginProjectionEnabled = canonicalScopeServerId !== null && scope.machineId !== null;
+    const sessionOrganizationProjections = useSessionOrganizationProjections(sessionSearchServerIds);
+    const sessionOrganizationListViewStates = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => [serverId,
+        buildSessionOrganizationListViewState({ serverId, projection: sessionOrganizationProjections[serverId] ?? null }),
+    ])), [sessionOrganizationProjections, sessionSearchServerIds]);
+    const appShellPluginProjection = useAppShellPluginUiProjection(value => ({
+        serverId: value.serverId,
+        pluginUiProjection: value.pluginUiProjection,
+        interactionEnabled: value.interactionEnabled,
+    }));
+    const scopedPluginProjectionEnabled = hasRemoteSearchQuery && canonicalScopeServerId !== null && scope.machineId !== null;
     const scopedPluginProjection = useScopedPluginUiProjection({
         serverId: canonicalScopeServerId,
         machineId: scope.machineId,
         enabled: scopedPluginProjectionEnabled,
+        sections: PLUGIN_SEARCH_SECTIONS,
     });
     const appShellProjectionMatchesScope = Boolean(
         canonicalScopeServerId
@@ -381,83 +436,86 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const pluginNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
 
-    const hasSessionDiscoveryQuery = source === undefined && query.trim().length > 0;
-    React.useEffect(() => {
-        if (
-            !hasSessionDiscoveryQuery
-            || !scope.serverId
-            || !scope.accountId
-            || !selectedCredentialIsCurrent
-            || !selectedCredentialBinding
-        ) {
-            setSessionInventoryStatus('idle');
-            return;
-        }
-        const exactAccountScope = createServerAccountScope(scope.serverId, scope.accountId);
-        if (!exactAccountScope) {
-            setSessionInventoryStatus('error');
-            return;
-        }
-        const controller = new AbortController();
-        let current = true;
-        setSessionInventoryStatus('loading');
-        void ensureSessionMetadataInventoryForServerAccountScope({
-            scope: exactAccountScope,
-            accountLifetime: selectedCredentialBinding,
-            signal: controller.signal,
-        }).then(() => {
-            if (current && !controller.signal.aborted && selectedCredentialBinding.isCurrent()) {
-                setSessionInventoryStatus('ready');
-            }
-        }).catch((error: unknown) => {
-            if (!current || controller.signal.aborted || !selectedCredentialBinding.isCurrent()) return;
-            if (error instanceof Error && error.name === 'AbortError') return;
-            setSessionInventoryStatus('error');
-        });
-        return () => {
-            current = false;
-            controller.abort();
-        };
-    }, [hasSessionDiscoveryQuery, scope.accountId, scope.serverId, selectedCredentialBinding, selectedCredentialIsCurrent]);
-
-    const machines = useAllMachines();
-    const machineNameById = React.useMemo(() => new Map(
-        machines.flatMap((machine) => {
-            const name = getMachineDisplayName(machine);
-            return name ? [[machine.id, name] as const] : [];
-        }),
-    ), [machines]);
+    const machines = useActiveMachineFacts();
+    const pluginHomeMachines = React.useMemo(() => !scope.machineId && canonicalScopeServerId && hasRemoteSearchQuery
+        ? resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId: canonicalScopeServerId }) : [],
+    [canonicalScopeServerId, dirtyTargetMachineLists, dirtyTargetMachineListStatus, hasRemoteSearchQuery, machines, scope.machineId]);
+    const pluginHomeMachineIds = React.useMemo(() => pluginHomeMachines.map(machine => machine.id), [pluginHomeMachines]);
+    const pluginHomePresence = useMachinePresenceSummaries(canonicalScopeServerId, pluginHomeMachineIds, selectedCredentialBinding);
+    const pluginSearchHomeMachines = React.useMemo(() => {
+        const names = resolveMachineDisplayNames(pluginHomeMachines);
+        return pluginHomeMachines.map((machine, index) => ({
+            machineId: machine.id, name: names.get(machine.id) ?? '', reachable: pluginHomePresence[index]?.reachability === 'reachable',
+        }));
+    }, [pluginHomeMachines, pluginHomePresence]);
+    // The names machines shown together go by: same-named machines read apart, as the session list header says them.
+    const machineNameById = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
+    // A row's line of facts never prints the "Loading…" placeholder as if it were the Machine's name.
+    const settledMachineNameById = React.useMemo(() => resolveSettledMachineDisplayNames(machines, machineNameById), [machineNameById, machines]);
+    const sessionMachineNamesByServerId = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => {
+        const homeMachines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
+        return [serverId, resolveSettledMachineDisplayNames(homeMachines, resolveMachineDisplayNames(homeMachines))];
+    })), [dirtyTargetMachineLists, dirtyTargetMachineListStatus, machines, sessionSearchServerIds]);
+    const sessionHomeNames = React.useMemo(() => new Map(profiles.map(profile => [resolveServerProfileScopeId(profile), profile.name])), [profiles]);
     const machineHomeById = React.useMemo(() => new Map(
         machines.flatMap((machine) => machine.metadata?.homeDir ? [[machine.id, machine.metadata.homeDir] as const] : []),
     ), [machines]);
+    // A Session row's Project, and its search entity, derived once per row object (see useRowDerivationCache).
+    const rowWorkspaces = useRowDerivationCache<WorkspaceRefV1 | null>([canonicalScopeServerId, workspaceRefs, profiles]);
+    const readRowWorkspace = React.useMemo(() => {
+        let findWorkspace: ReturnType<typeof createWorkspaceRefScopeFinder> | null = null;
+        return (row: object, scope: Parameters<ReturnType<typeof createWorkspaceRefScopeFinder>>[0]): WorkspaceRefV1 | null => {
+            if (rowWorkspaces.has(row)) return rowWorkspaces.get(row) ?? null;
+            const workspace = (findWorkspace ??= createWorkspaceRefScopeFinder(workspaceRefs))(scope);
+            rowWorkspaces.set(row, workspace);
+            return workspace;
+        };
+    }, [rowWorkspaces, workspaceRefs]);
+    const hasQuery = query.trim().length > 0;
+    const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
+        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
+            buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
+        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
+    const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([sessionCredentialBindings,
+        sessionMachineNamesByServerId, sessionHomeNames, allHomeSessions, sessionOrganizationListViewStates, readRowWorkspace]);
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {
-        if (!scope.serverId || !scope.accountId || !selectedCredentialIsCurrent) return [];
-        const canonicalServerId = canonicalScopeServerId!;
-        const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
-        return Object.values(rows).map((session) => {
+        if (source !== undefined || terminalScope !== null) return EMPTY_SESSION_ENTITIES;
+        const nowMs = Date.now();
+        const deriveSessionEntity = (
+            binding: ServerCredentialAccountScopeBinding,
+            canonicalServerId: string,
+            session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string],
+            needsYou: boolean,
+        ): UniversalSearchSessionEntity => {
+            const retained = rowSessionEntities.get(session);
+            if (retained) return retained;
+            const sessionTags = sessionOrganizationListViewStates.get(canonicalServerId)?.sessionTagsV1;
             const metadata = session.metadata;
             // A no-folder session is a chat, not a project: its private folder is never a label or a scope.
             const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
             const path = !withoutFolder && typeof metadata?.path === 'string' ? metadata.path : '';
             const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId : '';
             const workspace = path && machineId
-                ? findWorkspaceRefByScope(workspaceRefs, { serverId: canonicalServerId, machineId, rootPath: path })
+                ? readRowWorkspace(session, { serverId: canonicalServerId, machineId, rootPath: path })
                 : null;
             // One quiet meta line: the project, then the machine it runs on ("happier · MacBook Pro").
             const projectLabel = withoutFolder
                 ? t('session.folderless.chats')
                 : workspace?.label?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || '';
-            const subtitle = [projectLabel, machineNameById.get(machineId) ?? ''].filter(Boolean).join(' · ');
-            return {
+            const subtitle = [projectLabel, sessionMachineNamesByServerId.get(canonicalServerId)?.get(machineId) ?? '',
+                ...(allHomeSessions ? [sessionHomeNames.get(canonicalServerId) ?? ''] : [])].filter(Boolean).join(' · ');
+            // The Session list's own mark owner decides which Agent leads the row.
+            const agentId = readSessionRowPresentationAgentId(session);
+            const entity: UniversalSearchSessionEntity = {
                 sessionId: session.id,
                 serverId: canonicalServerId,
-                accountId: scope.accountId!,
+                accountId: binding.accountId,
                 title: getSessionName(session, canonicalServerId),
                 ...(subtitle ? { subtitle } : {}),
                 searchText: buildCanonicalSessionListSearchText({
                     sessionId: session.id,
                     renderable: session,
-                    tags: (sessionOrganizationListViewState.sessionTagsV1[sessionTagKey(canonicalServerId, session.id)] ?? [])
+                    tags: (sessionTags?.[sessionTagKey(canonicalServerId, session.id)] ?? [])
                         .flatMap((tag) => tag.display.status === 'available' ? [tag.display.value] : []),
                     workspaceDisplayLabel: workspace?.label ?? null,
                 }),
@@ -466,10 +524,62 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     renderable: session,
                     workspaceDisplayLabel: workspace?.label ?? null,
                 }),
+                ...(agentId ? { agentId } : {}),
                 updatedAt: session.updatedAt,
+                needsYou,
             };
-        }).sort((a, b) => b.updatedAt - a.updatedAt);
-    }, [canonicalScopeServerId, machineNameById, scope.accountId, scope.serverId, selectedCredentialIsCurrent, sessionListRowsByServerId, sessionOrganizationListViewState.sessionTagsV1, workspaceRefs]);
+            rowSessionEntities.set(session, entity);
+            return entity;
+        };
+
+        if (!hasQuery) {
+            const pinnedSet = pinnedSessionSearchIds && pinnedSessionSearchIds.length > 0
+                ? new Set(pinnedSessionSearchIds)
+                : null;
+            const pinnedCandidates: Array<{
+                binding: ServerCredentialAccountScopeBinding;
+                canonicalServerId: string;
+                session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
+                needsYou: boolean;
+            }> = [];
+            const unpinnedCandidates: Array<{
+                binding: ServerCredentialAccountScopeBinding;
+                canonicalServerId: string;
+                session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
+                needsYou: boolean;
+            }> = [];
+            for (const binding of sessionCredentialBindings) {
+                const canonicalServerId = binding.serverId;
+                const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
+                for (const session of Object.values(rows)) {
+                    if (!isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })) continue;
+                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
+                    const candidate = { binding, canonicalServerId, session, needsYou };
+                    if (pinnedSet?.has(buildUniversalSearchSessionTitleKey(binding.accountId, canonicalServerId, session.id))) {
+                        pinnedCandidates.push(candidate);
+                    } else {
+                        unpinnedCandidates.push(candidate);
+                    }
+                }
+            }
+            unpinnedCandidates.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.session.updatedAt - a.session.updatedAt);
+            const selected = [...pinnedCandidates, ...unpinnedCandidates.slice(0, 5)];
+            return selected
+                .map(({ binding, canonicalServerId, session, needsYou }) => deriveSessionEntity(binding, canonicalServerId, session, needsYou))
+                .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
+        }
+
+        return sessionCredentialBindings.flatMap(binding => {
+            const canonicalServerId = binding.serverId;
+            const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
+            return Object.values(rows)
+                .filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id }))
+                .map((session) => {
+                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
+                    return deriveSessionEntity(binding, canonicalServerId, session, needsYou);
+                });
+        }).sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
+    }, [allHomeSessions, hasQuery, isSessionVisible, pinnedSessionSearchIds, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates, source, terminalScope]);
     const sessionNameByTarget = React.useMemo(
         () => new Map(sessionEntities.map((session) => [
             buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId),
@@ -477,23 +587,44 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         ])),
         [sessionEntities],
     );
+    // A folder was last used when it was opened or when a session in it last moved, whichever is later.
+    const sessionUseByWorkspaceId = React.useMemo(() => {
+        const lastUse = new Map<string, number>();
+        if (!canonicalScopeServerId || !selectedCredentialIsCurrent) return lastUse;
+        for (const session of Object.values(readSessionListRowsForServerId(sessionListRowsByServerId, canonicalScopeServerId) ?? {})) {
+            let workspace: WorkspaceRefV1 | null;
+            if (rowWorkspaces.has(session)) workspace = rowWorkspaces.get(session) ?? null;
+            else {
+                const metadata = session.metadata;
+                if (readSessionDirectoryKind(metadata) === 'managed' || typeof metadata?.path !== 'string' || typeof metadata.machineId !== 'string') {
+                    rowWorkspaces.set(session, null);
+                    continue;
+                }
+                workspace = readRowWorkspace(session, { serverId: canonicalScopeServerId, machineId: metadata.machineId, rootPath: metadata.path });
+            }
+            if (workspace) lastUse.set(workspace.id, Math.max(lastUse.get(workspace.id) ?? 0, session.updatedAt));
+        }
+        return lastUse;
+    }, [canonicalScopeServerId, readRowWorkspace, rowWorkspaces, selectedCredentialIsCurrent, sessionListRowsByServerId]);
     const projects = React.useMemo<readonly UniversalSearchProjectEntity[]>(() => workspaceRefs
         .filter((workspace) => Boolean(scope.serverId && scope.accountId && selectedCredentialIsCurrent)
             && areServerProfileIdentifiersEquivalent(workspace.serverId, scope.serverId))
-        .slice()
-        .sort((a, b) => (b.lastOpenedAtMs ?? b.createdAtMs) - (a.lastOpenedAtMs ?? a.createdAtMs))
-        .map((workspace) => ({
-            workspaceRefId: workspace.id,
-            serverId: resolveServerProfileScopeIdForIdentifier(workspace.serverId),
-            accountId: scope.accountId!,
-            machineId: workspace.machineId,
-            rootPath: workspace.rootPath,
-            title: workspace.label?.trim() || workspace.rootPath.split(/[\\/]/).filter(Boolean).pop() || workspace.rootPath,
-            // Where it lives, as session rows say it: the path from the machine's home, then the machine.
-            subtitle: [formatPathRelativeToHome(workspace.rootPath, machineHomeById.get(workspace.machineId)),
-                machineNameById.get(workspace.machineId)].filter(Boolean).join(' · '),
-            lastOpenedAtMs: workspace.lastOpenedAtMs ?? workspace.createdAtMs,
-        })), [machineHomeById, machineNameById, scope.accountId, scope.serverId, selectedCredentialIsCurrent, workspaceRefs]);
+        .map((workspace) => ({ workspace, lastUsedAtMs: Math.max(workspace.lastOpenedAtMs ?? workspace.createdAtMs, sessionUseByWorkspaceId.get(workspace.id) ?? 0) }))
+        .sort((a, b) => b.lastUsedAtMs - a.lastUsedAtMs)
+        .map(({ workspace }) => {
+            const projectScope = workspaceScopeFromProject(workspace, workspace.rootPath);
+            return {
+                ...projectScope,
+                workspaceRefId: workspace.id,
+                serverId: resolveServerProfileScopeIdForIdentifier(workspace.serverId),
+                accountId: scope.accountId!,
+                title: workspace.label?.trim() || workspace.rootPath.split(/[\\/]/).filter(Boolean).pop() || workspace.rootPath,
+                // Where it lives, as session rows say it: the path from the machine's home, then the machine.
+                subtitle: [formatPathRelativeToHome(workspace.rootPath, machineHomeById.get(projectScope.machineId)),
+                    settledMachineNameById.get(projectScope.machineId)].filter(Boolean).join(' · '),
+                lastOpenedAtMs: workspace.lastOpenedAtMs ?? workspace.createdAtMs,
+            };
+        }), [machineHomeById, settledMachineNameById, scope.accountId, scope.serverId, selectedCredentialIsCurrent, sessionUseByWorkspaceId, workspaceRefs]);
 
     const settingsPages = React.useMemo(() => indexSettingsSearchPages(settingsCatalog.tree), [settingsCatalog.tree]);
     const settingsById = React.useMemo(() => settingsPageNodesById(settingsCatalog.tree), [settingsCatalog.tree]);
@@ -507,7 +638,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             title: row.title,
             ...(row.subtitle ? { subtitle: row.subtitle } : {}),
         }));
-    }, [settingsCatalog, settingsPages]);
+    }, [settingsCatalog.search, settingsPages]);
 
     const conversationScopeKey = buildUniversalSearchScopeKeyFromSeed(scope);
     const transcript = React.useMemo<UniversalSearchSource>(() => {
@@ -519,11 +650,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         const providers = memoryProvider.conversation;
         return {
             status: 'ready',
-            resolverKey: `conversations:${conversationScopeKey}:${homeCredentialRevision}:${JSON.stringify(providers)}`,
+            resolverKey: `conversations:${conversationScopeKey}:${homeCredentialRevision}:${JSON.stringify(providers)}:${isSessionVisible.cacheKey}`,
             resolve: async (value, signal, onProgress) => {
                 const lifetime = selectedCredentialBinding;
                 if (!lifetime?.isCurrent() || lifetime.accountId !== scope.accountId) return [];
                 const project = (response: Awaited<ReturnType<typeof searchConversationsForAccount>>) => {
+                    const currentVisibility = readSessionRecordingVisibility();
                     const results = response.hits.flatMap<UniversalSearchResult>(row => {
                         if (row.mode !== 'indexed') return [];
                         const hit = row.hit;
@@ -550,6 +682,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                                 target: { kind: 'memoryDocument', serverId: canonicalScopeServerId, accountId: lifetime.accountId,
                                     ref: hit.ref, location: hit.location, ...(hit.factId !== undefined ? { factId: hit.factId } : {}) } }];
                         }
+                        if (!currentVisibility({ serverId: canonicalScopeServerId, sessionId: normalizeMemorySearchSessionId(hit.sessionId) })) return [];
                         const freshRow = readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, canonicalScopeServerId)?.[hit.sessionId];
                         const title = (freshRow ? getSessionName(freshRow, canonicalScopeServerId) : '')
                             || sessionNameByTarget.get(buildUniversalSearchSessionTitleKey(lifetime.accountId, canonicalScopeServerId, hit.sessionId));
@@ -565,7 +698,10 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     const documentHint = response.machines.some(machine => machine.documents === 'ready') ? null
                         : response.machines.some(machine => machine.documents === 'pending') ? t('memorySearchSettings.status.indexing')
                         : t('memoryContext.memory.documentSearchUnavailable');
-                    return { results, resultHint: [coverage, documentHint].filter(Boolean).join(' · ') };
+                    // One cause per line: a machine gap already explains missing documents, so the Memory clause waits its turn.
+                    // Nothing found while a machine was not fully searched: one line inside Messages names the query, then the gap.
+                    if (results.length === 0 && coverage) return { results, emptyHint: t('conversationSearch.noMessagesMatch', { query: value, coverage }), resultHint: coverage };
+                    return { results, resultHint: coverage || documentHint || '' };
                 };
                 const response = await searchConversationsForAccount({
                     query: { v: 1, query: value, scope: { type: 'global' }, mode: 'auto', corpora: [...MEMORY_SEARCH_CORPORA], maxResults: 20 },
@@ -581,7 +717,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         };
     }, [canonicalScopeServerId, conversationScopeKey, homeCredentialRevision, machineNameById, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
-        selectedCredentialBinding, selectedCredentialIsCurrent, sessionNameByTarget]);
+        isSessionVisible, selectedCredentialBinding, selectedCredentialIsCurrent, sessionNameByTarget]);
     const activeSession = React.useMemo(
         () => scope.serverId && scope.accountId && pluginAccount.lifetime?.isCurrent() === true
             && areServerAccountScopesEqual(
@@ -597,7 +733,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     );
     const workspaceScope = React.useMemo(() => {
         if (scope.serverId && scope.machineId && scope.rootPath) {
-            return { serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath };
+            return { serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath,
+                ...(scope.workspace ? { workspace: scope.workspace } : {}) };
         }
         if (!activeSession) return null;
         const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId);
@@ -610,9 +747,9 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         });
         if (!target || !serverId || !target.machineId || !target.basePath) return null;
         return { serverId, machineId: target.machineId, rootPath: target.basePath };
-    }, [activeSession, scope.accountId, scope.machineId, scope.rootPath, scope.serverId]);
+    }, [activeSession, scope.accountId, scope.machineId, scope.rootPath, scope.serverId, scope.workspace]);
     const workspaceResolverKey = workspaceScope
-        ? `${workspaceScope.serverId}:${workspaceScope.machineId}:${workspaceScope.rootPath}:${selectedCredentialBinding?.accountId ?? ''}:${selectedCredentialBinding?.revision ?? -1}`
+        ? `${tryBuildWorkspaceCacheKey(workspaceScope)}:${selectedCredentialBinding?.accountId ?? ''}:${selectedCredentialBinding?.revision ?? -1}`
         : '';
     React.useEffect(() => {
         activationGeneration.current += 1;
@@ -621,8 +758,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const [filePaging, setFilePaging] = React.useState<WorkspaceFileQueryPaging | null>(null);
     const fileLimit = resolveWorkspaceFileQueryLimit({ scope: workspaceScope, query,
         pageSize: UNIVERSAL_SEARCH_PAGE_SIZE, paging: filePaging })!;
-    const loadMoreFiles = React.useCallback(() => setFilePaging(previous => ({ scope: workspaceScope, query,
-        pages: previous?.scope === workspaceScope && previous.query === query ? previous.pages + 1 : 2 })), [query, workspaceScope]);
+    const loadMoreFiles = useEventCallback(() => setFilePaging(previous => ({ scope: workspaceScope, query,
+        pages: previous?.scope === workspaceScope && previous.query === query ? previous.pages + 1 : 2 })));
     const workspaceRef = React.useMemo(
         () => workspaceScope ? findWorkspaceRefByScope(workspaceRefs, workspaceScope) : null,
         [workspaceRefs, workspaceScope],
@@ -662,42 +799,52 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         files: quickOpenSources.recent, scope: workspaceScope, accountId: scope.accountId,
         workspaceRefId: workspaceRef?.id ?? null, sessionId: activeSession?.id ?? null,
     }) : [], [activeSession?.id, quickOpenSources.recent, scope.accountId, workspaceRef?.id, workspaceScope]);
+    // Workspace search and its offline hint share the canonical machine-liveness owner.
+    const workspaceMachinePresence = useMachinePresenceSummary(workspaceScope?.serverId, workspaceScope?.machineId);
+    const workspaceScopeReachable = workspaceMachinePresence.reachability === 'reachable';
+    const workspaceScopeUnreachable = workspaceMachinePresence.reachability === 'unreachable';
+    const workspaceSearchAvailable = workspaceActivationAvailable && selectedCredentialIsCurrent;
+    const offlineMachineName = workspaceScope ? machineNameById.get(workspaceScope.machineId) : undefined;
+    const machineLabel = offlineMachineName ?? t('universalSearch.thisMachine');
+    const workspaceUnavailableHint = !workspaceScopeUnreachable
+        ? t('universalSearch.content.unavailable')
+        : offlineMachineName
+        ? t('externalSessions.browseMachineOfflineTitle', { machine: offlineMachineName })
+        : t('newSession.machineOfflineInlineTitle');
     // Changed files keep their +/− wherever they list: Changed in this session and typed results (lab FB2, FB2t).
-    const changedFileLines = React.useMemo(() => new Map(quickOpenSources.changed.flatMap(file => file.isComplete !== false
-        && typeof file.linesAdded === 'number' && typeof file.linesRemoved === 'number'
-        ? [[file.fullPath, { added: file.linesAdded, removed: file.linesRemoved }] as const] : [])), [quickOpenSources.changed]);
-    const changedFileResults = React.useMemo(() => workspaceScope && scope.accountId ? buildUniversalSearchWorkspaceFileResults({
-        files: quickOpenSources.changed.map(file => workspacePathToFileSearchItem(file.fullPath)),
-        scope: workspaceScope, accountId: scope.accountId, workspaceRefId: workspaceRef?.id ?? null, sessionId: activeSession?.id ?? null,
-        changes: changedFileLines,
-    }) : [], [activeSession?.id, changedFileLines, quickOpenSources.changed, scope.accountId, workspaceRef?.id, workspaceScope]);
+    const changedFileLines = React.useMemo(() => ({ get: quickOpenSources.changeForPath }), [quickOpenSources.changeForPath]);
+    const emptyFileProjection = React.useMemo(() => {
+        if (source !== 'files' || !workspaceScope || !scope.accountId) return undefined;
+        const accountId = scope.accountId;
+        const scopeKey = buildUniversalSearchWorkspaceScopeKey(accountId, workspaceScope);
+        const changedFileSource = {
+            count: quickOpenSources.changed.length,
+            getOptionId: (index: number) => buildUniversalSearchOptionId(UNIVERSAL_SEARCH_SOURCE_IDS.files, scopeKey, quickOpenSources.changed[index]!.fullPath),
+            getResult: (index: number) => buildUniversalSearchWorkspaceFileResults({
+                files: [workspacePathToFileSearchItem(quickOpenSources.changed[index]!.fullPath)],
+                scope: workspaceScope, accountId, workspaceRefId: workspaceRef?.id ?? null, sessionId: activeSession?.id ?? null,
+                changes: changedFileLines,
+            })[0]!,
+        };
+        // The structural corpus belongs to this inventory projection, never to each query/result batch.
+        return buildUniversalSearchSections({
+            query: '', source: 'files', commands: [], sessions: [], projects: [], searchSettingsPages: () => [],
+            transcript: { status: 'absent' }, files: { status: 'absent' }, commits: { status: 'absent' }, pluginSections: [],
+            recentFiles: recentFileResults, changedFileSource, changedFilesScope: activeSession ? 'session' : 'folder',
+            ...(workspaceScopeUnreachable ? { filesStatusHint: t('universalSearch.quickOpen.offline', { machine: machineLabel }) } : {}),
+            onCommitResult: commitSearchResult,
+        }, 'virtualized');
+    }, [commitSearchResult, activeSession?.id, changedFileLines, machineLabel, quickOpenSources.changed, recentFileResults, scope.accountId, source, workspaceRef?.id, workspaceScope, workspaceScopeUnreachable]);
     const emptyFileSelection = React.useRef('');
     React.useEffect(() => {
         const basis = `${workspaceResolverKey}|${source ?? ''}|${query}`;
         if (emptyFileSelection.current === basis) return;
         if (source !== 'files' || query.trim()) { emptyFileSelection.current = basis; return; }
-        const selected = [...recentFileResults, ...changedFileResults].find(result => result.target.kind === 'workspaceFile'
-            && result.target.path === quickOpenSources.defaultSelectedPath);
-        if (!selected) return;
+        if (!quickOpenSources.defaultSelectedPath || !workspaceScope || !scope.accountId) return;
         emptyFileSelection.current = basis;
-        setSelectedOptionId(buildUniversalSearchOptionId(selected.sourceId, selected.scopeKey, selected.id));
-    }, [changedFileResults, query, quickOpenSources.defaultSelectedPath, recentFileResults, source, workspaceResolverKey]);
-    // Workspace search must use the shared machine-liveness owner. A valid
-    // Session/workspace reference with an offline machine is still a real
-    // target, but it cannot answer until the machine is reachable; expose that
-    // state as a non-activatable section hint instead of issuing a doomed RPC.
-    const workspaceMachinePresence = useMachinePresenceSummary(workspaceScope?.serverId, workspaceScope?.machineId);
-    const workspaceScopeReachable = workspaceMachinePresence.reachability === 'reachable';
-    // Quick open says "isn't answering" only for a machine known to be unreachable; one still loading searches normally.
-    const workspaceScopeUnreachable = workspaceMachinePresence.reachability === 'unreachable';
-    const workspaceSearchAvailable = workspaceActivationAvailable && selectedCredentialIsCurrent;
-    // Names the machine, as the History browser does (lab ST: "MacBook Pro is offline").
-    const offlineMachineName = workspaceScope ? machineNameById.get(workspaceScope.machineId) : undefined;
-    // The failure lines name the machine the folder lives on, never a raw id.
-    const machineLabel = offlineMachineName ?? t('universalSearch.thisMachine');
-    const workspaceUnavailableHint = offlineMachineName
-        ? t('externalSessions.browseMachineOfflineTitle', { machine: offlineMachineName })
-        : t('newSession.machineOfflineInlineTitle');
+        setSelectedOptionId(buildUniversalSearchOptionId(UNIVERSAL_SEARCH_SOURCE_IDS.files,
+            buildUniversalSearchWorkspaceScopeKey(scope.accountId, workspaceScope), quickOpenSources.defaultSelectedPath));
+    }, [query, quickOpenSources.defaultSelectedPath, scope.accountId, source, workspaceResolverKey, workspaceScope]);
     const files = React.useMemo<UniversalSearchSource>(() => {
         // An offline folder is said once, under Text in files (lab ST "Machine offline"); this group steps aside.
         if (!workspaceScope || !workspaceSearchAvailable || !selectedCredentialBinding) return source === 'files'
@@ -709,19 +856,20 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             loadMore: loadMoreFiles,
             resolve: async (value, signal) => {
                 const parsedTarget = parseSearchFileTarget(value);
-                if (parsedTarget && ((parsedTarget.serverId && !areServerProfileIdentifiersEquivalent(parsedTarget.serverId, workspaceScope.serverId)) || (parsedTarget.sessionId && parsedTarget.sessionId !== activeSession?.id) || (parsedTarget.workspaceRefId && parsedTarget.workspaceRefId !== workspaceRef?.id))) return { results: [], emptyHint: t('universalSearch.content.unavailable') };
-                const path = parsedTarget?.path ?? value;
+                if (parsedTarget && ((parsedTarget.serverId && !areServerProfileIdentifiersEquivalent(parsedTarget.serverId, workspaceScope.serverId)) || (parsedTarget.sessionId && parsedTarget.sessionId !== activeSession?.id) || (parsedTarget.workspaceRefId && parsedTarget.workspaceRefId !== workspaceRef?.id))) return [];
+                const path = parsedTarget?.rootPath
+                    ? resolveMachineAbsolutePath({ rootPath: parsedTarget.rootPath, requestPath: parsedTarget.path, pathKind: 'workspace_entry' })
+                    : parsedTarget?.path ?? value;
                 const absolute = isAbsoluteLocalPath(path.replace(/\\/g, '/'));
                 const parsedPath = absolute ? resolvePathRelativeToRoot({ path, root: workspaceScope.rootPath }) : parsedTarget ? path.replace(/\\/g, '/') : null;
-                if ((parsedTarget || absolute) && parsedPath === null) return { results: [], emptyHint: t('universalSearch.content.unavailable') };
+                if ((parsedTarget || absolute) && parsedPath === null) return [];
                 const searchQuery = parsedPath ?? value;
                 if (workspaceScopeUnreachable) {
-                    const candidates = [...new Map([...quickOpenSources.recent, ...quickOpenSources.changed.map(file => workspacePathToFileSearchItem(file.fullPath))]
-                        .map(file => [file.fullPath, file])).values()];
+                    const index = workspaceFileSearchCache.readLocalIndex(workspaceScope, selectedCredentialBinding, quickOpenSources);
                     // Nothing recent or changed to fall back on: the line says only that the machine isn't answering.
-                    if (candidates.length === 0) return { results: [], emptyHint: workspaceUnavailableHint };
-                    const literalFile = candidates.find(file => file.fullPath === value);
-                    const matches = rankFileSearchResults(createWorkspaceFileSearchIndex(candidates).search(normalizeFileSearchText(searchQuery)).map(result => result.item), searchQuery);
+                    if (!index || index.files.length === 0) return { results: [], emptyHint: workspaceUnavailableHint };
+                    const literalFile = index.byPath.get(value);
+                    const matches = index.search(searchQuery);
                     const matchingRecent = new Set(matchWorkspaceFileNames(quickOpenSources.recent, searchQuery).map(file => file.fullPath));
                     const recent = quickOpenSources.recent.filter(file => matchingRecent.has(file.fullPath));
                     const ordered = [...recent, ...matches.filter(file => !matchingRecent.has(file.fullPath))];
@@ -740,8 +888,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                             accountLifetime: selectedCredentialBinding, signal, includeCoverage: true,
                         });
                     } catch (error) {
-                        if (error instanceof WorkspaceFileSearchUnavailableError && error.errorCode === 'root_not_found') throw workspaceFolderMissingFailure();
-                        throw error;
+                        throw presentFileSearchError(error, { machine: machineLabel });
                     }
                 };
                 const [page, literalPage] = await Promise.all([
@@ -752,8 +899,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const literalFile = literalPage?.items.find(file => file.fullPath === value);
                 const pageItems = literalFile ? [literalFile, ...page.items.filter(file => file.fullPath !== literalFile.fullPath)]
                     : [...page.items, ...(literalPage?.items ?? []).filter((candidate) => !page.items.some((item) => item.fullPath === candidate.fullPath))];
-                const existingPaths = page.corpusTruncated ? null : workspaceFileSearchCache.readFiles(workspaceScope, selectedCredentialBinding)
-                    ?.filter(file => file.fileType === 'file').map(file => file.fullPath) ?? null;
+                const existingPaths = page.corpusTruncated ? null : workspaceFileSearchCache.readFilePaths(workspaceScope, selectedCredentialBinding);
                 const recentMatches = new Set(matchWorkspaceFileNames(quickOpenSources.recentPaths.map(workspacePathToFileSearchItem), searchQuery).map(file => file.fullPath));
                 const recentPaths = literalFile ? [] : selectRecentWorkspaceFiles(quickOpenSources.recentPaths, existingPaths, recentMatches);
                 const recentSet = new Set(recentPaths);
@@ -781,8 +927,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         };
     }, [activeSession?.id, changedFileLines, fileLimit, loadMoreFiles, machineLabel, workspaceScopeUnreachable, workspaceUnavailableHint, quickOpenSources.changed, quickOpenSources.recent, quickOpenSources.recentPaths, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
+    const fileContentFolderLabel = workspaceScope
+        ? workspaceRef?.label?.trim() || workspaceScope.rootPath.split(/[\\/]/).filter(Boolean).pop() : undefined;
     const fileContent = React.useMemo<UniversalSearchSource>(() => {
-        if (!workspaceScope || !workspaceSearchAvailable || !selectedCredentialBinding) return source === 'fileContent' ? { status: 'unavailable', resolverKey: `${workspaceResolverKey}|missing`, hint: t('universalSearch.content.unavailable') } : { status: 'absent' };
+        // No folder in scope is not a failure: the section builder offers the recent folders instead.
+        if (!workspaceScope) return { status: 'absent' };
+        if (!workspaceSearchAvailable || !selectedCredentialBinding) return source === 'fileContent' ? { status: 'unavailable', resolverKey: `${workspaceResolverKey}|missing`, hint: t('universalSearch.content.unavailable') } : { status: 'absent' };
         if (!workspaceScopeReachable) return { status: 'unavailable', resolverKey: `${workspaceResolverKey}|offline`, hint: workspaceUnavailableHint };
         return {
             status: 'ready', resolverKey: `${workspaceResolverKey}|${matchCase}|${regex}`,
@@ -794,18 +944,23 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     if (presented.kind === 'failure') throw presented.failure;
                     return { results: [], emptyHint: presented.hint, resultHint: presented.hint };
                 }
-                const scopeKey = buildUniversalSearchScopeKey([selectedCredentialBinding.accountId, workspaceScope.serverId, workspaceScope.machineId, workspaceScope.rootPath]);
+                const scopeKey = buildUniversalSearchWorkspaceScopeKey(selectedCredentialBinding.accountId, workspaceScope);
                 const results: UniversalSearchResult[] = page.items.flatMap((file) => file.matches.map((match) => {
                     const anchor = { kind: 'fileLine' as const, startLine: match.line };
                     return { id: `${file.path}:${match.line}:${match.column16}`, sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.fileContent, scopeKey, kind: 'workspaceFile', title: file.path, subtitle: `${file.path}:${match.line}`, fileContent: { path: file.path, ...match }, target: { kind: 'workspaceFile' as const, scope: workspaceScope, path: file.path, anchor, find: { query: value, options: { matchCase, regex }, target: { kind: 'file' as const, path: file.path, anchor } }, workspaceRefId: workspaceRef?.id ?? null, sessionId: activeSession?.id ?? null, serverId: workspaceScope.serverId, accountId: selectedCredentialBinding.accountId } };
                 }));
+                // No lines: one statement inside the group that names the query and the folder (lab ST "No text matches").
+                if (results.length === 0) return { results, hasMore: page.hasMore, emptyHint: t(page.coverage === 'partial'
+                    ? 'universalSearch.content.noTextMatchesPartial' : 'universalSearch.content.noTextMatches',
+                { scope: fileContentFolderLabel ?? machineLabel, query: value }) };
                 return { results, hasMore: page.hasMore,
                     ...(page.coverage === 'partial' ? { resultHint: t('universalSearch.content.partial') } : {}) };
             },
         };
-    }, [activeSession?.id, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
-    const replaceMatcher = React.useMemo<WorkspaceReplaceMatcher | null>(() => source === 'fileContent' && replaceOpen
-        && query.length > 0 && !terminalJump ? { query, replacement, matchCase, regex } : null, [matchCase, query, regex, replaceOpen, replacement, source, terminalJump]);
+    }, [activeSession?.id, fileContentFolderLabel, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
+    // Replace reviews a folder: with none in scope the scope first offers the recent folders.
+    const replaceMatcher = React.useMemo<WorkspaceReplaceMatcher | null>(() => source === 'fileContent' && replaceOpen && workspaceScope
+        && query.length > 0 && !terminalJump ? { query, replacement, matchCase, regex } : null, [matchCase, query, regex, replaceOpen, replacement, source, terminalJump, workspaceScope]);
     // Files with an unsaved editor draft are never written by replace; they are listed and skipped.
     const unsavedPaths = React.useMemo(() => unsavedWorkspaceFilePaths({ accountId: scope.accountId, workspaceScope,
         paneScopes: paneContext?.state.scopes, workspaceRefs, sessionState: storage.getState() }),
@@ -847,7 +1002,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 }
                 return outcome.entries.map((entry) => ({
                     id: entry.sha,
-                    scopeKey: buildUniversalSearchScopeKey([selectedCredentialBinding.accountId, workspaceScope.serverId, workspaceScope.machineId, workspaceScope.rootPath]),
+                    scopeKey: buildUniversalSearchWorkspaceScopeKey(selectedCredentialBinding.accountId, workspaceScope),
                     sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.commits,
                     kind: 'workspaceCommit',
                     title: entry.subject,
@@ -870,8 +1025,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ));
     }, [accountLifetime]);
     const clientRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
+    const localizePluginText = usePluginLocalizedTextResolver({ projection: pluginProjection.pluginUiProjection });
     const pluginSections = React.useMemo(() => buildPluginSearchProviderSections({
         projection: pluginProjection.pluginUiProjection,
+        homeMachines: pluginSearchHomeMachines,
+        localize: localizePluginText,
         scopedLaunchFacts: {
             serverId: scope.serverId,
             machineId: scope.machineId,
@@ -883,26 +1041,36 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         readCurrentUiContext: currentUiContextReader?.readCurrentUiContext,
         openSurface: pluginNavigationBinding?.openSurface,
         onCommitActivation: (activate) => { committedPluginActivationRef.current = activate; },
-    }), [accountLifetime, clientRegistrationRevision, currentUiContextReader, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, scope.machineId, scope.serverId]);
+    }), [accountLifetime, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, scope.machineId, scope.serverId]);
 
     const accountIdByServerId = React.useMemo(() => new Map(
         [...credentialBindings].map(([serverId, binding]) => [serverId, binding.accountId]),
     ), [credentialBindings]);
-    const scopeChoices = React.useMemo(() => buildUniversalSearchScopeChoices({
-        accountIdByServerId,
-        profiles,
-        workspaces: workspaceRefs,
-        sessions,
-        readMachineTarget: readMachineControlTargetForSession,
-        includeAllMachines: true,
-        allMachinesLabel: t('conversationSearch.scopeAllMachines'),
-    }), [accountIdByServerId, profiles, sessions, workspaceRefs]);
     const scopeKey = buildUniversalSearchScopeKeyFromSeed(scope);
+    const { scopeChoices, selectedScopeChoice, readScopeChoices } = React.useMemo(() => {
+        const readChoices = (workspaces = workspaceRefs, resolveSessions = true) => buildUniversalSearchScopeChoices({
+            accountIdByServerId,
+            profiles,
+            workspaces,
+            sessions: resolveSessions ? sessions : [],
+            readMachineTarget: readMachineControlTargetForSession,
+            includeAllMachines: true,
+            allMachinesLabel: t('conversationSearch.scopeAllMachines'),
+        });
+        // Closed chrome needs descriptors, not the workspace × Session target join.
+        const choices = readChoices(workspaceRefs, scopePickerOpen);
+        // The selected label has always matched the complete scope, including the first
+        // admitted Session. Resolve only its workspace while the choices are not presented.
+        const selectedChoices = !scopePickerOpen && workspaceScope
+            ? readChoices(workspaceRefs.filter(workspace => tryBuildWorkspaceCacheKey(workspaceScopeFromProject(workspace, workspace.rootPath)) === tryBuildWorkspaceCacheKey(workspaceScope)))
+            : choices;
+        return { scopeChoices: choices, selectedScopeChoice: selectedChoices.find(choice => choice.key === scopeKey), readScopeChoices: readChoices };
+    }, [accountIdByServerId, profiles, scopeKey, scopePickerOpen, sessions, workspaceRefs, workspaceScope]);
     // The scope chip exists only when there is a choice to make. With one Home (and no workspace
     // scopes) it would restate the obvious, so Search shows no chip at all.
     const hasScopeChoice = scopeChoices.length > 1;
     const currentScopeProfile = profiles.find((profile) => areServerProfileIdentifiersEquivalent(profile.id, scope.serverId));
-    const currentScopeLabel = scopeChoices.find((choice) => choice.key === scopeKey)?.label
+    const currentScopeLabel = selectedScopeChoice?.label
         ?? (currentScopeProfile ? resolveHomeDisplayLabel(currentScopeProfile, currentScopeProfile.id) : null)
         ?? scope.rootPath?.split(/[\\/]/).filter(Boolean).pop()
         ?? '';
@@ -923,20 +1091,27 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     machineNameById.get(choice.scope.machineId)].filter(Boolean).join(' · ') }
                 : { id: choice.key, label: choice.label }),
         selectedId: scopeKey,
+        // The Home is where the search looks: its chip stays on the field's row at every width. On a phone
+        // it draws only its glyph, so the field keeps room for its placeholder; the popover keeps the name.
+        pairsWithSearch: true,
+        iconOnly: deviceType === 'phone',
+        open: scopePickerOpen,
+        onOpenChange: setScopePickerOpen,
         onChange: (choiceKey: string) => {
             const choice = scopeChoices.find((candidate) => candidate.key === choiceKey);
             if (!choice) return;
             setSelectedOptionId(null);
+            setScopeChosen(true);
             setScope(choice.scope);
         },
         testID: 'universal-search:scope',
-    }] : undefined, [currentScopeLabel, hasScopeChoice, machineHomeById, machineNameById, scope.machineScope, scopeChoices, scopeKey, theme.colors.text.secondary]);
+    }] : undefined, [currentScopeLabel, deviceType, hasScopeChoice, machineHomeById, machineNameById, scope.machineScope, scopeChoices, scopeKey, scopePickerOpen, theme.colors.text.secondary]);
 
     const conversationMachineId = scope.machineId ?? workspaceScope?.machineId ?? null;
     const scanAvailability = useConversationSearch({ query: { v: 1, query: '', scope: { type: 'global' }, mode: 'auto' },
         mode: 'indexed', providers: { homeSessions: false, daemonEnabled: memoryProvider.conversation?.daemonEnabled === true }, accountLifetime: selectedCredentialBinding,
         ...(scope.machineScope !== 'all' ? { machineIds: conversationMachineId ? [conversationMachineId] : [] } : {}),
-        enabled: selectedCredentialIsCurrent,
+        enabled: hasSessionDiscoveryQuery && selectedCredentialIsCurrent,
     });
     const beginExternalConversationSearch = React.useCallback((value: string) => {
         const machineId = conversationMachineId ?? scanAvailability.result?.machines.find(machine => machine.standardSearchEnabled)?.machineId;
@@ -961,8 +1136,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     }, []);
     const showAllFileMatches = React.useCallback(() => selectSource('fileContent'), [selectSource]);
     const searchEverything = React.useCallback(() => selectSource('everything'), [selectSource]);
-    const fileContentFolderLabel = workspaceScope
-        ? workspaceRef?.label?.trim() || workspaceScope.rootPath.split(/[\\/]/).filter(Boolean).pop() : undefined;
     const fileContentScopeLabel = workspaceScope ? [
         fileContentFolderLabel,
         machineNameById.get(workspaceScope.machineId) ?? workspaceScope.machineId,
@@ -976,17 +1149,19 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ...(project.subtitle ? { subtitle: project.subtitle } : {}),
             onSelect: () => {
                 setSelectedOptionId(null);
-                setScope(scopeChoices.find((choice) => choice.scope.machineId === project.machineId
-                    && choice.scope.rootPath === project.rootPath)?.scope
-                    ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath, sessionId: null });
+                setScopeChosen(true);
+                setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
+                    .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
+                    ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
+                        ...(project.workspace ? { workspace: project.workspace } : {}), sessionId: null });
             },
-        })), [projects, scopeChoices, workspaceScope]);
+        })), [projects, readScopeChoices, workspaceRefs, workspaceScope]);
     // Opening a reviewed row (its file at the line) goes through the same activation as a Text in files hit.
     const commitReplaceOpen = React.useCallback((path: string, line: number) => {
         if (!workspaceScope || !selectedCredentialBinding) return;
         const anchor = { kind: 'fileLine' as const, startLine: line };
         committedResultRef.current = { id: `${path}:${line}`, sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.fileContent,
-            scopeKey: buildUniversalSearchScopeKey([selectedCredentialBinding.accountId, workspaceScope.serverId, workspaceScope.machineId, workspaceScope.rootPath]),
+            scopeKey: buildUniversalSearchWorkspaceScopeKey(selectedCredentialBinding.accountId, workspaceScope),
             kind: 'workspaceFile', title: path, subtitle: `${path}:${line}`,
             target: { kind: 'workspaceFile', scope: workspaceScope, path, anchor,
                 find: { query, options: { matchCase, regex }, target: { kind: 'file', path, anchor } },
@@ -999,17 +1174,42 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         reachable: workspaceScopeReachable, commitOpen: commitReplaceOpen, compact: deviceType === 'phone',
         ...(props.presentation === 'modal' ? { onLeaveForApproval: requestClose } : {}),
     }) : null, [props.presentation, requestClose, commitReplaceOpen, deviceType, fileContentFolderLabel, machineLabel, replaceMatcher, replaceModel, selectedCredentialBinding, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
-    const searchSections = React.useMemo(() => buildUniversalSearchSections({
-        query,
+    const handleChooseTarget = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'ask'));
+    const handleAssignShortcut = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'assign'));
+    const commandActions = React.useMemo<CommandPaletteOptionActions>(() => ({
+        onChooseTarget: handleChooseTarget,
+        onAssignShortcut: handleAssignShortcut,
+    }), [handleChooseTarget, handleAssignShortcut]);
+    const externalConversationSearchConfig = React.useMemo(() => (
+        (conversationMachineId || scope.machineScope === 'all') && canonicalScopeServerId && selectedCredentialIsCurrent
+            ? {
+                standardSearchEnabled: hasConversationSearchScanFallback(scanAvailability.result),
+                // Every machine in scope is scanned when the scope says so; the row then names no single machine.
+                ...(scope.machineScope !== 'all' && conversationMachineId ? {
+                    machineLabel: pluginAccount.lifetime?.scope.accountId === scope.accountId
+                        && areServerProfileIdentifiersEquivalent(pluginAccount.lifetime.scope.serverId, canonicalScopeServerId)
+                        ? machineNameById.get(conversationMachineId) ?? conversationMachineId : conversationMachineId,
+                } : {}),
+                onSearch: beginExternalConversationSearch,
+            }
+            : undefined
+    ), [beginExternalConversationSearch, canonicalScopeServerId, conversationMachineId, machineNameById, pluginAccount.lifetime, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialIsCurrent]);
+    const previousSearchSections = React.useRef<readonly SelectionListSectionDescriptor[]>([]);
+    const baseSearchSections = React.useMemo(() => source === 'files' && !hasQuery && emptyFileProjection?.virtualizedOptionSource
+        ? emptyFileProjection : buildUniversalSearchBaseSections({
+        hasQuery,
+        previousSections: previousSearchSections.current,
         commands: props.commands,
+        commandActions,
         sessions: sessionEntities,
+        pinnedSessionIds: pinnedSessionSearchIds,
         sessionInventoryStatus,
         projects,
         searchSettingsPages,
+        settingsSearchRevision: settingsCatalog.searchRevision,
         transcript,
         files,
         recentFiles: recentFileResults,
-        changedFiles: changedFileResults,
         changedFilesScope: activeSession ? 'session' : 'folder',
         ...(workspaceScope && workspaceScopeUnreachable ? { filesStatusHint: t('universalSearch.quickOpen.offline', { machine: machineLabel }) } : {}),
         ...(source === 'files' && fileContentFolderLabel ? { filesNoMatch: { scopeLabel: fileContentFolderLabel, onSearchEverything: searchEverything } } : {}),
@@ -1021,29 +1221,59 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         source,
         commits,
         pluginSections,
-        ...((conversationMachineId || scope.machineScope === 'all') && canonicalScopeServerId && selectedCredentialIsCurrent ? {
-            externalConversationSearch: {
-                standardSearchEnabled: hasConversationSearchScanFallback(scanAvailability.result),
-                // Every machine in scope is scanned when the scope says so; the row then names no single machine.
-                ...(scope.machineScope !== 'all' && conversationMachineId ? {
-                    machineLabel: pluginAccount.lifetime?.scope.accountId === scope.accountId
-                        && areServerProfileIdentifiersEquivalent(pluginAccount.lifetime.scope.serverId, canonicalScopeServerId)
-                        ? machineNameById.get(conversationMachineId) ?? conversationMachineId : conversationMachineId,
-                } : {}),
-                onSearch: beginExternalConversationSearch,
-            },
-        } : {}),
-        onCommitResult: (result) => { committedResultRef.current = result; },
-    }), [activeFilePath, activeSession, searchEverything, fileContentFolderLabel, beginExternalConversationSearch, canonicalScopeServerId, changedFileResults, commits, conversationMachineId, fileContent, fileContentFolders, fileContentScopeLabel, files, machineNameById, pluginAccount.lifetime, pluginSections, projects, props.commands, query, recentFileResults, scanAvailability.result, scope.accountId, scope.machineScope, searchSettingsPages, selectedCredentialIsCurrent, sessionEntities, sessionInventoryStatus, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey]);
-    const sections = replaceSections ?? searchSections;
+        onCommitResult: commitSearchResult,
+    }, 'virtualized'), [commandActions, commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, emptyFileProjection, commits, fileContent, fileContentFolders, fileContentScopeLabel, files, pluginSections, projects, props.commands, hasQuery, recentFileResults, searchSettingsPages, sessionEntities, sessionInventoryStatus, pinnedSessionSearchIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey, workspaceScope, workspaceScopeUnreachable, machineLabel]);
+    previousSearchSections.current = baseSearchSections.sections;
+    const hasLocalQueryMatch = React.useMemo(() => {
+        const trimmed = query.trim();
+        if (!trimmed || !hasSessionDiscoveryQuery) return false;
+        const normalized = trimmed.toLowerCase();
+        return baseSearchSections.sections.some((section) => {
+            if (section.kind === 'results') return section.options.length > 0;
+            if (section.kind !== 'static' || section.options.length === 0) return false;
+            return section.options.some((option) => (
+                option.label.toLowerCase().includes(normalized)
+                || (option.subtitle?.toLowerCase().includes(normalized) ?? false)
+                || (option.searchText?.toLowerCase().includes(normalized) ?? false)
+                || (option.exactSearchText?.split('\n').some((value) => value.trim().toLowerCase() === normalized) ?? false)
+            ));
+        });
+    }, [baseSearchSections.sections, hasSessionDiscoveryQuery, query]);
+    const savedWorkflowsDemandedRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!hasSessionDiscoveryQuery) {
+            setDiscoverHydratedSessions(false);
+            savedWorkflowsDemandedRef.current = false;
+            return;
+        }
+        if (!hasLocalQueryMatch) {
+            setDiscoverHydratedSessions(true);
+        }
+        if (!savedWorkflowsDemandedRef.current && (!hasLocalQueryMatch || /\bworkflow/i.test(query))) {
+            savedWorkflowsDemandedRef.current = true;
+            props.onDemandSavedWorkflows?.();
+        }
+    }, [hasLocalQueryMatch, hasSessionDiscoveryQuery, props.onDemandSavedWorkflows, query]);
+    const searchSections = React.useMemo(() => applyUniversalSearchQueryPresentation(baseSearchSections, {
+        query,
+        source,
+        externalConversationSearch: externalConversationSearchConfig,
+    }), [baseSearchSections, externalConversationSearchConfig, query, source]);
+    const highlightLabelQueryMatches = !replaceSections && !(source === 'fileContent' && !workspaceScope);
+    const sections = replaceSections ?? searchSections.sections;
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'universal-search',
+        virtualization: 'force',
         // Quick open names its one job (lab FB2 "Go to file").
         inputPlaceholder: source === 'files' ? t('projects.code.goToFile') : t('commandPalette.placeholder'),
-        emptyStateLabel: t('selectionList.emptyMatch'),
+        // Text in files with no folder lists the recent ones; with none, it says how to get one.
+        emptyStateLabel: source === 'fileContent' && !workspaceScope ? t('universalSearch.content.noFolder')
+            : source === 'fileContent' && query.length === 0 ? t('universalSearch.content.placeholder') : t('selectionList.emptyMatch'),
         sections,
+        ...(!replaceSections && searchSections.virtualizedOptionSource ? { virtualizedOptionSource: searchSections.virtualizedOptionSource } : {}),
         // The review is the Machine's answer for the typed query; the field never narrows it further.
-        ...(replaceSections ? { disableInputFilter: true } : {}),
+        // With no folder in scope the query is what the chosen folder will be searched for, not a filter on folders.
+        ...(replaceSections || (source === 'fileContent' && !workspaceScope) ? { disableInputFilter: true } : {}),
         // Quiet key hints; SelectionList shows the footer only with a hardware keyboard.
         // In Text in files every row is a line: Return opens it there, and ⌫ on the empty field goes back
         // to everything (lab G1s). With text hits inline, the hint names the shortcut to the scope (lab G1).
@@ -1062,7 +1292,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
         ] : source === 'fileContent' ? [
             { id: 'move', label: '↑↓', description: t('commandPalette.hints.move') },
-            { id: 'open', label: '↵', description: t('commandPalette.hints.openAtLine') },
+            // With no folder in scope the rows choose a folder, so no line opens yet.
+            ...(workspaceScope ? [{ id: 'open', label: '↵', description: t('commandPalette.hints.openAtLine') }] : []),
             { id: 'everything', label: '⌫', description: t('universalSearch.content.everything') },
             { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
         ] : [
@@ -1072,7 +1303,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 ? [{ id: 'text-in-files', label: textInFilesShortcut, description: t('universalSearch.content.textInFiles') }] : []),
             { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
         ],
-    }), [query, replaceModel.results, replaceSections, sections, source, textInFilesShortcut, workspaceScope]);
+    }), [query, replaceModel.results, replaceSections, searchSections.virtualizedOptionSource, sections, source, textInFilesShortcut, workspaceScope]);
 
     const leaveTerminalScope = React.useCallback(() => {
         setSelectedOptionId(null);
@@ -1095,7 +1326,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const isBuiltInTargetCurrent = React.useCallback((target: UniversalSearchResult['target']) => {
         if (target.kind === 'workspaceSymbol') {
             const input = readSymbolsInput();
-            if (!input || target.path !== input.target.path || target.workspaceRefId !== input.target.workspaceRefId
+            if (!input || (!input.getWorkspaceSymbols && target.path !== input.target.path) || target.workspaceRefId !== input.target.workspaceRefId
                 || target.sessionId !== input.target.sessionId
                 || tryBuildWorkspaceCacheKey(target.scope) !== tryBuildWorkspaceCacheKey(input.target.scope)) return false;
         }
@@ -1172,7 +1403,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         }
     }, [credentialBindings]);
 
-    const handleSelect = React.useCallback((optionId: string, _option: SelectionListOption, intent: 'preview' | 'beside' = 'preview') => {
+    const handleSelect = useEventCallback((optionId: string, option: SelectionListOption, intent: 'preview' | 'beside' = 'preview', commandIntent: 'current' | 'ask' | 'assign' = 'current') => {
         if (optionId === EXTERNAL_CONVERSATION_SEARCH_OPTION_ID || optionId === ALL_FILE_MATCHES_OPTION_ID || optionId === MORE_FILES_OPTION_ID
             || optionId.startsWith(FILE_CONTENT_FOLDER_OPTION_PREFIX)) {
             committedResultRef.current = null;
@@ -1184,7 +1415,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         if (optionId.startsWith(REPLACE_OPTION_PREFIX) && !committedResultRef.current) return;
         const result = committedResultRef.current;
         const pluginActivation = committedPluginActivationRef.current;
-        const command = result || pluginActivation ? null : findCommandForOptionId(props.commands, optionId);
+        const command = result || pluginActivation ? null : findCommandForOptionId(props.commands, optionId)
+            ?? readCommandPaletteOptionCommand(option);
         committedResultRef.current = null;
         committedPluginActivationRef.current = null;
         setSelectedOptionId(optionId);
@@ -1206,7 +1438,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 : pluginActivation
                     ? accountLifetime?.isCurrent() === true
                     : command !== null,
-            dismiss: props.onRequestClose,
+            // Shortcut capture keeps this mounted writer's Account context until the person finishes.
+            dismiss: commandIntent === 'assign' ? () => {} : props.onRequestClose,
             activate: async () => {
                 if (result) {
                     const outcome = await activateUniversalSearchResult(result.target, {
@@ -1244,22 +1477,27 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     return outcome.ok;
                 }
                 if (command) {
-                    await command.action();
+                    if (commandIntent === 'assign') {
+                        if (!command.shortcutCommandId) return null;
+                        await assignShortcut(command.shortcutCommandId, command.title);
+                    }
+                    else if (commandIntent === 'ask' && command.chooseTarget) await command.chooseTarget();
+                    else await command.action();
                     return true;
                 }
                 return false;
             },
             presentFailure: () => { Modal.alert(t('common.error'), t('errors.searchFailed')); },
         });
-    }, [credentialBindings, isBuiltInTargetCurrent, navigateToSession, openFile, openProject, paneContext, pluginScopeIsCurrent, props.commands, props.onRequestClose, readExactSessionForActivation, router]);
+    });
 
-    const handleCommandSelect = React.useCallback((optionId: string, option: SelectionListOption) => {
+    const handleCommandSelect = useEventCallback((optionId: string, option: SelectionListOption) => {
         // ⌘↵ on a reviewed match opens its file at the line, beside, like a Text in files hit.
         const match = /^replace:match:(.*):(\d+):\d+$/u.exec(optionId);
         if (match) commitReplaceOpen(match[1]!, Number(match[2]));
         else if (optionId.startsWith(REPLACE_OPTION_PREFIX)) return;
         handleSelect(optionId, option, 'beside');
-    }, [commitReplaceOpen, handleSelect]);
+    });
     useKeyboardShortcutHandlers(React.useMemo(() => ({
         'search.replace.apply': () => {
             if (!reviewActive || !replaceModel.canApply) return 'pass';
@@ -1269,6 +1507,14 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     }), [replaceModel, reviewActive]));
 
     const activeRootStep = terminalJump?.step ?? rootStep;
+    const activeStepIdRef = React.useRef<string | null>(null);
+    const handleActiveStepChange = useEventCallback((step: SelectionListStep) => {
+        const previousStepId = activeStepIdRef.current;
+        activeStepIdRef.current = step.id;
+        // The controller owns the query. Mount and content refreshes retain it;
+        // navigating to another step starts that step's own search.
+        if (previousStepId !== null && previousStepId !== step.id) changeQuery('');
+    });
     // Find lab G1s: Text in files is a scope token that × (or ⌫ on an empty field) removes; Search over
     // everything shows no source chip. The way in is the "All matches" row, ⌘⇧F, or its command.
     const sourceFilters = React.useMemo<readonly SelectionListFilter[]>(() => source ? [{
@@ -1276,7 +1522,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         label: t('tools.names.search'),
         // Names the folder and machine it searches (lab G1s "Text in happier · MacBook Pro"), not only what it searches.
         valueLabel: source === 'files' ? t('universalSearch.quickOpen.filesInScope', { scope: fileContentFolderLabel ?? t('universalSearch.sections.files') })
-            : source === 'symbols' ? activeFilePath ? t('universalSearch.quickOpen.symbolsInFile', { file: activeFilePath.split('/').at(-1) ?? activeFilePath }) : t('universalSearch.quickOpen.symbolsNeedFile')
+            : source === 'symbols' ? symbolsInput?.getWorkspaceSymbols ? t('files.pane.intelligence.workspaceSymbols')
+                : activeFilePath ? t('universalSearch.quickOpen.symbolsInFile', { file: activeFilePath.split('/').at(-1) ?? activeFilePath }) : t('universalSearch.quickOpen.symbolsNeedFile')
             : fileContentScopeLabel ? t('universalSearch.content.textInScope', { scope: fileContentScopeLabel }) : t('universalSearch.content.textInFiles'),
         // The chip row beneath the field on a phone names the folder alone (lab G1sp "Text in happier"); the machine stays in the name.
         ...(source === 'fileContent' && fileContentFolderLabel ? { rowValueLabel: t('universalSearch.content.textInScope', { scope: fileContentFolderLabel }) } : {}),
@@ -1298,12 +1545,26 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     } : undefined, [selectSource, source]);
     const activeFilters = terminalJump ? terminalScopeChrome.filters : combinedFilters;
     // Aa and .* read as the Find bar's toggles (lab G1s): quiet mono glyphs, no well at rest, the accent ink when on.
-    const optionGlyph = (glyph: string, on: boolean) => <Text style={[Typography.mono(), Typography.variant('meta'), { fontWeight: '600', color: on ? theme.colors.state.active.foreground : theme.colors.text.secondary }]}>{glyph}</Text>;
-    const inputSuffix = source === 'fileContent' && !terminalJump ? <View style={{ flexDirection: 'row', gap: theme.space.s4 }}>
-        <IconButton testID="universal-search:match-case" variant="plain" icon={optionGlyph('Aa', matchCase)} minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)} interactiveTargetGapPx={4} accessibilityRole="switch" accessibilityLabel={t('universalSearch.content.matchCase')} tooltip={t('universalSearch.content.matchCase')} checked={matchCase} onPress={() => setMatchCase((value) => !value)} />
-        <IconButton testID="universal-search:regex" variant="plain" icon={optionGlyph('.*', regex)} minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)} interactiveTargetGapPx={4} accessibilityRole="switch" accessibilityLabel={t('universalSearch.content.regex')} tooltip={t('universalSearch.content.regex')} checked={regex} onPress={() => setRegex((value) => !value)} />
-        {replaceOpen ? null : <IconButton testID="universal-search:replace-toggle" variant="plain" icon={<Icon name="arrows-left-right" size={14} color={theme.colors.text.secondary} />} minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)} interactiveTargetGapPx={4} accessibilityLabel={t('universalSearch.replace.show')} tooltip={t('universalSearch.replace.show')} onPress={() => { replaceToggledOpen.current = true; setReplaceOpen(true); }} />}
-    </View> : null;
+    const optionGlyph = (glyph: string, on: boolean) => <Text style={[Typography.mono(), Typography.variant('meta'), { fontWeight: '600', color: on ? theme.colors.state.active.textForeground : theme.colors.text.secondary }]}>{glyph}</Text>;
+    // One find over a project (Code's Go to file, Text in files): Files and Text switch in place, keeping the folder and the query.
+    // A phone's band keeps the field wide: the same glyphs as the source token, the words as their names.
+    const findModeIcons = deviceType === 'phone';
+    const findModeTabs = React.useMemo(() => [
+        { id: 'files' as const, label: t('universalSearch.content.findFiles'),
+            ...(findModeIcons ? { icon: <Icon name="file" size={14} color={theme.colors.text.secondary} /> } : {}) },
+        { id: 'fileContent' as const, label: t('universalSearch.content.findText'),
+            ...(findModeIcons ? { icon: <Icon name="text-aa" size={14} color={theme.colors.text.secondary} /> } : {}) },
+    ], [findModeIcons, theme.colors.text.secondary]);
+    const findModeSwitch = !terminalJump && workspaceScope && (source === 'files' || source === 'fileContent')
+        ? <SegmentedTabBar<'files' | 'fileContent'> compact segmentSizing="content" accessibilityLabel={t('universalSearch.content.findMode')}
+            tabs={findModeTabs} activeTabId={source} onSelectTab={selectSource} testIDPrefix="universal-search:find-mode" />
+        : null;
+    const textOptions = source === 'fileContent' && !terminalJump;
+    const inputSuffix = findModeSwitch || textOptions ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 }}>{findModeSwitch}{textOptions ? <>
+        <IconButton testID="universal-search:match-case" variant="plain" icon={optionGlyph('Aa', matchCase)}interactiveTargetGapPx={4} accessibilityRole="switch" accessibilityLabel={t('universalSearch.content.matchCase')} tooltip={t('universalSearch.content.matchCase')} checked={matchCase} onPress={() => setMatchCase((value) => !value)} />
+        <IconButton testID="universal-search:regex" variant="plain" icon={optionGlyph('.*', regex)}interactiveTargetGapPx={4} accessibilityRole="switch" accessibilityLabel={t('universalSearch.content.regex')} tooltip={t('universalSearch.content.regex')} checked={regex} onPress={() => setRegex((value) => !value)} />
+        {replaceOpen ? null : <IconButton testID="universal-search:replace-toggle" variant="plain" icon={<Icon name="arrows-left-right" size={14} color={theme.colors.text.secondary} />}interactiveTargetGapPx={4} accessibilityLabel={t('universalSearch.replace.show')} tooltip={t('universalSearch.replace.show')} onPress={() => { replaceToggledOpen.current = true; setReplaceOpen(true); }} />}
+    </> : null}</View> : null;
     const replaceField = source === 'fileContent' && replaceOpen && !terminalJump
         // Return in the field never applies (a danger write); ⌥⌘↵ or the button does, after the review.
         ? <ReplaceField value={replacement} onChangeText={setReplacement} onHide={() => setReplaceOpen(false)} autoFocus={replaceToggledOpen.current} />
@@ -1326,7 +1587,15 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const surfaceLayout: CommandSurfaceLayout = !terminalJump && (source === 'fileContent' || source === 'files' || source === 'symbols' || externalConversationSearch !== null) ? 'detail' : 'compact';
     const onSurfaceLayoutChange = props.onSurfaceLayoutChange;
     React.useEffect(() => { onSurfaceLayoutChange?.(surfaceLayout); }, [onSurfaceLayoutChange, surfaceLayout]);
-    const activeSelect = terminalJump ? handleTerminalJumpSelect : handleSelect;
+    const activeSelect = useEventCallback((optionId: string, option: SelectionListOption) => (
+        terminalJump ? handleTerminalJumpSelect(optionId) : handleSelect(optionId, option)
+    ));
+    const activeCommandSelect = useEventCallback((optionId: string, option: SelectionListOption) => (
+        terminalJump ? handleTerminalJumpDetails(optionId) : handleCommandSelect(optionId, option)
+    ));
+    const activeAlternateSelect = useEventCallback((optionId: string, option: SelectionListOption) => (
+        terminalJump ? handleTerminalJumpSelect(optionId) : handleChooseTarget(optionId, option)
+    ));
     const listAccessibilityLabel = terminalJump ? t('terminalWorkspace.jump.title') : t('tools.names.search');
     if (externalConversationSearch?.accountLifetime.isCurrent()) {
         return <ExternalConversationSearchResults {...externalConversationSearch}
@@ -1345,11 +1614,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         />;
     }
     if (Platform.OS !== 'web' && props.presentation === 'route') {
-        return <UniversalSearchNativeHost rootStep={activeRootStep} query={query} onChangeQuery={changeQuery} onSelect={activeSelect} onCommandSelect={terminalJump ? handleTerminalJumpDetails : handleCommandSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} />;
+        return <UniversalSearchNativeHost rootStep={activeRootStep} query={query} onChangeQuery={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches} />;
     }
     return (
         <View style={styles.root} testID="universal-search-host">
-            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={query} onChangeInputValue={changeQuery} onSelect={activeSelect} onCommandSelect={terminalJump ? handleTerminalJumpDetails : handleCommandSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache}
+            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={query} onChangeInputValue={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches}
                 // Lab G1s: the code preview column belongs to the Text in files scope; inline hits open their context in the row (G1).
                 {...((source === 'fileContent' || source === 'files' || source === 'symbols') && !terminalJump ? { detailPane: COMMAND_SURFACE_DETAIL_PANE } : {})} />
         </View>
